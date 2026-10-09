@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "crm-agent"
+version = "0.1.0"
+description = "CRM agent for auto-auction vehicle sourcing: customer profiling, cluster matching, inquiry targeting/search and a feedback loop."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Arirang International" }]
+dependencies = [
+    "numpy>=1.24",
+    "pydantic>=2.0",
+]
+
+[project.optional-dependencies]
+llm = ["anthropic>=1.0"]
+dev = ["pytest>=7"]
+
+[project.scripts]
+crm-agent = "crm_agent.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["crm_agent*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

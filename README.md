@@ -1,1 +1,161 @@
 # CRM-agent
+
+중고차 수출(오토옥션 소싱) 비즈니스를 위한 CRM 에이전트.
+고객을 프로파일링하고, 오토옥션 분석으로 만든 차량 클러스터와 매칭하고, 고객 문의(INQUIRY)를 벡터화해 차량을 검색·전송하며, 모든 결과를 피드백 루프로 학습합니다.
+
+```
+                 ┌──────────────────────────────── FEEDBACK LOOP (METHOD 4) ────────────────────────────────┐
+                 │   outcome(opened/replied/quoted/purchased/rejected/ignored) → score ∈ [-1, 1]            │
+                 ▼                                                                                          │
+ CRM 고객 데이터 ──► METHOD 1 PROFILING ──► 고객 profile vector + RFM ──► 고객 profiling cluster ─┐          │
+ (customers, inquiries,                                                                       │          │
+  purchases, feedback)                                                                        ▼          │
+                                                                                     METHOD 2 MATCHING   │
+ AUTO AUCTION 차량 feed ──► AUTO AUCTION ANALYSIS ──► 차량 cluster (centroid, 가격대, 연식…) ──┘   affinity │
+ (vehicles)                                                                                   matrix     │
+                                                                                                         │
+ 고객 INQUIRY ──► VECTORIZATION ──► query vector ──► SEARCH 차량 cluster ──► 차량 ranking ──► DISPATCH ──┘
+ (문의 텍스트/구조화)   (profile 혼합)      METHOD 3 TARGETING & SEARCHING        → 고객 profiling cluster 로 출력 정보 전송
+```
+
+## METHOD 정의 ↔ 구현
+
+| METHOD | 정의 | 모듈 | 핵심 산출물 |
+| --- | --- | --- | --- |
+| **1. PROFILING** | CRM 고객 profiling | `crm_agent/profiling.py` | `CustomerProfile` (벡터 + RFM/전환율/선호 브랜드), 고객 `ClusterSet` |
+| (분석) | AUTO AUCTION ANALYSIS | `crm_agent/auction.py` | 차량 `ClusterSet` (centroid, 가격 중위값, 연식, 대표 모델, 라벨) |
+| **2. MATCHING** | 차량 cluster ↔ 고객 profiling cluster | `crm_agent/matching.py` | `MatchReport` (cosine affinity + 학습된 보정치) |
+| **3. TARGETING & SEARCHING** | 문의 입력 → VECTORIZATION → 차량 cluster SEARCH → 고객 cluster 로 출력 전송 | `crm_agent/targeting.py` | `TargetingResult` (검색된 cluster, 차량 ranking, 사유), `Dispatch` (outbox) |
+| **4. FEEDBACK LOOP 관리** | 결과 → profile / affinity / 가중치 갱신, 재클러스터링 트리거, 지표 | `crm_agent/feedback.py` | `FeedbackReport` (전환율, precision@k, 추천 액션) |
+| 공통 | 벡터 공간 / 클러스터링 / 오케스트레이션 | `vectorize.py`, `clustering.py`, `agent.py` | `FeatureSpace`, spherical k-means, `CRMAgent` |
+
+## 설치
+
+Python 3.10+ / 의존성은 `numpy`, `pydantic` 두 개뿐입니다 (LLM 파싱은 선택).
+
+```bash
+pip install -e .            # 핵심
+pip install -e ".[llm]"     # + anthropic (자유 텍스트 문의를 Claude 로 구조화)
+pip install -e ".[dev]"     # + pytest
+```
+
+## 빠른 시작
+
+```bash
+# 1) 샘플 워크스페이스 생성 (해외 딜러 22곳, 경매 차량 80대, 문의 71건, 구매 31건, 피드백 52건)
+crm-agent -w data/demo init --sample
+
+# 2) METHOD 1 - 고객 프로파일링 + 고객 클러스터
+crm-agent -w data/demo profile
+
+# 3) AUTO AUCTION ANALYSIS - 차량 클러스터
+crm-agent -w data/demo analyze
+
+# 4) METHOD 2 - 클러스터 매칭
+crm-agent -w data/demo match
+
+# 5) METHOD 3 - 대기 중(status=new) 문의 처리: 벡터화 → 검색 → 고객 클러스터로 전송(outbox.jsonl)
+crm-agent -w data/demo target --pending
+#    자유 텍스트 문의도 바로 처리 (규칙 기반 파서; --llm 을 붙이면 Claude 구조화 출력 사용)
+crm-agent -w data/demo target --customer C002 --text "Sorento diesel 2019 or newer under 100,000 km, budget 2500만원, 3 units Almaty"
+
+# 6) METHOD 4 - 결과 피드백 및 리포트
+crm-agent -w data/demo feedback --customer C002 --vehicle V0009 --outcome purchased
+crm-agent -w data/demo report
+
+# 전체 사이클(재클러스터링 필요 시 1→분석→2, 대기 문의 3, 리포트 4) 한 번에
+crm-agent -w data/demo cycle
+crm-agent -w data/demo status --json
+```
+
+파이썬에서 직접 사용:
+
+```python
+from crm_agent import CRMAgent
+
+agent = CRMAgent("data/demo")
+agent.profile()                       # METHOD 1
+agent.analyze_auction()               # auto auction analysis
+agent.match()                         # METHOD 2
+inquiry = agent.parse_inquiry("Santa Fe diesel 2018+ under 100,000 km 2500만원", customer_id="C002")
+result = agent.target(inquiry)        # METHOD 3  -> result.vehicles, result.dispatch
+agent.feedback(customer_id="C002", vehicle_id=result.vehicles[0].vehicle_id, outcome="quoted")  # METHOD 4
+print(agent.report().recommendations)
+agent.save()
+```
+
+## 데이터 (워크스페이스 디렉터리)
+
+| 파일 | 내용 |
+| --- | --- |
+| `customers.json` | 고객(해외 딜러): id, 국가, 연락 채널, 언어, 티어 |
+| `vehicles.json` | 오토옥션 차량: 브랜드/모델/연식/주행/가격/연료/변속기/차종/배기량/경매장/출품번호/상태 |
+| `inquiries.json` | 문의: 브랜드·모델 리스트, 연식·예산·주행 범위, 연료/차종, 수량, 목적지, 원문, `status` (`new`→`processed`) |
+| `purchases.json` | 구매 이력 |
+| `feedback.jsonl` | 피드백 이벤트 (`outcome`, 차량/문의/디스패치 참조) |
+| `state.json` | 에이전트 상태: feature space(가중치·어휘·통계), 프로파일, 두 클러스터 집합, 매칭 리포트, 학습된 affinity/boost, 디스패치 로그 |
+| `outbox.jsonl` | METHOD 3 의 "출력 정보 전송" 결과 (수신 고객·채널·메시지). 메일/메신저 연동은 이 파일을 소비하거나 `Dispatcher` 를 교체 |
+| `config.json` | `AgentConfig` |
+
+샘플 데이터는 `data/sample/` 에 커밋되어 있고 `python scripts/generate_sample_data.py` 로 재생성합니다.
+
+## 동작 상세
+
+### VECTORIZATION – 하나의 공유 벡터 공간 (`vectorize.py`)
+차량과 문의를 **같은** 벡터로 인코딩하므로 문의 → 차량 클러스터 검색, 고객 프로파일(문의·구매 벡터의 평균) → 차량 클러스터 매칭이 모두 cosine 유사도로 동작합니다.
+
+* 수치형(연식, 주행거리, 가격, 배기량): 차량 분포의 중위값 기준 [-1, 1] 로 robust scaling → 0 = "모름/무관"
+* 범주형(브랜드, 연료, 변속기, 차종): 차량은 one-hot, 문의는 multi-hot(복수 허용 시 1/n)
+* 텍스트(모델명, 태그, 문의 원문): md5 해싱 bag-of-words
+* 그룹별 가중치(`price 1.5`, `make 1.5`, `body_type 1.2` …) — 피드백 루프가 조정
+* 통화: 문의 예산은 `fx_rates` 로 차량 통화(KRW)로 환산
+
+### METHOD 1 PROFILING (`profiling.py`)
+* 프로파일 벡터 = 최근성 감쇠(half-life 90일) 가중 평균 { 문의 벡터 ×1.0, 구매 차량 벡터 ×2.5, 피드백 차량 벡터 × score×lr }
+* 행동 지표: 문의/구매 수, 전환율, 평균 예산, 총 구매액, RFM 점수(recency/frequency/monetary), engagement
+* 이력 있는 고객을 spherical k-means 로 군집화 (k 자동 선택: silhouette, 단독 클러스터 방지), 라벨 예: `suv diesel | kia,hyundai | ~2019 | high-value`
+* 이력 없는 고객은 `cold-start` (문의가 들어오면 METHOD 3 가 가장 가까운 고객 클러스터를 배정)
+
+### AUTO AUCTION ANALYSIS (`auction.py`)
+* 판매 가능(`available`/`reserved`) 차량을 군집화, 클러스터별 가격 min/median/max, 연식 범위, 평균 주행, 대표 모델, 경매장 요약
+* 신규 출품 차량은 재클러스터링 없이 가장 가까운 클러스터에 즉시 배정(`add_vehicles`), 누적 건수가 임계치를 넘으면 재분석
+
+### METHOD 2 MATCHING (`matching.py`)
+* `score(cc, vc) = cos(centroid_cc, centroid_vc) + λ · learned_adjust[cc:vc]`
+* 고객 클러스터별 차량 클러스터 랭킹, 차량 클러스터별 고객 클러스터 랭킹 → 신규 출품 차량의 선제 타게팅(`recommend --vehicle`)
+
+### METHOD 3 TARGETING & SEARCHING (`targeting.py`)
+1. 문의 벡터와 고객 프로파일 벡터를 혼합(`profile_blend` 0.3)해 query 생성 — 빈약한 문의를 고객의 평소 선호로 보완
+2. 차량 클러스터 검색: cosine + 해당 고객 클러스터와의 학습 affinity 보너스 → 상위 `top_clusters`
+3. 클러스터 내 차량 랭킹: 예산·연식·주행·브랜드·차종·연료는 허용오차를 둔 **하드 제약**, 모델명/변속기/피드백 boost 는 가산점, 각 차량에 선택 사유 기록
+4. 모든 제약을 만족하는 차량이 없으면 `relaxed` 검색(유사도만)으로 후보 3대를 제시(기본적으로 전송은 하지 않음)
+5. DISPATCH: 문의 고객 + 같은 고객 profiling cluster 의 유사 멤버(`broadcast_min_similarity`)에게 한국어/영어 메시지 생성 → `Dispatcher` (기본 `OutboxDispatcher` → `outbox.jsonl`)
+
+### METHOD 4 FEEDBACK LOOP (`feedback.py`)
+| 이벤트 → score | 갱신 대상 |
+| --- | --- |
+| purchased +1.0 / quoted +0.6 / replied +0.4 / opened +0.1 / sent 0 / ignored −0.2 / rejected −0.6 | ① 고객 프로파일 벡터(차량 방향으로 이동/이탈, 클러스터 재배정) ② 고객×차량 클러스터 affinity (EMA) ③ 차량별 boost (반복 거절 차량 강등) ④ 벡터 공간 가중치(일치한 feature 그룹 강화/약화, [0.2, 3.0] 범위) |
+
+* 저장된 프로파일/centroid 는 가중치 변경 즉시 재가중되어 일관성 유지, 재클러스터링은 `needs_recluster()` 가 판단 (신규 차량 수, 피드백 수, 가중치 drift 20%)
+* `report()`: outcome 분포, positive/reply/conversion rate, 디스패치 precision@k, 클러스터별 성과, 추천 액션("클러스터 5 를 고객 클러스터 1 에 promote" 등)
+
+## LLM 문의 파싱 (선택)
+
+기본 파서는 규칙 기반(한국어/영어 브랜드·모델·연료·차종·예산(만원/$)·주행(만km)·수량·목적지 추출)이며 네트워크가 필요 없습니다.
+`anthropic` 을 설치하고 `ANTHROPIC_API_KEY` 를 설정한 뒤 `--llm`(또는 `AgentConfig.use_llm=True`)을 켜면 `crm_agent/llm.py` 의 `ClaudeInquiryParser` 가 Claude(`claude-opus-5-5`) 구조화 출력(`beta.messages.parse`, `output_format=InquiryExtraction`)으로 문의를 구조화합니다. 안전 분류기 거절 시 서버측 `fallbacks="default"` 가 적용되고, 그래도 실패하면 규칙 기반 파서로 자동 폴백합니다.
+
+## 설정 (`AgentConfig`, `config.json`)
+
+주요 항목: `customer_k` / `vehicle_k` (None = 자동), `k_min`/`k_max`, `recency_half_life_days`, `purchase_weight`, `profile_blend`, `top_clusters`, `top_vehicles`, `budget_tolerance`, `year_tolerance`, `mileage_tolerance`, `broadcast_to_cluster`, `broadcast_min_similarity`, `max_broadcast_recipients`, `dispatch_relaxed`, `feedback_lr`, `affinity_beta`, `affinity_lambda`, `weight_eta`, `recluster_new_vehicle_threshold`, `recluster_feedback_threshold`, `fx_rates`, `use_llm`, `llm_model`.
+
+## 테스트
+
+```bash
+pip install -e ".[dev]"
+pytest
+```
+
+## 로드맵
+* 메일/WhatsApp 발송 `Dispatcher` 구현 (현재는 `outbox.jsonl`)
+* 경매장 실데이터 수집기(auction feed ingestion) 및 낙찰가 예측 모델
+* 임베딩 모델 기반 텍스트 벡터화(현재 md5 해싱) 옵션

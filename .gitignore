@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.venv/
+# runtime workspaces (sample data under data/sample is committed)
+data/workspace*/
+data/demo*/
+*.jsonl.tmp
