@@ -244,6 +244,7 @@ class CRMAgent:
             affinity_adjust=self.state.affinity_adjust,
             vehicle_boost=self.state.vehicle_boost,
             dispatcher=self.dispatcher if dispatch else None,
+            build_dispatch=dispatch,
             now=self.now,
         )
         if result.dispatch is not None:
@@ -303,6 +304,13 @@ class CRMAgent:
             "needs_recluster_next": report.needs_recluster,
             "recommendations": report.recommendations,
         }
+
+    # --------------------------------------------------------- VECTOR GRAPH
+    def vector_graph(self, *, similar_k: int = 5):
+        """Snapshot of every METHOD as a vector graph (see crm_agent/graph/schema.py)."""
+        from .graph.builder import build_vector_graph
+
+        return build_vector_graph(self, similar_k=similar_k)
 
     def status(self) -> dict[str, Any]:
         cc, vc = self.state.customer_clusters, self.state.vehicle_clusters

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "crm-agent"
-version = "0.1.0"
+version = "0.2.0"
 description = "CRM agent for auto-auction vehicle sourcing: customer profiling, cluster matching, inquiry targeting/search and a feedback loop."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -17,6 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 llm = ["anthropic>=1.0"]
+graph = ["neo4j>=5.18"]
 dev = ["pytest>=7"]
 
 [project.scripts]

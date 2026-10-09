@@ -220,6 +220,106 @@ def cmd_import(agent: CRMAgent, args: argparse.Namespace) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- #
+# VECTOR GRAPH
+# --------------------------------------------------------------------------- #
+def _graph(agent: CRMAgent, args: argparse.Namespace):
+    if agent.state.customer_clusters is None or agent.state.vehicle_clusters is None:
+        print("note: no clusters yet - run `crm-agent cycle` (or profile + analyze) for a complete graph", file=sys.stderr)
+    return agent.vector_graph(similar_k=args.similar_k)
+
+
+def cmd_graph_schema(agent: CRMAgent, args: argparse.Namespace) -> int:
+    from .graph.neo4j import render_ddl
+    from .graph.render import render_markdown, render_mermaid, render_schema_json
+    from .graph.schema import SCHEMA
+
+    space = agent._ensure_space()
+    dim, sid = space.dim, space.fingerprint()
+    src = str(agent.ws.root)
+    text = {
+        "json": lambda: render_schema_json(SCHEMA, dim=dim, space_id=sid),
+        "cypher": lambda: render_ddl(SCHEMA, dim=dim, space_id=sid, source=src),
+        "mermaid": lambda: render_mermaid(SCHEMA) + "\n",
+        "markdown": lambda: render_markdown(SCHEMA, dim=dim, space_id=sid, source=src),
+    }[args.format]()
+    if args.out:
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(text, encoding="utf-8")
+        print(f"wrote {args.out}")
+    else:
+        sys.stdout.write(text)
+    return 0
+
+
+def cmd_graph_export(agent: CRMAgent, args: argparse.Namespace) -> int:
+    from .graph.neo4j import render_ddl
+    from .graph.render import render_schema_json
+
+    g = _graph(agent, args)
+    out = Path(args.out)
+    g.write_jsonl(out, precision=args.precision)
+    dim = g.dim or agent._ensure_space().dim
+    sid = g.space.key if g.space else None
+    (out / "schema.json").write_text(render_schema_json(g.schema, dim=dim, space_id=sid), encoding="utf-8")
+    (out / "schema.cypher").write_text(render_ddl(g.schema, dim=dim, space_id=sid, source=str(agent.ws.root)), encoding="utf-8")
+    report = g.validate()
+    summary = {"stats": g.stats(), "valid": report.ok, "errors": report.errors, "warnings": report.warnings, "notes": g.notes}
+    (out / "summary.json").write_text(_dump(summary) + "\n", encoding="utf-8")
+    print(_dump({"out": str(out), "files": sorted(p.name for p in out.iterdir()), "nodes": g.stats()["n_nodes"], "edges": g.stats()["n_edges"],
+                 "dim": dim, "space_id": sid, "valid": report.ok, "errors": len(report.errors), "warnings": report.warnings}))
+    return 0 if report.ok else 1
+
+
+def cmd_graph_validate(agent: CRMAgent, args: argparse.Namespace) -> int:
+    g = _graph(agent, args)
+    report = g.validate()
+    if args.json:
+        print(_dump({"valid": report.ok, "errors": report.errors, "warnings": report.warnings, "notes": g.notes}))
+    else:
+        st = g.stats()
+        print(f"[VECTOR GRAPH] {st['n_nodes']} nodes, {st['n_edges']} edges, dim={st['dim']} space={st['space_id']}")
+        print(f"  valid: {report.ok} ({len(report.errors)} errors, {len(report.warnings)} warnings, {len(g.notes)} skipped references)")
+        for e in report.errors[:50]:
+            print(f"  ERROR {e}")
+        for w in report.warnings:
+            print(f"  warn  {w}")
+        for n in g.notes[:20]:
+            print(f"  note  {n}")
+    return 0 if report.ok else 1
+
+
+def cmd_graph_stats(agent: CRMAgent, args: argparse.Namespace) -> int:
+    print(_dump(_graph(agent, args).stats()))
+    return 0
+
+
+def cmd_graph_push(agent: CRMAgent, args: argparse.Namespace) -> int:
+    import os
+
+    from .graph.neo4j import push_to_neo4j
+
+    password = args.password or os.environ.get("NEO4J_PASSWORD")
+    if not password:
+        print("graph push needs --password or NEO4J_PASSWORD", file=sys.stderr)
+        return 2
+    g = _graph(agent, args)
+    report = g.validate()
+    if not report.ok:
+        print(f"refusing to push an invalid graph ({len(report.errors)} errors) - run `crm-agent graph validate`", file=sys.stderr)
+        return 1
+    try:
+        counts = push_to_neo4j(g, args.uri, args.user, password, database=args.database, replace=args.replace, batch_size=args.batch_size)
+    except ImportError:
+        print('graph push needs the Neo4j driver: pip install -e ".[graph]"', file=sys.stderr)
+        return 2
+    except Exception as exc:  # connection / auth / Cypher errors from the driver
+        print(f"graph push failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    print(_dump(counts))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="crm-agent", description="CRM agent: profiling, matching, targeting & searching, feedback loop")
     p.add_argument("-w", "--workspace", default=str(DEFAULT_WORKSPACE), help="workspace directory (default: data/workspace)")
@@ -284,6 +384,35 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--purchases")
     s.add_argument("--feedback")
     s.set_defaults(func=cmd_import)
+
+    g = sub.add_parser("graph", help="VECTOR GRAPH: schema, export, validate, stats, push to Neo4j")
+    gsub = g.add_subparsers(dest="graph_command", required=True)
+
+    def _graph_opts(sp: argparse.ArgumentParser) -> argparse.ArgumentParser:
+        sp.add_argument("--similar-k", type=int, default=5, help="kNN SIMILAR_TO edges per vehicle / profile (0 = none)")
+        return sp
+
+    s = gsub.add_parser("schema", help="print the vector graph schema")
+    s.add_argument("--format", choices=["json", "cypher", "mermaid", "markdown"], default="json")
+    s.add_argument("--out")
+    s.set_defaults(func=cmd_graph_schema)
+
+    s = _graph_opts(gsub.add_parser("export", help="write nodes.jsonl, edges.jsonl, schema.json, schema.cypher, summary.json"))
+    s.add_argument("--out", required=True)
+    s.add_argument("--precision", type=int, default=6, help="decimal places for embeddings")
+    s.set_defaults(func=cmd_graph_export)
+
+    _graph_opts(gsub.add_parser("validate", help="build the graph and validate it against the schema")).set_defaults(func=cmd_graph_validate)
+    _graph_opts(gsub.add_parser("stats", help="node / edge / embedding counts")).set_defaults(func=cmd_graph_stats)
+
+    s = _graph_opts(gsub.add_parser("push", help="load the graph into Neo4j (pip install crm-agent[graph])"))
+    s.add_argument("--uri", default="neo4j://localhost:7687")
+    s.add_argument("--user", default="neo4j")
+    s.add_argument("--password", help="defaults to $NEO4J_PASSWORD")
+    s.add_argument("--database")
+    s.add_argument("--replace", action="store_true", help="delete existing nodes of schema labels first (snapshot load)")
+    s.add_argument("--batch-size", type=int, default=500)
+    s.set_defaults(func=cmd_graph_push)
     return p
 
 

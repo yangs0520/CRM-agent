@@ -246,6 +246,8 @@ class Dispatch(BaseModel):
 
 
 class TargetingResult(BaseModel):
+    search_id: str | None = None  # None only for results stored before search ids existed
+    space_id: str | None = None  # FeatureSpace.fingerprint() at search time
     inquiry_id: str
     customer_id: str
     customer_cluster_id: int | None

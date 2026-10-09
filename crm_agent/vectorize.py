@@ -18,6 +18,7 @@ Encoding rules
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from typing import Any, Iterable
 
@@ -131,6 +132,16 @@ class FeatureSpace:
 
     def group_slices(self) -> dict[str, slice]:
         return {g: slice(a, b) for g, a, b in self._layout}
+
+    def layout(self) -> list[tuple[str, int, int]]:
+        """(group, start, end) triples in vector order."""
+        return list(self._layout)
+
+    def fingerprint(self) -> str:
+        """Stable id of this exact coordinate system (layout, vocab, scaling stats, weights, FX)."""
+        self._check()
+        payload = json.dumps(self.to_dict(), sort_keys=True, ensure_ascii=True)
+        return "fs-" + hashlib.sha1(payload.encode("utf-8")).hexdigest()[:12]
 
     # ------------------------------------------------------------- currency
     def convert(self, amount: float | None, from_currency: str | None, to_currency: str | None) -> float | None:

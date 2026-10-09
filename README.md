@@ -28,6 +28,7 @@
 | **3. TARGETING & SEARCHING** | 문의 입력 → VECTORIZATION → 차량 cluster SEARCH → 고객 cluster 로 출력 전송 | `crm_agent/targeting.py` | `TargetingResult` (검색된 cluster, 차량 ranking, 사유), `Dispatch` (outbox) |
 | **4. FEEDBACK LOOP 관리** | 결과 → profile / affinity / 가중치 갱신, 재클러스터링 트리거, 지표 | `crm_agent/feedback.py` | `FeedbackReport` (전환율, precision@k, 추천 액션) |
 | 공통 | 벡터 공간 / 클러스터링 / 오케스트레이션 | `vectorize.py`, `clustering.py`, `agent.py` | `FeatureSpace`, spherical k-means, `CRMAgent` |
+| **VECTOR GRAPH** | METHOD 1~4 를 하나의 벡터 그래프로 | `crm_agent/graph/` | 스키마(노드 10 · 관계 18 · 벡터 인덱스 6), 검증, JSONL 내보내기, Neo4j DDL·적재 |
 
 ## 설치
 
@@ -36,6 +37,7 @@ Python 3.10+ / 의존성은 `numpy`, `pydantic` 두 개뿐입니다 (LLM 파싱�
 ```bash
 pip install -e .            # 핵심
 pip install -e ".[llm]"     # + anthropic (자유 텍스트 문의를 Claude 로 구조화)
+pip install -e ".[graph]"   # + neo4j 드라이버 (VECTOR GRAPH 를 Neo4j 로 적재)
 pip install -e ".[dev]"     # + pytest
 ```
 
@@ -139,6 +141,33 @@ agent.save()
 * 저장된 프로파일/centroid 는 가중치 변경 즉시 재가중되어 일관성 유지, 재클러스터링은 `needs_recluster()` 가 판단 (신규 차량 수, 피드백 수, 가중치 drift 20%)
 * `report()`: outcome 분포, positive/reply/conversion rate, 디스패치 precision@k, 클러스터별 성과, 추천 액션("클러스터 5 를 고객 클러스터 1 에 promote" 등)
 
+## VECTOR GRAPH schema
+
+METHOD 정의를 하나의 property graph 로 옮긴 스키마입니다. 전체 명세(다이어그램, 속성표, Neo4j DDL, METHOD 별 Cypher 예시)는 [`docs/vector_graph_schema.md`](docs/vector_graph_schema.md) 에 있고, 정의 원본은 `crm_agent/graph/schema.py` 입니다.
+
+```
+METHOD 1  (Customer)-[:HAS_PROFILE]->(CustomerProfile◆)-[:IN_CLUSTER]->(CustomerCluster◆)
+AUCTION   (Vehicle◆)-[:IN_CLUSTER]->(VehicleCluster◆),  (Vehicle)-[:SIMILAR_TO]->(Vehicle)
+METHOD 2  (CustomerCluster)-[:MATCHES {base_similarity, learned_adjustment⟳, score⟳, rank}]->(VehicleCluster)
+METHOD 3  (Customer)-[:MADE]->(Inquiry◆)-[:HAS_SEARCH]->(Search◆)-[:HIT]->(VehicleCluster)
+          (Search)-[:RANKED]->(Vehicle),  (Search)-[:PRODUCED]->(Dispatch)-[:SENT_TO]->(Customer)
+METHOD 4  (Customer)-[:GAVE]->(Feedback)-[:ABOUT]->(Vehicle),  (Feedback)-[:RESPONDS_TO]->(Dispatch)
+◆ embedding: 같은 EmbeddingSpace 좌표, 라벨별 cosine 벡터 인덱스   ⟳ METHOD 4 가 갱신하는 속성
+```
+
+* 모든 벡터 노드는 `space_id` 로 `EmbeddingSpace`(차원·그룹 레이아웃·가중치)에 묶이며, 피드백으로 가중치가 바뀐 뒤의 과거 검색 벡터는 stale 경고로 표시됩니다.
+* 재클러스터링으로 클러스터 번호가 바뀌므로, 현재 클러스터보다 오래된 검색·전송에는 클러스터 관계를 만들지 않습니다.
+* `VectorGraph.validate()` 가 라벨·속성 타입·필수값·벡터 차원·카디널리티·끊어진 관계를 검사합니다.
+
+```bash
+crm-agent -w data/demo graph validate                       # 스키마 검증
+crm-agent -w data/demo graph export --out data/demo/graph   # nodes.jsonl, edges.jsonl, schema.json, schema.cypher, summary.json
+crm-agent -w data/demo graph schema --format cypher         # 워크스페이스 차원으로 Neo4j DDL
+NEO4J_PASSWORD=... crm-agent -w data/demo graph push --uri neo4j://localhost:7687 --user neo4j --replace
+```
+
+`schema/vector_graph.schema.json`, `schema/vector_graph.cypher`, `docs/vector_graph_schema.md` 는 `python scripts/export_graph_schema.py` 로 생성되며, 테스트가 코드와의 일치를 확인합니다.
+
 ## LLM 문의 파싱 (선택)
 
 기본 파서는 규칙 기반(한국어/영어 브랜드·모델·연료·차종·예산(만원/$)·주행(만km)·수량·목적지 추출)이며 네트워크가 필요 없습니다.
@@ -159,3 +188,4 @@ pytest
 * 메일/WhatsApp 발송 `Dispatcher` 구현 (현재는 `outbox.jsonl`)
 * 경매장 실데이터 수집기(auction feed ingestion) 및 낙찰가 예측 모델
 * 임베딩 모델 기반 텍스트 벡터화(현재 md5 해싱) 옵션
+* 실제 Neo4j 인스턴스 대상 통합 테스트 (현재 DDL·질의는 Neo4j 공식 Cypher 파서로 구문 검사만 수행)

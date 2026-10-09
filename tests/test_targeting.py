@@ -40,6 +40,14 @@ def test_usd_budget_is_converted(agent):
     assert all(sv.price <= limit for sv in r.vehicles)
 
 
+def test_dry_run_creates_no_dispatch(agent):
+    _ready(agent)
+    q = make_inquiry("QT9", "C001", body_types=["suv"])
+    r = agent.target(q, dispatch=False)
+    assert r.vehicles and r.dispatch is None
+    assert agent.state.dispatches == [] and agent.ws.read_outbox() == []
+
+
 def test_relaxed_fallback_when_nothing_matches(agent):
     _ready(agent)
     q = make_inquiry("QT3", "C001", budget_max=1.0, year_min=2035)

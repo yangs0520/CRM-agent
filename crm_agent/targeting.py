@@ -344,8 +344,10 @@ class TargetingEngine:
         affinity_adjust: dict[str, float] | None = None,
         vehicle_boost: dict[str, float] | None = None,
         dispatcher: Dispatcher | None = None,
+        build_dispatch: bool = True,
         now: datetime,
     ) -> TargetingResult:
+        """Run METHOD 3. ``build_dispatch=False`` is a dry run: search only, no Dispatch record."""
         profile = profiles.get(inquiry.customer_id)
         query = self.build_query(inquiry, profile)
         cc_id = self.resolve_customer_cluster(query, profile, customer_clusters)
@@ -357,7 +359,7 @@ class TargetingEngine:
             relaxed = bool(picks)
 
         dispatch: Dispatch | None = None
-        if picks and (not relaxed or self.config.dispatch_relaxed):
+        if picks and build_dispatch and (not relaxed or self.config.dispatch_relaxed):
             recipient_ids = self.select_recipients(inquiry, query, cc_id, profiles, customer_clusters)
             originator = customers_by_id.get(inquiry.customer_id) or Customer(customer_id=inquiry.customer_id, name=inquiry.customer_id)
             vehicles_by_id = {v.vehicle_id: v for v in vehicles}
@@ -378,6 +380,8 @@ class TargetingEngine:
                 dispatcher.send(dispatch, recipients)
 
         return TargetingResult(
+            search_id=new_id("S"),
+            space_id=self.space.fingerprint(),
             inquiry_id=inquiry.inquiry_id,
             customer_id=inquiry.customer_id,
             customer_cluster_id=cc_id,

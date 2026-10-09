@@ -1,0 +1,1840 @@
+{
+  "version": "1.0.0",
+  "vector_property": "embedding",
+  "space_property": "space_id",
+  "similarity": "cosine",
+  "nodes": [
+    {
+      "label": "EmbeddingSpace",
+      "key": "space_id",
+      "method": "VECTORIZATION",
+      "description": "차량·문의·프로파일·클러스터·검색 벡터가 공유하는 좌표계(FeatureSpace). 모든 ◆embedding 은 이 공간의 좌표이고 노드의 space_id 로 연결됩니다.",
+      "properties": [
+        {
+          "name": "space_id",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "FeatureSpace.fingerprint(): 레이아웃·어휘·통계·가중치 해시"
+        },
+        {
+          "name": "dim",
+          "type": "integer",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "벡터 차원 = vector index 의 vector.dimensions"
+        },
+        {
+          "name": "groups",
+          "type": "string[]",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "feature group 순서"
+        },
+        {
+          "name": "group_start",
+          "type": "integer[]",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "group 별 시작 오프셋"
+        },
+        {
+          "name": "group_end",
+          "type": "integer[]",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "group 별 끝 오프셋 (exclusive)"
+        },
+        {
+          "name": "weights",
+          "type": "float[]",
+          "required": true,
+          "indexed": false,
+          "learned": true,
+          "description": "group 가중치"
+        },
+        {
+          "name": "base_currency",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "가격 차원의 기준 통화"
+        },
+        {
+          "name": "text_dims",
+          "type": "integer",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "텍스트 해싱 차원 수"
+        },
+        {
+          "name": "vocab_json",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "범주형 어휘 (JSON)"
+        },
+        {
+          "name": "numeric_stats_json",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "수치형 scaling 통계 p5/median/p95 (JSON)"
+        },
+        {
+          "name": "updated_at",
+          "type": "datetime",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": "에이전트 상태 갱신 시각"
+        }
+      ],
+      "vector": null
+    },
+    {
+      "label": "Customer",
+      "key": "customer_id",
+      "method": "METHOD_1",
+      "description": "CRM 고객(해외 딜러). METHOD 1 의 입력이자 METHOD 3 DISPATCH 의 수신자.",
+      "properties": [
+        {
+          "name": "customer_id",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "company",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "country",
+          "type": "string",
+          "required": false,
+          "indexed": true,
+          "learned": false,
+          "description": "ISO 국가 코드"
+        },
+        {
+          "name": "email",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "phone",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "channel",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "선호 발송 채널 (email, whatsapp …)"
+        },
+        {
+          "name": "language",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "메시지 언어 (ko, en …)"
+        },
+        {
+          "name": "tier",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": "영업 등급"
+        },
+        {
+          "name": "created_at",
+          "type": "datetime",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "notes",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        }
+      ],
+      "vector": null
+    },
+    {
+      "label": "CustomerProfile",
+      "key": "customer_id",
+      "method": "METHOD_1",
+      "description": "METHOD 1 PROFILING 결과: 문의·구매·피드백 벡터의 최근성 가중 평균 + RFM 지표.",
+      "properties": [
+        {
+          "name": "customer_id",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "space_id",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": "embedding 이 계산된 EmbeddingSpace.space_id"
+        },
+        {
+          "name": "has_history",
+          "type": "boolean",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "문의·구매·피드백 이력 존재 여부"
+        },
+        {
+          "name": "n_inquiries",
+          "type": "integer",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "n_purchases",
+          "type": "integer",
+          "required": true,
+          "indexed": false,
+          "learned": true,
+          "description": ""
+        },
+        {
+          "name": "conversion_rate",
+          "type": "float",
+          "required": true,
+          "indexed": false,
+          "learned": true,
+          "description": "구매 수 / 문의 수"
+        },
+        {
+          "name": "avg_budget",
+          "type": "float",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "total_spend",
+          "type": "float",
+          "required": true,
+          "indexed": false,
+          "learned": true,
+          "description": ""
+        },
+        {
+          "name": "last_active",
+          "type": "datetime",
+          "required": false,
+          "indexed": false,
+          "learned": true,
+          "description": ""
+        },
+        {
+          "name": "recency_score",
+          "type": "float",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "0..1"
+        },
+        {
+          "name": "frequency_score",
+          "type": "float",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "0..1"
+        },
+        {
+          "name": "monetary_score",
+          "type": "float",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "0..1"
+        },
+        {
+          "name": "engagement_score",
+          "type": "float",
+          "required": true,
+          "indexed": true,
+          "learned": false,
+          "description": "0.4·R + 0.3·F + 0.3·M"
+        },
+        {
+          "name": "top_makes",
+          "type": "string[]",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "top_body_types",
+          "type": "string[]",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "top_fuels",
+          "type": "string[]",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "country",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "segment_label",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": "소속 고객 클러스터 라벨 또는 cold-start"
+        },
+        {
+          "name": "updated_at",
+          "type": "datetime",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        }
+      ],
+      "vector": {
+        "property": "embedding",
+        "index_name": "customer_profile_embedding",
+        "similarity": "cosine",
+        "required": false,
+        "learned": true,
+        "source": "ProfilingEngine.build_profiles → FeedbackLoop.apply",
+        "description": "이력이 없는 cold-start 고객은 embedding 이 없습니다. 피드백마다 차량 방향으로 이동합니다."
+      }
+    },
+    {
+      "label": "CustomerCluster",
+      "key": "cluster_key",
+      "method": "METHOD_1",
+      "description": "고객 profiling cluster (spherical k-means). embedding = 단위 centroid.",
+      "properties": [
+        {
+          "name": "cluster_key",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "'CC{cluster_id}' — 현재 클러스터링 내에서 유일"
+        },
+        {
+          "name": "cluster_id",
+          "type": "integer",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "클러스터 번호 (재클러스터링 시 다시 매김)"
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "사람이 읽는 라벨"
+        },
+        {
+          "name": "space_id",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": "embedding 이 계산된 EmbeddingSpace.space_id"
+        },
+        {
+          "name": "size",
+          "type": "integer",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "멤버 수"
+        },
+        {
+          "name": "quality",
+          "type": "float",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": "클러스터 집합의 silhouette (cosine)"
+        },
+        {
+          "name": "created_at",
+          "type": "datetime",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "클러스터링 실행 시각 (generation)"
+        },
+        {
+          "name": "avg_engagement",
+          "type": "float",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "avg_monetary",
+          "type": "float",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "avg_budget",
+          "type": "float",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "conversion_rate",
+          "type": "float",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "countries",
+          "type": "string[]",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "top_makes",
+          "type": "string[]",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "top_body_types",
+          "type": "string[]",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "top_fuels",
+          "type": "string[]",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "summary_json",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": "전체 요약 (JSON)"
+        }
+      ],
+      "vector": {
+        "property": "embedding",
+        "index_name": "customer_cluster_embedding",
+        "similarity": "cosine",
+        "required": true,
+        "learned": false,
+        "source": "ProfilingEngine.cluster_profiles",
+        "description": "L2 정규화된 centroid"
+      }
+    },
+    {
+      "label": "Vehicle",
+      "key": "vehicle_id",
+      "method": "AUCTION",
+      "description": "오토옥션 출품 차량(lot). embedding = VECTORIZATION(FeatureSpace.transform_vehicle).",
+      "properties": [
+        {
+          "name": "vehicle_id",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "space_id",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": "embedding 이 계산된 EmbeddingSpace.space_id"
+        },
+        {
+          "name": "make",
+          "type": "string",
+          "required": true,
+          "indexed": true,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "model",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "year",
+          "type": "integer",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "mileage_km",
+          "type": "float",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "price",
+          "type": "float",
+          "required": true,
+          "indexed": true,
+          "learned": false,
+          "description": "예상가/낙찰가"
+        },
+        {
+          "name": "currency",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "fuel",
+          "type": "string",
+          "required": false,
+          "indexed": true,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "transmission",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "body_type",
+          "type": "string",
+          "required": false,
+          "indexed": true,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "displacement_cc",
+          "type": "float",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "color",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "drive",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "grade",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": "경매 평가 등급"
+        },
+        {
+          "name": "auction_house",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "lot_no",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "auction_date",
+          "type": "date",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "required": true,
+          "indexed": true,
+          "learned": true,
+          "description": "available | reserved | sold | withdrawn"
+        },
+        {
+          "name": "tags",
+          "type": "string[]",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "feedback_boost",
+          "type": "float",
+          "required": true,
+          "indexed": false,
+          "learned": true,
+          "description": "차량별 학습 가산점 [-0.5, 0.5]"
+        }
+      ],
+      "vector": {
+        "property": "embedding",
+        "index_name": "vehicle_embedding",
+        "similarity": "cosine",
+        "required": true,
+        "learned": false,
+        "source": "FeatureSpace.transform_vehicle",
+        "description": ""
+      }
+    },
+    {
+      "label": "VehicleCluster",
+      "key": "cluster_key",
+      "method": "AUCTION",
+      "description": "AUTO AUCTION ANALYSIS 차량 cluster. embedding = 단위 centroid.",
+      "properties": [
+        {
+          "name": "cluster_key",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "'VC{cluster_id}' — 현재 클러스터링 내에서 유일"
+        },
+        {
+          "name": "cluster_id",
+          "type": "integer",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "클러스터 번호 (재클러스터링 시 다시 매김)"
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "사람이 읽는 라벨"
+        },
+        {
+          "name": "space_id",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": "embedding 이 계산된 EmbeddingSpace.space_id"
+        },
+        {
+          "name": "size",
+          "type": "integer",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "멤버 수"
+        },
+        {
+          "name": "quality",
+          "type": "float",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": "클러스터 집합의 silhouette (cosine)"
+        },
+        {
+          "name": "created_at",
+          "type": "datetime",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "클러스터링 실행 시각 (generation)"
+        },
+        {
+          "name": "price_median",
+          "type": "float",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "price_min",
+          "type": "float",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "price_max",
+          "type": "float",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "year_median",
+          "type": "float",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "year_min",
+          "type": "integer",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "year_max",
+          "type": "integer",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "mileage_mean",
+          "type": "float",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "top_makes",
+          "type": "string[]",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "top_models",
+          "type": "string[]",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "top_body_types",
+          "type": "string[]",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "top_fuels",
+          "type": "string[]",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "auction_houses",
+          "type": "string[]",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "summary_json",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": "전체 요약 (JSON)"
+        }
+      ],
+      "vector": {
+        "property": "embedding",
+        "index_name": "vehicle_cluster_embedding",
+        "similarity": "cosine",
+        "required": true,
+        "learned": false,
+        "source": "AuctionAnalyzer.analyze",
+        "description": "L2 정규화된 centroid"
+      }
+    },
+    {
+      "label": "Inquiry",
+      "key": "inquiry_id",
+      "method": "METHOD_3",
+      "description": "고객 INQUIRY 입력 정보. embedding = VECTORIZATION(FeatureSpace.transform_inquiry).",
+      "properties": [
+        {
+          "name": "inquiry_id",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "customer_id",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "space_id",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": "embedding 이 계산된 EmbeddingSpace.space_id"
+        },
+        {
+          "name": "created_at",
+          "type": "datetime",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "makes",
+          "type": "string[]",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "models",
+          "type": "string[]",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "year_min",
+          "type": "integer",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "year_max",
+          "type": "integer",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "budget_min",
+          "type": "float",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "budget_max",
+          "type": "float",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "currency",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "mileage_max",
+          "type": "float",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "fuels",
+          "type": "string[]",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "transmissions",
+          "type": "string[]",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "body_types",
+          "type": "string[]",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "quantity",
+          "type": "integer",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "destination_country",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "text",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": "원문"
+        },
+        {
+          "name": "source",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "email | whatsapp | web | rules | llm …"
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "required": true,
+          "indexed": true,
+          "learned": false,
+          "description": "new | processed | closed"
+        }
+      ],
+      "vector": {
+        "property": "embedding",
+        "index_name": "inquiry_embedding",
+        "similarity": "cosine",
+        "required": false,
+        "learned": false,
+        "source": "FeatureSpace.transform_inquiry",
+        "description": "조건이 하나도 없는 문의는 embedding 이 없습니다."
+      }
+    },
+    {
+      "label": "Search",
+      "key": "search_id",
+      "method": "METHOD_3",
+      "description": "METHOD 3 실행 1회. embedding = 문의 벡터와 고객 프로파일을 혼합한 query 벡터.",
+      "properties": [
+        {
+          "name": "search_id",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "inquiry_id",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "customer_id",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "space_id",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": "embedding 이 계산된 EmbeddingSpace.space_id — 검색 당시 공간; 현재 EmbeddingSpace 와 다르면 stale"
+        },
+        {
+          "name": "created_at",
+          "type": "datetime",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "relaxed",
+          "type": "boolean",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "하드 제약을 모두 만족한 차량이 없어 유사도만으로 고른 결과"
+        },
+        {
+          "name": "n_cluster_hits",
+          "type": "integer",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "n_results",
+          "type": "integer",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        }
+      ],
+      "vector": {
+        "property": "embedding",
+        "index_name": "search_embedding",
+        "similarity": "cosine",
+        "required": false,
+        "learned": false,
+        "source": "TargetingEngine.build_query",
+        "description": "검색 당시 공간의 좌표 — space_id 가 현재와 다르면 stale 입니다."
+      }
+    },
+    {
+      "label": "Dispatch",
+      "key": "dispatch_id",
+      "method": "METHOD_3",
+      "description": "출력 정보 전송: 문의 고객 + 같은 고객 profiling cluster 의 유사 멤버에게 보낸 메시지.",
+      "properties": [
+        {
+          "name": "dispatch_id",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "inquiry_id",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "channel",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "subject",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "message",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "created_at",
+          "type": "datetime",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "n_recipients",
+          "type": "integer",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "n_vehicles",
+          "type": "integer",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        }
+      ],
+      "vector": null
+    },
+    {
+      "label": "Feedback",
+      "key": "event_id",
+      "method": "METHOD_4",
+      "description": "결과 이벤트. score 가 프로파일·affinity·차량 boost·가중치를 갱신합니다.",
+      "properties": [
+        {
+          "name": "event_id",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "customer_id",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "outcome",
+          "type": "string",
+          "required": true,
+          "indexed": true,
+          "learned": false,
+          "description": "sent | opened | replied | quoted | purchased | rejected | ignored"
+        },
+        {
+          "name": "score",
+          "type": "float",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "유효 점수 [-1, 1]"
+        },
+        {
+          "name": "explicit_score",
+          "type": "float",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": "수동 지정 점수 (있을 때만)"
+        },
+        {
+          "name": "vehicle_id",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "dispatch_id",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "inquiry_id",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "note",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "created_at",
+          "type": "datetime",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        }
+      ],
+      "vector": null
+    }
+  ],
+  "edges": [
+    {
+      "type": "HAS_PROFILE",
+      "source": "Customer",
+      "target": "CustomerProfile",
+      "method": "METHOD_1",
+      "cardinality": "1:1",
+      "description": "고객의 현재 프로파일",
+      "properties": [],
+      "merge_key": null
+    },
+    {
+      "type": "IN_CLUSTER",
+      "source": "CustomerProfile",
+      "target": "CustomerCluster",
+      "method": "METHOD_1",
+      "cardinality": "N:1",
+      "description": "프로파일이 속한 고객 profiling cluster",
+      "properties": [
+        {
+          "name": "similarity",
+          "type": "float",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "cosine(embedding, centroid)"
+        }
+      ],
+      "merge_key": null
+    },
+    {
+      "type": "PURCHASED",
+      "source": "Customer",
+      "target": "Vehicle",
+      "method": "METHOD_1",
+      "cardinality": "N:M",
+      "description": "구매 이력 (프로파일 벡터에 purchase_weight 로 반영)",
+      "properties": [
+        {
+          "name": "purchase_id",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "price",
+          "type": "float",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "purchased_at",
+          "type": "datetime",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        }
+      ],
+      "merge_key": "purchase_id"
+    },
+    {
+      "type": "SIMILAR_TO",
+      "source": "CustomerProfile",
+      "target": "CustomerProfile",
+      "method": "METHOD_1",
+      "cardinality": "N:M",
+      "description": "프로파일 kNN (top-k 유사 고객)",
+      "properties": [
+        {
+          "name": "similarity",
+          "type": "float",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "cosine"
+        },
+        {
+          "name": "rank",
+          "type": "integer",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "1 = 가장 유사"
+        }
+      ],
+      "merge_key": null
+    },
+    {
+      "type": "IN_CLUSTER",
+      "source": "Vehicle",
+      "target": "VehicleCluster",
+      "method": "AUCTION",
+      "cardinality": "N:1",
+      "description": "차량이 속한 차량 cluster",
+      "properties": [
+        {
+          "name": "similarity",
+          "type": "float",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "cosine(embedding, centroid)"
+        }
+      ],
+      "merge_key": null
+    },
+    {
+      "type": "SIMILAR_TO",
+      "source": "Vehicle",
+      "target": "Vehicle",
+      "method": "AUCTION",
+      "cardinality": "N:M",
+      "description": "차량 kNN (대체 매물 추천)",
+      "properties": [
+        {
+          "name": "similarity",
+          "type": "float",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "cosine"
+        },
+        {
+          "name": "rank",
+          "type": "integer",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "1 = 가장 유사"
+        }
+      ],
+      "merge_key": null
+    },
+    {
+      "type": "MATCHES",
+      "source": "CustomerCluster",
+      "target": "VehicleCluster",
+      "method": "METHOD_2",
+      "cardinality": "N:M",
+      "description": "score = cos(centroid, centroid) + λ·learned_adjustment. rank 는 고객 클러스터 기준 순위",
+      "properties": [
+        {
+          "name": "base_similarity",
+          "type": "float",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "centroid cosine"
+        },
+        {
+          "name": "learned_adjustment",
+          "type": "float",
+          "required": true,
+          "indexed": false,
+          "learned": true,
+          "description": "피드백 EMA [-1, 1]"
+        },
+        {
+          "name": "score",
+          "type": "float",
+          "required": true,
+          "indexed": false,
+          "learned": true,
+          "description": ""
+        },
+        {
+          "name": "rank",
+          "type": "integer",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "1 = 이 고객 클러스터에 가장 잘 맞는 차량 클러스터"
+        }
+      ],
+      "merge_key": null
+    },
+    {
+      "type": "MADE",
+      "source": "Customer",
+      "target": "Inquiry",
+      "method": "METHOD_3",
+      "cardinality": "1:N",
+      "description": "고객이 보낸 문의",
+      "properties": [],
+      "merge_key": null
+    },
+    {
+      "type": "HAS_SEARCH",
+      "source": "Inquiry",
+      "target": "Search",
+      "method": "METHOD_3",
+      "cardinality": "1:N",
+      "description": "문의에 대한 TARGETING & SEARCHING 실행",
+      "properties": [],
+      "merge_key": null
+    },
+    {
+      "type": "FOR_SEGMENT",
+      "source": "Search",
+      "target": "CustomerCluster",
+      "method": "METHOD_3",
+      "cardinality": "N:1",
+      "description": "검색 대상 고객 profiling cluster (문의 고객의 클러스터 또는 query 최근접)",
+      "properties": [],
+      "merge_key": null
+    },
+    {
+      "type": "HIT",
+      "source": "Search",
+      "target": "VehicleCluster",
+      "method": "METHOD_3",
+      "cardinality": "N:M",
+      "description": "query 벡터로 검색된 차량 cluster (top_clusters)",
+      "properties": [
+        {
+          "name": "rank",
+          "type": "integer",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "similarity",
+          "type": "float",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "cosine(query, centroid)"
+        },
+        {
+          "name": "affinity_bonus",
+          "type": "float",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "λ·learned_adjustment"
+        },
+        {
+          "name": "score",
+          "type": "float",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        }
+      ],
+      "merge_key": null
+    },
+    {
+      "type": "RANKED",
+      "source": "Search",
+      "target": "Vehicle",
+      "method": "METHOD_3",
+      "cardinality": "N:M",
+      "description": "클러스터 내 차량 랭킹 결과",
+      "properties": [
+        {
+          "name": "rank",
+          "type": "integer",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        },
+        {
+          "name": "score",
+          "type": "float",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "similarity + boost + 0.1·cluster score (+ 모델/변속기 가산)"
+        },
+        {
+          "name": "similarity",
+          "type": "float",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "cosine(query, vehicle)"
+        },
+        {
+          "name": "boost",
+          "type": "float",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "feedback_boost 적용값"
+        },
+        {
+          "name": "reasons",
+          "type": "string[]",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": "선정 사유"
+        },
+        {
+          "name": "relaxed",
+          "type": "boolean",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        }
+      ],
+      "merge_key": null
+    },
+    {
+      "type": "PRODUCED",
+      "source": "Search",
+      "target": "Dispatch",
+      "method": "METHOD_3",
+      "cardinality": "1:1",
+      "description": "검색 결과로 만든 전송",
+      "properties": [],
+      "merge_key": null
+    },
+    {
+      "type": "TO_SEGMENT",
+      "source": "Dispatch",
+      "target": "CustomerCluster",
+      "method": "METHOD_3",
+      "cardinality": "N:1",
+      "description": "전송 대상 고객 profiling cluster",
+      "properties": [],
+      "merge_key": null
+    },
+    {
+      "type": "SENT_TO",
+      "source": "Dispatch",
+      "target": "Customer",
+      "method": "METHOD_3",
+      "cardinality": "N:M",
+      "description": "수신 고객",
+      "properties": [
+        {
+          "name": "position",
+          "type": "integer",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "수신자 순서 (1 = 문의 고객)"
+        },
+        {
+          "name": "is_originator",
+          "type": "boolean",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        }
+      ],
+      "merge_key": null
+    },
+    {
+      "type": "OFFERS",
+      "source": "Dispatch",
+      "target": "Vehicle",
+      "method": "METHOD_3",
+      "cardinality": "N:M",
+      "description": "전송에 포함된 차량",
+      "properties": [
+        {
+          "name": "rank",
+          "type": "integer",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": ""
+        }
+      ],
+      "merge_key": null
+    },
+    {
+      "type": "GAVE",
+      "source": "Customer",
+      "target": "Feedback",
+      "method": "METHOD_4",
+      "cardinality": "1:N",
+      "description": "피드백을 준 고객",
+      "properties": [],
+      "merge_key": null
+    },
+    {
+      "type": "ABOUT",
+      "source": "Feedback",
+      "target": "Vehicle",
+      "method": "METHOD_4",
+      "cardinality": "N:1",
+      "description": "피드백 대상 차량",
+      "properties": [],
+      "merge_key": null
+    },
+    {
+      "type": "RESPONDS_TO",
+      "source": "Feedback",
+      "target": "Dispatch",
+      "method": "METHOD_4",
+      "cardinality": "N:1",
+      "description": "피드백이 응답한 전송",
+      "properties": [],
+      "merge_key": null
+    },
+    {
+      "type": "FOR_INQUIRY",
+      "source": "Feedback",
+      "target": "Inquiry",
+      "method": "METHOD_4",
+      "cardinality": "N:1",
+      "description": "피드백이 속한 문의",
+      "properties": [],
+      "merge_key": null
+    }
+  ],
+  "queries": [
+    {
+      "name": "segment_roster",
+      "method": "METHOD_1",
+      "title": "고객 profiling cluster 의 멤버와 프로파일",
+      "cypher": "MATCH (c:Customer)-[:HAS_PROFILE]->(p:CustomerProfile)-[:IN_CLUSTER]->(cc:CustomerCluster {cluster_key: $cluster_key})\nRETURN c.customer_id, c.name, c.country, p.engagement_score, p.conversion_rate\nORDER BY p.engagement_score DESC",
+      "params": [
+        "cluster_key"
+      ]
+    },
+    {
+      "name": "nearest_segment",
+      "method": "METHOD_1",
+      "title": "새 프로파일 벡터에 가장 가까운 고객 클러스터 (벡터 인덱스)",
+      "cypher": "CALL db.index.vector.queryNodes('customer_cluster_embedding', 1, $embedding)\nYIELD node AS cc, score\nRETURN cc.cluster_key, cc.name, score",
+      "params": [
+        "embedding"
+      ]
+    },
+    {
+      "name": "similar_lots",
+      "method": "AUCTION",
+      "title": "판매 가능한 유사 차량 (SIMILAR_TO kNN)",
+      "cypher": "MATCH (v:Vehicle {vehicle_id: $vehicle_id})-[s:SIMILAR_TO]->(other:Vehicle)\nWHERE other.status = 'available'\nRETURN other.vehicle_id, other.make, other.model, other.year, other.price, s.similarity\nORDER BY s.rank",
+      "params": [
+        "vehicle_id"
+      ]
+    },
+    {
+      "name": "segment_best_vehicle_clusters",
+      "method": "METHOD_2",
+      "title": "고객 클러스터에 가장 잘 맞는 차량 클러스터",
+      "cypher": "MATCH (cc:CustomerCluster {cluster_key: $cluster_key})-[m:MATCHES]->(vc:VehicleCluster)\nRETURN vc.cluster_key, vc.name, m.base_similarity, m.learned_adjustment, m.score\nORDER BY m.score DESC\nLIMIT 3",
+      "params": [
+        "cluster_key"
+      ]
+    },
+    {
+      "name": "segments_for_new_lot",
+      "method": "METHOD_2",
+      "title": "신규 출품 차량을 알릴 고객 클러스터 (역방향 매칭)",
+      "cypher": "MATCH (v:Vehicle {vehicle_id: $vehicle_id})\nCALL db.index.vector.queryNodes('customer_cluster_embedding', 3, v.embedding)\nYIELD node AS cc, score\nRETURN cc.cluster_key, cc.name, score",
+      "params": [
+        "vehicle_id"
+      ]
+    },
+    {
+      "name": "inquiry_vector_search",
+      "method": "METHOD_3",
+      "title": "문의 query 벡터 → 차량 cluster 검색 → 제약 조건 내 차량 랭킹",
+      "cypher": "CALL db.index.vector.queryNodes('vehicle_cluster_embedding', $top_clusters, $query)\nYIELD node AS vc, score AS cluster_sim\nOPTIONAL MATCH (:CustomerCluster {cluster_key: $segment})-[m:MATCHES]->(vc)\nWITH vc, cluster_sim + $affinity_lambda * coalesce(m.learned_adjustment, 0.0) AS cluster_score\nMATCH (v:Vehicle)-[:IN_CLUSTER]->(vc)\nWHERE v.status = 'available'\n  AND ($budget_max IS NULL OR v.price <= $budget_max * 1.1)\n  AND ($year_min IS NULL OR v.year >= $year_min - 1)\n  AND ($mileage_max IS NULL OR v.mileage_km <= $mileage_max * 1.15)\nWITH v, cluster_score, vector.similarity.cosine(v.embedding, $query) AS sim\nRETURN v.vehicle_id, v.make, v.model, v.year, v.price,\n       sim + v.feedback_boost + 0.1 * cluster_score AS score\nORDER BY score DESC\nLIMIT $top_vehicles",
+      "params": [
+        "query",
+        "segment",
+        "top_clusters",
+        "affinity_lambda",
+        "budget_max",
+        "year_min",
+        "mileage_max",
+        "top_vehicles"
+      ]
+    },
+    {
+      "name": "dispatch_audience",
+      "method": "METHOD_3",
+      "title": "검색 결과를 받을 고객 profiling cluster 멤버 (query 와 유사한 순)",
+      "cypher": "MATCH (s:Search {search_id: $search_id})-[:FOR_SEGMENT]->(cc:CustomerCluster)\nMATCH (c:Customer)-[:HAS_PROFILE]->(p:CustomerProfile)-[:IN_CLUSTER]->(cc)\nWITH c, vector.similarity.cosine(p.embedding, s.embedding) AS sim\nWHERE sim >= $min_similarity\nRETURN c.customer_id, c.name, c.channel, sim\nORDER BY sim DESC\nLIMIT $max_recipients",
+      "params": [
+        "search_id",
+        "min_similarity",
+        "max_recipients"
+      ]
+    },
+    {
+      "name": "learned_affinity",
+      "method": "METHOD_4",
+      "title": "피드백으로 본 고객 클러스터 × 차량 클러스터 성과",
+      "cypher": "MATCH (c:Customer)-[:GAVE]->(f:Feedback)-[:ABOUT]->(v:Vehicle)-[:IN_CLUSTER]->(vc:VehicleCluster)\nMATCH (c)-[:HAS_PROFILE]->(:CustomerProfile)-[:IN_CLUSTER]->(cc:CustomerCluster)\nRETURN cc.cluster_key, vc.cluster_key, count(f) AS events, avg(f.score) AS mean_score\nORDER BY mean_score DESC",
+      "params": []
+    },
+    {
+      "name": "dispatch_precision",
+      "method": "METHOD_4",
+      "title": "전송별 precision: 보낸 (고객, 차량) 쌍 중 긍정 피드백 비율",
+      "cypher": "MATCH (d:Dispatch)-[:SENT_TO]->(c:Customer)\nMATCH (d)-[:OFFERS]->(v:Vehicle)\nOPTIONAL MATCH (c)-[:GAVE]->(f:Feedback)-[:ABOUT]->(v)\nWITH d, c, v, max(f.score) AS best\nRETURN d.dispatch_id, count(*) AS offered, sum(CASE WHEN best > 0 THEN 1 ELSE 0 END) AS positive",
+      "params": []
+    },
+    {
+      "name": "stale_embeddings",
+      "method": "VECTORIZATION",
+      "title": "현재 EmbeddingSpace 와 다른 공간에서 계산된 벡터 (재계산 대상)",
+      "cypher": "MATCH (es:EmbeddingSpace)\nMATCH (n)\nWHERE n.space_id IS NOT NULL AND n.space_id <> es.space_id\nRETURN labels(n) AS labels, count(*) AS stale",
+      "params": []
+    }
+  ],
+  "methods": {
+    "METHOD_1": "METHOD 1 · PROFILING",
+    "AUCTION": "AUTO AUCTION ANALYSIS",
+    "METHOD_2": "METHOD 2 · MATCHING",
+    "METHOD_3": "METHOD 3 · TARGETING & SEARCHING",
+    "METHOD_4": "METHOD 4 · FEEDBACK LOOP",
+    "VECTORIZATION": "VECTORIZATION · 공유 벡터 공간"
+  },
+  "embedding_space": {
+    "property": "embedding",
+    "space_property": "space_id",
+    "similarity": "cosine",
+    "dimensions": 54,
+    "space_id": "fs-64694e712dd3"
+  },
+  "learned_by_feedback": [
+    "EmbeddingSpace.weights",
+    "CustomerProfile.embedding",
+    "CustomerProfile.n_purchases",
+    "CustomerProfile.conversion_rate",
+    "CustomerProfile.total_spend",
+    "CustomerProfile.last_active",
+    "Vehicle.status",
+    "Vehicle.feedback_boost",
+    "MATCHES.learned_adjustment",
+    "MATCHES.score"
+  ]
+}
