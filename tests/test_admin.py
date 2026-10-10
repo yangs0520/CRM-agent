@@ -66,6 +66,7 @@ def test_screen_shows_and_changes_the_markup(server, sample_ws):
     assert resp.status == 200 and "제시용 가산 비율" in page and 'value="1.25"' in page
     assert "default-src 'none'" in resp.getheader("Content-Security-Policy")
     assert "자사 낙찰" in page and "예측 낙찰가" in page and "희망가" in page and "₩2,500만" in page
+    assert "자사 매입" in page and "매입가 × 1.25" in page and "판매 완료" in page
 
     # no CSRF token -> refused, nothing changes
     resp, _ = _request(server, "POST", "/settings/offer-markup", urlencode({"offer_markup": "1.4"}))

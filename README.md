@@ -178,7 +178,7 @@ result.mode_used, result.groups, result.clusters, result.reason
 3. 클러스터 내 차량 랭킹: 예산·연식·주행·브랜드·차종·연료는 허용오차를 둔 **하드 제약**, 모델명/변속기/피드백 boost 는 가산점, 각 차량에 선택 사유 기록
 4. 모든 제약을 만족하는 차량이 없으면 `relaxed` 검색(유사도만)으로 후보 3대를 제시(기본적으로 전송은 하지 않음)
 5. DISPATCH: 문의 고객 + 같은 고객 profiling cluster 의 유사 멤버(`broadcast_min_similarity`)에게 한국어/영어 메시지 생성 → `Dispatcher` (기본 `OutboxDispatcher` → `outbox.jsonl`)
-   * 메시지의 가격은 **제시 가격 = 적용 가격 × 제시용 가산 비율**(`offer_markup`, 기본 1.25, 1만원 단위 올림)만 표시합니다. 적용 가격은 경매 결과로 정합니다: 자사 낙찰 = 낙찰가, 경매 전 = 예측 낙찰가(`price`), 유찰 = 희망가(`reserve_price`). 타인 낙찰 차량은 제시하지 않습니다. 예산도 제시 가격과 비교합니다. 시작가·낙찰가 원값은 보내지 않습니다(PRD D4).
+   * 메시지의 가격은 **제시 가격 = 적용 가격 × 제시용 가산 비율**(`offer_markup`, 기본 1.25, 1만원 단위 올림)만 표시합니다. 적용 가격은 차량 상태(`auction_result`)로 정합니다: 자사 낙찰 = 낙찰가, 경매 전 = 예측 낙찰가(`price`), 유찰 = 희망가(`reserve_price`), 자사 매입(경매 밖) = 매입가(`transaction_price`). 타인 낙찰·판매 완료 차량은 제시하지 않습니다. 희망가와 자사 낙찰 여부는 수집기가 확인합니다. 예산도 제시 가격과 비교합니다. 시작가·낙찰가 원값은 보내지 않습니다(PRD D4).
    * 가산 비율은 관리 화면에서 바꿉니다: `crm-agent -w <ws> admin` → http://127.0.0.1:8765 ([화면](docs/admin_screen.png)). 1.00~3.00 만 허용하고, 변경자·메모와 함께 `admin_log.jsonl` 에 남습니다. 화면은 루프백 주소에만 열리며(다른 곳에서는 SSH 터널), 실행 중인 에이전트는 다음 검색 전에 새 값을 읽고 옛 값으로 덮어쓰지 않습니다.
 
 ### METHOD 4 FEEDBACK LOOP (`feedback.py`)

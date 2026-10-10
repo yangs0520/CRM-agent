@@ -140,6 +140,10 @@ def test_offer_price_by_auction_result():
     assert offer_price(make_vehicle(auction_result="passed"), cfg) is None  # no asking price
     # 타인 낙찰: never offered, whatever its hammer price
     assert offer_price(make_vehicle(hammer_price=18_000_000, auction_result="sold_other"), cfg) is None
+    # 자사 매입 (bought outside an auction): 매입가 × 1.25 / 판매 완료: never offered (Q16)
+    assert offer_price(make_vehicle(price=19_000_000, transaction_price=17_600_000, auction_result="purchased"), cfg) == 22_000_000
+    assert offer_price(make_vehicle(auction_result="purchased"), cfg) is None
+    assert offer_price(make_vehicle(price=19_000_000, transaction_price=21_000_000, auction_result="sold"), cfg) is None
     assert offer_price(make_vehicle(price=10_001, currency="USD"), cfg) == 12_502
     assert offer_price(make_vehicle(price=20_000_000), AgentConfig(offer_markup=1.3)) == 26_000_000
     for bad in (0.9, 3.5):

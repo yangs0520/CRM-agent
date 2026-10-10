@@ -35,12 +35,14 @@ _MAX_FORM_BYTES = 4096
 _EXAMPLE_KRW = 20_000_000.0
 _WRITE_LOCK = threading.Lock()  # one settings write at a time (read-modify-write of config.json)
 
-# 차량 상태 -> 적용 가격 (PRD D4)
-OFFER_RULES: list[tuple[str, str]] = [
+# 차량 상태 -> 적용 가격 (PRD D4); None = never offered
+OFFER_RULES: list[tuple[str, str | None]] = [
     ("자사 낙찰", "낙찰가"),
     ("경매 전", "예측 낙찰가"),
     ("유찰", "희망가"),
-    ("타인 낙찰", "제시하지 않음"),
+    ("자사 매입", "매입가 (매입 실거래가)"),
+    ("타인 낙찰", None),
+    ("판매 완료", None),
 ]
 
 
@@ -106,11 +108,11 @@ def render_page(ws: Workspace, csrf: str, *, message: str | None = None, error: 
     cfg = ws.load_config()
     markup = cfg.offer_markup
     example = fmt_money(mark_up(_EXAMPLE_KRW, "KRW", cfg), "KRW")
-    rows = "\n".join(
-        f"<tr><td class=\"nowrap\">{_esc(state)}</td><td>{_esc(basis)}</td>"
-        f"<td>{'—' if state == '타인 낙찰' else _esc(f'{basis} × {markup:.2f}')}</td></tr>"
-        for state, basis in OFFER_RULES
-    )
+    def rule_row(state: str, basis: str | None) -> str:
+        offer = "—" if basis is None else f"{basis.split(' (')[0]} × {markup:.2f}"
+        return f'<tr><td class="nowrap">{_esc(state)}</td><td>{_esc(basis or "제시하지 않음")}</td><td>{_esc(offer)}</td></tr>'
+
+    rows = "\n".join(rule_row(state, basis) for state, basis in OFFER_RULES)
     log_rows = "\n".join(
         f"<tr><td class=\"nowrap\">{_esc(str(e.get('at') or '')[:16].replace('T', ' '))}</td>"
         f"<td class=\"nowrap\">{_ratio(e.get('old'))} → <strong>{_ratio(e.get('new'))}</strong></td>"
@@ -251,7 +253,7 @@ def make_server(ws: Workspace, host: str = "127.0.0.1", port: int = DEFAULT_PORT
                 return self._send(HTTPStatus.OK, render_page(ws, csrf, message="저장했습니다" if saved else None))
             if url.path == "/api/settings":
                 cfg = ws.load_config()
-                body = {"offer_markup": cfg.offer_markup, "min": OFFER_MARKUP_MIN, "max": OFFER_MARKUP_MAX, "rules": dict(OFFER_RULES)}
+                body = {"offer_markup": cfg.offer_markup, "min": OFFER_MARKUP_MIN, "max": OFFER_MARKUP_MAX, "applied_price": dict(OFFER_RULES)}
                 return self._send(HTTPStatus.OK, json.dumps(body, ensure_ascii=False), "application/json; charset=utf-8")
             return self._send(HTTPStatus.NOT_FOUND, "not found", "text/plain; charset=utf-8")
 

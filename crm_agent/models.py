@@ -62,8 +62,10 @@ class Vehicle(BaseModel):
     start_price: float | None = None  # 시작가 - internal only, never sent to customers
     hammer_price: float | None = None  # 낙찰가 - internal only; the applied price when we won the lot
     reserve_price: float | None = None  # 희망가 (seller's asking price) - the applied price after a no-sale
-    # 경매 전 | 자사 낙찰 | 유찰 | 타인 낙찰 (won by someone else - never offered)
-    auction_result: Literal["upcoming", "won", "passed", "sold_other"] = "upcoming"
+    transaction_price: float | None = None  # 실거래가 - 매입가 for stock we bought outside an auction, 판매가 once sold
+    # 경매 전 | 자사 낙찰 | 유찰 | 타인 낙찰 | 자사 매입 (bought outside an auction) | 판매 완료.
+    # Lots won by someone else and lots already sold are never offered.
+    auction_result: Literal["upcoming", "won", "passed", "sold_other", "purchased", "sold"] = "upcoming"
     fuel: str | None = None  # gasoline | diesel | hybrid | electric | lpg
     transmission: str | None = None  # auto | manual
     body_type: str | None = None  # sedan | suv | van | truck | hatchback | coupe

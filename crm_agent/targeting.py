@@ -81,8 +81,9 @@ class CallableDispatcher:
 def applied_price(v: Vehicle) -> float | None:
     """적용 가격 - what an offer is based on, by auction result (PRD D4).
 
-    자사 낙찰 -> 낙찰가, 경매 전 -> 예측 낙찰가, 유찰 -> 희망가. A lot won by someone
-    else is never offered, so it has none.
+    자사 낙찰 -> 낙찰가, 경매 전 -> 예측 낙찰가, 유찰 -> 희망가, 자사 매입 -> 매입가
+    (매입 실거래가). Lots won by someone else and lots already sold (판매 실거래가) are
+    never offered, so they have none.
     """
     if v.auction_result == "won":
         return v.hammer_price
@@ -90,6 +91,8 @@ def applied_price(v: Vehicle) -> float | None:
         return v.price
     if v.auction_result == "passed":
         return v.reserve_price
+    if v.auction_result == "purchased":
+        return v.transaction_price
     return None
 
 
