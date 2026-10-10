@@ -15,3 +15,8 @@ export * from "./v6/index.js";
 export * from "./graph/index.js";
 export * from "./trial/index.js";
 export * from "./admin/approvals.js";
+export * from "./messages/taxonomy.js";
+export * from "./messages/fold.js";
+export * from "./messages/classify.js";
+export * from "./messages/learn.js";
+export * from "./whatsapp/chat-export.js";
