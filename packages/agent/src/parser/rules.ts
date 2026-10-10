@@ -14,7 +14,16 @@ import { randomBytes } from "node:crypto";
 import { Inquiry, type InquiryInput } from "@crm/contracts";
 import { ci, D, escapeRegExp, LOWER_AZ_I, pyStrip, S } from "../pyre.js";
 import { normalizeDigits, toCodePointUnits } from "../text.js";
-import { BODY_ALIASES, COUNTRY_ALIASES, FUEL_ALIASES, MAKE_ALIASES, MODEL_ALIASES, TRANS_ALIASES } from "./aliases.js";
+import {
+  ALIAS_STOP_PHRASES,
+  BODY_ALIASES,
+  COUNTRY_ALIASES,
+  FUEL_ALIASES,
+  FUEL_STOP_PHRASES,
+  MAKE_ALIASES,
+  MODEL_ALIASES,
+  TRANS_ALIASES,
+} from "./aliases.js";
 
 /** Alternation of ASCII words matched case-insensitively the Python way. */
 const alt = (...words: string[]): string => words.map(ci).join("|");
@@ -64,6 +73,11 @@ export function normalizeNumberSeparators(text: string): string {
   return text.replace(GROUPED_RE, (m) => m.replace(GROUP_SEP_RE, ",")).replace(ARABIC_DECIMAL_RE, ".");
 }
 
+const ALIAS_STOP_RE = new RegExp(ALIAS_STOP_PHRASES.join("|"), "gu");
+const FUEL_STOP_RE = new RegExp(FUEL_STOP_PHRASES.join("|"), "gu");
+/** `low` with every stop phrase blanked, one space per unit so positions stay. */
+const blankPhrases = (low: string, re: RegExp): string => low.replace(re, (m) => " ".repeat(m.length));
+
 const toNumber = (s: string): number => Number(normalizeDigits(s.replace(/,/g, "")));
 const toInt = (s: string): number => parseInt(normalizeDigits(s), 10);
 const isAscii = (s: string): boolean => /^[\x00-\x7F]*$/.test(s);
@@ -91,6 +105,9 @@ export class RuleBasedInquiryParser {
   parse(text: string, customerId: string, opts: ParseOptions = {}): Inquiry {
     const low = normalizeNumberSeparators(toCodePointUnits(text.toLowerCase()));
     const currency = opts.currency ?? "KRW";
+    // everyday words hiding a model or transmission alias (그레이, 굿모닝, 자동차, "god's grace") are blanked
+    // for those two tables only, so 전기자동차 still reads as electric
+    const words = blankPhrases(low, ALIAS_STOP_RE);
     const data: Record<string, unknown> = {
       inquiry_id: opts.inquiry_id ?? newId("Q"),
       customer_id: customerId,
@@ -99,10 +116,10 @@ export class RuleBasedInquiryParser {
       source: "rules",
       currency,
       makes: matchAliases(low, MAKE_ALIASES),
-      models: matchAliases(low, MODEL_ALIASES),
+      models: matchAliases(words, MODEL_ALIASES),
       body_types: matchAliases(low, BODY_ALIASES),
-      fuels: matchAliases(low, FUEL_ALIASES),
-      transmissions: matchAliases(low, TRANS_ALIASES),
+      fuels: matchAliases(blankPhrases(low, FUEL_STOP_RE), FUEL_ALIASES),
+      transmissions: matchAliases(words, TRANS_ALIASES),
     };
     const countries = matchAliases(low, COUNTRY_ALIASES);
     if (countries.length) data.destination_country = countries[0];

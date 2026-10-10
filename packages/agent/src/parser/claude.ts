@@ -87,7 +87,7 @@ export const InquiryExtraction = z.object({
   budget_max: z.number().nullable(),
   currency: z.string().nullable().describe("ISO code: KRW or USD"),
   mileage_max_km: z.number().nullable().describe("Kilometres; 10만km = 100000"),
-  fuels: z.array(z.string()).describe("gasoline | diesel | hybrid | electric | lpg"),
+  fuels: z.array(z.string()).describe("gasoline | diesel | hybrid | electric | lpg | hydrogen"),
   transmissions: z.array(z.string()).describe("auto | manual"),
   body_types: z.array(z.string()).describe("sedan | suv | van | truck | hatchback | coupe"),
   quantity: z.number().int().nullable(),
@@ -97,7 +97,7 @@ export type InquiryExtraction = z.infer<typeof InquiryExtraction>;
 
 export const SYSTEM_PROMPT = `You extract structured purchase inquiries for a Korean used-vehicle exporter that sources cars from auto auctions.
 Read the customer's message (Korean or English) and fill the schema.
-Normalise: make/model names to lower-case English (현대->hyundai, 기아->kia, 쏘렌토->sorento), fuels to gasoline/diesel/hybrid/electric/lpg,
+Normalise: make/model names to lower-case English (현대->hyundai, 기아->kia, 쏘렌토->sorento), fuels to gasoline/diesel/hybrid/electric/lpg/hydrogen,
 body types to sedan/suv/van/truck/hatchback/coupe, transmissions to auto/manual.
 Money: convert 만원 to KRW (2000만원 = 20000000 KRW) and set currency; dollars -> USD. A single stated budget is the maximum.
 Mileage: convert to kilometres (10만km = 100000). Leave anything not stated empty or null; never guess.`;

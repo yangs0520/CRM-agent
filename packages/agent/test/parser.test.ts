@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { BODY_ALIASES, FUEL_ALIASES, LOT_MAKE_ALIASES, MAKE_ALIASES, MODEL_ALIASES, TRANS_ALIASES } from "../src/parser/aliases.js";
 import {
   AccountPinError,
   ANTHROPIC_API_BASE,
@@ -6,6 +7,7 @@ import {
   InquiryParser,
   InquiryParseError,
   keyFingerprint,
+  matchAliases,
   pinnedClient,
   RuleBasedInquiryParser,
   type MessagesParseClient,
@@ -155,5 +157,90 @@ describe("rule parser number tables (PRD §3 D8)", () => {
 
     expect(parse("Sorento 0 km, 0원").mileage_max).toBeNull();
     expect(parse("Sorento 0원").budget_max).toBeNull();
+  });
+});
+
+describe("rule parser aliases", () => {
+  const p = new RuleBasedInquiryParser();
+  const parse = (t: string) => p.parse(t, "C1", { inquiry_id: "Q1", now: "2026-10-09T10:00:00Z" });
+
+  it("maps every canonical name to itself, so lots and inquiries meet on the same name", () => {
+    const tables = { MODEL_ALIASES, MAKE_ALIASES, LOT_MAKE_ALIASES, FUEL_ALIASES, BODY_ALIASES, TRANS_ALIASES };
+    for (const [name, table] of Object.entries(tables)) {
+      for (const canon of new Set(table.map(([, c]) => c))) expect(matchAliases(canon, table), `${name} ${canon}`).toEqual([canon]);
+    }
+  });
+
+  describe("alias stop phrases", () => {
+    it("blanks everyday words that contain a model alias", () => {
+      expect(parse("쏘렌토 MQ4 그레이 2021년 이상").models).toEqual(["sorento"]);
+      expect(parse("K5 디스플레이 옵션").models).toEqual(["k5"]);
+      expect(parse("굿모닝 사장님 쏘렌토").models).toEqual(["sorento"]);
+      expect(parse("Good morning, need Tucson 2019").models).toEqual(["tucson"]);
+      expect(parse("Good morning, need Kia Morning 2018").models).toEqual(["morning"]);
+      expect(parse("By God's grace we need Sorento").models).toEqual(["sorento"]);
+    });
+
+    it("keeps the model names themselves, particles included", () => {
+      expect(parse("그레이스 승합").models).toEqual(["grace"]);
+      expect(parse("모닝이나 레이도").models).toEqual(["morning", "ray"]);
+    });
+
+    it("blanks 자동차 and 'auto auction' for the transmission table only", () => {
+      expect(parse("중고자동차 포터 2019 수출").transmissions).toEqual([]);
+      expect(parse("화물자동차 수동").transmissions).toEqual(["manual"]);
+      expect(parse("Sportage 2020 from your auto auction").transmissions).toEqual([]);
+      expect(parse("현대 투싼 가솔린 오토 2020년 이하").transmissions).toEqual(["auto"]);
+      expect(parse("전기자동차 아이오닉").fuels).toEqual(["electric"]);
+    });
+  });
+
+  it("reads Korean variants, export names, typos and commercial names", () => {
+    expect(parse("산타페 TM 디젤").models).toEqual(["santa fe"]);
+    expect(parse("그랜져 IG").models).toEqual(["grandeur"]);
+    expect(parse("Hyundai Azera 2019").models).toEqual(["grandeur"]);
+    expect(parse("Sorrento 2016").models).toEqual(["sorento"]);
+    expect(parse("Hyundai H-1 12 seater").models).toEqual(["starex"]);
+    expect(parse("H1 2017").models).toEqual(["starex"]);
+    expect(parse("Kia K3000 truck").models).toEqual(["bongo"]);
+    expect(parse("Kia Optima or Cerato").models).toEqual(["k5", "k3"]);
+    expect(parse("Porter2 2019").models).toEqual(["porter"]);
+    expect(parse("Need Ioniq5 2022").models).toEqual(["ioniq"]);
+    expect(parse("현대 카운티").models).toEqual(["county"]);
+    expect(parse("need ev6 or ioniq electric 2022+ budget usd 25000").models).toEqual(["ev6", "ioniq"]);
+  });
+
+  it("reads import, KGM and Jeep families, each Mercedes class on its own", () => {
+    expect(parse("폭스바겐 티구안").models).toEqual(["tiguan"]);
+    expect(parse("BMW 5시리즈").models).toEqual(["5 series"]);
+    expect(parse("BMW 5 series").models).toEqual(["5 series"]);
+    expect(parse("Mercedes E-Class").models).toEqual(["e-class"]);
+    expect(parse("E클래스").models).toEqual(["e-class"]);
+    expect(parse("벤츠 GLE클래스 또는 CLS클래스").models).toEqual(["gle-class", "cls-class"]);
+    expect(parse("Grand Santa Fe").models).toEqual(["maxcruz"]);
+    expect(parse("Jeep Grand Cherokee or Wrangler").models).toEqual(["cherokee", "wrangler"]);
+  });
+
+  it("reads HEV / PHEV / 하브, hydrogen and LPe fuels", () => {
+    expect(parse("쏘렌토 HEV").fuels).toEqual(["hybrid"]);
+    expect(parse("PHEV SUV").fuels).toEqual(["hybrid"]);
+    expect(parse("그랜저 하브")).toMatchObject({ models: ["grandeur"], fuels: ["hybrid"] });
+    expect(parse("수소차 넥쏘").fuels).toEqual(["hydrogen"]);
+    expect(parse("수소문 부탁드립니다 쏘렌토").fuels).toEqual([]); // 수소문 = asking around
+    expect(parse("QM6 LPe 2021").fuels).toEqual(["lpg"]);
+  });
+
+  it("reads Cyrillic makes, models, fuels and transmissions", () => {
+    expect(parse("Портер 2 2019 года, дизель")).toMatchObject({ models: ["porter"], fuels: ["diesel"] });
+    expect(parse("Бонго 3 механика")).toMatchObject({ models: ["bongo"], transmissions: ["manual"] });
+    expect(parse("Хендай Портер")).toMatchObject({ makes: ["hyundai"], models: ["porter"] });
+  });
+
+  it("reads Gulf, African and Latin American destinations and their ports", () => {
+    expect(parse("shipping to Dammam Saudi Arabia").destination_country).toBe("SA");
+    expect(parse("CIF Mombasa").destination_country).toBe("KE");
+    expect(parse("Hello from Lagos Nigeria").destination_country).toBe("NG");
+    expect(parse("Алматы, Sorento").destination_country).toBe("KZ");
+    expect(parse("a woman driver").destination_country).toBeNull(); // ASCII word boundary: not Oman
   });
 });

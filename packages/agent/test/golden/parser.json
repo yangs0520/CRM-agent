@@ -334,7 +334,9 @@
    "budget_max": 14000,
    "currency": "USD",
    "mileage_max": null,
-   "fuels": [],
+   "fuels": [
+    "diesel"
+   ],
    "transmissions": [],
    "body_types": [],
    "quantity": 1,

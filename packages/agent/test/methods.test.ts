@@ -9,6 +9,7 @@ import {
   chooseK,
   clusterProfiles,
   CUSTOMER_BLOCK_DIM,
+  customerBlock,
   detectLanguage,
   emptyState,
   fitClusters,
@@ -83,6 +84,13 @@ describe("METHOD 1 - profiling on v6 inputs", () => {
     expect(presentBlocks(c1.preference!)).toContain("V"); // from purchased lots
     expect(c1.block).toHaveLength(CUSTOMER_BLOCK_DIM);
     expect(c1.top_makes.length).toBeGreaterThan(0);
+  });
+
+  it("keeps the cb1 customer block size when the parser learns new destinations", () => {
+    expect(CUSTOMER_BLOCK_DIM).toBe(28 + 5 + 5 + 4 + 4); // country · channel · language · tier · budget band and RFM
+    const block = (country: string) => customerBlock({ country, channel: null, language: null, tier: null, avg_budget: null, recency_score: 0, frequency_score: 0, monetary_score: 0 }).slice(0, 28);
+    expect(block("SA")).toEqual(block("other")); // a destination added after cb1 is "other"
+    expect(block("KZ")).not.toEqual(block("other"));
   });
 
   it("clusters customers on weighted preference ⊕ customer block", async () => {

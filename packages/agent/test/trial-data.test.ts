@@ -14,7 +14,7 @@ import { RuleBasedInquiryParser } from "../src/parser/rules.js";
 import { discoverAaaDays, loadAaaDay, normalizeResult, parseLotKey, trialListing, trialLotPrice } from "../src/trial/aaa-files.js";
 import { STANDIN_FINGERPRINT, standinT, trialTokens } from "../src/trial/standin.js";
 import { openTrialWorld } from "../src/trial/world.js";
-import { listingMake } from "../src/v6/lots.js";
+import { listingMake, listingModel } from "../src/v6/lots.js";
 import { buildVehicleClusters } from "../src/v6/vehicle-clusters.js";
 
 const FIXTURES = fileURLToPath(new URL("./fixtures/aaa", import.meta.url));
@@ -64,6 +64,28 @@ describe("collector maker spellings", () => {
     expect(parse("기아 레이 2021").models).toEqual(["ray"]);
     expect(parse("르노삼성 QM6").makes).toEqual(["renault"]);
     expect(trialTokens("트레일블레이저")).not.toContain("ray");
+  });
+});
+
+describe("collector family spellings", () => {
+  const listing = (model: string) => ({ year: 2020, maker: "x", model, fuel: null, mileage_km: null, auction_house: null, lot_no: null, auction_date: null });
+  const parse = (t: string) => new RuleBasedInquiryParser().parse(t, "C1", { now: "2026-10-10T00:00:00Z" });
+
+  it("fold to the model an inquiry naming them gets", async () => {
+    const w = await openTrialWorld(FIXTURES);
+    const families = [...new Set(w.lots.map((l) => l.family).filter((f): f is string => !!f))];
+    expect(families).toEqual(expect.arrayContaining(["포터2", "렉스턴 스포츠", "5시리즈", "E-클래스"]));
+    for (const f of families) expect(listingModel(listing(f)), f).toBe(parse(f).models[0]);
+    // collector spellings of families the fixture does not have
+    const more = [["맥스크루즈", "maxcruz"], ["체로키", "cherokee"], ["E클래스", "e-class"], ["아이오닉 5", "ioniq"], ["토레스", "torres"]] as const;
+    for (const [family, model] of more) expect(listingModel(listing(family)), family).toBe(model);
+  });
+
+  it("keep sibling Mercedes classes apart and old Korean Forte lots out of K3", () => {
+    expect(listingModel(listing("GLE클래스"))).toBe("gle-class");
+    expect(listingModel(listing("CLS클래스"))).toBe("cls-class");
+    expect(listingModel(listing("GLC클래스"))).toBe("glc-class");
+    expect(listingModel(listing("포르테"))).toBe("포르테");
   });
 });
 

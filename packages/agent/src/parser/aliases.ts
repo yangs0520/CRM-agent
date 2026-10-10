@@ -33,6 +33,8 @@ export const MAKE_ALIASES: Aliases = pairs({
   bentley: "bentley", 벤틀리: "bentley",
   infiniti: "infiniti",
   chrysler: "chrysler", 크라이슬러: "chrysler",
+  // Cyrillic spellings (Russian inquiries)
+  хендай: "hyundai", хёндай: "hyundai", хундай: "hyundai", киа: "kia",
 });
 
 /**
@@ -41,7 +43,11 @@ export const MAKE_ALIASES: Aliases = pairs({
  */
 export const LOT_MAKE_ALIASES: Aliases = [...MAKE_ALIASES, ["jeep", "jeep"], ["지프", "jeep"], ["인피니티", "infiniti"]];
 
-export const MODEL_ALIASES: Aliases = pairs({
+/**
+ * Model names. listingModel canonicalises lot families with this table too, so a canonical must be what
+ * the collector's family name (쏘렌토, 맥스크루즈, 체로키, 5시리즈, E클래스 …) maps to.
+ */
+const MODEL_NAMES: Aliases = pairs({
   sorento: "sorento", 쏘렌토: "sorento", "santa fe": "santa fe", santafe: "santa fe", 싼타페: "santa fe",
   tucson: "tucson", 투싼: "tucson", sportage: "sportage", 스포티지: "sportage",
   palisade: "palisade", 팰리세이드: "palisade", mohave: "mohave", 모하비: "mohave",
@@ -56,7 +62,49 @@ export const MODEL_ALIASES: Aliases = pairs({
   kona: "kona", 코나: "kona", venue: "venue", 베뉴: "venue", seltos: "seltos", 셀토스: "seltos", niro: "niro", 니로: "niro",
   ioniq: "ioniq", 아이오닉: "ioniq", ev6: "ev6",
   trailblazer: "trailblazer", 트레일블레이저: "trailblazer", grace: "grace", 그레이스: "grace",
+  // Korean variant spellings, export names and common typos ('forte' English only: old 포르테 lots stay 포르테)
+  그랜져: "grandeur", 소렌토: "sorento", 산타페: "santa fe", 펠리세이드: "palisade", 아반테: "avante",
+  azera: "grandeur", sorrento: "sorento", tuscon: "tucson", ix35: "tucson", "santa-fe": "santa fe",
+  optima: "k5", cerato: "k3", forte: "k3", cadenza: "k7", quoris: "k9", k900: "k9",
+  // commercial
+  h1: "starex", "h-1": "starex", i800: "starex", "grand starex": "starex", h100: "porter",
+  k2500: "bongo", k2700: "bongo", k3000: "bongo",
+  county: "county", 카운티: "county", solati: "solati", 쏠라티: "solati", mighty: "mighty", 마이티: "mighty",
+  // glued digits as their own entries (the ASCII word boundary stays strict); Ioniq 5 / 6 are the ioniq family
+  porter2: "porter", bongo3: "bongo", ioniq5: "ioniq", ioniq6: "ioniq", 아이오닉5: "ioniq", 아이오닉6: "ioniq",
+  accent: "accent", 엑센트: "accent", i30: "i30", veracruz: "veracruz", 베라크루즈: "veracruz",
+  maxcruz: "maxcruz", 맥스크루즈: "maxcruz", "grand santa fe": "maxcruz",
+  // imports and KGM ('x5' is left out: the collector family is X시리즈, and "Sorento x5" is a quantity)
+  torres: "torres", 토레스: "torres", tiguan: "tiguan", 티구안: "tiguan", explorer: "explorer", 익스플로러: "explorer",
+  "5 series": "5 series", "5-series": "5 series", "5시리즈": "5 series", a6: "a6",
+  cherokee: "cherokee", "grand cherokee": "cherokee", 체로키: "cherokee", "그랜드 체로키": "cherokee", 그랜드체로키: "cherokee",
+  wrangler: "wrangler", 랭글러: "wrangler", renegade: "renegade", 레니게이드: "renegade", compass: "compass", 컴패스: "compass",
+  // Cyrillic
+  портер: "porter", бонго: "bongo", старекс: "starex", стария: "staria", соренто: "sorento",
 });
+
+/** Mercedes classes: every sibling family has its own canonical, so a substring never folds GLE클래스 into e-class. */
+const MERCEDES_CLASSES = ["e", "s", "c", "gle", "glc", "gla", "cla", "cls"];
+
+export const MODEL_ALIASES: Aliases = [
+  ...MODEL_NAMES,
+  ...MERCEDES_CLASSES.flatMap((c) => [`${c}클래스`, `${c}-클래스`, `${c}-class`, `${c} class`].map((a) => [a, `${c}-class`] as const)),
+];
+
+/**
+ * Everyday words that contain a model or transmission alias (그레이 → 레이, 굿모닝 → 모닝, 자동차 → 자동,
+ * "god's grace" → grace, "auto auction" → auto): regex sources on the lower-cased text, blanked before the
+ * model and transmission tables only. A closed list - a new false positive needs a new entry.
+ */
+export const ALIAS_STOP_PHRASES: readonly string[] = [
+  "그레이(?!스)", "디스플레이", "플레이", "레이더", "블레이드", "레이싱", "굿모닝", "자동차", "수동식", "전동식", "오토바이", "오토허브",
+  String.raw`good[\s-]*morning`, String.raw`(?:this|tomorrow|in\s+the)\s+morning`,
+  String.raw`god['’]?s\s+grace`, String.raw`by\s+(?:the\s+)?grace`, String.raw`with\s+grace`,
+  String.raw`spark\s*plugs?`, "x-ray", String.raw`auto\s+auctions?`, String.raw`auto\s+parts?`,
+];
+
+/** 수소문 (asking around) contains 수소 (hydrogen): blanked before the fuel table only. */
+export const FUEL_STOP_PHRASES: readonly string[] = ["수소문"];
 
 export const BODY_ALIASES: Aliases = pairs({
   suv: "suv", 에스유브이: "suv", crossover: "suv",
@@ -73,11 +121,16 @@ export const FUEL_ALIASES: Aliases = pairs({
   hybrid: "hybrid", 하이브리드: "hybrid",
   electric: "electric", ev: "electric", 전기: "electric", 전기차: "electric",
   lpg: "lpg", 엘피지: "lpg", lpi: "lpg",
+  // lots read FU_PHEV as hybrid and FU_FCEV as hydrogen
+  hev: "hybrid", phev: "hybrid", "plug-in": "hybrid", 플러그인: "hybrid", 하브: "hybrid",
+  hydrogen: "hydrogen", 수소: "hydrogen", fcev: "hydrogen", lpe: "lpg",
+  дизель: "diesel", бензин: "gasoline", гибрид: "hybrid",
 });
 
 export const TRANS_ALIASES: Aliases = pairs({
   automatic: "auto", auto: "auto", 오토: "auto", 자동: "auto", "a/t": "auto",
   manual: "manual", 수동: "manual", 스틱: "manual", "m/t": "manual",
+  механика: "manual", мкпп: "manual", автомат: "auto", акпп: "auto",
 });
 
 export const COUNTRY_ALIASES: Aliases = pairs({
@@ -89,4 +142,11 @@ export const COUNTRY_ALIASES: Aliases = pairs({
   chile: "CL", 칠레: "CL", peru: "PE", 페루: "PE", paraguay: "PY", dominican: "DO", 도미니카: "DO",
   philippines: "PH", 필리핀: "PH", vietnam: "VN", 베트남: "VN", cambodia: "KH", 캄보디아: "KH",
   myanmar: "MM", 미얀마: "MM", nigeria: "NG", ghana: "GH", kenya: "KE", tanzania: "TZ",
+  // Gulf, Africa, Latin America and their main ports ('chad' is left out - it is also a first name)
+  saudi: "SA", "saudi arabia": "SA", ksa: "SA", dammam: "SA", jeddah: "SA",
+  oman: "OM", kuwait: "KW", qatar: "QA", bahrain: "BH",
+  senegal: "SN", cameroon: "CM", benin: "BJ", cotonou: "BJ", togo: "TG", uganda: "UG", sudan: "SD", algeria: "DZ",
+  bolivia: "BO", ecuador: "EC", colombia: "CO", guatemala: "GT", honduras: "HN",
+  aqaba: "JO", mombasa: "KE", tema: "GH", lagos: "NG", iquique: "CL",
+  казахстан: "KZ", алматы: "KZ", бишкек: "KG", ташкент: "UZ",
 });
