@@ -1,7 +1,7 @@
 {
   "name": "crm-agent-monorepo",
   "private": true,
-  "description": "CRM agent for auto-auction vehicle sourcing - TypeScript implementation (PRD v1.2). The Python package in crm_agent/ is the reference implementation during the migration.",
+  "description": "CRM agent for auto-auction vehicle sourcing - TypeScript implementation, the standard since PRD v1.4 (Q21).",
   "type": "module",
   "workspaces": [
     "packages/contracts",
@@ -15,7 +15,6 @@
     "build": "tsc -b packages/contracts packages/encoding packages/agent",
     "typecheck": "tsc -b packages/contracts packages/encoding packages/agent --noEmit false",
     "test": "vitest run",
-    "golden": "python3 scripts/parity/export_golden.py packages/agent/test/golden",
     "schemas": "node packages/contracts/dist/export-schemas.js packages/contracts/schemas"
   },
   "devDependencies": {

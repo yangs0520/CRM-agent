@@ -7,7 +7,7 @@ import { keyFingerprint } from "../src/parser/claude.js";
 import { openPglite, SettingsStore } from "../src/storage/index.js";
 
 describe("crm CLI", () => {
-  it("migrates, pins only the key fingerprint and keeps the admin markup", async () => {
+  it("migrates, pins only the key fingerprint and keeps the admin markup", { timeout: 90_000 }, async () => {
     const dir = join(mkdtempSync(join(tmpdir(), "crm-cli-")), "db");
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     const err = vi.spyOn(console, "error").mockImplementation(() => {});

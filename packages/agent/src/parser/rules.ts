@@ -1,9 +1,14 @@
 /**
- * Rule-based inquiry parser (port of crm_agent/llm.py RuleBasedInquiryParser).
+ * Rule-based inquiry parser (ported from the Python reference; TypeScript is the
+ * standard since PRD v1.4 - Q21).
  *
- * Python semantics kept on purpose (PRD §3 R7): \d, \s and IGNORECASE behave as in
- * CPython (see ../pyre.ts), number conversion accepts any decimal digit, and string
- * positions count code points (an emoji is one position, as in Python).
+ * Numbers are read into separate tables before years (PRD §3 D8): money, mileage and
+ * quantity spans are found first, and a 19xx/20xx number inside one of them is never
+ * a model year ("2000만원" is a budget, not a year). Digit-group separators people
+ * type (Arabic ٬, full-width ，, apostrophe, thin / no-break spaces) are mapped to ","
+ * first, and a number is never read from the middle of another number, so
+ * "150٬000 km" is 150,000 km - not 0. Regex classes keep the CPython semantics the
+ * parser was specified with (../pyre.ts); positions count code points.
  */
 import { randomBytes } from "node:crypto";
 import { Inquiry, type InquiryInput } from "@crm/contracts";
@@ -14,7 +19,13 @@ import { BODY_ALIASES, COUNTRY_ALIASES, FUEL_ALIASES, MAKE_ALIASES, MODEL_ALIASE
 /** Alternation of ASCII words matched case-insensitively the Python way. */
 const alt = (...words: string[]): string => words.map(ci).join("|");
 const NOT_AZ = `(?![${LOWER_AZ_I}])`;
-const NUM = String.raw`(?<num>${D}{1,3}(?:,${D}{3})+|${D}+(?:\.${D}+)?)`;
+/**
+ * Separators that sit inside a number (never between two numbers): a match may not start
+ * right after one of them, so "150·001 km" is not read as 1 km.
+ */
+const IN_NUMBER = String.raw`,.\u066b\u066c\uff0c\ufe50'\u2019\u00b7`;
+/** A number that does not start in the middle of another number. */
+const NUM = String.raw`(?<![${D}${IN_NUMBER}])(?<num>${D}{1,3}(?:,${D}{3})+|${D}+(?:\.${D}+)?)`;
 
 const YEAR_RE = new RegExp(String.raw`(?<!${D})((?:19|20)${D}{2})(?!${D})`, "gu");
 const MONEY_RE = new RegExp(
@@ -34,9 +45,34 @@ const LOWER_WORDS = ["이상", "over", "above", "min", "at least", "from", "more
 const YEAR_MIN_WORDS = ["이상", "이후", "newer", "later", "above", "+", "or newer", "and up", "부터", "from"];
 const YEAR_MAX_WORDS = ["이하", "이전", "older", "below", "up to", "까지"];
 
+/**
+ * Digit-group separators besides ",": Arabic thousands separator, full-width and small
+ * commas, apostrophes (150'000), no-break / narrow no-break / thin spaces.
+ */
+const GROUP_SEPARATORS = "\u066c\uff0c\ufe50'\u2019\u00a0\u202f\u2009";
+/** A digit-grouped number: 1-3 digits, then groups of exactly 3 ("2019 300" is two numbers, not one). */
+const GROUPED_RE = new RegExp(`(?<!${D})${D}{1,3}(?:[,${GROUP_SEPARATORS}]${D}{3})+(?!${D})`, "gu");
+const GROUP_SEP_RE = new RegExp(`[${GROUP_SEPARATORS}]`, "gu");
+const ARABIC_DECIMAL_RE = new RegExp(`(?<=${D})\u066b(?=${D})`, "gu");
+
+/**
+ * The separator filter: digit-group separators become "," and the Arabic decimal
+ * separator becomes ".", one character for one so positions stay; the number
+ * readers then drop the commas.
+ */
+export function normalizeNumberSeparators(text: string): string {
+  return text.replace(GROUPED_RE, (m) => m.replace(GROUP_SEP_RE, ",")).replace(ARABIC_DECIMAL_RE, ".");
+}
+
 const toNumber = (s: string): number => Number(normalizeDigits(s.replace(/,/g, "")));
 const toInt = (s: string): number => parseInt(normalizeDigits(s), 10);
 const isAscii = (s: string): boolean => /^[\x00-\x7F]*$/.test(s);
+
+interface Span {
+  start: number;
+  end: number;
+}
+const inside = (i: number, spans: readonly Span[]): boolean => spans.some((s) => i >= s.start && i < s.end);
 
 export interface ParseOptions {
   inquiry_id?: string;
@@ -53,7 +89,7 @@ export function newId(prefix: string): string {
 
 export class RuleBasedInquiryParser {
   parse(text: string, customerId: string, opts: ParseOptions = {}): Inquiry {
-    const low = toCodePointUnits(text.toLowerCase());
+    const low = normalizeNumberSeparators(toCodePointUnits(text.toLowerCase()));
     const currency = opts.currency ?? "KRW";
     const data: Record<string, unknown> = {
       inquiry_id: opts.inquiry_id ?? newId("Q"),
@@ -70,12 +106,16 @@ export class RuleBasedInquiryParser {
     };
     const countries = matchAliases(low, COUNTRY_ALIASES);
     if (countries.length) data.destination_country = countries[0];
-    Object.assign(data, parseYears(low));
-    Object.assign(data, parseBudget(low, currency));
-    const mileage = parseMileage(low);
-    if (mileage !== null) data.mileage_max = mileage;
-    const qty = QTY_RE.exec(low);
-    if (qty) data.quantity = toInt(qty[1]!);
+
+    // number tables first; a year is only read outside money / mileage / quantity spans
+    const money = findMoney(low, currency);
+    const mileage = findMileage(low);
+    const qty = findQuantity(low);
+    const taken = [...money.map((m) => m.span), ...mileage.map((m) => m.span), ...(qty ? [qty.span] : [])];
+    Object.assign(data, yearsFrom(low, findYears(low, taken)));
+    Object.assign(data, budgetFrom(low, money));
+    if (mileage.length) data.mileage_max = Math.max(...mileage.map((m) => m.km));
+    if (qty) data.quantity = qty.n;
     for (const [k, v] of Object.entries(opts.overrides ?? {})) if (v !== null && v !== undefined) data[k] = v;
     return Inquiry.parse(data);
   }
@@ -92,31 +132,34 @@ export function matchAliases(low: string, aliases: ReadonlyArray<readonly [strin
   return [...firstPos.keys()].sort((a, b) => firstPos.get(a)! - firstPos.get(b)!);
 }
 
-function parseYears(low: string): Record<string, number> {
-  const years = [...low.matchAll(YEAR_RE)].map((m) => toInt(m[1]!)).filter((y) => y >= 1990 && y <= 2035);
-  if (!years.length) return {};
-  if (years.length >= 2) return { year_min: Math.min(...years), year_max: Math.max(...years) };
-  const y = years[0]!;
-  const pos = low.indexOf(String(y));
-  const tail = low.slice(pos + 4, pos + 24);
-  const head = low.slice(Math.max(0, pos - 24), pos);
-  if (YEAR_MIN_WORDS.some((w) => tail.includes(w) || head.includes(w))) return { year_min: y };
-  if (YEAR_MAX_WORDS.some((w) => tail.includes(w) || head.includes(w))) return { year_max: y };
-  return { year_min: y, year_max: y };
+interface Money {
+  amount: number;
+  currency: string;
+  index: number;
+  span: Span;
 }
 
-function parseBudget(low: string, defaultCurrency: string): Record<string, unknown> {
-  const amounts: Array<[number, string, number]> = [];
+/** Range joiners: "2000-3000만원", "2000~3000만원", "$10,000 to 15,000". */
+const RANGE = String.raw`(?:-|~|\u2013|\u2014|to|에서)`;
+const BARE = String.raw`(?<![${D}${IN_NUMBER}])(${D}{1,3}(?:,${D}{3})+|${D}+(?:\.${D}+)?)`;
+/** A bare number right before a range joiner at the end of the text: the lower bound of "2000-3000만원". */
+const RANGE_BEFORE_RE = new RegExp(String.raw`${BARE}${S}*${RANGE}${S}*$`, "u");
+/** A bare number (no unit, no currency) right after a range joiner: the upper bound of "$10,000-15,000". */
+const RANGE_AFTER_RE = new RegExp(String.raw`^${S}*${RANGE}${S}*${BARE}(?![${D}${IN_NUMBER}]|${S}*(?:억|천만|천|만|원|달러|km|킬로|키로|대|[${LOWER_AZ_I}]))`, "u");
+
+/** Money table: amounts with a currency or a money unit (만·억·k·million …). */
+function findMoney(low: string, defaultCurrency: string): Money[] {
+  const out: Money[] = [];
   for (const m of low.matchAll(MONEY_RE)) {
     const g = m.groups ?? {};
     const unit = (g.unit ?? "").toLowerCase();
     const curPre = (g.cur_pre ?? "").toLowerCase();
     const curPost = (g.cur_post ?? "").toLowerCase();
     if (!(curPre || curPost || ["억", "천만", "만", "million", "mil", "k"].includes(unit))) continue;
-    if (FULL_YEAR.test(g.num!) && !(curPre || curPost)) continue; // years / mileage look-alikes
+    if (FULL_YEAR.test(g.num!) && !(curPre || curPost)) continue; // "2019 k5": a year, not 2019 thousand
     const end = m.index + m[0].length;
     const tail = pyStrip(low.slice(end, end + 4));
-    if (["km", "킬", "키", "kilo"].some((p) => tail.startsWith(p))) continue;
+    if (["km", "킬", "키", "kilo"].some((p) => tail.startsWith(p))) continue; // mileage table
     const num = toNumber(g.num!);
     let currency = defaultCurrency;
     if (["$", "usd", "us$"].includes(curPre) || ["달러", "dollar", "dollars", "usd"].includes(curPost)) currency = "USD";
@@ -129,31 +172,77 @@ function parseBudget(low: string, defaultCurrency: string): Record<string, unkno
     else if (["million", "mil", "m"].includes(unit)) mult = 1_000_000;
     else if (unit === "k") mult = 1_000;
     if (curPost === "만원" && unit === "만") mult = 10_000;
-    amounts.push([num * mult, currency, m.index]);
+    const amount = num * mult;
+    if (!(amount > 0)) continue; // a zero budget is never meant
+    out.push({ amount, currency, index: m.index, span: { start: m.index, end } });
+    // a range shares one unit: the bare bound takes this amount's unit and currency (bounds must ascend)
+    const before = RANGE_BEFORE_RE.exec(low.slice(0, m.index));
+    if (before) {
+      const lo = toNumber(before[1]!);
+      if (lo > 0 && lo <= num) out.push({ amount: lo * mult, currency, index: before.index, span: { start: before.index, end: m.index } });
+    }
+    const after = RANGE_AFTER_RE.exec(low.slice(end));
+    if (after) {
+      const hi = toNumber(after[1]!);
+      if (hi >= num) out.push({ amount: hi * mult, currency, index: end, span: { start: end, end: end + after[0].length } });
+    }
   }
-  if (!amounts.length) return {};
-  const out: Record<string, unknown> = { currency: amounts[0]![1] };
-  if (amounts.length >= 2) {
-    const vals = [amounts[0]![0], amounts[1]![0]].sort((a, b) => a - b);
+  return out.sort((a, b) => a.index - b.index).filter((m, i, all) => i === 0 || m.index !== all[i - 1]!.index);
+}
+
+/** Mileage table: numbers followed by km / 킬로 / 키로 / kilometres (만 and k multiply). */
+function findMileage(low: string): Array<{ km: number; span: Span }> {
+  const out: Array<{ km: number; span: Span }> = [];
+  for (const m of low.matchAll(MILEAGE_RE)) {
+    let km = toNumber(m.groups!.num!);
+    const unit = (m.groups!.unit ?? "").toLowerCase();
+    if (unit === "만") km *= 10_000;
+    else if (unit === "k") km *= 1_000;
+    if (km > 0) out.push({ km, span: { start: m.index, end: m.index + m[0].length } });
+  }
+  return out;
+}
+
+/** Quantity table: 1-3 digits followed by 대 / units / cars / vehicles / pcs. */
+function findQuantity(low: string): { n: number; span: Span } | null {
+  const m = QTY_RE.exec(low);
+  return m ? { n: toInt(m[1]!), span: { start: m.index, end: m.index + m[0].length } } : null;
+}
+
+/** Year table: 19xx / 20xx in 1990-2035 that no other table claimed. */
+function findYears(low: string, taken: readonly Span[]): Array<{ year: number; index: number }> {
+  return [...low.matchAll(YEAR_RE)]
+    .filter((m) => !inside(m.index, taken))
+    .map((m) => ({ year: toInt(m[1]!), index: m.index }))
+    .filter((y) => y.year >= 1990 && y.year <= 2035);
+}
+
+function yearsFrom(low: string, years: Array<{ year: number; index: number }>): Record<string, number> {
+  if (!years.length) return {};
+  if (years.length >= 2) {
+    const ys = years.map((y) => y.year);
+    return { year_min: Math.min(...ys), year_max: Math.max(...ys) };
+  }
+  const { year: y, index: pos } = years[0]!;
+  const tail = low.slice(pos + 4, pos + 24);
+  const head = low.slice(Math.max(0, pos - 24), pos);
+  if (YEAR_MIN_WORDS.some((w) => tail.includes(w) || head.includes(w))) return { year_min: y };
+  if (YEAR_MAX_WORDS.some((w) => tail.includes(w) || head.includes(w))) return { year_max: y };
+  return { year_min: y, year_max: y };
+}
+
+function budgetFrom(low: string, money: Money[]): Record<string, unknown> {
+  if (!money.length) return {};
+  const out: Record<string, unknown> = { currency: money[0]!.currency };
+  if (money.length >= 2) {
+    const vals = [money[0]!.amount, money[1]!.amount].sort((a, b) => a - b);
     out.budget_min = vals[0];
     out.budget_max = vals[1];
     return out;
   }
-  const [amount, , pos] = amounts[0]!;
+  const { amount, index: pos } = money[0]!;
   const window = low.slice(Math.max(0, pos - 30), pos + 30);
   if (LOWER_WORDS.some((w) => window.includes(w)) && !UPPER_WORDS.some((w) => window.includes(w))) out.budget_min = amount;
   else out.budget_max = amount;
   return out;
-}
-
-function parseMileage(low: string): number | null {
-  let best: number | null = null;
-  for (const m of low.matchAll(MILEAGE_RE)) {
-    let num = toNumber(m.groups!.num!);
-    const unit = (m.groups!.unit ?? "").toLowerCase();
-    if (unit === "만") num *= 10_000;
-    else if (unit === "k") num *= 1_000;
-    best = best === null ? num : Math.max(best, num);
-  }
-  return best;
 }

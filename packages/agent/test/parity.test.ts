@@ -1,6 +1,8 @@
 /**
- * Python parity (PRD §3 R7): the TypeScript port must reproduce the reference
- * implementation's outputs exactly. Goldens come from scripts/parity/export_golden.py.
+ * Expected outputs of the deterministic modules (PRD AC-22). The files in ./golden
+ * were exported from the Python reference implementation on 2026-10-10 and are owned
+ * by the TypeScript implementation since PRD v1.4 (Q21 - TypeScript is the standard);
+ * see ./golden/README.md for the changes made since.
  */
 import { readFileSync } from "node:fs";
 import { AgentConfig, Inquiry, Vehicle } from "@crm/contracts";

@@ -1,23 +1,26 @@
 import { request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { hostHeaderOk, isLoopback, makeAdminServer, startAdminServer } from "../src/admin/server.js";
-import { migrate, openPglite, SettingsStore, type Db } from "../src/storage/index.js";
+import { SettingsStore, type Db } from "../src/storage/index.js";
+import { openTestDb, resetTestDb } from "./helpers/db.js";
 
 let db: Db;
 let store: SettingsStore;
 let server: Server;
 
+beforeAll(async () => {
+  db = await openTestDb();
+});
 beforeEach(async () => {
-  db = await openPglite();
-  await migrate(db);
+  await resetTestDb(db);
   store = new SettingsStore(db, "postgresql://db.internal:5432/crm");
   server = await startAdminServer(store, { port: 0 });
 });
 afterEach(async () => {
   await new Promise((r) => server.close(r));
-  await db.close();
 });
+afterAll(async () => db?.close());
 
 function call(method: string, path: string, body?: string, host?: string): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; text: string }> {
   const { port } = server.address() as AddressInfo;
@@ -53,6 +56,7 @@ describe("admin screen", () => {
     expect(res.headers["content-security-policy"]).toContain("default-src 'none'");
     for (const s of ["자사 낙찰", "예측 낙찰가", "희망가", "₩2,500만", "자사 매입", "매입가 × 1.25", "판매 완료"]) expect(res.text).toContain(s);
     expect(res.text).toContain("postgresql://db.internal:5432/crm");
+    expect(res.text).toContain("자사 낙찰 여부·실거래가 종류 칸이 없어");
 
     // no CSRF token -> refused, nothing changes
     res = await call("POST", "/settings/offer-markup", form({ offer_markup: "1.4" }));

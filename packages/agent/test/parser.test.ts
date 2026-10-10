@@ -7,6 +7,7 @@ import {
   InquiryParseError,
   keyFingerprint,
   pinnedClient,
+  RuleBasedInquiryParser,
   type MessagesParseClient,
 } from "../src/parser/index.js";
 
@@ -105,5 +106,54 @@ describe("account pin", () => {
     expect(parser.llm).toBeNull();
     expect(warn).toHaveBeenCalledOnce();
     expect((await parser.parse("Sorento 2019", "C1")).source).toBe("rules");
+  });
+});
+
+describe("rule parser number tables (PRD §3 D8)", () => {
+  const p = new RuleBasedInquiryParser();
+  const parse = (t: string) => p.parse(t, "C1", { inquiry_id: "Q1", now: "2026-10-09T10:00:00Z" });
+
+  it("never reads a money amount as a model year", () => {
+    expect(parse("Kia Sorento 2019 diesel 2000만원")).toMatchObject({ year_min: 2019, year_max: 2019, budget_max: 20_000_000 });
+    expect(parse("쏘렌토 2000만원")).toMatchObject({ year_min: null, year_max: null, budget_max: 20_000_000 });
+    expect(parse("budget 2019만원 sorento 2018년식 이상")).toMatchObject({ year_min: 2018, year_max: null, budget_max: 20_190_000 });
+    expect(parse("$2,000 budget, 2020 model")).toMatchObject({ year_min: 2020, year_max: 2020, budget_max: 2000, currency: "USD" });
+  });
+
+  it("reads both bounds of an amount range in the money table", () => {
+    expect(parse("예산 2000-3000만원")).toMatchObject({ year_min: null, budget_min: 20_000_000, budget_max: 30_000_000 });
+    expect(parse("예산 2000~3000만원 2019년식")).toMatchObject({ year_min: 2019, budget_min: 20_000_000, budget_max: 30_000_000 });
+    expect(parse("budget $10,000-15,000")).toMatchObject({ budget_min: 10_000, budget_max: 15_000, currency: "USD" });
+    expect(parse("budget $10,000 - 2019 model")).toMatchObject({ budget_max: 10_000, year_min: 2019 }); // descending: not a range
+    expect(parse("2017-2020 1500만원")).toMatchObject({ year_min: 2017, year_max: 2020, budget_max: 15_000_000 });
+  });
+
+  it("never reads a mileage or a quantity as a model year", () => {
+    expect(parse("Sorento 2019, 2000 km only")).toMatchObject({ year_min: 2019, year_max: 2019, mileage_max: 2000 });
+    expect(parse("tucson 2020 3대")).toMatchObject({ year_min: 2020, year_max: 2020, quantity: 3 });
+  });
+
+  it("uses the position of the year itself for the 이상 / 이하 words", () => {
+    expect(parse("2000만원 이하, 2018년식 이상")).toMatchObject({ year_min: 2018, year_max: null, budget_max: 20_000_000 });
+  });
+
+  it("filters digit-group separators so mileage is never read as 0", () => {
+    expect(parse("Sorento 150\u066c000 km").mileage_max).toBe(150_000); // Arabic thousands separator
+    expect(parse("Sorento 150\uff0c000km").mileage_max).toBe(150_000); // full-width comma
+    expect(parse("Sorento 120'000 km").mileage_max).toBe(120_000);
+    expect(parse("Sorento 150\u00a0000 km").mileage_max).toBe(150_000); // no-break space
+    expect(parse("Sorento \u0661\u0665\u0660\u066c\u0660\u0660\u0660 km").mileage_max).toBe(150_000); // Arabic-Indic digits
+    expect(parse("예산 1\u066b5억").budget_max).toBe(150_000_000); // Arabic decimal separator
+  });
+
+  it("does not read a number from the middle of another one, and drops zero values", () => {
+    expect(parse("Sorento 150\u00b7000 km").mileage_max).toBeNull(); // unknown separator: nothing rather than 0
+    expect(parse("Sorento 150\u00b7000원").budget_max).toBeNull();
+    expect(parse("Sorento 150\u00b7001 km").mileage_max).toBeNull();
+    expect(parse("Sorento 150\u066c0001 km").mileage_max).toBeNull(); // not a valid digit group
+    expect(parse("Sorento 2019\u00a0300만원")).toMatchObject({ year_min: 2019, budget_max: 3_000_000 }); // two numbers, not 2,019,300
+
+    expect(parse("Sorento 0 km, 0원").mileage_max).toBeNull();
+    expect(parse("Sorento 0원").budget_max).toBeNull();
   });
 });

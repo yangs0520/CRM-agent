@@ -116,13 +116,18 @@ export const SearchRequest = z.object({
 });
 export type SearchRequest = z.infer<typeof SearchRequest>;
 
-/** X3 price fields, §8.7 - everything here is internal-only (Q5). */
+/**
+ * X3 price fields, §8.7 - everything here is internal-only (Q5). With enc-2.1.0 the
+ * collector fills `hope_manwon` (since collector v7.11.6) but not `won_by_us` or
+ * `transaction_kind`, so those stay null until the collector adds them (PRD §3 D8).
+ */
 export const LotPrice = z.object({
   status: z.enum(["낙찰가", "실거래가", "거래 가격 없음"]),
   result: z.string().nullable(),
   won_by_us: z.boolean().nullable(),
   hammer_manwon: z.number().nullable(),
-  reserve_price_manwon: z.number().nullable(),
+  /** 희망가 - same name as the collector ledger field. */
+  hope_manwon: z.number().nullable(),
   transaction_manwon: z.number().nullable(),
   transaction_kind: z.enum(["매입", "판매"]).nullable(),
   start_price_manwon: z.number().nullable(),
@@ -239,18 +244,35 @@ export const ReleaseManifest = z.object({
     model_id: z.string(),
     files: z.array(z.object({ path: z.string(), sha256: z.string() })).min(1),
     image: z.string(),
-    package: z.object({ name: z.string(), language: z.string(), version: z.string(), lockfile_sha256: z.string() }),
+    package: z.object({ name: z.string(), language: z.enum(["python", "typescript"]), version: z.string(), lockfile_sha256: z.string() }),
     runtime: z.record(z.string(), z.union([z.string(), z.number()])),
     tokenizer: z.object({ library: z.string(), version: z.string(), max_length: z.number().int(), truncation: z.string() }),
     host: z.object({ machine_family: z.string(), cpu_isa: z.string() }),
-    text_normalization: z.literal("NFC"),
+    /** enc-2.1.0 applies no Unicode normalization; the CRM must not add one either (PRD §3 D8). */
+    text_normalization: z.enum(["none", "NFC"]),
     prefix: z.object({ document: z.literal(""), query: z.literal("query: ") }),
-    pooling: z.literal("cls"),
+    /** Pooling happens inside the ONNX graph (output `sentence_embedding`, CLS per the model card). */
+    pooling: z.object({ where: z.enum(["onnx_graph", "code"]), output: z.string(), kind: z.literal("cls") }),
     projection: z.object({ mrl_dim: z.literal(256), then: z.literal("l2") }),
-    inference_mode: z.object({ batch_size: z.literal(1), padding: z.literal(false) }),
+    /** Documents (lot sentences) and queries are embedded differently: enc-2.1.0 batches 32 lot sentences with padding. */
+    inference_mode: z.object({
+      document: z.object({ batch_size: z.number().int().positive(), padding: z.boolean() }),
+      query: z.object({ batch_size: z.literal(1), padding: z.literal(false) }),
+    }),
   }),
   embedder_fingerprint: z.string(),
-  golden_set: z.object({ id: z.string(), sha256: z.string(), sentences: z.number().int(), startup_sample: z.number().int(), periodic_hours: z.number(), min_cosine: z.number() }),
+  golden_set: z.object({
+    id: z.string(),
+    sha256: z.string(),
+    sentences: z.number().int(),
+    startup_sample: z.number().int(),
+    periodic_hours: z.number(),
+    min_cosine: z.number(),
+    /** The T cache is keyed by sentence (text_key) - golden runs must bypass it, or they compare cached vectors. */
+    cache: z.literal("bypass"),
+    /** Document batch sizes compared against each other on the same sentences (batch 1 vs the production batch). */
+    document_batches: z.array(z.number().int().positive()).min(2),
+  }),
   routing: z.object({ routing_key: z.string(), space_id: z.string() }),
   observe_only: z.array(z.string()),
   signature: z.object({ alg: z.string(), key_id: z.string(), value: z.string() }),

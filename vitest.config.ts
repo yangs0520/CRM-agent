@@ -13,5 +13,7 @@ export default defineConfig({
   test: {
     include: ["packages/*/test/**/*.test.ts"],
     testTimeout: 20_000,
+    // starting PGlite (in-process PostgreSQL + pgvector) can take several seconds when test files run in parallel
+    hookTimeout: 60_000,
   },
 });

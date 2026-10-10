@@ -181,7 +181,7 @@
             "null"
           ]
         },
-        "reserve_price_manwon": {
+        "hope_manwon": {
           "type": [
             "number",
             "null"
@@ -225,7 +225,7 @@
         "result",
         "won_by_us",
         "hammer_manwon",
-        "reserve_price_manwon",
+        "hope_manwon",
         "transaction_manwon",
         "transaction_kind",
         "start_price_manwon",

@@ -2,13 +2,13 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 | PRD v1.3 (v1.2 + AUTO AUCTION ANALYSIS 현재 버전 반영) |
+| 문서 | PRD v1.4 (v1.3 + 인코더 사실 확인 결과 · Q21 결정 · 문의 파서 보완) |
 | 작성일 | 2026-10-10 |
 | 대상 | 고객 · CRM-agent (`yangs0520/CRM-agent`) · AUTO AUCTION ANALYSIS (G9AUTO 수집기·인코더, 중고차 벡터북 v6) |
 | 기준 규격 | 중고차 벡터북 v6.0.0 (2026-10-04) — `used_car_vector_codebook_v6.json` (layout_sha256 `7de872234ea9b830…`), `VECTORBOOK_v6.md` |
 | AUTO AUCTION ANALYSIS 현재 버전 | **코드북 6.0.0 · 인코더 enc-2.1.0** (2026-10-10 사용자 공유, §3 D7) — 첫 벡터 릴리스 `vr-6.0.0-e1` 의 기준 |
 | 등급 | 내부 매입 검토용 — 외부 공유 금지 (VECTORBOOK v6 등급 승계) |
-| 확정 | Q1~Q17 결정으로 v1.0 확정(§3 D3·D4). v1.1 은 연동 스택 결정(§3 D5)과 검토 2건(§3 R6·R7), v1.2 는 Q18~Q20 결정(§3 D6)과 TypeScript 즉시 전환(§14.2 · §14.6), v1.3 은 AUTO AUCTION ANALYSIS 현재 버전(§3 D7). 남은 확인 사항 Q21 · Q22 는 §12 |
+| 확정 | Q1~Q17 결정으로 v1.0 확정(§3 D3·D4). v1.1 은 연동 스택 결정(§3 D5)과 검토 2건(§3 R6·R7), v1.2 는 Q18~Q20 결정(§3 D6)과 TypeScript 즉시 전환(§14.2 · §14.6), v1.3 은 AUTO AUCTION ANALYSIS 현재 버전(§3 D7), v1.4 는 인코더 사실 확인 결과(Q22)·Q21 결정·문의 파서 보완(§3 D8). 남은 확인 사항 Q23 은 §12 |
 
 **변경 이력**
 
@@ -24,6 +24,7 @@
 | v1.1 | 연동 스택 결정(§3 D5): G9AUTO 프로젝트 Compute Engine, 동일 인코딩 코어(토크나이저 포함), RabbitMQ, 규격대로 검색·저장, MCP 번역 + RabbitMQ, 채널 = WhatsApp Business · Meta Business Suite · HTML 웹 폼, CRM 운영 저장소 PostgreSQL, Cloud Monitoring. 검토: 인코더를 CRM 에 그대로 적용(§3 R6), 전체 TypeScript 전환 호환성(§3 R7). 번역 계약(§8.8), Meta 메시지 정책(FR-6.10). 확인 사항 Q18~Q20 |
 | v1.2 | Q18~Q20 결정(§3 D6): R6 권장안 채택(차량 = v6 벡터·노드 그대로, 차량 군집 = v6 그래프 노드, X5 = PostGraphile 읽기 전용, CRM 고객 벡터에 `release_id`), 임베더는 별도 프로세스, **TypeScript 즉시 전환**(R7 주의 사항 반영 — §3 R7 '반영 결과'), 번역 구성은 잠재 기능(계획만, 현재 제작 대상 아님), 채널 정의 = MCP·MQ 로 연결 가능한 모든 통신 객체(현재 확정 3종, 이메일은 지금 선택하지 않음, FR-1.1·FR-1.5). 기술 스택 갱신(§14: TypeScript 운영 구현 · Python 기준 구현 · 이식 현황 §14.6), CRM PostgreSQL 스키마(§14.2), 수용 기준 AC-22·AC-23, 확인 사항 Q21 |
 | v1.3 | AUTO AUCTION ANALYSIS 현재 버전 공유 반영(§3 D7): 코드북 6.0.0 · 인코더 enc-2.1.0. 첫 릴리스 `vr-6.0.0-e1` = 코드북 6.0.0 + enc-2.1.0 인코딩 코어. 인코더 버전을 버전 관리에 넣음 — 벡터가 달라지는 원인 V8(인코더 문서 쪽 처리) 신설, 매니페스트 `encoder`, X3 `encoder_version`, 경고 `ENCODER_VERSION_DIFF`(관측 전용, 거부 없음). 수용 기준 AC-24, 인코더 담당 확인 사항 Q22 |
+| v1.4 | §3 D8 — 인코더 사실 확인 결과(Q22, enc-2.1.0 저장소 코드 기준) 반영: `search` 는 명령줄뿐(MQ 소비자는 인코더 쪽 P0), 임베더는 Python 3 · onnxruntime CPU · tokenizers, 정규화 없음, 풀링은 ONNX 그래프 안, lot 문장은 배치 32 · 패딩, 수집기에는 희망가만 있음. 매니페스트·정본 추론 모드·골든 절차(캐시 비움, 배치 1 대 32)·X3 `hope_manwon` 갱신, 자사 낙찰 여부·실거래가 종류 칸이 생길 때까지 X3 의 낙찰 차·실거래가 차는 제시하지 않음. **Q21 결정: Python 구현 불필요 → TypeScript 가 기준**(골든은 TypeScript 소유, 내보내기 스크립트 삭제). 문의 파서 보완: 숫자 표 구분(금액·주행·수량을 먼저 읽고 연식은 그 밖에서만), 숫자 구분자 필터(٬ ， ' 등 → 쉼표, 숫자 중간에서 읽지 않음, 0 값 무시). 수용 기준 AC-25 · AC-26, 확인 사항 Q23 |
 
 ## 1. 요약과 프로세스 정의
 
@@ -196,9 +197,9 @@ v0.3 에서 이 안전장치를 §3 R2(벡터 릴리스 매니페스트·같은 
 | --- | --- | --- | --- |
 | V1 | 모델 파일 | 같은 모델 이름이라도 int8 변환본·fp32 원본·다른 양자화 실행본 | 큼 — 공간 자체가 다름 |
 | V2 | 토크나이저 파일·구현 | 토크나이저 파일 버전, 특수 토큰, 최대 길이·자르기 설정. 인코더는 TypeScript 이식으로 계획되어 있어(MD §17 1항, v7.6 구현) 임베딩까지 TypeScript 런타임에서 돌면 CRM(Python)과 토크나이저 구현이 달라지고, 전각 문자·결합 문자·이모지 같은 드문 입력에서 토큰이 갈릴 수 있음 | 중~큼 — 일부 입력만 조용히 틀어짐. v0.4: TypeScript 단일 구현으로 해소(§3 R5) |
-| V3 | 텍스트 전처리 | 유니코드 정규화(NFC/NFKC), 공백·전각 문자 처리, 질의 접두 `"query: "` 의 공백 한 칸 | 중 |
+| V3 | 텍스트 전처리 | 유니코드 정규화(NFC/NFKC), 공백·전각 문자 처리, 질의 접두 `"query: "` 의 공백 한 칸. v1.4: enc-2.1.0 은 정규화를 하지 않음 — CRM 도 같은 이미지를 쓰므로 '정규화 없음'이 정본(§3 D8) | 중 |
 | V4 | 런타임·하드웨어 | onnxruntime 버전, 실행 공급자(CPU/GPU), 그래프 최적화 수준, 스레드 수(덧셈 순서), **CPU 명령어 집합** — int8 행렬곱은 AVX2 와 AVX-512 VNNI 에서 다른 커널을 써 결과가 다를 수 있음(onnxruntime 양자화 문서는 VNNI 없는 x86 에서 u8s8 포화 문제를 경고) | 작음~중 — 같은 이미지라도 VM 기종이 다르면 생김 |
-| V5 | 배치·패딩 | 규격이 직접 적은 "배치·패딩에 따른 int8 ONNX 미세 차이"(`graph.node_id`). 동적 양자화라면 활성값 스케일을 배치 전체(패딩 포함)에서 계산하므로, 같은 문장도 함께 들어간 문장에 따라 값이 바뀜 | 작음 — 그러나 결정성이 깨짐 |
+| V5 | 배치·패딩 | 규격이 직접 적은 "배치·패딩에 따른 int8 ONNX 미세 차이"(`graph.node_id`). 동적 양자화라면 활성값 스케일을 배치 전체(패딩 포함)에서 계산하므로, 같은 문장도 함께 들어간 문장에 따라 값이 바뀜 | 작음 — 그러나 결정성이 깨짐 v1.4: enc-2.1.0 lot 문장은 배치 32 · 패딩(`<pad>` id 1, attention_mask) — 골든 세트로 배치 1 과 비교(§3 D8) |
 | V6 | 후처리·직렬화 | 풀링(CLS 대 평균), MRL 절단과 L2 순서(자른 뒤 정규화), 저장 정밀도(lot 은 halfvec, 질의는 float32), 전송할 때 JSON 소수 자릿수 | 순서 오류는 큼, 정밀도는 작음 |
 | V7 | 벡터북(코드북) | 블록 배치 변경(MAJOR), C 코드 추가·가중치·scale 보정(MINOR — MINOR 여도 layout_sha256 은 바뀜, MD §0 "4.1에서 바뀐 것" 1항) | MAJOR 는 큼, MINOR 는 요청 방식에 따라 0(M6) |
 | V8 | 인코더 문서 쪽 처리 (v1.3) | 같은 코드북·같은 임베더라도 인코더 버전(현재 enc-2.1.0)이 바뀌면 lot 문장 구성(T 의 문서 쪽 입력), C 코드 매핑, N·S 척도가 바뀔 수 있음 — 질의 쪽은 그대로인데 lot 쪽만 바뀜 | 바뀐 칸에 따라 작음~큼 |
@@ -216,7 +217,7 @@ v0.3 에서 이 안전장치를 §3 R2(벡터 릴리스 매니페스트·같은 
 - **M2 같은 저장소·불변 배포·서명 확인(Q2).** 인코더가 매니페스트·모델·토크나이저·골든 세트를 사내 저장소(버전 고정·덮어쓰기 금지 버킷 또는 레지스트리)에 한 번 올리고 매니페스트에 서명합니다. CRM 은 고정해 둔 인코더 공개키로 서명을 확인하고, 파일 sha256 과 이미지 digest 를 확인한 뒤에만 업데이트합니다. 하나라도 실패하면 업데이트하지 않고 현재 release 를 유지합니다. 각자 외부 모델 허브에서 내려받지 않습니다.
 - **M3 같은 임베더 이미지 — TypeScript 단일 구현(Q9, §3 R5).** 임베더를 TypeScript 로 한 번 구현해 컨테이너 이미지 하나(같은 digest)로 만들고, CRM 과 인코더가 각자 자기 VM 에서 사이드카로 실행합니다. CRM 이 임베딩을 실행한다는 D1 은 그대로이고(고객 원문은 CRM VM 안의 임베더로만 감), V2·V3·V6 의 구현 차이가 사라집니다.
 - **M4 VM 기종 고정 + 기동 시 자가 시험.** 양쪽 VM 의 CPU 세대·명령어 집합을 고정합니다. 임베더는 기동할 때 골든 세트 일부(제안 32문장)를 임베딩해 기준 벡터와 비교하고, 기준에 못 미치면 서비스를 시작하지 않습니다(fail closed). 정적 지문이 잡지 못하는 V4·V5 를 실제 하드웨어에서 잡습니다. 실패하면 직전 정상 release 로 자동으로 되돌리고, 6시간마다(제안) 다시 시험합니다(Q11, FR-2.15, AC-11).
-- **M5 정본 추론 모드 — 배치 1(Q10).** 같은 공간에 들어가는 T(lot 문장과 질의)는 배치 1·패딩 없음으로 만듭니다. 같은 문장은 한 번만 임베딩(캐시)하므로 인코더 부담이 작습니다(FR-2.16).
+- **M5 정본 추론 모드 — 배치 1(Q10).** 같은 공간에 들어가는 T(lot 문장과 질의)는 배치 1·패딩 없음으로 만듭니다. 같은 문장은 한 번만 임베딩(캐시)하므로 인코더 부담이 작습니다(FR-2.16). **v1.4:** 질의는 배치 1·패딩 없음 그대로입니다. 문서(lot) 쪽은 enc-2.1.0 이 이미 배치 32·패딩으로 만들었으므로, 골든 세트에서 배치 1 과의 차이가 기준(코사인 ≥ 0.999) 안이면 그 방식을 문서 쪽 정본으로 인정하고 재계산하지 않습니다. 넘으면 배치 1 로 재계산합니다. 캐시가 문장 해시(`text_key`) 단위이므로 이 비교는 캐시를 비우고 합니다(§3 D8, AC-1).
 - **M6 요청 경로에서는 버전으로 거부하지 않음(v0.4, §3 R4).**
   - 공간은 `release_id` 로 고릅니다. 요청은 그 release 의 큐로 가고 그 release 공간에서만 탐색됩니다.
   - 요청의 `embedder_fingerprint`·코드북 version·layout_sha256 은 서버가 release 매니페스트와 비교만 합니다. 다르면 탐색은 그대로 하고 `warnings` 와 경보를 남깁니다.
@@ -369,9 +370,9 @@ vhost /crm  (CRM 전용 — AUTO AUCTION ANALYSIS 계정 접근 불가)
 | 항목 | 내용 |
 | --- | --- |
 | 범위 | CRM 쪽 "인코더" = T 블록 임베더입니다. 임베더는 로컬 사이드카(별도 프로세스)로 부릅니다. v1.2 부터 CRM-agent 전체도 TypeScript 로 전환합니다(Q19, §3 D6) |
-| 패키지 | 인코더의 인코딩 코어(v1.1 §3 D5 — 동일 인코딩 코어, 매니페스트 예에서는 `vector-embedder`) — NFC 정규화 → 토크나이저 → onnxruntime-node(int8 ONNX, CPU) → CLS → 앞 256 → L2 |
-| 빌드 | Node.js LTS 버전 고정, `package-lock.json` + `npm ci`, `tsc` 컴파일 산출물을 컨테이너 이미지로 만들고 이미지 digest 를 매니페스트에 넣습니다(§8.6) |
-| 실행 | 인코더 VM 과 CRM VM 이 같은 이미지를 각자 로컬 사이드카로 띄웁니다. 인코더 프로세스와 CRM-agent(Python)는 로컬 소켓으로 호출합니다. 고객 원문은 CRM VM 밖으로 나가지 않습니다 |
+| 패키지 | 인코더의 인코딩 코어(v1.1 §3 D5 — 동일 인코딩 코어). **v1.4 확인(enc-2.1.0):** Python 3 venv(numpy · onnxruntime CPU · tokenizers) — 토크나이저(512 토큰 절단) → onnxruntime(int8 ONNX) → 그래프 안 풀링 출력 `sentence_embedding`(모델 카드 기준 CLS) → 앞 256 → L2. 유니코드 정규화 없음 |
+| 빌드 | 인코더 이미지(Python venv, 의존성 잠금)를 그대로 쓰고 이미지 digest 를 매니페스트에 넣습니다(§8.6). v1.4: 임베더를 TypeScript 로 따로 만들지 않습니다 — 별도 프로세스이므로 언어가 달라도 CRM 은 루프백 HTTP 로만 부릅니다 |
+| 실행 | 인코더 VM 과 CRM VM 이 같은 이미지를 각자 로컬 사이드카로 띄웁니다. 인코더 프로세스와 CRM-agent(TypeScript)는 로컬 소켓으로 호출합니다. 고객 원문은 CRM VM 밖으로 나가지 않습니다 |
 | 토크나이저 | 현재 인코더의 인코딩(토크나이저)을 그대로 씁니다(v1.1 §3 D5). 규격 측정에 쓴 Python 참조와의 토큰 일치율은 비교용으로 기록만 합니다(AC-18) |
 | 기존 lot T | Python 참조 임베더로 만든 lot T 가 이미 있다면, TypeScript 임베더는 새 임베더이므로 전량 재계산(`governance.reindex_trigger`)한 뒤 첫 release `vr-6.0.0-e1` 로 시작합니다. **v1.3:** 현재 인코더는 enc-2.1.0 이고 CRM 은 그 인코딩 코어를 그대로 쓰므로(§3 D5 · D7), enc-2.1.0 이 lot T 를 같은 코어·정본 모드(배치 1·패딩 없음)로 만들었다면 재계산 없이 시작합니다(Q22) |
 
@@ -415,6 +416,7 @@ vhost /crm  (CRM 전용 — AUTO AUCTION ANALYSIS 계정 접근 불가)
 - "자사 낙찰" 행은 Q5(낙찰가 × 1.25)와 Q14(타인 낙찰 제외)를 함께 읽은 해석입니다. 경매 결과가 낙찰인 차 중 자사가 낙찰한 차만 낙찰가로 제시합니다.
 - 적용 가격이 비어 있으면(자사 낙찰인데 낙찰가가 없거나, 유찰인데 희망가가 없거나, 자사 매입인데 매입가가 없음) 제시하지 않고 데이터 보완 대상으로 둡니다.
 - 희망가와 자사 낙찰 여부는 수집기가 확인해 X3 로 보냅니다(Q17, §8.7).
+- **v1.4 (Q22 ④) — 수집기 칸이 생길 때까지의 임시 규칙.** enc-2.1.0 수집기에는 희망가(`hope_manwon`, 수집기 v7.11.6 부터)만 있고 자사 낙찰 여부·실거래가 종류는 없습니다. 가격 상태도 낙찰가 · 실거래가 · 거래 가격 없음 셋뿐입니다. 그래서 AUTO AUCTION ANALYSIS 결과 중 **'낙찰가' 차와 '실거래가' 차는 칸이 추가될 때까지 제시하지 않습니다.** 자사·타인, 매입·판매를 가를 수 없어, 그대로 보내면 이 규칙이 금지한 타인 낙찰·판매 완료를 보낼 수 있기 때문입니다. 경매 전(예측 낙찰가)·유찰(희망가) 규칙은 지금 그대로 적용됩니다. 구현 `classifyLotPrice()` 는 칸이 채워지면 자사 낙찰·자사 매입 규칙을 스스로 켭니다(AC-26).
 - **예산 매칭(Q15).** 문의 예산은 제시 가격과 비교합니다. X2 필터에는 적용 가격 상한 = 예산 ÷ 가산 비율을 보내 AUTO AUCTION ANALYSIS 가 1차로 거르고(FR-3.9), X3 결과는 CRM 이 제시 가격으로 다시 거릅니다(FR-6.9). AUTO AUCTION ANALYSIS 는 수집기의 자사 낙찰 표시로 타인 낙찰·판매 완료를 먼저 빼고(FR-4.9), CRM 이 제시 가격으로 최종 확인합니다.
 - **관리 화면.** `crm-agent -w <ws> admin` 으로 띄우는 설정 화면에서 가산 비율을 바꿉니다(FR-6.8, 화면: `docs/admin_screen.png`). 변경은 변경자·메모와 함께 이력에 남고, 실행 중인 에이전트는 다음 검색 전에 새 값을 읽습니다.
 
@@ -485,7 +487,7 @@ vhost /crm  (CRM 전용 — AUTO AUCTION ANALYSIS 계정 접근 불가)
 
 **주의 사항 반영 결과 (v1.2 — Q19 즉시 전환)**
 
-위 표의 '옮길 때 볼 것'을 모두 코드로 옮기고, Python 기준 구현이 낸 골든 출력과 비교해 확인했습니다(`scripts/parity/export_golden.py` → `packages/agent/test/golden/`, AC-22).
+위 표의 '옮길 때 볼 것'을 모두 코드로 옮기고, Python 기준 구현이 낸 골든 출력과 비교해 확인했습니다(`packages/agent/test/golden/`, AC-22). v1.4 부터는 TypeScript 가 기준이므로 내보내기 스크립트는 지웠고, 골든은 TypeScript 가 소유합니다(Q21, §3 D8).
 
 | 차이 | Python | TypeScript 구현 | 확인 |
 | --- | --- | --- | --- |
@@ -522,8 +524,8 @@ vhost /crm  (CRM 전용 — AUTO AUCTION ANALYSIS 계정 접근 불가)
 1. **완료** — TypeScript 모노레포에 공유 계약 타입(`@crm/contracts`: X2·X3·X4·X5·매니페스트, JSON Schema 31개)과 인코딩 코어 어댑터(`@crm/encoding`: 576 배치·가중합 점수·가중 공간·사이드카 클라이언트)를 둡니다. 실제 인코딩 코어 패키지는 인코더 저장소에서 받아 `EncodingCore` 자리에 꽂습니다.
 2. **완료** — 저장은 JSON 워크스페이스를 옮기지 않고 바로 PostgreSQL(§3 D5)로 만듭니다(`crm migrate`, §14.2 스키마). 기존 워크스페이스는 `crm import-workspace` 로 한 번 옮깁니다.
 3. **완료** — 결정적 모듈(제시 가격·관리 화면·개인정보 제거·Claude 파싱·규칙 파서·제약 판정·고객 메시지)을 옮기고 Python 판과 결과를 맞췄습니다(AC-22).
-4. **다음** — 프로파일링·매칭·피드백은 R6 의 새 입력(v6 벡터·노드)으로 다시 짜면서 함께 옮깁니다 — 어차피 바뀌는 부분이라 두 번 일하지 않습니다.
-5. **그다음** — 같은 결과를 확인한 뒤 Python 운영 코드를 내립니다(시점은 Q21).
+4. **다음** — 프로파일링·매칭·피드백은 R6 의 새 입력(v6 벡터·노드)으로 다시 짜면서 함께 옮깁니다 — 어차피 바뀌는 부분이라 두 번 일하지 않습니다. v1.4: enc-2.1.0 에는 아직 MQ·X5 가 없어(Q22 ①) v6 입력이 당분간 없으므로, 그대로 이식할지 다시 작성할지를 Q23 으로 확인합니다.
+5. **그다음** — Python 코드를 지웁니다. v1.4 결정(Q21): Python 과의 결과 비교는 필요 없고 TypeScript 가 기준입니다. 아직 TypeScript 에 없는 모듈을 옮긴 뒤 지우며, 옮기는 방식은 Q23 입니다.
 
 - 임베더(약 570MB 모델)는 TypeScript 로 바꿔도 **별도 프로세스(같은 이미지)**로 둡니다 — **결정(v1.2, §3 D6)**. 메모리를 따로 관리하고, release 주기에 맞춰 CRM 앱과 따로 올리기 위해서입니다. CRM 은 루프백 사이드카 클라이언트(`SidecarEmbedderClient`)로만 부릅니다.
 
@@ -560,6 +562,31 @@ vhost /crm  (CRM 전용 — AUTO AUCTION ANALYSIS 계정 접근 불가)
   - `AAA_BASELINE`(`@crm/contracts`): 코드북 6.0.0 · enc-2.1.0 · `vr-6.0.0-e1`.
   - `observeRelease()`(`@crm/encoding`): 버전 차이를 경고로 바꿉니다.
   - 사이드카 `/v1/release` 응답은 `codebook_version` · `encoder_version` 까지 검증합니다.
+
+### D8. 인코더 사실 확인 결과(Q22) · Q21 결정 · 문의 파서 보완 (v1.4)
+
+**Q22 — enc-2.1.0 사실 확인 (저장소 코드 기준, 사용자 확인)**
+
+| # | 확인 내용 | 결과 | 반영 |
+| --- | --- | --- | --- |
+| ① | `search` 가 RabbitMQ 로 X2·X3 를 처리하는가 | **명령줄뿐.** AMQP 코드 없음(`encoder/g9_encoder/search.py` `cmd_search`, argparse). 인코더의 "queue" 는 systemd path 유닛(`encoder_data/queue/*.req` 파일이 생기면 인코딩) — 메시지 대기열이 아님 | X2·X3 RabbitMQ 소비자는 가정대로 **인코더 쪽 P0 작업**(§11 P0). CRM 쪽 계약(`@crm/contracts`)은 그대로 |
+| ② | 임베더 설정과 언어·런타임 | **대부분 같고 둘이 다름.** 같음: arctic-embed-l-v2.0 `model_int8.onnx`(onnxruntime CPU), `sentence_embedding` 앞 256 + L2, 512 토큰 절단, 질의에만 `"query: "`(lot 문장은 접두 없음). 다름: **정규화 없음**(unicodedata 없음), **풀링은 ONNX 그래프 안**(코드로 고르지 않음, 모델 카드 기준 CLS). 언어·런타임: Python 3 venv(numpy · onnxruntime · tokenizers) | 매니페스트 `text_normalization: "none"`, `pooling: { where: "onnx_graph", output: "sentence_embedding", kind: "cls" }`, `package.language: "python"`. CRM 은 같은 이미지를 사이드카로 쓰므로 정규화를 따로 하지 않음(FR-2.16). TypeScript 임베더는 만들지 않음(§3 R5) |
+| ③ | lot T 를 배치 1·패딩 없음으로 만들었는가 | **아니오 — 배치 32 · 패딩**(`<pad>` id 1, attention_mask 전달). CLS 풀링이면 마스크 덕에 같아야 하지만 int8 모델에서 배치 구성에 따른 미세 차이는 검증 전 | 매니페스트 `inference_mode` 를 문서(배치 32 · 패딩)와 질의(배치 1 · 패딩 없음)로 나눔. 골든 세트로 같은 문장을 배치 1 과 32 로 비교 — **T 캐시(`text_key`)를 비운 상태에서**. 기준 안이면 재계산 없이 `vr-6.0.0-e1` 시작(AC-1, M5) |
+| ④ | §8.7 수집기 추가 칸 | **희망가만 있음**(수집기 v7.11.6 부터 `hope_manwon` — KOLON 후상담 희망가 · 오토벨 상세 희망가, 원장·대시보드 기록). 자사 낙찰 여부·실거래가 종류는 없음. 코드북의 `price.transaction` 자리는 있으나 수집기 입력이 없어 항상 비어 있음. 가격 상태는 낙찰가 · 실거래가 · 거래 가격 없음 셋뿐 | X3 칸 이름을 수집기와 같은 `hope_manwon` 으로. 자사 낙찰을 전제한 항목은 칸 추가 후로 미룸 — 그때까지 X3 의 낙찰 차·실거래가 차는 제시하지 않음(§3 D4 임시 규칙, AC-26). 자사 낙찰 여부·실거래가 종류 칸은 **P1 전 수집기 추가** |
+
+구현: `AAA_EMBEDDER_BASELINE` · `AAA_COLLECTOR_FIELDS`(`@crm/contracts`), 매니페스트 스키마(`inference_mode.document/query`, `golden_set.cache: "bypass"`, `golden_set.document_batches`), `classifyLotPrice()` · `offerPriceForLot()`(`@crm/agent`), 관리 화면 안내 문구.
+
+**Q21 — Python 구현은 불필요, TypeScript 가 기준 (사용자 결정)**
+
+- 기준 구현은 TypeScript 입니다. 이식 확인에 쓴 골든 파일(`packages/agent/test/golden/`)은 이제 TypeScript 가 소유하는 기대 출력이고, 바꿀 때는 변경 내역을 그 폴더의 README 에 적습니다. Python 내보내기 스크립트(`scripts/parity/`)는 지웠습니다.
+- Python 코드(`crm_agent/`)는 더 고치지 않습니다(동결). 아직 TypeScript 에 없는 모듈(METHOD 1~4 · 벡터북 · VECTOR GRAPH · CLI 명령 일부)을 TypeScript 로 옮긴 뒤 지웁니다. 옮기는 방식은 Q23.
+
+**문의 파서 보완 (사용자 결정 — 발견한 결함 두 가지)**
+
+| 결함 | 보완 | 시험 |
+| --- | --- | --- |
+| "2000만원" 의 2000 을 연식으로도 읽음 | **숫자 표 구분.** 금액(통화·만·억·k·million 등이 붙은 수) · 주행거리(km·킬로·키로) · 수량(대·units·cars) 표를 먼저 읽고, 연식은 이 표들이 차지하지 않은 19xx·20xx 에서만 읽습니다. 이상·이하 같은 말은 그 연식이 나온 자리를 기준으로 봅니다. 범위("2000-3000만원", "$10,000-15,000")는 단위가 없는 쪽이 같은 단위를 이어받아 둘 다 금액이 됩니다(아래 값 ≤ 위 값일 때만) | `parser.test.ts` "number tables", 골든 `Kia Sorento 2019 diesel 2000만원` |
+| "150٬000 km" 를 주행거리 0 으로 읽어 모든 차가 걸러짐 | **숫자 구분자 필터.** 숫자 사이의 아랍어 천 단위 구분자(٬) · 전각 쉼표(，) · 작은 쉼표 · 아포스트로피(150'000) · 줄바꿈 없는 공백·좁은 공백을 쉼표로 바꾸고 쉼표는 읽을 때 지웁니다. 아랍어 소수점(٫)은 점으로 바꿉니다. 숫자는 다른 숫자의 중간에서 읽지 않고(모르는 구분자면 0 이 아니라 '없음'), 0 인 금액·주행거리는 버립니다 | `parser.test.ts` "separators", 골든 `… 150٬000 km` |
 
 ## 4. 배경과 문제
 
@@ -636,7 +663,7 @@ vhost /crm  (CRM 전용 — AUTO AUCTION ANALYSIS 계정 접근 불가)
 | FR-2.13 | 파싱한 **범주 코드는 T 칸이 아니라 C 칸(64–135)에 치환**하고 프로필을 `search` 로 바꾼다. 코드북 코드 매핑 표와 §3 R1 측정 결과가 나온 뒤에 켠다 | P2 | §3 R1 |
 | FR-2.14 | 외부 LLM 파싱은 **Claude 만, 회사의 현재 계정 API 키 하나로만** 쓴다(Q3). 키는 Secret Manager 에 두고 CRM 파서만 읽는다. 설정된 키가 그 계정 것이 아니면 LLM 파서를 켜지 않고 규칙 파서만 쓴다. 보내기 전에 FR-2.1 개인정보 제거를 먼저 한다. 실패·거부 시 규칙 파서로 돌아간다. 임베딩은 계속 자체 VM 에서만 한다. 구현: 키 SHA-256 지문 고정(`llm_api_key_sha256`, `crm-agent llm-pin --save`), `crm_agent/privacy.py` 개인정보 제거 | P1 | Q3, §3 자체 VM 원칙 |
 | FR-2.15 | 임베더는 기동할 때 매니페스트의 모든 파일 sha256 을 확인하고 골든 세트 일부(제안 32문장)를 임베딩해 기준 벡터와 비교한다. 하나라도 못 넘으면 그 release 로 서비스를 시작하지 않고 직전 정상 release 이미지로 자동으로 되돌린다. 6시간마다(제안) 같은 시험을, 하루 1회 종단 검증 질의를 돌리고 실패하면 경보 + 되돌림 | P0 | §3 R2 M4, R4 |
-| FR-2.16 | 정본 추론 모드: 유니코드 NFC 정규화, 배치 1(Q10), 패딩 없음. 인코더와 같은 임베더 이미지(digest 고정)를 같은 VM 기종(Q11)에서 쓴다 | P0 | §3 R2 M3·M5 |
+| FR-2.16 | 정본 추론 모드: 유니코드 정규화 없음(enc-2.1.0 과 같음, v1.4), 질의는 배치 1(Q10)·패딩 없음, 문서(lot)는 enc-2.1.0 의 배치 32·패딩 — 배치 1 과의 차이는 골든 세트로 확인(AC-1). 인코더와 같은 임베더 이미지(digest 고정)를 같은 VM 기종(Q11)에서 쓴다 | P0 | §3 R2 M3·M5 |
 | FR-2.17 | 블록 칸 번호(T 176–431, C 64–135)는 코드에 박지 않고 매니페스트가 가리키는 코드북 JSON 의 `vector.blocks` 에서 읽는다 | P1 | §3 R2 M1 |
 | FR-2.18 | 임베딩은 **동일 인코딩 코어**(AUTO AUCTION ANALYSIS 인코더의 코어, 현재 토크나이저 포함)를 쓴다. 임베더는 그 코어의 이미지를 CRM VM 에 별도 프로세스(사이드카)로 띄우고 CRM 은 로컬 소켓으로만 호출한다(CRM 이 TypeScript 로 바뀌어도 같음, §3 R7) | P0 | §3 R5 · D5, Q9 |
 | FR-2.19 | 업데이트 절차(Q2): `manifest.published` 알림 → 매니페스트·서명 내려받기 → 고정된 인코더 공개키로 서명 확인 → 파일 sha256·이미지 digest 확인 → 이미지 받기 → 기동 자가 시험 → 준비 완료 → `release.activated` 에 전환. 어느 단계든 실패하면 업데이트하지 않고 현재 release 를 유지하고 경보를 울린다 | P0 | §3 R2 M2, Q2 |
@@ -783,7 +810,7 @@ AMQP 메시지 속성과 헤더입니다. 본문은 §8.2·§8.3 의 JSON 입니
       "path": { "w": "…", "d": "…", "i": "…", "c": "…", "o": "…" }, "ladder": "D",
       "matched_chunks": ["c1"], "t_centroid_cos": { "I": 0.77, "D": 0.84, "W": 0.61 },
       "listing": { "year": 2021, "maker": "기아", "model": "모하비", "fuel": "FU_DSL", "mileage_km": 97300, "auction_house": "glovis", "lot_no": "5744", "auction_date": "2026-10-12" },
-      "price": { "status": "거래 가격 없음", "result": "출품 예정", "won_by_us": null, "hammer_manwon": null, "reserve_price_manwon": null, "transaction_manwon": null, "transaction_kind": null, "start_price_manwon": 2330, "estimate_manwon": 2410 },
+      "price": { "status": "거래 가격 없음", "result": "출품 예정", "won_by_us": null, "hammer_manwon": null, "hope_manwon": null, "transaction_manwon": null, "transaction_kind": null, "start_price_manwon": 2330, "estimate_manwon": 2410 },
       "flags": ["is_imputed"]
     }
   ],
@@ -848,19 +875,19 @@ v0.3 의 `409 CODEBOOK_MISMATCH` · `409 EMBEDDER_MISMATCH` · `422 UNKNOWN_CODE
       { "path": "tokenizer_config.json", "sha256": "…" },
       { "path": "special_tokens_map.json", "sha256": "…" }
     ],
-    "image": "registry.internal/vector-embedder@sha256:…",
-    "package": { "name": "vector-embedder", "language": "typescript", "version": "…", "lockfile_sha256": "…" },
-    "runtime": { "node": "…(LTS 고정)", "onnxruntime_node": "…", "provider": "cpu", "graph_optimization": "all", "intra_op_threads": 1 },
-    "tokenizer": { "library": "…(AC-18 로 선정)", "version": "…", "max_length": 512, "truncation": "right" },
+    "image": "registry.internal/aaa-encoder@sha256:…(인코더 이미지와 같음)",
+    "package": { "name": "g9_encoder", "language": "python", "version": "enc-2.1.0", "lockfile_sha256": "…(venv 의존성 잠금)" },
+    "runtime": { "python": "3.…", "onnxruntime": "…", "provider": "cpu", "graph_optimization": "…", "intra_op_threads": 1 },
+    "tokenizer": { "library": "tokenizers", "version": "…", "max_length": 512, "truncation": "right" },
     "host": { "machine_family": "…", "cpu_isa": "…" },
-    "text_normalization": "NFC",
+    "text_normalization": "none",
     "prefix": { "document": "", "query": "query: " },
-    "pooling": "cls",
+    "pooling": { "where": "onnx_graph", "output": "sentence_embedding", "kind": "cls" },
     "projection": { "mrl_dim": 256, "then": "l2" },
-    "inference_mode": { "batch_size": 1, "padding": false }
+    "inference_mode": { "document": { "batch_size": 32, "padding": true }, "query": { "batch_size": 1, "padding": false } }
   },
   "embedder_fingerprint": "sha256:…",
-  "golden_set": { "id": "golden-6.0.0-e1", "sha256": "…", "sentences": 500, "startup_sample": 32, "periodic_hours": 6, "min_cosine": 0.999 },
+  "golden_set": { "id": "golden-6.0.0-e1", "sha256": "…", "sentences": 500, "startup_sample": 32, "periodic_hours": 6, "min_cosine": 0.999, "cache": "bypass", "document_batches": [1, 32] },
   "routing": { "routing_key": "search.text.vr-6.0.0-e1", "space_id": "auction-v5-576" },
   "observe_only": ["embedder_fingerprint", "codebook.version", "codebook.layout_sha256", "encoder.version"],
   "signature": { "alg": "ECDSA_P256_SHA256", "key_id": "…(인코더 서명 키)", "value": "base64:…" }
@@ -868,6 +895,7 @@ v0.3 의 `409 CODEBOOK_MISMATCH` · `409 EMBEDDER_MISMATCH` · `422 UNKNOWN_CODE
 ```
 
 - 토크나이저 파일 목록은 모델 저장소의 실제 파일로 확정합니다. 값이 `…` 인 칸은 인코더 담당이 첫 발행 때 채웁니다(Q2).
+- v1.4: 임베더 칸은 enc-2.1.0 의 실제 설정입니다(§3 D8) — 정규화 없음, 풀링은 ONNX 그래프 안, 문서는 배치 32·패딩. `golden_set.cache: "bypass"` 는 문장 해시 캐시를 거치지 않고 실제로 임베딩한다는 뜻이고, `document_batches` 는 같은 문장을 비교할 배치 크기입니다.
 - `signature.value` 는 `signature` 칸을 뺀 매니페스트 정규 JSON 에 대한 서명입니다. 알고리즘·키 보관 방식(예: 클라우드 KMS 비대칭 키)은 인코더 담당이 정하고, CRM 은 그 공개키를 설정에 고정해 둡니다.
 - `observe_only` 칸은 요청과 비교만 하고 거부에 쓰지 않습니다(§3 R4).
 - `encoder` 는 lot 벡터를 만든 인코더 버전입니다(v1.3, 현재 enc-2.1.0 — §3 D7). 임베더(`embedder`)와 따로 둡니다: 임베더가 같아도 인코더의 문서 쪽 처리가 바뀌면 lot 벡터가 바뀝니다(§3 R2 V8).
@@ -875,16 +903,17 @@ v0.3 의 `409 CODEBOOK_MISMATCH` · `409 EMBEDDER_MISMATCH` · `422 UNKNOWN_CODE
 
 ### 8.7 수집기 데이터 요구 (Q17)
 
-희망가와 자사 낙찰 여부는 수집기가 확인할 수 있습니다(Q17). 수집기 → 인코더 → 정규화 원장 → X3 로 아래 값을 싣습니다. 벡터 배치(576)와는 상관없는 원장 칸이므로 공간은 바뀌지 않습니다.
+희망가와 자사 낙찰 여부는 수집기가 확인할 수 있습니다(Q17). 수집기 → 인코더 → 정규화 원장 → X3 로 아래 값을 싣습니다. 벡터 배치(576)와는 상관없는 원장 칸이므로 공간은 바뀌지 않습니다. v1.4: enc-2.1.0 에 실제로 있는 칸은 아래 표의 마지막 열입니다(Q22 ④, §3 D8).
 
-| X3 `price` 칸 | 뜻 | 수집 출처 | 쓰는 곳 |
-| --- | --- | --- | --- |
-| `result` | 경매 결과(출품 예정 · 낙찰 · 유찰 · 취소 등) | 경매장 결과 | 차량 상태 판정(§3 D4) |
-| `won_by_us` | 자사 낙찰 여부(낙찰일 때만 true/false) | 수집기가 확인하는 자사 낙찰 목록 | 자사 낙찰 ↔ 타인 낙찰 |
-| `hammer_manwon` | 낙찰가 | 경매장 결과 | 자사 낙찰의 적용 가격 |
-| `reserve_price_manwon` | 희망가(유찰 차) | 수집기 | 유찰의 적용 가격 |
-| `transaction_manwon` · `transaction_kind` | 실거래가와 종류(`매입` · `판매`) | 매입·판매 기록 | 자사 매입의 적용 가격 / 판매 완료 제외 |
-| `estimate_manwon` | 예측 낙찰가(v6 시세 추정) | 인코더 | 경매 전의 적용 가격 |
+| X3 `price` 칸 | 뜻 | 수집 출처 | 쓰는 곳 | enc-2.1.0 (Q22 ④) |
+| --- | --- | --- | --- | --- |
+| `status` | 가격 상태: 낙찰가 · 실거래가 · 거래 가격 없음 | 인코더 | 차량 상태 판정(§3 D4) | 있음 — 이 셋뿐, 자사 낙찰 구분 없음 |
+| `result` | 경매 결과(출품 예정 · 낙찰 · 유찰 · 취소 등) | 경매장 결과 | 차량 상태 판정(§3 D4) | 있음 |
+| `won_by_us` | 자사 낙찰 여부(낙찰일 때만 true/false) | 수집기가 확인하는 자사 낙찰 목록 | 자사 낙찰 ↔ 타인 낙찰 | **없음 — P1 전 추가** |
+| `hammer_manwon` | 낙찰가 | 경매장 결과 | 자사 낙찰의 적용 가격 | 있음 |
+| `hope_manwon` | 희망가(유찰 차) — 수집기 원장과 같은 이름 | 수집기(KOLON 후상담 희망가 · 오토벨 상세 희망가) | 유찰의 적용 가격 | 있음 — 수집기 v7.11.6 부터 |
+| `transaction_manwon` · `transaction_kind` | 실거래가와 종류(`매입` · `판매`) | 매입·판매 기록 | 자사 매입의 적용 가격 / 판매 완료 제외 | **없음** — 코드북 `price.transaction` 자리만 있고 항상 빈 값. P1 전 추가 |
+| `estimate_manwon` | 예측 낙찰가(v6 시세 추정) | 인코더 | 경매 전의 적용 가격 | 있음 |
 
 ### 8.8 문자열 번역 — MCP + RabbitMQ (FR-2.20)
 
@@ -929,33 +958,32 @@ v0.3 의 `409 CODEBOOK_MISMATCH` · `409 EMBEDDER_MISMATCH` · `422 UNKNOWN_CODE
 | 관리 화면 | **v0.6 구현됨** — `crm-agent admin`(`crm_agent/admin.py`, 표준 라이브러리 HTTP), 가산 비율 설정·규칙 표·변경 이력(`admin_log.jsonl`), 에이전트 설정 동기화(`sync_admin_settings`). **v1.2 TypeScript 이식** — `crm admin`(`node:http`), 설정·이력은 PostgreSQL `crm_settings` · `crm_admin_log`, 동시 저장은 행 잠금으로 직렬화 | FR-6.8 | 운영에서는 SSH 터널 또는 인증 프록시 뒤에서 사용 |
 | 채널 | Python: `Customer.channel` 기본값 `email`, 발송은 `outbox.jsonl`. TypeScript: 기본값 `whatsapp`, 자유 문자열(채널 키), 발송은 PostgreSQL `crm_dispatches` + `crm_outbox`(한 트랜잭션) | 채널 = MCP·MQ 로 연결 가능한 모든 통신 객체, 현재 확정 3종(§3 D6), 채널 정책(FR-6.10) | 채널 어댑터 등록(FR-1.5)과 outbox 발행 worker(amqplib)를 새로 만듦 |
 | 차량·고객 벡터 | 자체 54차원 FeatureSpace(md5 해싱)로 차량·문의·고객을 같이 표현 | 차량은 v6 lot 벡터·노드를 그대로, 고객은 v6 차량 벡터 집계 + CRM 고객 블록(§3 R6, Q18 채택) | **v1.2 준비됨**: X5 계약 타입(`LotLookupRequest`·`LotLookupResponse`), 가중 공간 변환(`toWeightedSpace`), `release_id` 붙인 고객 벡터 표(`crm_customer_vectors`, 다른 release 와 섞지 않음)·고객 블록 표. **남음**: X5 PostGraphile 클라이언트, 집계 계산, 차량 군집 = v6 D 노드 |
-| 구현 언어 | Python 3.10+ (이식 기준 구현으로 유지) | TypeScript 즉시 전환(Q19) | **진행 중** — 계약·인코딩 어댑터·결정적 모듈·관리 화면·PostgreSQL 저장 완료, METHOD 1~4 는 R6 입력으로 재작성(§14.6) |
+| 구현 언어 | Python 3.10+ — v1.4 부터 동결(Q21: 불필요) | TypeScript 가 기준(Q19 · Q21) | **진행 중** — 계약·인코딩 어댑터·결정적 모듈·관리 화면·PostgreSQL 저장 완료. METHOD 1~4 · 벡터북 · VECTOR GRAPH 를 옮긴 뒤 Python 코드 삭제(Q23, §14.6) |
 | METHOD 4 피드백 | CRM 차량 id 기준 | `lot_key` 기준, v6 가중치 적합에는 미반영 | 피드백 이벤트에 `lot_key` 추가 |
 
 ## 11. 단계별 일정
 
 | 단계 | 범위 | 완료 조건 |
 | --- | --- | --- |
-| P0 계약·임베더·전송 | TypeScript 모노레포·공유 계약 타입·결정적 모듈 이식·CRM PostgreSQL 스키마(v1.2 완료, AC-22), §8 스키마 확정, TypeScript 임베더 패키지·이미지와 토크나이저 선정(AC-18), 서명된 매니페스트 첫 발행·서명 확인 업데이트, 골든 세트, 기동·주기 자가 시험과 자동 되돌림, 공통 인프라 브로커 VM·토폴로지·계정, 목 소비자(AUTO AUCTION ANALYSIS 대역) | AC-1·AC-2·AC-3·AC-10·AC-11·AC-13·AC-15·AC-16·AC-18 통과 |
-| P1 단문 검색 | P1~P6 의 P0 요구사항(`buyer_text`, 청킹 없음, 영어·한국어), METHOD 1~4 TypeScript 재작성(R6 입력, X5), 채널 어댑터 3종(FR-1.5), outbox·멱등·마감, Claude 파싱(현재 계정 한정 — CRM-agent 구현 완료), 제시 가격 규칙·예산 매칭·관리 화면(CRM-agent 구현 완료) | AC-4~AC-6·AC-9·AC-12·AC-14·AC-17·AC-20·AC-21 통과, 수집기 추가 칸(§8.7) 제공 |
+| P0 계약·임베더·전송 | TypeScript 모노레포·공유 계약 타입·결정적 모듈 이식·CRM PostgreSQL 스키마(v1.2 완료, AC-22), 인코더 쪽 X2·X3 RabbitMQ 소비자(enc-2.1.0 의 `search` 는 명령줄뿐 — Q22 ①), 골든 세트 배치 1 대 32 비교(캐시 비움, AC-1), §8 스키마 확정, TypeScript 임베더 패키지·이미지와 토크나이저 선정(AC-18), 서명된 매니페스트 첫 발행·서명 확인 업데이트, 골든 세트, 기동·주기 자가 시험과 자동 되돌림, 공통 인프라 브로커 VM·토폴로지·계정, 목 소비자(AUTO AUCTION ANALYSIS 대역) | AC-1·AC-2·AC-3·AC-10·AC-11·AC-13·AC-15·AC-16·AC-18 통과 |
+| P1 단문 검색 | P1~P6 의 P0 요구사항(`buyer_text`, 청킹 없음, 영어·한국어), METHOD 1~4 TypeScript 이식(Q23), 수집기 자사 낙찰 여부·실거래가 종류 칸(Q22 ④), 채널 어댑터 3종(FR-1.5), outbox·멱등·마감, Claude 파싱(현재 계정 한정 — CRM-agent 구현 완료), 제시 가격 규칙·예산 매칭·관리 화면(CRM-agent 구현 완료) | AC-4~AC-6·AC-9·AC-12·AC-14·AC-17·AC-20·AC-21 통과, 수집기 추가 칸(§8.7) 제공 |
 | P2 필터·범주 코드 | FR-2.12 필터, FR-2.13 C 칸 치환, FR-4.8 부분 C 채점, §3 R1 네 가지 비교 측정 | AC-7 통과, R1 채택안 결정 |
 | P3 문서 검색·다국어 | FR-2.3·2.4 청킹, FR-4.5 RRF, FR-2.20 번역(아랍어·러시아어 등 → 영어 — 잠재 기능, 제작 여부는 이 단계에서 다시 결정, Q20.1) | AC-8 통과, 번역을 만들면 AC-19 |
 | P4 운영 | 캐시·대시보드·지연 목표 확정, CRM 내부 블록 이름 변경, 브로커 3대 클러스터, 첫 release 업그레이드 연습(§3 R2 M7) | 2주 운영 지표 보고, 병행 운영 전환·되돌림 시연 |
 
 ## 12. 확인이 필요한 것
 
-Q1~Q20 은 결정되었습니다(§3 D3·D4·D6). 전환 진행(Q21)과 현재 인코더 버전(Q22, §3 D7)에 따라 둘을 확인합니다.
+Q1~Q22 는 결정·확인되었습니다(§3 D3·D4·D6·D8). Python 삭제 전에 하나를 확인합니다.
 
 | # | 질문 | 이 PRD 의 가정 |
 | --- | --- | --- |
-| Q22 | (인코더 담당 확인, v1.3) enc-2.1.0 에 대해: ① `search` 가 X2·X3 RabbitMQ 소비자로 동작하는지, CLI 뿐인지 ② 임베더 설정이 매니페스트 가정(arctic-embed-l-v2.0 int8 ONNX · CLS · 앞 256 → L2 · NFC · 질의 접두 `"query: "`)과 같은지, 코어의 언어·런타임 ③ lot T 를 배치 1·패딩 없음으로 만들었는지 ④ §8.7 수집기 추가 칸(희망가·자사 낙찰 여부·실거래가 종류)이 있는지 | 확인 전까지: ① CLI 뿐 — MQ 소비자는 인코더 쪽 P0 작업 ② 같음 ③ 모름 — 첫 release 전에 골든 세트로 확인하고, 다르면 정본 모드로 재계산 ④ 없음 — P1 전에 추가 |
-| Q21 | Python 기준 구현을 언제 운영에서 내릴지(§3 R7 진행 5) | METHOD 1~4 를 R6 입력으로 TypeScript 재작성하고 같은 샘플에서 품질 지표(군집 실루엣·매칭 상위 10 일치율)를 확인한 뒤, P1 끝에 운영 코드에서 내림. 골든 내보내기(`scripts/parity/`)와 규격 쪽 오프라인 분석 도구는 Python 으로 남김 |
+| Q23 | Python 을 지우기 전에 아직 TypeScript 에 없는 METHOD 1~4 · 벡터북 · VECTOR GRAPH 를 어떻게 옮길지 — (가) 지금 그대로 이식(54차원 특징 공간은 X5 가 생길 때까지 임시로 쓰고, 그 뒤 v6 벡터로 교체) (나) v6 입력(§3 R6)으로 바로 다시 작성 (다) 옮기지 않고 지금 Python 삭제 | (가) — enc-2.1.0 에는 아직 MQ·X5 가 없어(Q22 ①) v6 입력이 당분간 없으므로, 그대로 옮겨 TypeScript 에서 바로 돌게 하고 X5 가 생기면 벡터 공간만 바꿉니다 |
 
 ## 13. 수용 기준
 
 | ID | 기준 |
 | --- | --- |
-| AC-1 | 골든 세트의 모든 문장에서 CRM 임베더 T 와 인코더 기준 T 의 코사인 ≥ 0.999. 같은 이미지·같은 기종·배치 1·스레드 1 이므로 목표는 비트 단위 동일이며, 다르면 원인을 기록한다. 미달 시 그 release 를 적용하지 않음 |
+| AC-1 | 골든 세트의 모든 문장에서 CRM 임베더 T 와 인코더 기준 T 의 코사인 ≥ 0.999. 같은 이미지·같은 기종·배치 1·스레드 1 이므로 목표는 비트 단위 동일이며, 다르면 원인을 기록한다. 미달 시 그 release 를 적용하지 않음 **v1.4:** 골든 실행은 T 캐시(`text_key`)를 비운 상태에서 ① CRM 사이드카의 질의 T 와 인코더 `search` 의 질의 T 를 비트 단위로 비교하고, ② 같은 lot 문장을 배치 1 과 배치 32 로 임베딩해 코사인 ≥ 0.999 를 확인한다. ②가 통과하면 기존 lot T 를 재계산 없이 `vr-6.0.0-e1` 로 쓴다 |
 | AC-2 | 모든 X2 의 T 블록이 256차원 · 유한값 · L2 노름 1 ± 1e-3 이고 176–431 칸에 치환된다(계약 시험) |
 | AC-3 | 요청의 코드북 version·layout_sha256 을 바꿔 보내도 탐색은 성공하고 `CODEBOOK_VERSION_DIFF` 경고가 온다. 서버에 없는 C 코드를 넣으면 그 코드만 빠진 결과와 `UNKNOWN_CODE` 경고가 온다. 계약 시험에서도 같다 — 실패로 막지 않고 경고 건수를 시험 보고서에 남긴다(Q13) |
 | AC-4 | 해외 바이어 문의 24개 평가 세트(영어·한국어)에서 TypeScript 임베더로 잰 상위 10 차종 정확도 ≥ 0.96 (규격 측정값: 별칭 사전 적용 0.96, T 256 측정 0.971 — 이보다 낮아지면 실패) |
@@ -975,9 +1003,11 @@ Q1~Q20 은 결정되었습니다(§3 D3·D4·D6). 전환 진행(Q21)과 현재 �
 | AC-18 | CRM 과 인코더가 같은 인코딩 코어의 토크나이저로 골든 세트·퍼즈 문장 1만 개에서 같은 토큰 id 를 낸다. 규격 측정에 쓴 Python 참조와의 일치율은 비교용으로 기록만 한다(§3 D5 — 토크나이저는 현재 인코더 것을 그대로) |
 | AC-20 | 관리 화면: 가산 비율을 1.30 으로 저장하면 설정과 이력에 남고 다음 검색의 제시 가격이 바뀐다. 1.00 미만·3.00 초과·숫자 아님·CSRF 토큰 없음·루프백이 아닌 Host 는 거부되고 값이 바뀌지 않는다. 실행 중 에이전트가 저장해도 새 값이 되돌아가지 않는다(`tests/test_admin.py`, TypeScript `packages/agent/test/admin.test.ts` · `storage.test.ts`) |
 | AC-21 | 예산 2,500만원 문의에는 제시 가격이 2,750만원(허용 오차 10%) 이하인 차만 나온다. 타인 낙찰 차량은 낙찰가와 관계없이 검색·완화 검색·메시지 어디에도 나오지 않는다. 경매 전 = 예측 낙찰가 × 1.25, 유찰 = 희망가 × 1.25, 자사 낙찰 = 낙찰가 × 1.25, 자사 매입 = 매입가 × 1.25, 판매 완료는 제시하지 않음 (`tests/test_targeting.py`) |
-| AC-22 | TypeScript 이식: 결정적 모듈의 출력이 Python 기준 구현의 골든과 완전히 같다 — 개인정보 제거 25 · 규칙 파서 25 · 제시 가격 14 · 금액 형식 11 · 제약 판정 17 · `str.title()` 20 · 고객 메시지 4 사례. 한글 인접·비ASCII 숫자·이모지 위치·Python 전용 공백·점 없는 ı·half-even 경계를 포함한다(`packages/agent/test/parity.test.ts`) |
+| AC-22 | 결정적 모듈의 출력이 골든과 완전히 같다(Python 기준 구현에서 내보낸 뒤 v1.4 부터 TypeScript 소유 — 의도한 변경은 `packages/agent/test/golden/README.md` 에 기록) — 개인정보 제거 25 · 규칙 파서 25 · 제시 가격 14 · 금액 형식 11 · 제약 판정 17 · `str.title()` 20 · 고객 메시지 4 사례. 한글 인접·비ASCII 숫자·이모지 위치·Python 전용 공백·점 없는 ı·half-even 경계를 포함한다(`packages/agent/test/parity.test.ts`) |
 | AC-23 | 고객 벡터는 576차원·유한값·`release_id` 와 함께만 저장되고, 다른 release 로 조회하면 나오지 않는다. 새 release 로 바뀌면 벡터가 없는 고객 목록이 다시 계산 대상이 된다(`packages/agent/test/storage.test.ts`) |
 | AC-24 | 기준 버전(§3 D7): CRM 의 576 배치가 코드북 6.0.0 과 같고, 기준값이 코드북 6.0.0 · 인코더 enc-2.1.0 · `vr-6.0.0-e1` 로 고정되어 있다. X3 의 `encoder_version`·코드북 값·임베더 지문이 활성 release 와 다르면 탐색 결과는 그대로 쓰고 각각 `ENCODER_VERSION_DIFF` · `CODEBOOK_VERSION_DIFF` · `EMBEDDER_FINGERPRINT_DIFF` 경고만 남는다(`packages/encoding/test/release.test.ts`) |
+| AC-25 | 문의 파서: 금액·주행거리·수량으로 읽힌 수는 연식이 되지 않는다("2000만원" → 연식 없음, 예산 2,000만원; "2000-3000만원" → 예산 2,000만~3,000만원). 아랍어 천 단위 구분자·전각 쉼표·아포스트로피·줄바꿈 없는 공백이 든 수("150٬000 km")는 150,000 으로 읽고, 모르는 구분자가 든 수는 0 이 아니라 '없음'으로 둔다. 0 인 예산·주행거리는 조건으로 쓰지 않는다(`packages/agent/test/parser.test.ts`) |
+| AC-26 | X3 가격: 경매 전은 예측 낙찰가, 유찰은 희망가(`hope_manwon`)로 제시 가격을 낸다. 자사 낙찰 여부·실거래가 종류가 비어 있는 낙찰 차·실거래가 차는 제시하지 않고 사유(`WON_BY_US_UNKNOWN` · `TRANSACTION_KIND_UNKNOWN`)를 남긴다. 칸이 채워지면 자사 낙찰 = 낙찰가, 자사 매입 = 매입가로 제시하고 타인 낙찰·판매 완료는 제시하지 않는다(`packages/agent/test/lot-price.test.ts`) |
 | AC-19 (P3) | 한국어·영어가 아닌 문의는 영어로 번역된 뒤 임베딩되고, 원문·번역문이 CRM 원장에 함께 남으며, X2 청크 머리말에 `lang_src`·`translated` 가 적힌다. 번역 경로의 정확도 기준은 P3 에서 정한다 |
 
 ## 14. 기술 스택
@@ -1073,11 +1103,11 @@ npm workspaces 모노레포. `npm run build`(tsc -b) · `npm test`(vitest).
 | `crm_customer_blocks` | 576 배치 밖의 고객 블록(국가·예산대·RFM·채널·등급·언어) |
 | `crm_schema_migrations` | 적용된 마이그레이션(권고 잠금 아래 하나씩 적용) |
 
-### 14.3 CRM-agent — Python 기준 구현 (이식 기준, 운영 종료 예정 — Q21)
+### 14.3 CRM-agent — Python 구현 (v1.4 동결 — Q21: 불필요, TypeScript 이식 후 삭제)
 
 | 요소 | 버전 | 하는 일 | 고른 이유 |
 | --- | --- | --- | --- |
-| Python | 3.10 이상 | 이식 기준 구현과 골든 내보내기(`scripts/parity/export_golden.py`). 운영은 TypeScript 로 전환 중(Q19) | 이식하는 동안 결과 비교의 기준 |
+| Python | 3.10 이상 | 동결 — 더 고치지 않음. 아직 TypeScript 에 없는 모듈을 옮긴 뒤 삭제(Q23) | Q21: TypeScript 가 기준 |
 | pydantic | v2 | 모든 레코드·설정의 모델과 검증(예: 가산 비율 1.00~3.00, 경매 결과 6가지) | 잘못된 값을 들어오는 순간 거부 |
 | NumPy | 1.24 이상 | 54차원 특징 공간, 구면 k-means, 코사인 유사도 (R6 채택(Q18)으로 차량 쪽은 v6 로 대체) | 큰 ML 프레임워크 없이 결정적으로 계산 |
 | JSON 워크스페이스 | — | customers · vehicles · inquiries · state · config · outbox · admin_log 파일, 원자적 쓰기 | 설치 없이 동작. 운영 저장소는 PostgreSQL 로 결정(§3 D5) |
@@ -1097,7 +1127,7 @@ npm workspaces 모노레포. `npm run build`(tsc -b) · `npm test`(vitest).
 | 보안 | 서명 키 | 인코더가 벡터 매니페스트·골든 세트에 서명하고 CRM 이 공개키로 확인. 방식은 인코더 담당이 정함 | Q2 · §3 D5 | 결정 · P0 |
 | 배포 | 사내 저장소 (버전 고정 버킷 · 컨테이너 레지스트리) | 매니페스트·모델·인코딩 코어 이미지를 덮어쓰기 없이 보관 | §3 R2 M2 | 결정 · P0 |
 | 임베딩 | Snowflake arctic-embed-l-v2.0 (공식 int8 ONNX, 약 570MB) | 문장 → 1,024차원 → 앞 256차원(MRL) → L2 = T 블록 | 규격 `text_block` | 규격 |
-| 임베딩 | 동일 인코딩 코어 (인코더 패키지 · 현재 토크나이저 포함) — 현재 enc-2.1.0 | CRM 과 인코더가 같은 코어·같은 이미지로 임베딩(배치 1). CRM 은 그 이미지를 별도 프로세스 사이드카로 띄움 | §3 D5 · D7 · R5 · R6 | 결정 · P0 |
+| 임베딩 | 동일 인코딩 코어 (인코더 패키지 · 현재 토크나이저 포함) — 현재 enc-2.1.0 (Python 3 · onnxruntime CPU · tokenizers, 정규화 없음, 문서 배치 32) | CRM 과 인코더가 같은 코어·같은 이미지로 임베딩(배치 1). CRM 은 그 이미지를 별도 프로세스 사이드카로 띄움 | §3 D5 · D7 · R5 · R6 | 결정 · P0 |
 | 전송 | RabbitMQ | X2·X3 요청·응답, 번역 요청·응답, release 라우팅, DLQ, 지연 재시도 | §3 R3 · D5 | 결정 · P0, P4 에 3대 클러스터 |
 | 전송 | outbox · claim-check | 브로커가 멈춰도 유실 없음, 고객 원문은 브로커에 남지 않음 | §3 R3 | 결정 · P1 |
 | 검색·저장 | PostgreSQL + pgvector | lot 400 halfvec 와 HNSW 로 후보, 576 가중합으로 재정렬 | 규격 §10.5 · §3 D5 | 규격 |
@@ -1136,18 +1166,18 @@ npm workspaces 모노레포. `npm run build`(tsc -b) · `npm test`(vitest).
 | --- | --- | --- | --- |
 | `models.py` | `@crm/contracts` domain · config | 완료 | 스키마·기본값 동일, Python JSON 을 그대로 읽음(가져오기 시험) |
 | `targeting.py` — 제시 가격 · 제약 판정 · 메시지 | `@crm/agent` pricing · constraints · message | 완료 | 골든(AC-22) |
-| `targeting.py` — 검색 · 완화 검색 · 전송 | — | R6 재작성(P1) | v6 벡터·노드 입력으로 |
+| `targeting.py` — 검색 · 완화 검색 · 전송 | — | 이식 예정(Q23) | v6 벡터·노드 입력으로 |
 | `privacy.py` | `@crm/agent` privacy | 완료 | 골든(AC-22) |
-| `llm.py` — 규칙 파서 · Claude 파서 · 계정 고정 | `@crm/agent` parser | 완료 | 골든 + 가짜 클라이언트·유선 시험 |
+| `llm.py` — 규칙 파서 · Claude 파서 · 계정 고정 | `@crm/agent` parser | 완료 · v1.4 보완(숫자 표 구분 · 구분자 필터) | 골든 + 가짜 클라이언트·유선 시험, AC-25 |
 | `admin.py` | `@crm/agent` admin (node:http) | 완료 | HTTP 시험(Host·CSRF·범위·이스케이프) |
 | `storage.py` (JSON 워크스페이스) | `@crm/agent` storage (PostgreSQL) | 대체 | `crm import-workspace` 로 한 번 옮김 |
 | `utils.py` (금액·거리 형식) | `@crm/agent` money · pycase | 완료 | 골든(AC-22) |
-| `cli.py` | `crm` (migrate · admin · llm-pin · import-workspace) | 일부 | 나머지 명령은 METHOD 재작성과 함께 |
+| `cli.py` | `crm` (migrate · admin · llm-pin · import-workspace) | 일부 | 나머지 명령은 METHOD 이식과 함께(Q23) |
 | `vectorize.py` (54차원 FeatureSpace) | `@crm/encoding` (v6 576) | 대체(R6) | 54차원 공간은 퇴역 |
-| `clustering.py` · `profiling.py` (METHOD 1) | — | R6 재작성(P1) | 품질 지표 비교(Q21) |
-| `matching.py` · `auction.py` (METHOD 2) | — | R6 재작성(P1) | 차량 군집 = v6 노드 |
-| `feedback.py` (METHOD 4) | — | R6 재작성(P1) | `lot_key` 기준 |
-| `vectorbook.py` | — | R6 재작성(P1) | C·A 블록 → v6 노드·lot |
+| `clustering.py` · `profiling.py` (METHOD 1) | — | 이식 예정(Q23) | 품질 지표 비교(Q21) |
+| `matching.py` · `auction.py` (METHOD 2) | — | 이식 예정(Q23) | 차량 군집 = v6 노드 |
+| `feedback.py` (METHOD 4) | — | 이식 예정(Q23) | `lot_key` 기준 |
+| `vectorbook.py` | — | 이식 예정(Q23) | C·A 블록 → v6 노드·lot |
 | `graph/` (Neo4j VECTOR GRAPH) | — | 보류 | 선택 기능, 필요할 때 `neo4j-driver` 로 |
 | `agent.py` (조율) | — | METHOD 재작성과 함께 | |
 | `sample_data.py` | — | 해당 없음 | 시험은 `data/sample` 을 그대로 씀 |

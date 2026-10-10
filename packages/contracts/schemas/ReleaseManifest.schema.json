@@ -99,7 +99,11 @@
               "type": "string"
             },
             "language": {
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "python",
+                "typescript"
+              ]
             },
             "version": {
               "type": "string"
@@ -169,7 +173,10 @@
         },
         "text_normalization": {
           "type": "string",
-          "const": "NFC"
+          "enum": [
+            "none",
+            "NFC"
+          ]
         },
         "prefix": {
           "type": "object",
@@ -189,8 +196,28 @@
           ]
         },
         "pooling": {
-          "type": "string",
-          "const": "cls"
+          "type": "object",
+          "properties": {
+            "where": {
+              "type": "string",
+              "enum": [
+                "onnx_graph",
+                "code"
+              ]
+            },
+            "output": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "cls"
+            }
+          },
+          "required": [
+            "where",
+            "output",
+            "kind"
+          ]
         },
         "projection": {
           "type": "object",
@@ -212,18 +239,44 @@
         "inference_mode": {
           "type": "object",
           "properties": {
-            "batch_size": {
-              "type": "number",
-              "const": 1
+            "document": {
+              "type": "object",
+              "properties": {
+                "batch_size": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "padding": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "batch_size",
+                "padding"
+              ]
             },
-            "padding": {
-              "type": "boolean",
-              "const": false
+            "query": {
+              "type": "object",
+              "properties": {
+                "batch_size": {
+                  "type": "number",
+                  "const": 1
+                },
+                "padding": {
+                  "type": "boolean",
+                  "const": false
+                }
+              },
+              "required": [
+                "batch_size",
+                "padding"
+              ]
             }
           },
           "required": [
-            "batch_size",
-            "padding"
+            "document",
+            "query"
           ]
         }
       },
@@ -269,6 +322,19 @@
         },
         "min_cosine": {
           "type": "number"
+        },
+        "cache": {
+          "type": "string",
+          "const": "bypass"
+        },
+        "document_batches": {
+          "minItems": 2,
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          }
         }
       },
       "required": [
@@ -277,7 +343,9 @@
         "sentences",
         "startup_sample",
         "periodic_hours",
-        "min_cosine"
+        "min_cosine",
+        "cache",
+        "document_batches"
       ]
     },
     "routing": {

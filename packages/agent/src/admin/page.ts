@@ -138,6 +138,7 @@ ${rows}
     </tbody>
   </table></div>
   <p class="muted">문의 예산은 제시 가격과 비교합니다. 시작가·낙찰가 원값은 고객에게 보내지 않습니다.</p>
+  <p class="muted">현재 수집기(인코더 enc-2.1.0)에는 자사 낙찰 여부·실거래가 종류 칸이 없어, AUTO AUCTION ANALYSIS 결과의 낙찰 차와 실거래가 차는 그 칸이 추가될 때까지 제시하지 않습니다.</p>
 </section>
 <section class="card" aria-labelledby="log-h">
   <h2 id="log-h">변경 이력</h2>

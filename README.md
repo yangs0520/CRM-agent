@@ -2,7 +2,7 @@
 
 중고차 수출(오토옥션 소싱) 비즈니스를 위한 CRM 에이전트. 제품 요구사항(VECTORBOOK v6 연동): [PRD.md](PRD.md).
 
-> **TypeScript 전환 중 (PRD v1.2, Q19).** 운영 구현은 `packages/` 의 TypeScript 모노레포로 옮기고 있습니다 — 아래 [TypeScript](#typescript-운영-구현-전환-중) 절. `crm_agent/` 의 Python 코드는 이식하는 동안 **기준 구현**으로 남아, TypeScript 출력과 비교할 골든을 만듭니다. 이식 현황은 PRD §14.6.
+> **TypeScript 가 기준입니다 (PRD v1.4, Q19 · Q21).** 운영 구현은 `packages/` 의 TypeScript 모노레포입니다 — 아래 [TypeScript](#typescript-운영-구현-전환-중) 절. `crm_agent/` 의 Python 코드는 **동결**되어 더 고치지 않으며, 아직 TypeScript 에 없는 모듈(METHOD 1~4 · 벡터북 · VECTOR GRAPH)을 옮긴 뒤 지웁니다(PRD Q23, §14.6).
 고객을 프로파일링하고, 오토옥션 분석으로 만든 차량 클러스터와 매칭하고, 고객 문의(INQUIRY)를 벡터화해 차량을 검색·전송하며, 모든 결과를 피드백 루프로 학습합니다.
 
 ```
@@ -37,7 +37,7 @@
 
 Node 22 · TypeScript 7 (strict) · npm workspaces. 운영 저장소는 CRM 전용 PostgreSQL(+ pgvector) 입니다(PRD §3 D5).
 
-연동 기준 버전: AUTO AUCTION ANALYSIS **코드북 6.0.0 · 인코더 enc-2.1.0** → 첫 벡터 릴리스 `vr-6.0.0-e1` (`AAA_BASELINE`, PRD §3 D7). 버전 차이는 거부하지 않고 경고로만 남깁니다(`observeRelease()`).
+연동 기준 버전: AUTO AUCTION ANALYSIS **코드북 6.0.0 · 인코더 enc-2.1.0** → 첫 벡터 릴리스 `vr-6.0.0-e1` (`AAA_BASELINE`, PRD §3 D7). 버전 차이는 거부하지 않고 경고로만 남깁니다(`observeRelease()`). enc-2.1.0 의 임베더(Python · onnxruntime CPU, 정규화 없음, 문서 배치 32)와 수집기 칸(희망가만 있음)은 `AAA_EMBEDDER_BASELINE` · `AAA_COLLECTOR_FIELDS` 에 적어 두었고, 자사 낙찰 여부·실거래가 종류 칸이 생길 때까지 AUTO AUCTION ANALYSIS 결과의 낙찰 차·실거래가 차는 제시하지 않습니다(`classifyLotPrice()`, PRD §3 D8).
 
 | 패키지 | 내용 |
 | --- | --- |
@@ -49,7 +49,6 @@ Node 22 · TypeScript 7 (strict) · npm workspaces. 운영 저장소는 CRM 전�
 npm ci
 npm run build          # tsc -b
 npm test               # vitest — Python 골든 비교 포함
-npm run golden         # Python 기준 구현에서 골든 다시 생성 (packages/agent/test/golden)
 
 # 데이터베이스: 운영은 CRM_DATABASE_URL=postgresql://..., 로컬 체험은 --pglite <dir>
 node packages/agent/dist/cli.js --pglite ./crm-db migrate
@@ -58,13 +57,15 @@ node packages/agent/dist/cli.js --pglite ./crm-db llm-pin --save                
 node packages/agent/dist/cli.js --pglite ./crm-db admin                          # 관리 화면 http://127.0.0.1:8765
 ```
 
-**Python 과 같은 결과.** 정규식·반올림·문자열 위치·`str.title()` 의 Python/JavaScript 차이는 `packages/agent/src/pyre.ts`·`text.ts`·`money.ts`·`pycase.ts` 가 CPython 의미로 맞춥니다(PRD §3 R7 '반영 결과'). `scripts/parity/export_golden.py` 가 Python 기준 구현으로 골든을 만들고 `packages/agent/test/parity.test.ts` 가 비교합니다(PRD AC-22).
+**기대 출력(골든).** 정규식·반올림·문자열 위치·`str.title()` 은 Python 판에서 정한 동작을 `packages/agent/src/pyre.ts`·`text.ts`·`money.ts`·`pycase.ts` 가 그대로 지킵니다(PRD §3 R7 '반영 결과'). 골든(`packages/agent/test/golden/`)은 Python 판에서 한 번 내보낸 뒤 TypeScript 가 소유하며, 의도한 변경은 그 폴더 README 에 적습니다(PRD AC-22).
+
+**문의 파서 (PRD §3 D8).** 금액·주행거리·수량을 먼저 읽고 연식은 그 밖에서만 읽습니다("2000만원" 은 연식이 아님). 숫자 사이의 ٬ ， ' 같은 구분자는 쉼표로 바꿔 읽습니다("150٬000 km" = 150,000 km).
 
 **스키마.** `crm migrate` 가 `crm_settings`·`crm_admin_log`·`crm_customers`·`crm_lots`·`crm_inquiries`·`crm_purchases`·`crm_feedback`·`crm_dispatches`·`crm_outbox`·`crm_customer_vectors`(`vector(576)` + `release_id`)·`crm_customer_blocks` 를 만듭니다(PRD §14.2).
 
 ## 설치
 
-Python 기준 구현 — Python 3.10+ / 의존성은 `numpy`, `pydantic` 두 개뿐입니다 (LLM 파싱은 선택).
+Python 구현(동결, PRD Q21) — Python 3.10+ / 의존성은 `numpy`, `pydantic` 두 개뿐입니다 (LLM 파싱은 선택).
 
 ```bash
 pip install -e .            # 핵심
@@ -264,7 +265,7 @@ NEO4J_PASSWORD=... crm-agent -w data/demo graph push --uri neo4j://localhost:768
 
 ```bash
 pip install -e ".[dev]"
-pytest                 # Python 기준 구현
+pytest                 # Python 구현 (동결)
 npm test               # TypeScript (골든 비교 포함)
 ```
 

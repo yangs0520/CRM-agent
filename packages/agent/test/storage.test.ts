@@ -1,15 +1,16 @@
 import { mkdtempSync, writeFileSync, cpSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { AdminInputError, CrmRepository, importWorkspace, migrate, openPglite, parseOfferMarkup, SettingsStore, type Db } from "../src/storage/index.js";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { AdminInputError, CrmRepository, importWorkspace, migrate, parseOfferMarkup, SettingsStore, type Db } from "../src/storage/index.js";
+import { openTestDb, resetTestDb } from "./helpers/db.js";
 
 let db: Db;
-beforeEach(async () => {
-  db = await openPglite();
-  await migrate(db);
+beforeAll(async () => {
+  db = await openTestDb();
 });
-afterEach(async () => db.close());
+beforeEach(async () => resetTestDb(db));
+afterAll(async () => db?.close());
 
 const customer = { customer_id: "C1", name: "Almaty Motors", country: "KZ", phone: "+77011234567", channel: "whatsapp" };
 
