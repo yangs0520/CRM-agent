@@ -261,6 +261,12 @@
         "policy",
         "term"
       ]
+    },
+    "models_unresolved": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     }
   },
   "required": [

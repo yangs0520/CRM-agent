@@ -17,7 +17,7 @@ import { z } from "zod";
 import { FUEL_ALIASES } from "../parser/aliases.js";
 import { matchAliases } from "../parser/rules.js";
 import type { ListingT } from "../v6/ports.js";
-import { canonicalMakes, canonicalModels, listingFuel, listingMake, listingModel } from "../v6/lots.js";
+import { canonicalMakes, canonicalModels, listingFuel, listingMake, listingModel, modelFamilies } from "../v6/lots.js";
 import { checkAccident, checkColor, checkOption, checkSeats, type Check } from "../v6/requirements.js";
 
 export const MAX_EVAL_TEXT = 2000;
@@ -132,7 +132,7 @@ export function requestType(scope: Pick<ModelScope, "families" | "makers" | "cla
 export function intentScope(intent: EvalIntent): ModelScope {
   const models = canonicalModels(intent.models);
   const makes = canonicalMakes(intent.makes);
-  return { families: [...models.names, ...models.unknown], makers: [...makes.names, ...makes.unknown], classes: [...intent.classes], on_unknown: "exclude" };
+  return { families: [...modelFamilies(models.names), ...models.unknown], makers: [...makes.names, ...makes.unknown], classes: [...intent.classes], on_unknown: "exclude" };
 }
 
 /** Whether the intent names any scope at all (a scope-free intent cannot be violated). */

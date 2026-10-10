@@ -13,6 +13,7 @@ import { BODY_ALIASES, FUEL_ALIASES, LOT_MAKE_ALIASES, MAKE_ALIASES, MODEL_ALIAS
 import { RuleBasedInquiryParser } from "../src/parser/rules.js";
 import { discoverAaaDays, loadAaaDay, normalizeResult, parseLotKey, trialFacts, trialListing, trialLotPrice } from "../src/trial/aaa-files.js";
 import { STANDIN_FINGERPRINT, standinT, trialTokens } from "../src/trial/standin.js";
+import { STANDIN_MAKE_ALIASES, STANDIN_MODEL_ALIASES } from "../src/trial/standin-vocab.js";
 import { openTrialWorld } from "../src/trial/world.js";
 import { listingMake, listingModel } from "../src/v6/lots.js";
 import { blendScore } from "../src/v6/requirements.js";
@@ -78,8 +79,24 @@ describe("collector family spellings", () => {
     expect(families).toEqual(expect.arrayContaining(["포터2", "렉스턴 스포츠", "5시리즈", "E-클래스"]));
     for (const f of families) expect(listingModel(listing(f)), f).toBe(parse(f).models[0]);
     // collector spellings of families the fixture does not have
-    const more = [["맥스크루즈", "maxcruz"], ["체로키", "cherokee"], ["E클래스", "e-class"], ["아이오닉 5", "ioniq"], ["토레스", "torres"]] as const;
+    const more = [["맥스크루즈", "maxcruz"], ["체로키", "cherokee"], ["E클래스", "e-class"], ["아이오닉 5", "ioniq 5"], ["토레스", "torres"]] as const;
     for (const [family, model] of more) expect(listingModel(listing(family)), family).toBe(model);
+  });
+
+  it("carry the generation and trim of the lot, which name the child of a shared family", async () => {
+    const w = await openTrialWorld(FIXTURES);
+    const sorento = w.records.find((r) => r.listing.model === "쏘렌토")!;
+    expect(sorento.listing).toMatchObject({ model: "쏘렌토", generation: "MQ4" });
+    expect(listingModel(sorento.listing)).toBe("sorento");
+    // made-up listings of shared collector families: the generation first, then the trim
+    const shared = [
+      ["X시리즈", "X5 (4세대)", null, "x5"], ["X시리즈", "X1 sDrive", null, "x1"], ["X시리즈", null, "X4 20d", "x4"], ["X시리즈", null, null, "x series"],
+      ["M시리즈", "M3", null, "m3"], ["i시리즈", "i3", null, "i3"], ["체로키", "그랜드 체로키 (WL)", null, "grand cherokee"], ["체로키", "체로키 KL", null, "cherokee"],
+      ["렉스턴", "G4 렉스턴", null, "rexton"], ["렉스턴", "렉스턴 스포츠", null, "rexton sports"], ["렉스턴", "더 뉴 렉스턴 스포츠 칸", null, "rexton sports khan"],
+      ["코란도", "코란도 스포츠", null, "korando sports"], ["티볼리", "티볼리 에어", null, "tivoli air"], ["아이오닉", "아이오닉 하이브리드", null, "ioniq"],
+      ["그란투리스모(GT)", "그란투리스모 3시리즈", null, "3 series gt"], ["싼타페", "싼타페 TM", null, "santa fe"],
+    ] as const;
+    for (const [family, generation, trim, model] of shared) expect(listingModel({ ...listing(family), generation, trim }), `${family} ${generation} ${trim}`).toBe(model);
   });
 
   it("keep sibling Mercedes classes apart and old Korean Forte lots out of K3", () => {
@@ -92,7 +109,7 @@ describe("collector family spellings", () => {
     expect(listingModel(listing("CLE클래스"))).toBe("cle-class");
     expect(listingModel(listing("CLE-클래스"))).toBe("cle-class");
     expect(listingModel(listing("S클래스"))).toBe("s-class");
-    expect(listingModel(listing("포르테"))).toBe("포르테");
+    expect(listingModel(listing("포르테"))).toBe("forte td");
   });
 });
 
@@ -248,6 +265,15 @@ describe("AUTO AUCTION ANALYSIS files", () => {
     expect(trialTokens("2019~2021 쏘나타 2000~3000만원")).toEqual(expect.arrayContaining(["2019", "2021"]));
   });
 
+  it("keeps the stand-in T vocabulary frozen with its fingerprint while the parser's tables grow", () => {
+    expect([STANDIN_MODEL_ALIASES.length, STANDIN_MAKE_ALIASES.length]).toEqual([229, 67]);
+    expect(MODEL_ALIASES.length).toBeGreaterThan(STANDIN_MODEL_ALIASES.length);
+    expect(MAKE_ALIASES.length).toBeGreaterThan(STANDIN_MAKE_ALIASES.length);
+    // Q5 is a parser model now; for the stand-in it stays a word, so no trial rank moves
+    expect(new RuleBasedInquiryParser().parse("아우디 Q5 2019", "C1", { now: "2026-10-10T00:00:00Z" }).models).toEqual(["q5"]);
+    expect(trialTokens("아우디 Q5 2019")).toEqual(["audi", "audi", "q5", "2019"]);
+  });
+
   it("keeps model and year tokens of the stand-in T in buckets of their own", () => {
     const buckets = (text: string) => {
       const v = standinT(text);
@@ -263,7 +289,7 @@ describe("AUTO AUCTION ANALYSIS files", () => {
       const v = standinT(text);
       return [...v.keys()].reduce((best, i) => (Math.abs(v[i]!) > Math.abs(v[best]!) ? i : best), 0);
     };
-    const names = [...new Set([MODEL_ALIASES, MAKE_ALIASES, FUEL_ALIASES, BODY_ALIASES, TRANS_ALIASES].flatMap((t) => t.map(([, c]) => c)))];
+    const names = [...new Set([STANDIN_MODEL_ALIASES, STANDIN_MAKE_ALIASES, FUEL_ALIASES, BODY_ALIASES, TRANS_ALIASES].flatMap((t) => t.map(([, c]) => c)))];
     const years = Array.from({ length: 46 }, (_, i) => String(1990 + i));
     const own = [...names, ...years].map(top);
     expect(new Set(own).size).toBe(own.length);

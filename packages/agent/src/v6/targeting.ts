@@ -44,7 +44,7 @@ import { newId } from "../parser/rules.js";
 import { blankPii, redactPii } from "../privacy.js";
 import { channelDecision, type QueueReason } from "./channels.js";
 import { AUTO_LANGUAGES, detectLanguage, type InquiryLanguage } from "./language.js";
-import { BODY_CLASSES, canonicalMakes, canonicalModels, listingMake, listingModel, lotClasses, lotCodes, lotToVehicle } from "./lots.js";
+import { BODY_CLASSES, canonicalMakes, canonicalModels, listingMake, listingModel, lotClasses, lotCodes, lotToVehicle, modelFamilies } from "./lots.js";
 import { affinityKey } from "./matching.js";
 import type { LotRecord, LotSource, SearchClient } from "./ports.js";
 import type { CustomerCluster, CustomerProfile } from "./profiling.js";
@@ -268,14 +268,16 @@ const RELAXED_COLOUR_REASON = "relaxed: colour - alternatives for sales review";
 
 /**
  * The model scope of an inquiry (R4): requested models as MODEL_ALIASES canonicals (exact names, never a
- * prefix or suffix match), makes, and classes from the parsed body types plus 경차 / light car in the text
- * (unless waived). Names no alias resolves are listed as unresolved instead of being dropped.
+ * prefix or suffix match) with the covered children of a family name (modelFamilies: "아이오닉" = every
+ * Ioniq, "Rexton" = the SUV only), makes, and classes from the parsed body types plus 경차 / light car in the
+ * text (unless waived). Names no alias resolves - and the model names the parser found after a make but could
+ * not resolve (`models_unresolved`) - are listed as unresolved instead of being dropped.
  */
-export function modelScope(q: Pick<Inquiry, "models" | "makes" | "body_types" | "text">): InquiryScope {
+export function modelScope(q: Pick<Inquiry, "models" | "makes" | "body_types" | "text" | "models_unresolved">): InquiryScope {
   const models = canonicalModels(q.models);
   const makes = canonicalMakes(q.makes);
   const classes = new Set<ScopeClass>();
-  const unresolved = [...models.unknown, ...makes.unknown];
+  const unresolved = [...models.unknown, ...makes.unknown, ...(q.models_unresolved ?? []).map((m) => m.trim().toLowerCase()).filter(Boolean)];
   for (const b of q.body_types) {
     const name = b.trim().toLowerCase();
     if (!name) continue;
@@ -286,7 +288,7 @@ export function modelScope(q: Pick<Inquiry, "models" | "makes" | "body_types" | 
   }
   if (uncheckedTerms(q.text).includes(LIGHT_CAR)) classes.add("light");
   return {
-    families: models.names,
+    families: modelFamilies(models.names),
     makers: makes.names,
     classes: [...classes],
     on_unknown: "exclude",

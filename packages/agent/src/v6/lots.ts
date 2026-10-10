@@ -6,8 +6,8 @@
 import { SCOPE_CLASSES, Vehicle, type LotLookupItem, type ScopeClass } from "@crm/contracts";
 import { decodeCCodes, decodeF32 } from "@crm/encoding";
 import { classifyLotPrice } from "../lot-price.js";
-import { LOT_MAKE_ALIASES, MODEL_ALIASES } from "../parser/aliases.js";
-import { matchAliases } from "../parser/rules.js";
+import { LOT_FAMILIES, LOT_MAKE_ALIASES, MODEL_TREE } from "../parser/aliases.js";
+import { matchAliases, matchModels } from "../parser/rules.js";
 import type { ListingT, LotRecord } from "./ports.js";
 
 export function decodeLot(item: LotLookupItem): LotRecord {
@@ -45,24 +45,77 @@ export function listingMake(l: ListingT): string {
   return canon(l.maker, LOT_MAKE_ALIASES);
 }
 
+/** The first model a name holds (aliases, then codes: 'Sorento MQ4' -> sorento, '520d' -> 5 series), or null. */
+const modelOf = (value: string): string | null => matchModels(value.trim().toLowerCase())[0] ?? null;
+
+/** Whether `child` sits under `family` in MODEL_TREE (Rexton Sports Khan under Rexton Sports under Rexton). */
+function under(child: string, family: string): boolean {
+  for (let c = MODEL_TREE[child]?.family; c !== undefined; c = MODEL_TREE[c]?.family) if (c === family) return true;
+  return false;
+}
+
+const modelCache = new Map<string, string>();
+
+/**
+ * The canonical model of a lot: its family name, and inside a shared family (X시리즈, 체로키, 렉스턴, 코란도) the
+ * child its generation, else its trim names (X5(4세대) -> x5, 그랜드 체로키(WL) -> grand cherokee, 렉스턴 스포츠 칸 ->
+ * rexton sports khan). A name the generation holds that is no child of the family is ignored; a family whose
+ * child is not named stays the family ('x series' - inside an 'x series' scope only).
+ */
 export function listingModel(l: ListingT): string {
-  return canon(l.model, MODEL_ALIASES);
+  const key = `${l.model}\u0000${l.generation ?? ""}\u0000${l.trim ?? ""}`;
+  let model = modelCache.get(key);
+  if (model === undefined) {
+    const raw = l.model.trim().toLowerCase();
+    const family = LOT_FAMILIES[raw] ?? modelOf(raw) ?? raw;
+    model = family;
+    for (const hint of [l.generation, l.trim]) {
+      const child = hint ? matchModels(hint.trim().toLowerCase()).find((c) => under(c, family)) : undefined;
+      if (child) {
+        model = child;
+        break;
+      }
+    }
+    if (modelCache.size >= 50_000) modelCache.clear();
+    modelCache.set(key, model);
+  }
+  return model;
 }
 
 /**
- * Inquiry models in the names listingModel gives lots ('elantra' -> 'avante', 'Sorento MQ4' -> 'sorento'),
- * and the requested names MODEL_ALIASES does not know (the structured parser can emit them), lower-cased.
+ * Inquiry models in the names listingModel gives lots ('elantra' -> 'avante', 'Sorento MQ4' -> 'sorento',
+ * '520d' -> '5 series'), and the requested names no model alias or code resolves (the structured parser can
+ * emit them), lower-cased.
  */
 export function canonicalModels(models: readonly string[]): { names: string[]; unknown: string[] } {
   const names = new Set<string>();
   const unknown = new Set<string>();
   for (const m of models) {
     if (!m.trim()) continue;
-    const name = aliasOf(m, MODEL_ALIASES);
+    const name = modelOf(m);
     if (name === null) unknown.add(m.trim().toLowerCase());
     else names.add(name);
   }
   return { names: [...names], unknown: [...unknown] };
+}
+
+/**
+ * The families a scope holds for requested canonical models (MODEL_TREE): each name, plus the covered
+ * children of a family name when the inquiry names none of that family's children ("아이오닉" -> ioniq,
+ * ioniq 5, ioniq 6, ioniq 9; "아이오닉 5" -> ioniq 5; "X시리즈" -> x series, x1 … x7). A child that is not
+ * covered (Rexton Sports under Rexton) is never added.
+ */
+export function modelFamilies(names: readonly string[]): string[] {
+  const out = new Set(names);
+  const covered = (family: string): string[] =>
+    Object.entries(MODEL_TREE)
+      .filter(([, t]) => t.family === family && t.covered)
+      .flatMap(([c]) => [c, ...covered(c)]);
+  for (const name of names) {
+    if (names.some((other) => other !== name && under(other, name))) continue; // a child is named: the family is itself only
+    for (const c of covered(name)) out.add(c);
+  }
+  return [...out];
 }
 
 /** Inquiry makes in the names listingMake gives lots, and the ones no alias resolves, lower-cased. */

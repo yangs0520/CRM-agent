@@ -233,6 +233,12 @@ export const Listing = z.object({
   year: z.number().int(),
   maker: z.string(),
   model: z.string(),
+  /**
+   * (Proposal, §8.10) The collector's generation and trim names (X5(4세대), 그랜드 체로키(WL), 렉스턴 스포츠 칸):
+   * when the family is shared (X시리즈, 체로키, 렉스턴) they name the model inside it. Absent = the family only.
+   */
+  generation: z.string().nullable().optional(),
+  trim: z.string().nullable().optional(),
   fuel: z.string().nullable(),
   mileage_km: z.number().nullable(),
   auction_house: z.string().nullable(),

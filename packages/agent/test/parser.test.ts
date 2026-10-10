@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { BODY_ALIASES, FUEL_ALIASES, LOT_MAKE_ALIASES, MAKE_ALIASES, MODEL_ALIASES, TRANS_ALIASES } from "../src/parser/aliases.js";
+import { BODY_ALIASES, FUEL_ALIASES, LOT_FAMILIES, LOT_MAKE_ALIASES, MAKE_ALIASES, MODEL_ALIASES, MODEL_TREE, TRANS_ALIASES } from "../src/parser/aliases.js";
 import {
   AccountPinError,
   ANTHROPIC_API_BASE,
@@ -512,7 +512,7 @@ describe("rule parser aliases", () => {
     expect(parse("Kia K3000 truck").models).toEqual(["bongo"]);
     expect(parse("Kia Optima or Cerato").models).toEqual(["k5", "k3"]);
     expect(parse("Porter2 2019").models).toEqual(["porter"]);
-    expect(parse("Need Ioniq5 2022").models).toEqual(["ioniq"]);
+    expect(parse("Need Ioniq5 2022").models).toEqual(["ioniq 5"]);
     expect(parse("현대 카운티").models).toEqual(["county"]);
     expect(parse("need ev6 or ioniq electric 2022+ budget usd 25000").models).toEqual(["ev6", "ioniq"]);
   });
@@ -530,9 +530,9 @@ describe("rule parser aliases", () => {
     expect(parse("벤츠 S클래스 2021").models).toEqual(["s-class"]);
     expect(parse("Mercedes A-Class or V class").models).toEqual(["a-class", "v-class"]);
     expect(parse("Looking for a class of reliable sedans like Sonata").models).toEqual(["sonata"]);
-    expect(parse("BMW X5시리즈").models).toEqual([]);
+    expect(parse("BMW X5시리즈").models).toEqual(["x5"]); // the X5 of the X시리즈, never the 5시리즈
     expect(parse("Grand Santa Fe").models).toEqual(["maxcruz"]);
-    expect(parse("Jeep Grand Cherokee or Wrangler").models).toEqual(["cherokee", "wrangler"]);
+    expect(parse("Jeep Grand Cherokee or Wrangler").models).toEqual(["grand cherokee", "wrangler"]);
   });
 
   it("reads a cargo van as the 화물 class it is on the lot codes; 승합 / minivan / plain van stay van", () => {
@@ -575,6 +575,117 @@ describe("rule parser aliases", () => {
     expect(parse("Chad writing from Lagos, need a Corolla").destination_country).toBe("NG");
     expect(parse("Sobre el tema del flete, Kia Sorento 2018").destination_country).toBeNull();
     expect(parse("Need Sportage 2020, our yard is in Osorno, Los Lagos, Chile").destination_country).toBe("CL");
+  });
+});
+
+describe("rule parser model names, codes and unresolved names (R4)", () => {
+  const p = new RuleBasedInquiryParser();
+  const parse = (t: string) => p.parse(t, "C1", { inquiry_id: "Q1", now: "2026-10-09T10:00:00Z" });
+  const models = (t: string) => parse(t).models;
+
+  it("reads a sample spelling of every model family added for the auction lots", () => {
+    const cases: ReadonlyArray<readonly [string, readonly string[]]> = [
+      // Hyundai, Genesis, Kia
+      ["캐스퍼 2023 경차", ["casper"]], ["Hyundai Casper 2022", ["casper"]], ["넥쏘 수소차", ["nexo"]], ["에쿠스 리무진", ["equus"]], ["Ioniq 6 2023", ["ioniq 6"]], ["아이오닉9", ["ioniq 9"]],
+      ["Genesis EQ900 2018", ["eq900"]], ["GV60 2023", ["gv60"]], ["제네시스 DH 2015", ["genesis sedan"]], ["Hyundai Genesis 2014", ["genesis sedan"]],
+      ["기아 스팅어 2019", ["stinger"]], ["Kia Stonic", ["stonic"]], ["쏘울 2017", ["soul"]], ["Kia Rondo 7 seats", ["carens"]], ["포르테 2011", ["forte td"]], ["Kia Forte 2019", ["k3"]],
+      ["EV9 2024", ["ev9"]], ["Kia Sedona 2016", ["carnival"]], ["Kia Borrego", ["mohave"]], ["Kia K-5 2018", ["k5"]],
+      // KGM
+      ["렉스턴 스포츠 2020", ["rexton sports"]], ["Rexton Sports Khan 2021", ["rexton sports khan"]], ["코란도 스포츠 4WD", ["korando sports"]], ["코란도 투리스모 11인승", ["korando turismo"]],
+      ["티볼리 에어", ["tivoli air"]], ["액티언 스포츠", ["actyon sports"]], ["무쏘", ["musso"]], ["카이런 2010", ["kyron"]], ["체어맨 W", ["chairman"]], ["로디우스", ["rodius"]],
+      // Renault, Chevrolet, Daewoo
+      ["QM3 2018", ["qm3"]], ["Renault Captur", ["qm3"]], ["SM5 LPG", ["sm5"]], ["Renault Arkana", ["xm3"]], ["Koleos 2019", ["qm6"]], ["Talisman 2017", ["sm6"]],
+      ["캡티바 디젤", ["captiva"]], ["크루즈 2015", ["cruze"]], ["임팔라", ["impala"]], ["이쿼녹스", ["equinox"]], ["Chevrolet Orlando 2015", ["orlando"]], ["콜로라도 픽업", ["colorado"]],
+      ["익스프레스밴", ["express van"]], ["라보 트럭", ["labo"]], ["다마스 밴", ["damas"]], ["Daewoo Matiz", ["matiz"]],
+      // BMW
+      ["BMW 3시리즈", ["3 series"]], ["BMW 1 series", ["1 series"]], ["BMW X시리즈", ["x series"]], ["BMW M4 Competition", ["m4"]], ["BMW i3 2019", ["i3"]], ["BMW Z4", ["z4"]],
+      ["그란투리스모 5시리즈", ["5 series gt"]], ["BMW 5 Series GT", ["5 series gt"]],
+      // Mercedes
+      ["Benz GLE 2020", ["gle-class"]], ["Mercedes CLA", ["cla-class"]], ["벤츠 GLK클래스", ["glk-class"]], ["Mercedes GLS 450", ["gls-class"]], ["Benz ML 2012", ["ml-class"]],
+      // Audi, Lexus
+      ["Audi A4 2018", ["a4"]], ["아우디 Q7", ["q7"]], ["Audi S6", ["s6"]], ["Audi RS6", ["rs6"]], ["Audi Q4 e-tron", ["q4 e-tron"]], ["아우디 e-트론", ["e-tron"]], ["Audi A1 2019", ["a1"]],
+      ["Audi Q3 2020", ["q3"]], ["Lexus NX 2020", ["nx"]], ["렉서스 LS 500h", ["ls"]],
+      // Toyota, Honda, Nissan, Mitsubishi
+      ["캠리 하이브리드", ["camry"]], ["RAV4 2019", ["rav4"]], ["라브4", ["rav4"]], ["Toyota Sienna 2018", ["sienna"]], ["Toyota Avalon", ["avalon"]], ["프리우스", ["prius"]],
+      ["Corolla 2015", ["corolla"]], ["랜드크루저", ["land cruiser"]], ["Prado 2016", ["land cruiser prado"]], ["Hilux double cab", ["hilux"]], ["Alphard", ["alphard"]],
+      ["Honda Accord 2017", ["accord"]], ["CR-V 2018", ["cr-v"]], ["오딧세이", ["odyssey"]], ["쥬크", ["juke"]], ["Nissan Altima", ["altima"]], ["Qashqai", ["qashqai"]], ["X-Trail", ["x-trail"]],
+      ["Mitsubishi L200", ["l200"]], ["Triton 2018", ["l200"]], ["Pajero 2012", ["pajero"]], ["Pajero Sport 2017", ["pajero sport"]], ["Outlander PHEV", ["outlander"]],
+      // Volkswagen, Volvo, Land Rover, Porsche, MINI
+      ["VW Golf 7", ["golf"]], ["제타 2017", ["jetta"]], ["Passat 2016", ["passat"]], ["Volkswagen CC 2014", ["cc"]], ["아테온", ["arteon"]], ["Touareg", ["touareg"]], ["폭스바겐 폴로", ["polo"]],
+      ["XC60 2019", ["xc60"]], ["Volvo S90", ["s90"]], ["V90 Cross Country", ["v90"]],
+      ["Range Rover Evoque", ["range rover evoque"]], ["레인지로버 스포츠", ["range rover sport"]], ["Velar 2019", ["range rover velar"]], ["Range Rover 2016", ["range rover"]],
+      ["Discovery Sport 2018", ["discovery sport"]], ["Land Rover Discovery 5", ["discovery"]], ["프리랜더2", ["freelander"]], ["Land Rover Defender 110", ["defender"]],
+      ["Cayenne 2017", ["cayenne"]], ["파나메라", ["panamera"]], ["Macan", ["macan"]], ["Porsche 911 Carrera", ["911"]], ["Mini Cooper S", ["cooper"]], ["쿠퍼 컨버터블", ["cooper convertible"]], ["컨트리맨", ["countryman"]],
+      // Ford, Lincoln, Cadillac, Jaguar, Peugeot, Citroën, Hummer, Polestar, Fiat, Maserati, Tesla
+      ["Mustang 2018", ["mustang"]], ["Ford Ranger 2019", ["ranger"]], ["MKX", ["mkx"]], ["Lincoln Aviator 2020", ["aviator"]], ["XT5", ["xt5"]], ["Escalade", ["escalade"]],
+      ["Jaguar XF", ["xf"]], ["F-Pace", ["f-pace"]], ["Peugeot 3008", ["3008"]], ["Citroen C4 Picasso", ["c4"]], ["Hummer H3", ["h3"]], ["폴스타 2", ["polestar 2"]],
+      ["Fiat 500", ["500"]], ["르반떼", ["levante"]], ["Tesla Model Y", ["model y"]], ["테슬라 모델3", ["model 3"]],
+    ];
+    for (const [t, m] of cases) expect(models(t), t).toEqual(m);
+    // the makes some of them need are makes too
+    expect(parse("Mitsubishi Pajero").makes).toEqual(["mitsubishi"]);
+    expect(parse("Citroen C4 Picasso").makes).toEqual(["citroen"]);
+  });
+
+  it("reads model codes as their family, never an amount, a distance or another make's chassis code", () => {
+    const cases: ReadonlyArray<readonly [string, readonly string[]]> = [
+      ["BMW 520d 2018", ["5 series"]], ["118d", ["1 series"]], ["320i M Sport", ["3 series"]], ["530e plug-in", ["5 series"]], ["740Li", ["7 series"]], ["M340i", ["3 series"]],
+      ["BMW 520 2017", ["5 series"]], ["X5 xDrive30d", ["x5"]], ["X3 20d 2019", ["x3"]],
+      ["Mercedes C200", ["c-class"]], ["E220d 2019", ["e-class"]], ["S-350 diesel", ["s-class"]], ["GLC300 4matic", ["glc-class"]], ["GLE 450", ["gle-class"]], ["ML350", ["ml-class"]],
+      ["Benz E 300", ["e-class"]], ["Mercedes C63", ["c-class"]], ["Mercedes E 220d", ["e-class"]], ["E 220d 2019", ["e-class"]], ["Benz S 350d", ["s-class"]],
+      ["Lexus ES300h", ["es"]], ["RX350 2016", ["rx"]], ["CT200h", ["ct"]], ["NX 300h", ["nx"]],
+    ];
+    for (const [t, m] of cases) expect(models(t), t).toEqual(m);
+    // amounts, distances, counts and BMW chassis codes are no model codes
+    for (const t of ["BMW 750만원", "BMW 300 km", "c200km", "BMW E90 2008", "BMW G30", "need 100 units"]) expect(models(t), t).toEqual([]);
+  });
+
+  it("reads names that are also everyday words or personal names only in context", () => {
+    const cases: ReadonlyArray<readonly [string, readonly string[]]> = [
+      ["A1 condition Sorento", ["sorento"]], ["delivery in Q3 2025, Sorento", ["sorento"]], ["payment by LC at sight, Sorento", ["sorento"]], ["golf bag must fit, Carnival", ["carnival"]],
+      ["2000 cc diesel Sorento", ["sorento"]], ["Porter 5 m3 box", ["porter"]], ["Sorento x5 units", ["sorento"]], ["Sorento any model 3 units", ["sorento"]], ["Thanks, John Cooper", []],
+      ["Regards, Ms. Sienna Park", []], ["of its own accord, Sorento", ["sorento"]], ["es posible? Sorento", ["sorento"]], ["is it ok? Tucson", ["tucson"]],
+      ["크루즈 컨트롤 있는 쏘렌토", ["sorento"]], ["콜라보 에디션 K5", ["k5"]], ["골프백 들어가는 SUV", []], ["Hyundai Genesis G80", ["g80"]], ["A4 size documents, Tucson", ["tucson"]],
+      // in context: after the make, a list of its names or numbers between
+      ["Lexus ES 300h or RX 350", ["es", "rx"]], ["BMW X5, X6 and X3", ["x5", "x6", "x3"]], ["Tesla Model 3", ["model 3"]], ["Mini Cooper S 2018", ["cooper"]],
+    ];
+    for (const [t, m] of cases) expect(models(t), t).toEqual(m);
+  });
+
+  it("reads the children of a shared family on their own", () => {
+    expect(models("아이오닉 2022")).toEqual(["ioniq"]);
+    expect(models("아이오닉 5, 아이오닉 6")).toEqual(["ioniq 5", "ioniq 6"]);
+    expect(models("Rexton 2020")).toEqual(["rexton"]);
+    expect(models("렉스턴 스포츠 칸 2021")).toEqual(["rexton sports khan"]);
+    expect(models("Jeep Cherokee or Grand Cherokee")).toEqual(["cherokee", "grand cherokee"]);
+    // every child and family of the tree, and every lot-only family, is a model name the table knows
+    const known = new Set(MODEL_ALIASES.map(([, c]) => c));
+    for (const [child, { family }] of Object.entries(MODEL_TREE)) expect([known.has(child), known.has(family)], child).toEqual([true, true]);
+    for (const model of Object.values(LOT_FAMILIES)) expect(known.has(model), model).toBe(true);
+  });
+
+  it("names a model it cannot resolve after a make, set only when found", () => {
+    const cases: ReadonlyArray<readonly [string, readonly string[]]> = [
+      ["현대 갤로퍼 2001년식", ["갤로퍼"]], ["Hyundai Galloper 2001", ["galloper"]], ["현대갤로퍼 구해요", ["갤로퍼"]], ["현대자동차 갤로퍼", ["갤로퍼"]], ["BMW E90 2008", ["e90"]],
+      ["Toyota Hiace 2015", ["hiace"]], ["Mitsubishi Delica", ["delica"]], ["Mercedes Benz Sprinter van", ["sprinter"]], ["Хендай Солярис 2015", ["солярис"]],
+      ["Hyundai Ray", ["ray"]], // the Ray is a Kia
+    ];
+    for (const [t, names] of cases) expect(parse(t).models_unresolved, t).toEqual(names);
+    // a model resolved in the same two words keeps the inquiry resolved; nothing found = no field
+    expect(parse("BMW F10 520d")).toMatchObject({ models: ["5 series"] });
+    expect("models_unresolved" in parse("BMW F10 520d")).toBe(false);
+    expect("models_unresolved" in parse("기아 스팅어 2019")).toBe(false);
+  });
+
+  it("never names a year, a price, a mileage, a fuel, a body, a colour, a count or a stop word as an unresolved model", () => {
+    for (const t of [
+      "BMW 2019 under 20000", "Hyundai 4WD diesel", "Kia LPG 15k", "Benz white 7 seats", "Toyota hybrid", "현대 디젤 자동", "Kia please send list", "toyota for export",
+      "Hyundai Or Kia SUV", "현대 차량 수출", "기아 아무거나 SUV", "현대나 기아", "현대차 구합니다", "Kia Sorento x5", "Hyundai x5 units", "Kia 2WD 1.6T", "Hyundai 12 seater",
+      "Hyundai Q3 delivery", "Hyundai A1 condition", "Kia New model", "Hyundai Motors Korea", "BMW Diesel Automatic", "벤츠 흰색 7인승", "기아 2019년식 3천만원", "Hyundai 1st owner",
+      "현대 쪽으로", "기아 위주로 부탁", "현대 말고 기아", "Dear Hyundai Team", "Hyundai Sonata GLS", "BMW 750만원", "Toyota From Japan, CIF Mombasa",
+    ]) {
+      expect(parse(t).models_unresolved, t).toBeUndefined();
+    }
   });
 });
 

@@ -27,11 +27,15 @@ import { normalizeDigits, toCodePointUnits } from "../text.js";
 import {
   ALIAS_STOP_PHRASES,
   BODY_ALIASES,
+  COLOR_ALIASES,
+  COLOR_FINISHES,
   COUNTRY_ALIASES,
   FUEL_ALIASES,
   FUEL_STOP_PHRASES,
   MAKE_ALIASES,
   MODEL_ALIASES,
+  MODEL_CODES,
+  OPTION_ALIASES,
   TRANS_ALIASES,
 } from "./aliases.js";
 import { readConditions } from "./conditions.js";
@@ -233,6 +237,7 @@ export class RuleBasedInquiryParser {
     // everyday words hiding a model or transmission alias (그레이, 굿모닝, 자동차, "god's grace") are blanked
     // for those two tables only, so 전기자동차 still reads as electric
     const words = blankPhrases(low, ALIAS_STOP_RE);
+    const models = modelMatch(words);
     const data: Record<string, unknown> = {
       inquiry_id: opts.inquiry_id ?? newId("Q"),
       customer_id: customerId,
@@ -241,7 +246,7 @@ export class RuleBasedInquiryParser {
       source: "rules",
       currency,
       makes: matchAliases(low, MAKE_ALIASES),
-      models: matchAliases(words, MODEL_ALIASES),
+      models: models.names,
       body_types: matchAliases(low, BODY_ALIASES),
       fuels: matchAliases(blankPhrases(low, FUEL_STOP_RE), FUEL_ALIASES),
       transmissions: matchAliases(blankPhrases(words, TRANS_OK_RE), TRANS_ALIASES),
@@ -263,6 +268,9 @@ export class RuleBasedInquiryParser {
     if (qty) data.quantity = qty.n;
     // colours, options, seats and the accident policy (R3): set only when the text names them
     Object.assign(data, readConditions(low));
+    // a model named after its make that no alias or code resolves (R4): set only when found
+    const unresolved = unresolvedModels(text, low, words, models.rest);
+    if (unresolved.length) data.models_unresolved = unresolved;
     for (const [k, v] of Object.entries(opts.overrides ?? {})) if (v !== null && v !== undefined) data[k] = v;
     return Inquiry.parse(data);
   }
@@ -282,25 +290,190 @@ function aliasPattern(alias: string): RegExp {
   return new RegExp(escapeRegExp(alias), "g");
 }
 
+type AliasTable = ReadonlyArray<readonly [string, string]>;
+/** Each table's patterns, longest alias first (ties keep the table order), compiled once per table. */
+const compiled = new WeakMap<AliasTable, ReadonlyArray<readonly [RegExp, string]>>();
+
+function compile(aliases: AliasTable): ReadonlyArray<readonly [RegExp, string]> {
+  let c = compiled.get(aliases);
+  if (!c) {
+    c = aliases
+      .map((a, i) => [a, i] as const)
+      .sort((x, y) => y[0][0].length - x[0][0].length || x[1] - y[1])
+      .map(([[alias, canon]]) => [aliasPattern(alias), canon] as const);
+    compiled.set(aliases, c);
+  }
+  return c;
+}
+
+interface Found {
+  /** canonical -> first position */
+  first: Map<string, number>;
+  /** the text with every match blanked, one space per unit */
+  rest: string;
+}
+
+const note = (first: Map<string, number>, canon: string, at: number): void => {
+  if (!first.has(canon) || at < first.get(canon)!) first.set(canon, at);
+};
+const ordered = (first: ReadonlyMap<string, number>): string[] => [...first.keys()].sort((a, b) => first.get(a)! - first.get(b)!);
+
+function aliasMatch(low: string, aliases: AliasTable): Found {
+  const first = new Map<string, number>();
+  let rest = low;
+  for (const [re, canon] of compile(aliases)) {
+    rest = rest.replace(re, (m: string, offset: number) => {
+      note(first, canon, offset);
+      return " ".repeat(m.length);
+    });
+  }
+  return { first, rest };
+}
+
 /**
  * Canonical values mentioned in `low`, ordered by first appearance. Longer aliases are tried first
  * and their matches blanked, so a short Korean alias never matches inside a longer name
  * (레이 inside 트레일블레이저, 르노 inside 르노삼성). Cyrillic aliases keep their inflected endings
  * ("Портера") but never start inside another word.
  */
-export function matchAliases(low: string, aliases: ReadonlyArray<readonly [string, string]>): string[] {
-  const firstPos = new Map<string, number>();
-  let rest = low;
-  const ordered = aliases.map((a, i) => [a, i] as const).sort((x, y) => y[0][0].length - x[0][0].length || x[1] - y[1]);
-  for (const [[alias, canon]] of ordered) {
-    let first: number | null = null;
-    rest = rest.replace(aliasPattern(alias), (m: string, offset: number) => {
-      first ??= offset;
-      return " ".repeat(m.length);
-    });
-    if (first !== null && (!firstPos.has(canon) || first < firstPos.get(canon)!)) firstPos.set(canon, first);
+export function matchAliases(low: string, aliases: AliasTable): string[] {
+  return ordered(aliasMatch(low, aliases).first);
+}
+
+const CODE_RES: ReadonlyArray<readonly [RegExp, (m: RegExpExecArray) => string]> = MODEL_CODES.map(([src, canon]) => [new RegExp(src, "gu"), canon] as const);
+
+/**
+ * Models in `low`: the model aliases, then the model codes on what is left (520d -> 5 series, C200 ->
+ * c-class, ES300h -> es), ordered by first appearance; `rest` is `low` with both blanked.
+ */
+export function modelMatch(low: string): { names: string[]; rest: string } {
+  const { first, rest: afterAliases } = aliasMatch(low, MODEL_ALIASES);
+  let rest = afterAliases;
+  for (const [re, canon] of CODE_RES) {
+    for (const m of rest.matchAll(re)) note(first, canon(m), m.index);
+    rest = rest.replace(re, (m: string) => " ".repeat(m.length));
   }
-  return [...firstPos.keys()].sort((a, b) => firstPos.get(a)! - firstPos.get(b)!);
+  return { names: ordered(first), rest };
+}
+
+/** Canonical models of a lower-cased text (aliases and codes). */
+export const matchModels = (low: string): string[] => modelMatch(low).names;
+
+/**
+ * Words that never name a model right after a make: generic vehicle, trade and condition words, greetings,
+ * trims and units. Fuels, bodies, transmissions, colours, options, countries and makes come from their tables.
+ */
+const EN_NEUTRAL = new Set(
+  (
+    "a an the and or nor not no yes ok okay for of in on at to from with without by about under over above below up down between within around approx " +
+    "i we you he she they it me us my our your their this that these those is are was were be been am do does did can could would will shall should may might must " +
+    "have has had get got send show give find buy buying purchase order need needs needed want wants wanted looking look search searching interested " +
+    "please pls plz kindly thanks thank thx regards best dear sir sirs madam mr mrs ms hello hi hey team friend brother bro boss greetings salam " +
+    "car cars vehicle vehicles auto autos motor motors company co ltd llc inc corp group trading sales export exports exporter import auction auctions dealer " +
+    "stock list photos photo pictures picture pics video details detail info information quote quotation offer deal unit units pcs piece pieces lot lots " +
+    "used second hand secondhand good great best nice cheap cheaper cheapest low lower high higher same similar like any all other others another some few many " +
+    "more less most only also too very just even still new newer newest old older latest recent condition excellent original genuine clean free accident " +
+    "full fully loaded option options model models make makes brand brands series class type version generation gen facelift shape body engine turbo " +
+    "year years yr yrs price prices budget cost fob cif cfr shipping ship port container roro mileage km kms miles mile " +
+    "transmission gearbox gear drive steering left right lhd rhd seat seats seater seaters door doors color colour colors colours leather camera " +
+    "korea korean seoul busan incheon japan japanese china chinese germany german europe european usa american africa " +
+    "today tomorrow asap urgent urgently now soon ready available month months week weeks day days " +
+    "january february march april may june july august september october november december jan feb mar apr jun jul aug sep sept oct nov dec " +
+    "monday tuesday wednesday thursday friday saturday sunday " +
+    "premium luxury limited sport sports standard base basic top plus special edition signature exclusive prestige platinum noblesse inspiration " +
+    "calligraphy modern smart style deluxe gl gls glx gx lx ex se le xle sx lt ltz ls es gt gti sel tdi crdi vgt cvvt gdi mpi dohc sohc vvt tci awd fwd rwd 4wd 2wd"
+  ).split(" "),
+);
+
+/** Korean words and word endings that never name a model right after a make. */
+const KO_NEUTRAL = new Set(
+  (
+    "차 차량 차들 자동차 중고차 중고 신차 새차 신형 구형 최신 최신형 모델 모델명 차종 브랜드 계열 제품 회사 메이커 제조사 국산 국산차 수입차 외제차 " +
+    "아무거나 아무 상관없이 상관없음 상관 무관 위주 전체 전부 모두 모든 다른 기타 또는 혹은 및 그리고 수출 수출용 수입 구매 구입 매입 판매 " +
+    "문의 견적 가격 예산 시세 연식 년식 년형 연형 주행 주행거리 키로 무사고 사고 완전무사고 정도 이상 이하 미만 이내 부터 까지 대 대수 인승 " +
+    "승용 승용차 승합 승합차 화물 화물차 트럭 버스 밴 경차 소형 중형 대형 준중형 준대형 고급 럭셔리 풀옵션 풀옵 옵션 기본 기본형 색상 컬러 상태 " +
+    "좋은 깨끗한 저렴한 싼 급매 매물 리스트 목록 사진 안녕하세요 감사합니다 사장님 부탁 부탁드립니다 추천 등 등등 쪽 것 거 꺼 렌트 렌터카 렌트카 리스 " +
+    "법인 개인 택시 영업용 자가용 장애인 관용 그룹 모터스 정품 순정 신품 필요 혹시 지금 바로 빨리 급히 오늘 내일 이번 다음 대략 약 최대 최소 수준 " +
+    "신규 재고 이름 종류 최근 요즘 인기 비슷한 같은 동급 급 라인 라인업 시리즈 클래스 패밀리 사륜 이륜 전륜 후륜 디젤차 가솔린차 하이브리드차 전기차"
+  ).split(" "),
+);
+const KO_PARTICLE_RE = /(?:에서|으로|이랑|이나|까지|부터|처럼|한테|에게|은|는|이|가|을|를|의|에|로|도|만|나|랑|와|과|요|급|쪽)$/u;
+const KO_VERB_RE = /(?:다|요|까|죠|해|함|됨|임|음|고|서|면|며|게|지만)$/u;
+const RU_NEUTRAL = new Set(
+  "нужен нужна нужно нужны ищу ищем куплю купим купить срочно продажа продаю авто машина машину машины автомобиль модель модели год года лет пробег цена бюджет привет здравствуйте добрый день спасибо или и в на с до от для по без под корея кореи корейский также тоже любой любую любая новый новая бу".split(" "),
+);
+/** Tables whose words say something else than a model (a fuel, a colour, a country …). */
+const NEUTRAL_TABLES: readonly AliasTable[] = [FUEL_ALIASES, BODY_ALIASES, TRANS_ALIASES, COLOR_ALIASES, OPTION_ALIASES, COUNTRY_ALIASES, MAKE_ALIASES, COLOR_FINISHES.map((f) => [f, f] as const)];
+/** Letters after the digits of a code-like token that make it an amount, a distance, a count or an engine size. */
+const UNIT_SUFFIX_RE = /^(?:k|km|kms|kw|kwh|cc|l|lt|t|mm|cm|m|mi|y|yr|yrs|yo|am|pm|st|nd|rd|th|wd|dr|door|x|at|mt|cvt|v|in|inch|seat|pc|pcs|mil|kg|ton|tons|hp|ps|min|hr|hrs|gb|mb)$/;
+/** A code-like token: up to three letters, one to four digits, up to four letters ("520d", "e90", "l200", "cx5"). */
+const CODE_RE = /^(?<pre>[a-z]{0,3})(?<num>\d{1,4})(?<suf>[a-z]{0,4})$/;
+const TOKEN_RE = /[\p{L}\p{N}]+(?:[-.'][\p{L}\p{N}]+)*/gu;
+
+/**
+ * The model name a word right after a make would be, or null when the word is no model name: a code
+ * (CODE_RE) that is not an amount, a distance, a count ("x5" = five units), a quarter, an engine or a grade;
+ * a capitalised Latin or Cyrillic word; or a Hangul word (particles dropped) - never one that is a number, a
+ * unit, a fuel, a body, a year, a currency, a colour, an option, a greeting or a stop word.
+ */
+function modelLike(token: string, capitalised: boolean): string | null {
+  const t = normalizeDigits(token);
+  if (/^[\d.,'-]+$/.test(t)) return null; // years, prices, mileages, seats
+  if (NEUTRAL_TABLES.some((table) => matchAliases(t, table).length)) return null;
+  if (/\p{Script=Hangul}/u.test(t)) {
+    if (/\p{N}/u.test(t) || !/^\p{Script=Hangul}+$/u.test(t)) return null; // 19년식, 3천, 7인승, 2대
+    const word = t.length > 2 ? t.replace(KO_PARTICLE_RE, "") : t;
+    if (word.length < 2 || KO_VERB_RE.test(t) || KO_NEUTRAL.has(t) || KO_NEUTRAL.has(word) || t.endsWith("차")) return null;
+    return [...KO_NEUTRAL].some((w) => w.length > 1 && t.includes(w)) ? null : word;
+  }
+  const code = CODE_RE.exec(t.replace(/[-.']/g, ""));
+  if (code) {
+    const { pre, suf } = code.groups!;
+    if (UNIT_SUFFIX_RE.test(suf!) || (pre === "x" && !suf) || /^q[1-4]$|^v(?:6|8|10|12)$|^a1$|^\d+x$/.test(t)) return null;
+    return t;
+  }
+  if (/\p{N}/u.test(t) || !capitalised || t.length < 2) return null;
+  if (/^[a-z][a-z'-]*$/.test(t)) return EN_NEUTRAL.has(t) ? null : t;
+  if (/^\p{Script=Cyrillic}+$/u.test(t)) return RU_NEUTRAL.has(t) ? null : t;
+  return null;
+}
+
+/**
+ * Model names the CRM cannot resolve (R4): after each make, the next two words - unless one of them is a
+ * model the alias or code tables resolved ("BMW F10 520d") or another make - are read with modelLike, and the
+ * first model-like one is kept ("BMW E90", "현대 갤로퍼", "Mitsubishi Delica"). A make glued to the next word
+ * ("기아스팅어") reads the rest of the word first. `words` is `low` with the alias stop phrases blanked, `rest`
+ * `words` with the model aliases and codes blanked.
+ * Conservative by design: a Latin word counts only capitalised, so "Kia please" or "toyota for export" stays
+ * quiet; "BMW 2019 under 20000", "Hyundai 4WD diesel", "Kia LPG 15k", "Benz white 7 seats" find nothing.
+ */
+function unresolvedModels(text: string, low: string, words: string, rest: string): string[] {
+  const makes = aliasMatch(low, MAKE_ALIASES).rest;
+  // the original casing, position for position (a lower-casing that changes the length reads nothing as capitalised)
+  const cased = normalizeNumberSeparators(toCodePointUnits(blankPii(text)));
+  const capital = (at: number): boolean => cased.length === low.length && /\p{Lu}/u.test(cased[at] ?? "");
+  const isMake = (from: number, to: number): boolean => makes.slice(from, to).trim() !== low.slice(from, to).trim();
+  const resolved = (from: number, to: number): boolean => rest.slice(from, to) !== words.slice(from, to);
+  const tokens = [...low.matchAll(TOKEN_RE)].map((m) => ({ start: m.index, end: m.index + m[0].length }));
+  const out: string[] = [];
+  for (let i = 0; i < low.length; i++) {
+    // the end of each make match: blanked in `makes`, kept in `low`
+    if (!(makes[i] === " " && low[i] !== " " && (i + 1 >= low.length || makes[i + 1] !== " " || low[i + 1] === " "))) continue;
+    const end = i + 1;
+    const window: Array<{ start: number; end: number }> = [];
+    const glued = tokens.find((t) => t.start < end && t.end > end);
+    if (glued) window.push({ start: end, end: glued.end });
+    for (const t of tokens) if (t.start >= end && window.length < 2) window.push(t);
+    for (const w of window) {
+      if (resolved(w.start, w.end) || isMake(w.start, w.end)) break;
+      const name = modelLike(low.slice(w.start, w.end), capital(w.start));
+      if (name) {
+        if (!window.some((x) => resolved(x.start, x.end))) out.push(name);
+        break;
+      }
+    }
+  }
+  return [...new Set(out)];
 }
 
 interface Money {

@@ -159,6 +159,11 @@ export const Inquiry = z.object({
   options: z.array(OptionWish).optional(),
   seats: SeatsWish.optional(),
   accident: AccidentWish.optional(),
+  /**
+   * Model names the inquiry names after a make that no model alias or code resolves (R4, lower-cased):
+   * optional with no default - set only when found. Any name makes the inquiry MODEL_UNRESOLVED.
+   */
+  models_unresolved: z.array(z.string()).optional(),
 });
 export type Inquiry = z.infer<typeof Inquiry>;
 export type InquiryInput = z.input<typeof Inquiry>;

@@ -13,6 +13,18 @@
     "model": {
       "type": "string"
     },
+    "generation": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "trim": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "fuel": {
       "type": [
         "string",

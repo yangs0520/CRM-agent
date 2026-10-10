@@ -23,9 +23,11 @@ import {
   gateScore,
   inScope,
   kmeans,
+  listingModel,
   lotClasses,
   lotCodes,
   matchClusters,
+  modelFamilies,
   modelScope,
   needsRecluster,
   outerPanelCounts,
@@ -313,6 +315,94 @@ describe("METHOD 3 - targeting through X2/X3", () => {
       }
       // makes and body types the alias tables do not know are unresolved too, never dropped
       expect(modelScope(inquiry({ makes: ["Haval", "Hyundai"], body_types: ["wagon", "SUV"] }))).toMatchObject({ makers: ["hyundai"], classes: ["suv"], unresolved: ["haval", "wagon"] });
+    });
+
+    it("hands a model the parser found after its make but could not resolve to sales (models_unresolved)", async () => {
+      const q = new RuleBasedInquiryParser().parse("Hyundai Galloper 2001 diesel", "C002", { now: NOW });
+      expect(q).toMatchObject({ models: [], makes: ["hyundai"], models_unresolved: ["galloper"] });
+      const r = await run(q);
+      expect(r.scope).toMatchObject({ families: [], makers: ["hyundai"], unresolved: ["galloper"] });
+      expect(r.lots).toEqual([]);
+      expect(r.dispatches).toEqual([]);
+      expect(r.queued_for_sales).toEqual([{ customer_id: "C002", reason: "MODEL_UNRESOLVED" }]);
+      // before, the make alone was the scope and every Hyundai lot could be offered
+      expect(modelScope({ ...q, models_unresolved: undefined }).unresolved).toEqual([]);
+    });
+
+    it("keeps a model-code request to its family and hands an unknown code to sales", async () => {
+      // made-up BMW lots: two 5 Series, two 3 Series, one X family lot
+      const bmw = [
+        ...[1, 2].map((i) => syntheticVehicle(`VB50${i}`, "BMW", "5시리즈", 2019, 50_000 + i * 1_000, 20_000_000 + i * 100_000)),
+        ...[1, 2].map((i) => syntheticVehicle(`VB30${i}`, "BMW", "3시리즈", 2019, 50_000 + i * 1_000, 18_000_000 + i * 100_000)),
+        syntheticVehicle("VBX01", "BMW", "X시리즈", 2019, 40_000, 30_000_000),
+      ];
+      const open = { score_thresholds: { default: { abs: null, rel: 0 }, by_fingerprint: {} } };
+      const { ctx } = await ctxFor();
+      const w = worldOf(bmw);
+      const parse = (t: string) => new RuleBasedInquiryParser().parse(t, "C002", { now: NOW });
+      const r = await target(parse("BMW 520d 2019 diesel"), ctx, { search: w.search, embedder: w.embedder }, NOW, open);
+      expect(w.search.requests[0]!.filters.scope).toEqual({ families: ["5 series"], makers: ["bmw"], classes: [], on_unknown: "exclude" });
+      expect(r.lots.map((l) => l.lot_key).sort()).toEqual(["VB501", "VB502"]);
+      for (const key of ["VB301", "VB302", "VBX01"]) expect(r.excluded).toContainEqual({ lot_key: key, reason: "MODEL_SCOPE" });
+      const unknown = await target(parse("BMW E90 diesel"), ctx, { search: w.search, embedder: w.embedder }, NOW, open);
+      expect(unknown.scope.unresolved).toEqual(["e90"]);
+      expect(unknown.lots).toEqual([]);
+      expect(unknown.dispatches).toEqual([]);
+      expect(unknown.excluded.length).toBeGreaterThan(0);
+      expect(unknown.excluded.every((x) => x.reason === "MODEL_UNRESOLVED")).toBe(true);
+      expect(unknown.queued_for_sales).toEqual([{ customer_id: "C002", reason: "MODEL_UNRESOLVED" }]);
+    });
+
+    it("covers the children of a family name only when the buyer names none of them", () => {
+      const families = (t: string) => modelScope(new RuleBasedInquiryParser().parse(t, "C002", { now: NOW })).families;
+      expect(families("아이오닉 2022")).toEqual(["ioniq", "ioniq 5", "ioniq 6", "ioniq 9"]);
+      expect(families("아이오닉 5 2022")).toEqual(["ioniq 5"]);
+      expect(families("Ioniq or Ioniq 5")).toEqual(["ioniq", "ioniq 5"]); // a child named: the family name is the Ioniq itself
+      expect(families("Rexton 2020")).toEqual(["rexton"]); // the Rexton Sports is a pickup, never covered
+      expect(families("렉스턴 스포츠 2020")).toEqual(["rexton sports", "rexton sports khan"]);
+      expect(families("렉스턴 스포츠 칸")).toEqual(["rexton sports khan"]);
+      expect(families("Jeep Cherokee")).toEqual(["cherokee"]);
+      expect(families("Grand Cherokee")).toEqual(["grand cherokee"]);
+      expect(families("BMW X시리즈")).toEqual(["x series", "x1", "x2", "x3", "x4", "x5", "x6", "x7"]);
+      expect(families("BMW X5 2019")).toEqual(["x5"]);
+      expect(families("Korando 2019")).toEqual(["korando"]);
+      expect(families("Range Rover 2016")).toEqual(["range rover"]);
+      expect(families("티볼리 2019")).toEqual(["tivoli", "tivoli air"]);
+      expect(modelFamilies([])).toEqual([]);
+    });
+
+    it("puts a lot of a shared family in the child its generation, else its trim, names", () => {
+      const lot = (maker: string, model: string, generation: string | null = null, trim: string | null = null) => ({ year: 2020, maker, model, generation, trim, fuel: null, mileage_km: null, auction_house: null, lot_no: null, auction_date: null });
+      const scope = (t: string) => modelScope(new RuleBasedInquiryParser().parse(t, "C002", { now: NOW }));
+      const x5 = scope("BMW X5 2019");
+      expect(inScope(x5, lot("BMW", "X시리즈", "X5 (G05)"), null)).toBe(true);
+      expect(inScope(x5, lot("BMW", "X시리즈", "X3 (G01)"), null)).toBe(false);
+      expect(inScope(x5, lot("BMW", "X시리즈", null, "X5 xDrive30d"), null)).toBe(true);
+      expect(inScope(x5, lot("BMW", "X시리즈"), null)).toBe(false); // the family alone: inside an X시리즈 scope only
+      expect(inScope(scope("BMW X시리즈"), lot("BMW", "X시리즈"), null)).toBe(true);
+      const grand = scope("Jeep Grand Cherokee");
+      const cherokee = scope("Jeep Cherokee");
+      expect([inScope(grand, lot("지프", "체로키", "그랜드 체로키 WK2"), null), inScope(cherokee, lot("지프", "체로키", "그랜드 체로키 WK2"), null)]).toEqual([true, false]);
+      expect([inScope(grand, lot("지프", "체로키", "체로키 KL"), null), inScope(cherokee, lot("지프", "체로키", "체로키 KL"), null)]).toEqual([false, true]);
+      const rexton = scope("쌍용 렉스턴 2020");
+      const sports = scope("렉스턴 스포츠");
+      for (const [generation, inRexton, inSports] of [["G4 렉스턴", true, false], ["더 뉴 렉스턴 스포츠", false, true], ["렉스턴 스포츠 칸", false, true]] as const) {
+        expect(inScope(rexton, lot("KG모빌리티", "렉스턴", generation), null), generation).toBe(inRexton);
+        expect(inScope(sports, lot("KG모빌리티", "렉스턴", generation), null), generation).toBe(inSports);
+      }
+      const ioniq = scope("아이오닉 2022");
+      const ioniq5 = scope("아이오닉 5 2022");
+      expect([inScope(ioniq, lot("현대", "아이오닉 5"), null), inScope(ioniq5, lot("현대", "아이오닉 5"), null), inScope(ioniq5, lot("현대", "아이오닉 6"), null)]).toEqual([true, true, false]);
+      expect([inScope(ioniq, lot("현대", "아이오닉", "아이오닉 일렉트릭"), null), inScope(ioniq5, lot("현대", "아이오닉", "아이오닉 일렉트릭"), null)]).toEqual([true, false]);
+      // a name the generation or trim holds that is no child of the family changes nothing
+      expect(listingModel(lot("현대", "싼타페", "싼타페 더 프라임"))).toBe("santa fe");
+      expect(listingModel(lot("BMW", "그란투리스모(GT)", "그란투리스모(GT) 5시리즈", "GT 320d"))).toBe("5 series gt");
+      expect(listingModel(lot("KG모빌리티", "코란도", "코란도 스포츠"))).toBe("korando sports");
+      expect(listingModel(lot("현대", "제네시스", "제네시스 DH"))).toBe("genesis sedan");
+      // the class scope still applies next to the model ("SUV 렉스턴 스포츠": a pickup lot is no SUV)
+      const suvSports = scope("SUV 렉스턴 스포츠");
+      expect(suvSports.classes).toEqual(["suv"]);
+      expect(inScope(suvSports, lot("KG모빌리티", "렉스턴", "렉스턴 스포츠"), lotClasses({ vehicle_kind: ["VK_TRUCK"], body_type: ["BT_TRUCK"] }))).toBe(false);
     });
 
     it("fills up to top_vehicles across models when no model is requested", async () => {

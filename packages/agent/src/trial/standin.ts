@@ -12,15 +12,16 @@
 import { createHash } from "node:crypto";
 import type { SidecarRelease } from "@crm/contracts";
 import { BLOCKS, type EmbedderClient } from "@crm/encoding";
-import { BODY_ALIASES, FUEL_ALIASES, MAKE_ALIASES, MODEL_ALIASES, TRANS_ALIASES } from "../parser/aliases.js";
+import { BODY_ALIASES, FUEL_ALIASES, TRANS_ALIASES } from "../parser/aliases.js";
 import { matchAliases } from "../parser/rules.js";
+import { STANDIN_MAKE_ALIASES, STANDIN_MODEL_ALIASES } from "./standin-vocab.js";
 import type { TrialLot } from "./aaa-files.js";
 
 export const STANDIN_LABEL = "시험 대체 벡터 — VECTORBOOK v6 / enc-2.1.0 아님";
 export const STANDIN_T_LABEL = "T(문장) 블록은 시험용 해시 — arctic-embed 아님";
 export const STANDIN_FINGERPRINT = "sha256:" + createHash("sha256").update("crm-trial-standin-t/3").digest("hex");
 
-const SPELLINGS = new Set([MAKE_ALIASES, MODEL_ALIASES, FUEL_ALIASES, BODY_ALIASES, TRANS_ALIASES].flatMap((t) => t.map(([alias]) => alias.toLowerCase())));
+const SPELLINGS = new Set([STANDIN_MAKE_ALIASES, STANDIN_MODEL_ALIASES, FUEL_ALIASES, BODY_ALIASES, TRANS_ALIASES].flatMap((t) => t.map(([alias]) => alias.toLowerCase())));
 /**
  * Inquiry filler words and greetings that say nothing about the vehicle, and the label words nearly every
  * lot carries (자동(토크컨버터), 중형): those rank nothing, and a query word hashed onto one of them would
@@ -75,8 +76,8 @@ const YEAR = new RegExp(String.raw`(?<![\d.,])((?:19|20)\d{2})(?![\d.,])(?!\s*${
 
 /** How often a canonical token counts: the model says most about the vehicle, then the make. */
 const WEIGHTS: ReadonlyArray<readonly [ReadonlyArray<readonly [string, string]>, number]> = [
-  [MODEL_ALIASES, 3],
-  [MAKE_ALIASES, 2],
+  [STANDIN_MODEL_ALIASES, 3],
+  [STANDIN_MAKE_ALIASES, 2],
   [FUEL_ALIASES, 1],
   [BODY_ALIASES, 1],
   [TRANS_ALIASES, 1],

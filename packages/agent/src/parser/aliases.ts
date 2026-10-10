@@ -2,13 +2,15 @@
 type Aliases = ReadonlyArray<readonly [string, string]>;
 
 const pairs = (o: Record<string, string>): Aliases => Object.entries(o);
+/** One canonical for many spellings. */
+const all = (canon: string, ...spellings: string[]): Aliases => [canon, ...spellings].map((a) => [a, canon] as const);
 
 export const MAKE_ALIASES: Aliases = pairs({
   hyundai: "hyundai", 현대: "hyundai",
   kia: "kia", 기아: "kia",
   genesis: "genesis", 제네시스: "genesis",
   renault: "renault", 르노: "renault", 르노삼성: "renault", samsung: "renault",
-  chevrolet: "chevrolet", chevy: "chevrolet", 쉐보레: "chevrolet",
+  chevrolet: "chevrolet", chevy: "chevrolet", 쉐보레: "chevrolet", daewoo: "chevrolet",
   ssangyong: "kgm", 쌍용: "kgm", kgm: "kgm",
   bmw: "bmw", 비엠더블유: "bmw",
   mercedes: "mercedes", benz: "mercedes", 벤츠: "mercedes", "mercedes-benz": "mercedes",
@@ -33,97 +35,272 @@ export const MAKE_ALIASES: Aliases = pairs({
   bentley: "bentley", 벤틀리: "bentley",
   infiniti: "infiniti",
   chrysler: "chrysler", 크라이슬러: "chrysler",
+  // makes with few or no Korean auction lots: named, they still set a scope (no lot of theirs = nothing in scope)
+  citroen: "citroen", citroën: "citroen", 시트로엥: "citroen", fiat: "fiat", 피아트: "fiat", hummer: "hummer", 허머: "hummer",
+  polestar: "polestar", 폴스타: "polestar", mitsubishi: "mitsubishi", 미쓰비시: "mitsubishi", 미츠비시: "mitsubishi",
+  mazda: "mazda", 마쯔다: "mazda", 마쓰다: "mazda", subaru: "subaru", 스바루: "subaru", suzuki: "suzuki", 스즈키: "suzuki",
+  isuzu: "isuzu", 이스즈: "isuzu", dodge: "dodge", 닷지: "dodge", gmc: "gmc", acura: "acura",
+  "alfa romeo": "alfa romeo", 알파로메오: "alfa romeo", ferrari: "ferrari", 페라리: "ferrari", lamborghini: "lamborghini", 람보르기니: "lamborghini",
+  "rolls-royce": "rolls-royce", "rolls royce": "rolls-royce", 롤스로이스: "rolls-royce",
   // Cyrillic spellings (Russian inquiries)
   хендай: "hyundai", хёндай: "hyundai", хундай: "hyundai", киа: "kia",
 });
 
 /**
  * Lot maker strings from the collector: the inquiry aliases plus spellings that are everyday words
- * in inquiries (지프차·지프형 = any 4x4, 인피니티 = an audio system) and so must not become a make filter.
+ * in inquiries (지프차·지프형 = any 4x4, 인피니티 = an audio system, 미니 = 미니밴) and so must not become a make filter.
  */
-export const LOT_MAKE_ALIASES: Aliases = [...MAKE_ALIASES, ["jeep", "jeep"], ["지프", "jeep"], ["인피니티", "infiniti"]];
+export const LOT_MAKE_ALIASES: Aliases = [...MAKE_ALIASES, ["jeep", "jeep"], ["지프", "jeep"], ["인피니티", "infiniti"], ["mini", "mini"], ["미니", "mini"]];
 
 /**
  * Model names. listingModel canonicalises lot families with this table too, so a canonical must be what
- * the collector's family name (쏘렌토, 맥스크루즈, 체로키, 5시리즈, E클래스 …) maps to.
+ * the collector's family name (쏘렌토, 맥스크루즈, 체로키, 5시리즈, E클래스, X시리즈 …) maps to: Korean family
+ * spellings as the lots carry them, English and export names, common codes. Names that are also everyday
+ * words or personal names are in CONTEXT_MODELS too (the parser reads them only in context).
  */
-const MODEL_NAMES: Aliases = pairs({
-  sorento: "sorento", 쏘렌토: "sorento", "santa fe": "santa fe", santafe: "santa fe", 싼타페: "santa fe",
-  tucson: "tucson", 투싼: "tucson", sportage: "sportage", 스포티지: "sportage",
-  palisade: "palisade", 팰리세이드: "palisade", mohave: "mohave", 모하비: "mohave",
-  carnival: "carnival", 카니발: "carnival", starex: "starex", 스타렉스: "starex", staria: "staria", 스타리아: "staria",
-  porter: "porter", 포터: "porter", bongo: "bongo", 봉고: "bongo",
-  grandeur: "grandeur", 그랜저: "grandeur", sonata: "sonata", 쏘나타: "sonata", 소나타: "sonata",
-  avante: "avante", elantra: "avante", 아반떼: "avante", k5: "k5", k7: "k7", k8: "k8", k9: "k9", k3: "k3",
-  morning: "morning", 모닝: "morning", picanto: "morning", ray: "ray", 레이: "ray", spark: "spark", 스파크: "spark",
-  g70: "g70", g80: "g80", g90: "g90", gv70: "gv70", gv80: "gv80",
-  qm6: "qm6", sm6: "sm6", xm3: "xm3", korando: "korando", 코란도: "korando", rexton: "rexton", 렉스턴: "rexton",
-  tivoli: "tivoli", 티볼리: "tivoli", malibu: "malibu", 말리부: "malibu", trax: "trax", 트랙스: "trax",
-  kona: "kona", 코나: "kona", venue: "venue", 베뉴: "venue", seltos: "seltos", 셀토스: "seltos", niro: "niro", 니로: "niro",
-  ioniq: "ioniq", 아이오닉: "ioniq", ev6: "ev6",
-  trailblazer: "trailblazer", 트레일블레이저: "trailblazer", grace: "grace", 그레이스: "grace",
-  // Korean variant spellings, export names and common typos ('forte' English only: old 포르테 lots stay 포르테)
-  그랜져: "grandeur", 소렌토: "sorento", 산타페: "santa fe", 펠리세이드: "palisade", 아반테: "avante",
-  azera: "grandeur", sorrento: "sorento", tuscon: "tucson", ix35: "tucson", "santa-fe": "santa fe",
-  optima: "k5", cerato: "k3", forte: "k3", cadenza: "k7", quoris: "k9", k900: "k9",
-  // commercial
-  h1: "starex", "h-1": "starex", i800: "starex", "grand starex": "starex", h100: "porter",
-  k2500: "bongo", k2700: "bongo", k3000: "bongo",
-  county: "county", 카운티: "county", solati: "solati", 쏠라티: "solati", mighty: "mighty", 마이티: "mighty",
-  // glued digits as their own entries (the ASCII word boundary stays strict); Ioniq 5 / 6 are the ioniq family
-  porter2: "porter", bongo3: "bongo", ioniq5: "ioniq", ioniq6: "ioniq", 아이오닉5: "ioniq", 아이오닉6: "ioniq",
-  accent: "accent", 엑센트: "accent", i30: "i30", veracruz: "veracruz", 베라크루즈: "veracruz",
-  maxcruz: "maxcruz", 맥스크루즈: "maxcruz", "grand santa fe": "maxcruz",
-  // imports and KGM ('x5' is left out: the collector family is X시리즈, and "Sorento x5" is a quantity)
-  torres: "torres", 토레스: "torres", tiguan: "tiguan", 티구안: "tiguan", explorer: "explorer", 익스플로러: "explorer",
-  "5 series": "5 series", "5-series": "5 series", "5시리즈": "5 series", a6: "a6",
-  cherokee: "cherokee", "grand cherokee": "cherokee", 체로키: "cherokee", "그랜드 체로키": "cherokee", 그랜드체로키: "cherokee",
-  wrangler: "wrangler", 랭글러: "wrangler", renegade: "renegade", 레니게이드: "renegade", compass: "compass", 컴패스: "compass",
-  // Cyrillic
-  портер: "porter", бонго: "bongo", старекс: "starex", стария: "staria", соренто: "sorento",
-});
+const MODEL_NAMES: Aliases = [
+  ...pairs({
+    sorento: "sorento", 쏘렌토: "sorento", "santa fe": "santa fe", santafe: "santa fe", 싼타페: "santa fe",
+    tucson: "tucson", 투싼: "tucson", sportage: "sportage", 스포티지: "sportage",
+    palisade: "palisade", 팰리세이드: "palisade", mohave: "mohave", 모하비: "mohave",
+    carnival: "carnival", 카니발: "carnival", starex: "starex", 스타렉스: "starex", staria: "staria", 스타리아: "staria",
+    porter: "porter", 포터: "porter", bongo: "bongo", 봉고: "bongo",
+    grandeur: "grandeur", 그랜저: "grandeur", sonata: "sonata", 쏘나타: "sonata", 소나타: "sonata",
+    avante: "avante", elantra: "avante", 아반떼: "avante", k5: "k5", k7: "k7", k8: "k8", k9: "k9", k3: "k3",
+    morning: "morning", 모닝: "morning", picanto: "morning", ray: "ray", 레이: "ray", spark: "spark", 스파크: "spark",
+    g70: "g70", g80: "g80", g90: "g90", gv70: "gv70", gv80: "gv80",
+    qm6: "qm6", sm6: "sm6", xm3: "xm3", korando: "korando", 코란도: "korando", rexton: "rexton", 렉스턴: "rexton",
+    tivoli: "tivoli", 티볼리: "tivoli", malibu: "malibu", 말리부: "malibu", trax: "trax", 트랙스: "trax",
+    kona: "kona", 코나: "kona", venue: "venue", 베뉴: "venue", seltos: "seltos", 셀토스: "seltos", niro: "niro", 니로: "niro",
+    ioniq: "ioniq", 아이오닉: "ioniq", ev6: "ev6",
+    trailblazer: "trailblazer", 트레일블레이저: "trailblazer", grace: "grace", 그레이스: "grace",
+    // Korean variant spellings, export names and common typos ('forte' English is the export K3; the old Korean 포르테 is 'forte td')
+    그랜져: "grandeur", 소렌토: "sorento", 산타페: "santa fe", 펠리세이드: "palisade", 아반테: "avante",
+    azera: "grandeur", sorrento: "sorento", tuscon: "tucson", ix35: "tucson", "santa-fe": "santa fe",
+    optima: "k5", cerato: "k3", forte: "k3", cadenza: "k7", quoris: "k9", k900: "k9",
+    "k-3": "k3", "k-5": "k5", "k-7": "k7", "k-8": "k8", "k-9": "k9",
+    // commercial
+    h1: "starex", "h-1": "starex", i800: "starex", "grand starex": "starex", h100: "porter",
+    k2500: "bongo", k2700: "bongo", k3000: "bongo",
+    county: "county", 카운티: "county", solati: "solati", 쏠라티: "solati", mighty: "mighty", 마이티: "mighty",
+    // glued digits as their own entries (the ASCII word boundary stays strict)
+    porter2: "porter", bongo3: "bongo",
+    accent: "accent", 엑센트: "accent", i30: "i30", veracruz: "veracruz", 베라크루즈: "veracruz", "베라 크루즈": "veracruz",
+    maxcruz: "maxcruz", 맥스크루즈: "maxcruz", "맥스 크루즈": "maxcruz", "grand santa fe": "maxcruz", "그랜드 싼타페": "maxcruz",
+    torres: "torres", 토레스: "torres", tiguan: "tiguan", 티구안: "tiguan", explorer: "explorer", 익스플로러: "explorer",
+    cherokee: "cherokee", 체로키: "cherokee",
+    wrangler: "wrangler", 랭글러: "wrangler", renegade: "renegade", 레니게이드: "renegade", compass: "compass", 컴패스: "compass",
+    // Cyrillic
+    портер: "porter", бонго: "bongo", старекс: "starex", стария: "staria", соренто: "sorento",
+  }),
+  // Hyundai, Genesis, Kia (the Hyundai-badged Genesis sedan of 2008-2016 is 'genesis sedan', the collector's 현대 제네시스)
+  ...all("ioniq 5", "ioniq5", "아이오닉 5", "아이오닉5"), ...all("ioniq 6", "ioniq6", "아이오닉 6", "아이오닉6"), ...all("ioniq 9", "ioniq9", "아이오닉 9", "아이오닉9"),
+  ...all("casper", "캐스퍼"), ...all("nexo", "넥쏘", "넥소"), ...all("equus", "에쿠스"), ...all("veloster", "벨로스터"), ...all("i40"), ...all("aslan", "아슬란"),
+  ...all("terracan", "테라칸"), ...all("eq900", "eq 900"), ...all("gv60"),
+  ...all("genesis sedan", "genesis dh", "genesis bh", "제네시스 dh", "제네시스dh", "제네시스 bh", "제네시스bh", "hyundai genesis", "현대 제네시스", "현대제네시스"),
+  ...all("stinger", "스팅어"), ...all("stonic", "스토닉"), ...all("soul", "쏘울", "소울"), ...all("carens", "카렌스", "rondo"), ...all("opirus", "오피러스"),
+  ...all("lotze", "로체"), ...all("pride", "프라이드", "rio"), ...all("forte td", "포르테", "포르테 쿱"), ...all("ev3"), ...all("ev4"), ...all("ev5"), ...all("ev9"),
+  ["sedona", "carnival"], ["borrego", "mohave"],
+  // KGM: the pickups and the van filed under an SUV's name are models of their own
+  ...all("rexton sports", "rexton sport", "렉스턴 스포츠", "렉스턴스포츠"),
+  ...all("rexton sports khan", "rexton khan", "렉스턴 스포츠 칸", "렉스턴 스포츠칸", "렉스턴스포츠칸", "렉스턴 칸", "렉스턴칸"),
+  ...all("korando sports", "코란도 스포츠", "코란도스포츠"), ...all("korando turismo", "코란도 투리스모", "코란도투리스모"),
+  ...all("tivoli air", "티볼리 에어", "티볼리에어", "tivoli xlv"), ...all("actyon", "액티언"), ...all("actyon sports", "액티언 스포츠", "액티언스포츠"),
+  ...all("kyron", "카이런"), ...all("musso", "무쏘"), ...all("musso sports", "무쏘 스포츠", "무쏘스포츠"), ...all("chairman", "체어맨"), ...all("rodius", "로디우스"),
+  // Renault (export names of the Korean models), Chevrolet and Daewoo
+  ...all("qm3", "captur"), ...all("qm5"), ...all("sm3", "fluence"), ...all("sm5"), ...all("sm7"), ["arkana", "xm3"], ["koleos", "qm6"], ["talisman", "sm6"],
+  ...all("captiva", "캡티바"), ...all("cruze", "크루즈"), ...all("impala", "임팔라"), ...all("equinox", "이쿼녹스"), ...all("orlando", "올란도"),
+  ...all("colorado", "콜로라도"), ...all("express van", "익스프레스 밴", "익스프레스밴"), ...all("labo", "라보"), ...all("damas", "다마스"), ...all("matiz", "마티즈"),
+  ...all("lacetti", "라세티"), ...all("winstorm", "윈스톰"), ...all("aveo", "아베오"), ...all("traverse", "트래버스"), ...all("tahoe", "타호"),
+  // BMW: N시리즈, the X / M / i families and the Gran Turismo
+  ...[1, 2, 3, 4, 5, 6, 7, 8].flatMap((n) => all(`${n} series`, `${n}-series`, `${n}series`, `${n}시리즈`)),
+  ...all("x series", "x-series", "x시리즈"), ...all("m series", "m시리즈"), ...all("i series", "i시리즈"), ...all("z4"),
+  ...["x1", "x2", "x3", "x4", "x5", "x6", "x7", "m2", "m3", "m4", "m5", "m6", "m8", "x3m", "x4m", "x5m", "x6m", "i3", "i4", "i5", "i7", "i8", "ix", "ix1", "ix3"].flatMap((m) => all(m)),
+  ...all("gran turismo", "그란투리스모", "그란투리스모(gt)"),
+  ...[3, 5, 6].flatMap((n) => all(`${n} series gt`, `${n}-series gt`, `${n}시리즈 gt`, `${n} gt`, `${n}gt`, `그란투리스모 ${n}시리즈`, `그란투리스모(gt) ${n}시리즈`, `gran turismo ${n} series`)),
+  // Audi ('a6' alone was the first)
+  ...["a1", "a3", "a4", "a5", "a6", "a7", "a8", "q2", "q3", "q4", "q5", "q7", "q8", "s3", "s4", "s5", "s6", "s7", "s8", "rs3", "rs4", "rs5", "rs6", "rs7", "sq5", "sq7", "sq8", "tt", "r8"].flatMap((m) => all(m)),
+  ...all("e-tron", "etron", "e-트론", "이트론"), ...all("q4 e-tron", "q4 etron", "q4 e-트론"), ...all("q8 e-tron", "q8 etron", "q8 e-트론"), ...all("e-tron gt", "e-트론 gt"),
+  // Lexus
+  ...["es", "is", "ls", "gs", "nx", "rx", "ux", "lx", "ct", "rc", "lc", "lm"].flatMap((m) => all(m)),
+  // Toyota, Honda, Nissan, Mitsubishi
+  ...all("camry", "캠리"), ...all("rav4", "라브4", "라브 4", "rav 4"), ...all("avalon", "아발론"), ...all("sienna", "시에나"), ...all("prius", "프리우스"),
+  ...all("corolla", "코롤라"), ...all("land cruiser", "landcruiser", "랜드크루저", "랜드 크루저"), ...all("land cruiser prado", "prado", "프라도", "랜드크루저 프라도"),
+  ...all("hilux", "하이럭스"), ...all("alphard", "알파드"), ...all("highlander", "하이랜더"),
+  ...all("accord", "어코드"), ...all("civic", "시빅"), ...all("cr-v", "crv", "씨알브이"), ...all("hr-v", "hrv"), ...all("odyssey", "오딧세이", "오디세이"),
+  ...all("juke", "쥬크"), ...all("altima", "알티마"), ...all("qashqai", "캐시카이"), ...all("x-trail", "엑스트레일"), ...all("murano", "무라노"),
+  ...all("pathfinder", "패스파인더"), ...all("navara", "나바라"), ...all("maxima", "맥시마"), ...all("patrol", "패트롤"),
+  ...all("l200", "l-200", "triton", "트라이톤"), ...all("pajero", "파제로"), ...all("pajero sport", "파제로 스포츠"), ...all("outlander", "아웃랜더"), ...all("lancer", "랜서"),
+  // Volkswagen, Volvo, Land Rover, Porsche, MINI
+  ...all("golf", "골프"), ...all("polo", "폴로"), ...all("jetta", "제타"), ...all("passat", "파사트"), ...all("cc"), ...all("arteon", "아테온"), ...all("touareg", "투아렉"),
+  ...all("t-roc", "티록"), ...all("id.4", "id4"), ...all("beetle", "비틀"), ...all("scirocco", "시로코"),
+  ...["s60", "s80", "s90", "v60", "v90", "xc40", "xc60", "xc90", "c40"].flatMap((m) => all(m)),
+  ...all("discovery", "디스커버리"), ...all("discovery sport", "디스커버리 스포츠"), ...all("range rover", "레인지로버", "레인지 로버"),
+  ...all("range rover sport", "레인지로버 스포츠"), ...all("range rover evoque", "evoque", "레인지로버 이보크", "이보크"), ...all("range rover velar", "velar", "레인지로버 벨라"),
+  ...all("freelander", "프리랜더"), ...all("defender", "디펜더"),
+  ...all("cayenne", "카이엔"), ...all("panamera", "파나메라"), ...all("macan", "마칸"), ...all("taycan", "타이칸"), ...all("boxster", "박스터"), ...all("911"),
+  ...all("cooper", "쿠퍼"), ...all("cooper convertible", "쿠퍼 컨버터블", "mini convertible"), ...all("countryman", "컨트리맨"), ...all("clubman", "클럽맨"),
+  // Ford, Lincoln, Cadillac, Jaguar, Peugeot, Citroën, Hummer, Polestar, Fiat, Maserati, Bentley, Tesla
+  ...all("mustang", "머스탱"), ...all("ranger", "레인저"), ...all("expedition", "익스페디션"), ...all("focus", "포커스"), ...all("kuga", "쿠가"), ...all("mondeo", "몬데오"),
+  ...all("taurus", "토러스"), ...all("f-150", "f150"), ...all("mkx"), ...all("mkz"), ...all("mkc"), ...all("aviator", "에비에이터"), ...all("nautilus", "노틸러스"),
+  ...all("corsair", "코세어"), ...["xt4", "xt5", "xt6", "ct4", "ct5", "ct6"].flatMap((m) => all(m)), ...all("escalade", "에스컬레이드"),
+  ...all("xf"), ...all("xj"), ...all("xe"), ...all("f-pace", "f페이스"), ...all("e-pace", "e페이스"), ...all("f-type", "f타입"),
+  ...["208", "308", "508", "3008", "5008"].flatMap((m) => all(m)), ...all("c4", "c4 picasso", "c4 피카소", "c4 spacetourer", "c4 스페이스투어러"), ...all("h2"), ...all("h3"),
+  ...all("polestar 2", "폴스타 2", "폴스타2"), ...all("500"), ...all("levante", "르반떼"), ...all("ghibli", "기블리"), ...all("quattroporte", "콰트로포르테"),
+  ...all("bentayga", "벤테이가"), ...all("flying spur", "플라잉스퍼", "플라잉 스퍼"), ...all("continental gt", "컨티넨탈 gt"), ...all("gladiator", "글래디에이터"),
+  ...all("model 3", "모델 3", "모델3"), ...all("model y", "모델 y", "모델y"), ...all("model s", "모델 s", "모델s"), ...all("model x", "모델 x", "모델x"),
+  ...all("grand cherokee", "그랜드 체로키", "그랜드체로키"),
+];
 
 /**
  * Mercedes classes: every sibling family has its own canonical, so a substring never folds GLE클래스 into
  * e-class or GLS클래스 into s-class (rules.ts also keeps an alias that starts with a Latin letter from
- * starting inside a word). "a class" with a space is left out: it is an English phrase.
+ * starting inside a word). "a class" with a space is left out: it is an English phrase. Bare names
+ * ("Benz GLC") are aliases of their class too; the single letters only with a class word or a number
+ * (MODEL_CODES), and GLS / GL / SL / ML / CLE - a GLS is also an old Hyundai trim - only in context.
  */
-const MERCEDES_CLASSES = ["e", "s", "c", "gle", "glc", "gla", "cla", "cls", "a", "b", "g", "v", "sl", "slc", "slk", "cle", "clk", "glb", "gls", "gl", "ml"];
+const MERCEDES_CLASSES = ["e", "s", "c", "gle", "glc", "gla", "cla", "cls", "a", "b", "g", "v", "sl", "slc", "slk", "cle", "clk", "glb", "gls", "gl", "ml", "glk"];
 
 export const MODEL_ALIASES: Aliases = [
   ...MODEL_NAMES,
   ...MERCEDES_CLASSES.flatMap((c) =>
-    [`${c}클래스`, `${c}-클래스`, `${c}-class`, ...(c === "a" ? [] : [`${c} class`])].map((a) => [a, `${c}-class`] as const),
+    [`${c}클래스`, `${c}-클래스`, `${c}-class`, ...(c === "a" ? [] : [`${c} class`]), ...(c.length > 1 ? [c] : [])].map((a) => [a, `${c}-class`] as const),
   ),
 ];
 
 /**
- * Latin spellings of models that are also personal names ("Thanks, Ray", "Regards, Juan Torres", "God's
- * grace"): with the model a hard constraint they count only right after their make or right before a
- * year, a digit or EV ("Kia Ray", "Ray 2019", "Torres EVX"). The Korean spellings stay as they are.
+ * Model codes that name a family, read by the parser after the alias table, in this order (regex sources on
+ * the lower-cased text, the canonical from the match): Mercedes class codes (C200, E220d, S-350, GLC300,
+ * GLE 450, E 220d; a spaced code without an engine letter or a two-digit one only after a Mercedes make:
+ * "Benz E 300", "Mercedes C63"), Lexus codes (ES300h, RX350), BMW series codes (118d, 320i, 520d, 740Li,
+ * M340i; a bare number right after BMW) and BMW X with a drive or engine ("X5 xDrive30d", "X3 20d"). A number
+ * that is an amount, a distance or a count is never a code.
  */
-const NAME_MODELS: ReadonlyArray<readonly [string, string]> = [
-  ["ray", "kia|기아"],
-  ["grace", "hyundai|현대"],
-  ["torres", String.raw`kgm|kg\s*mobility|ssang\s*yong|쌍용`],
+const NOT_AMOUNT = String.raw`(?![\s-]*(?:%|만|천|억|원|달러|km|kms|키로|킬로|miles?|k(?![a-z])|usd|eur|krw|won|\$|€|₩|대|units?|cars?|pcs|seats?|seater|인승|cc|hp|ps|kw|kg))`;
+const MERCEDES_MAKE = String.raw`mercedes|benz|벤츠|메르세데스`;
+export const MODEL_CODES: ReadonlyArray<readonly [string, (m: RegExpExecArray) => string]> = [
+  [String.raw`(?<![a-z0-9])(gle|glc|gla|glb|gls|glk|cla|cls|clk|cle|slk|slc|sl|ml|gl)[\s-]?\d{2,3}(?:d|e|h|l|cdi|bluetec|amg)?(?![a-z0-9])${NOT_AMOUNT}`, (m) => `${m[1]}-class`],
+  [String.raw`(?<![a-z0-9])([abcegsv])(?:-?[1-6]\d{2}(?:d|e|h|l|cdi|bluetec|amg)?|\s[1-6]\d{2}(?:d|e|h|cdi|bluetec|amg))(?![a-z0-9])${NOT_AMOUNT}`, (m) => `${m[1]}-class`],
+  [String.raw`(?<=(?:${MERCEDES_MAKE})[\s\S]*)(?<![a-z0-9])([abcegsv])[\s-]?\d{2,3}(?:d|e|h|l|s|cdi|bluetec|amg)?(?![a-z0-9])${NOT_AMOUNT}`, (m) => `${m[1]}-class`],
+  [String.raw`(?<![a-z0-9])(es|is|ls|gs|nx|rx|ux|lx|ct|rc|lc|lm)\d{3}(?:h|l|t|f|hl|d)?(?![a-z0-9])`, (m) => m[1]!],
+  // a BMW code is never the number of a spaced Mercedes code ("E 220d")
+  [String.raw`(?<![a-z0-9])(?<!(?<![a-z0-9])[abcegsv][\s-])m?([1-8])\d{2}(?:d|i|e|li|ld|xd|xi|ci|is|td|sd)(?![a-z0-9])`, (m) => `${m[1]} series`],
+  [String.raw`(?<=(?:bmw|비엠더블유|비엠)[\s-]*)([1-8])\d{2}(?![\d.,])${NOT_AMOUNT}`, (m) => `${m[1]} series`],
+  [String.raw`(?<![a-z0-9])x([1-7])(?=[\s-]*(?:[xs]drive|m?\d{2}[di](?![a-z0-9])))`, (m) => `x${m[1]}`],
 ];
+
+/**
+ * Model hierarchy: a child model -> the broader family the collector may file it under (X시리즈 holds the
+ * X5, 체로키 the Grand Cherokee, 렉스턴 the Rexton Sports) and whether naming that family alone covers the
+ * child. Lot side: a lot of the family takes the child its generation or trim names (listingModel). Inquiry
+ * side: a family name covers its covered children only when the buyer names none of its children
+ * ("아이오닉" = every Ioniq, "아이오닉 5" = the Ioniq 5 only, "X시리즈" = X1-X7). A child of another class or
+ * name is never covered: "Rexton" is the SUV (Rexton Sports is a pickup), "Korando" the SUV, "Cherokee" not
+ * the Grand Cherokee, "Range Rover" not the Sport / Evoque / Velar, "Discovery" not the Discovery Sport.
+ */
+export const MODEL_TREE: Readonly<Record<string, { family: string; covered: boolean }>> = {
+  ...Object.fromEntries(["ioniq 5", "ioniq 6", "ioniq 9"].map((c) => [c, { family: "ioniq", covered: true }])),
+  "grand cherokee": { family: "cherokee", covered: false },
+  "rexton sports": { family: "rexton", covered: false },
+  "rexton sports khan": { family: "rexton sports", covered: true },
+  "korando sports": { family: "korando", covered: false },
+  "korando turismo": { family: "korando", covered: false },
+  "tivoli air": { family: "tivoli", covered: true },
+  "actyon sports": { family: "actyon", covered: false },
+  "musso sports": { family: "musso", covered: false },
+  ...Object.fromEntries(["x1", "x2", "x3", "x4", "x5", "x6", "x7"].map((c) => [c, { family: "x series", covered: true }])),
+  ...Object.fromEntries(["m2", "m3", "m4", "m5", "m6", "m8", "x3m", "x4m", "x5m", "x6m"].map((c) => [c, { family: "m series", covered: true }])),
+  ...Object.fromEntries(["i3", "i4", "i5", "i7", "i8", "ix", "ix1", "ix3"].map((c) => [c, { family: "i series", covered: true }])),
+  ...Object.fromEntries(["3 series gt", "5 series gt", "6 series gt"].map((c) => [c, { family: "gran turismo", covered: true }])),
+  ...Object.fromEntries(["range rover sport", "range rover evoque", "range rover velar"].map((c) => [c, { family: "range rover", covered: false }])),
+  "discovery sport": { family: "discovery", covered: false },
+  "land cruiser prado": { family: "land cruiser", covered: false },
+  "pajero sport": { family: "pajero", covered: false },
+  "cooper convertible": { family: "cooper", covered: false },
+  maxcruz: { family: "santa fe", covered: false },
+};
+
+/** Collector family names that are only a model on a lot: the Hyundai-badged 제네시스 (inquiries say 제네시스 for the make). */
+export const LOT_FAMILIES: Readonly<Record<string, string>> = { 제네시스: "genesis sedan" };
+
+/** A year, a digit or EV right after a name-like model: "Ray 2019", "Torres EVX". */
+const DIGIT_OR_EV = String.raw`[\s-]*(?:\d|evx?(?![a-z]))`;
+
+/**
+ * Model names that are also personal names or everyday words ("Thanks, Ray", "Regards, Juan Torres", "God's
+ * grace", "A1 condition", "delivery in Q3", "payment by LC", "a golf bag", "2000 cc", "5 m3", "Model 3 units"):
+ * with the model a hard constraint the parser reads them only right after their make - the same make's names,
+ * numbers and joiners may sit between ("Lexus ES 300h or RX", "BMW X5, X6") - or right before what makes them
+ * a model name (`after`: a year or digit, EV, xDrive, a model number …). Lots and structured parser names
+ * resolve them plainly; Korean spellings that are no everyday word stay plain too.
+ */
+const CONTEXT_MODELS: ReadonlyArray<{ names: readonly string[]; make: string; after?: string }> = [
+  { names: ["ray"], make: "kia|기아", after: DIGIT_OR_EV },
+  { names: ["grace"], make: "hyundai|현대", after: DIGIT_OR_EV },
+  { names: ["torres"], make: String.raw`kgm|kg\s*mobility|ssang\s*yong|쌍용`, after: DIGIT_OR_EV },
+  { names: ["casper", "aslan"], make: "hyundai|현대", after: DIGIT_OR_EV },
+  { names: ["soul", "pride", "rio", "소울", "프라이드"], make: "kia|기아", after: DIGIT_OR_EV },
+  { names: ["chairman"], make: String.raw`kgm|kg\s*mobility|ssang\s*yong|쌍용`, after: String.raw`[\s-]*\d` },
+  { names: ["orlando", "colorado", "traverse", "tahoe"], make: String.raw`chevrolet|chevy|쉐보레`, after: String.raw`[\s-]*\d` },
+  { names: ["x1", "x2", "x3", "x4", "x5", "x6", "x7", "m2", "m3", "m4", "m5", "m6", "m8", "i3", "i4", "i5", "i7", "i8", "ix", "ix1", "ix3"], make: "bmw|비엠더블유|비엠", after: String.raw`[\s-]*(?:[xs]drive|m?\d{2}[di](?![a-z0-9])|competition|컴페티션)` },
+  { names: ["gls", "gl", "sl", "ml", "cle"], make: MERCEDES_MAKE, after: String.raw`[\s-]?\d{2,3}(?!\d)|[\s-]*(?:class|클래스)` },
+  { names: ["a1", "q2", "q3", "q4"], make: "audi|아우디", after: String.raw`[\s-]*(?:e-?tron|e-트론|tfsi|tdi|quattro|콰트로|sportback|\d{2}[\s-]*(?:tfsi|tdi))` },
+  { names: ["tt", "r8"], make: "audi|아우디", after: String.raw`[\s-]*(?:rs|coupe|roadster|spyder|v8|v10)(?![a-z])` },
+  { names: ["es", "is", "ls", "gs", "nx", "rx", "ux", "lx", "ct", "rc", "lc", "lm"], make: "lexus|렉서스", after: String.raw`[\s-]?\d{3}(?!\d)` },
+  { names: ["avalon", "sienna"], make: "toyota|토요타|도요타", after: String.raw`[\s-]*(?:\d|hybrid|하이브리드)` },
+  { names: ["accord", "civic", "odyssey"], make: "honda|혼다", after: String.raw`[\s-]*(?:\d|hybrid|하이브리드|type)` },
+  { names: ["patrol"], make: "nissan|닛산", after: String.raw`[\s-]*\d` },
+  { names: ["golf", "polo", "골프", "폴로"], make: String.raw`volkswagen|vw|폭스바겐|폭스`, after: String.raw`[\s-]*(?:\d|gti|gtd|gte|tdi|tsi|r(?![a-z])|variant)` },
+  { names: ["cc", "beetle", "비틀"], make: String.raw`volkswagen|vw|폭스바겐|폭스`, after: String.raw`[\s-]*(?:19|20)\d{2}` },
+  { names: ["discovery"], make: String.raw`land[\s-]*rover|랜드로버`, after: String.raw`[\s-]*(?:\d|sport)` },
+  { names: ["defender"], make: String.raw`land[\s-]*rover|랜드로버`, after: String.raw`[\s-]*(?:90|110|130)(?!\d)` },
+  { names: ["911"], make: "porsche|포르쉐", after: String.raw`[\s-]*(?:carrera|turbo|targa|gt3|카레라)` },
+  { names: ["cooper"], make: "mini|미니", after: String.raw`[\s-]*(?:s|se|d|jcw|works|countryman|convertible|clubman|hatch)(?![a-z])` },
+  { names: ["ranger", "expedition", "focus", "레인저", "포커스"], make: "ford|포드", after: String.raw`[\s-]*\d` },
+  { names: ["aviator", "nautilus", "corsair"], make: "lincoln|링컨", after: String.raw`[\s-]*\d` },
+  { names: ["208", "308", "508", "3008", "5008"], make: "peugeot|푸조" },
+  { names: ["c4"], make: String.raw`citro[eë]n|시트로엥`, after: String.raw`[\s-]*(?:picasso|피카소|spacetourer|스페이스투어러)` },
+  { names: ["h2", "h3"], make: "hummer|허머" },
+  { names: ["500"], make: "fiat|피아트" },
+  { names: ["gladiator"], make: "jeep|지프" },
+  { names: ["model 3", "model y", "model s", "model x", "모델 3", "모델3", "모델 y", "모델y", "모델 s", "모델s", "모델 x", "모델x"], make: "tesla|테슬라" },
+];
+
+/** Separators and in-between tokens of a context chain: numbers and codes ("ES 300h or RX"), joiners, series words. */
+const CHAIN_SEP = String.raw`[\s,/&+-]`;
+const CHAIN_TOKEN = String.raw`\p{L}*\d[\p{L}\p{N}.]*|or|and|및|또는|이나|или|new|신형|series|class|시리즈|클래스`;
+const asciiName = (n: string): boolean => /^[\x00-\x7f]*$/.test(n);
+const namePattern = (n: string): string => {
+  const e = n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return asciiName(n) ? String.raw`(?<![a-z0-9])${e}(?![a-z0-9])` : e;
+};
+
+/**
+ * A context model outside its context: blanked before the model table. Each name of an entry counts after
+ * the entry's make and a chain of its names, numbers and joiners, or before its `after`.
+ */
+const contextStopPhrase = ({ names, make, after }: (typeof CONTEXT_MODELS)[number]): string => {
+  const list = names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  const chain = String.raw`(?:${make})(?:${CHAIN_SEP}+(?:${list}|${CHAIN_TOKEN}))*${CHAIN_SEP}*`;
+  return String.raw`(?<!${chain})(?:${names.map(namePattern).join("|")})${after ? `(?!${after})` : ""}`;
+};
 
 /**
  * Everyday words that contain a model or transmission alias (그레이 → 레이, 굿모닝 → 모닝, 자동차 → 자동,
- * "auto auction" and "Ali Auto Trading" → auto), and the name-like models above outside their context:
- * regex sources on the lower-cased text, blanked before the model and transmission tables only. A closed
- * list - a new false positive needs a new entry.
+ * 크루즈 컨트롤 → 크루즈, 콜라보 → 라보, "auto auction" and "Ali Auto Trading" → auto), and the context models
+ * above outside their context: regex sources on the lower-cased text, blanked before the model and
+ * transmission tables only. A closed list - a new false positive needs a new entry.
  */
 export const ALIAS_STOP_PHRASES: readonly string[] = [
   "그레이(?!스)", "디스플레이", "플레이", "레이더", "블레이드", "레이싱", "굿모닝", "자동차", "수동식", "전동식", "오토바이", "오토허브",
-  "오토옥션", "오토벨", "오토마트",
+  "오토옥션", "오토벨", "오토마트", "콜라보", String.raw`(?:스마트|어댑티브|정속)?\s*크루즈\s*(?:컨트롤|기능|여행|선|배|투어)`, String.raw`스마트\s*크루즈`,
   String.raw`good[\s-]*morning`, String.raw`(?:this|tomorrow|in\s+the|every|each|next|early|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\s+morning`,
-  String.raw`spark\s*plugs?`, "x-ray", String.raw`auto\s+auctions?`, String.raw`auto\s+parts?`,
+  String.raw`spark\s*plugs?`, "x-ray", String.raw`auto\s+auctions?`, String.raw`auto\s+parts?`, String.raw`a4\s*(?:size|paper|용지|사이즈)`,
   // company names: "Ali Auto Trading LLC", "Auto Export Co.", "Kim Auto Ltd"
   String.raw`auto\s+(?:trad(?:e|es|ers?|ing)|exports?|exporters?|imports?|importers?|sales|dealers?|dealership|group|company|co\b|corp\w*|motors?|business|shop|mall|cent(?:er|re)|market|llc|ltd|inc\b|gmbh|services?)`,
-  ...NAME_MODELS.map(
-    ([name, make]) => String.raw`(?<!(?:${make})[\s-]*)(?<![a-z0-9])${name}(?![a-z0-9])(?![\s-]*(?:\d|evx?(?![a-z])))`,
-  ),
+  // "Hyundai Genesis G80": the G80 of the Genesis make, not the Hyundai-badged Genesis sedan
+  String.raw`(?:hyundai|현대)\s*(?:genesis|제네시스)(?=\s*(?:g\s?\d|gv\s?\d|eq\s?9))`,
+  ...CONTEXT_MODELS.map(contextStopPhrase),
 ];
 
 /** 수소문 (asking around) contains 수소 (hydrogen): blanked before the fuel table only. */

@@ -617,6 +617,8 @@ export function trialListing(l: TrialLot): ListingT | null {
     year: l.year,
     maker: l.maker,
     model: l.family,
+    generation: l.gen,
+    trim: l.trim,
     fuel: l.fuel_code,
     mileage_km: l.km,
     auction_house: l.co,
