@@ -16,7 +16,7 @@
                                                                                                       │
  고객 INQUIRY ──► 파싱(규칙 · Claude) ──► 질의 T ──X2──► AUTO AUCTION ANALYSIS ──X3──► 제시 가격 · 제약 ──┘
                                         (개인정보 제거)                        ↓ 선호·affinity·boost 재정렬
-                                                                      METHOD 3 전송 → 채널 정책 → outbox
+                                                                      METHOD 3 전송 → 채널 정책 → CRM 승인 → outbox
 ```
 
 ## 구성
@@ -25,7 +25,7 @@
 | --- | --- |
 | `packages/contracts` (`@crm/contracts`) | 도메인 레코드·설정·전송 계약(X2·X3·X4·X5·매니페스트) zod 스키마, 연동 기준값(`AAA_BASELINE` 등), JSON Schema(`packages/contracts/schemas/`) |
 | `packages/encoding` (`@crm/encoding`) | v6 576 배치·가중치 프로필·가중합 점수·가중 공간·블록별 평균·float32 코덱, 인코딩 코어 인터페이스와 임베더 사이드카 클라이언트, 버전 관측(`observeRelease`) |
-| `packages/agent` (`@crm/agent`) | METHOD 1~4 · 벡터북 · VECTOR GRAPH(`src/v6`, `src/graph`), 시험 콘솔(`src/trial`), 제시 가격·제약·고객 메시지·개인정보 제거·문의 파서·관리 화면·PostgreSQL 저장·CLI `crm` |
+| `packages/agent` (`@crm/agent`) | METHOD 1~4 · 벡터북 · VECTOR GRAPH(`src/v6`, `src/graph`), 시험 콘솔(`src/trial`) · 시험 웹 페이지(`browser/`), 발송 승인, 제시 가격·견적 통화·제약·고객 메시지·개인정보 제거·문의 파서·관리 화면·PostgreSQL 저장·CLI `crm` |
 
 ## METHOD 정의 ↔ 구현
 
@@ -95,7 +95,12 @@ METHOD 1~4 를 한 v6 릴리스의 벡터를 가진 property graph 로 표현합
 - 가산 비율은 기본 1.25(1.00~3.00)이고, 원화 제시 가격은 1만원 단위로 올립니다. 문의 예산은 제시 가격과 비교합니다.
 - 고객 메시지에는 제시 가격만 나갑니다.
 - 현재 수집기(enc-2.1.0)에는 자사 낙찰 여부·실거래가 종류 칸이 없습니다. 그래서 그 칸이 생길 때까지 AUTO AUCTION ANALYSIS 결과의 낙찰 차·실거래가 차는 제시하지 않습니다(`classifyLotPrice`, PRD §3 D8).
-- `crm admin` 이 관리 화면(루프백 전용, Host 검사·CSRF·CSP)을 띄웁니다. 가산 비율 변경은 `crm_admin_log` 에 남고 다음 검색부터 적용됩니다. 화면: `docs/admin_screen.png`.
+- `crm admin` 이 관리 화면(루프백 전용, Host 검사·CSRF·CSP)을 띄웁니다. 가산 비율 · USD/EUR 환율 변경은 `crm_admin_log` 에 남고 다음 검색부터 적용됩니다. 화면: `docs/admin_screen.png`.
+
+## 발송 승인 · 견적 통화 (PRD §3 D11, Q24)
+
+- **발송 승인.** 경매 출품 차량 정보·사진은 CRM 에서 사람이 승인한 뒤에만 나갑니다. METHOD 3 은 발송 계획을 `pending_approval` 로 저장할 뿐 outbox 에 넣지 않습니다. 관리 화면의 **발송 승인**(`/approvals`)에서 고객에게 갈 문구를 보고 승인자 이름과 함께 승인하면, 같은 트랜잭션에서 outbox 메시지(`dispatch_id`)가 생깁니다. 반려하면 아무것도 보내지 않습니다. 코드에서는 `agent.pendingDispatches()` · `approveDispatch(id, { by })` · `rejectDispatch(id, { by })` 를 씁니다. 사진은 승인 뒤 채널 어댑터가 붙이고, 차량번호는 가립니다(어댑터는 다음 작업).
+- **견적 통화.** 원화가 기본입니다. 고객 `quote_currency`(KRW · USD · EUR)를 정하거나, 비어 있으면 문의 통화가 USD · EUR 일 때 그 통화로 견적합니다. 원화 제시 가격 ÷ 환율을 10 단위로 올리고 원화를 함께 적습니다: `€26,950 (₩3,988만)`. 발송 계획은 채널 × 견적 통화로 나뉩니다. 기본 환율(USD 1,350 · EUR 1,480)은 예시이니 운영 전에 관리 화면에서 실제 값으로 바꾸세요.
 
 ## 시험 콘솔 (시험버전, PRD §3 D10)
 
@@ -120,6 +125,19 @@ node packages/agent/dist/cli.js --pglite ./crm-db-trial trial --data ./aaa-norm 
 - **차량 군집.** VIN 이 없는 출품은 같은 W·D·I 사슬(결측 사슬)을 공유하므로 D 노드 군집에서 뺍니다(`isMissingChainNode`). KOLON 임시 회차(`D<yyyymmdd>`) 중복은 실제 회차만 남깁니다.
 - **화면.** 개요 · 출품 차량(필터·제시 판정) · 차량 상세(예측 근거·비슷한 출품) · 문의 시험(METHOD 3 dry run, 메시지 미리보기는 고객 ID로) · 고객·매칭(시험 고객 추가, METHOD 1·2) · 피드백(METHOD 4) · 벡터북 · 그래프 · 설정(가산 비율). 관리 화면과 같은 보안(루프백·Host 검사·CSRF·스크립트 없는 CSP)입니다. 시험 상태는 `--pglite` 폴더에만 쌓이고, `CRM_DATABASE_URL` 은 쓰지 않습니다.
 - 화면(만든 자료 기준): `docs/trial_lots.png`, `docs/trial_inquiry.png`.
+
+### 시험 웹 페이지 (PRD §3 D11)
+
+서버 없이 브라우저로 여는 HTML 파일 하나입니다. 문의 문자열을 직접 넣어 METHOD 3(파싱 → 개인정보 제거 → 검색 → 제시 가격 · 견적 통화 → 발송 계획 "승인 대기")을 시험합니다.
+
+```bash
+npm run build && npm run trial-page     # → packages/agent/dist/crm-trial.html
+```
+
+- 기본 자료는 만든 시료(`packages/agent/test/fixtures/aaa`)를 페이지 안에 넣은 것입니다. 상단 **인코더 파일 열기**에서 `dashboard_<날짜>.json`(필수)과 `lot_norm` · `nodes` 를 함께 고르면 실제 수집 데이터로 바뀝니다. 파일은 그 브라우저 안에서만 읽고 올리지 않으며, 수집기 파일은 읽지 않습니다.
+- 탭: 문의 시험(언어 · 채널 · 견적 통화 · 국가, 예시 문장, 이전 시험) · 출품 차량(필터 · 상세 · 비슷한 출품) · 설정(가산 비율 · USD/EUR 환율, 그 페이지 안에서만) · 도움말.
+- 아무 데도 연결하지 않습니다(CSP `connect-src 'none'`, 스크립트 · 스타일은 해시로만 허용). 승인 · 반려 버튼은 흐름만 보여 줍니다.
+- 실제 데이터를 연 화면은 내부 매입 검토용 — 외부 공유 금지입니다. 화면(만든 자료 기준): `docs/trial_page.png`.
 
 ## 문의 파싱 · 개인정보
 
@@ -147,6 +165,7 @@ node packages/agent/dist/cli.js --pglite ./crm-db-trial trial --data ./aaa-norm 
 | `001_init` — 전송 | `crm_dispatches`, `crm_outbox`(트랜잭션 outbox, 재시도 백오프) |
 | `001_init` — 고객 벡터 | `crm_customer_vectors`(`vector(576)` + `release_id`), `crm_customer_blocks` |
 | `002_methods` | `crm_agent_state`(클러스터·매칭·affinity·boost·벡터북), `crm_searches`, 구매·피드백의 `lot_key` |
+| `003_dispatch_approval` | `crm_dispatches.status`(승인 대기 · 승인 · 반려) · 승인자 · 시각 · 메모 |
 
 고객 벡터는 릴리스별로 저장하고 섞지 않습니다. 인코더 릴리스가 바뀌면 다음 사이클이 새 공간에서 다시 계산합니다.
 
@@ -158,6 +177,7 @@ npm run build          # tsc -b (contracts → encoding → agent)
 npm test               # vitest — 단위 시험, PGlite(프로세스 내 PostgreSQL + pgvector) 위의 저장·에이전트 시험, 골든 비교
 npm run schemas        # JSON Schema 다시 생성
 npm run graph-schema   # VECTOR GRAPH 참조 파일 다시 생성
+npm run trial-page     # 시험 웹 페이지 packages/agent/dist/crm-trial.html (build 뒤)
 ```
 
 골든 파일(`packages/agent/test/golden/`)은 결정적 모듈(개인정보 제거·파서·제시 가격·금액 형식·제약·`str.title()`·메시지)의 기대 출력입니다. 의도한 변경은 그 폴더의 README 에 적습니다.

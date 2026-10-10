@@ -2,13 +2,13 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 | PRD v1.6 (v1.5 + 시험 콘솔 — AUTO AUCTION ANALYSIS 실제 수집 데이터로 METHOD 1~4 시험, 확인 사항 Q24) |
+| 문서 | PRD v1.7 (v1.6 + Q24 결정 — 발송 전 CRM 승인, 원화 기본 · USD/EUR 환산 견적, 시험 웹 페이지) |
 | 작성일 | 2026-10-10 |
 | 대상 | 고객 · CRM-agent (`yangs0520/CRM-agent`) · AUTO AUCTION ANALYSIS (G9AUTO 수집기·인코더, 중고차 벡터북 v6) |
 | 기준 규격 | 중고차 벡터북 v6.0.0 (2026-10-04) — `used_car_vector_codebook_v6.json` (layout_sha256 `7de872234ea9b830…`), `VECTORBOOK_v6.md` |
 | AUTO AUCTION ANALYSIS 현재 버전 | **코드북 6.0.0 · 인코더 enc-2.1.0** (2026-10-10 사용자 공유, §3 D7) — 첫 벡터 릴리스 `vr-6.0.0-e1` 의 기준 |
 | 등급 | 내부 매입 검토용 — 외부 공유 금지 (VECTORBOOK v6 등급 승계) |
-| 확정 | Q1~Q17 결정으로 v1.0 확정(§3 D3·D4). v1.1 은 연동 스택 결정(§3 D5)과 검토 2건(§3 R6·R7), v1.2 는 Q18~Q20 결정(§3 D6)과 TypeScript 즉시 전환(§14.2 · §14.6), v1.3 은 AUTO AUCTION ANALYSIS 현재 버전(§3 D7), v1.4 는 인코더 사실 확인 결과(Q22)·Q21 결정·문의 파서 보완(§3 D8), v1.5 는 Q23 결정과 그 구현(§3 D9). v1.6 은 시험 콘솔(§3 D10). 열린 확인 사항은 Q24(§12) |
+| 확정 | Q1~Q17 결정으로 v1.0 확정(§3 D3·D4). v1.1 은 연동 스택 결정(§3 D5)과 검토 2건(§3 R6·R7), v1.2 는 Q18~Q20 결정(§3 D6)과 TypeScript 즉시 전환(§14.2 · §14.6), v1.3 은 AUTO AUCTION ANALYSIS 현재 버전(§3 D7), v1.4 는 인코더 사실 확인 결과(Q22)·Q21 결정·문의 파서 보완(§3 D8), v1.5 는 Q23 결정과 그 구현(§3 D9). v1.6 은 시험 콘솔(§3 D10), v1.7 은 Q24 결정과 그 구현(§3 D11). 열린 확인 사항 없음(§12) |
 
 **변경 이력**
 
@@ -27,6 +27,7 @@
 | v1.4 | §3 D8 — 인코더 사실 확인 결과(Q22, enc-2.1.0 저장소 코드 기준) 반영: `search` 는 명령줄뿐(MQ 소비자는 인코더 쪽 P0), 임베더는 Python 3 · onnxruntime CPU · tokenizers, 정규화 없음, 풀링은 ONNX 그래프 안, lot 문장은 배치 32 · 패딩, 수집기에는 희망가만 있음. 매니페스트·정본 추론 모드·골든 절차(캐시 비움, 배치 1 대 32)·X3 `hope_manwon` 갱신, 자사 낙찰 여부·실거래가 종류 칸이 생길 때까지 X3 의 낙찰 차·실거래가 차는 제시하지 않음. **Q21 결정: Python 구현 불필요 → TypeScript 가 기준**(골든은 TypeScript 소유, 내보내기 스크립트 삭제). 문의 파서 보완: 숫자 표 구분(금액·주행·수량을 먼저 읽고 연식은 그 밖에서만), 숫자 구분자 필터(٬ ， ' 등 → 쉼표, 숫자 중간에서 읽지 않음, 0 값 무시). 수용 기준 AC-25 · AC-26, 확인 사항 Q23 |
 | v1.5 | §3 D9 — Q23 결정: METHOD 1~4 · 벡터북 · VECTOR GRAPH 를 v6 입력(§3 R6)으로 TypeScript 에서 다시 작성(시험은 대역 데이터, 실제 연결은 인코더 쪽 MQ·X5 뒤). 고객 선호 = 문의 T · 구매 lot · 반응 lot 의 블록별 평균(릴리스 표시), 고객 블록 cb1, 차량 군집 = D 노드, METHOD 3 = X2→X3→제시 가격·제약·재정렬→채널 정책→outbox, METHOD 4 = 선호·affinity·lot boost(릴리스 변경 시 재프로파일링), 벡터북 K·L·Q 블록, VECTOR GRAPH 스키마 v2.0.0(릴리스 혼합 금지). **Python 구현 삭제.** §10 · §11 · §14 갱신, 수용 기준 AC-27~AC-29, §12 는 외부 의존 목록으로 |
 | v1.6 | §3 D10 — 시험버전 UI(사용자 요청): `crm trial` 시험 콘솔이 AUTO AUCTION ANALYSIS 인코더 출력 파일(`norm/dashboard_<날짜>.json` 필수, `lot_norm`·`nodes` 선택)을 읽어 METHOD 1~4 · 벡터북 · VECTOR GRAPH 를 돌림. 파일 이름 허용 목록(차량번호·전체 VIN 이 든 수집기 파일은 열지 않음), `ext_lot_id`·노드 key·`vin10` 은 읽을 때 버림, 결과는 `result` 로 판단(상담체결 → 낙찰), 결측 VIN 사슬은 차량 군집에서 제외, KOLON 임시 회차 중복 제거, 질의·lot 공통 시험 T(arctic-embed 아님, 화면마다 표시), METHOD 3 은 dry run(발송·outbox·검색 저장 없음). 같이 고친 것: 문의 자체를 고객의 마지막 수신으로 계산(24시간 창), 벡터북 자유 문장은 개인정보를 지운 뒤 벡터화·보관, 제조사 별칭(KG모빌리티 등). AUTO AUCTION ANALYSIS 쪽에서 확인한 사실(웹 앱 배포 접근 설정, canon 결함 등). Q24 — AUTO AUCTION ANALYSIS CRM 문서(S2·S8)와 고객 발송 정책 충돌. 수용 기준 AC-30 |
+| v1.7 | §3 D11 — Q24 결정(사용자): ① 경매 출품 차량 정보·사진은 **CRM 승인 뒤에만** 밖으로 보냄 — METHOD 3 발송 계획은 `pending_approval` 로 저장, 사람이 관리 화면 "발송 승인"에서 승인하면 그때 outbox 에 들어감(같은 트랜잭션), 반려하면 보내지 않음. 승인자 · 시각 · 메모를 남김(마이그레이션 `003_dispatch_approval`). METHOD 4 정밀도는 승인된 발송만 셈. ② **원화(KRW) 가격이 기본**, 고객별 견적 통화 USD · EUR 환산 가능 — 원화 제시 가격 ÷ 환율, 10 단위 올림, 원화 병기. 환율은 관리 화면에서 설정(이력). 발송 계획은 채널 × 견적 통화로 나눔. ③ 시험 콘솔용 **웹 페이지** — 서버 없이 브라우저 하나로 여는 HTML 파일(`npm run trial-page`), 문의 문자열을 직접 입력해 METHOD 3 을 시험. VECTOR GRAPH 스키마 2.1.0(Dispatch `status` · `currency`). 수용 기준 AC-31~AC-33 |
 
 ## 1. 요약과 프로세스 정의
 
@@ -653,6 +654,52 @@ vhost /crm  (CRM 전용 — AUTO AUCTION ANALYSIS 계정 접근 불가)
 | A4 | AUTO AUCTION ANALYSIS 에는 `release_id` 가 없음(코드북·인코더 버전만) | 매니페스트(§3 R2)를 만들 때 정합니다. 시험 콘솔은 자체 id 를 씁니다 |
 | A5 | `price_status` 에 `낙찰·금액 비공개` 가 있음(KOLON 낙찰 금액 비공개, K Car 가린 금액) | CRM `LotPrice.status` 는 `낙찰가`(낙찰가 없음)로 받고, 원문은 표시만 합니다 |
 
+### D11. Q24 결정 — 발송 전 CRM 승인 · 원화 기본 견적 · 시험 웹 페이지 (사용자 결정, v1.7)
+
+**결정 (사용자 답변).**
+
+| # | 답변 | 뜻 |
+| --- | --- | --- |
+| 1 | "경매 출품 차량 정보·사진 CRM 승인 > 외부 전송 가능" | 경매 출품 차량의 정보와 사진은 보낼 수 있다. 단, CRM 에서 사람이 승인한 뒤에만 |
+| 2 | "KRW 가격 기본 > USD \| EUR 환전 가능" | 가격은 원화가 기본이고, USD · EUR 로 바꿔 견적할 수 있다 |
+| 3 | "시험 콘솔용 웹 페이지 생성 요청, 시험 문자열 값 입력 직접 진행 예정" | 시험 콘솔을 웹 페이지로 만든다. 문의 문자열은 사용자가 직접 넣어 시험한다 |
+
+**Q24 와의 관계.** AUTO AUCTION ANALYSIS CRM 문서(S2 사람 승인 기본, 경매 원장 · 사진은 밖으로 보내지 않음, 자사 매물만 FOB USD)와 이 PRD(경매 차를 제시 가격으로 METHOD 3 이 자동 발송)가 달랐습니다. 결정은 둘을 합칩니다: 경매 차 안내(이 PRD)는 유지하되 S2 처럼 사람 승인을 거칩니다. 가격은 §3 D4 제시 가격(원화)을 기준으로 USD · EUR 환산을 더합니다. 자사 매물 한정과 FOB 같은 인도 조건은 정하지 않았습니다. 외부 LLM 규칙(S8)은 이미 Q3(개인정보 제거 · 현재 계정)와 같은 방향입니다.
+
+**구현 1 — 발송 승인 (`src/v6/approvals.ts`, 관리 화면 `src/admin/approvals.ts`).**
+
+| 항목 | 내용 |
+| --- | --- |
+| 상태 | `crm_dispatches.status` = `pending_approval` → `approved` 또는 `rejected`. METHOD 3(`CRMAgent.target`)은 발송 계획을 `pending_approval` 로만 저장하고 outbox 에 넣지 않습니다. 마이그레이션 `003_dispatch_approval` — 이전 행은 이미 outbox 에 들어갔으므로 `approved`. 결정된 행에는 승인자 · 시각이 반드시 있습니다(CHECK) |
+| 승인 | 관리 화면 `/approvals`(루프백 · Host 검사 · CSRF, 다른 관리 화면과 같음)에 고객에게 갈 문구 그대로 · 채널 · 견적 통화 · 받는 사람 · 차량을 보여 줍니다. 승인자 이름(필수)과 메모를 받습니다. 승인은 행을 잠그고(`FOR UPDATE`) 상태를 바꾸면서 같은 트랜잭션에 outbox 메시지(`crm.dispatch`, `dispatch.<채널>`, 본문은 `dispatch_id` 만)를 넣습니다. 이미 결정된 발송은 다시 결정할 수 없습니다 |
+| 반려 | 상태만 바꾸고 아무것도 보내지 않습니다 |
+| 사진 | 승인 뒤 채널 어댑터가 경매장 사진을 붙여 보낼 수 있습니다(어댑터는 다음 작업). 차량번호가 보이는 사진은 가린 뒤 보냅니다 — 차량번호를 벡터 · 원장 · 시험 자료에 넣지 않는 규칙과 같은 취지입니다 |
+| METHOD 4 | 정밀도(반응 차량 ÷ 보낸 차량)는 승인된 발송만 셉니다 |
+| VECTOR GRAPH | 스키마 2.1.0 — `Dispatch.status`(필수) · `Dispatch.currency` |
+
+**구현 2 — 견적 통화 (`src/pricing.ts` `quoteCurrency` · `quotePrice`).**
+
+| 항목 | 내용 |
+| --- | --- |
+| 기준 | 제시 가격은 원화로 계산합니다(§3 D4 그대로 — 적용 가격 × 가산 비율, 1만원 단위 올림). 예산 비교도 원화로 합니다(Q15) |
+| 견적 통화 | 고객 `quote_currency`(KRW · USD · EUR). 비어 있으면 문의 통화가 USD · EUR 일 때 그 통화, 아니면 KRW |
+| 환산 | 견적 = 올림(원화 제시 가격 ÷ 환율, 10 단위)(`quote_price_round`, USD · EUR 10). 고객 문구에는 "€26,950 (₩3,988만)" 처럼 원화를 함께 적습니다 |
+| 환율 | 관리 화면에서 USD · EUR 환율(1 단위당 원, 100~10,000)을 바꿉니다. 변경자 · 메모 · 이전 값 · 새 값이 이력(`fx_rate.USD` · `fx_rate.EUR`)에 남습니다. 기본값(USD 1,350 · EUR 1,480)은 예시라 운영 전에 실제 환율로 설정합니다 |
+| 발송 계획 | 채널 × 견적 통화마다 하나 — 한 문구에 통화가 섞이지 않습니다 |
+
+**구현 3 — 시험 웹 페이지 (`packages/agent/browser`, `npm run build && npm run trial-page` → `packages/agent/dist/crm-trial.html`).**
+
+| 항목 | 내용 |
+| --- | --- |
+| 형태 | HTML 파일 하나(약 535 KiB). 서버 없이 브라우저로 엽니다. 시험 콘솔과 같은 CRM 코드(규칙 파서 · 개인정보 제거 · METHOD 3 targeting · 제시 가격 · 제약 · 견적 통화 · 고객 문구)를 esbuild 로 묶었습니다 |
+| 입력 | 문의 문자열을 직접 입력합니다(결정 3). 예시 문장 6개, Ctrl+Enter. 시험 고객 T-PAGE 의 언어 · 채널 · 견적 통화 · 국가를 고릅니다. 설정 탭에서 가산 비율 · USD · EUR 환율을 그 페이지 안에서만 바꿉니다 |
+| 결과 | 읽은 조건(검색 문장은 개인정보를 지운 사본) · X2 필터 · 추천(견적 통화 가격과 원화, 점수, 근거) · 제외 사유 · 발송 계획("승인 대기", 승인 · 반려 버튼은 흐름만 보여 주고 보내지 않음) · 이전 시험 · 출품 차량 목록과 상세 |
+| 자료 | 기본은 만든 시료(`test/fixtures/aaa`, 실제 경매 데이터 아님)를 페이지 안에 넣었습니다. "인코더 파일 열기"로 실제 인코더 출력(대시보드 · `lot_norm` · `nodes`)을 고르면 그 브라우저 안에서만 읽고 어디에도 올리지 않습니다. 수집기 파일(`출품리스트_*` · `g9live_*` 등)은 시험 콘솔과 같은 허용 목록으로 읽지 않습니다 |
+| 보안 | CSP `default-src 'none'` · `connect-src 'none'`, 스크립트 · 스타일은 해시로만 허용. 모든 값은 텍스트로 넣습니다(HTML 로 해석하지 않음). 저장 · 발송 없음 |
+| 확인 | `test/trial-page.test.ts`(묶음 · CSP · 시료 결과 = 디스크 파일 결과 · SHA-256 대체 구현). 헤드리스 Chromium: 시료 24대에서 문의 → 추천 → EUR 견적 → 승인 흐름, 휴대폰 폭에서 가로 넘침 없음, 네트워크 요청 0. 로컬의 실제 표본(KOLON 1,361대, 저장소에 넣지 않음)은 약 1초에 열리고 검색은 약 0.15초 |
+
+시험 콘솔(`crm trial`)에도 같은 규칙을 적용했습니다: 시험 고객의 견적 통화, 추천의 환산 가격, 받는 사람 경로의 "승인 대기 — CRM 에서 승인해야 보냄".
+
 ## 4. 배경과 문제
 
 - **CRM-agent 현재**: 고객 프로파일링(METHOD 1~4)을 위해 자체 54차원 특징 공간(md5 해싱 텍스트 포함)과 샘플 경매 데이터로 동작합니다. 이 공간은 v6 576 공간과 비교할 수 없습니다.
@@ -781,11 +828,13 @@ vhost /crm  (CRM 전용 — AUTO AUCTION ANALYSIS 계정 접근 불가)
 | FR-6.3 | METHOD 4 피드백 이벤트에 `lot_key` 를 기록한다. 이 신호(문의 반응)는 v6 가중치 적합(실제 가격 잔차 전용)에 넣지 않는다 | P0 | `weights.policy`, §12.1 |
 | FR-6.4 | 결과 0건이면 고객에게 보내지 않고 영업 담당자에게 알린다. CRM 완화 검색 결과는 내부 표시용으로만 쓴다 | P1 | — |
 | FR-6.5 | CRM 은 X2·X3 요약(지연, 후보 수, 사다리 단계 비율, 결과 수)을 METHOD 4 보고서에 붙인다 | P1 | §10.5 evaluation |
-| FR-6.6 | X4 는 트랜잭션 outbox(전송 기록과 같은 트랜잭션) → 발송 대기열(`crm.dispatch.out`, `dispatch_id` 만) → 채널 발송 worker 로 보낸다. `dispatch_id` 로 멱등 처리해 같은 고객에게 두 번 보내지 않는다 | P0 | §3 R3 |
-| FR-6.7 | 제시 가격 = 적용 가격 × 가산 비율(`offer_markup`, 기본 1.25), KRW 는 1만원 단위로 올림. 적용 가격은 §3 D4 표대로 자사 낙찰 = 낙찰가, 경매 전 = 예측 낙찰가, 유찰 = 희망가. 자사 매입 = 매입가. 타인 낙찰·판매 완료·적용 가격 없음은 제시하지 않는다. 시작가·낙찰가 원값은 보내지 않는다 | P0 | Q5, Q14 |
-| FR-6.8 | 관리 화면에서 가산 비율을 설정한다: 현재 값·허용 범위(1.00~3.00)·규칙 표·변경 이력을 보여 주고, 저장하면 변경자·메모·이전 값·새 값·시각을 이력에 남긴다. 루프백 주소에만 열고 Host 확인·CSRF 토큰을 쓴다. 실행 중인 에이전트는 다음 검색 전에 새 값을 읽고, 자기 설정을 저장할 때 새 값을 덮어쓰지 않는다 | P1 | Q14 |
+| FR-6.6 | X4 는 트랜잭션 outbox(전송 기록과 같은 트랜잭션) → 발송 대기열(`crm.dispatch.out`, `dispatch_id` 만) → 채널 발송 worker 로 보낸다. `dispatch_id` 로 멱등 처리해 같은 고객에게 두 번 보내지 않는다. 전송 기록은 승인 대기로 저장하고, 승인할 때 outbox 에 넣는다(FR-6.11) | P0 | §3 R3 · D11 |
+| FR-6.7 | 제시 가격 = 적용 가격 × 가산 비율(`offer_markup`, 기본 1.25), KRW 는 1만원 단위로 올림. 적용 가격은 §3 D4 표대로 자사 낙찰 = 낙찰가, 경매 전 = 예측 낙찰가, 유찰 = 희망가. 자사 매입 = 매입가. 타인 낙찰·판매 완료·적용 가격 없음은 제시하지 않는다. 시작가·낙찰가 원값은 보내지 않는다. 제시 가격은 원화 기준이고 견적 통화 환산은 FR-6.12 | P0 | Q5, Q14 |
+| FR-6.8 | 관리 화면에서 가산 비율을 설정한다: 현재 값·허용 범위(1.00~3.00)·규칙 표·변경 이력을 보여 주고, 저장하면 변경자·메모·이전 값·새 값·시각을 이력에 남긴다. 루프백 주소에만 열고 Host 확인·CSRF 토큰을 쓴다. 실행 중인 에이전트는 다음 검색 전에 새 값을 읽고, 자기 설정을 저장할 때 새 값을 덮어쓰지 않는다. USD · EUR 환율(FR-6.12)도 같은 화면 · 이력으로 바꾼다 | P1 | Q14 · Q24 |
 | FR-6.9 | CRM 은 X3 결과마다 `price` 칸(§8.7)으로 차량 상태를 정하고 제시 가격을 계산해 예산(허용 오차 포함)과 다시 비교한다. 타인 낙찰·판매 완료가 섞여 와도 여기서 뺀다. 통과한 결과만 X4 로 보낸다 | P0 | Q14 · Q15 · Q17 |
 | FR-6.10 | 채널 정책: X4 를 보내기 전에 고객별 메시지 창·수신 동의를 확인한다. WhatsApp 은 고객의 마지막 메시지 후 24시간이 지나면 사전 승인 템플릿으로만 보낼 수 있고 마케팅 템플릿은 수신 동의가 필요하다. Messenger·Instagram 은 24시간 창 밖의 홍보 메시지가 제한된다. METHOD 3 의 같은 군집 유사 고객 동시 전송은 조건을 만족하는 고객에게만 하고, 나머지는 영업 담당자 대기열로 보낸다. 정책은 구현 시점에 Meta 공식 문서로 다시 확인한다 | P0 | §3 D5 |
+| FR-6.11 | 발송 승인: METHOD 3 의 발송 계획(경매 출품 차량 정보 · 사진)은 CRM 에서 사람이 승인한 뒤에만 밖으로 보낸다. 승인 대기 목록에 고객에게 갈 문구 그대로를 보여 주고, 승인자 · 시각 · 메모를 남긴다. 승인과 outbox 적재는 한 트랜잭션, 반려는 아무것도 보내지 않는다. 결정은 한 번뿐이다 | P0 | Q24 · §3 D11 |
+| FR-6.12 | 견적 통화: 원화가 기본이다. 고객 견적 통화(또는 문의 통화)가 USD · EUR 이면 원화 제시 가격을 환율로 바꿔 10 단위로 올리고 원화를 함께 적는다. 발송 계획은 채널 × 견적 통화로 나눈다 | P0 | Q24 · §3 D11 |
 
 ## 8. 데이터 계약 (초안)
 
@@ -895,7 +944,9 @@ AMQP 메시지 속성과 헤더입니다. 본문은 §8.2·§8.3 의 JSON 입니
 | --- | --- |
 | 수신자 | 문의 고객 + 같은 고객 profiling cluster 의 유사 멤버(METHOD 3 규칙) |
 | 채널 · 언어 | 고객 선호 채널·언어 |
-| 차량 목록 | 결과별 `listing` 필드 + 제시 가격(§3 D4, 1만원 단위 올림), 순위 순. 타인 낙찰·제시 가격 없는 차는 목록에 없음 |
+| 차량 목록 | 결과별 `listing` 필드 + 제시 가격(§3 D4, 1만원 단위 올림), 순위 순. 타인 낙찰·제시 가격 없는 차는 목록에 없음. 견적 통화가 USD · EUR 이면 환산 가격 + 원화 병기(FR-6.12) |
+| 승인 | CRM 에서 사람이 승인한 발송만 나감(FR-6.11) |
+| 사진 | 승인 뒤 경매장 사진을 붙일 수 있음, 차량번호는 가림(§3 D11) |
 | 금지 | 내부 전용 필드 전부 — 시작가·낙찰가 원값·실거래가·가격 상태·예측 시세, 점수·경로·플래그·가중치(Q5) |
 
 ### 8.5 오류
@@ -1006,7 +1057,7 @@ v0.3 의 `409 CODEBOOK_MISMATCH` · `409 EMBEDDER_MISMATCH` · `422 UNKNOWN_CODE
 | 전송 | X2·X3 은 VPC 내부 공통 인프라 전용 RabbitMQ(TLS 5671, 최소 권한 계정), 메시지 상한 256KB, 브로커 메시지·DLQ 보관 7일(제안), 본문 로그 금지(§3 R3) |
 | 관측 | 요청 수·실패율·지연·결과 0건 비율·사다리 단계 비율·`warnings` 종류별 횟수(지문·코드북 차이, 모르는 코드)·`NO_ROUTE` 자동 복구 횟수·자동 되돌림 횟수·기동·주기 자가 시험 결과·골든 코사인 최솟값·서명 검증 실패 횟수·release 별 요청 비율·큐 길이·DLQ 건수·`EXPIRED` 비율·Claude 파싱 호출·실패 수를 대시보드로 |
 
-## 10. CRM-agent 영향과 현재 구현과의 차이 (PR #1 기준, v1.6)
+## 10. CRM-agent 영향과 현재 구현과의 차이 (PR #1 기준, v1.7)
 
 | 항목 | 현재 (TypeScript) | 요구 | 남은 일 |
 | --- | --- | --- | --- |
@@ -1018,12 +1069,13 @@ v0.3 의 `409 CODEBOOK_MISMATCH` · `409 EMBEDDER_MISMATCH` · `422 UNKNOWN_CODE
 | 하드 제약 | X2 필터(적용 가격 · 연식 · 주행) + CRM 최종 판정(제시 가격 · 제약), X3 결과의 차종은 아직 검사 안 함 | v6 필터 + CRM 최종 판정(FR-6.9) | C 코드 치환(P2) 뒤 차종 검사 |
 | 범주 코드 | 파서가 브랜드·차종·연료 문자열을 냄, 연료 코드(FU_)는 이름으로 읽음 | 코드북 코드로 C 칸에(P2) | 파서 출력 → 코드북 코드 매핑 표 |
 | 외부 LLM 파서 | 계정 고정(키 지문) · 다른 인증·엔드포인트 거부 · 개인정보 제거, 규칙 파서 숫자 표 구분 · 구분자 필터(§3 D8) | Claude — 회사 현재 계정 한정(Q3) | 운영 키를 Secret Manager 에서 주입하고 `crm llm-pin --save` |
-| METHOD 3 전송 | 채널별 `DispatchPlan`, `crm_dispatches` + `crm_outbox`(한 트랜잭션, outbox 는 `dispatch_id` 만) | X4 발송 대기열(`crm.dispatch.out`) | outbox 발행 worker(amqplib) · 채널 어댑터 |
-| 관리 화면 | `crm admin`(node:http), `crm_settings` · `crm_admin_log`, 행 잠금으로 동시 저장 직렬화 | FR-6.8 | 운영에서는 SSH 터널 또는 인증 프록시 뒤에서 |
+| METHOD 3 전송 | 채널 × 견적 통화별 `DispatchPlan`, `crm_dispatches` 에 승인 대기로 저장 → 관리 화면 승인 때 `crm_outbox`(한 트랜잭션, outbox 는 `dispatch_id` 만), 반려는 보내지 않음(§3 D11) | X4 발송 대기열(`crm.dispatch.out`), 사람 승인(Q24) | outbox 발행 worker(amqplib) · 채널 어댑터(사진 첨부 · 차량번호 가림 포함) |
+| 관리 화면 | `crm admin`(node:http) — 가산 비율 · USD/EUR 환율 · 발송 승인, `crm_settings` · `crm_admin_log`, 행 잠금으로 동시 저장 직렬화 | FR-6.8 · FR-6.11 | 운영에서는 SSH 터널 또는 인증 프록시 뒤에서. 승인자는 지금 이름 입력 — 운영 계정 인증은 프록시에서 |
 | 채널 | `Customer.channel` = 채널 키(기본 `whatsapp`), 등록 어댑터 · 24시간 창 정책(`channelDecision`) | 채널 = MCP·MQ 로 연결 가능한 모든 통신 객체(§3 D6), FR-6.10 | 템플릿 · 수신 동의 기록(24시간 창 밖 발송) |
 | 차량·고객 벡터 | 차량 = v6 lot 벡터 · D 노드, 고객 = 블록별 평균 + 고객 블록, 릴리스별 저장(§3 D9) | §3 R6 · Q18 | 실제 X5 연결 |
 | 구현 언어 | TypeScript 하나 — Python 삭제(v1.5) | Q19 · Q21 · Q23 | 없음 |
-| 시험 콘솔 | `crm trial` — 인코더 출력 파일(대시보드 + `lot_norm` · `nodes`)로 METHOD 1~4 · 벡터북 · 그래프, 시험 T, 발송 없음(§3 D10) | 시험버전 UI | 실제 X2/X3/X5 · 사이드카가 생기면 시험 대역을 실제 클라이언트로 바꿈. `.live.js` 실시간 결과 반영은 다음 |
+| 시험 콘솔 | `crm trial` — 인코더 출력 파일(대시보드 + `lot_norm` · `nodes`)로 METHOD 1~4 · 벡터북 · 그래프, 시험 T, 발송 없음(§3 D10). 시험 웹 페이지 `crm-trial.html` — 서버 없이 문의 직접 입력 시험(§3 D11) | 시험버전 UI | 실제 X2/X3/X5 · 사이드카가 생기면 시험 대역을 실제 클라이언트로 바꿈. `.live.js` 실시간 결과 반영은 다음 |
+| 견적 통화 | 원화 기본, 고객 · 문의별 USD · EUR 환산(10 단위 올림, 원화 병기), 환율은 관리 화면(§3 D11) | FR-6.12 | 운영 환율 값 설정 |
 
 | METHOD 4 피드백 | `lot_key` 기준(구매 · 피드백에 `lot_key`), v6 블록 가중치는 학습하지 않음 | `lot_key` 기준 | 없음 |
 
@@ -1039,11 +1091,11 @@ v0.3 의 `409 CODEBOOK_MISMATCH` · `409 EMBEDDER_MISMATCH` · `422 UNKNOWN_CODE
 
 ## 12. 확인이 필요한 것
 
-Q1~Q23 은 모두 결정·확인되었습니다(§3 D3·D4·D6·D8·D9). 열린 질문은 Q24 하나입니다.
+Q1~Q24 는 모두 결정·확인되었습니다(§3 D3·D4·D6·D8·D9·D11). 열린 질문은 없습니다.
 
 | # | 질문 | 내용 | 지금 |
 | --- | --- | --- | --- |
-| Q24 | AUTO AUCTION ANALYSIS CRM 문서와 고객 발송 정책이 다름 — 어느 쪽을 따를까 | AUTO AUCTION ANALYSIS `crm-agent/docs/PRD.md`(v0.2) 의 결정: S2 발송은 사람 승인이 기본, S8 외부 LLM 은 마스킹 · 무보존 · 해시 감사 로그, 고객에게는 **자사 매물(LISTED)만 FOB USD 가격**으로, 경매 원장 · 경매장 사진은 밖으로 보내지 않음. 이 PRD 의 결정: 경매 차를 제시 가격(원화, 낙찰가 × 가산 비율 등, §3 D4)으로 안내하고 METHOD 3 이 채널 정책 안에서 자동 발송. 그쪽에서 "클러스터"는 차량, 이쪽은 고객 군집도 클러스터라 부름 | 시험 콘솔은 둘 중 엄격한 쪽을 따름 — 아무것도 보내지 않고 미리보기만. 운영 발송(채널 어댑터 · outbox worker) 전에 결정 필요 |
+| Q24 | AUTO AUCTION ANALYSIS CRM 문서와 고객 발송 정책이 다름 — 어느 쪽을 따를까 | AUTO AUCTION ANALYSIS `crm-agent/docs/PRD.md`(v0.2) 의 결정: S2 발송은 사람 승인이 기본, S8 외부 LLM 은 마스킹 · 무보존 · 해시 감사 로그, 고객에게는 **자사 매물(LISTED)만 FOB USD 가격**으로, 경매 원장 · 경매장 사진은 밖으로 보내지 않음. 이 PRD 의 결정: 경매 차를 제시 가격(원화, 낙찰가 × 가산 비율 등, §3 D4)으로 안내하고 METHOD 3 이 채널 정책 안에서 자동 발송. 그쪽에서 "클러스터"는 차량, 이쪽은 고객 군집도 클러스터라 부름 | **결정(v1.7, §3 D11)** — 경매 출품 차량 정보 · 사진은 CRM 승인 뒤에만 보냄, 원화 기본 · USD/EUR 환산 견적, 시험 웹 페이지 |
 
 남은 일은 인코더 쪽 작업에 달려 있습니다.
 
@@ -1087,6 +1139,9 @@ Q1~Q23 은 모두 결정·확인되었습니다(§3 D3·D4·D6·D8·D9). 열린 
 | AC-28 | 벡터북: D 노드는 K 블록, lot 은 L 블록이며 근거 데이터(요약 · 대표 lot · 릴리스 출처)를 돌려준다. Q 블록은 같은 릴리스의 고객 선호만 섞는다. auto 호출은 상위 그룹이 기준보다 작으면 cluster 호출로 바꾸고 이유를 남긴다. 릴리스 변경 · 재분석 · 빠진 lot 이 있으면 다시 만든다(`packages/agent/test/vectorbook.test.ts`) |
 | AC-29 | VECTOR GRAPH: 에이전트가 만든 그래프가 스키마 검증을 통과하고 METHOD 1~4 의 노드·관계가 모두 있다. `Inquiry` 에 문의 원문이 없다. 다른 릴리스의 벡터가 섞이면 검증 오류다. 벡터 인덱스 차원은 스키마(576 · 256)를 따른다. 참조 파일(`schema/` · `docs/vector_graph_schema.md`)이 코드와 같다(`packages/agent/test/graph.test.ts`) |
 | AC-30 | 시험 콘솔: 허용 목록의 세 파일만 열고 수집기 파일(`출품리스트_*` · `g9live_*` · 링크)은 읽지 않는다. 화면 · 시험 DB 어디에도 `ext_lot_id` · 노드 key · `vin10` · VIN 12~17자리가 없다. 결과 · 가격 대응(낙찰 · 금액 비공개 · 상담체결 · 희망가 있는/없는 유찰 · 취소 · 경매 전 · 이상값)이 §3 D10 표와 같다. 결측 VIN 사슬은 차량 군집에 들지 않는다. 실제 576 = O 노드 접두 ⊕ lot400(T 는 시험 T). 링크된 `norm/` 폴더는 따라가지 않고, 코드북 버전이 여러 개면 대시보드 버전 쌍을 읽고 나머지를 알린다. 시험 검색은 사고 등급 9 · VIN 불량을 제외하고 가격 상한을 넘는 낙찰 차를 내지 않는다. 결측 사슬로 affinity 를 배우지 않는다. METHOD 3 은 `crm_dispatches` · `crm_outbox` · `crm_searches` · `crm_lots` 에 쓰지 않는다. 모든 화면에 "내부 매입 검토용 — 외부 공유 금지"가 있고, 루프백 · Host · CSRF · CSP 가 관리 화면과 같다. 벡터북 자유 문장의 이메일 · 전화번호는 임베더 입력과 보관 근거에 남지 않는다(`packages/agent/test/trial-data.test.ts` · `trial-console.test.ts` · `vectorbook.test.ts`) |
+| AC-31 | 발송 승인: METHOD 3 은 발송 계획을 `pending_approval` 로 저장하고 outbox 에 아무것도 넣지 않는다. 승인하면 같은 트랜잭션에서 outbox 메시지 하나(`dispatch_id`)가 생기고 승인자 · 시각이 남는다. 반려하면 outbox 가 그대로다. 승인자 없는 승인 · 결정된 발송의 재결정 · CSRF 없는 요청은 거부된다. METHOD 4 정밀도는 승인된 발송만 센다(`packages/agent/test/agent.test.ts` · `storage.test.ts` · `admin.test.ts`) |
+| AC-32 | 견적 통화: 원화 제시 가격이 기준이고, 견적 통화가 USD · EUR 이면 고객 문구의 가격이 올림(원화 ÷ 환율, 10 단위) + 원화 병기다. 견적 통화는 고객 설정 > 문의 통화 > KRW 순이다. 발송 계획은 채널 × 견적 통화로 나뉜다. 관리 화면의 환율 변경은 범위(100~10,000)를 검사하고 이력에 남는다(`methods.test.ts` · `admin.test.ts` · `trial-console.test.ts`) |
+| AC-33 | 시험 웹 페이지: HTML 파일 하나가 서버 없이 열리고, CSP 가 자기 스크립트 · 스타일(해시)만 허용하며 연결을 막는다. 페이지 안의 시료가 디스크의 시료와 같은 출품 · 벡터 · 릴리스를 만든다. 브라우저용 SHA-256 이 Node 와 같다. 문의 입력 → 추천 → 견적 통화 → 승인 대기 흐름이 네트워크 요청 없이 돈다(`packages/agent/test/trial-page.test.ts`, 헤드리스 확인) |
 | AC-19 (P3) | 한국어·영어가 아닌 문의는 영어로 번역된 뒤 임베딩되고, 원문·번역문이 CRM 원장에 함께 남으며, X2 청크 머리말에 `lang_src`·`translated` 가 적힌다. 번역 경로의 정확도 기준은 P3 에서 정한다 |
 
 ## 14. 기술 스택
@@ -1153,7 +1208,7 @@ npm workspaces 모노레포. `npm run build`(tsc -b) · `npm test`(vitest).
 | --- | --- | --- |
 | `@crm/contracts` | 도메인 레코드(Customer · Vehicle · Inquiry · Purchase · FeedbackEvent)·설정(AgentConfig, 가산 비율 1.00~3.00)·전송 계약(MQ 봉투, X2 · X3 · X4 · X5, 릴리스 매니페스트, 번역 — 잠재)의 zod 스키마. JSON Schema 31개를 생성해 AUTO AUCTION ANALYSIS 와 같이 씀 | 구현됨 |
 | `@crm/encoding` | v6 576 배치·가중치 프로필·가중합 점수 Σw²cos÷Σw²·가중 공간·float32 base64 코덱, `EncodingCore` 인터페이스와 루프백 임베더 사이드카 클라이언트. 실제 인코딩 코어는 인코더 패키지를 꽂음 | 구현됨(어댑터) · 코어 연결 P0 |
-| `@crm/agent` | METHOD 1~4 · 벡터북(`src/v6`) · VECTOR GRAPH(`src/graph`) · 시험 콘솔(`src/trial`, §3 D10), 제시 가격 · X3 가격 판정 · 제약 판정 · 고객 메시지 · 개인정보 제거 · 규칙 파서 · Claude 파서(계정 고정) · 관리 화면 · PostgreSQL 저장(마이그레이션 · 저장소 · 설정 · outbox · 고객 벡터 · 에이전트 상태) · 워크스페이스 가져오기 · CLI `crm` | 구현됨 — X5 · X2/X3 · 사이드카 실제 클라이언트는 인코더 쪽 작업 뒤(§12) |
+| `@crm/agent` | METHOD 1~4 · 벡터북(`src/v6`) · VECTOR GRAPH(`src/graph`) · 시험 콘솔(`src/trial`, §3 D10) · 시험 웹 페이지(`browser/`, §3 D11) · 발송 승인, 제시 가격 · 견적 통화 · X3 가격 판정 · 제약 판정 · 고객 메시지 · 개인정보 제거 · 규칙 파서 · Claude 파서(계정 고정) · 관리 화면 · PostgreSQL 저장(마이그레이션 · 저장소 · 설정 · outbox · 고객 벡터 · 에이전트 상태) · 워크스페이스 가져오기 · CLI `crm` | 구현됨 — X5 · X2/X3 · 사이드카 실제 클라이언트는 인코더 쪽 작업 뒤(§12) |
 
 | 요소 | 버전 | 하는 일 | 고른 이유 |
 | --- | --- | --- | --- |
@@ -1166,11 +1221,12 @@ npm workspaces 모노레포. `npm run build`(tsc -b) · `npm test`(vitest).
 | @anthropic-ai/sdk | 0.128 | Claude 파싱 — `beta.messages.parse` + `betaZodOutputFormat`, 서버측 `fallbacks`, 계정 고정 | Q3 · FR-2.14 |
 | node:http · node:crypto · node:util | 내장 | 관리 화면(루프백·Host 검사·CSRF·CSP), 키 지문, CLI | 추가 의존성 없음 |
 | vitest | 5.x | 시험(골든 비교 포함) | 빠른 TypeScript 시험 |
+| esbuild | 0.28 (개발 의존성) | 시험 웹 페이지 묶음(`npm run trial-page`) | 같은 CRM 코드를 브라우저 파일 하나로 |
 | amqplib | — | RabbitMQ 클라이언트(X2 · X3 · outbox 발행) | 결정 · P0 (인코더와 같은 클라이언트) |
 | @modelcontextprotocol/sdk | — | 번역 worker 의 MCP 클라이언트 | 잠재(Q20.1) |
 | neo4j-driver (선택) | — | VECTOR GRAPH 를 Neo4j 5.18+ 에 적재(`pushToNeo4j`) | 설치했을 때만 씀 |
 
-**CRM PostgreSQL 스키마** (`crm migrate`, 마이그레이션 `001_init`)
+**CRM PostgreSQL 스키마** (`crm migrate`, 마이그레이션 `001_init` · `002_methods` · `003_dispatch_approval`)
 
 | 표 | 내용 |
 | --- | --- |
@@ -1178,7 +1234,7 @@ npm workspaces 모노레포. `npm run build`(tsc -b) · `npm test`(vitest).
 | `crm_admin_log` | 관리 화면 변경 이력(시각·설정·이전 값·새 값·변경자·메모) |
 | `crm_customers` · `crm_inquiries` · `crm_purchases` · `crm_feedback` | CRM 원장. 연락처와 문의 원문은 개인정보라 이 DB 에만 둠(FR-2.1) |
 | `crm_lots` | CRM 이 보고 제시한 lot 의 사본(원장은 AUTO AUCTION ANALYSIS, X5 로 읽음) |
-| `crm_dispatches` · `crm_outbox` | 발송 기록과 RabbitMQ outbox — 한 트랜잭션, 재시도 지수 백오프(§3 R3) |
+| `crm_dispatches` · `crm_outbox` | 발송 기록과 RabbitMQ outbox — 승인 대기 → 승인 때 한 트랜잭션으로 outbox(`003_dispatch_approval`, §3 D11), 재시도 지수 백오프(§3 R3) |
 | `crm_customer_vectors` | 고객 선호 벡터 `vector(576)` + `release_id` + `n_lots` (Q18) |
 | `crm_customer_blocks` | 576 배치 밖의 고객 블록(국가·예산대·RFM·채널·등급·언어) |
 | `crm_schema_migrations` | 적용된 마이그레이션(권고 잠금 아래 하나씩 적용) |
