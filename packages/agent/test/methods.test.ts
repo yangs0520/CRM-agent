@@ -13,6 +13,7 @@ import {
   customerBlock,
   detectLanguage,
   emptyState,
+  excludeCodes,
   fitClusters,
   kmeans,
   matchClusters,
@@ -20,6 +21,7 @@ import {
   prng,
   queryText,
   target,
+  uncheckedTerms,
   type CustomerProfile,
   type TargetingContext,
 } from "../src/v6/index.js";
@@ -286,6 +288,70 @@ describe("METHOD 3 - targeting through X2/X3", () => {
       const wide = await run({ text: "2019 or newer", year_min: 2019 }, { top_vehicles: 15 });
       expect(wide.lots).toHaveLength(15);
       expect(new Set(wide.lots.map((l) => modelOf(l.lot_key)))).toEqual(new Set(["tucson", "sorento", "avante"]));
+    });
+  });
+
+  describe("requirements the X3 Listing cannot show", () => {
+    // made-up lots: 3 Tucson, 3 Sorento, 2 Starex; no Porter
+    const vehicles = [
+      ...[1, 2, 3].map((i) => syntheticVehicle(`VT00${i}`, "hyundai", "tucson", 2020, 60_000 + i * 1_000, 16_000_000 + i * 100_000)),
+      ...[1, 2, 3].map((i) => syntheticVehicle(`VS00${i}`, "kia", "sorento", 2020, 50_000 + i * 1_000, 15_000_000 + i * 100_000)),
+      ...[1, 2].map((i) => syntheticVehicle(`VR00${i}`, "hyundai", "starex", 2019, 90_000, 14_000_000 + i * 100_000)),
+    ];
+    const run = async (o: Partial<Inquiry>) => {
+      const { ctx } = await ctxFor();
+      const w = worldOf(vehicles);
+      const r = await target(inquiry(o), ctx, { search: w.search, embedder: w.embedder }, NOW, cfg);
+      return { r, filters: w.search.requests[0]!.filters };
+    };
+    const TRANS_NOTE = "transmission filtered by X2, not checked by the CRM";
+
+    it("sends one requested transmission as X2 exclude_codes and says the CRM does not check it", async () => {
+      const manual = await run({ text: "Hyundai Tucson manual 2020", models: ["tucson"], transmissions: ["manual"] });
+      expect(manual.filters.exclude_codes.transmission).toContain("TR_AT");
+      expect(manual.filters.exclude_codes.transmission).not.toContain("TR_MT");
+      expect(manual.r.lots.length).toBeGreaterThan(0);
+      for (const l of manual.r.lots) expect(l.reasons).toContain(TRANS_NOTE);
+      const auto = await run({ text: "Hyundai Tucson automatic 2020", models: ["tucson"], transmissions: ["auto"] });
+      expect(auto.filters.exclude_codes).toEqual({ transmission: ["TR_MT"] });
+      expect(excludeCodes(inquiry({ transmissions: ["Automatic"] }))).toEqual({ transmission: ["TR_MT"] });
+      for (const transmissions of [["auto", "manual"], []]) {
+        const any = await run({ text: "Hyundai Tucson 2020", models: ["tucson"], transmissions });
+        expect(any.filters.exclude_codes).toEqual({});
+        expect(any.r.lots.flatMap((l) => l.reasons)).not.toContain(TRANS_NOTE);
+      }
+    });
+
+    it("flags seats, cab, drive and 무사고 on every pick and sends 무사고 as a buyer preference", async () => {
+      const seats = await run({ text: "그랜드 스타렉스 15인승 2019년식", models: ["starex"], year_min: 2019, year_max: 2019 });
+      expect(seats.r.relaxed).toBe(false);
+      expect(seats.r.lots.length).toBeGreaterThan(0);
+      for (const l of seats.r.lots) expect(l.reasons).toContain("not checked: 15 seats");
+      // no Porter lot: the relaxed alternatives for sales carry the note too
+      const cab = await run({ text: "Hyundai Porter 2 double cab 4WD diesel 2019-2021", models: ["porter"], year_min: 2019, year_max: 2021 });
+      expect(cab.r.relaxed).toBe(true);
+      expect(cab.r.lots.length).toBeGreaterThan(0);
+      for (const l of cab.r.lots) expect(l.reasons).toContain("not checked: double cab, 4WD");
+      const clean = await run({ text: "쏘렌토 무사고 2020", models: ["sorento"], year_min: 2020, year_max: 2020 });
+      expect(clean.filters.buyer_preferences).toEqual(["사고 이력 없음"]);
+      expect(clean.r.lots.length).toBeGreaterThan(0);
+      for (const l of clean.r.lots) expect(l.reasons).toContain("not checked: accident-free");
+      const plain = await run({ text: "Kia Sorento 2020", models: ["sorento"], year_min: 2020, year_max: 2020 });
+      expect(plain.filters.buyer_preferences).toEqual([]);
+      expect(plain.r.lots.flatMap((l) => l.reasons).filter((x) => x.startsWith("not checked"))).toEqual([]);
+    });
+
+    it("reads seat counts, special bodies, light cars and accident-free wording", () => {
+      expect(uncheckedTerms("need 12 seater bus")).toEqual(["12 seats"]);
+      expect(uncheckedTerms("7-seater SUV, 4x4, no accident")).toEqual(["7 seats", "4WD", "accident-free"]);
+      expect(uncheckedTerms("Нужен Starex 12 мест")).toEqual(["12 seats"]);
+      expect(uncheckedTerms("냉동탑차 1톤 파워게이트")).toEqual(["refrigerated", "box body", "power gate"]);
+      expect(uncheckedTerms("15인승 어린이버스")).toEqual(["15 seats", "school bus"]);
+      expect(uncheckedTerms("경차 모닝 사고 없는 차")).toEqual(["light car", "accident-free"]);
+      expect(uncheckedTerms("Kia Sorento 2019 AWD, crew cab")).toEqual(["AWD", "double cab"]);
+      // a year is no seat count, and contact details are blanked first
+      expect(uncheckedTerms("Kia Sorento 2019 budget 2000만원, awd@mail.example")).toEqual([]);
+      expect(uncheckedTerms(null)).toEqual([]);
     });
   });
 });

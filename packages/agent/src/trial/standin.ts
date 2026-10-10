@@ -3,9 +3,11 @@
  *
  * The query side needs a T embedding, and the enc-2.1.0 text model (arctic-embed) is not
  * available to the trial. So lots and queries share one hashed T: canonical alias tokens
- * (Korean and English fold together; model ×3, make ×2), word tokens and model years, FNV-hashed into 256
- * signed buckets. Without lot_norm / nodes files every other block is hashed from the
- * dashboard fields too (V from VIN 1-11, C codes, options, N values, part severities).
+ * (Korean and English fold together; model ×3, make ×2), word tokens and model years, each labelled
+ * with its kind and FNV-hashed with two seeds into two of 256 signed buckets, so a model and a year
+ * that share one bucket by chance still share only half of their weight. Without lot_norm / nodes
+ * files every other block is hashed from the dashboard fields too (V from VIN 1-11, C codes, options,
+ * N values, part severities).
  */
 import { createHash } from "node:crypto";
 import type { SidecarRelease } from "@crm/contracts";
@@ -16,14 +18,21 @@ import type { TrialLot } from "./aaa-files.js";
 
 export const STANDIN_LABEL = "시험 대체 벡터 — VECTORBOOK v6 / enc-2.1.0 아님";
 export const STANDIN_T_LABEL = "T(문장) 블록은 시험용 해시 — arctic-embed 아님";
-export const STANDIN_FINGERPRINT = "sha256:" + createHash("sha256").update("crm-trial-standin-t/1").digest("hex");
+export const STANDIN_FINGERPRINT = "sha256:" + createHash("sha256").update("crm-trial-standin-t/2").digest("hex");
 
 const SPELLINGS = new Set([MAKE_ALIASES, MODEL_ALIASES, FUEL_ALIASES, BODY_ALIASES, TRANS_ALIASES].flatMap((t) => t.map(([alias]) => alias.toLowerCase())));
-/** Inquiry filler words that say nothing about the vehicle. */
-const STOP = new Set(["년식", "이상", "이하", "정도", "만원", "예산", "주행", "구매", "원합니다", "찾습니다", "please", "need", "want", "budget", "year", "years", "km", "under", "over", "looking", "for", "the", "and", "with", "from"]);
+/** Inquiry filler words and greetings that say nothing about the vehicle. */
+const STOP = new Set([
+  "년식", "이상", "이하", "정도", "만원", "예산", "주행", "구매", "원합니다", "찾습니다",
+  "please", "need", "want", "budget", "year", "years", "km", "under", "over", "looking", "for", "the", "and", "with", "from",
+  "good", "hello", "hi", "take", "by", "god", "we", "cars", "maximum", "per", "clean", "units",
+]);
 
-const fnv = (s: string): number => {
-  let h = 0x811c9dc5;
+const FNV_SEED = 0x811c9dc5;
+/** Second seed of the stand-in T; a new seed moves every trial rank, so it goes with a new STANDIN_FINGERPRINT. */
+const FNV_SEED_2 = 0x050c5d1f;
+const fnv = (s: string, seed = FNV_SEED): number => {
+  let h = seed;
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193) >>> 0;
   return h;
 };
@@ -68,17 +77,40 @@ const WEIGHTS: ReadonlyArray<readonly [ReadonlyArray<readonly [string, string]>,
   [TRANS_ALIASES, 1],
 ];
 
-/** Canonical alias names (model ×3, make ×2) + other word tokens + model years. */
-export function trialTokens(text: string): string[] {
+function tokenParts(text: string): { canon: string[]; words: string[]; years: string[] } {
   const low = text.normalize("NFC").toLowerCase();
   const canon = WEIGHTS.flatMap(([t, n]) => matchAliases(low, t).flatMap((c) => Array<string>(n).fill(c)));
   const words = (low.match(/\p{L}[\p{L}\p{N}]+/gu) ?? []).filter((w) => !SPELLINGS.has(w) && !STOP.has(w));
   const years = [...low.matchAll(YEAR)].map((m) => m[1]!);
+  return { canon, words, years };
+}
+
+/** Canonical alias names (model ×3, make ×2) + other word tokens + model years. */
+export function trialTokens(text: string): string[] {
+  const { canon, words, years } = tokenParts(text);
   return [...canon, ...words, ...years];
 }
 
+/** The trial tokens labelled by kind ("a:sorento", "w:mq4", "y:2019"), so a word never hashes like an alias or a year. */
+function tokenKinds(text: string): string[] {
+  const { canon, words, years } = tokenParts(text);
+  return [...canon.map((c) => `a:${c}`), ...words.map((w) => `w:${w}`), ...years.map((y) => `y:${y}`)];
+}
+
+/** Each token into two signed buckets (two FNV seeds), L2-normalised. */
+function hashTokens2(tokens: readonly string[], dim: number): Float64Array {
+  const v = new Float64Array(dim);
+  for (const t of tokens) {
+    for (const seed of [FNV_SEED, FNV_SEED_2]) {
+      const h = fnv(t, seed);
+      v[h % dim] = (v[h % dim] ?? 0) + ((h >>> 16) & 1 ? 1 : -1);
+    }
+  }
+  return unit(v);
+}
+
 export function standinT(text: string): Float64Array {
-  return hashTokens(trialTokens(text), 256);
+  return hashTokens2(tokenKinds(text), 256);
 }
 
 /** The lot sentence the stand-in T is built from (no VIN, no prices). */

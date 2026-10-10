@@ -2,7 +2,7 @@
  * METHOD 3 - TARGETING & SEARCHING on v6 inputs (PRD §3 R6, P2-P6).
  *
  *   inquiry --(PII-redacted text, embedder sidecar)--> query T (256)
- *   query T --X2 (filters: applied price = budget ÷ markup, year, mileage)--> AUTO AUCTION ANALYSIS
+ *   query T --X2 (filters: applied price = budget ÷ markup, year, mileage, transmission exclude codes, 무사고)--> AUTO AUCTION ANALYSIS
  *   X3 results --(offer price by lot state, constraints and the requested model, profile / affinity / feedback rerank)--> picks
  *   picks --(channel policy)--> dispatch plans per channel and quote currency (+ sales queue)
  *   dispatch plans wait for a person's approval in the CRM before anything is sent (PRD Q24)
@@ -18,8 +18,9 @@ import { offerPriceForLot, type NotOfferedReason } from "../lot-price.js";
 import { renderMessage } from "../message.js";
 import { convert } from "../money.js";
 import { quoteCurrency } from "../pricing.js";
+import { TRANS_ALIASES } from "../parser/aliases.js";
 import { newId } from "../parser/rules.js";
-import { redactPii } from "../privacy.js";
+import { blankPii, redactPii } from "../privacy.js";
 import { channelDecision, type QueueReason } from "./channels.js";
 import { AUTO_LANGUAGES, detectLanguage, type InquiryLanguage } from "./language.js";
 import { canonicalModels, lotToVehicle } from "./lots.js";
@@ -111,6 +112,57 @@ export function queryText(q: Inquiry): string {
   return parts.filter(Boolean).join(" ");
 }
 
+/**
+ * X2 exclusions for a request naming one transmission (PRD C.2: negative conditions are filters):
+ * "auto" drops manual lots; "manual" drops every automatic kind, semi-automatic and EV reduction gear included.
+ */
+const TRANSMISSION_EXCLUDES: Readonly<Record<string, readonly string[]>> = {
+  auto: ["TR_MT"],
+  manual: ["TR_AT", "TR_CVT", "TR_DCT", "TR_SAT", "TR_RED"],
+};
+const TRANSMISSION_NAMES = new Map<string, string>(TRANS_ALIASES);
+
+/** `filters.exclude_codes` for the inquiry: a single known transmission only; both or none exclude nothing. */
+export function excludeCodes(q: Inquiry): Record<string, string[]> {
+  const kinds = new Set(q.transmissions.map((t) => TRANSMISSION_NAMES.get(t.trim().toLowerCase()) ?? null));
+  const only = kinds.size === 1 ? [...kinds][0] : null;
+  return only ? { transmission: [...TRANSMISSION_EXCLUDES[only]!] } : {};
+}
+
+export const ACCIDENT_FREE = "accident-free";
+/** The buyer_preferences value for 무사고 (PRD FR-4.2, worded like the PRD's "침수 이력 없음"). */
+const NO_ACCIDENT_PREFERENCE = "사고 이력 없음";
+
+/**
+ * Requirements the CRM cannot check yet (the X3 Listing has no seats, cab, drive, body kind or accident
+ * history): each found pattern gives its label, numbered ones from the match.
+ */
+const UNCHECKED: ReadonlyArray<readonly [RegExp, (m: RegExpExecArray) => string]> = [
+  [/(?<![\d.,])(\d{1,2})\s*(?:인승|-?\s*seaters?(?![a-z])|-?\s*seats?(?![a-z])|-?\s*мест)/gu, (m) => `${Number(m[1])} seats`],
+  [/더블\s*캡|(?<![a-z])(?:double|crew)[\s-]*cab(?![a-z])/gu, () => "double cab"],
+  [/(?<![a-z0-9])(?:4wd|4x4)(?![a-z0-9])|사륜|4륜/gu, () => "4WD"],
+  [/(?<![a-z0-9])awd(?![a-z0-9])/gu, () => "AWD"],
+  [/(?<![a-z0-9])2wd(?![a-z0-9])/gu, () => "2WD"],
+  [/냉동|냉장/gu, () => "refrigerated"],
+  [/탑차/gu, () => "box body"],
+  [/윙바디/gu, () => "wing body"],
+  [/덤프/gu, () => "dump body"],
+  [/파워게이트/gu, () => "power gate"],
+  [/어린이\s*버스|(?<![a-z])school\s*bus(?![a-z])/gu, () => "school bus"],
+  [/(?<![a-z])mini[\s-]?bus(?![a-z])/gu, () => "minibus"],
+  [/경차|(?<![a-z])(?:light|kei)\s+car(?![a-z])/gu, () => "light car"],
+  [/무사고|사고\s*없는|(?<![a-z])no\s+accidents?(?![a-z])|(?<![a-z])accident[\s-]*free(?![a-z])/gu, () => ACCIDENT_FREE],
+];
+
+/** Labels of the requirements in the inquiry text the CRM cannot check, in order of appearance. */
+export function uncheckedTerms(text: string | null): string[] {
+  if (!text) return [];
+  const low = blankPii(text).toLowerCase();
+  const found: Array<{ at: number; label: string }> = [];
+  for (const [re, label] of UNCHECKED) for (const m of low.matchAll(re)) found.push({ at: m.index, label: label(m) });
+  return [...new Set(found.sort((a, b) => a.at - b.at).map((f) => f.label))];
+}
+
 export function buildSearchRequest(
   q: Inquiry,
   customer: Customer | undefined,
@@ -154,6 +206,8 @@ export function buildSearchRequest(
       year_min: q.year_min === null ? null : q.year_min - cfg.year_tolerance,
       year_max: q.year_max === null ? null : q.year_max + cfg.year_tolerance,
       mileage_max_km: q.mileage_max === null ? null : q.mileage_max * (1 + cfg.mileage_tolerance),
+      buyer_preferences: uncheckedTerms(q.text).includes(ACCIDENT_FREE) ? [NO_ACCIDENT_PREFERENCE] : [],
+      exclude_codes: excludeCodes(q),
     },
     params: { k: cfg.top_vehicles * cfg.search_k_factor },
     return: { path: true, block_scores: true, comparables: false },
@@ -193,6 +247,13 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
   const wanted = new Set([...models.names, ...models.unknown]);
   const modelCheck = models.names.length > 0 && models.unknown.length === 0;
   const relaxedReason = modelCheck ? "relaxed: requested model not available - alternatives for sales review" : "relaxed search: no lot met every hard constraint";
+  // requirements the reply cannot show yet go on every pick for the approver: the transmission is left to
+  // X2's exclude_codes, the rest (seats, cab, drive, special body, light car, 무사고) is not checked at all
+  const unchecked = uncheckedTerms(inquiry.text);
+  const notes = [
+    ...(request.filters.exclude_codes.transmission ? ["transmission filtered by X2, not checked by the CRM"] : []),
+    ...(unchecked.length ? [`not checked: ${unchecked.join(", ")}`] : []),
+  ];
 
   const scored: ScoredLot[] = [];
   const offerable: ScoredLot[] = [];
@@ -224,7 +285,7 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
       score: r.score + cfg.profile_blend * profSim + cfg.affinity_lambda * adj + boost,
       reasons: [],
     };
-    offerable.push({ ...base, reasons: [relaxedReason] });
+    offerable.push({ ...base, reasons: [relaxedReason, ...notes] });
     const reasons = checkConstraints(inquiry.body_types.length ? bodyUnknown : inquiry, vehicle, cfg);
     if (reasons === null || (modelCheck && !wanted.has(vehicle.model))) {
       excluded.push({ lot_key: r.lot_key, reason: "CONSTRAINTS" });
@@ -232,6 +293,7 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
     }
     if (inquiry.body_types.length) reasons.push("body type not checked (no C codes in the reply yet)");
     if (models.unknown.length) reasons.push("model not checked: unknown model name");
+    reasons.push(...notes);
     if (wanted.has(vehicle.model)) {
       base.score += 0.15;
       reasons.push(`model match ${vehicle.model}`);

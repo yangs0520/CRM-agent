@@ -43,14 +43,17 @@ export class TrialLotSource implements LotSource {
  * Stand-in for AUTO AUCTION ANALYSIS search (X2 -> X3) over the day's lots: T-only cosine
  * (buyer_text with a T-only query), the X2 filters on year, mileage and the lot's price by state
  * (the CRM applied price, or the known hammer / transaction price when the CRM does not offer the
- * lot), and the default hard exclusions (FR-4.2: total loss / flood / fire = grade 9, invalid VIN;
- * lots won by others, sold lots). Versions are the ones in the dashboard file.
+ * lot), `exclude_codes` against the lot's C codes (a lot without a code for the field passes), and the
+ * default hard exclusions (FR-4.2: total loss / flood / fire = grade 9, invalid VIN; lots won by others,
+ * sold lots). Versions are the ones in the dashboard file.
  */
 export class TrialSearchClient implements SearchClient {
   constructor(
     private readonly lots: readonly LotRecord[],
     private readonly versions: { codebook_version: string; encoder_version: string },
     private readonly hardExcluded: ReadonlySet<string> = new Set(),
+    /** lot_key -> the lot's C codes by field (dashboard `c`). */
+    private readonly codes: ReadonlyMap<string, Readonly<Record<string, readonly string[]>>> = new Map(),
   ) {}
 
   async search(req: SearchRequest): Promise<SearchResponse> {
@@ -73,6 +76,8 @@ export class TrialSearchClient implements SearchClient {
       if (f.year_min != null && l.listing.year < f.year_min) return false;
       if (f.year_max != null && l.listing.year > f.year_max) return false;
       if (f.mileage_max_km != null && l.listing.mileage_km !== null && l.listing.mileage_km > f.mileage_max_km) return false;
+      const c = this.codes.get(l.lot_key);
+      if (c && Object.entries(f.exclude_codes).some(([field, ex]) => (c[field] ?? []).some((code) => ex.includes(code)))) return false;
       return true;
     });
     const scored = passed
@@ -164,6 +169,7 @@ export function buildTrialWorld(day: AaaDay, meta: { dir: string; dates: string[
       records,
       { codebook_version: release.codebook_version, encoder_version: release.encoder_version },
       new Set(day.lots.filter((l) => l.grade === 9 || l.anomalies.includes("VIN_INVALID")).map((l) => l.lot_key)),
+      new Map(day.lots.map((l) => [l.lot_key, l.c])),
     ),
   };
 }

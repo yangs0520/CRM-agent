@@ -174,6 +174,21 @@ const toNumber = (s: string): number => Number(normalizeDigits(s.replace(/,/g, "
 const toInt = (s: string): number => parseInt(normalizeDigits(s), 10);
 const isAscii = (s: string): boolean => /^[\x00-\x7F]*$/.test(s);
 
+/**
+ * A transmission the customer only tolerates is no requirement: "manual is ok", "auto or manual is fine",
+ * "수동 변속기도 괜찮아요", "스틱도 됨". Blanked before the transmission table only.
+ */
+const TRANS_SPELLING = TRANS_ALIASES.map(([a]) => a)
+  .sort((a, b) => b.length - a.length)
+  .map((a) => (isAscii(a) ? `(?<![a-z0-9])${escapeRegExp(a)}(?![a-z0-9])` : escapeRegExp(a)))
+  .join("|");
+const TRANS_NOUN = String.raw`(?:\s*(?:변속기|미션|기어|transmission|gearbox|gear))?`;
+const TRANS_OK = String.raw`(?:도\s*(?:괜찮|됨|돼|되)|\s+(?:(?:is|are|would\s+be|will\s+be)\s+)?(?:also\s+)?(?:ok(?:ay)?|fine|acceptable)(?![\p{L}\p{N}]))`;
+const TRANS_OK_RE = new RegExp(
+  String.raw`(?:${TRANS_SPELLING})(?:\s*(?:,|/|or|또는|이나|или)\s*(?:${TRANS_SPELLING}))*${TRANS_NOUN}${TRANS_OK}`,
+  "gu",
+);
+
 interface Span {
   start: number;
   end: number;
@@ -216,7 +231,7 @@ export class RuleBasedInquiryParser {
       models: matchAliases(words, MODEL_ALIASES),
       body_types: matchAliases(low, BODY_ALIASES),
       fuels: matchAliases(blankPhrases(low, FUEL_STOP_RE), FUEL_ALIASES),
-      transmissions: matchAliases(words, TRANS_ALIASES),
+      transmissions: matchAliases(blankPhrases(words, TRANS_OK_RE), TRANS_ALIASES),
     };
     const countries = matchAliases(low, COUNTRY_ALIASES);
     if (countries.length) data.destination_country = countries[0];

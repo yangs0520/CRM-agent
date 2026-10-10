@@ -240,6 +240,20 @@ describe("AUTO AUCTION ANALYSIS files", () => {
     for (const t of ["쏘나타 2000~3000만원", "2000-2500만원", "2000에서 3000만원", "2000 ~ 3,000만원"]) expect(trialTokens(t), t).not.toContain("2000");
     expect(trialTokens("2019~2021 쏘나타 2000~3000만원")).toEqual(expect.arrayContaining(["2019", "2021"]));
   });
+
+  it("keeps model and year tokens of the stand-in T in buckets of their own", () => {
+    const buckets = (text: string) => {
+      const v = standinT(text);
+      return [...v.keys()].filter((i) => v[i] !== 0);
+    };
+    const shared = (a: string, b: string) => buckets(a).filter((i) => buckets(b).includes(i));
+    // the collisions of the single-bucket hash: 쏘렌토 and 2019 shared a bucket and its sign, so did morning and seltos
+    expect(shared("쏘렌토", "2019")).toEqual([]);
+    expect(shared("morning", "seltos")).toEqual([]);
+    expect(buckets("2019")).toHaveLength(2);
+    const filler = ["good", "hello", "hi", "take", "by", "god", "we", "cars", "maximum", "per", "clean", "units"];
+    expect(trialTokens("Hello, hi. By God's grace we take clean cars, maximum 2 units per month").filter((t) => filler.includes(t))).toEqual([]);
+  });
 });
 
 describe("trial search (stand-in for X2 -> X3)", () => {
@@ -308,6 +322,31 @@ describe("trial search (stand-in for X2 -> X3)", () => {
     expect(keys).toContain("kcar|R1004|172|B|2002");
     expect(keys).not.toContain("kcar|R1004|172|B|2001");
     expect(keys).not.toContain("kcar|R1004|172|B|2003");
+  });
+
+  it("applies exclude_codes against each lot's C codes", async () => {
+    const w = await openTrialWorld(FIXTURES);
+    const [t] = await w.embedder.embedQueries(["포터2 디젤 2019"]);
+    const search = (exclude_codes: Record<string, string[]>) =>
+      w.search.search(
+        SearchRequest.parse({
+          request_id: "r3", release_id: w.release.release_id, codebook: AAA_BASELINE.codebook,
+          embedder: { model: "m", runtime: "r", prefix: "query: ", projection: "mrl256-l2", fingerprint: w.release.embedder_fingerprint },
+          origin: { system: "crm-agent", customer_id: "C1", inquiry_id: "Q1", channel: "whatsapp" }, profile: "buyer_text",
+          chunks: [{ chunk_id: "c1", header: { source: "inquiry", date: DATE, section: "body", vin11: null, lang: "ko", lang_src: "ko", translated: false }, tokens: 3, t_block: { dim: 256, dtype: "float32", encoding: "f32le-base64", data: encodeF32(t!) } }],
+          blocks_present: ["T"], deadline: { lane: "interactive", expires_at: "2026-10-10T00:00:00Z" }, filters: { exclude_codes }, params: { k: 30 },
+          return: { path: true, block_scores: true, comparables: false },
+        }),
+      );
+    const trans = (key: string) => w.byKey.get(key)!.c.transmission ?? [];
+    const all = (await search({})).results.map((r) => r.lot_key);
+    const manualPorter = "glovis|1136|1100||0105"; // the fixture's one TR_MT lot
+    expect(all).toContain(manualPorter);
+    const noAuto = (await search({ transmission: ["TR_AT"] })).results.map((r) => r.lot_key);
+    expect(noAuto).toEqual([manualPorter]);
+    expect(noAuto.some((k) => trans(k).includes("TR_AT"))).toBe(false);
+    const noManual = (await search({ transmission: ["TR_MT"] })).results.map((r) => r.lot_key);
+    expect(noManual).toEqual(all.filter((k) => k !== manualPorter));
   });
 
   it("vehicle clusters skip the missing VIN chain", async () => {

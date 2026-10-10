@@ -405,6 +405,19 @@ describe("rule parser aliases", () => {
     });
   });
 
+  it("reads a transmission the customer only tolerates as no requirement", () => {
+    expect(parse("Porter II or Bongo, manual is ok").transmissions).toEqual([]);
+    expect(parse("Porter II or Bongo, manual is ok").models).toEqual(["porter", "bongo"]);
+    expect(parse("auto or manual is fine").transmissions).toEqual([]);
+    expect(parse("manual transmission is also acceptable").transmissions).toEqual([]);
+    expect(parse("수동 변속기도 괜찮아요").transmissions).toEqual([]);
+    expect(parse("포터 스틱도 됨").transmissions).toEqual([]);
+    // the golden "Porter 2 or Bongo truck manual, …" and a tolerated other field keep the requirement
+    expect(parse("Porter 2 or Bongo truck manual, 2015 or older").transmissions).toEqual(["manual"]);
+    expect(parse("수동 디젤 2018년도 괜찮아요").transmissions).toEqual(["manual"]);
+    expect(parse("need automatic. diesel is ok").transmissions).toEqual(["auto"]);
+  });
+
   it("reads Korean variants, export names, typos and commercial names", () => {
     expect(parse("산타페 TM 디젤").models).toEqual(["santa fe"]);
     expect(parse("그랜져 IG").models).toEqual(["grandeur"]);
