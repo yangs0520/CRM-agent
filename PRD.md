@@ -2,12 +2,12 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 | PRD v1.0 (확정) |
+| 문서 | PRD v1.1 (v1.0 확정 + 연동 스택 결정·검토) |
 | 작성일 | 2026-10-10 |
 | 대상 | 고객 · CRM-agent (`yangs0520/CRM-agent`) · AUTO AUCTION ANALYSIS (G9AUTO 수집기·인코더, 중고차 벡터북 v6) |
 | 기준 규격 | 중고차 벡터북 v6.0.0 (2026-10-04) — `used_car_vector_codebook_v6.json` (layout_sha256 `7de872234ea9b830…`), `VECTORBOOK_v6.md` |
 | 등급 | 내부 매입 검토용 — 외부 공유 금지 (VECTORBOOK v6 등급 승계) |
-| 확정 | Q1~Q17 모두 결정(§3 D3·D4) — 2026-10-10 v1.0 확정. 이후 변경은 변경 이력에 버전을 올려 기록 |
+| 확정 | Q1~Q17 결정으로 v1.0 확정(§3 D3·D4). v1.1 은 연동 스택 결정(§3 D5)과 검토 2건(§3 R6·R7)을 더했고, 그에 따른 확인 사항 Q18~Q20 은 §12 |
 
 **변경 이력**
 
@@ -20,6 +20,7 @@
 | v0.5 | Q12 결정(번역기 = Claude 현재 계정, 별도 번역기는 추후 버전에서 결정), Q13 설명(§3 R4), Q5 고객 가격 규칙 = 낙찰가 × 1.25(1만원 단위 올림, 시작가·낙찰가 미전송), Q3 계정 고정·개인정보 제거를 CRM-agent 에 구현(§10). 새 확인 사항 Q14(낙찰가가 없는 차의 고객 가격)·Q15(예산 비교 기준) |
 | v0.6 | Q14·Q15 결정 — 제시 가격 규칙(§3 D4): 제시 가격 = 적용 가격 × 가산 비율(기본 1.25), 경매 전 = 예측 낙찰가, 유찰 = 희망가, 자사 낙찰 = 낙찰가, 타인 낙찰 제외, 예산은 제시 가격과 비교. 실거래가 설명, 관리 화면(가산 비율 설정, CRM-agent 구현). 새 확인 사항 Q16(실거래가만 있는 차)·Q17(희망가·자사 낙찰 원장 출처) |
 | v1.0 | 확정 — Q13(시험에서도 경고만, 거부 없음), Q16(판매 실거래가 제외, 자사 매입은 매입가 기준), Q17(희망가·자사 낙찰 여부는 수집기 확인, §8.7). 기술 스택(§14) 추가 |
+| v1.1 | 연동 스택 결정(§3 D5): G9AUTO 프로젝트 Compute Engine, 동일 인코딩 코어(토크나이저 포함), RabbitMQ, 규격대로 검색·저장, MCP 번역 + RabbitMQ, 채널 = WhatsApp Business · Meta Business Suite · HTML 웹 폼, CRM 운영 저장소 PostgreSQL, Cloud Monitoring. 검토: 인코더를 CRM 에 그대로 적용(§3 R6), 전체 TypeScript 전환 호환성(§3 R7). 번역 계약(§8.8), Meta 메시지 정책(FR-6.10). 확인 사항 Q18~Q20 |
 
 ## 1. 요약과 프로세스 정의
 
@@ -45,7 +46,7 @@
 | P5 | AUTO AUCTION ANALYSIS | 벡터 유사도 탐색 값 반환 | 탐색 결과 | SearchResponse | **X3** AUTO AUCTION ANALYSIS → CRM: 탐색 값 |
 | P6 | CRM | 반환 정보 고객 전송 | SearchResponse | 고객 메시지 | **X4** CRM → 고객: 반환 정보 |
 
-전송 방법(§3 R3): X2·X3 은 VM 인스턴스에 둔 MQ(RabbitMQ)의 요청·응답, X1·X4 는 채널 프로토콜(이메일·WhatsApp·웹) + CRM 내부 대기열입니다. 양쪽 벡터가 같은 공간이라는 보장은 벡터 릴리스 매니페스트로 관리합니다(§3 R2).
+전송 방법(§3 R3): X2·X3 은 VM 인스턴스에 둔 MQ(RabbitMQ)의 요청·응답, X1·X4 는 채널 프로토콜(WhatsApp Business · Meta Business Suite · HTML 웹 폼) + CRM 내부 대기열입니다. 양쪽 벡터가 같은 공간이라는 보장은 벡터 릴리스 매니페스트로 관리합니다(§3 R2).
 
 ## 2. T 블록 의미 계층 — 확인 결과
 
@@ -70,7 +71,7 @@ VECTORBOOK v6 에서 **T 는 Text(텍스트) 블록**입니다. 차 한 대의 �
 
 | 구분 | 문서 쪽 T (경매 lot) | 질의 쪽 T (이 PRD 의 문자열 입력) |
 | --- | --- | --- |
-| 만드는 주체 | AUTO AUCTION ANALYSIS 인코더 — 공용 TypeScript 임베더 이미지(§3 R5) | CRM (§3 D1) — 같은 이미지를 사이드카로 |
+| 만드는 주체 | AUTO AUCTION ANALYSIS 인코더 — 동일 인코딩 코어(§3 R5 · D5) | CRM (§3 D1) — 같은 코어 이미지를 사이드카로 |
 | 입력 | 정규화된 매물 정보로 만든 정체성 문장 1개 | 고객 문자열(자유 문장, 여러 문단 가능) |
 | 청킹 | 없음 | 차 1대 문장은 청킹 없이, 긴 입력은 의미 청킹(FR-2.4) |
 | 접두 | `""` | `"query: "` |
@@ -202,7 +203,7 @@ v0.3 에서 이 안전장치를 §3 R2(벡터 릴리스 매니페스트·같은 
 
 - **M1 벡터 릴리스 매니페스트(단일 진실 원천).** 파일 하나가 다음을 고정합니다(예: §8.6).
   - `codebook`: version · layout_sha256 · space_id · 코드북 JSON 파일 sha256
-  - `embedder`: 모델 파일 sha256 · 토크나이저 파일 전체 sha256 · TypeScript 패키지 버전과 lockfile sha256 · Node.js 버전 · onnxruntime-node 버전 · 토크나이저 라이브러리와 버전 · 실행 공급자 · 그래프 최적화 수준 · 스레드 수 · 최대 토큰 길이 · 유니코드 정규화(NFC) · 접두(문서 `""`, 질의 `"query: "`) · 풀링(CLS) · 투영(앞 256 → L2) · 정본 추론 모드(배치 1, 패딩 없음) · VM 기종 · 임베더 이미지 digest
+  - `embedder`: 모델 파일 sha256 · 토크나이저 파일 전체 sha256 · TypeScript 패키지 버전과 lockfile sha256 · Node.js 버전 · onnxruntime-node 버전 · 토크나이저 구현과 버전 · 실행 공급자 · 그래프 최적화 수준 · 스레드 수 · 최대 토큰 길이 · 유니코드 정규화(NFC) · 접두(문서 `""`, 질의 `"query: "`) · 풀링(CLS) · 투영(앞 256 → L2) · 정본 추론 모드(배치 1, 패딩 없음) · VM 기종 · 임베더 이미지 digest
   - `embedder_fingerprint` = sha256(`embedder` 절의 정규 JSON)
   - `golden_set`: id · sha256 · 문장 수 · 합격 기준
   - `release_id` = `vr-{코드북 버전}-e{임베더 개정}` (예 `vr-6.0.0-e1`)
@@ -237,7 +238,7 @@ v0.3 에서 이 안전장치를 §3 R2(벡터 릴리스 매니페스트·같은 
 
 ### R3. 검토 결과 — 데이터 전송 방법과 프로토콜 (VM 인스턴스 Message Queue)
 
-**결론.** 객체 사이 전송 X2·X3 은 **VM 인스턴스에 설치한 MQ — RabbitMQ(AMQP 0-9-1 over TLS)** 로 하고 요청·응답(RPC) 패턴을 씁니다. 요청 큐와 응답 큐를 두고 `correlation_id` = `request_id` 로 짝을 맞춥니다. 고객과의 전송 X1·X4 는 채널 프로토콜(이메일·WhatsApp·웹)을 그대로 쓰고, CRM 안에서는 MQ 대기열(수신·발송)로 받아 처리합니다. 대안 1순위는 NATS JetStream 입니다.
+**결론.** 객체 사이 전송 X2·X3 은 **VM 인스턴스에 설치한 MQ — RabbitMQ(AMQP 0-9-1 over TLS)** 로 하고 요청·응답(RPC) 패턴을 씁니다. 요청 큐와 응답 큐를 두고 `correlation_id` = `request_id` 로 짝을 맞춥니다. 고객과의 전송 X1·X4 는 채널 프로토콜(WhatsApp Business · Meta Business Suite · HTML 웹 폼, §3 D5)을 그대로 쓰고, CRM 안에서는 MQ 대기열(수신·발송)로 받아 처리합니다. 대안 1순위는 NATS JetStream 입니다.
 
 **선택지 비교**
 
@@ -276,17 +277,18 @@ vhost /vector  (CRM·AUTO AUCTION ANALYSIS 공용)
 
 vhost /crm  (CRM 전용 — AUTO AUCTION ANALYSIS 계정 접근 불가)
   채널 어댑터 ─▶ queue crm.inquiry.in   (inquiry_id 만)  ─▶ P2 worker
-  outbox relay ─▶ queue crm.dispatch.out (dispatch_id 만) ─▶ 채널 발송 worker ─▶ 이메일 · WhatsApp
+  outbox relay ─▶ queue crm.dispatch.out (dispatch_id 만) ─▶ 채널 발송 worker ─▶ WhatsApp · Messenger · Instagram
+  번역 요청    ─▶ queue crm.llm.translate (개인정보 제거본) ─▶ 번역 worker(Claude + MCP) ─▶ crm.llm.translate.reply
 ```
 
 **전송별 방법**
 
 | 전송 | 방법 | 프로토콜 | 대기열 메시지 | 보증 |
 | --- | --- | --- | --- | --- |
-| X1 고객 → CRM | 채널 어댑터 → CRM 원장 저장 → 수신 대기열 | 이메일(수신 웹훅·IMAP) · WhatsApp Business 웹훅(HTTPS, 서명 검증) · 웹 폼(HTTPS) → AMQP(vhost `/crm`) | `inquiry_id` 만. 원문은 CRM DB 에만(claim-check) | 적어도 한 번 + `inquiry_id` 멱등 |
+| X1 고객 → CRM | 채널 어댑터 → CRM 원장 저장 → 수신 대기열 | WhatsApp Business Platform 웹훅 · Messenger·Instagram 웹훅(같은 Meta 앱, 서명 검증) · HTML 웹 폼(HTTPS, CSRF·봇 방지, 회신 채널 함께 받음) → AMQP(vhost `/crm`) | `inquiry_id` 만. 원문은 CRM DB 에만(claim-check) | 적어도 한 번 + `inquiry_id` 멱등 |
 | X2 CRM → AUTO AUCTION ANALYSIS | RPC 요청 | AMQP 0-9-1 over TLS(vhost `/vector`) | SearchRequest(§8.2) — T 값 · C 코드 · 필터 · 버전 | publisher confirm + mandatory, 적어도 한 번 |
 | X3 AUTO AUCTION ANALYSIS → CRM | RPC 응답 | AMQP(`reply_to` = `crm.search.reply`) | SearchResponse(§8.3) | 수동 ack, `request_id` 로 중복 제거 |
-| X4 CRM → 고객 | 트랜잭션 outbox → 발송 대기열 → 채널 발송 | AMQP(vhost `/crm`) → SMTP · WhatsApp Cloud API(HTTPS) | `dispatch_id` 만. 본문은 CRM DB 에만 | 적어도 한 번 + `dispatch_id` 멱등(같은 고객에게 두 번 보내지 않음) |
+| X4 CRM → 고객 | 트랜잭션 outbox → 발송 대기열 → 채널 발송 | AMQP(vhost `/crm`) → WhatsApp Cloud API · Messenger·Instagram Send API(HTTPS) — 채널 정책 FR-6.10 | `dispatch_id` 만. 본문은 CRM DB 에만 | 적어도 한 번 + `dispatch_id` 멱등(같은 고객에게 두 번 보내지 않음) |
 
 **전달 규칙**
 
@@ -361,10 +363,10 @@ vhost /crm  (CRM 전용 — AUTO AUCTION ANALYSIS 계정 접근 불가)
 | 항목 | 내용 |
 | --- | --- |
 | 범위 | CRM 쪽 "인코더" = T 블록 임베더입니다. CRM-agent 의 나머지(프로파일링·매칭·타기팅·피드백, Python)는 그대로 두고 임베더를 로컬 사이드카로 부릅니다(전체 TypeScript 이식은 비목표, §5) |
-| 패키지 | `vector-embedder`(TypeScript, 인코더 쪽이 관리·발행) — NFC 정규화 → 토크나이저 → onnxruntime-node(int8 ONNX, CPU) → CLS → 앞 256 → L2 |
+| 패키지 | 인코더의 인코딩 코어(v1.1 §3 D5 — 동일 인코딩 코어, 매니페스트 예에서는 `vector-embedder`) — NFC 정규화 → 토크나이저 → onnxruntime-node(int8 ONNX, CPU) → CLS → 앞 256 → L2 |
 | 빌드 | Node.js LTS 버전 고정, `package-lock.json` + `npm ci`, `tsc` 컴파일 산출물을 컨테이너 이미지로 만들고 이미지 digest 를 매니페스트에 넣습니다(§8.6) |
 | 실행 | 인코더 VM 과 CRM VM 이 같은 이미지를 각자 로컬 사이드카로 띄웁니다. 인코더 프로세스와 CRM-agent(Python)는 로컬 소켓으로 호출합니다. 고객 원문은 CRM VM 밖으로 나가지 않습니다 |
-| 토크나이저 라이브러리 | P0 에서 후보(예: transformers.js 토크나이저, Rust 코어 HF tokenizers 의 Node 바인딩)를 같은 기준으로 비교해 하나로 고정합니다. 기준: 규격 측정에 쓴 Python 참조(HF tokenizers)와 골든 세트·퍼즈 문장 1만 개에서 토큰 id 100% 일치(AC-18) |
+| 토크나이저 | 현재 인코더의 인코딩(토크나이저)을 그대로 씁니다(v1.1 §3 D5). 규격 측정에 쓴 Python 참조와의 토큰 일치율은 비교용으로 기록만 합니다(AC-18) |
 | 기존 lot T | Python 참조 임베더로 만든 lot T 가 이미 있다면, TypeScript 임베더는 새 임베더이므로 전량 재계산(`governance.reindex_trigger`)한 뒤 첫 release `vr-6.0.0-e1` 로 시작합니다 |
 
 - 토크나이저가 Python 참조와 일부 입력에서 달라도 CRM 과 인코더는 같은 TypeScript 구현을 쓰므로 두 시스템 사이 공간은 어긋나지 않습니다. 100% 기준은 규격 측정값(바이어 질의 0.971, 별칭 0.96)과 비교할 수 있게 하려는 것입니다. AC-4 는 TypeScript 임베더로 다시 잽니다.
@@ -421,6 +423,84 @@ vhost /crm  (CRM 전용 — AUTO AUCTION ANALYSIS 계정 접근 불가)
 - 같은 차에 둘 다 있으면 용도로 고릅니다. 경매 시세 모형은 낙찰가, 소매 시세 모형은 실거래가를 씁니다.
 - 제시 가격 규칙에서의 실거래가(Q16): 판매 실거래가가 있는 차(이미 팔린 차)는 제시하지 않고, 자사 매입 실거래가(경매 밖에서 사들인 재고)는 매입가를 적용 가격으로 씁니다.
 
+### D5. 연동 스택 결정 (사용자 결정, v1.1)
+
+| 항목 | 결정 | 반영 |
+| --- | --- | --- |
+| 인프라 | Google Cloud Compute Engine(KVM 기반 VM), **G9AUTO 프로젝트** — CRM VM · AUTO AUCTION ANALYSIS VM · MQ 전용 VM 을 이 프로젝트에 둠 | §14 |
+| 임베딩 | **동일 인코딩 코어 도입** — AUTO AUCTION ANALYSIS 인코더의 인코딩 코어를 CRM 이 그대로 씀 | §3 R5 · R6, FR-2.18 |
+| 토크나이저 | 현재 인코더의 인코딩(토크나이저)을 그대로 적용 — 별도 라이브러리 선정 없음 | FR-2.18, AC-18 |
+| 전송 | RabbitMQ | §3 R3 |
+| 검색·저장 | 규격대로 — PostgreSQL + pgvector · 노드 표 + 재귀 CTE · PostGraphile | §14 |
+| LLM | 문자열 번역은 MCP 로, 요청·응답은 RabbitMQ 로 주고받음 | FR-2.20, §8.8 |
+| 채널 | WhatsApp Business · Meta Business Suite(Messenger · Instagram) · HTML 웹 폼. 이메일은 목록에 없어 고객 채널에서 뺌 | FR-1.1, §3 R3, FR-6.10 |
+| CRM 운영 저장소 | PostgreSQL (CRM 전용 인스턴스) — 권장 수용 | §14 |
+| 서명 방식 | 인코더 담당이 정함 — 권장 수용 | Q2 |
+| 모니터링 | Cloud Monitoring — 권장 수용 | §9 |
+
+### R6. 검토 결과 — CRM 모듈에 AUTO AUCTION ANALYSIS 인코더를 그대로 적용할 수 있는가 (v1.1, 질의 1)
+
+**결론.** 임베딩·토크나이저와 차량 쪽(특징 벡터·유사도·차량 군집)은 **그대로 적용할 수 있습니다**. 고객 쪽은 **부분 적용**입니다. 인코더의 입력은 차량(lot) 레코드라 고객 레코드를 직접 인코딩하지 못하므로, 인코더가 만든 차량 벡터를 모아 고객 선호 벡터를 만들고, 고객 고유 속성은 CRM 쪽 고객 블록으로 따로 둡니다. 인코더 코드와 576 배치는 바꾸지 않습니다.
+
+| 대상 | 그대로 적용 | 방법 | 주의 |
+| --- | --- | --- | --- |
+| 임베딩 · 토크나이저 | **가능 (필수)** | 동일 인코딩 코어(§3 D5). 질의 접두 `"query: "` 만 다름 | 서명된 release 의 같은 버전(§3 R2) |
+| 차량 특징 벡터 | **가능** | AUTO AUCTION ANALYSIS 가 만든 lot 벡터(576 = node_o 접두 176 ⊕ lot 400)를 읽어 씀 | CRM 이 같은 코어로 lot 을 다시 인코딩하지 않음 — 원장 이중화와 버전 어긋남을 막기 위해 |
+| 유사도 계산 | **가능** | 코어의 576 가중합 점수 Σ w_b²·cos_b ÷ Σ w_b²(두 차 모두 있는 블록)를 그대로 호출, 프로필 `search` | CRM 이 따로 구현하지 않음 — 같은 함수여야 AUTO AUCTION ANALYSIS 순위와 맞음 |
+| 차량 군집 | **가능 — 대체 권장** | k-means 군집 대신 v6 그래프 노드를 차량 군집으로: D 노드(모델·플랫폼), 세분은 C 노드 | 노드 id 가 내용 주소라 재군집해도 바뀌지 않음 → 학습된 친화도(METHOD 2·4)가 유지되고 지금의 "오래된 군집" 문제가 사라짐 |
+| 고객 특징 벡터 | **부분 가능** | 고객 선호 = 문의·구매·반응한 lot 들의 벡터를 지금과 같은 가중치(문의 ×1.0, 구매 ×2.5, 피드백, 최근성)로 평균 + 문의 문자열 T(같은 임베더) + 문의 C 코드(코드북). 고객 속성(국가·예산대·RFM·채널·등급·언어)은 CRM 고객 블록 | 고객 블록은 576 배치에 넣지 않음 — 배치 계약(layout)을 깨지 않기 위해 |
+| 고객 군집 | **가능** | [고객 선호(가중 공간) ⊕ 고객 블록 × 가중치]에 지금의 구면 k-means | 알고리즘은 그대로, 입력만 바뀜 |
+
+- **가중 공간.** k-means 는 평범한 코사인을 쓰므로, 576 벡터를 블록마다 단위 길이로 나눈 뒤 w_b 를 곱한 "가중 공간"으로 바꿔 씁니다. 두 벡터가 같은 블록을 가지면 이 공간의 코사인이 576 가중합 점수와 같습니다. 블록 구성이 다를 때의 정확한 점수는 순위 단계에서 코어 함수로 다시 계산합니다.
+- **새 전송 X5 — AUTO AUCTION ANALYSIS → CRM, lot·노드 조회.** 프로파일링에는 과거에 문의·구매한 lot 의 벡터가 필요합니다. 읽기 전용 조회 API(PostGraphile, 내부망)로 `lot_key`·`release_id` 기준으로 받습니다.
+- **버전.** CRM 이 저장하는 고객 선호 벡터·군집 중심에는 `release_id` 를 붙입니다. 새 release 로 바뀌면 새 공간의 lot 벡터로 다시 계산합니다(§3 R2 M7 병행 운영).
+- **CRM-agent 영향.** 차량용 54차원 FeatureSpace(md5 해싱)는 퇴역하고, 벡터북 C·A 블록은 v6 노드·lot 으로 바뀝니다. 고객 블록만 CRM 에 남습니다(§10).
+
+### R7. 검토 결과 — 전체 구현 언어를 TypeScript 로 (v1.1, 질의 2)
+
+**결론: 호환됩니다 — 막는 요소는 없습니다.** CRM 이 쓰는 모든 기능에 TypeScript 대응이 있고, 인코딩 코어·PostGraphile·MCP 의 공식 SDK 가 모두 TypeScript/Node 라 오히려 한 언어로 맞춰집니다. 비용은 이식 작업량(지금 Python 약 7,200줄 + 시험 약 1,800줄)과 몇 가지 동작 차이입니다.
+
+| 지금 (Python) | TypeScript 대응 | 호환성 | 옮길 때 볼 것 |
+| --- | --- | --- | --- |
+| pydantic v2 — 모델·검증 | zod (+ JSON Schema 생성) | 높음 | 검증 규칙(가산 비율 1.00~3.00, 경매 결과 6가지 등)을 그대로 옮김 |
+| NumPy — 벡터·k-means·코사인 | Float32Array·Float64Array + 직접 구현(또는 ml-matrix) | 높음 | 계산량이 작음(수천 × 576). 난수는 시드 고정 PRNG 로 바꾸므로 군집 배정이 Python 결과와 비트 단위로 같지는 않음 — 품질 지표로 비교 |
+| hashlib — 54차원 텍스트 해싱 | node:crypto | 높음 | R6 채택 시 54차원 공간 자체가 v6 로 바뀜 |
+| re — 규칙 파서·개인정보 제거 | JavaScript RegExp | **중간** | 이름 그룹 `(?P<name>…)` → `(?<name>…)`. Python 의 `\w`·`\b` 는 한글을 단어 문자로 보지만 JavaScript 는 ASCII 만 봄 → 한글이 붙은 패턴은 다시 시험. 범위 지정 플래그 `(?i:…)` 는 Node 버전에 따라 지원이 달라 패턴을 나눠 옮김 |
+| datetime — 시간대 | Date + ISO 문자열 | 중간 | 날짜만 있는 값(`auction_date`)은 문자열로 둬 시간대 때문에 하루 밀리지 않게 |
+| http.server — 관리 화면 | node:http 또는 Fastify | 높음 | Host 검사·CSRF·CSP 를 그대로 |
+| argparse — CLI | commander | 높음 | |
+| anthropic — Claude 파싱 | `@anthropic-ai/sdk` (공식 TypeScript SDK) | 높음 | 구조화 출력(`client.messages.parse` + `zodOutputFormat`)과 서버측 `fallbacks` 지원 |
+| neo4j — 그래프 적재 | `neo4j-driver` (공식 JavaScript 드라이버) | 높음 | |
+| (연동) RabbitMQ | amqplib | 높음 | 인코더와 같은 클라이언트 |
+| (연동) PostgreSQL · pgvector | pg + pgvector | 높음 | PostGraphile 과 같은 Node 런타임 |
+| (연동) MCP | `@modelcontextprotocol/sdk` (공식 TypeScript SDK) | 높음 | 번역 worker 의 MCP 클라이언트와 용어집 MCP 서버 |
+| (연동) 인코딩 코어 | 인코더 패키지를 직접 import | **이점** | 점수 함수·코드북 도구를 같은 코드로 씀 |
+| pytest — 시험 117개 | vitest + `tsc --strict` | 중간(작업량) | 시험을 모두 옮겨야 함 — 가장 큰 작업 |
+
+**이점**
+
+- CRM · 인코더 · PostGraphile · MCP 가 한 언어·한 런타임이 됩니다.
+- X2·X3·X4·매니페스트의 메시지 형식을 **공유 타입 패키지**(zod 스키마) 하나로 정의해 CRM 과 AUTO AUCTION ANALYSIS 가 같이 씁니다. 계약이 컴파일 단계에서 맞춰집니다.
+- 정적 타입 검사가 추가됩니다.
+
+**비용·위험과 대응**
+
+| 위험 | 대응 |
+| --- | --- |
+| 이식 중 동작이 달라짐 | Python 판을 기준 구현으로 남겨 두고, 같은 샘플 데이터에서 결정적 결과(제시 가격, 개인정보 제거, 규칙 파서, 제약 판정)는 완전히 같게, 확률적 결과(k-means)는 품질 지표로 비교 |
+| 정규식·날짜 차이 | 위 표의 항목을 전용 시험으로 |
+| 분석 도구 | 규격 쪽 분석 도구(backtest_hammer.py · fit_weights.py · 참조 인코더)는 Python 이므로, 오프라인 분석은 Python 으로 남겨도 됨 — 운영 서비스만 TypeScript |
+
+**권장 진행 (채택 시)**
+
+1. TypeScript 모노레포에 인코딩 코어 패키지와 공유 계약 타입(X2·X3·X4·X5·매니페스트)을 둡니다.
+2. 저장은 JSON 워크스페이스를 옮기지 않고 바로 PostgreSQL(§3 D5)로 만듭니다 — 작업량이 줄어듭니다.
+3. 결정적 모듈(제시 가격·관리 화면·개인정보 제거·Claude 파싱·제약 판정)을 먼저 옮기고 Python 판과 결과를 맞춥니다.
+4. 프로파일링·매칭·피드백은 R6 의 새 입력(v6 벡터·노드)으로 다시 짜면서 함께 옮깁니다 — 어차피 바뀌는 부분이라 두 번 일하지 않습니다.
+5. 같은 결과를 확인한 뒤 Python 운영 코드를 내립니다.
+
+- 임베더(약 570MB 모델)는 TypeScript 로 바꿔도 **별도 프로세스(같은 이미지)**로 둡니다. 메모리를 따로 관리하고, release 주기에 맞춰 CRM 앱과 따로 올리기 위해서입니다.
+
 ## 4. 배경과 문제
 
 - **CRM-agent 현재**: 고객 프로파일링(METHOD 1~4)을 위해 자체 54차원 특징 공간(md5 해싱 텍스트 포함)과 샘플 경매 데이터로 동작합니다. 이 공간은 v6 576 공간과 비교할 수 없습니다.
@@ -443,7 +523,7 @@ vhost /crm  (CRM 전용 — AUTO AUCTION ANALYSIS 계정 접근 불가)
 - 수집기·인코더 내부 구현(RAW 원장 → 정규화 원장), VIN 해석 학습.
 - CRM 쪽 고객 프로파일링(METHOD 1)과 고객 클러스터 매칭(METHOD 2) 방식 변경.
 - 시세 추정 모형(시작가 × 이웃 비율) 변경.
-- CRM-agent 전체의 TypeScript 이식. TypeScript 로 만드는 것은 T 블록 임베더뿐이다(§3 R5).
+- (v1.1 검토 중) CRM-agent 전체의 TypeScript 이식 — 호환성 검토 결과는 §3 R7, 채택 여부는 §12 Q19. 채택 전까지 TypeScript 로 만드는 것은 임베더(동일 인코딩 코어)뿐이다.
 
 ## 6. 사용자와 시나리오
 
@@ -457,7 +537,7 @@ vhost /crm  (CRM 전용 — AUTO AUCTION ANALYSIS 계정 접근 불가)
 | --- | --- | --- |
 | S1 단문 문의 | "Sorento diesel 2019+ under 100,000 km, budget 2500만원, 3 units Almaty" | 청킹 없음 → T 1개 → 검색 → 상위 10 → 고객 전송 |
 | S2 한국어 문의 | "쏘렌토 디젤 2019년식 이상 주행 10만km 이하 예산 2500만원 3대" | S1 과 같음, 수치 조건은 필터로 |
-| S3 긴 문서 | 바이어 이메일 스레드·사양 요청서(여러 차종) | 의미 청킹 → 청크마다 T → 청크별 검색 → RRF 융합 |
+| S3 긴 문서 | 바이어 WhatsApp·Messenger 대화 묶음·사양 요청서(여러 차종) | 의미 청킹 → 청크마다 T → 청크별 검색 → RRF 융합 |
 | S4 영업 메모 | "카자흐 바이어 C002, 팰리세이드급 SUV 선호, 사고 이력 없는 차만" | T 검색 + buyer_preferences 필터(침수·사고) |
 | S5 VIN 언급 | 문서에 VIN 이 있음 | 청크 머리말에 VIN 1~11 자리만, 12~17 자리·차량번호 제거 |
 | S6 러시아어 문의 (P3) | "Нужен Sorento дизель 2019+, пробег до 100 000 км" | 언어 판별 → 영어로 번역 → S1 과 같음. P3 전에는 자동 전송하지 않고 영업 담당자에게 넘김(FR-2.20) |
@@ -470,7 +550,7 @@ vhost /crm  (CRM 전용 — AUTO AUCTION ANALYSIS 계정 접근 불가)
 
 | ID | 요구사항 | 우선 | 근거 |
 | --- | --- | --- | --- |
-| FR-1.1 | 입력 채널: 이메일·WhatsApp·웹 폼·CRM 문의 등록·영업 메모·문서(텍스트 추출본)를 받는다 | P0 | §10.4b input |
+| FR-1.1 | 고객 채널: WhatsApp Business · Meta Business Suite(Messenger · Instagram) · HTML 웹 폼(§3 D5). 내부 입력: CRM 문의 등록 · 영업 메모 · 문서(텍스트 추출본). 웹 폼은 회신 채널(WhatsApp 번호 등)을 함께 받는다 | P0 | §10.4b input, §3 D5 |
 | FR-1.2 | X1 으로 받은 문자열은 원문 그대로 CRM 원장에 보관하고, 검색 경로에는 정제본만 쓴다 | P0 | — |
 | FR-1.3 | 수신 즉시 고객·채널·수신 시각·문의 id 를 붙인다 | P0 | — |
 | FR-1.4 | 채널 어댑터는 원문을 CRM 원장에 저장한 뒤 수신 대기열(`crm.inquiry.in`, vhost `/crm`)에 `inquiry_id` 만 넣는다(claim-check). `inquiry_id` 로 멱등 처리한다 | P0 | §3 R3 |
@@ -496,9 +576,9 @@ vhost /crm  (CRM 전용 — AUTO AUCTION ANALYSIS 계정 접근 불가)
 | FR-2.15 | 임베더는 기동할 때 매니페스트의 모든 파일 sha256 을 확인하고 골든 세트 일부(제안 32문장)를 임베딩해 기준 벡터와 비교한다. 하나라도 못 넘으면 그 release 로 서비스를 시작하지 않고 직전 정상 release 이미지로 자동으로 되돌린다. 6시간마다(제안) 같은 시험을, 하루 1회 종단 검증 질의를 돌리고 실패하면 경보 + 되돌림 | P0 | §3 R2 M4, R4 |
 | FR-2.16 | 정본 추론 모드: 유니코드 NFC 정규화, 배치 1(Q10), 패딩 없음. 인코더와 같은 임베더 이미지(digest 고정)를 같은 VM 기종(Q11)에서 쓴다 | P0 | §3 R2 M3·M5 |
 | FR-2.17 | 블록 칸 번호(T 176–431, C 64–135)는 코드에 박지 않고 매니페스트가 가리키는 코드북 JSON 의 `vector.blocks` 에서 읽는다 | P1 | §3 R2 M1 |
-| FR-2.18 | 임베더는 TypeScript 패키지 `vector-embedder` 하나로 구현하고(Node.js LTS·onnxruntime-node·토크나이저 라이브러리 버전 고정, `npm ci`), 그 이미지를 CRM VM 에 사이드카로 띄운다. CRM-agent(Python)는 로컬 소켓으로만 호출한다. 토크나이저 라이브러리는 P0 비교(AC-18)로 고정한다 | P0 | §3 R5, Q9 |
+| FR-2.18 | 임베딩은 **동일 인코딩 코어**(AUTO AUCTION ANALYSIS 인코더의 코어, 현재 토크나이저 포함)를 쓴다. 임베더는 그 코어의 이미지를 CRM VM 에 별도 프로세스(사이드카)로 띄우고 CRM 은 로컬 소켓으로만 호출한다(CRM 이 TypeScript 로 바뀌어도 같음, §3 R7) | P0 | §3 R5 · D5, Q9 |
 | FR-2.19 | 업데이트 절차(Q2): `manifest.published` 알림 → 매니페스트·서명 내려받기 → 고정된 인코더 공개키로 서명 확인 → 파일 sha256·이미지 digest 확인 → 이미지 받기 → 기동 자가 시험 → 준비 완료 → `release.activated` 에 전환. 어느 단계든 실패하면 업데이트하지 않고 현재 release 를 유지하고 경보를 울린다 | P0 | §3 R2 M2, Q2 |
-| FR-2.20 | 언어 판별(Q7): 한국어·영어는 그대로 처리한다. 그 밖의 언어(아랍어·러시아어 등)는 번역기로 영어로 옮긴 뒤 FR-2.1~2.13 을 적용한다(P3). 원문과 번역문을 CRM 원장에 함께 보관하고, X2 청크 머리말에 `lang_src`·`translated` 를 적는다. P3 전에는 그런 문의를 자동 전송하지 않고 영업 담당자에게 넘긴다(P1). 번역기는 Claude 현재 계정(Q12, FR-2.14 의 계정 고정·개인정보 제거 그대로 적용)이며, 별도 번역기는 추후 버전에서 정한다 | P1 · P3 | Q7, Q12 |
+| FR-2.20 | 언어 판별(Q7): 한국어·영어는 그대로 처리한다. 그 밖의 언어(아랍어·러시아어 등)는 번역기로 영어로 옮긴 뒤 FR-2.1~2.13 을 적용한다(P3). 원문과 번역문을 CRM 원장에 함께 보관하고, X2 청크 머리말에 `lang_src`·`translated` 를 적는다. P3 전에는 그런 문의를 자동 전송하지 않고 영업 담당자에게 넘긴다(P1). 번역은 MCP 로, 요청·응답은 RabbitMQ 로 한다(§8.8): 번역 worker 가 Claude 현재 계정(Q12, 계정 고정·개인정보 제거 그대로)과 VPC 안 용어집 MCP 서버를 쓴다 | P1 · P3 | Q7 · Q12 · §3 D5 |
 
 ### P3 · CRM | T block 벡터 값 검색 요청 (전송 X2)
 
@@ -551,6 +631,7 @@ vhost /crm  (CRM 전용 — AUTO AUCTION ANALYSIS 계정 접근 불가)
 | FR-6.7 | 제시 가격 = 적용 가격 × 가산 비율(`offer_markup`, 기본 1.25), KRW 는 1만원 단위로 올림. 적용 가격은 §3 D4 표대로 자사 낙찰 = 낙찰가, 경매 전 = 예측 낙찰가, 유찰 = 희망가. 자사 매입 = 매입가. 타인 낙찰·판매 완료·적용 가격 없음은 제시하지 않는다. 시작가·낙찰가 원값은 보내지 않는다 | P0 | Q5, Q14 |
 | FR-6.8 | 관리 화면에서 가산 비율을 설정한다: 현재 값·허용 범위(1.00~3.00)·규칙 표·변경 이력을 보여 주고, 저장하면 변경자·메모·이전 값·새 값·시각을 이력에 남긴다. 루프백 주소에만 열고 Host 확인·CSRF 토큰을 쓴다. 실행 중인 에이전트는 다음 검색 전에 새 값을 읽고, 자기 설정을 저장할 때 새 값을 덮어쓰지 않는다 | P1 | Q14 |
 | FR-6.9 | CRM 은 X3 결과마다 `price` 칸(§8.7)으로 차량 상태를 정하고 제시 가격을 계산해 예산(허용 오차 포함)과 다시 비교한다. 타인 낙찰·판매 완료가 섞여 와도 여기서 뺀다. 통과한 결과만 X4 로 보낸다 | P0 | Q14 · Q15 · Q17 |
+| FR-6.10 | 채널 정책: X4 를 보내기 전에 고객별 메시지 창·수신 동의를 확인한다. WhatsApp 은 고객의 마지막 메시지 후 24시간이 지나면 사전 승인 템플릿으로만 보낼 수 있고 마케팅 템플릿은 수신 동의가 필요하다. Messenger·Instagram 은 24시간 창 밖의 홍보 메시지가 제한된다. METHOD 3 의 같은 군집 유사 고객 동시 전송은 조건을 만족하는 고객에게만 하고, 나머지는 영업 담당자 대기열로 보낸다. 정책은 구현 시점에 Meta 공식 문서로 다시 확인한다 | P0 | §3 D5 |
 
 ## 8. 데이터 계약 (초안)
 
@@ -579,7 +660,7 @@ AMQP 메시지 속성과 헤더입니다. 본문은 §8.2·§8.3 의 JSON 입니
 
 | 필드 | 내용 |
 | --- | --- |
-| `channel` | email · whatsapp · web · memo · document |
+| `channel` | whatsapp · messenger · instagram · web · memo · document |
 | `customer_ref` | 고객 식별자(CRM 이 매칭) |
 | `text` | 문의 문자열 원문 |
 | `received_at` | 수신 시각(UTC) |
@@ -593,12 +674,12 @@ AMQP 메시지 속성과 헤더입니다. 본문은 §8.2·§8.3 의 JSON 입니
   "release_id": "vr-6.0.0-e1",
   "codebook": { "version": "6.0.0", "layout_sha256": "7de872234ea9b8307dad1cd0d2493cc6b3709be4a6435e2d0049f30b35e20e82", "space_id": "auction-v5-576" },
   "embedder": { "model": "Snowflake/snowflake-arctic-embed-l-v2.0", "runtime": "onnx-int8", "prefix": "query: ", "projection": "mrl-256-l2", "fingerprint": "sha256:…" },
-  "origin": { "system": "crm-agent", "customer_id": "C002", "inquiry_id": "Q0066", "channel": "email" },
+  "origin": { "system": "crm-agent", "customer_id": "C002", "inquiry_id": "Q0066", "channel": "whatsapp" },
   "profile": "buyer_text",
   "chunks": [
     {
       "chunk_id": "c1",
-      "header": { "source": "email", "date": "2026-10-10", "section": "body", "vin11": null, "lang": "en", "lang_src": "en", "translated": false },
+      "header": { "source": "whatsapp", "date": "2026-10-10", "section": "body", "vin11": null, "lang": "en", "lang_src": "en", "translated": false },
       "tokens": 41,
       "t_block": { "dim": 256, "dtype": "float32", "encoding": "f32le-base64", "data": "…1,368자…" }
     }
@@ -739,6 +820,17 @@ v0.3 의 `409 CODEBOOK_MISMATCH` · `409 EMBEDDER_MISMATCH` · `422 UNKNOWN_CODE
 | `transaction_manwon` · `transaction_kind` | 실거래가와 종류(`매입` · `판매`) | 매입·판매 기록 | 자사 매입의 적용 가격 / 판매 완료 제외 |
 | `estimate_manwon` | 예측 낙찰가(v6 시세 추정) | 인코더 | 경매 전의 적용 가격 |
 
+### 8.8 문자열 번역 — MCP + RabbitMQ (FR-2.20)
+
+| 항목 | 내용 |
+| --- | --- |
+| 큐 | vhost `/crm` (AUTO AUCTION ANALYSIS 계정 접근 불가) · 교환기 `crm.llm` · routing key `translate.v1` → `crm.llm.translate` → 번역 worker. 응답은 `crm.llm.translate.reply` (`correlation_id` = `request_id`) |
+| 요청 | `{ request_id, inquiry_id, lang_src, text }` — `text` 는 개인정보를 지운 사본(FR-2.1) |
+| 응답 | `{ request_id, lang: "en", text, glossary_hits: [...], model, warnings }` |
+| 번역 worker | Claude API(회사 현재 계정, 계정 고정 — FR-2.14)를 부르고, **로컬 MCP 클라이언트**로 VPC 안의 용어집 MCP 서버(코드북 영문·수출명 별칭 사전, 모델명, C 코드)를 도구로 붙여 차종·모델명을 일관되게 옮김 |
+| 쓰지 않는 방식 | Claude API 의 MCP 커넥터(Anthropic 쪽에서 원격 MCP 서버를 직접 부르는 기능)는 용어집 서버를 인터넷에 열어야 하므로 쓰지 않음 |
+| 보관 | CRM 원장에 원문·번역문을 함께 둠. X2 청크 머리말에 `lang_src`·`translated` |
+
 ## 9. 비기능 요구사항
 
 | 영역 | 요구사항 |
@@ -767,6 +859,9 @@ v0.3 의 `409 CODEBOOK_MISMATCH` · `409 EMBEDDER_MISMATCH` · `422 UNKNOWN_CODE
 | 외부 LLM 파서 | **v0.5 구현됨** — 키 지문 고정(`pinned_client`, `llm-pin`), 다른 인증 수단·다른 엔드포인트 거부, 전송 전 `redact_pii()` | Claude 사용 가능 — 회사 현재 계정 한정(Q3) | 운영에서는 키를 Secret Manager 에서 환경 변수로 주입하고 `llm-pin --save` 로 지문 고정 후 `use_llm` 켬 |
 | METHOD 3 전송 | **제시 가격 v0.6 구현됨** — `Vehicle.auction_result`(경매 전·자사 낙찰·유찰·타인 낙찰·자사 매입·판매 완료)·`hammer_price`·`reserve_price`·`transaction_price`·`start_price`, `applied_price()`·`offer_price()`, 메시지에는 제시 가격만. 디스패처는 아직 직접 호출 | X4 는 시작가·낙찰가를 뺀 차량 정보 + 제시 가격(§3 D4), outbox → 발송 대기열 | 디스패처를 outbox 기록 + `crm.dispatch.out` 발송으로 |
 | 관리 화면 | **v0.6 구현됨** — `crm-agent admin`(`crm_agent/admin.py`, 표준 라이브러리 HTTP), 가산 비율 설정·규칙 표·변경 이력(`admin_log.jsonl`), 에이전트 설정 동기화(`sync_admin_settings`) | FR-6.8 | 운영에서는 SSH 터널 또는 인증 프록시 뒤에서 사용 |
+| 채널 | `Customer.channel` 기본값 `email`, 발송은 `outbox.jsonl` | WhatsApp Business · Messenger · Instagram · HTML 웹 폼(§3 D5), 채널 정책(FR-6.10) | 채널 어댑터와 발송 worker 를 새로 만들고 기본 채널을 `whatsapp` 으로 |
+| 차량·고객 벡터 | 자체 54차원 FeatureSpace(md5 해싱)로 차량·문의·고객을 같이 표현 | 차량은 v6 lot 벡터·노드를 그대로, 고객은 v6 차량 벡터 집계 + CRM 고객 블록(§3 R6) | X5 조회 클라이언트, 가중 공간 변환, 차량 군집 = v6 노드, `release_id` 붙인 고객 벡터 |
+| 구현 언어 | Python 3.10+ | 검토: 전체 TypeScript(§3 R7) | 채택 시 §3 R7 의 순서로 이식 |
 | METHOD 4 피드백 | CRM 차량 id 기준 | `lot_key` 기준, v6 가중치 적합에는 미반영 | 피드백 이벤트에 `lot_key` 추가 |
 
 ## 11. 단계별 일정
@@ -781,7 +876,13 @@ v0.3 의 `409 CODEBOOK_MISMATCH` · `409 EMBEDDER_MISMATCH` · `422 UNKNOWN_CODE
 
 ## 12. 확인이 필요한 것
 
-없음 — Q1~Q17 모두 결정되었습니다(§3 D3 결정 기록, §3 D4 제시 가격 규칙). 구현 방법의 선택(운영 저장소·토크나이저 라이브러리 등)은 §14.4 에 둡니다.
+Q1~Q17 은 결정되었습니다(§3 D3·D4). v1.1 의 결정·검토에 따라 셋을 확인합니다.
+
+| # | 질문 | 이 PRD 의 가정 |
+| --- | --- | --- |
+| Q18 | §3 R6 권장안을 채택할지 — 차량은 v6 lot 벡터·노드를 그대로 쓰고(차량 군집 = v6 노드), 고객은 v6 차량 벡터 집계 + CRM 고객 블록 | 채택 |
+| Q19 | 전체 구현 언어를 TypeScript 로 바꿀지와 시점(§3 R7) | 채택, P0 에 모노레포·공유 계약 타입부터 |
+| Q20 | LLM 번역 구성의 해석 — 번역 worker 가 RabbitMQ 로 요청을 받아 Claude(현재 계정)와 VPC 안 용어집 MCP 서버로 번역하고 RabbitMQ 로 돌려줌(§8.8). 이메일은 고객 채널에서 뺌 | 이 해석대로 |
 
 ## 13. 수용 기준
 
@@ -804,110 +905,114 @@ v0.3 의 `409 CODEBOOK_MISMATCH` · `409 EMBEDDER_MISMATCH` · `422 UNKNOWN_CODE
 | AC-15 | `t_block` 을 보내고 받은 뒤 256개 값이 비트 단위로 같다(base64 float32 왕복 시험) |
 | AC-16 | 서명이 틀리거나 모르는 키로 서명된 매니페스트, sha256 이 다른 파일·이미지는 업데이트되지 않고 현재 release 가 계속 서비스한다. 올바른 서명이면 기동 자가 시험을 거쳐 업데이트된다(Q2) |
 | AC-17 | Claude 파싱은 회사 현재 계정의 키로만 호출된다 — 다른 키를 설정하면 LLM 파서가 켜지지 않고 규칙 파서로 동작한다. Claude 로 보내는 본문에 차량번호·소유자 정보·연락처·VIN 12~17 자리가 없다(Q3). 구현 시험: `tests/test_llm.py`, `tests/test_privacy.py` |
-| AC-18 | 선정한 TypeScript 토크나이저가 골든 세트와 퍼즈 문장 1만 개에서 Python 참조(HF tokenizers)와 토큰 id 가 100% 같다. 못 미치면 불일치 목록을 기록하고 승인을 받는다(§3 R5) |
+| AC-18 | CRM 과 인코더가 같은 인코딩 코어의 토크나이저로 골든 세트·퍼즈 문장 1만 개에서 같은 토큰 id 를 낸다. 규격 측정에 쓴 Python 참조와의 일치율은 비교용으로 기록만 한다(§3 D5 — 토크나이저는 현재 인코더 것을 그대로) |
 | AC-20 | 관리 화면: 가산 비율을 1.30 으로 저장하면 설정과 이력에 남고 다음 검색의 제시 가격이 바뀐다. 1.00 미만·3.00 초과·숫자 아님·CSRF 토큰 없음·루프백이 아닌 Host 는 거부되고 값이 바뀌지 않는다. 실행 중 에이전트가 저장해도 새 값이 되돌아가지 않는다(`tests/test_admin.py`) |
 | AC-21 | 예산 2,500만원 문의에는 제시 가격이 2,750만원(허용 오차 10%) 이하인 차만 나온다. 타인 낙찰 차량은 낙찰가와 관계없이 검색·완화 검색·메시지 어디에도 나오지 않는다. 경매 전 = 예측 낙찰가 × 1.25, 유찰 = 희망가 × 1.25, 자사 낙찰 = 낙찰가 × 1.25, 자사 매입 = 매입가 × 1.25, 판매 완료는 제시하지 않음 (`tests/test_targeting.py`) |
 | AC-19 (P3) | 한국어·영어가 아닌 문의는 영어로 번역된 뒤 임베딩되고, 원문·번역문이 CRM 원장에 함께 남으며, X2 청크 머리말에 `lang_src`·`translated` 가 적힌다. 번역 경로의 정확도 기준은 P3 에서 정한다 |
 
 ## 14. 기술 스택
 
-두 부분으로 나눕니다. 14.2 는 이 저장소에 구현된 CRM-agent, 14.3 은 이 PRD 가 정한 연동 목표 스택입니다. 상태 표기는 **구현됨**(이 저장소에 있음), **결정**(PRD 로 정했고 표기한 단계에서 구현), **규격**(VECTORBOOK v6 가 정한 AUTO AUCTION ANALYSIS 쪽)입니다.
+두 부분으로 나눕니다. 14.2 는 이 저장소에 구현된 CRM-agent, 14.3 은 이 PRD 가 정한 연동 스택입니다(v1.1 사용자 결정 반영, §3 D5). 상태 표기는 **구현됨**(이 저장소에 있음), **결정**(PRD 로 정했고 표기한 단계에서 구현), **규격**(VECTORBOOK v6 가 정한 AUTO AUCTION ANALYSIS 쪽), **검토**(채택 여부 확인 중)입니다.
 
 ### 14.1 전체 구성
 
 ```mermaid
 flowchart LR
   subgraph CH["고객 채널"]
-    EM["이메일"]
     WA["WhatsApp Business"]
-    WF["웹 폼"]
+    MB["Meta Business Suite<br/>Messenger · Instagram"]
+    WF["HTML 웹 폼"]
   end
-  subgraph CRMVM["CRM VM · GCE"]
-    AD["채널 어댑터"]
-    AG["CRM-agent<br/>Python · pydantic · NumPy"]
-    EMB1["임베더 사이드카<br/>TypeScript · onnxruntime-node"]
-    OB["outbox · 원장"]
-    ADM["관리 화면<br/>루프백 전용"]
+  subgraph GCP["Google Cloud · G9AUTO 프로젝트 · Compute Engine"]
+    subgraph CRMVM["CRM VM"]
+      AD["채널 어댑터"]
+      AG["CRM-agent"]
+      EMB1["임베더 사이드카<br/>동일 인코딩 코어"]
+      CDB["PostgreSQL<br/>CRM 전용 · outbox · 원장"]
+      TW["번역 worker<br/>Claude + MCP 클라이언트"]
+      GL["용어집 MCP 서버<br/>코드북 별칭"]
+      ADM["관리 화면"]
+    end
+    subgraph MQVM["MQ VM · 공통 인프라 전용"]
+      RMQ["RabbitMQ"]
+    end
+    subgraph AAAVM["AUTO AUCTION ANALYSIS VM"]
+      COL["수집기"]
+      ENC["인코더 · 인코딩 코어"]
+      PG["PostgreSQL + pgvector"]
+      SW["탐색 worker"]
+      API["PostGraphile<br/>X5 조회"]
+    end
+    MON["Cloud Monitoring"]
   end
-  subgraph MQVM["MQ VM · 공통 인프라 전용"]
-    RMQ["RabbitMQ<br/>AMQP 0-9-1 · TLS"]
-  end
-  subgraph AAAVM["AUTO AUCTION ANALYSIS VM · GCE"]
-    COL["수집기"]
-    ENC["인코더 · TypeScript"]
-    EMB2["임베더 사이드카<br/>같은 이미지"]
-    PG["PostgreSQL + pgvector<br/>node6 · lot6 · node_stat"]
-    SW["탐색 worker"]
-  end
-  REG["사내 저장소<br/>서명된 매니페스트 · 모델 · 이미지"]
-  CL["Claude API<br/>현재 계정 · 파싱 · 번역"]
-  EM --> AD
+  CL["Claude API<br/>현재 계정"]
   WA --> AD
+  MB --> AD
   WF --> AD
   AD --> AG
   AG <--> EMB1
-  AG --> OB
+  AG --> CDB
   ADM --> AG
-  AG <-->|"X2 · X3"| RMQ
+  AG <-->|"X2 · X3 · 번역 요청"| RMQ
   RMQ <--> SW
+  RMQ <--> TW
+  TW --> GL
+  TW -.->|"개인정보 제거본"| CL
   SW --> PG
   COL --> ENC
   ENC --> PG
-  ENC <--> EMB2
-  AG -.->|"개인정보 제거 후"| CL
-  REG -.-> EMB1
-  REG -.-> EMB2
-  OB -->|"X4"| CH
+  API --> PG
+  AG -->|"X5"| API
+  CDB -->|"X4"| CH
 ```
 
 ### 14.2 CRM-agent — 이 저장소 (구현됨)
 
 | 요소 | 버전 | 하는 일 | 고른 이유 |
 | --- | --- | --- | --- |
-| Python | 3.10 이상 | 전체 구현 언어 | 데이터·ML 생태계와 운영 스크립트를 한 언어로 |
+| Python | 3.10 이상 | 전체 구현 언어 (TypeScript 전환 검토 중 — §3 R7) | 데이터·ML 생태계와 운영 스크립트를 한 언어로 |
 | pydantic | v2 | 모든 레코드·설정의 모델과 검증(예: 가산 비율 1.00~3.00, 경매 결과 6가지) | 잘못된 값을 들어오는 순간 거부 |
-| NumPy | 1.24 이상 | 54차원 특징 공간, 구면 k-means, 코사인 유사도 | 큰 ML 프레임워크 없이 결정적으로 계산 |
-| JSON 워크스페이스 | — | customers · vehicles · inquiries · state · config · outbox · admin_log 파일, 원자적 쓰기 | 설치 없이 동작하고 사람이 읽을 수 있음. 운영 저장소는 14.4 |
+| NumPy | 1.24 이상 | 54차원 특징 공간, 구면 k-means, 코사인 유사도 (R6 채택 시 차량 쪽은 v6 로 대체) | 큰 ML 프레임워크 없이 결정적으로 계산 |
+| JSON 워크스페이스 | — | customers · vehicles · inquiries · state · config · outbox · admin_log 파일, 원자적 쓰기 | 설치 없이 동작. 운영 저장소는 PostgreSQL 로 결정(§3 D5) |
 | argparse CLI | 표준 라이브러리 | `crm-agent init · cycle · target · book · graph · admin · llm-pin …` | 배치·운영 자동화 |
 | http.server | 표준 라이브러리 | 관리 화면(가산 비율 설정, `crm-agent admin`) | 추가 의존성 없음, 루프백 전용 |
 | anthropic SDK (선택) | 1.x | Claude 문의 파싱(`claude-opus-5-5`, 구조화 출력, 거절 시 서버측 대체 모델) | Q3 — 계정 고정·개인정보 제거를 거친 뒤에만 호출 |
 | Neo4j (선택) | 5.18 이상 | CRM 쪽 VECTOR GRAPH 적재(고객·클러스터·검색·전송, 벡터 인덱스 6개) | 그래프 분석·시각화. AUTO AUCTION ANALYSIS 의 v6 그래프(PostgreSQL)와는 별개 |
 | pytest · pyflakes | — | 시험, 정적 검사 | 푸시 전마다 실행 |
 
-### 14.3 연동 목표 스택 — PRD 결정
+### 14.3 연동 스택 — 결정 (v1.1)
 
 | 층 | 요소 | 하는 일 | 근거 | 상태 |
 | --- | --- | --- | --- | --- |
-| 인프라 | GCP Compute Engine VM | CRM VM · AUTO AUCTION ANALYSIS VM · MQ 전용 VM. 같은 기종(CPU 세대·명령어 집합)으로 고정 | Q8 · Q11, 규격 결정 "GCP 유지" | 결정 · P0 |
+| 인프라 | Google Cloud Compute Engine(KVM 기반 VM), G9AUTO 프로젝트 | CRM VM · AUTO AUCTION ANALYSIS VM · MQ 전용 VM. 같은 기종(CPU 세대·명령어 집합)으로 고정 | §3 D5 · Q8 · Q11 | 결정 · P0 |
 | 인프라 | VPC 내부망 | 외부 IP 없음. 방화벽은 서비스 계정·네트워크 태그로 허용 | §3 R3 | 결정 · P0 |
-| 보안 | Secret Manager | Claude API 키, MQ 계정·인증서 보관 | FR-2.14, §3 R3 | 결정 · P0 |
-| 보안 | 서명 키 (예: 클라우드 KMS 비대칭 키) | 인코더가 벡터 매니페스트·골든 세트에 서명하고 CRM 이 공개키로 확인 | Q2 | 결정 · P0 |
-| 배포 | 사내 저장소 (버전 고정 버킷 · 컨테이너 레지스트리) | 매니페스트·모델·토크나이저·임베더 이미지를 덮어쓰기 없이 보관 | §3 R2 M2 | 결정 · P0 |
+| 보안 | Secret Manager | Claude API 키, MQ 계정·인증서, Meta 앱 토큰 보관 | FR-2.14, §3 R3 | 결정 · P0 |
+| 보안 | 서명 키 | 인코더가 벡터 매니페스트·골든 세트에 서명하고 CRM 이 공개키로 확인. 방식은 인코더 담당이 정함 | Q2 · §3 D5 | 결정 · P0 |
+| 배포 | 사내 저장소 (버전 고정 버킷 · 컨테이너 레지스트리) | 매니페스트·모델·인코딩 코어 이미지를 덮어쓰기 없이 보관 | §3 R2 M2 | 결정 · P0 |
 | 임베딩 | Snowflake arctic-embed-l-v2.0 (공식 int8 ONNX, 약 570MB) | 문장 → 1,024차원 → 앞 256차원(MRL) → L2 = T 블록 | 규격 `text_block` | 규격 |
-| 임베딩 | TypeScript `vector-embedder` + Node.js LTS + onnxruntime-node | CRM 과 인코더가 같은 이미지로 실행하는 임베더(배치 1) | Q9 · Q10, §3 R5 | 결정 · P0 |
-| 임베딩 | 토크나이저 라이브러리 (TypeScript) | Python 참조와 토큰 id 가 100% 같은 것으로 하나만 고정 | AC-18 | P0 선정 |
-| 전송 | RabbitMQ | X2·X3 요청·응답, release 라우팅, DLQ, 지연 재시도 | §3 R3 · Q8 | 결정 · P0, P4 에 3대 클러스터 |
-| 전송 | aio-pika (Python) · amqplib (TypeScript) | 브로커 클라이언트 | §3 R3 | 결정 · P0 |
+| 임베딩 | 동일 인코딩 코어 (인코더 패키지 · 현재 토크나이저 포함) | CRM 과 인코더가 같은 코어·같은 이미지로 임베딩(배치 1) | §3 D5 · R5 · R6 | 결정 · P0 |
+| 전송 | RabbitMQ | X2·X3 요청·응답, 번역 요청·응답, release 라우팅, DLQ, 지연 재시도 | §3 R3 · D5 | 결정 · P0, P4 에 3대 클러스터 |
 | 전송 | outbox · claim-check | 브로커가 멈춰도 유실 없음, 고객 원문은 브로커에 남지 않음 | §3 R3 | 결정 · P1 |
-| 검색·저장 | PostgreSQL + pgvector | lot 400 halfvec 와 HNSW 로 후보, 576 가중합으로 재정렬 | 규격 §10.5 · `vector.scoring` | 규격 |
+| 검색·저장 | PostgreSQL + pgvector | lot 400 halfvec 와 HNSW 로 후보, 576 가중합으로 재정렬 | 규격 §10.5 · §3 D5 | 규격 |
 | 검색·저장 | 노드 표 + 재귀 CTE | W > D > I > C > O 그래프(별도 그래프 DB 없음) | 규격 `graph.principle`, §2.6 | 규격 |
-| 검색·저장 | PostGraphile | 정규화 원장을 읽는 API | 규격 결정 기록(벡터북 밖 문서) | 규격 |
-| 데이터 | 수집기 → 인코더(TypeScript) → 정규화 원장 | 경매 데이터 수집·정규화. 희망가·자사 낙찰 여부·실거래가 종류도 수집(Q17, §8.7) | 규격 §17 · Q17 | 규격 + 추가 칸 |
-| LLM | Claude API (`claude-opus-5-5`) | 문의 파싱, 아랍어·러시아어 등 → 영어 번역 | Q3 · Q12 | 파싱 구현됨, 번역 P3 |
-| 채널 | SMTP · IMAP(또는 수신 웹훅), WhatsApp Business Cloud API, HTTPS 웹 폼 | X1 수신, X4 발송 | §3 R3 | 결정 · P1 |
+| 검색·저장 | PostGraphile | 정규화 원장을 읽는 API — CRM 의 lot·노드 조회(X5) | 규격 결정 기록 · §3 R6 | 규격 |
+| 저장 | PostgreSQL (CRM 전용 인스턴스) | CRM 원장·outbox·고객 벡터(`release_id` 포함)·관리 이력 | §3 D5 | 결정 · P1 전 |
+| 데이터 | 수집기 → 인코더 → 정규화 원장 | 경매 데이터 수집·정규화. 희망가·자사 낙찰 여부·실거래가 종류도 수집 | 규격 §17 · Q17 · §8.7 | 규격 + 추가 칸 |
+| LLM | Claude API (`claude-opus-5-5`, 회사 현재 계정) | 문의 파싱(직접 호출), 문자열 번역(번역 worker) | Q3 · Q12 · §3 D5 | 파싱 구현됨, 번역 P3 |
+| LLM | MCP — 번역 worker 의 로컬 MCP 클라이언트 + 용어집 MCP 서버 | 코드북 별칭 사전·모델명을 도구로 붙여 차종 이름을 일관되게 번역. 요청·응답은 RabbitMQ | §3 D5 · §8.8 | 결정 · P3 |
+| 채널 | WhatsApp Business Platform · Meta Business Suite(Messenger · Instagram 메시지 API) · HTML 웹 폼 | X1 수신(웹훅, 서명 검증), X4 발송(채널 정책 FR-6.10) | §3 D5 | 결정 · P1 |
 | 운영 | 관리 화면 | 가산 비율 설정·변경 이력 | FR-6.8 | 구현됨 |
-| 운영 | 관측 대시보드 | §9 관측 지표 | §9 | 14.4 |
+| 운영 | Cloud Monitoring | §9 관측 지표 대시보드·경보 | §3 D5 | 결정 · P4 |
+| 언어 | TypeScript (전체 전환) | CRM 운영 코드를 인코더와 같은 언어로 | §3 R7 | 검토 · Q19 |
 
-### 14.4 구현 단계에서 고를 것
+### 14.4 구현 선택 — 결정됨 (v1.1)
 
-요구사항은 확정되었고, 아래는 구현 방법의 선택입니다.
-
-| 요소 | 후보 | 권장 | 시점 |
-| --- | --- | --- | --- |
-| CRM 운영 저장소 | JSON 파일(현재) · PostgreSQL | PostgreSQL (CRM 전용 인스턴스) — 트랜잭션 outbox(FR-6.6)와 원장 보관에 트랜잭션이 필요 | P1 전 |
-| 토크나이저 라이브러리 | transformers.js 토크나이저 · Rust 코어 HF tokenizers 의 Node 바인딩 | AC-18 시험 결과로 | P0 |
-| 서명 방식 | 클라우드 KMS 비대칭 키 · 오프라인 보관 키 | 인코더 담당이 정함 | P0 |
-| 관측 도구 | Cloud Monitoring · Prometheus + Grafana | GCP 를 쓰므로 Cloud Monitoring 부터 | P4 |
+| 요소 | 결정 |
+| --- | --- |
+| CRM 운영 저장소 | PostgreSQL (CRM 전용 인스턴스) |
+| 토크나이저 | 현재 인코더의 인코딩(토크나이저) 그대로 — 별도 선정 없음 |
+| 서명 방식 | 인코더 담당이 정함 |
+| 모니터링 | Cloud Monitoring |
 
 ## 부록 A. 용어
 
@@ -943,6 +1048,10 @@ flowchart LR
 | 유찰 · 희망가 | 경매에서 팔리지 않음 · 출품자가 원하는 값 |
 | 실거래가 | 경매 밖 실제 거래 기록 — 매입가 또는 판매가(§3 D4) |
 | 자사 매입 · 판매 완료 | 경매 밖에서 자사가 사들인 재고(매입가 기준으로 제시) · 이미 팔린 차(제시하지 않음) |
+| 동일 인코딩 코어 | AUTO AUCTION ANALYSIS 인코더의 인코딩 코어(토크나이저 포함) — CRM 이 그대로 씀(§3 D5) |
+| 가중 공간 · 고객 블록 | 576 벡터를 블록마다 정규화하고 w_b 를 곱한 공간(k-means 용) · 576 배치 밖에 두는 CRM 고객 속성 벡터(§3 R6) |
+| MCP | Model Context Protocol — LLM 에 도구·데이터를 붙이는 표준. 번역 worker 의 용어집 연결에 씀(§8.8) |
+| Meta Business Suite | Meta 의 Facebook·Instagram 비즈니스 관리 도구. 연동은 같은 Meta 앱의 Messenger·Instagram 메시지 API 로 |
 | parent 간선 | 하위 노드 → 상위 노드 외래키. 6.0 에서는 W ← D ← I ← C ← O ← lot 의 나무(§2.6) |
 
 ## 부록 B. 규격 근거 위치
