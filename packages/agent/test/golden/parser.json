@@ -333,7 +333,7 @@
    "budget_min": null,
    "budget_max": 14000,
    "currency": "USD",
-   "mileage_max": null,
+   "mileage_max": 100000,
    "fuels": [
     "diesel"
    ],

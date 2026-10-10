@@ -130,9 +130,62 @@ describe("rule parser number tables (PRD §3 D8)", () => {
     expect(parse("2017-2020 1500만원")).toMatchObject({ year_min: 2017, year_max: 2020, budget_max: 15_000_000 });
   });
 
+  it("keeps both bounds when each carries a currency or words follow the range", () => {
+    expect(parse("budget $8,000 to $12,000, Aqaba")).toMatchObject({ budget_min: 8000, budget_max: 12_000, currency: "USD" });
+    expect(parse("budget USD 8000 to USD 10000")).toMatchObject({ budget_min: 8000, budget_max: 10_000, currency: "USD" });
+    expect(parse("budget $10,000-15,000, Sonata 2018")).toMatchObject({ budget_min: 10_000, budget_max: 15_000, year_min: 2018, year_max: 2018 });
+    expect(parse("budget $8,000 to 12,000, Elantra")).toMatchObject({ budget_min: 8000, budget_max: 12_000 });
+    expect(parse("$10,000-15,000 km")).toMatchObject({ budget_min: null, budget_max: 10_000, mileage_max: 15_000 }); // a unit ends the range
+    expect(parse("예산 1500만원 - 2019년식")).toMatchObject({ budget_min: null, budget_max: 15_000_000, year_min: 2019 }); // a year, not a bound
+    expect(parse("예산 1500만원 - 2019 model")).toMatchObject({ budget_min: null, budget_max: 15_000_000, year_min: 2019 });
+  });
+
   it("never reads a mileage or a quantity as a model year", () => {
     expect(parse("Sorento 2019, 2000 km only")).toMatchObject({ year_min: 2019, year_max: 2019, mileage_max: 2000 });
     expect(parse("tucson 2020 3대")).toMatchObject({ year_min: 2020, year_max: 2020, quantity: 3 });
+  });
+
+  it("reads a number after a mileage cue as mileage, never as money", () => {
+    expect(parse("주행 3만 이하 예산 1800만원")).toMatchObject({ mileage_max: 30_000, budget_min: null, budget_max: 18_000_000 });
+    expect(parse("주행 5만 미만")).toMatchObject({ mileage_max: 50_000, budget_min: null, budget_max: null });
+    expect(parse("주행거리 8만 미만 1500만원")).toMatchObject({ mileage_max: 80_000, budget_max: 15_000_000 });
+    expect(parse("주행 5만 1500만원")).toMatchObject({ mileage_max: 50_000, budget_max: 15_000_000 });
+    expect(parse("주행 30000 이하").mileage_max).toBe(30_000);
+    expect(parse("Elantra 2017-2019, mileage under 100k, budget $8k")).toMatchObject({
+      year_min: 2017, year_max: 2019, mileage_max: 100_000, budget_min: null, budget_max: 8000, currency: "USD",
+    });
+    expect(parse("odometer 85,000 2018 K5")).toMatchObject({ mileage_max: 85_000, year_min: 2018 });
+  });
+
+  it("reads miles, км and тыс as mileage units", () => {
+    expect(parse("Elantra 2019 under 100k miles")).toMatchObject({ mileage_max: 160_934, budget_min: null, budget_max: null });
+    expect(parse("mileage under 120,000 km, budget 8k")).toMatchObject({ mileage_max: 120_000, budget_max: 8000 });
+    expect(parse("пробег до 150000 км").mileage_max).toBe(150_000);
+    expect(parse("100 тыс км").mileage_max).toBe(100_000);
+    expect(parse("Sonata 2019 midsize").mileage_max).toBeNull(); // "mi" only as a word
+  });
+
+  it("keeps amounts, years and small numbers after a mileage cue out of the mileage", () => {
+    expect(parse("주행 1500만원")).toMatchObject({ mileage_max: null, budget_max: 15_000_000 });
+    expect(parse("low mileage 2019 Sorento")).toMatchObject({ mileage_max: null, year_min: 2019, year_max: 2019 });
+    expect(parse("low mileage 2.0 diesel Sonata").mileage_max).toBeNull();
+    expect(parse("Sorento 2019 run 2대")).toMatchObject({ mileage_max: null, quantity: 2 });
+    expect(parse("4wd driven 2019").mileage_max).toBeNull();
+  });
+
+  it("does not read 원하다 after a number as the currency 원", () => {
+    for (const t of ["아이오닉5 원합니다", "아이오닉 5 원해요", "GV80 3.0 원합니다", "K5 원할때"]) expect(parse(t).budget_max, t).toBeNull();
+    expect(parse("EV6 원합니다 2022년식")).toMatchObject({ budget_max: null, year_min: 2022, year_max: 2022 });
+    expect(parse("G80 원합니다 예산 4000만원")).toMatchObject({ budget_min: null, budget_max: 40_000_000 });
+    expect(parse("주행 5만 원합니다")).toMatchObject({ mileage_max: 50_000, budget_max: null });
+    expect(parse("50k won").budget_max).toBeNull(); // a won amount under 100,000 is no car budget
+    expect(parse("5만원").budget_max).toBe(50_000);
+  });
+
+  it("keeps 원 glued to a number or followed by other words", () => {
+    expect(parse("예산3000만원").budget_max).toBe(30_000_000);
+    expect(parse("15000000원이하").budget_max).toBe(15_000_000);
+    expect(parse("2천만원한도").budget_max).toBe(20_000_000);
   });
 
   it("uses the position of the year itself for the 이상 / 이하 words", () => {
@@ -159,6 +212,29 @@ describe("rule parser number tables (PRD §3 D8)", () => {
     expect(parse("Sorento 150\u00a0000 km").mileage_max).toBe(150_000); // no-break space
     expect(parse("Sorento \u0661\u0665\u0660\u066c\u0660\u0660\u0660 km").mileage_max).toBe(150_000); // Arabic-Indic digits
     expect(parse("예산 1\u066b5억").budget_max).toBe(150_000_000); // Arabic decimal separator
+  });
+
+  it("reads dot- and space-grouped thousands next to a currency or a distance unit", () => {
+    expect(parse("Palisade 2020-2022 mileage less than 100.000 km, budget 25k USD")).toMatchObject({
+      year_min: 2020, year_max: 2022, mileage_max: 100_000, budget_max: 25_000, currency: "USD",
+    });
+    expect(parse("below USD 8.500")).toMatchObject({ budget_max: 8500, currency: "USD" });
+    expect(parse("Tucson 2019 budget 12.000 USD")).toMatchObject({ year_min: 2019, budget_max: 12_000, currency: "USD" });
+    expect(parse("budget $7 000")).toMatchObject({ budget_max: 7000, currency: "USD" });
+    expect(parse("Porter 2 2019 diesel, budget $7 000")).toMatchObject({ year_min: 2019, budget_max: 7000 });
+    expect(parse("budget 9 500 usd")).toMatchObject({ budget_max: 9500, currency: "USD" });
+    expect(parse("Porter 2 150 000 km").mileage_max).toBe(150_000); // a single leading digit stays apart
+    expect(parse("K5 300 000 km").mileage_max).toBe(300_000);
+    expect(parse("пробег до 150 000 км").mileage_max).toBe(150_000);
+  });
+
+  it("keeps decimals before a multiplier and numbers without a unit apart", () => {
+    expect(parse("budget USD 8.5k")).toMatchObject({ budget_max: 8500, currency: "USD" });
+    expect(parse("1.5 million won").budget_max).toBe(1_500_000);
+    expect(parse("Sonata 2018 1.500 million won").budget_max).toBe(1_500_000);
+    expect(parse("Sonata 2.0 2019")).toMatchObject({ year_min: 2019, year_max: 2019, budget_max: null, mileage_max: null });
+    expect(parse("Sorento 2019 300만원")).toMatchObject({ year_min: 2019, budget_max: 3_000_000 });
+    expect(parse("Sorento 2019 120 000 km 2 units")).toMatchObject({ year_min: 2019, mileage_max: 120_000, quantity: 2 });
   });
 
   it("does not read a number from the middle of another one, and drops zero values", () => {

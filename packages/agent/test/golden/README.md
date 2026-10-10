@@ -23,5 +23,6 @@ the expected behaviour and are edited here, with each intended change listed bel
 | 2026-10-10 | `parser.json` | `Kia 😀 2019-2021 ٢٥٠٠만원 150٬000 km` | `mileage_max` 0 → 150000 | Separator filter: Arabic thousands separator (PRD §3 D8) |
 | 2026-10-10 | `money.json` | all 11 | EUR `1,234 EUR` → `€1,234` | Customer quotes in EUR (PRD Q24, §3 D11) |
 | 2026-10-10 | `parser.json` | `Нужен Sorento дизель 2019+ …` | `fuels` [] → [diesel] | Cyrillic fuel, transmission, make and model aliases |
+| 2026-10-10 | `parser.json` | `Нужен Sorento дизель 2019+ …` | `mileage_max` null → 100000 | Space-grouped thousands next to a unit (`100 000`) and the км unit |
 
 `parser.json` was re-serialised by TypeScript, so whole-number floats such as `25000000.0` now read `25000000`; the values are unchanged.
