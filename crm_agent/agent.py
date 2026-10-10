@@ -36,6 +36,7 @@ from .profiling import ProfilingEngine
 from .storage import Workspace
 from .targeting import Dispatcher, OutboxDispatcher, TargetingEngine
 from .utils import new_id, utcnow
+from .vectorbook import Block, BookCallResult, CallMode, Evidence, VectorBook, VectorBookEngine, same_clustering, staleness
 from .vectorize import FeatureSpace
 
 MAX_STORED_RESULTS = 500
@@ -67,6 +68,7 @@ class CRMAgent:
         self.state: AgentState = self.ws.load_state()
         self.space: FeatureSpace | None = FeatureSpace.from_dict(self.state.feature_space) if self.state.feature_space else None
         self.parser = InquiryParser(use_llm=self.config.use_llm, model=self.config.llm_model, client=llm_client)
+        self._vectorbook: VectorBook | None = self.ws.load_vectorbook()
 
     # ------------------------------------------------------------------ utils
     @property
@@ -92,6 +94,8 @@ class CRMAgent:
         self.ws.save_feedback(self.feedback_events)
         self.ws.save_state(self.state)
         self.ws.save_config(self.config)
+        if self._vectorbook is not None:
+            self.ws.save_vectorbook(self._vectorbook)
 
     def _ensure_space(self, *, refit: bool = False) -> FeatureSpace:
         if not self.vehicles:
@@ -289,10 +293,15 @@ class CRMAgent:
             self.match()
         results = self.target_pending(dispatch=dispatch)
         report = self.report()
+        book_rebuilt = False
+        if self._vectorbook is not None and self.vectorbook_staleness():
+            self.cluster_vectorize()
+            book_rebuilt = True
         if save:
             self.save()
         return {
             "reclustered": reclustered,
+            "vectorbook_rebuilt": book_rebuilt,
             "recluster_reasons": reasons if (force_recluster or needs) else [],
             "customer_clusters": self.state.customer_clusters.k if self.state.customer_clusters else 0,
             "vehicle_clusters": self.state.vehicle_clusters.k if self.state.vehicle_clusters else 0,
@@ -304,6 +313,139 @@ class CRMAgent:
             "needs_recluster_next": report.needs_recluster,
             "recommendations": report.recommendations,
         }
+
+    # ============================================ 주요 메서드 (main methods)
+    @property
+    def vectorbook(self) -> VectorBook | None:
+        return self._vectorbook
+
+    def vectorbook_staleness(self) -> list[str]:
+        if self._vectorbook is None:
+            return ["no vector book yet"]
+        return staleness(self._vectorbook, current_space=self.space, vehicle_clusters=self.state.vehicle_clusters, vehicles=self.vehicles)
+
+    def _book(self, *, build_if_missing: bool) -> VectorBook:
+        if self._vectorbook is None:
+            if not build_if_missing:
+                raise RuntimeError("no vector book yet - run cluster_vectorize() (crm-agent book build) first")
+            self.cluster_vectorize()
+        assert self._vectorbook is not None
+        return self._vectorbook
+
+    def cluster_vectorize(self, *, reanalyze: bool = False, k: int | None = None) -> VectorBook:
+        """주요 메서드 1: CLUSTER VECTORIZATION > AUTO AUCTION ANALYSIS > 벡터북 (근거 데이터 호출 가능).
+
+        Uses the current auction analysis (runs it first when missing or when ``reanalyze``)
+        and registers every vehicle cluster as a C block and every clustered lot as an A block.
+        """
+        if reanalyze or self.state.vehicle_clusters is None:
+            self.analyze_auction(k=k)
+        assert self.state.vehicle_clusters is not None
+        self._vectorbook = VectorBookEngine(self.config).build(self._ensure_space(), self.state.vehicle_clusters, self.vehicles_by_id, now=self.now)
+        return self._vectorbook
+
+    def call_evidence(self, block_id: str, *, live: bool = True) -> Evidence:
+        """주요 메서드 1: 벡터북 근거 데이터 호출 for a C, A or T block."""
+        book = self._book(build_if_missing=False)
+        return VectorBookEngine(self.config).evidence(book, block_id, vehicles_by_id=self.vehicles_by_id if live else None)
+
+    def to_t_block(
+        self,
+        *,
+        inquiry: Inquiry | None = None,
+        inquiry_id: str | None = None,
+        text: str | None = None,
+        record: dict[str, Any] | None = None,
+        customer_id: str | None = None,
+        register: bool = False,
+        persist: bool = True,
+    ) -> Block:
+        """주요 메서드 2 (step 1): CRM 입력 데이터 > 벡터북 T블록 변환.
+
+        CRM input is one of: an ``Inquiry``, an ``inquiry_id``, free ``text`` (needs
+        ``customer_id``), a raw ``record`` dict with inquiry fields, or only a
+        ``customer_id`` (the customer's profile becomes the T block). ``register``
+        also stores text/record input as a new inquiry; by default the CRM inquiry
+        list is left untouched.
+        """
+        book = self._book(build_if_missing=True)
+        source: str
+        if inquiry_id is not None:
+            found = [q for q in self.inquiries if q.inquiry_id == inquiry_id]
+            if not found:
+                raise KeyError(inquiry_id)
+            inquiry, source = found[0], "inquiry"
+        elif inquiry is not None:
+            source = "inquiry"
+        elif text is not None:
+            if not customer_id:
+                raise ValueError("free-text CRM input needs customer_id")
+            inquiry, source = self.parser.parse(text, customer_id, now=self.now, currency=self.config.currency), "text"
+        elif record is not None:
+            data = dict(record)
+            data.setdefault("customer_id", customer_id)
+            data.setdefault("inquiry_id", new_id("Q"))
+            data.setdefault("created_at", self.now)
+            data.setdefault("currency", self.config.currency)
+            data.setdefault("source", "record")
+            if not data.get("customer_id"):
+                raise ValueError("CRM record needs customer_id")
+            inquiry, source = Inquiry.model_validate(data), "record"
+        elif customer_id is not None:
+            source = "profile"
+        else:
+            raise ValueError("no CRM input: pass inquiry, inquiry_id, text, record or customer_id")
+        cid = inquiry.customer_id if inquiry is not None else customer_id
+        assert cid is not None
+        if register and inquiry is not None and source in ("text", "record"):
+            self.add_inquiry(inquiry)
+        t = VectorBookEngine(self.config).to_t_block(
+            book,
+            source=source,  # type: ignore[arg-type]
+            customer_id=cid,
+            inquiry=inquiry,
+            text=text,
+            record=record,
+            profile=self.state.profiles.get(cid),
+            current_space=self.space,
+            now=self.now,
+        )
+        if persist:
+            book.t_blocks.append(t)
+            overflow = len(book.t_blocks) - max(0, self.config.book_max_t_blocks)
+            if overflow > 0:
+                del book.t_blocks[:overflow]
+        return t
+
+    def call_blocks(self, t_block: Block | str, *, mode: CallMode = "auto", top: int = 3) -> BookCallResult:
+        """주요 메서드 2 (step 2): AUTO AUCTION ANALYSIS 유사도 블록 그룹 또는 CLUSTER 호출."""
+        book = self._book(build_if_missing=False)
+        t = book.block(t_block) if isinstance(t_block, str) else t_block
+        cid = t.evidence.get("customer_id")
+        profile = self.state.profiles.get(cid) if cid else None
+        # learned affinity is keyed by cluster ids, which only line up with the live analysis run
+        affinity = self.state.affinity_adjust if same_clustering(book, self.state.vehicle_clusters) else None
+        result = VectorBookEngine(self.config).call(
+            book,
+            t,
+            mode=mode,
+            top=top,
+            vehicles_by_id=self.vehicles_by_id,
+            affinity_adjust=affinity,
+            customer_cluster_id=profile.cluster_id if profile is not None else None,
+            now=self.now,
+        )
+        stale = self.vectorbook_staleness()
+        result.stale = bool(stale)
+        result.warnings.extend(stale + list(t.evidence.get("notes") or []))
+        return result
+
+    def crm_call(self, *, mode: CallMode = "auto", top: int = 3, rebuild_if_stale: bool = False, **crm_input: Any) -> BookCallResult:
+        """주요 메서드 2 end to end: CRM input → T block → similarity block group or cluster call."""
+        if self._vectorbook is None or (rebuild_if_stale and self.vectorbook_staleness()):
+            self.cluster_vectorize()
+        t = self.to_t_block(**crm_input)
+        return self.call_blocks(t, mode=mode, top=top)
 
     # --------------------------------------------------------- VECTOR GRAPH
     def vector_graph(self, *, similar_k: int = 5):
@@ -329,6 +471,11 @@ class CRMAgent:
             "matched": self.state.match_report is not None,
             "dispatches": len(self.state.dispatches),
             "feature_weights": dict(self.space.weights) if self.space else None,
+            "vectorbook": (
+                {"book_id": self._vectorbook.book_id, "blocks": self._vectorbook.counts(), "dim": self._vectorbook.dim, "stale": self.vectorbook_staleness()}
+                if self._vectorbook is not None
+                else None
+            ),
             "counters": dict(self.state.counters),
             "updated_at": self.state.updated_at.isoformat() if self.state.updated_at else None,
         }

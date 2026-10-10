@@ -320,6 +320,116 @@ def cmd_graph_push(agent: CRMAgent, args: argparse.Namespace) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- #
+# 주요 메서드: Vector Book
+# --------------------------------------------------------------------------- #
+def cmd_book_build(agent: CRMAgent, args: argparse.Namespace) -> int:
+    book = agent.cluster_vectorize(reanalyze=args.reanalyze, k=args.k)
+    agent.save()
+    if args.json:
+        print(_dump({"book_id": book.book_id, "blocks": book.counts(), "dim": book.dim, "space_id": book.space_id, "analysis": book.analysis}))
+        return 0
+    n = book.counts()
+    print(f"[주요 메서드 1] CLUSTER VECTORIZATION > AUTO AUCTION ANALYSIS > vector book {book.book_id}")
+    print(f"  {n['C']} C blocks (clusters), {n['A']} A blocks (lots), dim={book.dim}, space={book.space_id}")
+    for c in book.c_blocks():
+        reps = ", ".join(r["vehicle_id"] for r in c.evidence.get("representatives", []))
+        print(f"  {c.block_id}  {len(c.member_ids):>3} lots  {c.label}  (closest to centroid: {reps})")
+    print("  call evidence with: crm-agent book evidence <block_id>")
+    return 0
+
+
+def cmd_book_status(agent: CRMAgent, args: argparse.Namespace) -> int:
+    book = agent.vectorbook
+    if book is None:
+        print(_dump({"vectorbook": None, "hint": "crm-agent book build"}))
+        return 0
+    print(_dump({"book_id": book.book_id, "created_at": book.created_at, "blocks": book.counts(), "dim": book.dim,
+                 "space_id": book.space_id, "analysis": book.analysis, "stale": agent.vectorbook_staleness()}))
+    return 0
+
+
+def cmd_book_blocks(agent: CRMAgent, args: argparse.Namespace) -> int:
+    book = agent.vectorbook
+    if book is None:
+        print("no vector book yet - run `crm-agent book build`", file=sys.stderr)
+        return 2
+    blocks = [*book.blocks.values(), *book.t_blocks]
+    if args.kind:
+        blocks = [b for b in blocks if b.kind == args.kind]
+    rows = [{"block_id": b.block_id, "kind": b.kind, "label": b.label, "cluster_block_id": b.cluster_block_id,
+             "members": len(b.member_ids) if b.kind == "C" else None} for b in blocks[: args.limit]]
+    if args.json:
+        print(_dump(rows))
+    else:
+        for r in rows:
+            extra = f"  members={r['members']}" if r["members"] is not None else (f"  in {r['cluster_block_id']}" if r["cluster_block_id"] else "")
+            print(f"  {r['block_id']:<28} {r['kind']}  {r['label']}{extra}")
+    return 0
+
+
+def cmd_book_evidence(agent: CRMAgent, args: argparse.Namespace) -> int:
+    try:
+        ev = agent.call_evidence(args.block_id, live=not args.snapshot)
+    except (KeyError, RuntimeError) as exc:
+        print(str(exc).strip("'\""), file=sys.stderr)
+        return 2
+    if args.json:
+        print(_dump(ev))
+        return 0
+    print(f"[근거 데이터] {ev.block_id} ({ev.kind}) {ev.label}")
+    print(f"  provenance: {json.dumps(_jsonable(ev.provenance), ensure_ascii=False, default=str)}")
+    if ev.kind == "C":
+        s = ev.summary
+        print(f"  {s.get('size')} lots, price {fmt_money(s.get('price_min'))}~{fmt_money(s.get('price_max'))} (median {fmt_money(s.get('price_median'))}), years {s.get('year_min')}-{s.get('year_max')}")
+        print(f"  models: {s.get('top_models')}")
+        if ev.live:
+            print(f"  live: {ev.live['available']}/{ev.live['members']} available {ev.live['status_counts']}")
+        print("  closest to centroid: " + ", ".join(f"{r['vehicle_id']} ({r['similarity']:.3f})" for r in ev.related))
+    elif ev.kind == "A":
+        print(f"  cluster {ev.summary['cluster_block_id']} · centroid similarity {ev.summary['centroid_similarity']:.3f}" + (f" · live status {ev.live['status']}" if ev.live else ""))
+    else:
+        print(f"  source {ev.summary.get('source')} · customer {ev.summary.get('customer_id')} · profile blended: {ev.summary.get('profile_used')}")
+    for r in ev.records[: args.limit]:
+        if ev.kind in ("C", "A"):
+            live = f" [{r['live_status']}]" if "live_status" in r else ""
+            print(f"    {r['vehicle_id']} {r['year']} {r['make']} {r['model']} {fmt_money(r['price'], r.get('currency', 'KRW'))} {r['mileage_km']:,.0f} km · {r.get('auction_house') or '-'} lot {r.get('lot_no') or '-'}{live}")
+        else:
+            print("    " + _dump(r).replace("\n", "\n    "))
+    return 0
+
+
+def cmd_book_call(agent: CRMAgent, args: argparse.Namespace) -> int:
+    record = json.loads(args.record) if args.record else None
+    if not (args.inquiry_id or args.text or record or args.customer):
+        print("book call needs --inquiry-id, --customer [--text], or --record", file=sys.stderr)
+        return 2
+    try:
+        result = agent.crm_call(mode=args.mode, top=args.top, rebuild_if_stale=args.rebuild_if_stale,
+                                inquiry_id=args.inquiry_id, text=args.text, record=record, customer_id=args.customer, register=args.register)
+    except (KeyError, ValueError) as exc:
+        print(f"book call failed: {exc}", file=sys.stderr)
+        return 2
+    agent.save()
+    if args.json:
+        print(_dump(result))
+        return 0
+    t = agent.vectorbook.block(result.t_block_id) if agent.vectorbook else None
+    print(f"[주요 메서드 2] CRM input > T block {result.t_block_id}" + (f" ({t.label})" if t else ""))
+    print(f"  {result.mode_used.upper()} ({result.mode_requested} requested): {result.reason}")
+    for g in result.groups:
+        print(f"  group {g.cluster_block_id} {g.label}  size={g.size} best={g.best_similarity:.3f} mean={g.mean_similarity:.3f}")
+        for h in g.hits:
+            print(f"    {h.block_id:<12} {h.label} {fmt_money(h.price, h.currency)} sim={h.similarity:.3f}")
+    for c in result.clusters:
+        bonus = f" (+{c.affinity_bonus:.2f} learned)" if c.affinity_bonus else ""
+        print(f"  cluster {c.block_id} {c.label}  sim={c.similarity:.3f}{bonus}  eligible {c.eligible}/{c.size}  price {fmt_money(c.price_min)}~{fmt_money(c.price_max)}")
+    for w in result.warnings:
+        print(f"  warn {w}")
+    print("  evidence: crm-agent book evidence <block_id>")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="crm-agent", description="CRM agent: profiling, matching, targeting & searching, feedback loop")
     p.add_argument("-w", "--workspace", default=str(DEFAULT_WORKSPACE), help="workspace directory (default: data/workspace)")
@@ -413,6 +523,33 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--replace", action="store_true", help="delete existing nodes of schema labels first (snapshot load)")
     s.add_argument("--batch-size", type=int, default=500)
     s.set_defaults(func=cmd_graph_push)
+
+    b = sub.add_parser("book", help="주요 메서드: vector book (cluster vectorization, evidence, CRM T-block calls)")
+    bsub = b.add_subparsers(dest="book_command", required=True)
+    s = bsub.add_parser("build", help="주요 메서드 1: CLUSTER VECTORIZATION > AUTO AUCTION ANALYSIS > vector book")
+    s.add_argument("--reanalyze", action="store_true", help="re-run the auction analysis first")
+    s.add_argument("-k", type=int, default=None)
+    s.set_defaults(func=cmd_book_build)
+    bsub.add_parser("status", help="vector book summary and staleness").set_defaults(func=cmd_book_status)
+    s = bsub.add_parser("blocks", help="list blocks")
+    s.add_argument("--kind", choices=["C", "A", "T"])
+    s.add_argument("--limit", type=int, default=200)
+    s.set_defaults(func=cmd_book_blocks)
+    s = bsub.add_parser("evidence", help="주요 메서드 1: call the evidence (근거 데이터) of a block")
+    s.add_argument("block_id")
+    s.add_argument("--snapshot", action="store_true", help="evidence as recorded, without live lot status")
+    s.add_argument("--limit", type=int, default=20, help="records to print")
+    s.set_defaults(func=cmd_book_evidence)
+    s = bsub.add_parser("call", help="주요 메서드 2: CRM input > T block > similarity block group or cluster call")
+    s.add_argument("--inquiry-id")
+    s.add_argument("--customer")
+    s.add_argument("--text", help="free-text CRM input (needs --customer)")
+    s.add_argument("--record", help="raw CRM record as JSON, e.g. '{\"body_types\": [\"van\"], \"budget_max\": 15000000}'")
+    s.add_argument("--mode", choices=["auto", "group", "cluster"], default="auto")
+    s.add_argument("--top", type=int, default=3)
+    s.add_argument("--register", action="store_true", help="also store text/record input as a new inquiry")
+    s.add_argument("--rebuild-if-stale", action="store_true")
+    s.set_defaults(func=cmd_book_call)
     return p
 
 

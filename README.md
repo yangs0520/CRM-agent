@@ -28,6 +28,7 @@
 | **3. TARGETING & SEARCHING** | 문의 입력 → VECTORIZATION → 차량 cluster SEARCH → 고객 cluster 로 출력 전송 | `crm_agent/targeting.py` | `TargetingResult` (검색된 cluster, 차량 ranking, 사유), `Dispatch` (outbox) |
 | **4. FEEDBACK LOOP 관리** | 결과 → profile / affinity / 가중치 갱신, 재클러스터링 트리거, 지표 | `crm_agent/feedback.py` | `FeedbackReport` (전환율, precision@k, 추천 액션) |
 | 공통 | 벡터 공간 / 클러스터링 / 오케스트레이션 | `vectorize.py`, `clustering.py`, `agent.py` | `FeatureSpace`, spherical k-means, `CRMAgent` |
+| **주요 메서드 1·2** | 벡터북: 클러스터 벡터화·근거 데이터 호출, CRM 입력 → T블록 → 유사도 블록 그룹 / CLUSTER 호출 | `crm_agent/vectorbook.py` | `VectorBook` (C·A·T 블록), `Evidence`, `BookCallResult` |
 | **VECTOR GRAPH** | METHOD 1~4 를 하나의 벡터 그래프로 | `crm_agent/graph/` | 스키마(노드 10 · 관계 18 · 벡터 인덱스 6), 검증, JSONL 내보내기, Neo4j DDL·적재 |
 
 ## 설치
@@ -86,6 +87,50 @@ print(agent.report().recommendations)
 agent.save()
 ```
 
+## 주요 메서드 (벡터북)
+
+```
+주요 메서드 1  CLUSTER VECTORIZATION > AUTO AUCTION ANALYSIS > 벡터북 근거 데이터 호출
+               cluster_vectorize()  →  C 블록(차량 클러스터) + A 블록(경매 차량)  →  call_evidence(block_id)
+주요 메서드 2  CRM 입력 데이터 > 벡터북 T블록 변환 > AUTO AUCTION ANALYSIS 유사도 블록 그룹 또는 CLUSTER 호출
+               to_t_block(...)  →  T 블록  →  call_blocks(t, mode="auto" | "group" | "cluster")
+               crm_call(...) 은 두 단계를 한 번에 실행합니다.
+```
+
+벡터북(`crm_agent/vectorbook.py`, 워크스페이스의 `vectorbook.json`)은 블록 단위 벡터 저장소입니다. 모든 블록은 벡터와 함께 근거 데이터를 가지며, 블록 ID 로 언제든 호출할 수 있습니다.
+
+| 블록 | 만드는 곳 | 벡터 | 근거 데이터 |
+| --- | --- | --- | --- |
+| C (`C-02`) | AUTO AUCTION ANALYSIS 의 차량 클러스터 | 단위 centroid | 클러스터 통계(가격·연식·주행·모델), 멤버 차량, centroid 에 가장 가까운 대표 차량, 분석 실행 이력(provenance) |
+| A (`A-V0009`) | 클러스터에 속한 경매 차량 | `FeatureSpace.transform_vehicle` | 차량 스냅샷, 소속 C 블록, centroid 유사도. 호출 시 현재 판매 상태를 함께 반환 |
+| T (`T-…`) | CRM 입력: 문의 ID, 자유 텍스트, CRM 레코드(JSON), 또는 고객 ID 만(프로파일) | 문의 벡터 + 고객 프로파일 혼합 (METHOD 3 와 같은 query) | CRM 원본 입력, 파싱 결과, 프로파일 사용 여부·소속 고객 클러스터 |
+
+"T블록" 은 CRM 입력을 벡터북 좌표로 옮긴 질의(Target) 블록으로 구현했습니다.
+
+호출 방식 (주요 메서드 2):
+
+* `group` 은 유사도 블록 그룹을 반환합니다. 유사도가 `book_group_min_similarity`(기본 0.6) 이상이고, 지금 판매 가능하며, 문의의 하드 제약(예산·연식·주행·브랜드·차종·연료)을 만족하는 A 블록을 소속 C 블록별로 묶습니다.
+* `cluster` 는 centroid 유사도 순으로 C 블록을 반환합니다. METHOD 4 가 학습한 affinity 가산점과, 각 클러스터에서 조건을 만족하는 차량 수(`eligible`)를 함께 보여줍니다.
+* `auto`(기본)는 상위 그룹의 A 블록이 `book_group_min_blocks`(기본 2) 개 이상이면 group 을, 아니면 cluster 호출로 대체하고 그 이유를 `reason` 에 남깁니다.
+
+벡터북은 자신이 만들어진 FeatureSpace 를 함께 저장하므로 T 블록은 항상 같은 좌표계에서 비교됩니다. 피드백으로 가중치가 바뀌거나, 경매 분석을 다시 돌리거나, 벡터북에 없는 신규 차량이 생기면 결과에 stale 경고가 붙습니다. `--rebuild-if-stale` 또는 `crm-agent cycle` 이 벡터북을 다시 만듭니다.
+
+```bash
+crm-agent -w data/demo book build                       # 주요 메서드 1: 클러스터 벡터화 → 벡터북
+crm-agent -w data/demo book evidence C-02               # 근거 데이터 호출 (--snapshot: 저장 당시 그대로)
+crm-agent -w data/demo book call --customer C002 --text "쏘렌토 디젤 2019년식 이상 주행 10만km 이하 예산 2500만원"
+crm-agent -w data/demo book call --record '{"customer_id": "C011", "body_types": ["truck"], "budget_max": 9000000}' --mode cluster
+crm-agent -w data/demo book call --customer C010 --mode group      # 고객 프로파일만으로 T 블록
+crm-agent -w data/demo book status                      # 블록 수와 stale 여부
+```
+
+```python
+book = agent.cluster_vectorize()                         # 주요 메서드 1
+evidence = agent.call_evidence("C-02")                   # 근거 데이터
+result = agent.crm_call(text="Sorento diesel 2019+ 2500만원", customer_id="C002")   # 주요 메서드 2
+result.mode_used, result.groups, result.clusters, result.reason
+```
+
 ## 데이터 (워크스페이스 디렉터리)
 
 | 파일 | 내용 |
@@ -96,6 +141,7 @@ agent.save()
 | `purchases.json` | 구매 이력 |
 | `feedback.jsonl` | 피드백 이벤트 (`outcome`, 차량/문의/디스패치 참조) |
 | `state.json` | 에이전트 상태: feature space(가중치·어휘·통계), 프로파일, 두 클러스터 집합, 매칭 리포트, 학습된 affinity/boost, 디스패치 로그 |
+| `vectorbook.json` | 주요 메서드의 벡터북: 저장 당시 FeatureSpace, C·A 블록과 근거 데이터, 변환된 T 블록 |
 | `outbox.jsonl` | METHOD 3 의 "출력 정보 전송" 결과 (수신 고객·채널·메시지). 메일/메신저 연동은 이 파일을 소비하거나 `Dispatcher` 를 교체 |
 | `config.json` | `AgentConfig` |
 
@@ -175,7 +221,7 @@ NEO4J_PASSWORD=... crm-agent -w data/demo graph push --uri neo4j://localhost:768
 
 ## 설정 (`AgentConfig`, `config.json`)
 
-주요 항목: `customer_k` / `vehicle_k` (None = 자동), `k_min`/`k_max`, `recency_half_life_days`, `purchase_weight`, `profile_blend`, `top_clusters`, `top_vehicles`, `budget_tolerance`, `year_tolerance`, `mileage_tolerance`, `broadcast_to_cluster`, `broadcast_min_similarity`, `max_broadcast_recipients`, `dispatch_relaxed`, `feedback_lr`, `affinity_beta`, `affinity_lambda`, `weight_eta`, `recluster_new_vehicle_threshold`, `recluster_feedback_threshold`, `fx_rates`, `use_llm`, `llm_model`.
+주요 항목: `customer_k` / `vehicle_k` (None = 자동), `k_min`/`k_max`, `recency_half_life_days`, `purchase_weight`, `profile_blend`, `top_clusters`, `top_vehicles`, `budget_tolerance`, `year_tolerance`, `mileage_tolerance`, `broadcast_to_cluster`, `broadcast_min_similarity`, `max_broadcast_recipients`, `dispatch_relaxed`, `feedback_lr`, `affinity_beta`, `affinity_lambda`, `weight_eta`, `recluster_new_vehicle_threshold`, `recluster_feedback_threshold`, `fx_rates`, `use_llm`, `llm_model`, 그리고 벡터북용 `book_group_min_similarity`, `book_group_min_blocks`, `book_group_max_blocks`, `book_representatives`, `book_max_t_blocks`.
 
 ## 테스트
 

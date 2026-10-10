@@ -117,6 +117,58 @@ def render_message(inquiry: Inquiry, customer: Customer, picks: list[ScoredVehic
 
 
 # --------------------------------------------------------------------------- #
+# Hard constraints (shared with the Vector Book)
+# --------------------------------------------------------------------------- #
+def check_constraints(q: Inquiry, v: Vehicle, cfg: AgentConfig, space: FeatureSpace) -> list[str] | None:
+    """Hard constraints of an inquiry against one vehicle, with the configured tolerances.
+
+    Returns the list of reasons the vehicle qualifies, or None when it violates a constraint.
+    Budgets are converted to the vehicle's currency. Shared by METHOD 3 and the Vector Book.
+    """
+    reasons: list[str] = []
+    bmax = space.convert(q.budget_max, q.currency, v.currency)
+    bmin = space.convert(q.budget_min, q.currency, v.currency)
+    if bmax is not None and v.price > bmax * (1 + cfg.budget_tolerance):
+        return None
+    if bmin is not None and v.price < bmin * (1 - cfg.budget_tolerance):
+        return None
+    if bmax is not None and v.price > bmax:
+        reasons.append(f"price {fmt_money(v.price, v.currency)} is {v.price / bmax - 1:.0%} over budget (within tolerance)")
+    elif bmin is not None and v.price < bmin:
+        reasons.append(f"price {fmt_money(v.price, v.currency)} is {1 - v.price / bmin:.0%} under the minimum (within tolerance)")
+    elif bmax is not None or bmin is not None:
+        reasons.append(f"price {fmt_money(v.price, v.currency)} within budget")
+    if q.year_min is not None and v.year < q.year_min - cfg.year_tolerance:
+        return None
+    if q.year_max is not None and v.year > q.year_max + cfg.year_tolerance:
+        return None
+    if (q.year_min is not None and v.year < q.year_min) or (q.year_max is not None and v.year > q.year_max):
+        reasons.append(f"year {v.year} is 1 year outside the requested range (within tolerance)")
+    elif q.year_min is not None or q.year_max is not None:
+        reasons.append(f"year {v.year} in requested range")
+    if q.mileage_max is not None:
+        if v.mileage_km > q.mileage_max * (1 + cfg.mileage_tolerance):
+            return None
+        if v.mileage_km > q.mileage_max:
+            reasons.append(f"mileage {fmt_km(v.mileage_km)} is {v.mileage_km / q.mileage_max - 1:.0%} over {fmt_km(q.mileage_max)} (within tolerance)")
+        else:
+            reasons.append(f"mileage {fmt_km(v.mileage_km)} ≤ {fmt_km(q.mileage_max)}")
+    if q.makes:
+        if normalize_category(v.make) not in {normalize_category(m) for m in q.makes}:
+            return None
+        reasons.append(f"make {v.make}")
+    if q.body_types:
+        if normalize_category(v.body_type) not in {normalize_category(b) for b in q.body_types}:
+            return None
+        reasons.append(f"body {v.body_type}")
+    if q.fuels:
+        if normalize_category(v.fuel) not in {normalize_category(f) for f in q.fuels}:
+            return None
+        reasons.append(f"fuel {v.fuel}")
+    return reasons
+
+
+# --------------------------------------------------------------------------- #
 # Engine
 # --------------------------------------------------------------------------- #
 class TargetingEngine:
@@ -227,47 +279,9 @@ class TargetingEngine:
 
     def _score(self, query: np.ndarray, q: Inquiry, v: Vehicle, cluster_score: float, boost: float) -> ScoredVehicle | None:
         cfg = self.config
-        reasons: list[str] = []
-        # ---- hard constraints (with tolerance); budgets converted to the vehicle's currency
-        bmax = self.space.convert(q.budget_max, q.currency, v.currency)
-        bmin = self.space.convert(q.budget_min, q.currency, v.currency)
-        if bmax is not None and v.price > bmax * (1 + cfg.budget_tolerance):
+        reasons = check_constraints(q, v, cfg, self.space)
+        if reasons is None:
             return None
-        if bmin is not None and v.price < bmin * (1 - cfg.budget_tolerance):
-            return None
-        if bmax is not None and v.price > bmax:
-            reasons.append(f"price {fmt_money(v.price, v.currency)} is {v.price / bmax - 1:.0%} over budget (within tolerance)")
-        elif bmin is not None and v.price < bmin:
-            reasons.append(f"price {fmt_money(v.price, v.currency)} is {1 - v.price / bmin:.0%} under the minimum (within tolerance)")
-        elif bmax is not None or bmin is not None:
-            reasons.append(f"price {fmt_money(v.price, v.currency)} within budget")
-        if q.year_min is not None and v.year < q.year_min - cfg.year_tolerance:
-            return None
-        if q.year_max is not None and v.year > q.year_max + cfg.year_tolerance:
-            return None
-        if (q.year_min is not None and v.year < q.year_min) or (q.year_max is not None and v.year > q.year_max):
-            reasons.append(f"year {v.year} is 1 year outside the requested range (within tolerance)")
-        elif q.year_min is not None or q.year_max is not None:
-            reasons.append(f"year {v.year} in requested range")
-        if q.mileage_max is not None:
-            if v.mileage_km > q.mileage_max * (1 + cfg.mileage_tolerance):
-                return None
-            if v.mileage_km > q.mileage_max:
-                reasons.append(f"mileage {fmt_km(v.mileage_km)} is {v.mileage_km / q.mileage_max - 1:.0%} over {fmt_km(q.mileage_max)} (within tolerance)")
-            else:
-                reasons.append(f"mileage {fmt_km(v.mileage_km)} ≤ {fmt_km(q.mileage_max)}")
-        if q.makes:
-            if normalize_category(v.make) not in {normalize_category(m) for m in q.makes}:
-                return None
-            reasons.append(f"make {v.make}")
-        if q.body_types:
-            if normalize_category(v.body_type) not in {normalize_category(b) for b in q.body_types}:
-                return None
-            reasons.append(f"body {v.body_type}")
-        if q.fuels:
-            if normalize_category(v.fuel) not in {normalize_category(f) for f in q.fuels}:
-                return None
-            reasons.append(f"fuel {v.fuel}")
         # ---- soft signals
         sim = float(cosine_similarity(query, self.space.transform_vehicle(v))[0])
         score = sim + float(boost) + 0.1 * cluster_score
@@ -394,4 +408,4 @@ class TargetingEngine:
         )
 
 
-__all__ = ["CallableDispatcher", "Dispatcher", "NullDispatcher", "OutboxDispatcher", "TargetingEngine", "render_message"]
+__all__ = ["check_constraints", "CallableDispatcher", "Dispatcher", "NullDispatcher", "OutboxDispatcher", "TargetingEngine", "render_message"]

@@ -314,6 +314,12 @@ class AgentConfig(BaseModel):
     weight_max: float = 3.0
     recluster_new_vehicle_threshold: int = 50
     recluster_feedback_threshold: int = 100
+    # Vector Book (주요 메서드 1·2)
+    book_group_min_similarity: float = 0.6  # raw cosine a lot block needs to join a similarity block group
+    book_group_min_blocks: int = 2  # auto mode: top group needs this many lot blocks, else cluster call
+    book_group_max_blocks: int = 20  # lot blocks considered for grouping
+    book_representatives: int = 3  # lots closest to the centroid kept as C block evidence
+    book_max_t_blocks: int = 1000  # converted CRM inputs kept in the book
     # LLM inquiry parsing
     use_llm: bool = False
     llm_model: str = "claude-opus-5-5"

@@ -10,6 +10,7 @@ from typing import Iterable, TypeVar
 from pydantic import BaseModel
 
 from .models import AgentConfig, AgentState, Customer, FeedbackEvent, Inquiry, Purchase, Vehicle
+from .vectorbook import VectorBook
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -31,6 +32,7 @@ class Workspace:
         "state": "state.json",
         "config": "config.json",
         "outbox": "outbox.jsonl",
+        "vectorbook": "vectorbook.json",
     }
 
     def __init__(self, root: Path | str) -> None:
@@ -60,6 +62,8 @@ class Workspace:
             self.save_config(config or AgentConfig())
         if overwrite or not self.path("state").exists():
             self.save_state(AgentState())
+        if overwrite and self.path("vectorbook").exists():
+            self.path("vectorbook").unlink()  # the book indexes the records being reset
 
     # ---------------------------------------------------------------- generic
     def _load_list(self, key: str, model: type[T]) -> list[T]:
@@ -136,6 +140,15 @@ class Workspace:
 
     def save_config(self, config: AgentConfig) -> None:
         _atomic_write(self.path("config"), config.model_dump_json(indent=2) + "\n")
+
+    def load_vectorbook(self) -> VectorBook | None:
+        p = self.path("vectorbook")
+        if not p.exists():
+            return None
+        return VectorBook.model_validate_json(p.read_text(encoding="utf-8"))
+
+    def save_vectorbook(self, book: VectorBook) -> None:
+        _atomic_write(self.path("vectorbook"), book.model_dump_json() + "\n")
 
     def read_outbox(self) -> list[dict]:
         p = self.outbox_path
