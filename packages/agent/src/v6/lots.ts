@@ -56,11 +56,15 @@ function under(child: string, family: string): boolean {
 
 const modelCache = new Map<string, string>();
 
+/** Inside the Gran Turismo family a series code names its GT ("GT 320d" -> 3 series gt, "630d" -> 6 series gt). */
+const inFamily = (name: string, family: string): string => (family === "gran turismo" && /^[356] series$/.test(name) ? `${name} gt` : name);
+
 /**
- * The canonical model of a lot: its family name, and inside a shared family (X시리즈, 체로키, 렉스턴, 코란도) the
- * child its generation, else its trim names (X5(4세대) -> x5, 그랜드 체로키(WL) -> grand cherokee, 렉스턴 스포츠 칸 ->
- * rexton sports khan). A name the generation holds that is no child of the family is ignored; a family whose
- * child is not named stays the family ('x series' - inside an 'x series' scope only).
+ * The canonical model of a lot: its family name, and inside a shared family (X시리즈, 체로키, 렉스턴, 코란도,
+ * 그란투리스모) the child its generation, else its trim names (X5(4세대) -> x5, 그랜드 체로키(WL) -> grand cherokee,
+ * 렉스턴 스포츠 칸 -> rexton sports khan, a Gran Turismo "GT 320d" -> 3 series gt). A name the generation holds that
+ * is no child of the family is ignored; a family whose child is not named stays the family ('x series' -
+ * inside an 'x series' scope only).
  */
 export function listingModel(l: ListingT): string {
   const key = `${l.model}\u0000${l.generation ?? ""}\u0000${l.trim ?? ""}`;
@@ -70,7 +74,7 @@ export function listingModel(l: ListingT): string {
     const family = LOT_FAMILIES[raw] ?? modelOf(raw) ?? raw;
     model = family;
     for (const hint of [l.generation, l.trim]) {
-      const child = hint ? matchModels(hint.trim().toLowerCase()).find((c) => under(c, family)) : undefined;
+      const child = hint ? matchModels(hint.trim().toLowerCase()).map((c) => inFamily(c, family)).find((c) => under(c, family)) : undefined;
       if (child) {
         model = child;
         break;

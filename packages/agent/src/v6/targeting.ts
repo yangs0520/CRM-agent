@@ -263,6 +263,8 @@ export function uncheckedTerms(text: string | null): string[] {
 }
 
 const LIGHT_CAR = "light car";
+/** Models the collector files under 현대 or 제네시스 (modelScope). */
+const GENESIS_MODELS: ReadonlySet<string> = new Set(["genesis sedan", "genesis coupe", "eq900", "g70", "g80", "g90", "gv60", "gv70", "gv80"]);
 const RELAXED_REASON = "relaxed: year / mileage / price tolerance widened - alternatives for sales review";
 const RELAXED_COLOUR_REASON = "relaxed: colour - alternatives for sales review";
 
@@ -271,7 +273,10 @@ const RELAXED_COLOUR_REASON = "relaxed: colour - alternatives for sales review";
  * prefix or suffix match) with the covered children of a family name (modelFamilies: "아이오닉" = every
  * Ioniq, "Rexton" = the SUV only), makes, and classes from the parsed body types plus 경차 / light car in the
  * text (unless waived). Names no alias resolves - and the model names the parser found after a make but could
- * not resolve (`models_unresolved`) - are listed as unresolved instead of being dropped.
+ * not resolve (`models_unresolved`) - are listed as unresolved instead of being dropped. The Genesis models
+ * sit under either make (the collector files the Hyundai-badged 제네시스 and the Genesis Coupe under 현대, the G80
+ * under 제네시스; buyers say "Genesis DH" and "Hyundai G80"): with one of them named, Hyundai and Genesis each
+ * take the other's lots too - the families still decide the model.
  */
 export function modelScope(q: Pick<Inquiry, "models" | "makes" | "body_types" | "text" | "models_unresolved">): InquiryScope {
   const models = canonicalModels(q.models);
@@ -287,9 +292,11 @@ export function modelScope(q: Pick<Inquiry, "models" | "makes" | "body_types" | 
     else unresolved.push(name);
   }
   if (uncheckedTerms(q.text).includes(LIGHT_CAR)) classes.add("light");
+  const families = modelFamilies(models.names);
+  const genesis = families.some((f) => GENESIS_MODELS.has(f)) && makes.names.some((m) => m === "hyundai" || m === "genesis");
   return {
-    families: modelFamilies(models.names),
-    makers: makes.names,
+    families,
+    makers: genesis ? [...new Set([...makes.names, "hyundai", "genesis"])] : makes.names,
     classes: [...classes],
     on_unknown: "exclude",
     unresolved: [...new Set(unresolved)],

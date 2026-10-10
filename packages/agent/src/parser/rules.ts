@@ -33,6 +33,7 @@ import {
   FUEL_ALIASES,
   FUEL_STOP_PHRASES,
   MAKE_ALIASES,
+  MAKE_STOP_PHRASES,
   MODEL_ALIASES,
   MODEL_CODES,
   OPTION_ALIASES,
@@ -173,6 +174,7 @@ export function normalizeNumberSeparators(text: string): string {
 
 const ALIAS_STOP_RE = new RegExp(ALIAS_STOP_PHRASES.join("|"), "gu");
 const FUEL_STOP_RE = new RegExp(FUEL_STOP_PHRASES.join("|"), "gu");
+const MAKE_STOP_RE = new RegExp(MAKE_STOP_PHRASES.join("|"), "gu");
 /** `low` with every stop phrase blanked, one space per unit so positions stay. */
 const blankPhrases = (low: string, re: RegExp): string => low.replace(re, (m) => " ".repeat(m.length));
 
@@ -238,6 +240,8 @@ export class RuleBasedInquiryParser {
     // for those two tables only, so 전기자동차 still reads as electric
     const words = blankPhrases(low, ALIAS_STOP_RE);
     const models = modelMatch(words);
+    // the Hyundai group's other companies and 현대 = modern are no make (현대글로비스, 현대적인)
+    const makeText = blankPhrases(low, MAKE_STOP_RE);
     const data: Record<string, unknown> = {
       inquiry_id: opts.inquiry_id ?? newId("Q"),
       customer_id: customerId,
@@ -245,7 +249,7 @@ export class RuleBasedInquiryParser {
       text,
       source: "rules",
       currency,
-      makes: matchAliases(low, MAKE_ALIASES),
+      makes: matchAliases(makeText, MAKE_ALIASES),
       models: models.names,
       body_types: matchAliases(low, BODY_ALIASES),
       fuels: matchAliases(blankPhrases(low, FUEL_STOP_RE), FUEL_ALIASES),
@@ -269,7 +273,7 @@ export class RuleBasedInquiryParser {
     // colours, options, seats and the accident policy (R3): set only when the text names them
     Object.assign(data, readConditions(low));
     // a model named after its make that no alias or code resolves (R4): set only when found
-    const unresolved = unresolvedModels(text, low, words, models.rest);
+    const unresolved = unresolvedModels(text, low, makeText, words, models.rest);
     if (unresolved.length) data.models_unresolved = unresolved;
     for (const [k, v] of Object.entries(opts.overrides ?? {})) if (v !== null && v !== undefined) data[k] = v;
     return Inquiry.parse(data);
@@ -360,8 +364,9 @@ export function modelMatch(low: string): { names: string[]; rest: string } {
 export const matchModels = (low: string): string[] => modelMatch(low).names;
 
 /**
- * Words that never name a model right after a make: generic vehicle, trade and condition words, greetings,
- * trims and units. Fuels, bodies, transmissions, colours, options, countries and makes come from their tables.
+ * Words that never name a model right after a make: generic vehicle, body, trade and condition words, form
+ * labels ("Brand: Hyundai\nFuel: Diesel"), greetings, trims and units. Fuels, bodies, transmissions, colours,
+ * options, countries and makes come from their tables.
  */
 const EN_NEUTRAL = new Set(
   (
@@ -381,7 +386,32 @@ const EN_NEUTRAL = new Set(
     "january february march april may june july august september october november december jan feb mar apr jun jul aug sep sept oct nov dec " +
     "monday tuesday wednesday thursday friday saturday sunday " +
     "premium luxury limited sport sports standard base basic top plus special edition signature exclusive prestige platinum noblesse inspiration " +
-    "calligraphy modern smart style deluxe gl gls glx gx lx ex se le xle sx lt ltz ls es gt gti sel tdi crdi vgt cvvt gdi mpi dohc sohc vvt tci awd fwd rwd 4wd 2wd"
+    "calligraphy modern smart style deluxe grand gl gls glx gx lx ex se le xle sx lt ltz ls es gt gti sel tdi crdi vgt cvvt gdi mpi dohc sohc vvt tci awd fwd rwd 4wd 2wd " +
+    "bus minibus mini cargo wagon taxi individual sale fuel quantity qty destination rear backup brand country location city address name phone email " +
+    "contact message note notes comment comments payment delivery request requirement requirements spec specs specification"
+  ).split(" "),
+);
+
+/** The same kinds of words in Spanish, Portuguese and French ("Busco Hyundai Usado", "Toyota Camioneta", "Kia Occasion"); accented ones never count. */
+const ES_FR_NEUTRAL = new Set(
+  (
+    "usado usada usados usadas nuevo nueva nuevos seminuevo busco buscamos buscando necesito necesitamos quiero queremos compro comprar compra venta vendo " +
+    "precio precios ano anos modelo modelos marca marcas camioneta camionetas carro carros coche coches vehiculo vehiculos furgon furgoneta camion camiones " +
+    "automatico automatica mecanico mecanica cabina doble simple hola gracias saludos favor para con sin del los las una barato baratos economico " +
+    "carrinho caminhonete obrigado " +
+    "occasion occasions neuf neuve voiture voitures vehicule vehicules cherche recherche besoin achat acheter prix annee modele marque essence gazole " +
+    "camionnette fourgon utilitaire bonjour merci salut pour avec sans des une cher"
+  ).split(" "),
+);
+
+/** Cities and ports buyers name next to a make ("Hyundai or Kia, Lagos port") that the country table leaves out. */
+const PLACE_NEUTRAL = new Set(
+  (
+    "lagos apapa tema accra lome douala dakar abidjan conakry freetown monrovia luanda maputo durban dar zanzibar djibouti mogadishu aden salalah sohar " +
+    "basra baghdad erbil amman beirut damascus aleppo riyadh doha muscat manama sharjah ajman abu dhabi jebel ali tripoli benghazi misrata alexandria cairo " +
+    "tunis algiers casablanca khartoum kampala kigali nairobi abuja kano addis ababa tashkent samarkand osh dushanbe ashgabat baku tbilisi poti batumi " +
+    "yerevan moscow novosibirsk santiago valparaiso lima callao asuncion quito guayaquil bogota cartagena buenaventura manzanillo panama colon santo " +
+    "domingo kingston manila hanoi saigon yangon phnom penh karachi chittagong colombo mersin odessa"
   ).split(" "),
 );
 
@@ -394,18 +424,34 @@ const KO_NEUTRAL = new Set(
     "승용 승용차 승합 승합차 화물 화물차 트럭 버스 밴 경차 소형 중형 대형 준중형 준대형 고급 럭셔리 풀옵션 풀옵 옵션 기본 기본형 색상 컬러 상태 " +
     "좋은 깨끗한 저렴한 싼 급매 매물 리스트 목록 사진 안녕하세요 감사합니다 사장님 부탁 부탁드립니다 추천 등 등등 쪽 것 거 꺼 렌트 렌터카 렌트카 리스 " +
     "법인 개인 택시 영업용 자가용 장애인 관용 그룹 모터스 정품 순정 신품 필요 혹시 지금 바로 빨리 급히 오늘 내일 이번 다음 대략 약 최대 최소 수준 " +
-    "신규 재고 이름 종류 최근 요즘 인기 비슷한 같은 동급 급 라인 라인업 시리즈 클래스 패밀리 사륜 이륜 전륜 후륜 디젤차 가솔린차 하이브리드차 전기차"
+    "신규 재고 이름 종류 최근 요즘 인기 비슷한 같은 동급 급 라인 라인업 시리즈 클래스 패밀리 사륜 이륜 전륜 후륜 디젤차 가솔린차 하이브리드차 전기차 " +
+    "더뉴 올뉴 디올뉴 그랜드 풀체인지 페이스리프트 냉동탑 냉장탑 냉동 냉장 탑차 내장탑 윙바디 카고 덤프 캠핑카 캠핑 특장 특장차 장축 초장축 슈퍼캡 더블캡 킹캡 " +
+    "파워게이트 리프트 크레인 경매 딜러"
   ).split(" "),
 );
 const KO_PARTICLE_RE = /(?:에서|으로|이랑|이나|까지|부터|처럼|한테|에게|은|는|이|가|을|를|의|에|로|도|만|나|랑|와|과|요|급|쪽)$/u;
-const KO_VERB_RE = /(?:다|요|까|죠|해|함|됨|임|음|고|서|면|며|게|지만)$/u;
+const KO_VERB_RE = /(?:다|요|까|죠|해|함|됨|임|음|고|서|면|며|게|지만|봐|줘|냐)$|^(?:있|없)/u;
+/** A Hangul word without its particles, however many ("쌍용으로" -> "쌍용", "에서는" -> ""). */
+const withoutParticles = (word: string): string => {
+  let w = word;
+  for (let next = w.replace(KO_PARTICLE_RE, ""); next !== w; next = w.replace(KO_PARTICLE_RE, "")) w = next;
+  return w;
+};
 const RU_NEUTRAL = new Set(
-  "нужен нужна нужно нужны ищу ищем куплю купим купить срочно продажа продаю авто машина машину машины автомобиль модель модели год года лет пробег цена бюджет привет здравствуйте добрый день спасибо или и в на с до от для по без под корея кореи корейский также тоже любой любую любая новый новая бу".split(" "),
+  (
+    "нужен нужна нужно нужны ищу ищем куплю купим купить срочно продажа продаю авто машина машину машины автомобиль модель модели год года лет пробег цена " +
+    "бюджет привет здравствуйте добрый день спасибо пожалуйста или и в на с до от для по без под из во со за при через корея кореи корейский также тоже " +
+    "любой любую любая новый новая бу седан седаны кроссовер кроссоверы внедорожник внедорожники минивэн минивен хэтчбек универсал пикап грузовик автобус " +
+    "микроавтобус такси цвет москва москвы москву владивосток владивостока хабаровск новосибирск душанбе астана самарканд"
+  ).split(" "),
 );
 /** Tables whose words say something else than a model (a fuel, a colour, a country …). */
 const NEUTRAL_TABLES: readonly AliasTable[] = [FUEL_ALIASES, BODY_ALIASES, TRANS_ALIASES, COLOR_ALIASES, OPTION_ALIASES, COUNTRY_ALIASES, MAKE_ALIASES, COLOR_FINISHES.map((f) => [f, f] as const)];
-/** Letters after the digits of a code-like token that make it an amount, a distance, a count or an engine size. */
-const UNIT_SUFFIX_RE = /^(?:k|km|kms|kw|kwh|cc|l|lt|t|mm|cm|m|mi|y|yr|yrs|yo|am|pm|st|nd|rd|th|wd|dr|door|x|at|mt|cvt|v|in|inch|seat|pc|pcs|mil|kg|ton|tons|hp|ps|min|hr|hrs|gb|mb)$/;
+/** Letters after the digits of a code-like token that make it an amount, a distance, a count or an engine size ("9000usd", "2cars", "7pax", "40ft"). */
+const UNIT_SUFFIX_RE =
+  /^(?:k|km|kms|kw|kwh|cc|l|lt|t|mm|cm|m|mi|y|yr|yrs|yo|am|pm|st|nd|rd|th|wd|dr|door|x|at|mt|cvt|v|in|inch|seat|pc|pcs|mil|kg|ton|tons|hp|ps|min|hr|hrs|gb|mb|usd|eur|krw|won|car|cars|unit|units|pax|ft|day|days)$/;
+/** Units only right after the digits ("40hc", "40hq", "24h"): after letters they end a model code ("HS250h"). */
+const BARE_UNIT_SUFFIX_RE = /^(?:h|hc|hq)$/;
 /** A code-like token: up to three letters, one to four digits, up to four letters ("520d", "e90", "l200", "cx5"). */
 const CODE_RE = /^(?<pre>[a-z]{0,3})(?<num>\d{1,4})(?<suf>[a-z]{0,4})$/;
 const TOKEN_RE = /[\p{L}\p{N}]+(?:[-.'][\p{L}\p{N}]+)*/gu;
@@ -422,6 +468,7 @@ function modelLike(token: string, capitalised: boolean): string | null {
   if (NEUTRAL_TABLES.some((table) => matchAliases(t, table).length)) return null;
   if (/\p{Script=Hangul}/u.test(t)) {
     if (/\p{N}/u.test(t) || !/^\p{Script=Hangul}+$/u.test(t)) return null; // 19년식, 3천, 7인승, 2대
+    if (!withoutParticles(t)) return null; // a particle only: 으로, 이랑
     const word = t.length > 2 ? t.replace(KO_PARTICLE_RE, "") : t;
     if (word.length < 2 || KO_VERB_RE.test(t) || KO_NEUTRAL.has(t) || KO_NEUTRAL.has(word) || t.endsWith("차")) return null;
     return [...KO_NEUTRAL].some((w) => w.length > 1 && t.includes(w)) ? null : word;
@@ -429,44 +476,71 @@ function modelLike(token: string, capitalised: boolean): string | null {
   const code = CODE_RE.exec(t.replace(/[-.']/g, ""));
   if (code) {
     const { pre, suf } = code.groups!;
-    if (UNIT_SUFFIX_RE.test(suf!) || (pre === "x" && !suf) || /^q[1-4]$|^v(?:6|8|10|12)$|^a1$|^\d+x$/.test(t)) return null;
+    if (UNIT_SUFFIX_RE.test(suf!) || (!pre && BARE_UNIT_SUFFIX_RE.test(suf!)) || (pre === "x" && !suf) || /^q[1-4]$|^v(?:6|8|10|12)$|^a1$|^\d+x$/.test(t)) return null;
     return t;
   }
   if (/\p{N}/u.test(t) || !capitalised || t.length < 2) return null;
-  if (/^[a-z][a-z'-]*$/.test(t)) return EN_NEUTRAL.has(t) ? null : t;
+  if (/^[a-z][a-z'-]*$/.test(t)) return EN_NEUTRAL.has(t) || ES_FR_NEUTRAL.has(t) || PLACE_NEUTRAL.has(t) ? null : t;
   if (/^\p{Script=Cyrillic}+$/u.test(t)) return RU_NEUTRAL.has(t) ? null : t;
   return null;
 }
 
+/** Labels a form puts before the model ("Make: Toyota\nModel: Hiace"). */
+const MODEL_LABELS = new Set(["model", "modelo", "modele", "модель", "모델", "모델명", "차종"]);
+/** Sign-offs: what follows them is a name, never the make's model ("Hyundai, thanks Ahmed"). */
+const SIGN_OFFS = new Set(["thanks", "thank", "thx", "regards", "cheers", "sincerely", "best", "kind", "спасибо", "gracias", "saludos", "merci", "cordialement", "obrigado"]);
+const LINE_BREAK_RE = /[\n\r\u2028\u2029]/u;
 /**
- * Model names the CRM cannot resolve (R4): after each make, the next two words - unless one of them is a
- * model the alias or code tables resolved ("BMW F10 520d") or another make - are read with modelLike, and the
- * first model-like one is kept ("BMW E90", "현대 갤로퍼", "Mitsubishi Delica"). A make glued to the next word
- * ("기아스팅어") reads the rest of the word first. `words` is `low` with the alias stop phrases blanked, `rest`
- * `words` with the model aliases and codes blanked.
+ * Whether the text between two words of a make's phrase ends it (`before`: the phrase's previous word, null
+ * right after the make): a line break or punctuation ("Hyundai. Thanks Omar", "Brand: Hyundai\nFuel: Diesel") -
+ * spaces, hyphens, quotes and brackets do not, nor a comma or colon right after the make ("Toyota, Hiace") or
+ * what a form puts around its model label ("Make: Toyota\nModel: Hiace", "Make: Toyota, Model - Hiace").
+ */
+function phraseBreak(gap: string, before: string | null, word: string): boolean {
+  const marks = gap.replace(/[\s"'“”‘’«»()[\]-]/gu, "");
+  if (before !== null && MODEL_LABELS.has(before)) return /[^:]/u.test(marks);
+  if (MODEL_LABELS.has(word)) return /[^,;/|]/u.test(marks);
+  if (LINE_BREAK_RE.test(gap)) return true;
+  return before === null ? /[^,:]/u.test(marks) : marks !== "";
+}
+
+/**
+ * Model names the CRM cannot resolve (R4): after each make, the next two words of its phrase - unless one of
+ * them is a model the alias or code tables resolved ("BMW F10 520d") or another make - are read with
+ * modelLike, and the first model-like one is kept ("BMW E90", "현대 갤로퍼", "Mitsubishi Delica"). A make glued
+ * to the next word ("기아스팅어") reads the rest of the word first; a make glued to a particle only ("쌍용으로",
+ * "폭스바겐이랑") ends there. Punctuation, a line break or a sign-off ends the phrase (phraseBreak). `makeText` is
+ * `low` with the make stop phrases blanked, `words` `low` with the alias stop phrases blanked, `rest` `words` with
+ * the model aliases and codes blanked.
  * Conservative by design: a Latin word counts only capitalised, so "Kia please" or "toyota for export" stays
  * quiet; "BMW 2019 under 20000", "Hyundai 4WD diesel", "Kia LPG 15k", "Benz white 7 seats" find nothing.
  */
-function unresolvedModels(text: string, low: string, words: string, rest: string): string[] {
-  const makes = aliasMatch(low, MAKE_ALIASES).rest;
+function unresolvedModels(text: string, low: string, makeText: string, words: string, rest: string): string[] {
+  const makes = aliasMatch(makeText, MAKE_ALIASES).rest;
   // the original casing, position for position (a lower-casing that changes the length reads nothing as capitalised)
   const cased = normalizeNumberSeparators(toCodePointUnits(blankPii(text)));
   const capital = (at: number): boolean => cased.length === low.length && /\p{Lu}/u.test(cased[at] ?? "");
-  const isMake = (from: number, to: number): boolean => makes.slice(from, to).trim() !== low.slice(from, to).trim();
+  const isMake = (from: number, to: number): boolean => makes.slice(from, to).trim() !== makeText.slice(from, to).trim();
   const resolved = (from: number, to: number): boolean => rest.slice(from, to) !== words.slice(from, to);
   const tokens = [...low.matchAll(TOKEN_RE)].map((m) => ({ start: m.index, end: m.index + m[0].length }));
   const out: string[] = [];
   for (let i = 0; i < low.length; i++) {
-    // the end of each make match: blanked in `makes`, kept in `low`
-    if (!(makes[i] === " " && low[i] !== " " && (i + 1 >= low.length || makes[i + 1] !== " " || low[i + 1] === " "))) continue;
+    // the end of each make match: blanked in `makes`, kept in `makeText`
+    if (!(makes[i] === " " && makeText[i] !== " " && (i + 1 >= low.length || makes[i + 1] !== " " || makeText[i + 1] === " "))) continue;
     const end = i + 1;
     const window: Array<{ start: number; end: number }> = [];
     const glued = tokens.find((t) => t.start < end && t.end > end);
+    if (glued && !withoutParticles(low.slice(end, glued.end))) continue; // 쌍용으로, 폭스바겐이랑
     if (glued) window.push({ start: end, end: glued.end });
     for (const t of tokens) if (t.start >= end && window.length < 2) window.push(t);
+    let from = end;
+    let before: string | null = null;
     for (const w of window) {
+      const word = low.slice(w.start, w.end);
+      if (phraseBreak(low.slice(from, w.start), before, word) || SIGN_OFFS.has(word)) break;
+      [from, before] = [w.end, word];
       if (resolved(w.start, w.end) || isMake(w.start, w.end)) break;
-      const name = modelLike(low.slice(w.start, w.end), capital(w.start));
+      const name = modelLike(word, capital(w.start));
       if (name) {
         if (!window.some((x) => resolved(x.start, x.end))) out.push(name);
         break;

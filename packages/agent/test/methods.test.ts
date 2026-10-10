@@ -41,6 +41,7 @@ import {
   type SearchClient,
   type TargetingContext,
 } from "../src/v6/index.js";
+import { MODEL_ALIASES } from "../src/parser/aliases.js";
 import { RuleBasedInquiryParser } from "../src/parser/index.js";
 import { hitScoreText } from "../src/trial/hits.js";
 import { FIXTURE_RELEASE, fixtureLot, fixtureWorld, loadSampleVehicles, syntheticVehicle, worldOf } from "./helpers/v6-fixtures.js";
@@ -403,6 +404,42 @@ describe("METHOD 3 - targeting through X2/X3", () => {
       const suvSports = scope("SUV 렉스턴 스포츠");
       expect(suvSports.classes).toEqual(["suv"]);
       expect(inScope(suvSports, lot("KG모빌리티", "렉스턴", "렉스턴 스포츠"), lotClasses({ vehicle_kind: ["VK_TRUCK"], body_type: ["BT_TRUCK"] }))).toBe(false);
+    });
+
+    it("keeps everyday words out of the scope and finds the Genesis and Gran Turismo lots the request names", () => {
+      // made-up lots in the collector's shape (generation = chassis code, trim = the badge)
+      const lot = (maker: string, model: string, generation: string | null = null, trim: string | null = null) => ({ year: 2019, maker, model, generation, trim, fuel: null, mileage_km: null, auction_house: null, lot_no: null, auction_date: null });
+      const scope = (t: string) => modelScope(new RuleBasedInquiryParser().parse(t, "C002", { now: NOW }));
+      // amounts, terms and other languages' words never add a model
+      expect(inScope(scope("Sonata, price is 300 dollars"), lot("렉서스", "IS"), null)).toBe(false);
+      expect(inScope(scope("Tucson engine 1600 cc 2015 year"), lot("폭스바겐", "CC"), null)).toBe(false);
+      expect(inScope(scope("Mercedes E220, not older than a 10 year old car"), lot("벤츠", "A클래스"), null)).toBe(false);
+      expect(inScope(scope("Cần mua xe Tucson 2018"), lot("재규어", "XE"), null)).toBe(false);
+      expect(scope("BMW 150 тыс км").families).toEqual([]);
+      // a resolved model is not thrown out by a name after a sentence end; the auction house is no make
+      expect(scope("Kia K5 or Hyundai. Thanks Omar")).toMatchObject({ families: ["k5"], unresolved: [] });
+      expect(inScope(scope("현대글로비스 경매 쏘렌토 2019"), lot("기아", "쏘렌토"), null)).toBe(true);
+      // the Hyundai-badged Genesis and the Genesis Coupe are 현대 lots; a G80 under either make is a G80
+      const dh = scope("Genesis DH 2015");
+      expect(dh).toMatchObject({ families: ["genesis sedan"], makers: ["genesis", "hyundai"] });
+      expect(inScope(dh, lot("현대", "제네시스", "제네시스 DH"), null)).toBe(true);
+      expect(inScope(dh, lot("현대", "그랜저"), null)).toBe(false);
+      expect(inScope(scope("제네시스 DH 2015"), lot("현대", "제네시스", "제네시스 DH"), null)).toBe(true);
+      const coupe = scope("Hyundai Genesis Coupe 2012");
+      expect(coupe.families).toEqual(["genesis coupe"]);
+      expect(inScope(coupe, lot("현대", "제네시스 쿠페"), ["coupe"])).toBe(true);
+      expect(inScope(coupe, lot("현대", "제네시스", "제네시스 DH"), ["coupe"])).toBe(false);
+      expect(inScope(scope("Hyundai G80 2019"), lot("제네시스", "G80"), null)).toBe(true);
+      expect(scope("Hyundai Sonata 2019").makers).toEqual(["hyundai"]); // no Genesis model named: the make alone
+      const known = new Set(MODEL_ALIASES.map(([, c]) => c));
+      for (const m of ["genesis sedan", "genesis coupe", "eq900", "g70", "g80", "g90", "gv60", "gv70", "gv80"]) expect(known.has(m), m).toBe(true);
+      // a Gran Turismo lot takes the GT its series code names
+      const gt3 = lot("BMW", "그란투리스모(GT)", "F34", "GT 320d 럭셔리");
+      const gt6 = lot("BMW", "그란투리스모(GT)", "G32", "630d xDrive M 스포츠");
+      expect([listingModel(gt3), listingModel(gt6)]).toEqual(["3 series gt", "6 series gt"]);
+      expect([inScope(scope("BMW 3 Series GT"), gt3, null), inScope(scope("BMW 3 Series GT"), gt6, null), inScope(scope("BMW 6 Series GT"), gt6, null)]).toEqual([true, false, true]);
+      expect(inScope(scope("BMW 3 Series 2019"), gt3, null)).toBe(false);
+      expect(listingModel(lot("BMW", "5시리즈", "G30", "520i 럭셔리"))).toBe("5 series");
     });
 
     it("fills up to top_vehicles across models when no model is requested", async () => {

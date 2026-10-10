@@ -93,11 +93,13 @@ const MODEL_NAMES: Aliases = [
     // Cyrillic
     портер: "porter", бонго: "bongo", старекс: "starex", стария: "staria", соренто: "sorento",
   }),
-  // Hyundai, Genesis, Kia (the Hyundai-badged Genesis sedan of 2008-2016 is 'genesis sedan', the collector's 현대 제네시스)
+  // Hyundai, Genesis, Kia (the Hyundai-badged Genesis sedan of 2008-2016 is 'genesis sedan', the collector's 현대 제네시스;
+  // the Genesis Coupe is a model of its own)
   ...all("ioniq 5", "ioniq5", "아이오닉 5", "아이오닉5"), ...all("ioniq 6", "ioniq6", "아이오닉 6", "아이오닉6"), ...all("ioniq 9", "ioniq9", "아이오닉 9", "아이오닉9"),
   ...all("casper", "캐스퍼"), ...all("nexo", "넥쏘", "넥소"), ...all("equus", "에쿠스"), ...all("veloster", "벨로스터"), ...all("i40"), ...all("aslan", "아슬란"),
   ...all("terracan", "테라칸"), ...all("eq900", "eq 900"), ...all("gv60"),
   ...all("genesis sedan", "genesis dh", "genesis bh", "제네시스 dh", "제네시스dh", "제네시스 bh", "제네시스bh", "hyundai genesis", "현대 제네시스", "현대제네시스"),
+  ...all("genesis coupe", "hyundai genesis coupe", "제네시스 쿠페", "제네시스쿠페", "현대 제네시스 쿠페", "현대 제네시스쿠페"),
   ...all("stinger", "스팅어"), ...all("stonic", "스토닉"), ...all("soul", "쏘울", "소울"), ...all("carens", "카렌스", "rondo"), ...all("opirus", "오피러스"),
   ...all("lotze", "로체"), ...all("pride", "프라이드", "rio"), ...all("forte td", "포르테", "포르테 쿱"), ...all("ev3"), ...all("ev4"), ...all("ev5"), ...all("ev9"),
   ["sedona", "carnival"], ["borrego", "mohave"],
@@ -169,19 +171,36 @@ export const MODEL_ALIASES: Aliases = [
 ];
 
 /**
+ * Separators and in-between tokens of a context chain: numbers and codes ("ES 300h or RX"), joiners, series
+ * words. Each token reads one way only (a name a token already matches stays out of a chain's own list), so a
+ * chain never backtracks through the ways to split a run of codes; and a chain is at most CHAIN_MAX tokens of
+ * bounded length, so checking one name looks back a bounded way - a long run of codes without the make costs
+ * linear time, not quadratic.
+ */
+const CHAIN_SEP = String.raw`[\s,/&+-]`;
+const CHAIN_TOKEN = String.raw`\p{L}{0,12}\d[\p{L}\p{N}.]{0,12}|or|and|및|또는|이나|или|new|신형|series|class|시리즈|클래스`;
+const CHAIN_MAX = 8;
+/** A make, then up to CHAIN_MAX tokens (`tokens`: an alternation), each after its separators. */
+const chainAfter = (make: string, tokens: string): string => String.raw`(?:${make})(?:${CHAIN_SEP}{1,8}(?:${tokens})){0,${CHAIN_MAX}}${CHAIN_SEP}{0,8}`;
+
+/**
  * Model codes that name a family, read by the parser after the alias table, in this order (regex sources on
  * the lower-cased text, the canonical from the match): Mercedes class codes (C200, E220d, S-350, GLC300,
- * GLE 450, E 220d; a spaced code without an engine letter or a two-digit one only after a Mercedes make:
- * "Benz E 300", "Mercedes C63"), Lexus codes (ES300h, RX350), BMW series codes (118d, 320i, 520d, 740Li,
- * M340i; a bare number right after BMW) and BMW X with a drive or engine ("X5 xDrive30d", "X3 20d"). A number
- * that is an amount, a distance or a count is never a code.
+ * GLE 450, E 220d; a spaced code without an engine letter or a two-digit one only after a Mercedes make and a
+ * chain of its class names, codes and joiners: "Benz E 300", "Mercedes C63", "Benz E 300 or C 250" - never a
+ * later "a 10 year old car"), Lexus codes (ES300h, RX350), BMW series codes (118d, 320i, 520d, 740Li, M340i; a
+ * bare number right after BMW) and BMW X with a drive or engine ("X5 xDrive30d", "X3 20d"). A number that is an
+ * amount, a distance, a count or a term ("150 тыс км", "120 days") is never a code.
  */
-const NOT_AMOUNT = String.raw`(?![\s-]*(?:%|만|천|억|원|달러|km|kms|키로|킬로|miles?|k(?![a-z])|usd|eur|krw|won|\$|€|₩|대|units?|cars?|pcs|seats?|seater|인승|cc|hp|ps|kw|kg))`;
+const NOT_AMOUNT = String.raw`(?![\s-]*(?:%|만|천|억|원|달러|km|kms|키로|킬로|miles?|k(?![a-z])|usd|eur|krw|won|\$|€|₩|대|units?|cars?|pcs|seats?|seater|인승|cc|hp|ps|kw|kg|` +
+  String.raw`тыс|млн|thousand|million|mil(?![a-z])|ألف|days?|pieces?|percent|ft|feet|foot|dollars?|(?:years?|yrs?)[\s-]*old))`;
 const MERCEDES_MAKE = String.raw`mercedes|benz|벤츠|메르세데스`;
+/** A Mercedes make and what may sit between it and a spaced code: class names (letters only), codes, joiners. */
+const MERCEDES_CHAIN = chainAfter(MERCEDES_MAKE, String.raw`${CHAIN_TOKEN}|${MERCEDES_CLASSES.join("|")}|amg`);
 export const MODEL_CODES: ReadonlyArray<readonly [string, (m: RegExpExecArray) => string]> = [
   [String.raw`(?<![a-z0-9])(gle|glc|gla|glb|gls|glk|cla|cls|clk|cle|slk|slc|sl|ml|gl)[\s-]?\d{2,3}(?:d|e|h|l|cdi|bluetec|amg)?(?![a-z0-9])${NOT_AMOUNT}`, (m) => `${m[1]}-class`],
   [String.raw`(?<![a-z0-9])([abcegsv])(?:-?[1-6]\d{2}(?:d|e|h|l|cdi|bluetec|amg)?|\s[1-6]\d{2}(?:d|e|h|cdi|bluetec|amg))(?![a-z0-9])${NOT_AMOUNT}`, (m) => `${m[1]}-class`],
-  [String.raw`(?<=(?:${MERCEDES_MAKE})[\s\S]*)(?<![a-z0-9])([abcegsv])[\s-]?\d{2,3}(?:d|e|h|l|s|cdi|bluetec|amg)?(?![a-z0-9])${NOT_AMOUNT}`, (m) => `${m[1]}-class`],
+  [String.raw`(?<=${MERCEDES_CHAIN})(?<![a-z0-9])([abcegsv])[\s-]?\d{2,3}(?:d|e|h|l|s|cdi|bluetec|amg)?(?![a-z0-9])${NOT_AMOUNT}`, (m) => `${m[1]}-class`],
   [String.raw`(?<![a-z0-9])(es|is|ls|gs|nx|rx|ux|lx|ct|rc|lc|lm)\d{3}(?:h|l|t|f|hl|d)?(?![a-z0-9])`, (m) => m[1]!],
   // a BMW code is never the number of a spaced Mercedes code ("E 220d")
   [String.raw`(?<![a-z0-9])(?<!(?<![a-z0-9])[abcegsv][\s-])m?([1-8])\d{2}(?:d|i|e|li|ld|xd|xi|ci|is|td|sd)(?![a-z0-9])`, (m) => `${m[1]} series`],
@@ -228,7 +247,8 @@ const DIGIT_OR_EV = String.raw`[\s-]*(?:\d|evx?(?![a-z]))`;
 
 /**
  * Model names that are also personal names or everyday words ("Thanks, Ray", "Regards, Juan Torres", "God's
- * grace", "A1 condition", "delivery in Q3", "payment by LC", "a golf bag", "2000 cc", "5 m3", "Model 3 units"):
+ * grace", "A1 condition", "delivery in Q3", "payment by LC", "a golf bag", "2000 cc", "5 m3", "Model 3 units",
+ * Vietnamese "xe" = car, "Livraison à Damas", "Stinger 3.3 GT"):
  * with the model a hard constraint the parser reads them only right after their make - the same make's names,
  * numbers and joiners may sit between ("Lexus ES 300h or RX", "BMW X5, X6") - or right before what makes them
  * a model name (`after`: a year or digit, EV, xDrive, a model number …). Lots and structured parser names
@@ -242,11 +262,13 @@ const CONTEXT_MODELS: ReadonlyArray<{ names: readonly string[]; make: string; af
   { names: ["soul", "pride", "rio", "소울", "프라이드"], make: "kia|기아", after: DIGIT_OR_EV },
   { names: ["chairman"], make: String.raw`kgm|kg\s*mobility|ssang\s*yong|쌍용`, after: String.raw`[\s-]*\d` },
   { names: ["orlando", "colorado", "traverse", "tahoe"], make: String.raw`chevrolet|chevy|쉐보레`, after: String.raw`[\s-]*\d` },
+  { names: ["damas", "matiz"], make: String.raw`chevrolet|chevy|쉐보레|daewoo|대우`, after: String.raw`[\s-]*\d` },
+  { names: ["3 gt", "3gt", "5 gt", "5gt", "6 gt", "6gt"], make: "bmw|비엠더블유|비엠" },
   { names: ["x1", "x2", "x3", "x4", "x5", "x6", "x7", "m2", "m3", "m4", "m5", "m6", "m8", "i3", "i4", "i5", "i7", "i8", "ix", "ix1", "ix3"], make: "bmw|비엠더블유|비엠", after: String.raw`[\s-]*(?:[xs]drive|m?\d{2}[di](?![a-z0-9])|competition|컴페티션)` },
   { names: ["gls", "gl", "sl", "ml", "cle"], make: MERCEDES_MAKE, after: String.raw`[\s-]?\d{2,3}(?!\d)|[\s-]*(?:class|클래스)` },
   { names: ["a1", "q2", "q3", "q4"], make: "audi|아우디", after: String.raw`[\s-]*(?:e-?tron|e-트론|tfsi|tdi|quattro|콰트로|sportback|\d{2}[\s-]*(?:tfsi|tdi))` },
   { names: ["tt", "r8"], make: "audi|아우디", after: String.raw`[\s-]*(?:rs|coupe|roadster|spyder|v8|v10)(?![a-z])` },
-  { names: ["es", "is", "ls", "gs", "nx", "rx", "ux", "lx", "ct", "rc", "lc", "lm"], make: "lexus|렉서스", after: String.raw`[\s-]?\d{3}(?!\d)` },
+  { names: ["es", "is", "ls", "gs", "nx", "rx", "ux", "lx", "ct", "rc", "lc", "lm"], make: "lexus|렉서스", after: String.raw`[\s-]?\d{3}(?!\d|[.,]\d)${NOT_AMOUNT}` },
   { names: ["avalon", "sienna"], make: "toyota|토요타|도요타", after: String.raw`[\s-]*(?:\d|hybrid|하이브리드)` },
   { names: ["accord", "civic", "odyssey"], make: "honda|혼다", after: String.raw`[\s-]*(?:\d|hybrid|하이브리드|type)` },
   { names: ["patrol"], make: "nissan|닛산", after: String.raw`[\s-]*\d` },
@@ -259,6 +281,7 @@ const CONTEXT_MODELS: ReadonlyArray<{ names: readonly string[]; make: string; af
   { names: ["ranger", "expedition", "focus", "레인저", "포커스"], make: "ford|포드", after: String.raw`[\s-]*\d` },
   { names: ["aviator", "nautilus", "corsair"], make: "lincoln|링컨", after: String.raw`[\s-]*\d` },
   { names: ["208", "308", "508", "3008", "5008"], make: "peugeot|푸조" },
+  { names: ["xe", "xf", "xj"], make: "jaguar|재규어" },
   { names: ["c4"], make: String.raw`citro[eë]n|시트로엥`, after: String.raw`[\s-]*(?:picasso|피카소|spacetourer|스페이스투어러)` },
   { names: ["h2", "h3"], make: "hummer|허머" },
   { names: ["500"], make: "fiat|피아트" },
@@ -266,9 +289,6 @@ const CONTEXT_MODELS: ReadonlyArray<{ names: readonly string[]; make: string; af
   { names: ["model 3", "model y", "model s", "model x", "모델 3", "모델3", "모델 y", "모델y", "모델 s", "모델s", "모델 x", "모델x"], make: "tesla|테슬라" },
 ];
 
-/** Separators and in-between tokens of a context chain: numbers and codes ("ES 300h or RX"), joiners, series words. */
-const CHAIN_SEP = String.raw`[\s,/&+-]`;
-const CHAIN_TOKEN = String.raw`\p{L}*\d[\p{L}\p{N}.]*|or|and|및|또는|이나|или|new|신형|series|class|시리즈|클래스`;
 const asciiName = (n: string): boolean => /^[\x00-\x7f]*$/.test(n);
 const namePattern = (n: string): string => {
   const e = n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -279,21 +299,29 @@ const namePattern = (n: string): string => {
  * A context model outside its context: blanked before the model table. Each name of an entry counts after
  * the entry's make and a chain of its names, numbers and joiners, or before its `after`.
  */
+const CHAIN_TOKEN_RE = new RegExp(String.raw`^(?:${CHAIN_TOKEN})$`, "u");
 const contextStopPhrase = ({ names, make, after }: (typeof CONTEXT_MODELS)[number]): string => {
-  const list = names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
-  const chain = String.raw`(?:${make})(?:${CHAIN_SEP}+(?:${list}|${CHAIN_TOKEN}))*${CHAIN_SEP}*`;
-  return String.raw`(?<!${chain})(?:${names.map(namePattern).join("|")})${after ? `(?!${after})` : ""}`;
+  // a name a chain token already reads (x5, q3, 208, 모델3) stays out of the list: with two ways to read each
+  // one, a run of them without the make backtracks through every split
+  const list = names.filter((n) => !CHAIN_TOKEN_RE.test(n)).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") || "(?!)";
+  const name = names.map(namePattern).join("|");
+  // the name first: the chain is looked for only where one starts
+  return String.raw`(?=${name})(?<!${chainAfter(make, `${list}|${CHAIN_TOKEN}`)})(?:${name})${after ? `(?!${after})` : ""}`;
 };
 
 /**
  * Everyday words that contain a model or transmission alias (그레이 → 레이, 굿모닝 → 모닝, 자동차 → 자동,
- * 크루즈 컨트롤 → 크루즈, 콜라보 → 라보, "auto auction" and "Ali Auto Trading" → auto), and the context models
- * above outside their context: regex sources on the lower-cased text, blanked before the model and
- * transmission tables only. A closed list - a new false positive needs a new entry.
+ * 크루즈 컨트롤 / 오토크루즈 → 크루즈, 콜라보 / 골라보고 → 라보, 프리랜서 → 랜서, "1600 cc" → CC, "auto auction" and
+ * "Ali Auto Trading" → auto), and the context models above outside their context: regex sources on the
+ * lower-cased text, blanked before the model and transmission tables only. A closed list - a new false
+ * positive needs a new entry.
  */
 export const ALIAS_STOP_PHRASES: readonly string[] = [
   "그레이(?!스)", "디스플레이", "플레이", "레이더", "블레이드", "레이싱", "굿모닝", "자동차", "수동식", "전동식", "오토바이", "오토허브",
-  "오토옥션", "오토벨", "오토마트", "콜라보", String.raw`(?:스마트|어댑티브|정속)?\s*크루즈\s*(?:컨트롤|기능|여행|선|배|투어)`, String.raw`스마트\s*크루즈`,
+  "오토옥션", "오토벨", "오토마트", "콜라보", String.raw`[골몰놀]라\s*보`, "바라보", "프리랜서",
+  String.raw`(?:스마트|어댑티브|정속|오토)?\s*크루즈\s*(?:컨트롤|콘트롤|기능|옵션|여행|선|배|투어)`, String.raw`(?:스마트|어댑티브|오토)\s*크루즈`,
+  // an engine size, never the VW CC: "1600 cc 2015"
+  String.raw`(?<=\d\s*)cc(?![a-z0-9])`,
   String.raw`good[\s-]*morning`, String.raw`(?:this|tomorrow|in\s+the|every|each|next|early|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\s+morning`,
   String.raw`spark\s*plugs?`, "x-ray", String.raw`auto\s+auctions?`, String.raw`auto\s+parts?`, String.raw`a4\s*(?:size|paper|용지|사이즈)`,
   // company names: "Ali Auto Trading LLC", "Auto Export Co.", "Kim Auto Ltd"
@@ -305,6 +333,17 @@ export const ALIAS_STOP_PHRASES: readonly string[] = [
 
 /** 수소문 (asking around) contains 수소 (hydrogen): blanked before the fuel table only. */
 export const FUEL_STOP_PHRASES: readonly string[] = ["수소문"];
+
+/**
+ * Hyundai group companies other than the car maker (현대글로비스 - an auction house -, 현대캐피탈, Hyundai Card …)
+ * and 현대 = modern (현대적인, 현대식, 현대화 - not 현대화물): no make. Blanked before the make table only, so
+ * "현대글로비스 경매 쏘렌토" keeps the Kia Sorento in scope. Words that also follow the car make ("heavy truck",
+ * 해상 운송 = by sea) are left out.
+ */
+export const MAKE_STOP_PHRASES: readonly string[] = [
+  String.raw`(?:현대|hyundai)[\s-]*(?:글로비스|모비스|캐피탈|카드|건설|중공업|백화점|제철|로템|위아|트랜시스|오일뱅크|glovis|mobis|capital|card|rotem|wia|transys)(?![a-z])`,
+  "현대(?:적(?!재)|식|화(?!물))",
+];
 
 export const BODY_ALIASES: Aliases = pairs({
   suv: "suv", 에스유브이: "suv", crossover: "suv",

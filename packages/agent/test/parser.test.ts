@@ -689,6 +689,111 @@ describe("rule parser model names, codes and unresolved names (R4)", () => {
   });
 });
 
+describe("rule parser model scope review fixes (R4)", () => {
+  const p = new RuleBasedInquiryParser();
+  const parse = (t: string) => p.parse(t, "C1", { inquiry_id: "Q1", now: "2026-10-09T10:00:00Z" });
+  const models = (t: string) => parse(t).models;
+
+  it("reads long runs of context names or codes without their make in linear time", () => {
+    // each of these took seconds to minutes before (2^n ways to split the run); 2000 characters of them now parse at once
+    for (const unit of ["x5 ", "q3 ", "208 ", "모델3 ", "모델3", "e 300 ", "c200 or ", "a1 b2 c3 ", "5gt "]) {
+      const t = unit.repeat(Math.ceil(2000 / unit.length)).slice(0, 2000);
+      const start = performance.now();
+      parse(t);
+      expect(performance.now() - start, unit).toBeLessThan(2000);
+    }
+    // the chain still reads a list after the make
+    expect(models("Lexus ES 300h or RX 350")).toEqual(["es", "rx"]);
+    expect(models("BMW X5, X6 and X3")).toEqual(["x5", "x6", "x3"]);
+    expect(models("테슬라 모델3 또는 모델Y")).toEqual(["model 3", "model y"]);
+  });
+
+  it("reads a spaced or two-digit Mercedes code only after the make and a chain of its classes and codes", () => {
+    const cases: ReadonlyArray<readonly [string, readonly string[]]> = [
+      ["Mercedes E220, not older than a 10 year old car", ["e-class"]], ["Mercedes GLE, a 30 percent deposit", ["gle-class"]],
+      ["Mercedes Sprinter, entrega a 60 dias", []], ["Je cherche Mercedes Classe E qui a 50 000 km", []], ["Mercedes, a 10 year old car", []],
+      ["Benz E 300 or C 250", ["e-class", "c-class"]], ["Mercedes C200 or E 300", ["c-class", "e-class"]], ["벤츠 2019년식 E 300", ["e-class"]], ["Mercedes-Benz E 220d", ["e-class"]],
+    ];
+    for (const [t, m] of cases) expect(models(t), t).toEqual(m);
+  });
+
+  it("never reads an amount, a distance or a term as a Lexus name, the VW CC or a BMW series", () => {
+    const cases: ReadonlyArray<readonly [string, readonly string[]]> = [
+      ["Sonata, price is 300 dollars", ["sonata"]], ["Hyundai Tucson, mileage is 100,000 km", ["tucson"]], ["el kilometraje es 150.000 km, Tucson", ["tucson"]],
+      ["Payment by LC 100% at sight, Kia Sorento", ["sorento"]], ["Tucson engine 1600 cc 2015 year", ["tucson"]],
+      ["BMW 150 тыс км", []], ["Busco BMW 150 mil km", []], ["BMW 200 thousand km", []], ["BMW 300 ألف كم", []], ["BMW 120 days payment", []],
+      // still read
+      ["Lexus ES 300h", ["es"]], ["RX 350, 2018", ["rx"]], ["Lexus RX 350.", ["rx"]], ["Volkswagen CC 2014", ["cc"]], ["VW CC 2.0 TDI 2014", ["cc"]], ["BMW 520 2017", ["5 series"]],
+    ];
+    for (const [t, m] of cases) expect(models(t), t).toEqual(m);
+  });
+
+  it("reads model names that are everyday words elsewhere only in context", () => {
+    const cases: ReadonlyArray<readonly [string, readonly string[]]> = [
+      ["Cần mua xe 7 chỗ", []], ["Cần mua xe Tucson 2018", ["tucson"]], ["Livraison à Damas, Syrie. Tucson 2016", ["tucson"]],
+      ["괜찮은 차 몇 대 골라보고 연락 주세요", []], ["오토크루즈 있는 쏘나타", ["sonata"]], ["크루즈 옵션 있는 SUV", []], ["어댑티브 크루즈 있는 쏘렌토", ["sorento"]],
+      ["저는 프리랜서 딜러입니다. 쏘렌토 구합니다", ["sorento"]], ["Stinger 3.3 GT 2019", ["stinger"]], ["Kia K3 1.6 GT 2020", ["k3"]], ["Kia 3 gt line", []],
+      // in context
+      ["Jaguar XE 2018", ["xe"]], ["재규어 XF 2017", ["xf"]], ["Daewoo Damas 2012", ["damas"]], ["Chevrolet Matiz 2010", ["matiz"]], ["다마스 밴", ["damas"]], ["라보 트럭", ["labo"]],
+      ["크루즈 2015", ["cruze"]], ["BMW 5GT 2018", ["5 series gt"]], ["BMW 3 GT 320d", ["3 series gt", "3 series"]],
+    ];
+    for (const [t, m] of cases) expect(models(t), t).toEqual(m);
+    expect(parse("오토크루즈 있는 쏘나타").transmissions).toEqual([]); // cruise control, no automatic gearbox
+  });
+
+  it("ends a make's phrase at punctuation or a line break, so a name or a form label after it is no model", () => {
+    for (const t of [
+      "Kia K5 or Hyundai. Thanks Omar", "Looking for a Hyundai. Regards, Ahmed", "Hyundai, thanks Ahmed", "Brand: Hyundai\nFuel: Diesel\nYear: 2019", "Make: Kia\nQuantity: 2",
+      "Hyundai Glovis auction: Sonata 2019 please", "현대글로비스 경매 쏘렌토 2019", "Hyundai/Kia 2018",
+    ]) {
+      expect(parse(t).models_unresolved, t).toBeUndefined();
+    }
+    // a form's model label, a comma or colon right after the make, quotes and brackets keep the phrase
+    const cases: ReadonlyArray<readonly [string, readonly string[]]> = [
+      ["Make: Toyota\nModel: Hiace\nYear: 2015", ["hiace"]], ["Brand: Mitsubishi, Model - Delica", ["delica"]], ["Toyota, Hiace 2015", ["hiace"]], ["Toyota: Hiace", ["hiace"]],
+      ['Hyundai "Galloper" 2001', ["galloper"]], ["Hyundai (Galloper) 2001", ["galloper"]],
+    ];
+    for (const [t, names] of cases) expect(parse(t).models_unresolved, t).toEqual(names);
+  });
+
+  it("never names a particle, a verb, a trim prefix, a unit, a body or a place as an unresolved model", () => {
+    for (const t of [
+      // Korean particles, informal verbs, trim prefixes, bodies, Hyundai group companies
+      "쌍용으로 알아봐 주세요", "폭스바겐이랑 아우디 견적", "닛산이나 도요타 SUV", "현대에서는 뭐 있어요", "현대 SUV 있어?", "기아 구해줘", "현대 더뉴 그랜드 스타렉스", "현대 냉동탑 2017년식",
+      "기아 윙바디 2016년식", "현대 캠핑카 2018년식", "현대적인 디자인 쏘나타",
+      // units glued to a number
+      "Kia 9000usd", "Need Kia 2cars. Model: Sorento 2019", "Kia 7pax", "Hyundai 40ft container", "Hyundai 40hc", "Kia 30days",
+      // English, Spanish, French and Russian words, places
+      "Hyundai Bus 2015", "Hyundai Mini Bus 2015", "KIA FOR SALE? I want Sorento 2019", "Hyundai Backup Camera", "Hyundai Taxi LPG 2018", "BMW Individual 2017",
+      "Busco Hyundai Usado 2015", "Toyota Camioneta 4x4 diesel", "Hyundai Furgon 2016", "Kia Occasion 2017", "Хендай Седан 2015", "Kia Минивэн 2018",
+      "Hyundai or Kia, Lagos port, under 9000 USD", "Hyundai Accra 2018", "Хендай во Владивосток",
+    ]) {
+      expect(parse(t).models_unresolved, t).toBeUndefined();
+    }
+    // real names still are, Korean ones ending like a verb or particle included; a sub-brand stays for sales
+    const cases: ReadonlyArray<readonly [string, readonly string[]]> = [
+      ["현대 포니 2세대", ["포니"]], ["현대 투스카니 2008", ["투스카니"]], ["Lexus HS250h", ["hs250h"]], ["Hyundai Grand i10", ["i10"]], ["Mercedes AMG 2019", ["amg"]],
+    ];
+    for (const [t, names] of cases) expect(parse(t).models_unresolved, t).toEqual(names);
+  });
+
+  it("reads no make in the Hyundai group's other companies or in 현대 = modern", () => {
+    expect(parse("현대글로비스 경매 쏘렌토 2019")).toMatchObject({ makes: [], models: ["sorento"] });
+    expect(parse("Hyundai Glovis auction: Kia Sonata 2019 please")).toMatchObject({ makes: ["kia"], models: ["sonata"] });
+    expect(parse("현대캐피탈 할부 가능한 차")).toMatchObject({ makes: [] });
+    expect(parse("현대적인 디자인 쏘나타")).toMatchObject({ makes: [], models: ["sonata"] });
+    for (const t of ["현대캐피탈 할부 가능한 차", "Hyundai Card payment, Kia Sorento"]) expect(parse(t).models_unresolved, t).toBeUndefined();
+    expect(parse("현대 투싼, 현대캐피탈 할부")).toMatchObject({ makes: ["hyundai"], models: ["tucson"] });
+    for (const t of ["현대화물차 2018", "Hyundai heavy truck 2015", "현대 해상 운송 가능한 차"]) expect(parse(t).makes, t).toEqual(["hyundai"]);
+  });
+
+  it("reads the Genesis Coupe as its own model", () => {
+    expect(models("Hyundai Genesis Coupe 2012")).toEqual(["genesis coupe"]);
+    expect(models("제네시스 쿠페 2013")).toEqual(["genesis coupe"]);
+    expect(models("Hyundai Genesis 2014")).toEqual(["genesis sedan"]);
+  });
+});
+
 describe("rule parser conditions (R3: colour, options, seats, accident)", () => {
   const p = new RuleBasedInquiryParser();
   const parse = (t: string) => p.parse(t, "C1", { inquiry_id: "Q1", now: "2026-10-09T10:00:00Z" });
