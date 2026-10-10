@@ -92,15 +92,32 @@ export const MODEL_ALIASES: Aliases = [
 ];
 
 /**
+ * Latin spellings of models that are also personal names ("Thanks, Ray", "Regards, Juan Torres", "God's
+ * grace"): with the model a hard constraint they count only right after their make or right before a
+ * year, a digit or EV ("Kia Ray", "Ray 2019", "Torres EVX"). The Korean spellings stay as they are.
+ */
+const NAME_MODELS: ReadonlyArray<readonly [string, string]> = [
+  ["ray", "kia|기아"],
+  ["grace", "hyundai|현대"],
+  ["torres", String.raw`kgm|kg\s*mobility|ssang\s*yong|쌍용`],
+];
+
+/**
  * Everyday words that contain a model or transmission alias (그레이 → 레이, 굿모닝 → 모닝, 자동차 → 자동,
- * "god's grace" → grace, "auto auction" → auto): regex sources on the lower-cased text, blanked before the
- * model and transmission tables only. A closed list - a new false positive needs a new entry.
+ * "auto auction" and "Ali Auto Trading" → auto), and the name-like models above outside their context:
+ * regex sources on the lower-cased text, blanked before the model and transmission tables only. A closed
+ * list - a new false positive needs a new entry.
  */
 export const ALIAS_STOP_PHRASES: readonly string[] = [
   "그레이(?!스)", "디스플레이", "플레이", "레이더", "블레이드", "레이싱", "굿모닝", "자동차", "수동식", "전동식", "오토바이", "오토허브",
-  String.raw`good[\s-]*morning`, String.raw`(?:this|tomorrow|in\s+the)\s+morning`,
-  String.raw`god['’]?s\s+grace`, String.raw`by\s+(?:the\s+)?grace`, String.raw`with\s+grace`,
+  "오토옥션", "오토벨", "오토마트",
+  String.raw`good[\s-]*morning`, String.raw`(?:this|tomorrow|in\s+the|every|each|next|early|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\s+morning`,
   String.raw`spark\s*plugs?`, "x-ray", String.raw`auto\s+auctions?`, String.raw`auto\s+parts?`,
+  // company names: "Ali Auto Trading LLC", "Auto Export Co.", "Kim Auto Ltd"
+  String.raw`auto\s+(?:trad(?:e|es|ers?|ing)|exports?|exporters?|imports?|importers?|sales|dealers?|dealership|group|company|co\b|corp\w*|motors?|business|shop|mall|cent(?:er|re)|market|llc|ltd|inc\b|gmbh|services?)`,
+  ...NAME_MODELS.map(
+    ([name, make]) => String.raw`(?<!(?:${make})[\s-]*)(?<![a-z0-9])${name}(?![a-z0-9])(?![\s-]*(?:\d|evx?(?![a-z])))`,
+  ),
 ];
 
 /** 수소문 (asking around) contains 수소 (hydrogen): blanked before the fuel table only. */
@@ -124,7 +141,7 @@ export const FUEL_ALIASES: Aliases = pairs({
   // lots read FU_PHEV as hybrid and FU_FCEV as hydrogen
   hev: "hybrid", phev: "hybrid", "plug-in": "hybrid", 플러그인: "hybrid", 하브: "hybrid",
   hydrogen: "hydrogen", 수소: "hydrogen", fcev: "hydrogen", lpe: "lpg",
-  дизель: "diesel", бензин: "gasoline", гибрид: "hybrid",
+  дизель: "diesel", турбодизель: "diesel", бензин: "gasoline", гибрид: "hybrid",
 });
 
 export const TRANS_ALIASES: Aliases = pairs({
@@ -147,6 +164,9 @@ export const COUNTRY_ALIASES: Aliases = pairs({
   oman: "OM", kuwait: "KW", qatar: "QA", bahrain: "BH",
   senegal: "SN", cameroon: "CM", benin: "BJ", cotonou: "BJ", togo: "TG", uganda: "UG", sudan: "SD", algeria: "DZ",
   bolivia: "BO", ecuador: "EC", colombia: "CO", guatemala: "GT", honduras: "HN",
-  aqaba: "JO", mombasa: "KE", tema: "GH", lagos: "NG", iquique: "CL",
+  aqaba: "JO", mombasa: "KE", iquique: "CL",
+  // Tema and Lagos only as ports: in Spanish "tema" is a topic and "Los Lagos" a region of Chile
+  "port of tema": "GH", "tema port": "GH", "cif tema": "GH", "to tema": "GH",
+  "port of lagos": "NG", "lagos port": "NG", "cif lagos": "NG", "to lagos": "NG", "from lagos": "NG", "in lagos": "NG",
   казахстан: "KZ", алматы: "KZ", бишкек: "KG", ташкент: "UZ",
 });

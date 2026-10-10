@@ -30,11 +30,21 @@ const VIN = new RegExp(
 const PLATE = new RegExp(String.raw`(?<!${D})(?:(?:${PLATE_REGIONS})${S}?${D}{1,2}|${D}{2,3})${S}?[${PLATE_SYLLABLES}]${S}?${D}{4}(?!${D})`, "gu");
 /** A model year written after the number ("010-1234-5678 2020년식", "tel ... 2019 Sorento") is not a digit group of it. */
 const NOT_YEAR_GROUP = String.raw`(?!${S}\(?(?:19|20)${D}{2}\)?(?:년|${S}+\p{L}))`;
-const PHONE_NUMBER = String.raw`\+?\(?${D}{1,4}\)?(?:${NOT_YEAR_GROUP}${SEP}?\(?${D}{2,5}\)?){1,5}(?!${D})`;
+/**
+ * A complete Korean, international or CIS number ("010 1234 2019", "+82 10 1234 2019", "8 701 555 20 14"):
+ * every group it needs is redacted, even one that reads like a year; only a group past the first two of an
+ * international number may still be a model year ("+82 10 1234 5678 2019 Sorento").
+ */
+const PHONE_COMPLETE =
+  String.raw`(?:0${D}{1,2}${SEP}?${D}{3,4}${SEP}?${D}{4}|\+${D}{1,3}${SEP}?\(?${D}{1,4}\)?(?:${SEP}?${D}{2,4}){2}(?:${NOT_YEAR_GROUP}${SEP}?${D}{2,4}){0,2}|` +
+  String.raw`[78]${SEP}?(?:\(${D}{3}\)|${D}{3})${SEP}?${D}{3}${SEP}?${D}{2}${SEP}?${D}{2})(?!${D})`;
+/** Any other shape after a label, with the year rule on every group. */
+const PHONE_NUMBER = String.raw`(?:${PHONE_COMPLETE}|\+?\(?${D}{1,4}\)?(?:${NOT_YEAR_GROUP}${SEP}?\(?${D}{2,5}\)?){1,5}(?!${D}))`;
 /** A Cyrillic literal in either case (pyre's ci covers ASCII letters only). */
 const ciCyrillic = (w: string) => [...w].map((ch) => `[${ch.toUpperCase()}${ch}]`).join("");
 const PHONE_LABELS = [
-  ...["tel", "phone", "mobile", "cell", "whatsapp", "viber", "telegram", "wa"].map(ci),
+  // no "wa": it is a Swahili word ("mwaka wa 2015"), and "WA 8701…" is a CIS / international number anyway
+  ...["tel", "phone", "mobile", "cell", "whatsapp", "viber", "telegram"].map(ci),
   ...["тел", "телефон", "моб", "сот", "звоните", "ватсап", "вотсап", "вайбер", "телеграм"].map(ciCyrillic),
 ].join("|");
 const PHONE_LABELLED = new RegExp(

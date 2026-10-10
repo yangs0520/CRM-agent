@@ -13,10 +13,11 @@
  * "ivan2019@mail.ru" or "010-2015-7788" holds no year. Money is won only when it says so
  * (원, ₩, KRW) or uses a Korean unit (만, 억, "3천", "2천5백", "예산 2500"); a k / m amount
  * without a currency takes the customer's quote currency or is dropped, never won. Dealer
- * two-digit years ("22년식", "19~21년식", "21년 이후", "'21") are years, a vehicle age
- * ("차령 10년 이하", "10년 된") never is; a qualifier right after an amount or a distance
- * ("2000만원 이하") belongs to that number, not to the year. Regex classes keep the CPython
- * semantics the parser was specified with (../pyre.ts); positions count code points.
+ * two-digit years ("22년식", "19~21년식", "21년 이후", "'21") are years, a vehicle age or the
+ * sender's years in business ("차령 10년 이하", "10년 된", "10년 이상 거래한") never is; a qualifier
+ * right after an amount or a distance ("2000만원 이하") belongs to that number, not to the year,
+ * and a 이상 before an amount belongs to what it follows ("노블레스 이상 3천"). Regex classes keep
+ * the CPython semantics the parser was specified with (../pyre.ts); positions count code points.
  */
 import { randomBytes } from "node:crypto";
 import { Inquiry, type InquiryInput } from "@crm/contracts";
@@ -66,7 +67,7 @@ const KRW_MARKS = ["₩", "krw", "원", "만원", "won"];
 const markCurrency = (mark: string): string | null => (!mark ? null : EUR_MARKS.includes(mark) ? "EUR" : KRW_MARKS.includes(mark) ? "KRW" : "USD");
 const MILEAGE_RE = new RegExp(
   String.raw`${NUM}${S}*(?<unit>만|${alt("k")}|тыс(?:яч)?\.?)?${S}*` +
-    String.raw`(?:${alt("km")}|км|킬로|키로|${alt("kilometers", "kilometer", "kilometres", "kilometre")}|(?<miles>${alt("miles", "mile", "mi")})${NOT_AZ})`,
+    String.raw`(?:${alt("km")}|км|킬로|키로|${alt("kilometers", "kilometer", "kilometres", "kilometre")}|(?<miles>${alt("miles", "mile")})${NOT_AZ})`,
   "gu",
 );
 /** Words that announce a mileage written without a distance unit: "주행 3만 이하", "mileage under 100k". */
@@ -127,7 +128,7 @@ const CURRENCY_AFTER_RE = new RegExp(
   String.raw`^${S}*(?:[$€₩]|원|달러|долл|(?:${alt("usd", "euros", "euro", "eur", "dollars", "dollar", "won", "krw")})${NOT_AZ})`,
   "u",
 );
-const DISTANCE_AFTER_RE = new RegExp(String.raw`^${S}*(?:км|${alt("km", "kilomet")}|(?:${alt("miles", "mile", "mi")})${NOT_AZ})`, "u");
+const DISTANCE_AFTER_RE = new RegExp(String.raw`^${S}*(?:км|${alt("km", "kilomet")}|(?:${alt("miles", "mile")})${NOT_AZ})`, "u");
 /** "8.5k", "1.500 million", "1.500만": a decimal before a multiplier, never a digit group. */
 const MULTIPLIER_AFTER_RE = new RegExp(String.raw`^${S}*(?:[천만억]|(?:${alt("million", "mil", "m", "k")})${NOT_AZ})`, "u");
 
@@ -253,19 +254,28 @@ export class RuleBasedInquiryParser {
   }
 }
 
+const CYRILLIC_RE = /\p{Script=Cyrillic}/u;
+
+/** An alias as a pattern: ASCII ones as whole words, Cyrillic ones never inside a word ("экспортер" holds no портер). */
+function aliasPattern(alias: string): RegExp {
+  if (isAscii(alias)) return new RegExp(`(?<![a-z0-9])${escapeRegExp(alias)}(?![a-z0-9])`, "g");
+  if (CYRILLIC_RE.test(alias)) return new RegExp(`(?<!\\p{Script=Cyrillic})${escapeRegExp(alias)}`, "gu");
+  return new RegExp(escapeRegExp(alias), "g");
+}
+
 /**
  * Canonical values mentioned in `low`, ordered by first appearance. Longer aliases are tried first
  * and their matches blanked, so a short Korean alias never matches inside a longer name
- * (레이 inside 트레일블레이저, 르노 inside 르노삼성).
+ * (레이 inside 트레일블레이저, 르노 inside 르노삼성). Cyrillic aliases keep their inflected endings
+ * ("Портера") but never start inside another word.
  */
 export function matchAliases(low: string, aliases: ReadonlyArray<readonly [string, string]>): string[] {
   const firstPos = new Map<string, number>();
   let rest = low;
   const ordered = aliases.map((a, i) => [a, i] as const).sort((x, y) => y[0][0].length - x[0][0].length || x[1] - y[1]);
   for (const [[alias, canon]] of ordered) {
-    const pattern = isAscii(alias) ? `(?<![a-z0-9])${escapeRegExp(alias)}(?![a-z0-9])` : escapeRegExp(alias);
     let first: number | null = null;
-    rest = rest.replace(new RegExp(pattern, "g"), (m: string, offset: number) => {
+    rest = rest.replace(aliasPattern(alias), (m: string, offset: number) => {
       first ??= offset;
       return " ".repeat(m.length);
     });
@@ -282,7 +292,7 @@ interface Money {
   span: Span;
   /** Amounts of one range ("$10,000-15,000", "2000~3000만원") share an id. */
   range: number;
-  /** "4천만원대": the top of a price band, always a maximum. */
+  /** "4천만원대" (taken at the top of the band) and "3천 초반": a price band, always a maximum. */
   band?: boolean;
 }
 
@@ -297,7 +307,7 @@ const RANGE_BEFORE_RE = new RegExp(String.raw`${BARE}${S}*${RANGE}${S}*$`, "u");
  */
 const RANGE_AFTER_RE = new RegExp(
   String.raw`^${S}*${RANGE}${S}*${BARE}(?![${D}]|[${IN_NUMBER}]${D}|${S}*(?:억|천만|천|만|원|달러|км|킬로|키로|대|${alt("km", "kilomet")}|` +
-    String.raw`(?:${alt("million", "mil", "m", "k", "won", "usd", "krw", "dollars", "dollar", "euros", "euro", "eur", "miles", "mile", "mi")})${NOT_AZ}))`,
+    String.raw`(?:${alt("million", "mil", "m", "k", "won", "usd", "krw", "dollars", "dollar", "euros", "euro", "eur", "miles", "mile")})${NOT_AZ}))`,
   "u",
 );
 /** Only a joiner between two amounts: "10k to 12k usd", "$10k-15k" are one range. */
@@ -323,9 +333,12 @@ const KO_AMOUNT_RE = new RegExp(
 /** After a Korean amount: won, another currency, a distance or cc means the number itself (3천원, 3천달러, 2천cc). */
 const KO_LITERAL_AFTER_RE = new RegExp(
   String.raw`^${S}*(?:원|달러|[$€₩]|км|킬로|키로|씨씨|долл|${alt("cc", "kilomet")}|` +
-    String.raw`(?:${alt("km", "usd", "euros", "euro", "eur", "dollars", "dollar", "won", "krw", "miles", "mile", "mi")})${NOT_AZ})`,
+    String.raw`(?:${alt("km", "usd", "euros", "euro", "eur", "dollars", "dollar", "won", "krw", "miles", "mile")})${NOT_AZ})`,
   "u",
 );
+
+/** "3천 초반", "3000만원 초반": the low end of a band, read as its round number and always a maximum. */
+const EARLY_BAND_RE = new RegExp(String.raw`^${S}*초반`, "u");
 
 /** Top of a price band at the precision of its last non-zero digit: 4천만원대 -> 49,999,999, 1500만원대 -> 15,999,999. */
 function bandTop(num: string, mult: number): number {
@@ -346,8 +359,9 @@ function findKoreanAmounts(low: string, mileage: readonly Span[]): Money[] {
     if (mileage.some((s) => overlaps(s, span)) || KO_LITERAL_AFTER_RE.test(rest)) continue; // "주행 3천", 3천원, 3천달러, 2천cc
     const manwon = toInt(g.eok ?? "0") * 10_000 + toInt(g.cheon ?? "0") * 1000 + toInt(g.baek ?? "0") * 100 + toInt(g.man ?? "0");
     if (!(manwon > 0)) continue;
-    const band = rest.startsWith("대"); // "4천만원대", "2천대"
-    out.push({ amount: band ? bandTop(String(manwon), 10_000) : manwon * 10_000, currency: "KRW", index: span.start, span, range: out.length, band });
+    const top = rest.startsWith("대"); // "4천만원대", "2천대"
+    const band = top || EARLY_BAND_RE.test(rest); // "3천 초반"
+    out.push({ amount: top ? bandTop(String(manwon), 10_000) : manwon * 10_000, currency: "KRW", index: span.start, span, range: out.length, band });
   }
   return out;
 }
@@ -396,8 +410,10 @@ function findMoney(low: string, mileage: readonly Span[]): Money[] {
     // a won amount under 100,000 without 만 / 천만 / 억 is no car budget ("5원", "50k won"), nor a dollar
     // or euro amount under 100 ("Euro 5")
     if (marked === "KRW" ? amount < 100_000 && !krwUnit : marked !== null && amount < 100) continue;
-    const band = currency === "KRW" && krwUnit && low.slice(m.index + m[0].replace(TRAILING_SPACE_RE, "").length).startsWith("대");
-    out.push({ amount: band ? bandTop(g.num!, mult) : amount, currency, index: m.index, span: { start: m.index, end }, range, band });
+    const next = low.slice(m.index + m[0].replace(TRAILING_SPACE_RE, "").length);
+    const top = currency === "KRW" && krwUnit && next.startsWith("대");
+    const band = top || (currency === "KRW" && krwUnit && EARLY_BAND_RE.test(next));
+    out.push({ amount: top ? bandTop(g.num!, mult) : amount, currency, index: m.index, span: { start: m.index, end }, range, band });
     // a range shares one unit: the bare bound takes this amount's unit and currency (bounds must ascend)
     const before = RANGE_BEFORE_RE.exec(low.slice(0, m.index));
     if (before) {
@@ -472,8 +488,9 @@ function findMileage(low: string): Array<{ km: number; span: Span }> {
     if (unit === "천만" || MONEY_AFTER_RE.test(low.slice(end))) continue;
     if (!unit && FULL_YEAR.test(m.groups!.num!)) continue; // "low mileage 2019 Sorento": a year
     const km = toNumber(m.groups!.num!) * mileageUnit(unit);
-    // under 1,000 km is no mileage limit but a misread ("low mileage 2.0 diesel", "run 2 cars")
-    if (km >= 1_000) out.push({ km, span: { start, end } });
+    // under 1,000 km is no mileage limit but a misread ("low mileage 2.0 diesel", "run 2 cars"), and over
+    // 1,000,000 km it is a 만 amount written without 원 ("주행 적은 차 2500만 이하" is a budget)
+    if (km >= 1_000 && km <= 1_000_000) out.push({ km, span: { start, end } });
   }
   return out;
 }
@@ -501,9 +518,15 @@ const YY_RANGE_RE = new RegExp(
 );
 /** "'21 Sorento", "’19 Tucson": an apostrophe year. */
 const YY_APOSTROPHE_RE = new RegExp(String.raw`(?<!${D})['\u2018\u2019](?<yy>[0-9]{2})(?![${D}]|[${IN_NUMBER}]${D})`, "gu");
-/** A bare "N년" of vehicle age, never a model year: "차령 10년", "10년 이하 / 이내 / 미만", "10~15년 된", "15년 이상 된", "20년 이상 경력". */
+/**
+ * A bare "N년" of vehicle age or of the sender's business, never a model year: "차령 10년", "10년 이하 / 이내 /
+ * 미만", "10~15년 된", "15년 이상 된", "20년 이상 경력", "10년 이상 거래한 업체", "15년 이상 해온", "19년부터 수출".
+ */
 const AGE_BEFORE_RE = new RegExp(String.raw`차령${S}*$`, "u");
-const AGE_AFTER_RE = new RegExp(String.raw`^${S}*(?:이상${S}*)?(?:이하|이내|미만|된|경력)`, "u");
+const AGE_AFTER_RE = new RegExp(
+  String.raw`^${S}*(?:(?:이상|이후|부터)${S}*)?(?:이하|이내|미만|된|되는|경력|거래|수출|수입|운영|영업|사업|업력|경험|근무|동안|해${S}*[온왔]|했|하고|하는|하였|되었|됐)`,
+  "u",
+);
 
 /** "21" up to next year's ("27" in 2026) is 20xx, a later one 19xx ("99년식" is 1999). */
 const twoDigitYear = (yy: string, thisYear: number): number => (toInt(yy) <= (thisYear % 100) + 1 ? 2000 : 1900) + toInt(yy);
@@ -575,8 +598,11 @@ function budgetFrom(low: string, found: readonly Money[], quoteCurrency: string)
     return out;
   }
   const { amount, index: pos, band } = money[0]!;
-  const window = blankPhrases(low, FROM_WORD_RE).slice(Math.max(0, pos - 30), pos + 30);
-  if (!band && LOWER_WORDS.some((w) => window.includes(w)) && !UPPER_WORDS.some((w) => window.includes(w))) out.budget_min = amount;
+  const text = blankPhrases(low, FROM_WORD_RE);
+  const window = text.slice(Math.max(0, pos - 30), pos + 30);
+  // 이상 follows what it qualifies: in "노블레스 이상 3천" it belongs to the trim, not to the amount after it
+  const lower = LOWER_WORDS.some((w) => (w === "이상" ? text.slice(pos, pos + 30) : window).includes(w));
+  if (!band && lower && !UPPER_WORDS.some((w) => window.includes(w))) out.budget_min = amount;
   else out.budget_max = amount;
   return out;
 }

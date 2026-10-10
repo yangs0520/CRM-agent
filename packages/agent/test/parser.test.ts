@@ -165,12 +165,23 @@ describe("rule parser number tables (PRD §3 D8)", () => {
     expect(parse("Sonata 2019 midsize").mileage_max).toBeNull(); // "mi" only as a word
   });
 
+  it("does not read the Spanish / Italian word 'mi' as miles", () => {
+    expect(parse("Necesito un Hyundai Santa Fe 2020 mi presupuesto es 18000 USD")).toMatchObject({
+      year_min: 2020, year_max: 2020, mileage_max: null, budget_max: 18_000, currency: "USD",
+    });
+    expect(parse("Busco 3 Kia Sorento 2017 mi empresa está en Perú")).toMatchObject({ year_min: 2017, mileage_max: null });
+  });
+
   it("keeps amounts, years and small numbers after a mileage cue out of the mileage", () => {
     expect(parse("주행 1500만원")).toMatchObject({ mileage_max: null, budget_max: 15_000_000 });
     expect(parse("low mileage 2019 Sorento")).toMatchObject({ mileage_max: null, year_min: 2019, year_max: 2019 });
     expect(parse("low mileage 2.0 diesel Sonata").mileage_max).toBeNull();
     expect(parse("Sorento 2019 run 2대")).toMatchObject({ mileage_max: null, quantity: 2 });
     expect(parse("4wd driven 2019").mileage_max).toBeNull();
+    // over 1,000,000 km it is a 만 amount written without 원
+    expect(parse("투싼 주행 적은 차 2200만 이하")).toMatchObject({ mileage_max: null, budget_max: 22_000_000 });
+    expect(parse("주행거리 짧은 스타리아 3500만 정도")).toMatchObject({ mileage_max: null, budget_max: 35_000_000 });
+    expect(parse("주행 30만 이하")).toMatchObject({ mileage_max: 300_000, budget_max: null });
   });
 
   it("does not read 원하다 after a number as the currency 원", () => {
@@ -190,6 +201,14 @@ describe("rule parser number tables (PRD §3 D8)", () => {
 
   it("uses the position of the year itself for the 이상 / 이하 words", () => {
     expect(parse("2000만원 이하, 2018년식 이상")).toMatchObject({ year_min: 2018, year_max: null, budget_max: 20_000_000 });
+  });
+
+  it("reads 이상 for the amount only after it: before the amount it belongs to a trim or a year", () => {
+    expect(parse("쏘렌토 하이브리드 22년 이후 시그니처 이상 3천 초반")).toMatchObject({ year_min: 2022, budget_min: null, budget_max: 30_000_000 });
+    expect(parse("K5 노블레스 이상 2500만원")).toMatchObject({ budget_min: null, budget_max: 25_000_000 });
+    expect(parse("2021년식 이상 3000만원 쏘렌토")).toMatchObject({ year_min: 2021, budget_min: null, budget_max: 30_000_000 });
+    expect(parse("쏘렌토 3000만원 초반, 2021년식 이상")).toMatchObject({ year_min: 2021, budget_min: null, budget_max: 30_000_000 });
+    expect(parse("2020년식 3000만원 이상")).toMatchObject({ budget_min: 30_000_000, budget_max: null });
   });
 
   it("leaves a qualifier after an amount or a distance to that number, not to the year", () => {
@@ -232,6 +251,19 @@ describe("rule parser number tables (PRD §3 D8)", () => {
       expect(parse(t), t).toMatchObject({ year_min: null, year_max: null });
     }
     expect(parse("１５００만원 쏘렌토 ２０１９년식 이상")).toMatchObject({ year_min: null, year_max: null }); // golden: no read inside a full-width year
+  });
+
+  it("never reads the sender's years in business as a model year", () => {
+    for (const t of [
+      "봉고3 찾습니다. 저희는 12년 이상 거래한 수출 업체입니다",
+      "중고차 수출 16년 이상 해온 회사입니다, 싼타페 찾아요",
+      "19년부터 수출하고 있습니다, 포터2",
+      "10~15년 거래한 업체, 봉고3",
+      "20년 이상 운영 중",
+    ]) {
+      expect(parse(t), t).toMatchObject({ year_min: null, year_max: null });
+    }
+    expect(parse("19년부터 나온 포터2")).toMatchObject({ year_min: 2019, year_max: null });
   });
 
   it("never reads a year or a qualifier out of an e-mail address or a phone number", () => {
@@ -388,6 +420,7 @@ describe("rule parser aliases", () => {
       expect(parse("굿모닝 사장님 쏘렌토").models).toEqual(["sorento"]);
       expect(parse("Good morning, need Tucson 2019").models).toEqual(["tucson"]);
       expect(parse("Good morning, need Kia Morning 2018").models).toEqual(["morning"]);
+      expect(parse("Need Tucson 2019, reply by Monday morning").models).toEqual(["tucson"]);
       expect(parse("By God's grace we need Sorento").models).toEqual(["sorento"]);
     });
 
@@ -396,11 +429,33 @@ describe("rule parser aliases", () => {
       expect(parse("모닝이나 레이도").models).toEqual(["morning", "ray"]);
     });
 
+    it("reads Ray, Grace and Torres in Latin script only after their make or before a year, never as a name", () => {
+      for (const t of [
+        "Looking for Kia SUV 2021 petrol, budget $18,000. Regards, Pedro Torres",
+        "Looking for Kia SUV 2021 petrol, budget $18,000. Thanks, Ray",
+        "Looking for Kia SUV 2021 petrol, budget $18,000. Best regards, Grace",
+      ]) {
+        expect(parse(t).models, t).toEqual([]);
+      }
+      expect(parse("Need Kia Ray 2019").models).toEqual(["ray"]);
+      expect(parse("Ray 2019, budget $5000").models).toEqual(["ray"]);
+      expect(parse("Hyundai Grace van").models).toEqual(["grace"]);
+      expect(parse("KGM Torres 2023").models).toEqual(["torres"]);
+      expect(parse("SsangYong Torres diesel").models).toEqual(["torres"]);
+      expect(parse("Torres EVX").models).toEqual(["torres"]);
+      expect(parse("쌍용 토레스 2023").models).toEqual(["torres"]);
+    });
+
     it("blanks 자동차 and 'auto auction' for the transmission table only", () => {
       expect(parse("중고자동차 포터 2019 수출").transmissions).toEqual([]);
       expect(parse("화물자동차 수동").transmissions).toEqual(["manual"]);
       expect(parse("Sportage 2020 from your auto auction").transmissions).toEqual([]);
       expect(parse("현대 투싼 가솔린 오토 2020년 이하").transmissions).toEqual(["auto"]);
+      // company and auction names
+      expect(parse("Need Kia Bongo 3 2020 diesel. Regards, Omar Auto Trading LLC").transmissions).toEqual([]);
+      expect(parse("롯데오토옥션 봉고3 2020 구해요").transmissions).toEqual([]);
+      expect(parse("오토벨에 나온 포터2 2021 찾습니다").transmissions).toEqual([]);
+      expect(parse("Tucson auto 2019, Kim Auto Export Co.").transmissions).toEqual(["auto"]);
       expect(parse("전기자동차 아이오닉").fuels).toEqual(["electric"]);
     });
   });
@@ -457,6 +512,10 @@ describe("rule parser aliases", () => {
     expect(parse("Портер 2 2019 года, дизель")).toMatchObject({ models: ["porter"], fuels: ["diesel"] });
     expect(parse("Бонго 3 механика")).toMatchObject({ models: ["bongo"], transmissions: ["manual"] });
     expect(parse("Хендай Портер")).toMatchObject({ makes: ["hyundai"], models: ["porter"] });
+    expect(parse("Нужен Портера 2019 года, турбодизель")).toMatchObject({ models: ["porter"], fuels: ["diesel"] }); // endings stay
+    // never inside another word: экспортер, Транспортер
+    expect(parse("Мы экспортер из Алматы, нужен Kia Sportage 2020").models).toEqual(["sportage"]);
+    expect(parse("Ищем Транспортер 2017").models).toEqual([]);
   });
 
   it("reads Gulf, African and Latin American destinations and their ports", () => {
@@ -465,5 +524,10 @@ describe("rule parser aliases", () => {
     expect(parse("Hello from Lagos Nigeria").destination_country).toBe("NG");
     expect(parse("Алматы, Sorento").destination_country).toBe("KZ");
     expect(parse("a woman driver").destination_country).toBeNull(); // ASCII word boundary: not Oman
+    // Tema and Lagos only as ports: Spanish "tema" is a topic, Los Lagos a region of Chile
+    expect(parse("CIF Tema, Hyundai Tucson 2019").destination_country).toBe("GH");
+    expect(parse("Chad writing from Lagos, need a Corolla").destination_country).toBe("NG");
+    expect(parse("Sobre el tema del flete, Kia Sorento 2018").destination_country).toBeNull();
+    expect(parse("Need Sportage 2020, our yard is in Osorno, Los Lagos, Chile").destination_country).toBe("CL");
   });
 });

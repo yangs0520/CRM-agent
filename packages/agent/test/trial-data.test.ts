@@ -9,7 +9,7 @@ import { AAA_BASELINE, AgentConfig, SearchRequest } from "@crm/contracts";
 import { BLOCKS, encodeF32, isMissingChainNode, MISSING_CHAIN } from "@crm/encoding";
 import { afterEach, describe, expect, it } from "vitest";
 import { classifyLotPrice } from "../src/lot-price.js";
-import { LOT_MAKE_ALIASES } from "../src/parser/aliases.js";
+import { BODY_ALIASES, FUEL_ALIASES, LOT_MAKE_ALIASES, MAKE_ALIASES, MODEL_ALIASES, TRANS_ALIASES } from "../src/parser/aliases.js";
 import { RuleBasedInquiryParser } from "../src/parser/rules.js";
 import { discoverAaaDays, loadAaaDay, normalizeResult, parseLotKey, trialListing, trialLotPrice } from "../src/trial/aaa-files.js";
 import { STANDIN_FINGERPRINT, standinT, trialTokens } from "../src/trial/standin.js";
@@ -247,12 +247,29 @@ describe("AUTO AUCTION ANALYSIS files", () => {
       return [...v.keys()].filter((i) => v[i] !== 0);
     };
     const shared = (a: string, b: string) => buckets(a).filter((i) => buckets(b).includes(i));
-    // the collisions of the single-bucket hash: 쏘렌토 and 2019 shared a bucket and its sign, so did morning and seltos
+    // the collisions of the hashed buckets: 쏘렌토 and 2019 (one seed), santa fe and 2019 (two seeds), morning and seltos
     expect(shared("쏘렌토", "2019")).toEqual([]);
+    expect(shared("santa fe", "2019")).toEqual([]);
     expect(shared("morning", "seltos")).toEqual([]);
-    expect(buckets("2019")).toHaveLength(2);
+    // every alias name and every model year 1990-2035 has a bucket of its own ("santa fe" also leaves the words santa, fe)
+    const top = (text: string) => {
+      const v = standinT(text);
+      return [...v.keys()].reduce((best, i) => (Math.abs(v[i]!) > Math.abs(v[best]!) ? i : best), 0);
+    };
+    const names = [...new Set([MODEL_ALIASES, MAKE_ALIASES, FUEL_ALIASES, BODY_ALIASES, TRANS_ALIASES].flatMap((t) => t.map(([, c]) => c)))];
+    const years = Array.from({ length: 46 }, (_, i) => String(1990 + i));
+    const own = [...names, ...years].map(top);
+    expect(new Set(own).size).toBe(own.length);
+    expect(buckets("쏘렌토")).toHaveLength(1);
+    expect(buckets("2019")).toHaveLength(1);
+    // a word takes two buckets, never one of an alias or a year
+    const word = buckets("노블레스");
+    expect(word).toHaveLength(2);
+    expect(word.filter((i) => own.includes(i))).toEqual([]);
     const filler = ["good", "hello", "hi", "take", "by", "god", "we", "cars", "maximum", "per", "clean", "units"];
     expect(trialTokens("Hello, hi. By God's grace we take clean cars, maximum 2 units per month").filter((t) => filler.includes(t))).toEqual([]);
+    // label words nearly every lot carries rank nothing
+    expect(trialTokens("중형 SUV 자동(토크컨버터)")).toEqual(["suv", "auto"]);
   });
 });
 

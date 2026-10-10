@@ -11,7 +11,7 @@ describe("redaction of CIS phone numbers (PRD FR-2.1)", () => {
     expect(redact("Звоните 8 701 123 45 67")).toBe("Звоните: [PHONE]");
     expect(redact("звоните 8 701 123 45 67")).not.toMatch(/\d/);
     expect(redact("вотсап +7 (701) 123-45-67")).toBe("вотсап: [PHONE]");
-    expect(redact("WA 87011234567")).toBe("WA: [PHONE]");
+    expect(redact("WA 87011234567")).toBe("WA [PHONE]"); // no "wa" label (a Swahili word); the CIS shape still catches it
     expect(redactPii("моб. 8 701 123 45 67").counts).toEqual({ phone: 1 });
   });
 
@@ -34,6 +34,19 @@ describe("redaction of CIS phone numbers (PRD FR-2.1)", () => {
     expect(redact("tel 010-1234-5678 2019 Sorento")).toBe("tel: [PHONE] 2019 Sorento");
     expect(redact("тел 8 701 123 45 67 2018 г.")).toBe("тел: [PHONE] 2018 г.");
     expect(redact("tel 010-1234-2015 로 연락 주세요")).toBe("tel: [PHONE] 로 연락 주세요"); // a hyphenated group is the number's own
+    expect(redact("WhatsApp +82 10 1234 5678 2019 Sorento")).toBe("WhatsApp: [PHONE] 2019 Sorento");
+  });
+
+  it("redacts every group a complete number needs, even one that reads like a year", () => {
+    expect(redact("연락처 010 5678 2019 박영희 투싼")).toBe("연락처: [PHONE] 박영희 투싼");
+    expect(redact("WhatsApp +82 10 5678 2018 Lee, need Tucson")).toBe("WhatsApp: [PHONE] Lee, need Tucson");
+    expect(redact("tel +7 702 444 2016 Oleg")).toBe("tel: [PHONE] Oleg");
+    expect(redact("тел 8 701 555 20 14 Иван")).toBe("тел: [PHONE] Иван");
+  });
+
+  it("does not read the Swahili word 'wa' as a phone label", () => {
+    expect(redact("Natafuta Hyundai Tucson mwaka wa 2016 tafadhali")).toBe("Natafuta Hyundai Tucson mwaka wa 2016 tafadhali");
+    expect(redact("Need 2 Bongo, wa 2018 model")).toBe("Need 2 Bongo, wa 2018 model");
   });
 
   it("leaves prices, mileage and dates alone", () => {

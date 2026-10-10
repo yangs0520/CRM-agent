@@ -25,6 +25,7 @@ import {
   type CustomerProfile,
   type TargetingContext,
 } from "../src/v6/index.js";
+import { RuleBasedInquiryParser } from "../src/parser/index.js";
 import { FIXTURE_RELEASE, fixtureLot, fixtureWorld, loadSampleVehicles, syntheticVehicle, worldOf } from "./helpers/v6-fixtures.js";
 
 const NOW = "2026-10-10T09:00:00Z";
@@ -269,6 +270,17 @@ describe("METHOD 3 - targeting through X2/X3", () => {
       for (const l of r.lots) expect(l.reasons).toContain("model match avante");
     });
 
+    it("never turns a sender's name into a requested model", async () => {
+      for (const sign of ["", " Regards, Pedro Torres", " Thanks, Ray", " Best regards, Grace"]) {
+        const q = new RuleBasedInquiryParser().parse(`Hyundai SUV 2020 diesel wanted, budget 2500만원.${sign}`, "C002", { now: NOW });
+        expect(q.models, sign).toEqual([]);
+        const r = await run(q);
+        expect(r.relaxed, sign).toBe(false);
+        expect(r.lots.map((l) => modelOf(l.lot_key)), sign).toEqual(["tucson", "tucson", "tucson"]);
+        expect(r.dispatches.length, sign).toBeGreaterThan(0);
+      }
+    });
+
     it("leaves the check off for a model name the alias table does not know", async () => {
       for (const models of [["galloper"], ["tucson", "galloper"]]) {
         const r = await run({ text: "Hyundai Galloper or Tucson 2019", models });
@@ -352,6 +364,18 @@ describe("METHOD 3 - targeting through X2/X3", () => {
       // a year is no seat count, and contact details are blanked first
       expect(uncheckedTerms("Kia Sorento 2019 budget 2000만원, awd@mail.example")).toEqual([]);
       expect(uncheckedTerms(null)).toEqual([]);
+    });
+
+    it("leaves out a requirement the customer waives and words that only contain one", async () => {
+      for (const t of ["무사고 아니어도 됩니다, 봉고3 2020", "무사고 필요 없어요 포터2", "무사고차량 상관없음", "accident-free not required, Bongo 3", "we don't need accident-free", "no need for 4WD"]) {
+        expect(uncheckedTerms(t), t).toEqual([]);
+      }
+      expect(uncheckedTerms("무사고 아니면 안됩니다")).toEqual(["accident-free"]);
+      expect(uncheckedTerms("친환경차 찾습니다, 니로 2021")).toEqual([]); // 환경차 holds no 경차
+      expect(uncheckedTerms("냉장고 수출용 봉고 2020")).toEqual([]); // a fridge as cargo
+      const waived = await run({ text: "쏘렌토 2020 무사고 아니어도 됩니다", models: ["sorento"], year_min: 2020, year_max: 2020 });
+      expect(waived.filters.buyer_preferences).toEqual([]);
+      expect(waived.r.lots.flatMap((l) => l.reasons).filter((x) => x.startsWith("not checked"))).toEqual([]);
     });
   });
 });

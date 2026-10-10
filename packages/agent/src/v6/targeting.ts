@@ -143,23 +143,33 @@ const UNCHECKED: ReadonlyArray<readonly [RegExp, (m: RegExpExecArray) => string]
   [/(?<![a-z0-9])(?:4wd|4x4)(?![a-z0-9])|사륜|4륜/gu, () => "4WD"],
   [/(?<![a-z0-9])awd(?![a-z0-9])/gu, () => "AWD"],
   [/(?<![a-z0-9])2wd(?![a-z0-9])/gu, () => "2WD"],
-  [/냉동|냉장/gu, () => "refrigerated"],
+  [/냉동(?!고)|냉장(?!고)/gu, () => "refrigerated"], // not 냉장고 / 냉동고 (a fridge as cargo)
   [/탑차/gu, () => "box body"],
   [/윙바디/gu, () => "wing body"],
   [/덤프/gu, () => "dump body"],
   [/파워게이트/gu, () => "power gate"],
   [/어린이\s*버스|(?<![a-z])school\s*bus(?![a-z])/gu, () => "school bus"],
   [/(?<![a-z])mini[\s-]?bus(?![a-z])/gu, () => "minibus"],
-  [/경차|(?<![a-z])(?:light|kei)\s+car(?![a-z])/gu, () => "light car"],
+  [/(?<![가-힣])경차|(?<![a-z])(?:light|kei)\s+car(?![a-z])/gu, () => "light car"], // not 친환경차
   [/무사고|사고\s*없는|(?<![a-z])no\s+accidents?(?![a-z])|(?<![a-z])accident[\s-]*free(?![a-z])/gu, () => ACCIDENT_FREE],
 ];
 
-/** Labels of the requirements in the inquiry text the CRM cannot check, in order of appearance. */
+/** A requirement the customer waives: "무사고 아니어도 됩니다", "4WD 필요 없어요", "accident-free not required". */
+const WAIVED_AFTER_RE =
+  /^\s*(?:차량?)?\s*(?:이|가|은|는|도)?\s*(?:아니어도|아니여도|아니라도|아녀도|필요\s*없|상관\s*없|무관|(?:(?:is|are)\s+not|(?:is|are)n['’]t|not)\s+(?:required|needed|necessary|important|a\s+must)|(?:is\s+)?optional)/u;
+const WAIVED_BEFORE_RE = /(?:no\s+need\s+(?:for\s+)?|(?:do|does)(?:\s+not|n['’]t)\s+(?:need|have\s+to\s+be)\s+|not\s+necessarily\s+)$/u;
+
+/** Labels of the requirements in the inquiry text the CRM cannot check, in order of appearance (waived ones left out). */
 export function uncheckedTerms(text: string | null): string[] {
   if (!text) return [];
   const low = blankPii(text).toLowerCase();
   const found: Array<{ at: number; label: string }> = [];
-  for (const [re, label] of UNCHECKED) for (const m of low.matchAll(re)) found.push({ at: m.index, label: label(m) });
+  for (const [re, label] of UNCHECKED) {
+    for (const m of low.matchAll(re)) {
+      if (WAIVED_AFTER_RE.test(low.slice(m.index + m[0].length)) || WAIVED_BEFORE_RE.test(low.slice(0, m.index))) continue;
+      found.push({ at: m.index, label: label(m) });
+    }
+  }
   return [...new Set(found.sort((a, b) => a.at - b.at).map((f) => f.label))];
 }
 

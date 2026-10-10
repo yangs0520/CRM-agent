@@ -2,12 +2,12 @@
  * Stand-in vectors for the trial console. NOT the VECTORBOOK v6 encoder.
  *
  * The query side needs a T embedding, and the enc-2.1.0 text model (arctic-embed) is not
- * available to the trial. So lots and queries share one hashed T: canonical alias tokens
- * (Korean and English fold together; model ×3, make ×2), word tokens and model years, each labelled
- * with its kind and FNV-hashed with two seeds into two of 256 signed buckets, so a model and a year
- * that share one bucket by chance still share only half of their weight. Without lot_norm / nodes
- * files every other block is hashed from the dashboard fields too (V from VIN 1-11, C codes, options,
- * N values, part severities).
+ * available to the trial. So lots and queries share one T of 256 buckets: every canonical alias name
+ * (Korean and English fold together; model ×3, make ×2) and every model year 1990-2035 has a bucket of
+ * its own, so no model, make, fuel or year can add to or cancel another by chance; the remaining
+ * buckets hold the other word tokens, FNV-hashed with two seeds into two signed buckets each. Without
+ * lot_norm / nodes files every other block is hashed from the dashboard fields too (V from VIN 1-11,
+ * C codes, options, N values, part severities).
  */
 import { createHash } from "node:crypto";
 import type { SidecarRelease } from "@crm/contracts";
@@ -18,18 +18,23 @@ import type { TrialLot } from "./aaa-files.js";
 
 export const STANDIN_LABEL = "시험 대체 벡터 — VECTORBOOK v6 / enc-2.1.0 아님";
 export const STANDIN_T_LABEL = "T(문장) 블록은 시험용 해시 — arctic-embed 아님";
-export const STANDIN_FINGERPRINT = "sha256:" + createHash("sha256").update("crm-trial-standin-t/2").digest("hex");
+export const STANDIN_FINGERPRINT = "sha256:" + createHash("sha256").update("crm-trial-standin-t/3").digest("hex");
 
 const SPELLINGS = new Set([MAKE_ALIASES, MODEL_ALIASES, FUEL_ALIASES, BODY_ALIASES, TRANS_ALIASES].flatMap((t) => t.map(([alias]) => alias.toLowerCase())));
-/** Inquiry filler words and greetings that say nothing about the vehicle. */
+/**
+ * Inquiry filler words and greetings that say nothing about the vehicle, and the label words nearly every
+ * lot carries (자동(토크컨버터), 중형): those rank nothing, and a query word hashed onto one of them would
+ * move every lot at once.
+ */
 const STOP = new Set([
   "년식", "이상", "이하", "정도", "만원", "예산", "주행", "구매", "원합니다", "찾습니다",
   "please", "need", "want", "budget", "year", "years", "km", "under", "over", "looking", "for", "the", "and", "with", "from",
   "good", "hello", "hi", "take", "by", "god", "we", "cars", "maximum", "per", "clean", "units",
+  "토크컨버터", "중형",
 ]);
 
 const FNV_SEED = 0x811c9dc5;
-/** Second seed of the stand-in T; a new seed moves every trial rank, so it goes with a new STANDIN_FINGERPRINT. */
+/** Second seed of the stand-in T word buckets; a new seed moves every trial rank, so it goes with a new STANDIN_FINGERPRINT. */
 const FNV_SEED_2 = 0x050c5d1f;
 const fnv = (s: string, seed = FNV_SEED): number => {
   let h = seed;
@@ -91,26 +96,33 @@ export function trialTokens(text: string): string[] {
   return [...canon, ...words, ...years];
 }
 
-/** The trial tokens labelled by kind ("a:sorento", "w:mq4", "y:2019"), so a word never hashes like an alias or a year. */
-function tokenKinds(text: string): string[] {
-  const { canon, words, years } = tokenParts(text);
-  return [...canon.map((c) => `a:${c}`), ...words.map((w) => `w:${w}`), ...years.map((y) => `y:${y}`)];
-}
+/** Layout of the stand-in T: one bucket per canonical alias name, then one per model year, then the word buckets. */
+const T_DIM = 256;
+const CANON_BUCKET = new Map([...new Set(WEIGHTS.flatMap(([t]) => t.map(([, c]) => c)))].map((c, i) => [c, i] as const));
+const FIRST_YEAR = 1990;
+const LAST_YEAR = 2035;
+const YEAR_BUCKET = CANON_BUCKET.size;
+const WORD_BUCKET = YEAR_BUCKET + (LAST_YEAR - FIRST_YEAR + 1);
+const WORD_BUCKETS = T_DIM - WORD_BUCKET;
+if (WORD_BUCKETS < 64) throw new Error(`stand-in T: ${CANON_BUCKET.size} alias names leave only ${WORD_BUCKETS} word buckets`);
 
-/** Each token into two signed buckets (two FNV seeds), L2-normalised. */
-function hashTokens2(tokens: readonly string[], dim: number): Float64Array {
-  const v = new Float64Array(dim);
-  for (const t of tokens) {
+/**
+ * Aliases and years add their count to their own bucket (model ×3 is 3); a word adds ±1/√2 to each of two
+ * hashed word buckets, so it weighs as much as one year and a collision of two words costs half of it.
+ */
+export function standinT(text: string): Float64Array {
+  const { canon, words, years } = tokenParts(text);
+  const v = new Float64Array(T_DIM);
+  const add = (i: number, x: number) => (v[i] = (v[i] ?? 0) + x);
+  for (const c of canon) add(CANON_BUCKET.get(c)!, 1);
+  for (const y of years.map(Number)) if (y >= FIRST_YEAR && y <= LAST_YEAR) add(YEAR_BUCKET + y - FIRST_YEAR, 1);
+  for (const w of words) {
     for (const seed of [FNV_SEED, FNV_SEED_2]) {
-      const h = fnv(t, seed);
-      v[h % dim] = (v[h % dim] ?? 0) + ((h >>> 16) & 1 ? 1 : -1);
+      const h = fnv(w, seed);
+      add(WORD_BUCKET + (h % WORD_BUCKETS), (h >>> 16) & 1 ? Math.SQRT1_2 : -Math.SQRT1_2);
     }
   }
   return unit(v);
-}
-
-export function standinT(text: string): Float64Array {
-  return hashTokens2(tokenKinds(text), 256);
 }
 
 /** The lot sentence the stand-in T is built from (no VIN, no prices). */
