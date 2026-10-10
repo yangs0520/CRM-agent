@@ -25,7 +25,7 @@
 | --- | --- |
 | `packages/contracts` (`@crm/contracts`) | 도메인 레코드·설정·전송 계약(X2·X3·X4·X5·매니페스트) zod 스키마, 연동 기준값(`AAA_BASELINE` 등), JSON Schema(`packages/contracts/schemas/`) |
 | `packages/encoding` (`@crm/encoding`) | v6 576 배치·가중치 프로필·가중합 점수·가중 공간·블록별 평균·float32 코덱, 인코딩 코어 인터페이스와 임베더 사이드카 클라이언트, 버전 관측(`observeRelease`) |
-| `packages/agent` (`@crm/agent`) | METHOD 1~4 · 벡터북 · VECTOR GRAPH(`src/v6`, `src/graph`), 시험 콘솔(`src/trial`) · 시험 웹 페이지(`browser/`), 발송 승인, 제시 가격·견적 통화·제약·고객 메시지·개인정보 제거·문의 파서·관리 화면·PostgreSQL 저장·CLI `crm` |
+| `packages/agent` (`@crm/agent`) | METHOD 1~4 · 벡터북 · VECTOR GRAPH(`src/v6`, `src/graph`), 시험 콘솔(`src/trial`) · 시험 웹 페이지(`browser/`), 발송 승인, 제시 가격·견적 통화·제약·고객 메시지·개인정보 제거·문의 파서(구조 조건 포함)·관리 화면·PostgreSQL 저장·CLI `crm`, WhatsApp 수신(`src/whatsapp`) · 메시지 로그와 분류(`src/messages`), 검색 품질 평가(`src/eval`) |
 
 ## METHOD 정의 ↔ 구현
 
@@ -97,11 +97,43 @@ METHOD 1~4 를 한 v6 릴리스의 벡터를 가진 property graph 로 표현합
 - 현재 수집기(enc-2.1.0)에는 자사 낙찰 여부·실거래가 종류 칸이 없습니다. 그래서 그 칸이 생길 때까지 AUTO AUCTION ANALYSIS 결과의 낙찰 차·실거래가 차는 제시하지 않습니다(`classifyLotPrice`, PRD §3 D8).
 - `crm admin` 이 관리 화면(루프백 전용, Host 검사·CSRF·CSP)을 띄웁니다. 가산 비율 · USD/EUR 환율 · 검색 점수 기준 변경은 `crm_admin_log` 에 남고 다음 검색부터 적용됩니다. 위쪽 메뉴에서 발송 승인 · 메시지 로그로 갑니다. 화면: `docs/admin_screen.png`.
 
-## 차종 범위 · 검색 점수 기준 (요청 4·5)
+## 구조 조건 (요청 3, PRD §3 D13)
 
-- **차종 범위.** 문의의 차종(`MODEL_ALIASES` 정식 이름, 앞뒤 일부 일치는 쓰지 않음) · 제조사 · 차급(SUV · 세단 · 경차 · 화물 · 승합 · 쿠페)이 범위입니다. X2 `filters.scope` 로 보내고, X3 결과마다 CRM 이 다시 확인합니다. 차급은 X3 `facts.c`, 없으면 X5 576 벡터의 C 원핫 자리에서 읽고, 둘 다 없으면 범위 밖입니다. 범위 밖 차량은 완화 결과를 포함해 어디에도 추천하지 않습니다(`MODEL_SCOPE`). 완화는 범위 안에서 연식(±1 더) · 주행 · 가격 허용 오차(2배)만 넓힙니다. 별칭 표가 모르는 차종 이름은 `MODEL_UNRESOLVED` — 자동 추천·발송 없이 영업 담당자에게 넘깁니다.
-- **검색 점수 기준.** CRM 최종 점수가 아니라 X3 유사도(`search_score`)에 겁니다: 점수 ≥ 절대 기준이고 ≥ 상대 기준 × 같은 문의의 범위 안 1위 점수인 차량만 남고, 나머지는 `BELOW_THRESHOLD` 입니다. 기준은 임베더 지문별(`score_thresholds`)이고, 운영 지문은 보정 전(절대 기준 없음, 상대 0.55)으로 시작합니다. 시험 T 지문은 0.40 · 0.55 입니다. 관리 화면에서 활성 지문(가장 최근 검색의 지문)의 값을 바꿉니다.
-- **남는 차량이 없으면** 아무것도 보내지 않고 영업 담당자에게 넘깁니다(FR-6.4): `NO_RESULTS`(범위 안 결과 없음) · `BELOW_THRESHOLD` · `NO_MATCH`(조건에 맞는 차량 없음, 완화 결과는 내부 확인용).
+문의의 제조사 · 차종 · 연식 · 색상군 · 옵션(스마트키 · 썬루프 · 내비게이션) · 승차인원 · 주행거리 · 사고 조건 · 가격 범위를 따로 읽어 검색에 씁니다(`parser/conditions.ts` · `v6/requirements.ts`). **하드 조건은 X2 필터, 부드러운 선호는 부분 점수**이고, 원문은 T 에 남습니다.
+
+| 필드 | 문의에서 | X2 | CRM 판정 (X3 `facts`) | 실제 회차 자료 (KOLON 1395회, 1,361대) |
+| --- | --- | --- | --- | --- |
+| 제조사 · 차종 · 차급 | 별칭 · 차체 · "경차" | `filters.scope` | `listing` · `facts.c`(없으면 X5 C 원핫) | ≈100 % |
+| 연식 · 주행 · 가격 | 숫자 표 | `year_min/max` · `mileage_max_km` · `applied_price_*`(± 허용) | `listing` · 제시 가격 | 연식 99.6 %, 주행 100 %, 예측가 0 |
+| 색상군 | 흰색·진주 · 검정 · 회색·은색 · 유채색, "만 / only" · "말고 / no" | 선호는 `c_block.color4`, "만"이면 `filters.color4`, "말고"면 `exclude_codes.color4` | `facts.color` | **0 %** |
+| 옵션 | 코드북 O 코드(썬루프 = 썬루프 또는 파노라마), "필수 / must" | 선호는 `o_block`, 필수면 `filters.options_required` | `facts.options` — 관측된 옵션만, 추정 옵션은 아님 | **0 %** |
+| 승차인원 | "7인승" · "9 seater" · "7 мест" | `filters.seats` | `facts.seats` | **8.6 %** |
+| 사고 조건 | 무사고 · 도장 n판 · 외판 n판 · 완전무사고 · 단순교환 OK · 무관, 침수 | `filters.accident` | `facts.accident` | 목록 등급 87.8 %, 부위별 기록 **0 %** |
+
+- **판정.** 실패하면 빼고, 모르면 남겨서 "미확인: …" 사유로 승인자에게 보입니다. 완화 대안으로 돌아올 수 있는 실패는 색상뿐입니다. 색상이나 옵션 선호가 있으면 프로필이 `search` 가 됩니다.
+- **기본값(바꿀 수 있음).** 무사고 = 사고 등급 ≤ 2. 도장 n판 = 외판 13 곳의 도장 · 판금 수 ≤ n(P05 는 교환에만 셈), 도장을 기록하는 양식(KOLON · 글로비스)에서만 통과하고 K Car 등은 미확인. "외판 n판"(동사 없음)은 도장 + 교환으로 읽고 모호하다고 표시. 부분 점수에서 lot 이 모르는 칸은 0.5 점(AUTO AUCTION ANALYSIS 합의 필요).
+- **자료 주의.** 색상 · 옵션 · 외판 판수는 경매장 **상세 페이지**에만 있어 지금 목록 자료로는 한 대도 통과하지 못합니다(모두 "미확인"). 수집기가 경매 전 차량의 상세 페이지를 모아야 쓸모가 생깁니다(PRD Q26). 운영 X3 에는 아직 `facts` 가 없어(PRD §8.10 제안, Q25) CRM 은 C 코드만 X5 벡터에서 읽고 나머지는 "미확인"으로 둡니다. 시험 콘솔의 X3 대역은 같은 규칙을 그대로 씁니다.
+
+## 차종 범위 · 검색 점수 기준 (요청 4·5, PRD §3 D13)
+
+- **차종 범위.** 문의의 차종(`MODEL_ALIASES` 정식 이름, 정확 일치 — 앞뒤 일부 일치는 크루즈~맥스크루즈 · CLS~LS 처럼 새므로 쓰지 않음) · 제조사 · 차급이 범위입니다. 차급은 C 코드로 읽습니다: SUV = `BT_SUV_*`, 세단 = 크기 등급(해치백 포함), 경차 = `BT_LIGHT`, 화물 = `VK_TRUCK` · `BT_TRUCK` · `BC_VAN`, 승합 = `VK_VAN` 또는 화물이 아닌 `BT_RV`, 쿠페 = `BT_SPORT`. X2 `filters.scope` 로 보내고, X3 결과마다 CRM 이 다시 확인합니다. lot 차급은 X3 `facts.c`, 없으면 X5 576 벡터의 C 원핫 자리, 둘 다 없으면 범위 밖입니다. 범위 밖 차량은 완화 결과를 포함해 어디에도 추천하지 않습니다(`MODEL_SCOPE`). 완화는 범위 안에서 연식(±1 더) · 주행 · 가격 허용 오차(2배) · 색상만 넓히고, 대체 차종(투싼↔스포티지 등)은 더하지 않습니다. 별칭 표가 모르는 차종 이름은 `MODEL_UNRESOLVED` — 자동 추천·발송 없이 영업 담당자에게 넘깁니다.
+- **검색 점수 기준.** CRM 최종 점수나 RRF 가 아니라 X3 유사도(`search_score`)에 겁니다: 점수 ≥ 절대 기준이고 ≥ 상대 기준 × 같은 문의의 범위 안 1위 점수인 차량만 남고, 나머지는 `BELOW_THRESHOLD` 입니다. 기준은 임베더 지문별(`score_thresholds`)이고, 운영 지문은 보정 전(절대 기준 없음, 상대 0.55)으로 시작합니다. 시험 T 지문은 0.40 · 0.55(대체 T 파일럿 값)입니다. 관리 화면에서 활성 지문(가장 최근 검색의 지문)의 값을 범위 검사 · 이력과 함께 바꿉니다. 차급만 말한 문의("SUV 아무거나")도 같은 규칙이고 추천 근거에 "class-only request" 가 붙습니다 — 이런 문의는 점수가 낮아 자주 비워집니다.
+- **운영 지문의 기준**은 실제 사이드카 · X3 와 gold 세트로 `crm eval-search` · 방법론 §10.4 절차로 정합니다(PRD Q27).
+- **남는 차량이 없으면** 아무것도 보내지 않고 영업 담당자에게 넘깁니다(FR-6.4): `NO_RESULTS`(범위 안 결과 없음) · `BELOW_THRESHOLD` · `NO_MATCH`(조건에 맞는 차량 없음, 완화 결과는 내부 확인용) · `MODEL_UNRESOLVED`.
+
+## 검색 품질 평가 (요청 2)
+
+방법론: [docs/search_quality_methodology.md](docs/search_quality_methodology.md) — "임베딩이 일관되지 않다"를 따로 잴 수 있는 원인(점수 크기 · 동점 · 표기 변형 · 인코더 변경 · 운영 경로)으로 나누고, 시험 세트(gold · silver · 교란 · 결정성), 지표, 통계, 릴리스 게이트, 기준 보정 절차를 정합니다. 파일럿 수치는 대체 T 기준의 집계값입니다.
+
+`crm eval-search` 는 라벨을 붙인 문의 세트를 시험 세계(시험 콘솔과 같은 파서 · 차종 범위 · 검색 점수 기준 · X3 대역)로 돌려 보고합니다. DB 를 쓰지 않고 아무것도 보내지 않습니다(`packages/agent/src/eval`).
+
+```bash
+node packages/agent/dist/cli.js eval-search --data ./aaa-norm --set ./private/eval-set.jsonl [--date 2026-10-06] [--json] [--bootstrap 2000] [--seed 1]
+```
+
+- **세트(JSONL, 한 줄에 문의 하나).** `{"id","text","lang","segment","intent":{…}}` 또는 `"grades":{"<lot_key>":0-3}`. `intent`(gold 구조 의도: 차종 · 제조사 · 차급 · 대체 차종 · 연식 · 주행 · 예산 · 연료 · 변속기 · 인승 · 단독 색상 · 필수 옵션 · 사고 조건)가 있으면 모든 lot 을 silver 규칙으로 채점합니다(3 정확 · 2 허용 · 1 대체 · 내부 · 0 틀림, 모르는 칸은 만족으로 읽고 표시). `pair` · `variant` 로 바꿔 쓴 문의를 묶으면 기준 줄과 비교합니다.
+- **보고.** nDCG@10 · Recall@10/30 · MRR · P@10(문의 단위 부트스트랩 95 % 신뢰구간), ROC-AUC, 다른 차종 추천 비율(목표 0), 빈 결과 비율과 FR-6.4 사유, 잘못 추천 · 잘못 비움, 설정된 기준의 정밀도 · 재현율과 격자 훑기의 제안값(정밀도 ≥ 0.95 · 단조 포락선), 짝 질의의 Jaccard@10 · Kendall τ-b, 언어 · 부문 · 문의 종류별 층(30건 미만 표시), 모르는 칸 범위. 보고에는 집계와 세트 id 만 있고 lot 식별자 · 문의 원문은 없습니다.
+- 실제 문의로 만든 세트와 실제 회차 출력은 저장소 밖(예: `./private/`)에 둡니다. 시험 T 위의 수치는 운영 인코더에 쓰지 않습니다.
 
 ## 발송 승인 · 견적 통화 (PRD §3 D11, Q24)
 
@@ -160,14 +192,84 @@ npm run build && npm run trial-page     # → packages/agent/dist/crm-trial.html
 - **계정 고정 (Q3).** `crm llm-pin --save` 가 키의 SHA-256 지문만 저장하고, 키 자체는 저장하지 않습니다. 지문이 없거나 키가 다르면 켜지지 않습니다. `ANTHROPIC_AUTH_TOKEN` 이 있거나 다른 엔드포인트를 가리켜도 마찬가지입니다.
 - **개인정보 제거 (FR-2.1).** Claude 로 보내는 사본과 검색용 질의 T 는 `redactPii()` 를 거칩니다. 이메일·전화·주민/외국인등록번호·카드·차량번호·라벨이 붙은 이름과 VIN 12~17 자리를 지웁니다. 원문은 CRM 데이터베이스에만 남습니다.
 
-## WhatsApp 수신 · 메시지 로그 (요청 1·7·8)
+## WhatsApp 수신 · 메시지 로그 (요청 1·7·8, PRD §3 D12)
 
-받기만 합니다. 발송 코드는 없고 `WA_SEND_ENABLED` 는 false 여야 합니다.
-- **웹훅 `crm wa-webhook`** — 관리 화면과 다른 프로세스, 127.0.0.1 에만 열고 TLS 프록시 뒤에 둡니다. GET 구독 확인, `X-Hub-Signature-256` 을 받은 원본 바이트로 확인(고정 시간 비교, 이전 시크릿으로 교체 기간 지원), 크기 상한 3.5 MiB, `application/json`, WABA · 전화번호 ID 확인 뒤 `crm_wa_inbox` 에 한 줄 넣고 200. DB 오류는 503(Meta 가 7일 동안 다시 보냄). 로그에는 본문 · 질의 문자열 · 번호 · 이름이 없습니다.
-- **worker `crm wa-worker`** (`--once` = cron · 시험용) — 수신함을 읽어 고객을 찾거나 등록하고(wa_id · BSUID, 둘이 다른 고객이면 합치지 않고 확인 대상으로), 메시지 로그에 넣고(wamid 로 한 번만), 분류하고(키워드 규칙 + 학습 모델), 24시간 창을 갱신합니다(고객이 보낸 모든 메시지, echo · 이력 제외). 같은 고객의 글은 90초(최대 10분) 동안 모아 차량 조건이 있으면 문의 1건 + outbox(`inquiry_id` 만)로 만듭니다. 수신 거부 키워드는 `crm_consents` 에 남고, 7일 1시간보다 오래된 이벤트는 기록만 하고 적용하지 않습니다.
-- **과거 대화** — 공존 `history` 웹훅과 WhatsApp "대화 내보내기" 파일(`crm messages import-export`)은 원래 시각으로 기록하고 문의를 만들지 않습니다.
-- **메시지 로그 화면** (`crm admin` → `/messages`, 초안 `docs/ui-drafts/message-log.html`) — 유형별 미처리 타일, GET 필터(분류 · 파일 대상 · 처리 상태 · 채널 · 방향 · 분류 출처 · 기간 · 고객/번호 끝 4자리/단어), 최신순 목록(번호는 `…1234`, 미리보기는 개인정보를 가린 사본, `dir="auto"`). 고객 대화 화면(`/messages/thread`)에만 원문이 보이고, 고객 카드(웹훅에서 추출한 이름 · 국가 · 언어, 번호는 `+998 ••• 0001`, 24시간 창, 수신 동의, 겹치는 식별자) · in/out/echo 말풍선 · 분류 근거 표가 있습니다. 분류 고치기(여러 개, 파일 대상 · 부위, 처리 상태, 담당자 필수, 메모)는 출처 `manual` 로 저장되고 `crm_message_label_log` 에 한 줄 남습니다(담당자가 붙인 수신 거부는 동의 철회로 기록). `Claude 재분류` 버튼은 `use_llm` 과 고정 키 지문이 설정된 경우에만 보이고, 개인정보를 지운 사본만 고정 계정으로 보냅니다. 관리 화면과 같은 보안(루프백 · Host 검사 · CSRF · 스크립트 없는 CSP · 이스케이프). 화면(만든 자료): `docs/message_log.png`.
-- **분류 학습** — `export-for-labeling`(개인정보 지운 JSONL) → Claude 세션 · 담당자가 분류 → `import-labels` → `train`(모델은 CRM DB 에만). 환경 변수: `WA_APP_SECRET(_FILE)`, `WA_APP_SECRET_PREVIOUS(_FILE)`, `WA_WEBHOOK_VERIFY_TOKEN(_FILE)`, `WA_WABA_ID`, `WA_PHONE_NUMBER_ID`, `WA_WEBHOOK_PORT`, `WA_WEBHOOK_MAX_BYTES`, `CRM_WA_INGEST_DATABASE_URL`, `WA_INBOX_RETENTION_DAYS`.
+**받기만 합니다.** 발송 코드는 없고 `WA_SEND_ENABLED` 는 false 여야 합니다(true 는 거부).
+
+### 연결 순서 (사용자 결정)
+
+1. **개인용 WhatsApp → WhatsApp Business 앱.** 같은 휴대폰에서 옮기면 대화가 유지됩니다.
+2. **공존(Coexistence) 연결.** Business 앱을 계속 쓰면서 Cloud API 를 붙입니다. Meta 의 Embedded Signup(v4, `whatsapp_business_app_onboarding`)으로만 열리므로 파트너(Solution Partner · Tech Provider)를 거치거나 G9 가 Tech Provider 가 됩니다(PRD Q28). +82 번호가 되는지는 연결 화면에서만 확인됩니다. 담당자가 휴대폰으로 보낸 메시지는 `echo` 로 기록되고 24시간 창을 움직이지 않습니다. 처리량은 초당 20건으로 고정되고, 사라지는 메시지 · 방송 목록을 쓸 수 없으며 앱을 약 2주마다 열어야 합니다.
+3. **Meta 쪽 준비.** 비즈니스 인증, Business 유형 Meta 앱 + WhatsApp 제품, 시스템 사용자 토큰(`whatsapp_business_messaging` · `whatsapp_business_management`), **결제 수단**(2026-10-01 부터 결제 수단이 없으면 서비스 메시지가 전달되지 않음 — 발송 전에 반드시), 앱의 WABA 구독, 콜백 URL `https://<공개 주소>/webhooks/whatsapp` 과 확인 토큰, 필드 `messages` · `smb_message_echoes` · `history` · `smb_app_state_sync` · `account_update`.
+4. **TLS 프록시.** Meta 는 공개 HTTPS 로만 보내므로 Caddy(ACME 인증서) 또는 Google HTTPS 부하 분산기를 앞에 둡니다: TLS 1.2+, `GET|POST /webhooks/whatsapp` 만 `127.0.0.1:8790` 으로 넘기고 나머지는 404, 본문 상한 4 MiB, 접근 로그에 질의 문자열을 남기지 않습니다(구독 확인에 확인 토큰이 실림). 웹훅 프로세스는 127.0.0.1 에만 열고 관리 화면 경로가 없습니다.
+
+### 환경 변수 (이름만 — 값은 Secret Manager 의 파일 등으로 주고, DB · 로그에 쓰지 않음)
+
+| 변수 | 누가 | 기본 | 뜻 |
+| --- | --- | --- | --- |
+| `WA_APP_SECRET` / `WA_APP_SECRET_FILE` | 웹훅 | (필수) | `X-Hub-Signature-256` 의 HMAC 키(16자 이상) |
+| `WA_APP_SECRET_PREVIOUS` / `_FILE` | 웹훅 | 없음 | 앱 시크릿 교체 중의 이전 값 — 7일 뒤 지움 |
+| `WA_WEBHOOK_VERIFY_TOKEN` / `_FILE` | 웹훅 | (필수) | 구독 확인 토큰(우리가 정함, 16자 이상) |
+| `WA_WABA_ID` · `WA_PHONE_NUMBER_ID` | 웹훅 | (필수) | `entry[].id` · `metadata.phone_number_id` 확인 — 다르면 저장 없이 200 |
+| `WA_WEBHOOK_PORT` | 웹훅 | 8790 | 127.0.0.1 포트(TLS 프록시가 넘김) |
+| `WA_WEBHOOK_MAX_BYTES` | 웹훅 | 3.5 MiB | 본문 상한(Meta: 최대 3 MB) |
+| `CRM_WA_INGEST_DATABASE_URL` | 웹훅 | `CRM_DATABASE_URL` | `crm_wa_inbox` 에 쓰기(INSERT · id 조회 · 시퀀스)만 가진 DB 역할(`crm_wa_ingest`) |
+| `CRM_DATABASE_URL` | worker | (필수) | CRM DB |
+| `WA_INBOX_RETENTION_DAYS` | worker | 30 | 처리한 웹훅 원문 보관 기간 |
+| `WA_SEND_ENABLED` | worker | false | 이 버전은 받기만 — true 면 시작하지 않음 |
+| `WA_ACCESS_TOKEN(_FILE)` · `WA_GRAPH_API_VERSION`(v26.0) · `WA_GRAPH_BASE_URL` | worker | — | 발송기용으로 예약, 이 버전은 읽지 않음. 액세스 토큰은 웹훅 프로세스에 주지 않음 |
+
+빠진 변수는 이름만 대고 멈춥니다(값은 출력하지 않음).
+
+### 실행
+
+```bash
+node packages/agent/dist/cli.js migrate                                   # 004_whatsapp 포함
+node packages/agent/dist/cli.js wa-webhook                                # 127.0.0.1:8790/webhooks/whatsapp (TLS 프록시 뒤)
+node packages/agent/dist/cli.js wa-worker                                 # 5초마다 (--interval S), cron 이면 --once
+```
+
+- **웹훅** — GET 구독 확인, POST 는 `application/json` → 크기 상한(선언 · 누적) → 받은 원본 바이트로 서명 확인(고정 시간 비교, 교체 중 이전 시크릿) → JSON → WABA · 번호 확인 → `crm_wa_inbox` 한 줄 → 200. DB 오류는 503(Meta 가 7일 동안 다시 보냄). 로그에는 본문 · 질의 문자열 · 번호 · 이름이 없습니다.
+- **worker** — 수신함을 임대로 가져가 고객을 찾거나 등록하고(wa_id · BSUID, 둘이 다른 고객이면 합치지 않고 확인 대상으로), 메시지 로그에 넣고(wamid 로 한 번만), 분류하고, 24시간 창을 갱신합니다(고객이 보낸 모든 메시지, echo · 이력 제외). 같은 고객의 글은 90초(최대 10분) 모아 차량 조건이 있으면 문의 1건 + outbox(`inquiry_id` 만)로 만듭니다. 수신 거부 키워드는 `crm_consents` 에 남고, 7일 1시간보다 오래된 이벤트는 기록만 합니다.
+- **과거 대화** — 공존 `history` 웹훅과 WhatsApp "대화 내보내기" 파일(`crm messages import-export --file chat.txt --me "<G9 표시 이름>"`, Android · iOS · 여러 로캘)은 원래 시각 · 처리 완료로 기록하고 문의 · 창을 만들지 않습니다. 다시 가져와도 두 번 넣지 않습니다.
+
+### 메시지 로그 화면
+
+`crm admin` → **메시지 로그**(`/messages`, 승인된 초안 `docs/ui-drafts/message-log.html`). 화면(만든 자료): `docs/message_log.png`.
+- 유형별 미처리 타일, GET 필터(분류 · 파일 대상 · 처리 상태 · 채널 · 방향 · 분류 출처 · 기간 · 고객/번호 끝 4자리/단어), 최신순 목록(번호는 `…1234`, 미리보기는 개인정보를 가린 사본, `dir="auto"`).
+- 고객 대화(`/messages/thread`)에서만 원문이 보입니다: 웹훅에서 추출한 고객 카드(이름 · 국가 · 언어, 번호 `+998 ••• 0001`, 24시간 창, 수신 동의, 겹치는 식별자) · in/out/echo 말풍선 · 분류 근거 표.
+- 분류 고치기(여러 개, 파일 대상 · 부위, 처리 상태, 담당자 필수, 메모)는 출처 `manual` 로 저장되고 `crm_message_label_log` 에 한 줄 남습니다(담당자가 붙인 수신 거부는 동의 철회로 기록). `Claude 재분류` 버튼은 `use_llm` 과 고정 키 지문이 설정된 경우에만 보이고 개인정보를 지운 사본만 고정 계정으로 보냅니다.
+- 관리 화면과 같은 보안(루프백 · Host 검사 · CSRF · 스크립트 없는 CSP · 이스케이프).
+
+### 분류와 학습 흐름
+
+메시지마다 분류를 여러 개 붙이고, 분류마다 근거(원문 구간) · 신뢰도 · 출처(`rules` · `learned` · `claude-session` · `claude` · `manual`)를 둡니다.
+
+| 묶음 | 분류 |
+| --- | --- |
+| 문의 | `inquiry.stock` · `inquiry.price`(차량 · 운송비) |
+| 파일 요청 | `file.photo` · `file.video` × 엔진 · 외관 · 실내 · 특정 부위(앞 범퍼 등 22종) |
+| 서류 요청 | `doc.contract` · `doc.registration`(자동차등록증) · `doc.deregistration`(말소증) · `doc.export_declaration`(수출신고필증) |
+| 송금 | `fund.transfer`(알림 · 증빙 첨부) |
+| 기타 | `other.greeting` · `other.thanks` · `other.opt_out`(전체 · 광고) · `other.unknown` |
+
+분류기는 키워드 규칙이 먼저이고(6개 언어, 정밀도 우선), 학습 모델은 확률 기준 이상에서 분류를 더하고 `other.unknown` 을 채웁니다. 학습 데이터는 이렇게 만듭니다(파일은 저장소 밖에):
+
+```bash
+node packages/agent/dist/cli.js messages export-for-labeling --out ./private/unlabelled.jsonl     # 개인정보를 지운 JSONL (권한 600)
+#   → 이 Claude 세션(또는 담당자)이 JSONL 에 분류를 붙임 — 원문은 세션으로 가지 않음
+node packages/agent/dist/cli.js messages import-labels --file ./private/labels.jsonl --source claude-session   # 감사 행
+node packages/agent/dist/cli.js messages train --apply                                                # 모델은 crm_classifier_models 에만
+```
+
+- 내보내기는 `redactPii` + 9자리 이상 숫자열 + 그 고객의 이름 단어를 지웁니다.
+- 학습은 분류별 다항 나이브 베이즈(토큰 로그 오즈)이고, 3건 이상 · 고객 2명 이상에 나온 토큰만 씁니다. 숫자 · 이메일 · 자리표시 · 링크는 토큰이 아닙니다. 수신 거부는 학습하지 않습니다.
+- `--apply` 는 규칙 · 학습으로 붙은 분류를 새 모델로 다시 매깁니다(담당자 · 세션 분류는 그대로).
+
+### 사진 · 정책
+
+- AUTO AUCTION ANALYSIS 가 모은 사진은 모두 G9 자체 사진으로 보고, 담당자 승인 뒤에만 보냅니다(차량번호 가림은 그대로). AUTO AUCTION ANALYSIS `CLAUDE.md` §4 의 "경매장 사진은 어떤 경로로도 외부로 안 나감" 문장은 그쪽 저장소에서 고쳐야 합니다(이 저장소는 그 저장소를 바꾸지 않음).
+- 발송(다음 작업)은 Meta 정책을 따릅니다: 결제 수단 먼저, 24시간 창 밖은 승인된 템플릿 · 수신 동의, 같은 사용자에게 6초에 1건, 정보통신망법 제50조 적용 여부는 법률 확인(PRD Q29).
 
 ## 저장소 (PostgreSQL)
 
@@ -213,6 +315,7 @@ node packages/agent/dist/cli.js --pglite ./crm-db messages import-export --file 
 node packages/agent/dist/cli.js --pglite ./crm-db messages export-for-labeling --out ./private/unlabelled.jsonl
 node packages/agent/dist/cli.js --pglite ./crm-db messages import-labels --file ./private/labels.jsonl --source claude-session
 node packages/agent/dist/cli.js --pglite ./crm-db messages train --apply
+node packages/agent/dist/cli.js eval-search --data ./aaa-norm --set ./private/eval-set.jsonl  # 검색 품질 보고 (DB 없음)
 ```
 
 METHOD 1~4 의 CLI 명령은 X5·RabbitMQ·임베더 사이드카에 실제로 연결할 수 있게 된 뒤 붙입니다. 그 전에는 `CRMAgent` 를 코드에서 씁니다:
@@ -248,6 +351,7 @@ const graph = await agent.graph();           // VECTOR GRAPH
 ## 로드맵
 
 - X5(PostGraphile) · X2/X3(RabbitMQ RPC) · 임베더 사이드카 실제 클라이언트, METHOD CLI — 인코더 쪽 MQ 소비자·X5 가 생긴 뒤(PRD §11 P0·P1)
-- 채널 어댑터(WhatsApp Business · Meta Business Suite · HTML 웹 폼, PRD FR-1.5)와 outbox 발행 worker
+- WhatsApp 발송기(보내는 순간의 창 · 템플릿 · 동의 확인, 번호판 가린 사진 업로드), Meta Business Suite · HTML 웹 폼 어댑터(PRD FR-1.5), outbox 발행 worker
+- AUTO AUCTION ANALYSIS 쪽 범위 · 조건 필터와 X3 `facts`(PRD §8.10, Q25), 수집기 상세 자료(색상 · 옵션 · 외판, Q26), 운영 지문의 검색 점수 기준 보정(Q27)
 - 수집기의 자사 낙찰 여부·실거래가 종류 칸(PRD Q22 ④)이 생기면 자사 낙찰·자사 매입 제시 자동 적용
 - 범주 코드(C 칸) 치환(PRD P2), 문자열 번역(잠재 기능, Q20.1)

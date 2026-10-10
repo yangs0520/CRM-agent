@@ -32,3 +32,4 @@ export * from "./whatsapp/import-export.js";
 export * from "./messages/display.js";
 export * from "./messages/claude.js";
 export * from "./admin/messages.js";
+export * from "./eval/index.js";

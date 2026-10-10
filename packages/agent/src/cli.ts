@@ -13,6 +13,7 @@
  *   crm messages export-for-labeling --out <jsonl> [--limit N]
  *   crm messages import-labels --file <jsonl> --source claude-session|manual [--by <name>]
  *   crm messages train [--apply]
+ *   crm eval-search --data <dir> --set <jsonl> [--date YYYY-MM-DD] [--json] [--bootstrap 2000] [--seed 1]
  *
  * Database: CRM_DATABASE_URL (postgresql://...), or --pglite <dir> for a local
  * in-process database (development only; needs the dev dependencies).
@@ -41,6 +42,9 @@ import { ConfigError, webhookConfigFromEnv, workerConfigFromEnv } from "./whatsa
 import { startWebhookServer } from "./whatsapp/webhook-server.js";
 import { runWorkerLoop, WhatsAppInbound } from "./whatsapp/inbound.js";
 import { importChatExport, ImportError } from "./whatsapp/import-export.js";
+import { parseEvalSet } from "./eval/grades.js";
+import { runEvalSearch } from "./eval/harness.js";
+import { formatEvalReport } from "./eval/report.js";
 
 const USAGE = `usage: crm [--pglite <dir>] <command> [options]
 
@@ -66,6 +70,10 @@ commands:
                                   unlabelled customer messages as PII-redacted JSONL (keep it out of the repository)
   messages import-labels --file F --source claude-session|manual [--by NAME]
   messages train [--apply]        learned classifier from the labelled messages (stored in the CRM DB); --apply re-labels
+  eval-search --data D --set F [--date D] [--json] [--bootstrap B] [--seed S]
+                                  search quality on a labelled set (JSONL: gold grades or a gold intent) through the trial
+                                  world: nDCG · recall · MRR · wrong-model and empty rates · threshold sweep · paired
+                                  consistency; aggregates only, no database (docs/search_quality_methodology.md)
 
 database: CRM_DATABASE_URL=postgresql://..., or --pglite <dir> (local development)`;
 
@@ -107,6 +115,10 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       by: { type: "string" },
       apply: { type: "boolean", default: false },
       limit: { type: "string" },
+      set: { type: "string" },
+      json: { type: "boolean", default: false },
+      bootstrap: { type: "string" },
+      seed: { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -247,6 +259,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       }
       case "messages":
         return await messagesCommand(rest[0], values, env);
+      case "eval-search":
+        return await evalSearchCommand(values);
       default:
         throw new UsageError(`unknown command ${JSON.stringify(command)}`);
     }
@@ -326,6 +340,27 @@ async function messagesCommand(sub: string | undefined, values: MessagesArgs, en
   } finally {
     await db.close();
   }
+}
+
+/** `crm eval-search`: a labelled set through the trial world; prints the report (text, or JSON with --json). */
+async function evalSearchCommand(values: { data?: string; set?: string; date?: string; json?: boolean; bootstrap?: string; seed?: string }): Promise<number> {
+  if (!values.data || !values.set) throw new UsageError("eval-search needs --data <folder with dashboard_<date>.json> and --set <jsonl>");
+  if (values.date && !/^\d{4}-\d{2}-\d{2}$/.test(values.date)) throw new UsageError(`invalid --date ${values.date}`);
+  const resamples = values.bootstrap === undefined ? 2000 : Number(values.bootstrap);
+  if (!Number.isInteger(resamples) || resamples < 0 || resamples > 100_000) throw new UsageError(`invalid --bootstrap ${values.bootstrap}`);
+  const seed = values.seed === undefined ? 1 : Number(values.seed);
+  if (!Number.isInteger(seed)) throw new UsageError(`invalid --seed ${values.seed}`);
+  const { lines, errors } = parseEvalSet(readFileSync(values.set, "utf8"));
+  if (errors.length || !lines.length) {
+    for (const e of errors.slice(0, 20)) console.error(`crm: ${values.set}:${e.line}: ${e.message}`);
+    if (errors.length > 20) console.error(`crm: … ${errors.length - 20} more`);
+    if (!lines.length && !errors.length) console.error(`crm: ${values.set}: no inquiries`);
+    return 2;
+  }
+  const world = await openTrialWorld(values.data, values.date);
+  const report = await runEvalSearch(world, lines, { bootstrap: { resamples, seed } });
+  console.log(values.json ? JSON.stringify(report, null, 2) : formatEvalReport(report));
+  return 0;
 }
 
 function shown(server: Server, host: string, port: number): string {
