@@ -25,7 +25,7 @@
 | --- | --- |
 | `packages/contracts` (`@crm/contracts`) | 도메인 레코드·설정·전송 계약(X2·X3·X4·X5·매니페스트) zod 스키마, 연동 기준값(`AAA_BASELINE` 등), JSON Schema(`packages/contracts/schemas/`) |
 | `packages/encoding` (`@crm/encoding`) | v6 576 배치·가중치 프로필·가중합 점수·가중 공간·블록별 평균·float32 코덱, 인코딩 코어 인터페이스와 임베더 사이드카 클라이언트, 버전 관측(`observeRelease`) |
-| `packages/agent` (`@crm/agent`) | METHOD 1~4 · 벡터북 · VECTOR GRAPH(`src/v6`, `src/graph`), 제시 가격·제약·고객 메시지·개인정보 제거·문의 파서·관리 화면·PostgreSQL 저장·CLI `crm` |
+| `packages/agent` (`@crm/agent`) | METHOD 1~4 · 벡터북 · VECTOR GRAPH(`src/v6`, `src/graph`), 시험 콘솔(`src/trial`), 제시 가격·제약·고객 메시지·개인정보 제거·문의 파서·관리 화면·PostgreSQL 저장·CLI `crm` |
 
 ## METHOD 정의 ↔ 구현
 
@@ -97,6 +97,30 @@ METHOD 1~4 를 한 v6 릴리스의 벡터를 가진 property graph 로 표현합
 - 현재 수집기(enc-2.1.0)에는 자사 낙찰 여부·실거래가 종류 칸이 없습니다. 그래서 그 칸이 생길 때까지 AUTO AUCTION ANALYSIS 결과의 낙찰 차·실거래가 차는 제시하지 않습니다(`classifyLotPrice`, PRD §3 D8).
 - `crm admin` 이 관리 화면(루프백 전용, Host 검사·CSRF·CSP)을 띄웁니다. 가산 비율 변경은 `crm_admin_log` 에 남고 다음 검색부터 적용됩니다. 화면: `docs/admin_screen.png`.
 
+## 시험 콘솔 (시험버전, PRD §3 D10)
+
+AUTO AUCTION ANALYSIS 수집기가 모은 실제 경매 데이터로 METHOD 1~4 · 벡터북 · VECTOR GRAPH 를 돌려 보는 내부 화면입니다. 실제 X2/X3/X5 클라이언트가 생기기 전까지 쓰는 시험버전이고, **아무것도 보내지 않습니다**.
+
+**입력.** 인코더가 경매일마다 버킷 `gs://g9-g9auto-data/norm/` 에 올리는 파일을 로컬 폴더에 복사해 둡니다. VM 안에서는 `/srv/g9/encoder_data/norm` 을 그대로 가리켜도 됩니다.
+
+| 파일 | 필요 | 내용 |
+| --- | --- | --- |
+| `dashboard_<날짜>.json` | 필수 | 출품·가격(만원)·결과·예측 시세·C 코드·노드 id |
+| `lot_norm_<날짜>_6.0.0.jsonl.gz` | 선택 | lot400(T ⊕ N ⊕ S)·32자리 노드 사슬 |
+| `nodes_<날짜>_6.0.0.jsonl.gz` | 선택 (lot_norm 과 함께) | 노드 접두 벡터(O 176) — 실제 v6 V·C·O·N·S |
+
+```bash
+gcloud storage cp "gs://g9-g9auto-data/norm/dashboard_2026-10-06.json" "gs://g9-g9auto-data/norm/*_2026-10-06_6.0.0.jsonl.gz" ./aaa-norm/
+node packages/agent/dist/cli.js --pglite ./crm-db-trial trial --data ./aaa-norm   # http://127.0.0.1:8766 (--date 로 날짜 선택)
+```
+
+- **읽는 파일.** 위 세 가지 이름만 엽니다. 차량번호·전체 VIN 이 든 수집기 파일(`출품리스트_*`, `g9live_*`, `archive`)은 이름만 "읽지 않음"으로 보여 줍니다. `ext_lot_id`(오토벨 토큰)·노드 key·`vin10` 은 읽는 순간 버립니다. VIN 은 1~11자리만 상세 화면에 보입니다.
+- **가격·결과.** 결과는 `result` 로 판단합니다(낙찰·상담체결 → 낙찰, 유찰, 취소·출품취소 → 취소, 비어 있으면 경매 전). 낙찰 차는 자사 낙찰 여부 칸이 생길 때까지 제시하지 않습니다(PRD §3 D8). 유찰은 희망가, 경매 전은 인코더 예측 시세에 가산 비율을 곱합니다. 시작가는 쓰지 않습니다. 주행·시작가 0 은 미상으로 읽습니다.
+- **벡터.** 질의 쪽 arctic-embed 가 없으므로 lot 과 질의 모두 **시험 T**(별칭 정규화 토큰 해시)를 씁니다. lot_norm·nodes 가 있으면 V·C·O·N·S 는 실제 v6 값이고, 없으면 모든 블록이 시험 대체 벡터입니다. 모든 화면 아래에 표시합니다.
+- **차량 군집.** VIN 이 없는 출품은 같은 W·D·I 사슬(결측 사슬)을 공유하므로 D 노드 군집에서 뺍니다(`isMissingChainNode`). KOLON 임시 회차(`D<yyyymmdd>`) 중복은 실제 회차만 남깁니다.
+- **화면.** 개요 · 출품 차량(필터·제시 판정) · 차량 상세(예측 근거·비슷한 출품) · 문의 시험(METHOD 3 dry run, 메시지 미리보기는 고객 ID로) · 고객·매칭(시험 고객 추가, METHOD 1·2) · 피드백(METHOD 4) · 벡터북 · 그래프 · 설정(가산 비율). 관리 화면과 같은 보안(루프백·Host 검사·CSRF·스크립트 없는 CSP)입니다. 시험 상태는 `--pglite` 폴더에만 쌓이고, `CRM_DATABASE_URL` 은 쓰지 않습니다.
+- 화면(만든 자료 기준): `docs/trial_lots.png`, `docs/trial_inquiry.png`.
+
 ## 문의 파싱 · 개인정보
 
 **규칙 파서 (기본, 네트워크 없음).** 한국어·영어에서 다음 값을 뽑습니다:
@@ -146,6 +170,7 @@ node packages/agent/dist/cli.js --pglite ./crm-db migrate
 node packages/agent/dist/cli.js --pglite ./crm-db import-workspace data/sample   # JSON 워크스페이스(샘플)를 옮김
 node packages/agent/dist/cli.js --pglite ./crm-db llm-pin --save                 # ANTHROPIC_API_KEY 의 지문만 저장
 node packages/agent/dist/cli.js --pglite ./crm-db admin                          # 관리 화면 http://127.0.0.1:8765
+node packages/agent/dist/cli.js --pglite ./crm-db-trial trial --data ./aaa-norm   # 시험 콘솔 http://127.0.0.1:8766 (발송 없음)
 ```
 
 METHOD 1~4 의 CLI 명령은 X5·RabbitMQ·임베더 사이드카에 실제로 연결할 수 있게 된 뒤 붙입니다. 그 전에는 `CRMAgent` 를 코드에서 씁니다:
@@ -175,6 +200,8 @@ const graph = await agent.graph();           // VECTOR GRAPH
 ## 데이터
 
 `data/sample/` 은 샘플 CRM 워크스페이스입니다(해외 딜러 22곳, 차량 80대, 문의 71건, 구매 31건, 피드백 52건). `crm import-workspace` 로 PostgreSQL 에 옮기고, 시험은 이를 v6 대역 lot 과 함께 씁니다.
+
+`packages/agent/test/fixtures/aaa/` 는 AUTO AUCTION ANALYSIS 인코더(enc-2.1.0)에 **만든 행** 25개를 넣어 얻은 파일 형식 시료입니다(실제 경매 데이터 아님). 시험 콘솔 시험과 화면 캡처에 씁니다.
 
 ## 로드맵
 

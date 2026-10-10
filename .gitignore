@@ -4,3 +4,9 @@ dist/
 *.tsbuildinfo
 # local PGlite databases (crm --pglite <dir>)
 crm-db*/
+
+# AUTO AUCTION ANALYSIS encoder outputs copied for the trial console (real auction data - never commit)
+aaa-norm/
+/dashboard_*.json
+/lot_norm_*.jsonl.gz
+/nodes_*.jsonl.gz

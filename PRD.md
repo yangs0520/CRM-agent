@@ -2,13 +2,13 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 | PRD v1.5 (v1.4 + Q23 결정 — METHOD 1~4 · 벡터북 · VECTOR GRAPH 를 v6 입력으로 재작성, Python 삭제) |
+| 문서 | PRD v1.6 (v1.5 + 시험 콘솔 — AUTO AUCTION ANALYSIS 실제 수집 데이터로 METHOD 1~4 시험, 확인 사항 Q24) |
 | 작성일 | 2026-10-10 |
 | 대상 | 고객 · CRM-agent (`yangs0520/CRM-agent`) · AUTO AUCTION ANALYSIS (G9AUTO 수집기·인코더, 중고차 벡터북 v6) |
 | 기준 규격 | 중고차 벡터북 v6.0.0 (2026-10-04) — `used_car_vector_codebook_v6.json` (layout_sha256 `7de872234ea9b830…`), `VECTORBOOK_v6.md` |
 | AUTO AUCTION ANALYSIS 현재 버전 | **코드북 6.0.0 · 인코더 enc-2.1.0** (2026-10-10 사용자 공유, §3 D7) — 첫 벡터 릴리스 `vr-6.0.0-e1` 의 기준 |
 | 등급 | 내부 매입 검토용 — 외부 공유 금지 (VECTORBOOK v6 등급 승계) |
-| 확정 | Q1~Q17 결정으로 v1.0 확정(§3 D3·D4). v1.1 은 연동 스택 결정(§3 D5)과 검토 2건(§3 R6·R7), v1.2 는 Q18~Q20 결정(§3 D6)과 TypeScript 즉시 전환(§14.2 · §14.6), v1.3 은 AUTO AUCTION ANALYSIS 현재 버전(§3 D7), v1.4 는 인코더 사실 확인 결과(Q22)·Q21 결정·문의 파서 보완(§3 D8), v1.5 는 Q23 결정과 그 구현(§3 D9). 열린 확인 사항은 없고 남은 일은 인코더 쪽 의존(§12) |
+| 확정 | Q1~Q17 결정으로 v1.0 확정(§3 D3·D4). v1.1 은 연동 스택 결정(§3 D5)과 검토 2건(§3 R6·R7), v1.2 는 Q18~Q20 결정(§3 D6)과 TypeScript 즉시 전환(§14.2 · §14.6), v1.3 은 AUTO AUCTION ANALYSIS 현재 버전(§3 D7), v1.4 는 인코더 사실 확인 결과(Q22)·Q21 결정·문의 파서 보완(§3 D8), v1.5 는 Q23 결정과 그 구현(§3 D9). v1.6 은 시험 콘솔(§3 D10). 열린 확인 사항은 Q24(§12) |
 
 **변경 이력**
 
@@ -26,6 +26,7 @@
 | v1.3 | AUTO AUCTION ANALYSIS 현재 버전 공유 반영(§3 D7): 코드북 6.0.0 · 인코더 enc-2.1.0. 첫 릴리스 `vr-6.0.0-e1` = 코드북 6.0.0 + enc-2.1.0 인코딩 코어. 인코더 버전을 버전 관리에 넣음 — 벡터가 달라지는 원인 V8(인코더 문서 쪽 처리) 신설, 매니페스트 `encoder`, X3 `encoder_version`, 경고 `ENCODER_VERSION_DIFF`(관측 전용, 거부 없음). 수용 기준 AC-24, 인코더 담당 확인 사항 Q22 |
 | v1.4 | §3 D8 — 인코더 사실 확인 결과(Q22, enc-2.1.0 저장소 코드 기준) 반영: `search` 는 명령줄뿐(MQ 소비자는 인코더 쪽 P0), 임베더는 Python 3 · onnxruntime CPU · tokenizers, 정규화 없음, 풀링은 ONNX 그래프 안, lot 문장은 배치 32 · 패딩, 수집기에는 희망가만 있음. 매니페스트·정본 추론 모드·골든 절차(캐시 비움, 배치 1 대 32)·X3 `hope_manwon` 갱신, 자사 낙찰 여부·실거래가 종류 칸이 생길 때까지 X3 의 낙찰 차·실거래가 차는 제시하지 않음. **Q21 결정: Python 구현 불필요 → TypeScript 가 기준**(골든은 TypeScript 소유, 내보내기 스크립트 삭제). 문의 파서 보완: 숫자 표 구분(금액·주행·수량을 먼저 읽고 연식은 그 밖에서만), 숫자 구분자 필터(٬ ， ' 등 → 쉼표, 숫자 중간에서 읽지 않음, 0 값 무시). 수용 기준 AC-25 · AC-26, 확인 사항 Q23 |
 | v1.5 | §3 D9 — Q23 결정: METHOD 1~4 · 벡터북 · VECTOR GRAPH 를 v6 입력(§3 R6)으로 TypeScript 에서 다시 작성(시험은 대역 데이터, 실제 연결은 인코더 쪽 MQ·X5 뒤). 고객 선호 = 문의 T · 구매 lot · 반응 lot 의 블록별 평균(릴리스 표시), 고객 블록 cb1, 차량 군집 = D 노드, METHOD 3 = X2→X3→제시 가격·제약·재정렬→채널 정책→outbox, METHOD 4 = 선호·affinity·lot boost(릴리스 변경 시 재프로파일링), 벡터북 K·L·Q 블록, VECTOR GRAPH 스키마 v2.0.0(릴리스 혼합 금지). **Python 구현 삭제.** §10 · §11 · §14 갱신, 수용 기준 AC-27~AC-29, §12 는 외부 의존 목록으로 |
+| v1.6 | §3 D10 — 시험버전 UI(사용자 요청): `crm trial` 시험 콘솔이 AUTO AUCTION ANALYSIS 인코더 출력 파일(`norm/dashboard_<날짜>.json` 필수, `lot_norm`·`nodes` 선택)을 읽어 METHOD 1~4 · 벡터북 · VECTOR GRAPH 를 돌림. 파일 이름 허용 목록(차량번호·전체 VIN 이 든 수집기 파일은 열지 않음), `ext_lot_id`·노드 key·`vin10` 은 읽을 때 버림, 결과는 `result` 로 판단(상담체결 → 낙찰), 결측 VIN 사슬은 차량 군집에서 제외, KOLON 임시 회차 중복 제거, 질의·lot 공통 시험 T(arctic-embed 아님, 화면마다 표시), METHOD 3 은 dry run(발송·outbox·검색 저장 없음). 같이 고친 것: 문의 자체를 고객의 마지막 수신으로 계산(24시간 창), 벡터북 자유 문장은 개인정보를 지운 뒤 벡터화·보관, 제조사 별칭(KG모빌리티 등). AUTO AUCTION ANALYSIS 쪽에서 확인한 사실(웹 앱 배포 접근 설정, canon 결함 등). Q24 — AUTO AUCTION ANALYSIS CRM 문서(S2·S8)와 고객 발송 정책 충돌. 수용 기준 AC-30 |
 
 ## 1. 요약과 프로세스 정의
 
@@ -607,6 +608,47 @@ vhost /crm  (CRM 전용 — AUTO AUCTION ANALYSIS 계정 접근 불가)
 
 **아직 붙이지 않은 것.** X5 · X2/X3 · 임베더 사이드카의 실제 클라이언트와 METHOD CLI 명령은 인코더 쪽 RabbitMQ 소비자·X5 가 생긴 뒤 붙입니다. 그 전까지 METHOD 1~4 는 시험 대역으로만 돌아갑니다(사용자가 선택한 조건).
 
+### D10. 시험버전 UI — 실제 수집 데이터로 METHOD 1~4 시험 (사용자 요청, v1.6)
+
+**요청.** "시험버전 > UI 화면 구현". 참조: AUTO AUCTION ANALYSIS 수집기가 모은 실제 경매 데이터(웹 앱 주소 공유).
+
+**확인한 것.**
+- 공유된 웹 앱 주소는 이 작업 환경의 네트워크 정책이 막아 직접 열 수 없었습니다. 그 웹 앱(Apps Script `Code.gs` v7.12)은 비공개 버킷 `g9-g9auto-data` 의 파일을 화면에 보여 주기만 합니다. 데이터 경로는 버킷의 파일입니다.
+- 버킷 파일 가운데 차량번호·전체 VIN 이 **없는** 것은 인코더 출력 `norm/dashboard_<날짜>.json` · `norm/lot_norm_<날짜>_6.0.0.jsonl.gz` · `norm/nodes_<날짜>_6.0.0.jsonl.gz` 입니다. 출품 리스트(`출품리스트_<날짜>.json/.html`) · 실시간 목록(`live/*_catalog.json`) · 원장(`archive/`)에는 차량번호와 전체 VIN 이 있습니다.
+- `lot_norm` + `nodes` 로 실제 576 벡터를 다시 만들 수 있습니다(O 노드 접두 176 ⊕ lot400). 배치와 지문은 CRM `@crm/encoding` 과 같습니다(`7de87223…`). 대시보드에는 벡터가 없고 노드 id 앞 12자리만 있습니다.
+
+**결정 · 구현 (`packages/agent/src/trial`, `crm --pglite <dir> trial --data <폴더>`).**
+
+| 항목 | 내용 |
+| --- | --- |
+| 입력 | 위 세 파일만, 이름 허용 목록으로 엽니다(폴더와 그 `norm/` 안, 링크는 따라가지 않음). 수집기 파일은 이름만 "읽지 않음"으로 보여 줍니다. `ext_lot_id`(오토벨 토큰) · 노드 key(VIN 조각) · `vin10` · OCR 칸은 스키마에서 버립니다. VIN 은 1~11자리만, 차량 상세 화면에서만 보입니다 |
+| 출품 | `lot_key` 에서 회차·레인·출품번호를 읽습니다(인코더 대시보드의 `lane`·`entry_no` 는 canon 결함으로 늘 비어 있음). KOLON 임시 회차(`D<yyyymmdd>`)와 실제 회차가 함께 있으면 실제 회차만 남깁니다. 주행·시작가 0 은 미상으로 읽습니다 |
+| 결과·가격 | `result` 로 판단합니다: 낙찰·상담체결 → 낙찰, 유찰, 취소·출품취소 → 취소, 비어 있음 → 경매 전(`price_status` 는 화면 표시만). 낙찰 차는 자사 낙찰 여부 칸이 생길 때까지 제시하지 않습니다(§3 D8). 유찰 → 희망가, 경매 전 → 인코더 예측 시세(`estimate.pred_manwon`) × 가산 비율. 시작가는 쓰지 않습니다 |
+| 벡터 | 질의 쪽 arctic-embed 가 없으므로 lot 과 질의가 같은 **시험 T**(별칭으로 한국어·영어를 맞춘 토큰 해시, 차종 ×3 · 제조사 ×2)를 씁니다. `lot_norm`·`nodes` 가 있으면 V·C·O·N·S 는 실제 v6 값, 없으면 모든 블록이 시험 대체 벡터입니다. 릴리스 `trial-<날짜>-v6\|standin\|mixed`. 모든 화면 아래에 "arctic-embed 아님"을 표시합니다 |
+| 차량 군집 | VIN 이 없는 출품은 W·D·I 키가 비어 같은 사슬을 공유합니다. 모델이 아니므로 D 노드 군집에서 뺍니다(`MISSING_CHAIN`, 운영 코드에도 적용) |
+| METHOD 3 | dry run — `crm_dispatches` · `crm_outbox` · `crm_searches` 에 쓰지 않습니다. 받는 사람·채널 처리와 고객 메시지를 "미리보기 — 발송하지 않음"으로 보여 주고, 이름 자리에는 고객 ID 를 씁니다. 문의를 고객 이력으로 저장하는 선택(시험 DB)으로 METHOD 1 을 시험합니다 |
+| 화면 | 개요 · 출품 차량(필터 · 제시 판정) · 차량 상세(예측 근거 · 비슷한 출품) · 문의 시험 · 고객·매칭(시험 고객 추가 — 이름·연락처 없음, METHOD 1·2) · 피드백(METHOD 4) · 벡터북 · 그래프 · 설정(가산 비율, 관리 화면을 붙임). 관리 화면과 같은 보안(루프백 · Host 검사 · CSRF · 스크립트 없는 CSP) |
+| 저장 | 시험 상태는 `--pglite` 폴더에만 둡니다. `CRM_DATABASE_URL`(운영 CRM DB)은 쓰지 않습니다 |
+
+**같이 고친 것.**
+- 문의 자체를 그 고객의 마지막 수신 메시지로 계산합니다(24시간 창, FR-6.10). 예전에는 저장 전 문의의 고객이 창 밖으로 잘못 갔습니다.
+- 벡터북 자유 문장은 개인정보를 지운 사본만 벡터로 만들고 근거로 보관합니다.
+- 제조사 별칭: `KG모빌리티` 와 수입 제조사 11곳(미니는 "미니밴"과 겹쳐 제외).
+
+**검증.**
+- 시험 자료: AUTO AUCTION ANALYSIS 인코더에 만든 행 25개를 넣어 얻은 세 파일(`packages/agent/test/fixtures/aaa`). 실제 경매 데이터가 아닙니다.
+- 로컬 확인: AUTO AUCTION ANALYSIS 저장소의 실제 표본(KOLON 1395회, 1,361대, 경매 전, VIN 없음)을 인코더 입력 형식으로 바꿔 인코더(--no-embed)로 돌리고 시험 콘솔로 열었습니다. 저장소에는 넣지 않았습니다. 1,361대가 4초 안에 열리고, 모든 화면이 15 ms 안에 응답했습니다. 이 표본은 VIN 과 낙찰 이력이 없어 차량 군집 0개 · 예측 시세 0건이므로, 제시 가능한 차가 없습니다.
+
+**AUTO AUCTION ANALYSIS 쪽에서 확인한 사실 (그쪽 담당 판단).**
+
+| # | 사실 | 영향 |
+| --- | --- | --- |
+| A1 | Drive 의 Apps Script 프로젝트 `appsscript.json` 은 `webapp.access: ANYONE_ANONYMOUS`, 저장소 사본은 `MYSELF` | 배포도 익명 허용이면 주소를 아는 누구나 출품 리스트(차량번호·VIN)를 보고 버킷에 사진·CRM 요청을 쓸 수 있습니다. 배포 관리에서 "나만"으로 되돌리고, 주소가 공유되었으므로 새 배포를 권합니다 |
+| A2 | `vectorbook/canon_archive.js:45` 의 `//` 주석이 `round_code … entry_no` 를 삼킴 | 대시보드·`lot_norm` 의 `lane`·`entry_no` 가 늘 비어 있습니다. CRM 은 `lot_key` 에서 읽습니다 |
+| A3 | `Dashboard.html` 은 코드북 v5 칸(`summary.nodes.t/.v`, `t_size`)을 읽음 | v6 에서는 노드 칸이 비어 보입니다 |
+| A4 | AUTO AUCTION ANALYSIS 에는 `release_id` 가 없음(코드북·인코더 버전만) | 매니페스트(§3 R2)를 만들 때 정합니다. 시험 콘솔은 자체 id 를 씁니다 |
+| A5 | `price_status` 에 `낙찰·금액 비공개` 가 있음(KOLON 낙찰 금액 비공개, K Car 가린 금액) | CRM `LotPrice.status` 는 `낙찰가`(낙찰가 없음)로 받고, 원문은 표시만 합니다 |
+
 ## 4. 배경과 문제
 
 - **CRM-agent 현재**: 고객 프로파일링(METHOD 1~4)을 위해 자체 54차원 특징 공간(md5 해싱 텍스트 포함)과 샘플 경매 데이터로 동작합니다. 이 공간은 v6 576 공간과 비교할 수 없습니다.
@@ -960,7 +1002,7 @@ v0.3 의 `409 CODEBOOK_MISMATCH` · `409 EMBEDDER_MISMATCH` · `422 UNKNOWN_CODE
 | 전송 | X2·X3 은 VPC 내부 공통 인프라 전용 RabbitMQ(TLS 5671, 최소 권한 계정), 메시지 상한 256KB, 브로커 메시지·DLQ 보관 7일(제안), 본문 로그 금지(§3 R3) |
 | 관측 | 요청 수·실패율·지연·결과 0건 비율·사다리 단계 비율·`warnings` 종류별 횟수(지문·코드북 차이, 모르는 코드)·`NO_ROUTE` 자동 복구 횟수·자동 되돌림 횟수·기동·주기 자가 시험 결과·골든 코사인 최솟값·서명 검증 실패 횟수·release 별 요청 비율·큐 길이·DLQ 건수·`EXPIRED` 비율·Claude 파싱 호출·실패 수를 대시보드로 |
 
-## 10. CRM-agent 영향과 현재 구현과의 차이 (PR #1 기준, v1.5)
+## 10. CRM-agent 영향과 현재 구현과의 차이 (PR #1 기준, v1.6)
 
 | 항목 | 현재 (TypeScript) | 요구 | 남은 일 |
 | --- | --- | --- | --- |
@@ -977,6 +1019,8 @@ v0.3 의 `409 CODEBOOK_MISMATCH` · `409 EMBEDDER_MISMATCH` · `422 UNKNOWN_CODE
 | 채널 | `Customer.channel` = 채널 키(기본 `whatsapp`), 등록 어댑터 · 24시간 창 정책(`channelDecision`) | 채널 = MCP·MQ 로 연결 가능한 모든 통신 객체(§3 D6), FR-6.10 | 템플릿 · 수신 동의 기록(24시간 창 밖 발송) |
 | 차량·고객 벡터 | 차량 = v6 lot 벡터 · D 노드, 고객 = 블록별 평균 + 고객 블록, 릴리스별 저장(§3 D9) | §3 R6 · Q18 | 실제 X5 연결 |
 | 구현 언어 | TypeScript 하나 — Python 삭제(v1.5) | Q19 · Q21 · Q23 | 없음 |
+| 시험 콘솔 | `crm trial` — 인코더 출력 파일(대시보드 + `lot_norm` · `nodes`)로 METHOD 1~4 · 벡터북 · 그래프, 시험 T, 발송 없음(§3 D10) | 시험버전 UI | 실제 X2/X3/X5 · 사이드카가 생기면 시험 대역을 실제 클라이언트로 바꿈. `.live.js` 실시간 결과 반영은 다음 |
+
 | METHOD 4 피드백 | `lot_key` 기준(구매 · 피드백에 `lot_key`), v6 블록 가중치는 학습하지 않음 | `lot_key` 기준 | 없음 |
 
 ## 11. 단계별 일정
@@ -991,7 +1035,13 @@ v0.3 의 `409 CODEBOOK_MISMATCH` · `409 EMBEDDER_MISMATCH` · `422 UNKNOWN_CODE
 
 ## 12. 확인이 필요한 것
 
-Q1~Q23 은 모두 결정·확인되었습니다(§3 D3·D4·D6·D8·D9). 지금 열린 질문은 없습니다. 남은 일은 인코더 쪽 작업에 달려 있습니다.
+Q1~Q23 은 모두 결정·확인되었습니다(§3 D3·D4·D6·D8·D9). 열린 질문은 Q24 하나입니다.
+
+| # | 질문 | 내용 | 지금 |
+| --- | --- | --- | --- |
+| Q24 | AUTO AUCTION ANALYSIS CRM 문서와 고객 발송 정책이 다름 — 어느 쪽을 따를까 | AUTO AUCTION ANALYSIS `crm-agent/docs/PRD.md`(v0.2) 의 결정: S2 발송은 사람 승인이 기본, S8 외부 LLM 은 마스킹 · 무보존 · 해시 감사 로그, 고객에게는 **자사 매물(LISTED)만 FOB USD 가격**으로, 경매 원장 · 경매장 사진은 밖으로 보내지 않음. 이 PRD 의 결정: 경매 차를 제시 가격(원화, 낙찰가 × 가산 비율 등, §3 D4)으로 안내하고 METHOD 3 이 채널 정책 안에서 자동 발송. 그쪽에서 "클러스터"는 차량, 이쪽은 고객 군집도 클러스터라 부름 | 시험 콘솔은 둘 중 엄격한 쪽을 따름 — 아무것도 보내지 않고 미리보기만. 운영 발송(채널 어댑터 · outbox worker) 전에 결정 필요 |
+
+남은 일은 인코더 쪽 작업에 달려 있습니다.
 
 | 의존 | 누가 | 그 뒤 CRM 이 할 일 |
 | --- | --- | --- |
@@ -1032,6 +1082,7 @@ Q1~Q23 은 모두 결정·확인되었습니다(§3 D3·D4·D6·D8·D9). 지금 
 | AC-27 | METHOD 1~4(v6 입력): 고객 선호는 문의 T · 구매 lot · 반응 lot 의 블록별 평균이고 `release_id` 와 함께 저장된다. 차량 군집은 D 노드다. METHOD 3 의 X2 는 T 만, `buyer_text`, 적용 가격 상한 = 예산 × 1.1 ÷ 가산 비율을 보내고, X3 결과는 제시 가격 · 제약으로 다시 거른다. 등록되지 않은 채널 · 24시간 창 밖 고객과 한국어·영어가 아닌 문의는 영업 담당자 대기열로 간다. 전송과 outbox 메시지는 한 트랜잭션이고 outbox 에는 `dispatch_id` 만 있다. 인코더 릴리스가 바뀌면 다음 사이클이 새 공간에서 다시 프로파일링한다(`packages/agent/test/methods.test.ts` · `agent.test.ts`) |
 | AC-28 | 벡터북: D 노드는 K 블록, lot 은 L 블록이며 근거 데이터(요약 · 대표 lot · 릴리스 출처)를 돌려준다. Q 블록은 같은 릴리스의 고객 선호만 섞는다. auto 호출은 상위 그룹이 기준보다 작으면 cluster 호출로 바꾸고 이유를 남긴다. 릴리스 변경 · 재분석 · 빠진 lot 이 있으면 다시 만든다(`packages/agent/test/vectorbook.test.ts`) |
 | AC-29 | VECTOR GRAPH: 에이전트가 만든 그래프가 스키마 검증을 통과하고 METHOD 1~4 의 노드·관계가 모두 있다. `Inquiry` 에 문의 원문이 없다. 다른 릴리스의 벡터가 섞이면 검증 오류다. 벡터 인덱스 차원은 스키마(576 · 256)를 따른다. 참조 파일(`schema/` · `docs/vector_graph_schema.md`)이 코드와 같다(`packages/agent/test/graph.test.ts`) |
+| AC-30 | 시험 콘솔: 허용 목록의 세 파일만 열고 수집기 파일(`출품리스트_*` · `g9live_*` · 링크)은 읽지 않는다. 화면 · 시험 DB 어디에도 `ext_lot_id` · 노드 key · `vin10` · VIN 12~17자리가 없다. 결과 · 가격 대응(낙찰 · 금액 비공개 · 상담체결 · 희망가 있는/없는 유찰 · 취소 · 경매 전 · 이상값)이 §3 D10 표와 같다. 결측 VIN 사슬은 차량 군집에 들지 않는다. 실제 576 = O 노드 접두 ⊕ lot400(T 는 시험 T). METHOD 3 은 `crm_dispatches` · `crm_outbox` · `crm_searches` · `crm_lots` 에 쓰지 않는다. 모든 화면에 "내부 매입 검토용 — 외부 공유 금지"가 있고, 루프백 · Host · CSRF · CSP 가 관리 화면과 같다. 벡터북 자유 문장의 이메일 · 전화번호는 임베더 입력과 보관 근거에 남지 않는다(`packages/agent/test/trial-data.test.ts` · `trial-console.test.ts` · `vectorbook.test.ts`) |
 | AC-19 (P3) | 한국어·영어가 아닌 문의는 영어로 번역된 뒤 임베딩되고, 원문·번역문이 CRM 원장에 함께 남으며, X2 청크 머리말에 `lang_src`·`translated` 가 적힌다. 번역 경로의 정확도 기준은 P3 에서 정한다 |
 
 ## 14. 기술 스택
@@ -1098,7 +1149,7 @@ npm workspaces 모노레포. `npm run build`(tsc -b) · `npm test`(vitest).
 | --- | --- | --- |
 | `@crm/contracts` | 도메인 레코드(Customer · Vehicle · Inquiry · Purchase · FeedbackEvent)·설정(AgentConfig, 가산 비율 1.00~3.00)·전송 계약(MQ 봉투, X2 · X3 · X4 · X5, 릴리스 매니페스트, 번역 — 잠재)의 zod 스키마. JSON Schema 31개를 생성해 AUTO AUCTION ANALYSIS 와 같이 씀 | 구현됨 |
 | `@crm/encoding` | v6 576 배치·가중치 프로필·가중합 점수 Σw²cos÷Σw²·가중 공간·float32 base64 코덱, `EncodingCore` 인터페이스와 루프백 임베더 사이드카 클라이언트. 실제 인코딩 코어는 인코더 패키지를 꽂음 | 구현됨(어댑터) · 코어 연결 P0 |
-| `@crm/agent` | METHOD 1~4 · 벡터북(`src/v6`) · VECTOR GRAPH(`src/graph`), 제시 가격 · X3 가격 판정 · 제약 판정 · 고객 메시지 · 개인정보 제거 · 규칙 파서 · Claude 파서(계정 고정) · 관리 화면 · PostgreSQL 저장(마이그레이션 · 저장소 · 설정 · outbox · 고객 벡터 · 에이전트 상태) · 워크스페이스 가져오기 · CLI `crm` | 구현됨 — X5 · X2/X3 · 사이드카 실제 클라이언트는 인코더 쪽 작업 뒤(§12) |
+| `@crm/agent` | METHOD 1~4 · 벡터북(`src/v6`) · VECTOR GRAPH(`src/graph`) · 시험 콘솔(`src/trial`, §3 D10), 제시 가격 · X3 가격 판정 · 제약 판정 · 고객 메시지 · 개인정보 제거 · 규칙 파서 · Claude 파서(계정 고정) · 관리 화면 · PostgreSQL 저장(마이그레이션 · 저장소 · 설정 · outbox · 고객 벡터 · 에이전트 상태) · 워크스페이스 가져오기 · CLI `crm` | 구현됨 — X5 · X2/X3 · 사이드카 실제 클라이언트는 인코더 쪽 작업 뒤(§12) |
 
 | 요소 | 버전 | 하는 일 | 고른 이유 |
 | --- | --- | --- | --- |
