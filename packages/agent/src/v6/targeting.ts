@@ -285,9 +285,15 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
       .slice(0, Math.max(0, cfg.max_broadcast_recipients - 1));
     recipients.push(...similar.map((x) => x.id));
   }
+  // the inquiry itself is an inbound message from its customer, stored yet or not
+  const lastInbound = (id: string): string | undefined => {
+    const stored = ctx.lastInbound.get(id);
+    if (id !== inquiry.customer_id) return stored;
+    return !stored || Date.parse(inquiry.created_at) > Date.parse(stored) ? inquiry.created_at : stored;
+  };
   const byChannel = new Map<string, string[]>();
   for (const id of recipients) {
-    const d = channelDecision(ctx.customers.get(id), ctx.lastInbound.get(id), now, cfg);
+    const d = channelDecision(ctx.customers.get(id), lastInbound(id), now, cfg);
     if (!d.eligible) {
       result.queued_for_sales.push({ customer_id: id, reason: d.reason! });
       continue;

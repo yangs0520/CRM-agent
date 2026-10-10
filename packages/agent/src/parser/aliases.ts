@@ -21,6 +21,19 @@ export const MAKE_ALIASES: Aliases = pairs({
   ford: "ford", 포드: "ford",
   volvo: "volvo", 볼보: "volvo",
   porsche: "porsche", 포르쉐: "porsche",
+  // collector maker spellings (AUTO AUCTION ANALYSIS) and imports; 미니 is left out - it would match 미니밴
+  "kg모빌리티": "kgm", "kg mobility": "kgm",
+  "land rover": "land rover", 랜드로버: "land rover",
+  jeep: "jeep", 지프: "jeep",
+  tesla: "tesla", 테슬라: "tesla",
+  jaguar: "jaguar", 재규어: "jaguar",
+  lincoln: "lincoln", 링컨: "lincoln",
+  cadillac: "cadillac", 캐딜락: "cadillac",
+  peugeot: "peugeot", 푸조: "peugeot",
+  maserati: "maserati", 마세라티: "maserati",
+  bentley: "bentley", 벤틀리: "bentley",
+  infiniti: "infiniti", 인피니티: "infiniti",
+  chrysler: "chrysler", 크라이슬러: "chrysler",
 });
 
 export const MODEL_ALIASES: Aliases = pairs({

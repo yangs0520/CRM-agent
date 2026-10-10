@@ -70,6 +70,9 @@ export interface PageInput {
   message?: string | null;
   error?: string | null;
   draft?: string | null;
+  /** Form action (default /settings/offer-markup); the trial console mounts the page elsewhere. */
+  action?: string;
+  back?: { href: string; label: string };
 }
 
 export function renderPage(p: PageInput): string {
@@ -107,12 +110,12 @@ export function renderPage(p: PageInput): string {
 <body>
 <main>
 <h1>CRM 관리 — 제시 가격</h1>
-<p class="muted">저장소 <code>${esc(p.location)}</code></p>
+${p.back ? `<p><a href="${esc(p.back.href)}">← ${esc(p.back.label)}</a></p>\n` : ""}<p class="muted">저장소 <code>${esc(p.location)}</code></p>
 ${banner}
 <section class="card" aria-labelledby="markup-h">
   <h2 id="markup-h">제시용 가산 비율</h2>
   <div class="now">${m2}<small>적용 가격의 ${fmtInt((markup - 1) * 100)}% 가산 · 예: ${esc(fmtMoney(EXAMPLE_KRW, "KRW"))} → ${esc(example)}</small></div>
-  <form method="post" action="/settings/offer-markup">
+  <form method="post" action="${esc(p.action ?? "/settings/offer-markup")}">
     <input type="hidden" name="csrf" value="${esc(p.csrf)}">
     <div class="row">
       <label>새 가산 비율 (${lo} ~ ${hi})
@@ -149,6 +152,7 @@ ${logRows}
     </tbody>
   </table></div>
 </section>
+<p class="muted">내부 매입 검토용 — 외부 공유 금지</p>
 </main>
 </body>
 </html>

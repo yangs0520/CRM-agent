@@ -20,6 +20,7 @@ import { checkConstraints } from "../constraints.js";
 import { offerPriceForLot } from "../lot-price.js";
 import { fmtMoney } from "../money.js";
 import { newId } from "../parser/rules.js";
+import { redactPii } from "../privacy.js";
 import { lotToVehicle } from "./lots.js";
 import { affinityKey } from "./matching.js";
 import type { LotRecord } from "./ports.js";
@@ -212,14 +213,18 @@ export function evidence(book: VectorBook, id: string, live?: ReadonlyMap<string
 
 // ============================================================ 주요 메서드 2
 function qLabel(source: QSource, customerId: string, q: Inquiry | undefined): string {
-  if (!q) return `profile of ${customerId}`;
+  if (!q) return source === "text" ? `text ${customerId}` : `profile of ${customerId}`;
   const parts: string[] = [...q.makes, ...q.models, ...q.body_types, ...q.fuels];
   if (q.year_min || q.year_max) parts.push(`${q.year_min ?? ""}-${q.year_max ?? ""}`);
   if (q.budget_max !== null) parts.push(`≤${fmtMoney(q.budget_max, q.currency)}`);
   return `${source} ${customerId}: ${parts.join(" ") || "open request"}`;
 }
 
-/** CRM 입력 > Q 블록 변환: query T from the embedder sidecar, blended with the customer's preference of the same release. */
+/**
+ * CRM 입력 > Q 블록 변환: query T from the embedder sidecar, blended with the customer's preference of
+ * the same release. Free text is PII-redacted before it is embedded, and only the redacted copy is kept
+ * as evidence (the inquiry's raw text stays in crm_inquiries).
+ */
 export async function toQBlock(
   book: VectorBook,
   input: { source: QSource; customer_id: string; inquiry?: Inquiry; text?: string; profile?: CustomerProfile | null },
@@ -234,7 +239,9 @@ export async function toQBlock(
     notes.push(`customer preference is from ${input.profile!.release_id}, the book is ${book.release_id}; not blended`);
     pref = null;
   }
-  const text = input.inquiry ? queryText(input.inquiry) : input.text?.trim() ?? "";
+  const redacted = input.text?.trim() ? redactPii(input.text.trim()).text : null;
+  const inquiry = input.inquiry ? { ...input.inquiry, text: input.inquiry.text ? redactPii(input.inquiry.text).text : input.inquiry.text } : null;
+  const text = input.inquiry ? queryText(input.inquiry) : redacted ?? "";
   let vector: Float64Array;
   if (text) {
     const [t] = await embedder.embedQueries([text]);
@@ -253,8 +260,8 @@ export async function toQBlock(
       type: "crm_input",
       source: input.source,
       customer_id: input.customer_id,
-      inquiry: input.inquiry ?? null,
-      text: input.text ?? null,
+      inquiry,
+      text: redacted,
       profile_used: pref !== null,
       profile_blend: pref ? (text ? cfg.profile_blend : 1) : 0,
       customer_cluster_id: input.profile?.cluster_id ?? null,

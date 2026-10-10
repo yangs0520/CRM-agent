@@ -28,6 +28,10 @@ describe("crm CLI", () => {
       expect(await main(["llm-pin"], {})).toBe(2);
       expect(await main(["migrate"], {})).toBe(2);
       expect(await main(["bogus"], {})).toBe(2);
+      // the trial console needs its own PGlite folder and an encoder-output folder
+      expect(await main(["trial", "--data", "x"], { CRM_DATABASE_URL: "postgresql://h/db" })).toBe(2);
+      expect(await main(["--pglite", dir, "trial"], {})).toBe(2);
+      expect(await main(["--pglite", dir, "trial", "--data", "x", "--date", "10/06"], {})).toBe(2);
     } finally {
       log.mockRestore();
       err.mockRestore();

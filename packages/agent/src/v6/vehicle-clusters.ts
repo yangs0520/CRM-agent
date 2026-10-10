@@ -2,10 +2,11 @@
  * Vehicle clusters = v6 graph D nodes (model / platform) - PRD §3 R6, Q18. Node ids are
  * content addresses, so a cluster keeps its id across releases and learned affinities
  * stay attached to it. The centroid is the weighted-space mean of the member lots the
- * CRM has seen.
+ * CRM has seen. Lots without a VIN share one W/D/I chain that is not a model, so they
+ * join no cluster.
  */
 import { AgentConfig } from "@crm/contracts";
-import { toWeightedSpace, WEIGHT_PROFILES } from "@crm/encoding";
+import { isMissingChainNode, toWeightedSpace, WEIGHT_PROFILES } from "@crm/encoding";
 import { offerPriceForLot } from "../lot-price.js";
 import { l2 } from "./clustering.js";
 import { listingMake, listingModel } from "./lots.js";
@@ -41,7 +42,7 @@ export function buildVehicleClusters(lots: readonly LotRecord[], cfgIn: Partial<
   const byNode = new Map<string, LotRecord[]>();
   for (const lot of lots) {
     const d = lot.path?.d;
-    if (d) byNode.set(d, [...(byNode.get(d) ?? []), lot]);
+    if (d && !isMissingChainNode(d)) byNode.set(d, [...(byNode.get(d) ?? []), lot]);
   }
   const out: VehicleCluster[] = [];
   for (const [node, members] of byNode) {

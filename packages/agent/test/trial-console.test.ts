@@ -1,0 +1,197 @@
+import { request, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { fileURLToPath } from "node:url";
+import { isMissingChainNode } from "@crm/encoding";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { SettingsStore, type Db } from "../src/storage/index.js";
+import { TrialConsole } from "../src/trial/console.js";
+import { lotsBody } from "../src/trial/pages.js";
+import { makeTrialServer, startTrialServer } from "../src/trial/server.js";
+import { openTrialWorld, type TrialWorld } from "../src/trial/world.js";
+import { CRMAgent } from "../src/v6/agent.js";
+import { openTestDb, resetTestDb } from "./helpers/db.js";
+
+const FIXTURES = fileURLToPath(new URL("./fixtures/aaa", import.meta.url));
+const NOW = "2026-10-10T09:00:00Z";
+let db: Db;
+let world: TrialWorld;
+let con: TrialConsole;
+let store: SettingsStore;
+let server: Server;
+
+beforeAll(async () => {
+  db = await openTestDb();
+  world = await openTrialWorld(FIXTURES);
+});
+beforeEach(async () => {
+  if (server) await new Promise((r) => server.close(r));
+  await resetTestDb(db);
+  const agent = new CRMAgent({ db, lots: world.lotSource, search: world.search, embedder: world.embedder, now: () => NOW });
+  con = new TrialConsole(world, agent, () => NOW);
+  store = new SettingsStore(db, "pglite:trial");
+  server = await startTrialServer(con, store, { port: 0 });
+});
+afterAll(async () => {
+  if (server) await new Promise((r) => server.close(r));
+  await db?.close();
+});
+
+function call(method: string, path: string, body?: string, host?: string): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; text: string }> {
+  const { port } = server.address() as AddressInfo;
+  return new Promise((resolve, reject) => {
+    const headers: Record<string, string> = { Host: host ?? `127.0.0.1:${port}` };
+    if (body !== undefined) Object.assign(headers, { "Content-Type": "application/x-www-form-urlencoded", "Content-Length": String(Buffer.byteLength(body)) });
+    const req = request({ host: "127.0.0.1", port, method, path, headers }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (c: Buffer) => chunks.push(c));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, text: Buffer.concat(chunks).toString("utf8") }));
+    });
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+const csrfOf = (page: string) => /name="csrf" value="([^"]+)"/.exec(page)![1]!;
+const form = (o: Record<string, string>) => new URLSearchParams(o).toString();
+const count = async (table: string) => Number((await db.query<{ n: string }>(`SELECT count(*)::text AS n FROM ${table}`)).rows[0]!.n);
+const lotPath = (key: string) => `/lot?key=${encodeURIComponent(key)}`;
+
+async function addCustomer(csrf: string, o: Record<string, string> = {}): Promise<string> {
+  const r = await call("POST", "/customers/add", form({ csrf, country: "AE", language: "ko", channel: "whatsapp", tier: "gold", ...o }));
+  expect(r.status).toBe(303);
+  return decodeURIComponent(/added:([^&]+)$/.exec(String(r.headers.location))![1]!);
+}
+
+describe("trial console - guards", () => {
+  it("binds to loopback only, checks the Host header and sends the no-script CSP", async () => {
+    for (const host of ["0.0.0.0", "10.0.0.5", "example.com"]) expect(() => makeTrialServer(con, store, { host })).toThrow(/loopback/);
+    expect((await call("GET", "/", undefined, "evil.example")).status).toBe(400);
+    const r = await call("GET", "/");
+    expect(r.status).toBe(200);
+    expect(r.headers["content-security-policy"]).toMatch(/default-src 'none'/);
+    expect(r.headers["cache-control"]).toBe("no-store");
+    expect((await call("GET", "/nope")).status).toBe(404);
+    expect((await call("DELETE", "/")).status).toBe(405);
+  });
+
+  it("rejects form posts without the CSRF token or over the size cap", async () => {
+    expect((await call("POST", "/actions/profile", form({ csrf: "wrong" }))).status).toBe(403);
+    expect((await call("POST", "/inquiry", form({ csrf: "x", text: "가".repeat(20_000) }))).status).toBe(400);
+    expect(await count("crm_agent_state")).toBe(0);
+  });
+
+  it("renders every screen with the internal-only footer and no site ids or VIN serials", async () => {
+    for (const path of ["/", "/lots", "/lots?result=%EB%82%99%EC%B0%B0&page=2", lotPath("kcar|R1004|172|A|1001"), "/inquiry", "/customers", "/feedback", "/book", "/graph", "/settings"]) {
+      const r = await call("GET", path);
+      expect(r.status, path).toBe(200);
+      expect(r.text, path).toContain("내부 매입 검토용 — 외부 공유 금지");
+      expect(r.text, path).not.toMatch(/TEST\d\d|ext_lot_id/);
+    }
+    const lot = await call("GET", lotPath("kcar|R1004|172|A|1001"));
+    expect(lot.text).toContain("KMHL341CBLA"); // VIN 1-11 on the detail page
+    expect(lot.text).toContain("낙찰 — 자사 낙찰 여부 칸 없음, 제시 안 함");
+    expect((await call("GET", "/lots")).text).not.toContain("KMHL341CBLA");
+    expect((await call("GET", lotPath("nope|x"))).status).toBe(404);
+  });
+
+  it("escapes data from the files", () => {
+    const evil = { ...world.lots[0]!, name: '<script>alert("x")</script>', site: "<b>site</b>" };
+    const html = lotsBody({}, { rows: [{ lot: evil, decision: { offer_price: null, applied_price: null, auction_result: null, reason: "CANCELLED", searchable: true } }], total: 1, page: 1, pages: 1, makers: ["<i>m</i>"], sites: [] });
+    expect(html).not.toMatch(/<script>|<b>site|<i>m/);
+    expect(html).toContain("&lt;script&gt;");
+  });
+});
+
+describe("trial console - METHOD 1-4, Vector Book, graph", () => {
+  it("runs METHOD 3 as a dry run: picks and a preview, nothing stored or sent", async () => {
+    const csrf = csrfOf((await call("GET", "/customers")).text);
+    const id = await addCustomer(csrf);
+    const r = await call("POST", "/inquiry", form({ csrf, customer_id: id, text: "쏘렌토 디젤 2020년식 이상 예산 4000만원 주행 8만km 이하" }));
+    expect(r.status).toBe(200);
+    expect(r.text).toContain(lotPath("kcar|R1004|172|B|2001").replace(/&/g, "&amp;"));
+    expect(r.text).toContain("₩3,988만"); // estimate 3190만 × 1.25, rounded up to 10,000
+    expect(r.text).toContain("미리보기 — 발송하지 않음");
+    const preview = /<pre>([\s\S]*?)<\/pre>/.exec(r.text)![1]!;
+    expect(preview).toContain(`${id} 님`);
+    expect(preview).not.toMatch(/시작가|낙찰가|희망가|2,900|3,190/);
+    expect([await count("crm_dispatches"), await count("crm_outbox"), await count("crm_searches"), await count("crm_inquiries"), await count("crm_lots")]).toEqual([0, 0, 0, 0, 0]);
+    // saving keeps the inquiry as history for METHOD 1, still without dispatches
+    const saved = await call("POST", "/inquiry", form({ csrf, customer_id: id, text: "Kia Sorento diesel 2021", save: "1" }));
+    expect(saved.text).toContain("시험 DB 에 저장했습니다");
+    expect([await count("crm_inquiries"), await count("crm_dispatches"), await count("crm_outbox")]).toEqual([1, 0, 0]);
+  });
+
+  it("shows input errors back to the operator", async () => {
+    const csrf = csrfOf((await call("GET", "/inquiry")).text);
+    const unknown = await call("POST", "/inquiry", form({ csrf, customer_id: "C-NOPE", text: "쏘렌토" }));
+    expect(unknown.status).toBe(400);
+    expect(unknown.text).toContain("고객을 고르세요");
+    const id = await addCustomer(csrf);
+    expect((await call("POST", "/inquiry", form({ csrf, customer_id: id, text: "  " }))).status).toBe(400);
+    expect((await call("POST", "/feedback", form({ csrf, customer_id: id, lot_key: "nope|x", outcome: "replied" }))).text).toContain("이 날짜의 출품이 아닙니다");
+    expect((await call("POST", "/book/build", form({ csrf }))).text).toContain("차량 군집이 없습니다");
+  });
+
+  it("profiles customers, clusters the whole day by D node without the missing VIN chain, and matches", async () => {
+    const csrf = csrfOf((await call("GET", "/customers")).text);
+    const texts = ["쏘렌토 디젤 2021", "그랜저 가솔린 2019", "포터 화물 디젤", "카니발 9인승 디젤"];
+    for (const [i, text] of texts.entries()) {
+      const id = await addCustomer(csrf, { country: ["AE", "KZ", "CL", "KR"][i]! });
+      await call("POST", "/inquiry", form({ csrf, customer_id: id, text, save: "1" }));
+    }
+    expect((await call("POST", "/actions/profile", form({ csrf }))).headers.location).toBe("/customers?done=profile");
+    expect((await call("POST", "/actions/match", form({ csrf }))).headers.location).toBe("/customers?done=match");
+    const state = await con.agent.state();
+    expect(Object.keys(state.profiles)).toHaveLength(4);
+    expect(state.customer_clusters.length).toBeGreaterThan(0);
+    expect(state.vehicle_clusters.length).toBeGreaterThan(0);
+    expect(state.vehicle_clusters.some((c) => isMissingChainNode(c.node_id))).toBe(false);
+    expect(state.vehicle_clusters.find((c) => c.member_lot_keys.includes("kcar|R1004|172|B|2001"))!.summary.size).toBe(3);
+    expect(state.match?.matches.length).toBe(state.customer_clusters.length * state.vehicle_clusters.length);
+    const page = await call("GET", "/customers?done=match");
+    expect(page.text).toContain("차량 군집·매칭(METHOD 2)을 마쳤습니다");
+    expect(page.text).not.toMatch(/name="(name|email|phone|company)"/); // no contact fields are asked or shown
+  });
+
+  it("records feedback (METHOD 4), builds the Vector Book and keeps only redacted text as evidence", async () => {
+    const csrf = csrfOf((await call("GET", "/customers")).text);
+    const id = await addCustomer(csrf);
+    await call("POST", "/inquiry", form({ csrf, customer_id: id, text: "쏘렌토 디젤", save: "1" }));
+    const fb = await call("POST", "/feedback", form({ csrf, customer_id: id, lot_key: "kcar|R1004|172|B|2001", outcome: "replied", note: "시험" }));
+    expect(fb.status).toBe(200);
+    expect(fb.text).toContain("반영 결과");
+    expect((await con.agent.state()).lot_boost["kcar|R1004|172|B|2001"]).toBeGreaterThan(0);
+    await call("POST", "/actions/match", form({ csrf }));
+    expect((await call("POST", "/book/build", form({ csrf }))).headers.location).toBe("/book?done=build");
+    const r = await call("POST", "/book/call", form({ csrf, customer_id: id, source: "text", mode: "auto", text: "쏘렌토 디젤 연락처 010-1234-5678 buyer@example.com" }));
+    expect(r.status).toBe(200);
+    const q = /evidence\?id=(Q-[^"&]+)/.exec(r.text)![1]!;
+    const ev = await call("GET", `/book/evidence?id=${q}`);
+    expect(ev.status).toBe(200);
+    expect(ev.text).toContain("[EMAIL]");
+    expect(ev.text).not.toMatch(/buyer@example\.com|010-1234-5678/);
+    const stored = JSON.stringify(await con.agent.repo.getState("vector_book"));
+    expect(stored).not.toMatch(/buyer@example\.com|010-1234-5678/);
+  });
+
+  it("validates the VECTOR GRAPH of the trial release", async () => {
+    const csrf = csrfOf((await call("GET", "/customers")).text);
+    await addCustomer(csrf);
+    await call("POST", "/actions/match", form({ csrf }));
+    const r = await call("GET", "/graph?knn=3");
+    expect(r.text).toContain("검증: 통과");
+    expect(r.text).toContain("trial-2026-10-06-v6");
+  });
+
+  it("mounts the markup settings: a change applies to the offer prices at once", async () => {
+    const page = await call("GET", "/settings");
+    expect(page.text).toContain('action="/settings/offer-markup"');
+    expect(page.text).toContain("← 시험 콘솔");
+    const csrf = csrfOf(page.text);
+    const r = await call("POST", "/settings/offer-markup", form({ csrf, offer_markup: "1.5", actor: "tester", note: "trial" }));
+    expect([r.status, r.headers.location]).toEqual([303, "/settings?saved=1"]);
+    expect((await call("GET", "/settings?saved=1")).text).toContain("저장했습니다");
+    expect((await call("GET", lotPath("kcar|R1004|172|B|2001"))).text).toContain("₩4,785만"); // 3190만 × 1.5
+    expect(JSON.parse((await call("GET", "/settings/api")).text).offer_markup).toBe(1.5);
+  });
+});

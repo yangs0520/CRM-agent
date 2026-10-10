@@ -1,0 +1,600 @@
+/**
+ * AUTO AUCTION ANALYSIS encoder outputs for the trial console (시험 콘솔).
+ *
+ * The AUTO AUCTION ANALYSIS VM uploads three files per auction day to gs://g9-g9auto-data/norm/;
+ * the trial reads local copies of them:
+ *
+ *   dashboard_<D>.json               listing, prices, result, estimate, C codes, 12-hex node ids (required)
+ *   lot_norm_<D>_<cb>.jsonl.gz       lot400 (T ⊕ N ⊕ S) and the 32-hex node chain (optional)
+ *   nodes_<D>_<cb>.jsonl.gz          node prefix vectors; O = 176 values (optional, with lot_norm)
+ *
+ * Only names matching these patterns are ever opened, in the given folder or its norm/ subfolder.
+ * Collector files (출품리스트_*, g9live_*, archive) carry plate numbers and full VINs and are never
+ * read. Fields that are site tokens or VIN fragments (ext_lot_id, node keys, vin10, OCR fields) are
+ * dropped by the schemas; the kept VIN is positions 1-11 only.
+ */
+import { createReadStream } from "node:fs";
+import { lstat, readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { createGunzip } from "node:zlib";
+import { LotPrice } from "@crm/contracts";
+import { isMissingChainNode } from "@crm/encoding";
+import { z } from "zod";
+import type { ListingT, NodePathT } from "../v6/ports.js";
+
+export const AAA_FILE_PATTERNS = {
+  dashboard: /^dashboard_(\d{4}-\d{2}-\d{2})\.json$/,
+  lotNorm: /^lot_norm_(\d{4}-\d{2}-\d{2})_(\d+\.\d+\.\d+)\.jsonl\.gz$/,
+  nodes: /^nodes_(\d{4}-\d{2}-\d{2})_(\d+\.\d+\.\d+)\.jsonl\.gz$/,
+} as const;
+
+/** Collector outputs that hold plate numbers or full VINs - listed as ignored, never opened. */
+const COLLECTOR_FILE = /^(출품리스트_|g9live_|archive|crm_?state|state_)|\.live\.js$/;
+
+/** AUTO AUCTION ANALYSIS site ids -> screen label and the collector's `co` value. */
+export const SITES: Readonly<Record<string, { label: string; co: string }>> = {
+  kcar: { label: "K Car", co: "K Car" },
+  glovis: { label: "글로비스(오토벨)", co: "글로비스" },
+  kolon: { label: "KOLON(오토허브)", co: "KOLON" },
+};
+
+export type TrialIssueCode =
+  | "NO_YEAR"
+  | "NO_MAKER"
+  | "NO_MODEL"
+  | "KM_ZERO"
+  | "START_ZERO"
+  | "DUPLICATE_PROVISIONAL_ROUND"
+  | "BAD_ROW"
+  | "MISSING_CHAIN"
+  | "ANOMALY"
+  | "NO_REAL_VECTOR";
+
+export const ISSUE_LABELS: Readonly<Record<TrialIssueCode, string>> = {
+  NO_YEAR: "연식 없음 (CRM 검색 제외)",
+  NO_MAKER: "제조사 없음 (CRM 검색 제외)",
+  NO_MODEL: "차종 없음 (CRM 검색 제외)",
+  KM_ZERO: "주행 0 → 미상으로 읽음",
+  START_ZERO: "시작가 0 → 미상으로 읽음",
+  DUPLICATE_PROVISIONAL_ROUND: "임시 회차 중복 (제외)",
+  BAD_ROW: "형식 오류 (제외)",
+  MISSING_CHAIN: "VIN 없음 (결측 사슬 — 차량 군집 제외)",
+  ANOMALY: "데이터 이상값",
+  NO_REAL_VECTOR: "벡터 파일에 없음 (시험 대체 벡터)",
+};
+
+export interface TrialIssue {
+  lot_key: string;
+  code: TrialIssueCode;
+  detail?: string;
+}
+
+export type NormalizedResult = "낙찰" | "유찰" | "취소" | "미확인";
+
+export interface TrialEstimate {
+  pred_manwon: number | null;
+  /** |pred - hammer| / hammer, only when the lot has a hammer price. */
+  ape: number | null;
+  k: number | null;
+  /** First node stage with enough comparables: I, D, W or all. */
+  stage: string | null;
+  ratio_median: number | null;
+  comps: Array<{ name: string | null; year: number | null; km: number | null; start: number | null; hammer: number | null; score: number | null; date: string | null }>;
+}
+
+/** One auction lot as the trial uses it - sanitized (no site ids, no VIN beyond position 11). */
+export interface TrialLot {
+  lot_key: string;
+  source: string;
+  /** Screen label, e.g. 글로비스(오토벨). */
+  site: string;
+  /** The collector's `co` value (K Car | 글로비스 | KOLON), used as Listing.auction_house. */
+  co: string;
+  auction_date: string;
+  round: string | null;
+  venue: string | null;
+  venue_code: string | null;
+  lane: string | null;
+  entry_no: string | null;
+  name: string;
+  maker: string | null;
+  family: string | null;
+  gen: string | null;
+  trim: string | null;
+  year: number | null;
+  /** km; a posted 0 is read as unknown. */
+  km: number | null;
+  fuel_code: string | null;
+  fuel_label: string | null;
+  transmission_label: string | null;
+  body_label: string | null;
+  cc: number | null;
+  seats: number | null;
+  /** Prices in 만원 (start 0 is read as unknown). */
+  start_manwon: number | null;
+  hammer_manwon: number | null;
+  hope_manwon: number | null;
+  result: NormalizedResult | null;
+  result_raw: string | null;
+  price_status_raw: string | null;
+  /** e.g. 후상담 (상담체결) or 금액 비공개. */
+  result_note: string | null;
+  estimate: TrialEstimate | null;
+  /** Accident grade 0-9 (VECTORBOOK v6), null = unknown. */
+  grade: number | null;
+  grade_coarse: boolean | null;
+  legal: boolean | null;
+  frame_now: boolean | null;
+  status_badge: string | null;
+  flags: string[];
+  anomalies: string[];
+  /** Blocks the encoder found (V C O T N S). */
+  blocks: string[];
+  /** Option codes and their labels. */
+  options: Array<{ code: string; label: string }>;
+  /** Part-slot severities with labels. */
+  parts: Array<{ code: string; label: string; value: number | null }>;
+  /** C field -> code(s), the input of the stand-in C block. */
+  c: Record<string, string[]>;
+  /** N feature -> raw value. */
+  n: Record<string, number>;
+  nodes: NodePathT | null;
+  missing_chain: boolean;
+  /** VIN positions 1-11 (detail page only). */
+  vin11: string | null;
+  vector_source: "v6" | "standin";
+  issues: TrialIssueCode[];
+}
+
+export interface AaaFileInfo {
+  name: string;
+  kind: "dashboard" | "lot_norm" | "nodes";
+  bytes: number;
+  rows: number;
+}
+
+export interface AaaDayFiles {
+  date: string;
+  dir: string;
+  dashboard: string;
+  lotNorm: string | null;
+  nodes: string | null;
+}
+
+export interface RealVector {
+  o176: Float32Array;
+  lot400: Float32Array;
+  blocks_present: Record<string, boolean>;
+}
+
+export interface AaaDay {
+  date: string;
+  dashboard_version: number;
+  codebook_version: string | null;
+  encoder_version: string | null;
+  generated_at: string | null;
+  files: AaaFileInfo[];
+  lots: TrialLot[];
+  /** Real v6 parts of the 576 vector by lot_key (lot_norm + nodes present). */
+  real: Map<string, RealVector>;
+  /** Which node ids `TrialLot.nodes` carries: full 32-hex (lot_norm) or the dashboard's 12-hex prefixes. */
+  node_ids: "full" | "dashboard" | "none";
+  /** The encoder's day summary (estimate quality etc.), display only. */
+  summary: Record<string, unknown>;
+  issues: TrialIssue[];
+  warnings: string[];
+  /** Lot text sentences from lot_norm (no VIN or plate), used only for the stand-in T. */
+  text_keys: Map<string, string>;
+}
+
+// ------------------------------------------------------------------ discovery
+
+/** Days found in `dir` and `dir/norm`; `ignored` lists other files (collector files are never opened). */
+export async function discoverAaaDays(dir: string): Promise<{ days: AaaDayFiles[]; ignored: string[] }> {
+  const ignored: string[] = [];
+  const found = new Map<string, Partial<AaaDayFiles> & { dir: string }>();
+  for (const folder of [dir, join(dir, "norm")]) {
+    let names: string[];
+    try {
+      names = (await readdir(folder)).sort();
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      const st = await lstat(join(folder, name));
+      if (st.isDirectory()) continue;
+      const dash = AAA_FILE_PATTERNS.dashboard.exec(name);
+      const ln = AAA_FILE_PATTERNS.lotNorm.exec(name);
+      const nd = AAA_FILE_PATTERNS.nodes.exec(name);
+      if (!st.isFile() || !(dash || ln || nd)) {
+        ignored.push(st.isSymbolicLink() ? `${name} (링크 — 읽지 않음)` : COLLECTOR_FILE.test(name) ? `${name} (차량번호·VIN 포함 수집기 파일 — 읽지 않음)` : name);
+        continue;
+      }
+      const date = (dash ?? ln ?? nd)![1]!;
+      const day = found.get(date) ?? { dir: folder, date };
+      if (day.dir !== folder) {
+        ignored.push(`${name} (같은 날짜의 다른 폴더 파일 — 읽지 않음)`);
+        continue;
+      }
+      if (dash) day.dashboard = join(folder, name);
+      if (ln) day.lotNorm = day.lotNorm ? day.lotNorm : join(folder, name);
+      if (nd) day.nodes = day.nodes ? day.nodes : join(folder, name);
+      found.set(date, day);
+    }
+  }
+  const days: AaaDayFiles[] = [];
+  for (const [date, d] of [...found.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    if (!d.dashboard) {
+      ignored.push(`${date}: dashboard_${date}.json 없음 — 이 날짜는 열 수 없음`);
+      continue;
+    }
+    days.push({ date, dir: d.dir, dashboard: d.dashboard, lotNorm: d.lotNorm ?? null, nodes: d.nodes ?? null });
+  }
+  return { days, ignored };
+}
+
+// ------------------------------------------------------------------ schemas (unknown keys are stripped)
+
+const nstr = z.string().nullable().optional();
+const nnum = z.number().nullable().optional();
+const nbool = z.boolean().nullable().optional();
+
+const DashLot = z.object({
+  lot_key: z.string().min(3).max(300),
+  source: z.string().max(40),
+  venue: nstr,
+  vin11: nstr,
+  name: nstr,
+  maker: nstr,
+  family: nstr,
+  year: z.number().int().nullable().optional(),
+  km: nnum,
+  nm: z.object({ fam: nstr, gen: nstr, trim: nstr }).nullable().optional(),
+  cc: nnum,
+  seats: nnum,
+  o: z.array(z.string()).nullable().optional(),
+  start: nnum,
+  hammer: nnum,
+  hope: nnum,
+  result: nstr,
+  price_status: nstr,
+  anomalies: z.array(z.string()).nullable().optional(),
+  grade: z.number().int().nullable().optional(),
+  legal: nbool,
+  frame_now: nbool,
+  grade_coarse: nbool,
+  status_badge: nstr,
+  flags: z.array(z.string()).nullable().optional(),
+  blocks: z.array(z.string()).nullable().optional(),
+  parts: z.union([z.record(z.string(), z.number().nullable()), z.array(z.string())]).nullable().optional(),
+  c: z.record(z.string(), z.union([z.string(), z.array(z.string()), z.null()])).nullable().optional(),
+  n: z.record(z.string(), z.number().nullable()).nullable().optional(),
+  nodes: z.record(z.string(), z.object({ id: z.string(), size: nnum })).nullable().optional(),
+  estimate: z
+    .object({
+      pred_manwon: nnum,
+      ape: nnum,
+      k: nnum,
+      stage: nstr,
+      ratio_median: nnum,
+      comps: z
+        .array(z.object({ name: nstr, year: nnum, km: nnum, start: nnum, hammer: nnum, score: nnum, date: nstr }))
+        .nullable()
+        .optional(),
+    })
+    .nullable()
+    .optional(),
+});
+type DashLot = z.infer<typeof DashLot>;
+
+const DashboardFile = z.object({
+  date: z.iso.date(),
+  v: z.number(),
+  codebook_version: nstr,
+  encoder_version: nstr,
+  generated_at: nstr,
+  summary: z.record(z.string(), z.unknown()).nullable().optional(),
+  dict: z
+    .object({
+      c: z.record(z.string(), z.string()).optional(),
+      o: z.record(z.string(), z.string()).optional(),
+      parts: z.record(z.string(), z.string()).optional(),
+    })
+    .nullable()
+    .optional(),
+  lots: z.array(z.unknown()),
+});
+
+const NodeIds = z.object({ W: z.string(), D: z.string(), I: z.string(), C: z.string(), O: z.string() });
+const LotNormRow = z.object({
+  lot_key: z.string(),
+  codebook_version: nstr,
+  node_ids: NodeIds.nullable().optional(),
+  lot400: z.array(z.number()).length(400).nullable().optional(),
+  blocks_present: z.record(z.string(), z.boolean()).nullable().optional(),
+  text_key: nstr,
+  hope_manwon: nnum,
+});
+const NodeRow = z.object({ layer: z.enum(["W", "D", "I", "C", "O"]), id: z.string(), vec: z.array(z.number()), codebook_version: nstr });
+
+/** JSON objects of a gzipped JSONL file; unreadable lines come back as null. */
+async function* gzRows(path: string): AsyncGenerator<unknown> {
+  const rl = createInterface({ input: createReadStream(path).pipe(createGunzip()), crlfDelay: Infinity });
+  for await (const line of rl) {
+    if (!line.trim()) continue;
+    try {
+      yield JSON.parse(line) as unknown;
+    } catch {
+      yield null;
+    }
+  }
+}
+
+// ------------------------------------------------------------------ mapping
+
+/** lot_key = <source>|<round>|<venue_code>|<lane>|<entry_no> (dashboard lane / entry_no are always null). */
+export function parseLotKey(key: string): { round: string | null; venue_code: string | null; lane: string | null; entry_no: string | null } {
+  const p = key.split("|");
+  if (p.length !== 5) return { round: null, venue_code: null, lane: null, entry_no: null };
+  return { round: p[1] || null, venue_code: p[2] || null, lane: p[3] || null, entry_no: p[4] || null };
+}
+
+/** 낙찰/유찰/취소/미확인 from the collector's result label (never from price_status). */
+export function normalizeResult(raw: string | null | undefined): { result: NormalizedResult | null; note: string | null } {
+  const r = (raw ?? "").trim();
+  if (!r) return { result: null, note: null };
+  if (r === "낙찰" || r === "SOLD") return { result: "낙찰", note: null };
+  if (r === "상담체결" || r === "후상담 낙찰" || r === "SOLD_NEGOTIATED") return { result: "낙찰", note: "후상담" };
+  if (r === "유찰" || r === "UNSOLD") return { result: "유찰", note: null };
+  if (r === "취소" || r === "출품취소" || r === "CANCELLED" || r === "WITHDRAWN") return { result: "취소", note: r === "출품취소" || r === "WITHDRAWN" ? "출품취소" : null };
+  return { result: "미확인", note: r === "미확인" ? null : r };
+}
+
+const PROVISIONAL_ROUND = /^D\d{8}$/;
+const stripPart = (label: string): string => label.replace(/^부위 \d+[A-Za-z]?\. /, "").replace(/\(\d랭크\)$/, "");
+const posInt = (x: number | null | undefined): number | null => (typeof x === "number" && Number.isFinite(x) && x > 0 ? x : null);
+
+function toTrialLot(d: DashLot, date: string, dict: { c: Record<string, string>; o: Record<string, string>; parts: Record<string, string> }): TrialLot {
+  const key = parseLotKey(d.lot_key);
+  const site = SITES[d.source] ?? { label: d.source, co: d.source };
+  const { result, note } = normalizeResult(d.result);
+  const issues: TrialIssueCode[] = [];
+  const km = typeof d.km === "number" ? (d.km > 0 ? d.km : null) : null;
+  if (d.km === 0) issues.push("KM_ZERO");
+  if (d.start === 0) issues.push("START_ZERO");
+  if (d.year === null || d.year === undefined) issues.push("NO_YEAR");
+  if (!d.maker) issues.push("NO_MAKER");
+  const family = d.family ?? d.nm?.fam ?? null;
+  if (!family) issues.push("NO_MODEL");
+  const anomalies = d.anomalies ?? [];
+  if (anomalies.length) issues.push("ANOMALY");
+  const c: Record<string, string[]> = {};
+  for (const [field, v] of Object.entries(d.c ?? {})) {
+    const codes = (Array.isArray(v) ? v : [v]).filter((x): x is string => typeof x === "string" && x.length > 0);
+    if (codes.length) c[field] = codes;
+  }
+  const label = (field: string): string | null => {
+    const code = c[field]?.[0];
+    return code ? dict.c[code] ?? code : null;
+  };
+  const n: Record<string, number> = {};
+  for (const [feat, v] of Object.entries(d.n ?? {})) if (typeof v === "number" && Number.isFinite(v)) n[feat] = v;
+  const parts = Array.isArray(d.parts)
+    ? d.parts.map((code) => ({ code, label: stripPart(dict.parts[code] ?? code), value: null }))
+    : Object.entries(d.parts ?? {}).map(([code, value]) => ({ code, label: stripPart(dict.parts[code] ?? code), value: value ?? null }));
+  const nodes = d.nodes && ["W", "D", "I", "C", "O"].every((l) => d.nodes![l]?.id)
+    ? { w: d.nodes.W!.id, d: d.nodes.D!.id, i: d.nodes.I!.id, c: d.nodes.C!.id, o: d.nodes.O!.id }
+    : null;
+  const missing = nodes ? isMissingChainNode(nodes.d) : !d.vin11;
+  if (missing) issues.push("MISSING_CHAIN");
+  const sold = result === "낙찰";
+  const e = d.estimate;
+  return {
+    lot_key: d.lot_key,
+    source: d.source,
+    site: site.label,
+    co: site.co,
+    auction_date: date,
+    round: key.round,
+    venue: d.venue ?? key.venue_code,
+    venue_code: key.venue_code,
+    lane: key.lane,
+    entry_no: key.entry_no,
+    name: d.name || [d.maker, family].filter(Boolean).join(" ") || d.lot_key,
+    maker: d.maker ?? null,
+    family,
+    gen: d.nm?.gen ?? null,
+    trim: d.nm?.trim ?? null,
+    year: d.year ?? null,
+    km,
+    fuel_code: c.fuel_type?.[0] ?? null,
+    fuel_label: label("fuel_type"),
+    transmission_label: label("transmission"),
+    body_label: label("body_type"),
+    cc: posInt(d.cc),
+    seats: posInt(d.seats),
+    start_manwon: posInt(d.start),
+    hammer_manwon: sold ? posInt(d.hammer) : null,
+    hope_manwon: posInt(d.hope),
+    result,
+    result_raw: d.result ?? null,
+    price_status_raw: d.price_status ?? null,
+    result_note: note ?? (sold && posInt(d.hammer) === null ? "금액 비공개" : null),
+    estimate: e
+      ? {
+          pred_manwon: posInt(e.pred_manwon),
+          ape: e.ape ?? null,
+          k: e.k ?? null,
+          stage: e.stage ?? null,
+          ratio_median: e.ratio_median ?? null,
+          comps: (e.comps ?? []).map((x) => ({ name: x.name ?? null, year: x.year ?? null, km: x.km ?? null, start: x.start ?? null, hammer: x.hammer ?? null, score: x.score ?? null, date: x.date ?? null })),
+        }
+      : null,
+    grade: d.grade ?? null,
+    grade_coarse: d.grade_coarse ?? null,
+    legal: d.legal ?? null,
+    frame_now: d.frame_now ?? null,
+    status_badge: d.status_badge ?? null,
+    flags: [...(d.flags ?? [])].sort(),
+    anomalies,
+    blocks: d.blocks ?? [],
+    options: (d.o ?? []).map((code) => ({ code, label: dict.o[code] ?? code })),
+    parts,
+    c,
+    n,
+    nodes,
+    missing_chain: missing,
+    vin11: d.vin11 && /^[A-HJ-NPR-Z0-9]{11}$/.test(d.vin11) ? d.vin11 : null,
+    vector_source: "standin",
+    issues,
+  };
+}
+
+/** KOLON lists the same lot under a provisional round (D<yyyymmdd>) until the round is known: keep the real one. */
+function dropProvisionalDuplicates(lots: TrialLot[]): { kept: TrialLot[]; dropped: TrialLot[] } {
+  const place = (l: TrialLot) => (l.lane !== null || l.entry_no !== null ? `${l.source}|${l.auction_date}|${l.venue_code}|${l.lane}|${l.entry_no}` : null);
+  const real = new Set(lots.filter((l) => l.round && !PROVISIONAL_ROUND.test(l.round)).map(place).filter((p): p is string => p !== null));
+  const kept: TrialLot[] = [];
+  const dropped: TrialLot[] = [];
+  for (const l of lots) {
+    const p = place(l);
+    if (l.round && PROVISIONAL_ROUND.test(l.round) && p && real.has(p)) dropped.push(l);
+    else kept.push(l);
+  }
+  return { kept, dropped };
+}
+
+/** Load one auction day: sanitized lots, real vector parts when lot_norm + nodes exist, issues. */
+export async function loadAaaDay(day: AaaDayFiles): Promise<AaaDay> {
+  const files: AaaFileInfo[] = [];
+  const warnings: string[] = [];
+  const issues: TrialIssue[] = [];
+  const raw = await readFile(day.dashboard, "utf8");
+  const file = DashboardFile.parse(JSON.parse(raw));
+  if (file.v < 3) throw new Error(`dashboard_${day.date}.json is version ${file.v}; the trial reads version 3 (VECTORBOOK v6) or later`);
+  if (file.date !== day.date) warnings.push(`대시보드 안의 날짜 ${file.date} 가 파일 이름 ${day.date} 와 다릅니다`);
+  const dict = { c: file.dict?.c ?? {}, o: file.dict?.o ?? {}, parts: file.dict?.parts ?? {} };
+  files.push({ name: `dashboard_${day.date}.json`, kind: "dashboard", bytes: Buffer.byteLength(raw), rows: file.lots.length });
+
+  const parsed: TrialLot[] = [];
+  const seen = new Set<string>();
+  file.lots.forEach((x, i) => {
+    const r = DashLot.safeParse(x);
+    const key = typeof (x as { lot_key?: unknown })?.lot_key === "string" ? String((x as { lot_key: string }).lot_key).slice(0, 300) : `#${i}`;
+    if (!r.success) {
+      issues.push({ lot_key: key, code: "BAD_ROW", detail: r.error.issues[0]?.path.join(".") ?? "" });
+      return;
+    }
+    if (seen.has(r.data.lot_key)) {
+      issues.push({ lot_key: key, code: "BAD_ROW", detail: "lot_key 중복" });
+      return;
+    }
+    seen.add(r.data.lot_key);
+    parsed.push(toTrialLot(r.data, day.date, dict));
+  });
+  const { kept: lots, dropped } = dropProvisionalDuplicates(parsed);
+  for (const l of dropped) issues.push({ lot_key: l.lot_key, code: "DUPLICATE_PROVISIONAL_ROUND", detail: `회차 ${l.round}` });
+
+  // lot_norm: full node chain, lot400, hope; nodes: O prefix vectors
+  const norm = new Map<string, z.infer<typeof LotNormRow>>();
+  const textKeys = new Map<string, string>();
+  if (day.lotNorm) {
+    let rows = 0;
+    for await (const row of gzRows(day.lotNorm)) {
+      rows += 1;
+      const r = LotNormRow.safeParse(row);
+      if (r.success) norm.set(r.data.lot_key, r.data);
+    }
+    files.push({ name: day.lotNorm.split(/[\\/]/).pop()!, kind: "lot_norm", bytes: (await lstat(day.lotNorm)).size, rows });
+  }
+  const oVec = new Map<string, Float32Array>();
+  if (day.nodes) {
+    const wanted = new Set([...norm.values()].map((r) => r.node_ids?.O).filter((x): x is string => !!x));
+    let rows = 0;
+    for await (const row of gzRows(day.nodes)) {
+      rows += 1;
+      const r = NodeRow.safeParse(row);
+      if (r.success && r.data.layer === "O" && wanted.has(r.data.id) && r.data.vec.length === 176) oVec.set(r.data.id, Float32Array.from(r.data.vec));
+    }
+    files.push({ name: day.nodes.split(/[\\/]/).pop()!, kind: "nodes", bytes: (await lstat(day.nodes)).size, rows });
+  }
+  if (day.lotNorm && !day.nodes) warnings.push("nodes 파일이 없어 lot_norm 의 실제 벡터를 쓸 수 없습니다 (O 접두 벡터 필요) — 시험 대체 벡터를 씁니다");
+  if (!day.lotNorm && day.nodes) warnings.push("lot_norm 파일이 없어 nodes 파일을 쓰지 않습니다 — 시험 대체 벡터를 씁니다");
+
+  const fullIds = norm.size > 0 && lots.every((l) => norm.get(l.lot_key)?.node_ids);
+  if (norm.size > 0 && !fullIds) warnings.push("lot_norm 이 일부 출품만 담고 있어 노드 id 는 대시보드의 12자리 접두를 씁니다");
+  const real = new Map<string, RealVector>();
+  for (const l of lots) {
+    const r = norm.get(l.lot_key);
+    if (r?.text_key) textKeys.set(l.lot_key, r.text_key);
+    if (r?.hope_manwon && l.hope_manwon === null) l.hope_manwon = posInt(r.hope_manwon);
+    if (fullIds) {
+      const ids = r!.node_ids!;
+      l.nodes = { w: ids.W.toLowerCase(), d: ids.D.toLowerCase(), i: ids.I.toLowerCase(), c: ids.C.toLowerCase(), o: ids.O.toLowerCase() };
+      l.missing_chain = isMissingChainNode(l.nodes.d);
+    }
+    const o = r?.node_ids ? oVec.get(r.node_ids.O) : undefined;
+    if (r?.lot400 && o) {
+      real.set(l.lot_key, { o176: o, lot400: Float32Array.from(r.lot400), blocks_present: r.blocks_present ?? {} });
+      l.vector_source = "v6";
+    } else if (day.lotNorm && day.nodes) {
+      l.issues.push("NO_REAL_VECTOR");
+    }
+    for (const code of l.issues) issues.push({ lot_key: l.lot_key, code });
+  }
+  const cbs = new Set([...norm.values()].map((r) => r.codebook_version).filter(Boolean));
+  if (file.codebook_version && cbs.size && !cbs.has(file.codebook_version)) warnings.push(`lot_norm 코드북 ${[...cbs].join(", ")} 와 대시보드 코드북 ${file.codebook_version} 이 다릅니다`);
+
+  return {
+    date: day.date,
+    dashboard_version: file.v,
+    codebook_version: file.codebook_version ?? null,
+    encoder_version: file.encoder_version ?? null,
+    generated_at: file.generated_at ?? null,
+    files,
+    lots,
+    real,
+    node_ids: fullIds ? "full" : lots.some((l) => l.nodes) ? "dashboard" : "none",
+    summary: file.summary ?? {},
+    issues,
+    warnings,
+    text_keys: textKeys,
+  };
+}
+
+// ------------------------------------------------------------------ CRM views of a trial lot
+
+/**
+ * X3 price fields for a trial lot. The collector has no own-win flag or transaction kind yet,
+ * so sold lots stay `WON_BY_US_UNKNOWN` (PRD §3 D8); the raw `낙찰·금액 비공개` status is display-only.
+ */
+export function trialLotPrice(l: TrialLot): LotPrice {
+  const estimateOk = l.result === null || l.result === "유찰" || l.result === "낙찰";
+  return LotPrice.parse({
+    status: l.result === "낙찰" ? "낙찰가" : "거래 가격 없음",
+    result: l.result,
+    won_by_us: null,
+    hammer_manwon: l.result === "낙찰" ? l.hammer_manwon : null,
+    hope_manwon: l.hope_manwon,
+    transaction_manwon: null,
+    transaction_kind: null,
+    start_price_manwon: l.start_manwon,
+    estimate_manwon: estimateOk && !l.anomalies.length ? l.estimate?.pred_manwon ?? null : null,
+  });
+}
+
+/** Customer-visible listing, or null when the lot lacks a year, maker or model (not searchable). */
+export function trialListing(l: TrialLot): ListingT | null {
+  if (l.year === null || !l.maker || !l.family) return null;
+  return {
+    year: l.year,
+    maker: l.maker,
+    model: l.family,
+    fuel: l.fuel_code,
+    mileage_km: l.km,
+    auction_house: l.co,
+    lot_no: l.entry_no,
+    auction_date: l.auction_date,
+  };
+}

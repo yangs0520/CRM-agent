@@ -1,0 +1,221 @@
+import { cp, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createGunzip } from "node:zlib";
+import { createReadStream } from "node:fs";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import { AAA_BASELINE, AgentConfig, SearchRequest } from "@crm/contracts";
+import { BLOCKS, encodeF32, isMissingChainNode, MISSING_CHAIN } from "@crm/encoding";
+import { afterEach, describe, expect, it } from "vitest";
+import { classifyLotPrice } from "../src/lot-price.js";
+import { MAKE_ALIASES } from "../src/parser/aliases.js";
+import { discoverAaaDays, loadAaaDay, normalizeResult, parseLotKey, trialListing, trialLotPrice } from "../src/trial/aaa-files.js";
+import { STANDIN_FINGERPRINT, standinT, trialTokens } from "../src/trial/standin.js";
+import { openTrialWorld } from "../src/trial/world.js";
+import { listingMake } from "../src/v6/lots.js";
+import { buildVehicleClusters } from "../src/v6/vehicle-clusters.js";
+
+const FIXTURES = fileURLToPath(new URL("./fixtures/aaa", import.meta.url));
+const NORM = join(FIXTURES, "norm");
+const DATE = "2026-10-06";
+const temps: string[] = [];
+
+async function tempCopy(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "crm-trial-"));
+  temps.push(dir);
+  await cp(NORM, join(dir, "norm"), { recursive: true });
+  return dir;
+}
+
+afterEach(async () => {
+  for (const d of temps.splice(0)) await rm(d, { recursive: true, force: true });
+});
+
+async function gzRows(path: string): Promise<Array<Record<string, unknown>>> {
+  const out: Array<Record<string, unknown>> = [];
+  for await (const line of createInterface({ input: createReadStream(path).pipe(createGunzip()) })) if (line.trim()) out.push(JSON.parse(line) as Record<string, unknown>);
+  return out;
+}
+
+describe("missing VIN chain", () => {
+  it("matches the AUTO AUCTION ANALYSIS ids and their 12-hex dashboard prefixes", () => {
+    expect(MISSING_CHAIN).toEqual({ w: "28089fc21e5baac5fb3756d7a7d91643", d: "ce03fb16b669c6e2488b8f808a097e48", i: "57d1e554e51b082062a1588d68a9b461" });
+    expect(isMissingChainNode("ce03fb16b669") && isMissingChainNode("CE03FB16B669C6E2488B8F808A097E48") && isMissingChainNode("28089fc21e5b")).toBe(true);
+    expect(isMissingChainNode("ce03fb16b66") || isMissingChainNode("bd626b15dc76") || isMissingChainNode(null)).toBe(false);
+  });
+});
+
+describe("collector maker spellings", () => {
+  it("fold to canonical makes", () => {
+    const makes = ["현대", "기아", "제네시스", "BMW", "벤츠", "아우디", "쉐보레(대우)", "쉐보레", "폭스바겐", "KG모빌리티(쌍용)", "KG모빌리티", "르노(삼성)", "르노코리아", "볼보", "포르쉐", "렉서스", "토요타", "혼다", "랜드로버", "지프", "테슬라", "포드", "링컨", "캐딜락", "푸조", "재규어"];
+    const canon = new Set(MAKE_ALIASES.map(([, c]) => c));
+    for (const m of makes) expect(canon.has(listingMake({ year: 2020, maker: m, model: "x", fuel: null, mileage_km: null, auction_house: null, lot_no: null, auction_date: null })), m).toBe(true);
+    expect(listingMake({ year: 2020, maker: "KG모빌리티", model: "렉스턴", fuel: null, mileage_km: null, auction_house: null, lot_no: null, auction_date: null })).toBe("kgm");
+  });
+});
+
+describe("AUTO AUCTION ANALYSIS files", () => {
+  it("opens only whitelisted encoder files and lists collector files as not read", async () => {
+    const dir = await tempCopy();
+    await writeFile(join(dir, `출품리스트_${DATE}.json`), '{"pl":"PLATE"}');
+    await writeFile(join(dir, `g9live_${DATE}_kcar_catalog.json`), "[]");
+    await writeFile(join(dir, `출품리스트_${DATE}.live.js`), "G9LIVE({})");
+    await symlink(join(dir, "norm", `dashboard_${DATE}.json`), join(dir, `dashboard_2026-10-07.json`));
+    const { days, ignored } = await discoverAaaDays(dir);
+    expect(days.map((d) => d.date)).toEqual([DATE]);
+    expect(days[0]!.lotNorm).toMatch(/lot_norm_2026-10-06_6\.0\.0\.jsonl\.gz$/);
+    expect(ignored).toEqual(
+      expect.arrayContaining([
+        `출품리스트_${DATE}.json (차량번호·VIN 포함 수집기 파일 — 읽지 않음)`,
+        `g9live_${DATE}_kcar_catalog.json (차량번호·VIN 포함 수집기 파일 — 읽지 않음)`,
+        `출품리스트_${DATE}.live.js (차량번호·VIN 포함 수집기 파일 — 읽지 않음)`,
+        "dashboard_2026-10-07.json (링크 — 읽지 않음)",
+      ]),
+    );
+  });
+
+  it("drops site ids, node keys and VIN fragments and keeps VIN 1-11 only", async () => {
+    const lotNorm = await gzRows(join(NORM, `lot_norm_${DATE}_6.0.0.jsonl.gz`));
+    expect(lotNorm.some((r) => "vin10" in r && "ext_lot_id" in r && "text_key" in r)).toBe(true); // the files do carry them
+    const w = await openTrialWorld(FIXTURES);
+    const blob = JSON.stringify([w.lots, w.records.map(({ vector: _v, ...r }) => r)]);
+    for (const key of ['"ext_lot_id"', '"vin10"', '"key"', '"text_key"', '"status_ocr"', '"panels_in"']) expect(blob).not.toContain(key);
+    expect(blob).not.toMatch(/TEST\d\d/); // no VIN serial (positions 12-17)
+    const sonata = w.byKey.get("kcar|R1004|172|A|1001")!;
+    expect(sonata.vin11).toBe("KMHL341CBLA");
+    expect(w.byKey.get("kolon|1396|ANSEONG|A|1004")!.vin11).toBeNull();
+  });
+
+  it("parses lane and entry from lot_key and keeps the real KOLON round over the provisional one", async () => {
+    expect(parseLotKey("glovis|1136|1100||0101")).toEqual({ round: "1136", venue_code: "1100", lane: null, entry_no: "0101" });
+    expect(parseLotKey("kcar|i3")).toEqual({ round: null, venue_code: null, lane: null, entry_no: null });
+    const day = await loadAaaDay((await discoverAaaDays(FIXTURES)).days[0]!);
+    expect(day.lots).toHaveLength(24);
+    expect(day.lots.map((l) => l.lot_key)).not.toContain("kolon|D20261006|ANSEONG|A|1004");
+    expect(day.issues).toContainEqual({ lot_key: "kolon|D20261006|ANSEONG|A|1004", code: "DUPLICATE_PROVISIONAL_ROUND", detail: "회차 D20261006" });
+    const carnival = day.lots.find((l) => l.lot_key === "kolon|1396|ANSEONG|A|1004")!;
+    expect([carnival.site, carnival.co, carnival.lane, carnival.entry_no, carnival.venue]).toEqual(["KOLON(오토허브)", "KOLON", "A", "1004", "안성"]);
+  });
+
+  it("maps results and prices; sold lots wait for the own-win flag", async () => {
+    expect(normalizeResult("상담체결")).toEqual({ result: "낙찰", note: "후상담" });
+    expect(normalizeResult("출품취소")).toEqual({ result: "취소", note: "출품취소" });
+    expect(normalizeResult(null)).toEqual({ result: null, note: null });
+    const w = await openTrialWorld(FIXTURES);
+    const reason = (key: string) => classifyLotPrice(trialLotPrice(w.byKey.get(key)!));
+    const cases: Array<[string, string | null, string | null, number | null]> = [
+      // lot_key, LotPrice.status, classifier reason, applied price (KRW)
+      ["kcar|R1004|172|A|1001", "낙찰가", "WON_BY_US_UNKNOWN", null], // sold, exact hammer
+      ["kcar|R1004|172|A|1002", "낙찰가", "WON_BY_US_UNKNOWN", null], // sold, amount hidden
+      ["glovis|1136|1100||0104", "낙찰가", "WON_BY_US_UNKNOWN", null], // 상담체결
+      ["glovis|1136|1100||0102", "거래 가격 없음", null, 21_000_000], // passed, 희망가 2100
+      ["kcar|R1004|172|A|1003", "거래 가격 없음", "NO_APPLIED_PRICE", null], // passed, no 희망가 (K Car)
+      ["kolon|1396|ANSEONG|B|2011", "거래 가격 없음", "CANCELLED", null],
+      ["kcar|R1004|172|B|2001", "거래 가격 없음", null, 31_900_000], // before the auction: estimate 3190
+      ["kolon|1396|ANSEONG|D|4003", "거래 가격 없음", "NO_APPLIED_PRICE", null], // data anomaly: no estimate
+    ];
+    for (const [key, status, why, applied] of cases) {
+      expect(trialLotPrice(w.byKey.get(key)!).status, key).toBe(status);
+      expect(reason(key).reason, key).toBe(why);
+      expect(reason(key).applied_price, key).toBe(applied);
+    }
+    const hidden = w.byKey.get("kcar|R1004|172|A|1002")!;
+    expect([hidden.result, hidden.hammer_manwon, hidden.result_note, hidden.price_status_raw]).toEqual(["낙찰", null, "금액 비공개", "낙찰·금액 비공개"]);
+    expect(w.byKey.get("glovis|1136|1100||0104")!.result_note).toBe("후상담");
+    expect(trialLotPrice(w.byKey.get("kcar|R1004|172|A|1001")!).hammer_manwon).toBe(1650);
+  });
+
+  it("flags missing year, zero mileage and start price, anomalies and VIN-less lots", async () => {
+    const w = await openTrialWorld(FIXTURES);
+    const avante = w.byKey.get("kolon|1396|ANSEONG|D|4001")!;
+    expect(avante.issues).toEqual(expect.arrayContaining(["NO_YEAR", "MISSING_CHAIN"]));
+    expect(trialListing(avante)).toBeNull();
+    expect(w.recordByKey.has(avante.lot_key)).toBe(false);
+    const morning = w.byKey.get("kolon|1396|ANSEONG|D|4002")!;
+    expect([morning.km, morning.start_manwon]).toEqual([null, null]);
+    expect(morning.issues).toEqual(expect.arrayContaining(["KM_ZERO", "START_ZERO"]));
+    expect(w.byKey.get("kolon|1396|ANSEONG|D|4003")!.issues).toContain("ANOMALY");
+    expect(w.lots.filter((l) => l.missing_chain).every((l) => l.source === "kolon")).toBe(true);
+    expect(w.records).toHaveLength(23);
+  });
+
+  it("assembles real v6 V/C/O/N/S with the stand-in T, and falls back to stand-in vectors without lot_norm", async () => {
+    const w = await openTrialWorld(FIXTURES);
+    expect(w.vector_source).toBe("v6");
+    expect(w.day.node_ids).toBe("full");
+    expect(w.release).toEqual({ release_id: "trial-2026-10-06-v6", embedder_fingerprint: STANDIN_FINGERPRINT, space_id: AAA_BASELINE.codebook.space_id, codebook_version: "6.0.0", encoder_version: "enc-2.1.0" });
+    const key = "kcar|R1004|172|A|1001";
+    const row = (await gzRows(join(NORM, `lot_norm_${DATE}_6.0.0.jsonl.gz`))).find((r) => r.lot_key === key)!;
+    const ids = row.node_ids as Record<string, string>;
+    const o = (await gzRows(join(NORM, `nodes_${DATE}_6.0.0.jsonl.gz`))).find((n) => n.layer === "O" && n.id === ids.O)!;
+    const rec = w.recordByKey.get(key)!;
+    expect(rec.path).toEqual({ w: ids.W, d: ids.D, i: ids.I, c: ids.C, o: ids.O });
+    const v = rec.vector!;
+    const lot400 = row.lot400 as number[];
+    (o.vec as number[]).forEach((x, i) => expect(v[i]).toBeCloseTo(x, 5));
+    for (let i = 256; i < 400; i++) expect(v[176 + i]).toBeCloseTo(lot400[i]!, 5); // N and S
+    const t = BLOCKS.find((b) => b.id === "T")!;
+    const tExpected = standinT(`2020 현대 쏘나타 DN8 프리미엄 ${w.byKey.get(key)!.fuel_label} ${w.byKey.get(key)!.body_label} ${w.byKey.get(key)!.transmission_label}`);
+    for (let i = 0; i < 256; i++) expect(v[t.offset + i]).toBeCloseTo(tExpected[i]!, 6);
+
+    const dir = await tempCopy();
+    await rm(join(dir, "norm", `lot_norm_${DATE}_6.0.0.jsonl.gz`));
+    await rm(join(dir, "norm", `nodes_${DATE}_6.0.0.jsonl.gz`));
+    const s = await openTrialWorld(dir);
+    expect([s.vector_source, s.day.node_ids, s.release.release_id]).toEqual(["standin", "dashboard", "trial-2026-10-06-standin"]);
+    expect(s.recordByKey.get(key)!.path!.d).toBe(ids.D.slice(0, 12));
+    expect(s.lots.every((l) => l.vector_source === "standin")).toBe(true);
+  });
+
+  it("tokenizes Korean and English the same way and never reads money as a model year", () => {
+    expect(trialTokens("쏘렌토 디젤 2021년식")).toEqual(expect.arrayContaining(["sorento", "diesel", "2021"]));
+    expect(trialTokens("Kia Sorento diesel 2021")).toEqual(expect.arrayContaining(["kia", "sorento", "diesel", "2021"]));
+    expect(trialTokens("기아 쏘렌토").filter((t) => t === "sorento")).toHaveLength(3);
+    expect(trialTokens("예산 2000만원")).not.toContain("2000");
+  });
+});
+
+describe("trial search (stand-in for X2 -> X3)", () => {
+  it("returns contract-valid results that honour the X2 filters and hard exclusions", async () => {
+    const w = await openTrialWorld(FIXTURES);
+    const [t] = await w.embedder.embedQueries(["쏘렌토 디젤 2021"]);
+    const req = (filters: Record<string, number | null>, k = 30) =>
+      SearchRequest.parse({
+        request_id: "r1",
+        release_id: w.release.release_id,
+        codebook: AAA_BASELINE.codebook,
+        embedder: { model: "m", runtime: "r", prefix: "query: ", projection: "mrl256-l2", fingerprint: w.release.embedder_fingerprint },
+        origin: { system: "crm-agent", customer_id: "C1", inquiry_id: "Q1", channel: "whatsapp" },
+        profile: "buyer_text",
+        chunks: [{ chunk_id: "c1", header: { source: "inquiry", date: DATE, section: "body", vin11: null, lang: "ko", lang_src: "ko", translated: false }, tokens: 4, t_block: { dim: 256, dtype: "float32", encoding: "f32le-base64", data: encodeF32(t!) } }],
+        blocks_present: ["T"],
+        deadline: { lane: "interactive", expires_at: "2026-10-10T00:00:00Z" },
+        filters,
+        params: { k },
+        return: { path: true, block_scores: true, comparables: false },
+      });
+    const all = await w.search.search(req({}));
+    expect(all.encoder_version).toBe("enc-2.1.0");
+    expect(all.codebook.version).toBe("6.0.0");
+    // the model counts most: the two diesel 쏘렌토, then the hybrid one, before other diesel lots
+    expect(all.results.slice(0, 2).map((r) => r.lot_key).sort()).toEqual(["kcar|R1004|172|B|2001", "kcar|R1004|172|B|2002"]);
+    expect(all.results[2]!.lot_key).toBe("kcar|R1004|172|B|2003");
+    expect(all.results.every((r) => r.path.d.length === 32)).toBe(true);
+    const capped = await w.search.search(req({ applied_price_max_manwon: 2000, year_min: 2020 }));
+    for (const r of capped.results) {
+      const applied = classifyLotPrice(r.price).applied_price;
+      if (applied !== null) expect(applied / 10_000).toBeLessThanOrEqual(2000);
+      expect(r.listing.year).toBeGreaterThanOrEqual(2020);
+    }
+    expect((await w.search.search(req({}, 3))).results).toHaveLength(3);
+  });
+
+  it("vehicle clusters skip the missing VIN chain", async () => {
+    const w = await openTrialWorld(FIXTURES);
+    const clusters = buildVehicleClusters(w.records, AgentConfig.parse({}));
+    expect(clusters.some((c) => isMissingChainNode(c.node_id))).toBe(false);
+    expect(clusters.flatMap((c) => c.member_lot_keys).some((k) => k.startsWith("kolon|"))).toBe(false);
+    expect(clusters.find((c) => c.member_lot_keys.includes("kcar|R1004|172|B|2001"))!.member_lot_keys).toHaveLength(3); // the three 쏘렌토 MQ4
+  });
+});

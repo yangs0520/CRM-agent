@@ -66,6 +66,19 @@ describe("주요 메서드 2 - Q block and the group / cluster call", () => {
     const boosted = callBook(b, qb, { mode: "cluster", affinity: { [`1:${target}`]: 1 }, customerClusterId: 1 }, NOW, { affinity_lambda: 5 });
     expect(boosted.clusters[0]!.node_id).toBe(target);
   });
+
+  it("embeds and keeps only the PII-redacted copy of free text", async () => {
+    const { w, book: b } = book();
+    const seen: string[] = [];
+    const spy = { embedQueries: async (texts: readonly string[]) => (seen.push(...texts), w.embedder.embedQueries(texts)), release: () => w.embedder.release() };
+    const raw = "kia sportage diesel, call +82 10-1234-5678 or buyer@example.com";
+    const qb = await toQBlock(b, { source: "text", customer_id: "C002", text: raw }, spy, NOW, cfg);
+    const inq = await toQBlock(b, { source: "inquiry", customer_id: "C002", inquiry: q({ text: raw, makes: ["kia"] }) }, spy, NOW, cfg);
+    expect(seen.join(" ")).not.toMatch(/1234-5678|buyer@example\.com/);
+    for (const block of [qb, inq]) expect(JSON.stringify(block.evidence)).not.toMatch(/1234-5678|buyer@example\.com/);
+    expect(qb.evidence.text).toContain("[EMAIL]");
+    expect(qb.label).toBe("text C002");
+  });
 });
 
 describe("Vector Book in the agent", () => {

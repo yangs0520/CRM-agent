@@ -161,9 +161,14 @@ describe("METHOD 3 - targeting through X2/X3", () => {
 
   it("queues customers outside the 24h window and hands other languages to sales", async () => {
     const { w, ctx } = await ctxFor({ lastInbound: new Map([["C002", "2026-10-01T00:00:00Z"]]) });
-    const r = await target(inquiry({ text: "Kia Sportage 2019", makes: ["kia"] }), ctx, { search: w.search, embedder: w.embedder }, NOW, cfg);
+    // an inquiry from 2026-10-08 targeted on 10-10: its customer last wrote more than 24 h ago
+    const r = await target(inquiry({ text: "Kia Sportage 2019", makes: ["kia"], created_at: "2026-10-08T00:00:00Z" }), ctx, { search: w.search, embedder: w.embedder }, NOW, cfg);
     expect(r.dispatches).toEqual([]);
     expect(r.queued_for_sales).toContainEqual({ customer_id: "C002", reason: "OUTSIDE_WINDOW" });
+    // the inquiry itself is an inbound message: a fresh one opens the window even when stored ones are old
+    const fresh = await target(inquiry({ text: "Kia Sportage 2019", makes: ["kia"] }), ctx, { search: w.search, embedder: w.embedder }, NOW, cfg);
+    expect(fresh.queued_for_sales).not.toContainEqual({ customer_id: "C002", reason: "OUTSIDE_WINDOW" });
+    expect(fresh.dispatches.flatMap((d) => d.recipient_ids)).toContain("C002");
     expect(detectLanguage("Нужен Sorento дизель 2019+")).toBe("ru");
     expect(detectLanguage("Kia 2019-2021 ٢٥٠٠만원 150٬000 km")).not.toBe("ar"); // digits are not language
     const ru = await target(inquiry({ text: "Нужен Sportage дизель 2019, бюджет $15000" }), ctx, { search: w.search, embedder: w.embedder }, NOW, cfg);

@@ -121,12 +121,15 @@ export class CRMAgent {
     return { profiles: profiles.size, clusters, silhouette };
   }
 
-  /** Vehicle clusters = D nodes of the lots the CRM has seen (X3 results, purchases, feedback). */
-  async analyze(): Promise<VehicleCluster[]> {
+  /**
+   * Vehicle clusters = D nodes of the lots the CRM has seen (X3 results, purchases, feedback),
+   * plus `include` (e.g. the trial console's whole auction day).
+   */
+  async analyze(opts: { include?: readonly string[] } = {}): Promise<VehicleCluster[]> {
     const cfg = await this.config();
     const releaseId = await this.releaseId();
     const [known, purchases, feedback] = await Promise.all([this.repo.listLots(), this.repo.listPurchases(), this.repo.listAllFeedback()]);
-    const keys = [...known.map((v) => v.lot_key ?? null), ...purchases.map(lotKeyOf), ...feedback.map(lotKeyOf)].filter((k): k is string => k !== null);
+    const keys = [...known.map((v) => v.lot_key ?? null), ...purchases.map(lotKeyOf), ...feedback.map(lotKeyOf), ...(opts.include ?? [])].filter((k): k is string => k !== null);
     const lots = await this.lotsByKey(releaseId, keys);
     const clusters = buildVehicleClusters([...lots.values()], cfg);
     const state = await this.state();
@@ -152,8 +155,11 @@ export class CRMAgent {
     return new Map(Object.values(state.profiles).map((m: ProfileMeta) => [m.customer_id, { ...m, preference: usable ? vectors.get(m.customer_id) ?? null : null }]));
   }
 
-  /** METHOD 3 for one inquiry; stores the result, the dispatches and their outbox messages. */
-  async target(inquiryOrId: Inquiry | string): Promise<TargetingResult> {
+  /**
+   * METHOD 3 for one inquiry; stores the result, the dispatches and their outbox messages.
+   * `dryRun` (trial console) returns the same result and writes nothing.
+   */
+  async target(inquiryOrId: Inquiry | string, opts: { dryRun?: boolean } = {}): Promise<TargetingResult> {
     const cfg = await this.config();
     const inquiry = typeof inquiryOrId === "string" ? await this.repo.getInquiry(inquiryOrId) : inquiryOrId;
     if (!inquiry) throw new Error(`inquiry ${String(inquiryOrId)} not found`);
@@ -174,6 +180,7 @@ export class CRMAgent {
       this.now(),
       cfg,
     );
+    if (opts.dryRun) return result;
     const knownBefore = new Set((await this.repo.listLots()).map((v) => v.vehicle_id));
     await this.deps.db.transaction(async (tx) => {
       for (const v of result.vehicles) await this.repo.upsertLot(v, tx);
