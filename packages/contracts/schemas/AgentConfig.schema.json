@@ -2,6 +2,156 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "properties": {
+    "customer_k": {
+      "default": null,
+      "anyOf": [
+        {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "k_min": {
+      "default": 2,
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
+    "k_max": {
+      "default": 8,
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
+    "seed": {
+      "default": 42,
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
+    "recency_half_life_days": {
+      "default": 90,
+      "type": "number",
+      "minimum": 0
+    },
+    "inquiry_weight": {
+      "default": 1,
+      "type": "number"
+    },
+    "purchase_weight": {
+      "default": 2.5,
+      "type": "number"
+    },
+    "customer_block_weight": {
+      "default": 0.5,
+      "type": "number",
+      "minimum": 0
+    },
+    "weight_profile": {
+      "default": "search",
+      "type": "string",
+      "enum": [
+        "search",
+        "value",
+        "condition",
+        "buyer_text"
+      ]
+    },
+    "affinity_lambda": {
+      "default": 0.5,
+      "type": "number"
+    },
+    "profile_blend": {
+      "default": 0.3,
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "search_k_factor": {
+      "default": 3,
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
+    "broadcast_to_cluster": {
+      "default": true,
+      "type": "boolean"
+    },
+    "broadcast_min_similarity": {
+      "default": 0.5,
+      "type": "number"
+    },
+    "max_broadcast_recipients": {
+      "default": 20,
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
+    "channels": {
+      "default": [
+        "whatsapp",
+        "messenger",
+        "instagram",
+        "webform"
+      ],
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "channel_window_hours": {
+      "default": 24,
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "feedback_lr": {
+      "default": 0.2,
+      "type": "number"
+    },
+    "affinity_beta": {
+      "default": 0.3,
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "recluster_new_lot_threshold": {
+      "default": 50,
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
+    "recluster_feedback_threshold": {
+      "default": 100,
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
+    "book_group_min_similarity": {
+      "default": 0.6,
+      "type": "number"
+    },
+    "book_group_min_blocks": {
+      "default": 2,
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
+    "book_group_max_blocks": {
+      "default": 20,
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
+    "book_representatives": {
+      "default": 3,
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
     "budget_tolerance": {
       "default": 0.1,
       "type": "number"

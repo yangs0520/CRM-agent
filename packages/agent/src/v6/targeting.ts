@@ -1,0 +1,311 @@
+/**
+ * METHOD 3 - TARGETING & SEARCHING on v6 inputs (PRD §3 R6, P2-P6).
+ *
+ *   inquiry --(PII-redacted text, embedder sidecar)--> query T (256)
+ *   query T --X2 (filters: applied price = budget ÷ markup, year, mileage)--> AUTO AUCTION ANALYSIS
+ *   X3 results --(offer price by lot state, constraints, profile / affinity / feedback rerank)--> picks
+ *   picks --(channel policy)--> dispatch plans per channel (+ sales queue)
+ *
+ * Version differences in the reply are warnings only (§3 R4). Non-Korean/English
+ * inquiries are searched but handed to sales (FR-2.20).
+ */
+import { randomUUID } from "node:crypto";
+import { AAA_BASELINE, AAA_EMBEDDER_BASELINE, AgentConfig, SearchRequest, type Customer, type Inquiry, type SearchResponse, type Vehicle } from "@crm/contracts";
+import { blockCos, encodeF32, observeRelease, referenceScore, tOnly, WEIGHT_PROFILES, type EmbedderClient, type VersionWarning } from "@crm/encoding";
+import { checkConstraints } from "../constraints.js";
+import { offerPriceForLot, type NotOfferedReason } from "../lot-price.js";
+import { renderMessage } from "../message.js";
+import { convert } from "../money.js";
+import { newId } from "../parser/rules.js";
+import { redactPii } from "../privacy.js";
+import { channelDecision, type QueueReason } from "./channels.js";
+import { AUTO_LANGUAGES, detectLanguage, type InquiryLanguage } from "./language.js";
+import { lotToVehicle } from "./lots.js";
+import { affinityKey } from "./matching.js";
+import type { LotRecord, LotSource, SearchClient } from "./ports.js";
+import type { CustomerCluster, CustomerProfile } from "./profiling.js";
+
+export interface ScoredLot {
+  lot_key: string;
+  node_id: string | null;
+  label: string;
+  offer_price: number;
+  currency: string;
+  search_score: number;
+  profile_similarity: number;
+  affinity_bonus: number;
+  boost: number;
+  score: number;
+  reasons: string[];
+}
+
+export interface DispatchPlan {
+  dispatch_id: string;
+  inquiry_id: string;
+  customer_cluster_id: number | null;
+  channel: string;
+  recipient_ids: string[];
+  lot_keys: string[];
+  subject: string;
+  body: string;
+  created_at: string;
+}
+
+export interface TargetingResult {
+  search_id: string;
+  request_id: string;
+  release_id: string;
+  inquiry_id: string;
+  customer_id: string;
+  customer_cluster_id: number | null;
+  language: InquiryLanguage;
+  handoff: "LANGUAGE" | null;
+  warnings: VersionWarning[];
+  node_hits: Array<{ node_id: string; count: number; best_score: number }>;
+  lots: ScoredLot[];
+  excluded: Array<{ lot_key: string; reason: NotOfferedReason | "CONSTRAINTS" }>;
+  relaxed: boolean;
+  dispatches: DispatchPlan[];
+  queued_for_sales: Array<{ customer_id: string; reason: QueueReason | "LANGUAGE" }>;
+  /** Lots as CRM vehicles (snapshot to store with the result). */
+  vehicles: Vehicle[];
+  created_at: string;
+}
+
+export interface TargetingContext {
+  customers: ReadonlyMap<string, Customer>;
+  profiles: ReadonlyMap<string, CustomerProfile>;
+  customerClusters: readonly CustomerCluster[];
+  affinity: Readonly<Record<string, number>>;
+  lotBoost: Readonly<Record<string, number>>;
+  /** customer_id -> time of their latest inquiry (last inbound message). */
+  lastInbound: ReadonlyMap<string, string>;
+}
+
+export interface TargetingDeps {
+  search: SearchClient;
+  embedder: EmbedderClient;
+  /** X5, for the lot vectors of the results (profile rerank); optional. */
+  lots?: LotSource;
+}
+
+/** Text the query T is built from: the redacted message, or the structured fields when there is no text. */
+export function queryText(q: Inquiry): string {
+  if (q.text && q.text.trim()) return redactPii(q.text).text;
+  const parts = [
+    q.year_min && q.year_max && q.year_min === q.year_max ? String(q.year_min) : [q.year_min, q.year_max].filter(Boolean).join("-"),
+    ...q.makes,
+    ...q.models,
+    ...q.fuels,
+    ...q.body_types,
+    ...q.transmissions,
+  ];
+  return parts.filter(Boolean).join(" ");
+}
+
+export function buildSearchRequest(
+  q: Inquiry,
+  customer: Customer | undefined,
+  t: Float32Array,
+  release: { release_id: string; embedder_fingerprint: string },
+  lang: InquiryLanguage,
+  now: string,
+  cfg: AgentConfig,
+): SearchRequest {
+  const tol = cfg.budget_tolerance;
+  const toManwon = (krw: number | null, f: number) => (krw === null ? null : (krw * f) / cfg.offer_markup / 10_000);
+  const bmax = convert(q.budget_max, q.currency, "KRW", cfg.fx_rates);
+  const bmin = convert(q.budget_min, q.currency, "KRW", cfg.fx_rates);
+  const text = queryText(q);
+  return SearchRequest.parse({
+    request_id: randomUUID(),
+    release_id: release.release_id,
+    codebook: AAA_BASELINE.codebook,
+    embedder: {
+      model: AAA_EMBEDDER_BASELINE.model_id,
+      runtime: `${AAA_EMBEDDER_BASELINE.language}/onnxruntime-cpu`,
+      prefix: "query: ",
+      projection: "mrl256-l2",
+      fingerprint: release.embedder_fingerprint,
+    },
+    origin: { system: "crm-agent", customer_id: q.customer_id, inquiry_id: q.inquiry_id, channel: customer?.channel ?? "unknown" },
+    profile: "buyer_text",
+    chunks: [
+      {
+        chunk_id: "c1",
+        header: { source: "inquiry", date: q.created_at.slice(0, 10), section: "body", vin11: null, lang, lang_src: lang, translated: false },
+        tokens: Math.max(1, Math.ceil(text.length / 4)),
+        t_block: { dim: 256, dtype: "float32", encoding: "f32le-base64", data: encodeF32(t) },
+      },
+    ],
+    blocks_present: ["T"],
+    deadline: { lane: "interactive", expires_at: new Date(Date.parse(now) + 30_000).toISOString() },
+    filters: {
+      applied_price_max_manwon: toManwon(bmax, 1 + tol),
+      applied_price_min_manwon: toManwon(bmin, 1 - tol),
+      year_min: q.year_min === null ? null : q.year_min - cfg.year_tolerance,
+      year_max: q.year_max === null ? null : q.year_max + cfg.year_tolerance,
+      mileage_max_km: q.mileage_max === null ? null : q.mileage_max * (1 + cfg.mileage_tolerance),
+    },
+    params: { k: cfg.top_vehicles * cfg.search_k_factor },
+    return: { path: true, block_scores: true, comparables: false },
+  });
+}
+
+export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: TargetingDeps, now: string, cfgIn: Partial<AgentConfig> = {}): Promise<TargetingResult> {
+  const cfg = AgentConfig.parse(cfgIn);
+  const customer = ctx.customers.get(inquiry.customer_id);
+  const profile = ctx.profiles.get(inquiry.customer_id);
+  const lang = detectLanguage(inquiry.text ?? queryText(inquiry));
+  const [t] = await deps.embedder.embedQueries([queryText(inquiry)]);
+  const release = await deps.embedder.release();
+  const request = buildSearchRequest(inquiry, customer, t!, release, lang, now, cfg);
+  const response: SearchResponse = await deps.search.search(request);
+
+  const warnings: VersionWarning[] = [
+    ...observeRelease({ ...AAA_BASELINE, release_id: release.release_id, embedder_fingerprint: release.embedder_fingerprint }, {
+      codebook: response.codebook,
+      encoder_version: response.encoder_version,
+    }),
+    ...response.warnings.map((w) => ({ code: w.code, detail: w.detail ?? "reported by AUTO AUCTION ANALYSIS" })),
+  ];
+
+  const keys = response.results.map((r) => r.lot_key);
+  const vectors = new Map<string, Float32Array>();
+  if (deps.lots && keys.length) {
+    for (const lot of await deps.lots.getLots(response.release_id, keys)) if (lot.vector) vectors.set(lot.lot_key, lot.vector);
+  }
+  const ccId = profile?.cluster_id ?? null;
+  const profileVec = profile?.preference ?? null;
+  const weights = WEIGHT_PROFILES[cfg.weight_profile];
+  const bodyUnknown = { ...inquiry, body_types: [] as string[] }; // X3 listings carry no body type; C codes come in P2
+
+  const scored: ScoredLot[] = [];
+  const offerable: ScoredLot[] = [];
+  const excluded: TargetingResult["excluded"] = [];
+  const vehicles: Vehicle[] = [];
+  for (const r of response.results) {
+    const lot: LotRecord = { lot_key: r.lot_key, release_id: response.release_id, vector: vectors.get(r.lot_key) ?? null, path: r.path, price: r.price, listing: r.listing };
+    const offer = offerPriceForLot(r.price, cfg);
+    if (offer.offer_price === null) {
+      excluded.push({ lot_key: r.lot_key, reason: offer.reason ?? "NO_APPLIED_PRICE" });
+      continue;
+    }
+    const vehicle = lotToVehicle(lot);
+    vehicles.push(vehicle);
+    const node = r.path?.d ?? null;
+    const profSim = profileVec && lot.vector ? referenceScore(lot.vector, profileVec, weights) : 0;
+    const adj = ccId !== null && node ? ctx.affinity[affinityKey(ccId, node)] ?? 0 : 0;
+    const boost = ctx.lotBoost[r.lot_key] ?? 0;
+    const base: ScoredLot = {
+      lot_key: r.lot_key,
+      node_id: node,
+      label: `${vehicle.year} ${vehicle.make} ${vehicle.model}`,
+      offer_price: offer.offer_price,
+      currency: "KRW",
+      search_score: r.score,
+      profile_similarity: profSim,
+      affinity_bonus: cfg.affinity_lambda * adj,
+      boost,
+      score: r.score + cfg.profile_blend * profSim + cfg.affinity_lambda * adj + boost,
+      reasons: [],
+    };
+    offerable.push({ ...base, reasons: ["relaxed search: no lot met every hard constraint"] });
+    const reasons = checkConstraints(inquiry.body_types.length ? bodyUnknown : inquiry, vehicle, cfg);
+    if (reasons === null) {
+      excluded.push({ lot_key: r.lot_key, reason: "CONSTRAINTS" });
+      continue;
+    }
+    if (inquiry.body_types.length) reasons.push("body type not checked (no C codes in the reply yet)");
+    if (inquiry.models.length && inquiry.models.map((m) => m.toLowerCase()).includes(vehicle.model)) {
+      base.score += 0.15;
+      reasons.push(`model match ${vehicle.model}`);
+    }
+    if (profSim) reasons.push(`customer preference ${profSim.toFixed(2)}`);
+    if (adj) reasons.push(`learned affinity ${adj >= 0 ? "+" : ""}${adj.toFixed(2)}`);
+    if (boost) reasons.push(`feedback boost ${boost >= 0 ? "+" : ""}${boost.toFixed(2)}`);
+    scored.push({ ...base, reasons });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  let picks = scored.slice(0, cfg.top_vehicles);
+  let relaxed = false;
+  if (!picks.length && offerable.length) {
+    picks = offerable.sort((a, b) => b.score - a.score).slice(0, 3);
+    relaxed = true;
+  }
+
+  const hits = new Map<string, { count: number; best_score: number }>();
+  for (const r of response.results) {
+    const d = r.path?.d;
+    if (!d) continue;
+    const h = hits.get(d) ?? { count: 0, best_score: -Infinity };
+    hits.set(d, { count: h.count + 1, best_score: Math.max(h.best_score, r.score) });
+  }
+
+  const result: TargetingResult = {
+    search_id: newId("S"),
+    request_id: request.request_id,
+    release_id: response.release_id,
+    inquiry_id: inquiry.inquiry_id,
+    customer_id: inquiry.customer_id,
+    customer_cluster_id: ccId,
+    language: lang,
+    handoff: AUTO_LANGUAGES.has(lang) ? null : "LANGUAGE",
+    warnings,
+    node_hits: [...hits.entries()].map(([node_id, h]) => ({ node_id, ...h })).sort((a, b) => b.best_score - a.best_score),
+    lots: picks,
+    excluded,
+    relaxed,
+    dispatches: [],
+    queued_for_sales: [],
+    vehicles,
+    created_at: now,
+  };
+  if (!picks.length || (relaxed && !cfg.dispatch_relaxed)) return result;
+  if (result.handoff) {
+    result.queued_for_sales.push({ customer_id: inquiry.customer_id, reason: "LANGUAGE" });
+    return result;
+  }
+
+  // recipients: the inquirer + similar members of their customer cluster (METHOD 3 output transmission)
+  const recipients = [inquiry.customer_id];
+  const cluster = ctx.customerClusters.find((c) => c.cluster_id === ccId);
+  if (cfg.broadcast_to_cluster && cluster) {
+    const qv = tOnly(t!);
+    const similar = cluster.member_ids
+      .filter((id) => id !== inquiry.customer_id)
+      .map((id) => ({ id, p: ctx.profiles.get(id) }))
+      .filter((x) => x.p?.preference)
+      .map((x) => ({ id: x.id, s: blockCos(qv, x.p!.preference!, "T") }))
+      .filter((x) => x.s >= cfg.broadcast_min_similarity)
+      .sort((a, b) => b.s - a.s)
+      .slice(0, Math.max(0, cfg.max_broadcast_recipients - 1));
+    recipients.push(...similar.map((x) => x.id));
+  }
+  const byChannel = new Map<string, string[]>();
+  for (const id of recipients) {
+    const d = channelDecision(ctx.customers.get(id), ctx.lastInbound.get(id), now, cfg);
+    if (!d.eligible) {
+      result.queued_for_sales.push({ customer_id: id, reason: d.reason! });
+      continue;
+    }
+    byChannel.set(d.channel!, [...(byChannel.get(d.channel!) ?? []), id]);
+  }
+  const vehiclesById = new Map(vehicles.map((v) => [v.vehicle_id, v]));
+  const originator = customer ?? { customer_id: inquiry.customer_id, name: inquiry.customer_id, language: "en" };
+  const { subject, body } = renderMessage(inquiry, originator, picks.map((p) => ({ vehicle_id: p.lot_key })), vehiclesById, cfg);
+  for (const [channel, ids] of byChannel) {
+    result.dispatches.push({
+      dispatch_id: newId("D"),
+      inquiry_id: inquiry.inquiry_id,
+      customer_cluster_id: ccId,
+      channel,
+      recipient_ids: ids,
+      lot_keys: picks.map((p) => p.lot_key),
+      subject,
+      body,
+      created_at: now,
+    });
+  }
+  return result;
+}

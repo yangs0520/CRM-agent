@@ -101,3 +101,49 @@ export function normalize(v: Float64Array): Float64Array {
 function assertDim(v: Vector576): void {
   if (v.length !== TOTAL_DIM) throw new Error(`expected a ${TOTAL_DIM}-dim vector, got ${v.length}`);
 }
+
+/** Cosine of one block of two vectors (0 when either block is absent). */
+export function blockCos(a: Vector576, b: Vector576, id: BlockId): number {
+  const spec = BLOCKS.find((s) => s.id === id)!;
+  const na = blockNorm(a, spec.offset, spec.dim);
+  const nb = blockNorm(b, spec.offset, spec.dim);
+  if (na === 0 || nb === 0) return 0;
+  let dot = 0;
+  for (let i = spec.offset; i < spec.offset + spec.dim; i++) dot += (a[i] ?? 0) * (b[i] ?? 0);
+  return dot / (na * nb);
+}
+
+/**
+ * Block-wise weighted mean in the v6 layout: each block is the weighted sum of the unit
+ * block vectors of the inputs that have that block, scaled back to unit length. Blocks
+ * nobody has stay zero (absent). Inputs may carry only some blocks (an inquiry has T
+ * only), and block scales never leak into each other. Negative weights pull away.
+ */
+export function blockwiseMean(vectors: readonly Vector576[], weights: readonly number[]): Float64Array {
+  if (vectors.length !== weights.length) throw new Error("vectors and weights differ in length");
+  const out = new Float64Array(TOTAL_DIM);
+  for (const spec of BLOCKS) {
+    let used = false;
+    vectors.forEach((v, k) => {
+      assertDim(v);
+      const w = weights[k] ?? 0;
+      const n = blockNorm(v, spec.offset, spec.dim);
+      if (w === 0 || n === 0) return;
+      used = true;
+      for (let i = spec.offset; i < spec.offset + spec.dim; i++) out[i] = (out[i] ?? 0) + (w * (v[i] ?? 0)) / n;
+    });
+    if (!used) continue;
+    const n = blockNorm(out, spec.offset, spec.dim);
+    for (let i = spec.offset; i < spec.offset + spec.dim; i++) out[i] = n > 1e-12 ? (out[i] ?? 0) / n : 0;
+  }
+  return out;
+}
+
+/** A v6 vector holding only the T block (e.g. a query embedding). */
+export function tOnly(t: ArrayLike<number>): Float64Array {
+  const spec = BLOCKS.find((s) => s.id === "T")!;
+  if (t.length !== spec.dim) throw new Error(`T block must have ${spec.dim} dims, got ${t.length}`);
+  const out = new Float64Array(TOTAL_DIM);
+  for (let i = 0; i < spec.dim; i++) out[spec.offset + i] = t[i] ?? 0;
+  return out;
+}

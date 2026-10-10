@@ -34,7 +34,8 @@ export interface CustomerVector {
   release_id: string;
   kind: string;
   vector: number[];
-  n_lots: number;
+  /** Inputs the vector was built from (inquiry T vectors and lot vectors). */
+  n_inputs: number;
 }
 
 export class CrmRepository {
@@ -95,9 +96,9 @@ export class CrmRepository {
   async upsertPurchase(input: PurchaseInput, q: Queryable = this.db): Promise<Purchase> {
     const p = Purchase.parse(input);
     await q.query(
-      `INSERT INTO crm_purchases (purchase_id, customer_id, vehicle_id, purchased_at, data) VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (purchase_id) DO UPDATE SET data = EXCLUDED.data`,
-      [p.purchase_id, p.customer_id, p.vehicle_id, p.purchased_at, json(p)],
+      `INSERT INTO crm_purchases (purchase_id, customer_id, vehicle_id, purchased_at, data, lot_key) VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (purchase_id) DO UPDATE SET data = EXCLUDED.data, lot_key = EXCLUDED.lot_key`,
+      [p.purchase_id, p.customer_id, p.vehicle_id, p.purchased_at, json(p), p.lot_key],
     );
     return p;
   }
@@ -105,11 +106,83 @@ export class CrmRepository {
   async addFeedback(input: FeedbackEventInput, q: Queryable = this.db): Promise<FeedbackEvent> {
     const e = FeedbackEvent.parse(input);
     await q.query(
-      `INSERT INTO crm_feedback (event_id, customer_id, outcome, created_at, data) VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO crm_feedback (event_id, customer_id, outcome, created_at, data, lot_key) VALUES ($1, $2, $3, $4, $5, $6)
        ON CONFLICT (event_id) DO NOTHING`,
-      [e.event_id, e.customer_id, e.outcome, e.created_at, json(e)],
+      [e.event_id, e.customer_id, e.outcome, e.created_at, json(e), e.lot_key],
     );
     return e;
+  }
+
+  async listAllInquiries(): Promise<Inquiry[]> {
+    const { rows } = await this.db.query<{ data: unknown }>("SELECT data FROM crm_inquiries ORDER BY created_at, inquiry_id");
+    return rows.map((r) => Inquiry.parse(r.data));
+  }
+
+  async getInquiry(id: string): Promise<Inquiry | null> {
+    const { rows } = await this.db.query<{ data: unknown }>("SELECT data FROM crm_inquiries WHERE inquiry_id = $1", [id]);
+    return rows[0] ? Inquiry.parse(rows[0].data) : null;
+  }
+
+  async setInquiryStatus(id: string, status: Inquiry["status"]): Promise<void> {
+    await this.db.query("UPDATE crm_inquiries SET status = $2, data = jsonb_set(data, '{status}', to_jsonb($2::text)) WHERE inquiry_id = $1", [id, status]);
+  }
+
+  /** customer_id -> time of the latest inquiry (the customer's last inbound message). */
+  async lastInbound(): Promise<Map<string, string>> {
+    const { rows } = await this.db.query<{ customer_id: string; at: string }>(
+      `SELECT customer_id, to_char(max(created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS at FROM crm_inquiries GROUP BY customer_id`,
+    );
+    return new Map(rows.map((r) => [r.customer_id, r.at]));
+  }
+
+  async listPurchases(): Promise<Purchase[]> {
+    const { rows } = await this.db.query<{ data: unknown }>("SELECT data FROM crm_purchases ORDER BY purchased_at, purchase_id");
+    return rows.map((r) => Purchase.parse(r.data));
+  }
+
+  async listAllFeedback(): Promise<FeedbackEvent[]> {
+    const { rows } = await this.db.query<{ data: unknown }>("SELECT data FROM crm_feedback ORDER BY created_at, event_id");
+    return rows.map((r) => FeedbackEvent.parse(r.data));
+  }
+
+  async listLots(): Promise<Vehicle[]> {
+    const { rows } = await this.db.query<{ data: unknown }>("SELECT data FROM crm_lots ORDER BY vehicle_id");
+    return rows.map((r) => Vehicle.parse(r.data));
+  }
+
+  async setLotStatus(vehicleId: string, status: Vehicle["status"]): Promise<void> {
+    await this.db.query("UPDATE crm_lots SET status = $2, data = jsonb_set(data, '{status}', to_jsonb($2::text)), updated_at = now() WHERE vehicle_id = $1", [vehicleId, status]);
+  }
+
+  async listDispatches(): Promise<Array<Record<string, unknown>>> {
+    const { rows } = await this.db.query<{ data: Record<string, unknown> }>("SELECT data FROM crm_dispatches ORDER BY created_at, dispatch_id");
+    return rows.map((r) => r.data);
+  }
+
+  async saveSearch(s: { search_id: string; inquiry_id: string; customer_id: string; release_id: string; created_at: string }, q: Queryable = this.db): Promise<void> {
+    await q.query(
+      `INSERT INTO crm_searches (search_id, inquiry_id, customer_id, release_id, created_at, data) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (search_id) DO NOTHING`,
+      [s.search_id, s.inquiry_id, s.customer_id, s.release_id, s.created_at, json(s)],
+    );
+  }
+
+  async listSearches(inquiryId?: string): Promise<Array<Record<string, unknown>>> {
+    const { rows } = inquiryId
+      ? await this.db.query<{ data: Record<string, unknown> }>("SELECT data FROM crm_searches WHERE inquiry_id = $1 ORDER BY created_at", [inquiryId])
+      : await this.db.query<{ data: Record<string, unknown> }>("SELECT data FROM crm_searches ORDER BY created_at");
+    return rows.map((r) => r.data);
+  }
+
+  async getState<T = unknown>(key: string): Promise<T | null> {
+    const { rows } = await this.db.query<{ value: T }>("SELECT value FROM crm_agent_state WHERE key = $1", [key]);
+    return rows[0]?.value ?? null;
+  }
+
+  async putState(key: string, value: unknown, q: Queryable = this.db): Promise<void> {
+    await q.query(
+      `INSERT INTO crm_agent_state (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+      [key, json(value)],
+    );
   }
 
   async listFeedback(customerId: string): Promise<FeedbackEvent[]> {
@@ -165,20 +238,29 @@ export class CrmRepository {
     if (!cv.vector.every(Number.isFinite)) throw new RangeError("customer vector has non-finite values");
     if (!cv.release_id) throw new RangeError("customer vector needs the encoder release_id it was built from");
     await this.db.query(
-      `INSERT INTO crm_customer_vectors (customer_id, release_id, kind, vector, n_lots) VALUES ($1, $2, $3, $4::vector, $5)
-       ON CONFLICT (customer_id, release_id, kind) DO UPDATE SET vector = EXCLUDED.vector, n_lots = EXCLUDED.n_lots, updated_at = now()`,
-      [cv.customer_id, cv.release_id, cv.kind, `[${cv.vector.join(",")}]`, cv.n_lots],
+      `INSERT INTO crm_customer_vectors (customer_id, release_id, kind, vector, n_inputs) VALUES ($1, $2, $3, $4::vector, $5)
+       ON CONFLICT (customer_id, release_id, kind) DO UPDATE SET vector = EXCLUDED.vector, n_inputs = EXCLUDED.n_inputs, updated_at = now()`,
+      [cv.customer_id, cv.release_id, cv.kind, `[${cv.vector.join(",")}]`, cv.n_inputs],
     );
   }
 
   /** Only vectors of the requested release come back - vectors of different releases are never mixed (§3 R4). */
   async getCustomerVector(customerId: string, releaseId: string, kind = "preference"): Promise<CustomerVector | null> {
-    const { rows } = await this.db.query<{ vector: number[]; n_lots: number }>(
-      "SELECT vector::real[] AS vector, n_lots FROM crm_customer_vectors WHERE customer_id = $1 AND release_id = $2 AND kind = $3",
+    const { rows } = await this.db.query<{ vector: number[]; n_inputs: number }>(
+      "SELECT vector::real[] AS vector, n_inputs FROM crm_customer_vectors WHERE customer_id = $1 AND release_id = $2 AND kind = $3",
       [customerId, releaseId, kind],
     );
     const r = rows[0];
-    return r ? { customer_id: customerId, release_id: releaseId, kind, vector: r.vector.map(Number), n_lots: r.n_lots } : null;
+    return r ? { customer_id: customerId, release_id: releaseId, kind, vector: r.vector.map(Number), n_inputs: r.n_inputs } : null;
+  }
+
+  /** All customer vectors of one release and kind. */
+  async listCustomerVectors(releaseId: string, kind = "preference"): Promise<CustomerVector[]> {
+    const { rows } = await this.db.query<{ customer_id: string; vector: number[]; n_inputs: number }>(
+      "SELECT customer_id, vector::real[] AS vector, n_inputs FROM crm_customer_vectors WHERE release_id = $1 AND kind = $2 ORDER BY customer_id",
+      [releaseId, kind],
+    );
+    return rows.map((r) => ({ customer_id: r.customer_id, release_id: releaseId, kind, vector: r.vector.map(Number), n_inputs: r.n_inputs }));
   }
 
   /** Customers whose vector of this release is missing - to be rebuilt after a release switch. */

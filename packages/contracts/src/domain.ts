@@ -122,6 +122,8 @@ export const Purchase = z.object({
   vehicle_id: z.string(),
   price: z.number(),
   purchased_at: isoDateTime,
+  /** VECTORBOOK v6 lot this purchase is about (PRD §10). */
+  lot_key: z.string().nullable().default(null),
 });
 export type Purchase = z.infer<typeof Purchase>;
 export type PurchaseInput = z.input<typeof Purchase>;
@@ -136,6 +138,8 @@ export const FeedbackEvent = z.object({
   score: z.number().min(-1).max(1).nullable().default(null),
   note: z.string().nullable().default(null),
   created_at: isoDateTime,
+  /** VECTORBOOK v6 lot the outcome is about (PRD §10 METHOD 4). */
+  lot_key: z.string().nullable().default(null),
 });
 export type FeedbackEvent = z.infer<typeof FeedbackEvent>;
 export type FeedbackEventInput = z.input<typeof FeedbackEvent>;

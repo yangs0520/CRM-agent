@@ -110,13 +110,13 @@ CREATE TABLE crm_outbox (
 );
 CREATE INDEX crm_outbox_pending ON crm_outbox (next_attempt_at) WHERE published_at IS NULL;
 
--- customer preference = aggregate of v6 lot vectors, tagged with the encoder release (PRD §3 R6, Q18)
+-- customer preference = block-wise mean of inquiry T and v6 lot vectors, tagged with the encoder release (PRD §3 R6, Q18)
 CREATE TABLE crm_customer_vectors (
   customer_id text NOT NULL REFERENCES crm_customers (customer_id) ON DELETE CASCADE,
   release_id  text NOT NULL,
   kind        text NOT NULL DEFAULT 'preference',
   vector      vector(576) NOT NULL,
-  n_lots      integer NOT NULL CHECK (n_lots > 0),
+  n_inputs    integer NOT NULL CHECK (n_inputs > 0),
   updated_at  timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (customer_id, release_id, kind)
 );
@@ -129,6 +129,33 @@ CREATE TABLE crm_customer_blocks (
   updated_at    timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (customer_id, block_version)
 );
+`,
+  },
+  {
+    version: "002_methods",
+    sql: `
+-- METHOD 1-4 state between runs: clusters, match report, learned affinity, boosts, counters (PRD §3 R6)
+CREATE TABLE crm_agent_state (
+  key        text PRIMARY KEY,
+  value      jsonb NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- METHOD 3 results (one per inquiry search)
+CREATE TABLE crm_searches (
+  search_id   text PRIMARY KEY,
+  inquiry_id  text NOT NULL,
+  customer_id text NOT NULL REFERENCES crm_customers (customer_id),
+  release_id  text NOT NULL,
+  created_at  timestamptz NOT NULL,
+  data        jsonb NOT NULL
+);
+CREATE INDEX crm_searches_inquiry ON crm_searches (inquiry_id);
+
+-- purchases and outcomes refer to v6 lots (PRD §10)
+ALTER TABLE crm_purchases ADD COLUMN lot_key text;
+ALTER TABLE crm_feedback ADD COLUMN lot_key text;
+CREATE INDEX crm_feedback_lot ON crm_feedback (lot_key);
 `,
   },
 ];

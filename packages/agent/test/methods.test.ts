@@ -1,0 +1,229 @@
+import { readFileSync } from "node:fs";
+import { AgentConfig, Customer, FeedbackEvent, Inquiry, Purchase } from "@crm/contracts";
+import { blockCos, blockwiseMean, presentBlocks, referenceScore, tOnly, WEIGHT_PROFILES } from "@crm/encoding";
+import { describe, expect, it } from "vitest";
+import {
+  applyFeedback,
+  buildProfiles,
+  buildVehicleClusters,
+  chooseK,
+  clusterProfiles,
+  CUSTOMER_BLOCK_DIM,
+  detectLanguage,
+  emptyState,
+  fitClusters,
+  kmeans,
+  matchClusters,
+  needsRecluster,
+  prng,
+  queryText,
+  target,
+  type CustomerProfile,
+  type TargetingContext,
+} from "../src/v6/index.js";
+import { FIXTURE_RELEASE, fixtureLot, fixtureWorld, loadSampleVehicles } from "./helpers/v6-fixtures.js";
+
+const NOW = "2026-10-10T09:00:00Z";
+const sample = <T>(file: string, parse: (x: unknown) => T): T[] => {
+  const text = readFileSync(new URL(`../../../data/sample/${file}`, import.meta.url), "utf8");
+  const rows = file.endsWith(".jsonl") ? text.split("\n").filter(Boolean).map((l) => JSON.parse(l)) : (JSON.parse(text) as unknown[]);
+  return rows.map(parse);
+};
+const customers = sample("customers.json", (x) => Customer.parse(x));
+const inquiries = sample("inquiries.json", (x) => Inquiry.parse(x));
+const purchases = sample("purchases.json", (x) => Purchase.parse(x));
+const feedback = sample("feedback.jsonl", (x) => FeedbackEvent.parse(x));
+const cfg = AgentConfig.parse({});
+
+async function profilesFor() {
+  const w = fixtureWorld();
+  const ts = await w.embedder.embedQueries(inquiries.map(queryText));
+  const profiles = buildProfiles(
+    { customers, inquiries, purchases, feedback, lots: new Map(w.lots.map((l) => [l.lot_key, l])), inquiryT: new Map(inquiries.map((q, i) => [q.inquiry_id, ts[i]!])), releaseId: FIXTURE_RELEASE.release_id, now: NOW },
+    cfg,
+  );
+  return { w, profiles };
+}
+
+describe("spherical k-means", () => {
+  const blob = (cx: number, cy: number, n: number, rand: () => number) => Array.from({ length: n }, () => Float64Array.from([cx + (rand() - 0.5) * 0.1, cy + (rand() - 0.5) * 0.1, 0.05]));
+  it("is reproducible with a seed and separates clear groups", () => {
+    const r = prng(7);
+    const rows = [...blob(1, 0, 10, r), ...blob(0, 1, 10, r), ...blob(-1, 0, 10, r)];
+    const a = kmeans(rows, 3, { seed: 1 });
+    const b = kmeans(rows, 3, { seed: 1 });
+    expect(a.labels).toEqual(b.labels);
+    expect(new Set(a.labels.slice(0, 10)).size).toBe(1);
+    expect(new Set([a.labels[0], a.labels[10], a.labels[20]]).size).toBe(3);
+    expect(chooseK(rows, 2, 6, { seed: 1 }).k).toBe(3);
+    expect(fitClusters(rows, null, { seed: 1 }).silhouette).toBeGreaterThan(0.8);
+  });
+});
+
+describe("block-wise mean (v6 layout)", () => {
+  it("keeps blocks apart and leaves absent blocks absent", () => {
+    const lot = fixtureLot(loadSampleVehicles()[0]!).vector!;
+    const q = tOnly(Float32Array.from({ length: 256 }, (_, i) => (i === 3 ? 1 : 0)));
+    const m = blockwiseMean([lot, q], [1, 1]);
+    expect(presentBlocks(m)).toEqual(["V", "C", "O", "T", "N"]);
+    expect(blockCos(m, lot, "V")).toBeCloseTo(1, 6); // only the lot has V
+    expect(blockCos(m, q, "T")).toBeGreaterThan(0); // T mixes both
+  });
+});
+
+describe("METHOD 1 - profiling on v6 inputs", () => {
+  it("builds release-tagged preferences from inquiry T, purchased and reacted lots", async () => {
+    const { profiles } = await profilesFor();
+    expect(profiles.size).toBe(customers.length);
+    const c1 = profiles.get("C001")!;
+    expect(c1.release_id).toBe("vr-6.0.0-e1");
+    expect(c1.has_history).toBe(true);
+    expect(c1.n_inputs).toBeGreaterThan(1);
+    expect(presentBlocks(c1.preference!)).toContain("T");
+    expect(presentBlocks(c1.preference!)).toContain("V"); // from purchased lots
+    expect(c1.block).toHaveLength(CUSTOMER_BLOCK_DIM);
+    expect(c1.top_makes.length).toBeGreaterThan(0);
+  });
+
+  it("clusters customers on weighted preference ⊕ customer block", async () => {
+    const { profiles } = await profilesFor();
+    const { clusters } = clusterProfiles(profiles, cfg);
+    expect(clusters.length).toBeGreaterThanOrEqual(2);
+    const members = clusters.flatMap((c) => c.member_ids);
+    expect(new Set(members).size).toBe(members.length);
+    expect(members.length).toBe([...profiles.values()].filter((p) => p.has_history).length);
+    for (const c of clusters) {
+      expect(c.label).toMatch(/value|entry/);
+      expect(c.centroid).toHaveLength(576);
+      for (const id of c.member_ids) expect(profiles.get(id)!.cluster_id).toBe(c.cluster_id);
+    }
+  });
+});
+
+describe("vehicle clusters = v6 D nodes and METHOD 2", () => {
+  it("groups lots by D node with stable ids and matches customer clusters to them", async () => {
+    const { w, profiles } = await profilesFor();
+    const vcs = buildVehicleClusters(w.lots, cfg);
+    expect(vcs.every((v) => v.node_id.startsWith("D:"))).toBe(true);
+    const tucson = vcs.find((v) => v.node_id === "D:hyundai/tucson")!;
+    expect(tucson.label).toBe("hyundai tucson");
+    expect(tucson.summary.size).toBe(6);
+    expect(tucson.summary.offerable).toBe(6);
+    const { clusters } = clusterProfiles(profiles, cfg);
+    const plain = matchClusters(clusters, vcs, {}, NOW, cfg);
+    const cc = clusters[0]!.cluster_id;
+    const worst = plain.top_nodes[cc]!.at(-1)!;
+    const learned = matchClusters(clusters, vcs, { [`${cc}:${worst}`]: 1 }, NOW, { affinity_lambda: 5 });
+    expect(learned.top_nodes[cc]![0]).toBe(worst);
+  });
+});
+
+describe("METHOD 3 - targeting through X2/X3", () => {
+  async function ctxFor(over: Partial<TargetingContext> = {}) {
+    const { w, profiles } = await profilesFor();
+    const { clusters } = clusterProfiles(profiles, cfg);
+    const ctx: TargetingContext = {
+      customers: new Map(customers.map((c) => [c.customer_id, c])),
+      profiles,
+      customerClusters: clusters,
+      affinity: {},
+      lotBoost: {},
+      lastInbound: new Map(customers.map((c) => [c.customer_id, "2026-10-10T08:00:00Z"])),
+      ...over,
+    };
+    return { w, ctx, profiles };
+  }
+  const inquiry = (o: Partial<Inquiry>) => Inquiry.parse({ inquiry_id: "QX", customer_id: "C002", created_at: "2026-10-10T08:30:00Z", ...o });
+
+  it("sends T with applied-price filters, checks the offer price and dispatches per channel", async () => {
+    const { w, ctx } = await ctxFor();
+    const q = inquiry({ text: "Kia Sportage diesel 2018 이상 budget 2500만원", makes: ["kia"], models: ["sportage"], fuels: ["diesel"], year_min: 2018, budget_max: 25_000_000 });
+    const r = await target(q, ctx, { search: w.search, embedder: w.embedder, lots: w.lotSource }, NOW, cfg);
+    const req = w.search.requests[0]!;
+    expect(req.release_id).toBe("vr-6.0.0-e1");
+    expect(req.profile).toBe("buyer_text");
+    expect(req.blocks_present).toEqual(["T"]);
+    expect(req.filters.applied_price_max_manwon).toBeCloseTo((25_000_000 * 1.1) / 1.25 / 10_000, 6);
+    expect(req.filters.year_min).toBe(2017);
+    expect(r.lots.length).toBeGreaterThan(0);
+    for (const l of r.lots) {
+      expect(l.offer_price).toBeLessThanOrEqual(25_000_000 * 1.1);
+      expect(l.label).toMatch(/kia/);
+    }
+    expect(r.warnings).toEqual([]);
+    expect(r.dispatches).toHaveLength(1);
+    expect(r.dispatches[0]!.channel).toBe("whatsapp");
+    expect(r.dispatches[0]!.recipient_ids[0]).toBe("C002");
+    expect(r.dispatches[0]!.body).not.toMatch(/hammer|start price|낙찰가|시작가/);
+    // e-mail customers have no registered channel adapter (Q20.2) -> sales queue
+    expect(r.queued_for_sales.every((x) => x.reason === "CHANNEL_NOT_REGISTERED" || x.reason === "OUTSIDE_WINDOW")).toBe(true);
+  });
+
+  it("queues customers outside the 24h window and hands other languages to sales", async () => {
+    const { w, ctx } = await ctxFor({ lastInbound: new Map([["C002", "2026-10-01T00:00:00Z"]]) });
+    const r = await target(inquiry({ text: "Kia Sportage 2019", makes: ["kia"] }), ctx, { search: w.search, embedder: w.embedder }, NOW, cfg);
+    expect(r.dispatches).toEqual([]);
+    expect(r.queued_for_sales).toContainEqual({ customer_id: "C002", reason: "OUTSIDE_WINDOW" });
+    expect(detectLanguage("Нужен Sorento дизель 2019+")).toBe("ru");
+    expect(detectLanguage("Kia 2019-2021 ٢٥٠٠만원 150٬000 km")).not.toBe("ar"); // digits are not language
+    const ru = await target(inquiry({ text: "Нужен Sportage дизель 2019, бюджет $15000" }), ctx, { search: w.search, embedder: w.embedder }, NOW, cfg);
+    expect(ru.handoff).toBe("LANGUAGE");
+    expect(ru.dispatches).toEqual([]);
+  });
+
+  it("warns on a different encoder version and never offers hammered lots without the own-win flag", async () => {
+    const { w, ctx } = await ctxFor();
+    w.search.encoderVersion = "enc-2.2.0";
+    const hammered = w.lots.find((l) => l.listing.maker === "kia" && l.listing.model === "sportage")!;
+    hammered.price = { ...hammered.price!, status: "낙찰가", result: "낙찰", won_by_us: null, hammer_manwon: 1500 };
+    const r = await target(inquiry({ text: "kia sportage", makes: ["kia"], models: ["sportage"] }), ctx, { search: w.search, embedder: w.embedder }, NOW, cfg);
+    expect(r.warnings.map((x) => x.code)).toContain("ENCODER_VERSION_DIFF");
+    expect(r.excluded).toContainEqual({ lot_key: hammered.lot_key, reason: "WON_BY_US_UNKNOWN" });
+    expect(r.lots.map((l) => l.lot_key)).not.toContain(hammered.lot_key);
+  });
+
+  it("reranks with the customer preference, learned affinity and feedback boosts", async () => {
+    const { w, ctx } = await ctxFor();
+    const q = inquiry({ text: "SUV diesel", fuels: ["diesel"] });
+    const base = await target(q, ctx, { search: w.search, embedder: w.embedder, lots: w.lotSource }, NOW, cfg);
+    const last = base.lots.at(-1)!;
+    const boosted = await target(q, { ...ctx, lotBoost: { [last.lot_key]: 0.5 } }, { search: w.search, embedder: w.embedder, lots: w.lotSource }, NOW, cfg);
+    expect(boosted.lots[0]!.lot_key).toBe(last.lot_key);
+    expect(boosted.lots[0]!.reasons.join(" ")).toMatch(/feedback boost \+0\.50/);
+    expect(base.lots.some((l) => l.profile_similarity !== 0)).toBe(true);
+  });
+});
+
+describe("METHOD 4 - feedback", () => {
+  it("moves the preference, learns affinity and boosts per lot", async () => {
+    const { w, profiles } = await profilesFor();
+    const { clusters } = clusterProfiles(profiles, cfg);
+    const state = emptyState();
+    state.release_id = FIXTURE_RELEASE.release_id;
+    state.customer_clusters = clusters;
+    state.profiles = Object.fromEntries([...profiles.values()].map(({ preference: _p, ...m }) => [m.customer_id, m]));
+    const p: CustomerProfile = profiles.get("C003")!;
+    const lot = w.lots.find((l) => l.listing.model === "palisade") ?? w.lots[0]!;
+    const before = referenceScore(lot.vector!, p.preference!, WEIGHT_PROFILES.search);
+    const e = FeedbackEvent.parse({ event_id: "E1", customer_id: "C003", outcome: "purchased", lot_key: lot.lot_key, created_at: NOW });
+    const { changes, preference } = applyFeedback(e, state, p.preference, lot, cfg);
+    expect(referenceScore(lot.vector!, preference!, WEIGHT_PROFILES.search)).toBeGreaterThan(before);
+    expect(changes.affinity!.key).toBe(`${p.cluster_id}:${lot.path!.d}`);
+    expect(changes.affinity!.to).toBeCloseTo(0.3, 6);
+    expect(changes.lot_boost!.to).toBeCloseTo(0.15, 6);
+    expect(state.counters.feedback_since_profiling).toBe(1);
+    const reject = FeedbackEvent.parse({ event_id: "E2", customer_id: "C003", outcome: "rejected", lot_key: lot.lot_key, created_at: NOW });
+    expect(applyFeedback(reject, state, preference, lot, cfg).changes.lot_boost!.to).toBeLessThan(0.15);
+  });
+
+  it("asks for re-profiling when the encoder release changes", () => {
+    const state = emptyState();
+    state.release_id = "vr-6.0.0-e1";
+    state.customer_clusters = [{ cluster_id: 0 } as never];
+    state.vehicle_clusters = [{ node_id: "D:x" } as never];
+    expect(needsRecluster(state, "vr-6.0.0-e1").needed).toBe(false);
+    const r = needsRecluster(state, "vr-6.0.0-e2");
+    expect(r.needed).toBe(true);
+    expect(r.reasons[0]).toMatch(/release changed/);
+  });
+});

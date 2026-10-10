@@ -1,0 +1,239 @@
+/**
+ * CRMAgent - METHOD 1-4 on v6 inputs over PostgreSQL (PRD §3 R6, Q23).
+ *
+ *   profile()  METHOD 1  customer preferences (release-tagged) + customer clusters
+ *   analyze()  vehicle clusters = v6 D nodes of the lots the CRM knows
+ *   match()    METHOD 2  customer clusters × D nodes
+ *   target()   METHOD 3  inquiry -> X2/X3 -> picks -> dispatches + outbox (one transaction)
+ *   feedback() METHOD 4  outcome -> preference, affinity, lot boost
+ *   report()   METHOD 4  metrics and re-profiling triggers
+ *   runCycle() re-profile when due, target new inquiries, report
+ */
+import { AgentConfig, FeedbackEvent, type FeedbackEventInput, type Inquiry } from "@crm/contracts";
+import type { EmbedderClient } from "@crm/encoding";
+import { CrmRepository } from "../storage/repository.js";
+import type { Db } from "../storage/db.js";
+import { SettingsStore } from "../storage/settings.js";
+import { CUSTOMER_BLOCK_VERSION } from "./customer-block.js";
+import { applyFeedback, feedbackReport, needsRecluster, type FeedbackChanges, type FeedbackReport } from "./feedback.js";
+import { matchClusters, type MatchReport } from "./matching.js";
+import type { LotRecord, LotSource, SearchClient } from "./ports.js";
+import { buildProfiles, clusterProfiles, lotKeyOf, type CustomerCluster, type CustomerProfile } from "./profiling.js";
+import { bump, emptyState, stateFromJson, stateToJson, type AgentState, type ProfileMeta } from "./state.js";
+import { queryText, target, type TargetingResult } from "./targeting.js";
+import { buildVehicleClusters, type VehicleCluster } from "./vehicle-clusters.js";
+
+const STATE_KEY = "agent_state";
+
+export interface CRMAgentDeps {
+  db: Db;
+  lots: LotSource;
+  search: SearchClient;
+  embedder: EmbedderClient;
+  now?: () => string;
+}
+
+export interface CycleReport {
+  reprofiled: boolean;
+  reasons: string[];
+  targeted: Array<{ inquiry_id: string; lots: number; dispatches: number; queued: number; relaxed: boolean }>;
+  report: FeedbackReport;
+}
+
+export class CRMAgent {
+  readonly repo: CrmRepository;
+  readonly settings: SettingsStore;
+  private readonly now: () => string;
+  private embedCache = new Map<string, Float32Array>();
+
+  constructor(private readonly deps: CRMAgentDeps) {
+    this.repo = new CrmRepository(deps.db);
+    this.settings = new SettingsStore(deps.db, "crm");
+    this.now = deps.now ?? (() => new Date().toISOString());
+  }
+
+  /** Config as stored now - the admin screen's markup applies from the next run. */
+  config(): Promise<AgentConfig> {
+    return this.settings.loadConfig();
+  }
+
+  async state(): Promise<AgentState> {
+    return stateFromJson(await this.repo.getState(STATE_KEY));
+  }
+
+  private saveState(s: AgentState): Promise<void> {
+    return this.repo.putState(STATE_KEY, stateToJson(s));
+  }
+
+  async releaseId(): Promise<string> {
+    return (await this.deps.embedder.release()).release_id;
+  }
+
+  private async embed(texts: string[]): Promise<Float32Array[]> {
+    const missing = [...new Set(texts.filter((t) => !this.embedCache.has(t)))];
+    if (missing.length) {
+      const vecs = await this.deps.embedder.embedQueries(missing);
+      missing.forEach((t, i) => this.embedCache.set(t, vecs[i]!));
+    }
+    return texts.map((t) => this.embedCache.get(t)!);
+  }
+
+  private async lotsByKey(releaseId: string, keys: Iterable<string>): Promise<Map<string, LotRecord>> {
+    const unique = [...new Set(keys)];
+    const out = new Map<string, LotRecord>();
+    for (let i = 0; i < unique.length; i += 500) {
+      for (const lot of await this.deps.lots.getLots(releaseId, unique.slice(i, i + 500))) out.set(lot.lot_key, lot);
+    }
+    return out;
+  }
+
+  /** METHOD 1: preferences in the active release's space, customer blocks, customer clusters. */
+  async profile(): Promise<{ profiles: number; clusters: CustomerCluster[]; silhouette: number | null }> {
+    const cfg = await this.config();
+    const now = this.now();
+    const releaseId = await this.releaseId();
+    const [customers, inquiries, purchases, feedback] = await Promise.all([this.repo.listCustomers(), this.repo.listAllInquiries(), this.repo.listPurchases(), this.repo.listAllFeedback()]);
+    const lotKeys = [...purchases, ...feedback].map(lotKeyOf).filter((k): k is string => k !== null);
+    const lots = await this.lotsByKey(releaseId, lotKeys);
+    const withText = inquiries.map((q) => ({ q, text: queryText(q) })).filter((x) => x.text);
+    const ts = await this.embed(withText.map((x) => x.text));
+    const inquiryT = new Map(withText.map((x, i) => [x.q.inquiry_id, ts[i]!]));
+    const profiles = buildProfiles({ customers, inquiries, purchases, feedback, lots, inquiryT, releaseId, now }, cfg);
+    const { clusters, silhouette } = clusterProfiles(profiles, cfg);
+    for (const p of profiles.values()) {
+      if (p.preference) await this.repo.putCustomerVector({ customer_id: p.customer_id, release_id: releaseId, kind: "preference", vector: Array.from(p.preference), n_inputs: p.n_inputs });
+      await this.repo.putCustomerBlock(p.customer_id, CUSTOMER_BLOCK_VERSION, p.block);
+    }
+    const state = await this.state();
+    state.release_id = releaseId;
+    state.profiles = Object.fromEntries([...profiles.values()].map(({ preference: _p, ...meta }) => [meta.customer_id, meta]));
+    state.customer_clusters = clusters;
+    state.silhouette = silhouette;
+    state.profiled_at = now;
+    state.counters.feedback_since_profiling = 0;
+    await this.saveState(state);
+    return { profiles: profiles.size, clusters, silhouette };
+  }
+
+  /** Vehicle clusters = D nodes of the lots the CRM has seen (X3 results, purchases, feedback). */
+  async analyze(): Promise<VehicleCluster[]> {
+    const cfg = await this.config();
+    const releaseId = await this.releaseId();
+    const [known, purchases, feedback] = await Promise.all([this.repo.listLots(), this.repo.listPurchases(), this.repo.listAllFeedback()]);
+    const keys = [...known.map((v) => v.lot_key ?? null), ...purchases.map(lotKeyOf), ...feedback.map(lotKeyOf)].filter((k): k is string => k !== null);
+    const lots = await this.lotsByKey(releaseId, keys);
+    const clusters = buildVehicleClusters([...lots.values()], cfg);
+    const state = await this.state();
+    state.vehicle_clusters = clusters;
+    state.analyzed_at = this.now();
+    state.counters.new_lots_since_analysis = 0;
+    await this.saveState(state);
+    return clusters;
+  }
+
+  /** METHOD 2. */
+  async match(): Promise<MatchReport> {
+    const cfg = await this.config();
+    const state = await this.state();
+    state.match = matchClusters(state.customer_clusters, state.vehicle_clusters, state.affinity, this.now(), cfg);
+    await this.saveState(state);
+    return state.match;
+  }
+
+  private async profilesWithVectors(state: AgentState, releaseId: string): Promise<Map<string, CustomerProfile>> {
+    const vectors = new Map((await this.repo.listCustomerVectors(releaseId)).map((v) => [v.customer_id, Float64Array.from(v.vector)]));
+    const usable = state.release_id === releaseId; // never mix releases (§3 R4)
+    return new Map(Object.values(state.profiles).map((m: ProfileMeta) => [m.customer_id, { ...m, preference: usable ? vectors.get(m.customer_id) ?? null : null }]));
+  }
+
+  /** METHOD 3 for one inquiry; stores the result, the dispatches and their outbox messages. */
+  async target(inquiryOrId: Inquiry | string): Promise<TargetingResult> {
+    const cfg = await this.config();
+    const inquiry = typeof inquiryOrId === "string" ? await this.repo.getInquiry(inquiryOrId) : inquiryOrId;
+    if (!inquiry) throw new Error(`inquiry ${String(inquiryOrId)} not found`);
+    const releaseId = await this.releaseId();
+    const state = await this.state();
+    const customers = new Map((await this.repo.listCustomers()).map((c) => [c.customer_id, c]));
+    const result = await target(
+      inquiry,
+      {
+        customers,
+        profiles: await this.profilesWithVectors(state, releaseId),
+        customerClusters: state.release_id === releaseId ? state.customer_clusters : [],
+        affinity: state.affinity,
+        lotBoost: state.lot_boost,
+        lastInbound: await this.repo.lastInbound(),
+      },
+      { search: this.deps.search, embedder: this.deps.embedder, lots: this.deps.lots },
+      this.now(),
+      cfg,
+    );
+    const knownBefore = new Set((await this.repo.listLots()).map((v) => v.vehicle_id));
+    await this.deps.db.transaction(async (tx) => {
+      for (const v of result.vehicles) await this.repo.upsertLot(v, tx);
+      await this.repo.saveSearch(result, tx);
+    });
+    for (const d of result.dispatches) {
+      await this.repo.recordDispatch({ ...d }, [{ message_id: d.dispatch_id, exchange: "crm.dispatch", routing_key: `dispatch.${d.channel}`, payload: { dispatch_id: d.dispatch_id } }]);
+    }
+    bump(state, "new_lots_since_analysis", result.vehicles.filter((v) => !knownBefore.has(v.vehicle_id)).length);
+    bump(state, "searches");
+    await this.saveState(state);
+    return result;
+  }
+
+  /** METHOD 4: store the outcome and apply it. */
+  async feedback(input: FeedbackEventInput): Promise<FeedbackChanges> {
+    const cfg = await this.config();
+    const event = FeedbackEvent.parse(input);
+    await this.repo.addFeedback(event);
+    const releaseId = await this.releaseId();
+    const state = await this.state();
+    const key = lotKeyOf(event);
+    const lot = key ? (await this.lotsByKey(releaseId, [key])).get(key) ?? null : null;
+    const current = state.release_id === releaseId ? await this.repo.getCustomerVector(event.customer_id, releaseId) : null;
+    const { changes, preference } = applyFeedback(event, state, current ? Float64Array.from(current.vector) : null, lot, cfg);
+    if (preference) {
+      await this.repo.putCustomerVector({ customer_id: event.customer_id, release_id: releaseId, kind: "preference", vector: Array.from(preference), n_inputs: (current?.n_inputs ?? 0) + 1 });
+    }
+    if (event.outcome === "purchased" && key) await this.repo.setLotStatus(key, "sold");
+    await this.saveState(state);
+    return changes;
+  }
+
+  /** METHOD 4 report. */
+  async report(): Promise<FeedbackReport> {
+    const cfg = await this.config();
+    const state = await this.state();
+    const [events, dispatches, lots] = await Promise.all([this.repo.listAllFeedback(), this.repo.listDispatches(), this.repo.listLots()]);
+    const lotNode = new Map(lots.filter((v) => v.node_ids?.d).map((v) => [v.vehicle_id, v.node_ids!.d!]));
+    for (const c of state.vehicle_clusters) for (const k of c.member_lot_keys) lotNode.set(k, c.node_id);
+    const plans = dispatches.map((d) => ({ recipient_ids: (d.recipient_ids as string[]) ?? [], lot_keys: (d.lot_keys as string[]) ?? [] }));
+    return feedbackReport(events, state, plans, lotNode, await this.releaseId(), this.now(), cfg);
+  }
+
+  /** Re-profile / re-analyse / re-match when due, then target every new inquiry. */
+  async runCycle(): Promise<CycleReport> {
+    const state = await this.state();
+    const { needed, reasons } = needsRecluster(state, await this.releaseId(), await this.config());
+    if (needed) {
+      await this.profile();
+      await this.analyze();
+      await this.match();
+    }
+    const targeted: CycleReport["targeted"] = [];
+    for (const q of (await this.repo.listAllInquiries()).filter((x) => x.status === "new")) {
+      const r = await this.target(q);
+      await this.repo.setInquiryStatus(q.inquiry_id, "processed");
+      targeted.push({ inquiry_id: q.inquiry_id, lots: r.lots.length, dispatches: r.dispatches.length, queued: r.queued_for_sales.length, relaxed: r.relaxed });
+    }
+    if (needed || targeted.length) {
+      // lots seen while targeting join the D-node clusters
+      await this.analyze();
+      await this.match();
+    }
+    return { reprofiled: needed, reasons, targeted, report: await this.report() };
+  }
+}
+
+export { emptyState };

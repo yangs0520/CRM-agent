@@ -18,7 +18,7 @@ describe("migrations", () => {
   it("apply once and are recorded", async () => {
     expect(await migrate(db)).toEqual([]);
     const { rows } = await db.query<{ version: string }>("SELECT version FROM crm_schema_migrations");
-    expect(rows.map((r) => r.version)).toEqual(["001_init"]);
+    expect(rows.map((r) => r.version)).toEqual(["001_init", "002_methods"]);
     const ext = await db.query("SELECT 1 FROM pg_extension WHERE extname = 'vector'");
     expect(ext.rows).toHaveLength(1);
   });
@@ -107,12 +107,12 @@ describe("repository", () => {
     const repo = new CrmRepository(db);
     await repo.upsertCustomer(customer);
     const v = Array.from({ length: 576 }, (_, i) => (i % 7) / 8);
-    await repo.putCustomerVector({ customer_id: "C1", release_id: "r2026.10.1", kind: "preference", vector: v, n_lots: 3 });
+    await repo.putCustomerVector({ customer_id: "C1", release_id: "r2026.10.1", kind: "preference", vector: v, n_inputs: 3 });
     expect((await repo.getCustomerVector("C1", "r2026.10.1"))?.vector).toEqual(v);
     expect(await repo.getCustomerVector("C1", "r2026.11.1")).toBeNull();
     expect(await repo.customersWithoutVector("r2026.11.1")).toEqual(["C1"]);
-    await expect(repo.putCustomerVector({ customer_id: "C1", release_id: "r", kind: "preference", vector: [1, 2], n_lots: 1 })).rejects.toThrow(/576/);
-    await expect(repo.putCustomerVector({ customer_id: "C1", release_id: "", kind: "preference", vector: v, n_lots: 1 })).rejects.toThrow(/release_id/);
+    await expect(repo.putCustomerVector({ customer_id: "C1", release_id: "r", kind: "preference", vector: [1, 2], n_inputs: 1 })).rejects.toThrow(/576/);
+    await expect(repo.putCustomerVector({ customer_id: "C1", release_id: "", kind: "preference", vector: v, n_inputs: 1 })).rejects.toThrow(/release_id/);
     await repo.putCustomerBlock("C1", "cb1", [0.5, 1, 0]);
     expect(await repo.getCustomerBlock("C1", "cb1")).toEqual([0.5, 1, 0]);
   });

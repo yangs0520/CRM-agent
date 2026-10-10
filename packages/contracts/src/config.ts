@@ -1,7 +1,6 @@
 /**
- * Agent configuration (the subset ported so far). Defaults and bounds match the
- * Python reference (crm_agent/models.py AgentConfig); the admin screen and
- * every reader validate against the same schema.
+ * Agent configuration. The admin screen and every reader validate against the same
+ * schema; METHOD 1-4 settings follow PRD §3 R6 (v6 inputs).
  */
 import { z } from "zod";
 
@@ -13,6 +12,41 @@ export const OFFER_MARKUP_MAX = 3.0;
 export const ADMIN_SETTINGS = ["offer_markup"] as const;
 
 export const AgentConfig = z.object({
+  // METHOD 1 - profiling and customer clusters (PRD §3 R6)
+  customer_k: z.number().int().positive().nullable().default(null),
+  k_min: z.number().int().positive().default(2),
+  k_max: z.number().int().positive().default(8),
+  seed: z.number().int().default(42),
+  recency_half_life_days: z.number().nonnegative().default(90),
+  inquiry_weight: z.number().default(1.0),
+  purchase_weight: z.number().default(2.5),
+  /** Weight of the customer block next to the weighted 576 preference when clustering customers. */
+  customer_block_weight: z.number().nonnegative().default(0.5),
+  /** Weight profile of the weighted space used for customer clusters and matching. */
+  weight_profile: z.enum(["search", "value", "condition", "buyer_text"]).default("search"),
+  // METHOD 2 - matching
+  affinity_lambda: z.number().default(0.5),
+  // METHOD 3 - targeting
+  profile_blend: z.number().min(0).max(1).default(0.3),
+  /** X2 asks for top_vehicles × this many results, so the CRM's own checks still leave enough. */
+  search_k_factor: z.number().int().positive().default(3),
+  broadcast_to_cluster: z.boolean().default(true),
+  broadcast_min_similarity: z.number().default(0.5),
+  max_broadcast_recipients: z.number().int().positive().default(20),
+  /** Channel keys with a registered adapter (PRD FR-1.5); anything else goes to the sales queue. */
+  channels: z.array(z.string()).default(["whatsapp", "messenger", "instagram", "webform"]),
+  /** Free-form messages only inside this window after the customer's last message (FR-6.10). */
+  channel_window_hours: z.number().positive().default(24),
+  // METHOD 4 - feedback
+  feedback_lr: z.number().default(0.2),
+  affinity_beta: z.number().min(0).max(1).default(0.3),
+  recluster_new_lot_threshold: z.number().int().positive().default(50),
+  recluster_feedback_threshold: z.number().int().positive().default(100),
+  // Vector Book (주요 메서드 1·2)
+  book_group_min_similarity: z.number().default(0.6),
+  book_group_min_blocks: z.number().int().positive().default(2),
+  book_group_max_blocks: z.number().int().positive().default(20),
+  book_representatives: z.number().int().positive().default(3),
   budget_tolerance: z.number().default(0.1),
   year_tolerance: z.number().int().default(1),
   mileage_tolerance: z.number().default(0.15),
