@@ -28,14 +28,30 @@ const VIN = new RegExp(
   "giu",
 );
 const PLATE = new RegExp(String.raw`(?<!${D})(?:(?:${PLATE_REGIONS})${S}?${D}{1,2}|${D}{2,3})${S}?[${PLATE_SYLLABLES}]${S}?${D}{4}(?!${D})`, "gu");
-const PHONE_NUMBER = String.raw`\+?\(?${D}{1,4}\)?(?:${SEP}?${D}{2,5}){1,5}(?!${D})`;
-const PHONE_LABELS = ["tel", "phone", "mobile", "cell", "whatsapp", "viber", "telegram"].map(ci).join("|");
+/** A model year written after the number ("010-1234-5678 2020년식", "tel ... 2019 Sorento") is not a digit group of it. */
+const NOT_YEAR_GROUP = String.raw`(?!${S}\(?(?:19|20)${D}{2}\)?(?:년|${S}+\p{L}))`;
+const PHONE_NUMBER = String.raw`\+?\(?${D}{1,4}\)?(?:${NOT_YEAR_GROUP}${SEP}?\(?${D}{2,5}\)?){1,5}(?!${D})`;
+/** A Cyrillic literal in either case (pyre's ci covers ASCII letters only). */
+const ciCyrillic = (w: string) => [...w].map((ch) => `[${ch.toUpperCase()}${ch}]`).join("");
+const PHONE_LABELS = [
+  ...["tel", "phone", "mobile", "cell", "whatsapp", "viber", "telegram", "wa"].map(ci),
+  ...["тел", "телефон", "моб", "сот", "звоните", "ватсап", "вотсап", "вайбер", "телеграм"].map(ciCyrillic),
+].join("|");
 const PHONE_LABELLED = new RegExp(
-  String.raw`(?<label>(?<!${W})(?:${PHONE_LABELS})(?!${W})|전화(?:번호)?|연락처|핸드폰|휴대폰)${S}*[:：]?${S}*${PHONE_NUMBER}`,
+  String.raw`(?<label>(?<!${W})(?:${PHONE_LABELS})(?!${W})|전화(?:번호)?|연락처|핸드폰|휴대폰)${S}*\.?${S}*[:：]?${S}*${PHONE_NUMBER}`,
   "gu",
 );
 const PHONE_INTL = new RegExp(String.raw`(?<![\p{L}\p{N}_+])\+${D}{1,3}${SEP}?\(?${D}{1,4}\)?(?:${SEP}?${D}{2,4}){2,4}(?!${D})`, "gu");
 const PHONE_KR = new RegExp(String.raw`(?<![${D},.])0${D}{1,2}${SEP}?${D}{3,4}${SEP}?${D}{4}(?![${D},])`, "gu");
+/**
+ * Kazakh / Russian numbers without "+": trunk 7 or 8, a 3-digit code (in brackets or not), then
+ * 3-2-2 digits ("8 (701) 123-45-67", "87012345678"). Uzbek and Kyrgyz local numbers have no such
+ * shape and are caught only after a label.
+ */
+const PHONE_CIS = new RegExp(
+  String.raw`(?<![${D},.])[78]${SEP}?(?:\(${D}{3}\)|${D}{3})${SEP}?${D}{3}${SEP}?${D}{2}${SEP}?${D}{2}(?!${D})`,
+  "gu",
+);
 /** One Hangul name (2-5 syllables) or up to three capitalised Latin words - case-sensitive on purpose. */
 const NAME_VALUE = String.raw`(?:[가-힣]{2,5}|[A-Z][A-Za-z.'\-]*(?:[ \t]+[A-Z][A-Za-z.'\-]*){0,2})`;
 const OWNER_LABELLED = new RegExp(String.raw`(?<label>소유자|차주|명의자|성명|${word("owner")})${S}*[:：]${S}*${NAME_VALUE}`, "gu");
@@ -72,7 +88,19 @@ export function redactPii(text: string): Redaction {
   s = sub("phone", PHONE_LABELLED, (_m, g) => `${g.label}: [PHONE]`, s);
   s = sub("phone", PHONE_INTL, () => "[PHONE]", s);
   s = sub("phone", PHONE_KR, () => "[PHONE]", s);
+  s = sub("phone", PHONE_CIS, () => "[PHONE]", s);
   s = sub("name", OWNER_LABELLED, (_m, g) => `${g.label}: [NAME]`, s);
   s = sub("name", NAME_LABELLED, (_m, g) => `${g.pre}${g.label}: [NAME]`, s);
   return { text: s, counts };
+}
+
+/**
+ * `text` with e-mail addresses and phone numbers blanked, one space per UTF-16 unit, so the rule
+ * parser never reads a year, an amount or a qualifier ("+") out of them. Labelled numbers and card
+ * numbers are left alone: those patterns also take a year written right after them.
+ */
+export function blankPii(text: string): string {
+  let s = text;
+  for (const pattern of [EMAIL, PHONE_INTL, PHONE_KR, PHONE_CIS]) s = s.replace(pattern, (m) => " ".repeat(m.length));
+  return s;
 }

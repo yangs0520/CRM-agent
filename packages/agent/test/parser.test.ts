@@ -139,6 +139,19 @@ describe("rule parser number tables (PRD §3 D8)", () => {
     expect(parse("2000만원 이하, 2018년식 이상")).toMatchObject({ year_min: 2018, year_max: null, budget_max: 20_000_000 });
   });
 
+  it("never reads a year or a qualifier out of an e-mail address or a phone number", () => {
+    expect(parse("아이오닉5 찾습니다. 연락처 010-2015-7788")).toMatchObject({ year_min: null, year_max: null });
+    expect(parse("Tucson 2021, WhatsApp +82 10 2023 4567")).toMatchObject({ year_min: 2021, year_max: 2021 });
+    expect(parse("Hyundai Tucson 2019, contact +20 10 2013 4455")).toMatchObject({ year_min: 2019, year_max: 2019 });
+    expect(parse("Need Kia EV6 2022, email ivan2019@mail.ru")).toMatchObject({ year_min: 2022, year_max: 2022 });
+    expect(parse("whatsapp +7 701 234 5678 Sorento 2019")).toMatchObject({ year_min: 2019, year_max: 2019 }); // "+" is no "or newer"
+    expect(parse("Sorento 2018, call 8 701 234 2019")).toMatchObject({ year_min: 2018, year_max: 2018 });
+    expect(parse("연락처 010-1234-5678 2020년식 쏘렌토")).toMatchObject({ year_min: 2020, year_max: 2020 });
+    expect(parse("Sorento 2019 2020 2021 2022")).toMatchObject({ year_min: 2019, year_max: 2022 });
+    const text = "Sorento 2019, ivan@mail.ru";
+    expect(parse(text).text).toBe(text);
+  });
+
   it("filters digit-group separators so mileage is never read as 0", () => {
     expect(parse("Sorento 150\u066c000 km").mileage_max).toBe(150_000); // Arabic thousands separator
     expect(parse("Sorento 150\uff0c000km").mileage_max).toBe(150_000); // full-width comma

@@ -7,11 +7,14 @@
  * a model year ("2000만원" is a budget, not a year). Digit-group separators people
  * type (Arabic ٬, full-width ，, apostrophe, thin / no-break spaces) are mapped to ","
  * first, and a number is never read from the middle of another number, so
- * "150٬000 km" is 150,000 km - not 0. Regex classes keep the CPython semantics the
- * parser was specified with (../pyre.ts); positions count code points.
+ * "150٬000 km" is 150,000 km - not 0. E-mail addresses and phone numbers are blanked before
+ * any table reads the text, so "ivan2019@mail.ru" or "010-2015-7788" holds no year. Regex
+ * classes keep the CPython semantics the parser was specified with (../pyre.ts); positions
+ * count code points.
  */
 import { randomBytes } from "node:crypto";
 import { Inquiry, type InquiryInput } from "@crm/contracts";
+import { blankPii } from "../privacy.js";
 import { ci, D, escapeRegExp, LOWER_AZ_I, pyStrip, S } from "../pyre.js";
 import { normalizeDigits, toCodePointUnits } from "../text.js";
 import {
@@ -103,7 +106,8 @@ export function newId(prefix: string): string {
 
 export class RuleBasedInquiryParser {
   parse(text: string, customerId: string, opts: ParseOptions = {}): Inquiry {
-    const low = normalizeNumberSeparators(toCodePointUnits(text.toLowerCase()));
+    // contact details are blanked here only; data.text keeps the original
+    const low = normalizeNumberSeparators(toCodePointUnits(blankPii(text).toLowerCase()));
     const currency = opts.currency ?? "KRW";
     // everyday words hiding a model or transmission alias (그레이, 굿모닝, 자동차, "god's grace") are blanked
     // for those two tables only, so 전기자동차 still reads as electric
