@@ -19,6 +19,7 @@ const quiet = { info: () => {}, warn: () => {} };
 const extraction = {
   makes: ["Kia"], models: ["Sorento"], year_min: 2019, year_max: null, budget_min: null, budget_max: 25_000_000,
   currency: "krw", mileage_max_km: 100_000, fuels: ["Diesel"], transmissions: [], body_types: ["SUV"], quantity: null, destination_country: "KZ",
+  colors: null, colors_excluded: null, options: null, seats: null, accident: null,
 };
 
 function fakeClient(response: object): MessagesParseClient & { calls: Array<Record<string, unknown>> } {
@@ -61,6 +62,34 @@ describe("Claude parser", () => {
     expect(q.source).toBe("rules");
     expect(q.budget_max).toBe(20_000_000);
     expect(warn).toHaveBeenCalledOnce();
+  });
+
+  it("maps the R3 conditions to codes, drops out-of-range values and leaves unstated ones absent", async () => {
+    const stated = {
+      ...extraction,
+      colors: [{ group: "CG_WHITE", need: "must", term: "흰색" }, { group: "CG_WHITE", need: "must", term: "화이트" }],
+      colors_excluded: ["CG_CHROMATIC"],
+      options: [{ option: "sunroof", need: "must", term: "썬루프" }, { option: "navigation", need: "prefer", term: "네비" }],
+      seats: { values: [7, 99], min: 1, max: null },
+      accident: { policy: "paint_max", n: 2, flood_free: true, term: "도장 2판" },
+    };
+    const parse = async (out: object) => new ClaudeInquiryParser({ client: fakeClient({ stop_reason: "end_turn", parsed_output: out }), logger: quiet }).parse("x", "C1");
+    expect(await parse(stated)).toMatchObject({
+      colors: [{ group: "CG_WHITE", need: "must", term: "흰색" }],
+      colors_excluded: ["CG_CHROMATIC"],
+      options: [{ any_of: ["OP_SUNROOF", "OP_PANORAMA"], need: "must", term: "썬루프" }, { any_of: ["OP_NAVI"], need: "prefer", term: "네비" }],
+      seats: { values: [7] },
+      accident: { policy: "paint_max", n: 2, flood_free: true, term: "도장 2판" },
+    });
+    // a counted policy without a usable count is dropped; an uncounted one drops n
+    expect((await parse({ ...stated, accident: { policy: "paint_max", n: 40, flood_free: null, term: "x" } })).accident).toBeUndefined();
+    expect((await parse({ ...stated, accident: { policy: "no_accident", n: 3, flood_free: false, term: "무사고" } })).accident).toEqual({ policy: "no_accident", term: "무사고" });
+    const none = await parse(extraction);
+    for (const k of ["colors", "colors_excluded", "options", "seats", "accident"]) expect(none, k).not.toHaveProperty(k);
+    const client = fakeClient({ stop_reason: "end_turn", parsed_output: extraction });
+    await new ClaudeInquiryParser({ client, logger: quiet }).parse("x", "C1");
+    const out = client.calls[0]!.output_config as { format: { schema: { properties: object } } };
+    expect(Object.keys(out.format.schema.properties)).toEqual(expect.arrayContaining(["colors", "colors_excluded", "options", "seats", "accident"]));
   });
 
   it("facade prefers Claude when available", async () => {
@@ -529,5 +558,138 @@ describe("rule parser aliases", () => {
     expect(parse("Chad writing from Lagos, need a Corolla").destination_country).toBe("NG");
     expect(parse("Sobre el tema del flete, Kia Sorento 2018").destination_country).toBeNull();
     expect(parse("Need Sportage 2020, our yard is in Osorno, Los Lagos, Chile").destination_country).toBe("CL");
+  });
+});
+
+describe("rule parser conditions (R3: colour, options, seats, accident)", () => {
+  const p = new RuleBasedInquiryParser();
+  const parse = (t: string) => p.parse(t, "C1", { inquiry_id: "Q1", now: "2026-10-09T10:00:00Z" });
+  const groups = (t: string) => (parse(t).colors ?? []).map((c) => c.group);
+
+  it("reads colour groups from the text itself, not from the model-blanked copy", () => {
+    expect(parse("쏘렌토 MQ4 그레이 2021년 이상")).toMatchObject({ models: ["sorento"], colors: [{ group: "CG_GRAYSILVER", need: "prefer", term: "그레이" }] });
+    expect(parse("그레이스 승합").colors).toBeUndefined(); // the Hyundai Grace, not grey
+    expect(groups("하얀 그랜저, silver or gray K5")).toEqual(["CG_WHITE", "CG_GRAYSILVER"]);
+    expect(groups("Нужен белый Sorento или чёрная K5")).toEqual(["CG_WHITE", "CG_BLACK"]);
+  });
+
+  it("lets a hue beat its pearl finish; a finish alone is white", () => {
+    expect(groups("오로라블랙펄 그랜저")).toEqual(["CG_BLACK"]);
+    expect(groups("블랙 펄 K8")).toEqual(["CG_BLACK"]);
+    expect(groups("스노우화이트펄 쏘렌토")).toEqual(["CG_WHITE"]);
+    expect(groups("펄 블루 아반떼")).toEqual(["CG_CHROMATIC"]);
+    expect(groups("크림슨레드 스포티지")).toEqual(["CG_CHROMATIC"]); // not white through 크림
+    expect(groups("진주색 K5")).toEqual(["CG_WHITE"]);
+    expect(groups("pearl Sonata")).toEqual(["CG_WHITE"]);
+    expect(groups("black pearl Grandeur")).toEqual(["CG_BLACK"]);
+  });
+
+  it("never reads a single-syllable hue, 자주 or a colour inside another word", () => {
+    for (const t of [
+      "주행 적은 차 2500만 이하, 회사 차량, 금액 맞춰주세요, 청소 필요 없음, 백만 km 아님, 자주 연락 주세요",
+      "블랙박스 있는 차, 블루투스, 블루링크, 블루핸즈, 레드캡, 그린카, 블랙에디션",
+      "black box and bluetooth, blue link, Chevrolet Silverado, green card holder",
+      "같은색으로 2대, 짙은색 선호 안함, 밝은색",
+      "reduced price, redeem, Goldman, oranges",
+      "серийный номер, серия",
+    ]) {
+      expect(parse(t).colors, t).toBeUndefined();
+      expect(parse(t).colors_excluded, t).toBeUndefined();
+    }
+  });
+
+  it("makes a colour a filter with 만 / only, excludes one with 말고 / no / кроме, and keeps an OR-list", () => {
+    expect(parse("흰색만 원합니다 쏘렌토").colors).toEqual([{ group: "CG_WHITE", need: "must", term: "흰색" }]);
+    expect(parse("white only Sonata").colors).toEqual([{ group: "CG_WHITE", need: "must", term: "white" }]);
+    expect(parse("Tucson, only black").colors).toEqual([{ group: "CG_BLACK", need: "must", term: "black" }]);
+    expect(parse("흰색이나 검정색만").colors).toEqual([
+      { group: "CG_WHITE", need: "must", term: "흰색" },
+      { group: "CG_BLACK", need: "must", term: "검정색" },
+    ]);
+    expect(parse("흰색 또는 검정 선호").colors?.map((c) => c.need)).toEqual(["prefer", "prefer"]);
+    expect(parse("흰색 말고 검정이나 회색")).toMatchObject({ colors_excluded: ["CG_WHITE"], colors: [{ group: "CG_BLACK" }, { group: "CG_GRAYSILVER" }] });
+    expect(parse("no red cars please, Tucson")).toMatchObject({ colors_excluded: ["CG_CHROMATIC"] });
+    expect(parse("no red cars please, Tucson").colors).toBeUndefined();
+    expect(parse("Sorento любого цвета кроме белого").colors_excluded).toEqual(["CG_WHITE"]);
+  });
+
+  it("reads options with their codebook codes; panorama is never also a plain sunroof", () => {
+    expect(parse("쏘렌토 썬루프").options).toEqual([{ any_of: ["OP_SUNROOF", "OP_PANORAMA"], need: "prefer", term: "썬루프" }]);
+    expect(parse("파노라마 썬루프 쏘렌토").options).toEqual([{ any_of: ["OP_PANORAMA"], need: "prefer", term: "파노라마 썬루프" }]);
+    expect(parse("Tucson with panoramic roof, keyless go, sat nav").options?.map((o) => o.any_of)).toEqual([["OP_PANORAMA"], ["OP_SMART_KEY"], ["OP_NAVI"]]);
+    expect(parse("Sorento navy blue").options).toBeUndefined(); // navy is no nav
+    expect(parse("Sorento navy blue").colors?.map((c) => c.group)).toEqual(["CG_CHROMATIC"]);
+    expect(parse("Нужен Sorento с панорамой и навигацией").options?.map((o) => o.any_of)).toEqual([["OP_PANORAMA"], ["OP_NAVI"]]);
+  });
+
+  it("reads must / prefer / dropped need words for options", () => {
+    expect(parse("썬루프 필수, 네비 있으면 좋고").options?.map((o) => [o.any_of[0], o.need])).toEqual([["OP_SUNROOF", "must"], ["OP_NAVI", "prefer"]]);
+    expect(parse("스마트키, 네비 필수").options?.map((o) => o.need)).toEqual(["must", "must"]);
+    expect(parse("스마트키 꼭 있어야 함").options?.[0]?.need).toBe("must");
+    expect(parse("must have sunroof").options?.[0]?.need).toBe("must");
+    expect(parse("need sunroof and navigation").options?.map((o) => o.need)).toEqual(["must", "must"]);
+    expect(parse("Need Sorento 2019 with sunroof").options?.[0]?.need).toBe("prefer"); // "need" is about the car
+    expect(parse("люк обязательно").options?.[0]?.need).toBe("must");
+    expect(parse("sunroof or panorama must").options).toEqual([{ any_of: ["OP_SUNROOF", "OP_PANORAMA"], need: "must", term: "sunroof / panorama" }]);
+    for (const t of ["썬루프 없어도 됩니다", "네비 상관없어요", "no need for sunroof", "sunroof not necessary", "люк не обязательно"]) expect(parse(t).options, t).toBeUndefined();
+  });
+
+  it("reads seat counts in Korean, English and Russian, never heated or leather seats", () => {
+    expect(parse("카니발 9인승").seats).toEqual({ values: [9] });
+    expect(parse("7~9인승").seats).toEqual({ values: [7, 8, 9] });
+    expect(parse("7 또는 9인승").seats).toEqual({ values: [7, 9] });
+    expect(parse("7인승 또는 9인승 카니발").seats).toEqual({ values: [7, 9] });
+    expect(parse("스타렉스 12인승 이상").seats).toEqual({ min: 12 });
+    expect(parse("승차정원 15명 버스").seats).toEqual({ values: [15] });
+    expect(parse("7-seater SUV").seats).toEqual({ values: [7] });
+    expect(parse("Hyundai H-1 12 seater").seats).toEqual({ values: [12] });
+    expect(parse("seven seater Sorento").seats).toEqual({ values: [7] });
+    expect(parse("at least 7 seats").seats).toEqual({ min: 7 });
+    expect(parse("7+ seater").seats).toEqual({ min: 7 });
+    expect(parse("up to 9 passengers").seats).toEqual({ max: 9 });
+    expect(parse("Starex 12 мест").seats).toEqual({ values: [12] });
+    expect(parse("Нужен 7-ми местный Sorento").seats).toEqual({ values: [7] });
+    for (const t of ["heated seats, leather seats, 3rd row seats", "2 seats row", "seat covers", "2 места в контейнере", "1인승", "99 seats", "7인승 아니어도 됩니다", "Sorento 2019 budget 2000만원"]) {
+      expect(parse(t).seats, t).toBeUndefined();
+    }
+  });
+
+  it("reads 무사고 / 도장 n판 / 외판 n판 / 완전무사고 / 단순교환 / any, never 판매", () => {
+    const acc = (t: string) => parse(t).accident;
+    expect(acc("무사고 쏘렌토")).toEqual({ policy: "no_accident", term: "무사고" });
+    expect(acc("accident free Tucson")).toEqual({ policy: "no_accident", term: "accident free" });
+    expect(acc("Нужен небитый Sorento")?.policy).toBe("no_accident");
+    expect(acc("도장 2판 이하")).toEqual({ policy: "paint_max", n: 2, term: "도장 2판" });
+    expect(acc("1판 도색 쏘렌토")).toMatchObject({ policy: "paint_max", n: 1 });
+    expect(acc("max 2 painted panels")).toMatchObject({ policy: "paint_max", n: 2 });
+    expect(acc("외판 2판 이하")).toEqual({ policy: "panels_max", n: 2, term: "외판 2판" }); // no verb: paint or exchange
+    expect(acc("무사고 외판 1판")).toMatchObject({ policy: "paint_max", n: 1 }); // 무사고 rules out exchange
+    expect(acc("완전무사고 그랜저")).toMatchObject({ policy: "no_paint" });
+    expect(acc("original paint only")).toMatchObject({ policy: "no_paint" });
+    expect(acc("단순교환 OK")).toMatchObject({ policy: "legal_no_accident" });
+    expect(acc("골격 무사고")).toMatchObject({ policy: "legal_no_accident" });
+    expect(acc("외판 교환 1판까지")).toMatchObject({ policy: "exchange_max", n: 1 });
+    expect(acc("사고 무관")).toMatchObject({ policy: "any" });
+    expect(acc("외판 3판매 차량 구합니다")).toBeUndefined(); // 판매 is a sale
+  });
+
+  it("lets an explicit allowance win, otherwise the strictest phrase; flood words add flood_free", () => {
+    const acc = (t: string) => parse(t).accident;
+    expect(acc("무사고 아니어도 됩니다")).toEqual({ policy: "any", term: "무사고" });
+    expect(acc("accident-free not required")).toMatchObject({ policy: "any" });
+    expect(acc("무사고 아니면 안됩니다")).toMatchObject({ policy: "no_accident" });
+    expect(acc("무사고, 단순교환 OK")).toMatchObject({ policy: "legal_no_accident" });
+    expect(acc("무사고 또는 단순교환 차량도 괜찮아요")).toMatchObject({ policy: "legal_no_accident" });
+    expect(acc("무사고, 단순교환 차량")).toMatchObject({ policy: "no_accident" }); // no allowance word: the strictest
+    expect(acc("무사고 도장 1판, 외판 2판")).toMatchObject({ policy: "paint_max", n: 1 });
+    expect(acc("no accident, max 2 painted panels")).toMatchObject({ policy: "paint_max", n: 2 });
+    expect(acc("침수 없는 차")).toEqual({ policy: "any", flood_free: true, term: "침수 없는" });
+    expect(acc("accident free, no flood")).toEqual({ policy: "no_accident", flood_free: true, term: "accident free · no flood" });
+    expect(acc("사고 상관없음")).toMatchObject({ policy: "any" }); // never 사고 없음
+  });
+
+  it("sets the condition fields only when the text names them", () => {
+    const q = parse("Kia Sorento 2019 diesel 2000만원");
+    for (const k of ["colors", "colors_excluded", "options", "seats", "accident"]) expect(q, k).not.toHaveProperty(k);
   });
 });

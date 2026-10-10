@@ -10,10 +10,11 @@
  * read. Fields that are site tokens or VIN fragments (ext_lot_id, node keys, vin10, OCR fields) are
  * dropped by the schemas; the kept VIN is positions 1-11 only.
  */
-import { LotPrice } from "@crm/contracts";
+import { LotPrice, type ColorGroup, type LotFacts } from "@crm/contracts";
 import { isMissingChainNode } from "@crm/encoding";
 import { z } from "zod";
 import type { ListingT, NodePathT } from "../v6/ports.js";
+import { COARSE_GRADE_RANGE, outerPanelCounts } from "../v6/requirements.js";
 
 export const AAA_FILE_PATTERNS = {
   dashboard: /^dashboard_(\d{4}-\d{2}-\d{2})\.json$/,
@@ -123,8 +124,12 @@ export interface TrialLot {
   anomalies: string[];
   /** Blocks the encoder found (V C O T N S). */
   blocks: string[];
-  /** Option codes and their labels. */
+  /** Option codes and their labels (observed and spec-imputed alike - `o` does not tell them apart). */
   options: Array<{ code: string; label: string }>;
+  /** Position record: position code -> repair types (detail inspection only), null without one. */
+  pos: Record<string, string[]> | null;
+  /** History values the encoder standardised (TL_* total loss / flood / fire, HX_REPAINT …). */
+  hist: Record<string, boolean | number>;
   /** Part-slot severities with labels. */
   parts: Array<{ code: string; label: string; value: number | null }>;
   /** C field -> code(s), the input of the stand-in C block. */
@@ -224,6 +229,8 @@ const DashLot = z.object({
   cc: nnum,
   seats: nnum,
   o: z.array(z.string()).nullable().optional(),
+  pos: z.record(z.string(), z.union([z.array(z.string()), z.string()])).nullable().optional(),
+  hist: z.record(z.string(), z.unknown()).nullable().optional(),
   start: nnum,
   hammer: nnum,
   hope: nnum,
@@ -337,6 +344,13 @@ function toTrialLot(d: DashLot, date: string, dict: { c: Record<string, string>;
   };
   const n: Record<string, number> = {};
   for (const [feat, v] of Object.entries(d.n ?? {})) if (typeof v === "number" && Number.isFinite(v)) n[feat] = v;
+  const pos: Record<string, string[]> = {};
+  for (const [code, v] of Object.entries(d.pos ?? {})) {
+    const types = (Array.isArray(v) ? v : [v]).filter((t) => typeof t === "string" && t.length > 0);
+    if (types.length) pos[code] = types;
+  }
+  const hist: Record<string, boolean | number> = {};
+  for (const [code, v] of Object.entries(d.hist ?? {})) if (typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v))) hist[code] = v;
   const parts = Array.isArray(d.parts)
     ? d.parts.map((code) => ({ code, label: stripPart(dict.parts[code] ?? code), value: null }))
     : Object.entries(d.parts ?? {}).map(([code, value]) => ({ code, label: stripPart(dict.parts[code] ?? code), value: value ?? null }));
@@ -397,6 +411,8 @@ function toTrialLot(d: DashLot, date: string, dict: { c: Record<string, string>;
     anomalies,
     blocks: d.blocks ?? [],
     options: (d.o ?? []).map((code) => ({ code, label: dict.o[code] ?? code })),
+    pos: d.pos ? pos : null,
+    hist,
     parts,
     c,
     n,
@@ -547,6 +563,51 @@ export function trialLotPrice(l: TrialLot): LotPrice {
     start_price_manwon: l.start_manwon,
     estimate_manwon: estimateOk && !l.anomalies.length ? l.estimate?.pred_manwon ?? null : null,
   });
+}
+
+/** Sites whose inspection symbols record paint (kolon_v1 P, glovis_v1 PP); K Car's kcar_v1 has none. */
+const PAINT_SCHEMES: ReadonlySet<string> = new Set(["kolon", "glovis"]);
+const SPECIAL_HISTORY = ["TL_TOTAL", "TL_FLOOD_TOTAL", "TL_FLOOD_PART", "TL_FIRE"] as const;
+
+/**
+ * X3 `facts` of a trial lot, as AUTO AUCTION ANALYSIS is asked to return them (contract proposal): the C codes,
+ * seats, the accident grade range (a coarse list label is a range), panel counts from `pos`, flood and repaint
+ * history, and colour and options only when the lot has them. The dashboard `o` mixes observed and imputed
+ * options, so a lot flagged `is_imputed` reports its codes as imputed (never counted as present).
+ */
+export function trialFacts(l: TrialLot): LotFacts {
+  const facts: LotFacts = { c: structuredClone(l.c), family: l.family };
+  if (l.seats !== null) facts.seats = l.seats;
+  const group = l.c.color4?.[0];
+  if (group) facts.color = { group4: group as ColorGroup, raw: null };
+  if (l.blocks.includes("O")) {
+    const codes = l.options.map((o) => o.code);
+    const imputed = l.flags.includes("is_imputed");
+    facts.options = { coverage: true, present: imputed ? [] : codes, imputed: imputed ? codes : [] };
+  }
+  const range: readonly [number | null, number | null] =
+    l.grade === null ? [null, null] : l.grade_coarse ? (COARSE_GRADE_RANGE[l.grade] ?? [l.grade, null]) : l.flags.includes("grade_masked_unknown_symbol") ? [l.grade, null] : [l.grade, l.grade];
+  const counts = l.pos ? outerPanelCounts(l.pos) : null;
+  const yn = (code: string): boolean | null => (typeof l.hist[code] === "boolean" ? (l.hist[code] as boolean) : null);
+  const floods = [yn("TL_FLOOD_TOTAL"), yn("TL_FLOOD_PART")];
+  facts.accident = {
+    grade: l.grade,
+    coarse: l.grade_coarse,
+    grade_min: range[0],
+    grade_max: range[1],
+    legal: l.legal,
+    frame_now: l.frame_now,
+    weld_ambiguous: l.flags.includes("rank2_weld_ambiguous"),
+    painted_outer: counts?.painted ?? null,
+    paint_only_outer: counts?.paint_only ?? null,
+    replaced_outer: counts?.replaced ?? null,
+    panels_outer: counts?.panels ?? null,
+    paint_recorded: PAINT_SCHEMES.has(l.source) && l.pos !== null,
+    repaint_all: yn("HX_REPAINT"),
+    special_known: SPECIAL_HISTORY.some((k) => yn(k) !== null),
+    flood: floods.includes(true) ? true : floods.every((x) => x === false) ? false : null,
+  };
+  return facts;
 }
 
 /** Customer-visible listing, or null when the lot lacks a year, maker or model (not searchable). */

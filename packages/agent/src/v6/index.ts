@@ -9,6 +9,7 @@ export * from "./lots.js";
 export * from "./matching.js";
 export * from "./ports.js";
 export * from "./profiling.js";
+export * from "./requirements.js";
 export * from "./state.js";
 export * from "./targeting.js";
 export * from "./vehicle-clusters.js";

@@ -131,6 +131,136 @@
         "processed",
         "closed"
       ]
+    },
+    "colors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "group": {
+            "type": "string",
+            "enum": [
+              "CG_WHITE",
+              "CG_BLACK",
+              "CG_GRAYSILVER",
+              "CG_CHROMATIC"
+            ]
+          },
+          "need": {
+            "type": "string",
+            "enum": [
+              "must",
+              "prefer"
+            ]
+          },
+          "term": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "group",
+          "need",
+          "term"
+        ]
+      }
+    },
+    "colors_excluded": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "CG_WHITE",
+          "CG_BLACK",
+          "CG_GRAYSILVER",
+          "CG_CHROMATIC"
+        ]
+      }
+    },
+    "options": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "any_of": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^OP_[A-Z0-9_]+$"
+            }
+          },
+          "need": {
+            "type": "string",
+            "enum": [
+              "must",
+              "prefer"
+            ]
+          },
+          "term": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "any_of",
+          "need",
+          "term"
+        ]
+      }
+    },
+    "seats": {
+      "type": "object",
+      "properties": {
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 45
+          }
+        },
+        "min": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 45
+        },
+        "max": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 45
+        }
+      }
+    },
+    "accident": {
+      "type": "object",
+      "properties": {
+        "policy": {
+          "type": "string",
+          "enum": [
+            "any",
+            "no_accident",
+            "no_paint",
+            "paint_max",
+            "panels_max",
+            "legal_no_accident",
+            "exchange_max"
+          ]
+        },
+        "n": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 14
+        },
+        "flood_free": {
+          "type": "boolean"
+        },
+        "term": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "policy",
+        "term"
+      ]
     }
   },
   "required": [

@@ -47,26 +47,41 @@ export interface CFieldSpec {
   readonly codes: readonly string[];
   /** Only `body_config` holds several codes; every other field is one-hot (× its weight) or masked. */
   readonly multi: boolean;
+  /** Field weight w (`category_block_layout[].weight`): a partial C score weighs each requested field by w². */
+  readonly weight: number;
 }
 
 export const C_FIELDS: readonly CFieldSpec[] = [
-  { field: "manufacturer_tier", offset: 0, codes: ["MT_KOR_MASS", "MT_KOR_PREM", "MT_EU_PREM", "MT_EU_MASS", "MT_JP", "MT_US", "MT_EV", "MT_EXOTIC"], multi: false },
-  { field: "vehicle_kind", offset: 8, codes: ["VK_PASS", "VK_VAN", "VK_TRUCK", "VK_SPECIAL"], multi: false },
+  { field: "manufacturer_tier", offset: 0, codes: ["MT_KOR_MASS", "MT_KOR_PREM", "MT_EU_PREM", "MT_EU_MASS", "MT_JP", "MT_US", "MT_EV", "MT_EXOTIC"], multi: false, weight: 1.2 },
+  { field: "vehicle_kind", offset: 8, codes: ["VK_PASS", "VK_VAN", "VK_TRUCK", "VK_SPECIAL"], multi: false, weight: 0.8 },
   {
     field: "body_type",
     offset: 12,
     codes: ["BT_LIGHT", "BT_SUB", "BT_COMPACT", "BT_MID", "BT_LARGE_S", "BT_LARGE", "BT_SUV_S", "BT_SUV_M", "BT_SUV_L", "BT_RV", "BT_SPORT", "BT_TRUCK"],
     multi: false,
+    weight: 1.0,
   },
-  { field: "fuel_type", offset: 24, codes: ["FU_GAS", "FU_DSL", "FU_LPG", "FU_GAS_LPG", "FU_MHEV", "FU_HEV_G", "FU_HEV_D", "FU_PHEV", "FU_EV", "FU_FCEV", "FU_CNG", "FU_ETC"], multi: false },
-  { field: "transmission", offset: 36, codes: ["TR_AT", "TR_MT", "TR_CVT", "TR_DCT", "TR_SAT", "TR_RED"], multi: false },
-  { field: "drivetrain", offset: 42, codes: ["DR_FF", "DR_FR", "DR_AWD", "DR_PT"], multi: false },
-  { field: "body_config", offset: 46, codes: ["BC_VAN", "BC_SUPERCAB", "BC_DOUBLECAB", "BC_LONG", "BC_SPECIAL", "BC_LWB", "BC_CAMPER", "BC_WELFARE"], multi: true },
-  { field: "lifecycle", offset: 54, codes: ["LC_CUR", "LC_PREV", "LC_OLD", "LC_DISC"], multi: false },
-  { field: "production_region", offset: 58, codes: ["PR_KR", "PR_NA", "PR_EU", "PR_JP", "PR_CN", "PR_ETC"], multi: false },
-  { field: "color4", offset: 64, codes: ["CG_WHITE", "CG_BLACK", "CG_GRAYSILVER", "CG_CHROMATIC"], multi: false },
-  { field: "usage4", offset: 68, codes: ["UH_PRIVATE", "UH_RENT", "UH_BIZ", "UH_GOV"], multi: false },
+  {
+    field: "fuel_type",
+    offset: 24,
+    codes: ["FU_GAS", "FU_DSL", "FU_LPG", "FU_GAS_LPG", "FU_MHEV", "FU_HEV_G", "FU_HEV_D", "FU_PHEV", "FU_EV", "FU_FCEV", "FU_CNG", "FU_ETC"],
+    multi: false,
+    weight: 1.0,
+  },
+  { field: "transmission", offset: 36, codes: ["TR_AT", "TR_MT", "TR_CVT", "TR_DCT", "TR_SAT", "TR_RED"], multi: false, weight: 0.6 },
+  { field: "drivetrain", offset: 42, codes: ["DR_FF", "DR_FR", "DR_AWD", "DR_PT"], multi: false, weight: 0.8 },
+  { field: "body_config", offset: 46, codes: ["BC_VAN", "BC_SUPERCAB", "BC_DOUBLECAB", "BC_LONG", "BC_SPECIAL", "BC_LWB", "BC_CAMPER", "BC_WELFARE"], multi: true, weight: 0.8 },
+  { field: "lifecycle", offset: 54, codes: ["LC_CUR", "LC_PREV", "LC_OLD", "LC_DISC"], multi: false, weight: 1.0 },
+  { field: "production_region", offset: 58, codes: ["PR_KR", "PR_NA", "PR_EU", "PR_JP", "PR_CN", "PR_ETC"], multi: false, weight: 0.0 },
+  { field: "color4", offset: 64, codes: ["CG_WHITE", "CG_BLACK", "CG_GRAYSILVER", "CG_CHROMATIC"], multi: false, weight: 0.5 },
+  { field: "usage4", offset: 68, codes: ["UH_PRIVATE", "UH_RENT", "UH_BIZ", "UH_GOV"], multi: false, weight: 1.0 },
 ];
+
+/**
+ * Price-impact values of the option codes the CRM parser emits (`vector.option_block_layout[].impact`): the
+ * importance i of an option wish in a partial O score (weighted by i²).
+ */
+export const OPTION_IMPACT: Readonly<Record<string, number>> = { OP_SUNROOF: 0.6, OP_PANORAMA: 0.9, OP_NAVI: 0.5, OP_SMART_KEY: 0.3 };
 
 /**
  * The C codes of a 576 vector, read from the one-hot positions (no mask needed: an unknown field is all

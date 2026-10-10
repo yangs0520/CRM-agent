@@ -212,10 +212,58 @@
               "additionalProperties": {
                 "type": "string"
               }
+            },
+            "unknown_credit": {
+              "default": 0.5,
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
             }
           },
           "required": [
             "fields"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "o_block": {
+      "default": null,
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "groups": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "any_of": {
+                    "minItems": 1,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^OP_[A-Z0-9_]+$"
+                    }
+                  }
+                },
+                "required": [
+                  "any_of"
+                ]
+              }
+            },
+            "unknown_credit": {
+              "default": 0.5,
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          },
+          "required": [
+            "groups"
           ]
         },
         {
@@ -369,6 +417,157 @@
                   "const": "exclude"
                 }
               }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seats": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "values": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 45
+                  }
+                },
+                "min": {
+                  "type": "integer",
+                  "minimum": 2,
+                  "maximum": 45
+                },
+                "max": {
+                  "type": "integer",
+                  "minimum": 2,
+                  "maximum": 45
+                },
+                "on_unknown": {
+                  "default": "review",
+                  "type": "string",
+                  "enum": [
+                    "review",
+                    "exclude"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "options_required": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "any_of": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^OP_[A-Z0-9_]+$"
+                }
+              },
+              "on_unknown": {
+                "default": "review",
+                "type": "string",
+                "enum": [
+                  "review",
+                  "exclude"
+                ]
+              }
+            },
+            "required": [
+              "any_of"
+            ]
+          }
+        },
+        "color4": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "any_of": {
+                  "minItems": 1,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "CG_WHITE",
+                      "CG_BLACK",
+                      "CG_GRAYSILVER",
+                      "CG_CHROMATIC"
+                    ]
+                  }
+                },
+                "on_unknown": {
+                  "default": "review",
+                  "type": "string",
+                  "enum": [
+                    "review",
+                    "exclude"
+                  ]
+                }
+              },
+              "required": [
+                "any_of"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "accident": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "policy": {
+                  "type": "string",
+                  "enum": [
+                    "any",
+                    "no_accident",
+                    "no_paint",
+                    "paint_max",
+                    "panels_max",
+                    "legal_no_accident",
+                    "exchange_max"
+                  ]
+                },
+                "n": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 14
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "flood_free": {
+                  "type": "boolean"
+                },
+                "on_unknown": {
+                  "default": "review",
+                  "type": "string",
+                  "enum": [
+                    "review",
+                    "exclude"
+                  ]
+                }
+              },
+              "required": [
+                "policy"
+              ]
             },
             {
               "type": "null"

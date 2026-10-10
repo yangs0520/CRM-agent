@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "string",
+  "enum": [
+    "any",
+    "no_accident",
+    "no_paint",
+    "paint_max",
+    "panels_max",
+    "legal_no_accident",
+    "exchange_max"
+  ]
+}

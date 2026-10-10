@@ -8,6 +8,7 @@
  *   X5  CRM <- AUTO AUCTION ANALYSIS   LotLookup       (PostGraphile, read-only, §3 R6)
  */
 import { z } from "zod";
+import { AccidentPolicy, ColorGroup, OptionCode } from "./domain.js";
 
 export const BlockId = z.enum(["V", "C", "O", "T", "N", "S"]);
 export type BlockId = z.infer<typeof BlockId>;
@@ -97,6 +98,49 @@ export const ModelScope = z.object({
 });
 export type ModelScope = z.infer<typeof ModelScope>;
 
+/**
+ * What a filter does with a lot whose value is unknown (R3): `review` keeps it, marked for the approver
+ * (`filter_checks` = unknown; the CRM labels it "미확인: …"), `exclude` drops it. FAIL always drops.
+ */
+export const OnUnknown = z.enum(["review", "exclude"]);
+export type OnUnknown = z.infer<typeof OnUnknown>;
+
+/** Seat-count filter: one of `values`, and/or inside min..max (2-45, the collector's range). */
+export const SeatsFilter = z.object({
+  values: z.array(z.number().int().min(2).max(45)).optional(),
+  min: z.number().int().min(2).max(45).optional(),
+  max: z.number().int().min(2).max(45).optional(),
+  on_unknown: OnUnknown.default("review"),
+});
+export type SeatsFilter = z.infer<typeof SeatsFilter>;
+
+/** A must-have option: any code of the group, counted on observed options only (never imputed ones). */
+export const OptionFilter = z.object({ any_of: z.array(OptionCode).min(1), on_unknown: OnUnknown.default("review") });
+export type OptionFilter = z.infer<typeof OptionFilter>;
+
+/** An exclusive colour ("흰색만", "white only"): the lot's colour group is one of `any_of`. */
+export const ColorFilter = z.object({ any_of: z.array(ColorGroup).min(1), on_unknown: OnUnknown.default("review") });
+export type ColorFilter = z.infer<typeof ColorFilter>;
+
+/**
+ * Accident condition as a pass / fail rule (encoding-design §3.4, impl decisions): `n` is the panel count of
+ * paint_max / panels_max / exchange_max; `flood_free` adds the codebook preference 침수 이력 없음. Every
+ * policy keeps the default hard exclusions (flood total loss, bad VIN, grade 9).
+ */
+export const AccidentFilter = z.object({
+  policy: AccidentPolicy,
+  n: z.number().int().min(0).max(14).nullable().optional(),
+  flood_free: z.boolean().optional(),
+  on_unknown: OnUnknown.default("review"),
+});
+export type AccidentFilter = z.infer<typeof AccidentFilter>;
+
+/**
+ * Credit a partial block score gives a requested field the lot does not know (encoding-design §4.2, proposal:
+ * u = 0.5 instead of dropping the field); a known value scores 1 inside the requested set (any of) and 0 outside.
+ */
+export const UNKNOWN_CREDIT = 0.5;
+
 export const SearchRequest = z.object({
   request_id: z.string(),
   release_id: z.string(),
@@ -111,8 +155,27 @@ export const SearchRequest = z.object({
   origin: z.object({ system: z.literal("crm-agent"), customer_id: z.string(), inquiry_id: z.string(), channel: z.string() }),
   profile: WeightProfileName.default("buyer_text"),
   chunks: z.array(SearchChunk).min(1).max(32),
+  /**
+   * Soft C preferences as code lists per codebook field (FR-2.13; R3 sends `color4`), scored as a weighted
+   * field agreement with any-of for OR-lists and `unknown_credit` for a field the lot does not know (§4.2).
+   */
   c_block: z
-    .object({ fields: z.record(z.string(), z.array(z.string()).min(1)), source: z.record(z.string(), z.string()).optional() })
+    .object({
+      fields: z.record(z.string(), z.array(z.string()).min(1)),
+      source: z.record(z.string(), z.string()).optional(),
+      unknown_credit: z.number().min(0).max(1).default(UNKNOWN_CREDIT),
+    })
+    .nullable()
+    .default(null),
+  /**
+   * Soft option preferences (R3, new): each group is met by any of its codes, weighted by the codebook impact
+   * of its first code (the one the buyer named); a lot without an observed option list gets `unknown_credit`.
+   */
+  o_block: z
+    .object({
+      groups: z.array(z.object({ any_of: z.array(OptionCode).min(1) })).min(1),
+      unknown_credit: z.number().min(0).max(1).default(UNKNOWN_CREDIT),
+    })
     .nullable()
     .default(null),
   blocks_present: z.array(BlockId).min(1),
@@ -129,6 +192,12 @@ export const SearchRequest = z.object({
     exclude_codes: z.record(z.string(), z.array(z.string())).default({}),
     /** Applied before ranking, so off-scope lots never use up k (R4); the CRM checks it again on X3. */
     scope: ModelScope.nullable().optional(),
+    // R3 hard conditions: AUTO AUCTION ANALYSIS applies them before ranking (PASS / UNKNOWN stay, FAIL never comes
+    // back) and the CRM checks them again on X3 `facts`; a colour exclusion goes to exclude_codes.color4
+    seats: SeatsFilter.nullable().optional(),
+    options_required: z.array(OptionFilter).optional(),
+    color4: ColorFilter.nullable().optional(),
+    accident: AccidentFilter.nullable().optional(),
   }),
   params: z.object({
     k: z.number().int().positive().default(10),
@@ -174,15 +243,58 @@ export const Listing = z.object({
 export const NodePath = z.object({ w: z.string(), d: z.string(), i: z.string(), c: z.string(), o: z.string() });
 
 /**
+ * Accident facts of a lot (encoding-design §3, proposal). The grade is a range: a detail record gives one grade,
+ * a coarse list label a range (무사고 [0, 2], 단순교환 [3, 4], 골격 [5, 8]); null = unknown. Panel counts come
+ * from the position record `pos` (null without one): `painted_outer` = the 13 outer positions with PAINT or
+ * SHEET_WELD (P05 left out), `replaced_outer` = the 14 with REPLACED, WELD_CUT or NEED_REPLACE, `panels_outer`
+ * = positions with either. NEED_REPAIR and DAMAGE count as neither. On a scheme without a paint symbol (K Car,
+ * form 82) `paint_recorded` is false and the paint counts are lower bounds only.
+ */
+export const AccidentFacts = z.object({
+  grade: z.number().int().min(0).max(9).nullable(),
+  coarse: z.boolean().nullable().optional(),
+  grade_min: z.number().int().min(0).max(9).nullable(),
+  grade_max: z.number().int().min(0).max(9).nullable(),
+  legal: z.boolean().nullable().optional(),
+  frame_now: z.boolean().nullable().optional(),
+  /** 2-rank SHEET_WELD only: the legal status is undecided (codebook review flag rank2_weld_ambiguous). */
+  weld_ambiguous: z.boolean().nullable().optional(),
+  painted_outer: z.number().int().nonnegative().nullable().optional(),
+  paint_only_outer: z.number().int().nonnegative().nullable().optional(),
+  replaced_outer: z.number().int().nonnegative().nullable().optional(),
+  panels_outer: z.number().int().nonnegative().nullable().optional(),
+  paint_recorded: z.boolean().optional(),
+  /** Whole-car repaint or colour change (HX_REPAINT); null = not recorded. */
+  repaint_all: z.boolean().nullable().optional(),
+  /** Whether total loss / flood / fire history is known at all, and the flood part of it. */
+  special_known: z.boolean().optional(),
+  flood: z.boolean().nullable().optional(),
+});
+export type AccidentFacts = z.infer<typeof AccidentFacts>;
+
+/**
  * Internal lot facts for the CRM's own final check (defence in depth, FR-6.9) - never sent to customers.
- * Optional until AUTO AUCTION ANALYSIS returns them; without them the CRM decodes the C codes from the X5
- * vector.
+ * Optional until AUTO AUCTION ANALYSIS returns them (contract proposal); without them the CRM decodes the C
+ * codes from the X5 vector and every other condition stays unknown. A missing part is unknown, never "no".
  */
 export const LotFacts = z.object({
-  /** C codes by codebook field (`body_type`, `vehicle_kind`, `body_config` …). */
+  /** C codes by codebook field (`body_type`, `vehicle_kind`, `body_config`, `color4` …). */
   c: z.record(z.string(), z.array(z.string())).optional(),
+  family: z.string().nullable().optional(),
+  maker_code: z.string().nullable().optional(),
+  seats: z.number().int().nullable().optional(),
+  /**
+   * Options from the encoder's `o_final`: `coverage` = the lot has an option list; `present` observed, `imputed`
+   * set from the spec dictionary (never counted as present). With coverage, a code in neither list is absent.
+   */
+  options: z.object({ coverage: z.boolean(), present: z.array(OptionCode), imputed: z.array(OptionCode).default([]) }).optional(),
+  color: z.object({ group4: ColorGroup.nullable(), raw: z.string().nullable().optional() }).optional(),
+  accident: AccidentFacts.optional(),
 });
 export type LotFacts = z.infer<typeof LotFacts>;
+
+/** Result of one X2 filter on a returned lot; FAIL lots never come back. */
+export const FilterCheck = z.enum(["pass", "unknown"]);
 
 export const SearchResult = z.object({
   rank: z.number().int().positive(),
@@ -199,6 +311,8 @@ export const SearchResult = z.object({
   price: LotPrice,
   flags: z.array(z.string()).default([]),
   facts: LotFacts.optional(),
+  /** Per R3 filter (`seats`, `options_required`, `color4`, `accident`): what the search side decided. */
+  filter_checks: z.record(z.string(), FilterCheck).optional(),
 });
 
 export const WarningCode = z.enum(["EMBEDDER_FINGERPRINT_DIFF", "CODEBOOK_VERSION_DIFF", "ENCODER_VERSION_DIFF", "UNKNOWN_CODE"]);

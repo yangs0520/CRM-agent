@@ -10,10 +10,11 @@ import { fmtFixed, fmtInt, fmtMoney } from "../money.js";
 import { quotePrice } from "../pricing.js";
 import type { NotOfferedReason } from "../lot-price.js";
 import type { FeedbackChanges, FeedbackReport } from "../v6/feedback.js";
+import { inquiryConditions } from "../v6/requirements.js";
 import type { AgentState } from "../v6/state.js";
 import type { BookCallResult, Evidence, VectorBook } from "../v6/vectorbook.js";
 import { ISSUE_LABELS, type TrialLot } from "./aaa-files.js";
-import { hitDecisionText, QUEUE_LABELS, scopeText, thresholdText } from "./hits.js";
+import { conditionsText, hitDecisionText, QUEUE_LABELS, scopeText, thresholdText } from "./hits.js";
 import { BASIS_LABELS, MAX_INQUIRY_CHARS, REASON_LABELS, RESULT_FILTERS, type InquiryRun, type LotDecision, type LotFilter, type Overview } from "./console.js";
 import { STANDIN_LABEL, STANDIN_T_LABEL } from "./standin.js";
 import type { TrialWorld } from "./world.js";
@@ -391,6 +392,7 @@ ${p.customers.length ? "" : '<p class="warn">고객이 없습니다 — <a href=
 <b>예산</b><span>${esc(q.budget_min !== null || q.budget_max !== null ? `${q.budget_min !== null ? won(q.budget_min) : ""} ~ ${q.budget_max !== null ? won(q.budget_max) : ""} (${q.currency})` : "—")}</span>
 <b>주행</b><span>${esc(q.mileage_max !== null ? `${fmtInt(q.mileage_max)} km 이하` : "—")}</span>
 <b>연료·차체·변속</b><span>${esc([...q.fuels, ...q.body_types, ...q.transmissions].join(", ") || "—")}</span>
+<b>색상·옵션·인승·사고</b><span>${esc(conditionsText(inquiryConditions(q)))}</span>
 <b>차종 범위</b><span>${esc(scopeText(res.scope))}</span>
 <b>검색 점수 기준</b><span>${esc(thresholdText(res.threshold, (x) => fmtFixed(x, 3)))}</span>
 <b>언어</b><span>${esc(res.language)}${res.handoff ? " — 한국어·영어가 아니라 영업 담당자에게 넘김" : ""}</span>

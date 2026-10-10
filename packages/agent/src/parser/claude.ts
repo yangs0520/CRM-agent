@@ -8,9 +8,10 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
-import { Inquiry } from "@crm/contracts";
+import { AccidentPolicy, ColorGroup, Inquiry, Need } from "@crm/contracts";
 import { z } from "zod";
 import { redactPii } from "../privacy.js";
+import { OPTION_CODES } from "./aliases.js";
 import { newId, type ParseOptions } from "./rules.js";
 
 export const DEFAULT_LLM_MODEL = "claude-opus-5-5";
@@ -92,6 +93,24 @@ export const InquiryExtraction = z.object({
   body_types: z.array(z.string()).describe("sedan | suv | van | truck | hatchback | coupe"),
   quantity: z.number().int().nullable(),
   destination_country: z.string().nullable(),
+  // R3 conditions, null when the message does not state them (no numeric bounds: structured outputs drop them)
+  colors: z
+    .array(z.object({ group: ColorGroup, need: Need, term: z.string() }))
+    .nullable()
+    .describe("Wanted colour groups; need 'must' only with only/만/только, else 'prefer'; term = the customer's word"),
+  colors_excluded: z.array(ColorGroup).nullable().describe("Colour groups the customer rules out (흰색 말고, no white, кроме белого)"),
+  options: z
+    .array(z.object({ option: z.enum(["smart_key", "sunroof", "panorama", "navigation"]), need: Need, term: z.string() }))
+    .nullable()
+    .describe("need 'must' only with must/필수/꼭/обязательно, else 'prefer'; leave out options the customer does without"),
+  seats: z
+    .object({ values: z.array(z.number().int()).nullable(), min: z.number().int().nullable(), max: z.number().int().nullable() })
+    .nullable()
+    .describe("Seat counts: 9인승 -> values [9]; 7~9인승 -> [7,8,9]; 12인승 이상 -> min 12"),
+  accident: z
+    .object({ policy: AccidentPolicy, n: z.number().int().nullable(), flood_free: z.boolean().nullable(), term: z.string() })
+    .nullable()
+    .describe("Accident condition; n = panel count for paint_max / panels_max / exchange_max"),
 });
 export type InquiryExtraction = z.infer<typeof InquiryExtraction>;
 
@@ -100,7 +119,15 @@ Read the customer's message (Korean or English) and fill the schema.
 Normalise: make/model names to lower-case English (현대->hyundai, 기아->kia, 쏘렌토->sorento), fuels to gasoline/diesel/hybrid/electric/lpg/hydrogen,
 body types to sedan/suv/van/truck/hatchback/coupe, transmissions to auto/manual.
 Money: convert 만원 to KRW (2000만원 = 20000000 KRW) and set currency; dollars -> USD, euros -> EUR. A single stated budget is the maximum.
-Mileage: convert to kilometres (10만km = 100000). Leave anything not stated empty or null; never guess.`;
+Mileage: convert to kilometres (10만km = 100000). Leave anything not stated empty or null; never guess.
+Colours: CG_WHITE (흰색, 화이트, 진주, pearl white), CG_BLACK (검정, 블랙), CG_GRAYSILVER (은색, 실버, 회색, 그레이), CG_CHROMATIC (any other hue: blue, red, brown, beige, green ...).
+A pearl or metallic finish takes its hue (오로라블랙펄 = CG_BLACK); 블랙박스, 블루투스 and 블루링크 are not colours.
+Options: smart_key (스마트키, 버튼시동, keyless), sunroof (썬루프, 선루프, sunroof, люк), panorama (파노라마 썬루프, panoramic roof), navigation (네비, 내비, navi, GPS).
+Seats: 9인승, 12-seater, 7 мест. Accident: 무사고 / accident-free = no_accident; 도장 n판 / n painted panels = paint_max with n;
+외판 n판 without saying painted or exchanged = panels_max with n; 완전무사고 / 무도장 / original paint = no_paint; 단순교환 OK / 골격 무사고 /
+no frame damage = legal_no_accident; 외판 교환 n판 = exchange_max with n; 사고 무관 / accident OK / "무사고 아니어도 됨" = any.
+When an explicit allowance (단순교환 OK, 사고 무관) appears with a stricter phrase, the allowance wins; otherwise the strictest wins.
+flood_free = true for 침수 없는 / no flood. A requirement the customer waives ("7인승 아니어도 됩니다") is not a condition.`;
 
 /** The slice of the SDK the parser uses, so tests can pass a fake. */
 export interface MessagesParseClient {
@@ -126,6 +153,34 @@ export interface ClaudeParserOptions {
   apiKeySha256?: string | null;
   apiKeyEnv?: string;
   logger?: Logger;
+}
+
+const seatOk = (n: number | null | undefined): n is number => typeof n === "number" && Number.isInteger(n) && n >= 2 && n <= 45;
+
+/** The R3 condition fields of an extraction in Inquiry terms: set only when stated, values out of range dropped. */
+export function extractedConditions(p: InquiryExtraction): Pick<Inquiry, "colors" | "colors_excluded" | "options" | "seats" | "accident"> {
+  const out: Pick<Inquiry, "colors" | "colors_excluded" | "options" | "seats" | "accident"> = {};
+  if (p.colors?.length) out.colors = p.colors.filter((c, i, all) => all.findIndex((x) => x.group === c.group) === i);
+  if (p.colors_excluded?.length) out.colors_excluded = [...new Set(p.colors_excluded)];
+  if (p.options?.length) out.options = p.options.map((o) => ({ any_of: [...OPTION_CODES[o.option]!], need: o.need, term: o.term }));
+  if (p.seats) {
+    const values = [...new Set((p.seats.values ?? []).filter(seatOk))].sort((a, b) => a - b);
+    const seats = { ...(values.length ? { values } : {}), ...(seatOk(p.seats.min) ? { min: p.seats.min } : {}), ...(seatOk(p.seats.max) ? { max: p.seats.max } : {}) };
+    if (Object.keys(seats).length) out.seats = seats;
+  }
+  if (p.accident) {
+    const n = p.accident.n;
+    const counted = ["paint_max", "panels_max", "exchange_max"].includes(p.accident.policy);
+    if (!counted || (n !== null && Number.isInteger(n) && n >= 0 && n <= 14)) {
+      out.accident = {
+        policy: p.accident.policy,
+        ...(counted ? { n: n! } : {}),
+        ...(p.accident.flood_free ? { flood_free: true } : {}),
+        term: p.accident.term,
+      };
+    }
+  }
+  return out;
 }
 
 export class ClaudeInquiryParser {
@@ -176,6 +231,7 @@ export class ClaudeInquiryParser {
       body_types: p.body_types.map((b) => b.toLowerCase()),
       quantity: p.quantity || 1,
       destination_country: p.destination_country,
+      ...extractedConditions(p),
     };
     for (const [k, v] of Object.entries(opts.overrides ?? {})) if (v !== null && v !== undefined) data[k] = v;
     return Inquiry.parse(data);

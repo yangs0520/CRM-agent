@@ -2,13 +2,17 @@
  * METHOD 3 - TARGETING & SEARCHING on v6 inputs (PRD §3 R6, P2-P6).
  *
  *   inquiry --(PII-redacted text, embedder sidecar)--> query T (256)
- *   query T --X2 (filters: model scope, applied price = budget ÷ markup, year, mileage, transmission exclude codes, 무사고)--> AUTO AUCTION ANALYSIS
- *   X3 results --(model scope, search-score threshold, offer price by lot state, constraints, profile / affinity / feedback rerank)--> picks
+ *   query T --X2 (filters: model scope, applied price = budget ÷ markup, year, mileage, transmission exclude codes,
+ *                 seats, must-have options, colour, accident policy; soft C color4 and O options)--> AUTO AUCTION ANALYSIS
+ *   X3 results --(model scope, search-score threshold, offer price by lot state, conditions on facts, constraints,
+ *                 profile / affinity / feedback rerank)--> picks
  *   picks --(channel policy)--> one dispatch plan per recipient, rendered for that recipient (+ sales queue)
  *   dispatch plans wait for a person's approval in the CRM before anything is sent (PRD Q24)
  *
  * A lot outside the requested model scope is never recommended, relaxed alternatives included (R4), nor
- * one below the search-score threshold (R5); an empty result goes to sales (FR-6.4). Version differences
+ * one below the search-score threshold (R5); an empty result goes to sales (FR-6.4). The structured
+ * conditions (R3, ./requirements.ts) are checked again on each lot's X3 facts: FAIL removes the lot, UNKNOWN
+ * keeps it with a "미확인: …" reason for the approver. Version differences
  * in the reply are warnings only (§3 R4). Non-Korean/English inquiries are searched but handed to sales
  * (FR-2.20).
  */
@@ -21,6 +25,7 @@ import {
   SearchRequest,
   type Customer,
   type Inquiry,
+  type LotFacts,
   type ModelScope,
   type QuoteCurrency,
   type ScopeClass,
@@ -34,6 +39,7 @@ import { renderMessage } from "../message.js";
 import { convert, fmtKm } from "../money.js";
 import { offerPrice, quoteCurrency } from "../pricing.js";
 import { TRANS_ALIASES } from "../parser/aliases.js";
+import { WAIVED_AFTER_RE, WAIVED_BEFORE_RE } from "../parser/conditions.js";
 import { newId } from "../parser/rules.js";
 import { blankPii, redactPii } from "../privacy.js";
 import { channelDecision, type QueueReason } from "./channels.js";
@@ -42,6 +48,7 @@ import { BODY_CLASSES, canonicalMakes, canonicalModels, listingMake, listingMode
 import { affinityKey } from "./matching.js";
 import type { LotRecord, LotSource, SearchClient } from "./ports.js";
 import type { CustomerCluster, CustomerProfile } from "./profiling.js";
+import { checkConditions, encodeConditions, inquiryConditions, preferenceReasons } from "./requirements.js";
 
 export interface ScoredLot {
   lot_key: string;
@@ -57,8 +64,11 @@ export interface ScoredLot {
   reasons: string[];
 }
 
-/** Why a search hit is not recommended: its price state (lot-price.ts) or a METHOD 3 check. */
-export type ExcludedReason = NotOfferedReason | "CONSTRAINTS" | "MODEL_SCOPE" | "BELOW_THRESHOLD" | "MODEL_UNRESOLVED";
+/**
+ * Why a search hit is not recommended: its price state (lot-price.ts) or a METHOD 3 check. REQUIREMENTS = a
+ * structured condition (seats, must-have option, colour, accident) FAILs on the lot's facts.
+ */
+export type ExcludedReason = NotOfferedReason | "CONSTRAINTS" | "REQUIREMENTS" | "MODEL_SCOPE" | "BELOW_THRESHOLD" | "MODEL_UNRESOLVED";
 
 /**
  * Why a customer goes to the sales queue instead of a dispatch plan. The empty-result reasons follow
@@ -184,16 +194,12 @@ export function excludeCodes(q: Inquiry): Record<string, string[]> {
   return only ? { transmission: [...TRANSMISSION_EXCLUDES[only]!] } : {};
 }
 
-export const ACCIDENT_FREE = "accident-free";
-/** The buyer_preferences value for 무사고 (PRD FR-4.2, worded like the PRD's "침수 이력 없음"). */
-const NO_ACCIDENT_PREFERENCE = "사고 이력 없음";
-
 /**
- * Requirements the CRM cannot check yet (the X3 Listing has no seats, cab, drive, body kind or accident
- * history): each found pattern gives its label, numbered ones from the match.
+ * Requirements the CRM cannot check yet (the X3 Listing and facts have no cab, drive or special body): each
+ * found pattern gives its label. Seats, colour, options and the accident condition are checked on X3 facts
+ * (./requirements.ts); 경차 is the light class of the model scope.
  */
 const UNCHECKED: ReadonlyArray<readonly [RegExp, (m: RegExpExecArray) => string]> = [
-  [/(?<![\d.,])(\d{1,2})\s*(?:인승|-?\s*seaters?(?![a-z])|-?\s*seats?(?![a-z])|-?\s*мест)/gu, (m) => `${Number(m[1])} seats`],
   [/더블\s*캡|(?<![a-z])(?:double|crew)[\s-]*cab(?![a-z])/gu, () => "double cab"],
   [/(?<![a-z0-9])(?:4wd|4x4)(?![a-z0-9])|사륜|4륜/gu, () => "4WD"],
   [/(?<![a-z0-9])awd(?![a-z0-9])/gu, () => "AWD"],
@@ -206,13 +212,7 @@ const UNCHECKED: ReadonlyArray<readonly [RegExp, (m: RegExpExecArray) => string]
   [/어린이\s*버스|(?<![a-z])school\s*bus(?![a-z])/gu, () => "school bus"],
   [/(?<![a-z])mini[\s-]?bus(?![a-z])/gu, () => "minibus"],
   [/(?<![가-힣])경차|(?<![a-z])(?:light|kei)\s+car(?![a-z])/gu, () => "light car"], // not 친환경차
-  [/무사고|사고\s*없는|(?<![a-z])no\s+accidents?(?![a-z])|(?<![a-z])accident[\s-]*free(?![a-z])/gu, () => ACCIDENT_FREE],
 ];
-
-/** A requirement the customer waives: "무사고 아니어도 됩니다", "4WD 필요 없어요", "accident-free not required". */
-const WAIVED_AFTER_RE =
-  /^\s*(?:차량?)?\s*(?:이|가|은|는|도)?\s*(?:아니어도|아니여도|아니라도|아녀도|필요\s*없|상관\s*없|무관|(?:(?:is|are)\s+not|(?:is|are)n['’]t|not)\s+(?:required|needed|necessary|important|a\s+must)|(?:is\s+)?optional)/u;
-const WAIVED_BEFORE_RE = /(?:no\s+need\s+(?:for\s+)?|(?:do|does)(?:\s+not|n['’]t)\s+(?:need|have\s+to\s+be)\s+|not\s+necessarily\s+)$/u;
 
 /** Labels of the requirements in the inquiry text the CRM cannot check, in order of appearance (waived ones left out). */
 export function uncheckedTerms(text: string | null): string[] {
@@ -230,6 +230,7 @@ export function uncheckedTerms(text: string | null): string[] {
 
 const LIGHT_CAR = "light car";
 const RELAXED_REASON = "relaxed: year / mileage / price tolerance widened - alternatives for sales review";
+const RELAXED_COLOUR_REASON = "relaxed: colour - alternatives for sales review";
 
 /**
  * The model scope of an inquiry (R4): requested models as MODEL_ALIASES canonicals (exact names, never a
@@ -302,6 +303,8 @@ export function buildSearchRequest(
   const bmax = convert(q.budget_max, q.currency, "KRW", cfg.fx_rates);
   const bmin = convert(q.budget_min, q.currency, "KRW", cfg.fx_rates);
   const text = queryText(q);
+  const cond = encodeConditions(inquiryConditions(q));
+  const exclude = { ...excludeCodes(q), ...(cond.exclude_color4.length ? { color4: cond.exclude_color4 } : {}) };
   return SearchRequest.parse({
     request_id: randomUUID(),
     release_id: release.release_id,
@@ -314,7 +317,8 @@ export function buildSearchRequest(
       fingerprint: release.embedder_fingerprint,
     },
     origin: { system: "crm-agent", customer_id: q.customer_id, inquiry_id: q.inquiry_id, channel: customer?.channel ?? "unknown" },
-    profile: "buyer_text",
+    // soft C / O preferences switch to the search profile (FR-2.13); a T-only query stays buyer_text
+    profile: cond.c_block || cond.o_block ? "search" : "buyer_text",
     chunks: [
       {
         chunk_id: "c1",
@@ -323,7 +327,9 @@ export function buildSearchRequest(
         t_block: { dim: 256, dtype: "float32", encoding: "f32le-base64", data: encodeF32(t) },
       },
     ],
-    blocks_present: ["T"],
+    blocks_present: ["T", ...(cond.c_block ? (["C"] as const) : []), ...(cond.o_block ? (["O"] as const) : [])],
+    c_block: cond.c_block,
+    o_block: cond.o_block,
     deadline: { lane: "interactive", expires_at: new Date(Date.parse(now) + 30_000).toISOString() },
     filters: {
       applied_price_max_manwon: toManwon(bmax, 1 + tol),
@@ -331,9 +337,10 @@ export function buildSearchRequest(
       year_min: q.year_min === null ? null : q.year_min - cfg.year_tolerance,
       year_max: q.year_max === null ? null : q.year_max + cfg.year_tolerance,
       mileage_max_km: q.mileage_max === null ? null : q.mileage_max * (1 + cfg.mileage_tolerance),
-      buyer_preferences: uncheckedTerms(q.text).includes(ACCIDENT_FREE) ? [NO_ACCIDENT_PREFERENCE] : [],
-      exclude_codes: excludeCodes(q),
+      buyer_preferences: cond.buyer_preferences,
+      exclude_codes: exclude,
       scope: scopeFilter(modelScope(q)),
+      ...cond.filters,
     },
     params: { k: cfg.top_vehicles * cfg.search_k_factor },
     return: { path: true, block_scores: true, comparables: false },
@@ -370,7 +377,7 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
   const plain = { ...inquiry, body_types: [] as string[] };
   const scope = modelScope(inquiry);
   // requirements the reply cannot show yet go on every pick for the approver: the transmission is left to
-  // X2's exclude_codes, the rest (seats, cab, drive, special body, 무사고) is not checked at all; 경차 is the light class
+  // X2's exclude_codes, the rest (cab, drive, special body) is not checked at all; 경차 is the light class
   const unchecked = uncheckedTerms(inquiry.text).filter((term) => term !== LIGHT_CAR);
   const notes = [
     ...(request.filters.exclude_codes.transmission ? ["transmission filtered by X2, not checked by the CRM"] : []),
@@ -381,8 +388,11 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
   // R4 then R5: the scope decides which hits count at all, the threshold is relative to the best of those
   const judged = response.results.map((r) => {
     const lot: LotRecord = { lot_key: r.lot_key, release_id: response.release_id, vector: vectors.get(r.lot_key) ?? null, path: r.path, price: r.price, listing: r.listing };
-    const classes = lotClasses(lotCodes(r.facts, lot.vector).codes);
-    return { r, lot, classes, in_scope: inScope(scope, r.listing, classes) };
+    const codes = lotCodes(r.facts, lot.vector).codes;
+    const classes = lotClasses(codes);
+    // the C codes (colour included) from the X5 vector when X3 has no facts.c
+    const facts: LotFacts | undefined = codes ? { ...r.facts, c: Object.fromEntries(Object.entries(codes).map(([k, v]) => [k, [...v]])) } : r.facts;
+    return { r, lot, classes, facts, in_scope: inScope(scope, r.listing, classes) };
   });
   const inScopeScores = judged.filter((j) => j.in_scope).map((j) => j.r.score);
   const gate = scoreThresholdFor(cfg, release.embedder_fingerprint);
@@ -402,7 +412,7 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
   const excluded: TargetingResult["excluded"] = [];
   const vehicles: Vehicle[] = [];
   let aboveCut = 0;
-  for (const { r, lot, classes, in_scope } of judged) {
+  for (const { r, lot, classes, facts, in_scope } of judged) {
     const offer = offerPriceForLot(r.price, cfg);
     const vehicle = offer.offer_price === null ? null : lotToVehicle(lot);
     if (vehicle) vehicles.push(vehicle);
@@ -445,14 +455,26 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
       ...(familyMatch ? [`model match ${vehicle.model}`] : []),
       ...(scope.classes.length ? [`class ${(classes ?? []).filter((k) => scope.classes.includes(k)).join("/")}`] : []),
     ];
-    const reasons = checkConstraints(plain, vehicle, cfg);
-    if (reasons === null) {
-      excluded.push({ lot_key: r.lot_key, reason: "CONSTRAINTS" });
-      const widened = relaxedCheck(plain, vehicle, cfg);
-      if (widened) alternatives.push({ ...base, reasons: [RELAXED_REASON, ...widened, ...inScopeReasons, ...notes] });
+    // R3 conditions on the lot's facts, the predicates the search side applies: a FAIL is never offered - only
+    // a colour may come back as a labelled relaxed alternative; UNKNOWN stays with "미확인: …"
+    const checks = checkConditions(request.filters, facts, r.filter_checks);
+    const failed = checks.filter((c) => c.check === "fail");
+    if (failed.some((c) => !c.relaxable)) {
+      excluded.push({ lot_key: r.lot_key, reason: "REQUIREMENTS" });
       continue;
     }
-    reasons.push(...inScopeReasons, ...notes);
+    const conditionReasons = [...checks.filter((c) => c.check !== "fail").map((c) => c.label), ...preferenceReasons(request, facts)];
+    const reasons = checkConstraints(plain, vehicle, cfg);
+    if (reasons === null || failed.length) {
+      excluded.push({ lot_key: r.lot_key, reason: reasons === null ? "CONSTRAINTS" : "REQUIREMENTS" });
+      const widened = reasons === null ? relaxedCheck(plain, vehicle, cfg) : [];
+      if (widened) {
+        const why = [...(reasons === null ? [RELAXED_REASON, ...widened] : []), ...(failed.length ? [RELAXED_COLOUR_REASON, ...failed.map((c) => c.label)] : [])];
+        alternatives.push({ ...base, reasons: [...why, ...inScopeReasons, ...conditionReasons, ...notes] });
+      }
+      continue;
+    }
+    reasons.push(...inScopeReasons, ...conditionReasons, ...notes);
     if (profSim) reasons.push(`customer preference ${profSim.toFixed(2)}`);
     if (adj) reasons.push(`learned affinity ${adj >= 0 ? "+" : ""}${adj.toFixed(2)}`);
     if (boost) reasons.push(`feedback boost ${boost >= 0 ? "+" : ""}${boost.toFixed(2)}`);

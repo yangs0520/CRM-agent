@@ -5,13 +5,14 @@
  * (PRD §12); the trial only reads files and never sends anything. Pure, so the trial web page
  * builds the same world in the browser; `openTrialWorld` (./world.ts) reads a folder.
  */
-import { AAA_BASELINE, EncoderVersion, SearchResponse, type SearchRequest, type SidecarRelease } from "@crm/contracts";
+import { AAA_BASELINE, EncoderVersion, SearchResponse, type LotFacts, type SearchRequest, type SidecarRelease } from "@crm/contracts";
 import { BLOCKS, decodeF32 } from "@crm/encoding";
 import { classifyLotPrice } from "../lot-price.js";
 import { lotClasses, lotCodes } from "../v6/lots.js";
 import type { LotRecord, LotSource, SearchClient } from "../v6/ports.js";
+import { blendScore, checkConditions, filterChecks, partialC, partialO } from "../v6/requirements.js";
 import { inScope } from "../v6/targeting.js";
-import { trialListing, trialLotPrice, type AaaDay, type TrialLot } from "./aaa-parse.js";
+import { trialFacts, trialListing, trialLotPrice, type AaaDay, type TrialLot } from "./aaa-parse.js";
 import { lotText, realWithStandinT, standinT, standinVector, STANDIN_FINGERPRINT, TrialEmbedder } from "./standin.js";
 
 export type VectorSource = "v6" | "standin" | "mixed";
@@ -42,21 +43,23 @@ export class TrialLotSource implements LotSource {
 }
 
 /**
- * Stand-in for AUTO AUCTION ANALYSIS search (X2 -> X3) over the day's lots: T-only cosine
- * (buyer_text with a T-only query), the X2 filters on year, mileage and the lot's price by state
- * (the CRM applied price, or the known hammer / transaction price when the CRM does not offer the
- * lot), `exclude_codes` against the lot's C codes (a lot without a code for the field passes), the model
- * scope before ranking (R4; unknown values are out), and the default hard exclusions (FR-4.2: total loss /
- * flood / fire = grade 9, invalid VIN; lots won by others, sold lots). Each result carries the lot's C codes
- * as `facts.c`. Versions are the ones in the dashboard file.
+ * Stand-in for AUTO AUCTION ANALYSIS search (X2 -> X3) over the day's lots: the X2 filters on year, mileage
+ * and the lot's price by state (the CRM applied price, or the known hammer / transaction price when the CRM
+ * does not offer the lot), `exclude_codes` against the lot's C codes (a lot without a code for the field
+ * passes), the model scope before ranking (R4; unknown values are out), the R3 conditions (seats, must-have
+ * options, colour, accident) with the CRM's own predicates - FAIL is dropped, PASS / UNKNOWN come back with
+ * `filter_checks` - and the default hard exclusions (FR-4.2: total loss / flood / fire = grade 9, invalid
+ * VIN; lots won by others, sold lots). Ranking is cos T, blended with the partial C / O scores when the
+ * request has soft preferences (encoding-design §4.2). Each result carries the lot's `facts` (trialFacts).
+ * Versions are the ones in the dashboard file.
  */
 export class TrialSearchClient implements SearchClient {
   constructor(
     private readonly lots: readonly LotRecord[],
     private readonly versions: { codebook_version: string; encoder_version: string },
     private readonly hardExcluded: ReadonlySet<string> = new Set(),
-    /** lot_key -> the lot's C codes by field (dashboard `c`). */
-    private readonly codes: ReadonlyMap<string, Readonly<Record<string, readonly string[]>>> = new Map(),
+    /** lot_key -> the lot's X3 facts (C codes, seats, options, colour, accident). */
+    private readonly facts: ReadonlyMap<string, LotFacts> = new Map(),
   ) {}
 
   async search(req: SearchRequest): Promise<SearchResponse> {
@@ -79,11 +82,14 @@ export class TrialSearchClient implements SearchClient {
       if (f.year_min != null && l.listing.year < f.year_min) return false;
       if (f.year_max != null && l.listing.year > f.year_max) return false;
       if (f.mileage_max_km != null && l.listing.mileage_km !== null && l.listing.mileage_km > f.mileage_max_km) return false;
-      const c = this.codes.get(l.lot_key);
+      const facts = this.facts.get(l.lot_key);
+      const c = facts?.c;
       if (c && Object.entries(f.exclude_codes).some(([field, ex]) => (c[field] ?? []).some((code) => ex.includes(code)))) return false;
       if (f.scope && !inScope(f.scope, l.listing, lotClasses(lotCodes(c ? { c } : undefined, l.vector).codes))) return false;
+      if (checkConditions(f, facts).some((x) => x.check === "fail")) return false;
       return true;
     });
+    const soft = req.c_block !== null || req.o_block !== null;
     const scored = passed
       .map((l) => {
         let dot = 0;
@@ -96,7 +102,11 @@ export class TrialSearchClient implements SearchClient {
           nq += a * a;
           nl += b * b;
         }
-        return { l, s: nq && nl ? dot / Math.sqrt(nq * nl) : 0 };
+        const cosT = nq && nl ? dot / Math.sqrt(nq * nl) : 0;
+        const facts = this.facts.get(l.lot_key);
+        const cs = partialC(req.c_block, facts);
+        const os = partialO(req.o_block, facts);
+        return { l, cosT, cs, os, facts, s: soft ? blendScore(cosT, cs, os) : cosT };
       })
       .sort((a, b) => b.s - a.s || a.l.lot_key.localeCompare(b.l.lot_key))
       .slice(0, req.params.k);
@@ -109,20 +119,23 @@ export class TrialSearchClient implements SearchClient {
       encoder_version: enc,
       warnings: [],
       observed: { embedder_fingerprint_match: false, codebook_version_match: cb === AAA_BASELINE.codebook.version, encoder_version_match: enc === AAA_BASELINE.encoder_version },
-      weights: { profile: "buyer_text", source: "prior", values: { T: 1, C: 0, V: 0, N: 0, O: 0, S: 0 } },
-      results: scored.map(({ l, s }, i) => ({
+      weights: { profile: req.profile, source: "prior", values: { T: 1, C: req.c_block ? 0.6 : 0, V: 0, N: 0, O: req.o_block ? 0.3 : 0, S: 0 } },
+      results: scored.map(({ l, s, cosT, cs, os, facts }, i) => ({
         rank: i + 1,
         lot_key: l.lot_key,
         score: s,
-        block_cos: { T: s },
-        blocks_used: ["T"],
+        block_cos: { T: cosT, ...(cs !== null ? { C: cs } : {}), ...(os !== null ? { O: os } : {}) },
+        blocks_used: ["T", ...(cs !== null ? (["C"] as const) : []), ...(os !== null ? (["O"] as const) : [])],
         path: l.path,
         ladder: "all",
         matched_chunks: ["c1"],
         listing: l.listing,
         price: l.price,
         flags: [],
-        ...(this.codes.has(l.lot_key) ? { facts: { c: this.codes.get(l.lot_key) } } : {}),
+        ...(facts ? { facts } : {}),
+        ...(f.seats || f.options_required?.length || f.color4 || f.accident || f.exclude_codes.color4?.length
+          ? { filter_checks: filterChecks(checkConditions(f, facts)) }
+          : {}),
       })),
       diagnostics: { considered: considered.length, candidates: passed.length, skipped_no_path: noPath, engine: "crm-trial (in-process stand-in for X3)" },
     });
@@ -174,7 +187,7 @@ export function buildTrialWorld(day: AaaDay, meta: { dir: string; dates: string[
       records,
       { codebook_version: release.codebook_version, encoder_version: release.encoder_version },
       new Set(day.lots.filter((l) => l.grade === 9 || l.anomalies.includes("VIN_INVALID")).map((l) => l.lot_key)),
-      new Map(day.lots.map((l) => [l.lot_key, l.c])),
+      new Map(day.lots.map((l) => [l.lot_key, trialFacts(l)])),
     ),
   };
 }

@@ -381,7 +381,237 @@
                     "type": "string"
                   }
                 }
+              },
+              "family": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "maker_code": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "seats": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "options": {
+                "type": "object",
+                "properties": {
+                  "coverage": {
+                    "type": "boolean"
+                  },
+                  "present": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^OP_[A-Z0-9_]+$"
+                    }
+                  },
+                  "imputed": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^OP_[A-Z0-9_]+$"
+                    }
+                  }
+                },
+                "required": [
+                  "coverage",
+                  "present"
+                ]
+              },
+              "color": {
+                "type": "object",
+                "properties": {
+                  "group4": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "CG_WHITE",
+                          "CG_BLACK",
+                          "CG_GRAYSILVER",
+                          "CG_CHROMATIC"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "raw": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "group4"
+                ]
+              },
+              "accident": {
+                "type": "object",
+                "properties": {
+                  "grade": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "coarse": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "grade_min": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "grade_max": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "legal": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "frame_now": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "weld_ambiguous": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "painted_outer": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "paint_only_outer": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "replaced_outer": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "panels_outer": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "paint_recorded": {
+                    "type": "boolean"
+                  },
+                  "repaint_all": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "special_known": {
+                    "type": "boolean"
+                  },
+                  "flood": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "grade",
+                  "grade_min",
+                  "grade_max"
+                ]
               }
+            }
+          },
+          "filter_checks": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "pass",
+                "unknown"
+              ]
             }
           }
         },

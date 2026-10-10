@@ -34,6 +34,7 @@ import {
   MODEL_ALIASES,
   TRANS_ALIASES,
 } from "./aliases.js";
+import { readConditions } from "./conditions.js";
 
 /** Alternation of ASCII words matched case-insensitively the Python way. */
 const alt = (...words: string[]): string => words.map(ci).join("|");
@@ -213,10 +214,21 @@ export function newId(prefix: string): string {
   return `${prefix}-${stamp}-${randomBytes(3).toString("hex")}`;
 }
 
+/** The text every table reads: contact details blanked, lower-cased, one unit per code point, digit groups filtered. */
+const parserText = (text: string): string => normalizeNumberSeparators(toCodePointUnits(blankPii(text).toLowerCase()));
+
+/**
+ * The structured conditions of a text (colours, options, seats, accident - R3) as the rule parser reads them;
+ * targeting uses it for inquiries stored without these fields.
+ */
+export function conditionsFromText(text: string | null | undefined): ReturnType<typeof readConditions> {
+  return text ? readConditions(parserText(text)) : {};
+}
+
 export class RuleBasedInquiryParser {
   parse(text: string, customerId: string, opts: ParseOptions = {}): Inquiry {
     // contact details are blanked here only; data.text keeps the original
-    const low = normalizeNumberSeparators(toCodePointUnits(blankPii(text).toLowerCase()));
+    const low = parserText(text);
     const currency = opts.currency ?? "KRW";
     // everyday words hiding a model or transmission alias (그레이, 굿모닝, 자동차, "god's grace") are blanked
     // for those two tables only, so 전기자동차 still reads as electric
@@ -249,6 +261,8 @@ export class RuleBasedInquiryParser {
     Object.assign(data, budgetFrom(low, money, currency));
     if (mileage.length) data.mileage_max = Math.max(...mileage.map((m) => m.km));
     if (qty) data.quantity = qty.n;
+    // colours, options, seats and the accident policy (R3): set only when the text names them
+    Object.assign(data, readConditions(low));
     for (const [k, v] of Object.entries(opts.overrides ?? {})) if (v !== null && v !== undefined) data[k] = v;
     return Inquiry.parse(data);
   }

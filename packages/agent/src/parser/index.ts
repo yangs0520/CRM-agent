@@ -7,6 +7,7 @@ import { ClaudeInquiryParser, DEFAULT_LLM_MODEL, type Logger, type MessagesParse
 import { RuleBasedInquiryParser, type ParseOptions } from "./rules.js";
 
 export * from "./claude.js";
+export * from "./conditions.js";
 export * from "./rules.js";
 
 export interface InquiryParserOptions {

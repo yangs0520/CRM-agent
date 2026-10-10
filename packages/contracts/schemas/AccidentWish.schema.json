@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "policy": {
+      "type": "string",
+      "enum": [
+        "any",
+        "no_accident",
+        "no_paint",
+        "paint_max",
+        "panels_max",
+        "legal_no_accident",
+        "exchange_max"
+      ]
+    },
+    "n": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 14
+    },
+    "flood_free": {
+      "type": "boolean"
+    },
+    "term": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "policy",
+    "term"
+  ]
+}

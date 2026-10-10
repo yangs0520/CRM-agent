@@ -11,10 +11,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { classifyLotPrice } from "../src/lot-price.js";
 import { BODY_ALIASES, FUEL_ALIASES, LOT_MAKE_ALIASES, MAKE_ALIASES, MODEL_ALIASES, TRANS_ALIASES } from "../src/parser/aliases.js";
 import { RuleBasedInquiryParser } from "../src/parser/rules.js";
-import { discoverAaaDays, loadAaaDay, normalizeResult, parseLotKey, trialListing, trialLotPrice } from "../src/trial/aaa-files.js";
+import { discoverAaaDays, loadAaaDay, normalizeResult, parseLotKey, trialFacts, trialListing, trialLotPrice } from "../src/trial/aaa-files.js";
 import { STANDIN_FINGERPRINT, standinT, trialTokens } from "../src/trial/standin.js";
 import { openTrialWorld } from "../src/trial/world.js";
 import { listingMake, listingModel } from "../src/v6/lots.js";
+import { blendScore } from "../src/v6/requirements.js";
 import { buildVehicleClusters } from "../src/v6/vehicle-clusters.js";
 
 const FIXTURES = fileURLToPath(new URL("./fixtures/aaa", import.meta.url));
@@ -394,6 +395,119 @@ describe("trial search (stand-in for X2 -> X3)", () => {
     expect(kiaSuv.every((r) => listingMake(r.listing) === "kia" && w.byKey.get(r.lot_key)!.c.body_type?.[0] === "BT_SUV_M")).toBe(true);
     // a family nobody has: nothing, not the nearest other model
     expect((await search({ families: ["palisade"] })).results).toEqual([]);
+  });
+
+  describe("structured conditions (R3) in the stand-in", () => {
+    const KOLON_CARNIVAL = "kolon|1396|ANSEONG|A|1004";
+    const KCAR_SORENTO = "kcar|R1004|172|B|2002";
+    const AVANTE = "kolon|1396|ANSEONG|D|4001";
+    /** The fixture day with made-up detail records: colours, a KOLON and a K Car position record, flood history, a 골격 lot. */
+    async function detailedWorld() {
+      const dir = await tempCopy();
+      const path = join(dir, "norm", `dashboard_${DATE}.json`);
+      const dash = JSON.parse(await readFile(path, "utf8")) as { lots: Array<Record<string, unknown>> };
+      for (const l of dash.lots) {
+        const c = l.c as Record<string, unknown>;
+        if (l.lot_key === KOLON_CARNIVAL) {
+          Object.assign(l, { grade: 1, grade_coarse: false, legal: false, frame_now: false, pos: { P01: ["PAINT"], "P02.L": ["PAINT"] }, hist: { TL_FLOOD_TOTAL: false, TL_FLOOD_PART: false, HX_REPAINT: false } });
+          c.color4 = "CG_WHITE";
+        }
+        if (l.lot_key === KCAR_SORENTO) {
+          Object.assign(l, { grade: 0, grade_coarse: false, legal: false, frame_now: false, pos: {}, flags: [...(l.flags as string[]), "is_imputed"] });
+          c.color4 = "CG_BLACK";
+        }
+        if (l.lot_key === "kcar|R1004|172|B|2003") Object.assign(l, { grade: 5 }); // coarse 골격
+      }
+      await writeFile(path, JSON.stringify(dash));
+      return openTrialWorld(dir);
+    }
+    const searchWith = async (w: Awaited<ReturnType<typeof openTrialWorld>>, text: string, filters: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => {
+      const [t] = await w.embedder.embedQueries([text]);
+      return w.search.search(
+        SearchRequest.parse({
+          request_id: "r5", release_id: w.release.release_id, codebook: AAA_BASELINE.codebook,
+          embedder: { model: "m", runtime: "r", prefix: "query: ", projection: "mrl256-l2", fingerprint: w.release.embedder_fingerprint },
+          origin: { system: "crm-agent", customer_id: "C1", inquiry_id: "Q1", channel: "whatsapp" }, profile: "buyer_text",
+          chunks: [{ chunk_id: "c1", header: { source: "inquiry", date: DATE, section: "body", vin11: null, lang: "ko", lang_src: "ko", translated: false }, tokens: 3, t_block: { dim: 256, dtype: "float32", encoding: "f32le-base64", data: encodeF32(t!) } }],
+          blocks_present: ["T"], deadline: { lane: "interactive", expires_at: "2026-10-10T00:00:00Z" }, filters, params: { k: 30 },
+          return: { path: true, block_scores: true, comparables: false }, ...extra,
+        }),
+      );
+    };
+
+    it("fills facts from the lot: seats, observed options, coarse grade ranges; colour and paint counts only when present", async () => {
+      const w = await openTrialWorld(FIXTURES);
+      const carnival = trialFacts(w.byKey.get(KOLON_CARNIVAL)!);
+      expect(carnival).toMatchObject({ seats: 9, family: "카니발", options: { coverage: true, present: expect.arrayContaining(["OP_SUNROOF", "OP_SMART_KEY"]), imputed: [] } });
+      expect(carnival.accident).toEqual({
+        grade: 0, coarse: true, grade_min: 0, grade_max: 2, legal: null, frame_now: null, weld_ambiguous: false,
+        painted_outer: null, paint_only_outer: null, replaced_outer: null, panels_outer: null, paint_recorded: false, repaint_all: null, special_known: false, flood: null,
+      });
+      expect(carnival).not.toHaveProperty("color");
+      expect(trialFacts(w.byKey.get(AVANTE)!)).not.toHaveProperty("options"); // no option list
+      const d = await detailedWorld();
+      const detailed = trialFacts(d.byKey.get(KOLON_CARNIVAL)!);
+      expect(detailed.color).toEqual({ group4: "CG_WHITE", raw: null });
+      expect(detailed.accident).toMatchObject({ grade_min: 1, grade_max: 1, painted_outer: 2, paint_only_outer: 2, replaced_outer: 0, paint_recorded: true, repaint_all: false, special_known: true, flood: false });
+      const kcar = trialFacts(d.byKey.get(KCAR_SORENTO)!);
+      expect(kcar.accident).toMatchObject({ painted_outer: 0, paint_recorded: false }); // kcar_v1 has no paint symbol
+      expect(kcar.options!.present).toEqual([]); // flagged is_imputed: nothing counts as observed
+      expect(kcar.options!.imputed.length).toBeGreaterThan(0);
+    });
+
+    it("drops FAIL lots, returns UNKNOWN ones with filter_checks, and keeps the 9-seaters for 9인승", async () => {
+      const w = await detailedWorld();
+      const nine = (await searchWith(w, "9인승 승합", { seats: { values: [9] } })).results;
+      expect(nine.length).toBeGreaterThan(0);
+      expect(new Set(nine.map((r) => w.byKey.get(r.lot_key)!.family))).toEqual(new Set(["카니발"]));
+      for (const r of nine) expect(r.filter_checks).toEqual({ seats: "pass" });
+      // panorama is in no option list: lots with a list fail, lots without one stay unknown
+      const pano = (await searchWith(w, "파노라마", { options_required: [{ any_of: ["OP_PANORAMA"] }] })).results;
+      expect(pano.length).toBeGreaterThan(0);
+      for (const r of pano) {
+        expect(w.byKey.get(r.lot_key)!.blocks).not.toContain("O");
+        expect(r.filter_checks).toEqual({ options_required: "unknown" });
+      }
+      // 무사고: the 골격 lot fails, coarse 무사고 lots pass; 도장 2판: only the KOLON detail record can pass
+      const clean = (await searchWith(w, "쏘렌토 무사고", { accident: { policy: "no_accident" } })).results.map((r) => r.lot_key);
+      expect(clean).not.toContain("kcar|R1004|172|B|2003");
+      expect(clean).toContain(KCAR_SORENTO);
+      const paint = await searchWith(w, "카니발 도장 2판", { accident: { policy: "paint_max", n: 2 } });
+      const checks = new Map(paint.results.map((r) => [r.lot_key, r.filter_checks?.accident]));
+      expect(checks.get(KOLON_CARNIVAL)).toBe("pass");
+      expect(checks.get(KCAR_SORENTO)).toBe("unknown");
+      expect((await searchWith(w, "카니발 도장 1판", { accident: { policy: "paint_max", n: 1 } })).results.map((r) => r.lot_key)).not.toContain(KOLON_CARNIVAL);
+      // two must-have options on one lot: unknown when either is
+      const two = await searchWith(w, "카니발", { options_required: [{ any_of: ["OP_SUNROOF"] }, { any_of: ["OP_HEAT_SEAT"] }] });
+      expect(two.results.find((r) => r.lot_key === KOLON_CARNIVAL)?.filter_checks).toEqual({ options_required: "pass" });
+      const noList = two.results.filter((r) => !w.byKey.get(r.lot_key)!.blocks.includes("O"));
+      expect(noList.length).toBeGreaterThan(0);
+      for (const r of noList) expect(r.filter_checks).toEqual({ options_required: "unknown" });
+      // an exclusive colour: black fails, unknown colours stay
+      const white = (await searchWith(w, "흰색", { color4: { any_of: ["CG_WHITE"] } })).results.map((r) => r.lot_key);
+      expect(white).toContain(KOLON_CARNIVAL);
+      expect(white).not.toContain(KCAR_SORENTO);
+      expect(white.length).toBeGreaterThan(1);
+    });
+
+    it("ranks by cos T blended with the partial C / O scores when the request has soft preferences", async () => {
+      const w = await detailedWorld();
+      const plain = await searchWith(w, "카니발 쏘렌토");
+      const soft = await searchWith(w, "카니발 쏘렌토", {}, {
+        profile: "search", blocks_present: ["T", "C", "O"], c_block: { fields: { color4: ["CG_WHITE"] } }, o_block: { groups: [{ any_of: ["OP_SUNROOF", "OP_PANORAMA"] }] },
+      });
+      expect(soft.weights.profile).toBe("search");
+      const cos = new Map(plain.results.map((r) => [r.lot_key, r.score]));
+      for (const r of soft.results) {
+        expect(r.block_cos.T).toBeCloseTo(cos.get(r.lot_key)!, 9);
+        expect(r.score).toBeCloseTo(blendScore(r.block_cos.T!, r.block_cos.C!, r.block_cos.O!), 9);
+        expect(r.blocks_used).toEqual(["T", "C", "O"]);
+      }
+      const at = (key: string) => soft.results.find((r) => r.lot_key === key)!;
+      expect(at(KOLON_CARNIVAL).block_cos).toMatchObject({ C: 1, O: 1 }); // white, sunroof observed
+      expect(at(KCAR_SORENTO).block_cos).toMatchObject({ C: 0, O: 0.5 }); // black; options only imputed
+      expect(soft.results.map((r) => r.score)).toEqual([...soft.results.map((r) => r.score)].sort((a, b) => b - a));
+    });
   });
 
   it("vehicle clusters skip the missing VIN chain", async () => {

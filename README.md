@@ -34,7 +34,7 @@
 | **1. PROFILING** | CRM 고객 profiling | `v6/profiling.ts` · `v6/customer-block.ts` · `v6/clustering.ts` | 문의 T ×1.0 · 구매 lot ×2.5 · 반응 lot × 점수 × 학습률(최근성 감쇠)의 블록별 평균 = 고객 선호(v6 576, `release_id`). 고객 블록 `cb1`(국가·채널·언어·등급·예산대·RFM, 576 밖). [가중 선호 ⊕ 고객 블록]에 구면 k-means(시드 고정, silhouette 로 k 선택) |
 | (분석) | AUTO AUCTION ANALYSIS | `v6/vehicle-clusters.ts` | 차량 군집 = v6 D 노드(모델·플랫폼). 내용 주소 id 라 재분석해도 같음 |
 | **2. MATCHING** | 차량 군집 ↔ 고객 profiling cluster | `v6/matching.ts` | 가중 공간 centroid cosine + λ·학습 보정 |
-| **3. TARGETING & SEARCHING** | 문의 → 검색 → 고객 클러스터로 전송 | `v6/targeting.ts` · `v6/channels.ts` | 개인정보를 지운 문의 → 질의 T → X2(적용 가격 = 예산 ÷ 가산 비율, 연식, 주행, 변속기 하나면 `exclude_codes`, 무사고면 `buyer_preferences`) → X3 → 제시 가격·제약(인승·캡·구동·특장·경차·무사고는 "not checked" 사유로 표시) → 선호·affinity·boost 재정렬 → 같은 클러스터 유사 고객 → 채널 정책(등록 어댑터, 24시간 창) → 채널별 전송 + outbox. 한국어·영어가 아니면 영업 담당자에게 |
+| **3. TARGETING & SEARCHING** | 문의 → 검색 → 고객 클러스터로 전송 | `v6/targeting.ts` · `v6/channels.ts` | 개인정보를 지운 문의 → 질의 T → X2(적용 가격 = 예산 ÷ 가산 비율, 연식, 주행, 변속기 하나면 `exclude_codes`; R3 조건 `seats`·`options_required`·`color4`·`accident` 필터와 선호 색상 `c_block`·선호 옵션 `o_block` — 있으면 `search` 프로필, `v6/requirements.ts`) → X3 → 제시 가격·제약·R3 조건을 X3 `facts` 로 다시 판정(불일치는 제외, 모르면 "미확인: …" 사유로 남김; 캡·구동·특장은 "not checked") → 선호·affinity·boost 재정렬 → 같은 클러스터 유사 고객 → 채널 정책(등록 어댑터, 24시간 창) → 채널별 전송 + outbox. 한국어·영어가 아니면 영업 담당자에게 |
 | **4. FEEDBACK LOOP** | 결과 → 갱신·재클러스터링·지표 | `v6/feedback.ts` | 선호 이동, 고객 클러스터 × D 노드 affinity(EMA), lot boost, 재프로파일링 조건(인코더 릴리스 변경 포함), 리포트 |
 | 조율 | | `v6/agent.ts` (`CRMAgent`) | PostgreSQL 위에서 `profile · analyze · match · target · feedback · report · runCycle` |
 

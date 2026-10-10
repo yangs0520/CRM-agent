@@ -20,8 +20,9 @@ import { RuleBasedInquiryParser } from "../src/parser/rules.js";
 import { quotePrice } from "../src/pricing.js";
 import { AAA_FILE_PATTERNS, buildAaaDay, COLLECTOR_FILE, ISSUE_LABELS, trialLotPrice, type TrialLot, type VectorFileSource } from "../src/trial/aaa-parse.js";
 import { STANDIN_LABEL } from "../src/trial/standin.js";
-import { hitDecisionText, QUEUE_LABELS, scopeText, searchHitRows, thresholdText, type SearchHitRow } from "../src/trial/hits.js";
+import { conditionsText, hitDecisionText, QUEUE_LABELS, scopeText, searchHitRows, thresholdText, type SearchHitRow } from "../src/trial/hits.js";
 import { buildTrialWorld, type TrialWorld } from "../src/trial/world-core.js";
+import { inquiryConditions } from "../src/v6/requirements.js";
 import { buildSearchRequest, queryText, target, type TargetingResult } from "../src/v6/targeting.js";
 
 // ------------------------------------------------------------------ DOM helpers (text only)
@@ -274,6 +275,7 @@ function renderRun(r: Run): HTMLElement {
         ["예산", q.budget_min !== null || q.budget_max !== null ? `${q.budget_min !== null ? fmtMoney(q.budget_min, q.currency) : ""} ~ ${q.budget_max !== null ? fmtMoney(q.budget_max, q.currency) : ""} (${q.currency})` : "—"],
         ["주행", q.mileage_max !== null ? `${fmtInt(q.mileage_max)} km 이하` : "—"],
         ["연료 · 차체 · 변속", [...q.fuels, ...q.body_types, ...q.transmissions].join(", ") || "—"],
+        ["색상 · 옵션 · 인승 · 사고", conditionsText(inquiryConditions(q))],
         ["차종 범위", scopeText(res.scope)],
         ["검색 점수 기준", thresholdText(res.threshold, (x) => num(x))],
         ["언어", `${res.language}${res.handoff ? " — 한국어·영어가 아니라 영업 담당자에게 넘김" : ""}`],

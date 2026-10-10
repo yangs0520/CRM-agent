@@ -94,6 +94,45 @@ export const Vehicle = z.object({
 export type Vehicle = z.infer<typeof Vehicle>;
 export type VehicleInput = z.input<typeof Vehicle>;
 
+/** Colour groups of the codebook C field `color4` (흰색·진주 | 검정 | 회색·은색 | 유채색·기타). */
+export const COLOR_GROUPS = ["CG_WHITE", "CG_BLACK", "CG_GRAYSILVER", "CG_CHROMATIC"] as const;
+export const ColorGroup = z.enum(COLOR_GROUPS);
+export type ColorGroup = z.infer<typeof ColorGroup>;
+
+/** How hard a colour or option wish is: `must` ("만", "only", "필수") is a filter, `prefer` a soft score. */
+export const Need = z.enum(["must", "prefer"]);
+export type Need = z.infer<typeof Need>;
+
+/** A codebook option code (O block, `vector.option_block_layout`), e.g. OP_SUNROOF. */
+export const OptionCode = z.string().regex(/^OP_[A-Z0-9_]+$/);
+
+/**
+ * Buyer accident conditions (encoding-design §3.4): 무사고 = grade ≤ 2, 도장 n판 = painted outer panels ≤ n,
+ * 완전무사고 = no paint, 외판 n판 without a verb = painted or exchanged panels ≤ n (ambiguous), 법정 무사고 /
+ * 단순교환 OK, 외판 교환 n판, or any accident history.
+ */
+export const ACCIDENT_POLICIES = ["any", "no_accident", "no_paint", "paint_max", "panels_max", "legal_no_accident", "exchange_max"] as const;
+export const AccidentPolicy = z.enum(ACCIDENT_POLICIES);
+export type AccidentPolicy = z.infer<typeof AccidentPolicy>;
+
+export const ColorWish = z.object({ group: ColorGroup, need: Need, term: z.string() });
+export type ColorWish = z.infer<typeof ColorWish>;
+/** One option requirement: any of the codes satisfies it ("썬루프" = sunroof or panorama); the first is the one named. */
+export const OptionWish = z.object({ any_of: z.array(OptionCode).min(1), need: Need, term: z.string() });
+export type OptionWish = z.infer<typeof OptionWish>;
+const SeatCount = z.number().int().min(2).max(45);
+export const SeatsWish = z.object({ values: z.array(SeatCount).optional(), min: SeatCount.optional(), max: SeatCount.optional() });
+export type SeatsWish = z.infer<typeof SeatsWish>;
+export const AccidentWish = z.object({
+  policy: AccidentPolicy,
+  /** Panel count of paint_max / panels_max / exchange_max. */
+  n: z.number().int().min(0).max(14).optional(),
+  /** "침수 없는 차", "no flood": the codebook preference 침수 이력 없음. */
+  flood_free: z.boolean().optional(),
+  term: z.string(),
+});
+export type AccidentWish = z.infer<typeof AccidentWish>;
+
 export const Inquiry = z.object({
   inquiry_id: z.string(),
   customer_id: z.string(),
@@ -114,6 +153,12 @@ export const Inquiry = z.object({
   text: z.string().nullable().default(null),
   source: z.string().default("manual"),
   status: z.enum(["new", "processed", "closed"]).default("new"),
+  // structured conditions (R3, encoding-design §6.5): optional with no default - absent unless the text says so
+  colors: z.array(ColorWish).optional(),
+  colors_excluded: z.array(ColorGroup).optional(),
+  options: z.array(OptionWish).optional(),
+  seats: SeatsWish.optional(),
+  accident: AccidentWish.optional(),
 });
 export type Inquiry = z.infer<typeof Inquiry>;
 export type InquiryInput = z.input<typeof Inquiry>;

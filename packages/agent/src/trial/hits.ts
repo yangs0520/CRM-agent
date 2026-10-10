@@ -7,6 +7,7 @@
  */
 import type { SearchResponse } from "@crm/contracts";
 import type { NotOfferedReason } from "../lot-price.js";
+import { accidentPolicyKo, type Conditions } from "../v6/requirements.js";
 import type { ExcludedReason, SalesReason, TargetingResult } from "../v6/targeting.js";
 
 export type HitDecision =
@@ -17,6 +18,7 @@ export type HitDecision =
 /** METHOD 3 exclusions (the price states have their own labels, REASON_LABELS in ./console.ts). */
 export const EXCLUDED_LABELS: Readonly<Record<Exclude<ExcludedReason, NotOfferedReason>, string>> = {
   CONSTRAINTS: "조건 불일치 (예산·연식·주행·연료)",
+  REQUIREMENTS: "요청 조건 불일치 (승차인원·옵션·색상·사고) — 추천 안 함",
   MODEL_SCOPE: "요청 차종 범위 밖 (차종·제조사·차급) — 추천 안 함",
   BELOW_THRESHOLD: "검색 점수 기준 미만 — 추천 안 함",
   MODEL_UNRESOLVED: "차종 이름 미확인 — 영업 담당자 확인",
@@ -70,6 +72,23 @@ export function scopeText(s: TargetingResult["scope"]): string {
     s.unresolved.length ? `확인 안 된 이름 ${s.unresolved.join(", ")} → 영업 담당자` : null,
   ].filter(Boolean);
   return parts.length ? `${parts.join(" · ")} — 범위 밖 차량은 추천하지 않음` : "지정 없음";
+}
+
+const COLOR_NAMES: Readonly<Record<string, string>> = { CG_WHITE: "흰색·진주", CG_BLACK: "검정", CG_GRAYSILVER: "회색·은색", CG_CHROMATIC: "유채색" };
+const OPTION_NAMES: Readonly<Record<string, string>> = { OP_SUNROOF: "썬루프", OP_PANORAMA: "파노라마", OP_NAVI: "내비게이션", OP_SMART_KEY: "스마트키" };
+
+/** The structured conditions (R3) in one line for the 읽은 조건 card: 필수 = filter, 선호 = soft score. */
+export function conditionsText(c: Conditions): string {
+  const need = (n: string) => (n === "must" ? "필수" : "선호");
+  const seats = c.seats ? [c.seats.values?.length ? `${c.seats.values.join("/")}인승` : null, c.seats.min !== undefined ? `${c.seats.min}인승 이상` : null, c.seats.max !== undefined ? `${c.seats.max}인승 이하` : null].filter(Boolean).join(", ") : null;
+  const parts = [
+    c.colors?.length ? `색상 ${c.colors.map((x) => `${COLOR_NAMES[x.group] ?? x.group}(${need(x.need)})`).join(", ")}` : null,
+    c.colors_excluded?.length ? `제외 색상 ${c.colors_excluded.map((x) => COLOR_NAMES[x] ?? x).join(", ")}` : null,
+    c.options?.length ? `옵션 ${c.options.map((o) => `${o.any_of.map((x) => OPTION_NAMES[x] ?? x).join("·")}(${need(o.need)})`).join(", ")}` : null,
+    seats ? `승차인원 ${seats}` : null,
+    c.accident ? `사고 ${accidentPolicyKo(c.accident.policy, c.accident.n)}${c.accident.flood_free ? " · 침수 이력 없음" : ""}` : null,
+  ].filter(Boolean);
+  return parts.length ? `${parts.join(" · ")} — 필수·사고·인승은 X3 사실로 다시 확인, 모르면 "미확인" 표시` : "—";
 }
 
 export function thresholdText(t: TargetingResult["threshold"], fmt: (x: number) => string): string {
