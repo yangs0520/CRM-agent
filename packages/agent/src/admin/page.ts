@@ -87,7 +87,26 @@ th { font-size:13px; color:var(--muted); font-weight:600; }
 code { word-break:break-all; }
 .banner { padding:10px 12px; border-radius:8px; margin:16px 0 0; border:1px solid currentColor; }
 .ok { color:var(--ok); } .err { color:var(--err); }
-code { font-size:13px; }`;
+code { font-size:13px; }
+nav.admin { display:flex; flex-wrap:wrap; gap:2px; margin:8px 0 0; border-bottom:1px solid var(--line); }
+nav.admin a { padding:6px 10px; color:var(--muted); text-decoration:none; border-bottom:2px solid transparent; white-space:nowrap; }
+nav.admin a.on { color:var(--text); border-bottom-color:var(--accent); font-weight:600; }`;
+
+/** A link of the admin screen's navigation (제시 가격 · 발송 승인 · 메시지 로그) with an optional count. */
+export interface NavLink {
+  href: string;
+  label: string;
+  count?: number | null;
+  current?: boolean;
+}
+
+/** The navigation bar; empty when there is nothing to navigate to. */
+export function adminNav(links: readonly NavLink[] | null | undefined): string {
+  if (!links || links.length < 2) return "";
+  const item = (l: NavLink) =>
+    `<a href="${esc(l.href)}"${l.current ? ' class="on" aria-current="page"' : ""}>${esc(l.label)}${typeof l.count === "number" ? ` <span class="muted">(${fmtInt(l.count)})</span>` : ""}</a>`;
+  return `<nav class="admin" aria-label="관리 화면">${links.map(item).join("")}</nav>`;
+}
 
 export interface PageInput {
   cfg: AgentConfig;
@@ -112,6 +131,8 @@ export interface PageInput {
   /** Threshold form action (default /settings/score-threshold). */
   thresholdAction?: string;
   thresholdDraft?: { abs: string; rel: string } | null;
+  /** Navigation to the other admin pages (발송 승인, 메시지 로그). */
+  nav?: readonly NavLink[] | null;
 }
 
 const SETTING_LABELS: Readonly<Record<string, string>> = { offer_markup: "가산 비율", "fx_rate.USD": "환율 USD", "fx_rate.EUR": "환율 EUR", score_threshold: "검색 점수 기준" };
@@ -195,7 +216,7 @@ export function renderPage(p: PageInput): string {
 <body>
 <main>
 <h1>CRM 관리 — 제시 가격</h1>
-${p.back ? `<p><a href="${esc(p.back.href)}">← ${esc(p.back.label)}</a></p>\n` : ""}<p class="muted">저장소 <code>${esc(p.location)}</code></p>
+${adminNav(p.nav)}${p.back ? `<p><a href="${esc(p.back.href)}">← ${esc(p.back.label)}</a></p>\n` : ""}<p class="muted">저장소 <code>${esc(p.location)}</code></p>
 ${banner}
 <section class="card" aria-labelledby="markup-h">
   <h2 id="markup-h">제시용 가산 비율</h2>

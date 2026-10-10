@@ -95,7 +95,7 @@ METHOD 1~4 를 한 v6 릴리스의 벡터를 가진 property graph 로 표현합
 - 가산 비율은 기본 1.25(1.00~3.00)이고, 원화 제시 가격은 1만원 단위로 올립니다. 문의 예산은 제시 가격과 비교합니다.
 - 고객 메시지에는 제시 가격만 나갑니다.
 - 현재 수집기(enc-2.1.0)에는 자사 낙찰 여부·실거래가 종류 칸이 없습니다. 그래서 그 칸이 생길 때까지 AUTO AUCTION ANALYSIS 결과의 낙찰 차·실거래가 차는 제시하지 않습니다(`classifyLotPrice`, PRD §3 D8).
-- `crm admin` 이 관리 화면(루프백 전용, Host 검사·CSRF·CSP)을 띄웁니다. 가산 비율 · USD/EUR 환율 · 검색 점수 기준 변경은 `crm_admin_log` 에 남고 다음 검색부터 적용됩니다. 화면: `docs/admin_screen.png`.
+- `crm admin` 이 관리 화면(루프백 전용, Host 검사·CSRF·CSP)을 띄웁니다. 가산 비율 · USD/EUR 환율 · 검색 점수 기준 변경은 `crm_admin_log` 에 남고 다음 검색부터 적용됩니다. 위쪽 메뉴에서 발송 승인 · 메시지 로그로 갑니다. 화면: `docs/admin_screen.png`.
 
 ## 차종 범위 · 검색 점수 기준 (요청 4·5)
 
@@ -141,7 +141,7 @@ npm run build && npm run trial-page     # → packages/agent/dist/crm-trial.html
 ```
 
 - 기본 자료는 만든 시료(`packages/agent/test/fixtures/aaa`)를 페이지 안에 넣은 것입니다. 상단 **인코더 파일 열기**에서 `dashboard_<날짜>.json`(필수)과 `lot_norm` · `nodes` 를 함께 고르면 실제 수집 데이터로 바뀝니다. 파일은 그 브라우저 안에서만 읽고 올리지 않으며, 수집기 파일은 읽지 않습니다.
-- 탭: 문의 시험(언어 · 채널 · 견적 통화 · 국가, 예시 문장, 이전 시험) · 출품 차량(필터 · 상세 · 비슷한 출품) · 설정(가산 비율 · USD/EUR 환율, 그 페이지 안에서만) · 도움말.
+- 탭: 문의 시험(언어 · 채널 · 견적 통화 · 국가, 예시 문장, 이전 시험) · 메시지 분류 시험(규칙 분류기로 유형 · 근거 · 신뢰도, 첨부 종류 선택; 저장 · DB · 학습 모델 없음) · 출품 차량(필터 · 상세 · 비슷한 출품) · 설정(가산 비율 · USD/EUR 환율, 그 페이지 안에서만) · 도움말.
 - 아무 데도 연결하지 않습니다(CSP `connect-src 'none'`, 스크립트 · 스타일은 해시로만 허용). 승인 · 반려 버튼은 흐름만 보여 줍니다.
 - 실제 데이터를 연 화면은 내부 매입 검토용 — 외부 공유 금지입니다. 화면(만든 자료 기준): `docs/trial_page.png`.
 
@@ -166,6 +166,7 @@ npm run build && npm run trial-page     # → packages/agent/dist/crm-trial.html
 - **웹훅 `crm wa-webhook`** — 관리 화면과 다른 프로세스, 127.0.0.1 에만 열고 TLS 프록시 뒤에 둡니다. GET 구독 확인, `X-Hub-Signature-256` 을 받은 원본 바이트로 확인(고정 시간 비교, 이전 시크릿으로 교체 기간 지원), 크기 상한 3.5 MiB, `application/json`, WABA · 전화번호 ID 확인 뒤 `crm_wa_inbox` 에 한 줄 넣고 200. DB 오류는 503(Meta 가 7일 동안 다시 보냄). 로그에는 본문 · 질의 문자열 · 번호 · 이름이 없습니다.
 - **worker `crm wa-worker`** (`--once` = cron · 시험용) — 수신함을 읽어 고객을 찾거나 등록하고(wa_id · BSUID, 둘이 다른 고객이면 합치지 않고 확인 대상으로), 메시지 로그에 넣고(wamid 로 한 번만), 분류하고(키워드 규칙 + 학습 모델), 24시간 창을 갱신합니다(고객이 보낸 모든 메시지, echo · 이력 제외). 같은 고객의 글은 90초(최대 10분) 동안 모아 차량 조건이 있으면 문의 1건 + outbox(`inquiry_id` 만)로 만듭니다. 수신 거부 키워드는 `crm_consents` 에 남고, 7일 1시간보다 오래된 이벤트는 기록만 하고 적용하지 않습니다.
 - **과거 대화** — 공존 `history` 웹훅과 WhatsApp "대화 내보내기" 파일(`crm messages import-export`)은 원래 시각으로 기록하고 문의를 만들지 않습니다.
+- **메시지 로그 화면** (`crm admin` → `/messages`, 초안 `docs/ui-drafts/message-log.html`) — 유형별 미처리 타일, GET 필터(분류 · 파일 대상 · 처리 상태 · 채널 · 방향 · 분류 출처 · 기간 · 고객/번호 끝 4자리/단어), 최신순 목록(번호는 `…1234`, 미리보기는 개인정보를 가린 사본, `dir="auto"`). 고객 대화 화면(`/messages/thread`)에만 원문이 보이고, 고객 카드(웹훅에서 추출한 이름 · 국가 · 언어, 번호는 `+998 ••• 0001`, 24시간 창, 수신 동의, 겹치는 식별자) · in/out/echo 말풍선 · 분류 근거 표가 있습니다. 분류 고치기(여러 개, 파일 대상 · 부위, 처리 상태, 담당자 필수, 메모)는 출처 `manual` 로 저장되고 `crm_message_label_log` 에 한 줄 남습니다(담당자가 붙인 수신 거부는 동의 철회로 기록). `Claude 재분류` 버튼은 `use_llm` 과 고정 키 지문이 설정된 경우에만 보이고, 개인정보를 지운 사본만 고정 계정으로 보냅니다. 관리 화면과 같은 보안(루프백 · Host 검사 · CSRF · 스크립트 없는 CSP · 이스케이프). 화면(만든 자료): `docs/message_log.png`.
 - **분류 학습** — `export-for-labeling`(개인정보 지운 JSONL) → Claude 세션 · 담당자가 분류 → `import-labels` → `train`(모델은 CRM DB 에만). 환경 변수: `WA_APP_SECRET(_FILE)`, `WA_APP_SECRET_PREVIOUS(_FILE)`, `WA_WEBHOOK_VERIFY_TOKEN(_FILE)`, `WA_WABA_ID`, `WA_PHONE_NUMBER_ID`, `WA_WEBHOOK_PORT`, `WA_WEBHOOK_MAX_BYTES`, `CRM_WA_INGEST_DATABASE_URL`, `WA_INBOX_RETENTION_DAYS`.
 
 ## 저장소 (PostgreSQL)

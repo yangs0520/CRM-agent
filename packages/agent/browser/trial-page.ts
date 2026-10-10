@@ -5,11 +5,16 @@
  * offer price, constraints, quote currency) over one auction day of AUTO AUCTION ANALYSIS encoder
  * files: the built-in made-up sample, or files the user opens. Opened files stay in this browser;
  * the page makes no network requests and sends nothing (its CSP forbids connections).
+ * The 메시지 분류 시험 tab runs the keyword-rule message classifier (R6) on typed text - no
+ * database and no learned model.
  * Every value is inserted as text, never as HTML.
  */
 import { AgentConfig, Customer, QUOTE_CURRENCIES, type Inquiry, type QuoteCurrency, type SearchRequest } from "@crm/contracts";
 import { referenceScore, WEIGHT_PROFILES } from "@crm/encoding";
 import { offerPriceForLot, type NotOfferedReason } from "../src/lot-price.js";
+import { classifyMessage, type AttachmentType, type MessageClassification } from "../src/messages/classify.js";
+import { chipClass, evidenceItems, groupName, labelDetail, markSegments, refText, sourceText, textSpans } from "../src/messages/display.js";
+import { labelChip } from "../src/messages/taxonomy.js";
 import { fmtFixed, fmtInt, fmtMoney } from "../src/money.js";
 import { RuleBasedInquiryParser } from "../src/parser/rules.js";
 import { quotePrice } from "../src/pricing.js";
@@ -396,6 +401,87 @@ function renderLots(): HTMLElement {
   );
 }
 
+// ------------------------------------------------------------------ message classification test (keyword rules only)
+
+const ATTACHMENTS: ReadonlyArray<readonly ["" | AttachmentType, string]> = [["", "첨부 없음"], ["image", "이미지"], ["video", "동영상"], ["document", "문서"], ["audio", "음성"], ["sticker", "스티커"]];
+/** Made-up customer messages in the languages the classifier reads. */
+const MESSAGE_SAMPLES: ReadonlyArray<{ text: string; attachment?: AttachmentType; filename?: string }> = [
+  { text: "Нужно видео двигателя и фото салона Портер 2, лот 3. Сколько стоит доставка в Ташкент?" },
+  { text: "كم سعر سوناتا 2019 LPG؟ هل متوفرة؟" },
+  { text: "I sent the money today for the Sorento, TT copy attached", attachment: "image", filename: "remittance.jpg" },
+  { text: "Bonjour, photo du pare-choc avant svp (rayure?)" },
+  { text: "Пришлите экспортную декларацию и свидетельство о снятии с учёта" },
+  { text: "계약서 보내주시면 오늘 서명해서 회신드리겠습니다" },
+  { text: "¿Tienen Hyundai Tucson 2021 disponible? Presupuesto 15k USD" },
+  { text: "STOP" },
+];
+
+const cls = { text: "", attachment: "" as "" | AttachmentType, filename: "", result: null as MessageClassification | null, input: "" };
+
+function runClassify(text: string, attachment: "" | AttachmentType, filename: string): void {
+  Object.assign(cls, { text, attachment, filename, input: text });
+  cls.result = classifyMessage({ text, attachments: attachment ? [{ type: attachment, filename: filename || null }] : [] });
+}
+
+function renderClassification(r: MessageClassification): HTMLElement {
+  const rows = r.labels.map((hit) =>
+    h(
+      "tr",
+      {},
+      h("td", {}, h("span", { class: `chip lc ${chipClass(hit.label)}` }, groupName(hit.label))),
+      h("td", {}, labelDetail(hit)),
+      h("td", { class: "ev", dir: "auto" }, ...evidenceItems(hit).flatMap((e, i) => [i ? ", " : "", e.where ? `${e.where}: ` : "", "“", h("mark", {}, e.text), "”"])),
+      h("td", { class: "r" }, sourceText(hit)),
+    ),
+  );
+  return h(
+    "section",
+    { class: "card" },
+    h("h2", {}, `분류 ${r.labels.length}개`),
+    h("div", {}, ...r.labels.map((hit) => h("span", { class: `chip lc ${chipClass(hit.label)}` }, labelChip(hit)))),
+    h("div", { class: "msgtext", dir: "auto" }, ...markSegments(cls.input, textSpans(r.labels)).map((s) => (s.mark ? h("mark", {}, s.text) : s.text))),
+    rows.length
+      ? h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "유형"), h("th", {}, "세부"), h("th", {}, "근거"), h("th", { class: "r" }, "출처 · 신뢰도"))), h("tbody", {}, ...rows)))
+      : h("p", { class: "muted" }, "분류 없음 (글이 비어 있음)"),
+    r.refs.length ? h("p", { class: "muted" }, `차량 참조: ${r.refs.map(refText).join(", ")} — 운영 CRM 은 이 고객에게 보낸 마지막 발송 목록에서 찾습니다.`) : null,
+    h("p", { class: "muted" }, "출처는 모두 규칙(키워드)입니다. 운영 CRM 에서는 학습 모델이 규칙이 놓친 분류를 더하고, 담당자가 관리 화면의 메시지 로그에서 고친 분류가 학습 자료가 됩니다."),
+  );
+}
+
+function renderClassify(): HTMLElement {
+  const text = h("textarea", { id: "mq", maxlength: "4000", placeholder: "고객 메시지를 붙여 넣으세요 (한국어·영어·러시아어·아랍어·스페인어·프랑스어). 예: Нужно видео двигателя и фото салона", dir: "auto" }) as HTMLTextAreaElement;
+  const att = h("select", {}, ...ATTACHMENTS.map(([v, label]) => h("option", { value: v, ...(cls.attachment === v ? { selected: true } : {}) }, label))) as HTMLSelectElement;
+  const file = h("input", { value: cls.filename, maxlength: "120", placeholder: "예: remittance.jpg" }) as HTMLInputElement;
+  const go = () => {
+    runClassify(text.value, att.value as "" | AttachmentType, file.value.trim());
+    render();
+  };
+  text.addEventListener("input", () => (cls.text = text.value));
+  text.addEventListener("keydown", (e) => {
+    if ((e as KeyboardEvent).key === "Enter" && ((e as KeyboardEvent).ctrlKey || (e as KeyboardEvent).metaKey)) go();
+  });
+  return h(
+    "div",
+    {},
+    h(
+      "section",
+      { class: "card" },
+      h("h2", {}, "메시지 분류 시험 (규칙 분류기 — 저장 없음 · 학습 모델 없음)"),
+      h("p", { class: "muted" }, "고객 메시지를 넣으면 CRM 의 키워드 규칙 분류기가 이 브라우저 안에서 유형(문의 · 파일 요청 · 서류 요청 · 송금 · 기타)을 붙이고, 유형마다 근거(일치한 글자)와 신뢰도를 보여 줍니다. 한 메시지에 여러 유형이 붙을 수 있습니다."),
+      h("div", { class: "row" }, h("label", {}, "첨부", att), h("label", {}, "첨부 파일 이름", file)),
+      text,
+      h(
+        "div",
+        { class: "row" },
+        h("button", { type: "button", click: go }, "분류 (Ctrl+Enter)"),
+        h("span", { class: "muted" }, "예시:"),
+        ...MESSAGE_SAMPLES.map((s) => h("button", { type: "button", class: "sec small", click: () => (runClassify(s.text, s.attachment ?? "", s.filename ?? ""), render()) }, s.text.length > 22 ? `${s.text.slice(0, 22)}…` : s.text)),
+      ),
+    ),
+    cls.result ? renderClassification(cls.result) : h("p", { class: "muted" }, "메시지를 넣고 분류를 누르세요. 결과는 이 브라우저 안에서만 계산합니다."),
+  );
+}
+
 // ------------------------------------------------------------------ layout
 
 function renderHeader(): void {
@@ -493,6 +579,9 @@ function render(): void {
   if (tab === "inquiry") {
     replace("main", renderInquiryForm(), state.runs[0] ? renderRun(state.runs[0]) : h("p", { class: "muted" }, "문의를 입력하고 검색을 누르세요. 결과는 이 브라우저 안에서만 계산합니다."), renderHistory());
     (document.getElementById("q") as HTMLTextAreaElement).value = keep || state.runs[0]?.text || "";
+  } else if (tab === "classify") {
+    replace("main", renderClassify());
+    (document.getElementById("mq") as HTMLTextAreaElement).value = cls.text;
   } else if (tab === "lots") replace("main", renderLots());
   else if (tab === "settings") replace("main", renderSettings());
   else replace("main", ($("help-template") as HTMLTemplateElement).content.cloneNode(true));

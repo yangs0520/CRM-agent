@@ -84,7 +84,13 @@ tr.detail td { background:var(--bg); }
 .history li { margin:3px 0; }
 details { margin-top:10px; }
 summary { cursor:pointer; color:var(--muted); }
-#notes ul { margin:4px 0; }`;
+#notes ul { margin:4px 0; }
+.chip.lc { background:none; border:1px solid var(--c, var(--line)); color:var(--c, var(--text)); }
+.c-inq { --c:#2557d6; } .c-file { --c:#7a3fc4; } .c-doc { --c:#0f7b72; } .c-fund { --c:#b05a00; } .c-other { --c:var(--muted); }
+@media (prefers-color-scheme: dark) { .c-inq { --c:#7aa2ff; } .c-file { --c:#c09cff; } .c-doc { --c:#5fd3c4; } .c-fund { --c:#ffb066; } }
+.msgtext { white-space:pre-wrap; overflow-wrap:anywhere; margin:10px 0; padding:8px 10px; border:1px solid var(--line); border-radius:10px; background:var(--bg); }
+.msgtext mark, td.ev mark { background:none; color:var(--text); font-weight:700; text-decoration:underline; }
+td.ev { font-size:12.5px; color:var(--muted); }`;
 
 const HELP = `
 <section class="card">
@@ -92,6 +98,8 @@ const HELP = `
 <p>CRM 의 문의 시험(METHOD 3)을 이 브라우저 안에서 실행합니다: 규칙 파서 → 개인정보 지움 → 검색(시험용 T 해시) → 제시 가격 → 조건 확인 → 발송 계획. 서버가 없고, 아무 데도 연결하지 않으며, 아무것도 보내거나 저장하지 않습니다.</p>
 <h3>문의 직접 입력</h3>
 <p>문의 시험 탭에 한국어나 영어로 문의를 적고 검색을 누르세요(Ctrl+Enter). 고객 언어·채널·견적 통화·국가는 시험 고객 T-PAGE 의 값입니다. 연락처·이메일 같은 개인정보는 검색 문장에서 지워집니다.</p>
+<h3>메시지 분류 시험</h3>
+<p>고객 메시지(어느 언어든)를 넣으면 CRM 의 키워드 규칙 분류기가 유형을 붙입니다: 문의(재고 · 가격), 파일 요청(사진 · 영상 × 엔진 · 외관 · 실내 · 특정 부위), 서류 요청(계약서 · 자동차등록증 · 말소증 · 수출신고필증), 송금(알림 · 증빙), 기타(인사 · 감사 · 수신 거부 · 미분류). 유형마다 근거(일치한 글자)와 신뢰도를 보여 줍니다. 저장하지 않고, 데이터베이스와 학습 모델은 쓰지 않습니다.</p>
 <h3>가격</h3>
 <p>원화(KRW)가 기본입니다. 제시 가격 = 적용 가격 × 가산 비율(경매 전 = 예측 낙찰가, 유찰 = 희망가). 견적 통화가 USD·EUR 이면 원화 제시 가격을 환율로 바꿔 10 단위로 올리고 원화를 함께 보여 줍니다. 시작가·낙찰가는 고객 문구에 넣지 않습니다.</p>
 <h3>승인</h3>
@@ -136,7 +144,7 @@ export function trialPageHtml({ script, trialCss, tLabel, fixture }) {
 </div>
 <div id="error-top"></div>
 <div id="notes" class="data"></div>
-<nav aria-label="화면"><button type="button" data-tab="inquiry">문의 시험</button><button type="button" data-tab="lots">출품 차량</button><button type="button" data-tab="settings">설정</button><button type="button" data-tab="help">도움말</button></nav>
+<nav aria-label="화면"><button type="button" data-tab="inquiry">문의 시험</button><button type="button" data-tab="classify">메시지 분류 시험</button><button type="button" data-tab="lots">출품 차량</button><button type="button" data-tab="settings">설정</button><button type="button" data-tab="help">도움말</button></nav>
 </div></header>
 <main id="main"><noscript>이 페이지는 JavaScript 가 필요합니다.</noscript></main>
 <footer>내부 매입 검토용 — 외부 공유 금지 · 시험버전: 발송하지 않습니다 · ${tLabel}</footer>

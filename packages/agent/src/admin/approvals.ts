@@ -9,7 +9,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { DispatchStateError, type DispatchRow } from "../storage/repository.js";
 import type { DispatchApprovals } from "../v6/approvals.js";
 import { readForm, safeEqual, send } from "./http.js";
-import { ADMIN_CSS, esc } from "./page.js";
+import { ADMIN_CSS, adminNav, esc, type NavLink } from "./page.js";
 
 const MAX_FORM_BYTES = 4096;
 const DONE: Readonly<Record<string, string>> = { approved: "승인했습니다 — 발송 대기열에 넣었습니다", rejected: "반려했습니다 — 보내지 않습니다" };
@@ -51,7 +51,7 @@ function card(d: DispatchRow, csrf: string, post: string): string {
 </section>`;
 }
 
-export function renderApprovals(p: { pending: DispatchRow[]; decided: DispatchRow[]; csrf: string; paths: ApprovalPaths; message?: string | null; error?: string | null }): string {
+export function renderApprovals(p: { pending: DispatchRow[]; decided: DispatchRow[]; csrf: string; paths: ApprovalPaths; message?: string | null; error?: string | null; nav?: readonly NavLink[] | null }): string {
   let banner = "";
   if (p.message) banner = `<p class="banner ok" role="status">${esc(p.message)}</p>`;
   if (p.error) banner = `<p class="banner err" role="alert">${esc(p.error)}</p>`;
@@ -72,7 +72,7 @@ button.sec { background:var(--bg); color:var(--text); border:1px solid var(--lin
 <body>
 <main>
 <h1>CRM 관리 — 발송 승인</h1>
-${p.paths.back ? `<p><a href="${esc(p.paths.back.href)}">← ${esc(p.paths.back.label)}</a></p>` : ""}
+${adminNav(p.nav)}${p.paths.back ? `<p><a href="${esc(p.paths.back.href)}">← ${esc(p.paths.back.label)}</a></p>` : ""}
 <p class="muted">경매 출품 차량 정보·사진은 여기서 승인한 뒤에만 고객에게 보냅니다(PRD Q24). 승인하면 발송 대기열(outbox)에 들어가고, 반려하면 보내지 않습니다.</p>
 ${banner}
 <h2>승인 대기 ${p.pending.length}건</h2>
@@ -89,11 +89,16 @@ ${decided}
 }
 
 /** The approval routes as a handler: false when the request is not one of them. */
-export function approvalRoutes(approvals: DispatchApprovals, csrf: string, paths: ApprovalPaths = APPROVAL_PATHS): (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean> {
+export function approvalRoutes(
+  approvals: DispatchApprovals,
+  csrf: string,
+  paths: ApprovalPaths = APPROVAL_PATHS,
+  nav: (current: string) => Promise<NavLink[]> = async () => [],
+): (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean> {
   const page = async (status: number, res: ServerResponse, extra: { message?: string | null; error?: string | null } = {}) => {
     const all = await approvals.repo.listDispatches();
     const decided = all.filter((d) => d.status !== "pending_approval").sort((a, b) => String(b.decided_at).localeCompare(String(a.decided_at))).slice(0, 20);
-    send(res, status, renderApprovals({ pending: all.filter((d) => d.status === "pending_approval"), decided, csrf, paths, ...extra }));
+    send(res, status, renderApprovals({ pending: all.filter((d) => d.status === "pending_approval"), decided, csrf, paths, nav: await nav(paths.page), ...extra }));
   };
   return async (req, res, url) => {
     if (req.method === "GET" && url.pathname === paths.page) {

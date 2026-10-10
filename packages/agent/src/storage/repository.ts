@@ -193,6 +193,16 @@ export class CrmRepository {
     }));
   }
 
+  /** The newest dispatches with this customer among the recipients (the message log's customer card). */
+  async dispatchesFor(customerId: string, limit = 5): Promise<Array<{ dispatch_id: string; status: DispatchStatus; created_at: string }>> {
+    const { rows } = await this.db.query<{ dispatch_id: string; status: DispatchStatus; created_at: Date | string }>(
+      `SELECT dispatch_id, status, created_at FROM crm_dispatches WHERE data->'recipient_ids' @> jsonb_build_array($1::text)
+        ORDER BY created_at DESC, dispatch_id LIMIT $2`,
+      [customerId, limit],
+    );
+    return rows.map((r) => ({ dispatch_id: r.dispatch_id, status: r.status, created_at: new Date(r.created_at).toISOString() }));
+  }
+
   /**
    * Approve or reject a pending dispatch. Approval enqueues its outbox message in the same
    * transaction; nothing reaches the outbox without it (PRD Q24). The row lock serialises two

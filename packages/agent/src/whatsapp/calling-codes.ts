@@ -45,6 +45,15 @@ export function countryFromNumber(number: string | null | undefined): string | n
   return null;
 }
 
+/** The calling code of an international number ("998" of "+998 90 …"; "1" and "7" for the shared plans), or null. */
+export function callingCode(number: string | null | undefined): string | null {
+  const digits = (number ?? "").replace(/\D/gu, "");
+  if (digits.length < 7) return null;
+  if (digits.startsWith("1") || digits.startsWith("7")) return digits[0]!;
+  for (let n = Math.min(3, digits.length); n >= 1; n -= 1) if (CODES[digits.slice(0, n)]) return digits.slice(0, n);
+  return null;
+}
+
 /** The ISO country prefix of a business-scoped user id ("US.1000000000000000001" → "US"), or null. */
 export function countryFromBsuid(bsuid: string | null | undefined): string | null {
   const m = /^([A-Z]{2})\./u.exec(bsuid ?? "");

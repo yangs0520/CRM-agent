@@ -31,6 +31,17 @@ describe("trial web page (시험 페이지, PRD Q24)", () => {
     expect(script).not.toMatch(/\bfetch\(|XMLHttpRequest|sendBeacon|WebSocket/);
   });
 
+  it("has the message classification tab: the keyword-rule classifier only - no database, no learned model", async () => {
+    const script = await bundleTrialPage();
+    const { html } = trialPageHtml({ script, trialCss: TRIAL_CSS, tLabel: STANDIN_T_LABEL, fixture: fixtureJson() });
+    expect(html).toContain('<button type="button" data-tab="classify">메시지 분류 시험</button>');
+    expect(html).toContain("<h3>메시지 분류 시험</h3>");
+    expect(script).toContain("메시지 분류 시험");
+    // the classifier's own lexicon is in the bundle; storage, the learned model and Claude are not
+    expect(script).toContain("photographies?");
+    expect(script).not.toMatch(/crm_messages|crm_classifier_models|predictMessageLabels|beta\.messages/);
+  });
+
   it("embeds the made-up fixture day, which builds the same world as the files on disk", async () => {
     const fx = JSON.parse(fixtureJson()) as { date: string; dashboard: { name: string; text: string }; vectors: Array<{ kind: string; name: string; version: string; b64: string }> };
     expect(fx.date).toBe("2026-10-06");

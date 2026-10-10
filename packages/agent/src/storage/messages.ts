@@ -91,6 +91,56 @@ export interface MessageFilter {
   limit?: number;
 }
 
+/** The log screen's filters (docs/ui-drafts/message-log.html); every field is optional. */
+export interface LogQuery {
+  /** Messages carrying any of these labels: one label, or every label of a group. */
+  labels?: readonly string[] | null;
+  /** File requests (file.*) whose labels name this object (engine, exterior, interior, part). */
+  object?: string | null;
+  states?: readonly MessageState[] | null;
+  channel?: string | null;
+  direction?: MessageDirection | null;
+  /** Source of the message's labels; "none" = never classified (buttons, locations, staff messages). */
+  label_source?: LabelSource | "none" | null;
+  /** Sent at or after this time. */
+  since?: string | null;
+  /** Customer name or id, country code, or a word of the text; 4 or more digits also match the end of the customer's number. */
+  q?: string | null;
+  limit?: number;
+}
+
+/** A log row with the customer fields the list shows (the screen masks the number). */
+export interface LogRow extends StoredMessage {
+  customer_name: string | null;
+  customer_country: string | null;
+  customer_phone: string | null;
+}
+
+/** Customer messages not done yet (open or in progress), per label group and label: the screen's tiles. */
+export interface OpenCounts {
+  /** All customer messages not done. */
+  todo: number;
+  /** Customer messages sent since the given time (the "today" line). */
+  since: number;
+  /** Label id prefix ("inquiry", "file", "doc", "fund", "other") -> messages with any such label. */
+  prefixes: Record<string, number>;
+  /** Label id -> messages. */
+  labels: Record<string, number>;
+  /** fund.transfer kind (notice / proof) -> messages. */
+  transfer: Record<string, number>;
+}
+
+export interface LabelLogEntry {
+  at: string;
+  actor: string;
+  source: string;
+  old_labels: string[] | null;
+  new_labels: string[] | null;
+  old_state: string | null;
+  new_state: string | null;
+  note: string | null;
+}
+
 export interface InboxRow {
   id: string;
   raw: Buffer;
@@ -255,6 +305,15 @@ export class MessageRepository {
     );
   }
 
+  /** Unresolved merge candidates that involve this customer. */
+  async mergeCandidatesOf(customerId: string): Promise<MergeCandidate[]> {
+    const { rows } = await this.db.query<Omit<MergeCandidate, "created_at"> & { created_at: Date | string }>(
+      "SELECT customer_a, customer_b, reason, evidence, created_at FROM crm_customer_merge_candidates WHERE resolved_at IS NULL AND $1 IN (customer_a, customer_b) ORDER BY id",
+      [customerId],
+    );
+    return rows.map((r) => ({ ...r, created_at: iso(r.created_at)! }));
+  }
+
   async listMergeCandidates(): Promise<MergeCandidate[]> {
     const { rows } = await this.db.query<Omit<MergeCandidate, "created_at"> & { created_at: Date | string }>(
       "SELECT customer_a, customer_b, reason, evidence, created_at FROM crm_customer_merge_candidates WHERE resolved_at IS NULL ORDER BY id",
@@ -339,12 +398,126 @@ export class MessageRepository {
     });
   }
 
-  async labelLog(id: string): Promise<Array<{ actor: string; source: string; old_labels: string[] | null; new_labels: string[] | null; old_state: string | null; new_state: string | null }>> {
-    const { rows } = await this.db.query<{ actor: string; source: string; old_labels: string[] | null; new_labels: string[] | null; old_state: string | null; new_state: string | null }>(
-      "SELECT actor, source, old_labels, new_labels, old_state, new_state FROM crm_message_label_log WHERE message_id = $1 ORDER BY id",
+  /** Oldest first. */
+  async labelLog(id: string): Promise<LabelLogEntry[]> {
+    const { rows } = await this.db.query<Omit<LabelLogEntry, "at"> & { at: Date | string }>(
+      "SELECT at, actor, source, old_labels, new_labels, old_state, new_state, note FROM crm_message_label_log WHERE message_id = $1 ORDER BY id",
       [id],
     );
-    return rows;
+    return rows.map((r) => ({ ...r, at: iso(r.at)! }));
+  }
+
+  /**
+   * Staff relabel from the log screen (source manual): labels, processing state and assignee in one
+   * transaction with one audit row (old and new label ids; old and new state when it changed). `consent` is
+   * written in the same transaction (an opt-out the staff member added).
+   */
+  async relabel(id: string, change: { labels: LabelHit[]; state: MessageState; by: string; note?: string | null; consent?: ConsentRecord | null }): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      const { rows } = await tx.query<{ labels: LabelHit[]; state: MessageState }>("SELECT labels, state FROM crm_messages WHERE message_id = $1 FOR UPDATE", [id]);
+      if (!rows[0]) throw new RangeError(`message ${id} not found`);
+      const by = change.by.slice(0, 80);
+      const note = change.note?.slice(0, 200) || null;
+      await tx.query(
+        "UPDATE crm_messages SET labels = $2, label_source = 'manual', model_version = NULL, state = $3, assignee = $4, note = coalesce($5, note) WHERE message_id = $1",
+        [id, json(change.labels), change.state, by, note],
+      );
+      const moved = rows[0].state !== change.state;
+      await tx.query(
+        "INSERT INTO crm_message_label_log (message_id, actor, source, old_labels, new_labels, old_state, new_state, note) VALUES ($1, $2, 'manual', $3, $4, $5, $6, $7)",
+        [id, by, json(labelIds(rows[0].labels)), json(labelIds(change.labels)), moved ? rows[0].state : null, moved ? change.state : null, note],
+      );
+      if (change.consent) await this.addConsent(change.consent, tx);
+    });
+  }
+
+  /** Customer messages not done (the navigation count). */
+  async todoCount(): Promise<number> {
+    const { rows } = await this.db.query<{ n: number }>("SELECT count(*)::int AS n FROM crm_messages WHERE direction = 'in' AND state <> 'done'");
+    return rows[0]?.n ?? 0;
+  }
+
+  /** The log screen's list, newest first, with the number of matching messages before the limit. */
+  async searchLog(f: LogQuery = {}): Promise<{ rows: LogRow[]; total: number }> {
+    const q = f.q?.trim() || null;
+    const digits = q && /^\+?[\d\s().-]{4,}$/u.test(q) ? q.replace(/\D/gu, "") : null;
+    const like = q ? `%${q.replace(/[\\%_]/gu, (c) => `\\${c}`)}%` : null;
+    const { rows } = await this.db.query<MessageRow & { customer_name: string | null; customer_country: string | null; customer_phone: string | null; total: number }>(
+      `SELECT ${MESSAGE_COLUMNS.replace(/(\w+)/gu, "m.$1")}, c.data->>'name' AS customer_name, c.country AS customer_country, c.data->>'phone' AS customer_phone,
+              count(*) OVER ()::int AS total
+         FROM crm_messages m LEFT JOIN crm_customers c ON c.customer_id = m.customer_id
+        WHERE ($1::text[] IS NULL OR EXISTS (SELECT 1 FROM jsonb_array_elements(m.labels) e WHERE e->>'label' = ANY($1::text[])))
+          AND ($2::text IS NULL OR EXISTS (SELECT 1 FROM jsonb_array_elements(m.labels) e
+                                           WHERE e->>'label' LIKE 'file.%' AND coalesce(e->'objects', '[]'::jsonb) @> jsonb_build_array($2::text)))
+          AND ($3::text[] IS NULL OR m.state = ANY($3::text[]))
+          AND ($4::text IS NULL OR m.channel = $4)
+          AND ($5::text IS NULL OR m.direction = $5)
+          AND ($6::text IS NULL OR m.label_source = $6 OR ($6 = 'none' AND m.label_source IS NULL))
+          AND ($7::timestamptz IS NULL OR m.sent_at >= $7)
+          AND ($8::text IS NULL OR m.text ILIKE $8 OR c.data->>'name' ILIKE $8 OR m.customer_id = $9::text OR c.country = upper($9::text)
+               OR ($10::text IS NOT NULL AND regexp_replace(coalesce(c.data->>'phone', ''), '\\D', '', 'g') LIKE '%' || $10))
+        ORDER BY m.sent_at DESC, m.message_id LIMIT $11`,
+      [
+        f.labels?.length ? [...f.labels] : null, f.object ?? null, f.states?.length ? [...f.states] : null, f.channel ?? null, f.direction ?? null,
+        f.label_source ?? null, f.since ?? null, like, q, digits, f.limit ?? 200,
+      ],
+    );
+    return {
+      rows: rows.map(({ customer_name, customer_country, customer_phone, total: _total, ...r }) => ({ ...toMessage(r), customer_name, customer_country, customer_phone })),
+      total: rows[0]?.total ?? 0,
+    };
+  }
+
+  /** Customer messages (direction in) not done, per label prefix, label and transfer kind; and those sent since `since`. */
+  async openCounts(since: string): Promise<OpenCounts> {
+    const totals = await this.db.query<{ todo: number; since: number }>(
+      "SELECT count(*) FILTER (WHERE state <> 'done')::int AS todo, count(*) FILTER (WHERE sent_at >= $1)::int AS since FROM crm_messages WHERE direction = 'in'",
+      [since],
+    );
+    const prefixes = await this.db.query<{ prefix: string; n: number }>(
+      `SELECT split_part(e->>'label', '.', 1) AS prefix, count(DISTINCT m.message_id)::int AS n
+         FROM crm_messages m CROSS JOIN LATERAL jsonb_array_elements(m.labels) e
+        WHERE m.direction = 'in' AND m.state <> 'done' GROUP BY 1`,
+    );
+    const labels = await this.db.query<{ label: string; transfer: string | null; n: number }>(
+      `SELECT e->>'label' AS label, e->>'transfer' AS transfer, count(DISTINCT m.message_id)::int AS n
+         FROM crm_messages m CROSS JOIN LATERAL jsonb_array_elements(m.labels) e
+        WHERE m.direction = 'in' AND m.state <> 'done' GROUP BY 1, 2`,
+    );
+    const out: OpenCounts = { todo: totals.rows[0]?.todo ?? 0, since: totals.rows[0]?.since ?? 0, prefixes: {}, labels: {}, transfer: {} };
+    for (const r of prefixes.rows) out.prefixes[r.prefix] = r.n;
+    for (const r of labels.rows) {
+      out.labels[r.label] = (out.labels[r.label] ?? 0) + r.n;
+      if (r.label === "fund.transfer" && r.transfer) out.transfer[r.transfer] = (out.transfer[r.transfer] ?? 0) + r.n;
+    }
+    return out;
+  }
+
+  /** Channels present in the log, for the filter. */
+  async channels(): Promise<string[]> {
+    const { rows } = await this.db.query<{ channel: string }>("SELECT DISTINCT channel FROM crm_messages ORDER BY channel");
+    return rows.map((r) => r.channel);
+  }
+
+  /** Message counts of one customer by direction, and their customer messages not done. */
+  async customerCounts(customerId: string): Promise<{ in: number; out: number; echo: number; todo: number; total: number }> {
+    const { rows } = await this.db.query<{ in: number; out: number; echo: number; todo: number; total: number }>(
+      `SELECT count(*) FILTER (WHERE direction = 'in')::int AS in, count(*) FILTER (WHERE direction = 'out')::int AS out,
+              count(*) FILTER (WHERE direction = 'echo')::int AS echo, count(*) FILTER (WHERE direction = 'in' AND state <> 'done')::int AS todo,
+              count(*)::int AS total
+         FROM crm_messages WHERE customer_id = $1`,
+      [customerId],
+    );
+    return rows[0]!;
+  }
+
+  /** The WhatsApp window row: newest live user message and the profile name it carried. */
+  async waContact(customerId: string): Promise<{ last_inbound_at: string; profile_name: string | null } | null> {
+    const { rows } = await this.db.query<{ last_inbound_at: Date | string; profile_name: string | null }>(
+      "SELECT last_inbound_at, profile_name FROM crm_wa_contacts WHERE customer_id = $1",
+      [customerId],
+    );
+    return rows[0] ? { last_inbound_at: iso(rows[0].last_inbound_at)!, profile_name: rows[0].profile_name } : null;
   }
 
   /** Move an outbound message's delivery state forward by rank (out-of-order callbacks are harmless); true when it changed. */

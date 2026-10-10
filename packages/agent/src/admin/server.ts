@@ -1,7 +1,8 @@
 /**
  * Admin screen (관리 화면): set the offer markup (제시용 가산 비율), the USD / EUR quote
- * rates and the search-score threshold of the active embedder fingerprint (R5), and approve
- * dispatches before anything is sent (발송 승인, PRD Q24).
+ * rates and the search-score threshold of the active embedder fingerprint (R5), approve
+ * dispatches before anything is sent (발송 승인, PRD Q24), and manage the customer message
+ * log (메시지 로그, R7: ./messages.ts).
  *
  *   crm admin            # then open http://127.0.0.1:8765
  *
@@ -12,12 +13,16 @@
  */
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { OFFER_MARKUP_MAX, OFFER_MARKUP_MIN, SCORE_ABS_MAX, SCORE_ABS_MIN, SCORE_REL_MAX, SCORE_REL_MIN, scoreThresholdFor } from "@crm/contracts";
+import { OFFER_MARKUP_MAX, OFFER_MARKUP_MIN, SCORE_ABS_MAX, SCORE_ABS_MIN, SCORE_REL_MAX, SCORE_REL_MIN, scoreThresholdFor, type AgentConfig } from "@crm/contracts";
+import { ClaudeMessageClassifier, type ClaudeMessageLabeler } from "../messages/claude.js";
+import type { MessageRepository } from "../storage/messages.js";
+import { CrmRepository } from "../storage/repository.js";
 import { AdminInputError, DEFAULT_THRESHOLD_SCOPE, type SettingsStore } from "../storage/settings.js";
 import type { DispatchApprovals } from "../v6/approvals.js";
-import { approvalRoutes } from "./approvals.js";
+import { APPROVAL_PATHS, approvalRoutes } from "./approvals.js";
 import { hostHeaderOk, isLoopback, readForm, safeEqual, send } from "./http.js";
-import { OFFER_RULES, renderPage } from "./page.js";
+import { MESSAGE_PATHS, messageRoutes } from "./messages.js";
+import { OFFER_RULES, renderPage, type NavLink } from "./page.js";
 
 export { hostHeaderOk, isLoopback };
 
@@ -52,6 +57,7 @@ export function adminRoutes(
   paths: AdminPaths = ADMIN_PATHS,
   approvals?: { href: string; pending: () => Promise<number> } | null,
   activeFingerprint: ActiveFingerprint = async () => null,
+  nav: (current: string) => Promise<NavLink[]> = async () => [],
 ): (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean> {
   const threshold = async () => {
     const cfg = await store.loadConfig();
@@ -73,6 +79,7 @@ export function adminRoutes(
       threshold: { scope: t.scope, fingerprint: t.fingerprint, value: t.value, own: t.own },
       back: paths.back,
       approvals: approvals ? { href: approvals.href, pending: await approvals.pending() } : null,
+      nav: await nav(paths.page),
       ...extra,
     });
   };
@@ -181,7 +188,19 @@ export interface AdminServerOptions {
   approvals?: DispatchApprovals;
   /** Embedder fingerprint in use (e.g. of the newest stored search); without it the threshold form edits the default. */
   activeFingerprint?: ActiveFingerprint;
+  /** Customer message log (메시지 로그); without it the screen has no log. */
+  messages?: MessageRepository;
+  /**
+   * The labeler behind "Claude 재분류", built from the stored config when use_llm and llm_api_key_sha256 are set
+   * (default: the pinned-account classifier with llm_model). Tests pass a fake.
+   */
+  messageLabeler?: (cfg: AgentConfig) => ClaudeMessageLabeler;
+  /** Clock of the message log (window state, "today"); tests pass a fixed one. */
+  now?: () => Date;
 }
+
+/** Claude classification is offered only while use_llm is on and a key fingerprint is pinned. */
+export const claudeLabelingEnabled = (cfg: AgentConfig): boolean => cfg.use_llm && !!cfg.llm_api_key_sha256;
 
 /** Create (not start) the admin server; call `.listen(port, host)` or use `startAdminServer`. */
 export function makeAdminServer(store: SettingsStore, opts: AdminServerOptions = {}): Server {
@@ -191,14 +210,36 @@ export function makeAdminServer(store: SettingsStore, opts: AdminServerOptions =
   }
   const csrf = randomBytes(24).toString("base64url");
   const approvals = opts.approvals;
-  const routes = adminRoutes(store, csrf, ADMIN_PATHS, approvals ? { href: "/approvals", pending: async () => (await approvals.pending()).length } : null, opts.activeFingerprint);
-  const approve = approvals ? approvalRoutes(approvals, csrf) : null;
+  const messages = opts.messages;
+  const nav = async (current: string): Promise<NavLink[]> => [
+    { href: ADMIN_PATHS.page, label: "제시 가격", current: current === ADMIN_PATHS.page },
+    ...(approvals ? [{ href: APPROVAL_PATHS.page, label: "발송 승인", count: (await approvals.pending()).length, current: current === APPROVAL_PATHS.page }] : []),
+    ...(messages ? [{ href: MESSAGE_PATHS.page, label: "메시지 로그", count: await messages.todoCount(), current: current === MESSAGE_PATHS.page }] : []),
+  ];
+  const routes = adminRoutes(store, csrf, ADMIN_PATHS, approvals ? { href: APPROVAL_PATHS.page, pending: async () => (await approvals.pending()).length } : null, opts.activeFingerprint, nav);
+  const approve = approvals ? approvalRoutes(approvals, csrf, APPROVAL_PATHS, nav) : null;
+  const labeler = opts.messageLabeler ?? ((cfg: AgentConfig) => new ClaudeMessageClassifier({ model: cfg.llm_model, apiKeySha256: cfg.llm_api_key_sha256, apiKeyEnv: cfg.llm_api_key_env }));
+  const log = messages
+    ? messageRoutes({
+        repo: messages,
+        crm: new CrmRepository(messages.db),
+        csrf,
+        nav,
+        approvalsHref: approvals ? APPROVAL_PATHS.page : null,
+        now: opts.now,
+        claude: async () => {
+          const cfg = await store.loadConfig();
+          return claudeLabelingEnabled(cfg) ? () => labeler(cfg) : null;
+        },
+      })
+    : null;
 
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     if (!hostHeaderOk(req.headers.host)) return send(res, 400, "bad host", "text/plain; charset=utf-8");
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     if (await routes(req, res, url)) return;
     if (approve && (await approve(req, res, url))) return;
+    if (log && (await log(req, res, url))) return;
     if (req.method === "GET" || req.method === "POST") return send(res, 404, "not found", "text/plain; charset=utf-8");
     return send(res, 405, "method not allowed", "text/plain; charset=utf-8", { Allow: "GET, POST" });
   };
@@ -214,7 +255,7 @@ export function makeAdminServer(store: SettingsStore, opts: AdminServerOptions =
 
 export async function startAdminServer(store: SettingsStore, opts: AdminServerOptions = {}): Promise<Server> {
   const host = opts.host ?? "127.0.0.1";
-  const server = makeAdminServer(store, { host, approvals: opts.approvals, activeFingerprint: opts.activeFingerprint });
+  const server = makeAdminServer(store, { ...opts, host });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(opts.port ?? DEFAULT_PORT, host, () => resolve());
