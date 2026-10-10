@@ -12,9 +12,11 @@
  * addresses and phone numbers are blanked before any table reads the text, so
  * "ivan2019@mail.ru" or "010-2015-7788" holds no year. Money is won only when it says so
  * (원, ₩, KRW) or uses a Korean unit (만, 억, "3천", "2천5백", "예산 2500"); a k / m amount
- * without a currency takes the customer's quote currency or is dropped, never won. Regex
- * classes keep the CPython semantics the parser was specified with (../pyre.ts); positions
- * count code points.
+ * without a currency takes the customer's quote currency or is dropped, never won. Dealer
+ * two-digit years ("22년식", "19~21년식", "21년 이후", "'21") are years, a vehicle age
+ * ("차령 10년 이하", "10년 된") never is; a qualifier right after an amount or a distance
+ * ("2000만원 이하") belongs to that number, not to the year. Regex classes keep the CPython
+ * semantics the parser was specified with (../pyre.ts); positions count code points.
  */
 import { randomBytes } from "node:crypto";
 import { Inquiry, type InquiryInput } from "@crm/contracts";
@@ -88,8 +90,24 @@ const QTY_RE = new RegExp(String.raw`(?<![${D},])(${D}{1,3})${S}*(?:대|${alt("u
 const FULL_YEAR = new RegExp(String.raw`^(?:19|20)${D}{2}$`, "u");
 const UPPER_WORDS = ["이하", "under", "below", "max", "up to", "within", "budget", "예산", "미만", "less than", "no more than", "around", "약"];
 const LOWER_WORDS = ["이상", "over", "above", "min", "at least", "from", "more than", "starting"];
-const YEAR_MIN_WORDS = ["이상", "이후", "newer", "later", "above", "+", "or newer", "and up", "부터", "from"];
+const YEAR_MIN_WORDS = ["이상", "이후", "newer", "later", "above", "+", "or newer", "and up", "onwards", "onward", "upwards", "upward", "부터", "from"];
 const YEAR_MAX_WORDS = ["이하", "이전", "older", "below", "up to", "까지"];
+/**
+ * "from" before a word ("we buy from Korea", "from your auction", "Hello from Lagos") is no lower
+ * bound; before a number, a sign or a currency word ("from $5,000", "from 2018", "from USD 5000") it is.
+ */
+const FROM_WORD_RE = new RegExp(
+  String.raw`from(?=${S}+(?!${ci("us")}\$|(?:${alt("usd", "euros", "euro", "eur", "krw")})${NOT_AZ})\p{L})`,
+  "gu",
+);
+/** A qualifier right after an amount or a distance belongs to it: "2000만원 이하", "10만km 이하", "$5,000 max". */
+const QUALIFIER_AFTER_RE = new RegExp(
+  String.raw`^${S}*(?:이하|이상|미만|이내|초과|까지|부터|\+|(?:${alt(
+    "or less", "or more", "or below", "or above", "or under", "or over", "and under", "and below", "and above", "and up",
+    "maximum", "minimum", "max", "min", "under",
+  )})${NOT_AZ})`,
+  "u",
+);
 
 /**
  * Digit-group separators besides ",": Arabic thousands separator, full-width and small
@@ -162,6 +180,9 @@ interface Span {
 }
 const inside = (i: number, spans: readonly Span[]): boolean => spans.some((s) => i >= s.start && i < s.end);
 const overlaps = (a: Span, b: Span): boolean => a.start < b.end && b.start < a.end;
+/** `text` with each span blanked, one space per unit so positions stay. */
+const blankSpans = (text: string, spans: readonly Span[]): string =>
+  spans.reduce((t, s) => t.slice(0, s.start) + " ".repeat(Math.max(0, Math.min(s.end, t.length) - s.start)) + t.slice(s.end), text);
 
 export interface ParseOptions {
   inquiry_id?: string;
@@ -205,8 +226,10 @@ export class RuleBasedInquiryParser {
     const mileage = findMileage(low);
     const money = findMoney(low, mileage.map((m) => m.span));
     const qty = findQuantity(low);
-    const taken = [...money.map((m) => m.span), ...mileage.map((m) => m.span), ...(qty ? [qty.span] : [])];
-    Object.assign(data, yearsFrom(low, findYears(low, taken)));
+    const amounts = [...money.map((m) => m.span), ...mileage.map((m) => m.span)];
+    const taken = [...amounts, ...(qty ? [qty.span] : [])];
+    const thisYear = new Date(data.created_at as string).getUTCFullYear();
+    Object.assign(data, yearsFrom(low, findYears(low, taken, thisYear), amounts));
     Object.assign(data, budgetFrom(low, money, currency));
     if (mileage.length) data.mileage_max = Math.max(...mileage.map((m) => m.km));
     if (qty) data.quantity = qty.n;
@@ -446,23 +469,81 @@ function findQuantity(low: string): { n: number; span: Span } | null {
   return m ? { n: toInt(m[1]!), span: { start: m.index, end: m.index + m[0].length } } : null;
 }
 
-/** Year table: 19xx / 20xx in 1990-2035 that no other table claimed. */
-function findYears(low: string, taken: readonly Span[]): Array<{ year: number; index: number }> {
-  return [...low.matchAll(YEAR_RE)]
-    .filter((m) => !inside(m.index, taken))
-    .map((m) => ({ year: toInt(m[1]!), index: m.index }))
+/**
+ * Two digits that do not start inside another number: "２０１９년식" and "1,21년식" hold no "19" / "21".
+ * Only ASCII digits, like the 19 / 20 of a full year.
+ */
+const YY = String.raw`(?<!${D}|${D}[${IN_NUMBER}])(?<yy>[0-9]{2})(?!${D})`;
+/** Dealer model years: "22년식", "'21년형". */
+const YY_MODEL_RE = new RegExp(String.raw`${YY}(?=${S}*년[식형])`, "gu");
+/** A lower bound in bare years: "21년 이후", "20년 이상", "19년부터", "19년~". */
+const YY_FROM_RE = new RegExp(String.raw`${YY}${S}*년(?=${S}*(?:이후|이상|부터|[~\uff5e]))`, "gu");
+/** "19~21년식", "2019~21년식", "19년~21년": both ends; a 19xx / 20xx start is the year table's own. */
+const YY_RANGE_RE = new RegExp(
+  String.raw`(?<!${D}|${D}[${IN_NUMBER}])(?<from>(?:19|20)${D}{2}|[0-9]{2})(?!${D})${S}*(?:년[식형]?)?${S}*[-~\u2013\u2014\uff5e]${S}*` +
+    String.raw`(?<to>[0-9]{2})(?!${D})${S}*년(?<model>[식형])?`,
+  "gud",
+);
+/** "'21 Sorento", "’19 Tucson": an apostrophe year. */
+const YY_APOSTROPHE_RE = new RegExp(String.raw`(?<!${D})['\u2018\u2019](?<yy>[0-9]{2})(?![${D}]|[${IN_NUMBER}]${D})`, "gu");
+/** A bare "N년" of vehicle age, never a model year: "차령 10년", "10년 이하 / 이내 / 미만", "10~15년 된", "15년 이상 된", "20년 이상 경력". */
+const AGE_BEFORE_RE = new RegExp(String.raw`차령${S}*$`, "u");
+const AGE_AFTER_RE = new RegExp(String.raw`^${S}*(?:이상${S}*)?(?:이하|이내|미만|된|경력)`, "u");
+
+/** "21" up to next year's ("27" in 2026) is 20xx, a later one 19xx ("99년식" is 1999). */
+const twoDigitYear = (yy: string, thisYear: number): number => (toInt(yy) <= (thisYear % 100) + 1 ? 2000 : 1900) + toInt(yy);
+
+interface Year {
+  year: number;
+  index: number;
+  end: number;
+}
+
+/**
+ * Year table: 19xx / 20xx, and dealer two-digit years ("22년식", "19~21년식", "21년 이후", "'21"), in
+ * 1990-2035, that no other table claimed.
+ */
+function findYears(low: string, taken: readonly Span[], thisYear: number): Year[] {
+  const out: Year[] = [...low.matchAll(YEAR_RE)].map((m) => ({ year: toInt(m[1]!), index: m.index, end: m.index + 4 }));
+  const push = (yy: string, index: number): void => {
+    out.push({ year: twoDigitYear(yy, thisYear), index, end: index + 2 });
+  };
+  const age = (start: number, end: number): boolean => AGE_BEFORE_RE.test(low.slice(0, start)) || AGE_AFTER_RE.test(low.slice(end));
+  const ages: Span[] = [];
+  for (const m of low.matchAll(YY_RANGE_RE)) {
+    const span = { start: m.index, end: m.index + m[0].length };
+    if (!m.groups!.model && age(span.start, span.end)) {
+      ages.push(span); // "10~15년 된", "차령 5~10년"
+      continue;
+    }
+    if (m.groups!.from!.length === 2) push(m.groups!.from!, m.index);
+    push(m.groups!.to!, m.indices!.groups!.to![0]);
+  }
+  for (const m of low.matchAll(YY_MODEL_RE)) push(m.groups!.yy!, m.index);
+  for (const m of low.matchAll(YY_FROM_RE)) if (!inside(m.index, ages) && !age(m.index, m.index + m[0].length)) push(m.groups!.yy!, m.index);
+  for (const m of low.matchAll(YY_APOSTROPHE_RE)) push(m.groups!.yy!, m.index + 1);
+  return out
+    .sort((a, b) => a.index - b.index)
+    .filter((y, i, all) => (i === 0 || y.index !== all[i - 1]!.index) && !inside(y.index, taken))
     .filter((y) => y.year >= 1990 && y.year <= 2035);
 }
 
-function yearsFrom(low: string, years: Array<{ year: number; index: number }>): Record<string, number> {
+/**
+ * Each amount or distance with the qualifier right after it ("2000만원 이하", "10만km 이하") is blanked
+ * before the year window is read, so "K5 2020년식 2000만원 이하" is 2020, not "2020 or older". The
+ * window keeps its size: "이후 😀×12 2019" still reads 이후.
+ */
+function yearsFrom(low: string, years: readonly Year[], amounts: readonly Span[]): Record<string, number> {
   if (!years.length) return {};
   if (years.length >= 2) {
     const ys = years.map((y) => y.year);
     return { year_min: Math.min(...ys), year_max: Math.max(...ys) };
   }
-  const { year: y, index: pos } = years[0]!;
-  const tail = low.slice(pos + 4, pos + 24);
-  const head = low.slice(Math.max(0, pos - 24), pos);
+  const { year: y, index: pos, end } = years[0]!;
+  const qualified = amounts.map((s) => ({ start: s.start, end: s.end + (QUALIFIER_AFTER_RE.exec(low.slice(s.end))?.[0].length ?? 0) }));
+  const text = blankSpans(blankPhrases(low, FROM_WORD_RE), qualified);
+  const tail = text.slice(end, end + 20);
+  const head = text.slice(Math.max(0, pos - 24), pos);
   if (YEAR_MIN_WORDS.some((w) => tail.includes(w) || head.includes(w))) return { year_min: y };
   if (YEAR_MAX_WORDS.some((w) => tail.includes(w) || head.includes(w))) return { year_max: y };
   return { year_min: y, year_max: y };
@@ -479,7 +560,7 @@ function budgetFrom(low: string, found: readonly Money[], quoteCurrency: string)
     return out;
   }
   const { amount, index: pos, band } = money[0]!;
-  const window = low.slice(Math.max(0, pos - 30), pos + 30);
+  const window = blankPhrases(low, FROM_WORD_RE).slice(Math.max(0, pos - 30), pos + 30);
   if (!band && LOWER_WORDS.some((w) => window.includes(w)) && !UPPER_WORDS.some((w) => window.includes(w))) out.budget_min = amount;
   else out.budget_max = amount;
   return out;

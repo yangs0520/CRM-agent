@@ -192,6 +192,48 @@ describe("rule parser number tables (PRD §3 D8)", () => {
     expect(parse("2000만원 이하, 2018년식 이상")).toMatchObject({ year_min: 2018, year_max: null, budget_max: 20_000_000 });
   });
 
+  it("leaves a qualifier after an amount or a distance to that number, not to the year", () => {
+    expect(parse("K5 2020년식 2000만원 이하")).toMatchObject({ year_min: 2020, year_max: 2020, budget_max: 20_000_000 });
+    expect(parse("2000만원 이하 2020년식 K5")).toMatchObject({ year_min: 2020, year_max: 2020 });
+    expect(parse("카니발 2022년식 10만km 이하")).toMatchObject({ year_min: 2022, year_max: 2022, mileage_max: 100_000 });
+    expect(parse("쏘렌토 2019년식 주행 3만 이하")).toMatchObject({ year_min: 2019, year_max: 2019, mileage_max: 30_000 });
+    expect(parse("2020년식 3000만원 이상")).toMatchObject({ year_min: 2020, year_max: 2020, budget_min: 30_000_000 });
+    expect(parse("2020년식 이상 2000만원 이하")).toMatchObject({ year_min: 2020, year_max: null, budget_max: 20_000_000 });
+  });
+
+  it("reads onwards as a lower year bound and 'from' before a word as no bound", () => {
+    expect(parse("Kia Picanto 2018 onwards, we buy from Korea for $5,000")).toMatchObject({
+      year_min: 2018, year_max: null, budget_min: null, budget_max: 5000, currency: "USD",
+    });
+    expect(parse("Sportage 2020 from your auto auction")).toMatchObject({ year_min: 2020, year_max: 2020 });
+    expect(parse("Hello from Lagos, Elantra 2017")).toMatchObject({ year_min: 2017, year_max: 2017 });
+    expect(parse("Picanto 2019 upwards")).toMatchObject({ year_min: 2019, year_max: null });
+    // before a number, a sign or a currency word it is still a lower bound
+    expect(parse("Sorento from 2018")).toMatchObject({ year_min: 2018, year_max: null });
+    expect(parse("Sonata from $5,000")).toMatchObject({ budget_min: 5000, budget_max: null });
+    expect(parse("Sonata from USD 5000")).toMatchObject({ budget_min: 5000, budget_max: null });
+  });
+
+  it("reads dealer two-digit years, never a vehicle age", () => {
+    expect(parse("그랜저IG LPG 19~21년식")).toMatchObject({ year_min: 2019, year_max: 2021 });
+    expect(parse("2019~21년식 그랜저")).toMatchObject({ year_min: 2019, year_max: 2021 });
+    expect(parse("쏘렌토 19년~21년")).toMatchObject({ year_min: 2019, year_max: 2021 });
+    expect(parse("22년식 투싼")).toMatchObject({ year_min: 2022, year_max: 2022 });
+    expect(parse("투싼 21년형")).toMatchObject({ year_min: 2021, year_max: 2021 });
+    expect(parse("21년 이후 쏘렌토")).toMatchObject({ year_min: 2021, year_max: null });
+    expect(parse("'21 쏘렌토")).toMatchObject({ year_min: 2021, year_max: 2021 });
+    expect(parse("Sorento \u201921")).toMatchObject({ year_min: 2021, year_max: 2021 });
+    expect(parse("99년식 포터")).toMatchObject({ year_min: 1999, year_max: 1999 });
+    // 20yy up to next year's model year, else 19yy (1928 is outside 1990-2035)
+    expect(parse("27년식 팰리세이드")).toMatchObject({ year_min: 2027, year_max: 2027 });
+    expect(parse("28년식 팰리세이드")).toMatchObject({ year_min: null, year_max: null });
+    expect(p.parse("28년식 팰리세이드", "C1", { now: "2027-03-01T00:00:00Z" })).toMatchObject({ year_min: 2028, year_max: 2028 });
+    for (const t of ["차령 10년 이하", "5년 이내", "차령 10년 이상", "10~15년 된 차", "10년~15년 된 차", "15년 이상 된 차", "1,21년식"]) {
+      expect(parse(t), t).toMatchObject({ year_min: null, year_max: null });
+    }
+    expect(parse("１５００만원 쏘렌토 ２０１９년식 이상")).toMatchObject({ year_min: null, year_max: null }); // golden: no read inside a full-width year
+  });
+
   it("never reads a year or a qualifier out of an e-mail address or a phone number", () => {
     expect(parse("아이오닉5 찾습니다. 연락처 010-2015-7788")).toMatchObject({ year_min: null, year_max: null });
     expect(parse("Tucson 2021, WhatsApp +82 10 2023 4567")).toMatchObject({ year_min: 2021, year_max: 2021 });
