@@ -15,7 +15,8 @@
     "build": "tsc -b packages/contracts packages/encoding packages/agent",
     "typecheck": "tsc -b packages/contracts packages/encoding packages/agent --noEmit false",
     "test": "vitest run",
-    "schemas": "node packages/contracts/dist/export-schemas.js packages/contracts/schemas"
+    "schemas": "node packages/contracts/dist/export-schemas.js packages/contracts/schemas",
+    "graph-schema": "node packages/agent/dist/graph/export-schema.js ."
   },
   "devDependencies": {
     "@types/node": "22.20.5",

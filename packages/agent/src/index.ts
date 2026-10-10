@@ -12,3 +12,4 @@ export * from "./storage/index.js";
 export * from "./text.js";
 export { ci, D, LINE_START, pyStrip, S, S_CHARS, W } from "./pyre.js";
 export * from "./v6/index.js";
+export * from "./graph/index.js";

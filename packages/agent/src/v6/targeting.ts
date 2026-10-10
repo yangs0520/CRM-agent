@@ -69,6 +69,8 @@ export interface TargetingResult {
   queued_for_sales: Array<{ customer_id: string; reason: QueueReason | "LANGUAGE" }>;
   /** Lots as CRM vehicles (snapshot to store with the result). */
   vehicles: Vehicle[];
+  /** The query T (256) sent in X2 - kept for the VECTOR GRAPH Search node. */
+  query_t: number[];
   created_at: string;
 }
 
@@ -259,6 +261,7 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
     dispatches: [],
     queued_for_sales: [],
     vehicles,
+    query_t: Array.from(t!),
     created_at: now,
   };
   if (!picks.length || (relaxed && !cfg.dispatch_relaxed)) return result;

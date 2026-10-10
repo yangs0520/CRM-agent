@@ -9,9 +9,12 @@
  *   report()   METHOD 4  metrics and re-profiling triggers
  *   runCycle() re-profile when due, target new inquiries, report
  *   buildBook() / bookCall() / bookEvidence()  주요 메서드 1·2 (Vector Book)
+ *   graph()    VECTOR GRAPH of METHOD 1-4 (one release)
  */
 import { AgentConfig, FeedbackEvent, type FeedbackEventInput, type Inquiry } from "@crm/contracts";
 import type { EmbedderClient } from "@crm/encoding";
+import { buildVectorGraph } from "../graph/builder.js";
+import type { VectorGraph } from "../graph/store.js";
 import { CrmRepository } from "../storage/repository.js";
 import type { Db } from "../storage/db.js";
 import { SettingsStore } from "../storage/settings.js";
@@ -258,6 +261,42 @@ export class CRMAgent {
     const book = await this.book();
     if (!book) throw new Error("no vector book yet - build it first");
     return evidence(book, blockId, new Map((await this.repo.listLots()).map((v) => [v.vehicle_id, v])));
+  }
+
+  /** VECTOR GRAPH of everything the CRM knows, in the active release. */
+  async graph(opts: { knn?: number } = {}): Promise<VectorGraph> {
+    const cfg = await this.config();
+    const release = await this.deps.embedder.release();
+    const state = await this.state();
+    const [customers, inquiries, purchases, feedback, vehicles, searches, dispatches] = await Promise.all([
+      this.repo.listCustomers(),
+      this.repo.listAllInquiries(),
+      this.repo.listPurchases(),
+      this.repo.listAllFeedback(),
+      this.repo.listLots(),
+      this.repo.listSearches(),
+      this.repo.listDispatches(),
+    ]);
+    const keys = [...vehicles.map((v) => v.lot_key ?? v.vehicle_id), ...state.vehicle_clusters.flatMap((c) => c.member_lot_keys)];
+    const lots = await this.lotsByKey(release.release_id, keys);
+    return buildVectorGraph(
+      {
+        release,
+        state,
+        customers,
+        profiles: await this.profilesWithVectors(state, release.release_id),
+        lots: [...lots.values()],
+        vehicles,
+        inquiries,
+        purchases,
+        feedback,
+        searches: searches as unknown as TargetingResult[],
+        dispatches: dispatches as unknown as Parameters<typeof buildVectorGraph>[0]["dispatches"],
+        knn: opts.knn,
+        now: this.now(),
+      },
+      cfg,
+    );
   }
 
   /** Re-profile / re-analyse / re-match when due, then target every new inquiry. */
