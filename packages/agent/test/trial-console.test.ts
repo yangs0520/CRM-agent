@@ -4,11 +4,14 @@ import { fileURLToPath } from "node:url";
 import { isMissingChainNode } from "@crm/encoding";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { SettingsStore, type Db } from "../src/storage/index.js";
-import { TrialConsole } from "../src/trial/console.js";
+import type { SearchResponse } from "@crm/contracts";
+import { REASON_LABELS, TrialConsole } from "../src/trial/console.js";
+import { hitDecisionText, searchHitRows } from "../src/trial/hits.js";
 import { lotsBody } from "../src/trial/pages.js";
 import { makeTrialServer, startTrialServer } from "../src/trial/server.js";
 import { openTrialWorld, type TrialWorld } from "../src/trial/world.js";
 import { CRMAgent } from "../src/v6/agent.js";
+import type { TargetingResult } from "../src/v6/targeting.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 
 const FIXTURES = fileURLToPath(new URL("./fixtures/aaa", import.meta.url));
@@ -134,6 +137,42 @@ describe("trial console - METHOD 1-4, Vector Book, graph", () => {
     const byInquiry = await call("POST", "/inquiry", form({ csrf, customer_id: usd, text: "Kia Sorento diesel 2021 budget $35,000" }));
     expect(byInquiry.text).toContain("USD — 원화 제시 가격을 환산");
     expect(byInquiry.text).toMatch(/\$[\d,]+0 \(₩[\d,]+만\)/);
+  });
+
+  it("lists every search hit in X3 order with the CRM decision, so hits stay visible when nothing can be offered", async () => {
+    const csrf = csrfOf((await call("GET", "/customers")).text);
+    const id = await addCustomer(csrf);
+    const run = await con.runInquiry(id, "쏘렌토 디젤 2020년식 이상 예산 4000만원");
+    expect(run.hits.length).toBeGreaterThan(run.result.lots.length);
+    expect(run.hits.map((h) => h.rank)).toEqual(run.hits.map((_, i) => i + 1));
+    const picks = run.hits.filter((h) => h.decision.kind === "pick");
+    expect(picks.map((h) => h.lot_key)).toEqual(expect.arrayContaining(run.result.lots.map((l) => l.lot_key)));
+    expect(picks).toHaveLength(run.result.lots.length);
+    for (const x of run.result.excluded) expect(run.hits.find((h) => h.lot_key === x.lot_key)?.decision).toEqual({ kind: "excluded", reason: x.reason });
+    expect(run.filters.year_min).toBe(2019);
+    const r = await call("POST", "/inquiry", form({ csrf, customer_id: id, text: "쏘렌토 디젤 2020년식 이상 예산 4000만원" }));
+    expect(r.text).toContain(`검색 결과 ${run.hits.length}대 — 가격 판정 전 (X3 순서)`);
+    expect(r.text).toContain("추천 1");
+  });
+
+  it("marks relaxed picks, exclusions and lots below the top picks", () => {
+    const hit = (lot_key: string, rank: number) => ({ lot_key, rank, score: 1 - rank / 10 }) as unknown as SearchResponse["results"][number];
+    const rows = searchHitRows([hit("a", 1), hit("b", 2), hit("c", 3), hit("d", 4)], {
+      lots: [{ lot_key: "b" }] as TargetingResult["lots"],
+      excluded: [
+        { lot_key: "a", reason: "NO_APPLIED_PRICE" },
+        { lot_key: "b", reason: "CONSTRAINTS" },
+        { lot_key: "c", reason: "CONSTRAINTS" },
+      ],
+      relaxed: true,
+    });
+    expect(rows.map((r) => r.decision)).toEqual([
+      { kind: "excluded", reason: "NO_APPLIED_PRICE" },
+      { kind: "pick", pick: 1, relaxed: true },
+      { kind: "excluded", reason: "CONSTRAINTS" },
+      { kind: "below_top" },
+    ]);
+    expect(rows.map((r) => hitDecisionText(r.decision, REASON_LABELS))).toEqual(["제외 — 적용 가격 없음 (예측 시세·희망가 없음)", "추천 1 (완화)", "조건 불일치 (예산·연식·주행·제조사·연료)", "추천 순위 밖"]);
   });
 
   it("shows input errors back to the operator", async () => {

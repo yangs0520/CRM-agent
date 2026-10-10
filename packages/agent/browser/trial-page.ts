@@ -15,6 +15,7 @@ import { RuleBasedInquiryParser } from "../src/parser/rules.js";
 import { quotePrice } from "../src/pricing.js";
 import { AAA_FILE_PATTERNS, buildAaaDay, COLLECTOR_FILE, ISSUE_LABELS, trialLotPrice, type TrialLot, type VectorFileSource } from "../src/trial/aaa-parse.js";
 import { STANDIN_LABEL } from "../src/trial/standin.js";
+import { hitDecisionText, searchHitRows, type SearchHitRow } from "../src/trial/hits.js";
 import { buildTrialWorld, type TrialWorld } from "../src/trial/world-core.js";
 import { buildSearchRequest, queryText, target, type TargetingResult } from "../src/v6/targeting.js";
 
@@ -88,6 +89,8 @@ interface Run {
   result: TargetingResult;
   currency: QuoteCurrency;
   filters: SearchRequest["filters"];
+  /** Every X3 hit in search order with the CRM decision (the in-page X3 stand-in is deterministic). */
+  hits: SearchHitRow[];
   decisions: Map<string, "approved" | "rejected">;
 }
 
@@ -194,7 +197,8 @@ async function runInquiry(text: string): Promise<void> {
   );
   const request = buildSearchRequest(inquiry, customer, Float32Array.from(result.query_t), w.release, result.language, now, cfg);
   const currency = customer.quote_currency ?? ((QUOTE_CURRENCIES as readonly string[]).includes(inquiry.currency) ? (inquiry.currency as QuoteCurrency) : "KRW");
-  state.runs.unshift({ text, at: now, inquiry, result, currency, filters: request.filters, decisions: new Map() });
+  const hits = searchHitRows((await w.search.search(request)).results, result);
+  state.runs.unshift({ text, at: now, inquiry, result, currency, filters: request.filters, hits, decisions: new Map() });
   state.runs = state.runs.slice(0, 30);
 }
 
@@ -222,7 +226,22 @@ function renderRun(r: Run): HTMLElement {
       h("td", {}, ...x.reasons.map((s) => h("span", { class: "chip" }, s))),
     );
   });
-  const excluded = res.excluded.map((x) => h("tr", {}, h("td", {}, w.byKey.get(x.lot_key)?.name ?? x.lot_key), h("td", {}, x.reason === "CONSTRAINTS" ? "조건 불일치 (예산·연식·주행·제조사·연료)" : REASONS[x.reason])));
+  const hitRows = r.hits.map((x) => {
+    const l = w.byKey.get(x.lot_key);
+    return h(
+      "tr",
+      {},
+      h("td", { class: "r" }, x.rank),
+      h("td", {}, h("div", {}, l?.name ?? x.lot_key), h("div", { class: "muted" }, l ? `${l.site} ${place(l)}` : "")),
+      h("td", { class: "r" }, l?.year ?? "—"),
+      h("td", { class: "r" }, l?.km != null ? fmtInt(l.km) : "—"),
+      h("td", {}, l?.fuel_label ?? "—"),
+      h("td", {}, l ? resultText(l) : "—"),
+      h("td", { class: "r" }, man(l?.estimate?.pred_manwon)),
+      h("td", { class: "r" }, num(x.score)),
+      h("td", x.decision.kind === "pick" ? { class: "ok" } : {}, hitDecisionText(x.decision, REASONS)),
+    );
+  });
   const decide = (id: string, d: "approved" | "rejected") => () => {
     r.decisions.set(id, d);
     render();
@@ -268,7 +287,15 @@ function renderRun(r: Run): HTMLElement {
       picks.length
         ? h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", { class: "r" }, "#"), h("th", {}, "차량"), h("th", { class: "r" }, "제시 가격"), h("th", { class: "r" }, "검색"), h("th", { class: "r" }, "점수"), h("th", {}, "근거"))), h("tbody", {}, ...picks)))
         : h("p", { class: "muted" }, "추천할 출품이 없습니다 — 영업 담당자에게 알리고 아무것도 보내지 않습니다."),
-      excluded.length ? h("details", {}, h("summary", {}, `제외한 검색 결과 ${excluded.length}대`), h("table", {}, h("tbody", {}, ...excluded))) : null,
+    ),
+    h(
+      "section",
+      { class: "card" },
+      h("h2", {}, `검색 결과 ${r.hits.length}대 — 가격 판정 전 (X3 순서)`),
+      h("p", { class: "muted" }, `검색이 돌려준 출품 전부와 CRM 판정입니다(제외 ${res.excluded.length}대). 예측 시세가 없는 경매 전 차량도 여기서 검색 결과를 확인할 수 있습니다. 내부 확인용 — 고객에게 보내지 않습니다.`),
+      hitRows.length
+        ? h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ...["순위", "차량", "연식", "주행(km)", "연료", "결과", "예측 시세", "검색 점수", "CRM 판정"].map((t, i) => h("th", { class: [0, 2, 3, 6, 7].includes(i) ? "r" : "" }, t)))), h("tbody", {}, ...hitRows)))
+        : h("p", { class: "muted" }, "검색 결과가 없습니다 — X2 필터(연식·주행·가격)를 통과한 출품이 없습니다."),
     ),
     h(
       "section",

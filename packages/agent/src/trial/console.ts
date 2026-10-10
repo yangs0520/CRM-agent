@@ -7,7 +7,7 @@
  * write goes to the trial's own PGlite database.
  */
 import { randomBytes } from "node:crypto";
-import { AgentConfig, Outcome, QUOTE_CURRENCIES, type AuctionResult, type Customer, type Inquiry, type QuoteCurrency, type Vehicle } from "@crm/contracts";
+import { AgentConfig, Outcome, QUOTE_CURRENCIES, type AuctionResult, type Customer, type Inquiry, type QuoteCurrency, type SearchRequest, type Vehicle } from "@crm/contracts";
 import { referenceScore, WEIGHT_PROFILES } from "@crm/encoding";
 import { offerPriceForLot, type NotOfferedReason } from "../lot-price.js";
 import { renderMessage } from "../message.js";
@@ -15,9 +15,10 @@ import { quoteCurrency } from "../pricing.js";
 import { RuleBasedInquiryParser } from "../parser/rules.js";
 import type { CRMAgent } from "../v6/agent.js";
 import { lotToVehicle } from "../v6/lots.js";
-import type { TargetingResult } from "../v6/targeting.js";
+import { buildSearchRequest, type TargetingResult } from "../v6/targeting.js";
 import { NothingToVectorizeError, type BookCallResult, type CallMode, type QSource } from "../v6/vectorbook.js";
 import { trialLotPrice, type TrialIssueCode, type TrialLot } from "./aaa-files.js";
+import { searchHitRows, type SearchHitRow } from "./hits.js";
 import type { TrialWorld } from "./world.js";
 
 export const REASON_LABELS: Readonly<Record<NotOfferedReason, string>> = {
@@ -90,6 +91,10 @@ export interface InquiryRun {
   currency: QuoteCurrency;
   preview: { subject: string; body: string } | null;
   vehicles: ReadonlyMap<string, Vehicle>;
+  /** X2 filters sent with the search. */
+  filters: SearchRequest["filters"];
+  /** Every X3 hit in search order with the CRM's decision - visible even when nothing can be offered. */
+  hits: SearchHitRow[];
 }
 
 export const PAGE_SIZE = 100;
@@ -245,7 +250,10 @@ export class TrialConsole {
     const preview = result.lots.length
       ? renderMessage(inquiry, { name: customerId, language: customer.language }, result.lots.map((p) => ({ vehicle_id: p.lot_key })), vehicles, cfg, { currency })
       : null;
-    return { inquiry, result, routes, currency, preview, vehicles };
+    // the in-process X3 stand-in is deterministic: the same request gives the hits target() judged
+    const request = buildSearchRequest(inquiry, customer, Float32Array.from(result.query_t), this.world.release, result.language, now, cfg);
+    const response = await this.world.search.search(request);
+    return { inquiry, result, routes, currency, preview, vehicles, filters: request.filters, hits: searchHitRows(response.results, result) };
   }
 
   // ---------------------------------------------------------------- METHOD 1 / 2 / 4

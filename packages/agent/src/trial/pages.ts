@@ -13,6 +13,7 @@ import type { FeedbackChanges, FeedbackReport } from "../v6/feedback.js";
 import type { AgentState } from "../v6/state.js";
 import type { BookCallResult, Evidence, VectorBook } from "../v6/vectorbook.js";
 import { ISSUE_LABELS, type TrialLot } from "./aaa-files.js";
+import { hitDecisionText } from "./hits.js";
 import { BASIS_LABELS, MAX_INQUIRY_CHARS, REASON_LABELS, RESULT_FILTERS, type InquiryRun, type LotDecision, type LotFilter, type Overview } from "./console.js";
 import { STANDIN_LABEL, STANDIN_T_LABEL } from "./standin.js";
 import type { TrialWorld } from "./world.js";
@@ -353,7 +354,7 @@ type CustomerRow = { customer: { customer_id: string; country: string | null; la
 const customerOptions = (customers: readonly CustomerRow[]): Array<[string, string]> =>
   customers.map((c) => [c.customer.customer_id, `${c.customer.customer_id} · ${c.customer.country ?? "?"} · ${c.customer.language} · ${c.customer.channel} · ${c.customer.quote_currency ?? "견적 통화: 문의 기준"}`]);
 
-export function inquiryBody(p: { csrf: string; cfg?: AgentConfig; customers: readonly CustomerRow[]; customerId?: string; text?: string; save?: boolean; run?: InquiryRun | null; filters?: Partial<Record<"applied_price_min_manwon" | "applied_price_max_manwon" | "year_min" | "year_max" | "mileage_max_km", number | null>> | null; byKey: ReadonlyMap<string, TrialLot> }): string {
+export function inquiryBody(p: { csrf: string; cfg?: AgentConfig; customers: readonly CustomerRow[]; customerId?: string; text?: string; save?: boolean; run?: InquiryRun | null; byKey: ReadonlyMap<string, TrialLot> }): string {
   const form = `<section class="card"><h2>문의 시험 (METHOD 3, 발송 안 함)</h2>
 ${p.customers.length ? "" : '<p class="warn">고객이 없습니다 — <a href="/customers">고객·매칭</a>에서 시험 고객을 먼저 추가하세요.</p>'}
 <form class="stack" method="post" action="/inquiry">
@@ -379,14 +380,15 @@ ${p.customers.length ? "" : '<p class="warn">고객이 없습니다 — <a href=
       return `<tr><td class="r">${i + 1}</td><td><a href="${esc(lotHref(x.lot_key))}">${esc(l?.name ?? x.label)}</a><div class="muted">${esc(l ? `${l.site} ${placeOf(l)} · ${l.year ?? ""} · ${km(l.km)} km · ${resultText(l)}` : x.lot_key)}</div></td><td class="r"><b>${esc(quoted(x.offer_price))}</b></td><td class="r">${num(x.search_score)}</td><td class="r">${num(x.profile_similarity)}</td><td class="r">${num(x.affinity_bonus)}</td><td class="r">${num(x.boost)}</td><td class="r">${num(x.score)}</td><td>${x.reasons.map((s) => `<span class="chip">${esc(s)}</span>`).join("")}</td></tr>`;
     })
     .join("");
-  const excluded = res.excluded
+  const hits = r.hits
     .map((x) => {
       const l = p.byKey.get(x.lot_key);
-      return `<tr><td><a href="${esc(lotHref(x.lot_key))}">${esc(l?.name ?? x.lot_key)}</a></td><td>${esc(x.reason === "CONSTRAINTS" ? "조건 불일치 (예산·연식·주행·제조사·연료)" : REASON_LABELS[x.reason])}</td></tr>`;
+      const cls = x.decision.kind === "pick" ? ' class="ok"' : "";
+      return `<tr><td class="r">${x.rank}</td><td><a href="${esc(lotHref(x.lot_key))}">${esc(l?.name ?? x.lot_key)}</a><div class="muted">${esc(l ? `${l.site} ${placeOf(l)}` : "")}</div></td><td class="r">${esc(l?.year ?? "—")}</td><td class="r">${km(l?.km)}</td><td>${esc(l?.fuel_label ?? "—")}</td><td>${esc(l ? resultText(l) : "—")}</td><td class="r">${man(l?.estimate?.pred_manwon)}</td><td class="r">${num(x.score)}</td><td${cls}>${esc(hitDecisionText(x.decision, REASON_LABELS))}</td></tr>`;
     })
     .join("");
   const routes = r.routes.map((x) => `<tr><td class="mono">${esc(x.customer_id)}</td><td>${esc(x.channel ?? "—")}</td><td>${esc(x.currency ?? "—")}</td><td>${esc(x.queued ? QUEUE_LABELS[x.queued] ?? x.queued : "승인 대기 — CRM 에서 승인해야 보냄 (시험이라 저장·발송 안 함)")}</td></tr>`).join("");
-  const f = p.filters ?? {};
+  const f = r.filters;
   return `${form}
 <section class="card"><h2>읽은 조건</h2>
 <div class="kv">
@@ -404,7 +406,10 @@ ${res.warnings.length ? `<h3>버전 관측 (경고만)</h3><ul>${res.warnings.ma
 </section>
 <section class="card"><h2>추천 ${res.lots.length}대${res.relaxed ? " (조건을 모두 만족하는 차가 없어 완화한 결과 — 내부 확인용)" : ""}</h2>
 ${picks ? `<div class="table-wrap"><table><thead><tr><th class="r">#</th><th>차량</th><th class="r">제시 가격</th><th class="r">검색</th><th class="r">선호</th><th class="r">학습 보정</th><th class="r">반응 가점</th><th class="r">점수</th><th>근거</th></tr></thead><tbody>${picks}</tbody></table></div>` : '<p class="muted">추천할 출품이 없습니다 — 영업 담당자에게 알리고 아무것도 보내지 않습니다 (FR-6.4).</p>'}
-${excluded ? `<h3>제외한 검색 결과 ${res.excluded.length}대</h3><div class="table-wrap"><table><thead><tr><th>차량</th><th>이유</th></tr></thead><tbody>${excluded}</tbody></table></div>` : ""}
+</section>
+<section class="card"><h2>검색 결과 ${r.hits.length}대 — 가격 판정 전 (X3 순서)</h2>
+<p class="muted">검색이 돌려준 출품 전부와 CRM 판정입니다(제외 ${res.excluded.length}대). 예측 시세가 없는 경매 전 차량도 여기서 검색 결과를 확인할 수 있습니다. 내부 확인용 — 고객에게 보내지 않습니다.</p>
+${hits ? `<div class="table-wrap"><table><thead><tr><th class="r">순위</th><th>차량</th><th class="r">연식</th><th class="r">주행(km)</th><th>연료</th><th>결과</th><th class="r">예측 시세</th><th class="r">검색 점수</th><th>CRM 판정</th></tr></thead><tbody>${hits}</tbody></table></div>` : '<p class="muted">검색 결과가 없습니다 — X2 필터(연식·주행·가격)를 통과한 출품이 없습니다.</p>'}
 </section>
 <section class="card"><h2>받는 사람 (미리보기 — 발송하지 않음)</h2>
 <p class="muted">경매 출품 차량 정보·사진은 CRM 관리 화면의 발송 승인에서 사람이 승인한 뒤에만 보냅니다(PRD Q24).</p>

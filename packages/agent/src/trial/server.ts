@@ -9,7 +9,6 @@
  */
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { buildSearchRequest } from "../v6/targeting.js";
 import { adminRoutes } from "../admin/server.js";
 import { hostHeaderOk, isLoopback, readForm, safeEqual, send } from "../admin/http.js";
 import type { SettingsStore } from "../storage/settings.js";
@@ -104,9 +103,7 @@ export function makeTrialServer(con: TrialConsole, store: SettingsStore, opts: T
       const text = form.get("text") ?? "";
       const save = form.get("save") === "1";
       const run = await con.runInquiry(customerId, text, { save });
-      const customer = await con.agent.repo.getCustomer(customerId);
-      const request = buildSearchRequest(run.inquiry, customer ?? undefined, Float32Array.from(run.result.query_t), w.release, run.result.language, run.inquiry.created_at, await con.config());
-      page(res, 200, "/inquiry", inquiryBody({ csrf, cfg: await con.config(), customers: await con.customers(), customerId, text, save, run, filters: request.filters, byKey: w.byKey }), save ? { kind: "ok", text: "문의를 이 고객의 이력으로 시험 DB 에 저장했습니다 (발송 없음)" } : null);
+      page(res, 200, "/inquiry", inquiryBody({ csrf, cfg: await con.config(), customers: await con.customers(), customerId, text, save, run, byKey: w.byKey }), save ? { kind: "ok", text: "문의를 이 고객의 이력으로 시험 DB 에 저장했습니다 (발송 없음)" } : null);
     },
     "/customers/add": async (form, res) => {
       const id = await con.addTestCustomer({ country: form.get("country") ?? "", language: form.get("language") ?? "en", channel: form.get("channel") ?? "whatsapp", tier: form.get("tier") ?? "", quote_currency: form.get("quote_currency") ?? "" });
