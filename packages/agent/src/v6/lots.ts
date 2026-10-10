@@ -36,10 +36,9 @@ export const FUEL_CODES: Readonly<Record<string, string | null>> = {
   FU_ETC: null,
 };
 
-const canon = (value: string, aliases: ReadonlyArray<readonly [string, string]>): string => {
-  const low = value.trim().toLowerCase();
-  return matchAliases(low, aliases)[0] ?? low;
-};
+const aliasOf = (value: string, aliases: ReadonlyArray<readonly [string, string]>): string | null => matchAliases(value.trim().toLowerCase(), aliases)[0] ?? null;
+
+const canon = (value: string, aliases: ReadonlyArray<readonly [string, string]>): string => aliasOf(value, aliases) ?? value.trim().toLowerCase();
 
 export function listingMake(l: ListingT): string {
   return canon(l.maker, LOT_MAKE_ALIASES);
@@ -47,6 +46,22 @@ export function listingMake(l: ListingT): string {
 
 export function listingModel(l: ListingT): string {
   return canon(l.model, MODEL_ALIASES);
+}
+
+/**
+ * Inquiry models in the names listingModel gives lots ('elantra' -> 'avante', 'Sorento MQ4' -> 'sorento'),
+ * and the requested names MODEL_ALIASES does not know (the structured parser can emit them), lower-cased.
+ */
+export function canonicalModels(models: readonly string[]): { names: string[]; unknown: string[] } {
+  const names = new Set<string>();
+  const unknown = new Set<string>();
+  for (const m of models) {
+    if (!m.trim()) continue;
+    const name = aliasOf(m, MODEL_ALIASES);
+    if (name === null) unknown.add(m.trim().toLowerCase());
+    else names.add(name);
+  }
+  return { names: [...names], unknown: [...unknown] };
 }
 
 export function listingFuel(l: ListingT): string | null {

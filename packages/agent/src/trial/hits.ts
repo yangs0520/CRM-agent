@@ -36,5 +36,5 @@ export function searchHitRows(hits: SearchResponse["results"], r: Pick<Targeting
 export function hitDecisionText(d: HitDecision, reasons: Readonly<Record<NotOfferedReason, string>>): string {
   if (d.kind === "pick") return `추천 ${d.pick}${d.relaxed ? " (완화)" : ""}`;
   if (d.kind === "below_top") return "추천 순위 밖";
-  return d.reason === "CONSTRAINTS" ? "조건 불일치 (예산·연식·주행·제조사·연료)" : `제외 — ${reasons[d.reason]}`;
+  return d.reason === "CONSTRAINTS" ? "조건 불일치 (예산·연식·주행·제조사·차종·연료)" : `제외 — ${reasons[d.reason]}`;
 }

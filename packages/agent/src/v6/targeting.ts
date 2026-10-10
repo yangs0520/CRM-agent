@@ -3,7 +3,7 @@
  *
  *   inquiry --(PII-redacted text, embedder sidecar)--> query T (256)
  *   query T --X2 (filters: applied price = budget ÷ markup, year, mileage)--> AUTO AUCTION ANALYSIS
- *   X3 results --(offer price by lot state, constraints, profile / affinity / feedback rerank)--> picks
+ *   X3 results --(offer price by lot state, constraints and the requested model, profile / affinity / feedback rerank)--> picks
  *   picks --(channel policy)--> dispatch plans per channel and quote currency (+ sales queue)
  *   dispatch plans wait for a person's approval in the CRM before anything is sent (PRD Q24)
  *
@@ -22,7 +22,7 @@ import { newId } from "../parser/rules.js";
 import { redactPii } from "../privacy.js";
 import { channelDecision, type QueueReason } from "./channels.js";
 import { AUTO_LANGUAGES, detectLanguage, type InquiryLanguage } from "./language.js";
-import { lotToVehicle } from "./lots.js";
+import { canonicalModels, lotToVehicle } from "./lots.js";
 import { affinityKey } from "./matching.js";
 import type { LotRecord, LotSource, SearchClient } from "./ports.js";
 import type { CustomerCluster, CustomerProfile } from "./profiling.js";
@@ -187,6 +187,12 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
   const profileVec = profile?.preference ?? null;
   const weights = WEIGHT_PROFILES[cfg.weight_profile];
   const bodyUnknown = { ...inquiry, body_types: [] as string[] }; // X3 listings carry no body type; C codes come in P2
+  // the requested model is a hard constraint on the canonical name listingModel gives each lot; a name
+  // MODEL_ALIASES does not know turns the check off for the inquiry and leaves only the soft bonus
+  const models = canonicalModels(inquiry.models);
+  const wanted = new Set([...models.names, ...models.unknown]);
+  const modelCheck = models.names.length > 0 && models.unknown.length === 0;
+  const relaxedReason = modelCheck ? "relaxed: requested model not available - alternatives for sales review" : "relaxed search: no lot met every hard constraint";
 
   const scored: ScoredLot[] = [];
   const offerable: ScoredLot[] = [];
@@ -218,14 +224,15 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
       score: r.score + cfg.profile_blend * profSim + cfg.affinity_lambda * adj + boost,
       reasons: [],
     };
-    offerable.push({ ...base, reasons: ["relaxed search: no lot met every hard constraint"] });
+    offerable.push({ ...base, reasons: [relaxedReason] });
     const reasons = checkConstraints(inquiry.body_types.length ? bodyUnknown : inquiry, vehicle, cfg);
-    if (reasons === null) {
+    if (reasons === null || (modelCheck && !wanted.has(vehicle.model))) {
       excluded.push({ lot_key: r.lot_key, reason: "CONSTRAINTS" });
       continue;
     }
     if (inquiry.body_types.length) reasons.push("body type not checked (no C codes in the reply yet)");
-    if (inquiry.models.length && inquiry.models.map((m) => m.toLowerCase()).includes(vehicle.model)) {
+    if (models.unknown.length) reasons.push("model not checked: unknown model name");
+    if (wanted.has(vehicle.model)) {
       base.score += 0.15;
       reasons.push(`model match ${vehicle.model}`);
     }
@@ -235,6 +242,7 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
     scored.push({ ...base, reasons });
   }
   scored.sort((a, b) => b.score - a.score);
+  // with the model check on, fewer than top_vehicles on-model lots stay fewer: no padding with other models
   let picks = scored.slice(0, cfg.top_vehicles);
   let relaxed = false;
   if (!picks.length && offerable.length) {

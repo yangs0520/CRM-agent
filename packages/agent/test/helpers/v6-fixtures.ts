@@ -182,8 +182,24 @@ export class InMemorySearchClient implements SearchClient {
   }
 }
 
+/** A made-up upcoming lot for tests (KRW estimate; everything else defaults). */
+export function syntheticVehicle(vehicle_id: string, make: string, model: string, year: number, mileage_km: number, price: number, fuel: string | null = "diesel"): Vehicle {
+  return Vehicle.parse({ vehicle_id, make, model, year, mileage_km, price, fuel, transmission: "auto", auction_house: "Test Auction", lot_no: vehicle_id.slice(1), auction_date: "2026-10-11" });
+}
+
+/**
+ * Made-up lots the X2/X3 stand-in returns on top of the sample workspace. METHOD 3 keeps only lots of the
+ * requested model, and the sample has no qualifying Santa Fe or Sorento for the new inquiry Q0066 (diesel,
+ * 2018 or newer, under 100,000 km, 2500만원) - this one gives the full cycle its dispatch plan.
+ */
+export const EXTRA_LOT_VEHICLES: readonly Vehicle[] = [syntheticVehicle("VX001", "hyundai", "santa fe", 2019, 88_000, 19_600_000)];
+
 export function fixtureWorld(): { vehicles: Vehicle[]; lots: LotRecord[]; embedder: FakeEmbedder; lotSource: InMemoryLotSource; search: InMemorySearchClient } {
-  const vehicles = loadSampleVehicles();
+  return worldOf([...loadSampleVehicles(), ...EXTRA_LOT_VEHICLES]);
+}
+
+/** The v6 stand-ins (X2/X3 search, X5 lookup, embedder) over the given vehicles. */
+export function worldOf(vehicles: Vehicle[]): { vehicles: Vehicle[]; lots: LotRecord[]; embedder: FakeEmbedder; lotSource: InMemoryLotSource; search: InMemorySearchClient } {
   const embedder = new FakeEmbedder();
   const lots = vehicles.map((v) => fixtureLot(v, embedder));
   return { vehicles, lots, embedder, lotSource: new InMemoryLotSource(lots), search: new InMemorySearchClient(lots) };

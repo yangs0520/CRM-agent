@@ -172,7 +172,7 @@ describe("trial console - METHOD 1-4, Vector Book, graph", () => {
       { kind: "excluded", reason: "CONSTRAINTS" },
       { kind: "below_top" },
     ]);
-    expect(rows.map((r) => hitDecisionText(r.decision, REASON_LABELS))).toEqual(["제외 — 적용 가격 없음 (예측 시세·희망가 없음)", "추천 1 (완화)", "조건 불일치 (예산·연식·주행·제조사·연료)", "추천 순위 밖"]);
+    expect(rows.map((r) => hitDecisionText(r.decision, REASON_LABELS))).toEqual(["제외 — 적용 가격 없음 (예측 시세·희망가 없음)", "추천 1 (완화)", "조건 불일치 (예산·연식·주행·제조사·차종·연료)", "추천 순위 밖"]);
   });
 
   it("shows input errors back to the operator", async () => {

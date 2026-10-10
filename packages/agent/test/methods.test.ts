@@ -6,6 +6,7 @@ import {
   applyFeedback,
   buildProfiles,
   buildVehicleClusters,
+  canonicalModels,
   chooseK,
   clusterProfiles,
   CUSTOMER_BLOCK_DIM,
@@ -22,7 +23,7 @@ import {
   type CustomerProfile,
   type TargetingContext,
 } from "../src/v6/index.js";
-import { FIXTURE_RELEASE, fixtureLot, fixtureWorld, loadSampleVehicles } from "./helpers/v6-fixtures.js";
+import { FIXTURE_RELEASE, fixtureLot, fixtureWorld, loadSampleVehicles, syntheticVehicle, worldOf } from "./helpers/v6-fixtures.js";
 
 const NOW = "2026-10-10T09:00:00Z";
 const sample = <T>(file: string, parse: (x: unknown) => T): T[] => {
@@ -217,6 +218,75 @@ describe("METHOD 3 - targeting through X2/X3", () => {
     expect(boosted.lots[0]!.lot_key).toBe(last.lot_key);
     expect(boosted.lots[0]!.reasons.join(" ")).toMatch(/feedback boost \+0\.50/);
     expect(base.lots.some((l) => l.profile_similarity !== 0)).toBe(true);
+  });
+
+  describe("requested model as a hard constraint", () => {
+    // made-up lots: 3 Tucson and 10 Sorento inside a 2500만원 budget, 2 Avante, no Bongo
+    const vehicles = [
+      ...[1, 2, 3].map((i) => syntheticVehicle(`VT00${i}`, "hyundai", "tucson", 2020, 60_000 + i * 1_000, 16_000_000 + i * 100_000)),
+      ...Array.from({ length: 10 }, (_, i) => syntheticVehicle(`VS0${String(i).padStart(2, "0")}`, "kia", "sorento", 2020, 50_000 + i * 1_000, 15_000_000 + i * 100_000)),
+      ...[1, 2].map((i) => syntheticVehicle(`VA00${i}`, "hyundai", "avante", 2019, 40_000, 11_000_000 + i * 100_000, "gasoline")),
+    ];
+    const run = async (o: Partial<Inquiry>, cfgIn: Partial<AgentConfig> = cfg) => {
+      const { ctx } = await ctxFor();
+      const w = worldOf(vehicles);
+      return target(inquiry(o), ctx, { search: w.search, embedder: w.embedder }, NOW, cfgIn);
+    };
+    const modelOf = (key: string) => vehicles.find((v) => v.vehicle_id === key)!.model;
+
+    it("resolves inquiry models to the canonical names lots get", () => {
+      expect(canonicalModels(["Elantra", "Sorento MQ4", "galloper", " ", "아반떼"])).toEqual({ names: ["avante", "sorento"], unknown: ["galloper"] });
+      expect(canonicalModels([])).toEqual({ names: [], unknown: [] });
+    });
+
+    it("keeps only lots of the requested model and returns fewer picks instead of padding", async () => {
+      const r = await run({ text: "Tucson diesel 2019 or newer, budget 2500만원", models: ["tucson"], fuels: ["diesel"], year_min: 2019, budget_max: 25_000_000 });
+      expect(r.relaxed).toBe(false);
+      expect(r.lots).toHaveLength(3);
+      expect(r.lots.map((l) => modelOf(l.lot_key))).toEqual(["tucson", "tucson", "tucson"]);
+      for (const l of r.lots) expect(l.reasons).toContain("model match tucson");
+      for (const v of vehicles.filter((x) => x.model === "sorento")) expect(r.excluded).toContainEqual({ lot_key: v.vehicle_id, reason: "CONSTRAINTS" });
+      expect(r.dispatches.length).toBeGreaterThan(0);
+      for (const d of r.dispatches) expect(d.lot_keys).toEqual(r.lots.map((l) => l.lot_key));
+    });
+
+    it("hands a model with no qualifying lot to sales as relaxed alternatives, never dispatched", async () => {
+      const r = await run({ text: "Kia Bongo 2019 budget 2500만원", makes: ["kia"], models: ["bongo"], year_min: 2019, budget_max: 25_000_000 });
+      expect(r.relaxed).toBe(true);
+      expect(r.lots.length).toBeGreaterThan(0);
+      expect(r.lots.length).toBeLessThanOrEqual(3);
+      for (const l of r.lots) expect(l.reasons).toEqual(["relaxed: requested model not available - alternatives for sales review"]);
+      expect(r.dispatches).toEqual([]);
+      expect(r.queued_for_sales).toEqual([]);
+    });
+
+    it("matches export names from the structured parser on the canonical name", async () => {
+      const r = await run({ text: "Hyundai Elantra 2019", models: ["Elantra"] });
+      expect(r.relaxed).toBe(false);
+      expect(r.lots.map((l) => modelOf(l.lot_key))).toEqual(["avante", "avante"]);
+      for (const l of r.lots) expect(l.reasons).toContain("model match avante");
+    });
+
+    it("leaves the check off for a model name the alias table does not know", async () => {
+      for (const models of [["galloper"], ["tucson", "galloper"]]) {
+        const r = await run({ text: "Hyundai Galloper or Tucson 2019", models });
+        expect(r.excluded.filter((x) => x.reason === "CONSTRAINTS")).toEqual([]);
+        expect(r.lots).toHaveLength(cfg.top_vehicles);
+        expect(new Set(r.lots.map((l) => modelOf(l.lot_key))).size).toBeGreaterThan(1);
+        for (const l of r.lots) expect(l.reasons).toContain("model not checked: unknown model name");
+        expect(r.lots.filter((l) => l.reasons.includes("model match tucson")).length).toBe(models.includes("tucson") ? 3 : 0);
+      }
+    });
+
+    it("fills up to top_vehicles across models when no model is requested", async () => {
+      const r = await run({ text: "2019 or newer", year_min: 2019 });
+      expect(r.relaxed).toBe(false);
+      expect(r.lots).toHaveLength(cfg.top_vehicles);
+      expect(r.lots.flatMap((l) => l.reasons).filter((x) => /^model /.test(x))).toEqual([]);
+      const wide = await run({ text: "2019 or newer", year_min: 2019 }, { top_vehicles: 15 });
+      expect(wide.lots).toHaveLength(15);
+      expect(new Set(wide.lots.map((l) => modelOf(l.lot_key)))).toEqual(new Set(["tucson", "sorento", "avante"]));
+    });
   });
 });
 
