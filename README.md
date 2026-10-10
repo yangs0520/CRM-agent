@@ -37,6 +37,8 @@
 
 Node 22 · TypeScript 7 (strict) · npm workspaces. 운영 저장소는 CRM 전용 PostgreSQL(+ pgvector) 입니다(PRD §3 D5).
 
+연동 기준 버전: AUTO AUCTION ANALYSIS **코드북 6.0.0 · 인코더 enc-2.1.0** → 첫 벡터 릴리스 `vr-6.0.0-e1` (`AAA_BASELINE`, PRD §3 D7). 버전 차이는 거부하지 않고 경고로만 남깁니다(`observeRelease()`).
+
 | 패키지 | 내용 |
 | --- | --- |
 | `packages/contracts` (`@crm/contracts`) | 도메인 레코드·설정·전송 계약(X2·X3·X4·X5·매니페스트) zod 스키마, JSON Schema(`packages/contracts/schemas/`) |

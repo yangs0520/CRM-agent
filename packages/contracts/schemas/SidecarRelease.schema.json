@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "release_id": {
+      "type": "string"
+    },
+    "embedder_fingerprint": {
+      "type": "string"
+    },
+    "space_id": {
+      "type": "string"
+    },
+    "codebook_version": {
+      "type": "string"
+    },
+    "encoder_version": {
+      "type": "string",
+      "pattern": "^enc-\\d+\\.\\d+\\.\\d+$"
+    }
+  },
+  "required": [
+    "release_id",
+    "embedder_fingerprint",
+    "space_id",
+    "codebook_version",
+    "encoder_version"
+  ]
+}

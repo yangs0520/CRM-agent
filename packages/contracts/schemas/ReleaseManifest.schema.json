@@ -48,6 +48,22 @@
         "file"
       ]
     },
+    "encoder": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string",
+          "pattern": "^enc-\\d+\\.\\d+\\.\\d+$"
+        },
+        "image": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "image"
+      ]
+    },
     "embedder": {
       "type": "object",
       "properties": {
@@ -310,6 +326,7 @@
     "published_at",
     "publisher",
     "codebook",
+    "encoder",
     "embedder",
     "embedder_fingerprint",
     "golden_set",

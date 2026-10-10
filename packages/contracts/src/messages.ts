@@ -46,6 +46,10 @@ export const CodebookRef = z.object({
   layout_sha256: z.string(),
   space_id: z.string(),
 });
+export type CodebookRef = z.infer<typeof CodebookRef>;
+
+/** AUTO AUCTION ANALYSIS encoder release, e.g. "enc-2.1.0" (PRD §3 D7). */
+export const EncoderVersion = z.string().regex(/^enc-\d+\.\d+\.\d+$/, 'encoder version looks like "enc-2.1.0"');
 
 /** float32 little-endian bytes, base64 - bit-exact round trip (§3 R3, AC-15). */
 export const TBlock = z.object({
@@ -156,15 +160,18 @@ export const SearchResult = z.object({
   flags: z.array(z.string()).default([]),
 });
 
-export const WarningCode = z.enum(["EMBEDDER_FINGERPRINT_DIFF", "CODEBOOK_VERSION_DIFF", "UNKNOWN_CODE"]);
+export const WarningCode = z.enum(["EMBEDDER_FINGERPRINT_DIFF", "CODEBOOK_VERSION_DIFF", "ENCODER_VERSION_DIFF", "UNKNOWN_CODE"]);
+export type WarningCode = z.infer<typeof WarningCode>;
 export const ErrorCode = z.enum(["NO_ROUTE", "INVALID_T_BLOCK", "EXPIRED", "EMPTY_AFTER_FILTER", "UNAVAILABLE"]);
 
 export const SearchResponse = z.object({
   request_id: z.string(),
   release_id: z.string(),
   codebook: CodebookRef,
+  /** Encoder that built the lot vectors of this release - observe-only (§3 R4, D7). */
+  encoder_version: EncoderVersion,
   warnings: z.array(z.object({ code: WarningCode, detail: z.string().optional() })).default([]),
-  observed: z.object({ embedder_fingerprint_match: z.boolean(), codebook_version_match: z.boolean() }),
+  observed: z.object({ embedder_fingerprint_match: z.boolean(), codebook_version_match: z.boolean(), encoder_version_match: z.boolean() }),
   weights: z.object({ profile: WeightProfileName, source: z.enum(["prior", "active"]), values: z.record(BlockId, z.number()) }),
   results: z.array(SearchResult),
   diagnostics: z.record(z.string(), z.unknown()).default({}),
@@ -226,6 +233,8 @@ export const ReleaseManifest = z.object({
   published_at: z.iso.datetime({ offset: true }),
   publisher: z.string(),
   codebook: CodebookRef.extend({ file: z.object({ path: z.string(), sha256: z.string() }) }),
+  /** Encoder release whose document-side processing (lot sentence, C codes, N/S scaling) built the lot vectors (§3 D7). */
+  encoder: z.object({ version: EncoderVersion, image: z.string() }),
   embedder: z.object({
     model_id: z.string(),
     files: z.array(z.object({ path: z.string(), sha256: z.string() })).min(1),
@@ -247,3 +256,13 @@ export const ReleaseManifest = z.object({
   signature: z.object({ alg: z.string(), key_id: z.string(), value: z.string() }),
 });
 export type ReleaseManifest = z.infer<typeof ReleaseManifest>;
+
+/** GET /v1/release on the embedder sidecar: the release the running embedder belongs to. */
+export const SidecarRelease = z.object({
+  release_id: z.string(),
+  embedder_fingerprint: z.string(),
+  space_id: z.string(),
+  codebook_version: z.string(),
+  encoder_version: EncoderVersion,
+});
+export type SidecarRelease = z.infer<typeof SidecarRelease>;

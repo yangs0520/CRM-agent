@@ -7,16 +7,13 @@
  * it over a local socket. Scoring uses the core's function; `ReferenceEncodingCore`
  * wires the codebook formula until the core package is installed in this repo.
  */
-import type { WeightProfileName } from "@crm/contracts";
+import { SidecarRelease, type WeightProfileName } from "@crm/contracts";
 import { decodeF32 } from "./codec.js";
 import { WEIGHT_PROFILES } from "./layout.js";
 import { referenceScore, type Vector576 } from "./score.js";
 
-export interface ReleaseInfo {
-  release_id: string;
-  embedder_fingerprint: string;
-  space_id: string;
-}
+/** Release the running embedder belongs to, incl. codebook and encoder versions (PRD §3 D7). */
+export type ReleaseInfo = SidecarRelease;
 
 export interface EmbedderClient {
   /** Query embeddings ("query: " prefix, CLS, first 256 of 1,024, L2) - one Float32Array(256) per text. */
@@ -67,6 +64,6 @@ export class SidecarEmbedderClient implements EmbedderClient {
   async release(): Promise<ReleaseInfo> {
     const res = await this.fetchImpl(new URL("/v1/release", this.baseUrl));
     if (!res.ok) throw new Error(`embedder sidecar answered ${res.status}`);
-    return (await res.json()) as ReleaseInfo;
+    return SidecarRelease.parse(await res.json());
   }
 }

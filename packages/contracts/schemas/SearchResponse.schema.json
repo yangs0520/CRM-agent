@@ -27,6 +27,10 @@
         "space_id"
       ]
     },
+    "encoder_version": {
+      "type": "string",
+      "pattern": "^enc-\\d+\\.\\d+\\.\\d+$"
+    },
     "warnings": {
       "default": [],
       "type": "array",
@@ -38,6 +42,7 @@
             "enum": [
               "EMBEDDER_FINGERPRINT_DIFF",
               "CODEBOOK_VERSION_DIFF",
+              "ENCODER_VERSION_DIFF",
               "UNKNOWN_CODE"
             ]
           },
@@ -58,11 +63,15 @@
         },
         "codebook_version_match": {
           "type": "boolean"
+        },
+        "encoder_version_match": {
+          "type": "boolean"
         }
       },
       "required": [
         "embedder_fingerprint_match",
-        "codebook_version_match"
+        "codebook_version_match",
+        "encoder_version_match"
       ]
     },
     "weights": {
@@ -386,6 +395,7 @@
     "request_id",
     "release_id",
     "codebook",
+    "encoder_version",
     "observed",
     "weights",
     "results"
