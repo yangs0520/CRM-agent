@@ -1,6 +1,6 @@
 /**
  * Hard constraints of an inquiry against one lot, with the configured tolerances
- * (port of crm_agent/targeting.py check_constraints). Returns the reasons the lot
+ * (ported from the earlier Python implementation). Returns the reasons the lot
  * qualifies, or null when it violates a constraint. Lots without an offer price
  * never qualify; budgets are matched against the offer price (PRD Q15).
  */

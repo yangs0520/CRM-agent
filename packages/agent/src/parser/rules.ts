@@ -81,7 +81,7 @@ export interface ParseOptions {
   overrides?: Partial<InquiryInput>;
 }
 
-/** `<prefix>-<UTC yyyymmddHHMMSS>-<6 hex>`, like crm_agent.utils.new_id. */
+/** `<prefix>-<UTC yyyymmddHHMMSS>-<6 hex>`. */
 export function newId(prefix: string): string {
   const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
   return `${prefix}-${stamp}-${randomBytes(3).toString("hex")}`;

@@ -1,6 +1,6 @@
 /**
  * Personal-data redaction applied before inquiry text leaves the CRM (PRD FR-2.1, Q3).
- * Port of crm_agent/privacy.py; Python's regex semantics come from ./pyre.ts:
+ * Ported from the earlier Python implementation; its regex semantics come from ./pyre.ts:
  *
  *   \d, \w, \b, \s             -> Unicode classes identical to CPython's
  *   (?i:word) scoped flags     -> explicit classes incl. İ ı ſ K (Node 22 has no RegExp modifiers)

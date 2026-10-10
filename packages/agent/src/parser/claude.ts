@@ -1,5 +1,5 @@
 /**
- * Claude inquiry parser (port of crm_agent/llm.py ClaudeInquiryParser, PRD FR-2.1, Q3).
+ * Claude inquiry parser (PRD FR-2.1, Q3).
  *
  * Pinned to the company's account: it only runs with the API key whose SHA-256
  * fingerprint is configured (llm_api_key_sha256), refuses other bearer credentials

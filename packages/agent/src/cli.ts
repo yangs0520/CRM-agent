@@ -26,7 +26,7 @@ commands:
   migrate                         apply database migrations
   admin [--host H] [--port P]     관리 화면: set the offer markup (loopback only, default 127.0.0.1:${DEFAULT_PORT})
   llm-pin [--env NAME] [--save]   print (and with --save store) the SHA-256 fingerprint of the company Claude key
-  import-workspace <dir>          move a Python JSON workspace into PostgreSQL
+  import-workspace <dir>          move a JSON workspace (data/sample layout) into PostgreSQL
 
 database: CRM_DATABASE_URL=postgresql://..., or --pglite <dir> (local development)`;
 

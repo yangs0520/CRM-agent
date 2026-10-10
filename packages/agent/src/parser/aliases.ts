@@ -1,4 +1,4 @@
-/** Alias tables of the rule-based parser (port of crm_agent/llm.py, same order - order decides ties). */
+/** Alias tables of the rule-based parser (order decides ties - keep it). */
 type Aliases = ReadonlyArray<readonly [string, string]>;
 
 const pairs = (o: Record<string, string>): Aliases => Object.entries(o);

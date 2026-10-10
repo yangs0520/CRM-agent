@@ -1,8 +1,8 @@
 /**
  * Domain records shared by the CRM and AUTO AUCTION ANALYSIS.
  *
- * Field names stay snake_case so the JSON matches the Python reference
- * implementation (crm_agent/models.py) and the PRD contracts byte for byte.
+ * Field names stay snake_case so the JSON matches the PRD contracts and the sample
+ * workspace (data/sample) byte for byte.
  * Timestamps are ISO-8601 strings and date-only values stay "YYYY-MM-DD"
  * strings, so no value shifts across time zones (PRD §3 R7).
  */

@@ -1,14 +1,6 @@
-__pycache__/
-*.pyc
-*.egg-info/
-build/
-dist/
-.pytest_cache/
-.venv/
-# runtime workspaces (sample data under data/sample is committed)
-data/workspace*/
-data/demo*/
-*.jsonl.tmp
 # TypeScript
 node_modules/
+dist/
 *.tsbuildinfo
+# local PGlite databases (crm --pglite <dir>)
+crm-db*/

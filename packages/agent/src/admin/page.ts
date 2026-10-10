@@ -1,4 +1,4 @@
-/** Admin screen markup (port of crm_agent/admin.py render_page). */
+/** Admin screen markup (ported from the earlier Python implementation). */
 import { OFFER_MARKUP_MAX, OFFER_MARKUP_MIN, type AgentConfig } from "@crm/contracts";
 import { fmtFixed, fmtInt, fmtMoney } from "../money.js";
 import { markUp } from "../pricing.js";

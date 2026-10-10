@@ -1,5 +1,5 @@
 /**
- * Inquiry parser facade (port of crm_agent/llm.py InquiryParser): Claude when it is
+ * Inquiry parser facade: Claude when it is
  * enabled and pinned, the rule-based parser otherwise and whenever Claude fails.
  */
 import type { Inquiry } from "@crm/contracts";

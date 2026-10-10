@@ -1,7 +1,7 @@
 /**
- * Money / distance formatting and FX conversion (port of crm_agent/utils.py and
+ * Money / distance formatting and FX conversion (ported from the Python utils and
  * FeatureSpace.convert). Rounding is half-even, like Python's format(), so .5
- * ties print the same as the reference implementation (PRD §3 R7).
+ * ties print as specified (PRD §3 R7).
  */
 const whole = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0, minimumFractionDigits: 0, roundingMode: "halfEven" });
 

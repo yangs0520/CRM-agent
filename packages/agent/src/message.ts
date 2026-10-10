@@ -1,5 +1,5 @@
 /**
- * Customer message for METHOD 3 (port of crm_agent/targeting.py render_message).
+ * Customer message for METHOD 3.
  * Shows the offer price only - start / hammer / reserve / transaction prices and
  * internal scores never appear (PRD §3 D4, AC-9).
  */
