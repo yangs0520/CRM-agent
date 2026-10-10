@@ -67,7 +67,13 @@ class CRMAgent:
         self.feedback_events: list[FeedbackEvent] = self.ws.load_feedback()
         self.state: AgentState = self.ws.load_state()
         self.space: FeatureSpace | None = FeatureSpace.from_dict(self.state.feature_space) if self.state.feature_space else None
-        self.parser = InquiryParser(use_llm=self.config.use_llm, model=self.config.llm_model, client=llm_client)
+        self.parser = InquiryParser(
+            use_llm=self.config.use_llm,
+            model=self.config.llm_model,
+            client=llm_client,
+            api_key_sha256=self.config.llm_api_key_sha256,
+            api_key_env=self.config.llm_api_key_env,
+        )
         self._vectorbook: VectorBook | None = self.ws.load_vectorbook()
 
     # ------------------------------------------------------------------ utils

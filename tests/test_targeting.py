@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 
 from crm_agent.models import AgentConfig, Customer
@@ -116,3 +118,52 @@ def test_unknown_customer_cold_start(agent):
     r = agent.target(q)
     assert r.vehicles and r.customer_cluster_id is not None  # nearest customer cluster by query
     assert r.dispatch is not None and r.dispatch.recipient_ids[0] == "CX"
+
+
+# --------------------------------------------------------------------------- #
+# Customer-facing price (PRD Q5): hammer price × 1.25, start / hammer prices never sent
+# --------------------------------------------------------------------------- #
+def test_customer_price_is_hammer_times_markup_rounded_up():
+    from crm_agent.targeting import customer_price
+    from tests.conftest import make_vehicle
+
+    cfg = AgentConfig()
+    assert customer_price(make_vehicle(hammer_price=20_000_000), cfg) == 25_000_000
+    # 18,370,000 × 1.25 = 22,962,500 -> rounded up to the next 10,000 KRW so the margin never drops below 25%
+    assert customer_price(make_vehicle(hammer_price=18_370_000), cfg) == 22_970_000
+    assert customer_price(make_vehicle(hammer_price=10_001, currency="USD"), cfg) == 12_502
+    assert customer_price(make_vehicle(price=15_800_000, start_price=14_000_000), cfg) is None
+    assert customer_price(make_vehicle(hammer_price=20_000_000), AgentConfig(customer_price_markup=1.3)) == 26_000_000
+
+
+def test_message_shows_only_marked_up_hammer_price():
+    from crm_agent.targeting import render_message
+    from crm_agent.models import ScoredVehicle
+    from tests.conftest import make_customer, make_vehicle
+
+    sold = make_vehicle("V1", price=15_800_000, start_price=14_000_000, hammer_price=16_000_000)
+    upcoming = make_vehicle("V2", price=17_300_000, start_price=15_000_000)
+    picks = [ScoredVehicle(vehicle_id=v.vehicle_id, cluster_id=None, label=v.label(), price=v.price, similarity=0.9, score=0.9) for v in (sold, upcoming)]
+    by_id = {v.vehicle_id: v for v in (sold, upcoming)}
+    q = make_inquiry("QP1", "C1")
+
+    _, body = render_message(q, make_customer("C1", language="en"), picks, by_id, AgentConfig())
+    assert "price ₩2,000만" in body  # 16,000,000 × 1.25
+    assert "price after the auction" in body
+    for hidden in ("₩1,580만", "₩1,400만", "₩1,600만", "₩1,730만", "₩1,500만"):  # working, start and hammer prices
+        assert hidden not in body
+
+    _, body_ko = render_message(q, make_customer("C1", language="ko"), picks, by_id, AgentConfig())
+    assert "가격 ₩2,000만" in body_ko and "가격 낙찰 후 안내" in body_ko and "₩1,600만" not in body_ko
+
+
+def test_dispatched_message_never_carries_internal_prices(agent):
+    _ready(agent)
+    q = make_inquiry("QP2", "C001", body_types=["suv"], budget_max=30_000_000)
+    r = agent.target(q)
+    assert r.dispatch is not None
+    # the sample lots are upcoming (no hammer price yet), so no amount may appear at all
+    assert all(agent.vehicles_by_id[vid].hammer_price is None for vid in r.dispatch.vehicle_ids)
+    assert "₩" not in r.dispatch.message and "price after the auction" in r.dispatch.message
+    outbox = agent.ws.read_outbox()[-1]
+    assert "₩" not in json.dumps(outbox, ensure_ascii=False)

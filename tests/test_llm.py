@@ -2,7 +2,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from crm_agent.llm import ClaudeInquiryParser, InquiryExtraction, InquiryParseError, InquiryParser, RuleBasedInquiryParser
+from crm_agent.llm import (
+    AccountPinError,
+    ClaudeInquiryParser,
+    InquiryExtraction,
+    InquiryParseError,
+    InquiryParser,
+    RuleBasedInquiryParser,
+    key_fingerprint,
+    pinned_client,
+)
 
 
 @pytest.mark.parametrize(
@@ -85,3 +94,80 @@ def test_facade_prefers_llm_when_available():
     facade = InquiryParser(use_llm=True, client=_fake_client(SimpleNamespace(stop_reason="end_turn", parsed_output=extraction)))
     assert facade.parse("anything", "C1").source == "llm"
     assert InquiryParser(use_llm=False).parse("kia", "C1").source == "rules"
+
+
+# --------------------------------------------------------------------------- #
+# PRD Q3: Claude parsing is pinned to the company account and never sees personal data
+# --------------------------------------------------------------------------- #
+def test_claude_receives_redacted_text_and_inquiry_keeps_original():
+    client = _fake_client(SimpleNamespace(stop_reason="end_turn", parsed_output=InquiryExtraction(models=["sorento"])))
+    text = "Sorento diesel 2019, WhatsApp +7 701 123 4567, john@example.com, 차량번호 12가3456, VIN KNAPH81ABH7123456"
+    q = ClaudeInquiryParser(client=client).parse(text, "C1")
+    sent = client.beta.messages.calls[0]["messages"][0]["content"]
+    for secret in ("701 123 4567", "john@example.com", "12가3456", "7123456"):
+        assert secret not in sent
+    assert "Sorento diesel 2019" in sent and "KNAPH81ABH7******" in sent
+    assert q.text == text  # the CRM ledger keeps the original
+
+
+@pytest.fixture
+def clean_env(monkeypatch):
+    for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "COMPANY_CLAUDE_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    return monkeypatch
+
+
+def test_key_fingerprint_format():
+    fp = key_fingerprint("sk-ant-test")
+    assert fp.startswith("sha256:") and len(fp) == len("sha256:") + 64 and "sk-ant" not in fp
+
+
+def test_pinned_client_refuses_without_pin_or_with_another_key(clean_env):
+    clean_env.setenv("ANTHROPIC_API_KEY", "sk-ant-other")
+    with pytest.raises(AccountPinError, match="no pinned key"):
+        pinned_client(None)
+    with pytest.raises(AccountPinError, match="not the pinned account key"):
+        pinned_client(key_fingerprint("sk-ant-company"))
+    clean_env.delenv("ANTHROPIC_API_KEY")
+    with pytest.raises(AccountPinError, match="is not set"):
+        pinned_client(key_fingerprint("sk-ant-company"))
+
+
+def test_pinned_client_refuses_other_credentials_and_endpoints(clean_env):
+    clean_env.setenv("ANTHROPIC_API_KEY", "sk-ant-company")
+    pin = key_fingerprint("sk-ant-company")
+    clean_env.setenv("ANTHROPIC_AUTH_TOKEN", "token-of-another-account")
+    with pytest.raises(AccountPinError, match="ANTHROPIC_AUTH_TOKEN"):
+        pinned_client(pin)
+    clean_env.delenv("ANTHROPIC_AUTH_TOKEN")
+    clean_env.setenv("ANTHROPIC_BASE_URL", "https://llm-proxy.example.com")
+    with pytest.raises(AccountPinError, match="ANTHROPIC_BASE_URL"):
+        pinned_client(pin)
+
+
+def test_pinned_client_binds_the_key_and_the_anthropic_endpoint(clean_env):
+    pytest.importorskip("anthropic")
+    clean_env.setenv("COMPANY_CLAUDE_KEY", "sk-ant-company")
+    client = pinned_client(key_fingerprint("sk-ant-company").removeprefix("sha256:").upper(), "COMPANY_CLAUDE_KEY")
+    assert client.api_key == "sk-ant-company"
+    assert str(client.base_url).rstrip("/") == "https://api.anthropic.com"
+
+
+def test_facade_stays_on_rules_when_the_account_is_not_pinned(clean_env):
+    clean_env.setenv("ANTHROPIC_API_KEY", "sk-ant-company")
+    facade = InquiryParser(use_llm=True)  # no pin configured
+    assert facade.llm is None
+    assert facade.parse("Kia Sorento 2019 diesel 2000만원", "C1").source == "rules"
+
+
+def test_llm_pin_cli_stores_only_the_fingerprint(tmp_path, clean_env, capsys):
+    from crm_agent.cli import main
+    from crm_agent.storage import Workspace
+
+    ws = tmp_path / "ws"
+    assert main(["-w", str(ws), "init"]) == 0
+    clean_env.setenv("ANTHROPIC_API_KEY", "sk-ant-company")
+    assert main(["-w", str(ws), "llm-pin", "--save"]) == 0
+    assert capsys.readouterr().out.strip().endswith(key_fingerprint("sk-ant-company"))
+    config_text = Workspace(ws).path("config").read_text(encoding="utf-8")
+    assert key_fingerprint("sk-ant-company") in config_text and "sk-ant-company" not in config_text.replace(key_fingerprint("sk-ant-company"), "")

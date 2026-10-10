@@ -51,6 +51,30 @@ def cmd_init(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_llm_pin(args: argparse.Namespace) -> int:
+    """Print (and with --save store) the fingerprint of the company account key; the key itself is never written."""
+    import os
+
+    from .llm import key_fingerprint
+    from .storage import Workspace
+
+    workspace = Workspace(Path(args.workspace))
+    config = workspace.load_config()
+    env = args.env or config.llm_api_key_env
+    key = os.environ.get(env)
+    if not key:
+        print(f"{env} is not set", file=sys.stderr)
+        return 2
+    fingerprint = key_fingerprint(key)
+    print(fingerprint)
+    if args.save:
+        config.llm_api_key_env = env
+        config.llm_api_key_sha256 = fingerprint
+        workspace.save_config(config)
+        print(f"pinned in {workspace.path('config')}", file=sys.stderr)
+    return 0
+
+
 def cmd_status(agent: CRMAgent, args: argparse.Namespace) -> int:
     print(_dump(agent.status()))
     return 0
@@ -434,13 +458,18 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="crm-agent", description="CRM agent: profiling, matching, targeting & searching, feedback loop")
     p.add_argument("-w", "--workspace", default=str(DEFAULT_WORKSPACE), help="workspace directory (default: data/workspace)")
     p.add_argument("--json", action="store_true", help="machine-readable output")
-    p.add_argument("--llm", action="store_true", help="parse free-text inquiries with Claude (needs anthropic + ANTHROPIC_API_KEY)")
+    p.add_argument("--llm", action="store_true", help="parse free-text inquiries with Claude (needs anthropic and the pinned account key, see llm-pin)")
     sub = p.add_subparsers(dest="command", required=True)
 
     s = sub.add_parser("init", help="create a workspace (optionally with the bundled sample dataset)")
     s.add_argument("--sample", action="store_true")
     s.add_argument("--force", action="store_true")
     s.set_defaults(func=cmd_init, needs_agent=False)
+
+    s = sub.add_parser("llm-pin", help="pin Claude parsing to the company account key (prints its SHA-256 fingerprint)")
+    s.add_argument("--env", help="environment variable holding the key (default: config llm_api_key_env)")
+    s.add_argument("--save", action="store_true", help="store the fingerprint in the workspace config")
+    s.set_defaults(func=cmd_llm_pin, needs_agent=False)
 
     sub.add_parser("status", help="show workspace status").set_defaults(func=cmd_status)
 

@@ -3,7 +3,9 @@
 Two parsers share one interface:
 
 * ``ClaudeInquiryParser`` - Claude structured outputs via the official
-  ``anthropic`` SDK (``pip install crm-agent[llm]``, ``ANTHROPIC_API_KEY`` set).
+  ``anthropic`` SDK (``pip install crm-agent[llm]``). Pinned to the company's
+  account: it only runs with the API key whose SHA-256 fingerprint is configured
+  (``llm_api_key_sha256``), and personal data is redacted before the text is sent.
 * ``RuleBasedInquiryParser`` - regex / keyword extraction, no network, used as
   the default and as the fallback when the LLM call fails or is refused.
 
@@ -12,7 +14,10 @@ Two parsers share one interface:
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import logging
+import os
 import re
 from datetime import datetime
 from typing import Any
@@ -20,15 +25,55 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from .models import Inquiry
+from .privacy import redact_pii
 from .utils import new_id, utcnow
 
 log = logging.getLogger(__name__)
 
 DEFAULT_LLM_MODEL = "claude-opus-5-5"
+ANTHROPIC_API_BASE = "https://api.anthropic.com"
 
 
 class InquiryParseError(RuntimeError):
     pass
+
+
+class AccountPinError(RuntimeError):
+    """The Claude client would not run on the pinned company account."""
+
+
+def key_fingerprint(api_key: str) -> str:
+    """Fingerprint stored in config instead of the key: ``sha256:<hex>``."""
+    return "sha256:" + hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+
+
+def _normalise_fingerprint(value: str) -> str:
+    value = value.strip().lower()
+    return value if value.startswith("sha256:") else "sha256:" + value
+
+
+def pinned_client(expected_fingerprint: str | None, api_key_env: str = "ANTHROPIC_API_KEY") -> Any:
+    """Anthropic client bound to the one pinned API key (PRD Q3), or AccountPinError.
+
+    The key is passed explicitly so no other credential source is used, other
+    bearer credentials in the environment are refused, and requests go to the
+    Anthropic API only.
+    """
+    if not expected_fingerprint:
+        raise AccountPinError("no pinned key fingerprint configured (llm_api_key_sha256); Claude parsing stays off")
+    key = os.environ.get(api_key_env)
+    if not key:
+        raise AccountPinError(f"{api_key_env} is not set")
+    if not hmac.compare_digest(key_fingerprint(key), _normalise_fingerprint(expected_fingerprint)):
+        raise AccountPinError(f"{api_key_env} is not the pinned account key")
+    if os.environ.get("ANTHROPIC_AUTH_TOKEN"):
+        raise AccountPinError("ANTHROPIC_AUTH_TOKEN is set; only the pinned API key may authenticate")
+    base_url = os.environ.get("ANTHROPIC_BASE_URL")
+    if base_url and base_url.rstrip("/") != ANTHROPIC_API_BASE:
+        raise AccountPinError("ANTHROPIC_BASE_URL points away from the Anthropic API")
+    import anthropic  # optional dependency
+
+    return anthropic.Anthropic(api_key=key, base_url=ANTHROPIC_API_BASE)
 
 
 # --------------------------------------------------------------------------- #
@@ -269,15 +314,23 @@ def _parse_mileage(low: str) -> float | None:
 # Claude parser (structured outputs)
 # --------------------------------------------------------------------------- #
 class ClaudeInquiryParser:
-    def __init__(self, model: str = DEFAULT_LLM_MODEL, client: Any | None = None) -> None:
-        self.model = model
-        if client is None:
-            import anthropic  # optional dependency
+    """``client`` is for tests and dependency injection; without one the client is pinned (``pinned_client``)."""
 
-            client = anthropic.Anthropic()
-        self.client = client
+    def __init__(
+        self,
+        model: str = DEFAULT_LLM_MODEL,
+        client: Any | None = None,
+        *,
+        api_key_sha256: str | None = None,
+        api_key_env: str = "ANTHROPIC_API_KEY",
+    ) -> None:
+        self.model = model
+        self.client = client if client is not None else pinned_client(api_key_sha256, api_key_env)
 
     def parse(self, text: str, customer_id: str, *, inquiry_id: str | None = None, now: datetime | None = None, currency: str = "KRW", **overrides: Any) -> Inquiry:
+        outgoing = redact_pii(text)  # only the redacted copy leaves the CRM; the Inquiry keeps the original
+        if outgoing.total:
+            log.info("redacted personal data before Claude parsing: %s", outgoing.counts)
         response = self.client.beta.messages.parse(
             model=self.model,
             max_tokens=4096,
@@ -285,7 +338,7 @@ class ClaudeInquiryParser:
             fallbacks="default",  # re-run on Anthropic's recommended model if a safety classifier declines
             output_config={"effort": "low"},
             system=SYSTEM_PROMPT,
-            messages=[{"role": "user", "content": text}],
+            messages=[{"role": "user", "content": outgoing.text}],
             output_format=InquiryExtraction,
         )
         if response.stop_reason == "refusal":
@@ -322,13 +375,21 @@ class ClaudeInquiryParser:
 # Facade
 # --------------------------------------------------------------------------- #
 class InquiryParser:
-    def __init__(self, *, use_llm: bool = False, model: str = DEFAULT_LLM_MODEL, client: Any | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        use_llm: bool = False,
+        model: str = DEFAULT_LLM_MODEL,
+        client: Any | None = None,
+        api_key_sha256: str | None = None,
+        api_key_env: str = "ANTHROPIC_API_KEY",
+    ) -> None:
         self.rules = RuleBasedInquiryParser()
         self.llm: ClaudeInquiryParser | None = None
         if use_llm:
             try:
-                self.llm = ClaudeInquiryParser(model=model, client=client)
-            except Exception as exc:  # anthropic missing or no credentials
+                self.llm = ClaudeInquiryParser(model=model, client=client, api_key_sha256=api_key_sha256, api_key_env=api_key_env)
+            except Exception as exc:  # account not pinned / key mismatch / anthropic missing
                 log.warning("LLM inquiry parser unavailable (%s); using rule-based parser", exc)
 
     def parse(self, text: str, customer_id: str, **kwargs: Any) -> Inquiry:
@@ -340,4 +401,14 @@ class InquiryParser:
         return self.rules.parse(text, customer_id, **kwargs)
 
 
-__all__ = ["ClaudeInquiryParser", "InquiryExtraction", "InquiryParseError", "InquiryParser", "RuleBasedInquiryParser", "SYSTEM_PROMPT"]
+__all__ = [
+    "AccountPinError",
+    "ClaudeInquiryParser",
+    "InquiryExtraction",
+    "InquiryParseError",
+    "InquiryParser",
+    "RuleBasedInquiryParser",
+    "SYSTEM_PROMPT",
+    "key_fingerprint",
+    "pinned_client",
+]

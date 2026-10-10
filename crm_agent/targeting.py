@@ -13,6 +13,7 @@ enforced with a small tolerance; everything else is similarity + learned boosts.
 from __future__ import annotations
 
 import json
+import math
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Protocol
@@ -77,7 +78,26 @@ class CallableDispatcher:
 # --------------------------------------------------------------------------- #
 # Message rendering
 # --------------------------------------------------------------------------- #
-def render_message(inquiry: Inquiry, customer: Customer, picks: list[ScoredVehicle], vehicles_by_id: dict[str, Vehicle]) -> tuple[str, str]:
+def customer_price(v: Vehicle, cfg: AgentConfig) -> float | None:
+    """The only price a customer ever sees: hammer price × markup, rounded up to the currency unit.
+
+    None until the hammer falls - the start price, the hammer price itself and the
+    internal working price are never sent.
+    """
+    if v.hammer_price is None:
+        return None
+    step = cfg.customer_price_round.get(v.currency.upper(), 1.0)
+    return math.ceil(v.hammer_price * cfg.customer_price_markup / step - 1e-9) * step
+
+
+def render_message(
+    inquiry: Inquiry,
+    customer: Customer,
+    picks: list[ScoredVehicle],
+    vehicles_by_id: dict[str, Vehicle],
+    cfg: AgentConfig | None = None,
+) -> tuple[str, str]:
+    cfg = cfg or AgentConfig()
     ko = (customer.language or "en").lower().startswith("ko")
     lines: list[str] = []
     for i, sv in enumerate(picks, 1):
@@ -89,7 +109,11 @@ def render_message(inquiry: Inquiry, customer: Customer, picks: list[ScoredVehic
             bits.append(v.fuel)
         if v.transmission:
             bits.append(v.transmission)
-        bits.append(fmt_money(v.price, v.currency))
+        price = customer_price(v, cfg)
+        if price is not None:
+            bits.append(("가격 " if ko else "price ") + fmt_money(price, v.currency))
+        else:
+            bits.append("가격 낙찰 후 안내" if ko else "price after the auction")
         if v.auction_house or v.lot_no:
             lot = " ".join(x for x in [v.auction_house, f"lot {v.lot_no}" if v.lot_no else None] if x)
             if v.auction_date:
@@ -377,7 +401,7 @@ class TargetingEngine:
             recipient_ids = self.select_recipients(inquiry, query, cc_id, profiles, customer_clusters)
             originator = customers_by_id.get(inquiry.customer_id) or Customer(customer_id=inquiry.customer_id, name=inquiry.customer_id)
             vehicles_by_id = {v.vehicle_id: v for v in vehicles}
-            subject, body = render_message(inquiry, originator, picks, vehicles_by_id)
+            subject, body = render_message(inquiry, originator, picks, vehicles_by_id, self.config)
             dispatch = Dispatch(
                 dispatch_id=new_id("D"),
                 inquiry_id=inquiry.inquiry_id,
@@ -408,4 +432,4 @@ class TargetingEngine:
         )
 
 
-__all__ = ["check_constraints", "CallableDispatcher", "Dispatcher", "NullDispatcher", "OutboxDispatcher", "TargetingEngine", "render_message"]
+__all__ = ["check_constraints", "CallableDispatcher", "Dispatcher", "NullDispatcher", "OutboxDispatcher", "TargetingEngine", "customer_price", "render_message"]

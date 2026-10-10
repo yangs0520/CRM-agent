@@ -53,8 +53,10 @@ class Vehicle(BaseModel):
     model: str
     year: int
     mileage_km: float
-    price: float  # expected / hammer price
+    price: float  # internal working price for matching (expected price); never sent to customers
     currency: str = "KRW"
+    start_price: float | None = None  # 시작가 - internal only, never sent to customers
+    hammer_price: float | None = None  # 낙찰가 - internal only; customers see hammer_price × customer_price_markup
     fuel: str | None = None  # gasoline | diesel | hybrid | electric | lpg
     transmission: str | None = None  # auto | manual
     body_type: str | None = None  # sedan | suv | van | truck | hatchback | coupe
@@ -306,6 +308,8 @@ class AgentConfig(BaseModel):
     broadcast_min_similarity: float = 0.5
     max_broadcast_recipients: int = 20
     dispatch_relaxed: bool = False  # send relaxed (constraint-free) picks to the customer?
+    customer_price_markup: float = 1.25  # customer price = hammer price × markup; start / hammer prices are never sent
+    customer_price_round: dict[str, float] = Field(default_factory=lambda: {"KRW": 10_000.0})  # round the customer price up to this unit
     # feedback (METHOD 4)
     feedback_lr: float = 0.2
     affinity_beta: float = 0.3
@@ -323,6 +327,8 @@ class AgentConfig(BaseModel):
     # LLM inquiry parsing
     use_llm: bool = False
     llm_model: str = "claude-opus-5-5"
+    llm_api_key_env: str = "ANTHROPIC_API_KEY"  # where the company account key is read from
+    llm_api_key_sha256: str | None = None  # pinned key fingerprint (`crm-agent llm-pin`); Claude parsing stays off without it
     currency: str = "KRW"
     # units of KRW per 1 unit of currency (inquiry budgets are converted to the vehicle currency)
     fx_rates: dict[str, float] = Field(default_factory=lambda: {"KRW": 1.0, "USD": 1350.0, "EUR": 1480.0, "JPY": 9.0, "AED": 367.0, "RUB": 14.0, "CNY": 190.0})

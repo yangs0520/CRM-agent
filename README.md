@@ -178,6 +178,7 @@ result.mode_used, result.groups, result.clusters, result.reason
 3. 클러스터 내 차량 랭킹: 예산·연식·주행·브랜드·차종·연료는 허용오차를 둔 **하드 제약**, 모델명/변속기/피드백 boost 는 가산점, 각 차량에 선택 사유 기록
 4. 모든 제약을 만족하는 차량이 없으면 `relaxed` 검색(유사도만)으로 후보 3대를 제시(기본적으로 전송은 하지 않음)
 5. DISPATCH: 문의 고객 + 같은 고객 profiling cluster 의 유사 멤버(`broadcast_min_similarity`)에게 한국어/영어 메시지 생성 → `Dispatcher` (기본 `OutboxDispatcher` → `outbox.jsonl`)
+   * 메시지의 가격은 **낙찰가 × 1.25**(`customer_price_markup`, 1만원 단위 올림)만 표시합니다. 시작가·낙찰가·내부 기준가는 보내지 않고, 낙찰 전 차량은 "가격 낙찰 후 안내"로 씁니다(PRD Q5).
 
 ### METHOD 4 FEEDBACK LOOP (`feedback.py`)
 | 이벤트 → score | 갱신 대상 |
@@ -217,11 +218,15 @@ NEO4J_PASSWORD=... crm-agent -w data/demo graph push --uri neo4j://localhost:768
 ## LLM 문의 파싱 (선택)
 
 기본 파서는 규칙 기반(한국어/영어 브랜드·모델·연료·차종·예산(만원/$)·주행(만km)·수량·목적지 추출)이며 네트워크가 필요 없습니다.
-`anthropic` 을 설치하고 `ANTHROPIC_API_KEY` 를 설정한 뒤 `--llm`(또는 `AgentConfig.use_llm=True`)을 켜면 `crm_agent/llm.py` 의 `ClaudeInquiryParser` 가 Claude(`claude-opus-5-5`) 구조화 출력(`beta.messages.parse`, `output_format=InquiryExtraction`)으로 문의를 구조화합니다. 안전 분류기 거절 시 서버측 `fallbacks="default"` 가 적용되고, 그래도 실패하면 규칙 기반 파서로 자동 폴백합니다.
+`anthropic` 을 설치하고 `--llm`(또는 `AgentConfig.use_llm=True`)을 켜면 `crm_agent/llm.py` 의 `ClaudeInquiryParser` 가 Claude(`claude-opus-5-5`) 구조화 출력(`beta.messages.parse`, `output_format=InquiryExtraction`)으로 문의를 구조화합니다. 안전 분류기 거절 시 서버측 `fallbacks="default"` 가 적용되고, 그래도 실패하면 규칙 기반 파서로 자동 폴백합니다.
+
+**계정 고정 (PRD Q3).** Claude 파싱은 회사 현재 계정의 API 키 하나로만 동작합니다. `crm-agent -w <ws> llm-pin --save` 가 `ANTHROPIC_API_KEY`(또는 `llm_api_key_env` 로 지정한 변수)의 SHA-256 지문만 `llm_api_key_sha256` 에 저장하고, 키 자체는 저장하지 않습니다. 지문이 없거나 키가 다르거나, `ANTHROPIC_AUTH_TOKEN` 이 함께 설정되어 있거나, `ANTHROPIC_BASE_URL` 이 Anthropic API 가 아닌 곳을 가리키면 LLM 파서는 켜지지 않고 규칙 파서만 씁니다.
+
+**개인정보 제거 (PRD FR-2.1).** Claude 로 보내기 전에 `crm_agent/privacy.py` 의 `redact_pii()` 가 이메일·전화번호·주민/외국인등록번호·카드번호·차량번호·라벨이 붙은 소유자·이름을 자리표시자로 바꾸고 VIN 은 1~11 자리만 남깁니다. 차종·연식·예산·주행·수량·목적지는 그대로 둡니다. CRM 원장의 `Inquiry.text` 는 원문을 유지합니다.
 
 ## 설정 (`AgentConfig`, `config.json`)
 
-주요 항목: `customer_k` / `vehicle_k` (None = 자동), `k_min`/`k_max`, `recency_half_life_days`, `purchase_weight`, `profile_blend`, `top_clusters`, `top_vehicles`, `budget_tolerance`, `year_tolerance`, `mileage_tolerance`, `broadcast_to_cluster`, `broadcast_min_similarity`, `max_broadcast_recipients`, `dispatch_relaxed`, `feedback_lr`, `affinity_beta`, `affinity_lambda`, `weight_eta`, `recluster_new_vehicle_threshold`, `recluster_feedback_threshold`, `fx_rates`, `use_llm`, `llm_model`, 그리고 벡터북용 `book_group_min_similarity`, `book_group_min_blocks`, `book_group_max_blocks`, `book_representatives`, `book_max_t_blocks`.
+주요 항목: `customer_k` / `vehicle_k` (None = 자동), `k_min`/`k_max`, `recency_half_life_days`, `purchase_weight`, `profile_blend`, `top_clusters`, `top_vehicles`, `budget_tolerance`, `year_tolerance`, `mileage_tolerance`, `broadcast_to_cluster`, `broadcast_min_similarity`, `max_broadcast_recipients`, `dispatch_relaxed`, `feedback_lr`, `affinity_beta`, `affinity_lambda`, `weight_eta`, `recluster_new_vehicle_threshold`, `recluster_feedback_threshold`, `fx_rates`, `customer_price_markup`(고객 전송 가격 = 낙찰가 × 1.25), `customer_price_round`(KRW 1만원 단위 올림), `use_llm`, `llm_model`, `llm_api_key_env`, `llm_api_key_sha256`, 그리고 벡터북용 `book_group_min_similarity`, `book_group_min_blocks`, `book_group_max_blocks`, `book_representatives`, `book_max_t_blocks`.
 
 ## 테스트
 
