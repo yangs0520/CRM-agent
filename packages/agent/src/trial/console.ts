@@ -236,7 +236,8 @@ export class TrialConsole {
     if (!body) throw new TrialInputError("문의 내용을 입력하세요");
     if ([...body].length > MAX_INQUIRY_CHARS) throw new TrialInputError(`문의는 ${MAX_INQUIRY_CHARS}자까지입니다`);
     const now = this.now();
-    const parsed = this.parser.parse(body, customerId, { now, currency: "KRW" });
+    // a k / m amount without a currency is read in the customer's quote currency, never in won
+    const parsed = this.parser.parse(body, customerId, { now, currency: customer.quote_currency ?? "KRW" });
     const inquiry = opts.save ? await this.agent.repo.upsertInquiry({ ...parsed, status: "processed" }) : parsed;
     const result = await this.agent.target(inquiry, { dryRun: true });
     const cfg = await this.config();
@@ -288,7 +289,8 @@ export class TrialConsole {
   // ---------------------------------------------------------------- Vector Book
 
   async bookCall(input: { customer_id: string; source: string; text: string; mode: string }): Promise<{ result: BookCallResult; rebuilt: string[] }> {
-    if (!(await this.agent.repo.getCustomer(input.customer_id))) throw new TrialInputError("고객을 고르세요");
+    const customer = await this.agent.repo.getCustomer(input.customer_id);
+    if (!customer) throw new TrialInputError("고객을 고르세요");
     const source = (["inquiry", "text", "profile"] as const).find((s) => s === input.source);
     const mode = (["auto", "group", "cluster"] as const).find((m) => m === input.mode) ?? "auto";
     if (!source) throw new TrialInputError("입력 종류가 올바르지 않습니다");
@@ -298,7 +300,7 @@ export class TrialConsole {
     const state = await this.agent.state();
     if (!state.vehicle_clusters.length) throw new TrialInputError("차량 군집이 없습니다 — 고객·매칭 화면에서 [차량 군집·매칭]을 먼저 실행하세요");
     const call: { source: QSource; customer_id: string; inquiry?: Inquiry; text?: string } = { source, customer_id: input.customer_id };
-    if (source === "inquiry") call.inquiry = this.parser.parse(text, input.customer_id, { now: this.now() });
+    if (source === "inquiry") call.inquiry = this.parser.parse(text, input.customer_id, { now: this.now(), currency: customer.quote_currency ?? "KRW" });
     if (source === "text") call.text = text; // the Vector Book redacts it before embedding
     try {
       return await this.agent.bookCall(call, { mode: mode as CallMode });

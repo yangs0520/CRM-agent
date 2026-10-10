@@ -139,6 +139,18 @@ describe("trial console - METHOD 1-4, Vector Book, graph", () => {
     expect(byInquiry.text).toMatch(/\$[\d,]+0 \(₩[\d,]+만\)/);
   });
 
+  it("reads a k budget without a currency in the customer's quote currency, never in won", async () => {
+    const csrf = csrfOf((await call("GET", "/customers")).text);
+    const usd = await addCustomer(csrf, { quote_currency: "USD" });
+    const run = await con.runInquiry(usd, "Kia Sorento diesel 2021 budget 15k");
+    expect(run.inquiry).toMatchObject({ budget_max: 15_000, currency: "USD" });
+    expect(run.filters.applied_price_max_manwon).toBeCloseTo((15_000 * 1350 * 1.1) / 1.25 / 10_000); // USD 15,000 at 1,350 + 10%, before the markup
+    const krw = await addCustomer(csrf);
+    const plain = await con.runInquiry(krw, "Kia Sorento diesel 2021 budget 15k");
+    expect(plain.inquiry.budget_max).toBeNull();
+    expect(plain.filters.applied_price_max_manwon).toBeNull();
+  });
+
   it("lists every search hit in X3 order with the CRM decision, so hits stay visible when nothing can be offered", async () => {
     const csrf = csrfOf((await call("GET", "/customers")).text);
     const id = await addCustomer(csrf);

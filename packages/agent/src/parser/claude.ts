@@ -85,7 +85,7 @@ export const InquiryExtraction = z.object({
   year_max: z.number().int().nullable(),
   budget_min: z.number().nullable().describe("In the stated currency; 1만원 = 10000 KRW"),
   budget_max: z.number().nullable(),
-  currency: z.string().nullable().describe("ISO code: KRW or USD"),
+  currency: z.string().nullable().describe("ISO code: KRW, USD or EUR"),
   mileage_max_km: z.number().nullable().describe("Kilometres; 10만km = 100000"),
   fuels: z.array(z.string()).describe("gasoline | diesel | hybrid | electric | lpg | hydrogen"),
   transmissions: z.array(z.string()).describe("auto | manual"),
@@ -99,7 +99,7 @@ export const SYSTEM_PROMPT = `You extract structured purchase inquiries for a Ko
 Read the customer's message (Korean or English) and fill the schema.
 Normalise: make/model names to lower-case English (현대->hyundai, 기아->kia, 쏘렌토->sorento), fuels to gasoline/diesel/hybrid/electric/lpg/hydrogen,
 body types to sedan/suv/van/truck/hatchback/coupe, transmissions to auto/manual.
-Money: convert 만원 to KRW (2000만원 = 20000000 KRW) and set currency; dollars -> USD. A single stated budget is the maximum.
+Money: convert 만원 to KRW (2000만원 = 20000000 KRW) and set currency; dollars -> USD, euros -> EUR. A single stated budget is the maximum.
 Mileage: convert to kilometres (10만km = 100000). Leave anything not stated empty or null; never guess.`;
 
 /** The slice of the SDK the parser uses, so tests can pass a fake. */

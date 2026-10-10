@@ -185,9 +185,10 @@ async function runInquiry(text: string): Promise<void> {
   const w = state.world!;
   const cfg = config();
   const now = new Date().toISOString();
-  const inquiry = new RuleBasedInquiryParser().parse(text, "T-PAGE", { now });
   const c = state.customer;
   const customer = Customer.parse({ customer_id: "T-PAGE", name: "T-PAGE", country: c.country.trim().toUpperCase().slice(0, 2) || null, language: c.language, channel: c.channel, quote_currency: c.quote || null });
+  // a k / m amount without a currency is read in the customer's quote currency, never in won
+  const inquiry = new RuleBasedInquiryParser().parse(text, "T-PAGE", { now, currency: customer.quote_currency ?? "KRW" });
   const result = await target(
     inquiry,
     { customers: new Map([[customer.customer_id, customer]]), profiles: new Map(), customerClusters: [], affinity: {}, lotBoost: {}, lastInbound: new Map() },

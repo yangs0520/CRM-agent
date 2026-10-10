@@ -113,7 +113,7 @@ describe("account pin", () => {
 
 describe("rule parser number tables (PRD §3 D8)", () => {
   const p = new RuleBasedInquiryParser();
-  const parse = (t: string) => p.parse(t, "C1", { inquiry_id: "Q1", now: "2026-10-09T10:00:00Z" });
+  const parse = (t: string, currency?: string) => p.parse(t, "C1", { inquiry_id: "Q1", now: "2026-10-09T10:00:00Z", currency });
 
   it("never reads a money amount as a model year", () => {
     expect(parse("Kia Sorento 2019 diesel 2000만원")).toMatchObject({ year_min: 2019, year_max: 2019, budget_max: 20_000_000 });
@@ -159,7 +159,7 @@ describe("rule parser number tables (PRD §3 D8)", () => {
 
   it("reads miles, км and тыс as mileage units", () => {
     expect(parse("Elantra 2019 under 100k miles")).toMatchObject({ mileage_max: 160_934, budget_min: null, budget_max: null });
-    expect(parse("mileage under 120,000 km, budget 8k")).toMatchObject({ mileage_max: 120_000, budget_max: 8000 });
+    expect(parse("mileage under 120,000 km, budget 8k", "USD")).toMatchObject({ mileage_max: 120_000, budget_max: 8000, currency: "USD" });
     expect(parse("пробег до 150000 км").mileage_max).toBe(150_000);
     expect(parse("100 тыс км").mileage_max).toBe(100_000);
     expect(parse("Sonata 2019 midsize").mileage_max).toBeNull(); // "mi" only as a word
@@ -235,6 +235,85 @@ describe("rule parser number tables (PRD §3 D8)", () => {
     expect(parse("Sonata 2.0 2019")).toMatchObject({ year_min: 2019, year_max: 2019, budget_max: null, mileage_max: null });
     expect(parse("Sorento 2019 300만원")).toMatchObject({ year_min: 2019, budget_max: 3_000_000 });
     expect(parse("Sorento 2019 120 000 km 2 units")).toMatchObject({ year_min: 2019, mileage_max: 120_000, quantity: 2 });
+  });
+
+  it("reads euros, a trailing $ and dollar words", () => {
+    expect(parse("Sonata or K5 LPG 2020-2022, under 10,000 EUR")).toMatchObject({ year_min: 2020, year_max: 2022, budget_max: 10_000, currency: "EUR" });
+    expect(parse("Tucson 2020 €9k")).toMatchObject({ budget_max: 9000, currency: "EUR" });
+    expect(parse("budget 12000 euros")).toMatchObject({ budget_max: 12_000, currency: "EUR" });
+    expect(parse("Sportage up to 25,000$")).toMatchObject({ budget_max: 25_000, currency: "USD" });
+    expect(parse("Elantra 15k$")).toMatchObject({ budget_max: 15_000, currency: "USD" });
+    expect(parse("budget 7000$")).toMatchObject({ budget_max: 7000, currency: "USD" });
+    expect(parse("Портер 7000 долларов")).toMatchObject({ budget_max: 7000, currency: "USD" });
+    expect(parse("бюджет 7000 у.е.")).toMatchObject({ budget_max: 7000, currency: "USD" });
+    expect(parse("Sonata 7000$ 2019")).toMatchObject({ budget_max: 7000, currency: "USD", year_min: 2019, year_max: 2019 }); // a glued $ stays a suffix
+    // the second $ opens 12,000; 10,000 is left without a currency
+    expect(parse("10,000 $12,000")).toMatchObject({ budget_min: null, budget_max: 12_000, currency: "USD" });
+  });
+
+  it("does not read Europe or a Euro emission standard as euros", () => {
+    expect(parse("ship to Europe 2019")).toMatchObject({ year_min: 2019, year_max: 2019, budget_min: null, budget_max: null });
+    expect(parse("County 2015 Euro 5")).toMatchObject({ year_min: 2015, year_max: 2015, budget_max: null });
+    expect(parse("Porter 2 Euro 5 2019")).toMatchObject({ year_min: 2019, budget_max: null });
+    expect(parse("County 2016 euro-4, budget 20000 euro")).toMatchObject({ year_min: 2016, budget_max: 20_000, currency: "EUR" });
+  });
+
+  it("never reads a k / m amount without a currency as won", () => {
+    expect(parse("Sonata 2019 budget 8k")).toMatchObject({ year_min: 2019, budget_min: null, budget_max: null, currency: "KRW" });
+    expect(parse("Tucson 2019-2021, budget 12k", "KRW")).toMatchObject({ budget_max: null });
+    expect(parse("budget 15 million")).toMatchObject({ budget_max: null });
+    // the customer's quote currency, when it is not KRW
+    expect(parse("Hyundai Staria 2022, budget 15k", "USD")).toMatchObject({ budget_max: 15_000, currency: "USD" });
+    expect(parse("Sorento 2019 budget 9k", "EUR")).toMatchObject({ budget_max: 9000, currency: "EUR" });
+    // 만 / 억 / 원 stay won whatever the customer quotes in
+    expect(parse("예산 4000만", "EUR")).toMatchObject({ budget_max: 40_000_000, currency: "KRW" });
+    expect(parse("budget 25 million won", "USD")).toMatchObject({ budget_max: 25_000_000, currency: "KRW" });
+  });
+
+  it("gives a k amount the currency of its range, and drops it beside an amount that names one", () => {
+    expect(parse("budget $10k-15k")).toMatchObject({ budget_min: 10_000, budget_max: 15_000, currency: "USD" });
+    expect(parse("budget 10k to 12k usd")).toMatchObject({ budget_min: 10_000, budget_max: 12_000, currency: "USD" });
+    expect(parse("budget 8k-9k €")).toMatchObject({ budget_min: 8000, budget_max: 9000, currency: "EUR" });
+    expect(parse("under 100k, budget $8,000", "EUR")).toMatchObject({ budget_min: null, budget_max: 8000, currency: "USD" });
+  });
+
+  it("drops a quote-currency default that is no plausible car price", () => {
+    expect(parse("budget 25 million", "USD")).toMatchObject({ budget_max: null, currency: "USD" }); // ₩33.75bn
+    expect(parse("budget 1.5m", "EUR").budget_max).toBeNull();
+    expect(parse("budget 0.5k", "USD").budget_max).toBeNull(); // ₩675,000
+    expect(parse("budget 15k", "JPY").budget_max).toBeNull(); // no rough rate: cannot check
+    expect(parse("Euro 6 truck $5").budget_max).toBeNull(); // a dollar or euro amount under 100 is no budget
+  });
+
+  it("reads 천 / 백 shorthand, 억 compounds and a number after 예산 / 가격 as won", () => {
+    expect(parse("쏘렌토 3천 이하")).toMatchObject({ budget_min: null, budget_max: 30_000_000, currency: "KRW" });
+    expect(parse("쏘렌토 3천 초반")).toMatchObject({ budget_min: null, budget_max: 30_000_000 });
+    expect(parse("쏘렌토 2천5백 이하")).toMatchObject({ budget_max: 25_000_000 });
+    expect(parse("투싼 2천 5백만원")).toMatchObject({ budget_max: 25_000_000 });
+    expect(parse("GV80 1억2천 이하")).toMatchObject({ budget_min: null, budget_max: 120_000_000 });
+    expect(parse("G90 예산 1억 5000만원")).toMatchObject({ budget_min: null, budget_max: 150_000_000 });
+    expect(parse("쏘렌토 2천~3천")).toMatchObject({ budget_min: 20_000_000, budget_max: 30_000_000 });
+    expect(parse("예산 2500")).toMatchObject({ budget_max: 25_000_000, currency: "KRW" });
+    expect(parse("가격 2500 이하")).toMatchObject({ budget_max: 25_000_000 });
+    expect(parse("예산 1500-2000")).toMatchObject({ budget_min: 15_000_000, budget_max: 20_000_000 });
+    expect(parse("예산 2000만 이하")).toMatchObject({ year_min: null, budget_max: 20_000_000 }); // 2000만 is money
+    expect(parse("쏘렌토 2019만 찾아요")).toMatchObject({ year_min: 2019, year_max: 2019, budget_max: null }); // 만 = only
+  });
+
+  it("leaves 천 before a currency, a distance or cc, and English budget numbers alone", () => {
+    expect(parse("3천달러 이하")).toMatchObject({ budget_max: 3000, currency: "USD" });
+    expect(parse("3천원").budget_max).toBeNull();
+    expect(parse("포터 2천cc 디젤").budget_max).toBeNull();
+    expect(parse("주행 3천 이하 예산 2천5백")).toMatchObject({ mileage_max: 3000, budget_max: 25_000_000 });
+    expect(parse("budget 9500").budget_max).toBeNull();
+    expect(parse("예산 2019년식 쏘렌토")).toMatchObject({ budget_max: null, year_min: 2019 });
+  });
+
+  it("reads 만원대 / 천만원대 as a band up to its last non-zero digit", () => {
+    expect(parse("팰리세이드 4천만원대")).toMatchObject({ budget_min: null, budget_max: 49_999_999, currency: "KRW" });
+    expect(parse("1500만원대 쏘렌토")).toMatchObject({ budget_min: null, budget_max: 15_999_999 });
+    expect(parse("2000만원대 SUV")).toMatchObject({ budget_min: null, budget_max: 29_999_999 });
+    expect(parse("1500만원 2대")).toMatchObject({ budget_max: 15_000_000, quantity: 2 }); // a quantity, not a band
   });
 
   it("does not read a number from the middle of another one, and drops zero values", () => {

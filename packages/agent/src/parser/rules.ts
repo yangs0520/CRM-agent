@@ -10,8 +10,11 @@
  * to a currency or a distance unit) are mapped to "," first, and a number is never read
  * from the middle of another number, so "150٬000 km" is 150,000 km - not 0. E-mail
  * addresses and phone numbers are blanked before any table reads the text, so
- * "ivan2019@mail.ru" or "010-2015-7788" holds no year. Regex classes keep the CPython
- * semantics the parser was specified with (../pyre.ts); positions count code points.
+ * "ivan2019@mail.ru" or "010-2015-7788" holds no year. Money is won only when it says so
+ * (원, ₩, KRW) or uses a Korean unit (만, 억, "3천", "2천5백", "예산 2500"); a k / m amount
+ * without a currency takes the customer's quote currency or is dropped, never won. Regex
+ * classes keep the CPython semantics the parser was specified with (../pyre.ts); positions
+ * count code points.
  */
 import { randomBytes } from "node:crypto";
 import { Inquiry, type InquiryInput } from "@crm/contracts";
@@ -41,12 +44,24 @@ const IN_NUMBER = String.raw`,.\u066b\u066c\uff0c\ufe50'\u2019\u00b7`;
 const NUM = String.raw`(?<![${D}${IN_NUMBER}])(?<num>${D}{1,3}(?:,${D}{3})+|${D}+(?:\.${D}+)?)`;
 
 const YEAR_RE = new RegExp(String.raw`(?<!${D})((?:19|20)${D}{2})(?!${D})`, "gu");
+/**
+ * A trailing "$", "us$" or "€" ("25,000$", "15k$") unless it opens the next number: "10,000 $12,000"
+ * and "2020 €9k" leave the sign to the next amount. Glued to the amount it stays a suffix even
+ * before a later number ("7000$ 2019").
+ */
+const SIGN = String.raw`(?:${ci("us")}\$|[$€])`;
+const SIGN_AFTER = String.raw`${SIGN}(?!${D})(?:(?<!${S}${SIGN})|(?!${S}*${D}))`;
 const MONEY_RE = new RegExp(
-  String.raw`(?<cur_pre>\$|${alt("usd")}|${ci("us")}\$|₩|${alt("krw")})?${S}*${NUM}` +
+  String.raw`(?<cur_pre>[$€₩]|${ci("us")}\$|(?<![${LOWER_AZ_I}])(?:${alt("usd", "euros", "euro", "eur", "krw")}))?${S}*${NUM}` +
     String.raw`${S}*(?:(?<unit>억|천만|천|만|${alt("million", "mil", "m", "k")})${NOT_AZ})?${S}*` +
-    String.raw`(?<cur_post>원|만원|달러|${alt("dollars", "dollar", "usd", "krw", "won")})?${NOT_AZ}`,
+    String.raw`(?<cur_post>원|만원|달러|${SIGN_AFTER}|доллар(?:ов|а|ы)?|долл\.?|у\.е\.|` +
+    String.raw`${alt("dollars", "dollar", "usd", "euros", "euro", "eur", "krw", "won")})?${NOT_AZ}`,
   "gud",
 );
+const EUR_MARKS = ["€", "eur", "euro", "euros"];
+const KRW_MARKS = ["₩", "krw", "원", "만원", "won"];
+/** The currency a MONEY_RE sign or word names; the rest ($, us$, usd, 달러, dollars, доллар…, у.е.) are dollars. */
+const markCurrency = (mark: string): string | null => (!mark ? null : EUR_MARKS.includes(mark) ? "EUR" : KRW_MARKS.includes(mark) ? "KRW" : "USD");
 const MILEAGE_RE = new RegExp(
   String.raw`${NUM}${S}*(?<unit>만|${alt("k")}|тыс(?:яч)?\.?)?${S}*` +
     String.raw`(?:${alt("km")}|км|킬로|키로|${alt("kilometers", "kilometer", "kilometres", "kilometre")}|(?<miles>${alt("miles", "mile", "mi")})${NOT_AZ})`,
@@ -188,11 +203,11 @@ export class RuleBasedInquiryParser {
     // number tables first; a year is only read outside money / mileage / quantity spans, and an
     // amount never inside a mileage ("주행 3만 이하 예산 1800만원")
     const mileage = findMileage(low);
-    const money = findMoney(low, currency, mileage.map((m) => m.span));
+    const money = findMoney(low, mileage.map((m) => m.span));
     const qty = findQuantity(low);
     const taken = [...money.map((m) => m.span), ...mileage.map((m) => m.span), ...(qty ? [qty.span] : [])];
     Object.assign(data, yearsFrom(low, findYears(low, taken)));
-    Object.assign(data, budgetFrom(low, money));
+    Object.assign(data, budgetFrom(low, money, currency));
     if (mileage.length) data.mileage_max = Math.max(...mileage.map((m) => m.km));
     if (qty) data.quantity = qty.n;
     for (const [k, v] of Object.entries(opts.overrides ?? {})) if (v !== null && v !== undefined) data[k] = v;
@@ -223,9 +238,14 @@ export function matchAliases(low: string, aliases: ReadonlyArray<readonly [strin
 
 interface Money {
   amount: number;
-  currency: string;
+  /** null: a k / m / million amount without a currency sign or word; withCurrency decides. */
+  currency: string | null;
   index: number;
   span: Span;
+  /** Amounts of one range ("$10,000-15,000", "2000~3000만원") share an id. */
+  range: number;
+  /** "4천만원대": the top of a price band, always a maximum. */
+  band?: boolean;
 }
 
 /** Range joiners: "2000-3000만원", "2000~3000만원", "$10,000 to 15,000". */
@@ -242,61 +262,146 @@ const RANGE_AFTER_RE = new RegExp(
     String.raw`(?:${alt("million", "mil", "m", "k", "won", "usd", "krw", "dollars", "dollar", "euros", "euro", "eur", "miles", "mile", "mi")})${NOT_AZ}))`,
   "u",
 );
+/** Only a joiner between two amounts: "10k to 12k usd", "$10k-15k" are one range. */
+const RANGE_GAP_RE = new RegExp(String.raw`^${S}*${RANGE}${S}*$`, "u");
 /** What follows a year: "1500만원 - 2019 model", "- 2019년식", "- 2019+". */
 const YEAR_NEXT_RE = new RegExp(String.raw`^${S}*(?:년|[${LOWER_AZ_I}+])`, "u");
+/** "예산 2500", "가격 2500 이하": a bare number right after 예산 / 가격 counts 만원 (English "budget 9500" does not). */
+const BUDGET_WORD_BEFORE_RE = new RegExp(String.raw`(?:예산|가격)${S}*$`, "u");
+const TRAILING_SPACE_RE = new RegExp(`${S}+$`, "u");
+/** "Euro 5", "Euro-6", "Euro IV": an emission standard, not euros ("County 2015 Euro 5"). */
+const EMISSION_AFTER_RE = new RegExp(String.raw`^(?:${S}|-)*(?:[1-6](?!${D})|(?:${alt("vi", "iv", "v", "iii", "ii")})${NOT_AZ})`, "u");
 
 /**
- * Money table: amounts with a currency or a money unit (만·억·k·million …). A number the mileage
- * table read ("주행 3만", "100k miles") is no amount.
+ * Korean amounts written in parts, which MONEY_RE reads only piece by piece: "1억2천", "1억 5000만원",
+ * "2천5백", "3천". Below 억 the 천 and 백 count 만, the way prices are spoken (3천 = 3천만원,
+ * 2천5백 = 2500만원). A 천 right after 만, 억 or a currency sign belongs to that number ("1만5천 달러").
  */
-function findMoney(low: string, defaultCurrency: string, mileage: readonly Span[]): Money[] {
+const KO_AMOUNT_RE = new RegExp(
+  String.raw`(?<![${D}${IN_NUMBER}]|[만억$€₩]${S}*)(?:(?<eok>${D}+)${S}*억${S}*)?` +
+    String.raw`(?:(?<cheon>${D})천(?:${S}*(?<baek>${D})백)?|(?<man>${D}{1,4})(?=${S}*만))(?<man_unit>${S}*만(?:${S}*원)?)?`,
+  "gu",
+);
+/** After a Korean amount: won, another currency, a distance or cc means the number itself (3천원, 3천달러, 2천cc). */
+const KO_LITERAL_AFTER_RE = new RegExp(
+  String.raw`^${S}*(?:원|달러|[$€₩]|км|킬로|키로|씨씨|долл|${alt("cc", "kilomet")}|` +
+    String.raw`(?:${alt("km", "usd", "euros", "euro", "eur", "dollars", "dollar", "won", "krw", "miles", "mile", "mi")})${NOT_AZ})`,
+  "u",
+);
+
+/** Top of a price band at the precision of its last non-zero digit: 4천만원대 -> 49,999,999, 1500만원대 -> 15,999,999. */
+function bandTop(num: string, mult: number): number {
+  const digits = normalizeDigits(num.replace(/,/g, ""));
+  if (!/^\d+$/.test(digits)) return Number(digits) * mult; // "1.5천만원대": no band precision
+  const zeros = digits.length - digits.replace(/0+$/, "").length;
+  return (Number(digits) + 10 ** zeros) * mult - 1;
+}
+
+/** Korean compound amounts (KO_AMOUNT_RE), all in won. */
+function findKoreanAmounts(low: string, mileage: readonly Span[]): Money[] {
   const out: Money[] = [];
+  for (const m of low.matchAll(KO_AMOUNT_RE)) {
+    const g = m.groups!;
+    if (g.man && !g.eok) continue; // "5000만원": MONEY_RE's, with its ranges
+    const span = { start: m.index, end: m.index + m[0].length };
+    const rest = low.slice(span.end);
+    if (mileage.some((s) => overlaps(s, span)) || KO_LITERAL_AFTER_RE.test(rest)) continue; // "주행 3천", 3천원, 3천달러, 2천cc
+    const manwon = toInt(g.eok ?? "0") * 10_000 + toInt(g.cheon ?? "0") * 1000 + toInt(g.baek ?? "0") * 100 + toInt(g.man ?? "0");
+    if (!(manwon > 0)) continue;
+    const band = rest.startsWith("대"); // "4천만원대", "2천대"
+    out.push({ amount: band ? bandTop(String(manwon), 10_000) : manwon * 10_000, currency: "KRW", index: span.start, span, range: out.length, band });
+  }
+  return out;
+}
+
+/**
+ * Money table: amounts with a currency or a money unit (만·억·k·million …), Korean compound amounts
+ * ("1억2천", "3천") and a bare number after 예산 / 가격. A number the mileage table read ("주행 3만",
+ * "100k miles") is no amount. 만, 억 and 원 are won; a k / m / million amount without a currency sign or
+ * word keeps currency null for withCurrency.
+ */
+function findMoney(low: string, mileage: readonly Span[]): Money[] {
+  const out = findKoreanAmounts(low, mileage);
+  const korean = out.map((m) => m.span);
+  let range = out.length;
   for (const m of low.matchAll(MONEY_RE)) {
-    if (inside(m.indices!.groups!.num![0], mileage)) continue;
+    const [numAt, numEnd] = m.indices!.groups!.num!;
+    if (inside(numAt, mileage) || inside(numAt, korean)) continue;
     const g = m.groups ?? {};
     const unit = (g.unit ?? "").toLowerCase();
     const curPre = (g.cur_pre ?? "").toLowerCase();
     const curPost = (g.cur_post ?? "").toLowerCase();
-    if (!(curPre || curPost || ["억", "천만", "만", "million", "mil", "k"].includes(unit))) continue;
-    if (FULL_YEAR.test(g.num!) && !(curPre || curPost)) continue; // "2019 k5": a year, not 2019 thousand
+    const krwUnit = ["억", "천만", "만"].includes(unit) || curPost === "만원";
+    const bare = !(curPre || curPost || unit) && /^\p{Nd}{3,5}$/u.test(g.num!) && !FULL_YEAR.test(g.num!) && BUDGET_WORD_BEFORE_RE.test(low.slice(0, numAt));
+    if (!(curPre || curPost || bare || ["억", "천만", "만", "million", "mil", "k"].includes(unit))) continue;
+    // "2019 k5": a year, not 2019 thousand; "2000만" is money, but "2019만" (only 2019) stays a year
+    const roundManwon = krwUnit && m.indices!.groups!.unit?.[0] === numEnd && toNumber(g.num!) % 100 === 0;
+    if (FULL_YEAR.test(g.num!) && !(curPre || curPost || roundManwon)) continue;
     const end = m.index + m[0].length;
     if (curPost === "원" && !unit && !curPre && /^[하해한할함했합]/u.test(low.slice(end))) continue; // "아이오닉5 원합니다": 원하다, not won
     const tail = pyStrip(low.slice(end, end + 4));
     if (["km", "킬", "키", "kilo"].some((p) => tail.startsWith(p))) continue; // mileage table
+    if (FULL_YEAR.test(g.num!) && ["eur", "euro", "euros"].includes(curPost) && EMISSION_AFTER_RE.test(low.slice(end))) continue; // a model year
     const num = toNumber(g.num!);
-    const won = ["₩", "krw"].includes(curPre) || ["원", "만원", "krw", "won"].includes(curPost);
-    let currency = defaultCurrency;
-    if (["$", "usd", "us$"].includes(curPre) || ["달러", "dollar", "dollars", "usd"].includes(curPost)) currency = "USD";
-    else if (won) currency = "KRW";
+    const marked = markCurrency(curPre) ?? markCurrency(curPost);
+    const currency = marked ?? (krwUnit || bare ? "KRW" : null);
     let mult = 1.0;
     if (unit === "억") mult = 100_000_000;
     else if (unit === "천만") mult = 10_000_000;
     else if (unit === "천") mult = 1_000;
-    else if (unit === "만" || curPost === "만원") mult = 10_000;
+    else if (unit === "만" || curPost === "만원" || bare) mult = 10_000;
     else if (["million", "mil", "m"].includes(unit)) mult = 1_000_000;
     else if (unit === "k") mult = 1_000;
     if (curPost === "만원" && unit === "만") mult = 10_000;
     const amount = num * mult;
     if (!(amount > 0)) continue; // a zero budget is never meant
-    // a won amount under 100,000 without 만 / 천만 / 억 is no car budget ("5원", "50k won")
-    if (won && currency === "KRW" && amount < 100_000 && !["억", "천만", "만"].includes(unit) && curPost !== "만원") continue;
-    out.push({ amount, currency, index: m.index, span: { start: m.index, end } });
+    // a won amount under 100,000 without 만 / 천만 / 억 is no car budget ("5원", "50k won"), nor a dollar
+    // or euro amount under 100 ("Euro 5")
+    if (marked === "KRW" ? amount < 100_000 && !krwUnit : marked !== null && amount < 100) continue;
+    const band = currency === "KRW" && krwUnit && low.slice(m.index + m[0].replace(TRAILING_SPACE_RE, "").length).startsWith("대");
+    out.push({ amount: band ? bandTop(g.num!, mult) : amount, currency, index: m.index, span: { start: m.index, end }, range, band });
     // a range shares one unit: the bare bound takes this amount's unit and currency (bounds must ascend)
     const before = RANGE_BEFORE_RE.exec(low.slice(0, m.index));
     if (before) {
       const lo = toNumber(before[1]!);
       const span = { start: before.index, end: m.index };
       // "$8,000 to $12,000": the 8,000 is already an amount of its own
-      if (lo > 0 && lo <= num && !out.some((o) => overlaps(o.span, span))) out.push({ amount: lo * mult, currency, index: before.index, span });
+      if (lo > 0 && lo <= num && !out.some((o) => overlaps(o.span, span))) out.push({ amount: lo * mult, currency, index: before.index, span, range });
     }
     const after = RANGE_AFTER_RE.exec(low.slice(end));
     if (after) {
       const hi = toNumber(after[1]!);
       const year = FULL_YEAR.test(after[1]!) && YEAR_NEXT_RE.test(low.slice(end + after[0].length));
-      if (hi >= num && !year) out.push({ amount: hi * mult, currency, index: end, span: { start: end, end: end + after[0].length } });
+      if (hi >= num && !year) out.push({ amount: hi * mult, currency, index: end, span: { start: end, end: end + after[0].length }, range });
     }
+    range += 1;
   }
   return out.sort((a, b) => a.index - b.index).filter((m, i, all) => i === 0 || m.index !== all[i - 1]!.index);
+}
+
+/** Rough KRW per unit, only to tell a car budget from a misread - never to price anything. */
+const ROUGH_KRW: Readonly<Record<string, number>> = { KRW: 1, USD: 1350, EUR: 1480 };
+
+/**
+ * The budget amounts, each with a currency. A k / m / million amount without a currency sign or word
+ * takes the currency of the amount it shares a range with ("$10k-15k", "10k to 12k usd"); beside
+ * another amount that names its currency it is not a budget ("under 100k, budget $8,000"). Alone it
+ * takes the customer's quote currency, never KRW ("budget 15k" is not 15,000 won), and only as a
+ * plausible car price (₩1,000,000-₩1,000,000,000); otherwise it is dropped and X2 gets no price filter.
+ */
+function withCurrency(low: string, money: readonly Money[], quoteCurrency: string): Money[] {
+  const range = money.map((m) => m.range);
+  for (let i = 1; i < money.length; i++) if (RANGE_GAP_RE.test(low.slice(money[i - 1]!.span.end, money[i]!.span.start))) range[i] = range[i - 1]!;
+  const named = new Map<number, string>();
+  money.forEach((m, i) => m.currency && !named.has(range[i]!) && named.set(range[i]!, m.currency));
+  const fallback = quoteCurrency.toUpperCase();
+  return money.flatMap((m, i): Money[] => {
+    const currency = m.currency ?? named.get(range[i]!);
+    if (currency) return [{ ...m, currency }];
+    if (named.size || fallback === "KRW") return [];
+    const krw = m.amount * (ROUGH_KRW[fallback] ?? Number.NaN);
+    return krw >= 1_000_000 && krw <= 1_000_000_000 ? [{ ...m, currency: fallback }] : [];
+  });
 }
 
 const MILE_KM = 1.609344;
@@ -363,7 +468,8 @@ function yearsFrom(low: string, years: Array<{ year: number; index: number }>): 
   return { year_min: y, year_max: y };
 }
 
-function budgetFrom(low: string, money: Money[]): Record<string, unknown> {
+function budgetFrom(low: string, found: readonly Money[], quoteCurrency: string): Record<string, unknown> {
+  const money = withCurrency(low, found, quoteCurrency);
   if (!money.length) return {};
   const out: Record<string, unknown> = { currency: money[0]!.currency };
   if (money.length >= 2) {
@@ -372,9 +478,9 @@ function budgetFrom(low: string, money: Money[]): Record<string, unknown> {
     out.budget_max = vals[1];
     return out;
   }
-  const { amount, index: pos } = money[0]!;
+  const { amount, index: pos, band } = money[0]!;
   const window = low.slice(Math.max(0, pos - 30), pos + 30);
-  if (LOWER_WORDS.some((w) => window.includes(w)) && !UPPER_WORDS.some((w) => window.includes(w))) out.budget_min = amount;
+  if (!band && LOWER_WORDS.some((w) => window.includes(w)) && !UPPER_WORDS.some((w) => window.includes(w))) out.budget_min = amount;
   else out.budget_max = amount;
   return out;
 }
