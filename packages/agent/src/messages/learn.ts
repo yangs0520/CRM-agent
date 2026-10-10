@@ -5,7 +5,7 @@
  * label above a probability threshold and fills `other.unknown` - see combineLabels.
  *
  * Tokens: folded words (./fold.ts); a run with a digit or "@" is dropped whole (phone numbers,
- * amounts, e-mail addresses, VIN fragments), as are the redaction placeholders ([PHONE], [NAME] …)
+ * amounts, e-mail addresses, VIN fragments), as are the redaction placeholders ([PHONE], [NAME], [HANDLE] …)
  * and links. Hangul words become syllable bigrams (particles attach), Cyrillic words their first
  * six letters, Arabic words lose و and ال in front. A token is used only when it occurs in at
  * least `min_doc_freq` messages (3) of at least `min_customers` customers (2), so no customer's
@@ -75,7 +75,7 @@ export interface Token {
   end: number;
 }
 
-const PLACEHOLDER = /\[(?:PHONE|EMAIL|NAME|ID|CARD|PLATE)\]|(?:https?:\/\/|www\.)\S+/giu;
+const PLACEHOLDER = /\[(?:PHONE|EMAIL|NAME|HANDLE|ID|CARD|PLATE)\]|(?:https?:\/\/|www\.)\S+/giu;
 const RUN = /\S+/gu;
 const WORD = /\p{L}+/gu;
 const HANGUL = /^\p{Script=Hangul}+$/u;
@@ -194,8 +194,9 @@ export function predictMessageLabels(model: LearnedModel, text: string): Learned
     let score = lm.prior;
     const contrib: Array<[Token, number]> = [];
     for (const [t, tok] of tokens) {
-      const w = lm.weights[t];
-      if (w === undefined) continue;
+      // own keys only: the weights are a plain object, and "constructor" is a word customers write
+      if (!Object.hasOwn(lm.weights, t)) continue;
+      const w = lm.weights[t]!;
       score += w;
       if (w > 0) contrib.push([tok, w]);
     }
@@ -224,7 +225,8 @@ export function combineLabels(rules: ReadonlyArray<LabelHit>, learned: ReadonlyA
   const threshold = opts.threshold ?? DEFAULT_LEARNED_THRESHOLD;
   const out: LabelHit[] = rules.filter((h) => h.label !== "other.unknown").map((h) => ({ ...h, sources: { ...(h.sources ?? { [h.source]: h.confidence }) } }));
   for (const p of learned) {
-    if (NOT_LEARNED.has(p.label) || p.probability < threshold) continue;
+    // written so that a NaN probability never passes
+    if (NOT_LEARNED.has(p.label) || !(p.probability >= threshold)) continue;
     const have = out.find((h) => h.label === p.label);
     if (have) {
       have.sources = { ...have.sources, learned: p.probability };

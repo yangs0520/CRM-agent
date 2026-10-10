@@ -270,10 +270,15 @@ export class RuleBasedInquiryParser {
 
 const CYRILLIC_RE = /\p{Script=Cyrillic}/u;
 
-/** An alias as a pattern: ASCII ones as whole words, Cyrillic ones never inside a word ("экспортер" holds no портер). */
+/**
+ * An alias as a pattern: ASCII ones as whole words, Cyrillic ones never inside a word ("экспортер" holds no
+ * портер), and a mixed one that starts with a Latin letter or digit never after one ("gls클래스" holds no
+ * s클래스, "x5시리즈" no 5시리즈).
+ */
 function aliasPattern(alias: string): RegExp {
   if (isAscii(alias)) return new RegExp(`(?<![a-z0-9])${escapeRegExp(alias)}(?![a-z0-9])`, "g");
   if (CYRILLIC_RE.test(alias)) return new RegExp(`(?<!\\p{Script=Cyrillic})${escapeRegExp(alias)}`, "gu");
+  if (/^[a-z0-9]/u.test(alias)) return new RegExp(`(?<![a-z0-9])${escapeRegExp(alias)}`, "g");
   return new RegExp(escapeRegExp(alias), "g");
 }
 

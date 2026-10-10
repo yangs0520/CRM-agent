@@ -7,7 +7,7 @@
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { DispatchStateError, type DispatchRow } from "../storage/repository.js";
-import type { DispatchApprovals } from "../v6/approvals.js";
+import { ConsentWithdrawnError, type DispatchApprovals } from "../v6/approvals.js";
 import { readForm, safeEqual, send } from "./http.js";
 import { ADMIN_CSS, adminNav, esc, type NavLink } from "./page.js";
 
@@ -124,7 +124,7 @@ export function approvalRoutes(
         else if (decision === "reject") await approvals.reject(id, who);
         else throw new RangeError("승인 또는 반려를 고르세요");
       } catch (err) {
-        if (err instanceof DispatchStateError || err instanceof RangeError) {
+        if (err instanceof DispatchStateError || err instanceof RangeError || err instanceof ConsentWithdrawnError) {
           await page(400, res, { error: err instanceof RangeError && /approver/.test(err.message) ? "승인자 이름을 적어 주세요" : err.message });
           return true;
         }

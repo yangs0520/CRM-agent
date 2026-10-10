@@ -59,6 +59,24 @@ describe("redaction of CIS phone numbers (PRD FR-2.1)", () => {
   });
 });
 
+describe("redaction of messenger contacts", () => {
+  it("redacts @handles, profile links and handles after a messenger label", () => {
+    expect(redact("write me on telegram @ivan_petrov77")).toBe("write me on telegram [HANDLE]");
+    expect(redact("my viber/telegram: @IvanP.")).toBe("my viber/telegram: [HANDLE].");
+    expect(redact("insta: ivan.petrov.uz, Sorento 2019")).toBe("insta: [HANDLE], Sorento 2019");
+    expect(redact("Telegram ivan_p77 please")).toBe("Telegram: [HANDLE] please");
+    expect(redact("Инстаграм: zelda.cars")).toBe("Инстаграм: [HANDLE]");
+    expect(redact("see t.me/testbuyer_77 or https://www.instagram.com/test.buyer/ and wa.me/15550100001")).toBe("see [HANDLE] or [HANDLE] and [HANDLE]");
+    expect(redactPii("tiktok.com/@testbuyer").counts).toEqual({ handle: 1 });
+  });
+
+  it("leaves e-mail to the e-mail rule, labelled numbers to the phone rule, and ordinary words alone", () => {
+    expect(redact("mail zelda@example.com")).toBe("mail [EMAIL]");
+    expect(redact("PHONE: +971 50 123 4567, Telegram 79161234567")).toBe("PHONE: [PHONE], Telegram: [PHONE]");
+    for (const t of ["telegram is fine for me", "Grandeur IG 2018, TG lux.2010", "price @ 15000 USD", "@ 2500만원", "Instagram photos please"]) expect(redactPii(t), t).toEqual({ text: t, counts: {} });
+  });
+});
+
 describe("blankPii", () => {
   it("blanks e-mail addresses and unlabelled phone numbers with spaces of the same length", () => {
     const t = "Kia EV6 2022, ivan2019@mail.ru, +82 10 2023 4567, 8 (701) 123-45-67, 010-2015-7788";

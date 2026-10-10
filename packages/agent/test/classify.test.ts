@@ -266,6 +266,25 @@ describe("message classification - precision traps", () => {
   });
 });
 
+describe("message classification - long messages", () => {
+  // the WhatsApp maximum; each repeated negation used to scan every earlier match (cubic: ~10 s)
+  it("classifies a 4096-character message of repeated negated mentions quickly, with the short message's labels", () => {
+    for (const unit of ["لا صور ", "не фото ", "no pic, ", "사진 말고 "]) {
+      const text = unit.repeat(Math.ceil(4096 / unit.length)).slice(0, 4096);
+      const t0 = performance.now();
+      const long = labels(text);
+      expect(performance.now() - t0, unit).toBeLessThan(1500);
+      expect(long, unit).toEqual(labels(unit.repeat(3)));
+    }
+  });
+
+  it("still takes the nearest cue within the word limit and stops at a comma", () => {
+    expect(labels("Не надо фото")).toEqual(["other.unknown"]);
+    expect(labels("Не надо, фото пришлите")).toEqual(["file.photo"]);
+    expect(labels("I do not want any of the video files, only photos")).toEqual(["file.photo"]);
+  });
+});
+
 describe("message classification - opt-out", () => {
   it("whole-message keywords, any case and punctuation", () => {
     for (const t of ["STOP", "stop.", "Stop!", " Unsubscribe ", "ARRÊT", "СТОП", "ОТПИСАТЬСЯ", "توقف", "PARAR", "SAIR", "수신거부", "STOP please"]) {

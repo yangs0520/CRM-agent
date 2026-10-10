@@ -83,12 +83,18 @@ const MODEL_NAMES: Aliases = pairs({
   портер: "porter", бонго: "bongo", старекс: "starex", стария: "staria", соренто: "sorento",
 });
 
-/** Mercedes classes: every sibling family has its own canonical, so a substring never folds GLE클래스 into e-class. */
-const MERCEDES_CLASSES = ["e", "s", "c", "gle", "glc", "gla", "cla", "cls"];
+/**
+ * Mercedes classes: every sibling family has its own canonical, so a substring never folds GLE클래스 into
+ * e-class or GLS클래스 into s-class (rules.ts also keeps an alias that starts with a Latin letter from
+ * starting inside a word). "a class" with a space is left out: it is an English phrase.
+ */
+const MERCEDES_CLASSES = ["e", "s", "c", "gle", "glc", "gla", "cla", "cls", "a", "b", "g", "v", "sl", "slc", "slk", "cle", "clk", "glb", "gls", "gl", "ml"];
 
 export const MODEL_ALIASES: Aliases = [
   ...MODEL_NAMES,
-  ...MERCEDES_CLASSES.flatMap((c) => [`${c}클래스`, `${c}-클래스`, `${c}-class`, `${c} class`].map((a) => [a, `${c}-class`] as const)),
+  ...MERCEDES_CLASSES.flatMap((c) =>
+    [`${c}클래스`, `${c}-클래스`, `${c}-class`, ...(c === "a" ? [] : [`${c} class`])].map((a) => [a, `${c}-class`] as const),
+  ),
 ];
 
 /**
@@ -126,8 +132,11 @@ export const FUEL_STOP_PHRASES: readonly string[] = ["수소문"];
 export const BODY_ALIASES: Aliases = pairs({
   suv: "suv", 에스유브이: "suv", crossover: "suv",
   sedan: "sedan", 세단: "sedan", saloon: "sedan",
-  van: "van", 밴: "van", 승합: "van", minivan: "van", mpv: "van",
+  van: "van", 승합: "van", minivan: "van", mpv: "van", 미니밴: "van",
   truck: "truck", 트럭: "truck", 화물: "truck", pickup: "truck", "pick-up": "truck",
+  // a cargo van (스타렉스 밴, Staria cargo van) is in the 화물 class on the lot's C codes (encoding-design §7.2):
+  // Korean 밴 alone names the cargo version, 승합 / 미니밴 the passenger one
+  밴: "truck", "cargo van": "truck", "panel van": "truck", фургон: "truck",
   hatchback: "hatchback", 해치백: "hatchback",
   coupe: "coupe", 쿠페: "coupe",
 });

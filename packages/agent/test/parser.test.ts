@@ -524,8 +524,25 @@ describe("rule parser aliases", () => {
     expect(parse("Mercedes E-Class").models).toEqual(["e-class"]);
     expect(parse("E클래스").models).toEqual(["e-class"]);
     expect(parse("벤츠 GLE클래스 또는 CLS클래스").models).toEqual(["gle-class", "cls-class"]);
+    // a short class never matches inside a longer one, listed or not
+    expect(parse("벤츠 GLS클래스").models).toEqual(["gls-class"]);
+    expect(parse("벤츠 SLC클래스, CLE클래스 또는 GLB-클래스").models).toEqual(["slc-class", "cle-class", "glb-class"]);
+    expect(parse("벤츠 S클래스 2021").models).toEqual(["s-class"]);
+    expect(parse("Mercedes A-Class or V class").models).toEqual(["a-class", "v-class"]);
+    expect(parse("Looking for a class of reliable sedans like Sonata").models).toEqual(["sonata"]);
+    expect(parse("BMW X5시리즈").models).toEqual([]);
     expect(parse("Grand Santa Fe").models).toEqual(["maxcruz"]);
     expect(parse("Jeep Grand Cherokee or Wrangler").models).toEqual(["cherokee", "wrangler"]);
+  });
+
+  it("reads a cargo van as the 화물 class it is on the lot codes; 승합 / minivan / plain van stay van", () => {
+    expect(parse("스타렉스 밴 3인승").body_types).toEqual(["truck"]);
+    expect(parse("Staria cargo van 3 seats").body_types).toEqual(["truck"]);
+    expect(parse("Grand Starex panel van 2018").body_types).toEqual(["truck"]);
+    expect(parse("Нужен грузовой фургон Старекс").body_types).toEqual(["truck"]);
+    expect(parse("스타리아 승합 11인승").body_types).toEqual(["van"]);
+    expect(parse("카니발 미니밴").body_types).toEqual(["van"]);
+    expect(parse("Carnival or Starex diesel van").body_types).toEqual(["van"]);
   });
 
   it("reads HEV / PHEV / 하브, hydrogen and LPe fuels", () => {
@@ -611,6 +628,12 @@ describe("rule parser conditions (R3: colour, options, seats, accident)", () => 
     expect(parse("no red cars please, Tucson")).toMatchObject({ colors_excluded: ["CG_CHROMATIC"] });
     expect(parse("no red cars please, Tucson").colors).toBeUndefined();
     expect(parse("Sorento любого цвета кроме белого").colors_excluded).toEqual(["CG_WHITE"]);
+    // a wanted and an excluded hue of one group: the wish stays, the group is not excluded
+    for (const [t, need] of [["blue only, not red", "must"], ["파란색 원해요, 빨간색 말고", "prefer"], ["Хочу синий, кроме красного", "prefer"], ["흰색 말고 펄 화이트", "prefer"]] as const) {
+      const q = parse(t);
+      expect(q.colors?.map((c) => [c.group, c.need]), t).toEqual([[t.startsWith("흰") ? "CG_WHITE" : "CG_CHROMATIC", need]]);
+      expect(q.colors_excluded, t).toBeUndefined();
+    }
   });
 
   it("reads options with their codebook codes; panorama is never also a plain sunroof", () => {
@@ -685,6 +708,10 @@ describe("rule parser conditions (R3: colour, options, seats, accident)", () => 
     expect(acc("no accident, max 2 painted panels")).toMatchObject({ policy: "paint_max", n: 2 });
     expect(acc("침수 없는 차")).toEqual({ policy: "any", flood_free: true, term: "침수 없는" });
     expect(acc("accident free, no flood")).toEqual({ policy: "no_accident", flood_free: true, term: "accident free · no flood" });
+    expect(acc("쏘렌토 침수차 제외")).toEqual({ policy: "any", flood_free: true, term: "침수차 제외" });
+    expect(acc("침수차는 안됩니다")).toMatchObject({ policy: "any", flood_free: true });
+    expect(acc("무사고, 침수차량 불가")).toMatchObject({ policy: "no_accident", flood_free: true });
+    expect(acc("침수 이력 있어도 됩니다")).toBeUndefined();
     expect(acc("사고 상관없음")).toMatchObject({ policy: "any" }); // never 사고 없음
   });
 

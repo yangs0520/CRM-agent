@@ -1,6 +1,7 @@
+import { Inquiry } from "@crm/contracts";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { importWorkspace, type Db } from "../src/storage/index.js";
-import { CRMAgent } from "../src/v6/index.js";
+import { importWorkspace, MessageRepository, type Db } from "../src/storage/index.js";
+import { ConsentWithdrawnError, CRMAgent } from "../src/v6/index.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 import { FakeEmbedder, fixtureWorld } from "./helpers/v6-fixtures.js";
 
@@ -61,6 +62,41 @@ describe("CRMAgent on v6 inputs (PostgreSQL)", () => {
     }
     expect(cycle.report.n_events).toBe(52);
     expect(cycle.report.needs_recluster).toBe(false);
+  });
+
+  it("targets the other inquiries when one throws; that one stays new; a body type named like a prototype member is unresolved", async () => {
+    const w = fixtureWorld();
+    const search = { search: (req: Parameters<typeof w.search.search>[0]) => (req.origin.inquiry_id === "Q-FAIL" ? Promise.reject(Object.assign(new Error("x2 down"), { name: "SearchDown" })) : w.search.search(req)) };
+    const agent = new CRMAgent({ db, lots: w.lotSource, search, embedder: w.embedder, now: () => NOW });
+    const extra = (inquiry_id: string, body_types: string[]) => Inquiry.parse({ inquiry_id, customer_id: "C002", created_at: "2026-10-09T08:00:00Z", text: "SUV 2019", body_types, year_min: 2019 });
+    await agent.repo.upsertInquiry(extra("Q-FAIL", ["suv"]));
+    await agent.repo.upsertInquiry(extra("Q-PROTO", ["constructor", "__proto__", "toString"]));
+    const cycle = await agent.runCycle();
+    expect(cycle.failed).toEqual([{ inquiry_id: "Q-FAIL", error: "SearchDown" }]);
+    expect(cycle.targeted).toHaveLength(7);
+    expect((await agent.repo.listAllInquiries()).filter((q) => q.status === "new").map((q) => q.inquiry_id)).toEqual(["Q-FAIL"]);
+    const proto = (await agent.repo.listSearches()).find((s) => (s as { inquiry_id?: string }).inquiry_id === "Q-PROTO") as unknown as { scope: { unresolved: string[]; classes: string[] }; queued_for_sales: unknown[] };
+    expect(proto.scope).toMatchObject({ classes: [], unresolved: ["constructor", "__proto__", "tostring"] });
+    expect(proto.queued_for_sales).toEqual([{ customer_id: "C002", reason: "MODEL_UNRESOLVED" }]);
+  });
+
+  it("never plans for, or approves a plan to, a customer who withdrew consent after asking", async () => {
+    const { agent } = agentFor();
+    await agent.profile();
+    const q = (await agent.repo.listAllInquiries()).find((x) => x.status === "new" && x.customer_id === "C002") ?? (await agent.repo.listAllInquiries()).find((x) => x.status === "new")!;
+    const first = await agent.target(q);
+    const own = first.dispatches.find((d) => d.recipient_ids[0] === q.customer_id);
+    expect(own).toBeDefined();
+    // the customer says STOP while the plan waits: approving it is refused, rejecting it still works
+    const messages = new MessageRepository(db);
+    await messages.addConsent({ customer_id: q.customer_id, channel: "whatsapp", purpose: "all", status: "revoked", method: "opt_out_keyword", evidence: "M-test", recorded_by: "test", at: NOW });
+    await expect(agent.approveDispatch(own!.dispatch_id, { by: "operator" })).rejects.toThrow(ConsentWithdrawnError);
+    await agent.rejectDispatch(own!.dispatch_id, { by: "operator", note: "opted out" });
+    expect((await db.query("SELECT 1 FROM crm_outbox")).rows).toEqual([]);
+    // a new run makes no plan for them; sales sees why
+    const again = await agent.target(q);
+    expect(again.dispatches.map((d) => d.recipient_ids[0])).not.toContain(q.customer_id);
+    expect(again.queued_for_sales).toContainEqual({ customer_id: q.customer_id, reason: "OPTED_OUT" });
   });
 
   it("uses the admin markup of the moment for offers", async () => {

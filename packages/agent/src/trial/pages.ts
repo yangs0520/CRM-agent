@@ -14,7 +14,7 @@ import { inquiryConditions } from "../v6/requirements.js";
 import type { AgentState } from "../v6/state.js";
 import type { BookCallResult, Evidence, VectorBook } from "../v6/vectorbook.js";
 import { ISSUE_LABELS, type TrialLot } from "./aaa-files.js";
-import { conditionsText, hitDecisionText, QUEUE_LABELS, scopeText, thresholdText } from "./hits.js";
+import { conditionsText, hitDecisionText, hitScoreText, QUEUE_LABELS, scopeText, thresholdText } from "./hits.js";
 import { BASIS_LABELS, MAX_INQUIRY_CHARS, REASON_LABELS, RESULT_FILTERS, type InquiryRun, type LotDecision, type LotFilter, type Overview } from "./console.js";
 import { STANDIN_LABEL, STANDIN_T_LABEL } from "./standin.js";
 import type { TrialWorld } from "./world.js";
@@ -378,7 +378,7 @@ ${p.customers.length ? "" : '<p class="warn">고객이 없습니다 — <a href=
     .map((x) => {
       const l = p.byKey.get(x.lot_key);
       const cls = x.decision.kind === "pick" ? ' class="ok"' : "";
-      return `<tr><td class="r">${x.rank}</td><td><a href="${esc(lotHref(x.lot_key))}">${esc(l?.name ?? x.lot_key)}</a><div class="muted">${esc(l ? `${l.site} ${placeOf(l)}` : "")}</div></td><td class="r">${esc(l?.year ?? "—")}</td><td class="r">${km(l?.km)}</td><td>${esc(l?.fuel_label ?? "—")}</td><td>${esc(l ? resultText(l) : "—")}</td><td class="r">${man(l?.estimate?.pred_manwon)}</td><td class="r">${num(x.score)}</td><td${cls}>${esc(hitDecisionText(x.decision, REASON_LABELS))}</td></tr>`;
+      return `<tr><td class="r">${x.rank}</td><td><a href="${esc(lotHref(x.lot_key))}">${esc(l?.name ?? x.lot_key)}</a><div class="muted">${esc(l ? `${l.site} ${placeOf(l)}` : "")}</div></td><td class="r">${esc(l?.year ?? "—")}</td><td class="r">${km(l?.km)}</td><td>${esc(l?.fuel_label ?? "—")}</td><td>${esc(l ? resultText(l) : "—")}</td><td class="r">${man(l?.estimate?.pred_manwon)}</td><td class="r">${esc(hitScoreText(x, num))}</td><td${cls}>${esc(hitDecisionText(x.decision, REASON_LABELS))}</td></tr>`;
     })
     .join("");
   const routes = r.routes.map((x) => `<tr><td class="mono">${esc(x.customer_id)}</td><td>${esc(x.channel ?? "—")}</td><td>${esc(x.currency ?? "—")}</td><td>${esc(x.queued ? QUEUE_LABELS[x.queued as keyof typeof QUEUE_LABELS] ?? x.queued : "승인 대기 — CRM 에서 승인해야 보냄 (시험이라 저장·발송 안 함)")}</td></tr>`).join("");

@@ -20,7 +20,7 @@ import { RuleBasedInquiryParser } from "../src/parser/rules.js";
 import { quotePrice } from "../src/pricing.js";
 import { AAA_FILE_PATTERNS, buildAaaDay, COLLECTOR_FILE, ISSUE_LABELS, trialLotPrice, type TrialLot, type VectorFileSource } from "../src/trial/aaa-parse.js";
 import { STANDIN_LABEL } from "../src/trial/standin.js";
-import { conditionsText, hitDecisionText, QUEUE_LABELS, scopeText, searchHitRows, thresholdText, type SearchHitRow } from "../src/trial/hits.js";
+import { conditionsText, hitDecisionText, hitScoreText, QUEUE_LABELS, scopeText, searchHitRows, thresholdText, type SearchHitRow } from "../src/trial/hits.js";
 import { buildTrialWorld, type TrialWorld } from "../src/trial/world-core.js";
 import { inquiryConditions } from "../src/v6/requirements.js";
 import { buildSearchRequest, queryText, target, type TargetingResult } from "../src/v6/targeting.js";
@@ -239,7 +239,7 @@ function renderRun(r: Run): HTMLElement {
       h("td", {}, l?.fuel_label ?? "—"),
       h("td", {}, l ? resultText(l) : "—"),
       h("td", { class: "r" }, man(l?.estimate?.pred_manwon)),
-      h("td", { class: "r" }, num(x.score)),
+      h("td", { class: "r" }, hitScoreText(x, num)),
       h("td", x.decision.kind === "pick" ? { class: "ok" } : {}, hitDecisionText(x.decision, REASONS)),
     );
   });

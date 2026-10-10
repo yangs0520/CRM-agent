@@ -630,29 +630,37 @@ class Analysis {
     return this.find(re).filter((c) => c.start >= s.start && c.end <= s.end);
   }
 
-  /** A match of `re` in m's sentence that ends at most `maxWords` words before m. */
+  /**
+   * A match of `re` in m's sentence that ends at most `maxWords` words before m. Only the nearest
+   * match is checked: a farther one's gap holds the nearer gap, so it has as many words or more and
+   * the same commas (checking every match made one long message cubic: ~10 s for 4096 characters).
+   */
   before(re: RegExp, m: Span, maxWords: number, noComma = false): Span | null {
     const s = this.sentence(m.start);
-    let best: Span | null = null;
-    for (const c of this.find(re)) {
-      if (c.start < s.start || c.end > m.start) continue;
-      const gap = this.t.slice(c.end, m.start);
-      if (noComma && /[,;:]/u.test(gap)) continue;
-      if (countWords(gap) <= maxWords && (!best || c.end > best.end)) best = c;
+    const spans = this.find(re);
+    // find() spans are in text order and never overlap
+    for (let i = spans.length - 1; i >= 0; i -= 1) {
+      const c = spans[i]!;
+      if (c.end > m.start) continue;
+      if (c.start < s.start) return null;
+      return this.gapOk(this.t.slice(c.end, m.start), maxWords, noComma) ? c : null;
     }
-    return best;
+    return null;
   }
 
-  /** A match of `re` in m's sentence that starts at most `maxWords` words after m. */
+  /** A match of `re` in m's sentence that starts at most `maxWords` words after m (the nearest only, as in before()). */
   after(re: RegExp, m: Span, maxWords: number, noComma = false): Span | null {
     const s = this.sentence(m.start);
     for (const c of this.find(re)) {
-      if (c.start < m.end || c.end > s.end) continue;
-      const gap = this.t.slice(m.end, c.start);
-      if (noComma && /[,;:]/u.test(gap)) continue;
-      if (countWords(gap) <= maxWords) return c;
+      if (c.start < m.end) continue;
+      if (c.end > s.end) return null;
+      return this.gapOk(this.t.slice(m.end, c.start), maxWords, noComma) ? c : null;
     }
     return null;
+  }
+
+  private gapOk(gap: string, maxWords: number, noComma: boolean): boolean {
+    return !(noComma && /[,;:]/u.test(gap)) && countWords(gap) <= maxWords;
   }
 
   /** The message is the mention alone, maybe with a Korean ending ("Video", "фото", "사진요"). */

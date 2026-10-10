@@ -53,7 +53,9 @@ export function labelDetail(hit: Pick<LabelHit, "label" | "objects" | "parts" | 
 
 /** The source column: "규칙 0.92", with the other sources that agreed: "수동 1.00 (규칙 0.92)". */
 export function sourceText(hit: Pick<LabelHit, "source" | "confidence" | "sources">, lang: DisplayLanguage = "ko"): string {
-  const main = `${LABEL_SOURCE_DISPLAY[hit.source][lang]} ${hit.confidence.toFixed(2)}`;
+  // a stored hit may lack its number (JSON turns NaN into null); the page still renders
+  const conf = typeof hit.confidence === "number" && Number.isFinite(hit.confidence) ? hit.confidence.toFixed(2) : "—";
+  const main = `${LABEL_SOURCE_DISPLAY[hit.source]?.[lang] ?? hit.source} ${conf}`;
   const others = Object.entries(hit.sources ?? {})
     .filter(([s, c]) => s !== hit.source && isLabelSource(s) && typeof c === "number")
     .map(([s, c]) => `${LABEL_SOURCE_DISPLAY[s as keyof typeof LABEL_SOURCE_DISPLAY][lang]} ${(c as number).toFixed(2)}`);

@@ -290,7 +290,7 @@ describe("message log (메시지 로그)", () => {
     expect(page).toMatch(/송금 Transfer fund<\/div><div class="v">1<\/div><div class="s">증빙 첨부 1/);
     expect(page).toContain("메시지 5건");
     // numbers: last four only, never the whole number; previews masked, text direction automatic
-    for (const s of ["UZ · …0001 · ru", "JO · …0002 · ar", "…0003", "dir=\"auto\"", "[PHONE]", "📎 이미지 (remittance.jpg)", '<span class="chip solid">신규</span>']) expect(page, s).toContain(s);
+    for (const s of ["UZ · …0001 · ru", "JO · …0002 · ar", "…0003", "dir=\"auto\"", "[PHONE]", "📎 이미지 (<bdi>remittance.jpg</bdi>)", '<span class="chip solid">신규</span>']) expect(page, s).toContain(s);
     for (const s of ["998000000001", "+998", "555 010 0003", "15550100003", "صباح الخير"]) expect(page, s).not.toContain(s);
     // newest first
     const order = ["Нужно видео", "كم سعر", "I sent the money", "send photo of the engine", "Пришлите"].map((t) => page.indexOf(t));
@@ -338,7 +338,7 @@ describe("message log (메시지 로그)", () => {
     expect(res.status).toBe(200);
     const page = res.text;
     for (const s of [
-      "고객 — Test Aziz", "WhatsApp 자동 등록 10-08", "+998 ••• 0001", "(연결: BSUID · wa_id)", "UZ <span class=\"muted\">— 국가번호 +998", "열림 — 10-11 15:42 KST 까지",
+      "고객 — <bdi>Test Aziz</bdi>", "WhatsApp 자동 등록 10-08", "+998 ••• 0001", "(연결: BSUID · wa_id)", "UZ <span class=\"muted\">— 국가번호 +998", "열림 — 10-11 15:42 KST 까지",
       "수신 1 · 발신 0 · 휴대폰 앱 1 · 미처리 1", 'class="msg echo"', "휴대폰 앱에서 보냄 (공존 echo) · 창 영향 없음", 'class="msg in focus"',
       "Нужно <mark>видео</mark> <mark>двигателя</mark> и <mark>фото</mark> <mark>салона</mark>", "규칙 0.92", "규칙 0.75", "영상 · 엔진", "가격 (운송비)",
       "차량 참조: lot 3", "\"<mark>Сколько стоит</mark>\"", "분류 이력", "규칙 분류 (classifier)",
@@ -347,7 +347,7 @@ describe("message log (메시지 로그)", () => {
     expect(page).not.toContain("Claude 재분류");
     // the customer without a window row, and a focus given alone
     res = await thread(ids.B1!);
-    expect(res.text).toContain("고객 — Test Mohammed");
+    expect(res.text).toContain("고객 — <bdi>Test Mohammed</bdi>");
     expect(res.text).toContain("기록 없음 — 고객이 WhatsApp 으로 보낸 메시지가 아직 없습니다");
     expect(res.text).toContain('<div dir="auto">كم <mark>سعر</mark>');
     expect((await call("GET", "/messages/thread?customer=CWA-0000000002")).text).toContain(`id="m-${ids.B1}"`);
@@ -452,6 +452,21 @@ describe("message log (메시지 로그)", () => {
       expect((await thread(ids.H1!, `&back=${encodeURIComponent(back)}`)).text, back).toContain('<a href="/messages">← 메시지 목록</a>');
     }
     expect((await thread(ids.H1!, `&back=${encodeURIComponent("/messages?cat=inquiry&q=a\"b")}`)).text).toContain('<a href="/messages?cat=inquiry&amp;q=a%22b">');
+  });
+
+  it("isolates names and file names with bidi controls dropped; a stored label without its number still renders", async () => {
+    const RLO = "\u202E";
+    await crm.upsertCustomer({ customer_id: "CWA-0000000005", name: `Test Buyer${RLO}`, channel: "whatsapp", phone: "+15550100005", language: "en", created_at: "2026-10-10T01:00:00Z" });
+    await add("R1", { customer: "CWA-0000000005", text: `invoice attached ${RLO}gnp.exe`, at: "2026-10-10T06:50:00Z", lang: "en", media: [{ kind: "document", filename: `invoice${RLO}fdp.exe` }] });
+    // a learned label stored before NaN probabilities were dropped: JSON keeps null
+    await messages.setLabels(ids.R1!, [{ label: "inquiry.stock", source: "learned", confidence: null as unknown as number, sources: { learned: null as unknown as number }, evidence: [] }], { source: "learned", actor: "classifier:model-1" });
+    const pages = [await list(), (await thread(ids.R1!)).text];
+    for (const page of pages) {
+      expect(page).not.toContain(RLO);
+      expect(page).toContain("<bdi>Test Buyer</bdi>");
+    }
+    expect(pages[0]).toContain("📎 문서 (<bdi>invoicefdp.exe</bdi>)");
+    expect(pages[1]).toContain("학습 —");
   });
 
   it("offers Claude 재분류 only while use_llm and the pinned key are configured; sends the redacted copy only", async () => {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { classifyMessage, type LabelHit } from "../src/messages/classify.js";
+import { sourceText } from "../src/messages/display.js";
 import {
   combineLabels,
   parseModel,
@@ -124,5 +125,23 @@ describe("learned labels - combined with the rules", () => {
     expect(combineLabels(rulesOf("Hello"), [pred("inquiry.price", 0.9)]).map((h) => h.label)).toEqual(["inquiry.price"]);
     expect(combineLabels(rulesOf("Hello"), [pred("other.thanks", 0.9)]).map((h) => h.label)).toEqual(["other.greeting", "other.thanks"]);
     expect(combineLabels(rulesOf("STOP"), [pred("inquiry.price", 0.9)]).map((h) => h.label)).toEqual(["inquiry.price", "other.opt_out"]);
+  });
+});
+
+describe("learned labels - words that name Object.prototype members", () => {
+  it("are ordinary unknown tokens: no NaN probability, no learned label, after a JSON round trip too", () => {
+    const model = parseModel(serializeModel(trainMessageModel(DATA)));
+    for (const text of ["constructor", "constructors", "Is the constructor Hyundai?", "toString valueOf hasOwnProperty isPrototypeOf", "__proto__ propertyIsEnumerable"]) {
+      const preds = predictMessageLabels(model, text);
+      expect(preds.every((p) => Number.isFinite(p.probability)), text).toBe(true);
+      expect(combineLabels(classifyMessage(text).labels, preds).map((h) => h.source), text).not.toContain("learned");
+    }
+  });
+
+  it("a NaN probability never passes the threshold, and a stored hit without a number still renders", () => {
+    expect(combineLabels(classifyMessage("sawa").labels, [{ label: "inquiry.stock", probability: Number.NaN, evidence: [] }]).map((h) => h.label)).toEqual(["other.unknown"]);
+    const stored = JSON.parse(JSON.stringify({ label: "inquiry.stock", source: "learned", confidence: Number.NaN, sources: { learned: Number.NaN } })) as LabelHit;
+    expect(stored.confidence).toBeNull();
+    expect(sourceText(stored)).toBe("학습 —");
   });
 });

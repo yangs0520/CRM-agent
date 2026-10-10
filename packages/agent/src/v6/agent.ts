@@ -45,6 +45,8 @@ export interface CycleReport {
   reprofiled: boolean;
   reasons: string[];
   targeted: Array<{ inquiry_id: string; lots: number; dispatches: number; queued: number; relaxed: boolean }>;
+  /** Inquiries whose targeting threw: they stay "new" and are tried again next cycle; the error class only. */
+  failed: Array<{ inquiry_id: string; error: string }>;
   report: FeedbackReport;
 }
 
@@ -178,6 +180,7 @@ export class CRMAgent {
         affinity: state.affinity,
         lotBoost: state.lot_boost,
         lastInbound: await this.repo.lastInbound(),
+        optedOut: await this.repo.consentWithdrawals(),
       },
       { search: this.deps.search, embedder: this.deps.embedder, lots: this.deps.lots },
       this.now(),
@@ -335,8 +338,16 @@ export class CRMAgent {
       await this.match();
     }
     const targeted: CycleReport["targeted"] = [];
+    const failed: CycleReport["failed"] = [];
     for (const q of (await this.repo.listAllInquiries()).filter((x) => x.status === "new")) {
-      const r = await this.target(q);
+      // one inquiry that cannot be targeted never holds back the others
+      let r: TargetingResult;
+      try {
+        r = await this.target(q);
+      } catch (err) {
+        failed.push({ inquiry_id: q.inquiry_id, error: (err as Error).name || "Error" });
+        continue;
+      }
       await this.repo.setInquiryStatus(q.inquiry_id, "processed");
       targeted.push({ inquiry_id: q.inquiry_id, lots: r.lots.length, dispatches: r.dispatches.length, queued: r.queued_for_sales.length, relaxed: r.relaxed });
     }
@@ -345,7 +356,7 @@ export class CRMAgent {
       await this.analyze();
       await this.match();
     }
-    return { reprofiled: needed, reasons, targeted, report: await this.report() };
+    return { reprofiled: needed, reasons, targeted, failed, report: await this.report() };
   }
 }
 

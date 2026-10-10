@@ -145,6 +145,8 @@ export interface InboxRow {
   id: string;
   raw: Buffer;
   attempts: number;
+  /** When the webhook stored the body: event ages are measured from here, not from when the worker runs. */
+  received_at: string;
 }
 
 export interface ConsentRecord {
@@ -200,11 +202,15 @@ export class MessageRepository {
 
   // ------------------------------------------------------------------ inbox (webhook → worker)
 
-  /** One insert per webhook body; a byte-identical redelivery is a no-op (`inserted` false). */
+  /**
+   * One insert per webhook body; a byte-identical redelivery is a no-op (`inserted` false). The conflict has
+   * no target on purpose: naming body_sha256 needs SELECT on that column, which the webhook role
+   * crm_wa_ingest does not get (INSERT and SELECT (id) only); body_sha256 is the only key it can hit.
+   */
   async insertInbox(raw: Buffer, q: Queryable = this.db): Promise<{ id: string | null; inserted: boolean }> {
     const sha = createHash("sha256").update(raw).digest();
     const { rows } = await q.query<{ id: string }>(
-      "INSERT INTO crm_wa_inbox (body_sha256, raw) VALUES ($1, $2) ON CONFLICT (body_sha256) DO NOTHING RETURNING id::text AS id",
+      "INSERT INTO crm_wa_inbox (body_sha256, raw) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING id::text AS id",
       [sha, raw],
     );
     return { id: rows[0]?.id ?? null, inserted: rows.length > 0 };
@@ -216,14 +222,16 @@ export class MessageRepository {
    * whose worker died is simply processed again.
    */
   async claimInbox(limit = 20, leaseSeconds = 300): Promise<InboxRow[]> {
-    const { rows } = await this.db.query<{ id: string; raw: Uint8Array; attempts: number }>(
+    const { rows } = await this.db.query<{ id: string; raw: Uint8Array; attempts: number; received_at: Date | string }>(
       `UPDATE crm_wa_inbox SET attempts = attempts + 1, next_attempt_at = now() + make_interval(secs => $2)
         WHERE id IN (SELECT id FROM crm_wa_inbox WHERE processed_at IS NULL AND parked_at IS NULL AND next_attempt_at <= now()
                       ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED)
-        RETURNING id::text AS id, raw, attempts`,
+        RETURNING id::text AS id, raw, attempts, received_at`,
       [limit, leaseSeconds],
     );
-    return rows.map((r) => ({ id: r.id, raw: Buffer.from(r.raw), attempts: r.attempts })).sort((a, b) => Number(a.id) - Number(b.id));
+    return rows
+      .map((r) => ({ id: r.id, raw: Buffer.from(r.raw), attempts: r.attempts, received_at: iso(r.received_at)! }))
+      .sort((a, b) => Number(a.id) - Number(b.id));
   }
 
   async finishInbox(id: string, result: Record<string, number>): Promise<void> {
@@ -246,6 +254,19 @@ export class MessageRepository {
   async purgeInbox(days: number): Promise<number> {
     const { rows } = await this.db.query<{ n: number }>(
       `WITH gone AS (DELETE FROM crm_wa_inbox WHERE processed_at IS NOT NULL AND received_at < now() - make_interval(days => $1) RETURNING 1)
+       SELECT count(*)::int AS n FROM gone`,
+      [days],
+    );
+    return rows[0]?.n ?? 0;
+  }
+
+  /**
+   * Delete parked bodies received more than `days` ago: never processed, but they hold personal data and
+   * Meta no longer redelivers them. Returns the count, which the worker logs for a person to look into.
+   */
+  async expireParkedInbox(days: number): Promise<number> {
+    const { rows } = await this.db.query<{ n: number }>(
+      `WITH gone AS (DELETE FROM crm_wa_inbox WHERE parked_at IS NOT NULL AND processed_at IS NULL AND received_at < now() - make_interval(days => $1) RETURNING 1)
        SELECT count(*)::int AS n FROM gone`,
       [days],
     );
@@ -586,6 +607,15 @@ export class MessageRepository {
       [c.customer_id, c.channel, c.purpose, c.status, c.method, c.evidence, c.recorded_by, c.at],
     );
     return rows.length > 0;
+  }
+
+  /** When the customer's newest "all" consent record on the channel is a withdrawal, its time; else null. */
+  async revokedAllAt(customerId: string, channel: string, q: Queryable = this.db): Promise<string | null> {
+    const { rows } = await q.query<{ status: string; at: Date | string }>(
+      "SELECT status, at FROM crm_consents WHERE customer_id = $1 AND channel = $2 AND purpose = 'all' ORDER BY at DESC, id DESC LIMIT 1",
+      [customerId, channel],
+    );
+    return rows[0]?.status === "revoked" ? iso(rows[0].at) : null;
   }
 
   /** Newest first. */

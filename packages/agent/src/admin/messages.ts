@@ -137,7 +137,7 @@ function attachments(m: Pick<StoredMessage, "media" | "type">): string {
   const media = m.media ?? [];
   if (!media.length) return "";
   return media
-    .map((x) => `<span class="att">📎 ${esc(TYPE_DISPLAY[x.kind] ?? x.kind)}${x.filename ? ` (${esc(x.filename)})` : ""}${x.omitted ? " — 내보낸 파일에 없음" : ""}</span>`)
+    .map((x) => `<span class="att">📎 ${esc(TYPE_DISPLAY[x.kind] ?? x.kind)}${x.filename ? ` (${iso(x.filename)})` : ""}${x.omitted ? " — 내보낸 파일에 없음" : ""}</span>`)
     .join(" ");
 }
 
@@ -151,6 +151,15 @@ function typeNote(m: Pick<StoredMessage, "type" | "data" | "text" | "media">): s
 }
 
 const customerName = (name: string | null | undefined): string => name || "고객 없음";
+
+/** Bidi embedding, override and isolate controls (U+202A-202E, U+2066-2069): a sender could reorder what staff read. */
+const BIDI_CONTROLS = /[\u202A-\u202E\u2066-\u2069]/gu;
+/**
+ * A value the customer or WhatsApp supplied (a name, a file name) as inline HTML: escaped, without bidi
+ * controls ("invoice\u202Efdp.exe" would read "invoiceexe.pdf"), in its own direction isolate so an
+ * Arabic name never reorders the chips next to it.
+ */
+const iso = (value: unknown): string => `<bdi>${esc(String(value ?? "").replace(BIDI_CONTROLS, ""))}</bdi>`;
 
 // ------------------------------------------------------------------ filters
 
@@ -399,8 +408,8 @@ function listRow(m: LogRow, now: Date, paths: MessagePaths, back: string): strin
   const origin = [m.direction !== "in" ? DIRECTION_DISPLAY[m.direction] : null, ORIGIN_DISPLAY[m.source] ?? null].filter(Boolean).join(" · ");
   return `<tr${m.state === "open" && m.direction === "in" ? ' class="unread"' : ""}>
 <td class="nowrap">${esc(kst(m.sent_at, now))}${origin ? `<div class="muted">${esc(origin)}</div>` : ""}</td>
-<td>${m.customer_id ? `<a href="${esc(href)}">${esc(customerName(name))}</a>` : esc(customerName(name))}${m.data?.new_customer ? ' <span class="chip solid">신규</span>' : ""}${who ? `<div class="muted">${esc(who)}</div>` : ""}</td>
-<td><a class="preview-link" href="${esc(href)}"><div class="preview" dir="auto">${esc(preview || "—")}</div></a>${attachments(m)}</td>
+<td>${m.customer_id ? `<a href="${esc(href)}">${iso(customerName(name))}</a>` : iso(customerName(name))}${m.data?.new_customer ? ' <span class="chip solid">신규</span>' : ""}${who ? `<div class="muted">${esc(who)}</div>` : ""}</td>
+<td><a class="preview-link" href="${esc(href)}"><div class="preview" dir="auto">${plainText(preview || "—")}</div></a>${attachments(m)}</td>
 <td>${m.direction === "in" ? chips(m.labels) : '<span class="muted">—</span>'}</td>
 <td>${stateSpan(m.state)}${m.assignee ? `<div class="muted">${esc(m.assignee)}</div>` : ""}${m.inquiry_id ? `<div class="muted" title="${esc(m.inquiry_id)}">→ 문의 ${esc(shortId(m.inquiry_id))}</div>` : ""}</td>
 </tr>`;
@@ -491,7 +500,7 @@ function customerCard(p: ThreadInput): string {
   const rows: Array<[string, string]> = [
     ["고객 ID", `<span class="mono">${esc(c.customer_id)}</span>`],
     ["WhatsApp", `<span class="mono">${esc(maskPhone(c.phone))}</span>${p.identities.length ? ` <span class="muted">(연결: ${esc(p.identities.map((k) => IDENTITY_DISPLAY[k] ?? k).join(" · "))})</span>` : ""}`],
-    p.contact?.profile_name ? ["프로필 이름", `${esc(p.contact.profile_name)} <span class="muted">(WhatsApp 프로필에서 추출)</span>`] : ["이름", esc(c.name)],
+    p.contact?.profile_name ? ["프로필 이름", `${iso(p.contact.profile_name)} <span class="muted">(WhatsApp 프로필에서 추출)</span>`] : ["이름", iso(c.name)],
     ["국가", c.country ? `${esc(c.country)}${code && code !== "1" ? ` <span class="muted">— 국가번호 +${esc(code)}</span>` : ""}` : '<span class="muted">모름</span>'],
     ["언어", esc(c.language)],
     ["견적 통화", c.quote_currency ? esc(c.quote_currency) : '<span class="muted">문의 기준 (기본 KRW)</span>'],
@@ -512,7 +521,7 @@ function customerCard(p: ThreadInput): string {
     rows.push(["확인 필요", `<span class="warn">wa_id · BSUID 가 다른 고객(${others.map((o) => `<span class="mono">${esc(o)}</span>`).join(", ")})과 겹칩니다 — 자동으로 합치지 않았습니다</span>`]);
   }
   return `<section class="card" aria-label="고객">
-<h2>고객 — ${esc(c.name)}${fromWa ? ` <span class="chip solid">WhatsApp 자동 등록 ${esc(kst(c.created_at, p.now))}</span>` : ""}</h2>
+<h2>고객 — ${iso(c.name)}${fromWa ? ` <span class="chip solid">WhatsApp 자동 등록 ${esc(kst(c.created_at, p.now))}</span>` : ""}</h2>
 <div class="kv">
 ${rows.map(([k, v]) => `<b>${esc(k)}</b><span>${v}</span>`).join("\n")}
 </div>
@@ -522,14 +531,17 @@ ${rows.map(([k, v]) => `<b>${esc(k)}</b><span>${v}</span>`).join("\n")}
 </section>`;
 }
 
+/** Customer text without bidi controls, escaped (the evidence spans index the stored text, so this runs per segment). */
+const plainText = (text: string): string => esc(text.replace(BIDI_CONTROLS, ""));
+
 function marked(text: string, labels: readonly LabelHit[]): string {
   return markSegments(text, textSpans(labels))
-    .map((s) => (s.mark ? `<mark>${esc(s.text)}</mark>` : esc(s.text)))
+    .map((s) => (s.mark ? `<mark>${plainText(s.text)}</mark>` : plainText(s.text)))
     .join("");
 }
 
 function bubble(m: StoredMessage, p: ThreadInput, focus: boolean): string {
-  const text = m.text ? (focus ? marked(m.text, m.labels) : esc(m.text)) : esc(typeNote(m));
+  const text = m.text ? (focus ? marked(m.text, m.labels) : plainText(m.text)) : esc(typeNote(m));
   const meta = [
     esc(kst(m.sent_at, p.now)),
     m.direction === "echo" ? "휴대폰 앱에서 보냄 (공존 echo) · 창 영향 없음" : esc(DIRECTION_DISPLAY[m.direction]),
@@ -658,7 +670,7 @@ ${historyList(p.log, p.now)}
 }
 
 export function renderThread(p: ThreadInput): string {
-  const title = p.customer ? `${p.customer.name}` : "메시지";
+  const title = p.customer ? p.customer.name.replace(BIDI_CONTROLS, "") : "메시지";
   const channels = [...new Set(p.messages.map((m) => m.channel))].join(" · ");
   const body = `<p><a href="${esc(p.back ?? p.paths.page)}">← 메시지 목록</a></p>
 ${banner(p)}<div class="layout">

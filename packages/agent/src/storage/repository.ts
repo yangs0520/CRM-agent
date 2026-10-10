@@ -158,6 +158,22 @@ export class CrmRepository {
     return new Map(rows.map((r) => [r.customer_id, r.at]));
   }
 
+  /**
+   * Customers whose newest consent record of a purpose (crm_consents, any channel) withdraws it: "all" wins over
+   * "marketing"; a later grant of the same purpose restores contact. With the time of the withdrawal.
+   */
+  async consentWithdrawals(): Promise<Map<string, { scope: "all" | "marketing"; at: string }>> {
+    const { rows } = await this.db.query<{ customer_id: string; purpose: "all" | "marketing"; at: Date | string }>(
+      `SELECT customer_id, purpose, at FROM (
+         SELECT DISTINCT ON (customer_id, purpose) customer_id, purpose, status, at FROM crm_consents
+          WHERE purpose IN ('all', 'marketing') ORDER BY customer_id, purpose, at DESC, id DESC
+       ) newest WHERE status = 'revoked'`,
+    );
+    const out = new Map<string, { scope: "all" | "marketing"; at: string }>();
+    for (const r of rows) if (!out.has(r.customer_id) || r.purpose === "all") out.set(r.customer_id, { scope: r.purpose, at: new Date(r.at).toISOString() });
+    return out;
+  }
+
   async listPurchases(): Promise<Purchase[]> {
     const { rows } = await this.db.query<{ data: unknown }>("SELECT data FROM crm_purchases ORDER BY purchased_at, purchase_id");
     return rows.map((r) => Purchase.parse(r.data));

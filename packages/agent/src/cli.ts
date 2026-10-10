@@ -244,7 +244,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           if (values.once) {
             const report = await inbound.runOnce();
             const purged = await inbound.messages.purgeInbox(wcfg.retentionDays);
-            console.log(JSON.stringify({ ...report, purged }));
+            const expiredParked = await inbound.messages.expireParkedInbox(wcfg.retentionDays);
+            console.log(JSON.stringify({ ...report, purged, expired_parked: expiredParked }));
             return report.failed_rows ? 1 : 0;
           }
           const stop = new AbortController();

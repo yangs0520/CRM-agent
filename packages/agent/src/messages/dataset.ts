@@ -7,9 +7,10 @@
  *   train                a learned model from the labelled messages, stored in crm_classifier_models;
  *                        `apply` re-labels the classifier-labelled messages with it
  *
- * Redaction for the export and for training: redactPii (e-mail, phone shapes, ids, cards, plates,
- * labelled names), then any remaining run of 9 or more digits (a bare international number such as
- * "15550100001"), then the customer's own name words. The learned tokens drop digit runs as well.
+ * Redaction for the export and for training: redactPii (e-mail, phone shapes, messenger handles, ids,
+ * cards, plates, labelled names), then any remaining run of 9 or more digits (a bare international number
+ * such as "15550100001"), then the customer's own name words with the endings each script attaches
+ * (김철수입니다, Ивану, ومحمد). The learned tokens drop digit runs as well.
  */
 import { redactPii } from "../privacy.js";
 import { escapeRegExp } from "../text.js";
@@ -31,11 +32,36 @@ import {
 /** A run of digits (single spaces, dots, dashes or brackets between them) with at least 9 digits. */
 const LONG_DIGITS = /(?<![\p{N}])\+?\(?\p{N}(?:[\s.\-()]?\p{N}){8,}(?![\p{N}])/gu;
 
+const HANGUL_WORD = /^\p{Script=Hangul}+$/u;
+const CYRILLIC_WORD = /^\p{Script=Cyrillic}+$/u;
+const ARABIC_WORD = /^\p{Script=Arabic}+$/u;
+
+/**
+ * Where a name word stands in text, with what its script attaches: Korean particles and endings after it
+ * (김철수입니다, 철수야), a Russian case ending in place of a final vowel (Ивану, Марию), an Arabic
+ * conjunction, preposition or article in front (ومحمد, بالحسن; kept in the output). Never inside another
+ * word's start.
+ */
+function namePattern(w: string): { re: RegExp; keepPrefix: boolean } {
+  const START = String.raw`(?<![\p{L}\p{N}])`;
+  const END = String.raw`(?![\p{L}\p{N}])`;
+  if (HANGUL_WORD.test(w)) return { re: new RegExp(`${START}${escapeRegExp(w)}`, "gu"), keepPrefix: false };
+  if (CYRILLIC_WORD.test(w)) {
+    const stem = w.length >= 4 && /[аяйьоеыиу]$/iu.test(w) ? w.slice(0, -1) : w;
+    return { re: new RegExp(`${START}${escapeRegExp(stem)}\\p{Script=Cyrillic}{0,3}${END}`, "giu"), keepPrefix: false };
+  }
+  if (ARABIC_WORD.test(w)) return { re: new RegExp(`${START}([وفبلك]?(?:ال)?)${escapeRegExp(w)}${END}`, "gu"), keepPrefix: true };
+  return { re: new RegExp(`${START}${escapeRegExp(w)}${END}`, "giu"), keepPrefix: false };
+}
+
 /** Text safe to show outside the CRM DB: PII patterns, long digit runs and the customer's name words replaced. */
 export function redactForLabeling(text: string, names: readonly string[] = []): string {
   let s = redactPii(text).text.replace(LONG_DIGITS, "[PHONE]");
   const words = [...new Set(names.flatMap((n) => n.split(/[\s.,'"()-]+/u)).filter((w) => w.length >= 2 && !/^\[/u.test(w)))].sort((a, b) => b.length - a.length);
-  for (const w of words) s = s.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(w)}(?![\\p{L}\\p{N}])`, "giu"), "[NAME]");
+  for (const w of words) {
+    const { re, keepPrefix } = namePattern(w);
+    s = s.replace(re, (_m, pre: unknown) => `${keepPrefix && typeof pre === "string" ? pre : ""}[NAME]`);
+  }
   return s;
 }
 

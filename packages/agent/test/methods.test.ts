@@ -20,6 +20,8 @@ import {
   inquiryConditions,
   excludeCodes,
   fitClusters,
+  gateScore,
+  inScope,
   kmeans,
   lotClasses,
   lotCodes,
@@ -38,6 +40,7 @@ import {
   type TargetingContext,
 } from "../src/v6/index.js";
 import { RuleBasedInquiryParser } from "../src/parser/index.js";
+import { hitScoreText } from "../src/trial/hits.js";
 import { FIXTURE_RELEASE, fixtureLot, fixtureWorld, loadSampleVehicles, syntheticVehicle, worldOf } from "./helpers/v6-fixtures.js";
 
 const NOW = "2026-10-10T09:00:00Z";
@@ -458,6 +461,12 @@ describe("METHOD 3 - targeting through X2/X3", () => {
       const only = encodeConditions(inquiryConditions(inquiry({ text: "흰색만, 빨간색 말고" })));
       expect(only.filters.color4).toEqual({ any_of: ["CG_WHITE"], on_unknown: "review" });
       expect(only.exclude_color4).toEqual(["CG_CHROMATIC"]);
+      // "blue only, not red" (one group): the blue wish is a filter and nothing excludes the group, whichever parser wrote it
+      const blue = encodeConditions(inquiryConditions(inquiry({ text: "blue only, not red" })));
+      expect(blue).toMatchObject({ filters: { color4: { any_of: ["CG_CHROMATIC"] } }, exclude_color4: [] });
+      const both = encodeConditions({ colors: [{ group: "CG_CHROMATIC", need: "prefer", term: "blue" }], colors_excluded: ["CG_CHROMATIC", "CG_WHITE"] });
+      expect(both.exclude_color4).toEqual(["CG_WHITE"]);
+      expect(both.c_block?.fields).toEqual({ color4: ["CG_CHROMATIC"] });
       // no conditions: the request keeps its T-only shape
       const plain = encodeConditions(inquiryConditions(inquiry({ text: "Kia Sorento 2020" })));
       expect(plain).toEqual({ filters: {}, exclude_color4: [], buyer_preferences: [], c_block: null, o_block: null });
@@ -604,7 +613,10 @@ describe("METHOD 3 - targeting through X2/X3", () => {
     const scripted = (w: ReturnType<typeof worldOf>, scores: Record<string, number> = {}, opts: { ignoreYear?: boolean } = {}): SearchClient => ({
       async search(req) {
         const res = await w.search.search(opts.ignoreYear ? { ...req, filters: { ...req.filters, year_min: null, year_max: null } } : req);
-        const results = res.results.map((x) => ({ ...x, score: scores[x.lot_key] ?? x.score })).sort((a, b) => b.score - a.score);
+        // a scripted score is the hit's similarity: T and the score alike (no soft blocks)
+        const results = res.results
+          .map((x) => ({ ...x, score: scores[x.lot_key] ?? x.score, block_cos: { ...x.block_cos, T: scores[x.lot_key] ?? x.block_cos["T"]! } }))
+          .sort((a, b) => b.score - a.score);
         return { ...res, results: results.map((x, i) => ({ ...x, rank: i + 1 })) };
       },
     });
@@ -658,6 +670,23 @@ describe("METHOD 3 - targeting through X2/X3", () => {
       expect(noX5.lots.map((l) => l.lot_key)).not.toContain("VQ001");
     });
 
+    it("keeps sibling Mercedes classes out of an S / C / E-class scope and puts cargo vans in a cargo-van request's scope", () => {
+      const parse = (t: string) => new RuleBasedInquiryParser().parse(t, "C1", { now: NOW });
+      const listing = (maker: string, model: string) => ({ year: 2021, maker, model, fuel: null, mileage_km: null, auction_house: null, lot_no: null, auction_date: null });
+      const sClass = modelScope(parse("벤츠 S클래스 2021년식"));
+      expect(sClass).toMatchObject({ families: ["s-class"], makers: ["mercedes"] });
+      expect(inScope(sClass, listing("벤츠", "S클래스"), null)).toBe(true);
+      for (const sibling of ["GLS클래스", "SLC클래스", "CLE클래스", "CLE-클래스", "GLE클래스"]) expect(inScope(sClass, listing("벤츠", sibling), null), sibling).toBe(false);
+      // 스타렉스 밴 / cargo van: the cargo lots (VK_TRUCK) are in scope, the passenger 승합 lots are not
+      const cargo = modelScope(parse("스타렉스 밴 3인승 2018"));
+      expect(cargo.classes).toEqual(["truck"]);
+      expect(inScope(cargo, listing("현대", "그랜드 스타렉스"), lotClasses({ vehicle_kind: ["VK_TRUCK"], body_type: ["BT_RV"] }))).toBe(true);
+      expect(inScope(cargo, listing("현대", "그랜드 스타렉스"), lotClasses({ vehicle_kind: ["VK_VAN"], body_type: ["BT_RV"] }))).toBe(false);
+      expect(modelScope(parse("Staria cargo van 3 seats")).classes).toEqual(["truck"]);
+      // a free-text body type named like an Object.prototype member is unresolved, never a class
+      expect(modelScope(inquiry({ body_types: ["constructor", "__proto__", "hasOwnProperty"] }))).toMatchObject({ classes: [], unresolved: ["constructor", "__proto__", "hasownproperty"] });
+    });
+
     it("reads 경차 in the text as the light class and sends a model outside its class to sales", async () => {
       expect(modelScope(inquiry({ text: "경차 모닝 2020 찾아요", models: ["morning"] })).classes).toEqual(["light"]);
       expect(modelScope(inquiry({ text: "경차 아니어도 됩니다, 모닝 2020", models: ["morning"] })).classes).toEqual([]);
@@ -696,6 +725,30 @@ describe("METHOD 3 - targeting through X2/X3", () => {
       expect(none.dispatches).toEqual([]);
       expect(none.queued_for_sales).toEqual([{ customer_id: "C002", reason: "BELOW_THRESHOLD" }]);
       expect(none.excluded.filter((x) => x.reason === "BELOW_THRESHOLD").map((x) => x.lot_key).sort()).toEqual(["VT001", "VT002", "VT003", "VT004"]);
+    });
+
+    it("reads the T similarity, so a colour or option wish never moves the calibrated floor", async () => {
+      const { ctx } = await ctxFor();
+      const w = world();
+      const gate = { score_thresholds: { default: { abs: 0.4, rel: 0.55 }, by_fingerprint: {} } };
+      // blended scores (soft colour blocks with no colour data) next to their T similarity
+      const hits: Record<string, { score: number; T: number }> = { VT001: { score: 0.62, T: 0.6 }, VT002: { score: 0.41, T: 0.38 }, VT003: { score: 0.39, T: 0.45 }, VT004: { score: 0.5, T: 0.48 } };
+      const blended: SearchClient = {
+        async search(req) {
+          const res = await w.search.search(req);
+          const results = res.results.map((x) => (hits[x.lot_key] ? { ...x, score: hits[x.lot_key]!.score, block_cos: { ...x.block_cos, T: hits[x.lot_key]!.T, C: 0.5 } } : x)).sort((a, b) => b.score - a.score);
+          return { ...res, results: results.map((x, i) => ({ ...x, rank: i + 1 })) };
+        },
+      };
+      const q = inquiry({ text: "Hyundai Tucson 2020 흰색 선호", models: ["tucson"], colors: [{ group: "CG_WHITE", need: "prefer", term: "흰색" }] });
+      const r = await target(q, ctx, { search: blended, embedder: w.embedder }, NOW, gate);
+      expect(w.search.requests.at(-1)!.profile).toBe("search");
+      expect(r.threshold).toMatchObject({ abs: 0.4, top: 0.6, cut: 0.4 });
+      expect(r.excluded).toContainEqual({ lot_key: "VT002", reason: "BELOW_THRESHOLD" }); // score 0.41, T 0.38
+      expect(r.lots.map((l) => l.lot_key)).toContain("VT003"); // score 0.39, T 0.45
+      expect(gateScore({ score: 0.5, block_cos: {} })).toBe(0.5); // a reply without T: its score
+      expect(hitScoreText({ score: 0.41, gate: 0.38 }, (n) => n.toFixed(3))).toBe("0.410 (T 0.380)");
+      expect(hitScoreText({ score: 0.41, gate: 0.41 }, (n) => n.toFixed(3))).toBe("0.410");
     });
 
     it("widens only year, mileage and price for relaxed alternatives, inside the scope and above the threshold", async () => {
@@ -774,6 +827,14 @@ describe("METHOD 3 - targeting through X2/X3", () => {
         expect(d.inquiry_id).toBe("QF1"); // internal link only, never in the body
         expect(d.lot_keys).toEqual(r.lots.map((l) => l.lot_key));
       }
+
+      // consent withdrawals (crm_consents): a similar customer who opted out of offers gets no plan; the inquirer
+      // who said STOP after asking goes to sales as OPTED_OUT; a STOP before the inquiry does not stop the answer
+      const withdrawn = await target(q, { ...ctx, optedOut: new Map([["C911", { scope: "marketing", at: "2026-09-01T00:00:00Z" }], ["C910", { scope: "all", at: "2026-10-10T08:40:00Z" }]]) }, { search: w.search, embedder: w.embedder }, NOW, cfg);
+      expect(withdrawn.dispatches.map((d) => d.recipient_ids)).toEqual([["C912"]]);
+      expect(withdrawn.queued_for_sales).toEqual([{ customer_id: "C910", reason: "OPTED_OUT" }]);
+      const earlier = await target(q, { ...ctx, optedOut: new Map([["C910", { scope: "all", at: "2026-10-01T00:00:00Z" }]]) }, { search: w.search, embedder: w.embedder }, NOW, cfg);
+      expect(earlier.dispatches.map((d) => d.recipient_ids)).toEqual([["C910"], ["C911"], ["C912"]]);
     });
   });
 });

@@ -86,6 +86,12 @@ describe("collector family spellings", () => {
     expect(listingModel(listing("GLE클래스"))).toBe("gle-class");
     expect(listingModel(listing("CLS클래스"))).toBe("cls-class");
     expect(listingModel(listing("GLC클래스"))).toBe("glc-class");
+    // the shorter S / C / E class never matches inside a sibling's name
+    expect(listingModel(listing("GLS클래스"))).toBe("gls-class");
+    expect(listingModel(listing("SLC클래스"))).toBe("slc-class");
+    expect(listingModel(listing("CLE클래스"))).toBe("cle-class");
+    expect(listingModel(listing("CLE-클래스"))).toBe("cle-class");
+    expect(listingModel(listing("S클래스"))).toBe("s-class");
     expect(listingModel(listing("포르테"))).toBe("포르테");
   });
 });

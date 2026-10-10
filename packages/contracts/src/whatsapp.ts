@@ -20,8 +20,12 @@
  */
 import { z } from "zod";
 
-/** Epoch seconds as Meta sends them ("1760083200"); numbers are accepted too. */
-export const WaTimestamp = z.union([z.string().regex(/^\d{1,12}$/), z.number().int().nonnegative()]);
+/**
+ * Epoch seconds as Meta sends them ("1760083200"); numbers are accepted too. At most 10 digits (year 2286):
+ * a longer value is no time, and the message carrying it is skipped as malformed, not its whole delivery.
+ */
+export const WA_TIMESTAMP_MAX = 9_999_999_999;
+export const WaTimestamp = z.union([z.string().regex(/^\d{1,10}$/), z.number().int().nonnegative().max(WA_TIMESTAMP_MAX)]);
 export type WaTimestamp = z.infer<typeof WaTimestamp>;
 
 export const WaMetadata = z.object({
@@ -222,7 +226,9 @@ export const WaWebhook = z.object({
 });
 export type WaWebhook = z.infer<typeof WaWebhook>;
 
-/** Epoch seconds → ISO 8601 UTC. */
+/** Epoch seconds → ISO 8601 UTC; RangeError for a value WaTimestamp does not accept. */
 export function waTime(ts: WaTimestamp): string {
-  return new Date(Number(ts) * 1000).toISOString();
+  const n = Number(ts);
+  if (!Number.isInteger(n) || n < 0 || n > WA_TIMESTAMP_MAX) throw new RangeError("WhatsApp timestamp out of range");
+  return new Date(n * 1000).toISOString();
 }

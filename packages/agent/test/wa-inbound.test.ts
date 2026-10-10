@@ -1,4 +1,5 @@
 import type { Server } from "node:http";
+import { WaTimestamp, waTime } from "@crm/contracts";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { importLabels, trainFromLog } from "../src/messages/dataset.js";
 import { CrmRepository, MessageRepository, type Db } from "../src/storage/index.js";
@@ -81,6 +82,50 @@ describe("wa-worker: inbox", () => {
     await db.exec("UPDATE crm_wa_inbox SET received_at = now() - interval '31 days'");
     expect(await messages.purgeInbox(30)).toBe(1);
     expect(await messages.inboxCounts()).toEqual({ pending: 0, processed: 0, parked: 1 });
+  });
+});
+
+describe("wa-worker: inbox - grants and timestamps", () => {
+  it("lets the webhook role with only the documented grants (INSERT, SELECT (id), the sequence) store and deduplicate bodies", async () => {
+    await db.exec(`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'crm_wa_ingest_test') THEN CREATE ROLE crm_wa_ingest_test NOLOGIN; END IF; END $$;
+      GRANT INSERT ON crm_wa_inbox TO crm_wa_ingest_test;
+      GRANT SELECT (id) ON crm_wa_inbox TO crm_wa_ingest_test;
+      GRANT USAGE ON SEQUENCE crm_wa_inbox_id_seq TO crm_wa_ingest_test;`);
+    const asIngest = async <T>(f: () => Promise<T>): Promise<T> => {
+      await db.exec("SET ROLE crm_wa_ingest_test");
+      try {
+        return await f();
+      } finally {
+        await db.exec("RESET ROLE");
+      }
+    };
+    const body = metaJson(textEnvelope({ id: "wamid.G1", from: "15550100031", body: "hello", at: "2026-10-10T06:00:00Z" }));
+    expect(await asIngest(() => messages.insertInbox(body))).toMatchObject({ inserted: true });
+    expect(await asIngest(() => messages.insertInbox(body))).toEqual({ id: null, inserted: false });
+    // the role still cannot read the bodies
+    await expect(asIngest(() => db.query("SELECT raw FROM crm_wa_inbox"))).rejects.toThrow(/permission denied/);
+    expect(await messages.inboxCounts()).toEqual({ pending: 1, processed: 0, parked: 0 });
+  });
+
+  it("skips a message whose timestamp is no time, keeps the valid one beside it, and expires parked rows after the retention", async () => {
+    const good = textMessage({ id: "wamid.Z2", from: "15550100032", body: "Kia Morning 2018", at: "2026-10-10T06:00:00Z" });
+    const huge = { ...textMessage({ id: "wamid.Z1", from: "15550100032", body: "hi", at: "2026-10-10T06:00:00Z" }), timestamp: 9_000_000_000_000 };
+    const long = { ...textMessage({ id: "wamid.Z3", from: "15550100032", body: "hi", at: "2026-10-10T06:00:00Z" }), timestamp: "999999999999" };
+    await ingest(envelope("messages", { contacts: [contact({ wa_id: "15550100032" })], messages: [huge, long, good] }));
+    expect(await run()).toMatchObject({ inbox_rows: 1, messages: 1, malformed: 2, failed_rows: 0 });
+    expect(await messages.getMessageByExternalId("whatsapp", "wamid.Z2")).not.toBeNull();
+    expect(await messages.getMessageByExternalId("whatsapp", "wamid.Z1")).toBeNull();
+    expect(() => waTime(9_000_000_000_000 as number)).toThrow(RangeError);
+    expect(WaTimestamp.safeParse("999999999999").success).toBe(false);
+    expect(WaTimestamp.safeParse("1760083200").success).toBe(true);
+
+    // a parked row holds personal data: it goes after the retention period like a processed one, counted
+    await ingest(textEnvelope({ id: "wamid.Z4", from: "15550100033", body: "hello", at: "2026-10-10T06:00:00Z" }));
+    await db.exec("UPDATE crm_wa_inbox SET parked_at = now(), attempts = 5 WHERE processed_at IS NULL");
+    expect(await messages.expireParkedInbox(30)).toBe(0);
+    await db.exec("UPDATE crm_wa_inbox SET received_at = now() - interval '31 days' WHERE parked_at IS NOT NULL");
+    expect(await messages.expireParkedInbox(30)).toBe(1);
+    expect(await messages.inboxCounts()).toEqual({ pending: 0, processed: 1, parked: 0 });
   });
 });
 
@@ -296,7 +341,7 @@ describe("wa-worker: inquiries, consent, history", () => {
     expect(inquiries.map((q) => q.text!.split("\n").length).sort()).toEqual([4, 8]);
   });
 
-  it("records opt-out keywords and our consent buttons once; stale events are recorded, not applied", async () => {
+  it("records opt-out keywords and our consent buttons once; stale events are recorded, not applied - a withdrawal still counts", async () => {
     await ingest(
       textEnvelope({ id: "wamid.O1", from: "15550100091", name: "Test Stop", body: "STOP", at: "2026-10-10T06:00:00Z" }),
       textEnvelope({ id: "wamid.O2", from: "15550100092", name: "Test Ads", body: "광고 수신거부", at: "2026-10-10T06:00:01Z" }),
@@ -308,18 +353,68 @@ describe("wa-worker: inquiries, consent, history", () => {
     );
     await ingest(textEnvelope({ id: "wamid.O1", from: "15550100091", name: "Test Stop", body: "STOP", at: "2026-10-10T06:00:00Z" }));
     const r = await run();
-    expect(r).toMatchObject({ messages: 4, consents: 3, stale: 1 });
+    expect(r).toMatchObject({ messages: 4, consents: 4, stale: 1 });
     const consent = async (wa: string) => messages.listConsents((await customerOf("wa_id", wa))!);
     expect(await consent("15550100091")).toEqual([expect.objectContaining({ purpose: "all", status: "revoked", method: "opt_out_keyword", channel: "whatsapp" })]);
     expect(await consent("15550100092")).toEqual([expect.objectContaining({ purpose: "marketing", status: "revoked" })]);
     const optin = await consent("15550100093");
     expect(optin).toEqual([expect.objectContaining({ purpose: "marketing", status: "granted", method: "wa_button" })]);
     expect(optin[0]!.evidence).toBe((await messages.getMessageByExternalId("whatsapp", "wamid.O3"))!.message_id);
-    expect(await consent("15550100094")).toEqual([]);
+    // Meta retried it for 8 days: too old for the window or a draft, but the customer still said STOP
+    expect(await consent("15550100094")).toEqual([expect.objectContaining({ purpose: "all", status: "revoked", method: "opt_out_keyword" })]);
     const stale = (await messages.getMessageByExternalId("whatsapp", "wamid.O4"))!;
     expect(stale).toMatchObject({ state: "done", draft: false, data: { stale: true } });
     expect(await messages.windowOf(stale.customer_id!)).toBeNull();
     expect(await count("crm_inquiries")).toBe(0);
+  });
+
+  it("judges a body by when the webhook stored it: processed 8 days late, a STOP is applied, not stale", async () => {
+    await ingest(textEnvelope({ id: "wamid.S1", from: "15550100095", name: "Test Late", body: "STOP", at: "2026-10-10T06:00:00Z" }));
+    await db.exec("UPDATE crm_wa_inbox SET received_at = '2026-10-10T06:00:05Z'");
+    // the worker was down for 8 days (or a parked row is retried that late)
+    clock = new Date("2026-10-18T07:00:00Z");
+    const r = await run();
+    expect(r).toMatchObject({ messages: 1, stale: 0, consents: 1 });
+    const m = (await messages.getMessageByExternalId("whatsapp", "wamid.S1"))!;
+    expect(m.labels.map((h) => h.label)).toEqual(["other.opt_out"]);
+    expect(m.data).not.toHaveProperty("stale");
+    expect(await messages.listConsents(m.customer_id!)).toEqual([expect.objectContaining({ purpose: "all", status: "revoked", at: "2026-10-10T06:00:00.000Z" })]);
+    // a stale opt-out button counts too; a stale opt-in does not
+    const button = (id: string, from: string, payload: string) =>
+      envelope("messages", { contacts: [contact({ wa_id: from })], messages: [{ id, from, timestamp: ts("2026-10-01T06:00:00Z"), type: "button", button: { payload, text: payload } }] });
+    await ingest(button("wamid.S2", "15550100096", "optout_marketing"), button("wamid.S3", "15550100097", "optin_marketing_yes"));
+    await db.exec("UPDATE crm_wa_inbox SET received_at = '2026-10-18T06:59:00Z' WHERE processed_at IS NULL");
+    expect(await run()).toMatchObject({ messages: 2, stale: 2, consents: 1 });
+    expect(await messages.listConsents((await customerOf("wa_id", "15550100096"))!)).toEqual([expect.objectContaining({ purpose: "marketing", status: "revoked", method: "wa_button" })]);
+    expect(await messages.listConsents((await customerOf("wa_id", "15550100097"))!)).toEqual([]);
+  });
+
+  it("closes the drafts sent before a STOP without an inquiry, in either delivery order; a text after it still counts", async () => {
+    await ingest(
+      textEnvelope({ id: "wamid.P1", from: "15550100098", name: "Test Optout", body: "Need Kia Sorento 2020 diesel, budget 30000 USD", at: at("00:00") }),
+      textEnvelope({ id: "wamid.P2", from: "15550100098", body: "STOP", at: at("00:05") }),
+    );
+    // closed at once, inside the quiet period
+    clock = new Date(at("00:10"));
+    expect(await run()).toMatchObject({ consents: 1, inquiries: 0, drafts_closed: 1 });
+    clock = new Date(at("05:00"));
+    expect(await run()).toMatchObject({ inquiries: 0, drafts_closed: 0 });
+    expect(await count("crm_inquiries")).toBe(0);
+    expect(await count("crm_outbox")).toBe(0);
+    expect((await messages.getMessageByExternalId("whatsapp", "wamid.P1"))!).toMatchObject({ draft: false, inquiry_id: null });
+    // the STOP is delivered first, the earlier text after it: still no inquiry
+    await ingest(textEnvelope({ id: "wamid.P4", from: "15550100099", name: "Test Order", body: "STOP", at: at("10:05") }));
+    clock = new Date(at("10:06"));
+    await run();
+    await ingest(textEnvelope({ id: "wamid.P3", from: "15550100099", body: "Do you have Hyundai Porter 2 2019?", at: at("10:00") }));
+    clock = new Date(at("15:00"));
+    expect((await run()).inquiries).toBe(0);
+    // a request written after the opt-out is a new conversation the customer started
+    await ingest(textEnvelope({ id: "wamid.P5", from: "15550100099", body: "Sorry, I still need a Porter 2 2019", at: at("20:00") }));
+    clock = new Date(at("22:00"));
+    expect((await run()).inquiries).toBe(1);
+    const [inquiry] = await crm.listInquiries((await customerOf("wa_id", "15550100099"))!);
+    expect(inquiry!.text).toBe("Sorry, I still need a Porter 2 2019");
   });
 
   it("logs coexistence history with original times as handled; never an inquiry, a window or a draft", async () => {

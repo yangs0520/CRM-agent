@@ -117,7 +117,7 @@ METHOD 1~4 를 한 v6 릴리스의 벡터를 가진 property graph 로 표현합
 ## 차종 범위 · 검색 점수 기준 (요청 4·5, PRD §3 D13)
 
 - **차종 범위.** 문의의 차종(`MODEL_ALIASES` 정식 이름, 정확 일치 — 앞뒤 일부 일치는 크루즈~맥스크루즈 · CLS~LS 처럼 새므로 쓰지 않음) · 제조사 · 차급이 범위입니다. 차급은 C 코드로 읽습니다: SUV = `BT_SUV_*`, 세단 = 크기 등급(해치백 포함), 경차 = `BT_LIGHT`, 화물 = `VK_TRUCK` · `BT_TRUCK` · `BC_VAN`, 승합 = `VK_VAN` 또는 화물이 아닌 `BT_RV`, 쿠페 = `BT_SPORT`. X2 `filters.scope` 로 보내고, X3 결과마다 CRM 이 다시 확인합니다. lot 차급은 X3 `facts.c`, 없으면 X5 576 벡터의 C 원핫 자리, 둘 다 없으면 범위 밖입니다. 범위 밖 차량은 완화 결과를 포함해 어디에도 추천하지 않습니다(`MODEL_SCOPE`). 완화는 범위 안에서 연식(±1 더) · 주행 · 가격 허용 오차(2배) · 색상만 넓히고, 대체 차종(투싼↔스포티지 등)은 더하지 않습니다. 별칭 표가 모르는 차종 이름은 `MODEL_UNRESOLVED` — 자동 추천·발송 없이 영업 담당자에게 넘깁니다.
-- **검색 점수 기준.** CRM 최종 점수나 RRF 가 아니라 X3 유사도(`search_score`)에 겁니다: 점수 ≥ 절대 기준이고 ≥ 상대 기준 × 같은 문의의 범위 안 1위 점수인 차량만 남고, 나머지는 `BELOW_THRESHOLD` 입니다. 기준은 임베더 지문별(`score_thresholds`)이고, 운영 지문은 보정 전(절대 기준 없음, 상대 0.55)으로 시작합니다. 시험 T 지문은 0.40 · 0.55(대체 T 파일럿 값)입니다. 관리 화면에서 활성 지문(가장 최근 검색의 지문)의 값을 범위 검사 · 이력과 함께 바꿉니다. 차급만 말한 문의("SUV 아무거나")도 같은 규칙이고 추천 근거에 "class-only request" 가 붙습니다 — 이런 문의는 점수가 낮아 자주 비워집니다.
+- **검색 점수 기준.** CRM 최종 점수나 RRF 가 아니라 X3 유사도(T 코사인 `block_cos.T`, 없으면 `score`)에 겁니다: 유사도 ≥ 절대 기준이고 ≥ 상대 기준 × 같은 문의의 범위 안 1위 유사도인 차량만 남고, 나머지는 `BELOW_THRESHOLD` 입니다. 색상 · 옵션 선호가 섞인 `score` 를 쓰지 않으므로 선호를 말해도 기준이 움직이지 않습니다(시험 화면은 둘이 다르면 "점수 (T 유사도)"로 보입니다). 기준은 임베더 지문별(`score_thresholds`)이고, 운영 지문은 보정 전(절대 기준 없음, 상대 0.55)으로 시작합니다. 시험 T 지문은 0.40 · 0.55(대체 T 파일럿 값)입니다. 관리 화면에서 활성 지문(가장 최근 검색의 지문)의 값을 범위 검사 · 이력과 함께 바꿉니다. 차급만 말한 문의("SUV 아무거나")도 같은 규칙이고 추천 근거에 "class-only request" 가 붙습니다 — 이런 문의는 점수가 낮아 자주 비워집니다.
 - **운영 지문의 기준**은 실제 사이드카 · X3 와 gold 세트로 `crm eval-search` · 방법론 §10.4 절차로 정합니다(PRD Q27).
 - **남는 차량이 없으면** 아무것도 보내지 않고 영업 담당자에게 넘깁니다(FR-6.4): `NO_RESULTS`(범위 안 결과 없음) · `BELOW_THRESHOLD` · `NO_MATCH`(조건에 맞는 차량 없음, 완화 결과는 내부 확인용) · `MODEL_UNRESOLVED`.
 
@@ -215,7 +215,7 @@ npm run build && npm run trial-page     # → packages/agent/dist/crm-trial.html
 | `WA_WEBHOOK_MAX_BYTES` | 웹훅 | 3.5 MiB | 본문 상한(Meta: 최대 3 MB) |
 | `CRM_WA_INGEST_DATABASE_URL` | 웹훅 | `CRM_DATABASE_URL` | `crm_wa_inbox` 에 쓰기(INSERT · id 조회 · 시퀀스)만 가진 DB 역할(`crm_wa_ingest`) |
 | `CRM_DATABASE_URL` | worker | (필수) | CRM DB |
-| `WA_INBOX_RETENTION_DAYS` | worker | 30 | 처리한 웹훅 원문 보관 기간 |
+| `WA_INBOX_RETENTION_DAYS` | worker | 30 | 웹훅 원문 보관 기간 — 처리한 행, 그리고 멈춘 행도(지운 건수를 로그에) |
 | `WA_SEND_ENABLED` | worker | false | 이 버전은 받기만 — true 면 시작하지 않음 |
 | `WA_ACCESS_TOKEN(_FILE)` · `WA_GRAPH_API_VERSION`(v26.0) · `WA_GRAPH_BASE_URL` | worker | — | 발송기용으로 예약, 이 버전은 읽지 않음. 액세스 토큰은 웹훅 프로세스에 주지 않음 |
 
@@ -230,7 +230,7 @@ node packages/agent/dist/cli.js wa-worker                                 # 5초
 ```
 
 - **웹훅** — GET 구독 확인, POST 는 `application/json` → 크기 상한(선언 · 누적) → 받은 원본 바이트로 서명 확인(고정 시간 비교, 교체 중 이전 시크릿) → JSON → WABA · 번호 확인 → `crm_wa_inbox` 한 줄 → 200. DB 오류는 503(Meta 가 7일 동안 다시 보냄). 로그에는 본문 · 질의 문자열 · 번호 · 이름이 없습니다.
-- **worker** — 수신함을 임대로 가져가 고객을 찾거나 등록하고(wa_id · BSUID, 둘이 다른 고객이면 합치지 않고 확인 대상으로), 메시지 로그에 넣고(wamid 로 한 번만), 분류하고, 24시간 창을 갱신합니다(고객이 보낸 모든 메시지, echo · 이력 제외). 같은 고객의 글은 90초(최대 10분) 모아 차량 조건이 있으면 문의 1건 + outbox(`inquiry_id` 만)로 만듭니다. 수신 거부 키워드는 `crm_consents` 에 남고, 7일 1시간보다 오래된 이벤트는 기록만 합니다.
+- **worker** — 수신함을 임대로 가져가 고객을 찾거나 등록하고(wa_id · BSUID, 둘이 다른 고객이면 합치지 않고 확인 대상으로), 메시지 로그에 넣고(wamid 로 한 번만), 분류하고, 24시간 창을 갱신합니다(고객이 보낸 모든 메시지, echo · 이력 제외). 같은 고객의 글은 90초(최대 10분) 모아 차량 조건이 있으면 문의 1건 + outbox(`inquiry_id` 만)로 만듭니다. 수신 거부 키워드는 `crm_consents` 에 남고, 웹훅이 받은 시각으로 7일 1시간보다 오래된 이벤트는 기록만 합니다(수신 거부는 오래돼도 기록). 수신 거부 전에 보낸 글은 문의가 되지 않고, 문의 뒤 수신 거부한 고객에게는 발송 계획을 만들지 않으며(`OPTED_OUT`), 승인 대기 중 수신 거부하면 승인할 수 없습니다. 시각이 잘못된 메시지는 그 메시지만 건너뜁니다.
 - **과거 대화** — 공존 `history` 웹훅과 WhatsApp "대화 내보내기" 파일(`crm messages import-export --file chat.txt --me "<G9 표시 이름>"`, Android · iOS · 여러 로캘)은 원래 시각 · 처리 완료로 기록하고 문의 · 창을 만들지 않습니다. 다시 가져와도 두 번 넣지 않습니다.
 
 ### 메시지 로그 화면

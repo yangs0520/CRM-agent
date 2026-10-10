@@ -141,9 +141,12 @@ export function readColors(low: string): { colors?: ColorWish[]; colors_excluded
     if (COLOR_MUST_AFTER.test(tail) || COLOR_MUST_BEFORE.test(head)) must = true;
     for (const h of g.hits) wanted.push({ group: h.canon as ColorGroup, need: "prefer", term: low.slice(h.start, h.end) });
   });
+  // a group both wanted and excluded ("blue only, not red": both chromatic) keeps the wish: four groups
+  // cannot tell the two hues apart, and excluding the group would remove the colour asked for
+  for (const w of wanted) excluded.delete(w.group);
   // "only" makes the wanted groups the allowed set: all of them become a filter (any of)
   const colors = wanted
-    .filter((w, i) => !excluded.has(w.group) && wanted.findIndex((x) => x.group === w.group) === i)
+    .filter((w, i) => wanted.findIndex((x) => x.group === w.group) === i)
     .map((w) => ({ ...w, need: must ? ("must" as const) : w.need }));
   return { ...(colors.length ? { colors } : {}), ...(excluded.size ? { colors_excluded: [...excluded] } : {}) };
 }
@@ -342,9 +345,9 @@ const ACCIDENT_RULES: readonly AccidentRule[] = [
   },
 ];
 
-/** "침수 없는", "무침수", "no flood", "flood-free", "не утопленник": the codebook preference 침수 이력 없음. */
+/** "침수 없는", "무침수", "침수차 제외 / 안됩니다", "no flood", "flood-free", "не утопленник": the codebook preference 침수 이력 없음. */
 const FLOOD_FREE_RE =
-  /침수\s*(?:이력|흔적)?\s*(?:없는|없음|없고|無|x(?![a-z]))|무침수|비침수|(?<![a-z])(?:no\s+flood(?:ing|ed)?(?:\s+(?:damage|history))?|flood[\s-]*free|never\s+flooded)(?![a-z])|не\s+утоплен\p{L}*|без\s+(?:утопления|затопления|подтопления)/u;
+  /침수\s*(?:이력|흔적)?\s*(?:없는|없음|없고|無|x(?![a-z]))|침수\s*(?:차량|차)?\s*(?:은|는|도)?\s*(?:제외|안\s*(?:됨|돼|되|됩)|불가|사절)|무침수|비침수|(?<![a-z])(?:no\s+flood(?:ing|ed)?(?:\s+(?:damage|history))?|flood[\s-]*free|never\s+flooded)(?![a-z])|не\s+утоплен\p{L}*|без\s+(?:утопления|затопления|подтопления)/u;
 
 /** Strict to permissive, for "the strictest wins": a smaller panel count is stricter within a policy. */
 const STRICTNESS: Readonly<Record<AccidentPolicy, number>> = {

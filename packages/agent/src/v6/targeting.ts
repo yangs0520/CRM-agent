@@ -74,9 +74,9 @@ export type ExcludedReason = NotOfferedReason | "CONSTRAINTS" | "REQUIREMENTS" |
  * Why a customer goes to the sales queue instead of a dispatch plan. The empty-result reasons follow
  * FR-6.4: NO_RESULTS (no hit inside the model scope), BELOW_THRESHOLD (no in-scope hit reached the
  * search-score threshold), NO_MATCH (in-scope hits, none offerable within the conditions - relaxed
- * alternatives stay internal).
+ * alternatives stay internal). OPTED_OUT: the inquirer withdrew all consent after asking (crm_consents).
  */
-export type SalesReason = QueueReason | "LANGUAGE" | "MODEL_UNRESOLVED" | "NO_RESULTS" | "BELOW_THRESHOLD" | "NO_MATCH";
+export type SalesReason = QueueReason | "LANGUAGE" | "MODEL_UNRESOLVED" | "NO_RESULTS" | "BELOW_THRESHOLD" | "NO_MATCH" | "OPTED_OUT";
 
 export interface DispatchPlan {
   dispatch_id: string;
@@ -106,7 +106,10 @@ export interface InquiryScope extends ModelScope {
   class_only: boolean;
 }
 
-/** The search-score gate of one request (R5): keep a hit only with search_score ≥ cut. */
+/**
+ * The search-score gate of one request (R5): keep a hit only with its similarity (gateScore) ≥ cut. `top` and
+ * `cut` are on that similarity.
+ */
 export interface ThresholdApplied {
   /** Embedder fingerprint of the release the query T came from; the gate is calibrated per fingerprint. */
   fingerprint: string;
@@ -115,10 +118,22 @@ export interface ThresholdApplied {
   /** null = not calibrated for this fingerprint (보정 전). */
   abs: number | null;
   rel: number;
-  /** Top search_score among the in-scope hits; null without any. */
+  /** Top similarity (gateScore) among the in-scope hits; null without any. */
   top: number | null;
   /** max(abs, rel × top); null without in-scope hits (-Infinity when neither floor is set). */
   cut: number | null;
+}
+
+/**
+ * The similarity the threshold reads (R5, quality-methodology §10): the T cosine of the X3 hit (block_cos.T),
+ * or its score when the reply has no T. Under the `search` profile the score blends in the soft colour and
+ * option scores (requirements.ts blendScore), which would move the calibrated floor with every preference
+ * the customer names (0.40 acts as about 0.36 with a colour wish and no colour data); the thresholds were
+ * calibrated on T alone.
+ */
+export function gateScore(r: { score: number; block_cos?: Readonly<Record<string, number>> }): number {
+  const t = r.block_cos?.["T"];
+  return typeof t === "number" && Number.isFinite(t) ? t : r.score;
 }
 
 export interface TargetingResult {
@@ -154,6 +169,25 @@ export interface TargetingContext {
   lotBoost: Readonly<Record<string, number>>;
   /** customer_id -> time of their latest inquiry (last inbound message). */
   lastInbound: ReadonlyMap<string, string>;
+  /** customer_id -> their current consent withdrawal (crm_consents); none = no withdrawal on record. */
+  optedOut?: ReadonlyMap<string, ConsentWithdrawal>;
+}
+
+/** A customer's newest withdrawal: "all" (no message at all) or "marketing" (no offer they did not ask for). */
+export interface ConsentWithdrawal {
+  scope: "all" | "marketing";
+  at: string;
+}
+
+/**
+ * Whether a withdrawal stops a plan for this recipient: the inquirer only by an "all" withdrawal made after the
+ * inquiry (a request written after a STOP is a conversation the customer started again); a similar customer,
+ * who did not ask, by any withdrawal. Checked when the plan is made and again when it is approved.
+ */
+export function consentBlocks(w: ConsentWithdrawal | null | undefined, recipientId: string, inquiry: Pick<Inquiry, "customer_id" | "created_at">): boolean {
+  if (!w) return false;
+  if (recipientId !== inquiry.customer_id) return true;
+  return w.scope === "all" && Date.parse(w.at) >= Date.parse(inquiry.created_at);
 }
 
 export interface TargetingDeps {
@@ -245,7 +279,8 @@ export function modelScope(q: Pick<Inquiry, "models" | "makes" | "body_types" | 
   for (const b of q.body_types) {
     const name = b.trim().toLowerCase();
     if (!name) continue;
-    const k = BODY_CLASSES[name];
+    // own keys only: a parsed body type is free text ("constructor", "__proto__")
+    const k = Object.hasOwn(BODY_CLASSES, name) ? BODY_CLASSES[name] : undefined;
     if (k) classes.add(k);
     else unresolved.push(name);
   }
@@ -394,7 +429,7 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
     const facts: LotFacts | undefined = codes ? { ...r.facts, c: Object.fromEntries(Object.entries(codes).map(([k, v]) => [k, [...v]])) } : r.facts;
     return { r, lot, classes, facts, in_scope: inScope(scope, r.listing, classes) };
   });
-  const inScopeScores = judged.filter((j) => j.in_scope).map((j) => j.r.score);
+  const inScopeScores = judged.filter((j) => j.in_scope).map((j) => gateScore(j.r));
   const gate = scoreThresholdFor(cfg, release.embedder_fingerprint);
   const top = inScopeScores.length ? Math.max(...inScopeScores) : null;
   const threshold: ThresholdApplied = {
@@ -424,7 +459,7 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
       excluded.push({ lot_key: r.lot_key, reason: "MODEL_SCOPE" });
       continue;
     }
-    if (threshold.cut === null || r.score < threshold.cut) {
+    if (threshold.cut === null || gateScore(r) < threshold.cut) {
       excluded.push({ lot_key: r.lot_key, reason: "BELOW_THRESHOLD" });
       continue;
     }
@@ -535,7 +570,7 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
   if (cfg.broadcast_to_cluster && cluster) {
     const qv = tOnly(t!);
     const similar = cluster.member_ids
-      .filter((id) => id !== inquiry.customer_id)
+      .filter((id) => id !== inquiry.customer_id && !consentBlocks(ctx.optedOut?.get(id), id, inquiry))
       .map((id) => ({ id, p: ctx.profiles.get(id) }))
       .filter((x) => x.p?.preference)
       .map((x) => ({ id: x.id, s: blockCos(qv, x.p!.preference!, "T") }))
@@ -555,6 +590,10 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
   const vehiclesById = new Map(vehicles.map((v) => [v.vehicle_id, v]));
   const lotRefs = picks.map((p) => ({ vehicle_id: p.lot_key }));
   for (const id of recipients) {
+    if (consentBlocks(ctx.optedOut?.get(id), id, inquiry)) {
+      result.queued_for_sales.push({ customer_id: id, reason: "OPTED_OUT" });
+      continue;
+    }
     const who = ctx.customers.get(id);
     const d = channelDecision(who, lastInbound(id), now, cfg);
     if (!d.eligible || !who) {

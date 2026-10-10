@@ -85,7 +85,7 @@ tr.detail td { background:var(--bg); }
 details { margin-top:10px; }
 summary { cursor:pointer; color:var(--muted); }
 #notes ul { margin:4px 0; }
-.chip.lc { background:none; border:1px solid var(--c, var(--line)); color:var(--c, var(--text)); }
+.chip.lc { background:none; border:1px solid var(--c, var(--line)); color:var(--c, var(--text)); white-space:nowrap; }
 .c-inq { --c:#2557d6; } .c-file { --c:#7a3fc4; } .c-doc { --c:#0f7b72; } .c-fund { --c:#b05a00; } .c-other { --c:var(--muted); }
 @media (prefers-color-scheme: dark) { .c-inq { --c:#7aa2ff; } .c-file { --c:#c09cff; } .c-doc { --c:#5fd3c4; } .c-fund { --c:#ffb066; } }
 .msgtext { white-space:pre-wrap; overflow-wrap:anywhere; margin:10px 0; padding:8px 10px; border:1px solid var(--line); border-radius:10px; background:var(--bg); }

@@ -8,7 +8,7 @@
 import type { SearchResponse } from "@crm/contracts";
 import type { NotOfferedReason } from "../lot-price.js";
 import { accidentPolicyKo, type Conditions } from "../v6/requirements.js";
-import type { ExcludedReason, SalesReason, TargetingResult } from "../v6/targeting.js";
+import { gateScore, type ExcludedReason, type SalesReason, type TargetingResult } from "../v6/targeting.js";
 
 export type HitDecision =
   | { kind: "pick"; pick: number; relaxed: boolean }
@@ -34,13 +34,21 @@ export const QUEUE_LABELS: Readonly<Record<SalesReason, string>> = {
   NO_RESULTS: "요청 차종 범위 안의 검색 결과 없음 → 영업 담당자 (FR-6.4)",
   BELOW_THRESHOLD: "검색 점수 기준을 넘는 차량 없음 → 영업 담당자 (FR-6.4)",
   NO_MATCH: "조건에 맞는 차량 없음 → 영업 담당자 (FR-6.4)",
+  OPTED_OUT: "문의 뒤 수신 거부 → 보내지 않음, 영업 담당자 확인",
 };
 
 export interface SearchHitRow {
   rank: number;
   lot_key: string;
   score: number;
+  /** The similarity the threshold reads (targeting gateScore); differs from `score` when colour / option scores are blended in. */
+  gate: number;
   decision: HitDecision;
+}
+
+/** A hit's score, with the thresholded T similarity beside it when the two differ. */
+export function hitScoreText(x: Pick<SearchHitRow, "score" | "gate">, fmt: (n: number) => string): string {
+  return Math.abs(x.score - x.gate) > 5e-4 ? `${fmt(x.score)} (T ${fmt(x.gate)})` : fmt(x.score);
 }
 
 export function searchHitRows(hits: SearchResponse["results"], r: Pick<TargetingResult, "lots" | "excluded" | "relaxed">): SearchHitRow[] {
@@ -51,7 +59,7 @@ export function searchHitRows(hits: SearchResponse["results"], r: Pick<Targeting
     const reason = excluded.get(h.lot_key);
     // a relaxed pick can also be listed as excluded by the constraints; the pick wins
     const decision: HitDecision = pick !== undefined ? { kind: "pick", pick, relaxed: r.relaxed } : reason !== undefined ? { kind: "excluded", reason } : { kind: "below_top" };
-    return { rank: h.rank, lot_key: h.lot_key, score: h.score, decision };
+    return { rank: h.rank, lot_key: h.lot_key, score: h.score, gate: gateScore(h), decision };
   });
 }
 
@@ -92,7 +100,7 @@ export function conditionsText(c: Conditions): string {
 }
 
 export function thresholdText(t: TargetingResult["threshold"], fmt: (x: number) => string): string {
-  const abs = t.abs === null ? "절대 기준 보정 전" : `≥ ${fmt(t.abs)}`;
+  const abs = t.abs === null ? "T 유사도 · 절대 기준 보정 전" : `T 유사도 ≥ ${fmt(t.abs)}`;
   const top = t.top === null ? "범위 안 결과 없음" : `범위 안 1위 ${fmt(t.top)} × ${fmt(t.rel)}`;
   return `${abs} · ${top}${t.cut !== null && Number.isFinite(t.cut) ? ` → 기준 ${fmt(t.cut)}` : ""} (${t.scope === "fingerprint" ? "이 임베더 지문의 값" : "기본값"})`;
 }

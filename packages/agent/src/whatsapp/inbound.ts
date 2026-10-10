@@ -14,14 +14,16 @@
  * - echo (coexistence, staff wrote from the phone app): logged as direction "echo"; never the window;
  * - history (coexistence onboarding): logged with the original time, source "history", already
  *   handled; never the window, never an inquiry.
- * Events older than 7 days + 1 hour (Meta's retry horizon) are recorded as stale and not applied;
- * events more than 5 minutes in the future are flagged.
+ * Events older than 7 days + 1 hour (Meta's retry horizon) when the webhook stored them are recorded as
+ * stale and not applied - except a consent withdrawal, which counts however late it comes; events more
+ * than 5 minutes in the future are flagged. A message whose timestamp is no time is skipped as malformed.
  *
  * Inquiries (§7.4): a customer's live texts wait in a draft until 90 s pass without a new one, or
  * 10 min after the first. The joined text (original, CRM DB only) goes through the inquiry parser
  * (rules, or Claude on a redacted copy when enabled); a draft with an inquiry label - or with only
  * greetings / unknown texts - whose parse names vehicle constraints becomes an inquiry, written in one
- * transaction with its claim-check outbox message (crm.inquiry, inquiry_id only; PRD X1).
+ * transaction with its claim-check outbox message (crm.inquiry, inquiry_id only; PRD X1). Draft texts
+ * sent before the customer withdrew all consent ("… Sorento", then STOP) are closed without an inquiry.
  *
  * Logs carry ids and counts only.
  */
@@ -201,7 +203,7 @@ export class WhatsAppInbound {
       for (const row of rows) {
         report.inbox_rows += 1;
         try {
-          const counts = await this.processRaw(row.raw);
+          const counts = await this.processRaw(row.raw, row.received_at);
           await this.messages.finishInbox(row.id, counts);
           for (const k of Object.keys(counts) as Array<keyof InboundCounts>) report[k] += counts[k];
           this.log(`wa-worker inbox=${row.id} ${fmt(counts)}`);
@@ -220,9 +222,16 @@ export class WhatsAppInbound {
     return report;
   }
 
-  /** Apply one webhook body; returns counts (also stored on the inbox row). */
-  async processRaw(raw: Buffer): Promise<InboundCounts> {
+  /**
+   * Apply one webhook body; returns counts (also stored on the inbox row). Event ages are measured from
+   * `receivedAt`, when the webhook stored the body (the worker's clock if that is earlier), so a body the
+   * worker reaches late - after an outage, or a parked row retried - is judged as when it arrived.
+   */
+  async processRaw(raw: Buffer, receivedAt?: string): Promise<InboundCounts> {
     const counts = zero();
+    const now = this.now().getTime();
+    const got = receivedAt ? Date.parse(receivedAt) : Number.NaN;
+    const ref = Number.isFinite(got) ? Math.min(got, now) : now;
     let body: unknown;
     try {
       body = JSON.parse(raw.toString("utf8"));
@@ -243,13 +252,13 @@ export class WhatsAppInbound {
         switch (change.field) {
           case "messages": {
             const contacts = each(v["contacts"], WaContact, counts);
-            for (const m of each(v["messages"], WaMessage, counts)) await this.userMessage(m, contacts, counts);
-            for (const s of each(v["statuses"], WaStatus, counts)) await this.status(s, counts);
+            for (const m of each(v["messages"], WaMessage, counts)) await this.userMessage(m, contacts, ref, counts);
+            for (const s of each(v["statuses"], WaStatus, counts)) await this.status(s, ref, counts);
             if (Array.isArray(v["errors"])) counts.errors += v["errors"].length;
             break;
           }
           case "smb_message_echoes":
-            for (const m of each(v["message_echoes"], WaMessage, counts)) await this.echo(m, counts);
+            for (const m of each(v["message_echoes"], WaMessage, counts)) await this.echo(m, ref, counts);
             break;
           case "history":
             // read by hand down to the message, so one malformed message never drops its chunk (WaHistoryChunk documents the shape)
@@ -272,13 +281,25 @@ export class WhatsAppInbound {
     return counts;
   }
 
-  private ageSeconds(at: string): number {
-    return (this.now().getTime() - Date.parse(at)) / 1000;
+  /** Seconds between the event time and `ref` (when the body was received). */
+  private ageSeconds(at: string, ref: number): number {
+    return (ref - Date.parse(at)) / 1000;
   }
 
-  private async userMessage(m: WaMessage, contacts: WaContact[], counts: InboundCounts): Promise<void> {
-    const at = waTime(m.timestamp);
-    const age = this.ageSeconds(at);
+  /** The event time, or null (counted as malformed) when the timestamp is no time - one message, never its delivery. */
+  private timeOf(ts: WaMessage["timestamp"], counts: InboundCounts): string | null {
+    try {
+      return waTime(ts);
+    } catch {
+      counts.malformed += 1;
+      return null;
+    }
+  }
+
+  private async userMessage(m: WaMessage, contacts: WaContact[], ref: number, counts: InboundCounts): Promise<void> {
+    const at = this.timeOf(m.timestamp, counts);
+    if (!at) return;
+    const age = this.ageSeconds(at, ref);
     const stale = age > this.o.staleSeconds;
     const future = -age > this.o.futureSeconds;
     const contact =
@@ -314,7 +335,8 @@ export class WhatsAppInbound {
         },
         classify: c.classify,
         classified,
-        consents: !stale,
+        // a withdrawal counts however late it comes (history keeps old opt-outs too)
+        consents: true,
         recordedBy: "wa-worker",
       });
       if (!r.id) {
@@ -324,25 +346,26 @@ export class WhatsAppInbound {
       counts.messages += 1;
       if (customer?.created) counts.customers_created += 1;
       if (customer?.conflict) counts.identity_conflicts += 1;
-      if (stale) {
-        counts.stale += 1;
-        return;
-      }
-      if (future) counts.future += 1;
       counts.consents += r.revoked;
-      if (!customer) return;
-      // any live user message opens or refreshes the window (a call does too, but the CRM does not see calls)
-      if (c.type !== "system") {
-        const now = this.now().toISOString();
-        await this.messages.touchWindow(customer.customer_id, Date.parse(at) > Date.parse(now) ? now : at, party.profile_name ?? null, tx);
-      }
-      const consent = consentFromPayload(c.payload);
-      if (consent) {
+      // our buttons: a withdrawal always, a grant only while the event is fresh
+      const consent = customer ? consentFromPayload(c.payload) : null;
+      if (customer && consent && (consent.status === "revoked" || !stale)) {
         const added = await this.messages.addConsent(
           { customer_id: customer.customer_id, channel: "whatsapp", ...consent, method: "wa_button", evidence: r.id, recorded_by: "wa-worker", at },
           tx,
         );
         if (added) counts.consents += 1;
+      }
+      if (stale) {
+        counts.stale += 1;
+        return;
+      }
+      if (future) counts.future += 1;
+      if (!customer) return;
+      // any live user message opens or refreshes the window (a call does too, but the CRM does not see calls)
+      if (c.type !== "system") {
+        const now = this.now().toISOString();
+        await this.messages.touchWindow(customer.customer_id, Date.parse(at) > Date.parse(now) ? now : at, party.profile_name ?? null, tx);
       }
       // number change / BSUID rotation: the new key joins the same customer (whatsapp-design flag 3)
       if (m.type === "system" && m.system) {
@@ -353,9 +376,10 @@ export class WhatsAppInbound {
     });
   }
 
-  private async status(s: WaStatus, counts: InboundCounts): Promise<void> {
-    const at = waTime(s.timestamp);
-    const stale = this.ageSeconds(at) > this.o.staleSeconds;
+  private async status(s: WaStatus, ref: number, counts: InboundCounts): Promise<void> {
+    const at = this.timeOf(s.timestamp, counts);
+    if (!at) return;
+    const stale = this.ageSeconds(at, ref) > this.o.staleSeconds;
     // error codes and titles only: `message` and error_data.details can echo numbers; no recipient id
     const data = {
       ...(s.errors?.length ? { errors: s.errors.map((e) => ({ code: e.code, title: e.title ?? null })) } : {}),
@@ -378,9 +402,10 @@ export class WhatsAppInbound {
   }
 
   /** Staff wrote from the WhatsApp Business app (coexistence): logged, never the window. */
-  private async echo(m: WaMessage, counts: InboundCounts): Promise<void> {
-    const at = waTime(m.timestamp);
-    const stale = this.ageSeconds(at) > this.o.staleSeconds;
+  private async echo(m: WaMessage, ref: number, counts: InboundCounts): Promise<void> {
+    const at = this.timeOf(m.timestamp, counts);
+    if (!at) return;
+    const stale = this.ageSeconds(at, ref) > this.o.staleSeconds;
     const c = contentOf(m);
     await this.db.transaction(async (tx) => {
       const customer = await resolveWaCustomer(tx, this.crm, this.messages, { wa_id: m.to ?? null, bsuid: m.to_user_id ?? null }, { at, evidence: m.id, create: true });
@@ -412,7 +437,8 @@ export class WhatsAppInbound {
       return;
     }
     const m = parsed.data;
-    const at = waTime(m.timestamp);
+    const at = this.timeOf(m.timestamp, counts);
+    if (!at) return;
     const business = waDigits(businessNumber);
     const fromBusiness = !!business && waDigits(m.from) === business;
     const c = contentOf(m);
@@ -477,7 +503,16 @@ export class WhatsAppInbound {
     let inquiries = 0;
     let closed = 0;
     for (const customerId of await this.messages.draftCustomers()) {
-      const rows = await this.db.transaction((tx) => this.messages.draftMessages(customerId, tx));
+      const drafts = await this.db.transaction((tx) => this.messages.draftMessages(customerId, tx));
+      // texts sent up to the customer's newest withdrawal of all consent are no request any more
+      const revoked = await this.messages.revokedAllAt(customerId, "whatsapp");
+      const withdrawn = revoked ? drafts.filter((m) => Date.parse(m.sent_at) <= Date.parse(revoked)).map((m) => m.message_id) : [];
+      if (withdrawn.length) {
+        await this.db.transaction((tx) => this.messages.closeDraft(withdrawn, null, tx));
+        closed += 1;
+        this.log(`wa-worker draft customer=${customerId} closed after opt-out messages=${withdrawn.length}`);
+      }
+      const rows = drafts.filter((m) => !withdrawn.includes(m.message_id));
       // an older group is always ready: the next group started more than `debounce` after its last text
       for (const group of groupDrafts(rows, this.o.debounceSeconds, this.o.draftMaxSeconds)) {
         const first = Date.parse(group[0]!.sent_at);
@@ -566,6 +601,9 @@ export async function runWorkerLoop(inbound: WhatsAppInbound, opts: { intervalSe
     if (Date.now() - lastPurge > 3600_000) {
       const purged = await inbound.messages.purgeInbox(opts.retentionDays);
       if (purged) log(`wa-worker purged inbox rows=${purged}`);
+      // parked rows are never processed; past the retention they go too, with a line for a person to follow up
+      const expired = await inbound.messages.expireParkedInbox(opts.retentionDays);
+      if (expired) log(`wa-worker expired parked inbox rows=${expired} (never processed)`);
       lastPurge = Date.now();
     }
     await new Promise<void>((resolve) => {

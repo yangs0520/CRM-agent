@@ -18,7 +18,7 @@ import { STANDIN_FINGERPRINT } from "../trial/standin.js";
 import type { TrialWorld } from "../trial/world-core.js";
 import { lotClasses, lotCodes, listingModel } from "../v6/lots.js";
 import type { SearchClient } from "../v6/ports.js";
-import { target, type TargetingContext } from "../v6/targeting.js";
+import { gateScore, target, type TargetingContext } from "../v6/targeting.js";
 import { gradedLot, hasScope, lotInScope, prepareIntent, requestType, silverGrade, type EvalSetLine, type GradedLot, type RequestType } from "./grades.js";
 import {
   gateOutcome,
@@ -249,7 +249,7 @@ export async function runEvalSearch(world: TrialWorld, set: readonly EvalSetLine
         const reason = reasonOf.get(h.lot_key);
         return reason !== "MODEL_SCOPE" && reason !== "MODEL_UNRESOLVED";
       })
-      .map(({ h, g }) => ({ score: h.score, positive: g.grade >= RELEVANT_GRADE, uncertain: g.uncertain }));
+      .map(({ h, g }) => ({ score: gateScore(h), positive: g.grade >= RELEVANT_GRADE, uncertain: g.uncertain }));
     const gate: GateInquiry = { top: result.threshold.top, hits: gateHits };
 
     // picks: relaxed alternatives stay internal unless dispatch_relaxed (FR-6.4)

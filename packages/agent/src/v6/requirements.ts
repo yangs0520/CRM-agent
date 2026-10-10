@@ -72,7 +72,10 @@ export interface ConditionEncoding {
  * one is also in options_required). Codes and raw values only - AUTO AUCTION ANALYSIS builds slot values.
  */
 export function encodeConditions(c: Conditions): ConditionEncoding {
-  const wanted = (c.colors ?? []).filter((w) => !(c.colors_excluded ?? []).includes(w.group));
+  const wanted = c.colors ?? [];
+  // a group both wanted and excluded keeps the wish, as the rule parser reads it (conditions.ts readColors): the
+  // Claude parser may send both, and excluding the group would remove the colour asked for
+  const excluded = (c.colors_excluded ?? []).filter((g) => !wanted.some((w) => w.group === g));
   const mustColors = wanted.filter((w) => w.need === "must").map((w) => w.group);
   const a = c.accident;
   const accident: AccidentFilter | null =
@@ -90,7 +93,7 @@ export function encodeConditions(c: Conditions): ConditionEncoding {
       ...(mustColors.length ? { color4: { any_of: [...new Set(mustColors)], on_unknown: "review" as const } } : {}),
       ...(accident ? { accident } : {}),
     },
-    exclude_color4: [...new Set(c.colors_excluded ?? [])],
+    exclude_color4: [...new Set(excluded)],
     buyer_preferences: [...(a && POLICY_PREFERENCE[a.policy] ? [POLICY_PREFERENCE[a.policy]!] : []), ...(a?.flood_free ? [FLOOD_PREFERENCE] : [])],
     c_block: wanted.length
       ? { fields: { color4: [...new Set(wanted.map((w) => w.group))] }, source: { color4: wanted.map((w) => w.term).join(", ") }, unknown_credit: UNKNOWN_CREDIT }

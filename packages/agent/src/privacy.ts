@@ -62,6 +62,27 @@ const PHONE_CIS = new RegExp(
   String.raw`(?<![${D},.])[78]${SEP}?(?:\(${D}{3}\)|${D}{3})${SEP}?${D}{3}${SEP}?${D}{2}${SEP}?${D}{2}(?!${D})`,
   "gu",
 );
+/**
+ * Messenger contacts: a profile link (t.me/…, instagram.com/…, wa.me/…), an "@handle" (ASCII, with a
+ * letter; e-mail addresses are gone by then), or a handle after a messenger label - with a colon, or
+ * without one when it has a dot, an underscore or a digit ("insta: ivan.petrov", "telegram ivan_p77").
+ * Short labels (tg, ig) are left out: TG and IG are also Grandeur generations.
+ */
+const HANDLE_LINK = new RegExp(
+  String.raw`(?<![\p{L}\p{N}.])(?:${ci("https://")}|${ci("http://")})?(?:${ci("www.")})?(?:${["t.me", "telegram.me", "wa.me", "instagram.com", "instagr.am", "facebook.com", "fb.com", "m.me", "vk.com", "tiktok.com"].map(ci).join("|")})\/[^\s,;!?)\]]+`,
+  "gu",
+);
+const HANDLE_TOKEN = String.raw`(?=[0-9_.]*[A-Za-z])[A-Za-z0-9_](?:[A-Za-z0-9_.]*[A-Za-z0-9_])?`;
+const HANDLE_AT = new RegExp(String.raw`(?<![\p{L}\p{N}_.@])@${HANDLE_TOKEN}`, "gu");
+const HANDLE_LABELS = [
+  ...["telegram", "instagram", "insta", "facebook", "tiktok", "skype", "wechat", "snapchat"].map(ci),
+  ...["телеграмм", "телеграм", "телега", "инстаграм", "инста"].map(ciCyrillic),
+].join("|");
+const HANDLE_LABELLED = new RegExp(
+  String.raw`(?<label>(?<!${W})(?:${HANDLE_LABELS})(?!${W}))(?:${S}*[:：]${S}*${HANDLE_TOKEN}|${S}+(?=[A-Za-z0-9_]*(?:[0-9_]|\.[A-Za-z0-9_]))${HANDLE_TOKEN})`,
+  "gu",
+);
+
 /** One Hangul name (2-5 syllables) or up to three capitalised Latin words - case-sensitive on purpose. */
 const NAME_VALUE = String.raw`(?:[가-힣]{2,5}|[A-Z][A-Za-z.'\-]*(?:[ \t]+[A-Z][A-Za-z.'\-]*){0,2})`;
 const OWNER_LABELLED = new RegExp(String.raw`(?<label>소유자|차주|명의자|성명|${word("owner")})${S}*[:：]${S}*${NAME_VALUE}`, "gu");
@@ -99,6 +120,9 @@ export function redactPii(text: string): Redaction {
   s = sub("phone", PHONE_INTL, () => "[PHONE]", s);
   s = sub("phone", PHONE_KR, () => "[PHONE]", s);
   s = sub("phone", PHONE_CIS, () => "[PHONE]", s);
+  s = sub("handle", HANDLE_LINK, () => "[HANDLE]", s);
+  s = sub("handle", HANDLE_AT, () => "[HANDLE]", s);
+  s = sub("handle", HANDLE_LABELLED, (_m, g) => `${g.label}: [HANDLE]`, s);
   s = sub("name", OWNER_LABELLED, (_m, g) => `${g.label}: [NAME]`, s);
   s = sub("name", NAME_LABELLED, (_m, g) => `${g.pre}${g.label}: [NAME]`, s);
   return { text: s, counts };

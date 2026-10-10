@@ -186,4 +186,15 @@ describe("labelling redaction", () => {
       "[NAME] here: [PHONE], [PHONE], [EMAIL]. Kia 2019 for 15,000 USD",
     );
   });
+
+  it("finds name words with the endings and prefixes their script attaches, and messenger handles", () => {
+    expect(redactForLabeling("안녕하세요 김철수입니다. 쏘렌토 사진 보내주세요", ["김철수"])).toBe("안녕하세요 [NAME]입니다. 쏘렌토 사진 보내주세요");
+    expect(redactForLabeling("김철수예요, 연락 주세요", ["김철수"])).toBe("[NAME]예요, 연락 주세요");
+    expect(redactForLabeling("Это Иван. Передайте Ивану фото, Марию тоже спросите", ["Иван Петров", "Мария"])).toBe("Это [NAME]. Передайте [NAME] фото, [NAME] тоже спросите");
+    expect(redactForLabeling("مرحبا أنا محمد وأخي ومحمد", ["محمد"])).toBe("مرحبا أنا [NAME] وأخي و[NAME]");
+    expect(redactForLabeling("Petrov's car", ["Ivan Petrov"])).toBe("[NAME]'s car");
+    expect(redactForLabeling("telegram @zelda_q77, insta: zelda.q.cars", [])).toBe("telegram [HANDLE], insta: [HANDLE]");
+    // a name word never matches inside another word's start
+    expect(redactForLabeling("Ivanhoe Motors, 이김철수", ["Ivan", "김철수"])).toBe("Ivanhoe Motors, 이김철수");
+  });
 });
