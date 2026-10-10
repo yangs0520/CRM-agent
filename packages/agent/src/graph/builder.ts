@@ -28,7 +28,8 @@ export interface GraphInput {
   purchases: readonly Purchase[];
   feedback: readonly FeedbackEvent[];
   searches: readonly TargetingResult[];
-  dispatches: ReadonlyArray<Partial<DispatchPlan> & { dispatch_id: string; channel: string; created_at: string }>;
+  /** Stored plans with their approval state (pending_approval | approved | rejected). */
+  dispatches: ReadonlyArray<Partial<Omit<DispatchPlan, "status">> & { dispatch_id: string; channel: string; created_at: string; status?: string }>;
   knn?: number;
   now: string;
 }
@@ -246,7 +247,9 @@ export function buildVectorGraph(input: GraphInput, cfgIn: Partial<AgentConfig> 
     g.addNode("Dispatch", d.dispatch_id, {
       dispatch_id: d.dispatch_id,
       inquiry_id: d.inquiry_id ?? undefined,
+      status: d.status ?? "pending_approval",
       channel: d.channel,
+      currency: d.currency ?? undefined,
       subject: d.subject ?? "",
       created_at: d.created_at,
       n_recipients: (d.recipient_ids ?? []).length,

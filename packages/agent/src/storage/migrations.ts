@@ -158,6 +158,22 @@ ALTER TABLE crm_feedback ADD COLUMN lot_key text;
 CREATE INDEX crm_feedback_lot ON crm_feedback (lot_key);
 `,
   },
+  {
+    version: "003_dispatch_approval",
+    sql: `
+-- PRD Q24: auction-lot information and photos go out only after a person approves the dispatch in the CRM.
+-- Rows written before this migration were enqueued at once, so they count as approved.
+ALTER TABLE crm_dispatches ADD COLUMN status text NOT NULL DEFAULT 'approved'
+  CHECK (status IN ('pending_approval', 'approved', 'rejected'));
+ALTER TABLE crm_dispatches ALTER COLUMN status SET DEFAULT 'pending_approval';
+ALTER TABLE crm_dispatches ADD COLUMN decided_by text;
+ALTER TABLE crm_dispatches ADD COLUMN decided_at timestamptz;
+ALTER TABLE crm_dispatches ADD COLUMN decision_note text;
+-- a decision needs its approver and time
+ALTER TABLE crm_dispatches ADD CONSTRAINT crm_dispatches_decided CHECK (status = 'pending_approval' OR (decided_by IS NOT NULL AND decided_at IS NOT NULL));
+CREATE INDEX crm_dispatches_pending ON crm_dispatches (created_at) WHERE status = 'pending_approval';
+`,
+  },
 ];
 
 /** Apply pending migrations; returns the versions applied now. */

@@ -5,7 +5,9 @@
  */
 import type { AgentConfig, Outcome } from "@crm/contracts";
 import { esc } from "../admin/page.js";
+import { SCHEMA_VERSION } from "../graph/schema.js";
 import { fmtFixed, fmtInt, fmtMoney } from "../money.js";
+import { quotePrice } from "../pricing.js";
 import type { NotOfferedReason } from "../lot-price.js";
 import type { FeedbackChanges, FeedbackReport } from "../v6/feedback.js";
 import type { AgentState } from "../v6/state.js";
@@ -345,12 +347,12 @@ ${similar ? `<div class="table-wrap"><table><thead><tr><th>차량</th><th>회사
 
 // ------------------------------------------------------------------ 문의 시험
 
-type CustomerRow = { customer: { customer_id: string; country: string | null; language: string; channel: string; tier: string | null }; inquiries: number; cluster_id: number | null };
+type CustomerRow = { customer: { customer_id: string; country: string | null; language: string; channel: string; tier: string | null; quote_currency: string | null }; inquiries: number; cluster_id: number | null };
 
 const customerOptions = (customers: readonly CustomerRow[]): Array<[string, string]> =>
-  customers.map((c) => [c.customer.customer_id, `${c.customer.customer_id} · ${c.customer.country ?? "?"} · ${c.customer.language} · ${c.customer.channel}`]);
+  customers.map((c) => [c.customer.customer_id, `${c.customer.customer_id} · ${c.customer.country ?? "?"} · ${c.customer.language} · ${c.customer.channel} · ${c.customer.quote_currency ?? "견적 통화: 문의 기준"}`]);
 
-export function inquiryBody(p: { csrf: string; customers: readonly CustomerRow[]; customerId?: string; text?: string; save?: boolean; run?: InquiryRun | null; filters?: Partial<Record<"applied_price_min_manwon" | "applied_price_max_manwon" | "year_min" | "year_max" | "mileage_max_km", number | null>> | null; byKey: ReadonlyMap<string, TrialLot> }): string {
+export function inquiryBody(p: { csrf: string; cfg?: AgentConfig; customers: readonly CustomerRow[]; customerId?: string; text?: string; save?: boolean; run?: InquiryRun | null; filters?: Partial<Record<"applied_price_min_manwon" | "applied_price_max_manwon" | "year_min" | "year_max" | "mileage_max_km", number | null>> | null; byKey: ReadonlyMap<string, TrialLot> }): string {
   const form = `<section class="card"><h2>문의 시험 (METHOD 3, 발송 안 함)</h2>
 ${p.customers.length ? "" : '<p class="warn">고객이 없습니다 — <a href="/customers">고객·매칭</a>에서 시험 고객을 먼저 추가하세요.</p>'}
 <form class="stack" method="post" action="/inquiry">
@@ -366,10 +368,14 @@ ${p.customers.length ? "" : '<p class="warn">고객이 없습니다 — <a href=
   if (!r) return form;
   const q = r.inquiry;
   const res = r.result;
+  const quoted = (krw: number): string => {
+    if (r.currency === "KRW" || !p.cfg) return won(krw);
+    return `${fmtMoney(quotePrice(krw, r.currency, p.cfg), r.currency)} (${won(krw)})`;
+  };
   const picks = res.lots
     .map((x, i) => {
       const l = p.byKey.get(x.lot_key);
-      return `<tr><td class="r">${i + 1}</td><td><a href="${esc(lotHref(x.lot_key))}">${esc(l?.name ?? x.label)}</a><div class="muted">${esc(l ? `${l.site} ${placeOf(l)} · ${l.year ?? ""} · ${km(l.km)} km · ${resultText(l)}` : x.lot_key)}</div></td><td class="r"><b>${esc(won(x.offer_price))}</b></td><td class="r">${num(x.search_score)}</td><td class="r">${num(x.profile_similarity)}</td><td class="r">${num(x.affinity_bonus)}</td><td class="r">${num(x.boost)}</td><td class="r">${num(x.score)}</td><td>${x.reasons.map((s) => `<span class="chip">${esc(s)}</span>`).join("")}</td></tr>`;
+      return `<tr><td class="r">${i + 1}</td><td><a href="${esc(lotHref(x.lot_key))}">${esc(l?.name ?? x.label)}</a><div class="muted">${esc(l ? `${l.site} ${placeOf(l)} · ${l.year ?? ""} · ${km(l.km)} km · ${resultText(l)}` : x.lot_key)}</div></td><td class="r"><b>${esc(quoted(x.offer_price))}</b></td><td class="r">${num(x.search_score)}</td><td class="r">${num(x.profile_similarity)}</td><td class="r">${num(x.affinity_bonus)}</td><td class="r">${num(x.boost)}</td><td class="r">${num(x.score)}</td><td>${x.reasons.map((s) => `<span class="chip">${esc(s)}</span>`).join("")}</td></tr>`;
     })
     .join("");
   const excluded = res.excluded
@@ -378,7 +384,7 @@ ${p.customers.length ? "" : '<p class="warn">고객이 없습니다 — <a href=
       return `<tr><td><a href="${esc(lotHref(x.lot_key))}">${esc(l?.name ?? x.lot_key)}</a></td><td>${esc(x.reason === "CONSTRAINTS" ? "조건 불일치 (예산·연식·주행·제조사·연료)" : REASON_LABELS[x.reason])}</td></tr>`;
     })
     .join("");
-  const routes = r.routes.map((x) => `<tr><td class="mono">${esc(x.customer_id)}</td><td>${esc(x.channel ?? "—")}</td><td>${esc(x.queued ? QUEUE_LABELS[x.queued] ?? x.queued : "채널로 보낼 대상 (시험이라 보내지 않음)")}</td></tr>`).join("");
+  const routes = r.routes.map((x) => `<tr><td class="mono">${esc(x.customer_id)}</td><td>${esc(x.channel ?? "—")}</td><td>${esc(x.currency ?? "—")}</td><td>${esc(x.queued ? QUEUE_LABELS[x.queued] ?? x.queued : "승인 대기 — CRM 에서 승인해야 보냄 (시험이라 저장·발송 안 함)")}</td></tr>`).join("");
   const f = p.filters ?? {};
   return `${form}
 <section class="card"><h2>읽은 조건</h2>
@@ -390,6 +396,7 @@ ${p.customers.length ? "" : '<p class="warn">고객이 없습니다 — <a href=
 <b>주행</b><span>${esc(q.mileage_max !== null ? `${fmtInt(q.mileage_max)} km 이하` : "—")}</span>
 <b>연료·차체·변속</b><span>${esc([...q.fuels, ...q.body_types, ...q.transmissions].join(", ") || "—")}</span>
 <b>언어</b><span>${esc(res.language)}${res.handoff ? " — 한국어·영어가 아니라 영업 담당자에게 넘김" : ""}</span>
+<b>견적 통화</b><span>${esc(r.currency === "KRW" ? "KRW (기본)" : `${r.currency} — 원화 제시 가격을 환산, 원화를 함께 표시`)}</span>
 <b>X2 필터</b><span>${esc(`적용 가격 ${f.applied_price_min_manwon != null ? `${fmtInt(Math.round(f.applied_price_min_manwon))}만` : ""} ~ ${f.applied_price_max_manwon != null ? `${fmtInt(Math.round(f.applied_price_max_manwon))}만` : ""} · 연식 ${f.year_min ?? ""} ~ ${f.year_max ?? ""} · 주행 ${f.mileage_max_km != null ? `${fmtInt(Math.round(f.mileage_max_km))} km 이하` : "—"}`)}</span>
 </div>
 ${res.warnings.length ? `<h3>버전 관측 (경고만)</h3><ul>${res.warnings.map((x) => `<li class="warn">${esc(x.code)} — ${esc(x.detail)}</li>`).join("")}</ul>` : ""}
@@ -399,8 +406,9 @@ ${picks ? `<div class="table-wrap"><table><thead><tr><th class="r">#</th><th>차
 ${excluded ? `<h3>제외한 검색 결과 ${res.excluded.length}대</h3><div class="table-wrap"><table><thead><tr><th>차량</th><th>이유</th></tr></thead><tbody>${excluded}</tbody></table></div>` : ""}
 </section>
 <section class="card"><h2>받는 사람 (미리보기 — 발송하지 않음)</h2>
-${routes ? `<div class="table-wrap"><table><thead><tr><th>고객</th><th>채널</th><th>처리</th></tr></thead><tbody>${routes}</tbody></table></div>` : '<p class="muted">없음</p>'}
-${r.preview ? `<h3>고객 메시지 미리보기 — 발송하지 않음 (이름 자리에 고객 ID)</h3><pre>${esc(r.preview.subject)}\n\n${esc(r.preview.body)}</pre><p class="muted">고객 메시지에는 제시 가격만 들어갑니다. 시작가·낙찰가·희망가·점수는 들어가지 않습니다.</p>` : ""}
+<p class="muted">경매 출품 차량 정보·사진은 CRM 관리 화면의 발송 승인에서 사람이 승인한 뒤에만 보냅니다(PRD Q24).</p>
+${routes ? `<div class="table-wrap"><table><thead><tr><th>고객</th><th>채널</th><th>견적 통화</th><th>처리</th></tr></thead><tbody>${routes}</tbody></table></div>` : '<p class="muted">없음</p>'}
+${r.preview ? `<h3>고객 메시지 미리보기 — 승인 전, 발송하지 않음 (이름 자리에 고객 ID)</h3><pre>${esc(r.preview.subject)}\n\n${esc(r.preview.body)}</pre><p class="muted">고객 메시지에는 제시 가격만 들어갑니다. 시작가·낙찰가·희망가·점수는 들어가지 않습니다.</p>` : ""}
 </section>`;
 }
 
@@ -417,7 +425,7 @@ export function customersBody(p: {
   const s = p.state;
   const channels = [...new Set([...p.cfg.channels, "email"])].map((c) => [c, p.cfg.channels.includes(c) ? c : `${c} (어댑터 없음)`] as const);
   const rows = p.customers
-    .map((c) => `<tr><td class="mono">${esc(c.customer.customer_id)}</td><td>${esc(c.customer.country ?? "—")}</td><td>${esc(c.customer.language)}</td><td>${esc(c.customer.channel)}</td><td>${esc(c.customer.tier ?? "—")}</td><td class="r">${c.inquiries}</td><td class="r">${esc(c.cluster_id ?? "—")}</td></tr>`)
+    .map((c) => `<tr><td class="mono">${esc(c.customer.customer_id)}</td><td>${esc(c.customer.country ?? "—")}</td><td>${esc(c.customer.language)}</td><td>${esc(c.customer.channel)}</td><td>${esc(c.customer.tier ?? "—")}</td><td>${esc(c.customer.quote_currency ?? "문의 기준")}</td><td class="r">${c.inquiries}</td><td class="r">${esc(c.cluster_id ?? "—")}</td></tr>`)
     .join("");
   const cc = s.customer_clusters
     .map((c) => {
@@ -444,6 +452,7 @@ export function customersBody(p: {
 <label>언어 ${select("language", [["en", "en"], ["ko", "ko"], ["ru", "ru"], ["ar", "ar"], ["es", "es"]], "en")}</label>
 <label>채널 ${select("channel", channels, "whatsapp")}</label>
 <label>등급<input name="tier" maxlength="24" placeholder="gold"></label>
+<label>견적 통화 ${select("quote_currency", [["", "문의 기준 (기본 KRW)"], ["KRW", "KRW"], ["USD", "USD"], ["EUR", "EUR"]], "")}</label>
 </div>
 <button type="submit">추가</button>
 </form>
@@ -457,7 +466,7 @@ export function customersBody(p: {
 </section>
 </div>
 <section class="card"><h2>고객 ${p.customers.length}명</h2>
-<div class="table-wrap"><table><thead><tr><th>고객 ID</th><th>국가</th><th>언어</th><th>채널</th><th>등급</th><th class="r">문의</th><th class="r">고객 군집</th></tr></thead><tbody>${rows || '<tr><td colspan="7" class="muted">없음</td></tr>'}</tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>고객 ID</th><th>국가</th><th>언어</th><th>채널</th><th>등급</th><th>견적 통화</th><th class="r">문의</th><th class="r">고객 군집</th></tr></thead><tbody>${rows || '<tr><td colspan="8" class="muted">없음</td></tr>'}</tbody></table></div>
 </section>
 <section class="card"><h2>고객 군집 ${s.customer_clusters.length}개</h2>
 ${cc ? `<div class="table-wrap"><table><thead><tr><th class="r">ID</th><th>요약</th><th class="r">인원</th><th>고객</th><th>잘 맞는 차량 군집</th></tr></thead><tbody>${cc}</tbody></table></div>` : '<p class="muted">프로파일링을 실행하세요</p>'}
@@ -575,7 +584,7 @@ export function graphBody(p: { stats: Record<string, unknown>; errors: string[];
     const rows = Object.entries((o ?? {}) as Record<string, number>).sort((a, b) => b[1] - a[1]);
     return rows.length ? `<table><thead><tr><th>${esc(head)}</th><th class="r">수</th></tr></thead><tbody>${rows.map(([k, n]) => `<tr><td class="mono">${esc(k)}</td><td class="r">${fmtInt(n)}</td></tr>`).join("")}</tbody></table>` : '<p class="muted">없음</p>';
   };
-  return `<section class="card"><h2>VECTOR GRAPH (스키마 v2.0.0)</h2>
+  return `<section class="card"><h2>VECTOR GRAPH (스키마 v${esc(SCHEMA_VERSION)})</h2>
 <form class="inline" method="get" action="/graph"><label>비슷한 차량 연결 k<input name="knn" type="number" min="0" max="20" value="${p.knn}"></label><button type="submit">다시 만들기</button></form>
 <p>노드 ${fmtInt(Number(p.stats.n_nodes ?? 0))}개 · 관계 ${fmtInt(Number(p.stats.n_edges ?? 0))}개 · 릴리스 <span class="mono">${esc(String(p.stats.release_id ?? "—"))}</span></p>
 <p class="${p.errors.length ? "err" : "ok"}">검증: ${p.errors.length ? `오류 ${p.errors.length}건` : "통과"}${p.warnings.length ? ` · 주의 ${p.warnings.length}건` : ""}</p>

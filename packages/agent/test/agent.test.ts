@@ -38,14 +38,23 @@ describe("CRMAgent on v6 inputs (PostgreSQL)", () => {
     expect(vectors.length).toBeGreaterThan(10);
     expect(await agent.repo.listCustomerVectors("vr-6.0.0-e2")).toEqual([]);
 
-    // inquiries processed, searches stored, dispatches with claim-check outbox messages
+    // inquiries processed, searches stored, dispatch plans waiting for approval - nothing enqueued yet (PRD Q24)
     expect((await agent.repo.listAllInquiries()).filter((q) => q.status === "new")).toEqual([]);
     expect((await agent.repo.listSearches()).length).toBe(6);
-    const dispatches = await agent.repo.listDispatches();
-    const outbox = await db.query<{ routing_key: string; payload: { dispatch_id: string } }>("SELECT routing_key, payload FROM crm_outbox ORDER BY id");
+    const dispatches = await agent.pendingDispatches();
     expect(dispatches.length).toBeGreaterThan(0);
-    expect(outbox.rows.length).toBe(dispatches.length);
+    expect(dispatches.every((d) => d.status === "pending_approval")).toBe(true);
+    expect((await db.query("SELECT 1 FROM crm_outbox")).rows).toEqual([]);
     expect(cycle.targeted.some((t) => t.queued > 0)).toBe(true); // e-mail customers / outside the window go to sales
+    // a person approves all but one; approval enqueues the claim-check message, rejection nothing
+    const [rejected, ...approved] = dispatches;
+    await agent.rejectDispatch(rejected!.dispatch_id, { by: "operator", note: "wrong lots" });
+    for (const d of approved) await agent.approveDispatch(d.dispatch_id, { by: "operator" });
+    await expect(agent.approveDispatch(rejected!.dispatch_id, { by: "operator" })).rejects.toThrow(/already rejected/);
+    await expect(agent.approveDispatch(dispatches[0]!.dispatch_id, { by: "  " })).rejects.toThrow(/approver/);
+    expect(await agent.pendingDispatches()).toEqual([]);
+    const outbox = await db.query<{ routing_key: string; payload: { dispatch_id: string } }>("SELECT routing_key, payload FROM crm_outbox ORDER BY id");
+    expect(outbox.rows.map((m) => m.payload.dispatch_id)).toEqual(approved.map((d) => d.dispatch_id));
     for (const m of outbox.rows) {
       expect(m.routing_key).toMatch(/^dispatch\./);
       expect(Object.keys(m.payload)).toEqual(["dispatch_id"]); // the body stays in the CRM database

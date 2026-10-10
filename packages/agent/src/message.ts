@@ -5,7 +5,7 @@
  */
 import type { AgentConfig, Customer, Inquiry, Vehicle } from "@crm/contracts";
 import { fmtKm, fmtMoney } from "./money.js";
-import { offerPrice } from "./pricing.js";
+import { offerPrice, quotePrice } from "./pricing.js";
 import { pyTitle } from "./pycase.js";
 
 export function renderMessage(
@@ -13,8 +13,15 @@ export function renderMessage(
   customer: Pick<Customer, "name" | "language">,
   picks: ReadonlyArray<{ vehicle_id: string }>,
   vehiclesById: ReadonlyMap<string, Vehicle>,
-  cfg: Pick<AgentConfig, "offer_markup" | "offer_price_round">,
+  cfg: Pick<AgentConfig, "offer_markup" | "offer_price_round"> & Partial<Pick<AgentConfig, "fx_rates" | "quote_price_round">>,
+  opts: { currency?: string } = {},
 ): { subject: string; body: string } {
+  // KRW is the base price; a USD / EUR quote shows the conversion with the KRW price beside it (PRD Q24)
+  const quote = (opts.currency ?? "KRW").toUpperCase();
+  const priceText = (amount: number, currency: string): string =>
+    quote === "KRW" || currency.toUpperCase() !== "KRW" || !cfg.fx_rates
+      ? fmtMoney(amount, currency)
+      : `${fmtMoney(quotePrice(amount, quote, { fx_rates: cfg.fx_rates, quote_price_round: cfg.quote_price_round ?? {} }), quote)} (${fmtMoney(amount, currency)})`;
   const ko = (customer.language || "en").toLowerCase().startsWith("ko");
   const lines: string[] = [];
   for (const [idx, sv] of picks.entries()) {
@@ -24,7 +31,7 @@ export function renderMessage(
     if (v.fuel) bits.push(v.fuel);
     if (v.transmission) bits.push(v.transmission);
     const price = offerPrice(v, cfg);
-    if (price !== null) bits.push((ko ? "가격 " : "price ") + fmtMoney(price, v.currency));
+    if (price !== null) bits.push((ko ? "가격 " : "price ") + priceText(price, v.currency));
     else bits.push(ko ? "가격 별도 안내" : "price on request"); // not an offer target; the search never picks such lots
     if (v.auction_house || v.lot_no) {
       let lot = [v.auction_house, v.lot_no ? `lot ${v.lot_no}` : null].filter(Boolean).join(" ");

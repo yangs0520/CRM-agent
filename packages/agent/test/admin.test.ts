@@ -2,7 +2,8 @@ import { request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { hostHeaderOk, isLoopback, makeAdminServer, startAdminServer } from "../src/admin/server.js";
-import { SettingsStore, type Db } from "../src/storage/index.js";
+import { CrmRepository, SettingsStore, type Db } from "../src/storage/index.js";
+import { DispatchApprovals } from "../src/v6/approvals.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 
 let db: Db;
@@ -15,7 +16,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   await resetTestDb(db);
   store = new SettingsStore(db, "postgresql://db.internal:5432/crm");
-  server = await startAdminServer(store, { port: 0 });
+  server = await startAdminServer(store, { port: 0, approvals: new DispatchApprovals(new CrmRepository(db), () => "2026-10-10T09:00:00.000Z") });
 });
 afterEach(async () => {
   await new Promise((r) => server.close(r));
@@ -79,6 +80,59 @@ describe("admin screen", () => {
 
     res = await call("GET", "/api/settings");
     expect(JSON.parse(res.text)).toMatchObject({ offer_markup: 1.3, min: 1, max: 3 });
+  });
+
+  it("sets the USD / EUR quote rates with an audit trail", async () => {
+    let res = await call("GET", "/");
+    expect(res.text).toContain("견적 통화 · 환율");
+    expect(res.text).toContain("1350.00 원");
+    const token = csrfOf(res.text);
+    expect((await call("POST", "/settings/fx-rate", form({ currency: "USD", rate: "1400" }))).status).toBe(403);
+    res = await call("POST", "/settings/fx-rate", form({ csrf: token, currency: "EUR", rate: "1,520.5", actor: "lee", note: "매매기준율" }));
+    expect([res.status, res.headers.location]).toEqual([303, "/?saved=1"]);
+    expect((await store.loadConfig()).fx_rates.EUR).toBe(1520.5);
+    for (const [cur, rate] of [["JPY", "9"], ["USD", "50"], ["USD", "abc"]]) {
+      res = await call("POST", "/settings/fx-rate", form({ csrf: token, currency: cur!, rate: rate! }));
+      expect(res.status, `${cur} ${rate}`).toBe(400);
+    }
+    const page = (await call("GET", "/?saved=1")).text;
+    expect(page).toContain("환율 EUR");
+    expect(page).toContain("1480.00 → <strong>1520.50</strong>");
+    // 2,000만원 applied × 1.25 = ₩2,500만 -> 25,000,000 / 1520.5 = 16,441.3 -> €16,450
+    expect(page).toContain("€16,450");
+    // the markup is unaffected and a saved config keeps the admin rates
+    expect((await store.loadConfig()).offer_markup).toBe(1.25);
+  });
+
+  it("approves or rejects dispatch plans before anything is enqueued", async () => {
+    const repo = new CrmRepository(db);
+    await repo.upsertCustomer({ customer_id: "C1", name: "Buyer", channel: "whatsapp" });
+    for (const id of ["D1", "D2"]) await repo.recordDispatch({ dispatch_id: id, inquiry_id: "Q1", channel: "whatsapp", created_at: "2026-10-10T08:00:00Z", subject: `[문의 Q1] ${id}`, body: "1. 2021 Kia Sorento · 가격 ₩3,988만", recipient_ids: ["C1"], lot_keys: ["kcar|R1|172|B|2001"], currency: "KRW" });
+    let res = await call("GET", "/");
+    expect(res.text).toContain("승인 대기 2건 보기");
+    res = await call("GET", "/approvals");
+    expect(res.status).toBe(200);
+    expect(res.text).toContain("승인 대기 2건");
+    expect(res.text).toContain("1. 2021 Kia Sorento");
+    const token = csrfOf(res.text);
+    expect((await call("POST", "/approvals/decide", form({ dispatch_id: "D1", decision: "approve", by: "kim" }))).status).toBe(403);
+    res = await call("POST", "/approvals/decide", form({ csrf: token, dispatch_id: "D1", decision: "approve", by: " " }));
+    expect(res.status).toBe(400);
+    expect(res.text).toContain("승인자 이름을 적어 주세요");
+    expect((await db.query("SELECT 1 FROM crm_outbox")).rows).toHaveLength(0);
+    res = await call("POST", "/approvals/decide", form({ csrf: token, dispatch_id: "D1", decision: "approve", by: "kim", note: "ok" }));
+    expect([res.status, res.headers.location]).toEqual([303, "/approvals?done=approved"]);
+    res = await call("POST", "/approvals/decide", form({ csrf: token, dispatch_id: "D2", decision: "reject", by: "kim" }));
+    expect(res.headers.location).toBe("/approvals?done=rejected");
+    res = await call("POST", "/approvals/decide", form({ csrf: token, dispatch_id: "D1", decision: "reject", by: "kim" }));
+    expect(res.status).toBe(400);
+    expect(res.text).toContain("already approved");
+    const outbox = await db.query<{ payload: unknown }>("SELECT payload FROM crm_outbox");
+    expect(outbox.rows.map((r) => r.payload)).toEqual([{ dispatch_id: "D1" }]);
+    const page = (await call("GET", "/approvals?done=approved")).text;
+    expect(page).toContain("승인 대기 0건");
+    expect(page).toContain("승인했습니다");
+    expect(page).toMatch(/D1<\/code><\/td><td>승인<\/td><td>kim/);
   });
 
   it("escapes operator input on the page", async () => {

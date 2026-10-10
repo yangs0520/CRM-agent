@@ -1,7 +1,7 @@
 /**
  * CRM records in PostgreSQL. Each row keeps the validated domain object (data jsonb);
- * typed columns serve lookups. Dispatches and their outbox messages are written in
- * one transaction (PRD §3 R3).
+ * typed columns serve lookups. A dispatch waits for a person's approval (PRD Q24); the
+ * approval and its outbox message are written in one transaction (PRD §3 R3).
  */
 import { Customer, FeedbackEvent, Inquiry, Purchase, Vehicle, type CustomerInput, type FeedbackEventInput, type InquiryInput, type PurchaseInput, type VehicleInput } from "@crm/contracts";
 import { TOTAL_DIM } from "@crm/encoding";
@@ -15,6 +15,22 @@ export interface DispatchRecord {
   channel: string;
   created_at: string;
   [k: string]: unknown;
+}
+
+export type DispatchStatus = "pending_approval" | "approved" | "rejected";
+
+/** A stored dispatch with its approval state. */
+export interface DispatchRow extends Record<string, unknown> {
+  dispatch_id: string;
+  status: DispatchStatus;
+  decided_by: string | null;
+  decided_at: string | null;
+  decision_note: string | null;
+}
+
+/** The dispatch is not waiting for a decision (already approved or rejected, or unknown). */
+export class DispatchStateError extends Error {
+  override name = "DispatchStateError";
 }
 
 export interface OutboxMessage {
@@ -154,9 +170,35 @@ export class CrmRepository {
     await this.db.query("UPDATE crm_lots SET status = $2, data = jsonb_set(data, '{status}', to_jsonb($2::text)), updated_at = now() WHERE vehicle_id = $1", [vehicleId, status]);
   }
 
-  async listDispatches(): Promise<Array<Record<string, unknown>>> {
-    const { rows } = await this.db.query<{ data: Record<string, unknown> }>("SELECT data FROM crm_dispatches ORDER BY created_at, dispatch_id");
-    return rows.map((r) => r.data);
+  async listDispatches(status?: DispatchStatus): Promise<DispatchRow[]> {
+    const { rows } = await this.db.query<{ data: Record<string, unknown>; status: DispatchStatus; decided_by: string | null; decided_at: Date | string | null; decision_note: string | null }>(
+      `SELECT data, status, decided_by, decided_at, decision_note FROM crm_dispatches
+        WHERE $1::text IS NULL OR status = $1 ORDER BY created_at, dispatch_id`,
+      [status ?? null],
+    );
+    return rows.map((r) => ({
+      ...r.data,
+      dispatch_id: String(r.data.dispatch_id),
+      status: r.status,
+      decided_by: r.decided_by,
+      decided_at: r.decided_at === null ? null : new Date(r.decided_at).toISOString(),
+      decision_note: r.decision_note,
+    }));
+  }
+
+  /**
+   * Approve or reject a pending dispatch. Approval enqueues its outbox message in the same
+   * transaction; nothing reaches the outbox without it (PRD Q24). The row lock serialises two
+   * operators deciding at once: the second gets DispatchStateError.
+   */
+  async decideDispatch(id: string, decision: "approved" | "rejected", who: { by: string; note?: string | null; at: string }, message?: OutboxMessage): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      const { rows } = await tx.query<{ status: DispatchStatus }>("SELECT status FROM crm_dispatches WHERE dispatch_id = $1 FOR UPDATE", [id]);
+      if (!rows[0]) throw new DispatchStateError(`dispatch ${id} not found`);
+      if (rows[0].status !== "pending_approval") throw new DispatchStateError(`dispatch ${id} is already ${rows[0].status}`);
+      await tx.query("UPDATE crm_dispatches SET status = $2, decided_by = $3, decided_at = $4, decision_note = $5 WHERE dispatch_id = $1", [id, decision, who.by, who.at, who.note ?? null]);
+      if (decision === "approved" && message) await this.enqueue(message, tx);
+    });
   }
 
   async saveSearch(s: { search_id: string; inquiry_id: string; customer_id: string; release_id: string; created_at: string }, q: Queryable = this.db): Promise<void> {
@@ -190,16 +232,13 @@ export class CrmRepository {
     return rows.map((r) => FeedbackEvent.parse(r.data));
   }
 
-  /** The dispatch and its outbox messages commit together or not at all. */
-  async recordDispatch(d: DispatchRecord, messages: OutboxMessage[] = []): Promise<void> {
-    await this.db.transaction(async (tx) => {
-      await tx.query(
-        `INSERT INTO crm_dispatches (dispatch_id, inquiry_id, channel, created_at, data) VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (dispatch_id) DO NOTHING`,
-        [d.dispatch_id, d.inquiry_id, d.channel, d.created_at, json(d)],
-      );
-      for (const m of messages) await this.enqueue(m, tx);
-    });
+  /** A planned dispatch, waiting for approval; nothing is enqueued until `decideDispatch` approves it. */
+  async recordDispatch(d: DispatchRecord, q: Queryable = this.db): Promise<void> {
+    await q.query(
+      `INSERT INTO crm_dispatches (dispatch_id, inquiry_id, channel, created_at, data, status) VALUES ($1, $2, $3, $4, $5, 'pending_approval')
+       ON CONFLICT (dispatch_id) DO NOTHING`,
+      [d.dispatch_id, d.inquiry_id, d.channel, d.created_at, json(d)],
+    );
   }
 
   async enqueue(m: OutboxMessage, q: Queryable = this.db): Promise<void> {

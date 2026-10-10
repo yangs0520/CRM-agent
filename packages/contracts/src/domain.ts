@@ -35,6 +35,8 @@ export const Customer = z.object({
   /** Preferred outbound channel: any MCP/MQ-capable communication object (PRD §3 D6). */
   channel: z.string().default("whatsapp"),
   language: z.string().default("en"),
+  /** Currency of this customer's quotes: KRW (base), USD or EUR (PRD Q24); null = from the inquiry, else KRW. */
+  quote_currency: z.enum(["KRW", "USD", "EUR"]).nullable().default(null),
   tier: z.string().nullable().default(null),
   created_at: isoDateTime.nullable().default(null),
   notes: z.string().nullable().default(null),

@@ -1,7 +1,7 @@
 /** Admin screen markup (ported from the earlier Python implementation). */
-import { OFFER_MARKUP_MAX, OFFER_MARKUP_MIN, type AgentConfig } from "@crm/contracts";
+import { FX_EDITABLE, FX_RATE_MAX, FX_RATE_MIN, OFFER_MARKUP_MAX, OFFER_MARKUP_MIN, type AgentConfig } from "@crm/contracts";
 import { fmtFixed, fmtInt, fmtMoney } from "../money.js";
-import { markUp } from "../pricing.js";
+import { markUp, quotePrice } from "../pricing.js";
 import type { AdminLogEntry } from "../storage/settings.js";
 
 const EXAMPLE_KRW = 20_000_000;
@@ -31,7 +31,7 @@ function ratio(value: unknown): string {
   return Number.isNaN(x) ? "-" : fmtFixed(x, 2);
 }
 
-const CSS = `
+export const ADMIN_CSS = `
 :root { --bg:#f6f7f9; --card:#ffffff; --text:#1d2330; --muted:#5d6675; --line:#dde1e7; --accent:#2557d6; --on-accent:#ffffff; --ok:#1d7a46; --err:#b42318; }
 @media (prefers-color-scheme: dark) {
   :root { --bg:#14171c; --card:#1d2129; --text:#e6e9ef; --muted:#9aa3b2; --line:#2e3440; --accent:#7aa2ff; --on-accent:#0b1020; --ok:#5fd394; --err:#ff8a7a; }
@@ -47,7 +47,7 @@ h2 { font-size:16px; margin:0 0 12px; }
 .now small { display:block; font-size:14px; font-weight:400; color:var(--muted); letter-spacing:0; }
 form { display:grid; gap:12px; margin-top:12px; }
 label { display:grid; gap:4px; font-weight:600; }
-input { font:inherit; padding:9px 10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--text); width:100%; }
+input, select { font:inherit; padding:9px 10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--text); width:100%; }
 input:focus { outline:2px solid var(--accent); outline-offset:1px; }
 .row { display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:12px; }
 button { font:inherit; font-weight:600; padding:10px 16px; border:0; border-radius:8px; background:var(--accent); color:var(--on-accent); cursor:pointer; justify-self:start; }
@@ -72,8 +72,14 @@ export interface PageInput {
   draft?: string | null;
   /** Form action (default /settings/offer-markup); the trial console mounts the page elsewhere. */
   action?: string;
+  /** FX form action (default /settings/fx-rate). */
+  fxAction?: string;
   back?: { href: string; label: string };
+  /** Link to the dispatch approval queue and how many plans wait there. */
+  approvals?: { href: string; pending: number } | null;
 }
+
+const SETTING_LABELS: Readonly<Record<string, string>> = { offer_markup: "가산 비율", "fx_rate.USD": "환율 USD", "fx_rate.EUR": "환율 EUR" };
 
 export function renderPage(p: PageInput): string {
   const markup = p.cfg.offer_markup;
@@ -85,14 +91,20 @@ export function renderPage(p: PageInput): string {
   }).join("\n");
   const logRows =
     p.log
-      .filter((e) => e.setting === "offer_markup")
+      .filter((e) => e.setting in SETTING_LABELS)
       .map(
         (e) =>
           `<tr><td class="nowrap">${esc(String(e.at ?? "").slice(0, 16).replace("T", " "))}</td>` +
+          `<td class="nowrap">${esc(SETTING_LABELS[e.setting])}</td>` +
           `<td class="nowrap">${ratio(e.old)} → <strong>${ratio(e.new)}</strong></td>` +
           `<td>${esc(e.actor || "-")}</td><td>${esc(e.note || "")}</td></tr>`,
       )
-      .join("\n") || '<tr><td colspan="4" class="muted">변경 이력이 없습니다</td></tr>';
+      .join("\n") || '<tr><td colspan="5" class="muted">변경 이력이 없습니다</td></tr>';
+  const fxRows = FX_EDITABLE.map((cur) => {
+    const rate = p.cfg.fx_rates[cur];
+    const quote = rate ? fmtMoney(quotePrice(markUp(EXAMPLE_KRW, "KRW", p.cfg), cur, p.cfg), cur) : "—";
+    return `<tr><td class="nowrap">${esc(cur)}</td><td class="nowrap">${rate ? `${esc(fmtFixed(rate, 2))} 원` : "—"}</td><td>${esc(quote)}</td></tr>`;
+  }).join("\n");
   let banner = "";
   if (p.message) banner = `<p class="banner ok" role="status">${esc(p.message)}</p>`;
   if (p.error) banner = `<p class="banner err" role="alert">${esc(p.error)}</p>`;
@@ -105,7 +117,7 @@ export function renderPage(p: PageInput): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CRM 관리 — 제시 가격</title>
-<style>${CSS}</style>
+<style>${ADMIN_CSS}</style>
 </head>
 <body>
 <main>
@@ -132,6 +144,35 @@ ${banner}
   </form>
   <p class="muted">기본값 1.25. 저장하면 다음 검색·전송부터 적용됩니다. 제시 가격은 원화 1만원 단위로 올립니다.</p>
 </section>
+${p.approvals ? `<section class="card" aria-labelledby="appr-h"><h2 id="appr-h">발송 승인</h2><p><a href="${esc(p.approvals.href)}">승인 대기 ${fmtInt(p.approvals.pending)}건 보기</a> — 경매 출품 차량 정보·사진은 CRM 에서 승인한 뒤에만 보냅니다.</p></section>` : ""}
+<section class="card" aria-labelledby="fx-h">
+  <h2 id="fx-h">견적 통화 · 환율</h2>
+  <p class="muted">제시 가격은 원화가 기본입니다. 고객이 USD · EUR 견적을 고르면(또는 그 통화로 문의하면) 원화 제시 가격을 아래 환율로 바꿔 ${esc(FX_EDITABLE.map((c) => `${c} ${fmtInt(p.cfg.quote_price_round[c] ?? 1)}`).join(" · "))} 단위로 올리고, 원화 가격을 함께 적습니다.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>통화</th><th>1 단위 = 원</th><th>예: ${esc(fmtMoney(EXAMPLE_KRW, "KRW"))} 적용 가격의 제시 가격</th></tr></thead>
+    <tbody>
+${fxRows}
+    </tbody>
+  </table></div>
+  <form method="post" action="${esc(p.fxAction ?? "/settings/fx-rate")}">
+    <input type="hidden" name="csrf" value="${esc(p.csrf)}">
+    <div class="row">
+      <label>통화
+        <select name="currency">${FX_EDITABLE.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("")}</select>
+      </label>
+      <label>1 단위 = 원 (${fmtInt(FX_RATE_MIN)} ~ ${fmtInt(FX_RATE_MAX)})
+        <input name="rate" type="number" inputmode="decimal" step="0.01" min="${FX_RATE_MIN}" max="${FX_RATE_MAX}" required>
+      </label>
+      <label>변경자
+        <input name="actor" maxlength="80" autocomplete="name">
+      </label>
+    </div>
+    <label>메모
+      <input name="note" maxlength="200" placeholder="환율 기준 (예: 2026-10-10 매매기준율)">
+    </label>
+    <button type="submit">환율 저장</button>
+  </form>
+</section>
 <section class="card" aria-labelledby="rules-h">
   <h2 id="rules-h">제시 가격 = 적용 가격 × 가산 비율</h2>
   <div class="table-wrap"><table>
@@ -146,7 +187,7 @@ ${rows}
 <section class="card" aria-labelledby="log-h">
   <h2 id="log-h">변경 이력</h2>
   <div class="table-wrap log"><table>
-    <thead><tr><th>시각 (UTC)</th><th>값</th><th>변경자</th><th>메모</th></tr></thead>
+    <thead><tr><th>시각 (UTC)</th><th>설정</th><th>값</th><th>변경자</th><th>메모</th></tr></thead>
     <tbody>
 ${logRows}
     </tbody>

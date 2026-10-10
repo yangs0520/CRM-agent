@@ -4,18 +4,20 @@
  *   inquiry --(PII-redacted text, embedder sidecar)--> query T (256)
  *   query T --X2 (filters: applied price = budget ÷ markup, year, mileage)--> AUTO AUCTION ANALYSIS
  *   X3 results --(offer price by lot state, constraints, profile / affinity / feedback rerank)--> picks
- *   picks --(channel policy)--> dispatch plans per channel (+ sales queue)
+ *   picks --(channel policy)--> dispatch plans per channel and quote currency (+ sales queue)
+ *   dispatch plans wait for a person's approval in the CRM before anything is sent (PRD Q24)
  *
  * Version differences in the reply are warnings only (§3 R4). Non-Korean/English
  * inquiries are searched but handed to sales (FR-2.20).
  */
 import { randomUUID } from "node:crypto";
-import { AAA_BASELINE, AAA_EMBEDDER_BASELINE, AgentConfig, SearchRequest, type Customer, type Inquiry, type SearchResponse, type Vehicle } from "@crm/contracts";
+import { AAA_BASELINE, AAA_EMBEDDER_BASELINE, AgentConfig, SearchRequest, type Customer, type Inquiry, type QuoteCurrency, type SearchResponse, type Vehicle } from "@crm/contracts";
 import { blockCos, encodeF32, isMissingChainNode, observeRelease, referenceScore, tOnly, WEIGHT_PROFILES, type EmbedderClient, type VersionWarning } from "@crm/encoding";
 import { checkConstraints } from "../constraints.js";
 import { offerPriceForLot, type NotOfferedReason } from "../lot-price.js";
 import { renderMessage } from "../message.js";
 import { convert } from "../money.js";
+import { quoteCurrency } from "../pricing.js";
 import { newId } from "../parser/rules.js";
 import { redactPii } from "../privacy.js";
 import { channelDecision, type QueueReason } from "./channels.js";
@@ -43,7 +45,11 @@ export interface DispatchPlan {
   dispatch_id: string;
   inquiry_id: string;
   customer_cluster_id: number | null;
+  /** Every plan starts waiting for approval; only an approved one reaches the outbox (PRD Q24). */
+  status: "pending_approval";
   channel: string;
+  /** Quote currency of the body: KRW base, or the USD / EUR conversion. */
+  currency: QuoteCurrency;
   recipient_ids: string[];
   lot_keys: string[];
   subject: string;
@@ -291,24 +297,31 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
     if (id !== inquiry.customer_id) return stored;
     return !stored || Date.parse(inquiry.created_at) > Date.parse(stored) ? inquiry.created_at : stored;
   };
-  const byChannel = new Map<string, string[]>();
+  // one plan per channel and quote currency (the inquirer's currency may come from the inquiry itself)
+  const groups = new Map<string, { channel: string; currency: QuoteCurrency; ids: string[] }>();
   for (const id of recipients) {
     const d = channelDecision(ctx.customers.get(id), lastInbound(id), now, cfg);
     if (!d.eligible) {
       result.queued_for_sales.push({ customer_id: id, reason: d.reason! });
       continue;
     }
-    byChannel.set(d.channel!, [...(byChannel.get(d.channel!) ?? []), id]);
+    const currency = quoteCurrency(ctx.customers.get(id), id === inquiry.customer_id ? inquiry : null);
+    const key = `${d.channel}\u0000${currency}`;
+    const g = groups.get(key) ?? { channel: d.channel!, currency, ids: [] };
+    g.ids.push(id);
+    groups.set(key, g);
   }
   const vehiclesById = new Map(vehicles.map((v) => [v.vehicle_id, v]));
   const originator = customer ?? { customer_id: inquiry.customer_id, name: inquiry.customer_id, language: "en" };
-  const { subject, body } = renderMessage(inquiry, originator, picks.map((p) => ({ vehicle_id: p.lot_key })), vehiclesById, cfg);
-  for (const [channel, ids] of byChannel) {
+  for (const { channel, currency, ids } of groups.values()) {
+    const { subject, body } = renderMessage(inquiry, originator, picks.map((p) => ({ vehicle_id: p.lot_key })), vehiclesById, cfg, { currency });
     result.dispatches.push({
       dispatch_id: newId("D"),
       inquiry_id: inquiry.inquiry_id,
       customer_cluster_id: ccId,
+      status: "pending_approval",
       channel,
+      currency,
       recipient_ids: ids,
       lot_keys: picks.map((p) => p.lot_key),
       subject,

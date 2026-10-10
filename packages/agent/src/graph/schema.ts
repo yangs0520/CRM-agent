@@ -12,7 +12,7 @@
  *             Search -RANKED-> Lot, Search -PRODUCED-> Dispatch -SENT_TO-> Customer
  *   METHOD 4  Customer -GAVE-> Feedback -ABOUT-> Lot, Feedback -RESPONDS_TO-> Dispatch
  */
-export const SCHEMA_VERSION = "2.0.0";
+export const SCHEMA_VERSION = "2.1.0";
 export const RELEASE_PROPERTY = "release_id";
 export const SIMILARITY = "cosine";
 
@@ -299,11 +299,13 @@ const NODES: NodeSpec[] = [
     label: "Dispatch",
     key: "dispatch_id",
     method: "METHOD_3",
-    description: "출력 정보 전송(채널별 하나). 본문은 CRM DB 에만 있고 outbox 메시지는 dispatch_id 만 싣습니다.",
+    description: "출력 정보 전송(채널·견적 통화별 하나). 사람이 CRM 에서 승인해야 outbox 에 들어갑니다(Q24). 본문은 CRM DB 에만 있고 outbox 메시지는 dispatch_id 만 싣습니다.",
     properties: [
       p("dispatch_id", "string", "", { req: true }),
       p("inquiry_id", "string"),
+      p("status", "string", "pending_approval | approved | rejected (승인 전에는 보내지 않음)", { req: true }),
       p("channel", "string", "", { req: true }),
+      p("currency", "string", "견적 통화: KRW(기본) · USD · EUR"),
       p("subject", "string", "", { req: true }),
       p("created_at", "datetime", "", { req: true }),
       p("n_recipients", "integer", "", { req: true }),

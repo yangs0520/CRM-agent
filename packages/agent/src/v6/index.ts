@@ -1,4 +1,5 @@
 export * from "./agent.js";
+export * from "./approvals.js";
 export * from "./channels.js";
 export * from "./clustering.js";
 export * from "./customer-block.js";

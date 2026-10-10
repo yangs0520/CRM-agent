@@ -38,7 +38,7 @@ export function makeTrialServer(con: TrialConsole, store: SettingsStore, opts: T
   }
   const csrf = randomBytes(24).toString("base64url");
   const w = con.world;
-  const settings = adminRoutes(store, csrf, { page: "/settings", api: "/settings/api", post: "/settings/offer-markup", back: { href: "/", label: "시험 콘솔" } });
+  const settings = adminRoutes(store, csrf, { page: "/settings", api: "/settings/api", post: "/settings/offer-markup", fx: "/settings/fx-rate", back: { href: "/", label: "시험 콘솔" } });
   const page = (res: ServerResponse, status: number, tab: string, body: string, banner?: { kind: "ok" | "err" | "warn"; text: string } | null) =>
     send(res, status, shell({ world: w, tab, title: TABS.find(([href]) => href === tab)?.[1] ?? "시험 콘솔", body, banner }));
   const doneBanner = (url: URL) => {
@@ -106,10 +106,10 @@ export function makeTrialServer(con: TrialConsole, store: SettingsStore, opts: T
       const run = await con.runInquiry(customerId, text, { save });
       const customer = await con.agent.repo.getCustomer(customerId);
       const request = buildSearchRequest(run.inquiry, customer ?? undefined, Float32Array.from(run.result.query_t), w.release, run.result.language, run.inquiry.created_at, await con.config());
-      page(res, 200, "/inquiry", inquiryBody({ csrf, customers: await con.customers(), customerId, text, save, run, filters: request.filters, byKey: w.byKey }), save ? { kind: "ok", text: "문의를 이 고객의 이력으로 시험 DB 에 저장했습니다 (발송 없음)" } : null);
+      page(res, 200, "/inquiry", inquiryBody({ csrf, cfg: await con.config(), customers: await con.customers(), customerId, text, save, run, filters: request.filters, byKey: w.byKey }), save ? { kind: "ok", text: "문의를 이 고객의 이력으로 시험 DB 에 저장했습니다 (발송 없음)" } : null);
     },
     "/customers/add": async (form, res) => {
-      const id = await con.addTestCustomer({ country: form.get("country") ?? "", language: form.get("language") ?? "en", channel: form.get("channel") ?? "whatsapp", tier: form.get("tier") ?? "" });
+      const id = await con.addTestCustomer({ country: form.get("country") ?? "", language: form.get("language") ?? "en", channel: form.get("channel") ?? "whatsapp", tier: form.get("tier") ?? "", quote_currency: form.get("quote_currency") ?? "" });
       send(res, 303, "", "text/plain; charset=utf-8", { Location: `/customers?done=added:${encodeURIComponent(id)}` });
     },
     "/actions/profile": async (_form, res) => {

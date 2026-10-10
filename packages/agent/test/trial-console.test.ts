@@ -121,6 +121,21 @@ describe("trial console - METHOD 1-4, Vector Book, graph", () => {
     expect([await count("crm_inquiries"), await count("crm_dispatches"), await count("crm_outbox")]).toEqual([1, 0, 0]);
   });
 
+  it("quotes in the customer's currency with the KRW base beside it, waiting for approval", async () => {
+    const csrf = csrfOf((await call("GET", "/customers")).text);
+    const id = await addCustomer(csrf, { quote_currency: "EUR" });
+    expect((await con.agent.repo.getCustomer(id))!.quote_currency).toBe("EUR");
+    const r = await call("POST", "/inquiry", form({ csrf, customer_id: id, text: "쏘렌토 디젤 2020년식 이상 예산 4000만원" }));
+    expect(r.text).toContain("€26,950 (₩3,988만)"); // 39,880,000 / 1480 = 26,945.9 -> 26,950
+    expect(r.text).toContain("승인 대기 — CRM 에서 승인해야 보냄");
+    const preview = /<pre>([\s\S]*?)<\/pre>/.exec(r.text)![1]!;
+    expect(preview).toContain("€26,950 (₩3,988만)");
+    const usd = await addCustomer(csrf, { quote_currency: "" });
+    const byInquiry = await call("POST", "/inquiry", form({ csrf, customer_id: usd, text: "Kia Sorento diesel 2021 budget $35,000" }));
+    expect(byInquiry.text).toContain("USD — 원화 제시 가격을 환산");
+    expect(byInquiry.text).toMatch(/\$[\d,]+0 \(₩[\d,]+만\)/);
+  });
+
   it("shows input errors back to the operator", async () => {
     const csrf = csrfOf((await call("GET", "/inquiry")).text);
     const unknown = await call("POST", "/inquiry", form({ csrf, customer_id: "C-NOPE", text: "쏘렌토" }));

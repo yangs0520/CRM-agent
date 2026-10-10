@@ -152,6 +152,12 @@
       "exclusiveMinimum": 0,
       "maximum": 9007199254740991
     },
+    "book_max_q_blocks": {
+      "default": 1000,
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
     "budget_tolerance": {
       "default": 0.1,
       "type": "number"
@@ -185,6 +191,20 @@
     "offer_price_round": {
       "default": {
         "KRW": 10000
+      },
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "number",
+        "exclusiveMinimum": 0
+      }
+    },
+    "quote_price_round": {
+      "default": {
+        "USD": 10,
+        "EUR": 10
       },
       "type": "object",
       "propertyNames": {

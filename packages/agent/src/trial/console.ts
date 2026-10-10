@@ -7,10 +7,11 @@
  * write goes to the trial's own PGlite database.
  */
 import { randomBytes } from "node:crypto";
-import { AgentConfig, Outcome, type AuctionResult, type Customer, type Inquiry, type Vehicle } from "@crm/contracts";
+import { AgentConfig, Outcome, QUOTE_CURRENCIES, type AuctionResult, type Customer, type Inquiry, type QuoteCurrency, type Vehicle } from "@crm/contracts";
 import { referenceScore, WEIGHT_PROFILES } from "@crm/encoding";
 import { offerPriceForLot, type NotOfferedReason } from "../lot-price.js";
 import { renderMessage } from "../message.js";
+import { quoteCurrency } from "../pricing.js";
 import { RuleBasedInquiryParser } from "../parser/rules.js";
 import type { CRMAgent } from "../v6/agent.js";
 import { lotToVehicle } from "../v6/lots.js";
@@ -75,7 +76,9 @@ export interface Overview {
 export interface RecipientRoute {
   customer_id: string;
   channel: string | null;
-  /** null = the channel adapter would send; otherwise why it goes to the sales queue. */
+  /** Quote currency of the planned message. */
+  currency: QuoteCurrency | null;
+  /** null = planned, waiting for approval in the CRM; otherwise why it goes to the sales queue. */
   queued: string | null;
 }
 
@@ -83,6 +86,8 @@ export interface InquiryRun {
   inquiry: Inquiry;
   result: TargetingResult;
   routes: RecipientRoute[];
+  /** Quote currency of the inquirer: the customer's choice, else the inquiry's USD / EUR, else KRW. */
+  currency: QuoteCurrency;
   preview: { subject: string; body: string } | null;
   vehicles: ReadonlyMap<string, Vehicle>;
 }
@@ -185,19 +190,19 @@ export class TrialConsole {
 
   // ---------------------------------------------------------------- customers (no contact fields leave here)
 
-  async customers(): Promise<Array<{ customer: Pick<Customer, "customer_id" | "country" | "language" | "channel" | "tier">; inquiries: number; cluster_id: number | null }>> {
+  async customers(): Promise<Array<{ customer: Pick<Customer, "customer_id" | "country" | "language" | "channel" | "tier" | "quote_currency">; inquiries: number; cluster_id: number | null }>> {
     const [customers, inquiries, state] = await Promise.all([this.agent.repo.listCustomers(), this.agent.repo.listAllInquiries(), this.agent.state()]);
     const n = new Map<string, number>();
     for (const q of inquiries) n.set(q.customer_id, (n.get(q.customer_id) ?? 0) + 1);
     return customers.map((c) => ({
-      customer: { customer_id: c.customer_id, country: c.country, language: c.language, channel: c.channel, tier: c.tier },
+      customer: { customer_id: c.customer_id, country: c.country, language: c.language, channel: c.channel, tier: c.tier, quote_currency: c.quote_currency },
       inquiries: n.get(c.customer_id) ?? 0,
       cluster_id: state.profiles[c.customer_id]?.cluster_id ?? null,
     }));
   }
 
   /** A trial customer without personal data (the id doubles as the name). */
-  async addTestCustomer(input: { country: string; language: string; channel: string; tier: string }): Promise<string> {
+  async addTestCustomer(input: { country: string; language: string; channel: string; tier: string; quote_currency?: string }): Promise<string> {
     const id = `T-${randomBytes(3).toString("hex").toUpperCase()}`;
     const clean = (s: string, max: number) => s.trim().slice(0, max) || null;
     await this.agent.repo.upsertCustomer({
@@ -207,6 +212,7 @@ export class TrialConsole {
       language: clean(input.language, 8)?.toLowerCase() ?? "en",
       channel: clean(input.channel, 24)?.toLowerCase() ?? "whatsapp",
       tier: clean(input.tier, 24),
+      quote_currency: (QUOTE_CURRENCIES as readonly string[]).includes(input.quote_currency ?? "") ? (input.quote_currency as QuoteCurrency) : null,
       created_at: this.now(),
     });
     return id;
@@ -231,14 +237,15 @@ export class TrialConsole {
     const cfg = await this.config();
     const customers = new Map((await this.agent.repo.listCustomers()).map((c) => [c.customer_id, c]));
     const routes: RecipientRoute[] = [
-      ...result.dispatches.flatMap((d) => d.recipient_ids.map((id) => ({ customer_id: id, channel: d.channel, queued: null }))),
-      ...result.queued_for_sales.map((q) => ({ customer_id: q.customer_id, channel: customers.get(q.customer_id)?.channel ?? null, queued: q.reason })),
+      ...result.dispatches.flatMap((d) => d.recipient_ids.map((id) => ({ customer_id: id, channel: d.channel, currency: d.currency, queued: null }))),
+      ...result.queued_for_sales.map((q) => ({ customer_id: q.customer_id, channel: customers.get(q.customer_id)?.channel ?? null, currency: null, queued: q.reason })),
     ];
     const vehicles = new Map(result.vehicles.map((v) => [v.vehicle_id, v]));
+    const currency = quoteCurrency(customer, inquiry);
     const preview = result.lots.length
-      ? renderMessage(inquiry, { name: customerId, language: customer.language }, result.lots.map((p) => ({ vehicle_id: p.lot_key })), vehicles, cfg)
+      ? renderMessage(inquiry, { name: customerId, language: customer.language }, result.lots.map((p) => ({ vehicle_id: p.lot_key })), vehicles, cfg, { currency })
       : null;
-    return { inquiry, result, routes, preview, vehicles };
+    return { inquiry, result, routes, currency, preview, vehicles };
   }
 
   // ---------------------------------------------------------------- METHOD 1 / 2 / 4

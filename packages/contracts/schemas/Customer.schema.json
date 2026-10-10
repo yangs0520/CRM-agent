@@ -44,6 +44,22 @@
       "default": "en",
       "type": "string"
     },
+    "quote_currency": {
+      "default": null,
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "KRW",
+            "USD",
+            "EUR"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "tier": {
       "default": null,
       "type": [

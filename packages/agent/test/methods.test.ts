@@ -159,6 +159,19 @@ describe("METHOD 3 - targeting through X2/X3", () => {
     expect(r.queued_for_sales.every((x) => x.reason === "CHANNEL_NOT_REGISTERED" || x.reason === "OUTSIDE_WINDOW")).toBe(true);
   });
 
+  it("plans dispatches waiting for approval, per channel and quote currency", async () => {
+    const { w, ctx } = await ctxFor();
+    const usd = await target(inquiry({ text: "Kia Sorento 2019 budget $30000", makes: ["kia"], models: ["sorento"], budget_max: 30_000, currency: "USD" }), ctx, { search: w.search, embedder: w.embedder }, NOW, cfg);
+    expect(usd.dispatches.length).toBeGreaterThan(0);
+    expect(usd.dispatches.every((d) => d.status === "pending_approval")).toBe(true);
+    const own = usd.dispatches.find((d) => d.recipient_ids.includes("C002"))!;
+    expect(own.currency).toBe("USD");
+    expect(own.body).toMatch(/price \$[\d,]+0 \(₩[\d,]+만\)/); // USD rounded up to 10, KRW base beside it
+    const krw = await target(inquiry({ text: "Kia Sorento 2019", makes: ["kia"], models: ["sorento"] }), ctx, { search: w.search, embedder: w.embedder }, NOW, cfg);
+    expect(krw.dispatches.find((d) => d.recipient_ids.includes("C002"))!.currency).toBe("KRW");
+    expect(krw.dispatches.flatMap((d) => d.body.match(/\$/g) ?? [])).toEqual([]);
+  });
+
   it("queues customers outside the 24h window and hands other languages to sales", async () => {
     const { w, ctx } = await ctxFor({ lastInbound: new Map([["C002", "2026-10-01T00:00:00Z"]]) });
     // an inquiry from 2026-10-08 targeted on 10-10: its customer last wrote more than 24 h ago
@@ -230,5 +243,20 @@ describe("METHOD 4 - feedback", () => {
     const r = needsRecluster(state, "vr-6.0.0-e2");
     expect(r.needed).toBe(true);
     expect(r.reasons[0]).toMatch(/release changed/);
+  });
+});
+
+describe("customer quotes in KRW, USD or EUR (PRD Q24)", () => {
+  it("converts the KRW offer price and rounds it up to 10", async () => {
+    const { quoteCurrency, quotePrice } = await import("../src/pricing.js");
+    const cfg = AgentConfig.parse({});
+    expect(quotePrice(39_880_000, "KRW", cfg)).toBe(39_880_000);
+    expect(quotePrice(39_880_000, "USD", cfg)).toBe(29_550); // 29,540.7 -> 29,550
+    expect(quotePrice(39_880_000, "EUR", cfg)).toBe(26_950); // 26,945.9 -> 26,950
+    expect(() => quotePrice(1, "GBP", cfg)).toThrow(/no FX rate/);
+    expect(quoteCurrency({ quote_currency: "EUR" }, { currency: "USD" })).toBe("EUR");
+    expect(quoteCurrency({ quote_currency: null }, { currency: "usd" })).toBe("USD");
+    expect(quoteCurrency({ quote_currency: null }, { currency: "JPY" })).toBe("KRW");
+    expect(quoteCurrency(null, null)).toBe("KRW");
   });
 });

@@ -1,4 +1,4 @@
-# VECTOR GRAPH schema v2.0.0
+# VECTOR GRAPH schema v2.1.0
 
 > 자동 생성 문서입니다. 정의는 `packages/agent/src/graph/schema.ts`, 재생성은 `npm run graph-schema`.
 
@@ -288,13 +288,15 @@ METHOD 3 실행 1회 (X2 → X3). t_embedding = X2 로 보낸 질의 T.
 
 *METHOD 3 · TARGETING & SEARCHING* · key `dispatch_id`
 
-출력 정보 전송(채널별 하나). 본문은 CRM DB 에만 있고 outbox 메시지는 dispatch_id 만 싣습니다.
+출력 정보 전송(채널·견적 통화별 하나). 사람이 CRM 에서 승인해야 outbox 에 들어갑니다(Q24). 본문은 CRM DB 에만 있고 outbox 메시지는 dispatch_id 만 싣습니다.
 
 | 속성 | 타입 | 플래그 | 설명 |
 | --- | --- | --- | --- |
 | `dispatch_id` | string | 필수 |  |
 | `inquiry_id` | string |  |  |
+| `status` | string | 필수 | pending_approval | approved | rejected (승인 전에는 보내지 않음) |
 | `channel` | string | 필수 |  |
+| `currency` | string |  | 견적 통화: KRW(기본) · USD · EUR |
 | `subject` | string | 필수 |  |
 | `created_at` | datetime | 필수 |  |
 | `n_recipients` | integer | 필수 |  |

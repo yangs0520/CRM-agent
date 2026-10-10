@@ -17,6 +17,7 @@ export function fmtMoney(amount: number | null | undefined, currency = "KRW"): s
     return `₩${fmtInt(amount)}`;
   }
   if (cur === "USD") return `$${fmtInt(amount)}`;
+  if (cur === "EUR") return `€${fmtInt(amount)}`;
   return `${fmtInt(amount)} ${currency}`;
 }
 

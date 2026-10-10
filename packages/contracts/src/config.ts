@@ -9,7 +9,15 @@ export const OFFER_MARKUP_MIN = 1.0;
 export const OFFER_MARKUP_MAX = 3.0;
 
 /** Settings owned by the admin screen; agents read them from storage before pricing. */
-export const ADMIN_SETTINGS = ["offer_markup"] as const;
+export const ADMIN_SETTINGS = ["offer_markup", "fx_rates"] as const;
+
+/** Customer quotes: KRW is the base; USD and EUR are conversions (PRD Q24, §3 D11). */
+export const QUOTE_CURRENCIES = ["KRW", "USD", "EUR"] as const;
+export type QuoteCurrency = (typeof QUOTE_CURRENCIES)[number];
+/** Admin-editable FX rates (KRW per 1 unit) and their sanity range. */
+export const FX_EDITABLE = ["USD", "EUR"] as const;
+export const FX_RATE_MIN = 100;
+export const FX_RATE_MAX = 10_000;
 
 export const AgentConfig = z.object({
   // METHOD 1 - profiling and customer clusters (PRD §3 R6)
@@ -58,6 +66,8 @@ export const AgentConfig = z.object({
   offer_markup: z.number().min(OFFER_MARKUP_MIN).max(OFFER_MARKUP_MAX).default(1.25),
   /** Round the offer price up to this unit per currency. */
   offer_price_round: z.record(z.string(), z.number().positive()).default({ KRW: 10_000 }),
+  /** Round a USD / EUR conversion of a KRW offer price up to this unit (PRD Q24). */
+  quote_price_round: z.record(z.string(), z.number().positive()).default({ USD: 10, EUR: 10 }),
   currency: z.string().default("KRW"),
   /** Units of KRW per 1 unit of currency (inquiry budgets are converted to the vehicle currency). */
   fx_rates: z

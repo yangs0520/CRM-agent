@@ -1,5 +1,5 @@
 {
-  "version": "2.0.0",
+  "version": "2.1.0",
   "release_property": "release_id",
   "similarity": "cosine",
   "nodes": [
@@ -1032,7 +1032,7 @@
       "label": "Dispatch",
       "key": "dispatch_id",
       "method": "METHOD_3",
-      "description": "출력 정보 전송(채널별 하나). 본문은 CRM DB 에만 있고 outbox 메시지는 dispatch_id 만 싣습니다.",
+      "description": "출력 정보 전송(채널·견적 통화별 하나). 사람이 CRM 에서 승인해야 outbox 에 들어갑니다(Q24). 본문은 CRM DB 에만 있고 outbox 메시지는 dispatch_id 만 싣습니다.",
       "properties": [
         {
           "name": "dispatch_id",
@@ -1051,12 +1051,28 @@
           "description": ""
         },
         {
+          "name": "status",
+          "type": "string",
+          "required": true,
+          "indexed": false,
+          "learned": false,
+          "description": "pending_approval | approved | rejected (승인 전에는 보내지 않음)"
+        },
+        {
           "name": "channel",
           "type": "string",
           "required": true,
           "indexed": false,
           "learned": false,
           "description": ""
+        },
+        {
+          "name": "currency",
+          "type": "string",
+          "required": false,
+          "indexed": false,
+          "learned": false,
+          "description": "견적 통화: KRW(기본) · USD · EUR"
         },
         {
           "name": "subject",

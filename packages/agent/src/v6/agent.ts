@@ -4,7 +4,8 @@
  *   profile()  METHOD 1  customer preferences (release-tagged) + customer clusters
  *   analyze()  vehicle clusters = v6 D nodes of the lots the CRM knows
  *   match()    METHOD 2  customer clusters × D nodes
- *   target()   METHOD 3  inquiry -> X2/X3 -> picks -> dispatches + outbox (one transaction)
+ *   target()   METHOD 3  inquiry -> X2/X3 -> picks -> dispatch plans waiting for approval
+ *   approveDispatch() / rejectDispatch()  a person's decision; approval enqueues the outbox message (PRD Q24)
  *   feedback() METHOD 4  outcome -> preference, affinity, lot boost
  *   report()   METHOD 4  metrics and re-profiling triggers
  *   runCycle() re-profile when due, target new inquiries, report
@@ -15,7 +16,8 @@ import { AgentConfig, FeedbackEvent, type FeedbackEventInput, type Inquiry } fro
 import { isMissingChainNode, type EmbedderClient } from "@crm/encoding";
 import { buildVectorGraph } from "../graph/builder.js";
 import type { VectorGraph } from "../graph/store.js";
-import { CrmRepository } from "../storage/repository.js";
+import { CrmRepository, type DispatchRow } from "../storage/repository.js";
+import { DispatchApprovals, type Decider } from "./approvals.js";
 import type { Db } from "../storage/db.js";
 import { SettingsStore } from "../storage/settings.js";
 import { CUSTOMER_BLOCK_VERSION } from "./customer-block.js";
@@ -156,8 +158,9 @@ export class CRMAgent {
   }
 
   /**
-   * METHOD 3 for one inquiry; stores the result, the dispatches and their outbox messages.
-   * `dryRun` (trial console) returns the same result and writes nothing.
+   * METHOD 3 for one inquiry; stores the result and the dispatch plans, which wait for a
+   * person's approval (nothing is enqueued here, PRD Q24). `dryRun` (trial console) returns
+   * the same result and writes nothing.
    */
   async target(inquiryOrId: Inquiry | string, opts: { dryRun?: boolean } = {}): Promise<TargetingResult> {
     const cfg = await this.config();
@@ -186,13 +189,28 @@ export class CRMAgent {
       for (const v of result.vehicles) await this.repo.upsertLot(v, tx);
       await this.repo.saveSearch(result, tx);
     });
-    for (const d of result.dispatches) {
-      await this.repo.recordDispatch({ ...d }, [{ message_id: d.dispatch_id, exchange: "crm.dispatch", routing_key: `dispatch.${d.channel}`, payload: { dispatch_id: d.dispatch_id } }]);
-    }
+    for (const d of result.dispatches) await this.repo.recordDispatch({ ...d });
     bump(state, "new_lots_since_analysis", result.vehicles.filter((v) => !knownBefore.has(v.vehicle_id)).length);
     bump(state, "searches");
     await this.saveState(state);
     return result;
+  }
+
+  /** Dispatch plans waiting for a person's approval, oldest first. */
+  pendingDispatches(): Promise<DispatchRow[]> {
+    return new DispatchApprovals(this.repo, this.now).pending();
+  }
+
+  /**
+   * A person approves a dispatch (PRD Q24): auction-lot information and photos may then go out.
+   * The approval and the claim-check outbox message (dispatch_id only) commit together.
+   */
+  approveDispatch(dispatchId: string, who: Decider): Promise<void> {
+    return new DispatchApprovals(this.repo, this.now).approve(dispatchId, who);
+  }
+
+  rejectDispatch(dispatchId: string, who: Decider): Promise<void> {
+    return new DispatchApprovals(this.repo, this.now).reject(dispatchId, who);
   }
 
   /** METHOD 4: store the outcome and apply it. */
@@ -221,7 +239,8 @@ export class CRMAgent {
     const [events, dispatches, lots] = await Promise.all([this.repo.listAllFeedback(), this.repo.listDispatches(), this.repo.listLots()]);
     const lotNode = new Map(lots.filter((v) => v.node_ids?.d && !isMissingChainNode(v.node_ids.d)).map((v) => [v.vehicle_id, v.node_ids!.d!]));
     for (const c of state.vehicle_clusters) for (const k of c.member_lot_keys) lotNode.set(k, c.node_id);
-    const plans = dispatches.map((d) => ({ recipient_ids: (d.recipient_ids as string[]) ?? [], lot_keys: (d.lot_keys as string[]) ?? [] }));
+    // only approved dispatches went out; pending and rejected plans say nothing about precision
+    const plans = dispatches.filter((d) => d.status === "approved").map((d) => ({ recipient_ids: (d.recipient_ids as string[]) ?? [], lot_keys: (d.lot_keys as string[]) ?? [] }));
     return feedbackReport(events, state, plans, lotNode, await this.releaseId(), this.now(), cfg);
   }
 

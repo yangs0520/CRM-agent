@@ -18,7 +18,7 @@ describe("migrations", () => {
   it("apply once and are recorded", async () => {
     expect(await migrate(db)).toEqual([]);
     const { rows } = await db.query<{ version: string }>("SELECT version FROM crm_schema_migrations");
-    expect(rows.map((r) => r.version)).toEqual(["001_init", "002_methods"]);
+    expect(rows.map((r) => r.version)).toEqual(["001_init", "002_methods", "003_dispatch_approval"]);
     const ext = await db.query("SELECT 1 FROM pg_extension WHERE extname = 'vector'");
     expect(ext.rows).toHaveLength(1);
   });
@@ -83,13 +83,23 @@ describe("repository", () => {
     expect((await repo.listFeedback("C1")).map((e) => e.outcome)).toEqual(["replied"]);
   });
 
-  it("writes a dispatch and its outbox message in one transaction", async () => {
+  it("enqueues a dispatch only when a person approves it, in the same transaction", async () => {
     const repo = new CrmRepository(db);
     await repo.upsertCustomer(customer);
     const d = { dispatch_id: "D1", inquiry_id: null, channel: "whatsapp", created_at: "2026-10-09T10:00:00Z" };
-    await expect(repo.recordDispatch(d, [{ message_id: "M1", exchange: "crm", routing_key: "dispatch.whatsapp", payload: { n: 1 } }, { message_id: "M2", exchange: "crm", routing_key: "x", payload: undefined }])).rejects.toThrow();
-    expect((await db.query("SELECT 1 FROM crm_dispatches")).rows).toHaveLength(0); // rolled back with the bad message
-    await repo.recordDispatch(d, [{ message_id: "M1", exchange: "crm", routing_key: "dispatch.whatsapp", payload: [1, 2] }]);
+    await repo.recordDispatch(d);
+    expect((await repo.listDispatches("pending_approval")).map((x) => x.dispatch_id)).toEqual(["D1"]);
+    expect((await db.query("SELECT 1 FROM crm_outbox")).rows).toHaveLength(0); // planned, not sent
+    const who = { by: "operator", note: "ok", at: "2026-10-09T10:05:00Z" };
+    await expect(repo.decideDispatch("D1", "approved", who, { message_id: "M2", exchange: "crm", routing_key: "x", payload: undefined })).rejects.toThrow();
+    expect((await repo.listDispatches())[0]!.status).toBe("pending_approval"); // rolled back with the bad message
+    await expect(db.query("UPDATE crm_dispatches SET status = 'approved' WHERE dispatch_id = 'D1'")).rejects.toThrow(); // a decision needs its approver
+    await repo.decideDispatch("D1", "approved", who, { message_id: "M1", exchange: "crm", routing_key: "dispatch.whatsapp", payload: [1, 2] });
+    expect((await repo.listDispatches())[0]).toMatchObject({ dispatch_id: "D1", status: "approved", decided_by: "operator", decision_note: "ok", decided_at: "2026-10-09T10:05:00.000Z" });
+    await expect(repo.decideDispatch("D1", "rejected", who)).rejects.toThrow(/already approved/);
+    await repo.recordDispatch({ ...d, dispatch_id: "D2" });
+    await repo.decideDispatch("D2", "rejected", { by: "operator", at: "2026-10-09T10:06:00Z" });
+    expect((await db.query("SELECT 1 FROM crm_outbox")).rows).toHaveLength(1); // the rejected one never enqueues
     const claimed = await db.transaction(async (tx) => {
       const rows = await repo.claimOutbox(tx);
       await repo.markFailed(tx, rows[0]!.id, "broker down");

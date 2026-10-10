@@ -2,9 +2,10 @@
  * Agent settings in PostgreSQL (crm_settings) and the admin audit trail
  * (crm_admin_log). Agents read the config per search, so a markup saved on the
  * admin screen applies from the next search / dispatch (port of storage.py +
- * admin.set_offer_markup).
+ * admin.set_offer_markup). The USD / EUR rates of the customer quotes (PRD Q24) are set
+ * the same way.
  */
-import { ADMIN_SETTINGS, AgentConfig, OFFER_MARKUP_MAX, OFFER_MARKUP_MIN } from "@crm/contracts";
+import { ADMIN_SETTINGS, AgentConfig, FX_EDITABLE, FX_RATE_MAX, FX_RATE_MIN, OFFER_MARKUP_MAX, OFFER_MARKUP_MIN } from "@crm/contracts";
 import { fmtFixed } from "../money.js";
 import { pyStrip } from "../pyre.js";
 import type { Db, Queryable } from "./db.js";
@@ -37,6 +38,20 @@ export function parseOfferMarkup(value: unknown): number {
     throw new AdminInputError(`가산 비율은 ${fmtFixed(OFFER_MARKUP_MIN, 2)} ~ ${fmtFixed(OFFER_MARKUP_MAX, 2)} 사이여야 합니다`);
   }
   return markup;
+}
+
+/** KRW per 1 USD / EUR, two decimals, within the sanity range. */
+export function parseFxRate(currency: string, value: unknown): { currency: string; rate: number } {
+  const cur = pyStrip(currency).toUpperCase();
+  if (!(FX_EDITABLE as readonly string[]).includes(cur)) throw new AdminInputError(`환율은 ${FX_EDITABLE.join(" · ")} 만 바꿀 수 있습니다`);
+  let x: number;
+  if (typeof value === "number") x = value;
+  else if (typeof value === "string" && pyStrip(value) !== "") x = Number(pyStrip(value).replace(/,/g, ""));
+  else x = Number.NaN;
+  if (Number.isNaN(x)) throw new AdminInputError("환율은 숫자여야 합니다");
+  const rate = Number(fmtFixed(x, 2));
+  if (!Number.isFinite(rate) || rate < FX_RATE_MIN || rate > FX_RATE_MAX) throw new AdminInputError(`환율은 1 ${cur} = ${FX_RATE_MIN} ~ ${FX_RATE_MAX} 원 사이여야 합니다`);
+  return { currency: cur, rate };
 }
 
 const clip = (s: string | null | undefined, n: number): string | null => pyStrip(s ?? "").slice(0, n) || null;
@@ -85,6 +100,23 @@ export class SettingsStore {
         [JSON.stringify(current.offer_markup), JSON.stringify(markup), clip(who.actor, 80), clip(who.note, 200)],
       );
       return { at: rows[0]!.at, setting: "offer_markup", old: current.offer_markup, new: markup, actor: clip(who.actor, 80), note: clip(who.note, 200) };
+    });
+  }
+
+  /** KRW per 1 USD / EUR for customer quotes (PRD Q24); logged like the markup. */
+  async setFxRate(currency: string, value: unknown, who: { actor?: string | null; note?: string | null } = {}): Promise<AdminLogEntry> {
+    const { currency: cur, rate } = parseFxRate(currency, value);
+    const setting = `fx_rate.${cur}`;
+    return this.db.transaction(async (tx) => {
+      const current = await this.lockConfig(tx);
+      const old = current.fx_rates[cur] ?? null;
+      await this.write(tx, { ...current, fx_rates: { ...current.fx_rates, [cur]: rate } });
+      const { rows } = await tx.query<{ at: string }>(
+        `INSERT INTO crm_admin_log (setting, old_value, new_value, actor, note) VALUES ($1, $2, $3, $4, $5)
+         RETURNING to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS at`,
+        [setting, JSON.stringify(old), JSON.stringify(rate), clip(who.actor, 80), clip(who.note, 200)],
+      );
+      return { at: rows[0]!.at, setting, old, new: rate, actor: clip(who.actor, 80), note: clip(who.note, 200) };
     });
   }
 
