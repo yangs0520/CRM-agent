@@ -40,13 +40,16 @@ export class TrialLotSource implements LotSource {
 
 /**
  * Stand-in for AUTO AUCTION ANALYSIS search (X2 -> X3) over the day's lots: T-only cosine
- * (buyer_text with a T-only query), the X2 filters on applied price (만원), year and mileage,
- * and the default hard exclusions. Versions are the ones in the dashboard file.
+ * (buyer_text with a T-only query), the X2 filters on year, mileage and the lot's price by state
+ * (the CRM applied price, or the known hammer / transaction price when the CRM does not offer the
+ * lot), and the default hard exclusions (FR-4.2: total loss / flood / fire = grade 9, invalid VIN;
+ * lots won by others, sold lots). Versions are the ones in the dashboard file.
  */
 export class TrialSearchClient implements SearchClient {
   constructor(
     private readonly lots: readonly LotRecord[],
     private readonly versions: { codebook_version: string; encoder_version: string },
+    private readonly hardExcluded: ReadonlySet<string> = new Set(),
   ) {}
 
   async search(req: SearchRequest): Promise<SearchResponse> {
@@ -61,8 +64,9 @@ export class TrialSearchClient implements SearchClient {
         return false;
       }
       const basis = classifyLotPrice(l.price!);
-      if (basis.auction_result === "sold_other" || basis.auction_result === "sold") return false; // hard_exclude
-      const applied = basis.applied_price === null ? null : basis.applied_price / 10_000;
+      if (basis.auction_result === "sold_other" || basis.auction_result === "sold" || this.hardExcluded.has(l.lot_key)) return false; // hard_exclude
+      const p = l.price!;
+      const applied = basis.applied_price !== null ? basis.applied_price / 10_000 : p.status === "낙찰가" ? p.hammer_manwon : p.status === "실거래가" ? p.transaction_manwon : null;
       if (f.applied_price_max_manwon != null && applied !== null && applied > f.applied_price_max_manwon) return false;
       if (f.applied_price_min_manwon != null && applied !== null && applied < f.applied_price_min_manwon) return false;
       if (f.year_min != null && l.listing.year < f.year_min) return false;
@@ -160,6 +164,10 @@ export async function openTrialWorld(dir: string, date?: string): Promise<TrialW
     recordByKey,
     embedder: new TrialEmbedder(release),
     lotSource: new TrialLotSource(recordByKey),
-    search: new TrialSearchClient(records, { codebook_version: release.codebook_version, encoder_version: release.encoder_version }),
+    search: new TrialSearchClient(
+      records,
+      { codebook_version: release.codebook_version, encoder_version: release.encoder_version },
+      new Set(day.lots.filter((l) => l.grade === 9 || l.anomalies.includes("VIN_INVALID")).map((l) => l.lot_key)),
+    ),
   };
 }

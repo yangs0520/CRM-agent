@@ -6,7 +6,7 @@
  * (PRD §10 METHOD 4). Also decides when re-profiling is due and builds the report.
  */
 import { AgentConfig, effectiveScore, type FeedbackEvent } from "@crm/contracts";
-import { blockwiseMean, toWeightedSpace, WEIGHT_PROFILES } from "@crm/encoding";
+import { blockwiseMean, isMissingChainNode, toWeightedSpace, WEIGHT_PROFILES } from "@crm/encoding";
 import { dot } from "./clustering.js";
 import { affinityKey } from "./matching.js";
 import type { LotRecord } from "./ports.js";
@@ -68,8 +68,9 @@ export function applyFeedback(
     }
   }
 
-  // 2. customer cluster × D node affinity
-  const node = lot?.path?.d;
+  // 2. customer cluster × D node affinity (VIN-less lots share one chain that is not a model: no affinity)
+  const d = lot?.path?.d;
+  const node = d && !isMissingChainNode(d) ? d : null;
   if (meta?.cluster_id !== null && meta?.cluster_id !== undefined && node) {
     const key = affinityKey(meta.cluster_id, node);
     const old = state.affinity[key] ?? 0;

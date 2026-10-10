@@ -5,7 +5,7 @@
 import { Vehicle, type LotLookupItem } from "@crm/contracts";
 import { decodeF32 } from "@crm/encoding";
 import { classifyLotPrice } from "../lot-price.js";
-import { MAKE_ALIASES, MODEL_ALIASES } from "../parser/aliases.js";
+import { LOT_MAKE_ALIASES, MODEL_ALIASES } from "../parser/aliases.js";
 import { matchAliases } from "../parser/rules.js";
 import type { ListingT, LotRecord } from "./ports.js";
 
@@ -42,7 +42,7 @@ const canon = (value: string, aliases: ReadonlyArray<readonly [string, string]>)
 };
 
 export function listingMake(l: ListingT): string {
-  return canon(l.maker, MAKE_ALIASES);
+  return canon(l.maker, LOT_MAKE_ALIASES);
 }
 
 export function listingModel(l: ListingT): string {

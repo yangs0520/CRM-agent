@@ -154,12 +154,40 @@ export interface AaaFileInfo {
   rows: number;
 }
 
+/** A lot_norm or nodes file and the codebook version in its name. */
+export interface VersionedFile {
+  version: string;
+  path: string;
+}
+
 export interface AaaDayFiles {
   date: string;
   dir: string;
   dashboard: string;
-  lotNorm: string | null;
-  nodes: string | null;
+  /** Every lot_norm / nodes file of the day; a re-encoded day has one per codebook version. */
+  lotNorms: VersionedFile[];
+  nodesFiles: VersionedFile[];
+}
+
+/** Numeric codebook-version order ("10.0.0" after "6.0.0"). */
+export function compareVersions(a: string, b: string): number {
+  const x = a.split(".").map(Number);
+  const y = b.split(".").map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) - (y[i] ?? 0);
+  return 0;
+}
+
+/**
+ * The lot_norm / nodes pair to read: the dashboard's codebook version when both files exist for it,
+ * else the newest version that has both. Every other file is reported, never silently dropped.
+ */
+export function pickVectorFiles(day: AaaDayFiles, codebook: string | null): { lotNorm: string | null; nodes: string | null; version: string | null; skipped: string[] } {
+  const both = day.lotNorms.map((f) => f.version).filter((v) => day.nodesFiles.some((f) => f.version === v)).sort(compareVersions);
+  const version = codebook && both.includes(codebook) ? codebook : both.at(-1) ?? null;
+  const lotNorm = version ? day.lotNorms.find((f) => f.version === version)!.path : day.lotNorms.map((f) => f.path).at(-1) ?? null;
+  const nodes = version ? day.nodesFiles.find((f) => f.version === version)!.path : day.nodesFiles.map((f) => f.path).at(-1) ?? null;
+  const skipped = [...day.lotNorms, ...day.nodesFiles].filter((f) => f.path !== lotNorm && f.path !== nodes).map((f) => f.path);
+  return { lotNorm, nodes, version, skipped };
 }
 
 export interface RealVector {
@@ -193,8 +221,10 @@ export interface AaaDay {
 /** Days found in `dir` and `dir/norm`; `ignored` lists other files (collector files are never opened). */
 export async function discoverAaaDays(dir: string): Promise<{ days: AaaDayFiles[]; ignored: string[] }> {
   const ignored: string[] = [];
-  const found = new Map<string, Partial<AaaDayFiles> & { dir: string }>();
+  const found = new Map<string, { dir: string; dashboard?: string; lotNorms: VersionedFile[]; nodesFiles: VersionedFile[] }>();
   for (const folder of [dir, join(dir, "norm")]) {
+    // only a real norm/ folder: a linked one is listed above as "링크 — 읽지 않음" and never followed
+    if (folder !== dir && !(await lstat(folder).catch(() => null))?.isDirectory()) continue;
     let names: string[];
     try {
       names = (await readdir(folder)).sort();
@@ -212,14 +242,14 @@ export async function discoverAaaDays(dir: string): Promise<{ days: AaaDayFiles[
         continue;
       }
       const date = (dash ?? ln ?? nd)![1]!;
-      const day = found.get(date) ?? { dir: folder, date };
+      const day = found.get(date) ?? { dir: folder, lotNorms: [], nodesFiles: [] };
       if (day.dir !== folder) {
         ignored.push(`${name} (같은 날짜의 다른 폴더 파일 — 읽지 않음)`);
         continue;
       }
       if (dash) day.dashboard = join(folder, name);
-      if (ln) day.lotNorm = day.lotNorm ? day.lotNorm : join(folder, name);
-      if (nd) day.nodes = day.nodes ? day.nodes : join(folder, name);
+      if (ln) day.lotNorms.push({ version: ln[2]!, path: join(folder, name) });
+      if (nd) day.nodesFiles.push({ version: nd[2]!, path: join(folder, name) });
       found.set(date, day);
     }
   }
@@ -229,7 +259,7 @@ export async function discoverAaaDays(dir: string): Promise<{ days: AaaDayFiles[
       ignored.push(`${date}: dashboard_${date}.json 없음 — 이 날짜는 열 수 없음`);
       continue;
     }
-    days.push({ date, dir: d.dir, dashboard: d.dashboard, lotNorm: d.lotNorm ?? null, nodes: d.nodes ?? null });
+    days.push({ date, dir: d.dir, dashboard: d.dashboard, lotNorms: d.lotNorms, nodesFiles: d.nodesFiles });
   }
   return { days, ignored };
 }
@@ -496,31 +526,36 @@ export async function loadAaaDay(day: AaaDayFiles): Promise<AaaDay> {
   const { kept: lots, dropped } = dropProvisionalDuplicates(parsed);
   for (const l of dropped) issues.push({ lot_key: l.lot_key, code: "DUPLICATE_PROVISIONAL_ROUND", detail: `회차 ${l.round}` });
 
-  // lot_norm: full node chain, lot400, hope; nodes: O prefix vectors
+  // lot_norm: full node chain, lot400, hope; nodes: O prefix vectors - one codebook version, the dashboard's if present
+  const picked = pickVectorFiles(day, file.codebook_version ?? null);
+  const fileName = (path: string) => path.split(/[\\/]/).pop()!;
+  for (const path of picked.skipped) warnings.push(`${fileName(path)} — 다른 코드북 버전이라 읽지 않음`);
+  if (picked.version && file.codebook_version && picked.version !== file.codebook_version) warnings.push(`대시보드 코드북 ${file.codebook_version} 의 lot_norm·nodes 가 없어 ${picked.version} 파일을 씁니다`);
   const norm = new Map<string, z.infer<typeof LotNormRow>>();
   const textKeys = new Map<string, string>();
-  if (day.lotNorm) {
+  if (picked.lotNorm) {
     let rows = 0;
-    for await (const row of gzRows(day.lotNorm)) {
+    for await (const row of gzRows(picked.lotNorm)) {
       rows += 1;
       const r = LotNormRow.safeParse(row);
       if (r.success) norm.set(r.data.lot_key, r.data);
     }
-    files.push({ name: day.lotNorm.split(/[\\/]/).pop()!, kind: "lot_norm", bytes: (await lstat(day.lotNorm)).size, rows });
+    files.push({ name: fileName(picked.lotNorm), kind: "lot_norm", bytes: (await lstat(picked.lotNorm)).size, rows });
+    if (rows > 0 && norm.size === 0) warnings.push(`${fileName(picked.lotNorm)} 의 행을 하나도 읽지 못했습니다 (v6 형식 아님?) — 시험 대체 벡터를 씁니다`);
   }
   const oVec = new Map<string, Float32Array>();
-  if (day.nodes) {
+  if (picked.nodes) {
     const wanted = new Set([...norm.values()].map((r) => r.node_ids?.O).filter((x): x is string => !!x));
     let rows = 0;
-    for await (const row of gzRows(day.nodes)) {
+    for await (const row of gzRows(picked.nodes)) {
       rows += 1;
       const r = NodeRow.safeParse(row);
       if (r.success && r.data.layer === "O" && wanted.has(r.data.id) && r.data.vec.length === 176) oVec.set(r.data.id, Float32Array.from(r.data.vec));
     }
-    files.push({ name: day.nodes.split(/[\\/]/).pop()!, kind: "nodes", bytes: (await lstat(day.nodes)).size, rows });
+    files.push({ name: fileName(picked.nodes), kind: "nodes", bytes: (await lstat(picked.nodes)).size, rows });
   }
-  if (day.lotNorm && !day.nodes) warnings.push("nodes 파일이 없어 lot_norm 의 실제 벡터를 쓸 수 없습니다 (O 접두 벡터 필요) — 시험 대체 벡터를 씁니다");
-  if (!day.lotNorm && day.nodes) warnings.push("lot_norm 파일이 없어 nodes 파일을 쓰지 않습니다 — 시험 대체 벡터를 씁니다");
+  if (picked.lotNorm && !picked.nodes) warnings.push("nodes 파일이 없어 lot_norm 의 실제 벡터를 쓸 수 없습니다 (O 접두 벡터 필요) — 시험 대체 벡터를 씁니다");
+  if (!picked.lotNorm && picked.nodes) warnings.push("lot_norm 파일이 없어 nodes 파일을 쓰지 않습니다 — 시험 대체 벡터를 씁니다");
 
   const fullIds = norm.size > 0 && lots.every((l) => norm.get(l.lot_key)?.node_ids);
   if (norm.size > 0 && !fullIds) warnings.push("lot_norm 이 일부 출품만 담고 있어 노드 id 는 대시보드의 12자리 접두를 씁니다");
@@ -538,7 +573,7 @@ export async function loadAaaDay(day: AaaDayFiles): Promise<AaaDay> {
     if (r?.lot400 && o) {
       real.set(l.lot_key, { o176: o, lot400: Float32Array.from(r.lot400), blocks_present: r.blocks_present ?? {} });
       l.vector_source = "v6";
-    } else if (day.lotNorm && day.nodes) {
+    } else if (picked.lotNorm && picked.nodes) {
       l.issues.push("NO_REAL_VECTOR");
     }
     for (const code of l.issues) issues.push({ lot_key: l.lot_key, code });

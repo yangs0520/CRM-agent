@@ -15,7 +15,7 @@ import { RuleBasedInquiryParser } from "../parser/rules.js";
 import type { CRMAgent } from "../v6/agent.js";
 import { lotToVehicle } from "../v6/lots.js";
 import type { TargetingResult } from "../v6/targeting.js";
-import type { BookCallResult, CallMode, QSource } from "../v6/vectorbook.js";
+import { NothingToVectorizeError, type BookCallResult, type CallMode, type QSource } from "../v6/vectorbook.js";
 import { trialLotPrice, type TrialIssueCode, type TrialLot } from "./aaa-files.js";
 import type { TrialWorld } from "./world.js";
 
@@ -285,7 +285,12 @@ export class TrialConsole {
     const call: { source: QSource; customer_id: string; inquiry?: Inquiry; text?: string } = { source, customer_id: input.customer_id };
     if (source === "inquiry") call.inquiry = this.parser.parse(text, input.customer_id, { now: this.now() });
     if (source === "text") call.text = text; // the Vector Book redacts it before embedding
-    return this.agent.bookCall(call, { mode: mode as CallMode });
+    try {
+      return await this.agent.bookCall(call, { mode: mode as CallMode });
+    } catch (err) {
+      if (err instanceof NothingToVectorizeError) throw new TrialInputError("이 고객의 선호 벡터가 없습니다 — 고객·매칭에서 [프로파일링]을 먼저 실행하거나, '문의' 또는 '문장'으로 호출하세요");
+      throw err;
+    }
   }
 }
 

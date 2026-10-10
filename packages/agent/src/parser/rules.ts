@@ -121,13 +121,23 @@ export class RuleBasedInquiryParser {
   }
 }
 
-/** Canonical values mentioned in `low`, ordered by first appearance. */
+/**
+ * Canonical values mentioned in `low`, ordered by first appearance. Longer aliases are tried first
+ * and their matches blanked, so a short Korean alias never matches inside a longer name
+ * (레이 inside 트레일블레이저, 르노 inside 르노삼성).
+ */
 export function matchAliases(low: string, aliases: ReadonlyArray<readonly [string, string]>): string[] {
   const firstPos = new Map<string, number>();
-  for (const [alias, canon] of aliases) {
+  let rest = low;
+  const ordered = aliases.map((a, i) => [a, i] as const).sort((x, y) => y[0][0].length - x[0][0].length || x[1] - y[1]);
+  for (const [[alias, canon]] of ordered) {
     const pattern = isAscii(alias) ? `(?<![a-z0-9])${escapeRegExp(alias)}(?![a-z0-9])` : escapeRegExp(alias);
-    const m = new RegExp(pattern).exec(low);
-    if (m && (!firstPos.has(canon) || m.index < firstPos.get(canon)!)) firstPos.set(canon, m.index);
+    let first: number | null = null;
+    rest = rest.replace(new RegExp(pattern, "g"), (m: string, offset: number) => {
+      first ??= offset;
+      return " ".repeat(m.length);
+    });
+    if (first !== null && (!firstPos.has(canon) || first < firstPos.get(canon)!)) firstPos.set(canon, first);
   }
   return [...firstPos.keys()].sort((a, b) => firstPos.get(a)! - firstPos.get(b)!);
 }

@@ -24,7 +24,6 @@ export const MAKE_ALIASES: Aliases = pairs({
   // collector maker spellings (AUTO AUCTION ANALYSIS) and imports; 미니 is left out - it would match 미니밴
   "kg모빌리티": "kgm", "kg mobility": "kgm",
   "land rover": "land rover", 랜드로버: "land rover",
-  jeep: "jeep", 지프: "jeep",
   tesla: "tesla", 테슬라: "tesla",
   jaguar: "jaguar", 재규어: "jaguar",
   lincoln: "lincoln", 링컨: "lincoln",
@@ -32,9 +31,15 @@ export const MAKE_ALIASES: Aliases = pairs({
   peugeot: "peugeot", 푸조: "peugeot",
   maserati: "maserati", 마세라티: "maserati",
   bentley: "bentley", 벤틀리: "bentley",
-  infiniti: "infiniti", 인피니티: "infiniti",
+  infiniti: "infiniti",
   chrysler: "chrysler", 크라이슬러: "chrysler",
 });
+
+/**
+ * Lot maker strings from the collector: the inquiry aliases plus spellings that are everyday words
+ * in inquiries (지프차·지프형 = any 4x4, 인피니티 = an audio system) and so must not become a make filter.
+ */
+export const LOT_MAKE_ALIASES: Aliases = [...MAKE_ALIASES, ["jeep", "jeep"], ["지프", "jeep"], ["인피니티", "infiniti"]];
 
 export const MODEL_ALIASES: Aliases = pairs({
   sorento: "sorento", 쏘렌토: "sorento", "santa fe": "santa fe", santafe: "santa fe", 싼타페: "santa fe",
@@ -50,6 +55,7 @@ export const MODEL_ALIASES: Aliases = pairs({
   tivoli: "tivoli", 티볼리: "tivoli", malibu: "malibu", 말리부: "malibu", trax: "trax", 트랙스: "trax",
   kona: "kona", 코나: "kona", venue: "venue", 베뉴: "venue", seltos: "seltos", 셀토스: "seltos", niro: "niro", 니로: "niro",
   ioniq: "ioniq", 아이오닉: "ioniq", ev6: "ev6",
+  trailblazer: "trailblazer", 트레일블레이저: "trailblazer", grace: "grace", 그레이스: "grace",
 });
 
 export const BODY_ALIASES: Aliases = pairs({

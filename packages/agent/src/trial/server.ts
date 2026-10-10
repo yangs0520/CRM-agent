@@ -17,7 +17,7 @@ import { TrialConsole, TrialInputError, type LotFilter } from "./console.js";
 import { bookBody, customersBody, evidenceBody, feedbackBody, graphBody, inquiryBody, lotBody, lotsBody, messageBody, overviewBody, shell, TABS } from "./pages.js";
 
 export const TRIAL_PORT = 8766;
-const MAX_FORM_BYTES = 16_384;
+const MAX_FORM_BYTES = 32_768; // 2000 Hangul characters URL-encode to about 18 KB
 
 export interface TrialServerOptions {
   host?: string;

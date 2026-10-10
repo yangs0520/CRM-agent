@@ -11,7 +11,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { AAA_BASELINE, AAA_EMBEDDER_BASELINE, AgentConfig, SearchRequest, type Customer, type Inquiry, type SearchResponse, type Vehicle } from "@crm/contracts";
-import { blockCos, encodeF32, observeRelease, referenceScore, tOnly, WEIGHT_PROFILES, type EmbedderClient, type VersionWarning } from "@crm/encoding";
+import { blockCos, encodeF32, isMissingChainNode, observeRelease, referenceScore, tOnly, WEIGHT_PROFILES, type EmbedderClient, type VersionWarning } from "@crm/encoding";
 import { checkConstraints } from "../constraints.js";
 import { offerPriceForLot, type NotOfferedReason } from "../lot-price.js";
 import { renderMessage } from "../message.js";
@@ -197,7 +197,7 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
     vehicles.push(vehicle);
     const node = r.path?.d ?? null;
     const profSim = profileVec && lot.vector ? referenceScore(lot.vector, profileVec, weights) : 0;
-    const adj = ccId !== null && node ? ctx.affinity[affinityKey(ccId, node)] ?? 0 : 0;
+    const adj = ccId !== null && node && !isMissingChainNode(node) ? ctx.affinity[affinityKey(ccId, node)] ?? 0 : 0;
     const boost = ctx.lotBoost[r.lot_key] ?? 0;
     const base: ScoredLot = {
       lot_key: r.lot_key,

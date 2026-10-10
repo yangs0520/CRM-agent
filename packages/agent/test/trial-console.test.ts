@@ -172,6 +172,26 @@ describe("trial console - METHOD 1-4, Vector Book, graph", () => {
     expect(ev.text).not.toMatch(/buyer@example\.com|010-1234-5678/);
     const stored = JSON.stringify(await con.agent.repo.getState("vector_book"));
     expect(stored).not.toMatch(/buyer@example\.com|010-1234-5678/);
+    // a customer without a preference vector: a 400 with the reason, not a server error
+    const cold = await addCustomer(csrf);
+    const noPref = await call("POST", "/book/call", form({ csrf, customer_id: cold, source: "profile", mode: "auto", text: "" }));
+    expect(noPref.status).toBe(400);
+    expect(noPref.text).toContain("선호 벡터가 없습니다");
+  });
+
+  it("learns no affinity for the shared chain of VIN-less lots", async () => {
+    const csrf = csrfOf((await call("GET", "/customers")).text);
+    for (const text of ["카니발 디젤", "싼타페 디젤", "쏘렌토 디젤"]) {
+      const id = await addCustomer(csrf);
+      await call("POST", "/inquiry", form({ csrf, customer_id: id, text, save: "1" }));
+    }
+    await call("POST", "/actions/profile", form({ csrf }));
+    const customer = Object.values((await con.agent.state()).profiles).find((p) => p.cluster_id !== null)!.customer_id;
+    const kolon = await con.feedback({ customer_id: customer, lot_key: "kolon|1396|ANSEONG|A|1004", outcome: "purchased", note: "" });
+    expect(kolon.affinity).toBeUndefined();
+    expect(Object.keys((await con.agent.state()).affinity).some((k) => k.includes("ce03fb16b669"))).toBe(false);
+    const kcar = await con.feedback({ customer_id: customer, lot_key: "kcar|R1004|172|B|2001", outcome: "replied", note: "" });
+    expect(kcar.affinity?.key).toMatch(/:9f2de11ccd2d/);
   });
 
   it("validates the VECTOR GRAPH of the trial release", async () => {

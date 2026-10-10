@@ -55,8 +55,9 @@ function hashWeighted(items: ReadonlyArray<readonly [string, number]>, dim: numb
   return unit(v);
 }
 
-/** Model years 19xx/20xx that are not money or distance ("2000만원" is not a year). */
-const YEAR = /(?<![\d.,])((?:19|20)\d{2})(?![\d.,])(?!\s*(?:만|천|원|km|킬로|cc|달러|usd|krw))/gu;
+/** Model years 19xx/20xx that are not money or distance ("2000만원" and "2000~3000만원" are budgets). */
+const UNIT = "(?:만|천|원|km|킬로|cc|달러|usd|krw)";
+const YEAR = new RegExp(String.raw`(?<![\d.,])((?:19|20)\d{2})(?![\d.,])(?!\s*${UNIT})(?!\s*(?:~|-|–|에서|to)\s*\d[\d.,]*\s*${UNIT})`, "gu");
 
 /** How often a canonical token counts: the model says most about the vehicle, then the make. */
 const WEIGHTS: ReadonlyArray<readonly [ReadonlyArray<readonly [string, string]>, number]> = [

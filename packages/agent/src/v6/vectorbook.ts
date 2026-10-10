@@ -114,6 +114,11 @@ export interface BookCallResult {
   created_at: string;
 }
 
+/** The CRM input has no text, no inquiry fields and no customer preference to turn into a Q block. */
+export class NothingToVectorizeError extends Error {
+  override name = "NothingToVectorizeError";
+}
+
 const kId = (node: string) => `K-${node}`;
 const lId = (lot: string) => `L-${lot}`;
 
@@ -249,7 +254,7 @@ export async function toQBlock(
   } else if (pref) {
     vector = pref;
   } else {
-    throw new Error("CRM input has nothing to vectorize: no text, no inquiry fields and no customer preference");
+    throw new NothingToVectorizeError("CRM input has nothing to vectorize: no text, no inquiry fields and no customer preference");
   }
   const q: Block = {
     block_id: newId("Q"),

@@ -12,7 +12,7 @@
  *   graph()    VECTOR GRAPH of METHOD 1-4 (one release)
  */
 import { AgentConfig, FeedbackEvent, type FeedbackEventInput, type Inquiry } from "@crm/contracts";
-import type { EmbedderClient } from "@crm/encoding";
+import { isMissingChainNode, type EmbedderClient } from "@crm/encoding";
 import { buildVectorGraph } from "../graph/builder.js";
 import type { VectorGraph } from "../graph/store.js";
 import { CrmRepository } from "../storage/repository.js";
@@ -219,7 +219,7 @@ export class CRMAgent {
     const cfg = await this.config();
     const state = await this.state();
     const [events, dispatches, lots] = await Promise.all([this.repo.listAllFeedback(), this.repo.listDispatches(), this.repo.listLots()]);
-    const lotNode = new Map(lots.filter((v) => v.node_ids?.d).map((v) => [v.vehicle_id, v.node_ids!.d!]));
+    const lotNode = new Map(lots.filter((v) => v.node_ids?.d && !isMissingChainNode(v.node_ids.d)).map((v) => [v.vehicle_id, v.node_ids!.d!]));
     for (const c of state.vehicle_clusters) for (const k of c.member_lot_keys) lotNode.set(k, c.node_id);
     const plans = dispatches.map((d) => ({ recipient_ids: (d.recipient_ids as string[]) ?? [], lot_keys: (d.lot_keys as string[]) ?? [] }));
     return feedbackReport(events, state, plans, lotNode, await this.releaseId(), this.now(), cfg);
