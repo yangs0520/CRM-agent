@@ -45,7 +45,8 @@ const QUEUE_LABELS: Readonly<Record<string, string>> = {
   LANGUAGE: "한국어·영어 아님 → 영업 담당자",
 };
 
-const CSS = `
+/** Shared with the trial web page (scripts/build-trial-page.mjs). */
+export const TRIAL_CSS = `
 :root { --bg:#f6f7f9; --card:#ffffff; --text:#1d2330; --muted:#5d6675; --line:#dde1e7; --accent:#2557d6; --on-accent:#ffffff; --ok:#1d7a46; --err:#b42318; --warn:#8a5a00; --chip:#eef1f6; }
 @media (prefers-color-scheme: dark) {
   :root { --bg:#14171c; --card:#1d2129; --text:#e6e9ef; --muted:#9aa3b2; --line:#2e3440; --accent:#7aa2ff; --on-accent:#0b1020; --ok:#5fd394; --err:#ff8a7a; --warn:#f2c46b; --chip:#272c36; }
@@ -158,7 +159,7 @@ export function shell(p: ShellInput): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(p.title)} — CRM 시험 콘솔</title>
-<style>${CSS}</style>
+<style>${TRIAL_CSS}</style>
 </head>
 <body>
 <header><div class="top">

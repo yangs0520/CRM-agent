@@ -1,122 +1,11 @@
 /**
- * The trial world: one auction day of AUTO AUCTION ANALYSIS data as CRM v6 lots, with the
- * in-process stand-ins for X5 (lot lookup), X2 -> X3 (search) and the embedder sidecar.
- * The real clients replace these once the encoder side has its RabbitMQ consumer and X5
- * (PRD §12); the trial only reads files and never sends anything.
+ * Open the trial world from a folder of AUTO AUCTION ANALYSIS encoder outputs. The world itself
+ * (release, trial vectors, X5 / X3 / embedder stand-ins) is built in ./world-core.ts.
  */
-import { AAA_BASELINE, EncoderVersion, SearchResponse, type SearchRequest, type SidecarRelease } from "@crm/contracts";
-import { BLOCKS, decodeF32 } from "@crm/encoding";
-import { classifyLotPrice } from "../lot-price.js";
-import type { LotRecord, LotSource, SearchClient } from "../v6/ports.js";
-import { discoverAaaDays, loadAaaDay, trialListing, trialLotPrice, type AaaDay, type TrialLot } from "./aaa-files.js";
-import { lotText, realWithStandinT, standinT, standinVector, STANDIN_FINGERPRINT, TrialEmbedder } from "./standin.js";
+import { discoverAaaDays, loadAaaDay } from "./aaa-files.js";
+import { buildTrialWorld, type TrialWorld } from "./world-core.js";
 
-export type VectorSource = "v6" | "standin" | "mixed";
-
-export interface TrialWorld {
-  dir: string;
-  /** Dates with a dashboard file in `dir`, oldest first. */
-  dates: string[];
-  ignored: string[];
-  day: AaaDay;
-  release: SidecarRelease;
-  vector_source: VectorSource;
-  lots: TrialLot[];
-  byKey: ReadonlyMap<string, TrialLot>;
-  /** Searchable lots (year, maker and model known) as CRM v6 lots. */
-  records: LotRecord[];
-  recordByKey: ReadonlyMap<string, LotRecord>;
-  embedder: TrialEmbedder;
-  lotSource: TrialLotSource;
-  search: TrialSearchClient;
-}
-
-export class TrialLotSource implements LotSource {
-  constructor(private readonly byKey: ReadonlyMap<string, LotRecord>) {}
-  async getLots(releaseId: string, keys: readonly string[]): Promise<LotRecord[]> {
-    return keys.map((k) => this.byKey.get(k)).filter((l): l is LotRecord => !!l && l.release_id === releaseId);
-  }
-}
-
-/**
- * Stand-in for AUTO AUCTION ANALYSIS search (X2 -> X3) over the day's lots: T-only cosine
- * (buyer_text with a T-only query), the X2 filters on year, mileage and the lot's price by state
- * (the CRM applied price, or the known hammer / transaction price when the CRM does not offer the
- * lot), and the default hard exclusions (FR-4.2: total loss / flood / fire = grade 9, invalid VIN;
- * lots won by others, sold lots). Versions are the ones in the dashboard file.
- */
-export class TrialSearchClient implements SearchClient {
-  constructor(
-    private readonly lots: readonly LotRecord[],
-    private readonly versions: { codebook_version: string; encoder_version: string },
-    private readonly hardExcluded: ReadonlySet<string> = new Set(),
-  ) {}
-
-  async search(req: SearchRequest): Promise<SearchResponse> {
-    const q = decodeF32(req.chunks[0]!.t_block.data, 256);
-    const t = BLOCKS.find((b) => b.id === "T")!;
-    const f = req.filters;
-    const considered = this.lots.filter((l) => l.release_id === req.release_id && l.vector && l.price);
-    let noPath = 0;
-    const passed = considered.filter((l) => {
-      if (!l.path) {
-        noPath += 1;
-        return false;
-      }
-      const basis = classifyLotPrice(l.price!);
-      if (basis.auction_result === "sold_other" || basis.auction_result === "sold" || this.hardExcluded.has(l.lot_key)) return false; // hard_exclude
-      const p = l.price!;
-      const applied = basis.applied_price !== null ? basis.applied_price / 10_000 : p.status === "낙찰가" ? p.hammer_manwon : p.status === "실거래가" ? p.transaction_manwon : null;
-      if (f.applied_price_max_manwon != null && applied !== null && applied > f.applied_price_max_manwon) return false;
-      if (f.applied_price_min_manwon != null && applied !== null && applied < f.applied_price_min_manwon) return false;
-      if (f.year_min != null && l.listing.year < f.year_min) return false;
-      if (f.year_max != null && l.listing.year > f.year_max) return false;
-      if (f.mileage_max_km != null && l.listing.mileage_km !== null && l.listing.mileage_km > f.mileage_max_km) return false;
-      return true;
-    });
-    const scored = passed
-      .map((l) => {
-        let dot = 0;
-        let nl = 0;
-        let nq = 0;
-        for (let i = 0; i < 256; i++) {
-          const a = q[i]!;
-          const b = l.vector![t.offset + i]!;
-          dot += a * b;
-          nq += a * a;
-          nl += b * b;
-        }
-        return { l, s: nq && nl ? dot / Math.sqrt(nq * nl) : 0 };
-      })
-      .sort((a, b) => b.s - a.s || a.l.lot_key.localeCompare(b.l.lot_key))
-      .slice(0, req.params.k);
-    const cb = this.versions.codebook_version;
-    const enc = this.versions.encoder_version;
-    return SearchResponse.parse({
-      request_id: req.request_id,
-      release_id: req.release_id,
-      codebook: { version: cb, layout_sha256: AAA_BASELINE.codebook.layout_sha256, space_id: AAA_BASELINE.codebook.space_id },
-      encoder_version: enc,
-      warnings: [],
-      observed: { embedder_fingerprint_match: false, codebook_version_match: cb === AAA_BASELINE.codebook.version, encoder_version_match: enc === AAA_BASELINE.encoder_version },
-      weights: { profile: "buyer_text", source: "prior", values: { T: 1, C: 0, V: 0, N: 0, O: 0, S: 0 } },
-      results: scored.map(({ l, s }, i) => ({
-        rank: i + 1,
-        lot_key: l.lot_key,
-        score: s,
-        block_cos: { T: s },
-        blocks_used: ["T"],
-        path: l.path,
-        ladder: "all",
-        matched_chunks: ["c1"],
-        listing: l.listing,
-        price: l.price,
-        flags: [],
-      })),
-      diagnostics: { considered: considered.length, candidates: passed.length, skipped_no_path: noPath, engine: "crm-trial (in-process stand-in for X3)" },
-    });
-  }
-}
+export * from "./world-core.js";
 
 /** Open one day from a folder of encoder outputs (the latest day when `date` is not given). */
 export async function openTrialWorld(dir: string, date?: string): Promise<TrialWorld> {
@@ -124,50 +13,5 @@ export async function openTrialWorld(dir: string, date?: string): Promise<TrialW
   if (!days.length) throw new Error(`no dashboard_<date>.json in ${dir} (or ${dir}/norm)`);
   const pick = date ? days.find((d) => d.date === date) : days[days.length - 1];
   if (!pick) throw new Error(`no dashboard_${date}.json in ${dir}; available: ${days.map((d) => d.date).join(", ")}`);
-  const day = await loadAaaDay(pick);
-  const realCount = day.lots.filter((l) => l.vector_source === "v6").length;
-  const vectorSource: VectorSource = realCount === 0 ? "standin" : realCount === day.lots.length ? "v6" : "mixed";
-  const encoder = day.encoder_version && EncoderVersion.safeParse(day.encoder_version).success ? day.encoder_version : AAA_BASELINE.encoder_version;
-  const release: SidecarRelease = {
-    release_id: `trial-${day.date}-${vectorSource}`,
-    embedder_fingerprint: STANDIN_FINGERPRINT,
-    space_id: AAA_BASELINE.codebook.space_id,
-    codebook_version: day.codebook_version ?? AAA_BASELINE.codebook.version,
-    encoder_version: encoder,
-  };
-  const records: LotRecord[] = [];
-  for (const l of day.lots) {
-    const listing = trialListing(l);
-    if (!listing) continue;
-    const t = standinT(lotText(l));
-    const real = day.real.get(l.lot_key);
-    records.push({
-      lot_key: l.lot_key,
-      release_id: release.release_id,
-      vector: real ? realWithStandinT(real.o176, real.lot400, t) : standinVector(l, t),
-      path: l.nodes,
-      price: trialLotPrice(l),
-      listing,
-    });
-  }
-  const recordByKey = new Map(records.map((r) => [r.lot_key, r]));
-  return {
-    dir,
-    dates: days.map((d) => d.date),
-    ignored,
-    day,
-    release,
-    vector_source: vectorSource,
-    lots: day.lots,
-    byKey: new Map(day.lots.map((l) => [l.lot_key, l])),
-    records,
-    recordByKey,
-    embedder: new TrialEmbedder(release),
-    lotSource: new TrialLotSource(recordByKey),
-    search: new TrialSearchClient(
-      records,
-      { codebook_version: release.codebook_version, encoder_version: release.encoder_version },
-      new Set(day.lots.filter((l) => l.grade === 9 || l.anomalies.includes("VIN_INVALID")).map((l) => l.lot_key)),
-    ),
-  };
+  return buildTrialWorld(await loadAaaDay(pick), { dir, dates: days.map((d) => d.date), ignored });
 }
