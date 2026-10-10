@@ -7,12 +7,32 @@
  */
 import type { SearchResponse } from "@crm/contracts";
 import type { NotOfferedReason } from "../lot-price.js";
-import type { TargetingResult } from "../v6/targeting.js";
+import type { ExcludedReason, SalesReason, TargetingResult } from "../v6/targeting.js";
 
 export type HitDecision =
   | { kind: "pick"; pick: number; relaxed: boolean }
-  | { kind: "excluded"; reason: NotOfferedReason | "CONSTRAINTS" }
+  | { kind: "excluded"; reason: ExcludedReason }
   | { kind: "below_top" };
+
+/** METHOD 3 exclusions (the price states have their own labels, REASON_LABELS in ./console.ts). */
+export const EXCLUDED_LABELS: Readonly<Record<Exclude<ExcludedReason, NotOfferedReason>, string>> = {
+  CONSTRAINTS: "조건 불일치 (예산·연식·주행·연료)",
+  MODEL_SCOPE: "요청 차종 범위 밖 (차종·제조사·차급) — 추천 안 함",
+  BELOW_THRESHOLD: "검색 점수 기준 미만 — 추천 안 함",
+  MODEL_UNRESOLVED: "차종 이름 미확인 — 영업 담당자 확인",
+};
+
+/** Why a customer goes to the sales queue; shared by the trial console and the trial web page. */
+export const QUEUE_LABELS: Readonly<Record<SalesReason, string>> = {
+  CHANNEL_NOT_REGISTERED: "등록되지 않은 채널 → 영업 담당자",
+  OUTSIDE_WINDOW: "24시간 창 밖 → 영업 담당자",
+  UNKNOWN_CUSTOMER: "고객 없음 → 영업 담당자",
+  LANGUAGE: "한국어·영어 아님 → 영업 담당자",
+  MODEL_UNRESOLVED: "차종 이름을 알 수 없음 → 영업 담당자 (자동 추천 안 함)",
+  NO_RESULTS: "요청 차종 범위 안의 검색 결과 없음 → 영업 담당자 (FR-6.4)",
+  BELOW_THRESHOLD: "검색 점수 기준을 넘는 차량 없음 → 영업 담당자 (FR-6.4)",
+  NO_MATCH: "조건에 맞는 차량 없음 → 영업 담당자 (FR-6.4)",
+};
 
 export interface SearchHitRow {
   rank: number;
@@ -36,5 +56,24 @@ export function searchHitRows(hits: SearchResponse["results"], r: Pick<Targeting
 export function hitDecisionText(d: HitDecision, reasons: Readonly<Record<NotOfferedReason, string>>): string {
   if (d.kind === "pick") return `추천 ${d.pick}${d.relaxed ? " (완화)" : ""}`;
   if (d.kind === "below_top") return "추천 순위 밖";
-  return d.reason === "CONSTRAINTS" ? "조건 불일치 (예산·연식·주행·제조사·차종·연료)" : `제외 — ${reasons[d.reason]}`;
+  return Object.hasOwn(EXCLUDED_LABELS, d.reason) ? EXCLUDED_LABELS[d.reason as keyof typeof EXCLUDED_LABELS] : `제외 — ${reasons[d.reason as NotOfferedReason]}`;
+}
+
+const CLASS_NAMES: Readonly<Record<string, string>> = { suv: "SUV", sedan: "세단", light: "경차", truck: "화물", van: "승합", coupe: "쿠페" };
+
+/** The model scope and the score gate of a run in one line each, for the 읽은 조건 card. */
+export function scopeText(s: TargetingResult["scope"]): string {
+  const parts = [
+    s.families.length ? `차종 ${s.families.join(", ")}` : null,
+    s.makers.length ? `제조사 ${s.makers.join(", ")}` : null,
+    s.classes.length ? `차급 ${s.classes.map((k) => CLASS_NAMES[k] ?? k).join(", ")}${s.class_only ? " (차급만 지정)" : ""}` : null,
+    s.unresolved.length ? `확인 안 된 이름 ${s.unresolved.join(", ")} → 영업 담당자` : null,
+  ].filter(Boolean);
+  return parts.length ? `${parts.join(" · ")} — 범위 밖 차량은 추천하지 않음` : "지정 없음";
+}
+
+export function thresholdText(t: TargetingResult["threshold"], fmt: (x: number) => string): string {
+  const abs = t.abs === null ? "절대 기준 보정 전" : `≥ ${fmt(t.abs)}`;
+  const top = t.top === null ? "범위 안 결과 없음" : `범위 안 1위 ${fmt(t.top)} × ${fmt(t.rel)}`;
+  return `${abs} · ${top}${t.cut !== null && Number.isFinite(t.cut) ? ` → 기준 ${fmt(t.cut)}` : ""} (${t.scope === "fingerprint" ? "이 임베더 지문의 값" : "기본값"})`;
 }

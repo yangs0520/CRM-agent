@@ -15,7 +15,7 @@ import { RuleBasedInquiryParser } from "../src/parser/rules.js";
 import { quotePrice } from "../src/pricing.js";
 import { AAA_FILE_PATTERNS, buildAaaDay, COLLECTOR_FILE, ISSUE_LABELS, trialLotPrice, type TrialLot, type VectorFileSource } from "../src/trial/aaa-parse.js";
 import { STANDIN_LABEL } from "../src/trial/standin.js";
-import { hitDecisionText, searchHitRows, type SearchHitRow } from "../src/trial/hits.js";
+import { hitDecisionText, QUEUE_LABELS, scopeText, searchHitRows, thresholdText, type SearchHitRow } from "../src/trial/hits.js";
 import { buildTrialWorld, type TrialWorld } from "../src/trial/world-core.js";
 import { buildSearchRequest, queryText, target, type TargetingResult } from "../src/v6/targeting.js";
 
@@ -43,12 +43,6 @@ const REASONS: Readonly<Record<NotOfferedReason, string>> = {
   NEVER_OFFERED: "타인 낙찰·판매 완료, 제시 안 함",
 };
 const BASIS: Readonly<Record<string, string>> = { upcoming: "예측 낙찰가", passed: "희망가", won: "낙찰가", purchased: "매입가" };
-const QUEUE: Readonly<Record<string, string>> = {
-  CHANNEL_NOT_REGISTERED: "등록되지 않은 채널 → 영업 담당자",
-  OUTSIDE_WINDOW: "24시간 창 밖 → 영업 담당자",
-  UNKNOWN_CUSTOMER: "고객 없음 → 영업 담당자",
-  LANGUAGE: "한국어·영어 아님 → 영업 담당자",
-};
 const SAMPLES = [
   "쏘렌토 디젤 2020년식 이상, 예산 4000만원, 주행 8만km 이하",
   "Kia Sorento diesel 2021, budget $35,000",
@@ -259,7 +253,7 @@ function renderRun(r: Run): HTMLElement {
         : h("div", { class: "row" }, h("button", { type: "button", click: decide(d.dispatch_id, "approved") }, "승인 (시험)"), h("button", { type: "button", class: "sec", click: decide(d.dispatch_id, "rejected") }, "반려 (시험)")),
     );
   });
-  const queued = res.queued_for_sales.map((x) => h("li", {}, `${x.customer_id}: ${QUEUE[x.reason] ?? x.reason}`));
+  const queued = res.queued_for_sales.map((x) => h("li", {}, `${x.customer_id}: ${QUEUE_LABELS[x.reason] ?? x.reason}`));
   return h(
     "div",
     {},
@@ -275,6 +269,8 @@ function renderRun(r: Run): HTMLElement {
         ["예산", q.budget_min !== null || q.budget_max !== null ? `${q.budget_min !== null ? fmtMoney(q.budget_min, q.currency) : ""} ~ ${q.budget_max !== null ? fmtMoney(q.budget_max, q.currency) : ""} (${q.currency})` : "—"],
         ["주행", q.mileage_max !== null ? `${fmtInt(q.mileage_max)} km 이하` : "—"],
         ["연료 · 차체 · 변속", [...q.fuels, ...q.body_types, ...q.transmissions].join(", ") || "—"],
+        ["차종 범위", scopeText(res.scope)],
+        ["검색 점수 기준", thresholdText(res.threshold, (x) => num(x))],
         ["언어", `${res.language}${res.handoff ? " — 한국어·영어가 아니라 영업 담당자에게 넘김" : ""}`],
         ["견적 통화", r.currency === "KRW" ? "KRW (기본)" : `${r.currency} — 원화 제시 가격을 환산, 원화를 함께 표시`],
         ["X2 필터", `적용 가격 ${f.applied_price_min_manwon != null ? man(Math.round(f.applied_price_min_manwon)) : ""} ~ ${f.applied_price_max_manwon != null ? man(Math.round(f.applied_price_max_manwon)) : ""} · 연식 ${f.year_min ?? ""} ~ ${f.year_max ?? ""} · 주행 ${f.mileage_max_km != null ? `${fmtInt(Math.round(f.mileage_max_km))} km 이하` : "—"}`],

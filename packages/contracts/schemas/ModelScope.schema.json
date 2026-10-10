@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "families": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "makers": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "classes": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "suv",
+          "sedan",
+          "light",
+          "truck",
+          "van",
+          "coupe"
+        ]
+      }
+    },
+    "on_unknown": {
+      "default": "exclude",
+      "type": "string",
+      "const": "exclude"
+    }
+  }
+}

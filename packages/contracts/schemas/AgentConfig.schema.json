@@ -182,6 +182,85 @@
       "default": false,
       "type": "boolean"
     },
+    "score_thresholds": {
+      "default": {
+        "default": {
+          "abs": null,
+          "rel": 0.55
+        },
+        "by_fingerprint": {
+          "sha256:f99f9d35a2527db82d40fedfc87657c2fa3e5df981f3fef6e87df0752de47a76": {
+            "abs": 0.4,
+            "rel": 0.55
+          }
+        }
+      },
+      "type": "object",
+      "properties": {
+        "default": {
+          "type": "object",
+          "properties": {
+            "abs": {
+              "anyOf": [
+                {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "rel": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          },
+          "required": [
+            "abs",
+            "rel"
+          ]
+        },
+        "by_fingerprint": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "abs": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "rel": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              }
+            },
+            "required": [
+              "abs",
+              "rel"
+            ]
+          }
+        }
+      },
+      "required": [
+        "default",
+        "by_fingerprint"
+      ]
+    },
     "offer_markup": {
       "default": 1.25,
       "type": "number",

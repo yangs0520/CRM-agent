@@ -32,7 +32,7 @@ const USAGE = `usage: crm [--pglite <dir>] <command> [options]
 
 commands:
   migrate                         apply database migrations
-  admin [--host H] [--port P]     관리 화면: offer markup, USD/EUR rates, 발송 승인 (loopback only, default 127.0.0.1:${DEFAULT_PORT})
+  admin [--host H] [--port P]     관리 화면: offer markup, USD/EUR rates, search-score threshold, 발송 승인 (loopback only, default 127.0.0.1:${DEFAULT_PORT})
   llm-pin [--env NAME] [--save]   print (and with --save store) the SHA-256 fingerprint of the company Claude key
   import-workspace <dir>          move a JSON workspace (data/sample layout) into PostgreSQL
   trial --data <dir> [--date D] [--host H] [--port P]
@@ -93,7 +93,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         if (!Number.isInteger(port) || port < 0 || port > 65535) throw new UsageError(`invalid --port ${values.port}`);
         const { db, location } = await openDb(values.pglite, env);
         await migrate(db);
-        const server = await startAdminServer(new SettingsStore(db, location), { host: values.host, port, approvals: new DispatchApprovals(new CrmRepository(db)) });
+        const repo = new CrmRepository(db);
+        const server = await startAdminServer(new SettingsStore(db, location), { host: values.host, port, approvals: new DispatchApprovals(repo), activeFingerprint: () => repo.latestEmbedderFingerprint() });
         const addr = server.address();
         console.log(`관리 화면: http://${shown(server, values.host, port)}  (Ctrl+C to stop)`);
         await untilStopped(server);

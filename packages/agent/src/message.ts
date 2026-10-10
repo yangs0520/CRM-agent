@@ -1,5 +1,5 @@
 /**
- * Customer message for METHOD 3.
+ * Customer message for METHOD 3, rendered for one recipient (whatsapp-design §11 F1).
  * Shows the offer price only - start / hammer / reserve / transaction prices and
  * internal scores never appear (PRD §3 D4, AC-9).
  */
@@ -9,7 +9,9 @@ import { offerPrice, quotePrice } from "./pricing.js";
 import { pyTitle } from "./pycase.js";
 
 export function renderMessage(
-  inquiry: Pick<Inquiry, "inquiry_id">,
+  /** The recipient's own inquiry; null for a similar customer of the cluster, who gets no inquiry reference. */
+  inquiry: Pick<Inquiry, "inquiry_id"> | null,
+  /** The recipient: the greeting and the language are theirs. */
   customer: Pick<Customer, "name" | "language">,
   picks: ReadonlyArray<{ vehicle_id: string }>,
   vehiclesById: ReadonlyMap<string, Vehicle>,
@@ -41,6 +43,25 @@ export function renderMessage(
     lines.push(`${idx + 1}. ` + bits.join(" · ")); // numbered by pick, like Python's enumerate(picks, 1)
   }
   const n = lines.length;
+  if (!inquiry) {
+    return ko
+      ? {
+          subject: `관심 조건에 맞는 경매 차량 ${n}대 안내`,
+          body:
+            `${customer.name} 님, 안녕하세요.\n\n` +
+            `그동안 관심을 보여 주신 조건과 비슷한 경매 차량 ${n}대를 안내드립니다.\n\n` +
+            lines.join("\n") +
+            "\n\n관심 있는 차량 번호를 회신해 주시면 상세 견적을 보내드리겠습니다.\n감사합니다.",
+        }
+      : {
+          subject: `${n} auction vehicles you may be interested in`,
+          body:
+            `Dear ${customer.name},\n\n` +
+            `Based on your earlier requests we found ${n} auction vehicles you may be interested in:\n\n` +
+            lines.join("\n") +
+            "\n\nReply with the numbers you are interested in and we will send a detailed quotation.\nBest regards",
+        };
+  }
   if (ko) {
     return {
       subject: `[문의 ${inquiry.inquiry_id}] 조건에 맞는 경매 차량 ${n}대 안내`,

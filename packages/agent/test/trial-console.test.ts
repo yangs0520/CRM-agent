@@ -6,9 +6,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { SettingsStore, type Db } from "../src/storage/index.js";
 import type { SearchResponse } from "@crm/contracts";
 import { REASON_LABELS, TrialConsole } from "../src/trial/console.js";
-import { hitDecisionText, searchHitRows } from "../src/trial/hits.js";
+import { hitDecisionText, QUEUE_LABELS, searchHitRows } from "../src/trial/hits.js";
 import { lotsBody } from "../src/trial/pages.js";
 import { makeTrialServer, startTrialServer } from "../src/trial/server.js";
+import { STANDIN_FINGERPRINT } from "../src/trial/standin.js";
 import { openTrialWorld, type TrialWorld } from "../src/trial/world.js";
 import { CRMAgent } from "../src/v6/agent.js";
 import type { TargetingResult } from "../src/v6/targeting.js";
@@ -184,7 +185,33 @@ describe("trial console - METHOD 1-4, Vector Book, graph", () => {
       { kind: "excluded", reason: "CONSTRAINTS" },
       { kind: "below_top" },
     ]);
-    expect(rows.map((r) => hitDecisionText(r.decision, REASON_LABELS))).toEqual(["제외 — 적용 가격 없음 (예측 시세·희망가 없음)", "추천 1 (완화)", "조건 불일치 (예산·연식·주행·제조사·차종·연료)", "추천 순위 밖"]);
+    expect(rows.map((r) => hitDecisionText(r.decision, REASON_LABELS))).toEqual(["제외 — 적용 가격 없음 (예측 시세·희망가 없음)", "추천 1 (완화)", "조건 불일치 (예산·연식·주행·연료)", "추천 순위 밖"]);
+    expect((["MODEL_SCOPE", "BELOW_THRESHOLD", "MODEL_UNRESOLVED"] as const).map((reason) => hitDecisionText({ kind: "excluded", reason }, REASON_LABELS))).toEqual([
+      "요청 차종 범위 밖 (차종·제조사·차급) — 추천 안 함",
+      "검색 점수 기준 미만 — 추천 안 함",
+      "차종 이름 미확인 — 영업 담당자 확인",
+    ]);
+  });
+
+  it("holds trial searches to the model scope and the stand-in score gate, and tells sales when nothing is left", async () => {
+    const csrf = csrfOf((await call("GET", "/customers")).text);
+    const id = await addCustomer(csrf);
+    // the stand-in X3 applies filters.scope before ranking and returns the C codes as facts
+    const kia = await con.runInquiry(id, "기아 SUV 2020");
+    expect(kia.filters.scope).toEqual({ families: [], makers: ["kia"], classes: ["suv"], on_unknown: "exclude" });
+    expect(kia.hits.length).toBeGreaterThan(0);
+    for (const h of kia.hits) expect([world.byKey.get(h.lot_key)!.maker, world.byKey.get(h.lot_key)!.c.body_type?.[0]]).toEqual(["기아", "BT_SUV_M"]);
+    expect(kia.result.threshold).toMatchObject({ fingerprint: STANDIN_FINGERPRINT, scope: "fingerprint", abs: 0.4, rel: 0.55 });
+    expect(kia.result.lots.length).toBeGreaterThan(0);
+    for (const l of kia.result.lots) expect(l.search_score).toBeGreaterThanOrEqual(kia.result.threshold.cut!);
+    // a class-only request scores low on the stand-in T: below the gate, nothing goes out, sales is told
+    const suv = await call("POST", "/inquiry", form({ csrf, customer_id: id, text: "SUV 2020년식 이상 예산 4000만원" }));
+    for (const s of ["차급 SUV (차급만 지정)", "≥ 0.400", "검색 점수 기준 미만 — 추천 안 함", QUEUE_LABELS.BELOW_THRESHOLD, "추천 0대"]) expect(suv.text, s).toContain(s);
+    // no Palisade on the fixture day: nothing in scope, nothing else offered
+    const none = await call("POST", "/inquiry", form({ csrf, customer_id: id, text: "팰리세이드 2021 디젤" }));
+    expect(none.text).toContain(QUEUE_LABELS.NO_RESULTS);
+    expect(none.text).toContain("차종 palisade — 범위 밖 차량은 추천하지 않음");
+    expect(none.text).not.toContain("미리보기 — 발송하지 않음 (이름 자리에 고객 ID)");
   });
 
   it("shows input errors back to the operator", async () => {
@@ -279,5 +306,28 @@ describe("trial console - METHOD 1-4, Vector Book, graph", () => {
     expect((await call("GET", "/settings?saved=1")).text).toContain("저장했습니다");
     expect((await call("GET", lotPath("kcar|R1004|172|B|2001"))).text).toContain("₩4,785만"); // 3190만 × 1.5
     expect(JSON.parse((await call("GET", "/settings/api")).text).offer_markup).toBe(1.5);
+  });
+
+  it("sets the score threshold of the stand-in fingerprint, range-checked and logged, for the next search", async () => {
+    const page = await call("GET", "/settings");
+    expect(page.text).toContain('action="/settings/score-threshold"');
+    expect(page.text).toContain(STANDIN_FINGERPRINT);
+    expect(page.text).toContain("절대 0.40 · 상대 0.55");
+    const csrf = csrfOf(page.text);
+    expect((await call("POST", "/settings/score-threshold", form({ scope: STANDIN_FINGERPRINT, abs: "0.5", rel: "0.6" }))).status).toBe(403);
+    // the form writes the row it showed; the default row is not the active one here
+    expect((await call("POST", "/settings/score-threshold", form({ csrf, scope: "default", abs: "0.5", rel: "0.6" }))).status).toBe(409);
+    const bad = await call("POST", "/settings/score-threshold", form({ csrf, scope: STANDIN_FINGERPRINT, abs: "1.5", rel: "0.6" }));
+    expect(bad.status).toBe(400);
+    expect(bad.text).toContain("절대 기준은 0.00 ~ 1.00 사이여야 합니다");
+    expect((await store.loadConfig()).score_thresholds.by_fingerprint[STANDIN_FINGERPRINT]).toEqual({ abs: 0.4, rel: 0.55 });
+    const r = await call("POST", "/settings/score-threshold", form({ csrf, scope: STANDIN_FINGERPRINT, abs: "", rel: "0.6", actor: "tester", note: "pilot" }));
+    expect([r.status, r.headers.location]).toEqual([303, "/settings?saved=1"]);
+    expect((await store.loadConfig()).score_thresholds.by_fingerprint[STANDIN_FINGERPRINT]).toEqual({ abs: null, rel: 0.6 });
+    const saved = (await call("GET", "/settings?saved=1")).text;
+    for (const s of ["절대 보정 전 · 상대 0.60", "절대 0.40 · 상대 0.55 → <strong>절대 보정 전 · 상대 0.60</strong>", "tester"]) expect(saved, s).toContain(s);
+    expect(JSON.parse((await call("GET", "/settings/api")).text).score_threshold).toMatchObject({ fingerprint: STANDIN_FINGERPRINT, abs: null, rel: 0.6, own: true });
+    const id = await addCustomer(csrfOf((await call("GET", "/customers")).text));
+    expect((await con.runInquiry(id, "쏘렌토 디젤 2021")).result.threshold).toMatchObject({ abs: null, rel: 0.6, scope: "fingerprint" });
   });
 });

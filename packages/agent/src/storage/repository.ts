@@ -208,6 +208,12 @@ export class CrmRepository {
     );
   }
 
+  /** Embedder fingerprint of the newest stored search (the release in use), for the threshold on the admin screen. */
+  async latestEmbedderFingerprint(): Promise<string | null> {
+    const { rows } = await this.db.query<{ fp: string | null }>("SELECT data->'threshold'->>'fingerprint' AS fp FROM crm_searches ORDER BY created_at DESC LIMIT 1");
+    return rows[0]?.fp ?? null;
+  }
+
   async listSearches(inquiryId?: string): Promise<Array<Record<string, unknown>>> {
     const { rows } = inquiryId
       ? await this.db.query<{ data: Record<string, unknown> }>("SELECT data FROM crm_searches WHERE inquiry_id = $1 ORDER BY created_at", [inquiryId])

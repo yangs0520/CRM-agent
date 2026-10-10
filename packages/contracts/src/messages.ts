@@ -75,6 +75,28 @@ export const SearchChunk = z.object({
   t_block: TBlock,
 });
 
+/**
+ * Classes of the model scope, from the parsed body type (SUV / 세단 / 경차 / 화물 / 승합, and 쿠페). A lot's
+ * class comes from its C codes (body_type, vehicle_kind, body_config; encoding-design §7.2).
+ */
+export const SCOPE_CLASSES = ["suv", "sedan", "light", "truck", "van", "coupe"] as const;
+export const ScopeClass = z.enum(SCOPE_CLASSES);
+export type ScopeClass = z.infer<typeof ScopeClass>;
+
+/**
+ * Model scope of a request (R4): a lot outside it is never recommended, relaxed alternatives included.
+ * `families` are CRM canonical model names (MODEL_ALIASES, matched exactly, never by prefix or suffix),
+ * `makers` CRM canonical make names. An empty part is no restriction; a lot whose value for a set part is
+ * unknown is out of scope (`on_unknown`).
+ */
+export const ModelScope = z.object({
+  families: z.array(z.string()).default([]),
+  makers: z.array(z.string()).default([]),
+  classes: z.array(ScopeClass).default([]),
+  on_unknown: z.literal("exclude").default("exclude"),
+});
+export type ModelScope = z.infer<typeof ModelScope>;
+
 export const SearchRequest = z.object({
   request_id: z.string(),
   release_id: z.string(),
@@ -105,6 +127,8 @@ export const SearchRequest = z.object({
     buyer_preferences: z.array(z.string()).default([]),
     hard_exclude: z.literal("default").default("default"),
     exclude_codes: z.record(z.string(), z.array(z.string())).default({}),
+    /** Applied before ranking, so off-scope lots never use up k (R4); the CRM checks it again on X3. */
+    scope: ModelScope.nullable().optional(),
   }),
   params: z.object({
     k: z.number().int().positive().default(10),
@@ -149,6 +173,17 @@ export const Listing = z.object({
 
 export const NodePath = z.object({ w: z.string(), d: z.string(), i: z.string(), c: z.string(), o: z.string() });
 
+/**
+ * Internal lot facts for the CRM's own final check (defence in depth, FR-6.9) - never sent to customers.
+ * Optional until AUTO AUCTION ANALYSIS returns them; without them the CRM decodes the C codes from the X5
+ * vector.
+ */
+export const LotFacts = z.object({
+  /** C codes by codebook field (`body_type`, `vehicle_kind`, `body_config` …). */
+  c: z.record(z.string(), z.array(z.string())).optional(),
+});
+export type LotFacts = z.infer<typeof LotFacts>;
+
 export const SearchResult = z.object({
   rank: z.number().int().positive(),
   lot_key: z.string(),
@@ -163,6 +198,7 @@ export const SearchResult = z.object({
   listing: Listing,
   price: LotPrice,
   flags: z.array(z.string()).default([]),
+  facts: LotFacts.optional(),
 });
 
 export const WarningCode = z.enum(["EMBEDDER_FINGERPRINT_DIFF", "CODEBOOK_VERSION_DIFF", "ENCODER_VERSION_DIFF", "UNKNOWN_CODE"]);

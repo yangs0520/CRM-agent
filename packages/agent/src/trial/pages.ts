@@ -13,7 +13,7 @@ import type { FeedbackChanges, FeedbackReport } from "../v6/feedback.js";
 import type { AgentState } from "../v6/state.js";
 import type { BookCallResult, Evidence, VectorBook } from "../v6/vectorbook.js";
 import { ISSUE_LABELS, type TrialLot } from "./aaa-files.js";
-import { hitDecisionText } from "./hits.js";
+import { hitDecisionText, QUEUE_LABELS, scopeText, thresholdText } from "./hits.js";
 import { BASIS_LABELS, MAX_INQUIRY_CHARS, REASON_LABELS, RESULT_FILTERS, type InquiryRun, type LotDecision, type LotFilter, type Overview } from "./console.js";
 import { STANDIN_LABEL, STANDIN_T_LABEL } from "./standin.js";
 import type { TrialWorld } from "./world.js";
@@ -37,13 +37,6 @@ export const OUTCOME_LABELS: Readonly<Record<Outcome, string>> = {
   purchased: "구매",
   ignored: "무응답",
   rejected: "거절",
-};
-
-const QUEUE_LABELS: Readonly<Record<string, string>> = {
-  CHANNEL_NOT_REGISTERED: "등록되지 않은 채널 → 영업 담당자",
-  OUTSIDE_WINDOW: "24시간 창 밖 → 영업 담당자",
-  UNKNOWN_CUSTOMER: "고객 없음 → 영업 담당자",
-  LANGUAGE: "한국어·영어 아님 → 영업 담당자",
 };
 
 /** Shared with the trial web page (scripts/build-trial-page.mjs). */
@@ -387,7 +380,7 @@ ${p.customers.length ? "" : '<p class="warn">고객이 없습니다 — <a href=
       return `<tr><td class="r">${x.rank}</td><td><a href="${esc(lotHref(x.lot_key))}">${esc(l?.name ?? x.lot_key)}</a><div class="muted">${esc(l ? `${l.site} ${placeOf(l)}` : "")}</div></td><td class="r">${esc(l?.year ?? "—")}</td><td class="r">${km(l?.km)}</td><td>${esc(l?.fuel_label ?? "—")}</td><td>${esc(l ? resultText(l) : "—")}</td><td class="r">${man(l?.estimate?.pred_manwon)}</td><td class="r">${num(x.score)}</td><td${cls}>${esc(hitDecisionText(x.decision, REASON_LABELS))}</td></tr>`;
     })
     .join("");
-  const routes = r.routes.map((x) => `<tr><td class="mono">${esc(x.customer_id)}</td><td>${esc(x.channel ?? "—")}</td><td>${esc(x.currency ?? "—")}</td><td>${esc(x.queued ? QUEUE_LABELS[x.queued] ?? x.queued : "승인 대기 — CRM 에서 승인해야 보냄 (시험이라 저장·발송 안 함)")}</td></tr>`).join("");
+  const routes = r.routes.map((x) => `<tr><td class="mono">${esc(x.customer_id)}</td><td>${esc(x.channel ?? "—")}</td><td>${esc(x.currency ?? "—")}</td><td>${esc(x.queued ? QUEUE_LABELS[x.queued as keyof typeof QUEUE_LABELS] ?? x.queued : "승인 대기 — CRM 에서 승인해야 보냄 (시험이라 저장·발송 안 함)")}</td></tr>`).join("");
   const f = r.filters;
   return `${form}
 <section class="card"><h2>읽은 조건</h2>
@@ -398,6 +391,8 @@ ${p.customers.length ? "" : '<p class="warn">고객이 없습니다 — <a href=
 <b>예산</b><span>${esc(q.budget_min !== null || q.budget_max !== null ? `${q.budget_min !== null ? won(q.budget_min) : ""} ~ ${q.budget_max !== null ? won(q.budget_max) : ""} (${q.currency})` : "—")}</span>
 <b>주행</b><span>${esc(q.mileage_max !== null ? `${fmtInt(q.mileage_max)} km 이하` : "—")}</span>
 <b>연료·차체·변속</b><span>${esc([...q.fuels, ...q.body_types, ...q.transmissions].join(", ") || "—")}</span>
+<b>차종 범위</b><span>${esc(scopeText(res.scope))}</span>
+<b>검색 점수 기준</b><span>${esc(thresholdText(res.threshold, (x) => fmtFixed(x, 3)))}</span>
 <b>언어</b><span>${esc(res.language)}${res.handoff ? " — 한국어·영어가 아니라 영업 담당자에게 넘김" : ""}</span>
 <b>견적 통화</b><span>${esc(r.currency === "KRW" ? "KRW (기본)" : `${r.currency} — 원화 제시 가격을 환산, 원화를 함께 표시`)}</span>
 <b>X2 필터</b><span>${esc(`적용 가격 ${f.applied_price_min_manwon != null ? `${fmtInt(Math.round(f.applied_price_min_manwon))}만` : ""} ~ ${f.applied_price_max_manwon != null ? `${fmtInt(Math.round(f.applied_price_max_manwon))}만` : ""} · 연식 ${f.year_min ?? ""} ~ ${f.year_max ?? ""} · 주행 ${f.mileage_max_km != null ? `${fmtInt(Math.round(f.mileage_max_km))} km 이하` : "—"}`)}</span>

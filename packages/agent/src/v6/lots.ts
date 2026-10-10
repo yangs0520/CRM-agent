@@ -1,9 +1,10 @@
 /**
  * v6 lots for the CRM: decode X5 items and read listings in CRM terms (canonical make,
- * model and fuel names) so the existing constraint checks and messages apply.
+ * model and fuel names) so the existing constraint checks and messages apply, and the lot
+ * class of the model scope (R4) from its C codes.
  */
-import { Vehicle, type LotLookupItem } from "@crm/contracts";
-import { decodeF32 } from "@crm/encoding";
+import { SCOPE_CLASSES, Vehicle, type LotLookupItem, type ScopeClass } from "@crm/contracts";
+import { decodeCCodes, decodeF32 } from "@crm/encoding";
 import { classifyLotPrice } from "../lot-price.js";
 import { LOT_MAKE_ALIASES, MODEL_ALIASES } from "../parser/aliases.js";
 import { matchAliases } from "../parser/rules.js";
@@ -62,6 +63,62 @@ export function canonicalModels(models: readonly string[]): { names: string[]; u
     else names.add(name);
   }
   return { names: [...names], unknown: [...unknown] };
+}
+
+/** Inquiry makes in the names listingMake gives lots, and the ones no alias resolves, lower-cased. */
+export function canonicalMakes(makes: readonly string[]): { names: string[]; unknown: string[] } {
+  const names = new Set<string>();
+  const unknown = new Set<string>();
+  for (const m of makes) {
+    if (!m.trim()) continue;
+    const name = aliasOf(m, LOT_MAKE_ALIASES);
+    if (name === null) unknown.add(m.trim().toLowerCase());
+    else names.add(name);
+  }
+  return { names: [...names], unknown: [...unknown] };
+}
+
+/** Parser body types -> scope classes. A hatchback is in the passenger-car size class: no C code tells it apart. */
+export const BODY_CLASSES: Readonly<Record<string, ScopeClass>> = {
+  suv: "suv",
+  sedan: "sedan",
+  hatchback: "sedan",
+  coupe: "coupe",
+  truck: "truck",
+  van: "van",
+  light: "light",
+};
+
+export type CCodes = Readonly<Record<string, readonly string[]>>;
+const has = (c: CCodes, field: string, ...codes: string[]): boolean => (c[field] ?? []).some((x) => codes.includes(x));
+
+/**
+ * Class rules on a lot's C codes (encoding-design §7.2). Size classes, not body shapes: 세단 holds the
+ * hatchbacks, BT_SPORT is 쿠페 of its own. A lot can be in two classes (레이 밴: 경차 and 화물).
+ */
+export const CLASS_RULES: Readonly<Record<ScopeClass, (c: CCodes) => boolean>> = {
+  suv: (c) => has(c, "body_type", "BT_SUV_S", "BT_SUV_M", "BT_SUV_L"),
+  sedan: (c) => has(c, "body_type", "BT_SUB", "BT_COMPACT", "BT_MID", "BT_LARGE_S", "BT_LARGE"),
+  light: (c) => has(c, "body_type", "BT_LIGHT"),
+  truck: (c) => has(c, "vehicle_kind", "VK_TRUCK") || has(c, "body_type", "BT_TRUCK") || has(c, "body_config", "BC_VAN"),
+  van: (c) => has(c, "vehicle_kind", "VK_VAN") || (has(c, "body_type", "BT_RV") && !has(c, "vehicle_kind", "VK_TRUCK") && !has(c, "body_config", "BC_VAN")),
+  coupe: (c) => has(c, "body_type", "BT_SPORT"),
+};
+
+/**
+ * A lot's C codes: X3 `facts.c` (LotFacts) when AUTO AUCTION ANALYSIS returns it, else the one-hot C
+ * positions of the X5 576 vector, else unknown.
+ */
+export function lotCodes(facts: { c?: CCodes | undefined } | null | undefined, vector: ArrayLike<number> | null | undefined): { codes: CCodes | null; source: "facts" | "vector" | null } {
+  if (facts?.c && Object.keys(facts.c).length) return { codes: facts.c, source: "facts" };
+  const decoded = decodeCCodes(vector);
+  return decoded && Object.keys(decoded).length ? { codes: decoded, source: "vector" } : { codes: null, source: null };
+}
+
+/** The classes of a lot, or null when its codes say nothing about the class (unknown = out of any class scope). */
+export function lotClasses(codes: CCodes | null): ScopeClass[] | null {
+  if (!codes || !["body_type", "vehicle_kind", "body_config"].some((f) => codes[f]?.length)) return null;
+  return SCOPE_CLASSES.filter((k) => CLASS_RULES[k](codes));
 }
 
 export function listingFuel(l: ListingT): string | null {

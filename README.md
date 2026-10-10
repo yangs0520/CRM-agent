@@ -95,12 +95,18 @@ METHOD 1~4 를 한 v6 릴리스의 벡터를 가진 property graph 로 표현합
 - 가산 비율은 기본 1.25(1.00~3.00)이고, 원화 제시 가격은 1만원 단위로 올립니다. 문의 예산은 제시 가격과 비교합니다.
 - 고객 메시지에는 제시 가격만 나갑니다.
 - 현재 수집기(enc-2.1.0)에는 자사 낙찰 여부·실거래가 종류 칸이 없습니다. 그래서 그 칸이 생길 때까지 AUTO AUCTION ANALYSIS 결과의 낙찰 차·실거래가 차는 제시하지 않습니다(`classifyLotPrice`, PRD §3 D8).
-- `crm admin` 이 관리 화면(루프백 전용, Host 검사·CSRF·CSP)을 띄웁니다. 가산 비율 · USD/EUR 환율 변경은 `crm_admin_log` 에 남고 다음 검색부터 적용됩니다. 화면: `docs/admin_screen.png`.
+- `crm admin` 이 관리 화면(루프백 전용, Host 검사·CSRF·CSP)을 띄웁니다. 가산 비율 · USD/EUR 환율 · 검색 점수 기준 변경은 `crm_admin_log` 에 남고 다음 검색부터 적용됩니다. 화면: `docs/admin_screen.png`.
+
+## 차종 범위 · 검색 점수 기준 (요청 4·5)
+
+- **차종 범위.** 문의의 차종(`MODEL_ALIASES` 정식 이름, 앞뒤 일부 일치는 쓰지 않음) · 제조사 · 차급(SUV · 세단 · 경차 · 화물 · 승합 · 쿠페)이 범위입니다. X2 `filters.scope` 로 보내고, X3 결과마다 CRM 이 다시 확인합니다. 차급은 X3 `facts.c`, 없으면 X5 576 벡터의 C 원핫 자리에서 읽고, 둘 다 없으면 범위 밖입니다. 범위 밖 차량은 완화 결과를 포함해 어디에도 추천하지 않습니다(`MODEL_SCOPE`). 완화는 범위 안에서 연식(±1 더) · 주행 · 가격 허용 오차(2배)만 넓힙니다. 별칭 표가 모르는 차종 이름은 `MODEL_UNRESOLVED` — 자동 추천·발송 없이 영업 담당자에게 넘깁니다.
+- **검색 점수 기준.** CRM 최종 점수가 아니라 X3 유사도(`search_score`)에 겁니다: 점수 ≥ 절대 기준이고 ≥ 상대 기준 × 같은 문의의 범위 안 1위 점수인 차량만 남고, 나머지는 `BELOW_THRESHOLD` 입니다. 기준은 임베더 지문별(`score_thresholds`)이고, 운영 지문은 보정 전(절대 기준 없음, 상대 0.55)으로 시작합니다. 시험 T 지문은 0.40 · 0.55 입니다. 관리 화면에서 활성 지문(가장 최근 검색의 지문)의 값을 바꿉니다.
+- **남는 차량이 없으면** 아무것도 보내지 않고 영업 담당자에게 넘깁니다(FR-6.4): `NO_RESULTS`(범위 안 결과 없음) · `BELOW_THRESHOLD` · `NO_MATCH`(조건에 맞는 차량 없음, 완화 결과는 내부 확인용).
 
 ## 발송 승인 · 견적 통화 (PRD §3 D11, Q24)
 
 - **발송 승인.** 경매 출품 차량 정보·사진은 CRM 에서 사람이 승인한 뒤에만 나갑니다. METHOD 3 은 발송 계획을 `pending_approval` 로 저장할 뿐 outbox 에 넣지 않습니다. 관리 화면의 **발송 승인**(`/approvals`)에서 고객에게 갈 문구를 보고 승인자 이름과 함께 승인하면, 같은 트랜잭션에서 outbox 메시지(`dispatch_id`)가 생깁니다. 반려하면 아무것도 보내지 않습니다. 코드에서는 `agent.pendingDispatches()` · `approveDispatch(id, { by })` · `rejectDispatch(id, { by })` 를 씁니다. 사진은 승인 뒤 채널 어댑터가 붙이고, 차량번호는 가립니다(어댑터는 다음 작업).
-- **견적 통화.** 원화가 기본입니다. 고객 `quote_currency`(KRW · USD · EUR)를 정하거나, 비어 있으면 문의 통화가 USD · EUR 일 때 그 통화로 견적합니다. 원화 제시 가격 ÷ 환율을 10 단위로 올리고 원화를 함께 적습니다: `€26,950 (₩3,988만)`. 발송 계획은 채널 × 견적 통화로 나뉩니다. 기본 환율(USD 1,350 · EUR 1,480)은 예시이니 운영 전에 관리 화면에서 실제 값으로 바꾸세요.
+- **견적 통화.** 원화가 기본입니다. 고객 `quote_currency`(KRW · USD · EUR)를 정하거나, 비어 있으면 문의 통화가 USD · EUR 일 때 그 통화로 견적합니다. 원화 제시 가격 ÷ 환율을 10 단위로 올리고 원화를 함께 적습니다: `€26,950 (₩3,988만)`. 발송 계획은 받는 사람마다 하나이고, 그 사람의 이름·언어·견적 통화로 씁니다. 다른 고객의 이름이나 문의 번호는 들어가지 않습니다(군집의 비슷한 고객에게는 문의 번호 없는 안내문). 기본 환율(USD 1,350 · EUR 1,480)은 예시이니 운영 전에 관리 화면에서 실제 값으로 바꾸세요.
 
 ## 시험 콘솔 (시험버전, PRD §3 D10)
 
@@ -123,7 +129,7 @@ node packages/agent/dist/cli.js --pglite ./crm-db-trial trial --data ./aaa-norm 
 - **가격·결과.** 결과는 `result` 로 판단합니다(낙찰·상담체결 → 낙찰, 유찰, 취소·출품취소 → 취소, 비어 있으면 경매 전). 낙찰 차는 자사 낙찰 여부 칸이 생길 때까지 제시하지 않습니다(PRD §3 D8). 유찰은 희망가, 경매 전은 인코더 예측 시세에 가산 비율을 곱합니다. 시작가는 쓰지 않습니다. 주행·시작가 0 은 미상으로 읽습니다.
 - **벡터.** 질의 쪽 arctic-embed 가 없으므로 lot 과 질의 모두 **시험 T**(별칭 정규화 토큰 해시)를 씁니다. lot_norm·nodes 가 있으면 V·C·O·N·S 는 실제 v6 값이고, 없으면 모든 블록이 시험 대체 벡터입니다. 모든 화면 아래에 표시합니다.
 - **차량 군집.** VIN 이 없는 출품은 같은 W·D·I 사슬(결측 사슬)을 공유하므로 D 노드 군집에서 뺍니다(`isMissingChainNode`). KOLON 임시 회차(`D<yyyymmdd>`) 중복은 실제 회차만 남깁니다.
-- **화면.** 개요 · 출품 차량(필터·제시 판정) · 차량 상세(예측 근거·비슷한 출품) · 문의 시험(METHOD 3 dry run, 메시지 미리보기는 고객 ID로) · 고객·매칭(시험 고객 추가, METHOD 1·2) · 피드백(METHOD 4) · 벡터북 · 그래프 · 설정(가산 비율). 관리 화면과 같은 보안(루프백·Host 검사·CSRF·스크립트 없는 CSP)입니다. 시험 상태는 `--pglite` 폴더에만 쌓이고, `CRM_DATABASE_URL` 은 쓰지 않습니다.
+- **화면.** 개요 · 출품 차량(필터·제시 판정) · 차량 상세(예측 근거·비슷한 출품) · 문의 시험(METHOD 3 dry run, 메시지 미리보기는 고객 ID로) · 고객·매칭(시험 고객 추가, METHOD 1·2) · 피드백(METHOD 4) · 벡터북 · 그래프 · 설정(가산 비율 · 검색 점수 기준). 관리 화면과 같은 보안(루프백·Host 검사·CSRF·스크립트 없는 CSP)입니다. 시험 상태는 `--pglite` 폴더에만 쌓이고, `CRM_DATABASE_URL` 은 쓰지 않습니다.
 - 화면(만든 자료 기준): `docs/trial_lots.png`, `docs/trial_inquiry.png`.
 
 ### 시험 웹 페이지 (PRD §3 D11)
@@ -211,7 +217,7 @@ const graph = await agent.graph();           // VECTOR GRAPH
 | --- | --- |
 | METHOD 1 | `customer_k`(없으면 자동), `k_min`/`k_max`, `seed`, `recency_half_life_days`, `inquiry_weight`, `purchase_weight`, `customer_block_weight`, `weight_profile` |
 | METHOD 2 | `affinity_lambda` |
-| METHOD 3 | `profile_blend`, `top_vehicles`, `search_k_factor`, `budget_tolerance`, `year_tolerance`, `mileage_tolerance`, `broadcast_to_cluster`, `broadcast_min_similarity`, `max_broadcast_recipients`, `dispatch_relaxed`, `channels`, `channel_window_hours` |
+| METHOD 3 | `profile_blend`, `top_vehicles`, `search_k_factor`, `budget_tolerance`, `year_tolerance`, `mileage_tolerance`, `broadcast_to_cluster`, `broadcast_min_similarity`, `max_broadcast_recipients`, `dispatch_relaxed`, `score_thresholds`(관리 화면), `channels`, `channel_window_hours` |
 | METHOD 4 | `feedback_lr`, `affinity_beta`, `recluster_new_lot_threshold`, `recluster_feedback_threshold` |
 | 벡터북 | `book_group_min_similarity`, `book_group_min_blocks`, `book_group_max_blocks`, `book_representatives`, `book_max_q_blocks` |
 | 가격 | `offer_markup`(관리 화면), `offer_price_round`, `currency`, `fx_rates` |

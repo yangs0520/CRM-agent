@@ -2,28 +2,43 @@
  * METHOD 3 - TARGETING & SEARCHING on v6 inputs (PRD §3 R6, P2-P6).
  *
  *   inquiry --(PII-redacted text, embedder sidecar)--> query T (256)
- *   query T --X2 (filters: applied price = budget ÷ markup, year, mileage, transmission exclude codes, 무사고)--> AUTO AUCTION ANALYSIS
- *   X3 results --(offer price by lot state, constraints and the requested model, profile / affinity / feedback rerank)--> picks
- *   picks --(channel policy)--> dispatch plans per channel and quote currency (+ sales queue)
+ *   query T --X2 (filters: model scope, applied price = budget ÷ markup, year, mileage, transmission exclude codes, 무사고)--> AUTO AUCTION ANALYSIS
+ *   X3 results --(model scope, search-score threshold, offer price by lot state, constraints, profile / affinity / feedback rerank)--> picks
+ *   picks --(channel policy)--> one dispatch plan per recipient, rendered for that recipient (+ sales queue)
  *   dispatch plans wait for a person's approval in the CRM before anything is sent (PRD Q24)
  *
- * Version differences in the reply are warnings only (§3 R4). Non-Korean/English
- * inquiries are searched but handed to sales (FR-2.20).
+ * A lot outside the requested model scope is never recommended, relaxed alternatives included (R4), nor
+ * one below the search-score threshold (R5); an empty result goes to sales (FR-6.4). Version differences
+ * in the reply are warnings only (§3 R4). Non-Korean/English inquiries are searched but handed to sales
+ * (FR-2.20).
  */
 import { randomUUID } from "node:crypto";
-import { AAA_BASELINE, AAA_EMBEDDER_BASELINE, AgentConfig, SearchRequest, type Customer, type Inquiry, type QuoteCurrency, type SearchResponse, type Vehicle } from "@crm/contracts";
+import {
+  AAA_BASELINE,
+  AAA_EMBEDDER_BASELINE,
+  AgentConfig,
+  scoreThresholdFor,
+  SearchRequest,
+  type Customer,
+  type Inquiry,
+  type ModelScope,
+  type QuoteCurrency,
+  type ScopeClass,
+  type SearchResponse,
+  type Vehicle,
+} from "@crm/contracts";
 import { blockCos, encodeF32, isMissingChainNode, observeRelease, referenceScore, tOnly, WEIGHT_PROFILES, type EmbedderClient, type VersionWarning } from "@crm/encoding";
 import { checkConstraints } from "../constraints.js";
 import { offerPriceForLot, type NotOfferedReason } from "../lot-price.js";
 import { renderMessage } from "../message.js";
-import { convert } from "../money.js";
-import { quoteCurrency } from "../pricing.js";
+import { convert, fmtKm } from "../money.js";
+import { offerPrice, quoteCurrency } from "../pricing.js";
 import { TRANS_ALIASES } from "../parser/aliases.js";
 import { newId } from "../parser/rules.js";
 import { blankPii, redactPii } from "../privacy.js";
 import { channelDecision, type QueueReason } from "./channels.js";
 import { AUTO_LANGUAGES, detectLanguage, type InquiryLanguage } from "./language.js";
-import { canonicalModels, lotToVehicle } from "./lots.js";
+import { BODY_CLASSES, canonicalMakes, canonicalModels, listingMake, listingModel, lotClasses, lotCodes, lotToVehicle } from "./lots.js";
 import { affinityKey } from "./matching.js";
 import type { LotRecord, LotSource, SearchClient } from "./ports.js";
 import type { CustomerCluster, CustomerProfile } from "./profiling.js";
@@ -42,6 +57,17 @@ export interface ScoredLot {
   reasons: string[];
 }
 
+/** Why a search hit is not recommended: its price state (lot-price.ts) or a METHOD 3 check. */
+export type ExcludedReason = NotOfferedReason | "CONSTRAINTS" | "MODEL_SCOPE" | "BELOW_THRESHOLD" | "MODEL_UNRESOLVED";
+
+/**
+ * Why a customer goes to the sales queue instead of a dispatch plan. The empty-result reasons follow
+ * FR-6.4: NO_RESULTS (no hit inside the model scope), BELOW_THRESHOLD (no in-scope hit reached the
+ * search-score threshold), NO_MATCH (in-scope hits, none offerable within the conditions - relaxed
+ * alternatives stay internal).
+ */
+export type SalesReason = QueueReason | "LANGUAGE" | "MODEL_UNRESOLVED" | "NO_RESULTS" | "BELOW_THRESHOLD" | "NO_MATCH";
+
 export interface DispatchPlan {
   dispatch_id: string;
   inquiry_id: string;
@@ -51,11 +77,38 @@ export interface DispatchPlan {
   channel: string;
   /** Quote currency of the body: KRW base, or the USD / EUR conversion. */
   currency: QuoteCurrency;
+  /**
+   * One recipient: the body is rendered for that customer (name, language, currency), so it never
+   * carries another customer's name or inquiry id (whatsapp-design §11 F1).
+   */
   recipient_ids: string[];
   lot_keys: string[];
   subject: string;
   body: string;
   created_at: string;
+}
+
+/** The model scope of an inquiry (R4) as sent in X2 `filters.scope` and checked again on every X3 hit. */
+export interface InquiryScope extends ModelScope {
+  /** Requested model, make or body names no alias resolves: the inquiry is MODEL_UNRESOLVED (no picks, sales). */
+  unresolved: string[];
+  /** Only a class was named ("SUV 아무거나", "경차"): their positives score low, so the picks say so. */
+  class_only: boolean;
+}
+
+/** The search-score gate of one request (R5): keep a hit only with search_score ≥ cut. */
+export interface ThresholdApplied {
+  /** Embedder fingerprint of the release the query T came from; the gate is calibrated per fingerprint. */
+  fingerprint: string;
+  /** Whether the fingerprint has its own row or the default applied. */
+  scope: "fingerprint" | "default";
+  /** null = not calibrated for this fingerprint (보정 전). */
+  abs: number | null;
+  rel: number;
+  /** Top search_score among the in-scope hits; null without any. */
+  top: number | null;
+  /** max(abs, rel × top); null without in-scope hits (-Infinity when neither floor is set). */
+  cut: number | null;
 }
 
 export interface TargetingResult {
@@ -70,10 +123,12 @@ export interface TargetingResult {
   warnings: VersionWarning[];
   node_hits: Array<{ node_id: string; count: number; best_score: number }>;
   lots: ScoredLot[];
-  excluded: Array<{ lot_key: string; reason: NotOfferedReason | "CONSTRAINTS" }>;
+  excluded: Array<{ lot_key: string; reason: ExcludedReason }>;
   relaxed: boolean;
+  scope: InquiryScope;
+  threshold: ThresholdApplied;
   dispatches: DispatchPlan[];
-  queued_for_sales: Array<{ customer_id: string; reason: QueueReason | "LANGUAGE" }>;
+  queued_for_sales: Array<{ customer_id: string; reason: SalesReason }>;
   /** Lots as CRM vehicles (snapshot to store with the result). */
   vehicles: Vehicle[];
   /** The query T (256) sent in X2 - kept for the VECTOR GRAPH Search node. */
@@ -173,6 +228,66 @@ export function uncheckedTerms(text: string | null): string[] {
   return [...new Set(found.sort((a, b) => a.at - b.at).map((f) => f.label))];
 }
 
+const LIGHT_CAR = "light car";
+const RELAXED_REASON = "relaxed: year / mileage / price tolerance widened - alternatives for sales review";
+
+/**
+ * The model scope of an inquiry (R4): requested models as MODEL_ALIASES canonicals (exact names, never a
+ * prefix or suffix match), makes, and classes from the parsed body types plus 경차 / light car in the text
+ * (unless waived). Names no alias resolves are listed as unresolved instead of being dropped.
+ */
+export function modelScope(q: Pick<Inquiry, "models" | "makes" | "body_types" | "text">): InquiryScope {
+  const models = canonicalModels(q.models);
+  const makes = canonicalMakes(q.makes);
+  const classes = new Set<ScopeClass>();
+  const unresolved = [...models.unknown, ...makes.unknown];
+  for (const b of q.body_types) {
+    const name = b.trim().toLowerCase();
+    if (!name) continue;
+    const k = BODY_CLASSES[name];
+    if (k) classes.add(k);
+    else unresolved.push(name);
+  }
+  if (uncheckedTerms(q.text).includes(LIGHT_CAR)) classes.add("light");
+  return {
+    families: models.names,
+    makers: makes.names,
+    classes: [...classes],
+    on_unknown: "exclude",
+    unresolved: [...new Set(unresolved)],
+    class_only: classes.size > 0 && models.names.length === 0 && makes.names.length === 0,
+  };
+}
+
+/** Whether a hit is inside the scope; a set part with an unknown lot value is outside (`on_unknown: exclude`). */
+export function inScope(scope: ModelScope, listing: LotRecord["listing"], classes: readonly ScopeClass[] | null): boolean {
+  if (scope.families.length && !scope.families.includes(listingModel(listing))) return false;
+  if (scope.makers.length && !scope.makers.includes(listingMake(listing))) return false;
+  if (scope.classes.length && !(classes ?? []).some((k) => scope.classes.includes(k))) return false;
+  return true;
+}
+
+const scopeFilter = (s: InquiryScope): ModelScope | null =>
+  s.families.length || s.makers.length || s.classes.length ? { families: s.families, makers: s.makers, classes: s.classes, on_unknown: "exclude" } : null;
+
+/**
+ * Relaxed alternatives may widen only the year (±1 more), mileage and price tolerances (twice the
+ * configured ones) - never the scope, the fuel or the threshold. Returns what had to be widened, or null
+ * when even the widened check fails.
+ */
+function relaxedCheck(q: Inquiry, v: Vehicle, cfg: AgentConfig): string[] | null {
+  const wide = { ...cfg, year_tolerance: cfg.year_tolerance + 1, mileage_tolerance: cfg.mileage_tolerance * 2, budget_tolerance: cfg.budget_tolerance * 2 };
+  if (checkConstraints(q, v, wide) === null) return null;
+  const out: string[] = [];
+  if ((q.year_min !== null && v.year < q.year_min - cfg.year_tolerance) || (q.year_max !== null && v.year > q.year_max + cfg.year_tolerance)) out.push(`year ${v.year} relaxed (±${wide.year_tolerance})`);
+  if (q.mileage_max !== null && v.mileage_km > q.mileage_max * (1 + cfg.mileage_tolerance)) out.push(`mileage ${fmtKm(v.mileage_km)} relaxed`);
+  const price = offerPrice(v, cfg);
+  const bmax = convert(q.budget_max, q.currency, v.currency, cfg.fx_rates);
+  const bmin = convert(q.budget_min, q.currency, v.currency, cfg.fx_rates);
+  if (price !== null && ((bmax !== null && price > bmax * (1 + cfg.budget_tolerance)) || (bmin !== null && price < bmin * (1 - cfg.budget_tolerance)))) out.push("price tolerance relaxed");
+  return out;
+}
+
 export function buildSearchRequest(
   q: Inquiry,
   customer: Customer | undefined,
@@ -218,6 +333,7 @@ export function buildSearchRequest(
       mileage_max_km: q.mileage_max === null ? null : q.mileage_max * (1 + cfg.mileage_tolerance),
       buyer_preferences: uncheckedTerms(q.text).includes(ACCIDENT_FREE) ? [NO_ACCIDENT_PREFERENCE] : [],
       exclude_codes: excludeCodes(q),
+      scope: scopeFilter(modelScope(q)),
     },
     params: { k: cfg.top_vehicles * cfg.search_k_factor },
     return: { path: true, block_scores: true, comparables: false },
@@ -250,75 +366,104 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
   const ccId = profile?.cluster_id ?? null;
   const profileVec = profile?.preference ?? null;
   const weights = WEIGHT_PROFILES[cfg.weight_profile];
-  const bodyUnknown = { ...inquiry, body_types: [] as string[] }; // X3 listings carry no body type; C codes come in P2
-  // the requested model is a hard constraint on the canonical name listingModel gives each lot; a name
-  // MODEL_ALIASES does not know turns the check off for the inquiry and leaves only the soft bonus
-  const models = canonicalModels(inquiry.models);
-  const wanted = new Set([...models.names, ...models.unknown]);
-  const modelCheck = models.names.length > 0 && models.unknown.length === 0;
-  const relaxedReason = modelCheck ? "relaxed: requested model not available - alternatives for sales review" : "relaxed search: no lot met every hard constraint";
+  // the class is checked by the scope on the lot's C codes; Vehicle.body_type is not filled from X3
+  const plain = { ...inquiry, body_types: [] as string[] };
+  const scope = modelScope(inquiry);
   // requirements the reply cannot show yet go on every pick for the approver: the transmission is left to
-  // X2's exclude_codes, the rest (seats, cab, drive, special body, light car, 무사고) is not checked at all
-  const unchecked = uncheckedTerms(inquiry.text);
+  // X2's exclude_codes, the rest (seats, cab, drive, special body, 무사고) is not checked at all; 경차 is the light class
+  const unchecked = uncheckedTerms(inquiry.text).filter((term) => term !== LIGHT_CAR);
   const notes = [
     ...(request.filters.exclude_codes.transmission ? ["transmission filtered by X2, not checked by the CRM"] : []),
     ...(unchecked.length ? [`not checked: ${unchecked.join(", ")}`] : []),
+    ...(scope.class_only ? ["class-only request"] : []),
   ];
 
+  // R4 then R5: the scope decides which hits count at all, the threshold is relative to the best of those
+  const judged = response.results.map((r) => {
+    const lot: LotRecord = { lot_key: r.lot_key, release_id: response.release_id, vector: vectors.get(r.lot_key) ?? null, path: r.path, price: r.price, listing: r.listing };
+    const classes = lotClasses(lotCodes(r.facts, lot.vector).codes);
+    return { r, lot, classes, in_scope: inScope(scope, r.listing, classes) };
+  });
+  const inScopeScores = judged.filter((j) => j.in_scope).map((j) => j.r.score);
+  const gate = scoreThresholdFor(cfg, release.embedder_fingerprint);
+  const top = inScopeScores.length ? Math.max(...inScopeScores) : null;
+  const threshold: ThresholdApplied = {
+    fingerprint: release.embedder_fingerprint,
+    scope: gate.scope,
+    abs: gate.abs,
+    rel: gate.rel,
+    top,
+    // rel 0 is no relative floor; with rel > 0 a best score ≤ 0 (nothing similar) lets nothing through
+    cut: top === null ? null : Math.max(gate.abs ?? -Infinity, gate.rel > 0 ? gate.rel * top : -Infinity),
+  };
+
   const scored: ScoredLot[] = [];
-  const offerable: ScoredLot[] = [];
+  const alternatives: ScoredLot[] = [];
   const excluded: TargetingResult["excluded"] = [];
   const vehicles: Vehicle[] = [];
-  for (const r of response.results) {
-    const lot: LotRecord = { lot_key: r.lot_key, release_id: response.release_id, vector: vectors.get(r.lot_key) ?? null, path: r.path, price: r.price, listing: r.listing };
+  let aboveCut = 0;
+  for (const { r, lot, classes, in_scope } of judged) {
     const offer = offerPriceForLot(r.price, cfg);
-    if (offer.offer_price === null) {
+    const vehicle = offer.offer_price === null ? null : lotToVehicle(lot);
+    if (vehicle) vehicles.push(vehicle);
+    if (scope.unresolved.length) {
+      excluded.push({ lot_key: r.lot_key, reason: "MODEL_UNRESOLVED" });
+      continue;
+    }
+    if (!in_scope) {
+      excluded.push({ lot_key: r.lot_key, reason: "MODEL_SCOPE" });
+      continue;
+    }
+    if (threshold.cut === null || r.score < threshold.cut) {
+      excluded.push({ lot_key: r.lot_key, reason: "BELOW_THRESHOLD" });
+      continue;
+    }
+    aboveCut += 1;
+    if (!vehicle) {
       excluded.push({ lot_key: r.lot_key, reason: offer.reason ?? "NO_APPLIED_PRICE" });
       continue;
     }
-    const vehicle = lotToVehicle(lot);
-    vehicles.push(vehicle);
     const node = r.path?.d ?? null;
     const profSim = profileVec && lot.vector ? referenceScore(lot.vector, profileVec, weights) : 0;
     const adj = ccId !== null && node && !isMissingChainNode(node) ? ctx.affinity[affinityKey(ccId, node)] ?? 0 : 0;
     const boost = ctx.lotBoost[r.lot_key] ?? 0;
+    const familyMatch = scope.families.includes(vehicle.model);
     const base: ScoredLot = {
       lot_key: r.lot_key,
       node_id: node,
       label: `${vehicle.year} ${vehicle.make} ${vehicle.model}`,
-      offer_price: offer.offer_price,
+      offer_price: offer.offer_price!,
       currency: "KRW",
       search_score: r.score,
       profile_similarity: profSim,
       affinity_bonus: cfg.affinity_lambda * adj,
       boost,
-      score: r.score + cfg.profile_blend * profSim + cfg.affinity_lambda * adj + boost,
+      score: r.score + cfg.profile_blend * profSim + cfg.affinity_lambda * adj + boost + (familyMatch ? 0.15 : 0),
       reasons: [],
     };
-    offerable.push({ ...base, reasons: [relaxedReason, ...notes] });
-    const reasons = checkConstraints(inquiry.body_types.length ? bodyUnknown : inquiry, vehicle, cfg);
-    if (reasons === null || (modelCheck && !wanted.has(vehicle.model))) {
+    const inScopeReasons = [
+      ...(familyMatch ? [`model match ${vehicle.model}`] : []),
+      ...(scope.classes.length ? [`class ${(classes ?? []).filter((k) => scope.classes.includes(k)).join("/")}`] : []),
+    ];
+    const reasons = checkConstraints(plain, vehicle, cfg);
+    if (reasons === null) {
       excluded.push({ lot_key: r.lot_key, reason: "CONSTRAINTS" });
+      const widened = relaxedCheck(plain, vehicle, cfg);
+      if (widened) alternatives.push({ ...base, reasons: [RELAXED_REASON, ...widened, ...inScopeReasons, ...notes] });
       continue;
     }
-    if (inquiry.body_types.length) reasons.push("body type not checked (no C codes in the reply yet)");
-    if (models.unknown.length) reasons.push("model not checked: unknown model name");
-    reasons.push(...notes);
-    if (wanted.has(vehicle.model)) {
-      base.score += 0.15;
-      reasons.push(`model match ${vehicle.model}`);
-    }
+    reasons.push(...inScopeReasons, ...notes);
     if (profSim) reasons.push(`customer preference ${profSim.toFixed(2)}`);
     if (adj) reasons.push(`learned affinity ${adj >= 0 ? "+" : ""}${adj.toFixed(2)}`);
     if (boost) reasons.push(`feedback boost ${boost >= 0 ? "+" : ""}${boost.toFixed(2)}`);
     scored.push({ ...base, reasons });
   }
   scored.sort((a, b) => b.score - a.score);
-  // with the model check on, fewer than top_vehicles on-model lots stay fewer: no padding with other models
+  // fewer than top_vehicles lots in scope stay fewer: no padding with other models or classes
   let picks = scored.slice(0, cfg.top_vehicles);
   let relaxed = false;
-  if (!picks.length && offerable.length) {
-    picks = offerable.sort((a, b) => b.score - a.score).slice(0, 3);
+  if (!picks.length && alternatives.length) {
+    picks = alternatives.sort((a, b) => b.score - a.score).slice(0, 3);
     relaxed = true;
   }
 
@@ -344,17 +489,23 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
     lots: picks,
     excluded,
     relaxed,
+    scope,
+    threshold,
     dispatches: [],
     queued_for_sales: [],
     vehicles,
     query_t: Array.from(t!),
     created_at: now,
   };
-  if (!picks.length || (relaxed && !cfg.dispatch_relaxed)) return result;
-  if (result.handoff) {
-    result.queued_for_sales.push({ customer_id: inquiry.customer_id, reason: "LANGUAGE" });
+  // nothing for the customer: tell sales why (FR-6.4); relaxed alternatives are for sales only by default
+  const toSales = (reason: SalesReason): TargetingResult => {
+    result.queued_for_sales.push({ customer_id: inquiry.customer_id, reason });
     return result;
-  }
+  };
+  if (scope.unresolved.length) return toSales("MODEL_UNRESOLVED");
+  if (!picks.length) return toSales(top === null ? "NO_RESULTS" : aboveCut === 0 ? "BELOW_THRESHOLD" : "NO_MATCH");
+  if (relaxed && !cfg.dispatch_relaxed) return toSales("NO_MATCH");
+  if (result.handoff) return toSales("LANGUAGE");
 
   // recipients: the inquirer + similar members of their customer cluster (METHOD 3 output transmission)
   const recipients = [inquiry.customer_id];
@@ -377,32 +528,28 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
     if (id !== inquiry.customer_id) return stored;
     return !stored || Date.parse(inquiry.created_at) > Date.parse(stored) ? inquiry.created_at : stored;
   };
-  // one plan per channel and quote currency (the inquirer's currency may come from the inquiry itself)
-  const groups = new Map<string, { channel: string; currency: QuoteCurrency; ids: string[] }>();
+  // one plan per recipient (F1): the body carries the recipient's own name, language and quote currency, and
+  // only the inquirer's plan names the inquiry - a similar customer never sees the inquirer's name or inquiry id
+  const vehiclesById = new Map(vehicles.map((v) => [v.vehicle_id, v]));
+  const lotRefs = picks.map((p) => ({ vehicle_id: p.lot_key }));
   for (const id of recipients) {
-    const d = channelDecision(ctx.customers.get(id), lastInbound(id), now, cfg);
-    if (!d.eligible) {
-      result.queued_for_sales.push({ customer_id: id, reason: d.reason! });
+    const who = ctx.customers.get(id);
+    const d = channelDecision(who, lastInbound(id), now, cfg);
+    if (!d.eligible || !who) {
+      result.queued_for_sales.push({ customer_id: id, reason: d.reason ?? "UNKNOWN_CUSTOMER" });
       continue;
     }
-    const currency = quoteCurrency(ctx.customers.get(id), id === inquiry.customer_id ? inquiry : null);
-    const key = `${d.channel}\u0000${currency}`;
-    const g = groups.get(key) ?? { channel: d.channel!, currency, ids: [] };
-    g.ids.push(id);
-    groups.set(key, g);
-  }
-  const vehiclesById = new Map(vehicles.map((v) => [v.vehicle_id, v]));
-  const originator = customer ?? { customer_id: inquiry.customer_id, name: inquiry.customer_id, language: "en" };
-  for (const { channel, currency, ids } of groups.values()) {
-    const { subject, body } = renderMessage(inquiry, originator, picks.map((p) => ({ vehicle_id: p.lot_key })), vehiclesById, cfg, { currency });
+    const own = id === inquiry.customer_id;
+    const currency = quoteCurrency(who, own ? inquiry : null);
+    const { subject, body } = renderMessage(own ? inquiry : null, who, lotRefs, vehiclesById, cfg, { currency });
     result.dispatches.push({
       dispatch_id: newId("D"),
       inquiry_id: inquiry.inquiry_id,
       customer_cluster_id: ccId,
       status: "pending_approval",
-      channel,
+      channel: d.channel!,
       currency,
-      recipient_ids: ids,
+      recipient_ids: [id],
       lot_keys: picks.map((p) => p.lot_key),
       subject,
       body,

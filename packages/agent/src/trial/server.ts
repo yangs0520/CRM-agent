@@ -37,7 +37,13 @@ export function makeTrialServer(con: TrialConsole, store: SettingsStore, opts: T
   }
   const csrf = randomBytes(24).toString("base64url");
   const w = con.world;
-  const settings = adminRoutes(store, csrf, { page: "/settings", api: "/settings/api", post: "/settings/offer-markup", fx: "/settings/fx-rate", back: { href: "/", label: "시험 콘솔" } });
+  const settings = adminRoutes(
+    store,
+    csrf,
+    { page: "/settings", api: "/settings/api", post: "/settings/offer-markup", fx: "/settings/fx-rate", threshold: "/settings/score-threshold", back: { href: "/", label: "시험 콘솔" } },
+    null,
+    async () => w.release.embedder_fingerprint,
+  );
   const page = (res: ServerResponse, status: number, tab: string, body: string, banner?: { kind: "ok" | "err" | "warn"; text: string } | null) =>
     send(res, status, shell({ world: w, tab, title: TABS.find(([href]) => href === tab)?.[1] ?? "시험 콘솔", body, banner }));
   const doneBanner = (url: URL) => {

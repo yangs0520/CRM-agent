@@ -113,6 +113,29 @@ export function fixtureLot(v: Vehicle, embedder = new FakeEmbedder(), releaseId 
   };
 }
 
+/** Class C codes of the fixture models (made up like the rest; body_type wins when the vehicle has one). */
+const FIXTURE_CODES: Readonly<Record<string, Record<string, string[]>>> = {
+  suv: { vehicle_kind: ["VK_PASS"], body_type: ["BT_SUV_M"] },
+  sedan: { vehicle_kind: ["VK_PASS"], body_type: ["BT_MID"] },
+  light: { vehicle_kind: ["VK_PASS"], body_type: ["BT_LIGHT"] },
+  hatchback: { vehicle_kind: ["VK_PASS"], body_type: ["BT_SUB"] },
+  truck: { vehicle_kind: ["VK_TRUCK"], body_type: ["BT_TRUCK"] },
+  van: { vehicle_kind: ["VK_VAN"], body_type: ["BT_RV"] },
+};
+const MODEL_KIND: Readonly<Record<string, string>> = {
+  tucson: "suv", sportage: "suv", sorento: "suv", "santa fe": "suv", palisade: "suv", mohave: "suv", kona: "suv", niro: "suv",
+  avante: "sedan", sonata: "sedan", k5: "sedan", k3: "sedan", grandeur: "sedan",
+  morning: "light", ray: "light", spark: "light",
+  porter: "truck", bongo: "truck", starex: "van", carnival: "van", staria: "van",
+};
+
+/** X3 `facts` of a fixture vehicle: C codes for its class; none when neither the body nor the model tells it. */
+export function fixtureFacts(v: Vehicle): { c: Record<string, string[]> } | undefined {
+  const kind = MODEL_KIND[v.model] && (v.body_type === "hatchback" || !v.body_type) ? MODEL_KIND[v.model] : v.body_type;
+  const codes = kind ? FIXTURE_CODES[kind] : undefined;
+  return codes ? { c: structuredClone(codes) } : undefined;
+}
+
 export class InMemoryLotSource implements LotSource {
   constructor(public lots: LotRecord[]) {}
   async getLots(releaseId: string, keys: readonly string[]): Promise<LotRecord[]> {
@@ -124,12 +147,17 @@ export class InMemoryLotSource implements LotSource {
 /**
  * Stand-in for AUTO AUCTION ANALYSIS search (X2 -> X3): T-only (buyer_text) cosine over
  * the fixture lots, X2 filters on the applied price (만원), year and mileage, and the
- * default hard exclusions (lots won by others, sold lots).
+ * default hard exclusions (lots won by others, sold lots). It ignores `filters.scope`, like
+ * a search side that does not know the filter yet, so the CRM's own scope check is what
+ * the tests see; results carry `facts.c` when the fixture has codes for the lot.
  */
 export class InMemorySearchClient implements SearchClient {
   requests: SearchRequest[] = [];
   encoderVersion: string = AAA_BASELINE.encoder_version;
-  constructor(public lots: LotRecord[]) {}
+  constructor(
+    public lots: LotRecord[],
+    public facts: Map<string, { c: Record<string, string[]> }> = new Map(),
+  ) {}
 
   async search(req: SearchRequest): Promise<SearchResponse> {
     this.requests.push(req);
@@ -176,6 +204,7 @@ export class InMemorySearchClient implements SearchClient {
         listing: l.listing,
         price: l.price,
         flags: [],
+        ...(this.facts.has(l.lot_key) ? { facts: this.facts.get(l.lot_key) } : {}),
       })),
       diagnostics: { candidates: scored.length },
     });
@@ -202,5 +231,6 @@ export function fixtureWorld(): { vehicles: Vehicle[]; lots: LotRecord[]; embedd
 export function worldOf(vehicles: Vehicle[]): { vehicles: Vehicle[]; lots: LotRecord[]; embedder: FakeEmbedder; lotSource: InMemoryLotSource; search: InMemorySearchClient } {
   const embedder = new FakeEmbedder();
   const lots = vehicles.map((v) => fixtureLot(v, embedder));
-  return { vehicles, lots, embedder, lotSource: new InMemoryLotSource(lots), search: new InMemorySearchClient(lots) };
+  const facts = new Map(vehicles.flatMap((v) => (fixtureFacts(v) ? [[v.vehicle_id, fixtureFacts(v)!] as const] : [])));
+  return { vehicles, lots, embedder, lotSource: new InMemoryLotSource(lots), search: new InMemorySearchClient(lots, facts) };
 }

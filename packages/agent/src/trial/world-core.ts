@@ -8,7 +8,9 @@
 import { AAA_BASELINE, EncoderVersion, SearchResponse, type SearchRequest, type SidecarRelease } from "@crm/contracts";
 import { BLOCKS, decodeF32 } from "@crm/encoding";
 import { classifyLotPrice } from "../lot-price.js";
+import { lotClasses, lotCodes } from "../v6/lots.js";
 import type { LotRecord, LotSource, SearchClient } from "../v6/ports.js";
+import { inScope } from "../v6/targeting.js";
 import { trialListing, trialLotPrice, type AaaDay, type TrialLot } from "./aaa-parse.js";
 import { lotText, realWithStandinT, standinT, standinVector, STANDIN_FINGERPRINT, TrialEmbedder } from "./standin.js";
 
@@ -43,9 +45,10 @@ export class TrialLotSource implements LotSource {
  * Stand-in for AUTO AUCTION ANALYSIS search (X2 -> X3) over the day's lots: T-only cosine
  * (buyer_text with a T-only query), the X2 filters on year, mileage and the lot's price by state
  * (the CRM applied price, or the known hammer / transaction price when the CRM does not offer the
- * lot), `exclude_codes` against the lot's C codes (a lot without a code for the field passes), and the
- * default hard exclusions (FR-4.2: total loss / flood / fire = grade 9, invalid VIN; lots won by others,
- * sold lots). Versions are the ones in the dashboard file.
+ * lot), `exclude_codes` against the lot's C codes (a lot without a code for the field passes), the model
+ * scope before ranking (R4; unknown values are out), and the default hard exclusions (FR-4.2: total loss /
+ * flood / fire = grade 9, invalid VIN; lots won by others, sold lots). Each result carries the lot's C codes
+ * as `facts.c`. Versions are the ones in the dashboard file.
  */
 export class TrialSearchClient implements SearchClient {
   constructor(
@@ -78,6 +81,7 @@ export class TrialSearchClient implements SearchClient {
       if (f.mileage_max_km != null && l.listing.mileage_km !== null && l.listing.mileage_km > f.mileage_max_km) return false;
       const c = this.codes.get(l.lot_key);
       if (c && Object.entries(f.exclude_codes).some(([field, ex]) => (c[field] ?? []).some((code) => ex.includes(code)))) return false;
+      if (f.scope && !inScope(f.scope, l.listing, lotClasses(lotCodes(c ? { c } : undefined, l.vector).codes))) return false;
       return true;
     });
     const scored = passed
@@ -118,6 +122,7 @@ export class TrialSearchClient implements SearchClient {
         listing: l.listing,
         price: l.price,
         flags: [],
+        ...(this.codes.has(l.lot_key) ? { facts: { c: this.codes.get(l.lot_key) } } : {}),
       })),
       diagnostics: { considered: considered.length, candidates: passed.length, skipped_no_path: noPath, engine: "crm-trial (in-process stand-in for X3)" },
     });

@@ -1,5 +1,17 @@
 /** Admin screen markup (ported from the earlier Python implementation). */
-import { FX_EDITABLE, FX_RATE_MAX, FX_RATE_MIN, OFFER_MARKUP_MAX, OFFER_MARKUP_MIN, type AgentConfig } from "@crm/contracts";
+import {
+  FX_EDITABLE,
+  FX_RATE_MAX,
+  FX_RATE_MIN,
+  OFFER_MARKUP_MAX,
+  OFFER_MARKUP_MIN,
+  SCORE_ABS_MAX,
+  SCORE_ABS_MIN,
+  SCORE_REL_MAX,
+  SCORE_REL_MIN,
+  type AgentConfig,
+  type ScoreThreshold,
+} from "@crm/contracts";
 import { fmtFixed, fmtInt, fmtMoney } from "../money.js";
 import { markUp, quotePrice } from "../pricing.js";
 import type { AdminLogEntry } from "../storage/settings.js";
@@ -29,6 +41,21 @@ export function esc(value: unknown): string {
 function ratio(value: unknown): string {
   const x = typeof value === "number" ? value : Number.NaN;
   return Number.isNaN(x) ? "-" : fmtFixed(x, 2);
+}
+
+/** "보정 전" (not calibrated) for an absolute threshold that is not set. */
+export const UNCALIBRATED = "보정 전";
+
+const shortScope = (scope: string): string => (scope === "default" ? "기본값" : scope.length > 20 ? `${scope.slice(0, 20)}…` : scope);
+
+/** A threshold value with 2 or 3 decimals (thresholds are kept to 0.001): 0.40, 0.325. */
+const score = (x: number): string => fmtFixed(x, 3).replace(/(\.\d\d)0$/, "$1");
+
+/** A logged threshold row: "절대 0.40 · 상대 0.55". */
+function thresholdValue(value: unknown): string {
+  if (!value || typeof value !== "object") return "-";
+  const v = value as Partial<ScoreThreshold>;
+  return `절대 ${typeof v.abs === "number" ? score(v.abs) : UNCALIBRATED} · 상대 ${typeof v.rel === "number" ? score(v.rel) : "-"}`;
 }
 
 export const ADMIN_CSS = `
@@ -77,9 +104,53 @@ export interface PageInput {
   back?: { href: string; label: string };
   /** Link to the dispatch approval queue and how many plans wait there. */
   approvals?: { href: string; pending: number } | null;
+  /**
+   * Search-score threshold (R5) of the active embedder fingerprint; `scope` is the row the form writes
+   * (the fingerprint, or "default" while the active one is unknown) and `own` whether that row exists.
+   */
+  threshold?: { scope: string; fingerprint: string | null; value: ScoreThreshold; own: boolean } | null;
+  /** Threshold form action (default /settings/score-threshold). */
+  thresholdAction?: string;
+  thresholdDraft?: { abs: string; rel: string } | null;
 }
 
-const SETTING_LABELS: Readonly<Record<string, string>> = { offer_markup: "가산 비율", "fx_rate.USD": "환율 USD", "fx_rate.EUR": "환율 EUR" };
+const SETTING_LABELS: Readonly<Record<string, string>> = { offer_markup: "가산 비율", "fx_rate.USD": "환율 USD", "fx_rate.EUR": "환율 EUR", score_threshold: "검색 점수 기준" };
+
+function thresholdSection(p: PageInput): string {
+  const t = p.threshold;
+  if (!t) return "";
+  const v = t.value;
+  const draft = p.thresholdDraft ?? { abs: v.abs === null ? "" : score(v.abs), rel: score(v.rel) };
+  const which = t.fingerprint
+    ? `활성 임베더 지문 <code>${esc(t.fingerprint)}</code> — ${t.own ? "이 지문의 값" : "아직 이 지문의 값이 없어 기본값 적용 중 (저장하면 이 지문의 값이 생깁니다)"}`
+    : "활성 임베더 지문을 아직 모릅니다(저장된 검색 없음) — 지문별 값이 없는 모든 임베더에 쓰는 기본값을 바꿉니다";
+  return `<section class="card" aria-labelledby="thr-h">
+  <h2 id="thr-h">검색 점수 기준 (threshold)</h2>
+  <p class="muted">${which}</p>
+  <div class="now">${esc(thresholdValue(v))}<small>검색 점수 ≥ 절대 기준이고 ≥ 상대 기준 × 같은 문의의 요청 범위 안 1위 점수인 차량만 추천합니다</small></div>
+  <form method="post" action="${esc(p.thresholdAction ?? "/settings/score-threshold")}">
+    <input type="hidden" name="csrf" value="${esc(p.csrf)}">
+    <input type="hidden" name="scope" value="${esc(t.scope)}">
+    <div class="row">
+      <label>절대 기준 (${fmtFixed(SCORE_ABS_MIN, 2)} ~ ${fmtFixed(SCORE_ABS_MAX, 2)}, 비우면 ${UNCALIBRATED})
+        <input name="abs" type="number" inputmode="decimal" step="0.001" min="${SCORE_ABS_MIN}" max="${SCORE_ABS_MAX}" value="${esc(draft.abs)}" placeholder="${UNCALIBRATED}">
+      </label>
+      <label>상대 기준 (${fmtFixed(SCORE_REL_MIN, 2)} ~ ${fmtFixed(SCORE_REL_MAX, 2)})
+        <input name="rel" type="number" inputmode="decimal" step="0.001" min="${SCORE_REL_MIN}" max="${SCORE_REL_MAX}" value="${esc(draft.rel)}" required>
+      </label>
+      <label>변경자
+        <input name="actor" maxlength="80" autocomplete="name">
+      </label>
+    </div>
+    <label>메모
+      <input name="note" maxlength="200" placeholder="보정 근거 (예: 평가 세트·정밀도)">
+    </label>
+    <button type="submit">기준 저장</button>
+  </form>
+  <p class="muted">검색 점수는 AUTO AUCTION ANALYSIS 검색의 유사도(X3)입니다 — CRM 최종 점수가 아닙니다. 임베더 지문마다 점수 척도가 달라 기준도 지문별로 둡니다. 기준 미만 차량과 요청 차종 범위 밖 차량은 추천하지 않고, 남는 차량이 없으면 아무것도 보내지 않고 영업 담당자에게 넘깁니다 (FR-6.4).</p>
+</section>
+`;
+}
 
 export function renderPage(p: PageInput): string {
   const markup = p.cfg.offer_markup;
@@ -95,8 +166,10 @@ export function renderPage(p: PageInput): string {
       .map(
         (e) =>
           `<tr><td class="nowrap">${esc(String(e.at ?? "").slice(0, 16).replace("T", " "))}</td>` +
-          `<td class="nowrap">${esc(SETTING_LABELS[e.setting])}</td>` +
-          `<td class="nowrap">${ratio(e.old)} → <strong>${ratio(e.new)}</strong></td>` +
+          (e.setting === "score_threshold"
+            ? `<td class="nowrap">${esc(SETTING_LABELS[e.setting])} (${esc(shortScope((e.new as { scope?: string }).scope ?? "default"))})</td>` +
+              `<td class="nowrap">${esc(thresholdValue(e.old))} → <strong>${esc(thresholdValue(e.new))}</strong></td>`
+            : `<td class="nowrap">${esc(SETTING_LABELS[e.setting])}</td>` + `<td class="nowrap">${ratio(e.old)} → <strong>${ratio(e.new)}</strong></td>`) +
           `<td>${esc(e.actor || "-")}</td><td>${esc(e.note || "")}</td></tr>`,
       )
       .join("\n") || '<tr><td colspan="5" class="muted">변경 이력이 없습니다</td></tr>';
@@ -173,7 +246,7 @@ ${fxRows}
     <button type="submit">환율 저장</button>
   </form>
 </section>
-<section class="card" aria-labelledby="rules-h">
+${thresholdSection(p)}<section class="card" aria-labelledby="rules-h">
   <h2 id="rules-h">제시 가격 = 적용 가격 × 가산 비율</h2>
   <div class="table-wrap"><table>
     <thead><tr><th>차량 상태</th><th>적용 가격</th><th>제시 가격</th></tr></thead>

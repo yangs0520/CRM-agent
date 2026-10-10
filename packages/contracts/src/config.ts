@@ -9,7 +9,37 @@ export const OFFER_MARKUP_MIN = 1.0;
 export const OFFER_MARKUP_MAX = 3.0;
 
 /** Settings owned by the admin screen; agents read them from storage before pricing. */
-export const ADMIN_SETTINGS = ["offer_markup", "fx_rates"] as const;
+export const ADMIN_SETTINGS = ["offer_markup", "fx_rates", "score_thresholds"] as const;
+
+/**
+ * Search-score threshold (R5) on the X3 similarity (`search_score`), never on the CRM final score or an
+ * RRF value: a lot stays only with search_score ≥ abs and ≥ rel × the top in-scope search_score of the
+ * same request. abs null = not calibrated yet (보정 전) - the relative floor still applies.
+ */
+export const SCORE_ABS_MIN = 0;
+export const SCORE_ABS_MAX = 1;
+export const SCORE_REL_MIN = 0;
+export const SCORE_REL_MAX = 1;
+export const ScoreThreshold = z.object({
+  abs: z.number().min(SCORE_ABS_MIN).max(SCORE_ABS_MAX).nullable(),
+  rel: z.number().min(SCORE_REL_MIN).max(SCORE_REL_MAX),
+});
+export type ScoreThreshold = z.infer<typeof ScoreThreshold>;
+/**
+ * Embedder fingerprint of the trial stand-in T (`crm-trial-standin-t/3`, packages/agent/src/trial/standin.ts),
+ * whose provisional gate comes from the quality pilot. A test keeps the two equal.
+ */
+export const TRIAL_STANDIN_FINGERPRINT = "sha256:f99f9d35a2527db82d40fedfc87657c2fa3e5df981f3fef6e87df0752de47a76";
+export const DEFAULT_SCORE_THRESHOLDS = {
+  default: { abs: null, rel: 0.55 },
+  by_fingerprint: { [TRIAL_STANDIN_FINGERPRINT]: { abs: 0.4, rel: 0.55 } },
+} as const;
+/** Thresholds per embedder fingerprint: a space has its own scale, so a gate never carries over to another one. */
+export const ScoreThresholds = z.object({
+  default: ScoreThreshold,
+  by_fingerprint: z.record(z.string(), ScoreThreshold),
+});
+export type ScoreThresholds = z.infer<typeof ScoreThresholds>;
 
 /** Customer quotes: KRW is the base; USD and EUR are conversions (PRD Q24, §3 D11). */
 export const QUOTE_CURRENCIES = ["KRW", "USD", "EUR"] as const;
@@ -62,6 +92,11 @@ export const AgentConfig = z.object({
   mileage_tolerance: z.number().default(0.15),
   top_vehicles: z.number().int().default(10),
   dispatch_relaxed: z.boolean().default(false),
+  /** Search-score threshold per embedder fingerprint (R5); production fingerprints start uncalibrated. */
+  score_thresholds: ScoreThresholds.default(() => ({
+    default: { ...DEFAULT_SCORE_THRESHOLDS.default },
+    by_fingerprint: Object.fromEntries(Object.entries(DEFAULT_SCORE_THRESHOLDS.by_fingerprint).map(([k, v]) => [k, { ...v }])),
+  })),
   /** 제시 가격 = 적용 가격 × 제시용 가산 비율 (start / hammer prices are never sent). */
   offer_markup: z.number().min(OFFER_MARKUP_MIN).max(OFFER_MARKUP_MAX).default(1.25),
   /** Round the offer price up to this unit per currency. */
@@ -84,4 +119,10 @@ export type AgentConfigInput = z.input<typeof AgentConfig>;
 
 export function defaultConfig(overrides: AgentConfigInput = {}): AgentConfig {
   return AgentConfig.parse(overrides);
+}
+
+/** The threshold that applies to an embedder fingerprint: its own row, else the default. */
+export function scoreThresholdFor(cfg: Pick<AgentConfig, "score_thresholds">, fingerprint: string | null | undefined): ScoreThreshold & { scope: "fingerprint" | "default" } {
+  const own = fingerprint && Object.hasOwn(cfg.score_thresholds.by_fingerprint, fingerprint) ? cfg.score_thresholds.by_fingerprint[fingerprint] : undefined;
+  return own ? { ...own, scope: "fingerprint" } : { ...cfg.score_thresholds.default, scope: "default" };
 }

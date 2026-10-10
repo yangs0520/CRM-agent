@@ -366,6 +366,36 @@ describe("trial search (stand-in for X2 -> X3)", () => {
     expect(noManual).toEqual(all.filter((k) => k !== manualPorter));
   });
 
+  it("applies the model scope before ranking and returns each lot's C codes as facts", async () => {
+    const w = await openTrialWorld(FIXTURES);
+    const [t] = await w.embedder.embedQueries(["디젤 2020"]);
+    const search = (scope: Record<string, unknown> | null) =>
+      w.search.search(
+        SearchRequest.parse({
+          request_id: "r4", release_id: w.release.release_id, codebook: AAA_BASELINE.codebook,
+          embedder: { model: "m", runtime: "r", prefix: "query: ", projection: "mrl256-l2", fingerprint: w.release.embedder_fingerprint },
+          origin: { system: "crm-agent", customer_id: "C1", inquiry_id: "Q1", channel: "whatsapp" }, profile: "buyer_text",
+          chunks: [{ chunk_id: "c1", header: { source: "inquiry", date: DATE, section: "body", vin11: null, lang: "ko", lang_src: "ko", translated: false }, tokens: 3, t_block: { dim: 256, dtype: "float32", encoding: "f32le-base64", data: encodeF32(t!) } }],
+          blocks_present: ["T"], deadline: { lane: "interactive", expires_at: "2026-10-10T00:00:00Z" }, filters: { scope }, params: { k: 30 },
+          return: { path: true, block_scores: true, comparables: false },
+        }),
+      );
+    const all = (await search(null)).results;
+    expect(all.length).toBeGreaterThan(5);
+    for (const r of all) expect(r.facts?.c).toEqual(w.byKey.get(r.lot_key)!.c);
+    const sorento = (await search({ families: ["sorento"] })).results;
+    expect(sorento.length).toBeGreaterThan(0);
+    expect(sorento.every((r) => listingModel(r.listing) === "sorento")).toBe(true);
+    // 화물: VK_TRUCK / BT_TRUCK - the Porter 2s and the 렉스턴 스포츠 pickup, nothing else
+    const trucks = (await search({ classes: ["truck"] })).results.map((r) => w.byKey.get(r.lot_key)!.family);
+    expect(new Set(trucks)).toEqual(new Set(["포터2", "렉스턴 스포츠"]));
+    const kiaSuv = (await search({ makers: ["kia"], classes: ["suv"] })).results;
+    expect(kiaSuv.length).toBeGreaterThan(0);
+    expect(kiaSuv.every((r) => listingMake(r.listing) === "kia" && w.byKey.get(r.lot_key)!.c.body_type?.[0] === "BT_SUV_M")).toBe(true);
+    // a family nobody has: nothing, not the nearest other model
+    expect((await search({ families: ["palisade"] })).results).toEqual([]);
+  });
+
   it("vehicle clusters skip the missing VIN chain", async () => {
     const w = await openTrialWorld(FIXTURES);
     const clusters = buildVehicleClusters(w.records, AgentConfig.parse({}));

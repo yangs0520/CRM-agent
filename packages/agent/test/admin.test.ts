@@ -2,7 +2,8 @@ import { request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { hostHeaderOk, isLoopback, makeAdminServer, startAdminServer } from "../src/admin/server.js";
-import { CrmRepository, SettingsStore, type Db } from "../src/storage/index.js";
+import { AgentConfig, TRIAL_STANDIN_FINGERPRINT } from "@crm/contracts";
+import { AdminInputError, CrmRepository, parseThresholdScope, SettingsStore, type Db } from "../src/storage/index.js";
 import { DispatchApprovals } from "../src/v6/approvals.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 
@@ -102,6 +103,61 @@ describe("admin screen", () => {
     expect(page).toContain("€16,450");
     // the markup is unaffected and a saved config keeps the admin rates
     expect((await store.loadConfig()).offer_markup).toBe(1.25);
+  });
+
+  it("sets the search-score threshold, range-checked and logged; 보정 전 while abs is not set", async () => {
+    let res = await call("GET", "/");
+    expect(res.text).toContain("검색 점수 기준 (threshold)");
+    expect(res.text).toContain("활성 임베더 지문을 아직 모릅니다");
+    expect(res.text).toContain("절대 보정 전 · 상대 0.55");
+    expect(res.text).toContain('name="scope" value="default"');
+    const token = csrfOf(res.text);
+    expect((await call("POST", "/settings/score-threshold", form({ scope: "default", abs: "0.3", rel: "0.5" }))).status).toBe(403);
+    for (const [abs, rel, msg] of [["0.3", "abc", "상대 기준은 숫자여야 합니다"], ["0.3", "1.2", "상대 기준은 0.00 ~ 1.00 사이여야 합니다"], ["-0.1", "0.5", "절대 기준은 0.00 ~ 1.00 사이여야 합니다"]] as const) {
+      res = await call("POST", "/settings/score-threshold", form({ csrf: token, scope: "default", abs, rel }));
+      expect(res.status, `${abs} ${rel}`).toBe(400);
+      expect(res.text).toContain(msg);
+    }
+    // the form only writes the row it showed
+    expect((await call("POST", "/settings/score-threshold", form({ csrf: token, scope: "sha256:0123456789abcdef", abs: "0.3", rel: "0.5" }))).status).toBe(409);
+    expect((await store.loadConfig()).score_thresholds.default).toEqual({ abs: null, rel: 0.55 });
+    res = await call("POST", "/settings/score-threshold", form({ csrf: token, scope: "default", abs: "0.325", rel: "0.6", actor: "park", note: "calibration set A" }));
+    expect([res.status, res.headers.location]).toEqual([303, "/?saved=1"]);
+    expect((await store.loadConfig()).score_thresholds.default).toEqual({ abs: 0.325, rel: 0.6 });
+    const page = (await call("GET", "/?saved=1")).text;
+    for (const s of ["검색 점수 기준 (기본값)", "절대 보정 전 · 상대 0.55 → <strong>절대 0.325 · 상대 0.60</strong>", "park", "calibration set A"]) expect(page, s).toContain(s);
+    expect(JSON.parse((await call("GET", "/api/settings")).text).score_threshold).toMatchObject({ fingerprint: null, scope: "default", abs: 0.325, rel: 0.6, abs_range: [0, 1], rel_range: [0, 1] });
+    // the trial stand-in row is untouched, and an agent saving its config keeps the admin values
+    expect((await store.loadConfig()).score_thresholds.by_fingerprint).toEqual({ [TRIAL_STANDIN_FINGERPRINT]: { abs: 0.4, rel: 0.55 } });
+    await store.saveConfig(AgentConfig.parse({}), { keepAdminSettings: true });
+    expect((await store.loadConfig()).score_thresholds.default).toEqual({ abs: 0.325, rel: 0.6 });
+    // a blank absolute floor is 보정 전 again
+    await store.setScoreThreshold("default", " ", "0.55");
+    expect((await call("GET", "/")).text).toContain("절대 보정 전 · 상대 0.55");
+  });
+
+  it("edits the row of the active embedder fingerprint, from the newest stored search", async () => {
+    const repo = new CrmRepository(db);
+    const fp = "sha256:" + "ab".repeat(32);
+    expect(await repo.latestEmbedderFingerprint()).toBeNull();
+    await repo.upsertCustomer({ customer_id: "C1", name: "Buyer", channel: "whatsapp" });
+    for (const [id, at, f] of [["S1", "2026-10-09T08:00:00Z", "sha256:old"], ["S2", "2026-10-10T08:00:00Z", fp]] as const) {
+      await repo.saveSearch({ search_id: id, inquiry_id: "Q1", customer_id: "C1", release_id: "vr-6.0.0-e1", created_at: at, threshold: { fingerprint: f } } as Parameters<CrmRepository["saveSearch"]>[0]);
+    }
+    expect(await repo.latestEmbedderFingerprint()).toBe(fp);
+    await new Promise((r) => server.close(r));
+    server = await startAdminServer(store, { port: 0, activeFingerprint: () => repo.latestEmbedderFingerprint() });
+    let res = await call("GET", "/");
+    expect(res.text).toContain(fp);
+    expect(res.text).toContain("아직 이 지문의 값이 없어 기본값 적용 중");
+    expect(res.text).toContain("절대 보정 전 · 상대 0.55");
+    res = await call("POST", "/settings/score-threshold", form({ csrf: csrfOf(res.text), scope: fp, abs: "0.42", rel: "0.55" }));
+    expect(res.status).toBe(303);
+    const cfg = await store.loadConfig();
+    expect(cfg.score_thresholds.by_fingerprint[fp]).toEqual({ abs: 0.42, rel: 0.55 });
+    expect(cfg.score_thresholds.default).toEqual({ abs: null, rel: 0.55 });
+    expect((await call("GET", "/")).text).toContain("이 지문의 값");
+    expect(() => parseThresholdScope("sha256:<script>")).toThrow(AdminInputError);
   });
 
   it("approves or rejects dispatch plans before anything is enqueued", async () => {
