@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 | PRD v0.2 (검토 요청) |
+| 문서 | PRD v0.3 (검토 요청) |
 | 작성일 | 2026-10-10 |
 | 대상 | 고객 · CRM-agent (`yangs0520/CRM-agent`) · AUTO AUCTION ANALYSIS (G9AUTO 수집기·인코더, 중고차 벡터북 v6) |
 | 기준 규격 | 중고차 벡터북 v6.0.0 (2026-10-04) — `used_car_vector_codebook_v6.json` (layout_sha256 `7de872234ea9b830…`), `VECTORBOOK_v6.md` |
@@ -15,6 +15,7 @@
 | --- | --- |
 | v0.1 | 초안: T 블록 의미 계층 확인, 6단계 파이프라인, 데이터 계약, 수용 기준 |
 | v0.2 | 사용자 정의 반영 — 프로세스 [실행 주체 \| 메서드] 6단계, 임베딩 실행 주체 = CRM(§3 D1), 데이터 전송 정의(§3 D2), 문의 파싱 범주 코드 → T 치환 검토 결과(§3 R1) |
+| v0.3 | 추가 검토 반영 — 같은 모델에서도 벡터가 달라지는 위험과 벡터북·토크나이저 통합 버전 관리(§3 R2), 데이터 전송 방법·프로토콜 = VM 인스턴스 MQ(§3 R3), C 블록 필드 목록과 후보 생성 규칙 규격(부록 C). 코드북 호환 판정을 MAJOR·space·임베더 기준으로 바꿈(FR-4.1, AC-3) |
 
 ## 1. 요약과 프로세스 정의
 
@@ -39,6 +40,8 @@
 | P4 | AUTO AUCTION ANALYSIS | T block 벡터 유사도 탐색 | SearchRequest | 상위 k lot · 경로 | 없음 (AUTO AUCTION ANALYSIS 내부) |
 | P5 | AUTO AUCTION ANALYSIS | 벡터 유사도 탐색 값 반환 | 탐색 결과 | SearchResponse | **X3** AUTO AUCTION ANALYSIS → CRM: 탐색 값 |
 | P6 | CRM | 반환 정보 고객 전송 | SearchResponse | 고객 메시지 | **X4** CRM → 고객: 반환 정보 |
+
+전송 방법(§3 R3): X2·X3 은 VM 인스턴스에 둔 MQ(RabbitMQ)의 요청·응답, X1·X4 는 채널 프로토콜(이메일·WhatsApp·웹) + CRM 내부 대기열입니다. 양쪽 벡터가 같은 공간이라는 보장은 벡터 릴리스 매니페스트로 관리합니다(§3 R2).
 
 ## 2. T 블록 의미 계층 — 확인 결과
 
@@ -104,16 +107,18 @@ VECTORBOOK v6 에서 **T 는 Text(텍스트) 블록**입니다. 차 한 대의 �
 3. 인코더가 만든 기준 문장·기준 벡터 세트(골든 세트)로 CRM 임베더를 배포 전 검증합니다.
 4. 모델을 올릴 때는 인코더 재색인과 CRM 임베더 교체를 같은 버전으로 묶어 함께 배포합니다.
 
+v0.3 에서 이 안전장치를 §3 R2(벡터 릴리스 매니페스트·같은 임베더 이미지·기동 시 자가 시험·새 공간 병행 운영)로 구체화했습니다.
+
 ### D2. 데이터 전송의 정의 (사용자 정의, v0.2 확정)
 
 **데이터 전송 = 다른 객체(고객 | CRM | AUTO AUCTION ANALYSIS)에 데이터 값을 전송하는 것.** 같은 객체 안의 처리(P2, P4)는 데이터 전송이 아닙니다. 이 프로세스의 데이터 전송은 4개입니다.
 
-| 전송 | 보내는 객체 → 받는 객체 | 데이터 값 | 계약 |
-| --- | --- | --- | --- |
-| X1 | 고객 → CRM | 문의 문자열 (+ 채널·시각) | §8.1 |
-| X2 | CRM → AUTO AUCTION ANALYSIS | T 블록 벡터 값 · 필터 · 버전 지문 (고객 원문 없음) | §8.2 |
-| X3 | AUTO AUCTION ANALYSIS → CRM | 벡터 유사도 탐색 값 (상위 k lot · 점수 · 경로 · 가격 상태) | §8.3 |
-| X4 | CRM → 고객 | 반환 정보 중 고객 전송 가능 필드만 | §8.4 |
+| 전송 | 보내는 객체 → 받는 객체 | 데이터 값 | 방법 (§3 R3) | 계약 |
+| --- | --- | --- | --- | --- |
+| X1 | 고객 → CRM | 문의 문자열 (+ 채널·시각) | 채널 프로토콜 → CRM 원장 → 수신 대기열(`inquiry_id` 만) | §8.1 |
+| X2 | CRM → AUTO AUCTION ANALYSIS | T 블록 벡터 값 · C 코드 · 필터 · 버전 지문 (고객 원문 없음) | MQ 요청(AMQP over TLS) | §8.0 · §8.2 |
+| X3 | AUTO AUCTION ANALYSIS → CRM | 벡터 유사도 탐색 값 (상위 k lot · 점수 · 경로 · 가격 상태) | MQ 응답(`correlation_id` = `request_id`) | §8.0 · §8.3 |
+| X4 | CRM → 고객 | 반환 정보 중 고객 전송 가능 필드만 | outbox → 발송 대기열(`dispatch_id` 만) → 채널 프로토콜 | §8.4 |
 
 ### R1. 검토 결과 — "문의에서 파싱한 범주 코드 > T block VECTOR 치환"
 
@@ -122,26 +127,155 @@ VECTORBOOK v6 에서 **T 는 Text(텍스트) 블록**입니다. 차 한 대의 �
 **T 칸에 넣지 않는 이유**
 
 1. T 칸의 256개 값은 문장 임베딩 좌표입니다. 범주 코드 값을 섞으면 lot 의 T 와 코사인을 비교하는 의미가 사라집니다.
-2. 코드북 배치는 범주 코드 자리를 C 블록(64–135, 11개 필드)으로 정해 두었습니다. T 칸에 코드를 쓰면 layout 지문으로 보장하는 같은 공간 계약을 어깁니다.
+2. 코드북 배치는 범주 코드 자리를 C 블록(64–135, 11개 필드 중 10개 사용 — 부록 C.1)으로 정해 두었습니다. T 칸에 코드를 쓰면 layout 지문으로 보장하는 같은 공간 계약을 어깁니다.
 3. 가중치 프로필은 T 와 C 의 몫을 따로 정합니다. 코드를 T 에 섞으면 몫을 조정할 수 없고 같은 정보가 두 번 반영됩니다.
 
 **권장 방식 — 파싱 결과를 세 갈래로 나눔**
 
 | 파싱 결과 | 치환 위치 | 예 | 효과 |
 | --- | --- | --- | --- |
-| 범주 코드 | **C 칸(64–135)**, `search` 프로필 | 쏘렌토 디젤 → `BT_SUV_M`, `FU_DSL` | T 와 C 만 있을 때 C 몫 26.5%(`search` w² 기준). Graph RAG 2단계에서 t_centroid 로 찾은 V 노드 아래 C 노드를 고를 때 직접 쓰임 |
+| 범주 코드 | **C 칸(64–135)**, `search` 프로필 — 필드·코드는 부록 C.1, 치환 규칙은 부록 C.2 | 쏘렌토 디젤 → `BT_SUV_M`, `FU_DSL` | T 와 C 만 있을 때 C 몫 26.5%(`search` w² 기준). Graph RAG 2단계에서 t_centroid 로 찾은 V 노드 아래 C 노드를 고를 때 직접 쓰임 |
 | 수치 조건 | **필터**(벡터 아님) | 예산 2,500만원 · 2019년 이상 · 10만km 이하 | 벡터 검색 전에 후보를 거름(`filters.filter_first_rule`) |
 | 문자열 자체 | **T 칸(176–431)** | 원문, `"query: "` 접두 | 정체성·뉘앙스·별칭(영문 수출명) 매칭 |
 
 **C 칸 치환의 조건 (확인 필요)**
 
-- 문의는 보통 11개 C 필드 중 일부(차체·연료·변속기)만 줍니다. 빈 필드는 0 + 마스크로 두고, 여러 값을 허용하면(쏘렌토 또는 싼타페) 같은 필드 안에서 나눠 표시합니다. AUTO AUCTION ANALYSIS 가 부분 C 질의 채점을 지원하는지 확인해야 합니다.
-- HNSW 후보 생성은 lot 400(T·N·S) 에서 하므로 C 는 후보 생성에는 쓰이지 않고 최종 576 채점과 Graph RAG 의 C 노드 선택에 쓰입니다. 후보 수가 너무 적으면 C 가 맞는 lot 을 놓칠 수 있어 후보 수를 넉넉히 둡니다(규격 운영 예: 후보 200대).
-- 코드 매핑은 코드북 정규화 규칙(수집기와 같은 코드표, `governance.codebook_role`)을 따라야 하므로 CRM 파서의 출력값을 코드북 코드로 바꾸는 표가 필요합니다.
+- 문의는 보통 사용하는 10개 C 필드 중 일부(차체·연료·변속기)만 줍니다. 빈 필드는 보내지 않고(= 0 + 마스크), 한 필드에 여러 값을 허용하면(SUV 중형 또는 대형) 같은 필드 안에서 나눠 표시합니다. 부정 조건(렌터카 제외)은 C 칸이 아니라 필터입니다(부록 C.2).
+- 규격의 "두 차 모두 있는 블록" 규칙은 블록 단위라, 질의가 C 필드 2개만 주면 완전히 맞아도 cos_C 가 약 0.50 에 그치고 C 필드가 비어 있는 lot 이 오히려 유리해집니다(부록 C.4). AUTO AUCTION ANALYSIS 에 질의 필드 단위의 부분 C 채점을 요청합니다(FR-4.8, §12 Q4).
+- HNSW 후보 생성은 lot 400(T·N·S) 에서 하므로 C 는 후보 생성에는 쓰이지 않고 최종 576 채점과 Graph RAG 의 C 노드 선택에 쓰입니다. 후보 수가 너무 적으면 C 가 맞는 lot 을 놓칠 수 있어 후보 수를 넉넉히 둡니다(규격 운영 예: 후보 200대, 부록 C.3·C.4).
+- 코드 매핑은 코드북 정규화 규칙(수집기와 같은 코드표, `governance.codebook_role`)을 따라야 하므로 CRM 파서의 출력값을 코드북 코드로 바꾸는 표가 필요합니다. CRM 은 코드만 보내고 칸 값(= 필드 가중치)은 AUTO AUCTION ANALYSIS 가 만듭니다(§3 R2 M6).
 
 **보조 실험 — 직렬화 T.** 파싱한 필드를 v6 정체성 문장 틀(T-1)에 채워 임베딩하면 lot 문장과 같은 모양의 T 를 얻습니다. 다국어 문의를 한국어 틀로 정규화하는 효과가 있지만, 파싱 오류가 그대로 전파되고 원문 뉘앙스를 잃습니다. 원문 T 를 대체하지 않고 비교 실험(§11 P2)으로만 둡니다.
 
 **측정 계획.** 해외 바이어 문의 24개 평가 세트로 네 가지를 비교합니다: ① T 만(`buyer_text`) ② T + C(`search`) ③ 직렬화 T ④ ①과 ③의 RRF. 상위 10 차종 정확도가 0.96 이상이면서 가장 높은 안을 채택합니다(AC-4).
+
+### R2. 검토 결과 — 같은 모델에서도 벡터가 달라지는 위험과 통합 버전 관리
+
+**결론.** 모델 이름이 아니라 **벡터를 만드는 데 들어가는 모든 것**을 한 묶음으로 버전 관리해야 합니다. 벡터북(코드북) · 임베더(모델 파일·토크나이저·런타임·전처리·후처리) · 골든 세트를 하나의 **벡터 릴리스 매니페스트**로 묶습니다. CRM 과 AUTO AUCTION ANALYSIS 는 같은 저장소에서 같은 매니페스트를 받아 기동할 때와 요청마다 확인합니다. 가장 큰 위험인 구현 차이는 **같은 임베더 이미지**를 양쪽이 각자 실행하는 방식으로 없앱니다.
+
+**같은 모델에서 벡터가 달라지는 원인**
+
+| # | 원인 | 이 연동에서의 예 | 영향 |
+| --- | --- | --- | --- |
+| V1 | 모델 파일 | 같은 모델 이름이라도 int8 변환본·fp32 원본·다른 양자화 실행본 | 큼 — 공간 자체가 다름 |
+| V2 | 토크나이저 파일·구현 | 토크나이저 파일 버전, 특수 토큰, 최대 길이·자르기 설정. 인코더는 TypeScript 이식으로 계획되어 있어(MD §17 1항, v7.6 구현) 임베딩까지 TypeScript 런타임에서 돌면 CRM(Python)과 토크나이저 구현이 달라지고, 전각 문자·결합 문자·이모지 같은 드문 입력에서 토큰이 갈릴 수 있음 | 중~큼 — 일부 입력만 조용히 틀어짐 |
+| V3 | 텍스트 전처리 | 유니코드 정규화(NFC/NFKC), 공백·전각 문자 처리, 질의 접두 `"query: "` 의 공백 한 칸 | 중 |
+| V4 | 런타임·하드웨어 | onnxruntime 버전, 실행 공급자(CPU/GPU), 그래프 최적화 수준, 스레드 수(덧셈 순서), **CPU 명령어 집합** — int8 행렬곱은 AVX2 와 AVX-512 VNNI 에서 다른 커널을 써 결과가 다를 수 있음(onnxruntime 양자화 문서는 VNNI 없는 x86 에서 u8s8 포화 문제를 경고) | 작음~중 — 같은 이미지라도 VM 기종이 다르면 생김 |
+| V5 | 배치·패딩 | 규격이 직접 적은 "배치·패딩에 따른 int8 ONNX 미세 차이"(`graph.node_id`). 동적 양자화라면 활성값 스케일을 배치 전체(패딩 포함)에서 계산하므로, 같은 문장도 함께 들어간 문장에 따라 값이 바뀜 | 작음 — 그러나 결정성이 깨짐 |
+| V6 | 후처리·직렬화 | 풀링(CLS 대 평균), MRL 절단과 L2 순서(자른 뒤 정규화), 저장 정밀도(lot 은 halfvec, 질의는 float32), 전송할 때 JSON 소수 자릿수 | 순서 오류는 큼, 정밀도는 작음 |
+| V7 | 벡터북(코드북) | 블록 배치 변경(MAJOR), C 코드 추가·가중치·scale 보정(MINOR — MINOR 여도 layout_sha256 은 바뀜, MD §0 "4.1에서 바뀐 것" 1항) | MAJOR 는 큼, MINOR 는 요청 방식에 따라 0(M6) |
+
+**위험 감소 방안**
+
+- **M1 벡터 릴리스 매니페스트(단일 진실 원천).** 파일 하나가 다음을 고정합니다(예: §8.6).
+  - `codebook`: version · layout_sha256 · space_id · 코드북 JSON 파일 sha256
+  - `embedder`: 모델 파일 sha256 · 토크나이저 파일 전체 sha256 · 토크나이저 구현과 버전 · onnxruntime 버전 · 실행 공급자 · 그래프 최적화 수준 · 스레드 수 · 최대 토큰 길이 · 유니코드 정규화(NFC) · 접두(문서 `""`, 질의 `"query: "`) · 풀링(CLS) · 투영(앞 256 → L2) · 정본 추론 모드(배치 1, 패딩 없음) · 임베더 이미지 digest
+  - `embedder_fingerprint` = sha256(`embedder` 절의 정규 JSON)
+  - `golden_set`: id · sha256 · 문장 수 · 합격 기준
+  - `release_id` = `vr-{코드북 버전}-e{임베더 개정}` (예 `vr-6.0.0-e1`)
+- **M2 같은 저장소·불변 배포.** 매니페스트·모델·토크나이저·골든 세트를 사내 저장소(버전 고정·덮어쓰기 금지 버킷 또는 레지스트리)에 한 번 올리고, CRM 과 인코더가 같은 객체를 받아 sha256 을 확인합니다. 각자 외부 모델 허브에서 내려받지 않습니다.
+- **M3 같은 임베더 이미지.** 임베더를 컨테이너 이미지 하나(같은 digest)로 만들어 CRM 과 인코더가 각자 자기 VM 에서 실행합니다. CRM 이 임베딩을 실행한다는 D1 은 그대로이고(고객 원문은 CRM VM 안의 임베더로만 감), V2·V3·V6 의 구현 차이가 사라집니다. 인코더(TypeScript)는 이 임베더를 로컬 프로세스로 호출합니다(§12 Q9).
+- **M4 VM 기종 고정 + 기동 시 자가 시험.** 양쪽 VM 의 CPU 세대·명령어 집합을 고정합니다. 임베더는 기동할 때 골든 세트 일부(제안 32문장)를 임베딩해 기준 벡터와 비교하고, 기준에 못 미치면 서비스를 시작하지 않습니다(fail closed). 정적 지문이 잡지 못하는 V4·V5 를 실제 하드웨어에서 잡습니다(FR-2.15, AC-11).
+- **M5 정본 추론 모드.** 같은 공간에 들어가는 T(lot 문장과 질의)는 배치 1·패딩 없음으로 만듭니다. 인코더가 처리량 때문에 배치를 쓰면 배치 결과와 정본 결과의 차이를 골든 시험에 넣고 AC-1 기준을 그 차이에 맞춥니다(FR-2.16, §12 Q10).
+- **M6 호환 판정 규칙.** 요청마다 비교하는 키를 둘로 나눕니다(FR-4.1, AC-3).
+  - 같아야 함: `embedder_fingerprint`, `space_id`, 코드북 MAJOR. 다르면 `409`.
+  - 달라도 됨(기록·경고): 코드북 MINOR·PATCH 와 layout_sha256. CRM 은 T 값과 C **코드**만 보내고 C 칸 값(= 필드 가중치)은 AUTO AUCTION ANALYSIS 가 자기 코드북으로 만들기 때문입니다. 코드는 append-only 라 뜻이 바뀌지 않고, 서버가 모르는 코드면 `422 UNKNOWN_CODE` 입니다.
+  - v0.2 의 "layout_sha256 이 다르면 409" 는 MINOR 보정마다 CRM 재배포를 강요하므로 이 규칙으로 바꿉니다.
+- **M7 업그레이드 = 새 공간 병행 운영.** 임베더가 바뀌거나 코드북 MAJOR 가 바뀌면(`governance.reindex_trigger`) 새 `release_id` 로 아래 순서를 밟습니다. 요청에 실린 `release_id` 로 서버가 공간을 고르므로 두 시스템을 같은 순간에 배포할 필요가 없습니다.
+  1. 매니페스트 N+1 을 저장소에 발행하고 `vector.control` 로 알림(§3 R3)
+  2. 인코더가 새 공간(예 `auction-v6-576-e2`)에 lot 전량 재계산, 기존 공간 N 은 계속 서비스
+  3. CRM 이 임베더 N 과 N+1 을 함께 띄움
+  4. 그림자 비교: 평가 세트(AC-4)와 실제 요청 일부를 N·N+1 로 함께 검색해 차이를 보고
+  5. 전환: CRM 기본 `release_id` 를 N+1 로
+  6. N 은 되돌림 기간(제안 7일) 뒤 폐기
+- **M8 관측.** 버전 불일치 횟수, 기동 자가 시험 결과, 골든 코사인 최솟값, release 별 요청 비율을 대시보드에 둡니다.
+
+| 원인 | 막는 장치 | 잡는 시점 |
+| --- | --- | --- |
+| V1 모델 파일 | M1 · M2 (sha256) | 기동 |
+| V2 토크나이저 | M3 (같은 이미지) · M1 · 골든 세트 | 빌드 · 기동 |
+| V3 전처리 | M3 · 골든 세트 | 빌드 · 기동 |
+| V4 런타임·하드웨어 | M4 (기종 고정 · 자가 시험) | 기동 |
+| V5 배치·패딩 | M5 · 골든 허용 오차 | 배포 전 |
+| V6 후처리·직렬화 | M3 · base64 float32 전송(§3 R3) | 빌드 · 계약 시험 |
+| V7 벡터북 | M6 (호환 판정) · M7 (병행 운영) | 요청마다 · 업그레이드 |
+
+### R3. 검토 결과 — 데이터 전송 방법과 프로토콜 (VM 인스턴스 Message Queue)
+
+**결론.** 객체 사이 전송 X2·X3 은 **VM 인스턴스에 설치한 MQ — RabbitMQ(AMQP 0-9-1 over TLS)** 로 하고 요청·응답(RPC) 패턴을 씁니다. 요청 큐와 응답 큐를 두고 `correlation_id` = `request_id` 로 짝을 맞춥니다. 고객과의 전송 X1·X4 는 채널 프로토콜(이메일·WhatsApp·웹)을 그대로 쓰고, CRM 안에서는 MQ 대기열(수신·발송)로 받아 처리합니다. 대안 1순위는 NATS JetStream 입니다.
+
+**선택지 비교**
+
+| 기준 | RabbitMQ (VM) | NATS JetStream (VM) | Redis Streams (VM) | PostgreSQL 대기열 | GCP Pub/Sub | 동기 HTTP·gRPC |
+| --- | --- | --- | --- | --- | --- | --- |
+| VM 인스턴스 설치 | 예 | 예 | 예 | AUTO AUCTION ANALYSIS DB 재사용 | 아니오(관리형) | 해당 없음 |
+| 요청·응답 | `reply_to`·`correlation_id` 표준 | 기본 기능 | 직접 구현 | 직접 구현 | 직접 구현 | 기본 |
+| 지속성·재전달 | durable·quorum queue, 수동 ack | JetStream ack | consumer group, AOF 설정에 좌우 | 트랜잭션 | 관리형 | 없음(재시도만) |
+| DLQ·지연 재시도 | DLX·TTL 기본 | max_deliver + 별도 처리 | 직접 구현 | 직접 구현 | 기본 | 없음 |
+| release 별 라우팅 | routing key, 못 보내면 즉시 반환(mandatory) | subject | 키 이름 | 열 값 | 속성 필터 | URL |
+| 장애 동안 요청 보관 | 예 | 예 | 설정에 좌우 | 예 | 예 | 아니오 |
+| 클라이언트(CRM Python · 인코더 TypeScript) | aio-pika · amqplib | nats.py · nats.js | redis-py · ioredis | psycopg · pg | 공식 SDK | 기본 |
+| 운영 부담 | 중 | 낮음 | 낮음 | 낮음, 그러나 CRM 이 AUTO AUCTION ANALYSIS DB 에 직접 씀(결합) | 매우 낮음 | 낮음 |
+| 판단 | **권장** | 대안 | 지속성·DLQ 부족 | 시스템 결합 | "VM 인스턴스" 요구와 다름 | 장애 동안 버퍼 없음 |
+
+**동기 HTTP 대신 MQ 를 쓰는 이유**
+
+- §9 가용성 요구("탐색 장애 때 문의를 대기열에 두고 복구 후 재처리")를 브로커가 그대로 맡습니다.
+- 임베딩·검색 요청이 몰려도 소비자 수와 prefetch 로 흡수하고, CRM 과 AUTO AUCTION ANALYSIS 의 배포 시점이 서로 묶이지 않습니다.
+- `release_id` 를 라우팅 키로 써서 R2 M7 병행 운영이 큐 단위로 나뉩니다. 모르는 release 로 보낸 요청은 "라우팅 불가"로 즉시 돌아옵니다(전송 단계의 버전 확인).
+- 비용은 브로커 1홉(같은 VPC 안 수 ms 수준, P0 에서 측정)과 브로커 운영입니다.
+- 인코더 파이프라인에 이미 대기열이 있습니다(규격 결정 2026-10-04 11:41: 수집 → RAW 원장 → 대기열 → 인코더). 그 대기열이 RabbitMQ 나 NATS 라면 같은 브로커를 vhost 로 나눠 다시 씁니다(§12 Q8).
+
+**토폴로지 (RabbitMQ)**
+
+```
+[CRM VM]                [MQ VM — RabbitMQ, VPC 내부 전용, TLS 5671]                         [AUTO AUCTION ANALYSIS VM]
+
+vhost /vector  (CRM·AUTO AUCTION ANALYSIS 공용)
+  CRM ── publish ──▶ exchange aaa.search (direct), routing key = search.text.<release_id>
+                       ├─▶ queue aaa.search.<release_id>.interactive ─────────────▶ 탐색 worker
+                       └─▶ queue aaa.search.<release_id>.batch ───────────────────▶ 탐색 worker
+  CRM ◀── consume ── queue crm.search.reply (durable) ◀── publish (reply_to) ───── 탐색 worker
+  CRM ◀── subscribe ─ exchange vector.control (topic): manifest.published · space.ready · release.activated ◀── 인코더
+                     dead-letter: dlx.vector ─▶ aaa.search.dlq · crm.search.reply.dlq
+
+vhost /crm  (CRM 전용 — AUTO AUCTION ANALYSIS 계정 접근 불가)
+  채널 어댑터 ─▶ queue crm.inquiry.in   (inquiry_id 만)  ─▶ P2 worker
+  outbox relay ─▶ queue crm.dispatch.out (dispatch_id 만) ─▶ 채널 발송 worker ─▶ 이메일 · WhatsApp
+```
+
+**전송별 방법**
+
+| 전송 | 방법 | 프로토콜 | 대기열 메시지 | 보증 |
+| --- | --- | --- | --- | --- |
+| X1 고객 → CRM | 채널 어댑터 → CRM 원장 저장 → 수신 대기열 | 이메일(수신 웹훅·IMAP) · WhatsApp Business 웹훅(HTTPS, 서명 검증) · 웹 폼(HTTPS) → AMQP(vhost `/crm`) | `inquiry_id` 만. 원문은 CRM DB 에만(claim-check) | 적어도 한 번 + `inquiry_id` 멱등 |
+| X2 CRM → AUTO AUCTION ANALYSIS | RPC 요청 | AMQP 0-9-1 over TLS(vhost `/vector`) | SearchRequest(§8.2) — T 값 · C 코드 · 필터 · 버전 | publisher confirm + mandatory, 적어도 한 번 |
+| X3 AUTO AUCTION ANALYSIS → CRM | RPC 응답 | AMQP(`reply_to` = `crm.search.reply`) | SearchResponse(§8.3) | 수동 ack, `request_id` 로 중복 제거 |
+| X4 CRM → 고객 | 트랜잭션 outbox → 발송 대기열 → 채널 발송 | AMQP(vhost `/crm`) → SMTP · WhatsApp Cloud API(HTTPS) | `dispatch_id` 만. 본문은 CRM DB 에만 | 적어도 한 번 + `dispatch_id` 멱등(같은 고객에게 두 번 보내지 않음) |
+
+**전달 규칙**
+
+1. 적어도 한 번 전달하고 받는 쪽이 멱등 처리합니다. AUTO AUCTION ANALYSIS 는 `request_id` 별 응답을 24시간 보관해 중복 요청에는 저장된 응답을 다시 보냅니다(재계산 없음). CRM 은 첫 응답만 쓰고 나머지는 버립니다.
+2. CRM 은 publisher confirm 을 켜고 확인을 받을 때까지 outbox 의 요청 기록을 "전송 중"으로 둡니다. 브로커 장애 뒤에는 outbox 에서 다시 발행합니다.
+3. 소비자는 처리를 끝내고 응답 발행 확인까지 받은 뒤 ack 합니다. prefetch 는 worker 당 8(제안)입니다.
+4. 마감 시각 `expires_at` 을 봉투에 넣고 메시지 TTL 도 같게 둡니다. 대화형 요청은 10초(제안)입니다. 마감이 지난 요청은 탐색하지 않고 `EXPIRED` 로 답합니다. CRM 은 같은 `request_id` 로 batch 큐에 다시 넣고, 결과가 나오면 X4 로 늦게 보냅니다.
+5. 일시 오류는 지연 재시도 큐(1초·5초·30초)로 3회까지 다시 시도하고 그 뒤에는 DLQ 로 보냅니다. 버전 불일치(409)·형식 오류(400·422)는 다시 시도하지 않습니다.
+6. 요청마다 독립이라 순서 보장은 필요 없습니다.
+7. 대화형(영업 화면이 기다림)과 batch(재처리·야간 매칭)는 큐를 나눕니다.
+
+**보안**
+
+- 브로커는 외부 IP 없이 같은 VPC 안에 두고, 방화벽은 CRM·AUTO AUCTION ANALYSIS VM 의 서비스 계정·네트워크 태그만 허용합니다. TLS 1.2 이상(5671)만 엽니다.
+- 계정은 최소 권한입니다. CRM 계정은 `aaa.search` 발행 · `crm.search.reply` 소비 · `vector.control` 구독 + `/crm` 전체, AUTO AUCTION ANALYSIS 계정은 `aaa.search.*` 소비 · 응답 발행 · `vector.control` 발행만 합니다. AUTO AUCTION ANALYSIS 계정은 `/crm` 에 접근할 수 없어 고객 원문 경계가 유지됩니다.
+- 비밀번호·인증서는 비밀 관리 서비스(Secret Manager)에 둡니다. 브로커 로그와 추적에는 본문을 남기지 않습니다.
+- 브로커 디스크도 데이터 저장소입니다. 메시지 TTL 과 DLQ 보관 기간(제안 7일)을 두고 디스크 암호화를 켭니다.
+- X2 본문에는 고객 원문·차량번호·소유자 정보·VIN 12~17 자리가 없습니다(FR-3.1). X1·X4 대기열에는 id 만 있습니다. 따라서 브로커에 남는 메시지에 고객 원문은 없습니다(AC-14).
+
+**크기·정밀도·가용성**
+
+- T 1개는 float32 256개 = 1,024바이트, base64 로 1,368바이트입니다. 32청크 요청도 100KB 미만이라 메시지 상한을 256KB 로 둡니다. 넘으면 CRM 이 청크를 나눠 여러 요청으로 보내고 RRF 로 합칩니다.
+- `t_block` 은 float32 little-endian 바이트를 base64 로 보내 값이 비트 단위로 같게 합니다(R2 V6, AC-15). JSON 숫자 배열은 디버그용으로만 허용합니다.
+- P0~P3 은 브로커 VM 1대(영속 디스크·스냅샷)와 CRM outbox 로 운영합니다. 브로커가 멈춰도 요청을 잃지 않습니다. P4 에서 서로 다른 영역의 3대 클러스터와 quorum queue 로 올립니다.
 
 ## 4. 배경과 문제
 
@@ -193,6 +327,7 @@ VECTORBOOK v6 에서 **T 는 Text(텍스트) 블록**입니다. 차 한 대의 �
 | FR-1.1 | 입력 채널: 이메일·WhatsApp·웹 폼·CRM 문의 등록·영업 메모·문서(텍스트 추출본)를 받는다 | P0 | §10.4b input |
 | FR-1.2 | X1 으로 받은 문자열은 원문 그대로 CRM 원장에 보관하고, 검색 경로에는 정제본만 쓴다 | P0 | — |
 | FR-1.3 | 수신 즉시 고객·채널·수신 시각·문의 id 를 붙인다 | P0 | — |
+| FR-1.4 | 채널 어댑터는 원문을 CRM 원장에 저장한 뒤 수신 대기열(`crm.inquiry.in`, vhost `/crm`)에 `inquiry_id` 만 넣는다(claim-check). `inquiry_id` 로 멱등 처리한다 | P0 | §3 R3 |
 
 ### P2 · CRM | EMBEDDING · T block VECTOR 치환
 
@@ -204,7 +339,7 @@ VECTORBOOK v6 에서 **T 는 Text(텍스트) 블록**입니다. 차 한 대의 �
 | FR-2.4 | 긴 입력은 구조(절·표·서식 칸) 우선 의미 청킹 → 인접 청크 임베딩 코사인 하위 25% 를 경계 보조로 → 512 토큰 상한 · 오버랩 10~15%(64~77 토큰, 문장 경계) · 최소 64 토큰(짧으면 앞 청크에 붙임) | P1 | §10.4b chunking |
 | FR-2.5 | **CRM 이 임베딩을 실행한다.** 모델 `Snowflake/snowflake-arctic-embed-l-v2.0` 공식 int8 ONNX(`onnx/model_int8.onnx`), CLS(sentence_embedding) 출력, 질의 접두 `"query: "`, 1,024차원 중 앞 256차원(MRL) → L2 정규화 | P0 | §3, `text_block` |
 | FR-2.6 | CRM 임베더는 회사 자체 VM 에서만 실행하고 외부 임베딩 API 호출은 egress 정책으로 막는다 | P0 | §3 |
-| FR-2.7 | 임베더 지문 = SHA256(ONNX 모델 파일 · 토크나이저 파일 · onnxruntime 버전 · 접두 · 풀링 · MRL 차원 · 정규화). 인코더와 같은 값을 쓰고 모든 X2 에 넣는다 | P0 | §3 D1 |
+| FR-2.7 | 임베더 지문 = sha256(벡터 릴리스 매니페스트 `embedder` 절의 정규 JSON) — 항목은 §3 R2 M1. CRM 과 인코더는 같은 저장소의 같은 매니페스트를 쓰고, 모든 X2 에 `release_id` 와 지문을 넣는다 | P0 | §3 D1·R2 |
 | FR-2.8 | 배포 전 골든 세트(인코더가 만든 기준 문장·기준 T 벡터)로 검증하고, 기준을 못 넘으면 배포하지 않는다(AC-1) | P0 | §3 D1 |
 | FR-2.9 | 576 질의 벡터를 V·C·O·T·N·S 순서로 정의하고 **T 칸(176–431)에 청크 임베딩을 치환**한다. 값이 없는 블록은 0 벡터 + 블록 결측 비트로 둔다 | P0 | §2, `vector.assembly`, `missing_policy` |
 | FR-2.10 | 치환 전 검증: 차원 256, 유한값, L2 노름 1 ± 1e-3 | P0 | — |
@@ -212,6 +347,9 @@ VECTORBOOK v6 에서 **T 는 Text(텍스트) 블록**입니다. 차 한 대의 �
 | FR-2.12 | 문의를 구조 파싱(현행 규칙 파서)해 **수치 조건은 필터**로 만든다. 예산은 만원 단위로 환산(KRW ÷ 10,000, USD 는 환율 설정으로 KRW 환산 후) | P1 | `filters.filter_first_rule` |
 | FR-2.13 | 파싱한 **범주 코드는 T 칸이 아니라 C 칸(64–135)에 치환**하고 프로필을 `search` 로 바꾼다. 코드북 코드 매핑 표와 §3 R1 측정 결과가 나온 뒤에 켠다 | P2 | §3 R1 |
 | FR-2.14 | 외부 LLM 파싱(Claude)은 기본 꺼짐을 유지하고, 켤 때는 §12 Q3 승인 후에만 쓴다 | P0 | §3 자체 VM 원칙 |
+| FR-2.15 | 임베더는 기동할 때 매니페스트의 모든 파일 sha256 을 확인하고 골든 세트 일부(제안 32문장)를 임베딩해 기준 벡터와 비교한다. 하나라도 못 넘으면 서비스를 시작하지 않는다(fail closed) | P0 | §3 R2 M2·M4 |
+| FR-2.16 | 정본 추론 모드: 유니코드 NFC 정규화, 배치 1, 패딩 없음. 인코더와 같은 임베더 이미지(digest 고정)를 쓴다 | P0 | §3 R2 M3·M5 |
+| FR-2.17 | 블록 칸 번호(T 176–431, C 64–135)는 코드에 박지 않고 매니페스트가 가리키는 코드북 JSON 의 `vector.blocks` 에서 읽는다 | P1 | §3 R2 M1 |
 
 ### P3 · CRM | T block 벡터 값 검색 요청 (전송 X2)
 
@@ -220,20 +358,23 @@ VECTORBOOK v6 에서 **T 는 Text(텍스트) 블록**입니다. 차 한 대의 �
 | FR-3.1 | X2 는 T 벡터 값·청크 메타데이터·필터·버전 지문만 보낸다. **고객 원문 문자열은 보내지 않는다** | P0 | §3 D1·D2 |
 | FR-3.2 | 요청에 코드북 버전·layout_sha256·공간 ID·임베더 지문을 넣는다 | P0 | 거버넌스 version_rule, §3 D1 |
 | FR-3.3 | 블록 가중치는 CRM 이 곱하지 않는다. 프로필 이름만 보내고(`buyer_text` 기본) 서버가 `weights.active` 또는 프로필 사전값을 적용한다 | P0 | `weights.policy` |
-| FR-3.4 | 전송 구간은 같은 VPC 내부망, TLS, 서비스 계정 토큰 인증으로 한정한다 | P0 | §3 자체 VM 원칙 |
-| FR-3.5 | `request_id` 로 멱등 처리, 타임아웃 후 1회 재시도(같은 `request_id`) | P1 | — |
-| FR-3.6 | 검색 메서드 노출 형태는 내부 HTTP JSON `POST /v6/search/text` 를 제안한다(§12 Q4) | P0 | §10.4b status |
+| FR-3.4 | X2·X3 은 같은 VPC 안 VM 인스턴스의 RabbitMQ(AMQP 0-9-1 over TLS, vhost `/vector`)로 보낸다. 서비스별 최소 권한 계정, 외부 IP 없음 | P0 | §3 R3 |
+| FR-3.5 | 적어도 한 번 전달: publisher confirm·mandatory 를 켜고, 확인 전까지 CRM outbox 에 "전송 중"으로 둔다. 다시 보낼 때도 같은 `request_id` 를 쓴다 | P0 | §3 R3 전달 규칙 1·2 |
+| FR-3.6 | 검색 메서드는 MQ RPC 로 부른다: 교환기 `aaa.search`, routing key `search.text.<release_id>`, `reply_to` = `crm.search.reply`. HTTP JSON 은 목 서버·디버그용으로만 둔다(§12 Q4) | P0 | §3 R3 |
+| FR-3.7 | 대화형과 batch 를 다른 큐로 보낸다. 대화형 마감(제안 10초)이 지나 `EXPIRED` 가 오면 같은 `request_id` 로 batch 큐에 다시 넣고 결과는 X4 로 늦게 보낸다 | P1 | §3 R3 전달 규칙 4·7 |
 
 ### P4 · AUTO AUCTION ANALYSIS | T block 벡터 유사도 탐색
 
 | ID | 요구사항 | 우선 | 근거 |
 | --- | --- | --- | --- |
-| FR-4.1 | 코드북 버전·layout_sha256 이 다르면 `409 CODEBOOK_MISMATCH`, 임베더 지문이 다르면 `409 EMBEDDER_MISMATCH` 로 탐색하지 않는다 | P0 | §3 D1, 거버넌스 |
+| FR-4.1 | 호환 판정(§3 R2 M6): 코드북 MAJOR 또는 `space_id` 가 다르면 `409 CODEBOOK_MISMATCH`, 임베더 지문이 다르면 `409 EMBEDDER_MISMATCH` 로 탐색하지 않는다. 코드북 MINOR·PATCH·layout_sha256 만 다르면 탐색하고 응답 `warnings` 에 적는다. 모르는 C 코드는 `422 UNKNOWN_CODE` | P0 | §3 D1·R2, 거버넌스 version_rule |
 | FR-4.2 | 필터는 벡터 탐색 전에 적용한다: 가격·연식·지역 같은 선택도 높은 조건, `hard_exclude`(전손 침수 유, VIN 불량), 요청한 `buyer_preferences` | P0 | `filters` |
 | FR-4.3 | Graph RAG: ① 청크 T ↔ node_stat.t_centroid(I → D → W) 코사인 상위 노드 ② 그 노드 아래 C 노드(V 좌표에 대응하는 C 우선) → O → lot 수집(kmin 5 사다리) ③ 전체 HNSW(lot 400) 상위 B 와 합쳐 576 가중합으로 정확 채점 → 상위 k | P0 | §10.4, §10.4b |
 | FR-4.4 | 기본값 k = 10, kmin = 5, B = 20. B ≥ 20 이면 전체 kNN 과 같은 결과(동일성 게이트), B ≤ 10 은 유의하게 나쁨. C 칸이 있는 질의는 후보 수를 넉넉히(규격 운영 예 200) | P0 | §10.4, §15.6, `vector.scoring` |
 | FR-4.5 | 청크가 여럿이면 청크별 결과를 역순위 융합(RRF)으로 합친다. RRF 상수는 응답에 기록한다(제안 60) | P1 | §10.4b graph_rag 4 |
 | FR-4.6 | t_centroid 가 없는 노드(구성원 0)는 건너뛰고 전체 HNSW 로 내려간다. VIN 없는 lot 은 사다리 1~3 을 건너뛴다 | P0 | `graph.query.fallback` |
+| FR-4.7 | `request_id` 별 응답을 24시간 보관하고 중복 요청에는 저장된 응답을 다시 보낸다. 마감(`expires_at`)이 지난 요청은 탐색하지 않고 `EXPIRED` 로 답한다. 처리와 응답 발행 확인 뒤에 ack 한다 | P0 | §3 R3 전달 규칙 1·3·4 |
+| FR-4.8 | 부분 C 채점: 질의가 준 C 필드의 칸만으로 lot 의 C 를 잘라 cos_C 를 계산한다(부록 C.4). 한 필드에 코드가 m 개면 각 칸 값은 w/√m | P2 | §3 R1, §12 Q4 |
 
 ### P5 · AUTO AUCTION ANALYSIS | 벡터 유사도 탐색 값 반환 (전송 X3)
 
@@ -254,8 +395,30 @@ VECTORBOOK v6 에서 **T 는 Text(텍스트) 블록**입니다. 차 한 대의 �
 | FR-6.3 | METHOD 4 피드백 이벤트에 `lot_key` 를 기록한다. 이 신호(문의 반응)는 v6 가중치 적합(실제 가격 잔차 전용)에 넣지 않는다 | P0 | `weights.policy`, §12.1 |
 | FR-6.4 | 결과 0건이면 고객에게 보내지 않고 영업 담당자에게 알린다. CRM 완화 검색 결과는 내부 표시용으로만 쓴다 | P1 | — |
 | FR-6.5 | CRM 은 X2·X3 요약(지연, 후보 수, 사다리 단계 비율, 결과 수)을 METHOD 4 보고서에 붙인다 | P1 | §10.5 evaluation |
+| FR-6.6 | X4 는 트랜잭션 outbox(전송 기록과 같은 트랜잭션) → 발송 대기열(`crm.dispatch.out`, `dispatch_id` 만) → 채널 발송 worker 로 보낸다. `dispatch_id` 로 멱등 처리해 같은 고객에게 두 번 보내지 않는다 | P0 | §3 R3 |
 
 ## 8. 데이터 계약 (초안)
+
+### 8.0 MQ 메시지 봉투 (X2 · X3 · 제어 메시지)
+
+AMQP 메시지 속성과 헤더입니다. 본문은 §8.2·§8.3 의 JSON 입니다.
+
+| 속성 · 헤더 | 값 |
+| --- | --- |
+| `message_id` | UUID v7 — 발행할 때마다 새 값(다시 보낼 때도 새 값) |
+| `correlation_id` | `request_id` — 요청과 응답을 짝짓는 값(다시 보낼 때도 같은 값) |
+| `reply_to` | `crm.search.reply` |
+| `type` | `search.text.request.v1` · `search.text.response.v1` · `search.text.error.v1` · `manifest.published.v1` · `space.ready.v1` · `release.activated.v1` |
+| `content_type` · `content_encoding` | `application/json` · `utf-8` |
+| `delivery_mode` | 2 (영속) |
+| `expiration` | 마감까지 남은 ms (`expires_at` 과 같은 시각) |
+| `app_id` | `crm-agent` · `aaa-search` |
+| `headers.schema_version` | `1` |
+| `headers.release_id` | `vr-6.0.0-e1` (routing key 에도 씀) |
+| `headers.embedder_fingerprint` | `sha256:…` |
+| `headers.expires_at` | RFC 3339 UTC |
+| `headers.payload_sha256` | 본문 무결성 확인용 |
+| `headers.traceparent` | W3C trace context |
 
 ### 8.1 X1 · 고객 → CRM
 
@@ -272,6 +435,7 @@ VECTORBOOK v6 에서 **T 는 Text(텍스트) 블록**입니다. 차 한 대의 �
 ```json
 {
   "request_id": "b2f6c0a4-6a43-4d6e-9d0f-2d5a7d1e9c11",
+  "release_id": "vr-6.0.0-e1",
   "codebook": { "version": "6.0.0", "layout_sha256": "7de872234ea9b8307dad1cd0d2493cc6b3709be4a6435e2d0049f30b35e20e82", "space_id": "auction-v5-576" },
   "embedder": { "model": "Snowflake/snowflake-arctic-embed-l-v2.0", "runtime": "onnx-int8", "prefix": "query: ", "projection": "mrl-256-l2", "fingerprint": "sha256:…" },
   "origin": { "system": "crm-agent", "customer_id": "C002", "inquiry_id": "Q0066", "channel": "email" },
@@ -281,11 +445,12 @@ VECTORBOOK v6 에서 **T 는 Text(텍스트) 블록**입니다. 차 한 대의 �
       "chunk_id": "c1",
       "header": { "source": "email", "date": "2026-10-10", "section": "body", "vin11": null },
       "tokens": 41,
-      "t_block": { "dim": 256, "dtype": "float32", "values": [0.0123, -0.0456] }
+      "t_block": { "dim": 256, "dtype": "float32", "encoding": "f32le-base64", "data": "…1,368자…" }
     }
   ],
   "c_block": null,
   "blocks_present": ["T"],
+  "deadline": { "lane": "interactive", "expires_at": "2026-10-10T07:15:10Z" },
   "filters": {
     "price_max_manwon": 2500, "year_min": 2018, "mileage_max_km": 100000,
     "buyer_preferences": ["침수 이력 없음"], "hard_exclude": "default"
@@ -295,8 +460,10 @@ VECTORBOOK v6 에서 **T 는 Text(텍스트) 블록**입니다. 차 한 대의 �
 }
 ```
 
-- `t_block.values` 는 실제로 256개 값이며, 576 질의 벡터의 176–431 칸에 그대로 치환됩니다. 고객 원문은 들어가지 않습니다(FR-3.1).
-- `c_block` 은 FR-2.13 을 켤 때만 `{ "codes": ["BT_SUV_M", "FU_DSL"] }` 처럼 코드북 코드로 보내고 `blocks_present` 에 `C` 를 더합니다.
+- `t_block.data` 는 float32 little-endian 256개(1,024바이트)의 base64 이며, 576 질의 벡터의 176–431 칸에 그대로 치환됩니다. 왕복 후 값이 비트 단위로 같아야 합니다(AC-15). 디버그 때만 `"encoding": "json"` 과 `"values": [...]` 를 허용합니다. 고객 원문은 들어가지 않습니다(FR-3.1).
+- `c_block` 은 FR-2.13 을 켤 때만 보내고 `blocks_present` 에 `C` 를 더합니다. 필드별 코드 목록으로 보내고(질의에 없는 필드는 빼서 마스크), 칸 값은 서버가 만듭니다(§3 R2 M6, 부록 C.2):
+  `{ "fields": { "body_type": ["BT_SUV_M"], "fuel_type": ["FU_DSL"] }, "source": { "body_type": "model_dict:쏘렌토", "fuel_type": "token:diesel" } }`
+- 부정 조건은 `filters.exclude_codes` 로 보냅니다(예 `{ "usage4": ["UH_RENT"], "transmission": ["TR_MT"] }`). C 칸에는 넣지 않습니다.
 - 가중치는 보내지 않습니다(FR-3.3).
 
 ### 8.3 X3 · AUTO AUCTION ANALYSIS → CRM (SearchResponse)
@@ -304,7 +471,9 @@ VECTORBOOK v6 에서 **T 는 Text(텍스트) 블록**입니다. 차 한 대의 �
 ```json
 {
   "request_id": "b2f6c0a4-6a43-4d6e-9d0f-2d5a7d1e9c11",
+  "release_id": "vr-6.0.0-e1",
   "codebook": { "version": "6.0.0", "layout_sha256": "7de872234ea9b830…", "space_id": "auction-v5-576" },
+  "warnings": [],
   "weights": { "profile": "buyer_text", "source": "prior", "values": { "T": 1.0, "V": 0.0, "C": 0.0, "O": 0.0, "N": 0.0, "S": 0.0 } },
   "results": [
     {
@@ -325,7 +494,7 @@ VECTORBOOK v6 에서 **T 는 Text(텍스트) 블록**입니다. 차 한 대의 �
 | --- | --- |
 | `listing` (연식·제조사·모델·연료·주행·경매장·출품번호·경매일) | 고객 전송 가능 |
 | `price.start_price_manwon` | 경매장 공개 정보일 때만 고객 전송 가능(§12 Q5) |
-| `score` · `block_cos` · `path` · `ladder` · `t_centroid_cos` · `price.estimate_manwon` · `flags` · `diagnostics` · `weights` | 내부 전용 |
+| `score` · `block_cos` · `path` · `ladder` · `t_centroid_cos` · `price.estimate_manwon` · `flags` · `diagnostics` · `weights` · `warnings` | 내부 전용 |
 
 ### 8.4 X4 · CRM → 고객
 
@@ -338,25 +507,69 @@ VECTORBOOK v6 에서 **T 는 Text(텍스트) 블록**입니다. 차 한 대의 �
 
 ### 8.5 오류
 
+MQ 에서는 오류도 응답 큐로 옵니다(`type` = `search.text.error.v1`, 본문 `{ "request_id", "status", "code", "detail" }`). `status` 는 HTTP 와 같은 숫자를 씁니다. `NO_ROUTE` 는 브로커가 돌려주는 전송 단계 오류입니다.
+
 | 코드 | 상황 | CRM 동작 |
 | --- | --- | --- |
-| `400 INVALID_T_BLOCK` | 차원·노름·유한값 검증 실패 | 재임베딩 후 1회 재시도, 실패 시 운영 알림 |
-| `409 CODEBOOK_MISMATCH` | 코드북 버전·layout_sha256 불일치 | 검색 중단, 운영 알림(재배포 필요) |
+| `NO_ROUTE` (전송 단계) | 그 `release_id` 의 큐가 없음 — 브로커가 mandatory 메시지를 되돌림 | 검색 중단, 운영 알림(release 불일치) |
+| `400 INVALID_T_BLOCK` | 차원·노름·유한값·base64 검증 실패 | 재임베딩 후 1회 재시도, 실패 시 운영 알림 |
+| `409 CODEBOOK_MISMATCH` | 코드북 MAJOR 또는 `space_id` 불일치(MINOR·PATCH 차이는 오류 아님 — `warnings`) | 검색 중단, 운영 알림(재배포 필요) |
 | `409 EMBEDDER_MISMATCH` | CRM 임베더 지문이 인코더와 다름 | 검색 중단, 운영 알림(임베더 교체 필요) |
+| `408 EXPIRED` | 마감이 지나 탐색하지 않음 | 같은 `request_id` 로 batch 큐에 다시 넣음(FR-3.7) |
+| `422 UNKNOWN_CODE` | 서버 코드북에 없는 C 코드 | 그 코드를 빼고 1회 재요청, 매핑 표 점검 알림 |
 | `422 EMPTY_AFTER_FILTER` | 필터로 후보 0건 | FR-6.4 |
-| `503 UNAVAILABLE` · `504 TIMEOUT` | 탐색 서비스 장애 | 같은 `request_id` 로 1회 재시도, 이후 대기열 |
+| `503 UNAVAILABLE` | 탐색 서비스 장애 | 지연 재시도 큐 3회 → DLQ, 운영 알림 |
+
+### 8.6 벡터 릴리스 매니페스트 (예)
+
+```json
+{
+  "release_id": "vr-6.0.0-e1",
+  "published_at": "2026-10-10T00:00:00Z",
+  "codebook": {
+    "version": "6.0.0", "space_id": "auction-v5-576",
+    "layout_sha256": "7de872234ea9b8307dad1cd0d2493cc6b3709be4a6435e2d0049f30b35e20e82",
+    "file": { "path": "codebook/used_car_vector_codebook_v6.json", "sha256": "…" }
+  },
+  "embedder": {
+    "model_id": "Snowflake/snowflake-arctic-embed-l-v2.0",
+    "files": [
+      { "path": "onnx/model_int8.onnx", "sha256": "…" },
+      { "path": "tokenizer.json", "sha256": "…" },
+      { "path": "tokenizer_config.json", "sha256": "…" },
+      { "path": "special_tokens_map.json", "sha256": "…" }
+    ],
+    "image": "registry.internal/vector-embedder@sha256:…",
+    "tokenizer": { "impl": "…", "version": "…", "max_length": 512, "truncation": "right" },
+    "runtime": { "name": "onnxruntime", "version": "…", "provider": "CPUExecutionProvider", "graph_optimization": "ORT_ENABLE_ALL", "intra_op_threads": 1 },
+    "host": { "machine_family": "…", "cpu_isa": "…" },
+    "text_normalization": "NFC",
+    "prefix": { "document": "", "query": "query: " },
+    "pooling": "cls",
+    "projection": { "mrl_dim": 256, "then": "l2" },
+    "inference_mode": { "batch_size": 1, "padding": false }
+  },
+  "embedder_fingerprint": "sha256:…",
+  "golden_set": { "id": "golden-6.0.0-e1", "sha256": "…", "sentences": 500, "startup_sample": 32, "min_cosine": 0.999 },
+  "compat": { "must_match": ["embedder_fingerprint", "codebook.space_id", "codebook.major"], "warn_only": ["codebook.minor", "codebook.patch", "codebook.layout_sha256"] }
+}
+```
+
+- 토크나이저 파일 목록은 모델 저장소의 실제 파일로 확정합니다. 값이 `…` 인 칸은 인코더 담당이 첫 발행 때 채웁니다(§12 Q2).
+- `max_length` 512 는 청크 상한(FR-2.4)에 맞춘 제안값이며, 인코더의 lot 문장 설정과 같아야 합니다.
 
 ## 9. 비기능 요구사항
 
 | 영역 | 요구사항 |
 | --- | --- |
 | 보안·개인정보 | 외부 임베딩 API 금지(egress 차단), 고객 원문은 CRM 밖으로 미전송, 차량번호·소유자 정보 미전송, VIN 은 1~11 자리만, 로그에 원문 저장 금지(해시만), 등급 "내부 매입 검토용" 필드의 고객 노출 금지 |
-| 재현성 | 요청·응답에 코드북 버전·layout_sha256·공간 ID·임베더 지문·가중치 출처를 남긴다. 임베딩 모델·T 투영 방식이 바뀌면 lot 전량 재계산 대상이므로 인코더와 CRM 임베더를 같은 버전으로 함께 올린다(거버넌스 reindex_trigger) |
-| 정합성 | 같은 입력 → 같은 순위(RRF 포함 결정적). 질의 T 와 lot T 는 같은 지문의 임베더 |
+| 재현성 | 요청·응답에 `release_id`·코드북 버전·layout_sha256·공간 ID·임베더 지문·가중치 출처를 남긴다. 임베딩 모델·T 투영 방식이 바뀌면 lot 전량 재계산 대상이므로 새 release 의 새 공간을 병행 운영한 뒤 전환한다(§3 R2 M7, 거버넌스 reindex_trigger) |
+| 정합성 | 같은 입력 → 같은 순위(RRF 포함 결정적). 질의 T 와 lot T 는 같은 매니페스트·같은 이미지·정본 추론 모드의 임베더(§3 R2) |
 | 자원 | CRM 임베더는 모델 파일 약 570MB(규격 §3)를 싣는다. 실행 메모리·CPU 는 P0 에서 측정해 기록 |
 | 성능(제안 — 측정 후 확정) | 단문 질의 종단 p95 ≤ 2초, 10청크 문서 ≤ 10초, 임베딩 캐시 적중 시 임베딩 생략 |
-| 가용성 | 탐색 장애 시 CRM 은 문의를 대기열에 두고 복구 후 재처리. CRM 자체 검색(샘플 공간)은 내부 참고용으로만 |
-| 관측 | 요청 수·실패율·지연·결과 0건 비율·사다리 단계 비율·버전 불일치 횟수를 대시보드로 |
+| 가용성 | 탐색 장애 동안 요청은 MQ 큐와 CRM outbox 에 남고 복구 후 처리된다(유실 0, AC-12). 브로커는 P0~P3 1대 + 스냅샷, P4 3대 클러스터·quorum queue. CRM 자체 검색(샘플 공간)은 내부 참고용으로만 |
+| 전송 | X2·X3 은 VPC 내부 RabbitMQ(TLS 5671, 최소 권한 계정), 메시지 상한 256KB, 브로커 메시지·DLQ 보관 7일(제안), 본문 로그 금지(§3 R3) |
+| 관측 | 요청 수·실패율·지연·결과 0건 비율·사다리 단계 비율·버전 불일치 횟수·기동 자가 시험 결과·골든 코사인 최솟값·release 별 요청 비율·큐 길이·DLQ 건수·`EXPIRED` 비율을 대시보드로 |
 
 ## 10. CRM-agent 영향과 현재 구현과의 차이 (PR #1 기준)
 
@@ -365,22 +578,24 @@ VECTORBOOK v6 에서 **T 는 Text(텍스트) 블록**입니다. 차 한 대의 �
 | T 블록 의미 | `crm_agent/vectorbook.py` 의 T = CRM 입력 질의 블록(54차원 자체 공간) | T = v6 Text 블록(256차원, 576 의 176–431) | README 정정 완료. CRM 내부 블록 이름을 v6 와 겹치지 않게 바꾼다(예: C → K 클러스터, A → L lot, T → Q 질의) |
 | C 블록 이름 | CRM 벡터북 C = 차량 클러스터 블록 | v6 C = 범주 72차원 | 위와 같음 |
 | 텍스트 임베딩 | md5 해싱 bag-of-words(`vectorize.py`) | CRM 이 arctic-embed-l-v2.0 int8 · MRL 256 임베더 실행(§3 D1) | `crm_agent/embedding/`(신규) 임베더 + 지문 + 골든 세트 시험. 고객 프로파일링 공간은 유지 |
-| AUTO AUCTION ANALYSIS | `crm_agent/auction.py` = 샘플 데이터 위 로컬 클러스터링 | v6 인코더·검색이 기준 | `AuctionAnalysisClient`(신규)로 X2·X3 처리, 로컬 분석은 오프라인·테스트용 대역 |
+| AUTO AUCTION ANALYSIS | `crm_agent/auction.py` = 샘플 데이터 위 로컬 클러스터링 | v6 인코더·검색이 기준 | `AuctionAnalysisClient`(신규)가 MQ RPC 로 X2·X3 처리(outbox·멱등·마감), 로컬 분석은 오프라인·테스트용 대역 |
+| 버전 관리 | `FeatureSpace.fingerprint()` 는 CRM 내부 공간만 다룸 | 벡터 릴리스 매니페스트(§3 R2) | 매니페스트 로더·sha256 확인·기동 자가 시험(`crm_agent/embedding/manifest.py`, 신규) |
+| 문의 수신 | CLI·함수 호출로 문의 등록 | 채널 어댑터 → 원장 → 수신 대기열(claim-check) | 채널 어댑터와 `crm.inquiry.in` 소비자(신규) |
 | 하드 제약 | `check_constraints()` 가 CRM 쪽에서 거름 | v6 필터를 벡터 탐색 전에(filter_first_rule) | 파서 결과 → X2 `filters`(만원 단위), CRM 쪽 재검사는 표시용 |
 | 범주 코드 | 파서가 브랜드·차종·연료 문자열을 냄 | 코드북 코드(BT_·FU_·TR_·DR_·MT_)로 C 칸에(P2) | 파서 출력 → 코드북 코드 매핑 표 |
 | 외부 LLM 파서 | 선택 기능(`use_llm`, 기본 꺼짐) | 승인 전 사용 금지 | 기본값 유지, §12 Q3 |
-| METHOD 3 전송 | 메시지에 가격·연식·주행·경매장 표시 | X4 는 고객 전송 가능 필드만 | 메시지 렌더러가 `listing` 만 읽도록 |
+| METHOD 3 전송 | 메시지에 가격·연식·주행·경매장 표시, 디스패처 직접 호출 | X4 는 고객 전송 가능 필드만, outbox → 발송 대기열 | 메시지 렌더러가 `listing` 만 읽도록, 디스패처를 outbox 기록 + `crm.dispatch.out` 발송으로 |
 | METHOD 4 피드백 | CRM 차량 id 기준 | `lot_key` 기준, v6 가중치 적합에는 미반영 | 피드백 이벤트에 `lot_key` 추가 |
 
 ## 11. 단계별 일정
 
 | 단계 | 범위 | 완료 조건 |
 | --- | --- | --- |
-| P0 계약·임베더 | §8 스키마 확정, 목 서버, CRM 임베더 패키징, 임베더 지문, 골든 세트 | AC-1·AC-2·AC-3·AC-10 통과, §12 Q1·Q2·Q4 답변 |
-| P1 단문 검색 | P1~P6 의 P0 요구사항(`buyer_text`, 청킹 없음) | AC-4~AC-6·AC-9 통과 |
-| P2 필터·범주 코드 | FR-2.12 필터, FR-2.13 C 칸 치환, §3 R1 네 가지 비교 측정 | AC-7 통과, R1 채택안 결정 |
+| P0 계약·임베더·전송 | §8 스키마 확정, 벡터 릴리스 매니페스트 첫 발행, 공용 임베더 이미지, 골든 세트, 기동 자가 시험, MQ VM·토폴로지·계정, 목 소비자(AUTO AUCTION ANALYSIS 대역) | AC-1·AC-2·AC-3·AC-10·AC-11·AC-13·AC-15 통과, §12 Q1·Q2·Q4·Q8~Q11 답변 |
+| P1 단문 검색 | P1~P6 의 P0 요구사항(`buyer_text`, 청킹 없음), outbox·멱등·마감 | AC-4~AC-6·AC-9·AC-12·AC-14 통과 |
+| P2 필터·범주 코드 | FR-2.12 필터, FR-2.13 C 칸 치환, FR-4.8 부분 C 채점, §3 R1 네 가지 비교 측정 | AC-7 통과, R1 채택안 결정 |
 | P3 문서 검색 | FR-2.3·2.4 청킹, FR-4.5 RRF | AC-8 통과 |
-| P4 운영 | 캐시·대시보드·지연 목표 확정, CRM 내부 블록 이름 변경 | 2주 운영 지표 보고 |
+| P4 운영 | 캐시·대시보드·지연 목표 확정, CRM 내부 블록 이름 변경, 브로커 3대 클러스터, 첫 release 업그레이드 연습(§3 R2 M7) | 2주 운영 지표 보고, 병행 운영 전환·되돌림 시연 |
 
 ## 12. 확인이 필요한 것
 
@@ -389,12 +604,16 @@ v0.1 의 Q2(임베딩 실행 위치)와 Q3(데이터 전송의 뜻)은 §3 D1·D
 | # | 질문 | 이 PRD 의 가정 |
 | --- | --- | --- |
 | Q1 | §2.5 의 5.0 문구(node_vector_rule · node_id · parent 간선 · MD §10.2)를 6.0 기준으로 고치는 것이 맞는지 | 6.0 이 맞음(T 는 노드 아님, 접두 12·48·64·136·176) |
-| Q2 | 골든 세트(기준 문장·기준 T 벡터)를 인코더 쪽에서 만들어 줄 수 있는지, 모델 업그레이드 때 CRM 임베더와 함께 배포하는 절차를 누가 맡는지 | 인코더 담당이 골든 세트와 지문을 배포 산출물로 제공 |
+| Q2 | 벡터 릴리스 매니페스트·골든 세트(기준 문장·기준 T 벡터)를 인코더 쪽에서 발행해 줄 수 있는지, 업그레이드 병행 운영(§3 R2 M7)을 누가 맡는지 | 인코더 담당이 매니페스트·골든 세트를 발행하고 서명 |
 | Q3 | 고객 문의 원문을 외부 LLM(Claude)으로 파싱해도 되는지 | 승인 전 금지(규칙 파서만) |
-| Q4 | enc-2.x `search` 의 노출 형태: HTTP JSON · CLI · SQL 함수(PostGraphile) 중 무엇인지, 부분 C 질의 채점을 지원하는지 | 내부 HTTP JSON, 부분 C 는 P2 에서 확인 |
+| Q4 | enc-2.x `search` 를 MQ 소비자(§3 R3)로 노출해도 되는지, 질의 필드 단위의 부분 C 채점(FR-4.8, 부록 C.4)을 지원할 수 있는지 | MQ 소비자, 부분 C 는 P2 에서 구현 |
 | Q5 | 고객에게 보낼 수 있는 필드 범위(시작가 포함 여부) | `listing` 만, 시작가는 공개 정보일 때만 |
 | Q6 | §3 R1 권고(범주 코드는 C 칸, T 칸은 문자열 임베딩만)에 동의하는지 | 동의 전제로 FR-2.13 을 P2 에 둠 |
 | Q7 | 러시아어·아랍어 등 다른 언어 문의의 품질 기준과 평가 세트 | 한국어·영어 세트로 시작, 다른 언어는 P3 에서 측정 |
+| Q8 | MQ 브로커를 누가 운영하는지(CRM · AUTO AUCTION ANALYSIS · 공통 인프라), 인코더 파이프라인의 기존 대기열(규격 2026-10-04 11:41)은 어떤 기술인지 | 공통 인프라가 RabbitMQ VM 운영. 기존 대기열이 RabbitMQ 면 vhost 를 나눠 재사용 |
+| Q9 | 인코더(TypeScript)가 공용 임베더 이미지(§3 R2 M3)를 로컬 프로세스로 써도 되는지, 아니면 onnxruntime-node 로 따로 구현하고 골든 시험으로만 맞출지 | 공용 이미지 |
+| Q10 | 인코더가 lot T 를 정본 추론 모드(배치 1·패딩 없음)로 만들 수 있는지(처리량), 아니면 배치 허용 오차를 골든 기준으로 정할지 | 배치 1 — 같은 문장은 1회만 임베딩(캐시)하므로 부담이 작음 |
+| Q11 | CRM·AUTO AUCTION ANALYSIS VM 의 기종(CPU 세대·명령어 집합)을 같게 고정할 수 있는지 | 같은 기종으로 고정 |
 
 ## 13. 수용 기준
 
@@ -402,7 +621,7 @@ v0.1 의 Q2(임베딩 실행 위치)와 Q3(데이터 전송의 뜻)은 §3 D1·D
 | --- | --- |
 | AC-1 | 골든 세트의 모든 문장에서 CRM 임베더 T 와 인코더 기준 T 의 코사인 ≥ 0.999 (int8 ONNX 배치·패딩 잡음 허용, 제안값). 미달 시 배포 차단 |
 | AC-2 | 모든 X2 의 T 블록이 256차원 · 유한값 · L2 노름 1 ± 1e-3 이고 176–431 칸에 치환된다(계약 시험) |
-| AC-3 | 코드북 버전 또는 layout_sha256 이 다르면 결과 없이 `409 CODEBOOK_MISMATCH` |
+| AC-3 | 코드북 MAJOR 또는 `space_id` 가 다르면 결과 없이 `409 CODEBOOK_MISMATCH`. MINOR·PATCH·layout_sha256 만 다르면 결과와 함께 `warnings` 가 온다. 서버에 없는 C 코드는 `422 UNKNOWN_CODE` |
 | AC-4 | 해외 바이어 문의 24개 평가 세트에서 상위 10 차종 정확도 ≥ 0.96 (규격 측정값: 별칭 사전 적용 0.96, T 256 측정 0.971 — 이보다 낮아지면 실패) |
 | AC-5 | 사다리 ∪ 전체 상위 B(20) 결과가 전체 kNN 결과와 같다(규격 §15.6 동일성 게이트를 T 질의에도 적용) |
 | AC-6 | X2 요청·로그에 고객 원문·차량번호·소유자 정보·VIN 12~17 자리가 없고, 외부 임베딩 API 로 나가는 연결이 0건(egress 시험) |
@@ -410,6 +629,11 @@ v0.1 의 Q2(임베딩 실행 위치)와 Q3(데이터 전송의 뜻)은 §3 D1·D
 | AC-8 | 여러 청크 입력에서 같은 입력 → 같은 RRF 순위, 청크별 매칭이 `matched_chunks` 로 추적된다 |
 | AC-9 | X4 고객 메시지에 내부 전용 필드(§8.3)가 하나도 없다(렌더러 시험) |
 | AC-10 | CRM 임베더 지문이 인코더와 다르면 결과 없이 `409 EMBEDDER_MISMATCH` |
+| AC-11 | 매니페스트와 다른 파일(토크나이저 파일 하나 교체, 접두 공백 제거, 다른 onnxruntime 버전)로 임베더를 띄우면 기동 자가 시험에서 멈추고 서비스를 시작하지 않는다 |
+| AC-12 | 같은 요청을 두 번 발행해도 탐색 1회 · CRM 결과 1건 · X4 1회다. 브로커를 재시작하는 동안 보낸 요청은 outbox 재발행으로 모두 처리된다(유실 0) |
+| AC-13 | 모르는 `release_id` 로 발행하면 `NO_ROUTE` 로 즉시 돌아오고 탐색되지 않는다. 병행 운영 중 release N 과 N+1 요청은 각자 자기 공간에서 탐색된다 |
+| AC-14 | 브로커에 남는 메시지(대기열·DLQ)에 고객 원문·연락처·차량번호가 없다. AUTO AUCTION ANALYSIS 계정으로 vhost `/crm` 에 접근하면 거부된다 |
+| AC-15 | `t_block` 을 보내고 받은 뒤 256개 값이 비트 단위로 같다(base64 float32 왕복 시험) |
 
 ## 부록 A. 용어
 
@@ -427,6 +651,13 @@ v0.1 의 Q2(임베딩 실행 위치)와 Q3(데이터 전송의 뜻)은 §3 D1·D
 | 후보 사다리 | 같은 I → 같은 D → 같은 W → 전체 순으로 후보를 넓히는 순서(점수 규칙 아님) |
 | 프로필 | 블록 가중치 묶음 — `search` · `value` · `condition` · `buyer_text` |
 | RRF | 역순위 융합(Reciprocal Rank Fusion) — 청크별 순위를 합치는 방법 |
+| 벡터 릴리스 매니페스트 | 코드북·임베더·골든 세트를 한 묶음으로 고정한 파일. `release_id` 로 부름(§3 R2, §8.6) |
+| 정본 추론 모드 | 같은 공간에 들어가는 T 를 만드는 고정 방식 — NFC 정규화, 배치 1, 패딩 없음 |
+| MQ · 브로커 | 메시지 대기열과 그것을 운영하는 서버. 이 PRD 에서는 VM 인스턴스의 RabbitMQ(§3 R3) |
+| correlation_id | 요청과 응답을 짝짓는 값 — `request_id` 와 같음 |
+| claim-check | 대기열에는 id 만 넣고 본문은 원장에 두는 방식 — 고객 원문이 브로커에 남지 않음 |
+| outbox | 보낼 메시지를 업무 기록과 같은 트랜잭션으로 DB 에 먼저 쓰고, 별도 relay 가 발행하는 방식 — 브로커 장애에도 유실 없음 |
+| DLQ | 처리에 계속 실패한 메시지를 따로 모아 두는 큐(dead-letter queue) |
 
 ## 부록 B. 규격 근거 위치
 
@@ -440,7 +671,120 @@ v0.1 의 Q2(임베딩 실행 위치)와 Q3(데이터 전송의 뜻)은 §3 D1·D
 | 텍스트 입력 검색(Graph RAG) | §10.4b | `graph.retrieval_text_input` |
 | 필터 | §13 | `filters` |
 | 동일성 게이트 | §15.6 | `validation_2026_10_04.identity_gate` |
-| 거버넌스·버전 | — | `governance` |
+| 거버넌스·버전 | — | `governance` (`version_rule`, `reindex_trigger`, `codebook_role`) |
+| 임베딩 잡음(배치·패딩) | §10.2 | `graph.node_id` |
+| 인코더 구현(TypeScript)·기존 대기열 | §17 1항 | `governance.architecture_5_1`, `governance.decisions_log`(2026-10-04 11:41) |
+| C 필드 목록 | §4 | `vector.category_block_layout` |
+| 후보 생성·노드 빔 측정 | §10.4, §10.4a | `graph.query`, `vector.scoring` |
+
+## 부록 C. C 블록 필드 목록과 후보 생성 규칙 규격 (§3 R1 인용 근거)
+
+C.1 과 C.3 은 규격을 그대로 옮긴 것이고(`vector.category_block_layout`, `graph.query`, `graph.retrieval_text_input`, `vector.scoring`, MD §4·§10.4·§10.4a·§10.4b·§15.6), C.2 와 C.4 는 이 PRD 의 제안·해석입니다.
+
+### C.1 C 블록 필드 목록 (규격)
+
+576 칸 = C 블록 시작 64 + 블록 안 자리.
+
+| # | 필드 | 한글 | 구역(뜻 순서) | 블록 안 자리 | 576 칸 | 칸 수 | 가중치 | 복수 | 상태 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | `manufacturer_tier` | 제조사 티어 | WMI 1~3 | 0–7 | 64–71 | 8 | 1.2 | — | 사용 |
+| 2 | `vehicle_kind` | 종별(자동차관리법 분류) | WMI 1~3 | 8–11 | 72–75 | 4 | 0.8 | — | 사용 |
+| 3 | `body_type` | 차종(크기·형태) | VDS 4~8(·9) | 12–23 | 76–87 | 12 | 1.0 | — | 사용 |
+| 4 | `fuel_type` | 연료·동력 | VDS 4~8(·9) | 24–35 | 88–99 | 12 | 1.0 | — | 사용 |
+| 5 | `transmission` | 변속기 | VDS 4~8(·9) | 36–41 | 100–105 | 6 | 0.6 | — | 사용 |
+| 6 | `drivetrain` | 구동방식 | VDS 4~8(·9) | 42–45 | 106–109 | 4 | 0.8 | — | 사용 |
+| 7 | `body_config` | 차체 구성(복수 선택) | VDS 4~8(·9) | 46–53 | 110–117 | 8 | 0.8 | 예 | 사용 |
+| 8 | `lifecycle` | 세대 위치 | VIS 10~17 | 54–57 | 118–121 | 4 | 1.0 | — | 사용 |
+| 9 | `production_region` | 생산 지역 | VIS 10~17 | 58–63 | 122–127 | 6 | 0.0 | — | 미사용(5.1) — 예약·항상 마스크 |
+| 10 | `color4` | 색상군 | 등록(VIN 아님) | 64–67 | 128–131 | 4 | 0.5 | — | 사용 |
+| 11 | `usage4` | 용도 이력 | 등록(VIN 아님) | 68–71 | 132–135 | 4 | 1.0 | — | 사용 |
+
+합계 72칸 = 576 벡터의 64–135.
+
+| 필드 | 코드 (칸 순서) | 값 출처 (5.1~, 매물 정보·코드북 정규화) |
+| --- | --- | --- |
+| `manufacturer_tier` | `MT_KOR_MASS` 국산 대중 · `MT_KOR_PREM` 국산 프리미엄 · `MT_EU_PREM` 유럽 프리미엄 · `MT_EU_MASS` 유럽 대중 · `MT_JP` 일본 · `MT_US` 미국 · `MT_EV` 전기차 전용 · `MT_EXOTIC` 슈퍼카·초고가 | 매물 제조사 |
+| `vehicle_kind` | `VK_PASS` 승용 · `VK_VAN` 승합 · `VK_TRUCK` 화물 · `VK_SPECIAL` 특수 | 특장 표시면 특수, 차종 BT_TRUCK이면 화물, 승차정원 11인 이상이면 승합, 나머지 승용 |
+| `body_type` | `BT_LIGHT` 경차 · `BT_SUB` 소형 · `BT_COMPACT` 준중형 · `BT_MID` 중형 · `BT_LARGE_S` 준대형 · `BT_LARGE` 대형 · `BT_SUV_S` 소형 SUV · `BT_SUV_M` 중형 SUV · `BT_SUV_L` 대형 SUV · `BT_RV` RV/미니밴/승합 · `BT_SPORT` 스포츠/쿠페/컨버터블 · `BT_TRUCK` 화물/밴/특장 | 모델명 사전(v1 BODY 규칙) |
+| `fuel_type` | `FU_GAS` 가솔린 · `FU_DSL` 디젤 · `FU_LPG` LPG · `FU_GAS_LPG` 가솔린+LPG(겸용) · `FU_MHEV` 마일드 하이브리드(48V) · `FU_HEV_G` 하이브리드(가솔린) · `FU_HEV_D` 하이브리드(디젤) · `FU_PHEV` 플러그인 하이브리드 · `FU_EV` 전기 · `FU_FCEV` 수소 · `FU_CNG` CNG · `FU_ETC` 기타/미상 | 매물 연료 |
+| `transmission` | `TR_AT` 자동(토크컨버터) · `TR_MT` 수동 · `TR_CVT` 무단(CVT) · `TR_DCT` 듀얼클러치(DCT/DSG) · `TR_SAT` 세미오토 · `TR_RED` 감속기(전기차 1단) | 매물 변속기 |
+| `drivetrain` | `DR_FF` 전륜(2WD) · `DR_FR` 후륜(2WD) · `DR_AWD` 상시 4WD/AWD · `DR_PT` 파트타임 4WD | 차명 토큰(4WD·AWD·xDrive·콰트로·4MATIC) |
+| `body_config` | `BC_VAN` 밴·화물 개조(2·3·5·6인승 밴) · `BC_SUPERCAB` 슈퍼캡·킹캡 · `BC_DOUBLECAB` 더블캡 · `BC_LONG` 장축·초장축 · `BC_SPECIAL` 특장(탑·냉동·윙·덤프·크레인) · `BC_LWB` 리무진·롱휠베이스 · `BC_CAMPER` 캠핑카 · `BC_WELFARE` 복지·장애인 개조 | 차명·차종 토큰(밴·슈퍼캡·더블캡·초장축·탑차·냉동) |
+| `lifecycle` | `LC_CUR` 현행 세대 · `LC_PREV` 직전 세대 · `LC_OLD` 2세대 이상 이전 · `LC_DISC` 단종 차종·철수 브랜드 | 세부모델명(세대 코드: MQ4·UM 등) |
+| `production_region` | `PR_KR` 국내 · `PR_NA` 북미(미국·캐나다·멕시코) · `PR_EU` 유럽 · `PR_JP` 일본 · `PR_CN` 중국 · `PR_ETC` 기타 지역 | (5.1 미사용) 매물 origin 값이 있어도 쓰지 않음 |
+| `color4` | `CG_WHITE` 흰색·진주 · `CG_BLACK` 검정 · `CG_GRAYSILVER` 회색·은색 · `CG_CHROMATIC` 유채색·기타 | 매물·원부 색상(v1 color_group 10칸 → 4칸, KAIWA 색상 감가: 무채색 기준·유채색 5%) |
+| `usage4` | `UH_PRIVATE` 자가·리스 · `UH_RENT` 렌터카 · `UH_BIZ` 영업용 · `UH_GOV` 관용 | 원부 용도이력·매물 용도(v1 usage_history 6칸 → 4칸, 모름은 마스크) |
+
+
+- 구역 합: WMI 1~3 12칸 · VDS 4~8(·9) 42칸 · VIS 10~17 10칸 · 등록(VIN 아님) 8칸 = 72칸. 구역 이름은 "VIN 구역이 뜻하는 정보" 순서일 뿐이고, 값은 VIN 이 아니라 매물 정보에서 옵니다(5.0~).
+- 값을 쓰는 순서(5.1~): 매물 값(수집기 코드북 정규화) → 제원 사전(비어 있을 때). VIN 에서 읽는 값은 없습니다.
+- **필드 안의 칸 값 = 그 필드의 가중치**(가격 영향). 한 필드에 코드 하나(one-hot × 가중치)이고, `body_config` 만 복수 선택입니다.
+- `production_region` 6칸은 예약입니다(가중치 0, 항상 마스크, 배치 불변). 매물이 origin 값을 주어도 쓰지 않습니다. C 노드 키는 나머지 **10개 필드**의 코드 조합입니다(`graph.layers[4]`).
+- 모르는 값은 0 + 마스크입니다(예: `usage4` 모름 = 마스크).
+- v1·v2 코드 호환(`v1_map`): 색상 CL_WHITE→CG_WHITE, CL_BLACK→CG_BLACK, CL_GRAY·CL_SILVER→CG_GRAYSILVER, 나머지 색→CG_CHROMATIC / 용도 US_PRIVATE·US_LEASE→UH_PRIVATE, US_RENT→UH_RENT, US_BIZ→UH_BIZ, US_GOV→UH_GOV, US_UNKNOWN→마스크.
+- 코드 정책: append-only. 새 코드는 벡터북에 먼저 추가한 뒤 수집기가 따릅니다(`governance.codebook_role`, `check_codebook_sync.js`).
+
+### C.2 문의 → C 코드 치환 규칙 (CRM 쪽 제안)
+
+1. **코드북 코드만 보냅니다.** CRM 파서 출력 → 코드북 코드 매핑 표(수집기와 같은 모델명 사전·토큰 규칙)를 거칩니다. 칸 값(= 필드 가중치)은 AUTO AUCTION ANALYSIS 가 만듭니다(§3 R2 M6).
+2. **필드별 목록**으로 보냅니다(`c_block.fields`, §8.2). 문의에 없는 필드는 보내지 않습니다(= 마스크).
+3. **확실한 값만** 코드로 바꿉니다. 모호하면 보내지 않고 T(문자열 임베딩)에 맡기거나, 대안이 분명할 때만 한 필드에 여러 코드를 보냅니다. 여러 코드면 각 칸 값은 w/√m(m = 코드 수)으로 필드 노름을 w 로 유지합니다(제안, FR-4.8).
+4. **부정 조건은 필터**입니다(`filters.exclude_codes`). C 칸에는 "원하는 값"만 넣습니다.
+5. `production_region` 은 보내지 않습니다(미사용). "국산만" 같은 요구는 `manufacturer_tier`(MT_KOR_MASS·MT_KOR_PREM) 코드나 필터로 바꿉니다.
+6. 매핑 표에는 코드북 버전을 적고, 서버가 `422 UNKNOWN_CODE` 를 돌려주면 그 코드를 빼고 다시 요청합니다(§8.5).
+
+| 문의 표현 (예) | 필드 | 보낼 값 | 비고 |
+| --- | --- | --- | --- |
+| 쏘렌토 · Sorento | `body_type` | `BT_SUV_M` | 모델명 사전(v1 BODY 규칙) — 수집기와 같은 표 |
+| 팰리세이드급 · 대형 SUV | `body_type` | `BT_SUV_L` | |
+| SUV 중형 또는 대형 | `body_type` | `BT_SUV_M` · `BT_SUV_L` | 복수, 각 칸 1.0/√2 |
+| 기아 · 현대 | `manufacturer_tier` | `MT_KOR_MASS` | 제네시스는 `MT_KOR_PREM` |
+| 디젤 · diesel | `fuel_type` | `FU_DSL` | |
+| 하이브리드 | `fuel_type` | `FU_HEV_G` · `FU_HEV_D` | 가솔린·디젤 구분이 없을 때 복수 |
+| 4WD · AWD | `drivetrain` | `DR_AWD` · `DR_PT` | 상시·파트타임 구분이 없을 때 복수 |
+| 자동 · automatic | (필터) | `exclude_codes.transmission = [TR_MT]` | TR_AT·CVT·DCT 를 고를 수 없으므로 "수동 제외"로 |
+| 흰색 | `color4` | `CG_WHITE` | |
+| 신형 · 현행 | `lifecycle` | `LC_CUR` | |
+| 11인승 승합 | `vehicle_kind` | `VK_VAN` | |
+| 캠핑카 | `body_config` | `BC_CAMPER` | |
+| 렌터카 이력 제외 | (필터) | `exclude_codes.usage4 = [UH_RENT]` | C 칸 아님 |
+
+### C.3 후보 생성 규칙 (규격)
+
+| 항목 | 규격 |
+| --- | --- |
+| 점수 | Σ w_b²·cos_b ÷ Σ w_b² — 두 차 모두 있는 블록만. 모든 층의 가중합이고 6.0 에서도 바뀌지 않음 |
+| 관문식 | 쓰지 않음. 후보를 VIN → C → O → N 순으로 자르는 단계식은 9/29 측정 6.5~6.7%(4.1) · 6.0~6.1%(5.0·5.1) 대 가중합 5.1~5.3% |
+| 후보 생성 (6.0) | ① 그래프 사다리 — V 좌표에 대응하는 C 노드부터: 같은 I 노드 아래 lot(실제 가격이 있는 차) → kmin(5) 미만이면 같은 D → 같은 W → ② 전체 HNSW(lot 400, 질의 = T·N·S 칸 × w²) 상위 B 후보를 합침 → 후보 전부를 576 가중합으로 정확 채점 → k = 10. ②를 항상 합치므로 결과는 전체 kNN 과 같고(게이트), ①은 설명·그래프 통계·HNSW 범위 축소(필터)에 씀 |
+| 후보 사다리 | 1 `node_i` (같은 VIS 까지 같은 VIN 패턴 — 연식·공장까지 같은 차) → 2 `node_d` (같은 VDS — 같은 모델·플랫폼) → 3 `node_w` (같은 WMI — 같은 제작사) → 4 전체(HNSW lot 400 + 그래프 블록 내적 — VIN 없는 차는 여기서만). 각 단계에서 lot 수 ≥ kmin 이면 그 단계 집합 ∪ 전체 상위 B 를 후보로 |
+| 대체 규칙 | VIN 없음·가림(W·D·I 결측 사슬)인 차는 사다리 1~3 을 건너뛰고 전체에서 후보 — T·N·S 가 정체성을 대신함. 질의에 VIN 이 있고 후보에 없으면 V 블록은 "두 차 모두 있는 블록" 규칙으로 점수에서 빠짐 |
+| 운영 후보 수 | pgvector 내적(질의 벡터 = 블록마다 w_b²)으로 후보 200대, 또는 계층 후보 생성 상위 B ≥ 20 노드 아래 차 → 재정렬 |
+| 설명 | 결과마다 경로(W → D → I → C → O 노드)와 비교 사례마다 "같은 I / 같은 D / 같은 W / 전체" 표시 — 표시용이며 점수 계산에 쓰지 않음 |
+| 텍스트 입력 (Graph RAG, 6.0 사전 규격) | 1 청크 벡터 ↔ `node_stat.t_centroid`(I → D → W 순, 256) 코사인 상위 노드 — "이 문장이 가리키는 VIN 패턴 묶음" → 2 그 노드 아래 C 노드(V 좌표에 대응하는 C 우선) → O → lot 수집(사다리와 같은 kmin 규칙) → 3 lot 을 576 가중합(프로필 `search` 또는 `buyer_text`)으로 채점 → 상위 k + 경로 → 4 청크가 여럿이면 청크별 결과를 RRF 로 합침 |
+
+**측정 근거 — 노드 빔 B (5.1 사전, full 576 = 5.20%)**
+
+| 빔 B (노드 수) | 오차 중앙값 | 평균 후보 lot | full 대비 (95% 구간) |
+| --- | --- | --- | --- |
+| 5 | 6.44% | 6.0 | +1.24%p (+0.46 ~ +1.92) |
+| 10 | 5.82% | 12.1 | +0.62%p (+0.07 ~ +1.12) — 유의하게 나쁨 |
+| 20 | 5.23% | 24.0 | +0.02%p (−0.37 ~ +0.46) |
+| 50 | 5.37% | 58.5 | +0.17%p (−0.09 ~ +0.47) |
+
+**측정 근거 — 6.0 동일성 게이트 (2026-10-04, 실제 가격 880대, k = 10, kmin = 5, `value`)**
+
+| 후보 | 오차 중앙값 | full 대비 | 평균 후보 | 단계 비율 W · D · I · 전체 |
+| --- | --- | --- | --- | --- |
+| 사다리 I → D → W → 전체 ∪ 전체 상위 20 (운영) | 5.20% | +0.00%p | 175.7 | 0.567 · 0.252 · 0.132 · 0.049 |
+| 사다리 단계 집합만 (참고) | 5.69% | +0.48%p | 166.6 | 같음 |
+
+### C.4 문자열(T + C) 질의에 적용할 때 (이 PRD 의 해석 — §12 Q4 로 확인)
+
+- **V 좌표가 없습니다.** 문자열 질의에는 VIN 이 없어 사다리 1~3 의 출발점이 없습니다. Graph RAG 1단계(t_centroid 로 I → D → W 노드를 찾음)가 V 좌표를 대신합니다.
+- **C 코드가 쓰이는 곳.** 2단계에서 찾은 노드 아래 C 노드를 고를 때, 질의 C 코드(C.2)와 코드가 맞는 C 노드를 먼저 고릅니다. 그 뒤 O → lot 수집은 kmin 5 규칙 그대로입니다.
+- **C 는 HNSW 후보 생성에 들어가지 않습니다.** HNSW 질의는 T·N·S 칸 × w² 인데 문자열 질의에는 N·S 가 없으므로 사실상 T × w_T² 입니다. C 는 ⓐ Graph RAG 의 C 노드 선택과 ⓑ 최종 576 채점에서만 작동합니다. 그래서 C 가 있는 질의는 후보 수를 넉넉히(규격 운영 예 200) 둡니다(FR-4.4).
+- **부분 C 채점이 필요합니다.** "두 차 모두 있는 블록" 규칙은 블록 단위입니다. 질의가 `body_type`·`fuel_type` 두 필드만 주고 lot 이 10개 필드를 모두 가지면, 두 필드가 완전히 맞아도 cos_C = 2 ÷ (√2 × √7.97) ≈ **0.50** 입니다(사용 필드의 Σw² = 7.97). `color4`·`usage4` 가 비어 있는 lot 은 같은 조건에서 ≈ 0.55 로 오히려 높아집니다. 그래서 질의가 준 필드의 칸만으로 lot 의 C 를 잘라 코사인을 계산하면(완전히 맞으면 1.0) C 몫이 의도대로 반영되고 결측에 따른 치우침이 사라집니다(FR-4.8).
+- **게이트는 다시 재야 합니다.** §15.6 동일성 게이트는 VIN 이 있는 lot 끼리 `value` 프로필로 잰 값입니다. 문자열 질의(`buyer_text`·`search`)에는 그대로 옮길 수 없으므로 AC-5 는 문자열 질의 평가 세트로 새로 측정합니다.
 
 ---
 내부 매입 검토용 — 외부 공유 금지.
