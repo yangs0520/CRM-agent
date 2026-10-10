@@ -3,3 +3,4 @@ export * from "./import-workspace.js";
 export * from "./migrations.js";
 export * from "./repository.js";
 export * from "./settings.js";
+export * from "./messages.js";

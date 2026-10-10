@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "code": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
+    "title": {
+      "type": "string"
+    },
+    "message": {
+      "type": "string"
+    },
+    "error_data": {
+      "type": "object",
+      "properties": {
+        "details": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "required": [
+    "code"
+  ]
+}

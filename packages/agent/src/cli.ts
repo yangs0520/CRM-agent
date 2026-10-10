@@ -7,11 +7,17 @@
  *   crm llm-pin [--env ANTHROPIC_API_KEY] [--save]
  *   crm import-workspace <dir>
  *   crm --pglite <dir> trial --data <dir> [--date YYYY-MM-DD] [--port 8766]
+ *   crm wa-webhook [--port 8790]                       WhatsApp webhook (127.0.0.1 behind the TLS proxy)
+ *   crm wa-worker [--once] [--interval 5]               inbox → customers → message log → inquiries
+ *   crm messages import-export --file <txt> --me <name> [--customer-phone +…] [--customer-id C…] [--utc-offset +09:00]
+ *   crm messages export-for-labeling --out <jsonl> [--limit N]
+ *   crm messages import-labels --file <jsonl> --source claude-session|manual [--by <name>]
+ *   crm messages train [--apply]
  *
  * Database: CRM_DATABASE_URL (postgresql://...), or --pglite <dir> for a local
  * in-process database (development only; needs the dev dependencies).
  */
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { DEFAULT_PORT, startAdminServer } from "./admin/server.js";
@@ -27,6 +33,14 @@ import { openTrialWorld } from "./trial/world.js";
 import { CRMAgent } from "./v6/agent.js";
 import { DispatchApprovals } from "./v6/approvals.js";
 import { CrmRepository } from "./storage/repository.js";
+import { MessageRepository } from "./storage/messages.js";
+import { InquiryParser } from "./parser/index.js";
+import { MessageClassifier } from "./messages/log.js";
+import { applyModel, exportForLabeling, importLabels, trainFromLog } from "./messages/dataset.js";
+import { ConfigError, webhookConfigFromEnv, workerConfigFromEnv } from "./whatsapp/config.js";
+import { startWebhookServer } from "./whatsapp/webhook-server.js";
+import { runWorkerLoop, WhatsAppInbound } from "./whatsapp/inbound.js";
+import { importChatExport, ImportError } from "./whatsapp/import-export.js";
 
 const USAGE = `usage: crm [--pglite <dir>] <command> [options]
 
@@ -39,6 +53,18 @@ commands:
                                   시험 콘솔: METHOD 1-4 on AUTO AUCTION ANALYSIS encoder files
                                   (dashboard_<D>.json [+ lot_norm / nodes]); needs --pglite, sends nothing,
                                   default 127.0.0.1:${TRIAL_PORT}
+  wa-webhook [--port P]           WhatsApp webhook, 127.0.0.1 only (default WA_WEBHOOK_PORT or 8790); env WA_APP_SECRET(_FILE),
+                                  WA_APP_SECRET_PREVIOUS(_FILE), WA_WEBHOOK_VERIFY_TOKEN(_FILE), WA_WABA_ID, WA_PHONE_NUMBER_ID,
+                                  WA_WEBHOOK_MAX_BYTES; database CRM_WA_INGEST_DATABASE_URL (else CRM_DATABASE_URL)
+  wa-worker [--once] [--interval S]
+                                  WhatsApp inbox → customers → message log → classification → inquiries (receives only;
+                                  WA_SEND_ENABLED must stay false); --once for cron and tests
+  messages import-export --file F --me NAME [--customer-phone N | --customer-id ID] [--utc-offset +09:00]
+                                  a WhatsApp "Export chat" .txt into the message log (history: no inquiries, no window)
+  messages export-for-labeling --out F [--limit N]
+                                  unlabelled customer messages as PII-redacted JSONL (keep it out of the repository)
+  messages import-labels --file F --source claude-session|manual [--by NAME]
+  messages train [--apply]        learned classifier from the labelled messages (stored in the CRM DB); --apply re-labels
 
 database: CRM_DATABASE_URL=postgresql://..., or --pglite <dir> (local development)`;
 
@@ -68,6 +94,18 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       date: { type: "string" },
       env: { type: "string" },
       save: { type: "boolean", default: false },
+      once: { type: "boolean", default: false },
+      interval: { type: "string" },
+      file: { type: "string" },
+      me: { type: "string" },
+      "customer-phone": { type: "string" },
+      "customer-id": { type: "string" },
+      "utc-offset": { type: "string" },
+      out: { type: "string" },
+      source: { type: "string" },
+      by: { type: "string" },
+      apply: { type: "boolean", default: false },
+      limit: { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -154,16 +192,132 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         }
         return 0;
       }
+      case "wa-webhook": {
+        const cfg = webhookConfigFromEnv(env);
+        const port = values.port === undefined ? cfg.port : Number(values.port);
+        if (!Number.isInteger(port) || port < 0 || port > 65535) throw new UsageError(`invalid --port ${values.port}`);
+        // the ingest role may only insert into crm_wa_inbox: migrations run elsewhere (crm migrate), except on a local PGlite
+        let db: Db;
+        if (values.pglite) {
+          db = await openPglite(values.pglite);
+          await migrate(db);
+        } else {
+          const url = env.CRM_WA_INGEST_DATABASE_URL ?? env.CRM_DATABASE_URL;
+          if (!url) throw new UsageError("CRM_WA_INGEST_DATABASE_URL (or CRM_DATABASE_URL) is not set (or pass --pglite <dir>)");
+          db = pgDb(url, { max: 4 });
+        }
+        const server = await startWebhookServer(cfg, new MessageRepository(db), { host: values.host, port });
+        console.log(`WhatsApp webhook: http://${shown(server, values.host, port)}/webhooks/whatsapp  (behind the TLS proxy; Ctrl+C to stop)`);
+        await untilStopped(server);
+        await db.close();
+        return 0;
+      }
+      case "wa-worker": {
+        const wcfg = workerConfigFromEnv(env);
+        const interval = Number(values.interval ?? 5);
+        if (!Number.isFinite(interval) || interval < 1 || interval > 3600) throw new UsageError(`invalid --interval ${values.interval}`);
+        const { db, location } = await openDb(values.pglite, env);
+        try {
+          await migrate(db);
+          const cfg = await new SettingsStore(db, location).loadConfig();
+          const parser = new InquiryParser({ useLlm: cfg.use_llm, model: cfg.llm_model, apiKeySha256: cfg.llm_api_key_sha256, apiKeyEnv: cfg.llm_api_key_env });
+          const inbound = new WhatsAppInbound(db, { parser });
+          if (values.once) {
+            const report = await inbound.runOnce();
+            const purged = await inbound.messages.purgeInbox(wcfg.retentionDays);
+            console.log(JSON.stringify({ ...report, purged }));
+            return report.failed_rows ? 1 : 0;
+          }
+          const stop = new AbortController();
+          process.once("SIGINT", () => stop.abort());
+          process.once("SIGTERM", () => stop.abort());
+          console.log(`wa-worker: every ${interval} s, receive only (Ctrl+C to stop)`);
+          await runWorkerLoop(inbound, { intervalSeconds: interval, retentionDays: wcfg.retentionDays, signal: stop.signal });
+          return 0;
+        } finally {
+          await db.close();
+        }
+      }
+      case "messages":
+        return await messagesCommand(rest[0], values, env);
       default:
         throw new UsageError(`unknown command ${JSON.stringify(command)}`);
     }
   } catch (err) {
+    if (err instanceof ConfigError || err instanceof ImportError) {
+      console.error(`crm: ${err.message}`);
+      return 2;
+    }
     if (err instanceof UsageError) {
       console.error(`crm: ${err.message}\n\n${USAGE}`);
       return 2;
     }
     console.error(`crm: ${(err as Error).message}`);
     return 1;
+  }
+}
+
+interface MessagesArgs {
+  pglite?: string;
+  file?: string;
+  me?: string;
+  "customer-phone"?: string;
+  "customer-id"?: string;
+  "utc-offset"?: string;
+  out?: string;
+  source?: string;
+  by?: string;
+  apply?: boolean;
+  limit?: string;
+}
+
+/** `crm messages <sub>`: chat-export import and the labelled dataset. Output is counts and ids only. */
+async function messagesCommand(sub: string | undefined, values: MessagesArgs, env: NodeJS.ProcessEnv): Promise<number> {
+  const subs = ["import-export", "export-for-labeling", "import-labels", "train"];
+  if (!sub || !subs.includes(sub)) throw new UsageError(`messages needs one of: ${subs.join(", ")}`);
+  if (sub === "import-export" && (!values.file || !values.me)) throw new UsageError("messages import-export needs --file <txt> and --me <G9 display name>");
+  if (sub === "export-for-labeling" && !values.out) throw new UsageError("messages export-for-labeling needs --out <jsonl>");
+  if (sub === "import-labels" && (!values.file || (values.source !== "claude-session" && values.source !== "manual"))) {
+    throw new UsageError("messages import-labels needs --file <jsonl> and --source claude-session|manual");
+  }
+  const limit = values.limit === undefined ? undefined : Number(values.limit);
+  if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) throw new UsageError(`invalid --limit ${values.limit}`);
+  const { db } = await openDb(values.pglite, env);
+  try {
+    await migrate(db);
+    const repo = new MessageRepository(db);
+    switch (sub) {
+      case "import-export": {
+        const report = await importChatExport(db, readFileSync(values.file!, "utf8"), {
+          me: values.me!,
+          customerPhone: values["customer-phone"] ?? null,
+          customerId: values["customer-id"] ?? null,
+          ...(values["utc-offset"] ? { utcOffset: values["utc-offset"] } : {}),
+        });
+        console.log(JSON.stringify(report));
+        return 0;
+      }
+      case "export-for-labeling": {
+        const rows = await exportForLabeling(repo, limit === undefined ? {} : { limit });
+        writeFileSync(values.out!, rows.map((r) => JSON.stringify(r)).join("\n") + (rows.length ? "\n" : ""), { mode: 0o600 });
+        console.log(JSON.stringify({ written: rows.length, out: values.out }));
+        return 0;
+      }
+      case "import-labels": {
+        const source = values.source as "claude-session" | "manual";
+        const report = await importLabels(repo, readFileSync(values.file!, "utf8"), source, values.by ?? source);
+        console.log(JSON.stringify(report));
+        return report.invalid || report.unknown_id ? 1 : 0;
+      }
+      default: {
+        const t = await trainFromLog(repo, { by: values.by ?? "crm messages train" });
+        const applied = values.apply ? await applyModel(repo, new MessageClassifier(repo)) : null;
+        console.log(JSON.stringify({ version: t.version, examples: t.examples, customers: t.customers, vocabulary: t.vocabulary, labels: t.labels, ...(applied ? { applied } : {}) }));
+        return 0;
+      }
+    }
+  } finally {
+    await db.close();
   }
 }
 

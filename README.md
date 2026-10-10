@@ -160,6 +160,14 @@ npm run build && npm run trial-page     # → packages/agent/dist/crm-trial.html
 - **계정 고정 (Q3).** `crm llm-pin --save` 가 키의 SHA-256 지문만 저장하고, 키 자체는 저장하지 않습니다. 지문이 없거나 키가 다르면 켜지지 않습니다. `ANTHROPIC_AUTH_TOKEN` 이 있거나 다른 엔드포인트를 가리켜도 마찬가지입니다.
 - **개인정보 제거 (FR-2.1).** Claude 로 보내는 사본과 검색용 질의 T 는 `redactPii()` 를 거칩니다. 이메일·전화·주민/외국인등록번호·카드·차량번호·라벨이 붙은 이름과 VIN 12~17 자리를 지웁니다. 원문은 CRM 데이터베이스에만 남습니다.
 
+## WhatsApp 수신 · 메시지 로그 (요청 1·7·8)
+
+받기만 합니다. 발송 코드는 없고 `WA_SEND_ENABLED` 는 false 여야 합니다.
+- **웹훅 `crm wa-webhook`** — 관리 화면과 다른 프로세스, 127.0.0.1 에만 열고 TLS 프록시 뒤에 둡니다. GET 구독 확인, `X-Hub-Signature-256` 을 받은 원본 바이트로 확인(고정 시간 비교, 이전 시크릿으로 교체 기간 지원), 크기 상한 3.5 MiB, `application/json`, WABA · 전화번호 ID 확인 뒤 `crm_wa_inbox` 에 한 줄 넣고 200. DB 오류는 503(Meta 가 7일 동안 다시 보냄). 로그에는 본문 · 질의 문자열 · 번호 · 이름이 없습니다.
+- **worker `crm wa-worker`** (`--once` = cron · 시험용) — 수신함을 읽어 고객을 찾거나 등록하고(wa_id · BSUID, 둘이 다른 고객이면 합치지 않고 확인 대상으로), 메시지 로그에 넣고(wamid 로 한 번만), 분류하고(키워드 규칙 + 학습 모델), 24시간 창을 갱신합니다(고객이 보낸 모든 메시지, echo · 이력 제외). 같은 고객의 글은 90초(최대 10분) 동안 모아 차량 조건이 있으면 문의 1건 + outbox(`inquiry_id` 만)로 만듭니다. 수신 거부 키워드는 `crm_consents` 에 남고, 7일 1시간보다 오래된 이벤트는 기록만 하고 적용하지 않습니다.
+- **과거 대화** — 공존 `history` 웹훅과 WhatsApp "대화 내보내기" 파일(`crm messages import-export`)은 원래 시각으로 기록하고 문의를 만들지 않습니다.
+- **분류 학습** — `export-for-labeling`(개인정보 지운 JSONL) → Claude 세션 · 담당자가 분류 → `import-labels` → `train`(모델은 CRM DB 에만). 환경 변수: `WA_APP_SECRET(_FILE)`, `WA_APP_SECRET_PREVIOUS(_FILE)`, `WA_WEBHOOK_VERIFY_TOKEN(_FILE)`, `WA_WABA_ID`, `WA_PHONE_NUMBER_ID`, `WA_WEBHOOK_PORT`, `WA_WEBHOOK_MAX_BYTES`, `CRM_WA_INGEST_DATABASE_URL`, `WA_INBOX_RETENTION_DAYS`.
+
 ## 저장소 (PostgreSQL)
 
 `crm migrate` 가 CRM 전용 PostgreSQL(+ pgvector) 스키마를 만듭니다.
@@ -172,6 +180,7 @@ npm run build && npm run trial-page     # → packages/agent/dist/crm-trial.html
 | `001_init` — 고객 벡터 | `crm_customer_vectors`(`vector(576)` + `release_id`), `crm_customer_blocks` |
 | `002_methods` | `crm_agent_state`(클러스터·매칭·affinity·boost·벡터북), `crm_searches`, 구매·피드백의 `lot_key` |
 | `003_dispatch_approval` | `crm_dispatches.status`(승인 대기 · 승인 · 반려) · 승인자 · 시각 · 메모 |
+| `004_whatsapp` | `crm_customer_identities`(wa_id · BSUID), `crm_customer_merge_candidates`, `crm_wa_inbox`(웹훅 원문), `crm_messages`(채널 공통 메시지 로그: 방향 in·out·echo, 출처 live·history·import, 분류 · 처리 상태), `crm_message_label_log`, `crm_wa_status_events`, `crm_wa_contacts`(24시간 창), `crm_consents`, `crm_classifier_models` |
 
 고객 벡터는 릴리스별로 저장하고 섞지 않습니다. 인코더 릴리스가 바뀌면 다음 사이클이 새 공간에서 다시 계산합니다.
 
@@ -197,6 +206,12 @@ node packages/agent/dist/cli.js --pglite ./crm-db import-workspace data/sample  
 node packages/agent/dist/cli.js --pglite ./crm-db llm-pin --save                 # ANTHROPIC_API_KEY 의 지문만 저장
 node packages/agent/dist/cli.js --pglite ./crm-db admin                          # 관리 화면 http://127.0.0.1:8765
 node packages/agent/dist/cli.js --pglite ./crm-db-trial trial --data ./aaa-norm   # 시험 콘솔 http://127.0.0.1:8766 (발송 없음)
+node packages/agent/dist/cli.js wa-webhook                                       # WhatsApp 웹훅 127.0.0.1:8790 (WA_* 환경 변수)
+node packages/agent/dist/cli.js wa-worker [--once]                               # 수신함 → 고객 · 메시지 로그 · 문의
+node packages/agent/dist/cli.js --pglite ./crm-db messages import-export --file chat.txt --me "G9 Sales" --customer-phone +15550100001
+node packages/agent/dist/cli.js --pglite ./crm-db messages export-for-labeling --out ./private/unlabelled.jsonl
+node packages/agent/dist/cli.js --pglite ./crm-db messages import-labels --file ./private/labels.jsonl --source claude-session
+node packages/agent/dist/cli.js --pglite ./crm-db messages train --apply
 ```
 
 METHOD 1~4 의 CLI 명령은 X5·RabbitMQ·임베더 사이드카에 실제로 연결할 수 있게 된 뒤 붙입니다. 그 전에는 `CRMAgent` 를 코드에서 씁니다:

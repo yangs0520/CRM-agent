@@ -174,6 +174,148 @@ ALTER TABLE crm_dispatches ADD CONSTRAINT crm_dispatches_decided CHECK (status =
 CREATE INDEX crm_dispatches_pending ON crm_dispatches (created_at) WHERE status = 'pending_approval';
 `,
   },
+  {
+    version: "004_whatsapp",
+    sql: `
+-- WhatsApp inbound (whatsapp-design §6) and the customer message log (impl-decisions R1, R7, R8).
+-- Numbers, BSUIDs, profile names and message texts are personal data: they stay in this database.
+-- Deployment grants (not run here): the webhook role crm_wa_ingest gets INSERT and SELECT (id) on
+-- crm_wa_inbox and USAGE on its sequence, nothing else; the worker role the rest.
+
+-- every way to reach a customer; the same (kind, value) is the same customer
+CREATE TABLE crm_customer_identities (
+  kind        text NOT NULL CHECK (kind IN ('wa_id', 'wa_bsuid', 'wa_parent_bsuid', 'wa_username', 'phone_e164', 'email')),
+  value       text NOT NULL,  -- wa_id as received (digits, no '+'), BSUID as received
+  customer_id text NOT NULL REFERENCES crm_customers (customer_id) ON DELETE CASCADE,
+  first_seen  timestamptz NOT NULL DEFAULT now(),
+  last_seen   timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (kind, value)
+);
+CREATE INDEX crm_customer_identities_customer ON crm_customer_identities (customer_id);
+
+-- identities of one event that point at two customers: flagged for a person, never merged automatically
+CREATE TABLE crm_customer_merge_candidates (
+  id          bigserial PRIMARY KEY,
+  customer_a  text NOT NULL REFERENCES crm_customers (customer_id) ON DELETE CASCADE,
+  customer_b  text NOT NULL REFERENCES crm_customers (customer_id) ON DELETE CASCADE,
+  reason      text NOT NULL,  -- which kinds disagreed ('wa_id_vs_bsuid'), never the values
+  evidence    text,           -- message id
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  resolved_at timestamptz,
+  resolved_by text CHECK (char_length(resolved_by) <= 80),
+  CHECK (customer_a < customer_b),
+  UNIQUE (customer_a, customer_b, reason)
+);
+
+-- webhook bodies as received (signature already checked); the worker parses them; purged after WA_INBOX_RETENTION_DAYS
+CREATE TABLE crm_wa_inbox (
+  id              bigserial PRIMARY KEY,
+  body_sha256     bytea NOT NULL UNIQUE,
+  raw             bytea NOT NULL,
+  received_at     timestamptz NOT NULL DEFAULT now(),
+  attempts        integer NOT NULL DEFAULT 0,
+  next_attempt_at timestamptz NOT NULL DEFAULT now(),  -- also the lease of a claimed row
+  processed_at    timestamptz,
+  parked_at       timestamptz,                         -- after 5 failed attempts a person looks at it
+  last_error      text,                                -- error class only, never payload text
+  result          jsonb                                -- counts only
+);
+CREATE INDEX crm_wa_inbox_pending ON crm_wa_inbox (next_attempt_at) WHERE processed_at IS NULL AND parked_at IS NULL;
+
+-- the customer message log: every channel and direction, live, coexistence history and imported chats
+CREATE TABLE crm_messages (
+  message_id    text PRIMARY KEY,
+  channel       text NOT NULL,
+  external_id   text NOT NULL,  -- wamid; a content hash for imported chat-export lines
+  direction     text NOT NULL CHECK (direction IN ('in', 'out', 'echo')),  -- echo = staff sent it from the phone app
+  source        text NOT NULL CHECK (source IN ('live', 'history', 'import')),
+  customer_id   text REFERENCES crm_customers (customer_id),
+  type          text NOT NULL,  -- text, image, interactive, button, location, contacts, reaction, unsupported, …
+  sent_at       timestamptz NOT NULL,
+  received_at   timestamptz NOT NULL DEFAULT now(),
+  text          text,           -- original text or caption
+  media         jsonb,          -- [{kind, id, mime_type, sha256, filename, omitted}] - metadata only, never bytes
+  context_id    text,           -- the message this one replies to
+  lang          text,
+  inquiry_id    text,           -- set when folded into an inquiry
+  dispatch_id   text,
+  labels        jsonb NOT NULL DEFAULT '[]',  -- [{label, confidence, source, sources, evidence, …}]
+  label_source  text CHECK (label_source IN ('rules', 'learned', 'claude-session', 'claude', 'manual')),
+  model_version bigint,         -- learned model applied, if any
+  state         text NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'doing', 'done')),
+  assignee      text CHECK (char_length(assignee) <= 80),
+  note          text CHECK (char_length(note) <= 200),
+  status        text,           -- outbound delivery: accepted < sent < delivered < read; failed
+  status_at     timestamptz,
+  draft         boolean NOT NULL DEFAULT false,  -- waiting in the customer's inquiry draft (debounce)
+  data          jsonb NOT NULL DEFAULT '{}',     -- refs, flags (stale, future), location, shared contacts, error codes
+  UNIQUE (channel, external_id)
+);
+CREATE INDEX crm_messages_customer ON crm_messages (customer_id, sent_at DESC);
+CREATE INDEX crm_messages_open ON crm_messages (sent_at DESC) WHERE state <> 'done';
+CREATE INDEX crm_messages_draft ON crm_messages (customer_id, sent_at) WHERE draft;
+
+-- audit of label and state changes (classifier, Claude session imports, staff)
+CREATE TABLE crm_message_label_log (
+  id         bigserial PRIMARY KEY,
+  message_id text NOT NULL REFERENCES crm_messages (message_id) ON DELETE CASCADE,
+  at         timestamptz NOT NULL DEFAULT now(),
+  actor      text NOT NULL CHECK (char_length(actor) <= 80),
+  source     text NOT NULL,  -- label source of the new labels, or 'state'
+  old_labels jsonb,          -- label ids only
+  new_labels jsonb,
+  old_state  text,
+  new_state  text,
+  note       text CHECK (char_length(note) <= 200)
+);
+CREATE INDEX crm_message_label_log_message ON crm_message_label_log (message_id, at DESC);
+
+-- status callbacks, once per (wamid, status); no recipient number
+CREATE TABLE crm_wa_status_events (
+  wamid  text NOT NULL,
+  status text NOT NULL,
+  at     timestamptz NOT NULL,
+  stale  boolean NOT NULL DEFAULT false,
+  data   jsonb NOT NULL,  -- error codes and titles, pricing
+  PRIMARY KEY (wamid, status)
+);
+
+-- 24 h window per customer: the newest live user message (never echoes, history, imports or our sends)
+CREATE TABLE crm_wa_contacts (
+  customer_id     text PRIMARY KEY REFERENCES crm_customers (customer_id) ON DELETE CASCADE,
+  last_inbound_at timestamptz NOT NULL,
+  profile_name    text
+);
+
+-- consent and suppression (FR-6.10); the newest row per (customer, channel, purpose) is in force
+CREATE TABLE crm_consents (
+  id          bigserial PRIMARY KEY,
+  customer_id text NOT NULL REFERENCES crm_customers (customer_id) ON DELETE CASCADE,
+  channel     text NOT NULL,
+  purpose     text NOT NULL CHECK (purpose IN ('marketing', 'service', 'all')),
+  status      text NOT NULL CHECK (status IN ('granted', 'revoked')),
+  night_ok    boolean NOT NULL DEFAULT false,
+  method      text NOT NULL,  -- 'opt_out_keyword', 'wa_button', 'web_form', 'verbal_logged', …
+  evidence    text,           -- message id
+  recorded_by text NOT NULL,
+  at          timestamptz NOT NULL DEFAULT now(),
+  CHECK (status = 'revoked' OR evidence IS NOT NULL),
+  UNIQUE (customer_id, channel, purpose, status, evidence)
+);
+CREATE INDEX crm_consents_lookup ON crm_consents (customer_id, channel, purpose, at DESC);
+
+-- learned message-label models (messages/learn.ts): token weights, no message text; the newest version is applied
+CREATE TABLE crm_classifier_models (
+  version    bigserial PRIMARY KEY,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  created_by text NOT NULL CHECK (char_length(created_by) <= 80),
+  examples   integer NOT NULL,
+  customers  integer NOT NULL,
+  vocabulary integer NOT NULL,
+  model      jsonb NOT NULL
+);
+`,
+  },
 ];
 
 /** Apply pending migrations; returns the versions applied now. */

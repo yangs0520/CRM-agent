@@ -143,10 +143,17 @@ export class CrmRepository {
     await this.db.query("UPDATE crm_inquiries SET status = $2, data = jsonb_set(data, '{status}', to_jsonb($2::text)) WHERE inquiry_id = $1", [id, status]);
   }
 
-  /** customer_id -> time of the latest inquiry (the customer's last inbound message). */
+  /**
+   * customer_id -> time of the customer's last inbound message: the newer of the latest inquiry and the
+   * latest live WhatsApp user message (crm_wa_contacts), so a "thanks" or a reply without a new
+   * inquiry keeps the window open (whatsapp-design §7.2, F2). Echoes and imported history never count.
+   */
   async lastInbound(): Promise<Map<string, string>> {
     const { rows } = await this.db.query<{ customer_id: string; at: string }>(
-      `SELECT customer_id, to_char(max(created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS at FROM crm_inquiries GROUP BY customer_id`,
+      `SELECT customer_id, to_char(max(at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS at FROM (
+         SELECT customer_id, created_at AS at FROM crm_inquiries
+         UNION ALL SELECT customer_id, last_inbound_at FROM crm_wa_contacts
+       ) inbound GROUP BY customer_id`,
     );
     return new Map(rows.map((r) => [r.customer_id, r.at]));
   }

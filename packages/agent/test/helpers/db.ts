@@ -10,6 +10,8 @@ export async function openTestDb(): Promise<Db> {
 export async function resetTestDb(db: Db): Promise<void> {
   await db.exec(
     `TRUNCATE crm_settings, crm_admin_log, crm_customers, crm_lots, crm_inquiries, crm_purchases, crm_feedback,
-       crm_dispatches, crm_outbox, crm_customer_vectors, crm_customer_blocks, crm_agent_state, crm_searches RESTART IDENTITY CASCADE`,
+       crm_dispatches, crm_outbox, crm_customer_vectors, crm_customer_blocks, crm_agent_state, crm_searches,
+       crm_customer_identities, crm_customer_merge_candidates, crm_wa_inbox, crm_messages, crm_message_label_log,
+       crm_wa_status_events, crm_wa_contacts, crm_consents, crm_classifier_models RESTART IDENTITY CASCADE`,
   );
 }
