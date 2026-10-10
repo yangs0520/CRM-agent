@@ -11,7 +11,8 @@ from crm_agent.targeting import TargetingEngine, check_constraints
 from crm_agent.vectorbook import VectorBook
 from tests.conftest import NOW, fixed_now, make_inquiry, make_vehicle
 
-SORENTO_TEXT = "Sorento or Santa Fe diesel 2018 or newer under 100,000 km, budget 2500만원, 3 units"
+# budgets are matched against the offer price (estimate × 1.25), so 3200만원 covers estimates up to ~2560만원
+SORENTO_TEXT = "Sorento or Santa Fe diesel 2018 or newer under 100,000 km, budget 3200만원, 3 units"
 
 
 class Clock:

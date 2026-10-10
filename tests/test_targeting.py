@@ -1,5 +1,3 @@
-import json
-
 import numpy as np
 
 from crm_agent.models import AgentConfig, Customer
@@ -121,49 +119,101 @@ def test_unknown_customer_cold_start(agent):
 
 
 # --------------------------------------------------------------------------- #
-# Customer-facing price (PRD Q5): hammer price × 1.25, start / hammer prices never sent
+# Offer price (PRD D4 / Q5 / Q14 / Q15): applied price × offer markup; budgets match the offer price
 # --------------------------------------------------------------------------- #
-def test_customer_price_is_hammer_times_markup_rounded_up():
-    from crm_agent.targeting import customer_price
+def test_offer_price_by_auction_result():
+    import pytest
+    from pydantic import ValidationError
+
+    from crm_agent.targeting import applied_price, offer_price
     from tests.conftest import make_vehicle
 
     cfg = AgentConfig()
-    assert customer_price(make_vehicle(hammer_price=20_000_000), cfg) == 25_000_000
-    # 18,370,000 × 1.25 = 22,962,500 -> rounded up to the next 10,000 KRW so the margin never drops below 25%
-    assert customer_price(make_vehicle(hammer_price=18_370_000), cfg) == 22_970_000
-    assert customer_price(make_vehicle(hammer_price=10_001, currency="USD"), cfg) == 12_502
-    assert customer_price(make_vehicle(price=15_800_000, start_price=14_000_000), cfg) is None
-    assert customer_price(make_vehicle(hammer_price=20_000_000), AgentConfig(customer_price_markup=1.3)) == 26_000_000
+    # 경매 전: 예측 낙찰가 × 1.25
+    assert offer_price(make_vehicle(price=20_000_000), cfg) == 25_000_000
+    # 자사 낙찰: 낙찰가 × 1.25, rounded up to 10,000 KRW so the markup never drops below 25%
+    won = make_vehicle(price=17_000_000, hammer_price=18_370_000, auction_result="won")
+    assert applied_price(won) == 18_370_000 and offer_price(won, cfg) == 22_970_000
+    assert offer_price(make_vehicle(auction_result="won"), cfg) is None  # hammer price missing
+    # 유찰: 희망가 × 1.25
+    assert offer_price(make_vehicle(price=17_000_000, reserve_price=16_000_000, auction_result="passed"), cfg) == 20_000_000
+    assert offer_price(make_vehicle(auction_result="passed"), cfg) is None  # no asking price
+    # 타인 낙찰: never offered, whatever its hammer price
+    assert offer_price(make_vehicle(hammer_price=18_000_000, auction_result="sold_other"), cfg) is None
+    assert offer_price(make_vehicle(price=10_001, currency="USD"), cfg) == 12_502
+    assert offer_price(make_vehicle(price=20_000_000), AgentConfig(offer_markup=1.3)) == 26_000_000
+    for bad in (0.9, 3.5):
+        with pytest.raises(ValidationError):
+            AgentConfig(offer_markup=bad)
 
 
-def test_message_shows_only_marked_up_hammer_price():
-    from crm_agent.targeting import render_message
+def test_message_shows_only_offer_prices():
     from crm_agent.models import ScoredVehicle
+    from crm_agent.targeting import render_message
     from tests.conftest import make_customer, make_vehicle
 
-    sold = make_vehicle("V1", price=15_800_000, start_price=14_000_000, hammer_price=16_000_000)
+    won = make_vehicle("V1", price=15_800_000, start_price=14_000_000, hammer_price=16_000_000, auction_result="won")
     upcoming = make_vehicle("V2", price=17_300_000, start_price=15_000_000)
-    picks = [ScoredVehicle(vehicle_id=v.vehicle_id, cluster_id=None, label=v.label(), price=v.price, similarity=0.9, score=0.9) for v in (sold, upcoming)]
-    by_id = {v.vehicle_id: v for v in (sold, upcoming)}
+    passed = make_vehicle("V3", price=16_400_000, start_price=13_000_000, reserve_price=15_000_000, auction_result="passed")
+    lots = (won, upcoming, passed)
+    picks = [ScoredVehicle(vehicle_id=v.vehicle_id, cluster_id=None, label=v.label(), price=v.price, similarity=0.9, score=0.9) for v in lots]
+    by_id = {v.vehicle_id: v for v in lots}
     q = make_inquiry("QP1", "C1")
 
     _, body = render_message(q, make_customer("C1", language="en"), picks, by_id, AgentConfig())
-    assert "price ₩2,000만" in body  # 16,000,000 × 1.25
-    assert "price after the auction" in body
-    for hidden in ("₩1,580만", "₩1,400만", "₩1,600만", "₩1,730만", "₩1,500만"):  # working, start and hammer prices
-        assert hidden not in body
+    assert "price ₩2,000만" in body  # 16,000,000 × 1.25 (won)
+    assert "price ₩2,163만" in body  # 17,300,000 × 1.25 = 21,625,000 -> 21,630,000 (upcoming)
+    assert "price ₩1,875만" in body  # 15,000,000 × 1.25 (passed)
+    for hidden in ("₩1,580만", "₩1,400만", "₩1,600만", "₩1,730만", "₩1,640만", "₩1,300만", "₩1,500만"):
+        assert hidden not in body  # working, start, hammer, estimate and asking prices
 
     _, body_ko = render_message(q, make_customer("C1", language="ko"), picks, by_id, AgentConfig())
-    assert "가격 ₩2,000만" in body_ko and "가격 낙찰 후 안내" in body_ko and "₩1,600만" not in body_ko
+    assert "가격 ₩2,000만" in body_ko and "가격 ₩1,875만" in body_ko and "₩1,600만" not in body_ko
 
 
-def test_dispatched_message_never_carries_internal_prices(agent):
+def test_budget_is_matched_against_the_offer_price(agent):
+    from crm_agent.targeting import check_constraints
+    from tests.conftest import make_vehicle
+
+    space, cfg = agent._ensure_space(), agent.config
+    q = make_inquiry("QB1", "C1", budget_max=25_000_000)  # tolerance 10% -> offer price up to 27,500,000
+    assert check_constraints(q, make_vehicle(price=20_000_000), cfg, space) is not None  # offer 25,000,000
+    assert check_constraints(q, make_vehicle(price=24_000_000), cfg, space) is None  # offer 30,000,000
+    assert check_constraints(q, make_vehicle(price=15_000_000, hammer_price=15_000_000, auction_result="sold_other"), cfg, space) is None
+    assert check_constraints(make_inquiry("QB2", "C1"), make_vehicle(auction_result="passed"), cfg, space) is None
+    reasons = check_constraints(q, make_vehicle(price=20_000_000), cfg, space)
+    assert any("offer price ₩2,500만 within budget" in r for r in reasons)
+
+
+def test_lots_won_by_others_are_never_offered(agent):
+    _ready(agent)
+    q = make_inquiry("QP3", "C001", body_types=["suv"])
+    first = agent.target(q, dispatch=False).vehicles
+    assert first
+    taken = agent.vehicles_by_id[first[0].vehicle_id]
+    taken.auction_result = "sold_other"
+    taken.hammer_price = taken.price
+    again = agent.target(make_inquiry("QP4", "C001", body_types=["suv"]), dispatch=False)
+    assert taken.vehicle_id not in [sv.vehicle_id for sv in again.vehicles]
+    engine = TargetingEngine(agent._ensure_space(), agent.config)
+    relaxed = engine.search_relaxed(np.asarray(again.query_vector), agent.vehicles, again.cluster_hits, limit=50)
+    assert taken.vehicle_id not in [sv.vehicle_id for sv in relaxed]
+
+
+def test_dispatched_message_carries_offer_prices_only(agent):
+    from crm_agent.targeting import offer_price
+    from crm_agent.utils import fmt_money
+
     _ready(agent)
     q = make_inquiry("QP2", "C001", body_types=["suv"], budget_max=30_000_000)
     r = agent.target(q)
     assert r.dispatch is not None
-    # the sample lots are upcoming (no hammer price yet), so no amount may appear at all
-    assert all(agent.vehicles_by_id[vid].hammer_price is None for vid in r.dispatch.vehicle_ids)
-    assert "₩" not in r.dispatch.message and "price after the auction" in r.dispatch.message
-    outbox = agent.ws.read_outbox()[-1]
-    assert "₩" not in json.dumps(outbox, ensure_ascii=False)
+    lines = [line for line in r.dispatch.message.splitlines() if line[:1].isdigit()]
+    assert len(lines) == len(r.dispatch.vehicle_ids)
+    for line, vid in zip(lines, r.dispatch.vehicle_ids):
+        v = agent.vehicles_by_id[vid]
+        offer = offer_price(v, agent.config)
+        assert offer is not None and offer <= 30_000_000 * (1 + agent.config.budget_tolerance)
+        assert f"price {fmt_money(offer, v.currency)}" in line
+        assert fmt_money(v.price, v.currency) not in line  # the estimate itself is never shown
+    assert [sv.offer_price for sv in r.vehicles] == [offer_price(agent.vehicles_by_id[sv.vehicle_id], agent.config) for sv in r.vehicles]

@@ -22,6 +22,11 @@ def _atomic_write(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
+# Settings owned by the admin screen (`crm-agent admin`). Agents read them from disk
+# before pricing and never write their in-memory copy back over a newer change.
+ADMIN_SETTINGS: tuple[str, ...] = ("offer_markup",)
+
+
 class Workspace:
     FILES = {
         "customers": "customers.json",
@@ -33,6 +38,7 @@ class Workspace:
         "config": "config.json",
         "outbox": "outbox.jsonl",
         "vectorbook": "vectorbook.json",
+        "admin_log": "admin_log.jsonl",  # audit trail of admin-screen changes (kept on reset)
     }
 
     def __init__(self, root: Path | str) -> None:
@@ -138,8 +144,25 @@ class Workspace:
             return AgentConfig()
         return AgentConfig.model_validate_json(p.read_text(encoding="utf-8"))
 
-    def save_config(self, config: AgentConfig) -> None:
+    def save_config(self, config: AgentConfig, *, keep_admin_settings: bool = False) -> None:
+        if keep_admin_settings and self.path("config").exists():
+            current = self.load_config()
+            config = config.model_copy(update={k: getattr(current, k) for k in ADMIN_SETTINGS})
         _atomic_write(self.path("config"), config.model_dump_json(indent=2) + "\n")
+
+    def append_admin_log(self, entry: dict) -> None:
+        p = self.path("admin_log")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+    def read_admin_log(self, limit: int = 50) -> list[dict]:
+        """Newest first."""
+        p = self.path("admin_log")
+        if not p.exists():
+            return []
+        rows = [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
+        return rows[::-1][:limit]
 
     def load_vectorbook(self) -> VectorBook | None:
         p = self.path("vectorbook")
@@ -157,4 +180,4 @@ class Workspace:
         return [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
-__all__ = ["Workspace"]
+__all__ = ["ADMIN_SETTINGS", "Workspace"]

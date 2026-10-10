@@ -75,6 +75,27 @@ def cmd_llm_pin(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_admin(args: argparse.Namespace) -> int:
+    """관리 화면: offer markup (제시용 가산 비율) settings on http://<host>:<port>."""
+    from .admin import make_server
+    from .storage import Workspace
+
+    try:
+        server = make_server(Workspace(Path(args.workspace)), host=args.host, port=args.port)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    host, port = server.server_address[:2]
+    print(f"admin screen on http://{host}:{port}  (Ctrl+C to stop)")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
 def cmd_status(agent: CRMAgent, args: argparse.Namespace) -> int:
     print(_dump(agent.status()))
     return 0
@@ -470,6 +491,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--env", help="environment variable holding the key (default: config llm_api_key_env)")
     s.add_argument("--save", action="store_true", help="store the fingerprint in the workspace config")
     s.set_defaults(func=cmd_llm_pin, needs_agent=False)
+
+    s = sub.add_parser("admin", help="관리 화면: set the offer markup (제시용 가산 비율) in a browser")
+    s.add_argument("--host", default="127.0.0.1", help="loopback address to bind (default 127.0.0.1)")
+    s.add_argument("--port", type=int, default=8765)
+    s.set_defaults(func=cmd_admin, needs_agent=False)
 
     sub.add_parser("status", help="show workspace status").set_defaults(func=cmd_status)
 

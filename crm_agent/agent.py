@@ -33,7 +33,7 @@ from .models import (
     Vehicle,
 )
 from .profiling import ProfilingEngine
-from .storage import Workspace
+from .storage import ADMIN_SETTINGS, Workspace
 from .targeting import Dispatcher, OutboxDispatcher, TargetingEngine
 from .utils import new_id, utcnow
 from .vectorbook import Block, BookCallResult, CallMode, Evidence, VectorBook, VectorBookEngine, same_clustering, staleness
@@ -99,7 +99,8 @@ class CRMAgent:
         self.ws.save_purchases(self.purchases)
         self.ws.save_feedback(self.feedback_events)
         self.ws.save_state(self.state)
-        self.ws.save_config(self.config)
+        self.ws.save_config(self.config, keep_admin_settings=True)  # never undo a newer admin-screen change
+        self.sync_admin_settings()
         if self._vectorbook is not None:
             self.ws.save_vectorbook(self._vectorbook)
 
@@ -112,7 +113,14 @@ class CRMAgent:
             self.state.feature_space = self.space.to_dict()
         return self.space
 
+    def sync_admin_settings(self) -> None:
+        """Pick up settings changed on the admin screen (e.g. the offer markup) since this agent loaded its config."""
+        current = self.ws.load_config()
+        for key in ADMIN_SETTINGS:
+            setattr(self.config, key, getattr(current, key))
+
     def _engines(self) -> tuple[ProfilingEngine, AuctionAnalyzer, MatchingEngine, TargetingEngine, FeedbackLoop]:
+        self.sync_admin_settings()
         space = self._ensure_space()
         return (
             ProfilingEngine(space, self.config),
@@ -425,6 +433,7 @@ class CRMAgent:
 
     def call_blocks(self, t_block: Block | str, *, mode: CallMode = "auto", top: int = 3) -> BookCallResult:
         """주요 메서드 2 (step 2): AUTO AUCTION ANALYSIS 유사도 블록 그룹 또는 CLUSTER 호출."""
+        self.sync_admin_settings()  # group calls check budgets against the offer price
         book = self._book(build_if_missing=False)
         t = book.block(t_block) if isinstance(t_block, str) else t_block
         cid = t.evidence.get("customer_id")

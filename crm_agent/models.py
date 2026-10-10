@@ -16,6 +16,10 @@ from pydantic import BaseModel, Field
 
 Outcome = Literal["sent", "opened", "replied", "quoted", "purchased", "rejected", "ignored"]
 
+# Allowed range of the offer markup (제시용 가산 비율); the admin screen enforces the same bounds.
+OFFER_MARKUP_MIN = 1.0
+OFFER_MARKUP_MAX = 3.0
+
 # Score each outcome contributes to the feedback loop (range -1 .. +1).
 OUTCOME_SCORES: dict[str, float] = {
     "sent": 0.0,
@@ -53,10 +57,13 @@ class Vehicle(BaseModel):
     model: str
     year: int
     mileage_km: float
-    price: float  # internal working price for matching (expected price); never sent to customers
+    price: float  # 예측 낙찰가 (expected hammer price) - internal; the applied price before the auction
     currency: str = "KRW"
     start_price: float | None = None  # 시작가 - internal only, never sent to customers
-    hammer_price: float | None = None  # 낙찰가 - internal only; customers see hammer_price × customer_price_markup
+    hammer_price: float | None = None  # 낙찰가 - internal only; the applied price when we won the lot
+    reserve_price: float | None = None  # 희망가 (seller's asking price) - the applied price after a no-sale
+    # 경매 전 | 자사 낙찰 | 유찰 | 타인 낙찰 (won by someone else - never offered)
+    auction_result: Literal["upcoming", "won", "passed", "sold_other"] = "upcoming"
     fuel: str | None = None  # gasoline | diesel | hybrid | electric | lpg
     transmission: str | None = None  # auto | manual
     body_type: str | None = None  # sedan | suv | van | truck | hatchback | coupe
@@ -226,7 +233,8 @@ class ScoredVehicle(BaseModel):
     vehicle_id: str
     cluster_id: int | None
     label: str
-    price: float
+    price: float  # internal working price
+    offer_price: float | None = None  # 제시 가격 - the only price a customer sees
     similarity: float
     boost: float = 0.0
     score: float
@@ -308,8 +316,9 @@ class AgentConfig(BaseModel):
     broadcast_min_similarity: float = 0.5
     max_broadcast_recipients: int = 20
     dispatch_relaxed: bool = False  # send relaxed (constraint-free) picks to the customer?
-    customer_price_markup: float = 1.25  # customer price = hammer price × markup; start / hammer prices are never sent
-    customer_price_round: dict[str, float] = Field(default_factory=lambda: {"KRW": 10_000.0})  # round the customer price up to this unit
+    # 제시 가격 = 적용 가격 × 제시용 가산 비율 (set on the admin screen; start / hammer prices are never sent)
+    offer_markup: float = Field(default=1.25, ge=OFFER_MARKUP_MIN, le=OFFER_MARKUP_MAX)
+    offer_price_round: dict[str, float] = Field(default_factory=lambda: {"KRW": 10_000.0})  # round the offer price up to this unit
     # feedback (METHOD 4)
     feedback_lr: float = 0.2
     affinity_beta: float = 0.3

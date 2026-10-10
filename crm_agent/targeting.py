@@ -78,16 +78,35 @@ class CallableDispatcher:
 # --------------------------------------------------------------------------- #
 # Message rendering
 # --------------------------------------------------------------------------- #
-def customer_price(v: Vehicle, cfg: AgentConfig) -> float | None:
-    """The only price a customer ever sees: hammer price × markup, rounded up to the currency unit.
+def applied_price(v: Vehicle) -> float | None:
+    """적용 가격 - what an offer is based on, by auction result (PRD D4).
 
-    None until the hammer falls - the start price, the hammer price itself and the
-    internal working price are never sent.
+    자사 낙찰 -> 낙찰가, 경매 전 -> 예측 낙찰가, 유찰 -> 희망가. A lot won by someone
+    else is never offered, so it has none.
     """
-    if v.hammer_price is None:
-        return None
-    step = cfg.customer_price_round.get(v.currency.upper(), 1.0)
-    return math.ceil(v.hammer_price * cfg.customer_price_markup / step - 1e-9) * step
+    if v.auction_result == "won":
+        return v.hammer_price
+    if v.auction_result == "upcoming":
+        return v.price
+    if v.auction_result == "passed":
+        return v.reserve_price
+    return None
+
+
+def offer_price(v: Vehicle, cfg: AgentConfig) -> float | None:
+    """제시 가격 = 적용 가격 × 제시용 가산 비율, rounded up to the currency unit (so the markup never drops).
+
+    The only price a customer ever sees and the price budgets are matched against.
+    None means the lot is not an offer target.
+    """
+    base = applied_price(v)
+    return None if base is None else mark_up(base, v.currency, cfg)
+
+
+def mark_up(amount: float, currency: str, cfg: AgentConfig) -> float:
+    """``amount`` × offer markup, rounded up to the currency's unit (KRW: 10,000)."""
+    step = cfg.offer_price_round.get(currency.upper(), 1.0)
+    return math.ceil(amount * cfg.offer_markup / step - 1e-9) * step
 
 
 def render_message(
@@ -109,11 +128,11 @@ def render_message(
             bits.append(v.fuel)
         if v.transmission:
             bits.append(v.transmission)
-        price = customer_price(v, cfg)
+        price = offer_price(v, cfg)
         if price is not None:
             bits.append(("가격 " if ko else "price ") + fmt_money(price, v.currency))
-        else:
-            bits.append("가격 낙찰 후 안내" if ko else "price after the auction")
+        else:  # not an offer target; the search never picks such lots
+            bits.append("가격 별도 안내" if ko else "price on request")
         if v.auction_house or v.lot_no:
             lot = " ".join(x for x in [v.auction_house, f"lot {v.lot_no}" if v.lot_no else None] if x)
             if v.auction_date:
@@ -147,21 +166,26 @@ def check_constraints(q: Inquiry, v: Vehicle, cfg: AgentConfig, space: FeatureSp
     """Hard constraints of an inquiry against one vehicle, with the configured tolerances.
 
     Returns the list of reasons the vehicle qualifies, or None when it violates a constraint.
-    Budgets are converted to the vehicle's currency. Shared by METHOD 3 and the Vector Book.
+    Lots without an offer price (won by someone else, or no applied price) never qualify.
+    Budgets are matched against the offer price (PRD Q15), converted to the vehicle's
+    currency. Shared by METHOD 3 and the Vector Book.
     """
     reasons: list[str] = []
+    price = offer_price(v, cfg)
+    if price is None:
+        return None
     bmax = space.convert(q.budget_max, q.currency, v.currency)
     bmin = space.convert(q.budget_min, q.currency, v.currency)
-    if bmax is not None and v.price > bmax * (1 + cfg.budget_tolerance):
+    if bmax is not None and price > bmax * (1 + cfg.budget_tolerance):
         return None
-    if bmin is not None and v.price < bmin * (1 - cfg.budget_tolerance):
+    if bmin is not None and price < bmin * (1 - cfg.budget_tolerance):
         return None
-    if bmax is not None and v.price > bmax:
-        reasons.append(f"price {fmt_money(v.price, v.currency)} is {v.price / bmax - 1:.0%} over budget (within tolerance)")
-    elif bmin is not None and v.price < bmin:
-        reasons.append(f"price {fmt_money(v.price, v.currency)} is {1 - v.price / bmin:.0%} under the minimum (within tolerance)")
+    if bmax is not None and price > bmax:
+        reasons.append(f"offer price {fmt_money(price, v.currency)} is {price / bmax - 1:.0%} over budget (within tolerance)")
+    elif bmin is not None and price < bmin:
+        reasons.append(f"offer price {fmt_money(price, v.currency)} is {1 - price / bmin:.0%} under the minimum (within tolerance)")
     elif bmax is not None or bmin is not None:
-        reasons.append(f"price {fmt_money(v.price, v.currency)} within budget")
+        reasons.append(f"offer price {fmt_money(price, v.currency)} within budget")
     if q.year_min is not None and v.year < q.year_min - cfg.year_tolerance:
         return None
     if q.year_max is not None and v.year > q.year_max + cfg.year_tolerance:
@@ -282,7 +306,8 @@ class TargetingEngine:
         hit_score = {h.cluster_id: h.score for h in cluster_hits}
         out: list[ScoredVehicle] = []
         for v in vehicles:
-            if v.status != "available":
+            price = offer_price(v, self.config)
+            if v.status != "available" or price is None:  # lots won by someone else are never offered
                 continue
             sim = float(cosine_similarity(query, self.space.transform_vehicle(v))[0])
             boost = float(boosts.get(v.vehicle_id, 0.0))
@@ -292,6 +317,7 @@ class TargetingEngine:
                     cluster_id=v.cluster_id,
                     label=v.label(),
                     price=v.price,
+                    offer_price=price,
                     similarity=sim,
                     boost=boost,
                     score=sim + boost + 0.1 * hit_score.get(v.cluster_id, 0.0),
@@ -324,6 +350,7 @@ class TargetingEngine:
             cluster_id=v.cluster_id,
             label=v.label(),
             price=v.price,
+            offer_price=offer_price(v, cfg),
             similarity=sim,
             boost=float(boost),
             score=score,
@@ -432,4 +459,4 @@ class TargetingEngine:
         )
 
 
-__all__ = ["check_constraints", "CallableDispatcher", "Dispatcher", "NullDispatcher", "OutboxDispatcher", "TargetingEngine", "customer_price", "render_message"]
+__all__ = ["check_constraints", "CallableDispatcher", "Dispatcher", "NullDispatcher", "OutboxDispatcher", "TargetingEngine", "applied_price", "mark_up", "offer_price", "render_message"]
