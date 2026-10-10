@@ -8,6 +8,7 @@
  *   feedback() METHOD 4  outcome -> preference, affinity, lot boost
  *   report()   METHOD 4  metrics and re-profiling triggers
  *   runCycle() re-profile when due, target new inquiries, report
+ *   buildBook() / bookCall() / bookEvidence()  주요 메서드 1·2 (Vector Book)
  */
 import { AgentConfig, FeedbackEvent, type FeedbackEventInput, type Inquiry } from "@crm/contracts";
 import type { EmbedderClient } from "@crm/encoding";
@@ -22,8 +23,10 @@ import { buildProfiles, clusterProfiles, lotKeyOf, type CustomerCluster, type Cu
 import { bump, emptyState, stateFromJson, stateToJson, type AgentState, type ProfileMeta } from "./state.js";
 import { queryText, target, type TargetingResult } from "./targeting.js";
 import { buildVehicleClusters, type VehicleCluster } from "./vehicle-clusters.js";
+import { bookFromJson, bookStaleness, bookToJson, buildBook, callBook, evidence, toQBlock, type BookCallResult, type CallMode, type Evidence, type QSource, type VectorBook } from "./vectorbook.js";
 
 const STATE_KEY = "agent_state";
+const BOOK_KEY = "vector_book";
 
 export interface CRMAgentDeps {
   db: Db;
@@ -210,6 +213,51 @@ export class CRMAgent {
     for (const c of state.vehicle_clusters) for (const k of c.member_lot_keys) lotNode.set(k, c.node_id);
     const plans = dispatches.map((d) => ({ recipient_ids: (d.recipient_ids as string[]) ?? [], lot_keys: (d.lot_keys as string[]) ?? [] }));
     return feedbackReport(events, state, plans, lotNode, await this.releaseId(), this.now(), cfg);
+  }
+
+  // ------------------------------------------------------------ Vector Book (주요 메서드 1·2)
+  async book(): Promise<VectorBook | null> {
+    return bookFromJson(await this.repo.getState(BOOK_KEY));
+  }
+
+  /** 주요 메서드 1: register the D-node clusters and their lots as K / L blocks with evidence. */
+  async buildBook(): Promise<VectorBook> {
+    const cfg = await this.config();
+    const release = await this.deps.embedder.release();
+    const state = await this.state();
+    const lots = await this.lotsByKey(release.release_id, state.vehicle_clusters.flatMap((c) => c.member_lot_keys));
+    const book = buildBook(state.vehicle_clusters, [...lots.values()], release, state.analyzed_at, this.now(), cfg);
+    await this.repo.putState(BOOK_KEY, bookToJson(book));
+    return book;
+  }
+
+  async bookStaleness(): Promise<string[]> {
+    const book = await this.book();
+    if (!book) return ["no vector book yet"];
+    const state = await this.state();
+    return bookStaleness(book, { release_id: await this.releaseId(), analyzed_at: state.analyzed_at, lot_keys: state.vehicle_clusters.flatMap((c) => c.member_lot_keys) });
+  }
+
+  /** 주요 메서드 2: CRM input -> Q block -> similarity block group or cluster call. Rebuilds a stale book first. */
+  async bookCall(input: { source: QSource; customer_id: string; inquiry?: Inquiry; text?: string }, opts: { mode?: CallMode; top?: number } = {}): Promise<{ result: BookCallResult; rebuilt: string[] }> {
+    const cfg = await this.config();
+    const stale = await this.bookStaleness();
+    const book = stale.length ? await this.buildBook() : (await this.book())!;
+    const releaseId = book.release_id;
+    const state = await this.state();
+    const profile = (await this.profilesWithVectors(state, releaseId)).get(input.customer_id) ?? null;
+    const q = await toQBlock(book, { ...input, profile }, this.deps.embedder, this.now(), cfg);
+    const live = new Map((await this.repo.listLots()).map((v) => [v.vehicle_id, v]));
+    const result = callBook(book, q, { ...opts, live, affinity: state.affinity, customerClusterId: profile?.cluster_id ?? null }, this.now(), cfg);
+    await this.repo.putState(BOOK_KEY, bookToJson(book)); // keeps the Q block
+    return { result, rebuilt: stale };
+  }
+
+  /** 근거 데이터 호출, with the live status of the lots. */
+  async bookEvidence(blockId: string): Promise<Evidence> {
+    const book = await this.book();
+    if (!book) throw new Error("no vector book yet - build it first");
+    return evidence(book, blockId, new Map((await this.repo.listLots()).map((v) => [v.vehicle_id, v])));
   }
 
   /** Re-profile / re-analyse / re-match when due, then target every new inquiry. */

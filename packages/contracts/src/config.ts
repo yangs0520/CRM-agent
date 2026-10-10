@@ -47,6 +47,8 @@ export const AgentConfig = z.object({
   book_group_min_blocks: z.number().int().positive().default(2),
   book_group_max_blocks: z.number().int().positive().default(20),
   book_representatives: z.number().int().positive().default(3),
+  /** Converted CRM inputs (Q blocks) kept in the book. */
+  book_max_q_blocks: z.number().int().positive().default(1000),
   budget_tolerance: z.number().default(0.1),
   year_tolerance: z.number().int().default(1),
   mileage_tolerance: z.number().default(0.15),

@@ -11,3 +11,4 @@ export * from "./profiling.js";
 export * from "./state.js";
 export * from "./targeting.js";
 export * from "./vehicle-clusters.js";
+export * from "./vectorbook.js";
