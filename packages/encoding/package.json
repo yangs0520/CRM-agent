@@ -1,0 +1,21 @@
+{
+  "name": "@crm/encoding",
+  "version": "0.3.0",
+  "description": "Adapter for the shared encoding core (VECTORBOOK v6): block layout, weight profiles, weighted score and space, embedder sidecar client.",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@crm/contracts": "0.3.0"
+  }
+}

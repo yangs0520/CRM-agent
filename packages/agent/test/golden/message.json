@@ -1,0 +1,150 @@
+{
+ "vehicles": [
+  {
+   "vehicle_id": "V1",
+   "make": "hyundai",
+   "model": "santa fe",
+   "year": 2019,
+   "mileage_km": 80000.0,
+   "price": 17300000.0,
+   "currency": "KRW",
+   "start_price": null,
+   "hammer_price": null,
+   "reserve_price": null,
+   "transaction_price": null,
+   "auction_result": "upcoming",
+   "fuel": "diesel",
+   "transmission": "auto",
+   "body_type": "suv",
+   "displacement_cc": null,
+   "color": null,
+   "drive": null,
+   "grade": null,
+   "auction_house": "Glovis",
+   "lot_no": "0123",
+   "auction_date": "2026-10-11",
+   "status": "available",
+   "tags": [],
+   "cluster_id": null
+  },
+  {
+   "vehicle_id": "V2",
+   "make": "mercedes-benz",
+   "model": "gle 300d",
+   "year": 2019,
+   "mileage_km": 80000.0,
+   "price": 20000000.0,
+   "currency": "KRW",
+   "start_price": null,
+   "hammer_price": 18370000.0,
+   "reserve_price": null,
+   "transaction_price": null,
+   "auction_result": "won",
+   "fuel": null,
+   "transmission": null,
+   "body_type": "suv",
+   "displacement_cc": null,
+   "color": null,
+   "drive": null,
+   "grade": null,
+   "auction_house": null,
+   "lot_no": "77",
+   "auction_date": null,
+   "status": "available",
+   "tags": [],
+   "cluster_id": null
+  },
+  {
+   "vehicle_id": "V3",
+   "make": "kia",
+   "model": "k5",
+   "year": 2019,
+   "mileage_km": 80000.0,
+   "price": 20000000.0,
+   "currency": "KRW",
+   "start_price": null,
+   "hammer_price": null,
+   "reserve_price": null,
+   "transaction_price": null,
+   "auction_result": "passed",
+   "fuel": "diesel",
+   "transmission": null,
+   "body_type": "suv",
+   "displacement_cc": null,
+   "color": null,
+   "drive": null,
+   "grade": null,
+   "auction_house": "Lotte",
+   "lot_no": null,
+   "auction_date": null,
+   "status": "available",
+   "tags": [],
+   "cluster_id": null
+  },
+  {
+   "vehicle_id": "V4",
+   "make": "genesis",
+   "model": "gv80",
+   "year": 2019,
+   "mileage_km": 12345.5,
+   "price": 10001.0,
+   "currency": "USD",
+   "start_price": null,
+   "hammer_price": null,
+   "reserve_price": null,
+   "transaction_price": null,
+   "auction_result": "upcoming",
+   "fuel": "diesel",
+   "transmission": null,
+   "body_type": "suv",
+   "displacement_cc": null,
+   "color": null,
+   "drive": null,
+   "grade": null,
+   "auction_house": null,
+   "lot_no": null,
+   "auction_date": null,
+   "status": "available",
+   "tags": [],
+   "cluster_id": null
+  }
+ ],
+ "cases": [
+  {
+   "language": "ko",
+   "picks": [
+    "V1",
+    "V2",
+    "missing",
+    "V3",
+    "V4"
+   ],
+   "subject": "[문의 Q7] 조건에 맞는 경매 차량 4대 안내",
+   "body": "Almaty Motors 님, 안녕하세요.\n\n문의하신 조건으로 경매 분석 결과를 검색한 매칭 차량 4대를 안내드립니다.\n\n1. 2019 Hyundai Santa Fe · 80,000 km · diesel · auto · 가격 ₩2,163만 · Glovis lot 0123 (2026-10-11)\n2. 2019 Mercedes-Benz Gle 300D · 80,000 km · 가격 ₩2,297만 · lot 77\n4. 2019 Kia K5 · 80,000 km · diesel · 가격 별도 안내 · Lotte\n5. 2019 Genesis Gv80 · 12,346 km · diesel · 가격 $12,502\n\n관심 있는 차량 번호를 회신해 주시면 상세 견적을 보내드리겠습니다.\n감사합니다."
+  },
+  {
+   "language": "en",
+   "picks": [
+    "V4",
+    "V1",
+    "V2"
+   ],
+   "subject": "[Inquiry Q7] 3 auction vehicles matching your request",
+   "body": "Dear Almaty Motors,\n\nBased on your inquiry we searched the latest auction analysis and found 3 matching vehicles:\n\n1. 2019 Genesis Gv80 · 12,346 km · diesel · price $12,502\n2. 2019 Hyundai Santa Fe · 80,000 km · diesel · auto · price ₩2,163만 · Glovis lot 0123 (2026-10-11)\n3. 2019 Mercedes-Benz Gle 300D · 80,000 km · price ₩2,297만 · lot 77\n\nReply with the numbers you are interested in and we will send a detailed quotation.\nBest regards"
+  },
+  {
+   "language": "KO-kr",
+   "picks": [],
+   "subject": "[문의 Q7] 조건에 맞는 경매 차량 0대 안내",
+   "body": "Almaty Motors 님, 안녕하세요.\n\n문의하신 조건으로 경매 분석 결과를 검색한 매칭 차량 0대를 안내드립니다.\n\n\n\n관심 있는 차량 번호를 회신해 주시면 상세 견적을 보내드리겠습니다.\n감사합니다."
+  },
+  {
+   "language": "",
+   "picks": [
+    "V3"
+   ],
+   "subject": "[Inquiry Q7] 1 auction vehicles matching your request",
+   "body": "Dear Almaty Motors,\n\nBased on your inquiry we searched the latest auction analysis and found 1 matching vehicles:\n\n1. 2019 Kia K5 · 80,000 km · diesel · price on request · Lotte\n\nReply with the numbers you are interested in and we will send a detailed quotation.\nBest regards"
+  }
+ ]
+}

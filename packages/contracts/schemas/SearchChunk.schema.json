@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "chunk_id": {
+      "type": "string"
+    },
+    "header": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string"
+        },
+        "date": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+        },
+        "section": {
+          "type": "string"
+        },
+        "vin11": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 11,
+              "maxLength": 11
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lang": {
+          "type": "string"
+        },
+        "lang_src": {
+          "type": "string"
+        },
+        "translated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "source",
+        "date",
+        "section",
+        "vin11",
+        "lang",
+        "lang_src",
+        "translated"
+      ]
+    },
+    "tokens": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "t_block": {
+      "type": "object",
+      "properties": {
+        "dim": {
+          "type": "number",
+          "const": 256
+        },
+        "dtype": {
+          "type": "string",
+          "const": "float32"
+        },
+        "encoding": {
+          "type": "string",
+          "const": "f32le-base64"
+        },
+        "data": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "dim",
+        "dtype",
+        "encoding",
+        "data"
+      ]
+    }
+  },
+  "required": [
+    "chunk_id",
+    "header",
+    "tokens",
+    "t_block"
+  ]
+}

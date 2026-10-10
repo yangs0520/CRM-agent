@@ -1,0 +1,139 @@
+import { mkdtempSync, writeFileSync, cpSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { AdminInputError, CrmRepository, importWorkspace, migrate, openPglite, parseOfferMarkup, SettingsStore, type Db } from "../src/storage/index.js";
+
+let db: Db;
+beforeEach(async () => {
+  db = await openPglite();
+  await migrate(db);
+});
+afterEach(async () => db.close());
+
+const customer = { customer_id: "C1", name: "Almaty Motors", country: "KZ", phone: "+77011234567", channel: "whatsapp" };
+
+describe("migrations", () => {
+  it("apply once and are recorded", async () => {
+    expect(await migrate(db)).toEqual([]);
+    const { rows } = await db.query<{ version: string }>("SELECT version FROM crm_schema_migrations");
+    expect(rows.map((r) => r.version)).toEqual(["001_init"]);
+    const ext = await db.query("SELECT 1 FROM pg_extension WHERE extname = 'vector'");
+    expect(ext.rows).toHaveLength(1);
+  });
+});
+
+describe("settings and admin log", () => {
+  it("default config, validated markup changes, audit trail newest first", async () => {
+    const store = new SettingsStore(db, "pglite:memory");
+    expect((await store.loadConfig()).offer_markup).toBe(1.25);
+    const entry = await store.setOfferMarkup("1.3", { actor: " ops ", note: "Q4 pricing" });
+    expect(entry).toMatchObject({ setting: "offer_markup", old: 1.25, new: 1.3, actor: "ops", note: "Q4 pricing" });
+    expect(entry.at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+    for (const bad of ["0.99", "3.01", "abc", "nan", "inf", "", "   "]) await expect(store.setOfferMarkup(bad)).rejects.toThrow(AdminInputError);
+    await store.setOfferMarkup(1.4);
+    expect((await store.loadConfig()).offer_markup).toBe(1.4);
+    const log = await store.readAdminLog();
+    expect(log.map((e) => e.new)).toEqual([1.4, 1.3]);
+  });
+
+  it("rounds like Python round(x, 4) (half-even on the exact value)", () => {
+    expect(parseOfferMarkup("1.03125")).toBe(1.0312);
+    expect(parseOfferMarkup(" 1.25 ")).toBe(1.25);
+    expect(() => parseOfferMarkup("1e309")).toThrow(/사이여야/);
+  });
+
+  it("saving the agent config never reverts an admin-screen value", async () => {
+    const store = new SettingsStore(db, "pglite:memory");
+    const stale = await store.loadConfig();
+    await store.setOfferMarkup("1.5");
+    await store.saveConfig({ ...stale, top_vehicles: 7 }, { keepAdminSettings: true });
+    const cfg = await store.loadConfig();
+    expect(cfg.offer_markup).toBe(1.5);
+    expect(cfg.top_vehicles).toBe(7);
+  });
+
+  it("serialises concurrent markup writes", async () => {
+    const store = new SettingsStore(db, "pglite:memory");
+    await Promise.all(["1.3", "1.35", "1.4"].map((v) => store.setOfferMarkup(v)));
+    const log = await store.readAdminLog();
+    expect(log).toHaveLength(3);
+    // each write saw the previous one: the old values chain from 1.25 through every new value
+    const chain = new Map(log.map((e) => [e.old, e.new]));
+    let v: number | undefined = 1.25;
+    for (let i = 0; i < 3; i++) v = chain.get(v!);
+    expect(v).toBe((await store.loadConfig()).offer_markup);
+  });
+});
+
+describe("repository", () => {
+  it("round-trips customers, lots, inquiries, purchases and feedback", async () => {
+    const repo = new CrmRepository(db);
+    await repo.upsertCustomer(customer);
+    await repo.upsertCustomer({ ...customer, country: "UZ" });
+    expect((await repo.getCustomer("C1"))?.country).toBe("UZ");
+    await repo.upsertLot({ vehicle_id: "V1", make: "kia", model: "sorento", year: 2019, mileage_km: 80_000, price: 20_000_000, auction_result: "passed", reserve_price: 18_000_000 });
+    expect((await repo.getLot("V1"))?.reserve_price).toBe(18_000_000);
+    await repo.upsertInquiry({ inquiry_id: "Q1", customer_id: "C1", created_at: "2026-10-09T10:00:00Z", text: "Sorento 2019, tel 010-1234-5678" });
+    expect((await repo.listInquiries("C1"))[0]?.text).toContain("010-1234-5678"); // original text stays in the CRM
+    await repo.upsertPurchase({ purchase_id: "P1", customer_id: "C1", vehicle_id: "V1", price: 21_000_000, purchased_at: "2026-10-09T11:00:00Z" });
+    await repo.addFeedback({ event_id: "E1", customer_id: "C1", outcome: "replied", created_at: "2026-10-09T12:00:00Z" });
+    await repo.addFeedback({ event_id: "E1", customer_id: "C1", outcome: "rejected", created_at: "2026-10-09T12:00:00Z" });
+    expect((await repo.listFeedback("C1")).map((e) => e.outcome)).toEqual(["replied"]);
+  });
+
+  it("writes a dispatch and its outbox message in one transaction", async () => {
+    const repo = new CrmRepository(db);
+    await repo.upsertCustomer(customer);
+    const d = { dispatch_id: "D1", inquiry_id: null, channel: "whatsapp", created_at: "2026-10-09T10:00:00Z" };
+    await expect(repo.recordDispatch(d, [{ message_id: "M1", exchange: "crm", routing_key: "dispatch.whatsapp", payload: { n: 1 } }, { message_id: "M2", exchange: "crm", routing_key: "x", payload: undefined }])).rejects.toThrow();
+    expect((await db.query("SELECT 1 FROM crm_dispatches")).rows).toHaveLength(0); // rolled back with the bad message
+    await repo.recordDispatch(d, [{ message_id: "M1", exchange: "crm", routing_key: "dispatch.whatsapp", payload: [1, 2] }]);
+    const claimed = await db.transaction(async (tx) => {
+      const rows = await repo.claimOutbox(tx);
+      await repo.markFailed(tx, rows[0]!.id, "broker down");
+      return rows;
+    });
+    expect(claimed.map((m) => [m.message_id, m.payload])).toEqual([["M1", [1, 2]]]);
+    expect(await db.transaction((tx) => repo.claimOutbox(tx))).toEqual([]); // backing off
+    await db.query("UPDATE crm_outbox SET next_attempt_at = now()");
+    await db.transaction(async (tx) => repo.markPublished(tx, (await repo.claimOutbox(tx)).map((m) => m.id)));
+    const { rows } = await db.query<{ attempts: number; published: boolean }>("SELECT attempts, published_at IS NOT NULL AS published FROM crm_outbox");
+    expect(rows).toEqual([{ attempts: 1, published: true }]);
+  });
+
+  it("keeps customer vectors per encoder release", async () => {
+    const repo = new CrmRepository(db);
+    await repo.upsertCustomer(customer);
+    const v = Array.from({ length: 576 }, (_, i) => (i % 7) / 8);
+    await repo.putCustomerVector({ customer_id: "C1", release_id: "r2026.10.1", kind: "preference", vector: v, n_lots: 3 });
+    expect((await repo.getCustomerVector("C1", "r2026.10.1"))?.vector).toEqual(v);
+    expect(await repo.getCustomerVector("C1", "r2026.11.1")).toBeNull();
+    expect(await repo.customersWithoutVector("r2026.11.1")).toEqual(["C1"]);
+    await expect(repo.putCustomerVector({ customer_id: "C1", release_id: "r", kind: "preference", vector: [1, 2], n_lots: 1 })).rejects.toThrow(/576/);
+    await expect(repo.putCustomerVector({ customer_id: "C1", release_id: "", kind: "preference", vector: v, n_lots: 1 })).rejects.toThrow(/release_id/);
+    await repo.putCustomerBlock("C1", "cb1", [0.5, 1, 0]);
+    expect(await repo.getCustomerBlock("C1", "cb1")).toEqual([0.5, 1, 0]);
+  });
+});
+
+describe("workspace import", () => {
+  it("moves the Python sample workspace and is idempotent", async () => {
+    const ws = mkdtempSync(join(tmpdir(), "crm-ws-"));
+    cpSync(new URL("../../../data/sample", import.meta.url), ws, { recursive: true });
+    const dispatch = { dispatch_id: "D9", inquiry_id: "Q1", customer_cluster_id: 0, recipient_ids: ["C001"], vehicle_ids: ["V0001"], channel: "whatsapp", subject: "s", message: "m", created_at: "2026-10-01T09:00:00Z" };
+    writeFileSync(join(ws, "outbox.jsonl"), JSON.stringify(dispatch) + "\n");
+    writeFileSync(join(ws, "admin_log.jsonl"), JSON.stringify({ at: "2026-10-01T09:00:00+00:00", setting: "offer_markup", old: 1.25, new: 1.3, actor: "kim", note: null }) + "\n");
+    const first = await importWorkspace(db, ws);
+    expect(first.customers).toBeGreaterThan(0);
+    expect(first.lots).toBeGreaterThan(0);
+    expect(first.admin_log).toBe(1);
+    expect(first.dispatches).toBe(1);
+    const again = await importWorkspace(db, ws);
+    expect(again.admin_log).toBe(0);
+    const counts = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM crm_customers");
+    expect(counts.rows[0]!.n).toBe(first.customers);
+    const store = new SettingsStore(db, "pglite:memory");
+    expect((await store.readAdminLog()).map((e) => [e.old, e.new, e.actor])).toEqual([[1.25, 1.3, "kim"]]);
+  });
+});

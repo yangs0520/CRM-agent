@@ -9,3 +9,6 @@ dist/
 data/workspace*/
 data/demo*/
 *.jsonl.tmp
+# TypeScript
+node_modules/
+*.tsbuildinfo

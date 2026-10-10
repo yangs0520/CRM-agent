@@ -1,0 +1,396 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "request_id": {
+      "type": "string"
+    },
+    "release_id": {
+      "type": "string"
+    },
+    "codebook": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "layout_sha256": {
+          "type": "string"
+        },
+        "space_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "layout_sha256",
+        "space_id"
+      ]
+    },
+    "embedder": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "runtime": {
+          "type": "string"
+        },
+        "prefix": {
+          "type": "string",
+          "const": "query: "
+        },
+        "projection": {
+          "type": "string"
+        },
+        "fingerprint": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "model",
+        "runtime",
+        "prefix",
+        "projection",
+        "fingerprint"
+      ]
+    },
+    "origin": {
+      "type": "object",
+      "properties": {
+        "system": {
+          "type": "string",
+          "const": "crm-agent"
+        },
+        "customer_id": {
+          "type": "string"
+        },
+        "inquiry_id": {
+          "type": "string"
+        },
+        "channel": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "system",
+        "customer_id",
+        "inquiry_id",
+        "channel"
+      ]
+    },
+    "profile": {
+      "default": "buyer_text",
+      "type": "string",
+      "enum": [
+        "search",
+        "value",
+        "condition",
+        "buyer_text"
+      ]
+    },
+    "chunks": {
+      "minItems": 1,
+      "maxItems": 32,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "chunk_id": {
+            "type": "string"
+          },
+          "header": {
+            "type": "object",
+            "properties": {
+              "source": {
+                "type": "string"
+              },
+              "date": {
+                "type": "string",
+                "format": "date",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+              },
+              "section": {
+                "type": "string"
+              },
+              "vin11": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 11,
+                    "maxLength": 11
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "lang": {
+                "type": "string"
+              },
+              "lang_src": {
+                "type": "string"
+              },
+              "translated": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "source",
+              "date",
+              "section",
+              "vin11",
+              "lang",
+              "lang_src",
+              "translated"
+            ]
+          },
+          "tokens": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "t_block": {
+            "type": "object",
+            "properties": {
+              "dim": {
+                "type": "number",
+                "const": 256
+              },
+              "dtype": {
+                "type": "string",
+                "const": "float32"
+              },
+              "encoding": {
+                "type": "string",
+                "const": "f32le-base64"
+              },
+              "data": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "dim",
+              "dtype",
+              "encoding",
+              "data"
+            ]
+          }
+        },
+        "required": [
+          "chunk_id",
+          "header",
+          "tokens",
+          "t_block"
+        ]
+      }
+    },
+    "c_block": {
+      "default": null,
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "fields": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "source": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "fields"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "blocks_present": {
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "V",
+          "C",
+          "O",
+          "T",
+          "N",
+          "S"
+        ]
+      }
+    },
+    "deadline": {
+      "type": "object",
+      "properties": {
+        "lane": {
+          "type": "string",
+          "enum": [
+            "interactive",
+            "batch"
+          ]
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+        }
+      },
+      "required": [
+        "lane",
+        "expires_at"
+      ]
+    },
+    "filters": {
+      "type": "object",
+      "properties": {
+        "applied_price_min_manwon": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "applied_price_max_manwon": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "year_min": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "year_max": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mileage_max_km": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "buyer_preferences": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "hard_exclude": {
+          "default": "default",
+          "type": "string",
+          "const": "default"
+        },
+        "exclude_codes": {
+          "default": {},
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "params": {
+      "type": "object",
+      "properties": {
+        "k": {
+          "default": 10,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "kmin": {
+          "default": 5,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "beam_b": {
+          "default": 20,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "rrf_k": {
+          "default": 60,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "return": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "boolean"
+        },
+        "block_scores": {
+          "type": "boolean"
+        },
+        "comparables": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "block_scores",
+        "comparables"
+      ]
+    }
+  },
+  "required": [
+    "request_id",
+    "release_id",
+    "codebook",
+    "embedder",
+    "origin",
+    "chunks",
+    "blocks_present",
+    "deadline",
+    "filters",
+    "params",
+    "return"
+  ]
+}

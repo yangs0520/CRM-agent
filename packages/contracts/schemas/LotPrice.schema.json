@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "낙찰가",
+        "실거래가",
+        "거래 가격 없음"
+      ]
+    },
+    "result": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "won_by_us": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "hammer_manwon": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "reserve_price_manwon": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "transaction_manwon": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "transaction_kind": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "매입",
+            "판매"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "start_price_manwon": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "estimate_manwon": {
+      "type": [
+        "number",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "status",
+    "result",
+    "won_by_us",
+    "hammer_manwon",
+    "reserve_price_manwon",
+    "transaction_manwon",
+    "transaction_kind",
+    "start_price_manwon",
+    "estimate_manwon"
+  ]
+}

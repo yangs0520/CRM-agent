@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "w": {
+      "type": "string"
+    },
+    "d": {
+      "type": "string"
+    },
+    "i": {
+      "type": "string"
+    },
+    "c": {
+      "type": "string"
+    },
+    "o": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "w",
+    "d",
+    "i",
+    "c",
+    "o"
+  ]
+}

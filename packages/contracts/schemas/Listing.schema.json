@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "year": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
+    "maker": {
+      "type": "string"
+    },
+    "model": {
+      "type": "string"
+    },
+    "fuel": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "mileage_km": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "auction_house": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "lot_no": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "auction_date": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "date",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "year",
+    "maker",
+    "model",
+    "fuel",
+    "mileage_km",
+    "auction_house",
+    "lot_no",
+    "auction_date"
+  ]
+}

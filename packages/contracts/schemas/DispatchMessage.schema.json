@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "dispatch_id": {
+      "type": "string"
+    },
+    "inquiry_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "channel": {
+      "type": "string"
+    },
+    "recipient_ids": {
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "subject": {
+      "type": "string"
+    },
+    "body": {
+      "type": "string"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "lot_key": {
+            "type": "string"
+          },
+          "listing": {
+            "type": "object",
+            "properties": {
+              "year": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "maker": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "fuel": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "mileage_km": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "auction_house": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "lot_no": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "auction_date": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "date",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "year",
+              "maker",
+              "model",
+              "fuel",
+              "mileage_km",
+              "auction_house",
+              "lot_no",
+              "auction_date"
+            ]
+          },
+          "offer_price": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "currency": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "lot_key",
+          "listing",
+          "offer_price",
+          "currency"
+        ]
+      }
+    }
+  },
+  "required": [
+    "dispatch_id",
+    "inquiry_id",
+    "channel",
+    "recipient_ids",
+    "subject",
+    "body",
+    "items"
+  ]
+}

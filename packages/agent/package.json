@@ -1,0 +1,33 @@
+{
+  "name": "@crm/agent",
+  "version": "0.3.0",
+  "description": "CRM agent (TypeScript): offer pricing, privacy redaction, inquiry parsing, constraints, admin screen, PostgreSQL storage.",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "bin": {
+    "crm": "./dist/cli.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "0.128.0",
+    "@crm/contracts": "0.3.0",
+    "@crm/encoding": "0.3.0",
+    "pg": "8.23.1",
+    "zod": "4.6.5"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.5.8",
+    "@electric-sql/pglite-pgvector": "0.0.9",
+    "@types/pg": "8.23.1"
+  }
+}

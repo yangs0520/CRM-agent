@@ -1,0 +1,645 @@
+[
+ {
+  "input": "Looking for 5 units diesel SUV, Santa Fe or Sorento, 2018 or newer, under 100,000 km, budget up to 2500만원 each. Ship to Almaty.",
+  "inquiry": {
+   "customer_id": "C1",
+   "makes": [],
+   "models": [
+    "santa fe",
+    "sorento"
+   ],
+   "year_min": 2018,
+   "year_max": null,
+   "budget_min": null,
+   "budget_max": 25000000.0,
+   "currency": "KRW",
+   "mileage_max": 100000.0,
+   "fuels": [
+    "diesel"
+   ],
+   "transmissions": [],
+   "body_types": [
+    "suv"
+   ],
+   "quantity": 5,
+   "destination_country": "KZ",
+   "text": "Looking for 5 units diesel SUV, Santa Fe or Sorento, 2018 or newer, under 100,000 km, budget up to 2500만원 each. Ship to Almaty.",
+   "source": "rules",
+   "status": "new"
+  }
+ },
+ {
+  "input": "Need gasoline sedans Sonata / K5 2017-2020, max 120,000 km, budget $12,000 per car, 3 cars for Jordan.",
+  "inquiry": {
+   "customer_id": "C1",
+   "makes": [],
+   "models": [
+    "sonata",
+    "k5"
+   ],
+   "year_min": 2017,
+   "year_max": 2020,
+   "budget_min": null,
+   "budget_max": 12000.0,
+   "currency": "USD",
+   "mileage_max": 120000.0,
+   "fuels": [
+    "gasoline"
+   ],
+   "transmissions": [],
+   "body_types": [],
+   "quantity": 3,
+   "destination_country": "JO",
+   "text": "Need gasoline sedans Sonata / K5 2017-2020, max 120,000 km, budget $12,000 per car, 3 cars for Jordan.",
+   "source": "rules",
+   "status": "new"
+  }
+ },
+ {
+  "input": "Carnival or Starex diesel van 2016 이상 주행 15만km 이하 예산 1500만원 2대 필리핀 선적",
+  "inquiry": {
+   "customer_id": "C1",
+   "makes": [],
+   "models": [
+    "carnival",
+    "starex"
+   ],
+   "year_min": 2016,
+   "year_max": null,
+   "budget_min": null,
+   "budget_max": 15000000.0,
+   "currency": "KRW",
+   "mileage_max": 150000.0,
+   "fuels": [
+    "diesel"
+   ],
+   "transmissions": [],
+   "body_types": [
+    "van"
+   ],
+   "quantity": 2,
+   "destination_country": "PH",
+   "text": "Carnival or Starex diesel van 2016 이상 주행 15만km 이하 예산 1500만원 2대 필리핀 선적",
+   "source": "rules",
+   "status": "new"
+  }
+ },
+ {
+  "input": "예산 2천만원 이상 3천만원 이하 쏘렌토 디젤 2019년식 이상 주행 10만km 이하 3대 러시아",
+  "inquiry": {
+   "customer_id": "C1",
+   "makes": [],
+   "models": [
+    "sorento"
+   ],
+   "year_min": 2019,
+   "year_max": null,
+   "budget_min": 20000000.0,
+   "budget_max": 30000000.0,
+   "currency": "KRW",
+   "mileage_max": 100000.0,
+   "fuels": [
+    "diesel"
+   ],
+   "transmissions": [],
+   "body_types": [],
+   "quantity": 3,
+   "destination_country": "RU",
+   "text": "예산 2천만원 이상 3천만원 이하 쏘렌토 디젤 2019년식 이상 주행 10만km 이하 3대 러시아",
+   "source": "rules",
+   "status": "new"
+  }
+ },
+ {
+  "input": "between $10,000 and $15,000, Sonata 2018, automatic, 100k km max",
+  "inquiry": {
+   "customer_id": "C1",
+   "makes": [],
+   "models": [
+    "sonata"
+   ],
+   "year_min": 2018,
+   "year_max": 2018,
+   "budget_min": 10000.0,
+   "budget_max": 15000.0,
+   "currency": "USD",
+   "mileage_max": 100000.0,
+   "fuels": [],
+   "transmissions": [
+    "auto"
+   ],
+   "body_types": [],
+   "quantity": 1,
+   "destination_country": null,
+   "text": "between $10,000 and $15,000, Sonata 2018, automatic, 100k km max",
+   "source": "rules",
+   "status": "new"
+  }
+ },
+ {
+  "input": "Genesis G80 or GV80 2019+ under 60,000 km, budget 5000만원, Dubai.",
+  "inquiry": {
+   "customer_id": "C1",
+   "makes": [
+    "genesis"
+   ],
+   "models": [
+    "g80",
+    "gv80"
+   ],
+   "year_min": 2019,
+   "year_max": null,
+   "budget_min": null,
+   "budget_max": 50000000.0,
+   "currency": "KRW",
+   "mileage_max": 60000.0,
+   "fuels": [],
+   "transmissions": [],
+   "body_types": [],
+   "quantity": 1,
+   "destination_country": "AE",
+   "text": "Genesis G80 or GV80 2019+ under 60,000 km, budget 5000만원, Dubai.",
+   "source": "rules",
+   "status": "new"
+  }
+ },
+ {
+  "input": "현대 투싼 가솔린 오토 2020년 이하",
+  "inquiry": {
+   "customer_id": "C1",
+   "makes": [
+    "hyundai"
+   ],
+   "models": [
+    "tucson"
+   ],
+   "year_min": null,
+   "year_max": 2020,
+   "budget_min": null,
+   "budget_max": null,
+   "currency": "KRW",
+   "mileage_max": null,
+   "fuels": [
+    "gasoline"
+   ],
+   "transmissions": [
+    "auto"
+   ],
+   "body_types": [],
+   "quantity": 1,
+   "destination_country": null,
+   "text": "현대 투싼 가솔린 오토 2020년 이하",
+   "source": "rules",
+   "status": "new"
+  }
+ },
+ {
+  "input": "Kia Sorento 2019 diesel 2000만원",
+  "inquiry": {
+   "customer_id": "C1",
+   "makes": [
+    "kia"
+   ],
+   "models": [
+    "sorento"
+   ],
+   "year_min": 2000,
+   "year_max": 2019,
+   "budget_min": null,
+   "budget_max": 20000000.0,
+   "currency": "KRW",
+   "mileage_max": null,
+   "fuels": [
+    "diesel"
+   ],
+   "transmissions": [],
+   "body_types": [],
+   "quantity": 1,
+   "destination_country": null,
+   "text": "Kia Sorento 2019 diesel 2000만원",
+   "source": "rules",
+   "status": "new"
+  }
+ },
+ {
+  "input": "Need 2 units Sorento 2019-2021 budget $15k, Bishkek",
+  "inquiry": {
+   "customer_id": "C1",
+   "makes": [],
+   "models": [
+    "sorento"
+   ],
+   "year_min": 2019,
+   "year_max": 2021,
+   "budget_min": null,
+   "budget_max": 15000.0,
+   "currency": "USD",
+   "mileage_max": null,
+   "fuels": [],
+   "transmissions": [],
+   "body_types": [],
+   "quantity": 2,
+   "destination_country": "KG",
+   "text": "Need 2 units Sorento 2019-2021 budget $15k, Bishkek",
+   "source": "rules",
+   "status": "new"
+  }
+ },
+ {
+  "input": "budget 25 million won for Palisade or Mohave 4wd",
+  "inquiry": {
+   "customer_id": "C1",
+   "makes": [],
+   "models": [
+    "palisade",
+    "mohave"
+   ],
+   "year_min": null,
+   "year_max": null,
+   "budget_min": null,
+   "budget_max": 25000000.0,
+   "currency": "KRW",
+   "mileage_max": null,
+   "fuels": [],
+   "transmissions": [],
+   "body_types": [],
+   "quantity": 1,
+   "destination_country": null,
+   "text": "budget 25 million won for Palisade or Mohave 4wd",
+   "source": "rules",
+   "status": "new"
+  }
+ },
+ {
+  "input": "예산 1억 이하 GV80 2021년식 이상 1대",
+  "inquiry": {
+   "customer_id": "C1",
+   "makes": [],
+   "models": [
+    "gv80"
+   ],
+   "year_min": 2021,
+   "year_max": null,
+   "budget_min": null,
+   "budget_max": 100000000.0,
+   "currency": "KRW",
+   "mileage_max": null,
+   "fuels": [],
+   "transmissions": [],
+   "body_types": [],
+   "quantity": 1,
+   "destination_country": null,
+   "text": "예산 1억 이하 GV80 2021년식 이상 1대",
+   "source": "rules",
+   "status": "new"
+  }
+ },
+ {
+  "input": "Sportage LPG 2017 under 80k km budget around $9,500 Tashkent uzbekistan",
+  "inquiry": {
+   "customer_id": "C1",
+   "makes": [],
+   "models": [
+    "sportage"
+   ],
+   "year_min": 2017,
+   "year_max": 2017,
+   "budget_min": null,
+   "budget_max": 9500.0,
+   "currency": "USD",
+   "mileage_max": 80000.0,
+   "fuels": [
+    "lpg"
+   ],
+   "transmissions": [],
+   "body_types": [],
+   "quantity": 1,
+   "destination_country": "UZ",
+   "text": "Sportage LPG 2017 under 80k km budget around $9,500 Tashkent uzbekistan",
+   "source": "rules",
+   "status": "new"
+  }
+ },
+ {
+  "input": "Нужен Sorento дизель 2019+, пробег до 100 000 км, бюджет $14000",
+  "inquiry": {
+   "customer_id": "C1",
+   "makes": [],
+   "models": [
+    "sorento"
+   ],
+   "year_min": 2019,
+   "year_max": null,
+   "budget_min": null,
+   "budget_max": 14000.0,
+   "currency": "USD",
+   "mileage_max": null,
+   "fuels": [],
+   "transmissions": [],
+   "body_types": [],
+   "quantity": 1,
+   "destination_country": null,
+   "text": "Нужен Sorento дизель 2019+, пробег до 100 000 км, бюджет $14000",
+   "source": "rules",
+   "status": "new"
+  }
+ },
+ {
+  "input": "１５００만원 쏘렌토 ２０１９년식 이상",
+  "inquiry": {
+   "customer_id": "C1",
+   "makes": [],
+   "models": [
+    "sorento"
+   ],
+   "year_min": null,
+   "year_max": null,
+   "budget_min": 15000000.0,
+   "budget_max": null,
+   "currency": "KRW",
+   "mileage_max": null,
+   "fuels": [],
+   "transmissions": [],
+   "body_types": [],
+   "quantity": 1,
+   "destination_country": null,
+   "text": "１５００만원 쏘렌토 ２０１９년식 이상",
+   "source": "rules",
+   "status": "new"
+  }
+ },
+ {
+  "input": "Porter 2 or Bongo truck manual, 2015 or older, budget from 800만원, Mongolia",
+  "inquiry": {
+   "customer_id": "C1",
+   "makes": [],
+   "models": [
+    "porter",
+    "bongo"
+   ],
+   "year_min": null,
+   "year_max": 2015,
+   "budget_min": null,
+   "budget_max": 8000000.0,
+   "currency": "KRW",
+   "mileage_max": null,
+   "fuels": [],
+   "transmissions": [
+    "manual"
+   ],
+   "body_types": [
+    "truck"
+   ],
+   "quantity": 1,
+   "destination_country": "MN",
+   "text": "Porter 2 or Bongo truck manual, 2015 or older, budget from 800만원, Mongolia",
+   "source": "rules",
+   "status": "new"
+  }
+ },
+ {
+  "input": "need ev6 or ioniq electric 2022+ budget usd 25000",
+  "inquiry": {
+   "customer_id": "C1",
+   "makes": [],
+   "models": [
+    "ev6",
+    "ioniq"
+   ],
+   "year_min": 2022,
+   "year_max": null,
+   "budget_min": null,
+   "budget_max": 25000.0,
+   "currency": "USD",
+   "mileage_max": null,
+   "fuels": [
+    "electric"
+   ],
+   "transmissions": [],
+   "body_types": [],
+   "quantity": 1,
+   "destination_country": null,
+   "text": "need ev6 or ioniq electric 2022+ budget usd 25000",
+   "source": "rules",
+   "status": "new"
+  }
+ },
+ {
+  "input": "Grandeur hybrid 2020, at least $13000 no more than $16000, Chile",
+  "inquiry": {
+   "customer_id": "C1",
+   "makes": [],
+   "models": [
+    "grandeur"
+   ],
+   "year_min": 2020,
+   "year_max": 2020,
+   "budget_min": 13000.0,
+   "budget_max": 16000.0,
+   "currency": "USD",
+   "mileage_max": null,
+   "fuels": [
+    "hybrid"
+   ],
+   "transmissions": [],
+   "body_types": [],
+   "quantity": 1,
+   "destination_country": "CL",
+   "text": "Grandeur hybrid 2020, at least $13000 no more than $16000, Chile",
+   "source": "rules",
+   "status": "new"
+  }
+ },
+ {
+  "input": "Sonata 2018 budget 1500 dollars",
+  "inquiry": {
+   "customer_id": "C1",
+   "makes": [],
+   "models": [
+    "sonata"
+   ],
+   "year_min": 2018,
+   "year_max": 2018,
+   "budget_min": null,
+   "budget_max": 1500.0,
+   "currency": "USD",
+   "mileage_max": null,
+   "fuels": [],
+   "transmissions": [],
+   "body_types": [],
+   "quantity": 1,
+   "destination_country": null,
+   "text": "Sonata 2018 budget 1500 dollars",
+   "source": "rules",
+   "status": "new"
+  }
+ },
+ {
+  "input": "이후 😀😀😀😀😀😀😀😀😀😀😀😀 2019 sorento",
+  "inquiry": {
+   "customer_id": "C1",
+   "makes": [],
+   "models": [
+    "sorento"
+   ],
+   "year_min": 2019,
+   "year_max": null,
+   "budget_min": null,
+   "budget_max": null,
+   "currency": "KRW",
+   "mileage_max": null,
+   "fuels": [],
+   "transmissions": [],
+   "body_types": [],
+   "quantity": 1,
+   "destination_country": null,
+   "text": "이후 😀😀😀😀😀😀😀😀😀😀😀😀 2019 sorento",
+   "source": "rules",
+   "status": "new"
+  }
+ },
+ {
+  "input": "from 🚗🚗🚗🚗🚗🚗🚗🚗🚗🚗🚗🚗🚗🚗 2000만원 sorento",
+  "inquiry": {
+   "customer_id": "C1",
+   "makes": [],
+   "models": [
+    "sorento"
+   ],
+   "year_min": 2000,
+   "year_max": null,
+   "budget_min": 20000000.0,
+   "budget_max": null,
+   "currency": "KRW",
+   "mileage_max": null,
+   "fuels": [],
+   "transmissions": [],
+   "body_types": [],
+   "quantity": 1,
+   "destination_country": null,
+   "text": "from 🚗🚗🚗🚗🚗🚗🚗🚗🚗🚗🚗🚗🚗🚗 2000만원 sorento",
+   "source": "rules",
+   "status": "new"
+  }
+ },
+ {
+  "input": "Sorento 𝟐𝟎𝟏𝟗 budget 𝟐𝟎𝟎𝟎만원",
+  "inquiry": {
+   "customer_id": "C1",
+   "makes": [],
+   "models": [
+    "sorento"
+   ],
+   "year_min": null,
+   "year_max": null,
+   "budget_min": null,
+   "budget_max": 20000000.0,
+   "currency": "KRW",
+   "mileage_max": null,
+   "fuels": [],
+   "transmissions": [],
+   "body_types": [],
+   "quantity": 1,
+   "destination_country": null,
+   "text": "Sorento 𝟐𝟎𝟏𝟗 budget 𝟐𝟎𝟎𝟎만원",
+   "source": "rules",
+   "status": "new"
+  }
+ },
+ {
+  "input": "Need 3 unıts Sonata 2018 budget 15 mıllıon",
+  "inquiry": {
+   "customer_id": "C1",
+   "makes": [],
+   "models": [
+    "sonata"
+   ],
+   "year_min": 2018,
+   "year_max": 2018,
+   "budget_min": null,
+   "budget_max": null,
+   "currency": "KRW",
+   "mileage_max": null,
+   "fuels": [],
+   "transmissions": [],
+   "body_types": [],
+   "quantity": 3,
+   "destination_country": null,
+   "text": "Need 3 unıts Sonata 2018 budget 15 mıllıon",
+   "source": "rules",
+   "status": "new"
+  }
+ },
+ {
+  "input": "Sorento 2019 budget 2500﻿만원",
+  "inquiry": {
+   "customer_id": "C1",
+   "makes": [],
+   "models": [
+    "sorento"
+   ],
+   "year_min": 2019,
+   "year_max": 2019,
+   "budget_min": null,
+   "budget_max": null,
+   "currency": "KRW",
+   "mileage_max": null,
+   "fuels": [],
+   "transmissions": [],
+   "body_types": [],
+   "quantity": 1,
+   "destination_country": null,
+   "text": "Sorento 2019 budget 2500﻿만원",
+   "source": "rules",
+   "status": "new"
+  }
+ },
+ {
+  "input": "Sorento 2019 budget 2500만원 3대",
+  "inquiry": {
+   "customer_id": "C1",
+   "makes": [],
+   "models": [
+    "sorento"
+   ],
+   "year_min": 2019,
+   "year_max": 2019,
+   "budget_min": null,
+   "budget_max": 25000000.0,
+   "currency": "KRW",
+   "mileage_max": null,
+   "fuels": [],
+   "transmissions": [],
+   "body_types": [],
+   "quantity": 3,
+   "destination_country": null,
+   "text": "Sorento 2019 budget 2500만원 3대",
+   "source": "rules",
+   "status": "new"
+  }
+ },
+ {
+  "input": "Kia 😀 2019-2021 ٢٥٠٠만원 150٬000 km",
+  "inquiry": {
+   "customer_id": "C1",
+   "makes": [
+    "kia"
+   ],
+   "models": [],
+   "year_min": 2019,
+   "year_max": 2021,
+   "budget_min": null,
+   "budget_max": 25000000.0,
+   "currency": "KRW",
+   "mileage_max": 0.0,
+   "fuels": [],
+   "transmissions": [],
+   "body_types": [],
+   "quantity": 1,
+   "destination_country": null,
+   "text": "Kia 😀 2019-2021 ٢٥٠٠만원 150٬000 km",
+   "source": "rules",
+   "status": "new"
+  }
+ }
+]

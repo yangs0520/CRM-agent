@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "event_id": {
+      "type": "string"
+    },
+    "customer_id": {
+      "type": "string"
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "sent",
+        "opened",
+        "replied",
+        "quoted",
+        "purchased",
+        "rejected",
+        "ignored"
+      ]
+    },
+    "vehicle_id": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "inquiry_id": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "dispatch_id": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "score": {
+      "default": null,
+      "anyOf": [
+        {
+          "type": "number",
+          "minimum": -1,
+          "maximum": 1
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "note": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+    }
+  },
+  "required": [
+    "event_id",
+    "customer_id",
+    "outcome",
+    "created_at"
+  ]
+}

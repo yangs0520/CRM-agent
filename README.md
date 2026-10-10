@@ -1,6 +1,8 @@
 # CRM-agent
 
 중고차 수출(오토옥션 소싱) 비즈니스를 위한 CRM 에이전트. 제품 요구사항(VECTORBOOK v6 연동): [PRD.md](PRD.md).
+
+> **TypeScript 전환 중 (PRD v1.2, Q19).** 운영 구현은 `packages/` 의 TypeScript 모노레포로 옮기고 있습니다 — 아래 [TypeScript](#typescript-운영-구현-전환-중) 절. `crm_agent/` 의 Python 코드는 이식하는 동안 **기준 구현**으로 남아, TypeScript 출력과 비교할 골든을 만듭니다. 이식 현황은 PRD §14.6.
 고객을 프로파일링하고, 오토옥션 분석으로 만든 차량 클러스터와 매칭하고, 고객 문의(INQUIRY)를 벡터화해 차량을 검색·전송하며, 모든 결과를 피드백 루프로 학습합니다.
 
 ```
@@ -31,9 +33,36 @@
 | **주요 메서드 1·2** | 벡터북: 클러스터 벡터화·근거 데이터 호출, CRM 입력 → T블록 → 유사도 블록 그룹 / CLUSTER 호출 | `crm_agent/vectorbook.py` | `VectorBook` (C·A·T 블록), `Evidence`, `BookCallResult` |
 | **VECTOR GRAPH** | METHOD 1~4 를 하나의 벡터 그래프로 | `crm_agent/graph/` | 스키마(노드 10 · 관계 18 · 벡터 인덱스 6), 검증, JSONL 내보내기, Neo4j DDL·적재 |
 
+## TypeScript 운영 구현 (전환 중)
+
+Node 22 · TypeScript 7 (strict) · npm workspaces. 운영 저장소는 CRM 전용 PostgreSQL(+ pgvector) 입니다(PRD §3 D5).
+
+| 패키지 | 내용 |
+| --- | --- |
+| `packages/contracts` (`@crm/contracts`) | 도메인 레코드·설정·전송 계약(X2·X3·X4·X5·매니페스트) zod 스키마, JSON Schema(`packages/contracts/schemas/`) |
+| `packages/encoding` (`@crm/encoding`) | v6 576 배치·가중합 점수·가중 공간·float32 코덱, 인코딩 코어 인터페이스와 임베더 사이드카 클라이언트 |
+| `packages/agent` (`@crm/agent`) | 제시 가격·제약 판정·고객 메시지·개인정보 제거·규칙/Claude 파서(계정 고정)·관리 화면·PostgreSQL 저장·CLI `crm` |
+
+```bash
+npm ci
+npm run build          # tsc -b
+npm test               # vitest — Python 골든 비교 포함
+npm run golden         # Python 기준 구현에서 골든 다시 생성 (packages/agent/test/golden)
+
+# 데이터베이스: 운영은 CRM_DATABASE_URL=postgresql://..., 로컬 체험은 --pglite <dir>
+node packages/agent/dist/cli.js --pglite ./crm-db migrate
+node packages/agent/dist/cli.js --pglite ./crm-db import-workspace data/sample   # Python 워크스페이스를 한 번 옮김
+node packages/agent/dist/cli.js --pglite ./crm-db llm-pin --save                 # ANTHROPIC_API_KEY 의 SHA-256 지문만 저장
+node packages/agent/dist/cli.js --pglite ./crm-db admin                          # 관리 화면 http://127.0.0.1:8765
+```
+
+**Python 과 같은 결과.** 정규식·반올림·문자열 위치·`str.title()` 의 Python/JavaScript 차이는 `packages/agent/src/pyre.ts`·`text.ts`·`money.ts`·`pycase.ts` 가 CPython 의미로 맞춥니다(PRD §3 R7 '반영 결과'). `scripts/parity/export_golden.py` 가 Python 기준 구현으로 골든을 만들고 `packages/agent/test/parity.test.ts` 가 비교합니다(PRD AC-22).
+
+**스키마.** `crm migrate` 가 `crm_settings`·`crm_admin_log`·`crm_customers`·`crm_lots`·`crm_inquiries`·`crm_purchases`·`crm_feedback`·`crm_dispatches`·`crm_outbox`·`crm_customer_vectors`(`vector(576)` + `release_id`)·`crm_customer_blocks` 를 만듭니다(PRD §14.2).
+
 ## 설치
 
-Python 3.10+ / 의존성은 `numpy`, `pydantic` 두 개뿐입니다 (LLM 파싱은 선택).
+Python 기준 구현 — Python 3.10+ / 의존성은 `numpy`, `pydantic` 두 개뿐입니다 (LLM 파싱은 선택).
 
 ```bash
 pip install -e .            # 핵심
@@ -233,11 +262,13 @@ NEO4J_PASSWORD=... crm-agent -w data/demo graph push --uri neo4j://localhost:768
 
 ```bash
 pip install -e ".[dev]"
-pytest
+pytest                 # Python 기준 구현
+npm test               # TypeScript (골든 비교 포함)
 ```
 
 ## 로드맵
-* 메일/WhatsApp 발송 `Dispatcher` 구현 (현재는 `outbox.jsonl`)
+* METHOD 1~4 를 v6 벡터·노드 입력으로 TypeScript 재작성 (PRD §3 R6 · §14.6)
+* 채널 어댑터(WhatsApp Business · Meta Business Suite · HTML 웹 폼, PRD FR-1.5)와 RabbitMQ outbox 발행 worker
 * 경매장 실데이터 수집기(auction feed ingestion) 및 낙찰가 예측 모델
 * 임베딩 모델 기반 텍스트 벡터화(현재 md5 해싱) 옵션
 * 실제 Neo4j 인스턴스 대상 통합 테스트 (현재 DDL·질의는 Neo4j 공식 Cypher 파서로 구문 검사만 수행)

@@ -1,0 +1,211 @@
+/**
+ * CRM records in PostgreSQL. Each row keeps the validated domain object (data jsonb);
+ * typed columns serve lookups. Dispatches and their outbox messages are written in
+ * one transaction (PRD §3 R3).
+ */
+import { Customer, FeedbackEvent, Inquiry, Purchase, Vehicle, type CustomerInput, type FeedbackEventInput, type InquiryInput, type PurchaseInput, type VehicleInput } from "@crm/contracts";
+import { TOTAL_DIM } from "@crm/encoding";
+import type { Db, Queryable } from "./db.js";
+
+const json = (v: unknown): string => JSON.stringify(v);
+
+export interface DispatchRecord {
+  dispatch_id: string;
+  inquiry_id: string | null;
+  channel: string;
+  created_at: string;
+  [k: string]: unknown;
+}
+
+export interface OutboxMessage {
+  message_id: string;
+  exchange: string;
+  routing_key: string;
+  payload: unknown;
+}
+
+export interface PendingOutbox extends OutboxMessage {
+  id: string;
+  attempts: number;
+}
+
+export interface CustomerVector {
+  customer_id: string;
+  release_id: string;
+  kind: string;
+  vector: number[];
+  n_lots: number;
+}
+
+export class CrmRepository {
+  constructor(readonly db: Db) {}
+
+  async upsertCustomer(input: CustomerInput, q: Queryable = this.db): Promise<Customer> {
+    const c = Customer.parse(input);
+    await q.query(
+      `INSERT INTO crm_customers (customer_id, country, channel, created_at, data) VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (customer_id) DO UPDATE SET country = EXCLUDED.country, channel = EXCLUDED.channel,
+         created_at = EXCLUDED.created_at, data = EXCLUDED.data, updated_at = now()`,
+      [c.customer_id, c.country, c.channel, c.created_at, json(c)],
+    );
+    return c;
+  }
+
+  async getCustomer(id: string): Promise<Customer | null> {
+    const { rows } = await this.db.query<{ data: unknown }>("SELECT data FROM crm_customers WHERE customer_id = $1", [id]);
+    return rows[0] ? Customer.parse(rows[0].data) : null;
+  }
+
+  async listCustomers(): Promise<Customer[]> {
+    const { rows } = await this.db.query<{ data: unknown }>("SELECT data FROM crm_customers ORDER BY customer_id");
+    return rows.map((r) => Customer.parse(r.data));
+  }
+
+  async upsertLot(input: VehicleInput, q: Queryable = this.db): Promise<Vehicle> {
+    const v = Vehicle.parse(input);
+    await q.query(
+      `INSERT INTO crm_lots (vehicle_id, lot_key, release_id, auction_result, status, data) VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (vehicle_id) DO UPDATE SET lot_key = EXCLUDED.lot_key, release_id = EXCLUDED.release_id,
+         auction_result = EXCLUDED.auction_result, status = EXCLUDED.status, data = EXCLUDED.data, updated_at = now()`,
+      [v.vehicle_id, v.lot_key ?? null, v.release_id ?? null, v.auction_result, v.status, json(v)],
+    );
+    return v;
+  }
+
+  async getLot(vehicleId: string): Promise<Vehicle | null> {
+    const { rows } = await this.db.query<{ data: unknown }>("SELECT data FROM crm_lots WHERE vehicle_id = $1", [vehicleId]);
+    return rows[0] ? Vehicle.parse(rows[0].data) : null;
+  }
+
+  async upsertInquiry(input: InquiryInput, q: Queryable = this.db): Promise<Inquiry> {
+    const i = Inquiry.parse(input);
+    await q.query(
+      `INSERT INTO crm_inquiries (inquiry_id, customer_id, created_at, status, source, data) VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (inquiry_id) DO UPDATE SET status = EXCLUDED.status, source = EXCLUDED.source, data = EXCLUDED.data`,
+      [i.inquiry_id, i.customer_id, i.created_at, i.status, i.source, json(i)],
+    );
+    return i;
+  }
+
+  async listInquiries(customerId: string): Promise<Inquiry[]> {
+    const { rows } = await this.db.query<{ data: unknown }>("SELECT data FROM crm_inquiries WHERE customer_id = $1 ORDER BY created_at DESC", [customerId]);
+    return rows.map((r) => Inquiry.parse(r.data));
+  }
+
+  async upsertPurchase(input: PurchaseInput, q: Queryable = this.db): Promise<Purchase> {
+    const p = Purchase.parse(input);
+    await q.query(
+      `INSERT INTO crm_purchases (purchase_id, customer_id, vehicle_id, purchased_at, data) VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (purchase_id) DO UPDATE SET data = EXCLUDED.data`,
+      [p.purchase_id, p.customer_id, p.vehicle_id, p.purchased_at, json(p)],
+    );
+    return p;
+  }
+
+  async addFeedback(input: FeedbackEventInput, q: Queryable = this.db): Promise<FeedbackEvent> {
+    const e = FeedbackEvent.parse(input);
+    await q.query(
+      `INSERT INTO crm_feedback (event_id, customer_id, outcome, created_at, data) VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (event_id) DO NOTHING`,
+      [e.event_id, e.customer_id, e.outcome, e.created_at, json(e)],
+    );
+    return e;
+  }
+
+  async listFeedback(customerId: string): Promise<FeedbackEvent[]> {
+    const { rows } = await this.db.query<{ data: unknown }>("SELECT data FROM crm_feedback WHERE customer_id = $1 ORDER BY created_at", [customerId]);
+    return rows.map((r) => FeedbackEvent.parse(r.data));
+  }
+
+  /** The dispatch and its outbox messages commit together or not at all. */
+  async recordDispatch(d: DispatchRecord, messages: OutboxMessage[] = []): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      await tx.query(
+        `INSERT INTO crm_dispatches (dispatch_id, inquiry_id, channel, created_at, data) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (dispatch_id) DO NOTHING`,
+        [d.dispatch_id, d.inquiry_id, d.channel, d.created_at, json(d)],
+      );
+      for (const m of messages) await this.enqueue(m, tx);
+    });
+  }
+
+  async enqueue(m: OutboxMessage, q: Queryable = this.db): Promise<void> {
+    await q.query(
+      `INSERT INTO crm_outbox (message_id, exchange, routing_key, payload) VALUES ($1, $2, $3, $4) ON CONFLICT (message_id) DO NOTHING`,
+      [m.message_id, m.exchange, m.routing_key, json(m.payload)],
+    );
+  }
+
+  /** Due, unpublished messages; rows are locked until the caller's transaction ends (SKIP LOCKED lets publishers run side by side). */
+  async claimOutbox(tx: Queryable, limit = 50): Promise<PendingOutbox[]> {
+    const { rows } = await tx.query<PendingOutbox>(
+      `SELECT id::text AS id, message_id, exchange, routing_key, payload, attempts FROM crm_outbox
+        WHERE published_at IS NULL AND next_attempt_at <= now()
+        ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED`,
+      [limit],
+    );
+    return rows;
+  }
+
+  async markPublished(tx: Queryable, ids: string[]): Promise<void> {
+    if (ids.length) await tx.query("UPDATE crm_outbox SET published_at = now(), last_error = NULL WHERE id = ANY($1::bigint[])", [ids]);
+  }
+
+  /** Back off exponentially (capped at 1 h) after a failed publish. */
+  async markFailed(tx: Queryable, id: string, error: string): Promise<void> {
+    await tx.query(
+      `UPDATE crm_outbox SET attempts = attempts + 1, last_error = left($2, 500),
+         next_attempt_at = now() + least(interval '1 hour', interval '1 second' * power(2, attempts)) WHERE id = $1::bigint`,
+      [id, error],
+    );
+  }
+
+  async putCustomerVector(cv: CustomerVector): Promise<void> {
+    if (cv.vector.length !== TOTAL_DIM) throw new RangeError(`customer vector must have ${TOTAL_DIM} dims, got ${cv.vector.length}`);
+    if (!cv.vector.every(Number.isFinite)) throw new RangeError("customer vector has non-finite values");
+    if (!cv.release_id) throw new RangeError("customer vector needs the encoder release_id it was built from");
+    await this.db.query(
+      `INSERT INTO crm_customer_vectors (customer_id, release_id, kind, vector, n_lots) VALUES ($1, $2, $3, $4::vector, $5)
+       ON CONFLICT (customer_id, release_id, kind) DO UPDATE SET vector = EXCLUDED.vector, n_lots = EXCLUDED.n_lots, updated_at = now()`,
+      [cv.customer_id, cv.release_id, cv.kind, `[${cv.vector.join(",")}]`, cv.n_lots],
+    );
+  }
+
+  /** Only vectors of the requested release come back - vectors of different releases are never mixed (§3 R4). */
+  async getCustomerVector(customerId: string, releaseId: string, kind = "preference"): Promise<CustomerVector | null> {
+    const { rows } = await this.db.query<{ vector: number[]; n_lots: number }>(
+      "SELECT vector::real[] AS vector, n_lots FROM crm_customer_vectors WHERE customer_id = $1 AND release_id = $2 AND kind = $3",
+      [customerId, releaseId, kind],
+    );
+    const r = rows[0];
+    return r ? { customer_id: customerId, release_id: releaseId, kind, vector: r.vector.map(Number), n_lots: r.n_lots } : null;
+  }
+
+  /** Customers whose vector of this release is missing - to be rebuilt after a release switch. */
+  async customersWithoutVector(releaseId: string, kind = "preference"): Promise<string[]> {
+    const { rows } = await this.db.query<{ customer_id: string }>(
+      `SELECT c.customer_id FROM crm_customers c
+        WHERE NOT EXISTS (SELECT 1 FROM crm_customer_vectors v WHERE v.customer_id = c.customer_id AND v.release_id = $1 AND v.kind = $2)
+        ORDER BY c.customer_id`,
+      [releaseId, kind],
+    );
+    return rows.map((r) => r.customer_id);
+  }
+
+  async putCustomerBlock(customerId: string, blockVersion: string, values: number[]): Promise<void> {
+    if (!values.every(Number.isFinite)) throw new RangeError("customer block has non-finite values");
+    await this.db.query(
+      `INSERT INTO crm_customer_blocks (customer_id, block_version, "values") VALUES ($1, $2, $3::real[])
+       ON CONFLICT (customer_id, block_version) DO UPDATE SET "values" = EXCLUDED."values", updated_at = now()`,
+      [customerId, blockVersion, values],
+    );
+  }
+
+  async getCustomerBlock(customerId: string, blockVersion: string): Promise<number[] | null> {
+    const { rows } = await this.db.query<{ values: number[] }>(
+      `SELECT "values" FROM crm_customer_blocks WHERE customer_id = $1 AND block_version = $2`,
+      [customerId, blockVersion],
+    );
+    return rows[0] ? rows[0].values.map(Number) : null;
+  }
+}

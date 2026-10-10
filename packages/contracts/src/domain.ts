@@ -1,0 +1,146 @@
+/**
+ * Domain records shared by the CRM and AUTO AUCTION ANALYSIS.
+ *
+ * Field names stay snake_case so the JSON matches the Python reference
+ * implementation (crm_agent/models.py) and the PRD contracts byte for byte.
+ * Timestamps are ISO-8601 strings and date-only values stay "YYYY-MM-DD"
+ * strings, so no value shifts across time zones (PRD §3 R7).
+ */
+import { z } from "zod";
+
+export const Outcome = z.enum(["sent", "opened", "replied", "quoted", "purchased", "rejected", "ignored"]);
+export type Outcome = z.infer<typeof Outcome>;
+
+/** Score each outcome contributes to the feedback loop (-1 .. +1). */
+export const OUTCOME_SCORES: Readonly<Record<Outcome, number>> = {
+  sent: 0.0,
+  opened: 0.1,
+  replied: 0.4,
+  quoted: 0.6,
+  purchased: 1.0,
+  ignored: -0.2,
+  rejected: -0.6,
+};
+
+const isoDateTime = z.iso.datetime({ offset: true });
+const isoDate = z.iso.date();
+
+export const Customer = z.object({
+  customer_id: z.string(),
+  name: z.string(),
+  company: z.string().nullable().default(null),
+  country: z.string().nullable().default(null),
+  email: z.string().nullable().default(null),
+  phone: z.string().nullable().default(null),
+  /** Preferred outbound channel: any MCP/MQ-capable communication object (PRD §3 D6). */
+  channel: z.string().default("whatsapp"),
+  language: z.string().default("en"),
+  tier: z.string().nullable().default(null),
+  created_at: isoDateTime.nullable().default(null),
+  notes: z.string().nullable().default(null),
+});
+export type Customer = z.infer<typeof Customer>;
+export type CustomerInput = z.input<typeof Customer>;
+
+/** 경매 전 | 자사 낙찰 | 유찰 | 타인 낙찰 | 자사 매입 (outside an auction) | 판매 완료 (PRD §3 D4). */
+export const AuctionResult = z.enum(["upcoming", "won", "passed", "sold_other", "purchased", "sold"]);
+export type AuctionResult = z.infer<typeof AuctionResult>;
+
+export const VehicleStatus = z.enum(["available", "reserved", "sold", "withdrawn"]);
+
+/**
+ * One auction lot as the CRM sees it. In production these come from
+ * AUTO AUCTION ANALYSIS (X3 / X5); `lot_key`, `node_ids` and `release_id`
+ * tie the record to the VECTORBOOK v6 space (PRD §3 R6).
+ */
+export const Vehicle = z.object({
+  vehicle_id: z.string(),
+  make: z.string(),
+  model: z.string(),
+  year: z.number().int(),
+  mileage_km: z.number(),
+  /** 예측 낙찰가 - internal working price; the applied price before the auction. */
+  price: z.number(),
+  currency: z.string().default("KRW"),
+  start_price: z.number().nullable().default(null),
+  hammer_price: z.number().nullable().default(null),
+  reserve_price: z.number().nullable().default(null),
+  transaction_price: z.number().nullable().default(null),
+  auction_result: AuctionResult.default("upcoming"),
+  fuel: z.string().nullable().default(null),
+  transmission: z.string().nullable().default(null),
+  body_type: z.string().nullable().default(null),
+  displacement_cc: z.number().nullable().default(null),
+  color: z.string().nullable().default(null),
+  drive: z.string().nullable().default(null),
+  grade: z.string().nullable().default(null),
+  auction_house: z.string().nullable().default(null),
+  lot_no: z.string().nullable().default(null),
+  auction_date: isoDate.nullable().default(null),
+  status: VehicleStatus.default("available"),
+  tags: z.array(z.string()).default([]),
+  cluster_id: z.number().int().nullable().default(null),
+  /** VECTORBOOK v6 identifiers (PRD §3 R6) - optional until the X5 lookup is wired. */
+  lot_key: z.string().nullable().optional(),
+  node_ids: z
+    .object({ w: z.string(), d: z.string(), i: z.string(), c: z.string(), o: z.string() })
+    .partial()
+    .nullable()
+    .optional(),
+  release_id: z.string().nullable().optional(),
+});
+export type Vehicle = z.infer<typeof Vehicle>;
+export type VehicleInput = z.input<typeof Vehicle>;
+
+export const Inquiry = z.object({
+  inquiry_id: z.string(),
+  customer_id: z.string(),
+  created_at: isoDateTime,
+  makes: z.array(z.string()).default([]),
+  models: z.array(z.string()).default([]),
+  year_min: z.number().int().nullable().default(null),
+  year_max: z.number().int().nullable().default(null),
+  budget_min: z.number().nullable().default(null),
+  budget_max: z.number().nullable().default(null),
+  currency: z.string().default("KRW"),
+  mileage_max: z.number().nullable().default(null),
+  fuels: z.array(z.string()).default([]),
+  transmissions: z.array(z.string()).default([]),
+  body_types: z.array(z.string()).default([]),
+  quantity: z.number().int().default(1),
+  destination_country: z.string().nullable().default(null),
+  text: z.string().nullable().default(null),
+  source: z.string().default("manual"),
+  status: z.enum(["new", "processed", "closed"]).default("new"),
+});
+export type Inquiry = z.infer<typeof Inquiry>;
+export type InquiryInput = z.input<typeof Inquiry>;
+
+export const Purchase = z.object({
+  purchase_id: z.string(),
+  customer_id: z.string(),
+  vehicle_id: z.string(),
+  price: z.number(),
+  purchased_at: isoDateTime,
+});
+export type Purchase = z.infer<typeof Purchase>;
+export type PurchaseInput = z.input<typeof Purchase>;
+
+export const FeedbackEvent = z.object({
+  event_id: z.string(),
+  customer_id: z.string(),
+  outcome: Outcome,
+  vehicle_id: z.string().nullable().default(null),
+  inquiry_id: z.string().nullable().default(null),
+  dispatch_id: z.string().nullable().default(null),
+  score: z.number().min(-1).max(1).nullable().default(null),
+  note: z.string().nullable().default(null),
+  created_at: isoDateTime,
+});
+export type FeedbackEvent = z.infer<typeof FeedbackEvent>;
+export type FeedbackEventInput = z.input<typeof FeedbackEvent>;
+
+export function effectiveScore(e: Pick<FeedbackEvent, "outcome" | "score">): number {
+  if (e.score !== null && e.score !== undefined) return Math.max(-1, Math.min(1, e.score));
+  return OUTCOME_SCORES[e.outcome];
+}

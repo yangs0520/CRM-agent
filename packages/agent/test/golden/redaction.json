@@ -1,0 +1,170 @@
+[
+ {
+  "input": "Looking for 5 units diesel SUV, Santa Fe or Sorento, 2018 or newer, under 100,000 km, budget up to 2500만원 each. Ship to Almaty.",
+  "text": "Looking for 5 units diesel SUV, Santa Fe or Sorento, 2018 or newer, under 100,000 km, budget up to 2500만원 each. Ship to Almaty.",
+  "counts": {}
+ },
+ {
+  "input": "Need gasoline sedans Sonata / K5 2017-2020, max 120,000 km, budget $12,000 per car, 3 cars for Jordan.",
+  "text": "Need gasoline sedans Sonata / K5 2017-2020, max 120,000 km, budget $12,000 per car, 3 cars for Jordan.",
+  "counts": {}
+ },
+ {
+  "input": "쏘렌토 13대 2019년식, 가솔린, 차주 월요일 출고 희망",
+  "text": "쏘렌토 13대 2019년식, 가솔린, 차주 월요일 출고 희망",
+  "counts": {}
+ },
+ {
+  "input": "model name: Sorento, 2019-2021, +25% margin, lot 0123, 08.2019 registration",
+  "text": "model name: Sorento, 2019-2021, +25% margin, lot 0123, 08.2019 registration",
+  "counts": {}
+ },
+ {
+  "input": "Hello, my WhatsApp: +7 701 123 4567 2 units Sorento diesel 2019+.\nName: John Smith\nemail john.smith@example.com, tel 010-1234-5678, office 02-123-4567\n차량번호 12가3456, 서울12가 3456, 소유자: 홍길동 쏘렌토 2대\nVIN KNAPH81ABH7123456, card 1234 5678 9012 3456, 주민번호 900101-1234567\nbudget 2500만원, 100,000 km, ship to Almaty. Viber 7701234567",
+  "text": "Hello, my WhatsApp: [PHONE] 2 units Sorento diesel 2019+.\nName: [NAME]\nemail [EMAIL], tel: [PHONE], office [PHONE]\n차량번호 [PLATE], [PLATE], 소유자: [NAME] 쏘렌토 2대\nVIN KNAPH81ABH7******, card [CARD], 주민번호 [ID]\nbudget 2500만원, 100,000 km, ship to Almaty. Viber: [PHONE]",
+  "counts": {
+   "email": 1,
+   "id_number": 1,
+   "card": 1,
+   "vin_12_17": 1,
+   "plate": 2,
+   "phone": 4,
+   "name": 2
+  }
+ },
+ {
+  "input": "call +82 10 9876 5432",
+  "text": "call [PHONE]",
+  "counts": {
+   "phone": 1
+  }
+ },
+ {
+  "input": "연락처010-1234-5678 로 연락 주세요",
+  "text": "연락처: [PHONE] 로 연락 주세요",
+  "counts": {
+   "phone": 1
+  }
+ },
+ {
+  "input": "연락처whatsapp 7701234567",
+  "text": "연락처whatsapp 7701234567",
+  "counts": {}
+ },
+ {
+  "input": "문의whatsapp: 7701234567",
+  "text": "문의whatsapp: 7701234567",
+  "counts": {}
+ },
+ {
+  "input": "PHONE: +971 50 123 4567, Telegram 79161234567",
+  "text": "PHONE: [PHONE], Telegram: [PHONE]",
+  "counts": {
+   "phone": 2
+  }
+ },
+ {
+  "input": "OWNER: Kim Minsu, owner: kim minsu, NAME: Lee",
+  "text": "OWNER: [NAME], owner: kim minsu, NAME: [NAME]",
+  "counts": {
+   "name": 2
+  }
+ },
+ {
+  "input": "name: John Doe\n  contact person: Ali Hassan\n(name: Mary)",
+  "text": "name: [NAME]\n  contact person: [NAME]\n(name: [NAME])",
+  "counts": {
+   "name": 3
+  }
+ },
+ {
+  "input": "vin knaph81abh7123456 and KMHJ381ABCD123456",
+  "text": "vin KNAPH81ABH7****** and KMHJ381ABCD******",
+  "counts": {
+   "vin_12_17": 2
+  }
+ },
+ {
+  "input": "전화번호 ０１０-１２３４-５６７８",
+  "text": "전화번호: [PHONE]",
+  "counts": {
+   "phone": 1
+  }
+ },
+ {
+  "input": "phone +٩٧١ ٥٠ ١٢٣ ٤٥٦٧",
+  "text": "phone: [PHONE]",
+  "counts": {
+   "phone": 1
+  }
+ },
+ {
+  "input": "번호12가3456 서울 12 가 3456 경기1나2345",
+  "text": "번호[PLATE] [PLATE] [PLATE]",
+  "counts": {
+   "plate": 3
+  }
+ },
+ {
+  "input": "id 900101-1234567 card 4111-1111-1111-1111",
+  "text": "id [ID] card [CARD]",
+  "counts": {
+   "id_number": 1,
+   "card": 1
+  }
+ },
+ {
+  "input": "Hyundai 2019 under 15만km, 3대, budget 1500만원",
+  "text": "Hyundai 2019 under 15만km, 3대, budget 1500만원",
+  "counts": {}
+ },
+ {
+  "input": "이름: 김철수, 성명:박영희",
+  "text": "이름: [NAME], 성명: [NAME]",
+  "counts": {
+   "name": 2
+  }
+ },
+ {
+  "input": "Name: John Smith name: Mary Jones",
+  "text": "Name: [NAME] name: Mary Jones",
+  "counts": {
+   "name": 1
+  }
+ },
+ {
+  "input": "whatsapp7701234567",
+  "text": "whatsapp: [PHONE]",
+  "counts": {
+   "phone": 1
+  }
+ },
+ {
+  "input": "연락처﻿010-1234-5678",
+  "text": "연락처﻿[PHONE]",
+  "counts": {
+   "phone": 1
+  }
+ },
+ {
+  "input": "mobıle 7701234567, MOBİLE 7701234568",
+  "text": "mobıle: [PHONE], MOBİLE: [PHONE]",
+  "counts": {
+   "phone": 2
+  }
+ },
+ {
+  "input": "VIN knaph81abh7123456ı",
+  "text": "VIN knaph81abh7123456ı",
+  "counts": {}
+ },
+ {
+  "input": "📱010-1234-5678📱 소유자: 홍길동🙂 VIN KNAPH81ABH7123456😀",
+  "text": "📱[PHONE]📱 소유자: [NAME]🙂 VIN KNAPH81ABH7******😀",
+  "counts": {
+   "vin_12_17": 1,
+   "phone": 1,
+   "name": 1
+  }
+ }
+]
