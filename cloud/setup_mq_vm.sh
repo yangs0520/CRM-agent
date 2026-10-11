@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+# G9 MQ 가상 머신 설치 — Google Cloud 가상 머신(g9-mq, Debian 12)에서 root로 실행
+#   bootstrap.sh 가 자동으로 부릅니다. 다시 실행해도 됩니다(인증서·계정 비밀번호·큐는 그대로 두고 설정만 다시 맞춤).
+# RabbitMQ(AMQP 0-9-1)를 TLS 5671 로만 엽니다. 평문 5672 는 닫힘. 관리 화면은 VM 안(127.0.0.1:15672)에서만.
+#   vhost /vector  CRM + AUTO AUCTION ANALYSIS 공용(검색 요청·답)
+#   vhost /crm     CRM 전용(AAA 계정은 접근 못 함)
+# 계정 비밀번호는 /srv/g9-mq/creds/<계정>.pass (root 만 읽음). CRM 으로는 bootstrap 이 g9mq cred export → g9crm cred import-mq 로 옮김.
+#
+# Local testing (not for production): every path and port below can be overridden through the environment,
+# G9_SKIP_APT=1 skips package installation, G9_NO_SYSTEMD=1 starts RabbitMQ with `rabbitmq-server -detached`,
+# ZONE / PROJECT / INTERNAL_IP replace the metadata server. Source the file with G9_MQ_LIB=1 to get the functions only.
+set -euo pipefail
+
+KIT="${KIT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+MQ_ROOT="${MQ_ROOT:-/srv/g9-mq}"
+RMQ_ETC="${RMQ_ETC:-/etc/rabbitmq}"
+BIN_DIR="${BIN_DIR:-/usr/local/bin}"
+AMQPS_PORT="${AMQPS_PORT:-5671}"
+MGMT_PORT="${MGMT_PORT:-15672}"
+MQ_USERS="crm aaa"
+CERT_DAYS=825
+RENEW_SECONDS=$((30 * 86400))
+
+say() { echo "== $*"; }
+die() { echo "!! $*" >&2; exit 1; }
+
+# GCE metadata (instance or project path); empty when not on GCE.
+meta() { curl -fs --max-time 3 -H 'Metadata-Flavor: Google' "http://metadata.google.internal/computeMetadata/v1/$1" 2>/dev/null || true; }
+
+read_identity() {
+  ZONE="${ZONE:-$(meta instance/zone | sed 's#.*/##')}"
+  PROJECT="${PROJECT:-$(meta project/project-id)}"
+  INTERNAL_IP="${INTERNAL_IP:-$(meta instance/network-interfaces/0/ip)}"
+  if [ -z "$ZONE" ] || [ -z "$PROJECT" ] || [ -z "$INTERNAL_IP" ]; then die "메타데이터 서버에서 영역·프로젝트·내부 IP를 읽지 못했습니다"; fi
+  MQ_FQDN="g9-mq.${ZONE}.c.${PROJECT}.internal"
+}
+
+install_packages() {
+  [ "${G9_SKIP_APT:-0}" = 1 ] && return 0
+  say "패키지 설치 (rabbitmq-server · openssl · jq)"
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  apt-get install -y -qq rabbitmq-server openssl jq curl ca-certificates >/dev/null
+}
+
+rmq_stop() {
+  if [ "${G9_NO_SYSTEMD:-0}" = 1 ]; then rabbitmqctl -q stop >/dev/null 2>&1 || true; return 0; fi
+  systemctl stop rabbitmq-server 2>/dev/null || true
+}
+
+rmq_start() {
+  if [ "${G9_NO_SYSTEMD:-0}" = 1 ]; then
+    ERL_EPMD_ADDRESS=127.0.0.1 rabbitmq-server -detached
+  else
+    systemctl daemon-reload
+    systemctl restart epmd.socket 2>/dev/null || true
+    systemctl enable rabbitmq-server >/dev/null 2>&1
+    systemctl start rabbitmq-server
+  fi
+  local _
+  for _ in $(seq 1 60); do rabbitmqctl -q await_startup >/dev/null 2>&1 && return 0; sleep 2; done
+  die "RabbitMQ 가 시작되지 않았습니다 — journalctl -u rabbitmq-server -n 80"
+}
+
+# The server certificate still names this VM (the internal IP or the zone can change when the VM is recreated).
+san_ok() {
+  local san; san="$(openssl x509 -noout -ext subjectAltName -in "$1" 2>/dev/null | tail -n +2 | tr -d ' \n')"
+  case ",$san," in *",IPAddress:${INTERNAL_IP},"*) ;; *) return 1 ;; esac
+  case ",$san," in *",DNS:${MQ_FQDN},"*) return 0 ;; *) return 1 ;; esac
+}
+
+# Our own CA (key root-only) and a server certificate for g9-mq, its zonal DNS name and the internal IP.
+ensure_tls() {
+  local d="$MQ_ROOT/tls" renew=0
+  install -d -m 750 -o root -g "${RMQ_GROUP:-rabbitmq}" "$d"
+  if [ ! -s "$d/ca.key" ] || [ ! -s "$d/ca.pem" ] || ! openssl x509 -checkend "$RENEW_SECONDS" -noout -in "$d/ca.pem" >/dev/null; then
+    say "MQ 인증 기관(CA) 만들기 (10년)"
+    ( umask 077; openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$d/ca.key" 2>/dev/null )
+    openssl req -x509 -new -key "$d/ca.key" -sha256 -days 3650 -subj "/O=G9/CN=G9 MQ CA" \
+      -addext "basicConstraints=critical,CA:TRUE,pathlen:0" -addext "keyUsage=critical,keyCertSign,cRLSign" -out "$d/ca.pem"
+    renew=1
+  fi
+  chmod 600 "$d/ca.key"; chown root:root "$d/ca.key"; chmod 644 "$d/ca.pem"
+  if [ "$renew" = 1 ] || [ ! -s "$d/server.pem" ] || [ ! -s "$d/server.key" ] \
+     || ! openssl x509 -checkend "$RENEW_SECONDS" -noout -in "$d/server.pem" >/dev/null \
+     || ! openssl verify -CAfile "$d/ca.pem" "$d/server.pem" >/dev/null 2>&1 || ! san_ok "$d/server.pem"; then
+    say "서버 인증서 만들기 (g9-mq · $MQ_FQDN · $INTERNAL_IP)"
+    local ext; ext="$(mktemp)"
+    printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:g9-mq,DNS:%s,IP:%s\n' "$MQ_FQDN" "$INTERNAL_IP" > "$ext"
+    ( umask 077; openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$d/server.key.new" 2>/dev/null )
+    openssl req -new -key "$d/server.key.new" -subj "/O=G9/CN=g9-mq" -out "$d/server.csr" 2>/dev/null
+    openssl x509 -req -in "$d/server.csr" -CA "$d/ca.pem" -CAkey "$d/ca.key" -CAcreateserial -sha256 -days "$CERT_DAYS" \
+      -extfile "$ext" -out "$d/server.pem.new" 2>/dev/null
+    rm -f "$ext" "$d/server.csr"
+    mv -f "$d/server.key.new" "$d/server.key"; mv -f "$d/server.pem.new" "$d/server.pem"
+  fi
+  chown root:"${RMQ_GROUP:-rabbitmq}" "$d/server.key"; chmod 640 "$d/server.key"; chmod 644 "$d/server.pem"
+}
+
+write_config() {
+  say "RabbitMQ 설정 (TLS 5671 만 · 평문 5672 닫음 · 관리 화면 127.0.0.1)"
+  install -d -m 755 "$RMQ_ETC"
+  cat > "$RMQ_ETC/rabbitmq.conf" <<EOF
+# G9 MQ — written by setup_mq_vm.sh (changes are overwritten on the next install)
+listeners.tcp = none
+listeners.ssl.default = ${AMQPS_PORT}
+ssl_options.cacertfile = ${MQ_ROOT}/tls/ca.pem
+ssl_options.certfile = ${MQ_ROOT}/tls/server.pem
+ssl_options.keyfile = ${MQ_ROOT}/tls/server.key
+ssl_options.verify = verify_peer
+ssl_options.fail_if_no_peer_cert = false
+ssl_options.versions.1 = tlsv1.3
+ssl_options.versions.2 = tlsv1.2
+ssl_options.honor_cipher_order = true
+management.tcp.ip = 127.0.0.1
+management.tcp.port = ${MGMT_PORT}
+loopback_users.guest = true
+EOF
+  # Erlang distribution and epmd stay on the loopback interface (the CLI tools talk to rabbit@localhost).
+  cat > "$RMQ_ETC/rabbitmq-env.conf" <<'EOF'
+# G9 MQ — written by setup_mq_vm.sh
+NODENAME=rabbit@localhost
+SERVER_ADDITIONAL_ERL_ARGS="-kernel inet_dist_use_interface {127,0,0,1}"
+EOF
+  echo "[rabbitmq_management]." > "$RMQ_ETC/enabled_plugins"
+  chmod 644 "$RMQ_ETC/rabbitmq.conf" "$RMQ_ETC/rabbitmq-env.conf" "$RMQ_ETC/enabled_plugins"
+  if [ "${G9_NO_SYSTEMD:-0}" != 1 ]; then
+    install -d -m 755 /etc/systemd/system/epmd.socket.d
+    printf '[Socket]\nListenStream=\nListenStream=127.0.0.1:4369\nBindIPv6Only=default\n' > /etc/systemd/system/epmd.socket.d/g9-loopback.conf
+    install -d -m 755 /etc/systemd/system/rabbitmq-server.service.d
+    printf '[Service]\nEnvironment=ERL_EPMD_ADDRESS=127.0.0.1\n' > /etc/systemd/system/rabbitmq-server.service.d/g9-loopback.conf
+  fi
+}
+
+new_password() { openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'; }
+
+user_exists() { rabbitmqctl -q -s list_users 2>/dev/null | awk '{print $1}' | grep -qx "$1"; }
+
+# Passwords go through stdin, never on the command line.
+ensure_user() {
+  local u="$1" f="$MQ_ROOT/creds/$1.pass" pw
+  install -d -m 700 -o root -g root "$MQ_ROOT/creds"
+  if [ -s "$f" ]; then pw="$(cat "$f")"; else pw="$(new_password)"; ( umask 077; printf '%s\n' "$pw" > "$f" ); fi
+  chmod 600 "$f"
+  if user_exists "$u"; then
+    if [ ! -f "$MQ_ROOT/creds/.$u.synced" ] || [ "$f" -nt "$MQ_ROOT/creds/.$u.synced" ]; then
+      printf '%s\n' "$pw" | rabbitmqctl -q change_password "$u" >/dev/null
+    fi
+  else
+    printf '%s\n' "$pw" | rabbitmqctl -q add_user "$u" >/dev/null
+  fi
+  touch "$MQ_ROOT/creds/.$u.synced"
+  rabbitmqctl -q set_user_tags "$u" >/dev/null
+}
+
+ensure_vhost() { rabbitmqctl -q -s list_vhosts 2>/dev/null | grep -qx "$1" || rabbitmqctl -q add_vhost "$1" >/dev/null; }
+
+apply_accounts() {
+  say "vhost · 계정 · 권한"
+  ensure_vhost /vector
+  ensure_vhost /crm
+  local u; for u in $MQ_USERS; do ensure_user "$u"; done
+  rabbitmqctl -q delete_user guest >/dev/null 2>&1 || true
+  # configure / write / read
+  # crm has no write on dlx.vector, and RabbitMQ needs that for a queue.declare carrying x-dead-letter-exchange=dlx.vector:
+  # crm.search.reply (declared here, from definitions.json) must be declared PASSIVELY by the CRM client (PRD §3 D16 · Q48).
+  rabbitmqctl -q set_permissions -p /vector crm '^crm\..*' '^(aaa\.search|crm\..*)$' '^(crm\..*|vector\.control)$' >/dev/null
+  rabbitmqctl -q set_permissions -p /vector aaa '^(aaa\..*|dlx\.vector|vector\.control)$' '^(aaa\..*|dlx\.vector|vector\.control|amq\.default)$' '^(aaa\..*|dlx\.vector)$' >/dev/null
+  rabbitmqctl -q set_permissions -p /crm crm '.*' '.*' '.*' >/dev/null
+  rabbitmqctl -q clear_permissions -p /crm aaa >/dev/null 2>&1 || true
+}
+
+apply_topology() {
+  say "공용 토폴로지 (/vector: aaa.search · vector.control · dlx.vector · crm.search.reply)"
+  local f="$KIT/cloud/rabbitmq/definitions.json" t
+  [ -s "$f" ] || die "토폴로지 파일이 없습니다: $f"
+  # Debian's rabbitmqctl re-runs itself as the rabbitmq user (su rabbitmq), which cannot enter the root-only kit
+  # directory bootstrap unpacks into (/var/lib/g9-kit, 700): hand it a readable copy (no secrets in the file).
+  t="$(mktemp /tmp/g9-mq-definitions.XXXXXX.json)"
+  install -m 644 "$f" "$t"
+  if ! rabbitmqctl -q import_definitions "$t" >/dev/null; then rm -f "$t"; die "토폴로지를 넣지 못했습니다 (rabbitmqctl import_definitions)"; fi
+  rm -f "$t"
+}
+
+install_tools() {
+  install -m 755 "$KIT/cloud/g9mq" "$BIN_DIR/g9mq"
+  printf 'MQ_FQDN=%s\nMQ_IP=%s\nAMQPS_PORT=%s\n' "$MQ_FQDN" "$INTERNAL_IP" "$AMQPS_PORT" > "$MQ_ROOT/host.env"
+  chmod 644 "$MQ_ROOT/host.env"
+}
+
+main() {
+  [ "$(id -u)" -eq 0 ] || die "root 로 실행하세요 (sudo)"
+  say "G9 MQ 설치 — 키트 $(cat "$KIT/cloud/VERSION" 2>/dev/null || echo ?)"
+  [ "${G9_NO_SYSTEMD:-0}" = 1 ] || timedatectl set-timezone Asia/Seoul || true
+  read_identity
+  rm -f "$MQ_ROOT/.setup_ok"
+  install -d -m 755 "$MQ_ROOT"
+  install_packages
+  rmq_stop                    # the Debian package starts a node named rabbit@<host>; ours is rabbit@localhost
+  ensure_tls
+  write_config
+  rmq_start
+  apply_accounts
+  apply_topology
+  install_tools
+  cp "$KIT/cloud/VERSION" "$MQ_ROOT/.kit_version"
+  touch "$MQ_ROOT/.setup_ok"
+  say "설치 완료 — MQ $(cat "$MQ_ROOT/.kit_version") · amqps://$MQ_FQDN:$AMQPS_PORT · 확인: sudo g9mq status"
+}
+
+if [ "${G9_MQ_LIB:-0}" != 1 ]; then main "$@"; fi

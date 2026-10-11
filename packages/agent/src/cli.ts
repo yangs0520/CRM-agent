@@ -14,6 +14,8 @@
  *   crm messages import-labels --file <jsonl> --source claude-session|manual [--by <name>]
  *   crm messages train [--apply]
  *   crm eval-search --data <dir> --set <jsonl> [--date YYYY-MM-DD] [--json] [--bootstrap 2000] [--seed 1]
+ *   crm cloud-sync [--bucket B] [--interval 30] [--once]   bucket bridge for the Apps Script screen (CRM VM)
+ *   crm version
  *
  * Database: CRM_DATABASE_URL (postgresql://...), or --pglite <dir> for a local
  * in-process database (development only; needs the dev dependencies).
@@ -45,6 +47,9 @@ import { importChatExport, ImportError } from "./whatsapp/import-export.js";
 import { parseEvalSet } from "./eval/grades.js";
 import { runEvalSearch } from "./eval/harness.js";
 import { formatEvalReport } from "./eval/report.js";
+import { CloudBridge, parseApprovers, passLine, runCloudSyncLoop } from "./cloud/bridge.js";
+import { BUCKET_RE, GCE_METADATA_TOKEN_URL, GCS_API_BASE, GcsClient, metadataTokenProvider } from "./cloud/gcs.js";
+import { KIT_VERSION } from "./version.js";
 
 const USAGE = `usage: crm [--pglite <dir>] <command> [options]
 
@@ -74,6 +79,13 @@ commands:
                                   search quality on a labelled set (JSONL: gold grades or a gold intent) through the trial
                                   world: nDCG · recall · MRR · wrong-model and empty rates · threshold sweep · paired
                                   consistency; aggregates only, no database (docs/search_quality_methodology.md)
+  cloud-sync [--bucket B] [--interval S] [--once]
+                                  bucket bridge for the Apps Script screen (CRM VM): requests/<id>.json (approve / reject
+                                  a dispatch, relabel a message, set its state; accounts in CRM_CLOUD_APPROVERS only) ->
+                                  requests/<id>.done.json, then state/summary|messages|approvals.json (redacted text,
+                                  last 4 digits only); bucket default CRM_BUCKET, every 30 s; token from the GCE metadata
+                                  server; sends nothing
+  version                         print the kit version
 
 database: CRM_DATABASE_URL=postgresql://..., or --pglite <dir> (local development)`;
 
@@ -119,6 +131,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       json: { type: "boolean", default: false },
       bootstrap: { type: "string" },
       seed: { type: "string" },
+      bucket: { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -262,6 +275,11 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         return await messagesCommand(rest[0], values, env);
       case "eval-search":
         return await evalSearchCommand(values);
+      case "cloud-sync":
+        return await cloudSyncCommand(values, env);
+      case "version":
+        console.log(KIT_VERSION);
+        return 0;
       default:
         throw new UsageError(`unknown command ${JSON.stringify(command)}`);
     }
@@ -362,6 +380,55 @@ async function evalSearchCommand(values: { data?: string; set?: string; date?: s
   const report = await runEvalSearch(world, lines, { bootstrap: { resamples, seed } });
   console.log(values.json ? JSON.stringify(report, null, 2) : formatEvalReport(report));
   return 0;
+}
+
+/**
+ * `crm cloud-sync`: the bucket bridge loop (or one pass with --once). CRM_GCS_API_BASE / CRM_GCE_METADATA_URL point it
+ * at local mocks in tests; only https or a loopback http address is accepted.
+ */
+async function cloudSyncCommand(values: { pglite?: string; bucket?: string; interval?: string; once?: boolean }, env: NodeJS.ProcessEnv): Promise<number> {
+  const bucket = values.bucket ?? env.CRM_BUCKET ?? "";
+  if (!bucket) throw new UsageError("cloud-sync needs --bucket <name> or CRM_BUCKET");
+  if (!BUCKET_RE.test(bucket)) throw new UsageError(`invalid bucket name ${JSON.stringify(bucket)}`);
+  const interval = Number(values.interval ?? 30);
+  if (!Number.isFinite(interval) || interval < 5 || interval > 3600) throw new UsageError(`invalid --interval ${values.interval} (5-3600 s)`);
+  const apiBase = endpoint(env.CRM_GCS_API_BASE, GCS_API_BASE, "CRM_GCS_API_BASE");
+  const tokenUrl = endpoint(env.CRM_GCE_METADATA_URL, GCE_METADATA_TOKEN_URL, "CRM_GCE_METADATA_URL");
+  const approvers = parseApprovers(env.CRM_CLOUD_APPROVERS);
+  if (!approvers.length) console.error("crm: CRM_CLOUD_APPROVERS is empty - every request from the Apps Script screen is refused");
+  const store = new GcsClient({ bucket, apiBase, tokens: metadataTokenProvider({ url: tokenUrl }) });
+  const { db } = await openDb(values.pglite, env);
+  try {
+    await migrate(db);
+    const bridge = new CloudBridge(db, { store, approvers });
+    if (values.once) {
+      const report = await bridge.runOnce();
+      console.log(passLine(report));
+      return report.deferred ? 1 : 0;
+    }
+    const stop = new AbortController();
+    process.once("SIGINT", () => stop.abort());
+    process.once("SIGTERM", () => stop.abort());
+    console.log(`cloud-sync: gs://${bucket} every ${interval} s, approvers ${approvers.length} (Ctrl+C to stop)`);
+    await runCloudSyncLoop(bridge, { intervalSeconds: interval, signal: stop.signal });
+    return 0;
+  } finally {
+    await db.close();
+  }
+}
+
+/** An endpoint override: https anywhere, http only on a loopback address (test mocks). */
+function endpoint(value: string | undefined, fallback: string, name: string): string {
+  if (!value) return fallback;
+  let u: URL;
+  try {
+    u = new URL(value);
+  } catch {
+    throw new UsageError(`${name} is not a URL`);
+  }
+  const loopback = u.hostname === "127.0.0.1" || u.hostname === "localhost" || u.hostname === "[::1]";
+  if (u.protocol !== "https:" && !(u.protocol === "http:" && loopback)) throw new UsageError(`${name} must be https (or http on 127.0.0.1)`);
+  return value;
 }
 
 function shown(server: Server, host: string, port: number): string {

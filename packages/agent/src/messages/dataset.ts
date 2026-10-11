@@ -29,8 +29,11 @@ import {
   type MessageLabel,
 } from "./taxonomy.js";
 
-/** A run of digits (single spaces, dots, dashes or brackets between them) with at least 9 digits. */
-const LONG_DIGITS = /(?<![\p{N}])\+?\(?\p{N}(?:[\s.\-()]?\p{N}){8,}(?![\p{N}])/gu;
+/**
+ * A run of at least 9 digits with up to three separators (spaces, dots, dashes, brackets) between them, as people type
+ * numbers: "010-1234-5678", "010 - 1234 - 5678", "(02) 1234-5678", "(415) 555-0134". Line breaks end a run.
+ */
+const LONG_DIGITS = /(?<![\p{N}])\+?\(?\p{N}(?:[\p{Zs}\t.\-()]{0,3}\p{N}){8,}(?![\p{N}])/gu;
 
 const HANGUL_WORD = /^\p{Script=Hangul}+$/u;
 const CYRILLIC_WORD = /^\p{Script=Cyrillic}+$/u;

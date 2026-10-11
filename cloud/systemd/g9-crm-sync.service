@@ -1,0 +1,39 @@
+[Unit]
+Description=G9 CRM bucket bridge for the Apps Script screen
+After=network-online.target postgresql.service postgresql@16-main.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=g9crm
+Group=g9crm
+EnvironmentFile=/etc/g9-crm/crm.env
+EnvironmentFile=-/srv/g9-crm/.creds/db.env
+WorkingDirectory=/srv/g9-crm/app
+ExecStart=/opt/node/bin/node /srv/g9-crm/app/packages/agent/dist/cli.js cloud-sync --interval 30
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=30
+# hardening: read-only system, no home directories, no privilege gain; the database is reached over 127.0.0.1
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

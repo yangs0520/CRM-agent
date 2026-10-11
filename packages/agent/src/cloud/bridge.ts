@@ -1,0 +1,671 @@
+/**
+ * The bucket bridge between the CRM VM and the Apps Script screen (PRD §3 D16): the VM is the only side that touches
+ * the database. Each pass
+ *
+ *   1. reads requests/<id>.json the Apps Script wrote (approve / reject a dispatch, relabel a message, set its state),
+ *      oldest first, checks them and runs them through the same domain paths the admin screen uses
+ *      (DispatchApprovals, MessageRepository.relabel / setState), then writes requests/<id>.done.json. Each id is
+ *      claimed in crm_cloud_requests before it is applied and finished there with its answer, so two passes at once
+ *      (the service and `g9crm sync`) never apply it twice and an answer whose upload failed is written again from
+ *      the database, never by applying the request again;
+ *   2. writes the screen's state files - state/summary.json, state/messages.json, state/approvals.json - only when
+ *      their content (minus generated_at) changed (summary.json also every `heartbeatSeconds`, so the screen can tell a
+ *      running VM from a stopped one).
+ *
+ * Privacy: message texts leave the database only redacted (redactForLabeling: e-mail, phone, card, id, plate, handle
+ * and the customer's own names masked); numbers only as their last four digits. The dispatch body is the exact message
+ * the customer would get. Approving only marks the dispatch approved and enqueues its outbox message, as on the admin
+ * screen; nothing is sent while WA_SEND_ENABLED is false. Log lines carry counts and error classes only.
+ */
+import { createHash, randomBytes } from "node:crypto";
+import type { Customer, Vehicle } from "@crm/contracts";
+import { approvalContext, approvalRows } from "../admin/approvals.js";
+import { kstDayStart, manualLabels, type LabelDraft } from "../admin/messages.js";
+import type { LabelHit } from "../messages/classify.js";
+import { redactForLabeling } from "../messages/dataset.js";
+import { FILE_OBJECTS, FILE_PARTS, isMessageLabel, LABEL_GROUPS, MESSAGE_LABELS, type FileObject, type FilePart, type LabelGroup, type MessageLabel } from "../messages/taxonomy.js";
+import type { Db } from "../storage/db.js";
+import { MESSAGE_STATES, MessageRepository, type ConsentRecord, type MessageState } from "../storage/messages.js";
+import { CrmRepository, DispatchStateError, type DispatchRow } from "../storage/repository.js";
+import { ConsentWithdrawnError, DispatchApprovals } from "../v6/approvals.js";
+import { KIT_VERSION } from "../version.js";
+import { UNNAMED_CUSTOMER } from "../whatsapp/customers.js";
+import type { ObjectStore } from "./gcs.js";
+
+export const CLOUD_SCHEMA_VERSION = 1;
+export const STATE_FILES = { summary: "state/summary.json", messages: "state/messages.json", approvals: "state/approvals.json" } as const;
+export const REQUESTS_PREFIX = "requests/";
+export const REQUEST_KINDS = ["DISPATCH_APPROVE", "DISPATCH_REJECT", "MESSAGE_RELABEL", "MESSAGE_STATE"] as const;
+export type RequestKind = (typeof REQUEST_KINDS)[number];
+export const REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+export const MAX_REQUEST_BYTES = 16 * 1024;
+/** The domain keeps 200 characters of a decision / label note (v6/approvals.ts, storage/messages.ts); longer is refused. */
+export const MAX_NOTE_CHARS = 200;
+export const MESSAGE_DAYS = 14;
+export const MESSAGE_LIMIT = 2000;
+export const RECENT_DECIDED = 20;
+/** decided_by / actor prefix of decisions made on the Apps Script screen. */
+export const APPS_SCRIPT_ACTOR = "apps-script:";
+/** After this many passes failing with an unexpected error, the request is answered ok:false. */
+const MAX_ATTEMPTS = 3;
+/** A claim nobody finished for this long (the pass that took it died) may be taken over. */
+const CLAIM_STALE_MS = 10 * 60_000;
+/** Claims are kept a little longer than the bucket keeps requests/ (30 days). */
+const CLAIM_KEEP_MS = 45 * 86_400_000;
+
+const DONE_SUFFIX = ".done.json";
+const PREFIX_GROUP: Readonly<Record<string, LabelGroup>> = { inquiry: "inquiry", file: "demand_file", doc: "demand_document", fund: "transfer_fund", other: "other" };
+const FILE_LABELS = ["file.photo", "file.video"] as const;
+type FileLabel = (typeof FILE_LABELS)[number];
+const isFileLabel = (l: string): l is FileLabel => (FILE_LABELS as readonly string[]).includes(l);
+
+// ------------------------------------------------------------------ state file shapes (schema_version 1)
+
+export interface CloudSummary {
+  schema_version: 1;
+  generated_at: string;
+  kit_version: string;
+  counts: {
+    pending_approvals: number;
+    /** Customer messages (direction in) sent since midnight KST. */
+    messages_today: number;
+    /** Customer messages in state open. */
+    unprocessed: number;
+    /** Customer messages in state open, per label group (a message with labels of two groups counts in both). */
+    by_category: Record<LabelGroup, number>;
+  };
+}
+
+export interface CloudCustomer {
+  customer_id: string;
+  name: string | null;
+  phone_last4: string | null;
+  country: string | null;
+  lang: string | null;
+}
+
+export interface CloudMessage {
+  message_id: string;
+  at: string;
+  /** As stored: in (customer), out (sent by the CRM), echo (sent from the phone app). */
+  direction: string;
+  /** As stored: live (webhook), history (synchronised history), import (chat export). */
+  source: string;
+  channel: string;
+  customer: CloudCustomer | null;
+  kind: string;
+  /** The stored text with personal data masked; null for messages without text. The original never leaves the DB. */
+  text_redacted: string | null;
+  labels: Array<{ label: string; source: string; confidence: number }>;
+  state: MessageState;
+}
+
+export interface CloudMessages {
+  schema_version: 1;
+  generated_at: string;
+  days: number;
+  messages: CloudMessage[];
+}
+
+/** One lot of a pending dispatch: the rows of the admin approval card's internal table (internal, never sent). */
+export interface CloudApprovalItem {
+  no: number;
+  /** "차종·세대 › 하위군". */
+  group: string | null;
+  group_title: string | null;
+  sub_label: string | null;
+  clusters: string[];
+  /** The 9 details on one line (Korean). */
+  details: string | null;
+  vis: string | null;
+  /** 제시 가격 in the body's currency (the X4 item); null when the dispatch has no items. */
+  offer_price: number | null;
+  currency: string | null;
+  /** 적용 가격 in KRW from the stored lot: 예측 낙찰가 (upcoming), 희망가 (passed), 낙찰가 (won), 매입가 (purchased). */
+  internal_price: number | null;
+  internal_price_basis: string | null;
+  house: string | null;
+  auction_date: string | null;
+  judgment: string | null;
+  checks: string[];
+  unknown: string[];
+}
+
+export interface CloudPendingApproval {
+  dispatch_id: string;
+  created_at: string | null;
+  subject: string | null;
+  currency: string | null;
+  customer: { customer_id: string; name: string | null; phone_last4: string | null; lang: string | null; channel: string | null } | null;
+  recipients: number;
+  inquiry_text_redacted: string | null;
+  /** The exact customer message that would be sent. */
+  body: string;
+  /** Lines above the internal table (search mode, requested spec, no stored search). */
+  notes: string[];
+  items: CloudApprovalItem[];
+}
+
+export interface CloudApprovals {
+  schema_version: 1;
+  generated_at: string;
+  pending: CloudPendingApproval[];
+  recent_decided: Array<{ dispatch_id: string; status: string; decided_by: string | null; decided_at: string | null }>;
+}
+
+export interface CloudState {
+  summary: CloudSummary;
+  messages: CloudMessages;
+  approvals: CloudApprovals;
+}
+
+export interface CloudRequest {
+  schema_version: 1;
+  id: string;
+  kind: RequestKind;
+  dispatch_id?: string;
+  message_id?: string;
+  labels?: MessageLabel[];
+  state?: MessageState;
+  note?: string;
+  actor: string;
+  at?: string;
+  gs_version?: string;
+}
+
+export interface CloudDone {
+  schema_version: 1;
+  id: string;
+  ok: boolean;
+  error?: string;
+  at: string;
+}
+
+// ------------------------------------------------------------------ export
+
+const last4 = (phone: string | null | undefined): string | null => {
+  const d = (phone ?? "").replace(/\D/gu, "");
+  return d.length >= 4 ? d.slice(-4) : null;
+};
+const isoOrNull = (v: unknown): string | null => {
+  if (v === null || v === undefined || v === "") return null;
+  if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : v.toISOString();
+  return Number.isNaN(Date.parse(String(v))) ? String(v) : new Date(String(v)).toISOString();
+};
+const names = (...xs: Array<string | null | undefined>): string[] => xs.filter((x): x is string => !!x && x !== UNNAMED_CUSTOMER);
+
+/** The applied (internal) price of a stored lot in KRW and what it is, by its auction result (PRD §3 D4). */
+export function internalPrice(lot: Vehicle | null | undefined): { price: number | null; basis: string | null } {
+  if (!lot) return { price: null, basis: null };
+  const by: Partial<Record<Vehicle["auction_result"], [number | null, string]>> = {
+    upcoming: [lot.price || null, "예측 낙찰가"],
+    passed: [lot.reserve_price, "희망가 (유찰)"],
+    won: [lot.hammer_price, "낙찰가 (자사 낙찰)"],
+    purchased: [lot.transaction_price, "매입가"],
+  };
+  const hit = by[lot.auction_result];
+  return hit && hit[0] !== null ? { price: hit[0], basis: hit[1] } : { price: null, basis: null };
+}
+
+export interface BuildStateOptions {
+  now?: () => Date;
+  kitVersion?: string;
+}
+
+/** The three state files as objects, without uploading anything (the bridge and the Apps Script test use it). */
+export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Promise<CloudState> {
+  const now = (opts.now ?? (() => new Date()))();
+  const generated_at = now.toISOString();
+  const crm = new CrmRepository(db);
+  const messages = new MessageRepository(db);
+
+  // messages: newest within 14 days, at most 2,000
+  const since = new Date(now.getTime() - MESSAGE_DAYS * 86_400_000).toISOString();
+  const { rows } = await messages.searchLog({ since, limit: MESSAGE_LIMIT });
+  const customerIds = [...new Set(rows.map((r) => r.customer_id).filter((x): x is string => !!x))];
+  const extra = await customerExtras(db, customerIds);
+  const cloudMessages: CloudMessage[] = rows.map((m) => {
+    const x = m.customer_id ? extra.get(m.customer_id) : undefined;
+    return {
+      message_id: m.message_id,
+      at: m.sent_at,
+      direction: m.direction,
+      source: m.source,
+      channel: m.channel,
+      customer: m.customer_id ? { customer_id: m.customer_id, name: m.customer_name, phone_last4: last4(m.customer_phone), country: m.customer_country, lang: x?.language ?? null } : null,
+      kind: m.type,
+      text_redacted: m.text ? redactForLabeling(m.text, names(m.customer_name, x?.profile_name)) : null,
+      labels: m.labels.map((h) => ({ label: h.label, source: h.source, confidence: h.confidence })),
+      state: m.state,
+    };
+  });
+
+  // approvals
+  const all = await crm.listDispatches();
+  const pendingRows = all.filter((d) => d.status === "pending_approval");
+  const ctx = await approvalContext(crm, pendingRows);
+  const pending: CloudPendingApproval[] = [];
+  for (const d of pendingRows) pending.push(await pendingApproval(crm, db, d, ctx));
+  const recent_decided = all
+    .filter((d) => d.status !== "pending_approval")
+    .sort((a, b) => String(isoOrNull(b.decided_at) ?? "").localeCompare(String(isoOrNull(a.decided_at) ?? "")) || a.dispatch_id.localeCompare(b.dispatch_id))
+    .slice(0, RECENT_DECIDED)
+    .map((d) => ({ dispatch_id: d.dispatch_id, status: d.status, decided_by: d.decided_by, decided_at: isoOrNull(d.decided_at) }));
+
+  // summary
+  const totals = await db.query<{ today: number; unprocessed: number }>(
+    "SELECT count(*) FILTER (WHERE sent_at >= $1)::int AS today, count(*) FILTER (WHERE state = 'open')::int AS unprocessed FROM crm_messages WHERE direction = 'in'",
+    [kstDayStart(now)],
+  );
+  const groups = await db.query<{ prefix: string; n: number }>(
+    `SELECT split_part(e->>'label', '.', 1) AS prefix, count(DISTINCT m.message_id)::int AS n
+       FROM crm_messages m CROSS JOIN LATERAL jsonb_array_elements(m.labels) e
+      WHERE m.direction = 'in' AND m.state = 'open' GROUP BY 1`,
+  );
+  const by_category = Object.fromEntries(LABEL_GROUPS.map((g) => [g, 0])) as Record<LabelGroup, number>;
+  for (const r of groups.rows) {
+    const g = PREFIX_GROUP[r.prefix];
+    if (g) by_category[g] += r.n;
+  }
+  return {
+    summary: {
+      schema_version: 1,
+      generated_at,
+      kit_version: opts.kitVersion ?? KIT_VERSION,
+      counts: { pending_approvals: pendingRows.length, messages_today: totals.rows[0]?.today ?? 0, unprocessed: totals.rows[0]?.unprocessed ?? 0, by_category },
+    },
+    messages: { schema_version: 1, generated_at, days: MESSAGE_DAYS, messages: cloudMessages },
+    approvals: { schema_version: 1, generated_at, pending, recent_decided },
+  };
+}
+
+async function customerExtras(db: Db, ids: readonly string[]): Promise<Map<string, { language: string | null; profile_name: string | null }>> {
+  if (!ids.length) return new Map();
+  const { rows } = await db.query<{ customer_id: string; language: string | null; profile_name: string | null }>(
+    `SELECT c.customer_id, c.data->>'language' AS language, w.profile_name
+       FROM crm_customers c LEFT JOIN crm_wa_contacts w ON w.customer_id = c.customer_id WHERE c.customer_id = ANY($1::text[])`,
+    [[...ids]],
+  );
+  return new Map(rows.map((r) => [r.customer_id, { language: r.language, profile_name: r.profile_name }]));
+}
+
+async function pendingApproval(crm: CrmRepository, db: Db, d: DispatchRow, ctx: Awaited<ReturnType<typeof approvalContext>>): Promise<CloudPendingApproval> {
+  const recipients = Array.isArray(d.recipient_ids) ? d.recipient_ids.map(String) : [];
+  const customer: Customer | null = recipients[0] ? await crm.getCustomer(recipients[0]) : null;
+  const profile = customer ? ((await customerExtras(db, [customer.customer_id])).get(customer.customer_id)?.profile_name ?? null) : null;
+  const inquiry = typeof d.inquiry_id === "string" ? await crm.getInquiry(d.inquiry_id) : null;
+  const { head, rows } = approvalRows(d, ctx);
+  const xs = Array.isArray(d.items) ? (d.items as Array<Record<string, unknown>>) : [];
+  const items = rows.map((r, i): CloudApprovalItem => {
+    const x = xs[i] && xs[i].lot_key === r.lot_key ? xs[i] : xs.find((it) => it?.lot_key === r.lot_key);
+    const price = internalPrice(ctx.lots.get(r.lot_key));
+    return {
+      no: r.no,
+      group: r.group_title !== null ? `${r.group_title}${r.sub_label ? ` › ${r.sub_label}` : ""}` : null,
+      group_title: r.group_title,
+      sub_label: r.sub_label,
+      clusters: r.clusters,
+      details: r.details_line,
+      vis: r.vis,
+      offer_price: typeof x?.offer_price === "number" ? x.offer_price : null,
+      currency: typeof x?.currency === "string" ? x.currency : null,
+      internal_price: price.price,
+      internal_price_basis: price.basis,
+      house: r.house || null,
+      auction_date: r.auction_date,
+      judgment: r.judgment,
+      checks: r.reasons,
+      unknown: r.unknown,
+    };
+  });
+  return {
+    dispatch_id: d.dispatch_id,
+    created_at: isoOrNull(d.created_at),
+    subject: typeof d.subject === "string" ? d.subject : null,
+    currency: typeof d.currency === "string" ? d.currency : null,
+    customer: customer
+      ? { customer_id: customer.customer_id, name: customer.name, phone_last4: last4(customer.phone), lang: customer.language ?? null, channel: typeof d.channel === "string" ? d.channel : customer.channel }
+      : null,
+    recipients: recipients.length,
+    inquiry_text_redacted: inquiry?.text ? redactForLabeling(inquiry.text, names(customer?.name, profile)) : null,
+    body: String(d.body ?? ""),
+    notes: head,
+    items,
+  };
+}
+
+// ------------------------------------------------------------------ requests
+
+/** CRM_CLOUD_APPROVERS: comma / space separated Google accounts, compared case-insensitively. */
+export function parseApprovers(value: string | null | undefined): string[] {
+  return [...new Set((value ?? "").split(/[\s,;]+/u).map((x) => x.trim().toLowerCase()).filter(Boolean))];
+}
+
+export type RequestCheck = { ok: true; request: CloudRequest } | { ok: false; error: string };
+
+const str = (v: unknown, max: number): string | null => (typeof v === "string" && v.trim() && v.length <= max ? v.trim() : null);
+
+/** Shape and permission checks of one request (before anything touches the database). */
+export function checkRequest(raw: unknown, fileId: string, approvers: readonly string[]): RequestCheck {
+  const r = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
+  if (!r) return { ok: false, error: "요청 형식이 잘못되었습니다" };
+  if (r.schema_version !== CLOUD_SCHEMA_VERSION) return { ok: false, error: "요청 형식 버전이 맞지 않습니다" };
+  if (typeof r.id !== "string" || !REQUEST_ID_RE.test(r.id) || r.id !== fileId) return { ok: false, error: "요청 번호가 잘못되었습니다" };
+  if (typeof r.kind !== "string" || !(REQUEST_KINDS as readonly string[]).includes(r.kind)) return { ok: false, error: "알 수 없는 요청 종류입니다" };
+  const actor = typeof r.actor === "string" ? r.actor.trim().toLowerCase() : "";
+  if (!actor || !approvers.includes(actor)) return { ok: false, error: "승인 권한이 없는 계정입니다" };
+  if (r.note !== undefined && r.note !== null && (typeof r.note !== "string" || r.note.length > MAX_NOTE_CHARS)) return { ok: false, error: `메모는 ${MAX_NOTE_CHARS}자까지입니다` };
+  const kind = r.kind as RequestKind;
+  const out: CloudRequest = { schema_version: 1, id: r.id, kind, actor };
+  if (typeof r.note === "string" && r.note.trim()) out.note = r.note.trim();
+  if (typeof r.at === "string") out.at = r.at.slice(0, 40);
+  if (typeof r.gs_version === "string") out.gs_version = r.gs_version.slice(0, 40);
+  if (kind === "DISPATCH_APPROVE" || kind === "DISPATCH_REJECT") {
+    const id = str(r.dispatch_id, 200);
+    if (!id) return { ok: false, error: "발송 번호가 없습니다" };
+    out.dispatch_id = id;
+    return { ok: true, request: out };
+  }
+  const mid = str(r.message_id, 200);
+  if (!mid) return { ok: false, error: "메시지 번호가 없습니다" };
+  out.message_id = mid;
+  if (kind === "MESSAGE_RELABEL") {
+    if (!Array.isArray(r.labels) || !r.labels.length) return { ok: false, error: "분류를 하나 이상 고르세요" };
+    if (r.labels.length > MESSAGE_LABELS.length || !r.labels.every(isMessageLabel)) return { ok: false, error: "알 수 없는 분류가 있습니다" };
+    out.labels = [...new Set(r.labels as MessageLabel[])];
+    if (r.state !== undefined && r.state !== null) {
+      if (!(MESSAGE_STATES as readonly unknown[]).includes(r.state)) return { ok: false, error: "처리 상태를 고르세요" };
+      out.state = r.state as MessageState;
+    }
+    return { ok: true, request: out };
+  }
+  if (!(MESSAGE_STATES as readonly unknown[]).includes(r.state)) return { ok: false, error: "처리 상태를 고르세요" };
+  out.state = r.state as MessageState;
+  return { ok: true, request: out };
+}
+
+/** A request the domain refused (answered ok:false); anything else is retried on the next pass. */
+class Refused extends Error {}
+
+type RequestResult = { ok: true } | { ok: false; error: string };
+
+export interface PassReport {
+  /** New requests answered this pass. */
+  requests: number;
+  ok: number;
+  rejected: number;
+  /** Requests left for the next pass: an unexpected error, or another pass is handling them. */
+  deferred: number;
+  /** State files written this pass (summary, messages, approvals). */
+  uploaded: string[];
+  pending_approvals: number;
+  messages: number;
+}
+
+export interface CloudBridgeOptions {
+  store: ObjectStore;
+  approvers: readonly string[];
+  now?: () => Date;
+  kitVersion?: string;
+  /** summary.json is written at least this often even when unchanged (0 = only on change). Default 600. */
+  heartbeatSeconds?: number;
+  /** Error lines: request ids, error classes and counts only. */
+  log?: (line: string) => void;
+}
+
+export class CloudBridge {
+  readonly crm: CrmRepository;
+  readonly messages: MessageRepository;
+  private readonly approvals: DispatchApprovals;
+  private readonly now: () => Date;
+  private readonly log: (line: string) => void;
+  /** State file -> hash of its content without generated_at, and when it was written (as far as this process knows). */
+  private readonly written = new Map<string, { hash: string; at: number }>();
+  private readonly attempts = new Map<string, number>();
+  /** Who holds a request claim (crm_cloud_requests.claimed_by): one value per bridge object. */
+  private readonly passId = `cloud-sync:${process.pid}:${randomBytes(6).toString("hex")}`;
+
+  constructor(
+    readonly db: Db,
+    private readonly opts: CloudBridgeOptions,
+  ) {
+    this.now = opts.now ?? (() => new Date());
+    this.log = opts.log ?? ((line) => console.error(line));
+    this.crm = new CrmRepository(db);
+    this.messages = new MessageRepository(db);
+    this.approvals = new DispatchApprovals(this.crm, () => this.now().toISOString());
+  }
+
+  /** One pass: requests first, then the state files. */
+  async runOnce(): Promise<PassReport> {
+    const report: PassReport = { requests: 0, ok: 0, rejected: 0, deferred: 0, uploaded: [], pending_approvals: 0, messages: 0 };
+    await this.processRequests(report);
+    const state = await buildCloudState(this.db, { now: this.now, ...(this.opts.kitVersion ? { kitVersion: this.opts.kitVersion } : {}) });
+    report.pending_approvals = state.summary.counts.pending_approvals;
+    report.messages = state.messages.messages.length;
+    for (const key of ["approvals", "messages", "summary"] as const) {
+      if (await this.upload(STATE_FILES[key], state[key], key === "summary")) report.uploaded.push(key);
+    }
+    return report;
+  }
+
+  private async processRequests(report: PassReport): Promise<void> {
+    const objects = await this.opts.store.list(REQUESTS_PREFIX);
+    const done = new Set(objects.filter((o) => o.name.endsWith(DONE_SUFFIX)).map((o) => o.name.slice(REQUESTS_PREFIX.length, -DONE_SUFFIX.length)));
+    const todo = objects
+      .filter((o) => o.name.endsWith(".json") && !o.name.endsWith(DONE_SUFFIX))
+      .map((o) => ({ ...o, id: o.name.slice(REQUESTS_PREFIX.length, -".json".length) }))
+      // nested names and names no request id could have are not requests; they are left alone
+      .filter((o) => !o.id.includes("/") && o.id.length > 0 && o.id.length <= 128 && !/[\u0000-\u001f\u007f]/u.test(o.id))
+      .filter((o) => !done.has(o.id))
+      .sort((a, b) => a.time_created.localeCompare(b.time_created) || a.name.localeCompare(b.name));
+    if (todo.length) await this.db.query("DELETE FROM crm_cloud_requests WHERE claimed_at < $1", [new Date(this.now().getTime() - CLAIM_KEEP_MS).toISOString()]);
+    for (const o of todo) {
+      // a valid id is claimed in the database first: another pass on the same id waits, an answered id is not applied again
+      const claim = REQUEST_ID_RE.test(o.id) ? await this.claim(o.id) : ({ kind: "mine" } as const);
+      if (claim.kind === "busy") {
+        report.deferred += 1;
+        continue;
+      }
+      let result: RequestResult;
+      if (claim.kind === "finished") {
+        result = claim.result;
+      } else {
+        try {
+          result = await this.handle(o.id, o.size);
+        } catch (err) {
+          const n = (this.attempts.get(o.id) ?? 0) + 1;
+          this.attempts.set(o.id, n);
+          this.log(`cloud-sync request ${REQUEST_ID_RE.test(o.id) ? o.id : "(bad id)"} error=${(err as Error).name || "Error"} attempt=${n}`);
+          if (n < MAX_ATTEMPTS) {
+            if (REQUEST_ID_RE.test(o.id)) await this.release(o.id);
+            report.deferred += 1;
+            continue;
+          }
+          result = { ok: false, error: "처리하지 못했습니다 — VM 로그를 확인하세요" };
+        }
+        this.attempts.delete(o.id);
+        if (REQUEST_ID_RE.test(o.id)) await this.finish(o.id, result);
+      }
+      const answer: CloudDone = { schema_version: 1, id: o.id, ok: result.ok, ...(result.ok ? {} : { error: result.error }), at: this.now().toISOString() };
+      // created only when absent: a request is answered once (null = another pass wrote it first)
+      if ((await this.opts.store.putJson(`${REQUESTS_PREFIX}${o.id}${DONE_SUFFIX}`, answer, { ifGenerationMatch: 0 })) === null) continue;
+      report.requests += 1;
+      if (result.ok) report.ok += 1;
+      else report.rejected += 1;
+    }
+  }
+
+  /** Take the request: new (mine), taken over from a dead pass (mine), being handled by another pass (busy), or answered before (finished). */
+  private async claim(id: string): Promise<{ kind: "mine" | "busy" } | { kind: "finished"; result: RequestResult }> {
+    const now = this.now();
+    const inserted = await this.db.query(
+      "INSERT INTO crm_cloud_requests (request_id, claimed_by, claimed_at) VALUES ($1, $2, $3) ON CONFLICT (request_id) DO NOTHING RETURNING request_id",
+      [id, this.passId, now.toISOString()],
+    );
+    if (inserted.rows.length) return { kind: "mine" };
+    const { rows } = await this.db.query<{ ok: boolean | null; error: string | null }>("SELECT ok, error FROM crm_cloud_requests WHERE request_id = $1", [id]);
+    const row = rows[0];
+    if (row && row.ok !== null) return { kind: "finished", result: row.ok ? { ok: true } : { ok: false, error: row.error ?? "처리하지 못했습니다" } };
+    const taken = await this.db.query(
+      `UPDATE crm_cloud_requests SET claimed_by = $2, claimed_at = $3
+        WHERE request_id = $1 AND finished_at IS NULL AND (claimed_by = $2 OR claimed_at < $4) RETURNING request_id`,
+      [id, this.passId, now.toISOString(), new Date(now.getTime() - CLAIM_STALE_MS).toISOString()],
+    );
+    return { kind: taken.rows.length ? "mine" : "busy" };
+  }
+
+  private async finish(id: string, result: RequestResult): Promise<void> {
+    await this.db.query("UPDATE crm_cloud_requests SET finished_at = $2, ok = $3, error = $4 WHERE request_id = $1", [
+      id,
+      this.now().toISOString(),
+      result.ok,
+      result.ok ? null : result.error.slice(0, 200),
+    ]);
+  }
+
+  /** Give a claim back after an unexpected error, so the next pass tries again. */
+  private async release(id: string): Promise<void> {
+    await this.db.query("DELETE FROM crm_cloud_requests WHERE request_id = $1 AND claimed_by = $2 AND finished_at IS NULL", [id, this.passId]);
+  }
+
+  private async handle(fileId: string, size: number): Promise<RequestResult> {
+    if (size > MAX_REQUEST_BYTES) return { ok: false, error: "요청 파일이 너무 큽니다" };
+    const text = await this.opts.store.getText(`${REQUESTS_PREFIX}${fileId}.json`);
+    if (text === null) throw new Error("request disappeared");
+    if (Buffer.byteLength(text, "utf8") > MAX_REQUEST_BYTES) return { ok: false, error: "요청 파일이 너무 큽니다" };
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      return { ok: false, error: "요청 형식이 잘못되었습니다" };
+    }
+    const checked = checkRequest(raw, fileId, this.opts.approvers);
+    if (!checked.ok) return checked;
+    try {
+      await this.apply(checked.request);
+      return { ok: true };
+    } catch (err) {
+      if (err instanceof Refused) return { ok: false, error: err.message };
+      throw err;
+    }
+  }
+
+  private async apply(req: CloudRequest): Promise<void> {
+    const by = `${APPS_SCRIPT_ACTOR}${req.actor}`;
+    if (req.kind === "DISPATCH_APPROVE" || req.kind === "DISPATCH_REJECT") {
+      const id = req.dispatch_id!;
+      const want = req.kind === "DISPATCH_APPROVE" ? "approved" : "rejected";
+      if (by.length > 80) throw new Refused("승인자 계정 이름이 너무 깁니다 (80자까지)");
+      try {
+        if (want === "approved") await this.approvals.approve(id, { by, note: req.note ?? null });
+        else await this.approvals.reject(id, { by, note: req.note ?? null });
+      } catch (err) {
+        if (err instanceof ConsentWithdrawnError) throw new Refused(err.message);
+        if (err instanceof DispatchStateError) {
+          const row = (await this.crm.listDispatches()).find((d) => d.dispatch_id === id);
+          if (!row) throw new Refused("발송이 없습니다");
+          // the same decision by the same person already went through (an answer lost on an earlier pass)
+          if (row.status === want && row.decided_by === by) return;
+          throw new Refused(row.status === "approved" ? "이미 승인한 발송입니다" : "이미 반려한 발송입니다");
+        }
+        if (err instanceof RangeError) throw new Refused("승인자 계정 이름이 잘못되었습니다");
+        throw err;
+      }
+      return;
+    }
+    const m = await this.messages.getMessage(req.message_id!);
+    if (!m) throw new Refused("메시지가 없습니다");
+    if (req.kind === "MESSAGE_STATE") {
+      await this.messages.setState(m.message_id, { state: req.state!, by, assignee: by, note: req.note ?? null });
+      return;
+    }
+    if (m.direction !== "in") throw new Refused("고객 메시지만 분류합니다");
+    // file objects and parts of the file labels that stay are kept (the screen sends label codes only)
+    const objects: LabelDraft["objects"] = {};
+    const parts: LabelDraft["parts"] = {};
+    for (const h of m.labels) {
+      if (!isFileLabel(h.label) || !req.labels!.includes(h.label)) continue;
+      const o = (h.objects ?? []).filter((x): x is FileObject => (FILE_OBJECTS as readonly string[]).includes(x));
+      const p = (h.parts ?? []).filter((x): x is FilePart => (FILE_PARTS as readonly string[]).includes(x));
+      if (o.length) objects[h.label] = o;
+      if (p.length) parts[h.label] = p;
+    }
+    const draft: LabelDraft = { labels: req.labels!, objects, parts, state: req.state ?? m.state, note: req.note ?? "" };
+    let labels: LabelHit[];
+    try {
+      labels = manualLabels(m, draft);
+    } catch (err) {
+      throw new Refused((err as Error).message);
+    }
+    // an opt-out added here is recorded as a withdrawal, as on the admin screen
+    const addsOptOut = req.labels!.includes("other.opt_out") && !m.labels.some((h) => h.label === "other.opt_out") && m.customer_id;
+    const consent: ConsentRecord | null = addsOptOut
+      ? { customer_id: m.customer_id!, channel: m.channel, purpose: "all", status: "revoked", method: "staff_relabel", evidence: m.message_id, recorded_by: by.slice(0, 80), at: m.sent_at }
+      : null;
+    await this.messages.relabel(m.message_id, { labels, state: draft.state, by, note: draft.note || null, consent });
+  }
+
+  /** Write a state file when its content (minus generated_at) changed, or - with `heartbeat` - when it is old. */
+  private async upload(name: string, value: { generated_at: string }, heartbeat: boolean): Promise<boolean> {
+    const hash = contentHash(value);
+    const nowMs = this.now().getTime();
+    let known = this.written.get(name);
+    if (!known) {
+      // first pass of this process: compare with what the bucket holds
+      const text = await this.opts.store.getText(name);
+      if (text !== null) {
+        try {
+          const prev = JSON.parse(text) as { generated_at?: unknown };
+          const at = Date.parse(String(prev.generated_at ?? ""));
+          known = { hash: contentHash(prev), at: Number.isNaN(at) ? 0 : at };
+          this.written.set(name, known);
+        } catch {
+          // unreadable: overwrite it
+        }
+      }
+    }
+    const beat = (this.opts.heartbeatSeconds ?? 600) * 1000;
+    const stale = heartbeat && beat > 0 && known !== undefined && nowMs - known.at >= beat;
+    if (known && known.hash === hash && !stale) return false;
+    await this.opts.store.putJson(name, value);
+    this.written.set(name, { hash, at: nowMs });
+    return true;
+  }
+}
+
+/** SHA-256 of the JSON without generated_at (key order as built). */
+function contentHash(value: unknown): string {
+  const copy = value && typeof value === "object" && !Array.isArray(value) ? { ...(value as Record<string, unknown>) } : value;
+  if (copy && typeof copy === "object" && !Array.isArray(copy)) delete (copy as Record<string, unknown>).generated_at;
+  return createHash("sha256").update(JSON.stringify(copy)).digest("hex");
+}
+
+/** One log line of a pass: counts only. */
+export function passLine(r: PassReport): string {
+  return `cloud-sync requests=${r.requests} ok=${r.ok} rejected=${r.rejected} deferred=${r.deferred} uploaded=${r.uploaded.join(",") || "-"} pending_approvals=${r.pending_approvals} messages=${r.messages}`;
+}
+
+/** Passes every `intervalSeconds` until `signal` aborts; a failing pass is logged (error class) and the loop goes on. */
+export async function runCloudSyncLoop(bridge: CloudBridge, opts: { intervalSeconds: number; signal: AbortSignal; log?: (line: string) => void }): Promise<void> {
+  const log = opts.log ?? ((line: string) => console.log(line));
+  while (!opts.signal.aborted) {
+    try {
+      log(passLine(await bridge.runOnce()));
+    } catch (err) {
+      const e = err as Error & { status?: number };
+      log(`cloud-sync error=${e.name || "Error"}${typeof e.status === "number" ? ` status=${e.status}` : ""}`);
+    }
+    await new Promise<void>((resolve) => {
+      const stop = () => {
+        clearTimeout(t);
+        resolve();
+      };
+      const t = setTimeout(() => {
+        opts.signal.removeEventListener("abort", stop);
+        resolve();
+      }, opts.intervalSeconds * 1000);
+      opts.signal.addEventListener("abort", stop, { once: true });
+    });
+  }
+}

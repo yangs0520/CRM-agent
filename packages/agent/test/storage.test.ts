@@ -18,7 +18,7 @@ describe("migrations", () => {
   it("apply once and are recorded", async () => {
     expect(await migrate(db)).toEqual([]);
     const { rows } = await db.query<{ version: string }>("SELECT version FROM crm_schema_migrations");
-    expect(rows.map((r) => r.version)).toEqual(["001_init", "002_methods", "003_dispatch_approval", "004_whatsapp", "005_vis"]);
+    expect(rows.map((r) => r.version)).toEqual(["001_init", "002_methods", "003_dispatch_approval", "004_whatsapp", "005_vis", "006_cloud_requests"]);
     const ext = await db.query("SELECT 1 FROM pg_extension WHERE extname = 'vector'");
     expect(ext.rows).toHaveLength(1);
   });
@@ -35,7 +35,7 @@ describe("VIS and 재고번호 (PRD §3 D15, Q34)", () => {
       await row("L1", { vehicle_id: "L1", ...lot, auction_result: "won", vis: "NA123456" });
       await row("L2", { vehicle_id: "L2", ...lot, auction_result: "upcoming" });
       await row("L3", { vehicle_id: "L3", ...lot, auction_result: "won", vis: "12가3456" }); // never a plate
-      expect(await migrate(old)).toEqual(["005_vis"]);
+      expect(await migrate(old)).toEqual(["005_vis", "006_cloud_requests"]);
       const { rows } = await old.query<{ vehicle_id: string; vis: string | null; stock_no: string | null }>("SELECT vehicle_id, vis, stock_no FROM crm_lots ORDER BY vehicle_id");
       expect(rows).toEqual([
         { vehicle_id: "L1", vis: "NA123456", stock_no: "NA123456" },

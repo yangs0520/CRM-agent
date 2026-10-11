@@ -62,19 +62,52 @@ function searchOf(d: DispatchRow, ctx: ApprovalContext | null | undefined): Reco
 
 const chips = (xs: readonly string[], cls = ""): string => xs.map((x) => `<span class="chip${cls}">${esc(x)}</span>`).join("");
 
+/** One lot of a dispatch as the approval card's internal table lists it (internal, never sent). */
+export interface ApprovalRow {
+  /** The number of the lot in the customer body (1-based). */
+  no: number;
+  lot_key: string;
+  /** VIS (VIN 10-17, Q34); null without a VIN or when the stored value is no VIS. */
+  vis: string | null;
+  group: PickGroup | null;
+  /** 차종·세대 as the card prints it (nodeTitle); null without a group. */
+  group_title: string | null;
+  /** The group was recomputed by the CRM (no AAA group on the lot). */
+  group_recomputed: boolean;
+  sub_label: string | null;
+  /** Internal cluster names, with the customer label when the owner set one. */
+  clusters: string[];
+  /** "K Car · 1004회 · 2001" (auction house, round, entry); "" when the key tells nothing. */
+  house: string;
+  auction_date: string | null;
+  /** The 9 details on one line (Korean); null without details. */
+  details_line: string | null;
+  judgment: string | null;
+  /** Requested keys the lot's values could not confirm ("미확인: …"). */
+  unknown: string[];
+  /** The other check results. */
+  reasons: string[];
+}
+
+/** The internal rows of one dispatch and the lines above them (search mode, requested spec, missing search). */
+export interface ApprovalRows {
+  mode: SearchMode | null;
+  head: string[];
+  rows: ApprovalRow[];
+}
+
 /**
- * The internal table of one dispatch, one row per lot in the body's numbering: the VIS (the vehicle identifier, Q34;
- * "—" without a VIN), 차종·세대 / 하위군 / cluster names, the auction house, round and entry from the lot key, the
- * auction date, the 9 details and the requested-key results (판정, 미확인), with the requested spec above it in spec mode.
+ * The structured internal table of one dispatch (the admin card and the cloud bridge read the same rows): one row
+ * per lot in the body's numbering, from the stored search of its inquiry and the stored lots.
  */
-export function internalTable(d: DispatchRow, ctx: ApprovalContext | null | undefined): string {
+export function approvalRows(d: DispatchRow, ctx: ApprovalContext | null | undefined): ApprovalRows {
   const search = searchOf(d, ctx);
   const picks = new Map((Array.isArray(search?.lots) ? search.lots : []).map((l) => [String(record(l)?.lot_key ?? ""), record(l)!] as const));
   const request = record(search?.request);
   const spec = SpecQuery.safeParse(request?.spec);
   const mode = typeof search?.mode === "string" ? (search.mode as SearchMode) : null;
   const basis = search?.anything_basis === "preference" || search?.anything_basis === "group" || search?.anything_basis === "random" ? search.anything_basis : null;
-  const rows = list(d.lot_keys).map((key, i) => {
+  const rows = list(d.lot_keys).map((key, i): ApprovalRow => {
     const pick = picks.get(key) ?? null;
     const lot = ctx?.lots.get(key) ?? null;
     const g = record(pick?.group);
@@ -85,19 +118,46 @@ export function internalTable(d: DispatchRow, ctx: ApprovalContext | null | unde
     const place = parseLotKey(key);
     const house = [lotKeyHouse(key) ?? lot?.auction_house, place.round ? `${place.round.replace(/^R(?=\d)/, "")}회` : null, place.entry_no ?? lot?.lot_no].filter(Boolean).join(" · ");
     const reasons = list(pick?.reasons);
-    const unknown = reasons.filter((r) => r.startsWith("미확인"));
-    const clusters = (group?.clusters ?? []).map((c) => `${c.name || `#${c.id}`}${c.customer_label ? ` (고객 표시: ${c.customer_label})` : ""}`);
-    return `<tr><td class="r">${i + 1}</td><td class="nowrap">${vis ? `<code>${esc(vis)}</code>` : "—"}</td><td>${group ? `${esc(nodeTitle(group))}${group.source === "crm-recompute" ? ' <span class="muted">(CRM 재계산)</span>' : ""}` : "—"}</td><td>${esc(group?.sub_label ?? "—")}</td><td>${chips(clusters) || "—"}</td><td class="nowrap">${esc(house || "—")}</td><td class="nowrap">${esc(lot?.auction_date ?? "—")}</td><td>${esc(details ? detailsLine({ details, vehicle: lot, group }, true).join(" · ") : "—")}</td><td>${typeof pick?.judgment === "string" ? chips([`판정 ${pick.judgment}`]) : ""}${chips(unknown, " w")}${chips(reasons.filter((r) => !r.startsWith("미확인")))}</td></tr>`;
+    return {
+      no: i + 1,
+      lot_key: key,
+      vis,
+      group,
+      group_title: group ? nodeTitle(group) : null,
+      group_recomputed: group?.source === "crm-recompute",
+      sub_label: group?.sub_label ?? null,
+      clusters: (group?.clusters ?? []).map((c) => `${c.name || `#${c.id}`}${c.customer_label ? ` (고객 표시: ${c.customer_label})` : ""}`),
+      house,
+      auction_date: lot?.auction_date ?? null,
+      details_line: details ? detailsLine({ details, vehicle: lot, group }, true).join(" · ") : null,
+      judgment: typeof pick?.judgment === "string" ? pick.judgment : null,
+      unknown: reasons.filter((r) => r.startsWith("미확인")),
+      reasons: reasons.filter((r) => !r.startsWith("미확인")),
+    };
   });
   const head = [
     mode ? `검색 방식: ${modeText({ mode, anything_basis: basis })}` : null,
     mode === "spec" && spec.success ? `요청 제원: ${specText(spec.data)}` : null,
     search ? null : "이 발송의 검색 기록이 없어 출품 키와 저장된 차량만 보여 줍니다.",
   ].filter((x): x is string => x !== null);
+  return { mode, head, rows };
+}
+
+/**
+ * The internal table of one dispatch, one row per lot in the body's numbering: the VIS (the vehicle identifier, Q34;
+ * "—" without a VIN), 차종·세대 / 하위군 / cluster names, the auction house, round and entry from the lot key, the
+ * auction date, the 9 details and the requested-key results (판정, 미확인), with the requested spec above it in spec mode.
+ */
+export function internalTable(d: DispatchRow, ctx: ApprovalContext | null | undefined): string {
+  const { mode, head, rows } = approvalRows(d, ctx);
+  const cells = rows.map(
+    (r) =>
+      `<tr><td class="r">${r.no}</td><td class="nowrap">${r.vis ? `<code>${esc(r.vis)}</code>` : "—"}</td><td>${r.group_title !== null ? `${esc(r.group_title)}${r.group_recomputed ? ' <span class="muted">(CRM 재계산)</span>' : ""}` : "—"}</td><td>${esc(r.sub_label ?? "—")}</td><td>${chips(r.clusters) || "—"}</td><td class="nowrap">${esc(r.house || "—")}</td><td class="nowrap">${esc(r.auction_date ?? "—")}</td><td>${esc(r.details_line ?? "—")}</td><td>${r.judgment !== null ? chips([`판정 ${r.judgment}`]) : ""}${chips(r.unknown, " w")}${chips(r.reasons)}</td></tr>`,
+  );
   return `<details class="internal" open><summary>내부 확인 — 고객에게 보내지 않음 (VIS · 차종·세대 · 하위군 · 클러스터 · 경매장·회차·출품번호 · 경매일 · 요청 조건)</summary>
   ${head.map((t) => `<p class="muted">${esc(t)}</p>`).join("\n  ")}
   <div class="table-wrap"><table><thead><tr><th class="r">#</th><th>VIS (차량 식별키)</th><th>차종·세대</th><th>하위군</th><th>클러스터 (내부 이름)</th><th>경매장 · 회차 · 출품번호</th><th>경매일</th><th>차량 제원${mode === "spec" ? " (요청 제원과 비교)" : ""}</th><th>요청 조건 · 판정 · 미확인</th></tr></thead><tbody>
-  ${rows.join("\n  ")}
+  ${cells.join("\n  ")}
   </tbody></table></div>
   <p class="muted"># = 고객 메시지의 번호. VIS = VIN 10~17자리(차량 식별키, VIN 이 없으면 —). 자사 재고(낙찰·매입)만 고객 메시지에 재고번호로 VIS 가 나가고, 경매 전 출품의 VIS 는 나가지 않습니다. 클러스터 이름·경매장·출품번호·경매일·판정은 이 화면에만 있고 고객 메시지에는 들어가지 않습니다.</p>
   </details>`;

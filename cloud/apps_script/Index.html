@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<base target="_top">
+<title>G9 CRM</title>
+<style>
+/* Layout: phone first - sticky header with tabs, one column of cards; wider screens only widen the column. */
+:root {
+  --bg: #eef1f3; --panel: #ffffff; --panel-2: #f5f7f8; --ink: #131b22; --muted: #5b6874; --line: #d8dfe5;
+  --accent: #1d5bb8; --accent-ink: #ffffff;
+  --ok: #13744a; --ok-bg: #def2e7; --warn: #8f5500; --warn-bg: #f8ecd5; --bad: #b0261f; --bad-bg: #f9e2df;
+  --c-inq: #1d5bb8; --c-file: #0e7066; --c-doc: #6a3fb5; --c-fund: #8f5500; --c-other: #4a5864;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #101418; --panel: #182026; --panel-2: #1f2930; --ink: #e3e9ee; --muted: #9aa8b4; --line: #2e3a44;
+    --accent: #6ea4ff; --accent-ink: #0b1220;
+    --ok: #5fd08e; --ok-bg: #12301f; --warn: #f0b860; --warn-bg: #33270f; --bad: #ff8a80; --bad-bg: #3a1714;
+    --c-inq: #6ea4ff; --c-file: #4fc7b8; --c-doc: #b493f0; --c-fund: #f0b860; --c-other: #9aa8b4;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body { background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif; overflow-wrap: anywhere; }
+header { position: sticky; top: 0; z-index: 5; background: var(--panel); border-bottom: 1px solid var(--line); padding: 8px 16px 0; }
+.top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.top h1 { font-size: 17px; margin: 0; }
+.top .sp { flex: 1; }
+.muted { color: var(--muted); font-size: 13px; }
+.notice { color: var(--bad); font-size: 12px; font-weight: 600; }
+nav { display: flex; gap: 4px; margin-top: 6px; overflow-x: auto; }
+nav button { flex: 1; min-width: 0; border: 0; border-bottom: 3px solid transparent; background: none; color: var(--muted); font: inherit; font-weight: 600; padding: 8px 4px; cursor: pointer; white-space: nowrap; }
+nav button[aria-selected="true"] { color: var(--accent); border-bottom-color: var(--accent); }
+.badge { display: inline-block; min-width: 20px; padding: 0 6px; border-radius: 10px; background: var(--bad); color: #fff; font-size: 12px; text-align: center; }
+.badge:empty { display: none; }
+main { max-width: 860px; margin: 0 auto; padding: 12px 16px 24px; }
+footer { max-width: 860px; margin: 0 auto; padding: 8px 16px 24px; color: var(--muted); font-size: 12px; }
+footer .notice { display: block; }
+button.btn { font: inherit; border: 1px solid var(--line); background: var(--panel-2); color: var(--ink); border-radius: 8px; padding: 8px 14px; cursor: pointer; }
+button.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+button.btn.danger { color: var(--bad); border-color: var(--bad); }
+button.btn[aria-pressed="true"] { outline: 2px solid var(--accent); }
+button.btn:disabled { opacity: .5; cursor: default; }
+button.small { padding: 4px 10px; font-size: 13px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin: 0 0 12px; }
+.card h3 { margin: 0 0 4px; font-size: 16px; }
+.label { font-size: 12px; font-weight: 600; color: var(--muted); margin: 10px 0 4px; }
+.box { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; }
+.box.send { border-left: 4px solid var(--accent); }
+.internal { border: 1px dashed var(--line); border-radius: 8px; padding: 6px 8px; margin-top: 10px; }
+.internal summary { cursor: pointer; font-weight: 600; font-size: 13px; }
+.item { border-top: 1px solid var(--line); padding: 6px 0; }
+.item:first-of-type { border-top: 0; }
+.item dl { display: grid; grid-template-columns: minmax(84px, 34%) 1fr; gap: 2px 8px; margin: 0; font-size: 13px; }
+.item dt { color: var(--muted); }
+.item dd { margin: 0; }
+.w { color: var(--warn); font-weight: 600; }
+textarea, input[type=text] { width: 100%; font: inherit; color: var(--ink); background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+textarea { min-height: 54px; resize: vertical; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
+.status { font-size: 13px; padding: 4px 8px; border-radius: 6px; margin-top: 8px; }
+.status.wait { background: var(--warn-bg); color: var(--warn); }
+.status.ok { background: var(--ok-bg); color: var(--ok); }
+.status.fail { background: var(--bad-bg); color: var(--bad); }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 8px; }
+.chip { font: inherit; font-size: 13px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 16px; padding: 4px 10px; cursor: pointer; }
+.chip[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.chip .n { font-weight: 700; margin-left: 4px; }
+.lab { display: inline-block; font-size: 12px; border-radius: 10px; padding: 0 7px; margin: 1px 3px 1px 0; border: 1px solid currentColor; }
+.g-inquiry { color: var(--c-inq); } .g-demand_file { color: var(--c-file); } .g-demand_document { color: var(--c-doc); } .g-transfer_fund { color: var(--c-fund); } .g-other { color: var(--c-other); }
+.st { display: inline-block; font-size: 12px; border-radius: 6px; padding: 0 6px; }
+.st.open { background: var(--bad-bg); color: var(--bad); } .st.doing { background: var(--warn-bg); color: var(--warn); } .st.done { background: var(--ok-bg); color: var(--ok); }
+ul.list { list-style: none; margin: 0; padding: 0; }
+li.msg { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin: 0 0 8px; }
+li.msg > .head { padding: 8px 10px; cursor: pointer; }
+li.msg > .head:focus-visible { outline: 2px solid var(--accent); }
+li.msg .line1 { display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; font-size: 13px; }
+li.msg .who { font-weight: 600; font-size: 14px; }
+li.msg .detail { border-top: 1px solid var(--line); padding: 8px 10px 10px; }
+.dir { font-size: 12px; color: var(--muted); }
+fieldset { border: 1px solid var(--line); border-radius: 8px; margin: 8px 0 0; padding: 4px 8px 8px; }
+legend { font-size: 12px; color: var(--muted); padding: 0 4px; }
+fieldset label { display: inline-flex; align-items: center; gap: 4px; margin: 4px 10px 0 0; font-size: 14px; }
+dl.sum { display: grid; grid-template-columns: minmax(110px, 42%) 1fr; gap: 4px 10px; margin: 0; }
+dl.sum dt { color: var(--muted); }
+dl.sum dd { margin: 0; font-weight: 600; }
+.err { background: var(--bad-bg); color: var(--bad); border-radius: 8px; padding: 8px 10px; margin: 0 0 12px; white-space: pre-wrap; }
+.empty { color: var(--muted); text-align: center; padding: 24px 8px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="top">
+    <h1>G9 CRM</h1>
+    <span class="muted" id="updated">불러오는 중…</span>
+    <span class="sp"></span>
+    <button type="button" class="btn small" id="refresh">새로고침</button>
+  </div>
+  <div class="notice">내부 매입 검토용 — 외부 공유 금지</div>
+  <nav role="tablist">
+    <button type="button" role="tab" data-tab="approvals" aria-selected="true">발송 승인 <span class="badge" id="nApprovals"></span></button>
+    <button type="button" role="tab" data-tab="messages" aria-selected="false">메시지 로그 <span class="badge" id="nOpen"></span></button>
+    <button type="button" role="tab" data-tab="summary" aria-selected="false">요약</button>
+  </nav>
+</header>
+<main>
+  <div class="err" id="err" hidden></div>
+  <section id="tab-approvals" role="tabpanel"></section>
+  <section id="tab-messages" role="tabpanel" hidden></section>
+  <section id="tab-summary" role="tabpanel" hidden></section>
+</main>
+<footer>
+  <span class="notice">내부 매입 검토용 — 외부 공유 금지</span>
+  <span id="ver"></span>
+</footer>
+<script>
+(function () {
+  'use strict';
+  /* Every value from the bucket is put on the page with textContent / text nodes only - never as HTML. */
+  var POLL_MS = Number(window.G9_POLL_MS) || 5000;        // request result check while a request waits for the VM
+  var REFRESH_MS = Number(window.G9_REFRESH_MS) || 30000; // state refresh
+  var PAGE = 200;
+  var NOTE_MAX = 200;   // Code.gs MAX_NOTE_CHARS = the VM's limit
+  var GROUPS = [['inquiry', '문의'], ['demand_file', '파일 요청'], ['demand_document', '서류 요청'], ['transfer_fund', '송금'], ['other', '기타']];
+  var PREFIX_GROUP = { inquiry: 'inquiry', file: 'demand_file', doc: 'demand_document', fund: 'transfer_fund', other: 'other' };
+  // packages/agent/src/messages/taxonomy.ts LABEL_DISPLAY (head · detail)
+  var LABELS = [
+    ['inquiry.stock', '문의 · 재고'], ['inquiry.price', '문의 · 가격'], ['file.photo', '파일 · 사진'], ['file.video', '파일 · 영상'],
+    ['doc.contract', '서류 · 계약서'], ['doc.registration', '서류 · 자동차등록증'], ['doc.deregistration', '서류 · 말소증'],
+    ['doc.export_declaration', '서류 · 수출신고필증'], ['fund.transfer', '송금'], ['other.greeting', '기타 · 인사'],
+    ['other.thanks', '기타 · 감사'], ['other.opt_out', '기타 · 수신 거부'], ['other.unknown', '기타 · 미분류']];
+  var LABEL_NAME = {}; LABELS.forEach(function (l) { LABEL_NAME[l[0]] = l[1]; });
+  var STATES = [['open', '미처리'], ['doing', '처리 중'], ['done', '완료']];
+  var STATE_NAME = { open: '미처리', doing: '처리 중', done: '완료' };
+  var DIRECTION = { in: '수신', out: '발신', echo: '휴대폰 앱' };
+  var ORIGIN = { history: '이력', import: '가져온 대화' };
+  var SOURCE = { rules: '규칙', learned: '학습 모델', 'claude-session': 'Claude 세션', claude: 'Claude', manual: '직원' };
+  var KIND_NAME = { text: '텍스트', image: '사진', video: '영상', document: '문서', audio: '음성', sticker: '스티커', location: '위치', contacts: '연락처' };
+  // Approval card rows (packages/agent/src/cloud/bridge.ts CloudApprovalItem); keys not listed here are shown under their own name.
+  var ITEM_HANDLED = { no: 1, n: 1, group: 1, group_title: 1, sub_label: 1, currency: 1, internal_price_basis: 1 };
+  var ITEM_ROWS = [['vis', 'VIS (차량 식별키)'], ['group', '차종·세대 › 하위군'], ['clusters', '클러스터 (내부 이름)'], ['house', '경매장 · 회차 · 출품번호'],
+    ['auction_date', '경매일'], ['details', '차량 제원'], ['offer_price', '제시가 (고객 메시지)'], ['internal_price', '내부 가격'],
+    ['judgment', '판정'], ['checks', '요청 조건'], ['unknown', '미확인']];
+  var REQ_DONE = { DISPATCH_APPROVE: '승인했습니다', DISPATCH_REJECT: '반려했습니다', MESSAGE_RELABEL: '분류를 저장했습니다', MESSAGE_STATE: '처리 상태를 바꿨습니다' };
+
+  var S = { summary: null, messages: null, approvals: null, files: {}, account: '', gs: '', bucket: '', at: null, have: {} };
+  var UI = { tab: 'approvals', cat: '', st: '', open: null, limit: PAGE, notes: {}, picks: {}, req: {} };
+  var pollTimer = null, loading = false, again = false;
+
+  /* ── helpers ── */
+  function $(id) { return document.getElementById(id); }
+  function h(tag, props, kids) {
+    var el = document.createElement(tag);
+    if (props) Object.keys(props).forEach(function (k) {
+      var v = props[k];
+      if (v == null || v === false) return;
+      if (k === 'text') el.textContent = String(v);
+      else if (k === 'class') el.className = v;
+      else if (k.slice(0, 2) === 'on') el.addEventListener(k.slice(2), v);
+      else if (k === 'value') el.value = v;
+      else if (k === 'checked' || k === 'disabled' || k === 'hidden') el[k] = !!v;
+      else el.setAttribute(k, v === true ? '' : String(v));
+    });
+    (kids || []).forEach(function (c) { if (c == null || c === false) return; el.appendChild(typeof c === 'object' ? c : document.createTextNode(String(c))); });
+    return el;
+  }
+  function clear(el) { while (el.firstChild) el.removeChild(el.firstChild); return el; }
+  function str(v) { return v == null ? '' : String(v); }
+  var KST = (function () { try { return new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }); } catch (e) { return null; } })();
+  function kst(iso, full) {
+    var d = new Date(str(iso)); if (!iso || isNaN(d.getTime())) return '—';
+    if (!KST) return d.toISOString().slice(0, 16).replace('T', ' ');
+    var p = {}; KST.formatToParts(d).forEach(function (x) { p[x.type] = x.value; });
+    return (full ? p.year + '-' : '') + p.month + '-' + p.day + ' ' + p.hour + ':' + p.minute;
+  }
+  function who(c) {
+    c = c || {};
+    var name = str(c.name).trim() || '이름 없음';
+    return name + (c.phone_last4 ? ' …' + str(c.phone_last4) : '');
+  }
+  function groupOf(label) { return PREFIX_GROUP[str(label).split('.')[0]] || 'other'; }
+  function labelChip(l) {
+    var code = str(l && l.label != null ? l.label : l);
+    var title = l && l.source ? (SOURCE[l.source] || str(l.source)) + (l.confidence != null ? ' · ' + Math.round(Number(l.confidence) * 100) + '%' : '') : null;
+    return h('span', { class: 'lab g-' + groupOf(code), title: title, text: LABEL_NAME[code] || code });
+  }
+  function stateChip(s) { return h('span', { class: 'st ' + (STATE_NAME[s] ? s : ''), text: STATE_NAME[s] || str(s) || '—' }); }
+  function fmtValue(v) {
+    if (v == null || v === '') return '—';
+    if (typeof v === 'number') return v.toLocaleString('ko-KR');
+    if (Array.isArray(v)) return v.length ? v.map(fmtValue).join(' · ') : '—';
+    if (typeof v === 'object') return Object.keys(v).map(function (k) { return k + ': ' + fmtValue(v[k]); }).join(' · ');
+    return String(v);
+  }
+  function itemValue(it, k) {
+    var v = it[k];
+    if (k === 'group') return v || [it.group_title, it.sub_label].filter(Boolean).join(' › ') || '—';
+    if (k === 'offer_price') return typeof v === 'number' ? v.toLocaleString('ko-KR') + ' ' + str(it.currency || '') : fmtValue(v);
+    if (k === 'internal_price') return typeof v === 'number' ? v.toLocaleString('ko-KR') + '원' + (it.internal_price_basis ? ' (' + str(it.internal_price_basis) + ')' : '') : fmtValue(v);
+    return fmtValue(v);
+  }
+  function showError(msg) { var e = $('err'); if (!msg) { e.hidden = true; e.textContent = ''; return; } e.hidden = false; e.textContent = msg; }
+  function call(fn) {
+    var args = Array.prototype.slice.call(arguments, 1);
+    return new Promise(function (resolve, reject) {
+      var r = google.script.run.withSuccessHandler(resolve).withFailureHandler(function (e) { reject(e); });
+      r[fn].apply(r, args);
+    });
+  }
+  function errText(e) { return str(e && e.message ? e.message : e) || '오류'; }
+
+  /* ── requests to the VM ── */
+  function reqBox(key) {
+    var r = UI.req[key]; if (!r) return null;
+    if (r.status === 'send') return h('div', { class: 'status wait', text: '요청 보내는 중…' });
+    if (r.status === 'wait') return h('div', { class: 'status wait', text: 'VM 처리 대기 — ' + (r.label || '') + ' (5초마다 확인)' });
+    if (r.status === 'ok') return h('div', { class: 'status ok', text: (REQ_DONE[r.kind] || '처리했습니다') + ' — 다음 갱신 때 반영됩니다' });
+    return h('div', { class: 'status fail', text: '실패: ' + (r.error || '알 수 없는 오류') });
+  }
+  function busy(key) { var r = UI.req[key]; return !!r && (r.status === 'send' || r.status === 'wait'); }
+  function send(key, req, label) {
+    if (busy(key)) return;
+    UI.req[key] = { status: 'send', kind: req.kind, label: label };
+    renderFor(key);
+    call('submitRequest', req).then(function (id) {
+      UI.req[key] = { status: 'wait', id: String(id), kind: req.kind, label: label };
+      renderFor(key); startPolling();
+    }, function (e) {
+      UI.req[key] = { status: 'fail', kind: req.kind, error: errText(e) };
+      renderFor(key);
+    });
+  }
+  function renderFor(key) { if (key.charAt(0) === 'd') renderApprovals(); else renderMessages(); }
+  function startPolling() { if (!pollTimer) pollTimer = setInterval(poll, POLL_MS); }
+  function poll() {
+    var keys = Object.keys(UI.req).filter(function (k) { return UI.req[k].status === 'wait'; });
+    if (!keys.length) { clearInterval(pollTimer); pollTimer = null; return; }
+    keys.forEach(function (k) {
+      var r = UI.req[k];
+      call('requestResult', r.id).then(function (res) {
+        if (!res || UI.req[k] !== r) return;
+        UI.req[k] = res.ok ? { status: 'ok', kind: r.kind } : { status: 'fail', kind: r.kind, error: str(res.error) || 'VM 이 처리하지 못했습니다' };
+        renderFor(k);
+        refresh();
+      }, function () { /* try again next tick */ });
+    });
+  }
+
+  /* ── 발송 승인 ── */
+  function itemsBox(p) {
+    var items = Array.isArray(p.items) ? p.items : [], notes = Array.isArray(p.notes) ? p.notes : [];
+    if (!items.length && !notes.length) return null;
+    return h('details', { class: 'internal', open: true }, [
+      h('summary', { text: '내부 확인 — 고객에게 보내지 않음' }),
+      notes.length ? h('div', { class: 'muted' }, notes.map(function (n) { return h('div', { text: str(n) }); })) : null,
+      h('div', null, items.map(function (it, i) {
+        it = it && typeof it === 'object' ? it : { details: it };
+        var known = {}; ITEM_ROWS.forEach(function (r) { known[r[0]] = r[1]; });
+        var keys = ITEM_ROWS.map(function (r) { return r[0]; }).filter(function (k) { return k in it || (k === 'group' && (it.group_title || it.sub_label)); })
+          .concat(Object.keys(it).filter(function (k) { return !(k in known) && !ITEM_HANDLED[k]; }));
+        var rows = [];
+        keys.forEach(function (k) {
+          var v = itemValue(it, k);
+          if (v === '—' && (k === 'checks' || k === 'unknown' || k === 'judgment')) return;
+          rows.push(h('dt', { text: known[k] || k }), h('dd', { class: k === 'unknown' ? 'w' : null, text: v }));
+        });
+        var no = it.no != null ? it.no : it.n != null ? it.n : i + 1;
+        return h('div', { class: 'item' }, [h('div', { class: 'label', text: '#' + str(no) }), h('dl', null, rows)]);
+      }))
+    ]);
+  }
+  function approvalCard(p) {
+    var id = str(p.dispatch_id), key = 'd:' + id, c = p.customer || {};
+    var note = h('textarea', { maxlength: String(NOTE_MAX), placeholder: '메모 (선택, ' + NOTE_MAX + '자까지)', 'aria-label': '메모', value: UI.notes[id] || '',
+      oninput: function (e) { UI.notes[id] = e.target.value; } });
+    var dis = busy(key) || (UI.req[key] && UI.req[key].status === 'ok');
+    function act(kind, label) { return function () { send(key, { kind: kind, dispatch_id: id, note: (UI.notes[id] || '').trim() }, label); }; }
+    return h('article', { class: 'card', 'data-dispatch': id }, [
+      h('h3', { text: who(c) }),
+      h('div', { class: 'muted', text: [c.lang ? '언어 ' + str(c.lang) : '', c.channel ? str(c.channel) : '', Number(p.recipients) > 1 ? '받는 사람 ' + Number(p.recipients) + '명' : '', '요청 ' + kst(p.created_at)].filter(Boolean).join(' · ') }),
+      p.subject ? h('div', { class: 'muted', text: str(p.subject) }) : null,
+      h('div', { class: 'label', text: '고객 문의 (개인정보를 지운 사본)' }),
+      h('div', { class: 'box', text: str(p.inquiry_text_redacted) || '—' }),
+      h('div', { class: 'label', text: '고객에게 보낼 메시지 — 승인하면 이 내용 그대로' }),
+      h('div', { class: 'box send', 'data-body': '', text: str(p.body) }),
+      itemsBox(p),
+      h('div', { class: 'label', text: '메모' }), note,
+      h('div', { class: 'row' }, [
+        h('button', { type: 'button', class: 'btn primary', 'data-act': 'approve', disabled: dis, onclick: act('DISPATCH_APPROVE', '승인') , text: '승인' }),
+        h('button', { type: 'button', class: 'btn danger', 'data-act': 'reject', disabled: dis, onclick: act('DISPATCH_REJECT', '반려'), text: '반려' })
+      ]),
+      reqBox(key)
+    ]);
+  }
+  function renderApprovals() {
+    var box = clear($('tab-approvals')), a = S.approvals;
+    var pending = a && Array.isArray(a.pending) ? a.pending.slice() : [];
+    $('nApprovals').textContent = pending.length ? String(pending.length) : '';
+    if (!a) { box.appendChild(h('div', { class: 'empty', text: S.files.approvals === null ? 'VM 이 아직 승인 파일을 올리지 않았습니다 (state/approvals.json).' : '불러오는 중…' })); return; }
+    box.appendChild(h('p', { class: 'muted', text: '승인하면 VM 이 발송 대기열에 넣습니다. 실제 발송은 VM 설정(WA_SEND_ENABLED)을 따릅니다.' }));
+    if (!pending.length) box.appendChild(h('div', { class: 'empty', text: '승인을 기다리는 발송이 없습니다.' }));
+    pending.sort(function (x, y) { return str(x.created_at) < str(y.created_at) ? -1 : 1; }).forEach(function (p) { box.appendChild(approvalCard(p)); });
+    var dec = Array.isArray(a.recent_decided) ? a.recent_decided : [];
+    if (dec.length) {
+      box.appendChild(h('h3', { text: '최근 결정' }));
+      box.appendChild(h('ul', { class: 'list' }, dec.map(function (d) {
+        return h('li', { class: 'card' }, [
+          h('span', { class: 'st ' + (d.status === 'approved' || d.status === 'sent' ? 'done' : 'open'), text: { approved: '승인', rejected: '반려', sent: '발송됨', expired: '만료' }[d.status] || str(d.status) }),
+          ' ', h('span', { class: 'muted', text: kst(d.decided_at) + ' · ' + str(d.decided_by) + ' · ' + str(d.dispatch_id).slice(0, 12) })
+        ]);
+      })));
+    }
+  }
+
+  /* ── 메시지 로그 ── */
+  function msgList() { var m = S.messages; return m && Array.isArray(m.messages) ? m.messages : []; }
+  function msgGroups(m) { var g = {}; (m.labels || []).forEach(function (l) { g[groupOf(l && l.label)] = true; }); return g; }
+  function msgItem(m) {
+    var id = str(m.message_id), open = UI.open === id;
+    var head = h('div', { class: 'head', role: 'button', tabindex: '0', 'aria-expanded': open ? 'true' : 'false',
+      onclick: function () { UI.open = open ? null : id; renderMessages(); },
+      onkeydown: function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); UI.open = open ? null : id; renderMessages(); } } }, [
+      h('div', { class: 'line1' }, [
+        h('span', { class: 'muted', text: kst(m.at) }),
+        h('span', { class: 'dir', text: (DIRECTION[m.direction] || str(m.direction)) + (ORIGIN[m.source] ? ' · ' + ORIGIN[m.source] : '') }),
+        h('span', { class: 'who', text: who(m.customer) }),
+        stateChip(m.state)
+      ]),
+      h('div', null, (m.labels || []).length ? m.labels.map(labelChip) : [h('span', { class: 'muted', text: '분류 없음' })])
+    ]);
+    return h('li', { class: 'msg', 'data-message': id }, [head, open ? msgDetail(m) : null]);
+  }
+  /*
+   * The ticked labels of an open message. They start from the exported labels and are rebuilt whenever the exported
+   * set changes (a saved relabel arriving with the next messages.json, or a change made on the admin screen), so a
+   * later save never sends an old set back.
+   */
+  function picksFor(m) {
+    var id = str(m.message_id);
+    var labels = (m.labels || []).map(function (l) { return str(l && l.label); }).filter(function (l) { return LABEL_NAME[l]; });
+    var base = labels.slice().sort().join(',');
+    var p = UI.picks[id];
+    if (!p || p.base !== base) p = UI.picks[id] = { base: base, pick: labels };
+    return p.pick;
+  }
+  function msgDetail(m) {
+    var id = str(m.message_id), c = m.customer || {};
+    var customerMessage = m.direction === 'in';   // only customer messages are classified (the VM refuses the others)
+    var pick = customerMessage ? picksFor(m) : [];
+    var noteKey = 'm:' + id;
+    var note = h('input', { type: 'text', maxlength: String(NOTE_MAX), placeholder: '메모 (선택, ' + NOTE_MAX + '자까지)', 'aria-label': '메모', value: UI.notes[noteKey] || '',
+      oninput: function (e) { UI.notes[noteKey] = e.target.value; } });
+    var stKey = 'm:' + id + ':state', lbKey = 'm:' + id + ':labels';
+    var sets = GROUPS.map(function (g) {
+      return h('fieldset', null, [h('legend', { text: g[1] })].concat(LABELS.filter(function (l) { return groupOf(l[0]) === g[0]; }).map(function (l) {
+        return h('label', null, [h('input', { type: 'checkbox', value: l[0], checked: pick.indexOf(l[0]) >= 0, onchange: function (e) {
+          var i = pick.indexOf(l[0]); if (e.target.checked && i < 0) pick.push(l[0]); if (!e.target.checked && i >= 0) pick.splice(i, 1);
+        } }), l[1].replace(/^[^·]+· /, '')]);
+      })));
+    });
+    return h('div', { class: 'detail' }, [
+      h('div', { class: 'muted', text: [c.country ? '나라 ' + str(c.country) : '', c.lang ? '언어 ' + str(c.lang) : '', KIND_NAME[m.kind] || str(m.kind), kst(m.at, true)].filter(Boolean).join(' · ') }),
+      h('div', { class: 'label', text: '메시지 (개인정보를 지운 사본)' }),
+      h('div', { class: 'box', text: str(m.text_redacted) || '(텍스트 없음)' }),
+      h('div', { class: 'label', text: '처리 상태' }),
+      h('div', { class: 'row' }, STATES.map(function (s) {
+        return h('button', { type: 'button', class: 'btn small', 'data-state': s[0], 'aria-pressed': m.state === s[0] ? 'true' : 'false', disabled: busy(stKey),
+          onclick: function () { send(stKey, { kind: 'MESSAGE_STATE', message_id: id, state: s[0], note: (UI.notes[noteKey] || '').trim() }, s[1]); }, text: s[1] });
+      })),
+      reqBox(stKey),
+      h('div', { class: 'row' }, [note]),
+      customerMessage ? h('div', { class: 'label', text: '분류 고치기' }) : h('div', { class: 'muted', text: '분류는 고객이 보낸 메시지에만 있습니다.' }),
+      customerMessage ? h('div', null, sets) : null,
+      customerMessage ? h('div', { class: 'row' }, [h('button', { type: 'button', class: 'btn primary small', 'data-act': 'relabel', disabled: busy(lbKey), text: '분류 저장', onclick: function () {
+        if (!pick.length) { UI.req[lbKey] = { status: 'fail', error: '분류를 하나 이상 고르세요' }; renderMessages(); return; }
+        send(lbKey, { kind: 'MESSAGE_RELABEL', message_id: id, labels: pick.slice(), note: (UI.notes[noteKey] || '').trim() }, '분류 저장');
+      } })]) : null,
+      customerMessage ? reqBox(lbKey) : null
+    ]);
+  }
+  function renderMessages() {
+    var box = clear($('tab-messages')), all = msgList();
+    var openCount = all.filter(function (m) { return m.state === 'open' && m.direction === 'in'; }).length;
+    $('nOpen').textContent = openCount ? String(openCount) : '';
+    if (!S.messages) { box.appendChild(h('div', { class: 'empty', text: S.files.messages === null ? 'VM 이 아직 메시지 파일을 올리지 않았습니다 (state/messages.json).' : '불러오는 중…' })); return; }
+    var byState = UI.st ? all.filter(function (m) { return m.state === UI.st; }) : all;
+    var counts = {}; GROUPS.forEach(function (g) { counts[g[0]] = 0; });
+    byState.forEach(function (m) { var g = msgGroups(m); Object.keys(g).forEach(function (k) { counts[k]++; }); });
+    function chip(active, text, n, fn, attr) { var b = h('button', { type: 'button', class: 'chip', 'aria-pressed': active ? 'true' : 'false', onclick: fn }, [text, n != null ? h('span', { class: 'n', text: String(n) }) : null]); if (attr) b.setAttribute(attr[0], attr[1]); return b; }
+    box.appendChild(h('div', { class: 'chips', 'aria-label': '분류' }, [chip(!UI.cat, '전체', byState.length, function () { UI.cat = ''; UI.limit = PAGE; renderMessages(); }, ['data-cat', ''])]
+      .concat(GROUPS.map(function (g) { return chip(UI.cat === g[0], g[1], counts[g[0]], function () { UI.cat = g[0]; UI.limit = PAGE; renderMessages(); }, ['data-cat', g[0]]); }))));
+    box.appendChild(h('div', { class: 'chips', 'aria-label': '처리 상태' }, [chip(!UI.st, '모든 상태', null, function () { UI.st = ''; UI.limit = PAGE; renderMessages(); }, ['data-st', ''])]
+      .concat(STATES.map(function (s) { return chip(UI.st === s[0], s[1], null, function () { UI.st = s[0]; UI.limit = PAGE; renderMessages(); }, ['data-st', s[0]]); }))));
+    var list = (UI.cat ? byState.filter(function (m) { return msgGroups(m)[UI.cat]; }) : byState.slice())
+      .sort(function (x, y) { return str(x.at) < str(y.at) ? 1 : str(x.at) > str(y.at) ? -1 : 0; });
+    box.appendChild(h('p', { class: 'muted', text: '최근 ' + (Number(S.messages.days) || 14) + '일 · ' + list.length + '건 · 시각은 한국 시간 · 메시지는 개인정보를 지운 사본' }));
+    if (!list.length) { box.appendChild(h('div', { class: 'empty', text: '해당하는 메시지가 없습니다.' })); return; }
+    box.appendChild(h('ul', { class: 'list', id: 'msgList' }, list.slice(0, UI.limit).map(msgItem)));
+    if (list.length > UI.limit) box.appendChild(h('div', { class: 'row' }, [h('button', { type: 'button', class: 'btn', text: '더 보기 (' + (list.length - UI.limit) + '건 남음)', onclick: function () { UI.limit += PAGE; renderMessages(); } })]));
+  }
+
+  /* ── 요약 ── */
+  function renderSummary() {
+    var box = clear($('tab-summary')), s = S.summary, c = (s && s.counts) || {}, cat = c.by_category || {};
+    var rows = [];
+    function row(k, v) { rows.push(h('dt', { text: k }), h('dd', { text: v == null || v === '' ? '—' : String(v) })); }
+    row('발송 승인 대기', c.pending_approvals);
+    row('오늘 메시지', c.messages_today);
+    row('미처리', c.unprocessed);
+    GROUPS.forEach(function (g) { row('미처리 · ' + g[1], cat[g[0]]); });
+    box.appendChild(h('div', { class: 'card' }, [h('h3', { text: '현황' }), s ? h('dl', { class: 'sum' }, rows) : h('div', { class: 'empty', text: 'VM 이 아직 요약 파일을 올리지 않았습니다 (state/summary.json).' })]));
+    var frows = [];
+    [['summary', '요약'], ['messages', '메시지 로그'], ['approvals', '발송 승인']].forEach(function (f) {
+      var doc = S[f[0]], meta = S.files[f[0]];
+      frows.push(h('dt', { text: f[1] }), h('dd', { text: doc ? '만든 시각 ' + kst(doc.generated_at, true) + (meta && meta.updated ? ' · 올린 시각 ' + kst(meta.updated, true) : '') : '없음' }));
+    });
+    box.appendChild(h('div', { class: 'card' }, [h('h3', { text: '상태 파일 (VM 이 내용이 바뀔 때만 올림)' }), h('dl', { class: 'sum' }, frows)]));
+    var v = [];
+    function vrow(k, val) { v.push(h('dt', { text: k }), h('dd', { text: val || '—' })); }
+    vrow('CRM 키트', s && s.kit_version);
+    vrow('앱 스크립트', S.gs);
+    vrow('버킷', S.bucket);
+    vrow('계정', S.account);
+    vrow('마지막 갱신', S.at ? kst(S.at.toISOString(), true) : '');
+    box.appendChild(h('div', { class: 'card' }, [h('h3', { text: '버전' }), h('dl', { class: 'sum' }, v)]));
+  }
+
+  function renderAll() {
+    renderApprovals(); renderMessages(); renderSummary();
+    $('ver').textContent = '앱 ' + (S.gs || '—') + (S.summary && S.summary.kit_version ? ' · 키트 ' + S.summary.kit_version : '');
+  }
+
+  function setTab(t) {
+    UI.tab = t;
+    Array.prototype.forEach.call(document.querySelectorAll('nav button'), function (b) { b.setAttribute('aria-selected', b.getAttribute('data-tab') === t ? 'true' : 'false'); });
+    ['approvals', 'messages', 'summary'].forEach(function (k) { $('tab-' + k).hidden = k !== t; });
+  }
+
+  function refresh() {
+    if (loading) { again = true; return; }
+    loading = true; again = false;
+    call('getState', S.have).then(function (st) {
+      loading = false; showError('');
+      var changed = {};
+      ['summary', 'messages', 'approvals'].forEach(function (k) {
+        var meta = st.files ? st.files[k] : null;
+        if ((st.unchanged || []).indexOf(k) >= 0) return;
+        changed[k] = true;
+        S[k] = st[k] || null;
+        S.have[k] = meta && st[k] ? meta.generation : '';
+      });
+      S.files = st.files || {}; S.account = str(st.account); S.gs = str(st.gs_version); S.bucket = str(st.bucket); S.at = new Date();
+      var errs = st.errors ? Object.keys(st.errors).map(function (k) { return k + ': ' + st.errors[k]; }) : [];
+      if (errs.length) showError('상태 파일 오류 — ' + errs.join(' / '));
+      if (changed.approvals) renderApprovals();
+      if (changed.messages) renderMessages();
+      renderSummary();
+      if (changed.summary) $('ver').textContent = '앱 ' + (S.gs || '—') + (S.summary && S.summary.kit_version ? ' · 키트 ' + S.summary.kit_version : '');
+      $('updated').textContent = '갱신 ' + kst(S.at.toISOString()) + (S.account ? ' · ' + S.account : '');
+      if (again) refresh();
+    }, function (e) {
+      loading = false;
+      showError('불러오지 못했습니다 — ' + errText(e));
+      $('updated').textContent = '갱신 실패';
+    });
+  }
+
+  Array.prototype.forEach.call(document.querySelectorAll('nav button'), function (b) { b.addEventListener('click', function () { setTab(b.getAttribute('data-tab')); }); });
+  $('refresh').addEventListener('click', refresh);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) refresh(); });
+  setInterval(function () { if (!document.hidden) refresh(); }, REFRESH_MS);
+  renderAll();
+  refresh();
+})();
+</script>
+</body>
+</html>

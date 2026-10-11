@@ -1,0 +1,376 @@
+# G9 CRM 클라우드 — 설치 · 운영 안내 (키트 v0.4.0)
+
+내부 매입 검토용 — 외부 공유 금지.
+
+요청(2026-10-11): ① GCP 에 VM 인스턴스 만들기 ② Apps Script URL 만들기. 답: VM 은 **CRM VM + MQ VM 둘 다**, Apps Script 는 **CRM 화면**(휴대폰 · PC 에서 메시지 로그와 발송 승인). 근거와 결정 표: `PRD.md` §3 D16.
+
+이 키트는 사용자가 직접 실행합니다. 키트를 만든 세션은 GCP 자격 증명이 없어 아무것도 만들지 않았고, Apps Script 도 배포하지 않았습니다. 웹 앱 URL 은 아래 4장대로 배포하면 나옵니다.
+
+| 반영 | 내용 |
+| --- | --- |
+| ① VM 인스턴스 | `bootstrap.sh` 한 번으로 서비스 계정 2개 · 버킷 · Cloud NAT · 방화벽 · VM 2대(`g9-crm` · `g9-mq`)를 만들고 설치까지 합니다 |
+| ② Apps Script URL | `cloud/apps_script/` 의 파일 3개를 script.google.com 에 붙여넣고 웹 앱으로 배포 → `…/exec` 주소 |
+
+---
+
+## 1. 만들어지는 것
+
+```
+[휴대폰 · PC] ─ Apps Script 웹 앱 (나만 열림) ─┐  읽기: state/*.json   쓰기: requests/<id>.json
+                                              ▼
+                           gs://g9-crm-data-<프로젝트>  (CRM 전용 버킷 · 비공개 · 서울)
+                                              ▲  30초마다: 요청 처리 → requests/<id>.done.json, 상태 파일 올리기
+  ┌──────────────── default VPC · asia-northeast3-a · 외부 IP 없음 ────────────────┐
+  │ g9-crm (e2-medium)                                    g9-mq (e2-small)         │
+  │  PostgreSQL 16 + pgvector (localhost)                  RabbitMQ (TLS 5671 만)  │
+  │  g9-crm-sync   버킷 ↔ DB (crm cloud-sync)              vhost /vector · /crm    │
+  │  g9-crm-admin  관리 화면 127.0.0.1:8765 ── IAP SSH 터널로만                    │
+  │  g9-crm-wa-*   WhatsApp 웹훅 · 수신 (자격 증명을 넣을 때 켬)                   │
+  │                         └──────── amqps 5671 (같은 서브넷만) ────────┘          │
+  │ g9-collector (AUTO AUCTION ANALYSIS, 이미 있음 — 건드리지 않음)                │
+  └──── 나가는 연결: Cloud NAT g9-nat (apt · nodejs.org · Claude API · Meta) ──────┘
+```
+
+| 종류 | 이름 | 설정 |
+| --- | --- | --- |
+| API | compute · storage · iam · logging · monitoring · iap | 이미 켜져 있으면 그대로 |
+| 서비스 계정 | `g9-crm-vm@<프로젝트>.iam.gserviceaccount.com` | 프로젝트: `roles/logging.logWriter` · `roles/monitoring.metricWriter`. CRM 버킷에만 `roles/storage.objectAdmin`. 기본 Compute 계정은 쓰지 않음 |
+| 서비스 계정 | `g9-mq-vm@<프로젝트>.iam.gserviceaccount.com` | `roles/logging.logWriter` · `roles/monitoring.metricWriter` 만 |
+| 버킷 | `gs://g9-crm-data-<프로젝트>` (`BUCKET=` 로 바꿈) | 서울(asia-northeast3) · 균일 버킷 수준 접근 · 공개 접근 방지 · 소프트 삭제 끔 · `requests/` 30일 뒤 삭제. 경매 데이터 버킷 `g9-g9auto-data` 와 따로 — 고객 데이터가 경매 데이터와 섞이지 않음 |
+| 버킷 권한 | (실행할 때마다 이 목록으로 되돌림) | `g9-crm-vm` = `roles/storage.objectAdmin` · 승인자 계정 = `roles/storage.objectUser` · 프로젝트 소유자 = 관리(`legacyBucketOwner` · `legacyObjectOwner`). 기본 정책의 프로젝트 **편집자 · 뷰어** 권한은 뺌 — 수집기 VM(기본 Compute 서비스 계정, 프로젝트 편집자)은 이 버킷을 읽지도 쓰지도 못함 |
+| Cloud Router · NAT | `g9-router` · `g9-nat` (asia-northeast3) | 외부 IP 없는 VM 의 나가는 연결. default 서브넷에만 적용 |
+| 방화벽 | `g9-allow-iap-ssh` (우선순위 800) | 들어옴 tcp:22 ← 35.235.240.0/20(IAP) → 태그 `g9-crm`, `g9-mq` |
+| 방화벽 | `g9-allow-amqps` (800) | 들어옴 tcp:5671 ← 서울 default 서브넷 범위 → 태그 `g9-mq` |
+| 방화벽 | `g9-deny-ingress` (900, 차단) | 들어옴 전부 ← 0.0.0.0/0 → 태그 `g9-crm`, `g9-mq`. default VPC 의 `default-allow-ssh`(0.0.0.0/0) · `default-allow-internal`(10.128.0.0/9, 모든 포트) · icmp · rdp(우선순위 65534)보다 앞서서, 위 허용 규칙만 닿게 함 |
+| VM | `g9-crm` | e2-medium(`CRM_MACHINE=`) · Debian 12 · pd-balanced 20GB · 태그 `g9-crm` · 외부 IP 없음 · 보안 부팅 · vTPM · 무결성 모니터링 · 서비스 계정 `g9-crm-vm` |
+| VM | `g9-mq` | e2-small(`MQ_MACHINE=`) · Debian 12 · pd-balanced 10GB · 태그 `g9-mq` · 외부 IP 없음 · 서비스 계정 `g9-mq-vm` |
+| (선택) 웹훅 | 고정 IP `g9-crm-ip` · 방화벽 `g9-allow-https`(800, tcp:443 ← 0.0.0.0/0 → 태그 `g9-crm-web`) | `WEBHOOK_HOST=<도메인>` 을 줄 때만. 없으면 외부에 아무것도 열지 않음(10장). 외부 IP 에서 닿는 것은 443 뿐(SSH 22 는 `g9-deny-ingress` 가 막음) |
+
+방화벽 규칙은 없을 때만 만듭니다. 같은 이름이 이미 있으면 바꾸지도 지우지도 않습니다. 이미 있는 `g9-allow-*` 규칙의 우선순위가 900 이상이면(이 키트의 이전 판으로 만든 경우) 차단 규칙에 가리므로, bootstrap 이 `gcloud compute firewall-rules update <이름> --priority 800` 을 보이고 차단 규칙을 만들지 않습니다 — 그 명령을 실행한 뒤 다시 실행하세요. 웹훅을 켤 때는 차단 규칙이 없으면 멈춥니다(외부 IP 에 SSH 가 열리지 않게).
+
+### VM 안
+
+| VM | 설치 | 위치 |
+| --- | --- | --- |
+| g9-mq | RabbitMQ(Debian 패키지) · 자체 CA · 서버 인증서(이름 `g9-mq`, `g9-mq.asia-northeast3-a.c.<프로젝트>.internal`, 내부 IP) | `/srv/g9-mq/tls`(CA 키는 root 만) · 계정 비밀번호 `/srv/g9-mq/creds/<계정>.pass`(0600) · 설정 `/etc/rabbitmq/rabbitmq.conf` · 명령 `sudo g9mq` |
+| g9-crm | PostgreSQL 16(PGDG 저장소 · 서명 키 지문 확인) + pgvector · Node.js 22.23.3(nodejs.org, SHA-256 확인) · CRM 코드 | 코드 `/srv/g9-crm/app`(root 소유 · 읽기 전용) · 설정 `/etc/g9-crm/crm.env` · 비밀 `/srv/g9-crm/.creds/*.env`(root 0600) · 명령 `sudo g9crm` |
+
+MQ 는 평문 5672 를 닫고 TLS 5671 만 엽니다(TLS 1.2 · 1.3). 관리 화면 15672 · Erlang 포트(epmd 4369 포함)는 127.0.0.1 에만 열립니다. `guest` 계정은 지웁니다.
+
+| vhost | 계정 | configure · write · read |
+| --- | --- | --- |
+| `/vector` (CRM + AUTO AUCTION ANALYSIS) | `crm` | `^crm\..*` · `^(aaa\.search\|crm\..*)$` · `^(crm\..*\|vector\.control)$` |
+| `/vector` | `aaa` | `^(aaa\..*\|dlx\.vector\|vector\.control)$` · `^(aaa\..*\|dlx\.vector\|vector\.control\|amq\.default)$` · `^(aaa\..*\|dlx\.vector)$` |
+| `/crm` (CRM 전용) | `crm` | 전부. `aaa` 는 접근 못 함 |
+
+미리 만드는 것(`/vector`): 교환기 `aaa.search`(direct) · `vector.control`(topic) · `dlx.vector`(direct), 큐 `crm.search.reply`(죽은 편지 → `dlx.vector`) · `crm.search.reply.dlq` · `aaa.search.dlq`. 출시본별 큐 `aaa.search.<release_id>.*` 는 AUTO AUCTION ANALYSIS 탐색 worker 가 나중에 만듭니다.
+
+| CRM 서비스 | 하는 일 | 켜짐 |
+| --- | --- | --- |
+| `g9-crm-admin` | 관리 화면 `crm admin --host 127.0.0.1 --port 8765` | 설치 때 |
+| `g9-crm-sync` | 버킷 다리 `crm cloud-sync --interval 30` | 설치 때 |
+| `g9-crm-wa-webhook` | WhatsApp 웹훅 `crm wa-webhook --host 127.0.0.1 --port 8790` | `sudo g9crm cred set wa` 뒤 |
+| `g9-crm-wa-worker` | 수신함 → 고객 · 메시지 로그 · 문의 `crm wa-worker --interval 5` | `sudo g9crm cred set wa` 뒤 |
+
+모든 서비스는 로그인 없는 계정 `g9crm` 으로 돌고, 시스템을 읽기 전용으로 봅니다(`ProtectSystem=strict` · `ProtectHome` · `PrivateTmp` · `NoNewPrivileges` 등). 발송은 `WA_SEND_ENABLED=false` — 아무것도 보내지 않습니다.
+
+## 2. 비용 (대략, 한 달)
+
+서울 리전 정가 기준 어림값입니다. 정확한 값은 [Google Cloud 가격 계산기](https://cloud.google.com/products/calculator)로 확인하세요.
+
+| 항목 | 한 달 |
+| --- | --- |
+| g9-crm e2-medium (24시간) | 약 US$28~35 |
+| g9-mq e2-small (24시간) | 약 US$14~18 |
+| 디스크 pd-balanced 30GB | 약 US$3~5 |
+| Cloud NAT (VM 2대 + 처리량) | 약 US$2~4 |
+| 버킷 · 로그 · IAP | 거의 0 (수 MB · 무료 한도 안) |
+| **합계** | **약 US$45~65** |
+| (선택) 웹훅 고정 IP 사용 중 | + 약 US$4 |
+
+Apps Script 는 Google 계정 무료 한도 안에서 돌아갑니다. 화면이 열려 있을 때만 30초마다 버킷을 읽습니다(창을 내리면 멈춤).
+
+## 3. 설치 (Cloud Shell)
+
+준비: 프로젝트 소유자 계정(ariranginternational@gmail.com)으로 [Cloud Shell](https://shell.cloud.google.com) 을 엽니다. 결제 계정이 연결되어 있어야 합니다.
+
+1. 프로젝트 고르기 (처음 한 번)
+   ```bash
+   gcloud config set project g9auto
+   ```
+2. Cloud Shell 메뉴 **⋮ → 업로드** 로 `g9-crm-kit-v0.4.0.tgz` 를 올립니다.
+3. 풀고 실행
+   ```bash
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.4.0.tgz && bash g9-crm-kit/cloud/bootstrap.sh
+   ```
+4. 10~20분 걸립니다(MQ 3~5분, CRM 5~10분). 설치는 VM 안의 systemd 작업(`g9-mq-setup` · `g9-crm-setup`)으로 돌아서, Cloud Shell 이 끊겨도 계속됩니다. 같은 명령을 다시 실행하면 이어서 봅니다.
+5. 끝에 이렇게 나오면 성공입니다.
+   ```
+   == 완료 — v0.4.0 crm-ok mq-ok
+   버킷 이름: g9-crm-data-g9auto   (Apps Script 화면 Code.gs 의 BUCKET 에 넣을 값 …)
+   관리 화면(VM 안에서만 열림 — gcloud 가 깔린 PC 에서):
+     gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 8765:127.0.0.1:8765
+   다음: CRM 가상 머신에 접속해 자격 증명을 등록하세요 — 아직 없는 것: anthropic wa
+   ```
+
+순서: API → 서비스 계정 · 권한 → 버킷 · 버킷 권한 → NAT · 방화벽 → VM 2대 → MQ 설치 → CRM 설치 → MQ 접속 정보 옮기기 → 버전 확인.
+
+**버킷 권한.** 버킷에 닿는 것은 CRM VM 서비스 계정 · 승인자 계정 · 프로젝트 소유자뿐입니다. 프로젝트 수준에서 저장소 역할(`roles/storage.*`)을 받은 계정이 있으면 이 버킷에도 닿으므로 bootstrap 이 `!! 프로젝트 수준 저장소 권한이 …` 로 알립니다 — 필요 없는 것이면 IAM 콘솔에서 빼세요(bootstrap 은 프로젝트 IAM 을 바꾸지 않음).
+
+**MQ 접속 정보 옮기기.** CRM 이 쓸 MQ 계정 · 비밀번호 · CA 인증서는 MQ VM 에서 CRM VM 으로 바로 넘어갑니다(`sudo g9mq cred export crm` 의 출력 → `sudo g9crm cred import-mq` 의 입력). Cloud Shell 화면에도 파일에도 남지 않습니다. 저장 위치: `/etc/g9-crm/mq-ca.pem` · `/srv/g9-crm/.creds/mq.env`(`CRM_AMQP_URL` = `/vector`, `CRM_AMQP_URL_CRM` = `/crm`, `CRM_AMQP_CA`). CRM 에는 아직 AMQP 클라이언트가 없어 저장만 해 둡니다.
+
+**승인자.** Apps Script 화면에서 승인할 수 있는 Google 계정은 기본으로 **Cloud Shell 계정**(`gcloud config get-value account`)입니다. VM 메타데이터 `g9-crm-approvers` 를 거쳐 `/etc/g9-crm/crm.env` 의 `CRM_CLOUD_APPROVERS` 에 들어가고, 같은 계정에 버킷 `roles/storage.objectUser` 를 줍니다.
+
+### 기본값 바꾸기 (선택)
+
+명령 앞에 붙입니다. 예: `APPROVERS="a@gmail.com b@gmail.com" bash g9-crm-kit/cloud/bootstrap.sh`
+
+| 변수 | 기본값 | 뜻 |
+| --- | --- | --- |
+| `CRM_MACHINE` | `e2-medium` | CRM VM 기종 (새로 만들 때만) |
+| `MQ_MACHINE` | `e2-small` | MQ VM 기종 (새로 만들 때만) |
+| `BUCKET` | `g9-crm-data-<프로젝트>` | 버킷 이름 (63자까지) |
+| `APPROVERS` | Cloud Shell 계정 | 승인자 Google 계정, 공백 또는 쉼표로 여럿 |
+| `WEBHOOK_HOST` | 없음 | WhatsApp 웹훅 도메인 (10장) |
+| `PROJECT` | `gcloud config` 의 프로젝트 | 다른 프로젝트에 설치할 때 |
+
+### 다시 실행
+
+- 있는 것(서비스 계정 · 버킷 · 방화벽 · VM · DB · 비밀번호 · 인증서 · 자격 증명)은 그대로 두고 코드와 설정만 다시 설치합니다.
+- **승인자 · 웹훅 도메인은 실행할 때마다 다시 씁니다.** 다른 계정으로 Cloud Shell 을 열었거나 웹훅을 켜 둔 상태라면 `APPROVERS=` · `WEBHOOK_HOST=` 를 처음과 같게 붙이세요.
+- MQ 접속 정보를 옮기지 못했다는 줄이 나오면 다시 실행하면 됩니다.
+
+### 실패했을 때
+
+화면에 나온 명령으로 설치 로그를 봅니다.
+
+```bash
+gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap --command 'sudo journalctl -u g9-crm-setup -n 80 -o cat'
+gcloud compute ssh g9-mq  --zone asia-northeast3-a --tunnel-through-iap --command 'sudo journalctl -u g9-mq-setup -n 80 -o cat'
+```
+
+| 메시지 | 할 일 |
+| --- | --- |
+| API를 켜지 못했습니다 | 결제 계정 연결 확인(안내된 주소) |
+| 권한 … 를 … 에 주지 못했습니다 | 프로젝트 소유자 계정으로 실행 |
+| … 에 접속하지 못했습니다(IAP SSH) | 방화벽 `g9-allow-iap-ssh` · VM 상태 확인 뒤 다시 실행 |
+| 승인자 Google 계정을 알 수 없습니다 | `APPROVERS="나@gmail.com"` 을 붙여 다시 실행 |
+| crm-버전다름 · mq-버전다름 | 설치 로그 확인 뒤 다시 실행 |
+
+## 4. Apps Script 화면 배포 → 웹 앱 URL
+
+파일: `g9-crm-kit/cloud/apps_script/` 의 `Code.gs` · `Index.html` · `appsscript.json` (Cloud Shell 편집기나 키트를 푼 PC 에서 열어 복사).
+
+1. [script.google.com](https://script.google.com) → **새 프로젝트**. 이름은 `G9 CRM` 으로.
+2. **프로젝트 설정**(톱니) → **"편집기에서 'appsscript.json' 매니페스트 파일 표시"** 켬.
+3. 편집기로 돌아와 파일 3개를 붙여넣습니다.
+   - `Code.gs` — 기본 파일 내용을 지우고 붙여넣기.
+   - `Index.html` — **+ → HTML** 로 이름 `Index` 파일을 만들고 붙여넣기.
+   - `appsscript.json` — 내용을 통째로 바꿈.
+4. `Code.gs` 맨 위의 `BUCKET` 을 설치 끝에 나온 버킷 이름으로 바꿉니다.
+   ```js
+   var BUCKET = 'g9-crm-data-g9auto';  // ← 설치 때 안내된 버킷 이름으로 바꾸세요
+   ```
+5. 저장 → 함수 목록에서 `getState` 를 골라 **실행** → **권한 검토** → 계정 선택 → "Google에서 확인하지 않은 앱" 이면 **고급 → G9 CRM(으)로 이동(안전하지 않음)** → **허용**. 권한은 버킷 읽기·쓰기 · 외부 요청 · 내 이메일 세 가지입니다.
+6. **배포 → 새 배포** → 유형 선택(톱니) **웹 앱** → 실행 사용자 **나** · 액세스 권한 **나만** → **배포**.
+7. 나오는 **웹 앱 URL**(`https://script.google.com/macros/s/…/exec`)이 CRM 화면 주소입니다. 휴대폰 홈 화면에 추가해 두세요.
+8. 확인: 주소 뒤에 `?diag` 를 붙여 엽니다(`…/exec?diag`). 버킷 **연결됨**, 상태 파일 3개의 시각, `crm-0.4.0` 이 보이면 됩니다.
+
+- **배포하는 Google 계정 = 승인자 계정이어야 합니다.** "실행 사용자 나 · 액세스 나만" 이라 요청의 `actor` 는 늘 배포한 계정입니다. Cloud Shell 과 다른 계정으로 배포했다면 `APPROVERS="그 계정"` 을 붙여 bootstrap 을 다시 실행하세요. 아니면 VM 이 모든 요청을 "승인 권한이 없는 계정입니다" 로 거절합니다.
+- 버킷 권한은 `APPROVERS` 의 계정마다 bootstrap 이 줍니다(`roles/storage.objectUser`). 손으로 더한 버킷 권한은 bootstrap 을 다시 실행하면 지워지니, 계정을 바꿀 때는 `APPROVERS=` 로 다시 실행하세요.
+- **갱신:** 새 `Code.gs` 를 붙여넣고 저장 → **배포 관리 → 연필 → 버전: 새 버전 → 배포**. 새 배포를 만들면 주소가 바뀝니다.
+- 상태 파일이 아직 없으면 VM 에서 `sudo g9crm sync` 로 한 번 올립니다.
+
+### 화면
+
+| 탭 | 내용 |
+| --- | --- |
+| 발송 승인 | 승인 대기 카드: 고객 이름 + 번호 끝 4자리 · 언어 · 문의(가린 사본) · **고객에게 그대로 나갈 메시지** · 내부 표(차종·세대 › 하위군 · 9종 · VIS · 제시 가격 · 내부 가격 · 확인 · 미확인) · 메모 · [승인] · [반려]. 누르면 "VM 처리 대기" → 5초마다 결과 확인 |
+| 메시지 로그 | 분류 칩(문의 · 파일 요청 · 서류 요청 · 송금 · 기타, 건수) · 상태 칩 · 최신순(한국 시각 · 방향 · 이름 + 끝 4자리 · 분류 · 상태). 누르면 가린 본문 · [미처리] [처리 중] [완료] · 분류 고치기(고객이 보낸 메시지만) |
+| 요약 | 승인 대기 · 오늘 메시지 · 미처리(분류별) · 상태 파일 시각 · 버전 |
+
+30초마다 새로 읽습니다. 읽는 사이에 VM 이 파일을 새로 올렸거나 읽기가 잠시 실패하면 보던 내용을 그대로 두고 다음 갱신 때 다시 읽습니다. 메모는 200자까지(VM 이 기록에 남기는 길이)입니다. 어두운 화면을 지원하고 외부 스크립트 · 글꼴을 쓰지 않습니다.
+
+## 5. 자격 증명 등록 (CRM VM)
+
+```bash
+gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap
+sudo g9crm cred status            # db · anthropic · wa · mq 있음/없음 (값은 표시하지 않음)
+sudo g9crm cred set anthropic     # 회사 Claude API 키 (화면에 안 보임) → 키 지문 고정
+sudo g9crm cred set wa            # WhatsApp(Meta) 값 5개 (화면에 안 보임) → 웹훅 · 수신 서비스 켬
+```
+
+| 항목 | 넣는 값 | 저장 | 그 뒤 |
+| --- | --- | --- | --- |
+| `db` | 설치가 만듦(DB `crm` · 계정 `crm` · 무작위 비밀번호) | `.creds/db.env` (`CRM_DATABASE_URL`) | — |
+| `anthropic` | `sk-ant-…` 키 | `.creds/anthropic.env` | `crm llm-pin --env ANTHROPIC_API_KEY --save` 로 키 지문(SHA-256)을 DB 에 고정. 다른 키는 거부됨 |
+| `wa` | 앱 시크릿 · 웹훅 확인 토큰(직접 정함, 16자 이상) · 전화번호 ID · WABA ID · 접근 토큰 | `.creds/wa.env` | `g9-crm-wa-webhook` · `g9-crm-wa-worker` 켬. `WA_SEND_ENABLED=false` 그대로 |
+| `mq` | bootstrap 이 옮김 | `.creds/mq.env` · `/etc/g9-crm/mq-ca.pem` | 저장만(CRM AMQP 클라이언트는 아직 없음) |
+
+키 · 토큰은 채팅이나 문서에 붙여넣지 말고 이 명령으로만 넣으세요. 값은 root 만 읽는 파일에 있고 화면 · 로그에 나오지 않습니다.
+
+## 6. 승인 흐름
+
+```
+CRM(METHOD 3) ─ 발송 계획 ─▶ crm_dispatches (승인 대기)
+     │  g9-crm-sync 30초마다
+     ▼
+state/approvals.json ──▶ Apps Script 화면 [승인] ──▶ requests/<id>.json
+                                                       │  다음 동기화(30초 안팎)
+                                                       ▼
+   VM: 요청 번호를 DB 에 먼저 잡음(crm_cloud_requests) → 계정 확인(CRM_CLOUD_APPROVERS)
+       → 관리 화면과 같은 승인 경로(수신 동의 확인)
+       → 승인: 상태 approved + outbox 한 줄 (한 트랜잭션) · 반려: 아무것도 보내지 않음
+       → requests/<id>.done.json {ok, error?} ──▶ 화면 카드에 결과
+```
+
+- 승인자 기록은 `apps-script:<계정>` 입니다. 관리 화면 승인과 같은 표에 남습니다.
+- 승인해도 `WA_SEND_ENABLED=false` 라 고객에게 나가지 않습니다. 발송기는 아직 없습니다.
+- 메시지 상태(미처리 · 처리 중 · 완료)와 분류 고치기도 같은 길로 갑니다. 분류에 `other.opt_out`(수신 거부)을 더하면 관리 화면처럼 수신 동의 철회로 기록됩니다.
+- 요청 하나는 한 번만 처리됩니다. 결과 파일이 이미 있으면 다시 하지 않습니다. 처리 전에 요청 번호를 DB(`crm_cloud_requests`)에 잡아 두므로 서비스와 `sudo g9crm sync` 가 동시에 돌아도 한 번만 적용되고, 결과 파일을 올리지 못했으면 다음 번에 DB 에 남긴 결과를 다시 올립니다(요청을 다시 적용하지 않음).
+- **누가 요청할 수 있나.** 버킷에 요청 파일을 쓸 수 있는 것은 위 버킷 권한의 계정뿐이고(1장), 그것이 실제 접근 통제입니다. 요청 안의 `actor` 는 Apps Script 가 적는 기록이며, VM 은 그 값이 `CRM_CLOUD_APPROVERS` 에 있을 때만 처리합니다 — 버킷에 쓸 수 있는 계정이 꾸며 쓸 수 있는 값이라 인증은 아닙니다.
+
+| 거절 메시지 | 까닭 |
+| --- | --- |
+| 승인 권한이 없는 계정입니다 | 요청 계정이 `CRM_CLOUD_APPROVERS` 에 없음(대소문자 무시) |
+| 이미 승인한 발송입니다 · 이미 반려한 발송입니다 | 관리 화면이나 다른 요청이 먼저 결정함 |
+| 발송이 없습니다 · 메시지가 없습니다 | 번호가 DB 에 없음 |
+| 고객 메시지만 분류합니다 | 받은 메시지(`in`)만 분류를 고침 |
+| (수신 동의 철회 문구) | 고객이 수신을 거부함 — 승인 불가 |
+| 요청 파일이 너무 큽니다 · 요청 형식이 잘못되었습니다 · 알 수 없는 요청 종류입니다 | 16 KiB 초과 · 형식 오류 · 네 종류 밖 |
+| 처리하지 못했습니다 — VM 로그를 확인하세요 | 뜻밖의 오류가 3번 연달아 남 → `sudo g9crm log sync` |
+
+### 버킷 파일 (형식 1)
+
+| 파일 | 쓰는 쪽 | 내용 |
+| --- | --- | --- |
+| `state/summary.json` | VM | 승인 대기 · 오늘(한국 시각) 받은 메시지 · 미처리 · 분류별 미처리 · 키트 버전. 내용이 바뀔 때 + 10분마다(VM 이 살아 있다는 표시) |
+| `state/messages.json` | VM | 최근 14일 · 최대 2,000건. 본문은 **가린 사본**(이메일 · 전화 · 카드 · 신분증 · 차량번호 · 계정 · 고객 이름 가림), 번호는 끝 4자리만. 원문은 DB 밖으로 나가지 않음 |
+| `state/approvals.json` | VM | 승인 대기(고객에게 나갈 메시지 그대로 + 내부 표) · 최근 결정 20건 |
+| `requests/<id>.json` | Apps Script | `DISPATCH_APPROVE` · `DISPATCH_REJECT` · `MESSAGE_RELABEL` · `MESSAGE_STATE`, 계정 · 시각 · 메모(200자까지, 넘으면 화면 · VM 모두 거절). 같은 이름이 있으면 쓰지 않음 |
+| `requests/<id>.done.json` | VM | `ok` · `error`(한국어) · 시각 |
+
+상태 파일은 내용(만든 시각 제외)이 바뀔 때만 다시 올립니다. `requests/` 는 30일 뒤 자동으로 지워집니다. 버킷의 소프트 삭제(기본 7일 복구 사본)는 꺼 두어, 덮어쓴 상태 파일 · 지운 요청이 복구 사본으로 남지 않습니다. 동기화 로그는 건수만 남깁니다(이름 · 본문 · 번호 없음):
+`cloud-sync requests=1 ok=1 rejected=0 deferred=0 uploaded=approvals,summary pending_approvals=0 messages=37`
+
+## 7. 일상 명령
+
+Cloud Shell 에서 VM 에 들어가기: `gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap` (MQ 는 `g9-mq`).
+
+| CRM VM (`sudo g9crm …`) | 하는 일 |
+| --- | --- |
+| `status` | 서비스 · 버킷 · 승인자 · 발송 설정 · 자격 증명 · 마지막 동기화 · 키트 · Node |
+| `log [admin\|sync\|wa-webhook\|wa-worker]` | 로그 실시간(Ctrl+C), 없으면 전부 |
+| `restart` | 켜진 서비스 다시 시작 |
+| `cred status` · `cred set anthropic` · `cred set wa` | 5장 |
+| `cred import-mq` | bootstrap 전용(MQ 접속 정보를 표준 입력으로) |
+| `sync` | 버킷 동기화 한 번 |
+| `migrate` | DB 마이그레이션 |
+| `version` | 키트 · CRM 버전 |
+
+| MQ VM (`sudo g9mq …`) | 하는 일 |
+| --- | --- |
+| `status` | 서비스 · 리스너(5671 · 127.0.0.1:15672 만) · vhost · 계정 · 권한 · 큐 대기 건수 · 인증서 만료일 |
+| `cred export crm\|aaa` | 접속 정보 JSON 을 표준 출력으로 — bootstrap 이 넘길 때만. 화면에 띄우거나 파일로 저장하지 마세요 |
+| `cred rotate crm\|aaa` | 비밀번호 새로 만들기. `crm` 은 bootstrap 을 다시 실행하면 CRM 으로 옮겨짐 |
+| `log` | RabbitMQ 로그 실시간 |
+
+### 관리 화면 (VM 안에서만)
+
+관리 화면은 VM 의 127.0.0.1:8765 에만 열립니다. **gcloud 가 깔린 PC** 에서 IAP SSH 터널로 엽니다([gcloud 설치](https://cloud.google.com/sdk/docs/install) 뒤 `gcloud auth login` · `gcloud config set project g9auto`).
+
+```bash
+gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 8765:127.0.0.1:8765
+```
+
+그 PC 의 브라우저에서 `http://localhost:8765`. 가산 비율 · 환율 · 발송 승인 · 메시지 로그(원문) 화면입니다. 터널 창을 닫으면 끊깁니다.
+
+- Cloud Shell 의 **웹 미리보기로는 열리지 않습니다.** 웹 미리보기는 `8765-cs-….cloudshell.dev` 라는 주소 이름을 그대로 넘기는데, 관리 화면은 루프백 이름(`localhost` · `127.0.0.1`)이 아닌 요청을 `bad host`(400)로 거절합니다(다른 사이트가 관리 화면을 부르지 못하게 하는 장치). 휴대폰에서는 관리 화면 대신 Apps Script 화면을 쓰세요.
+
+## 8. 보안 메모
+
+- **외부 IP 없음.** 두 VM 모두 외부 IP 가 없고(웹훅을 켜면 CRM VM 만 443), 나가는 연결은 Cloud NAT 로만 합니다. 들어오는 것은 차단 규칙 `g9-deny-ingress`(우선순위 900)가 default VPC 규칙보다 먼저 막고, 그 앞의 허용 규칙(800)만 통과합니다: SSH 는 IAP 터널(35.235.240.0/20)로만, MQ 5671 은 서울 default 서브넷 범위에서만(다른 리전 default 서브넷 · `default-allow-internal` 로는 닿지 않음), 웹훅을 켜면 CRM VM 의 443 만. 차단 규칙을 만들지 못한 경우(위 1장 우선순위 안내)에는 `default-allow-internal` 때문에 5671 이 다른 리전 default 서브넷에서도 닿을 수 있습니다 — 그래도 TLS 와 계정 비밀번호가 필요합니다.
+- **전용 서비스 계정 · 최소 권한.** 로그 · 지표 쓰기와 CRM 버킷 객체 권한뿐입니다. MQ VM 은 버킷 권한이 없습니다.
+- **전용 버킷 · 좁은 버킷 권한.** 경매 데이터 버킷과 따로입니다(그 버킷의 `crm/` 은 수집기 마킹 엔진용). 비공개 · 공개 접근 방지 · 소프트 삭제 끔. 버킷 권한은 CRM VM 서비스 계정 · 승인자 · 프로젝트 소유자뿐이고 프로젝트 편집자 · 뷰어 편의 권한을 뺐습니다 — 수집기 VM 은 기본 Compute 서비스 계정(프로젝트 편집자)으로 돌지만 이 버킷의 상태 파일을 읽거나 요청 파일을 쓸 수 없습니다. 프로젝트 소유자는 사람 계정만 두세요.
+- **가린 사본만 밖으로.** 버킷에는 가린 본문과 번호 끝 4자리만 갑니다. 발송 승인 카드의 메시지 본문은 고객에게 나갈 그대로입니다(VIN · 차량번호 없음, 자사 재고만 재고번호). 원문 · 전체 번호는 DB 와 관리 화면에만 있습니다.
+- **나만 열리는 웹 앱.** 실행 사용자 나 · 액세스 나만. 요청을 쓸 수 있는 것은 버킷 권한이 있는 계정뿐이고, VM 은 요청에 적힌 계정이 `CRM_CLOUD_APPROVERS` 에 있는지 한 번 더 봅니다(기록된 값을 보는 것이라 인증이 아니라 실수 방지).
+- **발송 꺼짐.** `WA_SEND_ENABLED=false`. 승인은 outbox 에 쌓기만 합니다.
+- **비밀 값.** DB 비밀번호 · Claude 키 · WhatsApp 토큰 · MQ 비밀번호는 VM 의 root 전용 파일(0600)에 있고, 화면 · 로그 · 버킷 · 키트에 나오지 않습니다. MQ 비밀번호는 명령줄이 아니라 표준 입력으로만 넘깁니다. `make_kit.sh` 는 비밀 값처럼 보이는 파일이 있으면 멈춥니다.
+- **AUTO AUCTION ANALYSIS 경계.** 수집기 VM(`g9-collector`)과 그 버킷은 건드리지 않습니다. MQ 의 `aaa` 계정은 `/crm` 에 들어갈 수 없습니다.
+
+## 9. 업데이트 (새 키트)
+
+Cloud Shell 에 새 키트를 올리고 같은 명령을 실행합니다(승인자 · 웹훅을 바꿨다면 같은 변수를 붙여서).
+
+```bash
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v<버전>.tgz && bash g9-crm-kit/cloud/bootstrap.sh
+```
+
+DB · 자격 증명 · MQ 비밀번호 · 인증서는 그대로이고, 코드를 바꾼 뒤 `crm migrate` 와 서비스 재시작을 합니다. Apps Script 는 `GS_VERSION` 이 바뀐 판에서만 다시 붙여넣습니다(4장 갱신).
+
+## 10. WhatsApp 웹훅 켜기 (나중에)
+
+Meta 가 웹훅을 부르려면 공개 HTTPS 주소가 필요합니다. 도메인을 하나 정하고(예 `wa.example.com`) bootstrap 을 다시 실행합니다.
+
+```bash
+WEBHOOK_HOST=wa.example.com bash g9-crm-kit/cloud/bootstrap.sh
+```
+
+1. 고정 IP `g9-crm-ip` 를 만들어 g9-crm 에 붙이고, 방화벽 `g9-allow-https`(443, 우선순위 800) · 태그 `g9-crm-web` 을 더합니다. 외부 IP 로는 443 만 닿습니다 — `default-allow-ssh`(0.0.0.0/0 → 22) 같은 기본 규칙은 차단 규칙 `g9-deny-ingress` 가 먼저 막습니다(차단 규칙이 없으면 bootstrap 이 외부 IP 를 붙이기 전에 멈춤).
+2. CRM VM 에 caddy 를 깔고 `https://<도메인>/webhooks/whatsapp` 만 127.0.0.1:8790 으로 넘깁니다. 다른 경로는 404, 본문은 3.5 MiB 까지. 인증서는 자동(443 TLS-ALPN)입니다.
+3. 끝에 나오는 대로 DNS 를 설정합니다: `DNS A 레코드: wa.example.com -> <IP>`. DNS 가 퍼지면 caddy 가 인증서를 받습니다.
+4. `sudo g9crm cred set wa` 로 값 5개를 넣습니다(아직이라면).
+5. Meta 개발자 앱 → WhatsApp → 구성 → 콜백 URL `https://wa.example.com/webhooks/whatsapp`, 확인 토큰 = `cred set wa` 에 넣은 값 → 확인 및 저장 → 웹훅 필드 `messages` 구독.
+
+- 켠 뒤에는 bootstrap 을 다시 실행할 때마다 같은 `WEBHOOK_HOST` 를 붙이세요.
+- 끄기: `sudo systemctl disable --now caddy`(VM) → Cloud Shell 에서
+  `gcloud compute instances delete-access-config g9-crm --zone asia-northeast3-a --access-config-name external-nat` → `gcloud compute addresses delete g9-crm-ip --region asia-northeast3` → 방화벽 `g9-allow-https` 삭제.
+- 발송은 여전히 꺼져 있습니다. 받기만 합니다.
+
+## 11. 전부 지우기 (사용자가 실행)
+
+되돌릴 수 없습니다. **버킷과 DB 는 고객 기록입니다** — 필요하면 먼저 보관하세요(예: VM 에서 `sudo -u postgres pg_dump crm > crm.sql`).
+
+```bash
+P=$(gcloud config get-value project); Z=asia-northeast3-a; R=asia-northeast3
+gcloud compute instances delete g9-crm g9-mq --zone $Z                       # 부팅 디스크도 함께 지워짐
+gcloud compute addresses delete g9-crm-ip --region $R                        # 웹훅을 켰을 때만
+gcloud compute firewall-rules delete g9-allow-iap-ssh g9-allow-amqps g9-deny-ingress   # 웹훅을 켰으면 g9-allow-https 도
+gcloud compute routers nats delete g9-nat --router g9-router --region $R
+gcloud compute routers delete g9-router --region $R
+gcloud storage rm --recursive gs://g9-crm-data-$P                           # 버킷과 그 안의 모든 파일
+for sa in g9-crm-vm g9-mq-vm; do
+  for role in roles/logging.logWriter roles/monitoring.metricWriter; do
+    gcloud projects remove-iam-policy-binding $P --member serviceAccount:$sa@$P.iam.gserviceaccount.com --role $role --condition=None
+  done
+  gcloud iam service-accounts delete $sa@$P.iam.gserviceaccount.com
+done
+```
+
+- 방화벽 · NAT 이름이 설치 전부터 있던 것이라면(설치 때 "있음(그대로 둠)") 지우지 마세요.
+- 수집기 VM(`g9-collector`)과 경매 데이터 버킷은 이 목록에 없습니다.
+- Apps Script 는 script.google.com 에서 **배포 관리 → 보관처리**, 그다음 프로젝트를 휴지통으로.
+
+## 12. 아직 안 된 것 · 알아 둘 것
+
+| 항목 | 지금 | 다음 |
+| --- | --- | --- |
+| CRM ↔ MQ | 접속 정보와 CA 만 저장. CRM 에 AMQP 클라이언트 없음 | X2 · X3 클라이언트(인코더 쪽 MQ 소비자 뒤, PRD Q44~) |
+| AUTO AUCTION ANALYSIS ↔ MQ | `aaa` 계정만 있음. 수집기 VM 으로 옮기는 절차 없음 | `sudo g9mq cred export aaa` 를 수집기 VM 으로 넘기는 방법은 그쪽 담당과 정함 |
+| CRM 큐 선언 · 죽은 편지 | `crm` 은 `dlx.vector` 에 쓸 수 없음. RabbitMQ 는 `x-dead-letter-exchange` 를 단 큐를 **만들 때** 그 교환기 쓰기 권한을 봄 → 미리 만든 `crm.search.reply` 는 CRM 클라이언트가 **passive 로 확인**(없으면 오류 — MQ 설치를 다시 실행해 만듦). 같은 인자로 다시 선언하는 것은 큐가 있을 때만 통과하고, 없을 때 만들거나 `dlx.vector` 를 쓰는 새 `crm.*` 큐는 `ACCESS_REFUSED` | AMQP 클라이언트를 붙일 때 passive 확인으로(PRD Q48) |
+| DLQ 보관 기간 | 기한 없음 | 7일(PRD §3 R3 제안) 정책 |
+| 비밀 값 위치 | VM 의 root 전용 파일(AUTO AUCTION ANALYSIS 와 같은 방식) | Secret Manager 로 옮길지(PRD §14.4) |
+| 모니터링 | 지표 쓰기 권한만, Ops Agent 없음 | Cloud Monitoring 대시보드 · 경보(P4) |
+| 3.5 MiB 넘는 웹훅 본문 | caddy 2.6 이 413 이 아니라 502 로 거절 | Meta 는 그보다 큰 본문을 보내지 않음 |
+| 관리 화면 RabbitMQ | 플러그인은 켜져 있지만 로그인할 관리 계정 없음 | `sudo g9mq status` 사용 |
+
+## 13. 키트 만들기 (개발 환경)
+
+```bash
+bash cloud/make_kit.sh            # → g9-crm-kit-v<cloud/VERSION>.tgz (뒤에 파일 이름이나 폴더를 주면 그곳에)
+```
+
+- 버전 확인: `cloud/VERSION` = `packages/*/package.json` = `packages/agent/src/version.ts` `KIT_VERSION`. 다르면 멈춥니다.
+- 넣는 것: `package.json` · `package-lock.json` · `packages/{contracts,encoding,agent}/{package.json,dist}` · `cloud/`(스크립트 · systemd · caddy · rabbitmq · apps_script · 이 문서 · `VERSION` · `NODE_VERSION` · `NODE_SHA256`).
+- 넣지 않는 것: `node_modules` · 시험 · 시험 자료 · PRD · 문서 · `.git` · `*.env` · `.creds` · 키 · 인증서. 개인 키 머리글 · `sk-ant-` · 값 있는 `WA_APP_SECRET=` · 비밀번호 든 DB 주소가 보이면 멈춥니다.
+- `NODE_SHA256` 은 만들 때 nodejs.org 에서 받은 해시입니다. VM 은 내려받은 Node 를 nodejs.org 의 `SHASUMS256.txt` 와 이 값 둘 다로 확인합니다.

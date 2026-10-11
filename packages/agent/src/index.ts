@@ -33,3 +33,6 @@ export * from "./messages/display.js";
 export * from "./messages/claude.js";
 export * from "./admin/messages.js";
 export * from "./eval/index.js";
+export * from "./version.js";
+export * from "./cloud/gcs.js";
+export * from "./cloud/bridge.js";

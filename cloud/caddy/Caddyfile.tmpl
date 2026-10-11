@@ -1,0 +1,18 @@
+# G9 CRM — public HTTPS for the WhatsApp webhook only (written by setup_crm_vm.sh from cloud/caddy/Caddyfile.tmpl).
+# Everything except /webhooks/whatsapp answers 404; the CRM webhook server listens on 127.0.0.1:8790 and checks
+# the Meta signature itself. Certificates: automatic HTTPS (Let's Encrypt / ZeroSSL, TLS-ALPN on port 443).
+{
+	admin localhost:2019
+}
+
+__WEBHOOK_HOST__ {
+	request_body {
+		max_size 3584KiB
+	}
+	handle /webhooks/whatsapp {
+		reverse_proxy 127.0.0.1:8790
+	}
+	handle {
+		respond 404
+	}
+}

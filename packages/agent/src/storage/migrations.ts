@@ -329,6 +329,24 @@ ALTER TABLE crm_lots ADD COLUMN stock_no text GENERATED ALWAYS AS (CASE WHEN auc
 CREATE INDEX crm_lots_stock_no ON crm_lots (stock_no) WHERE stock_no IS NOT NULL;
 `,
   },
+  {
+    version: "006_cloud_requests",
+    sql: `
+-- Requests of the Apps Script screen (cloud/bridge.ts, PRD §3 D16): one row per request id, claimed before the
+-- request is applied and finished with its answer. Two passes at once never apply the same request, and a request
+-- whose answer file could not be written is answered again from here instead of being applied twice.
+CREATE TABLE crm_cloud_requests (
+  request_id  text PRIMARY KEY CHECK (request_id ~ '^[A-Za-z0-9_-]{8,64}$'),
+  claimed_by  text NOT NULL CHECK (char_length(claimed_by) <= 80),
+  claimed_at  timestamptz NOT NULL,
+  finished_at timestamptz,
+  ok          boolean,
+  error       text CHECK (char_length(error) <= 200),
+  CHECK ((finished_at IS NULL) = (ok IS NULL))
+);
+CREATE INDEX crm_cloud_requests_claimed ON crm_cloud_requests (claimed_at);
+`,
+  },
 ];
 
 /** Apply pending migrations; returns the versions applied now. */

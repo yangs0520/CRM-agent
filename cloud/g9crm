@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# G9 CRM 명령 (g9-crm 가상 머신 안에서): sudo g9crm <명령>
+#   status                     서비스 · 버킷 · 승인자 · 자격 증명 · 마지막 동기화
+#   log [admin|sync|wa-webhook|wa-worker]   로그 실시간 보기 (Ctrl+C로 끝, 없으면 전부)
+#   restart                    켜져 있는 서비스 다시 시작
+#   cred status                자격 증명 있음/없음 (값은 표시하지 않음)
+#   cred set anthropic         회사 Claude API 키 입력(화면에 안 보임) → 키 지문 고정(crm llm-pin --save)
+#   cred set wa                WhatsApp 앱 비밀 · 웹훅 확인 토큰 · 전화번호 ID · WABA ID · 접근 토큰 → 웹훅·수신 서비스 켬
+#                              (발송은 꺼진 채 WA_SEND_ENABLED=false)
+#   cred import-mq             MQ 접속 정보 JSON 을 표준 입력으로 받아 저장(bootstrap 이 g9mq cred export 를 넘길 때만)
+#   sync                       버킷 동기화 한 번(요청 처리 → 상태 파일 올리기) — 서비스와 겹쳐도 요청은 한 번만 적용
+#   migrate                    DB 마이그레이션
+#   version                    키트 · CRM 버전
+#
+# 관리 화면은 VM 안(127.0.0.1:8765)에서만 열립니다. gcloud 가 깔린 PC 에서:
+#   gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 8765:127.0.0.1:8765
+#   → 그 PC 의 브라우저 http://localhost:8765 (Cloud Shell '웹 미리보기'는 안 됨 — 관리 화면이 다른 주소 이름을 거절)
+set -euo pipefail
+CRM_ROOT="${CRM_ROOT:-/srv/g9-crm}"
+ETC_DIR="${ETC_DIR:-/etc/g9-crm}"
+NODE_PREFIX="${NODE_PREFIX:-/opt}"
+RUN_AS="${RUN_AS:-g9crm}"
+CREDS="$CRM_ROOT/.creds"
+CLI="$CRM_ROOT/app/packages/agent/dist/cli.js"
+UNITS="g9-crm-admin g9-crm-sync g9-crm-wa-webhook g9-crm-wa-worker"
+if [ "$(id -u)" -ne 0 ]; then echo "sudo g9crm $* 로 실행하세요"; exit 1; fi
+
+# KEY=VALUE lines into the environment, without shell expansion (the same files systemd reads).
+load_env() {
+  local f line k
+  for f in "$@"; do
+    [ -r "$f" ] || continue
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in ''|'#'*) continue ;; esac
+      k="${line%%=*}"
+      [[ "$k" =~ ^[A-Z_][A-Z0-9_]*$ ]] && export "$k=${line#*=}"
+    done < "$f"
+  done
+}
+
+# crm <args> as the service account with the given env files (each run in a subshell, so nothing leaks between runs)
+crm_with() {
+  local files=()
+  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do files+=("$1"); shift; done
+  shift
+  ( load_env "${files[@]}"; exec runuser -u "$RUN_AS" -- "$NODE_PREFIX/node/bin/node" "$CLI" "$@" )
+}
+
+# A value that is safe in a systemd EnvironmentFile and in load_env: no spaces, quotes, backslashes or $.
+write_secret_env() {
+  local file="$1"; shift
+  ( umask 077; : > "$file.new"; for kv in "$@"; do printf '%s\n' "$kv" >> "$file.new"; done )
+  chmod 600 "$file.new"; chown root:root "$file.new"; mv -f "$file.new" "$file"
+}
+
+ask() {  # ask <var> <prompt> <regex> <hint>
+  local __v
+  read -r -s -p "$2: " __v; echo
+  [[ "$__v" =~ $3 ]] || { echo "형식이 맞지 않습니다 ($4). 저장하지 않았습니다."; exit 2; }
+  printf -v "$1" '%s' "$__v"
+}
+
+have() { [ -s "$CREDS/$1.env" ] && echo 있음 || echo 없음; }
+
+cred_status() {
+  printf '%-10s %s\n' db "$(have db)" anthropic "$(have anthropic)" wa "$(have wa)" mq "$(have mq)"
+}
+
+case "${1:-}" in
+  status)
+    for u in postgresql $UNITS caddy; do
+      [ "$u" = caddy ] && ! command -v caddy >/dev/null && continue
+      printf '%-20s %-9s %s\n' "$u" "$(systemctl is-active "$u" 2>/dev/null || true)" "$(systemctl is-enabled "$u" 2>/dev/null || true)"
+    done
+    echo; echo "[버킷] $(sed -n 's/^CRM_BUCKET=//p' "$ETC_DIR/crm.env" 2>/dev/null)"
+    echo "[승인자] $(sed -n 's/^CRM_CLOUD_APPROVERS=//p' "$ETC_DIR/crm.env" 2>/dev/null | tr ',' ' ')"
+    echo "[발송] WA_SEND_ENABLED=$(sed -n 's/^WA_SEND_ENABLED=//p' "$ETC_DIR/crm.env" 2>/dev/null) (false = 아무것도 보내지 않음)"
+    echo; echo "[자격 증명]"; cred_status | sed 's/^/  /'
+    echo; echo "[마지막 동기화] $(journalctl -u g9-crm-sync -n 1 -o cat --no-pager 2>/dev/null || true)"
+    echo "[키트] $(cat "$CRM_ROOT/.kit_version" 2>/dev/null || echo 기록 없음) · Node $("$NODE_PREFIX/node/bin/node" -v 2>/dev/null || echo 없음)"
+    ;;
+  log)
+    case "${2:-}" in
+      "") exec journalctl -u 'g9-crm-*' -f -n 50 --no-pager ;;
+      admin|sync|wa-webhook|wa-worker) exec journalctl -u "g9-crm-$2" -f -n 50 --no-pager ;;
+      *) echo "sudo g9crm log [admin|sync|wa-webhook|wa-worker]"; exit 2 ;;
+    esac ;;
+  restart)
+    for u in $UNITS; do systemctl is-enabled --quiet "$u" 2>/dev/null && systemctl restart "$u" && echo "다시 시작: $u"; done; true ;;
+  cred)
+    case "${2:-} ${3:-}" in
+      "status "*) cred_status ;;
+      "set anthropic")
+        ask KEY "회사 Claude API 키 붙여넣기(화면에 표시되지 않음)" '^sk-ant-[A-Za-z0-9_-]{20,}$' "sk-ant- 로 시작"
+        write_secret_env "$CREDS/anthropic.env" "ANTHROPIC_API_KEY=$KEY"
+        unset KEY
+        echo "저장했습니다. 키 지문(SHA-256)을 고정합니다:"
+        crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" "$CREDS/anthropic.env" -- llm-pin --env ANTHROPIC_API_KEY --save
+        for u in g9-crm-admin g9-crm-wa-worker; do systemctl is-enabled --quiet "$u" 2>/dev/null && systemctl restart "$u"; done; true ;;
+      "set wa")
+        echo "WhatsApp(Meta) 값 5개를 차례로 붙여넣으세요 — 화면에 표시되지 않습니다. 발송은 꺼진 채입니다(WA_SEND_ENABLED=false)."
+        ask S1 "앱 시크릿(App Secret)" '^[A-Za-z0-9]{16,128}$' "영문·숫자 16자 이상"
+        ask S2 "웹훅 확인 토큰(Verify Token, 직접 정한 값)" '^[A-Za-z0-9._~-]{16,128}$' "영문·숫자·._~- 16자 이상"
+        ask S3 "전화번호 ID(Phone number ID)" '^[0-9]{5,25}$' "숫자"
+        ask S4 "WhatsApp 비즈니스 계정 ID(WABA ID)" '^[0-9]{5,25}$' "숫자"
+        ask S5 "접근 토큰(Access Token)" '^[A-Za-z0-9._|-]{20,1024}$' "영문·숫자 20자 이상"
+        write_secret_env "$CREDS/wa.env" "WA_APP_SECRET=$S1" "WA_WEBHOOK_VERIFY_TOKEN=$S2" "WA_PHONE_NUMBER_ID=$S3" "WA_WABA_ID=$S4" "WA_ACCESS_TOKEN=$S5"
+        unset S1 S2 S3 S4 S5
+        systemctl enable g9-crm-wa-webhook g9-crm-wa-worker >/dev/null 2>&1
+        systemctl restart g9-crm-wa-webhook g9-crm-wa-worker
+        echo "저장했습니다. 웹훅(127.0.0.1:8790)·수신 서비스를 켰습니다 — sudo g9crm status" ;;
+      "import-mq "*)
+        J="$(head -c 65536)"
+        jq -e 'type == "object" and (.user|type) == "string" and (.password|type) == "string" and (.host|type) == "string" and (.port|type) == "number" and (.ca_pem|type) == "string"' >/dev/null 2>&1 <<<"$J" \
+          || { echo "MQ 접속 정보 형식이 아닙니다 — 저장하지 않았습니다." >&2; exit 2; }
+        U="$(jq -r .user <<<"$J")"; P="$(jq -r .password <<<"$J")"; H="$(jq -r .host <<<"$J")"; N="$(jq -r .port <<<"$J")"
+        [[ "$U" =~ ^[a-z][a-z0-9_-]{0,31}$ && "$P" =~ ^[A-Za-z0-9_-]{20,128}$ && "$H" =~ ^[a-z0-9.-]{1,253}$ && "$N" =~ ^[0-9]{2,5}$ ]] \
+          || { echo "MQ 접속 정보 값이 이상합니다 — 저장하지 않았습니다." >&2; exit 2; }
+        CA="$(mktemp)"; jq -r .ca_pem <<<"$J" > "$CA"; unset J
+        openssl x509 -noout -in "$CA" 2>/dev/null || { rm -f "$CA"; echo "CA 인증서를 읽지 못했습니다 — 저장하지 않았습니다." >&2; exit 2; }
+        install -d -m 755 "$ETC_DIR"; install -m 644 "$CA" "$ETC_DIR/mq-ca.pem"; rm -f "$CA"
+        install -d -m 700 -o root -g root "$CREDS"
+        write_secret_env "$CREDS/mq.env" "CRM_AMQP_URL=amqps://$U:$P@$H:$N/%2Fvector" "CRM_AMQP_URL_CRM=amqps://$U:$P@$H:$N/%2Fcrm" "CRM_AMQP_CA=$ETC_DIR/mq-ca.pem"
+        unset P
+        echo "MQ 접속 정보를 저장했습니다: amqps://$H:$N (/vector · /crm, 계정 $U — 비밀번호는 표시하지 않음)" ;;
+      *) echo "sudo g9crm cred status | cred set anthropic | cred set wa | cred import-mq"; exit 2 ;;
+    esac ;;
+  sync) crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- cloud-sync --once ;;
+  migrate) crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- migrate ;;
+  version) echo "키트 $(cat "$CRM_ROOT/.kit_version" 2>/dev/null || echo 기록 없음) · crm $(crm_with "$ETC_DIR/crm.env" -- version 2>/dev/null || echo ?)" ;;
+  ""|-h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d' ;;
+  *) echo "모르는 명령: $1 — sudo g9crm --help"; exit 2 ;;
+esac

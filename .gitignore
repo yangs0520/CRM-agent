@@ -10,3 +10,7 @@ aaa-norm/
 /dashboard_*.json
 /lot_norm_*.jsonl.gz
 /nodes_*.jsonl.gz
+
+# cloud kit (cloud/make_kit.sh) - build output, never commit
+g9-crm-kit-v*.tgz
+/g9-crm-kit/

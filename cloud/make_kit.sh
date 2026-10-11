@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# CRM 클라우드 설치 묶음 만들기 (개발 환경에서): bash cloud/make_kit.sh [출력.tgz | 출력 폴더]
+#   → g9-crm-kit-v<버전>.tgz (맨 위 폴더 g9-crm-kit/) — Cloud Shell 에 올려 tar xzf … && bash g9-crm-kit/cloud/bootstrap.sh
+# 넣는 것: package.json · package-lock.json · packages/{contracts,encoding,agent}/{package.json,dist} · cloud/
+# 넣지 않는 것: node_modules · 시험 · 시험 자료 · PRD/문서 · .git · *.env · .creds · 키 파일. 비밀 값처럼 보이는 파일이 있으면 중단.
+set -euo pipefail
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+VER="$(tr -d ' \n' < "$REPO/cloud/VERSION")"
+NODEV="$(tr -d ' \n' < "$REPO/cloud/NODE_VERSION")"
+OUT="${1:-$REPO/g9-crm-kit-v$VER.tgz}"
+[ ! -d "$OUT" ] || OUT="${OUT%/}/g9-crm-kit-v$VER.tgz"   # a folder: the kit goes inside it under its usual name
+die() { echo "!! $*" >&2; exit 1; }
+
+# versions in step: cloud/VERSION = the three packages = KIT_VERSION in packages/agent/src/version.ts
+for p in contracts encoding agent; do
+  pv="$(node -p "require('$REPO/packages/$p/package.json').version")"
+  [ "$pv" = "$VER" ] || die "packages/$p/package.json 버전 $pv ≠ cloud/VERSION $VER"
+done
+grep -q "KIT_VERSION = \"$VER\"" "$REPO/packages/agent/src/version.ts" || die "packages/agent/src/version.ts KIT_VERSION ≠ $VER"
+[[ "$NODEV" =~ ^22\.[0-9]+\.[0-9]+$ ]] || die "cloud/NODE_VERSION 이 Node 22 가 아닙니다: $NODEV"
+
+echo "== 빌드"
+( cd "$REPO" && npm run build --silent )
+
+STAGE="$(mktemp -d)"; trap 'rm -rf "$STAGE"' EXIT
+K="$STAGE/g9-crm-kit"
+mkdir -p "$K/packages"
+cp "$REPO/package.json" "$REPO/package-lock.json" "$K/"
+for p in contracts encoding agent; do
+  src="$REPO/packages/$p"; dst="$K/packages/$p"
+  mkdir -p "$dst/dist"
+  cp "$src/package.json" "$dst/"
+  # compiled JavaScript (no .d.ts / source maps) only for sources that still exist (tsc -b never deletes outputs of removed files)
+  ( cd "$src/dist" && find . -type f \( -name '*.js' -o -name '*.html' -o -name '*.json' \) ! -name '*.tsbuildinfo' ) | while read -r f; do
+    rel="${f#./}"; base="${rel%.js}"
+    case "$rel" in
+      *.js) [ -f "$src/src/$base.ts" ] || [ -f "$src/src/$base.tsx" ] || { echo "   (오래된 빌드 파일 제외: packages/$p/dist/$rel)"; continue; } ;;
+    esac
+    mkdir -p "$dst/dist/$(dirname "$rel")"; cp "$src/dist/$rel" "$dst/dist/$rel"
+  done
+done
+mkdir -p "$K/cloud"
+( cd "$REPO/cloud" && tar cf - --exclude=make_kit.sh --exclude='*.tgz' --exclude='*.env' --exclude='.creds' --exclude='*.key' --exclude='*.pass' --exclude='*.pem' . ) | ( cd "$K/cloud" && tar xf - )
+chmod 755 "$K/cloud/bootstrap.sh" "$K/cloud/setup_crm_vm.sh" "$K/cloud/setup_mq_vm.sh" "$K/cloud/g9crm" "$K/cloud/g9mq"
+
+# Node.js tarball hashes as seen from this machine (setup_crm_vm.sh checks the download against them and against nodejs.org)
+if curl -fsSL --max-time 30 "https://nodejs.org/dist/v$NODEV/SHASUMS256.txt" -o "$STAGE/SHASUMS256.txt"; then
+  grep -E " node-v$NODEV-linux-(x64|arm64)\.tar\.xz$" "$STAGE/SHASUMS256.txt" > "$K/cloud/NODE_SHA256" || die "SHASUMS256.txt 에 Node $NODEV 리눅스 파일이 없습니다"
+  rm -f "$STAGE/SHASUMS256.txt"
+else
+  echo "   (nodejs.org 에 닿지 않음 — NODE_SHA256 없이 만듭니다. 가상 머신은 nodejs.org 의 SHASUMS256.txt 로만 확인)"
+fi
+
+# nothing that does not belong in a kit
+bad="$(cd "$K" && find . \( -name node_modules -o -name .git -o -name test -o -name tests -o -name fixtures -o -name '*.env' -o -name '.creds' -o -name '*.key' -o -name '*.pem' -o -name '*.pass' -o -name '*.tsbuildinfo' -o -name 'PRD.md' -o -name 'docs' \) -print)"
+[ -z "$bad" ] || die "키트에 넣으면 안 되는 파일: $bad"
+if grep -rIlE -e '-----BEGIN ([A-Z]+ )?PRIVATE KEY-----' -e 'sk-ant-[A-Za-z0-9_-]{16,}' -e 'WA_APP_SECRET=[A-Za-z0-9]' -e 'WA_ACCESS_TOKEN=[A-Za-z0-9]' -e 'CRM_DATABASE_URL=postgres(ql)?://[^:]+:[A-Za-z0-9_-]{8,}@' "$K" >/dev/null; then
+  grep -rIlE -e '-----BEGIN ([A-Z]+ )?PRIVATE KEY-----' -e 'sk-ant-[A-Za-z0-9_-]{16,}' -e 'WA_APP_SECRET=[A-Za-z0-9]' -e 'WA_ACCESS_TOKEN=[A-Za-z0-9]' -e 'CRM_DATABASE_URL=postgres(ql)?://[^:]+:[A-Za-z0-9_-]{8,}@' "$K" | sed 's/^/   /' >&2
+  die "비밀 값처럼 보이는 파일이 있습니다 — 중단"
+fi
+
+tar czf "$OUT" --owner=0 --group=0 -C "$STAGE" g9-crm-kit
+echo "$OUT ($(du -h "$OUT" | cut -f1)) · sha256 $(sha256sum "$OUT" | cut -c1-16)…"

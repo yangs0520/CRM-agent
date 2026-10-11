@@ -1,0 +1,157 @@
+/**
+ * The CRM migrations and a few repository calls against a real PostgreSQL server (the CRM VM runs PostgreSQL 16 with
+ * pgvector), not PGlite: a scratch cluster is created with initdb on a free loopback port, used through node-postgres
+ * (the production driver) and removed again.
+ *
+ * Skipped when the server binaries are missing (CRM_TEST_PG_BIN, default /usr/lib/postgresql/16/bin) or the pgvector
+ * extension is not installed (Debian / Ubuntu package postgresql-16-pgvector). Under root the cluster runs as the
+ * `postgres` user (initdb refuses root). CRM_TEST_PG_DIR chooses where the scratch cluster goes (default the OS temp dir).
+ */
+import { execFileSync } from "node:child_process";
+import { chownSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir, userInfo } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buildCloudState, CloudBridge } from "../src/cloud/bridge.js";
+import type { ObjectStore } from "../src/cloud/gcs.js";
+import { CrmRepository, MessageRepository, MIGRATIONS, migrate, pgDb, type Db } from "../src/storage/index.js";
+import { DispatchApprovals } from "../src/v6/approvals.js";
+import { TOTAL_DIM } from "@crm/encoding";
+
+const BIN = process.env.CRM_TEST_PG_BIN ?? "/usr/lib/postgresql/16/bin";
+
+function postgresUid(): { uid: number; gid: number } | null {
+  try {
+    const uid = Number(execFileSync("id", ["-u", "postgres"], { encoding: "utf8" }).trim());
+    const gid = Number(execFileSync("id", ["-g", "postgres"], { encoding: "utf8" }).trim());
+    return Number.isInteger(uid) && Number.isInteger(gid) ? { uid, gid } : null;
+  } catch {
+    return null;
+  }
+}
+
+function vectorInstalled(): boolean {
+  try {
+    const share = execFileSync(join(BIN, "pg_config"), ["--sharedir"], { encoding: "utf8" }).trim();
+    return existsSync(join(share, "extension", "vector.control"));
+  } catch {
+    return false;
+  }
+}
+
+const isRoot = userInfo().uid === 0;
+const owner = isRoot ? postgresUid() : null;
+const why = !existsSync(join(BIN, "initdb")) ? `no PostgreSQL server binaries in ${BIN}` : !vectorInstalled() ? "pgvector is not installed" : isRoot && !owner ? "running as root without a postgres user" : null;
+
+/** A server command, as the postgres user when this runs as root. */
+function run(cmd: string, args: string[]): string {
+  const [file, argv] = isRoot ? ["runuser", ["-u", "postgres", "--", join(BIN, cmd), ...args]] : [join(BIN, cmd), args];
+  return execFileSync(file, argv, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+}
+
+/** Whether the postgres user can write into `dir`. */
+function reachable(dir: string): boolean {
+  try {
+    execFileSync("runuser", ["-u", "postgres", "--", "test", "-w", dir], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const s = createServer();
+    s.once("error", reject);
+    s.listen(0, "127.0.0.1", () => {
+      const port = (s.address() as { port: number }).port;
+      s.close(() => resolve(port));
+    });
+  });
+}
+
+describe.skipIf(why !== null)(`live PostgreSQL (${why ?? BIN})`, () => {
+  let dir = "";
+  let data = "";
+  let db: Db | null = null;
+  let started = false;
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(process.env.CRM_TEST_PG_DIR ?? tmpdir(), "crm-pg-"));
+    if (owner) {
+      chownSync(dir, owner.uid, owner.gid);
+      if (!reachable(dir)) {
+        // a parent the postgres user cannot enter (a 0700 home or session folder): use /tmp
+        rmSync(dir, { recursive: true, force: true });
+        dir = mkdtempSync("/tmp/crm-pg-");
+        chownSync(dir, owner.uid, owner.gid);
+      }
+    }
+    data = join(dir, "data");
+    run("initdb", ["-D", data, "-U", "crm_test", "--auth=trust", "-E", "UTF8", "--no-locale", "--no-sync"]);
+    const port = await freePort();
+    run("pg_ctl", ["-D", data, "-l", join(dir, "server.log"), "-w", "-t", "60", "-o", `-p ${port} -k ${dir} -c listen_addresses=127.0.0.1 -c fsync=off`, "start"]);
+    started = true;
+    const admin = pgDb(`postgresql://crm_test@127.0.0.1:${port}/postgres`, { max: 1 });
+    await admin.query("CREATE DATABASE crm");
+    await admin.close();
+    db = pgDb(`postgresql://crm_test@127.0.0.1:${port}/crm`, { max: 4 });
+  }, 120_000);
+
+  afterAll(async () => {
+    await db?.close();
+    if (started) run("pg_ctl", ["-D", data, "-m", "fast", "-w", "stop"]);
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }, 60_000);
+
+  it("applies every migration once, on PostgreSQL 16 with pgvector", async () => {
+    const version = await db!.query<{ v: string }>("SELECT current_setting('server_version') AS v");
+    expect(version.rows[0]!.v).toMatch(/^16\./);
+    expect(await migrate(db!)).toEqual(MIGRATIONS.map((m) => m.version));
+    expect(await migrate(db!)).toEqual([]);
+    const ext = await db!.query<{ extname: string }>("SELECT extname FROM pg_extension WHERE extname = 'vector'");
+    expect(ext.rows).toHaveLength(1);
+  });
+
+  it("stores and reads customers, vectors, dispatches, the outbox and messages through node-postgres", async () => {
+    const crm = new CrmRepository(db!);
+    const messages = new MessageRepository(db!);
+    await crm.upsertCustomer({ customer_id: "C-LIVE", name: "Test Buyer", channel: "whatsapp", phone: "+998000000009", language: "en" });
+    expect((await crm.getCustomer("C-LIVE"))?.name).toBe("Test Buyer");
+    const vector = Array.from({ length: TOTAL_DIM }, (_, i) => (i % 7) / 8);
+    await crm.putCustomerVector({ customer_id: "C-LIVE", release_id: "r-live", kind: "preference", vector, n_inputs: 2 });
+    expect((await crm.getCustomerVector("C-LIVE", "r-live"))?.vector).toEqual(vector);
+    await crm.recordDispatch({ dispatch_id: "D-LIVE", inquiry_id: null, channel: "whatsapp", created_at: "2026-10-11T01:00:00Z", subject: "s", body: "1. test", recipient_ids: ["C-LIVE"], lot_keys: [] });
+    await new DispatchApprovals(crm, () => "2026-10-11T02:00:00.000Z").approve("D-LIVE", { by: "apps-script:owner@example.com" });
+    const [d] = await crm.listDispatches();
+    expect([d!.status, d!.decided_by, d!.decided_at]).toEqual(["approved", "apps-script:owner@example.com", "2026-10-11T02:00:00.000Z"]);
+    expect((await db!.query("SELECT 1 FROM crm_outbox")).rows).toHaveLength(1);
+    const id = await messages.insertMessage({ channel: "whatsapp", external_id: "wamid.LIVE", direction: "in", source: "live", customer_id: "C-LIVE", type: "text", sent_at: "2026-10-11T01:30:00Z", text: "photos please" });
+    await messages.setState(id!, { state: "doing", by: "apps-script:owner@example.com" });
+    // the bridge's export queries on the real server
+    const state = await buildCloudState(db!, { now: () => new Date("2026-10-11T03:00:00Z") });
+    expect(state.messages.messages.map((m) => [m.message_id, m.state, m.customer?.phone_last4, m.customer?.lang])).toEqual([[id, "doing", "0009", "en"]]);
+    expect(state.approvals.recent_decided).toEqual([{ dispatch_id: "D-LIVE", status: "approved", decided_by: "apps-script:owner@example.com", decided_at: "2026-10-11T02:00:00.000Z" }]);
+    expect(state.summary.counts).toMatchObject({ pending_approvals: 0, messages_today: 1, unprocessed: 0 });
+
+    // two bridge passes at once over a pooled connection: the request claim (crm_cloud_requests) lets one apply it
+    const objects = new Map<string, string>([["requests/reqLive00001.json", JSON.stringify({ schema_version: 1, id: "reqLive00001", kind: "MESSAGE_STATE", message_id: id, state: "done", actor: "owner@example.com" })]]);
+    const store: ObjectStore = {
+      list: async (prefix) => [...objects.keys()].filter((n) => n.startsWith(prefix)).map((name) => ({ name, size: objects.get(name)!.length, generation: "1", time_created: "2026-10-11T02:59:00Z", updated: "" })),
+      getText: async (name) => objects.get(name) ?? null,
+      putJson: async (name, value, opts) => {
+        if (opts?.ifGenerationMatch === 0 && objects.has(name)) return null;
+        objects.set(name, JSON.stringify(value));
+        return { generation: "1" };
+      },
+      delete: async (name) => objects.delete(name),
+    };
+    const bridge = () => new CloudBridge(db!, { store, approvers: ["owner@example.com"], now: () => new Date("2026-10-11T03:00:00Z"), heartbeatSeconds: 0, log: () => {} });
+    const [a, b] = await Promise.all([bridge().runOnce(), bridge().runOnce()]);
+    expect(a.requests + b.requests).toBe(1);
+    expect(JSON.parse(objects.get("requests/reqLive00001.done.json")!)).toMatchObject({ ok: true });
+    expect((await messages.labelLog(id!)).filter((e) => e.source === "state" && e.new_state === "done")).toHaveLength(1);
+    expect((await db!.query<{ ok: boolean }>("SELECT ok FROM crm_cloud_requests WHERE request_id = 'reqLive00001'")).rows).toEqual([{ ok: true }]);
+  });
+});

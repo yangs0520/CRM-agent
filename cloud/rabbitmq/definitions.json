@@ -1,0 +1,17 @@
+{
+  "exchanges": [
+    { "name": "aaa.search", "vhost": "/vector", "type": "direct", "durable": true, "auto_delete": false, "internal": false, "arguments": {} },
+    { "name": "vector.control", "vhost": "/vector", "type": "topic", "durable": true, "auto_delete": false, "internal": false, "arguments": {} },
+    { "name": "dlx.vector", "vhost": "/vector", "type": "direct", "durable": true, "auto_delete": false, "internal": false, "arguments": {} }
+  ],
+  "queues": [
+    { "name": "crm.search.reply", "vhost": "/vector", "durable": true, "auto_delete": false,
+      "arguments": { "x-dead-letter-exchange": "dlx.vector", "x-dead-letter-routing-key": "crm.search.reply.dlq" } },
+    { "name": "crm.search.reply.dlq", "vhost": "/vector", "durable": true, "auto_delete": false, "arguments": {} },
+    { "name": "aaa.search.dlq", "vhost": "/vector", "durable": true, "auto_delete": false, "arguments": {} }
+  ],
+  "bindings": [
+    { "source": "dlx.vector", "vhost": "/vector", "destination": "crm.search.reply.dlq", "destination_type": "queue", "routing_key": "crm.search.reply.dlq", "arguments": {} },
+    { "source": "dlx.vector", "vhost": "/vector", "destination": "aaa.search.dlq", "destination_type": "queue", "routing_key": "aaa.search.dlq", "arguments": {} }
+  ]
+}

@@ -1,0 +1,437 @@
+/**
+ * The bucket bridge (cloud/bridge.ts) against a local GCS mock and PGlite: the state files the Apps Script reads
+ * (shape, redaction), the requests it writes (approve / reject / relabel / state and every refusal), change-only
+ * uploads, the metadata token cache and the `crm cloud-sync` command. Synthetic data only.
+ */
+import { mkdtempSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { main } from "../src/cli.js";
+import { buildCloudState, checkRequest, CloudBridge, internalPrice, parseApprovers, passLine, STATE_FILES, type CloudApprovals, type CloudMessages, type CloudSummary } from "../src/cloud/bridge.js";
+import { GcsClient, GcsError, metadataTokenProvider } from "../src/cloud/gcs.js";
+import { CrmRepository, MessageRepository, type Db } from "../src/storage/index.js";
+import { KIT_VERSION } from "../src/version.js";
+import { openTestDb, resetTestDb } from "./helpers/db.js";
+import { seedCloud, SEED_EMAIL, SEED_KEY, SEED_PHONE } from "./helpers/cloud-seed.js";
+import { startGcsMock, type GcsMock } from "./helpers/gcs-mock.js";
+
+const NOW = new Date("2026-10-11T03:00:00.000Z"); // 12:00 KST
+const APPROVER = "owner@example.com";
+const PHONE = SEED_PHONE;
+const EMAIL = SEED_EMAIL;
+const KEY = SEED_KEY;
+
+let db: Db;
+let gcs: GcsMock;
+
+beforeAll(async () => {
+  db = await openTestDb();
+});
+beforeEach(async () => {
+  await resetTestDb(db);
+  gcs = await startGcsMock();
+});
+afterEach(async () => gcs.close());
+afterAll(async () => db?.close());
+
+const client = (m: GcsMock = gcs) => new GcsClient({ bucket: m.bucket, apiBase: m.base, tokens: metadataTokenProvider({ url: m.tokenUrl }), retryDelaysMs: [1, 1] });
+const bridge = (opts: { approvers?: string[]; now?: () => Date; heartbeatSeconds?: number; log?: (l: string) => void } = {}) =>
+  new CloudBridge(db, { store: client(), approvers: opts.approvers ?? [APPROVER], now: opts.now ?? (() => NOW), heartbeatSeconds: opts.heartbeatSeconds ?? 0, log: opts.log ?? (() => {}) });
+
+/** One customer with a message carrying a phone and an e-mail, an outgoing reply, one pending dispatch with its search and lot. */
+const seed = () => seedCloud(db);
+
+const request = (id: string, body: Record<string, unknown>) => gcs.put(`requests/${id}.json`, { schema_version: 1, id, actor: APPROVER, at: NOW.toISOString(), gs_version: "crm-0.4.0", ...body });
+const done = (id: string) => gcs.json(`requests/${id}.done.json`) as { ok: boolean; error?: string; id: string } | null;
+
+describe("state export", () => {
+  it("builds the three state files: shape, counts, internal rows, and no personal data beyond the last four digits", async () => {
+    const { inbound } = await seed();
+    const state = await buildCloudState(db, { now: () => NOW });
+    expect(state.summary).toEqual({
+      schema_version: 1, generated_at: NOW.toISOString(), kit_version: KIT_VERSION,
+      counts: { pending_approvals: 1, messages_today: 1, unprocessed: 2, by_category: { inquiry: 1, demand_file: 0, demand_document: 0, transfer_fund: 0, other: 0 } },
+    });
+    expect(state.messages.days).toBe(14);
+    // unprocessed counts every open customer message; the log holds the last 14 days, newest first
+    expect(state.messages.messages.map((m) => m.direction)).toEqual(["out", "in"]);
+    const m = state.messages.messages.find((x) => x.message_id === inbound)!;
+    expect(m).toMatchObject({ at: "2026-10-11T01:00:00.000Z", direction: "in", source: "live", kind: "text", state: "open", customer: { customer_id: "C1", name: "Test Aziz", phone_last4: "4567", country: "UZ", lang: "ru" } });
+    expect(m.labels).toEqual([{ label: "inquiry.stock", source: "rules", confidence: 0.9 }]);
+    expect(m.text_redacted).toContain("[PHONE]");
+    expect(m.text_redacted).toContain("[EMAIL]");
+    expect(m.text_redacted).toContain("[NAME]"); // the customer's own name
+    const p = state.approvals.pending[0]!;
+    expect(p).toMatchObject({ dispatch_id: "D1", subject: "[문의 Q1] 1대", currency: "KRW", recipients: 1, customer: { customer_id: "C1", name: "Test Aziz", phone_last4: "4567", lang: "ru", channel: "whatsapp" } });
+    expect(p.body).toBe("Dear Test Aziz,\n1. Kia Sorento 2021 · 52,000 km · ₩3,850만"); // exactly what would be sent
+    expect(p.inquiry_text_redacted).toBe("Sorento 2021 please, call me [PHONE] or [EMAIL]");
+    expect(p.notes).toEqual(["검색 방식: 차종 지정 (model) — 문의 문장 T, 차종 범위 안 T 유사도 기준"]);
+    expect(p.items).toEqual([
+      {
+        no: 1, group: "기아 쏘렌토 › 신형쏘렌토(MQ4) · 디젤 A/T › 4WD", group_title: "기아 쏘렌토 › 신형쏘렌토(MQ4) · 디젤 A/T", sub_label: "4WD", clusters: ["내부 군 A"],
+        details: "기아 쏘렌토 신형쏘렌토(MQ4) 시그니처 · 2021년식(최초등록 2021-03) · 52,000 km · 흰색 · 디젤 · 2,151cc · 자동 · 7인승",
+        vis: "NA123456", offer_price: 38_500_000, currency: "KRW", internal_price: 30_800_000, internal_price_basis: "예측 낙찰가",
+        house: "K Car · 1004회 · 2001", auction_date: "2026-10-12", judgment: "무사고", checks: ["seats 7"], unknown: ["미확인: 옵션 썬루프"],
+      },
+    ]);
+    expect(state.approvals.recent_decided).toEqual([]);
+    // the whole export: no full number, no e-mail, no original sentence with them
+    const all = JSON.stringify(state);
+    for (const s of [PHONE, PHONE.slice(1), EMAIL, "call me +998"]) expect(all, s).not.toContain(s);
+  });
+
+  it("masks numbers typed with spaced dashes or a bracketed area code in messages and inquiries", async () => {
+    await seed();
+    const crm = new CrmRepository(db);
+    const typed = ["010 - 0000 - 4567", "(02) 0000-4567", "(415) 555-0134", "+998 (90) 000 - 45 - 67"];
+    const text = `my number ${typed[0]} or ${typed[1]}, office ${typed[2]}, uz ${typed[3]}`;
+    await new MessageRepository(db).insertMessage({ channel: "whatsapp", external_id: "wamid.T9", direction: "in", source: "live", customer_id: "C1", type: "text", sent_at: "2026-10-11T02:00:00Z", text });
+    await crm.upsertInquiry({ inquiry_id: "Q1", customer_id: "C1", created_at: "2026-10-11T01:00:00Z", text, source: "whatsapp" });
+    const state = await buildCloudState(db, { now: () => NOW });
+    const m = state.messages.messages.find((x) => x.text_redacted?.startsWith("my number"))!;
+    expect(m.text_redacted).toBe("my number [PHONE] or [PHONE], office [PHONE], uz [PHONE]");
+    expect(state.approvals.pending[0]!.inquiry_text_redacted).toBe("my number [PHONE] or [PHONE], office [PHONE], uz [PHONE]");
+    const all = JSON.stringify(state);
+    for (const n of typed) {
+      expect(all, n).not.toContain(n);
+      expect(all, n).not.toContain(n.replace(/\D/g, "").slice(-8));
+    }
+  });
+
+  it("prices the internal column by the lot's auction result", () => {
+    const base = { vehicle_id: "x", make: "kia", model: "k5", year: 2020, mileage_km: 1, price: 10, currency: "KRW", start_price: 1, hammer_price: 20, reserve_price: 30, transaction_price: 40 } as const;
+    const v = (auction_result: string) => ({ ...base, auction_result }) as never;
+    expect(internalPrice(v("upcoming"))).toEqual({ price: 10, basis: "예측 낙찰가" });
+    expect(internalPrice(v("passed"))).toEqual({ price: 30, basis: "희망가 (유찰)" });
+    expect(internalPrice(v("won"))).toEqual({ price: 20, basis: "낙찰가 (자사 낙찰)" });
+    expect(internalPrice(v("purchased"))).toEqual({ price: 40, basis: "매입가" });
+    expect(internalPrice(v("sold_other"))).toEqual({ price: null, basis: null });
+    expect(internalPrice(null)).toEqual({ price: null, basis: null });
+  });
+});
+
+describe("bridge passes", () => {
+  it("uploads the state files, then only what changed", async () => {
+    const { inbound } = await seed();
+    const b = bridge();
+    const first = await b.runOnce();
+    expect(first).toMatchObject({ requests: 0, uploaded: ["approvals", "messages", "summary"], pending_approvals: 1, messages: 2 });
+    expect((gcs.json(STATE_FILES.summary) as CloudSummary).counts.pending_approvals).toBe(1);
+    expect((gcs.json(STATE_FILES.messages) as CloudMessages).messages).toHaveLength(2);
+    expect((gcs.json(STATE_FILES.approvals) as CloudApprovals).pending).toHaveLength(1);
+    expect(gcs.objects.get(STATE_FILES.summary)!.contentType).toContain("application/json");
+    // nothing changed (a later time only changes generated_at): nothing written
+    const later = bridge({ now: () => new Date(NOW.getTime() + 60_000) });
+    expect((await later.runOnce()).uploaded).toEqual([]); // a new process compares with the bucket
+    expect((await b.runOnce()).uploaded).toEqual([]);
+    expect([gcs.writes(STATE_FILES.summary), gcs.writes(STATE_FILES.messages), gcs.writes(STATE_FILES.approvals)]).toEqual([1, 1, 1]);
+    // a state change: messages and summary (unprocessed count) change, approvals not
+    await new MessageRepository(db).setState(inbound, { state: "doing", by: "kim" });
+    expect((await b.runOnce()).uploaded).toEqual(["messages", "summary"]);
+    expect(passLine(await b.runOnce())).toBe("cloud-sync requests=0 ok=0 rejected=0 deferred=0 uploaded=- pending_approvals=1 messages=2");
+  });
+
+  it("rewrites summary.json on the heartbeat even when unchanged", async () => {
+    await seed();
+    let t = NOW.getTime();
+    const b = bridge({ now: () => new Date(t), heartbeatSeconds: 600 });
+    await b.runOnce();
+    t += 300_000;
+    expect((await b.runOnce()).uploaded).toEqual([]);
+    t += 300_000;
+    expect((await b.runOnce()).uploaded).toEqual(["summary"]);
+    expect((gcs.json(STATE_FILES.summary) as CloudSummary).generated_at).toBe(new Date(t).toISOString());
+  });
+});
+
+describe("requests", () => {
+  it("approves and rejects dispatches through the admin path: outbox message, decided_by apps-script:<account>", async () => {
+    await seed();
+    const crm = new CrmRepository(db);
+    await crm.recordDispatch({ dispatch_id: "D2", inquiry_id: "Q1", channel: "whatsapp", created_at: "2026-10-11T01:20:00Z", subject: "s", body: "b", recipient_ids: ["C1"], lot_keys: [KEY], currency: "KRW" });
+    request("reqApprove01", { kind: "DISPATCH_APPROVE", dispatch_id: "D1", note: "  ok  " });
+    request("reqReject001", { kind: "DISPATCH_REJECT", dispatch_id: "D2" });
+    const r = await bridge().runOnce();
+    expect(r).toMatchObject({ requests: 2, ok: 2, rejected: 0, pending_approvals: 0 });
+    expect(done("reqApprove01")).toEqual({ schema_version: 1, id: "reqApprove01", ok: true, at: NOW.toISOString() });
+    expect(done("reqReject001")?.ok).toBe(true);
+    const rows = await crm.listDispatches();
+    expect(rows.map((d) => [d.dispatch_id, d.status, d.decided_by, d.decision_note])).toEqual([
+      ["D1", "approved", `apps-script:${APPROVER}`, "ok"],
+      ["D2", "rejected", `apps-script:${APPROVER}`, null],
+    ]);
+    const outbox = await db.query<{ payload: unknown; routing_key: string }>("SELECT payload, routing_key FROM crm_outbox");
+    expect(outbox.rows).toEqual([{ payload: { dispatch_id: "D1" }, routing_key: "dispatch.whatsapp" }]);
+    const approvals = gcs.json(STATE_FILES.approvals) as CloudApprovals;
+    expect(approvals.pending).toEqual([]);
+    expect(approvals.recent_decided.map((d) => [d.dispatch_id, d.status, d.decided_by])).toEqual([
+      ["D1", "approved", `apps-script:${APPROVER}`],
+      ["D2", "rejected", `apps-script:${APPROVER}`],
+    ]);
+    // deciding again is refused; the same decision whose answer was lost is answered ok
+    request("reqAgain0001", { kind: "DISPATCH_REJECT", dispatch_id: "D1" });
+    request("reqSame00001", { kind: "DISPATCH_APPROVE", dispatch_id: "D1" });
+    request("reqNone00001", { kind: "DISPATCH_APPROVE", dispatch_id: "D-missing" });
+    await bridge().runOnce();
+    expect(done("reqAgain0001")).toMatchObject({ ok: false, error: "이미 승인한 발송입니다" });
+    expect(done("reqSame00001")?.ok).toBe(true);
+    expect(done("reqNone00001")).toMatchObject({ ok: false, error: "발송이 없습니다" });
+    expect((await db.query("SELECT 1 FROM crm_outbox")).rows).toHaveLength(1);
+  });
+
+  it("refuses an approval after the recipient withdrew consent", async () => {
+    await seed();
+    await new MessageRepository(db).addConsent({ customer_id: "C1", channel: "whatsapp", purpose: "all", status: "revoked", method: "test", evidence: null, recorded_by: "test", at: "2026-10-11T02:00:00Z" });
+    request("reqConsent01", { kind: "DISPATCH_APPROVE", dispatch_id: "D1" });
+    await bridge().runOnce();
+    expect(done("reqConsent01")).toMatchObject({ ok: false, error: expect.stringContaining("수신을 거부") });
+    expect((await new CrmRepository(db).listDispatches())[0]!.status).toBe("pending_approval");
+  });
+
+  it("relabels a customer message (file objects kept, opt-out recorded) and sets states, audited as apps-script:<account>", async () => {
+    const { inbound, outbound } = await seed();
+    const messages = new MessageRepository(db);
+    await messages.setLabels(inbound, [{ label: "file.photo", confidence: 0.8, source: "rules", evidence: [], objects: ["engine"] }], { source: "rules", actor: "rules" });
+    request("reqLabel0001", { kind: "MESSAGE_RELABEL", message_id: inbound, labels: ["file.photo", "inquiry.price", "other.opt_out"], state: "doing", note: "from phone" });
+    request("reqState0001", { kind: "MESSAGE_STATE", message_id: outbound, state: "done" });
+    const r = await bridge().runOnce();
+    expect(r).toMatchObject({ requests: 2, ok: 2 });
+    const m = (await messages.getMessage(inbound))!;
+    expect(m.labels.map((h) => [h.label, h.source, h.objects ?? null])).toEqual([
+      ["file.photo", "manual", ["engine"]],
+      ["inquiry.price", "manual", null],
+      ["other.opt_out", "manual", null],
+    ]);
+    expect([m.state, m.assignee, m.label_source]).toEqual(["doing", `apps-script:${APPROVER}`, "manual"]);
+    expect((await messages.labelLog(inbound)).at(-1)).toMatchObject({ actor: `apps-script:${APPROVER}`, source: "manual", new_state: "doing", note: "from phone" });
+    expect((await messages.listConsents("C1")).map((c) => [c.status, c.method, c.recorded_by])).toEqual([["revoked", "staff_relabel", `apps-script:${APPROVER}`]]);
+    expect((await messages.getMessage(outbound))!.state).toBe("done");
+    // the exported log follows
+    const exported = gcs.json(STATE_FILES.messages) as CloudMessages;
+    expect(exported.messages.find((x) => x.message_id === inbound)!.labels.map((l) => l.label)).toEqual(["file.photo", "inquiry.price", "other.opt_out"]);
+    // refusals of the domain checks
+    request("reqLabelOut1", { kind: "MESSAGE_RELABEL", message_id: outbound, labels: ["inquiry.stock"] });
+    request("reqLabelUnk1", { kind: "MESSAGE_RELABEL", message_id: inbound, labels: ["other.unknown", "inquiry.stock"] });
+    request("reqLabelMis1", { kind: "MESSAGE_STATE", message_id: "M-missing", state: "done" });
+    await bridge().runOnce();
+    expect(done("reqLabelOut1")).toMatchObject({ ok: false, error: "고객 메시지만 분류합니다" });
+    expect(done("reqLabelUnk1")).toMatchObject({ ok: false, error: "미분류는 다른 분류와 함께 고를 수 없습니다" });
+    expect(done("reqLabelMis1")).toMatchObject({ ok: false, error: "메시지가 없습니다" });
+  });
+
+  it("refuses unknown accounts, bad kinds, bad ids, oversized files and broken JSON, and answers each id once", async () => {
+    const { inbound } = await seed();
+    request("reqActor0001", { kind: "DISPATCH_APPROVE", dispatch_id: "D1", actor: "someone@example.com" });
+    request("reqKind00001", { kind: "DISPATCH_SEND", dispatch_id: "D1" });
+    request("reqMismatch1", { kind: "DISPATCH_APPROVE", dispatch_id: "D1", id: "otherId0001" });
+    request("bad", { kind: "DISPATCH_APPROVE", dispatch_id: "D1" });
+    request("reqBig000001", { kind: "MESSAGE_STATE", message_id: inbound, state: "done", note: "x".repeat(17 * 1024) });
+    gcs.put("requests/reqJson00001.json", "{not json");
+    request("reqLabels001", { kind: "MESSAGE_RELABEL", message_id: inbound, labels: ["inquiry.stock", "<script>"] });
+    request("reqVersion01", { kind: "MESSAGE_STATE", message_id: inbound, state: "done", schema_version: 2 });
+    gcs.put("requests/sub/reqNested01.json", { schema_version: 1 });
+    const r = await bridge().runOnce();
+    expect(r).toMatchObject({ requests: 8, ok: 0, rejected: 8, pending_approvals: 1 });
+    expect(done("reqActor0001")?.error).toBe("승인 권한이 없는 계정입니다");
+    expect(done("reqKind00001")?.error).toBe("알 수 없는 요청 종류입니다");
+    expect(done("reqMismatch1")?.error).toBe("요청 번호가 잘못되었습니다");
+    expect(done("bad")?.error).toBe("요청 번호가 잘못되었습니다");
+    expect(done("reqBig000001")?.error).toBe("요청 파일이 너무 큽니다");
+    expect(done("reqJson00001")?.error).toBe("요청 형식이 잘못되었습니다");
+    expect(done("reqLabels001")?.error).toBe("알 수 없는 분류가 있습니다");
+    expect(done("reqVersion01")?.error).toBe("요청 형식 버전이 맞지 않습니다");
+    expect(gcs.objects.has("requests/sub/reqNested01.done.json")).toBe(false);
+    expect((await new MessageRepository(db).getMessage(inbound))!.state).toBe("open");
+    expect((await new CrmRepository(db).listDispatches())[0]!.status).toBe("pending_approval");
+    // a repeated id is not processed again, even when its file is rewritten with an allowed actor
+    request("reqActor0001", { kind: "DISPATCH_APPROVE", dispatch_id: "D1" });
+    expect((await bridge().runOnce()).requests).toBe(0);
+    expect((await new CrmRepository(db).listDispatches())[0]!.status).toBe("pending_approval");
+    expect(done("reqActor0001")?.error).toBe("승인 권한이 없는 계정입니다");
+    // accounts match case-insensitively; nobody is an approver when the list is empty
+    request("reqCase00001", { kind: "MESSAGE_STATE", message_id: inbound, state: "doing", actor: "Owner@Example.COM" });
+    request("reqEmpty0001", { kind: "MESSAGE_STATE", message_id: inbound, state: "done" });
+    await bridge({ approvers: parseApprovers(" OWNER@example.com , ") }).runOnce();
+    expect(done("reqCase00001")?.ok).toBe(true);
+    expect(done("reqEmpty0001")?.ok).toBe(true);
+    request("reqNobody001", { kind: "MESSAGE_STATE", message_id: inbound, state: "open" });
+    await bridge({ approvers: parseApprovers("") }).runOnce();
+    expect(done("reqNobody001")?.error).toBe("승인 권한이 없는 계정입니다");
+  });
+
+  it("handles requests oldest first and retries an unexpected failure before answering it", async () => {
+    const { inbound } = await seed();
+    gcs.put("requests/reqSecond001.json", { schema_version: 1, id: "reqSecond001", kind: "MESSAGE_STATE", message_id: inbound, state: "done", actor: APPROVER }, "2026-10-11T02:00:02Z");
+    gcs.put("requests/reqFirst0001.json", { schema_version: 1, id: "reqFirst0001", kind: "MESSAGE_STATE", message_id: inbound, state: "doing", actor: APPROVER }, "2026-10-11T02:00:01Z");
+    await bridge().runOnce();
+    const log = await new MessageRepository(db).labelLog(inbound);
+    expect(log.filter((e) => e.source === "state").map((e) => e.new_state)).toEqual(["doing", "done"]);
+    // a database failure: deferred twice, then answered
+    const lines: string[] = [];
+    const broken = new CloudBridge({ ...db, transaction: async () => { throw new TypeError("db down"); } } as Db, { store: client(), approvers: [APPROVER], now: () => NOW, log: (l) => lines.push(l) });
+    request("reqBroken001", { kind: "MESSAGE_STATE", message_id: inbound, state: "open" });
+    expect((await broken.runOnce()).deferred).toBe(1);
+    expect((await broken.runOnce()).deferred).toBe(1);
+    expect(done("reqBroken001")).toBeNull();
+    expect((await broken.runOnce()).rejected).toBe(1);
+    expect(done("reqBroken001")?.error).toBe("처리하지 못했습니다 — VM 로그를 확인하세요");
+    expect(lines).toEqual(["cloud-sync request reqBroken001 error=TypeError attempt=1", "cloud-sync request reqBroken001 error=TypeError attempt=2", "cloud-sync request reqBroken001 error=TypeError attempt=3"]);
+  });
+
+  it("two passes at once apply each request once; an answer whose upload failed is written again, never applied again", async () => {
+    const { inbound } = await seed();
+    const messages = new MessageRepository(db);
+    request("reqRace00001", { kind: "MESSAGE_STATE", message_id: inbound, state: "doing" });
+    request("reqRace00002", { kind: "DISPATCH_APPROVE", dispatch_id: "D1" });
+    // the service and `g9crm sync` at the same moment
+    const [a, b] = await Promise.all([bridge().runOnce(), bridge().runOnce()]);
+    expect(a.requests + b.requests).toBe(2);
+    expect(a.ok + b.ok).toBe(2);
+    expect((await messages.labelLog(inbound)).filter((e) => e.source === "state")).toHaveLength(1);
+    expect((await db.query("SELECT 1 FROM crm_outbox")).rows).toHaveLength(1);
+    expect([done("reqRace00001")?.ok, done("reqRace00002")?.ok]).toEqual([true, true]);
+
+    // the change commits, then writing the answer fails; staff change the message on the admin screen meanwhile
+    request("reqReplay001", { kind: "MESSAGE_STATE", message_id: inbound, state: "open", note: "from phone" });
+    const real = client();
+    let failDone = true;
+    const flaky = {
+      list: real.list.bind(real),
+      getText: real.getText.bind(real),
+      delete: real.delete.bind(real),
+      putJson: async (name: string, value: unknown, opts?: { ifGenerationMatch?: number | string }) => {
+        if (failDone && name.endsWith(".done.json")) throw new GcsError(`GCS put ${name}: HTTP 503`, 503);
+        return real.putJson(name, value, opts);
+      },
+    };
+    const lines: string[] = [];
+    const first = new CloudBridge(db, { store: flaky, approvers: [APPROVER], now: () => NOW, heartbeatSeconds: 0, log: (l) => lines.push(l) });
+    await expect(first.runOnce()).rejects.toMatchObject({ name: "GcsError", status: 503 });
+    expect((await messages.getMessage(inbound))!.state).toBe("open");
+    await messages.setState(inbound, { state: "done", by: "kim" });
+    failDone = false;
+    const r = await first.runOnce();
+    expect(r).toMatchObject({ requests: 1, ok: 1 });
+    expect(done("reqReplay001")?.ok).toBe(true);
+    expect((await messages.getMessage(inbound))!.state).toBe("done"); // the newer change stays
+    expect((await messages.labelLog(inbound)).filter((e) => e.actor === `apps-script:${APPROVER}` && e.source === "state")).toHaveLength(2);
+    // another process (a restarted service) answers it the same way
+    gcs.objects.delete("requests/reqReplay001.done.json");
+    expect(await bridge().runOnce()).toMatchObject({ requests: 1, ok: 1 });
+    expect((await messages.getMessage(inbound))!.state).toBe("done");
+    expect(lines).toEqual([]);
+  });
+
+  it("a claim left by a pass that died is taken over after 10 minutes, not before", async () => {
+    const { inbound } = await seed();
+    await db.query("INSERT INTO crm_cloud_requests (request_id, claimed_by, claimed_at) VALUES ('reqDead00001', 'cloud-sync:1:dead', $1)", [new Date(NOW.getTime() - 5 * 60_000).toISOString()]);
+    request("reqDead00001", { kind: "MESSAGE_STATE", message_id: inbound, state: "doing" });
+    expect(await bridge().runOnce()).toMatchObject({ requests: 0, deferred: 1 });
+    expect(done("reqDead00001")).toBeNull();
+    expect(await bridge({ now: () => new Date(NOW.getTime() + 6 * 60_000) }).runOnce()).toMatchObject({ requests: 1, ok: 1 });
+    expect((await new MessageRepository(db).getMessage(inbound))!.state).toBe("doing");
+  });
+
+  it("keeps a whole note (up to 200 characters, as the domain stores it) and refuses a longer one", async () => {
+    const { inbound } = await seed();
+    request("reqNote00001", { kind: "DISPATCH_APPROVE", dispatch_id: "D1", note: "가".repeat(200) });
+    request("reqNote00002", { kind: "MESSAGE_STATE", message_id: inbound, state: "doing", note: "x".repeat(450) });
+    await bridge().runOnce();
+    expect(done("reqNote00001")?.ok).toBe(true);
+    expect((await new CrmRepository(db).listDispatches())[0]!.decision_note).toBe("가".repeat(200));
+    expect(done("reqNote00002")).toMatchObject({ ok: false, error: "메모는 200자까지입니다" });
+    expect((await new MessageRepository(db).getMessage(inbound))!.state).toBe("open");
+  });
+
+  it("checks requests like the Apps Script writes them", () => {
+    const ok = { schema_version: 1, id: "abcdefgh", kind: "MESSAGE_STATE", message_id: "M-1", state: "done", actor: APPROVER };
+    expect(checkRequest(ok, "abcdefgh", [APPROVER])).toEqual({ ok: true, request: { schema_version: 1, id: "abcdefgh", kind: "MESSAGE_STATE", message_id: "M-1", state: "done", actor: APPROVER } });
+    expect(checkRequest({ ...ok, note: "x".repeat(201) }, "abcdefgh", [APPROVER])).toEqual({ ok: false, error: "메모는 200자까지입니다" });
+    expect(checkRequest({ ...ok, note: "x".repeat(200) }, "abcdefgh", [APPROVER])).toMatchObject({ ok: true, request: { note: "x".repeat(200) } });
+    expect(checkRequest({ ...ok, state: "closed" }, "abcdefgh", [APPROVER])).toEqual({ ok: false, error: "처리 상태를 고르세요" });
+    expect(checkRequest({ ...ok, kind: "DISPATCH_APPROVE" }, "abcdefgh", [APPROVER])).toEqual({ ok: false, error: "발송 번호가 없습니다" });
+    expect(checkRequest({ ...ok, message_id: "" }, "abcdefgh", [APPROVER])).toEqual({ ok: false, error: "메시지 번호가 없습니다" });
+    expect(checkRequest([], "abcdefgh", [APPROVER])).toEqual({ ok: false, error: "요청 형식이 잘못되었습니다" });
+    expect(checkRequest({ ...ok, id: "a".repeat(65) }, "a".repeat(65), [APPROVER])).toEqual({ ok: false, error: "요청 번호가 잘못되었습니다" });
+  });
+});
+
+describe("GCS client", () => {
+  it("caches the metadata token until 60 s before expiry and refreshes it after a 401", async () => {
+    let t = 0;
+    const tokens = metadataTokenProvider({ url: gcs.tokenUrl, now: () => t });
+    const [a, b] = await Promise.all([tokens.token(), tokens.token()]);
+    expect([a, b, gcs.tokenFetches]).toEqual(["tok-1", "tok-1", 1]);
+    t = (3599 - 61) * 1000;
+    await tokens.token();
+    expect(gcs.tokenFetches).toBe(1);
+    t = (3599 - 60) * 1000;
+    await tokens.token();
+    expect(gcs.tokenFetches).toBe(2);
+    // the server rotated the token: one 401, a fresh token, the call succeeds
+    const c = new GcsClient({ bucket: gcs.bucket, apiBase: gcs.base, tokens, retryDelaysMs: [1, 1] });
+    gcs.token = "tok-2";
+    expect(await c.getText("state/none.json")).toBeNull();
+    expect(gcs.tokenFetches).toBe(3);
+  });
+
+  it("lists, reads, writes with a generation precondition, deletes, and retries 5xx", async () => {
+    const c = client();
+    expect(await c.list("requests/")).toEqual([]);
+    expect(await c.putJson("requests/a.done.json", { ok: true }, { ifGenerationMatch: 0 })).toMatchObject({ generation: expect.any(String) });
+    expect(await c.putJson("requests/a.done.json", { ok: false }, { ifGenerationMatch: 0 })).toBeNull();
+    expect(JSON.parse((await c.getText("requests/a.done.json"))!)).toEqual({ ok: true });
+    const listed = await c.list("requests/");
+    expect(listed.map((o) => [o.name, o.size])).toEqual([["requests/a.done.json", 11]]);
+    gcs.failNext = [503, 500];
+    expect(await c.getText("requests/a.done.json")).toBe('{"ok":true}');
+    gcs.failNext = [503, 503, 503];
+    await expect(c.getText("requests/a.done.json")).rejects.toMatchObject({ name: "GcsError", status: 503, message: "GCS get requests/a.done.json: HTTP 503" });
+    expect(await c.delete("requests/a.done.json")).toBe(true);
+    expect(await c.delete("requests/a.done.json")).toBe(false);
+    expect(() => new GcsClient({ bucket: "Bad_Bucket!", tokens: metadataTokenProvider() })).toThrow(RangeError);
+    const errors = new GcsError("x", 0);
+    expect(errors.status).toBe(0);
+    // no token in any recorded call
+    expect(gcs.calls.join("\n")).not.toContain("tok-");
+  });
+});
+
+describe("crm cloud-sync", () => {
+  it("runs one pass against the bucket and refuses bad options", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "crm-cloud-"));
+    const out: string[] = [];
+    const err: string[] = [];
+    const log = console.log;
+    const error = console.error;
+    console.log = (...a: unknown[]) => void out.push(a.join(" "));
+    console.error = (...a: unknown[]) => void err.push(a.join(" "));
+    try {
+      const env = { CRM_GCS_API_BASE: gcs.base, CRM_GCE_METADATA_URL: gcs.tokenUrl, CRM_CLOUD_APPROVERS: APPROVER };
+      expect(await main(["--pglite", dir, "cloud-sync", "--bucket", gcs.bucket, "--once"], env)).toBe(0);
+      expect(out.at(-1)).toBe("cloud-sync requests=0 ok=0 rejected=0 deferred=0 uploaded=approvals,messages,summary pending_approvals=0 messages=0");
+      expect((gcs.json(STATE_FILES.summary) as CloudSummary).kit_version).toBe(KIT_VERSION);
+      expect(await main(["--pglite", dir, "cloud-sync", "--once"], {})).toBe(2);
+      expect(err.join("\n")).toContain("cloud-sync needs --bucket <name> or CRM_BUCKET");
+      expect(await main(["--pglite", dir, "cloud-sync", "--once", "--interval", "1"], { CRM_BUCKET: gcs.bucket })).toBe(2);
+      expect(await main(["--pglite", dir, "cloud-sync", "--once"], { CRM_BUCKET: gcs.bucket, CRM_GCS_API_BASE: "http://203.0.113.1/" })).toBe(2);
+      expect(err.join("\n")).toContain("CRM_GCS_API_BASE must be https");
+      expect(await main(["version"], {})).toBe(0);
+      expect(out.at(-1)).toBe(KIT_VERSION);
+    } finally {
+      console.log = log;
+      console.error = error;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("keeps KIT_VERSION, the package versions and cloud/VERSION in step", () => {
+    const root = join(import.meta.dirname, "../../..");
+    for (const pkg of ["contracts", "encoding", "agent"]) {
+      expect(JSON.parse(readFileSync(join(root, "packages", pkg, "package.json"), "utf8")).version, pkg).toBe(KIT_VERSION);
+    }
+    const version = join(root, "cloud", "VERSION");
+    if (existsSync(version)) expect(readFileSync(version, "utf8").trim()).toBe(KIT_VERSION);
+  });
+});

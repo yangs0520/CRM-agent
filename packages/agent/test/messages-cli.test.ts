@@ -185,6 +185,13 @@ describe("labelling redaction", () => {
     expect(redactForLabeling("Zelda here: +998 00 000 01 01, 998000000101, zelda@example.com. Kia 2019 for 15,000 USD", ["Zelda Q."])).toBe(
       "[NAME] here: [PHONE], [PHONE], [EMAIL]. Kia 2019 for 15,000 USD",
     );
+    // numbers typed with spaced dashes or a bracketed area code (several separators between digits)
+    for (const n of ["010 - 0000 - 4567", "(02) 0000-4567", "(415) 555-0134", "+998 (90) 000 - 01 - 01", "010 . 0000 . 4567", "8 (700) 000-00-00"]) {
+      expect(redactForLabeling(`my number ${n} ok`), n).toBe("my number [PHONE] ok");
+    }
+    // years, ranges, prices and line-separated list items stay
+    expect(redactForLabeling("Sorento 2019 - 2021, 15 000 000 KRW, 52,000 km")).toBe("Sorento 2019 - 2021, 15 000 000 KRW, 52,000 km");
+    expect(redactForLabeling("1) 2019\n2) 2020\n3) 2021")).toBe("1) 2019\n2) 2020\n3) 2021");
   });
 
   it("finds name words with the endings and prefixes their script attaches, and messenger handles", () => {
