@@ -5,7 +5,7 @@
  *   X2  CRM -> AUTO AUCTION ANALYSIS   SearchRequest   (RabbitMQ, §8.2)
  *   X3  AUTO AUCTION ANALYSIS -> CRM   SearchResponse  (RabbitMQ, §8.3 / §8.7)
  *   X4  CRM -> customer                 Dispatch        (channel adapters, §8.4)
- *   X5  CRM <- AUTO AUCTION ANALYSIS   LotLookup       (PostGraphile, read-only, §3 R6)
+ *   X5  CRM <- AUTO AUCTION ANALYSIS   LotLookup       (HTTP POST /x5/lots inside the VPC, read-only, §3 R6 · D18)
  */
 import { z } from "zod";
 import { ColorGroup, GenerationScope, OptionCode, Vis } from "./domain.js";
@@ -533,7 +533,11 @@ export type ProcessTrace = z.infer<typeof ProcessTrace>;
 
 export const WarningCode = z.enum(["EMBEDDER_FINGERPRINT_DIFF", "CODEBOOK_VERSION_DIFF", "ENCODER_VERSION_DIFF", "UNKNOWN_CODE"]);
 export type WarningCode = z.infer<typeof WarningCode>;
-export const ErrorCode = z.enum(["NO_ROUTE", "INVALID_T_BLOCK", "EXPIRED", "EMPTY_AFTER_FILTER", "UNAVAILABLE"]);
+/**
+ * X3 error codes (`search.text.error.v1`). INVALID_REQUEST (D18): a decodable X2 that fails the contract (schema,
+ * schema_version, payload_sha256) - answered at once so the CRM does not wait for its timeout.
+ */
+export const ErrorCode = z.enum(["NO_ROUTE", "INVALID_T_BLOCK", "INVALID_REQUEST", "EXPIRED", "EMPTY_AFTER_FILTER", "UNAVAILABLE"]);
 
 export const SearchResponse = z.object({
   request_id: z.string(),
@@ -584,7 +588,7 @@ export const DispatchMessage = z.object({
 });
 export type DispatchMessage = z.infer<typeof DispatchMessage>;
 
-/** X5 - read-only lot / node lookup over PostGraphile (§3 R6). */
+/** X5 - read-only lot / node lookup: POST /x5/lots on the AAA VM's internal address, Google ID token (§3 R6 · D18). */
 export const LotLookupRequest = z.object({
   release_id: z.string(),
   lot_keys: z.array(z.string()).min(1).max(500),
@@ -601,7 +605,9 @@ export const LotLookupItem = z.object({
   listing: Listing,
 });
 export const LotLookupResponse = z.object({ release_id: z.string(), items: z.array(LotLookupItem), missing: z.array(z.string()) });
+export type LotLookupRequest = z.infer<typeof LotLookupRequest>;
 export type LotLookupItem = z.infer<typeof LotLookupItem>;
+export type LotLookupResponse = z.infer<typeof LotLookupResponse>;
 
 /** Planned (PRD §8.8, not a current build target): translation over RabbitMQ with an MCP glossary. */
 export const TranslateRequest = z.object({ request_id: z.string(), inquiry_id: z.string(), lang_src: z.string(), text: z.string() });
@@ -670,3 +676,26 @@ export const SidecarRelease = z.object({
   encoder_version: EncoderVersion,
 });
 export type SidecarRelease = z.infer<typeof SidecarRelease>;
+
+/**
+ * vector.control bodies (topic exchange on /vector, PRD §3 R3 · D18). The routing key is the event name, optionally
+ * followed by the release id (`release.activated.vr-6.0.0-e1`); `manifest.published` carries a `ReleaseManifest`.
+ * AUTO AUCTION ANALYSIS publishes `release.activated` when a release starts answering X2 and again every 10 minutes,
+ * so a CRM that (re)connects learns the active release without a durable queue.
+ */
+export const SpaceReadyEvent = z.looseObject({
+  release_id: z.string().min(1),
+  space_id: z.string().min(1),
+  at: z.iso.datetime({ offset: true }),
+  /** Lots with a vector in the space. */
+  lots: z.number().int().nonnegative().optional(),
+});
+export type SpaceReadyEvent = z.infer<typeof SpaceReadyEvent>;
+export const ReleaseActivatedEvent = z.looseObject({
+  release_id: z.string().min(1),
+  at: z.iso.datetime({ offset: true }),
+  /** = search.text.<release_id>, the interactive lane's binding key (the batch lane adds `.batch`). */
+  routing_key: z.string().min(1),
+  previous_release_id: z.string().nullable().optional(),
+});
+export type ReleaseActivatedEvent = z.infer<typeof ReleaseActivatedEvent>;

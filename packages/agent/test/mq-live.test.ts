@@ -1,0 +1,227 @@
+/**
+ * X2 → X3 against a real RabbitMQ (the MQ VM's setup, run locally): cloud/setup_mq_vm.sh in its test mode creates a
+ * CA and server certificate in a temporary directory, writes /etc/rabbitmq (TLS 5671 only), starts the broker
+ * (`rabbitmq-server -detached`, node rabbit@localhost), the crm / aaa accounts with the production permissions and
+ * the shared topology from cloud/rabbitmq/definitions.json. A tiny AAA worker (amqplib, account aaa) declares
+ * aaa.search.<release>.interactive as docs/AAA_MQ_WORKER.md says and answers with a synthetic X3.
+ *
+ * Checks: round trip and correlation under concurrency, timeout, unroutable (no worker queue), malformed reply →
+ * crm.search.reply.dlq, reconnect after a broker restart, crm refused on aaa.* queues, vector.control release,
+ * TLS name check, a wrong password, and `crm mq-check`. The broker is stopped afterwards.
+ *
+ * Skipped without rabbitmq-server / rabbitmqctl, without root (the setup script and the broker's files need it), or
+ * with CRM_TEST_MQ=0.
+ */
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
+import { join } from "node:path";
+import { connect, type Channel, type ChannelModel } from "amqplib";
+import { AAA_BASELINE, SearchRequest } from "@crm/contracts";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { main } from "../src/cli.js";
+import { AmqpSearchClient, amqpConnector, MqError, workerQueue } from "../src/mq/client.js";
+import { ReleaseTracker } from "../src/mq/release.js";
+import { amqpSettingsFromEnv, type AmqpSettings } from "../src/mq/settings.js";
+import { fixtureWorld } from "./helpers/v6-fixtures.js";
+
+const ROOT = join(import.meta.dirname, "../../..");
+const has = (bin: string) => {
+  try {
+    execFileSync("sh", ["-c", `command -v ${bin}`], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+};
+const why = process.env.CRM_TEST_MQ === "0" ? "CRM_TEST_MQ=0" : !has("rabbitmq-server") || !has("rabbitmqctl") ? "rabbitmq-server is not installed" : userInfo().uid !== 0 ? "needs root (setup_mq_vm.sh, broker files)" : null;
+const REL = AAA_BASELINE.release_id;
+const tick = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+describe.skipIf(!!why)(`X2 → X3 on a real RabbitMQ${why ? ` (skipped: ${why})` : ""}`, () => {
+  let dir = "";
+  let crmPw = "";
+  let aaaPw = "";
+  let ca: Buffer;
+  let crmEnv: Record<string, string>;
+  let settings: AmqpSettings;
+  const world = fixtureWorld();
+  /** inquiry_id → how the worker answers it. */
+  const behaviour = new Map<string, "silent" | "malformed">();
+  let worker: { conn: ChannelModel; ch: Channel } | null = null;
+
+  const ctl = (...args: string[]) => execFileSync("rabbitmqctl", ["-q", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const queueDepth = (name: string): number => {
+    const line = ctl("-s", "list_queues", "-p", "/vector", "name", "messages").split("\n").find((l) => l.split(/\s+/)[0] === name);
+    return line ? Number(line.split(/\s+/)[1]) : -1;
+  };
+
+  /** The AAA worker: declares and binds its interactive queue, answers each X2 by its origin.inquiry_id. */
+  async function startWorker(): Promise<void> {
+    const conn = await connect({ protocol: "amqps", hostname: "127.0.0.1", port: 5671, username: "aaa", password: aaaPw, vhost: "/vector", heartbeat: 30 }, { ca: [ca] });
+    conn.on("error", () => {});
+    const ch = await conn.createChannel();
+    ch.on("error", () => {});
+    const q = workerQueue(REL, "interactive");
+    await ch.assertQueue(q, { durable: true, arguments: { "x-dead-letter-exchange": "dlx.vector", "x-dead-letter-routing-key": "aaa.search.dlq" } });
+    await ch.bindQueue(q, "aaa.search", `search.text.${REL}`);
+    await ch.prefetch(8);
+    await ch.consume(q, async (m) => {
+      if (!m) return;
+      const req = SearchRequest.parse(JSON.parse(m.content.toString("utf8")));
+      const how = behaviour.get(req.origin.inquiry_id);
+      if (how !== "silent") {
+        const body = how === "malformed" ? Buffer.from("{\"request_id\":\"" + req.request_id + "\"}") : Buffer.from(JSON.stringify(await world.search.search(req)));
+        ch.sendToQueue(m.properties.replyTo, body, { correlationId: m.properties.correlationId, contentType: "application/json", type: "search.text.response.v1", persistent: true, headers: { schema_version: "2" } });
+      }
+      ch.ack(m);
+    });
+    worker = { conn, ch };
+  }
+
+  const x2 = (inquiry: string, release = REL) =>
+    SearchRequest.parse({
+      request_id: crypto.randomUUID(),
+      release_id: release,
+      codebook: AAA_BASELINE.codebook,
+      embedder: { model: "m", runtime: "r", prefix: "query: ", projection: "p", fingerprint: "sha256:fixture-embedder" },
+      origin: { system: "crm-agent", customer_id: "C-LIVE", inquiry_id: inquiry, channel: "test" },
+      mode: "anything",
+      anything: { basis: "random", seed: inquiry },
+      deadline: { lane: "interactive", expires_at: new Date(Date.now() + 30_000).toISOString() },
+      filters: {},
+      params: { k: 3 },
+      return: { path: false, block_scores: false, comparables: false },
+    });
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), "g9-mq-test-"));
+    chmodSync(dir, 0o755);
+    mkdirSync(join(dir, "bin"));
+    execFileSync("bash", [join(ROOT, "cloud/setup_mq_vm.sh")], {
+      env: { ...process.env, MQ_ROOT: dir, BIN_DIR: join(dir, "bin"), G9_SKIP_APT: "1", G9_NO_SYSTEMD: "1", ZONE: "asia-northeast3-a", PROJECT: "g9test", INTERNAL_IP: "127.0.0.1" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    // the credentials as `g9mq cred export` hands them over (passwords stay in this process)
+    const exp = (u: string) => JSON.parse(execFileSync("bash", [join(ROOT, "cloud/g9mq"), "cred", "export", u], { env: { ...process.env, MQ_ROOT: dir }, encoding: "utf8" })) as { user: string; password: string; vhost: string; host: string; port: number; ca_pem: string };
+    const crm = exp("crm");
+    const aaa = exp("aaa");
+    expect(crm).toMatchObject({ user: "crm", vhost: "/vector", host: "g9-mq.asia-northeast3-a.c.g9test.internal", port: 5671 });
+    crmPw = crm.password;
+    aaaPw = aaa.password;
+    ca = Buffer.from(crm.ca_pem);
+    writeFileSync(join(dir, "mq-ca.pem"), crm.ca_pem);
+    crmEnv = { CRM_AMQP_URL: `amqps://crm:${crmPw}@127.0.0.1:5671/%2Fvector`, CRM_AMQP_CA: join(dir, "mq-ca.pem"), CRM_MQ_TIMEOUT_SECONDS: "3" };
+    settings = amqpSettingsFromEnv(crmEnv)!;
+    await startWorker();
+  }, 240_000);
+
+  afterAll(async () => {
+    await worker?.conn.close().catch(() => {});
+    try {
+      ctl("stop");
+    } catch {
+      // already stopped
+    }
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }, 60_000);
+
+  it("round trip: concurrent searches each get their own X3; control announces the release", async () => {
+    const tracker = new ReleaseTracker("vr-0.0.0-x");
+    const client = new AmqpSearchClient({ connector: amqpConnector(settings), tracker, timeoutMs: 3_000, log: () => {} });
+    await client.connect();
+    const reqs = ["L1", "L2", "L3", "L4", "L5"].map((id) => x2(id));
+    const res = await Promise.all(reqs.map((r) => client.search(r)));
+    expect(res.map((r) => r.request_id)).toEqual(reqs.map((r) => r.request_id));
+    expect(res.every((r) => r.results.length > 0 && r.release_id === REL)).toBe(true);
+    expect(client.status()).toMatchObject({ state: "connected", control: "subscribed", sent: 5, replies: 5 });
+    // AAA announces the active release on vector.control
+    worker!.ch.publish("vector.control", `release.activated.${REL}`, Buffer.from(JSON.stringify({ release_id: REL, at: new Date().toISOString(), routing_key: `search.text.${REL}` })), { contentType: "application/json" });
+    for (let i = 0; i < 50 && tracker.current().source !== "control"; i++) await tick(20);
+    expect(tracker.current()).toMatchObject({ release_id: REL, source: "control" });
+    await client.close();
+  }, 30_000);
+
+  it("timeout, no worker queue, and a malformed reply dead-lettered to crm.search.reply.dlq", async () => {
+    const client = new AmqpSearchClient({ connector: amqpConnector(settings), timeoutMs: 1_500, log: () => {} });
+    await client.connect();
+    behaviour.set("SILENT", "silent");
+    const t0 = Date.now();
+    expect(await client.search(x2("SILENT")).catch((e) => e.code)).toBe("TIMEOUT");
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(1_400);
+    const t1 = Date.now();
+    const noRoute = await client.search(x2("NOROUTE", "vr-none-e1")).catch((e) => e);
+    expect(noRoute).toMatchObject({ code: "NO_ROUTE" });
+    expect(noRoute.message).toContain("aaa.search.vr-none-e1.interactive");
+    expect(Date.now() - t1).toBeLessThan(1_000);
+    const before = queueDepth("crm.search.reply.dlq");
+    behaviour.set("BROKEN", "malformed");
+    expect(await client.search(x2("BROKEN")).catch((e) => e.code)).toBe("MALFORMED_REPLY");
+    for (let i = 0; i < 50 && queueDepth("crm.search.reply.dlq") === before; i++) await tick(50);
+    expect(queueDepth("crm.search.reply.dlq")).toBe(before + 1);
+    expect(queueDepth("crm.search.reply")).toBe(0);
+    await client.close();
+  }, 30_000);
+
+  it("crm is refused on aaa.* queues, a wrong TLS name and a wrong password - each with a clear error", async () => {
+    const refused = new AmqpSearchClient({ connector: amqpConnector(settings), replyQueue: workerQueue(REL, "interactive"), log: () => {} });
+    const e1 = await refused.connect().catch((e) => e);
+    expect(e1).toBeInstanceOf(MqError);
+    expect(e1.code).toBe("ACCESS_REFUSED");
+    expect(e1.message).toMatch(/MQ 권한 거부 \(403 ACCESS_REFUSED\) — .*access to queue 'aaa\.search\.vr-6\.0\.0-e1\.interactive' in vhost '\/vector' refused for user 'crm'/);
+    await refused.close();
+    // the certificate names g9-mq, its zonal name and the IP: another name fails the TLS check
+    const okName = new AmqpSearchClient({ connector: amqpConnector({ ...settings, servername: "g9-mq.asia-northeast3-a.c.g9test.internal" }), log: () => {} });
+    await okName.connect();
+    await okName.close();
+    const badName = new AmqpSearchClient({ connector: amqpConnector({ ...settings, servername: "evil.example" }), log: () => {} });
+    expect((await badName.connect().catch((e) => e)).message).toContain("MQ TLS 인증서 확인 실패");
+    const badPw = new AmqpSearchClient({ connector: amqpConnector({ ...settings, password: "x".repeat(43) }), log: () => {} });
+    const e3 = await badPw.connect().catch((e) => e);
+    expect(e3.message).toContain("MQ 로그인 거부 (403)");
+    expect(e3.message).not.toContain(crmPw);
+  }, 30_000);
+
+  it("fails pending searches when the broker restarts and reconnects by itself", async () => {
+    const logs: string[] = [];
+    const client = new AmqpSearchClient({ connector: amqpConnector(settings), timeoutMs: 20_000, reconnectDelaysMs: [500, 1_000, 2_000], connectWaitMs: 1_000, log: (l) => logs.push(l) });
+    await client.connect();
+    client.start();
+    behaviour.set("WAITING", "silent");
+    const pending = client.search(x2("WAITING")).catch((e) => e);
+    await tick(200);
+    ctl("stop_app");
+    const err = await pending;
+    expect(err).toMatchObject({ code: "DISCONNECTED" });
+    expect(await client.search(x2("DOWN")).catch((e) => e.code)).toBe("NOT_CONNECTED");
+    ctl("start_app");
+    ctl("await_startup");
+    await worker!.conn.close().catch(() => {});
+    await startWorker();
+    for (let i = 0; i < 100 && client.status().state !== "connected"; i++) await tick(100);
+    expect(client.status()).toMatchObject({ state: "connected", reconnects: 1 });
+    const r = await client.search(x2("AFTER"));
+    expect(r.results.length).toBeGreaterThan(0);
+    expect(logs.some((l) => l.startsWith("mq connection lost pending=1"))).toBe(true);
+    expect(logs.join("\n")).not.toContain(crmPw);
+    await client.close();
+  }, 90_000);
+
+  it("crm mq-check: worker answered in N ms (exit 0), no worker for another release (exit 1)", async () => {
+    const out: string[] = [];
+    const log = console.log;
+    console.log = (...a: unknown[]) => void out.push(a.join(" "));
+    try {
+      expect(await main(["mq-check"], crmEnv)).toBe(0);
+      expect(out.at(-1)).toMatch(/^AAA worker 가 \d+ ms 에 답했습니다 \(결과 1대 · enc-2\.1\.0 · release vr-6\.0\.0-e1\)$/);
+      expect(out[0]).toBe("MQ amqps://127.0.0.1:5671/vector (crm) · release vr-6.0.0-e1 · interactive");
+      expect(await main(["mq-check", "--release", "vr-none-e1"], crmEnv)).toBe(1);
+      expect(out.at(-1)).toMatch(/^AAA worker 없음 — AAA 탐색 worker 큐가 없습니다/);
+      expect(out.join("\n")).not.toContain(crmPw);
+    } finally {
+      console.log = log;
+    }
+    expect(existsSync(join(dir, "creds/crm.pass"))).toBe(true);
+    expect(readFileSync(join(dir, "creds/crm.pass"), "utf8").trim()).toBe(crmPw);
+  }, 30_000);
+});

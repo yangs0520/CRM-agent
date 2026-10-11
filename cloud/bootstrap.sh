@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # G9 CRM 클라우드 — Cloud Shell에서 한 번 실행: 서비스 계정 · 버킷 · 네트워크 · 가상 머신 2대(CRM · MQ) 만들기 → 설치
-#   tar xzf g9-crm-kit-v0.4.1.tgz && bash g9-crm-kit/cloud/bootstrap.sh
+#   tar xzf g9-crm-kit-v0.5.0.tgz && bash g9-crm-kit/cloud/bootstrap.sh
 # 다시 실행하면 있는 것은 그대로 두고 코드만 새로 설치합니다.
 # 기본값 바꾸기(선택): CRM_MACHINE=e2-standard-2 · MQ_MACHINE=e2-small · BUCKET=<이름> · APPROVERS="a@gmail.com b@gmail.com"
 #   WEBHOOK_HOST=<도메인>  WhatsApp 웹훅을 열 때만(고정 외부 IP · HTTPS 443 만). 없으면 외부에 아무것도 열지 않습니다.
@@ -8,9 +8,14 @@
 #     CRM 서비스 계정에 그 버킷의 norm/ 아래 파일 읽기 · 목록만 IAM 조건으로 줍니다(다른 경로 · 다른 권한 · 다른 바인딩은 그대로).
 #     다시 실행할 때 이 변수를 빼면 VM 은 'AAA 연결 전'으로 돌아갑니다(APPROVERS 처럼 매번 붙이세요). 준 읽기 권한은 남습니다 —
 #     빼려면 cloud/README.md '문의·검색 (AAA 시험 대역)'의 remove-iam-policy-binding 명령.
+#   AAA_VM=<AUTO AUCTION ANALYSIS 가상 머신, 예: g9-collector>  X5(출품 조회 POST /x5/lots)를 켤 때만. X5_PORT=8095(기본).
+#     그 VM 에는 네트워크 태그 g9-aaa 하나만 더하고(다른 설정 · 서비스 계정 · 디스크는 그대로), 방화벽 g9-allow-x5
+#     (우선순위 800, tcp:<포트> ← 태그 g9-crm → 태그 g9-aaa)를 없을 때만 만들고, CRM VM 에 CRM_X5_URL 을 줍니다.
+#     다시 실행할 때 빼면 CRM 은 X5 를 끕니다(태그 · 방화벽 규칙은 남음 — 빼는 명령은 cloud/README.md 'X5 출품 조회').
 # 버킷 권한은 이 명령이 정합니다(다시 실행하면 되돌림): CRM 서비스 계정 · 승인자 계정 · 프로젝트 소유자(관리)만.
 #   프로젝트 편집자 · 뷰어(기본 Compute 서비스 계정을 쓰는 다른 VM 포함)는 버킷을 읽거나 쓰지 못합니다.
-# AUTO AUCTION ANALYSIS 가상 머신(g9-collector)은 건드리지 않고, 그 버킷에는 AAA_NORM_BUCKET 을 줄 때만 norm/ 읽기 바인딩 하나를 더합니다.
+# AUTO AUCTION ANALYSIS 가상 머신(g9-collector)은 AAA_VM 을 줄 때만 태그 g9-aaa 를 더하고, 그 버킷에는 AAA_NORM_BUCKET 을 줄 때만
+# norm/ 읽기 바인딩 하나를 더합니다.
 set -euo pipefail
 export CLOUDSDK_CORE_DISABLE_PROMPTS=1          # 질문 없이 기본값으로 (휴대폰에서 멈추지 않게)
 KIT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -37,11 +42,17 @@ WEBHOOK_HOST="$(printf '%s' "${WEBHOOK_HOST:-}" | tr '[:upper:]' '[:lower:]')"
 APPROVERS="${APPROVERS:-$(gcloud config get-value account 2>/dev/null || true)}"
 APPROVERS="$(printf '%s' "$APPROVERS" | tr ',;' '  ' | tr '[:upper:]' '[:lower:]' | xargs)"
 AAA_NORM_BUCKET="$(printf '%s' "${AAA_NORM_BUCKET:-}" | tr '[:upper:]' '[:lower:]' | sed 's#^gs://##; s#/.*$##')"
+AAA_VM="$(printf '%s' "${AAA_VM:-}" | tr '[:upper:]' '[:lower:]')"; X5_PORT="${X5_PORT:-8095}"; AAA_ZONE="${AAA_ZONE:-asia-northeast3-a}"
 [[ "$BUCKET" =~ ^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$ ]] || die "버킷 이름이 이상합니다: $BUCKET (BUCKET=<이름> 으로 정하세요)"
 [[ "$APPROVERS" =~ ^[a-z0-9._%+-]+@[a-z0-9.-]+(\ [a-z0-9._%+-]+@[a-z0-9.-]+)*$ ]] || die "승인자 Google 계정을 알 수 없습니다. APPROVERS=\"나@gmail.com\" 을 붙여 다시 실행하세요."
 [[ -z "$WEBHOOK_HOST" || "$WEBHOOK_HOST" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] || die "WEBHOOK_HOST 는 도메인 이름이어야 합니다(예: wa.example.com)"
 [[ -z "$AAA_NORM_BUCKET" || "$AAA_NORM_BUCKET" =~ ^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$ ]] || die "AAA_NORM_BUCKET 은 버킷 이름이어야 합니다(예: g9-g9auto-data)"
 [ "$AAA_NORM_BUCKET" != "$BUCKET" ] || die "AAA_NORM_BUCKET 은 AUTO AUCTION ANALYSIS 버킷입니다 — CRM 버킷($BUCKET)과 같을 수 없습니다"
+[[ -z "$AAA_VM" || "$AAA_VM" =~ ^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$ ]] || die "AAA_VM 은 가상 머신 이름이어야 합니다(예: g9-collector)"
+case "$AAA_VM" in g9-crm|g9-mq) die "AAA_VM 은 AUTO AUCTION ANALYSIS 가상 머신입니다 — $AAA_VM 이 아님" ;; esac
+if ! [[ "$X5_PORT" =~ ^[0-9]{4,5}$ ]] || [ "$X5_PORT" -lt 1024 ] || [ "$X5_PORT" -gt 65535 ]; then die "X5_PORT 는 1024~65535 입니다: $X5_PORT"; fi
+[[ "$AAA_ZONE" =~ ^[a-z]+-[a-z]+[0-9]-[a-z]$ ]] || die "AAA_ZONE 이 영역 이름이 아닙니다: $AAA_ZONE"
+X5_URL=""; [ -z "$AAA_VM" ] || X5_URL="http://$AAA_VM.$AAA_ZONE.c.$PROJECT.internal:$X5_PORT"
 G=(--project "$PROJECT")
 GZ=(--project "$PROJECT" --zone "$ZONE")
 GR=(--project "$PROJECT" --region "$REGION")
@@ -50,6 +61,7 @@ say "프로젝트 $PROJECT · 서울 $ZONE · CRM $CRM_VM($CRM_MACHINE) · MQ $M
 echo "   승인자(Apps Script 화면에서 승인할 수 있는 계정): $APPROVERS"
 echo "   WhatsApp 웹훅: ${WEBHOOK_HOST:-끔 — 외부 IP 없음}"
 if [ -n "$AAA_NORM_BUCKET" ]; then echo "   AAA 시험 대역 검색: gs://$AAA_NORM_BUCKET/norm/ 읽기만"; else echo "   AAA 시험 대역 검색: 끔 — AAA 연결 전(문의 해석과 X2 요청만)"; fi
+if [ -n "$AAA_VM" ]; then echo "   X5 출품 조회: $X5_URL (AAA VM 에는 네트워크 태그 g9-aaa 만 더함)"; else echo "   X5 출품 조회: 끔"; fi
 
 say "API 켜기 (처음 1~2분)"
 if ! gcloud services enable compute.googleapis.com storage.googleapis.com iam.googleapis.com logging.googleapis.com \
@@ -64,6 +76,13 @@ if [ -n "$AAA_NORM_BUCKET" ]; then
   [ -n "$UBLA" ] || die "버킷 gs://$AAA_NORM_BUCKET 을 읽지 못했습니다 — 이름과 권한(그 버킷의 소유자 계정으로 실행)을 확인하세요. 아무것도 바꾸지 않았습니다"
   [ "$UBLA" = true ] || die "gs://$AAA_NORM_BUCKET 은 '균일한 버킷 수준 액세스'가 꺼져 있어 norm/ 만 읽게 할 수 없습니다(IAM 조건은 균일 액세스에서만 동작). 버킷을 바꾸지 않았습니다 — 콘솔에서 켜거나 AAA_NORM_BUCKET 없이 실행하세요"
   echo "   균일한 버킷 수준 액세스: 켜짐 — norm/ 만 읽는 조건부 권한을 줄 수 있음"
+fi
+
+if [ -n "$AAA_VM" ]; then
+  say "AUTO AUCTION ANALYSIS 가상 머신 확인 ($AAA_VM · $AAA_ZONE — 바꾸기 전에)"
+  AAA_TAGS="$(gcloud compute instances describe "$AAA_VM" --project "$PROJECT" --zone "$AAA_ZONE" --format='value(tags.items)' 2>/dev/null || echo '!missing')"
+  [ "$AAA_TAGS" != '!missing' ] || die "가상 머신 $AAA_VM($AAA_ZONE)을 찾지 못했습니다 — 이름 · 영역(AAA_ZONE)을 확인하세요. 아무것도 바꾸지 않았습니다"
+  echo "   있음 · 지금 태그: ${AAA_TAGS:-없음}"
 fi
 
 say "서비스 계정 (기본 계정 대신 전용 · 최소 권한)"
@@ -176,6 +195,16 @@ ensure_fw() {  # name action rules sources tags priority
 ensure_fw g9-allow-iap-ssh allow tcp:22 35.235.240.0/20 g9-crm,g9-mq 800      # SSH 는 IAP 터널로만
 ensure_fw g9-allow-amqps allow tcp:5671 "$SUBNET_RANGE" g9-mq 800             # MQ 는 서울 서브넷 안에서 TLS 로만
 [ -z "$WEBHOOK_HOST" ] || ensure_fw g9-allow-https allow tcp:443 0.0.0.0/0 g9-crm-web 800   # 웹훅(선택)
+if [ -n "$AAA_VM" ]; then
+  # X5: CRM VM (tag g9-crm) → AAA VM (tag g9-aaa) on the X5 port only, inside the VPC; created once, never changed
+  if pri="$(gcloud compute firewall-rules describe g9-allow-x5 "${G[@]}" --format='value(priority)' 2>/dev/null)"; then
+    echo "   방화벽 g9-allow-x5 있음(그대로 둠, 우선순위 $pri — 포트가 바뀌었으면 cloud/README.md 'X5 출품 조회' 참고)"
+  else
+    gcloud compute firewall-rules create g9-allow-x5 "${G[@]}" --network default --direction INGRESS --action ALLOW \
+      --rules "tcp:$X5_PORT" --source-tags g9-crm --target-tags g9-aaa --priority 800 >/dev/null
+    echo "   방화벽 g9-allow-x5 만듦 (allow tcp:$X5_PORT ← 태그 g9-crm → 태그 g9-aaa, 우선순위 800)"
+  fi
+fi
 if [ "$FW_DENY_OK" = 1 ]; then
   ensure_fw g9-deny-ingress deny all 0.0.0.0/0 g9-crm,g9-mq 900               # 그 밖은 모두 막음(default-allow-* 보다 앞)
 else
@@ -200,7 +229,15 @@ ensure_vm() {  # name machine disk tag sa metadata
 }
 # metadata values go through gcloud's alternate delimiter (^|^) so commas and spaces are kept as they are
 ensure_vm "$MQ_VM" "$MQ_MACHINE" 10GB g9-mq "$MQ_SA" ""
-ensure_vm "$CRM_VM" "$CRM_MACHINE" 20GB g9-crm "$CRM_SA" "^|^g9-crm-bucket=$BUCKET|g9-crm-approvers=$APPROVERS|g9-crm-webhook-host=$WEBHOOK_HOST|g9-crm-aaa-norm-bucket=$AAA_NORM_BUCKET"
+ensure_vm "$CRM_VM" "$CRM_MACHINE" 20GB g9-crm "$CRM_SA" "^|^g9-crm-bucket=$BUCKET|g9-crm-approvers=$APPROVERS|g9-crm-webhook-host=$WEBHOOK_HOST|g9-crm-aaa-norm-bucket=$AAA_NORM_BUCKET|g9-crm-x5-url=$X5_URL"
+if [ -n "$AAA_VM" ]; then
+  say "AUTO AUCTION ANALYSIS 가상 머신에 바꾸는 것 하나: 네트워크 태그 g9-aaa ($AAA_VM)"
+  case " $AAA_TAGS " in
+    *" g9-aaa "*|*";g9-aaa;"*|*" g9-aaa;"*|*";g9-aaa "*) echo "   이미 있음 — 바꾸지 않음" ;;
+    *) gcloud compute instances add-tags "$AAA_VM" --project "$PROJECT" --zone "$AAA_ZONE" --tags g9-aaa >/dev/null
+       echo "   태그 g9-aaa 를 더했습니다(재시작 없음 · 다른 태그 · 설정은 그대로). 되돌리기: gcloud compute instances remove-tags $AAA_VM --zone $AAA_ZONE --tags g9-aaa" ;;
+  esac
+fi
 
 WEB_IP=""
 if [ -n "$WEBHOOK_HOST" ]; then
@@ -275,6 +312,9 @@ say "완료 — v$KITVER $OK_CRM $OK_MQ"
 echo "버킷 이름: $BUCKET   (Apps Script 화면 Code.gs 의 BUCKET 에 넣을 값 — cloud/README.md 'Apps Script 배포')"
 if [ -n "$AAA_NORM_BUCKET" ]; then echo "문의·검색: AAA 시험 대역 — gs://$AAA_NORM_BUCKET/norm/ 의 최근 날짜로 검색(문장 임베딩 아님 · 발송 없음)"
 else echo "문의·검색: AAA 연결 전 — 문의 해석과 보낼 X2 요청만. 시험 대역을 켜려면 AAA_NORM_BUCKET=g9-g9auto-data 를 붙여 다시 실행"; fi
+if [ -n "$AAA_VM" ]; then echo "X5 출품 조회: $X5_URL — AAA 쪽 X5 서비스(docs/AAA_X5_HTTP.md)가 생긴 뒤 CRM VM 에서 sudo g9crm x5-check"
+else echo "X5 출품 조회: 끔 — 켜려면 AAA_VM=g9-collector 를 붙여 다시 실행"; fi
+echo "AAA 검색(MQ): AAA 탐색 worker(docs/AAA_MQ_WORKER.md)가 생긴 뒤 CRM VM 에서 sudo g9crm mq-check — 그 전에는 위의 시험 대역(또는 연결 전)으로 답함"
 echo "관리 화면(VM 안에서만 열림 — gcloud 가 깔린 PC 에서):"
 echo "  gcloud compute ssh $CRM_VM --zone $ZONE --tunnel-through-iap -- -L 8765:127.0.0.1:8765"
 echo "  → 그 PC 의 브라우저 http://localhost:8765  (Cloud Shell '웹 미리보기'로는 열리지 않음 — 관리 화면이 다른 주소 이름을 거절)"

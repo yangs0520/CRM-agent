@@ -4,6 +4,7 @@
   "enum": [
     "NO_ROUTE",
     "INVALID_T_BLOCK",
+    "INVALID_REQUEST",
     "EXPIRED",
     "EMPTY_AFTER_FILTER",
     "UNAVAILABLE"

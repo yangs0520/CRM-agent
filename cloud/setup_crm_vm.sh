@@ -9,7 +9,7 @@
 # Local testing (not for production): paths can be overridden through the environment (CRM_ROOT, ETC_DIR, BIN_DIR,
 # UNIT_DIR, NODE_PREFIX), G9_SKIP_APT=1 skips packages, PSQL_ADMIN replaces `runuser -u postgres -- psql` and
 # PG_HOST / PG_PORT the local server, RUN_AS the account that runs `crm`; CRM_BUCKET / CRM_CLOUD_APPROVERS / WEBHOOK_HOST /
-# CRM_AAA_NORM_BUCKET replace the metadata server.
+# CRM_AAA_NORM_BUCKET / CRM_X5_URL replace the metadata server.
 # Source the file with G9_CRM_LIB=1 to get the functions only.
 set -euo pipefail
 
@@ -41,6 +41,8 @@ read_settings() {
   # AUTO AUCTION ANALYSIS bucket whose norm/ the 문의·검색 screen searches (시험 대역); empty = AAA 연결 전.
   # Set by bootstrap on every run (AAA_NORM_BUCKET): a run without it turns the search back off.
   AAA_NORM_BUCKET="${CRM_AAA_NORM_BUCKET:-$(meta g9-crm-aaa-norm-bucket)}"
+  # X5 lot lookup on the AAA VM (bootstrap AAA_VM): http://<vm>.<zone>.c.<project>.internal:<port>; empty = X5 off
+  X5_URL="${CRM_X5_URL:-$(meta g9-crm-x5-url)}"
   # approvers: e-mail addresses separated by spaces or commas -> one comma-separated value
   APPROVERS="$(printf '%s' "$APPROVERS" | tr ' ;' ',,' | tr -s ',' | sed 's/^,//; s/,$//' | tr '[:upper:]' '[:lower:]')"
   [[ -z "$BUCKET" || "$BUCKET" =~ ^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$ ]] || die "버킷 이름이 이상합니다: $BUCKET"
@@ -48,6 +50,7 @@ read_settings() {
   [[ -z "$WEBHOOK_HOST" || "$WEBHOOK_HOST" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] || die "웹훅 도메인이 이상합니다: $WEBHOOK_HOST"
   [[ -z "$AAA_NORM_BUCKET" || "$AAA_NORM_BUCKET" =~ ^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$ ]] || die "AAA 버킷 이름이 이상합니다: $AAA_NORM_BUCKET"
   [[ -z "$AAA_NORM_BUCKET" || "$AAA_NORM_BUCKET" != "$BUCKET" ]] || die "AAA 버킷이 CRM 버킷과 같습니다: $AAA_NORM_BUCKET"
+  [[ -z "$X5_URL" || "$X5_URL" =~ ^http://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?:[0-9]{2,5}$ ]] || die "X5 주소가 이상합니다: $X5_URL"
 }
 
 install_packages() {
@@ -164,6 +167,7 @@ write_env() {
 CRM_BUCKET=${BUCKET}
 CRM_CLOUD_APPROVERS=${APPROVERS}
 CRM_AAA_NORM_BUCKET=${AAA_NORM_BUCKET}
+CRM_X5_URL=${X5_URL}
 WA_SEND_ENABLED=false
 TZ=Asia/Seoul
 NODE_ENV=production
@@ -221,7 +225,7 @@ setup_caddy() {
 main() {
   [ "$(id -u)" -eq 0 ] || die "root 로 실행하세요 (sudo)"
   read_settings
-  say "G9 CRM 설치 — 키트 $(cat "$KIT/cloud/VERSION") · 버킷 ${BUCKET:-없음} · 웹훅 ${WEBHOOK_HOST:-없음(외부 공개 없음)} · AAA 검색 ${AAA_NORM_BUCKET:-연결 전}"
+  say "G9 CRM 설치 — 키트 $(cat "$KIT/cloud/VERSION") · 버킷 ${BUCKET:-없음} · 웹훅 ${WEBHOOK_HOST:-없음(외부 공개 없음)} · AAA norm/ ${AAA_NORM_BUCKET:-없음} · X5 ${X5_URL:-꺼짐}"
   rm -f "$CRM_ROOT/.setup_ok"
   [ "${G9_NO_SYSTEMD:-0}" = 1 ] || timedatectl set-timezone Asia/Seoul || true
   install_packages

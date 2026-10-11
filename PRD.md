@@ -2,13 +2,13 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 | PRD v1.12 (v1.11 + Apps Script 화면의 문의 입력 값 · AAA 반환 값 확인 창 요청 — 문의·검색 탭 · 문의 시험 · AAA norm/ 시험 대역(§3 D17)) |
+| 문서 | PRD v1.13 (v1.12 + 사용자 결정 "권장 순서 수용>1.2.3 순차 진행 요청" — AAA 검색을 RabbitMQ 로(X2 · X3 클라이언트, norm/ 는 대신 경로) · X5 를 VPC 내부 HTTP 로(§3 D18)) |
 | 작성일 | 2026-10-11 |
 | 대상 | 고객 · CRM-agent (`yangs0520/CRM-agent`) · AUTO AUCTION ANALYSIS (G9AUTO 수집기·인코더, 중고차 벡터북 v6) |
 | 기준 규격 | 중고차 벡터북 v6.0.0 (2026-10-04) — `used_car_vector_codebook_v6.json` (layout_sha256 `7de872234ea9b830…`), `VECTORBOOK_v6.md` |
 | AUTO AUCTION ANALYSIS 현재 버전 | **코드북 6.0.0 · 인코더 enc-2.1.0** (2026-10-10 사용자 공유, §3 D7) — 첫 벡터 릴리스 `vr-6.0.0-e1` 의 기준 |
 | 등급 | 내부 매입 검토용 — 외부 공유 금지 (VECTORBOOK v6 등급 승계) |
-| 확정 | Q1~Q17 결정으로 v1.0 확정(§3 D3·D4). v1.1 은 연동 스택 결정(§3 D5)과 검토 2건(§3 R6·R7), v1.2 는 Q18~Q20 결정(§3 D6)과 TypeScript 즉시 전환(§14.2 · §14.6), v1.3 은 AUTO AUCTION ANALYSIS 현재 버전(§3 D7), v1.4 는 인코더 사실 확인 결과(Q22)·Q21 결정·문의 파서 보완(§3 D8), v1.5 는 Q23 결정과 그 구현(§3 D9). v1.6 은 시험 콘솔(§3 D10), v1.7 은 Q24 결정과 그 구현(§3 D11), v1.8 은 WhatsApp 사용자 결정과 수신 구현(§3 D12), 요청 2~5 의 검토와 구현(§3 D13), v1.9 는 사용자 정의 2건(AUTO AUCTION ANALYSIS 정규화 분류 · CRM 역할)과 요청 1~4 — 탐색 모드 · 처리 4.1 · 참조 키 4.2 · 외판·골격 판정 키 · 묶음 고객 출력(§3 D14), v1.10 은 Q31 · Q32 · Q34 결정과 그 구현(§3 D15), v1.11 은 클라우드 설치 요청(VM 인스턴스 · Apps Script URL)과 그 구현 — 설치 키트 · 버킷 다리 · CRM 화면(§3 D16), v1.12 는 문의 입력 값 · AAA 반환 값 확인 창 요청과 그 구현 — 문의·검색 탭 · 문의 시험 · AAA norm/ 시험 대역(§3 D17). 열린 확인 사항 Q25~Q30 · Q33 · Q35~Q42 · Q44~Q58(§12) |
+| 확정 | Q1~Q17 결정으로 v1.0 확정(§3 D3·D4). v1.1 은 연동 스택 결정(§3 D5)과 검토 2건(§3 R6·R7), v1.2 는 Q18~Q20 결정(§3 D6)과 TypeScript 즉시 전환(§14.2 · §14.6), v1.3 은 AUTO AUCTION ANALYSIS 현재 버전(§3 D7), v1.4 는 인코더 사실 확인 결과(Q22)·Q21 결정·문의 파서 보완(§3 D8), v1.5 는 Q23 결정과 그 구현(§3 D9). v1.6 은 시험 콘솔(§3 D10), v1.7 은 Q24 결정과 그 구현(§3 D11), v1.8 은 WhatsApp 사용자 결정과 수신 구현(§3 D12), 요청 2~5 의 검토와 구현(§3 D13), v1.9 는 사용자 정의 2건(AUTO AUCTION ANALYSIS 정규화 분류 · CRM 역할)과 요청 1~4 — 탐색 모드 · 처리 4.1 · 참조 키 4.2 · 외판·골격 판정 키 · 묶음 고객 출력(§3 D14), v1.10 은 Q31 · Q32 · Q34 결정과 그 구현(§3 D15), v1.11 은 클라우드 설치 요청(VM 인스턴스 · Apps Script URL)과 그 구현 — 설치 키트 · 버킷 다리 · CRM 화면(§3 D16), v1.12 는 문의 입력 값 · AAA 반환 값 확인 창 요청과 그 구현 — 문의·검색 탭 · 문의 시험 · AAA norm/ 시험 대역(§3 D17), v1.13 은 AAA 연결 순서 결정(1 norm/ → 2 MQ 검색 → 3 X5)과 그 구현 — MQ 클라이언트 · X5 HTTP 클라이언트 · AAA 쪽 사양 2건(§3 D18, AAA 와는 미확인). 열린 확인 사항 Q25~Q30 · Q33 · Q35~Q42 · Q44~Q66(§12) |
 
 **변경 이력**
 
@@ -34,6 +34,7 @@
 | v1.10 | §3 D15 — Q31 · Q32 · Q34 사용자 결정(원문 그대로 기록)과 구현. **Q31:** 골격 사고 = 2랭크(쿼터패널 · 루프 · 사이드실) 교환 또는 A · B · C 랭크의 판금·용접 · 교환 — 2랭크의 도장 · 판금은 골격 사고가 아님(자동차관리법 기준). `AccidentJudgment.frame_es` → `frame`(새 뜻), `frame_paint` 삭제, 위치마다 분류 집합 `judged[].classes`, 설정 `accident_frame_counts_paint` · X2 `frame_counts_paint` 삭제(예전 키는 읽을 때 버림), KOLON 목록 무사고 = 골격 사고 없음. **Q32:** 도장 n판 = 외판(P01 · P02 · P03 · P04 · P06 · P07 · P08, 13곳 — P05 제외)의 도장 · 판금·용접 위치 수, 표기 "외판 n판 도장" — `outer_min` · `outer_max`, `paint_max` 가 이 값을 읽음, 교환만은 세지 않음, 도장 이력 없음 = 외판 0판 도장(무사고 술어 아님), 완전무사고 → `no_judgment`, 외판 n판 = 정확한 키, "외판 교환 n판"은 키가 아님(승인자 표시). **Q34:** 차량 식별키 = VIS(VIN 10~17자리) — X3 `vis`, `Vehicle.vis`, X4 `items[].vis`, 마이그레이션 `005_vis`(`crm_lots.vis` · 재고번호 `stock_no`), 승인 카드 · 시험 화면 VIS 열, 고객 문구는 자사 재고(낙찰 · 매입)만 "재고번호 {VIS}", `lot_key` 는 내부 출품 참조, 내부 가격 그대로. 실제 회차 다시 셈(목록 표시만). FR-2.21 · FR-5.6 · FR-6.16 갱신, FR-6.17 신설, §8.3 · §8.4 · §10 · §14.2, 계약 `docs/AAA_SEARCH_CONTRACT.md` 1.1, 수용 기준 AC-48 · AC-49, Q31 · Q32 · Q34 결정, 새 확인 사항 Q39~Q42 |
 | v1.11 | §3 D16 — 사용자 요청(원문 그대로 기록) "1. GCP 상에 VM 인스턴스 생성 2. APP script URL 생성 요청"과 답 2개(VM = CRM VM + MQ VM 둘 다, Apps Script = CRM 화면). 이 세션은 GCP 자격 증명이 없어 **사용자가 실행하는 설치 키트** `g9-crm-kit-v0.4.0.tgz` 로 전달: `cloud/bootstrap.sh`(Cloud Shell — 전용 서비스 계정 2 · CRM 전용 버킷 · Cloud NAT · 방화벽 · VM `g9-crm` · `g9-mq`, 외부 IP 없음, IAP SSH), `setup_mq_vm.sh`(RabbitMQ TLS 5671 만 · 자체 CA · vhost `/vector` · `/crm` · 최소 권한 계정 `crm` · `aaa` · 공용 토폴로지, `g9mq`), `setup_crm_vm.sh`(PostgreSQL 16 + pgvector · Node 22 SHA-256 확인 · systemd 4개 · `g9crm`), MQ 접속 정보는 VM 끼리 파이프로. 버킷 다리 `crm cloud-sync`(`src/cloud/gcs.ts` · `bridge.ts` — 요청 처리 → 상태 파일 3개, 가린 사본만), Apps Script CRM 화면(`cloud/apps_script/` — 발송 승인 · 메시지 로그 · 요약, 웹 앱 URL 은 사용자가 배포), 선택 웹훅(`WEBHOOK_HOST` — caddy · `/webhooks/whatsapp`). 패키지 0.4.0, `crm version`. 운영 안내 `cloud/README.md`. FR-6.18 · FR-6.19, §10 · §14.1 · §14.4, 수용 기준 AC-50~AC-53, 새 확인 사항 Q44~Q54. 검토 반영(같은 판): 버킷 정책을 CRM 서비스 계정 · 승인자 · 프로젝트 소유자로 좁히고(편집자 · 뷰어 편의 권한 제거) 소프트 삭제 끔, 방화벽 차단 규칙 `g9-deny-ingress`(웹훅 외부 IP 에 SSH 가 열리지 않게), MQ 토폴로지 적재를 rabbitmq 계정이 읽을 수 있는 사본으로, 요청 잡기 표 `crm_cloud_requests`(마이그레이션 006 — 동시 실행 · 결과 재전송 때 한 번만 적용), 구분 기호가 여럿인 전화번호 가림, 메모 200자, 화면의 분류 체크 · 고객 메시지만 분류 · 읽기 실패 때 보던 것 유지, 관리 화면은 PC 의 IAP 터널로만(웹 미리보기 안 됨) |
 | v1.12 | §3 D17 — 사용자 요청(원문 그대로 기록) "APP script 배포 완료>고객 인쿼리 입력 값 확인 창이 없음&&AAA 반환 값 확인 창도 없음". Apps Script 첫 탭 **문의·검색**: 최근 14일 문의(300건) + 문의 시험 20건, 문의마다 **입력 값**(시험 콘솔 읽은 조건 문구) · **AAA 반환 값**(대역 `mq` 저장된 검색 · `aaa-norm` 시험 대역 · `none` 연결 전, 기준 · 4.1 단계 · 결과 표 · CRM 판단 · 제시 가격). 새 요청 `INQUIRY_TEST`(→ `state/tests/<id>.json`, 20건, 요청 파일은 답 뒤 지움), 새 상태 파일 `state/inquiries.json`, 요약 `inquiries_today` · `tests`. AAA 연결 전 대역: `CRM_AAA_NORM_BUCKET` 이면 AAA 버킷 `norm/` 일자 파일로 시험 콘솔과 같은 세계 · 시험 실행(`src/cloud/aaa-norm.ts` · `inquiries.ts`, PGlite 없이 메모리, "시험 대역 T(문장 임베딩 아님)"). 설치 `AAA_NORM_BUCKET` — IAM 조건으로 `norm/` 읽기 · 목록만, 균일 액세스가 아니면 멈춤. `Code.gs` `crm-0.4.1`(`getTest`), 키트 0.4.1. FR-6.20 · FR-6.21, §10, 수용 기준 AC-54~AC-56, 새 확인 사항 Q55~Q58 |
+| v1.13 | §3 D18 — 사용자 결정(원문 그대로 기록) "권장 순서 수용>1.2.3 순차 진행 요청": ① norm/ 읽기(키트 0.4.1, 끝남) ② AAA 탐색 worker + CRM MQ 클라이언트 → 실시간 검색 X2 → X3 을 RabbitMQ 로, norm/ 는 대신 경로 ③ X5 를 VPC 내부 HTTP 로. 구현(키트 0.5.0): `AmqpSearchClient`(amqplib 2.0.1 — TLS · 자체 CA, confirm · mandatory, `crm.search.reply` passive · 수동 ack, 형식 오류 → DLQ, 제한 시간 20초, 라우팅 불가 = "AAA worker 없음", 끊기면 실패 처리 · 재연결, `vector.control` → 기존 release 처리에 꽂음), 검색 대역 순서 mq → aaa-norm → none + 차단기(60초~10분), `crm mq-check` · `g9crm status` MQ 줄, `HttpLotSource`(`POST /x5/lots`, 메타데이터 ID 토큰 audience `g9-aaa-x5`, 재시도 · 검증), `crm x5-check`, bootstrap `AAA_VM`(태그 `g9-aaa` · 방화벽 `g9-allow-x5` · `CRM_X5_URL`). 계약: `SpaceReadyEvent` · `ReleaseActivatedEvent` · `ErrorCode.INVALID_REQUEST`. AAA 쪽 사양 `docs/AAA_MQ_WORKER.md` · `docs/AAA_X5_HTTP.md`. 실제 RabbitMQ 시험 5건 포함 696건. X5 = PostGraphile(Q18)을 HTTP 로 바꿈. 열린 기본값 Q59~Q66 |
 
 ## 1. 요약과 프로세스 정의
 
@@ -1427,6 +1428,61 @@ APP script 배포 완료>고객 인쿼리 입력 값 확인 창이 없음&&AAA �
 | Q57 | AAA 버킷이 균일한 버킷 수준 액세스가 아니면 | bootstrap 이 멈춤(조건부 권한을 줄 수 없음). 수집기 쪽과 상의해 켜거나, 그 버킷의 `norm/` 을 CRM 버킷으로 복사하는 안 |
 | Q58 | 문의 시험 기록을 남길까 | 결과 파일 최근 20건만(버킷), 요청 파일은 답 뒤 지움. CRM DB 에는 남기지 않음 |
 
+### D18. AAA 연결 순서 — norm/ 읽기 → MQ 검색(X2 · X3) → X5 VPC HTTP (사용자 결정, v1.13)
+
+**사용자 원문 (2026-10-11, 그대로).**
+
+```text
+권장 순서 수용>1.2.3 순차 진행 요청
+```
+
+**읽은 뜻.** 앞 단계에서 권한 순서를 받아들이고 차례로 진행: **1.** CRM VM 이 AAA `norm/` 일자 파일을 읽기 전용으로 받아 VM 안에서 검색(§3 D17, 키트 0.4.1 — 끝남) **2.** AAA 탐색 worker 와 CRM MQ 클라이언트를 함께 만들어 실시간 검색(X2 → X3)을 RabbitMQ 로 옮기고, `norm/` 읽기는 대신 경로로 남김 **3.** X5(출품 조회)를 VPC 내부 HTTP 로 붙임. 이 세션은 CRM 저장소만 바꾸므로 2 · 3 의 AAA 쪽은 사양(`docs/AAA_MQ_WORKER.md` · `docs/AAA_X5_HTTP.md`)과 AAA 세션용 작업 지시로 넘김.
+
+**결정한 설계 (기본값).**
+
+| 영역 | 결정 |
+| --- | --- |
+| MQ 클라이언트 | `AmqpSearchClient implements SearchClient`(`packages/agent/src/mq/client.ts`, amqplib 2.0.1 고정 — 의존성 없음). 연결: `CRM_AMQP_URL`(`amqps://crm:…@g9-mq.<영역>.c.<프로젝트>.internal:5671/%2Fvector`) · `CRM_AMQP_CA`, 자체 CA 만 믿고 서버 이름 = 주소의 호스트, TLS 1.2 이상, 하트비트 30초, 연결 시간 10초. 연결 1개 + confirm 채널(검색) + 일반 채널(제어) |
+| X2 발행 | 교환기 `aaa.search`, routing key `search.text.<release>`(대화형) · `search.text.<release>.batch`(batch), `persistent` · `mandatory` · publisher confirm, `correlation_id = message_id = request_id`, `reply_to = crm.search.reply`, `expiration` = 제한 시간, `type = search.text.request.v1`, 헤더 = §8.0 봉투(`schema_version "2"` · `release_id` · `embedder_fingerprint` · `expires_at` · `payload_sha256`, `MqEnvelope` 로 검사). 256 KiB 초과는 보내지 않음(R3). 대화형 = METHOD 3 문의(X2 `deadline.lane`) |
+| X3 받기 | `crm.search.reply` 를 **passive** 로 확인(D16 메모 11 — `crm` 은 `dlx.vector` 쓰기 권한이 없음; 없으면 "bootstrap 다시 실행"), 수동 ack · prefetch 16. `correlation_id` 로 짝을 맞추고 `SearchResponse`(성공) · `SearchError`(`search.text.error.v1`)로 검사 — 헤더 `schema_version` 이 `"2"` 가 아니거나 `request_id` 가 다르면 형식 오류. 모르는 · 늦은 답(중복 포함)은 ack 하고 id 만 로그. 형식 오류는 `nack(requeue=false)` → `dlx.vector` → `crm.search.reply.dlq`, 기다리던 검색은 `MALFORMED_REPLY` |
+| 실패 | 제한 시간 20초(`CRM_MQ_TIMEOUT_SECONDS`, 2~120) → `TIMEOUT`; basic.return → `NO_ROUTE`("AAA worker 없음 — 그 release 의 큐가 묶여 있지 않음", 기다리지 않음); publisher nack → `NACKED`; AAA 오류 답 → `AAA_ERROR`(계약 코드); 연결이 끊기면 기다리던 검색을 곧바로 `DISCONNECTED` 로 끝내고 1 · 2 · 5 · 10 · 30초 간격으로 다시 연결, 연결 중 검색은 5초 기다린 뒤 `NOT_CONNECTED`; 권한 거부는 `ACCESS_REFUSED` 와 브로커 문구. 오류 문구는 한국어, 비밀번호 · 본문 없음 |
+| 차선 키 | PRD §3 R3 그림은 키 하나(`search.text.<release>`)가 대화형 · batch 두 큐로 가게 그렸지만, direct 교환기에서 같은 키로 묶인 두 큐는 **요청을 하나씩 복사받아 두 번 탐색**함. 대화형 = 매니페스트 `routing.routing_key` 그대로, batch = `.batch` 를 붙임(Q62) |
+| 활성 release | `vector.control`(topic) — 연결마다 배타 큐 `crm.control.<uuid>`(죽은 편지 없음, `crm` 권한 안)에 `manifest.published.#` · `space.ready.#` · `release.activated.#`. `ReleaseTracker` 가 받은 값을 **기존 release 처리에 꽂음**: METHOD 3 는 X2 의 `release_id` 를 `EmbedderClient.release()` 에서 받고 버전 차이는 `observeRelease` 로 관측만 하므로(§3 R4 · D7), `ReleaseAwareEmbedder` 가 `release()` 를 알린 release(매니페스트가 있으면 그 코드북 · 인코더 버전)로 답함 — 두 번째 release 저장소를 만들지 않음. 알림 전에는 `CRM_RELEASE_ID`, 없으면 `vr-6.0.0-e1`. 지난 알림은 받지 못하므로 AAA 가 시작 때와 10분마다 `release.activated` 를 다시 보냄(Q64). 매니페스트 서명은 확인하지 않음(Q59) |
+| 계약 더함 | `SpaceReadyEvent` · `ReleaseActivatedEvent`(제어 본문), `ErrorCode.INVALID_REQUEST`(해석은 되지만 계약을 어긴 X2 에 바로 답해 CRM 이 20초를 기다리지 않게), `LotLookupRequest` · `LotLookupResponse` 타입. `packages/contracts/schemas/` 다시 생성 |
+| 검색 대역 순서 | `crm cloud-sync`(CRM VM): ① **mq** — `CRM_AMQP_URL` 이 있고 연결됨 · 차단기 닫힘 ② **aaa-norm**(`CRM_AAA_NORM_BUCKET`) ③ **none**. MQ 가 답하지 못한 검색은 다음 대역으로 가고 메모가 `MQ 검색 실패 → 대신 표시: <이유> · <원래 메모>`. **차단기:** worker 없음 · 시간 초과 · 연결 끊김 · 연결 안 됨 · 거부 · 형식 오류 · nack · AAA `UNAVAILABLE` 이면 60초 동안 MQ 를 건너뜀, 이어지면 120 · 240 … 600초, 한 번 성공하면 닫힘. AAA 의 다른 오류 답(worker 는 살아 있음)은 그 검색만 대신. 메모에 남은 시간을 쓰지 않음(바뀔 때만 올리는 `inquiries.json` 이 매번 바뀌지 않게) |
+| 연결한 곳 | 운영에서 METHOD 3 가 실제로 도는 곳은 `crm cloud-sync` 의 **문의 시험**(`INQUIRY_TEST`)과 **저장된 검색이 없는 실제 문의의 시험 실행**(Q56)뿐 — `wa-worker` 는 받기만 하고 `CRMAgent`(저장 · 발송 계획)는 운영에 붙어 있지 않음. 두 곳 모두 MQ 를 먼저 씀. 실제 문의는 그날(한국 시각) · 그 release · 문의 · 설정이 같으면 다시 보내지 않음(한 번 동기화에 20건). 날짜를 고른 문의 시험은 `norm/` 의 날짜라 aaa-norm 으로. 저장 · 발송 · 승인은 그대로(없음) |
+| 기록 | `state/inquiries.json`: 검색마다 `backend: "mq"`(저장된 검색도 `mq`), 메모 `AAA 검색(X2 → X3, MQ) — release … · T: … · X5 사용/꺼짐/실패 · 내부 확인용 시험 실행, 저장 · 발송하지 않음`. 맨 위 `backend.kind: "mq"` + `backend.mq {state, release, release_source, last_reply_at, error, resting_until, t, x5, fallback}`(MQ 를 켤 때만 — 없으면 v1.12 모양 그대로). Apps Script `Index.html` 문의·검색 탭 위 줄 `AAA 검색: MQ (X2 → X3) — 연결됨 · release … · 답하지 못하면 시험 대역 …`, `GS_VERSION = 'crm-0.5.0'` |
+| T 블록 | CRM VM 에 임베더 사이드카가 아직 없어(Q52) MQ X2 의 T 는 시험용 해시(`STANDIN_FINGERPRINT`, 메모에 "임베더 사이드카 없음, 순위는 참고만"). AAA 의 범위 · 필터 · 9종 · 그룹 · 판정은 실제 값. `CRM_EMBEDDER_URL`(루프백 사이드카)을 주면 그것으로(Q63) |
+| 상태 · 확인 | `g9-crm-sync` 가 `mq.env` 를 읽고(`EnvironmentFile=-`), 10초마다 `/run/g9-crm-sync/status.json`(`RuntimeDirectory`, 비밀 없음) → `sudo g9crm status` 의 `[MQ 검색]`(상태 · 주소 · release(AAA 알림 / 기본값) · T · X5 · 보냄 · 답 · 시간 초과 · worker 없음 · 형식 오류 · 늦은 답 · 재연결 · 마지막 답 · 쉼 · 최근 오류) · `[X5 출품 조회]`. 동기화 로그 끝에 `mq=<상태>`. `crm mq-check`(`sudo g9crm mq-check [--release R] [--lane batch]`): 한 번 연결(TLS · 로그인 · passive 확인) → 최소 X2(`anything` 무작위 · k 1 · 고객 없음 — 계약에 시험 표시 칸이 없어 보통 요청으로) → "AAA worker 가 N ms 에 답했습니다" / 오류로 답함 / "AAA worker 없음" / "큐로는 보냈지만 답이 없습니다" / 접속 오류. `g9crm cred import-mq` 는 저장 뒤 `g9-crm-sync` 를 다시 시작 |
+| AAA worker 사양 | `docs/AAA_MQ_WORKER.md`(한국어): 큐 선언(`aaa.search.<R>.interactive` · `.batch`, durable, `x-dead-letter-exchange dlx.vector` · `x-dead-letter-routing-key aaa.search.dlq`, 바인딩 키 위 표), prefetch 8(batch 1), 답 발행 확인 뒤 ack, 기본 교환기로 `reply_to`, 답 속성 · 헤더, `request_id` 24시간 멱등, 마감 → `EXPIRED`, 계약 위반 → `INVALID_REQUEST`, T 오류 → `INVALID_T_BLOCK`, 일시 장애 → `UNAVAILABLE`, 독 메시지 → `nack(requeue=false)` → `aaa.search.dlq`, 0대는 정상 X3, `search.py:91-101` 과의 대응(계약 §5 항목 1 — 임베딩하지 않고 X2 의 T 를 씀), `vector.control` 발행, pika · TLS 뼈대, systemd 제안, 시험 10개 |
+| `aaa` 접속 정보 | MQ VM `sudo g9mq cred export aaa` 표준 출력 → AAA VM `sudo g9 cred import-mq`(AAA 쪽 새 명령 — `g9crm cred import-mq` 와 같은 검사) 표준 입력, Cloud Shell 한 줄. 저장: `/srv/g9/.creds/mq.env`(root 0600, `AAA_AMQP_URL` · `AAA_AMQP_CA`) · `/etc/g9/mq-ca.pem`(Q47 → Q65) |
+| X5 클라이언트 | `HttpLotSource implements LotSource`(`packages/agent/src/x5/client.ts`): `POST <CRM_X5_URL>/x5/lots`, `LotLookupRequest`(500개씩 나눔) → `LotLookupResponse` 를 zod · release · 요청한 키만 · 576 차원으로 검사, `decodeF32(data, 576)` 로 `LotRecord`. 5초 제한(`CRM_X5_TIMEOUT_SECONDS`), 5xx · 연결 실패는 한 번 다시(300 ms 뒤), 401 은 새 토큰으로 한 번, 403 · 다른 4xx · 시간 초과는 다시 하지 않음, 답 32 MiB 상한. 오류는 한국어 · 토큰 없음 |
+| X5 인증 | 공유 비밀 없음 — CRM VM 서비스 계정의 Google 서명 ID 토큰을 메타데이터 서버에서(`…/identity?audience=g9-aaa-x5&format=full`), 만료 5분 전까지 메모리 캐시, `Authorization: Bearer`. AAA 가 서명(Google 공개 키) · `aud = g9-aaa-x5` · `exp` · `iss` · `email = g9-crm-vm@<프로젝트>.iam.gserviceaccount.com` · `email_verified` 를 확인(`docs/AAA_X5_HTTP.md` §3). `CRM_X5_URL` 은 https 또는 VPC 안 http(`*.internal` · 사설 IP)만 |
+| X5 를 쓰는 곳 | MQ 검색의 `target(…, { lots })` — 결과 lot 벡터(고객 선호 재정렬)와 화면 경매일. X5 가 실패해도 검색은 X5 없이 계속(메모 `X5 실패(…) — 없이 진행`, 차단기에 넣지 않음). 벡터북 · 비슷한 출품 · 승인 카드는 같은 `LotSource` 뒤에 붙음(운영 `CRMAgent` 가 생길 때, Q66). `crm x5-check [lot_key …]`(키 없으면 시험 키 `x5-check|probe` — "없음 1" 이 정상). §3 R6 · Q18 의 PostGraphile 안은 이 HTTP 로 바꿈 |
+| X5 설치 | bootstrap `AAA_VM=g9-collector`(`X5_PORT` 8095 · `AAA_ZONE` asia-northeast3-a): ① 바꾸기 전에 AAA VM 이 있는지 확인(없으면 아무것도 바꾸지 않고 멈춤) ② 방화벽 `g9-allow-x5`(우선순위 800, 들어옴 `tcp:<포트>` ← 출발 태그 `g9-crm` → 대상 태그 `g9-aaa`, 없을 때만) ③ **AAA VM 에 바꾸는 것은 네트워크 태그 `g9-aaa` 하나**(재시작 없음, 이미 있으면 그대로, 되돌리는 명령 출력) ④ CRM VM 메타데이터 `g9-crm-x5-url` → `/etc/g9-crm/crm.env` `CRM_X5_URL=http://<VM>.<영역>.c.<프로젝트>.internal:<포트>`. `AAA_VM` 없이 다시 실행하면 X5 꺼짐(태그 · 규칙은 남음). AAA 쪽 사양 `docs/AAA_X5_HTTP.md`(내부 IP 에서만 듣기, 응답 칸 · 넣지 않는 칸, 400 · 401 · 403 · 404 · 413 · 429 · 503, 초당 20건, 읽기 전용 DB 계정 `g9_x5` 제안) |
+| 버전 | 키트 **0.5.0**(세 패키지 · lock · `KIT_VERSION` · `cloud/VERSION`), Apps Script `crm-0.5.0` |
+
+**구현 상태 — 만들었지만 AAA 와는 미확인.** AAA 쪽 탐색 worker 와 X5 서비스가 아직 없습니다. 두 클라이언트는 이 저장소 안에서 **실제 RabbitMQ 3.12**(MQ VM 과 같은 설치 스크립트 · 계정 · 권한 · 토폴로지)와 **HTTP 모의 서버**(메타데이터 · X5)로만 확인했습니다. AAA 가 사양대로 만들면 `sudo g9crm mq-check` · `sudo g9crm x5-check` 로 끝까지 확인합니다.
+
+**FR-3.5 · 3.7 · 3.8 과 다른 점(이번에 하지 않은 것).** 지금 X2 는 시험 실행뿐이라 ① outbox 의 "전송 중" 기록과 브로커 장애 뒤 재발행(FR-3.5) 대신 실패를 곧바로 대신 경로로 보내고 ② `EXPIRED` 를 batch 로 다시 넣지 않으며(FR-3.7) ③ `NO_ROUTE` 뒤 다시 임베딩 · 재전송(FR-3.8)을 하지 않습니다 — release 는 이미 AAA 가 알린 활성 값이고 사이드카가 없어 다시 임베딩할 것이 없음. 운영 METHOD 3(저장 · 승인 카드)를 붙일 때 함께(Q66).
+
+**구현.** `packages/agent/src/mq/{settings,client,release,check}.ts` · `cloud/mq-backend.ts`(`MqBackend` · 차단기 · `mqBackendFromEnv`) · `cloud/status-file.ts` · `cloud/inquiries.ts`(대역 순서 · `runSearch` · `mqSearch` · 대신 메모 · `backend.mq`) · `cloud/aaa-norm.ts`(`dryRunContext`) · `x5/client.ts` · `cli.ts`(`cloud-sync` 연결 · `mq-check` · `x5-check`) · `packages/contracts/src/messages.ts` · `cloud/{bootstrap.sh,setup_crm_vm.sh,g9crm,systemd/g9-crm-sync.service,apps_script/Index.html,apps_script/Code.gs}` · `docs/AAA_MQ_WORKER.md` · `docs/AAA_X5_HTTP.md`.
+
+**검증.** 시험 696건 통과(이번 단계 전 666): `mq.test.ts` 14(메모리 브로커 — 봉투 · 라우팅 · 차선, 동시 · 짝 맞춤, 라우팅 불가는 기다리지 않음, 시간 초과와 늦은 답, 형식 오류 4종 → DLQ, AAA 오류 답, nack · 256 KiB, 연결 끊김 → 즉시 실패 · 재연결, passive 큐 없음 · 거부, `vector.control` · 매니페스트 · 관측 경고, `mq-check` 네 결과, 차단기 60 → 120초 · 성공에 닫힘, 설정 · 비밀번호 숨김), `mq-live.test.ts` 5(**실제 RabbitMQ**: `setup_mq_vm.sh` 시험 모드로 임시 CA · TLS 5671 · `crm` / `aaa` 운영 권한 · `definitions.json`, `g9mq cred export` 로 계정; amqplib `aaa` worker 가 `aaa.search.<R>.interactive` 선언 · 바인딩 · 응답 — 동시 5건 왕복, `vector.control` release, 시간 초과, 라우팅 불가, 형식 오류 답이 `crm.search.reply.dlq` 에 1건, `crm` 이 `aaa.*` 큐를 읽으면 `403 ACCESS_REFUSED … refused for user 'crm'`, 인증서 이름 · 틀린 비밀번호, `stop_app` · `start_app` 뒤 기다리던 검색 즉시 실패 · 스스로 재연결 · 다음 검색 성공, `crm mq-check` 종료 코드 0 · 1, 끝나면 브로커 멈춤), `x5.test.ts` 10(모의 메타데이터 · X5 — 토큰 대상 · 형식 · 캐시 · 만료 5분 전 갱신, 401 새 토큰 · 403 · 5xx 재시도 · 시간 초과 · 연결 끊김 · 메타데이터 없음, 계약 위반 5종, 500개 나눔, `CRM_X5_URL` 검사, `crm x5-check`, MQ 검색에서 X5 경매일 · X5 실패에도 검색 계속), `cloud.test.ts` 25(+1 MQ 먼저 · 같은 날 다시 보내지 않음 · worker 사라짐 → norm/ 대신 · 차단기 · norm/ 없으면 none; `cloud-sync` 상태 파일 · MQ/X5 설정 오류), `apps-script.test.ts` 판 갱신. `postgres-live` 2. bootstrap 은 가짜 gcloud 로 여섯 경우(없음 · `AAA_VM` · VM 없음 · 이름 · 포트 · CRM VM 이름) + 다시 실행(태그 · 규칙 그대로) · `setup_crm_vm.sh` 의 `CRM_X5_URL`, shellcheck 통과.
+
+**사용자 확인이 남은 것 (기본값으로 동작, §12).**
+
+| # | 내용 | 기본값 |
+| --- | --- | --- |
+| Q59 | 벡터 릴리스 매니페스트 서명을 CRM 이 확인할까(Q2) | 아직 확인 안 함 — 버전 · 지문을 관측 경고에만 씀. 서명 방식 · 키를 인코더 담당이 정하면 확인 |
+| Q60 | X5 를 VPC 안 평문 HTTP 로 둘까 | 평문 + ID 토큰(1시간 · 대상 전용). `default-allow-internal` 이 있으면 VPC 안 다른 VM 도 8095 에 닿으므로 토큰 검증이 문. 필요하면 자체 CA 로 https(CRM 은 이미 받음) |
+| Q61 | X5 응답에 `vis`(VIN 10~17) 칸 | 없음 — 필요하면 계약에 더함(§3 D15 허용) |
+| Q62 | 대화형 · batch 라우팅 키 | `search.text.<R>` · `search.text.<R>.batch` (R3 그림의 키 하나는 두 번 탐색) |
+| Q63 | MQ X2 의 T — 사이드카 없음 | 시험용 해시 T 를 보내고 화면에 표시. 사이드카를 CRM VM 에 두면 `CRM_EMBEDDER_URL`(같은 기종 문제 Q52) |
+| Q64 | 활성 release 알림을 놓친 CRM | AAA 가 시작 때 · 10분마다 `release.activated` 를 다시 보냄. 그 전에는 `CRM_RELEASE_ID` / `vr-6.0.0-e1` |
+| Q65 | `aaa` 접속 정보 옮기기(Q47 의 답) | Cloud Shell 한 줄(`g9mq cred export aaa` → `g9 cred import-mq`), `/srv/g9/.creds/mq.env` root 0600 |
+| Q66 | 운영 METHOD 3(저장된 검색 · 승인 카드 · outbox 재발행 · `EXPIRED` → batch · `NO_ROUTE` 재임베딩) | 아직 시험 실행만. AAA worker 가 답하고 사이드카가 붙은 뒤 `wa-worker` 또는 별도 서비스에 `CRMAgent` 를 연결 |
+
 ## 4. 배경과 문제
 
 - **CRM-agent 현재**: 고객 프로파일링(METHOD 1~4)을 위해 자체 54차원 특징 공간(md5 해싱 텍스트 포함)과 샘플 경매 데이터로 동작합니다. 이 공간은 v6 576 공간과 비교할 수 없습니다.
@@ -1525,6 +1581,9 @@ APP script 배포 완료>고객 인쿼리 입력 값 확인 창이 없음&&AAA �
 | FR-3.7 | 대화형과 batch 를 다른 큐로 보낸다. 대화형 마감(제안 10초)이 지나 `EXPIRED` 가 오면 같은 `request_id` 로 batch 큐에 다시 넣고 결과는 X4 로 늦게 보낸다 | P1 | §3 R3 전달 규칙 4·7 |
 | FR-3.8 | 자동 복구: 발행이 `NO_ROUTE`(그 release 큐 없음)로 돌아오면 CRM 은 활성 release 를 확인하고, CRM 원장의 정제 문자열을 그 release 임베더로 다시 임베딩해 같은 `request_id` 로 한 번 다시 보낸다. 그래도 실패하면 batch 큐에 두고 운영 알림 | P0 | §3 R4 |
 | FR-3.9 | 예산 필터(Q15): X2 `filters` 에는 적용 가격 상한 `applied_price_max_manwon` = 예산 상한 ÷ 가산 비율(하한도 같은 방식)을 보낸다. 가산 비율은 보내지 않는다 | P1 | §3 D4 |
+| FR-3.10 | (v1.13, §3 D18) MQ 클라이언트: `crm.search.reply` 는 passive 로만 확인하고 수동 ack, 답은 `correlation_id` 로 짝을 맞춰 X3 계약으로 검사, 모르는 · 늦은 답은 ack 하고 id 만 로그, 형식 오류는 `nack(requeue=false)` 로 DLQ. 제한 시간(기본 20초) · 라우팅 불가 · 연결 끊김은 기다리던 검색을 형식 있는 오류로 끝내고 다시 연결한다. 활성 release 는 `vector.control` 로 받아 X2 `release_id` 에 쓴다 | P0 | §3 R3 · D16 · D18 |
+| FR-3.11 | (v1.13) 검색 대역 순서 mq → aaa-norm → none. MQ 가 답하지 못한 검색은 이유를 적고 다음 대역으로, 차단기로 죽은 worker 가 문의마다 제한 시간을 더하지 않게 한다. `crm mq-check` 로 왕복을 확인한다 | P0 | §3 D17 · D18 |
+| FR-3.12 | (v1.13) X5 는 VPC 안 `POST /x5/lots` 를 부른다: 메타데이터 서버의 Google 서명 ID 토큰(대상 `g9-aaa-x5`) 외에 비밀이 없고, 답은 계약 · release · 요청한 키 · 576 차원으로 검사한다. X5 실패는 검색을 막지 않는다 | P1 | §3 R6 · D18 |
 
 ### P4 · AUTO AUCTION ANALYSIS | T block 벡터 유사도 탐색
 
@@ -1886,7 +1945,7 @@ Meta Cloud API 웹훅을 받아 CRM 원장(`crm_messages`)에 넣는 계약입�
 | --- | --- | --- | --- |
 | 블록 이름 | 벡터북 K(D 노드) · L(lot) · Q(CRM 입력) — v6 의 C·T 와 겹치지 않음 | v6 블록 이름과 구분 | 없음 |
 | 텍스트 임베딩 | `EmbedderClient` 인터페이스와 루프백 사이드카 클라이언트 | enc-2.1.0 인코딩 코어 이미지를 별도 프로세스로(§3 D5 · D6 · D7) | 사이드카 HTTP 래퍼(`/v1/embed` · `/v1/release`)를 인코더 이미지에 붙임 |
-| AUTO AUCTION ANALYSIS | `SearchClient`(X2→X3) · `LotSource`(X5) 인터페이스, 시험 대역 | 인코더 쪽 RabbitMQ 소비자 · PostGraphile X5 | 실제 클라이언트(amqplib RPC · X5 조회) — 인코더 쪽 P0 뒤 |
+| AUTO AUCTION ANALYSIS | `SearchClient`(X2→X3) · `LotSource`(X5) 인터페이스, 시험 대역. **v1.13:** 실제 클라이언트 `AmqpSearchClient`(amqplib) · `HttpLotSource`(VPC HTTP) — 실제 RabbitMQ · HTTP 모의로 확인(§3 D18) | 인코더 쪽 RabbitMQ 소비자(`docs/AAA_MQ_WORKER.md`) · X5 `POST /x5/lots`(`docs/AAA_X5_HTTP.md`) | AAA 와 끝까지 확인(`mq-check` · `x5-check`), 운영 METHOD 3(Q66) |
 | 버전 관리 | `AAA_BASELINE` · `observeRelease()`(경고만) · 사이드카 릴리스 검증, 고객 벡터·그래프는 릴리스별 | 서명된 벡터 릴리스 매니페스트(§3 R2, Q2) | 매니페스트 서명 확인 · 업데이트 · 자동 되돌림, `NO_ROUTE` 자동 복구 |
 | 문의 수신 | 문의는 저장소 · 가져오기로 등록, 언어 판별(`detectLanguage`). v1.8: WhatsApp 웹훅 → 수신함 → worker 가 문의 + outbox(`crm.inquiry`, `inquiry_id` 만)를 한 트랜잭션으로(§3 D12) | 채널 어댑터 → 원장 → `crm.inquiry.in`(claim-check) | outbox 발행 worker(amqplib), Messenger · Instagram · 웹 폼 어댑터(FR-1.5) |
 | 하드 제약 | X2 필터(적용 가격 · 연식 · 주행 · 변속기 제외 코드 · 차종 범위(v1.9 세대 포함) · 인승 · 필수 옵션 · 단독 색상 · 사고 조건) + CRM 최종 판정(제시 가격 · 제약 · 범위 · X3 3상태 판정 — v1.9: `details` · `group` · `options` · `accident` · `checks`, §3 D13 · D14) | v6 필터 + CRM 최종 판정(FR-6.9 · FR-6.13 · FR-2.21) | AUTO AUCTION ANALYSIS 가 탐색 계약을 받아들임(`docs/AAA_SEARCH_CONTRACT.md`, Q25) |
@@ -1926,7 +1985,7 @@ Meta Cloud API 웹훅을 받아 CRM 원장(`crm_messages`)에 넣는 계약입�
 
 ## 12. 확인이 필요한 것
 
-Q1~Q24 는 모두 결정·확인되었습니다(§3 D3·D4·D6·D8·D9·D11). v1.9 의 열린 질문은 Q25~Q38 입니다. Q30~Q38 은 §3 D14 의 기본값이며, 답이 오기 전까지 기본값으로 동작합니다. v1.10 에서 Q31 · Q32 · Q34 가 결정되었고(§3 D15), 그 구현에서 나온 기본값을 Q39~Q42 으로 올렸습니다. v1.11 의 클라우드 설치(§3 D16)에서 나온 기본값은 Q44~Q54 입니다(Q43 번호는 쓰지 않았습니다). v1.12 의 문의·검색(§3 D17)에서 나온 기본값은 Q55~Q58 입니다.
+Q1~Q24 는 모두 결정·확인되었습니다(§3 D3·D4·D6·D8·D9·D11). v1.9 의 열린 질문은 Q25~Q38 입니다. Q30~Q38 은 §3 D14 의 기본값이며, 답이 오기 전까지 기본값으로 동작합니다. v1.10 에서 Q31 · Q32 · Q34 가 결정되었고(§3 D15), 그 구현에서 나온 기본값을 Q39~Q42 으로 올렸습니다. v1.11 의 클라우드 설치(§3 D16)에서 나온 기본값은 Q44~Q54 입니다(Q43 번호는 쓰지 않았습니다). v1.12 의 문의·검색(§3 D17)에서 나온 기본값은 Q55~Q58 입니다. v1.13 은 AAA 연결 순서(§3 D18)의 기본값 Q59~Q66 을 더했습니다(Q47 은 Q65 로 답함).
 
 | # | 질문 | 내용 | 지금 |
 | --- | --- | --- | --- |
@@ -1952,7 +2011,7 @@ Q1~Q24 는 모두 결정·확인되었습니다(§3 D3·D4·D6·D8·D9·D11). v1
 | Q44 | Apps Script 화면에서 승인할 사람이 여럿이면 | 웹 앱이 "실행 사용자 나 · 액세스 나만" 이라 배포한 계정만 열고, 요청 계정도 그 계정임. 여럿이면 사람마다 자기 계정으로 같은 파일을 배포(그 계정에 버킷 권한 · `APPROVERS` 에 추가)하거나, 액세스를 특정 사용자로 넓히고 실행 사용자를 "웹 앱에 액세스하는 사용자"로 바꾸는 안 | 기본값: 배포 계정 1명(= Cloud Shell 계정, `APPROVERS=` 로 바꿈) |
 | Q45 | 비밀 값(DB · Claude 키 · WhatsApp 토큰 · MQ 비밀번호)을 Secret Manager 로 옮길까 | §3 R3 · FR-2.14 · §14.4 는 Secret Manager. 설치는 AUTO AUCTION ANALYSIS 와 같은 VM root 전용 파일(0600)로 했음 — 옮기면 서비스 계정에 비밀 접근 권한과 시작 때 읽는 단계가 필요 | 기본값: VM root 전용 파일 |
 | Q46 | MQ 5671 방화벽을 무엇으로 좁힐까 | §3 R3 은 VM 서비스 계정 · 네트워크 태그만 허용. 수집기 VM 을 태그로 고르려면 그 VM 을 바꿔야 해서 서울 default 서브넷 범위로 열었음(비밀번호 + TLS 는 그대로) | 기본값: 서브넷 범위. 수집기 쪽 설정을 바꿀 때 출발 서비스 계정으로 좁힘 |
-| Q47 | `aaa` 접속 정보(계정 · 비밀번호 · CA)를 수집기 VM 에 어떻게 줄까 | 계정은 MQ VM 에 있음(`sudo g9mq cred export aaa`). 이번 키트는 수집기 VM 을 건드리지 않음 | 기본값: 탐색 worker 가 생길 때 CRM 과 같은 VM 사이 파이프로 |
+| Q47 | `aaa` 접속 정보(계정 · 비밀번호 · CA)를 수집기 VM 에 어떻게 줄까 | 계정은 MQ VM 에 있음(`sudo g9mq cred export aaa`). 이번 키트는 수집기 VM 을 건드리지 않음 | 기본값: 탐색 worker 가 생길 때 CRM 과 같은 VM 사이 파이프로. **v1.13 → Q65** (Cloud Shell 한 줄, `docs/AAA_MQ_WORKER.md` §2.1) |
 | Q48 | CRM 이 새로 만드는 큐의 죽은 편지 교환기 | 설계한 권한에서 `crm` 의 write 에 `dlx.vector` 가 없음. RabbitMQ 는 `x-dead-letter-exchange` 를 단 큐를 만들 때 그 쓰기 권한을 보므로, `crm.search.reply` 를 CRM 이 만들려 하면(없을 때) `ACCESS_REFUSED` | 기본값: 권한은 그대로, CRM 은 `crm.search.reply` 를 passive 로 확인(MQ 설치가 만듦). 새 큐에 죽은 편지가 필요하면 `crm.*` 이름의 자기 교환기를 둠(또는 write 에 `dlx\.vector` 추가 — `crm` 이 공용 DLQ 에 쓸 수 있게 됨) |
 | Q49 | DLQ 보관 기간 · 메시지 TTL · 지연 재시도 큐 | §3 R3 제안: DLQ 7일, 대화형 10초 TTL, 1 · 5 · 30초 재시도 큐 | 기본값: 아직 없음 — CRM · 인코더 AMQP 클라이언트를 붙일 때 정책으로 |
 | Q50 | 모니터링 · 경보 | 두 서비스 계정에 지표 · 로그 쓰기 권한만 있음. Ops Agent · 가동 확인 · 경보는 없음 | 기본값: 화면 요약 파일 시각(10분 심장 박동)과 `sudo g9crm status` 로 확인, 경보는 P4 |
@@ -1964,13 +2023,21 @@ Q1~Q24 는 모두 결정·확인되었습니다(§3 D3·D4·D6·D8·D9·D11). v1
 | Q56 | 저장된 검색이 없는 실제 문의를 VM 이 자동으로 시험 실행할까 | 요청은 "AAA 반환 값 확인 창" — 연결 전에도 실제 문의의 결과를 보이려고 가장 최근 날짜로 한 번 검색(문의 고객만 · 프로필 없이 · 동기화 한 번에 20건, 같은 날짜 · 같은 문의는 다시 하지 않음) | 기본값: 함. 끄는 설정은 아직 없음(`AAA_NORM_BUCKET` 없이 설치하면 꺼짐) |
 | Q57 | AAA 버킷이 균일한 버킷 수준 액세스가 아니면 | Cloud Storage 의 IAM 조건은 균일 액세스 버킷에서만 동작 — 조건 없이 주면 버킷 전체(수집기 파일 포함)를 읽게 됨 | 기본값: bootstrap 이 아무것도 바꾸지 않고 멈춤. 수집기 쪽과 상의해 켜거나, AAA 가 `norm/` 을 CRM 버킷으로 복사하는 안 |
 | Q58 | 문의 시험 기록을 어디까지 남길까 | 결과 파일은 버킷에 최근 20건(가린 문의만), 요청 파일(쓴 그대로)은 답 뒤 VM 이 지움, CRM DB 에는 남기지 않음 | 기본값: 그대로. 감사 기록이 필요하면 `crm_cloud_requests` 처럼 번호 · 계정 · 시각만 남기는 안 |
+| Q59 | 벡터 릴리스 매니페스트 서명을 CRM 이 확인할까 | v1.13 의 MQ 클라이언트는 `manifest.published` 를 받아 버전 · 지문을 관측 경고에만 씀(서명 확인 코드 없음, Q2 의 서명 방식이 아직 정해지지 않음) | 기본값: 확인 안 함. 인코더 담당이 서명 방식 · 키를 정하면 `ReleaseTracker` 에 확인을 더함 |
+| Q60 | X5 를 VPC 안 평문 HTTP 로 둘까 | ID 토큰(1시간, 대상 `g9-aaa-x5` 전용)이 유일한 문. `default-allow-internal`(10.128.0.0/9 모든 포트)이 있으면 VPC 안 다른 VM 도 8095 에 닿음. Google 은 VM 간 트래픽을 물리 경계를 넘을 때 암호화 | 기본값: 평문 + 토큰, AAA 는 내부 IP 에서만 들음. 필요하면 MQ 처럼 자체 CA 로 https(CRM 쪽은 https 를 이미 받음) |
+| Q61 | X5 응답에 `vis`(VIN 10~17) 칸을 둘까 | §3 D15 는 허용. `LotLookupItem` 에 칸이 없음(계약 §5 항목 6) | 기본값: 없음. 승인 카드가 X5 로 VIS 를 보여야 하면 계약에 더함 |
+| Q62 | 대화형 · batch 라우팅 키 | §3 R3 그림은 키 하나가 두 큐로 — direct 교환기에서는 요청이 두 큐에 복사되어 두 번 탐색됨 | 기본값: `search.text.<R>`(대화형, 매니페스트 키) · `search.text.<R>.batch` |
+| Q63 | MQ X2 의 T — CRM VM 에 임베더 사이드카가 없음 | AAA 의 T 유사도 점수 · 기준은 시험용 해시 T 와의 비교라 뜻이 없음. 범위 · 필터 · 9종 · 그룹 · 판정은 실제 값 | 기본값: 시험용 해시 T 를 보내고 메모에 표시. 사이드카를 두면 `CRM_EMBEDDER_URL`(같은 기종 Q52 와 함께 결정) |
+| Q64 | 활성 release 알림을 놓친 CRM | RabbitMQ 에는 마지막 값을 남기는 기능이 없어, CRM 이 다시 붙기 전의 `release.activated` 는 사라짐 | 기본값: AAA 가 시작 때 · 10분마다 다시 알림. 그 전에는 `CRM_RELEASE_ID`, 없으면 `vr-6.0.0-e1` |
+| Q65 | `aaa` 접속 정보를 수집기 VM 에 어떻게 줄까(Q47 의 답) | 비밀번호는 MQ VM root 파일에만 있음 | 기본값: Cloud Shell 한 줄 `gcloud compute ssh g9-mq … 'sudo g9mq cred export aaa' \| gcloud compute ssh g9-collector … 'sudo g9 cred import-mq'`(AAA 쪽 새 명령) → `/srv/g9/.creds/mq.env`(root 0600) |
+| Q66 | 운영 METHOD 3 를 언제 붙일까 | 지금 MQ · X5 는 문의·검색의 시험 실행에만 쓰임(저장 · 발송 계획 없음). FR-3.5(outbox 재발행) · 3.7(`EXPIRED` → batch) · 3.8(`NO_ROUTE` 재임베딩)도 그때 | 기본값: AAA worker 가 답하고 사이드카가 붙은 뒤 `CRMAgent` 를 `wa-worker`(또는 별도 서비스)에 연결 — 승인 흐름은 그대로 |
 
 남은 일은 인코더 · 수집기 쪽 작업과 사용자 · Meta 쪽 준비에 달려 있습니다.
 
 | 의존 | 누가 | 그 뒤 CRM 이 할 일 |
 | --- | --- | --- |
-| X2·X3 RabbitMQ 소비자(enc-2.1.0 의 `search` 는 명령줄뿐) | 인코더 담당 · P0 | `SearchClient` 실제 구현(amqplib RPC, 마감 · `NO_ROUTE` 복구) |
-| X5 PostGraphile 조회(lot 벡터 · 노드 경로) | 인코더 담당 · P1 | `LotSource` 실제 구현 |
+| X2·X3 RabbitMQ 소비자(enc-2.1.0 의 `search` 는 명령줄뿐) — 사양 `docs/AAA_MQ_WORKER.md` | 인코더 담당 · P0 | `SearchClient` 실제 구현은 v1.13 에 있음(`AmqpSearchClient`) — `sudo g9crm mq-check` 로 확인, 마감 → batch · `NO_ROUTE` 재임베딩은 Q66 |
+| X5 조회(lot 벡터 · 노드 경로) — v1.13: PostGraphile 대신 VPC HTTP `POST /x5/lots`, 사양 `docs/AAA_X5_HTTP.md` | 인코더 담당 · P1 | `LotSource` 실제 구현은 v1.13 에 있음(`HttpLotSource`) — `AAA_VM` 으로 켜고 `sudo g9crm x5-check` |
 | 임베더 사이드카 HTTP 래퍼(`/v1/embed` · `/v1/release`)와 서명된 첫 매니페스트 `vr-6.0.0-e1` | 인코더 담당 · P0 | 매니페스트 확인 · 골든 세트 배치 1 대 32 비교(AC-1) |
 | 수집기 자사 낙찰 여부 · 실거래가 종류 칸 | 수집기 · P1 전 | 없음 — `classifyLotPrice()` 가 스스로 자사 낙찰 · 자사 매입 규칙을 켬 |
 | 탐색 계약 수용(`docs/AAA_SEARCH_CONTRACT.md`, v1.8 §8.10 대체, Q25) | 인코더 · 수집기 담당 · P2 | 없음 — CRM 은 `group` · `details` · `accident` 가 오면 그대로 쓰고, 없으면 그룹을 다시 계산하고 X5 C 코드와 "미확인"으로 동작 |
@@ -2042,6 +2109,10 @@ Q1~Q24 는 모두 결정·확인되었습니다(§3 D3·D4·D6·D8·D9·D11). v1
 | AC-54 | 문의 시험(FR-6.20): 합성 AAA 하루치(`test/fixtures/aaa/norm`)를 모의 AAA 버킷으로 두고 "쏘렌토 디젤 2020년식 이상 예산 4000만원 …" 을 보내면 `.done` 이 `state/tests/<id>.json` 을 가리키고, 결과는 시험 대역 표시 · 검색 2 · 추천 1 · 제외 1 · 제시 가격 39,880,000 · 내부 31,900,000(예측 낙찰가)이며, CRM 표(고객 · 문의 · 검색 · 발송 · outbox · lot)는 그대로다. 버킷 어디에도 전화 · 이메일 · 출품 키 · VIN 이 없고, AAA 버킷에서는 `norm/` 의 세 파일만 읽는다. 빈 글 · 2,001자 · 없는 날짜 · 잘못된 날짜 · 승인자 아님은 거절, 20건을 넘으면 오래된 결과 파일이 지워진다 |
 | AC-55 | 문의·검색 상태(FR-6.20): `state/inquiries.json` 에 실제 문의는 가린 본문 · 이름 · 끝 4자리 · 입력 값 · 반환 값(저장된 검색이면 `mq` 의 승인 카드 행, 없으면 시험 대역 또는 `none` 의 X2 요청 — T 데이터 · 고객 번호 없음)이 있고, 같은 날짜 · 같은 문의는 다시 검색하지 않으며(세계 1번), AAA 가 파일을 다시 올리면 새로 만든다. 버킷을 읽지 못하면 시험은 이유(HTTP 403 과 할 일)를 받고, 목록은 `backend.error` 와 `none` 으로 계속된다 |
 | AC-56 | 문의·검색 탭(FR-6.21): 다리가 내보낸 실제 파일로 첫 탭에 목록 · 입력 값 · 반환 값 표가 그려지고, [검색] → "VM 처리 대기" → VM 한 번 → 결과 표(추천 행 · 제시 가격 · 내부 가격)가 나오며, 새로고침 뒤 목록에 시험이 들어간다. 이름 · 문의의 마크업은 글자로만 보이고 스크립트가 돌지 않으며, 390px 에서 가로 스크롤이 없고 콘솔 오류가 없다 |
+| AC-57 | MQ 실제 브로커(FR-3.10, §3 D18): MQ VM 설치 스크립트로 띄운 RabbitMQ 에서 `crm` 계정의 X2 5건이 동시에 각자의 X3 을 받고, 큐가 없는 release 는 1초 안에 "AAA worker 없음", 답이 없으면 제한 시간 뒤 `TIMEOUT`, 형식이 틀린 답은 `crm.search.reply.dlq` 에 쌓이고, `crm` 이 `aaa.*` 큐를 읽으려 하면 403 문구로 실패하며, 브로커 `stop_app` · `start_app` 뒤 기다리던 검색은 곧바로 실패하고 클라이언트가 스스로 다시 붙는다. **AAA worker 와는 미확인** |
+| AC-58 | 검색 대역(FR-3.11): MQ 가 답하면 문의 시험 · 실제 문의의 `search.backend` 가 `mq`, worker 큐가 없어지면 같은 문의가 `aaa-norm` 결과와 "MQ 검색 실패 → 대신 표시: …" 메모로 나오고, 그다음 검색은 MQ 로 보내지 않고(차단기) 60초 뒤 다시 시도한다. `norm/` 이 없으면 `none` 에 MQ 이유가 오류로 |
+| AC-59 | X5(FR-3.12): 모의 메타데이터 · X5 서버로 — 토큰 요청이 `audience=g9-aaa-x5&format=full` · `Metadata-Flavor: Google`, 같은 토큰을 만료 5분 전까지 다시 씀, 401 은 새 토큰으로 한 번, 403 은 다시 하지 않음, 5xx 는 한 번 다시, 계약 위반 5종은 거절, 벡터는 비트 단위로 같음. **AAA X5 서비스와는 미확인** |
+| AC-60 | X5 설치(§3 D18): `AAA_VM` 없이 bootstrap 하면 AAA VM 을 건드리지 않고 `CRM_X5_URL` 이 비며, `AAA_VM=g9-collector` 면 VM 확인 → `g9-allow-x5`(태그 → 태그, 800) → 태그 `g9-aaa` 하나 → `CRM_X5_URL` 순서로, 다시 실행하면 태그 · 규칙을 다시 만들지 않는다. VM 이 없거나 이름 · 포트가 틀리면 아무것도 바꾸지 않고 멈춘다 |
 | AC-19 (P3) | 한국어·영어가 아닌 문의는 영어로 번역된 뒤 임베딩되고, 원문·번역문이 CRM 원장에 함께 남으며, X2 청크 머리말에 `lang_src`·`translated` 가 적힌다. 번역 경로의 정확도 기준은 P3 에서 정한다 |
 
 ## 14. 기술 스택
@@ -2193,7 +2264,7 @@ npm workspaces 모노레포. `npm run build`(tsc -b) · `npm test`(vitest).
 | 전송 | RabbitMQ 브로커 VM `g9-mq` | TLS 5671 · vhost `/vector` · `/crm` · 최소 권한 계정 `crm` · `aaa` · 공용 토폴로지 | §3 R3 · Q8 · §3 D16 | 구현됨(v1.11) — CRM · 인코더 AMQP 클라이언트는 아직 |
 | 운영 | Cloud Monitoring | §9 관측 지표 대시보드·경보 | §3 D5 | 결정 · P4 |
 | 언어 | TypeScript · Node 22 (전체 전환) | CRM 운영 코드를 인코더와 같은 언어로 | §3 R7 · Q19 | 결정 · 진행 중(§14.6) |
-| 검색·저장 | PostGraphile — X5 읽기 전용 | CRM 의 lot·노드 조회. 쓰기 없음 | §3 R6 · Q18 | 결정 · P1 |
+| 검색·저장 | PostGraphile — X5 읽기 전용 → **v1.13: VPC 내부 HTTP `POST /x5/lots` + Google ID 토큰**(§3 D18) | CRM 의 lot·노드 조회. 쓰기 없음 | §3 R6 · Q18 · D18 | 결정 · P1 (CRM 클라이언트 있음) |
 
 ### 14.5 구현 선택 — 결정됨 (v1.1 · v1.2)
 
@@ -2206,7 +2277,7 @@ npm workspaces 모노레포. `npm run build`(tsc -b) · `npm test`(vitest).
 | 구현 언어 | TypeScript 즉시 전환 (Q19) |
 | 임베더 | 별도 프로세스(같은 이미지), CRM 은 루프백 사이드카로 호출 |
 | 차량 군집 | v6 그래프 노드(D = 모델·플랫폼, 세분 C) (Q18) |
-| X5 | PostGraphile 읽기 전용 (Q18) |
+| X5 | 읽기 전용 — v1.13 부터 VPC 내부 HTTP `POST /x5/lots` (Q18 → §3 D18) |
 | 고객 벡터 | `release_id` 표시해 저장, release 끼리 섞지 않음 (Q18) |
 | 채널 | MCP·MQ 로 연결 가능한 모든 통신 객체, 현재 확정 3종, 이메일 미선택 (Q20.2) |
 | 번역 | 잠재 기능, 계획만 (Q20.1) |

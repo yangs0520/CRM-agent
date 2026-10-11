@@ -15,7 +15,11 @@
  *   crm messages train [--apply]
  *   crm eval-search --data <dir> --set <jsonl> [--date YYYY-MM-DD] [--json] [--bootstrap 2000] [--seed 1]
  *   crm cloud-sync [--bucket B] [--interval 30] [--once]   bucket bridge for the Apps Script screen (CRM VM);
- *                                                         CRM_AAA_NORM_BUCKET = AAA's norm/ export as the 시험 대역 search
+ *                                                         CRM_AMQP_URL = live AAA search over RabbitMQ (X2 → X3),
+ *                                                         CRM_AAA_NORM_BUCKET = AAA's norm/ export (시험 대역, fallback),
+ *                                                         CRM_X5_URL = X5 lot lookup over the VPC
+ *   crm mq-check [--release R] [--lane interactive|batch] [--timeout S]   one X2 → X3 round trip
+ *   crm x5-check [--release R] [lot_key …]              one X5 lookup (ID token from the metadata server)
  *   crm version
  *
  * Database: CRM_DATABASE_URL (postgresql://...), or --pglite <dir> for a local
@@ -53,6 +57,14 @@ import { CloudBridge, parseApprovers, passLine, runCloudSyncLoop } from "./cloud
 import { InquiryExporter } from "./cloud/inquiries.js";
 import { BUCKET_RE, GCE_METADATA_TOKEN_URL, GCS_API_BASE, GcsClient, metadataTokenProvider } from "./cloud/gcs.js";
 import { KIT_VERSION } from "./version.js";
+import { AAA_BASELINE } from "@crm/contracts";
+import { mqBackendFromEnv } from "./cloud/mq-backend.js";
+import { writeServiceStatus } from "./cloud/status-file.js";
+import { AmqpSearchClient, amqpConnector, REPLY_QUEUE, SEARCH_EXCHANGE } from "./mq/client.js";
+import { runMqCheck } from "./mq/check.js";
+import { RELEASE_ID_RE } from "./mq/release.js";
+import { amqpSettingsFromEnv, describeAmqp, MqConfigError, mqTimeoutMs } from "./mq/settings.js";
+import { runX5Check, X5_AUDIENCE, X5ConfigError, x5FromEnv } from "./x5/client.js";
 
 const USAGE = `usage: crm [--pglite <dir>] <command> [options]
 
@@ -87,9 +99,21 @@ commands:
                                   a dispatch, relabel a message, set its state, test an inquiry; accounts in
                                   CRM_CLOUD_APPROVERS only) -> requests/<id>.done.json (+ state/tests/<id>.json), then
                                   state/summary|messages|approvals|inquiries.json (redacted text, last 4 digits only);
-                                  bucket default CRM_BUCKET, every 30 s; CRM_AAA_NORM_BUCKET (optional) = AUTO AUCTION
-                                  ANALYSIS bucket whose norm/ day files are searched as a dry run (시험 대역 T); token
-                                  from the GCE metadata server; sends nothing
+                                  bucket default CRM_BUCKET, every 30 s; token from the GCE metadata server; sends
+                                  nothing. Searches (dry runs), first that answers: CRM_AMQP_URL + CRM_AMQP_CA = AUTO
+                                  AUCTION ANALYSIS over RabbitMQ (X2 -> X3; CRM_MQ_TIMEOUT_SECONDS default 20,
+                                  CRM_RELEASE_ID until AAA announces one, CRM_EMBEDDER_URL = embedder sidecar, else
+                                  the stand-in T), CRM_AAA_NORM_BUCKET = AAA's norm/ day files (시험 대역 T), else none;
+                                  CRM_X5_URL = X5 lot lookup (POST /x5/lots, Google ID token); CRM_MQ_STATUS_FILE =
+                                  JSON status for g9crm status
+  mq-check [--release R] [--lane interactive|batch] [--timeout S]
+                                  one X2 -> X3 round trip over CRM_AMQP_URL: TLS + login, crm.search.reply (passive),
+                                  a minimal X2 (random draw, k 1, no customer) -> "worker answered in N ms" / AAA
+                                  error / no worker queue for the release / no answer in time; exit 0 when AAA answered
+  x5-check [--release R] [lot_key ...]
+                                  one X5 lookup over CRM_X5_URL with an ID token from the metadata server (audience
+                                  g9-aaa-x5); without lot keys a probe key that AAA reports missing; exit 0 when AAA
+                                  answered
   version                         print the kit version
 
 database: CRM_DATABASE_URL=postgresql://..., or --pglite <dir> (local development)`;
@@ -137,6 +161,9 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       bootstrap: { type: "string" },
       seed: { type: "string" },
       bucket: { type: "string" },
+      release: { type: "string" },
+      lane: { type: "string" },
+      timeout: { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -282,6 +309,11 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         return await evalSearchCommand(values);
       case "cloud-sync":
         return await cloudSyncCommand(values, env);
+      case "mq-check":
+        return await mqCheckCommand(values, env);
+      case "x5-check":
+        return await x5CheckCommand(values, rest, env);
+
       case "version":
         console.log(KIT_VERSION);
         return 0;
@@ -289,7 +321,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         throw new UsageError(`unknown command ${JSON.stringify(command)}`);
     }
   } catch (err) {
-    if (err instanceof ConfigError || err instanceof ImportError) {
+    if (err instanceof ConfigError || err instanceof ImportError || err instanceof MqConfigError || err instanceof X5ConfigError) {
       console.error(`crm: ${err.message}`);
       return 2;
     }
@@ -407,24 +439,82 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
   const tokens = metadataTokenProvider({ url: tokenUrl });
   const store = new GcsClient({ bucket, apiBase, tokens });
   const aaa = aaaBucket ? new AaaNormBackend({ bucket: aaaBucket, store: new GcsClient({ bucket: aaaBucket, apiBase, tokens }) }) : null;
+  const x5 = x5FromEnv(env);
+  const live = mqBackendFromEnv(env, { lots: x5?.source ?? null });
+  const statusFile = (env.CRM_MQ_STATUS_FILE ?? "").trim();
+  const writeStatus = () => {
+    if (statusFile) writeServiceStatus(statusFile, { mq: live ? live.backend.status() : null, x5: x5 ? { url: x5.url, last_ok_at: x5.source.lastOkAt, last_error: x5.source.lastError } : null, aaa_norm: aaaBucket || null });
+  };
   const { db } = await openDb(values.pglite, env);
+  let ticker: NodeJS.Timeout | undefined;
   try {
     await migrate(db);
-    const bridge = new CloudBridge(db, { store, approvers, inquiries: new InquiryExporter({ aaa }) });
+    const bridge = new CloudBridge(db, { store, approvers, inquiries: new InquiryExporter({ aaa, mq: live?.backend ?? null }) });
+    const passLog = (line: string) => console.log(live ? `${line} mq=${live.client.status().state}` : line);
+    if (live) {
+      // the first pass waits up to 5 s for the connection; after that it reconnects in the background
+      live.client.start();
+      await live.client.connect().catch(() => {});
+    }
+    writeStatus();
     if (values.once) {
       const report = await bridge.runOnce();
-      console.log(passLine(report));
+      passLog(passLine(report));
+      writeStatus();
       return report.deferred ? 1 : 0;
     }
     const stop = new AbortController();
     process.once("SIGINT", () => stop.abort());
     process.once("SIGTERM", () => stop.abort());
-    console.log(`cloud-sync: gs://${bucket} every ${interval} s, approvers ${approvers.length}, AAA ${aaa ? `gs://${aaaBucket}/norm/ (시험 대역)` : "연결 전"} (Ctrl+C to stop)`);
-    await runCloudSyncLoop(bridge, { intervalSeconds: interval, signal: stop.signal });
+    ticker = setInterval(writeStatus, 10_000);
+    ticker.unref();
+    const searchLine = [live ? `MQ ${live.target}` : null, aaa ? `gs://${aaaBucket}/norm/ (시험 대역${live ? ", 대신" : ""})` : null].filter(Boolean).join(" → ") || "연결 전";
+    console.log(`cloud-sync: gs://${bucket} every ${interval} s, approvers ${approvers.length}, AAA ${searchLine}, X5 ${x5 ? x5.url : "꺼짐"} (Ctrl+C to stop)`);
+    await runCloudSyncLoop(bridge, { intervalSeconds: interval, signal: stop.signal, log: passLog });
     return 0;
   } finally {
+    clearInterval(ticker);
+    await live?.client.close();
     await db.close();
   }
+}
+
+/** `crm mq-check`: connect with CRM_AMQP_URL, one minimal X2, report what came back (Korean). Exit 0 when AAA answered. */
+async function mqCheckCommand(values: { release?: string; lane?: string; timeout?: string }, env: NodeJS.ProcessEnv): Promise<number> {
+  const lane = values.lane ?? "interactive";
+  if (lane !== "interactive" && lane !== "batch") throw new UsageError(`invalid --lane ${values.lane} (interactive | batch)`);
+  const timeoutEnv = values.timeout === undefined ? env : { ...env, CRM_MQ_TIMEOUT_SECONDS: values.timeout };
+  const release = (values.release ?? env.CRM_RELEASE_ID ?? "").trim() || AAA_BASELINE.release_id;
+  if (!RELEASE_ID_RE.test(release)) throw new UsageError(`invalid --release ${JSON.stringify(release)}`);
+  const settings = amqpSettingsFromEnv(env);
+  if (!settings) {
+    console.error("crm: CRM_AMQP_URL 이 없습니다 — MQ 접속 정보가 아직 CRM VM 에 없습니다 (Cloud Shell 에서 bootstrap.sh 를 다시 실행하면 옮겨짐)");
+    return 2;
+  }
+  const client = new AmqpSearchClient({ connector: amqpConnector(settings), target: describeAmqp(settings), timeoutMs: mqTimeoutMs(timeoutEnv), reconnect: false, log: () => {} });
+  try {
+    console.log(`MQ ${describeAmqp(settings)} · release ${release} · ${lane}`);
+    const r = await runMqCheck(client, { release, lane });
+    if (r.outcome !== "connect_failed") console.log(`연결됨 (TLS · 로그인 · ${REPLY_QUEUE} 확인) → ${SEARCH_EXCHANGE} / ${r.routing_key} → ${r.queue}`);
+    console.log(r.message);
+    return r.outcome === "answered" || r.outcome === "aaa_error" ? 0 : 1;
+  } finally {
+    await client.close();
+  }
+}
+
+/** `crm x5-check`: one POST /x5/lots with an ID token; counts and the key · year · maker · model of found lots only. */
+async function x5CheckCommand(values: { release?: string }, keys: string[], env: NodeJS.ProcessEnv): Promise<number> {
+  const x5 = x5FromEnv(env);
+  if (!x5) {
+    console.error("crm: CRM_X5_URL 이 없습니다 — X5 가 꺼져 있습니다 (Cloud Shell 에서 AAA_VM=g9-collector 를 붙여 bootstrap.sh 를 다시 실행)");
+    return 2;
+  }
+  const release = (values.release ?? env.CRM_RELEASE_ID ?? "").trim() || AAA_BASELINE.release_id;
+  console.log(`X5 ${x5.source.url} · release ${release} · ID 토큰 대상 ${X5_AUDIENCE}`);
+  const r = await runX5Check(x5.source, { release, keys });
+  for (const line of r.lines) console.log(line);
+  return r.ok ? 0 : 1;
 }
 
 /** An endpoint override: https anywhere, http only on a loopback address (test mocks). */
