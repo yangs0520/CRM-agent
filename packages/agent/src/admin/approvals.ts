@@ -6,8 +6,13 @@
  * form carries the CSRF token).
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { DispatchStateError, type DispatchRow } from "../storage/repository.js";
+import { SpecQuery, VehicleDetails, type SearchMode, type Vehicle } from "@crm/contracts";
+import { detailsLine, vehicleDetails } from "../message.js";
+import { CrmRepository, DispatchStateError, type DispatchRow } from "../storage/repository.js";
 import { ConsentWithdrawnError, type DispatchApprovals } from "../v6/approvals.js";
+import { nodeTitle, storedPickGroup, type PickGroup } from "../v6/groups.js";
+import { lotKeyHouse, parseLotKey, specText } from "../v6/lots.js";
+import { modeText } from "../v6/targeting.js";
 import { readForm, safeEqual, send } from "./http.js";
 import { ADMIN_CSS, adminNav, esc, type NavLink } from "./page.js";
 
@@ -23,14 +28,88 @@ export interface ApprovalPaths {
 export const APPROVAL_PATHS: ApprovalPaths = { page: "/approvals", post: "/approvals/decide", back: { href: "/", label: "관리 화면" } };
 
 const list = (xs: unknown): string[] => (Array.isArray(xs) ? xs.map(String) : []);
+const record = (x: unknown): Record<string, unknown> | null => (x && typeof x === "object" && !Array.isArray(x) ? (x as Record<string, unknown>) : null);
 
-function card(d: DispatchRow, csrf: string, post: string): string {
+/**
+ * What the approval card shows beside the body, read from the stored searches (the targeting result of the
+ * dispatch's inquiry) and the stored lots - internal, never sent.
+ */
+export interface ApprovalContext {
+  /** inquiry_id -> its stored searches, oldest first. */
+  searches: ReadonlyMap<string, ReadonlyArray<Record<string, unknown>>>;
+  /** vehicle_id (= lot_key) -> the stored lot. */
+  lots: ReadonlyMap<string, Vehicle>;
+}
+
+/** The context of the pending dispatches: the searches of their inquiries and their lots (no migration - stored JSON). */
+export async function approvalContext(repo: CrmRepository, pending: readonly DispatchRow[]): Promise<ApprovalContext> {
+  const inquiries = [...new Set(pending.map((d) => d.inquiry_id).filter((x): x is string => typeof x === "string"))];
+  const searches = new Map(await Promise.all(inquiries.map(async (id) => [id, await repo.listSearches(id)] as const)));
+  const lots = await repo.getLots([...new Set(pending.flatMap((d) => list(d.lot_keys)))]);
+  return { searches, lots: new Map(lots.map((v) => [v.vehicle_id, v])) };
+}
+
+/** The search a dispatch came from: the newest stored search of its inquiry whose picks hold all of its lots. */
+function searchOf(d: DispatchRow, ctx: ApprovalContext | null | undefined): Record<string, unknown> | null {
+  const keys = list(d.lot_keys);
+  const all = typeof d.inquiry_id === "string" ? ctx?.searches.get(d.inquiry_id) ?? [] : [];
+  for (const s of [...all].reverse()) {
+    const picked = new Set((Array.isArray(s.lots) ? s.lots : []).map((l) => String(record(l)?.lot_key ?? "")));
+    if (keys.every((k) => picked.has(k))) return s;
+  }
+  return null;
+}
+
+const chips = (xs: readonly string[], cls = ""): string => xs.map((x) => `<span class="chip${cls}">${esc(x)}</span>`).join("");
+
+/**
+ * The internal table of one dispatch, one row per lot in the body's numbering: 차종·세대 / 하위군 / cluster names, the
+ * auction house, round and entry from the lot key, the auction date, the 9 details and the requested-key results
+ * (판정, 미확인), with the requested spec above it in spec mode.
+ */
+export function internalTable(d: DispatchRow, ctx: ApprovalContext | null | undefined): string {
+  const search = searchOf(d, ctx);
+  const picks = new Map((Array.isArray(search?.lots) ? search.lots : []).map((l) => [String(record(l)?.lot_key ?? ""), record(l)!] as const));
+  const request = record(search?.request);
+  const spec = SpecQuery.safeParse(request?.spec);
+  const mode = typeof search?.mode === "string" ? (search.mode as SearchMode) : null;
+  const basis = search?.anything_basis === "preference" || search?.anything_basis === "random" ? search.anything_basis : null;
+  const rows = list(d.lot_keys).map((key, i) => {
+    const pick = picks.get(key) ?? null;
+    const lot = ctx?.lots.get(key) ?? null;
+    const g = record(pick?.group);
+    const group: PickGroup | null = g && typeof g.node_key === "string" ? (g as unknown as PickGroup) : lot?.group ? storedPickGroup(lot.group) : null;
+    const parsed = VehicleDetails.safeParse(pick?.details);
+    const details = parsed.success ? parsed.data : lot ? vehicleDetails(lot) : null;
+    const place = parseLotKey(key);
+    const house = [lotKeyHouse(key) ?? lot?.auction_house, place.round ? `${place.round.replace(/^R(?=\d)/, "")}회` : null, place.entry_no ?? lot?.lot_no].filter(Boolean).join(" · ");
+    const reasons = list(pick?.reasons);
+    const unknown = reasons.filter((r) => r.startsWith("미확인"));
+    const clusters = (group?.clusters ?? []).map((c) => `${c.name || `#${c.id}`}${c.customer_label ? ` (고객 표시: ${c.customer_label})` : ""}`);
+    return `<tr><td class="r">${i + 1}</td><td>${group ? `${esc(nodeTitle(group))}${group.source === "crm-recompute" ? ' <span class="muted">(CRM 재계산)</span>' : ""}` : "—"}</td><td>${esc(group?.sub_label ?? "—")}</td><td>${chips(clusters) || "—"}</td><td class="nowrap">${esc(house || "—")}</td><td class="nowrap">${esc(lot?.auction_date ?? "—")}</td><td>${esc(details ? detailsLine({ details, vehicle: lot, group }, true).join(" · ") : "—")}</td><td>${typeof pick?.judgment === "string" ? chips([`판정 ${pick.judgment}`]) : ""}${chips(unknown, " w")}${chips(reasons.filter((r) => !r.startsWith("미확인")))}</td></tr>`;
+  });
+  const head = [
+    mode ? `검색 방식: ${modeText({ mode, anything_basis: basis })}` : null,
+    mode === "spec" && spec.success ? `요청 제원: ${specText(spec.data)}` : null,
+    search ? null : "이 발송의 검색 기록이 없어 출품 키와 저장된 차량만 보여 줍니다.",
+  ].filter((x): x is string => x !== null);
+  return `<details class="internal" open><summary>내부 확인 — 고객에게 보내지 않음 (차종·세대 · 하위군 · 클러스터 · 경매장·회차·출품번호 · 경매일 · 요청 조건)</summary>
+  ${head.map((t) => `<p class="muted">${esc(t)}</p>`).join("\n  ")}
+  <div class="table-wrap"><table><thead><tr><th class="r">#</th><th>차종·세대</th><th>하위군</th><th>클러스터 (내부 이름)</th><th>경매장 · 회차 · 출품번호</th><th>경매일</th><th>차량 제원${mode === "spec" ? " (요청 제원과 비교)" : ""}</th><th>요청 조건 · 판정 · 미확인</th></tr></thead><tbody>
+  ${rows.join("\n  ")}
+  </tbody></table></div>
+  <p class="muted"># = 고객 메시지의 번호. 클러스터 이름·경매장·출품번호·경매일·판정은 이 화면에만 있고 고객 메시지에는 들어가지 않습니다.</p>
+  </details>`;
+}
+
+function card(d: DispatchRow, csrf: string, post: string, ctx?: ApprovalContext | null): string {
   const recipients = list(d.recipient_ids);
   const lots = list(d.lot_keys);
   return `<section class="card">
   <h2>${esc(String(d.subject ?? d.dispatch_id))}</h2>
   <p class="muted"><code>${esc(d.dispatch_id)}</code> · ${esc(String(d.created_at ?? "").slice(0, 16).replace("T", " "))} UTC · 채널 ${esc(String(d.channel ?? "-"))} · 견적 통화 ${esc(String(d.currency ?? "KRW"))} · 받는 사람 ${recipients.length}명 (<code>${esc(recipients.join(", "))}</code>) · 차량 ${lots.length}대</p>
   <pre>${esc(String(d.body ?? ""))}</pre>
+  ${internalTable(d, ctx)}
   <p class="muted">사진: 승인한 뒤 채널 어댑터가 경매장 사진을 붙여 보낼 수 있습니다(차량번호 가림 확인). 차량: <code>${esc(lots.join(", "))}</code></p>
   <form method="post" action="${esc(post)}">
     <input type="hidden" name="csrf" value="${esc(csrf)}">
@@ -51,7 +130,7 @@ function card(d: DispatchRow, csrf: string, post: string): string {
 </section>`;
 }
 
-export function renderApprovals(p: { pending: DispatchRow[]; decided: DispatchRow[]; csrf: string; paths: ApprovalPaths; message?: string | null; error?: string | null; nav?: readonly NavLink[] | null }): string {
+export function renderApprovals(p: { pending: DispatchRow[]; decided: DispatchRow[]; csrf: string; paths: ApprovalPaths; message?: string | null; error?: string | null; nav?: readonly NavLink[] | null; context?: ApprovalContext | null }): string {
   let banner = "";
   if (p.message) banner = `<p class="banner ok" role="status">${esc(p.message)}</p>`;
   if (p.error) banner = `<p class="banner err" role="alert">${esc(p.error)}</p>`;
@@ -67,7 +146,11 @@ export function renderApprovals(p: { pending: DispatchRow[]; decided: DispatchRo
 <title>CRM 관리 — 발송 승인</title>
 <style>${ADMIN_CSS}
 pre { white-space:pre-wrap; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:10px; font-size:13px; }
-button.sec { background:var(--bg); color:var(--text); border:1px solid var(--line); }</style>
+button.sec { background:var(--bg); color:var(--text); border:1px solid var(--line); }
+details.internal { border:1px dashed var(--line); border-radius:8px; padding:8px 10px; margin:10px 0; }
+details.internal summary { font-weight:600; cursor:pointer; }
+.chip { display:inline-block; padding:1px 7px; margin:1px 2px 1px 0; border-radius:9px; border:1px solid var(--line); font-size:12px; }
+.chip.w { color:var(--err); }</style>
 </head>
 <body>
 <main>
@@ -76,7 +159,7 @@ ${adminNav(p.nav)}${p.paths.back ? `<p><a href="${esc(p.paths.back.href)}">← $
 <p class="muted">경매 출품 차량 정보·사진은 여기서 승인한 뒤에만 고객에게 보냅니다(PRD Q24). 승인하면 발송 대기열(outbox)에 들어가고, 반려하면 보내지 않습니다.</p>
 ${banner}
 <h2>승인 대기 ${p.pending.length}건</h2>
-${p.pending.map((d) => card(d, p.csrf, p.paths.post)).join("\n") || '<p class="muted">승인을 기다리는 발송이 없습니다.</p>'}
+${p.pending.map((d) => card(d, p.csrf, p.paths.post, p.context)).join("\n") || '<p class="muted">승인을 기다리는 발송이 없습니다.</p>'}
 <section class="card"><h2>최근 결정</h2>
 <div class="table-wrap"><table><thead><tr><th>시각 (UTC)</th><th>발송</th><th>결정</th><th>승인자</th><th>메모</th></tr></thead><tbody>
 ${decided}
@@ -98,7 +181,8 @@ export function approvalRoutes(
   const page = async (status: number, res: ServerResponse, extra: { message?: string | null; error?: string | null } = {}) => {
     const all = await approvals.repo.listDispatches();
     const decided = all.filter((d) => d.status !== "pending_approval").sort((a, b) => String(b.decided_at).localeCompare(String(a.decided_at))).slice(0, 20);
-    send(res, status, renderApprovals({ pending: all.filter((d) => d.status === "pending_approval"), decided, csrf, paths, nav: await nav(paths.page), ...extra }));
+    const pending = all.filter((d) => d.status === "pending_approval");
+    send(res, status, renderApprovals({ pending, decided, csrf, paths, nav: await nav(paths.page), context: await approvalContext(approvals.repo, pending), ...extra }));
   };
   return async (req, res, url) => {
     if (req.method === "GET" && url.pathname === paths.page) {

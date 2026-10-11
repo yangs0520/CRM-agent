@@ -84,4 +84,28 @@ describe("customer message parity", () => {
       }
     }
   });
+
+  it("never shows the auction house, lot number or auction date", () => {
+    const text = cases.map((c) => `${c.subject}\n${c.body}`).join("\n");
+    for (const v of byId.values()) {
+      for (const internal of [v.auction_house, v.lot_no, v.auction_date]) if (internal) expect(text, `${v.vehicle_id} ${internal}`).not.toContain(internal);
+    }
+    expect(text).not.toMatch(/\blot\b|출품번호|경매일/i);
+  });
+
+  it("groups by 차종·세대 > 하위군 and numbers the cars once over the message", () => {
+    const ko = cases.find((c) => c.language === "ko")!.body;
+    // two 하위군 of one node get a line each; a node with one 하위군 (or none) gets none
+    expect(ko).toMatch(/■ 현대 싼타페 › 신형 싼타페 · 디젤 A\/T\n {2}▸ 4WD\n {3}1\. .*\n {2}▸ 2WD\n {3}2\. /);
+    expect(ko).toMatch(/■ 기아 K5 › 뉴 신형K5 · 디젤 A\/T\n {3}4\. /);
+    // the unknown-세대 marker is left out of the customer header
+    expect(ko).toContain("■ 제네시스 GV80 · 디젤\n");
+    expect(ko).not.toContain("세대 미상");
+    expect((ko.match(/^ {3}\d+\. /gm) ?? []).map((x) => Number(x.trim().slice(0, -1)))).toEqual([1, 2, 3, 4, 5]);
+    // English: the generation code of the table and translated codes
+    const en = cases.find((c) => c.language === "en")!.body;
+    expect(en).toContain("■ Hyundai Santa Fe TM · Diesel A/T");
+    expect(en).toContain("2019 (first registered 2019-03) · 80,000 km · white · diesel · 2,199 cc · automatic · 7 seats");
+    expect(en.replace(/₩[\d,]+만/g, "")).not.toMatch(/[\uac00-\ud7a3]/); // no Hangul beside the KRW amounts: Korean trims are left out
+  });
 });

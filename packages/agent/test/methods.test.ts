@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { AgentConfig, Customer, FeedbackEvent, Inquiry, Purchase, scoreThresholdFor, TRIAL_STANDIN_FINGERPRINT, type AccidentJudgment, type ColorGroup, type SearchResult } from "@crm/contracts";
+import { AgentConfig, Customer, DispatchMessage, FeedbackEvent, Inquiry, Purchase, scoreThresholdFor, TRIAL_STANDIN_FINGERPRINT, type AccidentJudgment, type ColorGroup, type SearchResult } from "@crm/contracts";
 import { blockCos, blockwiseMean, C_FIELDS, decodeCCodes, presentBlocks, referenceScore, tOnly, WEIGHT_PROFILES } from "@crm/encoding";
 import { describe, expect, it } from "vitest";
 import {
@@ -1005,6 +1005,54 @@ describe("METHOD 3 - targeting through X2/X3", () => {
       expect(withdrawn.queued_for_sales).toEqual([{ customer_id: "C910", reason: "OPTED_OUT" }]);
       const earlier = await target(q, { ...ctx, optedOut: new Map([["C910", { scope: "all", at: "2026-10-01T00:00:00Z" }]]) }, { search: w.search, embedder: w.embedder }, NOW, cfg);
       expect(earlier.dispatches.map((d) => d.recipient_ids)).toEqual([["C910"], ["C911"], ["C912"]]);
+      // every recipient's body is grouped 차종·세대 > 하위군; the plan's lot keys and X4 items follow its numbering
+      for (const d of r.dispatches) {
+        expect(d.body).toMatch(/\n■ .+\n {3}1\. /);
+        expect(d.items.map((i) => i.lot_key)).toEqual(d.lot_keys);
+        expect(DispatchMessage.safeParse({ ...d, items: d.items }).success).toBe(true);
+        expect(`${d.subject}\n${d.body}`).not.toMatch(/Test Auction|2026-10-11|\blot\b/);
+      }
+    });
+
+    it("groups the picks 차종·세대 > 하위군 in display order: one numbering, lot keys and X4 items in that order, cluster names never shown", async () => {
+      const vs = [syntheticVehicle("VG001", "hyundai", "tucson", 2021, 40_000, 20_000_000), syntheticVehicle("VG002", "kia", "sportage", 2021, 42_000, 20_000_000), syntheticVehicle("VG003", "hyundai", "tucson", 2020, 50_000, 19_000_000), syntheticVehicle("VG004", "hyundai", "tucson", 2019, 60_000, 18_000_000)];
+      const w = worldOf(vs);
+      const tucson = { key: "현대|투싼|디 올 뉴 투싼|디젤|A/T", label: "투싼 › 디 올 뉴 투싼 · 디젤 A/T" };
+      const sub = (drive: string) => ({ key: `drive=${drive}&seats=5인승&cc=2.0`, label: drive, values: { drive, seats: "5인승", cc: "2.0" } });
+      const groups: Record<string, SearchResult["group"]> = {
+        VG001: { node: tucson, sub: sub("4WD"), clusters: [{ id: 21, name: "VIP 알마티 고객군 투싼", customer_label: null }], source: "aaa" },
+        VG003: { node: tucson, sub: sub("2WD"), clusters: [{ id: 22, name: "투싼 낙찰 1,500~2,000만", customer_label: "가성비 추천" }], source: "aaa" },
+        VG004: { node: tucson, sub: sub("4WD"), clusters: [], source: "aaa" },
+        VG002: { node: { key: "기아|스포티지|스포티지 더 볼드|디젤|A/T", label: "스포티지 › 스포티지 더 볼드 · 디젤 A/T" }, sub: null, clusters: [], source: "aaa" },
+      };
+      const names: Record<string, [string, string, string]> = { VG001: ["현대", "투싼", "디 올 뉴 투싼"], VG003: ["현대", "투싼", "디 올 뉴 투싼"], VG004: ["현대", "투싼", "디 올 뉴 투싼"], VG002: ["기아", "스포티지", "스포티지 더 볼드"] };
+      // ranks interleave the nodes: tucson 4WD, sportage, tucson 2WD, tucson 4WD
+      const scores: Record<string, number> = { VG001: 0.9, VG002: 0.85, VG003: 0.8, VG004: 0.75 };
+      const search: SearchClient = {
+        async search(req) {
+          const res = await w.search.search(req);
+          const results = res.results
+            .map((x) => ({ ...x, score: scores[x.lot_key]!, block_cos: { T: scores[x.lot_key]! }, details: { ...x.details, maker: names[x.lot_key]![0], name: { family: names[x.lot_key]![1], gen: names[x.lot_key]![2], trim: null } }, group: groups[x.lot_key]! }))
+            .sort((a, b) => b.score - a.score);
+          return { ...res, results: results.map((x, i) => ({ ...x, rank: i + 1 })) };
+        },
+      };
+      const people = [Customer.parse({ customer_id: "C920", name: "Delta Test Motors", channel: "whatsapp", language: "ko" })];
+      const ctx: TargetingContext = { customers: new Map(people.map((c) => [c.customer_id, c])), profiles: new Map(), customerClusters: [], affinity: {}, lotBoost: {}, lastInbound: new Map([["C920", "2026-10-10T08:00:00Z"]]) };
+      const q = Inquiry.parse({ inquiry_id: "QG1", customer_id: "C920", created_at: "2026-10-10T08:30:00Z", text: "투싼 스포티지 디젤", models: ["tucson", "sportage"] });
+      const r = await target(q, ctx, { search, embedder: w.embedder }, NOW, cfg);
+      expect(r.lots.map((l) => l.lot_key)).toEqual(["VG001", "VG002", "VG003", "VG004"]); // the CRM ranking is unchanged
+      expect(r.lots[0]!.group).toMatchObject({ node_key: tucson.key, sub_label: "4WD", clusters: [{ id: 21, name: "VIP 알마티 고객군 투싼", customer_label: null }] });
+      const d = r.dispatches[0]!;
+      expect(d.lot_keys).toEqual(["VG001", "VG004", "VG003", "VG002"]);
+      expect(d.items.map((i) => [i.lot_key, i.group.sub_label, i.group.cluster_label])).toEqual([
+        ["VG001", "4WD", null],
+        ["VG004", "4WD", null],
+        ["VG003", "2WD", "가성비 추천"],
+        ["VG002", null, null],
+      ]);
+      expect(d.body).toMatch(/■ 현대 투싼 › 디 올 뉴 투싼 · 디젤 A\/T\n {2}▸ 4WD\n {3}1\. 현대 투싼 디 올 뉴 투싼 · 2021년식 .*\n {3}2\. 현대 투싼 디 올 뉴 투싼 · 2019년식 .*\n {2}▸ 2WD\n {3}3\. .*가성비 추천 · 가격 .*\n■ 기아 스포티지 › 스포티지 더 볼드 · 디젤 A\/T\n {3}4\. /);
+      expect(d.body).not.toMatch(/VIP 알마티|1,500~2,000만|Test Auction|2026-10-11/);
     });
   });
 });

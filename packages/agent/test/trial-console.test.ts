@@ -7,7 +7,7 @@ import { SettingsStore, type Db } from "../src/storage/index.js";
 import type { SearchResponse } from "@crm/contracts";
 import { REASON_LABELS, TrialConsole } from "../src/trial/console.js";
 import { hitDecisionText, QUEUE_LABELS, searchHitRows } from "../src/trial/hits.js";
-import { lotsBody } from "../src/trial/pages.js";
+import { inquiryBody, lotsBody } from "../src/trial/pages.js";
 import { makeTrialServer, startTrialServer } from "../src/trial/server.js";
 import { STANDIN_FINGERPRINT } from "../src/trial/standin.js";
 import { openTrialWorld, type TrialWorld } from "../src/trial/world.js";
@@ -123,6 +123,52 @@ describe("trial console - METHOD 1-4, Vector Book, graph", () => {
     const saved = await call("POST", "/inquiry", form({ csrf, customer_id: id, text: "Kia Sorento diesel 2021", save: "1" }));
     expect(saved.text).toContain("시험 DB 에 저장했습니다");
     expect([await count("crm_inquiries"), await count("crm_dispatches"), await count("crm_outbox")]).toEqual([1, 0, 0]);
+  });
+
+  it("shows the search mode, the 4.1 stages and the picks grouped 차종·세대 > 하위군; the preview has no house, lot or date", async () => {
+    const csrf = csrfOf((await call("GET", "/customers")).text);
+    const id = await addCustomer(csrf);
+    const run = await con.runInquiry(id, "쏘렌토 디젤 2020년식 이상 예산 4000만원");
+    expect(run.process).toMatchObject({ mode: "model", chain: "V" });
+    expect(run.process!.stage1.map((x) => x.layer)).toEqual(expect.arrayContaining(["W", "D", "I"]));
+    const pick = run.hits.find((h) => h.decision.kind === "pick")!;
+    expect(pick).toMatchObject({ node: "기아 쏘렌토 › MQ4 · 디젤 A/T", sub: "구동 미상 · 7인승 · 2.2", group_source: "crm-recompute", clusters: [] });
+    const r = await call("POST", "/inquiry", form({ csrf, customer_id: id, text: "쏘렌토 디젤 2020년식 이상 예산 4000만원" }));
+    for (const s of [
+      "<b>검색 방식</b><span>차종 지정 (model) — 문의 문장 T, 차종 범위 안 T 유사도 기준</span>",
+      "<h2>4.1 탐색 단계</h2>",
+      "방식 model · 1차 사슬 V (VIN W &gt; D &gt; I)",
+      "<h3>2차 — C 블록 유사도",
+      "차종(크기·형태) 중형 SUV",
+      "추천 1대 — 차종·세대 &gt; 하위군",
+      "<b>■ 기아 쏘렌토 › MQ4 · 디젤 A/T</b> <span class=\"muted\">(CRM 재계산)</span>",
+      "▸ 하위군 구동 미상 · 7인승 · 2.2",
+      "<th>차종·세대</th><th>하위군</th>",
+      "<th>판정</th>",
+    ]) expect(r.text, s).toContain(s);
+    const preview = /<pre>([\s\S]*?)<\/pre>/.exec(r.text)![1]!;
+    expect(preview).toContain("■ 기아 쏘렌토 › MQ4 · 디젤 A/T\n   1. 기아 쏘렌토 MQ4 시그니처 · 2021년식 · 45,000 km · 디젤 · 2,151cc · 자동 · 7인승 · 가격 ₩3,988만");
+    for (const x of ["K Car", "R1004", "1004회", "2001", "2026-10", "lot", "경매장"]) expect(preview, x).not.toContain(x);
+    // class and anything requests name their mode; a random draw tells its seed
+    const suv = await con.runInquiry(id, "SUV 2020년식 이상 예산 4000만원");
+    expect(suv.preview!.body).toContain("■ [SUV] 기아 쏘렌토 › MQ4 · 디젤 A/T");
+    const any = await call("POST", "/inquiry", form({ csrf, customer_id: id, text: "아무거나 예산 3000만원" }));
+    expect(any.text).toContain("아무거나 (anything) — 고객 데이터 없음: 문의 번호로 고정한 무작위 추천, 차종·세대별 1대씩");
+    expect(any.text).toContain("무작위 시드: ");
+    expect(/<pre>([\s\S]*?)<\/pre>/.exec(any.text)![1]).toContain("■ 현대 포터2 · 디젤 A/T"); // the unknown-세대 marker never reaches the customer
+  });
+
+  it("escapes group labels, cluster names and process labels on the inquiry page", async () => {
+    const csrf = csrfOf((await call("GET", "/customers")).text);
+    const id = await addCustomer(csrf);
+    const run = await con.runInquiry(id, "쏘렌토 디젤 2020년식 이상 예산 4000만원");
+    const lot = run.result.lots[0]!;
+    lot.group = { ...lot.group!, node_label: "<i>node</i>", sub_label: "<u>sub</u>", clusters: [{ id: 1, name: "<script>c</script>", customer_label: "<b>x</b>" }] };
+    run.hits[0]!.node = "<em>hit</em>";
+    run.process!.stage1[0]!.label = "<img>";
+    const html = inquiryBody({ csrf, customers: [], run, byKey: world.byKey });
+    expect(html).not.toMatch(/<i>node|<u>sub|<script>c|<b>x<\/b>|<em>hit|<img>/);
+    for (const s of ["&lt;i&gt;node&lt;/i&gt;", "&lt;u&gt;sub&lt;/u&gt;", "&lt;script&gt;c&lt;/script&gt; (고객 표시: &lt;b&gt;x&lt;/b&gt;)", "&lt;em&gt;hit&lt;/em&gt;", "&lt;img&gt;"]) expect(html, s).toContain(s);
   });
 
   it("quotes in the customer's currency with the KRW base beside it, waiting for approval", async () => {

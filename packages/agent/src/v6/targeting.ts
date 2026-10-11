@@ -13,7 +13,8 @@
  *       exclude codes, seats, must-have options, colour, accident key; soft C and O)--> AUTO AUCTION ANALYSIS
  *   X3 results (9 details, group, requested-key values, checks) --(model scope, search-score threshold, offer price
  *                 by lot state, conditions on the returned values, constraints, profile / affinity / feedback rerank)--> picks
- *   picks --(channel policy)--> one dispatch plan per recipient, rendered for that recipient (+ sales queue)
+ *   picks --(channel policy)--> one dispatch plan per recipient, rendered for that recipient grouped 차종·세대 > 하위군
+ *                 (../message.ts: the 9 details and the offer price; lot keys and X4 items in its numbering) (+ sales queue)
  *   dispatch plans wait for a person's approval in the CRM before anything is sent (PRD Q24)
  *
  * A lot outside the requested model scope is never recommended, relaxed alternatives included (R4), nor
@@ -35,6 +36,7 @@ import {
   SpecQuery,
   type ColorGroup,
   type Customer,
+  type DispatchMessage,
   type Inquiry,
   type ModelScope,
   type QuoteCurrency,
@@ -42,11 +44,12 @@ import {
   type SearchMode,
   type SearchResponse,
   type Vehicle,
+  type VehicleDetails,
 } from "@crm/contracts";
 import { BLOCKS, blockCos, encodeF32, isMissingChainNode, observeRelease, referenceScore, tOnly, WEIGHT_PROFILES, type EmbedderClient, type VersionWarning } from "@crm/encoding";
 import { checkConstraints } from "../constraints.js";
 import { offerPriceForLot, type NotOfferedReason } from "../lot-price.js";
-import { renderMessage } from "../message.js";
+import { dispatchItems, groupPicks, messageOrder, renderMessage, type MessagePick } from "../message.js";
 import { convert, fmtKm } from "../money.js";
 import { offerPrice, quoteCurrency } from "../pricing.js";
 import { COLOR_ALIASES, FUEL_ALIASES, LOT_MAKE_ALIASES, TRANS_ALIASES } from "../parser/aliases.js";
@@ -57,7 +60,8 @@ import { generationsFromText, matchAliases, newId } from "../parser/rules.js";
 import { blankPii, redactPii } from "../privacy.js";
 import { channelDecision, type QueueReason } from "./channels.js";
 import { AUTO_LANGUAGES, detectLanguage, type InquiryLanguage } from "./language.js";
-import { cProfile, cProfileText, diversify, generationCheck, groupInputFromDetails, nodeStem, recomputeGroup, relabelSubgroups } from "./groups.js";
+import { cProfile, cProfileText, diversify, generationCheck, groupInputFromDetails, nodeStem, pickGroup, recomputeGroup, relabelSubgroups, type PickGroup } from "./groups.js";
+import { judgmentText } from "./judgments.js";
 import { BODY_CLASSES, canonicalMakes, canonicalModels, listingMake, listingModel, listingOf, lotClasses, lotCodes, lotToVehicle, modelFamilies, specSentence } from "./lots.js";
 import { affinityKey } from "./matching.js";
 import type { ListingT, LotRecord, LotSource, SearchClient } from "./ports.js";
@@ -76,8 +80,16 @@ export interface ScoredLot {
   boost: number;
   score: number;
   reasons: string[];
+  /** The 9 vehicle details of the X3 result (seats from the 하위군 when the details have none) - the customer line. */
+  details: VehicleDetails;
+  /** 차종·세대 / 하위군 / clusters of the lot (AAA's, else recomputed); cluster names stay internal. */
+  group: PickGroup | null;
+  /** The 외판·골격 판정 against the requested accident key, for the approver ("판정 2판: …"). */
+  judgment?: string;
   /** Class mode: the lot's C 블록 정규화 값 (the six C fields, codes) - approver side. */
   c_profile?: Record<string, string[]>;
+  /** Class mode: the requested classes the lot is in (the customer group header names them). */
+  classes?: ScopeClass[];
 }
 
 /**
@@ -108,9 +120,12 @@ export interface DispatchPlan {
    * carries another customer's name or inquiry id (whatsapp-design §11 F1).
    */
   recipient_ids: string[];
+  /** The lots in the numbered order of the body (차종·세대 > 하위군 groups): number i is lot_keys[i - 1]. */
   lot_keys: string[];
   subject: string;
   body: string;
+  /** X4 items in the same order: the 9 details, group labels and the quoted offer price (no house, lot or date). */
+  items: DispatchMessage["items"];
   created_at: string;
 }
 
@@ -650,6 +665,27 @@ export function buildSearchRequest(
   });
 }
 
+/** How the request was searched (process 4.1, AAA_SEARCH_CONTRACT §1.4): the mode and what it means. */
+export function modeText(r: Pick<TargetingResult, "mode" | "anything_basis">): string {
+  switch (r.mode) {
+    case "spec":
+      return "제원 지정 (spec) — 차량 제원 문장 T + N 값, 차종 범위 안 T 유사도 기준";
+    case "class":
+      return "차급·C 값만 지정 (class) — C 블록 정규화 값만 (T 없음·T 기준 없음), 차종·세대별로 돌려 고름";
+    case "anything":
+      return r.anything_basis === "preference"
+        ? "아무거나 (anything) — 고객 데이터 있음: 고객 선호 T + 그룹 선호 가점, T 기준 없음"
+        : "아무거나 (anything) — 고객 데이터 없음: 문의 번호로 고정한 무작위 추천, 차종·세대별 1대씩";
+    default:
+      return "차종 지정 (model) — 문의 문장 T, 차종 범위 안 T 유사도 기준";
+  }
+}
+
+/** The picks as the customer message reads them: the X3 details, the group and, in class mode, the requested classes. */
+export function messagePicks(picks: readonly ScoredLot[]): MessagePick[] {
+  return picks.map((p) => ({ vehicle_id: p.lot_key, details: p.details, group: p.group, ...(p.classes?.length ? { classes: p.classes } : {}) }));
+}
+
 /** Score bonus of the lots in the newest (신형) or oldest (구형) table generation of their family among the candidates. */
 const GENERATION_PREF_BONUS = 0.05;
 const MODE_REASONS: Readonly<Record<string, string>> = {
@@ -799,7 +835,10 @@ export async function target(inquiryIn: Inquiry, ctx: TargetingContext, deps: Ta
       boost,
       score: r.score + cfg.profile_blend * profSim + cfg.affinity_lambda * adj + boost + (familyMatch ? 0.15 : 0) + cfg.group_pref_lambda * groupW,
       reasons: [],
-      ...(mode === "class" ? { c_profile: r.c_profile ?? cProfile(codes) } : {}),
+      details,
+      group: group ? pickGroup(group) : null,
+      ...(request.filters.accident && r.accident ? { judgment: judgmentText(r.accident, request.filters.accident.policy, request.filters.accident.frame_counts_paint) } : {}),
+      ...(mode === "class" ? { c_profile: r.c_profile ?? cProfile(codes), classes: (classes ?? []).filter((k) => scope.classes.includes(k)) } : {}),
     };
     const inScopeReasons = [
       ...(familyMatch ? [`model match ${vehicle.model}`] : []),
@@ -926,7 +965,9 @@ export async function target(inquiryIn: Inquiry, ctx: TargetingContext, deps: Ta
   // one plan per recipient (F1): the body carries the recipient's own name, language and quote currency, and
   // only the inquirer's plan names the inquiry - a similar customer never sees the inquirer's name or inquiry id
   const vehiclesById = new Map(vehicles.map((v) => [v.vehicle_id, v]));
-  const lotRefs = picks.map((p) => ({ vehicle_id: p.lot_key }));
+  const lotRefs = messagePicks(picks);
+  // the body numbers the lots in its 차종·세대 > 하위군 order; the plan's lot keys and X4 items follow it
+  const grouped = groupPicks(lotRefs, vehiclesById);
   for (const id of recipients) {
     if (consentBlocks(ctx.optedOut?.get(id), id, inquiry)) {
       result.queued_for_sales.push({ customer_id: id, reason: "OPTED_OUT" });
@@ -949,9 +990,10 @@ export async function target(inquiryIn: Inquiry, ctx: TargetingContext, deps: Ta
       channel: d.channel!,
       currency,
       recipient_ids: [id],
-      lot_keys: picks.map((p) => p.lot_key),
+      lot_keys: messageOrder(grouped),
       subject,
       body,
+      items: dispatchItems(grouped, cfg, { currency }),
       created_at: now,
     });
   }

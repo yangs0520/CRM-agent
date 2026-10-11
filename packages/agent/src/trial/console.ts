@@ -7,7 +7,7 @@
  * write goes to the trial's own PGlite database.
  */
 import { randomBytes } from "node:crypto";
-import { AgentConfig, Outcome, QUOTE_CURRENCIES, type AuctionResult, type Customer, type Inquiry, type QuoteCurrency, type SearchRequest, type Vehicle } from "@crm/contracts";
+import { AgentConfig, Outcome, QUOTE_CURRENCIES, type AuctionResult, type Customer, type Inquiry, type ProcessTrace, type QuoteCurrency, type SearchRequest, type Vehicle } from "@crm/contracts";
 import { referenceScore, WEIGHT_PROFILES } from "@crm/encoding";
 import { offerPriceForLot, type NotOfferedReason } from "../lot-price.js";
 import { renderMessage } from "../message.js";
@@ -15,7 +15,7 @@ import { quoteCurrency } from "../pricing.js";
 import { RuleBasedInquiryParser } from "../parser/rules.js";
 import type { CRMAgent } from "../v6/agent.js";
 import { lotToVehicle } from "../v6/lots.js";
-import type { TargetingResult } from "../v6/targeting.js";
+import { messagePicks, type TargetingResult } from "../v6/targeting.js";
 import { NothingToVectorizeError, type BookCallResult, type CallMode, type QSource } from "../v6/vectorbook.js";
 import { trialLotPrice, type TrialIssueCode, type TrialLot } from "./aaa-files.js";
 import { searchHitRows, type SearchHitRow } from "./hits.js";
@@ -95,6 +95,8 @@ export interface InquiryRun {
   filters: SearchRequest["filters"];
   /** Every X3 hit in search order with the CRM's decision - visible even when nothing can be offered. */
   hits: SearchHitRow[];
+  /** The stages of process 4.1 as the stand-in reports them (mode, chain, stage-1 nodes, stage-2 C nodes, ladder). */
+  process: ProcessTrace | null;
 }
 
 export const PAGE_SIZE = 100;
@@ -248,13 +250,12 @@ export class TrialConsole {
     ];
     const vehicles = new Map(result.vehicles.map((v) => [v.vehicle_id, v]));
     const currency = quoteCurrency(customer, inquiry);
-    const preview = result.lots.length
-      ? renderMessage(inquiry, { name: customerId, language: customer.language }, result.lots.map((p) => ({ vehicle_id: p.lot_key })), vehicles, cfg, { currency })
-      : null;
-    // the in-process X3 stand-in is deterministic: the request target() sent gives the hits it judged
+    const preview = result.lots.length ? renderMessage(inquiry, { name: customerId, language: customer.language }, messagePicks(result.lots), vehicles, cfg, { currency }) : null;
+    // the in-process X3 stand-in is deterministic: the request target() sent gives the hits it judged, and with the
+    // process trace asked for, the stages of process 4.1 (the trace changes no result)
     const request = result.request;
-    const response = await this.world.search.search(request);
-    return { inquiry, result, routes, currency, preview, vehicles, filters: request.filters, hits: searchHitRows(response.results, result) };
+    const response = await this.world.search.search({ ...request, return: { ...request.return, process_trace: true } });
+    return { inquiry, result, routes, currency, preview, vehicles, filters: request.filters, hits: searchHitRows(response.results, result), process: response.diagnostics.process ?? null };
   }
 
   // ---------------------------------------------------------------- METHOD 1 / 2 / 4

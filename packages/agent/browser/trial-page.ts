@@ -9,7 +9,7 @@
  * database and no learned model.
  * Every value is inserted as text, never as HTML.
  */
-import { AgentConfig, Customer, QUOTE_CURRENCIES, type Inquiry, type QuoteCurrency, type SearchRequest } from "@crm/contracts";
+import { AgentConfig, Customer, QUOTE_CURRENCIES, type Inquiry, type ProcessTrace, type QuoteCurrency, type SearchRequest } from "@crm/contracts";
 import { referenceScore, WEIGHT_PROFILES } from "@crm/encoding";
 import { offerPriceForLot, type NotOfferedReason } from "../src/lot-price.js";
 import { classifyMessage, type AttachmentType, type MessageClassification } from "../src/messages/classify.js";
@@ -20,7 +20,7 @@ import { RuleBasedInquiryParser } from "../src/parser/rules.js";
 import { quotePrice } from "../src/pricing.js";
 import { AAA_FILE_PATTERNS, buildAaaDay, COLLECTOR_FILE, ISSUE_LABELS, trialLotPrice, type TrialLot, type VectorFileSource } from "../src/trial/aaa-parse.js";
 import { STANDIN_LABEL } from "../src/trial/standin.js";
-import { conditionsText, hitDecisionText, hitScoreText, QUEUE_LABELS, scopeText, searchHitRows, thresholdText, type SearchHitRow } from "../src/trial/hits.js";
+import { codesText, conditionsText, hitDecisionText, hitScoreText, keysText, modeText, pickGroups, processSummary, QUEUE_LABELS, scopeText, searchHitRows, thresholdText, type SearchHitRow } from "../src/trial/hits.js";
 import { buildTrialWorld, type TrialWorld } from "../src/trial/world-core.js";
 import { inquiryConditions } from "../src/v6/requirements.js";
 import { queryText, target, type TargetingResult } from "../src/v6/targeting.js";
@@ -91,6 +91,8 @@ interface Run {
   filters: SearchRequest["filters"];
   /** Every X3 hit in search order with the CRM decision (the in-page X3 stand-in is deterministic). */
   hits: SearchHitRow[];
+  /** The stages of process 4.1 as the in-page stand-in reports them. */
+  process: ProcessTrace | null;
   decisions: Map<string, "approved" | "rejected">;
 }
 
@@ -198,8 +200,10 @@ async function runInquiry(text: string): Promise<void> {
   );
   const request = result.request;
   const currency = customer.quote_currency ?? ((QUOTE_CURRENCIES as readonly string[]).includes(inquiry.currency) ? (inquiry.currency as QuoteCurrency) : "KRW");
-  const hits = searchHitRows((await w.search.search(request)).results, result);
-  state.runs.unshift({ text, at: now, inquiry, result, currency, filters: request.filters, hits, decisions: new Map() });
+  // the stand-in is deterministic: the same request with the process trace gives the hits target() judged and the 4.1 stages
+  const response = await w.search.search({ ...request, return: { ...request.return, process_trace: true } });
+  const hits = searchHitRows(response.results, result);
+  state.runs.unshift({ text, at: now, inquiry, result, currency, filters: request.filters, hits, process: response.diagnostics.process ?? null, decisions: new Map() });
   state.runs = state.runs.slice(0, 30);
 }
 
@@ -214,19 +218,29 @@ function renderRun(r: Run): HTMLElement {
   const res = r.result;
   const f = r.filters;
   const kv = (rows: Array<[string, string]>) => h("div", { class: "kv" }, ...rows.flatMap(([k, v]) => [h("b", {}, k), h("span", {}, v)]));
-  const picks = res.lots.map((x, i) => {
-    const l = w.byKey.get(x.lot_key);
-    return h(
-      "tr",
-      {},
-      h("td", { class: "r" }, i + 1),
-      h("td", {}, h("div", {}, l?.name ?? x.label), h("div", { class: "muted" }, l ? `${l.site} ${place(l)} · ${l.year ?? ""} · ${l.km !== null ? `${fmtInt(l.km)} km` : "주행 미상"} · ${resultText(l)}` : x.lot_key)),
-      h("td", { class: "r" }, h("b", {}, priceCell(x.offer_price, r.currency))),
-      h("td", { class: "r" }, num(x.search_score)),
-      h("td", { class: "r" }, num(x.score)),
-      h("td", {}, ...x.reasons.map((s) => h("span", { class: "chip" }, s))),
-    );
-  });
+  // picks grouped 차종·세대 > 하위군 as the customer message numbers them; cluster names are internal chips
+  const PICK_COLS = 7;
+  const picks = pickGroups(res).flatMap((g) => [
+    h("tr", {}, h("td", { colspan: String(PICK_COLS) }, h("b", {}, `■ ${g.title}`), g.group.group?.source === "crm-recompute" ? h("span", { class: "muted" }, " (CRM 재계산)") : null)),
+    ...g.subs.flatMap((s) => [
+      s.label ? h("tr", {}, h("td", {}), h("td", { colspan: String(PICK_COLS - 1), class: "muted" }, `▸ 하위군 ${s.label}`)) : null,
+      ...s.picks.map(({ n, rank, lot: x }) => {
+        const l = w.byKey.get(x.lot_key);
+        return h(
+          "tr",
+          {},
+          h("td", { class: "r" }, n),
+          h("td", { class: "r" }, rank),
+          h("td", {}, h("div", {}, l?.name ?? x.label), h("div", { class: "muted" }, l ? `${l.site} ${place(l)} · ${l.year ?? ""} · ${l.km !== null ? `${fmtInt(l.km)} km` : "주행 미상"} · ${resultText(l)}` : x.lot_key)),
+          h("td", {}, ...((x.group?.clusters ?? []).length ? x.group!.clusters.map((c) => h("span", { class: "chip" }, `${c.name || `#${c.id}`}${c.customer_label ? ` (고객 표시: ${c.customer_label})` : ""}`)) : ["—"])),
+          h("td", { class: "r" }, h("b", {}, priceCell(x.offer_price, r.currency))),
+          h("td", { class: "r" }, num(x.search_score)),
+          h("td", { class: "r" }, num(x.score)),
+          h("td", {}, x.judgment ? h("span", { class: "chip" }, `판정 ${x.judgment}`) : null, ...x.reasons.map((t) => h("span", { class: "chip" }, t))),
+        );
+      }),
+    ]),
+  ]).filter((x): x is HTMLElement => x !== null);
   const hitRows = r.hits.map((x) => {
     const l = w.byKey.get(x.lot_key);
     return h(
@@ -234,15 +248,34 @@ function renderRun(r: Run): HTMLElement {
       {},
       h("td", { class: "r" }, x.rank),
       h("td", {}, h("div", {}, l?.name ?? x.lot_key), h("div", { class: "muted" }, l ? `${l.site} ${place(l)}` : "")),
+      h("td", {}, x.node ?? "—", x.group_source === "crm-recompute" ? h("span", { class: "muted" }, " (CRM 재계산)") : null),
+      h("td", {}, x.sub ?? "—", x.clusters.length ? h("div", {}, ...x.clusters.map((c) => h("span", { class: "chip" }, c))) : null),
       h("td", { class: "r" }, l?.year ?? "—"),
       h("td", { class: "r" }, l?.km != null ? fmtInt(l.km) : "—"),
       h("td", {}, l?.fuel_label ?? "—"),
+      h("td", {}, x.judgment ?? "—"),
       h("td", {}, l ? resultText(l) : "—"),
       h("td", { class: "r" }, man(l?.estimate?.pred_manwon)),
       h("td", { class: "r" }, hitScoreText(x, num)),
       h("td", x.decision.kind === "pick" ? { class: "ok" } : {}, hitDecisionText(x.decision, REASONS)),
     );
   });
+  const proc = r.process;
+  const table = (head: string[], right: number[], rows: HTMLElement[]) =>
+    h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ...head.map((t, i) => h("th", { class: right.includes(i) ? "r" : "" }, t)))), h("tbody", {}, ...rows)));
+  const processCard = proc
+    ? h(
+        "section",
+        { class: "card" },
+        h("h2", {}, "4.1 탐색 단계"),
+        ...processSummary(proc).map((t) => h("p", {}, t)),
+        h("h3", {}, `1차 분류 — ${proc.chain === "G" ? "제조사 > 차종 > 세대" : "W > D > I"} (남긴 노드 ${proc.stage1.length}개)`),
+        proc.stage1.length ? table(["층", "노드", "T cos", "차량"], [2, 3], proc.stage1.map((x) => h("tr", {}, h("td", {}, x.layer), h("td", { title: x.node }, x.label ?? x.node.slice(0, 12)), h("td", { class: "r" }, num(x.cos)), h("td", { class: "r" }, x.n)))) : h("p", { class: "muted" }, "없음"),
+        h("h3", {}, `2차 — C 블록 유사도 (C 노드 ${proc.stage2.length}개)`),
+        proc.stage2.length ? table(["C 값", "s_C", "차량"], [1, 2], proc.stage2.map((x) => h("tr", {}, h("td", { title: x.c_node }, codesText(x.codes) || x.c_node.slice(0, 12)), h("td", { class: "r" }, num(x.s_c)), h("td", { class: "r" }, x.n)))) : h("p", { class: "muted" }, "없음"),
+        h("p", { class: "muted" }, "시험 T 는 해시 값이라 1차 cos 는 참고용입니다. VIN 이 없는 출품(KOLON 날짜)은 제조사 > 차종 > 세대 사슬(G)이 1차 분류를 맡습니다. 내부 확인용 — 고객에게 보내지 않습니다."),
+      )
+    : null;
   const decide = (id: string, d: "approved" | "rejected") => () => {
     r.decisions.set(id, d);
     render();
@@ -276,6 +309,8 @@ function renderRun(r: Run): HTMLElement {
         ["주행", q.mileage_max !== null ? `${fmtInt(q.mileage_max)} km 이하` : "—"],
         ["연료 · 차체 · 변속", [...q.fuels, ...q.body_types, ...q.transmissions].join(", ") || "—"],
         ["색상 · 옵션 · 인승 · 사고", conditionsText(inquiryConditions(q))],
+        ["검색 방식", modeText(res)],
+        ["차종·세대 키", keysText(q)],
         ["차종 범위", scopeText(res.scope)],
         ["검색 점수 기준", thresholdText(res.threshold, (x) => num(x))],
         ["언어", `${res.language}${res.handoff ? " — 한국어·영어가 아니라 영업 담당자에게 넘김" : ""}`],
@@ -284,13 +319,13 @@ function renderRun(r: Run): HTMLElement {
       ]),
       res.warnings.length ? h("ul", {}, ...res.warnings.map((x) => h("li", { class: "warn" }, `${x.code} — ${x.detail}`))) : null,
     ),
+    processCard,
     h(
       "section",
       { class: "card" },
-      h("h2", {}, `추천 ${res.lots.length}대${res.relaxed ? " (조건을 모두 만족하는 차가 없어 완화 — 내부 확인용)" : ""}`),
-      picks.length
-        ? h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", { class: "r" }, "#"), h("th", {}, "차량"), h("th", { class: "r" }, "제시 가격"), h("th", { class: "r" }, "검색"), h("th", { class: "r" }, "점수"), h("th", {}, "근거"))), h("tbody", {}, ...picks)))
-        : h("p", { class: "muted" }, "추천할 출품이 없습니다 — 영업 담당자에게 알리고 아무것도 보내지 않습니다."),
+      h("h2", {}, `추천 ${res.lots.length}대 — 차종·세대 > 하위군${res.relaxed ? " (조건을 모두 만족하는 차가 없어 완화 — 내부 확인용)" : ""}`),
+      picks.length ? table(["#", "순위", "차량", "클러스터", "제시 가격", "검색", "점수", "근거"], [0, 1, 4, 5, 6], picks) : h("p", { class: "muted" }, "추천할 출품이 없습니다 — 영업 담당자에게 알리고 아무것도 보내지 않습니다."),
+      picks.length ? h("p", { class: "muted" }, "# = 고객 메시지의 번호(차종·세대 > 하위군 순서), 순위 = CRM 점수 순위. 클러스터 이름은 내부용 — 고객 메시지에는 주인이 정한 고객 표시만 나갑니다.") : null,
     ),
     h(
       "section",
@@ -298,7 +333,7 @@ function renderRun(r: Run): HTMLElement {
       h("h2", {}, `검색 결과 ${r.hits.length}대 — 가격 판정 전 (X3 순서)`),
       h("p", { class: "muted" }, `검색이 돌려준 출품 전부와 CRM 판정입니다(제외 ${res.excluded.length}대). 예측 시세가 없는 경매 전 차량도 여기서 검색 결과를 확인할 수 있습니다. 내부 확인용 — 고객에게 보내지 않습니다.`),
       hitRows.length
-        ? h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ...["순위", "차량", "연식", "주행(km)", "연료", "결과", "예측 시세", "검색 점수", "CRM 판정"].map((t, i) => h("th", { class: [0, 2, 3, 6, 7].includes(i) ? "r" : "" }, t)))), h("tbody", {}, ...hitRows)))
+        ? table(["순위", "차량", "차종·세대", "하위군", "연식", "주행(km)", "연료", "판정", "결과", "예측 시세", "검색 점수", "CRM 판정"], [0, 4, 5, 9, 10], hitRows)
         : h("p", { class: "muted" }, "검색 결과가 없습니다 — X2 필터(연식·주행·가격)를 통과한 출품이 없습니다."),
     ),
     h(

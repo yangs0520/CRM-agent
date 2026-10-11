@@ -189,6 +189,13 @@ export class CrmRepository {
     return rows.map((r) => Vehicle.parse(r.data));
   }
 
+  /** The stored lots of these ids (unknown ids are left out). */
+  async getLots(ids: readonly string[]): Promise<Vehicle[]> {
+    if (!ids.length) return [];
+    const { rows } = await this.db.query<{ data: unknown }>("SELECT data FROM crm_lots WHERE vehicle_id = ANY($1::text[]) ORDER BY vehicle_id", [ids]);
+    return rows.map((r) => Vehicle.parse(r.data));
+  }
+
   async setLotStatus(vehicleId: string, status: Vehicle["status"]): Promise<void> {
     await this.db.query("UPDATE crm_lots SET status = $2, data = jsonb_set(data, '{status}', to_jsonb($2::text)), updated_at = now() WHERE vehicle_id = $1", [vehicleId, status]);
   }

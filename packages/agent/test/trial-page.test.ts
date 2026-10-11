@@ -42,6 +42,11 @@ describe("trial web page (시험 페이지, PRD Q24)", () => {
     expect(script).not.toMatch(/crm_messages|crm_classifier_models|predictMessageLabels|beta\.messages/);
   });
 
+  it("shows the search mode, the 4.1 stages and the picks grouped 차종·세대 > 하위군 in the inquiry test", async () => {
+    const script = await bundleTrialPage();
+    for (const s of ["4.1 탐색 단계", "검색 방식", "차종·세대 키", "추천 ", " — 차종·세대 > 하위군", "▸ 하위군 ", "(CRM 재계산)", "고객 표시: ", "차종 지정 (model)", "아무거나 (anything)", "process_trace"]) expect(script, s).toContain(s);
+  });
+
   it("embeds the made-up fixture day, which builds the same world as the files on disk", async () => {
     const fx = JSON.parse(fixtureJson()) as { date: string; dashboard: { name: string; text: string }; vectors: Array<{ kind: string; name: string; version: string; b64: string }> };
     expect(fx.date).toBe("2026-10-06");

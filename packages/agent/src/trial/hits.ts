@@ -5,10 +5,16 @@
  * lots without an encoder estimate (no applied price). Internal screens only; nothing here goes to
  * customers.
  */
-import type { SearchResponse } from "@crm/contracts";
+import type { Inquiry, ProcessTrace, SearchResponse, Vehicle } from "@crm/contracts";
 import type { NotOfferedReason } from "../lot-price.js";
+import { groupPicks, type MessageGroup } from "../message.js";
+import { fmtInt } from "../money.js";
+import { C_LABELS, groupInputFromDetails, nodeTitle, pickGroup, recomputeGroup, type PickGroup } from "../v6/groups.js";
+import { judgmentText } from "../v6/judgments.js";
 import { accidentPolicyKo, type Conditions } from "../v6/requirements.js";
-import { gateScore, type ExcludedReason, type SalesReason, type TargetingResult } from "../v6/targeting.js";
+import { gateScore, messagePicks, modeText, type ExcludedReason, type SalesReason, type ScoredLot, type TargetingResult } from "../v6/targeting.js";
+
+export { modeText };
 
 export type HitDecision =
   | { kind: "pick"; pick: number; relaxed: boolean }
@@ -44,6 +50,22 @@ export interface SearchHitRow {
   /** The similarity the threshold reads (targeting gateScore); differs from `score` when colour / option scores are blended in. */
   gate: number;
   decision: HitDecision;
+  /** 차종·세대 label with the maker ('기아 쏘렌토 › 신형쏘렌토(MQ4) · 디젤 A/T'), or null when the hit has no details. */
+  node: string | null;
+  /** 하위군 label. */
+  sub: string | null;
+  /** AAA cluster names the lot matches (internal). */
+  clusters: string[];
+  /** aaa = AAA's group, crm-recompute = rebuilt by the CRM from the details. */
+  group_source: PickGroup["source"] | null;
+  /** The 외판·골격 판정 against the requested accident key, when the request has one. */
+  judgment: string | null;
+}
+
+/** The group of a hit: AAA's, else levels 1-2 recomputed from its details and C profile (one lot - every key labelled). */
+function hitGroup(h: SearchResponse["results"][number]): PickGroup | null {
+  if (h.group) return pickGroup(h.group);
+  return h.details ? pickGroup(recomputeGroup(groupInputFromDetails(h.details, h.c_profile ?? null))) : null;
 }
 
 /** A hit's score, with the thresholded T similarity beside it when the two differ. */
@@ -51,16 +73,42 @@ export function hitScoreText(x: Pick<SearchHitRow, "score" | "gate">, fmt: (n: n
   return Math.abs(x.score - x.gate) > 5e-4 ? `${fmt(x.score)} (T ${fmt(x.gate)})` : fmt(x.score);
 }
 
-export function searchHitRows(hits: SearchResponse["results"], r: Pick<TargetingResult, "lots" | "excluded" | "relaxed">): SearchHitRow[] {
+export function searchHitRows(hits: SearchResponse["results"], r: Pick<TargetingResult, "lots" | "excluded" | "relaxed"> & Partial<Pick<TargetingResult, "request">>): SearchHitRow[] {
   const picks = new Map(r.lots.map((p, i) => [p.lot_key, i + 1]));
   const excluded = new Map(r.excluded.map((x) => [x.lot_key, x.reason]));
+  const accident = r.request?.filters.accident;
   return hits.map((h) => {
     const pick = picks.get(h.lot_key);
     const reason = excluded.get(h.lot_key);
     // a relaxed pick can also be listed as excluded by the constraints; the pick wins
     const decision: HitDecision = pick !== undefined ? { kind: "pick", pick, relaxed: r.relaxed } : reason !== undefined ? { kind: "excluded", reason } : { kind: "below_top" };
-    return { rank: h.rank, lot_key: h.lot_key, score: h.score, gate: gateScore(h), decision };
+    const g = hitGroup(h);
+    return {
+      rank: h.rank,
+      lot_key: h.lot_key,
+      score: h.score,
+      gate: gateScore(h),
+      decision,
+      node: g ? nodeTitle(g) : null,
+      sub: g?.sub_label ?? null,
+      clusters: (g?.clusters ?? []).map((c) => c.name).filter(Boolean),
+      group_source: g?.source ?? null,
+      judgment: accident && h.accident ? judgmentText(h.accident, accident.policy, accident.frame_counts_paint) : null,
+    };
   });
+}
+
+/**
+ * The picks of a run grouped 차종·세대 > 하위군 exactly as the customer message numbers them (message.ts groupPicks),
+ * for the internal screens; `rank` is the pick's place in the CRM ranking.
+ */
+export function pickGroups(r: Pick<TargetingResult, "lots" | "vehicles">): Array<{ title: string; group: MessageGroup; subs: Array<{ label: string | null; picks: Array<{ n: number; rank: number; lot: ScoredLot }> }> }> {
+  const byKey = new Map(r.lots.map((l, i) => [l.lot_key, { lot: l, rank: i + 1 }]));
+  return groupPicks(messagePicks(r.lots), new Map(r.vehicles.map((v): [string, Vehicle] => [v.vehicle_id, v]))).map((g) => ({
+    title: `${g.classes.length ? `[${g.classes.map((c) => CLASS_NAMES[c] ?? c).join("/")}] ` : ""}${g.group ? nodeTitle(g.group) : `${g.vehicle.make} ${g.vehicle.model}`}`,
+    group: g,
+    subs: g.subs.map((s) => ({ label: s.label, picks: s.items.map((it) => ({ n: it.n, ...byKey.get(it.pick.vehicle_id)! })) })),
+  }));
 }
 
 export function hitDecisionText(d: HitDecision, reasons: Readonly<Record<NotOfferedReason, string>>): string {
@@ -75,6 +123,7 @@ const CLASS_NAMES: Readonly<Record<string, string>> = { suv: "SUV", sedan: "세�
 export function scopeText(s: TargetingResult["scope"]): string {
   const parts = [
     s.families.length ? `차종 ${s.families.join(", ")}` : null,
+    s.generations?.length ? `세대 ${s.generations.map((g) => `${g.term} (${g.codes.join("/")}${g.ambiguous ? " — 모호, 후보 모두" : ""})`).join(", ")}` : null,
     s.makers.length ? `제조사 ${s.makers.join(", ")}` : null,
     s.classes.length ? `차급 ${s.classes.map((k) => CLASS_NAMES[k] ?? k).join(", ")}${s.class_only ? " (차급만 지정)" : ""}` : null,
     s.unresolved.length ? `확인 안 된 이름 ${s.unresolved.join(", ")} → 영업 담당자` : null,
@@ -97,6 +146,41 @@ export function conditionsText(c: Conditions): string {
     c.accident ? `사고 ${accidentPolicyKo(c.accident)}${c.accident.flood_free ? " · 침수 이력 없음" : ""}` : null,
   ].filter(Boolean);
   return parts.length ? `${parts.join(" · ")} — 필수·사고·인승은 X3 사실로 다시 확인, 모르면 "미확인" 표시` : "—";
+}
+
+const TIER_NAMES: Readonly<Record<string, string>> = { domestic: "국산", import: "수입" };
+
+/** The AAA hierarchy keys the inquiry names (G2): 국산 / 수입, 배기량, 최초등록, 신형 / 구형, 아무거나, a form spec. */
+export function keysText(q: Pick<Inquiry, "tiers" | "displacement_cc" | "first_registration" | "generation_pref" | "intent" | "spec">): string {
+  const parts = [
+    q.tiers?.length ? q.tiers.map((t) => TIER_NAMES[t] ?? t).join("·") : null,
+    q.displacement_cc ? `배기량 ${fmtInt(q.displacement_cc)}cc` : null,
+    q.first_registration ? `최초등록 ${q.first_registration}` : null,
+    q.generation_pref ? (q.generation_pref === "newer" ? "신형 선호" : "구형 선호") : null,
+    q.intent === "anything" ? "아무거나" : null,
+    q.spec ? `제원 ${[q.spec.maker, q.spec.name, q.spec.year, q.spec.first_registration, q.spec.km !== null ? `${fmtInt(q.spec.km)} km` : null, q.spec.color, q.spec.fuel, q.spec.cc ? `${fmtInt(q.spec.cc)}cc` : null, q.spec.transmission, q.spec.seats ? `${q.spec.seats}인승` : null].filter((x) => x !== null && x !== "").join(" · ")}` : null,
+  ].filter(Boolean);
+  return parts.length ? parts.join(" · ") : "—";
+}
+
+const CHAIN_NAMES: Readonly<Record<ProcessTrace["chain"], string>> = { V: "V (VIN W > D > I)", G: "G (제조사 > 차종 > 세대, VIN 없음)", mixed: "V + G" };
+const LADDER_NAMES: Readonly<Record<ProcessTrace["ladder"], string>> = { I: "I (세대 노드 안)", D: "D 로 넓힘", W: "W 로 넓힘", all: "범위 전체" };
+
+/** A C node's codes in codebook labels ('차종(크기·형태) 경차 | 연료·동력 가솔린'). */
+export function codesText(codes: Readonly<Record<string, readonly string[]>>): string {
+  return Object.entries(codes)
+    .filter(([, cs]) => cs.length)
+    .map(([f, cs]) => `${C_LABELS[f] ?? f} ${cs.map((c) => C_LABELS[c] ?? c).join("/")}`)
+    .join(" | ");
+}
+
+/** The 4.1 탐색 단계 card of a run: one summary line, then the stage-1 nodes and the stage-2 C nodes. */
+export function processSummary(p: ProcessTrace): string[] {
+  return [
+    `방식 ${p.mode} · 1차 사슬 ${CHAIN_NAMES[p.chain]} · 사다리 ${LADDER_NAMES[p.ladder]} · 후보 ${p.candidates}대`,
+    ...(p.spec ? [`제원 문장: ${p.spec.sentence}${Object.keys(p.spec.n).length ? ` · N ${Object.entries(p.spec.n).map(([k, v]) => `${k} ${v}`).join(", ")}` : ""}`] : []),
+    ...(p.seed ? [`무작위 시드: ${p.seed} (같은 문의는 같은 결과)`] : []),
+  ];
 }
 
 export function thresholdText(t: TargetingResult["threshold"], fmt: (x: number) => string): string {

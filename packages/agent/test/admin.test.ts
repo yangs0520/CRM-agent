@@ -1,6 +1,7 @@
 import { request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { internalTable } from "../src/admin/approvals.js";
 import { hostHeaderOk, isLoopback, makeAdminServer, startAdminServer } from "../src/admin/server.js";
 import { AgentConfig, TRIAL_STANDIN_FINGERPRINT } from "@crm/contracts";
 import { kst, kstDayStart, maskPhone, maskPhoneShort } from "../src/admin/messages.js";
@@ -194,6 +195,51 @@ describe("admin screen", () => {
     expect(page).toContain("승인 대기 0건");
     expect(page).toContain("승인했습니다");
     expect(page).toMatch(/D1<\/code><\/td><td>승인<\/td><td>kim/);
+  });
+
+  it("shows the internal table beside the body: 차종·세대, 하위군, cluster names, house, round, entry, date and the requested keys - none of it in the body", async () => {
+    const repo = new CrmRepository(db);
+    await repo.upsertCustomer({ customer_id: "C1", name: "Buyer", channel: "whatsapp" });
+    const key = "kcar|R1004|172|B|2001";
+    const node = { node_key: "기아|쏘렌토|신형쏘렌토(MQ4)|디젤|A/T", node_label: "쏘렌토 › 신형쏘렌토(MQ4) · 디젤 A/T", sub_key: "drive=4WD&seats=7인승&cc=2.2", sub_label: "4WD", source: "aaa" as const };
+    await repo.upsertLot({ vehicle_id: key, lot_key: key, make: "kia", model: "sorento", year: 2021, mileage_km: 52_000, price: 30_800_000, fuel: "diesel", auction_house: "K Car", lot_no: "2001", auction_date: "2026-10-12", group: { ...node, cluster_ids: [11, 12] } });
+    const details = { maker: "기아", name: { family: "쏘렌토", gen: "신형쏘렌토(MQ4)", trim: "시그니처" }, first_registration: "2021-03", year: 2021, km: 52_000, color: { raw: "흰색", group4: "CG_WHITE" }, fuel: { code: "FU_DSL", label: "디젤" }, cc: 2151, transmission: { code: "TR_AT", label: "오토" }, seats: 7, seats_source: "spec" };
+    const clusters = [
+      { id: 11, name: "알마티 VIP 고객군 선호", customer_label: null },
+      { id: 12, name: "쏘렌토 낙찰 3,000~3,500만", customer_label: "7인승 가족형" },
+    ];
+    const spec = { maker: "기아", name: "쏘렌토", first_registration: "2021-03", year: 2021, km: 52_000, color4: "CG_WHITE", color_raw: null, fuel: "FU_DSL", cc: 2151, transmission: "TR_AT", seats: 7 };
+    const search = { search_id: "S1", inquiry_id: "Q1", customer_id: "C1", release_id: "r1", created_at: "2026-10-10T08:00:00Z", mode: "spec", anything_basis: null, request: { spec }, lots: [{ lot_key: key, details, group: { ...node, clusters }, judgment: "판정 값 없음", reasons: ["seats 7", "미확인: 옵션 썬루프"] }] };
+    await repo.saveSearch(search);
+    const body = "■ 기아 쏘렌토 › 신형쏘렌토(MQ4) · 디젤 A/T\n   1. 기아 쏘렌토 신형쏘렌토(MQ4) 시그니처 · 2021년식 · 52,000 km · 7인승 가족형 · 가격 ₩3,850만";
+    await repo.recordDispatch({ dispatch_id: "D9", inquiry_id: "Q1", channel: "whatsapp", created_at: "2026-10-10T08:00:00Z", subject: "[문의 Q1] 1대", body, recipient_ids: ["C1"], lot_keys: [key], currency: "KRW" });
+    const page = (await call("GET", "/approvals")).text;
+    expect(page).toContain("내부 확인 — 고객에게 보내지 않음");
+    for (const s of [
+      "기아 쏘렌토 › 신형쏘렌토(MQ4) · 디젤 A/T",
+      "<td>4WD</td>",
+      "알마티 VIP 고객군 선호",
+      "쏘렌토 낙찰 3,000~3,500만 (고객 표시: 7인승 가족형)",
+      "K Car · 1004회 · 2001",
+      "2026-10-12",
+      "판정 판정 값 없음",
+      '<span class="chip w">미확인: 옵션 썬루프</span>',
+      "검색 방식: 제원 지정 (spec)",
+      "요청 제원: 기아 쏘렌토 · 2021년식 · 최초등록 2021-03 · 52,000 km · 흰색·진주 · 디젤 · 2,151cc · 자동(토크컨버터) · 7인승",
+      "기아 쏘렌토 신형쏘렌토(MQ4) 시그니처 · 2021년식(최초등록 2021-03) · 52,000 km · 흰색 · 디젤 · 2,151cc · 자동 · 7인승",
+    ]) expect(page, s).toContain(s);
+    const pre = /<pre>([\s\S]*?)<\/pre>/.exec(page)![1]!;
+    for (const x of ["K Car", "1004", "2001", "2026-10-12", "알마티", "낙찰", "판정"]) expect(pre, x).not.toContain(x);
+    // a dispatch without a stored search still lists what the lot key and the stored lot tell
+    await repo.recordDispatch({ dispatch_id: "D8", inquiry_id: "Q-OLD", channel: "whatsapp", created_at: "2026-10-09T08:00:00Z", subject: "old", body: "1. old", recipient_ids: ["C1"], lot_keys: [key], currency: "KRW" });
+    const again = (await call("GET", "/approvals")).text;
+    expect(again).toContain("이 발송의 검색 기록이 없어 출품 키와 저장된 차량만 보여 줍니다.");
+    expect(again).toContain("#11");
+    // stored names are data: escaped
+    const evil = { ...search, lots: [{ ...search.lots[0]!, group: { ...node, sub_label: "<b>4WD</b>", clusters: [{ id: 1, name: "<script>x</script>", customer_label: null }] } }] };
+    const html = internalTable({ dispatch_id: "D7", status: "pending_approval", decided_by: null, decided_at: null, decision_note: null, inquiry_id: "Q1", lot_keys: [key] }, { searches: new Map([["Q1", [evil]]]), lots: new Map() });
+    expect(html).not.toMatch(/<script>|<b>4WD/);
+    expect(html).toContain("&lt;script&gt;x&lt;/script&gt;");
   });
 
   it("escapes operator input on the page", async () => {

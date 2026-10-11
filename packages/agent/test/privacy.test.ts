@@ -1,5 +1,8 @@
+import { AgentConfig, DispatchMessage, Vehicle, type VehicleDetails } from "@crm/contracts";
 import { describe, expect, it } from "vitest";
+import { dispatchItems, groupPicks, renderMessage, type MessagePick } from "../src/message.js";
 import { blankPii, redactPii } from "../src/privacy.js";
+import type { PickGroup } from "../src/v6/groups.js";
 
 const redact = (t: string) => redactPii(t).text;
 
@@ -89,5 +92,69 @@ describe("blankPii", () => {
     expect(blankPii("whatsapp 7701234567")).toBe("whatsapp 7701234567");
     expect(blankPii("Sorento 2019 2020 2021 2022")).toBe("Sorento 2019 2020 2021 2022");
     expect(blankPii("연락처 010-1234-5678 2020년식")).toBe(`연락처 ${" ".repeat(13)} 2020년식`);
+  });
+});
+
+describe("customer text and X4 items (G3, plan §6)", () => {
+  // made-up lots of one 차종·세대 node with AAA clusters: auto names can hold a customer-group name or a hammer band
+  const details = (trim: string, km: number): VehicleDetails => ({
+    maker: "기아",
+    name: { family: "쏘렌토", gen: "신형쏘렌토(MQ4)", trim },
+    first_registration: "2021-03",
+    year: 2021,
+    km,
+    color: { raw: "흰색", group4: "CG_WHITE" },
+    fuel: { code: "FU_DSL", label: "디젤" },
+    cc: 2151,
+    transmission: { code: "TR_AT", label: "오토" },
+    seats: 7,
+    seats_source: "spec",
+  });
+  const group = (sub: string, clusters: PickGroup["clusters"]): PickGroup => ({
+    node_key: "기아|쏘렌토|신형쏘렌토(MQ4)|디젤|A/T",
+    node_label: "쏘렌토 › 신형쏘렌토(MQ4) · 디젤 A/T",
+    sub_key: `drive=${sub}&seats=7인승&cc=2.2`,
+    sub_label: sub,
+    clusters,
+    source: "aaa",
+  });
+  const vehicle = (id: string, price: number) =>
+    Vehicle.parse({ vehicle_id: id, lot_key: id, make: "kia", model: "sorento", year: 2021, mileage_km: 52_000, price, fuel: "diesel", auction_house: "K Car", lot_no: "2001", auction_date: "2026-10-12", hammer_price: 31_000_000, start_price: 29_000_000 });
+  const vehicles = new Map([vehicle("kcar|R1004|172|B|2001", 30_800_000), vehicle("kcar|R1004|172|B|2002", 27_000_000)].map((v) => [v.vehicle_id, v] as const));
+  const picks: MessagePick[] = [
+    { vehicle_id: "kcar|R1004|172|B|2001", details: details("시그니처", 52_000), group: group("4WD", [{ id: 11, name: "알마티 VIP 고객군 선호 쏘렌토", customer_label: null }, { id: 12, name: "쏘렌토 낙찰 3,000~3,500만", customer_label: "7인승 가족형" }]) },
+    { vehicle_id: "kcar|R1004|172|B|2002", details: details("노블레스", 61_000), group: group("2WD", [{ id: 13, name: "VIP-Almaty 재구매 고객", customer_label: null }]) },
+  ];
+  const cfg = AgentConfig.parse({});
+  const internal = ["알마티 VIP 고객군", "VIP-Almaty", "낙찰 3,000~3,500만", "3,000~3,500", "K Car", "2001", "2002", "R1004", "2026-10-12", "₩3,100만", "₩2,900만"];
+
+  it("never shows a cluster name, the auction house, lot number, date or an internal price in a body or an X4 item", () => {
+    for (const language of ["ko", "en"]) {
+      for (const inquiry of [{ inquiry_id: "Q9" }, null]) {
+        const { subject, body } = renderMessage(inquiry, { name: "Test Buyer", language }, picks, vehicles, cfg, { currency: "USD" });
+        for (const x of internal) expect(`${subject}\n${body}`, `${language} ${x}`).not.toContain(x);
+        expect(body).toContain("7인승 가족형"); // an owner-set customer label may show
+      }
+    }
+    const items = dispatchItems(groupPicks(picks, vehicles), cfg, { currency: "USD" });
+    const msg = DispatchMessage.parse({ dispatch_id: "D1", inquiry_id: "Q9", channel: "whatsapp", recipient_ids: ["C1"], subject: "s", body: "b", items });
+    // lot_key is the internal join key of the item (photos, replies), never printed by an adapter
+    expect(msg.items.map((i) => i.lot_key)).toEqual(picks.map((p) => p.vehicle_id));
+    const json = JSON.stringify(msg.items.map(({ lot_key: _key, ...shown }) => shown));
+    for (const x of internal.filter((t) => !/^\d{4}$/.test(t))) expect(json, x).not.toContain(x);
+    expect(json).not.toMatch(/auction_house|lot_no|auction_date|hammer|start_price/);
+    expect(msg.items.map((i) => [i.group.node_label, i.group.sub_label, i.group.cluster_label, i.currency])).toEqual([
+      ["쏘렌토 › 신형쏘렌토(MQ4) · 디젤 A/T", "4WD", "7인승 가족형", "USD"],
+      ["쏘렌토 › 신형쏘렌토(MQ4) · 디젤 A/T", "2WD", null, "USD"],
+    ]);
+  });
+
+  it("prints the 9 details and the offer price per car, grouped under the 차종·세대 and 하위군", () => {
+    const { body } = renderMessage({ inquiry_id: "Q9" }, { name: "Test Buyer", language: "ko" }, picks, vehicles, cfg);
+    expect(body).toContain(
+      "■ 기아 쏘렌토 › 신형쏘렌토(MQ4) · 디젤 A/T\n  ▸ 4WD\n   1. 기아 쏘렌토 신형쏘렌토(MQ4) 시그니처 · 2021년식(최초등록 2021-03) · 52,000 km · 흰색 · 디젤 · 2,151cc · 자동 · 7인승 · 7인승 가족형 · 가격 ₩3,850만\n  ▸ 2WD\n   2. 기아 쏘렌토 신형쏘렌토(MQ4) 노블레스 · 2021년식(최초등록 2021-03) · 61,000 km",
+    );
+    const en = renderMessage({ inquiry_id: "Q9" }, { name: "Test Buyer", language: "en" }, picks, vehicles, cfg).body;
+    expect(en).toContain("■ Kia Sorento MQ4 · Diesel A/T\n  ▸ 4WD\n   1. Kia Sorento MQ4 · 2021 (first registered 2021-03) · 52,000 km · white · diesel · 2,151 cc · automatic · 7 seats · 7인승 가족형 · price ₩3,850만");
   });
 });

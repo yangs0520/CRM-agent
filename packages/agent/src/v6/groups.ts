@@ -325,6 +325,49 @@ export function relabelSubgroups<T extends GroupInfo>(groups: readonly T[]): T[]
   return groups.map((g) => (g.sub ? { ...g, sub: { ...g.sub, label: discLabel(g.sub.values, keys.get(g.node.key) ?? []) } } : g));
 }
 
+// ------------------------------------------------------------------ the group of a pick (customer text, approver, X4)
+
+/**
+ * The group of a recommended lot as the customer text, the approver table and X4 read it: the 차종·세대 and 하위군
+ * keys and labels, and the AAA clusters the lot matches. Cluster `name`s are internal (an auto name can hold a
+ * customer-group name or a hammer band): only an owner-set `customer_label` may reach a customer.
+ */
+export interface PickGroup {
+  node_key: string;
+  node_label: string;
+  sub_key: string | null;
+  sub_label: string | null;
+  clusters: Array<{ id: number; name: string; customer_label: string | null }>;
+  source: GroupInfo["source"];
+}
+
+export function pickGroup(g: GroupInfo): PickGroup {
+  return {
+    node_key: g.node.key,
+    node_label: g.node.label,
+    sub_key: g.sub?.key ?? null,
+    sub_label: g.sub?.label ?? null,
+    clusters: g.clusters.map((c) => ({ id: c.id, name: c.name, customer_label: c.customer_label ?? null })),
+    source: g.source,
+  };
+}
+
+/** The group stored with a vehicle (keys, labels, cluster ids - no cluster names) as a pick group. */
+export function storedPickGroup(g: { node_key: string; node_label: string; sub_key: string | null; sub_label: string | null; cluster_ids?: readonly number[]; source: GroupInfo["source"] }): PickGroup {
+  return { node_key: g.node_key, node_label: g.node_label, sub_key: g.sub_key, sub_label: g.sub_label, clusters: (g.cluster_ids ?? []).map((id) => ({ id, name: "", customer_label: null })), source: g.source };
+}
+
+/** '기아 쏘렌토 › 신형쏘렌토(MQ4) · 디젤 A/T': the node label with the maker of its key (internal screens keep 세대 미상). */
+export function nodeTitle(g: Pick<PickGroup, "node_key" | "node_label">): string {
+  const maker = g.node_key.split("|")[0] ?? "";
+  return maker && !g.node_label.startsWith(maker) ? `${maker} ${g.node_label}` : g.node_label;
+}
+
+/** A 차종·세대 label without the unknown-세대 marker ('쏘렌토 › (세대 미상) · 디젤 A/T' -> '쏘렌토 · 디젤 A/T'), for customers. */
+export function customerNodeLabel(label: string): string {
+  return label.replace(/\s*›\s*\(세대 미상\)/, "").trim();
+}
+
 // ------------------------------------------------------------------ 차종·세대 scope (AAA_SEARCH_CONTRACT §2.3)
 
 /**

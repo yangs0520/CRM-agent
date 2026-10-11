@@ -12,7 +12,7 @@ the expected behaviour and are edited here, with each intended change listed bel
 | `money.json` | 11 | Money / distance formatting (half-even) |
 | `constraints.json` | 17 | Inquiry × lot constraint decisions |
 | `title.json` | 20 | `str.title()` behaviour used in messages |
-| `message.json` | 4 | Customer messages (offer price only) |
+| `message.json` | 4 | Customer messages grouped 차종·세대 > 하위군: the 9 vehicle details and the offer price only |
 
 ## Changes since the Python export
 
@@ -30,5 +30,6 @@ the expected behaviour and are edited here, with each intended change listed bel
 | 2026-10-11 | `parser.json` | `K5 완전무사고 화이트펄 …` | `accident` {policy no_paint} → {policy paint_max, n 0} | 도장 이력 없음 / 완전무사고 = 판정 0판 |
 | 2026-10-11 | `parser.json` | `Tucson 2020 accident free, simple replacement ok …` | `accident.policy` legal_no_accident → frame_clean | 단순교환 OK / 법정 무사고 = 차대·골격 사고 없음 |
 | 2026-10-11 | `parser.json` | `쏘렌토 MQ4 오로라블랙펄 …`, `그랜저 IG 흰색 말고 …` | `generations` added: MQ4 (4 collector 세대 strings, 2020-) and IG (4 strings, 2016-2022) | 차종·세대 scope (G2): a generation code next to its family names every phase and fuel variant of that generation. The 25 exported cases are unchanged (no generation, hierarchy key or accident word in them) |
+| 2026-10-11 | `message.json` | all 4 | bodies grouped 차종·세대 > 하위군 (■ node header, ▸ 하위군 line when a node has more than one among the picks), each car with the 9 vehicle details and the offer price, one numbering in display order; the auction house, lot number and date are gone; vehicles V1, V3, V4 gain the 9-detail fields and a stored group (V4 with an unknown 세대, V3 recomputed), new V5 (a second 하위군 of V1's node) in the ko and en picks | Grouped customer output (G3, plan §6): no auction house / lot / date in customer text, the user's 정의 1 hierarchy |
 
-`parser.json` was re-serialised by TypeScript, so whole-number floats such as `25000000.0` now read `25000000`; the values are unchanged.
+`parser.json` and `message.json` were re-serialised by TypeScript, so whole-number floats such as `25000000.0` now read `25000000`; the values are unchanged.

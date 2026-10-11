@@ -14,7 +14,7 @@ import { inquiryConditions } from "../v6/requirements.js";
 import type { AgentState } from "../v6/state.js";
 import type { BookCallResult, Evidence, VectorBook } from "../v6/vectorbook.js";
 import { ISSUE_LABELS, type TrialLot } from "./aaa-files.js";
-import { conditionsText, hitDecisionText, hitScoreText, QUEUE_LABELS, scopeText, thresholdText } from "./hits.js";
+import { codesText, conditionsText, hitDecisionText, hitScoreText, keysText, modeText, pickGroups, processSummary, QUEUE_LABELS, scopeText, thresholdText } from "./hits.js";
 import { BASIS_LABELS, MAX_INQUIRY_CHARS, REASON_LABELS, RESULT_FILTERS, type InquiryRun, type LotDecision, type LotFilter, type Overview } from "./console.js";
 import { STANDIN_LABEL, STANDIN_T_LABEL } from "./standin.js";
 import type { TrialWorld } from "./world.js";
@@ -368,19 +368,49 @@ ${p.customers.length ? "" : '<p class="warn">고객이 없습니다 — <a href=
     if (r.currency === "KRW" || !p.cfg) return won(krw);
     return `${fmtMoney(quotePrice(krw, r.currency, p.cfg), r.currency)} (${won(krw)})`;
   };
-  const picks = res.lots
-    .map((x, i) => {
-      const l = p.byKey.get(x.lot_key);
-      return `<tr><td class="r">${i + 1}</td><td><a href="${esc(lotHref(x.lot_key))}">${esc(l?.name ?? x.label)}</a><div class="muted">${esc(l ? `${l.site} ${placeOf(l)} · ${l.year ?? ""} · ${km(l.km)} km · ${resultText(l)}` : x.lot_key)}</div></td><td class="r"><b>${esc(quoted(x.offer_price))}</b></td><td class="r">${num(x.search_score)}</td><td class="r">${num(x.profile_similarity)}</td><td class="r">${num(x.affinity_bonus)}</td><td class="r">${num(x.boost)}</td><td class="r">${num(x.score)}</td><td>${x.reasons.map((s) => `<span class="chip">${esc(s)}</span>`).join("")}</td></tr>`;
+  // picks grouped 차종·세대 > 하위군 as the customer message numbers them, with the clusters as chips (names internal)
+  const PICK_COLS = 11;
+  const picks = pickGroups(res)
+    .map((g) => {
+      const head = `<tr><td colspan="${PICK_COLS}"><b>■ ${esc(g.title)}</b>${g.group.group?.source === "crm-recompute" ? ' <span class="muted">(CRM 재계산)</span>' : ""}</td></tr>`;
+      return (
+        head +
+        g.subs
+          .map(
+            (s) =>
+              (s.label ? `<tr><td></td><td colspan="${PICK_COLS - 1}" class="muted">▸ 하위군 ${esc(s.label)}</td></tr>` : "") +
+              s.picks
+                .map(({ n, rank, lot: x }) => {
+                  const l = p.byKey.get(x.lot_key);
+                  const clusters = (x.group?.clusters ?? []).map((c) => `<span class="chip" title="클러스터 ${esc(c.id)}">${esc(c.name || `#${c.id}`)}${c.customer_label ? ` (고객 표시: ${esc(c.customer_label)})` : ""}</span>`).join("") || "—";
+                  return `<tr><td class="r">${n}</td><td class="r">${rank}</td><td><a href="${esc(lotHref(x.lot_key))}">${esc(l?.name ?? x.label)}</a><div class="muted">${esc(l ? `${l.site} ${placeOf(l)} · ${l.year ?? ""} · ${km(l.km)} km · ${resultText(l)}` : x.lot_key)}</div></td><td>${clusters}</td><td class="r"><b>${esc(quoted(x.offer_price))}</b></td><td class="r">${num(x.search_score)}</td><td class="r">${num(x.profile_similarity)}</td><td class="r">${num(x.affinity_bonus)}</td><td class="r">${num(x.boost)}</td><td class="r">${num(x.score)}</td><td>${x.judgment ? `<span class="chip">판정 ${esc(x.judgment)}</span>` : ""}${x.reasons.map((t) => `<span class="chip">${esc(t)}</span>`).join("")}</td></tr>`;
+                })
+                .join(""),
+          )
+          .join("")
+      );
     })
     .join("");
   const hits = r.hits
     .map((x) => {
       const l = p.byKey.get(x.lot_key);
       const cls = x.decision.kind === "pick" ? ' class="ok"' : "";
-      return `<tr><td class="r">${x.rank}</td><td><a href="${esc(lotHref(x.lot_key))}">${esc(l?.name ?? x.lot_key)}</a><div class="muted">${esc(l ? `${l.site} ${placeOf(l)}` : "")}</div></td><td class="r">${esc(l?.year ?? "—")}</td><td class="r">${km(l?.km)}</td><td>${esc(l?.fuel_label ?? "—")}</td><td>${esc(l ? resultText(l) : "—")}</td><td class="r">${man(l?.estimate?.pred_manwon)}</td><td class="r">${esc(hitScoreText(x, num))}</td><td${cls}>${esc(hitDecisionText(x.decision, REASON_LABELS))}</td></tr>`;
+      const node = x.node ? `${esc(x.node)}${x.group_source === "crm-recompute" ? ' <span class="muted">(CRM 재계산)</span>' : ""}` : "—";
+      const sub = `${esc(x.sub ?? "—")}${x.clusters.length ? `<div>${x.clusters.map((c) => `<span class="chip">${esc(c)}</span>`).join("")}</div>` : ""}`;
+      return `<tr><td class="r">${x.rank}</td><td><a href="${esc(lotHref(x.lot_key))}">${esc(l?.name ?? x.lot_key)}</a><div class="muted">${esc(l ? `${l.site} ${placeOf(l)}` : "")}</div></td><td>${node}</td><td>${sub}</td><td class="r">${esc(l?.year ?? "—")}</td><td class="r">${km(l?.km)}</td><td>${esc(l?.fuel_label ?? "—")}</td><td>${esc(x.judgment ?? "—")}</td><td>${esc(l ? resultText(l) : "—")}</td><td class="r">${man(l?.estimate?.pred_manwon)}</td><td class="r">${esc(hitScoreText(x, num))}</td><td${cls}>${esc(hitDecisionText(x.decision, REASON_LABELS))}</td></tr>`;
     })
     .join("");
+  const proc = r.process;
+  const process = proc
+    ? `<section class="card"><h2>4.1 탐색 단계</h2>
+${processSummary(proc).map((t) => `<p>${esc(t)}</p>`).join("\n")}
+<h3>1차 분류 — ${esc(proc.chain === "G" ? "제조사 > 차종 > 세대" : "W > D > I")} (남긴 노드 ${proc.stage1.length}개)</h3>
+${proc.stage1.length ? `<div class="table-wrap"><table><thead><tr><th>층</th><th>노드</th><th class="r">T cos</th><th class="r">차량</th></tr></thead><tbody>${proc.stage1.map((x) => `<tr><td>${esc(x.layer)}</td><td title="${esc(x.node)}">${esc(x.label ?? short(x.node))}</td><td class="r">${num(x.cos)}</td><td class="r">${x.n}</td></tr>`).join("")}</tbody></table></div>` : '<p class="muted">없음</p>'}
+<h3>2차 — C 블록 유사도 (C 노드 ${proc.stage2.length}개)</h3>
+${proc.stage2.length ? `<div class="table-wrap"><table><thead><tr><th>C 값</th><th class="r">s_C</th><th class="r">차량</th></tr></thead><tbody>${proc.stage2.map((x) => `<tr><td title="${esc(x.c_node)}">${esc(codesText(x.codes) || short(x.c_node))}</td><td class="r">${num(x.s_c)}</td><td class="r">${x.n}</td></tr>`).join("")}</tbody></table></div>` : '<p class="muted">없음</p>'}
+<p class="muted">시험 T 는 해시 값이라 1차 cos 는 참고용입니다. VIN 이 없는 출품(KOLON 날짜)은 제조사 &gt; 차종 &gt; 세대 사슬(G)이 1차 분류를 맡습니다. 내부 확인용 — 고객에게 보내지 않습니다.</p>
+</section>`
+    : "";
   const routes = r.routes.map((x) => `<tr><td class="mono">${esc(x.customer_id)}</td><td>${esc(x.channel ?? "—")}</td><td>${esc(x.currency ?? "—")}</td><td>${esc(x.queued ? QUEUE_LABELS[x.queued as keyof typeof QUEUE_LABELS] ?? x.queued : "승인 대기 — CRM 에서 승인해야 보냄 (시험이라 저장·발송 안 함)")}</td></tr>`).join("");
   const f = r.filters;
   return `${form}
@@ -393,6 +423,8 @@ ${p.customers.length ? "" : '<p class="warn">고객이 없습니다 — <a href=
 <b>주행</b><span>${esc(q.mileage_max !== null ? `${fmtInt(q.mileage_max)} km 이하` : "—")}</span>
 <b>연료·차체·변속</b><span>${esc([...q.fuels, ...q.body_types, ...q.transmissions].join(", ") || "—")}</span>
 <b>색상·옵션·인승·사고</b><span>${esc(conditionsText(inquiryConditions(q)))}</span>
+<b>검색 방식</b><span>${esc(modeText(res))}</span>
+<b>차종·세대 키</b><span>${esc(keysText(q))}</span>
 <b>차종 범위</b><span>${esc(scopeText(res.scope))}</span>
 <b>검색 점수 기준</b><span>${esc(thresholdText(res.threshold, (x) => fmtFixed(x, 3)))}</span>
 <b>언어</b><span>${esc(res.language)}${res.handoff ? " — 한국어·영어가 아니라 영업 담당자에게 넘김" : ""}</span>
@@ -401,17 +433,18 @@ ${p.customers.length ? "" : '<p class="warn">고객이 없습니다 — <a href=
 </div>
 ${res.warnings.length ? `<h3>버전 관측 (경고만)</h3><ul>${res.warnings.map((x) => `<li class="warn">${esc(x.code)} — ${esc(x.detail)}</li>`).join("")}</ul>` : ""}
 </section>
-<section class="card"><h2>추천 ${res.lots.length}대${res.relaxed ? " (조건을 모두 만족하는 차가 없어 완화한 결과 — 내부 확인용)" : ""}</h2>
-${picks ? `<div class="table-wrap"><table><thead><tr><th class="r">#</th><th>차량</th><th class="r">제시 가격</th><th class="r">검색</th><th class="r">선호</th><th class="r">학습 보정</th><th class="r">반응 가점</th><th class="r">점수</th><th>근거</th></tr></thead><tbody>${picks}</tbody></table></div>` : '<p class="muted">추천할 출품이 없습니다 — 영업 담당자에게 알리고 아무것도 보내지 않습니다 (FR-6.4).</p>'}
+${process}
+<section class="card"><h2>추천 ${res.lots.length}대 — 차종·세대 &gt; 하위군${res.relaxed ? " (조건을 모두 만족하는 차가 없어 완화한 결과 — 내부 확인용)" : ""}</h2>
+${picks ? `<div class="table-wrap"><table><thead><tr><th class="r">#</th><th class="r">순위</th><th>차량</th><th>클러스터</th><th class="r">제시 가격</th><th class="r">검색</th><th class="r">선호</th><th class="r">학습 보정</th><th class="r">반응 가점</th><th class="r">점수</th><th>근거</th></tr></thead><tbody>${picks}</tbody></table></div><p class="muted"># = 고객 메시지의 번호(차종·세대 &gt; 하위군 순서), 순위 = CRM 점수 순위. 클러스터 이름은 내부용 — 고객 메시지에는 주인이 정한 고객 표시만 나갑니다.</p>` : '<p class="muted">추천할 출품이 없습니다 — 영업 담당자에게 알리고 아무것도 보내지 않습니다 (FR-6.4).</p>'}
 </section>
 <section class="card"><h2>검색 결과 ${r.hits.length}대 — 가격 판정 전 (X3 순서)</h2>
 <p class="muted">검색이 돌려준 출품 전부와 CRM 판정입니다(제외 ${res.excluded.length}대). 예측 시세가 없는 경매 전 차량도 여기서 검색 결과를 확인할 수 있습니다. 내부 확인용 — 고객에게 보내지 않습니다.</p>
-${hits ? `<div class="table-wrap"><table><thead><tr><th class="r">순위</th><th>차량</th><th class="r">연식</th><th class="r">주행(km)</th><th>연료</th><th>결과</th><th class="r">예측 시세</th><th class="r">검색 점수</th><th>CRM 판정</th></tr></thead><tbody>${hits}</tbody></table></div>` : '<p class="muted">검색 결과가 없습니다 — X2 필터(연식·주행·가격)를 통과한 출품이 없습니다.</p>'}
+${hits ? `<div class="table-wrap"><table><thead><tr><th class="r">순위</th><th>차량</th><th>차종·세대</th><th>하위군</th><th class="r">연식</th><th class="r">주행(km)</th><th>연료</th><th>판정</th><th>결과</th><th class="r">예측 시세</th><th class="r">검색 점수</th><th>CRM 판정</th></tr></thead><tbody>${hits}</tbody></table></div>` : '<p class="muted">검색 결과가 없습니다 — X2 필터(연식·주행·가격)를 통과한 출품이 없습니다.</p>'}
 </section>
 <section class="card"><h2>받는 사람 (미리보기 — 발송하지 않음)</h2>
 <p class="muted">경매 출품 차량 정보·사진은 CRM 관리 화면의 발송 승인에서 사람이 승인한 뒤에만 보냅니다(PRD Q24).</p>
 ${routes ? `<div class="table-wrap"><table><thead><tr><th>고객</th><th>채널</th><th>견적 통화</th><th>처리</th></tr></thead><tbody>${routes}</tbody></table></div>` : '<p class="muted">없음</p>'}
-${r.preview ? `<h3>고객 메시지 미리보기 — 승인 전, 발송하지 않음 (이름 자리에 고객 ID)</h3><pre>${esc(r.preview.subject)}\n\n${esc(r.preview.body)}</pre><p class="muted">고객 메시지에는 제시 가격만 들어갑니다. 시작가·낙찰가·희망가·점수는 들어가지 않습니다.</p>` : ""}
+${r.preview ? `<h3>고객 메시지 미리보기 — 승인 전, 발송하지 않음 (이름 자리에 고객 ID)</h3><pre>${esc(r.preview.subject)}\n\n${esc(r.preview.body)}</pre><p class="muted">고객 메시지는 차종·세대 &gt; 하위군으로 묶어 차량 제원 9개와 제시 가격만 보냅니다. 경매장·출품번호·경매일·시작가·낙찰가·희망가·점수·클러스터 이름은 들어가지 않습니다.</p>` : ""}
 </section>`;
 }
 

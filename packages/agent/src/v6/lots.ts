@@ -9,6 +9,7 @@ import { decodeCCodes, decodeF32 } from "@crm/encoding";
 import { classifyLotPrice } from "../lot-price.js";
 import { LOT_FAMILIES, LOT_MAKE_ALIASES, MODEL_TREE } from "../parser/aliases.js";
 import { matchAliases, matchModels } from "../parser/rules.js";
+import { C_LABELS } from "./groups.js";
 import type { ListingT, LotRecord } from "./ports.js";
 
 /** AUTO AUCTION ANALYSIS site ids -> screen label and the collector's `co` value (the auction house). */
@@ -301,6 +302,24 @@ const SENTENCE_LABELS: Readonly<Record<string, string>> = {
   TR_SAT: "세미오토",
   TR_RED: "감속기(전기차 1단)",
 };
+
+/** A spec request in one Korean line for the approver ('기아 쏘렌토 · 2021년식 · 최초등록 2021-03 · 52,000 km · …'); unknown parts left out. */
+export function specText(s: SpecQuery): string {
+  const label = (code: string | null) => (code ? C_LABELS[code] ?? code : null);
+  return [
+    [s.maker, s.name].filter(Boolean).join(" "),
+    s.year !== null ? `${s.year}년식` : null,
+    s.first_registration ? `최초등록 ${s.first_registration}` : null,
+    s.km !== null ? `${s.km.toLocaleString("en-US")} km` : null,
+    s.color_raw ?? label(s.color4),
+    label(s.fuel),
+    s.cc ? `${s.cc.toLocaleString("en-US")}cc` : null,
+    label(s.transmission),
+    s.seats ? `${s.seats}인승` : null,
+  ]
+    .filter((x): x is string => !!x)
+    .join(" · ");
+}
 
 /**
  * The lot-form sentence of a spec request (AAA_SEARCH_CONTRACT §1.4), the AAA lot sentence template
