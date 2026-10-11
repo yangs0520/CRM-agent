@@ -8,12 +8,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { main } from "../src/cli.js";
-import { buildCloudState, checkRequest, CloudBridge, internalPrice, parseApprovers, passLine, STATE_FILES, type CloudApprovals, type CloudMessages, type CloudSummary } from "../src/cloud/bridge.js";
+import { AaaNormBackend } from "../src/cloud/aaa-norm.js";
+import { buildCloudState, checkRequest, CloudBridge, internalPrice, parseApprovers, passLine, STATE_FILES, TESTS_PREFIX, type CloudApprovals, type CloudDone, type CloudMessages, type CloudSummary } from "../src/cloud/bridge.js";
+import { InquiryExporter, type CloudInquiries, type CloudTestFile } from "../src/cloud/inquiries.js";
 import { GcsClient, GcsError, metadataTokenProvider } from "../src/cloud/gcs.js";
 import { CrmRepository, MessageRepository, type Db } from "../src/storage/index.js";
 import { KIT_VERSION } from "../src/version.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
-import { seedCloud, SEED_EMAIL, SEED_KEY, SEED_PHONE } from "./helpers/cloud-seed.js";
+import { AAA_DATE, putAaaDay, seedCloud, SEED_EMAIL, SEED_KEY, SEED_PHONE } from "./helpers/cloud-seed.js";
 import { startGcsMock, type GcsMock } from "./helpers/gcs-mock.js";
 
 const NOW = new Date("2026-10-11T03:00:00.000Z"); // 12:00 KST
@@ -51,7 +53,7 @@ describe("state export", () => {
     const state = await buildCloudState(db, { now: () => NOW });
     expect(state.summary).toEqual({
       schema_version: 1, generated_at: NOW.toISOString(), kit_version: KIT_VERSION,
-      counts: { pending_approvals: 1, messages_today: 1, unprocessed: 2, by_category: { inquiry: 1, demand_file: 0, demand_document: 0, transfer_fund: 0, other: 0 } },
+      counts: { pending_approvals: 1, messages_today: 1, unprocessed: 2, by_category: { inquiry: 1, demand_file: 0, demand_document: 0, transfer_fund: 0, other: 0 }, inquiries_today: 1, tests: 0 },
     });
     expect(state.messages.days).toBe(14);
     // unprocessed counts every open customer message; the log holds the last 14 days, newest first
@@ -116,7 +118,7 @@ describe("bridge passes", () => {
     const { inbound } = await seed();
     const b = bridge();
     const first = await b.runOnce();
-    expect(first).toMatchObject({ requests: 0, uploaded: ["approvals", "messages", "summary"], pending_approvals: 1, messages: 2 });
+    expect(first).toMatchObject({ requests: 0, uploaded: ["approvals", "messages", "inquiries", "summary"], pending_approvals: 1, messages: 2, inquiries: 1 });
     expect((gcs.json(STATE_FILES.summary) as CloudSummary).counts.pending_approvals).toBe(1);
     expect((gcs.json(STATE_FILES.messages) as CloudMessages).messages).toHaveLength(2);
     expect((gcs.json(STATE_FILES.approvals) as CloudApprovals).pending).toHaveLength(1);
@@ -125,11 +127,11 @@ describe("bridge passes", () => {
     const later = bridge({ now: () => new Date(NOW.getTime() + 60_000) });
     expect((await later.runOnce()).uploaded).toEqual([]); // a new process compares with the bucket
     expect((await b.runOnce()).uploaded).toEqual([]);
-    expect([gcs.writes(STATE_FILES.summary), gcs.writes(STATE_FILES.messages), gcs.writes(STATE_FILES.approvals)]).toEqual([1, 1, 1]);
+    expect([gcs.writes(STATE_FILES.summary), gcs.writes(STATE_FILES.messages), gcs.writes(STATE_FILES.approvals), gcs.writes(STATE_FILES.inquiries)]).toEqual([1, 1, 1, 1]);
     // a state change: messages and summary (unprocessed count) change, approvals not
     await new MessageRepository(db).setState(inbound, { state: "doing", by: "kim" });
     expect((await b.runOnce()).uploaded).toEqual(["messages", "summary"]);
-    expect(passLine(await b.runOnce())).toBe("cloud-sync requests=0 ok=0 rejected=0 deferred=0 uploaded=- pending_approvals=1 messages=2");
+    expect(passLine(await b.runOnce())).toBe("cloud-sync requests=0 ok=0 rejected=0 deferred=0 uploaded=- pending_approvals=1 messages=2 inquiries=1");
   });
 
   it("rewrites summary.json on the heartbeat even when unchanged", async () => {
@@ -357,6 +359,244 @@ describe("requests", () => {
   });
 });
 
+describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
+  let aaaGcs: GcsMock;
+  beforeEach(async () => {
+    aaaGcs = await startGcsMock("g9-aaa-data-test");
+    putAaaDay(aaaGcs);
+    // never opened: a collector file, a nested copy, a file outside norm/
+    aaaGcs.put("norm/sub/dashboard_2026-10-07.json", { date: "2026-10-07" });
+    aaaGcs.put("출품리스트_2026-10-06.json", { plate: "00가0000" });
+    aaaGcs.put("archive/2026/2026-10-06.jsonl.gz", "x");
+  });
+  afterEach(async () => aaaGcs.close());
+
+  const aaaBackend = (now: () => Date = () => NOW) => new AaaNormBackend({ bucket: aaaGcs.bucket, store: client(aaaGcs), now });
+  const withAaa = (aaa: AaaNormBackend | null = aaaBackend(), opts: { now?: () => Date; testTimeoutMs?: number } = {}) =>
+    new CloudBridge(db, { store: client(), approvers: [APPROVER], now: opts.now ?? (() => NOW), heartbeatSeconds: 0, log: () => {}, inquiries: new InquiryExporter({ aaa, log: () => {} }), ...(opts.testTimeoutMs ? { testTimeoutMs: opts.testTimeoutMs } : {}) });
+  const testFile = (id: string) => gcs.json(`${TESTS_PREFIX}${id}.json`) as CloudTestFile | null;
+  const inquiries = () => gcs.json(STATE_FILES.inquiries) as CloudInquiries;
+  const crmRows = async () => {
+    const n = async (t: string) => (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${t}`)).rows[0]!.n;
+    return { inquiries: await n("crm_inquiries"), searches: await n("crm_searches"), dispatches: await n("crm_dispatches"), outbox: await n("crm_outbox"), customers: await n("crm_customers"), lots: await n("crm_lots") };
+  };
+  const TEXT = `쏘렌토 디젤 2020년식 이상 예산 4000만원 연락 010-1234-5678 test.buyer@example.com`;
+
+  it("runs an inquiry test against the AAA norm/ day: hits, decisions, result file, .done pointer - and writes nothing to the CRM tables", async () => {
+    await seed();
+    const before = await crmRows();
+    request("reqTest00001", { kind: "INQUIRY_TEST", text: `  ${TEXT}  ` });
+    const r = await withAaa().runOnce();
+    expect(r).toMatchObject({ requests: 1, ok: 1, rejected: 0, inquiries: 2 });
+    const answer = gcs.json("requests/reqTest00001.done.json") as CloudDone;
+    expect(answer).toEqual({ schema_version: 1, id: "reqTest00001", ok: true, result: "state/tests/reqTest00001.json", at: NOW.toISOString() });
+    const f = testFile("reqTest00001")!;
+    expect(f).toMatchObject({ schema_version: 1, generated_at: NOW.toISOString(), id: "reqTest00001" });
+    const t = f.inquiry;
+    expect(t).toMatchObject({ id: "reqTest00001", at: NOW.toISOString(), source: "test", customer: null });
+    expect(t.text_redacted).toBe("쏘렌토 디젤 2020년식 이상 예산 4000만원 연락 [PHONE] [EMAIL]");
+    expect(t.input).toMatchObject({
+      mode: "차종 지정 (model) — 문의 문장 T, 차종 범위 안 T 유사도 기준",
+      scope: "차종 sorento — 범위 밖 차량은 추천하지 않음",
+      makes_models: "sorento",
+      year: "2020 ~ ",
+      budget: " ~ ₩4,000만 (KRW)",
+      fuel_body_transmission: "diesel",
+      unresolved: null,
+    });
+    const s = t.search;
+    expect(s).toMatchObject({ backend: "aaa-norm", at: NOW.toISOString(), aaa_date: AAA_DATE, release: `trial-${AAA_DATE}-v6`, codebook: "6.0.0", hits_total: 2, picks: 1, excluded: 1, outcome: "추천 1대", error: null, x2_request: null });
+    expect(s.note).toContain("시험 대역 T(문장 임베딩 아님)");
+    expect(s.note).toContain("실제 AAA 검색(X2 → X3) 아님");
+    expect(s.threshold).toMatch(/^T 유사도 ≥ 0\.400 · 범위 안 1위 0\.\d{3} × 0\.550 → 기준 0\.\d{3}/);
+    expect(s.process[0]).toMatch(/^방식 model · 1차 사슬 V/);
+    expect(s.x2_filters).toBe("적용 가격  ~ 3,520만 · 연식 2019 ~  · 주행 —");
+    const pick = s.hits.find((h) => h.picked)!;
+    expect(pick).toMatchObject({
+      group: "기아 쏘렌토 › MQ4 · 디젤 A/T › 구동 미상 · 7인승 · 2.2",
+      details: "기아 쏘렌토 MQ4 시그니처 · 2021년식 · 45,000 km · 디젤 · 2,151cc · 자동 · 7인승",
+      house: "K Car · 1004회 · 2001",
+      auction_date: AAA_DATE,
+      decision: "추천 1",
+      offer_price: 39_880_000,
+      currency: "KRW",
+      internal_price: 31_900_000,
+      internal_price_basis: "예측 낙찰가",
+    });
+    expect(pick.checks).toContain("model match sorento");
+    expect(s.hits.find((h) => !h.picked)).toMatchObject({ house: "K Car · 1004회 · 2002", decision: "제외 — 낙찰 — 자사 낙찰 여부 칸 없음, 제시 안 함", offer_price: null, internal_price: null });
+    // inquiries.json lists the test beside the real inquiry; the summary counts it
+    const list = inquiries();
+    expect(list.backend).toEqual({ kind: "aaa-norm", bucket: aaaGcs.bucket, dates: [AAA_DATE], latest: AAA_DATE, error: null });
+    expect(list.inquiries.map((e) => [e.id, e.source])).toEqual([["reqTest00001", "test"], ["Q1", "whatsapp"]]);
+    expect(list.inquiries[0]).toEqual(t);
+    expect((gcs.json(STATE_FILES.summary) as CloudSummary).counts).toMatchObject({ inquiries_today: 1, tests: 1 });
+    // a dry run: no customer, inquiry, search, dispatch, outbox or lot row
+    expect(await crmRows()).toEqual(before);
+    // nothing personal or AAA-internal in the bucket
+    const everything = [...gcs.objects.values()].map((o) => o.body.toString("utf8")).join("\n");
+    for (const x of ["010-1234-5678", "1234-5678", "test.buyer@example.com", SEED_PHONE, "kcar|R1004", "KNARH81BDMT", "ext_lot_id", "vin11", "lot_key"]) expect(everything, x).not.toContain(x);
+    // only norm/ day files were read from the AAA bucket
+    const reads = aaaGcs.calls.filter((c) => c.startsWith("GET /storage/v1/b/g9-aaa-data-test/o/")).map((c) => decodeURIComponent(c.split("/o/")[1]!));
+    expect(reads.sort()).toEqual([`norm/dashboard_${AAA_DATE}.json`, `norm/lot_norm_${AAA_DATE}_6.0.0.jsonl.gz`, `norm/nodes_${AAA_DATE}_6.0.0.jsonl.gz`]);
+    expect(aaaGcs.calls.some((c) => !c.startsWith("GET "))).toBe(false);
+  });
+
+  it("takes a date, refuses a date AAA has not got, and answers bad text and dates", async () => {
+    await seed();
+    request("reqTestDate1", { kind: "INQUIRY_TEST", text: "Kia Sorento diesel 2021", date: AAA_DATE });
+    request("reqTestDate2", { kind: "INQUIRY_TEST", text: "Kia Sorento diesel 2021", date: "2026-10-07" });
+    request("reqTestBad01", { kind: "INQUIRY_TEST", text: "   " });
+    request("reqTestBad02", { kind: "INQUIRY_TEST", text: "가".repeat(2001) });
+    request("reqTestBad03", { kind: "INQUIRY_TEST", text: "쏘렌토", date: "2026-02-30" });
+    request("reqTestBad04", { kind: "INQUIRY_TEST", text: "쏘렌토", date: "20261006" });
+    request("reqTestBad05", { kind: "INQUIRY_TEST", text: "쏘렌토", actor: "someone@example.com" });
+    request("reqTestBad06", { kind: "INQUIRY_TEST", text: 42 });
+    const r = await withAaa().runOnce();
+    expect(r).toMatchObject({ requests: 8, ok: 1, rejected: 7 });
+    expect(done("reqTestDate1")).toMatchObject({ ok: true, result: "state/tests/reqTestDate1.json" });
+    expect(testFile("reqTestDate1")!.inquiry.search.aaa_date).toBe(AAA_DATE);
+    expect(done("reqTestDate2")?.error).toBe(`2026-10-07 의 AAA 데이터(norm/dashboard_2026-10-07.json)가 없습니다 — 있는 날짜: ${AAA_DATE}`);
+    expect(done("reqTestBad01")?.error).toBe("문의 내용을 입력하세요");
+    expect(done("reqTestBad02")?.error).toBe("문의는 2000자까지입니다");
+    expect(done("reqTestBad03")?.error).toBe("날짜는 YYYY-MM-DD 로 적으세요");
+    expect(done("reqTestBad04")?.error).toBe("날짜는 YYYY-MM-DD 로 적으세요");
+    expect(done("reqTestBad05")?.error).toBe("승인 권한이 없는 계정입니다");
+    expect(done("reqTestBad06")?.error).toBe("문의 내용을 입력하세요");
+    expect([...gcs.objects.keys()].filter((n) => n.startsWith(TESTS_PREFIX))).toEqual(["state/tests/reqTestDate1.json"]);
+    // exactly 2,000 characters (Hangul counted as one) are accepted
+    expect(checkRequest({ schema_version: 1, id: "abcdefgh", kind: "INQUIRY_TEST", text: "가".repeat(2000), actor: APPROVER }, "abcdefgh", [APPROVER])).toMatchObject({ ok: true, request: { text: "가".repeat(2000) } });
+    expect(checkRequest({ schema_version: 1, id: "abcdefgh", kind: "INQUIRY_TEST", text: "x", date: null, actor: APPROVER }, "abcdefgh", [APPROVER])).toEqual({ ok: true, request: { schema_version: 1, id: "abcdefgh", kind: "INQUIRY_TEST", text: "x", actor: APPROVER } });
+  });
+
+  it("keeps the last 20 tests: older result files are deleted and leave the list", async () => {
+    for (let i = 1; i <= 22; i++) {
+      const id = `reqTrim${String(i).padStart(5, "0")}`;
+      gcs.put(`requests/${id}.json`, { schema_version: 1, id, kind: "INQUIRY_TEST", text: `쏘렌토 ${2000 + i}`, actor: APPROVER }, `2026-10-11T02:${String(i).padStart(2, "0")}:00Z`);
+    }
+    const b = withAaa(null);
+    expect(await b.runOnce()).toMatchObject({ requests: 22, ok: 22 });
+    const files = [...gcs.objects.keys()].filter((n) => n.startsWith(TESTS_PREFIX)).sort();
+    expect(files).toHaveLength(20);
+    expect(files).not.toContain("state/tests/reqTrim00001.json");
+    expect(files).not.toContain("state/tests/reqTrim00002.json");
+    expect(files).toContain("state/tests/reqTrim00022.json");
+    const list = inquiries();
+    expect(list.inquiries).toHaveLength(20);
+    expect(list.inquiries.every((e) => e.source === "test")).toBe(true);
+    expect((gcs.json(STATE_FILES.summary) as CloudSummary).counts.tests).toBe(20);
+    // the answer of a trimmed test still says it was answered; the typed (unredacted) request files are gone
+    expect(done("reqTrim00001")).toMatchObject({ ok: true, result: "state/tests/reqTrim00001.json" });
+    expect([...gcs.objects.keys()].filter((n) => n.startsWith("requests/") && !n.endsWith(".done.json"))).toEqual([]);
+    // a new process reads the list from the bucket
+    expect((await withAaa(null).runOnce()).uploaded).toEqual([]);
+    // an answer whose upload failed is written again with its pointer, never searched again
+    request("reqLost00001", { kind: "INQUIRY_TEST", text: "쏘렌토" });
+    const real = client();
+    const flaky = { list: real.list.bind(real), getText: real.getText.bind(real), delete: real.delete.bind(real), putJson: async (name: string, value: unknown, o?: { ifGenerationMatch?: number | string }) => {
+      if (name.endsWith(".done.json")) throw new GcsError(`GCS put ${name}: HTTP 503`, 503);
+      return real.putJson(name, value, o);
+    } };
+    await expect(new CloudBridge(db, { store: flaky, approvers: [APPROVER], now: () => NOW, heartbeatSeconds: 0, log: () => {} }).runOnce()).rejects.toMatchObject({ status: 503 });
+    expect(gcs.objects.has("requests/reqLost00001.json")).toBe(true);
+    expect(await b.runOnce()).toMatchObject({ requests: 1, ok: 1 });
+    expect(done("reqLost00001")).toMatchObject({ ok: true, result: "state/tests/reqLost00001.json" });
+    expect(gcs.writes("state/tests/reqLost00001.json")).toBe(1);
+    expect(gcs.objects.has("requests/reqLost00001.json")).toBe(false);
+  });
+
+  it("without CRM_AAA_NORM_BUCKET: parse only, the X2 request it would send, 'AAA 연결 전 — 반환 값 없음'", async () => {
+    await seed();
+    await new CrmRepository(db).upsertInquiry({ inquiry_id: "Q2", customer_id: "C1", created_at: "2026-10-11T02:00:00Z", text: "Need 7 seater Carnival 2021, white, sunroof, no accident, 4WD. I am Aziz", source: "whatsapp", models: ["carnival"], year_min: 2021, year_max: 2021 });
+    request("reqNone00001", { kind: "INQUIRY_TEST", text: "아무거나 예산 3000만원 더블캡" });
+    request("reqNone00002", { kind: "INQUIRY_TEST", text: "쏘렌토", date: AAA_DATE });
+    await withAaa(null).runOnce();
+    expect(done("reqNone00002")?.error).toBe("AAA 데이터 버킷이 설정되지 않아 날짜를 고를 수 없습니다 — 날짜를 비우고 검색하세요");
+    const t = testFile("reqNone00001")!.inquiry;
+    expect(t.search).toMatchObject({ backend: "none", note: "AAA 연결 전 — 반환 값 없음 (문의 해석과 보낼 X2 요청만 보여 줍니다)", hits: [], hits_total: 0, aaa_date: null });
+    expect(t.search.mode).toBe("아무거나 (anything) — 고객 데이터 없음: 문의 번호로 고정한 무작위 추천, 차종·세대별 1대씩");
+    expect(t.search.x2_request).toMatchObject({ mode: "anything", anything: { basis: "random", seed: "(문의 번호)", per_group: 1 } });
+    expect(JSON.stringify(t.search.x2_request)).not.toMatch(/t_block|chunks|origin|T-CLOUD|request_id/);
+    expect(t.input.unchecked).toBe("double cab");
+    const list = inquiries();
+    expect(list.backend).toEqual({ kind: "none", bucket: null, dates: [], latest: null, error: null });
+    const q2 = list.inquiries.find((e) => e.id === "Q2")!;
+    expect(q2).toMatchObject({ source: "whatsapp", customer: { customer_id: "C1", name: "Test Aziz", phone_last4: "4567" }, search: { backend: "none", hits: [] } });
+    expect(q2.text_redacted).toBe("Need 7 seater Carnival 2021, white, sunroof, no accident, 4WD. I am [NAME]");
+    expect(q2.input).toMatchObject({ makes_models: "carnival", year: "2021 ~ 2021", unchecked: "4WD" });
+    expect(q2.search.x2_filters).toBe("적용 가격  ~  · 연식 2020 ~ 2022 · 주행 —");
+    expect((q2.search.x2_request as { filters: { scope: unknown } }).filters.scope).toBeTruthy();
+    // the stored search of Q1 is what AAA returned through the CRM (mq): the approval card's rows
+    const q1 = list.inquiries.find((e) => e.id === "Q1")!;
+    expect(q1.text_redacted).toBe("Sorento 2021 please, call me [PHONE] or [EMAIL]");
+    expect(q1.search).toMatchObject({ backend: "mq", note: "AAA 검색(X2 → X3) 결과 — CRM 에 저장된 검색", at: "2026-10-11T01:10:00Z", release: "r1", picks: 1, hits_total: 1, mode: "차종 지정 (model) — 문의 문장 T, 차종 범위 안 T 유사도 기준" });
+    expect(q1.search.hits).toEqual([
+      {
+        rank: null, group: "기아 쏘렌토 › 신형쏘렌토(MQ4) · 디젤 A/T › 4WD", clusters: ["내부 군 A"],
+        details: "기아 쏘렌토 신형쏘렌토(MQ4) 시그니처 · 2021년식(최초등록 2021-03) · 52,000 km · 흰색 · 디젤 · 2,151cc · 자동 · 7인승",
+        vis: "NA123456", house: "K Car · 1004회 · 2001", auction_date: "2026-10-12", score: null, checks: ["seats 7", "미확인: 옵션 썬루프"], judgment: "무사고",
+        decision: "추천 1", picked: true, offer_price: null, currency: null, internal_price: 30_800_000, internal_price_basis: "예측 낙찰가",
+      },
+    ]);
+    const all = JSON.stringify(list);
+    for (const x of [SEED_PHONE, SEED_PHONE.slice(1), SEED_EMAIL, "I am Aziz", KEY]) expect(all, x).not.toContain(x);
+  });
+
+  it("searches real inquiries without a stored search on the newest AAA day, once per day and inquiry", async () => {
+    await seed();
+    await new CrmRepository(db).upsertInquiry({ inquiry_id: "Q2", customer_id: "C1", created_at: "2026-10-11T02:00:00Z", text: "쏘렌토 디젤 2020년식 이상 예산 4000만원", source: "whatsapp", models: ["sorento"], fuels: ["diesel"], year_min: 2020, budget_max: 40_000_000 });
+    let t = NOW.getTime();
+    const now = () => new Date(t);
+    const aaa = aaaBackend(now);
+    const b = withAaa(aaa, { now });
+    expect((await b.runOnce()).uploaded).toContain("inquiries");
+    const q2 = inquiries().inquiries.find((e) => e.id === "Q2")!;
+    expect(q2.search).toMatchObject({ backend: "aaa-norm", aaa_date: AAA_DATE, picks: 1 });
+    expect(q2.search.hits.length).toBeLessThanOrEqual(10);
+    expect(inquiries().inquiries.find((e) => e.id === "Q1")!.search.backend).toBe("mq"); // a stored search wins
+    expect(aaa.builds).toBe(1);
+    // the same day: nothing searched or uploaded again, the world is reused by tests too
+    t += 60_000;
+    expect((await b.runOnce()).uploaded).toEqual([]);
+    request("reqCache0001", { kind: "INQUIRY_TEST", text: "기아 SUV 2020" });
+    request("reqCache0002", { kind: "INQUIRY_TEST", text: "팰리세이드 2021 디젤" });
+    await b.runOnce();
+    expect([done("reqCache0001")?.ok, done("reqCache0002")?.ok]).toEqual([true, true]);
+    expect(testFile("reqCache0002")!.inquiry.search).toMatchObject({ hits_total: 0, picks: 0, outcome: "요청 차종 범위 안의 검색 결과 없음 → 영업 담당자 (FR-6.4)" });
+    expect(aaa.builds).toBe(1);
+    // AAA uploads the day again (new generation): rebuilt after the listing is refreshed (5 minutes), searched again
+    putAaaDay(aaaGcs);
+    t += 301_000;
+    await b.runOnce();
+    expect(aaa.builds).toBe(2);
+    expect(inquiries().inquiries.find((e) => e.id === "Q2")!.search.at).toBe(new Date(t).toISOString());
+  });
+
+  it("reports an unreadable AAA bucket on the test and in inquiries.json, and keeps going", async () => {
+    await seed();
+    await new CrmRepository(db).upsertInquiry({ inquiry_id: "Q2", customer_id: "C1", created_at: "2026-10-11T02:00:00Z", text: "쏘렌토", source: "whatsapp", models: ["sorento"] });
+    aaaGcs.failNext = [403, 403];
+    request("reqDenied001", { kind: "INQUIRY_TEST", text: "쏘렌토" });
+    const r = await withAaa().runOnce();
+    expect(r).toMatchObject({ requests: 1, rejected: 1 });
+    const why = "AAA 버킷 gs://g9-aaa-data-test/norm/ 을 읽지 못했습니다 (HTTP 403) — VM 서비스 계정에 norm/ 읽기 권한이 없습니다 (Cloud Shell 에서 AAA_NORM_BUCKET 을 붙여 bootstrap 을 다시 실행)";
+    expect(done("reqDenied001")?.error).toBe(why);
+    const list = inquiries();
+    expect(list.backend).toMatchObject({ kind: "aaa-norm", error: why, latest: null });
+    expect(list.inquiries.find((e) => e.id === "Q2")!.search).toMatchObject({ backend: "none", error: why });
+    // a slow first build answers "시간 초과" instead of holding the request; the build goes on and is used later
+    const real = client(aaaGcs);
+    const slow = { list: async (prefix: string) => (await new Promise((r) => setTimeout(r, 300)), real.list(prefix)), getBytes: (name: string) => real.getBytes(name) };
+    const aaa = new AaaNormBackend({ bucket: aaaGcs.bucket, store: slow });
+    request("reqSlow00001", { kind: "INQUIRY_TEST", text: "쏘렌토" });
+    const stuck = new CloudBridge(db, { store: client(), approvers: [APPROVER], now: () => NOW, heartbeatSeconds: 0, log: () => {}, testTimeoutMs: 50, inquiries: new InquiryExporter({ aaa, log: () => {} }) });
+    expect(await stuck.runOnce()).toMatchObject({ requests: 1, rejected: 1 });
+    expect(done("reqSlow00001")?.error).toBe("시간 안에 끝나지 않았습니다 — 잠시 뒤 다시 검색하세요");
+    expect(aaa.builds).toBe(1);
+    expect(inquiries().inquiries.find((e) => e.id === "Q2")!.search.backend).toBe("aaa-norm");
+  });
+});
+
 describe("GCS client", () => {
   it("caches the metadata token until 60 s before expiry and refreshes it after a 401", async () => {
     let t = 0;
@@ -410,13 +650,19 @@ describe("crm cloud-sync", () => {
     try {
       const env = { CRM_GCS_API_BASE: gcs.base, CRM_GCE_METADATA_URL: gcs.tokenUrl, CRM_CLOUD_APPROVERS: APPROVER };
       expect(await main(["--pglite", dir, "cloud-sync", "--bucket", gcs.bucket, "--once"], env)).toBe(0);
-      expect(out.at(-1)).toBe("cloud-sync requests=0 ok=0 rejected=0 deferred=0 uploaded=approvals,messages,summary pending_approvals=0 messages=0");
+      expect(out.at(-1)).toBe("cloud-sync requests=0 ok=0 rejected=0 deferred=0 uploaded=approvals,messages,inquiries,summary pending_approvals=0 messages=0 inquiries=0");
+      expect((gcs.json(STATE_FILES.inquiries) as CloudInquiries).backend).toEqual({ kind: "none", bucket: null, dates: [], latest: null, error: null });
       expect((gcs.json(STATE_FILES.summary) as CloudSummary).kit_version).toBe(KIT_VERSION);
       expect(await main(["--pglite", dir, "cloud-sync", "--once"], {})).toBe(2);
       expect(err.join("\n")).toContain("cloud-sync needs --bucket <name> or CRM_BUCKET");
       expect(await main(["--pglite", dir, "cloud-sync", "--once", "--interval", "1"], { CRM_BUCKET: gcs.bucket })).toBe(2);
       expect(await main(["--pglite", dir, "cloud-sync", "--once"], { CRM_BUCKET: gcs.bucket, CRM_GCS_API_BASE: "http://203.0.113.1/" })).toBe(2);
       expect(err.join("\n")).toContain("CRM_GCS_API_BASE must be https");
+      // the AAA bucket: a bucket name, and not the CRM bucket itself
+      expect(await main(["--pglite", dir, "cloud-sync", "--once"], { ...env, CRM_BUCKET: gcs.bucket, CRM_AAA_NORM_BUCKET: "Bad Bucket" })).toBe(2);
+      expect(err.join("\n")).toContain("invalid CRM_AAA_NORM_BUCKET");
+      expect(await main(["--pglite", dir, "cloud-sync", "--once"], { ...env, CRM_BUCKET: gcs.bucket, CRM_AAA_NORM_BUCKET: gcs.bucket })).toBe(2);
+      expect(err.join("\n")).toContain("CRM_AAA_NORM_BUCKET must be the AUTO AUCTION ANALYSIS bucket");
       expect(await main(["version"], {})).toBe(0);
       expect(out.at(-1)).toBe(KIT_VERSION);
     } finally {

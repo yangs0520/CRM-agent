@@ -32,6 +32,8 @@ export interface GcsMock {
   /** Statuses to answer the next storage requests with, in order (e.g. [503] for one failure). */
   failNext: number[];
   put(name: string, value: unknown, at?: string): void;
+  /** Store raw bytes (the AAA bucket's jsonl.gz files). */
+  putBytes(name: string, body: Buffer, contentType?: string): void;
   json(name: string): unknown;
   writes(name: string): number;
   close(): Promise<void>;
@@ -119,6 +121,7 @@ export async function startGcsMock(bucket = "g9-crm-data-test"): Promise<GcsMock
     base: `http://127.0.0.1:${port}`,
     tokenUrl: `http://127.0.0.1:${port}/token`,
     put: (name: string, value: unknown, at?: string) => store(name, Buffer.from(typeof value === "string" ? value : JSON.stringify(value)), "application/json", at),
+    putBytes: (name: string, body: Buffer, contentType = "application/gzip") => store(name, body, contentType),
     json: (name: string) => {
       const o = mock.objects.get(name);
       return o ? JSON.parse(o.body.toString("utf8")) : null;

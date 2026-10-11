@@ -1,10 +1,11 @@
 /**
  * A minimal Google Cloud Storage client over the JSON API (fetch only, no SDK) for the bucket bridge
- * (cloud/bridge.ts): list, read text, write JSON, delete. On the CRM VM the access token comes from the
- * GCE metadata server (the VM's dedicated service account; IAM limits it to the CRM bucket).
+ * (cloud/bridge.ts): list, read text or bytes, write JSON, delete. On the CRM VM the access token comes from the
+ * GCE metadata server (the VM's dedicated service account; IAM limits it to the CRM bucket and, when AAA_NORM_BUCKET
+ * is set at install, to reading norm/ of the AUTO AUCTION ANALYSIS bucket - cloud/aaa-norm.ts).
  *
  * Tokens never appear in errors or logs; errors carry the operation, the HTTP status and the object name
- * (object names are request ids and state file names - no personal data).
+ * (object names are request ids, state file names and AAA norm/ file names - no personal data).
  */
 
 export const GCS_API_BASE = "https://storage.googleapis.com";
@@ -102,6 +103,12 @@ export interface GcsOptions {
   retryDelaysMs?: readonly number[];
 }
 
+/** The read-only slice the AAA norm/ backend uses (cloud/aaa-norm.ts): list under norm/ and read. */
+export interface ReadOnlyStore {
+  list(prefix: string): Promise<GcsObject[]>;
+  getBytes(name: string): Promise<Uint8Array | null>;
+}
+
 /** The slice of the client the bridge uses (tests may substitute it). */
 export interface ObjectStore {
   list(prefix: string): Promise<GcsObject[]>;
@@ -183,6 +190,16 @@ export class GcsClient implements ObjectStore {
       return null;
     }
     return res.text();
+  }
+
+  /** The object's content as bytes (the AAA bucket's gzipped JSONL); null when it does not exist. */
+  async getBytes(name: string): Promise<Uint8Array | null> {
+    const res = await this.request("get", name, `${this.objectsUrl()}/${encodeURIComponent(name)}?alt=media`, { method: "GET" }, [404]);
+    if (res.status === 404) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
+    return new Uint8Array(await res.arrayBuffer());
   }
 
   /**

@@ -14,7 +14,8 @@
  *   crm messages import-labels --file <jsonl> --source claude-session|manual [--by <name>]
  *   crm messages train [--apply]
  *   crm eval-search --data <dir> --set <jsonl> [--date YYYY-MM-DD] [--json] [--bootstrap 2000] [--seed 1]
- *   crm cloud-sync [--bucket B] [--interval 30] [--once]   bucket bridge for the Apps Script screen (CRM VM)
+ *   crm cloud-sync [--bucket B] [--interval 30] [--once]   bucket bridge for the Apps Script screen (CRM VM);
+ *                                                         CRM_AAA_NORM_BUCKET = AAA's norm/ export as the 시험 대역 search
  *   crm version
  *
  * Database: CRM_DATABASE_URL (postgresql://...), or --pglite <dir> for a local
@@ -47,7 +48,9 @@ import { importChatExport, ImportError } from "./whatsapp/import-export.js";
 import { parseEvalSet } from "./eval/grades.js";
 import { runEvalSearch } from "./eval/harness.js";
 import { formatEvalReport } from "./eval/report.js";
+import { AaaNormBackend } from "./cloud/aaa-norm.js";
 import { CloudBridge, parseApprovers, passLine, runCloudSyncLoop } from "./cloud/bridge.js";
+import { InquiryExporter } from "./cloud/inquiries.js";
 import { BUCKET_RE, GCE_METADATA_TOKEN_URL, GCS_API_BASE, GcsClient, metadataTokenProvider } from "./cloud/gcs.js";
 import { KIT_VERSION } from "./version.js";
 
@@ -81,10 +84,12 @@ commands:
                                   consistency; aggregates only, no database (docs/search_quality_methodology.md)
   cloud-sync [--bucket B] [--interval S] [--once]
                                   bucket bridge for the Apps Script screen (CRM VM): requests/<id>.json (approve / reject
-                                  a dispatch, relabel a message, set its state; accounts in CRM_CLOUD_APPROVERS only) ->
-                                  requests/<id>.done.json, then state/summary|messages|approvals.json (redacted text,
-                                  last 4 digits only); bucket default CRM_BUCKET, every 30 s; token from the GCE metadata
-                                  server; sends nothing
+                                  a dispatch, relabel a message, set its state, test an inquiry; accounts in
+                                  CRM_CLOUD_APPROVERS only) -> requests/<id>.done.json (+ state/tests/<id>.json), then
+                                  state/summary|messages|approvals|inquiries.json (redacted text, last 4 digits only);
+                                  bucket default CRM_BUCKET, every 30 s; CRM_AAA_NORM_BUCKET (optional) = AUTO AUCTION
+                                  ANALYSIS bucket whose norm/ day files are searched as a dry run (시험 대역 T); token
+                                  from the GCE metadata server; sends nothing
   version                         print the kit version
 
 database: CRM_DATABASE_URL=postgresql://..., or --pglite <dir> (local development)`;
@@ -396,11 +401,16 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
   const tokenUrl = endpoint(env.CRM_GCE_METADATA_URL, GCE_METADATA_TOKEN_URL, "CRM_GCE_METADATA_URL");
   const approvers = parseApprovers(env.CRM_CLOUD_APPROVERS);
   if (!approvers.length) console.error("crm: CRM_CLOUD_APPROVERS is empty - every request from the Apps Script screen is refused");
-  const store = new GcsClient({ bucket, apiBase, tokens: metadataTokenProvider({ url: tokenUrl }) });
+  const aaaBucket = (env.CRM_AAA_NORM_BUCKET ?? "").trim();
+  if (aaaBucket && !BUCKET_RE.test(aaaBucket)) throw new UsageError(`invalid CRM_AAA_NORM_BUCKET ${JSON.stringify(aaaBucket)}`);
+  if (aaaBucket && aaaBucket === bucket) throw new UsageError("CRM_AAA_NORM_BUCKET must be the AUTO AUCTION ANALYSIS bucket, not the CRM bucket");
+  const tokens = metadataTokenProvider({ url: tokenUrl });
+  const store = new GcsClient({ bucket, apiBase, tokens });
+  const aaa = aaaBucket ? new AaaNormBackend({ bucket: aaaBucket, store: new GcsClient({ bucket: aaaBucket, apiBase, tokens }) }) : null;
   const { db } = await openDb(values.pglite, env);
   try {
     await migrate(db);
-    const bridge = new CloudBridge(db, { store, approvers });
+    const bridge = new CloudBridge(db, { store, approvers, inquiries: new InquiryExporter({ aaa }) });
     if (values.once) {
       const report = await bridge.runOnce();
       console.log(passLine(report));
@@ -409,7 +419,7 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
     const stop = new AbortController();
     process.once("SIGINT", () => stop.abort());
     process.once("SIGTERM", () => stop.abort());
-    console.log(`cloud-sync: gs://${bucket} every ${interval} s, approvers ${approvers.length} (Ctrl+C to stop)`);
+    console.log(`cloud-sync: gs://${bucket} every ${interval} s, approvers ${approvers.length}, AAA ${aaa ? `gs://${aaaBucket}/norm/ (시험 대역)` : "연결 전"} (Ctrl+C to stop)`);
     await runCloudSyncLoop(bridge, { intervalSeconds: interval, signal: stop.signal });
     return 0;
   } finally {

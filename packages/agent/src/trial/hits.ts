@@ -137,17 +137,23 @@ export function scopeText(s: TargetingResult["scope"]): string {
 const COLOR_NAMES: Readonly<Record<string, string>> = { CG_WHITE: "흰색·진주", CG_BLACK: "검정", CG_GRAYSILVER: "회색·은색", CG_CHROMATIC: "유채색" };
 const OPTION_NAMES: Readonly<Record<string, string>> = { OP_SUNROOF: "썬루프", OP_PANORAMA: "파노라마", OP_NAVI: "내비게이션", OP_SMART_KEY: "스마트키" };
 
-/** The structured conditions (R3) in one line for the 읽은 조건 card: 필수 = filter, 선호 = soft score. */
-export function conditionsText(c: Conditions): string {
+/** Each structured condition (R3) as the 읽은 조건 card words it, null when the inquiry has none. */
+export function conditionParts(c: Conditions): { colors: string | null; colors_excluded: string | null; options: string | null; seats: string | null; accident: string | null } {
   const need = (n: string) => (n === "must" ? "필수" : "선호");
   const seats = c.seats ? [c.seats.values?.length ? `${c.seats.values.join("/")}인승` : null, c.seats.min !== undefined ? `${c.seats.min}인승 이상` : null, c.seats.max !== undefined ? `${c.seats.max}인승 이하` : null].filter(Boolean).join(", ") : null;
-  const parts = [
-    c.colors?.length ? `색상 ${c.colors.map((x) => `${COLOR_NAMES[x.group] ?? x.group}(${need(x.need)})`).join(", ")}` : null,
-    c.colors_excluded?.length ? `제외 색상 ${c.colors_excluded.map((x) => COLOR_NAMES[x] ?? x).join(", ")}` : null,
-    c.options?.length ? `옵션 ${c.options.map((o) => `${o.any_of.map((x) => OPTION_NAMES[x] ?? x).join("·")}(${need(o.need)})`).join(", ")}` : null,
-    seats ? `승차인원 ${seats}` : null,
-    c.accident ? `사고 ${accidentPolicyKo(c.accident)}${c.accident.flood_free ? " · 침수 이력 없음" : ""}` : null,
-  ].filter(Boolean);
+  return {
+    colors: c.colors?.length ? `색상 ${c.colors.map((x) => `${COLOR_NAMES[x.group] ?? x.group}(${need(x.need)})`).join(", ")}` : null,
+    colors_excluded: c.colors_excluded?.length ? `제외 색상 ${c.colors_excluded.map((x) => COLOR_NAMES[x] ?? x).join(", ")}` : null,
+    options: c.options?.length ? `옵션 ${c.options.map((o) => `${o.any_of.map((x) => OPTION_NAMES[x] ?? x).join("·")}(${need(o.need)})`).join(", ")}` : null,
+    seats: seats ? `승차인원 ${seats}` : null,
+    accident: c.accident ? `사고 ${accidentPolicyKo(c.accident)}${c.accident.flood_free ? " · 침수 이력 없음" : ""}` : null,
+  };
+}
+
+/** The structured conditions (R3) in one line for the 읽은 조건 card: 필수 = filter, 선호 = soft score. */
+export function conditionsText(c: Conditions): string {
+  const p = conditionParts(c);
+  const parts = [p.colors, p.colors_excluded, p.options, p.seats, p.accident].filter(Boolean);
   return parts.length ? `${parts.join(" · ")} — 필수·사고·인승은 X3 사실로 다시 확인, 모르면 "미확인" 표시` : "—";
 }
 

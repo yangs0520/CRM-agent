@@ -1,0 +1,539 @@
+/**
+ * state/inquiries.json and state/tests/<id>.json for the Apps Script screen's 문의·검색 tab (PRD §3 D17): per inquiry
+ * the 입력 값 (the parsed inquiry in the 읽은 조건 card's words) and the AAA 반환 값 (the latest search: its backend,
+ * threshold, 4.1 stages and hits with the CRM's decision).
+ *
+ * Backends of a search:
+ *   mq        the stored search of the inquiry (crm_searches - the real X2 / X3 path, once it exists);
+ *   aaa-norm  a dry run over AAA's daily norm/ export (cloud/aaa-norm.ts) - 시험 대역 T, not the sentence embedding;
+ *   none      no AUTO AUCTION ANALYSIS connection: the inquiry is parsed and the X2 request it would send is shown.
+ *
+ * Privacy: the inquiry text only redacted (redactForLabeling, the customer's own names masked); the customer as name
+ * and the last four digits, as messages.json has them. Hits carry what the approval card shows (VIS, 차종·세대 › 하위군,
+ * the 9 details, house · round · entry, the internal price) - no lot key, ext_lot_id, node keys or VIN beyond the VIS.
+ */
+import { createHash } from "node:crypto";
+import { AAA_BASELINE, Customer as CustomerSchema, Inquiry, VehicleDetails, VIS_RE, type AgentConfig, type AuctionResult, type Customer, type SearchRequest, type Vehicle } from "@crm/contracts";
+import { kstDayStart } from "../admin/messages.js";
+import { offerPriceForLot } from "../lot-price.js";
+import { detailsLine, vehicleDetails } from "../message.js";
+import { redactForLabeling } from "../messages/dataset.js";
+import { fmtFixed, fmtInt, fmtMoney } from "../money.js";
+import { RuleBasedInquiryParser } from "../parser/rules.js";
+import type { Db } from "../storage/db.js";
+import { CrmRepository } from "../storage/repository.js";
+import { REASON_LABELS } from "../trial/console.js";
+import { conditionParts, conditionsText, hitDecisionText, hitScoreText, keysText, processSummary, QUEUE_LABELS, scopeText, thresholdText, type HitDecision } from "../trial/hits.js";
+import { STANDIN_LABEL, STANDIN_T_LABEL } from "../trial/standin.js";
+import { nodeTitle, storedPickGroup, type PickGroup } from "../v6/groups.js";
+import { detectLanguage } from "../v6/language.js";
+import { lotKeyHouse, parseLotKey } from "../v6/lots.js";
+import { inquiryConditions } from "../v6/requirements.js";
+import { buildSearchRequest, modelScope, modeText, queryText, searchMode, uncheckedTerms, withSpec, type ExcludedReason, type SalesReason, type TargetingResult } from "../v6/targeting.js";
+import { UNNAMED_CUSTOMER } from "../whatsapp/customers.js";
+import { AaaDataError, runAaaSearch, type AaaNormBackend, type AaaRun, type AaaWorld } from "./aaa-norm.js";
+
+export const INQUIRY_DAYS = 14;
+export const INQUIRY_LIMIT = 300;
+export const MAX_TESTS = 20;
+/** Hits of a test (its file and its list entry). */
+export const MAX_TEST_HITS = 30;
+/** Hits of a real inquiry in inquiries.json (300 inquiries must stay a file the screen can load). */
+export const MAX_LIST_HITS = 10;
+export const MAX_INQUIRY_TEXT = 2000;
+/** The customer of an inquiry test: no personal data, Korean, no quote currency (KRW). */
+export const TEST_CUSTOMER = "T-CLOUD";
+
+export type SearchBackend = "aaa-norm" | "mq" | "none";
+
+/** 입력 값: the parsed inquiry, each field in the words of the 읽은 조건 card (null = the inquiry does not say). */
+export interface CloudInquiryInput {
+  mode: string;
+  scope: string;
+  keys: string | null;
+  makes_models: string | null;
+  year: string | null;
+  budget: string | null;
+  mileage: string | null;
+  fuel_body_transmission: string | null;
+  seats: string | null;
+  colors: string | null;
+  options: string | null;
+  accident: string | null;
+  conditions: string | null;
+  /** Model and generation names nothing resolves (→ 영업 담당자). */
+  unresolved: string | null;
+  /** Requirements in the text the CRM cannot check (cab, drive, special body, exchange counts). */
+  unchecked: string | null;
+  language: string;
+}
+
+/** One hit as the approval card's internal table shows a lot (internal, never sent). */
+export interface CloudHit {
+  /** Place in the X3 order; null for a stored search (its hit order is not kept). */
+  rank: number | null;
+  /** "차종·세대 › 하위군". */
+  group: string | null;
+  clusters: string[];
+  /** The 9 details on one line (Korean). */
+  details: string | null;
+  vis: string | null;
+  /** "K Car · 1004회 · 2001". */
+  house: string | null;
+  auction_date: string | null;
+  /** Search score (with the thresholded T similarity when it differs). */
+  score: string | null;
+  checks: string[];
+  judgment: string | null;
+  /** 추천 n / 제외 — why / 추천 순위 밖. */
+  decision: string;
+  picked: boolean;
+  /** 제시 가격 (KRW) as the dispatch item would carry it; null = not offered. */
+  offer_price: number | null;
+  currency: string | null;
+  internal_price: number | null;
+  internal_price_basis: string | null;
+}
+
+/** AAA 반환 값: the latest search of an inquiry. */
+export interface CloudSearch {
+  at: string | null;
+  backend: SearchBackend;
+  /** What the result is (시험 대역 T / AAA 연결 전 …). */
+  note: string;
+  aaa_date: string | null;
+  release: string | null;
+  codebook: string | null;
+  mode: string | null;
+  threshold: string | null;
+  /** The 4.1 stages (processSummary lines). */
+  process: string[];
+  x2_filters: string | null;
+  /** backend none: the X2 request the inquiry would send (no T data, no customer id). */
+  x2_request: Record<string, unknown> | null;
+  /** The search outcome when nothing is recommended (FR-6.4 reasons). */
+  outcome: string | null;
+  hits_total: number;
+  picks: number;
+  excluded: number;
+  hits: CloudHit[];
+  error: string | null;
+}
+
+export interface CloudInquiry {
+  id: string;
+  at: string;
+  /** As stored (whatsapp, import, manual …); test = an INQUIRY_TEST from the screen. */
+  source: string;
+  customer: { customer_id: string; name: string | null; phone_last4: string | null } | null;
+  text_redacted: string | null;
+  input: CloudInquiryInput;
+  search: CloudSearch;
+}
+
+export interface CloudInquiries {
+  schema_version: 1;
+  generated_at: string;
+  days: number;
+  backend: { kind: "aaa-norm" | "none"; bucket: string | null; dates: string[]; latest: string | null; error: string | null };
+  inquiries: CloudInquiry[];
+}
+
+/** state/tests/<request id>.json */
+export interface CloudTestFile {
+  schema_version: 1;
+  generated_at: string;
+  id: string;
+  inquiry: CloudInquiry;
+}
+
+// ------------------------------------------------------------------ shared text
+
+export const last4 = (phone: string | null | undefined): string | null => {
+  const d = (phone ?? "").replace(/\D/gu, "");
+  return d.length >= 4 ? d.slice(-4) : null;
+};
+export const customerNames = (...xs: Array<string | null | undefined>): string[] => xs.filter((x): x is string => !!x && x !== UNNAMED_CUSTOMER);
+
+const BASIS: Partial<Record<AuctionResult, string>> = { upcoming: "예측 낙찰가", passed: "희망가 (유찰)", won: "낙찰가 (자사 낙찰)", purchased: "매입가" };
+
+/** The applied (internal) price of a stored lot in KRW and what it is, by its auction result (PRD §3 D4). */
+export function internalPrice(lot: Vehicle | null | undefined): { price: number | null; basis: string | null } {
+  if (!lot) return { price: null, basis: null };
+  const by: Partial<Record<AuctionResult, number | null>> = { upcoming: lot.price || null, passed: lot.reserve_price, won: lot.hammer_price, purchased: lot.transaction_price };
+  const price = by[lot.auction_result] ?? null;
+  return price !== null ? { price, basis: BASIS[lot.auction_result]! } : { price: null, basis: null };
+}
+
+const num3 = (x: number): string => (Number.isFinite(x) ? fmtFixed(x, 3) : "—");
+const man = (x: number | null | undefined): string => (x === null || x === undefined ? "" : `${fmtInt(Math.round(x))}만`);
+const record = (x: unknown): Record<string, unknown> | null => (x && typeof x === "object" && !Array.isArray(x) ? (x as Record<string, unknown>) : null);
+const list = (xs: unknown): string[] => (Array.isArray(xs) ? xs.map(String) : []);
+const orNull = (s: string): string | null => (s && s !== "—" ? s : null);
+
+/** The X2 price / year / mileage filters in one line, as the trial page's 읽은 조건 card shows them. */
+export function x2FiltersText(f: SearchRequest["filters"]): string {
+  return `적용 가격 ${man(f.applied_price_min_manwon)} ~ ${man(f.applied_price_max_manwon)} · 연식 ${f.year_min ?? ""} ~ ${f.year_max ?? ""} · 주행 ${f.mileage_max_km != null ? `${fmtInt(Math.round(f.mileage_max_km))} km 이하` : "—"}`;
+}
+
+/** 입력 값 of an inquiry; `run` (when searched) gives the mode and scope as targeting saw them. */
+export function inquiryInput(q: Inquiry, run?: Pick<TargetingResult, "mode" | "anything_basis" | "scope"> | null): CloudInquiryInput {
+  const spec = withSpec(q);
+  const cond = inquiryConditions(q);
+  const parts = conditionParts(cond);
+  return {
+    mode: modeText(run ?? { mode: searchMode(spec), anything_basis: null }),
+    scope: scopeText(run?.scope ?? modelScope(spec)),
+    keys: orNull(keysText(q)),
+    makes_models: [...q.makes, ...q.models].join(", ") || null,
+    year: q.year_min || q.year_max ? `${q.year_min ?? ""} ~ ${q.year_max ?? ""}` : null,
+    budget: q.budget_min !== null || q.budget_max !== null ? `${q.budget_min !== null ? fmtMoney(q.budget_min, q.currency) : ""} ~ ${q.budget_max !== null ? fmtMoney(q.budget_max, q.currency) : ""} (${q.currency})` : null,
+    mileage: q.mileage_max !== null ? `${fmtInt(q.mileage_max)} km 이하` : null,
+    fuel_body_transmission: [...q.fuels, ...q.body_types, ...q.transmissions].join(", ") || null,
+    seats: parts.seats,
+    colors: [parts.colors, parts.colors_excluded].filter(Boolean).join(" · ") || null,
+    options: parts.options,
+    accident: parts.accident,
+    conditions: orNull(conditionsText(cond)),
+    unresolved: [...(q.models_unresolved ?? []), ...(q.generations_unresolved ?? [])].join(", ") || null,
+    unchecked: uncheckedTerms(q.text).join(", ") || null,
+    language: detectLanguage(q.text ?? queryText(q)),
+  };
+}
+
+const houseOf = (key: string, lot?: Pick<Vehicle, "auction_house" | "lot_no"> | null): string | null => {
+  const place = parseLotKey(key);
+  return [lotKeyHouse(key) ?? lot?.auction_house, place.round ? `${place.round.replace(/^R(?=\d)/, "")}회` : null, place.entry_no ?? lot?.lot_no].filter(Boolean).join(" · ") || null;
+};
+const groupText = (g: Pick<PickGroup, "node_key" | "node_label" | "sub_label"> | null): string | null => (g ? `${nodeTitle(g)}${g.sub_label ? ` › ${g.sub_label}` : ""}` : null);
+const clusterNames = (g: PickGroup | null): string[] => (g?.clusters ?? []).map((c) => `${c.name || `#${c.id}`}${c.customer_label ? ` (고객 표시: ${c.customer_label})` : ""}`);
+const outcomeOf = (r: Pick<TargetingResult, "queued_for_sales" | "lots" | "relaxed">): string | null => {
+  // the search outcome only: channel and consent reasons belong to dispatching, which a dry run never does
+  const searchReasons: readonly SalesReason[] = ["MODEL_UNRESOLVED", "NO_RESULTS", "BELOW_THRESHOLD", "NO_MATCH", "LANGUAGE"];
+  const q = r.queued_for_sales.find((x) => searchReasons.includes(x.reason));
+  if (q) return QUEUE_LABELS[q.reason] ?? q.reason;
+  return r.lots.length ? `추천 ${r.lots.length}대${r.relaxed ? " (조건을 모두 만족하는 차가 없어 완화 — 내부 확인용)" : ""}` : null;
+};
+
+const emptySearch = (backend: SearchBackend, note: string): CloudSearch => ({
+  at: null,
+  backend,
+  note,
+  aaa_date: null,
+  release: null,
+  codebook: null,
+  mode: null,
+  threshold: null,
+  process: [],
+  x2_filters: null,
+  x2_request: null,
+  outcome: null,
+  hits_total: 0,
+  picks: 0,
+  excluded: 0,
+  hits: [],
+  error: null,
+});
+
+export const NOTE_NONE = "AAA 연결 전 — 반환 값 없음 (문의 해석과 보낼 X2 요청만 보여 줍니다)";
+export const NOTE_MQ = "AAA 검색(X2 → X3) 결과 — CRM 에 저장된 검색";
+export const NOTE_PENDING = "검색 대기 — 다음 갱신 때 시험 대역으로 검색합니다";
+
+export function aaaNote(w: AaaWorld): string {
+  const vectors = w.world.vector_source === "v6" ? "v6 실제 V·C·O·N·S + 시험 T" : w.world.vector_source === "mixed" ? "일부 v6 실제 + 시험 T" : STANDIN_LABEL;
+  return `시험 대역 T(문장 임베딩 아님) — AAA ${w.date} 정규화 파일로 VM 이 만든 검색 · ${STANDIN_T_LABEL} · 벡터: ${vectors} · 실제 AAA 검색(X2 → X3) 아님, 발송하지 않음`;
+}
+
+/** backend none: the inquiry parsed, the X2 request it would send (no T data, no customer or inquiry id). */
+export function noneSearch(q: Inquiry, customer: Customer | undefined, now: string, cfg: AgentConfig, error: string | null = null): CloudSearch {
+  const spec = withSpec(q);
+  const mode = searchMode(spec);
+  const req = buildSearchRequest(spec, customer, new Float32Array(256), { release_id: AAA_BASELINE.release_id, embedder_fingerprint: "none" }, detectLanguage(q.text ?? queryText(q)), now, cfg, { mode, anything: mode === "anything" ? "random" : null });
+  return {
+    ...emptySearch("none", NOTE_NONE),
+    mode: modeText({ mode, anything_basis: mode === "anything" ? "random" : null }),
+    x2_filters: x2FiltersText(req.filters),
+    x2_request: {
+      mode: req.mode,
+      profile: req.profile,
+      blocks_present: req.blocks_present,
+      filters: req.filters,
+      c_block: req.c_block,
+      o_block: req.o_block,
+      n_block: req.n_block,
+      spec: req.spec,
+      anything: req.anything ? { ...req.anything, ...(req.anything.seed ? { seed: "(문의 번호)" } : {}) } : null,
+      k: req.params.k,
+    },
+    error,
+  };
+}
+
+/** aaa-norm: one dry run mapped to the screen's rows, at most `maxHits`. */
+export function aaaSearch(w: AaaWorld, run: AaaRun, at: string, cfg: AgentConfig, maxHits: number): CloudSearch {
+  const byKey = new Map(run.results.map((r) => [r.lot_key, r]));
+  const picks = new Map(run.result.lots.map((p) => [p.lot_key, p]));
+  const hits = run.hits.slice(0, maxHits).map((x): CloudHit => {
+    const r = byKey.get(x.lot_key);
+    const p = picks.get(x.lot_key);
+    const o = r ? offerPriceForLot(r.price, cfg) : null;
+    const group = p?.group ?? null;
+    const details = p?.details ?? r?.details ?? null;
+    return {
+      rank: x.rank,
+      group: group ? groupText(group) : x.node ? `${x.node}${x.sub ? ` › ${x.sub}` : ""}` : null,
+      clusters: group ? clusterNames(group) : x.clusters,
+      details: details ? detailsLine({ details, group }, true).join(" · ") : null,
+      vis: x.vis && VIS_RE.test(x.vis) ? x.vis : null,
+      house: houseOf(x.lot_key),
+      auction_date: w.world.byKey.get(x.lot_key)?.auction_date ?? null,
+      score: hitScoreText(x, num3),
+      checks: p?.reasons ?? [],
+      judgment: x.judgment ?? p?.judgment ?? null,
+      decision: hitDecisionText(x.decision, REASON_LABELS),
+      picked: x.decision.kind === "pick",
+      offer_price: p?.offer_price ?? o?.offer_price ?? null,
+      currency: (p?.offer_price ?? o?.offer_price) != null ? "KRW" : null,
+      internal_price: o?.applied_price ?? null,
+      internal_price_basis: o?.applied_price != null && o.auction_result ? BASIS[o.auction_result] ?? null : null,
+    };
+  });
+  const res = run.result;
+  return {
+    ...emptySearch("aaa-norm", aaaNote(w)),
+    at,
+    aaa_date: w.date,
+    release: w.world.release.release_id,
+    codebook: w.world.release.codebook_version,
+    mode: modeText(res),
+    threshold: thresholdText(res.threshold, num3),
+    process: run.process ? processSummary(run.process) : [],
+    x2_filters: x2FiltersText(res.request.filters),
+    outcome: outcomeOf(res),
+    hits_total: run.hits.length,
+    picks: res.lots.length,
+    excluded: res.excluded.length,
+    hits,
+  };
+}
+
+/** mq: the newest stored search of an inquiry (the approval card's source), at most `maxHits` rows: picks, then exclusions. */
+export function storedSearch(s: Record<string, unknown>, lots: ReadonlyMap<string, Vehicle>, maxHits: number): CloudSearch {
+  const picks = (Array.isArray(s.lots) ? s.lots : []).map(record).filter((x): x is Record<string, unknown> => !!x && typeof x.lot_key === "string");
+  const excluded = (Array.isArray(s.excluded) ? s.excluded : []).map(record).filter((x): x is Record<string, unknown> => !!x && typeof x.lot_key === "string");
+  const relaxed = s.relaxed === true;
+  const row = (key: string, pick: Record<string, unknown> | null, decision: HitDecision): CloudHit => {
+    const lot = lots.get(key) ?? null;
+    const g = record(pick?.group);
+    const group: PickGroup | null = g && typeof g.node_key === "string" ? (g as unknown as PickGroup) : lot?.group ? storedPickGroup(lot.group) : null;
+    const parsed = VehicleDetails.safeParse(pick?.details);
+    const details = parsed.success ? parsed.data : lot ? vehicleDetails(lot) : null;
+    const price = internalPrice(lot);
+    const offer = typeof pick?.offer_price === "number" ? pick.offer_price : null;
+    return {
+      rank: null,
+      group: groupText(group),
+      clusters: clusterNames(group),
+      details: details ? detailsLine({ details, vehicle: lot, group }, true).join(" · ") : null,
+      vis: [pick?.vis, lot?.vis].find((x): x is string => typeof x === "string" && VIS_RE.test(x)) ?? null,
+      house: houseOf(key, lot),
+      auction_date: lot?.auction_date ?? null,
+      score: typeof pick?.search_score === "number" ? num3(pick.search_score) : null,
+      checks: list(pick?.reasons),
+      judgment: typeof pick?.judgment === "string" ? pick.judgment : null,
+      decision: hitDecisionText(decision, REASON_LABELS),
+      picked: decision.kind === "pick",
+      offer_price: offer,
+      currency: offer !== null ? (typeof pick?.currency === "string" ? pick.currency : "KRW") : null,
+      internal_price: price.price,
+      internal_price_basis: price.basis,
+    };
+  };
+  const rows = [
+    ...picks.map((p, i) => row(String(p.lot_key), p, { kind: "pick", pick: i + 1, relaxed })),
+    ...excluded.map((x) => row(String(x.lot_key), null, { kind: "excluded", reason: String(x.reason) as ExcludedReason })),
+  ];
+  const t = record(s.threshold);
+  let threshold: string | null = null;
+  try {
+    threshold = t && typeof t.gated === "boolean" ? thresholdText(t as unknown as TargetingResult["threshold"], num3) : null;
+  } catch {
+    threshold = null;
+  }
+  const mode = typeof s.mode === "string" ? modeText({ mode: s.mode as TargetingResult["mode"], anything_basis: (s.anything_basis ?? null) as TargetingResult["anything_basis"] }) : null;
+  const queued = (Array.isArray(s.queued_for_sales) ? s.queued_for_sales : []).map(record).filter(Boolean) as Array<{ reason: SalesReason }>;
+  let outcome: string | null = null;
+  try {
+    outcome = outcomeOf({ queued_for_sales: queued.map((q) => ({ customer_id: "", reason: q.reason })), lots: picks as never, relaxed });
+  } catch {
+    outcome = null;
+  }
+  const request = record(s.request);
+  const filters = record(request?.filters);
+  return {
+    ...emptySearch("mq", NOTE_MQ),
+    at: typeof s.created_at === "string" ? s.created_at : null,
+    release: typeof s.release_id === "string" ? s.release_id : null,
+    codebook: typeof record(request?.codebook)?.version === "string" ? String(record(request?.codebook)!.version) : null,
+    mode,
+    threshold,
+    x2_filters: filters ? x2FiltersText(filters as unknown as SearchRequest["filters"]) : null,
+    outcome,
+    hits_total: rows.length,
+    picks: picks.length,
+    excluded: excluded.length,
+    hits: rows.slice(0, maxHits),
+  };
+}
+
+// ------------------------------------------------------------------ export
+
+export interface InquiryExportOptions {
+  /** The norm/ backend (CRM_AAA_NORM_BUCKET); null = none. */
+  aaa?: AaaNormBackend | null;
+  /** New dry runs of real inquiries per pass (the rest wait for the next pass). Default 20. */
+  maxRunsPerPass?: number;
+  log?: (line: string) => void;
+}
+
+const hash = (v: unknown): string => createHash("sha256").update(JSON.stringify(v)).digest("hex").slice(0, 16);
+
+/**
+ * Builds inquiries.json and runs INQUIRY_TEST. Dry runs of real inquiries are kept in memory per inquiry (its stored
+ * data, the AAA day's object generations and the settings), so an unchanged day is searched once.
+ */
+export class InquiryExporter {
+  private readonly parser = new RuleBasedInquiryParser();
+  private readonly runs = new Map<string, { key: string; search: CloudSearch; input: CloudInquiryInput }>();
+  private readonly log: (line: string) => void;
+
+  constructor(private readonly opts: InquiryExportOptions = {}) {
+    this.log = opts.log ?? ((line) => console.error(line));
+  }
+
+  get aaa(): AaaNormBackend | null {
+    return this.opts.aaa ?? null;
+  }
+
+  /** One INQUIRY_TEST: parse the text, search (aaa-norm on `date` or the newest day; none without a backend). */
+  async runTest(id: string, text: string, date: string | null, now: Date, cfg: AgentConfig): Promise<CloudInquiry> {
+    const at = now.toISOString();
+    const q = this.parser.parse(text, TEST_CUSTOMER, { now: at, currency: "KRW" });
+    const customer = CustomerSchema.parse({ customer_id: TEST_CUSTOMER, name: TEST_CUSTOMER, language: "ko", channel: "whatsapp" });
+    let search: CloudSearch;
+    let input: CloudInquiryInput;
+    if (this.aaa) {
+      const w = await this.aaa.open(date, { fresh: true });
+      const run = await runAaaSearch(w.world, q, customer, at, cfg);
+      search = aaaSearch(w, run, at, cfg, MAX_TEST_HITS);
+      input = inquiryInput(q, run.result);
+    } else {
+      if (date) throw new AaaDataError("AAA 데이터 버킷이 설정되지 않아 날짜를 고를 수 없습니다 — 날짜를 비우고 검색하세요");
+      search = { ...noneSearch(q, customer, at, cfg), at };
+      input = inquiryInput(q);
+    }
+    return { id, at, source: "test", customer: null, text_redacted: redactForLabeling(text), input, search };
+  }
+
+  /** inquiries.json: the real inquiries of the last 14 days (at most 300, newest first) and the given tests. */
+  async build(db: Db, now: Date, cfg: AgentConfig, tests: readonly CloudInquiry[]): Promise<CloudInquiries> {
+    const crm = new CrmRepository(db);
+    const since = new Date(now.getTime() - INQUIRY_DAYS * 86_400_000).toISOString();
+    const { rows } = await db.query<{ data: unknown; customer: unknown; profile_name: string | null }>(
+      `SELECT i.data, c.data AS customer, w.profile_name
+         FROM crm_inquiries i JOIN crm_customers c ON c.customer_id = i.customer_id
+         LEFT JOIN crm_wa_contacts w ON w.customer_id = i.customer_id
+        WHERE i.created_at >= $1 ORDER BY i.created_at DESC, i.inquiry_id LIMIT $2`,
+      [since, INQUIRY_LIMIT],
+    );
+    const parsed = rows.flatMap((r) => {
+      const q = Inquiry.safeParse(r.data);
+      const c = CustomerSchema.safeParse(r.customer);
+      return q.success && c.success ? [{ q: q.data, customer: c.data, profile: r.profile_name }] : [];
+    });
+    const ids = parsed.map((x) => x.q.inquiry_id);
+    const stored = new Map<string, Record<string, unknown>>();
+    if (ids.length) {
+      const s = await db.query<{ inquiry_id: string; data: Record<string, unknown> }>(
+        "SELECT DISTINCT ON (inquiry_id) inquiry_id, data FROM crm_searches WHERE inquiry_id = ANY($1::text[]) ORDER BY inquiry_id, created_at DESC, search_id DESC",
+        [ids],
+      );
+      for (const x of s.rows) stored.set(x.inquiry_id, x.data);
+    }
+    const lotKeys = [...stored.values()].flatMap((s) => [...(Array.isArray(s.lots) ? s.lots : []), ...(Array.isArray(s.excluded) ? s.excluded : [])].map((l) => record(l)?.lot_key).filter((k): k is string => typeof k === "string"));
+    const lots = new Map((lotKeys.length ? await crm.getLots([...new Set(lotKeys)]) : []).map((v) => [v.vehicle_id, v]));
+
+    // the newest AAA day, only when an inquiry needs it
+    let world: AaaWorld | null = null;
+    let backendError: string | null = null;
+    let dates: string[] = [];
+    if (this.aaa) {
+      try {
+        world = await this.aaa.open(null);
+        dates = world.dates;
+      } catch (err) {
+        backendError = err instanceof AaaDataError ? err.message : "AAA 데이터를 읽지 못했습니다 — VM 로그를 확인하세요";
+        this.log(`cloud-sync aaa-norm error=${(err as Error).name || "Error"}`);
+      }
+    }
+    const cfgKey = hash(cfg);
+    const at = now.toISOString();
+    let runs = 0;
+    const keep = new Set<string>();
+    const inquiries: CloudInquiry[] = [];
+    for (const { q, customer, profile } of parsed) {
+      const s = stored.get(q.inquiry_id);
+      let search: CloudSearch;
+      let input: CloudInquiryInput;
+      if (s) {
+        search = storedSearch(s, lots, MAX_LIST_HITS);
+        input = inquiryInput(q, typeof s.mode === "string" && record(s.scope) ? (s as unknown as TargetingResult) : null);
+      } else if (world) {
+        const key = `${world.key}|${hash(q)}|${cfgKey}`;
+        const cached = this.runs.get(q.inquiry_id);
+        keep.add(q.inquiry_id);
+        if (cached?.key === key) ({ search, input } = cached);
+        else if (runs < (this.opts.maxRunsPerPass ?? 20)) {
+          runs += 1;
+          try {
+            const run = await runAaaSearch(world.world, q, customer, at, cfg);
+            search = aaaSearch(world, run, at, cfg, MAX_LIST_HITS);
+            input = inquiryInput(q, run.result);
+            this.runs.set(q.inquiry_id, { key, search, input });
+          } catch (err) {
+            this.log(`cloud-sync aaa-norm inquiry error=${(err as Error).name || "Error"}`);
+            search = { ...emptySearch("aaa-norm", aaaNote(world)), error: "시험 대역 검색을 하지 못했습니다 — VM 로그를 확인하세요" };
+            input = inquiryInput(q);
+          }
+        } else ({ search, input } = cached ?? { search: emptySearch("aaa-norm", NOTE_PENDING), input: inquiryInput(q) });
+      } else {
+        search = noneSearch(q, customer, q.created_at, cfg, backendError);
+        input = inquiryInput(q);
+      }
+      inquiries.push({
+        id: q.inquiry_id,
+        at: new Date(q.created_at).toISOString(),
+        source: q.source,
+        customer: { customer_id: customer.customer_id, name: customer.name, phone_last4: last4(customer.phone) },
+        text_redacted: q.text ? redactForLabeling(q.text, customerNames(customer.name, profile)) : null,
+        input,
+        search,
+      });
+    }
+    for (const id of [...this.runs.keys()]) if (!keep.has(id)) this.runs.delete(id);
+    const all = [...inquiries, ...tests].sort((a, b) => b.at.localeCompare(a.at) || a.id.localeCompare(b.id));
+    return {
+      schema_version: 1,
+      generated_at: at,
+      days: INQUIRY_DAYS,
+      backend: { kind: this.aaa ? "aaa-norm" : "none", bucket: this.aaa?.bucket ?? null, dates, latest: world?.date ?? null, error: backendError },
+      inquiries: all,
+    };
+  }
+}
+
+/** Real inquiries since midnight KST (the summary count). */
+export async function inquiriesToday(db: Db, now: Date): Promise<number> {
+  const { rows } = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM crm_inquiries WHERE created_at >= $1", [kstDayStart(now)]);
+  return rows[0]?.n ?? 0;
+}

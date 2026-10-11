@@ -1,8 +1,11 @@
 /**
  * The synthetic CRM records behind the cloud bridge tests (cloud.test.ts) and the Apps Script screen tests fed by the
  * bridge's real export (apps-script.test.ts): one customer with a message carrying a phone and an e-mail, an outgoing
- * reply, an old message, one pending dispatch with its search and lot. Synthetic data only.
+ * reply, an old message, one pending dispatch with its search and lot; and the synthetic AAA day as an AAA bucket holds
+ * it. Synthetic data only.
  */
+import { readdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { CrmRepository, MessageRepository, type Db } from "../../src/storage/index.js";
 
 export const SEED_PHONE = "+998000004567";
@@ -38,4 +41,12 @@ export async function seedCloud(db: Db, opts: { name?: string } = {}): Promise<{
     items: [{ lot_key: SEED_KEY, vis: null, details, group: { node_label: node.node_label, sub_label: "4WD", cluster_label: null }, offer_price: 38_500_000, currency: "KRW" }],
   });
   return { inbound, outbound };
+}
+
+/** The synthetic AAA day (test/fixtures/aaa/norm) as AUTO AUCTION ANALYSIS's bucket holds it: norm/<file>. */
+export const AAA_FIXTURE_DIR = fileURLToPath(new URL("../fixtures/aaa/norm/", import.meta.url));
+export const AAA_DATE = "2026-10-06";
+
+export function putAaaDay(bucket: { putBytes(name: string, body: Buffer, contentType?: string): void }): void {
+  for (const f of readdirSync(AAA_FIXTURE_DIR).sort()) bucket.putBytes(`norm/${f}`, readFileSync(`${AAA_FIXTURE_DIR}${f}`), f.endsWith(".json") ? "application/json" : "application/gzip");
 }

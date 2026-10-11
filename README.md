@@ -358,15 +358,16 @@ npm run trial-page     # 시험 웹 페이지 packages/agent/dist/crm-trial.html
 GCP 에 CRM VM(`g9-crm`) · MQ VM(`g9-mq`)을 만들고, 휴대폰 · PC 용 CRM 화면(Apps Script 웹 앱)을 붙입니다. 설치는 사용자가 Cloud Shell 에서 키트로 합니다. 자세한 절차 · 비용 · 보안 · 지우기는 [cloud/README.md](cloud/README.md) 에 있습니다.
 
 ```bash
-bash cloud/make_kit.sh                                  # 개발 환경: g9-crm-kit-v0.4.0.tgz 만들기
+bash cloud/make_kit.sh                                  # 개발 환경: g9-crm-kit-v0.4.1.tgz 만들기
 # Cloud Shell (키트 업로드 뒤):
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.4.0.tgz && bash g9-crm-kit/cloud/bootstrap.sh
-# → 끝 줄 "v0.4.0 crm-ok mq-ok" · 버킷 이름 · 관리 화면 터널 명령 · 빠진 자격 증명
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.4.1.tgz && AAA_NORM_BUCKET=g9-g9auto-data bash g9-crm-kit/cloud/bootstrap.sh
+# → 끝 줄 "v0.4.1 crm-ok mq-ok" · 버킷 이름 · 문의·검색(AAA 시험 대역) · 관리 화면 터널 명령 · 빠진 자격 증명
 ```
 
 - **만드는 것:** 전용 서비스 계정 2개 · CRM 전용 버킷 `g9-crm-data-<프로젝트>`(권한은 CRM 서비스 계정 · 승인자 · 프로젝트 소유자만, 소프트 삭제 끔) · Cloud NAT · 방화벽(IAP SSH · 서브넷 안 AMQPS 허용 800, 그 밖 전부 차단 900) · VM 2대(외부 IP 없음). MQ 는 RabbitMQ TLS 5671 · vhost `/vector` · `/crm`, CRM 은 PostgreSQL 16 + pgvector · Node 22 · systemd 서비스(`g9-crm-admin` · `g9-crm-sync` · `g9-crm-wa-webhook` · `g9-crm-wa-worker`).
-- **CRM 화면:** `cloud/apps_script/` 의 `Code.gs` · `Index.html` · `appsscript.json` 을 script.google.com 에 붙여넣고 `BUCKET` 을 바꾼 뒤 웹 앱(실행 사용자 나 · 액세스 나만)으로 배포 → `…/exec` 주소. 발송 승인 · 메시지 로그 · 요약 탭.
-- **버킷 다리:** `crm cloud-sync` 가 30초마다 화면의 요청(`requests/<id>.json`)을 관리 화면과 같은 경로로 처리하고(번호를 DB 에 먼저 잡아 한 번만 적용) 상태 파일(`state/summary.json` · `messages.json` · `approvals.json`, 가린 사본만)을 올립니다. 발송은 꺼진 채(`WA_SEND_ENABLED=false`)입니다.
+- **CRM 화면:** `cloud/apps_script/` 의 `Code.gs` · `Index.html` · `appsscript.json` 을 script.google.com 에 붙여넣고 `BUCKET` 을 바꾼 뒤 웹 앱(실행 사용자 나 · 액세스 나만)으로 배포 → `…/exec` 주소. 문의·검색(첫 탭) · 발송 승인 · 메시지 로그 · 요약 탭.
+- **문의·검색 (v0.4.1, PRD §3 D17):** 문의마다 **입력 값**(CRM 이 읽은 조건)과 **AAA 반환 값**(검색 대역 · 기준 · 4.1 단계 · 결과 표 · CRM 판단 · 제시 가격), 그리고 화면에서 문의를 넣어 보는 **문의 시험**(`INQUIRY_TEST` → `state/tests/<id>.json`, 발송 · 저장 없음). AAA 의 MQ 검색이 생기기 전까지는 `AAA_NORM_BUCKET`(→ VM `CRM_AAA_NORM_BUCKET`)을 주면 AAA 버킷 `norm/` 일자 파일로 시험 대역 검색(시험 콘솔과 같은 코드, "시험 대역 T(문장 임베딩 아님)"), 주지 않으면 "AAA 연결 전 — 반환 값 없음" 과 보낼 X2 요청만. VM 서비스 계정은 IAM 조건으로 `norm/` 읽기 · 목록만 받습니다.
+- **버킷 다리:** `crm cloud-sync` 가 30초마다 화면의 요청(`requests/<id>.json`)을 관리 화면과 같은 경로로 처리하고(번호를 DB 에 먼저 잡아 한 번만 적용) 상태 파일(`state/summary.json` · `messages.json` · `approvals.json` · `inquiries.json`, 가린 사본만)을 올립니다. 발송은 꺼진 채(`WA_SEND_ENABLED=false`)입니다.
 - **VM 명령:** `sudo g9crm status | log | cred set anthropic | cred set wa | sync | version`, `sudo g9mq status`. 관리 화면은 VM 안 127.0.0.1:8765 — gcloud 가 깔린 PC 에서 `gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 8765:127.0.0.1:8765` 뒤 `http://localhost:8765`(Cloud Shell 웹 미리보기로는 열리지 않음).
 
 ## CLI
@@ -385,7 +386,7 @@ node packages/agent/dist/cli.js --pglite ./crm-db messages export-for-labeling -
 node packages/agent/dist/cli.js --pglite ./crm-db messages import-labels --file ./private/labels.jsonl --source claude-session
 node packages/agent/dist/cli.js --pglite ./crm-db messages train --apply
 node packages/agent/dist/cli.js eval-search --data ./aaa-norm --set ./private/eval-set.jsonl  # 검색 품질 보고 (DB 없음)
-node packages/agent/dist/cli.js cloud-sync --bucket g9-crm-data-g9auto [--interval 30] [--once]   # 버킷 다리 (CRM VM, CRM_BUCKET · CRM_CLOUD_APPROVERS)
+node packages/agent/dist/cli.js cloud-sync --bucket g9-crm-data-g9auto [--interval 30] [--once]   # 버킷 다리 (CRM VM, CRM_BUCKET · CRM_CLOUD_APPROVERS · CRM_AAA_NORM_BUCKET)
 node packages/agent/dist/cli.js version                                          # 키트 버전 (cloud/VERSION 과 같음)
 ```
 

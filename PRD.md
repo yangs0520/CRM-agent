@@ -2,13 +2,13 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 | PRD v1.11 (v1.10 + 클라우드 설치 요청 — GCP VM 인스턴스(CRM VM · MQ VM) · Apps Script CRM 화면(§3 D16)) |
+| 문서 | PRD v1.12 (v1.11 + Apps Script 화면의 문의 입력 값 · AAA 반환 값 확인 창 요청 — 문의·검색 탭 · 문의 시험 · AAA norm/ 시험 대역(§3 D17)) |
 | 작성일 | 2026-10-11 |
 | 대상 | 고객 · CRM-agent (`yangs0520/CRM-agent`) · AUTO AUCTION ANALYSIS (G9AUTO 수집기·인코더, 중고차 벡터북 v6) |
 | 기준 규격 | 중고차 벡터북 v6.0.0 (2026-10-04) — `used_car_vector_codebook_v6.json` (layout_sha256 `7de872234ea9b830…`), `VECTORBOOK_v6.md` |
 | AUTO AUCTION ANALYSIS 현재 버전 | **코드북 6.0.0 · 인코더 enc-2.1.0** (2026-10-10 사용자 공유, §3 D7) — 첫 벡터 릴리스 `vr-6.0.0-e1` 의 기준 |
 | 등급 | 내부 매입 검토용 — 외부 공유 금지 (VECTORBOOK v6 등급 승계) |
-| 확정 | Q1~Q17 결정으로 v1.0 확정(§3 D3·D4). v1.1 은 연동 스택 결정(§3 D5)과 검토 2건(§3 R6·R7), v1.2 는 Q18~Q20 결정(§3 D6)과 TypeScript 즉시 전환(§14.2 · §14.6), v1.3 은 AUTO AUCTION ANALYSIS 현재 버전(§3 D7), v1.4 는 인코더 사실 확인 결과(Q22)·Q21 결정·문의 파서 보완(§3 D8), v1.5 는 Q23 결정과 그 구현(§3 D9). v1.6 은 시험 콘솔(§3 D10), v1.7 은 Q24 결정과 그 구현(§3 D11), v1.8 은 WhatsApp 사용자 결정과 수신 구현(§3 D12), 요청 2~5 의 검토와 구현(§3 D13), v1.9 는 사용자 정의 2건(AUTO AUCTION ANALYSIS 정규화 분류 · CRM 역할)과 요청 1~4 — 탐색 모드 · 처리 4.1 · 참조 키 4.2 · 외판·골격 판정 키 · 묶음 고객 출력(§3 D14), v1.10 은 Q31 · Q32 · Q34 결정과 그 구현(§3 D15), v1.11 은 클라우드 설치 요청(VM 인스턴스 · Apps Script URL)과 그 구현 — 설치 키트 · 버킷 다리 · CRM 화면(§3 D16). 열린 확인 사항 Q25~Q30 · Q33 · Q35~Q42 · Q44~Q54(§12) |
+| 확정 | Q1~Q17 결정으로 v1.0 확정(§3 D3·D4). v1.1 은 연동 스택 결정(§3 D5)과 검토 2건(§3 R6·R7), v1.2 는 Q18~Q20 결정(§3 D6)과 TypeScript 즉시 전환(§14.2 · §14.6), v1.3 은 AUTO AUCTION ANALYSIS 현재 버전(§3 D7), v1.4 는 인코더 사실 확인 결과(Q22)·Q21 결정·문의 파서 보완(§3 D8), v1.5 는 Q23 결정과 그 구현(§3 D9). v1.6 은 시험 콘솔(§3 D10), v1.7 은 Q24 결정과 그 구현(§3 D11), v1.8 은 WhatsApp 사용자 결정과 수신 구현(§3 D12), 요청 2~5 의 검토와 구현(§3 D13), v1.9 는 사용자 정의 2건(AUTO AUCTION ANALYSIS 정규화 분류 · CRM 역할)과 요청 1~4 — 탐색 모드 · 처리 4.1 · 참조 키 4.2 · 외판·골격 판정 키 · 묶음 고객 출력(§3 D14), v1.10 은 Q31 · Q32 · Q34 결정과 그 구현(§3 D15), v1.11 은 클라우드 설치 요청(VM 인스턴스 · Apps Script URL)과 그 구현 — 설치 키트 · 버킷 다리 · CRM 화면(§3 D16), v1.12 는 문의 입력 값 · AAA 반환 값 확인 창 요청과 그 구현 — 문의·검색 탭 · 문의 시험 · AAA norm/ 시험 대역(§3 D17). 열린 확인 사항 Q25~Q30 · Q33 · Q35~Q42 · Q44~Q58(§12) |
 
 **변경 이력**
 
@@ -33,6 +33,7 @@
 | v1.9.1 | §3 D14 검토 결함 수정(실데이터 점검 · 적대적 검토): 골격 사고를 빼 달라는 문구("골격 사고 있는 차 제외", "no frame-damaged cars")는 `frame_clean`, 판수와 함께 말한 차대·골격 사고 없음("골격 무사고 도장 2판")은 `paint_max {n, frame_clean: true}`(두 키 모두 통과). 차종·세대: 표가 모르는 세대 문자열은 세대 미상처럼 연식으로(±1 안 = 미확인) 정하고 그때는 AAA `checks.generation` 통과가 결정, 괄호 속 코드 · 서수로 세대를 읽음, 모델 이름이기도 한 코드("7시리즈 G70")는 차종 옆에서만 읽고 그 모델(제네시스 G70)은 빼며, 다른 제조사 옆 코드 단독("마쯔다 MX5")은 읽지 않고, 하위 차종의 세대가 상위 차종을 좁히며("렉스턴 Q200"), 표가 풀지 못하는 세대 낱말("1세대 카니발", "카니발 KA5")은 `generations_unresolved` → MODEL_UNRESOLVED. 아무거나: 그룹 선호만 있는 고객은 "고객 그룹 선호 기반(선호 벡터 없음)"(`anything_basis: "group"`, AAA 무작위 후보를 그룹 선호로 정렬), 차급 없는 "디젤 아무거나" · "국산 아무거나"는 `anything` 모드에서 연료 · 티어로 후보를 좁힘(`exclude_codes`, CRM 재확인). 그룹 선호는 가장 구체적인 단계(클러스터 > 하위군 > 차종·세대 > 차종)의 가중치. 차급 모드: 함께 말한 연료 · 변속은 부드러운 C(제약 아님, "선호 C 불일치" 표시), 순서는 s_C 수준 안에서만 노드 돌리기, "국산경차" · "중고경차"도 경차, "수입 승합 · 화물 · 경차 · 쿠페"도 수입. 고객 문구: 같은 이름의 하위군은 한 줄, 영어 머리글이 겹치면 페이스리프트 표시, X4 하위군 이름은 본문에 찍힐 때만. 계약: X3 `c_profile` = C 6칸 + `body_config`(코드만, 그 밖 칸은 버림), `noted.type` = 코드북 수리 유형, 시험 대역은 하위군 인승을 채우고 `unknown_symbol` 을 상한 없음으로 읽음 |
 | v1.10 | §3 D15 — Q31 · Q32 · Q34 사용자 결정(원문 그대로 기록)과 구현. **Q31:** 골격 사고 = 2랭크(쿼터패널 · 루프 · 사이드실) 교환 또는 A · B · C 랭크의 판금·용접 · 교환 — 2랭크의 도장 · 판금은 골격 사고가 아님(자동차관리법 기준). `AccidentJudgment.frame_es` → `frame`(새 뜻), `frame_paint` 삭제, 위치마다 분류 집합 `judged[].classes`, 설정 `accident_frame_counts_paint` · X2 `frame_counts_paint` 삭제(예전 키는 읽을 때 버림), KOLON 목록 무사고 = 골격 사고 없음. **Q32:** 도장 n판 = 외판(P01 · P02 · P03 · P04 · P06 · P07 · P08, 13곳 — P05 제외)의 도장 · 판금·용접 위치 수, 표기 "외판 n판 도장" — `outer_min` · `outer_max`, `paint_max` 가 이 값을 읽음, 교환만은 세지 않음, 도장 이력 없음 = 외판 0판 도장(무사고 술어 아님), 완전무사고 → `no_judgment`, 외판 n판 = 정확한 키, "외판 교환 n판"은 키가 아님(승인자 표시). **Q34:** 차량 식별키 = VIS(VIN 10~17자리) — X3 `vis`, `Vehicle.vis`, X4 `items[].vis`, 마이그레이션 `005_vis`(`crm_lots.vis` · 재고번호 `stock_no`), 승인 카드 · 시험 화면 VIS 열, 고객 문구는 자사 재고(낙찰 · 매입)만 "재고번호 {VIS}", `lot_key` 는 내부 출품 참조, 내부 가격 그대로. 실제 회차 다시 셈(목록 표시만). FR-2.21 · FR-5.6 · FR-6.16 갱신, FR-6.17 신설, §8.3 · §8.4 · §10 · §14.2, 계약 `docs/AAA_SEARCH_CONTRACT.md` 1.1, 수용 기준 AC-48 · AC-49, Q31 · Q32 · Q34 결정, 새 확인 사항 Q39~Q42 |
 | v1.11 | §3 D16 — 사용자 요청(원문 그대로 기록) "1. GCP 상에 VM 인스턴스 생성 2. APP script URL 생성 요청"과 답 2개(VM = CRM VM + MQ VM 둘 다, Apps Script = CRM 화면). 이 세션은 GCP 자격 증명이 없어 **사용자가 실행하는 설치 키트** `g9-crm-kit-v0.4.0.tgz` 로 전달: `cloud/bootstrap.sh`(Cloud Shell — 전용 서비스 계정 2 · CRM 전용 버킷 · Cloud NAT · 방화벽 · VM `g9-crm` · `g9-mq`, 외부 IP 없음, IAP SSH), `setup_mq_vm.sh`(RabbitMQ TLS 5671 만 · 자체 CA · vhost `/vector` · `/crm` · 최소 권한 계정 `crm` · `aaa` · 공용 토폴로지, `g9mq`), `setup_crm_vm.sh`(PostgreSQL 16 + pgvector · Node 22 SHA-256 확인 · systemd 4개 · `g9crm`), MQ 접속 정보는 VM 끼리 파이프로. 버킷 다리 `crm cloud-sync`(`src/cloud/gcs.ts` · `bridge.ts` — 요청 처리 → 상태 파일 3개, 가린 사본만), Apps Script CRM 화면(`cloud/apps_script/` — 발송 승인 · 메시지 로그 · 요약, 웹 앱 URL 은 사용자가 배포), 선택 웹훅(`WEBHOOK_HOST` — caddy · `/webhooks/whatsapp`). 패키지 0.4.0, `crm version`. 운영 안내 `cloud/README.md`. FR-6.18 · FR-6.19, §10 · §14.1 · §14.4, 수용 기준 AC-50~AC-53, 새 확인 사항 Q44~Q54. 검토 반영(같은 판): 버킷 정책을 CRM 서비스 계정 · 승인자 · 프로젝트 소유자로 좁히고(편집자 · 뷰어 편의 권한 제거) 소프트 삭제 끔, 방화벽 차단 규칙 `g9-deny-ingress`(웹훅 외부 IP 에 SSH 가 열리지 않게), MQ 토폴로지 적재를 rabbitmq 계정이 읽을 수 있는 사본으로, 요청 잡기 표 `crm_cloud_requests`(마이그레이션 006 — 동시 실행 · 결과 재전송 때 한 번만 적용), 구분 기호가 여럿인 전화번호 가림, 메모 200자, 화면의 분류 체크 · 고객 메시지만 분류 · 읽기 실패 때 보던 것 유지, 관리 화면은 PC 의 IAP 터널로만(웹 미리보기 안 됨) |
+| v1.12 | §3 D17 — 사용자 요청(원문 그대로 기록) "APP script 배포 완료>고객 인쿼리 입력 값 확인 창이 없음&&AAA 반환 값 확인 창도 없음". Apps Script 첫 탭 **문의·검색**: 최근 14일 문의(300건) + 문의 시험 20건, 문의마다 **입력 값**(시험 콘솔 읽은 조건 문구) · **AAA 반환 값**(대역 `mq` 저장된 검색 · `aaa-norm` 시험 대역 · `none` 연결 전, 기준 · 4.1 단계 · 결과 표 · CRM 판단 · 제시 가격). 새 요청 `INQUIRY_TEST`(→ `state/tests/<id>.json`, 20건, 요청 파일은 답 뒤 지움), 새 상태 파일 `state/inquiries.json`, 요약 `inquiries_today` · `tests`. AAA 연결 전 대역: `CRM_AAA_NORM_BUCKET` 이면 AAA 버킷 `norm/` 일자 파일로 시험 콘솔과 같은 세계 · 시험 실행(`src/cloud/aaa-norm.ts` · `inquiries.ts`, PGlite 없이 메모리, "시험 대역 T(문장 임베딩 아님)"). 설치 `AAA_NORM_BUCKET` — IAM 조건으로 `norm/` 읽기 · 목록만, 균일 액세스가 아니면 멈춤. `Code.gs` `crm-0.4.1`(`getTest`), 키트 0.4.1. FR-6.20 · FR-6.21, §10, 수용 기준 AC-54~AC-56, 새 확인 사항 Q55~Q58 |
 
 ## 1. 요약과 프로세스 정의
 
@@ -1369,6 +1370,63 @@ MQ 권한(configure / write / read).
 | Q53 | 웹훅 도메인 | 꺼짐 — 사용자가 도메인을 정하면 `WEBHOOK_HOST` 로 켬 |
 | Q54 | 수집기 VM 의 기본 Compute 서비스 계정(프로젝트 편집자) | 이 키트는 바꾸지 않음. CRM 버킷에서는 편집자 권한을 뺐지만, 편집자는 프로젝트의 다른 자원(VM 메타데이터 · 서비스 계정 사용 등)을 바꿀 수 있음 — 수집기 VM 의 범위가 `devstorage.read_write` 라 그 VM 의 토큰으로는 저장소 API 만 부를 수 있음 |
 
+### D17. 문의 입력 값 · AAA 반환 값 확인 창 — Apps Script 문의·검색 탭 (사용자 요청, v1.12)
+
+**사용자 원문 (2026-10-11, 그대로).**
+
+```text
+APP script 배포 완료>고객 인쿼리 입력 값 확인 창이 없음&&AAA 반환 값 확인 창도 없음
+```
+
+**읽은 뜻.** v1.11 의 Apps Script 화면(§3 D16)을 배포했지만 ① 고객 문의를 CRM 이 어떻게 읽었는지(입력 값) 볼 곳이 없고 ② AUTO AUCTION ANALYSIS 가 무엇을 돌려줬는지(반환 값) 볼 곳도 없다. 지금 CRM 에는 AAA 와의 실제 연결(X2 · X3 MQ 클라이언트, AAA 쪽 소비자)이 없어서, 문의가 있어도 검색 결과가 생기지 않는다.
+
+**결정한 설계 (기본값).**
+
+| 영역 | 결정 |
+| --- | --- |
+| 화면 | Apps Script 첫 탭 **문의·검색**(기본으로 열림): ⓐ **문의 시험** — 입력란(2,000자) · AAA 날짜(선택) · [검색] → 요청 `INQUIRY_TEST` → "VM 처리 대기"(5초마다) → 결과 ⓑ **목록** — 최근 14일 실제 문의(최대 300건) + 문의 시험 최근 20건, 최신순(한국 시각 · 출처 · 이름 + 끝 4자리 · 가린 문의 첫 줄 · 검색 방식 · 검색/추천 대수). 누르면 **입력 값**(해석한 조건 키/값 표)과 **AAA 반환 값**(검색 대역 · AAA 날짜 · 릴리스 · 코드북 · 검색 점수 기준 · 4.1 탐색 단계 · X2 필터 · 결과, 표: 순위 · 차종·세대 › 하위군 · 차량(9종) · 점수/기준 · 확인 · CRM 판단 · 제시 가격(+ 내부 가격)) |
+| 입력 값 | 저장된 문의(`crm_inquiries`, 시험은 규칙 해석기)를 시험 콘솔의 '읽은 조건' 카드와 같은 문구로: `modeText` · `scopeText` · `keysText` · `conditionsText`(그 안의 색상 · 옵션 · 인승 · 사고 — `conditionParts` 로 나눔, 사고는 `accidentKeyKo`) · 연식 · 예산 · 주행 · 연료/차체/변속 · 확인 안 된 이름(`models_unresolved` · `generations_unresolved`) · CRM 이 확인할 수 없는 조건(`uncheckedTerms`) · 언어. 새 문구는 만들지 않음 |
+| AAA 반환 값 — 검색 대역 | 문의마다 가장 최근 검색: **`mq`** = 저장된 검색(`crm_searches` — 실제 X2 → X3 경로, 승인 카드의 출처) · **`aaa-norm`** = AAA 버킷 `norm/` 일자 파일로 VM 이 돌린 시험 실행 · **`none`** = 연결 전(해석과 보낼 X2 요청만, "AAA 연결 전 — 반환 값 없음"). 저장된 검색이 있으면 그것이 우선 |
+| `aaa-norm` 대역 | `CRM_AAA_NORM_BUCKET`(설치 `AAA_NORM_BUCKET`, 예 `g9-g9auto-data`)이 있을 때만. `norm/dashboard_` 목록 → 가장 최근 날짜(시험은 고른 날짜) → `dashboard_<D>.json` + 대시보드 코드북 버전의 `lot_norm` · `nodes` 한 쌍만(시험 콘솔의 짝 규칙 `pickVectorFiles`, 허용 이름만) → 시험 콘솔과 같은 세계(`buildAaaDay` — `ext_lot_id` · 노드 키 · `vin10` 버림, `buildTrialWorld`) → 규칙 해석 · 개인정보 가림 · 차종 범위 · 기준 · 제시 가격 · **시험 실행**(발송 계획 · outbox · 저장된 검색 없음, CRM 표 쓰기 없음). 세계는 날짜 + 객체 세대(generation)로 메모리에 두고(2개까지) AAA 가 다시 올리면 새로 만듦. 목록은 5분 재사용(시험은 늘 새로) |
+| 시험 대역 표시 | 결과마다 "시험 대역 T(문장 임베딩 아님) — AAA <날짜> 정규화 파일로 VM 이 만든 검색 · T(문장) 블록은 시험용 해시 — arctic-embed 아님 · 벡터: … · 실제 AAA 검색(X2 → X3) 아님, 발송하지 않음" |
+| 실제 문의의 시험 실행 | 저장된 검색이 없는 실제 문의도 가장 최근 날짜로 한 번 검색해 보여 줌(문의 · 날짜 세대 · 설정이 같으면 다시 하지 않음, 한 번 동기화에 20건까지, 남은 것은 "검색 대기"). 고객 선호 · 그룹 선호 · 다른 고객은 쓰지 않음(그 문의 고객만, 프로필 없이) |
+| 요청 `INQUIRY_TEST` | `{text(앞뒤 공백 뺀 1~2,000자 — 한글 한 자 = 1), date?(YYYY-MM-DD, 실제 날짜)}` + 다른 종류와 같은 검사(승인자 목록 · 번호 규칙 · 16 KiB · 잡기 표로 한 번만). 결과는 `state/tests/<요청 번호>.json`(형식 1)에 먼저 쓰고 `.done` 의 `result` 가 그 파일을 가리킴. 최근 20건만 남기고 지움. 요청 파일(쓴 그대로의 문의)은 답을 올린 뒤 VM 이 지움. 2분 안에 안 끝나면 "시간 안에 끝나지 않았습니다". 결과 30대까지(실제 문의는 목록에 10대까지) |
+| 상태 파일 | `state/inquiries.json`(형식 1) — 바뀔 때만 올림. 요약에 `inquiries_today`(한국 시각 오늘 저장된 문의) · `tests` |
+| 운영 의존성 | VM 은 `npm ci --omit=dev` 라 PGlite 가 없음. 시험 콘솔의 `CRMAgent` 는 PGlite 를 쓰지만, 이 대역은 시험 웹 페이지처럼 `target()` 을 메모리에서 직접 부름(고객 한 명 · 빈 프로필) — DB 도, 의존성 이동도 필요 없음 |
+| 설치 권한 | `AAA_NORM_BUCKET` 을 줄 때만 AAA 버킷에 바인딩 하나: `g9-crm-vm` = `roles/storage.objectViewer` + IAM 조건 `resource.name.startsWith("projects/_/buckets/<b>/objects/norm/") \|\| api.getAttribute("storage.googleapis.com/objectListPrefix", "").startsWith("norm/")`(`gcloud storage buckets add-iam-policy-binding --condition-from-file`). 균일한 버킷 수준 액세스가 아니면 아무것도 바꾸지 않고 멈춤. 다른 바인딩은 바꾸거나 지우지 않음. 메타데이터 `g9-crm-aaa-norm-bucket` → `/etc/g9-crm/crm.env` `CRM_AAA_NORM_BUCKET`. 다시 실행할 때 빼면 "연결 전" 으로(권한은 남음 — 빼는 명령은 `cloud/README.md` 14장). `sudo g9crm status` 에 `[AAA 검색]` 줄 |
+| Apps Script | `Code.gs` `GS_VERSION = 'crm-0.4.1'` — `getState` 가 `state/inquiries.json` 도 같은 세대 비교 · 실패 처리로 읽음, `getTest(id)`(번호 검사) 가 `state/tests/<id>.json` 을 읽음, `submitRequest` 가 `INQUIRY_TEST` 를 씀(본문 · 날짜만). 키트 0.4.1 |
+
+**버킷 계약 (형식 1, 더한 것).**
+
+| 파일 | 쓰는 쪽 | 내용 |
+| --- | --- | --- |
+| `state/inquiries.json` | VM | `{schema_version, generated_at, days:14, backend:{kind: aaa-norm \| none, bucket, dates, latest, error}, inquiries:[{id, at, source(whatsapp \| import \| manual \| test …), customer:{customer_id, name, phone_last4} \| null, text_redacted, input:{mode, scope, keys, makes_models, year, budget, mileage, fuel_body_transmission, seats, colors, options, accident, conditions, unresolved, unchecked, language}, search:{at, backend: aaa-norm \| mq \| none, note, aaa_date, release, codebook, mode, threshold, process[], x2_filters, x2_request, outcome, hits_total, picks, excluded, error, hits:[{rank, group, clusters, details, vis, house, auction_date, score, checks, judgment, decision, picked, offer_price, currency, internal_price, internal_price_basis}]}}]}` |
+| `state/tests/<id>.json` | VM | `{schema_version:1, generated_at, id, inquiry: (위 항목 하나, source test, customer null)}` |
+| `requests/<id>.json` | Apps Script | 종류에 `INQUIRY_TEST` 추가 — `text` · `date?` |
+| `requests/<id>.done.json` | VM | 문의 시험이면 `result: "state/tests/<id>.json"` |
+
+**데이터 경로와 개인정보.**
+
+| 경로 | 가는 것 | 가지 않는 것 |
+| --- | --- | --- |
+| CRM DB → `state/inquiries.json` | 가린 문의(`redactForLabeling`, 그 고객 이름 포함), 이름 · 번호 끝 4자리, 해석한 조건, 검색 결과(승인 카드와 같은 항목: VIS · 차종·세대 › 하위군 · 클러스터 이름 · 9종 · 경매장 · 회차 · 출품번호 · 경매일 · 확인 · 판정 · 제시 가격 · 내부 가격) | 원문, 전체 번호, 출품 키, `ext_lot_id`, AAA 노드 키, VIS 밖의 VIN, 차량번호 |
+| Apps Script → `requests/` (`INQUIRY_TEST`) | 직원이 쓴 문의 그대로 · 날짜 · 계정 | 답을 올린 뒤 VM 이 지움 |
+| AAA 버킷 → CRM VM | `norm/` 의 `dashboard` · `lot_norm` · `nodes`(그 날 한 쌍) — 읽기만, 메모리에만 | 수집기 파일(`출품리스트_*` · `archive/` …) — 권한(IAM 조건)으로도 코드(이름 허용 목록)로도 열지 않음 |
+| 로그 | 동기화 한 줄에 `inquiries=<건수>` 추가, AAA 오류는 오류 종류만 | 문의 · 이름 · 번호 |
+
+**구현.** `packages/agent/src/cloud/aaa-norm.ts`(`AaaNormBackend` — 목록 · 세대 캐시 · 크기 상한 128 MB · gzip 풀기 · 버킷 오류를 한국어로, `runAaaSearch`) · `cloud/inquiries.ts`(`InquiryExporter` — 입력 값 · 세 대역의 반환 값 · 실제 문의 시험 실행 캐시 · `internalPrice`) · `cloud/bridge.ts`(`INQUIRY_TEST` 검사 · 실행 · 결과 파일 · 20건 정리 · 요청 파일 지움, `state/inquiries.json`, 요약 건수) · `cloud/gcs.ts`(`getBytes`) · `trial/hits.ts`(`conditionParts`) · `cli.ts`(`CRM_AAA_NORM_BUCKET` — 버킷 이름 검사, CRM 버킷과 같으면 거절) · `cloud/apps_script/{Code.gs,Index.html}` · `cloud/{bootstrap.sh,setup_crm_vm.sh,g9crm}`.
+
+**검증.** 시험 666건 통과(이번 단계 전 656): `cloud.test.ts` 24(새 6 — 모의 GCS 를 AAA 버킷으로 `test/fixtures/aaa/norm` 하루치: 문의 시험 끝까지(검색 2 · 추천 1 · 제외 1, 제시 39,880,000 · 내부 31,900,000 예측 낙찰가, `.done` 의 `result`, CRM 표 그대로, 버킷 어디에도 전화 · 이메일 · 출품 키 · VIN 없음, AAA 버킷은 `norm/` 의 세 파일만 읽음) · 날짜 · 없는 날짜 · 잘못된 글 · 날짜 · 계정 · 20건 정리 · 답 재전송 때 다시 검색하지 않음 · 대역 none(X2 요청에 T · 고객 번호 없음) · 저장된 검색(mq) 행 · 실제 문의 시험 실행과 캐시(세계 1번, 다시 올리면 다시) · 403 과 시간 초과), `apps-script.test.ts` 26(새 4 — `INQUIRY_TEST` · `getTest`, 실제 내보내기와 같은 필드, 첫 탭 표 · 마크업은 글자 · 390px, 다리를 거친 문의 시험 → 결과 → 목록). bootstrap 은 가짜 gcloud 로 다섯 경우(없음 · 줌 · 균일 액세스 꺼짐 · 버킷 없음 · CRM 버킷과 같음)를 돌리고 shellcheck 통과.
+
+**사용자 확인이 남은 것 (기본값으로 동작, §12).**
+
+| # | 내용 | 기본값 |
+| --- | --- | --- |
+| Q55 | 시험 대역의 점수 · 순위를 무엇으로 볼까 — T 가 시험용 해시라 실제 AAA 검색과 다름 | 화면에 "시험 대역 T(문장 임베딩 아님)" 을 늘 표시, 판단 근거로 쓰지 않음. 임베더 사이드카가 붙으면 같은 대역에 실제 T 를 넣을 수 있음 |
+| Q56 | 저장된 검색이 없는 실제 문의를 VM 이 자동으로 시험 실행할까 | 함(가장 최근 날짜 · 프로필 없이 · 한 번 동기화에 20건). 끄는 설정은 아직 없음 |
+| Q57 | AAA 버킷이 균일한 버킷 수준 액세스가 아니면 | bootstrap 이 멈춤(조건부 권한을 줄 수 없음). 수집기 쪽과 상의해 켜거나, 그 버킷의 `norm/` 을 CRM 버킷으로 복사하는 안 |
+| Q58 | 문의 시험 기록을 남길까 | 결과 파일 최근 20건만(버킷), 요청 파일은 답 뒤 지움. CRM DB 에는 남기지 않음 |
+
 ## 4. 배경과 문제
 
 - **CRM-agent 현재**: 고객 프로파일링(METHOD 1~4)을 위해 자체 54차원 특징 공간(md5 해싱 텍스트 포함)과 샘플 경매 데이터로 동작합니다. 이 공간은 v6 576 공간과 비교할 수 없습니다.
@@ -1517,6 +1575,8 @@ MQ 권한(configure / write / read).
 | FR-6.17 | 차량 식별키 VIS(Q34, v1.10): VIS = VIN 10~17자리 8글자(대문자, I · O · Q 없음, `VIS_RE` · `normalizeVis`), 차량번호가 아니고 VIN 이 없으면 null. X3 `vis` 를 `Vehicle.vis` · `crm_lots.vis` 에 저장하고, 자사 재고(낙찰 `won` · 매입 `purchased`)의 재고번호 `stock_no` = VIS. 승인 카드 내부 표와 시험 화면은 VIS 를 차량 식별키로 보인다(없으면 "—"). 고객 문구와 X4 `items[].vis` 는 자사 재고이고 VIS 를 알 때만 "재고번호 {VIS}" — 경매 전 · 유찰 출품의 VIS 는 보내지 않는다(기본값, Q40). VIS 는 벡터 · X2 · Claude 본문 · 로그 · 문서 청크에 넣지 않고, 고객이 되보낸 재고번호는 나가는 사본에서 지운다. `lot_key` 는 내부 출품 참조로 남는다 | P1 | §3 D15 · D4 |
 | FR-6.18 | 버킷 다리(§3 D16, v1.11): `crm cloud-sync [--bucket B] [--interval SEC] [--once]`(버킷 기본 `CRM_BUCKET`, 30초)가 CRM 전용 버킷과 DB 사이를 잇는다. 한 번에 ① `requests/<id>.json` 을 오래된 것부터 처리 — 번호를 DB(`crm_cloud_requests`)에 먼저 잡아 두 패스가 동시에 돌아도 한 번만 적용하고, 결과 파일을 못 올렸으면 DB 의 결과를 다시 올림. 16 KiB 초과 · 모르는 종류 · 잘못된 번호 · 메모 200자 초과 · `CRM_CLOUD_APPROVERS` 에 없는 계정(대소문자 무시, 접근 통제는 버킷 IAM)은 거절, 승인 · 반려는 관리 화면과 같은 `DispatchApprovals`(동의 확인, outbox 한 트랜잭션), 분류 · 상태는 같은 저장 경로, 결정자 `apps-script:<계정>`, 결과는 `requests/<id>.done.json` 한 번 ② `state/summary.json` · `state/messages.json`(14일 · 2,000건) · `state/approvals.json` 을 내용이 바뀔 때만 올림(요약은 10분마다도). 본문은 가린 사본만, 번호는 끝 4자리만, 원문은 DB 밖으로 나가지 않는다. 로그는 건수만. 승인은 outbox 적재까지이고 `WA_SEND_ENABLED=false` 면 보내지 않는다 | P1 | §3 D16 · FR-6.11 |
 | FR-6.19 | CRM 화면(§3 D16, v1.11): Apps Script 웹 앱(실행 사용자 = 배포 계정, 액세스 = 나만)이 버킷의 상태 파일을 읽어 휴대폰 · PC 에 발송 승인(고객에게 나갈 본문 그대로 + 내부 표 · 메모 · 승인 / 반려) · 메시지 로그(분류 칩 · 최신순 · 가린 본문 · 상태 · 분류 고치기) · 요약을 보이고, 누름은 `requests/<id>.json` 으로만 VM 에 보낸다(네 종류, 계정은 서버가 정함, 덮어쓰지 않음, 메모 200자까지). 결과는 5초마다, 상태는 30초마다 읽고, 한 파일을 읽지 못하면 보던 것을 그대로 둔다. 분류 고치기는 고객 메시지에만, 체크는 내보낸 분류가 바뀔 때마다 다시 만든다. 데이터는 모두 글자로만 넣고(마크업 실행 없음), 외부 스크립트 · 글꼴이 없으며, 머리 · 바닥에 "내부 매입 검토용 — 외부 공유 금지". `?diag` 진단 화면. 관리 화면은 VM 안 루프백 전용 그대로 | P1 | §3 D16 |
+| FR-6.20 | 문의·검색 상태(§3 D17, v1.12): 버킷 다리가 `state/inquiries.json` 을 바뀔 때만 올린다 — 최근 14일 실제 문의(최대 300건) + 문의 시험 20건, 항목마다 가린 문의 · 이름 + 끝 4자리 · 입력 값(시험 콘솔 문구: 검색 방식 · 차종 범위 · 키 · 조건 · 연식 · 예산 · 주행 · 확인 안 된 이름 · 확인할 수 없는 조건) · AAA 반환 값(가장 최근 검색 — `mq` 저장된 검색 우선, 없으면 `CRM_AAA_NORM_BUCKET` 이 있을 때 AAA `norm/` 일자 파일로 시험 실행한 `aaa-norm`("시험 대역 T(문장 임베딩 아님)"), 없으면 `none` 과 보낼 X2 요청). 결과 행은 승인 카드 항목만(출품 키 · `ext_lot_id` · 노드 키 · VIS 밖의 VIN · 차량번호 없음). `INQUIRY_TEST{text 1~2,000자, date?}` 는 다른 요청과 같은 검사 · 한 번만 적용, 발송 · CRM 표 쓰기 없이 검색해 `state/tests/<id>.json`(최근 20건)에 쓰고 `.done` 의 `result` 로 가리키며, 요청 파일은 답 뒤 지운다. AAA 버킷은 `norm/` 의 허용 이름만 읽고(코드북 버전 짝 규칙), 세계는 날짜 + 객체 세대로 메모리에 둔다 | P1 | §3 D17 · FR-6.18 |
+| FR-6.21 | 문의·검색 탭(§3 D17, v1.12): Apps Script 화면의 첫 탭. 문의 시험(입력 2,000자 · 날짜 선택 · [검색] → "VM 처리 대기" → `getTest` 로 결과), 최근 문의 · 시험 목록(최신순), 누르면 입력 값 표와 AAA 반환 값(대역 · 날짜 · 기준 · 4.1 단계 · 표: 순위 · 차종·세대 › 하위군 · 차량 9종 · 점수/기준 · 확인 · CRM 판단 · 제시 가격). 시험 대역이면 그 표시를, 연결 전이면 "AAA 연결 전 — 반환 값 없음" 과 X2 요청을 보인다. 모두 글자로만, 390px 에서 표는 자기 안에서만 가로로 밀림, 어두운 화면, 외부 자원 없음 | P1 | §3 D17 · FR-6.19 |
 
 ## 8. 데이터 계약 (초안)
 
@@ -1852,6 +1912,7 @@ Meta Cloud API 웹훅을 받아 CRM 원장(`crm_messages`)에 넣는 계약입�
 | 고객 출력 · 승인 | 고객 문구 차종·세대 > 하위군 묶음 · 9종 + 제시 가격 · 경매장 · 출품번호 · 경매일 없음, X4 `items` 9종 + 그룹 이름, 승인 카드 내부 표(§3 D14) | FR-6.16 | 없음 |
 | 검색 품질 평가 | 방법론 `docs/search_quality_methodology.md`, `crm eval-search`(지표 · silver 등급 · 기준 훑기 · 짝 일관성, 집계만)(§3 D13) | 요청 2 · FR-6.14 | gold 세트 약 300건 · 고정 스냅샷, 인코더 VM 의 결정성 골든 |
 | 클라우드 설치 (v1.11) | 키트 `g9-crm-kit-v0.4.0.tgz` — `cloud/bootstrap.sh`(Cloud Shell) · `setup_mq_vm.sh` · `setup_crm_vm.sh` · `g9crm` · `g9mq` · systemd 4개 · caddy 틀 · RabbitMQ 정의 · `make_kit.sh`, 버킷 다리 `crm cloud-sync`(`src/cloud/gcs.ts` · `bridge.ts`), Apps Script CRM 화면(`cloud/apps_script/`), 운영 안내 `cloud/README.md`(§3 D16) | FR-3.4 · FR-6.18 · FR-6.19 · §14.4 | 사용자가 Cloud Shell 에서 실행 · 웹 앱 배포, CRM AMQP 클라이언트, Q44~Q54 |
+| 문의·검색 (v1.12) | Apps Script 첫 탭 문의·검색 · 문의 시험 `INQUIRY_TEST`, `state/inquiries.json` · `state/tests/<id>.json`, AAA `norm/` 시험 대역(`src/cloud/aaa-norm.ts` · `inquiries.ts`), 설치 `AAA_NORM_BUCKET`(IAM 조건 `norm/` 읽기만), 키트 0.4.1(§3 D17) | FR-6.20 · FR-6.21 | 실제 X2 · X3(그때 반환 값은 `mq`), 임베더 사이드카(시험 대역의 T), Q55~Q58 |
 
 ## 11. 단계별 일정
 
@@ -1865,7 +1926,7 @@ Meta Cloud API 웹훅을 받아 CRM 원장(`crm_messages`)에 넣는 계약입�
 
 ## 12. 확인이 필요한 것
 
-Q1~Q24 는 모두 결정·확인되었습니다(§3 D3·D4·D6·D8·D9·D11). v1.9 의 열린 질문은 Q25~Q38 입니다. Q30~Q38 은 §3 D14 의 기본값이며, 답이 오기 전까지 기본값으로 동작합니다. v1.10 에서 Q31 · Q32 · Q34 가 결정되었고(§3 D15), 그 구현에서 나온 기본값을 Q39~Q42 으로 올렸습니다. v1.11 의 클라우드 설치(§3 D16)에서 나온 기본값은 Q44~Q54 입니다(Q43 번호는 쓰지 않았습니다).
+Q1~Q24 는 모두 결정·확인되었습니다(§3 D3·D4·D6·D8·D9·D11). v1.9 의 열린 질문은 Q25~Q38 입니다. Q30~Q38 은 §3 D14 의 기본값이며, 답이 오기 전까지 기본값으로 동작합니다. v1.10 에서 Q31 · Q32 · Q34 가 결정되었고(§3 D15), 그 구현에서 나온 기본값을 Q39~Q42 으로 올렸습니다. v1.11 의 클라우드 설치(§3 D16)에서 나온 기본값은 Q44~Q54 입니다(Q43 번호는 쓰지 않았습니다). v1.12 의 문의·검색(§3 D17)에서 나온 기본값은 Q55~Q58 입니다.
 
 | # | 질문 | 내용 | 지금 |
 | --- | --- | --- | --- |
@@ -1899,6 +1960,10 @@ Q1~Q24 는 모두 결정·확인되었습니다(§3 D3·D4·D6·D8·D9·D11). v1
 | Q52 | 같은 기종(Q11) | e2 기종은 CPU 세대를 고를 수 없어 임베더 결과가 비트 단위로 같다는 보장이 약함(AC-1). 지금 CRM VM 에는 임베더가 없음 | 기본값: e2-medium. 임베더 사이드카를 둘 때 수집기 VM 과 같은 고정 CPU 기종으로 다시 정함 |
 | Q53 | WhatsApp 웹훅을 열 도메인 | Meta 콜백은 공개 HTTPS 가 필요. `WEBHOOK_HOST` 를 주면 고정 IP · 443 · caddy 를 붙임 | 기본값: 꺼짐(외부 IP 없음) |
 | Q54 | 수집기 VM 이 쓰는 기본 Compute 서비스 계정의 프로젝트 편집자 역할 | CRM 버킷에서는 편집자 · 뷰어 권한을 뺐음(§3 D16 15). 그래도 편집자는 VM 메타데이터 · 서비스 계정 사용처럼 프로젝트의 다른 자원을 바꿀 수 있음. 지금은 그 VM 의 접근 범위가 저장소만이라 토큰으로 Compute API 를 부를 수 없음 | 기본값: 바꾸지 않음(AUTO AUCTION ANALYSIS 를 건드리지 않음). 그쪽을 손볼 때 전용 서비스 계정으로 바꾸기를 권함 |
+| Q55 | 시험 대역(`aaa-norm`)의 점수 · 순위를 무엇으로 볼까 | T 블록이 시험용 해시(문장 임베딩 아님)라 점수 · 순위 · 기준 통과가 실제 AAA 검색과 다름. V · C · O · N · S 는 `lot_norm` 이 있으면 v6 실제 값 | 기본값: 화면에 "시험 대역 T(문장 임베딩 아님)" 을 늘 표시하고 판단 근거로 쓰지 않음. 임베더 사이드카가 붙으면 같은 대역에 실제 T 를 넣는 안 |
+| Q56 | 저장된 검색이 없는 실제 문의를 VM 이 자동으로 시험 실행할까 | 요청은 "AAA 반환 값 확인 창" — 연결 전에도 실제 문의의 결과를 보이려고 가장 최근 날짜로 한 번 검색(문의 고객만 · 프로필 없이 · 동기화 한 번에 20건, 같은 날짜 · 같은 문의는 다시 하지 않음) | 기본값: 함. 끄는 설정은 아직 없음(`AAA_NORM_BUCKET` 없이 설치하면 꺼짐) |
+| Q57 | AAA 버킷이 균일한 버킷 수준 액세스가 아니면 | Cloud Storage 의 IAM 조건은 균일 액세스 버킷에서만 동작 — 조건 없이 주면 버킷 전체(수집기 파일 포함)를 읽게 됨 | 기본값: bootstrap 이 아무것도 바꾸지 않고 멈춤. 수집기 쪽과 상의해 켜거나, AAA 가 `norm/` 을 CRM 버킷으로 복사하는 안 |
+| Q58 | 문의 시험 기록을 어디까지 남길까 | 결과 파일은 버킷에 최근 20건(가린 문의만), 요청 파일(쓴 그대로)은 답 뒤 VM 이 지움, CRM DB 에는 남기지 않음 | 기본값: 그대로. 감사 기록이 필요하면 `crm_cloud_requests` 처럼 번호 · 계정 · 시각만 남기는 안 |
 
 남은 일은 인코더 · 수집기 쪽 작업과 사용자 · Meta 쪽 준비에 달려 있습니다.
 
@@ -1974,6 +2039,9 @@ Q1~Q24 는 모두 결정·확인되었습니다(§3 D3·D4·D6·D8·D9·D11). v1
 | AC-51 | MQ VM(§3 D16): 5671 TLS(1.2 · 1.3)만 열리고 5672 는 닫히며 관리 · epmd · Erlang 분산 포트는 루프백에만 있다. 서버 인증서는 CA 로 `g9-mq` · 영역 이름에 대해 확인되고 틀린 이름 · CA 없음 · TLS 1.1 은 실패한다. `guest` 가 없고, `crm` 은 `aaa.*` 를 읽거나 선언할 수 없으며 `dlx.vector` · `vector.control` · 기본 교환기에 쓸 수 없고, `aaa` 는 `crm.*` 를 읽거나 `/crm` 을 열 수 없다. 다시 실행해도 비밀번호 · 인증서가 그대로이고 내부 IP 가 바뀌면 서버 인증서만 다시 발급된다 |
 | AC-52 | 버킷 다리(FR-6.18): 상태 파일에 전체 번호 · 이메일 · 원문이 없고 그 고객의 이름은 본문에서 가려진다. 승인 · 반려 · 분류 · 상태 요청이 관리 화면과 같은 결과(outbox 한 줄, `apps-script:<계정>`)를 내고, 모르는 계정 · 종류 · 잘못된 번호 · 16 KiB 초과 · 형식 버전 · 모르는 분류 · 동의 철회 · 이미 결정은 `ok:false` 이며, 번호마다 한 번만 답하고, 두 패스가 동시에 돌아도 · 결과 파일 올리기가 실패해도 한 번만 적용한다. `010 - 1234 - 5678` · `(02) 1234-5678` 처럼 구분 기호가 여럿인 번호도 가린다. 200자 넘는 메모는 거절한다. 바뀌지 않은 상태 파일은 (재시작 뒤에도) 다시 올리지 않는다. 메타데이터 토큰은 만료 60초 전까지 재사용된다. 실제 PostgreSQL 16 에서 마이그레이션이 한 번 적용되고 두 번째는 아무것도 하지 않는다 |
 | AC-53 | CRM 화면(FR-6.19): Code.gs 가 쓴 요청을 VM 의 `checkRequest` 가 받아들이고, 다른 계정 · 네 종류 밖 · 모르는 분류는 거절한다. 화면이 보낸 `actor` · `id` 는 무시된다. 390px 화면에서 세 탭이 가로 스크롤 없이 그려지고 콘솔 오류가 없으며, 이름 · 본문의 마크업은 글자로만 보인다. 승인을 누르면 요청이 생기고 "VM 처리 대기" 뒤 결과가 카드에 나온다. 버킷 이름이 틀리면 "아직 안 올림"이 아니라 오류로 보인다 |
+| AC-54 | 문의 시험(FR-6.20): 합성 AAA 하루치(`test/fixtures/aaa/norm`)를 모의 AAA 버킷으로 두고 "쏘렌토 디젤 2020년식 이상 예산 4000만원 …" 을 보내면 `.done` 이 `state/tests/<id>.json` 을 가리키고, 결과는 시험 대역 표시 · 검색 2 · 추천 1 · 제외 1 · 제시 가격 39,880,000 · 내부 31,900,000(예측 낙찰가)이며, CRM 표(고객 · 문의 · 검색 · 발송 · outbox · lot)는 그대로다. 버킷 어디에도 전화 · 이메일 · 출품 키 · VIN 이 없고, AAA 버킷에서는 `norm/` 의 세 파일만 읽는다. 빈 글 · 2,001자 · 없는 날짜 · 잘못된 날짜 · 승인자 아님은 거절, 20건을 넘으면 오래된 결과 파일이 지워진다 |
+| AC-55 | 문의·검색 상태(FR-6.20): `state/inquiries.json` 에 실제 문의는 가린 본문 · 이름 · 끝 4자리 · 입력 값 · 반환 값(저장된 검색이면 `mq` 의 승인 카드 행, 없으면 시험 대역 또는 `none` 의 X2 요청 — T 데이터 · 고객 번호 없음)이 있고, 같은 날짜 · 같은 문의는 다시 검색하지 않으며(세계 1번), AAA 가 파일을 다시 올리면 새로 만든다. 버킷을 읽지 못하면 시험은 이유(HTTP 403 과 할 일)를 받고, 목록은 `backend.error` 와 `none` 으로 계속된다 |
+| AC-56 | 문의·검색 탭(FR-6.21): 다리가 내보낸 실제 파일로 첫 탭에 목록 · 입력 값 · 반환 값 표가 그려지고, [검색] → "VM 처리 대기" → VM 한 번 → 결과 표(추천 행 · 제시 가격 · 내부 가격)가 나오며, 새로고침 뒤 목록에 시험이 들어간다. 이름 · 문의의 마크업은 글자로만 보이고 스크립트가 돌지 않으며, 390px 에서 가로 스크롤이 없고 콘솔 오류가 없다 |
 | AC-19 (P3) | 한국어·영어가 아닌 문의는 영어로 번역된 뒤 임베딩되고, 원문·번역문이 CRM 원장에 함께 남으며, X2 청크 머리말에 `lang_src`·`translated` 가 적힌다. 번역 경로의 정확도 기준은 P3 에서 정한다 |
 
 ## 14. 기술 스택

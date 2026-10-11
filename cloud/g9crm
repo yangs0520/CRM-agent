@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # G9 CRM 명령 (g9-crm 가상 머신 안에서): sudo g9crm <명령>
-#   status                     서비스 · 버킷 · 승인자 · 자격 증명 · 마지막 동기화
+#   status                     서비스 · 버킷 · 승인자 · AAA 검색 · 자격 증명 · 마지막 동기화
 #   log [admin|sync|wa-webhook|wa-worker]   로그 실시간 보기 (Ctrl+C로 끝, 없으면 전부)
 #   restart                    켜져 있는 서비스 다시 시작
 #   cred status                자격 증명 있음/없음 (값은 표시하지 않음)
@@ -74,6 +74,9 @@ case "${1:-}" in
     done
     echo; echo "[버킷] $(sed -n 's/^CRM_BUCKET=//p' "$ETC_DIR/crm.env" 2>/dev/null)"
     echo "[승인자] $(sed -n 's/^CRM_CLOUD_APPROVERS=//p' "$ETC_DIR/crm.env" 2>/dev/null | tr ',' ' ')"
+    AAA="$(sed -n 's/^CRM_AAA_NORM_BUCKET=//p' "$ETC_DIR/crm.env" 2>/dev/null)"
+    if [ -n "$AAA" ]; then echo "[AAA 검색] 시험 대역 — gs://$AAA/norm/ 읽기 (문장 임베딩 아님 · 발송 없음)"
+    else echo "[AAA 검색] 연결 전 — 문의 해석과 보낼 X2 요청만 (켜기: Cloud Shell 에서 AAA_NORM_BUCKET=<버킷> 을 붙여 bootstrap)"; fi
     echo "[발송] WA_SEND_ENABLED=$(sed -n 's/^WA_SEND_ENABLED=//p' "$ETC_DIR/crm.env" 2>/dev/null) (false = 아무것도 보내지 않음)"
     echo; echo "[자격 증명]"; cred_status | sed 's/^/  /'
     echo; echo "[마지막 동기화] $(journalctl -u g9-crm-sync -n 1 -o cat --no-pager 2>/dev/null || true)"

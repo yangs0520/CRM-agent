@@ -1,4 +1,4 @@
-# G9 CRM 클라우드 — 설치 · 운영 안내 (키트 v0.4.0)
+# G9 CRM 클라우드 — 설치 · 운영 안내 (키트 v0.4.1)
 
 내부 매입 검토용 — 외부 공유 금지.
 
@@ -10,6 +10,17 @@
 | --- | --- |
 | ① VM 인스턴스 | `bootstrap.sh` 한 번으로 서비스 계정 2개 · 버킷 · Cloud NAT · 방화벽 · VM 2대(`g9-crm` · `g9-mq`)를 만들고 설치까지 합니다 |
 | ② Apps Script URL | `cloud/apps_script/` 의 파일 3개를 script.google.com 에 붙여넣고 웹 앱으로 배포 → `…/exec` 주소 |
+
+### v0.4.1 — 문의·검색 탭 (2026-10-11 요청)
+
+요청(그대로): "APP script 배포 완료>고객 인쿼리 입력 값 확인 창이 없음&&AAA 반환 값 확인 창도 없음". 근거와 결정: `PRD.md` §3 D17.
+
+| 반영 | 내용 |
+| --- | --- |
+| 고객 인쿼리 입력 값 확인 창 | Apps Script 화면 첫 탭 **문의·검색**: 최근 14일 문의(최대 300건)와 문의 시험 20건. 누르면 **입력 값** — CRM 이 읽은 조건(검색 방식 · 차종 범위 · 차종·세대 키 · 연식 · 예산 · 주행 · 연료 · 승차인원 · 색상 · 옵션 · 사고 · 확인 안 된 이름 · CRM 이 확인할 수 없는 조건) |
+| AAA 반환 값 확인 창 | 같은 곳의 **AAA 반환 값** — 검색 대역 · AAA 날짜 · 검색 점수 기준 · 4.1 탐색 단계 · 표(순위 · 차종·세대 › 하위군 · 차량 9종 · 점수/기준 · 확인 · CRM 판단 · 제시 가격) |
+| 지금 AAA 연결이 없음 | AAA 의 MQ 검색(X2 → X3)은 아직 없습니다. 그동안 `AAA_NORM_BUCKET` 을 주면 AAA 버킷의 `norm/` 일자 파일(인코더 출력)로 VM 이 같은 검색을 **시험 대역**으로 돌립니다 — T 블록이 문장 임베딩이 아닌 시험용 해시라 화면에 "시험 대역 T(문장 임베딩 아님)" 이라고 적습니다. 주지 않으면 "AAA 연결 전 — 반환 값 없음" 과 보낼 X2 요청만 보입니다(14장) |
+| 문의 시험 | 탭 위의 입력란에 문의를 넣고 [검색] → VM 이 해석 · 검색해 결과를 보여 줍니다. 고객에게 보내지 않고 CRM 고객 · 문의 기록에도 남기지 않습니다 |
 
 ---
 
@@ -28,13 +39,14 @@
   │  g9-crm-wa-*   WhatsApp 웹훅 · 수신 (자격 증명을 넣을 때 켬)                   │
   │                         └──────── amqps 5671 (같은 서브넷만) ────────┘          │
   │ g9-collector (AUTO AUCTION ANALYSIS, 이미 있음 — 건드리지 않음)                │
+  │   └ 버킷 g9-g9auto-data/norm/ ── (AAA_NORM_BUCKET 을 줄 때만) g9-crm 이 읽기만 │
   └──── 나가는 연결: Cloud NAT g9-nat (apt · nodejs.org · Claude API · Meta) ──────┘
 ```
 
 | 종류 | 이름 | 설정 |
 | --- | --- | --- |
 | API | compute · storage · iam · logging · monitoring · iap | 이미 켜져 있으면 그대로 |
-| 서비스 계정 | `g9-crm-vm@<프로젝트>.iam.gserviceaccount.com` | 프로젝트: `roles/logging.logWriter` · `roles/monitoring.metricWriter`. CRM 버킷에만 `roles/storage.objectAdmin`. 기본 Compute 계정은 쓰지 않음 |
+| 서비스 계정 | `g9-crm-vm@<프로젝트>.iam.gserviceaccount.com` | 프로젝트: `roles/logging.logWriter` · `roles/monitoring.metricWriter`. CRM 버킷에만 `roles/storage.objectAdmin`(`AAA_NORM_BUCKET` 을 주면 AAA 버킷 `norm/` 읽기도). 기본 Compute 계정은 쓰지 않음 |
 | 서비스 계정 | `g9-mq-vm@<프로젝트>.iam.gserviceaccount.com` | `roles/logging.logWriter` · `roles/monitoring.metricWriter` 만 |
 | 버킷 | `gs://g9-crm-data-<프로젝트>` (`BUCKET=` 로 바꿈) | 서울(asia-northeast3) · 균일 버킷 수준 접근 · 공개 접근 방지 · 소프트 삭제 끔 · `requests/` 30일 뒤 삭제. 경매 데이터 버킷 `g9-g9auto-data` 와 따로 — 고객 데이터가 경매 데이터와 섞이지 않음 |
 | 버킷 권한 | (실행할 때마다 이 목록으로 되돌림) | `g9-crm-vm` = `roles/storage.objectAdmin` · 승인자 계정 = `roles/storage.objectUser` · 프로젝트 소유자 = 관리(`legacyBucketOwner` · `legacyObjectOwner`). 기본 정책의 프로젝트 **편집자 · 뷰어** 권한은 뺌 — 수집기 VM(기본 Compute 서비스 계정, 프로젝트 편집자)은 이 버킷을 읽지도 쓰지도 못함 |
@@ -44,6 +56,7 @@
 | 방화벽 | `g9-deny-ingress` (900, 차단) | 들어옴 전부 ← 0.0.0.0/0 → 태그 `g9-crm`, `g9-mq`. default VPC 의 `default-allow-ssh`(0.0.0.0/0) · `default-allow-internal`(10.128.0.0/9, 모든 포트) · icmp · rdp(우선순위 65534)보다 앞서서, 위 허용 규칙만 닿게 함 |
 | VM | `g9-crm` | e2-medium(`CRM_MACHINE=`) · Debian 12 · pd-balanced 20GB · 태그 `g9-crm` · 외부 IP 없음 · 보안 부팅 · vTPM · 무결성 모니터링 · 서비스 계정 `g9-crm-vm` |
 | VM | `g9-mq` | e2-small(`MQ_MACHINE=`) · Debian 12 · pd-balanced 10GB · 태그 `g9-mq` · 외부 IP 없음 · 서비스 계정 `g9-mq-vm` |
+| (선택) AAA 읽기 | AAA 버킷(`AAA_NORM_BUCKET=`, 예 `g9-g9auto-data`)에 바인딩 하나: `g9-crm-vm` = `roles/storage.objectViewer` + IAM 조건 `g9-crm-aaa-norm-read` | `AAA_NORM_BUCKET` 을 줄 때만. `norm/` 아래 객체 읽기와 `norm/` 으로 시작하는 목록만(14장). 그 버킷의 다른 바인딩은 바꾸지도 지우지도 않음. 균일한 버킷 수준 액세스가 꺼진 버킷이면 아무것도 바꾸지 않고 멈춤 |
 | (선택) 웹훅 | 고정 IP `g9-crm-ip` · 방화벽 `g9-allow-https`(800, tcp:443 ← 0.0.0.0/0 → 태그 `g9-crm-web`) | `WEBHOOK_HOST=<도메인>` 을 줄 때만. 없으면 외부에 아무것도 열지 않음(10장). 외부 IP 에서 닿는 것은 443 뿐(SSH 22 는 `g9-deny-ingress` 가 막음) |
 
 방화벽 규칙은 없을 때만 만듭니다. 같은 이름이 이미 있으면 바꾸지도 지우지도 않습니다. 이미 있는 `g9-allow-*` 규칙의 우선순위가 900 이상이면(이 키트의 이전 판으로 만든 경우) 차단 규칙에 가리므로, bootstrap 이 `gcloud compute firewall-rules update <이름> --priority 800` 을 보이고 차단 규칙을 만들지 않습니다 — 그 명령을 실행한 뒤 다시 실행하세요. 웹훅을 켤 때는 차단 규칙이 없으면 멈춥니다(외부 IP 에 SSH 가 열리지 않게).
@@ -98,22 +111,29 @@ Apps Script 는 Google 계정 무료 한도 안에서 돌아갑니다. 화면이
    ```bash
    gcloud config set project g9auto
    ```
-2. Cloud Shell 메뉴 **⋮ → 업로드** 로 `g9-crm-kit-v0.4.0.tgz` 를 올립니다.
+2. Cloud Shell 메뉴 **⋮ → 업로드** 로 `g9-crm-kit-v0.4.1.tgz` 를 올립니다.
 3. 풀고 실행
    ```bash
-   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.4.0.tgz && bash g9-crm-kit/cloud/bootstrap.sh
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.4.1.tgz && bash g9-crm-kit/cloud/bootstrap.sh
    ```
 4. 10~20분 걸립니다(MQ 3~5분, CRM 5~10분). 설치는 VM 안의 systemd 작업(`g9-mq-setup` · `g9-crm-setup`)으로 돌아서, Cloud Shell 이 끊겨도 계속됩니다. 같은 명령을 다시 실행하면 이어서 봅니다.
 5. 끝에 이렇게 나오면 성공입니다.
    ```
-   == 완료 — v0.4.0 crm-ok mq-ok
+   == 완료 — v0.4.1 crm-ok mq-ok
    버킷 이름: g9-crm-data-g9auto   (Apps Script 화면 Code.gs 의 BUCKET 에 넣을 값 …)
    관리 화면(VM 안에서만 열림 — gcloud 가 깔린 PC 에서):
      gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 8765:127.0.0.1:8765
+   문의·검색: AAA 시험 대역 — gs://g9-g9auto-data/norm/ 의 최근 날짜로 검색(문장 임베딩 아님 · 발송 없음)
    다음: CRM 가상 머신에 접속해 자격 증명을 등록하세요 — 아직 없는 것: anthropic wa
    ```
+   (`AAA_NORM_BUCKET` 없이 실행했으면 `문의·검색: AAA 연결 전 — …`)
 
-순서: API → 서비스 계정 · 권한 → 버킷 · 버킷 권한 → NAT · 방화벽 → VM 2대 → MQ 설치 → CRM 설치 → MQ 접속 정보 옮기기 → 버전 확인.
+순서: API → (AAA 버킷 확인) → 서비스 계정 · 권한 → 버킷 · 버킷 권한 → (AAA `norm/` 읽기 권한) → NAT · 방화벽 → VM 2대 → MQ 설치 → CRM 설치 → MQ 접속 정보 옮기기 → 버전 확인.
+
+**문의·검색 시험 대역을 켜려면** (권장 — 14장): 3번 명령 앞에 `AAA_NORM_BUCKET=g9-g9auto-data` 를 붙입니다.
+```bash
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.4.1.tgz && AAA_NORM_BUCKET=g9-g9auto-data bash g9-crm-kit/cloud/bootstrap.sh
+```
 
 **버킷 권한.** 버킷에 닿는 것은 CRM VM 서비스 계정 · 승인자 계정 · 프로젝트 소유자뿐입니다. 프로젝트 수준에서 저장소 역할(`roles/storage.*`)을 받은 계정이 있으면 이 버킷에도 닿으므로 bootstrap 이 `!! 프로젝트 수준 저장소 권한이 …` 로 알립니다 — 필요 없는 것이면 IAM 콘솔에서 빼세요(bootstrap 은 프로젝트 IAM 을 바꾸지 않음).
 
@@ -132,12 +152,13 @@ Apps Script 는 Google 계정 무료 한도 안에서 돌아갑니다. 화면이
 | `BUCKET` | `g9-crm-data-<프로젝트>` | 버킷 이름 (63자까지) |
 | `APPROVERS` | Cloud Shell 계정 | 승인자 Google 계정, 공백 또는 쉼표로 여럿 |
 | `WEBHOOK_HOST` | 없음 | WhatsApp 웹훅 도메인 (10장) |
+| `AAA_NORM_BUCKET` | 없음 | AUTO AUCTION ANALYSIS 버킷(예 `g9-g9auto-data`) — 문의·검색 시험 대역. `norm/` 읽기만 줌 (14장) |
 | `PROJECT` | `gcloud config` 의 프로젝트 | 다른 프로젝트에 설치할 때 |
 
 ### 다시 실행
 
 - 있는 것(서비스 계정 · 버킷 · 방화벽 · VM · DB · 비밀번호 · 인증서 · 자격 증명)은 그대로 두고 코드와 설정만 다시 설치합니다.
-- **승인자 · 웹훅 도메인은 실행할 때마다 다시 씁니다.** 다른 계정으로 Cloud Shell 을 열었거나 웹훅을 켜 둔 상태라면 `APPROVERS=` · `WEBHOOK_HOST=` 를 처음과 같게 붙이세요.
+- **승인자 · 웹훅 도메인 · AAA 버킷은 실행할 때마다 다시 씁니다.** 다른 계정으로 Cloud Shell 을 열었거나 웹훅 · 시험 대역을 켜 둔 상태라면 `APPROVERS=` · `WEBHOOK_HOST=` · `AAA_NORM_BUCKET=` 를 처음과 같게 붙이세요. `AAA_NORM_BUCKET` 없이 다시 실행하면 VM 은 "AAA 연결 전" 으로 돌아갑니다(AAA 버킷에 준 읽기 권한은 남음 — 빼는 명령은 14장).
 - MQ 접속 정보를 옮기지 못했다는 줄이 나오면 다시 실행하면 됩니다.
 
 ### 실패했을 때
@@ -156,6 +177,8 @@ gcloud compute ssh g9-mq  --zone asia-northeast3-a --tunnel-through-iap --comman
 | … 에 접속하지 못했습니다(IAP SSH) | 방화벽 `g9-allow-iap-ssh` · VM 상태 확인 뒤 다시 실행 |
 | 승인자 Google 계정을 알 수 없습니다 | `APPROVERS="나@gmail.com"` 을 붙여 다시 실행 |
 | crm-버전다름 · mq-버전다름 | 설치 로그 확인 뒤 다시 실행 |
+| 버킷 gs://… 을 읽지 못했습니다 (AAA) | `AAA_NORM_BUCKET` 이름 확인 · 그 버킷의 소유자 계정으로 실행. 아무것도 바꾸지 않고 멈춘 것 |
+| '균일한 버킷 수준 액세스'가 꺼져 있어 … | AAA 버킷 콘솔 → 권한 → 액세스 제어를 **균일**로 바꾼 뒤 다시 실행(그 버킷을 쓰는 수집기 쪽과 먼저 확인), 또는 `AAA_NORM_BUCKET` 없이 실행 |
 
 ## 4. Apps Script 화면 배포 → 웹 앱 URL
 
@@ -174,20 +197,21 @@ gcloud compute ssh g9-mq  --zone asia-northeast3-a --tunnel-through-iap --comman
 5. 저장 → 함수 목록에서 `getState` 를 골라 **실행** → **권한 검토** → 계정 선택 → "Google에서 확인하지 않은 앱" 이면 **고급 → G9 CRM(으)로 이동(안전하지 않음)** → **허용**. 권한은 버킷 읽기·쓰기 · 외부 요청 · 내 이메일 세 가지입니다.
 6. **배포 → 새 배포** → 유형 선택(톱니) **웹 앱** → 실행 사용자 **나** · 액세스 권한 **나만** → **배포**.
 7. 나오는 **웹 앱 URL**(`https://script.google.com/macros/s/…/exec`)이 CRM 화면 주소입니다. 휴대폰 홈 화면에 추가해 두세요.
-8. 확인: 주소 뒤에 `?diag` 를 붙여 엽니다(`…/exec?diag`). 버킷 **연결됨**, 상태 파일 3개의 시각, `crm-0.4.0` 이 보이면 됩니다.
+8. 확인: 주소 뒤에 `?diag` 를 붙여 엽니다(`…/exec?diag`). 버킷 **연결됨**, 상태 파일 4개(`summary` · `messages` · `approvals` · `inquiries`)의 시각, `crm-0.4.1` 이 보이면 됩니다.
 
 - **배포하는 Google 계정 = 승인자 계정이어야 합니다.** "실행 사용자 나 · 액세스 나만" 이라 요청의 `actor` 는 늘 배포한 계정입니다. Cloud Shell 과 다른 계정으로 배포했다면 `APPROVERS="그 계정"` 을 붙여 bootstrap 을 다시 실행하세요. 아니면 VM 이 모든 요청을 "승인 권한이 없는 계정입니다" 로 거절합니다.
 - 버킷 권한은 `APPROVERS` 의 계정마다 bootstrap 이 줍니다(`roles/storage.objectUser`). 손으로 더한 버킷 권한은 bootstrap 을 다시 실행하면 지워지니, 계정을 바꿀 때는 `APPROVERS=` 로 다시 실행하세요.
-- **갱신:** 새 `Code.gs` 를 붙여넣고 저장 → **배포 관리 → 연필 → 버전: 새 버전 → 배포**. 새 배포를 만들면 주소가 바뀝니다.
+- **갱신:** 새 `Code.gs` · `Index.html` 을 붙여넣고(`Code.gs` 맨 위 `BUCKET` 은 내 버킷 이름으로 다시) 저장 → **배포 관리 → 연필 → 버전: 새 버전 → 배포**. 새 배포를 만들면 주소가 바뀝니다. `appsscript.json` 은 v0.4.1 에서 바뀌지 않았습니다.
 - 상태 파일이 아직 없으면 VM 에서 `sudo g9crm sync` 로 한 번 올립니다.
 
 ### 화면
 
 | 탭 | 내용 |
 | --- | --- |
+| 문의·검색 (첫 탭) | **문의 시험**: 입력란(2,000자) · AAA 날짜(선택, 비우면 가장 최근) · [검색] → "VM 처리 대기" → 결과. **목록**: 최근 14일 문의 + 문의 시험 20건, 최신순(한국 시각 · 출처 · 이름 + 끝 4자리 · 가린 문의 첫 줄 · 검색 방식 · 검색/추천 대수). 누르면 **입력 값**(해석한 조건 표)과 **AAA 반환 값**(검색 대역 · 날짜 · 기준 · 4.1 단계 · 결과 표). 시험 대역이면 "시험 대역 T(문장 임베딩 아님)", 연결 전이면 "AAA 연결 전 — 반환 값 없음" 과 보낼 X2 요청 |
 | 발송 승인 | 승인 대기 카드: 고객 이름 + 번호 끝 4자리 · 언어 · 문의(가린 사본) · **고객에게 그대로 나갈 메시지** · 내부 표(차종·세대 › 하위군 · 9종 · VIS · 제시 가격 · 내부 가격 · 확인 · 미확인) · 메모 · [승인] · [반려]. 누르면 "VM 처리 대기" → 5초마다 결과 확인 |
 | 메시지 로그 | 분류 칩(문의 · 파일 요청 · 서류 요청 · 송금 · 기타, 건수) · 상태 칩 · 최신순(한국 시각 · 방향 · 이름 + 끝 4자리 · 분류 · 상태). 누르면 가린 본문 · [미처리] [처리 중] [완료] · 분류 고치기(고객이 보낸 메시지만) |
-| 요약 | 승인 대기 · 오늘 메시지 · 미처리(분류별) · 상태 파일 시각 · 버전 |
+| 요약 | 승인 대기 · 오늘 메시지 · 미처리(분류별) · 오늘 문의 · 문의 시험 · 상태 파일 시각 · 버전 · AAA 검색 |
 
 30초마다 새로 읽습니다. 읽는 사이에 VM 이 파일을 새로 올렸거나 읽기가 잠시 실패하면 보던 내용을 그대로 두고 다음 갱신 때 다시 읽습니다. 메모는 200자까지(VM 이 기록에 남기는 길이)입니다. 어두운 화면을 지원하고 외부 스크립트 · 글꼴을 쓰지 않습니다.
 
@@ -237,7 +261,12 @@ state/approvals.json ──▶ Apps Script 화면 [승인] ──▶ requests/<i
 | 발송이 없습니다 · 메시지가 없습니다 | 번호가 DB 에 없음 |
 | 고객 메시지만 분류합니다 | 받은 메시지(`in`)만 분류를 고침 |
 | (수신 동의 철회 문구) | 고객이 수신을 거부함 — 승인 불가 |
-| 요청 파일이 너무 큽니다 · 요청 형식이 잘못되었습니다 · 알 수 없는 요청 종류입니다 | 16 KiB 초과 · 형식 오류 · 네 종류 밖 |
+| 요청 파일이 너무 큽니다 · 요청 형식이 잘못되었습니다 · 알 수 없는 요청 종류입니다 | 16 KiB 초과 · 형식 오류 · 다섯 종류 밖 |
+| 문의 내용을 입력하세요 · 문의는 2000자까지입니다 · 날짜는 YYYY-MM-DD 로 적으세요 | 문의 시험의 입력 |
+| <날짜> 의 AAA 데이터(norm/dashboard_<날짜>.json)가 없습니다 — 있는 날짜: … | 그 날짜의 AAA 파일이 버킷에 없음 |
+| AAA 버킷 gs://…/norm/ 을 읽지 못했습니다 (HTTP 403) — … | VM 서비스 계정에 `norm/` 읽기 권한이 없음 → `AAA_NORM_BUCKET` 을 붙여 bootstrap 다시 실행 |
+| AAA 데이터 버킷이 설정되지 않아 날짜를 고를 수 없습니다 | 시험 대역이 꺼진 VM — 날짜를 비우면 해석과 X2 요청만 |
+| 시간 안에 끝나지 않았습니다 — 잠시 뒤 다시 검색하세요 | 처음 검색이 AAA 하루치를 내려받는 동안 2분을 넘김. 그 사이에도 VM 은 계속 받아 두므로 다시 누르면 빠름 |
 | 처리하지 못했습니다 — VM 로그를 확인하세요 | 뜻밖의 오류가 3번 연달아 남 → `sudo g9crm log sync` |
 
 ### 버킷 파일 (형식 1)
@@ -247,11 +276,13 @@ state/approvals.json ──▶ Apps Script 화면 [승인] ──▶ requests/<i
 | `state/summary.json` | VM | 승인 대기 · 오늘(한국 시각) 받은 메시지 · 미처리 · 분류별 미처리 · 키트 버전. 내용이 바뀔 때 + 10분마다(VM 이 살아 있다는 표시) |
 | `state/messages.json` | VM | 최근 14일 · 최대 2,000건. 본문은 **가린 사본**(이메일 · 전화 · 카드 · 신분증 · 차량번호 · 계정 · 고객 이름 가림), 번호는 끝 4자리만. 원문은 DB 밖으로 나가지 않음 |
 | `state/approvals.json` | VM | 승인 대기(고객에게 나갈 메시지 그대로 + 내부 표) · 최근 결정 20건 |
-| `requests/<id>.json` | Apps Script | `DISPATCH_APPROVE` · `DISPATCH_REJECT` · `MESSAGE_RELABEL` · `MESSAGE_STATE`, 계정 · 시각 · 메모(200자까지, 넘으면 화면 · VM 모두 거절). 같은 이름이 있으면 쓰지 않음 |
-| `requests/<id>.done.json` | VM | `ok` · `error`(한국어) · 시각 |
+| `state/inquiries.json` | VM | 문의·검색: 최근 14일 문의(최대 300건) + 문의 시험 20건. 문의마다 가린 본문 · 이름 + 끝 4자리 · 입력 값 · AAA 반환 값(실제 문의는 결과 10대까지, 시험은 30대까지). 차량은 승인 카드에 나오는 것만(VIS · 차종·세대 › 하위군 · 9종 · 경매장 · 회차 · 출품번호 · 내부 가격) — 출품 키 · AAA 노드 키 · VIS 밖의 VIN · 차량번호 없음 |
+| `state/tests/<id>.json` | VM | 문의 시험 결과 하나(`getTest`). VM 이 최근 20건만 남기고 지움 |
+| `requests/<id>.json` | Apps Script | `DISPATCH_APPROVE` · `DISPATCH_REJECT` · `MESSAGE_RELABEL` · `MESSAGE_STATE` · `INQUIRY_TEST`(문의 2,000자까지 · 날짜 선택), 계정 · 시각 · 메모(200자까지, 넘으면 화면 · VM 모두 거절). 같은 이름이 있으면 쓰지 않음. `INQUIRY_TEST` 는 쓴 그대로의 문의가 들어 있어, VM 이 답을 올린 뒤 지움 |
+| `requests/<id>.done.json` | VM | `ok` · `error`(한국어) · 시각, 문의 시험이면 `result`(= `state/tests/<id>.json`) |
 
 상태 파일은 내용(만든 시각 제외)이 바뀔 때만 다시 올립니다. `requests/` 는 30일 뒤 자동으로 지워집니다. 버킷의 소프트 삭제(기본 7일 복구 사본)는 꺼 두어, 덮어쓴 상태 파일 · 지운 요청이 복구 사본으로 남지 않습니다. 동기화 로그는 건수만 남깁니다(이름 · 본문 · 번호 없음):
-`cloud-sync requests=1 ok=1 rejected=0 deferred=0 uploaded=approvals,summary pending_approvals=0 messages=37`
+`cloud-sync requests=1 ok=1 rejected=0 deferred=0 uploaded=approvals,summary pending_approvals=0 messages=37 inquiries=12`
 
 ## 7. 일상 명령
 
@@ -259,7 +290,7 @@ Cloud Shell 에서 VM 에 들어가기: `gcloud compute ssh g9-crm --zone asia-n
 
 | CRM VM (`sudo g9crm …`) | 하는 일 |
 | --- | --- |
-| `status` | 서비스 · 버킷 · 승인자 · 발송 설정 · 자격 증명 · 마지막 동기화 · 키트 · Node |
+| `status` | 서비스 · 버킷 · 승인자 · AAA 검색(시험 대역 / 연결 전) · 발송 설정 · 자격 증명 · 마지막 동기화 · 키트 · Node |
 | `log [admin\|sync\|wa-webhook\|wa-worker]` | 로그 실시간(Ctrl+C), 없으면 전부 |
 | `restart` | 켜진 서비스 다시 시작 |
 | `cred status` · `cred set anthropic` · `cred set wa` | 5장 |
@@ -290,23 +321,32 @@ gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 87
 ## 8. 보안 메모
 
 - **외부 IP 없음.** 두 VM 모두 외부 IP 가 없고(웹훅을 켜면 CRM VM 만 443), 나가는 연결은 Cloud NAT 로만 합니다. 들어오는 것은 차단 규칙 `g9-deny-ingress`(우선순위 900)가 default VPC 규칙보다 먼저 막고, 그 앞의 허용 규칙(800)만 통과합니다: SSH 는 IAP 터널(35.235.240.0/20)로만, MQ 5671 은 서울 default 서브넷 범위에서만(다른 리전 default 서브넷 · `default-allow-internal` 로는 닿지 않음), 웹훅을 켜면 CRM VM 의 443 만. 차단 규칙을 만들지 못한 경우(위 1장 우선순위 안내)에는 `default-allow-internal` 때문에 5671 이 다른 리전 default 서브넷에서도 닿을 수 있습니다 — 그래도 TLS 와 계정 비밀번호가 필요합니다.
-- **전용 서비스 계정 · 최소 권한.** 로그 · 지표 쓰기와 CRM 버킷 객체 권한뿐입니다. MQ VM 은 버킷 권한이 없습니다.
+- **전용 서비스 계정 · 최소 권한.** 로그 · 지표 쓰기와 CRM 버킷 객체 권한뿐입니다(`AAA_NORM_BUCKET` 을 주면 AAA 버킷 `norm/` 읽기 · 목록이 더해짐). MQ VM 은 버킷 권한이 없습니다.
 - **전용 버킷 · 좁은 버킷 권한.** 경매 데이터 버킷과 따로입니다(그 버킷의 `crm/` 은 수집기 마킹 엔진용). 비공개 · 공개 접근 방지 · 소프트 삭제 끔. 버킷 권한은 CRM VM 서비스 계정 · 승인자 · 프로젝트 소유자뿐이고 프로젝트 편집자 · 뷰어 편의 권한을 뺐습니다 — 수집기 VM 은 기본 Compute 서비스 계정(프로젝트 편집자)으로 돌지만 이 버킷의 상태 파일을 읽거나 요청 파일을 쓸 수 없습니다. 프로젝트 소유자는 사람 계정만 두세요.
 - **가린 사본만 밖으로.** 버킷에는 가린 본문과 번호 끝 4자리만 갑니다. 발송 승인 카드의 메시지 본문은 고객에게 나갈 그대로입니다(VIN · 차량번호 없음, 자사 재고만 재고번호). 원문 · 전체 번호는 DB 와 관리 화면에만 있습니다.
 - **나만 열리는 웹 앱.** 실행 사용자 나 · 액세스 나만. 요청을 쓸 수 있는 것은 버킷 권한이 있는 계정뿐이고, VM 은 요청에 적힌 계정이 `CRM_CLOUD_APPROVERS` 에 있는지 한 번 더 봅니다(기록된 값을 보는 것이라 인증이 아니라 실수 방지).
 - **발송 꺼짐.** `WA_SEND_ENABLED=false`. 승인은 outbox 에 쌓기만 합니다.
 - **비밀 값.** DB 비밀번호 · Claude 키 · WhatsApp 토큰 · MQ 비밀번호는 VM 의 root 전용 파일(0600)에 있고, 화면 · 로그 · 버킷 · 키트에 나오지 않습니다. MQ 비밀번호는 명령줄이 아니라 표준 입력으로만 넘깁니다. `make_kit.sh` 는 비밀 값처럼 보이는 파일이 있으면 멈춥니다.
-- **AUTO AUCTION ANALYSIS 경계.** 수집기 VM(`g9-collector`)과 그 버킷은 건드리지 않습니다. MQ 의 `aaa` 계정은 `/crm` 에 들어갈 수 없습니다.
+- **AUTO AUCTION ANALYSIS 경계.** 수집기 VM(`g9-collector`)은 건드리지 않습니다. 그 버킷에는 `AAA_NORM_BUCKET` 을 줄 때만 바인딩 하나(`norm/` 읽기 · 목록, IAM 조건)를 더하고, 다른 바인딩은 바꾸지 않습니다. CRM 은 `norm/` 의 인코더 출력 이름(`dashboard_<날짜>.json` · `lot_norm_<날짜>_<버전>.jsonl.gz` · `nodes_<날짜>_<버전>.jsonl.gz`)만 열고, 차량번호 · 전체 VIN 이 든 수집기 파일(`출품리스트_*` · `archive/` …)은 권한으로도 코드로도 열지 않습니다. 읽은 값 중 `ext_lot_id` · 노드 키 · `vin10` 은 버리고, 화면에는 승인 카드와 같은 항목만 나갑니다. MQ 의 `aaa` 계정은 `/crm` 에 들어갈 수 없습니다.
 
 ## 9. 업데이트 (새 키트)
 
-Cloud Shell 에 새 키트를 올리고 같은 명령을 실행합니다(승인자 · 웹훅을 바꿨다면 같은 변수를 붙여서).
+Cloud Shell 에 새 키트를 올리고 같은 명령을 실행합니다(승인자 · 웹훅 · AAA 버킷을 줬다면 같은 변수를 붙여서).
 
 ```bash
 rm -rf g9-crm-kit && tar xzf g9-crm-kit-v<버전>.tgz && bash g9-crm-kit/cloud/bootstrap.sh
 ```
 
 DB · 자격 증명 · MQ 비밀번호 · 인증서는 그대로이고, 코드를 바꾼 뒤 `crm migrate` 와 서비스 재시작을 합니다. Apps Script 는 `GS_VERSION` 이 바뀐 판에서만 다시 붙여넣습니다(4장 갱신).
+
+**v0.4.0 → v0.4.1** (문의·검색 탭):
+1. Cloud Shell: 키트 올리기 →
+   ```bash
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.4.1.tgz && AAA_NORM_BUCKET=g9-g9auto-data bash g9-crm-kit/cloud/bootstrap.sh
+   ```
+   (처음에 `APPROVERS=` · `WEBHOOK_HOST=` 를 붙였다면 그것도 같이.) 끝에 `== 완료 — v0.4.1 crm-ok mq-ok` 와 `문의·검색: AAA 시험 대역 — …` 이 나오면 됩니다. VM 에서 `sudo g9crm status` 의 `[AAA 검색]` 줄로도 확인.
+2. Apps Script: `Code.gs` · `Index.html` 을 새 판으로 바꿔 붙여넣기 → `Code.gs` 맨 위 `BUCKET` 을 내 버킷 이름으로 → 저장 → **배포 관리 → 연필 → 버전: 새 버전 → 배포**(주소 그대로). `appsscript.json` 은 그대로.
+3. 확인: `…/exec?diag` 에 `crm-0.4.1` · 상태 파일 4개(`state/inquiries.json` 포함). 화면 첫 탭 **문의·검색** 에서 `쏘렌토 디젤 2020년식 이상 예산 4000만원` 으로 [검색].
 
 ## 10. WhatsApp 웹훅 켜기 (나중에)
 
@@ -339,6 +379,7 @@ gcloud compute firewall-rules delete g9-allow-iap-ssh g9-allow-amqps g9-deny-ing
 gcloud compute routers nats delete g9-nat --router g9-router --region $R
 gcloud compute routers delete g9-router --region $R
 gcloud storage rm --recursive gs://g9-crm-data-$P                           # 버킷과 그 안의 모든 파일
+gcloud storage buckets remove-iam-policy-binding gs://g9-g9auto-data --member serviceAccount:g9-crm-vm@$P.iam.gserviceaccount.com --role roles/storage.objectViewer --all   # AAA_NORM_BUCKET 을 줬을 때만
 for sa in g9-crm-vm g9-mq-vm; do
   for role in roles/logging.logWriter roles/monitoring.metricWriter; do
     gcloud projects remove-iam-policy-binding $P --member serviceAccount:$sa@$P.iam.gserviceaccount.com --role $role --condition=None
@@ -356,6 +397,7 @@ done
 | 항목 | 지금 | 다음 |
 | --- | --- | --- |
 | CRM ↔ MQ | 접속 정보와 CA 만 저장. CRM 에 AMQP 클라이언트 없음 | X2 · X3 클라이언트(인코더 쪽 MQ 소비자 뒤, PRD Q44~) |
+| 문의·검색의 AAA 반환 값 | AAA 연결 전이라 `norm/` 일자 파일로 VM 이 돌리는 **시험 대역**(T = 시험용 해시, 문장 임베딩 아님). 점수 · 순위는 실제 AAA 검색과 다름. 실제 문의는 저장된 검색(`crm_searches`)이 있으면 그것을, 없으면 가장 최근 날짜로 한 번 검색(한 번에 20건씩) | X2 · X3 가 붙으면 저장된 검색이 'AAA 검색 (X2 → X3)' 으로 나옴(PRD Q55~) |
 | AUTO AUCTION ANALYSIS ↔ MQ | `aaa` 계정만 있음. 수집기 VM 으로 옮기는 절차 없음 | `sudo g9mq cred export aaa` 를 수집기 VM 으로 넘기는 방법은 그쪽 담당과 정함 |
 | CRM 큐 선언 · 죽은 편지 | `crm` 은 `dlx.vector` 에 쓸 수 없음. RabbitMQ 는 `x-dead-letter-exchange` 를 단 큐를 **만들 때** 그 교환기 쓰기 권한을 봄 → 미리 만든 `crm.search.reply` 는 CRM 클라이언트가 **passive 로 확인**(없으면 오류 — MQ 설치를 다시 실행해 만듦). 같은 인자로 다시 선언하는 것은 큐가 있을 때만 통과하고, 없을 때 만들거나 `dlx.vector` 를 쓰는 새 `crm.*` 큐는 `ACCESS_REFUSED` | AMQP 클라이언트를 붙일 때 passive 확인으로(PRD Q48) |
 | DLQ 보관 기간 | 기한 없음 | 7일(PRD §3 R3 제안) 정책 |
@@ -374,3 +416,34 @@ bash cloud/make_kit.sh            # → g9-crm-kit-v<cloud/VERSION>.tgz (뒤에 
 - 넣는 것: `package.json` · `package-lock.json` · `packages/{contracts,encoding,agent}/{package.json,dist}` · `cloud/`(스크립트 · systemd · caddy · rabbitmq · apps_script · 이 문서 · `VERSION` · `NODE_VERSION` · `NODE_SHA256`).
 - 넣지 않는 것: `node_modules` · 시험 · 시험 자료 · PRD · 문서 · `.git` · `*.env` · `.creds` · 키 · 인증서. 개인 키 머리글 · `sk-ant-` · 값 있는 `WA_APP_SECRET=` · 비밀번호 든 DB 주소가 보이면 멈춥니다.
 - `NODE_SHA256` 은 만들 때 nodejs.org 에서 받은 해시입니다. VM 은 내려받은 Node 를 nodejs.org 의 `SHASUMS256.txt` 와 이 값 둘 다로 확인합니다.
+
+## 14. 문의·검색 (AAA 시험 대역)
+
+AUTO AUCTION ANALYSIS 의 인코더는 매일 정규화 결과를 자기 버킷의 `norm/` 에 올립니다. `AAA_NORM_BUCKET` 을 주면 CRM VM 이 그 파일로 문의를 검색해 **AAA 반환 값**을 채웁니다 — 실제 AAA 검색(X2 → X3)이 생기기 전까지의 대역입니다.
+
+| 단계 | 하는 일 |
+| --- | --- |
+| 목록 | `norm/dashboard_` 로 시작하는 파일만 나열 → 가장 최근 날짜(문의 시험에서 날짜를 고르면 그 날짜). 목록은 5분 동안 다시 쓰고, 문의 시험은 늘 새로 봄 |
+| 내려받기 | 그 날짜의 `dashboard_<날짜>.json` 과, 대시보드 코드북 버전에 맞는 `lot_norm_<날짜>_<버전>.jsonl.gz` · `nodes_<날짜>_<버전>.jsonl.gz` 한 쌍만(시험 콘솔과 같은 규칙). 파일 하나 128 MB 넘으면 읽지 않음 |
+| 세계 만들기 | 시험 콘솔과 같은 코드(`trial/aaa-parse.ts` · `trial/world-core.ts`) — `ext_lot_id` · 노드 키 · `vin10` 은 읽을 때 버림. 날짜와 파일 세대(generation)가 같으면 메모리의 것을 다시 씀(AAA 가 다시 올리면 새로 만듦) |
+| 검색 | 규칙 해석기 → 개인정보 가리기 → 차종 범위 · 기준 → 제시 가격 → **시험 실행**(발송 계획 · outbox · 저장된 검색 없음, CRM DB 의 고객 · 문의 표를 건드리지 않음). PGlite 없이 메모리에서만 — VM 은 운영 의존성만 깔려 있음(`npm ci --omit=dev`) |
+| 표시 | "시험 대역 T(문장 임베딩 아님)" — T(문장) 블록은 시험용 해시. 결과 30대(실제 문의는 10대)까지 |
+
+**권한.** bootstrap 이 AAA 버킷에 바인딩 하나를 더합니다(다른 바인딩은 그대로).
+
+```
+member     serviceAccount:g9-crm-vm@<프로젝트>.iam.gserviceaccount.com
+role       roles/storage.objectViewer
+condition  title g9-crm-aaa-norm-read
+           resource.name.startsWith("projects/_/buckets/<버킷>/objects/norm/")
+           || api.getAttribute("storage.googleapis.com/objectListPrefix", "").startsWith("norm/")
+```
+
+앞쪽은 `norm/` 아래 객체 읽기, 뒤쪽은 목록 요청의 `prefix` 가 `norm/` 으로 시작할 때만(접두어 없는 목록은 거절). IAM 조건은 **균일한 버킷 수준 액세스** 버킷에서만 동작해서, 꺼진 버킷이면 bootstrap 이 아무것도 바꾸지 않고 멈춥니다.
+
+**끄기.** `AAA_NORM_BUCKET` 없이 bootstrap 을 다시 실행하면 VM 은 "AAA 연결 전" 으로 돌아갑니다. 읽기 권한까지 빼려면 Cloud Shell 에서:
+```bash
+P=$(gcloud config get-value project)
+gcloud storage buckets remove-iam-policy-binding gs://g9-g9auto-data --member serviceAccount:g9-crm-vm@$P.iam.gserviceaccount.com --role roles/storage.objectViewer --all
+```
+(`--all` 은 이 계정의 `objectViewer` 바인딩을 조건과 상관없이 모두 뺌 — 이 키트가 준 것 하나뿐.)

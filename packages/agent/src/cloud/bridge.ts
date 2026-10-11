@@ -2,23 +2,27 @@
  * The bucket bridge between the CRM VM and the Apps Script screen (PRD §3 D16): the VM is the only side that touches
  * the database. Each pass
  *
- *   1. reads requests/<id>.json the Apps Script wrote (approve / reject a dispatch, relabel a message, set its state),
- *      oldest first, checks them and runs them through the same domain paths the admin screen uses
- *      (DispatchApprovals, MessageRepository.relabel / setState), then writes requests/<id>.done.json. Each id is
+ *   1. reads requests/<id>.json the Apps Script wrote (approve / reject a dispatch, relabel a message, set its state, test
+ *      an inquiry), oldest first, checks them and runs them through the same domain paths the admin screen uses
+ *      (DispatchApprovals, MessageRepository.relabel / setState; an INQUIRY_TEST is a dry-run search - cloud/inquiries.ts
+ *      - whose result goes to state/tests/<id>.json, the last 20 kept), then writes requests/<id>.done.json. Each id is
  *      claimed in crm_cloud_requests before it is applied and finished there with its answer, so two passes at once
  *      (the service and `g9crm sync`) never apply it twice and an answer whose upload failed is written again from
  *      the database, never by applying the request again;
- *   2. writes the screen's state files - state/summary.json, state/messages.json, state/approvals.json - only when
+ *   2. writes the screen's state files - state/summary.json, state/messages.json, state/approvals.json,
+ *      state/inquiries.json (문의·검색: parsed inquiries and what AUTO AUCTION ANALYSIS returned) - only when
  *      their content (minus generated_at) changed (summary.json also every `heartbeatSeconds`, so the screen can tell a
  *      running VM from a stopped one).
  *
  * Privacy: message texts leave the database only redacted (redactForLabeling: e-mail, phone, card, id, plate, handle
  * and the customer's own names masked); numbers only as their last four digits. The dispatch body is the exact message
  * the customer would get. Approving only marks the dispatch approved and enqueues its outbox message, as on the admin
- * screen; nothing is sent while WA_SEND_ENABLED is false. Log lines carry counts and error classes only.
+ * screen; nothing is sent while WA_SEND_ENABLED is false. An INQUIRY_TEST stores nothing in the CRM tables; its
+ * request file (the typed text) is deleted once answered and its result keeps the text only redacted. Log lines carry
+ * counts and error classes only.
  */
 import { createHash, randomBytes } from "node:crypto";
-import type { Customer, Vehicle } from "@crm/contracts";
+import type { Customer } from "@crm/contracts";
 import { approvalContext, approvalRows } from "../admin/approvals.js";
 import { kstDayStart, manualLabels, type LabelDraft } from "../admin/messages.js";
 import type { LabelHit } from "../messages/classify.js";
@@ -27,15 +31,32 @@ import { FILE_OBJECTS, FILE_PARTS, isMessageLabel, LABEL_GROUPS, MESSAGE_LABELS,
 import type { Db } from "../storage/db.js";
 import { MESSAGE_STATES, MessageRepository, type ConsentRecord, type MessageState } from "../storage/messages.js";
 import { CrmRepository, DispatchStateError, type DispatchRow } from "../storage/repository.js";
+import { SettingsStore } from "../storage/settings.js";
 import { ConsentWithdrawnError, DispatchApprovals } from "../v6/approvals.js";
 import { KIT_VERSION } from "../version.js";
-import { UNNAMED_CUSTOMER } from "../whatsapp/customers.js";
+import { AaaDataError } from "./aaa-norm.js";
 import type { ObjectStore } from "./gcs.js";
+import {
+  customerNames,
+  inquiriesToday,
+  InquiryExporter,
+  internalPrice,
+  last4,
+  MAX_INQUIRY_TEXT,
+  MAX_TESTS,
+  type CloudInquiries,
+  type CloudInquiry,
+  type CloudTestFile,
+} from "./inquiries.js";
+
+export { internalPrice };
 
 export const CLOUD_SCHEMA_VERSION = 1;
-export const STATE_FILES = { summary: "state/summary.json", messages: "state/messages.json", approvals: "state/approvals.json" } as const;
+export const STATE_FILES = { summary: "state/summary.json", messages: "state/messages.json", approvals: "state/approvals.json", inquiries: "state/inquiries.json" } as const;
 export const REQUESTS_PREFIX = "requests/";
-export const REQUEST_KINDS = ["DISPATCH_APPROVE", "DISPATCH_REJECT", "MESSAGE_RELABEL", "MESSAGE_STATE"] as const;
+/** INQUIRY_TEST results: state/tests/<request id>.json (the last MAX_TESTS kept). */
+export const TESTS_PREFIX = "state/tests/";
+export const REQUEST_KINDS = ["DISPATCH_APPROVE", "DISPATCH_REJECT", "MESSAGE_RELABEL", "MESSAGE_STATE", "INQUIRY_TEST"] as const;
 export type RequestKind = (typeof REQUEST_KINDS)[number];
 export const REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 export const MAX_REQUEST_BYTES = 16 * 1024;
@@ -46,6 +67,9 @@ export const MESSAGE_LIMIT = 2000;
 export const RECENT_DECIDED = 20;
 /** decided_by / actor prefix of decisions made on the Apps Script screen. */
 export const APPS_SCRIPT_ACTOR = "apps-script:";
+/** An INQUIRY_TEST answers within this time (the AAA day is downloaded and built on the first one). */
+const TEST_TIMEOUT_MS = 120_000;
+export const testFileName = (id: string): string => `${TESTS_PREFIX}${id}.json`;
 /** After this many passes failing with an unexpected error, the request is answered ok:false. */
 const MAX_ATTEMPTS = 3;
 /** A claim nobody finished for this long (the pass that took it died) may be taken over. */
@@ -73,6 +97,10 @@ export interface CloudSummary {
     unprocessed: number;
     /** Customer messages in state open, per label group (a message with labels of two groups counts in both). */
     by_category: Record<LabelGroup, number>;
+    /** Inquiries stored since midnight KST. */
+    inquiries_today: number;
+    /** Inquiry tests in state/inquiries.json (the last 20). */
+    tests: number;
   };
 }
 
@@ -157,6 +185,7 @@ export interface CloudState {
   summary: CloudSummary;
   messages: CloudMessages;
   approvals: CloudApprovals;
+  inquiries: CloudInquiries;
 }
 
 export interface CloudRequest {
@@ -168,6 +197,9 @@ export interface CloudRequest {
   labels?: MessageLabel[];
   state?: MessageState;
   note?: string;
+  /** INQUIRY_TEST: the inquiry text (1-2,000 characters) and the AAA day (YYYY-MM-DD, default the newest). */
+  text?: string;
+  date?: string;
   actor: string;
   at?: string;
   gs_version?: string;
@@ -178,41 +210,28 @@ export interface CloudDone {
   id: string;
   ok: boolean;
   error?: string;
+  /** INQUIRY_TEST: the result file (state/tests/<id>.json). */
+  result?: string;
   at: string;
 }
 
 // ------------------------------------------------------------------ export
 
-const last4 = (phone: string | null | undefined): string | null => {
-  const d = (phone ?? "").replace(/\D/gu, "");
-  return d.length >= 4 ? d.slice(-4) : null;
-};
 const isoOrNull = (v: unknown): string | null => {
   if (v === null || v === undefined || v === "") return null;
   if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : v.toISOString();
   return Number.isNaN(Date.parse(String(v))) ? String(v) : new Date(String(v)).toISOString();
 };
-const names = (...xs: Array<string | null | undefined>): string[] => xs.filter((x): x is string => !!x && x !== UNNAMED_CUSTOMER);
-
-/** The applied (internal) price of a stored lot in KRW and what it is, by its auction result (PRD §3 D4). */
-export function internalPrice(lot: Vehicle | null | undefined): { price: number | null; basis: string | null } {
-  if (!lot) return { price: null, basis: null };
-  const by: Partial<Record<Vehicle["auction_result"], [number | null, string]>> = {
-    upcoming: [lot.price || null, "예측 낙찰가"],
-    passed: [lot.reserve_price, "희망가 (유찰)"],
-    won: [lot.hammer_price, "낙찰가 (자사 낙찰)"],
-    purchased: [lot.transaction_price, "매입가"],
-  };
-  const hit = by[lot.auction_result];
-  return hit && hit[0] !== null ? { price: hit[0], basis: hit[1] } : { price: null, basis: null };
-}
-
 export interface BuildStateOptions {
   now?: () => Date;
   kitVersion?: string;
+  /** Builds inquiries.json (default: no AAA backend). */
+  inquiries?: InquiryExporter;
+  /** The tests to list in inquiries.json (the bridge reads them from state/tests/). */
+  tests?: readonly CloudInquiry[];
 }
 
-/** The three state files as objects, without uploading anything (the bridge and the Apps Script test use it). */
+/** The state files as objects, without uploading anything (the bridge and the Apps Script test use it). */
 export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Promise<CloudState> {
   const now = (opts.now ?? (() => new Date()))();
   const generated_at = now.toISOString();
@@ -234,7 +253,7 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
       channel: m.channel,
       customer: m.customer_id ? { customer_id: m.customer_id, name: m.customer_name, phone_last4: last4(m.customer_phone), country: m.customer_country, lang: x?.language ?? null } : null,
       kind: m.type,
-      text_redacted: m.text ? redactForLabeling(m.text, names(m.customer_name, x?.profile_name)) : null,
+      text_redacted: m.text ? redactForLabeling(m.text, customerNames(m.customer_name, x?.profile_name)) : null,
       labels: m.labels.map((h) => ({ label: h.label, source: h.source, confidence: h.confidence })),
       state: m.state,
     };
@@ -267,15 +286,26 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
     const g = PREFIX_GROUP[r.prefix];
     if (g) by_category[g] += r.n;
   }
+  // inquiries: parsed values and the latest search of each (and the screen's tests)
+  const tests = opts.tests ?? [];
+  const inquiries = await (opts.inquiries ?? new InquiryExporter()).build(db, now, await new SettingsStore(db, "cloud-sync").loadConfig(), tests);
   return {
     summary: {
       schema_version: 1,
       generated_at,
       kit_version: opts.kitVersion ?? KIT_VERSION,
-      counts: { pending_approvals: pendingRows.length, messages_today: totals.rows[0]?.today ?? 0, unprocessed: totals.rows[0]?.unprocessed ?? 0, by_category },
+      counts: {
+        pending_approvals: pendingRows.length,
+        messages_today: totals.rows[0]?.today ?? 0,
+        unprocessed: totals.rows[0]?.unprocessed ?? 0,
+        by_category,
+        inquiries_today: await inquiriesToday(db, now),
+        tests: tests.length,
+      },
     },
     messages: { schema_version: 1, generated_at, days: MESSAGE_DAYS, messages: cloudMessages },
     approvals: { schema_version: 1, generated_at, pending, recent_decided },
+    inquiries,
   };
 }
 
@@ -327,7 +357,7 @@ async function pendingApproval(crm: CrmRepository, db: Db, d: DispatchRow, ctx: 
       ? { customer_id: customer.customer_id, name: customer.name, phone_last4: last4(customer.phone), lang: customer.language ?? null, channel: typeof d.channel === "string" ? d.channel : customer.channel }
       : null,
     recipients: recipients.length,
-    inquiry_text_redacted: inquiry?.text ? redactForLabeling(inquiry.text, names(customer?.name, profile)) : null,
+    inquiry_text_redacted: inquiry?.text ? redactForLabeling(inquiry.text, customerNames(customer?.name, profile)) : null,
     body: String(d.body ?? ""),
     notes: head,
     items,
@@ -345,6 +375,9 @@ export type RequestCheck = { ok: true; request: CloudRequest } | { ok: false; er
 
 const str = (v: unknown, max: number): string | null => (typeof v === "string" && v.trim() && v.length <= max ? v.trim() : null);
 
+/** A real calendar day as YYYY-MM-DD. */
+const isDate = (s: string): boolean => /^\d{4}-\d{2}-\d{2}$/u.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`)) && new Date(`${s}T00:00:00Z`).toISOString().slice(0, 10) === s;
+
 /** Shape and permission checks of one request (before anything touches the database). */
 export function checkRequest(raw: unknown, fileId: string, approvers: readonly string[]): RequestCheck {
   const r = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
@@ -360,6 +393,17 @@ export function checkRequest(raw: unknown, fileId: string, approvers: readonly s
   if (typeof r.note === "string" && r.note.trim()) out.note = r.note.trim();
   if (typeof r.at === "string") out.at = r.at.slice(0, 40);
   if (typeof r.gs_version === "string") out.gs_version = r.gs_version.slice(0, 40);
+  if (kind === "INQUIRY_TEST") {
+    const text = typeof r.text === "string" ? r.text.trim() : "";
+    if (!text) return { ok: false, error: "문의 내용을 입력하세요" };
+    if ([...text].length > MAX_INQUIRY_TEXT) return { ok: false, error: `문의는 ${MAX_INQUIRY_TEXT}자까지입니다` };
+    out.text = text;
+    if (r.date !== undefined && r.date !== null && r.date !== "") {
+      if (typeof r.date !== "string" || !isDate(r.date)) return { ok: false, error: "날짜는 YYYY-MM-DD 로 적으세요" };
+      out.date = r.date;
+    }
+    return { ok: true, request: out };
+  }
   if (kind === "DISPATCH_APPROVE" || kind === "DISPATCH_REJECT") {
     const id = str(r.dispatch_id, 200);
     if (!id) return { ok: false, error: "발송 번호가 없습니다" };
@@ -387,7 +431,8 @@ export function checkRequest(raw: unknown, fileId: string, approvers: readonly s
 /** A request the domain refused (answered ok:false); anything else is retried on the next pass. */
 class Refused extends Error {}
 
-type RequestResult = { ok: true } | { ok: false; error: string };
+/** `purge`: an INQUIRY_TEST - its request file (the typed text, unredacted) is deleted once the answer is written. */
+type RequestResult = ({ ok: true; result?: string } | { ok: false; error: string }) & { purge?: boolean };
 
 export interface PassReport {
   /** New requests answered this pass. */
@@ -396,10 +441,12 @@ export interface PassReport {
   rejected: number;
   /** Requests left for the next pass: an unexpected error, or another pass is handling them. */
   deferred: number;
-  /** State files written this pass (summary, messages, approvals). */
+  /** State files written this pass (summary, messages, approvals, inquiries). */
   uploaded: string[];
   pending_approvals: number;
   messages: number;
+  /** Real inquiries and tests in inquiries.json. */
+  inquiries: number;
 }
 
 export interface CloudBridgeOptions {
@@ -411,6 +458,10 @@ export interface CloudBridgeOptions {
   heartbeatSeconds?: number;
   /** Error lines: request ids, error classes and counts only. */
   log?: (line: string) => void;
+  /** Builds inquiries.json and runs INQUIRY_TEST; give it the AAA norm/ backend when CRM_AAA_NORM_BUCKET is set. */
+  inquiries?: InquiryExporter;
+  /** An INQUIRY_TEST is answered "시간 초과" after this long (default 120 s). */
+  testTimeoutMs?: number;
 }
 
 export class CloudBridge {
@@ -424,6 +475,9 @@ export class CloudBridge {
   private readonly attempts = new Map<string, number>();
   /** Who holds a request claim (crm_cloud_requests.claimed_by): one value per bridge object. */
   private readonly passId = `cloud-sync:${process.pid}:${randomBytes(6).toString("hex")}`;
+  readonly inquiries: InquiryExporter;
+  /** state/tests/<id>.json -> its generation and entry, as read from the bucket. */
+  private readonly tests = new Map<string, { generation: string; entry: CloudInquiry | null }>();
 
   constructor(
     readonly db: Db,
@@ -434,16 +488,19 @@ export class CloudBridge {
     this.crm = new CrmRepository(db);
     this.messages = new MessageRepository(db);
     this.approvals = new DispatchApprovals(this.crm, () => this.now().toISOString());
+    this.inquiries = opts.inquiries ?? new InquiryExporter({ log: this.log });
   }
 
   /** One pass: requests first, then the state files. */
   async runOnce(): Promise<PassReport> {
-    const report: PassReport = { requests: 0, ok: 0, rejected: 0, deferred: 0, uploaded: [], pending_approvals: 0, messages: 0 };
+    const report: PassReport = { requests: 0, ok: 0, rejected: 0, deferred: 0, uploaded: [], pending_approvals: 0, messages: 0, inquiries: 0 };
     await this.processRequests(report);
-    const state = await buildCloudState(this.db, { now: this.now, ...(this.opts.kitVersion ? { kitVersion: this.opts.kitVersion } : {}) });
+    const tests = await this.loadTests();
+    const state = await buildCloudState(this.db, { now: this.now, inquiries: this.inquiries, tests, ...(this.opts.kitVersion ? { kitVersion: this.opts.kitVersion } : {}) });
     report.pending_approvals = state.summary.counts.pending_approvals;
     report.messages = state.messages.messages.length;
-    for (const key of ["approvals", "messages", "summary"] as const) {
+    report.inquiries = state.inquiries.inquiries.length;
+    for (const key of ["approvals", "messages", "inquiries", "summary"] as const) {
       if (await this.upload(STATE_FILES[key], state[key], key === "summary")) report.uploaded.push(key);
     }
     return report;
@@ -470,6 +527,8 @@ export class CloudBridge {
       let result: RequestResult;
       if (claim.kind === "finished") {
         result = claim.result;
+        // an answered INQUIRY_TEST: its result file is there (written before the claim was finished)
+        if (result.ok && (await this.opts.store.list(testFileName(o.id))).some((x) => x.name === testFileName(o.id))) result = { ok: true, result: testFileName(o.id), purge: true };
       } else {
         try {
           result = await this.handle(o.id, o.size);
@@ -487,9 +546,10 @@ export class CloudBridge {
         this.attempts.delete(o.id);
         if (REQUEST_ID_RE.test(o.id)) await this.finish(o.id, result);
       }
-      const answer: CloudDone = { schema_version: 1, id: o.id, ok: result.ok, ...(result.ok ? {} : { error: result.error }), at: this.now().toISOString() };
+      const answer: CloudDone = { schema_version: 1, id: o.id, ok: result.ok, ...(result.ok ? (result.result ? { result: result.result } : {}) : { error: result.error }), at: this.now().toISOString() };
       // created only when absent: a request is answered once (null = another pass wrote it first)
       if ((await this.opts.store.putJson(`${REQUESTS_PREFIX}${o.id}${DONE_SUFFIX}`, answer, { ifGenerationMatch: 0 })) === null) continue;
+      if (result.purge) await this.opts.store.delete(o.name);
       report.requests += 1;
       if (result.ok) report.ok += 1;
       else report.rejected += 1;
@@ -540,19 +600,22 @@ export class CloudBridge {
     } catch {
       return { ok: false, error: "요청 형식이 잘못되었습니다" };
     }
+    const purge = (raw as { kind?: unknown } | null)?.kind === "INQUIRY_TEST" ? { purge: true } : {};
     const checked = checkRequest(raw, fileId, this.opts.approvers);
-    if (!checked.ok) return checked;
+    if (!checked.ok) return { ...checked, ...purge };
     try {
-      await this.apply(checked.request);
-      return { ok: true };
+      const file = await this.apply(checked.request);
+      return file ? { ok: true, result: file, ...purge } : { ok: true, ...purge };
     } catch (err) {
-      if (err instanceof Refused) return { ok: false, error: err.message };
+      if (err instanceof Refused) return { ok: false, error: err.message, ...purge };
       throw err;
     }
   }
 
-  private async apply(req: CloudRequest): Promise<void> {
+  /** Run one checked request; an INQUIRY_TEST returns its result file. */
+  private async apply(req: CloudRequest): Promise<string | void> {
     const by = `${APPS_SCRIPT_ACTOR}${req.actor}`;
+    if (req.kind === "INQUIRY_TEST") return this.inquiryTest(req);
     if (req.kind === "DISPATCH_APPROVE" || req.kind === "DISPATCH_REJECT") {
       const id = req.dispatch_id!;
       const want = req.kind === "DISPATCH_APPROVE" ? "approved" : "rejected";
@@ -606,6 +669,71 @@ export class CloudBridge {
     await this.messages.relabel(m.message_id, { labels, state: draft.state, by, note: draft.note || null, consent });
   }
 
+  /**
+   * INQUIRY_TEST: a dry-run search of the text (nothing stored in the CRM tables, nothing sent); the result is written
+   * to state/tests/<id>.json before the request is answered, then tests beyond the last MAX_TESTS are deleted.
+   */
+  private async inquiryTest(req: CloudRequest): Promise<string> {
+    const now = this.now();
+    const cfg = await new SettingsStore(this.db, "cloud-sync").loadConfig();
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Refused("시간 안에 끝나지 않았습니다 — 잠시 뒤 다시 검색하세요")), this.opts.testTimeoutMs ?? TEST_TIMEOUT_MS);
+    });
+    let entry: CloudInquiry;
+    try {
+      entry = await Promise.race([this.inquiries.runTest(req.id, req.text!, req.date ?? null, now, cfg), timeout]);
+    } catch (err) {
+      if (err instanceof AaaDataError) throw new Refused(err.message);
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+    const file: CloudTestFile = { schema_version: 1, generated_at: now.toISOString(), id: req.id, inquiry: entry };
+    await this.opts.store.putJson(testFileName(req.id), file);
+    this.tests.delete(testFileName(req.id));
+    await this.trimTests();
+    return testFileName(req.id);
+  }
+
+  /** Test files newest first: state/tests/<id>.json with a valid id. */
+  private async testObjects() {
+    return (await this.opts.store.list(TESTS_PREFIX))
+      .filter((o) => o.name.endsWith(".json") && REQUEST_ID_RE.test(o.name.slice(TESTS_PREFIX.length, -".json".length)))
+      .sort((a, b) => b.time_created.localeCompare(a.time_created) || b.name.localeCompare(a.name));
+  }
+
+  private async trimTests(): Promise<void> {
+    for (const o of (await this.testObjects()).slice(MAX_TESTS)) {
+      await this.opts.store.delete(o.name);
+      this.tests.delete(o.name);
+    }
+  }
+
+  /** The last MAX_TESTS tests as inquiries.json lists them; each file is read once per generation. */
+  private async loadTests(): Promise<CloudInquiry[]> {
+    const objects = (await this.testObjects()).slice(0, MAX_TESTS);
+    const out: CloudInquiry[] = [];
+    for (const o of objects) {
+      let known = this.tests.get(o.name);
+      if (!known || known.generation !== o.generation) {
+        const text = await this.opts.store.getText(o.name);
+        let entry: CloudInquiry | null = null;
+        try {
+          const f = text === null ? null : (JSON.parse(text) as Partial<CloudTestFile>);
+          entry = f && f.schema_version === 1 && f.inquiry && typeof f.inquiry === "object" ? f.inquiry : null;
+        } catch {
+          entry = null;
+        }
+        known = { generation: o.generation, entry };
+        this.tests.set(o.name, known);
+      }
+      if (known.entry) out.push(known.entry);
+    }
+    for (const name of [...this.tests.keys()]) if (!objects.some((o) => o.name === name)) this.tests.delete(name);
+    return out;
+  }
+
   /** Write a state file when its content (minus generated_at) changed, or - with `heartbeat` - when it is old. */
   private async upload(name: string, value: { generated_at: string }, heartbeat: boolean): Promise<boolean> {
     const hash = contentHash(value);
@@ -643,7 +771,7 @@ function contentHash(value: unknown): string {
 
 /** One log line of a pass: counts only. */
 export function passLine(r: PassReport): string {
-  return `cloud-sync requests=${r.requests} ok=${r.ok} rejected=${r.rejected} deferred=${r.deferred} uploaded=${r.uploaded.join(",") || "-"} pending_approvals=${r.pending_approvals} messages=${r.messages}`;
+  return `cloud-sync requests=${r.requests} ok=${r.ok} rejected=${r.rejected} deferred=${r.deferred} uploaded=${r.uploaded.join(",") || "-"} pending_approvals=${r.pending_approvals} messages=${r.messages} inquiries=${r.inquiries}`;
 }
 
 /** Passes every `intervalSeconds` until `signal` aborts; a failing pass is logged (error class) and the loop goes on. */
