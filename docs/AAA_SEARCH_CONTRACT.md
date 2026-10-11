@@ -2,9 +2,10 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 | AAA_SEARCH_CONTRACT 0.1 (2026-10-11, AAA 합의 전) — CRM-agent 가 AUTO AUCTION ANALYSIS(이하 AAA)에 요청하는 탐색 계약. PRD v1.8 §8.10 계약 제안을 대신함 |
+| 문서 | AAA_SEARCH_CONTRACT 1.1 (2026-10-11, AAA 합의 전) — CRM-agent 가 AUTO AUCTION ANALYSIS(이하 AAA)에 요청하는 탐색 계약. PRD v1.8 §8.10 계약 제안을 대신함 |
+| 1.1 변경 | 사용자 결정 Q31 · Q32 · Q34(PRD v1.10 §3 D15). **골격 사고** = 2랭크 교환 또는 A · B · C 랭크의 판금·용접 · 교환(자동차관리법 기준) — `accident.frame_es` → `frame`(새 뜻), `frame_paint` · X2 `frame_counts_paint` 삭제(§4.3 · §4.4). **외판 n판 도장** = 외판 13곳의 도장 · 판금·용접 위치 수 — `accident.outer_min` · `outer_max` 신설, `paint_max` 가 이 값을 읽음, 도장 이력 없음 = 외판 0판 도장(§4.1 · §4.3 · §4.4). 위치마다 분류 집합 `judged[].classes`. **차량 식별키 VIS** = VIN 10~17자리 — X3 결과 `vis`(§3.1), `lot_key` 는 내부 출품 참조. 목록 표시 표(§4.5), §5 항목 6 · 7 · 8 · 10, §6, §7 갱신. 0.1 에서 이름만 바뀐 칸은 아직 운영 X3 에 없으므로 봉투 `schema_version` 은 `"2"` 그대로 |
 | 대상 | AAA 수집기 · 인코더 담당 |
-| 근거 | 사용자 정의(차종·세대 > 하위군 > 클러스터, CRM 역할, 요청 3 · 4.1 · 4.2 — 원문은 PRD §3 D14), CRM-agent PRD v1.9 §3 D14 · FR-4.10 · FR-5.6 · FR-6.13 ~ FR-6.16 |
+| 근거 | 사용자 정의(차종·세대 > 하위군 > 클러스터, CRM 역할, 요청 3 · 4.1 · 4.2 — 원문은 PRD §3 D14), 사용자 결정 Q31 · Q32 · Q34(원문은 PRD §3 D15), CRM-agent PRD v1.10 §3 D14 · D15 · FR-4.10 · FR-5.6 · FR-6.13 ~ FR-6.17 |
 | CRM 구현 | 이 계약의 CRM 쪽(X2 만들기, X3 다시 판정, 그룹 재계산, 판정, 묶음 고객 출력)과 시험 대역(`TrialSearchClient`)은 구현되어 있습니다. AAA 가 받아들이기 전까지 운영 X3 에는 이 칸들이 없고, CRM 은 차종·세대 · 하위군을 스스로 다시 계산하며 나머지 키는 "미확인"으로 승인자에게 보냅니다 |
 | 등급 | 내부 매입 검토용 — 외부 공유 금지 |
 | 표기 | `AAA:` = auto_auction_analysis 저장소, `CRM:` = CRM-agent `packages/`. 아래 JSON 예시는 모두 만든 값입니다(실제 출품 아님) |
@@ -18,8 +19,9 @@
 - **AAA 정규화 분류자** = 차종·세대 > 하위군 > 클러스터(색상 · 옵션 · 사고 등).
 - **CRM 역할** = 고객 입력 키워드 > 벡터북 분류 기준을 적용한 임베딩 > T 블록 인코딩 > AAA 반환 결과 **[그룹 정보 (차종·세대 | 하위군 | 클러스터)]** > 고객 결과 출력.
 - **4.1 탐색 처리 순서** = 문자열 > 임베딩 > 인코딩 > 전송 > T 블록 > **V 벡터 차원(W > D > I) 1차 분류** > **2차 C 블록 유사도 탐색**.
-- **4.2 탐색 요청 참조 키** = 차종·세대 범위 · 승차인원(제원 | 하위군) · 옵션(O 블록 키) · 색상(C 블록 색상군) · 사고(외판·골격 판정 키: 무사고 · 도장 n판 이하/미만 · 도장 이력 없음 · 차대·골격 사고 있음/없음) · 차량 제원 9종(제조사 | 차량명 | 최초등록일·연식 | 주행 | 색상 | 연료 | 배기량 | 변속 | 인승). **이 밖의 정보는 반환하지 않습니다.**
+- **4.2 탐색 요청 참조 키** = 차종·세대 범위 · 승차인원(제원 | 하위군) · 옵션(O 블록 키) · 색상(C 블록 색상군) · 사고(외판·골격 판정 키: 무사고 · 외판 n판 도장 이하/미만 · 도장 이력 없음 · 차대·골격 사고 있음/없음) · 차량 제원 9종(제조사 | 차량명 | 최초등록일·연식 | 주행 | 색상 | 연료 | 배기량 | 변속 | 인승). **이 밖의 정보는 반환하지 않습니다.**
 - **요청 3** = 차종만 말한 문의(SUV, 경차)는 C 블록 정규화 값을 참조. "아무거나"는 고객 데이터가 있으면 선호도 가중치로, 없으면 무작위로 추천.
+- **사용자 결정 (1.1, 원문 그대로는 PRD §3 D15).** Q31 — 자동차관리법 기준: 2랭크의 도장(P) · 판금(W)은 골격 사고가 아님. 골격 사고 = 2랭크 교환(X), 2랭크 미만(A · B · C 랭크)의 판금·용접(W) · 교환(X). Q32 — 도장 n판은 외판 부위 한정, 도장(P) · 판금(W)을 셈, 표기 "외판 n판 도장"(도막 측정기 검수와 같은 셈). Q34 — 차량 식별키 = VIS, 외부 식별자 · 재고관리 번호로 씀, 내부 가격은 그대로.
 
 ### 0.2 용어 대응 — 사용자 용어로 쓰고 AAA 표를 함께 적습니다
 
@@ -102,7 +104,7 @@ CRM 은 문의마다 아래 순서로 첫 번째로 맞는 모드를 정해 `mod
 | 승차인원·인승 | `filters.seats { values[] \| min \| max }` (§2.4) | 제원 인승(`identity.seats` — 상세 인승 칸 또는 이름의 `N인승`, `AAA:collector/src/vehicle/codebook.ts:201-204`), 없으면 하위군 `seats` 값 | `unknown` |
 | options | `filters.options_required[] { any_of: [OP_…] }`(필수), `o_block.groups[]`(선호) (§2.5) | **관측** 옵션(`o_final.present`)만 있음으로 셈 | 옵션 목록 없음 · 추정 옵션 → `unknown` |
 | colour | `filters.color4 { any_of: [CG_…] }`(단독), `exclude_codes.color4`(제외), `c_block.fields.color4`(선호) (§2.5) | `lot_norm.c.color4` (`AAA:encoder/g9_encoder/engine.py:86`) | `unknown` |
-| accident grade (외판·골격 판정) | `filters.accident { policy, n?, op?: "le"\|"lt", strict?, frame_clean?, frame_counts_paint?, flood_free?, on_unknown }` — policy ∈ `any` · `no_judgment` · `paint_max` · `frame_accident` · `frame_clean` (§2.6) | §4 | §4 술어의 `unknown` |
+| accident grade (외판·골격 판정) | `filters.accident { policy, n?, op?: "le"\|"lt", strict?, frame_clean?, flood_free?, on_unknown }` — policy ∈ `any` · `no_judgment` · `paint_max` · `frame_accident` · `frame_clean` (§2.6) | §4 | §4 술어의 `unknown` |
 | vehicle details (입력) | `mode: "spec"`, `spec { maker, name, first_registration, year, km, color4, color_raw, fuel, cc, transmission, seats }`, `n_block.values { year, age_months, km, cc, seats }` (§2.7) | 범위 · T · C · N | — |
 | 차급만 (요청 3) | `mode: "class"`, `scope.classes[]`, 그 밖 C 값 `c_block` (§2.8) | §2.8 | 차급 코드가 없으면 범위 밖 |
 | 아무거나 (요청 3) | `mode: "anything"`, `anything { basis: "preference" \| "random", seed?, per_group }` (§2.9) | §1.4 | — |
@@ -136,16 +138,16 @@ CRM 은 문의마다 아래 순서로 첫 번째로 맞는 모드를 정해 `mod
 | 사용자 키 | `policy` | `n` · `op` |
 | --- | --- | --- |
 | 무사고 → 판정 값 전무 (판금·용접 · 교환 · 도장 없음) | `no_judgment` | — |
-| 도장 n판 이하 | `paint_max` | `n`, `op: "le"` |
-| 도장 n판 미만 | `paint_max` | `n`, `op: "lt"` (= n−1 이하, n ≥ 1 — "0판 미만"은 필터가 아님) |
-| 도장 이력 없음 → 0판 | `paint_max` | `n: 0` |
-| 차대·골격 사고 있음 → 2랭크 판정 값 이하 (2 · A · B · C 랭크) | `frame_accident` | — |
-| 차대·골격 사고 없음 → 1랭크 판정 값만 (1랭크) | `frame_clean` | — |
+| 외판 n판 도장 이하 (도장 n판 이하) | `paint_max` | `n`, `op: "le"` |
+| 외판 n판 도장 미만 | `paint_max` | `n`, `op: "lt"` (= n−1 이하, n ≥ 1 — "0판 미만"은 필터가 아님) |
+| 도장 이력 없음 → 외판 0판 도장 | `paint_max` | `n: 0` |
+| 차대·골격 사고 있음 (2랭크 교환, A · B · C 랭크 판금·용접 · 교환) | `frame_accident` | — |
+| 차대·골격 사고 없음 (법정 무사고) | `frame_clean` | — |
 | "무사고 도장 n판"(거래 관용구) | `paint_max` | `n`, `strict: true` |
-| 차대·골격 사고 없음과 함께 말한 판수("골격 무사고 도장 2판") | `paint_max` | `n`, `frame_clean: true` (두 키 모두 통과해야 함) |
+| 차대·골격 사고 없음과 함께 말한 판수("골격 무사고 도장 2판", "골격 무사고 무도장") | `paint_max` | `n`, `frame_clean: true` (두 키 모두 통과해야 함) |
 | (사고 무관) | `any` | — (`flood_free` 만 필터가 될 수 있음) |
 
-`frame_counts_paint`(없으면 `true`)는 2 · A · B · C 랭크의 도장을 골격 판정으로 셀지입니다 — `true` = 사용자 원문, `false` = 도장은 골격 사고가 아니라는 해석(CRM 설정 `accident_frame_counts_paint`, §4.3). 모든 키에 기본 하드 제외(침수 전손 · VIN 불량 · 등급 9)가 그대로 붙습니다. 원문 목록 밖의 문구("외판 n판", "외판 교환 n판" → `paint_max`, "단순교환 OK", "법정 무사고", "골격 무사고" → `frame_clean`)는 CRM 이 키로 바꿔 보냅니다. 골격 사고를 빼 달라는 문구("골격 사고 있는 차 제외", "프레임 손상 있는 차량은 안됩니다", "no frame-damaged cars")는 사고 있음이 아니라 `frame_clean` 입니다.
+1.1 에서 `frame_counts_paint` 를 없앴습니다(도장은 어디서도 골격 사고가 아님 — Q31). 예전 보낸 쪽이 넣어도 버립니다. 모든 키에 기본 하드 제외(침수 전손 · VIN 불량 · 등급 9)가 그대로 붙습니다. 원문 목록 밖의 문구("외판 n판", "외판 n판 도장", "도장 외판 n판" → `paint_max`, "완전무사고" → `no_judgment`, "단순교환 OK", "법정 무사고", "골격 무사고", "골격 판금 · 수리 · 용접 없는" → `frame_clean`; 판수와 함께 말한 "단순교환 OK"는 `paint_max` + `frame_clean: true`)는 CRM 이 키로 바꿔 보냅니다. **"외판 교환 n판"("교환 외판 n판")은 키가 아닙니다** — 외판 도장 판수는 교환을 세지 않으므로 CRM 은 X2 에 싣지 않고 승인자에게 확인 불가 요구로 넘깁니다("도장 2판 교환 1판"은 `paint_max 2` + 교환 1판 표시). 차 전체의 "교환 없는" · "판금 없는"도 키가 없어 승인자 표시만 됩니다. 골격 사고를 빼 달라는 문구("골격 사고 있는 차 제외", "프레임 손상 있는 차량은 안됩니다", "no frame-damaged cars")는 사고 있음이 아니라 `frame_clean` 입니다.
 
 ### 2.7 차량 제원 9종 입력 (`spec` 모드)
 
@@ -191,7 +193,7 @@ CRM 의 같은 표: `CRM:agent/src/v6/lots.ts` `CLASS_RULES`. 한 lot 이 두 �
                                  "codes": ["MQ4"], "years": [2020, null], "term": "쏘렌토 MQ4", "ambiguous": false }],
                "on_unknown": "exclude" },
     "seats": { "values": [7], "on_unknown": "review" },
-    "accident": { "policy": "frame_clean", "frame_counts_paint": true, "on_unknown": "review" }
+    "accident": { "policy": "frame_clean", "on_unknown": "review" }
   },
   "params": { "k": 30, "kmin": 5, "beam_b": 20 },
   "return": { "path": true, "block_scores": true, "comparables": false, "process_trace": true }
@@ -214,11 +216,12 @@ CRM 의 같은 표: `CRM:agent/src/v6/lots.ts` `CLASS_RULES`. 한 lot 이 두 �
 | `accident` | 요청에 사고 키가 있을 때 판정 값 §4.5 | 승인자만 |
 | `c_profile` | `class` 모드 · 차급 범위일 때 C 정규화 값 6칸(티어 · 종별 · 차종 · 연료 · 변속 · 색상군)과 `body_config`(화물 규칙 `BC_VAN`) — 코드북 코드만, 그 밖의 칸은 CRM 이 버림 | 차급 이름만 |
 | `checks` | 요청 키별 `pass` \| `unknown` (`scope` · `generation` · `seats` · `options_required` · `color4` · `exclude_codes.color4` · `accident`). 실패는 돌려주지 않음 | 아니요 |
-| `lot_key` | 출품 식별 `<source>\|<round>\|<venue>\|<lane>\|<entry>` — **4.2 목록 밖, 내부 전용** (조인 · 매입 · 추적) | 아니요 |
+| `lot_key` | 출품 식별 `<source>\|<round>\|<venue>\|<lane>\|<entry>` — **4.2 목록 밖, 내부 전용**. 1.1: 내부 출품 참조(가격 · X5 경매일 · VIN 없는 lot 의 조인) — 차량 식별키는 `vis` | 아니요 |
+| `vis` | **차량 식별키 VIS** (1.1, Q34) = VIN 10~17자리 8글자 — 대문자, I · O · Q 없음(`^[A-HJ-NPR-Z0-9]{8}$`). VIN 이 없으면 null. 차량번호를 넣지 마세요: 형식이 틀린 값(소문자 · 차량번호 · 전체 VIN)이 하나라도 있으면 CRM 은 응답 전체를 거부합니다 | 자사 재고(낙찰 · 매입)만 "재고번호"로. 경매 전 · 유찰 출품은 아니요 |
 | `price` | `LotPrice`(낙찰가 · 희망가 · 예측가 …, `CRM:contracts/src/messages.ts:309-320`) — **4.2 목록 밖, 내부 전용** (CRM 제시 가격 규칙이 필요) | 아니요 (제시 가격만) |
 | 탐색 메타 | `rank` · `score` · `block_cos`(R5 기준은 `block_cos.T`) · `blocks_used` · `path` · `ladder` · `t_centroid_cos` · `matched_chunks` — 차 정보가 아니라 일치 정보 | 아니요 |
 
-**돌려주지 않는 것**(4.2 밖): 경매장 · 출품번호 · 경매일 칸(승인자는 `lot_key` 와 X5 로 봄), 시작가 · 낙찰가를 결과 본문에(가격은 `price` 에만), 사고 등급 숫자 · `legal` · 사이트 원 기호 · 평가점, `flags` · `anomalies`, VIN · 차량번호, 성능점검 항목, 이력, S 슬롯, 부위 심각도, 이전 출품 요약, 가격 분포, 고객군, 마킹.
+**돌려주지 않는 것**(4.2 밖): 경매장 · 출품번호 · 경매일 칸(승인자는 `lot_key` 와 X5 로 봄), 시작가 · 낙찰가를 결과 본문에(가격은 `price` 에만), 사고 등급 숫자 · `legal` · 사이트 원 기호 · 평가점, `flags` · `anomalies`, 전체 VIN · 차량번호(VIS 는 `vis` 칸으로만), 성능점검 항목, 이력, S 슬롯, 부위 심각도, 이전 출품 요약, 가격 분포, 고객군, 마킹.
 
 ### 3.2 그룹 정보 `group`
 
@@ -249,7 +252,7 @@ disc_config: { cats: {...}, ccStep: 0.1 }       // 응답마다 한 번 (= state
 
 ```json
 {
-  "rank": 1, "lot_key": "glovis|R1234|V01||0457", "score": 0.81,
+  "rank": 1, "lot_key": "glovis|R1234|V01||0457", "vis": "MU000457", "score": 0.81,
   "block_cos": { "T": 0.84, "C": 1.0 }, "blocks_used": ["T", "C"], "ladder": "I",
   "path": { "w": "…", "d": "…", "i": "…", "c": "…", "o": "…" }, "matched_chunks": ["c1"],
   "details": { "maker": "기아", "name": { "family": "쏘렌토", "gen": "신형쏘렌토(MQ4)", "trim": "2.2 시그니처" },
@@ -259,8 +262,10 @@ disc_config: { cats: {...}, ccStep: 0.1 }       // 응답마다 한 번 (= state
   "group": { "node": { "key": "기아|쏘렌토|신형쏘렌토(MQ4)|디젤|A/T", "label": "쏘렌토 › 신형쏘렌토(MQ4) · 디젤 A/T" },
              "sub": { "key": "drive=4WD&seats=7인승&cc=2.2", "label": "4WD · 2.2", "values": { "drive": "4WD", "seats": "7인승", "cc": "2.2" } },
              "clusters": [], "source": "aaa" },
-  "accident": { "evidence": "detail", "n_min": 1, "n_max": 1, "exch": false, "frame_es": false, "frame_paint": false, "special": false,
-                "repaint_all": false, "flood": false, "judged": [{ "pos": "P03.R.L", "part": "도어(뒤·좌)", "rank": "1", "class": "PAINT" }], "noted": [] },
+  "accident": { "evidence": "detail", "n_min": 2, "n_max": 2, "outer_min": 2, "outer_max": 2, "exch": true, "frame": false, "special": false,
+                "repaint_all": false, "flood": false,
+                "judged": [{ "pos": "P03.R.L", "part": "뒤도어(좌)", "rank": "1", "class": "PAINT" },
+                           { "pos": "P02.R", "part": "프론트펜더(우)", "rank": "1", "class": "EXCH", "classes": ["EXCH", "PAINT"] }], "noted": [] },
   "checks": { "scope": "pass", "generation": "pass", "seats": "pass", "accident": "pass" },
   "price": { "status": "거래 가격 없음", "result": null, "won_by_us": null, "hammer_manwon": null, "hope_manwon": null,
              "transaction_manwon": null, "transaction_kind": null, "start_price_manwon": 2980, "estimate_manwon": 3080 }
@@ -285,6 +290,8 @@ disc_config: { cats: {...}, ccStep: 0.1 }       // 응답마다 한 번 (= state
 
 사이트 양식이 아예 적지 않는 위치(P05 는 세 사이트 모두, P10 은 KOLON · 글로비스)는 통과를 막지 않습니다(가정 A1 — 그렇지 않으면 어떤 차도 무사고를 통과할 수 없음).
 
+**외판** (1.1, Q32 — 외판 도장 판수의 대상) = 랭크 1 중 P05 를 뺀 P01 후드 · P02 프론트펜더 · P03 도어 · P04 트렁크리드와 랭크 2 P06 쿼터패널 · P07 루프 · P08 사이드실, 옆을 나누면 13곳입니다. P05 라디에이터서포트는 도막 측정기가 재지 않고 세 사이트 모두 적지 않아 뺍니다(CRM 기본값, PRD Q42). 판정 판수 N(무사고)은 그대로 P01–P19 전체를 셉니다.
+
 ### 4.2 판정 분류 (사용자의 세 낱말)
 
 | 분류 | 수리 유형 (코드북 15종) | KOLON `kolon_v1` | K Car `kcar_v1` | 글로비스 `glovis_v1` |
@@ -294,60 +301,79 @@ disc_config: { cats: {...}, ccStep: 0.1 }       // 응답마다 한 번 (= state
 | **도장** PAINT | PAINT | P | — (도장 기호 없음) | pp |
 | 세지 않음 (승인자에게만 표시) | REFIT · NEED_ADJUST · NEED_PAINT · CORROSION · SCRATCH · DENT · GLASS_* | M | A · C · * | m · P(도장 필요) · A · C |
 
-같은 글자라도 사이트마다 뜻이 다르므로(A = K Car 조정 / 글로비스 상처, X = K Car 교환 / KOLON · 글로비스 교환 필요, P = KOLON 도장 / 글로비스 도장 필요) **원 글자가 아니라 수리 유형(`pos`)으로** 판정합니다.
+같은 글자라도 사이트마다 뜻이 다르므로(A = K Car 조정 / 글로비스 상처, X = K Car 교환 / KOLON · 글로비스 교환 필요, P = KOLON 도장 / 글로비스 도장 필요) **원 글자가 아니라 수리 유형(`pos`)으로** 판정합니다. 한 위치에 여러 유형이 있으면(교환 + 도장) 분류를 모두 봅니다 — 골격 사고와 외판 도장 판수는 위치마다 **분류 집합**을 읽습니다(1.1).
 
 ### 4.3 lot 마다 계산하는 값
 
-- `N ∈ [n_min, n_max]` = 판정 판수(어떤 분류든 판정이 있는 위치 수). 전체 재도장(KOLON 색상변경 · 글로비스 원색/이색 전체 · 전체도색)은 `n_min = max(n_min, 13)`. 모든 위치 · 분류가 다 기록됐을 때만 `n_max = n_min`, 아니면 null.
+- `N ∈ [n_min, n_max]` = 판정 판수(P01–P19 에서 어떤 분류든 판정이 있는 위치 수). 무사고가 읽습니다. 전체 재도장(KOLON 색상변경 · 글로비스 원색/이색 전체 · 전체도색)은 `n_min = max(n_min, 13)`. 모든 위치 · 분류가 다 기록됐을 때만 `n_max = n_min`, 아니면 null.
+- **외판 도장 판수** `[outer_min, outer_max]` (1.1, Q32) = 외판 13곳(§4.1) 중 도장 또는 판금·용접이 있는 위치 수. 교환만 있는 위치는 세지 않고, 교환과 도장 · 판금이 함께 있으면 1판. `paint_max` 가 읽습니다. 완전 기록이고 도장을 적는 양식(KOLON · 글로비스)이면 `outer_max = outer_min`, 아니면 null(K Car 상세는 판금은 적지만 도장은 적지 않음). 전체 재도장은 `outer_min = max(outer_min, 13)`.
 - `exch` = 어디든 교환 판정.
-- `frame_es` = 2 · A · B · C 랭크 위치의 교환 또는 판금·용접.
-- `frame_paint` = 2 · A · B · C 랭크 위치의 도장.
+- **`frame`** (1.1, Q31) = 골격 사고(자동차관리법 기준): **2랭크 위치의 교환**, 또는 **A · B · C 랭크 위치의 판금·용접 · 교환**. 2랭크의 도장 · 판금과 어느 위치의 도장도 골격 사고가 아닙니다. 위치마다 분류 집합을 봅니다.
 - `special` = 침수 · 화재 · 전손 이력 있음(등급 9).
 - 모두 참 · 거짓 · 모름(null) 3상태입니다.
 
-**골격 플래그** `frame` = `frame_es` 또는 `frame_paint` — 사용자의 "2랭크 판정 값 이하"(판정 값 = 판금·용접 | 교환 | 도장)를 글자 그대로 따릅니다. (사용자가 "도장은 골격 사고가 아님"으로 정하면 `frame = frame_es` 로 바꿉니다 — CRM 설정 `accident_frame_counts_paint`.)
+0.1 의 `frame_es`(2 · A · B · C 랭크의 교환 · 판금) · `frame_paint`(그 랭크의 도장) · CRM 설정 `accident_frame_counts_paint` 는 1.1 에서 없앴습니다. AAA `legal_accident`(`AAA:vectorbook/vectorbook_v6_ref.py:400-401`)는 과거 이력 유형으로 같은 정의이고, 등급 사다리도 5 = 2랭크 교환 · 6~8 = A · B · C 랭크 · 2랭크 판금 = 4 라서 등급 ≥ 5 가 같은 경계입니다. CRM 은 현재 상태 유형(교환 필요 · 수리 필요 · 손상)도 그 분류로 셉니다(PRD Q38).
 
 ### 4.4 술어
+
+`m` = n (`op: lt` 이면 n−1).
 
 | 키 | PASS | FAIL | UNKNOWN |
 | --- | --- | --- | --- |
 | `no_judgment` 무사고 | `n_max = 0` · special 아님 | `n_min ≥ 1` · exch · frame · special 중 하나 | 그 밖 |
-| `paint_max` n (`op: le`) | `n_max ≤ n` · special 아님 | `n_min > n` · special | 그 밖 |
-| `paint_max` n (`op: lt`) | 위에서 n−1 | 위에서 n−1 | 그 밖 ("0판 미만"은 필터 아님) |
-| `paint_max` n `strict` ("무사고 도장 n판") | 위 PASS 이고 `exch = false` · `frame_es = false` | 위 FAIL 또는 exch · frame_es | 그 밖 |
+| `paint_max` n 외판 n판 도장 (`op: le` / `lt`) | `outer_max ≤ m` · special 아님 | `outer_min > m` · special | 그 밖 ("0판 미만"은 필터 아님) |
+| `paint_max` n `strict` ("무사고 도장 n판") | 위 PASS 이고 `exch = false` · `frame = false` | 위 FAIL 또는 exch · frame 참 | 그 밖 |
 | `paint_max` n `frame_clean` ("골격 무사고 도장 n판") | 위 PASS 이고 `frame_clean` PASS | 위 FAIL 또는 `frame_clean` FAIL | 그 밖 |
-| `paint_max` 0 도장 이력 없음 | = 무사고 | = 무사고 | = 무사고 |
+| `paint_max` 0 도장 이력 없음 (외판 0판 도장) | `outer_max = 0` · special 아님 | `outer_min ≥ 1` · special | 그 밖 |
 | `frame_accident` 차대·골격 사고 있음 | frame = 참 | frame = 거짓 | frame = 모름 |
 | `frame_clean` 차대·골격 사고 없음 | frame = 거짓 · special 아님 | frame = 참 · special | frame = 모름 |
 
-- `paint_max` 는 사용자 반환 정의 "판정 값 n판" 그대로 판정 판수 N 을 셉니다(교환 · 판금 위치도 1판).
-- 등급 9(침수 · 화재 · 전손)는 무사고 · 도장 · 사고 없음을 모두 실패시키고, `TL_FLOOD_TOTAL` 은 모든 탐색의 하드 제외로 남습니다.
+- `paint_max` 는 1.1 에서 판정 판수 N 이 아니라 **외판 도장 판수**를 셉니다(Q32). 도장 이력 없음은 더 이상 무사고가 아닙니다 — 교환만 있는 차, 골격 위치만 도장한 차는 통과하고 무사고는 실패합니다.
+- 등급 9(침수 · 화재 · 전손)는 무사고 · 외판 도장 · 사고 없음을 모두 실패시키고, `TL_FLOOD_TOTAL` 은 모든 탐색의 하드 제외로 남습니다.
 - `flood_free` 는 "침수 이력 없음" 선호를 그대로 더합니다.
+
+| 예 (만든 KOLON 상세) | 무사고 | 외판 2판 도장 이하 | 도장 이력 없음 | 골격 사고 있음 |
+| --- | --- | --- | --- | --- |
+| 앞도어 교환만 | FAIL | PASS | PASS | FAIL |
+| 앞도어 교환 + 도장 | FAIL | PASS | FAIL | FAIL |
+| 쿼터패널 도장 · 판금 | FAIL | PASS | FAIL | FAIL |
+| 쿼터패널 교환 | FAIL | PASS | PASS | PASS |
+| 사이드멤버 판금 | FAIL | PASS | PASS | PASS |
+| A필러 도장 | FAIL | PASS | PASS | FAIL |
 
 ### 4.5 증거별 값
 
-| 증거 | exch | frame_es | frame_paint | n_min | n_max |
-| --- | --- | --- | --- | --- | --- |
-| KOLON 상세 · 글로비스 도면 판독, 완전 | 정확 | 정확 | 정확 | 판정 위치 수 | = n_min |
-| … 모르는 기호가 있음 (`unknown_symbol`) | 본 것만 참, 아니면 null | 같음 | 같음 | 판정 위치 수 | null |
-| K Car 상세 (도장 기호 없음) | 정확 | 정확 | null | X · W 위치 수 | null |
-| 글로비스 의견 문장만 · K Car 목록 교환 부위 (부분) | 적힌 것만 참, 아니면 null | 같음(랭크 ≥ 2) | null | 적힌 위치 수 | null |
-| 깨끗한 상세 (KOLON 외판골격 요약 = 이상 없음 · K Car 표시 없는 도면) | 거짓 | 거짓 | KOLON · 글로비스 거짓, K Car null | 0 | KOLON · 글로비스 0, K Car null |
-| KOLON 목록 무사고 | 거짓 | 거짓 | null | 0 | null |
-| KOLON 목록 단순교환 | 참 | null | null | 1 | null |
-| KOLON 목록 골격판금 | null | 참 | null | 1 | null |
-| K Car 목록 NONE_LISTED | 거짓 | null (목록에 판금 없음) | null | 0 | null |
-| K Car 목록 EXCHANGE_OR_PANEL | 참 | null | null | 1 | null |
-| 글로비스 배지 무사고 / 단순교환 / 사고 | null / 참 / null | null / null / 참 | null | 0 / 1 / 1 | null |
-| 기록 없음 | null | null | null | 0 | null |
+| 증거 | exch | frame | n_min | n_max | outer_min | outer_max |
+| --- | --- | --- | --- | --- | --- | --- |
+| KOLON 상세 · 글로비스 도면 판독, 완전 | 정확 | 정확 | 판정 위치 수 | = n_min | 외판 도장 · 판금 위치 수 | = outer_min |
+| … 모르는 기호가 있음 (`unknown_symbol`) | 본 것만 참, 아니면 null | 같음 | 판정 위치 수 | null | 본 위치 수 | null |
+| K Car 상세 (도장 기호 없음) | 정확 | 정확 (교환 · 판금을 적음) | X · W 위치 수 | null | 외판 W 위치 수 | null |
+| 글로비스 의견 문장만 · K Car 목록 교환 부위 (부분) | 적힌 것만 참, 아니면 null | 같음 | 적힌 위치 수 | null | 적힌 외판 도장 · 판금 수 | null |
+| 깨끗한 상세 (KOLON 외판골격 요약 = 이상 없음 · K Car 표시 없는 도면) | 거짓 | 거짓 | 0 | KOLON · 글로비스 0, K Car null | 0 | KOLON · 글로비스 0, K Car null |
+| KOLON 목록 무사고 (거친 등급 0) | 거짓 | 거짓 (교환도 골격 판금도 없음) | 0 | null | 0 | null |
+| 목록 단순교환 (거친 등급 3 — 코드북 `REPLACE`) | 참 | null | 1 | null | 0 | null |
+| 목록 외판 교환 또는 판금 (거친 등급 2 — K Car `EXCHANGE_OR_PANEL`) | null (판금만일 수 있음) | null | 1 | null | 0 | null |
+| 목록 골격 (거친 등급 5 — KOLON 골격판금, 코드북 `STRUCTURAL`) | null | 참 (사이트의 골격 표시 = 골격 사고로 가정, PRD Q39) | 1 | null | 0 | null |
+| K Car 목록 NONE_LISTED | 거짓 | null (목록에 판금 없음) | 0 | null | 0 | null |
+| 글로비스 배지 무사고 / 단순교환 / 사고 | null / 참 / null | null / null / 참 | 0 / 1 / 1 | null | 0 | null |
+| 기록 없음 | null | null | 0 | null | 0 | null |
 
-상세 기록이 목록 표시 · 배지보다 우선하고, 서로 다르면 검토 표시(`accident_declared_mismatch`, `AAA:vectorbook/vectorbook_v6_ref.py:927-929`)를 답니다.
+상세 기록이 목록 표시 · 배지보다 우선하고, 서로 다르면 검토 표시(`accident_declared_mismatch`, `AAA:vectorbook/vectorbook_v6_ref.py:927-929`)를 답니다. 글로비스 배지 "사고"는 완전한 상세 기록의 frame 이 거짓이면 불일치입니다(예: 쿼터패널 판금만). **주의:** 2026-10-01 KOLON 회차 대시보드는 KOLON 단순교환을 거친 등급 3 이 아니라 2 로 줍니다(216대). KOLON 표시는 무사고 · 단순교환 · 골격판금 셋뿐이라 CRM 은 KOLON 의 등급 2 를 단순교환(교환 참)으로 읽습니다. 코드북 `coarse_accident.REPLACE` 는 등급 3 이므로 대응을 맞춰 주세요(§5 항목 10).
 
 ### 4.6 X3 `accident` 와 반환 값
 
-`{ evidence: "detail"|"partial"|"coarse"|"none", n_min, n_max, exch, frame_es, frame_paint, special, repaint_all, flood, judged: [{pos, part, rank, class}], noted: [{pos, part, type}] }` — `noted.type` 은 코드북 수리 유형(`status_dictionary.repair_types`)만입니다.
+`{ evidence: "detail"|"partial"|"coarse"|"none", n_min, n_max, outer_min, outer_max, exch, frame, special, repaint_all, flood, judged: [{pos, part, rank, class, classes?}], noted: [{pos, part, type}], conflict? }` — `class` 는 그 위치의 가장 센 분류, `classes` 는 그 위치에서 본 분류 전부(센 순서, 하나뿐이면 생략 — 생략하면 `class` 하나로 읽음). 교환과 도장이 함께 있는 위치는 `classes` 가 있어야 외판 도장 판수에 들어갑니다. `noted.type` 은 코드북 수리 유형(`status_dictionary.repair_types`)만입니다. 0.1 모양(`frame_es` · `frame_paint`, `outer_*` 없음)은 CRM 이 거부합니다.
 
-CRM 이 보이는 반환 값: 무사고 → "판정 값 없음", 도장 n판 → "판정 N판"(n_max 가 null 이면 "N판 이상"), 도장 이력 없음 → "0판", 사고 있음 → 2랭크 이하 판정 위치와 분류, 사고 없음 → "1랭크 판정만: …" 또는 "판정 없음". 등급 숫자 · `legal` · 원 기호 · 평가점은 돌려주지 않습니다.
+CRM 이 보이는 반환 값(승인자만):
+
+| 키 | 반환 값 |
+| --- | --- |
+| 무사고 | "판정 값 없음" / "판정 N판: 앞도어(좌) 교환, …"(n_max 가 null 이면 "N판 이상") |
+| 외판 n판 도장 | "외판 N판 도장: 앞도어(좌) 도장, 루프 판금·용접"(outer_max 가 null 이면 "외판 N판 도장 이상") — 센 위치는 외판 도장 · 판금 위치만 |
+| 도장 이력 없음 | "외판 0판 도장" |
+| 골격 사고 있음 · 없음 | "골격 사고 쿼터패널(좌) 교환" · "골격 사고 있음 (부위 미상)" · "골격 사고 미확인" · "골격 사고 아님 — 앞도어(좌) 교환·도장" · "판정 없음" |
+
+목록 표시면 " (목록 표기 기준)", 기록이 없으면 " (기록 없음)", 불일치면 " · 판정 불일치"가 붙습니다. 등급 숫자 · `legal` · 원 기호 · 평가점은 돌려주지 않습니다.
 
 ---
 
@@ -363,24 +389,25 @@ CRM 이 보이는 반환 값: 무사고 → "판정 값 없음", 도장 n판 →
    - **목록 색상 · 배기량을 아카이브로**: `AAA:collector/src/archive.ts:22-28` 이 `color_group` · `normalized.displacement_cc` 를 고르지 않고, canon 은 상세 칸만 읽으며(`canon_archive.js:51`) K Car 상세 색상 키는 `연료/색상`이라(`AAA:collector/src/report_daily.ts:189,216`) K Car 색상이 `color4` 에 닿지 않음.
    - **색상 정규식**: `펄` 이 `블랙` 보다 먼저라 블랙펄 · 오로라블랙펄이 흰색이 됨(`AAA:collector/src/vehicle/codebook.ts:117`).
    - **옵션**: `lot_norm.o` 가 관측 · 추정 옵션을 섞음(`AAA:encoder/g9_encoder/engine.py:73`) — `o_final {present, absent, imputed}`(`AAA:vectorbook/vectorbook_v6_ref.py:806`)를 내보냄.
-7. **판정 계산을 `pos` 로 (§4)**, `accident` 를 §4.6 형태로:
+   - **VIS** (1.1, Q34): VIN 이 있는 lot 은 `vis` = VIN 10~17자리(대문자 8글자), 없으면 null — 차량번호 · 전체 VIN 을 넣지 않음. X3 결과마다 싣고, 같은 값을 대시보드 lot 에도 실어 주세요. CRM 의 X5 조회(`LotLookupItem`)에는 아직 `vis` 가 없습니다.
+7. **판정 계산을 `pos` 로 (§4)**, `accident` 를 §4.6 형태로(1.1: `frame` · `outer_min` · `outer_max` · `judged[].classes`):
    - **깨끗한 상세 기록이 사라짐**: KOLON 은 표시가 없으면 `외판골격 요약 = '이상 없음'` 만 쓰고(`AAA:collector/src/sites/kolon/normalize.ts:183-195`), canon 은 `외판골격:` 키가 없으면 `panels: null`(`canon_archive.js:59`), `to_record` 는 빈 `panels` 를 버림(`AAA:vectorbook/vectorbook_records.py:91-94`). → 상세에 외판·골격 절이 있었으면 `panels: {}` 를 내보내고 `{}` 를 지키고, 글로비스는 기호 0개 판독도 완전으로 표시. `pos_state`(detail · partial · coarse · none)와 출처(ocr · opinion · kcar_dom · kolon_api · list)를 내보냄. 지금은 이 때문에 **KOLON · K Car 차는 상세가 완벽해도 무사고를 통과할 수 없습니다.**
    - **글로비스 의견 문장만 있는 기록**은 완전 기록이 아니라 부분입니다(도장을 빠뜨림, `vectorbook_v6_ref.py:891,896`; `VECTORBOOK_v6.md:440`).
    - **K Car 목록 교환 부위**(`JINDAN_EX_LIST`)를 위치로 파싱(지금은 코드 EXCHANGE_OR_PANEL 만, `AAA:collector/src/sites/kcar/normalize.ts:111,119`) — 목록 단계에서 교환 · 골격을 정확히.
-   - **K Car 외관판수**: 수집하고(`AAA:collector/src/sites/detail_kv.ts:135`) canon 에도 있지만(`canon_archive.js:61`) `lot_norm` 에 없음. 뜻이 확인되지 않아(시험 자료에서 표시 위치 수와 맞지 않음) 도장 판수로 쓰지 않고, 정의를 확인한 뒤 0 일 때만 `n_max` 를 닫는 데 씀.
-8. **클러스터 조건 `frameFacts` 를 사용자 정의에 맞춤** (`AAA:collector/src/crm/facts.ts:55-82`, `rules.ts:48-50`):
+   - **K Car 외관판수**: 수집하고(`AAA:collector/src/sites/detail_kv.ts:135`) canon 에도 있지만(`canon_archive.js:61`) `lot_norm` 에 없음. 뜻이 확인되지 않아(시험 자료에서 표시 위치 수와 맞지 않음) 도장 판수로 쓰지 않음. 정의를 확인해 외판 도장 판수(§4.3 — 외판의 도장 · 판금 위치 수)와 같은 셈이면 `outer_max` 를 닫는 데 쓰고, 0 이면 `n_max` 도 닫음.
+8. **클러스터 조건 `frameFacts` 를 사용자 정의 · 결정에 맞춤** (`AAA:collector/src/crm/facts.ts:55-82`, `rules.ts:48-50`):
 
-   | 지금 | 바꿀 것 |
+   | 지금 | 바꿀 것 (1.1) |
    | --- | --- |
-   | `FRAME_HIT = XX\|X\|W` (`facts.ts:69`) — 도장(KOLON P · 글로비스 pp)과 KOLON R(수리 필요)을 세지 않고, KOLON X(교환 필요)를 교환으로 셈 | `lot_norm.pos` 의 수리 유형을 §4.2 분류로 셈 — **도장을 셈** |
-   | `paint` = 골격 아닌 부위의 XX · X · W 수(이름은 "외판 수리 부위 수", 도장 수 아님, `facts.ts:78`) | `n_judged`(판정 판수 N) · `exch` · `frame_es` · `frame_paint` 를 §4.3 대로. 조건 이름 "도장 n판"은 N 기준 |
-   | `frame = '유'` 는 A · B · C 만, 2랭크는 외판으로 셈(`facts.ts:78`) | **2랭크도 골격** — 2 · A · B · C 위치의 판정 |
+   | `FRAME_HIT = XX\|X\|W` (`facts.ts:69`) — 도장(KOLON P · 글로비스 pp)과 KOLON R(수리 필요)을 세지 않고, KOLON X(교환 필요)를 교환으로 셈 | `lot_norm.pos` 의 수리 유형을 §4.2 분류로, 위치마다 분류 집합으로 셈 |
+   | `paint` = 골격 아닌 부위의 XX · X · W 수(이름은 "외판 수리 부위 수", 도장 수 아님, `facts.ts:78`) | **외판 도장 판수**(Q32) = 외판 13곳(§4.1)의 도장 · 판금·용접 위치 수 — 교환만은 세지 않음, 조건 이름 "외판 n판 도장". 판정 판수 N · `exch` · `frame` 은 §4.3 대로 |
+   | `frame = '유'` 는 A · B · C 만, 2랭크는 외판으로 셈(`facts.ts:78`) | **법정 골격 사고**(Q31) = 2랭크 교환 또는 A · B · C 랭크의 판금·용접 · 교환 — 2랭크 판금 · 도장은 골격 사고가 아니고 외판 도장 판수에 셈. `legal_accident`(`vectorbook_v6_ref.py:400-401`)와 같은 정의 |
    | 골격 사실은 `외판골격:` 상세 키에서만(`AAA:collector/src/vehicle/features.ts:24`) — 글로비스(도면 판독은 인코더 안)는 골격 사실이 없음 | 세 사이트 모두 `lot_norm.pos` 에서 |
    | 랭크 정규식(`facts.ts:62-68`)이 사이트 부위 이름을 잘못 읽음: K Car `플러어패널` · `뒷 사이드맴버` · KOLON `시트백패널` 을 외판으로, K Car `뒷대쉬패널` 을 C 로, KOLON `리어팬더` · `스탭`(2랭크)과 K Car `앞팬더` · `앞문` · `뒷문` · `본네트`(1랭크)는 랭크 없음 | 정규식 대신 코드북 부위 표(이름 → 위치 → 랭크: kcar_parts · glovis_parts · KOLON `외판골격:<부위>`) |
 
    `accidentOf`(`AAA:collector/src/vehicle/codebook.ts:126-145`)도 같은 문제가 있습니다 — K Car `루프패널`(2랭크)을 골격으로 읽고 `프론트 패널` · `앞대쉬패널` · `플러어패널` · `뒷대쉬패널` · `뒷 사이드맴버` · `트렁크 플로어 패널` 을 놓칩니다(`codebook.ts:128`). 같은 부위 표로 고쳐 주세요.
 9. **세대 코드**: 노드에 공개 세대 코드 `gen_code`(예 MQ4 · IG · GN7)를 실음 — 수집기 모델 사전과 함께 관리. CRM 은 지금 공개 이름 표(41개 차종 · 102개 세대)로 세대 문자열을 맞추고 있으며 `gen_code` 가 오면 코드로 바꿉니다.
-10. **코드북 문구**: 구매 선호 "무사고·무교환: 등급 ≤ 2"(`AAA:vectorbook/used_car_vector_codebook_v6.json:12243`)는 사용자 무사고(판정 값 전무)보다 느슨합니다 — "무사고(판정 값 전무)"를 새로 두거나 다시 정의. 목록 표시 `NONE_LISTED` 의 `zero_from 3`(`used_car_vector_codebook_v6.json:6538-6545`)은 K Car 목록이 판금을 보이지 않으므로(`AAA:docs/PANEL_FRAME_STANDARDS.md:96`) 골격 판금이 없다고 말할 수 없습니다 — 등급 1~8 을 모름으로. `EXCHANGE_OR_PANEL` 의 `zero_from 5` 도 같은 문제.
+10. **코드북 문구**: 구매 선호 "무사고·무교환: 등급 ≤ 2"(`AAA:vectorbook/used_car_vector_codebook_v6.json:12243`)는 사용자 무사고(판정 값 전무)보다 느슨합니다 — "무사고(판정 값 전무)"를 새로 두거나 다시 정의. CRM 은 이 이름을 무사고와 strict `paint_max`("무사고 도장 n판")에만 붙이고, 1.1 의 도장 이력 없음(외판 0판 도장 — 교환만 있는 차 통과)에는 붙이지 않습니다. "법정 무사고(단순수리 포함)"는 `frame_clean`(Q31 법정 정의)과 그 결합에 붙습니다. 외판 도장 판수(Q32)에 맞는 구매 선호 이름("외판 n판 도장 이하")이 필요하면 새로 두세요. 목록 표시 `REPLACE`(단순교환)는 등급 3 인데 2026-10-01 KOLON 회차 대시보드의 단순교환이 등급 2 로 옵니다 — 등급 3 으로 맞춰 주세요(CRM 은 KOLON 의 등급 2 를 단순교환으로 읽어 두었습니다). 목록 표시 `NONE_LISTED` 의 `zero_from 3`(`used_car_vector_codebook_v6.json:6538-6545`)은 K Car 목록이 판금을 보이지 않으므로(`AAA:docs/PANEL_FRAME_STANDARDS.md:96`) 골격 판금이 없다고 말할 수 없습니다 — 등급 1~8 을 모름으로. `EXCHANGE_OR_PANEL` 의 `zero_from 5` 도 같은 문제.
 
 ---
 
@@ -388,26 +415,31 @@ CRM 이 보이는 반환 값: 무사고 → "판정 값 없음", 도장 n판 →
 
 | # | PRD | 질문 | CRM 기본값 |
 | --- | --- | --- | --- |
-| 1 | Q31 | 2랭크 위치의 도장도 "차대·골격 사고 있음"인가 (사용자 글자 그대로) | 예 — 설정 `accident_frame_counts_paint` 로 바꿀 수 있음 |
-| 2 | Q32 | "도장 n판"은 판정 판수 N(교환 · 판금 포함)인가, "무사고 도장 n판"만 교환 · 골격 판금을 실패시키는가 | 예 |
+| 1 | Q31 | 2랭크 위치의 도장도 "차대·골격 사고 있음"인가 | **결정(1.1)** — 아님. 골격 사고 = 2랭크 교환, A · B · C 판금·용접 · 교환(자동차관리법 기준). 설정 없앰 |
+| 2 | Q32 | "도장 n판"은 판정 판수 N(교환 · 판금 포함)인가 | **결정(1.1)** — 아님. 외판 부위 한정 도장 · 판금 위치 수, 표기 "외판 n판 도장". "무사고 도장 n판"만 교환 · 골격 사고를 실패시킴 |
 | 3 | Q38 | 교환 필요 · 수리 필요(현재 상태)를 교환 · 판금·용접으로 셈 | 예 (AAA 등급 사다리와 같음) |
 | 4 | Q38 | 양식이 적지 않는 위치(P05 등)가 무사고 통과를 막지 않음 (A1) | 예 |
 | 5 | — | KOLON 목록 "무사고"가 쿼터패널 판금을 배제하는가 — 상세가 있는 KOLON 차로 `accidentTag` × `외판골격` 교차 집계 요청 | 배제한다고 봄 (코드북 거친 경계) |
 | 6 | Q36 | VIN 없는 차의 G 사슬: 탐색 때 색인인가, 코드북 노드인가 | 탐색 때 색인 |
-| 7 | Q34 | X3 의 4.2 밖 추가: `lot_key` · 내부 `price` · 탐색 메타 | 모두 내부 전용으로 둠 |
+| 7 | Q34 | X3 의 4.2 밖 추가: `lot_key` · 내부 `price` · 탐색 메타 | **결정(1.1)** — 차량 식별키 = VIS(`vis`, VIN 10~17자리), 외부 식별자 · 재고번호로 씀. 내부 가격 · `lot_key` · 탐색 메타는 내부 전용으로 둠 |
 | 8 | Q35 | 클러스터를 고객 문구에 보이려면 소유자가 정한 `customer_label` 이 필요 | 지금은 승인자만 |
 | 9 | Q33 | `spec` 모드 T: 질의 쪽인가 문서 쪽인가 | 질의 쪽, 문서 쪽은 측정 뒤 |
 | 10 | Q30 | 세대 표를 CRM 이 가질까, AAA 가 `gen_code` 로 가질까 | 지금은 CRM 표, `gen_code` 가 오면 코드로 |
+| 11 | Q39 | KOLON 목록 "골격판금" · 글로비스 배지 "사고" = 법정 골격 사고인가 — 상세가 있는 KOLON 차로 목록 표시 × `외판골격`(2랭크 판금만인 차가 있는지) 교차 집계 요청 | 골격 사고로 가정 |
+| 12 | Q40 | VIS 를 고객 문구에 보이는 범위 | 자사 재고(낙찰 · 매입)의 재고번호만, 경매 전 · 유찰 출품은 보이지 않음 |
+| 13 | Q41 | "외판 교환 n판" | 키 아님 — CRM 승인자 표시만 |
+| 14 | Q42 | P05 라디에이터서포트를 외판 도장 판수에서 뺌 | 뺌 (외판 13곳) |
 
 ---
 
 ## 7. AAA 수용 시험 (제안)
 
-1. **계약**: CRM 내보낸 JSON 스키마로 X2 · X3 를 검증 — X3 결과에 `details` 9칸 · `group` · `checks` · `price` 가 있고, 경매장 · 출품번호 · 경매일 · 사고 등급 숫자 · `flags` 가 없음.
+1. **계약**: CRM 내보낸 JSON 스키마로 X2 · X3 를 검증 — X3 결과에 `details` 9칸 · `group` · `checks` · `price` · `vis`(대문자 8자 또는 null) 가 있고, 경매장 · 출품번호 · 경매일 · 사고 등급 숫자 · `flags` · 차량번호가 없음. `accident` 는 1.1 모양(`frame` · `outer_min` · `outer_max`, `frame_es` · `frame_paint` 없음).
 2. **범위 · 세대**: "쏘렌토 MQ4" 요청에 MQ4 세대 문자열 밖의 lot 이 없음, 세대 미상 lot 은 연식 범위 ±1 안이면 `checks.generation = unknown`.
 3. **1차 · 2차**: VIN 없는 날에 `diagnostics.process.chain = "G"`, I 빔 ≥ 20(또는 전부), `ladder` 가 늘 `all` 은 아님. 범위 안 상위 k 는 전체 탐색(같은 가중합)의 상위 k 와 같음.
 4. **모드**: `class` 경차 요청은 결과마다 `c_profile.body_type = ["BT_LIGHT"]`, 첫 바퀴 노드당 2대 이하; `anything` 무작위는 같은 seed 에 같은 결과, 노드당 1대부터; `spec` 은 결과마다 9칸.
-5. **판정**: §4.4 × §4.5 의 모든 칸을 만든 `pos` 기록으로 — 깨끗한 KOLON 상세 = 무사고 PASS, K Car 상세 표시 없음 = 무사고 UNKNOWN · 사고 없음은 2랭크 도장을 모르므로 UNKNOWN(기본값), 글로비스 의견 문장만 = 부분.
+5. **판정**: §4.4 × §4.5 의 모든 칸을 만든 `pos` 기록으로 — 깨끗한 KOLON 상세 = 무사고 · 외판 0판 도장 PASS, K Car 상세 표시 없음 = 무사고 · 외판 도장 UNKNOWN · 골격 사고 없음 PASS(K Car 은 교환 · 판금을 적음), 쿼터패널 도장 · 판금 = 골격 사고 아님 · 외판 1판, 쿼터패널 교환 = 골격 사고 · 외판 0판, 앞도어 교환 + 도장 = 외판 1판(`classes`), 사이드멤버 판금 = 골격 사고, P05 판금 = 외판 0판, 글로비스 의견 문장만 = 부분.
 6. **그룹 정보**: 같은 `lot_key` 의 `group.node.key` 가 `crm.vehicle_node.node_key` 와 같고, 클러스터는 ACTIVE · MATCH 만.
+7. **VIS**: VIN 이 있는 lot 의 `vis` = 그 VIN 의 10~17자리, VIN 이 없는 lot 은 null, 차량번호 · 소문자 · 전체 VIN 이 든 결과 0건(2026-10-01 KOLON 회차처럼 VIN 0대인 날은 모두 null).
 
 내부 매입 검토용 — 외부 공유 금지

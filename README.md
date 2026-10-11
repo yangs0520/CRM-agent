@@ -120,9 +120,9 @@ METHOD 1~4 를 한 v6 릴리스의 벡터를 가진 property graph 로 표현합
 - **처리 4.1**(AAA 계약 · 시험 대역): A0 하드 필터 → 1차 W > D > I 하향 빔(VIN 이 없는 차는 제조사 > 차종 > 세대 G 사슬) + 사다리 → 2차 C 노드 유사도 → 모드별 가중합. 운영 AAA 는 아직 문자열 검색뿐이라 CRM 이 X3 에서 모든 키를 다시 판정합니다.
 - **그룹 선호**(METHOD 1, `v6/profiling.ts`): 구매 · 반응 lot 과 문의가 말한 세대 · 차종으로 차종·세대 노드 · 하위군 · 클러스터 · 차종 가중치를 만들어 둡니다(문자열 키라 인코더 릴리스가 바뀌어도 남음). lot 에는 맞는 가장 구체적인 단계(클러스터 > 하위군 > 차종·세대 > 차종)의 가중치가 붙습니다 — 좋아한 차종이 거절한 세대를 가리지 않음.
 
-## 탐색 키 4.2 · 구조 조건 (요청 3, PRD §3 D13 · D14)
+## 탐색 키 4.2 · 구조 조건 (요청 3, PRD §3 D13 · D14 · D15)
 
-문의의 키를 따로 읽어 검색에 씁니다(`parser/conditions.ts` · `parser/rules.ts` · `parser/generations.ts` · `v6/requirements.ts` · `v6/judgments.ts`). **하드 조건은 X2 필터, 부드러운 선호는 부분 점수**이고, 원문은 T 에 남습니다. X3 은 4.2 키의 값과 그룹 정보만 돌려주고(그 밖은 반환하지 않음 — 내부 `lot_key` · `price` 만 더함), CRM 은 그 값으로 다시 판정합니다.
+문의의 키를 따로 읽어 검색에 씁니다(`parser/conditions.ts` · `parser/rules.ts` · `parser/generations.ts` · `v6/requirements.ts` · `v6/judgments.ts`). **하드 조건은 X2 필터, 부드러운 선호는 부분 점수**이고, 원문은 T 에 남습니다. X3 은 4.2 키의 값과 그룹 정보만 돌려주고(그 밖은 반환하지 않음 — 차량 식별키 `vis` 와 내부 `lot_key` · `price` 만 더함), CRM 은 그 값으로 다시 판정합니다.
 
 | 키 | 문의에서 | X2 | CRM 판정 (X3) | 실제 회차 자료 (KOLON 1395회, 1,361대) |
 | --- | --- | --- | --- | --- |
@@ -134,22 +134,24 @@ METHOD 1~4 를 한 v6 릴리스의 벡터를 가진 property graph 로 표현합
 | 외판·골격 판정 | 아래 표 | `filters.accident` | 판정 `accident` | 목록 표시 87.8 %, 부위별 기록 **0 %** |
 | 차량 제원 9종 | 양식 · 점값 4개 이상 → `spec` 모드, 배기량 · 최초등록 · 국산 / 수입 | `spec` · `n_block` · `c_block` | 모든 결과의 `details` | — |
 
-**외판·골격 판정 키**(사용자 정의 — 판정 값 = 교환 · 판금·용접 · 도장, 위치 P01–P19 한 곳 = 1판, 랭크 1 · 2 · A · B · C):
+**외판·골격 판정 키**(사용자 정의 · 결정 — 판정 값 = 교환 · 판금·용접 · 도장, 위치 P01–P19 한 곳 = 1판, 랭크 1 · 2 · A · B · C). 골격 사고(Q31, 자동차관리법 기준) = **2랭크(쿼터패널 · 루프 · 사이드실) 교환** 또는 **A · B · C 랭크의 판금·용접 · 교환** — 2랭크의 도장 · 판금과 어느 위치의 도장도 골격 사고가 아닙니다. 외판 도장 판수(Q32) = **외판 13곳**(P01 후드 · P02 프론트펜더 · P03 도어 · P04 트렁크리드 · P06 쿼터패널 · P07 루프 · P08 사이드실 — P05 라디에이터서포트 제외) 중 도장 또는 판금·용접이 있는 위치 수, 표기 "외판 n판 도장". 교환만 있는 위치는 세지 않습니다.
 
 | 문의 | 키 | 뜻 |
 | --- | --- | --- |
-| 무사고 | `no_judgment` | 판정 값 전무 |
-| 도장 n판 이하 / 이내 / 미만 | `paint_max {n, op}` | 판정 판수 ≤ n (미만은 n−1) — 교환 · 판금 위치도 1판 |
-| 완전무사고 · 도장 이력 없음 | `paint_max {n: 0}` | 0판 = 무사고 |
-| 무사고 도장 n판 | `paint_max {n, strict}` | n판 이하 + 교환 · 골격 교환·판금 없음 |
-| 골격 · 차대 · 프레임 사고 있음 | `frame_accident` | 2 · A · B · C 랭크에 판정 있음 |
-| 골격 · 차대 사고 없음 · 단순교환 OK · 법정 무사고 | `frame_clean` | 판정이 1랭크에만 있거나 없음 |
-| 외판 n판 · 외판 교환 n판 | `paint_max {n}` | 키를 새로 두지 않고 대응(승인자 표시) |
+| 무사고 · 완전무사고 | `no_judgment` | 판정 값 전무(19 부위 어디에도 교환 · 판금·용접 · 도장 없음) |
+| 외판 n판 · 외판 n판 도장 · 도장 n판 이하 / 이내 / 미만 | `paint_max {n, op}` | 외판 도장 판수 ≤ n (미만은 n−1) |
+| 도장 이력 없음 · 무도장 | `paint_max {n: 0}` | 외판 0판 도장 — 교환만 있는 차는 통과(무사고가 아님) |
+| 무사고 도장 n판 | `paint_max {n, strict}` | 외판 n판 도장 이하 + 교환 · 골격 사고 없음 |
+| 골격 · 차대 · 프레임 사고 있음 | `frame_accident` | 골격 사고 있음 |
+| 골격 · 차대 사고 없음 · 골격 판금 · 수리 · 용접 없는 · 단순교환 OK · 법정 무사고 | `frame_clean` | 골격 사고 없음(법정 무사고) |
+| 골격 무사고 도장 n판 · 골격 무사고 무도장 · 외판 n판 도장 + 단순교환 OK | `paint_max {n, frame_clean}` | 두 키 모두 |
+| 외판 교환 n판 · 교환 외판 n판 | — (키 아님) | 외판 도장 판수는 교환을 세지 않음 — 추천마다 승인자에게 "not checked: 외판 교환 n판"("도장 2판 교환 1판" = 도장 2판 + 교환 1판) |
+| 차 전체의 교환 없는 · 판금 없는 | — (키 아님) | 승인자에게 "not checked: 교환 없음 / 판금 없음" |
 | 사고 무관 · 침수 | `any` · `flood_free` | — |
 
-- **판정.** 실패하면 빼고, 모르면 남겨서 "미확인: …" 사유로 승인자에게 보입니다. 완화 대안으로 돌아올 수 있는 실패는 색상뿐입니다. 판정은 원 글자가 아니라 수리 유형으로 합니다(KOLON · 글로비스 상세는 정확히, K Car 상세는 도장을 모름, 목록 표시는 그 뜻만큼, 깨끗한 상세는 0판). 승인자 화면의 반환 값은 원문의 말("판정 값 없음" · "판정 N판" · "0판" · 2랭크 이하 위치)입니다.
-- **기본값(바꿀 수 있음, PRD Q30~Q38).** 2랭크 도장도 골격 판정(`accident_frame_counts_paint` — 원문 그대로, false 면 도장은 골격 사고가 아님), 현재 상태 유형(교환 필요 · 수리 필요)은 그 분류로, 양식이 적지 않는 위치는 통과를 막지 않음, 부분 점수에서 lot 이 모르는 칸은 0.5 점. 저장된 예전 정책 이름(`no_accident` · `no_paint` · `panels_max` · `exchange_max` · `legal_no_accident`)은 읽을 때 키로 바뀝니다.
-- **자료 주의.** 색상 · 옵션 · 판정 판수는 경매장 **상세 페이지**에만 있어 지금 목록 자료로는 거의 모두 "미확인"입니다(실제 회차: 무사고 통과 0 · 모름 550 · 실패 811, 차대·골격 사고 없음 통과 0 · 모름 766 · 실패 595). 수집기가 경매 전 차량의 상세 페이지와 깨끗한 상세 기록을 모아야 쓸모가 생깁니다(PRD Q26, 계약 §5). 운영 X3 에는 아직 4.2 값이 없어(PRD Q25) CRM 은 C 코드만 X5 벡터에서 읽고 나머지는 "미확인"으로 둡니다. 시험 콘솔의 X3 대역은 같은 규칙을 그대로 씁니다.
+- **판정.** 실패하면 빼고, 모르면 남겨서 "미확인: …" 사유로 승인자에게 보입니다. 완화 대안으로 돌아올 수 있는 실패는 색상뿐입니다. 판정은 원 글자가 아니라 수리 유형으로 합니다(KOLON · 글로비스 상세는 정확히, K Car 상세는 도장을 모름, 목록 표시는 그 뜻만큼, 깨끗한 상세는 0판). 승인자 화면의 반환 값은 원문의 말("판정 값 없음" · "판정 N판" · "외판 N판 도장: 앞도어(좌) 도장, …" · "외판 0판 도장" · "골격 사고 쿼터패널(좌) 교환" · "골격 사고 아님 — …")입니다. 한 위치의 분류는 모두 봅니다(교환 + 도장 위치는 외판 1판).
+- **기본값(바꿀 수 있음, PRD Q30~Q42).** KOLON 목록 골격판금 = 골격 사고(Q39), 외판 교환 n판은 승인자 표시만(Q41), P05 는 외판 밖(Q42), 현재 상태 유형(교환 필요 · 수리 필요)은 그 분류로, 양식이 적지 않는 위치는 통과를 막지 않음, 부분 점수에서 lot 이 모르는 칸은 0.5 점. 저장된 예전 정책 이름(`no_accident` · `no_paint` · `panels_max` · `exchange_max` · `legal_no_accident`)은 읽을 때 키로 바뀝니다(`exchange_max` 는 `any`, v1.8 의 완전무사고 `no_paint` 는 교환도 막았으므로 `no_judgment`). 예전 설정 `accident_frame_counts_paint` 와 X2 `frame_counts_paint` 는 없앴고, 남아 있어도 읽을 때 버립니다.
+- **자료 주의.** 색상 · 옵션 · 판정 판수는 경매장 **상세 페이지**에만 있어 지금 목록 자료로는 거의 모두 "미확인"입니다(실제 회차 — 목록 표시만, 부위 기록 0대: 무사고 통과 0 · 모름 550 · 실패 811, 외판 n판 도장 · 도장 이력 없음 모두 모름 1,361, 차대·골격 사고 없음 통과 384 · 모름 382 · 실패 595 — PRD §3 D15). 수집기가 경매 전 차량의 상세 페이지와 깨끗한 상세 기록을 모아야 쓸모가 생깁니다(PRD Q26, 계약 §5). 운영 X3 에는 아직 4.2 값이 없어(PRD Q25) CRM 은 C 코드만 X5 벡터에서 읽고 나머지는 "미확인"으로 둡니다. 시험 콘솔의 X3 대역은 같은 규칙을 그대로 씁니다.
 
 ## 차종 범위 · 검색 점수 기준 (요청 4·5, PRD §3 D13 · D14)
 
@@ -173,9 +175,9 @@ node packages/agent/dist/cli.js eval-search --data ./aaa-norm --set ./private/ev
 - **보고.** nDCG@10 · Recall@10/30 · MRR · P@10(문의 단위 부트스트랩 95 % 신뢰구간), ROC-AUC, 다른 차종 추천 비율(목표 0), 빈 결과 비율과 FR-6.4 사유, 잘못 추천 · 잘못 비움, 설정된 기준의 정밀도 · 재현율과 격자 훑기의 제안값(정밀도 ≥ 0.95 · 단조 포락선), 짝 질의의 Jaccard@10 · Kendall τ-b, 언어 · 부문 · 문의 종류별 층(30건 미만 표시), 모르는 칸 범위. 보고에는 집계와 세트 id 만 있고 lot 식별자 · 문의 원문은 없습니다.
 - 실제 문의로 만든 세트와 실제 회차 출력은 저장소 밖(예: `./private/`)에 둡니다. 시험 T 위의 수치는 운영 인코더에 쓰지 않습니다.
 
-## 고객 메시지 · 발송 승인 · 견적 통화 (PRD §3 D11 · D14, Q24)
+## 고객 메시지 · 발송 승인 · 견적 통화 (PRD §3 D11 · D14 · D15, Q24 · Q34)
 
-- **고객 메시지 (묶음 출력, PRD FR-6.16).** 추천을 차종·세대 > 하위군으로 묶고(■ 차종·세대 머리말, 그 노드에 하위군이 둘 이상 뽑혔을 때만 ▸ 하위군 줄), 번호는 메시지 전체에 한 번 매깁니다. 차 한 대 = 차량 제원 9종(제조사 · 차량명 · 연식/최초등록 · 주행 · 색상 · 연료 · 배기량 · 변속 · 인승, 모르는 칸은 생략) + 제시 가격. **경매장 · 출품번호 · 경매일 · 내부 가격 · 점수 · 클러스터 이름 · 미확인 사유는 넣지 않습니다** — 클러스터는 AAA 에 소유자가 정한 고객용 이름(`customer_label`)이 있을 때만. 차급 모드는 머리말에 차급("[경차] 기아 모닝 › …")을 붙이고, 영어 문구는 차종과 세대 코드("Kia Sorento MQ4 · Diesel A/T")와 번역한 하위군(4WD · 7 seats · 2.2L)을 씁니다. X4 `items` 도 9종 · 그룹 이름 · 제시 가격만입니다. 예(만든 차량):
+- **고객 메시지 (묶음 출력, PRD FR-6.16).** 추천을 차종·세대 > 하위군으로 묶고(■ 차종·세대 머리말, 그 노드에 하위군이 둘 이상 뽑혔을 때만 ▸ 하위군 줄), 번호는 메시지 전체에 한 번 매깁니다. 차 한 대 = 차량 제원 9종(제조사 · 차량명 · 연식/최초등록 · 주행 · 색상 · 연료 · 배기량 · 변속 · 인승, 모르는 칸은 생략) + 제시 가격. **경매장 · 출품번호 · 경매일 · 내부 가격 · 점수 · 클러스터 이름 · 미확인 사유는 넣지 않습니다** — 클러스터는 AAA 에 소유자가 정한 고객용 이름(`customer_label`)이 있을 때만. 차급 모드는 머리말에 차급("[경차] 기아 모닝 › …")을 붙이고, 영어 문구는 차종과 세대 코드("Kia Sorento MQ4 · Diesel A/T")와 번역한 하위군(4WD · 7 seats · 2.2L)을 씁니다. X4 `items` 도 9종 · 그룹 이름 · 제시 가격만입니다. G9 자사 재고(낙찰 · 매입)이고 VIS 를 알 때만 그 차 줄에 "재고번호 {VIS}"(영어 "stock no. {VIS}")를 더하고 X4 `items[].vis` 도 그때만 채웁니다 — 경매 전 · 유찰 출품의 VIS 는 보내지 않습니다(PRD Q40). 예(만든 차량):
 
   ```
   ■ 기아 쏘렌토 › 신형쏘렌토(MQ4) · 디젤 A/T
@@ -185,7 +187,8 @@ node packages/agent/dist/cli.js eval-search --data ./aaa-norm --set ./private/ev
      2. 기아 쏘렌토 신형쏘렌토(MQ4) 2.2 2WD 노블레스 · 2020년식 · 61,000 km · 디젤 · 2,151cc · 자동 · 가격 ₩3,413만
   ```
 
-- **발송 승인.** 경매 출품 차량 정보·사진은 CRM 에서 사람이 승인한 뒤에만 나갑니다. METHOD 3 은 발송 계획을 `pending_approval` 로 저장할 뿐 outbox 에 넣지 않습니다. 관리 화면의 **발송 승인**(`/approvals`)에서 고객에게 갈 문구를 보고 승인자 이름과 함께 승인하면, 같은 트랜잭션에서 outbox 메시지(`dispatch_id`)가 생깁니다. 문구 옆의 **"내부 확인 — 고객에게 보내지 않음"** 표에는 메시지 번호마다 차종·세대 · 하위군 · 클러스터 내부 이름 · 경매장 · 회차 · 출품번호(출품 키에서) · 경매일 · 9종 · 판정 · 미확인과 검색 방식(모드), spec 모드면 요청 제원이 있습니다(저장된 검색 · lot 에서 읽음, 마이그레이션 없음). 반려하면 아무것도 보내지 않습니다. 코드에서는 `agent.pendingDispatches()` · `approveDispatch(id, { by })` · `rejectDispatch(id, { by })` 를 씁니다. 사진은 승인 뒤 채널 어댑터가 붙이고, 차량번호는 가립니다(어댑터는 다음 작업).
+- **발송 승인.** 경매 출품 차량 정보·사진은 CRM 에서 사람이 승인한 뒤에만 나갑니다. METHOD 3 은 발송 계획을 `pending_approval` 로 저장할 뿐 outbox 에 넣지 않습니다. 관리 화면의 **발송 승인**(`/approvals`)에서 고객에게 갈 문구를 보고 승인자 이름과 함께 승인하면, 같은 트랜잭션에서 outbox 메시지(`dispatch_id`)가 생깁니다. 문구 옆의 **"내부 확인 — 고객에게 보내지 않음"** 표에는 메시지 번호마다 VIS(차량 식별키, 없으면 —) · 차종·세대 · 하위군 · 클러스터 내부 이름 · 경매장 · 회차 · 출품번호(출품 키에서) · 경매일 · 9종 · 판정 · 미확인과 검색 방식(모드), spec 모드면 요청 제원이 있습니다(저장된 검색 · lot 에서 읽음). 반려하면 아무것도 보내지 않습니다. 코드에서는 `agent.pendingDispatches()` · `approveDispatch(id, { by })` · `rejectDispatch(id, { by })` 를 씁니다. 사진은 승인 뒤 채널 어댑터가 붙이고, 차량번호는 가립니다(어댑터는 다음 작업).
+- **차량 식별키 VIS (PRD §3 D15, Q34).** VIS = VIN 10~17자리 8글자(대문자, I · O · Q 없음 — `@crm/contracts` 의 `VIS_RE` · `normalizeVis`)이고, VIN 이 없으면 null 입니다(차량번호가 아님). X3 결과 `vis` → `Vehicle.vis` → `crm_lots.vis` 로 저장하고, 자사 재고(낙찰 · 매입)는 생성 열 `stock_no`(재고번호 = VIS)가 따라갑니다(`005_vis`, 저장소 `lotsByVis(vis, { stock })`). `lot_key` 는 내부 출품 참조로 남고 내부 가격도 그대로입니다. VIS 는 벡터 · X2 · Claude 본문 · 로그 · 문서 청크에 넣지 않습니다.
 - **견적 통화.** 원화가 기본입니다. 고객 `quote_currency`(KRW · USD · EUR)를 정하거나, 비어 있으면 문의 통화가 USD · EUR 일 때 그 통화로 견적합니다. 원화 제시 가격 ÷ 환율을 10 단위로 올리고 원화를 함께 적습니다: `€26,950 (₩3,988만)`. 발송 계획은 받는 사람마다 하나이고, 그 사람의 이름·언어·견적 통화로 씁니다. 다른 고객의 이름이나 문의 번호는 들어가지 않습니다(군집의 비슷한 고객에게는 문의 번호 없는 안내문). 기본 환율(USD 1,350 · EUR 1,480)은 예시이니 운영 전에 관리 화면에서 실제 값으로 바꾸세요.
 
 ## 시험 콘솔 (시험버전, PRD §3 D10)
@@ -210,7 +213,7 @@ node packages/agent/dist/cli.js --pglite ./crm-db-trial trial --data ./aaa-norm 
 - **벡터.** 질의 쪽 arctic-embed 가 없으므로 lot 과 질의 모두 **시험 T**(별칭 정규화 토큰 해시)를 씁니다. lot_norm·nodes 가 있으면 V·C·O·N·S 는 실제 v6 값이고, 없으면 모든 블록이 시험 대체 벡터입니다. 모든 화면 아래에 표시합니다.
 - **차량 군집.** VIN 이 없는 출품은 같은 W·D·I 사슬(결측 사슬)을 공유하므로 D 노드 군집에서 뺍니다(`isMissingChainNode`). KOLON 임시 회차(`D<yyyymmdd>`) 중복은 실제 회차만 남깁니다.
 - **X3 대역 (처리 4.1).** 시험 검색은 모드마다 A0 필터 → 1차 W > D > I 빔(VIN 이 없는 출품은 제조사 > 차종 > 세대 G 사슬) · 사다리 → 2차 C 노드 → 가중합으로 돌고, 결과에 9종 · CRM 이 다시 계산한 그룹 정보(클러스터는 AAA DB 에만 있어 비어 있음) · 판정을 붙입니다. 시험 T 는 해시 값이라 1차 cos 는 참고용입니다.
-- **화면.** 개요 · 출품 차량(필터·제시 판정) · 차량 상세(예측 근거·비슷한 출품) · 문의 시험(METHOD 3 dry run, 메시지 미리보기는 고객 ID로; 읽은 조건 카드에 탐색 모드와 4.2 키, **"4.1 탐색 단계"** 카드 — 사슬 V/G · 1차 노드와 T cos · 2차 C 노드와 s_C · 사다리 · spec 문장 · 무작위 시드, 추천은 차종·세대 > 하위군으로 묶고 클러스터 표지, 결과 표에 차종·세대 / 하위군 / 판정 열) · 고객·매칭(시험 고객 추가, METHOD 1·2) · 피드백(METHOD 4) · 벡터북 · 그래프 · 설정(가산 비율 · 검색 점수 기준). 관리 화면과 같은 보안(루프백·Host 검사·CSRF·스크립트 없는 CSP)입니다. 시험 상태는 `--pglite` 폴더에만 쌓이고, `CRM_DATABASE_URL` 은 쓰지 않습니다.
+- **화면.** 개요 · 출품 차량(필터·제시 판정) · 차량 상세(예측 근거·비슷한 출품) · 문의 시험(METHOD 3 dry run, 메시지 미리보기는 고객 ID로; 읽은 조건 카드에 탐색 모드와 4.2 키, **"4.1 탐색 단계"** 카드 — 사슬 V/G · 1차 노드와 T cos · 2차 C 노드와 s_C · 사다리 · spec 문장 · 무작위 시드, 추천은 차종·세대 > 하위군으로 묶고 클러스터 표지, 결과 표에 VIS / 차종·세대 / 하위군 / 판정 열 — 시험 자료에는 VIN 10~17자리가 없어 VIS 는 늘 —) · 고객·매칭(시험 고객 추가, METHOD 1·2) · 피드백(METHOD 4) · 벡터북 · 그래프 · 설정(가산 비율 · 검색 점수 기준). 관리 화면과 같은 보안(루프백·Host 검사·CSRF·스크립트 없는 CSP)입니다. 시험 상태는 `--pglite` 폴더에만 쌓이고, `CRM_DATABASE_URL` 은 쓰지 않습니다.
 - 화면(만든 자료 기준): `docs/trial_lots.png`, `docs/trial_inquiry.png`.
 
 ### 시험 웹 페이지 (PRD §3 D11)
@@ -239,7 +242,7 @@ npm run build && npm run trial-page     # → packages/agent/dist/crm-trial.html
 **Claude 파서 (선택).** `use_llm` 을 켜면 Claude(`claude-opus-5-5`) 구조화 출력(`beta.messages.parse`)을 씁니다.
 - 거절되면 서버측 `fallbacks` 를 적용하고, 그래도 실패하면 규칙 파서로 돌아갑니다.
 - **계정 고정 (Q3).** `crm llm-pin --save` 가 키의 SHA-256 지문만 저장하고, 키 자체는 저장하지 않습니다. 지문이 없거나 키가 다르면 켜지지 않습니다. `ANTHROPIC_AUTH_TOKEN` 이 있거나 다른 엔드포인트를 가리켜도 마찬가지입니다.
-- **개인정보 제거 (FR-2.1).** Claude 로 보내는 사본과 검색용 질의 T 는 `redactPii()` 를 거칩니다. 이메일·전화·주민/외국인등록번호·카드·차량번호·라벨이 붙은 이름과 VIN 12~17 자리를 지웁니다. 원문은 CRM 데이터베이스에만 남습니다.
+- **개인정보 제거 (FR-2.1).** Claude 로 보내는 사본과 검색용 질의 T 는 `redactPii()` 를 거칩니다. 이메일·전화·주민/외국인등록번호·카드·차량번호·라벨이 붙은 이름과 VIN 12~17 자리를 지웁니다. 고객이 되보낸 재고번호(VIS — "재고번호" · "stock no." · "VIS" 라벨, 라벨 없는 꼴도)도 나가는 사본에서 지웁니다. 원문은 CRM 데이터베이스에만 남습니다.
 
 ## WhatsApp 수신 · 메시지 로그 (요청 1·7·8, PRD §3 D12)
 
@@ -273,7 +276,7 @@ npm run build && npm run trial-page     # → packages/agent/dist/crm-trial.html
 ### 실행
 
 ```bash
-node packages/agent/dist/cli.js migrate                                   # 004_whatsapp 포함
+node packages/agent/dist/cli.js migrate                                   # 004_whatsapp · 005_vis 포함
 node packages/agent/dist/cli.js wa-webhook                                # 127.0.0.1:8790/webhooks/whatsapp (TLS 프록시 뒤)
 node packages/agent/dist/cli.js wa-worker                                 # 5초마다 (--interval S), cron 이면 --once
 ```
@@ -333,6 +336,7 @@ node packages/agent/dist/cli.js messages train --apply                          
 | `002_methods` | `crm_agent_state`(클러스터·매칭·affinity·boost·벡터북), `crm_searches`, 구매·피드백의 `lot_key` |
 | `003_dispatch_approval` | `crm_dispatches.status`(승인 대기 · 승인 · 반려) · 승인자 · 시각 · 메모 |
 | `004_whatsapp` | `crm_customer_identities`(wa_id · BSUID), `crm_customer_merge_candidates`, `crm_wa_inbox`(웹훅 원문), `crm_messages`(채널 공통 메시지 로그: 방향 in·out·echo, 출처 live·history·import, 분류 · 처리 상태), `crm_message_label_log`, `crm_wa_status_events`, `crm_wa_contacts`(24시간 창), `crm_consents`, `crm_classifier_models` |
+| `005_vis` | `crm_lots.vis`(VIS = VIN 10~17자리, 형식 검사 · 색인 — 재출품이 있어 유일하지 않음), 생성 열 `stock_no`(낙찰 · 매입이면 VIS = 재고번호) |
 
 고객 벡터는 릴리스별로 저장하고 섞지 않습니다. 인코더 릴리스가 바뀌면 다음 사이클이 새 공간에서 다시 계산합니다.
 
@@ -385,7 +389,7 @@ const graph = await agent.graph();           // VECTOR GRAPH
 | --- | --- |
 | METHOD 1 | `customer_k`(없으면 자동), `k_min`/`k_max`, `seed`, `recency_half_life_days`, `inquiry_weight`, `purchase_weight`, `customer_block_weight`, `weight_profile` |
 | METHOD 2 | `affinity_lambda` |
-| METHOD 3 | `profile_blend`, `group_pref_lambda`(아무거나 · 차급 모드의 그룹 선호 가점), `accident_frame_counts_paint`(2랭크 도장 = 골격 판정), `top_vehicles`, `search_k_factor`, `budget_tolerance`, `year_tolerance`, `mileage_tolerance`, `broadcast_to_cluster`, `broadcast_min_similarity`, `max_broadcast_recipients`, `dispatch_relaxed`, `score_thresholds`(관리 화면), `channels`, `channel_window_hours` |
+| METHOD 3 | `profile_blend`, `group_pref_lambda`(아무거나 · 차급 모드의 그룹 선호 가점), `top_vehicles`, `search_k_factor`, `budget_tolerance`, `year_tolerance`, `mileage_tolerance`, `broadcast_to_cluster`, `broadcast_min_similarity`, `max_broadcast_recipients`, `dispatch_relaxed`, `score_thresholds`(관리 화면), `channels`, `channel_window_hours` |
 | METHOD 4 | `feedback_lr`, `affinity_beta`, `recluster_new_lot_threshold`, `recluster_feedback_threshold` |
 | 벡터북 | `book_group_min_similarity`, `book_group_min_blocks`, `book_group_max_blocks`, `book_representatives`, `book_max_q_blocks` |
 | 가격 | `offer_markup`(관리 화면), `offer_price_round`, `currency`, `fx_rates` |
@@ -401,7 +405,7 @@ const graph = await agent.graph();           // VECTOR GRAPH
 
 - X5(PostGraphile) · X2/X3(RabbitMQ RPC) · 임베더 사이드카 실제 클라이언트, METHOD CLI — 인코더 쪽 MQ 소비자·X5 가 생긴 뒤(PRD §11 P0·P1)
 - WhatsApp 발송기(보내는 순간의 창 · 템플릿 · 동의 확인, 번호판 가린 사진 업로드), Meta Business Suite · HTML 웹 폼 어댑터(PRD FR-1.5), outbox 발행 worker
-- AUTO AUCTION ANALYSIS 쪽 탐색 계약([docs/AAA_SEARCH_CONTRACT.md](docs/AAA_SEARCH_CONTRACT.md) — X2 소비자 · 처리 4.1 · 그룹 정보 · 9종 · 판정, PRD Q25), 공개 세대 코드 `gen_code`(Q30), 수집기 상세 자료(색상 · 옵션 · 외판 · 깨끗한 상세 기록, Q26), 운영 지문의 검색 점수 기준 보정(Q27), 열린 기본값 Q30~Q38
+- AUTO AUCTION ANALYSIS 쪽 탐색 계약([docs/AAA_SEARCH_CONTRACT.md](docs/AAA_SEARCH_CONTRACT.md) — X2 소비자 · 처리 4.1 · 그룹 정보 · 9종 · 판정, PRD Q25), 공개 세대 코드 `gen_code`(Q30), 수집기 상세 자료(색상 · 옵션 · 외판 · 깨끗한 상세 기록, Q26), 운영 지문의 검색 점수 기준 보정(Q27), 열린 기본값 Q30 · Q33 · Q35~Q42, X3 `vis`(Q34 결정)
 - 사용자 대기: 대화 내보내기 파일 업로드(요청 1 — `crm messages import-export` 로 가져옴), WhatsApp Business 계정(요청 2 — PRD §3 D12 경로)
 - 수집기의 자사 낙찰 여부·실거래가 종류 칸(PRD Q22 ④)이 생기면 자사 낙찰·자사 매입 제시 자동 적용
 - 범주 코드(C 칸) 치환(PRD P2), 문자열 번역(잠재 기능, Q20.1)
