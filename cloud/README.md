@@ -1,4 +1,4 @@
-# G9 CRM 클라우드 — 설치 · 운영 안내 (키트 v0.5.0)
+# G9 CRM 클라우드 — 설치 · 운영 안내 (키트 v0.5.1)
 
 내부 매입 검토용 — 외부 공유 금지.
 
@@ -11,9 +11,9 @@
 | ① VM 인스턴스 | `bootstrap.sh` 한 번으로 서비스 계정 2개 · 버킷 · Cloud NAT · 방화벽 · VM 2대(`g9-crm` · `g9-mq`)를 만들고 설치까지 합니다 |
 | ② Apps Script URL | `cloud/apps_script/` 의 파일 3개를 script.google.com 에 붙여넣고 웹 앱으로 배포 → `…/exec` 주소 |
 
-### v0.5.0 — 웹 게시 인계 (2026-10-11 요청)
+### v0.5.1 — 웹 게시 인계 (2026-10-11 요청)
 
-요청(그대로): "5. CRM 작업 진행 요청" — 이 판은 그중 WhatsApp 인계 받기(웹 플랫폼 쪽은 Catalogue-STUDIO `web/`). 앞서 소유자가 정한 것: "자동 게시 범위>게시 승인 대상 전체". 근거와 결정: `PRD.md` §3 D18.
+요청(그대로): "5. CRM 작업 진행 요청" — 이 판은 그중 WhatsApp 인계 받기(웹 플랫폼 쪽은 Catalogue-STUDIO `web/`). 앞서 소유자가 정한 것: "자동 게시 범위>게시 승인 대상 전체". 근거와 결정: `PRD.md` §3 D19.
 
 | 반영 | 내용 |
 | --- | --- |
@@ -22,7 +22,19 @@
 | 승인 | 기본 **crm** — 사람이 관리 화면 · Apps Script **발송 승인** 탭에서 승인(지금까지와 같은 카드, 내부 확인에 "웹 게시 인계" 줄). 선택 **web-key** — 웹 승인키 승인을 발송 승인으로 봄(`sudo g9crm web-approval web-key`). 어느 쪽이든 승인할 때 수신 동의를 다시 보고, 승인은 outbox 적재까지 |
 | 결과 알리기 | 웹 `postResult` 로 **건수만**: 받을 사람이 있으면 `accepted`(보낼 때 살아 있는 발송 수), 없거나 CRM 에서 모두 반려하면 `skipped`. **`sent` 는 보내지 않습니다** — 발송기가 없고 `WA_SEND_ENABLED=false` 그대로 |
 | 설치 | `sudo g9crm cred set web`(웹 함수 주소 · `CRM_WEBHOOK_SECRET`, 화면에 안 보임) → 서비스 켬. 확인 `sudo g9crm web-sync` · `status` 의 `[웹 게시 인계]` 줄 |
-| Apps Script | 바뀌지 않음(`GS_VERSION` `crm-0.4.1` 그대로) — 다시 붙여넣지 않아도 됩니다 |
+| Apps Script | 바뀌지 않음(`GS_VERSION` `crm-0.5.0` 그대로) — 다시 붙여넣지 않아도 됩니다 |
+
+### v0.5.0 — AAA 검색 MQ 연결 · X5 출품 조회 (2026-10-11 결정)
+
+결정(그대로): "권장 순서 수용>1.2.3 순차 진행 요청". 근거와 결정 표: `PRD.md` §3 D18.
+
+| 순서 | 반영 | 내용 |
+| --- | --- | --- |
+| ① norm/ 읽기 | 키트 v0.4.1 에서 끝남 | AAA 버킷 `norm/` 일자 파일을 CRM VM 이 읽기만 해서 검색(시험 대역) — 이제 MQ 가 답하지 못할 때의 **대신 경로** |
+| ② MQ 검색(X2 → X3) | CRM 쪽 완료 · AAA 쪽 사양 전달 | CRM VM 의 `g9-crm-sync` 가 MQ 에 붙어(TLS · `crm` 계정) 문의·검색의 시험 실행을 **AAA 탐색 worker 에 MQ 로** 보냄. 순서: MQ → norm/ 시험 대역 → 연결 전. worker 가 없거나 20초 안에 답이 없으면 그 검색은 norm/ 으로 대신하고 MQ 를 60초(실패가 이어지면 10분까지) 쉼. `sudo g9crm mq-check` 로 왕복 확인(15장). AAA 쪽 worker 사양: `docs/AAA_MQ_WORKER.md` |
+| ③ X5 출품 조회 | CRM 쪽 완료 · AAA 쪽 사양 전달 | `AAA_VM=g9-collector` 를 붙여 bootstrap 하면 CRM VM 이 VPC 안에서 AAA VM 의 `POST /x5/lots`(8095)를 부름 — 공유 비밀 없이 Google 서명 ID 토큰. AAA VM 에 바꾸는 것은 네트워크 태그 `g9-aaa` 하나. `sudo g9crm x5-check` 로 확인(16장). AAA 쪽 사양: `docs/AAA_X5_HTTP.md` |
+
+지금은 **AAA 쪽 worker 와 X5 서비스가 아직 없어서** `mq-check` 는 "AAA worker 없음", `x5-check` 는 "연결하지 못했습니다" 가 정상입니다. 그동안 화면은 지금처럼 시험 대역(또는 연결 전)으로 답합니다. 고객에게 보내는 것은 없습니다(시험 실행 · `WA_SEND_ENABLED=false`).
 
 ### v0.4.1 — 문의·검색 탭 (2026-10-11 요청)
 
@@ -51,8 +63,10 @@
   │  g9-crm-admin  관리 화면 127.0.0.1:8765 ── IAP SSH 터널로만                    │
   │  g9-crm-wa-*   WhatsApp 웹훅 · 수신 (자격 증명을 넣을 때 켬)                   │
   │                         └──────── amqps 5671 (같은 서브넷만) ────────┘          │
-  │ g9-collector (AUTO AUCTION ANALYSIS, 이미 있음 — 건드리지 않음)                │
-  │   └ 버킷 g9-g9auto-data/norm/ ── (AAA_NORM_BUCKET 을 줄 때만) g9-crm 이 읽기만 │
+  │ g9-collector (AUTO AUCTION ANALYSIS, 이미 있음)                                │
+  │   ├ 버킷 g9-g9auto-data/norm/ ── (AAA_NORM_BUCKET 을 줄 때만) g9-crm 이 읽기만 │
+  │   ├ 탐색 worker ── amqps 5671 → g9-mq (aaa 계정, AAA 쪽이 만듦)                 │
+  │   └ X5 :8095 ◀── http · ID 토큰 ── g9-crm (AAA_VM 을 줄 때만, 태그 g9-aaa)     │
   └──── 나가는 연결: Cloud NAT g9-nat (apt · nodejs.org · Claude API · Meta · G9 웹 함수) ┘
 ```
 
@@ -70,6 +84,7 @@
 | VM | `g9-crm` | e2-medium(`CRM_MACHINE=`) · Debian 12 · pd-balanced 20GB · 태그 `g9-crm` · 외부 IP 없음 · 보안 부팅 · vTPM · 무결성 모니터링 · 서비스 계정 `g9-crm-vm` |
 | VM | `g9-mq` | e2-small(`MQ_MACHINE=`) · Debian 12 · pd-balanced 10GB · 태그 `g9-mq` · 외부 IP 없음 · 서비스 계정 `g9-mq-vm` |
 | (선택) AAA 읽기 | AAA 버킷(`AAA_NORM_BUCKET=`, 예 `g9-g9auto-data`)에 바인딩 하나: `g9-crm-vm` = `roles/storage.objectViewer` + IAM 조건 `g9-crm-aaa-norm-read` | `AAA_NORM_BUCKET` 을 줄 때만. `norm/` 아래 객체 읽기와 `norm/` 으로 시작하는 목록만(14장). 그 버킷의 다른 바인딩은 바꾸지도 지우지도 않음. 균일한 버킷 수준 액세스가 꺼진 버킷이면 아무것도 바꾸지 않고 멈춤 |
+| (선택) X5 | 방화벽 `g9-allow-x5`(800, tcp:8095 ← 태그 `g9-crm` → 태그 `g9-aaa`) · AAA VM 에 태그 `g9-aaa` · CRM VM 메타데이터 `g9-crm-x5-url` | `AAA_VM=<AAA VM>` 을 줄 때만(`X5_PORT` 기본 8095 · `AAA_ZONE` 기본 asia-northeast3-a). 바꾸기 전에 AAA VM 이 있는지 보고, 없으면 아무것도 바꾸지 않고 멈춤. AAA VM 의 다른 설정 · 서비스 계정 · 디스크는 그대로(16장) |
 | (선택) 웹훅 | 고정 IP `g9-crm-ip` · 방화벽 `g9-allow-https`(800, tcp:443 ← 0.0.0.0/0 → 태그 `g9-crm-web`) | `WEBHOOK_HOST=<도메인>` 을 줄 때만. 없으면 외부에 아무것도 열지 않음(10장). 외부 IP 에서 닿는 것은 443 뿐(SSH 22 는 `g9-deny-ingress` 가 막음) |
 
 방화벽 규칙은 없을 때만 만듭니다. 같은 이름이 이미 있으면 바꾸지도 지우지도 않습니다. 이미 있는 `g9-allow-*` 규칙의 우선순위가 900 이상이면(이 키트의 이전 판으로 만든 경우) 차단 규칙에 가리므로, bootstrap 이 `gcloud compute firewall-rules update <이름> --priority 800` 을 보이고 차단 규칙을 만들지 않습니다 — 그 명령을 실행한 뒤 다시 실행하세요. 웹훅을 켤 때는 차단 규칙이 없으면 멈춥니다(외부 IP 에 SSH 가 열리지 않게).
@@ -97,7 +112,7 @@ MQ 는 평문 5672 를 닫고 TLS 5671 만 엽니다(TLS 1.2 · 1.3). 관리 화
 | `g9-crm-sync` | 버킷 다리 `crm cloud-sync --interval 30` | 설치 때 |
 | `g9-crm-wa-webhook` | WhatsApp 웹훅 `crm wa-webhook --host 127.0.0.1 --port 8790` | `sudo g9crm cred set wa` 뒤 |
 | `g9-crm-wa-worker` | 수신함 → 고객 · 메시지 로그 · 문의 `crm wa-worker --interval 5` | `sudo g9crm cred set wa` 뒤 |
-| `g9-crm-web-posts` | 웹 게시 인계 `crm web-posts --interval 60` — 웹 플랫폼의 WhatsApp 게시 → 발송 승인 대기(15장) | `sudo g9crm cred set web` 뒤 |
+| `g9-crm-web-posts` | 웹 게시 인계 `crm web-posts --interval 60` — 웹 플랫폼의 WhatsApp 게시 → 발송 승인 대기(17장) | `sudo g9crm cred set web` 뒤 |
 
 모든 서비스는 로그인 없는 계정 `g9crm` 으로 돌고, 시스템을 읽기 전용으로 봅니다(`ProtectSystem=strict` · `ProtectHome` · `PrivateTmp` · `NoNewPrivileges` 등). 발송은 `WA_SEND_ENABLED=false` — 아무것도 보내지 않습니다.
 
@@ -125,33 +140,35 @@ Apps Script 는 Google 계정 무료 한도 안에서 돌아갑니다. 화면이
    ```bash
    gcloud config set project g9auto
    ```
-2. Cloud Shell 메뉴 **⋮ → 업로드** 로 `g9-crm-kit-v0.5.0.tgz` 를 올립니다.
+2. Cloud Shell 메뉴 **⋮ → 업로드** 로 `g9-crm-kit-v0.5.1.tgz` 를 올립니다.
 3. 풀고 실행
    ```bash
-   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.5.0.tgz && bash g9-crm-kit/cloud/bootstrap.sh
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.5.1.tgz && bash g9-crm-kit/cloud/bootstrap.sh
    ```
 4. 10~20분 걸립니다(MQ 3~5분, CRM 5~10분). 설치는 VM 안의 systemd 작업(`g9-mq-setup` · `g9-crm-setup`)으로 돌아서, Cloud Shell 이 끊겨도 계속됩니다. 같은 명령을 다시 실행하면 이어서 봅니다.
 5. 끝에 이렇게 나오면 성공입니다.
    ```
-   == 완료 — v0.5.0 crm-ok mq-ok
+   == 완료 — v0.5.1 crm-ok mq-ok
    버킷 이름: g9-crm-data-g9auto   (Apps Script 화면 Code.gs 의 BUCKET 에 넣을 값 …)
    관리 화면(VM 안에서만 열림 — gcloud 가 깔린 PC 에서):
      gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 8765:127.0.0.1:8765
    문의·검색: AAA 시험 대역 — gs://g9-g9auto-data/norm/ 의 최근 날짜로 검색(문장 임베딩 아님 · 발송 없음)
+   X5 출품 조회: http://g9-collector.asia-northeast3-a.c.g9auto.internal:8095 — AAA 쪽 X5 서비스(docs/AAA_X5_HTTP.md)가 생긴 뒤 CRM VM 에서 sudo g9crm x5-check
+   AAA 검색(MQ): AAA 탐색 worker(docs/AAA_MQ_WORKER.md)가 생긴 뒤 CRM VM 에서 sudo g9crm mq-check — 그 전에는 위의 시험 대역(또는 연결 전)으로 답함
    다음: CRM 가상 머신에 접속해 자격 증명을 등록하세요 — 아직 없는 것: anthropic wa web
    ```
-   (`AAA_NORM_BUCKET` 없이 실행했으면 `문의·검색: AAA 연결 전 — …`)
+   (`AAA_NORM_BUCKET` 없이 실행했으면 `문의·검색: AAA 연결 전 — …`, `AAA_VM` 없이 실행했으면 `X5 출품 조회: 끔 — …`)
 
-순서: API → (AAA 버킷 확인) → 서비스 계정 · 권한 → 버킷 · 버킷 권한 → (AAA `norm/` 읽기 권한) → NAT · 방화벽 → VM 2대 → MQ 설치 → CRM 설치 → MQ 접속 정보 옮기기 → 버전 확인.
+순서: API → (AAA 버킷 확인) → (AAA VM 확인) → 서비스 계정 · 권한 → 버킷 · 버킷 권한 → (AAA `norm/` 읽기 권한) → NAT · 방화벽(+ `g9-allow-x5`) → VM 2대 → (AAA VM 태그 `g9-aaa`) → MQ 설치 → CRM 설치 → MQ 접속 정보 옮기기 → 버전 확인.
 
-**문의·검색 시험 대역을 켜려면** (권장 — 14장): 3번 명령 앞에 `AAA_NORM_BUCKET=g9-g9auto-data` 를 붙입니다.
+**문의·검색 시험 대역 · X5 를 켜려면** (권장 — 14장 · 16장): 3번 명령 앞에 `AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector` 를 붙입니다.
 ```bash
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.5.0.tgz && AAA_NORM_BUCKET=g9-g9auto-data bash g9-crm-kit/cloud/bootstrap.sh
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.5.1.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
 ```
 
 **버킷 권한.** 버킷에 닿는 것은 CRM VM 서비스 계정 · 승인자 계정 · 프로젝트 소유자뿐입니다. 프로젝트 수준에서 저장소 역할(`roles/storage.*`)을 받은 계정이 있으면 이 버킷에도 닿으므로 bootstrap 이 `!! 프로젝트 수준 저장소 권한이 …` 로 알립니다 — 필요 없는 것이면 IAM 콘솔에서 빼세요(bootstrap 은 프로젝트 IAM 을 바꾸지 않음).
 
-**MQ 접속 정보 옮기기.** CRM 이 쓸 MQ 계정 · 비밀번호 · CA 인증서는 MQ VM 에서 CRM VM 으로 바로 넘어갑니다(`sudo g9mq cred export crm` 의 출력 → `sudo g9crm cred import-mq` 의 입력). Cloud Shell 화면에도 파일에도 남지 않습니다. 저장 위치: `/etc/g9-crm/mq-ca.pem` · `/srv/g9-crm/.creds/mq.env`(`CRM_AMQP_URL` = `/vector`, `CRM_AMQP_URL_CRM` = `/crm`, `CRM_AMQP_CA`). CRM 에는 아직 AMQP 클라이언트가 없어 저장만 해 둡니다.
+**MQ 접속 정보 옮기기.** CRM 이 쓸 MQ 계정 · 비밀번호 · CA 인증서는 MQ VM 에서 CRM VM 으로 바로 넘어갑니다(`sudo g9mq cred export crm` 의 출력 → `sudo g9crm cred import-mq` 의 입력). Cloud Shell 화면에도 파일에도 남지 않습니다. 저장 위치: `/etc/g9-crm/mq-ca.pem` · `/srv/g9-crm/.creds/mq.env`(`CRM_AMQP_URL` = `/vector`, `CRM_AMQP_URL_CRM` = `/crm`, `CRM_AMQP_CA`). v0.5.0 부터 `g9-crm-sync` 가 `/vector` 주소로 AAA 검색을 보냅니다(15장, 저장 뒤 그 서비스를 다시 시작). `/crm` 주소는 아직 쓰지 않습니다.
 
 **승인자.** Apps Script 화면에서 승인할 수 있는 Google 계정은 기본으로 **Cloud Shell 계정**(`gcloud config get-value account`)입니다. VM 메타데이터 `g9-crm-approvers` 를 거쳐 `/etc/g9-crm/crm.env` 의 `CRM_CLOUD_APPROVERS` 에 들어가고, 같은 계정에 버킷 `roles/storage.objectUser` 를 줍니다.
 
@@ -166,7 +183,9 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.5.0.tgz && AAA_NORM_BUCKET=g9-g9auto-
 | `BUCKET` | `g9-crm-data-<프로젝트>` | 버킷 이름 (63자까지) |
 | `APPROVERS` | Cloud Shell 계정 | 승인자 Google 계정, 공백 또는 쉼표로 여럿 |
 | `WEBHOOK_HOST` | 없음 | WhatsApp 웹훅 도메인 (10장) |
-| `AAA_NORM_BUCKET` | 없음 | AUTO AUCTION ANALYSIS 버킷(예 `g9-g9auto-data`) — 문의·검색 시험 대역. `norm/` 읽기만 줌 (14장) |
+| `AAA_NORM_BUCKET` | 없음 | AUTO AUCTION ANALYSIS 버킷(예 `g9-g9auto-data`) — 문의·검색 시험 대역 · MQ 대신 경로. `norm/` 읽기만 줌 (14장) |
+| `AAA_VM` | 없음 | AUTO AUCTION ANALYSIS 가상 머신(예 `g9-collector`) — X5 출품 조회. 그 VM 에 태그 `g9-aaa` 만 더함 (16장) |
+| `X5_PORT` · `AAA_ZONE` | `8095` · `asia-northeast3-a` | X5 포트 · AAA VM 영역 (`AAA_VM` 과 함께) |
 | `PROJECT` | `gcloud config` 의 프로젝트 | 다른 프로젝트에 설치할 때 |
 
 ### 다시 실행
@@ -211,11 +230,11 @@ gcloud compute ssh g9-mq  --zone asia-northeast3-a --tunnel-through-iap --comman
 5. 저장 → 함수 목록에서 `getState` 를 골라 **실행** → **권한 검토** → 계정 선택 → "Google에서 확인하지 않은 앱" 이면 **고급 → G9 CRM(으)로 이동(안전하지 않음)** → **허용**. 권한은 버킷 읽기·쓰기 · 외부 요청 · 내 이메일 세 가지입니다.
 6. **배포 → 새 배포** → 유형 선택(톱니) **웹 앱** → 실행 사용자 **나** · 액세스 권한 **나만** → **배포**.
 7. 나오는 **웹 앱 URL**(`https://script.google.com/macros/s/…/exec`)이 CRM 화면 주소입니다. 휴대폰 홈 화면에 추가해 두세요.
-8. 확인: 주소 뒤에 `?diag` 를 붙여 엽니다(`…/exec?diag`). 버킷 **연결됨**, 상태 파일 4개(`summary` · `messages` · `approvals` · `inquiries`)의 시각, `crm-0.4.1` 이 보이면 됩니다.
+8. 확인: 주소 뒤에 `?diag` 를 붙여 엽니다(`…/exec?diag`). 버킷 **연결됨**, 상태 파일 4개(`summary` · `messages` · `approvals` · `inquiries`)의 시각, `crm-0.5.0` 이 보이면 됩니다.
 
 - **배포하는 Google 계정 = 승인자 계정이어야 합니다.** "실행 사용자 나 · 액세스 나만" 이라 요청의 `actor` 는 늘 배포한 계정입니다. Cloud Shell 과 다른 계정으로 배포했다면 `APPROVERS="그 계정"` 을 붙여 bootstrap 을 다시 실행하세요. 아니면 VM 이 모든 요청을 "승인 권한이 없는 계정입니다" 로 거절합니다.
 - 버킷 권한은 `APPROVERS` 의 계정마다 bootstrap 이 줍니다(`roles/storage.objectUser`). 손으로 더한 버킷 권한은 bootstrap 을 다시 실행하면 지워지니, 계정을 바꿀 때는 `APPROVERS=` 로 다시 실행하세요.
-- **갱신:** 새 `Code.gs` · `Index.html` 을 붙여넣고(`Code.gs` 맨 위 `BUCKET` 은 내 버킷 이름으로 다시) 저장 → **배포 관리 → 연필 → 버전: 새 버전 → 배포**. 새 배포를 만들면 주소가 바뀝니다. `appsscript.json` 은 v0.4.1 에서 바뀌지 않았고, v0.5.0 은 Apps Script 파일을 하나도 바꾸지 않았습니다(`crm-0.4.1` 그대로).
+- **갱신:** 새 `Code.gs` · `Index.html` 을 붙여넣고(`Code.gs` 맨 위 `BUCKET` 은 내 버킷 이름으로 다시) 저장 → **배포 관리 → 연필 → 버전: 새 버전 → 배포**. 새 배포를 만들면 주소가 바뀝니다. `appsscript.json` 은 v0.5.0 에서도 바뀌지 않았고, v0.5.1 은 Apps Script 파일을 하나도 바꾸지 않았습니다(`crm-0.5.0` 그대로).
 - 상태 파일이 아직 없으면 VM 에서 `sudo g9crm sync` 로 한 번 올립니다.
 
 ### 화면
@@ -266,7 +285,7 @@ state/approvals.json ──▶ Apps Script 화면 [승인] ──▶ requests/<i
 
 - 승인자 기록은 `apps-script:<계정>` 입니다. 관리 화면 승인과 같은 표에 남습니다.
 - 승인해도 `WA_SEND_ENABLED=false` 라 고객에게 나가지 않습니다. 발송기는 아직 없습니다.
-- **웹 게시 인계 발송**(15장)도 같은 카드로 나옵니다: 고객 문의 칸은 `—`, 고객에게 갈 메시지는 광고 문구 그대로, 내부 확인에 "웹 게시 인계 — 사이트 · 릴리스 · 게시", 페이지 주소, 승인 방식, 템플릿 필요. 승인 방식이 web-key 면 VM 이 `web-key:g9-promo/<릴리스>` 로 미리 승인해 카드가 나오지 않습니다(수신 동의를 철회한 고객 몫은 자동 반려).
+- **웹 게시 인계 발송**(17장)도 같은 카드로 나옵니다: 고객 문의 칸은 `—`, 고객에게 갈 메시지는 광고 문구 그대로, 내부 확인에 "웹 게시 인계 — 사이트 · 릴리스 · 게시", 페이지 주소, 승인 방식, 템플릿 필요. 승인 방식이 web-key 면 VM 이 `web-key:g9-promo/<릴리스>` 로 미리 승인해 카드가 나오지 않습니다(수신 동의를 철회한 고객 몫은 자동 반려).
 - 메시지 상태(미처리 · 처리 중 · 완료)와 분류 고치기도 같은 길로 갑니다. 분류에 `other.opt_out`(수신 거부)을 더하면 관리 화면처럼 수신 동의 철회로 기록됩니다.
 - 요청 하나는 한 번만 처리됩니다. 결과 파일이 이미 있으면 다시 하지 않습니다. 처리 전에 요청 번호를 DB(`crm_cloud_requests`)에 잡아 두므로 서비스와 `sudo g9crm sync` 가 동시에 돌아도 한 번만 적용되고, 결과 파일을 올리지 못했으면 다음 번에 DB 에 남긴 결과를 다시 올립니다(요청을 다시 적용하지 않음).
 - **누가 요청할 수 있나.** 버킷에 요청 파일을 쓸 수 있는 것은 위 버킷 권한의 계정뿐이고(1장), 그것이 실제 접근 통제입니다. 요청 안의 `actor` 는 Apps Script 가 적는 기록이며, VM 은 그 값이 `CRM_CLOUD_APPROVERS` 에 있을 때만 처리합니다 — 버킷에 쓸 수 있는 계정이 꾸며 쓸 수 있는 값이라 인증은 아닙니다.
@@ -307,13 +326,15 @@ Cloud Shell 에서 VM 에 들어가기: `gcloud compute ssh g9-crm --zone asia-n
 
 | CRM VM (`sudo g9crm …`) | 하는 일 |
 | --- | --- |
-| `status` | 서비스 · 버킷 · 승인자 · AAA 검색(시험 대역 / 연결 전) · 웹 게시 인계(켜짐 · 승인 방식 / 꺼짐) · 발송 설정 · 자격 증명 · 마지막 동기화 · 키트 · Node |
+| `status` | 서비스 · 버킷 · 승인자 · **MQ 검색**(연결 상태 · release · 마지막 답 · 쉼 · 최근 오류) · AAA norm/ · **X5**(주소 · 마지막 성공) · 웹 게시 인계(켜짐 · 승인 방식 / 꺼짐) · 발송 설정 · 자격 증명 · 마지막 동기화 · 키트 · Node |
+| `mq-check [--release R] [--lane batch]` | MQ 왕복 시험 한 번 → "AAA worker 가 N ms 에 답했습니다" / "AAA worker 없음" / "답이 없습니다"(15장) |
+| `x5-check ['<lot_key>' …]` | X5 조회 한 번(키 없이는 시험 키 — "없음 1" 이 정상, 16장) |
 | `log [admin\|sync\|wa-webhook\|wa-worker\|web-posts]` | 로그 실시간(Ctrl+C), 없으면 전부 |
 | `restart` | 켜진 서비스 다시 시작 |
 | `cred status` · `cred set anthropic` · `cred set wa` · `cred set web` | 5장 |
-| `web-approval [crm\|web-key]` | 웹 게시 인계의 승인 방식 보기 · 바꾸기(새로 받는 게시부터) — 15장 |
+| `web-approval [crm\|web-key]` | 웹 게시 인계의 승인 방식 보기 · 바꾸기(새로 받는 게시부터) — 17장 |
 | `web-sync` | 웹 게시 인계 한 번(받아 오기 → 발송 계획 → 결과 알리기), 건수만 출력 |
-| `cred import-mq` | bootstrap 전용(MQ 접속 정보를 표준 입력으로) |
+| `cred import-mq` | bootstrap 전용(MQ 접속 정보를 표준 입력으로) — 저장 뒤 `g9-crm-sync` 를 다시 시작해 MQ 검색을 켬 |
 | `sync` | 버킷 동기화 한 번 |
 | `migrate` | DB 마이그레이션 |
 | `version` | 키트 · CRM 버전 |
@@ -321,7 +342,7 @@ Cloud Shell 에서 VM 에 들어가기: `gcloud compute ssh g9-crm --zone asia-n
 | MQ VM (`sudo g9mq …`) | 하는 일 |
 | --- | --- |
 | `status` | 서비스 · 리스너(5671 · 127.0.0.1:15672 만) · vhost · 계정 · 권한 · 큐 대기 건수 · 인증서 만료일 |
-| `cred export crm\|aaa` | 접속 정보 JSON 을 표준 출력으로 — bootstrap 이 넘길 때만. 화면에 띄우거나 파일로 저장하지 마세요 |
+| `cred export crm\|aaa` | 접속 정보 JSON 을 표준 출력으로 — bootstrap(crm) · AAA 담당의 한 줄 명령(aaa, 15장)이 넘길 때만. 화면에 띄우거나 파일로 저장하지 마세요 |
 | `cred rotate crm\|aaa` | 비밀번호 새로 만들기. `crm` 은 bootstrap 을 다시 실행하면 CRM 으로 옮겨짐 |
 | `log` | RabbitMQ 로그 실시간 |
 
@@ -347,7 +368,9 @@ gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 87
 - **발송 꺼짐.** `WA_SEND_ENABLED=false`. 승인은 outbox 에 쌓기만 합니다.
 - **웹 게시 인계(전송 X6).** 나가는 곳은 웹 함수 주소 하나(https, 서명 `x-g9-signature`)뿐이고, 보내는 것은 사이트 id · 게시 id · 결과(`accepted`/`skipped`) · 받을 사람 **수** · 짧은 메모입니다. 고객 번호 · 이름 · 동의 기록은 CRM DB 밖으로 나가지 않습니다. 받아 오는 것은 페이지 주소 · 제목 · 게시 문구뿐입니다. `CRM_WEBHOOK_SECRET` 은 `.creds/web.env`(root 0600)에만 있고 화면 · 로그 · 오류에 나오지 않습니다(`[secret]`).
 - **비밀 값.** DB 비밀번호 · Claude 키 · WhatsApp 토큰 · MQ 비밀번호는 VM 의 root 전용 파일(0600)에 있고, 화면 · 로그 · 버킷 · 키트에 나오지 않습니다. MQ 비밀번호는 명령줄이 아니라 표준 입력으로만 넘깁니다. `make_kit.sh` 는 비밀 값처럼 보이는 파일이 있으면 멈춥니다.
-- **AUTO AUCTION ANALYSIS 경계.** 수집기 VM(`g9-collector`)은 건드리지 않습니다. 그 버킷에는 `AAA_NORM_BUCKET` 을 줄 때만 바인딩 하나(`norm/` 읽기 · 목록, IAM 조건)를 더하고, 다른 바인딩은 바꾸지 않습니다. CRM 은 `norm/` 의 인코더 출력 이름(`dashboard_<날짜>.json` · `lot_norm_<날짜>_<버전>.jsonl.gz` · `nodes_<날짜>_<버전>.jsonl.gz`)만 열고, 차량번호 · 전체 VIN 이 든 수집기 파일(`출품리스트_*` · `archive/` …)은 권한으로도 코드로도 열지 않습니다. 읽은 값 중 `ext_lot_id` · 노드 키 · `vin10` 은 버리고, 화면에는 승인 카드와 같은 항목만 나갑니다. MQ 의 `aaa` 계정은 `/crm` 에 들어갈 수 없습니다.
+- **AUTO AUCTION ANALYSIS 경계.** 수집기 VM(`g9-collector`)은 건드리지 않습니다. 그 버킷에는 `AAA_NORM_BUCKET` 을 줄 때만 바인딩 하나(`norm/` 읽기 · 목록, IAM 조건)를 더하고, 다른 바인딩은 바꾸지 않습니다. CRM 은 `norm/` 의 인코더 출력 이름(`dashboard_<날짜>.json` · `lot_norm_<날짜>_<버전>.jsonl.gz` · `nodes_<날짜>_<버전>.jsonl.gz`)만 열고, 차량번호 · 전체 VIN 이 든 수집기 파일(`출품리스트_*` · `archive/` …)은 권한으로도 코드로도 열지 않습니다. 읽은 값 중 `ext_lot_id` · 노드 키 · `vin10` 은 버리고, 화면에는 승인 카드와 같은 항목만 나갑니다. MQ 의 `aaa` 계정은 `/crm` 에 들어갈 수 없습니다. `AAA_VM` 을 주면 그 VM 에 네트워크 태그 `g9-aaa` 하나만 더합니다(X5 방화벽 대상).
+- **MQ 검색.** CRM 은 TLS(자체 CA 만 믿음 · 호스트 이름 확인)로 `crm` 계정만 씁니다. X2 에는 고객 원문 · 이름 · 번호가 없고(T 값 · C 코드 · 필터 · 버전), 브로커 로그와 CRM 로그에 본문을 남기지 않습니다(요청 번호 · 오류 종류만). `crm` 은 `aaa.*` 큐를 읽지 못합니다(실제 브로커에서 시험).
+- **X5.** 공유 비밀 없음 — CRM VM 서비스 계정의 Google 서명 ID 토큰(대상 `g9-aaa-x5`, 1시간)을 AAA 가 확인. 토큰은 로그 · 파일에 남지 않습니다. VPC 안 평문 HTTP 이므로 AAA 쪽 토큰 검증이 실제 문입니다(`docs/AAA_X5_HTTP.md` §5).
 
 ## 9. 업데이트 (새 키트)
 
@@ -359,21 +382,31 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v<버전>.tgz && bash g9-crm-kit/cloud/b
 
 DB · 자격 증명 · MQ 비밀번호 · 인증서는 그대로이고, 코드를 바꾼 뒤 `crm migrate` 와 서비스 재시작을 합니다. Apps Script 는 `GS_VERSION` 이 바뀐 판에서만 다시 붙여넣습니다(4장 갱신).
 
-**v0.4.1 → v0.5.0** (웹 게시 인계):
+**v0.5.0 → v0.5.1** (웹 게시 인계):
 1. Cloud Shell: 키트 올리기 →
    ```bash
-   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.5.0.tgz && AAA_NORM_BUCKET=g9-g9auto-data bash g9-crm-kit/cloud/bootstrap.sh
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.5.1.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
    ```
-   (처음에 `APPROVERS=` · `WEBHOOK_HOST=` 를 붙였다면 그것도 같이.) 끝에 `== 완료 — v0.5.0 crm-ok mq-ok` · `아직 없는 것: … web` 이 나오면 됩니다. 마이그레이션 `007_web_posts` 가 함께 돕니다. 새 서비스 `g9-crm-web-posts` 는 설치되지만 아직 꺼져 있습니다.
+   (처음에 `APPROVERS=` · `WEBHOOK_HOST=` 를 붙였다면 그것도 같이.) 끝에 `== 완료 — v0.5.1 crm-ok mq-ok` · `아직 없는 것: … web` 이 나오면 됩니다. 마이그레이션 `007_web_posts` 가 함께 돕니다. 새 서비스 `g9-crm-web-posts` 는 설치되지만 아직 꺼져 있습니다.
 2. 웹 플랫폼 쪽(Catalogue-STUDIO `web/README.md` §4)에서 `CRM_WEBHOOK_SECRET` 을 Secret Manager 에 **끝 줄바꿈 없이** 만들고(`openssl rand -hex 32 | tr -d '\n' | npx firebase functions:secrets:set CRM_WEBHOOK_SECRET --data-file=- --project <p>` — 확인 `gcloud secrets versions access latest --secret CRM_WEBHOOK_SECRET --project <p> | wc -c` 가 `64`, `65` 면 줄바꿈이 들어간 것이니 다시 만들고 함수 재배포) 함수를 배포한 뒤, CRM VM 에서(비밀 값은 파이프로 — 화면 · 채팅에 붙이지 않음):
    ```bash
    gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap
    { echo https://asia-northeast3-<웹 프로젝트>.cloudfunctions.net; gcloud secrets versions access latest --secret CRM_WEBHOOK_SECRET --project <웹 프로젝트>; } | sudo g9crm cred set web
    ```
    (VM 에 그 프로젝트의 비밀 읽기 권한이 없으면 소유자 PC 의 터미널에서 같은 파이프를 `gcloud compute ssh g9-crm … --command 'sudo g9crm cred set web'` 로 넘깁니다.) `g9-crm-web-posts` 가 켜집니다.
-3. 확인: `sudo g9crm web-sync` → `web-posts site=g9-promo fetched=… outbox=ok`(`outbox=HTTP 401` 이면 비밀 값이 웹과 다름 — 대개 웹 쪽 값 끝의 줄바꿈, 15장). `sudo g9crm status` 의 `[웹 게시 인계] 켜짐 — … 승인 방식 crm`.
+3. 확인: `sudo g9crm web-sync` → `web-posts site=g9-promo fetched=… outbox=ok`(`outbox=HTTP 401` 이면 비밀 값이 웹과 다름 — 대개 웹 쪽 값 끝의 줄바꿈, 17장). `sudo g9crm status` 의 `[웹 게시 인계] 켜짐 — … 승인 방식 crm`.
 4. (선택) 웹 승인키 승인을 발송 승인으로 보려면 `sudo g9crm web-approval web-key` — 새로 받는 게시부터. 되돌리기 `sudo g9crm web-approval crm`.
 5. Apps Script 는 그대로 둡니다(바뀐 파일 없음).
+
+**v0.4.1 → v0.5.0** (AAA 검색 MQ · X5):
+1. Cloud Shell: 키트 올리기 →
+   ```bash
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.5.0.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+   ```
+   (처음에 `APPROVERS=` · `WEBHOOK_HOST=` 를 붙였다면 그것도 같이. X5 를 아직 켜지 않으려면 `AAA_VM=` 을 빼세요.) 끝에 `== 완료 — v0.5.0 crm-ok mq-ok`, `X5 출품 조회: http://g9-collector…:8095 — …` 가 나오면 됩니다. MQ 접속 정보는 이미 옮겨져 있고, 이번 판부터 `g9-crm-sync` 가 그것을 읽습니다.
+2. Apps Script: `Index.html` 만 새 판으로(문의·검색 탭 위 'AAA 검색: MQ …' 줄) → `Code.gs` 도 `GS_VERSION = 'crm-0.5.0'` 판으로 바꿔 붙여넣기 → `BUCKET` 을 내 버킷 이름으로 → 저장 → **배포 관리 → 연필 → 버전: 새 버전 → 배포**(주소 그대로).
+3. 확인(CRM VM): `sudo g9crm status` 의 `[MQ 검색] connected` 줄 → `sudo g9crm mq-check` (AAA worker 가 생기기 전에는 `AAA worker 없음 — …` 이 정상) → `sudo g9crm x5-check` (AAA X5 서비스가 생기기 전에는 `X5 에 연결하지 못했습니다 …` 가 정상).
+4. AAA 쪽(담당 세션): `docs/AAA_MQ_WORKER.md` · `docs/AAA_X5_HTTP.md` 대로 worker 와 X5 서비스를 만든 뒤, Cloud Shell 에서 `aaa` 접속 정보를 넘기는 한 줄(15장)을 실행.
 
 **v0.4.0 → v0.4.1** (문의·검색 탭):
 1. Cloud Shell: 키트 올리기 →
@@ -432,19 +465,20 @@ done
 
 | 항목 | 지금 | 다음 |
 | --- | --- | --- |
-| CRM ↔ MQ | 접속 정보와 CA 만 저장. CRM 에 AMQP 클라이언트 없음 | X2 · X3 클라이언트(인코더 쪽 MQ 소비자 뒤, PRD Q44~) |
-| 문의·검색의 AAA 반환 값 | AAA 연결 전이라 `norm/` 일자 파일로 VM 이 돌리는 **시험 대역**(T = 시험용 해시, 문장 임베딩 아님). 점수 · 순위는 실제 AAA 검색과 다름. 실제 문의는 저장된 검색(`crm_searches`)이 있으면 그것을, 없으면 가장 최근 날짜로 한 번 검색(한 번에 20건씩) | X2 · X3 가 붙으면 저장된 검색이 'AAA 검색 (X2 → X3)' 으로 나옴(PRD Q55~) |
-| AUTO AUCTION ANALYSIS ↔ MQ | `aaa` 계정만 있음. 수집기 VM 으로 옮기는 절차 없음 | `sudo g9mq cred export aaa` 를 수집기 VM 으로 넘기는 방법은 그쪽 담당과 정함 |
-| CRM 큐 선언 · 죽은 편지 | `crm` 은 `dlx.vector` 에 쓸 수 없음. RabbitMQ 는 `x-dead-letter-exchange` 를 단 큐를 **만들 때** 그 교환기 쓰기 권한을 봄 → 미리 만든 `crm.search.reply` 는 CRM 클라이언트가 **passive 로 확인**(없으면 오류 — MQ 설치를 다시 실행해 만듦). 같은 인자로 다시 선언하는 것은 큐가 있을 때만 통과하고, 없을 때 만들거나 `dlx.vector` 를 쓰는 새 `crm.*` 큐는 `ACCESS_REFUSED` | AMQP 클라이언트를 붙일 때 passive 확인으로(PRD Q48) |
+| CRM ↔ MQ | **v0.5.0 연결됨** — `g9-crm-sync` 가 X2 를 보내고 X3 을 받음(실제 RabbitMQ 로 시험). AAA 탐색 worker 가 아직 없어 "AAA worker 없음" | AAA 쪽 worker(`docs/AAA_MQ_WORKER.md`) — 생기면 `mq-check` 가 "N ms 에 답함" |
+| 문의·검색의 AAA 반환 값 | 순서: MQ 검색 → `norm/` **시험 대역**(T = 시험용 해시) → 연결 전. MQ 검색도 T 는 아직 시험용 해시(CRM VM 에 임베더 사이드카가 없음, PRD Q52 · Q63) — 범위 · 필터 · 9종 · 그룹은 AAA 의 실제 값. 실제 문의는 저장된 검색이 없으면 MQ(그날 · 그 release 한 번) 또는 norm/ 으로 한 번 검색(한 번에 20건씩) | 임베더 사이드카를 붙이면 `CRM_EMBEDDER_URL` 로 실제 질의 T |
+| AUTO AUCTION ANALYSIS ↔ MQ | `aaa` 계정만 있음 | AAA 담당이 worker 를 만든 뒤 15장의 한 줄로 `aaa` 접속 정보를 수집기 VM 에 넘김(`sudo g9 cred import-mq` — AAA 쪽 새 명령) |
+| X5 출품 조회 | **v0.5.0** CRM 클라이언트 · 방화벽 · 태그(`AAA_VM`) 준비. AAA X5 서비스 없음 | AAA 쪽 `POST /x5/lots`(`docs/AAA_X5_HTTP.md`) |
+| CRM 큐 선언 · 죽은 편지 | `crm` 은 `dlx.vector` 에 쓸 수 없음 → 미리 만든 `crm.search.reply` 를 CRM 클라이언트가 **passive 로 확인**(없으면 "bootstrap.sh 를 다시 실행" 오류). 형식이 틀린 답은 `crm.search.reply.dlq` 로(실제 브로커로 시험). 제어 메시지는 배타 큐 `crm.control.<무작위>`(죽은 편지 없음) | — (PRD Q48 그대로) |
 | DLQ 보관 기간 | 기한 없음 | 7일(PRD §3 R3 제안) 정책 |
 | 비밀 값 위치 | VM 의 root 전용 파일(AUTO AUCTION ANALYSIS 와 같은 방식) | Secret Manager 로 옮길지(PRD §14.4) |
 | 모니터링 | 지표 쓰기 권한만, Ops Agent 없음 | Cloud Monitoring 대시보드 · 경보(P4) |
 | 3.5 MiB 넘는 웹훅 본문 | caddy 2.6 이 413 이 아니라 502 로 거절 | Meta 는 그보다 큰 본문을 보내지 않음 |
 | 관리 화면 RabbitMQ | 플러그인은 켜져 있지만 로그인할 관리 계정 없음 | `sudo g9mq status` 사용 |
-| WhatsApp 발송기 | 없음 — 승인한 발송(METHOD 3 · 웹 게시 인계 모두)은 outbox 에 쌓이기만 하고, 웹에는 `sent` 를 보고하지 않음(`WA_SEND_ENABLED=false`) | 발송기(보내는 순간의 창 · 템플릿 · 동의 다시 확인 · 같은 사용자 6초에 1건) — 그 뒤 `sent` · `failed` 보고(PRD Q61) |
-| WhatsApp 마케팅 템플릿 | 없음 — 웹 게시 인계 발송은 모두 `requires_template: true`(24시간 창 밖의 광고는 승인된 템플릿으로만) | Meta 에서 광고 템플릿(언어별) 승인 받기 · 템플릿 이름 정하기(PRD Q61) |
-| WhatsApp 결제 수단 | 미등록(사용자 · Meta) — 2026-10-01 부터 결제 수단이 없으면 메시지가 전달되지 않음 | 발송기 전에 WhatsApp Manager 에 결제 수단 등록(PRD Q28 · Q61) |
-| 웹 게시 인계 받는 사람 규칙 · 승인 방식 | 기본값(WhatsApp 광고 수신 동의 고객 전부, 200명까지 · 사람 승인) | 사용자 확인(PRD Q59 · Q60) · 정보통신망법 제50조(Q29) |
+| WhatsApp 발송기 | 없음 — 승인한 발송(METHOD 3 · 웹 게시 인계 모두)은 outbox 에 쌓이기만 하고, 웹에는 `sent` 를 보고하지 않음(`WA_SEND_ENABLED=false`) | 발송기(보내는 순간의 창 · 템플릿 · 동의 다시 확인 · 같은 사용자 6초에 1건) — 그 뒤 `sent` · `failed` 보고(PRD Q69) |
+| WhatsApp 마케팅 템플릿 | 없음 — 웹 게시 인계 발송은 모두 `requires_template: true`(24시간 창 밖의 광고는 승인된 템플릿으로만) | Meta 에서 광고 템플릿(언어별) 승인 받기 · 템플릿 이름 정하기(PRD Q69) |
+| WhatsApp 결제 수단 | 미등록(사용자 · Meta) — 2026-10-01 부터 결제 수단이 없으면 메시지가 전달되지 않음 | 발송기 전에 WhatsApp Manager 에 결제 수단 등록(PRD Q28 · Q69) |
+| 웹 게시 인계 받는 사람 규칙 · 승인 방식 | 기본값(WhatsApp 광고 수신 동의 고객 전부, 200명까지 · 사람 승인) | 사용자 확인(PRD Q67 · Q68) · 정보통신망법 제50조(Q29) |
 | 웹 게시 인계 사이트 | `g9-promo` 하나(서비스는 `--site` 하나만 돔) | 사이트가 늘면 서비스 사본 또는 `--site` 여러 개 |
 
 ## 13. 키트 만들기 (개발 환경)
@@ -489,9 +523,56 @@ gcloud storage buckets remove-iam-policy-binding gs://g9-g9auto-data --member se
 ```
 (`--all` 은 이 계정의 `objectViewer` 바인딩을 조건과 상관없이 모두 뺌 — 이 키트가 준 것 하나뿐.)
 
-## 15. 웹 게시 인계 (웹 플랫폼 → CRM 발송 게이트)
+## 15. AAA 검색 MQ (X2 → X3)
 
-웹 플랫폼(Catalogue-STUDIO `web/`, Firebase)은 승인키로 공개한 릴리스를 Facebook · Instagram 에는 직접 올리지만, **WhatsApp 은 고객에게 가는 메시지라 직접 보내지 않고 CRM 에 넘깁니다**(상태 "CRM 으로 넘김"). CRM VM 의 `g9-crm-web-posts` 가 그것을 받아 CRM 의 발송 승인 · 수신 동의 관문을 거치게 합니다. 근거: `PRD.md` §3 D18 · 전송 X6.
+키트 v0.5.0 부터 `g9-crm-sync` 가 `/srv/g9-crm/.creds/mq.env`(`CRM_AMQP_URL` · `CRM_AMQP_CA`)를 읽어 MQ 에 붙습니다. 접속 정보는 bootstrap 이 MQ VM 에서 CRM VM 으로 이미 옮겼습니다(3장).
+
+| 항목 | 내용 |
+| --- | --- |
+| 켜진 것 | 문의·검색 탭의 **문의 시험**과 **저장된 검색이 없는 실제 문의의 시험 실행**이 먼저 MQ 로 갑니다(AAA 반환 값의 검색 대역 `AAA 검색 (X2 → X3)`). 저장 · 발송 계획 · 고객 메시지는 없습니다 |
+| 보내는 곳 | 교환기 `aaa.search`, 라우팅 키 `search.text.<release>`(대화형 · 문의) — batch 는 `search.text.<release>.batch`. release 는 AAA 가 `vector.control` 로 알린 값, 알림 전에는 `vr-6.0.0-e1`(설정 `CRM_RELEASE_ID`) |
+| 답 | `crm.search.reply` (passive 확인 · 수동 ack). 계약(X3 `schema_version "2"`)에 맞지 않는 답은 `crm.search.reply.dlq` 로 버림 |
+| 기다리는 시간 | 20초(`CRM_MQ_TIMEOUT_SECONDS`). AAA worker 큐가 없으면 기다리지 않고 바로 "AAA worker 없음" |
+| 대신 경로 | MQ 가 답하지 못하면 그 검색은 `norm/` 시험 대역(없으면 '연결 전')으로 — 화면 메모 `MQ 검색 실패 → 대신 표시: <이유> · …`. 그 뒤 60초 동안 MQ 를 쉬고(실패가 이어지면 120 · 240 … 600초), 한 번 성공하면 다시 MQ 먼저 |
+| 연결 끊김 | 기다리던 검색은 곧바로 대신 경로로, 1 · 2 · 5 · 10 · 30초 간격으로 다시 연결(브로커 재시작 시험 통과) |
+| T 블록 | CRM VM 에 임베더 사이드카가 아직 없어 **시험용 해시 T** 를 보냅니다(화면 메모에 표시). AAA 의 T 유사도 점수는 참고만 — 범위 · 필터 · 9종 · 그룹 · 판정은 AAA 의 실제 값 |
+| 상태 | `sudo g9crm status` 의 `[MQ 검색]` 줄(서비스가 10초마다 `/run/g9-crm-sync/status.json` 에 씀) · Apps Script 문의·검색 탭 위 'AAA 검색: MQ …' 줄 · 동기화 로그 끝의 `mq=connected` |
+
+**왕복 확인** (CRM VM): `sudo g9crm mq-check` → 접속(TLS · 로그인 · `crm.search.reply`) 뒤 최소 X2(무작위 1대, 고객 없음)를 보내고:
+
+| 출력 | 뜻 |
+| --- | --- |
+| `AAA worker 가 123 ms 에 답했습니다 (결과 1대 · enc-2.1.0 · release vr-6.0.0-e1)` | 끝까지 됨 (종료 코드 0) |
+| `AAA worker 가 … 오류로 답했습니다 — …` | worker 는 있음, AAA 쪽 오류 코드 (0) |
+| `AAA worker 없음 — AAA 탐색 worker 큐가 없습니다 — release … 의 interactive 큐(aaa.search.….interactive)가 …` | AAA 가 그 release 의 큐를 아직 만들지 않음 (1) |
+| `큐로는 보냈지만 답이 없습니다 — …` | 큐는 있는데 worker 가 멈춤 (1) |
+| `MQ 로그인 거부 (403) — …` · `MQ TLS 인증서 확인 실패 …` · `MQ 에 연결하지 못했습니다 …` | 접속 정보 · CA · 방화벽 · MQ VM 확인 — Cloud Shell 에서 bootstrap 을 다시 실행하면 접속 정보를 다시 옮김 (1) |
+
+**AAA 쪽에 `aaa` 접속 정보 넘기기** — AAA 담당이 `sudo g9 cred import-mq`(AAA 키트의 새 명령, `docs/AAA_MQ_WORKER.md` §2.1)를 설치한 뒤 Cloud Shell 에서 한 줄:
+
+```bash
+gcloud compute ssh g9-mq --zone asia-northeast3-a --tunnel-through-iap --quiet --command 'sudo g9mq cred export aaa' 2>/dev/null | gcloud compute ssh g9-collector --zone asia-northeast3-a --quiet --command 'sudo g9 cred import-mq'
+```
+
+값은 화면 · 파일에 남지 않습니다(MQ VM 표준 출력 → 수집기 VM 표준 입력). 비밀번호를 바꿀 때: MQ VM 에서 `sudo g9mq cred rotate aaa` → 위 한 줄 다시.
+
+## 16. X5 출품 조회 (AAA_VM)
+
+CRM 이 AAA 에서 출품의 벡터 · 노드 경로 · 가격 · 목록 칸을 읽는 길입니다(검색 결과의 경매일 · 고객 선호 재정렬, 앞으로 벡터북 · 비슷한 출품 · 승인 카드). VPC 안 HTTP 이고 공유 비밀이 없습니다.
+
+| 단계 | 내용 |
+| --- | --- |
+| 켜기 | Cloud Shell: `AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh` (`X5_PORT=8095` 기본, AAA VM 이 다른 영역이면 `AAA_ZONE=`) |
+| bootstrap 이 하는 일 | ① AAA VM 이 있는지 확인(없으면 아무것도 바꾸지 않고 멈춤) ② 방화벽 `g9-allow-x5`(800, tcp:8095 ← 태그 `g9-crm` → 태그 `g9-aaa`) 없을 때만 만듦 ③ **AAA VM 에 네트워크 태그 `g9-aaa` 하나 추가**(재시작 없음 · 이미 있으면 그대로 — 바꾼 것과 되돌리는 명령을 화면에 보임) ④ CRM VM 에 `CRM_X5_URL=http://g9-collector.asia-northeast3-a.c.<프로젝트>.internal:8095` |
+| 인증 | CRM VM 이 메타데이터 서버에서 받는 Google 서명 ID 토큰(대상 `g9-aaa-x5`, `format=full`)을 `Authorization: Bearer` 로 — AAA 가 서명 · 대상 · 만료 · `email = g9-crm-vm@<프로젝트>.iam.gserviceaccount.com` 을 확인. 토큰은 만료 5분 전까지 메모리에만 |
+| 요청 · 답 | `POST /x5/lots` · `LotLookupRequest`(키 500개까지, 넘으면 CRM 이 나눔) → `LotLookupResponse`. 5초 제한, 5xx · 연결 실패는 한 번 다시, 401 은 새 토큰으로 한 번. 답은 계약 · release · 요청한 키 · 576 차원으로 검사. X5 가 실패해도 검색은 X5 없이 계속(화면 메모 `X5 실패(…) — 없이 진행`) |
+| 확인 | CRM VM: `sudo g9crm x5-check` → `X5 가 N ms 에 답했습니다 — 찾음 0 · 없음 1 (시험 키 — 없음이 정상)`. 실제 키: `sudo g9crm x5-check 'kcar\|R1004\|…'` (키에 `\|` 가 있으니 작은따옴표로) |
+| 끄기 | `AAA_VM` 없이 bootstrap 을 다시 실행하면 `CRM_X5_URL` 이 비어 꺼짐. 태그 · 방화벽까지 빼려면 Cloud Shell 에서 `gcloud compute instances remove-tags g9-collector --zone asia-northeast3-a --tags g9-aaa` · `gcloud compute firewall-rules delete g9-allow-x5` |
+| 포트를 바꿀 때 | 이미 있는 `g9-allow-x5` 는 바꾸지 않으므로 먼저 `gcloud compute firewall-rules delete g9-allow-x5` 뒤 `X5_PORT=<새 포트>` 로 다시 실행 |
+
+## 17. 웹 게시 인계 (웹 플랫폼 → CRM 발송 게이트)
+
+웹 플랫폼(Catalogue-STUDIO `web/`, Firebase)은 승인키로 공개한 릴리스를 Facebook · Instagram 에는 직접 올리지만, **WhatsApp 은 고객에게 가는 메시지라 직접 보내지 않고 CRM 에 넘깁니다**(상태 "CRM 으로 넘김"). CRM VM 의 `g9-crm-web-posts` 가 그것을 받아 CRM 의 발송 승인 · 수신 동의 관문을 거치게 합니다. 근거: `PRD.md` §3 D19 · 전송 X6.
 
 ```
 웹 플랫폼 (승인키 승인 → release → WhatsApp 게시 "CRM 으로 넘김")

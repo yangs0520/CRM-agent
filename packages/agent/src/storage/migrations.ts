@@ -350,7 +350,7 @@ CREATE INDEX crm_cloud_requests_claimed ON crm_cloud_requests (claimed_at);
   {
     version: "007_web_posts",
     sql: `
--- WhatsApp posts the G9 web platform handed to the CRM send gate (web/handoff.ts, PRD §3 D18, transfer X6): one row per
+-- WhatsApp posts the G9 web platform handed to the CRM send gate (web/handoff.ts, PRD §3 D19, transfer X6): one row per
 -- (site, post) as fetched from postOutbox, what the CRM made of it and what it reported back with postResult. The row
 -- holds the page's address, title and caption only; the recipients are in the post's crm_dispatches rows and only their
 -- count goes back to the web. Claimed with the insert, so two passes at once never plan the same post twice.

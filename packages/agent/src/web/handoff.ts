@@ -1,5 +1,5 @@
 /**
- * Web release hand-off (PRD §3 D18, transfer X6): WhatsApp posts the G9 web platform published with its approval key
+ * Web release hand-off (PRD §3 D19, transfer X6): WhatsApp posts the G9 web platform published with its approval key
  * come to the CRM send gate instead of going to customers from the web. One pass
  *
  *   1. reads the site's outbox (GET postOutbox, signed) and, for each post the CRM has not seen, records it in

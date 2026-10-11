@@ -1,6 +1,7 @@
 /**
- * The cloud CRM's search backend before the X2 / X3 MQ client exists (PRD §3 D17): AUTO AUCTION ANALYSIS's daily
- * normalized export in its own bucket (CRM_AAA_NORM_BUCKET, e.g. g9-g9auto-data), read-only and only under norm/:
+ * The cloud CRM's 시험 대역 search backend (PRD §3 D17) and, since kit 0.5.0, the fallback of the live MQ search
+ * (cloud/mq-backend.ts, §3 D18): AUTO AUCTION ANALYSIS's daily normalized export in its own bucket
+ * (CRM_AAA_NORM_BUCKET, e.g. g9-g9auto-data), read-only and only under norm/:
  *
  *   norm/dashboard_<D>.json               listing, prices, result, estimate, C codes (required)
  *   norm/lot_norm_<D>_<cb>.jsonl.gz       lot400 and the node chain (optional)
@@ -20,7 +21,7 @@ import type { AgentConfig, Customer, Inquiry, ProcessTrace, SearchResponse } fro
 import { AAA_FILE_PATTERNS, buildAaaDay, type VectorFileSource } from "../trial/aaa-parse.js";
 import { searchHitRows, type SearchHitRow } from "../trial/hits.js";
 import { buildTrialWorld, type TrialWorld } from "../trial/world-core.js";
-import { target, type TargetingResult } from "../v6/targeting.js";
+import { target, type TargetingContext, type TargetingResult } from "../v6/targeting.js";
 import { GcsError, type GcsObject, type ReadOnlyStore } from "./gcs.js";
 
 export const AAA_NORM_PREFIX = "norm/";
@@ -223,19 +224,18 @@ export interface AaaRun {
   process: ProcessTrace | null;
 }
 
+/** The targeting context of a dry run: only the inquiring customer, no profile, no clusters, no consent records. */
+export function dryRunContext(customer: Customer): TargetingContext {
+  return { customers: new Map([[customer.customer_id, customer]]), profiles: new Map(), customerClusters: [], affinity: {}, lotBoost: {}, lastInbound: new Map() };
+}
+
 /**
  * METHOD 3 as a dry run against the world, the way the trial console runs it: `target` with only this customer and no
  * profile, then the same request again with the process trace (the stand-in is deterministic). Nothing is stored or
  * sent; the dispatch plans of the result are never used.
  */
 export async function runAaaSearch(w: TrialWorld, inquiry: Inquiry, customer: Customer, now: string, cfg: AgentConfig): Promise<AaaRun> {
-  const result = await target(
-    inquiry,
-    { customers: new Map([[customer.customer_id, customer]]), profiles: new Map(), customerClusters: [], affinity: {}, lotBoost: {}, lastInbound: new Map() },
-    { search: w.search, embedder: w.embedder, lots: w.lotSource },
-    now,
-    cfg,
-  );
+  const result = await target(inquiry, dryRunContext(customer), { search: w.search, embedder: w.embedder, lots: w.lotSource }, now, cfg);
   const response = await w.search.search({ ...result.request, return: { ...result.request.return, process_trace: true } });
   return { result, hits: searchHitRows(response.results, result), results: response.results, process: response.diagnostics.process ?? null };
 }

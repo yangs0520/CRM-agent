@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # G9 CRM 명령 (g9-crm 가상 머신 안에서): sudo g9crm <명령>
-#   status                     서비스 · 버킷 · 승인자 · AAA 검색 · 웹 게시 인계 · 자격 증명 · 마지막 동기화
+#   status                     서비스 · 버킷 · 승인자 · AAA 검색(MQ 연결 · release · 마지막 답 / norm/) · 웹 게시 인계 · 자격 증명 · 마지막 동기화
 #   log [admin|sync|wa-webhook|wa-worker|web-posts]   로그 실시간 보기 (Ctrl+C로 끝, 없으면 전부)
 #   restart                    켜져 있는 서비스 다시 시작
 #   cred status                자격 증명 있음/없음 (값은 표시하지 않음)
@@ -10,6 +10,8 @@
 #   cred set web               웹 플랫폼 함수 주소 · CRM_WEBHOOK_SECRET 입력(화면에 안 보임) → 웹 게시 인계 서비스 켬
 #                              (웹이 승인키로 공개한 WhatsApp 게시 → CRM 발송 승인 대기열; 발송은 꺼진 채)
 #   cred import-mq             MQ 접속 정보 JSON 을 표준 입력으로 받아 저장(bootstrap 이 g9mq cred export 를 넘길 때만)
+#   mq-check [--release R]     AAA 검색 MQ 왕복 시험 한 번(TLS · 로그인 · 응답 큐 · 최소 X2) → "worker 가 N ms 에 답함" / "worker 없음"
+#   x5-check ['<lot_key>' …]   X5 출품 조회 한 번(메타데이터 ID 토큰 → POST /x5/lots) — 키 없이는 시험 키(없음이 정상)
 #   web-approval [crm|web-key] 웹 게시 인계의 승인 방식 보기 · 바꾸기 (crm = 사람이 CRM 에서 승인, 기본 ·
 #                              web-key = 웹 승인키 승인을 발송 승인으로 봄, 수신 동의는 다시 확인)
 #   web-sync                   웹 게시 인계 한 번(게시 받아 오기 → 발송 계획 → 결과 알리기) — 건수만 출력
@@ -69,6 +71,25 @@ ask() {  # ask <var> <prompt> <regex> <hint>
 
 have() { [ -s "$CREDS/$1.env" ] && echo 있음 || echo 없음; }
 
+STATUS_FILE=/run/g9-crm-sync/status.json
+kst() { local t; [ -n "${1:-}" ] && t="$(TZ=Asia/Seoul date -d "$1" '+%m-%d %H:%M:%S' 2>/dev/null)" && echo "$t" || echo "${2:-없음}"; }
+
+# [MQ 검색] from the sync service's status file (written every 10 s): connection, release, last reply, breaker, last error
+mq_status() {
+  MQ_ON=""
+  if [ ! -s "$CREDS/mq.env" ]; then echo "[MQ 검색] 접속 정보 없음 — Cloud Shell 에서 bootstrap.sh 를 다시 실행하면 옮겨짐"; return 0; fi
+  MQ_ON=1
+  if [ ! -s "$STATUS_FILE" ] || [ -z "$(jq -r '.mq.state // empty' "$STATUS_FILE" 2>/dev/null || true)" ]; then
+    echo "[MQ 검색] 상태 파일 없음 — g9-crm-sync 가 꺼져 있거나 시작 중 (sudo g9crm restart · sudo g9crm mq-check)"; return 0
+  fi
+  jq -r '.mq | "[MQ 검색] \(.state) · \(.target)",
+    "  release \(.release.release_id // "?") (\(if .release.source == "control" then "AAA 알림" else "기본값 — AAA 알림 전" end)) · T: \(.t_label) · X5 \(if .x5 then "켜짐" else "꺼짐" end)",
+    "  보냄 \(.sent) · 답 \(.replies) · 시간 초과 \(.timeouts) · worker 없음 \(.no_route) · 형식 오류 \(.malformed) · 늦은 답 \(.late) · 재연결 \(.reconnects)"' "$STATUS_FILE" 2>/dev/null || true
+  echo "  마지막 답 $(kst "$(jq -r '.mq.last_reply_at // empty' "$STATUS_FILE" 2>/dev/null || true)") · 쉼(차단기) $(kst "$(jq -r '.mq.breaker_open_until // empty' "$STATUS_FILE" 2>/dev/null || true)" 아님) · 상태 기록 $(kst "$(jq -r '.written_at // empty' "$STATUS_FILE" 2>/dev/null || true)")"
+  local e; e="$(jq -r '.mq.last_error // empty' "$STATUS_FILE" 2>/dev/null || true)"
+  [ -z "$e" ] || echo "  최근 오류: $e"
+}
+
 cred_status() {
   printf '%-10s %s\n' db "$(have db)" anthropic "$(have anthropic)" wa "$(have wa)" mq "$(have mq)" web "$(have web)"
 }
@@ -98,8 +119,14 @@ case "${1:-}" in
     echo; echo "[버킷] $(sed -n 's/^CRM_BUCKET=//p' "$ETC_DIR/crm.env" 2>/dev/null)"
     echo "[승인자] $(sed -n 's/^CRM_CLOUD_APPROVERS=//p' "$ETC_DIR/crm.env" 2>/dev/null | tr ',' ' ')"
     AAA="$(sed -n 's/^CRM_AAA_NORM_BUCKET=//p' "$ETC_DIR/crm.env" 2>/dev/null)"
-    if [ -n "$AAA" ]; then echo "[AAA 검색] 시험 대역 — gs://$AAA/norm/ 읽기 (문장 임베딩 아님 · 발송 없음)"
-    else echo "[AAA 검색] 연결 전 — 문의 해석과 보낼 X2 요청만 (켜기: Cloud Shell 에서 AAA_NORM_BUCKET=<버킷> 을 붙여 bootstrap)"; fi
+    mq_status
+    if [ -n "$AAA" ]; then echo "[AAA norm/] 시험 대역${MQ_ON:+(MQ 가 답하지 못할 때 대신)} — gs://$AAA/norm/ 읽기 (문장 임베딩 아님 · 발송 없음)"
+    elif [ -z "$MQ_ON" ]; then echo "[AAA 검색] 연결 전 — 문의 해석과 보낼 X2 요청만 (켜기: Cloud Shell 에서 AAA_NORM_BUCKET=<버킷> 을 붙여 bootstrap)"; fi
+    X5="$(sed -n 's/^CRM_X5_URL=//p' "$ETC_DIR/crm.env" 2>/dev/null)"
+    if [ -n "$X5" ]; then
+      echo "[X5 출품 조회] $X5/x5/lots · 마지막 성공 $(kst "$(jq -r '.x5.last_ok_at // empty' "$STATUS_FILE" 2>/dev/null || true)") (확인: sudo g9crm x5-check)"
+      E5="$(jq -r '.x5.last_error // empty' "$STATUS_FILE" 2>/dev/null || true)"; [ -z "$E5" ] || echo "  최근 오류: $E5"
+    else echo "[X5 출품 조회] 꺼짐 (켜기: Cloud Shell 에서 AAA_VM=g9-collector 를 붙여 bootstrap)"; fi
     if [ -s "$CREDS/web.env" ]; then
       WURL="$(env_value "$CREDS/web.env" CRM_WEB_FUNCTIONS_URL)"; WMODE="$(env_value "$CREDS/web.env" CRM_WEB_POSTS_APPROVAL)"
       echo "[웹 게시 인계] 켜짐 — ${WURL#https://} · site g9-promo · 승인 방식 ${WMODE:-crm} (sudo g9crm web-approval) · 결과는 건수만"
@@ -163,9 +190,16 @@ case "${1:-}" in
         install -d -m 700 -o root -g root "$CREDS"
         write_secret_env "$CREDS/mq.env" "CRM_AMQP_URL=amqps://$U:$P@$H:$N/%2Fvector" "CRM_AMQP_URL_CRM=amqps://$U:$P@$H:$N/%2Fcrm" "CRM_AMQP_CA=$ETC_DIR/mq-ca.pem"
         unset P
-        echo "MQ 접속 정보를 저장했습니다: amqps://$H:$N (/vector · /crm, 계정 $U — 비밀번호는 표시하지 않음)" ;;
+        echo "MQ 접속 정보를 저장했습니다: amqps://$H:$N (/vector · /crm, 계정 $U — 비밀번호는 표시하지 않음)"
+        # the sync service reads mq.env at start: restart it so the live AAA search uses the new values
+        if systemctl is-enabled --quiet g9-crm-sync 2>/dev/null; then systemctl restart g9-crm-sync && echo "g9-crm-sync 다시 시작 (MQ 검색 켬)"; fi ;;
       *) echo "sudo g9crm cred status | cred set anthropic | cred set wa | cred set web | cred import-mq"; exit 2 ;;
     esac ;;
+  mq-check)
+    [ -s "$CREDS/mq.env" ] || { echo "MQ 접속 정보가 없습니다 — Cloud Shell 에서 bootstrap.sh 를 다시 실행하세요"; exit 1; }
+    shift; crm_with "$ETC_DIR/crm.env" "$CREDS/mq.env" -- mq-check "$@" ;;
+  x5-check)
+    shift; crm_with "$ETC_DIR/crm.env" -- x5-check "$@" ;;
   web-approval)
     [ -s "$CREDS/web.env" ] || { echo "웹 게시 인계가 꺼져 있습니다 — 먼저 sudo g9crm cred set web"; exit 2; }
     U="$(env_value "$CREDS/web.env" CRM_WEB_FUNCTIONS_URL)"; M="$(env_value "$CREDS/web.env" CRM_WEB_POSTS_APPROVAL)"
@@ -181,7 +215,7 @@ case "${1:-}" in
   web-sync)
     [ -s "$CREDS/web.env" ] || { echo "웹 게시 인계가 꺼져 있습니다 — 먼저 sudo g9crm cred set web"; exit 2; }
     crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" "$CREDS/web.env" -- web-posts --once ;;
-  sync) crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- cloud-sync --once ;;
+  sync) crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" "$CREDS/mq.env" -- cloud-sync --once ;;
   migrate) crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- migrate ;;
   version) echo "키트 $(cat "$CRM_ROOT/.kit_version" 2>/dev/null || echo 기록 없음) · crm $(crm_with "$ETC_DIR/crm.env" -- version 2>/dev/null || echo ?)" ;;
   ""|-h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d' ;;

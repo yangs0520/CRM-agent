@@ -367,6 +367,12 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
   function backendLine() {
     var b = S.inquiries && S.inquiries.backend;
     if (!b) return '';
+    if (b.kind === 'mq') {
+      var m = b.mq || {};
+      return 'AAA 검색: MQ (X2 → X3) — ' + (m.state === 'connected' ? '연결됨' : '연결 안 됨 (' + str(m.state) + ')') + (m.release ? ' · release ' + str(m.release) + (m.release_source === 'control' ? '' : ' (기본값)') : '')
+        + (m.resting_until ? ' · 실패 뒤 쉼 ~' + kst(m.resting_until, true) : '') + (m.error ? ' · 오류: ' + str(m.error) : '')
+        + ' · 답하지 못하면 ' + (m.fallback === 'aaa-norm' ? '시험 대역 gs://' + str(b.bucket) + '/norm/' + (b.latest ? ' (최근 ' + str(b.latest) + ')' : '') : '반환 값 없음');
+    }
     if (b.kind === 'aaa-norm') return 'AAA 검색: 시험 대역 — gs://' + str(b.bucket) + '/norm/' + (b.latest ? ' · 최근 ' + str(b.latest) : '') + (b.error ? ' · 오류: ' + str(b.error) : '');
     return 'AAA 검색: 연결 전 — 문의 해석과 보낼 X2 요청만 보여 줍니다';
   }

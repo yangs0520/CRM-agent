@@ -1,5 +1,5 @@
 [Unit]
-Description=G9 CRM bucket bridge for the Apps Script screen
+Description=G9 CRM bucket bridge for the Apps Script screen (and the AAA search over MQ)
 After=network-online.target postgresql.service postgresql@16-main.service
 Wants=network-online.target
 
@@ -9,6 +9,12 @@ User=g9crm
 Group=g9crm
 EnvironmentFile=/etc/g9-crm/crm.env
 EnvironmentFile=-/srv/g9-crm/.creds/db.env
+# MQ (CRM_AMQP_URL · CRM_AMQP_CA): live AAA search X2 → X3; without it the norm/ 시험 대역 (or none) answers
+EnvironmentFile=-/srv/g9-crm/.creds/mq.env
+# status for `sudo g9crm status` (MQ state · release · last reply · X5), rewritten every 10 s
+RuntimeDirectory=g9-crm-sync
+RuntimeDirectoryMode=0755
+Environment=CRM_MQ_STATUS_FILE=/run/g9-crm-sync/status.json
 WorkingDirectory=/srv/g9-crm/app
 ExecStart=/opt/node/bin/node /srv/g9-crm/app/packages/agent/dist/cli.js cloud-sync --interval 30
 Restart=on-failure

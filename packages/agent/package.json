@@ -1,6 +1,6 @@
 {
   "name": "@crm/agent",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "CRM agent (TypeScript): offer pricing, privacy redaction, inquiry parsing, constraints, admin screen, PostgreSQL storage.",
   "private": true,
   "type": "module",
@@ -20,8 +20,9 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "0.128.0",
-    "@crm/contracts": "0.5.0",
-    "@crm/encoding": "0.5.0",
+    "@crm/contracts": "0.5.1",
+    "@crm/encoding": "0.5.1",
+    "amqplib": "2.0.1",
     "pg": "8.23.1",
     "zod": "4.6.5"
   },

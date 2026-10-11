@@ -3,9 +3,11 @@
  * the 입력 값 (the parsed inquiry in the 읽은 조건 card's words) and the AAA 반환 값 (the latest search: its backend,
  * threshold, 4.1 stages and hits with the CRM's decision).
  *
- * Backends of a search:
- *   mq        the stored search of the inquiry (crm_searches - the real X2 / X3 path, once it exists);
- *   aaa-norm  a dry run over AAA's daily norm/ export (cloud/aaa-norm.ts) - 시험 대역 T, not the sentence embedding;
+ * Backends of a search (PRD §3 D17 · D18), in this order:
+ *   mq        the stored search of the inquiry (crm_searches), else a live dry run over RabbitMQ (X2 → X3,
+ *             cloud/mq-backend.ts) when CRM_AMQP_URL is set, connected and not resting after a failure;
+ *   aaa-norm  a dry run over AAA's daily norm/ export (cloud/aaa-norm.ts) - 시험 대역 T, not the sentence embedding -
+ *             also whenever the MQ search fails (the note says why);
  *   none      no AUTO AUCTION ANALYSIS connection: the inquiry is parsed and the X2 request it would send is shown.
  *
  * Privacy: the inquiry text only redacted (redactForLabeling, the customer's own names masked); the customer as name
@@ -32,6 +34,7 @@ import { inquiryConditions } from "../v6/requirements.js";
 import { buildSearchRequest, modelScope, modeText, queryText, searchMode, uncheckedTerms, withSpec, type ExcludedReason, type SalesReason, type TargetingResult } from "../v6/targeting.js";
 import { UNNAMED_CUSTOMER } from "../whatsapp/customers.js";
 import { AaaDataError, runAaaSearch, type AaaNormBackend, type AaaRun, type AaaWorld } from "./aaa-norm.js";
+import type { MqBackend, MqRun } from "./mq-backend.js";
 
 export const INQUIRY_DAYS = 14;
 export const INQUIRY_LIMIT = 300;
@@ -131,11 +134,29 @@ export interface CloudInquiry {
   search: CloudSearch;
 }
 
+/** The live MQ search as inquiries.json shows it (only when CRM_AMQP_URL is set). */
+export interface CloudMqBackend {
+  state: string;
+  release: string | null;
+  /** control = announced by AAA on vector.control, default = not announced since the service started. */
+  release_source: "control" | "default" | null;
+  last_reply_at: string | null;
+  error: string | null;
+  /** While set, searches skip MQ (circuit breaker after a failure). */
+  resting_until: string | null;
+  /** What made the T of the X2. */
+  t: string;
+  x5: boolean;
+  /** Where a search goes when MQ cannot answer. */
+  fallback: "aaa-norm" | "none";
+}
+
 export interface CloudInquiries {
   schema_version: 1;
   generated_at: string;
   days: number;
-  backend: { kind: "aaa-norm" | "none"; bucket: string | null; dates: string[]; latest: string | null; error: string | null };
+  /** kind: the first backend a search tries; bucket · dates · latest · error describe the norm/ backend. */
+  backend: { kind: "mq" | "aaa-norm" | "none"; bucket: string | null; dates: string[]; latest: string | null; error: string | null; mq?: CloudMqBackend };
   inquiries: CloudInquiry[];
 }
 
@@ -238,6 +259,15 @@ const emptySearch = (backend: SearchBackend, note: string): CloudSearch => ({
 export const NOTE_NONE = "AAA 연결 전 — 반환 값 없음 (문의 해석과 보낼 X2 요청만 보여 줍니다)";
 export const NOTE_MQ = "AAA 검색(X2 → X3) 결과 — CRM 에 저장된 검색";
 export const NOTE_PENDING = "검색 대기 — 다음 갱신 때 시험 대역으로 검색합니다";
+export const NOTE_PENDING_MQ = "검색 대기 — 다음 갱신 때 AAA 검색(MQ)으로 검색합니다";
+
+/** mq: a live dry run over RabbitMQ. */
+export function mqNote(m: Pick<MqRun, "release" | "x5_error">, tLabel: string, x5: boolean): string {
+  return `AAA 검색(X2 → X3, MQ) — release ${m.release} · T: ${tLabel} · X5 ${x5 ? (m.x5_error ? `실패(${m.x5_error.slice(0, 80)}) — 없이 진행` : "사용") : "꺼짐"} · 내부 확인용 시험 실행, 저장 · 발송하지 않음`;
+}
+
+/** The note of a fallback search: why MQ did not answer, then what answered instead. */
+export const fallbackNote = (why: string, note: string): string => `MQ 검색 실패 → 대신 표시: ${why} · ${note}`;
 
 export function aaaNote(w: AaaWorld): string {
   const vectors = w.world.vector_source === "v6" ? "v6 실제 V·C·O·N·S + 시험 T" : w.world.vector_source === "mixed" ? "일부 v6 실제 + 시험 T" : STANDIN_LABEL;
@@ -269,8 +299,40 @@ export function noneSearch(q: Inquiry, customer: Customer | undefined, now: stri
   };
 }
 
+/** Where a dry run's rows come from: the backend, its note and how to date a lot. */
+export interface RunSource {
+  backend: "aaa-norm" | "mq";
+  note: string;
+  aaa_date: string | null;
+  release: string | null;
+  codebook: string | null;
+  auctionDate: (lotKey: string) => string | null;
+}
+
 /** aaa-norm: one dry run mapped to the screen's rows, at most `maxHits`. */
 export function aaaSearch(w: AaaWorld, run: AaaRun, at: string, cfg: AgentConfig, maxHits: number): CloudSearch {
+  return runSearch(
+    { backend: "aaa-norm", note: aaaNote(w), aaa_date: w.date, release: w.world.release.release_id, codebook: w.world.release.codebook_version, auctionDate: (k) => w.world.byKey.get(k)?.auction_date ?? null },
+    run,
+    at,
+    cfg,
+    maxHits,
+  );
+}
+
+/** mq: a live dry run mapped to the same rows; the auction date comes from X5 when it answered. */
+export function mqSearch(m: MqRun, at: string, cfg: AgentConfig, maxHits: number, tLabel: string, x5: boolean): CloudSearch {
+  return runSearch(
+    { backend: "mq", note: mqNote(m, tLabel, x5), aaa_date: null, release: m.release, codebook: m.codebook, auctionDate: (k) => m.lots.get(k)?.listing.auction_date ?? null },
+    m.run,
+    at,
+    cfg,
+    maxHits,
+  );
+}
+
+/** One dry run mapped to the screen's rows, at most `maxHits`. */
+export function runSearch(src: RunSource, run: AaaRun, at: string, cfg: AgentConfig, maxHits: number): CloudSearch {
   const byKey = new Map(run.results.map((r) => [r.lot_key, r]));
   const picks = new Map(run.result.lots.map((p) => [p.lot_key, p]));
   const hits = run.hits.slice(0, maxHits).map((x): CloudHit => {
@@ -286,7 +348,7 @@ export function aaaSearch(w: AaaWorld, run: AaaRun, at: string, cfg: AgentConfig
       details: details ? detailsLine({ details, group }, true).join(" · ") : null,
       vis: x.vis && VIS_RE.test(x.vis) ? x.vis : null,
       house: houseOf(x.lot_key),
-      auction_date: w.world.byKey.get(x.lot_key)?.auction_date ?? null,
+      auction_date: src.auctionDate(x.lot_key),
       score: hitScoreText(x, num3),
       checks: p?.reasons ?? [],
       judgment: x.judgment ?? p?.judgment ?? null,
@@ -300,11 +362,11 @@ export function aaaSearch(w: AaaWorld, run: AaaRun, at: string, cfg: AgentConfig
   });
   const res = run.result;
   return {
-    ...emptySearch("aaa-norm", aaaNote(w)),
+    ...emptySearch(src.backend, src.note),
     at,
-    aaa_date: w.date,
-    release: w.world.release.release_id,
-    codebook: w.world.release.codebook_version,
+    aaa_date: src.aaa_date,
+    release: src.release,
+    codebook: src.codebook,
     mode: modeText(res),
     threshold: thresholdText(res.threshold, num3),
     process: run.process ? processSummary(run.process) : [],
@@ -391,6 +453,8 @@ export function storedSearch(s: Record<string, unknown>, lots: ReadonlyMap<strin
 export interface InquiryExportOptions {
   /** The norm/ backend (CRM_AAA_NORM_BUCKET); null = none. */
   aaa?: AaaNormBackend | null;
+  /** The live MQ backend (CRM_AMQP_URL); null = none. Tried first; norm/ (or none) answers when it cannot. */
+  mq?: MqBackend | null;
   /** New dry runs of real inquiries per pass (the rest wait for the next pass). Default 20. */
   maxRunsPerPass?: number;
   log?: (line: string) => void;
@@ -415,6 +479,25 @@ export class InquiryExporter {
     return this.opts.aaa ?? null;
   }
 
+  get mq(): MqBackend | null {
+    return this.opts.mq ?? null;
+  }
+
+  /** A live MQ search, or why there is none (MQ off: null; skipped or failed: the reason). */
+  private async tryMq(q: Inquiry, customer: Customer, at: string, cfg: AgentConfig, maxHits: number): Promise<{ search: CloudSearch; input: CloudInquiryInput } | { failed: string } | null> {
+    const mq = this.mq;
+    if (!mq) return null;
+    const skip = mq.unavailable();
+    if (skip) return { failed: skip };
+    try {
+      const m = await mq.run(q, customer, at, cfg);
+      return { search: mqSearch(m, at, cfg, maxHits, mq.opts.tLabel, !!mq.opts.lots), input: inquiryInput(q, m.run.result) };
+    } catch (err) {
+      this.log(`cloud-sync mq search error=${err instanceof Error && "code" in err ? String((err as { code: unknown }).code) : (err as Error).name || "Error"}`);
+      return { failed: (err as Error).message || "MQ 검색 실패" };
+    }
+  }
+
   /** One INQUIRY_TEST: parse the text, search (aaa-norm on `date` or the newest day; none without a backend). */
   async runTest(id: string, text: string, date: string | null, now: Date, cfg: AgentConfig): Promise<CloudInquiry> {
     const at = now.toISOString();
@@ -422,17 +505,37 @@ export class InquiryExporter {
     const customer = CustomerSchema.parse({ customer_id: TEST_CUSTOMER, name: TEST_CUSTOMER, language: "ko", channel: "whatsapp" });
     let search: CloudSearch;
     let input: CloudInquiryInput;
-    if (this.aaa) {
+    // a chosen date is a norm/ day: only the norm/ backend has dates
+    const live = date ? null : await this.tryMq(q, customer, at, cfg, MAX_TEST_HITS);
+    if (live && "search" in live) ({ search, input } = live);
+    else if (this.aaa) {
       const w = await this.aaa.open(date, { fresh: true });
       const run = await runAaaSearch(w.world, q, customer, at, cfg);
       search = aaaSearch(w, run, at, cfg, MAX_TEST_HITS);
       input = inquiryInput(q, run.result);
     } else {
       if (date) throw new AaaDataError("AAA 데이터 버킷이 설정되지 않아 날짜를 고를 수 없습니다 — 날짜를 비우고 검색하세요");
-      search = { ...noneSearch(q, customer, at, cfg), at };
+      search = { ...noneSearch(q, customer, at, cfg, live ? live.failed : null), at };
       input = inquiryInput(q);
     }
+    if (live && "failed" in live) search = { ...search, note: fallbackNote(live.failed, search.note) };
     return { id, at, source: "test", customer: null, text_redacted: redactForLabeling(text), input, search };
+  }
+
+  /** The MQ backend line of inquiries.json. */
+  mqState(): CloudMqBackend {
+    const st = this.mq!.status();
+    return {
+      state: st.state,
+      release: st.release?.release_id ?? null,
+      release_source: st.release?.source ?? null,
+      last_reply_at: st.last_reply_at,
+      error: st.last_error,
+      resting_until: st.breaker_open_until,
+      t: st.t_label,
+      x5: st.x5,
+      fallback: this.aaa ? "aaa-norm" : "none",
+    };
   }
 
   /** inquiries.json: the real inquiries of the last 14 days (at most 300, newest first) and the given tests. */
@@ -478,6 +581,8 @@ export class InquiryExporter {
     }
     const cfgKey = hash(cfg);
     const at = now.toISOString();
+    // a live search of a real inquiry is kept for the KST day and the release (AAA's lots change daily)
+    const mqKey = this.mq ? `mq|${this.mq.release()}|${kstDayStart(now)}|${cfgKey}` : null;
     let runs = 0;
     const keep = new Set<string>();
     const inquiries: CloudInquiry[] = [];
@@ -485,15 +590,35 @@ export class InquiryExporter {
       const s = stored.get(q.inquiry_id);
       let search: CloudSearch;
       let input: CloudInquiryInput;
+      const cached = this.runs.get(q.inquiry_id);
+      const liveKey = mqKey ? `${mqKey}|${hash(q)}` : null;
+      const budget = () => runs < (this.opts.maxRunsPerPass ?? 20);
+      let mqFailed: string | null = null;
+      let found: { search: CloudSearch; input: CloudInquiryInput } | null = null;
       if (s) {
-        search = storedSearch(s, lots, MAX_LIST_HITS);
-        input = inquiryInput(q, typeof s.mode === "string" && record(s.scope) ? (s as unknown as TargetingResult) : null);
-      } else if (world) {
+        found = { search: storedSearch(s, lots, MAX_LIST_HITS), input: inquiryInput(q, typeof s.mode === "string" && record(s.scope) ? (s as unknown as TargetingResult) : null) };
+      } else if (liveKey) {
+        // 1. live MQ search (cached for the day and release)
+        if (cached?.key === liveKey) found = cached;
+        else if ((mqFailed = this.mq!.unavailable()) === null) {
+          if (budget()) {
+            runs += 1;
+            const live = await this.tryMq(q, customer, at, cfg, MAX_LIST_HITS);
+            if (live && "search" in live) {
+              found = live;
+              this.runs.set(q.inquiry_id, { key: liveKey, ...live });
+            } else mqFailed = live?.failed ?? "MQ 검색 실패";
+          } else found = cached ?? { search: emptySearch("mq", NOTE_PENDING_MQ), input: inquiryInput(q) };
+        }
+        if (found) keep.add(q.inquiry_id);
+      }
+      if (found) ({ search, input } = found);
+      else if (world) {
+        // 2. norm/ dry run (also when the MQ search could not answer)
         const key = `${world.key}|${hash(q)}|${cfgKey}`;
-        const cached = this.runs.get(q.inquiry_id);
         keep.add(q.inquiry_id);
         if (cached?.key === key) ({ search, input } = cached);
-        else if (runs < (this.opts.maxRunsPerPass ?? 20)) {
+        else if (budget()) {
           runs += 1;
           try {
             const run = await runAaaSearch(world.world, q, customer, at, cfg);
@@ -507,9 +632,11 @@ export class InquiryExporter {
           }
         } else ({ search, input } = cached ?? { search: emptySearch("aaa-norm", NOTE_PENDING), input: inquiryInput(q) });
       } else {
-        search = noneSearch(q, customer, q.created_at, cfg, backendError);
+        // 3. none
+        search = noneSearch(q, customer, q.created_at, cfg, backendError ?? mqFailed);
         input = inquiryInput(q);
       }
+      if (mqFailed && !found) search = { ...search, note: fallbackNote(mqFailed, search.note) };
       inquiries.push({
         id: q.inquiry_id,
         at: new Date(q.created_at).toISOString(),
@@ -526,7 +653,14 @@ export class InquiryExporter {
       schema_version: 1,
       generated_at: at,
       days: INQUIRY_DAYS,
-      backend: { kind: this.aaa ? "aaa-norm" : "none", bucket: this.aaa?.bucket ?? null, dates, latest: world?.date ?? null, error: backendError },
+      backend: {
+        kind: this.mq ? "mq" : this.aaa ? "aaa-norm" : "none",
+        bucket: this.aaa?.bucket ?? null,
+        dates,
+        latest: world?.date ?? null,
+        error: backendError,
+        ...(this.mq ? { mq: this.mqState() } : {}),
+      },
       inquiries: all,
     };
   }

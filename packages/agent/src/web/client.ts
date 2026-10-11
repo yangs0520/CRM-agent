@@ -1,5 +1,5 @@
 /**
- * The CRM side of the WhatsApp hand-off with the G9 web platform (PRD §3 D18, transfer X6): two signed calls to the web
+ * The CRM side of the WhatsApp hand-off with the G9 web platform (PRD §3 D19, transfer X6): two signed calls to the web
  * functions (https://asia-northeast3-<project>.cloudfunctions.net), fetch only, no SDK.
  *
  *   GET  <base>/postOutbox?site=<site>   -> {kind: "g9-post-outbox/1", siteId, posts: [{id, siteId, releaseId, url, title,

@@ -6,7 +6,7 @@
  * recipient withdrew consent after it was made (crm_consents, targeting.ts consentBlocks) cannot be approved.
  * A dispatch without an inquiry (a web release hand-off, web/handoff.ts) is checked on its own channel: the
  * recipient's newest marketing / all consent record must not be a withdrawal, and for a web release (an ad nobody
- * asked for) it must be a grant with no marketing / all withdrawal on any channel at or after it (PRD §3 D18).
+ * asked for) it must be a grant with no marketing / all withdrawal on any channel at or after it (PRD §3 D19).
  */
 import { CrmRepository, type DispatchRow } from "../storage/repository.js";
 import { consentBlocks } from "./targeting.js";

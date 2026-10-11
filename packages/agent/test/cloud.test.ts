@@ -12,6 +12,11 @@ import { AaaNormBackend } from "../src/cloud/aaa-norm.js";
 import { buildCloudState, checkRequest, CloudBridge, internalPrice, parseApprovers, passLine, STATE_FILES, TESTS_PREFIX, type CloudApprovals, type CloudDone, type CloudMessages, type CloudSummary } from "../src/cloud/bridge.js";
 import { InquiryExporter, type CloudInquiries, type CloudTestFile } from "../src/cloud/inquiries.js";
 import { GcsClient, GcsError, metadataTokenProvider } from "../src/cloud/gcs.js";
+import { MqBackend } from "../src/cloud/mq-backend.js";
+import { AmqpSearchClient } from "../src/mq/client.js";
+import { ReleaseAwareEmbedder, ReleaseTracker } from "../src/mq/release.js";
+import { AgentConfig, SearchRequest } from "@crm/contracts";
+import { FakeBroker } from "./helpers/fake-amqp.js";
 import { CrmRepository, MessageRepository, type Db } from "../src/storage/index.js";
 import { KIT_VERSION } from "../src/version.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
@@ -572,6 +577,62 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     expect(inquiries().inquiries.find((e) => e.id === "Q2")!.search.at).toBe(new Date(t).toISOString());
   });
 
+  it("searches over MQ first (X2 → X3, X5 for the dates) and falls back to norm/ with the reason when the worker is gone", async () => {
+    await seed();
+    await new CrmRepository(db).upsertInquiry({ inquiry_id: "Q2", customer_id: "C1", created_at: "2026-10-11T02:00:00Z", text: "쏘렌토 디젤 2020년식 이상 예산 4000만원", source: "whatsapp", models: ["sorento"], fuels: ["diesel"], year_min: 2020, budget_max: 40_000_000 });
+    // the AAA side: a worker that answers X2 with the norm/ day's search; X5 = the day's lot source
+    const aaa = aaaBackend();
+    const w = await aaa.open();
+    const rel = w.world.release.release_id;
+    const broker = new FakeBroker();
+    broker.serve(broker.workerQueue(rel), async (req) => ["search.text.response.v1", await w.world.search.search(SearchRequest.parse(req))]);
+    const tracker = new ReleaseTracker(rel);
+    const mqClient = new AmqpSearchClient({ connector: broker.connector, tracker, timeoutMs: 500, connectWaitMs: 50, log: () => {} });
+    await mqClient.connect();
+    const logs: string[] = [];
+    const mq = new MqBackend({ client: mqClient, embedder: new ReleaseAwareEmbedder(w.world.embedder, tracker), tLabel: "시험 T", lots: w.world.lotSource, log: (l) => logs.push(l) });
+    const b = new CloudBridge(db, { store: client(), approvers: [APPROVER], now: () => NOW, heartbeatSeconds: 0, log: () => {}, inquiries: new InquiryExporter({ aaa, mq, log: (l) => logs.push(l) }) });
+    request("reqMqTest001", { kind: "INQUIRY_TEST", text: TEXT });
+    expect(await b.runOnce()).toMatchObject({ requests: 1, ok: 1 });
+    const s = testFile("reqMqTest001")!.inquiry.search;
+    expect(s).toMatchObject({ backend: "mq", release: rel, codebook: "6.0.0", aaa_date: null, hits_total: 2, picks: 1, excluded: 1, outcome: "추천 1대", error: null });
+    expect(s.note).toBe(`AAA 검색(X2 → X3, MQ) — release ${rel} · T: 시험 T · X5 사용 · 내부 확인용 시험 실행, 저장 · 발송하지 않음`);
+    expect(s.process[0]).toMatch(/^방식 model · 1차 사슬 V/);
+    expect(s.hits.find((h) => h.picked)).toMatchObject({ house: "K Car · 1004회 · 2001", auction_date: AAA_DATE, offer_price: 39_880_000, internal_price: 31_900_000 });
+    // the X2 on the wire: interactive lane, the announced (here: default) release, T chunk, no customer text
+    const x2 = broker.published.find((p) => p.exchange === "aaa.search")!;
+    expect(x2.routingKey).toBe(`search.text.${rel}`);
+    expect(JSON.stringify(x2.body)).not.toMatch(/010-1234-5678|test\.buyer|쏘렌토 디젤/);
+    let list = inquiries();
+    expect(list.backend).toMatchObject({ kind: "mq", bucket: aaaGcs.bucket, mq: { state: "connected", release: rel, release_source: "default", error: null, resting_until: null, t: "시험 T", x5: true, fallback: "aaa-norm" } });
+    expect(list.inquiries.find((e) => e.id === "Q2")!.search).toMatchObject({ backend: "mq", picks: 1 });
+    expect(list.inquiries.find((e) => e.id === "Q1")!.search.note).toBe("AAA 검색(X2 → X3) 결과 — CRM 에 저장된 검색"); // stored search wins
+    // the same day and release: Q2 is not searched again
+    const sent = broker.published.length;
+    await b.runOnce();
+    expect(broker.published.length).toBe(sent);
+    // the worker's queue is gone: the test answers from norm/ and says why; the breaker then skips MQ
+    broker.bindings.set("aaa.search", []);
+    request("reqMqTest002", { kind: "INQUIRY_TEST", text: TEXT });
+    request("reqMqTest003", { kind: "INQUIRY_TEST", text: TEXT });
+    await b.runOnce();
+    const f2 = testFile("reqMqTest002")!.inquiry.search;
+    expect(f2).toMatchObject({ backend: "aaa-norm", aaa_date: AAA_DATE, picks: 1 });
+    expect(f2.note).toMatch(new RegExp(`^MQ 검색 실패 → 대신 표시: AAA 탐색 worker 큐가 없습니다 — release ${rel.replace(/[.]/g, "\\.")} 의 interactive 큐\\(aaa\\.search\\.${rel.replace(/[.]/g, "\\.")}\\.interactive\\)가 .* · 시험 대역 T\\(문장 임베딩 아님\\)`));
+    expect(testFile("reqMqTest003")!.inquiry.search.note).toMatch(/^MQ 검색 실패 → 대신 표시: MQ 검색 잠시 쉼 \(실패 뒤 다시 시도 대기\) — 최근 실패: AAA 탐색 worker 큐가 없습니다/);
+    expect(broker.published.filter((p) => p.exchange === "aaa.search")).toHaveLength(3); // test 1, Q2, test 2 - test 3 never left
+    list = inquiries();
+    expect(list.backend.mq).toMatchObject({ state: "connected", resting_until: expect.any(String), error: null });
+    expect(logs).toContain("cloud-sync mq search error=NO_ROUTE");
+    expect(logs.some((l) => l.startsWith("mq breaker open seconds=60 code=NO_ROUTE"))).toBe(true);
+    // without norm/ the fallback is none, with the MQ reason as the error
+    const bareLogs: string[] = [];
+    const bare = new InquiryExporter({ mq, log: (l) => bareLogs.push(l) });
+    const t = await bare.runTest("reqMqBare001", "쏘렌토", null, NOW, AgentConfig.parse({}));
+    expect(t.search).toMatchObject({ backend: "none", error: expect.stringContaining("MQ 검색 잠시 쉼") });
+    await mqClient.close();
+  });
+
   it("reports an unreadable AAA bucket on the test and in inquiries.json, and keeps going", async () => {
     await seed();
     await new CrmRepository(db).upsertInquiry({ inquiry_id: "Q2", customer_id: "C1", created_at: "2026-10-11T02:00:00Z", text: "쏘렌토", source: "whatsapp", models: ["sorento"] });
@@ -663,6 +724,15 @@ describe("crm cloud-sync", () => {
       expect(err.join("\n")).toContain("invalid CRM_AAA_NORM_BUCKET");
       expect(await main(["--pglite", dir, "cloud-sync", "--once"], { ...env, CRM_BUCKET: gcs.bucket, CRM_AAA_NORM_BUCKET: gcs.bucket })).toBe(2);
       expect(err.join("\n")).toContain("CRM_AAA_NORM_BUCKET must be the AUTO AUCTION ANALYSIS bucket");
+      // the status file for g9crm status; X5 configured, MQ not; bad MQ / X5 settings stop the command
+      const statusFile = join(dir, "status.json");
+      expect(await main(["--pglite", dir, "cloud-sync", "--bucket", gcs.bucket, "--once"], { ...env, CRM_MQ_STATUS_FILE: statusFile, CRM_X5_URL: "http://10.178.0.9:8095" })).toBe(0);
+      expect(JSON.parse(readFileSync(statusFile, "utf8"))).toMatchObject({ schema_version: 1, mq: null, x5: { url: "http://10.178.0.9:8095", last_ok_at: null, last_error: null }, aaa_norm: null });
+      expect(await main(["--pglite", dir, "cloud-sync", "--bucket", gcs.bucket, "--once"], { ...env, CRM_AMQP_URL: "amqp://crm:pw@10.0.0.1:5672/%2Fvector", CRM_AMQP_CA: "/nonexistent" })).toBe(2);
+      expect(err.join("\n")).toContain("CRM_AMQP_URL 은 amqps:// 여야 합니다");
+      expect(err.join("\n")).not.toContain("crm:pw");
+      expect(await main(["--pglite", dir, "cloud-sync", "--bucket", gcs.bucket, "--once"], { ...env, CRM_X5_URL: "http://203.0.113.9:8095" })).toBe(2);
+      expect(err.join("\n")).toContain("CRM_X5_URL 이 http 이면 VPC 안 주소");
       expect(await main(["version"], {})).toBe(0);
       expect(out.at(-1)).toBe(KIT_VERSION);
     } finally {

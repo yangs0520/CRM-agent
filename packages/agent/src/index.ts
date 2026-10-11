@@ -39,3 +39,8 @@ export * from "./cloud/bridge.js";
 export * from "./web/signature.js";
 export * from "./web/client.js";
 export * from "./web/handoff.js";
+export * from "./mq/settings.js";
+export * from "./mq/release.js";
+export * from "./mq/client.js";
+export * from "./mq/check.js";
+export * from "./x5/client.js";
