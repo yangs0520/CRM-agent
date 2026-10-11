@@ -94,12 +94,13 @@ export function conditionsText(c: Conditions): string {
     c.colors_excluded?.length ? `제외 색상 ${c.colors_excluded.map((x) => COLOR_NAMES[x] ?? x).join(", ")}` : null,
     c.options?.length ? `옵션 ${c.options.map((o) => `${o.any_of.map((x) => OPTION_NAMES[x] ?? x).join("·")}(${need(o.need)})`).join(", ")}` : null,
     seats ? `승차인원 ${seats}` : null,
-    c.accident ? `사고 ${accidentPolicyKo(c.accident.policy, c.accident.n)}${c.accident.flood_free ? " · 침수 이력 없음" : ""}` : null,
+    c.accident ? `사고 ${accidentPolicyKo(c.accident)}${c.accident.flood_free ? " · 침수 이력 없음" : ""}` : null,
   ].filter(Boolean);
   return parts.length ? `${parts.join(" · ")} — 필수·사고·인승은 X3 사실로 다시 확인, 모르면 "미확인" 표시` : "—";
 }
 
 export function thresholdText(t: TargetingResult["threshold"], fmt: (x: number) => string): string {
+  if (!t.gated) return "기준 없음 — 차종만 지정·아무거나 요청은 T 유사도 기준을 쓰지 않음";
   const abs = t.abs === null ? "T 유사도 · 절대 기준 보정 전" : `T 유사도 ≥ ${fmt(t.abs)}`;
   const top = t.top === null ? "범위 안 결과 없음" : `범위 안 1위 ${fmt(t.top)} × ${fmt(t.rel)}`;
   return `${abs} · ${top}${t.cut !== null && Number.isFinite(t.cut) ? ` → 기준 ${fmt(t.cut)}` : ""} (${t.scope === "fingerprint" ? "이 임베더 지문의 값" : "기본값"})`;

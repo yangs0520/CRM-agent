@@ -14,6 +14,7 @@
  * and the 차종·세대 round-robin that keeps a class or random pick diverse.
  */
 import type { DiscKey, GenerationScope, GroupInfo, VehicleDetails } from "@crm/contracts";
+import { generationStems } from "../parser/generations.js";
 import type { Check } from "./requirements.js";
 
 // ------------------------------------------------------------------ names (AAA collector/src/vehicle/model.ts, vehicle_norm.ts)
@@ -328,8 +329,11 @@ export function relabelSubgroups<T extends GroupInfo>(groups: readonly T[]): T[]
 
 /**
  * A lot against the requested generations of its family: PASS when its stem (제조사|차종|세대 of the node key) is
- * one of theirs; with an empty 세대 (세대 미상) UNKNOWN when its year is inside a generation span ±1, else FAIL; a
- * family without a generation entry is not restricted. `family` is the lot's canonical model (listingModel).
+ * one of theirs; a 세대 that is nothing but one of their generation codes (a site that writes the code, "MQ4" - the
+ * gen_code match of AAA_SEARCH_CONTRACT §2.3 until AAA returns it) PASSes a whole-generation scope and is UNKNOWN
+ * under a phase of it (which phase cannot be told); with an empty 세대 (세대 미상) UNKNOWN when its year is inside a
+ * generation span ±1, else FAIL; a family without a generation entry is not restricted. `family` is the lot's
+ * canonical model (listingModel).
  */
 export function generationCheck(generations: readonly GenerationScope[], family: string, year: number | null, key: string): Check {
   const mine = generations.filter((g) => g.family === family);
@@ -340,7 +344,16 @@ export function generationCheck(generations: readonly GenerationScope[], family:
     return inSpan ? "unknown" : "fail";
   }
   const stem = stemKey(nodeStem(key));
-  return mine.some((g) => g.stems.some((s) => stemKey(s) === stem)) ? "pass" : "fail";
+  if (mine.some((g) => g.stems.some((s) => stemKey(s) === stem))) return "pass";
+  const code = nkey(gen);
+  const byCode = mine.filter((g) => g.codes.some((c) => nkey(c) === code));
+  if (!byCode.length) return "fail";
+  const whole = byCode.some((g) => {
+    const all = generationStems(family, gen);
+    const have = new Set(g.stems.map(stemKey));
+    return !all || all.every((s) => have.has(stemKey(s)));
+  });
+  return whole ? "pass" : "unknown";
 }
 
 // ------------------------------------------------------------------ C 블록 정규화 값 (class mode)

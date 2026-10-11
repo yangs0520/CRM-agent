@@ -204,9 +204,10 @@ describe("trial console - METHOD 1-4, Vector Book, graph", () => {
     expect(kia.result.threshold).toMatchObject({ fingerprint: STANDIN_FINGERPRINT, scope: "fingerprint", abs: 0.4, rel: 0.55 });
     expect(kia.result.lots.length).toBeGreaterThan(0);
     for (const l of kia.result.lots) expect(l.search_score).toBeGreaterThanOrEqual(kia.result.threshold.cut!);
-    // a class-only request scores low on the stand-in T: below the gate, nothing goes out, sales is told
+    // a class-only request is searched on C values (G2 class mode): no T gate, the SUVs within budget are picked
     const suv = await call("POST", "/inquiry", form({ csrf, customer_id: id, text: "SUV 2020년식 이상 예산 4000만원" }));
-    for (const s of ["차급 SUV (차급만 지정)", "≥ 0.400", "검색 점수 기준 미만 — 추천 안 함", QUEUE_LABELS.BELOW_THRESHOLD, "추천 0대"]) expect(suv.text, s).toContain(s);
+    for (const s of ["차급 SUV (차급만 지정)", "기준 없음 — 차종만 지정·아무거나 요청은 T 유사도 기준을 쓰지 않음", "class-only request", "추천 2대"]) expect(suv.text, s).toContain(s);
+    expect(suv.text).not.toContain(QUEUE_LABELS.BELOW_THRESHOLD);
     // no Palisade on the fixture day: nothing in scope, nothing else offered
     const none = await call("POST", "/inquiry", form({ csrf, customer_id: id, text: "팰리세이드 2021 디젤" }));
     expect(none.text).toContain(QUEUE_LABELS.NO_RESULTS);

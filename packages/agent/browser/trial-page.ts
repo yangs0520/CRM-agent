@@ -23,7 +23,7 @@ import { STANDIN_LABEL } from "../src/trial/standin.js";
 import { conditionsText, hitDecisionText, hitScoreText, QUEUE_LABELS, scopeText, searchHitRows, thresholdText, type SearchHitRow } from "../src/trial/hits.js";
 import { buildTrialWorld, type TrialWorld } from "../src/trial/world-core.js";
 import { inquiryConditions } from "../src/v6/requirements.js";
-import { buildSearchRequest, queryText, target, type TargetingResult } from "../src/v6/targeting.js";
+import { queryText, target, type TargetingResult } from "../src/v6/targeting.js";
 
 // ------------------------------------------------------------------ DOM helpers (text only)
 
@@ -196,7 +196,7 @@ async function runInquiry(text: string): Promise<void> {
     now,
     cfg,
   );
-  const request = buildSearchRequest(inquiry, customer, Float32Array.from(result.query_t), w.release, result.language, now, cfg);
+  const request = result.request;
   const currency = customer.quote_currency ?? ((QUOTE_CURRENCIES as readonly string[]).includes(inquiry.currency) ? (inquiry.currency as QuoteCurrency) : "KRW");
   const hits = searchHitRows((await w.search.search(request)).results, result);
   state.runs.unshift({ text, at: now, inquiry, result, currency, filters: request.filters, hits, decisions: new Map() });

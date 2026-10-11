@@ -18,7 +18,7 @@ import {
   UNKNOWN_CREDIT,
   type AccidentFilter,
   type AccidentJudgment,
-  type AccidentPolicy,
+  type AccidentWish,
   type CheckKey,
   type ColorGroup,
   type GroupInfo,
@@ -51,35 +51,30 @@ export function inquiryConditions(q: Pick<Inquiry, "text" | (typeof CONDITION_KE
   return conditionsFromText(q.text);
 }
 
-/** Codebook buyer-preference names (`filters.buyer_preferences`, MD §13) for the policies that have one. */
-const POLICY_PREFERENCE: Partial<Record<AccidentPolicy, string>> = {
-  no_accident: "무사고·무교환",
-  no_paint: "무사고·무교환",
-  paint_max: "무사고·무교환",
-  legal_no_accident: "법정 무사고(단순수리 포함)",
-  exchange_max: "법정 무사고(단순수리 포함)",
-};
+/**
+ * Codebook buyer-preference names (`filters.buyer_preferences`, MD §13) for the keys that have one: 무사고 / 0판 / 무사고
+ * 도장 n판 rule out an exchange (무사고·무교환), 차대·골격 사고 없음 is the legal no-accident reading. A literal 도장 n판
+ * (교환 counts as 판) and 차대·골격 사고 있음 have none.
+ */
+function accidentPreference(a: Pick<AccidentWish, "policy" | "n" | "strict">): string | null {
+  if (a.policy === "no_judgment" || (a.policy === "paint_max" && (!a.n || a.strict))) return "무사고·무교환";
+  if (a.policy === "frame_clean") return "법정 무사고(단순수리 포함)";
+  return null;
+}
 const FLOOD_PREFERENCE = "침수 이력 없음";
 
-/**
- * The accident key of a stored domain policy (temporary, until the parser emits the user's keys): 무사고 ->
- * no_judgment, 완전무사고 -> 0판, 도장 / 외판 / 외판 교환 n판 -> paint_max n, 법정 무사고 -> frame_clean.
- */
-export function legacyToKey(policy: AccidentPolicy, n?: number | null): Pick<AccidentFilter, "policy" | "n"> {
-  switch (policy) {
-    case "any":
-      return { policy: "any" };
-    case "no_accident":
-      return { policy: "no_judgment" };
-    case "no_paint":
-      return { policy: "paint_max", n: 0 };
-    case "paint_max":
-    case "panels_max":
-    case "exchange_max":
-      return { policy: "paint_max", n: n ?? 0 };
-    case "legal_no_accident":
-      return { policy: "frame_clean" };
-  }
+/** The X2 accident filter of a wish; null for `any` without 침수 or for "0판 미만" (no filter). */
+export function accidentFilter(a: AccidentWish | undefined, opts: { frameCountsPaint?: boolean } = {}): AccidentFilter | null {
+  if (!a || (a.policy === "any" && !a.flood_free)) return null;
+  const n = a.n ?? 0;
+  if (a.policy === "paint_max" && a.op === "lt" && n < 1) return a.flood_free ? { policy: "any", flood_free: true, on_unknown: "review" } : null;
+  return {
+    policy: a.policy,
+    ...(a.policy === "paint_max" ? { n, ...(a.op === "lt" ? { op: "lt" as const } : {}), ...(a.strict ? { strict: true } : {}) } : {}),
+    ...(opts.frameCountsPaint === false ? { frame_counts_paint: false } : {}),
+    ...(a.flood_free ? { flood_free: true } : {}),
+    on_unknown: "review",
+  };
 }
 
 export interface ConditionEncoding {
@@ -95,7 +90,7 @@ export interface ConditionEncoding {
 /**
  * X2 encoding of the conditions (§4.1): hard parts as filters with on_unknown "review", wanted colours as the
  * soft C field `color4` (a `must` colour is also the filter), every option wish as an O group (a `must`
- * one is also in options_required), the accident wish as the user's key. Codes and raw values only - AUTO
+ * one is also in options_required), the accident wish as the user's key (op lt and strict carried over). Codes and raw values only - AUTO
  * AUCTION ANALYSIS builds slot values. `frameCountsPaint` false (config accident_frame_counts_paint) goes into
  * the accident filter so both sides read 도장 on a frame position the same way.
  */
@@ -106,17 +101,8 @@ export function encodeConditions(c: Conditions, opts: { frameCountsPaint?: boole
   const excluded = (c.colors_excluded ?? []).filter((g) => !wanted.some((w) => w.group === g));
   const mustColors = wanted.filter((w) => w.need === "must").map((w) => w.group);
   const a = c.accident;
-  const key = a ? legacyToKey(a.policy, a.n) : null;
-  const accident: AccidentFilter | null =
-    a && key && (key.policy !== "any" || a.flood_free)
-      ? {
-          policy: key.policy,
-          ...(key.policy === "paint_max" ? { n: key.n ?? 0 } : {}),
-          ...(opts.frameCountsPaint === false ? { frame_counts_paint: false } : {}),
-          ...(a.flood_free ? { flood_free: true } : {}),
-          on_unknown: "review",
-        }
-      : null;
+  const accident = accidentFilter(a, opts);
+  const preference = a ? accidentPreference(a) : null;
   const seats: SeatsFilter | null = c.seats && (c.seats.values?.length || c.seats.min !== undefined || c.seats.max !== undefined) ? { ...c.seats, on_unknown: "review" } : null;
   const options = c.options ?? [];
   const required = options.filter((o) => o.need === "must").map((o) => ({ any_of: [...o.any_of], on_unknown: "review" as const }));
@@ -129,7 +115,7 @@ export function encodeConditions(c: Conditions, opts: { frameCountsPaint?: boole
       ...(accident ? { accident } : {}),
     },
     exclude_color4: [...new Set(excluded)],
-    buyer_preferences: [...(a && POLICY_PREFERENCE[a.policy] ? [POLICY_PREFERENCE[a.policy]!] : []), ...(a?.flood_free ? [FLOOD_PREFERENCE] : [])],
+    buyer_preferences: [...(preference ? [preference] : []), ...(a?.flood_free ? [FLOOD_PREFERENCE] : [])],
     c_block: wanted.length
       ? { fields: { color4: [...new Set(wanted.map((w) => w.group))] }, source: { color4: wanted.map((w) => w.term).join(", ") }, unknown_credit: UNKNOWN_CREDIT }
       : null,
@@ -157,6 +143,19 @@ export function checkSeats(f: Pick<SeatsFilter, "values" | "min" | "max">, seats
   if (f.min !== undefined && seats < f.min) return "fail";
   if (f.max !== undefined && seats > f.max) return "fail";
   return "pass";
+}
+
+/**
+ * 승차인원·인승 of a lot (AAA_SEARCH_CONTRACT §2.4): the detail seats (the 인승 field or an `N인승` name token,
+ * source `spec` unless AUTO AUCTION ANALYSIS already filled it from the 하위군), else the 하위군 seats value
+ * ("9인승" -> 9, source `subgroup`), else unknown.
+ */
+export function lotSeats(ev: Pick<LotEvidence, "details" | "group"> | null | undefined): { seats: number | null; source: "spec" | "subgroup" | null } {
+  const d = ev?.details;
+  if (d && d.seats !== null && d.seats !== undefined) return { seats: d.seats, source: d.seats_source === "subgroup" ? "subgroup" : "spec" };
+  const m = ev?.group?.sub?.values?.seats?.match(/^(\d{1,2})\s*인승$/);
+  const n = m ? Number(m[1]) : NaN;
+  return n >= 2 && n <= 45 ? { seats: n, source: "subgroup" } : { seats: null, source: null };
 }
 
 /** Observed options only: an imputed code is unknown, a code missing from an existing option list is absent. */
@@ -197,24 +196,9 @@ const OPTION_EN: Readonly<Record<string, string>> = { OP_SUNROOF: "sunroof", OP_
 const OPTION_KO: Readonly<Record<string, string>> = { OP_SUNROOF: "썬루프", OP_PANORAMA: "파노라마 썬루프", OP_NAVI: "내비게이션", OP_SMART_KEY: "스마트키" };
 const optionName = (anyOf: readonly string[], names: Readonly<Record<string, string>>): string => names[anyOf[0]!] ?? anyOf[0]!;
 
-/** A stored domain policy in Korean (the 읽은 조건 card); the X2 key has accidentKeyKo. */
-export function accidentPolicyKo(policy: AccidentPolicy, n?: number | null): string {
-  switch (policy) {
-    case "no_accident":
-      return "무사고";
-    case "no_paint":
-      return "완전무사고(무도장)";
-    case "paint_max":
-      return `도장 ${n ?? 0}판 이하`;
-    case "panels_max":
-      return `외판 ${n ?? 0}판 이하 (도장·교환 구분 없음)`;
-    case "legal_no_accident":
-      return "법정 무사고(단순교환 포함)";
-    case "exchange_max":
-      return `외판 교환 ${n ?? 0}판 이하`;
-    case "any":
-      return "사고 무관";
-  }
+/** An accident wish in the user's wording (the 읽은 조건 card): "무사고 — 판정 값 전무", "도장 2판 미만", "무사고 도장 1판 이하". */
+export function accidentPolicyKo(a: Pick<AccidentWish, "policy" | "n" | "op" | "strict">): string {
+  return accidentKeyKo(a);
 }
 
 const seatsText = (f: Pick<SeatsFilter, "values" | "min" | "max">): string =>
@@ -240,8 +224,10 @@ export function checkConditions(filters: Filters, ev: LotEvidence | null | undef
     const viaX3 = check === "unknown" && x3Checks?.[filter] === "pass";
     out.push({ filter, check: viaX3 ? "pass" : check, label: viaX3 ? `${filter} checked by X3` : check === "unknown" ? `미확인: ${unknown}` : pass, relaxable });
   };
-  const seats = ev?.details?.seats ?? null;
-  if (filters.seats) add("seats", checkSeats(filters.seats, seats), `seats ${seats ?? "?"}`, `승차인원 (${seatsText(filters.seats)})`);
+  if (filters.seats) {
+    const { seats, source } = lotSeats(ev);
+    add("seats", checkSeats(filters.seats, seats), `seats ${seats ?? "?"}${source === "subgroup" ? " (하위군)" : ""}`, `승차인원 (${seatsText(filters.seats)})`);
+  }
   for (const o of filters.options_required ?? []) add("options_required", checkOption(o.any_of, ev?.options), optionName(o.any_of, OPTION_EN), `옵션 ${optionName(o.any_of, OPTION_KO)}`);
   if (filters.color4) {
     const g = lotColor(ev);

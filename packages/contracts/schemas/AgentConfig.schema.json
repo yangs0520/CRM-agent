@@ -71,6 +71,12 @@
       "minimum": 0,
       "maximum": 1
     },
+    "group_pref_lambda": {
+      "default": 0.3,
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
     "search_k_factor": {
       "default": 3,
       "type": "integer",

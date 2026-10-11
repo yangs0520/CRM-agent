@@ -8,11 +8,11 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
-import { AccidentPolicy, ColorGroup, Inquiry, Need } from "@crm/contracts";
+import { ACCIDENT_POLICIES, ColorGroup, Inquiry, Need } from "@crm/contracts";
 import { z } from "zod";
 import { redactPii } from "../privacy.js";
 import { OPTION_CODES } from "./aliases.js";
-import { newId, type ParseOptions } from "./rules.js";
+import { generationsFromText, newId, type ParseOptions } from "./rules.js";
 
 export const DEFAULT_LLM_MODEL = "claude-opus-5-5";
 export const ANTHROPIC_API_BASE = "https://api.anthropic.com";
@@ -108,9 +108,23 @@ export const InquiryExtraction = z.object({
     .nullable()
     .describe("Seat counts: 9인승 -> values [9]; 7~9인승 -> [7,8,9]; 12인승 이상 -> min 12"),
   accident: z
-    .object({ policy: AccidentPolicy, n: z.number().int().nullable(), flood_free: z.boolean().nullable(), term: z.string() })
+    .object({
+      policy: z.enum(ACCIDENT_POLICIES),
+      n: z.number().int().nullable(),
+      op: z.enum(["le", "lt"]).nullable(),
+      strict: z.boolean().nullable(),
+      flood_free: z.boolean().nullable(),
+      term: z.string(),
+    })
     .nullable()
-    .describe("Accident condition; n = panel count for paint_max / panels_max / exchange_max"),
+    .describe("Accident condition (the 외판·골격 판정 keys); n = panel count for paint_max, op 'lt' for 미만, strict for 무사고 도장 n판"),
+  // the AAA hierarchy keys, null when the message does not state them
+  generations: z.array(z.string()).nullable().describe("Generation codes or names exactly as written: MQ4, 그랜저 IG, 더 뉴 쏘렌토, 4세대, 쏘나타 디 엣지"),
+  generation_pref: z.enum(["newer", "older"]).nullable().describe("신형 / 최신형 / latest model = newer, 구형 = older"),
+  intent: z.enum(["anything"]).nullable().describe("anything = 아무거나 / any car / 추천 with no make or model named"),
+  tiers: z.array(z.enum(["domestic", "import"])).nullable().describe("국산 = domestic, 수입차 / 외제차 = import"),
+  displacement_cc: z.number().int().nullable().describe("Engine size in cc: 2.2 = 2200, 1,998cc = 1998"),
+  first_registration: z.string().nullable().describe("최초등록 / first registration as YYYY-MM"),
 });
 export type InquiryExtraction = z.infer<typeof InquiryExtraction>;
 
@@ -123,11 +137,16 @@ Mileage: convert to kilometres (10만km = 100000). Leave anything not stated emp
 Colours: CG_WHITE (흰색, 화이트, 진주, pearl white), CG_BLACK (검정, 블랙), CG_GRAYSILVER (은색, 실버, 회색, 그레이), CG_CHROMATIC (any other hue: blue, red, brown, beige, green ...).
 A pearl or metallic finish takes its hue (오로라블랙펄 = CG_BLACK); 블랙박스, 블루투스 and 블루링크 are not colours.
 Options: smart_key (스마트키, 버튼시동, keyless), sunroof (썬루프, 선루프, sunroof, люк), panorama (파노라마 썬루프, panoramic roof), navigation (네비, 내비, navi, GPS).
-Seats: 9인승, 12-seater, 7 мест. Accident: 무사고 / accident-free = no_accident; 도장 n판 / n painted panels = paint_max with n;
-외판 n판 without saying painted or exchanged = panels_max with n; 완전무사고 / 무도장 / original paint = no_paint; 단순교환 OK / 골격 무사고 /
-no frame damage = legal_no_accident; 외판 교환 n판 = exchange_max with n; 사고 무관 / accident OK / "무사고 아니어도 됨" = any.
+Seats: 9인승, 12-seater, 7 мест. Accident (판정 값 = 판금·용접 | 교환 | 도장 on a panel): 무사고 / accident-free = no_judgment;
+도장 n판 이하 / n painted panels = paint_max with n; 도장 n판 미만 / less than n panels = paint_max with n and op lt; 외판 n판 and
+외판 교환 n판 = paint_max with n; 완전무사고 / 무도장 / 도장 이력 없음 / original paint = paint_max with n 0; 무사고 도장 n판 = paint_max with n and
+strict true; 골격·프레임·차대 무사고 / 차대 사고 없음 / 단순교환 OK / 법정 무사고 / no frame damage = frame_clean; 골격 사고 있는 차 /
+frame-damaged = frame_accident; 사고 무관 / accident OK / "무사고 아니어도 됨" = any.
 When an explicit allowance (단순교환 OK, 사고 무관) appears with a stricter phrase, the allowance wins; otherwise the strictest wins.
-flood_free = true for 침수 없는 / no flood. A requirement the customer waives ("7인승 아니어도 됩니다") is not a condition.`;
+flood_free = true for 침수 없는 / no flood. A requirement the customer waives ("7인승 아니어도 됩니다") is not a condition.
+Generations: copy the customer's generation codes and names as written (MQ4, IG, 더 뉴 쏘렌토, 4세대, 디 엣지); never infer one from a year.
+신형 / 최신형 = generation_pref newer, 구형 = older. intent anything only for 아무거나 / any car / 추천 without a make or model.
+국산 = tiers domestic, 수입차 / 외제차 = import. displacement_cc from 2.2 / 2000cc; first_registration from 최초등록 as YYYY-MM.`;
 
 /** The slice of the SDK the parser uses, so tests can pass a fake. */
 export interface MessagesParseClient {
@@ -170,16 +189,43 @@ export function extractedConditions(p: InquiryExtraction): Pick<Inquiry, "colors
   }
   if (p.accident) {
     const n = p.accident.n;
-    const counted = ["paint_max", "panels_max", "exchange_max"].includes(p.accident.policy);
-    if (!counted || (n !== null && Number.isInteger(n) && n >= 0 && n <= 14)) {
+    const counted = p.accident.policy === "paint_max";
+    const lt = counted && p.accident.op === "lt";
+    // a counted key needs a usable count, and "0판 미만" is no filter
+    if (!counted || (n !== null && Number.isInteger(n) && n >= (lt ? 1 : 0) && n <= 14)) {
       out.accident = {
         policy: p.accident.policy,
         ...(counted ? { n: n! } : {}),
+        ...(lt ? { op: "lt" as const } : {}),
+        ...(counted && p.accident.strict ? { strict: true } : {}),
         ...(p.accident.flood_free ? { flood_free: true } : {}),
         term: p.accident.term,
       };
     }
   }
+  return out;
+}
+
+type HierarchyKeys = Pick<Inquiry, "generations" | "generation_pref" | "intent" | "tiers" | "displacement_cc" | "first_registration">;
+
+/**
+ * The hierarchy keys of an extraction in Inquiry terms, set only when stated: generations resolved against the
+ * generation table from the (redacted) text, else from the terms the model copied next to its models - the model
+ * never supplies stems; 아무거나 only without a make, model or generation; cc and first registration in range.
+ */
+export function extractedHierarchy(p: InquiryExtraction, text: string): HierarchyKeys {
+  const out: HierarchyKeys = {};
+  const years = { year_min: p.year_min, year_max: p.year_max };
+  let generations = generationsFromText(text, years);
+  if (!generations.length && p.generations?.length) generations = generationsFromText(`${p.models.join(" ")} ${p.generations.join(" ")}`, years);
+  if (generations.length) out.generations = generations;
+  if (p.generation_pref) out.generation_pref = p.generation_pref;
+  if (p.intent === "anything" && !p.makes.length && !p.models.length && !generations.length) out.intent = "anything";
+  if (p.tiers?.length) out.tiers = [...new Set(p.tiers)];
+  const cc = p.displacement_cc;
+  if (cc !== null && Number.isInteger(cc) && cc >= 600 && cc <= 8000) out.displacement_cc = cc;
+  const reg = p.first_registration?.match(/^(\d{4})-(\d{2})$/);
+  if (reg && Number(reg[2]) >= 1 && Number(reg[2]) <= 12) out.first_registration = `${reg[1]}-${reg[2]}`;
   return out;
 }
 
@@ -232,6 +278,7 @@ export class ClaudeInquiryParser {
       quantity: p.quantity || 1,
       destination_country: p.destination_country,
       ...extractedConditions(p),
+      ...extractedHierarchy(p, outgoing.text),
     };
     for (const [k, v] of Object.entries(opts.overrides ?? {})) if (v !== null && v !== undefined) data[k] = v;
     return Inquiry.parse(data);

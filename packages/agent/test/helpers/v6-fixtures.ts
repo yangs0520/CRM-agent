@@ -10,7 +10,10 @@ import { BLOCKS, decodeF32, type EmbedderClient } from "@crm/encoding";
 import { classifyLotPrice } from "../../src/lot-price.js";
 import { BODY_ALIASES, FUEL_ALIASES, MAKE_ALIASES, MODEL_ALIASES, TRANS_ALIASES } from "../../src/parser/aliases.js";
 import { matchAliases } from "../../src/parser/rules.js";
+import { prng } from "../../src/v6/clustering.js";
 import { cProfile, groupInputFromDetails, recomputeGroup } from "../../src/v6/groups.js";
+import { lotClasses, lotCodes } from "../../src/v6/lots.js";
+import { partialC } from "../../src/v6/requirements.js";
 import type { LotRecord, LotSource, SearchClient } from "../../src/v6/ports.js";
 
 export const FIXTURE_RELEASE: SidecarRelease = {
@@ -171,7 +174,8 @@ export class InMemoryLotSource implements LotSource {
 /**
  * Stand-in for AUTO AUCTION ANALYSIS search (X2 -> X3): T-only (buyer_text) cosine over
  * the fixture lots, X2 filters on the applied price (만원), year and mileage, and the
- * default hard exclusions (lots won by others, sold lots). It ignores `filters.scope` and the
+ * default hard exclusions (lots won by others, sold lots); without a T chunk the class mode ranks by the soft C
+ * score inside the class filter and a random draw by a generator seeded with `anything.seed`. It ignores `filters.scope` and the
  * 4.2 keys, like a search side that does not know them yet (`checks` stays empty), so the CRM's
  * own checks are what the tests see. Results carry the 9 details, a recomputed group, and the
  * class codes as `c_profile` when the request has a class in scope.
@@ -187,9 +191,11 @@ export class InMemorySearchClient implements SearchClient {
 
   async search(req: SearchRequest): Promise<SearchResponse> {
     this.requests.push(req);
-    const q = decodeF32(req.chunks[0]!.t_block.data, 256);
+    const q = req.chunks[0] ? decodeF32(req.chunks[0].t_block.data, 256) : null;
     const t = BLOCKS.find((b) => b.id === "T")!;
     const f = req.filters;
+    const random = req.mode === "anything" && req.anything?.basis === "random";
+    const rnd = prng(fnv(req.anything?.seed ?? req.origin.inquiry_id));
     const scored = this.lots
       .filter((l) => l.release_id === req.release_id && l.vector && l.price)
       .filter((l) => {
@@ -201,14 +207,18 @@ export class InMemorySearchClient implements SearchClient {
         if (f.year_min != null && l.listing.year < f.year_min) return false;
         if (f.year_max != null && l.listing.year > f.year_max) return false;
         if (f.mileage_max_km != null && (l.listing.mileage_km ?? 0) > f.mileage_max_km) return false;
+        // class mode: the class filter is the gate, so the search side applies it (on the fixture C codes)
+        if (req.mode === "class" && f.scope?.classes.length && !(lotClasses(lotCodes(this.facts.get(l.lot_key), l.vector).codes) ?? []).some((k) => f.scope!.classes.includes(k))) return false;
         return true;
       })
       .map((l) => {
+        // class mode: the soft C score (1 without soft values); a random draw: a seeded order; else cos T
+        if (!q) return { l, s: random ? rnd() : partialC(req.c_block, { c: this.facts.get(l.lot_key)?.c ?? null }) ?? 1 };
         let dot = 0;
         for (let i = 0; i < 256; i++) dot += q[i]! * l.vector![t.offset + i]!;
         return { l, s: dot };
       })
-      .sort((a, b) => b.s - a.s)
+      .sort((a, b) => b.s - a.s || a.l.lot_key.localeCompare(b.l.lot_key))
       .slice(0, req.params.k);
     return SearchResponse.parse({
       request_id: req.request_id,
@@ -225,8 +235,8 @@ export class InMemorySearchClient implements SearchClient {
           rank: i + 1,
           lot_key: l.lot_key,
           score: s,
-          block_cos: { T: s },
-          blocks_used: ["T"],
+          block_cos: q ? { T: s } : random ? {} : { C: s },
+          blocks_used: q ? ["T"] : random ? [] : ["C"],
           path: l.path,
           ladder: "all",
           matched_chunks: ["c1"],

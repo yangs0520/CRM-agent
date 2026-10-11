@@ -102,13 +102,15 @@ export class CRMAgent {
     const cfg = await this.config();
     const now = this.now();
     const releaseId = await this.releaseId();
-    const [customers, inquiries, purchases, feedback] = await Promise.all([this.repo.listCustomers(), this.repo.listAllInquiries(), this.repo.listPurchases(), this.repo.listAllFeedback()]);
+    const [customers, inquiries, purchases, feedback, known] = await Promise.all([this.repo.listCustomers(), this.repo.listAllInquiries(), this.repo.listPurchases(), this.repo.listAllFeedback(), this.repo.listLots()]);
     const lotKeys = [...purchases, ...feedback].map(lotKeyOf).filter((k): k is string => k !== null);
     const lots = await this.lotsByKey(releaseId, lotKeys);
     const withText = inquiries.map((q) => ({ q, text: queryText(q) })).filter((x) => x.text);
     const ts = await this.embed(withText.map((x) => x.text));
     const inquiryT = new Map(withText.map((x, i) => [x.q.inquiry_id, ts[i]!]));
-    const profiles = buildProfiles({ customers, inquiries, purchases, feedback, lots, inquiryT, releaseId, now }, cfg);
+    // the AAA group stored with each lot from its X3 result: the group preferences of the buyers and reactors
+    const groups = new Map(known.flatMap((v) => (v.group ? [[v.lot_key ?? v.vehicle_id, v.group] as const] : [])));
+    const profiles = buildProfiles({ customers, inquiries, purchases, feedback, lots, inquiryT, groups, releaseId, now }, cfg);
     const { clusters, silhouette } = clusterProfiles(profiles, cfg);
     for (const p of profiles.values()) {
       if (p.preference) await this.repo.putCustomerVector({ customer_id: p.customer_id, release_id: releaseId, kind: "preference", vector: Array.from(p.preference), n_inputs: p.n_inputs });

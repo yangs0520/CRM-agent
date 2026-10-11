@@ -15,7 +15,7 @@ import { quoteCurrency } from "../pricing.js";
 import { RuleBasedInquiryParser } from "../parser/rules.js";
 import type { CRMAgent } from "../v6/agent.js";
 import { lotToVehicle } from "../v6/lots.js";
-import { buildSearchRequest, type TargetingResult } from "../v6/targeting.js";
+import type { TargetingResult } from "../v6/targeting.js";
 import { NothingToVectorizeError, type BookCallResult, type CallMode, type QSource } from "../v6/vectorbook.js";
 import { trialLotPrice, type TrialIssueCode, type TrialLot } from "./aaa-files.js";
 import { searchHitRows, type SearchHitRow } from "./hits.js";
@@ -251,8 +251,8 @@ export class TrialConsole {
     const preview = result.lots.length
       ? renderMessage(inquiry, { name: customerId, language: customer.language }, result.lots.map((p) => ({ vehicle_id: p.lot_key })), vehicles, cfg, { currency })
       : null;
-    // the in-process X3 stand-in is deterministic: the same request gives the hits target() judged
-    const request = buildSearchRequest(inquiry, customer, Float32Array.from(result.query_t), this.world.release, result.language, now, cfg);
+    // the in-process X3 stand-in is deterministic: the request target() sent gives the hits it judged
+    const request = result.request;
     const response = await this.world.search.search(request);
     return { inquiry, result, routes, currency, preview, vehicles, filters: request.filters, hits: searchHitRows(response.results, result) };
   }

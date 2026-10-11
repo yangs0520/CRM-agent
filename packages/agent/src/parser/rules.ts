@@ -40,6 +40,7 @@ import {
   TRANS_ALIASES,
 } from "./aliases.js";
 import { readConditions } from "./conditions.js";
+import { generationPref, readGenerations } from "./generations.js";
 
 /** Alternation of ASCII words matched case-insensitively the Python way. */
 const alt = (...words: string[]): string => words.map(ci).join("|");
@@ -231,6 +232,17 @@ export function conditionsFromText(text: string | null | undefined): ReturnType<
   return text ? readConditions(parserText(text)) : {};
 }
 
+/**
+ * The generations a text names (차종·세대 scope, ./generations.ts), read the way the rule parser reads them: contact
+ * details blanked, the model stop phrases blanked, the original casing for the code rules. The Claude parser uses it
+ * too, so both read generation codes and names from the same table.
+ */
+export function generationsFromText(text: string, years: { year_min?: number | null; year_max?: number | null } = {}): ReturnType<typeof readGenerations> {
+  const low = parserText(text);
+  const cased = normalizeNumberSeparators(toCodePointUnits(blankPii(text)));
+  return readGenerations(blankPhrases(low, ALIAS_STOP_RE), { cased, year_min: years.year_min ?? null, year_max: years.year_max ?? null });
+}
+
 export class RuleBasedInquiryParser {
   parse(text: string, customerId: string, opts: ParseOptions = {}): Inquiry {
     // contact details are blanked here only; data.text keeps the original
@@ -272,12 +284,57 @@ export class RuleBasedInquiryParser {
     if (qty) data.quantity = qty.n;
     // colours, options, seats and the accident policy (R3): set only when the text names them
     Object.assign(data, readConditions(low));
-    // a model named after its make that no alias or code resolves (R4): set only when found
-    const unresolved = unresolvedModels(text, low, makeText, words, models.rest);
+    // the AAA hierarchy keys: generations (차종·세대), 신형 / 구형, 배기량, 최초등록, 국산 / 수입, 아무거나 - set only when named
+    const cased = normalizeNumberSeparators(toCodePointUnits(blankPii(text)));
+    const year = (k: string): number | null => (typeof data[k] === "number" ? (data[k] as number) : null);
+    const generations = readGenerations(words, { cased, year_min: year("year_min"), year_max: year("year_max") });
+    Object.assign(data, hierarchyKeys(low, generations));
+    // a model named after its make that no alias or code resolves (R4), unless it is a generation code the table
+    // resolved ("BMW E90"): set only when found
+    const resolved = new Set(generations.flatMap((g) => [g.term, ...g.codes.map((c) => c.toLowerCase())]));
+    const unresolved = unresolvedModels(text, low, makeText, words, models.rest).filter((u) => !resolved.has(u));
     if (unresolved.length) data.models_unresolved = unresolved;
+    // 아무거나 only when no vehicle is named (a class may be: "SUV 아무거나" is a class request)
+    if (ANYTHING_RE.test(low) && !models.names.length && !(data.makes as string[]).length && !generations.length && !unresolved.length) data.intent = "anything";
     for (const [k, v] of Object.entries(opts.overrides ?? {})) if (v !== null && v !== undefined) data[k] = v;
     return Inquiry.parse(data);
   }
+}
+
+// ------------------------------------------------------------------ AAA hierarchy keys (AAA_SEARCH_CONTRACT §2)
+
+/** 아무거나 / any car / 추천: no vehicle named (decided against the models in parse). */
+const ANYTHING_RE =
+  /아무거나|아무\s*(?:차|차량|모델|브랜드|거|것)(?:나|이나|든|라도|든지)?(?![가-힣])|추천|(?<![a-z])(?:any\s+(?:car|cars|vehicle|vehicles|model|models|make|brand)|anything|whatever|recommend\w*)(?![a-z])/u;
+/** 국산 / 수입: the C manufacturer_tier groups (a soft C value). 수입 alone is the verb "import", never a tier. */
+const DOMESTIC_RE = /국산|국내\s*(?:브랜드|차)|(?<![a-z])(?:(?:domestic|korean)\s+(?:brands?|makes?)|domestic\s+(?:cars?|models?))(?![a-z])/u;
+const IMPORT_RE = /수입\s*(?:차|차량|브랜드|모델|중고차|suv|세단)|외제\s*차|외산\s*차|(?<![a-z])(?:imported|foreign)\s+(?:brands?|makes?|cars?|models?|vehicles?)(?![a-z])/u;
+/** 배기량: "2,199cc", "2200cc", or a litre figure "2.2" / "2.0T" that is no amount, distance, count or tonnage. */
+const CC_RE = /(?<![\d.,])(\d{1,2},\d{3}|\d{3,4})\s*cc(?![a-z])/u;
+const LITRE_RE =
+  /(?<![a-z\d.,$€₩])(\d)\.(\d)(?:\s*(?:l|리터|t|터보|turbo)(?![a-z가-힣]))?(?![\d.,%]|\s*(?:만|천|억|k(?![a-z])|m(?![a-z])|million|mil|배|년|월|km|키로|킬로|원|달러|\$|€|대|인승|seats?|판|톤|tons?|m3|㎥|%))/u;
+/** 최초등록: "최초등록 2021년 3월", "최초 등록일 2021.03", "first registration 2021-03". */
+const FIRST_REG_RE = /(?:최초\s*등록(?:일|일자)?|(?<![a-z])first[\s-]+regist(?:ered|ration)(?:\s+date)?)\s*[:은는이가]?\s*(\d{4}|\d{2})\s*(?:년|[.\-/])\s*(\d{1,2})(?!\d)/u;
+
+/** The hierarchy keys of a text besides the model scope: each set only when named. */
+function hierarchyKeys(low: string, generations: ReturnType<typeof readGenerations>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (generations.length) out.generations = generations;
+  const pref = generationPref(low);
+  if (pref) out.generation_pref = pref;
+  const cc = CC_RE.exec(low);
+  const litre = cc ? null : LITRE_RE.exec(low);
+  const ccValue = cc ? toInt(cc[1]!.replace(/,/g, "")) : litre ? Number(litre[1]) * 1000 + Number(litre[2]) * 100 : null;
+  if (ccValue !== null && ccValue >= 600 && ccValue <= 8000) out.displacement_cc = ccValue;
+  const reg = FIRST_REG_RE.exec(low);
+  if (reg) {
+    const y = reg[1]!.length === 2 ? 2000 + toInt(reg[1]!) : toInt(reg[1]!);
+    const m = toInt(reg[2]!);
+    if (y >= 1980 && y <= 2100 && m >= 1 && m <= 12) out.first_registration = `${y}-${String(m).padStart(2, "0")}`;
+  }
+  const tiers = [...(DOMESTIC_RE.test(low) ? (["domestic"] as const) : []), ...(IMPORT_RE.test(low) ? (["import"] as const) : [])];
+  if (tiers.length) out.tiers = tiers;
+  return out;
 }
 
 const CYRILLIC_RE = /\p{Script=Cyrillic}/u;

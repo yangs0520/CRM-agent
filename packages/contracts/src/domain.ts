@@ -133,13 +133,30 @@ export type Need = z.infer<typeof Need>;
 export const OptionCode = z.string().regex(/^OP_[A-Z0-9_]+$/);
 
 /**
- * Buyer accident conditions (encoding-design §3.4): 무사고 = grade ≤ 2, 도장 n판 = painted outer panels ≤ n,
- * 완전무사고 = no paint, 외판 n판 without a verb = painted or exchanged panels ≤ n (ambiguous), 법정 무사고 /
- * 단순교환 OK, 외판 교환 n판, or any accident history.
+ * Buyer accident conditions: the user's 외판·골격 판정 keys (AAA_SEARCH_CONTRACT §4.4) - 무사고 = 판정 값 전무
+ * (`no_judgment`), 도장 n판 이하 / 미만 (`paint_max` with `n` and `op`; n 0 = 도장 이력 없음), 차대·골격 사고 있음
+ * (`frame_accident`) / 없음 (`frame_clean`), or any accident history (`any`).
  */
-export const ACCIDENT_POLICIES = ["any", "no_accident", "no_paint", "paint_max", "panels_max", "legal_no_accident", "exchange_max"] as const;
-export const AccidentPolicy = z.enum(ACCIDENT_POLICIES);
-export type AccidentPolicy = z.infer<typeof AccidentPolicy>;
+export const ACCIDENT_POLICIES = ["any", "no_judgment", "paint_max", "frame_accident", "frame_clean"] as const;
+/**
+ * Policies stored before the user's keys (inquiries, eval sets), read as the key they now mean: 무사고 -> no_judgment,
+ * 완전무사고 -> paint_max 0, 외판 n판 and 외판 교환 n판 -> paint_max n, 법정 무사고 / 단순교환 OK -> frame_clean.
+ */
+export const LEGACY_ACCIDENT_POLICIES = {
+  no_accident: "no_judgment",
+  no_paint: "paint_max",
+  panels_max: "paint_max",
+  exchange_max: "paint_max",
+  legal_no_accident: "frame_clean",
+} as const satisfies Record<string, (typeof ACCIDENT_POLICIES)[number]>;
+type LegacyAccidentPolicy = keyof typeof LEGACY_ACCIDENT_POLICIES;
+const isLegacyPolicy = (p: string): p is LegacyAccidentPolicy => Object.hasOwn(LEGACY_ACCIDENT_POLICIES, p);
+const POLICY_INPUTS = [...ACCIDENT_POLICIES, "no_accident", "no_paint", "panels_max", "exchange_max", "legal_no_accident"] as const satisfies ReadonlyArray<
+  (typeof ACCIDENT_POLICIES)[number] | LegacyAccidentPolicy
+>;
+/** An accident key; a legacy policy name is accepted and read as its key. */
+export const AccidentPolicy = z.enum(POLICY_INPUTS).transform((p): (typeof ACCIDENT_POLICIES)[number] => (isLegacyPolicy(p) ? LEGACY_ACCIDENT_POLICIES[p] : p));
+export type AccidentPolicy = z.output<typeof AccidentPolicy>;
 
 export const ColorWish = z.object({ group: ColorGroup, need: Need, term: z.string() });
 export type ColorWish = z.infer<typeof ColorWish>;
@@ -149,14 +166,30 @@ export type OptionWish = z.infer<typeof OptionWish>;
 const SeatCount = z.number().int().min(2).max(45);
 export const SeatsWish = z.object({ values: z.array(SeatCount).optional(), min: SeatCount.optional(), max: SeatCount.optional() });
 export type SeatsWish = z.infer<typeof SeatsWish>;
-export const AccidentWish = z.object({
-  policy: AccidentPolicy,
-  /** Panel count of paint_max / panels_max / exchange_max. */
-  n: z.number().int().min(0).max(14).optional(),
-  /** "침수 없는 차", "no flood": the codebook preference 침수 이력 없음. */
-  flood_free: z.boolean().optional(),
-  term: z.string(),
-});
+export const AccidentWish = z
+  .object({
+    policy: z.enum(POLICY_INPUTS),
+    /** Panel count of paint_max (legacy panels_max / exchange_max keep theirs). */
+    n: z.number().int().min(0).max(14).optional(),
+    /** paint_max: "이하" (le, the default when absent) or "미만" (lt = n - 1). */
+    op: z.enum(["le", "lt"]).optional(),
+    /** paint_max: the trade phrase "무사고 도장 n판" - no exchange and no frame 교환·판금 either. */
+    strict: z.boolean().optional(),
+    /** "침수 없는 차", "no flood": the codebook preference 침수 이력 없음. */
+    flood_free: z.boolean().optional(),
+    term: z.string(),
+  })
+  .transform(({ policy, ...rest }): AccidentWishOut =>
+    isLegacyPolicy(policy) ? { policy: LEGACY_ACCIDENT_POLICIES[policy], ...rest, ...(policy === "no_paint" ? { n: 0 } : {}) } : { policy, ...rest },
+  );
+interface AccidentWishOut {
+  policy: (typeof ACCIDENT_POLICIES)[number];
+  n?: number;
+  op?: "le" | "lt";
+  strict?: boolean;
+  flood_free?: boolean;
+  term: string;
+}
 export type AccidentWish = z.infer<typeof AccidentWish>;
 
 /**

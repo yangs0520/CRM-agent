@@ -66,6 +66,11 @@ export const AgentConfig = z.object({
   affinity_lambda: z.number().default(0.5),
   // METHOD 3 - targeting
   profile_blend: z.number().min(0).max(1).default(0.3),
+  /**
+   * 아무거나 with customer data and class-only requests: final score + this × the largest weight of the customer's
+   * group preferences (차종·세대 node, 하위군, cluster, family) the lot matches (AAA_SEARCH_CONTRACT §2.9).
+   */
+  group_pref_lambda: z.number().min(0).max(1).default(0.3),
   /** X2 asks for top_vehicles × this many results, so the CRM's own checks still leave enough. */
   search_k_factor: z.number().int().positive().default(3),
   broadcast_to_cluster: z.boolean().default(true),

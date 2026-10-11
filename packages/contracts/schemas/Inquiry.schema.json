@@ -237,18 +237,31 @@
           "type": "string",
           "enum": [
             "any",
+            "no_judgment",
+            "paint_max",
+            "frame_accident",
+            "frame_clean",
             "no_accident",
             "no_paint",
-            "paint_max",
             "panels_max",
-            "legal_no_accident",
-            "exchange_max"
+            "exchange_max",
+            "legal_no_accident"
           ]
         },
         "n": {
           "type": "integer",
           "minimum": 0,
           "maximum": 14
+        },
+        "op": {
+          "type": "string",
+          "enum": [
+            "le",
+            "lt"
+          ]
+        },
+        "strict": {
+          "type": "boolean"
         },
         "flood_free": {
           "type": "boolean"

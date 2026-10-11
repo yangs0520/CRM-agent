@@ -26,7 +26,6 @@ import {
   judgmentFromPos,
   judgmentNone,
   kmeans,
-  legacyToKey,
   listingModel,
   lotClasses,
   lotCodes,
@@ -40,6 +39,15 @@ import {
   queryText,
   target,
   uncheckedTerms,
+  groupInputFromDetails,
+  groupPreference,
+  groupPrefKeys,
+  pointDetails,
+  pointMileage,
+  recomputeGroup,
+  searchMode,
+  specSentence,
+  vehicleGroup,
   type CustomerProfile,
   type SearchClient,
   type TargetingContext,
@@ -47,7 +55,7 @@ import {
 import { MODEL_ALIASES } from "../src/parser/aliases.js";
 import { RuleBasedInquiryParser } from "../src/parser/index.js";
 import { hitScoreText } from "../src/trial/hits.js";
-import { FIXTURE_RELEASE, fixtureLot, fixtureWorld, loadSampleVehicles, syntheticVehicle, worldOf } from "./helpers/v6-fixtures.js";
+import { FIXTURE_RELEASE, fixtureDetails, fixtureFacts, fixtureLot, fixtureWorld, loadSampleVehicles, syntheticVehicle, worldOf } from "./helpers/v6-fixtures.js";
 
 const NOW = "2026-10-10T09:00:00Z";
 const sample = <T>(file: string, parse: (x: unknown) => T): T[] => {
@@ -348,8 +356,8 @@ describe("METHOD 3 - targeting through X2/X3", () => {
       expect(w.search.requests[0]!.filters.scope).toEqual({ families: ["5 series"], makers: ["bmw"], classes: [], generations: [], on_unknown: "exclude" });
       expect(r.lots.map((l) => l.lot_key).sort()).toEqual(["VB501", "VB502"]);
       for (const key of ["VB301", "VB302", "VBX01"]) expect(r.excluded).toContainEqual({ lot_key: key, reason: "MODEL_SCOPE" });
-      const unknown = await target(parse("BMW E90 diesel"), ctx, { search: w.search, embedder: w.embedder }, NOW, open);
-      expect(unknown.scope.unresolved).toEqual(["e90"]);
+      const unknown = await target(parse("BMW E39 diesel"), ctx, { search: w.search, embedder: w.embedder }, NOW, open);
+      expect(unknown.scope.unresolved).toEqual(["e39"]);
       expect(unknown.lots).toEqual([]);
       expect(unknown.dispatches).toEqual([]);
       expect(unknown.excluded.length).toBeGreaterThan(0);
@@ -526,8 +534,8 @@ describe("METHOD 3 - targeting through X2/X3", () => {
       expect(uncheckedTerms("Kia Sorento 2019 budget 2000만원, awd@mail.example")).toEqual([]);
       expect(uncheckedTerms(null)).toEqual([]);
       // what the condition readers take instead
-      expect(inquiryConditions(inquiry({ text: "7-seater SUV, 4x4, no accident" }))).toEqual({ seats: { values: [7] }, accident: { policy: "no_accident", term: "no accident" } });
-      expect(inquiryConditions(inquiry({ text: "경차 모닝 사고 없는 차" })).accident?.policy).toBe("no_accident");
+      expect(inquiryConditions(inquiry({ text: "7-seater SUV, 4x4, no accident" }))).toEqual({ seats: { values: [7] }, accident: { policy: "no_judgment", term: "no accident" } });
+      expect(inquiryConditions(inquiry({ text: "경차 모닝 사고 없는 차" })).accident?.policy).toBe("no_judgment");
     });
 
     it("leaves out a requirement the customer waives and words that only contain one", async () => {
@@ -536,7 +544,7 @@ describe("METHOD 3 - targeting through X2/X3", () => {
         expect(encodeConditions(inquiryConditions(inquiry({ text: t }))).filters, t).toEqual({});
       }
       expect(uncheckedTerms("no need for 4WD")).toEqual([]);
-      expect(inquiryConditions(inquiry({ text: "무사고 아니면 안됩니다" })).accident?.policy).toBe("no_accident");
+      expect(inquiryConditions(inquiry({ text: "무사고 아니면 안됩니다" })).accident?.policy).toBe("no_judgment");
       expect(uncheckedTerms("친환경차 찾습니다, 니로 2021")).toEqual([]); // 환경차 holds no 경차
       expect(uncheckedTerms("냉장고 수출용 봉고 2020")).toEqual([]); // a fridge as cargo
       const waived = await run({ text: "쏘렌토 2020 무사고 아니어도 됩니다", models: ["sorento"], year_min: 2020, year_max: 2020 });
@@ -679,11 +687,13 @@ describe("METHOD 3 - targeting through X2/X3", () => {
     });
 
     it("applies the user's accident keys to each evidence: unknown is never passed", () => {
-      // stored domain policies map to the keys until the parser emits them (G2)
-      expect(legacyToKey("no_accident")).toEqual({ policy: "no_judgment" });
-      expect(legacyToKey("no_paint")).toEqual({ policy: "paint_max", n: 0 });
-      expect(legacyToKey("panels_max", 2)).toEqual({ policy: "paint_max", n: 2 });
-      expect(legacyToKey("legal_no_accident")).toEqual({ policy: "frame_clean" });
+      // a stored inquiry with a legacy policy parses as the user's key and encodes as it (G2)
+      const legacy = (policy: string, n?: number) => encodeConditions({ accident: Inquiry.parse({ inquiry_id: "Q", customer_id: "C", created_at: NOW, accident: { policy, ...(n === undefined ? {} : { n }), term: policy } }).accident }).filters.accident;
+      expect(legacy("no_accident")).toEqual({ policy: "no_judgment", on_unknown: "review" });
+      expect(legacy("no_paint")).toEqual({ policy: "paint_max", n: 0, on_unknown: "review" });
+      expect(legacy("panels_max", 2)).toEqual({ policy: "paint_max", n: 2, on_unknown: "review" });
+      expect(legacy("exchange_max", 1)).toEqual({ policy: "paint_max", n: 1, on_unknown: "review" });
+      expect(legacy("legal_no_accident")).toEqual({ policy: "frame_clean", on_unknown: "review" });
       const painted = judgmentFromPos({ P01: ["PAINT"], "P02.L": ["PAINT"] }, { site: "kolon", special: false, flood: false });
       const kcarClean = judgmentFromPos({}, { site: "kcar" });
       const cases: Array<[string, Parameters<typeof checkAccident>[0], AccidentJudgment | undefined, string]> = [
@@ -810,11 +820,20 @@ describe("METHOD 3 - targeting through X2/X3", () => {
       const w = world();
       const q = inquiry({ text: "SUV 2020 diesel 찾습니다", body_types: ["suv"], year_min: 2020 });
       const r = await target(q, ctx, { search: w.search, embedder: w.embedder, lots: w.lotSource }, NOW, open);
-      expect(w.search.requests[0]!.filters.scope).toEqual({ families: [], makers: [], classes: ["suv"], generations: [], on_unknown: "exclude" });
+      const req = w.search.requests[0]!;
+      expect(req.filters.scope).toEqual({ families: [], makers: [], classes: ["suv"], generations: [], on_unknown: "exclude" });
+      // a class-only request is searched on C values only: no T chunk, no T gate (G2 class mode)
+      expect([req.mode, req.chunks.length, req.blocks_present.includes("T")]).toEqual(["class", 0, false]);
+      expect(r).toMatchObject({ mode: "class", anything_basis: null, threshold: { gated: false, cut: null } });
       expect(r.scope).toMatchObject({ classes: ["suv"], class_only: true, unresolved: [] });
-      expect(new Set(r.lots.map((l) => l.lot_key))).toEqual(new Set(["VT001", "VT002", "VT003", "VT004", "VS001", "VQ001"]));
-      for (const l of r.lots) expect(l.reasons).toEqual(expect.arrayContaining(["class suv", "class-only request"]));
-      for (const key of ["VA001", "VA002", "VG001"]) expect(r.excluded).toContainEqual({ lot_key: key, reason: "MODEL_SCOPE" });
+      // the class filter is the gate (the search side applies it); ties rotate over 차종·세대 nodes, ≤ 2 per node per pass
+      const keys = r.lots.map((l) => l.lot_key);
+      expect(new Set(keys)).toEqual(new Set(["VT001", "VT002", "VT003", "VT004", "VS001", "VQ001"]));
+      expect(new Set(keys.slice(0, 4).filter((k) => k.startsWith("VT"))).size).toBe(2); // first pass: 2 Tucsons, then the Sorento and the QM6
+      expect(keys.slice(0, 4)).toEqual(expect.arrayContaining(["VS001", "VQ001"]));
+      for (const l of r.lots) expect(l.reasons).toEqual(expect.arrayContaining(["class suv", expect.stringContaining("class-only request")]));
+      expect(r.excluded.filter((x) => x.reason === "BELOW_THRESHOLD")).toEqual([]);
+      for (const key of ["VA001", "VA002", "VG001"]) expect(r.lots.map((l) => l.lot_key)).not.toContain(key);
       // without X5 there is no vector to read the QM6 class from: unknown, so out of scope
       const noX5 = await target(q, ctx, { search: w.search, embedder: w.embedder }, NOW, open);
       expect(noX5.excluded).toContainEqual({ lot_key: "VQ001", reason: "MODEL_SCOPE" });
@@ -860,7 +879,7 @@ describe("METHOD 3 - targeting through X2/X3", () => {
       const gate = { score_thresholds: { default: { abs: null, rel: 0.55 }, by_fingerprint: { [FIXTURE_RELEASE.embedder_fingerprint]: { abs: 0.3, rel: 0.55 } } } };
       const q = inquiry({ text: "Hyundai Tucson 2020", models: ["tucson"] });
       const r = await target(q, ctx, { search: scripted(w, scores), embedder: w.embedder }, NOW, gate);
-      expect(r.threshold).toEqual({ fingerprint: FIXTURE_RELEASE.embedder_fingerprint, scope: "fingerprint", abs: 0.3, rel: 0.55, top: 0.8, cut: expect.closeTo(0.44, 9) });
+      expect(r.threshold).toEqual({ gated: true, fingerprint: FIXTURE_RELEASE.embedder_fingerprint, scope: "fingerprint", abs: 0.3, rel: 0.55, top: 0.8, cut: expect.closeTo(0.44, 9) });
       expect(r.lots.map((l) => l.lot_key)).toEqual(["VT001", "VT002", "VT003"]);
       expect(r.excluded).toContainEqual({ lot_key: "VT004", reason: "BELOW_THRESHOLD" });
       expect(r.excluded).toContainEqual({ lot_key: "VS001", reason: "MODEL_SCOPE" });
@@ -1036,5 +1055,228 @@ describe("customer quotes in KRW, USD or EUR (PRD Q24)", () => {
     expect(quoteCurrency({ quote_currency: null }, { currency: "usd" })).toBe("USD");
     expect(quoteCurrency({ quote_currency: null }, { currency: "JPY" })).toBe("KRW");
     expect(quoteCurrency(null, null)).toBe("KRW");
+  });
+});
+
+describe("METHOD 3 - search modes, 차종·세대 scope and seats (G2)", () => {
+  const open = { score_thresholds: { default: { abs: null, rel: 0 }, by_fingerprint: {} } };
+  const parse = (t: string, id = "QG1") => new RuleBasedInquiryParser().parse(t, "C002", { now: NOW, inquiry_id: id });
+  const base = (o: Partial<Inquiry>) => Inquiry.parse({ inquiry_id: "QM", customer_id: "C002", created_at: "2026-10-10T08:30:00Z", ...o });
+  const ctxOf = (profiles = new Map<string, CustomerProfile>()): TargetingContext => ({
+    customers: new Map(customers.map((c) => [c.customer_id, c])),
+    profiles,
+    customerClusters: [],
+    affinity: {},
+    lotBoost: {},
+    lastInbound: new Map(customers.map((c) => [c.customer_id, "2026-10-10T08:00:00Z"])),
+  });
+  /** A search client whose X3 details (and optionally groups) are replaced per lot. */
+  const withDetails = (w: ReturnType<typeof worldOf>, over: Record<string, Partial<SearchResult["details"]>>, groups: Record<string, SearchResult["group"]> = {}): SearchClient => ({
+    async search(req) {
+      const res = await w.search.search(req);
+      return {
+        ...res,
+        results: res.results.map((x) => {
+          const details = { ...x.details, ...(over[x.lot_key] ?? {}) };
+          return { ...x, details, group: Object.hasOwn(groups, x.lot_key) ? groups[x.lot_key]! : recomputeGroup(groupInputFromDetails(details, null)) };
+        }),
+      };
+    },
+  });
+
+  it("classifies a request: spec, model, class, anything - first match wins", () => {
+    expect(searchMode(parse("쏘렌토 MQ4 디젤 2021년식 흰색 2.2 오토 7인승 5만km"))).toBe("spec");
+    expect(searchMode(parse("쏘렌토 디젤 2021년식 이상 5만km 이하"))).toBe("model"); // bounds, not point values
+    expect(searchMode(parse("현대 아무거나"))).toBe("model"); // a maker scope
+    expect(searchMode(parse("BMW E90 diesel"))).toBe("model"); // a generation code
+    expect(searchMode(parse("SUV 아무거나"))).toBe("class");
+    expect(searchMode(parse("경차 자동 흰색"))).toBe("class");
+    expect(searchMode(parse("국산 디젤 2000만원 이하"))).toBe("class"); // C values only
+    expect(searchMode(parse("아무거나 추천해주세요"))).toBe("anything");
+    expect(searchMode(parse("예산 2000만원 2019년 이상 무사고"))).toBe("anything"); // no vehicle word at all
+    expect(searchMode(base({ spec: { maker: "기아", name: "쏘렌토", year: 2021 } }))).toBe("spec");
+    expect(pointDetails(parse("쏘렌토 2021년식 8만km 디젤 오토"))).toEqual(["year", "km", "fuel", "transmission"]);
+    expect([pointMileage("주행 8만km 이하"), pointMileage("under 80,000 km"), pointMileage("8만 km, 예산 3000만원 이하")]).toEqual([false, false, true]);
+  });
+
+  it("sends a spec request with the lot-form sentence, N values and soft fuel / transmission / colour, gated in scope", async () => {
+    const w = worldOf([syntheticVehicle("VP001", "kia", "sorento", 2021, 50_000, 30_000_000)]);
+    const r = await target(parse("쏘렌토 MQ4 디젤 2021년식 흰색 2.2 오토 7인승 5만km"), ctxOf(), { search: w.search, embedder: w.embedder }, NOW, open);
+    const req = w.search.requests[0]!;
+    expect(req.mode).toBe("spec");
+    expect(req.spec).toEqual({ maker: "기아", name: "쏘렌토 MQ4", first_registration: null, year: 2021, km: 50_000, color4: "CG_WHITE", color_raw: "흰색", fuel: "FU_DSL", cc: 2200, transmission: "TR_AT", seats: 7 });
+    expect(specSentence(req.spec!)).toBe("2021년식 기아 쏘렌토 MQ4. 디젤, 자동(토크컨버터), 배기량 2,200cc, 7인승.");
+    expect(req.n_block).toEqual({ values: { year: 2021, km: 50_000, cc: 2200, seats: 7 } });
+    expect(req.c_block!.fields).toEqual({ color4: ["CG_WHITE"], fuel_type: ["FU_DSL"], transmission: ["TR_AT", "TR_CVT", "TR_DCT", "TR_SAT", "TR_RED"] });
+    expect(req.blocks_present).toEqual(["T", "C", "N"]);
+    expect([req.profile, req.chunks.length, req.chunks[0]!.header.source]).toEqual(["search", 1, "spec"]);
+    expect(req.filters.scope!.generations.map((g) => g.codes)).toEqual([["MQ4"]]);
+    expect(r).toMatchObject({ mode: "spec", threshold: { gated: true } });
+    // a form spec folds into the scope and filters too
+    const form = await target(base({ spec: { maker: "기아", name: "쏘렌토", year: 2021, km: 60_000, fuel: "디젤", transmission: "오토" } }), ctxOf(), { search: w.search, embedder: w.embedder }, NOW, open);
+    const freq = w.search.requests[1]!;
+    expect(freq.filters.scope).toMatchObject({ families: ["sorento"], makers: ["kia"] });
+    expect([freq.filters.year_min, freq.filters.year_max, freq.spec?.fuel, freq.spec?.transmission]).toEqual([2020, 2022, "FU_DSL", "TR_AT"]);
+    expect(form.mode).toBe("spec");
+  });
+
+  it("answers a class-only request on C values: no T gate, ≤ 2 per 차종·세대 node per pass, the C 블록 정규화 값 per pick", async () => {
+    const vs = [
+      ...[2022, 2021, 2020].map((y, i) => syntheticVehicle(`VMO0${i + 1}`, "kia", "morning", y, 30_000, 9_000_000, "gasoline")),
+      syntheticVehicle("VRA01", "kia", "ray", 2019, 30_000, 9_000_000, "gasoline"),
+      syntheticVehicle("VSP01", "chevrolet", "spark", 2018, 30_000, 7_000_000, "gasoline"),
+      syntheticVehicle("VTU01", "hyundai", "tucson", 2021, 30_000, 19_000_000),
+    ];
+    const w = worldOf(vs);
+    // the user's 모닝 example: 국산 대중 | 승용 | 경차 | 가솔린 | 자동 | 유채색
+    const morning = { manufacturer_tier: ["MT_KOR_MASS"], vehicle_kind: ["VK_PASS"], body_type: ["BT_LIGHT"], fuel_type: ["FU_GAS"], transmission: ["TR_AT"], color4: ["CG_CHROMATIC"] };
+    w.search.facts.set("VMO01", { c: morning });
+    const r = await target(parse("경차 추천 부탁드립니다"), ctxOf(), { search: w.search, embedder: w.embedder }, NOW, open);
+    const req = w.search.requests[0]!;
+    expect([req.mode, req.chunks.length, req.filters.scope?.classes]).toEqual(["class", 0, ["light"]]);
+    expect(r.threshold).toMatchObject({ gated: false, cut: null });
+    expect(r.lots.map((l) => l.lot_key)).toEqual(["VMO01", "VMO02", "VRA01", "VSP01", "VMO03"]);
+    expect(r.lots[0]!.c_profile).toEqual(morning);
+    expect(r.lots[0]!.reasons).toContain("C: 제조사 티어 국산 대중 | 종별(자동차관리법 분류) 승용 | 차종(크기·형태) 경차 | 연료·동력 가솔린 | 변속기 자동(토크컨버터) | 색상군 유채색·기타");
+    // 국산 / 수입, fuel, transmission and the SUV size are soft C values of a class request
+    await target(parse("국산 소형 SUV 디젤 자동"), ctxOf(), { search: w.search, embedder: w.embedder }, NOW, open);
+    expect(w.search.requests[1]!.c_block!.fields).toEqual({
+      manufacturer_tier: ["MT_KOR_MASS", "MT_KOR_PREM"],
+      fuel_type: ["FU_DSL"],
+      transmission: ["TR_AT", "TR_CVT", "TR_DCT", "TR_SAT", "TR_RED"],
+      body_type: ["BT_SUV_S"],
+    });
+  });
+
+  describe("아무거나", () => {
+    const vs = [
+      ...[1, 2, 3].map((i) => syntheticVehicle(`VMO0${i}`, "kia", "morning", 2021, 20_000 + i * 1_000, 9_000_000, "gasoline")),
+      ...[1, 2, 3].map((i) => syntheticVehicle(`VTU0${i}`, "hyundai", "tucson", 2021, 40_000 + i * 1_000, 19_000_000)),
+      ...[1, 2].map((i) => syntheticVehicle(`VSO0${i}`, "hyundai", "sonata", 2021, 50_000 + i * 1_000, 16_000_000, "gasoline")),
+    ];
+    const bought = syntheticVehicle("VMO00", "kia", "morning", 2020, 30_000, 9_000_000, "gasoline");
+    /** A customer who bought a 모닝: preference vector from the lot, group preferences from the group stored with it. */
+    const buyer = (w: ReturnType<typeof worldOf>) => {
+      const group = vehicleGroup(recomputeGroup(groupInputFromDetails(fixtureDetails(bought), fixtureFacts(bought)?.c ?? null)));
+      return buildProfiles(
+        {
+          customers: customers.filter((c) => c.customer_id === "C002"),
+          inquiries: [],
+          purchases: [Purchase.parse({ purchase_id: "P-M", customer_id: "C002", vehicle_id: "VMO00", price: 9_000_000, purchased_at: "2026-10-01T00:00:00Z", lot_key: "VMO00" })],
+          feedback: [],
+          lots: new Map([["VMO00", fixtureLot(bought, w.embedder)]]),
+          inquiryT: new Map(),
+          groups: new Map([["VMO00", group]]),
+          releaseId: FIXTURE_RELEASE.release_id,
+          now: NOW,
+        },
+        cfg,
+      );
+    };
+
+    it("builds group preferences from purchases, reactions and the generations an inquiry names", () => {
+      const w = worldOf(vs);
+      const p = buyer(w).get("C002")!;
+      expect(p.has_history).toBe(true);
+      expect(p.group_prefs).toEqual({ "FAMILY:morning": 1, "NODE:kia|morning|": 1, "SUB:kia|morning||van=승용": 1 });
+      expect(groupPreference(p.group_prefs, groupPrefKeys({ node_key: "kia|morning||가솔린|A/T", sub_key: null, cluster_ids: [] }, "morning"))).toBe(1);
+      expect(groupPreference(p.group_prefs, groupPrefKeys({ node_key: "hyundai|tucson||디젤|A/T", sub_key: null, cluster_ids: [7] }, "tucson"))).toBeNull();
+      // an inquiry naming a generation weighs its stems and family; a rejected lot weighs its groups down
+      const q = Inquiry.parse({ ...parse("쏘렌토 MQ4 디젤"), customer_id: "C002", created_at: "2026-10-09T00:00:00Z" });
+      const rejected = FeedbackEvent.parse({ event_id: "F1", customer_id: "C002", outcome: "rejected", lot_key: "VTU01", created_at: "2026-10-09T00:00:00Z" });
+      const tucson = vehicleGroup(recomputeGroup(groupInputFromDetails(fixtureDetails(vs[3]!), null)));
+      const prefs = buildProfiles(
+        { customers: customers.filter((c) => c.customer_id === "C002"), inquiries: [q], purchases: [], feedback: [rejected], lots: new Map(), inquiryT: new Map(), groups: new Map([["VTU01", tucson]]), releaseId: FIXTURE_RELEASE.release_id, now: NOW },
+        cfg,
+      ).get("C002")!.group_prefs!;
+      expect(prefs["FAMILY:sorento"]).toBe(1);
+      expect(prefs["NODE:기아|쏘렌토|신형쏘렌토mq4"]).toBe(1);
+      expect(prefs["NODE:hyundai|tucson|"]).toBeLessThan(0);
+    });
+
+    it("case 1 (customer data): searches on the preference T, adds the group bonus, no T gate", async () => {
+      const w = worldOf(vs);
+      const r = await target(parse("아무거나 추천해주세요", "QA-1"), ctxOf(buyer(w)), { search: w.search, embedder: w.embedder, lots: w.lotSource }, NOW, open);
+      const req = w.search.requests[0]!;
+      expect([req.mode, req.anything?.basis, req.chunks.length, req.chunks[0]!.header.source]).toEqual(["anything", "preference", 1, "customer-preference"]);
+      expect(r).toMatchObject({ mode: "anything", anything_basis: "preference", threshold: { gated: false } });
+      // a customer who bought a 모닝 sees the 모닝 first
+      expect(r.lots.slice(0, 3).map((l) => l.lot_key).sort()).toEqual(["VMO01", "VMO02", "VMO03"]);
+      expect(r.lots[0]!.reasons).toEqual(expect.arrayContaining(["고객 선호(구매·문의 이력) 기반", "group preference +0.30"]));
+      // group preferences alone (no preference vector) still count as customer data: a draw reranked by them
+      const only = new Map([["C002", { ...buyer(w).get("C002")!, preference: null, has_history: false }]]);
+      const g = await target(parse("아무거나", "QA-2"), ctxOf(only), { search: w.search, embedder: w.embedder }, NOW, { ...open, group_pref_lambda: 1 });
+      expect([w.search.requests[1]!.anything?.basis, g.anything_basis]).toEqual(["random", "random"]);
+      expect(g.lots.slice(0, 3).every((l) => l.label.includes("morning"))).toBe(true);
+    });
+
+    it("case 2 (no data): a draw seeded by the inquiry id, kept in AAA's order, not reranked", async () => {
+      const w = worldOf(vs);
+      const ctx = ctxOf();
+      const order: string[][] = [];
+      const capture: SearchClient = {
+        async search(req) {
+          const res = await w.search.search(req);
+          order.push(res.results.map((x) => x.lot_key));
+          return res;
+        },
+      };
+      const a = await target(parse("아무거나 추천해주세요", "QR-1"), ctx, { search: capture, embedder: w.embedder, lots: w.lotSource }, NOW, open);
+      const b = await target(parse("아무거나 추천해주세요", "QR-1"), ctx, { search: capture, embedder: w.embedder, lots: w.lotSource }, NOW, open);
+      expect(w.search.requests[0]!.anything).toEqual({ basis: "random", seed: "QR-1", per_group: 1 });
+      expect(w.search.requests[0]!.chunks).toEqual([]);
+      expect(a.lots.map((l) => l.lot_key)).toEqual(b.lots.map((l) => l.lot_key));
+      expect(a.lots.map((l) => l.lot_key)).toEqual(order[0]!.filter((k) => a.lots.some((l) => l.lot_key === k)));
+      expect(a.lots.every((l) => l.reasons.includes("무작위 추천(고객 데이터 없음)") && l.profile_similarity === 0)).toBe(true);
+      expect(a).toMatchObject({ anything_basis: "random", threshold: { gated: false } });
+    });
+  });
+
+  it("keeps a generation scope to its 세대 stems: an unknown 세대 inside the span is 미확인, outside is out", async () => {
+    const vs = [
+      syntheticVehicle("VG401", "kia", "sorento", 2021, 40_000, 25_000_000),
+      syntheticVehicle("VG402", "kia", "sorento", 2023, 20_000, 30_000_000),
+      syntheticVehicle("VG403", "kia", "sorento", 2022, 30_000, 28_000_000),
+      syntheticVehicle("VGU01", "kia", "sorento", 2019, 60_000, 18_000_000),
+      syntheticVehicle("VGN01", "kia", "sorento", 2021, 45_000, 24_000_000),
+      syntheticVehicle("VGN02", "kia", "sorento", 2015, 120_000, 9_000_000),
+    ];
+    const w = worldOf(vs);
+    const kia = (gen: string | null) => ({ maker: "기아", name: { family: "쏘렌토", gen, trim: null } });
+    const search = withDetails(w, { VG401: kia("신형쏘렌토(MQ4)"), VG402: kia("더 뉴쏘렌토(MQ4)"), VG403: kia("MQ4"), VGU01: kia("더 뉴쏘렌토"), VGN01: kia(null), VGN02: kia(null) });
+    const r = await target(parse("쏘렌토 MQ4 디젤"), ctxOf(), { search, embedder: w.embedder }, NOW, open);
+    expect(w.search.requests[0]!.filters.scope!.generations).toEqual([expect.objectContaining({ family: "sorento", codes: ["MQ4"], years: [2020, null] })]);
+    expect(r.lots.map((l) => l.lot_key).sort()).toEqual(["VG401", "VG402", "VG403", "VGN01"]);
+    for (const key of ["VGU01", "VGN02"]) expect(r.excluded).toContainEqual({ lot_key: key, reason: "MODEL_SCOPE" });
+    expect(r.lots.find((l) => l.lot_key === "VGN01")!.reasons).toContain("미확인: 세대 (MQ4)");
+    expect(r.lots.find((l) => l.lot_key === "VG401")!.reasons).toContain("generation 신형쏘렌토(MQ4)");
+    // an ambiguous name without a year: the union, and the approver is told; a 세대 of just "MQ4" or none cannot
+    // tell the phase (미확인), the MQ4 base phase is out
+    const amb = await target(parse("더 뉴 쏘렌토 디젤"), ctxOf(), { search, embedder: w.embedder }, NOW, open);
+    expect(amb.lots.map((l) => l.lot_key).sort()).toEqual(["VG402", "VG403", "VGN01", "VGU01"]);
+    expect(amb.excluded).toContainEqual({ lot_key: "VG401", reason: "MODEL_SCOPE" });
+    for (const key of ["VG403", "VGN01"]) expect(amb.lots.find((l) => l.lot_key === key)!.reasons, key).toContain("미확인: 세대 (UM, MQ4)");
+    expect(amb.lots[0]!.reasons).toContain("세대 모호: 더 뉴 쏘렌토 (UM, MQ4) - 후보 세대 모두 포함");
+    // 신형 (soft): the newest generation in scope gets the tie-break bonus, nothing is dropped
+    const newer = await target(parse("신형 쏘렌토 디젤"), ctxOf(), { search, embedder: w.embedder }, NOW, open);
+    expect(newer.lots.length).toBe(6);
+    expect(newer.lots.filter((l) => l.reasons.includes("신형 선호 (가장 새 세대)")).map((l) => l.lot_key).sort()).toEqual(["VG401", "VG402", "VG403"]);
+  });
+
+  it("reads 승차인원 from the detail seats, else the 하위군 seats value, else 미확인", async () => {
+    const vs = ["VC001", "VC002", "VC003"].map((k) => syntheticVehicle(k, "kia", "carnival", 2021, 40_000, 25_000_000));
+    const w = worldOf(vs);
+    const sub = (seats: string) => ({ node: { key: "kia|carnival||디젤|A/T", label: "carnival › (세대 미상) · 디젤 A/T" }, sub: { key: `seats=${seats}`, label: seats || "인승 미상", values: { seats } }, clusters: [], source: "aaa" as const });
+    const search = withDetails(w, { VC001: { seats: 9, seats_source: "spec" } }, { VC002: sub("9인승"), VC003: sub("") });
+    const r = await target(base({ text: "카니발 9인승", models: ["carnival"], seats: { values: [9] } }), ctxOf(), { search, embedder: w.embedder }, NOW, open);
+    const reasons = (k: string) => r.lots.find((l) => l.lot_key === k)!.reasons;
+    expect(reasons("VC001")).toContain("seats 9");
+    expect(reasons("VC002")).toContain("seats 9 (하위군)");
+    expect(reasons("VC003")).toContain("미확인: 승차인원 (9인승)");
+    expect(r.vehicles.find((v) => v.vehicle_id === "VC002")).toMatchObject({ seats: 9, seats_source: "subgroup" });
+    // a 하위군 seat count that differs fails like a detail one
+    const other = withDetails(w, {}, { VC001: sub("7인승"), VC002: sub("9인승"), VC003: sub("11인승") });
+    const r2 = await target(base({ text: "카니발 9인승", models: ["carnival"], seats: { values: [9] } }), ctxOf(), { search: other, embedder: w.embedder }, NOW, open);
+    expect(r2.lots.map((l) => l.lot_key)).toEqual(["VC002"]);
   });
 });

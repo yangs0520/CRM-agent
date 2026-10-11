@@ -295,11 +295,11 @@ describe("crm eval-search over the trial world (synthetic fixtures)", () => {
     expect(mismatch.wrong_picks).toBe(mismatch.picks);
     expect(mismatch.picks).toBeGreaterThan(0);
     expect(report.picks.wrong_model_rate.value).toBeCloseTo(mismatch.picks / report.per_inquiry.filter((r) => r.wrong_picks !== null).reduce((s, r) => s + r.picks, 0), 10);
-    // class-only requests score low on the stand-in: the gate empties them (methodology §10.6)
+    // a class-only request is searched on C values with no T gate (G2 class mode): it gets picks, all in the class
     const suv = report.per_inquiry.find((r) => r.id === "ko-suv")!;
-    expect(suv).toMatchObject({ request_type: "class_only", picks: 0, empty_reason: "BELOW_THRESHOLD" });
+    expect(suv).toMatchObject({ request_type: "class_only", search_mode: "class", empty_reason: null, wrong_picks: 0 });
+    expect(suv.picks).toBeGreaterThan(0);
     expect(suv.relevant).toBeGreaterThan(0);
-    expect(report.picks.empty_by_reason.BELOW_THRESHOLD).toBeGreaterThanOrEqual(1);
     expect(report.picks.empty_rate.n).toBe(8);
   });
 
@@ -312,6 +312,9 @@ describe("crm eval-search over the trial world (synthetic fixtures)", () => {
     expect(report.consistency).toEqual([expect.objectContaining({ variant: "ko-en", pairs: 1, jaccard_mean: 1, top1_family_same: 1 })]);
     const types = report.strata.filter((s) => s.by === "request_type").map((s) => s.value);
     expect(types).toEqual(["class_only", "model_named"]);
+    // strata by search mode; the ungated class request stays out of the gate's population
+    expect(report.strata.filter((s) => s.by === "search_mode").map((s) => [s.value, s.n])).toEqual([["class", 1], ["model", 7]]);
+    expect(report.strata.find((s) => s.by === "search_mode" && s.value === "class")).toMatchObject({ gate_precision: null, gate_recall: null });
     expect(report.strata.every((s) => s.insufficient)).toBe(true);
   });
 

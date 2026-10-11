@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { AccidentPolicy, Inquiry } from "@crm/contracts";
+import { GENERATION_TABLE } from "../src/parser/generation-table.js";
 import { BODY_ALIASES, FUEL_ALIASES, LOT_FAMILIES, LOT_MAKE_ALIASES, MAKE_ALIASES, MODEL_ALIASES, MODEL_TREE, TRANS_ALIASES } from "../src/parser/aliases.js";
 import {
   AccountPinError,
@@ -20,6 +22,7 @@ const extraction = {
   makes: ["Kia"], models: ["Sorento"], year_min: 2019, year_max: null, budget_min: null, budget_max: 25_000_000,
   currency: "krw", mileage_max_km: 100_000, fuels: ["Diesel"], transmissions: [], body_types: ["SUV"], quantity: null, destination_country: "KZ",
   colors: null, colors_excluded: null, options: null, seats: null, accident: null,
+  generations: null, generation_pref: null, intent: null, tiers: null, displacement_cc: null, first_registration: null,
 };
 
 function fakeClient(response: object): MessagesParseClient & { calls: Array<Record<string, unknown>> } {
@@ -71,7 +74,7 @@ describe("Claude parser", () => {
       colors_excluded: ["CG_CHROMATIC"],
       options: [{ option: "sunroof", need: "must", term: "썬루프" }, { option: "navigation", need: "prefer", term: "네비" }],
       seats: { values: [7, 99], min: 1, max: null },
-      accident: { policy: "paint_max", n: 2, flood_free: true, term: "도장 2판" },
+      accident: { policy: "paint_max", n: 2, op: null, strict: null, flood_free: true, term: "도장 2판" },
     };
     const parse = async (out: object) => new ClaudeInquiryParser({ client: fakeClient({ stop_reason: "end_turn", parsed_output: out }), logger: quiet }).parse("x", "C1");
     expect(await parse(stated)).toMatchObject({
@@ -81,15 +84,42 @@ describe("Claude parser", () => {
       seats: { values: [7] },
       accident: { policy: "paint_max", n: 2, flood_free: true, term: "도장 2판" },
     });
-    // a counted policy without a usable count is dropped; an uncounted one drops n
-    expect((await parse({ ...stated, accident: { policy: "paint_max", n: 40, flood_free: null, term: "x" } })).accident).toBeUndefined();
-    expect((await parse({ ...stated, accident: { policy: "no_accident", n: 3, flood_free: false, term: "무사고" } })).accident).toEqual({ policy: "no_accident", term: "무사고" });
+    // a counted key without a usable count is dropped ("0판 미만" too); an uncounted one drops n, op and strict
+    expect((await parse({ ...stated, accident: { policy: "paint_max", n: 40, op: null, strict: null, flood_free: null, term: "x" } })).accident).toBeUndefined();
+    expect((await parse({ ...stated, accident: { policy: "paint_max", n: 0, op: "lt", strict: null, flood_free: null, term: "0판 미만" } })).accident).toBeUndefined();
+    expect((await parse({ ...stated, accident: { policy: "no_judgment", n: 3, op: "lt", strict: true, flood_free: false, term: "무사고" } })).accident).toEqual({ policy: "no_judgment", term: "무사고" });
+    expect((await parse({ ...stated, accident: { policy: "paint_max", n: 2, op: "lt", strict: true, flood_free: null, term: "무사고 도장 2판 미만" } })).accident).toEqual({
+      policy: "paint_max",
+      n: 2,
+      op: "lt",
+      strict: true,
+      term: "무사고 도장 2판 미만",
+    });
+    // the old policy names are no schema value any more
+    await expect(parse({ ...stated, accident: { policy: "no_accident", n: null, op: null, strict: null, flood_free: null, term: "무사고" } })).rejects.toThrow();
     const none = await parse(extraction);
-    for (const k of ["colors", "colors_excluded", "options", "seats", "accident"]) expect(none, k).not.toHaveProperty(k);
+    for (const k of ["colors", "colors_excluded", "options", "seats", "accident", "generations", "generation_pref", "intent", "tiers", "displacement_cc", "first_registration"]) {
+      expect(none, k).not.toHaveProperty(k);
+    }
     const client = fakeClient({ stop_reason: "end_turn", parsed_output: extraction });
     await new ClaudeInquiryParser({ client, logger: quiet }).parse("x", "C1");
     const out = client.calls[0]!.output_config as { format: { schema: { properties: object } } };
     expect(Object.keys(out.format.schema.properties)).toEqual(expect.arrayContaining(["colors", "colors_excluded", "options", "seats", "accident"]));
+  });
+
+  it("resolves generations from the generation table, never from the model, and maps the other hierarchy keys", async () => {
+    const parse = async (text: string, out: object) => new ClaudeInquiryParser({ client: fakeClient({ stop_reason: "end_turn", parsed_output: out }), logger: quiet }).parse(text, "C1");
+    // the text names the generation: the table resolves it (stems are the collector's 세대 strings)
+    const q = await parse("쏘렌토 MQ4 디젤", { ...extraction, generations: ["MQ4"], generation_pref: "newer", tiers: ["domestic", "domestic"], displacement_cc: 2200, first_registration: "2021-03" });
+    expect(q.generations).toEqual([expect.objectContaining({ family: "sorento", codes: ["MQ4"], ambiguous: false })]);
+    expect(q.generations![0]!.stems).toContain("기아|쏘렌토|신형쏘렌토(MQ4)");
+    expect(q).toMatchObject({ generation_pref: "newer", tiers: ["domestic"], displacement_cc: 2200, first_registration: "2021-03" });
+    // a code the model copied but the text spells otherwise is read next to the models it extracted
+    expect((await parse("sorento fourth generation", { ...extraction, generations: ["MQ4"] })).generations?.[0]?.codes).toEqual(["MQ4"]);
+    // an unknown term resolves nothing; out-of-range values are dropped; 아무거나 needs no make or model
+    const odd = await parse("x", { ...extraction, generations: ["ZZ9"], displacement_cc: 90, first_registration: "2021-13", intent: "anything" });
+    for (const k of ["generations", "displacement_cc", "first_registration", "intent"]) expect(odd, k).not.toHaveProperty(k);
+    expect((await parse("아무거나", { ...extraction, makes: [], models: [], intent: "anything" })).intent).toBe("anything");
   });
 
   it("facade prefers Claude when available", async () => {
@@ -666,7 +696,7 @@ describe("rule parser model names, codes and unresolved names (R4)", () => {
 
   it("names a model it cannot resolve after a make, set only when found", () => {
     const cases: ReadonlyArray<readonly [string, readonly string[]]> = [
-      ["현대 갤로퍼 2001년식", ["갤로퍼"]], ["Hyundai Galloper 2001", ["galloper"]], ["현대갤로퍼 구해요", ["갤로퍼"]], ["현대자동차 갤로퍼", ["갤로퍼"]], ["BMW E90 2008", ["e90"]],
+      ["현대 갤로퍼 2001년식", ["갤로퍼"]], ["Hyundai Galloper 2001", ["galloper"]], ["현대갤로퍼 구해요", ["갤로퍼"]], ["현대자동차 갤로퍼", ["갤로퍼"]], ["BMW E39 2002", ["e39"]],
       ["Toyota Hiace 2015", ["hiace"]], ["Mitsubishi Delica", ["delica"]], ["Mercedes Benz Sprinter van", ["sprinter"]], ["Хендай Солярис 2015", ["солярис"]],
       ["Hyundai Ray", ["ray"]], // the Ray is a Kia
     ];
@@ -675,6 +705,9 @@ describe("rule parser model names, codes and unresolved names (R4)", () => {
     expect(parse("BMW F10 520d")).toMatchObject({ models: ["5 series"] });
     expect("models_unresolved" in parse("BMW F10 520d")).toBe(false);
     expect("models_unresolved" in parse("기아 스팅어 2019")).toBe(false);
+    // a generation code the table resolves alone names its family's generation, not an unknown model (G2)
+    expect(parse("BMW E90 2008")).toMatchObject({ models: [], generations: [expect.objectContaining({ family: "3 series", codes: ["E90"] })] });
+    expect("models_unresolved" in parse("BMW E90 2008")).toBe(false);
   });
 
   it("never names a year, a price, a mileage, a fuel, a body, a colour, a count or a stop word as an unresolved model", () => {
@@ -895,19 +928,19 @@ describe("rule parser conditions (R3: colour, options, seats, accident)", () => 
 
   it("reads 무사고 / 도장 n판 / 외판 n판 / 완전무사고 / 단순교환 / any, never 판매", () => {
     const acc = (t: string) => parse(t).accident;
-    expect(acc("무사고 쏘렌토")).toEqual({ policy: "no_accident", term: "무사고" });
-    expect(acc("accident free Tucson")).toEqual({ policy: "no_accident", term: "accident free" });
-    expect(acc("Нужен небитый Sorento")?.policy).toBe("no_accident");
+    expect(acc("무사고 쏘렌토")).toEqual({ policy: "no_judgment", term: "무사고" });
+    expect(acc("accident free Tucson")).toEqual({ policy: "no_judgment", term: "accident free" });
+    expect(acc("Нужен небитый Sorento")?.policy).toBe("no_judgment");
     expect(acc("도장 2판 이하")).toEqual({ policy: "paint_max", n: 2, term: "도장 2판" });
     expect(acc("1판 도색 쏘렌토")).toMatchObject({ policy: "paint_max", n: 1 });
     expect(acc("max 2 painted panels")).toMatchObject({ policy: "paint_max", n: 2 });
-    expect(acc("외판 2판 이하")).toEqual({ policy: "panels_max", n: 2, term: "외판 2판" }); // no verb: paint or exchange
-    expect(acc("무사고 외판 1판")).toMatchObject({ policy: "paint_max", n: 1 }); // 무사고 rules out exchange
-    expect(acc("완전무사고 그랜저")).toMatchObject({ policy: "no_paint" });
-    expect(acc("original paint only")).toMatchObject({ policy: "no_paint" });
-    expect(acc("단순교환 OK")).toMatchObject({ policy: "legal_no_accident" });
-    expect(acc("골격 무사고")).toMatchObject({ policy: "legal_no_accident" });
-    expect(acc("외판 교환 1판까지")).toMatchObject({ policy: "exchange_max", n: 1 });
+    expect(acc("외판 2판 이하")).toEqual({ policy: "paint_max", n: 2, term: "외판 2판" }); // no key of its own: 판정 n판, the phrase for the approver
+    expect(acc("무사고 외판 1판")).toEqual({ policy: "paint_max", n: 1, strict: true, term: "무사고 외판 1판" }); // the trade phrase 무사고 도장 n판
+    expect(acc("완전무사고 그랜저")).toEqual({ policy: "paint_max", n: 0, term: "완전무사고" });
+    expect(acc("original paint only")).toMatchObject({ policy: "paint_max", n: 0 });
+    expect(acc("단순교환 OK")).toMatchObject({ policy: "frame_clean" });
+    expect(acc("골격 무사고")).toMatchObject({ policy: "frame_clean" });
+    expect(acc("외판 교환 1판까지")).toMatchObject({ policy: "paint_max", n: 1 });
     expect(acc("사고 무관")).toMatchObject({ policy: "any" });
     expect(acc("외판 3판매 차량 구합니다")).toBeUndefined(); // 판매 is a sale
   });
@@ -916,23 +949,158 @@ describe("rule parser conditions (R3: colour, options, seats, accident)", () => 
     const acc = (t: string) => parse(t).accident;
     expect(acc("무사고 아니어도 됩니다")).toEqual({ policy: "any", term: "무사고" });
     expect(acc("accident-free not required")).toMatchObject({ policy: "any" });
-    expect(acc("무사고 아니면 안됩니다")).toMatchObject({ policy: "no_accident" });
-    expect(acc("무사고, 단순교환 OK")).toMatchObject({ policy: "legal_no_accident" });
-    expect(acc("무사고 또는 단순교환 차량도 괜찮아요")).toMatchObject({ policy: "legal_no_accident" });
-    expect(acc("무사고, 단순교환 차량")).toMatchObject({ policy: "no_accident" }); // no allowance word: the strictest
-    expect(acc("무사고 도장 1판, 외판 2판")).toMatchObject({ policy: "paint_max", n: 1 });
-    expect(acc("no accident, max 2 painted panels")).toMatchObject({ policy: "paint_max", n: 2 });
+    expect(acc("무사고 아니면 안됩니다")).toMatchObject({ policy: "no_judgment" });
+    expect(acc("무사고, 단순교환 OK")).toMatchObject({ policy: "frame_clean" });
+    expect(acc("무사고 또는 단순교환 차량도 괜찮아요")).toMatchObject({ policy: "frame_clean" });
+    expect(acc("무사고, 단순교환 차량")).toMatchObject({ policy: "no_judgment" }); // no allowance word: the strictest
+    expect(acc("무사고 도장 1판, 외판 2판")).toMatchObject({ policy: "paint_max", n: 1, strict: true });
+    expect(acc("no accident, max 2 painted panels")).toMatchObject({ policy: "paint_max", n: 2, strict: true });
     expect(acc("침수 없는 차")).toEqual({ policy: "any", flood_free: true, term: "침수 없는" });
-    expect(acc("accident free, no flood")).toEqual({ policy: "no_accident", flood_free: true, term: "accident free · no flood" });
+    expect(acc("accident free, no flood")).toEqual({ policy: "no_judgment", flood_free: true, term: "accident free · no flood" });
     expect(acc("쏘렌토 침수차 제외")).toEqual({ policy: "any", flood_free: true, term: "침수차 제외" });
     expect(acc("침수차는 안됩니다")).toMatchObject({ policy: "any", flood_free: true });
-    expect(acc("무사고, 침수차량 불가")).toMatchObject({ policy: "no_accident", flood_free: true });
+    expect(acc("무사고, 침수차량 불가")).toMatchObject({ policy: "no_judgment", flood_free: true });
     expect(acc("침수 이력 있어도 됩니다")).toBeUndefined();
     expect(acc("사고 상관없음")).toMatchObject({ policy: "any" }); // never 사고 없음
   });
 
   it("sets the condition fields only when the text names them", () => {
     const q = parse("Kia Sorento 2019 diesel 2000만원");
-    for (const k of ["colors", "colors_excluded", "options", "seats", "accident"]) expect(q, k).not.toHaveProperty(k);
+    for (const k of ["colors", "colors_excluded", "options", "seats", "accident", "generations", "generation_pref", "intent", "tiers", "displacement_cc", "first_registration"]) {
+      expect(q, k).not.toHaveProperty(k);
+    }
+  });
+});
+
+describe("rule parser: the user's 외판·골격 판정 keys (G2, AAA_SEARCH_CONTRACT §4.4)", () => {
+  const acc = (t: string) => new RuleBasedInquiryParser().parse(t, "C1", { now: "2026-10-09T10:00:00Z" }).accident;
+
+  it("reads 무사고, 완무 / 도장 이력 없음, 도장 n판 이하 / 이내 / 미만, 무사고 도장 n판 and the frame keys", () => {
+    expect(acc("무사고 차량만")).toMatchObject({ policy: "no_judgment" });
+    for (const t of ["완무", "완전무사고", "무도장", "도장 이력 없음", "도장 없는 차"]) expect(acc(t), t).toMatchObject({ policy: "paint_max", n: 0 });
+    expect(acc("도장 2판 이하")).toEqual({ policy: "paint_max", n: 2, term: "도장 2판" });
+    expect(acc("도장 2판 이내")).toEqual({ policy: "paint_max", n: 2, term: "도장 2판" });
+    expect(acc("도장 2판 미만")).toEqual({ policy: "paint_max", n: 2, op: "lt", term: "도장 2판 미만" }); // = 1판 이하
+    expect(acc("2판 미만 도장")).toMatchObject({ policy: "paint_max", n: 2, op: "lt" });
+    expect(acc("less than 3 painted panels")).toMatchObject({ policy: "paint_max", n: 3, op: "lt" });
+    expect(acc("도장 0판 미만")).toBeUndefined(); // not a filter: the text stays for the approver
+    expect(acc("무사고 도장 2판")).toEqual({ policy: "paint_max", n: 2, strict: true, term: "무사고 도장 2판" });
+    expect(acc("무사고에 도장 2판 미만까지")).toMatchObject({ policy: "paint_max", n: 2, op: "lt", strict: true });
+    // 차대·골격 사고 있음 / 없음
+    for (const t of ["골격 사고 있는 차", "차대 사고 있음", "프레임 손상 있는 차량", "사고차(골격)", "frame-damaged SUV"]) expect(acc(t), t).toMatchObject({ policy: "frame_accident" });
+    for (const t of ["차대 사고 없음", "골격 무사고", "프레임 무사고", "차대 무사고", "골격 손상 없는 차", "법정 무사고", "no frame damage"]) expect(acc(t), t).toMatchObject({ policy: "frame_clean" });
+    expect(acc("골격 사고 있어도 됩니다")).toBeUndefined(); // an allowance, not a request for frame damage
+  });
+
+  it("maps the phrases without a key of their own and keeps the allowance rule", () => {
+    expect(acc("외판 2판")).toEqual({ policy: "paint_max", n: 2, term: "외판 2판" });
+    expect(acc("외판 교환 1판")).toEqual({ policy: "paint_max", n: 1, term: "외판 교환 1판" });
+    expect(acc("단순교환 OK")).toMatchObject({ policy: "frame_clean" });
+    expect(acc("사고 무관")).toMatchObject({ policy: "any" });
+    expect(acc("사고차도 괜찮아요, 무사고면 더 좋고")).toMatchObject({ policy: "any" }); // an allowance wins
+    expect(acc("무사고, 차대 사고 없음")).toMatchObject({ policy: "no_judgment" }); // the strictest
+    expect(acc("침수차 제외, 골격 무사고")).toMatchObject({ policy: "frame_clean", flood_free: true });
+  });
+
+  it("reads stored legacy policies as their key", () => {
+    const legacy = (accident: object) => Inquiry.parse({ inquiry_id: "Q", customer_id: "C", created_at: "2026-10-09T10:00:00Z", accident }).accident;
+    expect(legacy({ policy: "no_accident", term: "무사고" })).toEqual({ policy: "no_judgment", term: "무사고" });
+    expect(legacy({ policy: "no_paint", term: "완전무사고" })).toEqual({ policy: "paint_max", n: 0, term: "완전무사고" });
+    expect(legacy({ policy: "panels_max", n: 2, term: "외판 2판" })).toEqual({ policy: "paint_max", n: 2, term: "외판 2판" });
+    expect(legacy({ policy: "exchange_max", n: 1, term: "외판 교환 1판" })).toEqual({ policy: "paint_max", n: 1, term: "외판 교환 1판" });
+    expect(legacy({ policy: "legal_no_accident", term: "단순교환 OK" })).toEqual({ policy: "frame_clean", term: "단순교환 OK" });
+    expect(AccidentPolicy.parse("no_accident")).toBe("no_judgment");
+    expect(() => AccidentPolicy.parse("frame")).toThrow();
+  });
+});
+
+describe("rule parser: 차종·세대 and the other hierarchy keys (G2, AAA_SEARCH_CONTRACT §2.2)", () => {
+  const parse = (t: string) => new RuleBasedInquiryParser().parse(t, "C1", { now: "2026-10-09T10:00:00Z" });
+  const gens = (t: string) => (parse(t).generations ?? []).map((g) => `${g.family}:${g.codes.join("+")}${g.ambiguous ? "?" : ""}`);
+
+  it("reads a generation code next to its family, a distinctive code alone, never a two-letter code alone", () => {
+    expect(gens("쏘렌토 MQ4 디젤")).toEqual(["sorento:MQ4"]);
+    expect(parse("쏘렌토 MQ4").generations![0]).toEqual({
+      family: "sorento",
+      stems: ["기아|쏘렌토|신형쏘렌토(MQ4)", "기아|쏘렌토|신형쏘렌토 하이브리드(MQ4)", "기아|쏘렌토|더 뉴쏘렌토(MQ4)", "기아|쏘렌토|더 뉴쏘렌토 하이브리드(MQ4)"],
+      codes: ["MQ4"],
+      years: [2020, null],
+      term: "mq4",
+      ambiguous: false,
+    });
+    expect(gens("그랜저IG LPG")).toEqual(["grandeur:IG"]);
+    expect(gens("IG 그랜저 2018")).toEqual(["grandeur:IG"]);
+    expect(gens("BMW 5시리즈 G30 520d")).toEqual(["5 series:G30"]);
+    expect(gens("E클래스 W213")).toEqual(["e-class:W213"]);
+    expect(gens("MQ4 2021년식")).toEqual(["sorento:MQ4"]); // ≥ 3 characters with a digit, unique in the table
+    expect(parse("MQ4 2021년식").models).toEqual([]); // the family comes with the generation, not as a parsed model
+    expect(gens("IG 2019")).toEqual([]); // IG = Instagram
+    expect(gens("싼타페 가격 DM 주세요")).toEqual([]); // DM = a direct message, not next to the family
+    expect(gens("Grandeur ig")).toEqual([]); // a spaced two-letter code must be upper case
+    expect(gens("Genesis G80 or GV80 2019+")).toEqual([]); // model names, not codes
+  });
+
+  it("reads ordinals, generation and facelift names, and resolves an ambiguous name by the year or not at all", () => {
+    expect(gens("4세대 쏘렌토")).toEqual(["sorento:MQ4"]);
+    expect(gens("쏘렌토 4세대 2021")).toEqual(["sorento:MQ4"]);
+    expect(gens("5시리즈(7세대)")).toEqual(["5 series:G30"]);
+    expect(gens("BMW X5 4세대")).toEqual(["x5:G05"]);
+    // a facelift name narrows to that phase only
+    const edge = parse("쏘나타 디 엣지").generations![0]!;
+    expect(edge).toMatchObject({ family: "sonata", codes: ["DN8"], stems: ["현대|쏘나타|쏘나타 디 엣지"], years: [2023, null], ambiguous: false });
+    expect(parse("싼타페 더 프라임").generations![0]!.stems).toEqual(["현대|싼타페|싼타페 더 프라임"]);
+    // a generation's own name names the whole generation
+    expect(parse("그랜드 스타렉스 12인승").generations![0]!.stems).toEqual(["현대|스타렉스|그랜드스타렉스", "현대|스타렉스|더 뉴그랜드스타렉스"]);
+    // 더 뉴 쏘렌토: UM facelift up to 2020, MQ4 facelift from 2023, both without a year (approver told)
+    expect(parse("더 뉴 쏘렌토 2018년식").generations).toEqual([expect.objectContaining({ codes: ["UM"], stems: ["기아|쏘렌토|더 뉴쏘렌토"], ambiguous: false })]);
+    expect(parse("더 뉴 쏘렌토 2024년식").generations).toEqual([expect.objectContaining({ codes: ["MQ4"], stems: ["기아|쏘렌토|더 뉴쏘렌토(MQ4)", "기아|쏘렌토|더 뉴쏘렌토 하이브리드(MQ4)"], ambiguous: false })]);
+    const both = parse("더 뉴 쏘렌토").generations!;
+    expect(both).toEqual([expect.objectContaining({ codes: ["UM", "MQ4"], ambiguous: true, years: [2017, null] })]);
+    expect(gens("더뉴 K5 2014")).toEqual(["k5:TF"]);
+    expect(gens("올 뉴 모닝")).toEqual(["morning:TA+JA?"]);
+    // a code and an ambiguous name together: the facelift of that generation
+    expect(parse("MQ4 더 뉴 쏘렌토").generations).toEqual([expect.objectContaining({ codes: ["MQ4"], stems: ["기아|쏘렌토|더 뉴쏘렌토(MQ4)", "기아|쏘렌토|더 뉴쏘렌토 하이브리드(MQ4)"], ambiguous: false })]);
+    // line names and plain English are no generation names
+    for (const t of ["포터2 무사고", "봉고3 냉동탑", "the new Sorento 2021", "Sorento"]) expect(gens(t), t).toEqual([]);
+  });
+
+  it("reads 신형 / 구형 as a soft preference, 아무거나, 국산 / 수입, 배기량 and 최초등록", () => {
+    expect(parse("신형 쏘렌토 디젤")).toMatchObject({ generation_pref: "newer" });
+    expect(parse("신형 쏘렌토 디젤").generations).toBeUndefined(); // relative: never a scope
+    expect(parse("구형 그랜저")).toMatchObject({ generation_pref: "older" });
+    expect(parse("아무거나 추천해주세요 예산 2000만원")).toMatchObject({ intent: "anything" });
+    expect(parse("SUV 아무거나")).toMatchObject({ intent: "anything", body_types: ["suv"] });
+    expect(parse("현대 아무거나").intent).toBeUndefined(); // a maker is named
+    expect(parse("쏘렌토 추천 부탁드립니다").intent).toBeUndefined();
+    expect(parse("국산 SUV 디젤")).toMatchObject({ tiers: ["domestic"], body_types: ["suv"], fuels: ["diesel"] });
+    expect(parse("수입차 아무거나")).toMatchObject({ tiers: ["import"] });
+    expect(parse("수입 문의드립니다 쏘렌토").tiers).toBeUndefined(); // 수입 alone is the verb
+    expect(parse("2.2 디젤 쏘렌토")).toMatchObject({ displacement_cc: 2200 });
+    expect(parse("Sorento 2,199cc")).toMatchObject({ displacement_cc: 2199 });
+    expect(parse("2.0T 가솔린")).toMatchObject({ displacement_cc: 2000 });
+    for (const t of ["1.5억 이하", "usd 8.5k", "3.5톤 트럭", "2.5천만원", "1.2 million won"]) expect(parse(t).displacement_cc, t).toBeUndefined();
+    expect(parse("최초등록 2021년 3월 쏘렌토")).toMatchObject({ first_registration: "2021-03", year_min: 2021 });
+    expect(parse("first registration 2020-11, Tucson")).toMatchObject({ first_registration: "2020-11" });
+  });
+
+  it("keeps the generation table to public names and approximate years: no counts", () => {
+    const allowed = new Set(["maker", "family", "family_en", "names", "short", "generations", "code", "alt", "ordinal", "families", "name_ko", "name_en", "years", "phases", "id", "ko", "en", "lot"]);
+    const walk = (v: unknown, key: string): void => {
+      if (Array.isArray(v)) return v.forEach((x) => walk(x, key));
+      if (v && typeof v === "object") {
+        for (const [k, x] of Object.entries(v)) {
+          expect(allowed.has(k), k).toBe(true);
+          walk(x, k);
+        }
+        return;
+      }
+      if (typeof v === "number") expect(["years", "ordinal"], `${key}=${v}`).toContain(key);
+    };
+    walk(GENERATION_TABLE, "");
+    expect(GENERATION_TABLE).toHaveLength(41);
+    expect(GENERATION_TABLE.reduce((n, f) => n + f.generations.length, 0)).toBe(102);
+    // every family a generation belongs to is a model name the alias table knows
+    const known = new Set(MODEL_ALIASES.map(([, c]) => c));
+    for (const f of GENERATION_TABLE) for (const g of f.generations) for (const c of [...g.families, ...f.names]) expect(known.has(c), `${f.family} ${g.code} ${c}`).toBe(true);
   });
 });

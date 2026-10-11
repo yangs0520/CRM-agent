@@ -1,9 +1,16 @@
 /**
  * METHOD 3 - TARGETING & SEARCHING on v6 inputs (PRD §3 R6, P2-P6).
  *
- *   inquiry --(PII-redacted text, embedder sidecar)--> query T (256)
- *   query T --X2 (mode; filters: model scope, applied price = budget ÷ markup, year, mileage, transmission exclude
- *                 codes, seats, must-have options, colour, accident key; soft C color4 and O options)--> AUTO AUCTION ANALYSIS
+ *   inquiry --searchMode--> model | spec | class | anything (AAA_SEARCH_CONTRACT §1.4, first match wins)
+ *     model     a maker, model, generation or model code: query T of the PII-redacted text, T gate inside the scope
+ *     spec      a form spec, or a model and ≥ 4 of the other details as point values: T of the lot-form sentence,
+ *               N values, soft C fuel / transmission / colour; T gate inside the scope
+ *     class     a class (SUV, 경차 …) and / or only C values (국산 / 수입, fuel, transmission, colour): no T, no T gate;
+ *               soft C values, group preferences, a round-robin over 차종·세대 nodes
+ *     anything  아무거나 or no vehicle word: with customer data (preference vector or group preferences) the
+ *               preference T and the group bonus, else a draw seeded by the inquiry id kept in AAA's order
+ *   X2 (mode; filters: model scope with generations, applied price = budget ÷ markup, year, mileage, transmission
+ *       exclude codes, seats, must-have options, colour, accident key; soft C and O)--> AUTO AUCTION ANALYSIS
  *   X3 results (9 details, group, requested-key values, checks) --(model scope, search-score threshold, offer price
  *                 by lot state, conditions on the returned values, constraints, profile / affinity / feedback rerank)--> picks
  *   picks --(channel policy)--> one dispatch plan per recipient, rendered for that recipient (+ sales queue)
@@ -22,34 +29,40 @@ import {
   AAA_BASELINE,
   AAA_EMBEDDER_BASELINE,
   AgentConfig,
+  UNKNOWN_CREDIT as UNKNOWN_CREDIT_DEFAULT,
   scoreThresholdFor,
   SearchRequest,
+  SpecQuery,
+  type ColorGroup,
   type Customer,
   type Inquiry,
   type ModelScope,
   type QuoteCurrency,
   type ScopeClass,
+  type SearchMode,
   type SearchResponse,
   type Vehicle,
 } from "@crm/contracts";
-import { blockCos, encodeF32, isMissingChainNode, observeRelease, referenceScore, tOnly, WEIGHT_PROFILES, type EmbedderClient, type VersionWarning } from "@crm/encoding";
+import { BLOCKS, blockCos, encodeF32, isMissingChainNode, observeRelease, referenceScore, tOnly, WEIGHT_PROFILES, type EmbedderClient, type VersionWarning } from "@crm/encoding";
 import { checkConstraints } from "../constraints.js";
 import { offerPriceForLot, type NotOfferedReason } from "../lot-price.js";
 import { renderMessage } from "../message.js";
 import { convert, fmtKm } from "../money.js";
 import { offerPrice, quoteCurrency } from "../pricing.js";
-import { TRANS_ALIASES } from "../parser/aliases.js";
+import { COLOR_ALIASES, FUEL_ALIASES, LOT_MAKE_ALIASES, TRANS_ALIASES } from "../parser/aliases.js";
 import { WAIVED_AFTER_RE, WAIVED_BEFORE_RE } from "../parser/conditions.js";
-import { newId } from "../parser/rules.js";
+import { GENERATION_TABLE } from "../parser/generation-table.js";
+import { lotGeneration } from "../parser/generations.js";
+import { generationsFromText, matchAliases, newId } from "../parser/rules.js";
 import { blankPii, redactPii } from "../privacy.js";
 import { channelDecision, type QueueReason } from "./channels.js";
 import { AUTO_LANGUAGES, detectLanguage, type InquiryLanguage } from "./language.js";
-import { groupInputFromDetails, recomputeGroup, relabelSubgroups } from "./groups.js";
-import { BODY_CLASSES, canonicalMakes, canonicalModels, listingMake, listingModel, listingOf, lotClasses, lotCodes, lotToVehicle, modelFamilies } from "./lots.js";
+import { cProfile, cProfileText, diversify, generationCheck, groupInputFromDetails, nodeStem, recomputeGroup, relabelSubgroups } from "./groups.js";
+import { BODY_CLASSES, canonicalMakes, canonicalModels, listingMake, listingModel, listingOf, lotClasses, lotCodes, lotToVehicle, modelFamilies, specSentence } from "./lots.js";
 import { affinityKey } from "./matching.js";
-import type { LotRecord, LotSource, SearchClient } from "./ports.js";
-import type { CustomerCluster, CustomerProfile } from "./profiling.js";
-import { checkConditions, encodeConditions, inquiryConditions, preferenceReasons, type LotEvidence } from "./requirements.js";
+import type { ListingT, LotRecord, LotSource, SearchClient } from "./ports.js";
+import { groupPreference, groupPrefKeys, hasCustomerData, type CustomerCluster, type CustomerProfile } from "./profiling.js";
+import { checkConditions, encodeConditions, inquiryConditions, lotSeats, preferenceReasons, type Check, type LotEvidence } from "./requirements.js";
 
 export interface ScoredLot {
   lot_key: string;
@@ -63,6 +76,8 @@ export interface ScoredLot {
   boost: number;
   score: number;
   reasons: string[];
+  /** Class mode: the lot's C 블록 정규화 값 (the six C fields, codes) - approver side. */
+  c_profile?: Record<string, string[]>;
 }
 
 /**
@@ -112,6 +127,8 @@ export interface InquiryScope extends ModelScope {
  * `cut` are on that similarity.
  */
 export interface ThresholdApplied {
+  /** Whether the gate applies: model and spec requests only (class and anything carry no T to gate on). */
+  gated: boolean;
   /** Embedder fingerprint of the release the query T came from; the gate is calibrated per fingerprint. */
   fingerprint: string;
   /** Whether the fingerprint has its own row or the default applied. */
@@ -121,7 +138,7 @@ export interface ThresholdApplied {
   rel: number;
   /** Top similarity (gateScore) among the in-scope hits; null without any. */
   top: number | null;
-  /** max(abs, rel × top); null without in-scope hits (-Infinity when neither floor is set). */
+  /** max(abs, rel × top); null without in-scope hits or without the gate (-Infinity when neither floor is set). */
   cut: number | null;
 }
 
@@ -144,6 +161,9 @@ export interface TargetingResult {
   inquiry_id: string;
   customer_id: string;
   customer_cluster_id: number | null;
+  /** How the request was searched (process 4.1) and, for 아무거나, on what (customer preference or a seeded draw). */
+  mode: SearchMode;
+  anything_basis: "preference" | "random" | null;
   language: InquiryLanguage;
   handoff: "LANGUAGE" | null;
   warnings: VersionWarning[];
@@ -157,8 +177,10 @@ export interface TargetingResult {
   queued_for_sales: Array<{ customer_id: string; reason: SalesReason }>;
   /** Lots as CRM vehicles (snapshot to store with the result). */
   vehicles: Vehicle[];
-  /** The query T (256) sent in X2 - kept for the VECTOR GRAPH Search node. */
+  /** The inquiry T (256) - the X2 T of a model or spec request, kept for the VECTOR GRAPH Search node and the cluster broadcast. */
   query_t: number[];
+  /** The X2 request as sent. */
+  request: SearchRequest;
   created_at: string;
 }
 
@@ -279,7 +301,7 @@ const RELAXED_COLOUR_REASON = "relaxed: colour - alternatives for sales review";
  * under 제네시스; buyers say "Genesis DH" and "Hyundai G80"): with one of them named, Hyundai and Genesis each
  * take the other's lots too - the families still decide the model.
  */
-export function modelScope(q: Pick<Inquiry, "models" | "makes" | "body_types" | "text" | "models_unresolved">): InquiryScope {
+export function modelScope(q: Pick<Inquiry, "models" | "makes" | "body_types" | "text" | "models_unresolved" | "generations">): InquiryScope {
   const models = canonicalModels(q.models);
   const makes = canonicalMakes(q.makes);
   const classes = new Set<ScopeClass>();
@@ -293,17 +315,18 @@ export function modelScope(q: Pick<Inquiry, "models" | "makes" | "body_types" | 
     else unresolved.push(name);
   }
   if (uncheckedTerms(q.text).includes(LIGHT_CAR)) classes.add("light");
-  const families = modelFamilies(models.names);
+  // 차종·세대: a generation restricts its own family, and a generation code named alone ("MQ4") names the family too
+  const generations = q.generations ?? [];
+  const families = [...new Set([...modelFamilies(models.names), ...generations.map((g) => g.family)])];
   const genesis = families.some((f) => GENESIS_MODELS.has(f)) && makes.names.some((m) => m === "hyundai" || m === "genesis");
   return {
     families,
     makers: genesis ? [...new Set([...makes.names, "hyundai", "genesis"])] : makes.names,
     classes: [...classes],
-    // 차종·세대 scope: the parser does not read generations yet
-    generations: [],
+    generations,
     on_unknown: "exclude",
     unresolved: [...new Set(unresolved)],
-    class_only: classes.size > 0 && models.names.length === 0 && makes.names.length === 0,
+    class_only: classes.size > 0 && families.length === 0 && makes.names.length === 0,
   };
 }
 
@@ -315,8 +338,207 @@ export function inScope(scope: Pick<ModelScope, "families" | "makers" | "classes
   return true;
 }
 
+/**
+ * The scope check with the generations (tri-state): FAIL outside the families / makers / classes or outside a requested
+ * generation of the lot's family, UNKNOWN for a lot whose 세대 is unknown but whose year sits in the generation's
+ * span ±1 (kept for review), else PASS. `nodeKey` is the lot's 차종·세대 node key (제조사|차종|세대|연료|변속).
+ */
+export function scopeCheck(scope: Pick<ModelScope, "families" | "makers" | "classes" | "generations">, listing: Pick<ListingT, "maker" | "model" | "generation" | "trim" | "year">, classes: readonly ScopeClass[] | null, nodeKey: string): Check {
+  if (!inScope(scope, listing, classes)) return "fail";
+  return scope.generations.length ? generationCheck(scope.generations, listingModel(listing), listing.year, nodeKey) : "pass";
+}
+
 const scopeFilter = (s: InquiryScope): ModelScope | null =>
   s.families.length || s.makers.length || s.classes.length ? { families: s.families, makers: s.makers, classes: s.classes, generations: s.generations, on_unknown: "exclude" } : null;
+
+// ------------------------------------------------------------------ search modes (process 4.1, AAA_SEARCH_CONTRACT §1.4)
+
+/** Spec mode from free text: a model named and at least this many of the other 8 details as point values (default, adjustable). */
+export const SPEC_DETAIL_MIN = 4;
+/** A mileage figure with a bound word next to it ("8만km 이하", "under 80,000 km") is a limit, not the car's value. */
+const KM_TOKEN_RE = /\d[\d,.]*\s*(?:만|천|k)?\s*(?:km|kms|키로|킬로|км)(?![a-z])/gu;
+const KM_BOUND_AFTER = /^\s*(?:이하|이내|미만|까지|안쪽|(?:or|and)\s+(?:less|below|under)|max(?:imum)?(?![a-z]))/u;
+const KM_BOUND_BEFORE = /(?:(?<![a-z])(?:under|below|max(?:imum)?|up\s+to|within|less\s+than|at\s+most|no\s+more\s+than)|до|최대)\s*$/u;
+
+/** Whether the text gives the mileage as the car's point value (a figure with a distance unit and no bound word). */
+export function pointMileage(text: string | null | undefined): boolean {
+  const low = blankPii(text ?? "").toLowerCase();
+  for (const m of low.matchAll(KM_TOKEN_RE)) {
+    if (!KM_BOUND_AFTER.test(low.slice(m.index + m[0].length)) && !KM_BOUND_BEFORE.test(low.slice(0, m.index))) return true;
+  }
+  return false;
+}
+
+/** The vehicle details an inquiry gives as point values (spec mode counts them): 연식 or 최초등록, 주행, 색상, 연료, 배기량, 변속, 인승. */
+export function pointDetails(q: Inquiry): string[] {
+  const out: string[] = [];
+  if ((q.year_min !== null && q.year_min === q.year_max) || q.first_registration) out.push("year");
+  if (q.mileage_max !== null && pointMileage(q.text)) out.push("km");
+  if (q.colors?.length === 1) out.push("color");
+  if (q.fuels.length === 1) out.push("fuel");
+  if (q.displacement_cc) out.push("cc");
+  if (q.transmissions.length === 1) out.push("transmission");
+  if (q.seats?.values?.length === 1 && q.seats.min === undefined && q.seats.max === undefined) out.push("seats");
+  return out;
+}
+
+/**
+ * How AUTO AUCTION ANALYSIS searches an inquiry (AAA_SEARCH_CONTRACT §2.1), first match wins: `spec` (a form spec, or a
+ * model and ≥ SPEC_DETAIL_MIN point details), `model` (a maker, model, generation or model code - "현대 아무거나" stays
+ * a maker scope), `class` (a class and / or only C values: 국산 / 수입, fuel, transmission, colour - "SUV 아무거나" is a
+ * class request), else `anything` (아무거나, or no vehicle word at all).
+ */
+export function searchMode(q: Inquiry): SearchMode {
+  if (q.spec) return "spec";
+  const models = q.models.length + (q.generations?.length ?? 0);
+  if (models && pointDetails(q).length >= SPEC_DETAIL_MIN) return "spec";
+  if (models || q.makes.length || q.models_unresolved?.length) return "model";
+  const cValues = q.body_types.length + q.fuels.length + q.transmissions.length + (q.tiers?.length ?? 0) + (q.colors?.length ?? 0) + (q.colors_excluded?.length ?? 0);
+  if (cValues || modelScope(q).classes.length) return "class";
+  return "anything";
+}
+
+/** Parser fuel names -> the codebook fuel codes a soft C value accepts (any of); the first is the spec code. */
+const FUEL_GROUPS: Readonly<Record<string, readonly string[]>> = {
+  gasoline: ["FU_GAS"],
+  diesel: ["FU_DSL"],
+  lpg: ["FU_LPG", "FU_GAS_LPG"],
+  hybrid: ["FU_HEV_G", "FU_HEV_D", "FU_PHEV", "FU_MHEV"],
+  electric: ["FU_EV"],
+  hydrogen: ["FU_FCEV"],
+  cng: ["FU_CNG"],
+};
+/** 자동 = every automatic kind (the X2 exclusion of a manual request drops them all); TR_AT first, the spec code. */
+const TRANSMISSION_GROUPS: Readonly<Record<string, readonly string[]>> = { auto: ["TR_AT", "TR_CVT", "TR_DCT", "TR_SAT", "TR_RED"], manual: ["TR_MT"] };
+/** 국산 / 수입 -> codebook manufacturer_tier (MT_EV counted as 수입, default, adjustable). */
+const TIER_GROUPS: Readonly<Record<string, readonly string[]>> = { domestic: ["MT_KOR_MASS", "MT_KOR_PREM"], import: ["MT_EU_PREM", "MT_EU_MASS", "MT_JP", "MT_US", "MT_EV", "MT_EXOTIC"] };
+/** 소형 / 중형 / 대형 SUV: soft body codes (every real-day SUV is BT_SUV_M, so the size never filters). */
+const SUV_SIZES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/소형\s*suv|(?<![a-z])(?:small|compact|subcompact)\s+suv/u, "BT_SUV_S"],
+  [/중형\s*suv|(?<![a-z])mid(?:-?size)?\s+suv/u, "BT_SUV_M"],
+  [/대형\s*suv|(?<![a-z])(?:large|full[\s-]?size)\s+suv/u, "BT_SUV_L"],
+];
+
+const aliasName = (value: string, aliases: ReadonlyArray<readonly [string, string]>): string | null => matchAliases(value.trim().toLowerCase(), aliases)[0] ?? null;
+const ownCodes = (map: Readonly<Record<string, readonly string[]>>, key: string | null | undefined): readonly string[] => (key && Object.hasOwn(map, key) ? map[key]! : []);
+
+/** The maker and 차량명 of a spec sentence: the collector's names from the generation table when the model is in it (+ a single named code). */
+function specNames(q: Inquiry): { maker: string | null; name: string | null } {
+  const canon = canonicalModels(q.models).names[0] ?? q.generations?.[0]?.family ?? null;
+  const fam = canon ? GENERATION_TABLE.find((f) => f.names.includes(canon) || f.generations.some((g) => g.families.includes(canon))) : undefined;
+  const codes = [...new Set((q.generations ?? []).filter((g) => g.family === canon).flatMap((g) => g.codes))];
+  if (fam) return { maker: fam.maker, name: `${fam.family}${codes.length === 1 ? ` ${codes[0]}` : ""}` };
+  const make = canonicalMakes(q.makes).names[0] ?? null;
+  const ko = make ? LOT_MAKE_ALIASES.find(([a, c]) => c === make && /\p{Script=Hangul}/u.test(a))?.[0] ?? make : null;
+  return { maker: ko, name: canon };
+}
+
+/** The 9 vehicle details of a spec request: the form's (`Inquiry.spec`) where given, else the inquiry's point values. */
+export function specQuery(q: Inquiry): SpecQuery {
+  const s = q.spec;
+  const fuelName = s?.fuel ? aliasName(s.fuel, FUEL_ALIASES) : q.fuels.length === 1 ? q.fuels[0]! : null;
+  const transName = s?.transmission ? aliasName(s.transmission, TRANS_ALIASES) : q.transmissions.length === 1 ? aliasName(q.transmissions[0]!, TRANS_ALIASES) : null;
+  const colour = s?.color ? { group: aliasName(s.color, COLOR_ALIASES), term: s.color } : q.colors?.length === 1 ? { group: q.colors[0]!.group, term: q.colors[0]!.term } : null;
+  const names = specNames(q);
+  const reg = (s?.first_registration ?? q.first_registration ?? "").match(/^(\d{4})-(\d{2})/);
+  return SpecQuery.parse({
+    maker: s?.maker ?? names.maker,
+    name: s?.name ?? names.name,
+    first_registration: reg ? `${reg[1]}-${reg[2]}` : null,
+    year: s?.year ?? (q.year_min !== null && q.year_min === q.year_max ? q.year_min : null),
+    km: s?.km ?? (q.mileage_max !== null && pointMileage(q.text) ? q.mileage_max : null),
+    color4: (colour?.group as ColorGroup | null | undefined) ?? null,
+    color_raw: colour?.term ?? null,
+    fuel: ownCodes(FUEL_GROUPS, fuelName)[0] ?? null,
+    cc: s?.cc ?? q.displacement_cc ?? null,
+    transmission: ownCodes(TRANSMISSION_GROUPS, transName)[0] ?? null,
+    seats: s?.seats ?? (q.seats?.values?.length === 1 ? q.seats.values[0]! : null),
+  });
+}
+
+/** Raw N values of a spec request (year, age in months at `now`, km, cc, seats); AUTO AUCTION ANALYSIS applies the codebook transforms. */
+export function specN(s: SpecQuery, now: string): Partial<Record<"year" | "age_months" | "km" | "cc" | "seats", number>> {
+  const reg = s.first_registration?.match(/^(\d{4})-(\d{2})/);
+  const months = (Number(now.slice(0, 4)) - Number(reg?.[1] ?? 0)) * 12 + Number(now.slice(5, 7)) - Number(reg?.[2] ?? 0);
+  return {
+    ...(s.year !== null ? { year: s.year } : {}),
+    ...(reg && months >= 0 ? { age_months: months } : {}),
+    ...(s.km !== null ? { km: s.km } : {}),
+    ...(s.cc !== null ? { cc: s.cc } : {}),
+    ...(s.seats !== null ? { seats: s.seats } : {}),
+  };
+}
+
+/**
+ * An inquiry with its form spec (Inquiry.spec) folded into the fields the scope, the constraints and the conditions
+ * read, where the inquiry leaves them empty: maker, model (and the generation its name holds), year, mileage, fuel,
+ * transmission, cc, seats, colour, first registration. Free-text inquiries come back unchanged.
+ */
+export function withSpec(q: Inquiry): Inquiry {
+  const s = q.spec;
+  if (!s) return q;
+  const fuel = s.fuel ? aliasName(s.fuel, FUEL_ALIASES) : null;
+  const trans = s.transmission ? aliasName(s.transmission, TRANS_ALIASES) : null;
+  const group = s.color ? (aliasName(s.color, COLOR_ALIASES) as ColorGroup | null) : null;
+  const generations = q.generations ?? (s.name ? generationsFromText([s.maker, s.name].filter(Boolean).join(" "), { year_min: s.year, year_max: s.year }) : []);
+  const reg = s.first_registration?.match(/^(\d{4})-(\d{2})/);
+  return {
+    ...q,
+    makes: q.makes.length || !s.maker ? q.makes : [s.maker],
+    models: q.models.length || !s.name ? q.models : [s.name],
+    ...(generations.length ? { generations } : {}),
+    year_min: q.year_min ?? s.year,
+    year_max: q.year_max ?? s.year,
+    mileage_max: q.mileage_max ?? s.km,
+    fuels: q.fuels.length || !fuel ? q.fuels : [fuel],
+    transmissions: q.transmissions.length || !trans ? q.transmissions : [trans],
+    ...(q.displacement_cc === undefined && s.cc ? { displacement_cc: s.cc } : {}),
+    ...(q.seats === undefined && s.seats ? { seats: { values: [s.seats] } } : {}),
+    ...(q.colors === undefined && group ? { colors: [{ group, need: "prefer" as const, term: s.color! }] } : {}),
+    ...(q.first_registration === undefined && reg ? { first_registration: `${reg[1]}-${reg[2]}` } : {}),
+  };
+}
+
+/**
+ * The soft C values of a request beside the colour (AAA_SEARCH_CONTRACT §2.7-§2.8): class mode - 국산 / 수입
+ * (manufacturer_tier), fuel, transmission, SUV size; spec mode - the spec's fuel group and transmission group.
+ * Model and anything requests send the colour only.
+ */
+function softCValues(q: Inquiry, mode: SearchMode, spec: SpecQuery | null): { fields: Record<string, string[]>; source: Record<string, string> } {
+  const fields: Record<string, string[]> = {};
+  const source: Record<string, string> = {};
+  const put = (field: string, codes: readonly string[], why: string) => {
+    if (!codes.length) return;
+    fields[field] = [...new Set([...(fields[field] ?? []), ...codes])];
+    source[field] = source[field] ? `${source[field]}, ${why}` : why;
+  };
+  if (mode === "class") {
+    for (const t of q.tiers ?? []) put("manufacturer_tier", ownCodes(TIER_GROUPS, t), t === "domestic" ? "국산" : "수입");
+    for (const f of q.fuels) put("fuel_type", ownCodes(FUEL_GROUPS, f), f);
+    for (const t of q.transmissions) put("transmission", ownCodes(TRANSMISSION_GROUPS, aliasName(t, TRANS_ALIASES)), t);
+    const low = blankPii(q.text ?? "").toLowerCase();
+    for (const [re, code] of SUV_SIZES) if (re.test(low)) put("body_type", [code], code);
+  }
+  if (mode === "spec" && spec) {
+    const fuel = Object.entries(FUEL_GROUPS).find(([, codes]) => codes[0] === spec.fuel);
+    if (fuel) put("fuel_type", fuel[1], fuel[0]);
+    const trans = Object.entries(TRANSMISSION_GROUPS).find(([, codes]) => codes[0] === spec.transmission);
+    if (trans) put("transmission", trans[1], trans[0]);
+    if (spec.color4) put("color4", [spec.color4], spec.color_raw ?? spec.color4);
+  }
+  return { fields, source };
+}
+
+/** The T block of a customer's preference vector, unit length; null when it has none. */
+function preferenceT(p: CustomerProfile | null | undefined): Float32Array | null {
+  const pref = p?.preference;
+  if (!pref) return null;
+  const spec = BLOCKS.find((b) => b.id === "T")!;
+  const t = pref.subarray(spec.offset, spec.offset + spec.dim);
+  let n = 0;
+  for (const x of t) n += x * x;
+  return n > 0 ? Float32Array.from(t, (x) => x / Math.sqrt(n)) : null;
+}
 
 /**
  * Relaxed alternatives may widen only the year (±1 more), mileage and price tolerances (twice the
@@ -336,6 +558,21 @@ function relaxedCheck(q: Inquiry, v: Vehicle, cfg: AgentConfig): string[] | null
   return out;
 }
 
+export interface SearchRequestOptions {
+  /** The search mode (default: searchMode of the inquiry). */
+  mode?: SearchMode;
+  /** 아무거나: the customer's preference T (`preference`) or a seeded draw (`random`, the default). */
+  anything?: "preference" | "random" | null;
+  /** The preference T block a `preference` request sends instead of `t`. */
+  chunkT?: Float32Array | null;
+}
+
+/**
+ * The X2 request of an inquiry per mode (AAA_SEARCH_CONTRACT §1.4, §2): `t` is the embedded inquiry text (model) or
+ * lot-form sentence (spec). Model and spec send it, 아무거나 with customer data sends the preference T, class and the
+ * random draw send none. Every mode keeps the hard filters (scope with generations, price, year, mileage, exclusions,
+ * the 4.2 keys); class mode adds its soft C values, spec mode its spec, N values and soft fuel / transmission.
+ */
 export function buildSearchRequest(
   q: Inquiry,
   customer: Customer | undefined,
@@ -344,14 +581,26 @@ export function buildSearchRequest(
   lang: InquiryLanguage,
   now: string,
   cfg: AgentConfig,
+  opts: SearchRequestOptions = {},
 ): SearchRequest {
   const tol = cfg.budget_tolerance;
   const toManwon = (krw: number | null, f: number) => (krw === null ? null : (krw * f) / cfg.offer_markup / 10_000);
   const bmax = convert(q.budget_max, q.currency, "KRW", cfg.fx_rates);
   const bmin = convert(q.budget_min, q.currency, "KRW", cfg.fx_rates);
-  const text = queryText(q);
+  const mode = opts.mode ?? searchMode(q);
+  const basis = mode === "anything" ? (opts.anything ?? "random") : null;
+  const spec = mode === "spec" ? specQuery(q) : null;
+  const text = spec ? specSentence(spec) : queryText(q);
+  const sent = mode === "model" || mode === "spec" ? t : basis === "preference" ? (opts.chunkT ?? t) : null;
   const cond = encodeConditions(inquiryConditions(q), { frameCountsPaint: cfg.accident_frame_counts_paint });
   const exclude = { ...excludeCodes(q), ...(cond.exclude_color4.length ? { color4: cond.exclude_color4 } : {}) };
+  const soft = softCValues(q, mode, spec);
+  const fields = { ...(cond.c_block?.fields ?? {}), ...soft.fields };
+  const c_block = Object.keys(fields).length
+    ? { fields, source: { ...(cond.c_block?.source ?? {}), ...soft.source }, unknown_credit: cond.c_block?.unknown_credit ?? UNKNOWN_CREDIT_DEFAULT }
+    : null;
+  const n = spec ? specN(spec, now) : null;
+  const nBlock = n && Object.keys(n).length ? { values: n } : null;
   return SearchRequest.parse({
     request_id: randomUUID(),
     release_id: release.release_id,
@@ -364,20 +613,26 @@ export function buildSearchRequest(
       fingerprint: release.embedder_fingerprint,
     },
     origin: { system: "crm-agent", customer_id: q.customer_id, inquiry_id: q.inquiry_id, channel: customer?.channel ?? "unknown" },
-    // soft C / O preferences switch to the search profile (FR-2.13); a T-only query stays buyer_text
-    profile: cond.c_block || cond.o_block ? "search" : "buyer_text",
-    mode: "model",
-    chunks: [
-      {
-        chunk_id: "c1",
-        header: { source: "inquiry", date: q.created_at.slice(0, 10), section: "body", vin11: null, lang, lang_src: lang, translated: false },
-        tokens: Math.max(1, Math.ceil(text.length / 4)),
-        t_block: { dim: 256, dtype: "float32", encoding: "f32le-base64", data: encodeF32(t) },
-      },
-    ],
-    blocks_present: ["T", ...(cond.c_block ? (["C"] as const) : []), ...(cond.o_block ? (["O"] as const) : [])],
-    c_block: cond.c_block,
+    // soft C / O preferences switch to the search profile (FR-2.13); a T-only model query stays buyer_text
+    profile: mode === "model" ? (c_block || cond.o_block ? "search" : "buyer_text") : basis === "random" ? "buyer_text" : "search",
+    mode,
+    chunks: sent
+      ? [
+          {
+            chunk_id: "c1",
+            header: { source: basis === "preference" ? "customer-preference" : spec ? "spec" : "inquiry", date: q.created_at.slice(0, 10), section: "body", vin11: null, lang, lang_src: lang, translated: false },
+            tokens: Math.max(1, Math.ceil(text.length / 4)),
+            t_block: { dim: 256, dtype: "float32", encoding: "f32le-base64", data: encodeF32(sent) },
+          },
+        ]
+      : [],
+    t_side: "query",
+    blocks_present: [...(sent ? (["T"] as const) : []), ...(c_block ? (["C"] as const) : []), ...(cond.o_block ? (["O"] as const) : []), ...(nBlock ? (["N"] as const) : [])],
+    c_block,
     o_block: cond.o_block,
+    n_block: nBlock,
+    spec,
+    anything: basis ? { basis, ...(basis === "random" ? { seed: q.inquiry_id } : {}), per_group: 1 } : null,
     deadline: { lane: "interactive", expires_at: new Date(Date.parse(now) + 30_000).toISOString() },
     filters: {
       applied_price_max_manwon: toManwon(bmax, 1 + tol),
@@ -395,14 +650,30 @@ export function buildSearchRequest(
   });
 }
 
-export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: TargetingDeps, now: string, cfgIn: Partial<AgentConfig> = {}): Promise<TargetingResult> {
+/** Score bonus of the lots in the newest (신형) or oldest (구형) table generation of their family among the candidates. */
+const GENERATION_PREF_BONUS = 0.05;
+const MODE_REASONS: Readonly<Record<string, string>> = {
+  spec: "spec request: lot-form sentence and N values, T gate in scope",
+  class: "class-only request: C values, no T gate, rotated over 차종·세대",
+  preference: "고객 선호(구매·문의 이력) 기반",
+  random: "무작위 추천(고객 데이터 없음)",
+};
+
+export async function target(inquiryIn: Inquiry, ctx: TargetingContext, deps: TargetingDeps, now: string, cfgIn: Partial<AgentConfig> = {}): Promise<TargetingResult> {
   const cfg = AgentConfig.parse(cfgIn);
+  const inquiry = withSpec(inquiryIn);
   const customer = ctx.customers.get(inquiry.customer_id);
   const profile = ctx.profiles.get(inquiry.customer_id);
+  const mode = searchMode(inquiry);
+  // 아무거나: case 1 with customer data (preference vector or group preferences), case 2 without
+  const caseData = mode === "anything" && hasCustomerData(profile);
+  const prefT = caseData ? preferenceT(profile) : null;
+  const basis: TargetingResult["anything_basis"] = mode !== "anything" ? null : prefT ? "preference" : "random";
   const lang = detectLanguage(inquiry.text ?? queryText(inquiry));
-  const [t] = await deps.embedder.embedQueries([queryText(inquiry)]);
+  const spec = mode === "spec" ? specQuery(inquiry) : null;
+  const [t] = await deps.embedder.embedQueries([spec ? specSentence(spec) : queryText(inquiry)]);
   const release = await deps.embedder.release();
-  const request = buildSearchRequest(inquiry, customer, t!, release, lang, now, cfg);
+  const request = buildSearchRequest(inquiry, customer, t!, release, lang, now, cfg, { mode, anything: basis, chunkT: prefT });
   const response: SearchResponse = await deps.search.search(request);
 
   const warnings: VersionWarning[] = [
@@ -424,13 +695,20 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
   // the class is checked by the scope on the lot's C codes; Vehicle.body_type is not filled from X3
   const plain = { ...inquiry, body_types: [] as string[] };
   const scope = modelScope(inquiry);
+  // the T gate belongs to the T modes: class and anything requests carry no T to gate on (AAA_SEARCH_CONTRACT §2.1)
+  const gated = mode === "model" || mode === "spec";
+  // AAA's order is the answer of a random draw: no rerank (case 2); everything else is reranked by the CRM terms
+  const keepOrder = basis === "random" && !caseData;
+  const groupBonus = mode === "class" || caseData;
   // requirements the reply cannot show yet go on every pick for the approver: the transmission is left to
   // X2's exclude_codes, the rest (cab, drive, special body) is not checked at all; 경차 is the light class
   const unchecked = uncheckedTerms(inquiry.text).filter((term) => term !== LIGHT_CAR);
+  const ambiguous = scope.generations.filter((g) => g.ambiguous);
   const notes = [
     ...(request.filters.exclude_codes.transmission ? ["transmission filtered by X2, not checked by the CRM"] : []),
     ...(unchecked.length ? [`not checked: ${unchecked.join(", ")}`] : []),
-    ...(scope.class_only ? ["class-only request"] : []),
+    ...ambiguous.map((g) => `세대 모호: ${g.term} (${g.codes.join(", ")}) - 후보 세대 모두 포함`),
+    ...(mode === "anything" ? [MODE_REASONS[basis!]!] : MODE_REASONS[mode] ? [MODE_REASONS[mode]!] : []),
   ];
 
   // the group of each result: AAA's, else levels 1-2 recomputed from the details (labels over this result set)
@@ -438,40 +716,46 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
   const missing = response.results.filter((r) => !r.group);
   const recomputed = new Map(relabelSubgroups(missing.map((r) => recomputeGroup(groupInputFromDetails(r.details, codesOf.get(r.lot_key) ?? null)))).map((g, i) => [missing[i]!.lot_key, g] as const));
 
-  // R4 then R5: the scope decides which hits count at all, the threshold is relative to the best of those
+  // R4 then R5: the scope (with the generations) decides which hits count at all, the threshold is relative to the best of those
   const judged = response.results.map((r) => {
     const own = x5.get(r.lot_key);
+    const group = r.group ?? recomputed.get(r.lot_key) ?? null;
+    // 승차인원: the detail seats, else the 하위군 seats value (AAA_SEARCH_CONTRACT §2.4)
+    const seats = lotSeats({ details: r.details, group });
+    const details = r.details.seats === null && seats.seats !== null ? { ...r.details, seats: seats.seats, seats_source: seats.source } : r.details;
     // the customer-visible fields from the X3 details; house and entry from the lot key, the date from X5 (internal)
-    const listing = listingOf(r.details, r.lot_key, own?.listing ?? null);
+    const listing = listingOf(details, r.lot_key, own?.listing ?? null);
     const lot: LotRecord | null = listing ? { lot_key: r.lot_key, release_id: response.release_id, vector: own?.vector ?? null, path: r.path, price: r.price, listing } : null;
     const codes = codesOf.get(r.lot_key) ?? null;
     const classes = lotClasses(codes);
-    const group = r.group ?? recomputed.get(r.lot_key) ?? null;
     // the C codes (colour included) from the X5 vector when X3 has no c_profile
-    const evidence: LotEvidence = { details: r.details, group, c: codes, ...(r.options ? { options: r.options } : {}), ...(r.accident ? { accident: r.accident } : {}) };
-    return { r, lot, classes, evidence, group, in_scope: listing !== null && inScope(scope, listing, classes) };
+    const evidence: LotEvidence = { details, group, c: codes, ...(r.options ? { options: r.options } : {}), ...(r.accident ? { accident: r.accident } : {}) };
+    let scoped: Check = listing && group ? scopeCheck(scope, listing, classes, group.node.key) : listing && inScope(scope, listing, classes) ? "pass" : "fail";
+    if (scoped === "unknown" && r.checks.generation === "pass") scoped = "pass"; // AUTO AUCTION ANALYSIS knew the 세대 (gen_code)
+    return { r, details, lot, classes, codes, evidence, group, scoped, in_scope: listing !== null && scoped !== "fail" };
   });
   const inScopeScores = judged.filter((j) => j.in_scope).map((j) => gateScore(j.r));
   const gate = scoreThresholdFor(cfg, release.embedder_fingerprint);
   const top = inScopeScores.length ? Math.max(...inScopeScores) : null;
   const threshold: ThresholdApplied = {
+    gated,
     fingerprint: release.embedder_fingerprint,
     scope: gate.scope,
     abs: gate.abs,
     rel: gate.rel,
     top,
     // rel 0 is no relative floor; with rel > 0 a best score ≤ 0 (nothing similar) lets nothing through
-    cut: top === null ? null : Math.max(gate.abs ?? -Infinity, gate.rel > 0 ? gate.rel * top : -Infinity),
+    cut: top === null || !gated ? null : Math.max(gate.abs ?? -Infinity, gate.rel > 0 ? gate.rel * top : -Infinity),
   };
 
-  const scored: ScoredLot[] = [];
+  const scored: Array<ScoredLot & { year: number; km: number; node: string; family: string; genStart: number | null }> = [];
   const alternatives: ScoredLot[] = [];
   const excluded: TargetingResult["excluded"] = [];
   const vehicles: Vehicle[] = [];
   let aboveCut = 0;
-  for (const { r, lot, classes, evidence, group, in_scope } of judged) {
+  for (const { r, details, lot, classes, codes, evidence, group, scoped, in_scope } of judged) {
     const offer = offerPriceForLot(r.price, cfg);
-    const vehicle = offer.offer_price === null || !lot ? null : lotToVehicle(lot, r.details, group);
+    const vehicle = offer.offer_price === null || !lot ? null : lotToVehicle(lot, details, group);
     if (vehicle) vehicles.push(vehicle);
     if (scope.unresolved.length) {
       excluded.push({ lot_key: r.lot_key, reason: "MODEL_UNRESOLVED" });
@@ -486,7 +770,7 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
       excluded.push({ lot_key: r.lot_key, reason: "MODEL_SCOPE" });
       continue;
     }
-    if (threshold.cut === null || gateScore(r) < threshold.cut) {
+    if (gated && (threshold.cut === null || gateScore(r) < threshold.cut)) {
       excluded.push({ lot_key: r.lot_key, reason: "BELOW_THRESHOLD" });
       continue;
     }
@@ -496,10 +780,13 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
       continue;
     }
     const node = r.path?.d ?? null;
-    const profSim = profileVec && lot.vector ? referenceScore(lot.vector, profileVec, weights) : 0;
-    const adj = ccId !== null && node && !isMissingChainNode(node) ? ctx.affinity[affinityKey(ccId, node)] ?? 0 : 0;
-    const boost = ctx.lotBoost[r.lot_key] ?? 0;
+    const profSim = !keepOrder && profileVec && lot.vector ? referenceScore(lot.vector, profileVec, weights) : 0;
+    const adj = !keepOrder && ccId !== null && node && !isMissingChainNode(node) ? ctx.affinity[affinityKey(ccId, node)] ?? 0 : 0;
+    const boost = keepOrder ? 0 : ctx.lotBoost[r.lot_key] ?? 0;
     const familyMatch = scope.families.includes(vehicle.model);
+    const myGenerations = scope.generations.filter((g) => g.family === vehicle.model);
+    // group preferences (차종·세대 node, 하위군, cluster, family): 아무거나 with customer data and class requests
+    const groupW = groupBonus ? groupPreference(profile?.group_prefs, groupPrefKeys(vehicle.group, vehicle.model)) ?? 0 : 0;
     const base: ScoredLot = {
       lot_key: r.lot_key,
       node_id: node,
@@ -510,12 +797,15 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
       profile_similarity: profSim,
       affinity_bonus: cfg.affinity_lambda * adj,
       boost,
-      score: r.score + cfg.profile_blend * profSim + cfg.affinity_lambda * adj + boost + (familyMatch ? 0.15 : 0),
+      score: r.score + cfg.profile_blend * profSim + cfg.affinity_lambda * adj + boost + (familyMatch ? 0.15 : 0) + cfg.group_pref_lambda * groupW,
       reasons: [],
+      ...(mode === "class" ? { c_profile: r.c_profile ?? cProfile(codes) } : {}),
     };
     const inScopeReasons = [
       ...(familyMatch ? [`model match ${vehicle.model}`] : []),
       ...(scope.classes.length ? [`class ${(classes ?? []).filter((k) => scope.classes.includes(k)).join("/")}`] : []),
+      ...(myGenerations.length ? [scoped === "unknown" ? `미확인: 세대 (${[...new Set(myGenerations.flatMap((g) => g.codes))].join(", ")})` : `generation ${details.name.gen ?? ""}`.trim()] : []),
+      ...(base.c_profile && Object.keys(base.c_profile).length ? [`C: ${cProfileText(base.c_profile)}`] : []),
     ];
     // R3 conditions on the lot's returned values, the predicates the search side applies: a FAIL is never offered -
     // only a colour may come back as a labelled relaxed alternative; UNKNOWN stays with "미확인: …"
@@ -540,11 +830,28 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
     if (profSim) reasons.push(`customer preference ${profSim.toFixed(2)}`);
     if (adj) reasons.push(`learned affinity ${adj >= 0 ? "+" : ""}${adj.toFixed(2)}`);
     if (boost) reasons.push(`feedback boost ${boost >= 0 ? "+" : ""}${boost.toFixed(2)}`);
-    scored.push({ ...base, reasons });
+    if (groupW) reasons.push(`group preference ${groupW >= 0 ? "+" : ""}${(cfg.group_pref_lambda * groupW).toFixed(2)}`);
+    const tableGen = group ? lotGeneration(nodeStem(group.node.key)) : null;
+    scored.push({ ...base, reasons, year: vehicle.year, km: vehicle.mileage_km, node: group?.node.key ?? vehicle.model, family: vehicle.model, genStart: tableGen?.years[0] ?? null });
   }
-  scored.sort((a, b) => b.score - a.score);
+  // 신형 / 구형 (soft): a small bonus for the newest / oldest table generation of each family among the candidates
+  if (inquiry.generation_pref && gated) {
+    const newer = inquiry.generation_pref === "newer";
+    const starts = new Map<string, Set<number>>();
+    for (const x of scored) if (x.genStart !== null) starts.set(x.family, (starts.get(x.family) ?? new Set<number>()).add(x.genStart));
+    for (const x of scored) {
+      const own = starts.get(x.family);
+      // only where the candidates of the family span more than one generation
+      if (x.genStart === null || !own || own.size < 2 || x.genStart !== (newer ? Math.max(...own) : Math.min(...own))) continue;
+      x.score += GENERATION_PREF_BONUS;
+      x.reasons.push(newer ? "신형 선호 (가장 새 세대)" : "구형 선호 (가장 오래된 세대)");
+    }
+  }
+  if (!keepOrder) scored.sort((a, b) => b.score - a.score || (mode === "class" ? b.year - a.year || a.km - b.km || a.lot_key.localeCompare(b.lot_key) : 0));
+  // class mode: a round-robin over 차종·세대 nodes, ≤ 2 per node per pass, so one frequent model never fills the list
+  const ordered = mode === "class" ? diversify(scored, (x) => x.node, 2) : scored;
   // fewer than top_vehicles lots in scope stay fewer: no padding with other models or classes
-  let picks = scored.slice(0, cfg.top_vehicles);
+  let picks: ScoredLot[] = ordered.slice(0, cfg.top_vehicles).map(({ year: _y, km: _k, node: _n, family: _f, genStart: _g, ...lot }) => lot);
   let relaxed = false;
   if (!picks.length && alternatives.length) {
     picks = alternatives.sort((a, b) => b.score - a.score).slice(0, 3);
@@ -566,6 +873,8 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
     inquiry_id: inquiry.inquiry_id,
     customer_id: inquiry.customer_id,
     customer_cluster_id: ccId,
+    mode,
+    anything_basis: basis,
     language: lang,
     handoff: AUTO_LANGUAGES.has(lang) ? null : "LANGUAGE",
     warnings,
@@ -579,6 +888,7 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
     queued_for_sales: [],
     vehicles,
     query_t: Array.from(t!),
+    request,
     created_at: now,
   };
   // nothing for the customer: tell sales why (FR-6.4); relaxed alternatives are for sales only by default
@@ -591,10 +901,11 @@ export async function target(inquiry: Inquiry, ctx: TargetingContext, deps: Targ
   if (relaxed && !cfg.dispatch_relaxed) return toSales("NO_MATCH");
   if (result.handoff) return toSales("LANGUAGE");
 
-  // recipients: the inquirer + similar members of their customer cluster (METHOD 3 output transmission)
+  // recipients: the inquirer + similar members of their customer cluster (METHOD 3 output transmission); 아무거나 picks
+  // are the inquirer's own (their preference, or a draw for them) and go to nobody else
   const recipients = [inquiry.customer_id];
   const cluster = ctx.customerClusters.find((c) => c.cluster_id === ccId);
-  if (cfg.broadcast_to_cluster && cluster) {
+  if (cfg.broadcast_to_cluster && cluster && mode !== "anything") {
     const qv = tOnly(t!);
     const similar = cluster.member_ids
       .filter((id) => id !== inquiry.customer_id && !consentBlocks(ctx.optedOut?.get(id), id, inquiry))

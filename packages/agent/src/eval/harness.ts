@@ -10,7 +10,7 @@
  * The numbers describe the release the world was built from. On the trial stand-in T they are void for the
  * production encoder (methodology §1.1 T5): every number is keyed by the embedder fingerprint it came from.
  */
-import { AgentConfig, scoreThresholdFor, type AgentConfigInput, type SearchRequest, type SearchResponse } from "@crm/contracts";
+import { AgentConfig, scoreThresholdFor, type AgentConfigInput, type SearchMode, type SearchRequest, type SearchResponse } from "@crm/contracts";
 import { classifyLotPrice, offerPriceForLot } from "../lot-price.js";
 import { RuleBasedInquiryParser } from "../parser/rules.js";
 import { STANDIN_FINGERPRINT } from "../trial/standin.js";
@@ -63,6 +63,8 @@ export interface PerInquiry {
   lang: string;
   segment: string;
   request_type: RequestType;
+  /** How METHOD 3 searched it (process 4.1): model / spec are T-gated, class / anything are not. */
+  search_mode: SearchMode;
   mode: "gold" | "silver" | "gold+silver";
   hits: number;
   /** |R|: recommendable lots in the snapshot that pass the hard exclusions. */
@@ -99,7 +101,7 @@ export interface ConsistencyRow {
 }
 
 export interface StratumRow {
-  by: "lang" | "segment" | "request_type";
+  by: "lang" | "segment" | "request_type" | "search_mode";
   value: string;
   n: number;
   insufficient: boolean;
@@ -249,7 +251,8 @@ export async function runEvalSearch(world: TrialWorld, set: readonly EvalSetLine
         return reason !== "MODEL_SCOPE" && reason !== "MODEL_UNRESOLVED";
       })
       .map(({ h, g }) => ({ score: gateScore(h), positive: g.grade >= RELEVANT_GRADE, uncertain: g.uncertain }));
-    const gate: GateInquiry = { top: result.threshold.top, hits: gateHits };
+    // class and anything requests carry no T gate: they stay out of the gate's population (calibration is model / spec only)
+    const gate: GateInquiry = { top: result.threshold.gated ? result.threshold.top : null, hits: result.threshold.gated ? gateHits : [] };
 
     // picks: relaxed alternatives stay internal unless dispatch_relaxed (FR-6.4)
     const picks = result.relaxed && !cfg.dispatch_relaxed ? [] : result.lots;
@@ -271,6 +274,7 @@ export async function runEvalSearch(world: TrialWorld, set: readonly EvalSetLine
       lang: line.lang ?? result.language,
       segment: line.segment ?? "-",
       request_type: scope ? requestType(scope) : requestType(result.scope),
+      search_mode: result.mode,
       mode: line.grades && line.intent ? "gold+silver" : line.grades ? "gold" : "silver",
       hits: hits.length,
       relevant: relevant.size,
@@ -294,8 +298,8 @@ export async function runEvalSearch(world: TrialWorld, set: readonly EvalSetLine
       scores: hits.map((h) => h.score),
       topFamily: topHit ? listingModel({ model: topHit.details.name.family, generation: topHit.details.name.gen, trim: topHit.details.name.trim }) : null,
       gate,
-      posScores: gateHits.filter((h) => h.positive).map((h) => h.score),
-      negScores: gateHits.filter((h) => !h.positive && !h.uncertain).map((h) => h.score),
+      posScores: gate.hits.filter((h) => h.positive).map((h) => h.score),
+      negScores: gate.hits.filter((h) => !h.positive && !h.uncertain).map((h) => h.score),
       noRelevant: relevant.size === 0,
       recommended: picks.length > 0,
       wrong,
@@ -428,7 +432,7 @@ function consistency(runs: readonly Run[], k: number, kX3: number): ConsistencyR
 
 function strata(runs: readonly Run[], gate: { abs: number | null; rel: number }): StratumRow[] {
   const out: StratumRow[] = [];
-  for (const by of ["lang", "segment", "request_type"] as const) {
+  for (const by of ["lang", "segment", "request_type", "search_mode"] as const) {
     const groups = new Map<string, Run[]>();
     for (const r of runs) groups.set(r.row[by], [...(groups.get(r.row[by]) ?? []), r]);
     for (const [value, members] of [...groups.entries()].sort((x, y) => x[0].localeCompare(y[0]))) {

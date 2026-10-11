@@ -696,9 +696,29 @@
     ]
    },
    "accident": {
-    "policy": "no_accident",
+    "policy": "no_judgment",
     "term": "무사고"
-   }
+   },
+   "generations": [
+    {
+     "family": "sorento",
+     "stems": [
+      "기아|쏘렌토|신형쏘렌토(MQ4)",
+      "기아|쏘렌토|신형쏘렌토 하이브리드(MQ4)",
+      "기아|쏘렌토|더 뉴쏘렌토(MQ4)",
+      "기아|쏘렌토|더 뉴쏘렌토 하이브리드(MQ4)"
+     ],
+     "codes": [
+      "MQ4"
+     ],
+     "years": [
+      2020,
+      null
+     ],
+     "term": "mq4",
+     "ambiguous": false
+    }
+   ]
   }
  },
  {
@@ -745,7 +765,7 @@
     ]
    },
    "accident": {
-    "policy": "no_accident",
+    "policy": "no_judgment",
     "flood_free": true,
     "term": "no accident · no flood"
    }
@@ -792,7 +812,27 @@
     "policy": "paint_max",
     "n": 2,
     "term": "도장 2판"
-   }
+   },
+   "generations": [
+    {
+     "family": "grandeur",
+     "stems": [
+      "현대|그랜저|그랜저IG",
+      "현대|그랜저|그랜저IG 하이브리드",
+      "현대|그랜저|더 뉴그랜저IG",
+      "현대|그랜저|더 뉴그랜저IG 하이브리드"
+     ],
+     "codes": [
+      "IG"
+     ],
+     "years": [
+      2016,
+      2022
+     ],
+     "term": "ig",
+     "ambiguous": false
+    }
+   ]
   }
  },
  {
@@ -821,7 +861,7 @@
     "min": 12
    },
    "accident": {
-    "policy": "panels_max",
+    "policy": "paint_max",
     "n": 2,
     "term": "외판 2판"
    }
@@ -877,7 +917,7 @@
     ]
    },
    "accident": {
-    "policy": "no_accident",
+    "policy": "no_judgment",
     "term": "без аварий"
    }
   }
@@ -949,7 +989,8 @@
     }
    ],
    "accident": {
-    "policy": "no_paint",
+    "policy": "paint_max",
+    "n": 0,
     "term": "완전무사고"
    }
   }
@@ -989,7 +1030,7 @@
     }
    ],
    "accident": {
-    "policy": "legal_no_accident",
+    "policy": "frame_clean",
     "term": "simple replacement ok"
    }
   }

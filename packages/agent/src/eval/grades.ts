@@ -17,7 +17,7 @@ import { z } from "zod";
 import { FUEL_ALIASES } from "../parser/aliases.js";
 import { matchAliases } from "../parser/rules.js";
 import { canonicalMakes, canonicalModels, listingFuel, listingMake, listingModel, modelFamilies } from "../v6/lots.js";
-import { checkAccident, checkColor, checkOption, checkSeats, legacyToKey, type Check, type LotEvidence } from "../v6/requirements.js";
+import { accidentFilter, checkAccident, checkColor, checkOption, checkSeats, lotSeats, type Check, type LotEvidence } from "../v6/requirements.js";
 
 export const MAX_EVAL_TEXT = 2000;
 
@@ -47,9 +47,17 @@ export const EvalIntent = z
     colors: z.array(ColorGroup).default([]),
     /** Must-have options: each group is met by any of its codes ("썬루프" = [OP_SUNROOF, OP_PANORAMA]). */
     options: z.array(z.array(OptionCode).min(1)).default([]),
+    /** The user's 외판·골격 판정 key (legacy policy names read as their key): n and op for 도장 n판 이하 / 미만, strict for 무사고 도장 n판. */
     accident: z
-      .object({ policy: AccidentPolicy, n: z.number().int().min(0).max(14).optional(), flood_free: z.boolean().optional() })
+      .object({
+        policy: AccidentPolicy,
+        n: z.number().int().min(0).max(14).optional(),
+        op: z.enum(["le", "lt"]).optional(),
+        strict: z.boolean().optional(),
+        flood_free: z.boolean().optional(),
+      })
       .strict()
+      .transform((a) => (a.n === undefined && a.policy === "paint_max" ? { ...a, n: 0 } : a))
       .nullable()
       .default(null),
   })
@@ -240,10 +248,14 @@ export function silverGrade(intentIn: EvalIntent | PreparedIntent, lot: GradedLo
     hard.push(["fuel", fuel === null ? "unknown" : p.fuels.has(fuel) ? "pass" : "fail"]);
   }
   if (intent.transmission) hard.push(["transmission", transmissionCheck(intent.transmission, lot)]);
-  if (intent.seats) hard.push(["seats", checkSeats(intent.seats, lot.details.seats)]);
+  if (intent.seats) hard.push(["seats", checkSeats(intent.seats, lotSeats({ details: lot.details, group: lot.evidence?.group }).seats)]);
   if (intent.colors.length) hard.push(["color", checkColor(intent.colors, { details: lot.details, ...lot.evidence })]);
   intent.options.forEach((group) => hard.push(["options", checkOption(group, lot.evidence?.options)]));
-  if (intent.accident) hard.push(["accident", checkAccident({ ...legacyToKey(intent.accident.policy, intent.accident.n), flood_free: intent.accident.flood_free }, lot.evidence?.accident)]);
+  if (intent.accident) {
+    // the same key METHOD 3 sends; "0판 미만" or `any` without 침수 is no condition
+    const key = accidentFilter({ ...intent.accident, term: "" });
+    if (key) hard.push(["accident", checkAccident(key, lot.evidence?.accident)]);
+  }
   const soft: Array<[string, Soft]> = [
     ["year", band(lot.details.year, intent.year_min, intent.year_max, tol.year_tolerance, tol.year_tolerance)],
     ["mileage", band(lot.details.km, null, intent.km_max, 0, (intent.km_max ?? 0) * tol.mileage_tolerance)],

@@ -8,13 +8,19 @@
  * each decayed by age (half-life). Customer attributes live in the customer block (cb1).
  * Customers are clustered with spherical k-means on [weighted preference ⊕ block × weight].
  * Preferences are stored with the encoder release they were built from.
+ *
+ * Group preferences (AAA_SEARCH_CONTRACT §2.9) weigh the AAA groups of the same inputs - the 차종·세대 node, the
+ * 하위군 and the cluster ids stored with each lot, the families and generations an inquiry names - with the same
+ * weights and decay, normalised to a largest |weight| of 1. They are string keys, so they survive an encoder release
+ * change when the preference vector does not; 아무거나 and class-only requests read them (./targeting.ts).
  */
-import { AgentConfig, effectiveScore, type Customer, type FeedbackEvent, type Inquiry, type Purchase } from "@crm/contracts";
+import { AgentConfig, effectiveScore, type Customer, type FeedbackEvent, type Inquiry, type Purchase, type Vehicle } from "@crm/contracts";
 import { blockwiseMean, presentBlocks, tOnly, toWeightedSpace, WEIGHT_PROFILES, type Vector576 } from "@crm/encoding";
 import { convert } from "../money.js";
 import { customerBlock } from "./customer-block.js";
 import { fitClusters, l2, nearest, type Row } from "./clustering.js";
-import { listingFuel, listingMake } from "./lots.js";
+import { nodeStem, stemKey } from "./groups.js";
+import { canonicalModels, listingFuel, listingMake, listingModel, modelFamilies } from "./lots.js";
 import type { LotRecord } from "./ports.js";
 
 export interface CustomerProfile {
@@ -43,6 +49,11 @@ export interface CustomerProfile {
   block: number[];
   cluster_id: number | null;
   segment_label: string | null;
+  /**
+   * Group preferences: key (NODE:<stem> · SUB:<stem>|<disc key> · CLUSTER:<id> · FAMILY:<model>) -> weight in
+   * [-1, 1]; absent on profiles stored before them.
+   */
+  group_prefs?: Record<string, number>;
 }
 
 export interface CustomerCluster {
@@ -66,9 +77,35 @@ export interface ProfilingInput {
   lots: ReadonlyMap<string, LotRecord>;
   /** T vector (256) per inquiry id, from the embedder sidecar. */
   inquiryT: ReadonlyMap<string, Float32Array>;
+  /** The AAA group stored with each lot the CRM has seen (Vehicle.group, by lot key) - for the group preferences. */
+  groups?: ReadonlyMap<string, NonNullable<Vehicle["group"]>>;
   releaseId: string;
   now: string;
 }
+
+/** The group-preference keys of a lot: its 차종·세대 node stem, 하위군, cluster ids and canonical family. */
+export function groupPrefKeys(g: Pick<NonNullable<Vehicle["group"]>, "node_key" | "sub_key" | "cluster_ids"> | null | undefined, family?: string | null): string[] {
+  const keys: string[] = [];
+  if (g) {
+    const stem = stemKey(nodeStem(g.node_key));
+    keys.push(`NODE:${stem}`);
+    if (g.sub_key !== null) keys.push(`SUB:${stem}|${g.sub_key}`);
+    for (const id of g.cluster_ids ?? []) keys.push(`CLUSTER:${id}`);
+  }
+  if (family) keys.push(`FAMILY:${family}`);
+  return keys;
+}
+
+/** The customer's preference for a lot's groups: the largest weight among the keys it matches (AAA groupScore), or null. */
+export function groupPreference(prefs: Readonly<Record<string, number>> | null | undefined, keys: readonly string[]): number | null {
+  if (!prefs) return null;
+  let best: number | null = null;
+  for (const k of keys) if (Object.hasOwn(prefs, k) && (best === null || prefs[k]! > best)) best = prefs[k]!;
+  return best;
+}
+
+/** Whether a customer has data for 아무거나 case 1: an own preference vector or group preferences. */
+export const hasCustomerData = (p: Pick<CustomerProfile, "has_history" | "group_prefs"> | null | undefined): boolean => !!p && (p.has_history || Object.keys(p.group_prefs ?? {}).length > 0);
 
 const DAY = 86_400_000;
 export const recencyDecay = (ageDays: number, halfLife: number): number => (halfLife <= 0 ? 1 : 0.5 ** (Math.max(0, ageDays) / halfLife));
@@ -94,6 +131,18 @@ function budgetMid(q: Inquiry, fx: Readonly<Record<string, number>>): number | n
   if (hi !== null) return hi * 0.85;
   if (lo !== null) return lo * 1.15;
   return null;
+}
+
+/** Group weights scaled to a largest |weight| of 1 (zeros dropped, keys sorted). */
+function normalisedPrefs(prefs: ReadonlyMap<string, number>): Record<string, number> {
+  const top = Math.max(0, ...[...prefs.values()].map(Math.abs));
+  if (!top) return {};
+  return Object.fromEntries(
+    [...prefs]
+      .filter(([, w]) => w !== 0)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, w]) => [k, Math.round((w / top) * 1e6) / 1e6]),
+  );
 }
 
 export function valueTier(score: number): string {
@@ -122,13 +171,21 @@ export function buildProfiles(input: ProfilingInput, cfgIn: Partial<AgentConfig>
     const bodies: string[] = [];
     const fuels: string[] = [];
     let spend = 0;
+    const prefs = new Map<string, number>();
+    const prefer = (keys: readonly string[], w: number) => {
+      for (const k of new Set(keys)) prefs.set(k, (prefs.get(k) ?? 0) + w);
+    };
     for (const q of inq.get(c.customer_id) ?? []) {
       last = later(last, q.created_at);
+      const decay = recencyDecay(ageDays(input.now, q.created_at), cfg.recency_half_life_days);
       const t = input.inquiryT.get(q.inquiry_id);
       if (t) {
         vectors.push(tOnly(t));
-        weights.push(cfg.inquiry_weight * recencyDecay(ageDays(input.now, q.created_at), cfg.recency_half_life_days));
+        weights.push(cfg.inquiry_weight * decay);
       }
+      // the families and generations the inquiry names
+      const named = [...modelFamilies(canonicalModels(q.models).names), ...(q.generations ?? []).map((g) => g.family)];
+      prefer([...named.map((f) => `FAMILY:${f}`), ...(q.generations ?? []).flatMap((g) => g.stems.map((s) => `NODE:${stemKey(s)}`))], cfg.inquiry_weight * decay);
       const mid = budgetMid(q, cfg.fx_rates);
       if (mid !== null) budgets.push(mid);
       makes.push(...q.makes);
@@ -139,10 +196,12 @@ export function buildProfiles(input: ProfilingInput, cfgIn: Partial<AgentConfig>
       last = later(last, p.purchased_at);
       const key = lotKeyOf(p);
       const lot = key ? input.lots.get(key) : undefined;
+      const decay = recencyDecay(ageDays(input.now, p.purchased_at), cfg.recency_half_life_days);
       if (lot?.vector) {
         vectors.push(lot.vector);
-        weights.push(cfg.purchase_weight * recencyDecay(ageDays(input.now, p.purchased_at), cfg.recency_half_life_days));
+        weights.push(cfg.purchase_weight * decay);
       }
+      prefer(groupPrefKeys(key ? input.groups?.get(key) : null, lot ? listingModel(lot.listing) : null), cfg.purchase_weight * decay);
       if (lot) {
         makes.push(listingMake(lot.listing));
         const f = listingFuel(lot.listing);
@@ -156,9 +215,12 @@ export function buildProfiles(input: ProfilingInput, cfgIn: Partial<AgentConfig>
       const score = effectiveScore(e);
       const key = lotKeyOf(e);
       const lot = key ? input.lots.get(key) : undefined;
-      if (!lot?.vector || score === 0) continue;
+      if (score === 0) continue;
+      const w = cfg.feedback_lr * score * recencyDecay(ageDays(input.now, e.created_at), cfg.recency_half_life_days);
+      prefer(groupPrefKeys(key ? input.groups?.get(key) : null, lot ? listingModel(lot.listing) : null), w);
+      if (!lot?.vector) continue;
       vectors.push(lot.vector);
-      weights.push(cfg.feedback_lr * score * recencyDecay(ageDays(input.now, e.created_at), cfg.recency_half_life_days));
+      weights.push(w);
     }
     const preference = vectors.length ? blockwiseMean(vectors, weights) : null;
     const hasHistory = preference !== null && presentBlocks(preference).length > 0;
@@ -189,6 +251,7 @@ export function buildProfiles(input: ProfilingInput, cfgIn: Partial<AgentConfig>
       block: [],
       cluster_id: null,
       segment_label: hasHistory ? null : "cold-start",
+      group_prefs: normalisedPrefs(prefs),
     });
   }
   const maxSpend = Math.max(0, ...spends.values());
