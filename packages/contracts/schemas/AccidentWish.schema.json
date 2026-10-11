@@ -32,6 +32,9 @@
     "strict": {
       "type": "boolean"
     },
+    "frame_clean": {
+      "type": "boolean"
+    },
     "flood_free": {
       "type": "boolean"
     },

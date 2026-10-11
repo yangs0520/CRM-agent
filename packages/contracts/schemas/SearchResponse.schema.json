@@ -518,13 +518,55 @@
           },
           "c_profile": {
             "type": "object",
-            "propertyNames": {
-              "type": "string"
-            },
-            "additionalProperties": {
-              "type": "array",
-              "items": {
-                "type": "string"
+            "properties": {
+              "manufacturer_tier": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Z]{2}_[A-Z0-9_]+$"
+                }
+              },
+              "vehicle_kind": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Z]{2}_[A-Z0-9_]+$"
+                }
+              },
+              "body_type": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Z]{2}_[A-Z0-9_]+$"
+                }
+              },
+              "fuel_type": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Z]{2}_[A-Z0-9_]+$"
+                }
+              },
+              "transmission": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Z]{2}_[A-Z0-9_]+$"
+                }
+              },
+              "color4": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Z]{2}_[A-Z0-9_]+$"
+                }
+              },
+              "body_config": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Z]{2}_[A-Z0-9_]+$"
+                }
               }
             }
           },
@@ -672,7 +714,24 @@
                       "type": "string"
                     },
                     "type": {
-                      "type": "string"
+                      "type": "string",
+                      "enum": [
+                        "REPLACED",
+                        "WELD_CUT",
+                        "SHEET_WELD",
+                        "PAINT",
+                        "REFIT",
+                        "NEED_REPLACE",
+                        "NEED_REPAIR",
+                        "NEED_ADJUST",
+                        "NEED_PAINT",
+                        "CORROSION",
+                        "DAMAGE",
+                        "SCRATCH",
+                        "DENT",
+                        "GLASS_BREAK",
+                        "GLASS_MARK"
+                      ]
                     }
                   },
                   "required": [

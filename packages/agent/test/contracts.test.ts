@@ -130,6 +130,15 @@ describe("X3 SearchResult: the 4.2 list, group info, lot_key and the internal pr
     expect(contracts).not.toHaveProperty("AccidentFacts");
   });
 
+  it("keeps only the C fields in c_profile (body_config included) and only codebook repair types in noted", () => {
+    const parsed = SearchResult.parse({ ...result, c_profile: { body_type: ["BT_LIGHT"], body_config: ["BC_VAN"], hammer_band: ["3000-3500"], customer_group: ["VIP"] } });
+    expect(parsed.c_profile).toEqual({ body_type: ["BT_LIGHT"], body_config: ["BC_VAN"] });
+    expect(SearchResult.safeParse({ ...result, c_profile: { body_type: ["3000-3500"] } }).success).toBe(false); // codes only
+    const judgment = { evidence: "detail", n_min: 0, n_max: 0, exch: false, frame_es: false, frame_paint: false, special: null, repaint_all: null, flood: null, judged: [] };
+    expect(SearchResult.safeParse({ ...result, accident: { ...judgment, noted: [{ pos: "P01", part: "후드", type: "SCRATCH" }] } }).success).toBe(true);
+    expect(SearchResult.safeParse({ ...result, accident: { ...judgment, noted: [{ pos: "P01", part: "후드", type: "고객 메모" }] } }).success).toBe(false);
+  });
+
   it("names the three levels in the user's terms: node, sub with values, clusters with an optional customer label", () => {
     const g = GroupInfo.parse(result.group);
     expect(g.clusters).toEqual([{ id: 3, name: "made-up", customer_label: null }]);

@@ -16,6 +16,7 @@ import { STANDIN_FINGERPRINT, standinT, trialTokens } from "../src/trial/standin
 import { STANDIN_MAKE_ALIASES, STANDIN_MODEL_ALIASES } from "../src/trial/standin-vocab.js";
 import { openTrialWorld, STAGE1_BEAM, TrialSearchClient } from "../src/trial/world.js";
 import { listingMake, listingModel, listingOf, specSentence } from "../src/v6/lots.js";
+import { checkAccidentKey } from "../src/v6/judgments.js";
 import { blendScore } from "../src/v6/requirements.js";
 import { buildVehicleClusters } from "../src/v6/vehicle-clusters.js";
 
@@ -499,6 +500,22 @@ describe("trial search (stand-in for X2 -> X3)", () => {
       const kcar = d.evidence.get(KCAR_SORENTO)!;
       expect(kcar.options!.present).toEqual([]); // flagged is_imputed: nothing counts as observed
       expect(kcar.options!.imputed.length).toBeGreaterThan(0);
+    });
+
+    it("returns the 하위군 seats when the detail has none, and reads an unread symbol as no upper bound", async () => {
+      const w = await detailedWorld();
+      const nines = [...w.evidence.values()].filter((ev) => ev.group.sub?.values.seats === "9인승" && ev.details.seats === 9);
+      expect(nines.length).toBeGreaterThan(0);
+      for (const ev of nines) ev.details = { ...ev.details, seats: null, seats_source: null }; // made-up: the spec seats left blank
+      const nine = (await searchWith(w, "9인승 승합", { seats: { values: [9] } })).results;
+      expect(nine.length).toBe(nines.length);
+      for (const r of nine) expect([r.details.seats, r.details.seats_source, r.checks.seats]).toEqual([9, "subgroup", "pass"]);
+      // a record with an unread symbol (AAA flag unknown_symbol, also when the grade cannot be higher): no upper bound
+      const lot = { ...w.byKey.get(KOLON_CARNIVAL)!, flags: ["unknown_symbol"], grade: 4, grade_coarse: false, pos: { "P03.F.L": ["REPLACED"], "P03.F.R": ["REPLACED"] } };
+      const j = trialJudgment(lot);
+      expect(j).toMatchObject({ evidence: "detail", n_min: 2, n_max: null, exch: true });
+      expect(checkAccidentKey({ policy: "paint_max", n: 2 }, j)).toBe("unknown");
+      expect(checkAccidentKey({ policy: "paint_max", n: 2 }, trialJudgment({ ...lot, flags: [] }))).toBe("pass");
     });
 
     it("drops FAIL lots, returns UNKNOWN ones with checks, and keeps the 9-seaters for 9인승", async () => {

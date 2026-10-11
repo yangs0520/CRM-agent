@@ -219,7 +219,8 @@ function renderRun(r: Run): HTMLElement {
   const f = r.filters;
   const kv = (rows: Array<[string, string]>) => h("div", { class: "kv" }, ...rows.flatMap(([k, v]) => [h("b", {}, k), h("span", {}, v)]));
   // picks grouped 차종·세대 > 하위군 as the customer message numbers them; cluster names are internal chips
-  const PICK_COLS = 7;
+  const PICK_HEAD = ["#", "순위", "차량", "클러스터", "제시 가격", "검색", "점수", "근거"];
+  const PICK_COLS = PICK_HEAD.length; // the ■ / ▸ rows span the whole table
   const picks = pickGroups(res).flatMap((g) => [
     h("tr", {}, h("td", { colspan: String(PICK_COLS) }, h("b", {}, `■ ${g.title}`), g.group.group?.source === "crm-recompute" ? h("span", { class: "muted" }, " (CRM 재계산)") : null)),
     ...g.subs.flatMap((s) => [
@@ -324,7 +325,7 @@ function renderRun(r: Run): HTMLElement {
       "section",
       { class: "card" },
       h("h2", {}, `추천 ${res.lots.length}대 — 차종·세대 > 하위군${res.relaxed ? " (조건을 모두 만족하는 차가 없어 완화 — 내부 확인용)" : ""}`),
-      picks.length ? table(["#", "순위", "차량", "클러스터", "제시 가격", "검색", "점수", "근거"], [0, 1, 4, 5, 6], picks) : h("p", { class: "muted" }, "추천할 출품이 없습니다 — 영업 담당자에게 알리고 아무것도 보내지 않습니다."),
+      picks.length ? table(PICK_HEAD, [0, 1, 4, 5, 6], picks) : h("p", { class: "muted" }, "추천할 출품이 없습니다 — 영업 담당자에게 알리고 아무것도 보내지 않습니다."),
       picks.length ? h("p", { class: "muted" }, "# = 고객 메시지의 번호(차종·세대 > 하위군 순서), 순위 = CRM 점수 순위. 클러스터 이름은 내부용 — 고객 메시지에는 주인이 정한 고객 표시만 나갑니다.") : null,
     ),
     h(

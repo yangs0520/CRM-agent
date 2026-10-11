@@ -175,6 +175,8 @@ export const AccidentWish = z
     op: z.enum(["le", "lt"]).optional(),
     /** paint_max: the trade phrase "무사고 도장 n판" - no exchange and no frame 교환·판금 either. */
     strict: z.boolean().optional(),
+    /** paint_max: 차대·골격 사고 없음 stated next to the count ("골격 무사고 도장 2판") - no frame 판정 either. */
+    frame_clean: z.boolean().optional(),
     /** "침수 없는 차", "no flood": the codebook preference 침수 이력 없음. */
     flood_free: z.boolean().optional(),
     term: z.string(),
@@ -187,6 +189,7 @@ interface AccidentWishOut {
   n?: number;
   op?: "le" | "lt";
   strict?: boolean;
+  frame_clean?: boolean;
   flood_free?: boolean;
   term: string;
 }
@@ -244,6 +247,11 @@ export const Inquiry = z.object({
   // the AAA hierarchy keys (AAA_SEARCH_CONTRACT §2): optional with no default - set only when the text names them
   /** Requested generations (차종·세대 scope), e.g. "쏘렌토 MQ4". */
   generations: z.array(GenerationScope).optional(),
+  /**
+   * Generation words the generation table cannot resolve ("1세대 카니발", "카니발 KA5"), lower-cased: like an
+   * unresolved model name they make the inquiry MODEL_UNRESOLVED instead of widening the scope to the whole family.
+   */
+  generations_unresolved: z.array(z.string()).optional(),
   /** 신형 / 구형: a soft tie-break toward the newest or oldest generation in scope. */
   generation_pref: z.enum(["newer", "older"]).optional(),
   /** 아무거나 / any car: no vehicle named. */

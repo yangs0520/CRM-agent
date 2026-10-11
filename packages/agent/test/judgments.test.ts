@@ -127,6 +127,19 @@ describe("key details", () => {
     expect(checkAccidentKey(legal(K6), quarterPaint)).toBe(P);
   });
 
+  it("applies both keys to a count stated with 차대·골격 사고 없음 (골격 무사고 도장 2판)", () => {
+    const K2F: AccidentKeyFilter = { policy: "paint_max", n: 2, frame_clean: true };
+    const memberSheet = judgmentFromPos({ "P12.F.L": ["SHEET_WELD"] }, { site: "kolon" }); // 1 판정, on the frame
+    const quarterPaint = judgmentFromPos({ "P06.L": ["PAINT"] }, { site: "kolon" });
+    expect([checkAccidentKey(K2, memberSheet), checkAccidentKey(K2F, memberSheet)]).toEqual([P, F]);
+    expect([checkAccidentKey(K2F, painted2), checkAccidentKey(K2F, quarterPaint), checkAccidentKey(legal(K2F), quarterPaint)]).toEqual([P, F, P]);
+    // a count the evidence settles but a frame it cannot: unknown, never passed
+    expect(checkAccidentKey(K2F, judgmentFromPos({ P01: ["PAINT"] }, { site: "kolon", unknownSymbol: true }))).toBe(U);
+    expect(checkAccidentKey(K2F, judgmentFromCoarse(5, { site: "kolon" }))).toBe(F);
+    expect(accidentKeyKo(K2F)).toBe("도장 2판 이하 · 차대·골격 사고 없음");
+    expect(AccidentFilter.parse({ policy: "paint_max", n: 2, frame_clean: true })).toMatchObject({ frame_clean: true });
+  });
+
   it("keeps any and the flood preference apart from the keys", () => {
     expect(checkAccidentKey({ policy: "any" }, judgmentNone())).toBe(P);
     expect(checkAccidentKey({ policy: "any" }, judgmentFromCoarse(9, { site: "kolon" }))).toBe(F);

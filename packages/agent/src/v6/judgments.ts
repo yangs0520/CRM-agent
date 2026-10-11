@@ -13,7 +13,7 @@
  * Nothing unknown is passed or dropped: a key the evidence cannot decide is UNKNOWN, kept for the approver.
  * Predicates read repair types, never site letters (the same letter means different things per site).
  */
-import type { AccidentFilter, AccidentJudgment, AccidentKey } from "@crm/contracts";
+import { REPAIR_TYPES, type AccidentFilter, type AccidentJudgment, type AccidentKey } from "@crm/contracts";
 import type { Check } from "./requirements.js";
 
 export type PanelRank = "1" | "2" | "A" | "B" | "C";
@@ -53,6 +53,8 @@ export const JUDGMENT_TYPES: Readonly<Record<string, JudgmentClass>> = {
   PAINT: "PAINT",
 };
 export const CLASS_KO: Readonly<Record<JudgmentClass, string>> = { EXCH: "교환", SHEET: "판금·용접", PAINT: "도장" };
+/** A codebook repair type (a type outside the codebook is neither counted nor noted). */
+const isRepairType = (t: string): t is (typeof REPAIR_TYPES)[number] => (REPAIR_TYPES as readonly string[]).includes(t);
 const STRENGTH: Readonly<Record<JudgmentClass, number>> = { EXCH: 3, SHEET: 2, PAINT: 1 };
 
 /** Parts whose first position segment is front / rear (앞 / 뒤); P14's is the pillar. */
@@ -79,7 +81,7 @@ export function positionLabel(code: string): string {
 export interface JudgmentSource {
   /** Site id (kcar / glovis / kolon): K Car's form has no paint symbol. */
   site: string;
-  /** The record holds a symbol the encoder could not read (`grade_masked_unknown_symbol`): no upper bound. */
+  /** The record holds a symbol the encoder could not read (`unknown_symbol` / `grade_masked_unknown_symbol`): no upper bound. */
   unknownSymbol?: boolean;
   /** Only part of the form was read (GLOVIS opinion text, a K Car parsed list): what is listed counts, absence says nothing. */
   partial?: boolean;
@@ -130,7 +132,7 @@ export function judgmentFromPos(pos: Readonly<Record<string, readonly string[]>>
     for (const t of types) {
       const c = Object.hasOwn(JUDGMENT_TYPES, t) ? JUDGMENT_TYPES[t]! : null;
       if (c && (cls === null || STRENGTH[c] > STRENGTH[cls])) cls = c;
-      if (!c) noted.push({ pos: code, part: positionLabel(code), type: t });
+      if (!c && isRepairType(t)) noted.push({ pos: code, part: positionLabel(code), type: t });
     }
     if (cls) judged.push({ pos: code, part: positionLabel(code), rank: info.rank, class: cls });
   }
@@ -201,13 +203,14 @@ export function frameFlag(j: Pick<AccidentJudgment, "frame_es" | "frame_paint">,
   return countsPaint ? or3(j.frame_es, j.frame_paint) : j.frame_es;
 }
 
-export type AccidentKeyFilter = Pick<AccidentFilter, "policy" | "n" | "op" | "strict" | "frame_counts_paint">;
+export type AccidentKeyFilter = Pick<AccidentFilter, "policy" | "n" | "op" | "strict" | "frame_clean" | "frame_counts_paint">;
 
 /**
  * One accident key on a judgment (AAA_SEARCH_CONTRACT §4.4):
  *   no_judgment / paint_max 0   PASS n_max = 0 · FAIL n_min ≥ 1, an exchange, a frame judgment or special
  *   paint_max n (op lt: n-1)    PASS n_max ≤ n · FAIL n_min > n or special; `strict` also FAILs an exchange or
- *                               a frame 교환·판금 and PASSes only when both are known absent
+ *                               a frame 교환·판금 and PASSes only when both are known absent; `frame_clean`
+ *                               ("골격 무사고 도장 n판") also needs the frame_clean key to pass (the worse of both)
  *   frame_accident              PASS frame · FAIL no frame · UNKNOWN frame unknown
  *   frame_clean                 PASS no frame and not special · FAIL frame or special
  *   any                         PASS (special lots are hard-excluded anyway)
@@ -218,23 +221,24 @@ export function checkAccidentKey(f: AccidentKeyFilter, j: AccidentJudgment | nul
   if (!j) return "unknown";
   const frame = frameFlag(j, f.frame_counts_paint ?? true);
   const none = (): Check => (j.n_min >= 1 || j.exch === true || frame === true || special ? "fail" : j.n_max === 0 ? "pass" : "unknown");
+  const clean = (): Check => (frame === true || special ? "fail" : frame === false ? "pass" : "unknown");
   switch (f.policy) {
     case "no_judgment":
       return none();
     case "paint_max": {
       const max = (f.n ?? 0) - (f.op === "lt" ? 1 : 0);
-      if (max < 0) return "pass"; // "0판 미만" is not a filter
-      if (max === 0) return none(); // 도장 이력 없음 = 0판 = 무사고
-      if (j.n_min > max || special) return "fail";
+      if (max < 0) return f.frame_clean ? clean() : "pass"; // "0판 미만" is not a filter
+      if (max === 0) return none(); // 도장 이력 없음 = 0판 = 무사고 (no frame 판정 either)
+      const frameKey: Check = f.frame_clean ? clean() : "pass";
+      if (j.n_min > max || special || frameKey === "fail") return "fail";
       if (f.strict && (j.exch === true || j.frame_es === true)) return "fail";
       const strictOk = !f.strict || (j.exch === false && j.frame_es === false);
-      return j.n_max !== null && j.n_max <= max && strictOk ? "pass" : "unknown";
+      return j.n_max !== null && j.n_max <= max && strictOk && frameKey === "pass" ? "pass" : "unknown";
     }
     case "frame_accident":
       return frame === null ? "unknown" : frame ? "pass" : "fail";
     case "frame_clean":
-      if (frame === true || special) return "fail";
-      return frame === false ? "pass" : "unknown";
+      return clean();
   }
 }
 
@@ -248,13 +252,13 @@ export function checkFloodFree(j: AccidentJudgment | null | undefined): Check {
 // ------------------------------------------------------------------ texts
 
 /** The key in the user's wording ("무사고 — 판정 값 전무", "도장 2판 미만", "차대·골격 사고 없음"). */
-export function accidentKeyKo(f: Pick<AccidentFilter, "policy" | "n" | "op" | "strict">): string {
+export function accidentKeyKo(f: Pick<AccidentFilter, "policy" | "n" | "op" | "strict" | "frame_clean">): string {
   switch (f.policy) {
     case "no_judgment":
       return "무사고 — 판정 값 전무";
     case "paint_max":
       if (!f.n && f.op !== "lt") return "도장 이력 없음 — 0판";
-      return `${f.strict ? "무사고 " : ""}도장 ${f.n ?? 0}판 ${f.op === "lt" ? "미만" : "이하"}`;
+      return `${f.strict ? "무사고 " : ""}도장 ${f.n ?? 0}판 ${f.op === "lt" ? "미만" : "이하"}${f.frame_clean ? " · 차대·골격 사고 없음" : ""}`;
     case "frame_accident":
       return "차대·골격 사고 있음";
     case "frame_clean":

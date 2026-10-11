@@ -851,6 +851,9 @@
                 "strict": {
                   "type": "boolean"
                 },
+                "frame_clean": {
+                  "type": "boolean"
+                },
                 "frame_counts_paint": {
                   "type": "boolean"
                 },

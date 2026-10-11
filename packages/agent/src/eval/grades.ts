@@ -47,13 +47,14 @@ export const EvalIntent = z
     colors: z.array(ColorGroup).default([]),
     /** Must-have options: each group is met by any of its codes ("썬루프" = [OP_SUNROOF, OP_PANORAMA]). */
     options: z.array(z.array(OptionCode).min(1)).default([]),
-    /** The user's 외판·골격 판정 key (legacy policy names read as their key): n and op for 도장 n판 이하 / 미만, strict for 무사고 도장 n판. */
+    /** The user's 외판·골격 판정 key (legacy policy names read as their key): n and op for 도장 n판 이하 / 미만, strict for 무사고 도장 n판, frame_clean for 골격 무사고 도장 n판. */
     accident: z
       .object({
         policy: AccidentPolicy,
         n: z.number().int().min(0).max(14).optional(),
         op: z.enum(["le", "lt"]).optional(),
         strict: z.boolean().optional(),
+        frame_clean: z.boolean().optional(),
         flood_free: z.boolean().optional(),
       })
       .strict()

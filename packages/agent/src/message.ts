@@ -65,9 +65,11 @@ export function groupPicks(picks: ReadonlyArray<MessagePick>, vehiclesById: Read
     const key = group?.node_key ?? `\u0000${vehicle.make}|${vehicle.model}|${vehicle.generation ?? ""}`;
     let g = groups.get(key);
     if (!g) groups.set(key, (g = { key, group, vehicle, classes: [...(pick.classes ?? [])], subs: [] }));
+    // 하위군 by label: two subgroups a customer cannot tell apart (the same label) are one line, never printed twice
     const subKey = group?.sub_key ?? "";
-    let sub = g.subs.find((s) => s.key === subKey);
-    if (!sub) g.subs.push((sub = { key: subKey, label: group?.sub_label ?? null, items: [] }));
+    const subLabel = group?.sub_label ?? null;
+    let sub = g.subs.find((s) => s.key === subKey || (subLabel !== null && s.label === subLabel));
+    if (!sub) g.subs.push((sub = { key: subKey, label: subLabel, items: [] }));
     sub.items.push({ n: 0, pick, vehicle, details: pick.details ?? vehicleDetails(vehicle), group });
   }
   let n = 0;
@@ -172,14 +174,39 @@ export function subLabelEn(label: string): string {
     .join(" · ");
 }
 
-/** The generation code of the table for a lot's 차종·세대 stem, else its 세대 string. */
-function generationName(stem: string, gen: string | null): string | null {
+/**
+ * The generation code of the table for a lot's 차종·세대 stem, else its 세대 string. `phase` adds "facelift" (2, 3 …
+ * for a later one) when the 세대 string names a facelift phase - 신형 카니발(KA4) and 더 뉴카니발(KA4) read "KA4" and
+ * "KA4 facelift" where both headers would otherwise read the same.
+ */
+function generationName(stem: string, gen: string | null, phase = false): string | null {
   if (!gen?.trim()) return null;
-  return lotGeneration(stem)?.code ?? gen;
+  const t = lotGeneration(stem);
+  if (!t) return gen;
+  const fl = phase ? /\.FL(\d*)$/.exec(t.phase_id ?? "") : null;
+  return fl ? `${t.code} facelift${!fl[1] || fl[1] === "1" ? "" : ` ${fl[1]}`}` : t.code;
 }
 
-/** A group header: '[경차] 기아 모닝 › 올 뉴모닝 · 가솔린 A/T' (ko), '[Light car] Kia Morning JA · Gasoline A/T' (en). */
-export function groupHeader(g: MessageGroup, ko: boolean): string {
+/**
+ * The group headers of a message (groupHeader): an English header two 차종·세대 nodes would share (the code drops the
+ * phase) names the facelift phase, else the 세대 string beside it - two groups never read the same.
+ */
+export function groupHeaders(groups: readonly MessageGroup[], ko: boolean): string[] {
+  const shared = (hs: readonly string[]) => (h: string) => hs.filter((x) => x === h).length > 1;
+  const plain = groups.map((g) => groupHeader(g, ko));
+  if (ko || !plain.some(shared(plain))) return plain;
+  const phased = groups.map((g, i) => (shared(plain)(plain[i]!) ? groupHeader(g, ko, true) : plain[i]!));
+  return phased.map((h, i) => {
+    const gen = groups[i]!.group?.node_key.split("|")[2] ?? "";
+    return shared(phased)(h) && gen ? `${h} (${gen})` : h;
+  });
+}
+
+/**
+ * A group header: '[경차] 기아 모닝 › 올 뉴모닝 · 가솔린 A/T' (ko), '[Light car] Kia Morning JA · Gasoline A/T' (en; `phase`
+ * names a facelift phase, groupHeaders).
+ */
+export function groupHeader(g: MessageGroup, ko: boolean, phase = false): string {
   const cls = g.classes.length ? `[${g.classes.map((c) => (ko ? CLASS_KO : CLASS_EN)[c] ?? c).join("/")}] ` : "";
   const v = g.vehicle;
   if (!g.group) return cls + [titleName(v.make), titleName(v.model), v.generation && (ko || latin(v.generation)) ? v.generation : null].filter(Boolean).join(" ");
@@ -189,7 +216,7 @@ export function groupHeader(g: MessageGroup, ko: boolean): string {
     return `${cls}${maker && !label.startsWith(maker) ? `${maker} ` : ""}${label}`;
   }
   const ft = [fuel ? NODE_FUEL_EN[fuel] ?? fuel : "", trans].filter(Boolean).join(" ");
-  return `${cls}${[titleName(v.make), titleName(v.model), generationName(nodeStem(g.group.node_key), gen)].filter(Boolean).join(" ")}${ft ? ` · ${ft}` : ""}`;
+  return `${cls}${[titleName(v.make), titleName(v.model), generationName(nodeStem(g.group.node_key), gen, phase)].filter(Boolean).join(" ")}${ft ? ` · ${ft}` : ""}`;
 }
 
 /** The 하위군 line of a sub, or null when it is not printed (one 하위군 among the node's picks, or 단일). */
@@ -261,9 +288,10 @@ export function renderMessage(
   const quote = (opts.currency ?? "KRW").toUpperCase();
   const ko = (customer.language || "en").toLowerCase().startsWith("ko");
   const groups = groupPicks(picks, vehiclesById);
+  const headers = groupHeaders(groups, ko);
   const lines: string[] = [];
-  for (const g of groups) {
-    lines.push(`■ ${groupHeader(g, ko)}`);
+  for (const [i, g] of groups.entries()) {
+    lines.push(`■ ${headers[i]}`);
     for (const s of g.subs) {
       const sub = subLine(g, s, ko);
       if (sub) lines.push(`  ▸ ${sub}`);
@@ -319,8 +347,9 @@ export function renderMessage(
 
 /**
  * X4 items of one recipient's plan, in the numbered order of its message: the 9 details, the group labels (차종·세대
- * without the unknown-세대 marker, the 하위군 when the message prints it, owner-set cluster labels) and the offer price
- * in the quote currency - no auction house, lot number, date, internal price or cluster name.
+ * without the unknown-세대 marker, the 하위군 only when the message prints its line, owner-set cluster labels) and the
+ * offer price in the quote currency - no date, internal price or cluster name. `lot_key` is the internal join key
+ * (it encodes house, round and entry): the channel sends the body only, never the items' keys.
  */
 export function dispatchItems(groups: readonly MessageGroup[], cfg: PriceCfg, opts: { currency?: string } = {}): DispatchMessage["items"] {
   const quote = (opts.currency ?? "KRW").toUpperCase();
@@ -334,7 +363,7 @@ export function dispatchItems(groups: readonly MessageGroup[], cfg: PriceCfg, op
           details: it.details,
           group: {
             node_label: g.group ? customerNodeLabel(g.group.node_label) : groupHeader({ ...g, classes: [] }, true),
-            sub_label: s.label && s.label !== "단일" ? s.label : null,
+            sub_label: subLine(g, s, true),
             cluster_label: labels.length ? labels.join(", ") : null,
           },
           offer_price: p ? p.amount : null,

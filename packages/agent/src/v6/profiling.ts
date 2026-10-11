@@ -96,12 +96,22 @@ export function groupPrefKeys(g: Pick<NonNullable<Vehicle["group"]>, "node_key" 
   return keys;
 }
 
-/** The customer's preference for a lot's groups: the largest weight among the keys it matches (AAA groupScore), or null. */
+/** Group levels from the most specific: 클러스터 > 하위군 > 차종·세대 > 차종 (the user's 차종·세대 > 하위군 > 클러스터). */
+const GROUP_LEVELS = ["CLUSTER:", "SUB:", "NODE:", "FAMILY:"] as const;
+
+/**
+ * The customer's preference for a lot's groups, or null: the weight of the most specific level the lot matches
+ * (the largest weight within that level, as AAA groupScore takes it), so a rejected 차종·세대 or 하위군 is never hidden
+ * by a liked family ("투싼" asked about twice, three NX4 lots rejected: an NX4 lot weighs the NX4 node's weight).
+ */
 export function groupPreference(prefs: Readonly<Record<string, number>> | null | undefined, keys: readonly string[]): number | null {
   if (!prefs) return null;
-  let best: number | null = null;
-  for (const k of keys) if (Object.hasOwn(prefs, k) && (best === null || prefs[k]! > best)) best = prefs[k]!;
-  return best;
+  for (const level of GROUP_LEVELS) {
+    let best: number | null = null;
+    for (const k of keys) if (k.startsWith(level) && Object.hasOwn(prefs, k) && (best === null || prefs[k]! > best)) best = prefs[k]!;
+    if (best !== null) return best;
+  }
+  return null;
 }
 
 /** Whether a customer has data for 아무거나 case 1: an own preference vector or group preferences. */

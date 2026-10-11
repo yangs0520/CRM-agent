@@ -21,10 +21,10 @@ import {
 import { BLOCKS, decodeF32, isMissingChainNode } from "@crm/encoding";
 import { classifyLotPrice } from "../lot-price.js";
 import { prng } from "../v6/clustering.js";
-import { cProfile, diversify, generationCheck, recomputeGroup, relabelSubgroups } from "../v6/groups.js";
+import { cProfile, diversifyTies, generationCheck, recomputeGroup, relabelSubgroups } from "../v6/groups.js";
 import { listingModel, lotClasses, lotCodes, specSentence } from "../v6/lots.js";
 import type { LotRecord, LotSource, SearchClient } from "../v6/ports.js";
-import { checkConditions, filterChecks, partialC, partialO, weightedScore, type Check, type LotEvidence } from "../v6/requirements.js";
+import { checkConditions, filterChecks, lotSeats, partialC, partialO, weightedScore, type Check, type LotEvidence } from "../v6/requirements.js";
 import { inScope } from "../v6/targeting.js";
 import { trialEvidence, trialListing, trialLotPrice, type AaaDay, type TrialLot } from "./aaa-parse.js";
 import { lotText, realWithStandinT, standinT, standinVector, STANDIN_FINGERPRINT, TrialEmbedder } from "./standin.js";
@@ -273,6 +273,9 @@ export class TrialSearchClient implements SearchClient {
       results: run.ranked.map((r, i): SearchResult => {
         const ev = r.x.ev;
         const gen = genOf.get(r.x.rec.lot_key) ?? "pass";
+        // 승차인원 (AAA_SEARCH_CONTRACT §2.4): the detail seats, else the 하위군 seats value, with its source
+        const seats = lotSeats(ev);
+        const details = ev.details.seats === null && seats.seats !== null ? { ...ev.details, seats: seats.seats, seats_source: seats.source } : ev.details;
         return {
           rank: i + 1,
           lot_key: r.x.rec.lot_key,
@@ -283,7 +286,7 @@ export class TrialSearchClient implements SearchClient {
           ladder: r.ladder,
           matched_chunks: req.chunks.slice(0, 1).map((ch) => ch.chunk_id),
           ...(r.tcos ? { t_centroid_cos: r.tcos } : {}),
-          details: ev.details,
+          details,
           group: ev.group,
           ...(classInScope ? { c_profile: cProfile(ev.c) } : {}),
           ...(wantedOptions.size
@@ -381,13 +384,7 @@ export class TrialSearchClient implements SearchClient {
         return { x, cosT: null, cs, os, ns: null, s: weightedScore({ C: cs, O: os }) ?? 1, ladder: "all" };
       })
       .sort((a, b) => b.s - a.s || nullsLast(a.x.ev.details.year, b.x.ev.details.year, true) || nullsLast(a.x.ev.details.km, b.x.ev.details.km, false) || byKeyOrder(a, b));
-    const ranked: Ranked[] = [];
-    for (let i = 0; i < scored.length; ) {
-      let j = i;
-      while (j < scored.length && Math.abs(scored[j]!.s - scored[i]!.s) < 1e-9) j++;
-      ranked.push(...diversify(scored.slice(i, j), (r) => r.x.ev.group.node.key, 2));
-      i = j;
-    }
+    const ranked = diversifyTies(scored, (r) => r.s, (r) => r.x.ev.group.node.key, 2);
     const picked = ranked.slice(0, req.params.k);
     return { ranked: picked, tUsed: false, trace: { stage1: nodeGroups(picked, scored), stage2: this.stage2(req, scored.map((r) => r.x)), ladder: "all", candidates: scored.length } };
   }

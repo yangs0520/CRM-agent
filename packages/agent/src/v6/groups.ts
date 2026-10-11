@@ -13,8 +13,8 @@
  * Also here: the generation-scope check on a node key, the codebook labels of the C 블록 정규화 값 (class mode),
  * and the 차종·세대 round-robin that keeps a class or random pick diverse.
  */
-import type { DiscKey, GenerationScope, GroupInfo, VehicleDetails } from "@crm/contracts";
-import { generationStems } from "../parser/generations.js";
+import { C_PROFILE_KEYS, type DiscKey, type GenerationScope, type GroupInfo, type VehicleDetails } from "@crm/contracts";
+import { generationStems, lotGeneration } from "../parser/generations.js";
 import type { Check } from "./requirements.js";
 
 // ------------------------------------------------------------------ names (AAA collector/src/vehicle/model.ts, vehicle_norm.ts)
@@ -231,10 +231,14 @@ export function discLabel(vals: Partial<Record<DiscKey, string>>, keys: readonly
   return parts.length ? parts.join(" · ") : "단일";
 }
 
-/** The keys whose values vary among a node's members; a node with one subgroup shows all its keys. */
+/**
+ * The keys whose values vary among a node's members; a node with one subgroup shows all its keys. The keys are those
+ * of every member (a node can mix body categories - 승합 and SUV lots of one 차종·세대 - each with its own keys), so two
+ * different subgroups never share a label because the first member's category lacked the key that tells them apart.
+ */
 export function varyingKeys(members: ReadonlyArray<{ key: string; values: Partial<Record<DiscKey, string>> }>): DiscKey[] {
   if (!members.length) return [];
-  const keys = Object.keys(members[0]!.values) as DiscKey[];
+  const keys = [...new Set(members.flatMap((m) => Object.keys(m.values) as DiscKey[]))];
   if (new Set(members.map((m) => m.key)).size <= 1) return keys;
   return keys.filter((k) => new Set(members.map((m) => m.values[k] ?? "")).size > 1);
 }
@@ -372,31 +376,37 @@ export function customerNodeLabel(label: string): string {
 
 /**
  * A lot against the requested generations of its family: PASS when its stem (제조사|차종|세대 of the node key) is
- * one of theirs; a 세대 that is nothing but one of their generation codes (a site that writes the code, "MQ4" - the
- * gen_code match of AAA_SEARCH_CONTRACT §2.3 until AAA returns it) PASSes a whole-generation scope and is UNKNOWN
- * under a phase of it (which phase cannot be told); with an empty 세대 (세대 미상) UNKNOWN when its year is inside a
- * generation span ±1, else FAIL; a family without a generation entry is not restricted. `family` is the lot's
+ * one of theirs. Otherwise the table generation of the 세대 (lotGeneration): a phase string of another phase or
+ * generation FAILs; a 세대 that only gives the generation - its code ("MQ4", the gen_code match of
+ * AAA_SEARCH_CONTRACT §2.3 until AAA returns it), a code in brackets ("…(DL3)") or an ordinal ("7시리즈(7세대)") -
+ * PASSes a whole-generation scope and is UNKNOWN under a phase of it (which phase cannot be told). An empty 세대
+ * (세대 미상) or one the table does not know (it was built from one auction day) is UNKNOWN when its year is inside a
+ * generation span ±1, else FAIL. A family without a generation entry is not restricted. `family` is the lot's
  * canonical model (listingModel).
  */
 export function generationCheck(generations: readonly GenerationScope[], family: string, year: number | null, key: string): Check {
   const mine = generations.filter((g) => g.family === family);
   if (!mine.length) return "pass";
+  const inSpan = (): Check => (mine.some((g) => g.years !== null && year !== null && year >= g.years[0] - 1 && (g.years[1] === null || year <= g.years[1] + 1)) ? "unknown" : "fail");
   const gen = key.split("|")[2] ?? "";
-  if (!gen.trim()) {
-    const inSpan = mine.some((g) => g.years !== null && year !== null && year >= g.years[0] - 1 && (g.years[1] === null || year <= g.years[1] + 1));
-    return inSpan ? "unknown" : "fail";
-  }
+  if (!gen.trim()) return inSpan();
   const stem = stemKey(nodeStem(key));
   if (mine.some((g) => g.stems.some((s) => stemKey(s) === stem))) return "pass";
-  const code = nkey(gen);
-  const byCode = mine.filter((g) => g.codes.some((c) => nkey(c) === code));
-  if (!byCode.length) return "fail";
+  const known = lotGeneration(nodeStem(key), family);
+  if (!known) return inSpan();
+  const byCode = mine.filter((g) => g.codes.some((c) => nkey(c) === nkey(known.code)));
+  if (!byCode.length || known.phase) return "fail"; // another generation, or a phase outside the requested ones
   const whole = byCode.some((g) => {
-    const all = generationStems(family, gen);
+    const all = generationStems(family, known.code);
     const have = new Set(g.stems.map(stemKey));
     return !all || all.every((s) => have.has(stemKey(s)));
   });
   return whole ? "pass" : "unknown";
+}
+
+/** Whether the generation table knows the 세대 of a node key (else the scope check could only read its year). */
+export function tableKnowsGeneration(key: string, family: string): boolean {
+  return lotGeneration(nodeStem(key), family) !== null;
 }
 
 // ------------------------------------------------------------------ C 블록 정규화 값 (class mode)
@@ -460,10 +470,10 @@ export const C_LABELS: Readonly<Record<string, string>> = {
   CG_CHROMATIC: "유채색·기타",
 };
 
-/** The C 블록 정규화 값 of a lot: the six fields it has codes for. */
+/** The C 블록 정규화 값 of a lot as X3 returns it (CProfile): the six fields and body_config it has codes for. */
 export function cProfile(c: Readonly<Record<string, readonly string[]>> | null | undefined): Record<string, string[]> {
   const out: Record<string, string[]> = {};
-  for (const f of C_PROFILE_FIELDS) if (c?.[f]?.length) out[f] = [...c[f]!];
+  for (const f of C_PROFILE_KEYS) if (c?.[f]?.length) out[f] = [...c[f]!];
   return out;
 }
 
@@ -491,6 +501,21 @@ export function diversify<T>(items: readonly T[], nodeOf: (x: T) => string, perP
   const out: T[] = [];
   for (let pass = 0; out.length < items.length; pass++) {
     for (const g of groups.values()) out.push(...g.slice(pass * perPass, (pass + 1) * perPass));
+  }
+  return out;
+}
+
+/**
+ * diversify within each run of equal scores (items already sorted best first): the round-robin is a tie-break, so an
+ * item never moves ahead of one with a higher score ([A1, A2, A3 at 1.0, B1 at 0.4] stays A1, A2, A3, B1).
+ */
+export function diversifyTies<T>(items: readonly T[], scoreOf: (x: T) => number, nodeOf: (x: T) => string, perPass = 2): T[] {
+  const out: T[] = [];
+  for (let i = 0; i < items.length; ) {
+    let j = i;
+    while (j < items.length && Math.abs(scoreOf(items[j]!) - scoreOf(items[i]!)) < 1e-9) j++;
+    out.push(...diversify(items.slice(i, j), nodeOf, perPass));
+    i = j;
   }
   return out;
 }

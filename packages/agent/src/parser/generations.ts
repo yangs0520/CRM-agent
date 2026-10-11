@@ -6,8 +6,11 @@
  *   code next to the family        "쏘렌토 MQ4", "그랜저IG", "IG 그랜저", "5시리즈 G30" -> every phase of that generation;
  *                                  a two-letter code (IG, DM, AD …) or a code the table lists as short only right next
  *                                  to the family name, glued or upper-case ("싼타페 가격 DM 주세요" is no generation)
- *   code alone                     only with a digit, 3+ characters, unique in the table and no model name (MQ4, GN7,
- *                                  W213, F10); "IG" alone never
+ *   code alone                     only with a digit, 3+ characters, unique in the table, no model name and no other
+ *                                  maker named (MQ4, GN7, W213, F10); "IG" alone never, "마쯔다 MX5" never (it stays an
+ *                                  unresolved name)
+ *   code that is a model name      "7시리즈 G70" (the 7 Series code, not the Genesis G70): only right next to its
+ *                                  family, and the model name it spells is then no model of the inquiry (codeSpans)
  *   ordinal                        "4세대 쏘렌토", "5시리즈 7세대", "4th gen Sorento" -> that generation
  *   generation name                "올 뉴 쏘렌토", "그랜드 스타렉스", "Sorento R" -> the whole generation
  *   facelift / variant name        "쏘나타 디 엣지", "싼타페 더 프라임", "모닝 어반", "포터 II 일렉트릭" -> that phase only
@@ -15,6 +18,9 @@
  *                                  falls in; no year, or several or none of them -> the union, marked ambiguous (the
  *                                  approver is told "세대 모호"); never one picked silently
  *   신형 / 최신형 / 구형             relative: a soft preference (generationPref), never a scope
+ *   unknown generation             an ordinal the family's table entry lacks ("1세대 카니발") or a code in the family's
+ *                                  code style the table lacks ("카니발 KA5"): listed as unresolved, never dropped
+ *                                  silently (the scope would widen to the whole family)
  *
  * The table holds public names and approximate years only; a test keeps it free of counts.
  */
@@ -113,6 +119,8 @@ interface Index {
   /** Every model alias, longest first (family spans in the text). */
   aliases: Array<{ re: RegExp; canon: string }>;
   aliasKeys: Set<string>;
+  /** Every make alias, longest first, with its canonical make. */
+  makes: Array<{ re: RegExp; canon: string }>;
 }
 
 let index: Index | null = null;
@@ -150,7 +158,30 @@ function buildIndex(): Index {
     .map(([[alias, canon]]) => ({ re: aliasPattern(alias), canon }));
   const sortedNames = [...names.values()].sort((a, b) => b.name.length - a.name.length).map((e) => ({ re: namePattern(e.name), targets: e.targets }));
   const codes = new Map([...codeTargets].map(([code, targets]) => [code, { re: new RegExp(`(?<![a-z0-9])${escapeRegExp(code)}(?![a-z0-9])`, "gu"), targets }] as const));
-  return { byCanon, codes, names: sortedNames, aliases, aliasKeys };
+  const makes = [...MAKE_ALIASES].sort((x, y) => y[0].length - x[0].length).map(([alias, canon]) => ({ re: aliasPattern(alias), canon }));
+  return { byCanon, codes, names: sortedNames, aliases, aliasKeys, makes };
+}
+
+/** The Hyundai group's premium make files lots under either name (targeting GENESIS_MODELS): one maker here. */
+const makeGroup = (canon: string): string => (canon === "genesis" ? "hyundai" : canon);
+
+/** The canonical make of a table family's maker ("현대" -> hyundai, "KG모빌리티" -> kgm). */
+function tableMake(fam: GenerationTableFamily): string {
+  const low = fam.maker.toLowerCase();
+  return makeGroup(MAKE_ALIASES.find(([alias]) => alias === low)?.[1] ?? low);
+}
+
+/** The makes a text names (canonical, Genesis read as Hyundai), longest alias first. */
+function namedMakes(text: string, ix: Index): Set<string> {
+  const out = new Set<string>();
+  let rest = text;
+  for (const { re, canon } of ix.makes) {
+    rest = rest.replace(re, (m: string) => {
+      out.add(makeGroup(canon));
+      return " ".repeat(m.length);
+    });
+  }
+  return out;
 }
 
 /**
@@ -211,10 +242,26 @@ export interface GenerationReadingOptions {
  * and whether an ambiguous name stayed unresolved. Empty when the text names none.
  */
 export function readGenerations(low: string, opts: GenerationReadingOptions = {}): GenerationScope[] {
+  return readGenerationsDetailed(low, opts).generations;
+}
+
+export interface GenerationReading {
+  generations: GenerationScope[];
+  /** Generation words the table cannot resolve ("1세대 카니발", "카니발 ka5"), as written (lower case). */
+  unresolved: string[];
+  /** Where a code that is also a model name was read as a generation of another family ("7시리즈 G70"). */
+  codeSpans: Array<{ start: number; end: number }>;
+}
+
+/** readGenerations with the unresolved generation words and the code spans that are no model names. */
+export function readGenerationsDetailed(low: string, opts: GenerationReadingOptions = {}): GenerationReading {
   const ix = tableIndex();
   const spans = aliasSpans(low, ix).filter((s) => ix.byCanon.has(s.canon));
   const named = new Set(spans.map((s) => s.canon));
+  const makes = namedMakes(low, ix);
   const readings: Reading[] = [];
+  const unresolved: string[] = [];
+  const codeSpans: Array<{ start: number; end: number }> = [];
   let rest = low;
   // names first, longest first ("더 뉴 스포티지 R" before "더 뉴 스포티지" before "뉴 스포티지")
   for (const { re, targets } of ix.names) {
@@ -226,21 +273,45 @@ export function readGenerations(low: string, opts: GenerationReadingOptions = {}
     for (const m of rest.matchAll(re)) {
       const at = { start: m.index, end: m.index + m[0].length };
       const upper = !!opts.cased && opts.cased.length === low.length && /^[A-Z0-9]+$/.test(opts.cased.slice(at.start, at.end));
+      // a code that is also a model name ("G70") counts only right next to its family, like a short code
+      const model = ix.aliasKeys.has(code);
       const hits = all.filter((t) =>
         spans.some((s) => {
           if (!familyOf(t, s.canon)) return false;
           const short = code.length < 3 || t.fam.short.some((c) => c.toLowerCase() === code);
-          if (!short) return true;
+          if (!short && !model) return true;
           const g = gap(low, s, at, 2);
-          return g !== null && (g === 0 || upper);
+          return g !== null && (g === 0 || upper || !short);
         }),
       );
-      const alone = !hits.length && !all.some((t) => t.gen.families.some((c) => named.has(c))) && all.length === 1 && code.length >= 3 && /\d/.test(code) && !all[0]!.fam.short.some((c) => c.toLowerCase() === code) && !ix.aliasKeys.has(code);
+      // alone: no model of the code's family named, and no maker other than the table's ("마쯔다 MX5" is no Santa Fe)
+      const alone =
+        !hits.length &&
+        !all.some((t) => t.gen.families.some((c) => named.has(c))) &&
+        all.length === 1 &&
+        code.length >= 3 &&
+        /\d/.test(code) &&
+        !all[0]!.fam.short.some((c) => c.toLowerCase() === code) &&
+        !model &&
+        (!makes.size || makes.has(tableMake(all[0]!.fam)));
       const targets = hits.length ? hits : alone ? all : [];
       if (!targets.length) continue;
       readings.push({ targets, term: low.slice(at.start, at.end) });
+      if (model) codeSpans.push(at);
       rest = blank(rest, at.start, at.end);
     }
+  }
+  // a code in the code style of a named family the table lacks ("카니발 KA5": KA4 is the table's): unresolved
+  for (const m of rest.matchAll(/(?<![a-z0-9])([a-z]{1,3})(\d{1,3})(?![a-z0-9])/gu)) {
+    const at = { start: m.index, end: m.index + m[0].length };
+    if (ix.aliasKeys.has(m[0])) continue;
+    const near = spans.filter((s) => gap(low, s, at, 2) !== null);
+    const styled = near.some((s) =>
+      (ix.byCanon.get(s.canon) ?? []).some((fam) =>
+        fam.generations.some((gen) => (gen.families.includes(s.canon) || fam.names.includes(s.canon)) && [gen.code, ...gen.alt].some((c) => codeStyle(c) === codeStyle(m[0]))),
+      ),
+    );
+    if (styled) unresolved.push(termWith(low, at, near));
   }
   // ordinals next to their family: "4세대 쏘렌토", "5시리즈(7세대)", "4th gen Sorento"
   for (const m of rest.matchAll(/(?<![\p{Nd}.,])(\d{1,2})\s*세대|(?<![a-z0-9])(\d{1,2})(?:st|nd|rd|th)[\s-]*gen(?:eration)?(?![a-z])/gu)) {
@@ -249,8 +320,19 @@ export function readGenerations(low: string, opts: GenerationReadingOptions = {}
     const near = spans.filter((s) => gap(low, s, at, 3) !== null);
     const targets = near.flatMap((s) => (ix.byCanon.get(s.canon) ?? []).flatMap((fam) => fam.generations.filter((gen) => gen.ordinal === n && (gen.families.includes(s.canon) || fam.names.includes(s.canon))).map((gen) => ({ fam, gen, phase: null }))));
     if (targets.length) readings.push({ targets: dedupe(targets), term: low.slice(at.start, at.end) });
+    else if (near.length) unresolved.push(termWith(low, at, near)); // "1세대 카니발": an ordinal the table lacks
   }
-  return scopes(consolidate(readings.map((r) => byYear(r, opts))));
+  return { generations: scopes(consolidate(readings.map((r) => byYear(r, opts)))), unresolved: [...new Set(unresolved)], codeSpans };
+}
+
+/** A code's style: its letters and the number of its digits ("KA4" and "KA5" alike, "HG" and "HG300" not). */
+const codeStyle = (code: string): string => code.toLowerCase().replace(/\d/g, "#");
+
+/** The words of an unresolved generation with the family name next to it ("1세대 카니발", "카니발 ka5"). */
+function termWith(low: string, at: { start: number; end: number }, near: readonly Span[]): string {
+  const start = Math.min(at.start, ...near.map((s) => s.start));
+  const end = Math.max(at.end, ...near.map((s) => s.end));
+  return low.slice(start, end).replace(/\s+/g, " ").trim();
 }
 
 const dedupe = (ts: readonly Target[]): Target[] => ts.filter((t, i) => ts.findIndex((x) => x.gen === t.gen && x.phase === t.phase) === i);
@@ -309,21 +391,41 @@ export function generationPref(low: string): "newer" | "older" | undefined {
   return /구형|old/u.test(m[0]) ? "older" : "newer";
 }
 
+/** The table generation of a lot (lotGeneration); `phase` = the 세대 string names one phase of it, `phase_id` which one. */
+export interface LotGeneration {
+  code: string;
+  years: readonly [number, number | null];
+  family: string;
+  phase: boolean;
+  phase_id: string | null;
+}
+
 /**
- * The table generation of a lot from its 차종·세대 stem (제조사|차종|세대): the phase whose collector 세대 string it is,
- * or the generation whose code the 세대 is. Null when the table does not know it.
+ * The table generation of a lot from its 차종·세대 stem (제조사|차종|세대): the phase whose collector 세대 string it is;
+ * else the generation whose code the 세대 is or holds in brackets ("더 뉴K5 하이브리드(DL3)"), or whose ordinal it
+ * holds ("7시리즈(7세대)") - unique within the CRM `family` (listingModel of the lot) when given. Null when the table
+ * does not know it.
  */
-export function lotGeneration(stem: string): { code: string; years: readonly [number, number | null]; family: string } | null {
-  const [maker = "", family = "", gen = ""] = stem.split("|");
+export function lotGeneration(stem: string, family?: string | null): LotGeneration | null {
+  const [maker = "", collectorFamily = "", gen = ""] = stem.split("|");
   const g = nk(gen);
   if (!g) return null;
-  for (const fam of GENERATION_TABLE) {
-    if (nk(fam.family) !== nk(family) || (maker && nk(fam.maker) !== nk(maker))) continue;
-    for (const e of fam.generations) {
-      if (e.phases.some((p) => p.lot.some((s) => nk(s) === g)) || [e.code, ...e.alt].some((c) => nk(c) === g)) return { code: e.code, years: e.years, family: e.families[0]! };
-    }
+  const fams = GENERATION_TABLE.filter((fam) => nk(fam.family) === nk(collectorFamily) && (!maker || nk(fam.maker) === nk(maker)));
+  const gens = fams.flatMap((fam) => fam.generations.filter((e) => !family || e.families.includes(family)));
+  const out = (e: GenerationTableEntry, phase: GenerationTablePhase | null): LotGeneration => ({ code: e.code, years: e.years, family: e.families[0]!, phase: !!phase, phase_id: phase?.id ?? null });
+  for (const e of gens) {
+    const phase = e.phases.find((p) => p.lot.some((s) => nk(s) === g));
+    if (phase) return out(e, phase);
   }
-  return null;
+  const codes = (e: GenerationTableEntry): string[] => [e.code, ...e.alt].map(nk);
+  const byCode = gens.find((e) => codes(e).includes(g));
+  if (byCode) return out(byCode, null);
+  const bracketed = [...gen.matchAll(/\(([^)]*)\)/g)].map((m) => nk(m[1]!)).filter(Boolean);
+  const inBrackets = gens.filter((e) => codes(e).some((c) => bracketed.includes(c)));
+  if (inBrackets.length === 1) return out(inBrackets[0]!, null);
+  const ord = /(\d{1,2})\s*세대/u.exec(gen);
+  const byOrdinal = ord ? gens.filter((e) => e.ordinal === Number(ord[1])) : [];
+  return byOrdinal.length === 1 ? out(byOrdinal[0]!, null) : null;
 }
 
 /**

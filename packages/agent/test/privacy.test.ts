@@ -157,4 +157,30 @@ describe("customer text and X4 items (G3, PRD §3 D14)", () => {
     const en = renderMessage({ inquiry_id: "Q9" }, { name: "Test Buyer", language: "en" }, picks, vehicles, cfg).body;
     expect(en).toContain("■ Kia Sorento MQ4 · Diesel A/T\n  ▸ 4WD\n   1. Kia Sorento MQ4 · 2021 (first registered 2021-03) · 52,000 km · white · diesel · 2,151 cc · automatic · 7 seats · 7인승 가족형 · price ₩3,850만");
   });
+
+  it("prints a 하위군 line once per label, sends an X4 sub label only when the body prints it, and never two equal English headers", () => {
+    // two subgroup keys with one label (a node mixing body categories): one line
+    const twin = (id: string, key: string): MessagePick => ({ vehicle_id: id, details: details("시그니처", 52_000), group: { ...group("4WD", []), sub_key: key, sub_label: "9인승" } });
+    const mixed = [twin("kcar|R1004|172|B|2001", "seats=9인승"), twin("kcar|R1004|172|B|2002", "drive=&seats=9인승&cc=")];
+    const ko = renderMessage({ inquiry_id: "Q9" }, { name: "Test Buyer", language: "ko" }, mixed, vehicles, cfg).body;
+    expect(ko.match(/▸ 9인승/g) ?? []).toHaveLength(0); // one 하위군 among the picks: no line at all
+    const groups = groupPicks(mixed, vehicles);
+    expect(groups[0]!.subs).toHaveLength(1);
+    // a 하위군 the body does not print (one subgroup, or 단일) is no X4 label either
+    expect(dispatchItems(groups, cfg).map((i) => i.group.sub_label)).toEqual([null, null]);
+    expect(dispatchItems(groupPicks(picks, vehicles), cfg).map((i) => i.group.sub_label)).toEqual(["4WD", "2WD"]);
+    // two phases of one generation (신형 / 더 뉴카니발, both KA4): the English headers name the facelift
+    const carnival = (id: string, gen: string): MessagePick => ({
+      vehicle_id: id,
+      details: { ...details("노블레스", 40_000), name: { family: "카니발", gen, trim: null } },
+      group: { node_key: `기아|카니발|${gen}|디젤|A/T`, node_label: `카니발 › ${gen} · 디젤 A/T`, sub_key: null, sub_label: null, clusters: [], source: "crm-recompute" },
+    });
+    const two = [carnival("kcar|R1004|172|B|2001", "신형 카니발(KA4)"), carnival("kcar|R1004|172|B|2002", "더 뉴카니발(KA4)")];
+    const vans = new Map([...vehicles].map(([id, v]) => [id, { ...v, model: "carnival" }] as const));
+    const en = renderMessage({ inquiry_id: "Q9" }, { name: "Test Buyer", language: "en" }, two, vans, cfg).body;
+    const headers = en.split("\n").filter((l) => l.startsWith("■ "));
+    expect(headers).toEqual(["■ Kia Carnival KA4 · Diesel A/T", "■ Kia Carnival KA4 facelift · Diesel A/T"]);
+    // one phase alone keeps the plain code
+    expect(renderMessage({ inquiry_id: "Q9" }, { name: "Test Buyer", language: "en" }, two.slice(1), vans, cfg).body).toContain("■ Kia Carnival KA4 · Diesel A/T");
+  });
 });

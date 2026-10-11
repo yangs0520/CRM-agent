@@ -267,6 +267,13 @@ const TOLERANT = String.raw`(?:포함|까지|가능|ok|오케이|괜찮|허용|�
 /** An allowance after a phrase, a 차량 / particle between them allowed ("단순교환 차량도 괜찮아요"). */
 const ALLOWED = String.raw`(?:\s*(?:차량?)?\s*(?:도|은|는|이|가)?\s*${TOLERANT})?`;
 const FRAME = String.raw`(?:골격|프레임|차대)`;
+/**
+ * A frame-damage phrase the buyer rules out: "골격 사고 있는 차 제외 / 말고 / 안됩니다", "no frame-damaged cars" -
+ * the opposite of 차대·골격 사고 있음, so it reads as 차대·골격 사고 없음 (frame_clean).
+ */
+const FRAME_NOT_AFTER =
+  /^\s*(?:차(?:량)?|매물|것)?\s*(?:은|는|이|가|도|을|를)?\s*(?:말고|빼고|빼\s*주|제외|싫|안\s*(?:됨|돼|되|됩|받)|불가|사절|노노|x(?![a-z])|(?:cars?\s+|vehicles?\s+)?(?:(?:is|are)\s+)?(?:excluded|unacceptable|not\s+(?:ok|okay|wanted|acceptable|accepted|allowed)))/u;
+const FRAME_NOT_BEFORE = /(?<![a-z])(?:no|not|except|excluding|exclude|without|avoid)[\s-]+$/u;
 /** "미만" / "less than" around a panel count: the key reads n - 1 (op lt). */
 const LT_AFTER = /^\s*미만/u;
 const LT_BEFORE = /(?<![a-z])(?:less|fewer)\s+than\s*$|(?<![a-z])under\s*$/u;
@@ -351,7 +358,8 @@ const ACCIDENT_RULES: readonly AccidentRule[] = [
     permissive: (m) => new RegExp(String.raw`${TOLERANT}|(?<![a-z])(?:ok|okay|fine)(?![a-z])`, "u").test(m[0]),
   },
   {
-    // 차대·골격 사고 있음: the buyer asks for frame-damaged cars ("골격 사고 있어도 됨" is an allowance, not this)
+    // 차대·골격 사고 있음: the buyer asks for frame-damaged cars ("골격 사고 있어도 됨" is an allowance, not this;
+    // "골격 사고 있는 차 제외" rules them out - readAccident reads that as frame_clean)
     policy: "frame_accident",
     re: new RegExp(
       String.raw`${FRAME}\s*(?:손상|사고|수리|판금|용접)\s*(?:이력\s*)?(?:있는|있음|있고|有)|사고\s*차(?:량)?\s*\(\s*${FRAME}\s*\)|` +
@@ -399,8 +407,10 @@ interface Phrase {
  * The accident key (AAA_SEARCH_CONTRACT §4.4 and the decision rule of encoding-design §6.4): an explicit allowance -
  * "사고 무관", "단순교환 OK", or a waived strict phrase ("무사고 아니어도 됨") - wins, the most permissive one;
  * otherwise the strictest phrase wins, except that 무사고 next to a panel count is the trade phrase "무사고 도장 n판"
- * (paint_max n, `strict`: no exchange and no frame 교환·판금 either). "n판 미만" reads n - 1 (`op` lt; "0판 미만" is
- * no filter). Flood words add `flood_free`.
+ * (paint_max n, `strict`: no exchange and no frame 교환·판금 either), and a panel count next to 차대·골격 사고 없음
+ * ("골격 무사고 도장 2판") keeps both (paint_max n with `frame_clean`). A frame-damage phrase the buyer rules out
+ * ("골격 사고 있는 차 제외", "no frame-damaged cars") is 차대·골격 사고 없음. "n판 미만" reads n - 1 (`op` lt; "0판
+ * 미만" is no filter). Flood words add `flood_free`.
  */
 export function readAccident(low: string): { accident?: AccidentWish } {
   const phrases: Phrase[] = [];
@@ -420,7 +430,10 @@ export function readAccident(low: string): { accident?: AccidentWish } {
         if (lt && n === 0) continue; // "0판 미만" is not a filter: the text stays for the approver
       }
       const term = low.slice(start, end).trim();
+      // "골격 사고 있는 차 제외" rules frame damage out: the frame-clean key, not frame-damaged cars only
+      const negated = rule.policy === "frame_accident" && (FRAME_NOT_AFTER.test(low.slice(end)) || FRAME_NOT_BEFORE.test(low.slice(0, start)));
       if (rule.policy !== "any" && waived(low, start, end)) phrases.push({ policy: "any", term, permissive: true });
+      else if (negated) phrases.push({ policy: "frame_clean", term, permissive: false });
       else
         phrases.push({
           policy: rule.policy,
@@ -438,7 +451,7 @@ export function readAccident(low: string): { accident?: AccidentWish } {
   // a smaller effective count is stricter: "2판 미만" (≤ 1) before "2판 이하"
   const rank = (p: Phrase): number => STRICTNESS[p.policy] * 100 + (p.n ?? 0) * 2 - (p.op === "lt" ? 2 : 0);
   const allowances = phrases.filter((p) => p.permissive);
-  let pick: (Phrase & { strict?: boolean }) | undefined;
+  let pick: (Phrase & { strict?: boolean; frame_clean?: boolean }) | undefined;
   if (allowances.length) pick = allowances.reduce((a, b) => (rank(b) > rank(a) ? b : a));
   else if (phrases.length) {
     pick = phrases.reduce((a, b) => (rank(b) < rank(a) ? b : a));
@@ -448,9 +461,21 @@ export function readAccident(low: string): { accident?: AccidentWish } {
       const paint = counted.reduce((a, b) => (rank(b) < rank(a) ? b : a));
       pick = { ...paint, strict: true, term: `${pick.term} ${paint.term}` };
     }
+    // a panel count next to 차대·골격 사고 없음 ("골격 무사고 도장 2판"): both keys, the count with frame_clean
+    const frame = phrases.find((p) => p.policy === "frame_clean");
+    if (pick.policy === "paint_max" && frame && (pick.n ?? 0) - (pick.op === "lt" ? 1 : 0) >= 1) {
+      pick = { ...pick, frame_clean: true, term: pick.term.includes(frame.term) ? pick.term : `${frame.term} ${pick.term}` };
+    }
   }
   const accident: AccidentWish = pick
-    ? { policy: pick.policy, ...(pick.n === undefined ? {} : { n: pick.n }), ...(pick.op ? { op: pick.op } : {}), ...(pick.strict ? { strict: true } : {}), term: pick.term }
+    ? {
+        policy: pick.policy,
+        ...(pick.n === undefined ? {} : { n: pick.n }),
+        ...(pick.op ? { op: pick.op } : {}),
+        ...(pick.strict ? { strict: true } : {}),
+        ...(pick.frame_clean ? { frame_clean: true } : {}),
+        term: pick.term,
+      }
     : { policy: "any", term: flood![0] };
   if (flood) {
     accident.flood_free = true;

@@ -12,7 +12,7 @@ import { ACCIDENT_POLICIES, ColorGroup, Inquiry, Need } from "@crm/contracts";
 import { z } from "zod";
 import { redactPii } from "../privacy.js";
 import { OPTION_CODES } from "./aliases.js";
-import { generationsFromText, newId, type ParseOptions } from "./rules.js";
+import { generationReading, matchModels, newId, type ParseOptions } from "./rules.js";
 
 export const DEFAULT_LLM_MODEL = "claude-opus-5-5";
 export const ANTHROPIC_API_BASE = "https://api.anthropic.com";
@@ -113,11 +113,12 @@ export const InquiryExtraction = z.object({
       n: z.number().int().nullable(),
       op: z.enum(["le", "lt"]).nullable(),
       strict: z.boolean().nullable(),
+      frame_clean: z.boolean().nullable(),
       flood_free: z.boolean().nullable(),
       term: z.string(),
     })
     .nullable()
-    .describe("Accident condition (the 외판·골격 판정 keys); n = panel count for paint_max, op 'lt' for 미만, strict for 무사고 도장 n판"),
+    .describe("Accident condition (the 외판·골격 판정 keys); n = panel count for paint_max, op 'lt' for 미만, strict for 무사고 도장 n판, frame_clean for 골격 무사고 도장 n판"),
   // the AAA hierarchy keys, null when the message does not state them
   generations: z.array(z.string()).nullable().describe("Generation codes or names exactly as written: MQ4, 그랜저 IG, 더 뉴 쏘렌토, 4세대, 쏘나타 디 엣지"),
   generation_pref: z.enum(["newer", "older"]).nullable().describe("신형 / 최신형 / latest model = newer, 구형 = older"),
@@ -141,7 +142,8 @@ Seats: 9인승, 12-seater, 7 мест. Accident (판정 값 = 판금·용접 | �
 도장 n판 이하 / n painted panels = paint_max with n; 도장 n판 미만 / less than n panels = paint_max with n and op lt; 외판 n판 and
 외판 교환 n판 = paint_max with n; 완전무사고 / 무도장 / 도장 이력 없음 / original paint = paint_max with n 0; 무사고 도장 n판 = paint_max with n and
 strict true; 골격·프레임·차대 무사고 / 차대 사고 없음 / 단순교환 OK / 법정 무사고 / no frame damage = frame_clean; 골격 사고 있는 차 /
-frame-damaged = frame_accident; 사고 무관 / accident OK / "무사고 아니어도 됨" = any.
+frame-damaged = frame_accident, but 골격 사고 있는 차 제외 / no frame-damaged cars = frame_clean; a panel count with a frame-clean
+phrase (골격 무사고 도장 2판) = paint_max with n and frame_clean true; 사고 무관 / accident OK / "무사고 아니어도 됨" = any.
 When an explicit allowance (단순교환 OK, 사고 무관) appears with a stricter phrase, the allowance wins; otherwise the strictest wins.
 flood_free = true for 침수 없는 / no flood. A requirement the customer waives ("7인승 아니어도 됩니다") is not a condition.
 Generations: copy the customer's generation codes and names as written (MQ4, IG, 더 뉴 쏘렌토, 4세대, 디 엣지); never infer one from a year.
@@ -198,6 +200,7 @@ export function extractedConditions(p: InquiryExtraction): Pick<Inquiry, "colors
         ...(counted ? { n: n! } : {}),
         ...(lt ? { op: "lt" as const } : {}),
         ...(counted && p.accident.strict ? { strict: true } : {}),
+        ...(counted && p.accident.frame_clean ? { frame_clean: true } : {}),
         ...(p.accident.flood_free ? { flood_free: true } : {}),
         term: p.accident.term,
       };
@@ -206,19 +209,24 @@ export function extractedConditions(p: InquiryExtraction): Pick<Inquiry, "colors
   return out;
 }
 
-type HierarchyKeys = Pick<Inquiry, "generations" | "generation_pref" | "intent" | "tiers" | "displacement_cc" | "first_registration">;
+type HierarchyKeys = Partial<Pick<Inquiry, "generations" | "generations_unresolved" | "generation_pref" | "intent" | "tiers" | "displacement_cc" | "first_registration" | "models">>;
 
 /**
  * The hierarchy keys of an extraction in Inquiry terms, set only when stated: generations resolved against the
  * generation table from the (redacted) text, else from the terms the model copied next to its models - the model
- * never supplies stems; 아무거나 only without a make, model or generation; cc and first registration in range.
+ * never supplies stems; generation words the table cannot resolve; the models without one the text names only as a
+ * generation code of another family ("7시리즈 G70" is no Genesis G70); 아무거나 only without a make, model or
+ * generation; cc and first registration in range.
  */
 export function extractedHierarchy(p: InquiryExtraction, text: string): HierarchyKeys {
   const out: HierarchyKeys = {};
   const years = { year_min: p.year_min, year_max: p.year_max };
-  let generations = generationsFromText(text, years);
-  if (!generations.length && p.generations?.length) generations = generationsFromText(`${p.models.join(" ")} ${p.generations.join(" ")}`, years);
+  let reading = generationReading(text, years);
+  if (!reading.generations.length && p.generations?.length) reading = generationReading(`${p.models.join(" ")} ${p.generations.join(" ")}`, years);
+  const generations = reading.generations;
   if (generations.length) out.generations = generations;
+  if (reading.unresolved.length) out.generations_unresolved = reading.unresolved;
+  if (reading.codeModels.length) out.models = p.models.map((m) => m.toLowerCase()).filter((m) => !reading.codeModels.includes(matchModels(m)[0] ?? m));
   if (p.generation_pref) out.generation_pref = p.generation_pref;
   if (p.intent === "anything" && !p.makes.length && !p.models.length && !generations.length) out.intent = "anything";
   if (p.tiers?.length) out.tiers = [...new Set(p.tiers)];

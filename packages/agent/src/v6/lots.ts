@@ -91,7 +91,7 @@ export function listingMake(l: Pick<ListingT, "maker">): string {
 const modelOf = (value: string): string | null => matchModels(value.trim().toLowerCase())[0] ?? null;
 
 /** Whether `child` sits under `family` in MODEL_TREE (Rexton Sports Khan under Rexton Sports under Rexton). */
-function under(child: string, family: string): boolean {
+export function under(child: string, family: string): boolean {
   for (let c = MODEL_TREE[child]?.family; c !== undefined; c = MODEL_TREE[c]?.family) if (c === family) return true;
   return false;
 }
@@ -205,11 +205,13 @@ export const CLASS_RULES: Readonly<Record<ScopeClass, (c: CCodes) => boolean>> =
 };
 
 /**
- * A lot's C codes: X3 `facts.c` (LotFacts) when AUTO AUCTION ANALYSIS returns it, else the one-hot C
- * positions of the X5 576 vector, else unknown.
+ * A lot's C codes: X3 `c_profile` (CProfile: the six C 블록 정규화 값 fields and body_config, which the 화물 class
+ * reads) when AUTO AUCTION ANALYSIS returns it, else the one-hot C positions of the X5 576 vector, else unknown.
  */
-export function lotCodes(facts: { c?: CCodes | undefined } | null | undefined, vector: ArrayLike<number> | null | undefined): { codes: CCodes | null; source: "facts" | "vector" | null } {
-  if (facts?.c && Object.keys(facts.c).length) return { codes: facts.c, source: "facts" };
+export function lotCodes(facts: { c?: Readonly<Record<string, readonly string[] | undefined>> | undefined } | null | undefined, vector: ArrayLike<number> | null | undefined): { codes: CCodes | null; source: "facts" | "vector" | null } {
+  const own: Record<string, string[]> = {};
+  for (const [f, codes] of Object.entries(facts?.c ?? {})) if (codes?.length) own[f] = [...codes];
+  if (Object.keys(own).length) return { codes: own, source: "facts" };
   const decoded = decodeCCodes(vector);
   return decoded && Object.keys(decoded).length ? { codes: decoded, source: "vector" } : { codes: null, source: null };
 }

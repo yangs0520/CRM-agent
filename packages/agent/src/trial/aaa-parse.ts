@@ -581,7 +581,7 @@ export function trialDetails(l: TrialLot): VehicleDetails | null {
 
 /**
  * The 외판·골격 판정 of a trial lot (AAA_SEARCH_CONTRACT §4.5): its position record (KOLON and GLOVIS as complete
- * forms, K Car complete for exchange and 판금 only, a masked symbol leaves no upper bound), a clean detail (no
+ * forms, K Car complete for exchange and 판금 only, an unread symbol leaves no upper bound), a clean detail (no
  * positions, grade 0, not coarse: what AAA writes for 외판골격 요약 = 이상 없음), a coarse list label, else none;
  * flood / fire / total loss and whole-car repaint from the history; a detail grade without positions as a partial
  * record.
@@ -592,7 +592,9 @@ export function trialJudgment(l: TrialLot): AccidentJudgment {
   const floods = [yn("TL_FLOOD_TOTAL"), yn("TL_FLOOD_PART")];
   const source: JudgmentSource = {
     site: l.source,
-    unknownSymbol: l.flags.includes("grade_masked_unknown_symbol"),
+    // an unread symbol leaves no upper bound whether or not it could raise the grade (AAA flags unknown_symbol for
+    // every one, grade_masked_unknown_symbol only when the grade may be higher)
+    unknownSymbol: l.flags.includes("unknown_symbol") || l.flags.includes("grade_masked_unknown_symbol"),
     special: l.grade === 9 || tl.includes(true) ? true : tl.every((x) => x === false) ? false : null,
     repaintAll: yn("HX_REPAINT"),
     flood: floods.includes(true) ? true : floods.every((x) => x === false) ? false : null,

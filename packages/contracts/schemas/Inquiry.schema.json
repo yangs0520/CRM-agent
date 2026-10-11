@@ -263,6 +263,9 @@
         "strict": {
           "type": "boolean"
         },
+        "frame_clean": {
+          "type": "boolean"
+        },
         "flood_free": {
           "type": "boolean"
         },
@@ -348,6 +351,12 @@
           "family",
           "term"
         ]
+      }
+    },
+    "generations_unresolved": {
+      "type": "array",
+      "items": {
+        "type": "string"
       }
     },
     "generation_pref": {

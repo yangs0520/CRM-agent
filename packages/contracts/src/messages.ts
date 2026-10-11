@@ -131,7 +131,8 @@ export type ColorFilter = z.infer<typeof ColorFilter>;
  *
  *   no_judgment     무사고 - 판정 값 전무
  *   paint_max       도장 n판 이하 (`op` le) / 미만 (`op` lt = n-1); n 0 = 도장 이력 없음 (= no_judgment). `strict`
- *                   ("무사고 도장 n판") also fails an exchange or a 판금·용접 on a rank 2/A/B/C position
+ *                   ("무사고 도장 n판") also fails an exchange or a 판금·용접 on a rank 2/A/B/C position;
+ *                   `frame_clean` ("골격 무사고 도장 n판") also applies the frame_clean key
  *   frame_accident  차대·골격 사고 있음 - a 판정 on a rank 2/A/B/C position
  *   frame_clean     차대·골격 사고 없음 - 판정 on rank 1 positions only, or none
  *   any             사고 무관 (only `flood_free` can make it a filter)
@@ -142,7 +143,8 @@ export type AccidentKey = z.infer<typeof AccidentKey>;
 
 /**
  * Accident condition as a pass / fail rule on the lot's judgment (AAA_SEARCH_CONTRACT §2.2): `n` and `op` for paint_max (op
- * absent = le), `strict` for the trade phrase "무사고 도장 n판", `frame_counts_paint` whether 도장 on a rank
+ * absent = le), `strict` for the trade phrase "무사고 도장 n판", `frame_clean` for a count stated with 차대·골격 사고 없음
+ * (both keys must pass), `frame_counts_paint` whether 도장 on a rank
  * 2/A/B/C position counts as a 골격 판정 (absent = true, the user's text; false = the legal reading - the CRM
  * config `accident_frame_counts_paint`), `flood_free` adds 침수 이력 없음. Every key keeps the default hard
  * exclusions (flood total loss, bad VIN, grade 9).
@@ -153,6 +155,7 @@ export const AccidentFilter = z
     n: z.number().int().min(0).max(14).nullable().optional(),
     op: z.enum(["le", "lt"]).optional(),
     strict: z.boolean().optional(),
+    frame_clean: z.boolean().optional(),
     frame_counts_paint: z.boolean().optional(),
     flood_free: z.boolean().optional(),
     on_unknown: OnUnknown.default("review"),
@@ -394,6 +397,24 @@ export type GroupInfo = z.infer<typeof GroupInfo>;
 export const PANEL_RANKS = ["1", "2", "A", "B", "C"] as const;
 /** The user's three 판정 words: 교환 (EXCH), 판금·용접 (SHEET), 도장 (PAINT). */
 export const JUDGMENT_CLASSES = ["EXCH", "SHEET", "PAINT"] as const;
+/** Codebook repair types (`status_dictionary.repair_types`): what a position record holds. */
+export const REPAIR_TYPES = [
+  "REPLACED",
+  "WELD_CUT",
+  "SHEET_WELD",
+  "PAINT",
+  "REFIT",
+  "NEED_REPLACE",
+  "NEED_REPAIR",
+  "NEED_ADJUST",
+  "NEED_PAINT",
+  "CORROSION",
+  "DAMAGE",
+  "SCRATCH",
+  "DENT",
+  "GLASS_BREAK",
+  "GLASS_MARK",
+] as const;
 
 /**
  * 외판·골격 판정 of a lot (AAA_SEARCH_CONTRACT §4.5), the value the accident keys read: `N ∈ [n_min, n_max]` = 판정 판수
@@ -414,7 +435,7 @@ export const AccidentJudgment = z.object({
   repaint_all: z.boolean().nullable(),
   flood: z.boolean().nullable(),
   judged: z.array(z.object({ pos: z.string(), part: z.string(), rank: z.enum(PANEL_RANKS), class: z.enum(JUDGMENT_CLASSES) })).default([]),
-  noted: z.array(z.object({ pos: z.string(), part: z.string(), type: z.string() })).default([]),
+  noted: z.array(z.object({ pos: z.string(), part: z.string(), type: z.enum(REPAIR_TYPES) })).default([]),
   conflict: z.boolean().optional(),
 });
 export type AccidentJudgment = z.infer<typeof AccidentJudgment>;
@@ -425,6 +446,24 @@ export const FilterCheck = z.enum(["pass", "unknown"]);
 export const CHECK_KEYS = ["scope", "generation", "seats", "options_required", "color4", "exclude_codes.color4", "accident"] as const;
 export const CheckKey = z.enum(CHECK_KEYS);
 export type CheckKey = z.infer<typeof CheckKey>;
+
+/**
+ * The C fields a result's `c_profile` carries: the six of the C 블록 정규화 값 (the user's 모닝 example - 제조사 티어,
+ * 종별, 차종, 연료, 변속기, 색상군) and `body_config` (the 화물 class reads BC_VAN). Codebook codes only; any other
+ * field a sender adds is dropped.
+ */
+export const C_PROFILE_KEYS = ["manufacturer_tier", "vehicle_kind", "body_type", "fuel_type", "transmission", "color4", "body_config"] as const;
+const CCodeList = z.array(z.string().regex(/^[A-Z]{2}_[A-Z0-9_]+$/));
+export const CProfile = z.object({
+  manufacturer_tier: CCodeList.optional(),
+  vehicle_kind: CCodeList.optional(),
+  body_type: CCodeList.optional(),
+  fuel_type: CCodeList.optional(),
+  transmission: CCodeList.optional(),
+  color4: CCodeList.optional(),
+  body_config: CCodeList.optional(),
+});
+export type CProfile = z.infer<typeof CProfile>;
 
 /**
  * One X3 result, restricted to the user's 4.2 list (위 열거 정보 외 → 반환 불필요, AAA_SEARCH_CONTRACT §3.1): search metadata
@@ -447,8 +486,8 @@ export const SearchResult = z.object({
   details: VehicleDetails,
   /** Required of AUTO AUCTION ANALYSIS by the contract; when null the CRM recomputes levels 1-2. */
   group: GroupInfo.nullable(),
-  /** The C 블록 정규화 값 (six fields: 제조사 티어, 종별, 차종, 연료, 변속기, 색상군) - class mode or a class in scope. */
-  c_profile: z.record(z.string(), z.array(z.string())).optional(),
+  /** The C 블록 정규화 값 (CProfile: the six fields and body_config) - class mode or a class in scope. */
+  c_profile: CProfile.optional(),
   /**
    * The requested option codes only, from the encoder's `o_final`: `coverage` = the lot has an option list;
    * `present` observed, `imputed` set from the spec dictionary (never counted as present).
@@ -504,8 +543,10 @@ export const SearchError = z.object({
 });
 
 /**
- * X4 - what leaves for the customer: the 9 vehicle details, the group labels (차종·세대, 하위군, an owner-set
- * cluster label) and the offer price only - no auction house, lot number, date or internal price.
+ * X4 - the dispatch: the message `body` is what leaves for the customer; `items` hold, per car in the body's order, the
+ * 9 vehicle details, the group labels (차종·세대, the 하위군 when the body prints it, an owner-set cluster label) and
+ * the offer price - no date or internal price. `lot_key` is the CRM's internal join key (it encodes the auction house,
+ * round and entry) and is never put in the body.
  */
 export const DispatchMessage = z.object({
   dispatch_id: z.string(),

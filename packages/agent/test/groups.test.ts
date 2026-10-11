@@ -15,7 +15,10 @@ import {
   discLabel,
   diversify,
   FUEL_NODE,
+  diversifyTies,
   generationCheck,
+  tableKnowsGeneration,
+  varyingKeys,
   nkey,
   nodeKey,
   nodeLabel,
@@ -27,6 +30,7 @@ import {
   type DiscIn,
   type GroupInput,
 } from "../src/v6/groups.js";
+import { lotGeneration } from "../src/parser/generations.js";
 
 const lot = (o: Partial<GroupInput>): GroupInput => ({
   maker: "기아",
@@ -121,6 +125,20 @@ describe("하위군 (disc subgroups)", () => {
     expect(groups.map((g) => g.sub!.key)).toEqual(["drive=4WD&seats=7인승&cc=2.2", "drive=2WD&seats=7인승&cc=2.2", "drive=2WD&seats=7인승&cc=2.2", "seats=9인승"]);
     expect(groups[0]).toMatchObject({ clusters: [], source: "crm-recompute" });
   });
+
+  it("labels the subgroups of a node that mixes body categories by every member's keys, never one label for two keys", () => {
+    // made-up: one 승합 subgroup (seats only) and one with drive, seats and cc in the same node
+    const members = [
+      { key: "seats=11인승", values: { seats: "11인승" } },
+      { key: "drive=&seats=12인승&cc=", values: { drive: "", seats: "12인승", cc: "" } },
+    ];
+    expect(varyingKeys(members)).toEqual(["seats"]);
+    const a = { key: "seats=9인승", values: { seats: "9인승" } };
+    const b = { key: "drive=4WD&seats=9인승&cc=2.2", values: { drive: "4WD", seats: "9인승", cc: "2.2" } };
+    const keys = varyingKeys([a, b]);
+    expect(keys).toEqual(["drive", "cc"]);
+    expect(discLabel(a.values, keys)).not.toBe(discLabel(b.values, keys));
+  });
 });
 
 describe("generation scope, C profile and diversity", () => {
@@ -135,6 +153,23 @@ describe("generation scope, C profile and diversity", () => {
     expect(generationCheck([mq4], "carnival", 2010, "기아|카니발|올 뉴 카니발(YP)|디젤|A/T")).toBe("pass"); // its family has no generation entry
   });
 
+  it("reads a 세대 the table does not know like 세대 미상, and a code in brackets or an ordinal as the generation", () => {
+    // the table lists only the hybrid string of GN7: the plain one is unknown to it, kept for review inside the span
+    const gn7: GenerationScope = { family: "grandeur", stems: ["현대|그랜저|디 올뉴그랜저 하이브리드"], codes: ["GN7"], years: [2022, null], term: "그랜저 gn7", ambiguous: false };
+    expect(generationCheck([gn7], "grandeur", 2024, "현대|그랜저|디 올뉴그랜저|가솔린|A/T")).toBe("unknown");
+    expect(generationCheck([gn7], "grandeur", 2019, "현대|그랜저|디 올뉴그랜저|가솔린|A/T")).toBe("fail");
+    expect(generationCheck([gn7], "grandeur", 2024, "현대|그랜저|그랜저 IG|가솔린|A/T")).toBe("fail"); // a known IG string
+    expect(tableKnowsGeneration("현대|그랜저|디 올뉴그랜저|가솔린|A/T", "grandeur")).toBe(false);
+    // a code in brackets gives the generation, not the phase: unknown under a phase scope, pass under the whole one
+    const dl3fl: GenerationScope = { family: "k5", stems: ["기아|K5|더 뉴K5(DL3)"], codes: ["DL3"], years: [2023, null], term: "더 뉴 k5", ambiguous: false };
+    expect(generationCheck([dl3fl], "k5", 2024, "기아|K5|더 뉴K5 하이브리드(DL3)|하이브리드|A/T")).toBe("unknown");
+    expect(lotGeneration("기아|K5|K5 하이브리드(DL3)", "k5")).toMatchObject({ code: "DL3", phase: false });
+    // a generation with no 세대 strings at all: the ordinal names it
+    const g70: GenerationScope = { family: "7 series", stems: [], codes: ["G70"], years: [2022, null], term: "7시리즈 g70", ambiguous: false };
+    expect(generationCheck([g70], "7 series", 2023, "BMW|7시리즈|7시리즈(7세대)|가솔린|A/T")).toBe("pass");
+    expect(generationCheck([g70], "7 series", 2018, "BMW|7시리즈|7시리즈(6세대)|가솔린|A/T")).toBe("fail");
+  });
+
   it("writes the C 블록 정규화 값 like the user's 모닝 example", () => {
     const morning = { manufacturer_tier: ["MT_KOR_MASS"], vehicle_kind: ["VK_PASS"], body_type: ["BT_LIGHT"], fuel_type: ["FU_GAS"], transmission: ["TR_AT"], color4: ["CG_CHROMATIC"] };
     expect(cProfileText(morning)).toBe("제조사 티어 국산 대중 | 종별(자동차관리법 분류) 승용 | 차종(크기·형태) 경차 | 연료·동력 가솔린 | 변속기 자동(토크컨버터) | 색상군 유채색·기타");
@@ -145,5 +180,12 @@ describe("generation scope, C profile and diversity", () => {
     expect(diversify(items, (x) => x[0]!)).toEqual(["a1", "a2", "b1", "c1", "c2", "a3", "a4", "c3"]);
     expect(diversify(items, (x) => x[0]!, 1)).toEqual(["a1", "b1", "c1", "a2", "c2", "a3", "c3", "a4"]);
     expect(diversify([], (x: string) => x)).toEqual([]);
+  });
+
+  it("round-robins only within a run of equal scores, so a less similar item never moves ahead", () => {
+    const items = [["A1", 1], ["A2", 1], ["A3", 1], ["B1", 0.4]] as const;
+    expect(diversifyTies(items, (x) => x[1], (x) => x[0][0]!).map((x) => x[0])).toEqual(["A1", "A2", "A3", "B1"]);
+    const tied = [["A1", 1], ["A2", 1], ["A3", 1], ["B1", 1], ["C1", 0.5], ["C2", 0.5], ["D1", 0.5]] as const;
+    expect(diversifyTies(tied, (x) => x[1], (x) => x[0][0]!).map((x) => x[0])).toEqual(["A1", "A2", "B1", "A3", "C1", "C2", "D1"]);
   });
 });

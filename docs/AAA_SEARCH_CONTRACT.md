@@ -90,7 +90,7 @@ CRM 은 문의마다 아래 순서로 첫 번째로 맞는 모드를 정해 `mod
 | 1 | `spec` | 양식으로 받은 제원(`Inquiry.spec`), 또는 차종을 말하고 나머지 제원 중 4개 이상을 점값으로 줌(연식 · 최초등록, "이하"가 없는 주행, 색상, 연료, 배기량, 변속, 인승) — 문턱 4 는 기본값 | 1개 (lot 문장 꼴) | 범위 안 |
 | 2 | `model` | 제조사 · 차종 · 세대 · 모델 코드를 말함("현대 아무거나"도 제조사 범위) | 1개 (문의 문장) | 범위 안 |
 | 3 | `class` | 차급(SUV · 세단 · 경차 · 화물 · 승합 · 쿠페) 그리고/또는 C 값(국산 · 수입, 연료, 변속, 색상)만 — "SUV 아무거나"도 여기 | 0개 | 없음 — 차급 필터가 관문 |
-| 4 | `anything` | 아무거나 · any car · 추천, 또는 차량 낱말이 없음(예산 · 연식 · 주행 · 인승 · 옵션 · 사고만) | 선호 1개 / 무작위 0개 | 없음 |
+| 4 | `anything` | 아무거나 · any car · 추천, 또는 차량 낱말이 없음(예산 · 연식 · 주행 · 인승 · 옵션 · 사고만). 차급 없이 C 값과 함께 쓴 아무거나("디젤 아무거나", "국산 아무거나")도 여기 — 그 C 값은 후보를 좁힘(§2.9) | 선호 1개 / 무작위 0개 | 없음 |
 
 `chunks` 는 `model` · `spec` · `anything`(선호)에서 1개 이상, `class` · `anything`(무작위)에서 0개여야 합니다(스키마가 검사). `blocks_present` 는 실제로 보낸 블록만입니다 — `class` 는 T 가 없고(`["C"]` 등), 무작위는 빈 목록일 수 있습니다.
 
@@ -102,7 +102,7 @@ CRM 은 문의마다 아래 순서로 첫 번째로 맞는 모드를 정해 `mod
 | 승차인원·인승 | `filters.seats { values[] \| min \| max }` (§2.4) | 제원 인승(`identity.seats` — 상세 인승 칸 또는 이름의 `N인승`, `AAA:collector/src/vehicle/codebook.ts:201-204`), 없으면 하위군 `seats` 값 | `unknown` |
 | options | `filters.options_required[] { any_of: [OP_…] }`(필수), `o_block.groups[]`(선호) (§2.5) | **관측** 옵션(`o_final.present`)만 있음으로 셈 | 옵션 목록 없음 · 추정 옵션 → `unknown` |
 | colour | `filters.color4 { any_of: [CG_…] }`(단독), `exclude_codes.color4`(제외), `c_block.fields.color4`(선호) (§2.5) | `lot_norm.c.color4` (`AAA:encoder/g9_encoder/engine.py:86`) | `unknown` |
-| accident grade (외판·골격 판정) | `filters.accident { policy, n?, op?: "le"\|"lt", strict?, frame_counts_paint?, flood_free?, on_unknown }` — policy ∈ `any` · `no_judgment` · `paint_max` · `frame_accident` · `frame_clean` (§2.6) | §4 | §4 술어의 `unknown` |
+| accident grade (외판·골격 판정) | `filters.accident { policy, n?, op?: "le"\|"lt", strict?, frame_clean?, frame_counts_paint?, flood_free?, on_unknown }` — policy ∈ `any` · `no_judgment` · `paint_max` · `frame_accident` · `frame_clean` (§2.6) | §4 | §4 술어의 `unknown` |
 | vehicle details (입력) | `mode: "spec"`, `spec { maker, name, first_registration, year, km, color4, color_raw, fuel, cc, transmission, seats }`, `n_block.values { year, age_months, km, cc, seats }` (§2.7) | 범위 · T · C · N | — |
 | 차급만 (요청 3) | `mode: "class"`, `scope.classes[]`, 그 밖 C 값 `c_block` (§2.8) | §2.8 | 차급 코드가 없으면 범위 밖 |
 | 아무거나 (요청 3) | `mode: "anything"`, `anything { basis: "preference" \| "random", seed?, per_group }` (§2.9) | §1.4 | — |
@@ -115,7 +115,10 @@ CRM 은 문의마다 아래 순서로 첫 번째로 맞는 모드를 정해 `mod
 - 고유한 페이스리프트 이름("쏘나타 디 엣지")은 그 단계만, 모호한 이름("더 뉴 쏘렌토", "더 뉴 K5", "더 뉴 아반떼", "올 뉴 모닝", G70 …)은 문의 연식으로, 연식이 없거나 어느 기간에도 들지 않으면 후보 합집합 + `ambiguous: true`(CRM 승인자 표시 "세대 모호"). 하나를 몰래 고르지 않습니다.
 - 신형 · 구형 · 최신형은 범위가 아니라 부드러운 선호(CRM 쪽 동점 정리).
 - `stems` 는 수집기가 쓰는 세대 문자열 그대로입니다(예 MQ4 = `기아|쏘렌토|신형쏘렌토(MQ4)` · `신형쏘렌토 하이브리드(MQ4)` · `더 뉴쏘렌토(MQ4)` · `더 뉴쏘렌토 하이브리드(MQ4)`). 표는 CRM 이 갖습니다(`CRM:agent/src/parser/generation-table.ts`, `gen-table-0.1-draft` — 41개 차종 · 102개 세대, 공개 이름과 대략 연식만; 연식은 모호한 이름을 정할 때만 씀). AAA 가 노드에 공개 세대 코드(`gen_code`)를 실어 주면 CRM 은 코드로 맞추도록 바꿉니다(§5 항목 9).
-- CRM 은 X3 에서 같은 규칙으로 다시 확인합니다(`group.node.key` 의 줄기, 없으면 `details.name.gen` 과 차종).
+- 모델 이름이기도 한 코드("7시리즈 G70" — G70 은 제네시스 G70 이름이기도 함)는 그 차종 바로 옆에서만 세대로 읽고, 그때 그 낱말은 모델(제네시스 G70)이 아닙니다. 코드 단독은 표의 제조사가 아닌 다른 제조사를 말했으면 읽지 않습니다("마쯔다 MX5" ≠ 싼타페 MX5 — 확인 안 된 이름으로 남음).
+- 하위 차종의 세대는 함께 말한 상위 차종을 그 세대의 차종으로 좁힙니다("렉스턴 Q200" = 렉스턴 스포츠 · 칸, G4 렉스턴 아님; "X시리즈 G05" = X5).
+- 표가 풀지 못하는 세대 낱말(표에 없는 서수 "1세대 카니발", 그 차종 코드 꼴인데 표에 없는 코드 "카니발 KA5")은 차종 전체로 넓히지 않고 CRM 이 `Inquiry.generations_unresolved` 로 남겨 영업 담당자에게 넘깁니다(MODEL_UNRESOLVED, X2 를 보내도 추천 없음).
+- CRM 은 X3 에서 같은 규칙으로 다시 확인합니다(`group.node.key` 의 줄기, 없으면 `details.name.gen` 과 차종). 줄기가 요청 세대에 없으면 표로 그 세대 문자열의 세대를 찾습니다: 다른 단계 · 세대의 문자열이면 범위 밖, 세대만 알려 주는 문자열(코드 자체, 괄호 속 코드 "…(DL3)", 서수 "7시리즈(7세대)")이면 세대 전체 요청은 통과 · 단계 요청은 `unknown`. 표가 모르는 세대 문자열(표는 하루치 경매로 만들었음)은 세대 미상처럼 연식이 기간 ±1 안이면 `unknown`, 밖이면 범위 밖이고, 이렇게 연식만으로 정한 경우에는 AAA 의 `checks.generation = "pass"` 가 결정합니다(AAA 가 `gen_code` 로 세대를 알았음).
 
 ### 2.4 승차인원 · 인승 (차량 제원 | 하위군)
 
@@ -139,9 +142,10 @@ CRM 은 문의마다 아래 순서로 첫 번째로 맞는 모드를 정해 `mod
 | 차대·골격 사고 있음 → 2랭크 판정 값 이하 (2 · A · B · C 랭크) | `frame_accident` | — |
 | 차대·골격 사고 없음 → 1랭크 판정 값만 (1랭크) | `frame_clean` | — |
 | "무사고 도장 n판"(거래 관용구) | `paint_max` | `n`, `strict: true` |
+| 차대·골격 사고 없음과 함께 말한 판수("골격 무사고 도장 2판") | `paint_max` | `n`, `frame_clean: true` (두 키 모두 통과해야 함) |
 | (사고 무관) | `any` | — (`flood_free` 만 필터가 될 수 있음) |
 
-`frame_counts_paint`(없으면 `true`)는 2 · A · B · C 랭크의 도장을 골격 판정으로 셀지입니다 — `true` = 사용자 원문, `false` = 도장은 골격 사고가 아니라는 해석(CRM 설정 `accident_frame_counts_paint`, §4.3). 모든 키에 기본 하드 제외(침수 전손 · VIN 불량 · 등급 9)가 그대로 붙습니다. 원문 목록 밖의 문구("외판 n판", "외판 교환 n판" → `paint_max`, "단순교환 OK", "법정 무사고", "골격 무사고" → `frame_clean`)는 CRM 이 키로 바꿔 보냅니다.
+`frame_counts_paint`(없으면 `true`)는 2 · A · B · C 랭크의 도장을 골격 판정으로 셀지입니다 — `true` = 사용자 원문, `false` = 도장은 골격 사고가 아니라는 해석(CRM 설정 `accident_frame_counts_paint`, §4.3). 모든 키에 기본 하드 제외(침수 전손 · VIN 불량 · 등급 9)가 그대로 붙습니다. 원문 목록 밖의 문구("외판 n판", "외판 교환 n판" → `paint_max`, "단순교환 OK", "법정 무사고", "골격 무사고" → `frame_clean`)는 CRM 이 키로 바꿔 보냅니다. 골격 사고를 빼 달라는 문구("골격 사고 있는 차 제외", "프레임 손상 있는 차량은 안됩니다", "no frame-damaged cars")는 사고 있음이 아니라 `frame_clean` 입니다.
 
 ### 2.7 차량 제원 9종 입력 (`spec` 모드)
 
@@ -162,11 +166,13 @@ CRM 은 문의마다 아래 순서로 첫 번째로 맞는 모드를 정해 `mod
 | 승합 `van` | `vehicle_kind` = VK_VAN 또는 (`body_type` = BT_RV 이고 화물 아님) |
 | 쿠페 `coupe` | `body_type` = BT_SPORT |
 
-CRM 의 같은 표: `CRM:agent/src/v6/lots.ts` `CLASS_RULES`. 한 lot 이 두 차급일 수 있습니다(레이 밴 = 경차 · 화물). 차급과 함께 말한 그 밖의 C 값은 하드가 아니라 `c_block`(부드러운 C)입니다: 국산 → `manufacturer_tier` ∈ {MT_KOR_MASS, MT_KOR_PREM}, 수입 → {MT_EU_PREM, MT_EU_MASS, MT_JP, MT_US, MT_EV, MT_EXOTIC} (`AAA:vectorbook/used_car_vector_codebook_v6.json:694-731`; MT_EV 를 수입에 넣는 것은 CRM 기본값), 가솔린 → FU_GAS, 자동 → TR_AT, 색상 → color4, 소형 · 중형 · 대형 SUV → BT_SUV_S · M · L. 결과마다 C 정규화 값 6칸을 `c_profile` 로 돌려주세요(§3.1) — 사용자의 모닝 예(§1.4)가 이 값입니다.
+CRM 의 같은 표: `CRM:agent/src/v6/lots.ts` `CLASS_RULES`. 한 lot 이 두 차급일 수 있습니다(레이 밴 = 경차 · 화물). 차급과 함께 말한 그 밖의 C 값은 하드가 아니라 `c_block`(부드러운 C)입니다: 국산 → `manufacturer_tier` ∈ {MT_KOR_MASS, MT_KOR_PREM}, 수입 → {MT_EU_PREM, MT_EU_MASS, MT_JP, MT_US, MT_EV, MT_EXOTIC} (`AAA:vectorbook/used_car_vector_codebook_v6.json:694-731`; MT_EV 를 수입에 넣는 것은 CRM 기본값), 가솔린 → FU_GAS, 자동 → TR_AT, 색상 → color4, 소형 · 중형 · 대형 SUV → BT_SUV_S · M · L. CRM 도 이 C 값으로 lot 을 빼지 않습니다(연료 · 변속도 제약이 아님): 맞지 않는 결과는 승인자에게 "선호 C 불일치: …" 로 표시되고, 차급 모드의 순서는 s_C 수준마다 CRM 점수 → 차종·세대 노드 돌리기입니다(덜 비슷한 차가 더 비슷한 차보다 앞서지 않음). 결과마다 C 정규화 값 6칸과 `body_config`(화물 규칙이 읽음)를 `c_profile` 로 돌려주세요(§3.1) — 사용자의 모닝 예(§1.4)가 6칸의 값입니다.
 
 ### 2.9 아무거나 (요청 3)
 
-- **고객 데이터 있음** = CRM 에 그 고객의 선호 벡터가 있거나 그룹 선호가 비어 있지 않음. CRM 은 `anything.basis: "preference"` 와 청크 1개(고객 선호 T)를 보냅니다. AAA 는 `model` 과 같이 처리합니다(범위가 없으면 필터만). CRM 은 결과에 선호 유사도와 **그룹 선호 가점**을 더합니다: 구매 lot ×2.5 · 반응 lot × 피드백 점수 × 학습률 · 문의가 말한 세대 · 차종 ×1.0 을 최근성으로 감쇠하고 최댓값 1 로 정규화한 차종·세대 노드(줄기) · 하위군(`줄기|disc_key`) · 클러스터(`id`) · 차종 가중치 중 lot 이 맞는 가장 큰 값 × 0.3 — AAA `groupScore`(`AAA:collector/src/crm/engine.ts:102-122`)와 같은 방식이라 결과의 `group` 이 꼭 필요합니다. 같은 가점이 `class` 모드에도 붙습니다.
+- **고객 데이터 있음** = CRM 에 그 고객의 선호 벡터가 있거나 그룹 선호가 비어 있지 않음. CRM 은 `anything.basis: "preference"` 와 청크 1개(고객 선호 T)를 보냅니다. AAA 는 `model` 과 같이 처리합니다(범위가 없으면 필터만). CRM 은 결과에 선호 유사도와 **그룹 선호 가점**을 더합니다: 구매 lot ×2.5 · 반응 lot × 피드백 점수 × 학습률 · 문의가 말한 세대 · 차종 ×1.0 을 최근성으로 감쇠하고 최댓값 1 로 정규화한 차종·세대 노드(줄기) · 하위군(`줄기|disc_key`) · 클러스터(`id`) · 차종 가중치 중 lot 이 맞는 **가장 구체적인 단계**(클러스터 > 하위군 > 차종·세대 > 차종)의 값(그 단계 안에서는 가장 큰 값, AAA `groupScore` `AAA:collector/src/crm/engine.ts:102-122` 처럼) × 0.3 — 좋아한 차종이 거절한 차종·세대를 가리지 않습니다. 결과의 `group` 이 꼭 필요합니다. 같은 가점이 `class` 모드에도 붙습니다.
+- **고객 데이터가 그룹 선호뿐**(선호 벡터가 아직 없거나 인코더 릴리스가 바뀌어 버려짐)이면 쓸 선호 T 가 없으므로 CRM 은 무작위 요청(아래)을 보내고 받은 후보를 그룹 선호로 정렬합니다. 승인자에게는 "고객 그룹 선호 기반(선호 벡터 없음)"으로 보이고 "고객 데이터 없음"으로는 보이지 않습니다.
+- 차급 없이 C 값과 함께 쓴 아무거나("디젤 아무거나", "국산 아무거나")는 그 연료 · 국산/수입으로 후보를 좁힙니다: `exclude_codes.fuel_type` · `exclude_codes.manufacturer_tier` 에 나머지 코드를 실어 보내고(뽑기 전에 빼 주세요), CRM 도 X3 에서 연료(제약)와 티어(C 코드, 모르면 "미확인")를 다시 확인합니다.
 - **고객 데이터 없음** = `anything { basis: "random", seed: <문의 id>, per_group: 1 }`, 청크 없음. AAA 는 A0 를 통과하고 제시 가능한 차만 남긴 뒤, 차종·세대 노드를 `seed` 로 섞어 노드마다 `per_group` 대씩 돌아가며 k 대까지 뽑습니다(균등이 아니라 노드별 층화 — CRM 기본값). 같은 `seed` 는 같은 결과여야 합니다(승인자 · 감사 재현). CRM 은 순서를 바꾸지 않습니다.
 
 ### 2.10 X2 예시 (만든 값)
@@ -206,7 +212,7 @@ CRM 의 같은 표: `CRM:agent/src/v6/lots.ts` `CLASS_RULES`. 한 lot 이 두 �
 | `group` | **그룹 정보** §3.2 | 차종·세대 · 하위군 이름만 (클러스터는 `customer_label` 이 있을 때만) |
 | `options` | 요청한 O 코드에 대해서만 `{coverage, present, imputed}` | 승인자만 |
 | `accident` | 요청에 사고 키가 있을 때 판정 값 §4.5 | 승인자만 |
-| `c_profile` | `class` 모드 · 차급 범위일 때 C 정규화 값 6칸(티어 · 종별 · 차종 · 연료 · 변속 · 색상군, 한국어 이름 포함) | 차급 이름만 |
+| `c_profile` | `class` 모드 · 차급 범위일 때 C 정규화 값 6칸(티어 · 종별 · 차종 · 연료 · 변속 · 색상군)과 `body_config`(화물 규칙 `BC_VAN`) — 코드북 코드만, 그 밖의 칸은 CRM 이 버림 | 차급 이름만 |
 | `checks` | 요청 키별 `pass` \| `unknown` (`scope` · `generation` · `seats` · `options_required` · `color4` · `exclude_codes.color4` · `accident`). 실패는 돌려주지 않음 | 아니요 |
 | `lot_key` | 출품 식별 `<source>\|<round>\|<venue>\|<lane>\|<entry>` — **4.2 목록 밖, 내부 전용** (조인 · 매입 · 추적) | 아니요 |
 | `price` | `LotPrice`(낙찰가 · 희망가 · 예측가 …, `CRM:contracts/src/messages.ts:309-320`) — **4.2 목록 밖, 내부 전용** (CRM 제시 가격 규칙이 필요) | 아니요 (제시 가격만) |
@@ -309,6 +315,7 @@ disc_config: { cats: {...}, ccStep: 0.1 }       // 응답마다 한 번 (= state
 | `paint_max` n (`op: le`) | `n_max ≤ n` · special 아님 | `n_min > n` · special | 그 밖 |
 | `paint_max` n (`op: lt`) | 위에서 n−1 | 위에서 n−1 | 그 밖 ("0판 미만"은 필터 아님) |
 | `paint_max` n `strict` ("무사고 도장 n판") | 위 PASS 이고 `exch = false` · `frame_es = false` | 위 FAIL 또는 exch · frame_es | 그 밖 |
+| `paint_max` n `frame_clean` ("골격 무사고 도장 n판") | 위 PASS 이고 `frame_clean` PASS | 위 FAIL 또는 `frame_clean` FAIL | 그 밖 |
 | `paint_max` 0 도장 이력 없음 | = 무사고 | = 무사고 | = 무사고 |
 | `frame_accident` 차대·골격 사고 있음 | frame = 참 | frame = 거짓 | frame = 모름 |
 | `frame_clean` 차대·골격 사고 없음 | frame = 거짓 · special 아님 | frame = 참 · special | frame = 모름 |
@@ -338,7 +345,7 @@ disc_config: { cats: {...}, ccStep: 0.1 }       // 응답마다 한 번 (= state
 
 ### 4.6 X3 `accident` 와 반환 값
 
-`{ evidence: "detail"|"partial"|"coarse"|"none", n_min, n_max, exch, frame_es, frame_paint, special, repaint_all, flood, judged: [{pos, part, rank, class}], noted: [{pos, part, type}] }`
+`{ evidence: "detail"|"partial"|"coarse"|"none", n_min, n_max, exch, frame_es, frame_paint, special, repaint_all, flood, judged: [{pos, part, rank, class}], noted: [{pos, part, type}] }` — `noted.type` 은 코드북 수리 유형(`status_dictionary.repair_types`)만입니다.
 
 CRM 이 보이는 반환 값: 무사고 → "판정 값 없음", 도장 n판 → "판정 N판"(n_max 가 null 이면 "N판 이상"), 도장 이력 없음 → "0판", 사고 있음 → 2랭크 이하 판정 위치와 분류, 사고 없음 → "1랭크 판정만: …" 또는 "판정 없음". 등급 숫자 · `legal` · 원 기호 · 평가점은 돌려주지 않습니다.
 

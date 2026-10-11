@@ -73,7 +73,7 @@ export function internalTable(d: DispatchRow, ctx: ApprovalContext | null | unde
   const request = record(search?.request);
   const spec = SpecQuery.safeParse(request?.spec);
   const mode = typeof search?.mode === "string" ? (search.mode as SearchMode) : null;
-  const basis = search?.anything_basis === "preference" || search?.anything_basis === "random" ? search.anything_basis : null;
+  const basis = search?.anything_basis === "preference" || search?.anything_basis === "group" || search?.anything_basis === "random" ? search.anything_basis : null;
   const rows = list(d.lot_keys).map((key, i) => {
     const pick = picks.get(key) ?? null;
     const lot = ctx?.lots.get(key) ?? null;
