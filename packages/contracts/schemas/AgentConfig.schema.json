@@ -182,6 +182,10 @@
       "default": false,
       "type": "boolean"
     },
+    "accident_frame_counts_paint": {
+      "default": true,
+      "type": "boolean"
+    },
     "score_thresholds": {
       "default": {
         "default": {

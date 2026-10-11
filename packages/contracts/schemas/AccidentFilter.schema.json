@@ -6,12 +6,10 @@
       "type": "string",
       "enum": [
         "any",
-        "no_accident",
-        "no_paint",
+        "no_judgment",
         "paint_max",
-        "panels_max",
-        "legal_no_accident",
-        "exchange_max"
+        "frame_accident",
+        "frame_clean"
       ]
     },
     "n": {
@@ -25,6 +23,19 @@
           "type": "null"
         }
       ]
+    },
+    "op": {
+      "type": "string",
+      "enum": [
+        "le",
+        "lt"
+      ]
+    },
+    "strict": {
+      "type": "boolean"
+    },
+    "frame_counts_paint": {
+      "type": "boolean"
     },
     "flood_free": {
       "type": "boolean"

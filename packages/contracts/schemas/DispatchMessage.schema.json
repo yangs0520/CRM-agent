@@ -35,62 +35,176 @@
           "lot_key": {
             "type": "string"
           },
-          "listing": {
+          "details": {
             "type": "object",
             "properties": {
-              "year": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
               "maker": {
                 "type": "string"
               },
-              "model": {
-                "type": "string"
-              },
-              "generation": {
-                "type": [
-                  "string",
-                  "null"
+              "name": {
+                "type": "object",
+                "properties": {
+                  "family": {
+                    "type": "string"
+                  },
+                  "gen": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "trim": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "family",
+                  "gen",
+                  "trim"
                 ]
               },
-              "trim": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "fuel": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "mileage_km": {
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "auction_house": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "lot_no": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "auction_date": {
+              "first_registration": {
                 "anyOf": [
                   {
                     "type": "string",
-                    "format": "date",
-                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                    "pattern": "^\\d{4}-\\d{2}(-\\d{2})?$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "year": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "km": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "color": {
+                "type": "object",
+                "properties": {
+                  "raw": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "group4": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "CG_WHITE",
+                          "CG_BLACK",
+                          "CG_GRAYSILVER",
+                          "CG_CHROMATIC"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "raw",
+                  "group4"
+                ]
+              },
+              "fuel": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "label": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
+              "cc": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "transmission": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "label": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
+              "seats": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 45
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "seats_source": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "spec",
+                      "subgroup"
+                    ]
                   },
                   {
                     "type": "null"
@@ -99,14 +213,42 @@
               }
             },
             "required": [
-              "year",
               "maker",
-              "model",
+              "name",
+              "first_registration",
+              "year",
+              "km",
+              "color",
               "fuel",
-              "mileage_km",
-              "auction_house",
-              "lot_no",
-              "auction_date"
+              "cc",
+              "transmission",
+              "seats",
+              "seats_source"
+            ]
+          },
+          "group": {
+            "type": "object",
+            "properties": {
+              "node_label": {
+                "type": "string"
+              },
+              "sub_label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cluster_label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "node_label",
+              "sub_label",
+              "cluster_label"
             ]
           },
           "offer_price": {
@@ -121,7 +263,8 @@
         },
         "required": [
           "lot_key",
-          "listing",
+          "details",
+          "group",
           "offer_price",
           "currency"
         ]

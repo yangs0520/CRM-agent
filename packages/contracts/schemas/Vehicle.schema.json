@@ -210,6 +210,115 @@
         "string",
         "null"
       ]
+    },
+    "first_registration": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "seats": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "seats_source": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "spec",
+            "subgroup"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "generation": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "trim": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "color_group": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "transmission_label": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "group": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "node_key": {
+              "type": "string"
+            },
+            "node_label": {
+              "type": "string"
+            },
+            "sub_key": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sub_label": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cluster_ids": {
+              "default": [],
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "aaa",
+                "crm-recompute"
+              ]
+            }
+          },
+          "required": [
+            "node_key",
+            "node_label",
+            "sub_key",
+            "sub_label",
+            "source"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [

@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "maker": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "name": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "first_registration": {
+      "default": null,
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "year": {
+      "default": null,
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "km": {
+      "default": null,
+      "anyOf": [
+        {
+          "type": "number",
+          "minimum": 0
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "color4": {
+      "default": null,
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "CG_WHITE",
+            "CG_BLACK",
+            "CG_GRAYSILVER",
+            "CG_CHROMATIC"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "color_raw": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "fuel": {
+      "default": null,
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^FU_[A-Z_]+$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "cc": {
+      "default": null,
+      "anyOf": [
+        {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "transmission": {
+      "default": null,
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^TR_[A-Z_]+$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "seats": {
+      "default": null,
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 45
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  }
+}

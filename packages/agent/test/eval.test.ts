@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { LotFacts } from "@crm/contracts";
+import type { VehicleDetails } from "@crm/contracts";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
 import { EvalIntent, gradedLot, intentScope, lotInScope, parseEvalSet, silverGrade, type GradedLot } from "../src/eval/grades.js";
@@ -28,9 +28,10 @@ import {
   type GateInquiry,
 } from "../src/eval/metrics.js";
 import { formatEvalReport } from "../src/eval/report.js";
-import { trialFacts } from "../src/trial/aaa-parse.js";
 import { openTrialWorld, type TrialWorld } from "../src/trial/world.js";
+import { judgmentFromCoarse, judgmentFromPos } from "../src/v6/judgments.js";
 import { lotClasses, lotCodes } from "../src/v6/lots.js";
+import type { LotEvidence } from "../src/v6/requirements.js";
 import { inScope } from "../src/v6/targeting.js";
 
 const FIXTURES = fileURLToPath(new URL("./fixtures/aaa", import.meta.url));
@@ -145,31 +146,44 @@ describe("eval metrics - search-score threshold", () => {
 
 describe("silver grades (methodology §4.2)", () => {
   const tol = { year_tolerance: 1, mileage_tolerance: 0.15, budget_tolerance: 0.1 };
-  const facts = (o: Partial<LotFacts> = {}): LotFacts => ({ c: { body_type: ["BT_SUV_M"], transmission: ["TR_AT"] }, seats: 7, ...o });
-  const lot = (o: Partial<GradedLot["listing"]> = {}, extra: Partial<Pick<GradedLot, "facts" | "classes" | "offer_price">> = {}): GradedLot => {
-    const x = { facts: facts(), classes: ["suv"] as GradedLot["classes"], offer_price: 29_000_000 as number | null, ...extra };
-    const listing = { year: 2021, maker: "기아", model: "쏘렌토", fuel: "FU_DSL", mileage_km: 45_000, auction_house: "K Car", lot_no: null, auction_date: "2026-10-06", ...o };
-    return gradedLot(listing, x.facts, x.classes, x.offer_price);
+  const evidence = (o: Partial<LotEvidence> = {}): LotEvidence => ({ c: { body_type: ["BT_SUV_M"], transmission: ["TR_AT"] }, ...o });
+  const DETAILS: VehicleDetails = {
+    maker: "기아",
+    name: { family: "쏘렌토", gen: null, trim: null },
+    first_registration: null,
+    year: 2021,
+    km: 45_000,
+    color: { raw: null, group4: null },
+    fuel: { code: "FU_DSL", label: "디젤" },
+    cc: 2151,
+    transmission: { code: "TR_AT", label: "자동" },
+    seats: 7,
+    seats_source: "spec",
   };
+  const lot = (o: Partial<VehicleDetails> = {}, extra: Partial<Pick<GradedLot, "evidence" | "classes" | "offer_price">> = {}): GradedLot => {
+    const x = { evidence: evidence(), classes: ["suv"] as GradedLot["classes"], offer_price: 29_000_000 as number | null, ...extra };
+    return gradedLot({ ...DETAILS, ...o }, x.evidence, x.classes, x.offer_price);
+  };
+  const named = (maker: string, family: string): Partial<VehicleDetails> => ({ maker, name: { family, gen: null, trim: null } });
   const intent = (o: Record<string, unknown>) => EvalIntent.parse({ models: ["쏘렌토"], year_min: 2021, km_max: 50_000, fuels: ["디젤"], budget_max_krw: 30_000_000, ...o });
 
   it("grades 3 inside every tolerance, 2 with one soft field in the doubled band, 1 with two", () => {
     expect(silverGrade(intent({}), lot(), tol)).toEqual({ grade: 3, in_scope: true, depends_on_unknown: false, unknown: [] });
-    expect(silverGrade(intent({}), lot({ year: 2020, mileage_km: 57_000 }), tol).grade).toBe(3); // year −1, km +14 %
+    expect(silverGrade(intent({}), lot({ year: 2020, km: 57_000 }), tol).grade).toBe(3); // year −1, km +14 %
     expect(silverGrade(intent({}), lot({ year: 2019 }), tol).grade).toBe(2); // year off by 2
-    expect(silverGrade(intent({}), lot({ mileage_km: 61_000 }), tol).grade).toBe(2); // km +22 %
+    expect(silverGrade(intent({}), lot({ km: 61_000 }), tol).grade).toBe(2); // km +22 %
     expect(silverGrade(intent({}), lot({}, { offer_price: 34_000_000 }), tol).grade).toBe(2); // budget +13 %
     expect(silverGrade(intent({}), lot({}, { offer_price: 37_000_000 }), tol).grade).toBe(1); // +23 %: beyond twice the tolerance
-    expect(silverGrade(intent({}), lot({ year: 2019, mileage_km: 61_000 }), tol).grade).toBe(1);
+    expect(silverGrade(intent({}), lot({ year: 2019, km: 61_000 }), tol).grade).toBe(1);
     expect(silverGrade(intent({}), lot({ year: 2016 }), tol).grade).toBe(1); // in scope, far off: internal only
   });
 
   it("a hard field that fails gives 1; another model 0, a declared substitute 1", () => {
-    expect(silverGrade(intent({}), lot({ fuel: "FU_GAS" }), tol).grade).toBe(1);
+    expect(silverGrade(intent({}), lot({ fuel: { code: "FU_GAS", label: "가솔린" } }), tol).grade).toBe(1);
     expect(silverGrade(intent({ transmission: "manual" }), lot(), tol).grade).toBe(1);
     expect(silverGrade(intent({ seats: { values: [5] } }), lot(), tol).grade).toBe(1);
-    expect(silverGrade(intent({}), lot({ model: "싼타페", maker: "현대" }), tol)).toMatchObject({ grade: 0, in_scope: false });
-    expect(silverGrade(intent({ substitutes: ["싼타페"] }), lot({ model: "싼타페", maker: "현대" }), tol).grade).toBe(1);
+    expect(silverGrade(intent({}), lot(named("현대", "싼타페")), tol)).toMatchObject({ grade: 0, in_scope: false });
+    expect(silverGrade(intent({ substitutes: ["싼타페"] }), lot(named("현대", "싼타페")), tol).grade).toBe(1);
     // a class scope reads the lot's classes; an unknown class is out of scope
     const suv = EvalIntent.parse({ classes: ["suv"] });
     expect(silverGrade(suv, lot(), tol).grade).toBe(3);
@@ -189,29 +203,31 @@ describe("silver grades (methodology §4.2)", () => {
     ].map((x) => intentScope(EvalIntent.parse(x)));
     let checked = 0;
     for (const r of world.records) {
-      const facts = trialFacts(world.byKey.get(r.lot_key)!);
-      const classes = lotClasses(lotCodes(facts, r.vector).codes);
-      const g = gradedLot(r.listing, facts, classes, null);
+      const ev = world.evidence.get(r.lot_key)!;
+      const classes = lotClasses(lotCodes(ev.c ? { c: ev.c } : undefined, r.vector).codes);
+      const g = gradedLot(ev.details, ev, classes, null);
       for (const scope of scopes) {
         expect(lotInScope(scope, g)).toBe(inScope(scope, r.listing, classes));
         checked += 1;
       }
     }
     expect(checked).toBe(world.records.length * scopes.length);
-    expect(world.records.some((r) => lotInScope(scopes[0]!, gradedLot(r.listing, undefined, null, null)))).toBe(true);
+    expect(world.records.some((r) => lotInScope(scopes[0]!, gradedLot(world.evidence.get(r.lot_key)!.details, undefined, null, null)))).toBe(true);
   });
 
   it("reads an unknown field as met and says when the grade depends on it", () => {
-    const g = silverGrade(intent({ seats: { min: 7 }, options: [["OP_SUNROOF", "OP_PANORAMA"]] }), lot({}, { facts: facts({ seats: null }) }), tol);
+    const g = silverGrade(intent({ seats: { min: 7 }, options: [["OP_SUNROOF", "OP_PANORAMA"]] }), lot({ seats: null, seats_source: null }), tol);
     expect(g).toEqual({ grade: 3, in_scope: true, depends_on_unknown: true, unknown: ["seats", "options"] });
     const price = silverGrade(intent({}), lot({}, { offer_price: null }), tol);
     expect(price).toMatchObject({ grade: 3, depends_on_unknown: true, unknown: ["price"] });
     // without a budget the price is not asked, so a lot that cannot be priced is not uncertain
     expect(silverGrade(intent({ budget_max_krw: null }), lot({}, { offer_price: null }), tol).depends_on_unknown).toBe(false);
-    // 무사고 is the CRM predicate: a coarse 무사고 label [0, 2] passes, 단순교환 [3, 4] fails
-    const clean = { grade: 0, coarse: true, grade_min: 0, grade_max: 2 };
-    expect(silverGrade(intent({ accident: { policy: "no_accident" } }), lot({}, { facts: facts({ accident: clean }) }), tol).grade).toBe(3);
-    expect(silverGrade(intent({ accident: { policy: "no_accident" } }), lot({}, { facts: facts({ accident: { grade: 3, coarse: true, grade_min: 3, grade_max: 4 } }) }), tol).grade).toBe(1);
+    // 무사고 is the CRM predicate (판정 값 전무): a clean detail passes, a coarse KOLON 무사고 label says nothing about
+    // paint (unknown, read as met), 단순교환 fails
+    const noAccident = intent({ accident: { policy: "no_accident" } });
+    expect(silverGrade(noAccident, lot({}, { evidence: evidence({ accident: judgmentFromPos({}, { site: "kolon" }) }) }), tol)).toMatchObject({ grade: 3, depends_on_unknown: false });
+    expect(silverGrade(noAccident, lot({}, { evidence: evidence({ accident: judgmentFromCoarse(0, { site: "kolon" }) }) }), tol)).toMatchObject({ grade: 3, depends_on_unknown: true, unknown: ["accident"] });
+    expect(silverGrade(noAccident, lot({}, { evidence: evidence({ accident: judgmentFromCoarse(3, { site: "kolon" }) }) }), tol).grade).toBe(1);
   });
 });
 

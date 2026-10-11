@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "string",
+  "enum": [
+    "scope",
+    "generation",
+    "seats",
+    "options_required",
+    "color4",
+    "exclude_codes.color4",
+    "accident"
+  ]
+}

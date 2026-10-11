@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { AgentConfig, Customer, FeedbackEvent, Inquiry, Purchase, scoreThresholdFor, TRIAL_STANDIN_FINGERPRINT, type AccidentFacts, type ColorGroup, type LotFacts } from "@crm/contracts";
+import { AgentConfig, Customer, FeedbackEvent, Inquiry, Purchase, scoreThresholdFor, TRIAL_STANDIN_FINGERPRINT, type AccidentJudgment, type ColorGroup, type SearchResult } from "@crm/contracts";
 import { blockCos, blockwiseMean, C_FIELDS, decodeCCodes, presentBlocks, referenceScore, tOnly, WEIGHT_PROFILES } from "@crm/encoding";
 import { describe, expect, it } from "vitest";
 import {
@@ -8,7 +8,7 @@ import {
   buildProfiles,
   buildVehicleClusters,
   canonicalModels,
-  checkAccidentPolicy,
+  checkAccident,
   checkFloodFree,
   chooseK,
   clusterProfiles,
@@ -22,7 +22,11 @@ import {
   fitClusters,
   gateScore,
   inScope,
+  judgmentFromCoarse,
+  judgmentFromPos,
+  judgmentNone,
   kmeans,
+  legacyToKey,
   listingModel,
   lotClasses,
   lotCodes,
@@ -30,7 +34,6 @@ import {
   modelFamilies,
   modelScope,
   needsRecluster,
-  outerPanelCounts,
   partialC,
   partialO,
   prng,
@@ -263,7 +266,7 @@ describe("METHOD 3 - targeting through X2/X3", () => {
 
     it("keeps only lots of the requested model and returns fewer picks instead of padding", async () => {
       const { r, w } = await runAll({ text: "Tucson diesel 2019 or newer, budget 2500만원", models: ["tucson"], fuels: ["diesel"], year_min: 2019, budget_max: 25_000_000 });
-      expect(w.search.requests[0]!.filters.scope).toEqual({ families: ["tucson"], makers: [], classes: [], on_unknown: "exclude" });
+      expect(w.search.requests[0]!.filters.scope).toEqual({ families: ["tucson"], makers: [], classes: [], generations: [], on_unknown: "exclude" });
       expect(r.relaxed).toBe(false);
       expect(r.lots).toHaveLength(3);
       expect(r.lots.map((l) => modelOf(l.lot_key))).toEqual(["tucson", "tucson", "tucson"]);
@@ -342,7 +345,7 @@ describe("METHOD 3 - targeting through X2/X3", () => {
       const w = worldOf(bmw);
       const parse = (t: string) => new RuleBasedInquiryParser().parse(t, "C002", { now: NOW });
       const r = await target(parse("BMW 520d 2019 diesel"), ctx, { search: w.search, embedder: w.embedder }, NOW, open);
-      expect(w.search.requests[0]!.filters.scope).toEqual({ families: ["5 series"], makers: ["bmw"], classes: [], on_unknown: "exclude" });
+      expect(w.search.requests[0]!.filters.scope).toEqual({ families: ["5 series"], makers: ["bmw"], classes: [], generations: [], on_unknown: "exclude" });
       expect(r.lots.map((l) => l.lot_key).sort()).toEqual(["VB501", "VB502"]);
       for (const key of ["VB301", "VB302", "VBX01"]) expect(r.excluded).toContainEqual({ lot_key: key, reason: "MODEL_SCOPE" });
       const unknown = await target(parse("BMW E90 diesel"), ctx, { search: w.search, embedder: w.embedder }, NOW, open);
@@ -501,10 +504,10 @@ describe("METHOD 3 - targeting through X2/X3", () => {
       expect(cab.r.lots).toEqual([]);
       expect(cab.r.queued_for_sales).toEqual([{ customer_id: "C002", reason: "NO_RESULTS" }]);
       const clean = await run({ text: "쏘렌토 무사고 2020", models: ["sorento"], year_min: 2020, year_max: 2020 });
-      expect(clean.filters.accident).toEqual({ policy: "no_accident", on_unknown: "review" });
+      expect(clean.filters.accident).toEqual({ policy: "no_judgment", on_unknown: "review" }); // 무사고 = 판정 값 전무
       expect(clean.filters.buyer_preferences).toEqual(["무사고·무교환"]); // the codebook's preference name
       expect(clean.r.lots.length).toBeGreaterThan(0);
-      for (const l of clean.r.lots) expect(l.reasons).toContain("미확인: 사고 (무사고)");
+      for (const l of clean.r.lots) expect(l.reasons).toContain("미확인: 사고 (무사고 — 판정 값 전무)");
       const plain = await run({ text: "Kia Sorento 2020", models: ["sorento"], year_min: 2020, year_max: 2020 });
       expect(plain.filters.buyer_preferences).toEqual([]);
       expect(plain.filters).not.toHaveProperty("accident");
@@ -546,23 +549,38 @@ describe("METHOD 3 - targeting through X2/X3", () => {
   describe("structured conditions (R3): X2 encoding and the tri-state check on X3 facts", () => {
     const sorentos = [1, 2, 3, 4, 5].map((i) => syntheticVehicle(`VS00${i}`, "kia", "sorento", 2020, 50_000 + i * 1_000, 15_000_000 + i * 100_000));
     const open = { score_thresholds: { default: { abs: null, rel: 0 }, by_fingerprint: {} } };
-    const detail = (o: Partial<AccidentFacts> = {}): AccidentFacts => ({
-      grade: 0, coarse: false, grade_min: 0, grade_max: 0, legal: false, frame_now: false, painted_outer: 0, replaced_outer: 0, panels_outer: 0,
-      paint_recorded: true, repaint_all: false, special_known: true, flood: false, ...o,
-    });
-    // made-up X3 facts: a clean white 7-seater with sunroof and navi, a 5-seater, one that knows nothing, a 골격 lot, a black one without sunroof
-    const FACTS: Record<string, LotFacts> = {
-      VS001: { seats: 7, color: { group4: "CG_WHITE" }, options: { coverage: true, present: ["OP_SUNROOF", "OP_NAVI"], imputed: [] }, accident: detail() },
-      VS002: { seats: 5, color: { group4: "CG_WHITE" }, options: { coverage: true, present: ["OP_SUNROOF"], imputed: [] }, accident: detail() },
-      VS003: { accident: { grade: 0, coarse: true, grade_min: 0, grade_max: 2 } },
-      VS004: { seats: 7, options: { coverage: true, present: ["OP_SUNROOF"], imputed: [] }, accident: { grade: 5, coarse: true, grade_min: 5, grade_max: 8 } },
-      VS005: { seats: 7, color: { group4: "CG_BLACK" }, options: { coverage: true, present: ["OP_NAVI"], imputed: [] }, accident: detail() },
+    // made-up 외판·골격 records: a clean KOLON detail (no marks, history known), a coarse KOLON 무사고 label, a 골격 label
+    const clean = judgmentFromPos({}, { site: "kolon", special: false, flood: false, repaintAll: false });
+    const coarseClean = judgmentFromCoarse(0, { site: "kolon" });
+    const frame = judgmentFromCoarse(5, { site: "kolon" });
+    /** The X3 values the stand-in returns for a made-up lot: detail seats and colour, the requested options, the judgment. */
+    type X3Values = { seats?: number; color?: ColorGroup; options?: SearchResult["options"]; accident?: AccidentJudgment };
+    const opts = (...present: string[]): SearchResult["options"] => ({ coverage: true, present, imputed: [] });
+    // a clean white 7-seater with sunroof and navi, a 5-seater, one that knows nothing, a 골격 lot, a black one without sunroof
+    const FACTS: Record<string, X3Values> = {
+      VS001: { seats: 7, color: "CG_WHITE", options: opts("OP_SUNROOF", "OP_NAVI"), accident: clean },
+      VS002: { seats: 5, color: "CG_WHITE", options: opts("OP_SUNROOF"), accident: clean },
+      VS003: { accident: coarseClean },
+      VS004: { seats: 7, options: opts("OP_SUNROOF"), accident: frame },
+      VS005: { seats: 7, color: "CG_BLACK", options: opts("OP_NAVI"), accident: clean },
     };
-    /** The stand-in X3 (which ignores the R3 filters) with made-up facts and filter_checks per lot. */
-    const withFacts = (w: ReturnType<typeof worldOf>, facts: Record<string, LotFacts> = FACTS, checks: Record<string, Record<string, "pass" | "unknown">> = {}): SearchClient => ({
+    /** The stand-in X3 (which ignores the 4.2 keys) with made-up returned values and checks per lot. */
+    const withFacts = (w: ReturnType<typeof worldOf>, facts: Record<string, X3Values> = FACTS, checks: Record<string, Record<string, "pass" | "unknown">> = {}): SearchClient => ({
       async search(req) {
         const res = await w.search.search(req);
-        return { ...res, results: res.results.map((x) => ({ ...x, facts: { ...x.facts, ...facts[x.lot_key] }, ...(checks[x.lot_key] ? { filter_checks: checks[x.lot_key] } : {}) })) };
+        return {
+          ...res,
+          results: res.results.map((x) => {
+            const f = facts[x.lot_key] ?? {};
+            return {
+              ...x,
+              details: { ...x.details, ...(f.seats ? { seats: f.seats, seats_source: "spec" as const } : {}), ...(f.color ? { color: { raw: null, group4: f.color } } : {}) },
+              ...(f.options ? { options: f.options } : {}),
+              ...(f.accident ? { accident: f.accident } : {}),
+              ...(checks[x.lot_key] ? { checks: checks[x.lot_key]! } : {}),
+            };
+          }),
+        };
       },
     });
     const TEXT = "쏘렌토 7인승 흰색 선호, 썬루프 필수, 네비 있으면 좋고, 무사고, 침수 없는 차";
@@ -578,7 +596,7 @@ describe("METHOD 3 - targeting through X2/X3", () => {
       expect(req.filters).toMatchObject({
         seats: { values: [7], on_unknown: "review" },
         options_required: [{ any_of: ["OP_SUNROOF", "OP_PANORAMA"], on_unknown: "review" }],
-        accident: { policy: "no_accident", flood_free: true, on_unknown: "review" },
+        accident: { policy: "no_judgment", flood_free: true, on_unknown: "review" },
         buyer_preferences: ["무사고·무교환", "침수 이력 없음"],
       });
       expect(req.filters).not.toHaveProperty("color4"); // a preferred colour is no filter
@@ -607,9 +625,12 @@ describe("METHOD 3 - targeting through X2/X3", () => {
       expect(new Set(r.lots.map((l) => l.lot_key))).toEqual(new Set(["VS001", "VS003"]));
       for (const key of ["VS002", "VS004", "VS005"]) expect(r.excluded).toContainEqual({ lot_key: key, reason: "REQUIREMENTS" }); // 5 seats, 골격, no sunroof in its option list
       const reasons = (key: string) => r.lots.find((l) => l.lot_key === key)!.reasons;
-      expect(reasons("VS001")).toEqual(expect.arrayContaining(["seats 7", "sunroof", "accident no_accident, no flood", "preferred colour white", "option navigation"]));
+      expect(reasons("VS001")).toEqual(expect.arrayContaining(["seats 7", "sunroof", "accident no_judgment, no flood", "preferred colour white", "option navigation"]));
       expect(reasons("VS001").filter((x) => x.startsWith("미확인"))).toEqual([]);
-      expect(reasons("VS003")).toEqual(expect.arrayContaining(["미확인: 승차인원 (7인승)", "미확인: 옵션 썬루프", "미확인: 침수 이력", "미확인(선호): 색상 흰색·진주, 내비게이션"]));
+      // a coarse 무사고 label says nothing about paint: 무사고 (판정 값 전무) is unknown, never passed
+      expect(reasons("VS003")).toEqual(
+        expect.arrayContaining(["미확인: 승차인원 (7인승)", "미확인: 옵션 썬루프", "미확인: 사고 (무사고 — 판정 값 전무), 침수 이력", "미확인(선호): 색상 흰색·진주, 내비게이션"]),
+      );
       expect(r.relaxed).toBe(false);
       expect(r.dispatches.length).toBeGreaterThan(0);
       for (const d of r.dispatches) expect(d.lot_keys).not.toEqual(expect.arrayContaining(["VS002"]));
@@ -638,11 +659,11 @@ describe("METHOD 3 - targeting through X2/X3", () => {
       vec[64 + 12 + 7] = 0.44; // body_type BT_SUV_M
       vec[64 + 64 + 1] = 0.5; // color4 CG_BLACK
       const q = inquiry({ text: "쏘렌토 9인승 흰색만", models: ["sorento"] });
-      // X3 sends VS002 without facts.c: its codes come from the X5 vector
+      // X3 sends no C codes (no class in scope): VS002's come from the X5 vector
       const search: SearchClient = {
         async search(req) {
           const res = await withFacts(w, {}, { VS001: { seats: "pass" } }).search(req);
-          return { ...res, results: res.results.map((x) => (x.lot_key === "VS002" ? { ...x, facts: {} } : x)) };
+          return { ...res, results: res.results.map(({ c_profile: _, ...x }) => x) };
         },
       };
       const r = await target(q, ctx, { search, embedder: w.embedder, lots: w.lotSource }, NOW, open);
@@ -657,56 +678,59 @@ describe("METHOD 3 - targeting through X2/X3", () => {
       expect(inquiryConditions(inquiry({ text: null }))).toEqual({});
     });
 
-    it("applies the accident policies of encoding-design §3.4 with the verify corrections", () => {
-      const coarse = (lo: number, hi: number): AccidentFacts => ({ grade: lo, coarse: true, grade_min: lo, grade_max: hi });
-      const cases: Array<[string, Parameters<typeof checkAccidentPolicy>, string]> = [
-        ["무사고: coarse 무사고 passes", ["no_accident", null, coarse(0, 2)], "pass"],
-        ["무사고: 외판 교환 또는 판금 is unknown", ["no_accident", null, coarse(2, 4)], "unknown"],
-        ["무사고: 단순교환 fails", ["no_accident", null, coarse(3, 4)], "fail"],
-        ["무사고: no grade is unknown", ["no_accident", null, { grade: null, grade_min: null, grade_max: null }], "unknown"],
-        ["any: grade 9 still fails", ["any", null, coarse(9, 9)], "fail"],
-        ["도장 2판: coarse 무사고 has no paint record", ["paint_max", 2, coarse(0, 2)], "unknown"],
-        ["도장 2판: KOLON detail with 1 painted", ["paint_max", 2, detail({ grade: 1, grade_max: 1, painted_outer: 1 })], "pass"],
-        ["도장 2판: 3 painted fails", ["paint_max", 2, detail({ grade: 1, grade_max: 1, painted_outer: 3 })], "fail"],
-        ["도장 2판: K Car has no paint symbol", ["paint_max", 2, detail({ painted_outer: 0, paint_recorded: false })], "unknown"],
-        ["도장 2판: K Car lower bound over n fails", ["paint_max", 2, detail({ grade: 2, grade_max: 2, painted_outer: 3, paint_recorded: false })], "fail"],
-        ["도장 2판: whole-car repaint fails", ["paint_max", 2, detail({ repaint_all: true })], "fail"],
-        ["완전무사고: clean KOLON detail", ["no_paint", null, detail()], "pass"],
-        ["완전무사고: grade 2 fails", ["no_paint", null, detail({ grade: 2, grade_min: 2, grade_max: 2 })], "fail"],
-        ["완전무사고: K Car grade 0 is unknown", ["no_paint", null, detail({ paint_recorded: false })], "unknown"],
-        ["외판 2판: 1 painted + 1 exchanged", ["panels_max", 2, detail({ grade: 3, grade_min: 3, grade_max: 3, painted_outer: 1, replaced_outer: 1, panels_outer: 2 })], "pass"],
-        ["외판 2판: 3 panels fail", ["panels_max", 2, detail({ panels_outer: 3 })], "fail"],
-        ["단순교환 OK: coarse 단순교환 may hide a 2-rank weld", ["legal_no_accident", null, coarse(3, 4)], "unknown"],
-        ["단순교환 OK: detail not legal", ["legal_no_accident", null, detail({ grade: 3, grade_min: 3, grade_max: 3, replaced_outer: 1 })], "pass"],
-        ["단순교환 OK: 2-rank weld undecided", ["legal_no_accident", null, detail({ grade: 4, grade_min: 4, grade_max: 4, weld_ambiguous: true })], "unknown"],
-        ["단순교환 OK: 골격 fails", ["legal_no_accident", null, coarse(5, 8)], "fail"],
-        ["외판 교환 1판: coarse 무사고 has no exchange", ["exchange_max", 1, coarse(0, 2)], "pass"],
-        ["외판 교환 1판: 2 exchanged fail", ["exchange_max", 1, detail({ grade: 4, grade_min: 4, grade_max: 4, replaced_outer: 2 })], "fail"],
-        ["no facts", ["no_accident", null, undefined], "unknown"],
+    it("applies the user's accident keys to each evidence: unknown is never passed", () => {
+      // stored domain policies map to the keys until the parser emits them (G2)
+      expect(legacyToKey("no_accident")).toEqual({ policy: "no_judgment" });
+      expect(legacyToKey("no_paint")).toEqual({ policy: "paint_max", n: 0 });
+      expect(legacyToKey("panels_max", 2)).toEqual({ policy: "paint_max", n: 2 });
+      expect(legacyToKey("legal_no_accident")).toEqual({ policy: "frame_clean" });
+      const painted = judgmentFromPos({ P01: ["PAINT"], "P02.L": ["PAINT"] }, { site: "kolon", special: false, flood: false });
+      const kcarClean = judgmentFromPos({}, { site: "kcar" });
+      const cases: Array<[string, Parameters<typeof checkAccident>[0], AccidentJudgment | undefined, string]> = [
+        ["무사고: clean KOLON detail passes", { policy: "no_judgment" }, clean, "pass"],
+        ["무사고: coarse 무사고 label is unknown (paint not recorded)", { policy: "no_judgment" }, coarseClean, "unknown"],
+        ["무사고: 2 painted panels fail", { policy: "no_judgment" }, painted, "fail"],
+        ["무사고: K Car clean detail is unknown (no paint symbol)", { policy: "no_judgment" }, kcarClean, "unknown"],
+        ["무사고: 골격 label fails", { policy: "no_judgment" }, frame, "fail"],
+        ["무사고: no record is unknown", { policy: "no_judgment" }, judgmentNone(), "unknown"],
+        ["무사고: no judgment at all is unknown", { policy: "no_judgment" }, undefined, "unknown"],
+        ["도장 2판 이하: 2 painted pass", { policy: "paint_max", n: 2 }, painted, "pass"],
+        ["도장 2판 미만: 2 painted fail", { policy: "paint_max", n: 2, op: "lt" }, painted, "fail"],
+        ["도장 1판 이하: 2 painted fail", { policy: "paint_max", n: 1 }, painted, "fail"],
+        ["도장 2판 이하: coarse 무사고 is unknown", { policy: "paint_max", n: 2 }, coarseClean, "unknown"],
+        ["차대·골격 사고 있음: 골격 label passes", { policy: "frame_accident" }, frame, "pass"],
+        ["차대·골격 사고 없음: 골격 label fails", { policy: "frame_clean" }, frame, "fail"],
+        ["차대·골격 사고 없음: clean detail passes", { policy: "frame_clean" }, clean, "pass"],
+        ["any: grade 9 still fails", { policy: "any" }, judgmentFromCoarse(9, { site: "kolon" }), "fail"],
+        ["무사고 + 침수: clean detail with flood unknown", { policy: "no_judgment", flood_free: true }, judgmentFromPos({}, { site: "kolon" }), "unknown"],
       ];
-      for (const [name, args, want] of cases) expect(checkAccidentPolicy(...args), name).toBe(want);
-      expect(checkFloodFree(detail())).toBe("pass");
-      expect(checkFloodFree(detail({ flood: true }))).toBe("fail");
-      expect(checkFloodFree(coarse(0, 2))).toBe("unknown");
+      for (const [name, f, j, want] of cases) expect(checkAccident(f, j), name).toBe(want);
+      expect(checkFloodFree(clean)).toBe("pass");
+      expect(checkFloodFree({ ...clean, flood: true })).toBe("fail");
+      expect(checkFloodFree(coarseClean)).toBe("unknown");
     });
 
-    it("counts outer panels from the position record: P05 only for exchange, NEED_REPAIR neither, frame and bumpers never", () => {
-      expect(
-        outerPanelCounts({ P01: ["PAINT"], "P02.L": ["SHEET_WELD"], "P03.F.R": ["REPLACED"], P05: ["PAINT", "REPLACED"], "P06.?": ["NEED_REPAIR"], P10: ["REPLACED"], X_BUMPER_F: ["PAINT"] }),
-      ).toEqual({ painted: 2, paint_only: 1, replaced: 2, panels: 4 });
-      expect(outerPanelCounts({})).toEqual({ painted: 0, paint_only: 0, replaced: 0, panels: 0 });
+    it("judges each counted position once with its strongest class; accessories never count, ignored types are noted", () => {
+      const j = judgmentFromPos(
+        { P01: ["PAINT"], "P02.L": ["SHEET_WELD", "PAINT"], "P03.F.R": ["REPLACED"], P05: ["PAINT", "REPLACED"], "P06.?": ["NEED_REPAIR"], P10: ["REPLACED"], X_BUMPER_F: ["PAINT"], "P04": ["SCRATCH"] },
+        { site: "kolon" },
+      );
+      expect(j.judged.map((x) => [x.pos, x.class])).toEqual([["P01", "PAINT"], ["P02.L", "SHEET"], ["P03.F.R", "EXCH"], ["P05", "EXCH"], ["P06.?", "SHEET"], ["P10", "EXCH"]]);
+      expect(j).toMatchObject({ evidence: "detail", n_min: 6, n_max: 6, exch: true, frame_es: true, frame_paint: false });
+      expect(j.noted).toEqual([{ pos: "P04", part: "트렁크리드", type: "SCRATCH" }]);
+      expect(judgmentFromPos({}, { site: "kolon" })).toMatchObject({ n_min: 0, n_max: 0, exch: false, frame_es: false, frame_paint: false });
     });
 
     it("scores partial C / O as weighted field agreement with any-of and the unknown credit (§4.2 examples)", () => {
       const c = { fields: { fuel_type: ["FU_DSL"], color4: ["CG_WHITE"] }, unknown_credit: 0.5 };
-      const lot = (fuel: string, colour: ColorGroup | null): LotFacts => ({ c: { fuel_type: [fuel] }, ...(colour ? { color: { group4: colour } } : {}) });
+      const lot = (fuel: string, colour: ColorGroup | null) => ({ c: { fuel_type: [fuel], ...(colour ? { color4: [colour] } : {}) } });
       expect(partialC(c, lot("FU_DSL", "CG_WHITE"))).toBeCloseTo(1, 9);
       expect(partialC(c, lot("FU_DSL", "CG_BLACK"))).toBeCloseTo(0.8, 9);
       expect(partialC(c, lot("FU_GAS", "CG_WHITE"))).toBeCloseTo(0.2, 9);
       expect(partialC(c, lot("FU_DSL", null))).toBeCloseTo(0.9, 9);
       expect(partialC({ fields: { body_type: ["BT_SUV_M", "BT_SUV_L"] }, unknown_credit: 0.5 }, { c: { body_type: ["BT_SUV_M"] } })).toBe(1); // any of, not 0.707
       const o = { groups: [{ any_of: ["OP_SUNROOF", "OP_PANORAMA"] }, { any_of: ["OP_SMART_KEY"] }, { any_of: ["OP_NAVI"] }], unknown_credit: 0.5 };
-      const opts = (present: string[], imputed: string[] = []): LotFacts => ({ options: { coverage: true, present, imputed } });
+      const opts = (present: string[], imputed: string[] = []) => ({ options: { coverage: true, present, imputed } });
       expect(partialO(o, opts(["OP_SUNROOF", "OP_NAVI"]))).toBeCloseTo(0.61 / 0.7, 9); // 0.87
       expect(partialO(o, opts(["OP_PANORAMA"]))).toBeCloseTo(0.36 / 0.7, 9); // 0.51
       expect(partialO(o, {})).toBe(0.5); // no option list
@@ -786,7 +810,7 @@ describe("METHOD 3 - targeting through X2/X3", () => {
       const w = world();
       const q = inquiry({ text: "SUV 2020 diesel 찾습니다", body_types: ["suv"], year_min: 2020 });
       const r = await target(q, ctx, { search: w.search, embedder: w.embedder, lots: w.lotSource }, NOW, open);
-      expect(w.search.requests[0]!.filters.scope).toEqual({ families: [], makers: [], classes: ["suv"], on_unknown: "exclude" });
+      expect(w.search.requests[0]!.filters.scope).toEqual({ families: [], makers: [], classes: ["suv"], generations: [], on_unknown: "exclude" });
       expect(r.scope).toMatchObject({ classes: ["suv"], class_only: true, unresolved: [] });
       expect(new Set(r.lots.map((l) => l.lot_key))).toEqual(new Set(["VT001", "VT002", "VT003", "VT004", "VS001", "VQ001"]));
       for (const l of r.lots) expect(l.reasons).toEqual(expect.arrayContaining(["class suv", "class-only request"]));

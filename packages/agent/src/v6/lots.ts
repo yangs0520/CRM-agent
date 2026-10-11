@@ -1,14 +1,55 @@
 /**
  * v6 lots for the CRM: decode X5 items and read listings in CRM terms (canonical make,
- * model and fuel names) so the existing constraint checks and messages apply, and the lot
- * class of the model scope (R4) from its C codes.
+ * model and fuel names) so the existing constraint checks and messages apply, the lot
+ * class of the model scope (R4) from its C codes, and the X3 vehicle details (schema
+ * version 2) as the internal listing the existing callers read.
  */
-import { SCOPE_CLASSES, Vehicle, type LotLookupItem, type ScopeClass } from "@crm/contracts";
+import { SCOPE_CLASSES, Vehicle, type GroupInfo, type LotLookupItem, type ScopeClass, type SpecQuery, type VehicleDetails } from "@crm/contracts";
 import { decodeCCodes, decodeF32 } from "@crm/encoding";
 import { classifyLotPrice } from "../lot-price.js";
 import { LOT_FAMILIES, LOT_MAKE_ALIASES, MODEL_TREE } from "../parser/aliases.js";
 import { matchAliases, matchModels } from "../parser/rules.js";
 import type { ListingT, LotRecord } from "./ports.js";
+
+/** AUTO AUCTION ANALYSIS site ids -> screen label and the collector's `co` value (the auction house). */
+export const SITES: Readonly<Record<string, { label: string; co: string }>> = {
+  kcar: { label: "K Car", co: "K Car" },
+  glovis: { label: "글로비스(오토벨)", co: "글로비스" },
+  kolon: { label: "KOLON(오토허브)", co: "KOLON" },
+};
+
+/** lot_key = <source>|<round>|<venue_code>|<lane>|<entry_no> (dashboard lane / entry_no are always null). */
+export function parseLotKey(key: string): { round: string | null; venue_code: string | null; lane: string | null; entry_no: string | null } {
+  const p = key.split("|");
+  if (p.length !== 5) return { round: null, venue_code: null, lane: null, entry_no: null };
+  return { round: p[1] || null, venue_code: p[2] || null, lane: p[3] || null, entry_no: p[4] || null };
+}
+
+/** The auction house of a lot from its key's source, or null (approver-only, never in customer text). */
+export function lotKeyHouse(key: string): string | null {
+  const p = key.split("|");
+  return p.length === 5 && Object.hasOwn(SITES, p[0]!) ? SITES[p[0]!]!.co : null;
+}
+
+/**
+ * The internal listing of an X3 result: the customer-visible fields from its 9 details, the auction house and
+ * entry from the lot key, the date only from X5 (`internal`). Null without a year (not searchable).
+ */
+export function listingOf(d: VehicleDetails, lotKey: string, internal?: Pick<ListingT, "auction_house" | "lot_no" | "auction_date"> | null): ListingT | null {
+  if (d.year === null) return null;
+  return {
+    year: d.year,
+    maker: d.maker,
+    model: d.name.family,
+    generation: d.name.gen,
+    trim: d.name.trim,
+    fuel: d.fuel.code,
+    mileage_km: d.km,
+    auction_house: internal?.auction_house ?? lotKeyHouse(lotKey),
+    lot_no: internal?.lot_no ?? parseLotKey(lotKey).entry_no,
+    auction_date: internal?.auction_date ?? null,
+  };
+}
 
 export function decodeLot(item: LotLookupItem): LotRecord {
   return {
@@ -41,7 +82,7 @@ const aliasOf = (value: string, aliases: ReadonlyArray<readonly [string, string]
 
 const canon = (value: string, aliases: ReadonlyArray<readonly [string, string]>): string => aliasOf(value, aliases) ?? value.trim().toLowerCase();
 
-export function listingMake(l: ListingT): string {
+export function listingMake(l: Pick<ListingT, "maker">): string {
   return canon(l.maker, LOT_MAKE_ALIASES);
 }
 
@@ -66,7 +107,7 @@ const inFamily = (name: string, family: string): string => (family === "gran tur
  * is no child of the family is ignored; a family whose child is not named stays the family ('x series' -
  * inside an 'x series' scope only).
  */
-export function listingModel(l: ListingT): string {
+export function listingModel(l: Pick<ListingT, "model" | "generation" | "trim">): string {
   const key = `${l.model}\u0000${l.generation ?? ""}\u0000${l.trim ?? ""}`;
   let model = modelCache.get(key);
   if (model === undefined) {
@@ -178,17 +219,30 @@ export function lotClasses(codes: CCodes | null): ScopeClass[] | null {
   return SCOPE_CLASSES.filter((k) => CLASS_RULES[k](codes));
 }
 
-export function listingFuel(l: ListingT): string | null {
+export function listingFuel(l: Pick<ListingT, "fuel">): string | null {
   if (!l.fuel) return null;
   return l.fuel in FUEL_CODES ? FUEL_CODES[l.fuel]! : l.fuel.trim().toLowerCase();
 }
 
+/** The group of a lot as stored with the vehicle: stable keys, labels and cluster ids (names stay with X3). */
+export function vehicleGroup(g: GroupInfo): NonNullable<Vehicle["group"]> {
+  return {
+    node_key: g.node.key,
+    node_label: g.node.label,
+    sub_key: g.sub?.key ?? null,
+    sub_label: g.sub?.label ?? null,
+    cluster_ids: g.clusters.map((c) => c.id),
+    source: g.source,
+  };
+}
+
 /**
  * The lot as a CRM Vehicle: listing in canonical names, prices from X3 (만원 -> KRW), lot
- * state from `classifyLotPrice`. Lots whose state cannot be decided yet (no own-win flag)
- * get `sold_other`, which is never offered (PRD §3 D8).
+ * state from `classifyLotPrice`, and - from an X3 result - the remaining vehicle details and
+ * the group. Lots whose state cannot be decided yet (no own-win flag) get `sold_other`, which
+ * is never offered (PRD §3 D8).
  */
-export function lotToVehicle(lot: LotRecord): Vehicle {
+export function lotToVehicle(lot: LotRecord, details?: VehicleDetails | null, group?: GroupInfo | null): Vehicle {
   const p = lot.price;
   const basis = p ? classifyLotPrice(p) : null;
   const krw = (manwon: number | null | undefined) => (manwon === null || manwon === undefined ? null : manwon * 10_000);
@@ -212,5 +266,51 @@ export function lotToVehicle(lot: LotRecord): Vehicle {
     auction_house: lot.listing.auction_house,
     lot_no: lot.listing.lot_no,
     auction_date: lot.listing.auction_date,
+    ...(details
+      ? {
+          first_registration: details.first_registration,
+          seats: details.seats,
+          seats_source: details.seats_source,
+          generation: details.name.gen,
+          trim: details.name.trim,
+          color_group: details.color.group4,
+          transmission_label: details.transmission.label,
+        }
+      : {}),
+    ...(group ? { group: vehicleGroup(group) } : {}),
   });
+}
+
+/** Korean labels of the fuel and transmission codes in the lot sentence (codebook category_block_layout). */
+const SENTENCE_LABELS: Readonly<Record<string, string>> = {
+  FU_GAS: "가솔린",
+  FU_DSL: "디젤",
+  FU_LPG: "LPG",
+  FU_GAS_LPG: "가솔린+LPG(겸용)",
+  FU_MHEV: "마일드 하이브리드(48V)",
+  FU_HEV_G: "하이브리드(가솔린)",
+  FU_HEV_D: "하이브리드(디젤)",
+  FU_PHEV: "플러그인 하이브리드",
+  FU_EV: "전기",
+  FU_FCEV: "수소",
+  FU_CNG: "CNG",
+  TR_AT: "자동(토크컨버터)",
+  TR_MT: "수동",
+  TR_CVT: "무단(CVT)",
+  TR_DCT: "듀얼클러치(DCT/DSG)",
+  TR_SAT: "세미오토",
+  TR_RED: "감속기(전기차 1단)",
+};
+
+/**
+ * The lot-form sentence of a spec request (AAA_SEARCH_CONTRACT §1.4), the AAA lot sentence template
+ * `{연식}년식 {제조사} {차량명}. {연료}, {변속기}, 배기량 {cc}cc, {인승}인승.` (vectorbook_records.py `sentence`;
+ * km and colour are not in it - N and C carry them). Parts not given are left out.
+ */
+export function specSentence(s: Pick<SpecQuery, "year" | "maker" | "name" | "fuel" | "transmission" | "cc" | "seats">): string {
+  const head = `${s.year ? `${s.year}년식 ` : ""}${[s.maker, s.name].filter(Boolean).join(" ")}`.trim();
+  const attrs = [s.fuel ? SENTENCE_LABELS[s.fuel] ?? "" : "", s.transmission ? SENTENCE_LABELS[s.transmission] ?? "" : ""].filter(Boolean);
+  if (s.cc) attrs.push(`배기량 ${s.cc.toLocaleString("en-US")}cc`);
+  if (s.seats) attrs.push(`${s.seats}인승`);
+  return `${head}.${attrs.length ? ` ${attrs.join(", ")}.` : ""}`;
 }

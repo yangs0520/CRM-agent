@@ -92,6 +92,11 @@ export const AgentConfig = z.object({
   mileage_tolerance: z.number().default(0.15),
   top_vehicles: z.number().int().default(10),
   dispatch_relaxed: z.boolean().default(false),
+  /**
+   * Whether 도장 on a rank 2/A/B/C position counts as a 차대·골격 판정 for the frame keys (AAA_SEARCH_CONTRACT §4.4, Q31):
+   * true = the user's text (판정 값 = 판금·용접 | 교환 | 도장), false = the legal / trade reading (paint is no accident).
+   */
+  accident_frame_counts_paint: z.boolean().default(true),
   /** Search-score threshold per embedder fingerprint (R5); production fingerprints start uncalibrated. */
   score_thresholds: ScoreThresholds.default(() => ({
     default: { ...DEFAULT_SCORE_THRESHOLDS.default },

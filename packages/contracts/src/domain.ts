@@ -90,6 +90,32 @@ export const Vehicle = z.object({
     .nullable()
     .optional(),
   release_id: z.string().nullable().optional(),
+  // the 9 vehicle details and the AAA group of X3 (schema version 2): optional, filled from search results
+  /** 최초등록일, YYYY-MM or YYYY-MM-DD. */
+  first_registration: z.string().nullable().optional(),
+  seats: z.number().int().nullable().optional(),
+  seats_source: z.enum(["spec", "subgroup"]).nullable().optional(),
+  /** The collector's 세대 and 세부등급 names. */
+  generation: z.string().nullable().optional(),
+  trim: z.string().nullable().optional(),
+  /** Codebook color4 group. */
+  color_group: z.string().nullable().optional(),
+  transmission_label: z.string().nullable().optional(),
+  /**
+   * 차종·세대 > 하위군 > 클러스터 of the lot (X3 `group`): stable keys and labels only. `source` crm-recompute =
+   * the CRM rebuilt the first two levels; cluster ids are AAA cluster-group ids (names stay internal).
+   */
+  group: z
+    .object({
+      node_key: z.string(),
+      node_label: z.string(),
+      sub_key: z.string().nullable(),
+      sub_label: z.string().nullable(),
+      cluster_ids: z.array(z.number().int()).default([]),
+      source: z.enum(["aaa", "crm-recompute"]),
+    })
+    .nullable()
+    .optional(),
 });
 export type Vehicle = z.infer<typeof Vehicle>;
 export type VehicleInput = z.input<typeof Vehicle>;
@@ -133,6 +159,24 @@ export const AccidentWish = z.object({
 });
 export type AccidentWish = z.infer<typeof AccidentWish>;
 
+/**
+ * One requested generation (차종·세대 scope, AAA_SEARCH_CONTRACT §2.3): `stems` are the collector's
+ * `제조사|차종|세대` strings of the generation (every phase and fuel variant), matched on the lot's 차종·세대 node
+ * key with the collector's `nkey` rules; `codes` the public generation codes the inquiry named (MQ4, IG); `years`
+ * the approximate span [start, end] (end null = current), used only for a lot whose 세대 is unknown; `ambiguous`
+ * = the name fits several generations and no year settled it (the stems are their union, the approver is told).
+ * A family without a generation entry stays "all generations".
+ */
+export const GenerationScope = z.object({
+  family: z.string(),
+  stems: z.array(z.string()).default([]),
+  codes: z.array(z.string()).default([]),
+  years: z.tuple([z.number().int(), z.number().int().nullable()]).nullable().default(null),
+  term: z.string(),
+  ambiguous: z.boolean().default(false),
+});
+export type GenerationScope = z.infer<typeof GenerationScope>;
+
 export const Inquiry = z.object({
   inquiry_id: z.string(),
   customer_id: z.string(),
@@ -164,6 +208,33 @@ export const Inquiry = z.object({
    * optional with no default - set only when found. Any name makes the inquiry MODEL_UNRESOLVED.
    */
   models_unresolved: z.array(z.string()).optional(),
+  // the AAA hierarchy keys (AAA_SEARCH_CONTRACT §2): optional with no default - set only when the text names them
+  /** Requested generations (차종·세대 scope), e.g. "쏘렌토 MQ4". */
+  generations: z.array(GenerationScope).optional(),
+  /** 신형 / 구형: a soft tie-break toward the newest or oldest generation in scope. */
+  generation_pref: z.enum(["newer", "older"]).optional(),
+  /** 아무거나 / any car: no vehicle named. */
+  intent: z.enum(["anything"]).optional(),
+  displacement_cc: z.number().int().positive().optional(),
+  /** 최초등록, YYYY-MM. */
+  first_registration: z.string().regex(/^\d{4}-\d{2}$/).optional(),
+  /** The 9 vehicle details as given by a form (spec mode); free text leaves it absent. */
+  spec: z
+    .object({
+      maker: z.string().nullable().default(null),
+      name: z.string().nullable().default(null),
+      first_registration: z.string().nullable().default(null),
+      year: z.number().int().nullable().default(null),
+      km: z.number().nonnegative().nullable().default(null),
+      color: z.string().nullable().default(null),
+      fuel: z.string().nullable().default(null),
+      cc: z.number().int().positive().nullable().default(null),
+      transmission: z.string().nullable().default(null),
+      seats: z.number().int().min(2).max(45).nullable().default(null),
+    })
+    .optional(),
+  /** 국산 / 수입: soft C manufacturer_tier groups. */
+  tiers: z.array(z.enum(["domestic", "import"])).optional(),
 });
 export type Inquiry = z.infer<typeof Inquiry>;
 export type InquiryInput = z.input<typeof Inquiry>;

@@ -198,7 +198,7 @@ describe("trial console - METHOD 1-4, Vector Book, graph", () => {
     const id = await addCustomer(csrf);
     // the stand-in X3 applies filters.scope before ranking and returns the C codes as facts
     const kia = await con.runInquiry(id, "기아 SUV 2020");
-    expect(kia.filters.scope).toEqual({ families: [], makers: ["kia"], classes: ["suv"], on_unknown: "exclude" });
+    expect(kia.filters.scope).toEqual({ families: [], makers: ["kia"], classes: ["suv"], generations: [], on_unknown: "exclude" });
     expect(kia.hits.length).toBeGreaterThan(0);
     for (const h of kia.hits) expect([world.byKey.get(h.lot_key)!.maker, world.byKey.get(h.lot_key)!.c.body_type?.[0]]).toEqual(["기아", "BT_SUV_M"]);
     expect(kia.result.threshold).toMatchObject({ fingerprint: STANDIN_FINGERPRINT, scope: "fingerprint", abs: 0.4, rel: 0.55 });

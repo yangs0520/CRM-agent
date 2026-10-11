@@ -1,30 +1,36 @@
 /**
- * Structured conditions of an inquiry (R3) as X2 filters and soft C / O preferences, and their checks on
- * a lot's X3 `facts` (encoding-design §3.4, §4 and §5 with the verify-encoding corrections). One module
- * for the CRM's final check and the trial X3 stand-in, so both apply the same predicates.
+ * Structured conditions of an inquiry (R3, the user's 4.2 keys) as X2 filters and soft C / O preferences, and
+ * their checks on the values an X3 result returns for them (AAA_SEARCH_CONTRACT §2-§3): the 9 `details` (seats,
+ * colour), the requested `options`, the `accident` judgment, the C codes (`c_profile`, else the X5 vector) and
+ * the search side's `checks`. One module for the CRM's final check and the trial X3 stand-in, so both apply the
+ * same predicates.
  *
- *   hard   seats, must-have options, an exclusive colour, a colour exclusion, the accident policy
+ *   hard   seats, must-have options, an exclusive colour, a colour exclusion, the accident key
  *          -> PASS / FAIL / UNKNOWN per lot: FAIL removes the lot, UNKNOWN keeps it with "미확인: …" for
  *             the approver (on_unknown "review"); nothing is sent without approval (FR-6.11)
- *   soft   preferred colours (C `color4`) and nice-to-have options (O, new) -> partial block scores with
- *          any-of for OR-lists and an unknown credit u (§4.2), blended with cos T under the `search` weights
+ *   soft   preferred colours (C `color4`) and nice-to-have options (O) -> partial block scores with any-of for
+ *          OR-lists and an unknown credit u (§4.2), blended with cos T under the `search` weights
  *
- * Options count only when observed (`facts.options.present`), never imputed; paint counts pass only on a
- * scheme that records paint (KOLON P, Autobell PP) - elsewhere they are lower bounds and give UNKNOWN.
+ * Options count only when observed (`options.present`), never imputed; the accident keys read the 외판·골격
+ * 판정 (./judgments.ts) - a key the evidence cannot decide is UNKNOWN, never a PASS.
  */
 import {
   UNKNOWN_CREDIT,
-  type AccidentFacts,
   type AccidentFilter,
+  type AccidentJudgment,
   type AccidentPolicy,
+  type CheckKey,
   type ColorGroup,
+  type GroupInfo,
   type Inquiry,
-  type LotFacts,
   type SearchRequest,
+  type SearchResult,
   type SeatsFilter,
+  type VehicleDetails,
 } from "@crm/contracts";
-import { C_FIELDS, OPTION_IMPACT, WEIGHT_PROFILES } from "@crm/encoding";
+import { C_FIELDS, OPTION_IMPACT, WEIGHT_PROFILES, type WeightProfile } from "@crm/encoding";
 import { conditionsFromText } from "../parser/rules.js";
+import { accidentKeyKo, checkAccidentKey, checkFloodFree } from "./judgments.js";
 
 export type Check = "pass" | "fail" | "unknown";
 export type Conditions = Pick<Inquiry, "colors" | "colors_excluded" | "options" | "seats" | "accident">;
@@ -54,7 +60,27 @@ const POLICY_PREFERENCE: Partial<Record<AccidentPolicy, string>> = {
   exchange_max: "법정 무사고(단순수리 포함)",
 };
 const FLOOD_PREFERENCE = "침수 이력 없음";
-const COUNTED: ReadonlySet<AccidentPolicy> = new Set(["paint_max", "panels_max", "exchange_max"]);
+
+/**
+ * The accident key of a stored domain policy (temporary, until the parser emits the user's keys): 무사고 ->
+ * no_judgment, 완전무사고 -> 0판, 도장 / 외판 / 외판 교환 n판 -> paint_max n, 법정 무사고 -> frame_clean.
+ */
+export function legacyToKey(policy: AccidentPolicy, n?: number | null): Pick<AccidentFilter, "policy" | "n"> {
+  switch (policy) {
+    case "any":
+      return { policy: "any" };
+    case "no_accident":
+      return { policy: "no_judgment" };
+    case "no_paint":
+      return { policy: "paint_max", n: 0 };
+    case "paint_max":
+    case "panels_max":
+    case "exchange_max":
+      return { policy: "paint_max", n: n ?? 0 };
+    case "legal_no_accident":
+      return { policy: "frame_clean" };
+  }
+}
 
 export interface ConditionEncoding {
   /** The R3 parts of X2 `filters`. */
@@ -69,18 +95,27 @@ export interface ConditionEncoding {
 /**
  * X2 encoding of the conditions (§4.1): hard parts as filters with on_unknown "review", wanted colours as the
  * soft C field `color4` (a `must` colour is also the filter), every option wish as an O group (a `must`
- * one is also in options_required). Codes and raw values only - AUTO AUCTION ANALYSIS builds slot values.
+ * one is also in options_required), the accident wish as the user's key. Codes and raw values only - AUTO
+ * AUCTION ANALYSIS builds slot values. `frameCountsPaint` false (config accident_frame_counts_paint) goes into
+ * the accident filter so both sides read 도장 on a frame position the same way.
  */
-export function encodeConditions(c: Conditions): ConditionEncoding {
+export function encodeConditions(c: Conditions, opts: { frameCountsPaint?: boolean } = {}): ConditionEncoding {
   const wanted = c.colors ?? [];
   // a group both wanted and excluded keeps the wish, as the rule parser reads it (conditions.ts readColors): the
   // Claude parser may send both, and excluding the group would remove the colour asked for
   const excluded = (c.colors_excluded ?? []).filter((g) => !wanted.some((w) => w.group === g));
   const mustColors = wanted.filter((w) => w.need === "must").map((w) => w.group);
   const a = c.accident;
+  const key = a ? legacyToKey(a.policy, a.n) : null;
   const accident: AccidentFilter | null =
-    a && (a.policy !== "any" || a.flood_free)
-      ? { policy: a.policy, ...(COUNTED.has(a.policy) && a.n !== undefined ? { n: a.n } : {}), ...(a.flood_free ? { flood_free: true } : {}), on_unknown: "review" }
+    a && key && (key.policy !== "any" || a.flood_free)
+      ? {
+          policy: key.policy,
+          ...(key.policy === "paint_max" ? { n: key.n ?? 0 } : {}),
+          ...(opts.frameCountsPaint === false ? { frame_counts_paint: false } : {}),
+          ...(a.flood_free ? { flood_free: true } : {}),
+          on_unknown: "review",
+        }
       : null;
   const seats: SeatsFilter | null = c.seats && (c.seats.values?.length || c.seats.min !== undefined || c.seats.max !== undefined) ? { ...c.seats, on_unknown: "review" } : null;
   const options = c.options ?? [];
@@ -102,44 +137,17 @@ export function encodeConditions(c: Conditions): ConditionEncoding {
   };
 }
 
-// ------------------------------------------------------------------ panel counts (encoding-design §3.2-3.3)
-
-/** Exterior panels (외판): ranks 1 and 2 of `status_dictionary.panel_parts`; frame parts and accessories never count. */
-const OUTER_PARTS: ReadonlySet<string> = new Set(["P01", "P02", "P03", "P04", "P05", "P06", "P07", "P08"]);
-/** The bolted radiator support: an inner part that is not painted skin - counted for exchange, not for paint (CRM decision). */
-const NOT_PAINT_COUNTED = "P05";
-const PAINT_TYPES: ReadonlySet<string> = new Set(["PAINT", "SHEET_WELD"]);
-const EXCHANGE_TYPES: ReadonlySet<string> = new Set(["REPLACED", "WELD_CUT", "NEED_REPLACE"]);
-
 /**
- * Outer-panel counts of a position record `pos` (position code -> repair types): painted = PAINT or SHEET_WELD
- * on the 13 outer positions without P05, paint only = PAINT without SHEET_WELD, replaced = REPLACED, WELD_CUT
- * or NEED_REPLACE on the 14 with P05, panels = positions with either. NEED_REPAIR and DAMAGE are neither; an
- * unknown side ("P02.?") is one position.
+ * What the checks read off one lot: an X3 result's returned values (or the trial stand-in's own lot). `c` = the
+ * lot's C codes (X3 `c_profile`, else decoded from the X5 vector); a missing part is unknown, never "no".
  */
-export function outerPanelCounts(pos: Readonly<Record<string, readonly string[]>>): { painted: number; paint_only: number; replaced: number; panels: number } {
-  let painted = 0;
-  let paintOnly = 0;
-  let replaced = 0;
-  let panels = 0;
-  for (const [code, types] of Object.entries(pos)) {
-    const part = code.split(".")[0]!;
-    if (!OUTER_PARTS.has(part)) continue;
-    const paint = part !== NOT_PAINT_COUNTED && types.some((t) => PAINT_TYPES.has(t));
-    const exchange = types.some((t) => EXCHANGE_TYPES.has(t));
-    if (paint) painted += 1;
-    if (paint && !types.includes("SHEET_WELD") && types.includes("PAINT")) paintOnly += 1;
-    if (exchange) replaced += 1;
-    if (paint || exchange) panels += 1;
-  }
-  return { painted, paint_only: paintOnly, replaced, panels };
+export interface LotEvidence {
+  details?: VehicleDetails | null;
+  group?: GroupInfo | null;
+  c?: Readonly<Record<string, readonly string[]>> | null;
+  options?: SearchResult["options"];
+  accident?: AccidentJudgment | null;
 }
-
-/**
- * Coarse list labels as grade ranges (`status_dictionary.coarse_accident`): the reported grade is the lower
- * bound - 무사고 0 -> [0, 2], 외판 교환 또는 판금 2 -> [2, 4], 단순교환 3 -> [3, 4], 골격 5 -> [5, 8].
- */
-export const COARSE_GRADE_RANGE: Readonly<Record<number, readonly [number, number]>> = { 0: [0, 2], 2: [2, 4], 3: [3, 4], 5: [5, 8], 9: [9, 9] };
 
 // ------------------------------------------------------------------ hard checks
 
@@ -152,92 +160,33 @@ export function checkSeats(f: Pick<SeatsFilter, "values" | "min" | "max">, seats
 }
 
 /** Observed options only: an imputed code is unknown, a code missing from an existing option list is absent. */
-export function checkOption(anyOf: readonly string[], o: LotFacts["options"]): Check {
+export function checkOption(anyOf: readonly string[], o: SearchResult["options"] | null | undefined): Check {
   if (!o?.coverage) return "unknown";
   if (o.present.some((x) => anyOf.includes(x))) return "pass";
   if ((o.imputed ?? []).some((x) => anyOf.includes(x))) return "unknown";
   return "fail";
 }
 
-/** The lot's colour group: X3 `facts.color`, else its C code (also decoded from the X5 vector). */
-export function lotColor(f: LotFacts | undefined): ColorGroup | null {
-  return (f?.color?.group4 ?? (f?.c?.color4?.[0] as ColorGroup | undefined)) ?? null;
+/** The lot's colour group: the detail colour, else its C code (also decoded from the X5 vector). */
+export function lotColor(ev: LotEvidence | null | undefined): ColorGroup | null {
+  return (ev?.details?.color.group4 ?? (ev?.c?.color4?.[0] as ColorGroup | undefined)) ?? null;
 }
 
-export function checkColor(anyOf: readonly string[], f: LotFacts | undefined): Check {
-  const g = lotColor(f);
+export function checkColor(anyOf: readonly string[], ev: LotEvidence | null | undefined): Check {
+  const g = lotColor(ev);
   return g === null ? "unknown" : anyOf.includes(g) ? "pass" : "fail";
 }
 
-export function checkColorExcluded(excluded: readonly string[], f: LotFacts | undefined): Check {
-  const g = lotColor(f);
+export function checkColorExcluded(excluded: readonly string[], ev: LotEvidence | null | undefined): Check {
+  const g = lotColor(ev);
   return g === null ? "unknown" : excluded.includes(g) ? "fail" : "pass";
-}
-
-/** Grade range of a lot: [grade_min, grade_max]; a detail record without a range is [grade, grade]. */
-function gradeRange(a: AccidentFacts): [number | null, number | null] {
-  const lo = a.grade_min ?? a.grade ?? null;
-  const hi = a.grade_max ?? (a.coarse === false ? a.grade : null) ?? null;
-  return [lo, hi];
 }
 
 const worst = (checks: readonly Check[]): Check => (checks.includes("fail") ? "fail" : checks.includes("unknown") ? "unknown" : "pass");
 
-/**
- * The accident policy on a lot's facts (encoding-design §3.4, impl decisions: 무사고 = grade ≤ 2; 도장 n판 =
- * painted outer panels ≤ n, PASS only where the scheme records paint; 외판 n판 = painted or exchanged panels).
- * Grade 9 (flood, fire, total loss) fails every policy.
- */
-export function checkAccidentPolicy(policy: AccidentPolicy, n: number | null | undefined, a: AccidentFacts | undefined): Check {
-  if (!a) return policy === "any" ? "pass" : "unknown";
-  const [lo, hi] = gradeRange(a);
-  if (lo !== null && lo >= 9) return "fail";
-  const max = n ?? 0;
-  const le = (x: number | null, k: number) => hi !== null && hi <= k && x !== null; // grade bound known and a count present
-  const repainted = a.repaint_all === true && max < 13;
-  const painted = a.painted_outer ?? null;
-  const panels = a.panels_outer ?? null;
-  const replaced = a.replaced_outer ?? null;
-  const legal = (): Check => {
-    if (a.legal === true || a.frame_now === true || (lo !== null && lo >= 5)) return "fail";
-    if (a.coarse === false && a.legal === false && a.weld_ambiguous !== true) return "pass";
-    return hi !== null && hi <= 3 ? "pass" : "unknown";
-  };
-  switch (policy) {
-    case "any":
-      return "pass";
-    case "no_accident":
-      return lo !== null && lo > 2 ? "fail" : hi !== null && hi <= 2 ? "pass" : "unknown";
-    case "paint_max":
-      if ((lo !== null && lo > 2) || repainted || (painted !== null && painted > max)) return "fail";
-      return le(painted, 2) && a.paint_recorded === true ? "pass" : "unknown";
-    case "no_paint":
-      if ((lo !== null && lo >= 2) || a.repaint_all === true || (painted !== null && painted > 0)) return "fail";
-      return le(painted, 1) && a.paint_recorded === true ? "pass" : "unknown";
-    case "panels_max":
-      if ((lo !== null && lo >= 6) || repainted || (panels !== null && panels > max)) return "fail";
-      return le(panels, 5) && a.frame_now !== true && a.paint_recorded === true ? "pass" : "unknown";
-    case "legal_no_accident":
-      return legal();
-    case "exchange_max": {
-      const l = legal();
-      if (l === "fail" || (replaced !== null && replaced > max)) return "fail";
-      // a coarse 무사고 lot has no exchange at all
-      const exchanges = replaced ?? (hi !== null && hi <= 2 ? 0 : null);
-      return l === "pass" && exchanges !== null ? "pass" : "unknown";
-    }
-  }
-}
-
-/** 침수 이력 없음: no flood on record; grade 9 or a flood fails, unknown special history is unknown. */
-export function checkFloodFree(a: AccidentFacts | undefined): Check {
-  if (!a) return "unknown";
-  if (a.flood === true || (gradeRange(a)[0] ?? 0) >= 9) return "fail";
-  return a.flood === false ? "pass" : "unknown";
-}
-
-export function checkAccident(f: Pick<AccidentFilter, "policy" | "n" | "flood_free">, a: AccidentFacts | undefined): Check {
-  return worst([checkAccidentPolicy(f.policy, f.n, a), ...(f.flood_free ? [checkFloodFree(a)] : [])]);
+/** The accident key and 침수 이력 없음 on a lot's judgment (./judgments.ts). */
+export function checkAccident(f: Pick<AccidentFilter, "policy" | "n" | "op" | "strict" | "frame_counts_paint" | "flood_free">, j: AccidentJudgment | null | undefined): Check {
+  return worst([checkAccidentKey(f, j), ...(f.flood_free ? [checkFloodFree(j)] : [])]);
 }
 
 // ------------------------------------------------------------------ labels
@@ -248,6 +197,7 @@ const OPTION_EN: Readonly<Record<string, string>> = { OP_SUNROOF: "sunroof", OP_
 const OPTION_KO: Readonly<Record<string, string>> = { OP_SUNROOF: "썬루프", OP_PANORAMA: "파노라마 썬루프", OP_NAVI: "내비게이션", OP_SMART_KEY: "스마트키" };
 const optionName = (anyOf: readonly string[], names: Readonly<Record<string, string>>): string => names[anyOf[0]!] ?? anyOf[0]!;
 
+/** A stored domain policy in Korean (the 읽은 조건 card); the X2 key has accidentKeyKo. */
 export function accidentPolicyKo(policy: AccidentPolicy, n?: number | null): string {
   switch (policy) {
     case "no_accident":
@@ -272,8 +222,8 @@ const seatsText = (f: Pick<SeatsFilter, "values" | "min" | "max">): string =>
 
 /** One hard condition on one lot. `relaxable` failures (colour) may come back as labelled relaxed alternatives. */
 export interface ConditionCheck {
-  /** The X2 filter it belongs to (`filter_checks` key); a colour exclusion is `exclude_codes.color4`. */
-  filter: "seats" | "options_required" | "color4" | "accident" | "exclude_codes.color4";
+  /** The X2 filter it belongs to (X3 `checks` key); a colour exclusion is `exclude_codes.color4`. */
+  filter: Extract<CheckKey, "seats" | "options_required" | "color4" | "accident" | "exclude_codes.color4">;
   check: Check;
   /** For the approver: a short English pass label, or "미확인: …" when unknown. */
   label: string;
@@ -281,40 +231,42 @@ export interface ConditionCheck {
 }
 
 /**
- * Every R3 hard condition of the X2 filters on a lot's facts, the same predicates the search side applies.
- * When the facts cannot decide and X3 says the search side checked it (`filter_checks` pass), that counts.
+ * Every hard condition of the X2 filters on a lot's values, the same predicates the search side applies. When
+ * the values cannot decide and X3 says the search side checked it (`checks` pass), that counts.
  */
-export function checkConditions(filters: Filters, facts: LotFacts | undefined, filterChecks?: Readonly<Record<string, string>>): ConditionCheck[] {
+export function checkConditions(filters: Filters, ev: LotEvidence | null | undefined, x3Checks?: Readonly<Partial<Record<CheckKey, string>>>): ConditionCheck[] {
   const out: ConditionCheck[] = [];
   const add = (filter: ConditionCheck["filter"], check: Check, pass: string, unknown: string, relaxable = false) => {
-    const viaX3 = check === "unknown" && filterChecks?.[filter] === "pass";
+    const viaX3 = check === "unknown" && x3Checks?.[filter] === "pass";
     out.push({ filter, check: viaX3 ? "pass" : check, label: viaX3 ? `${filter} checked by X3` : check === "unknown" ? `미확인: ${unknown}` : pass, relaxable });
   };
-  if (filters.seats) add("seats", checkSeats(filters.seats, facts?.seats), `seats ${facts?.seats ?? "?"}`, `승차인원 (${seatsText(filters.seats)})`);
-  for (const o of filters.options_required ?? []) add("options_required", checkOption(o.any_of, facts?.options), optionName(o.any_of, OPTION_EN), `옵션 ${optionName(o.any_of, OPTION_KO)}`);
+  const seats = ev?.details?.seats ?? null;
+  if (filters.seats) add("seats", checkSeats(filters.seats, seats), `seats ${seats ?? "?"}`, `승차인원 (${seatsText(filters.seats)})`);
+  for (const o of filters.options_required ?? []) add("options_required", checkOption(o.any_of, ev?.options), optionName(o.any_of, OPTION_EN), `옵션 ${optionName(o.any_of, OPTION_KO)}`);
   if (filters.color4) {
-    const g = lotColor(facts);
-    add("color4", checkColor(filters.color4.any_of, facts), `colour ${g ? COLOR_EN[g] : "?"}`, `색상 (${filters.color4.any_of.map((x) => COLOR_KO[x] ?? x).join("/")}만)`, true);
+    const g = lotColor(ev);
+    add("color4", checkColor(filters.color4.any_of, ev), `colour ${g ? COLOR_EN[g] : "?"}`, `색상 (${filters.color4.any_of.map((x) => COLOR_KO[x] ?? x).join("/")}만)`, true);
   }
   const excluded = filters.exclude_codes?.color4 ?? [];
   if (excluded.length) {
-    const g = lotColor(facts);
-    add("exclude_codes.color4", checkColorExcluded(excluded, facts), `colour ${g ? COLOR_EN[g] : "?"} (not ${excluded.map((x) => COLOR_EN[x] ?? x).join("/")})`, `색상 (${excluded.map((x) => COLOR_KO[x] ?? x).join("/")} 제외)`, true);
+    const g = lotColor(ev);
+    add("exclude_codes.color4", checkColorExcluded(excluded, ev), `colour ${g ? COLOR_EN[g] : "?"} (not ${excluded.map((x) => COLOR_EN[x] ?? x).join("/")})`, `색상 (${excluded.map((x) => COLOR_KO[x] ?? x).join("/")} 제외)`, true);
   }
   if (filters.accident) {
     const f = filters.accident;
-    const policy = checkAccidentPolicy(f.policy, f.n, facts?.accident);
-    const flood = f.flood_free ? checkFloodFree(facts?.accident) : "pass";
-    const unknown = [policy === "unknown" ? `사고 (${accidentPolicyKo(f.policy, f.n)})` : null, flood === "unknown" ? "침수 이력" : null].filter(Boolean).join(", ");
-    const pass = [f.policy !== "any" ? `accident ${f.policy}${f.n !== undefined && f.n !== null ? ` ${f.n}` : ""}` : null, f.flood_free ? "no flood" : null].filter(Boolean).join(", ");
-    add("accident", worst([policy, flood]), pass, unknown);
+    const key = checkAccidentKey(f, ev?.accident);
+    const flood = f.flood_free ? checkFloodFree(ev?.accident) : "pass";
+    const unknown = [key === "unknown" ? `사고 (${accidentKeyKo(f)})` : null, flood === "unknown" ? "침수 이력" : null].filter(Boolean).join(", ");
+    const keyText = f.policy === "paint_max" ? `${f.policy} ${f.op === "lt" ? "<" : "≤"} ${f.n ?? 0}${f.strict ? " strict" : ""}` : f.policy;
+    const pass = [f.policy !== "any" ? `accident ${keyText}` : null, f.flood_free ? "no flood" : null].filter(Boolean).join(", ");
+    add("accident", worst([key, flood]), pass, unknown);
   }
   return out;
 }
 
-/** X3 `filter_checks` of the kept lots: per filter, unknown when any of its checks is (FAIL lots never come back). */
-export function filterChecks(checks: readonly ConditionCheck[]): Record<string, "pass" | "unknown"> {
-  const out: Record<string, "pass" | "unknown"> = {};
+/** X3 `checks` of the kept lots: per filter, unknown when any of its checks is (FAIL lots never come back). */
+export function filterChecks(checks: readonly ConditionCheck[]): Partial<Record<CheckKey, "pass" | "unknown">> {
+  const out: Partial<Record<CheckKey, "pass" | "unknown">> = {};
   for (const c of checks) out[c.filter] = out[c.filter] === "unknown" || c.check !== "pass" ? "unknown" : "pass";
   return out;
 }
@@ -324,14 +276,14 @@ export function filterChecks(checks: readonly ConditionCheck[]): Record<string, 
 const C_WEIGHT = new Map(C_FIELDS.map((f) => [f.field, f.weight]));
 
 /** Partial C score: Σ w² s / Σ w² over the requested fields; s = 1 in the set, 0 outside, the unknown credit when the lot does not know. */
-export function partialC(block: SearchRequest["c_block"], facts: LotFacts | undefined): number | null {
+export function partialC(block: SearchRequest["c_block"], ev: LotEvidence | null | undefined): number | null {
   if (!block) return null;
   let num = 0;
   let den = 0;
   for (const [field, wanted] of Object.entries(block.fields)) {
     const w2 = (C_WEIGHT.get(field) ?? 1) ** 2;
     if (!w2) continue;
-    const codes = field === "color4" ? [lotColor(facts)].filter((x): x is ColorGroup => x !== null) : facts?.c?.[field] ?? [];
+    const codes = field === "color4" ? [lotColor(ev)].filter((x): x is ColorGroup => x !== null) : ev?.c?.[field] ?? [];
     num += w2 * (codes.length ? (codes.some((x) => wanted.includes(x)) ? 1 : 0) : block.unknown_credit);
     den += w2;
   }
@@ -339,15 +291,31 @@ export function partialC(block: SearchRequest["c_block"], facts: LotFacts | unde
 }
 
 /** Partial O score: Σ i² s / Σ i² over the option groups (i = impact of the named code); imputed or no option list = the unknown credit. */
-export function partialO(block: SearchRequest["o_block"], facts: LotFacts | undefined): number | null {
+export function partialO(block: SearchRequest["o_block"], ev: LotEvidence | null | undefined): number | null {
   if (!block) return null;
   let num = 0;
   let den = 0;
   for (const g of block.groups) {
     const i2 = (OPTION_IMPACT[g.any_of[0]!] ?? 0.5) ** 2;
-    const c = checkOption(g.any_of, facts?.options);
+    const c = checkOption(g.any_of, ev?.options);
     num += i2 * (c === "pass" ? 1 : c === "fail" ? 0 : block.unknown_credit);
     den += i2;
+  }
+  return den ? num / den : null;
+}
+
+/**
+ * The final score of process 4.1 (AAA_SEARCH_CONTRACT §1.3): Σ w_b² s_b / Σ w_b² over the blocks the query and
+ * the lot both have (null = absent), under a weight profile (`search`: T 1.0, C 0.6, O 0.3, N 0.5). Null without
+ * any block.
+ */
+export function weightedScore(parts: Partial<Record<"T" | "C" | "O" | "N", number | null>>, w: WeightProfile = WEIGHT_PROFILES.search): number | null {
+  let num = 0;
+  let den = 0;
+  for (const [b, s] of Object.entries(parts) as Array<[keyof WeightProfile, number | null]>) {
+    if (s === null || s === undefined || !w[b]) continue;
+    num += w[b] ** 2 * s;
+    den += w[b] ** 2;
   }
   return den ? num / den : null;
 }
@@ -357,25 +325,14 @@ export function partialO(block: SearchRequest["o_block"], facts: LotFacts | unde
  * has (T 1.0, C 0.6, O 0.3 -> 69.0 % · 24.8 % · 6.2 % with all three).
  */
 export function blendScore(cosT: number, c: number | null, o: number | null): number {
-  const w = WEIGHT_PROFILES.search;
-  let num = w.T ** 2 * cosT;
-  let den = w.T ** 2;
-  if (c !== null) {
-    num += w.C ** 2 * c;
-    den += w.C ** 2;
-  }
-  if (o !== null) {
-    num += w.O ** 2 * o;
-    den += w.O ** 2;
-  }
-  return num / den;
+  return weightedScore({ T: cosT, C: c, O: o })!;
 }
 
 /**
  * Soft preferences on a lot for the approver: the matched ones, and one "미확인(선호): …" line for the ones
  * the lot cannot show (colour and option coverage is 0 today, so this is the common case).
  */
-export function preferenceReasons(req: Pick<SearchRequest, "c_block" | "o_block" | "filters">, facts: LotFacts | undefined): string[] {
+export function preferenceReasons(req: Pick<SearchRequest, "c_block" | "o_block" | "filters">, ev: LotEvidence | null | undefined): string[] {
   const matched: string[] = [];
   const unknown: string[] = [];
   // a must colour or option has its own hard check line
@@ -383,12 +340,12 @@ export function preferenceReasons(req: Pick<SearchRequest, "c_block" | "o_block"
   const required = new Set((req.filters.options_required ?? []).map((x) => x.any_of.join()));
   const groups = (req.o_block?.groups ?? []).filter((g) => !required.has(g.any_of.join()));
   if (wanted.length) {
-    const g = lotColor(facts);
+    const g = lotColor(ev);
     if (g === null) unknown.push(`색상 ${wanted.map((x) => COLOR_KO[x] ?? x).join("/")}`);
     else if (wanted.includes(g)) matched.push(`preferred colour ${COLOR_EN[g]}`);
   }
   for (const g of groups) {
-    const ck = checkOption(g.any_of, facts?.options);
+    const ck = checkOption(g.any_of, ev?.options);
     if (ck === "pass") matched.push(`option ${optionName(g.any_of, OPTION_EN)}`);
     else if (ck === "unknown") unknown.push(optionName(g.any_of, OPTION_KO));
   }

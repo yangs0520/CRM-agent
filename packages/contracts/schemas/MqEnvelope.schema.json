@@ -33,7 +33,7 @@
       "properties": {
         "schema_version": {
           "type": "string",
-          "const": "1"
+          "const": "2"
         },
         "release_id": {
           "type": "string"

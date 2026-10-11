@@ -10,11 +10,15 @@
  * read. Fields that are site tokens or VIN fragments (ext_lot_id, node keys, vin10, OCR fields) are
  * dropped by the schemas; the kept VIN is positions 1-11 only.
  */
-import { LotPrice, type ColorGroup, type LotFacts } from "@crm/contracts";
+import { LotPrice, type AccidentJudgment, type ColorGroup, type VehicleDetails } from "@crm/contracts";
 import { isMissingChainNode } from "@crm/encoding";
 import { z } from "zod";
+import { judgmentFromCoarse, judgmentFromPos, judgmentNone, type JudgmentSource } from "../v6/judgments.js";
+import { parseLotKey, SITES } from "../v6/lots.js";
 import type { ListingT, NodePathT } from "../v6/ports.js";
-import { COARSE_GRADE_RANGE, outerPanelCounts } from "../v6/requirements.js";
+import type { LotEvidence } from "../v6/requirements.js";
+
+export { parseLotKey, SITES };
 
 export const AAA_FILE_PATTERNS = {
   dashboard: /^dashboard_(\d{4}-\d{2}-\d{2})\.json$/,
@@ -24,13 +28,6 @@ export const AAA_FILE_PATTERNS = {
 
 /** Collector outputs that hold plate numbers or full VINs - listed as ignored, never opened. */
 export const COLLECTOR_FILE = /^(출품리스트_|g9live_|archive|crm_?state|state_)|\.live\.js$/;
-
-/** AUTO AUCTION ANALYSIS site ids -> screen label and the collector's `co` value. */
-export const SITES: Readonly<Record<string, { label: string; co: string }>> = {
-  kcar: { label: "K Car", co: "K Car" },
-  glovis: { label: "글로비스(오토벨)", co: "글로비스" },
-  kolon: { label: "KOLON(오토허브)", co: "KOLON" },
-};
 
 export type TrialIssueCode =
   | "NO_YEAR"
@@ -297,13 +294,6 @@ const NodeRow = z.object({ layer: z.enum(["W", "D", "I", "C", "O"]), id: z.strin
 
 // ------------------------------------------------------------------ mapping
 
-/** lot_key = <source>|<round>|<venue_code>|<lane>|<entry_no> (dashboard lane / entry_no are always null). */
-export function parseLotKey(key: string): { round: string | null; venue_code: string | null; lane: string | null; entry_no: string | null } {
-  const p = key.split("|");
-  if (p.length !== 5) return { round: null, venue_code: null, lane: null, entry_no: null };
-  return { round: p[1] || null, venue_code: p[2] || null, lane: p[3] || null, entry_no: p[4] || null };
-}
-
 /** 낙찰/유찰/취소/미확인 from the collector's result label (never from price_status). */
 export function normalizeResult(raw: string | null | undefined): { result: NormalizedResult | null; note: string | null } {
   const r = (raw ?? "").trim();
@@ -565,49 +555,74 @@ export function trialLotPrice(l: TrialLot): LotPrice {
   });
 }
 
-/** Sites whose inspection symbols record paint (kolon_v1 P, glovis_v1 PP); K Car's kcar_v1 has none. */
-const PAINT_SCHEMES: ReadonlySet<string> = new Set(["kolon", "glovis"]);
 const SPECIAL_HISTORY = ["TL_TOTAL", "TL_FLOOD_TOTAL", "TL_FLOOD_PART", "TL_FIRE"] as const;
 
 /**
- * X3 `facts` of a trial lot, as AUTO AUCTION ANALYSIS is asked to return them (contract proposal): the C codes,
- * seats, the accident grade range (a coarse list label is a range), panel counts from `pos`, flood and repaint
- * history, and colour and options only when the lot has them. The dashboard `o` mixes observed and imputed
- * options, so a lot flagged `is_imputed` reports its codes as imputed (never counted as present).
+ * The 9 vehicle details of a trial lot as X3 returns them, or null without a maker or family. The dashboard does
+ * not export the 최초등록일 or the raw colour name (AAA contract §5), so both stay null; seats come from the
+ * detail field or the name token (`spec`).
  */
-export function trialFacts(l: TrialLot): LotFacts {
-  const facts: LotFacts = { c: structuredClone(l.c), family: l.family };
-  if (l.seats !== null) facts.seats = l.seats;
-  const group = l.c.color4?.[0];
-  if (group) facts.color = { group4: group as ColorGroup, raw: null };
+export function trialDetails(l: TrialLot): VehicleDetails | null {
+  if (!l.maker || !l.family) return null;
+  return {
+    maker: l.maker,
+    name: { family: l.family, gen: l.gen || null, trim: l.trim || null },
+    first_registration: null,
+    year: l.year,
+    km: l.km,
+    color: { raw: null, group4: (l.c.color4?.[0] as ColorGroup | undefined) ?? null },
+    fuel: { code: l.fuel_code, label: l.fuel_label },
+    cc: l.cc,
+    transmission: { code: l.c.transmission?.[0] ?? null, label: l.transmission_label },
+    seats: l.seats !== null && l.seats >= 2 && l.seats <= 45 ? l.seats : null,
+    seats_source: l.seats !== null && l.seats >= 2 && l.seats <= 45 ? "spec" : null,
+  };
+}
+
+/**
+ * The 외판·골격 판정 of a trial lot (AAA_SEARCH_CONTRACT §4.5): its position record (KOLON and GLOVIS as complete
+ * forms, K Car complete for exchange and 판금 only, a masked symbol leaves no upper bound), a clean detail (no
+ * positions, grade 0, not coarse: what AAA writes for 외판골격 요약 = 이상 없음), a coarse list label, else none;
+ * flood / fire / total loss and whole-car repaint from the history; a detail grade without positions as a partial
+ * record.
+ */
+export function trialJudgment(l: TrialLot): AccidentJudgment {
+  const yn = (code: string): boolean | null => (typeof l.hist[code] === "boolean" ? (l.hist[code] as boolean) : null);
+  const tl = SPECIAL_HISTORY.map(yn);
+  const floods = [yn("TL_FLOOD_TOTAL"), yn("TL_FLOOD_PART")];
+  const source: JudgmentSource = {
+    site: l.source,
+    unknownSymbol: l.flags.includes("grade_masked_unknown_symbol"),
+    special: l.grade === 9 || tl.includes(true) ? true : tl.every((x) => x === false) ? false : null,
+    repaintAll: yn("HX_REPAINT"),
+    flood: floods.includes(true) ? true : floods.every((x) => x === false) ? false : null,
+    badge: l.status_badge,
+  };
+  if (l.pos) return judgmentFromPos(l.pos, source);
+  if (l.grade === null) return judgmentNone(source);
+  if (l.grade_coarse) return judgmentFromCoarse(l.grade, source);
+  if (l.grade === 0) return judgmentFromPos({}, source);
+  if (l.grade === 9) return judgmentFromCoarse(9, source);
+  // a detail grade without its positions: what the grade ladder implies, nothing more (no upper bound)
+  const g = l.grade;
+  return { ...judgmentNone(source), evidence: "partial", n_min: g >= 2 ? 1 : 0, exch: g === 3 || g === 5 ? true : null, frame_es: g >= 5 ? true : null };
+}
+
+/**
+ * Everything the trial X3 stand-in knows of a lot for the 4.2 keys: details, C codes, the option list (the
+ * dashboard `o` mixes observed and imputed options, so a lot flagged `is_imputed` reports its codes as imputed,
+ * never counted as present) and the judgment. The group is added by the world (it needs the whole day).
+ */
+export function trialEvidence(l: TrialLot): (LotEvidence & { details: VehicleDetails; accident: AccidentJudgment }) | null {
+  const details = trialDetails(l);
+  if (!details) return null;
+  const ev: LotEvidence & { details: VehicleDetails; accident: AccidentJudgment } = { details, c: structuredClone(l.c), accident: trialJudgment(l) };
   if (l.blocks.includes("O")) {
     const codes = l.options.map((o) => o.code);
     const imputed = l.flags.includes("is_imputed");
-    facts.options = { coverage: true, present: imputed ? [] : codes, imputed: imputed ? codes : [] };
+    ev.options = { coverage: true, present: imputed ? [] : codes, imputed: imputed ? codes : [] };
   }
-  const range: readonly [number | null, number | null] =
-    l.grade === null ? [null, null] : l.grade_coarse ? (COARSE_GRADE_RANGE[l.grade] ?? [l.grade, null]) : l.flags.includes("grade_masked_unknown_symbol") ? [l.grade, null] : [l.grade, l.grade];
-  const counts = l.pos ? outerPanelCounts(l.pos) : null;
-  const yn = (code: string): boolean | null => (typeof l.hist[code] === "boolean" ? (l.hist[code] as boolean) : null);
-  const floods = [yn("TL_FLOOD_TOTAL"), yn("TL_FLOOD_PART")];
-  facts.accident = {
-    grade: l.grade,
-    coarse: l.grade_coarse,
-    grade_min: range[0],
-    grade_max: range[1],
-    legal: l.legal,
-    frame_now: l.frame_now,
-    weld_ambiguous: l.flags.includes("rank2_weld_ambiguous"),
-    painted_outer: counts?.painted ?? null,
-    paint_only_outer: counts?.paint_only ?? null,
-    replaced_outer: counts?.replaced ?? null,
-    panels_outer: counts?.panels ?? null,
-    paint_recorded: PAINT_SCHEMES.has(l.source) && l.pos !== null,
-    repaint_all: yn("HX_REPAINT"),
-    special_known: SPECIAL_HISTORY.some((k) => yn(k) !== null),
-    flood: floods.includes(true) ? true : floods.every((x) => x === false) ? false : null,
-  };
-  return facts;
+  return ev;
 }
 
 /** Customer-visible listing, or null when the lot lacks a year, maker or model (not searchable). */

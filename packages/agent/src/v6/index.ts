@@ -4,6 +4,8 @@ export * from "./channels.js";
 export * from "./clustering.js";
 export * from "./customer-block.js";
 export * from "./feedback.js";
+export * from "./groups.js";
+export * from "./judgments.js";
 export * from "./language.js";
 export * from "./lots.js";
 export * from "./matching.js";

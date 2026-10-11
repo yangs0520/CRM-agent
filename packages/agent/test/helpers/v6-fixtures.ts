@@ -5,11 +5,12 @@
  * end to end on the sample workspace.
  */
 import { readFileSync } from "node:fs";
-import { AAA_BASELINE, LotPrice, SearchResponse, Vehicle, type SearchRequest, type SidecarRelease } from "@crm/contracts";
+import { AAA_BASELINE, LotPrice, SearchResponse, Vehicle, type SearchRequest, type SidecarRelease, type VehicleDetails } from "@crm/contracts";
 import { BLOCKS, decodeF32, type EmbedderClient } from "@crm/encoding";
 import { classifyLotPrice } from "../../src/lot-price.js";
 import { BODY_ALIASES, FUEL_ALIASES, MAKE_ALIASES, MODEL_ALIASES, TRANS_ALIASES } from "../../src/parser/aliases.js";
 import { matchAliases } from "../../src/parser/rules.js";
+import { cProfile, groupInputFromDetails, recomputeGroup } from "../../src/v6/groups.js";
 import type { LotRecord, LotSource, SearchClient } from "../../src/v6/ports.js";
 
 export const FIXTURE_RELEASE: SidecarRelease = {
@@ -129,11 +130,34 @@ const MODEL_KIND: Readonly<Record<string, string>> = {
   porter: "truck", bongo: "truck", starex: "van", carnival: "van", staria: "van",
 };
 
-/** X3 `facts` of a fixture vehicle: C codes for its class; none when neither the body nor the model tells it. */
+/** C codes of a fixture vehicle for its class; none when neither the body nor the model tells it. */
 export function fixtureFacts(v: Vehicle): { c: Record<string, string[]> } | undefined {
   const kind = MODEL_KIND[v.model] && (v.body_type === "hatchback" || !v.body_type) ? MODEL_KIND[v.model] : v.body_type;
   const codes = kind ? FIXTURE_CODES[kind] : undefined;
   return codes ? { c: structuredClone(codes) } : undefined;
+}
+
+const FUEL_CODE: Readonly<Record<string, string>> = { diesel: "FU_DSL", gasoline: "FU_GAS", lpg: "FU_LPG", hybrid: "FU_HEV_G", electric: "FU_EV", hydrogen: "FU_FCEV" };
+const TRANS_CODE: Readonly<Record<string, string>> = { auto: "TR_AT", manual: "TR_MT" };
+
+/**
+ * The 9 X3 vehicle details of a fixture vehicle (made up like the rest): fuel and transmission as codebook codes,
+ * the colour name only (no colour group, so colour checks stay unknown), seats unknown.
+ */
+export function fixtureDetails(v: Vehicle): VehicleDetails {
+  return {
+    maker: v.make,
+    name: { family: v.model, gen: null, trim: null },
+    first_registration: null,
+    year: v.year,
+    km: v.mileage_km,
+    color: { raw: v.color, group4: null },
+    fuel: { code: v.fuel ? FUEL_CODE[v.fuel] ?? v.fuel : null, label: v.fuel },
+    cc: v.displacement_cc ? Math.round(v.displacement_cc) : null,
+    transmission: { code: v.transmission ? TRANS_CODE[v.transmission] ?? null : null, label: v.transmission },
+    seats: null,
+    seats_source: null,
+  };
 }
 
 export class InMemoryLotSource implements LotSource {
@@ -147,9 +171,10 @@ export class InMemoryLotSource implements LotSource {
 /**
  * Stand-in for AUTO AUCTION ANALYSIS search (X2 -> X3): T-only (buyer_text) cosine over
  * the fixture lots, X2 filters on the applied price (만원), year and mileage, and the
- * default hard exclusions (lots won by others, sold lots). It ignores `filters.scope`, like
- * a search side that does not know the filter yet, so the CRM's own scope check is what
- * the tests see; results carry `facts.c` when the fixture has codes for the lot.
+ * default hard exclusions (lots won by others, sold lots). It ignores `filters.scope` and the
+ * 4.2 keys, like a search side that does not know them yet (`checks` stays empty), so the CRM's
+ * own checks are what the tests see. Results carry the 9 details, a recomputed group, and the
+ * class codes as `c_profile` when the request has a class in scope.
  */
 export class InMemorySearchClient implements SearchClient {
   requests: SearchRequest[] = [];
@@ -157,6 +182,7 @@ export class InMemorySearchClient implements SearchClient {
   constructor(
     public lots: LotRecord[],
     public facts: Map<string, { c: Record<string, string[]> }> = new Map(),
+    public details: Map<string, VehicleDetails> = new Map(),
   ) {}
 
   async search(req: SearchRequest): Promise<SearchResponse> {
@@ -192,23 +218,45 @@ export class InMemorySearchClient implements SearchClient {
       warnings: [],
       observed: { embedder_fingerprint_match: true, codebook_version_match: true, encoder_version_match: this.encoderVersion === AAA_BASELINE.encoder_version },
       weights: { profile: "buyer_text", source: "prior", values: { T: 1, C: 0, V: 0, N: 0, O: 0, S: 0 } },
-      results: scored.map(({ l, s }, i) => ({
-        rank: i + 1,
-        lot_key: l.lot_key,
-        score: s,
-        block_cos: { T: s },
-        blocks_used: ["T"],
-        path: l.path,
-        ladder: "all",
-        matched_chunks: ["c1"],
-        listing: l.listing,
-        price: l.price,
-        flags: [],
-        ...(this.facts.has(l.lot_key) ? { facts: this.facts.get(l.lot_key) } : {}),
-      })),
+      results: scored.map(({ l, s }, i) => {
+        const details = this.details.get(l.lot_key) ?? listingDetails(l.listing);
+        const c = this.facts.get(l.lot_key)?.c ?? null;
+        return {
+          rank: i + 1,
+          lot_key: l.lot_key,
+          score: s,
+          block_cos: { T: s },
+          blocks_used: ["T"],
+          path: l.path,
+          ladder: "all",
+          matched_chunks: ["c1"],
+          details,
+          group: recomputeGroup(groupInputFromDetails(details, c)),
+          ...(c && (req.mode === "class" || f.scope?.classes?.length) ? { c_profile: cProfile(c) } : {}),
+          checks: {},
+          price: l.price,
+        };
+      }),
       diagnostics: { candidates: scored.length },
     });
   }
+}
+
+/** Details of a lot that has only an X5 listing (fixture lots made outside worldOf). */
+function listingDetails(l: LotRecord["listing"]): VehicleDetails {
+  return {
+    maker: l.maker,
+    name: { family: l.model, gen: l.generation ?? null, trim: l.trim ?? null },
+    first_registration: null,
+    year: l.year,
+    km: l.mileage_km,
+    color: { raw: null, group4: null },
+    fuel: { code: l.fuel ? FUEL_CODE[l.fuel] ?? l.fuel : null, label: l.fuel },
+    cc: null,
+    transmission: { code: null, label: null },
+    seats: null,
+    seats_source: null,
+  };
 }
 
 /** A made-up upcoming lot for tests (KRW estimate; everything else defaults). */
@@ -232,5 +280,6 @@ export function worldOf(vehicles: Vehicle[]): { vehicles: Vehicle[]; lots: LotRe
   const embedder = new FakeEmbedder();
   const lots = vehicles.map((v) => fixtureLot(v, embedder));
   const facts = new Map(vehicles.flatMap((v) => (fixtureFacts(v) ? [[v.vehicle_id, fixtureFacts(v)!] as const] : [])));
-  return { vehicles, lots, embedder, lotSource: new InMemoryLotSource(lots), search: new InMemorySearchClient(lots, facts) };
+  const details = new Map(vehicles.map((v) => [v.vehicle_id, fixtureDetails(v)] as const));
+  return { vehicles, lots, embedder, lotSource: new InMemoryLotSource(lots), search: new InMemorySearchClient(lots, facts, details) };
 }

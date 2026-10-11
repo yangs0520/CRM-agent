@@ -11,11 +11,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { classifyLotPrice } from "../src/lot-price.js";
 import { BODY_ALIASES, FUEL_ALIASES, LOT_MAKE_ALIASES, MAKE_ALIASES, MODEL_ALIASES, TRANS_ALIASES } from "../src/parser/aliases.js";
 import { RuleBasedInquiryParser } from "../src/parser/rules.js";
-import { discoverAaaDays, loadAaaDay, normalizeResult, parseLotKey, trialFacts, trialListing, trialLotPrice } from "../src/trial/aaa-files.js";
+import { discoverAaaDays, loadAaaDay, normalizeResult, parseLotKey, trialDetails, trialEvidence, trialJudgment, trialListing, trialLotPrice } from "../src/trial/aaa-files.js";
 import { STANDIN_FINGERPRINT, standinT, trialTokens } from "../src/trial/standin.js";
 import { STANDIN_MAKE_ALIASES, STANDIN_MODEL_ALIASES } from "../src/trial/standin-vocab.js";
-import { openTrialWorld } from "../src/trial/world.js";
-import { listingMake, listingModel } from "../src/v6/lots.js";
+import { openTrialWorld, STAGE1_BEAM, TrialSearchClient } from "../src/trial/world.js";
+import { listingMake, listingModel, listingOf, specSentence } from "../src/v6/lots.js";
 import { blendScore } from "../src/v6/requirements.js";
 import { buildVehicleClusters } from "../src/v6/vehicle-clusters.js";
 
@@ -338,7 +338,7 @@ describe("trial search (stand-in for X2 -> X3)", () => {
       const applied = classifyLotPrice(r.price).applied_price;
       const price = applied !== null ? applied / 10_000 : r.price.hammer_manwon;
       if (price !== null) expect(price).toBeLessThanOrEqual(2000);
-      expect(r.listing.year).toBeGreaterThanOrEqual(2020);
+      expect(r.details.year).toBeGreaterThanOrEqual(2020);
     }
     // sold lots above the cap do not crowd out offerable ones
     const cheap = await w.search.search(req({ applied_price_max_manwon: 880 }));
@@ -399,7 +399,7 @@ describe("trial search (stand-in for X2 -> X3)", () => {
     expect(noManual).toEqual(all.filter((k) => k !== manualPorter));
   });
 
-  it("applies the model scope before ranking and returns each lot's C codes as facts", async () => {
+  it("applies the model scope before ranking and returns the C profile only with a class in scope", async () => {
     const w = await openTrialWorld(FIXTURES);
     const [t] = await w.embedder.embedQueries(["디젤 2020"]);
     const search = (scope: Record<string, unknown> | null) =>
@@ -415,16 +415,18 @@ describe("trial search (stand-in for X2 -> X3)", () => {
       );
     const all = (await search(null)).results;
     expect(all.length).toBeGreaterThan(5);
-    for (const r of all) expect(r.facts?.c).toEqual(w.byKey.get(r.lot_key)!.c);
+    for (const r of all) expect(r).not.toHaveProperty("c_profile");
+    const model = (r: (typeof all)[number]) => listingModel(listingOf(r.details, r.lot_key)!);
     const sorento = (await search({ families: ["sorento"] })).results;
     expect(sorento.length).toBeGreaterThan(0);
-    expect(sorento.every((r) => listingModel(r.listing) === "sorento")).toBe(true);
+    expect(sorento.every((r) => model(r) === "sorento" && r.checks.scope === "pass")).toBe(true);
     // 화물: VK_TRUCK / BT_TRUCK - the Porter 2s and the 렉스턴 스포츠 pickup, nothing else
-    const trucks = (await search({ classes: ["truck"] })).results.map((r) => w.byKey.get(r.lot_key)!.family);
-    expect(new Set(trucks)).toEqual(new Set(["포터2", "렉스턴 스포츠"]));
+    const trucks = (await search({ classes: ["truck"] })).results;
+    expect(new Set(trucks.map((r) => w.byKey.get(r.lot_key)!.family))).toEqual(new Set(["포터2", "렉스턴 스포츠"]));
+    for (const r of trucks) expect(r.c_profile).toEqual(Object.fromEntries(Object.entries(w.byKey.get(r.lot_key)!.c).filter(([f]) => f !== "drivetrain")));
     const kiaSuv = (await search({ makers: ["kia"], classes: ["suv"] })).results;
     expect(kiaSuv.length).toBeGreaterThan(0);
-    expect(kiaSuv.every((r) => listingMake(r.listing) === "kia" && w.byKey.get(r.lot_key)!.c.body_type?.[0] === "BT_SUV_M")).toBe(true);
+    expect(kiaSuv.every((r) => listingMake(listingOf(r.details, r.lot_key)!) === "kia" && r.c_profile?.body_type?.[0] === "BT_SUV_M")).toBe(true);
     // a family nobody has: nothing, not the nearest other model
     expect((await search({ families: ["palisade"] })).results).toEqual([]);
   });
@@ -467,54 +469,78 @@ describe("trial search (stand-in for X2 -> X3)", () => {
       );
     };
 
-    it("fills facts from the lot: seats, observed options, coarse grade ranges; colour and paint counts only when present", async () => {
+    it("fills the 9 details, the observed options and the 외판·골격 judgment from the lot", async () => {
       const w = await openTrialWorld(FIXTURES);
-      const carnival = trialFacts(w.byKey.get(KOLON_CARNIVAL)!);
-      expect(carnival).toMatchObject({ seats: 9, family: "카니발", options: { coverage: true, present: expect.arrayContaining(["OP_SUNROOF", "OP_SMART_KEY"]), imputed: [] } });
-      expect(carnival.accident).toEqual({
-        grade: 0, coarse: true, grade_min: 0, grade_max: 2, legal: null, frame_now: null, weld_ambiguous: false,
-        painted_outer: null, paint_only_outer: null, replaced_outer: null, panels_outer: null, paint_recorded: false, repaint_all: null, special_known: false, flood: null,
+      const carnival = w.byKey.get(KOLON_CARNIVAL)!;
+      const details = trialDetails(carnival)!;
+      expect(Object.keys(details).sort()).toEqual(["cc", "color", "first_registration", "fuel", "km", "maker", "name", "seats", "seats_source", "transmission", "year"]);
+      expect(details).toMatchObject({
+        maker: "기아", name: { family: "카니발", gen: "KA4", trim: "노블레스" }, first_registration: null, year: 2021, color: { raw: null, group4: null },
+        fuel: { code: "FU_DSL", label: "디젤" }, cc: 2151, transmission: { code: "TR_AT", label: "자동(토크컨버터)" }, seats: 9, seats_source: "spec",
       });
-      expect(carnival).not.toHaveProperty("color");
-      expect(trialFacts(w.byKey.get(AVANTE)!)).not.toHaveProperty("options"); // no option list
+      expect(trialDetails(w.byKey.get("glovis|1136|1100||0105")!)!.name.gen).toBeNull(); // 포터2 has no 세대 string
+      expect(trialEvidence(carnival)!.options).toMatchObject({ coverage: true, present: expect.arrayContaining(["OP_SUNROOF", "OP_SMART_KEY"]), imputed: [] });
+      expect(trialEvidence(w.byKey.get(AVANTE)!)).not.toHaveProperty("options"); // no option list
+      // coarse list labels read per site (AAA_SEARCH_CONTRACT §4.5): KOLON 무사고 = no exchange, no frame 판금;
+      // K Car = no exchange; GLOVIS badge = nothing
+      expect(trialJudgment(carnival)).toMatchObject({ evidence: "coarse", n_min: 0, n_max: null, exch: false, frame_es: false, frame_paint: null, judged: [] });
+      expect(trialJudgment(w.byKey.get("kcar|R1004|172|A|1001")!)).toMatchObject({ evidence: "coarse", exch: false, frame_es: null });
+      expect(trialJudgment(w.byKey.get("glovis|1136|1100||0101")!)).toMatchObject({ evidence: "coarse", exch: null, frame_es: null });
       const d = await detailedWorld();
-      const detailed = trialFacts(d.byKey.get(KOLON_CARNIVAL)!);
-      expect(detailed.color).toEqual({ group4: "CG_WHITE", raw: null });
-      expect(detailed.accident).toMatchObject({ grade_min: 1, grade_max: 1, painted_outer: 2, paint_only_outer: 2, replaced_outer: 0, paint_recorded: true, repaint_all: false, special_known: true, flood: false });
-      const kcar = trialFacts(d.byKey.get(KCAR_SORENTO)!);
-      expect(kcar.accident).toMatchObject({ painted_outer: 0, paint_recorded: false }); // kcar_v1 has no paint symbol
+      expect(d.evidence.get(KOLON_CARNIVAL)!.details.color).toEqual({ raw: null, group4: "CG_WHITE" });
+      expect(trialJudgment(d.byKey.get(KOLON_CARNIVAL)!)).toEqual({
+        evidence: "detail", n_min: 2, n_max: 2, exch: false, frame_es: false, frame_paint: false, special: null, repaint_all: false, flood: false,
+        judged: [{ pos: "P01", part: "후드", rank: "1", class: "PAINT" }, { pos: "P02.L", part: "프론트펜더(좌)", rank: "1", class: "PAINT" }],
+        noted: [],
+      });
+      // a K Car detail records exchanges and 판금 only: no upper bound, paint unknown
+      expect(trialJudgment(d.byKey.get(KCAR_SORENTO)!)).toMatchObject({ evidence: "detail", n_min: 0, n_max: null, exch: false, frame_es: false, frame_paint: null });
+      expect(trialJudgment(d.byKey.get("kcar|R1004|172|B|2003")!)).toMatchObject({ evidence: "coarse", n_min: 1, exch: null, frame_es: true });
+      const kcar = d.evidence.get(KCAR_SORENTO)!;
       expect(kcar.options!.present).toEqual([]); // flagged is_imputed: nothing counts as observed
       expect(kcar.options!.imputed.length).toBeGreaterThan(0);
     });
 
-    it("drops FAIL lots, returns UNKNOWN ones with filter_checks, and keeps the 9-seaters for 9인승", async () => {
+    it("drops FAIL lots, returns UNKNOWN ones with checks, and keeps the 9-seaters for 9인승", async () => {
       const w = await detailedWorld();
       const nine = (await searchWith(w, "9인승 승합", { seats: { values: [9] } })).results;
       expect(nine.length).toBeGreaterThan(0);
       expect(new Set(nine.map((r) => w.byKey.get(r.lot_key)!.family))).toEqual(new Set(["카니발"]));
-      for (const r of nine) expect(r.filter_checks).toEqual({ seats: "pass" });
-      // panorama is in no option list: lots with a list fail, lots without one stay unknown
+      for (const r of nine) expect(r.checks).toEqual({ seats: "pass" });
+      // panorama is in no option list: lots with a list fail, lots without one stay unknown; only the requested code comes back
       const pano = (await searchWith(w, "파노라마", { options_required: [{ any_of: ["OP_PANORAMA"] }] })).results;
       expect(pano.length).toBeGreaterThan(0);
       for (const r of pano) {
         expect(w.byKey.get(r.lot_key)!.blocks).not.toContain("O");
-        expect(r.filter_checks).toEqual({ options_required: "unknown" });
+        expect(r.checks).toEqual({ options_required: "unknown" });
+        expect(r.options).toEqual({ coverage: false, present: [], imputed: [] });
       }
-      // 무사고: the 골격 lot fails, coarse 무사고 lots pass; 도장 2판: only the KOLON detail record can pass
-      const clean = (await searchWith(w, "쏘렌토 무사고", { accident: { policy: "no_accident" } })).results.map((r) => r.lot_key);
-      expect(clean).not.toContain("kcar|R1004|172|B|2003");
-      expect(clean).toContain(KCAR_SORENTO);
+      // 무사고 = 판정 값 전무: the 골격 lot and the painted KOLON detail fail; the K Car detail cannot show paint (unknown)
+      const clean = await searchWith(w, "쏘렌토 무사고", { accident: { policy: "no_judgment" } });
+      const cleanKeys = clean.results.map((r) => r.lot_key);
+      expect(cleanKeys).not.toContain("kcar|R1004|172|B|2003");
+      expect(cleanKeys).not.toContain(KOLON_CARNIVAL);
+      expect(clean.results.find((r) => r.lot_key === KCAR_SORENTO)).toMatchObject({ checks: { accident: "unknown" }, accident: { evidence: "detail", n_max: null } });
+      // 도장 n판: the literal 판정 판수, PASS only with an upper bound
       const paint = await searchWith(w, "카니발 도장 2판", { accident: { policy: "paint_max", n: 2 } });
-      const checks = new Map(paint.results.map((r) => [r.lot_key, r.filter_checks?.accident]));
+      const checks = new Map(paint.results.map((r) => [r.lot_key, r.checks.accident]));
       expect(checks.get(KOLON_CARNIVAL)).toBe("pass");
       expect(checks.get(KCAR_SORENTO)).toBe("unknown");
       expect((await searchWith(w, "카니발 도장 1판", { accident: { policy: "paint_max", n: 1 } })).results.map((r) => r.lot_key)).not.toContain(KOLON_CARNIVAL);
+      expect((await searchWith(w, "카니발 도장 2판 미만", { accident: { policy: "paint_max", n: 2, op: "lt" } })).results.map((r) => r.lot_key)).not.toContain(KOLON_CARNIVAL);
+      // 차대·골격 사고 있음: the 골격 lot passes; a coarse KOLON 무사고 label is unknown while 도장 on rank 2 counts, fails when it does not
+      const frame = await searchWith(w, "골격 사고 차", { accident: { policy: "frame_accident" } });
+      expect(frame.results.find((r) => r.lot_key === "kcar|R1004|172|B|2003")?.checks.accident).toBe("pass");
+      expect(frame.results.map((r) => r.lot_key)).not.toContain(KOLON_CARNIVAL); // a complete detail without frame judgments
+      expect(frame.results.find((r) => r.lot_key === "kolon|1396|ANSEONG|A|1005")?.checks.accident).toBe("unknown");
+      const legal = await searchWith(w, "골격 사고 차", { accident: { policy: "frame_accident", frame_counts_paint: false } });
+      expect(legal.results.map((r) => r.lot_key)).not.toContain("kolon|1396|ANSEONG|A|1005");
       // two must-have options on one lot: unknown when either is
       const two = await searchWith(w, "카니발", { options_required: [{ any_of: ["OP_SUNROOF"] }, { any_of: ["OP_HEAT_SEAT"] }] });
-      expect(two.results.find((r) => r.lot_key === KOLON_CARNIVAL)?.filter_checks).toEqual({ options_required: "pass" });
+      expect(two.results.find((r) => r.lot_key === KOLON_CARNIVAL)?.checks).toEqual({ options_required: "pass" });
       const noList = two.results.filter((r) => !w.byKey.get(r.lot_key)!.blocks.includes("O"));
       expect(noList.length).toBeGreaterThan(0);
-      for (const r of noList) expect(r.filter_checks).toEqual({ options_required: "unknown" });
+      for (const r of noList) expect(r.checks).toEqual({ options_required: "unknown" });
       // an exclusive colour: black fails, unknown colours stay
       const white = (await searchWith(w, "흰색", { color4: { any_of: ["CG_WHITE"] } })).results.map((r) => r.lot_key);
       expect(white).toContain(KOLON_CARNIVAL);
@@ -539,6 +565,160 @@ describe("trial search (stand-in for X2 -> X3)", () => {
       expect(at(KOLON_CARNIVAL).block_cos).toMatchObject({ C: 1, O: 1 }); // white, sunroof observed
       expect(at(KCAR_SORENTO).block_cos).toMatchObject({ C: 0, O: 0.5 }); // black; options only imputed
       expect(soft.results.map((r) => r.score)).toEqual([...soft.results.map((r) => r.score)].sort((a, b) => b - a));
+    });
+  });
+
+  describe("process 4.1 in the stand-in (stage 1 W > D > I, stage 2 C, group info)", () => {
+    type World = Awaited<ReturnType<typeof openTrialWorld>>;
+    const chunk = async (w: World, text: string) => {
+      const [t] = await w.embedder.embedQueries([text]);
+      return { chunk_id: "c1", header: { source: "inquiry", date: DATE, section: "body", vin11: null, lang: "ko", lang_src: "ko", translated: false }, tokens: 3, t_block: { dim: 256, dtype: "float32", encoding: "f32le-base64", data: encodeF32(t!) } };
+    };
+    const request = (w: World, o: Record<string, unknown>) =>
+      SearchRequest.parse({
+        request_id: "r6", release_id: w.release.release_id, codebook: AAA_BASELINE.codebook,
+        embedder: { model: "m", runtime: "r", prefix: "query: ", projection: "mrl256-l2", fingerprint: w.release.embedder_fingerprint },
+        origin: { system: "crm-agent", customer_id: "C1", inquiry_id: "Q-61", channel: "whatsapp" }, profile: "search",
+        deadline: { lane: "interactive", expires_at: "2026-10-10T00:00:00Z" }, filters: {}, params: { k: 30 },
+        return: { path: true, block_scores: true, comparables: false, process_trace: true }, ...o,
+      });
+    const nodeOf = (r: { group: { node: { key: string } } | null }) => r.group!.node.key;
+
+    it("returns the 9 details and the group (차종·세대 | 하위군 | 클러스터) and nothing else of the lot", async () => {
+      const w = await openTrialWorld(FIXTURES);
+      const res = await w.search.search(request(w, { chunks: [await chunk(w, "쏘렌토 카니발 포터 렉스턴 모닝")], blocks_present: ["T"] }));
+      expect(res.results).toHaveLength(w.records.length); // every searchable lot (no lot is known to be won by others)
+      for (const r of res.results) {
+        expect(r.group!.node.key.split("|")).toHaveLength(5);
+        expect(r.group).toMatchObject({ clusters: [], source: "crm-recompute" });
+        expect(r.details.first_registration).toBeNull();
+        expect(Object.keys(r).filter((k) => !["rank", "lot_key", "score", "block_cos", "blocks_used", "path", "ladder", "matched_chunks", "t_centroid_cos", "details", "group", "checks", "price"].includes(k))).toEqual([]);
+      }
+      const json = JSON.stringify(res.results);
+      for (const field of ["auction_house", "lot_no", "auction_date", "listing", "facts", "flags", "filter_checks", "grade"]) expect(json).not.toContain(`"${field}"`);
+      const group = (key: string) => res.results.find((r) => r.lot_key === key)!.group!;
+      // 차종·세대 node and its label; 하위군 keys per category (SUV drive·seats·cc, 화물 drive·cargo, RV seats, 경차 van)
+      expect(group("kcar|R1004|172|B|2001")).toMatchObject({ node: { key: "기아|쏘렌토|MQ4|디젤|A/T", label: "쏘렌토 › MQ4 · 디젤 A/T" }, sub: { key: "drive=&seats=7인승&cc=2.2", label: "구동 미상 · 7인승 · 2.2" } });
+      expect(group("kcar|R1004|172|B|2003").node.key).toBe("기아|쏘렌토|MQ4|하이브리드|A/T");
+      expect(group("glovis|1136|1100||0105")).toMatchObject({ node: { key: "현대|포터2||디젤|M/T", label: "포터2 › (세대 미상) · 디젤 M/T" }, sub: { key: "drive=&cargo=슈퍼캡 카고" } });
+      expect(group("glovis|1136|1100||0107").sub).toMatchObject({ key: "drive=&cargo=픽업", values: { drive: "", cargo: "픽업" } });
+      expect(group("kolon|1396|ANSEONG|A|1004").sub).toMatchObject({ key: "seats=9인승", label: "9인승" });
+      expect(group("kolon|1396|ANSEONG|D|4002").sub).toMatchObject({ key: "van=승용", label: "승용" });
+      // clusters live in AAA's database: only an injected group carries one
+      const marked = "kolon|1396|ANSEONG|A|1004";
+      const evidence = new Map([...w.evidence].map(([k, ev]) => [k, k === marked ? { ...ev, group: { ...ev.group, clusters: [{ id: 7, name: "made-up cluster", customer_label: null }] } } : ev]));
+      const injected = new TrialSearchClient(w.records, { codebook_version: "6.0.0", encoder_version: "enc-2.1.0" }, new Set(), evidence);
+      const again = await injected.search(request(w, { chunks: [await chunk(w, "카니발")], blocks_present: ["T"] }));
+      expect(again.results.find((r) => r.lot_key === marked)!.group!.clusters).toEqual([{ id: 7, name: "made-up cluster", customer_label: null }]);
+    });
+
+    it("classifies by W > D > I: the VIN chain for VIN lots, the 제조사 > 차종 > 세대 chain for VIN-less ones, with a real ladder", async () => {
+      const w = await openTrialWorld(FIXTURES);
+      const res = await w.search.search(request(w, { chunks: [await chunk(w, "쏘렌토 디젤 2021")], blocks_present: ["T"], params: { k: 3 } }));
+      const p = res.diagnostics.process!;
+      expect(p).toMatchObject({ mode: "model", chain: "mixed" });
+      expect(p.ladder).not.toBe("all");
+      const layer = (l: string) => p.stage1.filter((n) => n.layer === l);
+      expect(layer("W").length).toBeLessThanOrEqual(STAGE1_BEAM.W);
+      expect(layer("D").length).toBeLessThanOrEqual(STAGE1_BEAM.D);
+      expect(layer("W").some((n) => n.node.startsWith("G:")) || layer("W").some((n) => n.node.length === 32)).toBe(true);
+      for (const n of p.stage1) expect(n.cos).toEqual(expect.any(Number));
+      // the I beam keeps at least 20 nodes, or every I node under the kept D nodes (fewer than 20 on the fixture day)
+      const chainIds = (key: string) => {
+        const r = w.recordByKey.get(key)!;
+        if (!isMissingChainNode(r.path!.d)) return { d: r.path!.d, i: r.path!.i };
+        const [maker, family, gen] = w.evidence.get(key)!.group.node.key.split("|");
+        return { d: `G:${maker}|${family}`, i: `G:${maker}|${family}|${gen}` };
+      };
+      const keptD = new Set(layer("D").map((n) => n.node));
+      const underD = new Set(w.records.map((r) => chainIds(r.lot_key)).filter((c) => keptD.has(c.d)).map((c) => c.i));
+      expect(underD.size).toBeLessThan(STAGE1_BEAM.I);
+      expect(new Set(layer("I").map((n) => n.node))).toEqual(underD);
+      expect(res.results.map((r) => r.lot_key).slice(0, 2).sort()).toEqual(["kcar|R1004|172|B|2001", "kcar|R1004|172|B|2002"]);
+      for (const r of res.results) expect(r.t_centroid_cos).toEqual({ w: expect.any(Number), d: expect.any(Number), i: expect.any(Number) });
+      expect(res.results[0]!.ladder).toBe(p.ladder);
+      // a KOLON-only scope runs on the G chain alone: 제조사 > 제조사|차종 > 제조사|차종|세대
+      const kolon = await w.search.search(request(w, { chunks: [await chunk(w, "카니발")], blocks_present: ["T"], filters: { scope: { families: ["carnival"] } } }));
+      expect(kolon.diagnostics.process).toMatchObject({ chain: "G", ladder: "all" });
+      expect(kolon.diagnostics.process!.stage1.map((n) => [n.layer, n.node])).toEqual([["W", "G:기아"], ["D", "G:기아|카니발"], ["I", "G:기아|카니발|KA4"]]);
+      expect(kolon.diagnostics.process!.stage2).toEqual([expect.objectContaining({ c_node: expect.stringMatching(/^G:기아\|카니발\|KA4#manufacturer_tier=MT_KOR_MASS;/), s_c: null, n: 2 })]);
+      // no trace unless asked
+      expect((await w.search.search(request(w, { chunks: [await chunk(w, "카니발")], blocks_present: ["T"], return: { path: true, block_scores: true, comparables: false } }))).diagnostics.process).toBeUndefined();
+    });
+
+    it("answers a class-only request with C values only (no T) and rotates over 차종·세대 nodes", async () => {
+      const w = await openTrialWorld(FIXTURES);
+      const res = await w.search.search(request(w, { mode: "class", blocks_present: [], filters: { scope: { classes: ["sedan"] } } }));
+      expect(res.results.length).toBeGreaterThan(5);
+      expect(res.weights.values.T).toBe(0);
+      for (const r of res.results) {
+        expect(r.blocks_used).not.toContain("T");
+        expect(r.block_cos).not.toHaveProperty("T");
+        expect(r.c_profile!.body_type).toEqual([expect.stringMatching(/^BT_(SUB|COMPACT|MID|LARGE_S|LARGE)$/)]);
+        expect(Object.keys(r.c_profile!).every((f) => ["manufacturer_tier", "vehicle_kind", "body_type", "fuel_type", "transmission", "color4"].includes(f))).toBe(true);
+      }
+      // every node shows up (≤ 2 lots each) before any node's third lot
+      const order = res.results.map(nodeOf);
+      const nodes = new Set(order);
+      const lastFirst = Math.max(...[...nodes].map((n) => order.indexOf(n)));
+      for (const n of nodes) expect(order.slice(0, lastFirst + 1).filter((x) => x === n).length).toBeLessThanOrEqual(2);
+      expect(order.filter((n) => n === "현대|쏘나타|DN8|가솔린|A/T")).toHaveLength(3);
+      expect(order.lastIndexOf("현대|쏘나타|DN8|가솔린|A/T")).toBeGreaterThan(lastFirst);
+      expect(res.diagnostics.process).toMatchObject({ mode: "class", ladder: "all" });
+      expect(res.diagnostics.process!.stage1.map((n) => n.node)).toEqual([...nodes]);
+      // other named C values score the lots (C block only); 모닝 decodes to the user's example profile
+      const auto = await w.search.search(request(w, { mode: "class", blocks_present: ["C"], c_block: { fields: { transmission: ["TR_AT"] } }, filters: { scope: { classes: ["light"] } } }));
+      expect(auto.results.map((r) => r.lot_key)).toEqual(["kolon|1396|ANSEONG|D|4002"]);
+      expect(auto.results[0]).toMatchObject({ blocks_used: ["C"], block_cos: { C: 1 }, c_profile: { manufacturer_tier: ["MT_KOR_MASS"], vehicle_kind: ["VK_PASS"], body_type: ["BT_LIGHT"], fuel_type: ["FU_GAS"], transmission: ["TR_AT"] } });
+      expect(() => request(w, { mode: "class", chunks: [{ chunk_id: "c1" }] })).toThrow();
+    });
+
+    it("draws 아무거나 without customer data at random, reproducibly per seed, one lot per 차종·세대 node first", async () => {
+      const w = await openTrialWorld(FIXTURES);
+      const draw = (seed: string) => w.search.search(request(w, { mode: "anything", anything: { basis: "random", seed }, blocks_present: [] }));
+      const a = await draw("Q-61");
+      expect(a.results.length).toBeGreaterThan(3);
+      expect((await draw("Q-61")).results.map((r) => r.lot_key)).toEqual(a.results.map((r) => r.lot_key));
+      expect((await draw("Q-62")).results.map((r) => r.lot_key)).not.toEqual(a.results.map((r) => r.lot_key));
+      const order = a.results.map(nodeOf);
+      const nodes = new Set(order);
+      expect(new Set(order.slice(0, nodes.size)).size).toBe(nodes.size);
+      for (const r of a.results) {
+        expect(classifyLotPrice(r.price).applied_price).not.toBeNull(); // offerable lots only
+        expect(r.blocks_used).toEqual([]);
+      }
+      expect(a.results.map((r) => r.score)).toEqual([...a.results.map((r) => r.score)].sort((x, y) => y - x));
+      expect(a.diagnostics.process).toMatchObject({ mode: "anything", seed: "Q-61", stage2: [] });
+      expect(() => request(w, { mode: "anything", blocks_present: [] })).toThrow(); // needs `anything`
+    });
+
+    it("searches the 9 vehicle details as a spec: the lot-form sentence for T and an N block", async () => {
+      const w = await openTrialWorld(FIXTURES);
+      const spec = { maker: "기아", name: "쏘렌토", year: 2021, km: 50_000, fuel: "FU_DSL", transmission: "TR_AT", cc: 2151, seats: 7 };
+      const sentence = specSentence({ ...spec });
+      expect(sentence).toBe("2021년식 기아 쏘렌토. 디젤, 자동(토크컨버터), 배기량 2,151cc, 7인승.");
+      const n = { year: 2021, km: 50_000, cc: 2151, seats: 7 };
+      const res = await w.search.search(request(w, { mode: "spec", spec, n_block: { values: n }, chunks: [await chunk(w, sentence)], blocks_present: ["T", "N"] }));
+      expect(res.diagnostics.process).toMatchObject({ mode: "spec", spec: { sentence, n } });
+      expect(res.weights.values).toMatchObject({ T: 1, N: 0.5 });
+      expect(res.results[0]!.lot_key).toBe("kcar|R1004|172|B|2001");
+      for (const r of res.results) expect(r.blocks_used).toEqual(["T", "N"]);
+      expect(() => request(w, { mode: "spec", chunks: [] })).toThrow();
+    });
+
+    it("applies a generation scope on the 차종·세대 stem: an unknown 세대 inside the span is kept for review", async () => {
+      const w = await openTrialWorld(FIXTURES);
+      const scoped = async (scope: Record<string, unknown>) => w.search.search(request(w, { chunks: [await chunk(w, "SUV 트럭")], blocks_present: ["T"], filters: { scope } }));
+      const mq4 = (await scoped({ families: ["sorento"], generations: [{ family: "sorento", stems: ["기아|쏘렌토|MQ4"], term: "MQ4" }] })).results;
+      expect(mq4.map((r) => r.lot_key).sort()).toEqual(["kcar|R1004|172|B|2001", "kcar|R1004|172|B|2002", "kcar|R1004|172|B|2003"]);
+      for (const r of mq4) expect(r.checks).toEqual({ scope: "pass", generation: "pass" });
+      expect((await scoped({ families: ["sorento"], generations: [{ family: "sorento", stems: ["기아|쏘렌토|UM"], term: "UM" }] })).results).toEqual([]);
+      const porter = listingModel({ model: "포터2" });
+      const span = (years: [number, number | null]) => scoped({ families: [porter], generations: [{ family: porter, stems: ["현대|포터2|HR"], years, term: "포터2 HR" }] });
+      const inside = (await span([2004, null])).results;
+      expect(inside.length).toBe(2);
+      for (const r of inside) expect(r.checks.generation).toBe("unknown"); // 포터2 lots carry no 세대
+      expect((await span([2004, 2015])).results).toEqual([]);
     });
   });
 

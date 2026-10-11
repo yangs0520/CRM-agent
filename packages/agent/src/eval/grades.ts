@@ -12,13 +12,12 @@
  *
  * Sets made from real inquiries hold customer text: keep them out of the repository (redacted, internal only).
  */
-import { AccidentPolicy, ColorGroup, OptionCode, ScopeClass, type LotFacts, type ModelScope } from "@crm/contracts";
+import { AccidentPolicy, ColorGroup, OptionCode, ScopeClass, type ModelScope, type VehicleDetails } from "@crm/contracts";
 import { z } from "zod";
 import { FUEL_ALIASES } from "../parser/aliases.js";
 import { matchAliases } from "../parser/rules.js";
-import type { ListingT } from "../v6/ports.js";
 import { canonicalMakes, canonicalModels, listingFuel, listingMake, listingModel, modelFamilies } from "../v6/lots.js";
-import { checkAccident, checkColor, checkOption, checkSeats, type Check } from "../v6/requirements.js";
+import { checkAccident, checkColor, checkOption, checkSeats, legacyToKey, type Check, type LotEvidence } from "../v6/requirements.js";
 
 export const MAX_EVAL_TEXT = 2000;
 
@@ -132,7 +131,7 @@ export function requestType(scope: Pick<ModelScope, "families" | "makers" | "cla
 export function intentScope(intent: EvalIntent): ModelScope {
   const models = canonicalModels(intent.models);
   const makes = canonicalMakes(intent.makes);
-  return { families: [...modelFamilies(models.names), ...models.unknown], makers: [...makes.names, ...makes.unknown], classes: [...intent.classes], on_unknown: "exclude" };
+  return { families: [...modelFamilies(models.names), ...models.unknown], makers: [...makes.names, ...makes.unknown], classes: [...intent.classes], generations: [], on_unknown: "exclude" };
 }
 
 /** Whether the intent names any scope at all (a scope-free intent cannot be violated). */
@@ -140,21 +139,23 @@ export function hasScope(scope: Pick<ModelScope, "families" | "makers" | "classe
   return scope.families.length + scope.makers.length + scope.classes.length > 0;
 }
 
-/** A lot as the silver rules see it: its listing, X3 facts, classes and the offer price it would be quoted. */
+/** A lot as the silver rules see it: its 9 details, the values of the 4.2 keys, classes and the offer price it would be quoted. */
 export interface GradedLot {
-  listing: ListingT;
+  details: VehicleDetails;
   /** Canonical model and make names (listingModel / listingMake), computed once per lot. */
   model: string;
   make: string;
-  facts: LotFacts | undefined;
+  /** The returned values of the 4.2 keys (seats, colour, options, accident judgment, C codes). */
+  evidence: LotEvidence | undefined;
   /** Scope classes from the C codes; null = unknown (out of any class scope). */
   classes: readonly ScopeClass[] | null;
   /** Offer price in KRW; null when the lot cannot be offered (no applied price, sold, won by others). */
   offer_price: number | null;
 }
 
-export function gradedLot(listing: ListingT, facts: LotFacts | undefined, classes: readonly ScopeClass[] | null, offerPrice: number | null): GradedLot {
-  return { listing, model: listingModel(listing), make: listingMake(listing), facts, classes, offer_price: offerPrice };
+export function gradedLot(details: VehicleDetails, evidence: LotEvidence | undefined, classes: readonly ScopeClass[] | null, offerPrice: number | null): GradedLot {
+  const names = { maker: details.maker, model: details.name.family, generation: details.name.gen, trim: details.name.trim };
+  return { details, model: listingModel(names), make: listingMake(names), evidence, classes, offer_price: offerPrice };
 }
 
 /**
@@ -207,9 +208,10 @@ function band(value: number | null, lo: number | null, hi: number | null, tolLo:
   return within(1) ? "in" : within(2) ? "near" : "out";
 }
 
-function transmissionCheck(want: "auto" | "manual" | null, facts: LotFacts | undefined): Check {
+function transmissionCheck(want: "auto" | "manual" | null, lot: GradedLot): Check {
   if (!want) return "pass";
-  const codes = facts?.c?.transmission ?? [];
+  const code = lot.details.transmission.code;
+  const codes = code ? [code] : lot.evidence?.c?.transmission ?? [];
   if (!codes.length) return "unknown";
   const manual = codes.includes("TR_MT");
   return (want === "manual") === manual ? "pass" : "fail";
@@ -234,17 +236,17 @@ export function silverGrade(intentIn: EvalIntent | PreparedIntent, lot: GradedLo
   if (!in_scope) return { grade: p.substitutes.has(lot.model) ? 1 : 0, in_scope, depends_on_unknown: false, unknown };
   const hard: Array<[string, Check]> = [];
   if (intent.fuels.length) {
-    const fuel = listingFuel(lot.listing);
+    const fuel = listingFuel({ fuel: lot.details.fuel.code });
     hard.push(["fuel", fuel === null ? "unknown" : p.fuels.has(fuel) ? "pass" : "fail"]);
   }
-  if (intent.transmission) hard.push(["transmission", transmissionCheck(intent.transmission, lot.facts)]);
-  if (intent.seats) hard.push(["seats", checkSeats(intent.seats, lot.facts?.seats)]);
-  if (intent.colors.length) hard.push(["color", checkColor(intent.colors, lot.facts)]);
-  intent.options.forEach((group) => hard.push(["options", checkOption(group, lot.facts?.options)]));
-  if (intent.accident) hard.push(["accident", checkAccident(intent.accident, lot.facts?.accident)]);
+  if (intent.transmission) hard.push(["transmission", transmissionCheck(intent.transmission, lot)]);
+  if (intent.seats) hard.push(["seats", checkSeats(intent.seats, lot.details.seats)]);
+  if (intent.colors.length) hard.push(["color", checkColor(intent.colors, { details: lot.details, ...lot.evidence })]);
+  intent.options.forEach((group) => hard.push(["options", checkOption(group, lot.evidence?.options)]));
+  if (intent.accident) hard.push(["accident", checkAccident({ ...legacyToKey(intent.accident.policy, intent.accident.n), flood_free: intent.accident.flood_free }, lot.evidence?.accident)]);
   const soft: Array<[string, Soft]> = [
-    ["year", band(lot.listing.year, intent.year_min, intent.year_max, tol.year_tolerance, tol.year_tolerance)],
-    ["mileage", band(lot.listing.mileage_km, null, intent.km_max, 0, (intent.km_max ?? 0) * tol.mileage_tolerance)],
+    ["year", band(lot.details.year, intent.year_min, intent.year_max, tol.year_tolerance, tol.year_tolerance)],
+    ["mileage", band(lot.details.km, null, intent.km_max, 0, (intent.km_max ?? 0) * tol.mileage_tolerance)],
     ["price", band(lot.offer_price, intent.budget_min_krw, intent.budget_max_krw, (intent.budget_min_krw ?? 0) * tol.budget_tolerance, (intent.budget_max_krw ?? 0) * tol.budget_tolerance)],
   ];
   for (const [field, c] of hard) if (c === "unknown") unknown.push(field);

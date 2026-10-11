@@ -8,7 +8,7 @@
  *   X5  CRM <- AUTO AUCTION ANALYSIS   LotLookup       (PostGraphile, read-only, §3 R6)
  */
 import { z } from "zod";
-import { AccidentPolicy, ColorGroup, OptionCode } from "./domain.js";
+import { ColorGroup, GenerationScope, OptionCode } from "./domain.js";
 
 export const BlockId = z.enum(["V", "C", "O", "T", "N", "S"]);
 export type BlockId = z.infer<typeof BlockId>;
@@ -32,7 +32,8 @@ export const MqEnvelope = z.object({
   ]),
   content_type: z.literal("application/json"),
   headers: z.object({
-    schema_version: z.literal("1"),
+    /** "2" since the AAA hierarchy contract: X2 `mode`, X3 `details` / `group` / `checks` instead of `listing` / `facts`. */
+    schema_version: z.literal("2"),
     release_id: z.string(),
     embedder_fingerprint: z.string(),
     expires_at: z.iso.datetime({ offset: true }),
@@ -94,13 +95,15 @@ export const ModelScope = z.object({
   families: z.array(z.string()).default([]),
   makers: z.array(z.string()).default([]),
   classes: z.array(ScopeClass).default([]),
+  /** 차종·세대: inside `families`, only these generations (each restricts its own family). */
+  generations: z.array(GenerationScope).default([]),
   on_unknown: z.literal("exclude").default("exclude"),
 });
 export type ModelScope = z.infer<typeof ModelScope>;
 
 /**
  * What a filter does with a lot whose value is unknown (R3): `review` keeps it, marked for the approver
- * (`filter_checks` = unknown; the CRM labels it "미확인: …"), `exclude` drops it. FAIL always drops.
+ * (X3 `checks` = unknown; the CRM labels it "미확인: …"), `exclude` drops it. FAIL always drops.
  */
 export const OnUnknown = z.enum(["review", "exclude"]);
 export type OnUnknown = z.infer<typeof OnUnknown>;
@@ -123,16 +126,41 @@ export const ColorFilter = z.object({ any_of: z.array(ColorGroup).min(1), on_unk
 export type ColorFilter = z.infer<typeof ColorFilter>;
 
 /**
- * Accident condition as a pass / fail rule (encoding-design §3.4, impl decisions): `n` is the panel count of
- * paint_max / panels_max / exchange_max; `flood_free` adds the codebook preference 침수 이력 없음. Every
- * policy keeps the default hard exclusions (flood total loss, bad VIN, grade 9).
+ * The user's 외판·골격 판정 keys (AAA_SEARCH_CONTRACT §4.4). 판정 값 = 교환 | 판금·용접 | 도장 on the counted
+ * positions P01-P19; one position is one 판.
+ *
+ *   no_judgment     무사고 - 판정 값 전무
+ *   paint_max       도장 n판 이하 (`op` le) / 미만 (`op` lt = n-1); n 0 = 도장 이력 없음 (= no_judgment). `strict`
+ *                   ("무사고 도장 n판") also fails an exchange or a 판금·용접 on a rank 2/A/B/C position
+ *   frame_accident  차대·골격 사고 있음 - a 판정 on a rank 2/A/B/C position
+ *   frame_clean     차대·골격 사고 없음 - 판정 on rank 1 positions only, or none
+ *   any             사고 무관 (only `flood_free` can make it a filter)
  */
-export const AccidentFilter = z.object({
-  policy: AccidentPolicy,
-  n: z.number().int().min(0).max(14).nullable().optional(),
-  flood_free: z.boolean().optional(),
-  on_unknown: OnUnknown.default("review"),
-});
+export const ACCIDENT_KEYS = ["any", "no_judgment", "paint_max", "frame_accident", "frame_clean"] as const;
+export const AccidentKey = z.enum(ACCIDENT_KEYS);
+export type AccidentKey = z.infer<typeof AccidentKey>;
+
+/**
+ * Accident condition as a pass / fail rule on the lot's judgment (AAA_SEARCH_CONTRACT §2.2): `n` and `op` for paint_max (op
+ * absent = le), `strict` for the trade phrase "무사고 도장 n판", `frame_counts_paint` whether 도장 on a rank
+ * 2/A/B/C position counts as a 골격 판정 (absent = true, the user's text; false = the legal reading - the CRM
+ * config `accident_frame_counts_paint`), `flood_free` adds 침수 이력 없음. Every key keeps the default hard
+ * exclusions (flood total loss, bad VIN, grade 9).
+ */
+export const AccidentFilter = z
+  .object({
+    policy: AccidentKey,
+    n: z.number().int().min(0).max(14).nullable().optional(),
+    op: z.enum(["le", "lt"]).optional(),
+    strict: z.boolean().optional(),
+    frame_counts_paint: z.boolean().optional(),
+    flood_free: z.boolean().optional(),
+    on_unknown: OnUnknown.default("review"),
+  })
+  .refine((a) => a.policy !== "paint_max" || (typeof a.n === "number" && (a.op !== "lt" || a.n >= 1)), {
+    message: 'paint_max needs n (and n ≥ 1 with op "lt": "0판 미만" is not a filter)',
+    path: ["n"],
+  });
 export type AccidentFilter = z.infer<typeof AccidentFilter>;
 
 /**
@@ -141,72 +169,136 @@ export type AccidentFilter = z.infer<typeof AccidentFilter>;
  */
 export const UNKNOWN_CREDIT = 0.5;
 
-export const SearchRequest = z.object({
-  request_id: z.string(),
-  release_id: z.string(),
-  codebook: CodebookRef,
-  embedder: z.object({
-    model: z.string(),
-    runtime: z.string(),
-    prefix: z.literal("query: "),
-    projection: z.string(),
-    fingerprint: z.string(),
-  }),
-  origin: z.object({ system: z.literal("crm-agent"), customer_id: z.string(), inquiry_id: z.string(), channel: z.string() }),
-  profile: WeightProfileName.default("buyer_text"),
-  chunks: z.array(SearchChunk).min(1).max(32),
-  /**
-   * Soft C preferences as code lists per codebook field (FR-2.13; R3 sends `color4`), scored as a weighted
-   * field agreement with any-of for OR-lists and `unknown_credit` for a field the lot does not know (§4.2).
-   */
-  c_block: z
-    .object({
-      fields: z.record(z.string(), z.array(z.string()).min(1)),
-      source: z.record(z.string(), z.string()).optional(),
-      unknown_credit: z.number().min(0).max(1).default(UNKNOWN_CREDIT),
-    })
-    .nullable()
-    .default(null),
-  /**
-   * Soft option preferences (R3, new): each group is met by any of its codes, weighted by the codebook impact
-   * of its first code (the one the buyer named); a lot without an observed option list gets `unknown_credit`.
-   */
-  o_block: z
-    .object({
-      groups: z.array(z.object({ any_of: z.array(OptionCode).min(1) })).min(1),
-      unknown_credit: z.number().min(0).max(1).default(UNKNOWN_CREDIT),
-    })
-    .nullable()
-    .default(null),
-  blocks_present: z.array(BlockId).min(1),
-  deadline: z.object({ lane: z.enum(["interactive", "batch"]), expires_at: z.iso.datetime({ offset: true }) }),
-  filters: z.object({
-    /** = budget ÷ offer markup (FR-3.9); the CRM makes the final check with the offer price. */
-    applied_price_min_manwon: z.number().nullable().optional(),
-    applied_price_max_manwon: z.number().nullable().optional(),
-    year_min: z.number().int().nullable().optional(),
-    year_max: z.number().int().nullable().optional(),
-    mileage_max_km: z.number().nullable().optional(),
-    buyer_preferences: z.array(z.string()).default([]),
-    hard_exclude: z.literal("default").default("default"),
-    exclude_codes: z.record(z.string(), z.array(z.string())).default({}),
-    /** Applied before ranking, so off-scope lots never use up k (R4); the CRM checks it again on X3. */
-    scope: ModelScope.nullable().optional(),
-    // R3 hard conditions: AUTO AUCTION ANALYSIS applies them before ranking (PASS / UNKNOWN stay, FAIL never comes
-    // back) and the CRM checks them again on X3 `facts`; a colour exclusion goes to exclude_codes.color4
-    seats: SeatsFilter.nullable().optional(),
-    options_required: z.array(OptionFilter).optional(),
-    color4: ColorFilter.nullable().optional(),
-    accident: AccidentFilter.nullable().optional(),
-  }),
-  params: z.object({
-    k: z.number().int().positive().default(10),
-    kmin: z.number().int().positive().default(5),
-    beam_b: z.number().int().positive().default(20),
-    rrf_k: z.number().int().positive().default(60),
-  }),
-  return: z.object({ path: z.boolean(), block_scores: z.boolean(), comparables: z.boolean() }),
+/**
+ * How AUTO AUCTION ANALYSIS searches one request (process 4.1, AAA_SEARCH_CONTRACT §1.4):
+ *   model     T inside the model scope: stage 1 W > D > I by T, stage 2 C similarity, final weighted sum
+ *   spec      as model, with T from the lot-form sentence of the 9 vehicle details and an N block
+ *   class     C values only (SUV, 경차 …): no T; the class filter is the gate; diversity per 차종·세대
+ *   anything  아무거나: the customer's preference T (`anything.basis` preference) or a seeded random draw
+ *             stratified by 차종·세대 (random)
+ */
+export const SEARCH_MODES = ["model", "class", "anything", "spec"] as const;
+export const SearchMode = z.enum(SEARCH_MODES);
+export type SearchMode = z.infer<typeof SearchMode>;
+
+/** The 9 vehicle details as the customer gave them (spec mode); null = not given. */
+export const SpecQuery = z.object({
+  maker: z.string().nullable().default(null),
+  name: z.string().nullable().default(null),
+  first_registration: z.string().regex(/^\d{4}-\d{2}$/, "YYYY-MM").nullable().default(null),
+  year: z.number().int().nullable().default(null),
+  km: z.number().nonnegative().nullable().default(null),
+  color4: ColorGroup.nullable().default(null),
+  color_raw: z.string().nullable().default(null),
+  /** Codebook `fuel_type` code (FU_*). */
+  fuel: z.string().regex(/^FU_[A-Z_]+$/).nullable().default(null),
+  cc: z.number().int().positive().nullable().default(null),
+  /** Codebook `transmission` code (TR_*). */
+  transmission: z.string().regex(/^TR_[A-Z_]+$/).nullable().default(null),
+  seats: z.number().int().min(2).max(45).nullable().default(null),
 });
+export type SpecQuery = z.infer<typeof SpecQuery>;
+
+/** Raw N values of a spec request; AUTO AUCTION ANALYSIS applies the codebook transforms. */
+export const N_QUERY_FIELDS = ["year", "age_months", "km", "cc", "seats"] as const;
+
+export const SearchRequest = z
+  .object({
+    request_id: z.string(),
+    release_id: z.string(),
+    codebook: CodebookRef,
+    embedder: z.object({
+      model: z.string(),
+      runtime: z.string(),
+      prefix: z.literal("query: "),
+      projection: z.string(),
+      fingerprint: z.string(),
+    }),
+    origin: z.object({ system: z.literal("crm-agent"), customer_id: z.string(), inquiry_id: z.string(), channel: z.string() }),
+    profile: WeightProfileName.default("buyer_text"),
+    mode: SearchMode.default("model"),
+    /** ≥ 1 for model, spec and anything (preference); none for class and anything (random) - checked below. */
+    chunks: z.array(SearchChunk).max(32).default([]),
+    /** Spec mode: the lot-form sentence embedded on the query side (`query: `) or as a document. */
+    t_side: z.enum(["query", "document"]).default("query"),
+    /**
+     * Soft C preferences as code lists per codebook field (FR-2.13; R3 sends `color4`), scored as a weighted
+     * field agreement with any-of for OR-lists and `unknown_credit` for a field the lot does not know (§4.2).
+     */
+    c_block: z
+      .object({
+        fields: z.record(z.string(), z.array(z.string()).min(1)),
+        source: z.record(z.string(), z.string()).optional(),
+        unknown_credit: z.number().min(0).max(1).default(UNKNOWN_CREDIT),
+      })
+      .nullable()
+      .default(null),
+    /**
+     * Soft option preferences (R3, new): each group is met by any of its codes, weighted by the codebook impact
+     * of its first code (the one the buyer named); a lot without an observed option list gets `unknown_credit`.
+     */
+    o_block: z
+      .object({
+        groups: z.array(z.object({ any_of: z.array(OptionCode).min(1) })).min(1),
+        unknown_credit: z.number().min(0).max(1).default(UNKNOWN_CREDIT),
+      })
+      .nullable()
+      .default(null),
+    /** Spec mode only: the raw N values (year, age in months, km, cc, seats). */
+    n_block: z
+      .object({ values: z.partialRecord(z.enum(N_QUERY_FIELDS), z.number()) })
+      .nullable()
+      .default(null),
+    /** Spec mode: the 9 vehicle details as given. */
+    spec: SpecQuery.nullable().default(null),
+    /**
+     * 아무거나: `preference` = the customer has data, the chunk is their preference T; `random` = no data,
+     * a draw seeded by `seed` (the inquiry id, reproducible for the approver), `per_group` lots per 차종·세대 node
+     * per round.
+     */
+    anything: z
+      .object({ basis: z.enum(["preference", "random"]), seed: z.string().optional(), per_group: z.number().int().positive().default(1) })
+      .nullable()
+      .default(null),
+    /** Blocks the query carries: class mode has no T, a random draw none at all. */
+    blocks_present: z.array(BlockId).default([]),
+    deadline: z.object({ lane: z.enum(["interactive", "batch"]), expires_at: z.iso.datetime({ offset: true }) }),
+    filters: z.object({
+      /** = budget ÷ offer markup (FR-3.9); the CRM makes the final check with the offer price. */
+      applied_price_min_manwon: z.number().nullable().optional(),
+      applied_price_max_manwon: z.number().nullable().optional(),
+      year_min: z.number().int().nullable().optional(),
+      year_max: z.number().int().nullable().optional(),
+      mileage_max_km: z.number().nullable().optional(),
+      buyer_preferences: z.array(z.string()).default([]),
+      hard_exclude: z.literal("default").default("default"),
+      exclude_codes: z.record(z.string(), z.array(z.string())).default({}),
+      /** Applied before ranking, so off-scope lots never use up k (R4); the CRM checks it again on X3. */
+      scope: ModelScope.nullable().optional(),
+      // the 4.2 hard keys: AUTO AUCTION ANALYSIS applies them before ranking (PASS / UNKNOWN stay, FAIL never comes
+      // back) and the CRM checks them again on the X3 values; a colour exclusion goes to exclude_codes.color4
+      /** 승차인원·인승: the detail seats, else the 하위군 seats value. */
+      seats: SeatsFilter.nullable().optional(),
+      options_required: z.array(OptionFilter).optional(),
+      color4: ColorFilter.nullable().optional(),
+      accident: AccidentFilter.nullable().optional(),
+    }),
+    params: z.object({
+      k: z.number().int().positive().default(10),
+      kmin: z.number().int().positive().default(5),
+      beam_b: z.number().int().positive().default(20),
+      rrf_k: z.number().int().positive().default(60),
+    }),
+    /** `process_trace`: report each stage of process 4.1 in `diagnostics.process`. */
+    return: z.object({ path: z.boolean(), block_scores: z.boolean(), comparables: z.boolean(), process_trace: z.boolean().default(false) }),
+  })
+  .superRefine((r, ctx) => {
+    const tModes = r.mode === "model" || r.mode === "spec" || (r.mode === "anything" && r.anything?.basis === "preference");
+    if (tModes && r.chunks.length === 0) ctx.addIssue({ code: "custom", path: ["chunks"], message: `mode ${r.mode} needs at least one T chunk` });
+    if (!tModes && r.chunks.length > 0) ctx.addIssue({ code: "custom", path: ["chunks"], message: `mode ${r.mode} sends no T chunk` });
+    if (r.mode === "anything" && !r.anything) ctx.addIssue({ code: "custom", path: ["anything"], message: "mode anything needs `anything`" });
+    if (r.mode === "spec" && !r.spec) ctx.addIssue({ code: "custom", path: ["spec"], message: "mode spec needs `spec`" });
+  });
 export type SearchRequest = z.infer<typeof SearchRequest>;
 
 /**
@@ -228,7 +320,10 @@ export const LotPrice = z.object({
 });
 export type LotPrice = z.infer<typeof LotPrice>;
 
-/** Customer-visible lot fields (Q5: vehicle information without start / hammer prices). */
+/**
+ * Lot fields of the X5 lookup (internal). Since schema version 2 X3 carries the 9 vehicle details
+ * (`VehicleDetails`) instead, and X4 no longer carries the auction house, lot number or date.
+ */
 export const Listing = z.object({
   year: z.number().int(),
   maker: z.string(),
@@ -249,59 +344,95 @@ export const Listing = z.object({
 export const NodePath = z.object({ w: z.string(), d: z.string(), i: z.string(), c: z.string(), o: z.string() });
 
 /**
- * Accident facts of a lot (encoding-design §3, proposal). The grade is a range: a detail record gives one grade,
- * a coarse list label a range (무사고 [0, 2], 단순교환 [3, 4], 골격 [5, 8]); null = unknown. Panel counts come
- * from the position record `pos` (null without one): `painted_outer` = the 13 outer positions with PAINT or
- * SHEET_WELD (P05 left out), `replaced_outer` = the 14 with REPLACED, WELD_CUT or NEED_REPLACE, `panels_outer`
- * = positions with either. NEED_REPAIR and DAMAGE count as neither. On a scheme without a paint symbol (K Car,
- * form 82) `paint_recorded` is false and the paint counts are lower bounds only.
+ * The 9 vehicle details of the user's 4.2 list (차량 제원), returned on every X3 result and the only vehicle
+ * fields a customer sees with the offer price: 제조사 · 차량명 {차종, 세대, 세부등급} · 최초등록일 or 연식 · 주행
+ * · 색상 · 연료 · 배기량 · 변속 · 인승. Unknown = null, never "no".
  */
-export const AccidentFacts = z.object({
-  grade: z.number().int().min(0).max(9).nullable(),
-  coarse: z.boolean().nullable().optional(),
-  grade_min: z.number().int().min(0).max(9).nullable(),
-  grade_max: z.number().int().min(0).max(9).nullable(),
-  legal: z.boolean().nullable().optional(),
-  frame_now: z.boolean().nullable().optional(),
-  /** 2-rank SHEET_WELD only: the legal status is undecided (codebook review flag rank2_weld_ambiguous). */
-  weld_ambiguous: z.boolean().nullable().optional(),
-  painted_outer: z.number().int().nonnegative().nullable().optional(),
-  paint_only_outer: z.number().int().nonnegative().nullable().optional(),
-  replaced_outer: z.number().int().nonnegative().nullable().optional(),
-  panels_outer: z.number().int().nonnegative().nullable().optional(),
-  paint_recorded: z.boolean().optional(),
-  /** Whole-car repaint or colour change (HX_REPAINT); null = not recorded. */
-  repaint_all: z.boolean().nullable().optional(),
-  /** Whether total loss / flood / fire history is known at all, and the flood part of it. */
-  special_known: z.boolean().optional(),
-  flood: z.boolean().nullable().optional(),
+export const VehicleDetails = z.object({
+  maker: z.string(),
+  name: z.object({ family: z.string(), gen: z.string().nullable(), trim: z.string().nullable() }),
+  /** YYYY-MM or YYYY-MM-DD. */
+  first_registration: z.string().regex(/^\d{4}-\d{2}(-\d{2})?$/).nullable(),
+  year: z.number().int().nullable(),
+  km: z.number().nonnegative().nullable(),
+  /** `raw` = the site's colour name (hue), `group4` = codebook color4. */
+  color: z.object({ raw: z.string().nullable(), group4: ColorGroup.nullable() }),
+  /** Codebook `fuel_type` code and its label. */
+  fuel: z.object({ code: z.string().nullable(), label: z.string().nullable() }),
+  cc: z.number().int().positive().nullable(),
+  /** Codebook `transmission` code and the site's label. */
+  transmission: z.object({ code: z.string().nullable(), label: z.string().nullable() }),
+  seats: z.number().int().min(2).max(45).nullable(),
+  /** `spec` = the detail 인승 field or the `N인승` name token; `subgroup` = the 하위군 seats value. */
+  seats_source: z.enum(["spec", "subgroup"]).nullable(),
 });
-export type AccidentFacts = z.infer<typeof AccidentFacts>;
+export type VehicleDetails = z.infer<typeof VehicleDetails>;
+
+/** 하위군 keys (AAA `collector/src/crm/disc.ts`): 밴/승용, 차체, 배기량, 구동, 인승, 적재함·캡. */
+export const DISC_KEYS = ["van", "hatch", "cc", "drive", "seats", "cargo"] as const;
+export const DiscKey = z.enum(DISC_KEYS);
+export type DiscKey = z.infer<typeof DiscKey>;
 
 /**
- * Internal lot facts for the CRM's own final check (defence in depth, FR-6.9) - never sent to customers.
- * Optional until AUTO AUCTION ANALYSIS returns them (contract proposal); without them the CRM decodes the C
- * codes from the X5 vector and every other condition stays unknown. A missing part is unknown, never "no".
+ * The AAA normalised classification of a lot (정의 1: 차종·세대 > 하위군 > 클러스터), in the user's terms:
+ *   node      차종·세대 = AAA `crm.vehicle_node` (key `제조사|차종|세대|연료|변속`, label `차종 › 세대 · 연료 변속`)
+ *   sub       하위군 = AAA `crm.vehicle_cluster` (disc_key `drive=4WD&seats=7인승&cc=2.2`; '' = unknown value)
+ *   clusters  클러스터 = AAA `crm.cluster_group` the lot matches (ACTIVE, verdict MATCH): internal names, a
+ *             `customer_label` only when the owner set one
+ * The CRM joins on `node.key`, `(node.key, sub.key)` and cluster `id`, never on AAA row ids. `source`
+ * `crm-recompute` = the CRM rebuilt levels 1-2 from the details because the result had no group.
  */
-export const LotFacts = z.object({
-  /** C codes by codebook field (`body_type`, `vehicle_kind`, `body_config`, `color4` …). */
-  c: z.record(z.string(), z.array(z.string())).optional(),
-  family: z.string().nullable().optional(),
-  maker_code: z.string().nullable().optional(),
-  seats: z.number().int().nullable().optional(),
-  /**
-   * Options from the encoder's `o_final`: `coverage` = the lot has an option list; `present` observed, `imputed`
-   * set from the spec dictionary (never counted as present). With coverage, a code in neither list is absent.
-   */
-  options: z.object({ coverage: z.boolean(), present: z.array(OptionCode), imputed: z.array(OptionCode).default([]) }).optional(),
-  color: z.object({ group4: ColorGroup.nullable(), raw: z.string().nullable().optional() }).optional(),
-  accident: AccidentFacts.optional(),
+export const GroupInfo = z.object({
+  node: z.object({ key: z.string(), label: z.string() }),
+  sub: z.object({ key: z.string(), label: z.string(), values: z.partialRecord(DiscKey, z.string()) }).nullable(),
+  clusters: z.array(z.object({ id: z.number().int(), name: z.string(), customer_label: z.string().nullable().default(null) })).default([]),
+  source: z.enum(["aaa", "crm-recompute"]),
 });
-export type LotFacts = z.infer<typeof LotFacts>;
+export type GroupInfo = z.infer<typeof GroupInfo>;
+
+/** Part ranks of the codebook `panel_parts` (1 bolted outer, 2 welded outer, A/B/C frame). */
+export const PANEL_RANKS = ["1", "2", "A", "B", "C"] as const;
+/** The user's three 판정 words: 교환 (EXCH), 판금·용접 (SHEET), 도장 (PAINT). */
+export const JUDGMENT_CLASSES = ["EXCH", "SHEET", "PAINT"] as const;
+
+/**
+ * 외판·골격 판정 of a lot (AAA_SEARCH_CONTRACT §4.5), the value the accident keys read: `N ∈ [n_min, n_max]` = 판정 판수
+ * (n_max null = no upper bound), `exch` = 교환 anywhere, `frame_es` = 교환 or 판금·용접 on a rank 2/A/B/C
+ * position, `frame_paint` = 도장 on one, `special` = flood / fire / total loss; each true, false or null
+ * (unknown). `evidence`: a detail record (complete), a partial one, a coarse list label, or none. `judged`
+ * are the counted positions with their strongest class; `noted` the ignored types (approver only);
+ * `conflict` = a detail record disagrees with the lot's label (the detail wins; 판정 불일치 for the approver).
+ */
+export const AccidentJudgment = z.object({
+  evidence: z.enum(["detail", "partial", "coarse", "none"]),
+  n_min: z.number().int().nonnegative(),
+  n_max: z.number().int().nonnegative().nullable(),
+  exch: z.boolean().nullable(),
+  frame_es: z.boolean().nullable(),
+  frame_paint: z.boolean().nullable(),
+  special: z.boolean().nullable(),
+  repaint_all: z.boolean().nullable(),
+  flood: z.boolean().nullable(),
+  judged: z.array(z.object({ pos: z.string(), part: z.string(), rank: z.enum(PANEL_RANKS), class: z.enum(JUDGMENT_CLASSES) })).default([]),
+  noted: z.array(z.object({ pos: z.string(), part: z.string(), type: z.string() })).default([]),
+  conflict: z.boolean().optional(),
+});
+export type AccidentJudgment = z.infer<typeof AccidentJudgment>;
 
 /** Result of one X2 filter on a returned lot; FAIL lots never come back. */
 export const FilterCheck = z.enum(["pass", "unknown"]);
+/** The X2 hard keys a result reports a check for. */
+export const CHECK_KEYS = ["scope", "generation", "seats", "options_required", "color4", "exclude_codes.color4", "accident"] as const;
+export const CheckKey = z.enum(CHECK_KEYS);
+export type CheckKey = z.infer<typeof CheckKey>;
 
+/**
+ * One X3 result, restricted to the user's 4.2 list (위 열거 정보 외 → 반환 불필요, AAA_SEARCH_CONTRACT §3.1): search metadata
+ * (rank, score, block cosines, path, ladder), the 9 `details`, the `group` (차종·세대 | 하위군 | 클러스터), the
+ * values of the requested keys only (`c_profile` in class mode or with a class in scope, `options` for the
+ * requested codes, `accident` with an accident filter), `checks` per X2 filter, and - beyond the list,
+ * internal only - `lot_key` and `price` (the offer rule needs it). Anything else a sender adds is dropped.
+ */
 export const SearchResult = z.object({
   rank: z.number().int().positive(),
   lot_key: z.string(),
@@ -313,13 +444,38 @@ export const SearchResult = z.object({
   ladder: z.enum(["I", "D", "W", "all"]),
   matched_chunks: z.array(z.string()),
   t_centroid_cos: z.record(z.string(), z.number()).optional(),
-  listing: Listing,
+  details: VehicleDetails,
+  /** Required of AUTO AUCTION ANALYSIS by the contract; when null the CRM recomputes levels 1-2. */
+  group: GroupInfo.nullable(),
+  /** The C 블록 정규화 값 (six fields: 제조사 티어, 종별, 차종, 연료, 변속기, 색상군) - class mode or a class in scope. */
+  c_profile: z.record(z.string(), z.array(z.string())).optional(),
+  /**
+   * The requested option codes only, from the encoder's `o_final`: `coverage` = the lot has an option list;
+   * `present` observed, `imputed` set from the spec dictionary (never counted as present).
+   */
+  options: z.object({ coverage: z.boolean(), present: z.array(OptionCode), imputed: z.array(OptionCode).default([]) }).optional(),
+  accident: AccidentJudgment.optional(),
+  /** Per X2 hard key: what the search side decided (FAIL lots never come back). */
+  checks: z.partialRecord(CheckKey, FilterCheck),
   price: LotPrice,
-  flags: z.array(z.string()).default([]),
-  facts: LotFacts.optional(),
-  /** Per R3 filter (`seats`, `options_required`, `color4`, `accident`): what the search side decided. */
-  filter_checks: z.record(z.string(), FilterCheck).optional(),
 });
+export type SearchResult = z.infer<typeof SearchResult>;
+
+/** The stages of process 4.1 for one request (`return.process_trace`). */
+export const ProcessTrace = z.object({
+  mode: SearchMode,
+  /** Stage 1 chain: V (VIN W > D > I), G (제조사 > 차종 > 세대 for VIN-less lots) or both. */
+  chain: z.enum(["V", "G", "mixed"]),
+  stage1: z.array(z.object({ layer: z.enum(["W", "D", "I"]), node: z.string(), label: z.string().optional(), cos: z.number().nullable(), n: z.number().int().nonnegative() })),
+  stage2: z.array(z.object({ c_node: z.string(), codes: z.record(z.string(), z.array(z.string())), s_c: z.number().nullable(), n: z.number().int().nonnegative() })),
+  ladder: z.enum(["I", "D", "W", "all"]),
+  candidates: z.number().int().nonnegative(),
+  /** Spec mode: the lot-form sentence of the request and its raw N values. */
+  spec: z.object({ sentence: z.string(), n: z.record(z.string(), z.number()) }).optional(),
+  /** Anything (random): the seed of the draw. */
+  seed: z.string().optional(),
+});
+export type ProcessTrace = z.infer<typeof ProcessTrace>;
 
 export const WarningCode = z.enum(["EMBEDDER_FINGERPRINT_DIFF", "CODEBOOK_VERSION_DIFF", "ENCODER_VERSION_DIFF", "UNKNOWN_CODE"]);
 export type WarningCode = z.infer<typeof WarningCode>;
@@ -335,7 +491,8 @@ export const SearchResponse = z.object({
   observed: z.object({ embedder_fingerprint_match: z.boolean(), codebook_version_match: z.boolean(), encoder_version_match: z.boolean() }),
   weights: z.object({ profile: WeightProfileName, source: z.enum(["prior", "active"]), values: z.record(BlockId, z.number()) }),
   results: z.array(SearchResult),
-  diagnostics: z.record(z.string(), z.unknown()).default({}),
+  /** Free-form search diagnostics; `process` = the stages of process 4.1 when `return.process_trace` asked for them. */
+  diagnostics: z.looseObject({ process: ProcessTrace.optional() }).default({}),
 });
 export type SearchResponse = z.infer<typeof SearchResponse>;
 
@@ -346,7 +503,10 @@ export const SearchError = z.object({
   detail: z.string().optional(),
 });
 
-/** X4 - what leaves for the customer: listing fields and the offer price only. */
+/**
+ * X4 - what leaves for the customer: the 9 vehicle details, the group labels (차종·세대, 하위군, an owner-set
+ * cluster label) and the offer price only - no auction house, lot number, date or internal price.
+ */
 export const DispatchMessage = z.object({
   dispatch_id: z.string(),
   inquiry_id: z.string().nullable(),
@@ -354,7 +514,15 @@ export const DispatchMessage = z.object({
   recipient_ids: z.array(z.string()).min(1),
   subject: z.string(),
   body: z.string(),
-  items: z.array(z.object({ lot_key: z.string(), listing: Listing, offer_price: z.number().nullable(), currency: z.string() })),
+  items: z.array(
+    z.object({
+      lot_key: z.string(),
+      details: VehicleDetails,
+      group: z.object({ node_label: z.string(), sub_label: z.string().nullable(), cluster_label: z.string().nullable() }),
+      offer_price: z.number().nullable(),
+      currency: z.string(),
+    }),
+  ),
 });
 export type DispatchMessage = z.infer<typeof DispatchMessage>;
 

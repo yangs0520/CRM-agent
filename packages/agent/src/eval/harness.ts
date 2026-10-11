@@ -13,7 +13,6 @@
 import { AgentConfig, scoreThresholdFor, type AgentConfigInput, type SearchRequest, type SearchResponse } from "@crm/contracts";
 import { classifyLotPrice, offerPriceForLot } from "../lot-price.js";
 import { RuleBasedInquiryParser } from "../parser/rules.js";
-import { trialFacts } from "../trial/aaa-parse.js";
 import { STANDIN_FINGERPRINT } from "../trial/standin.js";
 import type { TrialWorld } from "../trial/world-core.js";
 import { lotClasses, lotCodes, listingModel } from "../v6/lots.js";
@@ -182,13 +181,13 @@ export async function runEvalSearch(world: TrialWorld, set: readonly EvalSetLine
   const tgt: Required<Pick<ThresholdTarget, "min_precision" | "max_false_recommend">> & ThresholdTarget = { min_precision: 0.95, max_false_recommend: 0.05, ...opts.target };
   const tol = { year_tolerance: cfg.year_tolerance, mileage_tolerance: cfg.mileage_tolerance, budget_tolerance: cfg.budget_tolerance };
 
-  // the snapshot as the silver rules see it: every searchable lot with its facts, classes and offer price
+  // the snapshot as the silver rules see it: every searchable lot with its 9 details, 4.2 values, classes and offer price
   const excluded = hardExcludedKeys(world);
   const lots = new Map<string, GradedLot>();
   for (const r of world.records) {
-    const trial = world.byKey.get(r.lot_key);
-    const facts = trial ? trialFacts(trial) : undefined;
-    lots.set(r.lot_key, gradedLot(r.listing, facts, lotClasses(lotCodes(facts, r.vector).codes), r.price ? offerPriceForLot(r.price, cfg).offer_price : null));
+    const ev = world.evidence.get(r.lot_key);
+    if (!ev) continue;
+    lots.set(r.lot_key, gradedLot(ev.details, ev, lotClasses(lotCodes(ev.c ? { c: ev.c } : undefined, r.vector).codes), r.price ? offerPriceForLot(r.price, cfg).offer_price : null));
   }
   const eligible = [...lots.keys()].filter((key) => !excluded.has(key));
 
@@ -293,7 +292,7 @@ export async function runEvalSearch(world: TrialWorld, set: readonly EvalSetLine
       line,
       ranked,
       scores: hits.map((h) => h.score),
-      topFamily: topHit ? listingModel(topHit.listing) : null,
+      topFamily: topHit ? listingModel({ model: topHit.details.name.family, generation: topHit.details.name.gen, trim: topHit.details.name.trim }) : null,
       gate,
       posScores: gateHits.filter((h) => h.positive).map((h) => h.score),
       negScores: gateHits.filter((h) => !h.positive && !h.uncertain).map((h) => h.score),
