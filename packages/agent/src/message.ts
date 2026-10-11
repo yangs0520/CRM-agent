@@ -1,6 +1,6 @@
 /**
  * Customer message for METHOD 3, rendered for one recipient (whatsapp-design §11 F1), grouped by the AUTO AUCTION
- * ANALYSIS classification (정의 1: 차종·세대 > 하위군 > 클러스터, plan §6). Each car shows the 9 vehicle details of
+ * ANALYSIS classification (정의 1: 차종·세대 > 하위군 > 클러스터, PRD §3 D14). Each car shows the 9 vehicle details of
  * the user's 4.2 list - 제조사 · 차량명 · 최초등록일 or 연식 · 주행 · 색상 · 연료 · 배기량 · 변속 · 인승 - and the
  * offer price only:
  *

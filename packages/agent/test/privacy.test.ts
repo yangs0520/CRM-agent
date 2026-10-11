@@ -95,7 +95,7 @@ describe("blankPii", () => {
   });
 });
 
-describe("customer text and X4 items (G3, plan §6)", () => {
+describe("customer text and X4 items (G3, PRD §3 D14)", () => {
   // made-up lots of one 차종·세대 node with AAA clusters: auto names can hold a customer-group name or a hammer band
   const details = (trim: string, km: number): VehicleDetails => ({
     maker: "기아",
