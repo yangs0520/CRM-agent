@@ -337,6 +337,8 @@ node packages/agent/dist/cli.js messages train --apply                          
 | `003_dispatch_approval` | `crm_dispatches.status`(승인 대기 · 승인 · 반려) · 승인자 · 시각 · 메모 |
 | `004_whatsapp` | `crm_customer_identities`(wa_id · BSUID), `crm_customer_merge_candidates`, `crm_wa_inbox`(웹훅 원문), `crm_messages`(채널 공통 메시지 로그: 방향 in·out·echo, 출처 live·history·import, 분류 · 처리 상태), `crm_message_label_log`, `crm_wa_status_events`, `crm_wa_contacts`(24시간 창), `crm_consents`, `crm_classifier_models` |
 | `005_vis` | `crm_lots.vis`(VIS = VIN 10~17자리, 형식 검사 · 색인 — 재출품이 있어 유일하지 않음), 생성 열 `stock_no`(낙찰 · 매입이면 VIS = 재고번호) |
+| `006_cloud_requests` | `crm_cloud_requests`(Apps Script 화면 요청 번호마다 한 줄 — 적용 전에 잡고 답과 함께 끝냄: 두 패스가 동시에 돌아도 · 답 파일을 못 올려도 한 번만 적용) |
+| `007_web_posts` | `crm_web_posts`(웹 플랫폼이 넘긴 WhatsApp 게시마다 한 줄: 사이트 · 게시 · 릴리스 · 페이지 주소 · 제목 · 게시 문구, 승인 방식, 상태 `queued` · `approved` · `rejected` · `no-audience` · `invalid`, 받을 사람 수 · 발송 수, 웹에 알린 결과 `accepted` · `skipped` · 알린 시각 · 시도 · 오류(HTTP 상태만) · 끝남 — 받는 사람은 `crm_dispatches` 에만) |
 
 고객 벡터는 릴리스별로 저장하고 섞지 않습니다. 인코더 릴리스가 바뀌면 다음 사이클이 새 공간에서 다시 계산합니다.
 
@@ -358,17 +360,28 @@ npm run trial-page     # 시험 웹 페이지 packages/agent/dist/crm-trial.html
 GCP 에 CRM VM(`g9-crm`) · MQ VM(`g9-mq`)을 만들고, 휴대폰 · PC 용 CRM 화면(Apps Script 웹 앱)을 붙입니다. 설치는 사용자가 Cloud Shell 에서 키트로 합니다. 자세한 절차 · 비용 · 보안 · 지우기는 [cloud/README.md](cloud/README.md) 에 있습니다.
 
 ```bash
-bash cloud/make_kit.sh                                  # 개발 환경: g9-crm-kit-v0.4.1.tgz 만들기
+bash cloud/make_kit.sh                                  # 개발 환경: g9-crm-kit-v0.5.0.tgz 만들기
 # Cloud Shell (키트 업로드 뒤):
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.4.1.tgz && AAA_NORM_BUCKET=g9-g9auto-data bash g9-crm-kit/cloud/bootstrap.sh
-# → 끝 줄 "v0.4.1 crm-ok mq-ok" · 버킷 이름 · 문의·검색(AAA 시험 대역) · 관리 화면 터널 명령 · 빠진 자격 증명
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.5.0.tgz && AAA_NORM_BUCKET=g9-g9auto-data bash g9-crm-kit/cloud/bootstrap.sh
+# → 끝 줄 "v0.5.0 crm-ok mq-ok" · 버킷 이름 · 문의·검색(AAA 시험 대역) · 관리 화면 터널 명령 · 빠진 자격 증명
 ```
 
-- **만드는 것:** 전용 서비스 계정 2개 · CRM 전용 버킷 `g9-crm-data-<프로젝트>`(권한은 CRM 서비스 계정 · 승인자 · 프로젝트 소유자만, 소프트 삭제 끔) · Cloud NAT · 방화벽(IAP SSH · 서브넷 안 AMQPS 허용 800, 그 밖 전부 차단 900) · VM 2대(외부 IP 없음). MQ 는 RabbitMQ TLS 5671 · vhost `/vector` · `/crm`, CRM 은 PostgreSQL 16 + pgvector · Node 22 · systemd 서비스(`g9-crm-admin` · `g9-crm-sync` · `g9-crm-wa-webhook` · `g9-crm-wa-worker`).
+- **만드는 것:** 전용 서비스 계정 2개 · CRM 전용 버킷 `g9-crm-data-<프로젝트>`(권한은 CRM 서비스 계정 · 승인자 · 프로젝트 소유자만, 소프트 삭제 끔) · Cloud NAT · 방화벽(IAP SSH · 서브넷 안 AMQPS 허용 800, 그 밖 전부 차단 900) · VM 2대(외부 IP 없음). MQ 는 RabbitMQ TLS 5671 · vhost `/vector` · `/crm`, CRM 은 PostgreSQL 16 + pgvector · Node 22 · systemd 서비스(`g9-crm-admin` · `g9-crm-sync` · `g9-crm-wa-webhook` · `g9-crm-wa-worker` · `g9-crm-web-posts`).
 - **CRM 화면:** `cloud/apps_script/` 의 `Code.gs` · `Index.html` · `appsscript.json` 을 script.google.com 에 붙여넣고 `BUCKET` 을 바꾼 뒤 웹 앱(실행 사용자 나 · 액세스 나만)으로 배포 → `…/exec` 주소. 문의·검색(첫 탭) · 발송 승인 · 메시지 로그 · 요약 탭.
 - **문의·검색 (v0.4.1, PRD §3 D17):** 문의마다 **입력 값**(CRM 이 읽은 조건)과 **AAA 반환 값**(검색 대역 · 기준 · 4.1 단계 · 결과 표 · CRM 판단 · 제시 가격), 그리고 화면에서 문의를 넣어 보는 **문의 시험**(`INQUIRY_TEST` → `state/tests/<id>.json`, 발송 · 저장 없음). AAA 의 MQ 검색이 생기기 전까지는 `AAA_NORM_BUCKET`(→ VM `CRM_AAA_NORM_BUCKET`)을 주면 AAA 버킷 `norm/` 일자 파일로 시험 대역 검색(시험 콘솔과 같은 코드, "시험 대역 T(문장 임베딩 아님)"), 주지 않으면 "AAA 연결 전 — 반환 값 없음" 과 보낼 X2 요청만. VM 서비스 계정은 IAM 조건으로 `norm/` 읽기 · 목록만 받습니다.
 - **버킷 다리:** `crm cloud-sync` 가 30초마다 화면의 요청(`requests/<id>.json`)을 관리 화면과 같은 경로로 처리하고(번호를 DB 에 먼저 잡아 한 번만 적용) 상태 파일(`state/summary.json` · `messages.json` · `approvals.json` · `inquiries.json`, 가린 사본만)을 올립니다. 발송은 꺼진 채(`WA_SEND_ENABLED=false`)입니다.
-- **VM 명령:** `sudo g9crm status | log | cred set anthropic | cred set wa | sync | version`, `sudo g9mq status`. 관리 화면은 VM 안 127.0.0.1:8765 — gcloud 가 깔린 PC 에서 `gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 8765:127.0.0.1:8765` 뒤 `http://localhost:8765`(Cloud Shell 웹 미리보기로는 열리지 않음).
+- **VM 명령:** `sudo g9crm status | log | cred set anthropic | cred set wa | cred set web | web-approval | web-sync | sync | version`, `sudo g9mq status`. 관리 화면은 VM 안 127.0.0.1:8765 — gcloud 가 깔린 PC 에서 `gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 8765:127.0.0.1:8765` 뒤 `http://localhost:8765`(Cloud Shell 웹 미리보기로는 열리지 않음).
+
+## 웹 게시 인계 (요청 ⑤ "CRM 작업 진행 요청", PRD §3 D18 · 전송 X6)
+
+G9 웹 플랫폼(Catalogue-STUDIO `web/`)이 승인키로 공개한 릴리스의 **WhatsApp 게시**는 웹이 직접 보내지 않고 CRM 발송 게이트로 넘어옵니다(`packages/agent/src/web`).
+
+- **받아 오기.** `crm web-posts`(키트 서비스 `g9-crm-web-posts`, 60초마다)가 `GET <함수 주소>/postOutbox?site=g9-promo` 를 서명(`x-g9-signature: t=<초>,v1=<HMAC-SHA256(CRM_WEBHOOK_SECRET, "<t>.<METHOD> <경로?질의>.<본문>")>`, ±300초, `web/signature.ts`)해 부르고, 처음 보는 게시를 `crm_web_posts` 에 한 줄 남깁니다.
+- **발송 계획.** 같은 트랜잭션에서 받는 사람마다 `crm_dispatches` 한 줄(승인 대기, `inquiry_id` 없음, `data.source = "web-release"`, 번호 = 사이트 · 게시 · 고객에서 만든 고정 값 — 다시 돌아도 늘지 않음). 받는 사람 = WhatsApp 으로 닿는 고객(번호 또는 wa_id · BSUID) 중 **WhatsApp 의 광고 · 전체 동의 기록 가운데 가장 최근 것이 동의**인 사람(같은 시각이면 철회가 이김, 그 동의와 같거나 뒤에 다른 채널에서 광고 · 전체를 철회했으면 뺌 — Messenger 의 STOP 도 STOP), `CRM_WEB_POSTS_MAX_RECIPIENTS`(기본 200)까지. 고객 문구 = `[Ad] G9 AUTO TRADERS` · 페이지 제목 · 주소 · `Reply STOP to unsubscribe.`(고객 언어 영 · 프 · 스 · 러, 그 밖은 영어 — 가격 · 내부 정보 없음, 제목(subject)도 `[Ad] <제목>` 처럼 고객 언어), `requires_template: true`.
+- **승인.** `CRM_WEB_POSTS_APPROVAL=crm`(기본): 사람이 관리 화면 · Apps Script 발송 승인에서(카드에 고객 문구 그대로와 "웹 게시 인계" 내부 줄). `web-key`(소유자 결정 "자동 게시 범위>게시 승인 대상 전체"를 고를 때): `DispatchApprovals.approve` 를 `web-key:<사이트>/<릴리스>` 로 불러 수신 동의 재확인 · outbox 한 트랜잭션을 그대로 거치고, 철회한 고객 몫은 자동 반려. 문의 없는 발송의 승인은 이제 받는 사람의 그 채널 최신 광고 · 전체 기록이 철회면 막고, 웹 게시면 동의 기록이 있어야 하며 그 뒤 다른 채널의 철회도 없어야 합니다.
+- **결과.** `POST <함수 주소>/postResult` 로 건수만: 받을 사람 있음 → `accepted`(보낼 때 살아 있는 발송 수), 없음 · 잘못된 게시 · 모두 반려 → `skipped`(0). **`sent` 는 보내지 않습니다**(발송기 없음, `WA_SEND_ENABLED=false`). 웹에 닿지 않으면 다음 번에 다시(웹이 답하지 않으면 그 패스의 나머지 결과도), 404 와 `skipped` 의 409 는 끝. `accepted` 의 409 는 앞선 시도가 닿고 답만 잃은 것으로 보고 계속 지켜봅니다(뒤에 모두 반려되면 `skipped`).
+- **비밀 값.** `CRM_WEBHOOK_SECRET` 은 웹과 바이트까지 같아야 합니다 — 끝 줄바꿈 없이(웹 쪽은 `openssl rand -hex 32 | tr -d '\n' | … secrets:set CRM_WEBHOOK_SECRET --data-file=-`). `outbox=HTTP 401` 이면 대개 이것입니다.
+- 운영(자격 증명 `sudo g9crm cred set web`, 승인 방식 `web-approval`, 한 번 돌리기 `web-sync`): [cloud/README.md](cloud/README.md) 15장.
 
 ## CLI
 
@@ -387,6 +400,7 @@ node packages/agent/dist/cli.js --pglite ./crm-db messages import-labels --file 
 node packages/agent/dist/cli.js --pglite ./crm-db messages train --apply
 node packages/agent/dist/cli.js eval-search --data ./aaa-norm --set ./private/eval-set.jsonl  # 검색 품질 보고 (DB 없음)
 node packages/agent/dist/cli.js cloud-sync --bucket g9-crm-data-g9auto [--interval 30] [--once]   # 버킷 다리 (CRM VM, CRM_BUCKET · CRM_CLOUD_APPROVERS · CRM_AAA_NORM_BUCKET)
+node packages/agent/dist/cli.js web-posts [--site g9-promo] [--interval 60] [--once]   # 웹 게시 인계 (CRM_WEB_FUNCTIONS_URL · CRM_WEBHOOK_SECRET(_FILE) · CRM_WEB_POSTS_APPROVAL)
 node packages/agent/dist/cli.js version                                          # 키트 버전 (cloud/VERSION 과 같음)
 ```
 
@@ -423,7 +437,7 @@ const graph = await agent.graph();           // VECTOR GRAPH
 ## 로드맵
 
 - X5(PostGraphile) · X2/X3(RabbitMQ RPC) · 임베더 사이드카 실제 클라이언트, METHOD CLI — 인코더 쪽 MQ 소비자·X5 가 생긴 뒤(PRD §11 P0·P1)
-- WhatsApp 발송기(보내는 순간의 창 · 템플릿 · 동의 확인, 번호판 가린 사진 업로드), Meta Business Suite · HTML 웹 폼 어댑터(PRD FR-1.5), outbox 발행 worker
+- WhatsApp 발송기(보내는 순간의 창 · 템플릿 · 동의 확인, 번호판 가린 사진 업로드), Meta Business Suite · HTML 웹 폼 어댑터(PRD FR-1.5), outbox 발행 worker — 그 뒤 웹 게시 인계가 `sent` · `failed` 를 보고(PRD Q61). 그 전에 사용자 · Meta: 광고 템플릿 승인 · 결제 수단
 - AUTO AUCTION ANALYSIS 쪽 탐색 계약([docs/AAA_SEARCH_CONTRACT.md](docs/AAA_SEARCH_CONTRACT.md) — X2 소비자 · 처리 4.1 · 그룹 정보 · 9종 · 판정, PRD Q25), 공개 세대 코드 `gen_code`(Q30), 수집기 상세 자료(색상 · 옵션 · 외판 · 깨끗한 상세 기록, Q26), 운영 지문의 검색 점수 기준 보정(Q27), 열린 기본값 Q30 · Q33 · Q35~Q42, X3 `vis`(Q34 결정)
 - 사용자 대기: 대화 내보내기 파일 업로드(요청 1 — `crm messages import-export` 로 가져옴), WhatsApp Business 계정(요청 2 — PRD §3 D12 경로)
 - 수집기의 자사 낙찰 여부·실거래가 종류 칸(PRD Q22 ④)이 생기면 자사 낙찰·자사 매입 제시 자동 적용

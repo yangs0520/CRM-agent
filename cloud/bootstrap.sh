@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # G9 CRM 클라우드 — Cloud Shell에서 한 번 실행: 서비스 계정 · 버킷 · 네트워크 · 가상 머신 2대(CRM · MQ) 만들기 → 설치
-#   tar xzf g9-crm-kit-v0.4.1.tgz && bash g9-crm-kit/cloud/bootstrap.sh
+#   tar xzf g9-crm-kit-v0.5.0.tgz && bash g9-crm-kit/cloud/bootstrap.sh
 # 다시 실행하면 있는 것은 그대로 두고 코드만 새로 설치합니다.
 # 기본값 바꾸기(선택): CRM_MACHINE=e2-standard-2 · MQ_MACHINE=e2-small · BUCKET=<이름> · APPROVERS="a@gmail.com b@gmail.com"
 #   WEBHOOK_HOST=<도메인>  WhatsApp 웹훅을 열 때만(고정 외부 IP · HTTPS 443 만). 없으면 외부에 아무것도 열지 않습니다.

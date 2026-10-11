@@ -4,6 +4,7 @@
 # 설치 위치: /srv/g9-crm/app (코드, root 소유 · 읽기 전용) · 서비스 계정 g9crm(로그인 없음)
 # 서비스: g9-crm-admin(관리 화면 127.0.0.1:8765) · g9-crm-sync(버킷 ↔ Apps Script 화면)
 #         g9-crm-wa-webhook · g9-crm-wa-worker 는 WhatsApp 자격 증명을 넣을 때(sudo g9crm cred set wa) 켜짐
+#         g9-crm-web-posts(웹 게시 인계)는 웹 함수 주소 · CRM_WEBHOOK_SECRET 을 넣을 때(sudo g9crm cred set web) 켜짐
 # 비밀 값은 /srv/g9-crm/.creds/*.env (root 만 읽음) — 화면·로그에 나오지 않음.
 #
 # Local testing (not for production): paths can be overridden through the environment (CRM_ROOT, ETC_DIR, BIN_DIR,
@@ -25,7 +26,7 @@ PG_MAJOR=16
 CREDS="$CRM_ROOT/.creds"
 APP="$CRM_ROOT/app"
 RUN_AS="${RUN_AS:-g9crm}"
-UNITS="g9-crm-admin g9-crm-sync g9-crm-wa-webhook g9-crm-wa-worker"
+UNITS="g9-crm-admin g9-crm-sync g9-crm-wa-webhook g9-crm-wa-worker g9-crm-web-posts"
 # PGDG archive signing key (https://www.postgresql.org/download/linux/debian/)
 PGDG_FPR=B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
 
@@ -202,6 +203,13 @@ install_units() {
     systemctl restart g9-crm-wa-webhook g9-crm-wa-worker
   else
     systemctl disable --now g9-crm-wa-webhook g9-crm-wa-worker >/dev/null 2>&1 || true
+  fi
+  # web release hand-off (PRD §3 D18): on once `g9crm cred set web` stored the functions address and the secret
+  if [ -s "$CREDS/web.env" ]; then
+    systemctl enable g9-crm-web-posts >/dev/null 2>&1
+    systemctl restart g9-crm-web-posts
+  else
+    systemctl disable --now g9-crm-web-posts >/dev/null 2>&1 || true
   fi
 }
 

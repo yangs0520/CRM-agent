@@ -36,3 +36,6 @@ export * from "./eval/index.js";
 export * from "./version.js";
 export * from "./cloud/gcs.js";
 export * from "./cloud/bridge.js";
+export * from "./web/signature.js";
+export * from "./web/client.js";
+export * from "./web/handoff.js";

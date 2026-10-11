@@ -4,9 +4,15 @@
  * after that the auction-lot information and photos may go out through the channel adapter.
  * Rejection enqueues nothing. Used by the agent and by the admin screen's approval queue. A plan whose
  * recipient withdrew consent after it was made (crm_consents, targeting.ts consentBlocks) cannot be approved.
+ * A dispatch without an inquiry (a web release hand-off, web/handoff.ts) is checked on its own channel: the
+ * recipient's newest marketing / all consent record must not be a withdrawal, and for a web release (an ad nobody
+ * asked for) it must be a grant with no marketing / all withdrawal on any channel at or after it (PRD §3 D18).
  */
 import { CrmRepository, type DispatchRow } from "../storage/repository.js";
 import { consentBlocks } from "./targeting.js";
+
+/** data.source of the dispatches the web release hand-off plans (web/handoff.ts). */
+export const WEB_RELEASE_SOURCE = "web-release";
 
 /** The recipient withdrew consent since the plan was made: reject it instead. */
 export class ConsentWithdrawnError extends Error {
@@ -37,14 +43,32 @@ export class DispatchApprovals {
   }
 
   async approve(dispatchId: string, who: Decider): Promise<void> {
-    const row = (await this.repo.listDispatches()).find((d) => d.dispatch_id === dispatchId);
+    const row = await this.repo.getDispatch(dispatchId);
     const channel = typeof row?.channel === "string" ? row.channel : "unknown";
     const inquiry = typeof row?.inquiry_id === "string" ? await this.repo.getInquiry(row.inquiry_id) : null;
+    const recipients = Array.isArray(row?.recipient_ids) ? row.recipient_ids.map(String) : [];
     if (row?.status === "pending_approval" && inquiry) {
       const withdrawals = await this.repo.consentWithdrawals();
-      const recipients = Array.isArray(row.recipient_ids) ? row.recipient_ids.map(String) : [];
       if (recipients.some((id) => consentBlocks(withdrawals.get(id), id, inquiry))) {
         throw new ConsentWithdrawnError("받는 사람이 수신을 거부했습니다 — 승인할 수 없습니다. 반려하세요");
+      }
+    } else if (row?.status === "pending_approval") {
+      // no inquiry behind it (inquiry_id null, or one that does not resolve): nobody asked, so the recipient's own
+      // newest marketing / all record on the dispatch's channel decides
+      const consents = await this.repo.newestMarketingConsents(recipients, channel);
+      if (recipients.some((id) => consents.get(id)?.status === "revoked")) {
+        throw new ConsentWithdrawnError("받는 사람이 수신을 거부했습니다 — 승인할 수 없습니다. 반려하세요");
+      }
+      if (row.source === WEB_RELEASE_SOURCE && recipients.some((id) => consents.get(id)?.status !== "granted")) {
+        throw new ConsentWithdrawnError("받는 사람의 광고 수신 동의 기록이 없습니다 — 승인할 수 없습니다. 반려하세요");
+      }
+      // a web release is an ad nobody asked for: a withdrawal on any channel at or after the grant stops it too
+      // (the same rule as the hand-off audience, storage/web-posts.ts)
+      if (row.source === WEB_RELEASE_SOURCE) {
+        const withdrawn = await this.repo.latestWithdrawals(recipients);
+        if (recipients.some((id) => withdrawn.has(id) && Date.parse(withdrawn.get(id)!) >= Date.parse(consents.get(id)!.at))) {
+          throw new ConsentWithdrawnError("받는 사람이 다른 채널에서 수신을 거부했습니다 — 승인할 수 없습니다. 반려하세요");
+        }
       }
     }
     await this.repo.decideDispatch(dispatchId, "approved", { ...decider(who), at: this.now() }, { message_id: dispatchId, exchange: "crm.dispatch", routing_key: `dispatch.${channel}`, payload: { dispatch_id: dispatchId } });

@@ -70,7 +70,7 @@ export function secretFromEnv(env: Env, name: string, opts: { required: boolean;
   return new Secret(value);
 }
 
-function intFromEnv(env: Env, name: string, fallback: number, min: number, max: number): number {
+export function intFromEnv(env: Env, name: string, fallback: number, min: number, max: number): number {
   const raw = env[name];
   if (raw === undefined || raw === "") return fallback;
   const n = Number(raw);
@@ -112,10 +112,15 @@ export interface WorkerConfig {
   retentionDays: number;
 }
 
-export function workerConfigFromEnv(env: Env): WorkerConfig {
+/** WA_SEND_ENABLED must stay false: this version has no WhatsApp sender (the worker and the web hand-off check it). */
+export function assertSendDisabled(env: Env): void {
   const send = (env.WA_SEND_ENABLED ?? "false").trim().toLowerCase();
   if (send !== "false" && send !== "0" && send !== "") {
     throw new ConfigError("WA_SEND_ENABLED must stay false: this version receives only (no sender is built)");
   }
+}
+
+export function workerConfigFromEnv(env: Env): WorkerConfig {
+  assertSendDisabled(env);
   return { retentionDays: intFromEnv(env, "WA_INBOX_RETENTION_DAYS", DEFAULT_INBOX_RETENTION_DAYS, 1, 3650) };
 }

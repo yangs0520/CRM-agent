@@ -347,6 +347,41 @@ CREATE TABLE crm_cloud_requests (
 CREATE INDEX crm_cloud_requests_claimed ON crm_cloud_requests (claimed_at);
 `,
   },
+  {
+    version: "007_web_posts",
+    sql: `
+-- WhatsApp posts the G9 web platform handed to the CRM send gate (web/handoff.ts, PRD §3 D18, transfer X6): one row per
+-- (site, post) as fetched from postOutbox, what the CRM made of it and what it reported back with postResult. The row
+-- holds the page's address, title and caption only; the recipients are in the post's crm_dispatches rows and only their
+-- count goes back to the web. Claimed with the insert, so two passes at once never plan the same post twice.
+CREATE TABLE crm_web_posts (
+  site_id         text NOT NULL CHECK (site_id ~ '^[a-z0-9][a-z0-9-]{0,59}$'),
+  post_id         text NOT NULL CHECK (char_length(post_id) BETWEEN 1 AND 60),
+  release_id      text NOT NULL DEFAULT '' CHECK (char_length(release_id) <= 200),
+  url             text NOT NULL CHECK (char_length(url) <= 2000),
+  title           text NOT NULL CHECK (char_length(title) <= 300),
+  caption         text CHECK (char_length(caption) <= 2000),
+  posted_at       timestamptz,  -- createdAt on the web
+  fetched_at      timestamptz NOT NULL,
+  -- crm: a person approves each dispatch; web-key: the web approval-key release counts as the approval (still through
+  -- DispatchApprovals: consent re-check, outbox in the same transaction)
+  approval        text NOT NULL CHECK (approval IN ('crm', 'web-key')),
+  -- queued: dispatches wait for a decision · approved: all decided, at least one approved (outbox; no sender yet) ·
+  -- rejected: every dispatch rejected · no-audience: nobody to send to · invalid: no https URL or no title
+  state           text NOT NULL CHECK (state IN ('queued', 'approved', 'rejected', 'no-audience', 'invalid')),
+  audience_count  integer NOT NULL DEFAULT 0 CHECK (audience_count >= 0),  -- consented WhatsApp customers before the cap
+  dispatch_count  integer NOT NULL DEFAULT 0 CHECK (dispatch_count >= 0),  -- dispatches planned (at most the cap)
+  report_status   text CHECK (report_status IN ('accepted', 'skipped')),   -- never 'sent': the CRM has no WhatsApp sender
+  report_note     text CHECK (char_length(report_note) <= 300),
+  reported_at     timestamptz,  -- null while report_status still has to reach the web
+  report_attempts integer NOT NULL DEFAULT 0 CHECK (report_attempts >= 0),
+  last_error      text CHECK (char_length(last_error) <= 200),  -- operation and HTTP status only
+  final           boolean NOT NULL DEFAULT false,  -- 404 / 409 from the web, or 'skipped' reported: nothing more to report
+  PRIMARY KEY (site_id, post_id)
+);
+CREATE INDEX crm_web_posts_open ON crm_web_posts (fetched_at) WHERE NOT final;
+`,
+  },
 ];
 
 /** Apply pending migrations; returns the versions applied now. */

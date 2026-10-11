@@ -1,0 +1,42 @@
+[Unit]
+Description=G9 CRM web release hand-off (G9 web platform WhatsApp posts -> CRM send gate; sends nothing)
+After=network-online.target postgresql.service postgresql@16-main.service
+Wants=network-online.target
+# installed but off until `sudo g9crm cred set web` stores the web functions address and CRM_WEBHOOK_SECRET
+ConditionPathExists=/srv/g9-crm/.creds/web.env
+
+[Service]
+Type=simple
+User=g9crm
+Group=g9crm
+EnvironmentFile=/etc/g9-crm/crm.env
+EnvironmentFile=-/srv/g9-crm/.creds/db.env
+EnvironmentFile=-/srv/g9-crm/.creds/web.env
+WorkingDirectory=/srv/g9-crm/app
+ExecStart=/opt/node/bin/node /srv/g9-crm/app/packages/agent/dist/cli.js web-posts --interval 60
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=30
+# hardening: read-only system, no home directories, no privilege gain; the database is reached over 127.0.0.1
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

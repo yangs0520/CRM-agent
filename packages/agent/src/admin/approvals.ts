@@ -9,7 +9,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { SpecQuery, VehicleDetails, VIS_RE, type SearchMode, type Vehicle } from "@crm/contracts";
 import { detailsLine, vehicleDetails } from "../message.js";
 import { CrmRepository, DispatchStateError, type DispatchRow } from "../storage/repository.js";
-import { ConsentWithdrawnError, type DispatchApprovals } from "../v6/approvals.js";
+import { ConsentWithdrawnError, WEB_RELEASE_SOURCE, type DispatchApprovals } from "../v6/approvals.js";
 import { nodeTitle, storedPickGroup, type PickGroup } from "../v6/groups.js";
 import { lotKeyHouse, parseLotKey, specText } from "../v6/lots.js";
 import { modeText } from "../v6/targeting.js";
@@ -89,6 +89,30 @@ export interface ApprovalRow {
   reasons: string[];
 }
 
+/** A dispatch the web release hand-off planned (web/handoff.ts, PRD §3 D18): no inquiry, no lots - a page address. */
+export function isWebRelease(d: Record<string, unknown>): boolean {
+  return d.source === WEB_RELEASE_SOURCE;
+}
+
+/**
+ * What the approval card says about a web release dispatch (the admin screen and the Apps Script card through the
+ * bridge's notes): where it came from, how it is approved, what still stops it from being sent.
+ */
+export function webReleaseNotes(d: Record<string, unknown>): string[] {
+  const s = (v: unknown): string => (typeof v === "string" ? v : "");
+  const caption = s(d.web_caption);
+  return [
+    `웹 게시 인계 — 사이트 ${s(d.site_id) || "?"} · 릴리스 ${s(d.release_id) || "—"} · 게시 ${s(d.post_id) || "?"} (웹 승인키로 공개된 페이지, 문의 없음)`,
+    `페이지: ${s(d.url)}`,
+    d.approval === "web-key"
+      ? "승인 방식: 웹 승인키(web-key) — 승인키 승인을 발송 승인으로 봄(소유자 결정 2026-10-11). 수신 동의는 다시 확인함"
+      : "승인 방식: CRM 승인(crm) — 사람이 이 화면에서 승인",
+    "받는 사람: WhatsApp 광고 수신 동의(가장 최근 기록이 동의)인 고객만 · 승인할 때 동의를 다시 확인",
+    "발송: WhatsApp 마케팅 템플릿 필요 — 발송기 · 템플릿 · 결제 수단이 생기기 전에는 승인해도 보내지 않음(WA_SEND_ENABLED=false)",
+    ...(caption ? [`웹 게시 문구(참고 — 고객 메시지에는 넣지 않음): ${caption}`] : []),
+  ];
+}
+
 /** The internal rows of one dispatch and the lines above them (search mode, requested spec, missing search). */
 export interface ApprovalRows {
   mode: SearchMode | null;
@@ -101,6 +125,7 @@ export interface ApprovalRows {
  * per lot in the body's numbering, from the stored search of its inquiry and the stored lots.
  */
 export function approvalRows(d: DispatchRow, ctx: ApprovalContext | null | undefined): ApprovalRows {
+  if (isWebRelease(d)) return { mode: null, head: webReleaseNotes(d), rows: [] };
   const search = searchOf(d, ctx);
   const picks = new Map((Array.isArray(search?.lots) ? search.lots : []).map((l) => [String(record(l)?.lot_key ?? ""), record(l)!] as const));
   const request = record(search?.request);
@@ -149,6 +174,11 @@ export function approvalRows(d: DispatchRow, ctx: ApprovalContext | null | undef
  * auction date, the 9 details and the requested-key results (판정, 미확인), with the requested spec above it in spec mode.
  */
 export function internalTable(d: DispatchRow, ctx: ApprovalContext | null | undefined): string {
+  if (isWebRelease(d)) {
+    return `<details class="internal" open><summary>내부 확인 — 고객에게 보내지 않음 (웹 게시 인계)</summary>
+  ${webReleaseNotes(d).map((t) => `<p class="muted">${esc(t)}</p>`).join("\n  ")}
+  </details>`;
+  }
   const { mode, head, rows } = approvalRows(d, ctx);
   const cells = rows.map(
     (r) =>
@@ -166,12 +196,16 @@ export function internalTable(d: DispatchRow, ctx: ApprovalContext | null | unde
 function card(d: DispatchRow, csrf: string, post: string, ctx?: ApprovalContext | null): string {
   const recipients = list(d.recipient_ids);
   const lots = list(d.lot_keys);
+  const web = isWebRelease(d);
+  const facts = web
+    ? `채널 ${esc(String(d.channel ?? "-"))} · 웹 게시 인계 · 언어 ${esc(String(d.language ?? "en"))} · 받는 사람 ${recipients.length}명 (<code>${esc(recipients.join(", "))}</code>)`
+    : `채널 ${esc(String(d.channel ?? "-"))} · 견적 통화 ${esc(String(d.currency ?? "KRW"))} · 받는 사람 ${recipients.length}명 (<code>${esc(recipients.join(", "))}</code>) · 차량 ${lots.length}대`;
   return `<section class="card">
   <h2>${esc(String(d.subject ?? d.dispatch_id))}</h2>
-  <p class="muted"><code>${esc(d.dispatch_id)}</code> · ${esc(String(d.created_at ?? "").slice(0, 16).replace("T", " "))} UTC · 채널 ${esc(String(d.channel ?? "-"))} · 견적 통화 ${esc(String(d.currency ?? "KRW"))} · 받는 사람 ${recipients.length}명 (<code>${esc(recipients.join(", "))}</code>) · 차량 ${lots.length}대</p>
+  <p class="muted"><code>${esc(d.dispatch_id)}</code> · ${esc(String(d.created_at ?? "").slice(0, 16).replace("T", " "))} UTC · ${facts}</p>
   <pre>${esc(String(d.body ?? ""))}</pre>
   ${internalTable(d, ctx)}
-  <p class="muted">사진: 승인한 뒤 채널 어댑터가 경매장 사진을 붙여 보낼 수 있습니다(차량번호 가림 확인). 차량: <code>${esc(lots.join(", "))}</code></p>
+  ${web ? '<p class="muted">사진 · 가격 없음: 페이지 제목과 주소만 보냅니다.</p>' : `<p class="muted">사진: 승인한 뒤 채널 어댑터가 경매장 사진을 붙여 보낼 수 있습니다(차량번호 가림 확인). 차량: <code>${esc(lots.join(", "))}</code></p>`}
   <form method="post" action="${esc(post)}">
     <input type="hidden" name="csrf" value="${esc(csrf)}">
     <input type="hidden" name="dispatch_id" value="${esc(d.dispatch_id)}">

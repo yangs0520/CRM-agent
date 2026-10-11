@@ -45,6 +45,13 @@ export interface PendingOutbox extends OutboxMessage {
   attempts: number;
 }
 
+/** A customer's newest marketing / all consent record on a channel (CrmRepository.newestMarketingConsents). */
+export interface MarketingConsent {
+  purpose: "all" | "marketing";
+  status: "granted" | "revoked";
+  at: string;
+}
+
 export interface CustomerVector {
   customer_id: string;
   release_id: string;
@@ -53,6 +60,17 @@ export interface CustomerVector {
   /** Inputs the vector was built from (inquiry T vectors and lot vectors). */
   n_inputs: number;
 }
+
+type StoredDispatch = { data: Record<string, unknown>; status: DispatchStatus; decided_by: string | null; decided_at: Date | string | null; decision_note: string | null };
+
+const dispatchRow = (r: StoredDispatch): DispatchRow => ({
+  ...r.data,
+  dispatch_id: String(r.data.dispatch_id),
+  status: r.status,
+  decided_by: r.decided_by,
+  decided_at: r.decided_at === null ? null : new Date(r.decided_at).toISOString(),
+  decision_note: r.decision_note,
+});
 
 export class CrmRepository {
   constructor(readonly db: Db) {}
@@ -174,6 +192,44 @@ export class CrmRepository {
     return out;
   }
 
+  /**
+   * Each customer's newest consent record for marketing or all on one channel (crm_consents), the two purposes read
+   * together: the latest word decides, and at the same moment a withdrawal wins over a grant - an "all" revocation at or
+   * after a marketing grant blocks, a marketing grant after an older revocation restores contact. Customers without
+   * such a record are absent. `customerIds` null = every customer. The approval of a dispatch without an inquiry
+   * (v6/approvals.ts) reads it; the web hand-off audience (storage/web-posts.ts) applies the same rule in SQL.
+   */
+  async newestMarketingConsents(customerIds: readonly string[] | null, channel: string, q: Queryable = this.db): Promise<Map<string, MarketingConsent>> {
+    if (customerIds && !customerIds.length) return new Map();
+    const { rows } = await q.query<{ customer_id: string; purpose: "all" | "marketing"; status: "granted" | "revoked"; at: Date | string }>(
+      `SELECT DISTINCT ON (customer_id) customer_id, purpose, status, at FROM crm_consents
+        WHERE channel = $1 AND purpose IN ('marketing', 'all') AND ($2::text[] IS NULL OR customer_id = ANY($2::text[]))
+        ORDER BY customer_id, at DESC, (status = 'revoked') DESC, id DESC`,
+      [channel, customerIds ? [...customerIds] : null],
+    );
+    return new Map(rows.map((r) => [r.customer_id, { purpose: r.purpose, status: r.status, at: new Date(r.at).toISOString() }]));
+  }
+
+  /**
+   * Each customer's latest withdrawal on any channel: for marketing and for all, the newest record across every channel
+   * (a withdrawal wins a tie); when it is a revocation, its time - the later of the two. A later grant of the same
+   * purpose on any channel lifts it. The web release hand-off leaves out a recipient whose withdrawal is at or after
+   * their WhatsApp grant: a STOP written on Messenger stops an ad nobody asked for, as consentWithdrawals does for
+   * METHOD 3 offers. `customerIds` null = every customer.
+   */
+  async latestWithdrawals(customerIds: readonly string[] | null, q: Queryable = this.db): Promise<Map<string, string>> {
+    if (customerIds && !customerIds.length) return new Map();
+    const { rows } = await q.query<{ customer_id: string; at: Date | string }>(
+      `SELECT customer_id, max(at) AS at FROM (
+         SELECT DISTINCT ON (customer_id, purpose) customer_id, status, at FROM crm_consents
+          WHERE purpose IN ('marketing', 'all') AND ($1::text[] IS NULL OR customer_id = ANY($1::text[]))
+          ORDER BY customer_id, purpose, at DESC, (status = 'revoked') DESC, id DESC
+       ) newest WHERE status = 'revoked' GROUP BY customer_id`,
+      [customerIds ? [...customerIds] : null],
+    );
+    return new Map(rows.map((r) => [r.customer_id, new Date(r.at).toISOString()]));
+  }
+
   async listPurchases(): Promise<Purchase[]> {
     const { rows } = await this.db.query<{ data: unknown }>("SELECT data FROM crm_purchases ORDER BY purchased_at, purchase_id");
     return rows.map((r) => Purchase.parse(r.data));
@@ -215,19 +271,18 @@ export class CrmRepository {
   }
 
   async listDispatches(status?: DispatchStatus): Promise<DispatchRow[]> {
-    const { rows } = await this.db.query<{ data: Record<string, unknown>; status: DispatchStatus; decided_by: string | null; decided_at: Date | string | null; decision_note: string | null }>(
+    const { rows } = await this.db.query<StoredDispatch>(
       `SELECT data, status, decided_by, decided_at, decision_note FROM crm_dispatches
         WHERE $1::text IS NULL OR status = $1 ORDER BY created_at, dispatch_id`,
       [status ?? null],
     );
-    return rows.map((r) => ({
-      ...r.data,
-      dispatch_id: String(r.data.dispatch_id),
-      status: r.status,
-      decided_by: r.decided_by,
-      decided_at: r.decided_at === null ? null : new Date(r.decided_at).toISOString(),
-      decision_note: r.decision_note,
-    }));
+    return rows.map(dispatchRow);
+  }
+
+  /** One dispatch with its approval state; null when there is none. */
+  async getDispatch(id: string): Promise<DispatchRow | null> {
+    const { rows } = await this.db.query<StoredDispatch>("SELECT data, status, decided_by, decided_at, decision_note FROM crm_dispatches WHERE dispatch_id = $1", [id]);
+    return rows[0] ? dispatchRow(rows[0]) : null;
   }
 
   /** The newest dispatches with this customer among the recipients (the message log's customer card). */

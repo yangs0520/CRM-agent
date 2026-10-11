@@ -16,6 +16,8 @@
  *   crm eval-search --data <dir> --set <jsonl> [--date YYYY-MM-DD] [--json] [--bootstrap 2000] [--seed 1]
  *   crm cloud-sync [--bucket B] [--interval 30] [--once]   bucket bridge for the Apps Script screen (CRM VM);
  *                                                         CRM_AAA_NORM_BUCKET = AAA's norm/ export as the 시험 대역 search
+ *   crm web-posts [--site g9-promo] [--interval 60] [--once]  web release hand-off: WhatsApp posts of the G9 web platform
+ *                                                         -> CRM send gate (CRM_WEB_FUNCTIONS_URL, CRM_WEBHOOK_SECRET(_FILE))
  *   crm version
  *
  * Database: CRM_DATABASE_URL (postgresql://...), or --pglite <dir> for a local
@@ -53,6 +55,8 @@ import { CloudBridge, parseApprovers, passLine, runCloudSyncLoop } from "./cloud
 import { InquiryExporter } from "./cloud/inquiries.js";
 import { BUCKET_RE, GCE_METADATA_TOKEN_URL, GCS_API_BASE, GcsClient, metadataTokenProvider } from "./cloud/gcs.js";
 import { KIT_VERSION } from "./version.js";
+import { DEFAULT_WEB_SITE, WEB_SITE_RE, WebFunctionsClient } from "./web/client.js";
+import { handoffLine, runWebPostsLoop, WebPostHandoff, webPostsConfigFromEnv } from "./web/handoff.js";
 
 const USAGE = `usage: crm [--pglite <dir>] <command> [options]
 
@@ -90,6 +94,15 @@ commands:
                                   bucket default CRM_BUCKET, every 30 s; CRM_AAA_NORM_BUCKET (optional) = AUTO AUCTION
                                   ANALYSIS bucket whose norm/ day files are searched as a dry run (시험 대역 T); token
                                   from the GCE metadata server; sends nothing
+  web-posts [--site S] [--interval S] [--once]
+                                  web release hand-off (CRM VM): WhatsApp posts the G9 web platform released with its
+                                  approval key (signed GET postOutbox, site default ${DEFAULT_WEB_SITE}) become dispatches
+                                  waiting for approval, one per customer whose newest WhatsApp marketing consent is a
+                                  grant (at most CRM_WEB_POSTS_MAX_RECIPIENTS, default 200); results go back as counts
+                                  (signed POST postResult: accepted / skipped - never sent, there is no sender). Env
+                                  CRM_WEB_FUNCTIONS_URL, CRM_WEBHOOK_SECRET(_FILE), CRM_WEB_POSTS_APPROVAL = crm (a person
+                                  approves, default) | web-key (the web approval key approves, consent re-checked);
+                                  every 60 s, --once for one pass
   version                         print the kit version
 
 database: CRM_DATABASE_URL=postgresql://..., or --pglite <dir> (local development)`;
@@ -137,6 +150,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       bootstrap: { type: "string" },
       seed: { type: "string" },
       bucket: { type: "string" },
+      site: { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -282,6 +296,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         return await evalSearchCommand(values);
       case "cloud-sync":
         return await cloudSyncCommand(values, env);
+      case "web-posts":
+        return await webPostsCommand(values, env);
       case "version":
         console.log(KIT_VERSION);
         return 0;
@@ -421,6 +437,38 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
     process.once("SIGTERM", () => stop.abort());
     console.log(`cloud-sync: gs://${bucket} every ${interval} s, approvers ${approvers.length}, AAA ${aaa ? `gs://${aaaBucket}/norm/ (시험 대역)` : "연결 전"} (Ctrl+C to stop)`);
     await runCloudSyncLoop(bridge, { intervalSeconds: interval, signal: stop.signal });
+    return 0;
+  } finally {
+    await db.close();
+  }
+}
+
+/**
+ * `crm web-posts`: the web release hand-off loop (or one pass with --once). Settings from the environment
+ * (webPostsConfigFromEnv - a missing one stops with its name); the secret is never printed. --once exits 1 when the
+ * outbox could not be read or a result did not reach the web (both are tried again on the next pass).
+ */
+async function webPostsCommand(values: { pglite?: string; site?: string; interval?: string; once?: boolean }, env: NodeJS.ProcessEnv): Promise<number> {
+  const site = values.site ?? DEFAULT_WEB_SITE;
+  if (!WEB_SITE_RE.test(site)) throw new UsageError(`invalid --site ${JSON.stringify(site)}`);
+  const interval = Number(values.interval ?? 60);
+  if (!Number.isFinite(interval) || interval < 5 || interval > 3600) throw new UsageError(`invalid --interval ${values.interval} (5-3600 s)`);
+  const cfg = webPostsConfigFromEnv(env);
+  const client = new WebFunctionsClient({ baseUrl: cfg.baseUrl, secret: cfg.secret });
+  const { db } = await openDb(values.pglite, env);
+  try {
+    await migrate(db);
+    const handoff = new WebPostHandoff(db, { client, siteId: site, approval: cfg.approval, maxRecipients: cfg.maxRecipients });
+    if (values.once) {
+      const report = await handoff.runOnce();
+      console.log(handoffLine(report));
+      return report.outbox_error || report.report_errors ? 1 : 0;
+    }
+    const stop = new AbortController();
+    process.once("SIGINT", () => stop.abort());
+    process.once("SIGTERM", () => stop.abort());
+    console.log(`web-posts: ${new URL(cfg.baseUrl).host} site ${site} every ${interval} s, approval ${cfg.approval}, at most ${cfg.maxRecipients} recipients a post, no sender - nothing is sent (Ctrl+C to stop)`);
+    await runWebPostsLoop(handoff, { intervalSeconds: interval, signal: stop.signal });
     return 0;
   } finally {
     await db.close();

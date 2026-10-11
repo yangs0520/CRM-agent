@@ -17,7 +17,11 @@ import { buildCloudState, CloudBridge } from "../src/cloud/bridge.js";
 import type { ObjectStore } from "../src/cloud/gcs.js";
 import { CrmRepository, MessageRepository, MIGRATIONS, migrate, pgDb, type Db } from "../src/storage/index.js";
 import { DispatchApprovals } from "../src/v6/approvals.js";
+import { WebFunctionsClient } from "../src/web/client.js";
+import { WebPostHandoff } from "../src/web/handoff.js";
+import { Secret } from "../src/whatsapp/config.js";
 import { TOTAL_DIM } from "@crm/encoding";
+import { startWebMock } from "./helpers/web-mock.js";
 
 const BIN = process.env.CRM_TEST_PG_BIN ?? "/usr/lib/postgresql/16/bin";
 
@@ -153,5 +157,36 @@ describe.skipIf(why !== null)(`live PostgreSQL (${why ?? BIN})`, () => {
     expect(JSON.parse(objects.get("requests/reqLive00001.done.json")!)).toMatchObject({ ok: true });
     expect((await messages.labelLog(id!)).filter((e) => e.source === "state" && e.new_state === "done")).toHaveLength(1);
     expect((await db!.query<{ ok: boolean }>("SELECT ok FROM crm_cloud_requests WHERE request_id = 'reqLive00001'")).rows).toEqual([{ ok: true }]);
+  });
+
+  it("two web hand-off passes at once over pooled connections: one claim, one set of dispatches, one postResult", async () => {
+    // PGlite runs every query one at a time, so only a real server shows that the claim (INSERT ... ON CONFLICT DO
+    // NOTHING) and the report lock (FOR UPDATE SKIP LOCKED) hold when two passes overlap
+    const secret = "test-crm-webhook-secret-live-0123456789abcdef";
+    const web = await startWebMock({ secret });
+    try {
+      const crm = new CrmRepository(db!);
+      const messages = new MessageRepository(db!);
+      for (let n = 1; n <= 3; n++) {
+        await crm.upsertCustomer({ customer_id: `C-WEB${n}`, name: `Test Buyer ${n}`, channel: "whatsapp", phone: `+1555010${1000 + n}`, language: "en" });
+        await messages.addConsent({ customer_id: `C-WEB${n}`, channel: "whatsapp", purpose: "marketing", status: "granted", method: "test", evidence: `wamid.live-web-${n}`, recorded_by: "test", at: "2026-10-01T00:00:00Z" });
+      }
+      web.addPost({ id: "p-live" });
+      web.resultDelayMs = 400; // the first report holds its row lock while the web answers
+      const client = new WebFunctionsClient({ baseUrl: web.base, secret: new Secret(secret), retryDelaysMs: [1, 1] });
+      const pass = () => new WebPostHandoff(db!, { client, siteId: "g9-promo", approval: "crm", maxRecipients: 200, now: () => new Date("2026-10-11T03:00:00Z") }).runOnce();
+      const [a, b] = await Promise.all([pass(), pass()]);
+      expect(a.new_posts + b.new_posts).toBe(1);
+      expect(a.dispatches + b.dispatches).toBe(3);
+      expect(a.reported + b.reported).toBe(1);
+      expect(a.report_errors + b.report_errors).toBe(0);
+      const ds = (await crm.listDispatches()).filter((d) => d.source === "web-release");
+      expect(ds.map((d) => (d.recipient_ids as string[])[0]).sort()).toEqual(["C-WEB1", "C-WEB2", "C-WEB3"]);
+      expect(web.calls.filter((c) => c.fn === "postResult").map((c) => c.status)).toEqual([200]);
+      expect(web.posts.get("p-live")).toMatchObject({ status: "accepted", recipients: 3 });
+      expect(web.calls.every((c) => c.signature === "ok")).toBe(true);
+    } finally {
+      await web.close();
+    }
   });
 });
