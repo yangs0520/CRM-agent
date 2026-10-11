@@ -2,13 +2,13 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 | PRD v1.10 (v1.9.1 + Q31 · Q32 · Q34 사용자 결정 — 법정 골격 사고 · 외판 n판 도장 · VIS 차량 식별키(§3 D15)) |
+| 문서 | PRD v1.11 (v1.10 + 클라우드 설치 요청 — GCP VM 인스턴스(CRM VM · MQ VM) · Apps Script CRM 화면(§3 D16)) |
 | 작성일 | 2026-10-11 |
 | 대상 | 고객 · CRM-agent (`yangs0520/CRM-agent`) · AUTO AUCTION ANALYSIS (G9AUTO 수집기·인코더, 중고차 벡터북 v6) |
 | 기준 규격 | 중고차 벡터북 v6.0.0 (2026-10-04) — `used_car_vector_codebook_v6.json` (layout_sha256 `7de872234ea9b830…`), `VECTORBOOK_v6.md` |
 | AUTO AUCTION ANALYSIS 현재 버전 | **코드북 6.0.0 · 인코더 enc-2.1.0** (2026-10-10 사용자 공유, §3 D7) — 첫 벡터 릴리스 `vr-6.0.0-e1` 의 기준 |
 | 등급 | 내부 매입 검토용 — 외부 공유 금지 (VECTORBOOK v6 등급 승계) |
-| 확정 | Q1~Q17 결정으로 v1.0 확정(§3 D3·D4). v1.1 은 연동 스택 결정(§3 D5)과 검토 2건(§3 R6·R7), v1.2 는 Q18~Q20 결정(§3 D6)과 TypeScript 즉시 전환(§14.2 · §14.6), v1.3 은 AUTO AUCTION ANALYSIS 현재 버전(§3 D7), v1.4 는 인코더 사실 확인 결과(Q22)·Q21 결정·문의 파서 보완(§3 D8), v1.5 는 Q23 결정과 그 구현(§3 D9). v1.6 은 시험 콘솔(§3 D10), v1.7 은 Q24 결정과 그 구현(§3 D11), v1.8 은 WhatsApp 사용자 결정과 수신 구현(§3 D12), 요청 2~5 의 검토와 구현(§3 D13), v1.9 는 사용자 정의 2건(AUTO AUCTION ANALYSIS 정규화 분류 · CRM 역할)과 요청 1~4 — 탐색 모드 · 처리 4.1 · 참조 키 4.2 · 외판·골격 판정 키 · 묶음 고객 출력(§3 D14), v1.10 은 Q31 · Q32 · Q34 결정과 그 구현(§3 D15). 열린 확인 사항 Q25~Q30 · Q33 · Q35~Q42(§12) |
+| 확정 | Q1~Q17 결정으로 v1.0 확정(§3 D3·D4). v1.1 은 연동 스택 결정(§3 D5)과 검토 2건(§3 R6·R7), v1.2 는 Q18~Q20 결정(§3 D6)과 TypeScript 즉시 전환(§14.2 · §14.6), v1.3 은 AUTO AUCTION ANALYSIS 현재 버전(§3 D7), v1.4 는 인코더 사실 확인 결과(Q22)·Q21 결정·문의 파서 보완(§3 D8), v1.5 는 Q23 결정과 그 구현(§3 D9). v1.6 은 시험 콘솔(§3 D10), v1.7 은 Q24 결정과 그 구현(§3 D11), v1.8 은 WhatsApp 사용자 결정과 수신 구현(§3 D12), 요청 2~5 의 검토와 구현(§3 D13), v1.9 는 사용자 정의 2건(AUTO AUCTION ANALYSIS 정규화 분류 · CRM 역할)과 요청 1~4 — 탐색 모드 · 처리 4.1 · 참조 키 4.2 · 외판·골격 판정 키 · 묶음 고객 출력(§3 D14), v1.10 은 Q31 · Q32 · Q34 결정과 그 구현(§3 D15), v1.11 은 클라우드 설치 요청(VM 인스턴스 · Apps Script URL)과 그 구현 — 설치 키트 · 버킷 다리 · CRM 화면(§3 D16). 열린 확인 사항 Q25~Q30 · Q33 · Q35~Q42 · Q44~Q54(§12) |
 
 **변경 이력**
 
@@ -32,6 +32,7 @@
 | v1.9 | §3 D14 — 사용자 정의(원문 그대로 기록): AUTO AUCTION ANALYSIS 정규화 분류 = 차종·세대 > 하위군 > 클러스터, CRM 역할 = 키워드 > 벡터북 분류 기준 임베딩 > T 블록 인코딩 > AUTO AUCTION ANALYSIS 반환 [그룹 정보] > 고객 결과 출력. 요청 1(대화 내보내기 — 추후 업로드) · 2(WhatsApp Business — 예정)는 대기로 기록. 요청 3: 차급만 말한 문의는 `class` 모드(C 블록 정규화 값만, T 기준 없음, `c_profile`), "아무거나"는 `anything` 모드(고객 데이터 있음 → 선호 T + 그룹 선호 가점, 없음 → 문의 id 로 고정한 차종·세대별 무작위). 요청 4.1: 처리 순서 A0 하드 필터 → 1차 W > D > I 하향 빔(VIN 이 없는 차는 제조사 > 차종 > 세대 G 사슬) → 2차 C 노드 유사도 → 모드별 가중합, 시험 대역이 단계를 보고. 요청 4.2: 차종·세대 범위(세대 표 41 차종 · 102 세대, 모호한 이름은 연식 또는 합집합 + 표시), 인승(제원 → 하위군), 옵션 · 색상(관측값), 외판·골격 판정 키(`no_judgment` · `paint_max {n, op, strict}` · `frame_accident` · `frame_clean`, 설정 `accident_frame_counts_paint`), 차량 제원 9종(`spec` 모드 · 모든 결과의 `details`), 목록 밖은 반환하지 않음(내부 `lot_key` · `price` 만 — Q34). X2 `mode` · `scope.generations` · `spec` · `n_block` · `anything`, X3 `details` · `group` · `checks`(`listing` · `facts` · `flags` 없앰), X4 9종 + 그룹 이름, 봉투 `schema_version` "2". 고객 문구는 차종·세대 > 하위군 묶음(경매장 · 출품번호 · 경매일 없음), 승인 카드에 내부 표. FR-2.21 · FR-4.10 · FR-5.6 · FR-6.13 · FR-6.14 갱신, FR-6.15 · FR-6.16 신설, §8.2 · §8.3 · §8.4 · §8.10(→ `docs/AAA_SEARCH_CONTRACT.md`), 수용 기준 AC-44~AC-47, 확인 사항 Q30~Q38 |
 | v1.9.1 | §3 D14 검토 결함 수정(실데이터 점검 · 적대적 검토): 골격 사고를 빼 달라는 문구("골격 사고 있는 차 제외", "no frame-damaged cars")는 `frame_clean`, 판수와 함께 말한 차대·골격 사고 없음("골격 무사고 도장 2판")은 `paint_max {n, frame_clean: true}`(두 키 모두 통과). 차종·세대: 표가 모르는 세대 문자열은 세대 미상처럼 연식으로(±1 안 = 미확인) 정하고 그때는 AAA `checks.generation` 통과가 결정, 괄호 속 코드 · 서수로 세대를 읽음, 모델 이름이기도 한 코드("7시리즈 G70")는 차종 옆에서만 읽고 그 모델(제네시스 G70)은 빼며, 다른 제조사 옆 코드 단독("마쯔다 MX5")은 읽지 않고, 하위 차종의 세대가 상위 차종을 좁히며("렉스턴 Q200"), 표가 풀지 못하는 세대 낱말("1세대 카니발", "카니발 KA5")은 `generations_unresolved` → MODEL_UNRESOLVED. 아무거나: 그룹 선호만 있는 고객은 "고객 그룹 선호 기반(선호 벡터 없음)"(`anything_basis: "group"`, AAA 무작위 후보를 그룹 선호로 정렬), 차급 없는 "디젤 아무거나" · "국산 아무거나"는 `anything` 모드에서 연료 · 티어로 후보를 좁힘(`exclude_codes`, CRM 재확인). 그룹 선호는 가장 구체적인 단계(클러스터 > 하위군 > 차종·세대 > 차종)의 가중치. 차급 모드: 함께 말한 연료 · 변속은 부드러운 C(제약 아님, "선호 C 불일치" 표시), 순서는 s_C 수준 안에서만 노드 돌리기, "국산경차" · "중고경차"도 경차, "수입 승합 · 화물 · 경차 · 쿠페"도 수입. 고객 문구: 같은 이름의 하위군은 한 줄, 영어 머리글이 겹치면 페이스리프트 표시, X4 하위군 이름은 본문에 찍힐 때만. 계약: X3 `c_profile` = C 6칸 + `body_config`(코드만, 그 밖 칸은 버림), `noted.type` = 코드북 수리 유형, 시험 대역은 하위군 인승을 채우고 `unknown_symbol` 을 상한 없음으로 읽음 |
 | v1.10 | §3 D15 — Q31 · Q32 · Q34 사용자 결정(원문 그대로 기록)과 구현. **Q31:** 골격 사고 = 2랭크(쿼터패널 · 루프 · 사이드실) 교환 또는 A · B · C 랭크의 판금·용접 · 교환 — 2랭크의 도장 · 판금은 골격 사고가 아님(자동차관리법 기준). `AccidentJudgment.frame_es` → `frame`(새 뜻), `frame_paint` 삭제, 위치마다 분류 집합 `judged[].classes`, 설정 `accident_frame_counts_paint` · X2 `frame_counts_paint` 삭제(예전 키는 읽을 때 버림), KOLON 목록 무사고 = 골격 사고 없음. **Q32:** 도장 n판 = 외판(P01 · P02 · P03 · P04 · P06 · P07 · P08, 13곳 — P05 제외)의 도장 · 판금·용접 위치 수, 표기 "외판 n판 도장" — `outer_min` · `outer_max`, `paint_max` 가 이 값을 읽음, 교환만은 세지 않음, 도장 이력 없음 = 외판 0판 도장(무사고 술어 아님), 완전무사고 → `no_judgment`, 외판 n판 = 정확한 키, "외판 교환 n판"은 키가 아님(승인자 표시). **Q34:** 차량 식별키 = VIS(VIN 10~17자리) — X3 `vis`, `Vehicle.vis`, X4 `items[].vis`, 마이그레이션 `005_vis`(`crm_lots.vis` · 재고번호 `stock_no`), 승인 카드 · 시험 화면 VIS 열, 고객 문구는 자사 재고(낙찰 · 매입)만 "재고번호 {VIS}", `lot_key` 는 내부 출품 참조, 내부 가격 그대로. 실제 회차 다시 셈(목록 표시만). FR-2.21 · FR-5.6 · FR-6.16 갱신, FR-6.17 신설, §8.3 · §8.4 · §10 · §14.2, 계약 `docs/AAA_SEARCH_CONTRACT.md` 1.1, 수용 기준 AC-48 · AC-49, Q31 · Q32 · Q34 결정, 새 확인 사항 Q39~Q42 |
+| v1.11 | §3 D16 — 사용자 요청(원문 그대로 기록) "1. GCP 상에 VM 인스턴스 생성 2. APP script URL 생성 요청"과 답 2개(VM = CRM VM + MQ VM 둘 다, Apps Script = CRM 화면). 이 세션은 GCP 자격 증명이 없어 **사용자가 실행하는 설치 키트** `g9-crm-kit-v0.4.0.tgz` 로 전달: `cloud/bootstrap.sh`(Cloud Shell — 전용 서비스 계정 2 · CRM 전용 버킷 · Cloud NAT · 방화벽 · VM `g9-crm` · `g9-mq`, 외부 IP 없음, IAP SSH), `setup_mq_vm.sh`(RabbitMQ TLS 5671 만 · 자체 CA · vhost `/vector` · `/crm` · 최소 권한 계정 `crm` · `aaa` · 공용 토폴로지, `g9mq`), `setup_crm_vm.sh`(PostgreSQL 16 + pgvector · Node 22 SHA-256 확인 · systemd 4개 · `g9crm`), MQ 접속 정보는 VM 끼리 파이프로. 버킷 다리 `crm cloud-sync`(`src/cloud/gcs.ts` · `bridge.ts` — 요청 처리 → 상태 파일 3개, 가린 사본만), Apps Script CRM 화면(`cloud/apps_script/` — 발송 승인 · 메시지 로그 · 요약, 웹 앱 URL 은 사용자가 배포), 선택 웹훅(`WEBHOOK_HOST` — caddy · `/webhooks/whatsapp`). 패키지 0.4.0, `crm version`. 운영 안내 `cloud/README.md`. FR-6.18 · FR-6.19, §10 · §14.1 · §14.4, 수용 기준 AC-50~AC-53, 새 확인 사항 Q44~Q54. 검토 반영(같은 판): 버킷 정책을 CRM 서비스 계정 · 승인자 · 프로젝트 소유자로 좁히고(편집자 · 뷰어 편의 권한 제거) 소프트 삭제 끔, 방화벽 차단 규칙 `g9-deny-ingress`(웹훅 외부 IP 에 SSH 가 열리지 않게), MQ 토폴로지 적재를 rabbitmq 계정이 읽을 수 있는 사본으로, 요청 잡기 표 `crm_cloud_requests`(마이그레이션 006 — 동시 실행 · 결과 재전송 때 한 번만 적용), 구분 기호가 여럿인 전화번호 가림, 메모 200자, 화면의 분류 체크 · 고객 메시지만 분류 · 읽기 실패 때 보던 것 유지, 관리 화면은 PC 의 IAP 터널로만(웹 미리보기 안 됨) |
 
 ## 1. 요약과 프로세스 정의
 
@@ -1254,6 +1255,120 @@ AAA 등급 사다리(코드북 `accident_grade`)는 5 = 2랭크 교환, 6~8 = A 
 
 **검증.** `judgments.test.ts`(증거 × 키 표 25행, 법정 골격 사고 — 2랭크 도장 · 판금은 아님 · 2랭크 교환은 참, 교환 + 도장 위치, P05 제외, 전체 재도장 13판, 예전 설정 · X2 키를 버리고 읽음, 반환 문구) · `methods.test.ts`(구매 선호 이름, 확인 불가 요구 "외판 교환 n판" · "교환 없음" · "판금 없음", 예전 `no_paint` 는 교환 차를 실패) · `parser.test.ts`(외판 n판 도장 문구 · 영어 · 러시아어, 완전무사고, 외판 교환 n판 · 교환 외판 n판 · 판수 뒤 교환 판수, 단순교환 OK + 판수, 골격 판금 · 수리 · 용접 없는, 예전 `no_paint`, 판수 뒤 연식, Claude 본문 · 질의 문장 T 에 VIS 없음 — 소문자 · 공백 · 하이픈 꼴도) · `contracts.test.ts`(`frame` · `outer_*` · `classes`, 예전 키 버림, `vis` 형식 · 기본값 null, `normalizeVis`) · `storage.test.ts`(`005_vis`, `stock_no`, `lotsByVis`) · `lot-price.test.ts`(자사 재고 · 재고번호) · `privacy.test.ts`(재고번호 지우기 — 대소문자 · 공백 · 하이픈, 주행거리 · 금액은 남김) · `agent.test.ts`(전체 주기에서 VIS 가 X2 · 임베더 · 로그 · 상태 · 벡터북 · 그래프에 없음, 자사 재고 줄에만 있음) · `admin.test.ts` · `trial-console.test.ts` · `trial-page.test.ts`(VIS 열, "—") · `trial-data.test.ts`. 시험 613건 통과(이번 단계 전 589). 수용 기준 AC-48 · AC-49.
 
+### D16. 클라우드 설치 — GCP VM 인스턴스(CRM VM · MQ VM) · Apps Script CRM 화면 (사용자 요청, v1.11)
+
+**사용자 원문 (2026-10-11, 그대로).**
+
+```text
+1. GCP 상에 VM 인스턴스 생성
+2. APP script URL 생성 요청
+```
+
+**확인 질문에 대한 사용자 답.**
+
+| 질문 | 답 |
+| --- | --- |
+| VM 을 어디까지 만들까 | "CRM VM + MQ VM 둘 다" |
+| Apps Script URL 은 무엇을 여는 주소인가 | "CRM 화면" — 휴대폰 · PC 에서 메시지 로그를 열고 발송을 승인. AUTO AUCTION ANALYSIS 화면처럼 버킷의 파일을 읽고, 승인은 요청 파일로 VM 에 보냄. 관리 화면은 VM 안 루프백 전용 그대로 |
+
+**전달 방식.** 이 세션에는 GCP 자격 증명이 없고 Apps Script 를 배포할 수도 없습니다. 그래서 VM 과 URL 을 직접 만들지 않고, 사용자가 실행하는 **설치 키트** `g9-crm-kit-v0.4.0.tgz` 와 붙여넣을 Apps Script 파일 3개를 만들었습니다. VM 은 사용자가 Cloud Shell 에서 `tar xzf g9-crm-kit-v0.4.0.tgz && bash g9-crm-kit/cloud/bootstrap.sh` 를 실행할 때 생기고, 웹 앱 URL(`…/exec`)은 script.google.com 에서 배포할 때 생깁니다. 절차: `cloud/README.md` 3장 · 4장.
+
+**결정한 설계 (기본값).**
+
+| 영역 | 결정 | 기본값 · 바꾸는 법 |
+| --- | --- | --- |
+| 프로젝트 · 위치 | `gcloud config` 의 프로젝트(g9auto 예상 — 출력하고 계속, 비어 있으면 설정법을 보이고 끝냄). 서울 asia-northeast3 · asia-northeast3-a. 질문 없이 진행(`CLOUDSDK_CORE_DISABLE_PROMPTS=1`) | `PROJECT=` |
+| API | compute · storage · iam · logging · monitoring · iap(IAP SSH 용으로 더함). 실패하면 결제 계정 연결 안내 | — |
+| 서비스 계정 | 기본 Compute 계정 대신 전용 2개. `g9-crm-vm` = 로그 쓰기 · 지표 쓰기(프로젝트) + CRM 버킷만 `roles/storage.objectAdmin`, `g9-mq-vm` = 로그 쓰기 · 지표 쓰기만. 새 계정이 퍼질 때까지 다시 시도 | — |
+| 버킷 | `gs://g9-crm-data-<프로젝트>`(63자까지) · 서울 · 균일 버킷 수준 접근 · 공개 접근 방지 · 소프트 삭제 끔(`--soft-delete-duration=0`) · `requests/` 30일 뒤 삭제. AUTO AUCTION ANALYSIS 버킷과 분리 — 그 버킷은 이미 `crm/` 접두어를 자기 마킹 엔진에 쓰고, 고객 데이터는 경매 데이터와 섞지 않으며, 수집기 VM 은 CRM 고객 데이터를 읽지 못함 | `BUCKET=` |
+| 버킷 권한 | 실행할 때마다 정책을 이 목록으로 바꿈: `g9-crm-vm` = `roles/storage.objectAdmin`, 승인자 계정 = `roles/storage.objectUser`, `projectOwner` = `legacyBucketOwner` · `legacyObjectOwner`(관리). 기본 정책의 `projectEditor` · `projectViewer` 편의 권한은 뺌 — 수집기 VM 은 기본 Compute 서비스 계정(프로젝트 편집자)으로 돌므로 그대로 두면 상태 파일을 읽고 요청 파일을 쓸 수 있음. 프로젝트 수준 `roles/storage.*` 가 있으면 경고만 | `APPROVERS=` |
+| 네트워크 | default VPC. Cloud Router `g9-router` + Cloud NAT `g9-nat`(서울 default 서브넷만 — 외부 IP 없는 VM 의 나가는 연결). 방화벽은 없을 때만 만들고 있는 규칙은 바꾸거나 지우지 않음: `g9-allow-iap-ssh`(우선순위 800, tcp:22 ← 35.235.240.0/20 → 태그 `g9-crm` · `g9-mq`), `g9-allow-amqps`(800, tcp:5671 ← 서울 default 서브넷 범위 → 태그 `g9-mq`), `g9-deny-ingress`(900, 차단, 전부 ← 0.0.0.0/0 → 태그 `g9-crm` · `g9-mq`) — default VPC 의 `default-allow-ssh`(0.0.0.0/0) · `default-allow-internal`(10.128.0.0/9 모든 포트) · icmp · rdp(65534)보다 앞섬. 이미 있는 `g9-allow-*` 의 우선순위가 900 이상이면 차단 규칙을 만들지 않고 고칠 명령을 보임 | — |
+| CRM VM | `g9-crm` · e2-medium(나중의 임베더 사이드카 여유) · Debian 12 · pd-balanced 20GB · 태그 `g9-crm` · **외부 IP 없음**(NAT 로 나감, SSH 는 IAP 터널 — 모든 `gcloud compute ssh/scp` 에 `--tunnel-through-iap`) · 보안 부팅 · vTPM · 무결성 모니터링 · 범위 cloud-platform + 전용 서비스 계정(권한은 IAM 이 정함) · 메타데이터 `g9-crm-bucket` · `g9-crm-approvers` · `g9-crm-webhook-host` | `CRM_MACHINE=` |
+| MQ VM | `g9-mq` · e2-small · 10GB · 태그 `g9-mq` · 외부 IP 없음 · 그 밖은 CRM VM 과 같음. VM 에는 브로커만(Q8) | `MQ_MACHINE=` |
+| MQ | RabbitMQ(Debian 패키지). 평문 리스너 없음, TLS 5671 만(TLS 1.2 · 1.3). 자체 CA(`/srv/g9-mq/tls`, CA 키 root 전용) · 서버 인증서 이름 `g9-mq` · `g9-mq.<영역>.c.<프로젝트>.internal` · 내부 IP(없거나 30일 안에 만료되거나 이름이 바뀌면 다시 발급). 서버는 `verify_peer` + `fail_if_no_peer_cert = false`(비밀번호 인증), 클라이언트는 CA 로 서버를 확인. 관리 플러그인은 127.0.0.1:15672 에만. `guest` 삭제. 계정 `crm` · `aaa` — 무작위 비밀번호(32바이트 base64url)는 root 0600 파일, 표준 입력으로만 설정. 권한은 아래 표. 공용 토폴로지 1회 선언(`/vector`: `aaa.search` direct · `vector.control` topic · `dlx.vector` direct, 큐 `crm.search.reply`(죽은 편지 → `dlx.vector`) · `crm.search.reply.dlq` · `aaa.search.dlq`). 출시본별 큐 `aaa.search.<release_id>.*` 는 AUTO AUCTION ANALYSIS worker 가 선언 | — |
+| CRM 설치 | PostgreSQL 16(PGDG 저장소, 서명 키 지문 확인, `signed-by` 키링) + pgvector, localhost 만, DB `crm` · 계정 `crm`(superuser 아님, 무작위 비밀번호 — `CRM_DATABASE_URL` 은 `/srv/g9-crm/.creds/db.env` 에만, 출력하지 않음). Node.js 22(`cloud/NODE_VERSION` = 22.23.3, nodejs.org 타르볼을 `SHASUMS256.txt` 와 키트의 `NODE_SHA256` 으로 확인, `/opt/node`). 로그인 없는 계정 `g9crm`. 코드 `/srv/g9-crm/app`(키트의 빌드 결과 + lock, `npm ci --omit=dev`, root 소유). `crm migrate` | — |
+| 설정 · 비밀 | `/etc/g9-crm/crm.env`(비밀 아님, 0644): `CRM_BUCKET` · `CRM_CLOUD_APPROVERS` · `WA_SEND_ENABLED=false` · `TZ=Asia/Seoul` · `NODE_ENV=production`. 비밀은 `/srv/g9-crm/.creds/{db,anthropic,wa,mq}.env`(root 0600) — systemd `EnvironmentFile=-` 로 읽음 | — |
+| 서비스 | `g9-crm-admin`(`crm admin --host 127.0.0.1 --port 8765`) · `g9-crm-sync`(`crm cloud-sync --interval 30`) · `g9-crm-wa-webhook`(127.0.0.1:8790) · `g9-crm-wa-worker` — 뒤의 둘은 설치만 하고 `g9crm cred set wa` 때 켬. 모두 `User=g9crm` · `NoNewPrivileges` · `ProtectSystem=strict` · `ProtectHome` · `PrivateTmp` · `Restart=on-failure` | — |
+| 운영 명령 | `sudo g9crm status \| log [단위] \| restart \| cred status \| cred set anthropic \| cred set wa \| cred import-mq \| sync \| migrate \| version`, `sudo g9mq status \| cred export <계정> \| cred rotate <계정> \| log` | — |
+| 승인자 | Cloud Shell 계정(`gcloud config get-value account`) → `CRM_CLOUD_APPROVERS` | `APPROVERS=` |
+| 버킷 다리 | `crm cloud-sync [--bucket B] [--interval SEC] [--once]` — 30초마다 요청 처리 → 상태 파일 3개(FR-6.18) | `CRM_BUCKET` · `--interval`(5~3600) |
+| CRM 화면 | Apps Script 웹 앱(`cloud/apps_script/` — `Code.gs` `GS_VERSION = 'crm-0.4.0'` · `Index.html` · `appsscript.json`), 실행 사용자 나 · 액세스 나만(FR-6.19) | `Code.gs` `BUCKET` |
+| 웹훅 (선택) | 꺼짐. `WEBHOOK_HOST=<도메인>` 일 때만 고정 외부 IP `g9-crm-ip` + 방화벽 `g9-allow-https`(800, tcp:443, 태그 `g9-crm-web`) + caddy(Debian 패키지)가 `/webhooks/whatsapp` 만 127.0.0.1:8790 으로(본문 3.5 MiB, 자동 HTTPS). 외부 IP 로는 443 만 닿음(22 등은 `g9-deny-ingress`), 차단 규칙이 없으면 외부 IP 를 붙이기 전에 멈춤. 끝에 DNS A 레코드와 Meta 콜백 URL 출력. 없으면 외부 IP 자체가 없음 | `WEBHOOK_HOST=` |
+| 설치 순서 | 키트를 IAP `scp` → VM 안 일시 systemd 단위(`g9-mq-setup` · `g9-crm-setup`, Cloud Shell 이 끊겨도 계속)로 실행하며 저널을 따라 봄 → 표시 파일 `/srv/g9-mq/.setup_ok` · `/srv/g9-crm/.setup_ok`(없으면 저널 명령을 보이고 끝냄). MQ 먼저 → CRM → MQ 접속 정보(`sudo g9mq cred export crm` 의 표준 출력 → `sudo g9crm cred import-mq` 의 표준 입력, Cloud Shell 화면 · 파일에 남지 않음) → 두 VM 버전 확인 → `v0.4.0 crm-ok mq-ok`, 버킷 이름, 관리 화면 터널 명령, 빠진 자격 증명 | 다시 실행하면 있는 것은 두고 코드만 다시 설치 |
+| 키트 | `cloud/make_kit.sh` → `g9-crm-kit-v<VERSION>.tgz`(맨 위 `g9-crm-kit/`): 루트 `package.json` · lock, `packages/{contracts,encoding,agent}/{package.json,dist}`, `cloud/`. `node_modules` · 시험 · PRD · 문서 · `.git` · `*.env` · `.creds` · 키 제외, 비밀처럼 보이는 내용이면 중단. `cloud/VERSION` = 패키지 버전 = `KIT_VERSION` 0.4.0 | — |
+
+MQ 권한(configure / write / read).
+
+| vhost | 계정 | configure | write | read |
+| --- | --- | --- | --- | --- |
+| `/vector` | `crm` | `^crm\..*` | `^(aaa\.search\|crm\..*)$` | `^(crm\..*\|vector\.control)$` |
+| `/vector` | `aaa` | `^(aaa\..*\|dlx\.vector\|vector\.control)$` | `^(aaa\..*\|dlx\.vector\|vector\.control\|amq\.default)$` | `^(aaa\..*\|dlx\.vector)$` |
+| `/crm` | `crm` | `.*` | `.*` | `.*` |
+| `/crm` | `aaa` | 접근 없음 | | |
+
+**버킷 계약 (형식 1 — VM 과 Apps Script 가 함께 씀).**
+
+| 파일 | 쓰는 쪽 | 내용 |
+| --- | --- | --- |
+| `state/summary.json` | VM | `{schema_version, generated_at, kit_version, counts:{pending_approvals, messages_today, unprocessed, by_category:{inquiry, demand_file, demand_document, transfer_fund, other}}}` — 오늘 = 한국 시각 자정부터 받은 메시지, 미처리 = 상태 `open` |
+| `state/messages.json` | VM | `{schema_version, generated_at, days:14, messages:[{message_id, at, direction, source, channel, customer:{customer_id, name, phone_last4, country, lang}, kind, text_redacted, labels:[{label, source, confidence}], state}]}` — 14일 안 최신 2,000건까지, 방향 · 출처는 저장된 값 그대로 |
+| `state/approvals.json` | VM | `{schema_version, generated_at, pending:[{dispatch_id, created_at, subject, currency, customer:{customer_id, name, phone_last4, lang, channel}, recipients, inquiry_text_redacted, body, notes, items:[{no, group, group_title, sub_label, clusters, details, vis, offer_price, currency, internal_price, internal_price_basis, house, auction_date, judgment, checks, unknown}]}], recent_decided:[{dispatch_id, status, decided_by, decided_at}]}` — `body` 는 고객에게 나갈 메시지 그대로, `items` 는 관리 화면 승인 카드의 내부 표(`approvalRows()`), 최근 결정 20건 |
+| `requests/<id>.json` | Apps Script | `{schema_version:1, id(^[A-Za-z0-9_-]{8,64}$, 대시 없는 UUID), kind: DISPATCH_APPROVE \| DISPATCH_REJECT \| MESSAGE_RELABEL \| MESSAGE_STATE, dispatch_id?, message_id?, labels?(분류 코드), state?(open \| doing \| done), note?(200자까지 — 도메인이 기록에 남기는 길이, 넘으면 화면 · VM 모두 거절), actor(Google 계정 — 화면이 적는 기록), at, gs_version}` — 같은 이름이 있으면 쓰지 않음(`ifGenerationMatch=0`) |
+| `requests/<id>.done.json` | VM | `{schema_version:1, id, ok, error?(한국어, 짧게), at}` — 한 번만 씀 |
+
+**데이터 경로와 개인정보.**
+
+| 경로 | 가는 것 | 가지 않는 것 |
+| --- | --- | --- |
+| CRM DB → 버킷 `state/messages.json` | 가린 본문(`redactForLabeling` — 이메일 · 전화(구분 기호가 여럿 낀 `010 - 1234 - 5678` · `(02) 1234-5678` 포함) · 카드 · 신분증 · 차량번호 · 계정 · 그 고객의 이름), 번호 끝 4자리, 고객 이름 · 국가 · 언어, 분류 · 상태 | 원문, 전체 번호 |
+| CRM DB → 버킷 `state/approvals.json` | 고객에게 나갈 본문 그대로(VIN · 차량번호 없음, 자사 재고만 재고번호 — FR-6.17), 내부 표(내부 가격 · VIS 포함 — 승인자만 봄), 문의의 가린 사본 | 문의 원문, 전체 번호, 경매 원장 원본 |
+| Apps Script → 버킷 `requests/` | 요청 종류 · 번호 · 분류 코드 · 상태 · 메모 · 요청한 Google 계정 이메일(30일 뒤 삭제) | — |
+| MQ VM → CRM VM | `crm` 접속 정보 JSON(계정 · 비밀번호 · 주소 · 포트 · CA) — 두 SSH 사이 파이프 | Cloud Shell 화면 · 파일 |
+| 로그 | 동기화 한 번에 한 줄, 건수만(`cloud-sync requests=… ok=… rejected=… deferred=… uploaded=… pending_approvals=… messages=…`), 오류는 요청 번호 · 오류 종류만 | 이름 · 본문 · 번호 · 토큰 |
+| AUTO AUCTION ANALYSIS | 없음 — 수집기 VM · 버킷을 건드리지 않고, 수집기 VM 은 CRM 버킷 권한이 없으며(프로젝트 편집자 편의 권한을 버킷에서 뺌), MQ `aaa` 는 `/crm` 에 못 들어감 | — |
+
+버킷은 비공개이고 웹 앱은 배포한 계정만 엽니다. **접근 통제는 버킷 IAM 입니다** — 요청 파일을 쓸 수 있는 것은 CRM VM 서비스 계정 · 승인자 계정 · 프로젝트 소유자뿐입니다. 요청 안의 `actor` 는 화면이 적는 기록이고, VM 은 그 값이 `CRM_CLOUD_APPROVERS`(대소문자 무시)에 있을 때만 처리합니다 — 버킷에 쓸 수 있는 계정이 꾸밀 수 있는 값이라 인증이 아니라 실수 방지입니다. 요청은 관리 화면과 **같은 경로**로 처리합니다 — 승인 · 반려는 `DispatchApprovals`(수신 동의 확인, 승인과 outbox 한 줄이 한 트랜잭션), 분류 · 상태는 `manualLabels` + `MessageRepository.relabel` · `setState`(수신 거부 분류를 더하면 동의 철회 기록). 결정자는 `apps-script:<계정>`. `WA_SEND_ENABLED=false` 이므로 승인해도 아무것도 나가지 않습니다.
+
+**구현에서 정한 것 · 설계와 다른 것.**
+
+1. **pgvector.** 마이그레이션 001 이 `CREATE EXTENSION IF NOT EXISTS vector` 를 부르는데, pgvector 는 신뢰 확장이 아니라 superuser 가 아닌 `crm` 은 만들 수 없습니다. CRM VM 은 `postgresql-16-pgvector` 를 깔고 `postgres` 가 DB `crm` 에 확장을 먼저 만듭니다(설계에 없던 것).
+2. **웹훅 경로.** CRM 웹훅 서버의 경로는 `/webhooks/whatsapp`(`WEBHOOK_PATH`)입니다. caddy 와 Meta 콜백 URL 이 이 경로를 씁니다(설계 문구의 `/webhook` 대신).
+3. **토폴로지 적재.** 관리 API 로 로그인할 계정이 없어(`guest` 삭제, `crm` · `aaa` 는 태그 없음) `rabbitmqadmin` 대신 `rabbitmqctl import_definitions`(`cloud/rabbitmq/definitions.json`)로 넣습니다. `g9mq status` 도 `rabbitmqctl` 을 씁니다.
+4. **Erlang 포트.** 기본값으로는 epmd(4369)와 Erlang 분산 포트가 모든 주소에 열려 서브넷에서 닿습니다. 둘 다 127.0.0.1 로 묶고 노드 이름을 `rabbit@localhost` 로 바꿨습니다.
+5. **승인자 전달.** VM 메타데이터 `g9-crm-approvers`(공백 구분)로 넘기고 bootstrap 을 실행할 때마다 다시 씁니다. 메타데이터가 비면 `crm.env` 의 이전 값을 지킵니다. 다른 계정으로 다시 실행할 때는 `APPROVERS=` 가 필요합니다.
+6. **승인자 = 배포 계정.** 웹 앱이 "실행 사용자 나 · 액세스 나만" 이라 요청 `actor` 는 늘 배포한 계정입니다(화면이 보낸 `actor` · `id` · `schema_version` 은 버림). Cloud Shell 과 다른 계정으로 배포하면 `APPROVERS` 를 맞춰야 합니다(Q44) — 그 계정에 버킷 `objectUser` 도 그때 줍니다.
+7. **요약 파일 심장 박동.** `state/summary.json` 은 내용이 그대로여도 10분마다 다시 올립니다 — 화면이 VM 이 살아 있는지 알 수 있게. 나머지 둘은 내용(만든 시각 제외)이 바뀔 때만, 프로세스를 다시 시작해도 버킷에 있는 것과 비교합니다.
+8. **요청 처리.** 오래된 것부터, `.done` 이 있는 번호는 건너뜀. 16 KiB 초과 · 모르는 종류 · 잘못된 번호 · 형식 버전 · 모르는 분류 · 승인자 아님 · 메모 200자 초과 · 동의 철회 · 이미 결정 → `ok:false`. 같은 사람의 같은 결정이 다시 오면(앞선 답을 잃은 경우) `ok:true`. 뜻밖의 오류는 2번 더 미루고 3번째에 `ok:false`. 결과 파일은 `ifGenerationMatch=0` 으로 한 번만. **요청 잡기(마이그레이션 006 `crm_cloud_requests`):** 적용 전에 번호를 DB 에 넣어 잡고(`ON CONFLICT DO NOTHING`), 끝나면 결과를 같은 줄에 적은 뒤 결과 파일을 올립니다. 서비스와 `sudo g9crm sync` 가 동시에 돌면 한쪽만 적용하고 다른 쪽은 미룹니다. 결과 파일 올리기가 실패하면 다음 번에 DB 의 결과를 다시 올릴 뿐 요청을 다시 적용하지 않습니다(그 사이 관리 화면에서 바꾼 것을 되돌리지 않음). 잡은 채 10분 넘게 끝나지 않은 번호(프로세스가 죽음)는 다른 패스가 이어받습니다 — 적용과 결과 기록 사이에 죽은 드문 경우에만 한 번 더 적용될 수 있습니다. 줄은 45일 뒤 지웁니다.
+9. **GCS 클라이언트.** fetch 만 사용, 429 · 5xx · 네트워크 오류 재시도, 401 이면 토큰을 한 번 새로 받음. 토큰은 메타데이터 서버에서 받아 만료 60초 전까지 재사용하고 오류 문구에 넣지 않습니다. 시험용 주소 바꾸기(`CRM_GCS_API_BASE` · `CRM_GCE_METADATA_URL`)는 https 또는 127.0.0.1 의 http 만 받습니다. `cloud-sync` 는 시작할 때 마이그레이션을 확인합니다.
+10. **Apps Script.** `getState` 는 화면이 가진 것과 세대(generation)가 다른 파일만 보냅니다. 메타데이터와 내용을 읽는 사이에 VM 이 새로 올렸거나(그 세대 내용이 404) 읽기가 실패하면(5xx · 형식 오류) 그 파일도 `unchanged` 로 보내 화면이 보던 것을 지우지 않게 합니다(오류는 따로 표시). GCS 는 없는 버킷에도 404 를 주므로, 상태 파일 3개가 모두 404 면 버킷 목록을 읽어 "아직 안 올림"과 "BUCKET 이름 틀림"을 가립니다. `?diag` 는 버킷 연결 · 상태 파일 시각 · 키트 버전 · `GS_VERSION` · 배포 주소 · 처리 대기 요청 수를 보입니다. 메시지 로그의 분류 체크는 그 메시지의 내보낸 분류가 바뀔 때마다 다시 만들고(저장한 분류가 다음 파일로 돌아오거나 관리 화면에서 바뀐 경우), 분류 고치기는 고객이 보낸 메시지(`in`)에만 보입니다.
+11. **`crm` 과 죽은 편지 교환기.** 설계한 권한에서 `crm` 의 write 에 `dlx.vector` 가 없습니다. RabbitMQ 는 `x-dead-letter-exchange` 를 단 큐를 **만들 때** 그 교환기 쓰기 권한(과 큐 읽기 권한)을 봅니다. 그래서 `crm.search.reply` 는 MQ 설치가 만들고, CRM 클라이언트는 그 큐를 **passive 선언(있는지 확인)** 으로만 씁니다 — 없으면 오류로 알리고 MQ 설치를 다시 실행해 만듭니다. 실측(RabbitMQ 3.12): passive 확인 통과, 이미 있는 큐를 같은 인자로 다시 선언하는 것은 통과, `dlx.vector` 를 쓰는 새 `crm.*` 큐를 만들면 `403 ACCESS_REFUSED - write access to exchange 'dlx.vector'`. 권한은 설계대로 둡니다(`crm` 이 공용 DLQ 에 쓰지 못하게, Q48).
+15. **버킷 권한 · 소프트 삭제(검토 반영).** 새 버킷의 기본 정책은 `projectEditor` · `projectOwner` 에 버킷 · 객체 소유, `projectViewer` 에 읽기를 줍니다. 수집기 VM 은 기본 Compute 서비스 계정(조직 정책이 없으면 프로젝트 편집자)과 `devstorage.read_write` 범위로 돌기 때문에, 그대로 두면 그 VM 이 상태 파일(이름 · 끝 4자리 · 가린 본문 · 내부 가격 · VIS)을 읽고, `actor` 를 꾸민 요청 파일로 발송을 승인할 수 있었습니다. bootstrap 이 정책을 CRM 서비스 계정 · 승인자 · 프로젝트 소유자로 바꾸고, 편집자 · 뷰어 · 공개 항목이 남으면 멈춥니다. 소프트 삭제(기본 7일)는 덮어쓴 `messages.json` 과 지운 요청을 복구 가능한 사본으로 남기므로 끕니다.
+16. **방화벽 차단 규칙(검토 반영).** default VPC 의 `default-allow-ssh`(0.0.0.0/0 → 22, 대상 전부)는 수집기 VM 이 IAP 없이 SSH 를 받으려고 쓰는 규칙이라 지우지 않습니다. 웹훅용 외부 IP 를 붙이면 그 규칙으로 CRM VM 의 22 가 인터넷에 열리므로, 두 VM 태그에 `g9-deny-ingress`(900)를 두고 허용 규칙을 800 으로 만듭니다. 같은 차단으로 `default-allow-internal`(10.128.0.0/9)을 통한 MQ 5671 · 다른 포트 접근도 서울 서브넷 밖에서는 막힙니다.
+17. **관리 화면 열기.** Cloud Shell 웹 미리보기는 `*.cloudshell.dev` 주소 이름을 그대로 넘겨 관리 화면의 루프백 이름 확인(`bad host` 400)에 걸립니다. 안내는 gcloud 가 깔린 PC 의 IAP 터널 + `http://localhost:8765` 하나로 줄였고, 관리 화면의 이름 확인은 넓히지 않았습니다.
+18. **메모 길이.** 도메인(`decider()` · `setState` · `relabel`)이 200자까지 남기므로 계약 · 화면 · Code.gs · VM 모두 200자로 맞추고, 넘으면 잘라 넣지 않고 거절합니다.
+19. **전화번호 가림.** `redactForLabeling` 의 긴 숫자 규칙이 숫자 사이 구분 기호를 하나만 받아 `010 - 1234 - 5678` · `(02) 1234-5678` · `(415) 555-0134` 가 그대로 버킷에 갔습니다. 숫자 사이 공백 · 점 · 대시 · 괄호를 3개까지 받도록 고쳤습니다(줄바꿈은 끊음, 연도 범위 · 가격은 그대로).
+12. **CRM 쪽 MQ 저장.** `mq.env` 에 `CRM_AMQP_URL`(`/vector`) · `CRM_AMQP_URL_CRM`(`/crm`) · `CRM_AMQP_CA` 를 저장만 합니다 — CRM 에 AMQP 클라이언트가 아직 없습니다.
+13. **caddy 본문 상한.** 3.5 MiB 를 넘는 본문은 caddy 2.6 이 413 이 아니라 502 로 거절합니다. Meta 는 그보다 큰 본문을 보내지 않습니다.
+14. **키트 해시.** `make_kit.sh` 가 만들 때 nodejs.org 의 해시를 `cloud/NODE_SHA256` 으로 넣고, VM 은 내려받은 Node 를 그것과 nodejs.org `SHASUMS256.txt` 둘 다로 확인합니다.
+
+**검증.** 시험 656건 통과(이번 단계 전 614; 검토 반영 전 647): `cloud.test.ts` 18(모의 GCS + PGlite — 상태 파일 모양 · 가림(전체 번호 · 이메일 없음, 그 고객 이름 가림) · 승인 · 반려 · 분류 · 상태 · 거절 경우 · 번호당 한 번 · 순서 · 미룸 · 바뀌지 않은 파일은 다시 올리지 않음(재시작 뒤 포함) · 토큰 캐시 · 401 · 503 · `crm cloud-sync --once` · 구분 기호가 여럿인 번호 가림 · 두 패스 동시 실행과 결과 파일 실패 뒤 한 번만 적용 · 죽은 패스의 잡기 이어받기 · 메모 200자), `apps-script.test.ts` 22(Code.gs 를 node:vm 에서 — `doGet` · `?diag` · `getState` · `submitRequest` 11가지 거절 · `requestResult`, Code.gs 가 쓴 요청을 VM 의 `checkRequest` 가 받아들임, 헤드리스 Chromium 6건 — 탭 · 칩 건수 · 콘솔 오류 없음 · 390px · 표시 문자열의 마크업이 실행되지 않음 · 승인 → 요청 → "VM 처리 대기" → 결과; 손으로 쓴 시험 상태를 `CloudState` 타입과 실제 내보내기의 필드 모양으로 확인, PGlite → `CloudBridge` → 모의 GCS(HTTP) → Code.gs → Chromium 으로 실제 내보내기를 그려 승인 · 분류 체크 유지 · 고객 메시지만 분류 확인, 읽는 사이 파일이 바뀌어도 보던 것 유지), `postgres-live.test.ts` 2(실제 PostgreSQL 16 + pgvector — 마이그레이션 1회 적용 · 두 번째는 없음 · 벡터 · 발송 승인과 outbox · 메시지 상태 · `buildCloudState` · 두 패스 동시 실행의 요청 잡기, `CRM_TEST_PG_BIN` 이 없으면 건너뜀). 검토 반영 확인: `setup_mq_vm.sh` 를 root 전용(700) 폴더에서 실행해 토폴로지 적재 성공(고치기 전 `rabbitmqctl import_definitions` 가 rc 65), 다시 실행 · `g9mq status`, pika 로 `crm.search.reply` passive 확인 통과 · `dlx.vector` 를 쓰는 새 `crm.*` 큐 403, 가짜 `gcloud` 로 버킷 정책(편집자 · 뷰어 없음, 승인자 2명) · 소프트 삭제 0 · 방화벽 우선순위 800/900 · 이전 판 규칙(1000)이 있으면 차단 규칙을 만들지 않고 웹훅이면 외부 IP 전에 멈춤. 스크립트: `bash -n` · shellcheck · `systemd-analyze verify`(4개) · `caddy validate`(본문 상한 3,670,016바이트, 다른 경로 404), 실제 RabbitMQ 3.12.1 + pika TLS 28/28(5672 닫힘, 관리 · epmd · 분산 포트 루프백, CA 로 서버 확인 · 틀린 이름 · CA 없음 · TLS 1.1 실패, 계정 경계, 죽은 편지, 다시 실행 · 회전), `setup_crm_vm.sh` 를 실제 PostgreSQL 16.15 위에서 끝까지(Node 내려받기 · SHA-256 · `npm ci` · 마이그레이션 5개 · 관리 화면 200 · `g9crm cred` · MQ 접속 정보 왕복), bootstrap 은 가짜 `gcloud` 로 첫 실행 · 다시 실행 · 웹훅 · 바꾼 변수(파이프로 넘긴 바이트 일치, 화면에 안 나옴). **검증하지 못한 것:** 실제 GCP 실행, 실제 Apps Script 배포, systemd 가 필요한 `g9crm cred set wa` 와 서비스 켜기 · 재시작(시험 환경에 systemd 없음), Debian 12 의 RabbitMQ 3.10 계열(시험은 3.12.1).
+
+**사용자 확인이 남은 것 (기본값으로 동작, §12).**
+
+| # | 내용 | 기본값 |
+| --- | --- | --- |
+| Q44 | 승인자가 여럿일 때 — 웹 앱은 배포한 계정만 열림 | 배포 계정 1명(= Cloud Shell 계정) |
+| Q45 | 비밀 값을 Secret Manager 로 옮길까(§3 R3 · §14.4 는 Secret Manager) | VM 의 root 전용 파일(AUTO AUCTION ANALYSIS 와 같은 방식) |
+| Q46 | MQ 5671 을 서브넷 전체가 아니라 VM 태그 · 서비스 계정으로 좁힐까(§3 R3) | 서울 default 서브넷 범위(차단 규칙으로 그 밖은 막힘) — 수집기 VM 에 태그를 달려면 그 VM 을 바꿔야 함 |
+| Q47 | `aaa` 접속 정보를 수집기 VM 으로 옮기는 방법 | 아직 옮기지 않음. 탐색 worker 가 생길 때 CRM 과 같은 파이프로 |
+| Q48 | `crm` 이 만드는 큐의 죽은 편지 | 권한은 설계 그대로. CRM 은 `crm.search.reply` 를 passive 로 확인만 함. 새 큐에 죽은 편지가 필요하면 `crm.*` 이름의 자기 교환기를 만듦 |
+| Q49 | DLQ 보관 기간 · 메시지 TTL 정책(§3 R3 제안 7일) | 아직 없음 — AMQP 클라이언트를 붙일 때 |
+| Q50 | 모니터링 · 경보(Ops Agent · 가동 확인) | 지표 쓰기 권한만, 화면의 요약 파일 시각으로 확인 |
+| Q51 | 백업(PostgreSQL 덤프 · 디스크 스냅샷 일정) | 없음 |
+| Q52 | 같은 기종(Q11) — e2 는 CPU 세대를 고를 수 없음 | 임베더 사이드카를 CRM VM 에 둘 때 기종을 다시 정함 |
+| Q53 | 웹훅 도메인 | 꺼짐 — 사용자가 도메인을 정하면 `WEBHOOK_HOST` 로 켬 |
+| Q54 | 수집기 VM 의 기본 Compute 서비스 계정(프로젝트 편집자) | 이 키트는 바꾸지 않음. CRM 버킷에서는 편집자 권한을 뺐지만, 편집자는 프로젝트의 다른 자원(VM 메타데이터 · 서비스 계정 사용 등)을 바꿀 수 있음 — 수집기 VM 의 범위가 `devstorage.read_write` 라 그 VM 의 토큰으로는 저장소 API 만 부를 수 있음 |
+
 ## 4. 배경과 문제
 
 - **CRM-agent 현재**: 고객 프로파일링(METHOD 1~4)을 위해 자체 54차원 특징 공간(md5 해싱 텍스트 포함)과 샘플 경매 데이터로 동작합니다. 이 공간은 v6 576 공간과 비교할 수 없습니다.
@@ -1400,6 +1515,8 @@ AAA 등급 사다리(코드북 `accident_grade`)는 5 = 2랭크 교환, 6~8 = A 
 | FR-6.15 | 탐색 모드(요청 3 · 4.1, v1.9): 문의마다 첫 일치로 `spec`(양식 제원, 또는 차종 + 점값 제원 4개 이상) · `model`(제조사 · 차종 · 세대 · 모델 코드) · `class`(차급 그리고/또는 C 값만) · `anything`(아무거나 · 차량 낱말 없음)을 정해 X2 `mode` 로 보낸다. `spec` = lot 문장 꼴 T + N 원값 + 부드러운 연료 · 변속 · 색상, `class` = C 값만(T 없음, 결과마다 C 블록 정규화 값 `c_profile`, 차종·세대 노드마다 첫 바퀴 2대까지 돌려 고름), `anything` = 고객 데이터(선호 벡터 또는 그룹 선호)가 있으면 선호 T + 그룹 선호 가점(`group_pref_lambda`, 기본 0.3), 없으면 문의 id 로 고정한 노드별 무작위(AAA 순서 그대로). 모드와 근거는 승인자 화면 · 시험 화면에만 보이고 고객 문구에는 없다 | P1 | §3 D14 |
 | FR-6.16 | 묶음 고객 출력(정의 1, v1.9): 고객 문구는 차종·세대 > 하위군으로 묶고(노드는 가장 높은 순위 차 순, 동점은 AAA 화면 순서; 하위군 줄은 그 노드에 하위군이 둘 이상 뽑혔을 때만, `단일` 제외), 번호는 메시지 전체에 한 번, 차 한 대 = 차량 제원 9종(모르는 칸 생략) + 제시 가격. 경매장 · 출품번호 · 경매일 · 내부 가격 · 점수 · 클러스터 이름 · 미확인 사유 · VIN · 차량번호는 고객 문구와 X4 `items` 에 없다 — 클러스터는 소유자가 정한 `customer_label` 이 있을 때만, 자사 재고의 재고번호(VIS)는 FR-6.17 대로만. 승인 카드에는 같은 번호로 내부 표(v1.10 VIS · 차종·세대 · 하위군 · 클러스터 이름 · 경매장 · 회차 · 출품번호 · 경매일 · 판정 · 미확인 · 모드 · 요청 제원)를 붙인다 | P0 | §3 D14 · D15 · D11 |
 | FR-6.17 | 차량 식별키 VIS(Q34, v1.10): VIS = VIN 10~17자리 8글자(대문자, I · O · Q 없음, `VIS_RE` · `normalizeVis`), 차량번호가 아니고 VIN 이 없으면 null. X3 `vis` 를 `Vehicle.vis` · `crm_lots.vis` 에 저장하고, 자사 재고(낙찰 `won` · 매입 `purchased`)의 재고번호 `stock_no` = VIS. 승인 카드 내부 표와 시험 화면은 VIS 를 차량 식별키로 보인다(없으면 "—"). 고객 문구와 X4 `items[].vis` 는 자사 재고이고 VIS 를 알 때만 "재고번호 {VIS}" — 경매 전 · 유찰 출품의 VIS 는 보내지 않는다(기본값, Q40). VIS 는 벡터 · X2 · Claude 본문 · 로그 · 문서 청크에 넣지 않고, 고객이 되보낸 재고번호는 나가는 사본에서 지운다. `lot_key` 는 내부 출품 참조로 남는다 | P1 | §3 D15 · D4 |
+| FR-6.18 | 버킷 다리(§3 D16, v1.11): `crm cloud-sync [--bucket B] [--interval SEC] [--once]`(버킷 기본 `CRM_BUCKET`, 30초)가 CRM 전용 버킷과 DB 사이를 잇는다. 한 번에 ① `requests/<id>.json` 을 오래된 것부터 처리 — 번호를 DB(`crm_cloud_requests`)에 먼저 잡아 두 패스가 동시에 돌아도 한 번만 적용하고, 결과 파일을 못 올렸으면 DB 의 결과를 다시 올림. 16 KiB 초과 · 모르는 종류 · 잘못된 번호 · 메모 200자 초과 · `CRM_CLOUD_APPROVERS` 에 없는 계정(대소문자 무시, 접근 통제는 버킷 IAM)은 거절, 승인 · 반려는 관리 화면과 같은 `DispatchApprovals`(동의 확인, outbox 한 트랜잭션), 분류 · 상태는 같은 저장 경로, 결정자 `apps-script:<계정>`, 결과는 `requests/<id>.done.json` 한 번 ② `state/summary.json` · `state/messages.json`(14일 · 2,000건) · `state/approvals.json` 을 내용이 바뀔 때만 올림(요약은 10분마다도). 본문은 가린 사본만, 번호는 끝 4자리만, 원문은 DB 밖으로 나가지 않는다. 로그는 건수만. 승인은 outbox 적재까지이고 `WA_SEND_ENABLED=false` 면 보내지 않는다 | P1 | §3 D16 · FR-6.11 |
+| FR-6.19 | CRM 화면(§3 D16, v1.11): Apps Script 웹 앱(실행 사용자 = 배포 계정, 액세스 = 나만)이 버킷의 상태 파일을 읽어 휴대폰 · PC 에 발송 승인(고객에게 나갈 본문 그대로 + 내부 표 · 메모 · 승인 / 반려) · 메시지 로그(분류 칩 · 최신순 · 가린 본문 · 상태 · 분류 고치기) · 요약을 보이고, 누름은 `requests/<id>.json` 으로만 VM 에 보낸다(네 종류, 계정은 서버가 정함, 덮어쓰지 않음, 메모 200자까지). 결과는 5초마다, 상태는 30초마다 읽고, 한 파일을 읽지 못하면 보던 것을 그대로 둔다. 분류 고치기는 고객 메시지에만, 체크는 내보낸 분류가 바뀔 때마다 다시 만든다. 데이터는 모두 글자로만 넣고(마크업 실행 없음), 외부 스크립트 · 글꼴이 없으며, 머리 · 바닥에 "내부 매입 검토용 — 외부 공유 금지". `?diag` 진단 화면. 관리 화면은 VM 안 루프백 전용 그대로 | P1 | §3 D16 |
 
 ## 8. 데이터 계약 (초안)
 
@@ -1734,6 +1851,7 @@ Meta Cloud API 웹훅을 받아 CRM 원장(`crm_messages`)에 넣는 계약입�
 | 차량 식별 (VIS) | v1.10: X3 `vis` · `Vehicle.vis` · X4 `items[].vis`, `crm_lots.vis` · `stock_no`(`005_vis`), `lotsByVis`, 승인 카드 · 시험 화면 VIS 열, 자사 재고의 재고번호 문구, 재고번호 지우기(§3 D15) | FR-6.17 | AUTO AUCTION ANALYSIS 가 X3 에 `vis` 를 실음(계약 §3.1), X5 `vis`, Q40 |
 | 고객 출력 · 승인 | 고객 문구 차종·세대 > 하위군 묶음 · 9종 + 제시 가격 · 경매장 · 출품번호 · 경매일 없음, X4 `items` 9종 + 그룹 이름, 승인 카드 내부 표(§3 D14) | FR-6.16 | 없음 |
 | 검색 품질 평가 | 방법론 `docs/search_quality_methodology.md`, `crm eval-search`(지표 · silver 등급 · 기준 훑기 · 짝 일관성, 집계만)(§3 D13) | 요청 2 · FR-6.14 | gold 세트 약 300건 · 고정 스냅샷, 인코더 VM 의 결정성 골든 |
+| 클라우드 설치 (v1.11) | 키트 `g9-crm-kit-v0.4.0.tgz` — `cloud/bootstrap.sh`(Cloud Shell) · `setup_mq_vm.sh` · `setup_crm_vm.sh` · `g9crm` · `g9mq` · systemd 4개 · caddy 틀 · RabbitMQ 정의 · `make_kit.sh`, 버킷 다리 `crm cloud-sync`(`src/cloud/gcs.ts` · `bridge.ts`), Apps Script CRM 화면(`cloud/apps_script/`), 운영 안내 `cloud/README.md`(§3 D16) | FR-3.4 · FR-6.18 · FR-6.19 · §14.4 | 사용자가 Cloud Shell 에서 실행 · 웹 앱 배포, CRM AMQP 클라이언트, Q44~Q54 |
 
 ## 11. 단계별 일정
 
@@ -1747,7 +1865,7 @@ Meta Cloud API 웹훅을 받아 CRM 원장(`crm_messages`)에 넣는 계약입�
 
 ## 12. 확인이 필요한 것
 
-Q1~Q24 는 모두 결정·확인되었습니다(§3 D3·D4·D6·D8·D9·D11). v1.9 의 열린 질문은 Q25~Q38 입니다. Q30~Q38 은 §3 D14 의 기본값이며, 답이 오기 전까지 기본값으로 동작합니다. v1.10 에서 Q31 · Q32 · Q34 가 결정되었고(§3 D15), 그 구현에서 나온 기본값을 Q39~Q42 으로 올렸습니다.
+Q1~Q24 는 모두 결정·확인되었습니다(§3 D3·D4·D6·D8·D9·D11). v1.9 의 열린 질문은 Q25~Q38 입니다. Q30~Q38 은 §3 D14 의 기본값이며, 답이 오기 전까지 기본값으로 동작합니다. v1.10 에서 Q31 · Q32 · Q34 가 결정되었고(§3 D15), 그 구현에서 나온 기본값을 Q39~Q42 으로 올렸습니다. v1.11 의 클라우드 설치(§3 D16)에서 나온 기본값은 Q44~Q54 입니다(Q43 번호는 쓰지 않았습니다).
 
 | # | 질문 | 내용 | 지금 |
 | --- | --- | --- | --- |
@@ -1770,6 +1888,17 @@ Q1~Q24 는 모두 결정·확인되었습니다(§3 D3·D4·D6·D8·D9·D11). v1
 | Q40 | VIS(재고번호)를 고객 문구에 어디까지 보일까 | 경매장에 접근할 수 있는 고객이 경매 전 출품을 VIS 로 찾아 G9 를 거치지 않을 수 있음 | 기본값: 자사 재고(낙찰 · 매입)만 "재고번호 {VIS}", 경매 전 · 유찰 출품은 보이지 않음 |
 | Q41 | "외판 교환 n판"을 어떻게 다룰까 | 외판 도장 판수는 교환을 세지 않으므로 키가 없음. "무사고, 교환 2판까지 OK"는 무사고 + 확인 불가 표시가 되어 서로 어긋남 | 기본값: 키 아님, 승인자 표시만("not checked: 외판 교환 n판"). 허용 문구를 `frame_clean` 으로 읽는 안도 있음 |
 | Q42 | P05 라디에이터서포트를 외판 도장 판수에서 뺄까 | 도막 측정기가 재지 않고 세 사이트 모두 적지 않음. 판정 판수 N(무사고)에는 들어감 | 기본값: 뺌(외판 13곳) |
+| Q44 | Apps Script 화면에서 승인할 사람이 여럿이면 | 웹 앱이 "실행 사용자 나 · 액세스 나만" 이라 배포한 계정만 열고, 요청 계정도 그 계정임. 여럿이면 사람마다 자기 계정으로 같은 파일을 배포(그 계정에 버킷 권한 · `APPROVERS` 에 추가)하거나, 액세스를 특정 사용자로 넓히고 실행 사용자를 "웹 앱에 액세스하는 사용자"로 바꾸는 안 | 기본값: 배포 계정 1명(= Cloud Shell 계정, `APPROVERS=` 로 바꿈) |
+| Q45 | 비밀 값(DB · Claude 키 · WhatsApp 토큰 · MQ 비밀번호)을 Secret Manager 로 옮길까 | §3 R3 · FR-2.14 · §14.4 는 Secret Manager. 설치는 AUTO AUCTION ANALYSIS 와 같은 VM root 전용 파일(0600)로 했음 — 옮기면 서비스 계정에 비밀 접근 권한과 시작 때 읽는 단계가 필요 | 기본값: VM root 전용 파일 |
+| Q46 | MQ 5671 방화벽을 무엇으로 좁힐까 | §3 R3 은 VM 서비스 계정 · 네트워크 태그만 허용. 수집기 VM 을 태그로 고르려면 그 VM 을 바꿔야 해서 서울 default 서브넷 범위로 열었음(비밀번호 + TLS 는 그대로) | 기본값: 서브넷 범위. 수집기 쪽 설정을 바꿀 때 출발 서비스 계정으로 좁힘 |
+| Q47 | `aaa` 접속 정보(계정 · 비밀번호 · CA)를 수집기 VM 에 어떻게 줄까 | 계정은 MQ VM 에 있음(`sudo g9mq cred export aaa`). 이번 키트는 수집기 VM 을 건드리지 않음 | 기본값: 탐색 worker 가 생길 때 CRM 과 같은 VM 사이 파이프로 |
+| Q48 | CRM 이 새로 만드는 큐의 죽은 편지 교환기 | 설계한 권한에서 `crm` 의 write 에 `dlx.vector` 가 없음. RabbitMQ 는 `x-dead-letter-exchange` 를 단 큐를 만들 때 그 쓰기 권한을 보므로, `crm.search.reply` 를 CRM 이 만들려 하면(없을 때) `ACCESS_REFUSED` | 기본값: 권한은 그대로, CRM 은 `crm.search.reply` 를 passive 로 확인(MQ 설치가 만듦). 새 큐에 죽은 편지가 필요하면 `crm.*` 이름의 자기 교환기를 둠(또는 write 에 `dlx\.vector` 추가 — `crm` 이 공용 DLQ 에 쓸 수 있게 됨) |
+| Q49 | DLQ 보관 기간 · 메시지 TTL · 지연 재시도 큐 | §3 R3 제안: DLQ 7일, 대화형 10초 TTL, 1 · 5 · 30초 재시도 큐 | 기본값: 아직 없음 — CRM · 인코더 AMQP 클라이언트를 붙일 때 정책으로 |
+| Q50 | 모니터링 · 경보 | 두 서비스 계정에 지표 · 로그 쓰기 권한만 있음. Ops Agent · 가동 확인 · 경보는 없음 | 기본값: 화면 요약 파일 시각(10분 심장 박동)과 `sudo g9crm status` 로 확인, 경보는 P4 |
+| Q51 | CRM DB 백업 | 고객 기록의 원본이 CRM VM 디스크 하나에 있음 | 기본값: 없음. 디스크 스냅샷 일정 또는 매일 `pg_dump` → 버킷(암호화) 안 |
+| Q52 | 같은 기종(Q11) | e2 기종은 CPU 세대를 고를 수 없어 임베더 결과가 비트 단위로 같다는 보장이 약함(AC-1). 지금 CRM VM 에는 임베더가 없음 | 기본값: e2-medium. 임베더 사이드카를 둘 때 수집기 VM 과 같은 고정 CPU 기종으로 다시 정함 |
+| Q53 | WhatsApp 웹훅을 열 도메인 | Meta 콜백은 공개 HTTPS 가 필요. `WEBHOOK_HOST` 를 주면 고정 IP · 443 · caddy 를 붙임 | 기본값: 꺼짐(외부 IP 없음) |
+| Q54 | 수집기 VM 이 쓰는 기본 Compute 서비스 계정의 프로젝트 편집자 역할 | CRM 버킷에서는 편집자 · 뷰어 권한을 뺐음(§3 D16 15). 그래도 편집자는 VM 메타데이터 · 서비스 계정 사용처럼 프로젝트의 다른 자원을 바꿀 수 있음. 지금은 그 VM 의 접근 범위가 저장소만이라 토큰으로 Compute API 를 부를 수 없음 | 기본값: 바꾸지 않음(AUTO AUCTION ANALYSIS 를 건드리지 않음). 그쪽을 손볼 때 전용 서비스 계정으로 바꾸기를 권함 |
 
 남은 일은 인코더 · 수집기 쪽 작업과 사용자 · Meta 쪽 준비에 달려 있습니다.
 
@@ -1785,6 +1914,9 @@ Q1~Q24 는 모두 결정·확인되었습니다(§3 D3·D4·D6·D8·D9·D11). v1
 | AUTO AUCTION ANALYSIS `CLAUDE.md` §4 의 사진 문장 수정("경매장 사진은 어떤 경로로도 외부로 안 나감" → 수집 사진은 G9 자체 사진, 담당 승인 뒤 발송, §3 D12 결정 4) | 사용자 · 그쪽 저장소 | 없음 — CRM 은 그 저장소를 바꾸지 않음 |
 | WhatsApp 연결(요청 2 — Business 계정 예정, §3 D14): Business 앱 이전 → 공존 연결(Q28) · 비즈니스 인증 · 시스템 사용자 토큰 · **결제 수단** · 콜백 URL(TLS 프록시) · 필드 구독 | 사용자 · Meta | `WA_*` 환경 변수 설정 → `crm wa-webhook` · `crm wa-worker` 기동, 그 뒤 발송기 |
 | 대화 내보내기 파일(요청 1 — 추후 업로드 예정, §3 D14) | 사용자 | `crm messages import-export` 로 가져오고 학습 데이터 흐름(내보내기 → 분류 → 들여오기 → 학습, §3 D12) — 파일은 저장소 밖 |
+| 클라우드 설치 실행(§3 D16): Cloud Shell 에서 `bash g9-crm-kit/cloud/bootstrap.sh` | 사용자 | 끝 줄 `v0.4.0 crm-ok mq-ok` 확인, `sudo g9crm cred set anthropic`(· `wa`) |
+| Apps Script 배포(§3 D16): 파일 3개 붙여넣기 · `BUCKET` · 웹 앱 배포 → URL | 사용자 | 없음 — `?diag` 로 버킷 연결 확인 |
+| 수집기 VM 의 MQ 접속(`aaa` 계정, Q47) · 탐색 worker | 인코더 · 수집기 담당 | `SearchClient` 실제 구현이 `CRM_AMQP_URL` · `CRM_AMQP_CA` 를 씀 |
 
 ## 13. 수용 기준
 
@@ -1838,6 +1970,10 @@ Q1~Q24 는 모두 결정·확인되었습니다(§3 D3·D4·D6·D8·D9·D11). v1
 | AC-47 | 묶음 고객 출력 · 승인 · 시험 화면(§3 D14, G3): 고객 문구가 차종·세대 > 하위군으로 묶이고(하위군 줄은 그 노드에 둘 이상일 때만) 번호는 메시지 전체에 한 번이며, 차마다 9종 · 제시 가격만 있다. 본문과 X4 `items` 에 경매장 · 출품번호 · 경매일 · 내부 가격 · 클러스터 이름(고객군 이름 · 낙찰가 구간이 든 이름 포함)이 없고, 받는 사람별 본문도 같다. 승인 카드는 같은 번호로 내부 표(차종·세대 · 하위군 · 클러스터 이름 · 경매장 · 회차 · 출품번호 · 경매일 · 판정 · 미확인 · 모드 · 요청 제원)를 보이고 그 값은 본문에 없다. 시험 콘솔 · 웹 페이지는 모드 · "4.1 탐색 단계"(사슬 · 1차 노드 · 2차 C 노드 · 사다리) · 묶은 추천을 이스케이프해 보이고, 미리보기에 경매장 · 출품번호 · 경매일이 없다(`packages/agent/test/parity.test.ts` · `privacy.test.ts` · `admin.test.ts` · `methods.test.ts` · `trial-console.test.ts` · `trial-page.test.ts`) |
 | AC-48 | 외판·골격 판정 v1.10(§3 D15, Q31 · Q32): 골격 사고 = 2랭크 교환 또는 A · B · C 랭크의 판금·용접 · 교환 — 2랭크 도장 · 판금과 어느 위치의 도장도 골격 사고가 아니고, 한 위치의 분류 집합(교환 + 도장)을 모두 본다. 외판 도장 판수 = 외판 13곳(P05 제외)의 도장 · 판금·용접 위치 수, 교환만은 세지 않고 한 위치는 1판, 상한은 KOLON · 글로비스 완전 기록에만, 전체 재도장은 13판 이상. `paint_max` 는 외판 도장 판수를 읽고 도장 이력 없음은 교환만 있는 차를 통과시키며(무사고는 실패), 무사고는 판정 판수 N 그대로다. 목록 표시: KOLON 무사고 = 골격 사고 없음, K Car NONE_LISTED = 골격 모름, 등급 2 = 교환 모름, 골격 표시 = 골격 사고. 글로비스 배지 "사고"는 frame 이 거짓인 완전 기록과 불일치. 설정 `accident_frame_counts_paint` · X2 `frame_counts_paint` 가 없고 예전 설정 · X2 행은 그 키를 버리고 읽힌다. 파서: 외판 n판 · 외판 n판 도장 · 도장 외판 n판 · 영어 · 러시아어 = `paint_max(n)`, 완전무사고 · 저장된 예전 `no_paint` = `no_judgment`, 외판 교환 n판 · 교환 외판 n판 = 키 아님("not checked: 외판 교환 n판", "도장 2판 교환 1판"은 도장 2판 + 교환 1판), 단순교환 OK + 외판 n판 도장 = 두 키, 골격 판금 · 수리 · 용접 없는 = `frame_clean`, 차 전체의 교환 없는 · 판금 없는 = 승인자 표시, 판수 뒤 이하 · 까지는 연식이 아님. 반환 값은 "외판 N판 도장: …" · "골격 사고 …" · "골격 사고 아님 — …"(`packages/agent/test/judgments.test.ts` · `parser.test.ts` · `methods.test.ts` · `contracts.test.ts` · `trial-data.test.ts`) |
 | AC-49 | VIS(§3 D15, Q34): `vis` 는 대문자 8자(I · O · Q 없음) 또는 null 이고 소문자 · 차량번호 · 전체 VIN 은 거부되며, 보낸 쪽이 `vis` 를 빼면 null 이다. `005_vis` 가 `crm_lots.vis`(형식 검사 · 색인)와 `stock_no`(낙찰 · 매입일 때만 VIS)를 만들고 `lotsByVis` 가 VIS · 재고번호로 찾는다. 고객 문구 · X4 `items[].vis` 에는 자사 재고이고 VIS 를 알 때만 "재고번호 {VIS}"가 있고 경매 전 · 유찰 출품 · VIN 없는 차에는 없다. 승인 카드 · 시험 화면에 VIS 열이 있다(없으면 "—", 시험 자료는 늘 "—"). 모든 lot 에 VIS 를 준 전체 주기에서 X2 · 임베더 입력 · Claude 본문 · 콘솔 로그 · 에이전트 상태 · 벡터북 · 그래프에 VIS 가 없고, 고객이 되보낸 재고번호는 나가는 사본에서 지워진다(`packages/agent/test/contracts.test.ts` · `storage.test.ts` · `lot-price.test.ts` · `privacy.test.ts` · `parser.test.ts` · `agent.test.ts` · `admin.test.ts` · `trial-console.test.ts` · `trial-page.test.ts`) |
+| AC-50 | 클라우드 설치(§3 D16): `bootstrap.sh` 를 처음 · 다시 실행하면 정한 순서(API → 서비스 계정 → 버킷 → NAT · 방화벽 → VM → MQ → CRM → 접속 정보 → 버전)를 따르고, 있는 자원 · 방화벽 규칙은 바꾸지 않으며, 두 VM 에 외부 IP 가 없고(`WEBHOOK_HOST` 없을 때) 모든 SSH 가 IAP 터널이다. 버킷 정책에는 CRM 서비스 계정 · 승인자 · 프로젝트 소유자만 있고(편집자 · 뷰어 · 공개 없음) 소프트 삭제가 꺼져 있다. 두 VM 태그에 차단 규칙(900)이 허용 규칙(800)보다 뒤에 있어 웹훅을 켜도 외부 IP 로는 443 만 닿으며, 차단 규칙을 만들 수 없으면 외부 IP 를 붙이지 않는다. MQ → CRM 으로 넘긴 접속 정보는 바이트가 같고 Cloud Shell 화면 · 파일에 나오지 않는다. 끝 줄은 `v<키트> crm-ok mq-ok`. `make_kit.sh` 는 버전이 어긋나거나 비밀처럼 보이는 내용(개인 키 머리글 · `sk-ant-` · 값 있는 WhatsApp 비밀 · 비밀번호 든 DB 주소)이 있으면 멈춘다 |
+| AC-51 | MQ VM(§3 D16): 5671 TLS(1.2 · 1.3)만 열리고 5672 는 닫히며 관리 · epmd · Erlang 분산 포트는 루프백에만 있다. 서버 인증서는 CA 로 `g9-mq` · 영역 이름에 대해 확인되고 틀린 이름 · CA 없음 · TLS 1.1 은 실패한다. `guest` 가 없고, `crm` 은 `aaa.*` 를 읽거나 선언할 수 없으며 `dlx.vector` · `vector.control` · 기본 교환기에 쓸 수 없고, `aaa` 는 `crm.*` 를 읽거나 `/crm` 을 열 수 없다. 다시 실행해도 비밀번호 · 인증서가 그대로이고 내부 IP 가 바뀌면 서버 인증서만 다시 발급된다 |
+| AC-52 | 버킷 다리(FR-6.18): 상태 파일에 전체 번호 · 이메일 · 원문이 없고 그 고객의 이름은 본문에서 가려진다. 승인 · 반려 · 분류 · 상태 요청이 관리 화면과 같은 결과(outbox 한 줄, `apps-script:<계정>`)를 내고, 모르는 계정 · 종류 · 잘못된 번호 · 16 KiB 초과 · 형식 버전 · 모르는 분류 · 동의 철회 · 이미 결정은 `ok:false` 이며, 번호마다 한 번만 답하고, 두 패스가 동시에 돌아도 · 결과 파일 올리기가 실패해도 한 번만 적용한다. `010 - 1234 - 5678` · `(02) 1234-5678` 처럼 구분 기호가 여럿인 번호도 가린다. 200자 넘는 메모는 거절한다. 바뀌지 않은 상태 파일은 (재시작 뒤에도) 다시 올리지 않는다. 메타데이터 토큰은 만료 60초 전까지 재사용된다. 실제 PostgreSQL 16 에서 마이그레이션이 한 번 적용되고 두 번째는 아무것도 하지 않는다 |
+| AC-53 | CRM 화면(FR-6.19): Code.gs 가 쓴 요청을 VM 의 `checkRequest` 가 받아들이고, 다른 계정 · 네 종류 밖 · 모르는 분류는 거절한다. 화면이 보낸 `actor` · `id` 는 무시된다. 390px 화면에서 세 탭이 가로 스크롤 없이 그려지고 콘솔 오류가 없으며, 이름 · 본문의 마크업은 글자로만 보인다. 승인을 누르면 요청이 생기고 "VM 처리 대기" 뒤 결과가 카드에 나온다. 버킷 이름이 틀리면 "아직 안 올림"이 아니라 오류로 보인다 |
 | AC-19 (P3) | 한국어·영어가 아닌 문의는 영어로 번역된 뒤 임베딩되고, 원문·번역문이 CRM 원장에 함께 남으며, X2 청크 머리말에 `lang_src`·`translated` 가 적힌다. 번역 경로의 정확도 기준은 P3 에서 정한다 |
 
 ## 14. 기술 스택
@@ -1895,6 +2031,18 @@ flowchart LR
   AG -->|"X5"| API
   CDB -->|"X4"| CH
 ```
+
+**실제 구성 (v1.11, §3 D16 — 사용자가 키트로 설치).** 위 그림의 CRM VM · MQ VM 을 이렇게 만듭니다. 그림의 임베더 사이드카 · 번역 worker · 용어집 MCP · 채널 어댑터(WhatsApp 외)는 아직 없습니다.
+
+| 자원 | 이름 · 설정 |
+| --- | --- |
+| 프로젝트 · 위치 | `gcloud config` 의 프로젝트(g9auto) · asia-northeast3-a · default VPC |
+| CRM VM | `g9-crm` e2-medium · Debian 12 · 20GB · 외부 IP 없음 · 서비스 계정 `g9-crm-vm` — PostgreSQL 16 + pgvector(localhost) · Node 22 · 관리 화면 127.0.0.1:8765 · `crm cloud-sync` · WhatsApp 웹훅 127.0.0.1:8790 · 수신 worker |
+| MQ VM | `g9-mq` e2-small · Debian 12 · 10GB · 외부 IP 없음 · 서비스 계정 `g9-mq-vm` — RabbitMQ TLS 5671 · vhost `/vector` · `/crm` |
+| AUTO AUCTION ANALYSIS VM | `g9-collector`(이미 있음, 바꾸지 않음) |
+| 버킷 | `gs://g9-crm-data-<프로젝트>` — CRM 화면용 상태 파일 · 요청(경매 데이터 버킷과 분리, 권한은 CRM 서비스 계정 · 승인자 · 프로젝트 소유자만, 소프트 삭제 끔) |
+| 네트워크 | Cloud NAT `g9-nat` · 방화벽 `g9-allow-iap-ssh` · `g9-allow-amqps`(800) · `g9-deny-ingress`(900, 그 밖 전부 차단) (+ 선택 `g9-allow-https` · 고정 IP `g9-crm-ip`) |
+| 화면 | 관리 화면 — IAP SSH 터널로만. CRM 화면 — Apps Script 웹 앱(배포 계정만) |
 
 ### 14.2 CRM-agent — TypeScript 구현 (v1.2 전환 · v1.5 완료)
 
@@ -1954,8 +2102,9 @@ npm workspaces 모노레포. `npm run build`(tsc -b) · `npm test`(vitest).
 | 층 | 요소 | 하는 일 | 근거 | 상태 |
 | --- | --- | --- | --- | --- |
 | 인프라 | Google Cloud Compute Engine(KVM 기반 VM), G9AUTO 프로젝트 | CRM VM · AUTO AUCTION ANALYSIS VM · MQ 전용 VM. 같은 기종(CPU 세대·명령어 집합)으로 고정 | §3 D5 · Q8 · Q11 | 결정 · P0 |
-| 인프라 | VPC 내부망 | 외부 IP 없음. 방화벽은 서비스 계정·네트워크 태그로 허용 | §3 R3 | 결정 · P0 |
-| 보안 | Secret Manager | Claude API 키, MQ 계정·인증서, Meta 앱 토큰 보관 | FR-2.14, §3 R3 | 결정 · P0 |
+| 인프라 | VPC 내부망 | 외부 IP 없음. 방화벽은 서비스 계정·네트워크 태그로 허용 | §3 R3 | 결정 · P0 — v1.11 구현: 두 VM 외부 IP 없음 · Cloud NAT · IAP SSH, MQ 5671 은 서울 default 서브넷 범위 → 태그 `g9-mq`(Q46) |
+| 인프라 | 설치 키트 `g9-crm-kit` (`cloud/bootstrap.sh` · `setup_mq_vm.sh` · `setup_crm_vm.sh`) | Cloud Shell 한 번으로 서비스 계정 · 버킷 · NAT · 방화벽 · CRM VM · MQ VM 을 만들고 설치 | §3 D16 | 구현됨(v1.11) — 실행은 사용자 |
+| 보안 | Secret Manager | Claude API 키, MQ 계정·인증서, Meta 앱 토큰 보관 | FR-2.14, §3 R3 | 결정 · P0 — v1.11 설치는 VM root 전용 파일(`/srv/g9-crm/.creds` · `/srv/g9-mq/creds`, 0600). 옮길지는 Q45 |
 | 보안 | 서명 키 | 인코더가 벡터 매니페스트·골든 세트에 서명하고 CRM 이 공개키로 확인. 방식은 인코더 담당이 정함 | Q2 · §3 D5 | 결정 · P0 |
 | 배포 | 사내 저장소 (버전 고정 버킷 · 컨테이너 레지스트리) | 매니페스트·모델·인코딩 코어 이미지를 덮어쓰기 없이 보관 | §3 R2 M2 | 결정 · P0 |
 | 임베딩 | Snowflake arctic-embed-l-v2.0 (공식 int8 ONNX, 약 570MB) | 문장 → 1,024차원 → 앞 256차원(MRL) → L2 = T 블록 | 규격 `text_block` | 규격 |
@@ -1970,7 +2119,10 @@ npm workspaces 모노레포. `npm run build`(tsc -b) · `npm test`(vitest).
 | LLM | Claude API (`claude-opus-5-5`, 회사 현재 계정) | 문의 파싱(직접 호출), 문자열 번역(번역 worker) | Q3 · Q12 · §3 D5 | 파싱 구현됨(Python · TypeScript), 번역 잠재 |
 | LLM | MCP — 번역 worker 의 로컬 MCP 클라이언트 + 용어집 MCP 서버 | 코드북 별칭 사전·모델명을 도구로 붙여 차종 이름을 일관되게 번역. 요청·응답은 RabbitMQ | §3 D5 · §8.8 · Q20.1 | 잠재 — 계획만 |
 | 채널 | MCP·MQ 로 연결 가능한 모든 통신 객체(어댑터 등록, FR-1.5). 현재 확정: WhatsApp Business Platform · Meta Business Suite(Messenger · Instagram 메시지 API) · HTML 웹 폼. 이메일은 지금 선택하지 않음 | X1 수신(웹훅, 서명 검증), X4 발송(채널 정책 FR-6.10) | §3 D5 · D6 | 결정 · P1 |
-| 운영 | 관리 화면 | 가산 비율 설정·변경 이력 | FR-6.8 | 구현됨(Python · TypeScript) |
+| 운영 | 관리 화면 | 가산 비율 설정·변경 이력 | FR-6.8 | 구현됨(Python · TypeScript) — v1.11: CRM VM 127.0.0.1:8765, IAP SSH 터널로만 |
+| 운영 | CRM 전용 GCS 버킷 + `crm cloud-sync` | VM ↔ CRM 화면 사이 상태 파일 · 요청 파일(가린 사본만) | FR-6.18 · §3 D16 | 구현됨(v1.11) |
+| 운영 | Apps Script 웹 앱 (CRM 화면) | 휴대폰 · PC 에서 발송 승인 · 메시지 로그 · 요약. 배포 계정만 | FR-6.19 · §3 D16 | 구현됨(v1.11) — 배포는 사용자 |
+| 전송 | RabbitMQ 브로커 VM `g9-mq` | TLS 5671 · vhost `/vector` · `/crm` · 최소 권한 계정 `crm` · `aaa` · 공용 토폴로지 | §3 R3 · Q8 · §3 D16 | 구현됨(v1.11) — CRM · 인코더 AMQP 클라이언트는 아직 |
 | 운영 | Cloud Monitoring | §9 관측 지표 대시보드·경보 | §3 D5 | 결정 · P4 |
 | 언어 | TypeScript · Node 22 (전체 전환) | CRM 운영 코드를 인코더와 같은 언어로 | §3 R7 · Q19 | 결정 · 진행 중(§14.6) |
 | 검색·저장 | PostGraphile — X5 읽기 전용 | CRM 의 lot·노드 조회. 쓰기 없음 | §3 R6 · Q18 | 결정 · P1 |

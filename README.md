@@ -353,6 +353,22 @@ npm run trial-page     # 시험 웹 페이지 packages/agent/dist/crm-trial.html
 
 골든 파일(`packages/agent/test/golden/`)은 결정적 모듈(개인정보 제거·파서·제시 가격·금액 형식·제약·`str.title()`·메시지)의 기대 출력입니다. 의도한 변경은 그 폴더의 README 에 적습니다.
 
+## 클라우드 설치 (PRD §3 D16)
+
+GCP 에 CRM VM(`g9-crm`) · MQ VM(`g9-mq`)을 만들고, 휴대폰 · PC 용 CRM 화면(Apps Script 웹 앱)을 붙입니다. 설치는 사용자가 Cloud Shell 에서 키트로 합니다. 자세한 절차 · 비용 · 보안 · 지우기는 [cloud/README.md](cloud/README.md) 에 있습니다.
+
+```bash
+bash cloud/make_kit.sh                                  # 개발 환경: g9-crm-kit-v0.4.0.tgz 만들기
+# Cloud Shell (키트 업로드 뒤):
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.4.0.tgz && bash g9-crm-kit/cloud/bootstrap.sh
+# → 끝 줄 "v0.4.0 crm-ok mq-ok" · 버킷 이름 · 관리 화면 터널 명령 · 빠진 자격 증명
+```
+
+- **만드는 것:** 전용 서비스 계정 2개 · CRM 전용 버킷 `g9-crm-data-<프로젝트>`(권한은 CRM 서비스 계정 · 승인자 · 프로젝트 소유자만, 소프트 삭제 끔) · Cloud NAT · 방화벽(IAP SSH · 서브넷 안 AMQPS 허용 800, 그 밖 전부 차단 900) · VM 2대(외부 IP 없음). MQ 는 RabbitMQ TLS 5671 · vhost `/vector` · `/crm`, CRM 은 PostgreSQL 16 + pgvector · Node 22 · systemd 서비스(`g9-crm-admin` · `g9-crm-sync` · `g9-crm-wa-webhook` · `g9-crm-wa-worker`).
+- **CRM 화면:** `cloud/apps_script/` 의 `Code.gs` · `Index.html` · `appsscript.json` 을 script.google.com 에 붙여넣고 `BUCKET` 을 바꾼 뒤 웹 앱(실행 사용자 나 · 액세스 나만)으로 배포 → `…/exec` 주소. 발송 승인 · 메시지 로그 · 요약 탭.
+- **버킷 다리:** `crm cloud-sync` 가 30초마다 화면의 요청(`requests/<id>.json`)을 관리 화면과 같은 경로로 처리하고(번호를 DB 에 먼저 잡아 한 번만 적용) 상태 파일(`state/summary.json` · `messages.json` · `approvals.json`, 가린 사본만)을 올립니다. 발송은 꺼진 채(`WA_SEND_ENABLED=false`)입니다.
+- **VM 명령:** `sudo g9crm status | log | cred set anthropic | cred set wa | sync | version`, `sudo g9mq status`. 관리 화면은 VM 안 127.0.0.1:8765 — gcloud 가 깔린 PC 에서 `gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 8765:127.0.0.1:8765` 뒤 `http://localhost:8765`(Cloud Shell 웹 미리보기로는 열리지 않음).
+
 ## CLI
 
 ```bash
@@ -369,6 +385,8 @@ node packages/agent/dist/cli.js --pglite ./crm-db messages export-for-labeling -
 node packages/agent/dist/cli.js --pglite ./crm-db messages import-labels --file ./private/labels.jsonl --source claude-session
 node packages/agent/dist/cli.js --pglite ./crm-db messages train --apply
 node packages/agent/dist/cli.js eval-search --data ./aaa-norm --set ./private/eval-set.jsonl  # 검색 품질 보고 (DB 없음)
+node packages/agent/dist/cli.js cloud-sync --bucket g9-crm-data-g9auto [--interval 30] [--once]   # 버킷 다리 (CRM VM, CRM_BUCKET · CRM_CLOUD_APPROVERS)
+node packages/agent/dist/cli.js version                                          # 키트 버전 (cloud/VERSION 과 같음)
 ```
 
 METHOD 1~4 의 CLI 명령은 X5·RabbitMQ·임베더 사이드카에 실제로 연결할 수 있게 된 뒤 붙입니다. 그 전에는 `CRMAgent` 를 코드에서 씁니다:
