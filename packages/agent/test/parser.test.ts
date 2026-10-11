@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { AccidentPolicy, Inquiry } from "@crm/contracts";
 import { GENERATION_TABLE } from "../src/parser/generation-table.js";
 import { encodeConditions } from "../src/v6/requirements.js";
+import { queryText } from "../src/v6/targeting.js";
 import { BODY_ALIASES, FUEL_ALIASES, LOT_FAMILIES, LOT_MAKE_ALIASES, MAKE_ALIASES, MODEL_ALIASES, MODEL_TREE, TRANS_ALIASES } from "../src/parser/aliases.js";
 import {
   AccountPinError,
@@ -56,6 +57,28 @@ describe("Claude parser", () => {
     expect(sent).not.toContain("John Smith");
     expect(sent).toContain("[PHONE]");
     expect(q.text).toBe(text);
+  });
+
+  it("never sends a stock number (VIS) a customer quotes back (Q34)", async () => {
+    const client = fakeClient({ stop_reason: "end_turn", parsed_output: extraction });
+    const text = "재고번호 PA123456 쏘렌토 가격? also stock no. pb654321 and R5123456";
+    const q = await new ClaudeInquiryParser({ client, logger: quiet }).parse(text, "C1");
+    const sent = JSON.stringify(client.calls[0]!);
+    for (const vis of ["PA123456", "pb654321", "PB654321", "R5123456"]) expect(sent, vis).not.toContain(vis);
+    expect(sent).toContain("[STOCK]");
+    expect(q.text).toBe(text);
+  });
+
+  it("never sends it in lower case or split by a space or hyphen either (the forms normalizeVis takes)", async () => {
+    for (const text of ["tu123456 still available? price?", "재고번호 TU-123456 아직 있나요", "stock no TU 123456 price?", "TU-123456 쏘렌토 가격?"]) {
+      const client = fakeClient({ stop_reason: "end_turn", parsed_output: extraction });
+      await new ClaudeInquiryParser({ client, logger: quiet }).parse(text, "C1");
+      const sent = JSON.stringify(client.calls[0]!);
+      expect(sent, text).not.toMatch(/tu[\s-]?123456/iu);
+      expect(sent, text).toContain("[STOCK]");
+      const inquiry = Inquiry.parse({ inquiry_id: "Q", customer_id: "C1", created_at: "2026-10-11T09:00:00Z", text });
+      expect(queryText(inquiry), text).not.toMatch(/tu[\s-]?123456/iu); // the embedded query text T of the X2 chunk
+    }
   });
 
   it("raises on refusal and the facade falls back to rules", async () => {
@@ -195,6 +218,10 @@ describe("rule parser number tables (PRD §3 D8)", () => {
     expect(parse("Kia Sorento 2019 diesel 2000만원")).toMatchObject({ year_min: 2019, year_max: 2019, budget_max: 20_000_000 });
     expect(parse("쏘렌토 2000만원")).toMatchObject({ year_min: null, year_max: null, budget_max: 20_000_000 });
     expect(parse("budget 2019만원 sorento 2018년식 이상")).toMatchObject({ year_min: 2018, year_max: null, budget_max: 20_190_000 });
+    // a panel count's 이하 / 까지 is the count's, never the year's
+    expect(parse("그랜저 2019년식, 도장 2판 이하")).toMatchObject({ year_min: 2019, year_max: 2019 });
+    expect(parse("외판 교환 2판까지 OK, 2021년식")).toMatchObject({ year_min: 2021, year_max: 2021 });
+    expect(parse("2018년식 이하, 외판 1판 도장")).toMatchObject({ year_min: null, year_max: 2018 });
     expect(parse("$2,000 budget, 2020 model")).toMatchObject({ year_min: 2020, year_max: 2020, budget_max: 2000, currency: "USD" });
   });
 
@@ -951,13 +978,13 @@ describe("rule parser conditions (R3: colour, options, seats, accident)", () => 
     expect(acc("도장 2판 이하")).toEqual({ policy: "paint_max", n: 2, term: "도장 2판" });
     expect(acc("1판 도색 쏘렌토")).toMatchObject({ policy: "paint_max", n: 1 });
     expect(acc("max 2 painted panels")).toMatchObject({ policy: "paint_max", n: 2 });
-    expect(acc("외판 2판 이하")).toEqual({ policy: "paint_max", n: 2, term: "외판 2판" }); // no key of its own: 판정 n판, the phrase for the approver
+    expect(acc("외판 2판 이하")).toEqual({ policy: "paint_max", n: 2, term: "외판 2판" }); // 외판 n판 = 외판 n판 도장 (Q32)
     expect(acc("무사고 외판 1판")).toEqual({ policy: "paint_max", n: 1, strict: true, term: "무사고 외판 1판" }); // the trade phrase 무사고 도장 n판
-    expect(acc("완전무사고 그랜저")).toEqual({ policy: "paint_max", n: 0, term: "완전무사고" });
+    expect(acc("완전무사고 그랜저")).toEqual({ policy: "no_judgment", term: "완전무사고" }); // 무사고 with no paint either: 판정 값 전무
     expect(acc("original paint only")).toMatchObject({ policy: "paint_max", n: 0 });
     expect(acc("단순교환 OK")).toMatchObject({ policy: "frame_clean" });
     expect(acc("골격 무사고")).toMatchObject({ policy: "frame_clean" });
-    expect(acc("외판 교환 1판까지")).toMatchObject({ policy: "paint_max", n: 1 });
+    expect(acc("외판 교환 1판까지")).toBeUndefined(); // no key counts exchanges (Q32): the approver sees it as not checked
     expect(acc("사고 무관")).toMatchObject({ policy: "any" });
     expect(acc("외판 3판매 차량 구합니다")).toBeUndefined(); // 판매 is a sale
   });
@@ -994,7 +1021,8 @@ describe("rule parser: the user's 외판·골격 판정 keys (G2, AAA_SEARCH_CON
 
   it("reads 무사고, 완무 / 도장 이력 없음, 도장 n판 이하 / 이내 / 미만, 무사고 도장 n판 and the frame keys", () => {
     expect(acc("무사고 차량만")).toMatchObject({ policy: "no_judgment" });
-    for (const t of ["완무", "완전무사고", "무도장", "도장 이력 없음", "도장 없는 차"]) expect(acc(t), t).toMatchObject({ policy: "paint_max", n: 0 });
+    for (const t of ["완무", "완전무사고"]) expect(acc(t), t).toEqual({ policy: "no_judgment", term: t });
+    for (const t of ["무도장", "도장 이력 없음", "도장 없는 차", "no paintwork"]) expect(acc(t), t).toMatchObject({ policy: "paint_max", n: 0 }); // 외판 0판 도장
     expect(acc("도장 2판 이하")).toEqual({ policy: "paint_max", n: 2, term: "도장 2판" });
     expect(acc("도장 2판 이내")).toEqual({ policy: "paint_max", n: 2, term: "도장 2판" });
     expect(acc("도장 2판 미만")).toEqual({ policy: "paint_max", n: 2, op: "lt", term: "도장 2판 미만" }); // = 1판 이하
@@ -1021,14 +1049,43 @@ describe("rule parser: the user's 외판·골격 판정 keys (G2, AAA_SEARCH_CON
       filters: { accident: { policy: "paint_max", n: 2, frame_clean: true } },
       buyer_preferences: ["법정 무사고(단순수리 포함)"],
     });
-    // 0판 already rules out every frame 판정: no flag; 단순교환 OK stays the allowance
-    expect(acc("골격 무사고 완무")).toEqual({ policy: "paint_max", n: 0, term: "완무" });
-    expect(acc("단순교환 OK, 도장 2판")).toMatchObject({ policy: "frame_clean" });
+    // 외판 0판 도장 does not rule out a 골격 사고 (Q32): the flag stays; 완무 (판정 값 전무) needs none
+    expect(acc("골격 무사고 무도장")).toEqual({ policy: "paint_max", n: 0, frame_clean: true, term: "골격 무사고 무도장" });
+    expect(acc("골격 무사고 완무")).toEqual({ policy: "no_judgment", term: "완무" });
+    // 단순교환 OK is 차대·골격 사고 없음 (Q31) and fits a 외판 n판 도장 count (Q32): the allowance keeps the count, never strict
+    expect(acc("단순교환 OK, 도장 2판")).toEqual({ policy: "paint_max", n: 2, frame_clean: true, term: "단순교환 ok 도장 2판" });
+    expect(acc("외판 1판 도장 이하 단순교환 가능")).toEqual({ policy: "paint_max", n: 1, frame_clean: true, term: "단순교환 가능 외판 1판 도장" });
+    expect(acc("단순교환 OK, 무사고 도장 1판")).toEqual({ policy: "paint_max", n: 1, frame_clean: true, term: "단순교환 ok 도장 1판" });
+    expect(encodeConditions({ accident: acc("외판 1판 도장 이하 단순교환 가능")! }).filters.accident).toMatchObject({ policy: "paint_max", n: 1, frame_clean: true });
+    expect(acc("사고 무관, 도장 1판")).toMatchObject({ policy: "any" }); // 사고 무관 still wins over a count
+    // the negations of the Q31 frame repairs are 차대·골격 사고 없음 like "골격 사고 없는"; their positive forms ask for it
+    for (const t of ["골격 판금 없는 차", "골격 수리 없는 차", "프레임 용접 없는", "차대 교환 없음", "frame damage free", "no structural repairs"])
+      expect(acc(t), t).toMatchObject({ policy: "frame_clean" });
+    expect(acc("골격 교환 있는 차")).toMatchObject({ policy: "frame_accident" });
+    expect(acc("외판 2판 골격 판금 없는 차")).toEqual({ policy: "paint_max", n: 2, frame_clean: true, term: "골격 판금 없는 외판 2판" });
+    expect(acc("frame damage free, no more than 1 painted panel")).toMatchObject({ policy: "paint_max", n: 1, frame_clean: true });
+    // 도장·판금 없는 = 외판 0판 도장 (the count is 도장 and 판금); 교환 / 판금 없는 alone is no key (uncheckedTerms)
+    for (const t of ["도장·판금 없는 차", "판금 도장 없는 차"]) expect(acc(t), t).toMatchObject({ policy: "paint_max", n: 0 });
+    expect(acc("판금 없는 차")).toBeUndefined();
+    expect(acc("도장 1판 이하 교환 없는 차")).toEqual({ policy: "paint_max", n: 1, term: "도장 1판" });
   });
 
-  it("maps the phrases without a key of their own and keeps the allowance rule", () => {
-    expect(acc("외판 2판")).toEqual({ policy: "paint_max", n: 2, term: "외판 2판" });
-    expect(acc("외판 교환 1판")).toEqual({ policy: "paint_max", n: 1, term: "외판 교환 1판" });
+  it("reads 외판 n판 (도장) as the outer paint count, an exchange count as no key, and keeps the allowance rule", () => {
+    // Q32: 외판 n판 도장 = outer positions with 도장 or 판금·용접, one exact key however it is worded
+    for (const t of ["외판 2판", "외판 2판 도장", "도장 외판 2판", "외판 도장 2판", "2판 도장", "판금 2판", "up to 2 outer panels", "2 painted panels", "2 крашеных элемента"])
+      expect(acc(t), t).toMatchObject({ policy: "paint_max", n: 2 });
+    expect(acc("외판 2판 도장 미만")).toMatchObject({ policy: "paint_max", n: 2, op: "lt" });
+    expect(acc("무사고 외판 2판 도장")).toMatchObject({ policy: "paint_max", n: 2, strict: true });
+    // 외판 교환 n판: no key counts exchanges; the span is never read as 외판 n판, and other phrases still are
+    for (const t of ["외판 교환 1판", "교환 2판까지 OK", "2판 교환", "2 panels replaced", "교환 외판 2판", "쏘렌토 교환 외판 2판", "max 2 replaced panels"])
+      expect(acc(t), t).toBeUndefined();
+    expect(acc("무사고, 외판 교환 1판")).toEqual({ policy: "no_judgment", term: "무사고" });
+    expect(acc("외판 교환 2판, 도장 1판")).toEqual({ policy: "paint_max", n: 1, term: "도장 1판" });
+    // a paint count followed by an exchange count: each keeps its own number
+    expect(acc("도장 2판 교환 1판")).toEqual({ policy: "paint_max", n: 2, term: "도장 2판" });
+    expect(acc("판금 2판 교환 1판 이하")).toEqual({ policy: "paint_max", n: 2, term: "판금 2판" });
+    expect(acc("외판 도장 2판 교환 1판")).toMatchObject({ policy: "paint_max", n: 2 });
+    expect(acc("도장 12판 교환 1판")).toMatchObject({ policy: "paint_max", n: 12 });
     expect(acc("단순교환 OK")).toMatchObject({ policy: "frame_clean" });
     expect(acc("사고 무관")).toMatchObject({ policy: "any" });
     expect(acc("사고차도 괜찮아요, 무사고면 더 좋고")).toMatchObject({ policy: "any" }); // an allowance wins
@@ -1039,9 +1096,13 @@ describe("rule parser: the user's 외판·골격 판정 keys (G2, AAA_SEARCH_CON
   it("reads stored legacy policies as their key", () => {
     const legacy = (accident: object) => Inquiry.parse({ inquiry_id: "Q", customer_id: "C", created_at: "2026-10-09T10:00:00Z", accident }).accident;
     expect(legacy({ policy: "no_accident", term: "무사고" })).toEqual({ policy: "no_judgment", term: "무사고" });
-    expect(legacy({ policy: "no_paint", term: "완전무사고" })).toEqual({ policy: "paint_max", n: 0, term: "완전무사고" });
+    // v1.8 no_paint (완전무사고 / 무도장) ruled out exchanges too: 무사고 (판정 값 전무), not 외판 0판 도장, which lets one pass
+    expect(legacy({ policy: "no_paint", term: "완전무사고" })).toEqual({ policy: "no_judgment", term: "완전무사고" });
+    expect(legacy({ policy: "no_paint", term: "무도장", flood_free: true })).toEqual({ policy: "no_judgment", term: "무도장", flood_free: true });
+    expect(AccidentPolicy.parse("no_paint")).toBe("no_judgment");
     expect(legacy({ policy: "panels_max", n: 2, term: "외판 2판" })).toEqual({ policy: "paint_max", n: 2, term: "외판 2판" });
-    expect(legacy({ policy: "exchange_max", n: 1, term: "외판 교환 1판" })).toEqual({ policy: "paint_max", n: 1, term: "외판 교환 1판" });
+    expect(legacy({ policy: "exchange_max", n: 1, term: "외판 교환 1판" })).toEqual({ policy: "any", term: "외판 교환 1판" }); // no key (Q32)
+    expect(AccidentPolicy.parse("exchange_max")).toBe("any");
     expect(legacy({ policy: "legal_no_accident", term: "단순교환 OK" })).toEqual({ policy: "frame_clean", term: "단순교환 OK" });
     expect(AccidentPolicy.parse("no_accident")).toBe("no_judgment");
     expect(() => AccidentPolicy.parse("frame")).toThrow();

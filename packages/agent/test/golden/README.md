@@ -7,7 +7,7 @@ the expected behaviour and are edited here, with each intended change listed bel
 | File | Cases | Content |
 | --- | --- | --- |
 | `redaction.json` | 25 | PII redaction (`redactPii`) |
-| `parser.json` | 33 | Rule-based inquiry parser (25 exported cases + 8 added for R3) |
+| `parser.json` | 35 | Rule-based inquiry parser (25 exported cases + 8 added for R3 + 2 added for Q32) |
 | `offer_price.json` | 14 | Applied and offer price per lot state |
 | `money.json` | 11 | Money / distance formatting (half-even) |
 | `constraints.json` | 17 | Inquiry × lot constraint decisions |
@@ -31,5 +31,10 @@ the expected behaviour and are edited here, with each intended change listed bel
 | 2026-10-11 | `parser.json` | `Tucson 2020 accident free, simple replacement ok …` | `accident.policy` legal_no_accident → frame_clean | 단순교환 OK / 법정 무사고 = 차대·골격 사고 없음 |
 | 2026-10-11 | `parser.json` | `쏘렌토 MQ4 오로라블랙펄 …`, `그랜저 IG 흰색 말고 …` | `generations` added: MQ4 (4 collector 세대 strings, 2020-) and IG (4 strings, 2016-2022) | 차종·세대 scope (G2): a generation code next to its family names every phase and fuel variant of that generation. The 25 exported cases are unchanged (no generation, hierarchy key or accident word in them) |
 | 2026-10-11 | `message.json` | all 4 | bodies grouped 차종·세대 > 하위군 (■ node header, ▸ 하위군 line when a node has more than one among the picks), each car with the 9 vehicle details and the offer price, one numbering in display order; the auction house, lot number and date are gone; vehicles V1, V3, V4 gain the 9-detail fields and a stored group (V4 with an unknown 세대, V3 recomputed), new V5 (a second 하위군 of V1's node) in the ko and en picks | Grouped customer output (G3, PRD §3 D14): no auction house / lot / date in customer text, the user's 정의 1 hierarchy |
+| 2026-10-11 | `parser.json` | `K5 완전무사고 화이트펄, 스마트키 필수 …` | `accident` {policy paint_max, n 0} → {policy no_judgment} (term "완전무사고") | 도장 이력 없음 is now 외판 0판 도장 and lets an exchange pass (PRD §3 D15, Q32); 완전무사고 (무사고 with no paint either) keeps the 판정 값 전무 predicate it had |
+| 2026-10-11 | `parser.json` | `스타렉스 12인승 이상 외판 2판 이하 …` | none (paint_max n 2, term "외판 2판") | Same output, new meaning: 외판 n판 = 외판 n판 도장, the outer positions with 도장 or 판금·용접 (Q32), an exact key - no longer the ambiguous 판정 n판 |
+| 2026-10-11 | `parser.json` | new case 34: `아반떼 CN7 2021년식, 외판 1판 도장 이하, 외판 교환 2판까지 OK` | added: paint_max n 1 (term "외판 1판 도장"), year 2021 | Q32: "외판 n판 도장" is the paint count; "외판 교환 n판" is no key (blanked, the approver sees "not checked: 외판 교환 2판"); a panel count's 이하 / 까지 is never read as the year's (before: year_max 2021 only) |
+| 2026-10-11 | `parser.json` | new case 35: `Grandeur 2019, max 2 outer panels painted, no frame damage …` | added: paint_max n 2 with frame_clean | Q31 / Q32: the English paint count next to a frame-clean phrase keeps both keys (외판 2판 도장 이하 · 차대·골격 사고 없음 = 법정 무사고) |
+| 2026-10-11 | `parser.json` | none (all 35 unchanged) | — | Review fixes of the same round, covered by `parser.test.ts` / `methods.test.ts` instead: "도장 2판 교환 1판" keeps each number, "교환 외판 n판" is an exchange count, 단순교환 OK + 외판 n판 도장 keeps both keys, "골격 판금 · 수리 · 용접 없는" is frame_clean, a stored v1.8 `no_paint` (the 완전무사고 of the row above dated 2026-10-11) now reads as no_judgment, not paint_max 0 |
 
 `parser.json` and `message.json` were re-serialised by TypeScript, so whole-number floats such as `25000000.0` now read `25000000`; the values are unchanged.

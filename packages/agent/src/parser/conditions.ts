@@ -267,6 +267,8 @@ const TOLERANT = String.raw`(?:포함|까지|가능|ok|오케이|괜찮|허용|�
 /** An allowance after a phrase, a 차량 / particle between them allowed ("단순교환 차량도 괜찮아요"). */
 const ALLOWED = String.raw`(?:\s*(?:차량?)?\s*(?:도|은|는|이|가)?\s*${TOLERANT})?`;
 const FRAME = String.raw`(?:골격|프레임|차대)`;
+/** What a 골격 사고 is made of (Q31: 2랭크 교환, A·B·C 판금·용접 · 교환) or a word for it: "골격 판금 없는" = 차대·골격 사고 없음. */
+const FRAME_REPAIR = String.raw`(?:손상|사고|수리|판금|용접|교환)`;
 /**
  * A frame-damage phrase the buyer rules out: "골격 사고 있는 차 제외 / 말고 / 안됩니다", "no frame-damaged cars" -
  * the opposite of 차대·골격 사고 있음, so it reads as 차대·골격 사고 없음 (frame_clean).
@@ -285,11 +287,24 @@ interface AccidentRule {
   n?: number;
   /** The phrase allows something (the most permissive allowance wins over strict phrases). */
   permissive?: (m: RegExpExecArray) => boolean;
-  /**
-   * How a counted phrase was worded: `outer` "외판 n판" (no verb) and `exchange` "외판 교환 n판" are no keys of
-   * their own - both read as 판정 n판 (paint_max n), the phrase stays in the term for the approver.
-   */
-  wording?: "outer" | "exchange";
+}
+
+/**
+ * "외판 교환 n판", "교환 외판 2판", "교환 2판까지", "2 panels replaced": an exchange count is no accident key - 외판 n판
+ * 도장 counts 도장 and 판금·용접 only (PRD §3 D15, Q32) and no key counts exchanges. The span is blanked so it is never
+ * read as 외판 n판; the CRM cannot check it, so the approver sees it (v6/targeting.ts uncheckedTerms). "n판 교환" right
+ * after a paint word is the paint count followed by an exchange word ("도장 2판 교환 1판" = 도장 2판 + 교환 1판).
+ */
+export const EXCHANGE_COUNT_RE = new RegExp(
+  String.raw`(?:외판\s*)?(?:단순\s*)?교환\s*(\d{1,2})\s*${PAN}${ALLOWED}|(?<!무\s*)(?:단순\s*)?교환(?:된|한)?\s*외판\s*(\d{1,2})\s*${PAN}${ALLOWED}|` +
+    String.raw`(?<!\d|(?:도장|도색|판금)\s*(?:외판\s*)?)(\d{1,2})\s*${PAN}\s*(?:단순\s*)?교환${ALLOWED}|` +
+    String.raw`(?<![a-z])${COUNT}\s+(?:(?:outer\s+)?panels?\s+(?:replaced|exchanged)|(?:replaced|exchanged)\s+(?:outer\s+)?panels?)(?![a-z])`,
+  "gu",
+);
+/** The approver's label of an EXCHANGE_COUNT_RE match ("외판 교환 2판"). */
+export function exchangeCountLabel(m: RegExpExecArray): string {
+  const raw = m.slice(1).find((x) => x !== undefined) ?? "";
+  return `외판 교환 ${EN_COUNT[raw] ?? Number(raw)}판`;
 }
 
 /**
@@ -308,21 +323,16 @@ const ACCIDENT_RULES: readonly AccidentRule[] = [
     permissive: () => true,
   },
   {
-    policy: "paint_max",
-    wording: "exchange",
-    re: new RegExp(
-      String.raw`(?:외판\s*)?(?:단순\s*)?교환\s*(\d{1,2})\s*${PAN}${ALLOWED}|(\d{1,2})\s*${PAN}\s*(?:단순\s*)?교환${ALLOWED}|` +
-        String.raw`(?<![a-z])${COUNT}\s+(?:outer\s+)?panels?\s+(?:replaced|exchanged)(?![a-z])`,
-      "gu",
-    ),
-    permissive: (m) => new RegExp(TOLERANT, "u").test(m[0]),
+    // 완전무사고 = 무사고 with no paint either: 판정 값 전무 (its own rule, so 무사고 inside it is not read again)
+    policy: "no_judgment",
+    re: /완전\s*무사고|완무(?![가-힣])/gu,
   },
   {
-    // 완전무사고 / 도장 이력 없음 = 판정 0판 (the 무사고 predicate, returned "0판")
+    // 도장 이력 없음 = 외판 0판 도장 (Q32: an exchange alone passes it); "도장·판금 없는" too - the count is 도장 and 판금
     policy: "paint_max",
     n: 0,
     re: new RegExp(
-      String.raw`완전\s*무사고|완무(?![가-힣])|무\s*(?:도장|도색)|(?:도장|도색)\s*(?:이력\s*)?(?:없는|없음|없고|無|x(?![a-z]))|원래\s*색(?:상)?\s*그대로|` +
+      String.raw`무\s*(?:도장|도색)|(?:판금\s*[·/,]?\s*)?(?:도장|도색)(?:\s*[·/,]?\s*판금)?\s*(?:이력\s*)?(?:없는|없음|없고|無|x(?![a-z]))|원래\s*색(?:상)?\s*그대로|` +
         String.raw`(?<![a-z])(?:no\s+(?:paint(?:work)?|repaint(?:s|ing)?)|original\s+paint|factory\s+paint|never\s+(?:been\s+)?(?:re)?painted)(?![a-z])|` +
         String.raw`родн(?:ая|ой|ую)\s+краск\p{L}*|не\s+крашен\p{L}*|без\s+(?:окрас|покрас)\p{L}*`,
       "gu",
@@ -339,8 +349,8 @@ const ACCIDENT_RULES: readonly AccidentRule[] = [
     ),
   },
   {
+    // 외판 n판 = 외판 n판 도장 (Q32)
     policy: "paint_max",
-    wording: "outer",
     re: new RegExp(
       String.raw`외판\s*(\d{1,2})\s*${PAN}|(?<![a-z])(?:max(?:imum)?|up\s+to|no\s+more\s+than|at\s+most)\s+${COUNT}\s+(?:outer\s+)?panels?(?![a-z])`,
       "gu",
@@ -350,8 +360,8 @@ const ACCIDENT_RULES: readonly AccidentRule[] = [
     // 차대·골격 사고 없음 (also 단순교환 OK and 법정 무사고, which allow no frame 판정 either)
     policy: "frame_clean",
     re: new RegExp(
-      String.raw`단순\s*교환${ALLOWED}|${FRAME}\s*무사고|법정\s*무사고|${FRAME}\s*(?:손상|사고)?\s*(?:이력\s*)?(?:없는|없음|없고|정상)|` +
-        String.raw`(?<![a-z])(?:(?:no|without)\s+(?:frame|structural|chassis)\s+damage|frame\s+(?:ok|okay|clean|intact)|(?:simple|panel)\s+replace(?:ment|d)?\s+(?:ok|okay|fine))(?![a-z])|` +
+      String.raw`단순\s*교환${ALLOWED}|${FRAME}\s*무사고|법정\s*무사고|${FRAME}\s*${FRAME_REPAIR}?\s*(?:이력\s*)?(?:없는|없음|없고|정상)|` +
+        String.raw`(?<![a-z])(?:(?:no|without)\s+(?:frame|structural|chassis)\s+(?:damage|repairs?|accidents?)|(?:frame|structural|chassis)[\s-]+damage[\s-]*free|frame\s+(?:ok|okay|clean|intact)|(?:simple|panel)\s+replace(?:ment|d)?\s+(?:ok|okay|fine))(?![a-z])|` +
         String.raw`силовые\s+(?:элементы\s+)?не\s+(?:тронуты|повреждены)|без\s+(?:повреждени\p{L}*|ремонта)\s+(?:рамы|силовых)`,
       "gu",
     ),
@@ -362,7 +372,7 @@ const ACCIDENT_RULES: readonly AccidentRule[] = [
     // "골격 사고 있는 차 제외" rules them out - readAccident reads that as frame_clean)
     policy: "frame_accident",
     re: new RegExp(
-      String.raw`${FRAME}\s*(?:손상|사고|수리|판금|용접)\s*(?:이력\s*)?(?:있는|있음|있고|有)|사고\s*차(?:량)?\s*\(\s*${FRAME}\s*\)|` +
+      String.raw`${FRAME}\s*${FRAME_REPAIR}\s*(?:이력\s*)?(?:있는|있음|있고|有)|사고\s*차(?:량)?\s*\(\s*${FRAME}\s*\)|` +
         String.raw`(?<![a-z])(?:frame[\s-]*damaged|with\s+(?:frame|structural)\s+damage)(?![a-z])`,
       "gu",
     ),
@@ -400,21 +410,22 @@ interface Phrase {
   op?: "lt";
   term: string;
   permissive: boolean;
-  wording?: "outer" | "exchange";
 }
 
 /**
  * The accident key (AAA_SEARCH_CONTRACT §4.4 and the decision rule of encoding-design §6.4): an explicit allowance -
- * "사고 무관", "단순교환 OK", or a waived strict phrase ("무사고 아니어도 됨") - wins, the most permissive one;
+ * "사고 무관", "단순교환 OK", or a waived strict phrase ("무사고 아니어도 됨") - wins, the most permissive one (단순교환 OK
+ * = 차대·골격 사고 없음 keeps a 외판 n판 도장 count next to it: paint_max n with `frame_clean`, never `strict`);
  * otherwise the strictest phrase wins, except that 무사고 next to a panel count is the trade phrase "무사고 도장 n판"
- * (paint_max n, `strict`: no exchange and no frame 교환·판금 either), and a panel count next to 차대·골격 사고 없음
- * ("골격 무사고 도장 2판") keeps both (paint_max n with `frame_clean`). A frame-damage phrase the buyer rules out
+ * (paint_max n, `strict`: no exchange and no 골격 사고 either), and a panel count next to 차대·골격 사고 없음
+ * ("골격 무사고 도장 2판") keeps both (paint_max n with `frame_clean`). Counts are 외판 n판 도장 (Q32); an exchange
+ * count ("외판 교환 n판") is no key (EXCHANGE_COUNT_RE). A frame-damage phrase the buyer rules out
  * ("골격 사고 있는 차 제외", "no frame-damaged cars") is 차대·골격 사고 없음. "n판 미만" reads n - 1 (`op` lt; "0판
  * 미만" is no filter). Flood words add `flood_free`.
  */
 export function readAccident(low: string): { accident?: AccidentWish } {
   const phrases: Phrase[] = [];
-  let rest = low;
+  let rest = blank(low, EXCHANGE_COUNT_RE);
   for (const rule of ACCIDENT_RULES) {
     for (const m of rest.matchAll(rule.re)) {
       const start = m.index;
@@ -441,7 +452,6 @@ export function readAccident(low: string): { accident?: AccidentWish } {
           ...(lt ? { op: "lt" as const } : {}),
           term,
           permissive: rule.permissive?.(m as RegExpExecArray) ?? false,
-          ...(rule.wording ? { wording: rule.wording } : {}),
         });
     }
     rest = blank(rest, rule.re);
@@ -451,21 +461,31 @@ export function readAccident(low: string): { accident?: AccidentWish } {
   // a smaller effective count is stricter: "2판 미만" (≤ 1) before "2판 이하"
   const rank = (p: Phrase): number => STRICTNESS[p.policy] * 100 + (p.n ?? 0) * 2 - (p.op === "lt" ? 2 : 0);
   const allowances = phrases.filter((p) => p.permissive);
+  const strictest = (ps: readonly Phrase[]): Phrase => ps.reduce((a, b) => (rank(b) < rank(a) ? b : a));
+  // a panel count next to 차대·골격 사고 없음 ("골격 무사고 도장 2판", "골격 무사고 무도장"): both keys, the count with
+  // frame_clean - 외판 0판 도장 does not rule out a 골격 사고 either (Q32)
+  const withFrameClean = <P extends Phrase>(paint: P, frame: Phrase): P & { frame_clean: true } => ({
+    ...paint,
+    frame_clean: true,
+    term: paint.term.includes(frame.term) ? paint.term : `${frame.term} ${paint.term}`,
+  });
   let pick: (Phrase & { strict?: boolean; frame_clean?: boolean }) | undefined;
-  if (allowances.length) pick = allowances.reduce((a, b) => (rank(b) > rank(a) ? b : a));
-  else if (phrases.length) {
-    pick = phrases.reduce((a, b) => (rank(b) < rank(a) ? b : a));
-    // 무사고 + 도장 / 외판 n판 = "무사고 도장 n판": the panel count with no exchange and no frame 교환·판금
-    const counted = phrases.filter((p) => p.policy === "paint_max" && (p.n ?? 0) >= 1 && p.wording !== "exchange");
+  if (allowances.length) {
+    pick = allowances.reduce((a, b) => (rank(b) > rank(a) ? b : a));
+    // 단순교환 OK is 차대·골격 사고 없음 (Q31), which a 외판 n판 도장 count fits (the count leaves exchanges out, Q32):
+    // both keys; 무사고 next to the count gives no `strict`, since the buyer allows an exchange
+    const counted = phrases.filter((p) => p.policy === "paint_max" && !p.permissive);
+    if (pick.policy === "frame_clean" && counted.length) pick = withFrameClean(strictest(counted), pick);
+  } else if (phrases.length) {
+    pick = strictest(phrases);
+    // 무사고 + 도장 / 외판 n판 = "무사고 도장 n판": the paint count with no exchange and no 골격 사고
+    const counted = phrases.filter((p) => p.policy === "paint_max" && (p.n ?? 0) >= 1);
     if (pick.policy === "no_judgment" && counted.length) {
-      const paint = counted.reduce((a, b) => (rank(b) < rank(a) ? b : a));
+      const paint = strictest(counted);
       pick = { ...paint, strict: true, term: `${pick.term} ${paint.term}` };
     }
-    // a panel count next to 차대·골격 사고 없음 ("골격 무사고 도장 2판"): both keys, the count with frame_clean
     const frame = phrases.find((p) => p.policy === "frame_clean");
-    if (pick.policy === "paint_max" && frame && (pick.n ?? 0) - (pick.op === "lt" ? 1 : 0) >= 1) {
-      pick = { ...pick, frame_clean: true, term: pick.term.includes(frame.term) ? pick.term : `${frame.term} ${pick.term}` };
-    }
+    if (pick.policy === "paint_max" && frame) pick = withFrameClean(pick, frame);
   }
   const accident: AccidentWish = pick
     ? {

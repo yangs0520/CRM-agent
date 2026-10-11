@@ -1,14 +1,16 @@
 /**
- * 외판·골격 판정 (AAA_SEARCH_CONTRACT §4): the evidence of a lot (a position record, a coarse list label or nothing) as one
- * interval and a few tri-state flags, and the user's accident keys on them.
+ * 외판·골격 판정 (AAA_SEARCH_CONTRACT §4): the evidence of a lot (a position record, a coarse list label or nothing) as two
+ * intervals and a few tri-state flags, and the user's accident keys on them.
  *
  *   counted   every position of the codebook parts P01-P19 (an unknown side "P02.?" once); bumpers, lamps,
  *             glass, mirrors and the cargo bed never count; one position = one 판
  *   classes   교환 = REPLACED, WELD_CUT, NEED_REPLACE · 판금·용접 = SHEET_WELD, NEED_REPAIR, DAMAGE · 도장 = PAINT;
  *             the other types (REFIT, NEED_ADJUST, NEED_PAINT, CORROSION, SCRATCH, DENT, GLASS_*) are only noted
  *             for the approver. The current-state types count with their class (D5, as the AAA grade ladder does)
- *   judgment  N ∈ [n_min, n_max] 판정 판수 · exch · frame_es (교환 / 판금·용접 on rank 2/A/B/C) · frame_paint (도장
- *             there) · special (flood, fire, total loss) - each true, false or null (unknown)
+ *   judgment  N ∈ [n_min, n_max] 판정 판수 (any class, every part) · 외판 도장 판수 ∈ [outer_min, outer_max] (outer
+ *             positions with 도장 or 판금·용접, Q32) · exch · frame (골격 사고 per the law, Q31: 교환 on rank 2,
+ *             판금·용접 or 교환 on rank A/B/C - 도장 never) · special (flood, fire, total loss) - each true, false or
+ *             null (unknown)
  *
  * Nothing unknown is passed or dropped: a key the evidence cannot decide is UNKNOWN, kept for the approver.
  * Predicates read repair types, never site letters (the same letter means different things per site).
@@ -95,18 +97,45 @@ export interface JudgmentSource {
 
 /** Sites whose form records paint (KOLON P, GLOVIS pp); K Car records exchange and 판금 only. */
 const PAINT_SITES: ReadonlySet<string> = new Set(["kolon", "glovis"]);
-const FRAME_RANKS: ReadonlySet<PanelRank> = new Set(["2", "A", "B", "C"]);
 
-/** Whole-car repaint paints every outer panel but P05: at least 13 판. */
+/**
+ * 외판 (Q32): the outer panels a paint gauge measures - rank 1 but P05 라디에이터서포트 (no gauge reads it and no site
+ * records it) and rank 2; 13 positions with their sides.
+ */
+export const OUTER_PARTS: ReadonlySet<string> = new Set(["P01", "P02", "P03", "P04", "P06", "P07", "P08"]);
+
+/** Whole-car repaint paints every outer panel: at least 13 판. */
 const REPAINT_ALL_PANELS = 13;
+
+type Judged = AccidentJudgment["judged"][number];
+/** Every judgment class of a position, strongest first (a sender without `classes` gives the strongest only). */
+export const judgedClasses = (x: Pick<Judged, "class" | "classes">): readonly JudgmentClass[] => x.classes ?? [x.class];
+
+/**
+ * 골격 사고 per the law (Q31, 자동차관리법 별지 제82호서식): 교환 on a rank 2 position (쿼터패널, 루프, 사이드실), or 판금·용접
+ * or 교환 on a rank A/B/C position. 도장 is never one, 판금 on rank 2 neither.
+ */
+export function isFrameAccident(rank: PanelRank, classes: readonly JudgmentClass[]): boolean {
+  if (rank === "2") return classes.includes("EXCH");
+  if (rank === "1") return false;
+  return classes.includes("EXCH") || classes.includes("SHEET");
+}
+const isFrameJudged = (x: Judged): boolean => isFrameAccident(x.rank, judgedClasses(x));
+
+/** An outer position counted in 외판 n판 도장: 도장 or 판금·용접 there (an exchange alone does not count; once per position). */
+const isOuterPainted = (x: Judged): boolean => OUTER_PARTS.has(x.pos.split(".")[0]!) && judgedClasses(x).some((c) => c !== "EXCH");
 
 function withHistory(j: Omit<AccidentJudgment, "special" | "repaint_all" | "flood">, s: JudgmentSource): AccidentJudgment {
   const repaint = s.repaintAll ?? null;
-  const nMin = repaint ? Math.max(j.n_min, REPAINT_ALL_PANELS) : j.n_min;
+  const atLeast = (n: number): number => (repaint ? Math.max(n, REPAINT_ALL_PANELS) : n);
+  const nMin = atLeast(j.n_min);
+  const outerMin = atLeast(j.outer_min);
   return {
     ...j,
     n_min: nMin,
     n_max: j.n_max === null ? null : Math.max(j.n_max, nMin),
+    outer_min: outerMin,
+    outer_max: j.outer_max === null ? null : Math.max(j.outer_max, outerMin),
     special: s.special ?? null,
     repaint_all: repaint,
     flood: s.flood ?? null,
@@ -115,10 +144,10 @@ function withHistory(j: Omit<AccidentJudgment, "special" | "repaint_all" | "floo
 
 /**
  * The judgment of a position record (position code -> repair types), AAA_SEARCH_CONTRACT §4.5:
- *   complete (KOLON detail, GLOVIS OCR)   exch, frame_es, frame_paint exact; n_max = n_min
- *   … with an unread symbol               what is seen is true, the rest unknown; no upper bound
- *   K Car detail (no paint symbol)        exch, frame_es exact; frame_paint unknown; no upper bound
- *   partial (opinion text, parsed list)   what is listed is true, the rest unknown; no upper bound
+ *   complete (KOLON detail, GLOVIS OCR)   exch, frame exact; n_max = n_min, outer_max = outer_min
+ *   … with an unread symbol               what is seen is true, the rest unknown; no upper bounds
+ *   K Car detail (no paint symbol)        exch, frame exact (both read 교환 and 판금 only); no upper bounds
+ *   partial (opinion text, parsed list)   what is listed is true, the rest unknown; no upper bounds
  * An empty record of a complete form is a clean detail (0판).
  */
 export function judgmentFromPos(pos: Readonly<Record<string, readonly string[]>>, s: JudgmentSource): AccidentJudgment {
@@ -128,31 +157,33 @@ export function judgmentFromPos(pos: Readonly<Record<string, readonly string[]>>
     const part = code.split(".")[0]!;
     const info = PANEL_PARTS[part];
     if (!info) continue; // accessories (X_*) and the cargo bed never count
-    let cls: JudgmentClass | null = null;
+    const classes = new Set<JudgmentClass>();
     for (const t of types) {
       const c = Object.hasOwn(JUDGMENT_TYPES, t) ? JUDGMENT_TYPES[t]! : null;
-      if (c && (cls === null || STRENGTH[c] > STRENGTH[cls])) cls = c;
-      if (!c && isRepairType(t)) noted.push({ pos: code, part: positionLabel(code), type: t });
+      if (c) classes.add(c);
+      else if (isRepairType(t)) noted.push({ pos: code, part: positionLabel(code), type: t });
     }
-    if (cls) judged.push({ pos: code, part: positionLabel(code), rank: info.rank, class: cls });
+    const sorted = [...classes].sort((a, b) => STRENGTH[b] - STRENGTH[a]);
+    if (sorted.length) judged.push({ pos: code, part: positionLabel(code), rank: info.rank, class: sorted[0]!, ...(sorted.length > 1 ? { classes: sorted } : {}) });
   }
-  const paintRecorded = PAINT_SITES.has(s.site);
   const exact = !s.partial && !s.unknownSymbol;
+  const bounded = exact && PAINT_SITES.has(s.site);
   const hasExch = judged.some((x) => x.class === "EXCH");
-  const hasFrameEs = judged.some((x) => FRAME_RANKS.has(x.rank) && x.class !== "PAINT");
-  const hasFramePaint = Object.entries(pos).some(([code, types]) => FRAME_RANKS.has(PANEL_PARTS[code.split(".")[0]!]?.rank ?? "1") && types.includes("PAINT"));
+  const hasFrame = judged.some(isFrameJudged);
+  const outer = judged.filter(isOuterPainted).length;
   const seen = (has: boolean, decided: boolean): boolean | null => (has ? true : decided ? false : null);
   return withHistory(
     {
       evidence: s.partial ? "partial" : "detail",
       n_min: judged.length,
-      n_max: exact && paintRecorded ? judged.length : null,
+      n_max: bounded ? judged.length : null,
+      outer_min: outer,
+      outer_max: bounded ? outer : null,
       exch: seen(hasExch, exact),
-      frame_es: seen(hasFrameEs, exact),
-      frame_paint: seen(hasFramePaint, exact && paintRecorded),
+      frame: seen(hasFrame, exact),
       judged,
       noted,
-      ...(conflicted(s.badge, hasExch, hasFrameEs, exact) ? { conflict: true } : {}),
+      ...(conflicted(s.badge, hasExch, hasFrame, exact) ? { conflict: true } : {}),
     },
     s,
   );
@@ -169,74 +200,68 @@ function conflicted(badge: string | null | undefined, exch: boolean, frame: bool
 
 /**
  * The judgment of a coarse list label or badge (AAA_SEARCH_CONTRACT §4.5): the AAA coarse level (0 무사고, 2 외판 교환 또는 판금,
- * 3 단순교환, 5 골격, 9 special) read with what each site's label can say.
- *   KOLON 무사고        no exchange and no frame 판금 (AAA coarse bound); paint unknown
- *   K Car NONE_LISTED   no exchange; the list never shows 판금
+ * 3 단순교환, 5 골격, 9 special) read with what each site's label can say; a label never bounds the counts.
+ *   KOLON 무사고        no exchange and no frame 판금: no 골격 사고 either (Q31); paint unknown
+ *   K Car NONE_LISTED   no exchange; the list never shows 판금, so 골격 사고 unknown
  *   GLOVIS badge 무사고  looks at frame exchanges only: nothing else is known
- *   단순교환 (any site)  an exchange; frame unknown · 골격 (any site) a frame judgment; exchange unknown
+ *   외판 교환 또는 판금    a 판정; it can be 판금 only, so the exchange is unknown - except KOLON, whose only label at
+ *                      this level is 단순교환 (the 2026-10-01 dashboard sends it as 2, the codebook says 3): an exchange
+ *   단순교환 (any site)  an exchange; frame unknown · 골격 (any site) a 골격 사고 (the site's 골격 label); exchange unknown
  */
 export function judgmentFromCoarse(level: number, s: JudgmentSource): AccidentJudgment {
-  const base = { evidence: "coarse" as const, n_max: null, frame_paint: null, judged: [], noted: [] };
+  const base = { evidence: "coarse" as const, n_max: null, outer_min: 0, outer_max: null, judged: [], noted: [] };
   const special = level >= 9 ? true : s.special ?? null;
   const src = { ...s, special };
-  if (level >= 5 && level < 9) return withHistory({ ...base, n_min: 1, exch: null, frame_es: true }, src);
-  if (level >= 2 && level < 5) return withHistory({ ...base, n_min: 1, exch: true, frame_es: null }, src);
+  if (level >= 5 && level < 9) return withHistory({ ...base, n_min: 1, exch: null, frame: true }, src);
+  if (level >= 3 && level < 5) return withHistory({ ...base, n_min: 1, exch: true, frame: null }, src);
+  if (level === 2) return withHistory({ ...base, n_min: 1, exch: s.site === "kolon" ? true : null, frame: null }, src);
   if (level === 0) {
-    if (s.site === "glovis") return withHistory({ ...base, n_min: 0, exch: null, frame_es: null }, src);
-    if (s.site === "kcar") return withHistory({ ...base, n_min: 0, exch: false, frame_es: null }, src);
-    return withHistory({ ...base, n_min: 0, exch: false, frame_es: false }, src);
+    if (s.site === "glovis") return withHistory({ ...base, n_min: 0, exch: null, frame: null }, src);
+    if (s.site === "kcar") return withHistory({ ...base, n_min: 0, exch: false, frame: null }, src);
+    return withHistory({ ...base, n_min: 0, exch: false, frame: false }, src);
   }
-  return withHistory({ ...base, evidence: level >= 9 ? "coarse" : "none", n_min: 0, exch: null, frame_es: null }, src);
+  return withHistory({ ...base, evidence: level >= 9 ? "coarse" : "none", n_min: 0, exch: null, frame: null }, src);
 }
 
 /** No accident record at all. */
 export function judgmentNone(s: Pick<JudgmentSource, "special" | "repaintAll" | "flood"> = {}): AccidentJudgment {
-  return withHistory({ evidence: "none", n_min: 0, n_max: null, exch: null, frame_es: null, frame_paint: null, judged: [], noted: [] }, { site: "", ...s });
+  return withHistory({ evidence: "none", n_min: 0, n_max: null, outer_min: 0, outer_max: null, exch: null, frame: null, judged: [], noted: [] }, { site: "", ...s });
 }
 
 // ------------------------------------------------------------------ keys
 
-const or3 = (a: boolean | null, b: boolean | null): boolean | null => (a === true || b === true ? true : a === false && b === false ? false : null);
-
-/** The frame flag of the frame keys: 교환 / 판금·용접 on rank 2/A/B/C, and 도장 there unless `countsPaint` is false. */
-export function frameFlag(j: Pick<AccidentJudgment, "frame_es" | "frame_paint">, countsPaint = true): boolean | null {
-  return countsPaint ? or3(j.frame_es, j.frame_paint) : j.frame_es;
-}
-
-export type AccidentKeyFilter = Pick<AccidentFilter, "policy" | "n" | "op" | "strict" | "frame_clean" | "frame_counts_paint">;
+export type AccidentKeyFilter = Pick<AccidentFilter, "policy" | "n" | "op" | "strict" | "frame_clean">;
 
 /**
  * One accident key on a judgment (AAA_SEARCH_CONTRACT §4.4):
- *   no_judgment / paint_max 0   PASS n_max = 0 · FAIL n_min ≥ 1, an exchange, a frame judgment or special
- *   paint_max n (op lt: n-1)    PASS n_max ≤ n · FAIL n_min > n or special; `strict` also FAILs an exchange or
- *                               a frame 교환·판금 and PASSes only when both are known absent; `frame_clean`
- *                               ("골격 무사고 도장 n판") also needs the frame_clean key to pass (the worse of both)
- *   frame_accident              PASS frame · FAIL no frame · UNKNOWN frame unknown
- *   frame_clean                 PASS no frame and not special · FAIL frame or special
+ *   no_judgment                 PASS n_max = 0 · FAIL n_min ≥ 1, an exchange, a 골격 사고 or special
+ *   paint_max n (op lt: n-1)    외판 n판 도장: PASS outer_max ≤ n · FAIL outer_min > n or special; `strict` also FAILs
+ *                               an exchange or a 골격 사고 and PASSes only when both are known absent; `frame_clean`
+ *                               ("골격 무사고 도장 n판") also needs the frame_clean key to pass (the worse of both).
+ *                               n 0 = 도장 이력 없음 (외판 0판 도장): an exchange alone passes it
+ *   frame_accident              PASS 골격 사고 · FAIL none · UNKNOWN unknown
+ *   frame_clean                 PASS no 골격 사고 and not special · FAIL 골격 사고 or special
  *   any                         PASS (special lots are hard-excluded anyway)
  */
 export function checkAccidentKey(f: AccidentKeyFilter, j: AccidentJudgment | null | undefined): Check {
   const special = j?.special === true;
   if (f.policy === "any") return special ? "fail" : "pass";
   if (!j) return "unknown";
-  const frame = frameFlag(j, f.frame_counts_paint ?? true);
-  const none = (): Check => (j.n_min >= 1 || j.exch === true || frame === true || special ? "fail" : j.n_max === 0 ? "pass" : "unknown");
-  const clean = (): Check => (frame === true || special ? "fail" : frame === false ? "pass" : "unknown");
+  const clean = (): Check => (j.frame === true || special ? "fail" : j.frame === false ? "pass" : "unknown");
   switch (f.policy) {
     case "no_judgment":
-      return none();
+      return j.n_min >= 1 || j.exch === true || j.frame === true || special ? "fail" : j.n_max === 0 ? "pass" : "unknown";
     case "paint_max": {
       const max = (f.n ?? 0) - (f.op === "lt" ? 1 : 0);
       if (max < 0) return f.frame_clean ? clean() : "pass"; // "0판 미만" is not a filter
-      if (max === 0) return none(); // 도장 이력 없음 = 0판 = 무사고 (no frame 판정 either)
       const frameKey: Check = f.frame_clean ? clean() : "pass";
-      if (j.n_min > max || special || frameKey === "fail") return "fail";
-      if (f.strict && (j.exch === true || j.frame_es === true)) return "fail";
-      const strictOk = !f.strict || (j.exch === false && j.frame_es === false);
-      return j.n_max !== null && j.n_max <= max && strictOk && frameKey === "pass" ? "pass" : "unknown";
+      if (j.outer_min > max || special || frameKey === "fail") return "fail";
+      if (f.strict && (j.exch === true || j.frame === true)) return "fail";
+      const strictOk = !f.strict || (j.exch === false && j.frame === false);
+      return j.outer_max !== null && j.outer_max <= max && strictOk && frameKey === "pass" ? "pass" : "unknown";
     }
     case "frame_accident":
-      return frame === null ? "unknown" : frame ? "pass" : "fail";
+      return j.frame === null ? "unknown" : j.frame ? "pass" : "fail";
     case "frame_clean":
       return clean();
   }
@@ -251,14 +276,15 @@ export function checkFloodFree(j: AccidentJudgment | null | undefined): Check {
 
 // ------------------------------------------------------------------ texts
 
-/** The key in the user's wording ("무사고 — 판정 값 전무", "도장 2판 미만", "차대·골격 사고 없음"). */
+/** The key in the user's wording ("무사고 — 판정 값 전무", "외판 2판 도장 미만", "차대·골격 사고 없음"). */
 export function accidentKeyKo(f: Pick<AccidentFilter, "policy" | "n" | "op" | "strict" | "frame_clean">): string {
   switch (f.policy) {
     case "no_judgment":
       return "무사고 — 판정 값 전무";
-    case "paint_max":
-      if (!f.n && f.op !== "lt") return "도장 이력 없음 — 0판";
-      return `${f.strict ? "무사고 " : ""}도장 ${f.n ?? 0}판 ${f.op === "lt" ? "미만" : "이하"}${f.frame_clean ? " · 차대·골격 사고 없음" : ""}`;
+    case "paint_max": {
+      const count = !f.n && f.op !== "lt" ? "도장 이력 없음 — 외판 0판 도장" : `외판 ${f.n ?? 0}판 도장 ${f.op === "lt" ? "미만" : "이하"}`;
+      return `${f.strict ? "무사고 " : ""}${count}${f.frame_clean ? " · 차대·골격 사고 없음" : ""}`;
+    }
     case "frame_accident":
       return "차대·골격 사고 있음";
     case "frame_clean":
@@ -268,29 +294,36 @@ export function accidentKeyKo(f: Pick<AccidentFilter, "policy" | "n" | "op" | "s
   }
 }
 
-const listed = (xs: AccidentJudgment["judged"]): string => xs.map((x) => `${x.part} ${CLASS_KO[x.class]}`).join(", ");
+const listed = (xs: readonly Judged[], classes: (x: Judged) => readonly JudgmentClass[] = judgedClasses): string =>
+  xs.map((x) => `${x.part} ${classes(x).map((c) => CLASS_KO[c]).join("·")}`).join(", ");
 
 /**
- * The returned value of a key for the approver (AAA_SEARCH_CONTRACT §4.6): 판정 값 없음 · 판정 N판 (N판 이상 without an upper bound) ·
- * 0판 · the judged frame positions · 1랭크 판정만. Ignored types, the grade and site letters are never shown here.
+ * The returned value of a key for the approver (AAA_SEARCH_CONTRACT §4.6): 판정 값 없음 · 판정 N판 (N판 이상 without an upper bound)
+ * for 무사고 · 외판 N판 도장 (이상) with the counted outer positions for paint_max · the 골격 사고 positions, or 골격 사고 아님
+ * with the other 판정, for the frame keys. Ignored types, the grade and site letters are never shown here.
  */
-export function judgmentText(j: AccidentJudgment, policy: AccidentKey, countsPaint = true): string {
-  const n = j.n_max !== null ? `${j.n_max}판` : `${j.n_min}판 이상`;
+export function judgmentText(j: AccidentJudgment, policy: AccidentKey): string {
   const basis = j.evidence === "coarse" ? " (목록 표기 기준)" : j.evidence === "none" ? " (기록 없음)" : "";
   const flag = j.conflict ? " · 판정 불일치" : "";
-  const frameJudged = j.judged.filter((x) => FRAME_RANKS.has(x.rank) && (countsPaint || x.class !== "PAINT"));
-  const frame = frameFlag(j, countsPaint);
   switch (policy) {
     case "frame_accident":
     case "frame_clean": {
-      if (frameJudged.length) return `골격 판정 ${listed(frameJudged)}${basis}${flag}`;
-      if (frame === true) return `골격 판정 있음 (부위 미상)${basis}${flag}`;
-      if (frame === null) return `골격 판정 미확인${basis}${flag}`;
-      const rank1 = j.judged.filter((x) => x.rank === "1");
-      return `${rank1.length ? `1랭크 판정만: ${listed(rank1)}` : "판정 없음"}${basis}${flag}`;
+      const frame = j.judged.filter(isFrameJudged);
+      if (frame.length) return `골격 사고 ${listed(frame)}${basis}${flag}`;
+      if (j.frame === true) return `골격 사고 있음 (부위 미상)${basis}${flag}`;
+      if (j.frame === null) return `골격 사고 미확인${basis}${flag}`;
+      return `${j.judged.length ? `골격 사고 아님 — ${listed(j.judged)}` : "판정 없음"}${basis}${flag}`;
+    }
+    case "paint_max": {
+      if (j.outer_max === 0) return `외판 0판 도장${basis}${flag}`;
+      const counted = j.judged.filter(isOuterPainted);
+      const n = j.outer_max !== null ? `${j.outer_max}판 도장` : `${j.outer_min}판 도장 이상`;
+      const list = listed(counted, (x) => judgedClasses(x).filter((c) => c !== "EXCH"));
+      return `외판 ${n}${counted.length ? `: ${list}` : ""}${basis}${flag}`;
     }
     default: {
-      if (j.n_max === 0) return `${policy === "paint_max" ? "0판" : "판정 값 없음"}${basis}${flag}`;
+      if (j.n_max === 0) return `판정 값 없음${basis}${flag}`;
+      const n = j.n_max !== null ? `${j.n_max}판` : `${j.n_min}판 이상`;
       return `판정 ${n}${j.judged.length ? `: ${listed(j.judged)}` : ""}${basis}${flag}`;
     }
   }

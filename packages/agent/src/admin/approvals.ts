@@ -6,7 +6,7 @@
  * form carries the CSRF token).
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { SpecQuery, VehicleDetails, type SearchMode, type Vehicle } from "@crm/contracts";
+import { SpecQuery, VehicleDetails, VIS_RE, type SearchMode, type Vehicle } from "@crm/contracts";
 import { detailsLine, vehicleDetails } from "../message.js";
 import { CrmRepository, DispatchStateError, type DispatchRow } from "../storage/repository.js";
 import { ConsentWithdrawnError, type DispatchApprovals } from "../v6/approvals.js";
@@ -63,9 +63,9 @@ function searchOf(d: DispatchRow, ctx: ApprovalContext | null | undefined): Reco
 const chips = (xs: readonly string[], cls = ""): string => xs.map((x) => `<span class="chip${cls}">${esc(x)}</span>`).join("");
 
 /**
- * The internal table of one dispatch, one row per lot in the body's numbering: 차종·세대 / 하위군 / cluster names, the
- * auction house, round and entry from the lot key, the auction date, the 9 details and the requested-key results
- * (판정, 미확인), with the requested spec above it in spec mode.
+ * The internal table of one dispatch, one row per lot in the body's numbering: the VIS (the vehicle identifier, Q34;
+ * "—" without a VIN), 차종·세대 / 하위군 / cluster names, the auction house, round and entry from the lot key, the
+ * auction date, the 9 details and the requested-key results (판정, 미확인), with the requested spec above it in spec mode.
  */
 export function internalTable(d: DispatchRow, ctx: ApprovalContext | null | undefined): string {
   const search = searchOf(d, ctx);
@@ -81,24 +81,25 @@ export function internalTable(d: DispatchRow, ctx: ApprovalContext | null | unde
     const group: PickGroup | null = g && typeof g.node_key === "string" ? (g as unknown as PickGroup) : lot?.group ? storedPickGroup(lot.group) : null;
     const parsed = VehicleDetails.safeParse(pick?.details);
     const details = parsed.success ? parsed.data : lot ? vehicleDetails(lot) : null;
+    const vis = [pick?.vis, lot?.vis].find((x): x is string => typeof x === "string" && VIS_RE.test(x)) ?? null;
     const place = parseLotKey(key);
     const house = [lotKeyHouse(key) ?? lot?.auction_house, place.round ? `${place.round.replace(/^R(?=\d)/, "")}회` : null, place.entry_no ?? lot?.lot_no].filter(Boolean).join(" · ");
     const reasons = list(pick?.reasons);
     const unknown = reasons.filter((r) => r.startsWith("미확인"));
     const clusters = (group?.clusters ?? []).map((c) => `${c.name || `#${c.id}`}${c.customer_label ? ` (고객 표시: ${c.customer_label})` : ""}`);
-    return `<tr><td class="r">${i + 1}</td><td>${group ? `${esc(nodeTitle(group))}${group.source === "crm-recompute" ? ' <span class="muted">(CRM 재계산)</span>' : ""}` : "—"}</td><td>${esc(group?.sub_label ?? "—")}</td><td>${chips(clusters) || "—"}</td><td class="nowrap">${esc(house || "—")}</td><td class="nowrap">${esc(lot?.auction_date ?? "—")}</td><td>${esc(details ? detailsLine({ details, vehicle: lot, group }, true).join(" · ") : "—")}</td><td>${typeof pick?.judgment === "string" ? chips([`판정 ${pick.judgment}`]) : ""}${chips(unknown, " w")}${chips(reasons.filter((r) => !r.startsWith("미확인")))}</td></tr>`;
+    return `<tr><td class="r">${i + 1}</td><td class="nowrap">${vis ? `<code>${esc(vis)}</code>` : "—"}</td><td>${group ? `${esc(nodeTitle(group))}${group.source === "crm-recompute" ? ' <span class="muted">(CRM 재계산)</span>' : ""}` : "—"}</td><td>${esc(group?.sub_label ?? "—")}</td><td>${chips(clusters) || "—"}</td><td class="nowrap">${esc(house || "—")}</td><td class="nowrap">${esc(lot?.auction_date ?? "—")}</td><td>${esc(details ? detailsLine({ details, vehicle: lot, group }, true).join(" · ") : "—")}</td><td>${typeof pick?.judgment === "string" ? chips([`판정 ${pick.judgment}`]) : ""}${chips(unknown, " w")}${chips(reasons.filter((r) => !r.startsWith("미확인")))}</td></tr>`;
   });
   const head = [
     mode ? `검색 방식: ${modeText({ mode, anything_basis: basis })}` : null,
     mode === "spec" && spec.success ? `요청 제원: ${specText(spec.data)}` : null,
     search ? null : "이 발송의 검색 기록이 없어 출품 키와 저장된 차량만 보여 줍니다.",
   ].filter((x): x is string => x !== null);
-  return `<details class="internal" open><summary>내부 확인 — 고객에게 보내지 않음 (차종·세대 · 하위군 · 클러스터 · 경매장·회차·출품번호 · 경매일 · 요청 조건)</summary>
+  return `<details class="internal" open><summary>내부 확인 — 고객에게 보내지 않음 (VIS · 차종·세대 · 하위군 · 클러스터 · 경매장·회차·출품번호 · 경매일 · 요청 조건)</summary>
   ${head.map((t) => `<p class="muted">${esc(t)}</p>`).join("\n  ")}
-  <div class="table-wrap"><table><thead><tr><th class="r">#</th><th>차종·세대</th><th>하위군</th><th>클러스터 (내부 이름)</th><th>경매장 · 회차 · 출품번호</th><th>경매일</th><th>차량 제원${mode === "spec" ? " (요청 제원과 비교)" : ""}</th><th>요청 조건 · 판정 · 미확인</th></tr></thead><tbody>
+  <div class="table-wrap"><table><thead><tr><th class="r">#</th><th>VIS (차량 식별키)</th><th>차종·세대</th><th>하위군</th><th>클러스터 (내부 이름)</th><th>경매장 · 회차 · 출품번호</th><th>경매일</th><th>차량 제원${mode === "spec" ? " (요청 제원과 비교)" : ""}</th><th>요청 조건 · 판정 · 미확인</th></tr></thead><tbody>
   ${rows.join("\n  ")}
   </tbody></table></div>
-  <p class="muted"># = 고객 메시지의 번호. 클러스터 이름·경매장·출품번호·경매일·판정은 이 화면에만 있고 고객 메시지에는 들어가지 않습니다.</p>
+  <p class="muted"># = 고객 메시지의 번호. VIS = VIN 10~17자리(차량 식별키, VIN 이 없으면 —). 자사 재고(낙찰·매입)만 고객 메시지에 재고번호로 VIS 가 나가고, 경매 전 출품의 VIS 는 나가지 않습니다. 클러스터 이름·경매장·출품번호·경매일·판정은 이 화면에만 있고 고객 메시지에는 들어가지 않습니다.</p>
   </details>`;
 }
 

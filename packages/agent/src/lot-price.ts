@@ -50,3 +50,14 @@ export function offerPriceForLot(p: LotPrice, cfg: Pick<AgentConfig, "offer_mark
   const basis = classifyLotPrice(p);
   return { ...basis, offer_price: basis.applied_price === null ? null : markUp(basis.applied_price, "KRW", cfg) };
 }
+
+/** G9's own stock (PRD §3 D4): a lot G9 won at auction or bought outside one. */
+export const isOwnStock = (result: AuctionResult | null | undefined): boolean => result === "won" || result === "purchased";
+
+/**
+ * 재고번호 (PRD §3 D15, Q34): G9's own stock is numbered by its VIS; null for an auction lot before purchase (a customer
+ * with auction access could find the lot by it and go around G9) or a car without a VIN.
+ */
+export function stockNumber(v: { auction_result: AuctionResult; vis?: string | null }): string | null {
+  return isOwnStock(v.auction_result) ? v.vis ?? null : null;
+}

@@ -145,7 +145,11 @@ describe("trial console - METHOD 1-4, Vector Book, graph", () => {
       "▸ 하위군 구동 미상 · 7인승 · 2.2",
       "<th>차종·세대</th><th>하위군</th>",
       "<th>판정</th>",
+      // VIS is the vehicle identifier column; the collector day has none (KOLON no VIN, the others VIN 1-11 only)
+      '<th class="r">순위</th><th>VIS</th><th>차량</th>',
+      '<td class="mono">—</td>',
     ]) expect(r.text, s).toContain(s);
+    expect([...run.hits.map((h) => h.vis), ...run.result.lots.map((l) => l.vis), ...run.result.vehicles.map((v) => v.vis)].every((v) => v === null)).toBe(true);
     const preview = /<pre>([\s\S]*?)<\/pre>/.exec(r.text)![1]!;
     expect(preview).toContain("■ 기아 쏘렌토 › MQ4 · 디젤 A/T\n   1. 기아 쏘렌토 MQ4 시그니처 · 2021년식 · 45,000 km · 디젤 · 2,151cc · 자동 · 7인승 · 가격 ₩3,988만");
     for (const x of ["K Car", "R1004", "1004회", "2001", "2026-10", "lot", "경매장"]) expect(preview, x).not.toContain(x);

@@ -35,6 +35,18 @@
           "lot_key": {
             "type": "string"
           },
+          "vis": {
+            "default": null,
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-HJ-NPR-Z0-9]{8}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "details": {
             "type": "object",
             "properties": {

@@ -8,7 +8,8 @@
  *   (?P<name>)                 -> (?<name>)
  *
  * Free-standing personal names without a label are not detected; the CRM keeps the
- * original text, only the outgoing copy is redacted.
+ * original text, only the outgoing copy is redacted. Stock numbers (재고번호 = VIS, Q34)
+ * are a CRM rule beyond the Python port.
  */
 import { ci, D, LINE_START, S, S_CHARS, W } from "./pyre.js";
 
@@ -26,6 +27,28 @@ const CARD = new RegExp(String.raw`(?<!${D})(?:${D}{4}[ \-]){3}${D}{4}(?!${D})`,
 const VIN = new RegExp(
   String.raw`(?<![A-Za-z0-9\u0130\u0131])(?=[A-HJ-NPR-Z0-9]*[A-HJ-NPR-Z])(?=[A-HJ-NPR-Z0-9]*${D})[A-HJ-NPR-Z0-9]{17}(?![A-Za-z0-9\u0130\u0131])`,
   "giu",
+);
+/**
+ * A stock number (재고번호 = VIS, VIN positions 10-17, PRD §3 D15 Q34) a customer quotes back, in any case and with a
+ * space or hyphen after the first two characters (normalizeVis takes all of these as the VIS): after a label
+ * ("재고번호 PA123456", "stock no. pa-123456"), or alone in the shape of a Korean VIS - model-year and plant codes with
+ * a letter, then a 6-digit serial ("PA123456", "r5123456", "PA-123456"). Alone and split by a space it must be upper
+ * case with a model-year code first and no short word ("PA 123456"; not "km 150000", "MAX KM 150000" or "AT 120000");
+ * "km150000" is a mileage, never a stock number,
+ * and an all-digit VIS is caught only after a label - unlabelled it reads like a price ("15000000").
+ */
+const VIS_CHARS = "A-HJ-NPR-Za-hj-npr-z0-9";
+const VIS_SPLIT = `[${S_CHARS}-]*`;
+const STOCK_LABELLED = new RegExp(
+  String.raw`(?<label>재고${S}?번호(?:[은는이가]|이에요|입니다)?|(?<!${W})(?:${ci("stock")}${S}*(?:(?:${ci("no")}|${ci("number")}|${ci("id")})(?!${W})\.?|#)|${ci("vis")}(?!${W})))${S}*[:：#]?${S}*(?<![A-Za-z0-9])[${VIS_CHARS}]{2}${VIS_SPLIT}[${VIS_CHARS}]{6}(?![A-Za-z0-9])`,
+  "gu",
+);
+const VIS_YEAR = "A-HJ-NPR-TV-Y1-9"; // VIN position 10: no I, O, Q, U, Z or 0
+/** Upper-case words that may stand before a 6-digit number in a shouted message ("MAX KM 150000", "AT 120000"). */
+const SPLIT_WORDS = "(?:KM|AT|AS|BY|BE|MY|WE|ME|HE)[ \\t]";
+const STOCK_BARE = new RegExp(
+  String.raw`(?<![A-Za-z0-9])(?:(?![Kk][Mm])(?:[A-HJ-NPR-Za-hj-npr-z][${VIS_CHARS}]|[0-9][A-HJ-NPR-Za-hj-npr-z])-?|(?!${SPLIT_WORDS})[${VIS_YEAR}][A-HJ-NPR-Z0-9][ \t])[0-9]{6}(?![A-Za-z0-9])`,
+  "gu",
 );
 const PLATE = new RegExp(String.raw`(?<!${D})(?:(?:${PLATE_REGIONS})${S}?${D}{1,2}|${D}{2,3})${S}?[${PLATE_SYLLABLES}]${S}?${D}{4}(?!${D})`, "gu");
 /** A model year written after the number ("010-1234-5678 2020년식", "tel ... 2019 Sorento") is not a digit group of it. */
@@ -115,6 +138,8 @@ export function redactPii(text: string): Redaction {
   s = sub("id_number", RRN, () => "[ID]", s);
   s = sub("card", CARD, () => "[CARD]", s);
   s = sub("vin_12_17", VIN, (m) => m.slice(0, 11).toUpperCase() + "******", s);
+  s = sub("stock_no", STOCK_LABELLED, (_m, g) => `${g.label}: [STOCK]`, s);
+  s = sub("stock_no", STOCK_BARE, () => "[STOCK]", s);
   s = sub("plate", PLATE, () => "[PLATE]", s);
   s = sub("phone", PHONE_LABELLED, (_m, g) => `${g.label}: [PHONE]`, s);
   s = sub("phone", PHONE_INTL, () => "[PHONE]", s);

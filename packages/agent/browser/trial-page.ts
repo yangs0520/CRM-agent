@@ -219,7 +219,7 @@ function renderRun(r: Run): HTMLElement {
   const f = r.filters;
   const kv = (rows: Array<[string, string]>) => h("div", { class: "kv" }, ...rows.flatMap(([k, v]) => [h("b", {}, k), h("span", {}, v)]));
   // picks grouped 차종·세대 > 하위군 as the customer message numbers them; cluster names are internal chips
-  const PICK_HEAD = ["#", "순위", "차량", "클러스터", "제시 가격", "검색", "점수", "근거"];
+  const PICK_HEAD = ["#", "순위", "VIS", "차량", "클러스터", "제시 가격", "검색", "점수", "근거"];
   const PICK_COLS = PICK_HEAD.length; // the ■ / ▸ rows span the whole table
   const picks = pickGroups(res).flatMap((g) => [
     h("tr", {}, h("td", { colspan: String(PICK_COLS) }, h("b", {}, `■ ${g.title}`), g.group.group?.source === "crm-recompute" ? h("span", { class: "muted" }, " (CRM 재계산)") : null)),
@@ -232,6 +232,7 @@ function renderRun(r: Run): HTMLElement {
           {},
           h("td", { class: "r" }, n),
           h("td", { class: "r" }, rank),
+          h("td", { class: "mono" }, x.vis ?? "—"),
           h("td", {}, h("div", {}, l?.name ?? x.label), h("div", { class: "muted" }, l ? `${l.site} ${place(l)} · ${l.year ?? ""} · ${l.km !== null ? `${fmtInt(l.km)} km` : "주행 미상"} · ${resultText(l)}` : x.lot_key)),
           h("td", {}, ...((x.group?.clusters ?? []).length ? x.group!.clusters.map((c) => h("span", { class: "chip" }, `${c.name || `#${c.id}`}${c.customer_label ? ` (고객 표시: ${c.customer_label})` : ""}`)) : ["—"])),
           h("td", { class: "r" }, h("b", {}, priceCell(x.offer_price, r.currency))),
@@ -248,6 +249,7 @@ function renderRun(r: Run): HTMLElement {
       "tr",
       {},
       h("td", { class: "r" }, x.rank),
+      h("td", { class: "mono" }, x.vis ?? "—"),
       h("td", {}, h("div", {}, l?.name ?? x.lot_key), h("div", { class: "muted" }, l ? `${l.site} ${place(l)}` : "")),
       h("td", {}, x.node ?? "—", x.group_source === "crm-recompute" ? h("span", { class: "muted" }, " (CRM 재계산)") : null),
       h("td", {}, x.sub ?? "—", x.clusters.length ? h("div", {}, ...x.clusters.map((c) => h("span", { class: "chip" }, c))) : null),
@@ -325,8 +327,8 @@ function renderRun(r: Run): HTMLElement {
       "section",
       { class: "card" },
       h("h2", {}, `추천 ${res.lots.length}대 — 차종·세대 > 하위군${res.relaxed ? " (조건을 모두 만족하는 차가 없어 완화 — 내부 확인용)" : ""}`),
-      picks.length ? table(PICK_HEAD, [0, 1, 4, 5, 6], picks) : h("p", { class: "muted" }, "추천할 출품이 없습니다 — 영업 담당자에게 알리고 아무것도 보내지 않습니다."),
-      picks.length ? h("p", { class: "muted" }, "# = 고객 메시지의 번호(차종·세대 > 하위군 순서), 순위 = CRM 점수 순위. 클러스터 이름은 내부용 — 고객 메시지에는 주인이 정한 고객 표시만 나갑니다.") : null,
+      picks.length ? table(PICK_HEAD, [0, 1, 5, 6, 7], picks) : h("p", { class: "muted" }, "추천할 출품이 없습니다 — 영업 담당자에게 알리고 아무것도 보내지 않습니다."),
+      picks.length ? h("p", { class: "muted" }, "# = 고객 메시지의 번호(차종·세대 > 하위군 순서), 순위 = CRM 점수 순위, VIS = 차량 식별키(VIN 10~17자리, 없으면 —). 클러스터 이름은 내부용 — 고객 메시지에는 주인이 정한 고객 표시만 나갑니다.") : null,
     ),
     h(
       "section",
@@ -334,7 +336,7 @@ function renderRun(r: Run): HTMLElement {
       h("h2", {}, `검색 결과 ${r.hits.length}대 — 가격 판정 전 (X3 순서)`),
       h("p", { class: "muted" }, `검색이 돌려준 출품 전부와 CRM 판정입니다(제외 ${res.excluded.length}대). 예측 시세가 없는 경매 전 차량도 여기서 검색 결과를 확인할 수 있습니다. 내부 확인용 — 고객에게 보내지 않습니다.`),
       hitRows.length
-        ? table(["순위", "차량", "차종·세대", "하위군", "연식", "주행(km)", "연료", "판정", "결과", "예측 시세", "검색 점수", "CRM 판정"], [0, 4, 5, 9, 10], hitRows)
+        ? table(["순위", "VIS", "차량", "차종·세대", "하위군", "연식", "주행(km)", "연료", "판정", "결과", "예측 시세", "검색 점수", "CRM 판정"], [0, 5, 6, 10, 11], hitRows)
         : h("p", { class: "muted" }, "검색 결과가 없습니다 — X2 필터(연식·주행·가격)를 통과한 출품이 없습니다."),
     ),
     h(
@@ -393,6 +395,7 @@ function renderLots(): HTMLElement {
           "div",
           { class: "kv" },
           ...[
+            ["VIS (차량 식별키)", "— (시험 자료에 VIN 10~17자리가 없음)"],
             ["lot_key", l.lot_key],
             ["VIN (1~11)", l.vin11 ?? "없음"],
             ["연료 · 변속 · 차종", [l.fuel_label, l.transmission_label, l.body_label].filter(Boolean).join(" · ") || "—"],

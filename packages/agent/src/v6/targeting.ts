@@ -53,7 +53,7 @@ import { dispatchItems, groupPicks, messageOrder, renderMessage, type MessagePic
 import { convert, fmtKm } from "../money.js";
 import { offerPrice, quoteCurrency } from "../pricing.js";
 import { COLOR_ALIASES, FUEL_ALIASES, LOT_MAKE_ALIASES, TRANS_ALIASES } from "../parser/aliases.js";
-import { WAIVED_AFTER_RE, WAIVED_BEFORE_RE } from "../parser/conditions.js";
+import { EXCHANGE_COUNT_RE, WAIVED_AFTER_RE, WAIVED_BEFORE_RE, exchangeCountLabel } from "../parser/conditions.js";
 import { GENERATION_TABLE } from "../parser/generation-table.js";
 import { lotGeneration } from "../parser/generations.js";
 import { generationsFromText, matchAliases, newId } from "../parser/rules.js";
@@ -70,6 +70,8 @@ import { checkConditions, encodeConditions, inquiryConditions, lotSeats, prefere
 
 export interface ScoredLot {
   lot_key: string;
+  /** VIS of the X3 result (VIN 10-17, Q34) - the vehicle identifier on the internal screens; null = no VIN. */
+  vis: string | null;
   node_id: string | null;
   label: string;
   offer_price: number;
@@ -271,8 +273,9 @@ export function excludeCodes(q: Inquiry): Record<string, string[]> {
 }
 
 /**
- * Requirements the CRM cannot check yet (the X3 details have no cab, drive or special body): each found pattern
- * gives its label. Seats, colour, options and the accident condition are checked on the X3 values
+ * Requirements the CRM cannot check yet (the X3 details have no cab, drive or special body; no key counts exchanges or
+ * rules out every exchange or every 판금 on its own):
+ * each found pattern gives its label. Seats, colour, options and the accident condition are checked on the X3 values
  * (./requirements.ts); 경차 is the light class of the model scope.
  */
 const UNCHECKED: ReadonlyArray<readonly [RegExp, (m: RegExpExecArray) => string]> = [
@@ -289,6 +292,12 @@ const UNCHECKED: ReadonlyArray<readonly [RegExp, (m: RegExpExecArray) => string]
   [/(?<![a-z])mini[\s-]?bus(?![a-z])/gu, () => "minibus"],
   // 경차 glued to another word counts (국산경차, 중고경차, 소형경차); not 친환경차 or 구조변경차
   [/(?<![환변])경차|(?<![a-z])(?:light|kei)\s+car(?![a-z])/gu, () => "light car"],
+  // 외판 교환 n판: no accident key counts exchanges (외판 n판 도장 counts 도장 and 판금·용접, Q32)
+  [EXCHANGE_COUNT_RE, exchangeCountLabel],
+  // "교환 없는", "판금 없는" on the whole car: no key rules out every exchange or every 판금 alone ("골격 판금 없는" is
+  // 차대·골격 사고 없음 and "도장·판금 없는" 외판 0판 도장, read by the parser; 무교환 is the 무사고 trade phrase)
+  [/(?<!(?:골격|프레임|차대)\s*)교환\s*(?:이력\s*)?(?:없는|없음|없고|x(?![a-z]))|(?<![a-z])(?:no|without)\s+(?:replaced\s+panels?|panel\s+replacements?)(?![a-z])/gu, () => "교환 없음"],
+  [/(?<!(?:골격|프레임|차대|도장|도색)\s*[·/,]?\s*)판금\s*(?:이력\s*)?(?:없는|없음|없고|x(?![a-z]))/gu, () => "판금 없음"],
 ];
 
 /** Labels of the requirements in the inquiry text the CRM cannot check, in order of appearance (waived ones left out). */
@@ -669,7 +678,7 @@ export function buildSearchRequest(
   const spec = mode === "spec" ? specQuery(q) : null;
   const text = spec ? specSentence(spec) : queryText(q);
   const sent = mode === "model" || mode === "spec" ? t : basis === "preference" ? (opts.chunkT ?? t) : null;
-  const cond = encodeConditions(inquiryConditions(q), { frameCountsPaint: cfg.accident_frame_counts_paint });
+  const cond = encodeConditions(inquiryConditions(q));
   // class mode: a named transmission is a soft C value; 아무거나: the named fuel and 국산 / 수입 restrict the pool
   const exclude = {
     ...(mode === "class" ? {} : excludeCodes(q)),
@@ -810,7 +819,7 @@ export async function target(inquiryIn: Inquiry, ctx: TargetingContext, deps: Ta
   const keepOrder = basis === "random";
   const groupBonus = mode === "class" || caseData;
   // requirements the reply cannot show yet go on every pick for the approver: the transmission is left to
-  // X2's exclude_codes, the rest (cab, drive, special body) is not checked at all; 경차 is the light class
+  // X2's exclude_codes, the rest (cab, drive, special body, an exchange count) is not checked at all; 경차 is the light class
   const unchecked = uncheckedTerms(inquiry.text).filter((term) => term !== LIGHT_CAR);
   const ambiguous = scope.generations.filter((g) => g.ambiguous);
   const notes = [
@@ -867,7 +876,7 @@ export async function target(inquiryIn: Inquiry, ctx: TargetingContext, deps: Ta
   let aboveCut = 0;
   for (const { r, details, lot, classes, codes, evidence, group, scoped, in_scope } of judged) {
     const offer = offerPriceForLot(r.price, cfg);
-    const vehicle = offer.offer_price === null || !lot ? null : lotToVehicle(lot, details, group);
+    const vehicle = offer.offer_price === null || !lot ? null : lotToVehicle(lot, details, group, r.vis);
     if (vehicle) vehicles.push(vehicle);
     if (scope.unresolved.length) {
       excluded.push({ lot_key: r.lot_key, reason: "MODEL_UNRESOLVED" });
@@ -901,6 +910,7 @@ export async function target(inquiryIn: Inquiry, ctx: TargetingContext, deps: Ta
     const groupW = groupBonus ? groupPreference(profile?.group_prefs, groupPrefKeys(vehicle.group, vehicle.model)) ?? 0 : 0;
     const base: ScoredLot = {
       lot_key: r.lot_key,
+      vis: r.vis,
       node_id: node,
       label: `${vehicle.year} ${vehicle.make} ${vehicle.model}`,
       offer_price: offer.offer_price!,
@@ -913,7 +923,7 @@ export async function target(inquiryIn: Inquiry, ctx: TargetingContext, deps: Ta
       reasons: [],
       details,
       group: group ? pickGroup(group) : null,
-      ...(request.filters.accident && r.accident ? { judgment: judgmentText(r.accident, request.filters.accident.policy, request.filters.accident.frame_counts_paint) } : {}),
+      ...(request.filters.accident && r.accident ? { judgment: judgmentText(r.accident, request.filters.accident.policy) } : {}),
       ...(mode === "class" ? { c_profile: r.c_profile ?? cProfile(codes), classes: (classes ?? []).filter((k) => scope.classes.includes(k)) } : {}),
     };
     const inScopeReasons = [

@@ -12,10 +12,12 @@
  *
  * Start / hammer / reserve / transaction prices, scores, the auction house, lot number and auction date, cluster
  * names, unknown reasons, VIN and plate never appear (PRD §3 D4, AC-9); a cluster shows only through an owner-set
- * customer label. Korean recipients read the site's names; English ones the canonical make and model, the
- * generation code of the table and translated codes.
+ * customer label. The VIS shows only as the stock number (재고번호) of G9's own stock - won or purchased - never on an
+ * auction lot before purchase (PRD §3 D15, Q34). Korean recipients read the site's names; English ones the canonical
+ * make and model, the generation code of the table and translated codes.
  */
 import { COLOR_GROUPS, type AgentConfig, type ColorGroup, type Customer, type DispatchMessage, type Inquiry, type ScopeClass, type Vehicle, type VehicleDetails } from "@crm/contracts";
+import { stockNumber } from "./lot-price.js";
 import { fmtInt, fmtKm, fmtMoney } from "./money.js";
 import { lotGeneration } from "./parser/generations.js";
 import { offerPrice, quotePrice } from "./pricing.js";
@@ -297,6 +299,8 @@ export function renderMessage(
       if (sub) lines.push(`  ▸ ${sub}`);
       for (const it of s.items) {
         const bits = detailsLine(it, ko);
+        const stock = stockNumber(it.vehicle);
+        if (stock) bits.push(ko ? `재고번호 ${stock}` : `stock no. ${stock}`);
         bits.push(...customerLabels(it.group));
         const p = quoted(it.vehicle, cfg, quote);
         if (p) bits.push((ko ? "가격 " : "price ") + (p.converted ? `${fmtMoney(p.amount, p.currency)} (${fmtMoney(p.krw, "KRW")})` : fmtMoney(p.amount, p.currency)));
@@ -348,8 +352,9 @@ export function renderMessage(
 /**
  * X4 items of one recipient's plan, in the numbered order of its message: the 9 details, the group labels (차종·세대
  * without the unknown-세대 marker, the 하위군 only when the message prints its line, owner-set cluster labels) and the
- * offer price in the quote currency - no date, internal price or cluster name. `lot_key` is the internal join key
- * (it encodes house, round and entry): the channel sends the body only, never the items' keys.
+ * offer price in the quote currency - no date, internal price or cluster name - and `vis`, the stock number the body
+ * prints (G9's own stock only). `lot_key` is the internal join key (it encodes house, round and entry): the channel
+ * sends the body only, never the items' keys.
  */
 export function dispatchItems(groups: readonly MessageGroup[], cfg: PriceCfg, opts: { currency?: string } = {}): DispatchMessage["items"] {
   const quote = (opts.currency ?? "KRW").toUpperCase();
@@ -360,6 +365,7 @@ export function dispatchItems(groups: readonly MessageGroup[], cfg: PriceCfg, op
         const labels = customerLabels(it.group);
         return {
           lot_key: it.pick.vehicle_id,
+          vis: stockNumber(it.vehicle),
           details: it.details,
           group: {
             node_label: g.group ? customerNodeLabel(g.group.node_label) : groupHeader({ ...g, classes: [] }, true),

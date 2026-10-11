@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync, cpSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { AdminInputError, CrmRepository, importWorkspace, migrate, parseOfferMarkup, SettingsStore, type Db } from "../src/storage/index.js";
+import { AdminInputError, CrmRepository, importWorkspace, migrate, MIGRATIONS, openPglite, parseOfferMarkup, SettingsStore, type Db } from "../src/storage/index.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 
 let db: Db;
@@ -18,9 +18,56 @@ describe("migrations", () => {
   it("apply once and are recorded", async () => {
     expect(await migrate(db)).toEqual([]);
     const { rows } = await db.query<{ version: string }>("SELECT version FROM crm_schema_migrations");
-    expect(rows.map((r) => r.version)).toEqual(["001_init", "002_methods", "003_dispatch_approval", "004_whatsapp"]);
+    expect(rows.map((r) => r.version)).toEqual(["001_init", "002_methods", "003_dispatch_approval", "004_whatsapp", "005_vis"]);
     const ext = await db.query("SELECT 1 FROM pg_extension WHERE extname = 'vector'");
     expect(ext.rows).toHaveLength(1);
+  });
+});
+
+describe("VIS and 재고번호 (PRD §3 D15, Q34)", () => {
+  const lot = { make: "kia", model: "sorento", year: 2019, mileage_km: 80_000, price: 20_000_000 };
+
+  it("adds the vis column to existing lots, taking a VIS the stored record already holds", async () => {
+    const old = await openPglite();
+    try {
+      await migrate(old, MIGRATIONS.filter((m) => m.version < "005"));
+      const row = (id: string, data: object) => old.query("INSERT INTO crm_lots (vehicle_id, lot_key, auction_result, status, data) VALUES ($1, $1, $2, 'available', $3)", [id, (data as { auction_result: string }).auction_result, JSON.stringify(data)]);
+      await row("L1", { vehicle_id: "L1", ...lot, auction_result: "won", vis: "NA123456" });
+      await row("L2", { vehicle_id: "L2", ...lot, auction_result: "upcoming" });
+      await row("L3", { vehicle_id: "L3", ...lot, auction_result: "won", vis: "12가3456" }); // never a plate
+      expect(await migrate(old)).toEqual(["005_vis"]);
+      const { rows } = await old.query<{ vehicle_id: string; vis: string | null; stock_no: string | null }>("SELECT vehicle_id, vis, stock_no FROM crm_lots ORDER BY vehicle_id");
+      expect(rows).toEqual([
+        { vehicle_id: "L1", vis: "NA123456", stock_no: "NA123456" },
+        { vehicle_id: "L2", vis: null, stock_no: null },
+        { vehicle_id: "L3", vis: null, stock_no: null },
+      ]);
+    } finally {
+      await old.close();
+    }
+  });
+
+  it("numbers G9's own stock by its VIS: the stock number follows the lot state; no other value is ever stored", async () => {
+    const repo = new CrmRepository(db);
+    await repo.upsertLot({ vehicle_id: "A1", ...lot, vis: "PA000001" }); // an upcoming auction lot
+    await repo.upsertLot({ vehicle_id: "A2", ...lot, vis: "PA000001", auction_result: "won" }); // the same car relisted and won
+    await repo.upsertLot({ vehicle_id: "A3", ...lot, vis: null, auction_result: "purchased" }); // no VIN: no stock number
+    await repo.upsertLot({ vehicle_id: "A4", ...lot });
+    const cols = async () => (await db.query<{ vehicle_id: string; vis: string | null; stock_no: string | null }>("SELECT vehicle_id, vis, stock_no FROM crm_lots ORDER BY vehicle_id")).rows;
+    expect(await cols()).toEqual([
+      { vehicle_id: "A1", vis: "PA000001", stock_no: null },
+      { vehicle_id: "A2", vis: "PA000001", stock_no: "PA000001" },
+      { vehicle_id: "A3", vis: null, stock_no: null },
+      { vehicle_id: "A4", vis: null, stock_no: null },
+    ]);
+    expect((await repo.lotsByVis("pa 000001")).map((v) => v.vehicle_id).sort()).toEqual(["A1", "A2"]);
+    expect((await repo.lotsByVis("PA000001", { stock: true })).map((v) => v.vehicle_id)).toEqual(["A2"]);
+    expect(await repo.lotsByVis("12가3456")).toEqual([]);
+    // sold on: the stock number goes with the state
+    await repo.upsertLot({ vehicle_id: "A2", ...lot, vis: "PA000001", auction_result: "sold" });
+    expect((await cols()).find((r) => r.vehicle_id === "A2")!.stock_no).toBeNull();
+    await expect(repo.upsertLot({ vehicle_id: "A5", ...lot, vis: "12가3456" })).rejects.toThrow();
+    await expect(db.query("UPDATE crm_lots SET vis = '12가3456' WHERE vehicle_id = 'A4'")).rejects.toThrow();
   });
 });
 

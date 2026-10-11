@@ -989,8 +989,7 @@
     }
    ],
    "accident": {
-    "policy": "paint_max",
-    "n": 0,
+    "policy": "no_judgment",
     "term": "완전무사고"
    }
   }
@@ -1032,6 +1031,84 @@
    "accident": {
     "policy": "frame_clean",
     "term": "simple replacement ok"
+   }
+  }
+ },
+ {
+  "input": "아반떼 CN7 2021년식, 외판 1판 도장 이하, 외판 교환 2판까지 OK",
+  "inquiry": {
+   "customer_id": "C1",
+   "makes": [],
+   "models": [
+    "avante"
+   ],
+   "year_min": 2021,
+   "year_max": 2021,
+   "budget_min": null,
+   "budget_max": null,
+   "currency": "KRW",
+   "mileage_max": null,
+   "fuels": [],
+   "transmissions": [],
+   "body_types": [],
+   "quantity": 1,
+   "destination_country": null,
+   "text": "아반떼 CN7 2021년식, 외판 1판 도장 이하, 외판 교환 2판까지 OK",
+   "source": "rules",
+   "status": "new",
+   "accident": {
+    "policy": "paint_max",
+    "n": 1,
+    "term": "외판 1판 도장"
+   },
+   "generations": [
+    {
+     "family": "avante",
+     "stems": [
+      "현대|아반떼|아반떼(CN7)",
+      "현대|아반떼|더 뉴아반떼(CN7)",
+      "현대|아반떼|더 뉴아반떼 N"
+     ],
+     "codes": [
+      "CN7"
+     ],
+     "years": [
+      2020,
+      null
+     ],
+     "term": "cn7",
+     "ambiguous": false
+    }
+   ]
+  }
+ },
+ {
+  "input": "Grandeur 2019, max 2 outer panels painted, no frame damage, under 2000만원",
+  "inquiry": {
+   "customer_id": "C1",
+   "makes": [],
+   "models": [
+    "grandeur"
+   ],
+   "year_min": 2019,
+   "year_max": 2019,
+   "budget_min": null,
+   "budget_max": 20000000,
+   "currency": "KRW",
+   "mileage_max": null,
+   "fuels": [],
+   "transmissions": [],
+   "body_types": [],
+   "quantity": 1,
+   "destination_country": null,
+   "text": "Grandeur 2019, max 2 outer panels painted, no frame damage, under 2000만원",
+   "source": "rules",
+   "status": "new",
+   "accident": {
+    "policy": "paint_max",
+    "n": 2,
+    "frame_clean": true,
+    "term": "no frame damage max 2 outer panels painted"
    }
   }
  }

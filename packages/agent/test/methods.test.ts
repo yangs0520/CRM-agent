@@ -519,6 +519,16 @@ describe("METHOD 3 - targeting through X2/X3", () => {
       expect(clean.filters.buyer_preferences).toEqual(["무사고·무교환"]); // the codebook's preference name
       expect(clean.r.lots.length).toBeGreaterThan(0);
       for (const l of clean.r.lots) expect(l.reasons).toContain("미확인: 사고 (무사고 — 판정 값 전무)");
+      // 외판 n판 도장 (Q32) is a key with no codebook preference; an exchange count is no key: not checked, for the approver
+      const outer = await run({ text: "쏘렌토 2020 외판 2판 도장, 외판 교환 1판까지", models: ["sorento"], year_min: 2020, year_max: 2020 });
+      expect(outer.filters.accident).toEqual({ policy: "paint_max", n: 2, on_unknown: "review" });
+      expect(outer.filters.buyer_preferences).toEqual([]);
+      expect(outer.r.lots.length).toBeGreaterThan(0);
+      for (const l of outer.r.lots) expect(l.reasons).toEqual(expect.arrayContaining(["미확인: 사고 (외판 2판 도장 이하)", "not checked: 외판 교환 1판"]));
+      const exchangeOnly = await run({ text: "쏘렌토 2020 외판 교환 2판", models: ["sorento"], year_min: 2020, year_max: 2020 });
+      expect(exchangeOnly.filters).not.toHaveProperty("accident");
+      expect(exchangeOnly.r.lots.length).toBeGreaterThan(0);
+      for (const l of exchangeOnly.r.lots) expect(l.reasons).toContain("not checked: 외판 교환 2판");
       const plain = await run({ text: "Kia Sorento 2020", models: ["sorento"], year_min: 2020, year_max: 2020 });
       expect(plain.filters.buyer_preferences).toEqual([]);
       expect(plain.filters).not.toHaveProperty("accident");
@@ -536,6 +546,19 @@ describe("METHOD 3 - targeting through X2/X3", () => {
       // a year is no seat count, and contact details are blanked first
       expect(uncheckedTerms("Kia Sorento 2019 budget 2000만원, awd@mail.example")).toEqual([]);
       expect(uncheckedTerms(null)).toEqual([]);
+      // no accident key counts exchanges (Q32): an exchange count is carried to the approver as not checked
+      expect(uncheckedTerms("쏘렌토 외판 교환 2판까지, 도장 1판")).toEqual(["외판 교환 2판"]);
+      expect(uncheckedTerms("max two panels replaced, 4x4")).toEqual(["외판 교환 2판", "4WD"]);
+      expect(uncheckedTerms("외판 2판 도장, 단순교환 OK")).toEqual([]);
+      // the approver sees the exchange count's own number, whatever the word order
+      expect(uncheckedTerms("도장 2판 교환 1판")).toEqual(["외판 교환 1판"]);
+      expect(uncheckedTerms("판금 2판 교환 1판 이하")).toEqual(["외판 교환 1판"]);
+      expect(uncheckedTerms("쏘렌토 교환 외판 2판")).toEqual(["외판 교환 2판"]);
+      expect(uncheckedTerms("max 2 replaced panels")).toEqual(["외판 교환 2판"]);
+      // no key rules out every exchange or every 판금 on its own; the frame and 도장·판금 negations are keys
+      expect(uncheckedTerms("도장 1판 이하 교환 없는 차")).toEqual(["교환 없음"]);
+      expect(uncheckedTerms("판금 없는 차, no replaced panels")).toEqual(["판금 없음", "교환 없음"]);
+      for (const t of ["골격 판금 없는 차", "프레임 교환 없음", "도장·판금 없는 차", "무교환"]) expect(uncheckedTerms(t), t).toEqual([]);
       // what the condition readers take instead
       expect(inquiryConditions(inquiry({ text: "7-seater SUV, 4x4, no accident" }))).toEqual({ seats: { values: [7] }, accident: { policy: "no_judgment", term: "no accident" } });
       expect(inquiryConditions(inquiry({ text: "경차 모닝 사고 없는 차" })).accident?.policy).toBe("no_judgment");
@@ -696,12 +719,16 @@ describe("METHOD 3 - targeting through X2/X3", () => {
       // a stored inquiry with a legacy policy parses as the user's key and encodes as it (G2)
       const legacy = (policy: string, n?: number) => encodeConditions({ accident: Inquiry.parse({ inquiry_id: "Q", customer_id: "C", created_at: NOW, accident: { policy, ...(n === undefined ? {} : { n }), term: policy } }).accident }).filters.accident;
       expect(legacy("no_accident")).toEqual({ policy: "no_judgment", on_unknown: "review" });
-      expect(legacy("no_paint")).toEqual({ policy: "paint_max", n: 0, on_unknown: "review" });
+      expect(legacy("no_paint")).toEqual({ policy: "no_judgment", on_unknown: "review" }); // v1.8 완전무사고: no exchange either
       expect(legacy("panels_max", 2)).toEqual({ policy: "paint_max", n: 2, on_unknown: "review" });
-      expect(legacy("exchange_max", 1)).toEqual({ policy: "paint_max", n: 1, on_unknown: "review" });
+      expect(legacy("exchange_max", 1)).toBeUndefined(); // 외판 교환 n판 is no key (Q32): sent as no filter
       expect(legacy("legal_no_accident")).toEqual({ policy: "frame_clean", on_unknown: "review" });
       const painted = judgmentFromPos({ P01: ["PAINT"], "P02.L": ["PAINT"] }, { site: "kolon", special: false, flood: false });
       const kcarClean = judgmentFromPos({}, { site: "kcar" });
+      const doorExchanged = judgmentFromPos({ "P03.F.L": ["REPLACED"] }, { site: "kolon" });
+      const exchangedOnly = judgmentFromPos({ P01: ["REPLACED"], "P02.L": ["REPLACED"], P04: ["REPLACED"], "P14.A.L": ["PAINT"] }, { site: "kolon" });
+      const roofSheet = judgmentFromPos({ P07: ["SHEET_WELD"] }, { site: "glovis" });
+      const quarterReplaced = judgmentFromPos({ "P06.R": ["WELD_CUT"] }, { site: "glovis" });
       const cases: Array<[string, Parameters<typeof checkAccident>[0], AccidentJudgment | undefined, string]> = [
         ["무사고: clean KOLON detail passes", { policy: "no_judgment" }, clean, "pass"],
         ["무사고: coarse 무사고 label is unknown (paint not recorded)", { policy: "no_judgment" }, coarseClean, "unknown"],
@@ -710,10 +737,16 @@ describe("METHOD 3 - targeting through X2/X3", () => {
         ["무사고: 골격 label fails", { policy: "no_judgment" }, frame, "fail"],
         ["무사고: no record is unknown", { policy: "no_judgment" }, judgmentNone(), "unknown"],
         ["무사고: no judgment at all is unknown", { policy: "no_judgment" }, undefined, "unknown"],
-        ["도장 2판 이하: 2 painted pass", { policy: "paint_max", n: 2 }, painted, "pass"],
-        ["도장 2판 미만: 2 painted fail", { policy: "paint_max", n: 2, op: "lt" }, painted, "fail"],
-        ["도장 1판 이하: 2 painted fail", { policy: "paint_max", n: 1 }, painted, "fail"],
-        ["도장 2판 이하: coarse 무사고 is unknown", { policy: "paint_max", n: 2 }, coarseClean, "unknown"],
+        ["외판 2판 도장 이하: 2 painted pass", { policy: "paint_max", n: 2 }, painted, "pass"],
+        ["외판 2판 도장 미만: 2 painted fail", { policy: "paint_max", n: 2, op: "lt" }, painted, "fail"],
+        ["외판 1판 도장 이하: 2 painted fail", { policy: "paint_max", n: 1 }, painted, "fail"],
+        ["외판 2판 도장 이하: coarse 무사고 is unknown", { policy: "paint_max", n: 2 }, coarseClean, "unknown"],
+        ["도장 이력 없음: an exchanged door passes (외판 0판 도장)", { policy: "paint_max", n: 0 }, doorExchanged, "pass"],
+        ["무사고 도장 1판: an exchanged door fails", { policy: "paint_max", n: 1, strict: true }, doorExchanged, "fail"],
+        ["stored v1.8 no_paint (완전무사고): an exchanged door fails", legacy("no_paint")!, doorExchanged, "fail"],
+        ["외판 1판 도장 이하: 3 exchanged outer panels and a painted frame pass", { policy: "paint_max", n: 1 }, exchangedOnly, "pass"],
+        ["차대·골격 사고 없음: 판금 on the roof passes (rank 2 판금 is no 골격 사고)", { policy: "frame_clean" }, roofSheet, "pass"],
+        ["차대·골격 사고 있음: an exchanged quarter panel passes", { policy: "frame_accident" }, quarterReplaced, "pass"],
         ["차대·골격 사고 있음: 골격 label passes", { policy: "frame_accident" }, frame, "pass"],
         ["차대·골격 사고 없음: 골격 label fails", { policy: "frame_clean" }, frame, "fail"],
         ["차대·골격 사고 없음: clean detail passes", { policy: "frame_clean" }, clean, "pass"],
@@ -732,9 +765,11 @@ describe("METHOD 3 - targeting through X2/X3", () => {
         { site: "kolon" },
       );
       expect(j.judged.map((x) => [x.pos, x.class])).toEqual([["P01", "PAINT"], ["P02.L", "SHEET"], ["P03.F.R", "EXCH"], ["P05", "EXCH"], ["P06.?", "SHEET"], ["P10", "EXCH"]]);
-      expect(j).toMatchObject({ evidence: "detail", n_min: 6, n_max: 6, exch: true, frame_es: true, frame_paint: false });
+      // 외판 도장: 후드 도장, 프론트펜더 판금, 쿼터패널 판금 (the exchanged door and P05 do not count)
+      expect(j).toMatchObject({ evidence: "detail", n_min: 6, n_max: 6, outer_min: 3, outer_max: 3, exch: true, frame: true });
+      expect(j.judged.filter((x) => x.classes).map((x) => [x.pos, x.classes])).toEqual([["P02.L", ["SHEET", "PAINT"]], ["P05", ["EXCH", "PAINT"]]]);
       expect(j.noted).toEqual([{ pos: "P04", part: "트렁크리드", type: "SCRATCH" }]);
-      expect(judgmentFromPos({}, { site: "kolon" })).toMatchObject({ n_min: 0, n_max: 0, exch: false, frame_es: false, frame_paint: false });
+      expect(judgmentFromPos({}, { site: "kolon" })).toMatchObject({ n_min: 0, n_max: 0, outer_min: 0, outer_max: 0, exch: false, frame: false });
     });
 
     it("scores partial C / O as weighted field agreement with any-of and the unknown credit (§4.2 examples)", () => {

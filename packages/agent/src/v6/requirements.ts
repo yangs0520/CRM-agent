@@ -52,24 +52,24 @@ export function inquiryConditions(q: Pick<Inquiry, "text" | (typeof CONDITION_KE
 }
 
 /**
- * Codebook buyer-preference names (`filters.buyer_preferences`, MD §13) for the keys that have one: 무사고 / 0판 / 무사고
- * 도장 n판 rule out an exchange (무사고·무교환), 차대·골격 사고 없음 is the legal no-accident reading. A literal 도장 n판
- * (교환 counts as 판) and 차대·골격 사고 있음 have none.
+ * Codebook buyer-preference names (`filters.buyer_preferences`, MD §13) for the keys that have one: 무사고 / 무사고 도장 n판
+ * rule out an exchange (무사고·무교환), 차대·골격 사고 없음 is the legal no-accident reading (Q31). A plain 외판 n판 도장
+ * (도장 이력 없음 included: an exchange alone passes it) and 차대·골격 사고 있음 have none.
  */
 function accidentPreference(a: Pick<AccidentWish, "policy" | "n" | "strict" | "frame_clean">): string | null {
-  if (a.policy === "no_judgment" || (a.policy === "paint_max" && (!a.n || a.strict))) return "무사고·무교환";
+  if (a.policy === "no_judgment" || (a.policy === "paint_max" && a.strict)) return "무사고·무교환";
   if (a.policy === "frame_clean" || (a.policy === "paint_max" && a.frame_clean)) return "법정 무사고(단순수리 포함)";
   return null;
 }
 const FLOOD_PREFERENCE = "침수 이력 없음";
 
 /** The X2 accident filter of a wish; null for `any` without 침수 or for "0판 미만" (no filter). */
-export function accidentFilter(a: AccidentWish | undefined, opts: { frameCountsPaint?: boolean } = {}): AccidentFilter | null {
+export function accidentFilter(a: AccidentWish | undefined): AccidentFilter | null {
   if (!a || (a.policy === "any" && !a.flood_free)) return null;
   const n = a.n ?? 0;
   if (a.policy === "paint_max" && a.op === "lt" && n < 1) {
     // "0판 미만" is no count; a 차대·골격 사고 없음 stated with it stays the frame key
-    if (a.frame_clean) return { policy: "frame_clean", ...(opts.frameCountsPaint === false ? { frame_counts_paint: false } : {}), ...(a.flood_free ? { flood_free: true } : {}), on_unknown: "review" };
+    if (a.frame_clean) return { policy: "frame_clean", ...(a.flood_free ? { flood_free: true } : {}), on_unknown: "review" };
     return a.flood_free ? { policy: "any", flood_free: true, on_unknown: "review" } : null;
   }
   return {
@@ -77,7 +77,6 @@ export function accidentFilter(a: AccidentWish | undefined, opts: { frameCountsP
     ...(a.policy === "paint_max"
       ? { n, ...(a.op === "lt" ? { op: "lt" as const } : {}), ...(a.strict ? { strict: true } : {}), ...(a.frame_clean ? { frame_clean: true } : {}) }
       : {}),
-    ...(opts.frameCountsPaint === false ? { frame_counts_paint: false } : {}),
     ...(a.flood_free ? { flood_free: true } : {}),
     on_unknown: "review",
   };
@@ -97,17 +96,16 @@ export interface ConditionEncoding {
  * X2 encoding of the conditions (§4.1): hard parts as filters with on_unknown "review", wanted colours as the
  * soft C field `color4` (a `must` colour is also the filter), every option wish as an O group (a `must`
  * one is also in options_required), the accident wish as the user's key (op lt and strict carried over). Codes and raw values only - AUTO
- * AUCTION ANALYSIS builds slot values. `frameCountsPaint` false (config accident_frame_counts_paint) goes into
- * the accident filter so both sides read 도장 on a frame position the same way.
+ * AUCTION ANALYSIS builds slot values.
  */
-export function encodeConditions(c: Conditions, opts: { frameCountsPaint?: boolean } = {}): ConditionEncoding {
+export function encodeConditions(c: Conditions): ConditionEncoding {
   const wanted = c.colors ?? [];
   // a group both wanted and excluded keeps the wish, as the rule parser reads it (conditions.ts readColors): the
   // Claude parser may send both, and excluding the group would remove the colour asked for
   const excluded = (c.colors_excluded ?? []).filter((g) => !wanted.some((w) => w.group === g));
   const mustColors = wanted.filter((w) => w.need === "must").map((w) => w.group);
   const a = c.accident;
-  const accident = accidentFilter(a, opts);
+  const accident = accidentFilter(a);
   const preference = a ? accidentPreference(a) : null;
   const seats: SeatsFilter | null = c.seats && (c.seats.values?.length || c.seats.min !== undefined || c.seats.max !== undefined) ? { ...c.seats, on_unknown: "review" } : null;
   const options = c.options ?? [];
@@ -190,7 +188,7 @@ export function checkColorExcluded(excluded: readonly string[], ev: LotEvidence 
 const worst = (checks: readonly Check[]): Check => (checks.includes("fail") ? "fail" : checks.includes("unknown") ? "unknown" : "pass");
 
 /** The accident key and 침수 이력 없음 on a lot's judgment (./judgments.ts). */
-export function checkAccident(f: Pick<AccidentFilter, "policy" | "n" | "op" | "strict" | "frame_clean" | "frame_counts_paint" | "flood_free">, j: AccidentJudgment | null | undefined): Check {
+export function checkAccident(f: Pick<AccidentFilter, "policy" | "n" | "op" | "strict" | "frame_clean" | "flood_free">, j: AccidentJudgment | null | undefined): Check {
   return worst([checkAccidentKey(f, j), ...(f.flood_free ? [checkFloodFree(j)] : [])]);
 }
 
@@ -202,7 +200,7 @@ const OPTION_EN: Readonly<Record<string, string>> = { OP_SUNROOF: "sunroof", OP_
 const OPTION_KO: Readonly<Record<string, string>> = { OP_SUNROOF: "썬루프", OP_PANORAMA: "파노라마 썬루프", OP_NAVI: "내비게이션", OP_SMART_KEY: "스마트키" };
 const optionName = (anyOf: readonly string[], names: Readonly<Record<string, string>>): string => names[anyOf[0]!] ?? anyOf[0]!;
 
-/** An accident wish in the user's wording (the 읽은 조건 card): "무사고 — 판정 값 전무", "도장 2판 미만", "무사고 도장 1판 이하". */
+/** An accident wish in the user's wording (the 읽은 조건 card): "무사고 — 판정 값 전무", "외판 2판 도장 미만", "무사고 외판 1판 도장 이하". */
 export function accidentPolicyKo(a: Pick<AccidentWish, "policy" | "n" | "op" | "strict" | "frame_clean">): string {
   return accidentKeyKo(a);
 }

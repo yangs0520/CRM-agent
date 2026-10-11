@@ -138,6 +138,18 @@
           "lot_key": {
             "type": "string"
           },
+          "vis": {
+            "default": null,
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-HJ-NPR-Z0-9]{8}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "score": {
             "type": "number"
           },
@@ -626,19 +638,30 @@
                   }
                 ]
               },
+              "outer_min": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "outer_max": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "exch": {
                 "type": [
                   "boolean",
                   "null"
                 ]
               },
-              "frame_es": {
-                "type": [
-                  "boolean",
-                  "null"
-                ]
-              },
-              "frame_paint": {
+              "frame": {
                 "type": [
                   "boolean",
                   "null"
@@ -691,6 +714,18 @@
                         "SHEET",
                         "PAINT"
                       ]
+                    },
+                    "classes": {
+                      "minItems": 1,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "EXCH",
+                          "SHEET",
+                          "PAINT"
+                        ]
+                      }
                     }
                   },
                   "required": [
@@ -749,9 +784,10 @@
               "evidence",
               "n_min",
               "n_max",
+              "outer_min",
+              "outer_max",
               "exch",
-              "frame_es",
-              "frame_paint",
+              "frame",
               "special",
               "repaint_all",
               "flood"

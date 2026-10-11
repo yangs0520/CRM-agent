@@ -1,6 +1,6 @@
 import { AAA_COLLECTOR_FIELDS, AgentConfig, LotPrice } from "@crm/contracts";
 import { describe, expect, it } from "vitest";
-import { classifyLotPrice, offerPriceForLot } from "../src/lot-price.js";
+import { classifyLotPrice, isOwnStock, offerPriceForLot, stockNumber } from "../src/lot-price.js";
 
 const cfg = AgentConfig.parse({});
 const lot = (o: Partial<LotPrice>): LotPrice =>
@@ -32,5 +32,18 @@ describe("X3 price -> offer (PRD §3 D4 · D8)", () => {
 
   it("never offers cancelled lots", () => {
     expect(classifyLotPrice(lot({ result: "취소" }))).toMatchObject({ applied_price: null, reason: "CANCELLED" });
+  });
+});
+
+describe("재고번호 = VIS of G9's own stock (PRD §3 D15, Q34)", () => {
+  it("numbers won and purchased cars by their VIS, never an auction lot before purchase", () => {
+    expect(["won", "purchased"].every((r) => isOwnStock(r as never))).toBe(true);
+    for (const r of ["upcoming", "passed", "sold_other", "sold", null, undefined] as const) expect(isOwnStock(r), String(r)).toBe(false);
+    expect(stockNumber({ auction_result: "won", vis: "NA123456" })).toBe("NA123456");
+    expect(stockNumber({ auction_result: "purchased", vis: "NA123456" })).toBe("NA123456");
+    expect(stockNumber({ auction_result: "purchased", vis: null })).toBeNull(); // no VIN
+    expect(stockNumber({ auction_result: "purchased" })).toBeNull(); // stored before the VIS
+    expect(stockNumber({ auction_result: "upcoming", vis: "NA123456" })).toBeNull();
+    expect(stockNumber({ auction_result: "passed", vis: "NA123456" })).toBeNull();
   });
 });

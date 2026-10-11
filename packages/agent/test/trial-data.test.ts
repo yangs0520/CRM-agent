@@ -482,21 +482,21 @@ describe("trial search (stand-in for X2 -> X3)", () => {
       expect(trialDetails(w.byKey.get("glovis|1136|1100||0105")!)!.name.gen).toBeNull(); // 포터2 has no 세대 string
       expect(trialEvidence(carnival)!.options).toMatchObject({ coverage: true, present: expect.arrayContaining(["OP_SUNROOF", "OP_SMART_KEY"]), imputed: [] });
       expect(trialEvidence(w.byKey.get(AVANTE)!)).not.toHaveProperty("options"); // no option list
-      // coarse list labels read per site (AAA_SEARCH_CONTRACT §4.5): KOLON 무사고 = no exchange, no frame 판금;
-      // K Car = no exchange; GLOVIS badge = nothing
-      expect(trialJudgment(carnival)).toMatchObject({ evidence: "coarse", n_min: 0, n_max: null, exch: false, frame_es: false, frame_paint: null, judged: [] });
-      expect(trialJudgment(w.byKey.get("kcar|R1004|172|A|1001")!)).toMatchObject({ evidence: "coarse", exch: false, frame_es: null });
-      expect(trialJudgment(w.byKey.get("glovis|1136|1100||0101")!)).toMatchObject({ evidence: "coarse", exch: null, frame_es: null });
+      // coarse list labels read per site (AAA_SEARCH_CONTRACT §4.5): KOLON 무사고 = no exchange, no frame 판금, so no 골격
+      // 사고 (Q31); K Car = no exchange; GLOVIS badge = nothing; a label never bounds the 외판 도장 count
+      expect(trialJudgment(carnival)).toMatchObject({ evidence: "coarse", n_min: 0, n_max: null, outer_min: 0, outer_max: null, exch: false, frame: false, judged: [] });
+      expect(trialJudgment(w.byKey.get("kcar|R1004|172|A|1001")!)).toMatchObject({ evidence: "coarse", exch: false, frame: null });
+      expect(trialJudgment(w.byKey.get("glovis|1136|1100||0101")!)).toMatchObject({ evidence: "coarse", exch: null, frame: null });
       const d = await detailedWorld();
       expect(d.evidence.get(KOLON_CARNIVAL)!.details.color).toEqual({ raw: null, group4: "CG_WHITE" });
       expect(trialJudgment(d.byKey.get(KOLON_CARNIVAL)!)).toEqual({
-        evidence: "detail", n_min: 2, n_max: 2, exch: false, frame_es: false, frame_paint: false, special: null, repaint_all: false, flood: false,
+        evidence: "detail", n_min: 2, n_max: 2, outer_min: 2, outer_max: 2, exch: false, frame: false, special: null, repaint_all: false, flood: false,
         judged: [{ pos: "P01", part: "후드", rank: "1", class: "PAINT" }, { pos: "P02.L", part: "프론트펜더(좌)", rank: "1", class: "PAINT" }],
         noted: [],
       });
-      // a K Car detail records exchanges and 판금 only: no upper bound, paint unknown
-      expect(trialJudgment(d.byKey.get(KCAR_SORENTO)!)).toMatchObject({ evidence: "detail", n_min: 0, n_max: null, exch: false, frame_es: false, frame_paint: null });
-      expect(trialJudgment(d.byKey.get("kcar|R1004|172|B|2003")!)).toMatchObject({ evidence: "coarse", n_min: 1, exch: null, frame_es: true });
+      // a K Car detail records exchanges and 판금 only: no upper bounds, the 골격 사고 exact
+      expect(trialJudgment(d.byKey.get(KCAR_SORENTO)!)).toMatchObject({ evidence: "detail", n_min: 0, n_max: null, outer_min: 0, outer_max: null, exch: false, frame: false });
+      expect(trialJudgment(d.byKey.get("kcar|R1004|172|B|2003")!)).toMatchObject({ evidence: "coarse", n_min: 1, exch: null, frame: true });
       const kcar = d.evidence.get(KCAR_SORENTO)!;
       expect(kcar.options!.present).toEqual([]); // flagged is_imputed: nothing counts as observed
       expect(kcar.options!.imputed.length).toBeGreaterThan(0);
@@ -516,6 +516,13 @@ describe("trial search (stand-in for X2 -> X3)", () => {
       expect(j).toMatchObject({ evidence: "detail", n_min: 2, n_max: null, exch: true });
       expect(checkAccidentKey({ policy: "paint_max", n: 2 }, j)).toBe("unknown");
       expect(checkAccidentKey({ policy: "paint_max", n: 2 }, trialJudgment({ ...lot, flags: [] }))).toBe("pass");
+      // a detail grade without its positions: the ladder's worst position says what is absent (≤ 2 no exchange, ≤ 4 no
+      // 골격 사고 - rank 2 판금 is grade 4, Q31), an unread symbol leaves the grade a lower bound only
+      const graded = (grade: number, flags: string[] = []) => trialJudgment({ ...lot, pos: null, grade, grade_coarse: false, flags });
+      expect([1, 2, 3, 4, 5, 6].map((g) => [graded(g).n_min, graded(g).exch, graded(g).frame])).toEqual([
+        [0, false, false], [1, false, false], [1, true, false], [1, null, false], [1, true, true], [1, null, true],
+      ]);
+      expect(graded(3, ["grade_masked_unknown_symbol"])).toMatchObject({ evidence: "partial", exch: true, frame: null, outer_min: 0, outer_max: null });
     });
 
     it("drops FAIL lots, returns UNKNOWN ones with checks, and keeps the 9-seaters for 9인승", async () => {
@@ -538,20 +545,20 @@ describe("trial search (stand-in for X2 -> X3)", () => {
       expect(cleanKeys).not.toContain("kcar|R1004|172|B|2003");
       expect(cleanKeys).not.toContain(KOLON_CARNIVAL);
       expect(clean.results.find((r) => r.lot_key === KCAR_SORENTO)).toMatchObject({ checks: { accident: "unknown" }, accident: { evidence: "detail", n_max: null } });
-      // 도장 n판: the literal 판정 판수, PASS only with an upper bound
+      // 외판 n판 도장: outer positions with 도장 or 판금 (Q32), PASS only with an upper bound
       const paint = await searchWith(w, "카니발 도장 2판", { accident: { policy: "paint_max", n: 2 } });
       const checks = new Map(paint.results.map((r) => [r.lot_key, r.checks.accident]));
       expect(checks.get(KOLON_CARNIVAL)).toBe("pass");
       expect(checks.get(KCAR_SORENTO)).toBe("unknown");
       expect((await searchWith(w, "카니발 도장 1판", { accident: { policy: "paint_max", n: 1 } })).results.map((r) => r.lot_key)).not.toContain(KOLON_CARNIVAL);
       expect((await searchWith(w, "카니발 도장 2판 미만", { accident: { policy: "paint_max", n: 2, op: "lt" } })).results.map((r) => r.lot_key)).not.toContain(KOLON_CARNIVAL);
-      // 차대·골격 사고 있음: the 골격 lot passes; a coarse KOLON 무사고 label is unknown while 도장 on rank 2 counts, fails when it does not
+      // 차대·골격 사고 있음 (Q31): the 골격 lot passes; a complete detail with 도장 only and a coarse KOLON 무사고 label fail;
+      // a K Car NONE_LISTED label (no 판금 shown) stays unknown
       const frame = await searchWith(w, "골격 사고 차", { accident: { policy: "frame_accident" } });
       expect(frame.results.find((r) => r.lot_key === "kcar|R1004|172|B|2003")?.checks.accident).toBe("pass");
-      expect(frame.results.map((r) => r.lot_key)).not.toContain(KOLON_CARNIVAL); // a complete detail without frame judgments
-      expect(frame.results.find((r) => r.lot_key === "kolon|1396|ANSEONG|A|1005")?.checks.accident).toBe("unknown");
-      const legal = await searchWith(w, "골격 사고 차", { accident: { policy: "frame_accident", frame_counts_paint: false } });
-      expect(legal.results.map((r) => r.lot_key)).not.toContain("kolon|1396|ANSEONG|A|1005");
+      expect(frame.results.map((r) => r.lot_key)).not.toContain(KOLON_CARNIVAL);
+      expect(frame.results.map((r) => r.lot_key)).not.toContain("kolon|1396|ANSEONG|A|1005");
+      expect(frame.results.find((r) => r.lot_key === "kcar|R1004|172|A|1001")?.checks.accident).toBe("unknown");
       // two must-have options on one lot: unknown when either is
       const two = await searchWith(w, "카니발", { options_required: [{ any_of: ["OP_SUNROOF"] }, { any_of: ["OP_HEAT_SEAT"] }] });
       expect(two.results.find((r) => r.lot_key === KOLON_CARNIVAL)?.checks).toEqual({ options_required: "pass" });
@@ -609,7 +616,8 @@ describe("trial search (stand-in for X2 -> X3)", () => {
         expect(r.group!.node.key.split("|")).toHaveLength(5);
         expect(r.group).toMatchObject({ clusters: [], source: "crm-recompute" });
         expect(r.details.first_registration).toBeNull();
-        expect(Object.keys(r).filter((k) => !["rank", "lot_key", "score", "block_cos", "blocks_used", "path", "ladder", "matched_chunks", "t_centroid_cos", "details", "group", "checks", "price"].includes(k))).toEqual([]);
+        expect(r.vis).toBeNull(); // the collector day has no VIS (VIN 10-17), and none is derived from node keys
+        expect(Object.keys(r).filter((k) => !["rank", "lot_key", "vis", "score", "block_cos", "blocks_used", "path", "ladder", "matched_chunks", "t_centroid_cos", "details", "group", "checks", "price"].includes(k))).toEqual([]);
       }
       const json = JSON.stringify(res.results);
       for (const field of ["auction_house", "lot_no", "auction_date", "listing", "facts", "flags", "filter_checks", "grade"]) expect(json).not.toContain(`"${field}"`);

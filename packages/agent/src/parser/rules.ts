@@ -108,6 +108,8 @@ const FROM_WORD_RE = new RegExp(
   String.raw`from(?=${S}+(?!${ci("us")}\$|(?:${alt("usd", "euros", "euro", "eur", "krw")})${NOT_AZ})\p{L})`,
   "gu",
 );
+/** A panel count with its qualifier ("외판 1판 도장 이하", "교환 2판까지"): the 이하 / 까지 is the count's, never a year's. */
+const PANEL_COUNT_RE = /\d{1,2}\s*판(?!매)\s*(?:도장|도색|판금|교환)?\s*(?:이하|이내|미만|까지)?/gu;
 /** A qualifier right after an amount or a distance belongs to it: "2000만원 이하", "10만km 이하", "$5,000 max". */
 const QUALIFIER_AFTER_RE = new RegExp(
   String.raw`^${S}*(?:이하|이상|미만|이내|초과|까지|부터|\+|(?:${alt(
@@ -911,9 +913,9 @@ function findYears(low: string, taken: readonly Span[], thisYear: number): Year[
 }
 
 /**
- * Each amount or distance with the qualifier right after it ("2000만원 이하", "10만km 이하") is blanked
- * before the year window is read, so "K5 2020년식 2000만원 이하" is 2020, not "2020 or older". The
- * window keeps its size: "이후 😀×12 2019" still reads 이후.
+ * Each amount or distance with the qualifier right after it ("2000만원 이하", "10만km 이하") and each panel count
+ * ("도장 2판 이하") is blanked before the year window is read, so "K5 2020년식 2000만원 이하" is 2020, not "2020 or
+ * older". The window keeps its size: "이후 😀×12 2019" still reads 이후.
  */
 function yearsFrom(low: string, years: readonly Year[], amounts: readonly Span[]): Record<string, number> {
   if (!years.length) return {};
@@ -923,7 +925,7 @@ function yearsFrom(low: string, years: readonly Year[], amounts: readonly Span[]
   }
   const { year: y, index: pos, end } = years[0]!;
   const qualified = amounts.map((s) => ({ start: s.start, end: s.end + (QUALIFIER_AFTER_RE.exec(low.slice(s.end))?.[0].length ?? 0) }));
-  const text = blankSpans(blankPhrases(low, FROM_WORD_RE), qualified);
+  const text = blankSpans(blankPhrases(blankPhrases(low, FROM_WORD_RE), PANEL_COUNT_RE), qualified);
   const tail = text.slice(end, end + 20);
   const head = text.slice(Math.max(0, pos - 24), pos);
   if (YEAR_MIN_WORDS.some((w) => tail.includes(w) || head.includes(w))) return { year_min: y };

@@ -3,7 +3,7 @@
  * typed columns serve lookups. A dispatch waits for a person's approval (PRD Q24); the
  * approval and its outbox message are written in one transaction (PRD §3 R3).
  */
-import { Customer, FeedbackEvent, Inquiry, Purchase, Vehicle, type CustomerInput, type FeedbackEventInput, type InquiryInput, type PurchaseInput, type VehicleInput } from "@crm/contracts";
+import { Customer, FeedbackEvent, Inquiry, normalizeVis, Purchase, Vehicle, type CustomerInput, type FeedbackEventInput, type InquiryInput, type PurchaseInput, type VehicleInput } from "@crm/contracts";
 import { TOTAL_DIM } from "@crm/encoding";
 import type { Db, Queryable } from "./db.js";
 
@@ -81,10 +81,10 @@ export class CrmRepository {
   async upsertLot(input: VehicleInput, q: Queryable = this.db): Promise<Vehicle> {
     const v = Vehicle.parse(input);
     await q.query(
-      `INSERT INTO crm_lots (vehicle_id, lot_key, release_id, auction_result, status, data) VALUES ($1, $2, $3, $4, $5, $6)
+      `INSERT INTO crm_lots (vehicle_id, lot_key, release_id, auction_result, status, data, vis) VALUES ($1, $2, $3, $4, $5, $6, $7)
        ON CONFLICT (vehicle_id) DO UPDATE SET lot_key = EXCLUDED.lot_key, release_id = EXCLUDED.release_id,
-         auction_result = EXCLUDED.auction_result, status = EXCLUDED.status, data = EXCLUDED.data, updated_at = now()`,
-      [v.vehicle_id, v.lot_key ?? null, v.release_id ?? null, v.auction_result, v.status, json(v)],
+         auction_result = EXCLUDED.auction_result, status = EXCLUDED.status, data = EXCLUDED.data, vis = EXCLUDED.vis, updated_at = now()`,
+      [v.vehicle_id, v.lot_key ?? null, v.release_id ?? null, v.auction_result, v.status, json(v), v.vis ?? null],
     );
     return v;
   }
@@ -193,6 +193,20 @@ export class CrmRepository {
   async getLots(ids: readonly string[]): Promise<Vehicle[]> {
     if (!ids.length) return [];
     const { rows } = await this.db.query<{ data: unknown }>("SELECT data FROM crm_lots WHERE vehicle_id = ANY($1::text[]) ORDER BY vehicle_id", [ids]);
+    return rows.map((r) => Vehicle.parse(r.data));
+  }
+
+  /**
+   * The stored lots of one vehicle by its VIS (Q34; a relisted car has several), newest first; `stock` = G9's own
+   * stock only, i.e. the lookup by 재고번호. A value that is no VIS finds nothing.
+   */
+  async lotsByVis(vis: string, opts: { stock?: boolean } = {}): Promise<Vehicle[]> {
+    const v = normalizeVis(vis);
+    if (!v) return [];
+    const { rows } = await this.db.query<{ data: unknown }>(
+      `SELECT data FROM crm_lots WHERE ${opts.stock ? "stock_no" : "vis"} = $1 ORDER BY updated_at DESC, vehicle_id`,
+      [v],
+    );
     return rows.map((r) => Vehicle.parse(r.data));
   }
 

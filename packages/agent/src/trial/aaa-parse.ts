@@ -605,9 +605,18 @@ export function trialJudgment(l: TrialLot): AccidentJudgment {
   if (l.grade_coarse) return judgmentFromCoarse(l.grade, source);
   if (l.grade === 0) return judgmentFromPos({}, source);
   if (l.grade === 9) return judgmentFromCoarse(9, source);
-  // a detail grade without its positions: what the grade ladder implies, nothing more (no upper bound)
+  // a detail grade without its positions: what the grade ladder implies, nothing more (no upper bounds). The grade is
+  // the worst position, so a read one also says what is absent: ≤ 2 no exchange, ≤ 4 no 골격 사고 (rank 2 판금 is
+  // grade 4, Q31); an unread symbol leaves the grade a lower bound only
   const g = l.grade;
-  return { ...judgmentNone(source), evidence: "partial", n_min: g >= 2 ? 1 : 0, exch: g === 3 || g === 5 ? true : null, frame_es: g >= 5 ? true : null };
+  const read = !source.unknownSymbol;
+  return {
+    ...judgmentNone(source),
+    evidence: "partial",
+    n_min: g >= 2 ? 1 : 0,
+    exch: g === 3 || g === 5 ? true : g <= 2 && read ? false : null,
+    frame: g >= 5 ? true : read ? false : null,
+  };
 }
 
 /**

@@ -46,6 +46,8 @@ export const QUEUE_LABELS: Readonly<Record<SalesReason, string>> = {
 export interface SearchHitRow {
   rank: number;
   lot_key: string;
+  /** VIS of the hit (VIN 10-17, Q34), the vehicle identifier; null = no VIN. */
+  vis: string | null;
   score: number;
   /** The similarity the threshold reads (targeting gateScore); differs from `score` when colour / option scores are blended in. */
   gate: number;
@@ -86,6 +88,7 @@ export function searchHitRows(hits: SearchResponse["results"], r: Pick<Targeting
     return {
       rank: h.rank,
       lot_key: h.lot_key,
+      vis: h.vis,
       score: h.score,
       gate: gateScore(h),
       decision,
@@ -93,7 +96,7 @@ export function searchHitRows(hits: SearchResponse["results"], r: Pick<Targeting
       sub: g?.sub_label ?? null,
       clusters: (g?.clusters ?? []).map((c) => c.name).filter(Boolean),
       group_source: g?.source ?? null,
-      judgment: accident && h.accident ? judgmentText(h.accident, accident.policy, accident.frame_counts_paint) : null,
+      judgment: accident && h.accident ? judgmentText(h.accident, accident.policy) : null,
     };
   });
 }

@@ -8,7 +8,7 @@
  *   X5  CRM <- AUTO AUCTION ANALYSIS   LotLookup       (PostGraphile, read-only, §3 R6)
  */
 import { z } from "zod";
-import { ColorGroup, GenerationScope, OptionCode } from "./domain.js";
+import { ColorGroup, GenerationScope, OptionCode, Vis } from "./domain.js";
 
 export const BlockId = z.enum(["V", "C", "O", "T", "N", "S"]);
 export type BlockId = z.infer<typeof BlockId>;
@@ -127,14 +127,15 @@ export type ColorFilter = z.infer<typeof ColorFilter>;
 
 /**
  * The user's 외판·골격 판정 keys (AAA_SEARCH_CONTRACT §4.4). 판정 값 = 교환 | 판금·용접 | 도장 on the counted
- * positions P01-P19; one position is one 판.
+ * positions P01-P19; one position is one 판. 골격 사고 per the law (PRD §3 D15, Q31): 교환 on a rank 2 position
+ * (쿼터패널, 루프, 사이드실), or 판금·용접 or 교환 on a rank A/B/C position - 도장 never, 판금 on rank 2 neither.
  *
  *   no_judgment     무사고 - 판정 값 전무
- *   paint_max       도장 n판 이하 (`op` le) / 미만 (`op` lt = n-1); n 0 = 도장 이력 없음 (= no_judgment). `strict`
- *                   ("무사고 도장 n판") also fails an exchange or a 판금·용접 on a rank 2/A/B/C position;
- *                   `frame_clean` ("골격 무사고 도장 n판") also applies the frame_clean key
- *   frame_accident  차대·골격 사고 있음 - a 판정 on a rank 2/A/B/C position
- *   frame_clean     차대·골격 사고 없음 - 판정 on rank 1 positions only, or none
+ *   paint_max       외판 n판 도장 이하 (`op` le) / 미만 (`op` lt = n-1): outer positions with 도장 or 판금·용접 (Q32);
+ *                   n 0 = 도장 이력 없음 (외판 0판 도장 - an exchange alone passes). `strict` ("무사고 도장 n판") also
+ *                   fails an exchange or a 골격 사고; `frame_clean` ("골격 무사고 도장 n판") also applies the frame_clean key
+ *   frame_accident  차대·골격 사고 있음
+ *   frame_clean     차대·골격 사고 없음 (법정 무사고)
  *   any             사고 무관 (only `flood_free` can make it a filter)
  */
 export const ACCIDENT_KEYS = ["any", "no_judgment", "paint_max", "frame_accident", "frame_clean"] as const;
@@ -144,10 +145,8 @@ export type AccidentKey = z.infer<typeof AccidentKey>;
 /**
  * Accident condition as a pass / fail rule on the lot's judgment (AAA_SEARCH_CONTRACT §2.2): `n` and `op` for paint_max (op
  * absent = le), `strict` for the trade phrase "무사고 도장 n판", `frame_clean` for a count stated with 차대·골격 사고 없음
- * (both keys must pass), `frame_counts_paint` whether 도장 on a rank
- * 2/A/B/C position counts as a 골격 판정 (absent = true, the user's text; false = the legal reading - the CRM
- * config `accident_frame_counts_paint`), `flood_free` adds 침수 이력 없음. Every key keeps the default hard
- * exclusions (flood total loss, bad VIN, grade 9).
+ * (both keys must pass), `flood_free` adds 침수 이력 없음. Every key keeps the default hard exclusions (flood total
+ * loss, bad VIN, grade 9). A `frame_counts_paint` an older sender adds is dropped (도장 is never a 골격 사고, Q31).
  */
 export const AccidentFilter = z
   .object({
@@ -156,7 +155,6 @@ export const AccidentFilter = z
     op: z.enum(["le", "lt"]).optional(),
     strict: z.boolean().optional(),
     frame_clean: z.boolean().optional(),
-    frame_counts_paint: z.boolean().optional(),
     flood_free: z.boolean().optional(),
     on_unknown: OnUnknown.default("review"),
   })
@@ -418,23 +416,37 @@ export const REPAIR_TYPES = [
 
 /**
  * 외판·골격 판정 of a lot (AAA_SEARCH_CONTRACT §4.5), the value the accident keys read: `N ∈ [n_min, n_max]` = 판정 판수
- * (n_max null = no upper bound), `exch` = 교환 anywhere, `frame_es` = 교환 or 판금·용접 on a rank 2/A/B/C
- * position, `frame_paint` = 도장 on one, `special` = flood / fire / total loss; each true, false or null
- * (unknown). `evidence`: a detail record (complete), a partial one, a coarse list label, or none. `judged`
- * are the counted positions with their strongest class; `noted` the ignored types (approver only);
- * `conflict` = a detail record disagrees with the lot's label (the detail wins; 판정 불일치 for the approver).
+ * over all counted positions (n_max null = no upper bound; 무사고 reads it), `outer_min`..`outer_max` = 외판 도장 판수,
+ * the outer positions (rank 1 but P05, and rank 2) with 도장 or 판금·용접 - an exchange alone does not count (Q32;
+ * paint_max reads it), `exch` = 교환 anywhere, `frame` = 골격 사고 per the law (Q31: 교환 on rank 2, 판금·용접 or 교환
+ * on rank A/B/C), `special` = flood / fire / total loss; each true, false or null (unknown). `evidence`: a detail
+ * record (complete), a partial one, a coarse list label, or none. `judged` are the counted positions with their
+ * strongest class and every class seen there (`classes`, absent = the strongest only); `noted` the ignored types
+ * (approver only); `conflict` = a detail record disagrees with the lot's label (the detail wins; 판정 불일치 for
+ * the approver).
  */
 export const AccidentJudgment = z.object({
   evidence: z.enum(["detail", "partial", "coarse", "none"]),
   n_min: z.number().int().nonnegative(),
   n_max: z.number().int().nonnegative().nullable(),
+  outer_min: z.number().int().nonnegative(),
+  outer_max: z.number().int().nonnegative().nullable(),
   exch: z.boolean().nullable(),
-  frame_es: z.boolean().nullable(),
-  frame_paint: z.boolean().nullable(),
+  frame: z.boolean().nullable(),
   special: z.boolean().nullable(),
   repaint_all: z.boolean().nullable(),
   flood: z.boolean().nullable(),
-  judged: z.array(z.object({ pos: z.string(), part: z.string(), rank: z.enum(PANEL_RANKS), class: z.enum(JUDGMENT_CLASSES) })).default([]),
+  judged: z
+    .array(
+      z.object({
+        pos: z.string(),
+        part: z.string(),
+        rank: z.enum(PANEL_RANKS),
+        class: z.enum(JUDGMENT_CLASSES),
+        classes: z.array(z.enum(JUDGMENT_CLASSES)).min(1).optional(),
+      }),
+    )
+    .default([]),
   noted: z.array(z.object({ pos: z.string(), part: z.string(), type: z.enum(REPAIR_TYPES) })).default([]),
   conflict: z.boolean().optional(),
 });
@@ -469,12 +481,15 @@ export type CProfile = z.infer<typeof CProfile>;
  * One X3 result, restricted to the user's 4.2 list (위 열거 정보 외 → 반환 불필요, AAA_SEARCH_CONTRACT §3.1): search metadata
  * (rank, score, block cosines, path, ladder), the 9 `details`, the `group` (차종·세대 | 하위군 | 클러스터), the
  * values of the requested keys only (`c_profile` in class mode or with a class in scope, `options` for the
- * requested codes, `accident` with an accident filter), `checks` per X2 filter, and - beyond the list,
- * internal only - `lot_key` and `price` (the offer rule needs it). Anything else a sender adds is dropped.
+ * requested codes, `accident` with an accident filter), `checks` per X2 filter, `vis` (the vehicle identifier, Q34)
+ * and - beyond the list, internal only - `lot_key` (the listing reference: price, X5, VIN-less lots) and `price` (the
+ * offer rule needs it). Anything else a sender adds is dropped.
  */
 export const SearchResult = z.object({
   rank: z.number().int().positive(),
   lot_key: z.string(),
+  /** VIS = VIN positions 10-17 (PRD §3 D15, Q34); null = the lot has no VIN - never the plate number. */
+  vis: Vis.nullable().default(null),
   score: z.number(),
   rrf_score: z.number().optional(),
   block_cos: z.record(z.string(), z.number()),
@@ -546,7 +561,8 @@ export const SearchError = z.object({
  * X4 - the dispatch: the message `body` is what leaves for the customer; `items` hold, per car in the body's order, the
  * 9 vehicle details, the group labels (차종·세대, the 하위군 when the body prints it, an owner-set cluster label) and
  * the offer price - no date or internal price. `lot_key` is the CRM's internal join key (it encodes the auction house,
- * round and entry) and is never put in the body.
+ * round and entry) and is never put in the body. `vis` is the stock number (재고번호 = VIS, Q34) the body prints for
+ * G9's own stock (won / purchased) only; null for an auction lot before purchase or a car without a VIN.
  */
 export const DispatchMessage = z.object({
   dispatch_id: z.string(),
@@ -558,6 +574,7 @@ export const DispatchMessage = z.object({
   items: z.array(
     z.object({
       lot_key: z.string(),
+      vis: Vis.nullable().default(null),
       details: VehicleDetails,
       group: z.object({ node_label: z.string(), sub_label: z.string().nullable(), cluster_label: z.string().nullable() }),
       offer_price: z.number().nullable(),

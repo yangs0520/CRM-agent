@@ -241,17 +241,19 @@ export function vehicleGroup(g: GroupInfo): NonNullable<Vehicle["group"]> {
 
 /**
  * The lot as a CRM Vehicle: listing in canonical names, prices from X3 (만원 -> KRW), lot
- * state from `classifyLotPrice`, and - from an X3 result - the remaining vehicle details and
- * the group. Lots whose state cannot be decided yet (no own-win flag) get `sold_other`, which
+ * state from `classifyLotPrice`, and - from an X3 result - the remaining vehicle details, the
+ * group and the VIS. Lots whose state cannot be decided yet (no own-win flag) get `sold_other`, which
  * is never offered (PRD §3 D8).
  */
-export function lotToVehicle(lot: LotRecord, details?: VehicleDetails | null, group?: GroupInfo | null): Vehicle {
+export function lotToVehicle(lot: LotRecord, details?: VehicleDetails | null, group?: GroupInfo | null, vis?: string | null): Vehicle {
   const p = lot.price;
   const basis = p ? classifyLotPrice(p) : null;
   const krw = (manwon: number | null | undefined) => (manwon === null || manwon === undefined ? null : manwon * 10_000);
   return Vehicle.parse({
     vehicle_id: lot.lot_key,
     lot_key: lot.lot_key,
+    // the X3 VIS (Q34); X5 alone carries none
+    ...(vis !== undefined ? { vis } : {}),
     release_id: lot.release_id,
     node_ids: lot.path ?? null,
     make: listingMake(lot.listing),

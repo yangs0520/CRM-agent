@@ -11,11 +11,13 @@ import {
   GroupInfo,
   Inquiry,
   MqEnvelope,
+  normalizeVis,
   SearchRequest,
   SearchResponse,
   SearchResult,
   Vehicle,
   VehicleDetails,
+  VIS_RE,
 } from "@crm/contracts";
 import * as contracts from "@crm/contracts";
 import { describe, expect, it } from "vitest";
@@ -98,7 +100,9 @@ describe("X2 SearchRequest (schema version 2)", () => {
     expect(SearchRequest.parse({ ...base, chunks: [chunk], filters: { scope: { families: ["sorento"] } } }).filters.scope!.generations).toEqual([]);
     for (const policy of ["no_judgment", "frame_accident", "frame_clean", "any"]) expect(SearchRequest.safeParse({ ...base, chunks: [chunk], filters: { accident: { policy } } }).success, policy).toBe(true);
     for (const policy of ["no_accident", "no_paint", "legal_no_accident", "panels_max", "exchange_max"]) expect(SearchRequest.safeParse({ ...base, chunks: [chunk], filters: { accident: { policy, n: 1 } } }).success, policy).toBe(false);
-    expect(AgentConfig.parse({}).accident_frame_counts_paint).toBe(true);
+    // the frame-paint switch is gone (Q31: 도장 is never a 골격 사고); an older sender's key is dropped, never refused
+    expect(SearchRequest.parse({ ...base, chunks: [chunk], filters: { accident: { policy: "frame_clean", frame_counts_paint: false } } }).filters.accident).toEqual({ policy: "frame_clean", on_unknown: "review" });
+    expect(AgentConfig.parse({ accident_frame_counts_paint: true })).not.toHaveProperty("accident_frame_counts_paint");
   });
 
   it("is schema version 2 on the wire", () => {
@@ -134,8 +138,14 @@ describe("X3 SearchResult: the 4.2 list, group info, lot_key and the internal pr
     const parsed = SearchResult.parse({ ...result, c_profile: { body_type: ["BT_LIGHT"], body_config: ["BC_VAN"], hammer_band: ["3000-3500"], customer_group: ["VIP"] } });
     expect(parsed.c_profile).toEqual({ body_type: ["BT_LIGHT"], body_config: ["BC_VAN"] });
     expect(SearchResult.safeParse({ ...result, c_profile: { body_type: ["3000-3500"] } }).success).toBe(false); // codes only
-    const judgment = { evidence: "detail", n_min: 0, n_max: 0, exch: false, frame_es: false, frame_paint: false, special: null, repaint_all: null, flood: null, judged: [] };
+    const judgment = { evidence: "detail", n_min: 0, n_max: 0, outer_min: 0, outer_max: 0, exch: false, frame: false, special: null, repaint_all: null, flood: null, judged: [] };
     expect(SearchResult.safeParse({ ...result, accident: { ...judgment, noted: [{ pos: "P01", part: "후드", type: "SCRATCH" }] } }).success).toBe(true);
+    // Q31 / Q32: frame (the law) and the 외판 도장 count replace frame_es / frame_paint; a position may list every class it has
+    const door = { pos: "P03.F.L", part: "앞도어(좌)", rank: "1", class: "EXCH" };
+    expect(SearchResult.parse({ ...result, accident: { ...judgment, n_min: 1, n_max: 1, outer_min: 1, outer_max: 1, exch: true, judged: [{ ...door, classes: ["EXCH", "PAINT"] }] } }).accident!.judged[0]!.classes).toEqual(["EXCH", "PAINT"]);
+    expect(SearchResult.safeParse({ ...result, accident: { ...judgment, judged: [{ ...door, classes: [] }] } }).success).toBe(false);
+    const { outer_min: _min, frame: _frame, ...old } = judgment;
+    expect(SearchResult.safeParse({ ...result, accident: { ...old, frame_es: false, frame_paint: false } }).success).toBe(false); // the old shape lacks frame and outer_min
     expect(SearchResult.safeParse({ ...result, accident: { ...judgment, noted: [{ pos: "P01", part: "후드", type: "고객 메모" }] } }).success).toBe(false);
   });
 
@@ -164,7 +174,7 @@ describe("X3 SearchResult: the 4.2 list, group info, lot_key and the internal pr
 
 describe("X4, domain and the exported schemas", () => {
   it("sends the customer the 9 details and group labels - no auction house, lot number or date", () => {
-    const item = { lot_key: result.lot_key, details, group: { node_label: "쏘렌토 › MQ4 · 디젤 A/T", sub_label: "4WD", cluster_label: null }, offer_price: 38_500_000, currency: "KRW" };
+    const item = { lot_key: result.lot_key, vis: null, details, group: { node_label: "쏘렌토 › MQ4 · 디젤 A/T", sub_label: "4WD", cluster_label: null }, offer_price: 38_500_000, currency: "KRW" };
     const msg = DispatchMessage.parse({ dispatch_id: "D1", inquiry_id: "Q1", channel: "whatsapp", recipient_ids: ["C1"], subject: "s", body: "b", items: [item] });
     expect(msg.items[0]).toEqual(item);
     expect(DispatchMessage.safeParse({ ...msg, items: [{ lot_key: "k", listing: {}, offer_price: 1, currency: "KRW" }] }).success).toBe(false);
@@ -185,5 +195,40 @@ describe("X4, domain and the exported schemas", () => {
     expect(Object.keys(sr.properties)).toEqual(expect.arrayContaining(["details", "group", "checks", "price", "lot_key"]));
     for (const k of ["listing", "facts", "flags", "filter_checks"]) expect(sr.properties).not.toHaveProperty(k);
     expect(sr.required).toEqual(expect.arrayContaining(["details", "group", "checks"]));
+  });
+});
+
+describe("VIS - the vehicle identifier (PRD §3 D15, Q34)", () => {
+  it("is VIN positions 10-17: 8 upper-case characters of the VIN alphabet, no I, O or Q", () => {
+    for (const ok of ["NA123456", "R5123456", "12345678", "PZ000001"]) expect(VIS_RE.test(ok), ok).toBe(true);
+    for (const bad of ["NA12345", "NA1234567", "na123456", "NI123456", "NO123456", "NQ123456", "12가3456", "NA-12345"]) expect(VIS_RE.test(bad), bad).toBe(false);
+    // typed in: spaces and hyphens dropped, upper-cased, a whole VIN gives its positions 10-17; anything else is none
+    expect(normalizeVis(" na 123-456 ")).toBe("NA123456");
+    expect(normalizeVis("KNAPC81BDNA123456")).toBe("NA123456");
+    for (const bad of ["12가3456", "NO123456", "", null, 12345678]) expect(normalizeVis(bad), String(bad)).toBeNull();
+  });
+
+  it("comes on every X3 result (null = no VIN) and never as a plate number or a malformed value", () => {
+    expect(SearchResult.parse(result).vis).toBeNull(); // a sender that predates it: no VIN known
+    expect(SearchResult.parse({ ...result, vis: "NA123456" }).vis).toBe("NA123456");
+    for (const bad of ["12가3456", "na123456", "KNAPC81BDNA123456", "NO123456"]) expect(SearchResult.safeParse({ ...result, vis: bad }).success, bad).toBe(false);
+    // lot_key stays the internal listing reference beside it
+    expect(SearchResult.parse({ ...result, vis: "NA123456" }).lot_key).toBe(result.lot_key);
+  });
+
+  it("is optional on stored vehicles and nullable on X4 items", () => {
+    const old = Vehicle.parse({ vehicle_id: "V1", make: "kia", model: "sorento", year: 2021, mileage_km: 1, price: 1 });
+    expect(old).not.toHaveProperty("vis");
+    expect(Vehicle.parse({ ...old, vis: null }).vis).toBeNull();
+    expect(Vehicle.parse({ ...old, vis: "NA123456" }).vis).toBe("NA123456");
+    expect(Vehicle.safeParse({ ...old, vis: "12가3456" }).success).toBe(false);
+    const item = { lot_key: "k", details, group: { node_label: "n", sub_label: null, cluster_label: null }, offer_price: 1, currency: "KRW" };
+    const msg = DispatchMessage.parse({ dispatch_id: "D1", inquiry_id: null, channel: "whatsapp", recipient_ids: ["C1"], subject: "s", body: "b", items: [item, { ...item, vis: "NA123456" }] });
+    expect(msg.items.map((i) => i.vis)).toEqual([null, "NA123456"]);
+  });
+
+  it("is in the exported X3 schema with its pattern", () => {
+    const sr = JSON.parse(readFileSync(`${SCHEMAS}SearchResult.schema.json`, "utf8")) as { properties: Record<string, { anyOf?: Array<{ pattern?: string }> }> };
+    expect(sr.properties.vis?.anyOf?.[0]?.pattern).toBe(VIS_RE.source);
   });
 });

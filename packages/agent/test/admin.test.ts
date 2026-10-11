@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { internalTable } from "../src/admin/approvals.js";
 import { hostHeaderOk, isLoopback, makeAdminServer, startAdminServer } from "../src/admin/server.js";
-import { AgentConfig, TRIAL_STANDIN_FINGERPRINT } from "@crm/contracts";
+import { AgentConfig, TRIAL_STANDIN_FINGERPRINT, Vehicle } from "@crm/contracts";
 import { kst, kstDayStart, maskPhone, maskPhoneShort } from "../src/admin/messages.js";
 import { classifyMessage, type LabelHit } from "../src/messages/classify.js";
 import { ClaudeMessageClassifier, hitsFromExtraction, type ClaudeMessageLabeler } from "../src/messages/claude.js";
@@ -216,6 +216,8 @@ describe("admin screen", () => {
     const page = (await call("GET", "/approvals")).text;
     expect(page).toContain("내부 확인 — 고객에게 보내지 않음");
     for (const s of [
+      "<th>VIS (차량 식별키)</th>",
+      '<td class="r">1</td><td class="nowrap">—</td>', // no VIN: no VIS
       "기아 쏘렌토 › 신형쏘렌토(MQ4) · 디젤 A/T",
       "<td>4WD</td>",
       "알마티 VIP 고객군 선호",
@@ -240,6 +242,12 @@ describe("admin screen", () => {
     const html = internalTable({ dispatch_id: "D7", status: "pending_approval", decided_by: null, decided_at: null, decision_note: null, inquiry_id: "Q1", lot_keys: [key] }, { searches: new Map([["Q1", [evil]]]), lots: new Map() });
     expect(html).not.toMatch(/<script>|<b>4WD/);
     expect(html).toContain("&lt;script&gt;x&lt;/script&gt;");
+    // the VIS of the pick, else of the stored lot; a stored value that is no VIS is never shown
+    const withVis = (vis: unknown, lotVis: string | null) =>
+      internalTable({ dispatch_id: "D7", status: "pending_approval", decided_by: null, decided_at: null, decision_note: null, inquiry_id: "Q1", lot_keys: [key] }, { searches: new Map([["Q1", [{ ...search, lots: [{ ...search.lots[0]!, vis }] }]]]), lots: new Map(lotVis ? [[key, Vehicle.parse({ vehicle_id: key, make: "kia", model: "sorento", year: 2021, mileage_km: 1, price: 1, vis: lotVis })]] : []) });
+    expect(withVis("NA123456", null)).toContain("<code>NA123456</code>");
+    expect(withVis(null, "NB654321")).toContain("<code>NB654321</code>");
+    expect(withVis("<b>12가3456</b>", null)).toContain('<td class="nowrap">—</td>');
   });
 
   it("escapes operator input on the page", async () => {

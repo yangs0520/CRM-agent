@@ -1,5 +1,6 @@
-import { Inquiry } from "@crm/contracts";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { Inquiry, LotPrice } from "@crm/contracts";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { approvalContext, internalTable } from "../src/admin/approvals.js";
 import { importWorkspace, MessageRepository, type Db } from "../src/storage/index.js";
 import { ConsentWithdrawnError, CRMAgent } from "../src/v6/index.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
@@ -137,5 +138,58 @@ describe("CRMAgent on v6 inputs (PostgreSQL)", () => {
     expect(cycle.reasons.join(" ")).toMatch(/release changed \(vr-6\.0\.0-e1 -> vr-6\.0\.0-e2\)/);
     expect((await next.repo.listCustomerVectors("vr-6.0.0-e2")).length).toBeGreaterThan(10);
     expect((await next.state()).release_id).toBe("vr-6.0.0-e2");
+  });
+
+  it("carries the X3 VIS to the stored lots and the approval card, prints it as 재고번호 for own stock only, and never sends it to X2, the embedder, a log or the derived state (Q34)", async () => {
+    const { w, agent } = agentFor();
+    // made-up VIS for every lot; VX001 (the Santa Fe for Q0066) was bought outside an auction - G9's own stock
+    const visOf = new Map(w.lots.map((l, i) => [l.lot_key, `TZ${100_000 + i}`] as const));
+    w.search.vis = new Map(visOf);
+    const own = w.lots.find((l) => l.lot_key === "VX001")!;
+    own.price = LotPrice.parse({ ...own.price!, status: "실거래가", result: null, transaction_manwon: 1_900, transaction_kind: "매입" });
+    const ownVis = visOf.get("VX001")!;
+    const embedded: string[] = [];
+    const embed = w.embedder.embedQueries.bind(w.embedder);
+    w.embedder.embedQueries = async (texts) => (embedded.push(...texts), embed(texts));
+    const spies = (["log", "info", "warn", "error"] as const).map((m) => vi.spyOn(console, m).mockImplementation(() => {}));
+    // a customer quoting a stock number back: their text stays in the CRM, the copy that is embedded has it redacted
+    await agent.repo.upsertInquiry(Inquiry.parse({ inquiry_id: "Q-VIS", customer_id: "C002", created_at: "2026-10-09T08:00:00Z", text: `싼타페 재고번호 ${ownVis} 아직 있나요? ${visOf.get("V0010")}`, models: ["santa fe"] }));
+    try {
+      await agent.runCycle();
+      expect((await agent.repo.getInquiry("Q-VIS"))!.text).toContain(ownVis);
+      expect(embedded.some((t) => t.includes("재고번호: [STOCK]"))).toBe(true);
+      await agent.buildBook();
+      const graph = await agent.graph();
+
+      // stored: the VIS of every saved lot; 재고번호 only on the own stock
+      const rows = (await db.query<{ vehicle_id: string; vis: string | null; stock_no: string | null }>("SELECT vehicle_id, vis, stock_no FROM crm_lots WHERE vis IS NOT NULL ORDER BY vehicle_id")).rows;
+      expect(rows.length).toBeGreaterThan(1);
+      for (const r of rows) expect(r.vis, r.vehicle_id).toBe(visOf.get(r.vehicle_id));
+      expect(rows.filter((r) => r.stock_no !== null)).toEqual([{ vehicle_id: "VX001", vis: ownVis, stock_no: ownVis }]);
+      expect((await agent.repo.lotsByVis(ownVis.toLowerCase(), { stock: true })).map((v) => v.vehicle_id)).toEqual(["VX001"]);
+      const upcoming = rows.find((r) => r.vehicle_id !== "VX001")!;
+      expect(await agent.repo.lotsByVis(upcoming.vis!, { stock: true })).toEqual([]);
+      expect((await agent.repo.lotsByVis(upcoming.vis!)).map((v) => v.vis)).toEqual([upcoming.vis]);
+
+      // the customer body: 재고번호 on the own stock line, no VIS of an auction lot before purchase
+      const pending = await agent.pendingDispatches();
+      const q66 = pending.find((d) => d.inquiry_id === "Q0066" && (d.lot_keys as string[]).includes("VX001"))!;
+      expect(q66).toBeDefined();
+      expect(String(q66.body)).toMatch(new RegExp(`(재고번호|stock no\\.) ${ownVis}`));
+      const others = [...visOf].filter(([k]) => k !== "VX001").map(([, v]) => v);
+      for (const d of pending) for (const v of others) expect(String(d.body), `${d.dispatch_id} ${v}`).not.toContain(v);
+      const items = q66.items as Array<{ lot_key: string; vis: string | null }>;
+      expect(items.map((i) => [i.lot_key, i.vis])).toEqual(items.map((i) => [i.lot_key, i.lot_key === "VX001" ? ownVis : null]));
+
+      // the approval card shows the VIS of each lot as its identifier
+      const card = internalTable(q66, await approvalContext(agent.repo, [q66]));
+      for (const k of q66.lot_keys as string[]) expect(card).toContain(`<code>${visOf.get(k)}</code>`);
+
+      // never in an X2 request, an embedder input, a log line, the derived state, the vector book or the graph
+      const outside = [JSON.stringify(w.search.requests), JSON.stringify(embedded), JSON.stringify(spies.flatMap((s) => s.mock.calls)), JSON.stringify(await agent.state()), JSON.stringify(await agent.book()), JSON.stringify(graph)];
+      for (const v of visOf.values()) for (const [i, text] of outside.entries()) expect(text, `${i} ${v}`).not.toContain(v);
+    } finally {
+      for (const s of spies) s.mockRestore();
+    }
   });
 });

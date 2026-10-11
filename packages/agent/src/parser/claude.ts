@@ -118,7 +118,7 @@ export const InquiryExtraction = z.object({
       term: z.string(),
     })
     .nullable()
-    .describe("Accident condition (the 외판·골격 판정 keys); n = panel count for paint_max, op 'lt' for 미만, strict for 무사고 도장 n판, frame_clean for 골격 무사고 도장 n판"),
+    .describe("Accident condition (the 외판·골격 판정 keys); n = outer panels painted or 판금 for paint_max, op 'lt' for 미만, strict for 무사고 도장 n판, frame_clean for 골격 무사고 도장 n판"),
   // the AAA hierarchy keys, null when the message does not state them
   generations: z.array(z.string()).nullable().describe("Generation codes or names exactly as written: MQ4, 그랜저 IG, 더 뉴 쏘렌토, 4세대, 쏘나타 디 엣지"),
   generation_pref: z.enum(["newer", "older"]).nullable().describe("신형 / 최신형 / latest model = newer, 구형 = older"),
@@ -138,13 +138,16 @@ Mileage: convert to kilometres (10만km = 100000). Leave anything not stated emp
 Colours: CG_WHITE (흰색, 화이트, 진주, pearl white), CG_BLACK (검정, 블랙), CG_GRAYSILVER (은색, 실버, 회색, 그레이), CG_CHROMATIC (any other hue: blue, red, brown, beige, green ...).
 A pearl or metallic finish takes its hue (오로라블랙펄 = CG_BLACK); 블랙박스, 블루투스 and 블루링크 are not colours.
 Options: smart_key (스마트키, 버튼시동, keyless), sunroof (썬루프, 선루프, sunroof, люк), panorama (파노라마 썬루프, panoramic roof), navigation (네비, 내비, navi, GPS).
-Seats: 9인승, 12-seater, 7 мест. Accident (판정 값 = 판금·용접 | 교환 | 도장 on a panel): 무사고 / accident-free = no_judgment;
-도장 n판 이하 / n painted panels = paint_max with n; 도장 n판 미만 / less than n panels = paint_max with n and op lt; 외판 n판 and
-외판 교환 n판 = paint_max with n; 완전무사고 / 무도장 / 도장 이력 없음 / original paint = paint_max with n 0; 무사고 도장 n판 = paint_max with n and
-strict true; 골격·프레임·차대 무사고 / 차대 사고 없음 / 단순교환 OK / 법정 무사고 / no frame damage = frame_clean; 골격 사고 있는 차 /
+Seats: 9인승, 12-seater, 7 мест. Accident (판정 값 = 판금·용접 | 교환 | 도장 on a panel): 무사고 / 완전무사고 / accident-free = no_judgment;
+외판 n판 / 외판 n판 도장 / 도장 n판 이하 / n painted panels = paint_max with n (outer panels painted or 판금); 도장 n판 미만 / less than
+n panels = paint_max with n and op lt; 무도장 / 도장 이력 없음 / original paint = paint_max with n 0; 외판 교환 n판 / 교환 외판 n판 / n panels replaced is
+no accident condition (leave accident null unless another phrase sets it); 무사고 도장 n판 = paint_max with n and strict true;
+골격·프레임·차대 무사고 / 차대 사고 없음 / 단순교환 OK / 법정 무사고 / no frame damage = frame_clean; 골격 사고 있는 차 /
 frame-damaged = frame_accident, but 골격 사고 있는 차 제외 / no frame-damaged cars = frame_clean; a panel count with a frame-clean
 phrase (골격 무사고 도장 2판) = paint_max with n and frame_clean true; 사고 무관 / accident OK / "무사고 아니어도 됨" = any.
-When an explicit allowance (단순교환 OK, 사고 무관) appears with a stricter phrase, the allowance wins; otherwise the strictest wins.
+When an explicit allowance (단순교환 OK, 사고 무관) appears with a stricter phrase, the allowance wins, but 단순교환 OK with a panel
+count (외판 1판 도장 이하 단순교환 가능) = paint_max with n and frame_clean true (no strict); otherwise the strictest wins.
+골격 판금 / 수리 / 용접 없는 = frame_clean. 교환 없는 / 판금 없는 alone is no accident condition.
 flood_free = true for 침수 없는 / no flood. A requirement the customer waives ("7인승 아니어도 됩니다") is not a condition.
 Generations: copy the customer's generation codes and names as written (MQ4, IG, 더 뉴 쏘렌토, 4세대, 디 엣지); never infer one from a year.
 신형 / 최신형 = generation_pref newer, 구형 = older. intent anything only for 아무거나 / any car / 추천 without a make or model.

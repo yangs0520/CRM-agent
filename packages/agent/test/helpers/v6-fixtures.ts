@@ -183,6 +183,8 @@ export class InMemoryLotSource implements LotSource {
 export class InMemorySearchClient implements SearchClient {
   requests: SearchRequest[] = [];
   encoderVersion: string = AAA_BASELINE.encoder_version;
+  /** lot_key -> the VIS (VIN 10-17) the results carry; a lot without one comes back with vis null (no VIN). */
+  vis = new Map<string, string>();
   constructor(
     public lots: LotRecord[],
     public facts: Map<string, { c: Record<string, string[]> }> = new Map(),
@@ -234,6 +236,7 @@ export class InMemorySearchClient implements SearchClient {
         return {
           rank: i + 1,
           lot_key: l.lot_key,
+          vis: this.vis.get(l.lot_key) ?? null,
           score: s,
           block_cos: q ? { T: s } : random ? {} : { C: s },
           blocks_used: q ? ["T"] : random ? [] : ["C"],

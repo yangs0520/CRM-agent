@@ -854,9 +854,6 @@
                 "frame_clean": {
                   "type": "boolean"
                 },
-                "frame_counts_paint": {
-                  "type": "boolean"
-                },
                 "flood_free": {
                   "type": "boolean"
                 },

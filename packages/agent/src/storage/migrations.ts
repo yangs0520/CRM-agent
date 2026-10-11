@@ -316,6 +316,19 @@ CREATE TABLE crm_classifier_models (
 );
 `,
   },
+  {
+    version: "005_vis",
+    sql: `
+-- VIS = VIN positions 10-17, the vehicle identifier (PRD §3 D15, Q34); null = no VIN (never the plate number).
+-- lot_key stays the internal listing reference (price, X5, VIN-less lots).
+ALTER TABLE crm_lots ADD COLUMN vis text CHECK (vis ~ '^[A-HJ-NPR-Z0-9]{8}$');
+UPDATE crm_lots SET vis = data->>'vis' WHERE data->>'vis' ~ '^[A-HJ-NPR-Z0-9]{8}$';
+CREATE INDEX crm_lots_vis ON crm_lots (vis) WHERE vis IS NOT NULL;
+-- 재고번호: G9's own stock (won at auction or purchased) is numbered by its VIS
+ALTER TABLE crm_lots ADD COLUMN stock_no text GENERATED ALWAYS AS (CASE WHEN auction_result IN ('won', 'purchased') THEN vis END) STORED;
+CREATE INDEX crm_lots_stock_no ON crm_lots (stock_no) WHERE stock_no IS NOT NULL;
+`,
+  },
 ];
 
 /** Apply pending migrations; returns the versions applied now. */

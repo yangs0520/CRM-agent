@@ -51,6 +51,24 @@ export type AuctionResult = z.infer<typeof AuctionResult>;
 export const VehicleStatus = z.enum(["available", "reserved", "sold", "withdrawn"]);
 
 /**
+ * VIS (PRD §3 D15, Q34): VIN positions 10-17 - the 8 characters of the VIN alphabet (upper case, no I, O or Q) that
+ * identify the vehicle between the CRM and AUTO AUCTION ANALYSIS and number G9's own stock (재고번호). Never the
+ * plate number; a lot without a VIN has none (null). VIS never goes into a vector, an X2 request, a Claude request
+ * body, a log line or a document chunk.
+ */
+export const VIS_RE = /^[A-HJ-NPR-Z0-9]{8}$/;
+export const Vis = z.string().regex(VIS_RE, "VIS = VIN positions 10-17: 8 characters A-Z / 0-9 without I, O, Q");
+export type Vis = z.infer<typeof Vis>;
+
+/** A typed-in VIS (spaces and hyphens dropped, upper-cased) when it is one, else null; a whole VIN gives its positions 10-17. */
+export function normalizeVis(x: unknown): string | null {
+  if (typeof x !== "string") return null;
+  const s = x.replace(/[\s-]+/g, "").toUpperCase();
+  const vis = s.length === 17 && /^[A-HJ-NPR-Z0-9]{17}$/.test(s) ? s.slice(9) : s;
+  return VIS_RE.test(vis) ? vis : null;
+}
+
+/**
  * One auction lot as the CRM sees it. In production these come from
  * AUTO AUCTION ANALYSIS (X3 / X5); `lot_key`, `node_ids` and `release_id`
  * tie the record to the VECTORBOOK v6 space (PRD §3 R6).
@@ -82,7 +100,12 @@ export const Vehicle = z.object({
   status: VehicleStatus.default("available"),
   tags: z.array(z.string()).default([]),
   cluster_id: z.number().int().nullable().default(null),
-  /** VECTORBOOK v6 identifiers (PRD §3 R6) - optional until the X5 lookup is wired. */
+  /**
+   * VIS (VIN 10-17, Q34): the vehicle identifier from X3; for G9's own stock (won / purchased) it is the stock number
+   * (재고번호, lot-price.ts stockNumber). null = no VIN; absent on rows stored before it.
+   */
+  vis: Vis.nullable().optional(),
+  /** VECTORBOOK v6 identifiers (PRD §3 R6) - optional until the X5 lookup is wired; `lot_key` is the internal listing reference. */
   lot_key: z.string().nullable().optional(),
   node_ids: z
     .object({ w: z.string(), d: z.string(), i: z.string(), c: z.string(), o: z.string() })
@@ -134,19 +157,21 @@ export const OptionCode = z.string().regex(/^OP_[A-Z0-9_]+$/);
 
 /**
  * Buyer accident conditions: the user's 외판·골격 판정 keys (AAA_SEARCH_CONTRACT §4.4) - 무사고 = 판정 값 전무
- * (`no_judgment`), 도장 n판 이하 / 미만 (`paint_max` with `n` and `op`; n 0 = 도장 이력 없음), 차대·골격 사고 있음
- * (`frame_accident`) / 없음 (`frame_clean`), or any accident history (`any`).
+ * (`no_judgment`), 외판 n판 도장 이하 / 미만 (`paint_max` with `n` and `op`; n 0 = 도장 이력 없음), 차대·골격 사고
+ * 있음 (`frame_accident`) / 없음 (`frame_clean`, 법정 무사고), or any accident history (`any`).
  */
 export const ACCIDENT_POLICIES = ["any", "no_judgment", "paint_max", "frame_accident", "frame_clean"] as const;
 /**
  * Policies stored before the user's keys (inquiries, eval sets), read as the key they now mean: 무사고 -> no_judgment,
- * 완전무사고 -> paint_max 0, 외판 n판 and 외판 교환 n판 -> paint_max n, 법정 무사고 / 단순교환 OK -> frame_clean.
+ * 완전무사고 / 무도장 (`no_paint`, v1.8: grade < 2 - no paint and no exchange either) -> no_judgment, 외판 n판 -> paint_max
+ * n (외판 n판 도장, Q32), 법정 무사고 / 단순교환 OK -> frame_clean; 외판 교환 n판 is no key (the paint count leaves
+ * exchanges out): any, its count dropped. `no_paint` is not paint_max 0: 외판 0판 도장 lets an exchange pass (Q32).
  */
 export const LEGACY_ACCIDENT_POLICIES = {
   no_accident: "no_judgment",
-  no_paint: "paint_max",
+  no_paint: "no_judgment",
   panels_max: "paint_max",
-  exchange_max: "paint_max",
+  exchange_max: "any",
   legal_no_accident: "frame_clean",
 } as const satisfies Record<string, (typeof ACCIDENT_POLICIES)[number]>;
 type LegacyAccidentPolicy = keyof typeof LEGACY_ACCIDENT_POLICIES;
@@ -169,21 +194,24 @@ export type SeatsWish = z.infer<typeof SeatsWish>;
 export const AccidentWish = z
   .object({
     policy: z.enum(POLICY_INPUTS),
-    /** Panel count of paint_max (legacy panels_max / exchange_max keep theirs). */
+    /** Panel count of paint_max (legacy panels_max keeps its count). */
     n: z.number().int().min(0).max(14).optional(),
     /** paint_max: "이하" (le, the default when absent) or "미만" (lt = n - 1). */
     op: z.enum(["le", "lt"]).optional(),
-    /** paint_max: the trade phrase "무사고 도장 n판" - no exchange and no frame 교환·판금 either. */
+    /** paint_max: the trade phrase "무사고 도장 n판" - no exchange and no 골격 사고 either. */
     strict: z.boolean().optional(),
-    /** paint_max: 차대·골격 사고 없음 stated next to the count ("골격 무사고 도장 2판") - no frame 판정 either. */
+    /** paint_max: 차대·골격 사고 없음 stated next to the count ("골격 무사고 도장 2판") - no 골격 사고 either. */
     frame_clean: z.boolean().optional(),
     /** "침수 없는 차", "no flood": the codebook preference 침수 이력 없음. */
     flood_free: z.boolean().optional(),
     term: z.string(),
   })
-  .transform(({ policy, ...rest }): AccidentWishOut =>
-    isLegacyPolicy(policy) ? { policy: LEGACY_ACCIDENT_POLICIES[policy], ...rest, ...(policy === "no_paint" ? { n: 0 } : {}) } : { policy, ...rest },
-  );
+  .transform(({ policy, ...rest }): AccidentWishOut => {
+    if (!isLegacyPolicy(policy)) return { policy, ...rest };
+    const key = LEGACY_ACCIDENT_POLICIES[policy];
+    // only panels_max keeps its count; exchange_max (-> any) and no_paint (-> no_judgment) drop theirs
+    return key === "paint_max" ? { policy: key, ...rest } : { policy: key, term: rest.term, ...(rest.flood_free ? { flood_free: true } : {}) };
+  });
 interface AccidentWishOut {
   policy: (typeof ACCIDENT_POLICIES)[number];
   n?: number;

@@ -279,6 +279,8 @@ export class TrialSearchClient implements SearchClient {
         return {
           rank: i + 1,
           lot_key: r.x.rec.lot_key,
+          // the collector day carries no VIS (KOLON has no VIN; the others only VIN 1-11) - never derived from node keys
+          vis: null,
           score: r.s,
           block_cos: { ...(r.cosT !== null ? { T: r.cosT } : {}), ...(r.cs !== null ? { C: r.cs } : {}), ...(r.os !== null ? { O: r.os } : {}), ...(r.ns !== null ? { N: r.ns } : {}) },
           blocks_used: [...(r.cosT !== null ? (["T"] as const) : []), ...(r.cs !== null ? (["C"] as const) : []), ...(r.os !== null ? (["O"] as const) : []), ...(r.ns !== null ? (["N"] as const) : [])],

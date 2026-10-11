@@ -1,4 +1,4 @@
-import { AgentConfig, DispatchMessage, Vehicle, type VehicleDetails } from "@crm/contracts";
+import { AgentConfig, DispatchMessage, normalizeVis, Vehicle, type VehicleDetails } from "@crm/contracts";
 import { describe, expect, it } from "vitest";
 import { dispatchItems, groupPicks, renderMessage, type MessagePick } from "../src/message.js";
 import { blankPii, redactPii } from "../src/privacy.js";
@@ -80,6 +80,36 @@ describe("redaction of messenger contacts", () => {
   });
 });
 
+describe("redaction of stock numbers (재고번호 = VIS, Q34)", () => {
+  it("redacts a VIS after a label in any case, and a bare upper-case VIS of the Korean shape", () => {
+    expect(redact("재고번호 PA123456 가격 알려주세요")).toBe("재고번호: [STOCK] 가격 알려주세요");
+    expect(redact("재고번호는 pa123456 맞나요")).toBe("재고번호는: [STOCK] 맞나요");
+    expect(redact("price for stock no. PA123456?")).toBe("price for stock no.: [STOCK]?");
+    expect(redact("Stock #R5123456 and VIS: nb654321")).toBe("Stock #: [STOCK] and VIS: [STOCK]");
+    expect(redact("PA123456 still available?")).toBe("[STOCK] still available?");
+    expect(redactPii("2번 R5123456").counts).toEqual({ stock_no: 1 });
+  });
+
+  it("redacts every form normalizeVis takes as the VIS: any case, a space or hyphen after the first two characters", () => {
+    expect(redact("재고번호 TU-123456 아직 있나요")).toBe("재고번호: [STOCK] 아직 있나요");
+    expect(redact("stock no TU 123456 price?")).toBe("stock no: [STOCK] price?");
+    expect(redact("stock no PA-123456")).toBe("stock no: [STOCK]");
+    expect(redact("재고번호 51234567")).toBe("재고번호: [STOCK]"); // an all-digit VIS after a label
+    for (const vis of ["tu123456", "Pa123456", "PA-123456", "pa-123456", "PA 123456"]) {
+      expect(normalizeVis(vis), vis).not.toBeNull();
+      expect(redactPii(`${vis} still available? price?`), vis).toEqual({ text: "[STOCK] still available? price?", counts: { stock_no: 1 } });
+    }
+    // unlabelled and split, or all digits, it would take mileage and prices: those stay
+    for (const t of ["max km 150000", "MAX KM 150000", "mileage km150000", "KM150000 max", "AT 120000 KM", "budget 15000000 KRW", "51234567 available?"]) expect(redact(t), t).toBe(t);
+  });
+
+  it("leaves mileage, prices, years, plates to their own rule and a whole VIN to the VIN rule", () => {
+    for (const t of ["120000km 이하", "150000KM", "2500만원 2019년식", "Sorento 2020 diesel", "budget 25000000", "GV80 2021"]) expect(redact(t), t).toBe(t);
+    expect(redact("VIN KNAPC81BDNA123456")).toBe("VIN KNAPC81BDNA******");
+    expect(redact("12가3456")).toBe("[PLATE]");
+  });
+});
+
 describe("blankPii", () => {
   it("blanks e-mail addresses and unlabelled phone numbers with spaces of the same length", () => {
     const t = "Kia EV6 2022, ivan2019@mail.ru, +82 10 2023 4567, 8 (701) 123-45-67, 010-2015-7788";
@@ -147,6 +177,25 @@ describe("customer text and X4 items (G3, PRD §3 D14)", () => {
       ["쏘렌토 › 신형쏘렌토(MQ4) · 디젤 A/T", "4WD", "7인승 가족형", "USD"],
       ["쏘렌토 › 신형쏘렌토(MQ4) · 디젤 A/T", "2WD", null, "USD"],
     ]);
+  });
+
+  it("prints the VIS as 재고번호 on G9's own stock only - never on an auction lot before purchase (Q34)", () => {
+    const stock = (id: string, auction_result: Vehicle["auction_result"], vis: string | null) => [id, Vehicle.parse({ ...vehicles.get(id)!, auction_result, vis })] as const;
+    const own = new Map([stock("kcar|R1004|172|B|2001", "purchased", "PA000001"), stock("kcar|R1004|172|B|2002", "upcoming", "PA000002")]);
+    const ko = renderMessage({ inquiry_id: "Q9" }, { name: "Test Buyer", language: "ko" }, picks, own, cfg).body;
+    expect(ko).toMatch(/1\. 기아 쏘렌토 [^\n]* · 7인승 · 재고번호 PA000001 · 7인승 가족형 · 가격 /);
+    expect(ko).not.toContain("PA000002");
+    const en = renderMessage({ inquiry_id: "Q9" }, { name: "Test Buyer", language: "en" }, picks, own, cfg).body;
+    expect(en).toContain("stock no. PA000001");
+    expect(en).not.toContain("PA000002");
+    expect(dispatchItems(groupPicks(picks, own), cfg).map((i) => i.vis)).toEqual(["PA000001", null]);
+    // won at auction: own stock too; passed (유찰) and a car without a VIN show none
+    for (const [result, vis, shown] of [["won", "PA000001", true], ["passed", "PA000001", false], ["purchased", null, false]] as const) {
+      const one = new Map([stock("kcar|R1004|172|B|2001", result, vis), stock("kcar|R1004|172|B|2002", "upcoming", null)]);
+      const body = renderMessage(null, { name: "Test Buyer", language: "ko" }, picks, one, cfg).body;
+      expect(body.includes("재고번호"), `${result} ${vis}`).toBe(shown);
+      expect(dispatchItems(groupPicks(picks, one), cfg)[0]!.vis).toBe(shown ? vis : null);
+    }
   });
 
   it("prints the 9 details and the offer price per car, grouped under the 차종·세대 and 하위군", () => {
