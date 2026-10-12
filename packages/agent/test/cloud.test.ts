@@ -695,6 +695,57 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     await mqClient.close();
   });
 
+  it("a T AAA did not make (the stand-in over MQ, Q63): 0 candidates explained on the 4.1 line, and no T floor on noise cosines (Q70)", async () => {
+    await seed();
+    const aaa = aaaBackend();
+    const w = await aaa.open();
+    const rel = w.world.release.release_id;
+    const broker = new FakeBroker();
+    // AUTO AUCTION ANALYSIS 7.12.1 with its own lot T: the stand-in query T scores noise, and `observed` says the T is not its own
+    let reply: "empty" | "foreign" | "same" = "empty";
+    broker.serve(broker.workerQueue(rel), async (req) => {
+      const res = SearchResponse.parse(await w.world.search.search(SearchRequest.parse(req)));
+      const noise = res.results.map((r) => ({ ...r, score: 0.02, block_cos: { ...r.block_cos, T: 0.02 } }));
+      if (reply === "same") return ["search.text.response.v1", { ...res, results: noise }];
+      const foreign = { ...res, observed: { ...res.observed, embedder_fingerprint_match: false }, warnings: [{ code: "EMBEDDER_FINGERPRINT_DIFF", detail: "T made by another embedder — T cosine is indicative only" }] };
+      if (reply === "foreign") return ["search.text.response.v1", { ...foreign, results: noise }];
+      // T first, the scope after (7.12.1): none of the stage-1 lots is a Sorento of 2020 or later
+      return ["search.text.response.v1", { ...foreign, results: [], diagnostics: { process: { mode: "model", chain: "V", stage1: [], stage2: [], ladder: "all", candidates: 0 }, excluded: { hard: 2, filter: 98 }, ms: 40 } }];
+    });
+    const tracker = new ReleaseTracker(rel);
+    const mqClient = new AmqpSearchClient({ connector: broker.connector, tracker, timeoutMs: 500, connectWaitMs: 50, log: () => {} });
+    await mqClient.connect();
+    const mq = new MqBackend({ client: mqClient, embedder: new ReleaseAwareEmbedder(w.world.embedder, tracker), tLabel: "시험 T", lots: w.world.lotSource, log: () => {} });
+    const b = new CloudBridge(db, { store: client(), approvers: [APPROVER], now: () => NOW, heartbeatSeconds: 0, log: () => {}, inquiries: new InquiryExporter({ aaa, mq, log: () => {} }) });
+    const run = async (id: string) => {
+      request(id, { kind: "INQUIRY_TEST", text: TEXT });
+      expect(await b.runOnce()).toMatchObject({ requests: 1, ok: 1 });
+      return testFile(id)!.inquiry.search;
+    };
+    // 1. no candidate: the 4.1 card says what AAA read, what it dropped and why the T found nothing in scope
+    let s = await run("reqForeign001");
+    expect(s).toMatchObject({ backend: "mq", hits_total: 0, picks: 0, excluded: 0, outcome: expect.stringContaining("영업 담당자") });
+    expect(s.threshold).toMatch(/^기준 미적용 — 질의 T 가 AAA 출품 T 와 다른 임베더\(시험용 해시 · 임베더 사이드카 없음, Q63\)라 T 유사도에 뜻이 없음/);
+    expect(s.process).toEqual([
+      "방식 model · 1차 사슬 V (VIN W > D > I) · 사다리 — · 후보 0대",
+      "AAA A0 필터: 1차로 읽은 출품 100대 → 하드 제외 2 · 범위·필터 제외 98 → 후보 0대",
+      expect.stringMatching(/^후보 0대 이유: AAA 는 1차 후보\(노드 빔 · T 상위\)를 원장 전체에서 T 로 먼저 고르고 범위 · 연식은 그 뒤에 봄 — 시험용 해시 T로는 범위 안 출품이 우연히만 후보에 듦 \(AAA 작업 프롬프트 v2 6번/),
+    ]);
+    // 2. in-scope lots with noise cosines (AAA's 'scope first'): no floor on them, the price state decides
+    reply = "foreign";
+    s = await run("reqForeign002");
+    expect(s).toMatchObject({ picks: 1 });
+    expect(s.hits.find((h) => h.picked)).toMatchObject({ house: "K Car · 1004회 · 2001", offer_price: 39_880_000 });
+    expect(s.hits.map((h) => h.decision)).not.toContain("검색 점수 기준 미만 — 추천 안 함");
+    // 3. the same cosines from AAA's own embedder: the floor holds and nothing is offered
+    reply = "same";
+    s = await run("reqForeign003");
+    expect(s).toMatchObject({ picks: 0 });
+    expect(s.threshold).toMatch(/^T 유사도 ≥ 0\.400/);
+    expect(s.hits.map((h) => h.decision)).toContain("검색 점수 기준 미만 — 추천 안 함");
+    await mqClient.close();
+  });
+
   it("reports an unreadable AAA bucket on the test and in inquiries.json, and keeps going", async () => {
     await seed();
     await new CrmRepository(db).upsertInquiry({ inquiry_id: "Q2", customer_id: "C1", created_at: "2026-10-11T02:00:00Z", text: "쏘렌토", source: "whatsapp", models: ["sorento"] });

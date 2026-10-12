@@ -640,6 +640,10 @@ describe("trial search (stand-in for X2 -> X3)", () => {
     it("classifies by W > D > I: the VIN chain for VIN lots, the 제조사 > 차종 > 세대 chain for VIN-less ones, with a real ladder", async () => {
       const w = await openTrialWorld(FIXTURES);
       const res = await w.search.search(request(w, { chunks: [await chunk(w, "쏘렌토 디젤 2021")], blocks_present: ["T"], params: { k: 3 } }));
+      // every lot T of the trial world is the stand-in T: the stand-in query T compares, another embedder's does not (Q70)
+      expect(res.observed.embedder_fingerprint_match).toBe(true);
+      const foreign = request(w, { chunks: [await chunk(w, "쏘렌토 디젤 2021")], blocks_present: ["T"], params: { k: 3 } });
+      expect((await w.search.search({ ...foreign, embedder: { ...foreign.embedder, fingerprint: "sha256:arctic" } })).observed.embedder_fingerprint_match).toBe(false);
       const p = res.diagnostics.process!;
       expect(p).toMatchObject({ mode: "model", chain: "mixed" });
       expect(p.ladder).not.toBe("all");

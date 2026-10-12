@@ -249,6 +249,11 @@ disc_config: { cats: {...}, ccStep: 0.1 }       // 응답마다 한 번 (= state
 
 `{ mode, chain: "V"|"G"|"mixed", stage1: [{layer, node, label, cos, n}], stage2: [{c_node, codes, s_c, n}], ladder, candidates }` — 4.1 의 각 단계를 승인자 · 시험 화면에 보이기 위한 것입니다.
 
+CRM 이 읽는 다른 응답 칸 두 개(PRD v1.16 §3 R9, CRM 키트 0.6.1):
+
+- `observed.embedder_fingerprint_match` — 질의 T 를 만든 임베더(X2 `embedder.fingerprint`)가 출품 T 의 임베더와 같은지. **CRM 은 이 값이 true 일 때만 T 유사도 기준(R5)을 겁니다**(Q70). 다른 임베더의 T(지금 CRM 의 시험용 해시 T, Q63)와의 코사인은 ≈ 0 이라 기준을 걸면 범위 안 출품이 모두 빠집니다. 늘 정직하게 채워 주세요.
+- `diagnostics.excluded: { hard, filter }` — A0 에서 뺀 수(하드 제외 · 범위 · 세대 · 연식 · 가격 · 주행 · 코드 · 인승 · 옵션 · 색상 · 사고). CRM 화면 4.1 줄이 "1차로 읽은 출품 (candidates + hard + filter)대 → 하드 제외 · 범위·필터 제외 → 후보" 로 보입니다. 결과가 없을 때 `ladder` 는 `"all"` 기본값이므로 CRM 은 후보 0대면 사다리를 "—" 로 둡니다.
+
 ### 3.4 X3 결과 예시 (만든 값)
 
 ```json

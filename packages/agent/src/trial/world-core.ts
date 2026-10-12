@@ -264,7 +264,9 @@ export class TrialSearchClient implements SearchClient {
       codebook: { version: cb, layout_sha256: AAA_BASELINE.codebook.layout_sha256, space_id: AAA_BASELINE.codebook.space_id },
       encoder_version: enc,
       warnings: [],
-      observed: { embedder_fingerprint_match: false, codebook_version_match: cb === AAA_BASELINE.codebook.version, encoder_version_match: enc === AAA_BASELINE.encoder_version },
+      // every lot T of the trial world is the stand-in T: a query T from the same stand-in compares (the T gate holds), any
+      // other T does not (Q70)
+      observed: { embedder_fingerprint_match: req.embedder.fingerprint === STANDIN_FINGERPRINT, codebook_version_match: cb === AAA_BASELINE.codebook.version, encoder_version_match: enc === AAA_BASELINE.encoder_version },
       weights: {
         profile: req.profile,
         source: "prior",

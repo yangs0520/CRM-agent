@@ -19,7 +19,7 @@
 import { gunzipSync } from "node:zlib";
 import type { AgentConfig, Customer, Inquiry, ProcessTrace, SearchResponse } from "@crm/contracts";
 import { AAA_FILE_PATTERNS, buildAaaDay, type VectorFileSource } from "../trial/aaa-parse.js";
-import { searchHitRows, type SearchHitRow } from "../trial/hits.js";
+import { a0Excluded, searchHitRows, type A0Excluded, type SearchHitRow } from "../trial/hits.js";
 import { buildTrialWorld, type TrialWorld } from "../trial/world-core.js";
 import { target, type TargetingContext, type TargetingDeps, type TargetingResult } from "../v6/targeting.js";
 import { GcsError, type GcsObject, type ReadOnlyStore } from "./gcs.js";
@@ -222,6 +222,8 @@ export interface AaaRun {
   hits: SearchHitRow[];
   results: SearchResponse["results"];
   process: ProcessTrace | null;
+  /** AUTO AUCTION ANALYSIS's A0 counts (X3 `diagnostics.excluded`); null from the trial world. */
+  a0?: A0Excluded | null;
 }
 
 /** The targeting context of a dry run: only the inquiring customer, no profile, no clusters, no consent records. */
@@ -237,5 +239,5 @@ export function dryRunContext(customer: Customer): TargetingContext {
 export async function runAaaSearch(w: TrialWorld, inquiry: Inquiry, customer: Customer, now: string, cfg: AgentConfig, listingClock?: TargetingDeps["listingClock"]): Promise<AaaRun> {
   const result = await target(inquiry, dryRunContext(customer), { search: w.search, embedder: w.embedder, lots: w.lotSource, ...(listingClock ? { listingClock } : {}) }, now, cfg);
   const response = await w.search.search({ ...result.request, return: { ...result.request.return, process_trace: true } });
-  return { result, hits: searchHitRows(response.results, result), results: response.results, process: response.diagnostics.process ?? null };
+  return { result, hits: searchHitRows(response.results, result), results: response.results, process: response.diagnostics.process ?? null, a0: a0Excluded(response.diagnostics) };
 }

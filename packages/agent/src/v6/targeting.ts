@@ -146,8 +146,17 @@ export interface InquiryScope extends ModelScope {
  * `cut` are on that similarity.
  */
 export interface ThresholdApplied {
-  /** Whether the gate applies: model and spec requests only (class and anything carry no T to gate on). */
+  /**
+   * Whether the gate applies: model and spec requests whose T AUTO AUCTION ANALYSIS compared with lot T made by the
+   * same embedder (X3 `observed.embedder_fingerprint_match`).
+   */
   gated: boolean;
+  /**
+   * Why it does not: `mode` = class and anything requests carry no T to gate on; `embedder` = the query T came from
+   * another embedder than the lots' T (the stand-in T on the MQ path without the embedder sidecar, Q63), so its cosine
+   * means nothing and a floor on it would drop every in-scope hit (Q70). Absent on searches stored before 0.6.1.
+   */
+  ungated?: "mode" | "embedder" | null;
   /** Embedder fingerprint of the release the query T came from; the gate is calibrated per fingerprint. */
   fingerprint: string;
   /** Whether the fingerprint has its own row or the default applied. */
@@ -828,8 +837,12 @@ export async function target(inquiryIn: Inquiry, ctx: TargetingContext, deps: Ta
   // fuel and transmission named with the class are soft C values (AAA_SEARCH_CONTRACT §2.8), never a constraint
   const plain = { ...inquiry, body_types: [] as string[], ...(mode === "class" ? { fuels: [] as string[], transmissions: [] as string[] } : {}) };
   const scope = modelScope(inquiry);
-  // the T gate belongs to the T modes: class and anything requests carry no T to gate on (AAA_SEARCH_CONTRACT §2.1)
-  const gated = mode === "model" || mode === "spec";
+  // the T gate belongs to the T modes: class and anything requests carry no T to gate on (AAA_SEARCH_CONTRACT §2.1);
+  // and to a T that AUTO AUCTION ANALYSIS compared with lot T of the same embedder: the stand-in T against AAA's
+  // own lot T (MQ without the embedder sidecar, Q63) has no meaningful cosine, so a floor on it would drop every
+  // in-scope hit (Q70) - the scope, the filters and the price state still decide
+  const tMode = mode === "model" || mode === "spec";
+  const gated = tMode && response.observed.embedder_fingerprint_match;
   // AAA's order is the answer of a random draw: no rerank (case 2); everything else is reranked by the CRM terms
   const keepOrder = basis === "random";
   const groupBonus = mode === "class" || caseData;
@@ -875,6 +888,7 @@ export async function target(inquiryIn: Inquiry, ctx: TargetingContext, deps: Ta
   const top = inScopeScores.length ? Math.max(...inScopeScores) : null;
   const threshold: ThresholdApplied = {
     gated,
+    ungated: gated ? null : tMode ? "embedder" : "mode",
     fingerprint: release.embedder_fingerprint,
     scope: gate.scope,
     abs: gate.abs,
@@ -987,7 +1001,7 @@ export async function target(inquiryIn: Inquiry, ctx: TargetingContext, deps: Ta
     scored.push({ ...base, reasons, year: vehicle.year, km: vehicle.mileage_km, node: group?.node.key ?? vehicle.model, family: vehicle.model, genStart: tableGen?.years[0] ?? null });
   }
   // 신형 / 구형 (soft): a small bonus for the newest / oldest table generation of each family among the candidates
-  if (inquiry.generation_pref && gated) {
+  if (inquiry.generation_pref && tMode) {
     const newer = inquiry.generation_pref === "newer";
     const starts = new Map<string, Set<number>>();
     for (const x of scored) if (x.genStart !== null) starts.set(x.family, (starts.get(x.family) ?? new Set<number>()).add(x.genStart));

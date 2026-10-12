@@ -251,7 +251,8 @@ describe("trial console - METHOD 1-4, Vector Book, graph", () => {
     expect(kia.filters.scope).toEqual({ families: [], makers: ["kia"], classes: ["suv"], generations: [], on_unknown: "exclude" });
     expect(kia.hits.length).toBeGreaterThan(0);
     for (const h of kia.hits) expect([world.byKey.get(h.lot_key)!.maker, world.byKey.get(h.lot_key)!.c.body_type?.[0]]).toEqual(["기아", "BT_SUV_M"]);
-    expect(kia.result.threshold).toMatchObject({ fingerprint: STANDIN_FINGERPRINT, scope: "fingerprint", abs: 0.4, rel: 0.55 });
+    // the trial world's lot T is the stand-in T too: the query T compares, so the stand-in floor holds (Q70)
+    expect(kia.result.threshold).toMatchObject({ gated: true, ungated: null, fingerprint: STANDIN_FINGERPRINT, scope: "fingerprint", abs: 0.4, rel: 0.55 });
     expect(kia.result.lots.length).toBeGreaterThan(0);
     for (const l of kia.result.lots) expect(l.search_score).toBeGreaterThanOrEqual(kia.result.threshold.cut!);
     // a class-only request is searched on C values (G2 class mode): no T gate, the SUVs within budget are picked

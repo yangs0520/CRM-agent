@@ -404,7 +404,7 @@ ${p.customers.length ? "" : '<p class="warn">고객이 없습니다 — <a href=
   const proc = r.process;
   const process = proc
     ? `<section class="card"><h2>4.1 탐색 단계</h2>
-${processSummary(proc).map((t) => `<p>${esc(t)}</p>`).join("\n")}
+${processSummary(proc, { threshold: res.threshold }).map((t) => `<p>${esc(t)}</p>`).join("\n")}
 <h3>1차 분류 — ${esc(proc.chain === "G" ? "제조사 > 차종 > 세대" : "W > D > I")} (남긴 노드 ${proc.stage1.length}개)</h3>
 ${proc.stage1.length ? `<div class="table-wrap"><table><thead><tr><th>층</th><th>노드</th><th class="r">T cos</th><th class="r">차량</th></tr></thead><tbody>${proc.stage1.map((x) => `<tr><td>${esc(x.layer)}</td><td title="${esc(x.node)}">${esc(x.label ?? short(x.node))}</td><td class="r">${num(x.cos)}</td><td class="r">${x.n}</td></tr>`).join("")}</tbody></table></div>` : '<p class="muted">없음</p>'}
 <h3>2차 — C 블록 유사도 (C 노드 ${proc.stage2.length}개)</h3>

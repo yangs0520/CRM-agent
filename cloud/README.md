@@ -1,4 +1,4 @@
-# G9 CRM 클라우드 — 설치 · 운영 안내 (키트 v0.6.0)
+# G9 CRM 클라우드 — 설치 · 운영 안내 (키트 v0.6.1)
 
 내부 매입 검토용 — 외부 공유 금지.
 
@@ -10,6 +10,18 @@
 | --- | --- |
 | ① VM 인스턴스 | `bootstrap.sh` 한 번으로 서비스 계정 2개 · 버킷 · Cloud NAT · 방화벽 · VM 2대(`g9-crm` · `g9-mq`)를 만들고 설치까지 합니다 |
 | ② Apps Script URL | `cloud/apps_script/` 의 파일 3개를 script.google.com 에 붙여넣고 웹 앱으로 배포 → `…/exec` 주소 |
+
+### v0.6.1 — MQ 문의 시험 "검색 0대"의 원인 표시 · T 기준 (2026-10-12 시험 결과)
+
+시험 결과(요지): AAA 검색(X2 → X3, MQ) · T 시험용 해시 · model · 연식 2021 ~ 2023 → "후보 0대 · 검색 0대 · 추천 0대 · 제외 0대 → 영업 담당자". 근거: `PRD.md` §3 R9.
+
+| 확인 | 반영 |
+| --- | --- |
+| 0대의 원인 | AAA(7.12.1)가 1차 후보를 T 로 먼저 고르고(노드 빔 · T 상위 약 100대) 범위 · 연식은 그 뒤에 봄 — 시험용 해시 T 로는 범위 안 출품이 우연히만 듦. CRM 이 뺀 차는 0대. 고칠 곳은 AAA 지시문 v2 **6번 '범위 먼저'** 와 임베더 사이드카(Q63) |
+| CRM 결함(고침) | T 기준(0.400)이 MQ 에서는 해시 T 와 AAA 출품 T 의 코사인(≈ 0)에 걸려, AAA 가 범위 안 출품을 돌려줘도 모두 "검색 점수 기준 미만"으로 빠졌을 것 → **AAA 가 같은 임베더의 T 라고 확인할 때만 T 기준**(Q70 기본값). 화면: "기준 미적용 — … 범위 · 필터 · 가격 상태로만 판정 (Q70)" |
+| 화면 4.1 탐색 단계 | 후보 0대면 사다리 "—"(AAA 의 "범위 전체"는 결과 없을 때의 기본 표기), AAA 가 보낸 A0 제외 수("1차로 읽은 출품 N대 → 하드 제외 a · 범위·필터 제외 b → 후보 c대"), T 로 후보 0대면 이유 한 줄 |
+
+Apps Script 는 그대로(`crm-0.6.0`). 그 전까지 MQ 의 차종 지정(model) 문의는 대부분 0대입니다 — 날짜를 골라 `norm/` 시험 대역으로 보거나, 차급 · 아무거나 요청으로 보세요.
 
 ### v0.6.0 — 출품 창 · 경매 개시 · 종료 (2026-10-12 결정)
 
@@ -140,15 +152,15 @@ Apps Script 는 Google 계정 무료 한도 안에서 돌아갑니다. 화면이
    ```bash
    gcloud config set project g9auto
    ```
-2. Cloud Shell 메뉴 **⋮ → 업로드** 로 `g9-crm-kit-v0.6.0.tgz` 를 올립니다.
+2. Cloud Shell 메뉴 **⋮ → 업로드** 로 `g9-crm-kit-v0.6.1.tgz` 를 올립니다.
 3. 풀고 실행
    ```bash
-   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.6.0.tgz && bash g9-crm-kit/cloud/bootstrap.sh
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.6.1.tgz && bash g9-crm-kit/cloud/bootstrap.sh
    ```
 4. 10~20분 걸립니다(MQ 3~5분, CRM 5~10분). 설치는 VM 안의 systemd 작업(`g9-mq-setup` · `g9-crm-setup`)으로 돌아서, Cloud Shell 이 끊겨도 계속됩니다. 같은 명령을 다시 실행하면 이어서 봅니다.
 5. 끝에 이렇게 나오면 성공입니다.
    ```
-   == 완료 — v0.5.0 crm-ok mq-ok
+   == 완료 — v0.6.1 crm-ok mq-ok
    버킷 이름: g9-crm-data-g9auto   (Apps Script 화면 Code.gs 의 BUCKET 에 넣을 값 …)
    관리 화면(VM 안에서만 열림 — gcloud 가 깔린 PC 에서):
      gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 8765:127.0.0.1:8765
@@ -163,7 +175,7 @@ Apps Script 는 Google 계정 무료 한도 안에서 돌아갑니다. 화면이
 
 **문의·검색 시험 대역 · X5 를 켜려면** (권장 — 14장 · 16장): 3번 명령 앞에 `AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector` 를 붙입니다.
 ```bash
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.6.0.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.6.1.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
 ```
 
 **버킷 권한.** 버킷에 닿는 것은 CRM VM 서비스 계정 · 승인자 계정 · 프로젝트 소유자뿐입니다. 프로젝트 수준에서 저장소 역할(`roles/storage.*`)을 받은 계정이 있으면 이 버킷에도 닿으므로 bootstrap 이 `!! 프로젝트 수준 저장소 권한이 …` 로 알립니다 — 필요 없는 것이면 IAM 콘솔에서 빼세요(bootstrap 은 프로젝트 IAM 을 바꾸지 않음).
@@ -376,6 +388,15 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v<버전>.tgz && bash g9-crm-kit/cloud/b
 
 DB · 자격 증명 · MQ 비밀번호 · 인증서는 그대로이고, 코드를 바꾼 뒤 `crm migrate` 와 서비스 재시작을 합니다. Apps Script 는 `GS_VERSION` 이 바뀐 판에서만 다시 붙여넣습니다(4장 갱신).
 
+**v0.6.0 → v0.6.1** (T 기준 · 0대 이유 표시):
+1. Cloud Shell: 키트 올리기 →
+   ```bash
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.6.1.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+   ```
+   (처음에 붙인 `APPROVERS=` · `WEBHOOK_HOST=` 도 같이.) 끝에 `== 완료 — v0.6.1 crm-ok mq-ok`.
+2. Apps Script: 바꿀 것 없음(`crm-0.6.0` 그대로).
+3. 확인: 화면 문의·검색 탭에서 날짜를 비우고 같은 문의를 [검색] → 검색 점수 기준 "기준 미적용 — …", 4.1 탐색 단계에 "AAA A0 필터: …" 와 "후보 0대 이유: …".
+
 **v0.5.2 → v0.6.0** (출품 창 · 경매 개시 · 종료):
 1. Cloud Shell: 키트 올리기 →
    ```bash
@@ -518,7 +539,7 @@ gcloud storage buckets remove-iam-policy-binding gs://g9-g9auto-data --member se
 | 기다리는 시간 | 20초(`CRM_MQ_TIMEOUT_SECONDS`). AAA worker 큐가 없으면 기다리지 않고 바로 "AAA worker 없음" |
 | 대신 경로 | MQ 가 답하지 못하면 그 검색은 `norm/` 시험 대역(없으면 '연결 전')으로 — 화면 메모 `MQ 검색 실패 → 대신 표시: <이유> · …`. 그 뒤 60초 동안 MQ 를 쉬고(실패가 이어지면 120 · 240 … 600초), 한 번 성공하면 다시 MQ 먼저 |
 | 연결 끊김 | 기다리던 검색은 곧바로 대신 경로로, 1 · 2 · 5 · 10 · 30초 간격으로 다시 연결(브로커 재시작 시험 통과) |
-| T 블록 | CRM VM 에 임베더 사이드카가 아직 없어 **시험용 해시 T** 를 보냅니다(화면 메모에 표시). AAA 의 T 유사도 점수는 참고만 — 범위 · 필터 · 9종 · 그룹 · 판정은 AAA 의 실제 값 |
+| T 블록 | CRM VM 에 임베더 사이드카가 아직 없어 **시험용 해시 T** 를 보냅니다(화면 메모에 표시). AAA 의 T 유사도 점수는 참고만 — 범위 · 필터 · 9종 · 그룹 · 판정은 AAA 의 실제 값. 이 T 에는 T 기준을 걸지 않습니다(Q70, 키트 0.6.1). AAA 7.12.1 은 1차 후보를 T 로 고르므로 차종 지정(model · spec) 문의는 대부분 **0대** — AAA 지시문 v2 6번 '범위 먼저' 뒤에 풀림(`PRD.md` §3 R9). `mq-check` 의 최소 X2 는 T 없는 무작위 1대라 이 영향이 없음 |
 | 상태 | `sudo g9crm status` 의 `[MQ 검색]` 줄(서비스가 10초마다 `/run/g9-crm-sync/status.json` 에 씀) · Apps Script 문의·검색 탭 위 'AAA 검색: MQ …' 줄 · 동기화 로그 끝의 `mq=connected` |
 
 **왕복 확인** (CRM VM): `sudo g9crm mq-check` → 접속(TLS · 로그인 · 전용 응답 큐 `crm.search.reply.<무작위>`) 뒤 최소 X2(무작위 1대, 고객 없음)를 보내고:

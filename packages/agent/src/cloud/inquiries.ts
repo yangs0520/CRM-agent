@@ -406,7 +406,7 @@ export function runSearch(src: RunSource, run: AaaRun, at: string, cfg: AgentCon
     codebook: src.codebook,
     mode: modeText(res),
     threshold: thresholdText(res.threshold, num3),
-    process: run.process ? processSummary(run.process) : [],
+    process: run.process ? processSummary(run.process, { a0: run.a0 ?? null, threshold: res.threshold }) : [],
     x2_filters: x2FiltersText(res.request.filters),
     outcome: outcomeOf(res),
     hits_total: run.hits.length,

@@ -19,7 +19,7 @@ import { ReleaseAwareEmbedder, ReleaseTracker, RELEASE_ID_RE } from "../mq/relea
 import { RoundTracker, type RoundSummary } from "../mq/rounds.js";
 import { amqpSettingsFromEnv, describeAmqp, MqConfigError, mqTimeoutMs } from "../mq/settings.js";
 import { STANDIN_FINGERPRINT, STANDIN_T_LABEL, TrialEmbedder } from "../trial/standin.js";
-import { searchHitRows } from "../trial/hits.js";
+import { a0Excluded, searchHitRows } from "../trial/hits.js";
 import type { LotRecord, LotSource, SearchClient } from "../v6/ports.js";
 import { target } from "../v6/targeting.js";
 import { dryRunContext, type AaaRun } from "./aaa-norm.js";
@@ -156,7 +156,7 @@ export class MqBackend {
       this.failures = 0;
       this.openUntil = 0;
       return {
-        run: { result, hits: searchHitRows(r.results, result), results: r.results, process: r.diagnostics.process ?? null },
+        run: { result, hits: searchHitRows(r.results, result), results: r.results, process: r.diagnostics.process ?? null, a0: a0Excluded(r.diagnostics) },
         release: r.release_id,
         codebook: r.codebook.version,
         encoder: r.encoder_version,
