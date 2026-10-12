@@ -15,6 +15,7 @@ import {
   buildCloudState,
   checkRequest,
   CloudBridge,
+  MAX_DRAFT_CHARS,
   MAX_NOTE_CHARS,
   REQUEST_ID_RE,
   REQUEST_KINDS,
@@ -28,9 +29,10 @@ import {
 import { AgentConfig } from "@crm/contracts";
 import { AaaNormBackend } from "../src/cloud/aaa-norm.js";
 import { GcsClient } from "../src/cloud/gcs.js";
+import type { CloudCustomers } from "../src/cloud/customers.js";
 import { InquiryExporter, MAX_INQUIRY_TEXT, type CloudInquiries, type CloudInquiryInput, type CloudSearch } from "../src/cloud/inquiries.js";
 import { LABEL_DISPLAY, MESSAGE_LABELS } from "../src/messages/taxonomy.js";
-import { CrmRepository, MessageRepository, type Db } from "../src/storage/index.js";
+import { CrmRepository, DEAL_DOCS, DEAL_EDIT_FIELDS, DEAL_ID_RE, DEAL_STAGES, DEAL_STATUSES, DealRepository, DOC_STATES, MessageRepository, PROPOSAL_KINDS, type Db } from "../src/storage/index.js";
 import { AAA_LIVE_DATE, putAaaDay, seedCloud, SEED_EMAIL, SEED_PHONE } from "./helpers/cloud-seed.js";
 import { startGcsMock } from "./helpers/gcs-mock.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
@@ -184,7 +186,8 @@ const plain = <T>(v: T): T => (v === undefined ? v : (JSON.parse(JSON.stringify(
    the shape of its real export below, so a renamed field fails here too) ── */
 const XSS_NAME = `<img src=x onerror="window.__xss=1">Ivan`;
 const XSS_TEXT = `<script>window.__xss=2</script> price for Sonata 2019? <b>bold</b>`;
-function syntheticState(now = new Date("2026-10-11T03:00:00.000Z")): CloudState {
+const FIXTURE_NOW = new Date("2026-10-11T03:00:00.000Z");
+function syntheticState(now = FIXTURE_NOW): CloudState {
   const at = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
   const cust = (id: string, name: string, last4: string, country: string, lang: string) => ({ customer_id: id, name, phone_last4: last4, country, lang });
   const messages = [
@@ -200,6 +203,7 @@ function syntheticState(now = new Date("2026-10-11T03:00:00.000Z")): CloudState 
     pending: [
       {
         dispatch_id: "dsp-0001",
+        kind: "offer",
         created_at: at(10),
         subject: null,
         currency: "USD",
@@ -215,6 +219,7 @@ function syntheticState(now = new Date("2026-10-11T03:00:00.000Z")): CloudState 
       },
       {
         dispatch_id: "dsp-0002",
+        kind: "offer",
         created_at: at(20),
         subject: "Tucson 2019",
         currency: "USD",
@@ -232,7 +237,7 @@ function syntheticState(now = new Date("2026-10-11T03:00:00.000Z")): CloudState 
     schema_version: 1,
     generated_at: at(1),
     kit_version: "0.5.0",
-    counts: { pending_approvals: 2, messages_today: 5, unprocessed: 2, by_category: { inquiry: 1, demand_file: 1, demand_document: 1, transfer_fund: 1, other: 1 }, inquiries_today: 1, tests: 1 },
+    counts: { pending_approvals: 2, messages_today: 5, unprocessed: 2, by_category: { inquiry: 1, demand_file: 1, demand_document: 1, transfer_fund: 1, other: 1 }, inquiries_today: 1, tests: 1, deals_active: 3 },
   } satisfies CloudSummary;
   const input = (over: Partial<CloudInquiryInput> = {}): CloudInquiryInput => ({
     mode: "차종 지정 (model) — 문의 문장 T, 차종 범위 안 T 유사도 기준", scope: "차종 sonata — 범위 밖 차량은 추천하지 않음", keys: null, makes_models: "sonata", year: "2019 ~ 2019",
@@ -266,7 +271,41 @@ function syntheticState(now = new Date("2026-10-11T03:00:00.000Z")): CloudState 
       },
     ],
   } satisfies CloudInquiries;
-  return { summary, messages: { schema_version: 1, generated_at: at(1), days: 14, messages }, approvals, inquiries } satisfies CloudState;
+  const card = (c: ReturnType<typeof cust>, lastIn: string | null, counts: Partial<CloudCustomers["customers"][number]["counts"]> = {}) => ({
+    ...c, channel: "whatsapp", quote_currency: null, since: "2026-10-01T00:00:00.000Z", last_in_at: lastIn, consent: null,
+    counts: { in: 1, out: 0, echo: 0, open: 1, inquiries: 0, dispatches: 0, ...counts }, last_at: lastIn,
+  });
+  const deal = (over: Partial<CloudCustomers["deals"][number]> & Pick<CloudCustomers["deals"][number], "deal_id" | "customer_id" | "title" | "stage">) => ({
+    status: "open" as const, currency: "USD", offer_amount: null, pi_no: null, pi_amount: null, received_amount: 0, terms: null, next_action: null, proposal: {}, docs: {},
+    assignee: "apps-script:owner@example.com", created_at: at(3000), created_by: "apps-script:owner@example.com", updated_at: at(120), stage_at: at(120), ...over,
+  });
+  const customers = {
+    schema_version: 1,
+    generated_at: at(1),
+    days: 14,
+    window_hours: 24,
+    customers: [
+      { ...card(cust("cus-1", XSS_NAME, "0101", "KZ", "ru"), at(5), { inquiries: 1, dispatches: 2 }), consent: "granted" as const },
+      card(cust("cus-2", "Test Buyer", "0202", "GE", "en"), at(15), { out: 1, dispatches: 2, open: 0 }),
+      { ...card(cust("cus-3", "", "0303", "KG", "ru"), at(60 * 30), { echo: 1 }), last_at: at(60) },
+    ],
+    deals: [
+      deal({ deal_id: "D-0012", customer_id: "cus-1", title: "쏘렌토 MQ4 2.2 디젤 2021 · 52,000 km", stage: 5, offer_amount: 18400, pi_no: "PI-2026-0012", pi_amount: 18400, terms: "FOB 인천 · 계약금 30%", proposal: { stock: at(2000), price: at(2000) } }),
+      deal({ deal_id: "D-0009", customer_id: "cus-3", title: `${XSS_TEXT} 투싼 NX4 2022`, stage: 5, offer_amount: 21000, pi_no: "PI-0009", pi_amount: 21000, next_action: "송금 알림 대기", updated_at: at(240) }),
+      deal({ deal_id: "D-0007", customer_id: "cus-2", title: "아반떼 CN7 2021", stage: 1, status: "hold", currency: null, updated_at: at(400) }),
+    ],
+    events: [
+      { id: "11", deal_id: "D-0012", customer_id: "cus-1", at: at(120), actor: "apps-script:owner@example.com", kind: "stage" as const, from_stage: 4, to_stage: 5, amount: null, paid_on: null, message_id: null, note: "PI 전송", data: {} },
+      { id: "10", deal_id: "D-0012", customer_id: "cus-1", at: at(2000), actor: "crm:auto", kind: "stage" as const, from_stage: 2, to_stage: 3, amount: null, paid_on: null, message_id: null, note: "차량 제시 발송 승인 (자동)", data: { proposal: ["stock", "price"] } },
+      { id: "9", deal_id: "D-0012", customer_id: "cus-1", at: at(3000), actor: "apps-script:owner@example.com", kind: "create" as const, from_stage: null, to_stage: 1, amount: null, paid_on: null, message_id: "msg-001", note: XSS_TEXT, data: { title: "쏘렌토" } },
+    ],
+    notes: [{ id: "1", customer_id: "cus-1", at: at(50), actor: "apps-script:owner@example.com", text: `${XSS_NAME} 부산항 반입 예정` }],
+    dispatches: [
+      { dispatch_id: "dsp-0001", customer_id: "cus-1", kind: "offer" as const, status: "pending_approval", created_at: at(10), decided_at: null, decided_by: null, body: approvals.pending[0]!.body, lots: 2 },
+      { dispatch_id: "draft-aaaa1111", customer_id: "cus-1", kind: "draft" as const, status: "approved", created_at: at(200), decided_at: at(190), decided_by: "apps-script:owner@example.com", body: `PI attached ${XSS_TEXT}`, lots: 0 },
+    ],
+  } satisfies CloudCustomers;
+  return { summary, messages: { schema_version: 1, generated_at: at(1), days: 14, messages }, approvals, inquiries, customers } satisfies CloudState;
 }
 /** Field names (and nesting) of a state value: what the screen reads, without the values. */
 function shape(v: unknown): unknown {
@@ -282,6 +321,7 @@ function seed(gcs: MockGcs, st: CloudState = syntheticState()): void {
   gcs.put("state/messages.json", st.messages);
   gcs.put("state/approvals.json", st.approvals);
   gcs.put("state/inquiries.json", st.inquiries);
+  gcs.put("state/customers.json", st.customers);
 }
 
 describe("Apps Script manifest and files", () => {
@@ -298,10 +338,10 @@ describe("Apps Script manifest and files", () => {
 
   it("keeps the placeholder bucket, the version and the label codes in step with the CRM", () => {
     expect(CODE).toContain("var BUCKET = 'g9-crm-data-PROJECT';  // ← 설치 때 안내된 버킷 이름으로 바꾸세요");
-    expect(CODE).toContain("var GS_VERSION = 'crm-0.6.0';");
+    expect(CODE).toContain("var GS_VERSION = 'crm-0.7.0';");
     const ctx = loadCode(new MockGcs());
     expect(plain(ctx.MESSAGE_LABELS)).toEqual([...MESSAGE_LABELS]);
-    expect(plain(ctx.REQUEST_KINDS)).toEqual(["DISPATCH_APPROVE", "DISPATCH_REJECT", "MESSAGE_RELABEL", "MESSAGE_STATE", "INQUIRY_TEST"]);
+    expect(plain(ctx.REQUEST_KINDS)).toEqual(["DISPATCH_APPROVE", "DISPATCH_REJECT", "MESSAGE_RELABEL", "MESSAGE_STATE", "INQUIRY_TEST", "DEAL_CREATE", "DEAL_STAGE", "DEAL_EDIT", "CUSTOMER_NOTE", "MESSAGE_DRAFT"]);
     // the screen's label names are the taxonomy's Korean head · detail
     for (const l of MESSAGE_LABELS) {
       const d = LABEL_DISPLAY[l];
@@ -339,7 +379,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     gcs.put("requests/bbbbbbbb22222222.done.json", { ok: true });
     const diag = gs.doGet({ parameter: { diag: "" } });
     expect(diag.title).toBe("G9 CRM 진단");
-    for (const s of ["crm-0.6.0", EXEC_URL, BUCKET, "연결됨", "state/summary.json", "state/messages.json", "state/approvals.json", "state/inquiries.json", "0.5.0", "처리 대기 요청: <b>1</b>건", "내부 매입 검토용 — 외부 공유 금지"]) expect(diag.content, s).toContain(s);
+    for (const s of ["crm-0.7.0", EXEC_URL, BUCKET, "연결됨", "state/summary.json", "state/messages.json", "state/approvals.json", "state/inquiries.json", "state/customers.json", "0.5.0", "처리 대기 요청: <b>1</b>건", "내부 매입 검토용 — 외부 공유 금지"]) expect(diag.content, s).toContain(s);
     expect(diag.content).not.toContain("BUCKET 을 설치 때"); // bucket was set
   });
 
@@ -369,28 +409,29 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     expect(first.messages).toEqual(st.messages);
     expect(first.approvals).toEqual(st.approvals);
     expect(first.inquiries).toEqual(st.inquiries);
+    expect(first.customers).toEqual(st.customers);
     expect(first.account).toBe(OWNER);
-    expect(first.gs_version).toBe("crm-0.6.0");
+    expect(first.gs_version).toBe("crm-0.7.0");
     expect(first.bucket).toBe(BUCKET);
     expect(first.unchanged).toEqual([]);
     const files = first.files as Record<string, { generation: string; updated: string; size: number }>;
-    expect(Object.keys(files).sort()).toEqual(["approvals", "inquiries", "messages", "summary"]);
+    expect(Object.keys(files).sort()).toEqual(["approvals", "customers", "inquiries", "messages", "summary"]);
     // the screen sends back the generations it holds: nothing is downloaded again
-    const have = { summary: files.summary!.generation, messages: files.messages!.generation, approvals: files.approvals!.generation, inquiries: files.inquiries!.generation };
+    const have = { summary: files.summary!.generation, messages: files.messages!.generation, approvals: files.approvals!.generation, inquiries: files.inquiries!.generation, customers: files.customers!.generation };
     const before = gcs.log.length;
     const second = plain(gs.getState(have));
-    expect(second.unchanged).toEqual(["summary", "messages", "approvals", "inquiries"]);
-    expect([second.summary, second.messages, second.approvals, second.inquiries]).toEqual([null, null, null, null]);
+    expect(second.unchanged).toEqual(["summary", "messages", "approvals", "inquiries", "customers"]);
+    expect([second.summary, second.messages, second.approvals, second.inquiries, second.customers]).toEqual([null, null, null, null, null]);
     expect(gcs.log.slice(before).filter((l) => l.path.includes("alt=media"))).toHaveLength(0);
     // one file changes on the VM: only that one comes back
     gcs.put("state/approvals.json", { ...st.approvals, pending: [] });
     const third = plain(gs.getState(have));
-    expect(third.unchanged).toEqual(["summary", "messages", "inquiries"]);
+    expect(third.unchanged).toEqual(["summary", "messages", "inquiries", "customers"]);
     expect((third.approvals as { pending: unknown[] }).pending).toEqual([]);
     // a new inquiries.json (a test answered on the VM) comes back alone
     gcs.put("state/inquiries.json", { ...st.inquiries, inquiries: st.inquiries.inquiries.slice(1) });
     const fourth = plain(gs.getState({ ...have, approvals: (third.files as Record<string, { generation: string }>).approvals!.generation }));
-    expect(fourth.unchanged).toEqual(["summary", "messages", "approvals"]);
+    expect(fourth.unchanged).toEqual(["summary", "messages", "approvals", "customers"]);
     expect((fourth.inquiries as CloudInquiries).inquiries.map((e) => e.id)).toEqual(["inq-0001"]);
   });
 
@@ -413,7 +454,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     seed(gcs, st);
     const first = plain(gs.getState());
     const files = first.files as Record<string, { generation: string }>;
-    const have = { summary: files.summary!.generation, messages: files.messages!.generation, approvals: files.approvals!.generation, inquiries: files.inquiries!.generation };
+    const have = { summary: files.summary!.generation, messages: files.messages!.generation, approvals: files.approvals!.generation, inquiries: files.inquiries!.generation, customers: files.customers!.generation };
     // the VM rewrites approvals.json right after its metadata was read: the content read of that generation is a 404
     gcs.put("state/approvals.json", { ...st.approvals, pending: [] });
     const handle = gcs.handle.bind(gcs);
@@ -427,14 +468,14 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     };
     const second = plain(gs.getState(have));
     expect(raced).toBe(true);
-    expect(second.unchanged).toEqual(["summary", "messages", "inquiries", "approvals"]);
+    expect(second.unchanged).toEqual(["summary", "messages", "inquiries", "customers", "approvals"]);
     expect(second.approvals).toBeNull();
     expect(second.errors).toEqual({});
     expect((second.files as Record<string, unknown>).approvals).not.toBeNull();
     // a failed read (5xx) also keeps it, with an error to show
     gcs.handle = (method, url, headers, body) => (url.includes("alt=media") ? { status: 503, body: "busy" } : handle(method, url, headers, body));
     const third = plain(gs.getState(have));
-    expect(third.unchanged).toEqual(["summary", "messages", "inquiries", "approvals"]);
+    expect(third.unchanged).toEqual(["summary", "messages", "inquiries", "customers", "approvals"]);
     expect(third.errors).toEqual({ approvals: "읽기 오류 503" });
     // the next read gets the new file
     gcs.handle = handle;
@@ -447,7 +488,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     expect(id).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
     const req = gcs.json(`requests/${id}.json`)!;
     expect(Object.keys(req).sort()).toEqual(["actor", "at", "dispatch_id", "gs_version", "id", "kind", "note", "schema_version"]);
-    expect(req).toMatchObject({ schema_version: 1, id, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", actor: OWNER, gs_version: "crm-0.6.0" });
+    expect(req).toMatchObject({ schema_version: 1, id, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", actor: OWNER, gs_version: "crm-0.7.0" });
     expect(req.note).toBe("가".repeat(200));
     // a longer note is refused, not cut (the VM keeps 200 characters and refuses more)
     expect(() => gs.submitRequest({ kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", note: "가".repeat(201) })).toThrow(/메모는 200자까지입니다/);
@@ -478,8 +519,25 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
       gs.submitRequest({ kind: "MESSAGE_RELABEL", message_id: "msg-001", labels: ["file.video", "doc.contract"] }),
       gs.submitRequest({ kind: "MESSAGE_STATE", message_id: "msg-002", state: "doing" }),
       gs.submitRequest({ kind: "INQUIRY_TEST", text: "가".repeat(MAX_INQUIRY_TEXT), date: "2026-10-06" }),
+      gs.submitRequest({ kind: "DEAL_CREATE", customer_id: "cus-1", title: "쏘렌토 2021", stage: 1, currency: "USD", offer_amount: 18400, message_id: "msg-001", note: "문의" }),
+      gs.submitRequest({ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 7, amount: 5520.5, paid_on: "2026-10-11", message_id: "msg-001" }),
+      gs.submitRequest({ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 3, proposal: "price" }),
+      gs.submitRequest({ kind: "DEAL_STAGE", deal_id: "D-0009", stage: 14, doc: { kind: "export_declaration", state: "sent" } }),
+      gs.submitRequest({ kind: "DEAL_STAGE", deal_id: "D-0009", stage: 2, note: "잘못 누름" }),
+      gs.submitRequest({ kind: "DEAL_EDIT", deal_id: "D-0012", fields: { title: "쏘렌토", status: "hold", currency: null, offer_amount: null, pi_no: "PI-1", pi_amount: 1, terms: null, next_action: "x".repeat(120) } }),
+      gs.submitRequest({ kind: "CUSTOMER_NOTE", customer_id: "cus-1", note: "가".repeat(MAX_NOTE_CHARS) }),
+      gs.submitRequest({ kind: "MESSAGE_DRAFT", customer_id: "cus-1", text: "가".repeat(MAX_DRAFT_CHARS) }),
     ];
     expect(gs.MAX_INQUIRY_CHARS).toBe(MAX_INQUIRY_TEXT);
+    expect(gs.MAX_DRAFT_CHARS).toBe(MAX_DRAFT_CHARS);
+    expect(INDEX).toContain(`var DRAFT_MAX = ${MAX_DRAFT_CHARS};`);
+    for (const [name, value] of [["DEAL_STATUSES", DEAL_STATUSES], ["DEAL_DOCS", DEAL_DOCS], ["DOC_STATES", DOC_STATES], ["PROPOSAL_KINDS", PROPOSAL_KINDS], ["DEAL_EDIT_FIELDS", DEAL_EDIT_FIELDS]] as const) {
+      expect(plain(gs[name]), name).toEqual([...value]);
+    }
+    expect(gs.DEAL_STAGE_COUNT).toBe(DEAL_STAGES.length);
+    expect(String(gs.DEAL_ID_RE)).toBe(String(DEAL_ID_RE).replace(/u$/, ""));
+    // the screen's stage names are the CRM's
+    for (const st of DEAL_STAGES) expect(INDEX, st.ko).toContain(`[${st.no}, '${st.ko}', '${st.en}', '${st.group}']`);
     expect(INDEX).toContain(`var TEXT_MAX = ${MAX_INQUIRY_TEXT};`);
     expect(gs.TESTS_PREFIX).toBe(TESTS_PREFIX);
     for (const id of ids) {
@@ -504,6 +562,19 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
       [{ kind: "MESSAGE_RELABEL", message_id: "m", labels: [] }, /하나 이상/],
       [{ kind: "MESSAGE_RELABEL", message_id: "m", labels: "file.photo" }, /하나 이상/],
       [{ kind: "MESSAGE_RELABEL", message_id: "m", labels: ["file.photo", "spam"] }, /알 수 없는 분류: spam/],
+      [{ kind: "DEAL_CREATE", title: "x" }, /고객 번호/],
+      [{ kind: "DEAL_CREATE", customer_id: "c", title: " " }, /차량\(거래 이름\)을 입력하세요/],
+      [{ kind: "DEAL_CREATE", customer_id: "c", title: "x", stage: 0 }, /단계는 1 ~ 14/],
+      [{ kind: "DEAL_CREATE", customer_id: "c", title: "x", currency: "won" }, /세 글자/],
+      [{ kind: "DEAL_STAGE", deal_id: "D-12", stage: 2 }, /거래 번호/],
+      [{ kind: "DEAL_STAGE", deal_id: "D-0012", stage: "3" }, /단계는 1 ~ 14/],
+      [{ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 7, amount: -5 }, /입금액/],
+      [{ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 7, amount: 5, paid_on: "11/10/2026" }, /입금일/],
+      [{ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 14, doc: { kind: "bl", state: "sent" } }, /서류는/],
+      [{ kind: "DEAL_EDIT", deal_id: "D-0012", fields: { stage: 3 } }, /바꿀 수 없는 항목입니다: stage/],
+      [{ kind: "DEAL_EDIT", deal_id: "D-0012", fields: {} }, /바꿀 항목이 없습니다/],
+      [{ kind: "CUSTOMER_NOTE", customer_id: "c", note: "  " }, /메모를 입력하세요/],
+      [{ kind: "MESSAGE_DRAFT", customer_id: "c", text: "가".repeat(1001) }, /1000자까지/],
     ];
     for (const [req, re] of bad) expect(() => gs.submitRequest(req), JSON.stringify(req)).toThrow(re);
     expect(gcs.names("requests/")).toEqual([]);
@@ -516,7 +587,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     const id = gs.submitRequest({ kind: "INQUIRY_TEST", text: "  쏘렌토 2021\n디젤  ", date: " 2026-10-06 ", note: "ignored", dispatch_id: "d" });
     const req = gcs.json(`requests/${id}.json`)!;
     expect(Object.keys(req).sort()).toEqual(["actor", "at", "date", "gs_version", "id", "kind", "schema_version", "text"]);
-    expect(req).toMatchObject({ kind: "INQUIRY_TEST", text: "쏘렌토 2021\n디젤", date: "2026-10-06", actor: OWNER, gs_version: "crm-0.6.0" });
+    expect(req).toMatchObject({ kind: "INQUIRY_TEST", text: "쏘렌토 2021\n디젤", date: "2026-10-06", actor: OWNER, gs_version: "crm-0.7.0" });
     const plainId = gs.submitRequest({ kind: "INQUIRY_TEST", text: "아무거나" });
     expect(gcs.json(`requests/${plainId}.json`)).not.toHaveProperty("date");
     const bad: Array<[unknown, RegExp]> = [
@@ -645,6 +716,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
         );
       w.google = { script: { run: runner({}) } };
     });
+    await page.clock.setFixedTime(FIXTURE_NOW); // the 24-hour windows count from the fixture's time
     await page.route("https://crm.test/", (route: any) => route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: INDEX }));
     await page.goto("https://crm.test/");
     await page.waitForFunction(() => document.querySelector("#updated")?.textContent?.startsWith("갱신 "));
@@ -696,7 +768,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       // 요약
       await page.click('nav button[data-tab="summary"]');
       const sum = await page.textContent("#tab-summary");
-      for (const s of ["발송 승인 대기", "오늘 메시지", "미처리", "오늘 문의", "문의 시험 (최근 20건)", "문의·검색", "AAA 검색: 시험 대역 — gs://g9-aaa-data-test/norm/ · 최근 2026-10-06", "crm-0.6.0", "0.5.0", BUCKET, OWNER, "만든 시각 2026-10-11 11:59"]) expect(sum, s).toContain(s);
+      for (const s of ["발송 승인 대기", "오늘 메시지", "미처리", "오늘 문의", "문의 시험 (최근 20건)", "문의·검색", "AAA 검색: 시험 대역 — gs://g9-aaa-data-test/norm/ · 최근 2026-10-06", "crm-0.7.0", "0.5.0", BUCKET, OWNER, "만든 시각 2026-10-11 11:59"]) expect(sum, s).toContain(s);
       expect(await noHorizontalScroll(page)).toBe(true);
       expect(await page.locator("text=내부 매입 검토용 — 외부 공유 금지").count()).toBe(2);
       expect(problems).toEqual([]);
@@ -737,7 +809,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       const names = gcs.names("requests/");
       expect(names).toHaveLength(1);
       const req = gcs.json(names[0]!)!;
-      expect(req).toMatchObject({ schema_version: 1, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", note: "가격 확인함", actor: OWNER, gs_version: "crm-0.6.0" });
+      expect(req).toMatchObject({ schema_version: 1, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", note: "가격 확인함", actor: OWNER, gs_version: "crm-0.7.0" });
       // the VM processes it: result + the dispatch leaves the pending list
       const st = syntheticState();
       gcs.put(`requests/${String(req.id)}.done.json`, { schema_version: 1, id: req.id, ok: true, at: new Date().toISOString() });
@@ -803,8 +875,8 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
   it("문의·검색 is the first tab: the list, 입력 값 and AAA 반환 값, markup as text, 390 px", async () => {
     const { page, problems } = await open();
     try {
+      expect(await page.locator("nav button").first().getAttribute("data-tab")).toBe("chat");
       await page.click('nav button[data-tab="inquiries"]');
-      expect(await page.locator("nav button").first().getAttribute("data-tab")).toBe("inquiries");
       expect(await page.locator("#tab-inquiries").isVisible()).toBe(true);
       expect(await page.locator("#testText").getAttribute("maxlength")).toBe("2000");
       expect(await page.textContent("#testBackend")).toBe("AAA 검색: 시험 대역 — gs://g9-aaa-data-test/norm/ · 최근 2026-10-06");
@@ -900,6 +972,196 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await page.close();
     }
   });
+
+  /** The last request the screen wrote (not an answer). */
+  const lastReq = () => {
+    const names = gcs.names("requests/").filter((n) => !n.endsWith(".done.json"));
+    return names.map((n) => gcs.json(n)!).sort((a, b) => String(a.at).localeCompare(String(b.at))).at(-1)!;
+  };
+  const answer = (req: Record<string, unknown>, ok = true, error?: string) =>
+    gcs.put(`requests/${String(req.id)}.done.json`, { schema_version: 1, id: req.id, ok, ...(error ? { error } : {}), at: new Date().toISOString() });
+
+  it("대화: customers, the thread with labels and windows, the suggested stage and its request; markup as text", async () => {
+    const { page, problems } = await open(1440);
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      expect(await page.locator("#tab-chat").isVisible()).toBe(true);
+      expect(await page.locator("#nOpen").textContent()).toBe("2"); // open customer messages
+      // customers.json order (newest activity first), names as text, last four digits only
+      expect(await page.locator("button.contact[data-customer]").evaluateAll((els) => els.map((e) => e.getAttribute("data-customer")))).toEqual(["cus-1", "cus-2", "cus-3"]);
+      expect(await page.textContent('button.contact[data-customer="cus-1"]')).toContain(`${XSS_NAME} …0101`);
+      expect(await page.textContent('button.contact[data-customer="cus-1"]')).toContain("KZ · 거래 5/14 견적 전송 · 창 23시간");
+      // filters: 미처리 (cus-1, cus-3) · 창 열림 (cus-1, cus-2) · 거래 중 (all three)
+      for (const [f, ids] of [["open", ["cus-1", "cus-3"]], ["window", ["cus-1", "cus-2"]], ["deal", ["cus-1", "cus-2", "cus-3"]], ["all", ["cus-1", "cus-2", "cus-3"]]] as const) {
+        await page.click(`button.chip[data-filter="${f}"]`);
+        expect(await page.locator("button.contact[data-customer]").evaluateAll((els) => els.map((e) => e.getAttribute("data-customer"))), f).toEqual(ids);
+      }
+      await page.fill("#chatSearch", "0202");
+      expect(await page.locator("button.contact[data-customer]").count()).toBe(1);
+      await page.fill("#chatSearch", "");
+      // the first customer's thread: the message, its labels and state, the pending offer and the approved draft, the deal strip
+      const thread = page.locator("section.thread");
+      expect(await thread.locator("[data-deal-strip]").textContent()).toContain("D-00125/14 견적 전송");
+      expect(await thread.locator('.msgrow.in[data-message="msg-001"] .bubble').textContent()).toBe(XSS_TEXT);
+      expect(await thread.locator('.msgrow.in[data-message="msg-001"] .bmeta').textContent()).toContain("문의 · 가격미처리");
+      expect(await thread.locator('.msgrow.pending[data-dispatch-bubble="dsp-0001"]').textContent()).toContain("차량 제시 2대 · 승인 대기");
+      expect(await thread.locator('.msgrow.approved[data-dispatch-bubble="draft-aaaa1111"] .bubble').textContent()).toBe(`PI attached ${XSS_TEXT}`);
+      expect(await thread.locator(".winline").textContent()).toContain("24시간 창 열림 · 23시간 남음");
+      // the info panel: the deal, the note as text
+      const info = page.locator("aside.info");
+      expect(await info.locator('.deal-card[data-deal="D-0012"]').textContent()).toContain("다음 할 일 고객 송금 알림 받기");
+      expect(await info.textContent()).toContain(`${XSS_NAME} 부산항 반입 예정`);
+      // 이름 없음 …0303: 송금 on a deal at 5 → the suggestion 6 송금, confirmed in the stage dialog with the message as evidence
+      await page.click('button.contact[data-customer="cus-3"]');
+      expect(await thread.locator(".winline").textContent()).toContain("24시간 창 닫힘");
+      expect(await page.locator("#draftText").isDisabled()).toBe(true);
+      expect(await page.locator("#draftSend").isDisabled()).toBe(true);
+      const assist = thread.locator('.assist[data-suggest="msg-004"]');
+      expect(await assist.textContent()).toContain("송금 알림 · 증빙 — D-0009 · 5 견적 전송 → 6 송금");
+      await assist.locator('[data-act="suggest-stage"]').click();
+      expect(await page.locator("#stTo").inputValue()).toBe("6");
+      await page.fill("#stNote", "증빙 확인");
+      await page.click('[data-act="stage-save"]');
+      await page.locator("#pendingReq", { hasText: "VM 처리 대기 1건" }).waitFor();
+      expect(lastReq()).toMatchObject({ kind: "DEAL_STAGE", deal_id: "D-0009", stage: 6, message_id: "msg-004", note: "증빙 확인", actor: OWNER });
+      const r = await page.evaluate(() => ({ xss: (window as unknown as Record<string, unknown>).__xss ?? null, tags: document.querySelectorAll("main img, main script, main b").length }));
+      expect(r).toEqual({ xss: null, tags: 0 });
+      expect(await noHorizontalScroll(page)).toBe(true);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("대화: [승인 요청] writes MESSAGE_DRAFT and clears the box once the VM answers; message state and 메모 from the thread", async () => {
+    const { page, problems } = await open(1440);
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      await page.fill("#draftText", "  PI attached — please transfer the 30% deposit.  ");
+      expect(await page.textContent("#draftCount")).toBe("50 / 1000자");
+      await page.click("#draftSend");
+      await page.locator(".composer .status.wait", { hasText: "VM 처리 대기" }).waitFor();
+      const draft = lastReq();
+      expect(draft).toMatchObject({ kind: "MESSAGE_DRAFT", customer_id: "cus-1", text: "PI attached — please transfer the 30% deposit.", actor: OWNER });
+      answer(draft);
+      await page.locator(".composer .status.ok", { hasText: "승인 요청을 올렸습니다" }).waitFor({ timeout: 5000 });
+      expect(await page.inputValue("#draftText")).toBe("");
+      // 처리 완료 on the customer's message
+      await page.click('.msgrow.in[data-message="msg-001"] [data-act="done"]');
+      await page.locator('.msgrow.in[data-message="msg-001"] .status.wait').waitFor();
+      expect(lastReq()).toMatchObject({ kind: "MESSAGE_STATE", message_id: "msg-001", state: "done" });
+      // 분류 고치기 in a dialog
+      await page.click('.msgrow.in[data-message="msg-001"] [data-act="relabel"]');
+      await page.locator('#dlg input[type=checkbox][value="inquiry.stock"]').check();
+      await page.click('[data-act="relabel-save"]');
+      await page.locator('.msgrow.in[data-message="msg-001"] .status.wait').nth(1).waitFor();
+      expect([...(lastReq().labels as string[])].sort()).toEqual(["inquiry.price", "inquiry.stock"]);
+      // 메모: empty is refused on the page, then CUSTOMER_NOTE
+      await page.click('aside.info [data-act="note"]');
+      await page.locator("aside.info .status.fail", { hasText: "메모를 입력하세요" }).waitFor();
+      await page.fill("#noteText", "  선적 서류 원본은 DHL  ");
+      await page.click('aside.info [data-act="note"]');
+      await page.locator("aside.info .status.wait").waitFor();
+      expect(lastReq()).toMatchObject({ kind: "CUSTOMER_NOTE", customer_id: "cus-1", note: "선적 서류 원본은 DHL" });
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("거래 진행: groups, filters, the board, the deal dialog and its stage · payment · edit · new-deal requests", async () => {
+    const { page, problems } = await open(1440);
+    try {
+      await page.click('nav button[data-tab="deals"]');
+      const tiles = () => page.locator("button.deal-tile[data-deal]").evaluateAll((els) => els.map((e) => e.getAttribute("data-deal")));
+      expect(await tiles()).toEqual(["D-0012", "D-0007", "D-0009"]); // by customer name: <img…>Ivan, Test Buyer, 이름 없음
+      expect(await page.locator('.groups button[data-group="sales"] strong').textContent()).toBe("1건");
+      expect(await page.locator('.groups button[data-group="contract"] strong').textContent()).toBe("2건");
+      await page.click('.groups button[data-group="contract"]');
+      expect(await tiles()).toEqual(["D-0012", "D-0009"]);
+      await page.click('.groups button[data-group="contract"]');
+      await page.click('.seg button[data-status="hold"]');
+      expect(await tiles()).toEqual(["D-0007"]);
+      await page.click('.seg button[data-status="active"]');
+      await page.click('.seg button[data-mode="board"]');
+      expect(await page.locator('.board .col[data-col="contract"] button.deal-tile').count()).toBe(2);
+      expect(await page.textContent('button.deal-tile[data-deal="D-0009"]')).toContain(`${XSS_TEXT} 투싼 NX4 2022`);
+      // the deal dialog: money, the 14 steps, the events
+      await page.click('button.deal-tile[data-deal="D-0012"]');
+      const dlg = page.locator("#dlg");
+      expect(await dlg.locator(".money").textContent()).toBe("제시가USD 18,400PI PI-2026-0012USD 18,400받은 금액USD 0남은 금액USD 18,400");
+      expect(await dlg.locator("ol.steps li").count()).toBe(14);
+      expect(await dlg.locator('ol.steps li.now').getAttribute("data-step")).toBe("5");
+      expect(await dlg.textContent()).toContain("D-0012 → 3 제시 · 제시 재고 · 가격");
+      // 다음 단계 → 6 송금
+      await dlg.locator('[data-act="deal-next"]').click();
+      expect(await page.locator("#stTo").inputValue()).toBe("6");
+      // going back needs a reason: refused on the page, nothing written
+      const before = gcs.names("requests/").length;
+      await page.selectOption("#stTo", "3");
+      await page.click('[data-act="stage-save"]');
+      await page.locator("#dlgErr", { hasText: "되돌리는 이유를 메모에 적으세요" }).waitFor();
+      expect(gcs.names("requests/")).toHaveLength(before);
+      // 7 입금 확인 with the amount and day
+      await page.selectOption("#stTo", "7");
+      await page.fill("#stAmount", "5,520");
+      await page.fill("#stPaid", "2026-10-10");
+      await page.click('[data-act="stage-save"]');
+      await page.locator('button.deal-tile[data-deal="D-0012"] .status.wait').waitFor();
+      expect(lastReq()).toMatchObject({ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 7, amount: 5520, paid_on: "2026-10-10" });
+      answer(lastReq(), false, "7단계(입금 확인)에서 거래가 이미 바뀌었습니다");
+      await page.locator('button.deal-tile[data-deal="D-0012"] .status.fail', { hasText: "실패: 7단계(입금 확인)에서 거래가 이미 바뀌었습니다" }).waitFor({ timeout: 5000 });
+      // 수정: only the changed fields
+      await page.click('button.deal-tile[data-deal="D-0009"]');
+      await dlg.locator('[data-act="deal-edit"]').click();
+      await page.selectOption("#edStatus", "hold");
+      await page.fill("#edPiAmount", "");
+      await page.click('[data-act="edit-save"]');
+      await page.locator('button.deal-tile[data-deal="D-0009"] .status.wait').waitFor();
+      expect(lastReq()).toMatchObject({ kind: "DEAL_EDIT", deal_id: "D-0009", fields: { status: "hold", pi_amount: null } });
+      expect(Object.keys(lastReq().fields as object).sort()).toEqual(["pi_amount", "status"]);
+      // 새 거래
+      await page.click('#tab-deals [data-act="new-deal"]');
+      await page.selectOption("#dcCust", "cus-2");
+      await page.click('[data-act="create-save"]');
+      await page.locator("#dlgErr", { hasText: "차량(거래 이름)을 입력하세요" }).waitFor();
+      await page.fill("#dcTitle", "포터2 2020 · 2대");
+      await page.fill("#dcOffer", "24000");
+      await page.click('[data-act="create-save"]');
+      await page.locator("#pendingReq", { hasText: "VM 처리 대기" }).waitFor();
+      expect(lastReq()).toMatchObject({ kind: "DEAL_CREATE", customer_id: "cus-2", title: "포터2 2020 · 2대", stage: 1, currency: "USD", offer_amount: 24000 });
+      expect(await page.evaluate(() => (window as unknown as Record<string, unknown>).__xss ?? null)).toBeNull();
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("고객 로그: the timeline by kind, newest first, markup as text; 390 px without sideways scroll", async () => {
+    const { page, problems } = await open();
+    try {
+      await page.click('nav button[data-tab="logs"]');
+      expect(await page.textContent("#tab-logs .stats")).toBe("3고객2미처리 메시지224시간 창 열림2발송 승인 대기3진행 중 거래");
+      await page.click('#logList button.contact[data-customer="cus-1"]');
+      const detail = page.locator(".log-detail");
+      expect(await detail.getAttribute("data-customer")).toBe("cus-1");
+      expect(await detail.locator("button[data-log-filter]").allTextContents()).toEqual(["전체 기록 8", "메시지 1", "문의·검색 1", "제시·승인 2", "거래 단계 3", "메모 1"]);
+      await page.click('button[data-log-filter="note"]');
+      expect(await detail.locator("li.tl-item").count()).toBe(1);
+      expect(await detail.locator("li.tl-item .tl-text").textContent()).toBe(`${XSS_NAME} 부산항 반입 예정\nowner@example.com`);
+      await page.click('button[data-log-filter="ev"]');
+      expect(await detail.locator("li.tl-item .tl-top span").allTextContents()).toEqual(["거래 단계", "거래 단계", "새 거래"]);
+      expect(await detail.locator("li.tl-item .tl-text").first().textContent()).toBe("D-0012 → 5 견적 전송\nPI 전송\nowner@example.com");
+      await page.click('[data-act="open-chat"]');
+      expect(await page.locator("#tab-chat").isVisible()).toBe(true);
+      expect(await page.locator("section.thread").getAttribute("aria-label")).toBe(`${XSS_NAME} 대화`);
+      expect(await noHorizontalScroll(page)).toBe(true);
+      expect(await page.evaluate(() => ({ xss: (window as unknown as Record<string, unknown>).__xss ?? null, tags: document.querySelectorAll("main img, main script, main b").length }))).toEqual({ xss: null, tags: 0 });
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
 });
 
 /* ── the screen fed by the VM bridge's real export (PGlite -> CloudBridge -> mock GCS over HTTP -> Code.gs) ── */
@@ -918,11 +1180,25 @@ describe("the bridge's real export", () => {
     await seedCloud(db);
     await new CrmRepository(db).recordDispatch({ dispatch_id: "D0", inquiry_id: "Q1", channel: "whatsapp", created_at: "2026-10-11T00:10:00Z", subject: "s", body: "b", recipient_ids: ["C1"], lot_keys: [], currency: "KRW" });
     await new CrmRepository(db).decideDispatch("D0", "rejected", { by: "kim", at: "2026-10-11T00:20:00Z", note: null });
+    const deals = new DealRepository(db);
+    await deals.create({ customer_id: "C1", title: "쏘렌토", by: "kim", at: "2026-10-11T00:30:00Z" });
+    await deals.moveStage({ deal_id: "D-0001", stage: 3, proposal: ["stock", "price"], by: "kim", at: "2026-10-11T00:40:00Z" });
+    await deals.addNote({ customer_id: "C1", text: "메모", by: "kim", at: "2026-10-11T00:50:00Z" });
+    await new CrmRepository(db).recordDispatch({ dispatch_id: "draft-x", inquiry_id: null, channel: "whatsapp", created_at: "2026-10-11T00:55:00Z", kind: "draft", body: "hi", recipient_ids: ["C1"], lot_keys: [] });
     const real = await buildCloudState(db, { now: () => BRIDGE_NOW });
     const fake = syntheticState();
     expect(shape(fake.summary)).toEqual(shape(real.summary));
     expect(shape(fake.messages)).toEqual(shape(real.messages));
     expect(shape(fake.approvals)).toEqual(shape(real.approvals));
+    // customers.json: the same keys at each level (proposal, docs and event data are free-form)
+    const keys = (xs: readonly object[]) => [...new Set(xs.flatMap((x) => Object.keys(x)))].sort();
+    expect(Object.keys(fake.customers).sort()).toEqual(Object.keys(real.customers).sort());
+    for (const k of ["customers", "deals", "events", "notes", "dispatches"] as const) {
+      expect(real.customers[k].length, k).toBeGreaterThan(0);
+      expect(keys(fake.customers[k]), k).toEqual(keys(real.customers[k]));
+    }
+    expect(keys(fake.customers.customers.map((c) => c.counts))).toEqual(keys(real.customers.customers.map((c) => c.counts)));
+    expect(real.approvals.pending.map((p) => p.kind).sort()).toEqual(["draft", "offer"]);
   });
 
   it("inquiries.json: the fixture's fields are the real export's (stored search, aaa-norm search, test, none)", async () => {
@@ -982,8 +1258,8 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
   });
   afterEach(() => server?.close());
 
-  async function openPage() {
-    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  async function openPage(width = 390) {
+    const page = await browser.newPage({ viewport: { width, height: 900 } });
     const problems: string[] = [];
     page.on("console", (m: any) => {
       if (m.type() === "error") problems.push(m.text());
@@ -1017,6 +1293,7 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
         });
       w.google = { script: { run: runner({}) } };
     });
+    await page.clock.setFixedTime(BRIDGE_NOW);
     await page.route("https://crm.test/", (route: any) => route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: INDEX }));
     await page.goto("https://crm.test/");
     await page.waitForFunction(() => document.querySelector("#updated")?.textContent?.startsWith("갱신 "));
@@ -1025,7 +1302,7 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
 
   it("renders the exported approval card and message log, then approves through the VM", async () => {
     const { inbound } = await seedCloud(db, { name: XSS_CUSTOMER });
-    expect(await bridge.runOnce()).toMatchObject({ uploaded: ["approvals", "messages", "inquiries", "summary"], pending_approvals: 1, messages: 2 });
+    expect(await bridge.runOnce()).toMatchObject({ uploaded: ["approvals", "messages", "inquiries", "customers", "summary"], pending_approvals: 1, messages: 2 });
     const { page, problems } = await openPage();
     try {
       // 발송 승인: the exact body, the customer as text, the internal rows
@@ -1110,10 +1387,12 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
     putAaaDay(aaaGcs, AAA_LIVE_DATE);
     const aaa = new AaaNormBackend({ bucket: aaaGcs.bucket, store: new GcsClient({ bucket: aaaGcs.bucket, apiBase: aaaGcs.base, tokens: { token: async () => aaaGcs.token, invalidate: () => {} }, retryDelaysMs: [1, 1] }) });
     const vmBridge = new CloudBridge(db, { store: crmStore, approvers: [OWNER], now: () => BRIDGE_NOW, heartbeatSeconds: 0, log: () => {}, inquiries: new InquiryExporter({ aaa, log: () => {} }) });
-    expect(await vmBridge.runOnce()).toMatchObject({ uploaded: ["approvals", "messages", "inquiries", "summary"], inquiries: 2 });
+    expect(await vmBridge.runOnce()).toMatchObject({ uploaded: ["approvals", "messages", "inquiries", "customers", "summary"], inquiries: 2 });
     const { page, problems } = await openPage();
     try {
-      // the first tab: the stored search of Q1 and the 시험 대역 search of Q2
+      // 문의·검색: the stored search of Q1 and the 시험 대역 search of Q2
+      expect(await page.locator("#tab-chat").isVisible()).toBe(true); // 대화 is the first tab
+      await page.click('nav button[data-tab="inquiries"]');
       expect(await page.locator("#tab-inquiries").isVisible()).toBe(true);
       expect(await page.locator("li.inq[data-inquiry]").count()).toBe(2);
       expect(await page.textContent('li[data-inquiry="Q2"] .head')).toContain(`${XSS_CUSTOMER} …4567`);
@@ -1166,6 +1445,85 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
     } finally {
       await page.close();
       await aaaGcs.close();
+    }
+  });
+
+  it("거래 · 승인 요청 · 메모 through the VM: the screen's requests change the CRM and come back in customers.json", async () => {
+    const { inbound } = await seedCloud(db, { name: XSS_CUSTOMER });
+    await bridge.runOnce();
+    const later = (min: number) => new CloudBridge(db, { store: crmStore, approvers: [OWNER], now: () => new Date(BRIDGE_NOW.getTime() + min * 60_000), heartbeatSeconds: 0, log: () => {} });
+    const { page, problems } = await openPage(1440);
+    try {
+      // 대화 opens on the customer; no deal yet: the 문의 suggests a new one, the message is its evidence
+      expect(await page.locator("section.thread").getAttribute("aria-label")).toBe(`${XSS_CUSTOMER} 대화`);
+      const assist = page.locator(`.assist[data-suggest="${inbound}"]`);
+      expect(await assist.textContent()).toContain("진행 중인 거래가 없습니다 — 이 문의로 새 거래를 만들까요?");
+      await assist.locator('[data-act="suggest-new"]').click();
+      await page.fill("#dcTitle", "쏘렌토 MQ4 2021");
+      await page.fill("#dcOffer", "28,000");
+      await page.click('[data-act="create-save"]');
+      await page.locator("#pendingReq", { hasText: "VM 처리 대기 1건" }).waitFor();
+      expect(await bridge.runOnce()).toMatchObject({ requests: 1, ok: 1, deals: 1 });
+      await page.click("#refresh"); // the pass wrote the answer before the state files: read them now
+      await page.locator('[data-deal-strip="D-0001"]').waitFor({ timeout: 5000 });
+      expect(await page.textContent('[data-deal-strip="D-0001"]')).toContain("1/14 인쿼리");
+      await page.waitForFunction((id: string) => !document.querySelector(`.assist[data-suggest="${id}"]`), inbound, { timeout: 5000 }); // the message was handled
+      expect((await new MessageRepository(db).getMessage(inbound))!.state).toBe("done");
+      expect(await new DealRepository(db).getDeal("D-0001")).toMatchObject({ customer_id: "C1", title: "쏘렌토 MQ4 2021", stage: 1, currency: "USD", offer_amount: 28000 });
+
+      // the offer is approved: 제시 by itself (PRD Q73)
+      await page.click('nav button[data-tab="approvals"]');
+      await page.locator('article[data-dispatch="D1"] button[data-act="approve"]').click();
+      await page.locator('article[data-dispatch="D1"] .status.wait').waitFor();
+      expect(await later(1).runOnce()).toMatchObject({ requests: 1, ok: 1, auto_moves: 1 });
+      await page.click("#refresh");
+      await page.click('nav button[data-tab="deals"]');
+      await page.locator('button.deal-tile[data-deal="D-0001"]', { hasText: "3/14" }).waitFor({ timeout: 5000 });
+      expect(await page.textContent('button.deal-tile[data-deal="D-0001"]')).toContain("제시 · 재고 · 가격");
+
+      // 7 입금 확인 with the money received, from the deal dialog
+      await page.click('button.deal-tile[data-deal="D-0001"]');
+      await page.click('#dlg [data-act="deal-pick"]');
+      await page.selectOption("#stTo", "7");
+      await page.fill("#stAmount", "8400");
+      await page.fill("#stPaid", "2026-10-11");
+      await page.click('[data-act="stage-save"]');
+      await page.locator('button.deal-tile[data-deal="D-0001"] .status.wait').waitFor();
+      expect(await later(2).runOnce()).toMatchObject({ requests: 1, ok: 1 });
+      await page.click("#refresh");
+      await page.locator('button.deal-tile[data-deal="D-0001"]', { hasText: "7/14" }).waitFor({ timeout: 5000 });
+      await page.click('button.deal-tile[data-deal="D-0001"]');
+      expect(await page.locator("#dlg .money").textContent()).toBe("제시가USD 28,000PI—받은 금액USD 8,400남은 금액USD 19,600");
+      await page.click('#dlg button[aria-label="닫기"]');
+
+      // [승인 요청] in the thread → a draft waiting on 발송 승인; 메모 in the info panel
+      await page.click('nav button[data-tab="chat"]');
+      await page.fill("#draftText", "Deposit received, thank you. The contract follows today.");
+      await page.click("#draftSend");
+      await page.fill("#noteText", "계약금 입금 확인 — 계약서 오늘 발송");
+      await page.click('aside.info [data-act="note"]');
+      await page.locator("#pendingReq", { hasText: "VM 처리 대기 2건" }).waitFor();
+      expect(await later(3).runOnce()).toMatchObject({ requests: 2, ok: 2, pending_approvals: 1 });
+      await page.click("#refresh");
+      await page.locator('.msgrow.pending .bubble', { hasText: "Deposit received, thank you." }).waitFor({ timeout: 5000 });
+      await page.locator("aside.info .note-item", { hasText: "계약금 입금 확인 — 계약서 오늘 발송" }).waitFor({ timeout: 5000 });
+      expect(await page.inputValue("#draftText")).toBe("");
+      await page.click('nav button[data-tab="approvals"]');
+      const draft = page.locator("article.card[data-dispatch^='draft-']");
+      expect(await draft.locator("[data-body]").textContent()).toBe("Deposit received, thank you. The contract follows today.");
+      expect(await draft.locator(".pill").first().textContent()).toBe("직접 작성");
+      const rows = await new CrmRepository(db).listDispatches("pending_approval");
+      expect(rows.map((d) => [d.kind, d.body, d.recipient_ids])).toEqual([["draft", "Deposit received, thank you. The contract follows today.", ["C1"]]]);
+
+      // 고객 로그 shows all of it
+      await page.click('nav button[data-tab="logs"]');
+      expect(await page.locator("button[data-log-filter]").allTextContents()).toEqual(["전체 기록 9", "메시지 2", "문의·검색 1", "제시·승인 2", "거래 단계 3", "메모 1"]);
+      const main = await page.textContent("main");
+      for (const s of [SEED_PHONE, SEED_PHONE.slice(1), SEED_EMAIL]) expect(main, s).not.toContain(s);
+      expect(await page.evaluate(() => ({ xss: (window as unknown as Record<string, unknown>).__xss ?? null, tags: document.querySelectorAll("main img, main script, main b").length }))).toEqual({ xss: null, tags: 0 });
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
     }
   });
 

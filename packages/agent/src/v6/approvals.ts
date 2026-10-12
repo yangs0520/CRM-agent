@@ -3,8 +3,9 @@
  * Approval enqueues the claim-check outbox message (dispatch_id only) in the same transaction;
  * after that the auction-lot information and photos may go out through the channel adapter.
  * Rejection enqueues nothing. Used by the agent and by the admin screen's approval queue. A plan whose
- * recipient withdrew consent after it was made (crm_consents, targeting.ts consentBlocks) cannot be approved.
- * A dispatch without an inquiry (a web release hand-off, web/handoff.ts) is checked on its own channel: the
+ * recipient withdrew consent after it was made (crm_consents, targeting.ts consentBlocks) cannot be approved; the same
+ * holds for a message drafted on the Apps Script screen (kind draft, cloud/bridge.ts).
+ * Any other dispatch without an inquiry (a web release hand-off, web/handoff.ts) is checked on its own channel: the
  * recipient's newest marketing / all consent record must not be a withdrawal, and for a web release (an ad nobody
  * asked for) it must be a grant with no marketing / all withdrawal on any channel at or after it (PRD §3 D23).
  * A plan that carries a KOLON lot cannot be approved: KOLON photos and listings never go out (PRD §3 D24; METHOD 3 no
@@ -56,8 +57,11 @@ export class DispatchApprovals {
   async approve(dispatchId: string, who: Decider): Promise<void> {
     const row = await this.repo.getDispatch(dispatchId);
     const channel = typeof row?.channel === "string" ? row.channel : "unknown";
-    const inquiry = typeof row?.inquiry_id === "string" ? await this.repo.getInquiry(row.inquiry_id) : null;
+    const stored = typeof row?.inquiry_id === "string" ? await this.repo.getInquiry(row.inquiry_id) : null;
     const recipients = Array.isArray(row?.recipient_ids) ? row.recipient_ids.map(String) : [];
+    // a message drafted on the screen (kind draft) has no inquiry: an opt-out after it was written blocks it the same way
+    const firstRecipient = recipients[0];
+    const inquiry = stored ?? (row?.kind === "draft" && firstRecipient && typeof row.created_at === "string" ? { customer_id: firstRecipient, created_at: row.created_at } : null);
     if (row?.status === "pending_approval" && Array.isArray(row.lot_keys) && row.lot_keys.some((k) => isKolonLot(String(k)))) {
       throw new KolonLotError("KOLON 출품이 든 발송입니다 — KOLON 사진 · 출품 정보는 밖으로 내보내지 않습니다(약관 제14조). 승인할 수 없습니다. 반려하세요");
     }
@@ -67,8 +71,8 @@ export class DispatchApprovals {
         throw new ConsentWithdrawnError("받는 사람이 수신을 거부했습니다 — 승인할 수 없습니다. 반려하세요");
       }
     } else if (row?.status === "pending_approval") {
-      // no inquiry behind it (inquiry_id null, or one that does not resolve): nobody asked, so the recipient's own
-      // newest marketing / all record on the dispatch's channel decides
+      // no inquiry behind it (inquiry_id null, or one that does not resolve) and not a screen draft: nobody asked, so
+      // the recipient's own newest marketing / all record on the dispatch's channel decides
       const consents = await this.repo.newestMarketingConsents(recipients, channel);
       if (recipients.some((id) => consents.get(id)?.status === "revoked")) {
         throw new ConsentWithdrawnError("받는 사람이 수신을 거부했습니다 — 승인할 수 없습니다. 반려하세요");

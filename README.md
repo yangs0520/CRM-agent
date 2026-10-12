@@ -361,14 +361,14 @@ npm run trial-page     # 시험 웹 페이지 packages/agent/dist/crm-trial.html
 GCP 에 CRM VM(`g9-crm`) · MQ VM(`g9-mq`)을 만들고, 휴대폰 · PC 용 CRM 화면(Apps Script 웹 앱)을 붙입니다. 설치는 사용자가 Cloud Shell 에서 키트로 합니다. 자세한 절차 · 비용 · 보안 · 지우기는 [cloud/README.md](cloud/README.md) 에 있습니다.
 
 ```bash
-bash cloud/make_kit.sh                                  # 개발 환경: g9-crm-kit-v0.6.3.tgz 만들기
+bash cloud/make_kit.sh                                  # 개발 환경: g9-crm-kit-v0.7.1.tgz 만들기
 # Cloud Shell (키트 업로드 뒤):
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.6.3.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
-# → 끝 줄 "v0.6.3 crm-ok mq-ok" · MQ /studio 한 줄 명령 2개(aaa → 수집기, studio → STUDIO VM) · 버킷 이름 · 문의·검색(AAA 시험 대역) · X5 주소 · 관리 화면 터널 명령 · 빠진 자격 증명
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.7.1.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+# → 끝 줄 "v0.7.1 crm-ok mq-ok" · MQ /studio 한 줄 명령 2개(aaa → 수집기, studio → STUDIO VM) · 버킷 이름 · 문의·검색(AAA 시험 대역) · X5 주소 · 관리 화면 터널 명령 · 빠진 자격 증명
 ```
 
 - **만드는 것:** 전용 서비스 계정 2개 · CRM 전용 버킷 `g9-crm-data-<프로젝트>`(권한은 CRM 서비스 계정 · 승인자 · 프로젝트 소유자만, 소프트 삭제 끔) · Cloud NAT · 방화벽(IAP SSH · 서브넷 안 AMQPS 허용 800, 그 밖 전부 차단 900) · VM 2대(외부 IP 없음). MQ 는 RabbitMQ TLS 5671 · vhost `/vector` · `/crm` · `/studio`(v0.6.3, 계정 crm · aaa · studio), CRM 은 PostgreSQL 16 + pgvector · Node 22 · systemd 서비스(`g9-crm-admin` · `g9-crm-sync` · `g9-crm-wa-webhook` · `g9-crm-wa-worker` · `g9-crm-web-posts` · `g9-crm-studio`).
-- **CRM 화면:** `cloud/apps_script/` 의 `Code.gs` · `Index.html` · `appsscript.json` 을 script.google.com 에 붙여넣고 `BUCKET` 을 바꾼 뒤 웹 앱(실행 사용자 나 · 액세스 나만)으로 배포 → `…/exec` 주소. 문의·검색(첫 탭) · 발송 승인 · 메시지 로그 · 요약 탭.
+- **CRM 화면:** `cloud/apps_script/` 의 `Code.gs` · `Index.html` · `appsscript.json` 을 script.google.com 에 붙여넣고 `BUCKET` 을 바꾼 뒤 웹 앱(실행 사용자 나 · 액세스 나만)으로 배포 → `…/exec` 주소. G9 AUTO TRADERS 디자인(키트 0.7.0): 대화(첫 탭 — 고객 목록 · 대화 · 고객 · 거래 정보, [승인 요청]) · 고객 로그 · 거래 진행(14단계) · 발송 승인 · 문의·검색 · 메시지 로그 · 요약 탭.
 - **문의·검색 (v0.4.1, PRD §3 D17):** 문의마다 **입력 값**(CRM 이 읽은 조건)과 **AAA 반환 값**(검색 대역 · 기준 · 4.1 단계 · 결과 표 · CRM 판단 · 제시 가격), 그리고 화면에서 문의를 넣어 보는 **문의 시험**(`INQUIRY_TEST` → `state/tests/<id>.json`, 발송 · 저장 없음). AAA 의 MQ 검색이 생기기 전까지는 `AAA_NORM_BUCKET`(→ VM `CRM_AAA_NORM_BUCKET`)을 주면 AAA 버킷 `norm/` 일자 파일로 시험 대역 검색(시험 콘솔과 같은 코드, "시험 대역 T(문장 임베딩 아님)"), 주지 않으면 "AAA 연결 전 — 반환 값 없음" 과 보낼 X2 요청만. VM 서비스 계정은 IAM 조건으로 `norm/` 읽기 · 목록만 받습니다.
 - **AAA 검색 MQ · X5 (v0.5.0, PRD §3 D18 — 사용자 결정 "권장 순서 수용>1.2.3 순차 진행 요청"):** `crm cloud-sync` 가 `CRM_AMQP_URL` · `CRM_AMQP_CA`(bootstrap 이 MQ VM 에서 옮김)로 RabbitMQ 에 붙어 문의·검색의 시험 실행을 **X2 → X3**(`AmqpSearchClient` — TLS · 자체 CA, publisher confirm · mandatory, `crm.search.reply` passive, 형식 오류 답 → DLQ, 끊기면 재연결, `vector.control` 로 활성 release)로 먼저 보내고, 답하지 못하면 `norm/` 시험 대역(없으면 연결 전)으로 대신합니다 — 차단기 60초~10분. `AAA_VM=g9-collector` 를 주면 AAA VM 에 태그 `g9-aaa` · 방화벽 `g9-allow-x5` 를 두고 **X5**(`HttpLotSource` — `POST /x5/lots`, 메타데이터 서버의 Google 서명 ID 토큰, 공유 비밀 없음)를 켭니다. 확인: `sudo g9crm mq-check` · `sudo g9crm x5-check`. AAA 쪽 사양: [docs/AAA_MQ_WORKER.md](docs/AAA_MQ_WORKER.md) · [docs/AAA_X5_HTTP.md](docs/AAA_X5_HTTP.md) — AAA 가 만들기 전까지 두 클라이언트는 **실제 RabbitMQ · HTTP 모의 서버로만 확인됨(AAA 와는 미확인)**.
 - **버킷 다리:** `crm cloud-sync` 가 30초마다 화면의 요청(`requests/<id>.json`)을 관리 화면과 같은 경로로 처리하고(번호를 DB 에 먼저 잡아 한 번만 적용) 상태 파일(`state/summary.json` · `messages.json` · `approvals.json` · `inquiries.json`, 가린 사본만)을 올립니다. 발송은 꺼진 채(`WA_SEND_ENABLED=false`)입니다.

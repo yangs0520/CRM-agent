@@ -1,7 +1,7 @@
 /**
  * The synthetic CRM records behind the cloud bridge tests (cloud.test.ts) and the Apps Script screen tests fed by the
  * bridge's real export (apps-script.test.ts): one customer with a message carrying a phone and an e-mail, an outgoing
- * reply, an old message, one pending dispatch with its search and lot; and the synthetic AAA day as an AAA bucket holds
+ * reply, an old message, the open 24-hour window, one pending dispatch with its search and lot; and the synthetic AAA day as an AAA bucket holds
  * it. Synthetic data only.
  */
 import { readdirSync, readFileSync } from "node:fs";
@@ -24,6 +24,8 @@ export async function seedCloud(db: Db, opts: { name?: string } = {}): Promise<{
     text: `Hello, I am Aziz. Sorento 2021 please, call me ${SEED_PHONE} or ${SEED_EMAIL}`, lang: "en",
     labels: [{ label: "inquiry.stock", confidence: 0.9, source: "rules", evidence: [] }], label_source: "rules",
   }))!;
+  // the live message opens the 24-hour window (as the WhatsApp worker records it)
+  await messages.touchWindow("C1", "2026-10-11T01:00:00Z", null);
   const outbound = (await messages.insertMessage({
     channel: "whatsapp", external_id: "wamid.T2", direction: "out", source: "live", customer_id: "C1", type: "text", sent_at: "2026-10-11T01:05:00Z", text: "We will send photos.",
   }))!;

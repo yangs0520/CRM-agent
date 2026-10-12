@@ -348,6 +348,69 @@ CREATE INDEX crm_cloud_requests_claimed ON crm_cloud_requests (claimed_at);
 `,
   },
   {
+    version: "007_deals",
+    sql: `
+-- Deals (PRD §3 D22): one sale to one customer, followed through the 14 stages (storage/deals.ts DEAL_STAGES).
+-- Staff move a deal on the Apps Script screen; message labels only suggest the next stage. Amounts are internal values.
+CREATE SEQUENCE crm_deal_no;
+CREATE TABLE crm_deals (
+  deal_id         text PRIMARY KEY CHECK (deal_id ~ '^D-[0-9]{4,}$'),
+  customer_id     text NOT NULL REFERENCES crm_customers (customer_id),
+  title           text NOT NULL CHECK (char_length(title) BETWEEN 1 AND 120),  -- the car(s), as staff write it
+  stage           smallint NOT NULL CHECK (stage BETWEEN 1 AND 14),
+  status          text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'hold', 'done', 'cancelled')),
+  currency        text CHECK (currency ~ '^[A-Z]{3}$'),
+  offer_amount    numeric(14, 2) CHECK (offer_amount >= 0),     -- 제시가 (the price agreed with the customer)
+  pi_no           text CHECK (char_length(pi_no) <= 40),
+  pi_amount       numeric(14, 2) CHECK (pi_amount >= 0),
+  received_amount numeric(14, 2) NOT NULL DEFAULT 0 CHECK (received_amount >= 0),  -- sum of confirmed payments
+  terms           text CHECK (char_length(terms) <= 200),
+  next_action     text CHECK (char_length(next_action) <= 120),
+  proposal        jsonb NOT NULL DEFAULT '{}',  -- stage 3: {"stock": at, "price": at}
+  docs            jsonb NOT NULL DEFAULT '{}',  -- stage 14: {"export_declaration": {"state", "at"}, "deregistration": …}
+  assignee        text CHECK (char_length(assignee) <= 80),
+  request_id      text UNIQUE,                  -- the screen request that created it (a retried request creates nothing)
+  created_at      timestamptz NOT NULL,
+  created_by      text NOT NULL CHECK (char_length(created_by) <= 80),
+  updated_at      timestamptz NOT NULL,
+  stage_at        timestamptz NOT NULL          -- when the current stage was entered
+);
+CREATE INDEX crm_deals_customer ON crm_deals (customer_id, created_at DESC);
+CREATE INDEX crm_deals_active ON crm_deals (updated_at DESC) WHERE status IN ('open', 'hold');
+
+-- every change of a deal: who, when, what, and the message it rests on
+CREATE TABLE crm_deal_events (
+  id          bigserial PRIMARY KEY,
+  deal_id     text NOT NULL REFERENCES crm_deals (deal_id) ON DELETE CASCADE,
+  at          timestamptz NOT NULL,
+  actor       text NOT NULL CHECK (char_length(actor) <= 80),
+  kind        text NOT NULL CHECK (kind IN ('create', 'stage', 'edit')),
+  from_stage  smallint CHECK (from_stage BETWEEN 1 AND 14),
+  to_stage    smallint CHECK (to_stage BETWEEN 1 AND 14),
+  amount      numeric(14, 2) CHECK (amount > 0),  -- a payment confirmed at this step
+  paid_on     date,
+  message_id  text,                               -- evidence (crm_messages.message_id)
+  note        text CHECK (char_length(note) <= 200),
+  data        jsonb NOT NULL DEFAULT '{}',        -- changed fields, proposal / document step
+  request_id  text UNIQUE
+);
+CREATE INDEX crm_deal_events_deal ON crm_deal_events (deal_id, at DESC, id DESC);
+
+-- staff notes on a customer
+CREATE TABLE crm_customer_notes (
+  id          bigserial PRIMARY KEY,
+  customer_id text NOT NULL REFERENCES crm_customers (customer_id) ON DELETE CASCADE,
+  at          timestamptz NOT NULL,
+  actor       text NOT NULL CHECK (char_length(actor) <= 80),
+  text        text NOT NULL CHECK (char_length(text) BETWEEN 1 AND 200),
+  request_id  text UNIQUE
+);
+CREATE INDEX crm_customer_notes_customer ON crm_customer_notes (customer_id, at DESC);
+`,
+  },
+  // 007_deals (kit 0.7.0) and 007_web_posts (kit 0.6.2) were released from two branches with the same number. Both
+  // stay as they are: versions are recorded whole, so a database from either kit gets only the ones it lacks (kit 0.7.1).
+  {
     version: "007_web_posts",
     sql: `
 -- WhatsApp posts the G9 web platform handed to the CRM send gate (web/handoff.ts, PRD §3 D23, transfer X6): one row per
