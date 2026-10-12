@@ -490,14 +490,14 @@ gcloud storage buckets remove-iam-policy-binding gs://g9-g9auto-data --member se
 | --- | --- |
 | 켜진 것 | 문의·검색 탭의 **문의 시험**과 **저장된 검색이 없는 실제 문의의 시험 실행**이 먼저 MQ 로 갑니다(AAA 반환 값의 검색 대역 `AAA 검색 (X2 → X3)`). 저장 · 발송 계획 · 고객 메시지는 없습니다 |
 | 보내는 곳 | 교환기 `aaa.search`, 라우팅 키 `search.text.<release>`(대화형 · 문의) — batch 는 `search.text.<release>.batch`. release 는 AAA 가 `vector.control` 로 알린 값, 알림 전에는 `vr-6.0.0-e1`(설정 `CRM_RELEASE_ID`) |
-| 답 | `crm.search.reply` (passive 확인 · 수동 ack). 계약(X3 `schema_version "2"`)에 맞지 않는 답은 `crm.search.reply.dlq` 로 버림 |
+| 답 | 상시 서비스 `g9-crm-sync` 는 `crm.search.reply` (passive 확인 · 수동 ack). 한 번 실행하는 명령(`g9crm mq-check` · `g9crm sync`)은 자기 전용 배타 큐 `crm.search.reply.<무작위>` — 같은 큐를 둘이 읽으면 서로의 답을 가져가 시간 초과가 남(키트 0.5.2, 2026-10-12 VM 에서 확인). 계약(X3 `schema_version "2"`)에 맞지 않는 답은 `crm.search.reply.dlq` 로 버림(전용 큐는 버리기만) |
 | 기다리는 시간 | 20초(`CRM_MQ_TIMEOUT_SECONDS`). AAA worker 큐가 없으면 기다리지 않고 바로 "AAA worker 없음" |
 | 대신 경로 | MQ 가 답하지 못하면 그 검색은 `norm/` 시험 대역(없으면 '연결 전')으로 — 화면 메모 `MQ 검색 실패 → 대신 표시: <이유> · …`. 그 뒤 60초 동안 MQ 를 쉬고(실패가 이어지면 120 · 240 … 600초), 한 번 성공하면 다시 MQ 먼저 |
 | 연결 끊김 | 기다리던 검색은 곧바로 대신 경로로, 1 · 2 · 5 · 10 · 30초 간격으로 다시 연결(브로커 재시작 시험 통과) |
 | T 블록 | CRM VM 에 임베더 사이드카가 아직 없어 **시험용 해시 T** 를 보냅니다(화면 메모에 표시). AAA 의 T 유사도 점수는 참고만 — 범위 · 필터 · 9종 · 그룹 · 판정은 AAA 의 실제 값 |
 | 상태 | `sudo g9crm status` 의 `[MQ 검색]` 줄(서비스가 10초마다 `/run/g9-crm-sync/status.json` 에 씀) · Apps Script 문의·검색 탭 위 'AAA 검색: MQ …' 줄 · 동기화 로그 끝의 `mq=connected` |
 
-**왕복 확인** (CRM VM): `sudo g9crm mq-check` → 접속(TLS · 로그인 · `crm.search.reply`) 뒤 최소 X2(무작위 1대, 고객 없음)를 보내고:
+**왕복 확인** (CRM VM): `sudo g9crm mq-check` → 접속(TLS · 로그인 · 전용 응답 큐 `crm.search.reply.<무작위>`) 뒤 최소 X2(무작위 1대, 고객 없음)를 보내고:
 
 | 출력 | 뜻 |
 | --- | --- |

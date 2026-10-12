@@ -142,6 +142,28 @@ describe.skipIf(!!why)(`X2 → X3 on a real RabbitMQ${why ? ` (skipped: ${why})`
     await client.close();
   }, 30_000);
 
+  it("a one-off client (mq-check, cloud-sync --once) gets its replies while the service consumes crm.search.reply", async () => {
+    // VM 2026-10-12: g9-crm-sync and `crm mq-check` both consumed crm.search.reply; the service took the check's reply
+    const service = new AmqpSearchClient({ connector: amqpConnector(settings), timeoutMs: 3_000, log: () => {} });
+    const check = new AmqpSearchClient({ connector: amqpConnector(settings), timeoutMs: 3_000, privateReply: true, log: () => {} });
+    await service.connect();
+    await check.connect();
+    expect(check.replyQueue).toMatch(/^crm\.search\.reply\.[0-9a-f-]{36}$/);
+    const reqs = ["P1", "P2", "P3", "P4"].map((id) => x2(id));
+    const res = await Promise.all(reqs.map((r) => check.search(r)));
+    expect(res.map((r) => r.request_id)).toEqual(reqs.map((r) => r.request_id));
+    const mine = x2("S1");
+    const own = await service.search(mine);
+    expect(own.request_id).toBe(mine.request_id);
+    expect(check.status()).toMatchObject({ sent: 4, replies: 4, timeouts: 0 });
+    expect(service.status()).toMatchObject({ sent: 1, replies: 1, late: 0 });
+    const q = check.replyQueue;
+    await check.close();
+    for (let i = 0; i < 50 && queueDepth(q) !== -1; i++) await tick(50);
+    expect(queueDepth(q)).toBe(-1); // exclusive + auto-delete: gone with the connection
+    await service.close();
+  }, 30_000);
+
   it("timeout, no worker queue, and a malformed reply dead-lettered to crm.search.reply.dlq", async () => {
     const client = new AmqpSearchClient({ connector: amqpConnector(settings), timeoutMs: 1_500, log: () => {} });
     await client.connect();

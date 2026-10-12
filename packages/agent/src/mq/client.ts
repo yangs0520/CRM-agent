@@ -4,7 +4,7 @@
  *   publish  exchange aaa.search (direct), routing key search.text.<release_id> (interactive lane; the batch lane adds
  *            `.batch`), persistent, mandatory, publisher-confirmed; correlation_id = message_id = request_id,
  *            reply_to = crm.search.reply, expiration = the timeout, headers = the §8.0 envelope (schema_version "2")
- *   consume  crm.search.reply - declared PASSIVELY (it is created by the MQ install: crm may not write to its dead-letter
+ *   consume  crm.search.reply (the long-running g9-crm-sync only) - declared PASSIVELY (it is created by the MQ install: crm may not write to its dead-letter
  *            exchange dlx.vector, PRD §3 D16 note 11), manual ack, prefetch; a reply is matched by correlation_id and
  *            validated with the X3 contract; unknown or late replies are acked and logged by id only; a malformed
  *            reply is nacked without requeue (→ dlx.vector → crm.search.reply.dlq)
@@ -188,6 +188,12 @@ export interface AmqpSearchClientOptions {
   reconnect?: boolean;
   /** The reply queue (default crm.search.reply); tests point it elsewhere to see a refusal. */
   replyQueue?: string;
+  /**
+   * Use a private exclusive crm.search.reply.<uuid> per connection instead of the shared queue. One-off processes
+   * (`crm mq-check`, `cloud-sync --once`) set it: two consumers on crm.search.reply take each other's replies, so the
+   * one that sent the request times out (seen on the VM 2026-10-12 while g9-crm-sync was running).
+   */
+  privateReply?: boolean;
   log?: (line: string) => void;
   now?: () => number;
 }
@@ -221,7 +227,8 @@ export class AmqpSearchClient implements SearchClient {
   private readonly log: (line: string) => void;
   private readonly now: () => number;
   readonly timeoutMs: number;
-  readonly replyQueue: string;
+  /** The queue replies come back to: the shared one when configured, else this connection's own exclusive queue. */
+  replyQueue: string;
 
   constructor(private readonly opts: AmqpSearchClientOptions) {
     this.log = opts.log ?? ((line) => console.error(line));
@@ -423,9 +430,15 @@ export class AmqpSearchClient implements SearchClient {
       });
       ch.on("return", (msg: AmqpMessage) => this.returned(msg));
       try {
-        await ch.checkQueue(this.replyQueue);
+        if (!this.opts.privateReply) await ch.checkQueue(this.replyQueue);
+        else {
+          // one private reply queue per connection (no dead-lettering: crm may not write to dlx.vector)
+          this.replyQueue = `${REPLY_QUEUE}.${randomUUID()}`;
+          await ch.assertQueue(this.replyQueue, { exclusive: true, autoDelete: true, durable: false });
+        }
       } catch (err) {
         if (isNotFound(err)) throw new MqError("REPLY_QUEUE_MISSING", `${this.replyQueue} 큐가 없습니다 — Cloud Shell 에서 bootstrap.sh 를 다시 실행해 MQ 설치를 맞추세요`);
+        if (isRefused(err)) throw new MqError("ACCESS_REFUSED", `${this.replyQueue} 를 만들 권한이 없습니다 — ${amqpErrorText(err)}`);
         throw this.connectError(err);
       }
       await ch.prefetch(this.opts.prefetch ?? DEFAULT_PREFETCH);

@@ -174,7 +174,7 @@ export interface MqFromEnv {
  * (not yet started), the release tracker (default CRM_RELEASE_ID, else the AAA baseline) and the embedder - the
  * sidecar at CRM_EMBEDDER_URL when set, else the stand-in hash T, labelled as such on every result.
  */
-export function mqBackendFromEnv(env: NodeJS.ProcessEnv, opts: { lots?: LotSource | null; log?: (line: string) => void; connector?: AmqpConnector } = {}): MqFromEnv | null {
+export function mqBackendFromEnv(env: NodeJS.ProcessEnv, opts: { lots?: LotSource | null; log?: (line: string) => void; connector?: AmqpConnector; privateReply?: boolean } = {}): MqFromEnv | null {
   const settings = amqpSettingsFromEnv(env);
   if (!settings) return null;
   const release = (env.CRM_RELEASE_ID ?? "").trim() || AAA_BASELINE.release_id;
@@ -186,6 +186,7 @@ export function mqBackendFromEnv(env: NodeJS.ProcessEnv, opts: { lots?: LotSourc
     target,
     tracker,
     timeoutMs: mqTimeoutMs(env),
+    ...(opts.privateReply ? { privateReply: true } : {}),
     ...(opts.log ? { log: opts.log } : {}),
   });
   const sidecar = (env.CRM_EMBEDDER_URL ?? "").trim();

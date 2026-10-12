@@ -60,7 +60,7 @@ import { KIT_VERSION } from "./version.js";
 import { AAA_BASELINE } from "@crm/contracts";
 import { mqBackendFromEnv } from "./cloud/mq-backend.js";
 import { writeServiceStatus } from "./cloud/status-file.js";
-import { AmqpSearchClient, amqpConnector, REPLY_QUEUE, SEARCH_EXCHANGE } from "./mq/client.js";
+import { AmqpSearchClient, amqpConnector, SEARCH_EXCHANGE } from "./mq/client.js";
 import { runMqCheck } from "./mq/check.js";
 import { RELEASE_ID_RE } from "./mq/release.js";
 import { amqpSettingsFromEnv, describeAmqp, MqConfigError, mqTimeoutMs } from "./mq/settings.js";
@@ -440,7 +440,8 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
   const store = new GcsClient({ bucket, apiBase, tokens });
   const aaa = aaaBucket ? new AaaNormBackend({ bucket: aaaBucket, store: new GcsClient({ bucket: aaaBucket, apiBase, tokens }) }) : null;
   const x5 = x5FromEnv(env);
-  const live = mqBackendFromEnv(env, { lots: x5?.source ?? null });
+  // a one-off pass must not share crm.search.reply with the running g9-crm-sync (each would take the other's replies)
+  const live = mqBackendFromEnv(env, { lots: x5?.source ?? null, privateReply: !!values.once });
   const statusFile = (env.CRM_MQ_STATUS_FILE ?? "").trim();
   const writeStatus = () => {
     if (statusFile) writeServiceStatus(statusFile, { mq: live ? live.backend.status() : null, x5: x5 ? { url: x5.url, last_ok_at: x5.source.lastOkAt, last_error: x5.source.lastError } : null, aaa_norm: aaaBucket || null });
@@ -491,11 +492,12 @@ async function mqCheckCommand(values: { release?: string; lane?: string; timeout
     console.error("crm: CRM_AMQP_URL 이 없습니다 — MQ 접속 정보가 아직 CRM VM 에 없습니다 (Cloud Shell 에서 bootstrap.sh 를 다시 실행하면 옮겨짐)");
     return 2;
   }
-  const client = new AmqpSearchClient({ connector: amqpConnector(settings), target: describeAmqp(settings), timeoutMs: mqTimeoutMs(timeoutEnv), reconnect: false, log: () => {} });
+  // its own exclusive reply queue: g9-crm-sync is consuming crm.search.reply at the same time
+  const client = new AmqpSearchClient({ connector: amqpConnector(settings), target: describeAmqp(settings), timeoutMs: mqTimeoutMs(timeoutEnv), reconnect: false, privateReply: true, log: () => {} });
   try {
     console.log(`MQ ${describeAmqp(settings)} · release ${release} · ${lane}`);
     const r = await runMqCheck(client, { release, lane });
-    if (r.outcome !== "connect_failed") console.log(`연결됨 (TLS · 로그인 · ${REPLY_QUEUE} 확인) → ${SEARCH_EXCHANGE} / ${r.routing_key} → ${r.queue}`);
+    if (r.outcome !== "connect_failed") console.log(`연결됨 (TLS · 로그인 · 응답 큐 ${client.replyQueue}) → ${SEARCH_EXCHANGE} / ${r.routing_key} → ${r.queue}`);
     console.log(r.message);
     return r.outcome === "answered" || r.outcome === "aaa_error" ? 0 : 1;
   } finally {
