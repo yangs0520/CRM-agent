@@ -1,5 +1,5 @@
 /**
- * 웹 시안 (PRD §3 D21, owner's answers 2026-10-12 ⑤ ⑦): the CRM admin screen's page for the web draft chain.
+ * 웹 시안 (PRD §3 D23, owner's answers 2026-10-12 ⑤ ⑦): the CRM admin screen's page for the web draft chain.
  *
  *   GET  /web-drafts                     request form (photo folder prefix or VIS stock ids + reason) and the list
  *   POST /web-drafts/request             -> crm_web_drafts row + draft.request on MQ /studio

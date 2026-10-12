@@ -1,5 +1,5 @@
 /**
- * The long-running side of the web draft chain on the CRM VM (`crm studio events`, systemd g9-crm-studio, PRD §3 D21):
+ * The long-running side of the web draft chain on the CRM VM (`crm studio events`, systemd g9-crm-studio, PRD §3 D23):
  * consume crm.studio into crm_web_drafts, and every pass send again what the broker has not confirmed (draft.request
  * of rows still "requested", draft.released of released rows). Writes a small status file for `sudo g9crm status`
  * (MQ state and counts - no addresses with credentials, no request contents).

@@ -1,5 +1,5 @@
 /**
- * The CRM's three steps of the web draft chain (owner's answers 2026-10-12 ⑤ ⑦, PRD §3 D21):
+ * The CRM's three steps of the web draft chain (owner's answers 2026-10-12 ⑤ ⑦, PRD §3 D23):
  *
  *   request   a person (admin screen) or `crm studio request` names reference values only - a photo folder prefix
  *             (photos/<day>/<house_round>/) or VIS stock ids - and a reason; the row is written, then draft.request goes

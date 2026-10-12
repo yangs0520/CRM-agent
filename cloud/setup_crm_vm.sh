@@ -209,14 +209,14 @@ install_units() {
   else
     systemctl disable --now g9-crm-wa-webhook g9-crm-wa-worker >/dev/null 2>&1 || true
   fi
-  # web release hand-off (PRD §3 D20): on once `g9crm cred set web` stored the functions address and the secret
+  # web release hand-off (PRD §3 D22): on once `g9crm cred set web` stored the functions address and the secret
   if [ -s "$CREDS/web.env" ]; then
     systemctl enable g9-crm-web-posts >/dev/null 2>&1
     systemctl restart g9-crm-web-posts
   else
     systemctl disable --now g9-crm-web-posts >/dev/null 2>&1 || true
   fi
-  # web drafts over MQ /studio (PRD §3 D21): on once the MQ credentials are there (import-mq also turns it on)
+  # web drafts over MQ /studio (PRD §3 D23): on once the MQ credentials are there (import-mq also turns it on)
   if [ -s "$CREDS/mq.env" ]; then
     systemctl enable g9-crm-studio >/dev/null 2>&1
     systemctl restart g9-crm-studio

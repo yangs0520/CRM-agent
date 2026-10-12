@@ -1,5 +1,5 @@
 /**
- * Settings of the web draft chain on the CRM VM (PRD §3 D21):
+ * Settings of the web draft chain on the CRM VM (PRD §3 D23):
  *
  *   MQ   CRM_STUDIO_AMQP_URL  amqps://crm:<pw>@<MQ host>:5671/%2Fstudio (written by `g9crm cred import-mq` into
  *                             /srv/g9-crm/.creds/mq.env); without it the URL is derived from CRM_AMQP_URL (same account,

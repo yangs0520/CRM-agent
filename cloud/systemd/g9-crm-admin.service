@@ -10,7 +10,7 @@ Group=g9crm
 EnvironmentFile=/etc/g9-crm/crm.env
 EnvironmentFile=-/srv/g9-crm/.creds/db.env
 EnvironmentFile=-/srv/g9-crm/.creds/anthropic.env
-# 웹 시안 page (PRD §3 D21): MQ /studio to send draft.request / draft.released (CRM_STUDIO_AMQP_URL · CRM_AMQP_CA) and
+# 웹 시안 page (PRD §3 D23): MQ /studio to send draft.request / draft.released (CRM_STUDIO_AMQP_URL · CRM_AMQP_CA) and
 # the web functions address + CRM_WEBHOOK_SECRET to call crmApproveDraft once per approval; without them the page shows
 # the drafts but cannot request / approve
 EnvironmentFile=-/srv/g9-crm/.creds/mq.env

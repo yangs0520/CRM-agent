@@ -197,7 +197,7 @@ describe("admin screen", () => {
     expect(page).toMatch(/D1<\/code><\/td><td>승인<\/td><td>kim/);
   });
 
-  it("refuses to approve a plan that carries a KOLON lot (PRD §3 D21) - nothing reaches the outbox, rejecting still works", async () => {
+  it("refuses to approve a plan that carries a KOLON lot (PRD §3 D23) - nothing reaches the outbox, rejecting still works", async () => {
     const repo = new CrmRepository(db);
     await repo.upsertCustomer({ customer_id: "C1", name: "Buyer", channel: "whatsapp" });
     await repo.recordDispatch({ dispatch_id: "DK", inquiry_id: "Q1", channel: "whatsapp", created_at: "2026-10-10T08:00:00Z", subject: "[문의 Q1] 2대", body: "1. 2019 Kia Sorento\n2. 2020 Kia Sorento", recipient_ids: ["C1"], lot_keys: ["kcar|R1|172|B|2001", "kolon|1396|ANSEONG|A|1004"], currency: "KRW" });

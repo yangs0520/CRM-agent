@@ -1,5 +1,5 @@
 /**
- * The CRM's client of the MQ VM's vhost /studio (contract g9-studio/1 A, PRD §3 D21): it publishes draft.request and
+ * The CRM's client of the MQ VM's vhost /studio (contract g9-studio/1 A, PRD §3 D23): it publishes draft.request and
  * draft.released to the topic exchange studio.flow and, in the `crm studio events` service, consumes crm.studio.
  *
  *   connect  amqps with the MQ CA (mq/client.ts amqpConnector), account crm, vhost /studio. The client declares
