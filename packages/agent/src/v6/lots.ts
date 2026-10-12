@@ -26,6 +26,14 @@ export function parseLotKey(key: string): { round: string | null; venue_code: st
   return { round: p[1] || null, venue_code: p[2] || null, lane: p[3] || null, entry_no: p[4] || null };
 }
 
+/**
+ * A KOLON lot (lot key source "kolon"): its photos and listing never go out, by either path (terms art. 14 read as
+ * internal management data, 2026-09-27; PRD §3 D20). Internal search and review may still show it.
+ */
+export function isKolonLot(key: string): boolean {
+  return key.split("|", 1)[0]!.trim().toLowerCase() === "kolon";
+}
+
 /** The auction house of a lot from its key's source, or null (approver-only, never in customer text). */
 export function lotKeyHouse(key: string): string | null {
   const p = key.split("|");

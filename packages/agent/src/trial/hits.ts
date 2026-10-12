@@ -41,6 +41,7 @@ export const QUEUE_LABELS: Readonly<Record<SalesReason, string>> = {
   BELOW_THRESHOLD: "검색 점수 기준을 넘는 차량 없음 → 영업 담당자 (FR-6.4)",
   NO_MATCH: "조건에 맞는 차량 없음 → 영업 담당자 (FR-6.4)",
   OPTED_OUT: "문의 뒤 수신 거부 → 보내지 않음, 영업 담당자 확인",
+  KOLON_ONLY: "추천이 KOLON 출품뿐 → 보내지 않음 (KOLON 사진 · 출품 정보는 밖으로 안 나감, 약관 제14조), 영업 담당자 확인",
 };
 
 export interface SearchHitRow {

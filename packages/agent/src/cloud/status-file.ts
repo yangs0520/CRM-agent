@@ -12,12 +12,17 @@ export interface ServiceStatus {
   aaa_norm: string | null;
 }
 
-export function writeServiceStatus(file: string, status: ServiceStatus, now: Date = new Date()): void {
+/** The web draft service's status (CRM_STUDIO_STATUS_FILE, /run/g9-crm-studio/status.json): MQ /studio state and counts. */
+export interface StudioServiceStatus {
+  studio: Record<string, unknown>;
+}
+
+export function writeServiceStatus(file: string, status: ServiceStatus | StudioServiceStatus, now: Date = new Date()): void {
   try {
     const tmp = `${file}.tmp`;
     writeFileSync(tmp, JSON.stringify({ schema_version: 1, written_at: now.toISOString(), ...status }, null, 1) + "\n", { mode: 0o644 });
     renameSync(tmp, file);
   } catch (err) {
-    console.error(`cloud-sync status file error=${(err as NodeJS.ErrnoException).code ?? (err as Error).name}`);
+    console.error(`status file error=${(err as NodeJS.ErrnoException).code ?? (err as Error).name}`);
   }
 }

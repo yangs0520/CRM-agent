@@ -10,7 +10,7 @@ import { ClaudeMessageClassifier, hitsFromExtraction, type ClaudeMessageLabeler 
 import { markSegments } from "../src/messages/display.js";
 import { AccountPinError } from "../src/parser/claude.js";
 import { AdminInputError, CrmRepository, MessageRepository, parseThresholdScope, SettingsStore, type Db, type MediaMeta } from "../src/storage/index.js";
-import { DispatchApprovals } from "../src/v6/approvals.js";
+import { DispatchApprovals, KolonLotError } from "../src/v6/approvals.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 
 let db: Db;
@@ -195,6 +195,21 @@ describe("admin screen", () => {
     expect(page).toContain("승인 대기 0건");
     expect(page).toContain("승인했습니다");
     expect(page).toMatch(/D1<\/code><\/td><td>승인<\/td><td>kim/);
+  });
+
+  it("refuses to approve a plan that carries a KOLON lot (PRD §3 D20) - nothing reaches the outbox, rejecting still works", async () => {
+    const repo = new CrmRepository(db);
+    await repo.upsertCustomer({ customer_id: "C1", name: "Buyer", channel: "whatsapp" });
+    await repo.recordDispatch({ dispatch_id: "DK", inquiry_id: "Q1", channel: "whatsapp", created_at: "2026-10-10T08:00:00Z", subject: "[문의 Q1] 2대", body: "1. 2019 Kia Sorento\n2. 2020 Kia Sorento", recipient_ids: ["C1"], lot_keys: ["kcar|R1|172|B|2001", "kolon|1396|ANSEONG|A|1004"], currency: "KRW" });
+    const approvals = new DispatchApprovals(repo, () => "2026-10-10T09:00:00.000Z");
+    await expect(approvals.approve("DK", { by: "kim" })).rejects.toBeInstanceOf(KolonLotError);
+    let res = await call("GET", "/approvals");
+    res = await call("POST", "/approvals/decide", form({ csrf: csrfOf(res.text), dispatch_id: "DK", decision: "approve", by: "kim" }));
+    expect(res.status).toBe(400);
+    expect(res.text).toContain("KOLON 출품이 든 발송입니다");
+    expect((await db.query("SELECT 1 FROM crm_outbox")).rows).toHaveLength(0);
+    await approvals.reject("DK", { by: "kim", note: "KOLON" });
+    expect((await repo.getDispatch("DK"))?.status).toBe("rejected");
   });
 
   it("shows the internal table beside the body: 차종·세대, 하위군, cluster names, house, round, entry, date and the requested keys - none of it in the body", async () => {

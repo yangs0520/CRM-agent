@@ -1,0 +1,391 @@
+/**
+ * 웹 시안 (PRD §3 D20, owner's answers 2026-10-12 ⑤ ⑦): the CRM admin screen's page for the web draft chain.
+ *
+ *   GET  /web-drafts                     request form (photo folder prefix or VIS stock ids + reason) and the list
+ *   POST /web-drafts/request             -> crm_web_drafts row + draft.request on MQ /studio
+ *   GET  /web-drafts/<request id>        status, the chain's steps, received data and draft counts, the preview link,
+ *                                        the failure stage / code, and the approval form
+ *   POST /web-drafts/<request id>/approve  approver e-mail + approval key -> crmApproveDraft (signed HTTPS, once) ->
+ *                                        on 200 draft.released on MQ; 403 / 409 reasons in Korean
+ *
+ * Same guards as the rest of the admin screen (loopback only, Host header, CSRF token on every form). The approval key
+ * is a password field without autocomplete; it is used for the one web call and never written to a page, a log, the
+ * database, the bucket or a state file. The Apps Script screen cannot approve drafts (no request kind for it).
+ */
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { APPROVING_STALE_MS, type DraftStatus, type WebDraftRow } from "../storage/web-drafts.js";
+import { approveResultText } from "../studio/approve.js";
+import { MAX_STOCK_IDS, REASONS, draftRefText, photoPrefixInput, splitStockIds, type DraftReason } from "../studio/contract.js";
+import { DraftInputError, type WebDraftFlow } from "../studio/flow.js";
+import { readForm, safeEqual, send } from "./http.js";
+import { kst } from "./messages.js";
+import { ADMIN_CSS, adminNav, esc, type NavLink } from "./page.js";
+
+const MAX_FORM_BYTES = 4096;
+/** STUDIO's own limits (Catalogue-STUDIO web/studio): it waits at most 10 minutes for the collector's data.ready, then
+ *  builds one draft at a time, each build at most 30 minutes (preview deploy and web registration included). */
+export const STUDIO_DATA_WAIT_MS = 10 * 60_000;
+export const STUDIO_BUILD_LIMIT_MS = 30 * 60_000;
+/** Room on top of those limits for the messages, the photo downloads and a busy VM. */
+const STUDIO_SLACK_MS = 5 * 60_000;
+/** STUDIO reads a request as it comes and answers draft.started at once; this covers a STUDIO restart. */
+const STUDIO_START_MS = 15 * 60_000;
+
+/**
+ * How long a request may stay in its status before the page says STUDIO is not answering (null: not STUDIO's turn).
+ *   requested      STUDIO answers draft.started as soon as it reads the request
+ *   started        data.ready within 10 minutes; data.received comes when the draft's turn in STUDIO's one-at-a-time
+ *                  build queue comes - every other draft in progress may be a build ahead of it (30 minutes each)
+ *   data_received  this draft's build, at most 30 minutes
+ */
+export function studioQuietLimitMs(status: DraftStatus, othersInProgress = 0): number | null {
+  if (status === "requested") return STUDIO_START_MS;
+  if (status === "started") return STUDIO_DATA_WAIT_MS + Math.max(0, othersInProgress) * STUDIO_BUILD_LIMIT_MS + STUDIO_SLACK_MS;
+  if (status === "data_received") return STUDIO_BUILD_LIMIT_MS + STUDIO_SLACK_MS;
+  return null;
+}
+/** Drafts STUDIO is working on (waiting for data, queued or building) besides this one. */
+const inProgress = (d: Pick<WebDraftRow, "status">): boolean => d.status === "started" || d.status === "data_received";
+export const othersInProgress = (drafts: readonly WebDraftRow[], requestId: string): number => drafts.filter((x) => x.request_id !== requestId && inProgress(x)).length;
+
+export const WEB_DRAFT_PATHS = { page: "/web-drafts", request: "/web-drafts/request" } as const;
+const DETAIL_RE = /^\/web-drafts\/([0-9a-f]{32})$/;
+const APPROVE_RE = /^\/web-drafts\/([0-9a-f]{32})\/approve$/;
+export const draftHref = (requestId: string): string => `${WEB_DRAFT_PATHS.page}/${requestId}`;
+
+export const STATUS_TEXT: Readonly<Record<DraftStatus, string>> = {
+  requested: "요청함 — STUDIO 시작 전",
+  started: "STUDIO 시작 — 수집기 자료 요청 중",
+  data_received: "자료 받음 — 시안 만드는 중",
+  ready: "시안 준비 — 승인 대기",
+  failed: "시안 실패",
+  approving: "승인 · 배포 중",
+  released: "배포됨",
+  approve_failed: "승인 안 됨 — 다시 할 수 있음",
+  superseded: "대체됨 — 더 새 시안을 승인하세요",
+};
+export const REASON_TEXT: Readonly<Record<DraftReason, string>> = { manual: "수동", stock: "재고 바뀜", price: "가격 바뀜", schedule: "일정" };
+const STAGE_TEXT: Readonly<Record<string, string>> = { data: "수집기 자료", photos: "사진 받기", build: "빌드", check: "점검", deploy: "미리보기 배포", register: "웹 등록" };
+const EVENT_TEXT: Readonly<Record<string, string>> = {
+  "draft.request": "CRM 요청",
+  "draft.started": "STUDIO 시안 생성 시작",
+  "data.received": "STUDIO 자료 수령 확인",
+  "draft.ready": "STUDIO 시안 생성 완료",
+  "draft.failed": "STUDIO 시안 실패",
+  crmApproveDraft: "CRM 승인 · 배포",
+  superseded: "같은 사이트의 더 새 CRM 시안으로 대체됨",
+};
+const DONE: Readonly<Record<string, string>> = {
+  requested: "시안을 요청했습니다 — draft.request 를 MQ 로 보냈습니다",
+  queued: "요청을 기록했지만 MQ 로 아직 보내지 못했습니다 — g9-crm-studio 서비스가 다시 보냅니다",
+  released: "승인했습니다 — 웹이 운영 페이지로 배포했고 draft.released 를 MQ 로 보냈습니다",
+  "released-unsent": "승인했습니다 — 웹이 배포했습니다. draft.released 는 아직 MQ 로 보내지 못해 g9-crm-studio 서비스가 다시 보냅니다",
+  // the web had released it on the earlier try whose answer never came back (approve_failed http-0)
+  "released-already": "앞서 보낸 승인으로 웹이 이미 배포해 두었습니다(그때 답을 받지 못함) — 배포됨으로 기록하고 draft.released 를 MQ 로 보냈습니다",
+  "released-already-unsent": "앞서 보낸 승인으로 웹이 이미 배포해 두었습니다(그때 답을 받지 못함) — 배포됨으로 기록했습니다. draft.released 는 아직 MQ 로 보내지 못해 g9-crm-studio 서비스가 다시 보냅니다",
+};
+
+const KOLON_NOTE = "경매장 사진(K Car · 오토벨)과 출품 정보는 이 화면의 승인을 거친 웹페이지와 CRM 1:1 발송으로만 밖으로 나갑니다(2026-10-12 결정). KOLON 사진 · 출품 정보는 요청할 수 없습니다(약관 제14조). 번호판 가림이 '필수'(웹 설정 기본)면 가림이 확인되지 않은 사진은 시안에서 빠집니다. 낙찰가 · 시작가 원값 · 평가점은 시안에 들어가지 않습니다.";
+
+const CSS = `${ADMIN_CSS}
+.status { display:inline-block; padding:1px 8px; border-radius:9px; border:1px solid var(--line); font-size:13px; white-space:nowrap; }
+.status.ready { color:var(--accent); border-color:var(--accent); } .status.released { color:var(--ok); border-color:var(--ok); }
+.status.failed, .status.approve_failed { color:var(--err); border-color:var(--err); } .status.superseded { color:var(--muted); }
+dl.facts { display:grid; grid-template-columns:max-content 1fr; gap:4px 12px; margin:0; } dl.facts dt { color:var(--muted); } dl.facts dd { margin:0; word-break:break-all; }
+ol.steps { margin:0; padding-left:20px; } .warn { color:var(--err); }`;
+
+function head(title: string): string {
+  return `<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CRM 관리 — ${esc(title)}</title>
+<style>${CSS}</style>
+</head>
+<body>
+<main>
+<h1>CRM 관리 — ${esc(title)}</h1>`;
+}
+const FOOT = `<p class="muted">내부 매입 검토용 — 외부 공유 금지</p>
+</main>
+</body>
+</html>
+`;
+
+const banner = (p: { message?: string | null; error?: string | null }): string =>
+  p.error ? `<p class="banner err" role="alert">${esc(p.error)}</p>` : p.message ? `<p class="banner ok" role="status">${esc(p.message)}</p>` : "";
+
+const statusChip = (s: DraftStatus): string => `<span class="status ${esc(s)}">${esc(STATUS_TEXT[s])}</span>`;
+
+/** "차량 3 · 사진 18" from the draft counts, or "—". */
+function countsText(d: WebDraftRow): string {
+  const c = d.counts;
+  if (typeof c.vehicles === "number") return `차량 ${c.vehicles} · 사진 ${c.photos ?? 0}`;
+  if (c.received) return `자료 차량 ${c.received.vehicles} · 사진 ${c.received.photos}`;
+  return "—";
+}
+
+/** The quiet limit when STUDIO has gone past it, else null. */
+function silentLimit(d: WebDraftRow, now: Date, others: number): number | null {
+  const limit = studioQuietLimitMs(d.status, others);
+  return limit !== null && now.getTime() - Date.parse(d.updated_at) > limit ? limit : null;
+}
+/** An approval that never finished (the admin service restarted during the web call, a database error after it). */
+export const stuckApproving = (d: WebDraftRow, now: Date): boolean => d.status === "approving" && now.getTime() - Date.parse(d.updated_at) >= APPROVING_STALE_MS;
+const STUCK_TEXT = "이전 승인 시도가 끝나지 않았습니다 — 웹 관리 화면에서 배포 여부를 확인한 뒤 다시 승인하세요";
+/** A superseded draft: the web keeps only the site's newest CRM draft for review and has deleted this one's preview. */
+const SUPERSEDED_TEXT = "같은 사이트의 더 새 CRM 요청 시안이 이 시안을 대체했습니다 — 웹은 사이트마다 가장 나중에 등록된 CRM 시안만 승인받고, 대체된 시안의 미리보기는 지웠습니다. 목록에서 최신 시안을 승인하세요";
+const SILENT_HINT = "STUDIO VM · 수집기 · MQ 를 확인하세요. CRM 쪽 처리 오류면 sudo g9crm status 의 handler_errors 가 늘고 알림은 MQ VM 의 crm.studio.dlq 에 있습니다(sudo g9mq status)";
+
+export interface WebDraftsPageInput {
+  drafts: WebDraftRow[];
+  csrf: string;
+  canRequest: boolean;
+  /** Sending switched off on purpose (WebDraftFlow.sendingOffText), shown instead of the form. */
+  requestOff?: string | null;
+  canApprove: boolean;
+  now: Date;
+  nav?: readonly NavLink[] | null;
+  message?: string | null;
+  error?: string | null;
+  /** The request form as it was sent (shown again after an error). */
+  draft?: { photo_prefix: string; stock_ids: string; reason: string; by: string } | null;
+}
+
+export function renderWebDrafts(p: WebDraftsPageInput): string {
+  const f = p.draft ?? { photo_prefix: "", stock_ids: "", reason: "manual", by: "" };
+  const rows =
+    p.drafts
+      .map(
+        (d) =>
+          `<tr><td class="nowrap">${esc(kst(d.created_at, p.now))}</td><td>${statusChip(d.status)}${silentLimit(d, p.now, othersInProgress(p.drafts, d.request_id)) !== null ? ' <span class="warn">STUDIO 응답 없음</span>' : ""}${stuckApproving(d, p.now) ? ' <span class="warn">승인 끝나지 않음 — 확인 필요</span>' : ""}</td><td class="nowrap">${esc(REASON_TEXT[d.reason])}</td><td>${esc(draftRefText(d.ref))}</td><td class="nowrap">${esc(countsText(d))}</td><td class="nowrap"><a href="${esc(draftHref(d.request_id))}">보기</a></td></tr>`,
+      )
+      .join("\n") || '<tr><td colspan="6" class="muted">아직 요청한 시안이 없습니다</td></tr>';
+  const form = p.canRequest
+    ? `<form method="post" action="${esc(WEB_DRAFT_PATHS.request)}">
+    <input type="hidden" name="csrf" value="${esc(p.csrf)}">
+    <label>사진 폴더 (수집기 버킷 경로, K Car · 오토벨 회차 폴더 — 예: photos/2026-10-06/글로비스_1135/ · 앞의 g9-g9auto-data/ 는 붙여도 됨)
+      <input name="photo_prefix" maxlength="120" value="${esc(f.photo_prefix)}" placeholder="photos/2026-10-06/글로비스_1135/" autocomplete="off">
+    </label>
+    <label>또는 재고번호 (VIS 8자리, 쉼표 · 띄어쓰기로 ${MAX_STOCK_IDS}개까지)
+      <input name="stock_ids" maxlength="600" value="${esc(f.stock_ids)}" autocomplete="off">
+    </label>
+    <div class="row">
+      <label>사유
+        <select name="reason">${REASONS.map((r) => `<option value="${esc(r)}"${r === f.reason ? " selected" : ""}>${esc(REASON_TEXT[r])}</option>`).join("")}</select>
+      </label>
+      <label>요청자 (필수)
+        <input name="by" maxlength="80" required autocomplete="name" value="${esc(f.by)}">
+      </label>
+    </div>
+    <button type="submit">시안 만들기 요청</button>
+  </form>`
+    : `<p class="banner err">${esc(p.requestOff ?? "MQ(/studio) 접속 정보가 없어 요청할 수 없습니다 — Cloud Shell 에서 bootstrap.sh 를 다시 실행하면 옮겨집니다(MQ VM 에 /studio 가 생긴 뒤).")}</p>`;
+  return `${head("웹 시안")}
+${adminNav(p.nav)}
+<p class="muted">CRM 요청 → STUDIO 시안 생성 시작 → 수집기 자료 요청 → STUDIO 자료 수령 확인 → 시안 생성 완료(미리보기) → CRM 승인 · 배포 → MQ 알림. CRM 은 참조 값(사진 폴더 · 재고번호)만 보내고, 자료는 수집기가 STUDIO 에 직접 줍니다.</p>
+<p class="muted">${esc(KOLON_NOTE)}</p>
+${banner(p)}
+<section class="card" aria-labelledby="req-h">
+  <h2 id="req-h">시안 만들기 요청</h2>
+  ${form}
+</section>
+<section class="card" aria-labelledby="list-h">
+  <h2 id="list-h">요청한 시안</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>요청 (KST)</th><th>상태</th><th>사유</th><th>참조 값</th><th>내용</th><th></th></tr></thead>
+    <tbody>
+${rows}
+    </tbody>
+  </table></div>
+  ${p.canApprove ? "" : '<p class="muted">웹 함수 주소 · CRM_WEBHOOK_SECRET 이 없어 이 화면에서 승인할 수 없습니다 (sudo g9crm cred set web).</p>'}
+</section>
+${FOOT}`;
+}
+
+export interface WebDraftDetailInput {
+  draft: WebDraftRow;
+  csrf: string;
+  canApprove: boolean;
+  now: Date;
+  nav?: readonly NavLink[] | null;
+  message?: string | null;
+  error?: string | null;
+  /** The approver e-mail as typed (shown again after an error; the key never is). */
+  approverEmail?: string;
+  /** Other drafts STUDIO is working on (othersInProgress): a draft waits for its turn behind them. */
+  othersInProgress?: number;
+}
+
+export function renderWebDraft(p: WebDraftDetailInput): string {
+  const d = p.draft;
+  const c = d.counts;
+  const expired = d.expire_time !== null && Date.parse(d.expire_time) < p.now.getTime();
+  const stuck = stuckApproving(d, p.now);
+  const others = p.othersInProgress ?? 0;
+  const quiet = silentLimit(d, p.now, others);
+  const queued = d.status === "started" && others > 0 && quiet === null ? ` <span class="muted">STUDIO 는 시안을 하나씩 만듭니다 — 진행 중인 다른 시안 ${others}건</span>` : "";
+  const facts: Array<[string, string]> = [
+    ["상태", `${statusChip(d.status)}${quiet !== null ? ` <span class="warn">STUDIO 가 ${Math.round(quiet / 60_000)}분 넘게 답하지 않았습니다 — ${esc(SILENT_HINT)}</span>` : queued}${stuck ? ` <span class="warn">${esc(STUCK_TEXT)}</span>` : ""}`],
+    ["요청 번호", `<code>${esc(d.request_id)}</code>`],
+    ["사유", esc(REASON_TEXT[d.reason])],
+    ["참조 값", esc(draftRefText(d.ref))],
+    ["요청자", esc(d.requested_by)],
+    ["요청 시각", `${esc(kst(d.created_at, p.now))} KST`],
+    [
+      "MQ 요청",
+      d.request_sent_at
+        ? `보냄 (${esc(kst(d.request_sent_at, p.now))} KST)`
+        : d.status !== "requested"
+          ? "STUDIO 가 받음"
+          : `<span class="warn">아직 보내지 못함 — g9-crm-studio 가 다시 보냄${d.last_error ? ` · ${esc(d.last_error)}` : ""}</span>`,
+    ],
+  ];
+  if (c.received) facts.push(["받은 자료", `${c.received.ok ? "확인" : '<span class="warn">문제 있음</span>'} — 차량 ${c.received.vehicles} · 사진 ${c.received.photos} · 받지 못한 사진 ${c.received.missing}`]);
+  if (d.status === "failed") facts.push(["실패", `<span class="warn">${esc(STAGE_TEXT[d.failure_stage ?? ""] ?? d.failure_stage ?? "?")} 단계 — <code>${esc(d.failure_code ?? "?")}</code></span>`]);
+  if (d.status === "superseded") facts.push(["대체됨", `<span class="warn">${esc(SUPERSEDED_TEXT)}</span>`]);
+  if (d.preview_url) {
+    // a superseded draft's preview channel is gone (the web deleted it): the address without a link
+    const preview = d.status === "superseded" ? `${esc(d.preview_url)} <span class="muted">(웹이 지움)</span>` : `<a href="${esc(d.preview_url)}" target="_blank" rel="noopener noreferrer">${esc(d.preview_url)}</a>`;
+    facts.push(["미리보기", `${preview}${expired && d.status !== "superseded" ? ' <span class="warn">(기간 지남)</span>' : ""}`]);
+    facts.push(["미리보기 만료", `${esc(kst(d.expire_time, p.now))} KST`]);
+    facts.push(["시안", `차량 ${c.vehicles ?? 0} · 사진 ${c.photos ?? 0} · 뺀 사진: 번호판 가림 미확인 ${c.photosDropped?.plateMasking ?? 0} · 없음 ${c.photosDropped?.missing ?? 0}`]);
+    facts.push(["웹 시안 · 버전", `<code>${esc(d.draft_id ?? "")}</code> · <code>${esc(d.version_name ?? "")}</code> · 설정 판 ${esc(d.config_version ?? "")}`]);
+  }
+  if (d.approve_error) facts.push(["마지막 승인 시도", `<span class="warn"><code>${esc(d.approve_error)}</code></span>`]);
+  if (d.status === "released") {
+    facts.push(["운영 페이지", `<a href="${esc(d.live_url ?? "")}" target="_blank" rel="noopener noreferrer">${esc(d.live_url ?? "")}</a>`]);
+    facts.push(["승인", `${esc(d.approved_by ?? "")} · ${esc(kst(d.approved_at, p.now))} KST · <code>${esc(d.release_name ?? "")}</code>`]);
+    facts.push(["MQ 배포 알림", d.released_sent_at ? `보냄 (${esc(kst(d.released_sent_at, p.now))} KST)` : `<span class="warn">아직 보내지 못함 — g9-crm-studio 가 다시 보냄${d.last_error ? ` · ${esc(d.last_error)}` : ""}</span>`]);
+  }
+  const steps = d.events.map((e) => `<li>${esc(EVENT_TEXT[e.type] ?? e.type)} — ${esc(kst(e.at, p.now))} KST</li>`).join("");
+  // an "approving" row left for 5 minutes may be approved again (WebDraftRepository.claimApproval allows it)
+  const canTry = d.status === "ready" || d.status === "approve_failed" || stuck;
+  const approve = canTry
+    ? p.canApprove
+      ? `<section class="card" aria-labelledby="ap-h">
+  <h2 id="ap-h">승인 · 배포</h2>
+  <p class="muted">미리보기를 열어 확인한 뒤 승인하세요. 승인하면 웹이 이 버전을 그대로 운영 페이지로 배포하고, 켜 둔 채널(Facebook · Instagram, WhatsApp 은 CRM 발송 게이트로)에 자동 게시합니다.${expired ? " 미리보기 기간이 지나 웹이 거절할 것입니다 — 새 시안을 요청하세요." : ""}</p>
+  ${stuck ? `<p class="banner err">${esc(STUCK_TEXT)} — 이미 배포되었으면 웹이 409 not-review 로 거절합니다.</p>` : ""}
+  <p class="muted">승인키는 웹(crmApproveDraft)에서만 확인됩니다 — CRM 은 이 한 번의 요청에만 쓰고 저장 · 기록하지 않습니다. 다섯 번 연속 틀리면 웹에서 잠깁니다.</p>
+  <form method="post" action="${esc(`${draftHref(d.request_id)}/approve`)}" autocomplete="off">
+    <input type="hidden" name="csrf" value="${esc(p.csrf)}">
+    <div class="row">
+      <label>승인자 이메일 (웹 관리 화면 멤버)
+        <input name="approver_email" type="email" maxlength="200" required autocomplete="off" value="${esc(p.approverEmail ?? "")}">
+      </label>
+      <label>승인키
+        <input name="approval_key" type="password" maxlength="200" required autocomplete="off">
+      </label>
+    </div>
+    <button type="submit">승인하고 배포</button>
+  </form>
+</section>`
+      : '<section class="card"><p class="banner err">웹 함수 주소 · CRM_WEBHOOK_SECRET 이 없어 승인할 수 없습니다 (sudo g9crm cred set web).</p></section>'
+    : "";
+  return `${head("웹 시안")}
+${adminNav(p.nav)}<p><a href="${esc(WEB_DRAFT_PATHS.page)}">← 웹 시안 목록</a></p>
+${banner(p)}
+<section class="card" aria-labelledby="d-h">
+  <h2 id="d-h">${esc(draftRefText(d.ref))}</h2>
+  <dl class="facts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")}</dl>
+</section>
+<section class="card" aria-labelledby="s-h">
+  <h2 id="s-h">진행</h2>
+  <ol class="steps">${steps || '<li class="muted">기록 없음</li>'}</ol>
+</section>
+${approve}
+<p class="muted">${esc(KOLON_NOTE)}</p>
+${FOOT}`;
+}
+
+/** The web draft routes as a handler: false when the request is not one of them. */
+export function webDraftRoutes(
+  flow: WebDraftFlow,
+  csrf: string,
+  nav: (current: string) => Promise<NavLink[]> = async () => [],
+  now: () => Date = () => new Date(),
+): (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean> {
+  const list = async (res: ServerResponse, status: number, extra: Partial<WebDraftsPageInput> = {}) =>
+    send(res, status, renderWebDrafts({ drafts: await flow.drafts.list(50), csrf, canRequest: flow.canRequest, requestOff: flow.sendingOffText, canApprove: flow.canApprove, now: now(), nav: await nav(WEB_DRAFT_PATHS.page), ...extra }));
+  const detail = async (res: ServerResponse, status: number, draft: WebDraftRow, extra: Partial<WebDraftDetailInput> = {}) =>
+    send(
+      res,
+      status,
+      renderWebDraft({ draft, csrf, canApprove: flow.canApprove, now: now(), nav: await nav(WEB_DRAFT_PATHS.page), othersInProgress: othersInProgress(await flow.drafts.list(50), draft.request_id), ...extra }),
+    );
+
+  return async (req, res, url) => {
+    const path = url.pathname;
+    if (req.method === "GET" && path === WEB_DRAFT_PATHS.page) {
+      await list(res, 200, { message: DONE[url.searchParams.get("done") ?? ""] ?? null });
+      return true;
+    }
+    if (req.method === "POST" && path === WEB_DRAFT_PATHS.request) {
+      const form = await readForm(req, MAX_FORM_BYTES);
+      if (!form) {
+        await list(res, 400, { error: "잘못된 요청입니다" });
+        return true;
+      }
+      if (!safeEqual(form.get("csrf") ?? "", csrf)) {
+        await list(res, 403, { error: "화면을 새로 고친 뒤 다시 시도해 주세요" });
+        return true;
+      }
+      const sent = { photo_prefix: (form.get("photo_prefix") ?? "").trim(), stock_ids: (form.get("stock_ids") ?? "").trim(), reason: form.get("reason") ?? "manual", by: form.get("by") ?? "" };
+      const ref = sent.photo_prefix && !sent.stock_ids ? { photoPrefix: photoPrefixInput(sent.photo_prefix) } : !sent.photo_prefix && sent.stock_ids ? { stockIds: splitStockIds(sent.stock_ids) } : {};
+      try {
+        const r = await flow.request({ reason: sent.reason, ref, requestedBy: sent.by });
+        send(res, 303, "", "text/plain; charset=utf-8", { Location: `${draftHref(r.row.request_id)}?done=${r.sent ? "requested" : "queued"}` });
+      } catch (err) {
+        if (!(err instanceof DraftInputError)) throw err;
+        await list(res, 400, { error: err.message, draft: sent });
+      }
+      return true;
+    }
+    const m = req.method === "GET" ? DETAIL_RE.exec(path) : null;
+    if (m) {
+      const draft = await flow.drafts.get(m[1]!);
+      if (!draft) {
+        await list(res, 404, { error: "그런 시안 요청이 없습니다" });
+        return true;
+      }
+      await detail(res, 200, draft, { message: DONE[url.searchParams.get("done") ?? ""] ?? null });
+      return true;
+    }
+    const a = req.method === "POST" ? APPROVE_RE.exec(path) : null;
+    if (a) {
+      const id = a[1]!;
+      const form = await readForm(req, MAX_FORM_BYTES);
+      const draft = await flow.drafts.get(id);
+      if (!draft) {
+        await list(res, 404, { error: "그런 시안 요청이 없습니다" });
+        return true;
+      }
+      if (!form) {
+        await detail(res, 400, draft, { error: "잘못된 요청입니다" });
+        return true;
+      }
+      const approverEmail = (form.get("approver_email") ?? "").trim();
+      if (!safeEqual(form.get("csrf") ?? "", csrf)) {
+        await detail(res, 403, draft, { error: "화면을 새로 고친 뒤 다시 시도해 주세요", approverEmail });
+        return true;
+      }
+      const out = await flow.approve(id, { approverEmail, approvalKey: form.get("approval_key") ?? "" });
+      if (out.ok) {
+        const done = `released${out.result.already ? "-already" : ""}${out.releasedSent ? "" : "-unsent"}`;
+        send(res, 303, "", "text/plain; charset=utf-8", { Location: `${draftHref(id)}?done=${done}` });
+        return true;
+      }
+      const row = out.row ?? draft;
+      if (out.refusal === "web") {
+        const r = out.result;
+        await detail(res, r.kind === "refused" ? r.status : 502, row, { error: approveResultText(r), approverEmail });
+      } else if (out.refusal === "input") await detail(res, 400, row, { error: out.message, approverEmail });
+      else if (out.refusal === "busy") await detail(res, 409, row, { error: "다른 화면에서 이 시안을 승인하는 중입니다 — 잠시 뒤 새로 고치세요", approverEmail });
+      else await detail(res, 409, row, { error: `승인할 수 있는 상태가 아닙니다 (${STATUS_TEXT[row.status]})`, approverEmail });
+      return true;
+    }
+    return false;
+  };
+}

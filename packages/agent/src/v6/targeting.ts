@@ -62,7 +62,7 @@ import { channelDecision, type QueueReason } from "./channels.js";
 import { AUTO_LANGUAGES, detectLanguage, type InquiryLanguage } from "./language.js";
 import { C_LABELS, cProfile, cProfileText, diversifyTies, generationCheck, groupInputFromDetails, nodeStem, pickGroup, recomputeGroup, relabelSubgroups, tableKnowsGeneration, type PickGroup } from "./groups.js";
 import { judgmentText } from "./judgments.js";
-import { BODY_CLASSES, canonicalMakes, canonicalModels, listingMake, listingModel, listingOf, lotClasses, lotCodes, lotToVehicle, modelFamilies, specSentence, under as isUnder } from "./lots.js";
+import { BODY_CLASSES, canonicalMakes, canonicalModels, isKolonLot, listingMake, listingModel, listingOf, lotClasses, lotCodes, lotToVehicle, modelFamilies, specSentence, under as isUnder } from "./lots.js";
 import { affinityKey } from "./matching.js";
 import type { ListingT, LotRecord, LotSource, SearchClient } from "./ports.js";
 import { groupPreference, groupPrefKeys, hasCustomerData, type CustomerCluster, type CustomerProfile } from "./profiling.js";
@@ -104,9 +104,10 @@ export type ExcludedReason = NotOfferedReason | "CONSTRAINTS" | "REQUIREMENTS" |
  * Why a customer goes to the sales queue instead of a dispatch plan. The empty-result reasons follow
  * FR-6.4: NO_RESULTS (no hit inside the model scope), BELOW_THRESHOLD (no in-scope hit reached the
  * search-score threshold), NO_MATCH (in-scope hits, none offerable within the conditions - relaxed
- * alternatives stay internal). OPTED_OUT: the inquirer withdrew all consent after asking (crm_consents).
+ * alternatives stay internal). OPTED_OUT: the inquirer withdrew all consent after asking (crm_consents). KOLON_ONLY:
+ * every pick is a KOLON lot, and KOLON photos and listings never go out (PRD §3 D20) - nothing to send.
  */
-export type SalesReason = QueueReason | "LANGUAGE" | "MODEL_UNRESOLVED" | "NO_RESULTS" | "BELOW_THRESHOLD" | "NO_MATCH" | "OPTED_OUT";
+export type SalesReason = QueueReason | "LANGUAGE" | "MODEL_UNRESOLVED" | "NO_RESULTS" | "BELOW_THRESHOLD" | "NO_MATCH" | "OPTED_OUT" | "KOLON_ONLY";
 
 export interface DispatchPlan {
   dispatch_id: string;
@@ -1041,6 +1042,10 @@ export async function target(inquiryIn: Inquiry, ctx: TargetingContext, deps: Ta
   if (!picks.length) return toSales(top === null ? "NO_RESULTS" : aboveCut === 0 ? "BELOW_THRESHOLD" : "NO_MATCH");
   if (relaxed && !cfg.dispatch_relaxed) return toSales("NO_MATCH");
   if (result.handoff) return toSales("LANGUAGE");
+  // KOLON lots never go out (terms art. 14 read as internal management data, 2026-09-27; PRD §3 D20): the customer
+  // message carries the K Car · 오토벨 picks only. KOLON picks stay in result.lots for the internal screens.
+  const outbound = picks.filter((p) => !isKolonLot(p.lot_key));
+  if (!outbound.length) return toSales("KOLON_ONLY");
 
   // recipients: the inquirer + similar members of their customer cluster (METHOD 3 output transmission); 아무거나 picks
   // are the inquirer's own (their preference, or a draw for them) and go to nobody else
@@ -1067,7 +1072,7 @@ export async function target(inquiryIn: Inquiry, ctx: TargetingContext, deps: Ta
   // one plan per recipient (F1): the body carries the recipient's own name, language and quote currency, and
   // only the inquirer's plan names the inquiry - a similar customer never sees the inquirer's name or inquiry id
   const vehiclesById = new Map(vehicles.map((v) => [v.vehicle_id, v]));
-  const lotRefs = messagePicks(picks);
+  const lotRefs = messagePicks(outbound);
   // the body numbers the lots in its 차종·세대 > 하위군 order; the plan's lot keys and X4 items follow it
   const grouped = groupPicks(lotRefs, vehiclesById);
   for (const id of recipients) {

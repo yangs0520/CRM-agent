@@ -1,0 +1,1197 @@
+/**
+ * The web draft chain on the CRM side (PRD §3 D20, contract g9-studio/1, transfer X7): the contract's reference values
+ * and messages, the /studio settings, the MQ client against the in-memory /studio broker (publish with confirm ·
+ * mandatory · topic permission, consume with manual ack · DLQ), the crm_web_drafts state machine (duplicates, late and
+ * unknown events), the approval through crmApproveDraft against a loopback web double that verifies every signature
+ * (happy path -> draft.released on MQ, 403 / 409 refusals in Korean, lockout, no answer), the admin screen's 웹 시안 page,
+ * `crm studio`, the Apps Script path that cannot approve, and the MQ VM kit (topology, permissions, exports, units).
+ * Synthetic values only: VIS / VIN / plate-like strings are built at run time, test secrets and keys are invented.
+ */
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { request, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir, userInfo } from "node:os";
+import { join } from "node:path";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { startAdminServer } from "../src/admin/server.js";
+import { main } from "../src/cli.js";
+import { checkRequest } from "../src/cloud/bridge.js";
+import { MqError } from "../src/mq/client.js";
+import { MqConfigError } from "../src/mq/settings.js";
+import { migrate, openPglite, SettingsStore, WebDraftRepository, type Db } from "../src/storage/index.js";
+import { ApproveClient, approveResultText } from "../src/studio/approve.js";
+import { StudioMqClient } from "../src/studio/client.js";
+import { checkRef, CRM_CONSUMES, draftReleasedBody, draftRequestBody, houseOfRound, newRequestId, parseCrmInbound, photoPrefixInput, splitStockIds, STUDIO_TYPES, FROM_OF } from "../src/studio/contract.js";
+import { WebDraftFlow } from "../src/studio/flow.js";
+import { approveConfigFromEnv, STUDIO_OFF_TEXT, studioAmqpSettingsFromEnv, studioSendingEnabled } from "../src/studio/settings.js";
+import { signWebRequest } from "../src/web/signature.js";
+import { ConfigError, Secret } from "../src/whatsapp/config.js";
+import { openTestDb, resetTestDb } from "./helpers/db.js";
+import { FakeBroker, STUDIO_BINDINGS } from "./helpers/fake-amqp.js";
+import { startWebMock, type WebMock } from "./helpers/web-mock.js";
+
+const ROOT = join(import.meta.dirname, "../../..");
+const SECRET = "test-crm-webhook-secret-0123456789abcdef-not-real";
+const KEY = "synthetic-approval-key-7f3a-not-real";
+const APPROVER = "approver@g9.test";
+// a Korean round folder as the collector names them (글로비스_1135, 케이카_1004), written with escapes
+const GLOVIS = "photos/2026-10-06/글로비스_1135/";
+const KCAR = "photos/2026-10-07/케이카_1004/";
+// synthetic VIS (VIN 10-17) values and run-time-built shapes the checks must refuse
+const VIS = ["PA000001", "PA000002", "MU123456"];
+const FULL_VIN = ["KMHAB", "81BD", "PA000001"].join("");
+const PLATE = `12${"가"}3456`;
+
+const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+async function until(cond: () => boolean | Promise<boolean>, ms = 3_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!(await cond())) {
+    if (Date.now() > end) throw new Error("timed out waiting");
+    await tick(10);
+  }
+}
+
+/** A message as STUDIO (or the collector) puts it on studio.flow: the envelope + payload on one level. */
+function event(type: string, requestId: string, payload: Record<string, unknown> = {}, over: Record<string, unknown> = {}): Record<string, unknown> {
+  return { kind: "g9-studio/1", type, requestId, siteId: "g9-promo", from: FROM_OF[type as keyof typeof FROM_OF] ?? "studio", at: new Date().toISOString(), ...payload, ...over };
+}
+const READY = (id = "d1") => ({
+  draftId: id,
+  previewUrl: `https://g9-web-test--c-${id}.web.app`,
+  versionName: `sites/g9-web-test/versions/${id}`,
+  expireTime: "2099-01-01T00:00:00.000Z",
+  configVersion: 3,
+  vehicles: 2,
+  photos: 9,
+  photosDropped: { plateMasking: 1, missing: 0 },
+});
+const msg = (type: string, body: unknown, props: Record<string, unknown> = {}) => ({
+  content: Buffer.from(typeof body === "string" ? body : JSON.stringify(body)),
+  fields: { routingKey: type },
+  properties: { contentType: "application/json", type, ...props },
+});
+
+// ------------------------------------------------------------------ contract
+
+describe("contract g9-studio/1", () => {
+  it("reference values: a K Car / 오토벨 photo folder or 1-50 unique VIS - KOLON, plate and VIN shapes, bad days and paths refused", () => {
+    expect(checkRef({ photoPrefix: GLOVIS })).toEqual({ ok: true, ref: { photoPrefix: GLOVIS } });
+    expect(checkRef({ photoPrefix: KCAR.normalize("NFD") })).toEqual({ ok: true, ref: { photoPrefix: KCAR } });
+    expect(checkRef({ stockIds: VIS })).toEqual({ ok: true, ref: { stockIds: VIS } });
+    expect(splitStockIds(" pa000001, PA000002;mu123456 ")).toEqual(VIS);
+    const refused: Array<[unknown, string]> = [
+      [null, "참조 값이 없습니다"],
+      [{}, "하나만"],
+      [{ photoPrefix: GLOVIS, stockIds: VIS }, "하나만"],
+      [{ photoPrefix: "photos/2026-10-06" }, "photos/<경매일>/<회사_회차>/"],
+      [{ photoPrefix: "photos/2026-10-06/a/b/" }, "photos/<경매일>/<회사_회차>/"],
+      [{ photoPrefix: "archive/2026-10-06/x/" }, "photos/<경매일>/<회사_회차>/"],
+      [{ photoPrefix: "photos/2026-02-30/x_1/" }, "날짜가 아닙니다"],
+      [{ photoPrefix: "photos/2026-10-06/../" }, "쓸 수 없는 글자"],
+      [{ photoPrefix: "photos/2026-10-06/a\\b/" }, "쓸 수 없는 글자"],
+      [{ photoPrefix: "photos/2026-10-06/ x_1/" }, "쓸 수 없는 글자"],
+      [{ photoPrefix: `photos/2026-10-06/${PLATE}/` }, "차량번호"],
+      [{ photoPrefix: `photos/2026-10-06/${FULL_VIN}/` }, "차대번호"],
+      [{ photoPrefix: `photos/2026-10-06/${FULL_VIN.toLowerCase()}/` }, "차대번호"],
+      [{ photoPrefix: "photos/2026-10-06/x_1/" }, "K Car · 오토벨 회차 폴더만"],
+      [{ photoPrefix: "photos/2026-10-06/삼성_7/" }, "K Car · 오토벨 회차 폴더만"],
+      [{ photoPrefix: "photos/2026-10-06/KOLON_1396/" }, "KOLON"],
+      [{ photoPrefix: "photos/2026-10-06/코오롱_1395/" }, "KOLON"],
+      [{ photoPrefix: "photos/2026-10-06/오토허브_1/" }, "KOLON"],
+      [{ stockIds: [] }, "하나 이상"],
+      [{ stockIds: Array.from({ length: 51 }, (_, i) => `PA${String(i).padStart(6, "0")}`) }, "50개까지"],
+      [{ stockIds: ["PA00000I"] }, "VIS 8자리"],
+      [{ stockIds: [FULL_VIN] }, "VIS 8자리"],
+      [{ stockIds: ["PA000001", "PA000001"] }, "두 번"],
+    ];
+    for (const [raw, why] of refused) {
+      const c = checkRef(raw);
+      expect(c.ok, JSON.stringify(raw)).toBe(false);
+      if (!c.ok) expect(c.error, JSON.stringify(raw)).toContain(why);
+    }
+  });
+
+  it("takes a folder as the owner typed it (bucket name, gs://, no final /) and knows K Car · 오토벨 rounds as the collector does", () => {
+    // answer ③ verbatim: g9-g9auto-data/photos/2026-10-06/글로비스_1135
+    expect(photoPrefixInput("g9-g9auto-data/photos/2026-10-06/글로비스_1135")).toBe(GLOVIS);
+    expect(photoPrefixInput(" gs://g9-g9auto-data/photos/2026-10-06/글로비스_1135/ ")).toBe(GLOVIS);
+    expect(photoPrefixInput("photos/2026-10-07/케이카_1004")).toBe(KCAR);
+    expect(photoPrefixInput(GLOVIS)).toBe(GLOVIS);
+    expect(photoPrefixInput("  ")).toBe("");
+    expect(checkRef({ photoPrefix: photoPrefixInput("g9-g9auto-data/photos/2026-10-06/글로비스_1135") })).toEqual({ ok: true, ref: { photoPrefix: GLOVIS } });
+    // another bucket is not dropped - refused by its shape
+    expect(checkRef({ photoPrefix: photoPrefixInput("gs://other-bucket/photos/2026-10-06/글로비스_1135") }).ok).toBe(false);
+    const houses: Array<[string, string | null]> = [
+      ["글로비스_1135", "glovis"],
+      ["오토벨_12", "glovis"],
+      ["현대글로비스_7", "glovis"],
+      ["K Car_1004", "kcar"],
+      ["케이카_1004", "kcar"],
+      ["KCar Auction_9", "kcar"],
+      ["KOLON_1396", "kolon"],
+      ["코오롱_1", "kolon"],
+      ["글로비스 오토허브_1", "kolon"],
+      ["x_1", null],
+      ["삼성_7", null],
+    ];
+    for (const [round, house] of houses) expect(houseOfRound(round), round).toBe(house);
+  });
+
+  it("builds draft.request and draft.released: the envelope and the payload on one level, nothing else", () => {
+    const id = newRequestId();
+    expect(id).toMatch(/^[0-9a-f]{32}$/);
+    const at = new Date("2026-10-12T05:00:00Z");
+    expect(JSON.parse(draftRequestBody(id, "manual", { photoPrefix: GLOVIS }, at).toString("utf8"))).toEqual({
+      kind: "g9-studio/1",
+      type: "draft.request",
+      requestId: id,
+      siteId: "g9-promo",
+      from: "crm",
+      at: "2026-10-12T05:00:00.000Z",
+      reason: "manual",
+      ref: { photoPrefix: GLOVIS },
+    });
+    expect(JSON.parse(draftReleasedBody(id, { draftId: "d1", versionName: "sites/s/versions/v1", liveUrl: "https://g9.example", releaseName: "sites/s/channels/live/releases/r1" }, at).toString("utf8"))).toEqual({
+      kind: "g9-studio/1",
+      type: "draft.released",
+      requestId: id,
+      siteId: "g9-promo",
+      from: "crm",
+      at: "2026-10-12T05:00:00.000Z",
+      draftId: "d1",
+      versionName: "sites/s/versions/v1",
+      liveUrl: "https://g9.example",
+      releaseName: "sites/s/channels/live/releases/r1",
+    });
+    expect(() => draftRequestBody("ABC", "manual", { photoPrefix: GLOVIS }, at)).toThrow(RangeError);
+    expect(() => draftRequestBody(id, "whim" as "manual", { photoPrefix: GLOVIS }, at)).toThrow(RangeError);
+    expect(() => draftRequestBody(id, "manual", { photoPrefix: "photos/2026-10-06/KOLON_1/" }, at)).toThrow(/KOLON/);
+    // who publishes what: the routing keys of the CRM's topic permission and of crm.studio's bindings
+    expect(STUDIO_TYPES.filter((t) => FROM_OF[t] === "crm")).toEqual(["draft.request", "draft.released"]);
+    expect(STUDIO_BINDINGS.filter(([, q]) => q === "crm.studio").map(([k]) => k)).toEqual([...CRM_CONSUMES]);
+  });
+
+  it("checks what arrives in crm.studio: envelope, properties and each type's payload; unknown fields ignored", () => {
+    const id = newRequestId();
+    const ok = (type: string, payload: Record<string, unknown>, props: Record<string, unknown> = {}) => parseCrmInbound(msg(type, event(type, id, payload), { correlationId: id, appId: "studio", ...props }));
+    expect(ok("draft.started", { stage: "started", extra: 1 })).toMatchObject({ ok: true, type: "draft.started", env: { requestId: id, from: "studio" } });
+    expect(ok("data.received", { ok: true, vehicles: 2, photos: 9, missing: 1 })).toMatchObject({ ok: true, received: { ok: true, vehicles: 2, photos: 9, missing: 1 } });
+    expect(ok("draft.ready", READY())).toMatchObject({ ok: true, ready: READY() });
+    expect(ok("draft.failed", { stage: "data", code: "timeout" })).toMatchObject({ ok: true, failed: { stage: "data", code: "timeout" } });
+    // a code that is not a short token is kept as "other" (no free text in the row), and so is a token with a VIN
+    expect(ok("draft.failed", { stage: "build", code: "could not read folder x" })).toMatchObject({ ok: true, failed: { code: "other" } });
+    expect(ok("draft.failed", { stage: "photos", code: `photo-missing:${FULL_VIN}` })).toMatchObject({ ok: true, failed: { code: "other" } });
+    expect(ok("draft.failed", { stage: "photos", code: `photo-missing:${FULL_VIN.toLowerCase()}` })).toMatchObject({ ok: true, failed: { code: "other" } });
+    expect(ok("draft.failed", { stage: "photos", code: "photo-missing:3" })).toMatchObject({ ok: true, failed: { code: "photo-missing:3" } });
+    // the payload may also come in a "payload" object
+    expect(parseCrmInbound(msg("draft.started", { ...event("draft.started", id), payload: { stage: "started" } }))).toMatchObject({ ok: true });
+    const why = (type: string, body: unknown, props: Record<string, unknown> = {}) => {
+      const r = parseCrmInbound(msg(type, body, props));
+      return r.ok ? "ok" : r.why;
+    };
+    const base = event("draft.ready", id, READY());
+    expect(why("draft.ready", "{not json")).toBe("json");
+    expect(why("draft.ready", "[1]")).toBe("json");
+    expect(why("draft.ready", base, { contentType: "text/plain" })).toBe("content-type");
+    expect(why("draft.ready", { ...base, kind: "g9-studio/2" })).toBe("kind");
+    expect(why("data.request", event("data.request", id, { ref: { photoPrefix: GLOVIS } }))).toBe("type");
+    expect(why("draft.started", base)).toBe("routing-key");
+    expect(why("draft.ready", base, { type: "draft.failed" })).toBe("routing-key");
+    expect(why("draft.ready", { ...base, requestId: id.toUpperCase() })).toBe("request-id");
+    expect(why("draft.ready", base, { correlationId: newRequestId() })).toBe("correlation-id");
+    expect(why("draft.ready", { ...base, siteId: "other" })).toBe("site");
+    expect(why("draft.ready", { ...base, from: "crm" })).toBe("from");
+    expect(why("draft.ready", base, { appId: "aaa" })).toBe("from");
+    expect(why("draft.ready", { ...base, at: "2026-10-12T14:00:00+09:00" })).toBe("at");
+    expect(why("draft.ready", { ...base, previewUrl: "http://g9-web-test.web.app" })).toBe("preview-url");
+    expect(why("draft.ready", { ...base, draftId: "a/b" })).toBe("draft-id");
+    expect(why("draft.ready", { ...base, versionName: "has space" })).toBe("version-name");
+    expect(why("draft.ready", { ...base, versionName: "sites/g9-web-test/versions/v1/x" })).toBe("version-name");
+    expect(why("draft.ready", { ...base, versionName: "projects/p/sites/g9-web-test/versions/v1" })).toBe("version-name");
+    // the preview the approver opens must be a preview channel of the version's own site
+    for (const url of [
+      "https://evil.example/approve",
+      "https://g9-web-test.web.app", // the live site, not a channel
+      "https://other-site--c-d1.web.app",
+      "https://g9-web-test--c-d1.web.app.evil.example",
+      `${READY().previewUrl}/?next=x`,
+      `${READY().previewUrl}/#x`,
+      "https://g9-web-test--c-d1.web.app:8443",
+      "https://user:pw@g9-web-test--c-d1.web.app",
+    ]) {
+      expect(why("draft.ready", { ...base, previewUrl: url }), url).toBe("preview-url");
+    }
+    expect(ok("draft.ready", { ...READY(), previewUrl: "https://g9-web-test--c-d1-x1y2.firebaseapp.com/" })).toMatchObject({ ok: true });
+    expect(why("draft.ready", { ...base, configVersion: -1 })).toBe("config-version");
+    expect(why("draft.ready", { ...base, photosDropped: { plateMasking: 1 } })).toBe("photos-dropped");
+    expect(why("data.received", event("data.received", id, { ok: "yes", vehicles: 1, photos: 1, missing: 0 }))).toBe("received");
+    expect(why("draft.failed", event("draft.failed", id, { stage: "elsewhere", code: "x" }))).toBe("stage");
+    expect(why("draft.started", event("draft.started", id, { stage: "begun" }))).toBe("started");
+    expect(why("draft.ready", { ...base, pad: "x".repeat(262_144) })).toBe("too-large");
+  });
+
+  it("draft.released passes STUDIO's own check of it; a body STUDIO would dead-letter is never built", () => {
+    // Catalogue-STUDIO web/studio/src/contract.ts parseInbound, case "draft.released" (copied rules)
+    const plain = (v: unknown, max: number) => typeof v === "string" && v.length > 0 && v.length <= max && !/[\s\p{Cc}]/u.test(v);
+    const https = (u: unknown) => {
+      if (typeof u !== "string" || !u || u.length > 2000 || /[\s\p{Cc}]/u.test(u)) return false;
+      try {
+        const x = new URL(u);
+        return x.protocol === "https:" && !x.username && !x.password && !!x.hostname;
+      } catch {
+        return false;
+      }
+    };
+    const studioAccepts = (b: Record<string, unknown>) => typeof b.draftId === "string" && /^[A-Za-z0-9_-]{1,60}$/.test(b.draftId) && plain(b.versionName, 200) && https(b.liveUrl) && plain(b.releaseName, 200);
+    const id = newRequestId();
+    const at = new Date("2026-10-12T05:00:00Z");
+    const good = { draftId: "d1", versionName: READY("d1").versionName, liveUrl: "https://g9-web-test.web.app", releaseName: "sites/g9-web-test/channels/live/releases/r-d1" };
+    expect(studioAccepts(JSON.parse(draftReleasedBody(id, good, at).toString("utf8")) as Record<string, unknown>)).toBe(true);
+    for (const bad of [{ releaseName: "release with space" }, { releaseName: "r".repeat(201) }, { liveUrl: "http://g9-web-test.web.app" }, { versionName: "v".repeat(201) }, { versionName: "a\nb" }, { draftId: "a/b" }]) {
+      expect(studioAccepts({ ...good, ...bad }), JSON.stringify(bad)).toBe(false);
+      expect(() => draftReleasedBody(id, { ...good, ...bad }, at), JSON.stringify(bad)).toThrow(RangeError);
+    }
+  });
+});
+
+// ------------------------------------------------------------------ settings
+
+describe("studio settings", () => {
+  const ca = Buffer.from("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n");
+  const read = () => ca;
+  it("reads CRM_STUDIO_AMQP_URL, else derives /studio from CRM_AMQP_URL; vhost and scheme checked; no password in errors", () => {
+    const pw = "SYNTHETICstudioSECRET0123";
+    const own = studioAmqpSettingsFromEnv({ CRM_STUDIO_AMQP_URL: `amqps://crm:${pw}@g9-mq.test.internal:5671/%2Fstudio`, CRM_AMQP_CA: "/x" }, read)!;
+    expect(own).toMatchObject({ hostname: "g9-mq.test.internal", vhost: "/studio", username: "crm", port: 5671 });
+    const derived = studioAmqpSettingsFromEnv({ CRM_AMQP_URL: `amqps://crm:${pw}@g9-mq.test.internal:5671/%2Fvector`, CRM_AMQP_CA: "/x" }, read)!;
+    expect(derived).toMatchObject({ vhost: "/studio", username: "crm", password: pw });
+    expect(studioAmqpSettingsFromEnv({}, read)).toBeNull();
+    const bad = (env: Record<string, string>) => {
+      try {
+        studioAmqpSettingsFromEnv(env, read);
+        return "";
+      } catch (err) {
+        expect(err).toBeInstanceOf(MqConfigError);
+        expect((err as Error).message).not.toContain(pw);
+        return (err as Error).message;
+      }
+    };
+    expect(bad({ CRM_STUDIO_AMQP_URL: `amqps://crm:${pw}@h:5671/%2Fvector`, CRM_AMQP_CA: "/x" })).toContain("vhost 는 /studio");
+    expect(bad({ CRM_STUDIO_AMQP_URL: `amqp://crm:${pw}@h:5671/%2Fstudio`, CRM_AMQP_CA: "/x" })).toContain("CRM_STUDIO_AMQP_URL 은 amqps://");
+    expect(bad({ CRM_STUDIO_AMQP_URL: `amqps://crm:${pw}@h:5671/%2Fstudio` })).toContain("CRM_AMQP_CA");
+  });
+
+  it("CRM_STUDIO_ENABLED=0 switches the CRM's sending on /studio off; unset or anything else is on", () => {
+    for (const v of ["0", "false", "OFF", " no "]) expect(studioSendingEnabled({ CRM_STUDIO_ENABLED: v }), v).toBe(false);
+    for (const v of [undefined, "", "1", "true", "yes"]) expect(studioSendingEnabled({ CRM_STUDIO_ENABLED: v }), String(v)).toBe(true);
+  });
+
+  it("the approval call needs the functions address and a 32+ character secret (trimmed); off without them", () => {
+    expect(approveConfigFromEnv({})).toBeNull();
+    expect(approveConfigFromEnv({ CRM_WEB_FUNCTIONS_URL: "https://asia-northeast3-p.cloudfunctions.net" })).toBeNull();
+    const cfg = approveConfigFromEnv({ CRM_WEB_FUNCTIONS_URL: "https://asia-northeast3-p.cloudfunctions.net/", CRM_WEBHOOK_SECRET: `${SECRET}  ` })!;
+    expect(cfg.baseUrl).toBe("https://asia-northeast3-p.cloudfunctions.net");
+    expect(cfg.secret.reveal()).toBe(SECRET);
+    expect(String(cfg.secret)).toBe("[secret]");
+    expect(() => approveConfigFromEnv({ CRM_WEB_FUNCTIONS_URL: "http://203.0.113.1", CRM_WEBHOOK_SECRET: SECRET })).toThrow(ConfigError);
+    expect(() => approveConfigFromEnv({ CRM_WEB_FUNCTIONS_URL: "https://x.example", CRM_WEBHOOK_SECRET: "short" })).toThrow(/shorter than 32/);
+  });
+});
+
+// ------------------------------------------------------------------ MQ + DB + web
+
+let db: Db;
+let web: WebMock;
+beforeAll(async () => {
+  db = await openTestDb();
+});
+beforeEach(async () => {
+  await resetTestDb(db);
+  web = await startWebMock({ secret: SECRET });
+});
+afterEach(async () => web.close());
+afterAll(async () => db?.close());
+
+function setup(o: { now?: () => Date; approver?: boolean } = {}) {
+  const broker = new FakeBroker({ topology: "studio" });
+  const logs: string[] = [];
+  let flow: WebDraftFlow;
+  const consumer = new StudioMqClient({ connector: broker.connector, target: "amqps://g9-mq.test:5671/studio (crm)", onEvent: (e) => flow.handle(e).then(() => {}), connectWaitMs: 100, reconnectDelaysMs: [5, 10], log: (l) => logs.push(l) });
+  const approver = o.approver === false ? null : new ApproveClient({ baseUrl: web.base, secret: new Secret(SECRET), timeoutMs: 2_000 });
+  flow = new WebDraftFlow(db, { publisher: consumer, approver, now: o.now, log: (l) => logs.push(l) });
+  return { broker, consumer, flow, logs };
+}
+
+const statusOf = async (id: string) => (await new WebDraftRepository(db).get(id))?.status;
+
+/** STUDIO's side of the chain for one request, on the fake broker. */
+function studioSays(broker: FakeBroker, type: string, id: string, payload: Record<string, unknown>, over: Record<string, unknown> = {}) {
+  return broker.publishAs("studio.flow", type, event(type, id, payload, over), { correlationId: id, appId: FROM_OF[type as keyof typeof FROM_OF] });
+}
+
+describe("the /studio client and the draft rows", () => {
+  it("publishes draft.request as the contract says (confirm · mandatory · persistent · ids · app crm) and records it", async () => {
+    const { broker, consumer, flow } = setup();
+    await consumer.connect();
+    const r = await flow.request({ reason: "manual", ref: { photoPrefix: GLOVIS }, requestedBy: "kim" });
+    expect(r.sent).toBe(true);
+    expect(r.row).toMatchObject({ status: "requested", reason: "manual", ref: { photoPrefix: GLOVIS }, requested_by: "kim", site_id: "g9-promo" });
+    expect(r.row.request_sent_at).not.toBeNull();
+    const p = broker.published.find((x) => x.routingKey === "draft.request")!;
+    expect(p.exchange).toBe("studio.flow");
+    expect(p.options).toMatchObject({ persistent: true, mandatory: true, contentType: "application/json", correlationId: r.row.request_id, type: "draft.request", appId: "crm" });
+    expect(p.options.messageId).toMatch(/^[0-9a-f]{32}$/);
+    expect(p.options.messageId).not.toBe(r.row.request_id);
+    expect(typeof p.options.timestamp).toBe("number");
+    expect(p.body).toMatchObject({ kind: "g9-studio/1", type: "draft.request", requestId: r.row.request_id, from: "crm", ref: { photoPrefix: GLOVIS } });
+    // it reached STUDIO's queue, not the collector's or the CRM's
+    expect(broker.waiting("studio.in")).toHaveLength(1);
+    expect(broker.waiting("aaa.studio")).toHaveLength(0);
+    // bad input never reaches the broker
+    await expect(flow.request({ reason: "manual", ref: { photoPrefix: "photos/2026-10-06/KOLON_1396/" }, requestedBy: "kim" })).rejects.toThrow(/KOLON/);
+    await expect(flow.request({ reason: "later", ref: { stockIds: VIS }, requestedBy: "kim" })).rejects.toThrow(/사유/);
+    await expect(flow.request({ reason: "stock", ref: { stockIds: VIS }, requestedBy: " " })).rejects.toThrow(/요청자/);
+    expect(broker.published.filter((x) => x.routingKey === "draft.request")).toHaveLength(1);
+    await consumer.close();
+  });
+
+  it("moves a row with STUDIO's events, once: duplicates and late deliveries change nothing, unknown ids are acked", async () => {
+    const { broker, consumer, flow, logs } = setup();
+    await consumer.connect();
+    const { row } = await flow.request({ reason: "stock", ref: { stockIds: VIS }, requestedBy: "kim" });
+    const id = row.request_id;
+    studioSays(broker, "draft.started", id, { stage: "started" });
+    await until(async () => (await statusOf(id)) === "started");
+    // data.received goes to the collector and to the CRM (two bindings)
+    studioSays(broker, "data.received", id, { ok: true, vehicles: 3, photos: 12, missing: 1 });
+    await until(async () => (await statusOf(id)) === "data_received");
+    expect(broker.waiting("aaa.studio")).toHaveLength(1);
+    studioSays(broker, "draft.ready", id, READY("d7"));
+    await until(async () => (await statusOf(id)) === "ready");
+    // the same event again (a redelivery), and a late draft.started
+    studioSays(broker, "draft.ready", id, READY("d7"));
+    studioSays(broker, "draft.started", id, { stage: "started" });
+    // and a draft.failed after ready: ready stays
+    studioSays(broker, "draft.failed", id, { stage: "deploy", code: "late" });
+    // an event for a request the CRM never made
+    studioSays(broker, "draft.started", newRequestId(), { stage: "started" });
+    await until(() => consumer.status().received === 7);
+    await until(() => logs.filter((l) => l.startsWith("studio draft.") || l.startsWith("studio data.")).length >= 7);
+    const r = (await new WebDraftRepository(db).get(id))!;
+    expect(r).toMatchObject({ status: "ready", draft_id: "d7", preview_url: READY("d7").previewUrl, version_name: READY("d7").versionName, config_version: 3, expire_time: "2099-01-01T00:00:00.000Z", failure_stage: null });
+    expect(r.counts).toEqual({ received: { ok: true, vehicles: 3, photos: 12, missing: 1 }, vehicles: 2, photos: 9, photosDropped: { plateMasking: 1, missing: 0 } });
+    expect(r.events.map((e) => e.type)).toEqual(["draft.request", "draft.started", "data.received", "draft.ready"]);
+    expect(logs.filter((l) => / (duplicate|stale|unknown)$/.test(l)).map((l) => l.split(" ").at(-1))).toEqual(["duplicate", "stale", "stale", "unknown"]);
+    // everything was acked: nothing dead-lettered, nothing waiting
+    expect(broker.deadLettered).toHaveLength(0);
+    expect(broker.waiting("crm.studio")).toHaveLength(0);
+    await consumer.close();
+  });
+
+  it("draft.failed keeps the stage and the code; invalid messages and handler errors are nacked to crm.studio.dlq", async () => {
+    const { broker, consumer, flow, logs } = setup();
+    await consumer.connect();
+    const { row } = await flow.request({ reason: "schedule", ref: { photoPrefix: KCAR }, requestedBy: "lee" });
+    studioSays(broker, "draft.failed", row.request_id, { stage: "data", code: "timeout" });
+    await until(async () => (await statusOf(row.request_id)) === "failed");
+    expect(await new WebDraftRepository(db).get(row.request_id)).toMatchObject({ failure_stage: "data", failure_code: "timeout" });
+    // not the contract: a wrong kind, a routing key that is not the type, a body that is not JSON
+    broker.publishAs("studio.flow", "draft.ready", { ...event("draft.ready", row.request_id, READY()), kind: "other" }, { correlationId: row.request_id });
+    broker.publishAs("studio.flow", "draft.started", event("draft.ready", row.request_id, READY()), { correlationId: row.request_id });
+    broker.publishAs("studio.flow", "draft.failed", Buffer.from("{oops"));
+    await until(() => broker.deadLettered.length === 3);
+    expect(broker.waiting("crm.studio.dlq")).toHaveLength(3);
+    expect(logs.filter((l) => l.startsWith("studio mq invalid")).map((l) => /why=(\S+)/.exec(l)![1])).toEqual(["kind", "routing-key", "json"]);
+    // a handler that keeps throwing is tried again in place, then dead-lettered
+    const failing = new StudioMqClient({ connector: broker.connector, onEvent: async () => Promise.reject(new TypeError("db down")), handlerRetryDelaysMs: [5, 5], log: (l) => logs.push(l) });
+    await consumer.close();
+    await failing.connect();
+    studioSays(broker, "draft.started", row.request_id, { stage: "started" });
+    await until(() => broker.deadLettered.length === 4);
+    expect(logs.filter((l) => l.startsWith("studio mq handler retry")).map((l) => /attempt=(\S+)/.exec(l)![1])).toEqual(["1/2", "2/2"]);
+    expect(failing.status().handler_errors).toBe(1);
+    expect(logs.at(-1)).toMatch(/^studio mq handler error type=draft.started request=[0-9a-f]{12} error=TypeError → crm.studio.dlq$/);
+    expect(logs.join("\n")).not.toContain(row.request_id); // 12 digits only
+    await failing.close();
+  });
+
+  it("a handler that fails for a moment (a database restart) is tried again in place: the event is applied, nothing dead-lettered", async () => {
+    const { broker, consumer, flow, logs } = setup();
+    await consumer.connect();
+    const { row } = await flow.request({ reason: "manual", ref: { photoPrefix: GLOVIS }, requestedBy: "kim" });
+    await consumer.close();
+    let fails = 2;
+    const flaky = new StudioMqClient({
+      connector: broker.connector,
+      onEvent: async (e) => {
+        if (fails-- > 0) throw new TypeError("db restarting");
+        await flow.handle(e);
+      },
+      handlerRetryDelaysMs: [5, 5, 5],
+      log: (l) => logs.push(l),
+    });
+    await flaky.connect();
+    studioSays(broker, "draft.started", row.request_id, { stage: "started" });
+    await until(async () => (await statusOf(row.request_id)) === "started");
+    await until(() => broker.waiting("crm.studio").length === 0 && flaky.status().received === 1);
+    expect(broker.deadLettered).toHaveLength(0);
+    expect(flaky.status().handler_errors).toBe(0);
+    expect(logs.filter((l) => l.startsWith("studio mq handler retry"))).toHaveLength(2);
+    // closing during a retry wait does not hang, and the unacked message goes back to its queue (not to the DLQ)
+    const slow = new StudioMqClient({ connector: broker.connector, onEvent: async () => Promise.reject(new TypeError("db down")), handlerRetryDelaysMs: [60_000], log: (l) => logs.push(l) });
+    await flaky.close();
+    await slow.connect();
+    studioSays(broker, "data.received", row.request_id, { ok: true, vehicles: 1, photos: 2, missing: 0 });
+    await until(() => logs.filter((l) => l.startsWith("studio mq handler retry")).length === 3);
+    const t0 = Date.now();
+    await slow.close();
+    expect(Date.now() - t0).toBeLessThan(2_000);
+    expect(broker.deadLettered).toHaveLength(0);
+    expect(broker.waiting("crm.studio")).toHaveLength(1);
+  });
+
+  it("a publish after an outage connects at once instead of waiting out the reconnect back-off", async () => {
+    const broker = new FakeBroker({ topology: "studio" });
+    broker.down = true;
+    const c = new StudioMqClient({ connector: broker.connector, connectWaitMs: 1_000, reconnectDelaysMs: [60_000], log: () => {} });
+    c.start();
+    await until(() => c.status().state === "disconnected");
+    broker.down = false;
+    const id = newRequestId();
+    const t0 = Date.now();
+    await c.publish("draft.request", id, draftRequestBody(id, "manual", { photoPrefix: GLOVIS }, new Date()));
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    expect(broker.waiting("studio.in")).toHaveLength(1);
+    await c.close();
+  });
+
+  it("a late data.received keeps its counts and its step; any STUDIO event marks draft.request as received", async () => {
+    const { broker, consumer, logs } = setup();
+    await consumer.connect();
+    const repo = new WebDraftRepository(db);
+    // a request whose broker confirm was lost: the row says "not sent" until STUDIO answers
+    const id = newRequestId();
+    await repo.create({ request_id: id, site_id: "g9-promo", reason: "manual", ref: { photoPrefix: GLOVIS }, requested_by: "kim", at: "2026-10-12T05:00:00.000Z" });
+    expect((await repo.get(id))!.request_sent_at).toBeNull();
+    studioSays(broker, "draft.started", id, { stage: "started" }, { at: "2026-10-12T05:00:10.000Z" });
+    await until(async () => (await statusOf(id)) === "started");
+    expect((await repo.get(id))!.request_sent_at).not.toBeNull();
+    // draft.ready handled before data.received (two consumers at once, or a redelivery)
+    studioSays(broker, "draft.ready", id, READY("d4"), { at: "2026-10-12T05:03:00.000Z" });
+    await until(async () => (await statusOf(id)) === "ready");
+    const ready = (await repo.get(id))!;
+    expect(ready.counts.received).toBeUndefined();
+    studioSays(broker, "data.received", id, { ok: false, vehicles: 3, photos: 12, missing: 2 }, { at: "2026-10-12T05:01:00.000Z" });
+    studioSays(broker, "data.received", id, { ok: false, vehicles: 3, photos: 12, missing: 2 }, { at: "2026-10-12T05:01:00.000Z" });
+    await until(() => logs.filter((l) => l.startsWith("studio data.received") && l.endsWith(" stale")).length === 2);
+    const r = (await repo.get(id))!;
+    expect(r.status).toBe("ready");
+    expect(r.counts).toEqual({ ...ready.counts, received: { ok: false, vehicles: 3, photos: 12, missing: 2 } });
+    expect(r.events.map((e) => e.type)).toEqual(["draft.request", "draft.started", "data.received", "draft.ready"]);
+    // a late event is not progress: the row's time (and an approval's 5-minute hold) stays
+    expect(r.updated_at).toBe(ready.updated_at);
+    await consumer.close();
+  });
+
+  it("publish errors: a routing key outside the topic permission, no queue bound, a broker nack, a missing exchange, a broker that is down", async () => {
+    const { broker, consumer, flow } = setup();
+    await consumer.connect();
+    const id = newRequestId();
+    // crm may publish draft.request / draft.released only (RabbitMQ closes the channel: 403)
+    const refused = await consumer.publish("data.ready", id, Buffer.from("{}")).catch((e) => e);
+    expect(refused).toBeInstanceOf(MqError);
+    expect(refused.code).toBe("ACCESS_REFUSED");
+    expect(refused.message).toContain("write access to topic 'data.ready'");
+    await until(() => consumer.status().state === "connected" && consumer.status().reconnects === 1);
+    // unroutable (the binding is gone): basic.return before the confirm -> NO_ROUTE
+    broker.bindings.set("studio.flow", STUDIO_BINDINGS.filter(([k]) => k !== "draft.released").map(([k, q]) => [k, q]));
+    expect((await consumer.publish("draft.released", id, Buffer.from("{}")).catch((e) => e)).code).toBe("NO_ROUTE");
+    broker.nackPublishes = true;
+    expect((await consumer.publish("draft.request", id, Buffer.from("{}")).catch((e) => e)).code).toBe("NACKED");
+    broker.nackPublishes = false;
+    // no studio.flow on the broker: the install is older than kit 0.5.2
+    const bare = new FakeBroker({ topology: "studio" });
+    bare.bindings.delete("studio.flow");
+    const old = new StudioMqClient({ connector: bare.connector, reconnect: false, log: () => {} });
+    const missing = await old.connect().catch((e) => e);
+    expect(missing.code).toBe("TOPOLOGY_MISSING");
+    expect(missing.message).toContain("bootstrap.sh 를 다시 실행");
+    await old.close();
+    // the broker is down: the request is recorded, not confirmed, and sent again by the service later
+    await consumer.close();
+    broker.down = true;
+    const offline = new StudioMqClient({ connector: broker.connector, connectWaitMs: 50, reconnectDelaysMs: [20], log: () => {} });
+    let clock = Date.parse("2026-10-12T05:00:00Z");
+    const later = new WebDraftFlow(db, { publisher: offline, approver: null, now: () => new Date(clock), log: () => {} });
+    const r = await later.request({ reason: "price", ref: { stockIds: [VIS[0]!] }, requestedBy: "kim" });
+    expect(r).toMatchObject({ sent: false });
+    expect(r.error).toContain("연결되어 있지 않습니다");
+    expect(r.row.request_sent_at).toBeNull();
+    expect(await later.resendUnsent()).toEqual({ requests: 0, released: 0, errors: 0 }); // younger than a minute
+    broker.down = false;
+    clock += 61_000;
+    await until(() => offline.status().state === "connected", 2_000);
+    expect(await later.resendUnsent()).toEqual({ requests: 1, released: 0, errors: 0 });
+    expect((await new WebDraftRepository(db).get(r.row.request_id))!.request_sent_at).not.toBeNull();
+    expect(await later.resendUnsent()).toEqual({ requests: 0, released: 0, errors: 0 });
+    expect(broker.published.filter((x) => x.routingKey === "draft.request" && (x.body as { requestId: string }).requestId === r.row.request_id)).toHaveLength(1);
+    await offline.close();
+  });
+});
+
+// ------------------------------------------------------------------ approval
+
+/**
+ * A request taken through STUDIO's events to ready, with the web holding the same draft (registered with the request
+ * id). `at` is draft.ready's envelope time and `expireTime` its preview's expiry (defaults: now, READY's).
+ */
+async function readyDraft(s: ReturnType<typeof setup>, draftId = "d1", o: { at?: string; expireTime?: string } = {}): Promise<string> {
+  await s.consumer.connect();
+  const { row } = await s.flow.request({ reason: "manual", ref: { photoPrefix: GLOVIS }, requestedBy: "kim" });
+  const ready = { ...READY(draftId), ...(o.expireTime ? { expireTime: o.expireTime } : {}) };
+  studioSays(s.broker, "draft.started", row.request_id, { stage: "started" });
+  studioSays(s.broker, "draft.ready", row.request_id, ready, o.at ? { at: o.at } : {});
+  await until(async () => (await statusOf(row.request_id)) === "ready");
+  web.addDraft({ draftId, versionName: ready.versionName, configVersion: 3, expireTime: ready.expireTime, requestId: row.request_id });
+  return row.request_id;
+}
+/** Minutes after a fixed time: draft.ready envelope times and preview expiries in a known order. */
+const atMin = (min: number) => new Date(Date.parse("2026-10-12T05:00:00.000Z") + min * 60_000).toISOString();
+const expireMin = (min: number) => new Date(Date.parse("2099-01-01T00:00:00.000Z") + min * 60_000).toISOString();
+
+const everything = async (): Promise<string> => JSON.stringify((await db.query("SELECT row_to_json(t) AS r FROM crm_web_drafts t")).rows) + JSON.stringify((await db.query("SELECT row_to_json(t) AS r FROM crm_admin_log t")).rows);
+
+describe("approval through crmApproveDraft", () => {
+  it("reproduces the web's crmApproveDraft signature test vector (key order of the body included)", async () => {
+    let seen: { url: string; headers: Record<string, string>; body: string } | null = null;
+    const fetchStub = (async (url: string, init: RequestInit) => {
+      seen = { url, headers: init.headers as Record<string, string>, body: String(init.body) };
+      return new Response(JSON.stringify({ ok: false, error: "not-review" }), { status: 409 });
+    }) as unknown as typeof fetch;
+    const client = new ApproveClient({ baseUrl: "https://fn.example", secret: new Secret("test-crm-secret"), fetch: fetchStub, now: () => 1_700_000_000 });
+    const r = await client.approve({ siteId: "g9-promo", draftId: "d1", versionName: "sites/g9-web-test/versions/v1", configVersion: 3, approverEmail: "Approver@G9.test", approvalKey: "test-approval-key", requestId: "0123456789abcdef0123456789abcdef" });
+    expect(r).toEqual({ kind: "refused", status: 409, error: "not-review", lockedUntil: null });
+    expect(seen!.url).toBe("https://fn.example/crmApproveDraft");
+    expect(seen!.body).toBe('{"siteId":"g9-promo","draftId":"d1","versionName":"sites/g9-web-test/versions/v1","configVersion":3,"approverEmail":"approver@g9.test","approvalKey":"test-approval-key","requestId":"0123456789abcdef0123456789abcdef"}');
+    expect(seen!.headers["x-g9-signature"]).toBe("t=1700000000,v1=05aff985d050b68363fbbcbad06686776013eed6b183b97cbf07afcd77dd39c4");
+    expect(signWebRequest("test-crm-secret", "POST", "crmApproveDraft", seen!.body, 1_700_000_000)).toBe(seen!.headers["x-g9-signature"]);
+  });
+
+  it("a 200 whose releaseName STUDIO could not take (white space, over 200 characters) is a bad answer, not a release", async () => {
+    const answer = (body: Record<string, unknown>) =>
+      new ApproveClient({ baseUrl: "https://fn.example", secret: new Secret("test-crm-secret"), fetch: (async () => new Response(JSON.stringify(body), { status: 200 })) as unknown as typeof fetch });
+    const req = { siteId: "g9-promo", draftId: "d1", versionName: READY("d1").versionName, configVersion: 3, approverEmail: APPROVER, approvalKey: KEY, requestId: newRequestId() };
+    const live = "https://g9-web-test.web.app";
+    expect(await answer({ ok: true, liveUrl: live, releaseName: "sites/g9-web-test/channels/live/releases/r1" }).approve(req)).toMatchObject({ kind: "released" });
+    for (const releaseName of ["release with space", "r".repeat(201), ""]) {
+      expect(await answer({ ok: true, liveUrl: live, releaseName }).approve(req), releaseName).toEqual({ kind: "error", status: 200, error: "bad-answer" });
+    }
+  });
+
+  it("approves once: the web releases, the row is released and draft.released goes to STUDIO; the key is kept nowhere", async () => {
+    const s = setup();
+    const id = await readyDraft(s);
+    web.addApprover(APPROVER, KEY);
+    const out = await s.flow.approve(id, { approverEmail: ` ${APPROVER.toUpperCase()} `, approvalKey: KEY });
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out).toMatchObject({ releasedSent: true, result: { kind: "released", liveUrl: "https://g9-web-test.web.app", posts: [{ channel: "facebook", status: "queued" }, { channel: "whatsapp", status: "handoff" }] } });
+    expect(out.row).toMatchObject({ status: "released", approved_by: APPROVER, live_url: "https://g9-web-test.web.app", release_name: "sites/g9-web-test/channels/live/releases/r-d1", approve_error: null });
+    expect(out.row.released_sent_at).not.toBeNull();
+    expect(out.row.events.map((e) => e.type)).toEqual(["draft.request", "draft.started", "draft.ready", "crmApproveDraft"]);
+    // the web saw one signed call with the reviewed version, the right key and the request id
+    expect(web.approvals).toEqual([{ status: 200, signature: "ok", fields: { siteId: "g9-promo", draftId: "d1", versionName: READY("d1").versionName, configVersion: 3, approverEmail: APPROVER, requestId: id }, keyMatched: true, error: null }]);
+    expect(web.drafts.get("d1")!.status).toBe("released");
+    // "MQ VM 전송": draft.released to studio.in
+    const rel = s.broker.published.find((p) => p.routingKey === "draft.released")!;
+    expect(rel.options).toMatchObject({ correlationId: id, type: "draft.released", appId: "crm", mandatory: true, persistent: true });
+    expect(rel.body).toMatchObject({ type: "draft.released", requestId: id, from: "crm", draftId: "d1", versionName: READY("d1").versionName, liveUrl: "https://g9-web-test.web.app", releaseName: "sites/g9-web-test/channels/live/releases/r-d1" });
+    expect(s.broker.waiting("studio.in").map((b) => (b as { type: string }).type)).toEqual(["draft.request", "draft.released"]);
+    // a second approval of the same draft is refused before the web is called
+    expect(await s.flow.approve(id, { approverEmail: APPROVER, approvalKey: KEY })).toMatchObject({ ok: false, refusal: "not-ready" });
+    expect(web.approvals).toHaveLength(1);
+    // the key: not in the database, the logs, the messages on the broker
+    expect(await everything()).not.toContain(KEY);
+    expect(s.logs.join("\n")).not.toContain(KEY);
+    expect(JSON.stringify(s.broker.published)).not.toContain(KEY);
+    expect(JSON.stringify(s.broker.published)).not.toContain(APPROVER);
+    await s.consumer.close();
+  });
+
+  it("a lost answer: the web released, the row is approve_failed (http-0); the same approver again gets the release (already) and draft.released goes out once", async () => {
+    const s = setup();
+    const id = await readyDraft(s);
+    web.addApprover(APPROVER, KEY);
+    web.addApprover("other-approver@g9.test", KEY);
+    web.dropAnswerNext = true;
+    const lost = await s.flow.approve(id, { approverEmail: APPROVER, approvalKey: KEY });
+    expect(lost).toMatchObject({ ok: false, refusal: "web", result: { kind: "error", status: 0 }, row: { status: "approve_failed", approve_error: "http-0" } });
+    if (!lost.ok && lost.refusal === "web") expect(approveResultText(lost.result)).toContain("두 번 배포하지 않습니다");
+    expect(web.drafts.get("d1")!.status).toBe("released");
+    // no answer, so nothing may claim it was released, and an unanswered row is never superseded
+    expect(s.broker.published.some((p) => p.routingKey === "draft.released")).toBe(false);
+    // another approver learns nothing about it (the web answers not-review); a wrong key is refused, as always
+    expect(await s.flow.approve(id, { approverEmail: "other-approver@g9.test", approvalKey: KEY })).toMatchObject({ ok: false, result: { kind: "refused", error: "not-review" } });
+    expect(await s.flow.approve(id, { approverEmail: APPROVER, approvalKey: "wrong-key-guess-7" })).toMatchObject({ ok: false, result: { kind: "refused", error: "bad-key" }, row: { status: "approve_failed" } });
+    // the approver who approved: released (already), draft.released on MQ, exactly once
+    const again = await s.flow.approve(id, { approverEmail: APPROVER, approvalKey: KEY });
+    expect(again).toMatchObject({ ok: true, releasedSent: true, result: { kind: "released", already: true, releaseName: "sites/g9-web-test/channels/live/releases/r-d1" }, row: { status: "released", approved_by: APPROVER, approve_error: null } });
+    expect(s.broker.published.filter((p) => p.routingKey === "draft.released")).toHaveLength(1);
+    expect(s.logs.some((l) => /studio approve released .* already=1/.test(l))).toBe(true);
+    expect(web.approvals.map((a) => [a.status, a.error])).toEqual([[0, null], [409, "not-review"], [403, "bad-key"], [200, null]]);
+    expect(await everything()).not.toContain(KEY);
+    await s.consumer.close();
+  });
+
+  it("403 / 409 refusals keep the web's code and read in Korean; a corrected key approves on the next try", async () => {
+    const s = setup();
+    const id = await readyDraft(s);
+    web.addApprover(APPROVER, KEY);
+    web.addApprover("viewer@g9.test", KEY, { roles: ["viewer"] });
+    let out = await s.flow.approve(id, { approverEmail: "viewer@g9.test", approvalKey: KEY });
+    expect(out).toMatchObject({ ok: false, refusal: "web", result: { kind: "refused", status: 403, error: "not-approver" } });
+    out = await s.flow.approve(id, { approverEmail: APPROVER, approvalKey: "wrong-key-guess-1" });
+    expect(out).toMatchObject({ ok: false, refusal: "web", result: { kind: "refused", status: 403, error: "bad-key" }, row: { status: "approve_failed", approve_error: "bad-key" } });
+    if (!out.ok && out.refusal === "web") expect(approveResultText(out.result)).toContain("승인키가 맞지 않거나");
+    expect(web.approvals.at(-1)).toMatchObject({ keyMatched: false });
+    out = await s.flow.approve(id, { approverEmail: APPROVER, approvalKey: KEY });
+    expect(out).toMatchObject({ ok: true, row: { status: "released" } });
+    expect(await everything()).not.toContain("wrong-key-guess-1");
+    expect(s.logs.join("\n")).not.toMatch(/wrong-key-guess|synthetic-approval-key/);
+    await s.consumer.close();
+  });
+
+  it("409 stale · expired · version-mismatch · not-review, five wrong keys lock it, a wrong secret is 401, no answer is said so", async () => {
+    const s = setup();
+    web.addApprover(APPROVER, KEY);
+    const texts: string[] = [];
+    const tryOnce = async (prep: (d: NonNullable<ReturnType<typeof web.drafts.get>>) => void, key = KEY) => {
+      const id = await readyDraft(s, `d${texts.length + 10}`);
+      prep(web.drafts.get(`d${texts.length + 10}`)!);
+      const out = await s.flow.approve(id, { approverEmail: APPROVER, approvalKey: key });
+      if (out.ok || out.refusal !== "web") throw new Error("expected a web refusal");
+      texts.push(approveResultText(out.result));
+      return out;
+    };
+    expect((await tryOnce((d) => (d.stale = true))).result).toMatchObject({ status: 409, error: "stale" });
+    expect((await tryOnce((d) => (d.expireTime = "2020-01-01T00:00:00.000Z"))).result).toMatchObject({ status: 409, error: "expired" });
+    expect((await tryOnce((d) => (d.configVersion = 4))).result).toMatchObject({ status: 409, error: "version-mismatch" });
+    expect((await tryOnce((d) => (d.status = "rejected"))).result).toMatchObject({ status: 409, error: "not-review" });
+    expect(texts).toEqual([
+      expect.stringContaining("새 시안을 요청하세요 (409 stale)"),
+      expect.stringContaining("미리보기 기간이 지난 시안입니다"),
+      expect.stringContaining("409 version-mismatch"),
+      expect.stringContaining("검토 대기 중인 시안이 아닙니다"),
+    ]);
+    // five wrong keys in a row: the fifth answer says until when, then "locked"
+    const id = await readyDraft(s, "d50");
+    let last: Awaited<ReturnType<typeof s.flow.approve>> | null = null;
+    for (let i = 1; i <= 5; i++) last = await s.flow.approve(id, { approverEmail: APPROVER, approvalKey: `wrong-${i}-xxxxxxxx` });
+    expect(last).toMatchObject({ ok: false, result: { kind: "refused", error: "bad-key" } });
+    if (last && !last.ok && last.refusal === "web" && last.result.kind === "refused") expect(last.result.lockedUntil).toMatch(/Z$/);
+    const locked = await s.flow.approve(id, { approverEmail: APPROVER, approvalKey: KEY });
+    expect(locked).toMatchObject({ ok: false, result: { kind: "refused", status: 403, error: "locked" } });
+    if (!locked.ok && locked.refusal === "web") expect(approveResultText(locked.result)).toMatch(/승인키가 잠겼습니다 — .* \(한국 시각\) 뒤에 다시/);
+    // the CRM's secret differs from the web's: 401
+    const other = new WebDraftFlow(db, { publisher: s.consumer, approver: new ApproveClient({ baseUrl: web.base, secret: new Secret("x".repeat(40)) }), log: () => {} });
+    const id2 = await readyDraft(s, "d60");
+    const unsigned = await other.approve(id2, { approverEmail: APPROVER, approvalKey: KEY });
+    expect(unsigned).toMatchObject({ ok: false, refusal: "web", result: { kind: "error", status: 401 }, row: { approve_error: "http-401-mismatch" } });
+    if (!unsigned.ok && unsigned.refusal === "web") expect(approveResultText(unsigned.result)).toContain("CRM_WEBHOOK_SECRET 이 웹과 다릅니다");
+    // the web does not answer at all
+    web.failNext = [0];
+    const silent = await s.flow.approve(id2, { approverEmail: APPROVER, approvalKey: KEY });
+    expect(silent).toMatchObject({ ok: false, refusal: "web", result: { kind: "error", status: 0 } });
+    if (!silent.ok && silent.refusal === "web") expect(approveResultText(silent.result)).toContain("답이 없습니다");
+    // input checked before anything leaves the VM
+    const calls = web.approvals.length;
+    expect(await s.flow.approve(id2, { approverEmail: "not-an-email", approvalKey: KEY })).toMatchObject({ ok: false, refusal: "input" });
+    expect(await s.flow.approve(id2, { approverEmail: APPROVER, approvalKey: "" })).toMatchObject({ ok: false, refusal: "input" });
+    expect(await s.flow.approve(id2, { approverEmail: APPROVER, approvalKey: "k".repeat(201) })).toMatchObject({ ok: false, refusal: "input" });
+    expect(web.approvals).toHaveLength(calls);
+    expect(await everything()).not.toContain(KEY);
+    await s.consumer.close();
+  });
+
+  it("409 superseded (a newer CRM draft of the site replaced it on the web) is final: superseded, said so, never sent again", async () => {
+    const s = setup();
+    const id = await readyDraft(s, "d20");
+    web.addApprover(APPROVER, KEY);
+    // the web's registerDraft superseded it (and deleted its preview channel) without any MQ message
+    web.drafts.get("d20")!.status = "superseded";
+    const out = await s.flow.approve(id, { approverEmail: APPROVER, approvalKey: KEY });
+    expect(out).toMatchObject({ ok: false, refusal: "web", result: { kind: "refused", status: 409, error: "superseded" }, row: { status: "superseded", approve_error: "superseded" } });
+    if (!out.ok && out.refusal === "web") expect(approveResultText(out.result)).toBe("이 시안은 같은 사이트의 더 새 CRM 요청 시안으로 대체되었습니다(웹이 미리보기도 지움) — 목록에서 최신 시안을 승인하세요 (409 superseded)");
+    expect(s.logs).toContain(`studio approve refused request=${id.slice(0, 12)} code=superseded`);
+    // final: a retry is refused before anything leaves the VM
+    const calls = web.approvals.length;
+    expect(await s.flow.approve(id, { approverEmail: APPROVER, approvalKey: KEY })).toMatchObject({ ok: false, refusal: "not-ready", row: { status: "superseded" } });
+    expect(web.approvals).toHaveLength(calls);
+    expect(await everything()).not.toContain(KEY);
+    await s.consumer.close();
+  });
+
+  it("a newer draft.ready of the site supersedes the rows the web replaced; approving, uncertain, other-site and late older rows are left alone", async () => {
+    const s = setup();
+    const repo = new WebDraftRepository(db);
+    web.addApprover(APPROVER, KEY);
+    const superseded = () => s.logs.filter((l) => l.startsWith("studio superseded "));
+    const line = (old: string, by: string) => `studio superseded request=${old.slice(0, 12)} by=${by.slice(0, 12)}`;
+    // a ready row (never sent for approval) is replaced by the next draft of the site
+    const a = await readyDraft(s, "s1", { at: atMin(1), expireTime: expireMin(1) });
+    const b = await readyDraft(s, "s2", { at: atMin(2), expireTime: expireMin(2) });
+    await until(() => superseded().length === 1);
+    expect([await statusOf(a), await statusOf(b)]).toEqual(["superseded", "ready"]);
+    expect(superseded()).toEqual([line(a, b)]);
+    expect((await repo.get(a))!.events.at(-1)).toEqual({ type: "superseded", at: atMin(2) });
+    // a wrong key proves the web still had it in review: replaced too, its last refusal kept
+    expect(await s.flow.approve(b, { approverEmail: APPROVER, approvalKey: "wrong-key-guess-9" })).toMatchObject({ row: { status: "approve_failed", approve_error: "bad-key" } });
+    const c = await readyDraft(s, "s3", { at: atMin(3), expireTime: expireMin(3) });
+    await until(() => superseded().length === 2);
+    expect(await repo.get(b)).toMatchObject({ status: "superseded", approve_error: "bad-key" });
+    expect(superseded()[1]).toBe(line(b, c));
+    // no answer from the web (it may have released it) and an approval in progress are left alone
+    web.failNext = [0];
+    expect(await s.flow.approve(c, { approverEmail: APPROVER, approvalKey: KEY })).toMatchObject({ row: { status: "approve_failed", approve_error: "http-0" } });
+    const d = await readyDraft(s, "s4", { at: atMin(4), expireTime: expireMin(4) });
+    expect(await repo.claimApproval(d, new Date().toISOString())).toMatchObject({ ok: true });
+    // a row of another site (the web supersedes per site)
+    const o = newRequestId();
+    await repo.create({ request_id: o, site_id: "g9-other", reason: "manual", ref: { photoPrefix: KCAR }, requested_by: "kim", at: new Date().toISOString() });
+    studioSays(s.broker, "draft.ready", o, READY("s5"), { at: atMin(5) });
+    await until(async () => (await statusOf(o)) === "ready");
+    const n = await readyDraft(s, "s6", { at: atMin(10), expireTime: expireMin(10) });
+    await until(() => s.logs.some((l) => l.startsWith(`studio draft.ready request=${n.slice(0, 12)} `)));
+    expect({ c: await statusOf(c), d: await statusOf(d), o: await statusOf(o), n: await statusOf(n) }).toEqual({ c: "approve_failed", d: "approving", o: "ready", n: "ready" });
+    expect(superseded()).toHaveLength(2);
+    // a superseded row is not offered for approval (and nothing goes to the web)
+    const calls = web.approvals.length;
+    expect(await s.flow.approve(a, { approverEmail: APPROVER, approvalKey: KEY })).toMatchObject({ ok: false, refusal: "not-ready" });
+    expect(web.approvals).toHaveLength(calls);
+    // STUDIO could only send an older draft's draft.ready late (after n's): its preview expires before n's, so the two
+    // orders disagree and nothing is superseded on the CRM side - the web's 409 superseded says it on approval
+    const late = await readyDraft(s, "s7", { at: atMin(11), expireTime: expireMin(5) });
+    await until(() => s.logs.some((l) => l.startsWith(`studio draft.ready request=${late.slice(0, 12)} `)));
+    expect([await statusOf(n), await statusOf(late)]).toEqual(["ready", "ready"]);
+    expect(superseded()).toHaveLength(2);
+    web.drafts.get("s7")!.status = "superseded";
+    expect(await s.flow.approve(late, { approverEmail: APPROVER, approvalKey: KEY })).toMatchObject({ ok: false, row: { status: "superseded" } });
+    // the newest is still the one to approve
+    expect(await s.flow.approve(n, { approverEmail: APPROVER, approvalKey: KEY })).toMatchObject({ ok: true, row: { status: "released" } });
+    expect(await repo.statusCounts()).toMatchObject({ superseded: 3, approve_failed: 1, approving: 1, ready: 1, released: 1 });
+    await s.consumer.close();
+  });
+
+  it("one approval at a time: a draft being approved is busy, one left behind for 5 minutes can be approved again; not before it is ready", async () => {
+    let clock = Date.parse("2026-10-12T05:00:00Z");
+    const s = setup({ now: () => new Date(clock) });
+    const repo = new WebDraftRepository(db);
+    await s.consumer.connect();
+    const { row } = await s.flow.request({ reason: "manual", ref: { photoPrefix: GLOVIS }, requestedBy: "kim" });
+    expect(await s.flow.approve(row.request_id, { approverEmail: APPROVER, approvalKey: KEY })).toMatchObject({ ok: false, refusal: "not-ready" });
+    expect(await s.flow.approve(newRequestId(), { approverEmail: APPROVER, approvalKey: KEY })).toMatchObject({ ok: false, refusal: "unknown" });
+    studioSays(s.broker, "draft.ready", row.request_id, READY("d2"));
+    await until(async () => (await statusOf(row.request_id)) === "ready");
+    expect(await repo.claimApproval(row.request_id, new Date(clock).toISOString())).toMatchObject({ ok: true });
+    expect(await s.flow.approve(row.request_id, { approverEmail: APPROVER, approvalKey: KEY })).toMatchObject({ ok: false, refusal: "busy" });
+    clock += 5 * 60_000;
+    web.addDraft({ draftId: "d2", versionName: READY("d2").versionName });
+    web.addApprover(APPROVER, KEY);
+    expect(await s.flow.approve(row.request_id, { approverEmail: APPROVER, approvalKey: KEY })).toMatchObject({ ok: true, row: { status: "released" } });
+    await s.consumer.close();
+  });
+
+  it("a draft.released the broker did not confirm is sent again by the service, once", async () => {
+    let clock = Date.parse("2026-10-12T05:00:00Z");
+    const s = setup({ now: () => new Date(clock) });
+    const id = await readyDraft(s, "d3");
+    web.addApprover(APPROVER, KEY);
+    s.broker.nackPublishes = true;
+    const out = await s.flow.approve(id, { approverEmail: APPROVER, approvalKey: KEY });
+    expect(out).toMatchObject({ ok: true, releasedSent: false, row: { status: "released", released_sent_at: null } });
+    s.broker.nackPublishes = false;
+    clock += 61_000;
+    expect(await s.flow.resendUnsent()).toEqual({ requests: 0, released: 1, errors: 0 });
+    expect(await s.flow.resendUnsent()).toEqual({ requests: 0, released: 0, errors: 0 });
+    // the fake broker routes a nacked message anyway: one nacked + one confirmed publish, then nothing more
+    expect(s.broker.published.filter((p) => p.routingKey === "draft.released")).toHaveLength(2);
+    expect((await new WebDraftRepository(db).get(id))!.released_sent_at).not.toBeNull();
+    await s.consumer.close();
+  });
+});
+
+// ------------------------------------------------------------------ admin screen
+
+describe("admin screen: 웹 시안", () => {
+  let server: Server;
+  let s: ReturnType<typeof setup>;
+  beforeEach(async () => {
+    s = setup();
+    await s.consumer.connect();
+    server = await startAdminServer(new SettingsStore(db, "postgresql://db.internal:5432/crm"), { port: 0, webDrafts: s.flow });
+  });
+  afterEach(async () => {
+    await new Promise((r) => server.close(r));
+    await s.consumer.close();
+  });
+
+  function call(method: string, path: string, body?: string): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; text: string }> {
+    const { port } = server.address() as AddressInfo;
+    return new Promise((resolve, reject) => {
+      const headers: Record<string, string> = { Host: `127.0.0.1:${port}` };
+      if (body !== undefined) Object.assign(headers, { "Content-Type": "application/x-www-form-urlencoded", "Content-Length": String(Buffer.byteLength(body)) });
+      const req = request({ host: "127.0.0.1", port, method, path, headers }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, text: Buffer.concat(chunks).toString("utf8") }));
+      });
+      req.on("error", reject);
+      req.end(body);
+    });
+  }
+  const csrfOf = (page: string) => /name="csrf" value="([^"]+)"/.exec(page)![1]!;
+  const form = (o: Record<string, string>) => new URLSearchParams(o).toString();
+
+  it("requests a draft from the form (CSRF), refuses KOLON with the reason, lists and shows it", async () => {
+    let res = await call("GET", "/web-drafts");
+    expect(res.status).toBe(200);
+    expect(res.text).toContain("시안 만들기 요청");
+    expect(res.text).toContain("KOLON 사진 · 출품 정보는 요청할 수 없습니다");
+    expect(res.text).toContain('href="/web-drafts" class="on" aria-current="page">웹 시안');
+    const token = csrfOf(res.text);
+    expect((await call("POST", "/web-drafts/request", form({ photo_prefix: GLOVIS, reason: "manual", by: "kim" }))).status).toBe(403);
+    res = await call("POST", "/web-drafts/request", form({ csrf: token, photo_prefix: "photos/2026-10-06/KOLON_1396/", reason: "manual", by: "kim" }));
+    expect(res.status).toBe(400);
+    expect(res.text).toContain("KOLON 사진 · 출품 정보는 밖으로 내보내지 않습니다");
+    expect(res.text).toContain('value="photos/2026-10-06/KOLON_1396/"');
+    res = await call("POST", "/web-drafts/request", form({ csrf: token, photo_prefix: GLOVIS, stock_ids: "PA000001", reason: "manual", by: "kim" }));
+    expect(res.status).toBe(400);
+    res = await call("POST", "/web-drafts/request", form({ csrf: token, stock_ids: "pa000001 PA000002", reason: "stock", by: "kim" }));
+    expect(res.status).toBe(303);
+    const loc = String(res.headers.location);
+    expect(loc).toMatch(/^\/web-drafts\/[0-9a-f]{32}\?done=requested$/);
+    const id = loc.slice("/web-drafts/".length, "/web-drafts/".length + 32);
+    expect(s.broker.waiting("studio.in")).toHaveLength(1);
+    res = await call("GET", loc);
+    for (const t of ["시안을 요청했습니다", "요청함 — STUDIO 시작 전", "재고번호 PA000001 PA000002 (2대)", "재고 바뀜", id]) expect(res.text).toContain(t);
+    expect(res.text).not.toContain("승인하고 배포");
+    res = await call("GET", "/web-drafts");
+    expect(res.text).toContain(`/web-drafts/${id}`);
+    expect((await call("GET", `/web-drafts/${newRequestId()}`)).status).toBe(404);
+    // the folder as the owner wrote it in answer ③ (bucket name in front, no final /) is taken; a house the collector
+    // would not map to K Car / 오토벨 is not
+    res = await call("POST", "/web-drafts/request", form({ csrf: token, photo_prefix: "g9-g9auto-data/photos/2026-10-06/글로비스_1135", reason: "manual", by: "kim" }));
+    expect(res.status).toBe(303);
+    expect(s.broker.waiting("studio.in").at(-1)).toMatchObject({ type: "draft.request", ref: { photoPrefix: GLOVIS } });
+    res = await call("POST", "/web-drafts/request", form({ csrf: token, photo_prefix: "photos/2026-10-06/x_1/", reason: "manual", by: "kim" }));
+    expect(res.status).toBe(400);
+    expect(res.text).toContain("K Car · 오토벨 회차 폴더만 요청할 수 있습니다");
+  });
+
+  it("shows a ready draft with its preview and counts, approves it with the e-mail and key, and never shows the key", async () => {
+    const id = await readyDraft(s, "d9");
+    web.addApprover(APPROVER, KEY);
+    let res = await call("GET", `/web-drafts/${id}`);
+    for (const t of ["시안 준비 — 승인 대기", READY("d9").previewUrl, "차량 2 · 사진 9 · 뺀 사진: 번호판 가림 미확인 1 · 없음 0", "승인하고 배포", 'name="approval_key" type="password" maxlength="200" required autocomplete="off"', "승인키는 웹(crmApproveDraft)에서만 확인됩니다"]) {
+      expect(res.text).toContain(t);
+    }
+    expect(res.text).toMatch(/웹 시안 <span class="muted">\(1\)<\/span>/); // one draft waiting for approval
+    const token = csrfOf(res.text);
+    // a wrong key: 403 with the reason, the e-mail kept, the key not echoed
+    res = await call("POST", `/web-drafts/${id}/approve`, form({ csrf: token, approver_email: APPROVER, approval_key: "wrong-key-on-screen" }));
+    expect(res.status).toBe(403);
+    expect(res.text).toContain("승인키가 맞지 않거나 아직 승인키를 정하지 않았습니다");
+    expect(res.text).toContain(`value="${APPROVER}"`);
+    expect(res.text).not.toContain("wrong-key-on-screen");
+    expect(res.text).toContain("승인 안 됨 — 다시 할 수 있음");
+    // no CSRF: nothing goes to the web
+    const calls = web.approvals.length;
+    expect((await call("POST", `/web-drafts/${id}/approve`, form({ approver_email: APPROVER, approval_key: KEY }))).status).toBe(403);
+    expect(web.approvals).toHaveLength(calls);
+    res = await call("POST", `/web-drafts/${id}/approve`, form({ csrf: token, approver_email: APPROVER, approval_key: KEY }));
+    expect([res.status, res.headers.location]).toEqual([303, `/web-drafts/${id}?done=released`]);
+    res = await call("GET", `/web-drafts/${id}?done=released`);
+    for (const t of ["승인했습니다 — 웹이 운영 페이지로 배포했고 draft.released 를 MQ 로 보냈습니다", "배포됨", "https://g9-web-test.web.app", APPROVER, "MQ 배포 알림"]) expect(res.text).toContain(t);
+    expect(res.text).not.toContain(KEY);
+    expect(res.text).not.toContain("승인하고 배포");
+    // 409 after release (another screen approved it meanwhile on the web)
+    res = await call("POST", `/web-drafts/${id}/approve`, form({ csrf: token, approver_email: APPROVER, approval_key: KEY }));
+    expect(res.status).toBe(409);
+    expect(res.text).toContain("승인할 수 있는 상태가 아닙니다 (배포됨)");
+    expect(await everything()).not.toContain(KEY);
+  });
+
+  it("says STUDIO is not answering only past STUDIO's own limits (data 10 min, one build at a time, 30 min a build)", async () => {
+    const a = (await s.flow.request({ reason: "manual", ref: { photoPrefix: GLOVIS }, requestedBy: "kim" })).row.request_id;
+    const b = (await s.flow.request({ reason: "manual", ref: { photoPrefix: KCAR }, requestedBy: "kim" })).row.request_id;
+    studioSays(s.broker, "draft.started", a, { stage: "started" });
+    studioSays(s.broker, "data.received", a, { ok: true, vehicles: 2, photos: 2, missing: 0 });
+    studioSays(s.broker, "draft.started", b, { stage: "started" });
+    await until(async () => (await statusOf(a)) === "data_received" && (await statusOf(b)) === "started");
+    const ago = (id: string, min: number) => db.query("UPDATE crm_web_drafts SET updated_at = $2 WHERE request_id = $1", [id, new Date(Date.now() - min * 60_000).toISOString()]);
+    // a build running for 20 minutes and a draft waiting 20 minutes for its turn behind it: both healthy
+    await ago(a, 20);
+    await ago(b, 20);
+    let res = await call("GET", `/web-drafts/${b}`);
+    expect(res.text).not.toContain("답하지 않았습니다");
+    expect(res.text).toContain("진행 중인 다른 시안 1건");
+    expect((await call("GET", `/web-drafts/${a}`)).text).not.toContain("답하지 않았습니다");
+    expect((await call("GET", "/web-drafts")).text).not.toContain("STUDIO 응답 없음");
+    // past the build limit (30 + 5) / past data 10 + one build ahead 30 + 5
+    await ago(a, 36);
+    expect((await call("GET", `/web-drafts/${a}`)).text).toContain("STUDIO 가 35분 넘게 답하지 않았습니다");
+    await ago(b, 46);
+    expect((await call("GET", `/web-drafts/${b}`)).text).toContain("STUDIO 가 45분 넘게 답하지 않았습니다");
+    expect((await call("GET", "/web-drafts")).text).toContain("STUDIO 응답 없음");
+    // nothing else in progress: a draft waiting for data is flagged after 10 + 5 minutes
+    studioSays(s.broker, "draft.failed", a, { stage: "build", code: "build-timeout" });
+    await until(async () => (await statusOf(a)) === "failed");
+    await ago(b, 16);
+    res = await call("GET", `/web-drafts/${b}`);
+    expect(res.text).toContain("STUDIO 가 15분 넘게 답하지 않았습니다");
+    expect(res.text).not.toContain("진행 중인 다른 시안");
+  });
+
+  it("an approval left unfinished for 5 minutes is flagged and can be tried again from the screen; a fresh one cannot", async () => {
+    const id = await readyDraft(s, "d8");
+    web.addApprover(APPROVER, KEY);
+    expect(await new WebDraftRepository(db).claimApproval(id, new Date().toISOString())).toMatchObject({ ok: true });
+    let res = await call("GET", `/web-drafts/${id}`);
+    expect(res.text).toContain("승인 · 배포 중");
+    expect(res.text).not.toContain("승인하고 배포");
+    expect(res.text).not.toContain("이전 승인 시도가 끝나지 않았습니다");
+    // the admin service was restarted during the web call: the row stays "approving"
+    await db.query("UPDATE crm_web_drafts SET updated_at = $2 WHERE request_id = $1", [id, new Date(Date.now() - 6 * 60_000).toISOString()]);
+    res = await call("GET", `/web-drafts/${id}`);
+    for (const t of ["이전 승인 시도가 끝나지 않았습니다 — 웹 관리 화면에서 배포 여부를 확인한 뒤 다시 승인하세요", "승인하고 배포"]) expect(res.text).toContain(t);
+    expect((await call("GET", "/web-drafts")).text).toContain("승인 끝나지 않음 — 확인 필요");
+    res = await call("POST", `/web-drafts/${id}/approve`, form({ csrf: csrfOf(res.text), approver_email: APPROVER, approval_key: KEY }));
+    expect([res.status, res.headers.location]).toEqual([303, `/web-drafts/${id}?done=released`]);
+    expect((await new WebDraftRepository(db).get(id))!.status).toBe("released");
+  });
+
+  it("a superseded draft is said to be replaced, its preview is no longer a link and it has no approval form", async () => {
+    const old = await readyDraft(s, "d31", { at: atMin(1), expireTime: expireMin(1) });
+    web.addApprover(APPROVER, KEY);
+    let res = await call("GET", `/web-drafts/${old}`);
+    expect(res.text).toContain("승인하고 배포");
+    const token = csrfOf(res.text);
+    // the web replaced it with a newer CRM request's draft before its draft.ready reached the CRM: 409, final
+    web.drafts.get("d31")!.status = "superseded";
+    res = await call("POST", `/web-drafts/${old}/approve`, form({ csrf: token, approver_email: APPROVER, approval_key: KEY }));
+    expect(res.status).toBe(409);
+    for (const t of ["더 새 CRM 요청 시안으로 대체되었습니다", "(409 superseded)", "대체됨 — 더 새 시안을 승인하세요", "같은 사이트의 더 새 CRM 요청 시안이 이 시안을 대체했습니다", "(웹이 지움)"]) expect(res.text).toContain(t);
+    expect(res.text).not.toContain("승인하고 배포");
+    expect(res.text).not.toContain(`href="${READY("d31").previewUrl}"`);
+    expect(res.text).not.toContain(KEY);
+    // the newer draft's draft.ready marks the other ready rows of the site at once: the list counts one waiting
+    const mid = await readyDraft(s, "d32", { at: atMin(2), expireTime: expireMin(2) });
+    const newest = await readyDraft(s, "d33", { at: atMin(3), expireTime: expireMin(3) });
+    await until(async () => (await statusOf(mid)) === "superseded");
+    res = await call("GET", "/web-drafts");
+    expect(res.text).toMatch(/웹 시안 <span class="muted">\(1\)<\/span>/);
+    expect(res.text.match(/대체됨 — 더 새 시안을 승인하세요/g)).toHaveLength(2);
+    res = await call("GET", `/web-drafts/${mid}`);
+    expect(res.text).toContain("같은 사이트의 더 새 CRM 시안으로 대체됨");
+    expect(res.text).not.toContain("승인하고 배포");
+    expect((await call("GET", `/web-drafts/${newest}`)).text).toContain("승인하고 배포");
+  });
+
+  it("says what is missing when MQ or the web settings are not there", async () => {
+    await new Promise((r) => server.close(r));
+    const bare = new WebDraftFlow(db, { publisher: null, approver: null, log: () => {} });
+    server = await startAdminServer(new SettingsStore(db, "x"), { port: 0, webDrafts: bare });
+    const res = await call("GET", "/web-drafts");
+    expect(res.text).toContain("MQ(/studio) 접속 정보가 없어 요청할 수 없습니다");
+    expect(res.text).toContain("이 화면에서 승인할 수 없습니다 (sudo g9crm cred set web)");
+    expect(res.text).not.toContain("시안 만들기 요청</button>");
+    // sending switched off on purpose (CRM_STUDIO_ENABLED=0): said so, and nothing can be requested
+    await new Promise((r) => server.close(r));
+    const off = new WebDraftFlow(db, { publisher: null, publisherOff: STUDIO_OFF_TEXT, approver: null, log: () => {} });
+    server = await startAdminServer(new SettingsStore(db, "x"), { port: 0, webDrafts: off });
+    const page = await call("GET", "/web-drafts");
+    expect(page.text).toContain("웹 시안 보내기가 꺼져 있습니다 (CRM_STUDIO_ENABLED=0)");
+    expect(page.text).not.toContain("시안 만들기 요청</button>");
+    await expect(off.request({ reason: "manual", ref: { photoPrefix: GLOVIS }, requestedBy: "kim" })).rejects.toThrow(/CRM_STUDIO_ENABLED=0/);
+  });
+});
+
+// ------------------------------------------------------------------ CLI, Apps Script path
+
+describe("crm studio and the Apps Script path", () => {
+  it("crm studio status lists the drafts; request refuses bad input and a missing MQ by name; nothing secret printed", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "crm-studio-"));
+    const out: string[] = [];
+    const err: string[] = [];
+    const log = console.log;
+    const error = console.error;
+    console.log = (...a: unknown[]) => void out.push(a.join(" "));
+    console.error = (...a: unknown[]) => void err.push(a.join(" "));
+    try {
+      const pg = await openPglite(join(dir, "db"));
+      await migrate(pg);
+      const repo = new WebDraftRepository(pg);
+      const id = newRequestId();
+      await repo.create({ request_id: id, site_id: "g9-promo", reason: "manual", ref: { photoPrefix: GLOVIS }, requested_by: "kim", at: "2026-10-12T05:00:00.000Z" });
+      await pg.close();
+      expect(await main(["--pglite", join(dir, "db"), "studio", "status"], {})).toBe(0);
+      expect(out[0]).toBe("웹 시안: requested 1");
+      expect(out[1]).toBe(`2026-10-12T05:00Z ${id} requested (요청함 — STUDIO 시작 전) · manual · ${GLOVIS} · MQ 아직 안 보냄`);
+      expect(await main(["--pglite", join(dir, "db"), "studio", "request", "--photo-prefix", GLOVIS], {})).toBe(2);
+      expect(err.at(-1)).toContain("MQ 접속 정보(CRM_STUDIO_AMQP_URL 또는 CRM_AMQP_URL)가 없습니다");
+      const env = { CRM_STUDIO_AMQP_URL: "amqps://crm:SYNTHETICpw0123456789@127.0.0.1:1/%2Fstudio", CRM_AMQP_CA: join(dir, "missing-ca.pem") };
+      expect(await main(["--pglite", join(dir, "db"), "studio", "request", "--photo-prefix", GLOVIS], env)).toBe(2);
+      expect(err.at(-1)).toContain("MQ CA 인증서를 읽지 못했습니다");
+      writeFileSync(join(dir, "ca.pem"), "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n");
+      const env2 = { ...env, CRM_AMQP_CA: join(dir, "ca.pem") };
+      expect(await main(["--pglite", join(dir, "db"), "studio", "request", "--photo-prefix", "photos/2026-10-06/KOLON_1396/"], env2)).toBe(2);
+      expect(err.at(-1)).toContain("KOLON 사진 · 출품 정보는 밖으로 내보내지 않습니다");
+      expect(await main(["--pglite", join(dir, "db"), "studio", "request", "--photo-prefix", GLOVIS], { ...env2, CRM_STUDIO_ENABLED: "0" })).toBe(2);
+      expect(err.at(-1)).toContain("웹 시안 보내기가 꺼져 있습니다 (CRM_STUDIO_ENABLED=0)");
+      expect(await main(["--pglite", join(dir, "db"), "studio", "request"], env2)).toBe(2);
+      expect(err.at(-1)).toContain("needs --photo-prefix");
+      expect(await main(["--pglite", join(dir, "db"), "studio", "request", "--stock-ids", "PA000001", "--reason", "whim"], env2)).toBe(2);
+      expect(await main(["--pglite", join(dir, "db"), "studio", "nothing"], env2)).toBe(2);
+      expect(await main(["--pglite", join(dir, "db"), "studio", "events", "--interval", "1"], env2)).toBe(2);
+      expect(await main(["--pglite", join(dir, "db"), "studio", "events", "--once"], {})).toBe(2);
+      for (const line of [...out, ...err]) expect(line).not.toContain("SYNTHETICpw0123456789");
+    } finally {
+      console.log = log;
+      console.error = error;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("the Apps Script screen has no request kind that approves (or requests) a web draft", () => {
+    for (const kind of ["WEB_DRAFT_APPROVE", "WEB_DRAFT_REQUEST", "DRAFT_APPROVE"]) {
+      expect(checkRequest({ schema_version: 1, id: "req-0001-abc", kind, actor: "a@example.com", approvalKey: KEY }, "req-0001-abc", ["a@example.com"])).toEqual({ ok: false, error: "알 수 없는 요청 종류입니다" });
+    }
+  });
+});
+
+// ------------------------------------------------------------------ the MQ VM kit
+
+describe("MQ VM kit: /studio topology, permissions, exports, CRM units", () => {
+  const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
+
+  it("definitions.json declares exactly the contract's exchanges, queues (dead letters) and bindings on /studio", () => {
+    const d = JSON.parse(read("cloud/rabbitmq/definitions.json")) as {
+      exchanges: Array<{ name: string; vhost: string; type: string; durable: boolean }>;
+      queues: Array<{ name: string; vhost: string; durable: boolean; arguments: Record<string, string> }>;
+      bindings: Array<{ source: string; vhost: string; destination: string; routing_key: string }>;
+    };
+    expect(d.exchanges.filter((e) => e.vhost === "/studio").map((e) => [e.name, e.type, e.durable])).toEqual([
+      ["studio.flow", "topic", true],
+      ["dlx.studio", "direct", true],
+    ]);
+    const q = d.queues.filter((x) => x.vhost === "/studio");
+    for (const name of ["studio.in", "aaa.studio", "crm.studio"]) {
+      expect(q.find((x) => x.name === name), name).toMatchObject({ durable: true, arguments: { "x-dead-letter-exchange": "dlx.studio", "x-dead-letter-routing-key": `${name}.dlq` } });
+      expect(q.find((x) => x.name === `${name}.dlq`), name).toMatchObject({ durable: true, arguments: {} });
+      expect(d.bindings.find((b) => b.vhost === "/studio" && b.source === "dlx.studio" && b.destination === `${name}.dlq`)?.routing_key).toBe(`${name}.dlq`);
+    }
+    expect(q).toHaveLength(6);
+    expect(d.bindings.filter((b) => b.vhost === "/studio" && b.source === "studio.flow").map((b) => [b.routing_key, b.destination])).toEqual(STUDIO_BINDINGS.map(([k, x]) => [k, x]));
+    // /vector is as it was
+    expect(d.exchanges.filter((e) => e.vhost === "/vector").map((e) => e.name)).toEqual(["aaa.search", "vector.control", "dlx.vector"]);
+  });
+
+  it("setup_mq_vm.sh gives crm · aaa · studio the contract's permissions and topic permissions; studio stays out of /vector and /crm", () => {
+    const s = read("cloud/setup_mq_vm.sh");
+    expect(s).toContain('MQ_USERS="crm aaa studio"');
+    expect(s).toContain("ensure_vhost /studio");
+    expect(s).toContain("rabbitmqctl -q set_permissions -p /studio crm '^$' '^studio\\.flow$' '^crm\\.studio$'");
+    expect(s).toContain("rabbitmqctl -q set_permissions -p /studio aaa '^$' '^studio\\.flow$' '^aaa\\.studio$'");
+    expect(s).toContain("rabbitmqctl -q set_permissions -p /studio studio '^$' '^studio\\.flow$' '^studio\\.in$'");
+    expect(s).toContain("STUDIO_TOPIC_WRITE_crm='^(draft\\.request|draft\\.released)$'");
+    expect(s).toContain("STUDIO_TOPIC_WRITE_aaa='^data\\.ready$'");
+    expect(s).toContain("STUDIO_TOPIC_WRITE_studio='^(draft\\.started|data\\.request|data\\.received|draft\\.ready|draft\\.failed)$'");
+    for (const u of ["crm", "aaa", "studio"]) expect(s).toContain(`rabbitmqctl -q set_topic_permissions -p /studio ${u} studio.flow "$STUDIO_TOPIC_WRITE_${u}" '.*'`);
+    expect(s).toContain("clear_permissions -p /vector studio");
+    expect(s).toContain("clear_permissions -p /crm studio");
+    // the /studio dead letters are bounded by a policy (7 days · 1000, oldest dropped), applied with the topology
+    expect(s).toContain(`STUDIO_DLQ_POLICY='{"message-ttl":604800000,"max-length":1000,"overflow":"drop-head"}'`);
+    expect(s).toContain(`rabbitmqctl -q set_policy -p /studio --apply-to queues studio-dlq '^(studio\\.in|aaa\\.studio|crm\\.studio)\\.dlq$' "$STUDIO_DLQ_POLICY"`);
+    expect(s.slice(s.indexOf("apply_topology() {"))).toContain("  apply_studio_dlq_policy\n}");
+    const dlq = new RegExp(/set_policy -p \/studio --apply-to queues studio-dlq '([^']+)'/.exec(s)![1]!);
+    for (const q of ["studio.in", "aaa.studio", "crm.studio"]) expect([dlq.test(`${q}.dlq`), dlq.test(q)], q).toEqual([true, false]);
+    // the topic write patterns are exactly each party's types
+    const pattern = (u: string) => new RegExp(/STUDIO_TOPIC_WRITE_\w+='([^']+)'/.exec(s.slice(s.indexOf(`STUDIO_TOPIC_WRITE_${u}=`)))![1]!);
+    for (const t of STUDIO_TYPES) for (const u of ["crm", "aaa", "studio"] as const) expect(pattern(u).test(t), `${u} ${t}`).toBe(FROM_OF[t] === u);
+  });
+
+  it("the scripts parse (bash -n) and the CRM kit wires g9-crm-studio and the admin screen's MQ / web settings", () => {
+    for (const f of ["cloud/setup_mq_vm.sh", "cloud/g9mq", "cloud/g9crm", "cloud/setup_crm_vm.sh", "cloud/bootstrap.sh", "cloud/make_kit.sh"]) {
+      expect(spawnSync("bash", ["-n", join(ROOT, f)]).status, f).toBe(0);
+    }
+    const unit = read("cloud/systemd/g9-crm-studio.service");
+    expect(unit).toContain("ConditionPathExists=/srv/g9-crm/.creds/mq.env");
+    expect(unit).toContain("ExecStart=/opt/node/bin/node /srv/g9-crm/app/packages/agent/dist/cli.js studio events --interval 30");
+    expect(unit).toContain("Environment=CRM_STUDIO_STATUS_FILE=/run/g9-crm-studio/status.json");
+    expect(unit).not.toContain("web.env"); // approving is the admin screen's
+    const admin = read("cloud/systemd/g9-crm-admin.service");
+    expect(admin).toContain("EnvironmentFile=-/srv/g9-crm/.creds/mq.env");
+    expect(admin).toContain("EnvironmentFile=-/srv/g9-crm/.creds/web.env");
+    for (const f of ["cloud/setup_crm_vm.sh", "cloud/g9crm"]) expect(read(f)).toMatch(/UNITS="g9-crm-admin g9-crm-sync g9-crm-wa-webhook g9-crm-wa-worker g9-crm-web-posts g9-crm-studio"/);
+    const g9crm = read("cloud/g9crm");
+    expect(g9crm).toContain('"CRM_STUDIO_AMQP_URL=amqps://$U:$P@$H:$N/%2Fstudio"');
+    expect(g9crm).toContain("studio events --once");
+    expect(read("cloud/g9mq")).toContain("crm|aaa|studio) ;;");
+    expect(read("cloud/g9mq")).toContain("list_policies -p /studio");
+    // the import lines bootstrap prints and the docs show: the STUDIO kit's own command, the collector VM and zone as set
+    const boot = read("cloud/bootstrap.sh");
+    expect(boot).toContain("gcloud compute ssh ${AAA_VM:-g9-collector} --zone $AAA_ZONE --quiet --command 'sudo g9 cred import-mq'");
+    expect(boot).toContain("gcloud compute ssh g9-studio --zone $ZONE --tunnel-through-iap --quiet --command 'sudo g9studio cred import-mq'");
+    for (const f of ["cloud/bootstrap.sh", "cloud/README.md", "PRD.md"]) expect(read(f), f).not.toContain("<STUDIO 키트의 가져오기 명령>");
+  });
+
+  const root = userInfo().uid === 0;
+  const tools = ["jq", "openssl"].every((b) => spawnSync("sh", ["-c", `command -v ${b}`]).status === 0);
+  it.skipIf(!root || !tools)("g9mq cred export: crm · aaa · studio with their vhosts; g9crm cred import-mq keeps the crm account only and writes the /studio address", () => {
+    const dir = mkdtempSync(join(tmpdir(), "g9-kit-"));
+    try {
+      const mq = join(dir, "mq");
+      mkdirSync(join(mq, "creds"), { recursive: true });
+      mkdirSync(join(mq, "tls"));
+      writeFileSync(join(mq, "host.env"), "MQ_FQDN=g9-mq.asia-northeast3-a.c.g9test.internal\nMQ_IP=10.178.0.9\nAMQPS_PORT=5671\n");
+      execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", join(mq, "tls/ca.key"), "-out", join(mq, "tls/ca.pem"), "-days", "2", "-subj", "/O=G9/CN=G9 MQ CA test", "-addext", "basicConstraints=critical,CA:TRUE"], { stdio: "ignore" });
+      const pw = { crm: "crmTESTpassword0123456789ab", aaa: "aaaTESTpassword0123456789ab", studio: "stuTESTpassword0123456789ab" };
+      for (const [u, p] of Object.entries(pw)) writeFileSync(join(mq, "creds", `${u}.pass`), `${p}\n`, { mode: 0o600 });
+      const exp = (u: string) => JSON.parse(execFileSync("bash", [join(ROOT, "cloud/g9mq"), "cred", "export", u], { env: { ...process.env, MQ_ROOT: mq }, encoding: "utf8" })) as Record<string, unknown>;
+      expect(exp("crm")).toMatchObject({ user: "crm", password: pw.crm, vhost: "/vector", vhosts: ["/vector", "/crm", "/studio"], host: "g9-mq.asia-northeast3-a.c.g9test.internal", port: 5671 });
+      expect(exp("aaa")).toMatchObject({ user: "aaa", vhost: "/vector", vhosts: ["/vector", "/studio"] });
+      const studio = exp("studio");
+      expect(studio).toMatchObject({ user: "studio", password: pw.studio, vhost: "/studio", vhosts: ["/studio"] });
+      expect(String(studio.ca_pem)).toContain("-----BEGIN CERTIFICATE-----");
+      expect(spawnSync("bash", [join(ROOT, "cloud/g9mq"), "cred", "export", "guest"], { env: { ...process.env, MQ_ROOT: mq } }).status).toBe(2);
+      // the CRM side: a stub systemctl records what would be restarted
+      const bin = join(dir, "bin");
+      mkdirSync(bin);
+      writeFileSync(join(bin, "systemctl"), `#!/bin/sh\necho "$*" >> ${join(dir, "systemctl.log")}\ncase "$1" in is-enabled) exit 0 ;; esac\nexit 0\n`);
+      chmodSync(join(bin, "systemctl"), 0o755);
+      const crmRoot = join(dir, "crm");
+      const etc = join(dir, "etc");
+      const imp = (u: string) =>
+        spawnSync("bash", [join(ROOT, "cloud/g9crm"), "cred", "import-mq"], { input: JSON.stringify(exp(u)), env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CRM_ROOT: crmRoot, ETC_DIR: etc }, encoding: "utf8" });
+      const refused = imp("studio");
+      expect(refused.status).toBe(2);
+      expect(refused.stderr).toContain("CRM VM 에는 crm 계정 정보만 넣습니다");
+      expect(existsSync(join(crmRoot, ".creds/mq.env"))).toBe(false);
+      const ok = imp("crm");
+      expect(ok.status).toBe(0);
+      expect(ok.stdout).toContain("(/vector · /crm · /studio, 계정 crm — 비밀번호는 표시하지 않음)");
+      expect(ok.stdout).not.toContain(pw.crm);
+      expect(ok.stdout).not.toContain("주의");
+      const env = readFileSync(join(crmRoot, ".creds/mq.env"), "utf8");
+      expect(env).toContain(`CRM_STUDIO_AMQP_URL=amqps://crm:${pw.crm}@g9-mq.asia-northeast3-a.c.g9test.internal:5671/%2Fstudio\n`);
+      expect(env).toContain(`CRM_AMQP_CA=${etc}/mq-ca.pem`);
+      expect((readFileSync(join(dir, "systemctl.log"), "utf8").match(/^restart \S+/gm) ?? []).sort()).toEqual(["restart g9-crm-admin", "restart g9-crm-studio", "restart g9-crm-sync"]);
+      // the settings the services derive from it
+      const s = studioAmqpSettingsFromEnv(Object.fromEntries(env.trim().split("\n").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)])))!;
+      expect(s).toMatchObject({ vhost: "/studio", username: "crm", hostname: "g9-mq.asia-northeast3-a.c.g9test.internal" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

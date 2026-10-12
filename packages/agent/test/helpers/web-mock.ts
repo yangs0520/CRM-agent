@@ -10,9 +10,22 @@
  *                                          only as an integer 0..1,000,000 (else the earlier count stays), the note is cut
  *                                          to 300 characters and scrubbed like the web's scrubNote
  *
+ *   POST <prefix>/crmApproveDraft          {siteId, draftId, versionName, configVersion, approverEmail, approvalKey, requestId}
+ *                                          (Catalogue-STUDIO web/functions/src/drafts.ts, PRD §3 D20) answered in the web's
+ *                                          order: 405, 401, 400 bad JSON / fields, 403 not-approver, 409 superseded (the
+ *                                          request's draft was replaced by a newer CRM draft of the site - a test sets the
+ *                                          status as the web's registerDraft would), 409 not-review, 409
+ *                                          version-mismatch | expired | stale, then the key (5 wrong in a row lock it for
+ *                                          15 minutes: 403 bad-key with lockedUntil on the fifth, then 403 locked), 200
+ *                                          {ok, liveUrl, releaseName, posts} - the draft becomes released. The same
+ *                                          request again (same request id, version and config version) from the
+ *                                          approver who released it: the key checked again, then 200 {..., already: true}
+ *                                          with the same release, as the web answers a call whose answer was lost
+ *
  * Every request must carry x-g9-signature, checked here with the contract algorithm written out independently of the
  * CRM's own code: HMAC-SHA256(secret, "<t>.<METHOD> <pathWithQuery>.<body>"), 300 s window, timingSafeEqual. Posts and
- * calls live in memory; a call is recorded without its headers. Synthetic data only.
+ * calls live in memory; a call is recorded without its headers - and an approval without its key (only whether it
+ * matched). Synthetic data only.
  */
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
@@ -48,6 +61,38 @@ export interface MockCall {
   result?: { siteId?: unknown; postId?: unknown; status?: unknown; recipients?: unknown; note?: unknown };
 }
 
+export interface MockDraft {
+  siteId: string;
+  draftId: string;
+  status: "review" | "released" | "rejected" | "superseded";
+  /** The CRM request id the draft was registered with (checked only for superseded, as the web does). */
+  requestId?: string;
+  versionName: string;
+  configVersion: number;
+  expireTime: string;
+  /** The site's config changed after the draft was built. */
+  stale?: boolean;
+  /** Who released it (the web's release record). */
+  releasedBy?: string;
+}
+
+export interface MockApprover {
+  key: string;
+  active: boolean;
+  roles: string[];
+  failures: number;
+  lockedUntil: string | null;
+}
+
+/** One crmApproveDraft call as the mock saw it - never the key itself. */
+export interface MockApproval {
+  status: number;
+  signature: string;
+  fields: { siteId?: unknown; draftId?: unknown; versionName?: unknown; configVersion?: unknown; approverEmail?: unknown; requestId?: unknown };
+  keyMatched: boolean | null;
+  error: string | null;
+}
+
 export interface WebMock {
   server: Server;
   /** Base URL the CRM is given (with the prefix). */
@@ -58,11 +103,19 @@ export interface WebMock {
   calls: MockCall[];
   /** Answers for the next requests, in order: an HTTP status, 0 to drop the connection without an answer, null to answer normally. */
   failNext: Array<number | null>;
+  /** crmApproveDraft: release the draft as usual, then drop the connection instead of answering (a lost answer). */
+  dropAnswerNext: boolean;
   /** Extra raw outbox entries appended to the next outbox answers (malformed ones, for the parser). */
   extraOutbox: unknown[];
   /** postResult waits this long after applying a result before it answers (a slow function holds the CRM's row lock). */
   resultDelayMs: number;
   addPost(p: Partial<MockPost> & { id: string }): MockPost;
+  /** crmApproveDraft: drafts waiting for review, approvers (members) with their keys, approvals as seen. */
+  drafts: Map<string, MockDraft>;
+  approvers: Map<string, MockApprover>;
+  approvals: MockApproval[];
+  addDraft(d: Partial<MockDraft> & { draftId: string }): MockDraft;
+  addApprover(email: string, key: string, o?: Partial<Omit<MockApprover, "key">>): MockApprover;
   results(): Array<NonNullable<MockCall["result"]>>;
   close(): Promise<void>;
 }
@@ -100,7 +153,28 @@ const read = (req: IncomingMessage): Promise<string> =>
 export async function startWebMock(opts: { secret: string; site?: string; prefix?: string }): Promise<WebMock> {
   const site = opts.site ?? "g9-promo";
   const prefix = (opts.prefix ?? "").replace(/\/+$/, "");
-  const mock = { site, posts: new Map<string, MockPost>(), calls: [] as MockCall[], failNext: [] as Array<number | null>, extraOutbox: [] as unknown[], resultDelayMs: 0 } as WebMock;
+  const mock = {
+    site,
+    posts: new Map<string, MockPost>(),
+    calls: [] as MockCall[],
+    failNext: [] as Array<number | null>,
+    dropAnswerNext: false,
+    extraOutbox: [] as unknown[],
+    resultDelayMs: 0,
+    drafts: new Map<string, MockDraft>(),
+    approvers: new Map<string, MockApprover>(),
+    approvals: [] as MockApproval[],
+  } as WebMock;
+  mock.addDraft = (d) => {
+    const draft: MockDraft = { siteId: site, status: "review", versionName: `sites/g9-web-test/versions/${d.draftId}`, configVersion: 3, expireTime: "2099-01-01T00:00:00.000Z", ...d };
+    mock.drafts.set(draft.draftId, draft);
+    return draft;
+  };
+  mock.addApprover = (email, key, o = {}) => {
+    const a: MockApprover = { key, active: true, roles: ["approver"], failures: 0, lockedUntil: null, ...o };
+    mock.approvers.set(email, a);
+    return a;
+  };
   let clock = Date.parse("2026-10-11T02:00:00Z");
   mock.addPost = (p) => {
     clock += 60_000;
@@ -182,6 +256,84 @@ export async function startWebMock(opts: { secret: string; site?: string; prefix
       post.note = scrubNote(str(data.note, 300)) || null;
       if (mock.resultDelayMs) await new Promise((r) => setTimeout(r, mock.resultDelayMs));
       return send(200, { ok: true }, { signature: sig, result });
+    }
+    if (fn === "crmApproveDraft") {
+      const seen: MockApproval = { status: 0, signature: "-", fields: {}, keyMatched: null, error: null };
+      const answer = (status: number, value: Record<string, unknown>) => {
+        seen.status = status;
+        seen.error = typeof value.error === "string" ? value.error : null;
+        mock.approvals.push(seen);
+        return send(status, value, { signature: seen.signature });
+      };
+      if (req.method !== "POST") return answer(405, { ok: false, error: "POST only" });
+      seen.signature = check(opts.secret, req.headers["x-g9-signature"], "POST", "crmApproveDraft", body);
+      if (seen.signature !== "ok") return answer(401, { ok: false, error: seen.signature });
+      let data: Record<string, unknown>;
+      try {
+        const parsed: unknown = JSON.parse(body);
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error("not an object");
+        data = parsed as Record<string, unknown>;
+      } catch {
+        return answer(400, { ok: false, error: "bad json" });
+      }
+      seen.fields = { siteId: data.siteId, draftId: data.draftId, versionName: data.versionName, configVersion: data.configVersion, approverEmail: data.approverEmail, requestId: data.requestId };
+      const isStr = (v: unknown, max: number): v is string => typeof v === "string" && v.length > 0 && v.length <= max;
+      const email = isStr(data.approverEmail, 200) ? data.approverEmail.trim().toLowerCase() : "";
+      const bad = [
+        !(data.siteId === mock.site) && "siteId",
+        !(isStr(data.draftId, 60) && /^[A-Za-z0-9_-]{1,60}$/.test(data.draftId)) && "draftId",
+        !isStr(data.versionName, 200) && "versionName",
+        !(Number.isInteger(data.configVersion) && (data.configVersion as number) >= 0) && "configVersion",
+        !/^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/.test(email) && "approverEmail",
+        !isStr(data.approvalKey, 200) && "approvalKey",
+        !(typeof data.requestId === "string" && /^[0-9a-f]{32}$/.test(data.requestId)) && "requestId",
+      ].filter(Boolean);
+      if (bad.length) return answer(400, { ok: false, error: "bad input", fields: bad });
+      const member = mock.approvers.get(email);
+      if (!member?.active || !(member.roles.includes("approver") || member.roles.includes("owner"))) return answer(403, { ok: false, error: "not-approver" });
+      const draft = mock.drafts.get(data.draftId as string);
+      const lockedOrWrong = (): boolean => {
+        if (member.lockedUntil && member.lockedUntil > new Date().toISOString()) {
+          answer(403, { ok: false, error: "locked", lockedUntil: member.lockedUntil });
+          return true;
+        }
+        seen.keyMatched = data.approvalKey === member.key;
+        if (seen.keyMatched) {
+          member.failures = 0;
+          return false;
+        }
+        member.failures += 1;
+        if (member.failures >= 5) {
+          member.failures = 0;
+          member.lockedUntil = new Date(Date.now() + 15 * 60_000).toISOString();
+        }
+        answer(403, { ok: false, error: "bad-key", ...(member.lockedUntil ? { lockedUntil: member.lockedUntil } : {}) });
+        return true;
+      };
+      const released = (d: MockDraft) => ({ ok: true, liveUrl: "https://g9-web-test.web.app", releaseName: `sites/g9-web-test/channels/live/releases/r-${d.draftId}`, posts: [{ channel: "facebook", status: "queued" }, { channel: "whatsapp", status: "handoff" }] });
+      // released already for this very request by this approver: the same answer again (a call whose answer was lost)
+      if (draft?.status === "released" && draft.requestId === data.requestId && draft.versionName === data.versionName && draft.configVersion === data.configVersion && draft.releasedBy === email) {
+        if (lockedOrWrong()) return;
+        return answer(200, { ...released(draft), already: true });
+      }
+      if (draft?.status === "superseded" && (draft.requestId ?? data.requestId) === data.requestId) return answer(409, { ok: false, error: "superseded" });
+      if (!draft || draft.status !== "review") return answer(409, { ok: false, error: "not-review" });
+      if (draft.versionName !== data.versionName || draft.configVersion !== data.configVersion) return answer(409, { ok: false, error: "version-mismatch" });
+      if (draft.expireTime < new Date().toISOString()) return answer(409, { ok: false, error: "expired" });
+      if (draft.stale) return answer(409, { ok: false, error: "stale" });
+      if (lockedOrWrong()) return;
+      draft.status = "released";
+      draft.releasedBy = email;
+      if (mock.dropAnswerNext) {
+        // released, but the answer never reaches the CRM
+        mock.dropAnswerNext = false;
+        seen.status = 0;
+        mock.approvals.push(seen);
+        mock.calls.push({ method: req.method ?? "", fn, status: 0, signature: seen.signature });
+        req.socket.destroy();
+        return;
+      }
+      return answer(200, released(draft));
     }
     return send(404, { ok: false, error: "no such function" }, { signature: "-" });
   });

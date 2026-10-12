@@ -15,7 +15,8 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildCloudState, CloudBridge } from "../src/cloud/bridge.js";
 import type { ObjectStore } from "../src/cloud/gcs.js";
-import { CrmRepository, MessageRepository, MIGRATIONS, migrate, pgDb, type Db } from "../src/storage/index.js";
+import { CrmRepository, MessageRepository, MIGRATIONS, migrate, pgDb, WebDraftRepository, type Db } from "../src/storage/index.js";
+import { newRequestId, parseCrmInbound } from "../src/studio/contract.js";
 import { DispatchApprovals } from "../src/v6/approvals.js";
 import { WebFunctionsClient } from "../src/web/client.js";
 import { WebPostHandoff } from "../src/web/handoff.js";
@@ -188,5 +189,24 @@ describe.skipIf(why !== null)(`live PostgreSQL (${why ?? BIN})`, () => {
     } finally {
       await web.close();
     }
+  });
+
+  it("web drafts over pooled connections: the same event twice at once applies once, two approvals at once claim once", async () => {
+    // the row lock (SELECT ... FOR UPDATE) of crm_web_drafts only matters when two connections race (PGlite has one)
+    const repo = new WebDraftRepository(db!);
+    const id = newRequestId();
+    await repo.create({ request_id: id, site_id: "g9-promo", reason: "manual", ref: { photoPrefix: "photos/2026-10-06/x_1/" }, requested_by: "live", at: "2026-10-12T05:00:00.000Z" });
+    const ready = parseCrmInbound({
+      content: Buffer.from(JSON.stringify({ kind: "g9-studio/1", type: "draft.ready", requestId: id, siteId: "g9-promo", from: "studio", at: "2026-10-12T05:01:00.000Z", draftId: "d1", previewUrl: "https://g9-web-test--c-d1.web.app", versionName: "sites/g9-web-test/versions/d1", expireTime: "2099-01-01T00:00:00Z", configVersion: 3, vehicles: 1, photos: 2, photosDropped: { plateMasking: 0, missing: 0 } })),
+      fields: { routingKey: "draft.ready" },
+      properties: {},
+    });
+    if (!ready.ok) throw new Error(ready.why);
+    const outcomes = await Promise.all([repo.applyEvent(ready, "2026-10-12T05:01:01.000Z"), repo.applyEvent(ready, "2026-10-12T05:01:01.000Z")]);
+    expect(outcomes.sort()).toEqual(["applied", "duplicate"]);
+    expect((await repo.get(id))!.events.map((e) => e.type)).toEqual(["draft.request", "draft.ready"]);
+    const claims = await Promise.all([repo.claimApproval(id, "2026-10-12T05:02:00.000Z"), repo.claimApproval(id, "2026-10-12T05:02:00.000Z")]);
+    expect(claims.map((c) => (c.ok ? "ok" : c.why)).sort()).toEqual(["busy", "ok"]);
+    expect((await repo.get(id))!.status).toBe("approving");
   });
 });

@@ -4,7 +4,11 @@
 # RabbitMQ(AMQP 0-9-1)를 TLS 5671 로만 엽니다. 평문 5672 는 닫힘. 관리 화면은 VM 안(127.0.0.1:15672)에서만.
 #   vhost /vector  CRM + AUTO AUCTION ANALYSIS 공용(검색 요청·답)
 #   vhost /crm     CRM 전용(AAA 계정은 접근 못 함)
+#   vhost /studio  웹 시안 주고받기(계약 g9-studio/1, 키트 0.5.2): CRM(crm) · 수집기(aaa) · STUDIO VM(studio) —
+#                  교환기 studio.flow(topic) · 큐 studio.in · aaa.studio · crm.studio(+ .dlq, dlx.studio). 셋 다 선언 권한 없음,
+#                  자기 큐만 읽고 studio.flow 에 자기 몫의 routing key 만 씀(topic 권한)
 # 계정 비밀번호는 /srv/g9-mq/creds/<계정>.pass (root 만 읽음). CRM 으로는 bootstrap 이 g9mq cred export → g9crm cred import-mq 로 옮김.
+# aaa · studio 는 Cloud Shell 한 줄로(g9mq cred export aaa → 수집기 g9 cred import-mq · studio → STUDIO VM, cloud/README.md 18장).
 #
 # Local testing (not for production): every path and port below can be overridden through the environment,
 # G9_SKIP_APT=1 skips package installation, G9_NO_SYSTEMD=1 starts RabbitMQ with `rabbitmq-server -detached`,
@@ -17,7 +21,7 @@ RMQ_ETC="${RMQ_ETC:-/etc/rabbitmq}"
 BIN_DIR="${BIN_DIR:-/usr/local/bin}"
 AMQPS_PORT="${AMQPS_PORT:-5671}"
 MGMT_PORT="${MGMT_PORT:-15672}"
-MQ_USERS="crm aaa"
+MQ_USERS="crm aaa studio"
 CERT_DAYS=825
 RENEW_SECONDS=$((30 * 86400))
 
@@ -159,6 +163,7 @@ apply_accounts() {
   say "vhost · 계정 · 권한"
   ensure_vhost /vector
   ensure_vhost /crm
+  ensure_vhost /studio
   local u; for u in $MQ_USERS; do ensure_user "$u"; done
   rabbitmqctl -q delete_user guest >/dev/null 2>&1 || true
   # configure / write / read
@@ -168,10 +173,29 @@ apply_accounts() {
   rabbitmqctl -q set_permissions -p /vector aaa '^(aaa\..*|dlx\.vector|vector\.control)$' '^(aaa\..*|dlx\.vector|vector\.control|amq\.default)$' '^(aaa\..*|dlx\.vector)$' >/dev/null
   rabbitmqctl -q set_permissions -p /crm crm '.*' '.*' '.*' >/dev/null
   rabbitmqctl -q clear_permissions -p /crm aaa >/dev/null 2>&1 || true
+  # studio (the STUDIO VM, kit 0.5.2) only ever enters /studio
+  rabbitmqctl -q clear_permissions -p /vector studio >/dev/null 2>&1 || true
+  rabbitmqctl -q clear_permissions -p /crm studio >/dev/null 2>&1 || true
+  apply_studio_permissions
+}
+
+# /studio (contract g9-studio/1 A): nobody declares anything (configure '^$' - the topology comes from definitions.json,
+# clients check it passively), each account reads its own queue and writes only to studio.flow, and the topic
+# permission limits the routing keys each may publish (read '.*': the accounts bind nothing).
+STUDIO_TOPIC_WRITE_crm='^(draft\.request|draft\.released)$'
+STUDIO_TOPIC_WRITE_aaa='^data\.ready$'
+STUDIO_TOPIC_WRITE_studio='^(draft\.started|data\.request|data\.received|draft\.ready|draft\.failed)$'
+apply_studio_permissions() {
+  rabbitmqctl -q set_permissions -p /studio crm '^$' '^studio\.flow$' '^crm\.studio$' >/dev/null
+  rabbitmqctl -q set_permissions -p /studio aaa '^$' '^studio\.flow$' '^aaa\.studio$' >/dev/null
+  rabbitmqctl -q set_permissions -p /studio studio '^$' '^studio\.flow$' '^studio\.in$' >/dev/null
+  rabbitmqctl -q set_topic_permissions -p /studio crm studio.flow "$STUDIO_TOPIC_WRITE_crm" '.*' >/dev/null
+  rabbitmqctl -q set_topic_permissions -p /studio aaa studio.flow "$STUDIO_TOPIC_WRITE_aaa" '.*' >/dev/null
+  rabbitmqctl -q set_topic_permissions -p /studio studio studio.flow "$STUDIO_TOPIC_WRITE_studio" '.*' >/dev/null
 }
 
 apply_topology() {
-  say "공용 토폴로지 (/vector: aaa.search · vector.control · dlx.vector · crm.search.reply)"
+  say "공용 토폴로지 (/vector: aaa.search · vector.control · dlx.vector · crm.search.reply · /studio: studio.flow · dlx.studio · studio.in · aaa.studio · crm.studio)"
   local f="$KIT/cloud/rabbitmq/definitions.json" t
   [ -s "$f" ] || die "토폴로지 파일이 없습니다: $f"
   # Debian's rabbitmqctl re-runs itself as the rabbitmq user (su rabbitmq), which cannot enter the root-only kit
@@ -180,6 +204,15 @@ apply_topology() {
   install -m 644 "$f" "$t"
   if ! rabbitmqctl -q import_definitions "$t" >/dev/null; then rm -f "$t"; die "토폴로지를 넣지 못했습니다 (rabbitmqctl import_definitions)"; fi
   rm -f "$t"
+  apply_studio_dlq_policy
+}
+
+# /studio dead letters are the messages that failed the contract or their handler (free text, photo object names,
+# vehicle data): kept 7 days and at most 1000 per queue, oldest dropped first. A policy, not queue arguments, so it can
+# be changed later without deleting the queues; re-applied on every install.
+STUDIO_DLQ_POLICY='{"message-ttl":604800000,"max-length":1000,"overflow":"drop-head"}'
+apply_studio_dlq_policy() {
+  rabbitmqctl -q set_policy -p /studio --apply-to queues studio-dlq '^(studio\.in|aaa\.studio|crm\.studio)\.dlq$' "$STUDIO_DLQ_POLICY" >/dev/null
 }
 
 install_tools() {

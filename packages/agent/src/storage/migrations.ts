@@ -382,6 +382,47 @@ CREATE TABLE crm_web_posts (
 CREATE INDEX crm_web_posts_open ON crm_web_posts (fetched_at) WHERE NOT final;
 `,
   },
+  {
+    version: "008_web_drafts",
+    sql: `
+-- Web page drafts the CRM asked the STUDIO VM for over MQ /studio (studio/flow.ts, PRD §3 D20, transfer X7): one row per
+-- request id (32 lowercase hex = the message correlation id), what the chain reported (draft.started · data.received ·
+-- draft.ready · draft.failed) and the CRM approval (crmApproveDraft on the web, then draft.released on MQ). The row holds
+-- reference values only (a photo folder prefix or stock ids), the preview / live addresses and counts - never the
+-- approval key, a plate number, a full VIN or customer data.
+CREATE TABLE crm_web_drafts (
+  request_id     text PRIMARY KEY CHECK (request_id ~ '^[0-9a-f]{32}$'),
+  site_id        text NOT NULL CHECK (site_id ~ '^[a-z0-9][a-z0-9-]{0,59}$'),
+  reason         text NOT NULL CHECK (reason IN ('manual', 'stock', 'price', 'schedule')),
+  ref            jsonb NOT NULL,  -- {photoPrefix} or {stockIds: [VIS, ...]}
+  requested_by   text NOT NULL CHECK (char_length(requested_by) BETWEEN 1 AND 80),
+  -- requested -> started -> data_received -> ready | failed; ready -> approving -> released | approve_failed (-> approving);
+  -- ready | approve_failed | approving -> superseded (a newer CRM draft of the site replaced it on the web: final)
+  status         text NOT NULL CHECK (status IN ('requested', 'started', 'data_received', 'ready', 'failed', 'approving', 'released', 'approve_failed', 'superseded')),
+  draft_id       text CHECK (draft_id ~ '^[A-Za-z0-9_-]{1,60}$'),
+  preview_url    text CHECK (char_length(preview_url) <= 2000),
+  version_name   text CHECK (char_length(version_name) <= 200),
+  config_version integer CHECK (config_version >= 0),
+  expire_time    timestamptz,
+  counts         jsonb NOT NULL DEFAULT '{}',  -- data.received and draft.ready counts (vehicles, photos, dropped ...)
+  failure_stage  text CHECK (failure_stage IN ('data', 'photos', 'build', 'check', 'deploy', 'register')),
+  failure_code   text CHECK (char_length(failure_code) <= 80),
+  approve_error  text CHECK (char_length(approve_error) <= 80),  -- the web's refusal code (bad-key, stale, ...) or HTTP status
+  approved_by    text CHECK (char_length(approved_by) <= 200),  -- the approver e-mail the web accepted
+  approved_at    timestamptz,
+  live_url       text CHECK (char_length(live_url) <= 2000),
+  release_name   text CHECK (char_length(release_name) <= 300),
+  request_sent_at  timestamptz,  -- draft.request confirmed by the broker (null = to be sent again)
+  released_sent_at timestamptz,  -- draft.released confirmed by the broker (null while released = to be sent again)
+  last_error     text CHECK (char_length(last_error) <= 200),  -- MQ error class only
+  events         jsonb NOT NULL DEFAULT '[]',  -- [{type, at}] as the chain reported it (newest 30)
+  created_at     timestamptz NOT NULL,
+  updated_at     timestamptz NOT NULL
+);
+CREATE INDEX crm_web_drafts_created ON crm_web_drafts (created_at DESC);
+CREATE INDEX crm_web_drafts_unsent ON crm_web_drafts (created_at) WHERE (status = 'requested' AND request_sent_at IS NULL) OR (status = 'released' AND released_sent_at IS NULL);
+`,
+  },
 ];
 
 /** Apply pending migrations; returns the versions applied now. */

@@ -25,7 +25,7 @@
 | --- | --- |
 | `packages/contracts` (`@crm/contracts`) | 도메인 레코드·설정·전송 계약(X2·X3·X4·X5·매니페스트) zod 스키마, 연동 기준값(`AAA_BASELINE` 등), JSON Schema(`packages/contracts/schemas/`) |
 | `packages/encoding` (`@crm/encoding`) | v6 576 배치·가중치 프로필·가중합 점수·가중 공간·블록별 평균·float32 코덱, 인코딩 코어 인터페이스와 임베더 사이드카 클라이언트, 버전 관측(`observeRelease`) |
-| `packages/agent` (`@crm/agent`) | METHOD 1~4 · 벡터북 · VECTOR GRAPH(`src/v6`, `src/graph`), 시험 콘솔(`src/trial`) · 시험 웹 페이지(`browser/`), 발송 승인, 제시 가격·견적 통화·제약·고객 메시지·개인정보 제거·문의 파서(구조 조건 포함)·관리 화면·PostgreSQL 저장·CLI `crm`, WhatsApp 수신(`src/whatsapp`) · 메시지 로그와 분류(`src/messages`), 검색 품질 평가(`src/eval`) |
+| `packages/agent` (`@crm/agent`) | METHOD 1~4 · 벡터북 · VECTOR GRAPH(`src/v6`, `src/graph`), 시험 콘솔(`src/trial`) · 시험 웹 페이지(`browser/`), 발송 승인, 제시 가격·견적 통화·제약·고객 메시지·개인정보 제거·문의 파서(구조 조건 포함)·관리 화면·PostgreSQL 저장·CLI `crm`, WhatsApp 수신(`src/whatsapp`) · 메시지 로그와 분류(`src/messages`), 검색 품질 평가(`src/eval`), AAA MQ 검색(`src/mq`) · X5(`src/x5`), 웹 게시 인계(`src/web`), 웹 시안 — MQ `/studio` · CRM 승인(`src/studio`, 관리 화면 `src/admin/web-drafts.ts`) |
 
 ## METHOD 정의 ↔ 구현
 
@@ -338,6 +338,7 @@ node packages/agent/dist/cli.js messages train --apply                          
 | `004_whatsapp` | `crm_customer_identities`(wa_id · BSUID), `crm_customer_merge_candidates`, `crm_wa_inbox`(웹훅 원문), `crm_messages`(채널 공통 메시지 로그: 방향 in·out·echo, 출처 live·history·import, 분류 · 처리 상태), `crm_message_label_log`, `crm_wa_status_events`, `crm_wa_contacts`(24시간 창), `crm_consents`, `crm_classifier_models` |
 | `005_vis` | `crm_lots.vis`(VIS = VIN 10~17자리, 형식 검사 · 색인 — 재출품이 있어 유일하지 않음), 생성 열 `stock_no`(낙찰 · 매입이면 VIS = 재고번호) |
 | `006_cloud_requests` | `crm_cloud_requests`(Apps Script 화면 요청 번호마다 한 줄 — 적용 전에 잡고 답과 함께 끝냄: 두 패스가 동시에 돌아도 · 답 파일을 못 올려도 한 번만 적용) |
+| `008_web_drafts` | `crm_web_drafts`(CRM 이 MQ `/studio` 로 요청한 웹 시안마다 한 줄: 요청 번호(= 메시지 correlation id) · 사유 · 참조 값(사진 폴더 접두어 또는 VIS) · 요청자, 상태 `requested` → `started` → `data_received` → `ready` \| `failed`, 승인 `approving` → `released` \| `approve_failed`, 웹 시안 id · 미리보기 주소 · 버전 · 설정 판 · 만료, 수 · 실패 단계 · 코드 · 웹의 거절 코드 · 승인자 이메일 · 운영 주소 · release, MQ 확인 시각 두 개 · 단계 기록 — 승인키 없음) |
 | `007_web_posts` | `crm_web_posts`(웹 플랫폼이 넘긴 WhatsApp 게시마다 한 줄: 사이트 · 게시 · 릴리스 · 페이지 주소 · 제목 · 게시 문구, 승인 방식, 상태 `queued` · `approved` · `rejected` · `no-audience` · `invalid`, 받을 사람 수 · 발송 수, 웹에 알린 결과 `accepted` · `skipped` · 알린 시각 · 시도 · 오류(HTTP 상태만) · 끝남 — 받는 사람은 `crm_dispatches` 에만) |
 
 고객 벡터는 릴리스별로 저장하고 섞지 않습니다. 인코더 릴리스가 바뀌면 다음 사이클이 새 공간에서 다시 계산합니다.
@@ -360,18 +361,18 @@ npm run trial-page     # 시험 웹 페이지 packages/agent/dist/crm-trial.html
 GCP 에 CRM VM(`g9-crm`) · MQ VM(`g9-mq`)을 만들고, 휴대폰 · PC 용 CRM 화면(Apps Script 웹 앱)을 붙입니다. 설치는 사용자가 Cloud Shell 에서 키트로 합니다. 자세한 절차 · 비용 · 보안 · 지우기는 [cloud/README.md](cloud/README.md) 에 있습니다.
 
 ```bash
-bash cloud/make_kit.sh                                  # 개발 환경: g9-crm-kit-v0.5.1.tgz 만들기
+bash cloud/make_kit.sh                                  # 개발 환경: g9-crm-kit-v0.5.2.tgz 만들기
 # Cloud Shell (키트 업로드 뒤):
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.5.1.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
-# → 끝 줄 "v0.5.1 crm-ok mq-ok" · 버킷 이름 · 문의·검색(AAA 시험 대역) · X5 주소 · 관리 화면 터널 명령 · 빠진 자격 증명
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.5.2.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+# → 끝 줄 "v0.5.2 crm-ok mq-ok" · MQ /studio 한 줄 명령 2개(aaa → 수집기, studio → STUDIO VM) · 버킷 이름 · 문의·검색(AAA 시험 대역) · X5 주소 · 관리 화면 터널 명령 · 빠진 자격 증명
 ```
 
-- **만드는 것:** 전용 서비스 계정 2개 · CRM 전용 버킷 `g9-crm-data-<프로젝트>`(권한은 CRM 서비스 계정 · 승인자 · 프로젝트 소유자만, 소프트 삭제 끔) · Cloud NAT · 방화벽(IAP SSH · 서브넷 안 AMQPS 허용 800, 그 밖 전부 차단 900) · VM 2대(외부 IP 없음). MQ 는 RabbitMQ TLS 5671 · vhost `/vector` · `/crm`, CRM 은 PostgreSQL 16 + pgvector · Node 22 · systemd 서비스(`g9-crm-admin` · `g9-crm-sync` · `g9-crm-wa-webhook` · `g9-crm-wa-worker` · `g9-crm-web-posts`).
+- **만드는 것:** 전용 서비스 계정 2개 · CRM 전용 버킷 `g9-crm-data-<프로젝트>`(권한은 CRM 서비스 계정 · 승인자 · 프로젝트 소유자만, 소프트 삭제 끔) · Cloud NAT · 방화벽(IAP SSH · 서브넷 안 AMQPS 허용 800, 그 밖 전부 차단 900) · VM 2대(외부 IP 없음). MQ 는 RabbitMQ TLS 5671 · vhost `/vector` · `/crm` · `/studio`(v0.5.2, 계정 crm · aaa · studio), CRM 은 PostgreSQL 16 + pgvector · Node 22 · systemd 서비스(`g9-crm-admin` · `g9-crm-sync` · `g9-crm-wa-webhook` · `g9-crm-wa-worker` · `g9-crm-web-posts` · `g9-crm-studio`).
 - **CRM 화면:** `cloud/apps_script/` 의 `Code.gs` · `Index.html` · `appsscript.json` 을 script.google.com 에 붙여넣고 `BUCKET` 을 바꾼 뒤 웹 앱(실행 사용자 나 · 액세스 나만)으로 배포 → `…/exec` 주소. 문의·검색(첫 탭) · 발송 승인 · 메시지 로그 · 요약 탭.
 - **문의·검색 (v0.4.1, PRD §3 D17):** 문의마다 **입력 값**(CRM 이 읽은 조건)과 **AAA 반환 값**(검색 대역 · 기준 · 4.1 단계 · 결과 표 · CRM 판단 · 제시 가격), 그리고 화면에서 문의를 넣어 보는 **문의 시험**(`INQUIRY_TEST` → `state/tests/<id>.json`, 발송 · 저장 없음). AAA 의 MQ 검색이 생기기 전까지는 `AAA_NORM_BUCKET`(→ VM `CRM_AAA_NORM_BUCKET`)을 주면 AAA 버킷 `norm/` 일자 파일로 시험 대역 검색(시험 콘솔과 같은 코드, "시험 대역 T(문장 임베딩 아님)"), 주지 않으면 "AAA 연결 전 — 반환 값 없음" 과 보낼 X2 요청만. VM 서비스 계정은 IAM 조건으로 `norm/` 읽기 · 목록만 받습니다.
 - **AAA 검색 MQ · X5 (v0.5.0, PRD §3 D18 — 사용자 결정 "권장 순서 수용>1.2.3 순차 진행 요청"):** `crm cloud-sync` 가 `CRM_AMQP_URL` · `CRM_AMQP_CA`(bootstrap 이 MQ VM 에서 옮김)로 RabbitMQ 에 붙어 문의·검색의 시험 실행을 **X2 → X3**(`AmqpSearchClient` — TLS · 자체 CA, publisher confirm · mandatory, `crm.search.reply` passive, 형식 오류 답 → DLQ, 끊기면 재연결, `vector.control` 로 활성 release)로 먼저 보내고, 답하지 못하면 `norm/` 시험 대역(없으면 연결 전)으로 대신합니다 — 차단기 60초~10분. `AAA_VM=g9-collector` 를 주면 AAA VM 에 태그 `g9-aaa` · 방화벽 `g9-allow-x5` 를 두고 **X5**(`HttpLotSource` — `POST /x5/lots`, 메타데이터 서버의 Google 서명 ID 토큰, 공유 비밀 없음)를 켭니다. 확인: `sudo g9crm mq-check` · `sudo g9crm x5-check`. AAA 쪽 사양: [docs/AAA_MQ_WORKER.md](docs/AAA_MQ_WORKER.md) · [docs/AAA_X5_HTTP.md](docs/AAA_X5_HTTP.md) — AAA 가 만들기 전까지 두 클라이언트는 **실제 RabbitMQ · HTTP 모의 서버로만 확인됨(AAA 와는 미확인)**.
 - **버킷 다리:** `crm cloud-sync` 가 30초마다 화면의 요청(`requests/<id>.json`)을 관리 화면과 같은 경로로 처리하고(번호를 DB 에 먼저 잡아 한 번만 적용) 상태 파일(`state/summary.json` · `messages.json` · `approvals.json` · `inquiries.json`, 가린 사본만)을 올립니다. 발송은 꺼진 채(`WA_SEND_ENABLED=false`)입니다.
-- **VM 명령:** `sudo g9crm status | log | mq-check | x5-check | cred set anthropic | cred set wa | cred set web | web-approval | web-sync | sync | version`, `sudo g9mq status | cred export aaa`. 관리 화면은 VM 안 127.0.0.1:8765 — gcloud 가 깔린 PC 에서 `gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 8765:127.0.0.1:8765` 뒤 `http://localhost:8765`(Cloud Shell 웹 미리보기로는 열리지 않음).
+- **VM 명령:** `sudo g9crm status | log | mq-check | x5-check | cred set anthropic | cred set wa | cred set web | web-approval | web-sync | studio | studio-sync | sync | version`, `sudo g9mq status | cred export aaa | cred export studio`. 관리 화면은 VM 안 127.0.0.1:8765 — gcloud 가 깔린 PC 에서 `gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 8765:127.0.0.1:8765` 뒤 `http://localhost:8765`(Cloud Shell 웹 미리보기로는 열리지 않음).
 
 ## 웹 게시 인계 (요청 ⑤ "CRM 작업 진행 요청", PRD §3 D19 · 전송 X6)
 
@@ -383,6 +384,22 @@ G9 웹 플랫폼(Catalogue-STUDIO `web/`)이 승인키로 공개한 릴리스의
 - **결과.** `POST <함수 주소>/postResult` 로 건수만: 받을 사람 있음 → `accepted`(보낼 때 살아 있는 발송 수), 없음 · 잘못된 게시 · 모두 반려 → `skipped`(0). **`sent` 는 보내지 않습니다**(발송기 없음, `WA_SEND_ENABLED=false`). 웹에 닿지 않으면 다음 번에 다시(웹이 답하지 않으면 그 패스의 나머지 결과도), 404 와 `skipped` 의 409 는 끝. `accepted` 의 409 는 앞선 시도가 닿고 답만 잃은 것으로 보고 계속 지켜봅니다(뒤에 모두 반려되면 `skipped`).
 - **비밀 값.** `CRM_WEBHOOK_SECRET` 은 웹과 바이트까지 같아야 합니다 — 끝 줄바꿈 없이(웹 쪽은 `openssl rand -hex 32 | tr -d '\n' | … secrets:set CRM_WEBHOOK_SECRET --data-file=-`). `outbox=HTTP 401` 이면 대개 이것입니다.
 - 운영(자격 증명 `sudo g9crm cred set web`, 승인 방식 `web-approval`, 한 번 돌리기 `web-sync`): [cloud/README.md](cloud/README.md) 17장.
+
+## 웹 시안 (2026-10-12 결정 ①~⑧, PRD §3 D20 · 전송 X7)
+
+경매장 사진(K Car · 오토벨)과 경매 출품 정보는 **CRM 승인을 거친 것만** 밖으로 나갑니다 — CRM 1:1 발송과 STUDIO 웹페이지 두 길뿐이고, KOLON 은 어느 길로도 나가지 않습니다(약관 제14조). 웹페이지의 길은 MQ VM 의 vhost `/studio`(계약 `g9-studio/1`, `packages/agent/src/studio`)입니다.
+
+```
+CRM 요청 (draft.request: 사유 + 사진 폴더 접두어 | VIS)  →  STUDIO 시안 생성 시작 (draft.started)  →  수집기 자료 요청 (data.request)
+→ 수집기 (data.ready: 재고 피드 /2)  →  STUDIO 수령 확인 (data.received)  →  시안 생성 완료 · CRM 에 송부 (draft.ready: 미리보기 주소 · 수)
+→ CRM 승인 · 배포 (관리 화면: 승인자 이메일 + 승인키 → 서명 HTTPS crmApproveDraft 한 번)  →  MQ 알림 (draft.released)
+```
+
+- **요청.** 관리 화면 **웹 시안**(`/web-drafts`) 또는 `crm studio request --photo-prefix photos/2026-10-06/글로비스_1135/ | --stock-ids A,B [--reason manual|stock|price|schedule]`. CRM 은 참조 값만 보내고 자료는 수집기가 STUDIO 에 직접 줍니다. KOLON 폴더 · 차량번호 · VIN 모양 · 없는 날짜는 거절.
+- **상태.** `crm studio events`(키트 서비스 `g9-crm-studio`)가 `crm.studio` 의 알림으로 `crm_web_drafts` 를 앞으로만 옮깁니다(같은 알림 · 늦은 알림 · 모르는 요청은 그대로 ack, 계약 밖은 `crm.studio.dlq`). 브로커가 확인하지 않은 `draft.request` · `draft.released` 는 1분 뒤부터 다시 보냅니다.
+- **승인.** 상세 화면에서 미리보기를 본 뒤 승인자 이메일 + 승인키 → `POST <CRM_WEB_FUNCTIONS_URL>/crmApproveDraft`(`CRM_WEBHOOK_SECRET` 서명, 웹 시험 벡터 재현, 다시 시도 없음) → 200 이면 `released` + `draft.released`, 403 `not-approver` · `bad-key` · `locked` 와 409 `stale` · `expired` · `version-mismatch` · `not-review` 는 한국어 이유. 409 `superseded`(같은 사이트의 더 새 CRM 요청 시안이 웹에서 이 시안을 대체함 — 웹은 사이트마다 가장 나중에 등록된 CRM 시안만 승인받음)는 끝난 상태 **대체됨**이고, 같은 사이트의 새 `draft.ready` 가 오면 앞서 준비된 시안도 곧바로 대체됨으로 바뀝니다(승인 양식 없음 — 최신 시안을 승인). **승인키는 MQ · DB · 로그 · 버킷 · 응답 화면에 남지 않습니다.** Apps Script 화면으로는 승인할 수 없습니다.
+- **MQ 권한.** `crm` 은 `/studio` 에서 `crm.studio` 만 읽고 `draft.request` · `draft.released` 만 보낼 수 있습니다(topic 권한, 선언 권한 없음 — 실제 RabbitMQ 로 시험). 접속 정보는 `CRM_STUDIO_AMQP_URL`(없으면 `CRM_AMQP_URL` 의 vhost 를 `/studio` 로).
+- 운영(한 줄 명령 · 결과 표 · 끄기): [cloud/README.md](cloud/README.md) 18장.
 
 ## CLI
 
@@ -404,6 +421,9 @@ node packages/agent/dist/cli.js cloud-sync --bucket g9-crm-data-g9auto [--interv
 node packages/agent/dist/cli.js mq-check [--release vr-6.0.0-e1] [--lane interactive|batch] [--timeout 20]   # X2 → X3 왕복 한 번 (CRM_AMQP_URL · CRM_AMQP_CA)
 node packages/agent/dist/cli.js x5-check [--release R] ['<lot_key>' …]           # X5 조회 한 번 (CRM_X5_URL, 메타데이터 ID 토큰)
 node packages/agent/dist/cli.js web-posts [--site g9-promo] [--interval 60] [--once]   # 웹 게시 인계 (CRM_WEB_FUNCTIONS_URL · CRM_WEBHOOK_SECRET(_FILE) · CRM_WEB_POSTS_APPROVAL)
+node packages/agent/dist/cli.js --pglite ./crm-db studio request --photo-prefix 'photos/2026-10-06/글로비스_1135/' --reason manual   # 웹 시안 요청 (CRM_STUDIO_AMQP_URL · CRM_AMQP_CA)
+node packages/agent/dist/cli.js --pglite ./crm-db studio events [--interval 30] [--once]   # crm.studio → crm_web_drafts, 못 보낸 것 다시 보내기
+node packages/agent/dist/cli.js --pglite ./crm-db studio status                  # 웹 시안 목록 (MQ 없음)
 node packages/agent/dist/cli.js version                                          # 키트 버전 (cloud/VERSION 과 같음)
 ```
 

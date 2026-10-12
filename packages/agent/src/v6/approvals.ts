@@ -7,8 +7,11 @@
  * A dispatch without an inquiry (a web release hand-off, web/handoff.ts) is checked on its own channel: the
  * recipient's newest marketing / all consent record must not be a withdrawal, and for a web release (an ad nobody
  * asked for) it must be a grant with no marketing / all withdrawal on any channel at or after it (PRD §3 D19).
+ * A plan that carries a KOLON lot cannot be approved: KOLON photos and listings never go out (PRD §3 D20; METHOD 3 no
+ * longer puts them in a plan, this stops plans stored before that).
  */
 import { CrmRepository, type DispatchRow } from "../storage/repository.js";
+import { isKolonLot } from "./lots.js";
 import { consentBlocks } from "./targeting.js";
 
 /** data.source of the dispatches the web release hand-off plans (web/handoff.ts). */
@@ -17,6 +20,14 @@ export const WEB_RELEASE_SOURCE = "web-release";
 /** The recipient withdrew consent since the plan was made: reject it instead. */
 export class ConsentWithdrawnError extends Error {
   override name = "ConsentWithdrawnError";
+}
+
+/**
+ * The plan carries a KOLON lot: reject it instead. A ConsentWithdrawnError for its callers (the admin screen, the
+ * Apps Script bridge and the web hand-off show or act on it the same way: no approval, a reason in Korean).
+ */
+export class KolonLotError extends ConsentWithdrawnError {
+  override name = "KolonLotError";
 }
 
 export interface Decider {
@@ -47,6 +58,9 @@ export class DispatchApprovals {
     const channel = typeof row?.channel === "string" ? row.channel : "unknown";
     const inquiry = typeof row?.inquiry_id === "string" ? await this.repo.getInquiry(row.inquiry_id) : null;
     const recipients = Array.isArray(row?.recipient_ids) ? row.recipient_ids.map(String) : [];
+    if (row?.status === "pending_approval" && Array.isArray(row.lot_keys) && row.lot_keys.some((k) => isKolonLot(String(k)))) {
+      throw new KolonLotError("KOLON 출품이 든 발송입니다 — KOLON 사진 · 출품 정보는 밖으로 내보내지 않습니다(약관 제14조). 승인할 수 없습니다. 반려하세요");
+    }
     if (row?.status === "pending_approval" && inquiry) {
       const withdrawals = await this.repo.consentWithdrawals();
       if (recipients.some((id) => consentBlocks(withdrawals.get(id), id, inquiry))) {
