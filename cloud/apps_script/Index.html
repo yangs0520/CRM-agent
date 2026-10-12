@@ -6,133 +6,467 @@
 <base target="_top">
 <title>G9 CRM</title>
 <style>
-/* Layout: phone first - sticky header with tabs, one column of cards; wider screens only widen the column. */
+/*
+ * G9 CRM screen — the G9 AUTO TRADERS "Elegance" design (2026-10-12): neutral surfaces, one blue, thin lines.
+ * PC: menu rail · top bar · views (대화 = 3 panes). Phone (≤ 760 px): the rail becomes the bottom tab bar.
+ * Colours are tokens; dark mode follows the device unless the screen's theme button fixed light or dark.
+ */
 :root {
-  --bg: #eef1f3; --panel: #ffffff; --panel-2: #f5f7f8; --ink: #131b22; --muted: #5b6874; --line: #d8dfe5;
-  --accent: #1d5bb8; --accent-ink: #ffffff;
-  --ok: #13744a; --ok-bg: #def2e7; --warn: #8f5500; --warn-bg: #f8ecd5; --bad: #b0261f; --bad-bg: #f9e2df;
-  --c-inq: #1d5bb8; --c-file: #0e7066; --c-doc: #6a3fb5; --c-fund: #8f5500; --c-other: #4a5864;
+  color-scheme: light;
+  --bg: #f6f7f9; --surface: #ffffff; --surface-soft: #f8f9fb; --surface-hover: #f1f4f8;
+  --ink: #202632; --muted: #5f6b78; --faint: #7a8796; --line: #e7ebf0; --line-strong: #d9e0e8;
+  --accent: #1d5bb8; --accent-hover: #174c9c; --accent-soft: #edf3fc; --accent-ink: #174f9e; --on-accent: #ffffff;
+  --amber: #8a5b0c; --amber-soft: #fff8e9; --amber-line: #e3cf9f;
+  --danger: #a54845; --danger-soft: #fbeeed; --success: #2f6b56; --success-soft: #eaf4ef;
+  --rail: #f5f6f6; --rail-text: #5f6b78; --rail-active: #174f9e; --rail-highlight: #e8eef8;
+  --outgoing: #edf3fc; --phone: #eef1f5; --overlay: rgba(14, 23, 35, .38); --shadow: 0 12px 40px rgba(18, 28, 45, .16);
+  --c-inq: #1d5bb8; --c-file: #0e7066; --c-doc: #6a3fb5; --c-fund: #8a5b0c; --c-other: #4a5864;
+  --g-sales: #1d5bb8; --g-contract: #6a3fb5; --g-payment: #8a5b0c; --g-shipping: #2f6b56;
+  --stage-done: #7398c9; --stage-now: #1d5bb8;
+  --radius: 12px; --topbar-h: 64px; --rail-w: 84px; --foot-h: 28px; --tab-h: 62px;
+  /* aliases the 문의·검색 · 메시지 로그 parts were written with */
+  --panel: var(--surface); --panel-2: var(--surface-soft); --accent-ink-2: var(--on-accent);
+  --ok: var(--success); --ok-bg: var(--success-soft); --warn: var(--amber); --warn-bg: var(--amber-soft); --bad: var(--danger); --bad-bg: var(--danger-soft);
 }
 @media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #101418; --panel: #182026; --panel-2: #1f2930; --ink: #e3e9ee; --muted: #9aa8b4; --line: #2e3a44;
-    --accent: #6ea4ff; --accent-ink: #0b1220;
-    --ok: #5fd08e; --ok-bg: #12301f; --warn: #f0b860; --warn-bg: #33270f; --bad: #ff8a80; --bad-bg: #3a1714;
-    --c-inq: #6ea4ff; --c-file: #4fc7b8; --c-doc: #b493f0; --c-fund: #f0b860; --c-other: #9aa8b4;
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #141b24; --surface: #1a232e; --surface-soft: #1e2834; --surface-hover: #243140;
+    --ink: #e4eaf1; --muted: #a7b4c3; --faint: #8f9eb0; --line: #2c3745; --line-strong: #3b4859;
+    --accent: #79a8ee; --accent-hover: #93baf4; --accent-soft: #243954; --accent-ink: #a9c8f5; --on-accent: #0b1220;
+    --amber: #e2bb72; --amber-soft: #322b20; --amber-line: #65533b;
+    --danger: #f0aaa5; --danger-soft: #3a2121; --success: #9fd0bc; --success-soft: #1c3029;
+    --rail: #101822; --rail-text: #a7b4c3; --rail-active: #ffffff; --rail-highlight: #25354a;
+    --outgoing: #233956; --phone: #28313e; --overlay: rgba(0, 0, 0, .58); --shadow: 0 12px 40px rgba(0, 0, 0, .5);
+    --c-inq: #8fb6f2; --c-file: #63c9bb; --c-doc: #bea0f2; --c-fund: #e2bb72; --c-other: #a7b4c3;
+    --g-sales: #8fb6f2; --g-contract: #bea0f2; --g-payment: #e2bb72; --g-shipping: #9fd0bc;
+    --stage-done: #4d6f9e; --stage-now: #79a8ee;
   }
 }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #141b24; --surface: #1a232e; --surface-soft: #1e2834; --surface-hover: #243140;
+  --ink: #e4eaf1; --muted: #a7b4c3; --faint: #8f9eb0; --line: #2c3745; --line-strong: #3b4859;
+  --accent: #79a8ee; --accent-hover: #93baf4; --accent-soft: #243954; --accent-ink: #a9c8f5; --on-accent: #0b1220;
+  --amber: #e2bb72; --amber-soft: #322b20; --amber-line: #65533b;
+  --danger: #f0aaa5; --danger-soft: #3a2121; --success: #9fd0bc; --success-soft: #1c3029;
+  --rail: #101822; --rail-text: #a7b4c3; --rail-active: #ffffff; --rail-highlight: #25354a;
+  --outgoing: #233956; --phone: #28313e; --overlay: rgba(0, 0, 0, .58); --shadow: 0 12px 40px rgba(0, 0, 0, .5);
+  --c-inq: #8fb6f2; --c-file: #63c9bb; --c-doc: #bea0f2; --c-fund: #e2bb72; --c-other: #a7b4c3;
+  --g-sales: #8fb6f2; --g-contract: #bea0f2; --g-payment: #e2bb72; --g-shipping: #9fd0bc;
+  --stage-done: #4d6f9e; --stage-now: #79a8ee;
+}
 * { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; }
-body { background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif; overflow-wrap: anywhere; }
-header { position: sticky; top: 0; z-index: 5; background: var(--panel); border-bottom: 1px solid var(--line); padding: 8px 16px 0; }
-.top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.top h1 { font-size: 17px; margin: 0; }
-.top .sp { flex: 1; }
+html, body { margin: 0; padding: 0; height: 100%; }
+body { background: var(--bg); color: var(--ink); font: 14px/1.5 "Noto Sans KR", system-ui, -apple-system, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; overflow: hidden; overflow-wrap: anywhere; -webkit-font-smoothing: antialiased; }
+button, input, textarea, select { font: inherit; color: inherit; }
+button { cursor: pointer; background: none; border: 0; }
+button:disabled { cursor: default; opacity: .5; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+svg.i { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; vertical-align: middle; }
+input[type=text], input[type=search], input[type=number], input[type=date], textarea, select {
+  width: 100%; background: var(--surface); color: var(--ink); border: 1px solid var(--line-strong); border-radius: 8px; padding: 8px 10px; min-height: 40px; }
+input[type=date] { width: auto; color-scheme: light dark; }
+textarea { min-height: 64px; resize: vertical; }
+input::placeholder, textarea::placeholder { color: var(--faint); opacity: 1; }
 .muted { color: var(--muted); font-size: 13px; }
-.notice { color: var(--bad); font-size: 12px; font-weight: 600; }
-nav { display: flex; gap: 4px; margin-top: 6px; overflow-x: auto; }
-nav button { flex: 1; min-width: 0; border: 0; border-bottom: 3px solid transparent; background: none; color: var(--muted); font: inherit; font-weight: 600; padding: 8px 4px; cursor: pointer; white-space: nowrap; }
-nav button[aria-selected="true"] { color: var(--accent); border-bottom-color: var(--accent); }
-.badge { display: inline-block; min-width: 20px; padding: 0 6px; border-radius: 10px; background: var(--bad); color: #fff; font-size: 12px; text-align: center; }
+.notice { color: var(--danger); font-size: 12px; font-weight: 600; }
+.sp { flex: 1; }
+.hidden { display: none !important; }
+
+/* ── shell ── */
+.app { display: grid; grid-template-columns: var(--rail-w) minmax(0, 1fr); height: 100vh; height: 100dvh; }
+nav.rail { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 16px 10px 12px; background: var(--rail); border-right: 1px solid var(--line); overflow-y: auto; }
+.brand { display: grid; place-items: center; width: 56px; height: 64px; margin: 0 0 14px; }
+.brand img { height: 46px; width: auto; }
+.logo-dark { display: none; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .logo-light { display: none; } :root:not([data-theme="light"]) .logo-dark { display: inline; } }
+:root[data-theme="dark"] .logo-light { display: none; }
+:root[data-theme="dark"] .logo-dark { display: inline; }
+nav.rail button { position: relative; width: 64px; min-height: 62px; padding: 8px 2px 6px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border-radius: 10px; color: var(--rail-text); font-size: 11px; font-weight: 600; white-space: nowrap; }
+nav.rail button:hover { background: var(--rail-highlight); }
+nav.rail button[aria-selected="true"] { background: var(--rail-highlight); color: var(--rail-active); }
+nav.rail button[aria-selected="true"]::before { content: ""; position: absolute; left: -10px; top: 14px; bottom: 14px; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent); }
+nav.rail svg.i { width: 21px; height: 21px; }
+.lbl-s { display: none; }
+.badge { display: inline-block; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--danger); color: #fff; font-size: 11px; line-height: 18px; text-align: center; font-weight: 700; }
 .badge:empty { display: none; }
-main { max-width: 860px; margin: 0 auto; padding: 12px 16px 24px; }
-footer { max-width: 860px; margin: 0 auto; padding: 8px 16px 24px; color: var(--muted); font-size: 12px; }
-footer .notice { display: block; }
-button.btn { font: inherit; border: 1px solid var(--line); background: var(--panel-2); color: var(--ink); border-radius: 8px; padding: 8px 14px; cursor: pointer; }
-button.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
-button.btn.danger { color: var(--bad); border-color: var(--bad); }
-button.btn[aria-pressed="true"] { outline: 2px solid var(--accent); }
-button.btn:disabled { opacity: .5; cursor: default; }
-button.small { padding: 4px 10px; font-size: 13px; }
-.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin: 0 0 12px; }
+nav.rail .badge { position: absolute; top: 4px; right: 6px; }
+.main-col { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.topbar { flex: none; height: var(--topbar-h); display: flex; align-items: center; gap: 14px; padding: 0 20px 0 24px; background: var(--surface); border-bottom: 1px solid var(--line); min-width: 0; overflow: hidden; }
+.wordmark img { height: 18px; width: auto; display: block; }
+.view-title { color: var(--muted); font-size: 13px; padding-left: 14px; border-left: 1px solid var(--line-strong); white-space: nowrap; }
+#updated { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.pending-req { font-size: 12px; color: var(--amber); background: var(--amber-soft); border: 1px solid var(--amber-line); border-radius: 12px; padding: 2px 9px; white-space: nowrap; }
+.icon-btn { display: inline-grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; color: var(--muted); }
+.icon-btn:hover { background: var(--surface-hover); color: var(--ink); }
+main { flex: 1; min-height: 0; overflow: auto; position: relative; }
+main > section { padding: 28px 36px 40px; max-width: 1380px; margin: 0 auto; }
+main > section#tab-chat { padding: 0; max-width: none; height: 100%; }
+footer { flex: none; height: var(--foot-h); display: flex; align-items: center; gap: 10px; padding: 0 20px; border-top: 1px solid var(--line); background: var(--surface); color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; }
+.err { margin: 10px 20px 0; background: var(--danger-soft); color: var(--danger); border-radius: 8px; padding: 8px 12px; white-space: pre-wrap; font-size: 13px; }
+.empty { color: var(--muted); text-align: center; padding: 28px 10px; }
+.eyebrow { font-size: 11px; letter-spacing: .12em; color: var(--muted); font-weight: 700; text-transform: uppercase; }
+.page-head h2 { font-size: 24px; margin: 2px 0 4px; letter-spacing: -.01em; }
+.page-head p { margin: 0; color: var(--muted); font-size: 13px; }
+.page-head { margin-bottom: 22px; }
+
+/* ── buttons, chips ── */
+button.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink); border-radius: 9px; padding: 7px 14px; font-weight: 600; font-size: 13px; }
+button.btn:hover:not(:disabled) { background: var(--surface-hover); }
+button.btn.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+button.btn.primary:hover:not(:disabled) { background: var(--accent-hover); }
+button.btn.danger { color: var(--danger); border-color: var(--danger); }
+button.btn.ghost { border-color: transparent; background: none; color: var(--accent-ink); }
+button.btn[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: 0; }
+button.small, button.btn.small { min-height: 34px; padding: 4px 10px; font-size: 12.5px; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 10px; }
+.chip { font-size: 12.5px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink); border-radius: 16px; padding: 4px 11px; min-height: 32px; cursor: pointer; }
+.chip[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.chip .n { font-weight: 700; margin-left: 4px; }
+.seg { display: inline-flex; background: var(--surface-soft); border: 1px solid var(--line); border-radius: 10px; padding: 3px; gap: 2px; }
+.seg button { min-height: 34px; padding: 4px 12px; border-radius: 8px; font-size: 12.5px; color: var(--muted); font-weight: 600; display: inline-flex; gap: 6px; align-items: center; }
+.seg button[aria-pressed="true"] { background: var(--surface); color: var(--accent-ink); box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
+.tabs-line { display: flex; gap: 20px; border-bottom: 1px solid var(--line); margin: 0 0 18px; overflow-x: auto; }
+.tabs-line button { padding: 8px 0; min-height: 40px; font-size: 13px; color: var(--muted); border-bottom: 2px solid transparent; white-space: nowrap; font-weight: 600; }
+.tabs-line button[aria-pressed="true"] { color: var(--accent-ink); border-bottom-color: var(--accent); }
+.lab { display: inline-block; font-size: 11.5px; border-radius: 6px; padding: 0 7px; margin: 1px 4px 1px 0; border: 1px solid currentColor; line-height: 19px; white-space: nowrap; }
+.g-inquiry { color: var(--c-inq); } .g-demand_file { color: var(--c-file); } .g-demand_document { color: var(--c-doc); } .g-transfer_fund { color: var(--c-fund); } .g-other { color: var(--c-other); }
+.st { display: inline-block; font-size: 11.5px; border-radius: 6px; padding: 0 7px; line-height: 19px; font-weight: 600; }
+.st.open { background: var(--danger-soft); color: var(--danger); } .st.doing { background: var(--amber-soft); color: var(--amber); } .st.done { background: var(--success-soft); color: var(--success); }
+.st.hold { background: var(--amber-soft); color: var(--amber); } .st.cancelled { background: var(--surface-hover); color: var(--muted); }
+.pill { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; border-radius: 12px; padding: 1px 9px; border: 1px solid var(--line-strong); color: var(--muted); white-space: nowrap; }
+.pill.ok { color: var(--success); border-color: transparent; background: var(--success-soft); }
+.pill.warn { color: var(--amber); border-color: transparent; background: var(--amber-soft); }
+.pill.bad { color: var(--danger); border-color: transparent; background: var(--danger-soft); }
+.status { font-size: 12.5px; padding: 5px 9px; border-radius: 7px; margin-top: 8px; }
+.status.wait { background: var(--amber-soft); color: var(--amber); }
+.status.ok { background: var(--success-soft); color: var(--success); }
+.status.fail { background: var(--danger-soft); color: var(--danger); }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
+.w { color: var(--amber); font-weight: 600; }
+
+/* ── avatars, stage bar ── */
+.avatar { width: 40px; height: 40px; flex: 0 0 40px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 700; background: var(--surface-hover); color: var(--ink); letter-spacing: .02em; }
+.avatar.lg { width: 56px; height: 56px; flex-basis: 56px; font-size: 18px; }
+.avatar.a0 { background: #e3ecfa; color: #174f9e; } .avatar.a1 { background: #dcf1ee; color: #0e5f56; } .avatar.a2 { background: #ece4f8; color: #5a3399; }
+.avatar.a3 { background: #f8ecd5; color: #7a4c06; } .avatar.a4 { background: #eceff2; color: #3d4a56; } .avatar.a5 { background: #def2e7; color: #13603e; }
+.stagebar { display: flex; gap: 3px; width: 100%; margin: 8px 0 6px; }
+.stagebar span { display: block; height: 5px; flex: 1; border-radius: 2px; background: var(--line); }
+.stagebar span.done { background: var(--stage-done); }
+.stagebar span.now { background: var(--stage-now); }
+.stage-line { display: flex; justify-content: space-between; gap: 8px; font-size: 12.5px; }
+.stage-line strong { color: var(--accent-ink); }
+.gname { font-size: 11px; color: var(--muted); }
+
+/* ── 대화 ── */
+.chat { display: grid; grid-template-columns: 310px minmax(0, 1fr) 300px; height: 100%; min-height: 0; position: relative; }
+.chat.info-closed { grid-template-columns: 310px minmax(0, 1fr); }
+.chat.info-closed .info { display: none; }
+.inbox { display: flex; flex-direction: column; min-height: 0; background: var(--surface); border-right: 1px solid var(--line); }
+.inbox-head { padding: 22px 18px 10px; }
+.inbox-head h2 { margin: 0; font-size: 22px; display: flex; align-items: center; gap: 8px; }
+.count { font-size: 12px; color: var(--muted); background: var(--surface-hover); border-radius: 10px; padding: 0 8px; font-weight: 600; }
+.inbox-head .search { margin: 12px 0 8px; }
+.contacts { list-style: none; margin: 0; padding: 4px 8px 12px; overflow-y: auto; flex: 1; min-height: 0; }
+.contact { display: flex; width: 100%; text-align: left; gap: 11px; padding: 13px 10px; border-radius: 10px; align-items: flex-start; }
+.contact:hover { background: var(--surface-hover); }
+.contact[aria-pressed="true"] { background: var(--accent-soft); }
+.contact .copy { flex: 1; min-width: 0; }
+.contact .top { display: flex; gap: 8px; align-items: baseline; }
+.contact .top strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.contact time { color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+.contact time.late { color: var(--danger); font-weight: 600; }
+.contact .last { display: block; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+.contact .meta { display: flex; gap: 6px; align-items: center; margin-top: 4px; font-size: 11.5px; color: var(--muted); }
+.contact .meta .sp { flex: 1; }
+.thread { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--surface-soft); }
+.thread-head { flex: none; display: flex; align-items: center; gap: 12px; padding: 12px 18px; min-height: 68px; background: var(--surface); border-bottom: 1px solid var(--line); }
+.thread-head .who { min-width: 0; flex: 1; }
+.thread-head .who strong { font-size: 16px; }
+.thread-head .who .muted { display: block; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.deal-strip { flex: none; display: flex; align-items: center; gap: 10px; padding: 8px 18px; border-bottom: 1px solid var(--line); background: var(--surface); font-size: 12.5px; width: 100%; text-align: left; }
+.deal-strip > * { white-space: nowrap; }
+.deal-strip .stagebar { margin: 0; max-width: 220px; min-width: 56px; flex: 1 1 auto; }
+.deal-strip:hover { background: var(--surface-hover); }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 26px 10px; }
+.day { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; margin: 16px auto 12px; max-width: 280px; }
+.day::before, .day::after { content: ""; flex: 1; height: 1px; background: var(--line-strong); }
+.sys { text-align: center; color: var(--muted); font-size: 12px; margin: 8px auto; max-width: 92%; }
+.sys span { display: inline-block; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 2px 12px; }
+.sys button { color: var(--accent-ink); font-size: 12px; min-height: 28px; text-decoration: underline; }
+.msgrow { display: flex; flex-direction: column; margin: 6px 0 12px; max-width: 76%; }
+.msgrow.in { align-items: flex-start; }
+.msgrow.out { margin-left: auto; align-items: flex-end; }
+.bubble { padding: 10px 14px 8px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); white-space: pre-wrap; max-width: 100%; }
+.msgrow.in .bubble { border-top-left-radius: 4px; }
+.msgrow.crm .bubble { background: var(--outgoing); border-color: transparent; border-top-right-radius: 4px; }
+.msgrow.phone .bubble { background: var(--phone); border-color: transparent; border-top-right-radius: 4px; }
+.msgrow.pending .bubble { border: 1.5px dashed var(--amber-line); border-top-right-radius: 4px; }
+.msgrow.approved .bubble { border: 1px solid var(--line-strong); background: var(--outgoing); border-top-right-radius: 4px; }
+.bubble .kind { color: var(--muted); font-style: italic; }
+.bmeta { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 5px; font-size: 11.5px; color: var(--muted); }
+.bacts { display: flex; gap: 2px; flex-wrap: wrap; margin-top: 2px; }
+.bacts button { font-size: 12px; color: var(--accent-ink); min-height: 30px; padding: 2px 8px; border-radius: 7px; font-weight: 600; }
+.bacts button:hover { background: var(--surface-hover); }
+.assist { margin: -2px 0 14px; max-width: 76%; padding: 12px 14px; background: var(--surface); border: 1px solid var(--line-strong); border-left: 3px solid var(--accent); border-radius: 10px; }
+.assist .t { display: flex; gap: 6px; align-items: center; font-weight: 700; font-size: 12.5px; color: var(--accent-ink); }
+.assist .t .sp { flex: 1; }
+.assist p { margin: 6px 0 8px; font-size: 13px; }
+.assist.done { border-left-color: var(--success); }
+.composer { flex: none; padding: 10px 20px 12px; background: var(--surface-soft); border-top: 1px solid var(--line); }
+.winline { display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); margin: 0 0 6px; }
+.winline.closed { color: var(--danger); }
+.composer-box { border: 1px solid var(--line-strong); background: var(--surface); border-radius: 11px; padding: 8px 10px 8px; }
+.composer-box:focus-within { border-color: var(--accent); }
+.composer-box textarea { border: 0; padding: 4px; min-height: 52px; max-height: 160px; resize: vertical; background: transparent; }
+.composer-box textarea:focus-visible { outline: none; }
+.composer-tools { display: flex; align-items: center; gap: 8px; }
+.composer-foot { text-align: center; font-size: 11px; color: var(--muted); margin-top: 6px; }
+.info { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; background: var(--surface); border-left: 1px solid var(--line); padding: 18px 18px 24px; }
+.info h3 { font-size: 12px; color: var(--muted); font-weight: 700; margin: 18px 0 8px; display: flex; align-items: center; gap: 6px; }
+.info h3 .sp { flex: 1; }
+.info .person { display: flex; gap: 12px; align-items: center; }
+.info .person strong { font-size: 17px; display: block; }
+dl.kv { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; margin: 12px 0 0; font-size: 12.5px; }
+dl.kv dt { color: var(--muted); }
+dl.kv dd { margin: 0; text-align: right; }
+.deal-card { border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin: 0 0 10px; background: var(--surface-soft); }
+.deal-card .id { font-size: 11.5px; color: var(--muted); display: flex; justify-content: space-between; gap: 6px; }
+.deal-card .title { font-weight: 700; margin: 4px 0 2px; }
+.deal-card .next { font-size: 12px; color: var(--muted); }
+.deal-card .next strong { color: var(--ink); }
+.stats3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.stats3 strong { display: block; font-size: 20px; }
+.stats3 span { font-size: 11.5px; color: var(--muted); }
+.note-item { border-bottom: 1px solid var(--line); padding: 8px 0; font-size: 13px; white-space: pre-wrap; }
+.note-item .muted { font-size: 11.5px; display: block; }
+
+/* ── 고객 로그 ── */
+.stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin: 0 0 22px; }
+.stats > div { padding: 16px 18px; border-left: 1px solid var(--line); }
+.stats > div:first-child { border-left: 0; padding-left: 0; }
+.stats strong { display: block; font-size: 26px; font-weight: 600; }
+.stats span { font-size: 12px; color: var(--muted); }
+.stats button { text-align: left; width: 100%; }
+.split { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 24px; align-items: start; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 22px; min-width: 0; }
+.custlist { list-style: none; margin: 0; padding: 0; }
+.custlist .contact { padding: 10px; }
+.timeline { list-style: none; margin: 0; padding: 0; }
+.tl-day { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; margin: 18px 0 12px; }
+.tl-day::before, .tl-day::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.tl-item { display: flex; gap: 14px; position: relative; padding-bottom: 18px; }
+.tl-item::before { content: ""; position: absolute; top: 30px; left: 14px; bottom: 0; width: 1px; background: var(--line); }
+.tl-icon { width: 30px; height: 30px; flex: 0 0 30px; display: grid; place-items: center; background: var(--surface-soft); border: 1px solid var(--line); border-radius: 50%; color: var(--muted); }
+.tl-icon svg.i { width: 14px; height: 14px; }
+.tl-body { flex: 1; min-width: 0; padding-top: 4px; }
+.tl-top { display: flex; justify-content: space-between; gap: 12px; font-size: 12.5px; font-weight: 700; }
+.tl-top time { color: var(--muted); font-weight: 400; font-size: 11.5px; white-space: nowrap; }
+.tl-text { color: var(--muted); font-size: 13px; white-space: pre-wrap; margin-top: 4px; }
+
+/* ── 거래 진행 ── */
+.groups { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin: 0 0 18px; }
+.groups button { text-align: left; padding: 16px 18px; border-left: 1px solid var(--line); border-radius: 0; }
+.groups button:first-child { border-left: 0; }
+.groups button:hover { background: var(--surface-hover); }
+.groups button[aria-pressed="true"] { background: var(--accent-soft); }
+.groups strong { display: block; font-size: 28px; font-weight: 600; line-height: 1.2; }
+.groups strong small { font-size: 12px; color: var(--muted); font-weight: 400; margin-left: 3px; }
+.groups .gl { font-size: 12.5px; display: flex; gap: 6px; align-items: center; }
+.groups .gl::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.groups .gs { font-size: 11px; color: var(--muted); }
+.gc-sales { color: var(--g-sales); } .gc-contract { color: var(--g-contract); } .gc-payment { color: var(--g-payment); } .gc-shipping { color: var(--g-shipping); }
+.toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 0 0 14px; }
+.toolbar h3 { margin: 0; font-size: 16px; display: flex; gap: 8px; align-items: center; }
+.stagechips { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 16px; }
+.stagechips .chip { font-size: 12px; }
+.deal-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 16px; }
+.deal-tile { display: block; width: 100%; text-align: left; padding: 18px; border: 1px solid var(--line); background: var(--surface); border-radius: 12px; }
+.deal-tile:hover { border-color: var(--accent); }
+.deal-tile .head { display: flex; align-items: center; gap: 10px; }
+.deal-tile .head .avatar { width: 32px; height: 32px; flex-basis: 32px; font-size: 11px; }
+.deal-tile .head .nm { flex: 1; min-width: 0; font-size: 13px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.deal-tile .head .nm span { display: block; font-size: 11px; color: var(--muted); font-weight: 400; }
+.deal-tile .id { font-size: 11.5px; color: var(--muted); }
+.deal-tile .title { font-weight: 700; margin: 14px 0 12px; }
+.deal-tile .next { font-size: 12px; color: var(--muted); margin-top: 10px; }
+.deal-tile .next strong { display: block; color: var(--ink); font-weight: 500; }
+.deal-tile .foot { display: flex; justify-content: space-between; gap: 6px; align-items: center; border-top: 1px solid var(--line); margin-top: 12px; padding-top: 10px; font-size: 11.5px; color: var(--muted); }
+.deal-tile .foot .warn { color: var(--amber); font-weight: 600; }
+.board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.board .col h4 { display: flex; justify-content: space-between; margin: 0 0 10px; font-size: 13px; }
+.board .deal-tile { margin: 0 0 12px; padding: 14px; }
+
+/* ── dialog ── */
+dialog#dlg { border: 0; border-radius: 16px; padding: 0; width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); background: var(--surface); color: var(--ink); box-shadow: var(--shadow); }
+dialog#dlg::backdrop { background: var(--overlay); }
+.dlg-head { display: flex; align-items: center; gap: 10px; padding: 16px 18px 12px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--surface); z-index: 1; }
+.dlg-head h2 { margin: 0; font-size: 17px; flex: 1; }
+.dlg-body { padding: 14px 18px 8px; }
+.dlg-foot { display: flex; gap: 8px; justify-content: flex-end; padding: 10px 18px 16px; position: sticky; bottom: 0; background: var(--surface); border-top: 1px solid var(--line); flex-wrap: wrap; }
+.field { margin: 0 0 12px; }
+.field > label, .field > .lbl { display: block; font-size: 12.5px; font-weight: 600; margin: 0 0 4px; }
+.field .help { font-size: 12px; color: var(--muted); margin-top: 3px; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+.money { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 12px 0; }
+.money div { background: var(--surface-soft); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; min-width: 0; }
+.money span { display: block; font-size: 11px; color: var(--muted); }
+.money strong { font-size: 14px; }
+ol.steps { list-style: none; margin: 8px 0; padding: 0; }
+ol.steps li { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; border-bottom: 1px dashed var(--line); font-size: 13px; }
+ol.steps li .n { width: 24px; height: 24px; flex: 0 0 24px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 700; border: 1px solid var(--line-strong); color: var(--muted); }
+ol.steps li.done .n { background: var(--stage-done); border-color: transparent; color: #fff; }
+ol.steps li.now .n { background: var(--stage-now); border-color: transparent; color: var(--on-accent); }
+ol.steps li.now { font-weight: 700; }
+ol.steps li .en { color: var(--muted); font-size: 11.5px; font-weight: 400; }
+ol.steps li .when { margin-left: auto; color: var(--muted); font-size: 11.5px; font-weight: 400; text-align: right; }
+.toast { position: fixed; left: 50%; bottom: calc(var(--foot-h) + 18px); transform: translateX(-50%); background: var(--ink); color: var(--surface); padding: 9px 16px; border-radius: 10px; font-size: 13px; z-index: 50; max-width: calc(100vw - 32px); box-shadow: var(--shadow); }
+.toast:empty { display: none; }
+
+/* ── 발송 승인 · 문의·검색 · 메시지 로그 · 요약 (cards) ── */
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; margin: 0 0 14px; }
 .card h3 { margin: 0 0 4px; font-size: 16px; }
-.label { font-size: 12px; font-weight: 600; color: var(--muted); margin: 10px 0 4px; }
-.box { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; }
+.label { font-size: 12px; font-weight: 700; color: var(--muted); margin: 12px 0 5px; }
+.box { background: var(--surface-soft); border: 1px solid var(--line); border-radius: 9px; padding: 9px 11px; white-space: pre-wrap; }
 .box.send { border-left: 4px solid var(--accent); }
-.internal { border: 1px dashed var(--line); border-radius: 8px; padding: 6px 8px; margin-top: 10px; }
-.internal summary { cursor: pointer; font-weight: 600; font-size: 13px; }
-.item { border-top: 1px solid var(--line); padding: 6px 0; }
+.internal { border: 1px dashed var(--line-strong); border-radius: 9px; padding: 7px 10px; margin-top: 12px; }
+.internal summary { cursor: pointer; font-weight: 700; font-size: 13px; }
+.item { border-top: 1px solid var(--line); padding: 7px 0; }
 .item:first-of-type { border-top: 0; }
 .item dl { display: grid; grid-template-columns: minmax(84px, 34%) 1fr; gap: 2px 8px; margin: 0; font-size: 13px; }
 .item dt { color: var(--muted); }
 .item dd { margin: 0; }
-.w { color: var(--warn); font-weight: 600; }
-textarea, input[type=text] { width: 100%; font: inherit; color: var(--ink); background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
-input[type=date] { font: inherit; color: var(--ink); background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; color-scheme: light dark; }
-textarea { min-height: 54px; resize: vertical; }
-.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
-.status { font-size: 13px; padding: 4px 8px; border-radius: 6px; margin-top: 8px; }
-.status.wait { background: var(--warn-bg); color: var(--warn); }
-.status.ok { background: var(--ok-bg); color: var(--ok); }
-.status.fail { background: var(--bad-bg); color: var(--bad); }
-.chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 8px; }
-.chip { font: inherit; font-size: 13px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 16px; padding: 4px 10px; cursor: pointer; }
-.chip[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
-.chip .n { font-weight: 700; margin-left: 4px; }
-.lab { display: inline-block; font-size: 12px; border-radius: 10px; padding: 0 7px; margin: 1px 3px 1px 0; border: 1px solid currentColor; }
-.g-inquiry { color: var(--c-inq); } .g-demand_file { color: var(--c-file); } .g-demand_document { color: var(--c-doc); } .g-transfer_fund { color: var(--c-fund); } .g-other { color: var(--c-other); }
-.st { display: inline-block; font-size: 12px; border-radius: 6px; padding: 0 6px; }
-.st.open { background: var(--bad-bg); color: var(--bad); } .st.doing { background: var(--warn-bg); color: var(--warn); } .st.done { background: var(--ok-bg); color: var(--ok); }
+.cards-2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 0 16px; align-items: start; }
 ul.list { list-style: none; margin: 0; padding: 0; }
-li.msg, li.inq { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin: 0 0 8px; }
-li.msg > .head, li.inq > .head { padding: 8px 10px; cursor: pointer; }
-li.msg > .head:focus-visible, li.inq > .head:focus-visible { outline: 2px solid var(--accent); }
+li.msg, li.inq { background: var(--surface); border: 1px solid var(--line); border-radius: 11px; margin: 0 0 8px; }
+li.msg > .head, li.inq > .head { padding: 10px 12px; cursor: pointer; border-radius: 11px; }
+li.msg > .head:hover, li.inq > .head:hover { background: var(--surface-hover); }
 li.msg .line1, li.inq .line1 { display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; font-size: 13px; }
-li.msg .who, li.inq .who { font-weight: 600; font-size: 14px; }
-li.msg .detail, li.inq .detail, .card .detail { border-top: 1px solid var(--line); padding: 8px 10px 10px; }
+li.msg .who, li.inq .who { font-weight: 700; font-size: 14px; }
+li.msg .detail, li.inq .detail, .card .detail { border-top: 1px solid var(--line); padding: 10px 12px 12px; }
 .dir { font-size: 12px; color: var(--muted); }
-fieldset { border: 1px solid var(--line); border-radius: 8px; margin: 8px 0 0; padding: 4px 8px 8px; }
+fieldset { border: 1px solid var(--line); border-radius: 9px; margin: 8px 0 0; padding: 4px 10px 8px; }
 legend { font-size: 12px; color: var(--muted); padding: 0 4px; }
-fieldset label { display: inline-flex; align-items: center; gap: 4px; margin: 4px 10px 0 0; font-size: 14px; }
-dl.sum { display: grid; grid-template-columns: minmax(110px, 42%) 1fr; gap: 4px 10px; margin: 0; }
+fieldset label { display: inline-flex; align-items: center; gap: 5px; margin: 5px 12px 0 0; font-size: 13.5px; min-height: 28px; }
+dl.sum { display: grid; grid-template-columns: minmax(120px, 40%) 1fr; gap: 6px 12px; margin: 0; }
 dl.sum dt { color: var(--muted); }
 dl.sum dd { margin: 0; font-weight: 600; }
-.err { background: var(--bad-bg); color: var(--bad); border-radius: 8px; padding: 8px 10px; margin: 0 0 12px; white-space: pre-wrap; }
-.empty { color: var(--muted); text-align: center; padding: 24px 8px; }
-/* 문의·검색 */
-h4.sec { margin: 12px 0 4px; font-size: 14px; border-bottom: 1px solid var(--line); padding-bottom: 2px; }
-.note { font-size: 13px; border-radius: 6px; padding: 4px 8px; margin: 4px 0; background: var(--warn-bg); color: var(--warn); }
-.note.none { background: var(--panel-2); color: var(--muted); border: 1px dashed var(--line); }
-.tw { overflow-x: auto; margin-top: 6px; border: 1px solid var(--line); border-radius: 8px; }
+h4.sec { margin: 14px 0 5px; font-size: 14px; border-bottom: 1px solid var(--line); padding-bottom: 3px; }
+.note { font-size: 13px; border-radius: 7px; padding: 5px 9px; margin: 4px 0; background: var(--amber-soft); color: var(--amber); }
+.note.none { background: var(--surface-soft); color: var(--muted); border: 1px dashed var(--line-strong); }
+.tw { overflow-x: auto; margin-top: 6px; border: 1px solid var(--line); border-radius: 9px; }
 table.hits { border-collapse: collapse; font-size: 12px; width: 100%; min-width: 660px; }
-table.hits th, table.hits td { border-bottom: 1px solid var(--line); padding: 4px 6px; text-align: left; vertical-align: top; }
-table.hits th { background: var(--panel-2); color: var(--muted); font-weight: 600; white-space: nowrap; }
+table.hits th, table.hits td { border-bottom: 1px solid var(--line); padding: 5px 7px; text-align: left; vertical-align: top; }
+table.hits th { background: var(--surface-soft); color: var(--muted); font-weight: 700; white-space: nowrap; }
 table.hits td.r { text-align: right; white-space: nowrap; }
-table.hits tr.pick td { background: var(--ok-bg); }
+table.hits tr.pick td { background: var(--success-soft); }
 table.hits .sub { color: var(--muted); font-size: 11px; }
-pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; margin: 4px 0 0; max-height: 320px; overflow: auto; }
-.be { display: inline-block; font-size: 12px; border-radius: 6px; padding: 0 6px; background: var(--panel-2); color: var(--muted); border: 1px solid var(--line); }
-.be.aaa-norm { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
-.be.mq { background: var(--ok-bg); color: var(--ok); border-color: transparent; }
+pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; background: var(--surface-soft); border: 1px solid var(--line); border-radius: 9px; padding: 6px 8px; margin: 4px 0 0; max-height: 320px; overflow: auto; }
+.be { display: inline-block; font-size: 12px; border-radius: 6px; padding: 0 7px; background: var(--surface-soft); color: var(--muted); border: 1px solid var(--line); }
+.be.aaa-norm { background: var(--amber-soft); color: var(--amber); border-color: transparent; }
+.be.mq { background: var(--success-soft); color: var(--success); border-color: transparent; }
+
+/* ── narrower screens ── */
+@media (max-width: 1180px) {
+  .chat, .chat.info-closed { grid-template-columns: 290px minmax(0, 1fr); }
+  .chat .info { position: absolute; top: 0; right: 0; bottom: 0; width: min(340px, 92%); box-shadow: var(--shadow); z-index: 6; }
+  .chat.info-closed .info { display: none; }
+  .split { grid-template-columns: 260px minmax(0, 1fr); }
+  .board { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  main > section { padding: 24px 24px 36px; }
+}
+@media (max-width: 760px) {
+  body { font-size: 14px; }
+  .app { grid-template-columns: minmax(0, 1fr); }
+  nav.rail { position: fixed; left: 0; right: 0; bottom: 0; height: var(--tab-h); flex-direction: row; align-items: stretch; gap: 0; padding: 0 2px; border-right: 0; border-top: 1px solid var(--line); background: var(--surface); z-index: 20; overflow: hidden; }
+  nav.rail .brand { display: none; }
+  nav.rail button { flex: 1 1 0; width: auto; min-width: 0; min-height: var(--tab-h); border-radius: 0; padding: 6px 1px 5px; font-size: 10.5px; gap: 3px; }
+  nav.rail button:hover { background: var(--surface-hover); }
+  nav.rail button[aria-selected="true"] { background: transparent; color: var(--accent-ink); }
+  nav.rail button[aria-selected="true"]::before { left: 22%; right: 22%; top: 0; bottom: auto; width: auto; height: 2px; border-radius: 0 0 2px 2px; }
+  nav.rail .badge { top: 3px; right: 50%; margin-right: -22px; }
+  .lbl-l { display: none; }
+  .lbl-s { display: inline; }
+  .main-col { height: calc(100dvh - var(--tab-h)); }
+  .topbar { height: 54px; gap: 8px; padding: 0 8px 0 14px; }
+  .wordmark img { height: 13px; }
+  .view-title { display: none; }
+  .topbar .notice { font-size: 10.5px; line-height: 1.25; max-width: 92px; white-space: normal; }
+  #updated, .pending-req { display: none; }
+  .icon-btn { width: 38px; height: 38px; }
+  main > section { padding: 16px 14px 28px; }
+  footer { padding: 0 12px; }
+  .chat, .chat.info-closed { grid-template-columns: minmax(0, 1fr); }
+  .chat[data-pane="list"] .thread, .chat[data-pane="thread"] .inbox { display: none; }
+  .chat .info { width: 100%; }
+  .scroll { padding: 12px 12px 8px; }
+  .msgrow, .assist { max-width: 92%; }
+  .composer { padding: 8px 10px 10px; }
+  .thread-head { padding: 8px 10px; gap: 8px; min-height: 58px; }
+  .deal-strip { padding: 7px 12px; }
+  .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .stats > div { padding: 10px 8px; }
+  .stats > div:nth-child(4) { border-left: 0; padding-left: 0; }
+  .split { grid-template-columns: minmax(0, 1fr); }
+  .split[data-pane="list"] .log-detail, .split[data-pane="detail"] .log-list { display: none; }
+  .panel { padding: 14px; }
+  .groups { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .groups button { padding: 10px 12px; }
+  .groups button:nth-child(3) { border-left: 0; }
+  .groups strong { font-size: 22px; }
+  .board { grid-template-columns: minmax(0, 1fr); }
+  .deal-grid { grid-template-columns: minmax(0, 1fr); }
+  .cards-2 { grid-template-columns: minmax(0, 1fr); }
+  .money { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .grid2 { grid-template-columns: minmax(0, 1fr); }
+  .mobile-hide { display: none !important; }
+}
+@media (min-width: 761px) { .mobile-only { display: none !important; } }
 </style>
 </head>
 <body>
-<header>
-  <div class="top">
-    <h1>G9 CRM</h1>
-    <span class="muted" id="updated">불러오는 중…</span>
-    <span class="sp"></span>
-    <button type="button" class="btn small" id="refresh">새로고침</button>
-  </div>
-  <div class="notice">내부 매입 검토용 — 외부 공유 금지</div>
-  <nav role="tablist">
-    <button type="button" role="tab" data-tab="inquiries" aria-selected="true">문의·검색</button>
-    <button type="button" role="tab" data-tab="approvals" aria-selected="false">발송 승인 <span class="badge" id="nApprovals"></span></button>
-    <button type="button" role="tab" data-tab="messages" aria-selected="false">메시지 로그 <span class="badge" id="nOpen"></span></button>
-    <button type="button" role="tab" data-tab="summary" aria-selected="false">요약</button>
+<div class="app">
+  <nav class="rail" role="tablist" aria-label="주요 메뉴">
+    <div class="brand" id="brandMark" role="img" aria-label="G9 AUTO TRADERS"></div>
+    <button type="button" role="tab" data-tab="chat" data-icon="chat" aria-selected="true"><span class="lbl-l">대화</span><span class="lbl-s">대화</span><span class="badge" id="nOpen"></span></button>
+    <button type="button" role="tab" data-tab="logs" data-icon="log" aria-selected="false"><span class="lbl-l">고객 로그</span><span class="lbl-s">고객</span></button>
+    <button type="button" role="tab" data-tab="deals" data-icon="deal" aria-selected="false"><span class="lbl-l">거래 진행</span><span class="lbl-s">거래</span></button>
+    <button type="button" role="tab" data-tab="approvals" data-icon="approve" aria-selected="false"><span class="lbl-l">발송 승인</span><span class="lbl-s">승인</span><span class="badge" id="nApprovals"></span></button>
+    <button type="button" role="tab" data-tab="inquiries" data-icon="search" aria-selected="false"><span class="lbl-l">문의·검색</span><span class="lbl-s">문의</span></button>
+    <button type="button" role="tab" data-tab="messages" data-icon="list" aria-selected="false"><span class="lbl-l">메시지 로그</span><span class="lbl-s">로그</span></button>
+    <button type="button" role="tab" data-tab="summary" data-icon="chart" aria-selected="false"><span class="lbl-l">요약</span><span class="lbl-s">요약</span></button>
   </nav>
-</header>
-<main>
-  <div class="err" id="err" hidden></div>
-  <section id="tab-inquiries" role="tabpanel"><div id="inq-form"></div><div id="inq-list"></div></section>
-  <section id="tab-approvals" role="tabpanel" hidden></section>
-  <section id="tab-messages" role="tabpanel" hidden></section>
-  <section id="tab-summary" role="tabpanel" hidden></section>
-</main>
-<footer>
-  <span class="notice">내부 매입 검토용 — 외부 공유 금지</span>
-  <span id="ver"></span>
-</footer>
+  <div class="main-col">
+    <header class="topbar">
+      <div class="wordmark" id="brandWord" role="img" aria-label="G9 AUTO TRADERS"></div>
+      <span class="view-title" id="viewTitle">대화</span>
+      <span class="sp"></span>
+      <span class="pending-req" id="pendingReq" hidden></span>
+      <span class="notice">내부 매입 검토용 — 외부 공유 금지</span>
+      <span class="muted" id="updated">불러오는 중…</span>
+      <button type="button" class="icon-btn" id="refresh" aria-label="새로고침" title="새로고침"></button>
+      <button type="button" class="icon-btn" id="theme" aria-label="화면 밝기"></button>
+    </header>
+    <div class="err" id="err" hidden></div>
+    <main id="main">
+      <section id="tab-chat" role="tabpanel" aria-label="대화"></section>
+      <section id="tab-logs" role="tabpanel" aria-label="고객 로그" hidden></section>
+      <section id="tab-deals" role="tabpanel" aria-label="거래 진행" hidden></section>
+      <section id="tab-approvals" role="tabpanel" aria-label="발송 승인" hidden></section>
+      <section id="tab-inquiries" role="tabpanel" aria-label="문의·검색" hidden><div id="inq-form"></div><div id="inq-list"></div></section>
+      <section id="tab-messages" role="tabpanel" aria-label="메시지 로그" hidden></section>
+      <section id="tab-summary" role="tabpanel" aria-label="요약" hidden></section>
+    </main>
+    <footer>
+      <span class="notice">내부 매입 검토용 — 외부 공유 금지</span>
+      <span class="sp"></span>
+      <span id="ver"></span>
+    </footer>
+  </div>
+</div>
+<dialog id="dlg" aria-labelledby="dlgTitle"></dialog>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script>
 (function () {
   'use strict';
@@ -141,6 +475,8 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
   var REFRESH_MS = Number(window.G9_REFRESH_MS) || 30000; // state refresh
   var PAGE = 200;
   var NOTE_MAX = 200;   // Code.gs MAX_NOTE_CHARS = the VM's limit
+  var DRAFT_MAX = 1000; // Code.gs MAX_DRAFT_CHARS = the VM's limit ([승인 요청] message)
+  var WINDOW_MS = 24 * 3600000;
   var GROUPS = [['inquiry', '문의'], ['demand_file', '파일 요청'], ['demand_document', '서류 요청'], ['transfer_fund', '송금'], ['other', '기타']];
   var PREFIX_GROUP = { inquiry: 'inquiry', file: 'demand_file', doc: 'demand_document', fund: 'transfer_fund', other: 'other' };
   // packages/agent/src/messages/taxonomy.ts LABEL_DISPLAY (head · detail)
@@ -161,7 +497,8 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
   var ITEM_ROWS = [['vis', 'VIS (차량 식별키)'], ['group', '차종·세대 › 하위군'], ['clusters', '클러스터 (내부 이름)'], ['house', '경매장 · 회차 · 출품번호'],
     ['auction_date', '경매일'], ['details', '차량 제원'], ['offer_price', '제시가 (고객 메시지)'], ['internal_price', '내부 가격'],
     ['judgment', '판정'], ['checks', '요청 조건'], ['unknown', '미확인']];
-  var REQ_DONE = { DISPATCH_APPROVE: '승인했습니다', DISPATCH_REJECT: '반려했습니다', MESSAGE_RELABEL: '분류를 저장했습니다', MESSAGE_STATE: '처리 상태를 바꿨습니다', INQUIRY_TEST: '검색했습니다' };
+  var REQ_DONE = { DISPATCH_APPROVE: '승인했습니다', DISPATCH_REJECT: '반려했습니다', MESSAGE_RELABEL: '분류를 저장했습니다', MESSAGE_STATE: '처리 상태를 바꿨습니다', INQUIRY_TEST: '검색했습니다',
+    DEAL_CREATE: '거래를 만들었습니다', DEAL_STAGE: '거래 단계를 반영했습니다', DEAL_EDIT: '거래를 수정했습니다', CUSTOMER_NOTE: '메모를 저장했습니다', MESSAGE_DRAFT: '승인 요청을 올렸습니다 — 발송 승인에서 승인' };
   // 문의·검색 (packages/agent/src/cloud/inquiries.ts CloudInquiry); input keys not listed here are shown under their own name.
   var TEXT_MAX = 2000;  // Code.gs MAX_INQUIRY_CHARS = the VM's limit
   var INQ_SOURCE = { whatsapp: 'WhatsApp', import: '가져온 대화', manual: '직접 입력', test: '문의 시험' };
@@ -170,10 +507,327 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     ['mileage', '주행'], ['fuel_body_transmission', '연료 · 차체 · 변속'], ['seats', '승차인원'], ['colors', '색상'], ['options', '옵션'], ['accident', '사고'],
     ['conditions', '색상 · 옵션 · 인승 · 사고 (검색 조건)'], ['unresolved', '확인 안 된 이름 → 영업 담당자'], ['unchecked', 'CRM 이 확인할 수 없는 조건'], ['language', '언어']];
   var HIT_HEAD = ['순위', '차종·세대 › 하위군', '차량 (9종)', '점수/기준', '확인', 'CRM 판단', '제시 가격'];
+  // 거래 14단계 (packages/agent/src/storage/deals.ts DEAL_STAGES: no, Korean, English, group)
+  var STAGES = [[1, '인쿼리', 'Inquiry', 'sales'], [2, '탐색', 'Searching', 'sales'], [3, '제시', 'Proposal [stock | price]', 'sales'],
+    [4, '계약 요청', 'Contract Request', 'contract'], [5, '견적 전송', 'PI (Proforma Invoice)', 'contract'], [6, '송금', 'Fund Transfer', 'contract'],
+    [7, '입금 확인', 'Confirm', 'contract'], [8, '계약 체결', 'Contract', 'contract'], [9, '대금 완납', 'Full payment', 'payment'],
+    [10, '완납 확인', 'Confirm', 'payment'], [11, '계약 완료', 'Complete the contract', 'payment'], [12, '선적 대기', 'Awaiting shipment', 'shipping'],
+    [13, '출고', 'Release', 'shipping'], [14, '서류', 'Documentation [Request | Transmitted]', 'shipping']];
+  var STAGE_GROUPS = [['sales', '영업', 1, 3], ['contract', '계약', 4, 8], ['payment', '결제', 9, 11], ['shipping', '출고 · 서류', 12, 14]];
+  var PAYMENT_STAGES = [7, 10];
+  var NEXT_HINT = { 1: '탐색 — 경매 검색 (자동)', 2: '제시 — 차량 제시 발송 승인 (자동)', 3: '계약 요청 받기', 4: 'PI 작성 · 전송', 5: '고객 송금 알림 받기', 6: '입금 확인 — 받은 금액 · 입금일',
+    7: '계약서 서명', 8: '잔금 (대금 완납) 알림 받기', 9: '완납 확인 — 받은 금액 · 입금일', 10: '계약 완료 처리', 11: '선적 예약 · 항구 반입', 12: '출고 — 반출일 · B/L',
+    13: '서류 요청 받기 — 수출신고필증 · 말소증', 14: '서류 전송' };
+  var DEAL_STATUS = { open: '진행 중', hold: '보류', done: '완료', cancelled: '취소' };
+  var DOCS = [['export_declaration', '수출신고필증 (수출 면장)'], ['deregistration', '말소증']];
+  var DOC_NAME = { export_declaration: '수출신고필증', deregistration: '말소증' };
+  var DOC_STATE = { requested: '요청', sent: '전송' };
+  var PROPOSAL_NAME = { stock: '재고', price: '가격' };
+  var COUNTRY = { KZ: '카자흐스탄', KG: '키르기스스탄', UZ: '우즈베키스탄', TJ: '타지키스탄', TM: '투르크메니스탄', GE: '조지아', AM: '아르메니아', AZ: '아제르바이잔',
+    RU: '러시아', MN: '몽골', AE: 'UAE', SA: '사우디아라비아', JO: '요르단', IQ: '이라크', LB: '레바논', SY: '시리아', YE: '예멘', OM: '오만', EG: '이집트', LY: '리비아',
+    GH: '가나', NG: '나이지리아', KE: '케냐', TZ: '탄자니아', UG: '우간다', DO: '도미니카공화국', CL: '칠레', KR: '한국', TR: '튀르키예', UA: '우크라이나' };
+  var LANG = { ru: '러시아어', en: '영어', ar: '아랍어', uz: '우즈베크어', kk: '카자흐어', ky: '키르기스어', tg: '타지크어', mn: '몽골어', ko: '한국어', tr: '튀르키예어', fr: '프랑스어', es: '스페인어', ka: '조지아어' };
+  var LOGO = {
+    symbol_black: { w: 69, h: 96, b64: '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' },
+    word_black: { w: 504, h: 40, b64: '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' },
+    symbol_white: { w: 71, h: 96, b64: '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' +
+      'SUVORK5CYII=' },
+    word_white: { w: 498, h: 40, b64: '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' }
+  };
+  // 24 × 24 stroke icons (drawn here, no icon font)
+  var ICONS = {
+    chat: 'M21 11.5a8.5 8.5 0 0 1-12.4 7.6L3.5 20.5l1.4-4.6A8.5 8.5 0 1 1 21 11.5z',
+    log: 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M9 13h6M9 17h4',
+    deal: 'M4 8h16v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1zM9 8V5.5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1V8M4 13h16',
+    approve: 'M12 3l7.5 3v5.5c0 4.6-3.2 8.3-7.5 9.5-4.3-1.2-7.5-4.9-7.5-9.5V6zM8.6 12l2.4 2.4 4.4-4.6',
+    search: 'M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM20 20l-4.6-4.6',
+    list: 'M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01',
+    chart: 'M5 20v-8M12 20V5M19 20v-5M3 20h18',
+    refresh: 'M20 11a8 8 0 0 0-14.5-4.6L4 8M4 4v4h4M4 13a8 8 0 0 0 14.5 4.6L20 16M20 20v-4h-4',
+    moon: 'M20 14.5A8.5 8.5 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z',
+    sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4',
+    auto: 'M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM12 3.5v17',
+    back: 'M15 18l-6-6 6-6',
+    panel: 'M4 5h16v14H4zM15 5v14',
+    plus: 'M12 5v14M5 12h14',
+    check: 'M5 12.5l4.5 4.5L19 7',
+    arrow: 'M5 12h14M13 6l6 6-6 6',
+    close: 'M6 6l12 12M18 6L6 18',
+    clock: 'M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM12 7.5V12l3 2',
+    note: 'M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4',
+    spark: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z',
+    send: 'M4 12l16-8-6 16-2.6-6.4z',
+    lock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3'
+  };
+  var SVGNS = 'http://www.w3.org/2000/svg';
 
-  var S = { summary: null, messages: null, approvals: null, inquiries: null, files: {}, account: '', gs: '', bucket: '', at: null, have: {} };
-  var UI = { tab: 'inquiries', cat: '', st: '', open: null, limit: PAGE, notes: {}, picks: {}, req: {}, inqOpen: null, inqLimit: PAGE, test: null, testId: '' };
-  var pollTimer = null, loading = false, again = false;
+  var S = { summary: null, messages: null, approvals: null, inquiries: null, customers: null, files: {}, account: '', gs: '', bucket: '', at: null, have: {} };
+  var UI = { tab: 'chat', cat: '', st: '', open: null, limit: PAGE, notes: {}, picks: {}, req: {}, inqOpen: null, inqLimit: PAGE, test: null, testId: '',
+    cust: null, pane: 'list', info: window.innerWidth > 1180, q: '', filter: 'all', drafts: {}, threadKey: '',
+    logCust: null, logPane: 'list', logFilter: 'all', logQ: '', dealMode: 'customer', dealGroup: '', dealStage: 0, dealStatus: 'active', dlg: null };
+  var M = null;   // the model built from the state files (buildModel)
+  var pollTimer = null, loading = false, again = false, toastTimer = null;
 
   /* ── helpers ── */
   function $(id) { return document.getElementById(id); }
@@ -186,26 +840,61 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
       else if (k === 'class') el.className = v;
       else if (k.slice(0, 2) === 'on') el.addEventListener(k.slice(2), v);
       else if (k === 'value') el.value = v;
-      else if (k === 'checked' || k === 'disabled' || k === 'hidden') el[k] = !!v;
+      else if (k === 'checked' || k === 'disabled' || k === 'hidden' || k === 'selected') el[k] = !!v;
       else el.setAttribute(k, v === true ? '' : String(v));
     });
     (kids || []).forEach(function (c) { if (c == null || c === false) return; el.appendChild(typeof c === 'object' ? c : document.createTextNode(String(c))); });
     return el;
   }
+  function icon(name) {
+    var s = document.createElementNS(SVGNS, 'svg');
+    s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('class', 'i'); s.setAttribute('aria-hidden', 'true');
+    var p = document.createElementNS(SVGNS, 'path'); p.setAttribute('d', ICONS[name] || ''); s.appendChild(p);
+    return s;
+  }
   function clear(el) { while (el.firstChild) el.removeChild(el.firstChild); return el; }
   function str(v) { return v == null ? '' : String(v); }
-  var KST = (function () { try { return new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }); } catch (e) { return null; } })();
-  function kst(iso, full) {
-    var d = new Date(str(iso)); if (!iso || isNaN(d.getTime())) return '—';
-    if (!KST) return d.toISOString().slice(0, 16).replace('T', ' ');
+  function num(v) { return typeof v === 'number' && isFinite(v) ? v : null; }
+  var KST = (function () { try { return new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', weekday: 'short' }); } catch (e) { return null; } })();
+  function parts(iso) {
+    var d = new Date(str(iso)); if (!iso || isNaN(d.getTime())) return null;
+    if (!KST) { var t = d.toISOString(); return { year: t.slice(0, 4), month: t.slice(5, 7), day: t.slice(8, 10), hour: t.slice(11, 13), minute: t.slice(14, 16), weekday: '' }; }
     var p = {}; KST.formatToParts(d).forEach(function (x) { p[x.type] = x.value; });
+    return p;
+  }
+  function kst(iso, full) {
+    var p = parts(iso); if (!p) return '—';
     return (full ? p.year + '-' : '') + p.month + '-' + p.day + ' ' + p.hour + ':' + p.minute;
   }
+  function hm(iso) { var p = parts(iso); return p ? p.hour + ':' + p.minute : '—'; }
+  function dayKey(iso) { var p = parts(iso); return p ? p.year + '-' + p.month + '-' + p.day : ''; }
+  function todayKey() { return dayKey(new Date().toISOString()); }
+  function dayLabel(iso) {
+    var p = parts(iso); if (!p) return '';
+    var k = dayKey(iso), t = todayKey(), y = dayKey(new Date(Date.now() - 86400000).toISOString());
+    if (k === t) return '오늘';
+    if (k === y) return '어제';
+    return Number(p.month) + '월 ' + Number(p.day) + '일' + (p.weekday ? ' (' + p.weekday + ')' : '');
+  }
+  function shortWhen(iso) { return dayKey(iso) === todayKey() ? hm(iso) : (parts(iso) ? parts(iso).month + '-' + parts(iso).day : '—'); }
   function who(c) {
     c = c || {};
     var name = str(c.name).trim() || '이름 없음';
     return name + (c.phone_last4 ? ' …' + str(c.phone_last4) : '');
   }
+  function nameOf(c) { return str(c && c.name).trim() || '이름 없음'; }
+  function initials(c) {
+    var m = str(c && c.name).match(/[\p{L}\p{N}]/gu);
+    return m ? m.slice(0, 2).join('') : '?';
+  }
+  function avatar(c, extra) {
+    var id = str(c && c.customer_id), n = 0;
+    for (var i = 0; i < id.length; i++) n = (n * 31 + id.charCodeAt(i)) % 6;
+    return h('span', { class: 'avatar a' + n + (extra ? ' ' + extra : ''), 'aria-hidden': 'true', text: initials(c) });
+  }
+  function countryName(code) { return code ? (COUNTRY[str(code).toUpperCase()] || str(code)) : ''; }
+  function langName(code) { return code ? (LANG[str(code).toLowerCase()] || str(code)) : ''; }
+  function actorName(a) { a = str(a); if (a === 'crm:auto') return 'CRM 자동'; return a.replace(/^apps-script:/, ''); }
   function groupOf(label) { return PREFIX_GROUP[str(label).split('.')[0]] || 'other'; }
   function labelChip(l) {
     var code = str(l && l.label != null ? l.label : l);
@@ -227,6 +916,8 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     if (k === 'internal_price') return typeof v === 'number' ? v.toLocaleString('ko-KR') + '원' + (it.internal_price_basis ? ' (' + str(it.internal_price_basis) + ')' : '') : fmtValue(v);
     return fmtValue(v);
   }
+  function money(v, cur) { return typeof v === 'number' ? v.toLocaleString('ko-KR') + (cur === 'KRW' || !cur ? '원' : ' ' + str(cur)) : '—'; }
+  function amountText(v, cur) { return typeof v === 'number' ? (cur && cur !== 'KRW' ? str(cur) + ' ' + v.toLocaleString('en-US') : v.toLocaleString('ko-KR') + '원') : '—'; }
   function showError(msg) { var e = $('err'); if (!msg) { e.hidden = true; e.textContent = ''; return; } e.hidden = false; e.textContent = msg; }
   function call(fn) {
     var args = Array.prototype.slice.call(arguments, 1);
@@ -236,6 +927,26 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     });
   }
   function errText(e) { return str(e && e.message ? e.message : e) || '오류'; }
+  function toast(msg) {
+    var t = $('toast'); t.textContent = msg;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.textContent = ''; }, 4500);
+  }
+  function stageName(n) { var s = STAGES[Number(n) - 1]; return s ? s[1] : str(n); }
+  function stageGroup(n) { var s = STAGES[Number(n) - 1]; return s ? s[3] : ''; }
+  function stageBar(n) { var out = []; for (var i = 1; i <= 14; i++) out.push(h('span', { class: i < n ? 'done' : i === n ? 'now' : null })); return h('div', { class: 'stagebar', 'aria-hidden': 'true' }, out); }
+  function empty(text) { return h('div', { class: 'empty', text: text }); }
+  /* Re-render without losing the field being typed in: the focused element's id, value position and selection come back. */
+  function keepFocus(fn) {
+    var a = document.activeElement, id = a && a.id, s = null, e = null;
+    try { if (id && typeof a.selectionStart === 'number') { s = a.selectionStart; e = a.selectionEnd; } } catch (x) { s = null; }
+    fn();
+    if (!id) return;
+    var b = document.getElementById(id);
+    if (b && b !== document.activeElement && !b.disabled) { b.focus({ preventScroll: true }); try { if (s != null) b.setSelectionRange(s, e); } catch (x) { /* not a text field */ } }
+  }
+  function store(k, v) { try { if (v == null) window.localStorage.removeItem(k); else window.localStorage.setItem(k, v); } catch (e) { /* storage off */ } }
+  function stored(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } }
 
   /* ── requests to the VM ── */
   function reqBox(key) {
@@ -246,19 +957,28 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     return h('div', { class: 'status fail', text: '실패: ' + (r.error || '알 수 없는 오류') });
   }
   function busy(key) { var r = UI.req[key]; return !!r && (r.status === 'send' || r.status === 'wait'); }
-  function send(key, req, label) {
+  function send(key, req, label, onOk) {
     if (busy(key)) return;
-    UI.req[key] = { status: 'send', kind: req.kind, label: label };
+    UI.req[key] = { status: 'send', kind: req.kind, label: label, onOk: onOk };
     renderFor(key);
     call('submitRequest', req).then(function (id) {
-      UI.req[key] = { status: 'wait', id: String(id), kind: req.kind, label: label };
+      UI.req[key] = { status: 'wait', id: String(id), kind: req.kind, label: label, onOk: onOk };
       renderFor(key); startPolling();
     }, function (e) {
       UI.req[key] = { status: 'fail', kind: req.kind, error: errText(e) };
+      toast('실패: ' + errText(e));
       renderFor(key);
     });
   }
-  function renderFor(key) { var c = key.charAt(0); if (c === 'd') renderApprovals(); else if (c === 't') renderTestOut(); else renderMessages(); }
+  function renderFor(key) {
+    var c = key.charAt(0);
+    if (c === 'd') renderApprovals(); else if (c === 't') renderTestOut(); else if (c === 'm') renderMessages();
+    renderLive(); pendingLine();
+  }
+  function pendingLine() {
+    var n = Object.keys(UI.req).filter(function (k) { return busy(k); }).length, el = $('pendingReq');
+    el.hidden = !n; el.textContent = n ? 'VM 처리 대기 ' + n + '건' : '';
+  }
   function startPolling() { if (!pollTimer) pollTimer = setInterval(poll, POLL_MS); }
   function poll() {
     var keys = Object.keys(UI.req).filter(function (k) { return UI.req[k].status === 'wait'; });
@@ -269,14 +989,703 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
         if (!res || UI.req[k] !== r) return;
         UI.req[k] = res.ok ? { status: 'ok', kind: r.kind } : { status: 'fail', kind: r.kind, error: str(res.error) || 'VM 이 처리하지 못했습니다' };
         if (res.ok && r.kind === 'INQUIRY_TEST') loadTest(r.id);
+        if (res.ok && r.onOk) r.onOk();
+        toast(res.ok ? REQ_DONE[r.kind] || '처리했습니다' : '실패: ' + (str(res.error) || 'VM 이 처리하지 못했습니다'));
         renderFor(k);
+        // the VM writes the answer before it uploads the new state files: read now, and once more a moment later
         refresh();
+        setTimeout(refresh, 4000);
       }, function () { /* try again next tick */ });
     });
   }
 
+  /* ── the model: customers, their threads, deals, notes, dispatches and inquiries ── */
+  function msgList() { var m = S.messages; return m && Array.isArray(m.messages) ? m.messages : []; }
+  function arr(v) { return Array.isArray(v) ? v : []; }
+  function byAt(a, b) { return str(a.at) < str(b.at) ? -1 : str(a.at) > str(b.at) ? 1 : 0; }
+  function buildModel() {
+    var m = { cust: {}, order: [], thread: {}, deals: {}, dealById: {}, events: {}, notes: {}, disp: {}, pending: {}, inq: {}, last: {}, full: !!S.customers };
+    function seen(id, c, at) {
+      if (!m.cust[id]) { m.cust[id] = { customer_id: id, name: c.name, phone_last4: c.phone_last4, country: c.country || null, lang: c.lang || null, last_in_at: null, consent: null, counts: null, partial: true }; m.order.push(id); }
+      if (at && str(at) > str(m.last[id])) m.last[id] = at;
+    }
+    var C = S.customers || {};
+    arr(C.customers).forEach(function (c) { if (!c || !c.customer_id) return; m.cust[c.customer_id] = c; m.order.push(c.customer_id); m.last[c.customer_id] = c.last_at; });
+    msgList().forEach(function (x) { var c = x.customer; if (!c || !c.customer_id) return; seen(c.customer_id, c, x.at); (m.thread[c.customer_id] = m.thread[c.customer_id] || []).push(x); });
+    arr(S.approvals && S.approvals.pending).forEach(function (p) { var c = p.customer; if (!c || !c.customer_id) return; seen(c.customer_id, c, p.created_at); (m.pending[c.customer_id] = m.pending[c.customer_id] || []).push(p); });
+    arr(C.deals).forEach(function (d) { if (!d || !d.deal_id) return; m.dealById[d.deal_id] = d; (m.deals[d.customer_id] = m.deals[d.customer_id] || []).push(d); });
+    arr(C.events).forEach(function (e) { (m.events[e.customer_id] = m.events[e.customer_id] || []).push(e); });
+    arr(C.notes).forEach(function (n) { (m.notes[n.customer_id] = m.notes[n.customer_id] || []).push(n); });
+    arr(C.dispatches).forEach(function (d) { (m.disp[d.customer_id] = m.disp[d.customer_id] || []).push(d); });
+    arr(S.inquiries && S.inquiries.inquiries).forEach(function (e) {
+      var c = e.customer; if (e.source === 'test' || !c || !c.customer_id) return;
+      if (m.cust[c.customer_id]) (m.inq[c.customer_id] = m.inq[c.customer_id] || []).push(e);
+    });
+    Object.keys(m.thread).forEach(function (k) { m.thread[k].sort(byAt); });
+    m.order.sort(function (a, b) { var x = str(m.last[a]), y = str(m.last[b]); return x < y ? 1 : x > y ? -1 : a < b ? -1 : 1; });
+    return m;
+  }
+  function model() { if (!M) M = buildModel(); return M; }
+  function openCount(id) { return arr(model().thread[id]).filter(function (x) { return x.direction === 'in' && x.state === 'open'; }).length; }
+  function windowOf(c) {
+    var t = Date.parse(str(c && c.last_in_at));
+    if (isNaN(t)) return { known: false, open: false };
+    var until = t + WINDOW_MS, left = until - Date.now();
+    return { known: true, open: left > 0, until: new Date(until).toISOString(), hours: Math.max(0, Math.floor(left / 3600000)), minutes: Math.max(0, Math.floor(left / 60000)) };
+  }
+  function windowText(w) {
+    if (!w.known) return '창 없음 — 고객이 보낸 WhatsApp 메시지가 없음';
+    if (!w.open) return '24시간 창 닫힘 — ' + kst(w.until) + ' 에 닫힘';
+    return '24시간 창 열림 · ' + (w.hours ? w.hours + '시간' : w.minutes + '분') + ' 남음 (' + kst(w.until) + ' 까지)';
+  }
+  function windowPill(w) {
+    if (!w.known) return h('span', { class: 'pill', text: '창 없음' });
+    return h('span', { class: 'pill ' + (w.open ? 'ok' : 'bad'), title: windowText(w) }, [icon('clock'), w.open ? (w.hours ? w.hours + '시간 남음' : w.minutes + '분 남음') : '창 닫힘']);
+  }
+  function dealsOf(id) {
+    var rank = { open: 0, hold: 1, done: 2, cancelled: 3 };
+    return arr(model().deals[id]).slice().sort(function (a, b) { return (rank[a.status] - rank[b.status]) || (str(a.updated_at) < str(b.updated_at) ? 1 : -1); });
+  }
+  function currentDeal(id) { var d = dealsOf(id)[0]; return d && (d.status === 'open' || d.status === 'hold') ? d : null; }
+  function nextText(d) {
+    if (d.next_action) return d.next_action;
+    if (d.status === 'done') return '완료된 거래';
+    if (d.status === 'cancelled') return '취소된 거래';
+    if (d.stage === 14) return '서류 전송 — ' + DOCS.map(function (x) { var s = d.docs && d.docs[x[0]]; return DOC_NAME[x[0]] + ' ' + (s ? DOC_STATE[s.state] || s.state : '—'); }).join(' · ');
+    return NEXT_HINT[d.stage] || '';
+  }
+  function daysIn(d) { var t = Date.parse(str(d.stage_at)); if (isNaN(t)) return ''; var n = Math.floor((Date.now() - t) / 86400000); return n <= 0 ? '오늘 이 단계로' : n + '일째 이 단계'; }
+  function eventText(e) {
+    var d = model().dealById[e.deal_id], cur = d && d.currency;
+    var data = e.data && typeof e.data === 'object' ? e.data : {};
+    if (e.kind === 'create') return str(e.deal_id) + ' 새 거래 — ' + e.to_stage + ' ' + stageName(e.to_stage);
+    if (e.kind === 'stage') {
+      var t = str(e.deal_id) + ' → ' + e.to_stage + ' ' + stageName(e.to_stage) + (e.from_stage != null && e.to_stage < e.from_stage ? ' (되돌림)' : '');
+      if (num(e.amount) !== null) t += ' · 입금 ' + amountText(e.amount, data.currency || cur) + (e.paid_on ? ' (' + e.paid_on + ')' : '');
+      if (Array.isArray(data.proposal) && data.proposal.length) t += ' · 제시 ' + data.proposal.map(function (k) { return PROPOSAL_NAME[k] || k; }).join(' · ');
+      if (data.doc && data.doc.kind) t += ' · ' + (DOC_NAME[data.doc.kind] || data.doc.kind) + ' ' + (DOC_STATE[data.doc.state] || data.doc.state);
+      return t;
+    }
+    var ch = data.changed && typeof data.changed === 'object' ? Object.keys(data.changed) : [];
+    var FIELD = { title: '차량', status: '상태', currency: '통화', offer_amount: '제시가', pi_no: 'PI 번호', pi_amount: 'PI 금액', terms: '조건', next_action: '다음 할 일' };
+    return str(e.deal_id) + ' 수정 — ' + (ch.length ? ch.map(function (k) { var to = data.changed[k] && data.changed[k].to; return (FIELD[k] || k) + (k === 'status' ? ' ' + (DEAL_STATUS[to] || str(to)) : ''); }).join(' · ') : '—');
+  }
+  /*
+   * 거래 단계 제안 (PRD Q73): what a customer message's labels suggest for the customer's open deal. Staff confirm it.
+   * 송금 → 6 송금 (below 6), 7 입금 확인 (at 6: check the bank first), 9 대금 완납 (7-8), 10 완납 확인 (at 9) · 계약서 → 4 계약 요청
+   * (below 4) · 수출신고필증 / 말소증 → 14 서류 요청 (from 11)
+   * · a 문의 with no deal in progress → a new deal.
+   */
+  function suggestFor(x) {
+    if (x.direction !== 'in' || x.state === 'done' || !x.customer) return null;
+    var id = x.customer.customer_id, labels = arr(x.labels).map(function (l) { return str(l && l.label); });
+    var d = dealsOf(id).filter(function (y) { return y.status === 'open'; })[0];
+    if (!d) return model().full && !currentDeal(id) && labels.some(function (l) { return /^inquiry\./.test(l); }) ? { kind: 'new', text: '진행 중인 거래가 없습니다 — 이 문의로 새 거래를 만들까요?' } : null;
+    function step(to, why, doc) { return { kind: 'stage', deal: d, to: to, doc: doc || null, text: why + ' — ' + d.deal_id + ' · ' + d.stage + ' ' + stageName(d.stage) + ' → ' + to + ' ' + stageName(to) + (doc ? ' (' + DOC_NAME[doc.kind] + ' 요청)' : '') }; }
+    if (labels.indexOf('fund.transfer') >= 0) {
+      if (d.stage < 6) return step(6, '송금 알림 · 증빙', null);
+      if (d.stage === 6) return step(7, '송금 증빙 — 은행에서 입금을 확인한 뒤', null);
+      if (d.stage < 9) return step(9, '잔금 송금 알림', null);
+      if (d.stage === 9) return step(10, '잔금 송금 증빙 — 은행에서 입금을 확인한 뒤', null);
+    }
+    if (labels.indexOf('doc.contract') >= 0 && d.stage < 4) return step(4, '계약서 요청', null);
+    for (var i = 0; i < DOCS.length; i++) {
+      var k = DOCS[i][0];
+      if (labels.indexOf('doc.' + k) >= 0 && d.stage >= 11 && !(d.docs && d.docs[k])) return step(14, '서류 요청', { kind: k, state: 'requested' });
+    }
+    return null;
+  }
+
+  /* ── 대화 ── */
+  function matches(id) {
+    var c = model().cust[id], q = UI.q.trim().toLowerCase(), f = UI.filter;
+    if (f === 'open' && !openCount(id)) return false;
+    if (f === 'window' && !windowOf(c).open) return false;
+    if (f === 'deal' && !currentDeal(id)) return false;
+    if (!q) return true;
+    var hay = [c.name, c.phone_last4, c.country, countryName(c.country)].concat(arr(model().deals[id]).map(function (d) { return d.title + ' ' + d.deal_id; })).join(' ').toLowerCase();
+    return hay.indexOf(q) >= 0;
+  }
+  function lastLine(id) {
+    var t = arr(model().thread[id]), x = t[t.length - 1];
+    if (!x) { var p = arr(model().pending[id])[0]; return p ? '승인 대기: ' + str(p.body).split('\n')[0] : '메시지 없음 (최근 14일)'; }
+    var who = x.direction === 'echo' ? '나(휴대폰): ' : x.direction === 'out' ? 'CRM: ' : '';
+    return who + (str(x.text_redacted).split('\n')[0] || '(' + (KIND_NAME[x.kind] || str(x.kind) || '내용 없음') + ')');
+  }
+  function contactRow(id, pressed, pick) {
+    var c = model().cust[id], n = openCount(id), d = currentDeal(id), w = windowOf(c), t = model().last[id];
+    var meta = [c.country ? str(c.country).toUpperCase() : null, d ? '거래 ' + d.stage + '/14 ' + stageName(d.stage) : null, w.known ? (w.open ? '창 ' + (w.hours ? w.hours + '시간' : w.minutes + '분') : '창 닫힘') : null].filter(Boolean);
+    return h('li', null, [h('button', { type: 'button', class: 'contact', 'data-customer': id, 'aria-pressed': pressed ? 'true' : 'false', onclick: function () { pick(id); },
+      'aria-label': nameOf(c) + (n ? ', 미처리 ' + n + '건' : '') }, [
+      avatar(c),
+      h('span', { class: 'copy' }, [
+        h('span', { class: 'top' }, [h('strong', { text: who(c) }), h('time', { class: n ? 'late' : null, text: t ? shortWhen(t) : '' })]),
+        h('span', { class: 'last', text: lastLine(id) }),
+        h('span', { class: 'meta' }, [h('span', { text: meta.join(' · ') }), h('span', { class: 'sp' }), h('span', { class: 'badge', text: n ? String(n) : '' })])
+      ])
+    ])]);
+  }
+  function pickChat(id) { UI.cust = id; UI.pane = 'thread'; renderChat(); var ta = $('draftText'); if (ta && window.innerWidth > 760) ta.focus({ preventScroll: true }); }
+  function openChat(id) { UI.cust = id; UI.pane = 'thread'; setTab('chat'); }
+  function renderContacts() {
+    var ul = $('contacts'); if (!ul) return;
+    clear(ul);
+    var ids = model().order.filter(matches);
+    if (!ids.length) ul.appendChild(h('li', null, [empty(model().order.length ? '조건에 맞는 고객이 없습니다' : '대화가 없습니다 — WhatsApp 연결 전이거나 최근 14일 메시지가 없음')]));
+    ids.forEach(function (id) { ul.appendChild(contactRow(id, id === UI.cust, pickChat)); });
+  }
+  function inboxPane() {
+    var ids = model().order, open = ids.filter(function (id) { return openCount(id) > 0; }).length;
+    var win = ids.filter(function (id) { return windowOf(model().cust[id]).open; }).length, deal = ids.filter(function (id) { return !!currentDeal(id); }).length;
+    function chip(key, text, n) {
+      return h('button', { type: 'button', class: 'chip', 'data-filter': key, 'aria-pressed': UI.filter === key ? 'true' : 'false', onclick: function () { UI.filter = key; keepFocus(renderChat); } }, [text, h('span', { class: 'n', text: String(n) })]);
+    }
+    return h('section', { class: 'inbox', 'aria-label': '고객 대화 목록' }, [
+      h('div', { class: 'inbox-head' }, [
+        h('h2', null, ['대화', h('span', { class: 'count', text: String(ids.length) })]),
+        h('div', { class: 'search' }, [h('input', { type: 'search', id: 'chatSearch', placeholder: '이름 · 번호 끝 4자리 · 차량 · 국가', 'aria-label': '고객 찾기', value: UI.q,
+          oninput: function (e) { UI.q = e.target.value; renderContacts(); } })]),
+        h('div', { class: 'chips' }, [chip('all', '전체', ids.length), chip('open', '미처리', open), chip('window', '창 열림', win), chip('deal', '거래 중', deal)])
+      ]),
+      h('ul', { class: 'contacts', id: 'contacts' })
+    ]);
+  }
+  function threadItems(id) {
+    var out = [];
+    arr(model().thread[id]).forEach(function (x) { out.push({ at: x.at, t: 'msg', x: x }); });
+    arr(model().inq[id]).forEach(function (e) { out.push({ at: e.at, t: 'inq', x: e }); });
+    var disp = model().full ? arr(model().disp[id]) : arr(model().pending[id]).map(function (p) { return { dispatch_id: p.dispatch_id, kind: p.kind, status: 'pending_approval', created_at: p.created_at, body: p.body, lots: arr(p.items).length }; });
+    disp.forEach(function (d) { out.push({ at: d.created_at, t: 'disp', x: d }); });
+    arr(model().events[id]).forEach(function (e) { out.push({ at: e.at, t: 'ev', x: e }); });
+    return out.sort(byAt);
+  }
+  function msgBubble(x) {
+    var id = str(x.message_id), dir = x.direction, origin = ORIGIN[x.source];
+    var text = str(x.text_redacted);
+    var bubble = h('div', { class: 'bubble' }, text ? [text] : [h('span', { class: 'kind', text: '(' + (KIND_NAME[x.kind] || str(x.kind) || '내용 없음') + ')' })]);
+    if (dir !== 'in') {
+      return h('div', { class: 'msgrow out ' + (dir === 'echo' ? 'phone' : 'crm'), 'data-message': id }, [bubble,
+        h('div', { class: 'bmeta' }, [dir === 'echo' ? '휴대폰 앱' : 'CRM', origin ? ' · ' + origin : '', ' · ' + hm(x.at)])]);
+    }
+    var stKey = 'm:' + id + ':state', lbKey = 'm:' + id + ':labels';
+    var acts = [];
+    if (x.state !== 'done') acts.push(h('button', { type: 'button', 'data-act': 'done', disabled: busy(stKey), onclick: function () { send(stKey, { kind: 'MESSAGE_STATE', message_id: id, state: 'done' }, '처리 완료'); }, text: '처리 완료' }));
+    if (x.state === 'open') acts.push(h('button', { type: 'button', 'data-act': 'doing', disabled: busy(stKey), onclick: function () { send(stKey, { kind: 'MESSAGE_STATE', message_id: id, state: 'doing' }, '처리 중'); }, text: '처리 중' }));
+    if (x.state === 'done') acts.push(h('button', { type: 'button', 'data-act': 'reopen', disabled: busy(stKey), onclick: function () { send(stKey, { kind: 'MESSAGE_STATE', message_id: id, state: 'open' }, '미처리'); }, text: '다시 미처리' }));
+    acts.push(h('button', { type: 'button', 'data-act': 'relabel', onclick: function () { relabelDialog(x); }, text: '분류 고치기' }));
+    var out = [h('div', { class: 'msgrow in', 'data-message': id }, [bubble,
+      h('div', { class: 'bmeta' }, arr(x.labels).map(labelChip).concat([stateChip(x.state), origin ? origin : null, hm(x.at)])),
+      h('div', { class: 'bacts' }, acts), reqBox(stKey), reqBox(lbKey)])];
+    var s = suggestFor(x);
+    if (s) out.push(assistCard(x, s));
+    return out;
+  }
+  function assistCard(x, s) {
+    var id = str(x.message_id), cid = x.customer.customer_id;
+    var go = s.kind === 'new'
+      ? h('button', { type: 'button', class: 'btn small', 'data-act': 'suggest-new', onclick: function () { dealCreateDialog(cid, { message_id: id }); } }, ['새 거래', icon('arrow')])
+      : h('button', { type: 'button', class: 'btn small', 'data-act': 'suggest-stage', onclick: function () { stageDialog(s.deal, { to: s.to, doc: s.doc, message_id: id }); } }, ['단계 반영', icon('arrow')]);
+    return h('div', { class: 'assist', 'data-suggest': id }, [
+      h('div', { class: 't' }, [icon('spark'), 'G9 어시스트', h('span', { class: 'sp' }), h('span', { class: 'pill warn', text: '확인 필요' })]),
+      h('p', { text: s.text }),
+      h('div', { class: 'row' }, [go,
+        h('button', { type: 'button', class: 'btn ghost small', onclick: function () { send('m:' + id + ':state', { kind: 'MESSAGE_STATE', message_id: id, state: 'done' }, '처리 완료'); }, text: '처리 완료' }),
+        h('button', { type: 'button', class: 'btn ghost small', onclick: function () { relabelDialog(x); }, text: '분류 고치기' })])
+    ]);
+  }
+  function dispBubble(d) {
+    var first = str(d.body).split('\n')[0];
+    if (d.status === 'rejected') return h('div', { class: 'sys' }, [h('span', { text: '발송 반려 · ' + (d.kind === 'draft' ? '직접 작성 ' : '차량 제시 ') + '"' + (first.length > 60 ? first.slice(0, 60) + '…' : first) + '" · ' + hm(d.created_at) })]);
+    var pending = d.status === 'pending_approval';
+    var tag = d.kind === 'draft' ? '직접 작성' : '차량 제시' + (d.lots ? ' ' + d.lots + '대' : '');
+    return h('div', { class: 'msgrow out ' + (pending ? 'pending' : 'approved'), 'data-dispatch-bubble': str(d.dispatch_id) }, [
+      h('div', { class: 'bubble', text: str(d.body) }),
+      h('div', { class: 'bmeta' }, [tag + ' · ' + (pending ? '승인 대기' : d.status === 'approved' ? '승인됨 — 발송 꺼짐(아직 보내지 않음)' : str(d.status)) + ' · ' + hm(d.created_at),
+        pending ? h('button', { type: 'button', class: 'btn ghost small', onclick: function () { setTab('approvals'); }, text: '발송 승인 열기' }) : null])
+    ]);
+  }
+  function inqLine(e) {
+    var sr = e.search || {}, be = str(sr.backend);
+    return h('div', { class: 'sys' }, [h('span', null, ['문의 · ' + (be === 'none' ? 'AAA 검색 전' : '검색 ' + (Number(sr.hits_total) || 0) + ' · 추천 ' + (Number(sr.picks) || 0)) + ' · ' + hm(e.at) + ' ',
+      h('button', { type: 'button', onclick: function () { UI.inqOpen = str(e.id); setTab('inquiries'); var li = document.querySelector('li.inq[data-inquiry="' + str(e.id).replace(/["\\]/g, '') + '"]'); if (li) li.scrollIntoView({ block: 'center' }); }, text: '문의·검색에서 보기' })])]);
+  }
+  function threadPane() {
+    var id = UI.cust, c = id && model().cust[id];
+    if (!c) return h('section', { class: 'thread' }, [empty(model().order.length ? '왼쪽에서 고객을 고르세요' : '대화가 없습니다 — WhatsApp 연결 전')]);
+    var w = windowOf(c), d = currentDeal(id);
+    var head = h('header', { class: 'thread-head' }, [
+      h('button', { type: 'button', class: 'icon-btn mobile-only', 'aria-label': '대화 목록으로', onclick: function () { UI.pane = 'list'; renderChat(); } }, [icon('back')]),
+      avatar(c),
+      h('div', { class: 'who' }, [h('strong', { text: nameOf(c) }), ' ', h('span', { class: 'gname', text: str(c.country).toUpperCase() }),
+        h('span', { class: 'muted', text: [countryName(c.country), langName(c.lang), c.phone_last4 ? '…' + c.phone_last4 : ''].filter(Boolean).join(' · ') })]),
+      windowPill(w),
+      h('button', { type: 'button', class: 'icon-btn', 'aria-label': '고객 로그', title: '고객 로그', onclick: function () { UI.logCust = id; UI.logPane = 'detail'; setTab('logs'); } }, [icon('log')]),
+      h('button', { type: 'button', class: 'icon-btn', 'aria-label': '고객 · 거래 정보', title: '고객 · 거래 정보', 'aria-pressed': UI.info ? 'true' : 'false', 'data-act': 'info', onclick: function () { UI.info = !UI.info; renderChat(); } }, [icon('panel')])
+    ]);
+    var strip = d
+      ? h('button', { type: 'button', class: 'deal-strip', 'data-deal-strip': d.deal_id, onclick: function () { openDeal(d.deal_id); } }, [h('span', { class: 'muted', text: d.deal_id }), stageBar(d.stage),
+          h('strong', { text: d.stage + '/14 ' + stageName(d.stage) }), d.status === 'hold' ? h('span', { class: 'st hold', text: '보류' }) : null, h('span', { class: 'sp' }), icon('arrow')])
+      : model().full ? h('button', { type: 'button', class: 'deal-strip', onclick: function () { dealCreateDialog(id, {}); } }, [h('span', { class: 'muted', text: '진행 중인 거래 없음' }), h('span', { class: 'sp' }), icon('plus'), '새 거래']) : null;
+    var scroll = h('div', { class: 'scroll', id: 'threadScroll', 'aria-live': 'polite' });
+    var items = threadItems(id), lastDay = '';
+    if (!items.length) scroll.appendChild(empty('최근 14일 메시지가 없습니다'));
+    items.forEach(function (it) {
+      var k = dayKey(it.at);
+      if (k && k !== lastDay) { lastDay = k; scroll.appendChild(h('div', { class: 'day', text: dayLabel(it.at) })); }
+      var n = it.t === 'msg' ? msgBubble(it.x) : it.t === 'disp' ? dispBubble(it.x) : it.t === 'inq' ? inqLine(it.x) : h('div', { class: 'sys' }, [h('span', { text: eventText(it.x) + ' · ' + actorName(it.x.actor) + ' · ' + hm(it.at) })]);
+      (Array.isArray(n) ? n : [n]).forEach(function (el) { scroll.appendChild(el); });
+    });
+    return h('section', { class: 'thread', 'aria-label': nameOf(c) + ' 대화' }, [head, strip, scroll, composer(id, c, w)]);
+  }
+  function composer(id, c, w) {
+    var key = 'c:' + id + ':draft', revoked = c.consent === 'revoked', closed = !w.open;
+    var count = h('span', { class: 'muted', id: 'draftCount', text: Array.from(UI.drafts[id] || '').length + ' / ' + DRAFT_MAX + '자' });
+    var ta = h('textarea', { id: 'draftText', maxlength: String(DRAFT_MAX), rows: '2', 'aria-label': '보낼 메시지', disabled: closed || revoked,
+      placeholder: revoked ? '수신 거부한 고객 — 보낼 수 없습니다' : closed ? '24시간 창이 닫혀 자유 메시지를 쓸 수 없습니다' : '메시지 입력 — [승인 요청] 뒤 발송 승인에서 승인해야 나갑니다',
+      value: UI.drafts[id] || '', oninput: function (e) { UI.drafts[id] = e.target.value; count.textContent = Array.from(e.target.value).length + ' / ' + DRAFT_MAX + '자'; } });
+    var go = h('button', { type: 'button', class: 'btn primary', id: 'draftSend', 'data-act': 'draft', disabled: closed || revoked || busy(key) }, ['승인 요청', icon('arrow')]);
+    go.addEventListener('click', function () {
+      var text = str(UI.drafts[id]).trim();
+      if (!text) { UI.req[key] = { status: 'fail', error: '보낼 메시지를 입력하세요' }; renderChat(); return; }
+      if (Array.from(text).length > DRAFT_MAX) { UI.req[key] = { status: 'fail', error: '메시지는 ' + DRAFT_MAX + '자까지입니다' }; renderChat(); return; }
+      send(key, { kind: 'MESSAGE_DRAFT', customer_id: id, text: text }, '승인 요청', function () { delete UI.drafts[id]; });
+    });
+    return h('div', { class: 'composer' }, [
+      h('div', { class: 'winline' + (closed ? ' closed' : '') }, [icon('clock'), revoked ? '수신 거부한 고객 — 메시지를 보낼 수 없습니다' : windowText(w) + (closed && w.known ? ' — 자유 메시지 불가, 승인된 템플릿만 (템플릿은 다음 판)' : '')]),
+      h('div', { class: 'composer-box' }, [ta, h('div', { class: 'composer-tools' }, [count, h('span', { class: 'sp' }), go])]),
+      reqBox(key),
+      h('div', { class: 'composer-foot' }, [icon('lock'), ' CRM 이 쓴 메시지는 발송 승인 뒤에만 나갑니다 (지금은 발송 꺼짐)'])
+    ]);
+  }
+  function infoPane() {
+    var id = UI.cust, c = id && model().cust[id];
+    if (!c) return h('aside', { class: 'info' }, [empty('고객을 고르세요')]);
+    var w = windowOf(c), deals = dealsOf(id), notes = arr(model().notes[id]), noteKey = 'c:' + id + ':note';
+    var consent = c.consent === 'revoked' ? h('span', { class: 'pill bad', text: '수신 거부' }) : c.consent === 'granted' ? h('span', { class: 'pill ok' }, [icon('check'), '수신 동의']) : h('span', { class: 'pill', text: '동의 기록 없음' });
+    var noteTa = h('textarea', { id: 'noteText', maxlength: String(NOTE_MAX), rows: '2', placeholder: '메모 (' + NOTE_MAX + '자까지) — 고객에게 보이지 않음', 'aria-label': '고객 메모', value: UI.notes[noteKey] || '',
+      oninput: function (e) { UI.notes[noteKey] = e.target.value; } });
+    var kids = [
+      h('h3', null, ['고객 정보', h('span', { class: 'sp' }), h('button', { type: 'button', class: 'icon-btn', 'aria-label': '고객 정보 닫기', onclick: function () { UI.info = false; renderChat(); } }, [icon('close')])]),
+      h('div', { class: 'person' }, [avatar(c, 'lg'), h('div', null, [h('strong', { text: nameOf(c) }), h('span', { class: 'muted', text: [countryName(c.country), langName(c.lang)].filter(Boolean).join(' · ') }), h('div', null, [consent])])]),
+      h('dl', { class: 'kv' }, [h('dt', { text: '번호' }), h('dd', { text: c.phone_last4 ? '…' + c.phone_last4 : '—' }),
+        h('dt', { text: '고객 등록' }), h('dd', { text: c.since ? kst(c.since, true).slice(0, 10) : '—' }),
+        h('dt', { text: '24시간 창' }), h('dd', { text: !w.known ? '없음' : w.open ? kst(w.until) + ' 까지' : '닫힘' }),
+        h('dt', { text: '견적 통화' }), h('dd', { text: c.quote_currency || '문의 기준' })]),
+      h('h3', null, ['거래', h('span', { class: 'count', text: String(deals.length) }), h('span', { class: 'sp' }),
+        model().full ? h('button', { type: 'button', class: 'btn ghost small', 'data-act': 'new-deal', onclick: function () { dealCreateDialog(id, {}); } }, [icon('plus'), '새 거래']) : null])
+    ];
+    if (!model().full) kids.push(h('div', { class: 'muted', text: 'VM 키트 0.7.0 이상이 customers.json 을 올리면 거래 · 메모가 보입니다.' }));
+    if (model().full && !deals.length) kids.push(h('div', { class: 'muted', text: '거래가 없습니다.' }));
+    deals.forEach(function (d) { kids.push(dealCard(d)); });
+    if (c.counts) kids.push(h('h3', { text: '관계 한눈에' }), h('div', { class: 'stats3' }, [
+      h('div', null, [h('strong', { text: String(c.counts.in) }), h('span', { text: '받은 메시지' })]),
+      h('div', null, [h('strong', { text: String(c.counts.inquiries) }), h('span', { text: '문의' })]),
+      h('div', null, [h('strong', { text: String(c.counts.dispatches) }), h('span', { text: '제시 · 발송' })])]));
+    if (model().full) {
+      kids.push(h('h3', { text: '고객 메모' }));
+      if (!notes.length) kids.push(h('div', { class: 'muted', text: '메모가 없습니다.' }));
+      notes.forEach(function (n) { kids.push(h('div', { class: 'note-item' }, [str(n.text), h('span', { class: 'muted', text: kst(n.at) + ' · ' + actorName(n.actor) })])); });
+      kids.push(noteTa, h('div', { class: 'row' }, [h('button', { type: 'button', class: 'btn small', 'data-act': 'note', disabled: busy(noteKey), onclick: function () {
+        var t = str(UI.notes[noteKey]).trim();
+        if (!t) { UI.req[noteKey] = { status: 'fail', error: '메모를 입력하세요' }; renderChat(); return; }
+        send(noteKey, { kind: 'CUSTOMER_NOTE', customer_id: id, note: t }, '메모', function () { delete UI.notes[noteKey]; });
+      } }, [icon('note'), '메모 추가'])]), reqBox(noteKey));
+    }
+    return h('aside', { class: 'info', 'aria-label': '고객 · 거래 정보' }, kids);
+  }
+  function dealCard(d) {
+    var key = 'g:' + d.deal_id;
+    return h('div', { class: 'deal-card', 'data-deal': d.deal_id }, [
+      h('div', { class: 'id' }, [h('span', { text: d.deal_id }), h('span', { class: 'st ' + d.status, text: DEAL_STATUS[d.status] || d.status })]),
+      h('div', { class: 'title', text: str(d.title) }),
+      h('div', { class: 'stage-line' }, [h('strong', { text: stageName(d.stage) }), h('span', { class: 'muted', text: d.stage + ' / 14' })]),
+      stageBar(d.stage),
+      h('div', { class: 'next' }, ['다음 할 일 ', h('strong', { text: nextText(d) })]),
+      h('div', { class: 'row' }, [
+        d.status === 'open' && d.stage < 14 ? h('button', { type: 'button', class: 'btn small', 'data-act': 'next-stage', disabled: busy(key), onclick: function () { stageDialog(d, { to: d.stage + 1 }); } }, ['다음 단계', icon('arrow')]) : null,
+        h('button', { type: 'button', class: 'btn ghost small', 'data-act': 'deal-detail', onclick: function () { openDeal(d.deal_id); }, text: '거래 상세' })]),
+      reqBox(key)
+    ]);
+  }
+  function renderChat() {
+    var box = $('tab-chat'), prev = $('threadScroll'), top = prev ? prev.scrollTop : 0;
+    clear(box);
+    if (!S.messages && !S.customers && !S.approvals) { box.appendChild(empty(S.files.messages === null ? 'VM 이 아직 메시지 파일을 올리지 않았습니다 (state/messages.json).' : '불러오는 중…')); return; }
+    if (UI.cust && !model().cust[UI.cust]) UI.cust = null;
+    if (!UI.cust && window.innerWidth > 760) UI.cust = model().order[0] || null;
+    var wrap = h('div', { class: 'chat' + (UI.info ? '' : ' info-closed'), 'data-pane': UI.cust ? UI.pane : 'list' }, [inboxPane(), threadPane(), infoPane()]);
+    box.appendChild(wrap);
+    renderContacts();
+    var sc = $('threadScroll');
+    if (sc) {
+      var key = str(UI.cust) + ':' + sc.childNodes.length;
+      sc.scrollTop = key !== UI.threadKey ? sc.scrollHeight : top;
+      UI.threadKey = key;
+    }
+  }
+
+  /* ── 고객 로그 ── */
+  var LOG_FILTERS = [['all', '전체 기록'], ['msg', '메시지'], ['inq', '문의·검색'], ['disp', '제시·승인'], ['ev', '거래 단계'], ['note', '메모']];
+  function logItems(id) {
+    var out = [];
+    arr(model().thread[id]).forEach(function (x) { out.push({ at: x.at, t: 'msg', x: x }); });
+    arr(model().inq[id]).forEach(function (e) { out.push({ at: e.at, t: 'inq', x: e }); });
+    var disp = model().full ? arr(model().disp[id]) : arr(model().pending[id]).map(function (p) { return { dispatch_id: p.dispatch_id, kind: p.kind, status: 'pending_approval', created_at: p.created_at, body: p.body, lots: arr(p.items).length }; });
+    disp.forEach(function (d) { out.push({ at: d.decided_at || d.created_at, t: 'disp', x: d }); });
+    arr(model().events[id]).forEach(function (e) { out.push({ at: e.at, t: 'ev', x: e }); });
+    arr(model().notes[id]).forEach(function (n) { out.push({ at: n.at, t: 'note', x: n }); });
+    return out.sort(byAt).reverse();
+  }
+  function logEntry(it) {
+    var x = it.x, ic = 'chat', title = '', text = '', chips = [];
+    if (it.t === 'msg') {
+      title = x.direction === 'in' ? '고객 메시지' : x.direction === 'echo' ? '담당자 답장 (휴대폰 앱)' : 'CRM 발송';
+      text = str(x.text_redacted) || '(' + (KIND_NAME[x.kind] || str(x.kind)) + ')';
+      if (x.direction === 'in') chips = arr(x.labels).map(labelChip).concat([stateChip(x.state)]);
+    } else if (it.t === 'inq') {
+      var sr = x.search || {};
+      ic = 'search'; title = '문의 · 탐색';
+      text = (str(x.text_redacted).split('\n')[0] || '(텍스트 없음)') + '\n' + (str(sr.backend) === 'none' ? 'AAA 검색 전' : '검색 ' + (Number(sr.hits_total) || 0) + '대 · 추천 ' + (Number(sr.picks) || 0) + '대' + (sr.outcome ? ' — ' + str(sr.outcome) : ''));
+    } else if (it.t === 'disp') {
+      ic = 'approve';
+      title = (x.kind === 'draft' ? '직접 작성 메시지' : '차량 제시' + (x.lots ? ' ' + x.lots + '대' : '')) + ' — ' + ({ pending_approval: '승인 대기', approved: '승인 (발송 꺼짐)', rejected: '반려' }[x.status] || str(x.status));
+      text = str(x.body) + (x.decided_by ? '\n' + actorName(x.decided_by) : '');
+    } else if (it.t === 'ev') {
+      ic = 'deal'; title = x.kind === 'create' ? '새 거래' : x.kind === 'edit' ? '거래 수정' : '거래 단계';
+      text = eventText(x) + (x.note ? '\n' + str(x.note) : '') + '\n' + actorName(x.actor);
+    } else {
+      ic = 'note'; title = '메모'; text = str(x.text) + '\n' + actorName(x.actor);
+    }
+    return h('li', { class: 'tl-item', 'data-log': it.t }, [h('span', { class: 'tl-icon' }, [icon(ic)]), h('div', { class: 'tl-body' }, [
+      h('div', { class: 'tl-top' }, [h('span', { text: title }), h('time', { text: hm(it.at) })]),
+      h('div', { class: 'tl-text', text: text }),
+      chips.length ? h('div', { class: 'bmeta' }, chips) : null])]);
+  }
+  function renderLogs() {
+    var box = clear($('tab-logs')), m = model();
+    box.appendChild(h('div', { class: 'page-head' }, [h('div', { class: 'eyebrow', text: 'Customer journey' }), h('h2', { text: '고객 로그' }),
+      h('p', { text: '메시지 · 문의 · 제시 · 승인 · 거래 단계 · 메모 — 고객 한 명의 모든 기록을 시간순으로 (메시지는 최근 14일, 개인정보를 지운 사본)' })]));
+    var ids = m.order, pend = arr(S.approvals && S.approvals.pending).length, deals = arr(S.customers && S.customers.deals).filter(function (d) { return d.status === 'open' || d.status === 'hold'; }).length;
+    function stat(n, label, act) { return h('div', null, [h('button', { type: 'button', onclick: act }, [h('strong', { text: String(n) }), h('span', { text: label })])]); }
+    box.appendChild(h('div', { class: 'stats' }, [
+      stat(ids.length, '고객', function () { UI.filter = 'all'; setTab('chat'); }),
+      stat(ids.reduce(function (s, id) { return s + openCount(id); }, 0), '미처리 메시지', function () { UI.filter = 'open'; setTab('chat'); }),
+      stat(ids.filter(function (id) { return windowOf(m.cust[id]).open; }).length, '24시간 창 열림', function () { UI.filter = 'window'; setTab('chat'); }),
+      stat(pend, '발송 승인 대기', function () { setTab('approvals'); }),
+      stat(deals, '진행 중 거래', function () { setTab('deals'); })]));
+    if (!ids.length) { box.appendChild(empty(S.files.messages === null && S.files.customers === null ? 'VM 이 아직 상태 파일을 올리지 않았습니다.' : '고객 기록이 없습니다.')); return; }
+    if (!UI.logCust || !m.cust[UI.logCust]) UI.logCust = ids[0];
+    var q = UI.logQ.trim().toLowerCase();
+    var list = h('ul', { class: 'custlist', id: 'logList' });
+    ids.filter(function (id) { var c = m.cust[id]; return !q || [c.name, c.phone_last4, c.country, countryName(c.country)].join(' ').toLowerCase().indexOf(q) >= 0; })
+      .forEach(function (id) { list.appendChild(contactRow(id, id === UI.logCust, function (x) { UI.logCust = x; UI.logPane = 'detail'; keepFocus(renderLogs); })); });
+    var c = m.cust[UI.logCust], items = logItems(UI.logCust);
+    var counts = {}; items.forEach(function (it) { counts[it.t] = (counts[it.t] || 0) + 1; });
+    var shown = UI.logFilter === 'all' ? items : items.filter(function (it) { return it.t === UI.logFilter; });
+    var tl = h('ul', { class: 'timeline', id: 'timeline' }), last = '';
+    shown.forEach(function (it) {
+      var k = dayKey(it.at);
+      if (k !== last) { last = k; tl.appendChild(h('li', { class: 'tl-day', text: dayLabel(it.at) })); }
+      tl.appendChild(logEntry(it));
+    });
+    var d = currentDeal(UI.logCust);
+    box.appendChild(h('div', { class: 'split', 'data-pane': UI.logPane }, [
+      h('div', { class: 'panel log-list' }, [
+        h('div', { class: 'toolbar' }, [h('h3', null, ['고객', h('span', { class: 'count', text: String(ids.length) })])]),
+        h('input', { type: 'search', id: 'logSearch', placeholder: '이름 · 번호 끝 4자리 · 국가', 'aria-label': '고객 찾기', value: UI.logQ, oninput: function (e) { UI.logQ = e.target.value; keepFocus(renderLogs); } }),
+        list]),
+      h('div', { class: 'panel log-detail', 'data-customer': UI.logCust }, [
+        h('div', { class: 'toolbar' }, [
+          h('button', { type: 'button', class: 'icon-btn mobile-only', 'aria-label': '고객 목록으로', onclick: function () { UI.logPane = 'list'; renderLogs(); } }, [icon('back')]),
+          avatar(c, 'lg'),
+          h('div', { style: 'min-width:0;flex:1' }, [h('h3', { text: who(c) }), h('div', { class: 'muted', text: [countryName(c.country), langName(c.lang), d ? d.deal_id + ' ' + d.stage + '/14 ' + stageName(d.stage) : null].filter(Boolean).join(' · ') })]),
+          h('button', { type: 'button', class: 'btn', 'data-act': 'open-chat', onclick: function () { openChat(UI.logCust); } }, ['대화 열기', icon('arrow')])]),
+        h('div', { class: 'tabs-line', role: 'group', 'aria-label': '기록 종류' }, LOG_FILTERS.map(function (f) {
+          var n = f[0] === 'all' ? items.length : counts[f[0]] || 0;
+          return h('button', { type: 'button', 'data-log-filter': f[0], 'aria-pressed': UI.logFilter === f[0] ? 'true' : 'false', onclick: function () { UI.logFilter = f[0]; renderLogs(); } }, [f[1] + ' ' + n]);
+        })),
+        shown.length ? tl : empty('이 종류의 기록이 없습니다')])
+    ]));
+  }
+
+  /* ── 거래 진행 ── */
+  function dealStatusOk(d) {
+    var s = UI.dealStatus;
+    return s === 'all' || (s === 'active' ? d.status === 'open' || d.status === 'hold' : s === 'closed' ? d.status === 'done' || d.status === 'cancelled' : d.status === s);
+  }
+  function dealTile(d) {
+    var c = model().cust[d.customer_id] || { customer_id: d.customer_id, name: '' }, n = openCount(d.customer_id), key = 'g:' + d.deal_id;
+    var marks = [];
+    if (d.stage === 3) ['stock', 'price'].forEach(function (k) { if (d.proposal && d.proposal[k]) marks.push(PROPOSAL_NAME[k]); });
+    if (d.stage === 14) DOCS.forEach(function (x) { var s = d.docs && d.docs[x[0]]; if (s) marks.push(DOC_NAME[x[0]] + ' ' + (DOC_STATE[s.state] || s.state)); });
+    return h('button', { type: 'button', class: 'deal-tile', 'data-deal': d.deal_id, onclick: function () { openDeal(d.deal_id); } }, [
+      h('div', { class: 'head' }, [avatar(c), h('div', { class: 'nm' }, [nameOf(c), h('span', { text: countryName(c.country) || '—' })]), h('span', { class: 'id', text: d.deal_id })]),
+      h('div', { class: 'title', text: str(d.title) }),
+      h('div', { class: 'stage-line' }, [h('strong', { text: stageName(d.stage) + (marks.length ? ' · ' + marks.join(' · ') : '') }), h('span', { class: 'muted', text: d.stage + '/14' })]),
+      stageBar(d.stage),
+      h('div', { class: 'next' }, ['다음 할 일', h('strong', { text: nextText(d) })]),
+      h('div', { class: 'foot' }, [
+        n ? h('span', { class: 'warn', text: '고객 메시지 미처리 ' + n + '건' }) : d.status !== 'open' ? h('span', { class: 'st ' + d.status, text: DEAL_STATUS[d.status] }) : h('span', { text: daysIn(d) }),
+        icon('arrow')]),
+      reqBox(key)
+    ]);
+  }
+  function renderDeals() {
+    var box = clear($('tab-deals'));
+    box.appendChild(h('div', { class: 'page-head' }, [h('div', { class: 'eyebrow', text: 'Pipeline' }), h('h2', { text: '거래 진행' }),
+      h('p', { text: '14단계 — 영업 1–3 · 계약 4–8 · 결제 9–11 · 출고·서류 12–14. 탐색 · 제시는 자동으로 넘어가고, 나머지는 담당자가 확정합니다. 금액은 내부 값입니다.' })]));
+    if (!S.customers) { box.appendChild(empty(S.files.customers === null ? 'VM 이 아직 고객 · 거래 파일을 올리지 않았습니다 (state/customers.json — VM 키트 0.7.0 이상).' : '불러오는 중…')); return; }
+    var all = arr(S.customers.deals), active = all.filter(function (d) { return d.status === 'open' || d.status === 'hold'; });
+    box.appendChild(h('div', { class: 'groups', role: 'group', 'aria-label': '단계 묶음' }, STAGE_GROUPS.map(function (g) {
+      var n = active.filter(function (d) { return d.stage >= g[2] && d.stage <= g[3]; }).length;
+      return h('button', { type: 'button', 'data-group': g[0], 'aria-pressed': UI.dealGroup === g[0] ? 'true' : 'false', onclick: function () { UI.dealGroup = UI.dealGroup === g[0] ? '' : g[0]; UI.dealStage = 0; renderDeals(); } }, [
+        h('span', { class: 'gl gc-' + g[0], text: g[1] }), h('strong', null, [String(n), h('small', { text: '건' })]), h('span', { class: 'gs', text: String(g[2]).padStart(2, '0') + ' — ' + String(g[3]).padStart(2, '0') + ' 단계' })]);
+    })));
+    var list = all.filter(dealStatusOk).filter(function (d) {
+      var g = STAGE_GROUPS.filter(function (x) { return x[0] === UI.dealGroup; })[0];
+      return (!g || (d.stage >= g[2] && d.stage <= g[3])) && (!UI.dealStage || d.stage === UI.dealStage);
+    });
+    function seg(attr, cur, opts, set) {
+      return h('div', { class: 'seg', role: 'group' }, opts.map(function (o) { var b = h('button', { type: 'button', 'aria-pressed': cur === o[0] ? 'true' : 'false', onclick: function () { set(o[0]); renderDeals(); } }, [o[1]]); b.setAttribute(attr, o[0]); return b; }));
+    }
+    box.appendChild(h('div', { class: 'toolbar' }, [
+      h('h3', null, ['거래', h('span', { class: 'count', text: String(list.length) })]),
+      seg('data-status', UI.dealStatus, [['active', '진행 · 보류'], ['hold', '보류'], ['closed', '완료 · 취소'], ['all', '전체']], function (v) { UI.dealStatus = v; }),
+      h('span', { class: 'sp' }),
+      seg('data-mode', UI.dealMode, [['customer', '고객별'], ['board', '단계별']], function (v) { UI.dealMode = v; }),
+      h('button', { type: 'button', class: 'btn primary', 'data-act': 'new-deal', onclick: function () { dealCreateDialog(UI.cust, {}); } }, [icon('plus'), '새 거래'])]));
+    var g = STAGE_GROUPS.filter(function (x) { return x[0] === UI.dealGroup; })[0];
+    box.appendChild(h('div', { class: 'stagechips', role: 'group', 'aria-label': '단계' }, STAGES.filter(function (s) { return !g || (s[0] >= g[2] && s[0] <= g[3]); }).map(function (s) {
+      var n = all.filter(dealStatusOk).filter(function (d) { return d.stage === s[0]; }).length;
+      return h('button', { type: 'button', class: 'chip', 'data-stage': String(s[0]), title: s[2], 'aria-pressed': UI.dealStage === s[0] ? 'true' : 'false', onclick: function () { UI.dealStage = UI.dealStage === s[0] ? 0 : s[0]; renderDeals(); } },
+        [s[0] + ' ' + s[1], h('span', { class: 'n', text: String(n) })]);
+    })));
+    if (!list.length) { box.appendChild(empty(all.length ? '조건에 맞는 거래가 없습니다' : '거래가 없습니다 — [새 거래] 또는 대화의 고객 정보에서 만드세요')); return; }
+    if (UI.dealMode === 'board') {
+      box.appendChild(h('div', { class: 'board' }, STAGE_GROUPS.map(function (gr) {
+        var ds = list.filter(function (d) { return d.stage >= gr[2] && d.stage <= gr[3]; }).sort(function (a, b) { return b.stage - a.stage || (str(a.updated_at) < str(b.updated_at) ? 1 : -1); });
+        return h('div', { class: 'col', 'data-col': gr[0] }, [h('h4', null, [h('span', { class: 'gc-' + gr[0], text: gr[1] }), h('span', { class: 'muted', text: String(ds.length) })])].concat(ds.map(dealTile)));
+      })));
+      return;
+    }
+    var m = model();
+    list.sort(function (a, b) { var x = nameOf(m.cust[a.customer_id]), y = nameOf(m.cust[b.customer_id]); return x < y ? -1 : x > y ? 1 : str(a.deal_id) < str(b.deal_id) ? 1 : -1; });
+    box.appendChild(h('div', { class: 'deal-grid' }, list.map(dealTile)));
+  }
+
+  /* ── dialogs ── */
+  function openDialog(title, body, actions, kind) {
+    var d = $('dlg'); clear(d);
+    d.appendChild(h('div', { class: 'dlg-head' }, [h('h2', { id: 'dlgTitle', text: title }), h('button', { type: 'button', class: 'icon-btn', 'aria-label': '닫기', onclick: closeDialog }, [icon('close')])]));
+    d.appendChild(h('div', { class: 'dlg-body' }, body));
+    if (actions && actions.length) d.appendChild(h('div', { class: 'dlg-foot' }, actions));
+    d.setAttribute('data-kind', kind || '');
+    if (!d.open) { if (typeof d.showModal === 'function') d.showModal(); else d.setAttribute('open', ''); }
+    UI.dlg = kind || null;
+  }
+  function closeDialog() { var d = $('dlg'); if (d.open) { if (typeof d.close === 'function') d.close(); else d.removeAttribute('open'); } UI.dlg = null; }
+  function field(label, input, help, id) {
+    if (id) input.id = id;
+    return h('div', { class: 'field' }, [h('label', { for: id || null, text: label }), input, help ? h('div', { class: 'help', text: help }) : null]);
+  }
+  function dlgError() { return h('div', { class: 'status fail', id: 'dlgErr', hidden: true }); }
+  function dlgFail(msg) { var e = $('dlgErr'); if (e) { e.hidden = false; e.textContent = msg; } }
+  function parseAmount(v) { var t = str(v).replace(/[,\s]/g, ''); if (!t) return null; var n = Number(t); return isFinite(n) && n >= 0 ? n : NaN; }
+  function kstToday() { return todayKey(); }
+  function stageOptions(sel, cur) {
+    return STAGES.map(function (s) { return h('option', { value: String(s[0]), selected: s[0] === sel, text: s[0] + ' ' + s[1] + ' — ' + s[2] + (s[0] === cur ? ' (지금)' : '') }); });
+  }
+  function openDeal(id) {
+    var d = model().dealById[id];
+    if (!d) { toast('거래가 없습니다 — 다음 갱신 때 다시'); return; }
+    var c = model().cust[d.customer_id] || { customer_id: d.customer_id, name: '' }, cur = d.currency;
+    var evs = arr(model().events[d.customer_id]).filter(function (e) { return e.deal_id === id; });
+    var reached = {}; evs.slice().reverse().forEach(function (e) { if (e.to_stage != null) reached[e.to_stage] = e; });
+    var total = num(d.pi_amount) !== null ? d.pi_amount : num(d.offer_amount);
+    var left = total !== null ? Math.max(0, total - (num(d.received_amount) || 0)) : null;
+    var marks = [];
+    ['stock', 'price'].forEach(function (k) { if (d.proposal && d.proposal[k]) marks.push(h('span', { class: 'pill ok' }, [icon('check'), '제시 · ' + PROPOSAL_NAME[k] + ' ' + kst(d.proposal[k])])); });
+    DOCS.forEach(function (x) { var s = d.docs && d.docs[x[0]]; marks.push(h('span', { class: 'pill' + (s ? s.state === 'sent' ? ' ok' : ' warn' : '') }, [x[1] + ' — ' + (s ? (DOC_STATE[s.state] || s.state) + ' ' + kst(s.at) : '없음')])); });
+    var steps = h('ol', { class: 'steps' }, STAGES.map(function (s) {
+      var e = reached[s[0]], cls = s[0] < d.stage ? 'done' : s[0] === d.stage ? 'now' : '';
+      return h('li', { class: cls || null, 'data-step': String(s[0]) }, [h('span', { class: 'n', text: String(s[0]) }), h('div', null, [s[1] + ' ', h('span', { class: 'en', text: s[2] })]),
+        h('span', { class: 'when', text: s[0] === d.stage ? '지금 · ' + daysIn(d) : e && s[0] <= d.stage ? kst(e.at) : '' })]);
+    }));
+    var body = [
+      h('div', { class: 'muted', text: who(c) + (c.country ? ' · ' + countryName(c.country) : '') + ' · 담당 ' + (actorName(d.assignee) || '—') }),
+      h('h3', { style: 'margin:4px 0 2px;font-size:18px', text: str(d.title) }),
+      h('div', { class: 'row' }, [h('span', { class: 'st ' + d.status, text: DEAL_STATUS[d.status] || d.status }), h('span', { class: 'muted', text: d.stage + '/14 ' + stageName(d.stage) + ' · 다음 할 일: ' + nextText(d) })]),
+      stageBar(d.stage),
+      h('div', { class: 'money' }, [
+        h('div', null, [h('span', { text: '제시가' }), h('strong', { text: amountText(num(d.offer_amount), cur) })]),
+        h('div', null, [h('span', { text: 'PI' + (d.pi_no ? ' ' + d.pi_no : '') }), h('strong', { text: amountText(num(d.pi_amount), cur) })]),
+        h('div', null, [h('span', { text: '받은 금액' }), h('strong', { text: amountText(num(d.received_amount), cur) })]),
+        h('div', null, [h('span', { text: '남은 금액' }), h('strong', { text: amountText(left, cur) })])]),
+      d.terms ? h('div', { class: 'muted', text: '조건: ' + d.terms }) : null,
+      h('div', { class: 'row' }, marks),
+      h('div', { class: 'label', text: '14단계' }), steps,
+      evs.length ? h('div', { class: 'label', text: '기록 (최근 ' + Math.min(evs.length, 10) + '건)' }) : null,
+      evs.length ? h('ul', { class: 'timeline' }, evs.slice(0, 10).map(function (e) { return h('li', { class: 'note-item' }, [eventText(e) + (e.note ? ' — ' + str(e.note) : ''), h('span', { class: 'muted', text: kst(e.at) + ' · ' + actorName(e.actor) })]); })) : null,
+      h('div', { class: 'muted', text: '금액 · 기록은 내부 값입니다 — 고객에게 보내지 않습니다.' }),
+      reqBox('g:' + id)
+    ];
+    var closed = d.status === 'done' || d.status === 'cancelled', key = 'g:' + id;
+    var acts = [
+      h('button', { type: 'button', class: 'btn ghost', 'data-act': 'deal-chat', onclick: function () { closeDialog(); openChat(d.customer_id); } }, ['대화', icon('chat')]),
+      h('button', { type: 'button', class: 'btn', 'data-act': 'deal-edit', disabled: busy(key), onclick: function () { editDialog(d); }, text: '수정' })];
+    if (closed) acts.push(h('button', { type: 'button', class: 'btn primary', 'data-act': 'deal-reopen', disabled: busy(key), onclick: function () { closeDialog(); send(key, { kind: 'DEAL_EDIT', deal_id: id, fields: { status: 'open' } }, '다시 진행'); }, text: '다시 진행' }));
+    else {
+      acts.push(h('button', { type: 'button', class: 'btn', 'data-act': 'deal-pick', disabled: busy(key), onclick: function () { stageDialog(d, { to: d.stage }); }, text: '단계 고르기' }));
+      acts.push(h('button', { type: 'button', class: 'btn primary', 'data-act': 'deal-next', disabled: busy(key) || d.status === 'hold',
+        onclick: function () { stageDialog(d, { to: Math.min(d.stage + 1, 14) }); } }, [d.stage < 14 ? '다음 단계: ' + stageName(d.stage + 1) : '서류 기록', icon('arrow')]));
+    }
+    openDialog(id + ' · 거래 상세', body, acts, 'deal:' + id);
+  }
+  function stageDialog(d, opt) {
+    var key = 'g:' + d.deal_id, cur = d.currency;
+    var sel = h('select', { 'aria-label': '옮길 단계' }, stageOptions(opt.to || d.stage, d.stage));
+    var extra = h('div');
+    var amount = h('input', { type: 'text', inputmode: 'decimal', placeholder: '예: 5,520', 'aria-label': '확인한 입금액' });
+    var paid = h('input', { type: 'date', value: kstToday(), 'aria-label': '입금일' });
+    var prop = h('select', { 'aria-label': '제시 종류' }, [h('option', { value: '', text: '— (기록 안 함)' }), h('option', { value: 'stock', text: '재고 제시' }), h('option', { value: 'price', text: '가격 제시' })]);
+    var docKind = h('select', { 'aria-label': '서류' }, DOCS.map(function (x) { return h('option', { value: x[0], selected: opt.doc && opt.doc.kind === x[0], text: x[1] }); }));
+    var docState = h('select', { 'aria-label': '서류 상태' }, [h('option', { value: 'requested', text: '고객이 요청함', selected: !opt.doc || opt.doc.state === 'requested' }), h('option', { value: 'sent', text: '전송함', selected: !!opt.doc && opt.doc.state === 'sent' })]);
+    var note = h('textarea', { maxlength: String(NOTE_MAX), rows: '2', placeholder: '메모 (' + NOTE_MAX + '자까지) — 되돌릴 때는 이유를 꼭', 'aria-label': '메모' });
+    function sync() {
+      var to = Number(sel.value);
+      clear(extra);
+      if (to < d.stage) extra.appendChild(h('div', { class: 'note', text: d.stage + ' ' + stageName(d.stage) + ' → ' + to + ' ' + stageName(to) + ' 되돌리기 — 이유를 메모에 적으세요 (기록은 지우지 않습니다).' }));
+      if (PAYMENT_STAGES.indexOf(to) >= 0) {
+        extra.appendChild(h('div', { class: 'help', text: '영수증 · 송금 증빙 도착은 입금이 아닙니다. 은행에서 확인한 금액과 날짜를 적으세요.' }));
+        extra.appendChild(h('div', { class: 'grid2' }, [field('이번에 확인한 입금액' + (cur ? ' (' + cur + ')' : ''), amount, '비우면 금액 없이 단계만', 'stAmount'), field('입금일', paid, null, 'stPaid')]));
+      }
+      if (to === 3) extra.appendChild(field('제시 종류', prop, '재고(차) · 가격 제시를 따로 기록합니다', 'stProp'));
+      if (to === 14) extra.appendChild(h('div', { class: 'grid2' }, [field('서류', docKind, null, 'stDoc'), field('상태', docState, null, 'stDocState')]));
+    }
+    sel.addEventListener('change', sync);
+    sync();
+    var body = [
+      h('p', { class: 'muted', text: d.deal_id + ' · ' + str(d.title) + ' — 지금 ' + d.stage + ' ' + stageName(d.stage) }),
+      field('옮길 단계', sel, null, 'stTo'), extra, field('메모', note, null, 'stNote'),
+      opt.message_id ? h('div', { class: 'muted', text: '근거 메시지 — 반영하면 그 메시지는 처리 완료로 바뀝니다.' }) : null,
+      dlgError()];
+    openDialog('거래 단계 반영', body, [
+      h('button', { type: 'button', class: 'btn ghost', onclick: closeDialog, text: '취소' }),
+      h('button', { type: 'button', class: 'btn primary', 'data-act': 'stage-save', onclick: function () {
+        var to = Number(sel.value), req = { kind: 'DEAL_STAGE', deal_id: d.deal_id, stage: to }, t = note.value.trim();
+        if (to < d.stage && !t) return dlgFail('되돌리는 이유를 메모에 적으세요');
+        if (PAYMENT_STAGES.indexOf(to) >= 0) {
+          var a = parseAmount(amount.value);
+          if (a !== null && (isNaN(a) || a <= 0)) return dlgFail('입금액은 0보다 큰 숫자로 적으세요');
+          if (a !== null) { req.amount = a; if (paid.value) req.paid_on = paid.value; }
+        }
+        if (to === 3 && prop.value) req.proposal = prop.value;
+        if (to === 14) req.doc = { kind: docKind.value, state: docState.value };
+        if (to === d.stage && req.amount == null && !req.proposal && !req.doc) return dlgFail('이미 ' + to + '단계입니다 — 다른 단계를 고르세요');
+        if (opt.message_id) req.message_id = opt.message_id;
+        if (t) req.note = t;
+        closeDialog();
+        send(key, req, '단계 ' + to + ' ' + stageName(to));
+      } }, ['단계 반영', icon('check')])], 'stage');
+  }
+  function editDialog(d) {
+    var key = 'g:' + d.deal_id;
+    var title = h('input', { type: 'text', maxlength: '120', value: str(d.title) });
+    var status = h('select', null, Object.keys(DEAL_STATUS).map(function (k) { return h('option', { value: k, selected: d.status === k, text: DEAL_STATUS[k] }); }));
+    var currency = h('input', { type: 'text', maxlength: '3', value: str(d.currency), placeholder: 'USD', autocapitalize: 'characters' });
+    var offer = h('input', { type: 'text', inputmode: 'decimal', value: num(d.offer_amount) !== null ? String(d.offer_amount) : '' });
+    var piNo = h('input', { type: 'text', maxlength: '40', value: str(d.pi_no) });
+    var piAmount = h('input', { type: 'text', inputmode: 'decimal', value: num(d.pi_amount) !== null ? String(d.pi_amount) : '' });
+    var terms = h('input', { type: 'text', maxlength: '200', value: str(d.terms), placeholder: '예: FOB 인천 · 계약금 30%' });
+    var next = h('input', { type: 'text', maxlength: '120', value: str(d.next_action), placeholder: nextText(Object.assign({}, d, { next_action: null })) });
+    var note = h('textarea', { maxlength: String(NOTE_MAX), rows: '2', placeholder: '메모 (선택)' });
+    openDialog(d.deal_id + ' 수정', [
+      field('차량 (거래 이름)', title, '차 여러 대도 한 거래 — 예: 포터2 2020 · 2대', 'edTitle'),
+      h('div', { class: 'grid2' }, [field('상태', status, '보류 · 취소 · 완료', 'edStatus'), field('통화', currency, '세 글자 — USD · EUR · KRW', 'edCur')]),
+      h('div', { class: 'grid2' }, [field('제시가', offer, null, 'edOffer'), field('PI 번호', piNo, null, 'edPiNo')]),
+      h('div', { class: 'grid2' }, [field('PI 금액', piAmount, null, 'edPiAmount'), field('거래 조건', terms, null, 'edTerms')]),
+      field('다음 할 일 (비우면 단계 안내)', next, null, 'edNext'), field('메모', note, null, 'edNote'), dlgError()
+    ], [
+      h('button', { type: 'button', class: 'btn ghost', onclick: closeDialog, text: '취소' }),
+      h('button', { type: 'button', class: 'btn primary', 'data-act': 'edit-save', onclick: function () {
+        var f = {}, o = parseAmount(offer.value), p = parseAmount(piAmount.value), cu = currency.value.trim().toUpperCase();
+        if (!title.value.trim()) return dlgFail('차량(거래 이름)을 입력하세요');
+        if (cu && !/^[A-Z]{3}$/.test(cu)) return dlgFail('통화는 USD 처럼 세 글자입니다');
+        if (isNaN(o) || isNaN(p)) return dlgFail('금액은 숫자로 적으세요');
+        if (title.value.trim() !== str(d.title)) f.title = title.value.trim();
+        if (status.value !== d.status) f.status = status.value;
+        if ((cu || null) !== (d.currency || null)) f.currency = cu || null;
+        if (o !== num(d.offer_amount)) f.offer_amount = o;
+        if (p !== num(d.pi_amount)) f.pi_amount = p;
+        [['pi_no', piNo], ['terms', terms], ['next_action', next]].forEach(function (x) { var v = x[1].value.trim() || null; if (v !== (d[x[0]] || null)) f[x[0]] = v; });
+        if (!Object.keys(f).length) return dlgFail('바뀐 항목이 없습니다');
+        var req = { kind: 'DEAL_EDIT', deal_id: d.deal_id, fields: f };
+        if (note.value.trim()) req.note = note.value.trim();
+        closeDialog();
+        send(key, req, '거래 수정');
+      } }, ['저장', icon('check')])], 'edit');
+  }
+  function dealCreateDialog(cid, opt) {
+    var m = model(), ids = m.order;
+    if (!ids.length) { toast('고객이 없습니다 — 고객이 메시지를 보내면 만들 수 있습니다'); return; }
+    var who0 = cid && m.cust[cid] ? cid : ids[0];
+    var cust = h('select', { 'aria-label': '고객' }, ids.map(function (id) { return h('option', { value: id, selected: id === who0, text: who(m.cust[id]) + (m.cust[id].country ? ' · ' + str(m.cust[id].country).toUpperCase() : '') }); }));
+    var title = h('input', { type: 'text', maxlength: '120', placeholder: '예: 쏘렌토 MQ4 2.2 디젤 2021 · 52,000 km' });
+    var stage = h('select', null, stageOptions(1, 0));
+    var currency = h('input', { type: 'text', maxlength: '3', value: str(m.cust[who0].quote_currency && m.cust[who0].quote_currency !== 'KRW' ? m.cust[who0].quote_currency : 'USD') });
+    var offer = h('input', { type: 'text', inputmode: 'decimal', placeholder: '정해지면' });
+    var note = h('textarea', { maxlength: String(NOTE_MAX), rows: '2', placeholder: '메모 (선택)' });
+    openDialog('새 거래', [
+      field('고객', cust, null, 'dcCust'),
+      field('차량 (거래 이름)', title, '거래 = PI 한 장 (차 여러 대 가능)', 'dcTitle'),
+      h('div', { class: 'grid2' }, [field('시작 단계', stage, '보통 1 인쿼리', 'dcStage'), field('통화', currency, '기본 USD', 'dcCur')]),
+      field('제시가', offer, null, 'dcOffer'), field('메모', note, null, 'dcNote'),
+      opt.message_id ? h('div', { class: 'muted', text: '근거 메시지 — 만들면 그 메시지는 처리 완료로 바뀝니다.' }) : null,
+      dlgError()
+    ], [
+      h('button', { type: 'button', class: 'btn ghost', onclick: closeDialog, text: '취소' }),
+      h('button', { type: 'button', class: 'btn primary', 'data-act': 'create-save', onclick: function () {
+        var t = title.value.trim(), cu = currency.value.trim().toUpperCase(), o = parseAmount(offer.value);
+        if (!t) return dlgFail('차량(거래 이름)을 입력하세요');
+        if (cu && !/^[A-Z]{3}$/.test(cu)) return dlgFail('통화는 USD 처럼 세 글자입니다');
+        if (isNaN(o)) return dlgFail('제시가는 숫자로 적으세요');
+        var req = { kind: 'DEAL_CREATE', customer_id: cust.value, title: t, stage: Number(stage.value) };
+        if (cu) req.currency = cu;
+        if (o !== null) req.offer_amount = o;
+        if (note.value.trim()) req.note = note.value.trim();
+        if (opt.message_id && cust.value === cid) req.message_id = opt.message_id;
+        closeDialog();
+        send('n:' + cust.value, req, '새 거래');
+      } }, ['만들기', icon('check')])], 'create');
+    title.focus();
+  }
+  function relabelDialog(x) {
+    var id = str(x.message_id), pick = picksFor(x).slice(), key = 'm:' + id + ':labels';
+    var sets = GROUPS.map(function (g) {
+      return h('fieldset', null, [h('legend', { text: g[1] })].concat(LABELS.filter(function (l) { return groupOf(l[0]) === g[0]; }).map(function (l) {
+        return h('label', null, [h('input', { type: 'checkbox', value: l[0], checked: pick.indexOf(l[0]) >= 0, onchange: function (e) {
+          var i = pick.indexOf(l[0]); if (e.target.checked && i < 0) pick.push(l[0]); if (!e.target.checked && i >= 0) pick.splice(i, 1);
+        } }), l[1].replace(/^[^·]+· /, '')]);
+      })));
+    });
+    var note = h('input', { type: 'text', maxlength: String(NOTE_MAX), placeholder: '메모 (선택)', 'aria-label': '메모' });
+    openDialog('메시지 분류 고치기', [h('div', { class: 'box', text: str(x.text_redacted) || '(텍스트 없음)' })].concat(sets, [h('div', { class: 'field', style: 'margin-top:10px' }, [note]), dlgError()]), [
+      h('button', { type: 'button', class: 'btn ghost', onclick: closeDialog, text: '취소' }),
+      h('button', { type: 'button', class: 'btn primary', 'data-act': 'relabel-save', onclick: function () {
+        if (!pick.length) return dlgFail('분류를 하나 이상 고르세요');
+        closeDialog();
+        send(key, { kind: 'MESSAGE_RELABEL', message_id: id, labels: pick.slice(), note: note.value.trim() }, '분류 저장');
+      } }, ['분류 저장', icon('check')])], 'relabel');
+  }
+  /* views that read the whole model: re-rendered on new state and after a request */
+  function renderLive() {
+    if (UI.tab === 'chat') keepFocus(renderChat);
+    else if (UI.tab === 'logs') keepFocus(renderLogs);
+    else if (UI.tab === 'deals') keepFocus(renderDeals);
+    if (UI.dlg && UI.dlg.indexOf('deal:') === 0 && $('dlg').open) openDeal(UI.dlg.slice(5));
+  }
+
   /* ── 문의·검색 ── */
-  function money(v, cur) { return typeof v === 'number' ? v.toLocaleString('ko-KR') + (cur === 'KRW' || !cur ? '원' : ' ' + str(cur)) : '—'; }
   function kv(rows) {
     var out = [];
     rows.forEach(function (r) { out.push(h('dt', { text: r[0] }), h('dd', { class: r[2] || null }, Array.isArray(r[1]) ? r[1].map(function (x) { return h('div', { text: str(x) }); }) : [r[1] == null || r[1] === '' ? '—' : String(r[1])])); });
@@ -386,9 +1795,9 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     if (!rs.length) return '경매 회차: AAA 알림 없음 — 경매일 · 시각으로 판단';
     return '경매 회차: ' + rs.map(function (r) {
       r = r && typeof r === 'object' ? r : {};
-      var hm = function (iso) { return kst(iso, false).slice(6); };
+      var hmOf = function (iso) { return kst(iso, false).slice(6); };
       return (HOUSE[r.source] || str(r.source)) + ' ' + (str(r.round_label) || str(r.round_code)) + ' ' + str(r.auction_date).slice(5) + ' ' + (ROUND_STATE[r.state] || str(r.state))
-        + (r.state === 'scheduled' && r.starts_at ? ' (' + hm(r.starts_at) + ' 개시)' : '') + (r.state === 'open' && r.ends_at ? ' (~' + hm(r.ends_at) + ' 종료)' : '');
+        + (r.state === 'scheduled' && r.starts_at ? ' (' + hmOf(r.starts_at) + ' 개시)' : '') + (r.state === 'open' && r.ends_at ? ' (~' + hmOf(r.ends_at) + ' 종료)' : '');
     }).join(' · ');
   }
   function buildTestForm() {
@@ -398,7 +1807,7 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     var count = h('span', { class: 'muted', id: 'testCount', text: '0 / ' + TEXT_MAX + '자' });
     ta.addEventListener('input', function () { count.textContent = Array.from(ta.value).length + ' / ' + TEXT_MAX + '자'; });
     var date = h('input', { type: 'date', id: 'testDate', 'aria-label': 'AAA 날짜' });
-    var go = h('button', { type: 'button', class: 'btn primary', id: 'testGo', 'data-act': 'test', text: '검색' });
+    var go = h('button', { type: 'button', class: 'btn primary', id: 'testGo', 'data-act': 'test' }, [icon('search'), '검색']);
     go.addEventListener('click', function () {
       var text = ta.value.trim();
       if (!text) { UI.req['t:new'] = { status: 'fail', error: '문의 내용을 입력하세요' }; renderTestOut(); return; }
@@ -406,6 +1815,8 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
       UI.test = null; UI.testId = '';
       send('t:new', { kind: 'INQUIRY_TEST', text: text, date: date.value || '' }, '문의 시험');
     });
+    box.appendChild(h('div', { class: 'page-head' }, [h('div', { class: 'eyebrow', text: 'Inquiry · search' }), h('h2', { text: '문의·검색' }),
+      h('p', { text: '문의 입력 값(해석한 조건)과 AUTO AUCTION ANALYSIS 반환 값(검색 결과) — 내부 확인용' })]));
     box.appendChild(h('div', { class: 'card' }, [
       h('h3', { text: '문의 시험' }),
       h('div', { class: 'muted', text: '문의를 넣고 [검색]을 누르면 VM 이 해석하고 AAA 데이터로 검색합니다. 고객에게 아무것도 보내지 않고 CRM 고객 기록에도 남지 않습니다.' }),
@@ -438,12 +1849,12 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
   }
   function renderInquiryList() {
     var box = clear($('inq-list')), d = S.inquiries;
-    if (!d) { box.appendChild(h('div', { class: 'empty', text: S.files.inquiries === null ? 'VM 이 아직 문의 파일을 올리지 않았습니다 (state/inquiries.json — VM 키트 0.4.1 이상).' : '불러오는 중…' })); return; }
+    if (!d) { box.appendChild(empty(S.files.inquiries === null ? 'VM 이 아직 문의 파일을 올리지 않았습니다 (state/inquiries.json — VM 키트 0.4.1 이상).' : '불러오는 중…')); return; }
     var all = (Array.isArray(d.inquiries) ? d.inquiries.slice() : []).sort(function (x, y) { return str(x.at) < str(y.at) ? 1 : str(x.at) > str(y.at) ? -1 : 0; });
     var tests = all.filter(function (e) { return e.source === 'test'; }).length;
     box.appendChild(h('h3', { text: '최근 문의 · 시험' }));
     box.appendChild(h('p', { class: 'muted', text: '최근 ' + (Number(d.days) || 14) + '일 문의 ' + (all.length - tests) + '건 · 문의 시험 ' + tests + '건 · 시각은 한국 시간 · 문의는 개인정보를 지운 사본 · 줄을 누르면 입력 값과 AAA 반환 값' }));
-    if (!all.length) { box.appendChild(h('div', { class: 'empty', text: '문의가 없습니다.' })); return; }
+    if (!all.length) { box.appendChild(empty('문의가 없습니다.')); return; }
     box.appendChild(h('ul', { class: 'list', id: 'inqList' }, all.slice(0, UI.inqLimit).map(inqItem)));
     if (all.length > UI.inqLimit) box.appendChild(h('div', { class: 'row' }, [h('button', { type: 'button', class: 'btn', text: '더 보기 (' + (all.length - UI.inqLimit) + '건 남음)', onclick: function () { UI.inqLimit += PAGE; renderInquiryList(); } })]));
   }
@@ -473,24 +1884,29 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     ]);
   }
   function approvalCard(p) {
-    var id = str(p.dispatch_id), key = 'd:' + id, c = p.customer || {};
+    var id = str(p.dispatch_id), key = 'd:' + id, c = p.customer || {}, draft = p.kind === 'draft';
+    var card = c.customer_id && model().cust[c.customer_id], w = card ? windowOf(card) : null;
     var note = h('textarea', { maxlength: String(NOTE_MAX), placeholder: '메모 (선택, ' + NOTE_MAX + '자까지)', 'aria-label': '메모', value: UI.notes[id] || '',
       oninput: function (e) { UI.notes[id] = e.target.value; } });
     var dis = busy(key) || (UI.req[key] && UI.req[key].status === 'ok');
     function act(kind, label) { return function () { send(key, { kind: kind, dispatch_id: id, note: (UI.notes[id] || '').trim() }, label); }; }
     return h('article', { class: 'card', 'data-dispatch': id }, [
-      h('h3', { text: who(c) }),
+      h('div', { class: 'row', style: 'margin:0 0 6px' }, [avatar(c), h('h3', { text: who(c) }), h('span', { class: 'sp' }),
+        h('span', { class: 'pill' + (draft ? ' warn' : ''), text: draft ? '직접 작성' : '차량 제시' + (Array.isArray(p.items) && p.items.length ? ' ' + p.items.length + '대' : '') }),
+        w ? windowPill(w) : null]),
       h('div', { class: 'muted', text: [c.lang ? '언어 ' + str(c.lang) : '', c.channel ? str(c.channel) : '', Number(p.recipients) > 1 ? '받는 사람 ' + Number(p.recipients) + '명' : '', '요청 ' + kst(p.created_at)].filter(Boolean).join(' · ') }),
       p.subject ? h('div', { class: 'muted', text: str(p.subject) }) : null,
       h('div', { class: 'label', text: '고객 문의 (개인정보를 지운 사본)' }),
       h('div', { class: 'box', text: str(p.inquiry_text_redacted) || '—' }),
       h('div', { class: 'label', text: '고객에게 보낼 메시지 — 승인하면 이 내용 그대로' }),
       h('div', { class: 'box send', 'data-body': '', text: str(p.body) }),
+      draft && w && !w.open ? h('div', { class: 'note', text: '24시간 창이 닫혔습니다 — 승인해도 자유 메시지는 보낼 수 없습니다 (템플릿만).' }) : null,
       itemsBox(p),
       h('div', { class: 'label', text: '메모' }), note,
       h('div', { class: 'row' }, [
-        h('button', { type: 'button', class: 'btn primary', 'data-act': 'approve', disabled: dis, onclick: act('DISPATCH_APPROVE', '승인') , text: '승인' }),
-        h('button', { type: 'button', class: 'btn danger', 'data-act': 'reject', disabled: dis, onclick: act('DISPATCH_REJECT', '반려'), text: '반려' })
+        h('button', { type: 'button', class: 'btn primary', 'data-act': 'approve', disabled: dis, onclick: act('DISPATCH_APPROVE', '승인'), text: '승인' }),
+        h('button', { type: 'button', class: 'btn danger', 'data-act': 'reject', disabled: dis, onclick: act('DISPATCH_REJECT', '반려'), text: '반려' }),
+        c.customer_id ? h('button', { type: 'button', class: 'btn ghost', onclick: function () { openChat(c.customer_id); } }, ['대화', icon('chat')]) : null
       ]),
       reqBox(key)
     ]);
@@ -499,10 +1915,13 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     var box = clear($('tab-approvals')), a = S.approvals;
     var pending = a && Array.isArray(a.pending) ? a.pending.slice() : [];
     $('nApprovals').textContent = pending.length ? String(pending.length) : '';
-    if (!a) { box.appendChild(h('div', { class: 'empty', text: S.files.approvals === null ? 'VM 이 아직 승인 파일을 올리지 않았습니다 (state/approvals.json).' : '불러오는 중…' })); return; }
-    box.appendChild(h('p', { class: 'muted', text: '승인하면 VM 이 발송 대기열에 넣습니다. 실제 발송은 VM 설정(WA_SEND_ENABLED)을 따릅니다.' }));
-    if (!pending.length) box.appendChild(h('div', { class: 'empty', text: '승인을 기다리는 발송이 없습니다.' }));
-    pending.sort(function (x, y) { return str(x.created_at) < str(y.created_at) ? -1 : 1; }).forEach(function (p) { box.appendChild(approvalCard(p)); });
+    box.appendChild(h('div', { class: 'page-head' }, [h('div', { class: 'eyebrow', text: 'Approval' }), h('h2', { text: '발송 승인' }),
+      h('p', { text: '승인하면 VM 이 발송 대기열에 넣습니다. 실제 발송은 VM 설정(WA_SEND_ENABLED)을 따릅니다 — 지금은 꺼져 있습니다.' })]));
+    if (!a) { box.appendChild(empty(S.files.approvals === null ? 'VM 이 아직 승인 파일을 올리지 않았습니다 (state/approvals.json).' : '불러오는 중…')); return; }
+    if (!pending.length) box.appendChild(empty('승인을 기다리는 발송이 없습니다.'));
+    var grid = h('div', { class: 'cards-2' });
+    pending.sort(function (x, y) { return str(x.created_at) < str(y.created_at) ? -1 : 1; }).forEach(function (p) { grid.appendChild(approvalCard(p)); });
+    box.appendChild(grid);
     var dec = Array.isArray(a.recent_decided) ? a.recent_decided : [];
     if (dec.length) {
       box.appendChild(h('h3', { text: '최근 결정' }));
@@ -516,7 +1935,6 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
   }
 
   /* ── 메시지 로그 ── */
-  function msgList() { var m = S.messages; return m && Array.isArray(m.messages) ? m.messages : []; }
   function msgGroups(m) { var g = {}; (m.labels || []).forEach(function (l) { g[groupOf(l && l.label)] = true; }); return g; }
   function msgItem(m) {
     var id = str(m.message_id), open = UI.open === id;
@@ -569,7 +1987,7 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
       h('div', { class: 'row' }, STATES.map(function (s) {
         return h('button', { type: 'button', class: 'btn small', 'data-state': s[0], 'aria-pressed': m.state === s[0] ? 'true' : 'false', disabled: busy(stKey),
           onclick: function () { send(stKey, { kind: 'MESSAGE_STATE', message_id: id, state: s[0], note: (UI.notes[noteKey] || '').trim() }, s[1]); }, text: s[1] });
-      })),
+      }).concat(c.customer_id ? [h('button', { type: 'button', class: 'btn ghost small', onclick: function () { openChat(c.customer_id); } }, ['대화', icon('chat')])] : [])),
       reqBox(stKey),
       h('div', { class: 'row' }, [note]),
       customerMessage ? h('div', { class: 'label', text: '분류 고치기' }) : h('div', { class: 'muted', text: '분류는 고객이 보낸 메시지에만 있습니다.' }),
@@ -583,9 +2001,9 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
   }
   function renderMessages() {
     var box = clear($('tab-messages')), all = msgList();
-    var openCount = all.filter(function (m) { return m.state === 'open' && m.direction === 'in'; }).length;
-    $('nOpen').textContent = openCount ? String(openCount) : '';
-    if (!S.messages) { box.appendChild(h('div', { class: 'empty', text: S.files.messages === null ? 'VM 이 아직 메시지 파일을 올리지 않았습니다 (state/messages.json).' : '불러오는 중…' })); return; }
+    box.appendChild(h('div', { class: 'page-head' }, [h('div', { class: 'eyebrow', text: 'Message log' }), h('h2', { text: '메시지 로그' }),
+      h('p', { text: '모든 고객 메시지 — 분류 · 처리 상태로 걸러 보고, 처리 상태와 분류를 고칩니다.' })]));
+    if (!S.messages) { box.appendChild(empty(S.files.messages === null ? 'VM 이 아직 메시지 파일을 올리지 않았습니다 (state/messages.json).' : '불러오는 중…')); return; }
     var byState = UI.st ? all.filter(function (m) { return m.state === UI.st; }) : all;
     var counts = {}; GROUPS.forEach(function (g) { counts[g[0]] = 0; });
     byState.forEach(function (m) { var g = msgGroups(m); Object.keys(g).forEach(function (k) { counts[k]++; }); });
@@ -597,7 +2015,7 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     var list = (UI.cat ? byState.filter(function (m) { return msgGroups(m)[UI.cat]; }) : byState.slice())
       .sort(function (x, y) { return str(x.at) < str(y.at) ? 1 : str(x.at) > str(y.at) ? -1 : 0; });
     box.appendChild(h('p', { class: 'muted', text: '최근 ' + (Number(S.messages.days) || 14) + '일 · ' + list.length + '건 · 시각은 한국 시간 · 메시지는 개인정보를 지운 사본' }));
-    if (!list.length) { box.appendChild(h('div', { class: 'empty', text: '해당하는 메시지가 없습니다.' })); return; }
+    if (!list.length) { box.appendChild(empty('해당하는 메시지가 없습니다.')); return; }
     box.appendChild(h('ul', { class: 'list', id: 'msgList' }, list.slice(0, UI.limit).map(msgItem)));
     if (list.length > UI.limit) box.appendChild(h('div', { class: 'row' }, [h('button', { type: 'button', class: 'btn', text: '더 보기 (' + (list.length - UI.limit) + '건 남음)', onclick: function () { UI.limit += PAGE; renderMessages(); } })]));
   }
@@ -605,6 +2023,7 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
   /* ── 요약 ── */
   function renderSummary() {
     var box = clear($('tab-summary')), s = S.summary, c = (s && s.counts) || {}, cat = c.by_category || {};
+    box.appendChild(h('div', { class: 'page-head' }, [h('div', { class: 'eyebrow', text: 'Summary' }), h('h2', { text: '요약' }), h('p', { text: '숫자 요약 · 상태 파일 · 버전 · 연결' })]));
     var rows = [];
     function row(k, v) { rows.push(h('dt', { text: k }), h('dd', { text: v == null || v === '' ? '—' : String(v) })); }
     row('발송 승인 대기', c.pending_approvals);
@@ -613,9 +2032,10 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     GROUPS.forEach(function (g) { row('미처리 · ' + g[1], cat[g[0]]); });
     row('오늘 문의', c.inquiries_today);
     row('문의 시험 (최근 20건)', c.tests);
-    box.appendChild(h('div', { class: 'card' }, [h('h3', { text: '현황' }), s ? h('dl', { class: 'sum' }, rows) : h('div', { class: 'empty', text: 'VM 이 아직 요약 파일을 올리지 않았습니다 (state/summary.json).' })]));
+    row('진행 · 보류 중 거래', c.deals_active);
+    box.appendChild(h('div', { class: 'card' }, [h('h3', { text: '현황' }), s ? h('dl', { class: 'sum' }, rows) : empty('VM 이 아직 요약 파일을 올리지 않았습니다 (state/summary.json).')]));
     var frows = [];
-    [['summary', '요약'], ['messages', '메시지 로그'], ['approvals', '발송 승인'], ['inquiries', '문의·검색']].forEach(function (f) {
+    [['summary', '요약'], ['messages', '메시지 로그'], ['approvals', '발송 승인'], ['inquiries', '문의·검색'], ['customers', '고객 · 거래']].forEach(function (f) {
       var doc = S[f[0]], meta = S.files[f[0]];
       frows.push(h('dt', { text: f[1] }), h('dd', { text: doc ? '만든 시각 ' + kst(doc.generated_at, true) + (meta && meta.updated ? ' · 올린 시각 ' + kst(meta.updated, true) : '') : '없음' }));
     });
@@ -628,27 +2048,37 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     vrow('AAA 검색', backendLine());
     vrow('계정', S.account);
     vrow('마지막 갱신', S.at ? kst(S.at.toISOString(), true) : '');
+    vrow('화면', { light: '밝게', dark: '어둡게' }[stored('g9crm-theme')] || '기기 설정 따름');
     box.appendChild(h('div', { class: 'card' }, [h('h3', { text: '버전' }), h('dl', { class: 'sum' }, v)]));
   }
 
+  /* ── shell ── */
+  var TAB_NAME = { chat: '대화', logs: '고객 로그', deals: '거래 진행', approvals: '발송 승인', inquiries: '문의·검색', messages: '메시지 로그', summary: '요약' };
+  function badges() {
+    var n = model().order.reduce(function (s, id) { return s + openCount(id); }, 0);
+    $('nOpen').textContent = n ? String(n) : '';
+  }
   function renderAll() {
-    renderInquiries(); renderApprovals(); renderMessages(); renderSummary();
+    M = null;
+    renderInquiries(); renderApprovals(); renderMessages(); renderSummary(); renderLive(); badges();
     $('ver').textContent = '앱 ' + (S.gs || '—') + (S.summary && S.summary.kit_version ? ' · 키트 ' + S.summary.kit_version : '');
   }
-
   function setTab(t) {
     UI.tab = t;
-    Array.prototype.forEach.call(document.querySelectorAll('nav button'), function (b) { b.setAttribute('aria-selected', b.getAttribute('data-tab') === t ? 'true' : 'false'); });
-    ['inquiries', 'approvals', 'messages', 'summary'].forEach(function (k) { $('tab-' + k).hidden = k !== t; });
+    Array.prototype.forEach.call(document.querySelectorAll('nav button[data-tab]'), function (b) { b.setAttribute('aria-selected', b.getAttribute('data-tab') === t ? 'true' : 'false'); });
+    Object.keys(TAB_NAME).forEach(function (k) { $('tab-' + k).hidden = k !== t; });
+    $('viewTitle').textContent = TAB_NAME[t] || '';
+    if (t === 'inquiries' && UI.inqOpen) renderInquiryList();
+    renderLive();
+    if (t !== 'chat') $('main').scrollTop = 0;
   }
-
   function refresh() {
     if (loading) { again = true; return; }
     loading = true; again = false;
     call('getState', S.have).then(function (st) {
       loading = false; showError('');
       var changed = {};
-      ['summary', 'messages', 'approvals', 'inquiries'].forEach(function (k) {
+      ['summary', 'messages', 'approvals', 'inquiries', 'customers'].forEach(function (k) {
         var meta = st.files ? st.files[k] : null;
         if ((st.unchanged || []).indexOf(k) >= 0) return;
         changed[k] = true;
@@ -658,10 +2088,13 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
       S.files = st.files || {}; S.account = str(st.account); S.gs = str(st.gs_version); S.bucket = str(st.bucket); S.at = new Date();
       var errs = st.errors ? Object.keys(st.errors).map(function (k) { return k + ': ' + st.errors[k]; }) : [];
       if (errs.length) showError('상태 파일 오류 — ' + errs.join(' / '));
+      var rebuilt = changed.messages || changed.approvals || changed.inquiries || changed.customers;
+      if (rebuilt) M = null;
       if (changed.approvals) renderApprovals();
       if (changed.messages) renderMessages();
       if (changed.inquiries) { renderInquiryList(); renderTestOut(); }
       renderSummary();
+      if (rebuilt) { renderLive(); badges(); }
       if (changed.summary) $('ver').textContent = '앱 ' + (S.gs || '—') + (S.summary && S.summary.kit_version ? ' · 키트 ' + S.summary.kit_version : '');
       $('updated').textContent = '갱신 ' + kst(S.at.toISOString()) + (S.account ? ' · ' + S.account : '');
       if (again) refresh();
@@ -671,11 +2104,43 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
       $('updated').textContent = '갱신 실패';
     });
   }
+  /* theme: device setting (no stored value), or light / dark fixed by the button; kept in this browser only */
+  function applyTheme() {
+    var t = stored('g9crm-theme');
+    if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t); else document.documentElement.removeAttribute('data-theme');
+    var b = $('theme'); clear(b); b.appendChild(icon(t === 'light' ? 'sun' : t === 'dark' ? 'moon' : 'auto'));
+    var label = '화면: ' + (t === 'light' ? '밝게' : t === 'dark' ? '어둡게' : '기기 설정') + ' — 눌러서 바꾸기';
+    b.setAttribute('aria-label', label); b.title = label;
+  }
+  function logo(slot, part) {
+    var el = $(slot);
+    [['black', 'logo-light'], ['white', 'logo-dark']].forEach(function (x) {
+      var l = LOGO[part + '_' + x[0]]; if (!l) return;
+      var img = document.createElement('img');
+      img.className = x[1]; img.alt = ''; img.width = l.w; img.height = l.h;
+      img.src = 'data:image/png;base64,' + l.b64;
+      el.appendChild(img);
+    });
+  }
 
-  Array.prototype.forEach.call(document.querySelectorAll('nav button'), function (b) { b.addEventListener('click', function () { setTab(b.getAttribute('data-tab')); }); });
+  logo('brandMark', 'symbol'); logo('brandWord', 'word');
+  Array.prototype.forEach.call(document.querySelectorAll('nav button[data-tab]'), function (b) {
+    var name = b.getAttribute('data-icon'); if (name) b.insertBefore(icon(name), b.firstChild);
+    b.addEventListener('click', function () { setTab(b.getAttribute('data-tab')); });
+  });
+  $('refresh').appendChild(icon('refresh'));
   $('refresh').addEventListener('click', refresh);
+  $('theme').addEventListener('click', function () {
+    var t = stored('g9crm-theme'), next = t === 'light' ? 'dark' : t === 'dark' ? null : 'light';
+    store('g9crm-theme', next); applyTheme(); renderSummary();
+  });
+  $('dlg').addEventListener('close', function () { UI.dlg = null; });
   document.addEventListener('visibilitychange', function () { if (!document.hidden) refresh(); });
   setInterval(function () { if (!document.hidden) refresh(); }, REFRESH_MS);
+  // the 24-hour windows count down: the open view is redrawn once a minute (typing and scroll position are kept)
+  setInterval(function () { if (!document.hidden && !$('dlg').open && (UI.tab === 'chat' || UI.tab === 'logs')) renderLive(); }, 60000);
+  applyTheme();
+  setTab('chat');
   renderAll();
   refresh();
 })();

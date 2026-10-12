@@ -1,4 +1,4 @@
-# VM 별 명령어 집합 (CRM 키트 v0.6.1 · 경매 분석 키트 v7.12.1 기준)
+# VM 별 명령어 집합 (CRM 키트 v0.7.0 · 경매 분석 키트 v7.12.1 기준)
 
 내부 매입 검토용 — 외부 공유 금지. 프로젝트 `g9auto`, 영역 `asia-northeast3-a`(서울).
 
@@ -30,7 +30,7 @@ gcloud compute ssh g9-collector --zone asia-northeast3-a                        
 ### 0.2 CRM 키트 설치 · 업데이트 (g9-crm + g9-mq 함께)
 
 ```bash
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.6.1.tgz && \
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.7.0.tgz && \
   AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
 ```
 
@@ -42,7 +42,7 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.6.1.tgz && \
 | `WEBHOOK_HOST=도메인` | WhatsApp 웹훅 공개(고정 IP · 443) | 공개 안 함 |
 | `CRM_MACHINE` · `MQ_MACHINE` · `BUCKET` · `PROJECT` | 기종 · 버킷 · 프로젝트 바꾸기(새로 만들 때만) | 기본값 |
 
-- 끝 줄 `== 완료 — v0.6.1 crm-ok mq-ok` 이면 성공. 다시 실행해도 있는 것(VM · DB · 비밀번호 · 인증서)은 그대로입니다.
+- 끝 줄 `== 완료 — v0.7.0 crm-ok mq-ok` 이면 성공. 다시 실행해도 있는 것(VM · DB · 비밀번호 · 인증서)은 그대로입니다.
 - **다시 실행할 때는 처음과 같은 변수를 붙이세요** (승인자 · 웹훅 · 검색 설정을 실행할 때마다 다시 씀).
 
 ### 0.3 설치 로그
@@ -228,7 +228,7 @@ sudo journalctl -u rabbitmq-server -n 100
 | 주소 | 하는 일 |
 | --- | --- |
 | `…/exec` | CRM 화면 (문의·검색 · 발송 승인 · 메시지 로그 · 요약) |
-| `…/exec?diag` | 버킷 연결 · 상태 파일 4개 시각 · `crm-0.6.0` · 처리 대기 요청 |
+| `…/exec?diag` | 버킷 연결 · 상태 파일 5개 시각 · `crm-0.7.0` · 처리 대기 요청 |
 
 갱신: `Code.gs` · `Index.html` 붙여넣기 → `BUCKET` 다시 넣기 → **배포 관리 → 연필 → 버전: 새 버전 → 배포** (주소 유지).
 

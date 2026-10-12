@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { main } from "../src/cli.js";
 import { AaaNormBackend } from "../src/cloud/aaa-norm.js";
 import { buildCloudState, checkRequest, CloudBridge, internalPrice, parseApprovers, passLine, STATE_FILES, TESTS_PREFIX, type CloudApprovals, type CloudDone, type CloudMessages, type CloudSummary } from "../src/cloud/bridge.js";
+import type { CloudCustomers } from "../src/cloud/customers.js";
 import { InquiryExporter, type CloudInquiries, type CloudTestFile } from "../src/cloud/inquiries.js";
 import { GcsClient, GcsError, metadataTokenProvider } from "../src/cloud/gcs.js";
 import { MqBackend } from "../src/cloud/mq-backend.js";
@@ -18,7 +19,8 @@ import { ReleaseAwareEmbedder, ReleaseTracker } from "../src/mq/release.js";
 import { RoundTracker } from "../src/mq/rounds.js";
 import { AgentConfig, SearchRequest, SearchResponse, type LotPrice } from "@crm/contracts";
 import { FakeBroker } from "./helpers/fake-amqp.js";
-import { CrmRepository, MessageRepository, type Db } from "../src/storage/index.js";
+import { CrmRepository, DealRepository, MessageRepository, type Db } from "../src/storage/index.js";
+import { DispatchApprovals } from "../src/v6/approvals.js";
 import { KIT_VERSION } from "../src/version.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 import { AAA_LIVE_DATE, putAaaDay, seedCloud, SEED_EMAIL, SEED_KEY, SEED_PHONE } from "./helpers/cloud-seed.js";
@@ -59,7 +61,7 @@ describe("state export", () => {
     const state = await buildCloudState(db, { now: () => NOW });
     expect(state.summary).toEqual({
       schema_version: 1, generated_at: NOW.toISOString(), kit_version: KIT_VERSION,
-      counts: { pending_approvals: 1, messages_today: 1, unprocessed: 2, by_category: { inquiry: 1, demand_file: 0, demand_document: 0, transfer_fund: 0, other: 0 }, inquiries_today: 1, tests: 0 },
+      counts: { pending_approvals: 1, messages_today: 1, unprocessed: 2, by_category: { inquiry: 1, demand_file: 0, demand_document: 0, transfer_fund: 0, other: 0 }, inquiries_today: 1, tests: 0, deals_active: 0 },
     });
     expect(state.messages.days).toBe(14);
     // unprocessed counts every open customer message; the log holds the last 14 days, newest first
@@ -71,7 +73,7 @@ describe("state export", () => {
     expect(m.text_redacted).toContain("[EMAIL]");
     expect(m.text_redacted).toContain("[NAME]"); // the customer's own name
     const p = state.approvals.pending[0]!;
-    expect(p).toMatchObject({ dispatch_id: "D1", subject: "[문의 Q1] 1대", currency: "KRW", recipients: 1, customer: { customer_id: "C1", name: "Test Aziz", phone_last4: "4567", lang: "ru", channel: "whatsapp" } });
+    expect(p).toMatchObject({ dispatch_id: "D1", kind: "offer", subject: "[문의 Q1] 1대", currency: "KRW", recipients: 1, customer: { customer_id: "C1", name: "Test Aziz", phone_last4: "4567", lang: "ru", channel: "whatsapp" } });
     expect(p.body).toBe("Dear Test Aziz,\n1. Kia Sorento 2021 · 52,000 km · ₩3,850만"); // exactly what would be sent
     expect(p.inquiry_text_redacted).toBe("Sorento 2021 please, call me [PHONE] or [EMAIL]");
     expect(p.notes).toEqual(["검색 방식: 차종 지정 (model) — 문의 문장 T, 차종 범위 안 T 유사도 기준"]);
@@ -124,7 +126,7 @@ describe("bridge passes", () => {
     const { inbound } = await seed();
     const b = bridge();
     const first = await b.runOnce();
-    expect(first).toMatchObject({ requests: 0, uploaded: ["approvals", "messages", "inquiries", "summary"], pending_approvals: 1, messages: 2, inquiries: 1 });
+    expect(first).toMatchObject({ requests: 0, uploaded: ["approvals", "messages", "inquiries", "customers", "summary"], pending_approvals: 1, messages: 2, inquiries: 1, customers: 1, deals: 0 });
     expect((gcs.json(STATE_FILES.summary) as CloudSummary).counts.pending_approvals).toBe(1);
     expect((gcs.json(STATE_FILES.messages) as CloudMessages).messages).toHaveLength(2);
     expect((gcs.json(STATE_FILES.approvals) as CloudApprovals).pending).toHaveLength(1);
@@ -133,11 +135,11 @@ describe("bridge passes", () => {
     const later = bridge({ now: () => new Date(NOW.getTime() + 60_000) });
     expect((await later.runOnce()).uploaded).toEqual([]); // a new process compares with the bucket
     expect((await b.runOnce()).uploaded).toEqual([]);
-    expect([gcs.writes(STATE_FILES.summary), gcs.writes(STATE_FILES.messages), gcs.writes(STATE_FILES.approvals), gcs.writes(STATE_FILES.inquiries)]).toEqual([1, 1, 1, 1]);
-    // a state change: messages and summary (unprocessed count) change, approvals not
+    expect([gcs.writes(STATE_FILES.summary), gcs.writes(STATE_FILES.messages), gcs.writes(STATE_FILES.approvals), gcs.writes(STATE_FILES.inquiries), gcs.writes(STATE_FILES.customers)]).toEqual([1, 1, 1, 1, 1]);
+    // a state change: messages, customers (open count) and summary (unprocessed count) change, approvals not
     await new MessageRepository(db).setState(inbound, { state: "doing", by: "kim" });
-    expect((await b.runOnce()).uploaded).toEqual(["messages", "summary"]);
-    expect(passLine(await b.runOnce())).toBe("cloud-sync requests=0 ok=0 rejected=0 deferred=0 uploaded=- pending_approvals=1 messages=2 inquiries=1");
+    expect((await b.runOnce()).uploaded).toEqual(["messages", "customers", "summary"]);
+    expect(passLine(await b.runOnce())).toBe("cloud-sync requests=0 ok=0 rejected=0 deferred=0 uploaded=- pending_approvals=1 messages=2 inquiries=1 customers=1 deals=0 auto_moves=0");
   });
 
   it("rewrites summary.json on the heartbeat even when unchanged", async () => {
@@ -824,7 +826,7 @@ describe("crm cloud-sync", () => {
     try {
       const env = { CRM_GCS_API_BASE: gcs.base, CRM_GCE_METADATA_URL: gcs.tokenUrl, CRM_CLOUD_APPROVERS: APPROVER };
       expect(await main(["--pglite", dir, "cloud-sync", "--bucket", gcs.bucket, "--once"], env)).toBe(0);
-      expect(out.at(-1)).toBe("cloud-sync requests=0 ok=0 rejected=0 deferred=0 uploaded=approvals,messages,inquiries,summary pending_approvals=0 messages=0 inquiries=0");
+      expect(out.at(-1)).toBe("cloud-sync requests=0 ok=0 rejected=0 deferred=0 uploaded=approvals,messages,inquiries,customers,summary pending_approvals=0 messages=0 inquiries=0 customers=0 deals=0 auto_moves=0");
       expect((gcs.json(STATE_FILES.inquiries) as CloudInquiries).backend).toEqual({ kind: "none", bucket: null, dates: [], latest: null, error: null });
       expect((gcs.json(STATE_FILES.summary) as CloudSummary).kit_version).toBe(KIT_VERSION);
       expect(await main(["--pglite", dir, "cloud-sync", "--once"], {})).toBe(2);
@@ -862,5 +864,201 @@ describe("crm cloud-sync", () => {
     }
     const version = join(root, "cloud", "VERSION");
     if (existsSync(version)) expect(readFileSync(version, "utf8").trim()).toBe(KIT_VERSION);
+  });
+});
+
+describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_EDIT · CUSTOMER_NOTE · MESSAGE_DRAFT, customers.json)", () => {
+  const customers = () => gcs.json(STATE_FILES.customers) as CloudCustomers;
+  const pass = () => bridge().runOnce();
+
+  it("creates a deal on a customer's message, moves it with payments and documents, edits it; customers.json lists it", async () => {
+    const { inbound } = await seed();
+    request("dealNew00001", { kind: "DEAL_CREATE", customer_id: "C1", title: "  쏘렌토 MQ4 2.2 디젤 2021  ", currency: "USD", offer_amount: 18400, message_id: inbound, note: "문의에서 시작" });
+    expect(await pass()).toMatchObject({ requests: 1, ok: 1, deals: 1 });
+    expect(done("dealNew00001")?.ok).toBe(true);
+    const deals = new DealRepository(db);
+    const d = (await deals.getDeal("D-0001"))!;
+    expect(d).toMatchObject({ deal_id: "D-0001", customer_id: "C1", title: "쏘렌토 MQ4 2.2 디젤 2021", stage: 1, status: "open", currency: "USD", offer_amount: 18400, received_amount: 0, assignee: `apps-script:${APPROVER}`, created_by: `apps-script:${APPROVER}` });
+    // the evidence message is handled
+    expect((await new MessageRepository(db).getMessage(inbound))!.state).toBe("done");
+    let c = customers();
+    expect(c.window_hours).toBe(24);
+    expect(c.customers).toEqual([
+      {
+        customer_id: "C1", name: "Test Aziz", phone_last4: "4567", country: "UZ", lang: "ru", channel: "whatsapp", quote_currency: null, since: "2026-09-01T00:00:00.000Z", // its first message
+        last_in_at: "2026-10-11T01:00:00.000Z", consent: null, counts: { in: 2, out: 1, echo: 0, open: 1, inquiries: 1, dispatches: 1 }, last_at: NOW.toISOString(),
+      },
+    ]);
+    expect(c.deals.map((x) => [x.deal_id, x.stage, x.status])).toEqual([["D-0001", 1, "open"]]);
+    expect(c.events).toEqual([expect.objectContaining({ deal_id: "D-0001", customer_id: "C1", kind: "create", to_stage: 1, message_id: inbound, note: "문의에서 시작", actor: `apps-script:${APPROVER}` })]);
+    expect((gcs.json(STATE_FILES.summary) as CloudSummary).counts.deals_active).toBe(1);
+
+    // 제시 (stock), then 입금 확인 with the amount and day, then 서류 steps
+    request("dealSt00001a", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 3, proposal: "stock" });
+    await pass();
+    request("dealSt00002a", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 3, proposal: "price" });
+    await pass();
+    request("dealSt00003a", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 7, amount: 5520, paid_on: "2026-10-11", note: "계약금 30%" });
+    await pass();
+    expect(["dealSt00001a", "dealSt00002a", "dealSt00003a"].map((id) => done(id)?.ok)).toEqual([true, true, true]);
+    let now = (await deals.getDeal("D-0001"))!;
+    expect(now).toMatchObject({ stage: 7, received_amount: 5520 });
+    expect(Object.keys(now.proposal).sort()).toEqual(["price", "stock"]);
+    // refusals: the same stage again, a payment outside 7 / 10, going back without a reason, a bad day
+    request("dealBad0001a", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 7 });
+    request("dealBad0002a", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 8, amount: 10 });
+    request("dealBad0003a", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 5 });
+    request("dealBad0004a", { kind: "DEAL_STAGE", deal_id: "D-9999", stage: 2 });
+    request("dealBad0005a", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 10, amount: 1, paid_on: "2026-02-30" });
+    await pass();
+    expect(done("dealBad0001a")).toMatchObject({ ok: false, error: "이미 7단계(입금 확인)입니다" });
+    expect(done("dealBad0002a")).toMatchObject({ ok: false, error: "입금액은 입금 확인 · 완납 확인 단계에서만 0보다 크게 적습니다" });
+    expect(done("dealBad0003a")).toMatchObject({ ok: false, error: "7단계(입금 확인)에서 5단계로 되돌리는 이유를 메모에 적으세요" });
+    expect(done("dealBad0004a")).toMatchObject({ ok: false, error: "거래가 없습니다" });
+    expect(done("dealBad0005a")).toMatchObject({ ok: false, error: "입금일은 YYYY-MM-DD 로 적으세요" });
+    request("dealBack001a", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 6, note: "입금 확인을 잘못 누름" });
+    await pass();
+    expect((await deals.getDeal("D-0001"))!.stage).toBe(6);
+    request("dealDoc0001a", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 14, doc: { kind: "deregistration", state: "requested" } });
+    await pass();
+    request("dealDoc0002a", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 14, doc: { kind: "deregistration", state: "sent" } });
+    await pass();
+    now = (await deals.getDeal("D-0001"))!;
+    expect(now.stage).toBe(14);
+    expect(now.docs.deregistration).toEqual({ state: "sent", at: NOW.toISOString() });
+    expect(now.docs.export_declaration).toBeUndefined();
+
+    // edit: PI and status; a finished deal does not move
+    request("dealEdit001a", { kind: "DEAL_EDIT", deal_id: "D-0001", fields: { pi_no: "PI-2026-0001", pi_amount: 18400, status: "done", next_action: null } });
+    await pass();
+    expect(done("dealEdit001a")?.ok).toBe(true);
+    expect(await deals.getDeal("D-0001")).toMatchObject({ pi_no: "PI-2026-0001", pi_amount: 18400, status: "done" });
+    request("dealEdit002a", { kind: "DEAL_EDIT", deal_id: "D-0001", fields: { status: "done" } });
+    request("dealEdit003a", { kind: "DEAL_EDIT", deal_id: "D-0001", fields: { stage: 1 } });
+    request("dealMove001a", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 13, note: "x" });
+    await pass();
+    expect(done("dealEdit002a")).toMatchObject({ ok: false, error: "바뀐 항목이 없습니다" });
+    expect(done("dealEdit003a")).toMatchObject({ ok: false, error: "바꿀 수 없는 항목입니다: stage" });
+    expect(done("dealMove001a")).toMatchObject({ ok: false, error: "완료된 거래입니다 — 상태를 진행 중으로 바꾼 뒤 옮기세요" });
+    c = customers();
+    expect(c.deals[0]).toMatchObject({ deal_id: "D-0001", stage: 14, status: "done", received_amount: 5520 });
+    expect(c.events.map((e) => [e.kind, e.from_stage, e.to_stage])).toEqual([
+      ["edit", null, null], ["stage", 14, 14], ["stage", 6, 14], ["stage", 7, 6], ["stage", 3, 7], ["stage", 3, 3], ["stage", 1, 3], ["create", null, 1],
+    ]);
+    const pay = c.events.find((e) => e.amount !== null)!;
+    expect(pay).toMatchObject({ amount: 5520, paid_on: "2026-10-11", note: "계약금 30%", data: { currency: "USD" } });
+    expect(c.events[0]!.data).toEqual({ changed: { pi_no: { from: null, to: "PI-2026-0001" }, pi_amount: { from: null, to: 18400 }, status: { from: "open", to: "done" } } });
+    expect((gcs.json(STATE_FILES.summary) as CloudSummary).counts.deals_active).toBe(0);
+  });
+
+  it("applies a request once even when its answer was lost (deal, stage, note)", async () => {
+    await seed();
+    request("onceNew00001", { kind: "DEAL_CREATE", customer_id: "C1", title: "포터2 2020 · 2대" });
+    request("onceNote0001", { kind: "CUSTOMER_NOTE", customer_id: "C1", note: "부산항 반입 예정" });
+    await pass();
+    request("onceStage001", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 4 });
+    await pass();
+    // the answers and claims disappear (a pass died after applying): the next pass finds the deal, event and note
+    for (const id of ["onceNew00001", "onceNote0001", "onceStage001"]) gcs.objects.delete(`requests/${id}.done.json`);
+    await db.query("DELETE FROM crm_cloud_requests");
+    expect(await pass()).toMatchObject({ requests: 3, ok: 3 });
+    const deals = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM crm_deals");
+    const events = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM crm_deal_events");
+    const notes = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM crm_customer_notes");
+    expect([deals.rows[0]!.n, events.rows[0]!.n, notes.rows[0]!.n]).toEqual([1, 2, 1]);
+    expect(customers().notes).toEqual([{ id: expect.any(String), customer_id: "C1", at: NOW.toISOString(), actor: `apps-script:${APPROVER}`, text: "부산항 반입 예정" }]);
+  });
+
+  it("MESSAGE_DRAFT: a pending dispatch (kind draft) inside the 24-hour window; refused when closed or after an opt-out", async () => {
+    await seed();
+    request("draft0000001", { kind: "MESSAGE_DRAFT", customer_id: "C1", text: "  PI attached. Please transfer the 30% deposit.  ", note: "계약금 안내" });
+    expect(await pass()).toMatchObject({ ok: 1, pending_approvals: 2 });
+    const approvals = gcs.json(STATE_FILES.approvals) as CloudApprovals;
+    const p = approvals.pending.find((x) => x.dispatch_id === "draft-draft0000001")!;
+    expect(p).toMatchObject({ kind: "draft", body: "PI attached. Please transfer the 30% deposit.", items: [], recipients: 1, customer: { customer_id: "C1", phone_last4: "4567" } });
+    expect(p.notes).toEqual([`담당자가 CRM 화면에서 쓴 메시지 — 차량 · 사진 없음 (apps-script:${APPROVER})`]);
+    expect(customers().dispatches.map((x) => [x.dispatch_id, x.kind, x.status])).toEqual([["draft-draft0000001", "draft", "pending_approval"], ["D1", "offer", "pending_approval"]]);
+    // approving it enqueues it like any dispatch (nothing is sent: no sender in this version)
+    request("draftOk00001", { kind: "DISPATCH_APPROVE", dispatch_id: "draft-draft0000001" });
+    await pass();
+    expect(done("draftOk00001")?.ok).toBe(true);
+    const outbox = await db.query<{ payload: unknown }>("SELECT payload FROM crm_outbox");
+    expect(outbox.rows).toEqual([{ payload: { dispatch_id: "draft-draft0000001" } }]);
+    // the window closes 24 h after the customer's last live message
+    const later = new Date("2026-10-12T01:00:00.000Z");
+    request("draftLate001", { kind: "MESSAGE_DRAFT", customer_id: "C1", text: "hello" });
+    await bridge({ now: () => later }).runOnce();
+    expect(done("draftLate001")).toMatchObject({ ok: false, error: "24시간 창이 닫혀 있습니다 — 고객이 마지막으로 보낸 때부터 24시간이 지나 자유 메시지는 보낼 수 없습니다 (승인된 템플릿만)" });
+    // an opt-out after the customer's last message
+    await new MessageRepository(db).addConsent({ customer_id: "C1", channel: "whatsapp", purpose: "all", status: "revoked", method: "opt_out_keyword", evidence: null, recorded_by: "test", at: "2026-10-11T02:00:00Z" });
+    request("draftOut0001", { kind: "MESSAGE_DRAFT", customer_id: "C1", text: "hello" });
+    request("draftNone001", { kind: "MESSAGE_DRAFT", customer_id: "C-missing", text: "hello" });
+    await pass();
+    expect(done("draftOut0001")).toMatchObject({ ok: false, error: "수신을 거부한 고객입니다 — 메시지를 보낼 수 없습니다" });
+    expect(done("draftNone001")).toMatchObject({ ok: false, error: "고객이 없습니다" });
+    expect(customers().customers[0]!.consent).toBe("revoked");
+  });
+
+  it("a draft written before an opt-out cannot be approved", async () => {
+    await seed();
+    request("draftOpt0001", { kind: "MESSAGE_DRAFT", customer_id: "C1", text: "Here is the PI." });
+    await pass();
+    await new MessageRepository(db).addConsent({ customer_id: "C1", channel: "whatsapp", purpose: "all", status: "revoked", method: "opt_out_keyword", evidence: null, recorded_by: "test", at: "2026-10-11T03:30:00Z" });
+    request("draftOpt0002", { kind: "DISPATCH_APPROVE", dispatch_id: "draft-draftOpt0001" });
+    await bridge({ now: () => new Date("2026-10-11T04:00:00.000Z") }).runOnce();
+    expect(done("draftOpt0002")).toMatchObject({ ok: false, error: "받는 사람이 수신을 거부했습니다 — 승인할 수 없습니다. 반려하세요" });
+  });
+
+  it("moves deals to 탐색 and 제시 by themselves (PRD Q73), never back", async () => {
+    await seed();
+    const deals = new DealRepository(db);
+    const crm = new CrmRepository(db);
+    const at = (h: number) => new Date(Date.UTC(2026, 9, 11, h)).toISOString();
+    await deals.create({ customer_id: "C1", title: "쏘렌토", by: "kim", at: at(0) }); // D-0001 at 1, before the search (01:10) and the offer
+    await deals.create({ customer_id: "C1", title: "투싼", stage: 5, by: "kim", at: at(0) }); // D-0002 at 5
+    expect(await deals.autoAdvance(at(2))).toEqual([{ deal_id: "D-0001", to: 2 }]);
+    // the offer D1 is approved: 제시 (stock and price)
+    await new DispatchApprovals(crm, () => at(3)).approve("D1", { by: "kim" });
+    expect(await deals.autoAdvance(at(4))).toEqual([{ deal_id: "D-0001", to: 3 }]);
+    const d1 = (await deals.getDeal("D-0001"))!;
+    expect(d1).toMatchObject({ stage: 3, proposal: { stock: at(4), price: at(4) } });
+    expect((await deals.getDeal("D-0002"))!.stage).toBe(5);
+    expect(await deals.autoAdvance(at(5))).toEqual([]);
+    const ev = await deals.listEvents(["D-0001"]);
+    expect(ev.slice(0, 2).map((e) => [e.actor, e.from_stage, e.to_stage, e.note])).toEqual([["crm:auto", 2, 3, "차량 제시 발송 승인 (자동)"], ["crm:auto", 1, 2, "경매 검색 (자동)"]]);
+    // a draft approved is not an offer
+    await deals.create({ customer_id: "C1", title: "아반떼", by: "kim", at: at(6) });
+    await crm.recordDispatch({ dispatch_id: "draft-x", inquiry_id: null, channel: "whatsapp", created_at: at(6), kind: "draft", body: "hi", recipient_ids: ["C1"], lot_keys: [] });
+    await new DispatchApprovals(crm, () => at(7)).approve("draft-x", { by: "kim" });
+    expect(await deals.autoAdvance(at(8))).toEqual([]);
+  });
+
+  it("checks the new request kinds before anything touches the database", () => {
+    const base = { schema_version: 1, id: "chk000000001", actor: APPROVER };
+    const bad: Array<[Record<string, unknown>, string]> = [
+      [{ kind: "DEAL_CREATE", title: "x" }, "고객 번호가 없습니다"],
+      [{ kind: "DEAL_CREATE", customer_id: "C1", title: "  " }, "차량(거래 이름)을 입력하세요"],
+      [{ kind: "DEAL_CREATE", customer_id: "C1", title: "x".repeat(121) }, "차량(거래 이름)은 120자까지입니다"],
+      [{ kind: "DEAL_CREATE", customer_id: "C1", title: "x", stage: 15 }, "단계는 1 ~ 14 입니다"],
+      [{ kind: "DEAL_CREATE", customer_id: "C1", title: "x", currency: "usd" }, "통화는 USD 처럼 세 글자입니다"],
+      [{ kind: "DEAL_CREATE", customer_id: "C1", title: "x", offer_amount: -1 }, "제시가가 올바르지 않습니다"],
+      [{ kind: "DEAL_STAGE", deal_id: "12", stage: 2 }, "거래 번호가 없습니다"],
+      [{ kind: "DEAL_STAGE", deal_id: "D-0001", stage: 2.5 }, "단계는 1 ~ 14 입니다"],
+      [{ kind: "DEAL_STAGE", deal_id: "D-0001", stage: 7, amount: 0 }, "입금액이 올바르지 않습니다"],
+      [{ kind: "DEAL_STAGE", deal_id: "D-0001", stage: 3, proposal: "car" }, "제시 종류는 재고 · 가격입니다"],
+      [{ kind: "DEAL_STAGE", deal_id: "D-0001", stage: 14, doc: { kind: "bl", state: "sent" } }, "서류는 수출신고필증 · 말소증, 요청 · 전송입니다"],
+      [{ kind: "DEAL_EDIT", deal_id: "D-0001" }, "바꿀 항목이 없습니다"],
+      [{ kind: "DEAL_EDIT", deal_id: "D-0001", fields: {} }, "바꿀 항목이 없습니다"],
+      [{ kind: "DEAL_EDIT", deal_id: "D-0001", fields: { status: "won" } }, "거래 상태를 고르세요"],
+      [{ kind: "DEAL_EDIT", deal_id: "D-0001", fields: { terms: "x".repeat(201) } }, "거래 조건은(는) 200자까지입니다"],
+      [{ kind: "CUSTOMER_NOTE", customer_id: "C1" }, "메모를 입력하세요"],
+      [{ kind: "MESSAGE_DRAFT", customer_id: "C1", text: " " }, "보낼 메시지를 입력하세요"],
+      [{ kind: "MESSAGE_DRAFT", customer_id: "C1", text: "가".repeat(1001) }, "메시지는 1000자까지입니다"],
+    ];
+    for (const [r, error] of bad) expect(checkRequest({ ...base, ...r }, base.id, [APPROVER]), JSON.stringify(r)).toEqual({ ok: false, error });
+    expect(checkRequest({ ...base, kind: "DEAL_STAGE", deal_id: "D-0001", stage: 7, amount: 100.5, paid_on: "2026-10-11", message_id: "m1", note: "n" }, base.id, [APPROVER])).toEqual({
+      ok: true,
+      request: { schema_version: 1, id: base.id, kind: "DEAL_STAGE", actor: APPROVER, note: "n", deal_id: "D-0001", stage: 7, amount: 100.5, paid_on: "2026-10-11", message_id: "m1" },
+    });
   });
 });

@@ -138,7 +138,7 @@ export function approvalRows(d: DispatchRow, ctx: ApprovalContext | null | undef
   const head = [
     mode ? `검색 방식: ${modeText({ mode, anything_basis: basis })}` : null,
     mode === "spec" && spec.success ? `요청 제원: ${specText(spec.data)}` : null,
-    search ? null : "이 발송의 검색 기록이 없어 출품 키와 저장된 차량만 보여 줍니다.",
+    d.kind === "draft" ? "담당자가 CRM 화면에서 쓴 메시지 — 차량 · 사진 없음" : search ? null : "이 발송의 검색 기록이 없어 출품 키와 저장된 차량만 보여 줍니다.",
   ].filter((x): x is string => x !== null);
   return { mode, head, rows };
 }

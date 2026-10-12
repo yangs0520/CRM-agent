@@ -1,29 +1,33 @@
 /**
- * G9 CRM — 클라우드판 Apps Script 웹 앱 (문의·검색 · 발송 승인 · 메시지 로그)
+ * G9 CRM — 클라우드판 Apps Script 웹 앱 (대화 · 고객 로그 · 거래 진행 · 발송 승인 · 문의·검색 · 메시지 로그)
  *
  * CRM 가상 머신(g9-crm)이 비공개 CRM 버킷에 올리는 파일을 읽습니다. 경매 데이터 버킷(g9-g9auto-data)과는 다른 버킷입니다.
  *   state/summary.json     요약(승인 대기 · 오늘 메시지 · 미처리 · 분류별 수) — VM 이 30초마다 확인, 바뀔 때만 올림
  *   state/messages.json    메시지 로그(최근 14일 · 최대 2,000건) — 개인정보를 지운 사본만(원문은 VM DB 밖으로 안 나감)
  *   state/approvals.json   발송 승인 대기(고객에게 그대로 나갈 메시지 + 내부 확인 표) · 최근 결정 20건
  *   state/inquiries.json   문의·검색: 최근 14일 문의(최대 300건) + 문의 시험 20건 — 입력 값(해석한 조건) · AAA 반환 값(검색 결과)
+ *   state/customers.json   고객 카드(24시간 창 · 동의 · 메시지 수) · 거래(14단계)와 그 기록 · 고객 메모 · CRM 이 쓴 메시지(초안 · 제시)
  *   state/tests/<id>.json  문의 시험 결과 하나(getTest) — VM 이 마지막 20건만 남김
- * 화면의 [검색]·[승인]·[반려]·[처리 상태]·[분류 저장] → submitRequest 가 requests/<id>.json 에 요청만 올림
+ * 화면의 [검색]·[승인]·[반려]·[처리 상태]·[분류 저장]·[새 거래]·[단계]·[거래 수정]·[메모]·[승인 요청] → submitRequest 가 requests/<id>.json 에 요청만 올림
  *   → VM(crm cloud-sync)이 관리 화면과 같은 경로로 처리하고 requests/<id>.done.json(결과)을 올림 → 화면은 requestResult 로 읽음
  *   버킷에 쓸 수 있는 계정은 CRM VM 서비스 계정 · 승인자 · 프로젝트 소유자뿐(bootstrap 이 정함) — 이것이 접근 통제
  *   요청의 actor 는 이 화면이 적는 기록. VM 은 그 계정이 CRM_CLOUD_APPROVERS(설치 때 Cloud Shell 계정)에 있을 때만 처리
  * 승인해도 발송은 VM 설정(WA_SEND_ENABLED=false)을 따릅니다 — 처음에는 아무것도 보내지 않습니다.
+ * [승인 요청](MESSAGE_DRAFT)도 바로 보내지 않고 발송 승인 대기에 올립니다(24시간 창 밖 · 수신 거부 고객은 VM 이 거절).
  * 화면: 기본 = CRM 화면 · ?diag = 진단(버킷 연결 · 상태 파일 시각 · 버전 · 배포 주소)
  * 배포: 배포 → 새 배포 → 유형 웹 앱 → 실행 사용자 "나" · 액세스 권한 "나만"
  * 내부 매입 검토용 — 외부 공유 금지
  */
 var BUCKET = 'g9-crm-data-PROJECT';  // ← 설치 때 안내된 버킷 이름으로 바꾸세요
-var GS_VERSION = 'crm-0.6.0';        // 이 Code.gs 의 버전 — 화면 '요약'과 ?diag 에서 확인
+var GS_VERSION = 'crm-0.7.0';        // 이 Code.gs 의 버전 — 화면 '요약'과 ?diag 에서 확인
 var API = 'https://storage.googleapis.com/storage/v1/b/';
 var UPLOAD = 'https://storage.googleapis.com/upload/storage/v1/b/';
-var STATE_FILES = { summary: 'state/summary.json', messages: 'state/messages.json', approvals: 'state/approvals.json', inquiries: 'state/inquiries.json' };
+var STATE_FILES = { summary: 'state/summary.json', messages: 'state/messages.json', approvals: 'state/approvals.json', inquiries: 'state/inquiries.json',
+  customers: 'state/customers.json' };
 var TESTS_PREFIX = 'state/tests/';
 /** 화면 요청 종류(계약 schema_version 1 — VM packages/agent/src/cloud/bridge.ts 와 같게) */
-var REQUEST_KINDS = ['DISPATCH_APPROVE', 'DISPATCH_REJECT', 'MESSAGE_RELABEL', 'MESSAGE_STATE', 'INQUIRY_TEST'];
+var REQUEST_KINDS = ['DISPATCH_APPROVE', 'DISPATCH_REJECT', 'MESSAGE_RELABEL', 'MESSAGE_STATE', 'INQUIRY_TEST',
+  'DEAL_CREATE', 'DEAL_STAGE', 'DEAL_EDIT', 'CUSTOMER_NOTE', 'MESSAGE_DRAFT'];
 /** 메시지 분류 코드(packages/agent/src/messages/taxonomy.ts MESSAGE_LABELS 와 같게) */
 var MESSAGE_LABELS = ['inquiry.stock', 'inquiry.price', 'file.photo', 'file.video', 'doc.contract', 'doc.registration', 'doc.deregistration',
   'doc.export_declaration', 'fund.transfer', 'other.greeting', 'other.thanks', 'other.opt_out', 'other.unknown'];
@@ -32,6 +36,16 @@ var REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 var MAX_REQUEST_BYTES = 16 * 1024;   // VM 은 16 KiB 넘는 요청을 처리하지 않음
 var MAX_NOTE_CHARS = 200;            // 메모 — VM 이 결정 · 분류 기록에 남기는 길이(넘으면 VM 도 거절)
 var MAX_INQUIRY_CHARS = 2000;        // 문의 시험 — VM 이 받는 문의 길이(글자 수)
+var MAX_DRAFT_CHARS = 1000;          // [승인 요청] 메시지 — VM 이 받는 길이(글자 수)
+/** 거래(packages/agent/src/storage/deals.ts 와 같게) */
+var DEAL_STAGE_COUNT = 14;
+var DEAL_ID_RE = /^D-[0-9]{4,}$/;
+var DEAL_STATUSES = ['open', 'hold', 'done', 'cancelled'];
+var DEAL_DOCS = ['export_declaration', 'deregistration'];
+var DOC_STATES = ['requested', 'sent'];
+var PROPOSAL_KINDS = ['stock', 'price'];
+var DEAL_EDIT_FIELDS = ['title', 'status', 'currency', 'offer_amount', 'pi_no', 'pi_amount', 'terms', 'next_action'];
+var MAX_AMOUNT = 999999999999;
 
 function doGet(e) {
   var p = (e && e.parameter) || {};
@@ -99,17 +113,17 @@ function account_() {
 /* ── 화면이 부르는 함수(google.script.run) ───────────────────────────── */
 /**
  * CRM 상태 — 화면이 30초마다 부름. 바뀐 파일만 보냄
- * @param {Object=} have  화면이 가진 파일의 버킷 세대 { summary: '…', messages: '…', approvals: '…', inquiries: '…' }
- * @return {{summary:Object, messages:Object, approvals:Object, inquiries:Object, account:string, gs_version:string, bucket:string,
- *           files:Object, unchanged:string[], errors:Object, now:string}}
- *   summary·messages·approvals·inquiries: 파일 내용(없으면 null) · unchanged 에 든 이름은 null 로 보냄 — 화면은 가진 것을 그대로 둠
+ * @param {Object=} have  화면이 가진 파일의 버킷 세대 { summary: '…', messages: '…', approvals: '…', inquiries: '…', customers: '…' }
+ * @return {{summary:Object, messages:Object, approvals:Object, inquiries:Object, customers:Object, account:string, gs_version:string,
+ *           bucket:string, files:Object, unchanged:string[], errors:Object, now:string}}
+ *   summary·messages·approvals·inquiries·customers: 파일 내용(없으면 null) · unchanged 에 든 이름은 null 로 보냄 — 화면은 가진 것을 그대로 둠
  *   (화면이 가진 것과 같은 세대이거나, 이번에 내용을 읽지 못함: 읽는 사이에 VM 이 새로 올렸거나 일시 오류 → 다음 갱신 때 다시)
  */
 function getState(have) {
   bucketCheck_();
   have = have || {};
   var keys = Object.keys(STATE_FILES);
-  var out = { summary: null, messages: null, approvals: null, inquiries: null, account: account_(), gs_version: GS_VERSION, bucket: BUCKET,
+  var out = { summary: null, messages: null, approvals: null, inquiries: null, customers: null, account: account_(), gs_version: GS_VERSION, bucket: BUCKET,
     files: {}, unchanged: [], errors: {}, now: new Date().toISOString() };
   var metas = UrlFetchApp.fetchAll(keys.map(function (k) { return { url: metaUrl_(STATE_FILES[k]), headers: headers_(), muteHttpExceptions: true }; }));
   var need = [];
@@ -143,8 +157,16 @@ function getState(have) {
 
 /**
  * 요청 올리기 — VM 이 처리(30초 안팎)
- * @param {{kind:string, dispatch_id?:string, message_id?:string, labels?:string[], state?:string, note?:string, text?:string, date?:string}} req
+ * @param {{kind:string, dispatch_id?:string, message_id?:string, labels?:string[], state?:string, note?:string, text?:string, date?:string,
+ *          customer_id?:string, deal_id?:string, title?:string, stage?:number, currency?:string, offer_amount?:number, amount?:number,
+ *          paid_on?:string, proposal?:string, doc?:{kind:string, state:string}, fields?:Object}} req
  *   INQUIRY_TEST: text(문의, 2,000자까지) · date(AAA 날짜 YYYY-MM-DD, 비우면 가장 최근) — 검색만, 발송 없음
+ *   DEAL_CREATE: customer_id · title(차량, 120자) · stage(1~14, 기본 1) · currency · offer_amount · message_id(근거 메시지 — 처리 완료로)
+ *   DEAL_STAGE: deal_id · stage · amount · paid_on(7 입금 확인 · 10 완납 확인) · proposal(3: stock|price) · doc(14: {kind, state}) · message_id
+ *     — 되돌리기는 note(이유) 필수(VM 이 확인)
+ *   DEAL_EDIT: deal_id · fields{title, status(open|hold|done|cancelled), currency, offer_amount, pi_no, pi_amount, terms, next_action}
+ *   CUSTOMER_NOTE: customer_id · note(200자) — 고객 메모
+ *   MESSAGE_DRAFT: customer_id · text(1,000자) — 발송 승인 대기로(바로 보내지 않음)
  * @return {string} 요청 번호(requestResult 로 결과 확인)
  */
 function submitRequest(req) {
@@ -172,7 +194,9 @@ function submitRequest(req) {
     gcsCreateJson_('requests/' + o.id + '.json', o);
     return o.id;
   }
-  if (kind === 'DISPATCH_APPROVE' || kind === 'DISPATCH_REJECT') {
+  if (kind === 'DEAL_CREATE' || kind === 'DEAL_STAGE' || kind === 'DEAL_EDIT' || kind === 'CUSTOMER_NOTE' || kind === 'MESSAGE_DRAFT') {
+    dealRequest_(kind, req, o);
+  } else if (kind === 'DISPATCH_APPROVE' || kind === 'DISPATCH_REJECT') {
     o.dispatch_id = refId_(req.dispatch_id, '발송');
   } else {
     o.message_id = refId_(req.message_id, '메시지');
@@ -193,6 +217,7 @@ function submitRequest(req) {
   }
   var note = String(req.note == null ? '' : req.note).trim();
   if (note.length > MAX_NOTE_CHARS) throw new Error('메모는 ' + MAX_NOTE_CHARS + '자까지입니다');
+  if (kind === 'CUSTOMER_NOTE' && !note) throw new Error('메모를 입력하세요');
   if (note) o.note = note;
   o.actor = actor;
   o.at = new Date().toISOString();
@@ -200,6 +225,83 @@ function submitRequest(req) {
   if (Utilities.newBlob(JSON.stringify(o)).getBytes().length > MAX_REQUEST_BYTES) throw new Error('요청이 너무 큽니다');
   gcsCreateJson_('requests/' + o.id + '.json', o);
   return o.id;
+}
+
+/** 거래 · 메모 · [승인 요청] — VM(cloud/bridge.ts checkRequest)과 같은 검사 */
+function dealRequest_(kind, req, o) {
+  var len = function (s) { return Array.from(s).length; };
+  var amount = function (v) { return typeof v === 'number' && isFinite(v) && v >= 0 && v <= MAX_AMOUNT; };
+  var stage = function (v) { return typeof v === 'number' && Math.floor(v) === v && v >= 1 && v <= DEAL_STAGE_COUNT; };
+  var message = function () {
+    if (req.message_id == null || req.message_id === '') return;
+    o.message_id = refId_(req.message_id, '메시지');
+  };
+  if (kind === 'CUSTOMER_NOTE' || kind === 'MESSAGE_DRAFT' || kind === 'DEAL_CREATE') o.customer_id = refId_(req.customer_id, '고객');
+  if (kind === 'CUSTOMER_NOTE') return;
+  if (kind === 'MESSAGE_DRAFT') {
+    var text = String(req.text == null ? '' : req.text).trim();
+    if (!text) throw new Error('보낼 메시지를 입력하세요');
+    if (len(text) > MAX_DRAFT_CHARS) throw new Error('메시지는 ' + MAX_DRAFT_CHARS + '자까지입니다');
+    o.text = text;
+    return;
+  }
+  if (kind === 'DEAL_CREATE') {
+    var title = String(req.title == null ? '' : req.title).trim();
+    if (!title) throw new Error('차량(거래 이름)을 입력하세요');
+    if (len(title) > 120) throw new Error('차량(거래 이름)은 120자까지입니다');
+    o.title = title;
+    if (req.stage != null && req.stage !== '') { if (!stage(req.stage)) throw new Error('단계는 1 ~ 14 입니다'); o.stage = req.stage; }
+    if (req.currency != null && req.currency !== '') { if (!/^[A-Z]{3}$/.test(String(req.currency))) throw new Error('통화는 USD 처럼 세 글자입니다'); o.currency = String(req.currency); }
+    if (req.offer_amount != null && req.offer_amount !== '') { if (!amount(req.offer_amount)) throw new Error('제시가가 올바르지 않습니다'); o.offer_amount = req.offer_amount; }
+    message();
+    return;
+  }
+  var id = String(req.deal_id == null ? '' : req.deal_id);
+  if (!DEAL_ID_RE.test(id) || id.length > 40) throw new Error('거래 번호가 없습니다');
+  o.deal_id = id;
+  if (kind === 'DEAL_STAGE') {
+    if (!stage(req.stage)) throw new Error('단계는 1 ~ 14 입니다');
+    o.stage = req.stage;
+    if (req.amount != null && req.amount !== '') { if (!amount(req.amount) || req.amount <= 0) throw new Error('입금액이 올바르지 않습니다'); o.amount = req.amount; }
+    if (req.paid_on != null && req.paid_on !== '') {
+      var d = String(req.paid_on);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || isNaN(Date.parse(d + 'T00:00:00Z')) || new Date(d + 'T00:00:00Z').toISOString().slice(0, 10) !== d) throw new Error('입금일은 YYYY-MM-DD 로 적으세요');
+      o.paid_on = d;
+    }
+    if (req.proposal != null && req.proposal !== '') { if (PROPOSAL_KINDS.indexOf(req.proposal) < 0) throw new Error('제시 종류는 재고 · 가격입니다'); o.proposal = req.proposal; }
+    if (req.doc != null) {
+      var doc = req.doc;
+      if (typeof doc !== 'object' || DEAL_DOCS.indexOf(doc.kind) < 0 || DOC_STATES.indexOf(doc.state) < 0) throw new Error('서류는 수출신고필증 · 말소증, 요청 · 전송입니다');
+      o.doc = { kind: doc.kind, state: doc.state };
+    }
+    message();
+    return;
+  }
+  // DEAL_EDIT
+  var f = req.fields && typeof req.fields === 'object' && !Array.isArray(req.fields) ? req.fields : null;
+  if (!f) throw new Error('바꿀 항목이 없습니다');
+  var fields = {}, n = 0;
+  Object.keys(f).forEach(function (k) {
+    var v = f[k];
+    if (DEAL_EDIT_FIELDS.indexOf(k) < 0) throw new Error('바꿀 수 없는 항목입니다: ' + k.slice(0, 40));
+    if (k === 'title') {
+      v = String(v == null ? '' : v).trim();
+      if (!v || len(v) > 120) throw new Error('차량(거래 이름)은 1 ~ 120자입니다');
+    } else if (k === 'status') {
+      if (DEAL_STATUSES.indexOf(v) < 0) throw new Error('거래 상태를 고르세요');
+    } else if (k === 'currency') {
+      if (v !== null && !/^[A-Z]{3}$/.test(String(v))) throw new Error('통화는 USD 처럼 세 글자입니다');
+    } else if (k === 'offer_amount' || k === 'pi_amount') {
+      if (v !== null && !amount(v)) throw new Error('금액이 올바르지 않습니다');
+    } else {
+      var max = k === 'pi_no' ? 40 : k === 'terms' ? 200 : 120;
+      if (v !== null && (typeof v !== 'string' || len(v) > max)) throw new Error((k === 'pi_no' ? 'PI 번호' : k === 'terms' ? '거래 조건' : '다음 할 일') + '은(는) ' + max + '자까지입니다');
+    }
+    fields[k] = v;
+    n++;
+  });
+  if (!n) throw new Error('바꿀 항목이 없습니다');
+  o.fields = fields;
 }
 
 function refId_(v, what) {

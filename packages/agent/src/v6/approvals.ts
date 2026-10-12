@@ -3,7 +3,8 @@
  * Approval enqueues the claim-check outbox message (dispatch_id only) in the same transaction;
  * after that the auction-lot information and photos may go out through the channel adapter.
  * Rejection enqueues nothing. Used by the agent and by the admin screen's approval queue. A plan whose
- * recipient withdrew consent after it was made (crm_consents, targeting.ts consentBlocks) cannot be approved.
+ * recipient withdrew consent after it was made (crm_consents, targeting.ts consentBlocks) cannot be approved; the same
+ * holds for a message drafted on the Apps Script screen (kind draft, cloud/bridge.ts).
  */
 import { CrmRepository, type DispatchRow } from "../storage/repository.js";
 import { consentBlocks } from "./targeting.js";
@@ -39,7 +40,10 @@ export class DispatchApprovals {
   async approve(dispatchId: string, who: Decider): Promise<void> {
     const row = (await this.repo.listDispatches()).find((d) => d.dispatch_id === dispatchId);
     const channel = typeof row?.channel === "string" ? row.channel : "unknown";
-    const inquiry = typeof row?.inquiry_id === "string" ? await this.repo.getInquiry(row.inquiry_id) : null;
+    const stored = typeof row?.inquiry_id === "string" ? await this.repo.getInquiry(row.inquiry_id) : null;
+    // a message drafted on the screen (kind draft) has no inquiry: an opt-out after it was written blocks it the same way
+    const firstRecipient = Array.isArray(row?.recipient_ids) ? row.recipient_ids.map(String)[0] : undefined;
+    const inquiry = stored ?? (row?.kind === "draft" && firstRecipient && typeof row.created_at === "string" ? { customer_id: firstRecipient, created_at: row.created_at } : null);
     if (row?.status === "pending_approval" && inquiry) {
       const withdrawals = await this.repo.consentWithdrawals();
       const recipients = Array.isArray(row.recipient_ids) ? row.recipient_ids.map(String) : [];

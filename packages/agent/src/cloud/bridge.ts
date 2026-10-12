@@ -3,23 +3,26 @@
  * the database. Each pass
  *
  *   1. reads requests/<id>.json the Apps Script wrote (approve / reject a dispatch, relabel a message, set its state, test
- *      an inquiry), oldest first, checks them and runs them through the same domain paths the admin screen uses
- *      (DispatchApprovals, MessageRepository.relabel / setState; an INQUIRY_TEST is a dry-run search - cloud/inquiries.ts
+ *      an inquiry; since 0.7.0 also create / move / edit a deal, add a customer note and draft a message for approval),
+ *      oldest first, checks them and runs them through the same domain paths the admin screen uses (DispatchApprovals,
+ *      MessageRepository.relabel / setState, DealRepository; an INQUIRY_TEST is a dry-run search - cloud/inquiries.ts
  *      - whose result goes to state/tests/<id>.json, the last 20 kept), then writes requests/<id>.done.json. Each id is
  *      claimed in crm_cloud_requests before it is applied and finished there with its answer, so two passes at once
  *      (the service and `g9crm sync`) never apply it twice and an answer whose upload failed is written again from
  *      the database, never by applying the request again;
  *   2. writes the screen's state files - state/summary.json, state/messages.json, state/approvals.json,
- *      state/inquiries.json (문의·검색: parsed inquiries and what AUTO AUCTION ANALYSIS returned) - only when
+ *      state/inquiries.json (문의·검색: parsed inquiries and what AUTO AUCTION ANALYSIS returned), state/customers.json
+ *      (customers, deals, notes - cloud/customers.ts) - only when
  *      their content (minus generated_at) changed (summary.json also every `heartbeatSeconds`, so the screen can tell a
  *      running VM from a stopped one).
  *
  * Privacy: message texts leave the database only redacted (redactForLabeling: e-mail, phone, card, id, plate, handle
  * and the customer's own names masked); numbers only as their last four digits. The dispatch body is the exact message
  * the customer would get. Approving only marks the dispatch approved and enqueues its outbox message, as on the admin
- * screen; nothing is sent while WA_SEND_ENABLED is false. An INQUIRY_TEST stores nothing in the CRM tables; its
- * request file (the typed text) is deleted once answered and its result keeps the text only redacted. Log lines carry
- * counts and error classes only.
+ * screen; nothing is sent while WA_SEND_ENABLED is false. A MESSAGE_DRAFT only records a dispatch waiting for approval
+ * (kind draft: the typed text, no lots), refused outside the customer's 24-hour window or after an opt-out. An
+ * INQUIRY_TEST stores nothing in the CRM tables; its request file (the typed text) is deleted once answered and its
+ * result keeps the text only redacted. Log lines carry counts and error classes only.
  */
 import { createHash, randomBytes } from "node:crypto";
 import type { Customer } from "@crm/contracts";
@@ -33,6 +36,25 @@ import { MESSAGE_STATES, MessageRepository, type ConsentRecord, type MessageStat
 import { CrmRepository, DispatchStateError, type DispatchRow } from "../storage/repository.js";
 import { SettingsStore } from "../storage/settings.js";
 import { ConsentWithdrawnError, DispatchApprovals } from "../v6/approvals.js";
+import {
+  DEAL_DOCS,
+  DEAL_EDIT_FIELDS,
+  DEAL_ID_RE,
+  DEAL_STAGE_COUNT,
+  DEAL_STATUSES,
+  DealError,
+  DealRepository,
+  DOC_STATES,
+  isDay,
+  MAX_AMOUNT,
+  MAX_CUSTOMER_NOTE,
+  PROPOSAL_KINDS,
+  type DealChanges,
+  type DealDoc,
+  type DocState,
+  type ProposalKind,
+} from "../storage/deals.js";
+import { buildCustomers, WINDOW_HOURS, type CloudCustomers } from "./customers.js";
 import { KIT_VERSION } from "../version.js";
 import { AaaDataError } from "./aaa-norm.js";
 import type { ObjectStore } from "./gcs.js";
@@ -52,16 +74,35 @@ import {
 export { internalPrice };
 
 export const CLOUD_SCHEMA_VERSION = 1;
-export const STATE_FILES = { summary: "state/summary.json", messages: "state/messages.json", approvals: "state/approvals.json", inquiries: "state/inquiries.json" } as const;
+export const STATE_FILES = {
+  summary: "state/summary.json",
+  messages: "state/messages.json",
+  approvals: "state/approvals.json",
+  inquiries: "state/inquiries.json",
+  customers: "state/customers.json",
+} as const;
 export const REQUESTS_PREFIX = "requests/";
 /** INQUIRY_TEST results: state/tests/<request id>.json (the last MAX_TESTS kept). */
 export const TESTS_PREFIX = "state/tests/";
-export const REQUEST_KINDS = ["DISPATCH_APPROVE", "DISPATCH_REJECT", "MESSAGE_RELABEL", "MESSAGE_STATE", "INQUIRY_TEST"] as const;
+export const REQUEST_KINDS = [
+  "DISPATCH_APPROVE",
+  "DISPATCH_REJECT",
+  "MESSAGE_RELABEL",
+  "MESSAGE_STATE",
+  "INQUIRY_TEST",
+  "DEAL_CREATE",
+  "DEAL_STAGE",
+  "DEAL_EDIT",
+  "CUSTOMER_NOTE",
+  "MESSAGE_DRAFT",
+] as const;
 export type RequestKind = (typeof REQUEST_KINDS)[number];
 export const REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 export const MAX_REQUEST_BYTES = 16 * 1024;
 /** The domain keeps 200 characters of a decision / label note (v6/approvals.ts, storage/messages.ts); longer is refused. */
 export const MAX_NOTE_CHARS = 200;
+/** A message drafted on the screen (MESSAGE_DRAFT): what the customer would get, 1-1,000 characters. */
+export const MAX_DRAFT_CHARS = 1000;
 export const MESSAGE_DAYS = 14;
 export const MESSAGE_LIMIT = 2000;
 export const RECENT_DECIDED = 20;
@@ -101,6 +142,8 @@ export interface CloudSummary {
     inquiries_today: number;
     /** Inquiry tests in state/inquiries.json (the last 20). */
     tests: number;
+    /** Deals in progress or on hold. */
+    deals_active: number;
   };
 }
 
@@ -161,6 +204,8 @@ export interface CloudApprovalItem {
 
 export interface CloudPendingApproval {
   dispatch_id: string;
+  /** draft = a message written on the screen (MESSAGE_DRAFT, no lots); offer = lots the CRM proposes after a search. */
+  kind: "draft" | "offer";
   created_at: string | null;
   subject: string | null;
   currency: string | null;
@@ -186,6 +231,7 @@ export interface CloudState {
   messages: CloudMessages;
   approvals: CloudApprovals;
   inquiries: CloudInquiries;
+  customers: CloudCustomers;
 }
 
 export interface CloudRequest {
@@ -200,6 +246,25 @@ export interface CloudRequest {
   /** INQUIRY_TEST: the inquiry text (1-2,000 characters) and the AAA day (YYYY-MM-DD, default the newest). */
   text?: string;
   date?: string;
+  /** DEAL_CREATE, CUSTOMER_NOTE, MESSAGE_DRAFT. */
+  customer_id?: string;
+  /** DEAL_STAGE, DEAL_EDIT. */
+  deal_id?: string;
+  /** DEAL_CREATE: the car(s). */
+  title?: string;
+  /** DEAL_CREATE (default 1), DEAL_STAGE: 1-14. */
+  stage?: number;
+  currency?: string;
+  offer_amount?: number;
+  /** DEAL_STAGE at 7 · 10: the payment confirmed, and its day. */
+  amount?: number;
+  paid_on?: string;
+  /** DEAL_STAGE at 3: stock or price proposed. */
+  proposal?: ProposalKind;
+  /** DEAL_STAGE at 14: a document requested or sent. */
+  doc?: { kind: DealDoc; state: DocState };
+  /** DEAL_EDIT: the fields to change (null clears an optional one). */
+  fields?: DealChanges;
   actor: string;
   at?: string;
   gs_version?: string;
@@ -289,6 +354,9 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
   // inquiries: parsed values and the latest search of each (and the screen's tests)
   const tests = opts.tests ?? [];
   const inquiries = await (opts.inquiries ?? new InquiryExporter()).build(db, now, await new SettingsStore(db, "cloud-sync").loadConfig(), tests);
+  // customers, deals, notes (대화 · 고객 로그 · 거래 진행)
+  const customers = await buildCustomers(db, now);
+  const active = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM crm_deals WHERE status IN ('open', 'hold')");
   return {
     summary: {
       schema_version: 1,
@@ -301,11 +369,13 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
         by_category,
         inquiries_today: await inquiriesToday(db, now),
         tests: tests.length,
+        deals_active: active.rows[0]?.n ?? 0,
       },
     },
     messages: { schema_version: 1, generated_at, days: MESSAGE_DAYS, messages: cloudMessages },
     approvals: { schema_version: 1, generated_at, pending, recent_decided },
     inquiries,
+    customers,
   };
 }
 
@@ -324,7 +394,8 @@ async function pendingApproval(crm: CrmRepository, db: Db, d: DispatchRow, ctx: 
   const customer: Customer | null = recipients[0] ? await crm.getCustomer(recipients[0]) : null;
   const profile = customer ? ((await customerExtras(db, [customer.customer_id])).get(customer.customer_id)?.profile_name ?? null) : null;
   const inquiry = typeof d.inquiry_id === "string" ? await crm.getInquiry(d.inquiry_id) : null;
-  const { head, rows } = approvalRows(d, ctx);
+  const draft = d.kind === "draft";
+  const { head, rows } = draft ? { head: ["담당자가 CRM 화면에서 쓴 메시지 — 차량 · 사진 없음" + (typeof d.drafted_by === "string" ? ` (${d.drafted_by})` : "")], rows: [] } : approvalRows(d, ctx);
   const xs = Array.isArray(d.items) ? (d.items as Array<Record<string, unknown>>) : [];
   const items = rows.map((r, i): CloudApprovalItem => {
     const x = xs[i] && xs[i].lot_key === r.lot_key ? xs[i] : xs.find((it) => it?.lot_key === r.lot_key);
@@ -350,6 +421,7 @@ async function pendingApproval(crm: CrmRepository, db: Db, d: DispatchRow, ctx: 
   });
   return {
     dispatch_id: d.dispatch_id,
+    kind: draft ? "draft" : "offer",
     created_at: isoOrNull(d.created_at),
     subject: typeof d.subject === "string" ? d.subject : null,
     currency: typeof d.currency === "string" ? d.currency : null,
@@ -404,6 +476,7 @@ export function checkRequest(raw: unknown, fileId: string, approvers: readonly s
     }
     return { ok: true, request: out };
   }
+  if (kind === "DEAL_CREATE" || kind === "DEAL_STAGE" || kind === "DEAL_EDIT" || kind === "CUSTOMER_NOTE" || kind === "MESSAGE_DRAFT") return checkDealRequest(r, out);
   if (kind === "DISPATCH_APPROVE" || kind === "DISPATCH_REJECT") {
     const id = str(r.dispatch_id, 200);
     if (!id) return { ok: false, error: "발송 번호가 없습니다" };
@@ -428,6 +501,112 @@ export function checkRequest(raw: unknown, fileId: string, approvers: readonly s
   return { ok: true, request: out };
 }
 
+const isStage = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= DEAL_STAGE_COUNT;
+const isAmount = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= MAX_AMOUNT;
+const textLen = (v: string): number => [...v].length;
+
+/** DEAL_CREATE · DEAL_STAGE · DEAL_EDIT · CUSTOMER_NOTE · MESSAGE_DRAFT (actor, note, at and gs_version are already in `out`). */
+function checkDealRequest(r: Record<string, unknown>, out: CloudRequest): RequestCheck {
+  const kind = out.kind;
+  const optMessage = (): string | null | false => {
+    if (r.message_id === undefined || r.message_id === null || r.message_id === "") return null;
+    return str(r.message_id, 200) ?? false;
+  };
+  if (kind === "CUSTOMER_NOTE" || kind === "MESSAGE_DRAFT" || kind === "DEAL_CREATE") {
+    const cid = str(r.customer_id, 200);
+    if (!cid) return { ok: false, error: "고객 번호가 없습니다" };
+    out.customer_id = cid;
+  }
+  if (kind === "CUSTOMER_NOTE") {
+    if (!out.note) return { ok: false, error: "메모를 입력하세요" };
+    if (textLen(out.note) > MAX_CUSTOMER_NOTE) return { ok: false, error: `메모는 ${MAX_CUSTOMER_NOTE}자까지입니다` };
+    return { ok: true, request: out };
+  }
+  if (kind === "MESSAGE_DRAFT") {
+    const text = typeof r.text === "string" ? r.text.trim() : "";
+    if (!text) return { ok: false, error: "보낼 메시지를 입력하세요" };
+    if (textLen(text) > MAX_DRAFT_CHARS) return { ok: false, error: `메시지는 ${MAX_DRAFT_CHARS}자까지입니다` };
+    out.text = text;
+    return { ok: true, request: out };
+  }
+  if (kind === "DEAL_CREATE") {
+    const title = typeof r.title === "string" ? r.title.trim() : "";
+    if (!title) return { ok: false, error: "차량(거래 이름)을 입력하세요" };
+    if (textLen(title) > 120) return { ok: false, error: "차량(거래 이름)은 120자까지입니다" };
+    out.title = title;
+    if (r.stage !== undefined && r.stage !== null) {
+      if (!isStage(r.stage)) return { ok: false, error: "단계는 1 ~ 14 입니다" };
+      out.stage = r.stage;
+    }
+    if (r.currency !== undefined && r.currency !== null && r.currency !== "") {
+      if (typeof r.currency !== "string" || !/^[A-Z]{3}$/u.test(r.currency)) return { ok: false, error: "통화는 USD 처럼 세 글자입니다" };
+      out.currency = r.currency;
+    }
+    if (r.offer_amount !== undefined && r.offer_amount !== null) {
+      if (!isAmount(r.offer_amount)) return { ok: false, error: "제시가가 올바르지 않습니다" };
+      out.offer_amount = r.offer_amount;
+    }
+    const mid = optMessage();
+    if (mid === false) return { ok: false, error: "메시지 번호가 올바르지 않습니다" };
+    if (mid) out.message_id = mid;
+    return { ok: true, request: out };
+  }
+  if (typeof r.deal_id !== "string" || !DEAL_ID_RE.test(r.deal_id) || r.deal_id.length > 40) return { ok: false, error: "거래 번호가 없습니다" };
+  out.deal_id = r.deal_id;
+  if (kind === "DEAL_STAGE") {
+    if (!isStage(r.stage)) return { ok: false, error: "단계는 1 ~ 14 입니다" };
+    out.stage = r.stage;
+    if (r.amount !== undefined && r.amount !== null) {
+      if (!isAmount(r.amount) || r.amount <= 0) return { ok: false, error: "입금액이 올바르지 않습니다" };
+      out.amount = r.amount;
+    }
+    if (r.paid_on !== undefined && r.paid_on !== null && r.paid_on !== "") {
+      if (typeof r.paid_on !== "string" || !isDay(r.paid_on)) return { ok: false, error: "입금일은 YYYY-MM-DD 로 적으세요" };
+      out.paid_on = r.paid_on;
+    }
+    if (r.proposal !== undefined && r.proposal !== null) {
+      if (!(PROPOSAL_KINDS as readonly unknown[]).includes(r.proposal)) return { ok: false, error: "제시 종류는 재고 · 가격입니다" };
+      out.proposal = r.proposal as ProposalKind;
+    }
+    if (r.doc !== undefined && r.doc !== null) {
+      const d = r.doc && typeof r.doc === "object" && !Array.isArray(r.doc) ? (r.doc as Record<string, unknown>) : null;
+      if (!d || !(DEAL_DOCS as readonly unknown[]).includes(d.kind) || !(DOC_STATES as readonly unknown[]).includes(d.state)) return { ok: false, error: "서류는 수출신고필증 · 말소증, 요청 · 전송입니다" };
+      out.doc = { kind: d.kind as DealDoc, state: d.state as DocState };
+    }
+    const mid = optMessage();
+    if (mid === false) return { ok: false, error: "메시지 번호가 올바르지 않습니다" };
+    if (mid) out.message_id = mid;
+    return { ok: true, request: out };
+  }
+  // DEAL_EDIT
+  const f = r.fields && typeof r.fields === "object" && !Array.isArray(r.fields) ? (r.fields as Record<string, unknown>) : null;
+  if (!f) return { ok: false, error: "바꿀 항목이 없습니다" };
+  const fields: DealChanges = {};
+  for (const [k, v] of Object.entries(f)) {
+    if (!(DEAL_EDIT_FIELDS as readonly string[]).includes(k)) return { ok: false, error: `바꿀 수 없는 항목입니다: ${k.slice(0, 40)}` };
+    if (k === "title") {
+      if (typeof v !== "string" || !v.trim() || textLen(v.trim()) > 120) return { ok: false, error: "차량(거래 이름)은 1 ~ 120자입니다" };
+      fields.title = v.trim();
+    } else if (k === "status") {
+      if (!(DEAL_STATUSES as readonly unknown[]).includes(v)) return { ok: false, error: "거래 상태를 고르세요" };
+      fields.status = v as DealChanges["status"];
+    } else if (k === "currency") {
+      if (v !== null && (typeof v !== "string" || !/^[A-Z]{3}$/u.test(v))) return { ok: false, error: "통화는 USD 처럼 세 글자입니다" };
+      fields.currency = v as string | null;
+    } else if (k === "offer_amount" || k === "pi_amount") {
+      if (v !== null && !isAmount(v)) return { ok: false, error: "금액이 올바르지 않습니다" };
+      fields[k] = v as number | null;
+    } else {
+      const max = k === "pi_no" ? 40 : k === "terms" ? 200 : 120;
+      if (v !== null && (typeof v !== "string" || textLen(v) > max)) return { ok: false, error: `${k === "pi_no" ? "PI 번호" : k === "terms" ? "거래 조건" : "다음 할 일"}은(는) ${max}자까지입니다` };
+      fields[k as "pi_no" | "terms" | "next_action"] = v === null ? null : (v as string);
+    }
+  }
+  if (!Object.keys(fields).length) return { ok: false, error: "바꿀 항목이 없습니다" };
+  out.fields = fields;
+  return { ok: true, request: out };
+}
+
 /** A request the domain refused (answered ok:false); anything else is retried on the next pass. */
 class Refused extends Error {}
 
@@ -441,12 +620,17 @@ export interface PassReport {
   rejected: number;
   /** Requests left for the next pass: an unexpected error, or another pass is handling them. */
   deferred: number;
-  /** State files written this pass (summary, messages, approvals, inquiries). */
+  /** State files written this pass (approvals, messages, inquiries, customers, summary). */
   uploaded: string[];
   pending_approvals: number;
   messages: number;
   /** Real inquiries and tests in inquiries.json. */
   inquiries: number;
+  /** Customers and deals in customers.json. */
+  customers: number;
+  deals: number;
+  /** Deals moved to 탐색 / 제시 by themselves this pass. */
+  auto_moves: number;
 }
 
 export interface CloudBridgeOptions {
@@ -476,6 +660,7 @@ export class CloudBridge {
   /** Who holds a request claim (crm_cloud_requests.claimed_by): one value per bridge object. */
   private readonly passId = `cloud-sync:${process.pid}:${randomBytes(6).toString("hex")}`;
   readonly inquiries: InquiryExporter;
+  readonly deals: DealRepository;
   /** state/tests/<id>.json -> its generation and entry, as read from the bucket. */
   private readonly tests = new Map<string, { generation: string; entry: CloudInquiry | null }>();
 
@@ -489,18 +674,27 @@ export class CloudBridge {
     this.messages = new MessageRepository(db);
     this.approvals = new DispatchApprovals(this.crm, () => this.now().toISOString());
     this.inquiries = opts.inquiries ?? new InquiryExporter({ log: this.log });
+    this.deals = new DealRepository(db);
   }
 
   /** One pass: requests first, then the state files. */
   async runOnce(): Promise<PassReport> {
-    const report: PassReport = { requests: 0, ok: 0, rejected: 0, deferred: 0, uploaded: [], pending_approvals: 0, messages: 0, inquiries: 0 };
+    const report: PassReport = { requests: 0, ok: 0, rejected: 0, deferred: 0, uploaded: [], pending_approvals: 0, messages: 0, inquiries: 0, customers: 0, deals: 0, auto_moves: 0 };
     await this.processRequests(report);
+    // 탐색 · 제시 move on by themselves (PRD Q73); a failure here never stops the pass
+    try {
+      report.auto_moves = (await this.deals.autoAdvance(this.now().toISOString())).length;
+    } catch (err) {
+      this.log(`cloud-sync deals auto error=${(err as Error).name || "Error"}`);
+    }
     const tests = await this.loadTests();
     const state = await buildCloudState(this.db, { now: this.now, inquiries: this.inquiries, tests, ...(this.opts.kitVersion ? { kitVersion: this.opts.kitVersion } : {}) });
     report.pending_approvals = state.summary.counts.pending_approvals;
     report.messages = state.messages.messages.length;
     report.inquiries = state.inquiries.inquiries.length;
-    for (const key of ["approvals", "messages", "inquiries", "summary"] as const) {
+    report.customers = state.customers.customers.length;
+    report.deals = state.customers.deals.length;
+    for (const key of ["approvals", "messages", "inquiries", "customers", "summary"] as const) {
       if (await this.upload(STATE_FILES[key], state[key], key === "summary")) report.uploaded.push(key);
     }
     return report;
@@ -616,6 +810,17 @@ export class CloudBridge {
   private async apply(req: CloudRequest): Promise<string | void> {
     const by = `${APPS_SCRIPT_ACTOR}${req.actor}`;
     if (req.kind === "INQUIRY_TEST") return this.inquiryTest(req);
+    if (req.kind === "DEAL_CREATE" || req.kind === "DEAL_STAGE" || req.kind === "DEAL_EDIT" || req.kind === "CUSTOMER_NOTE") {
+      if (by.length > 80) throw new Refused("담당자 계정 이름이 너무 깁니다 (80자까지)");
+      try {
+        await this.applyDeal(req, by);
+      } catch (err) {
+        if (err instanceof DealError) throw new Refused(err.message);
+        throw err;
+      }
+      return;
+    }
+    if (req.kind === "MESSAGE_DRAFT") return this.draft(req, by);
     if (req.kind === "DISPATCH_APPROVE" || req.kind === "DISPATCH_REJECT") {
       const id = req.dispatch_id!;
       const want = req.kind === "DISPATCH_APPROVE" ? "approved" : "rejected";
@@ -667,6 +872,76 @@ export class CloudBridge {
       ? { customer_id: m.customer_id!, channel: m.channel, purpose: "all", status: "revoked", method: "staff_relabel", evidence: m.message_id, recorded_by: by.slice(0, 80), at: m.sent_at }
       : null;
     await this.messages.relabel(m.message_id, { labels, state: draft.state, by, note: draft.note || null, consent });
+  }
+
+  /** DEAL_CREATE · DEAL_STAGE · DEAL_EDIT · CUSTOMER_NOTE; an evidence message must be the deal's customer's, and is marked done. */
+  private async applyDeal(req: CloudRequest, by: string): Promise<void> {
+    const at = this.now().toISOString();
+    const evidence = async (customerId: string): Promise<string | null> => {
+      if (!req.message_id) return null;
+      const m = await this.messages.getMessage(req.message_id);
+      if (!m) throw new Refused("근거 메시지가 없습니다");
+      if (m.customer_id !== customerId) throw new Refused("근거 메시지가 이 거래의 고객 메시지가 아닙니다");
+      return m.message_id;
+    };
+    const done = async (id: string | null) => {
+      if (id) await this.messages.setState(id, { state: "done", by, assignee: by, note: null });
+    };
+    if (req.kind === "CUSTOMER_NOTE") {
+      await this.deals.addNote({ customer_id: req.customer_id!, text: req.note!, by, at, request_id: req.id });
+      return;
+    }
+    if (req.kind === "DEAL_CREATE") {
+      const mid = await evidence(req.customer_id!);
+      await this.deals.create({ customer_id: req.customer_id!, title: req.title!, stage: req.stage ?? 1, currency: req.currency ?? null, offer_amount: req.offer_amount ?? null, message_id: mid, note: req.note ?? null, by, at, request_id: req.id });
+      await done(mid);
+      return;
+    }
+    const deal = await this.deals.getDeal(req.deal_id!);
+    if (!deal) throw new Refused("거래가 없습니다");
+    if (req.kind === "DEAL_STAGE") {
+      const mid = await evidence(deal.customer_id);
+      await this.deals.moveStage({ deal_id: deal.deal_id, stage: req.stage!, amount: req.amount ?? null, paid_on: req.paid_on ?? null, proposal: req.proposal ?? null, doc: req.doc ?? null, message_id: mid, note: req.note ?? null, by, at, request_id: req.id });
+      await done(mid);
+      return;
+    }
+    const r = await this.deals.edit({ deal_id: deal.deal_id, changes: req.fields!, note: req.note ?? null, by, at, request_id: req.id });
+    if (!r.changed.length) throw new Refused("바뀐 항목이 없습니다");
+  }
+
+  /**
+   * MESSAGE_DRAFT: a dispatch waiting for approval, kind draft (the typed text as its body, no lots), id draft-<request
+   * id> so a retried request records nothing new. Refused outside the 24-hour window (free text can only answer a
+   * customer's message - after that only approved templates, PRD Q71) and after an opt-out newer than the customer's
+   * last message. Nothing is sent: approval enqueues it like any dispatch, and WA_SEND_ENABLED stays false.
+   */
+  private async draft(req: CloudRequest, by: string): Promise<void> {
+    if (by.length > 80) throw new Refused("담당자 계정 이름이 너무 깁니다 (80자까지)");
+    const customer = await this.crm.getCustomer(req.customer_id!);
+    if (!customer) throw new Refused("고객이 없습니다");
+    const now = this.now();
+    const contact = await this.messages.waContact(customer.customer_id);
+    const last = contact ? Date.parse(contact.last_inbound_at) : NaN;
+    if (Number.isNaN(last) || last + WINDOW_HOURS * 3_600_000 <= now.getTime()) {
+      throw new Refused("24시간 창이 닫혀 있습니다 — 고객이 마지막으로 보낸 때부터 24시간이 지나 자유 메시지는 보낼 수 없습니다 (승인된 템플릿만)");
+    }
+    const w = (await this.crm.consentWithdrawals()).get(customer.customer_id);
+    if (w && w.scope === "all" && Date.parse(w.at) >= last) throw new Refused("수신을 거부한 고객입니다 — 메시지를 보낼 수 없습니다");
+    await this.crm.recordDispatch({
+      dispatch_id: `draft-${req.id}`,
+      inquiry_id: null,
+      channel: customer.channel,
+      created_at: now.toISOString(),
+      kind: "draft",
+      subject: "직접 작성",
+      body: req.text!,
+      recipient_ids: [customer.customer_id],
+      lot_keys: [],
+      items: [],
+      currency: null,
+      drafted_by: by,
+      ...(req.note ? { note: req.note } : {}),
+    });
   }
 
   /**
@@ -771,7 +1046,7 @@ function contentHash(value: unknown): string {
 
 /** One log line of a pass: counts only. */
 export function passLine(r: PassReport): string {
-  return `cloud-sync requests=${r.requests} ok=${r.ok} rejected=${r.rejected} deferred=${r.deferred} uploaded=${r.uploaded.join(",") || "-"} pending_approvals=${r.pending_approvals} messages=${r.messages} inquiries=${r.inquiries}`;
+  return `cloud-sync requests=${r.requests} ok=${r.ok} rejected=${r.rejected} deferred=${r.deferred} uploaded=${r.uploaded.join(",") || "-"} pending_approvals=${r.pending_approvals} messages=${r.messages} inquiries=${r.inquiries} customers=${r.customers} deals=${r.deals} auto_moves=${r.auto_moves}`;
 }
 
 /** Passes every `intervalSeconds` until `signal` aborts; a failing pass is logged (error class) and the loop goes on. */
