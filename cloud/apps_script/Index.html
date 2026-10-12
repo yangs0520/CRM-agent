@@ -297,7 +297,7 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
   }
   function hitRow(x) {
     x = x && typeof x === 'object' ? x : {};
-    var place = [x.vis ? 'VIS ' + str(x.vis) : '', str(x.house), str(x.auction_date)].filter(Boolean).join(' · ');
+    var place = [x.vis ? 'VIS ' + str(x.vis) : '', str(x.house), str(x.auction_date), str(x.state)].filter(Boolean).join(' · ');
     var checks = [x.judgment ? '판정 ' + str(x.judgment) : ''].concat(Array.isArray(x.checks) ? x.checks.map(str) : []).filter(Boolean);
     return h('tr', { class: x.picked ? 'pick' : null }, [
       h('td', { class: 'r', text: x.rank == null ? '—' : String(x.rank) }),
@@ -376,6 +376,21 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     if (b.kind === 'aaa-norm') return 'AAA 검색: 시험 대역 — gs://' + str(b.bucket) + '/norm/' + (b.latest ? ' · 최근 ' + str(b.latest) : '') + (b.error ? ' · 오류: ' + str(b.error) : '');
     return 'AAA 검색: 연결 전 — 문의 해석과 보낼 X2 요청만 보여 줍니다';
   }
+  // 경매 개시 · 종료 as AAA last announced them (vector.control auction.round, PRD §3 D19); MQ backend only
+  var ROUND_STATE = { scheduled: '개시 전', open: '진행 중', closed: '종료' };
+  var HOUSE = { kcar: 'K Car', glovis: '오토벨', kolon: 'KOLON' };
+  function roundsLine() {
+    var b = S.inquiries && S.inquiries.backend;
+    if (!b || b.kind !== 'mq') return '';
+    var rs = b.mq && Array.isArray(b.mq.rounds) ? b.mq.rounds : [];
+    if (!rs.length) return '경매 회차: AAA 알림 없음 — 경매일 · 시각으로 판단';
+    return '경매 회차: ' + rs.map(function (r) {
+      r = r && typeof r === 'object' ? r : {};
+      var hm = function (iso) { return kst(iso, false).slice(6); };
+      return (HOUSE[r.source] || str(r.source)) + ' ' + (str(r.round_label) || str(r.round_code)) + ' ' + str(r.auction_date).slice(5) + ' ' + (ROUND_STATE[r.state] || str(r.state))
+        + (r.state === 'scheduled' && r.starts_at ? ' (' + hm(r.starts_at) + ' 개시)' : '') + (r.state === 'open' && r.ends_at ? ' (~' + hm(r.ends_at) + ' 종료)' : '');
+    }).join(' · ');
+  }
   function buildTestForm() {
     var box = $('inq-form');
     if (box.firstChild) return;
@@ -395,8 +410,9 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
       h('h3', { text: '문의 시험' }),
       h('div', { class: 'muted', text: '문의를 넣고 [검색]을 누르면 VM 이 해석하고 AAA 데이터로 검색합니다. 고객에게 아무것도 보내지 않고 CRM 고객 기록에도 남지 않습니다.' }),
       h('div', { class: 'muted', id: 'testBackend', text: backendLine() }),
+      h('div', { class: 'muted', id: 'testRounds', text: roundsLine() }),
       ta,
-      h('div', { class: 'row' }, [h('label', { class: 'muted', for: 'testDate', text: 'AAA 날짜(비우면 가장 최근)' }), date]),
+      h('div', { class: 'row' }, [h('label', { class: 'muted', for: 'testDate', text: 'AAA 날짜(비우면 지금 기준 출품 창 · 고르면 그날 그대로)' }), date]),
       h('div', { class: 'row' }, [go, count]),
       h('div', { id: 'testOut' })
     ]));
@@ -405,6 +421,7 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     var out = $('testOut'); if (!out) return;
     clear(out);
     var b = $('testBackend'); if (b) b.textContent = backendLine();
+    var rl = $('testRounds'); if (rl) rl.textContent = roundsLine();
     $('testGo').disabled = busy('t:new');
     var st = reqBox('t:new'); if (st) out.appendChild(st);
     if (UI.testId && !UI.test) out.appendChild(h('div', { class: 'muted', text: '결과 불러오는 중…' }));

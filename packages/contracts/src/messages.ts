@@ -165,6 +165,35 @@ export const AccidentFilter = z
 export type AccidentFilter = z.infer<typeof AccidentFilter>;
 
 /**
+ * 출품 상태 (AAA_SEARCH_CONTRACT 1.2 §8.1): where a lot stands in its auction, read by AUTO AUCTION ANALYSIS from the
+ * collector DB at request time. `upcoming` = listed and its round not started; `in_auction` = its round started and
+ * no result yet; `withdrawn` = 출품취소; `unknown` = the auction day passed without a result (or the result is UNKNOWN).
+ */
+export const ListingState = z.enum(["upcoming", "in_auction", "passed", "sold", "sold_negotiated", "cancelled", "withdrawn", "unknown"]);
+export type ListingState = z.infer<typeof ListingState>;
+/**
+ * 회차 상태 (§8.2): `scheduled` before the round opens (경매 개시), `open` from then until it closes, `closed` after
+ * 경매 종료 - the end of the auction day's selling, 후상담 included (Q68: "경매 종료 시각, 통상 ~18:00 이전").
+ */
+export const RoundState = z.enum(["scheduled", "open", "closed"]);
+export type RoundState = z.infer<typeof RoundState>;
+
+/**
+ * 출품 창 (AAA_SEARCH_CONTRACT 1.2 §8.3, PRD §3 D19 — Q67 · Q68): which lots may come back, applied by AUTO AUCTION
+ * ANALYSIS before ranking. `upcoming` only while the lot's round is `scheduled` and its auction day is at most
+ * `horizon_days` ahead (KST); `passed` only until its round closes (`passed_until: round_close`); `dedupe_vis` keeps one
+ * lot per VIS (upcoming, nearest day > in_auction > passed, newest). Sold, negotiated, cancelled, withdrawn and unknown
+ * lots never come back. Absent = AUTO AUCTION ANALYSIS's behaviour before 1.2.
+ */
+export const ListingFilter = z.object({
+  states: z.array(z.enum(["upcoming", "in_auction", "passed"])).min(1),
+  horizon_days: z.number().int().min(0).max(30).default(7),
+  passed_until: z.literal("round_close").default("round_close"),
+  dedupe_vis: z.boolean().default(true),
+});
+export type ListingFilter = z.infer<typeof ListingFilter>;
+
+/**
  * Credit a partial block score gives a requested field the lot does not know (encoding-design §4.2, proposal:
  * u = 0.5 instead of dropping the field); a known value scores 1 inside the requested set (any of) and 0 outside.
  */
@@ -283,6 +312,7 @@ export const SearchRequest = z
       options_required: z.array(OptionFilter).optional(),
       color4: ColorFilter.nullable().optional(),
       accident: AccidentFilter.nullable().optional(),
+      listing: ListingFilter.nullable().optional(),
     }),
     params: z.object({
       k: z.number().int().positive().default(10),
@@ -318,6 +348,12 @@ export const LotPrice = z.object({
   transaction_kind: z.enum(["매입", "판매"]).nullable(),
   start_price_manwon: z.number().nullable(),
   estimate_manwon: z.number().nullable(),
+  /** 1.2 (§8): the lot's state and when the collector last saw it; absent from AAA before 1.2. */
+  listing_state: ListingState.nullable().optional(),
+  state_at: z.iso.datetime({ offset: true }).nullable().optional(),
+  /** 1.2 (§8): its round's state and 경매 종료 (announced or recognized), the end of a passed lot's offer (Q68). */
+  round_state: RoundState.nullable().optional(),
+  round_ends_at: z.iso.datetime({ offset: true }).nullable().optional(),
 });
 export type LotPrice = z.infer<typeof LotPrice>;
 
@@ -340,6 +376,9 @@ export const Listing = z.object({
   auction_house: z.string().nullable(),
   lot_no: z.string().nullable(),
   auction_date: z.iso.date().nullable(),
+  /** 1.2 (§8.2, X5 only): the round's 경매 개시 and 경매 종료 as announced (or recognized); null = not known. */
+  starts_at: z.iso.datetime({ offset: true }).nullable().optional(),
+  ends_at: z.iso.datetime({ offset: true }).nullable().optional(),
 });
 
 export const NodePath = z.object({ w: z.string(), d: z.string(), i: z.string(), c: z.string(), o: z.string() });
@@ -699,3 +738,22 @@ export const ReleaseActivatedEvent = z.looseObject({
   previous_release_id: z.string().nullable().optional(),
 });
 export type ReleaseActivatedEvent = z.infer<typeof ReleaseActivatedEvent>;
+
+/**
+ * 회차 상태 알림 (AAA_SEARCH_CONTRACT 1.2 §8.4): `auction.round.<state>.<source>` on vector.control when AUTO AUCTION
+ * ANALYSIS recognizes a round's 경매 개시 (`open`) or 경매 종료 (`closed`), and again every 10 minutes for the rounds of
+ * the day. `basis` says how: `observed` = the site showed it (a lot in progress or a result, KOLON auc/status),
+ * `announced` = the announced time passed, `default` = the site's usual time passed (none announced). No lot data.
+ */
+export const AuctionRoundEvent = z.looseObject({
+  source: z.enum(["kcar", "glovis", "kolon"]),
+  round_code: z.string().min(1).max(64),
+  round_label: z.string().max(80).nullable().optional(),
+  auction_date: z.iso.date(),
+  state: RoundState,
+  starts_at: z.iso.datetime({ offset: true }).nullable(),
+  ends_at: z.iso.datetime({ offset: true }).nullable(),
+  at: z.iso.datetime({ offset: true }),
+  basis: z.enum(["observed", "announced", "default"]),
+});
+export type AuctionRoundEvent = z.infer<typeof AuctionRoundEvent>;

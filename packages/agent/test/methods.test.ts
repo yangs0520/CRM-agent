@@ -57,7 +57,7 @@ import {
 } from "../src/v6/index.js";
 import { MODEL_ALIASES } from "../src/parser/aliases.js";
 import { RuleBasedInquiryParser } from "../src/parser/index.js";
-import { hitScoreText } from "../src/trial/hits.js";
+import { hitScoreText, thresholdText } from "../src/trial/hits.js";
 import { FIXTURE_RELEASE, fixtureDetails, fixtureFacts, fixtureLot, fixtureWorld, loadSampleVehicles, syntheticVehicle, worldOf } from "./helpers/v6-fixtures.js";
 
 const NOW = "2026-10-10T09:00:00Z";
@@ -955,7 +955,7 @@ describe("METHOD 3 - targeting through X2/X3", () => {
       const gate = { score_thresholds: { default: { abs: null, rel: 0.55 }, by_fingerprint: { [FIXTURE_RELEASE.embedder_fingerprint]: { abs: 0.3, rel: 0.55 } } } };
       const q = inquiry({ text: "Hyundai Tucson 2020", models: ["tucson"] });
       const r = await target(q, ctx, { search: scripted(w, scores), embedder: w.embedder }, NOW, gate);
-      expect(r.threshold).toEqual({ gated: true, fingerprint: FIXTURE_RELEASE.embedder_fingerprint, scope: "fingerprint", abs: 0.3, rel: 0.55, top: 0.8, cut: expect.closeTo(0.44, 9) });
+      expect(r.threshold).toEqual({ gated: true, ungated: null, fingerprint: FIXTURE_RELEASE.embedder_fingerprint, scope: "fingerprint", abs: 0.3, rel: 0.55, top: 0.8, cut: expect.closeTo(0.44, 9) });
       expect(r.lots.map((l) => l.lot_key)).toEqual(["VT001", "VT002", "VT003"]);
       expect(r.excluded).toContainEqual({ lot_key: "VT004", reason: "BELOW_THRESHOLD" });
       expect(r.excluded).toContainEqual({ lot_key: "VS001", reason: "MODEL_SCOPE" });
@@ -971,6 +971,38 @@ describe("METHOD 3 - targeting through X2/X3", () => {
       expect(none.dispatches).toEqual([]);
       expect(none.queued_for_sales).toEqual([{ customer_id: "C002", reason: "BELOW_THRESHOLD" }]);
       expect(none.excluded.filter((x) => x.reason === "BELOW_THRESHOLD").map((x) => x.lot_key).sort()).toEqual(["VT001", "VT002", "VT003", "VT004"]);
+    });
+
+    it("puts no T floor on a query T that AUTO AUCTION ANALYSIS compared with lot T of another embedder (Q70)", async () => {
+      const { ctx } = await ctxFor();
+      const w = world();
+      // the stand-in T on the MQ path (no embedder sidecar, Q63): AAA's cosines between it and its own lot T are noise
+      const scores = { VT001: 0.05, VT002: -0.02, VT003: 0.01, VT004: -0.08, VS001: 0.07 };
+      const gate = { score_thresholds: { default: { abs: 0.4, rel: 0.55 }, by_fingerprint: {} } };
+      const foreign: SearchClient = {
+        async search(req) {
+          const res = await scripted(w, scores).search(req);
+          return { ...res, observed: { ...res.observed, embedder_fingerprint_match: false } };
+        },
+      };
+      const q = inquiry({ text: "Hyundai Tucson 2020", models: ["tucson"] });
+      const r = await target(q, ctx, { search: foreign, embedder: w.embedder }, NOW, gate);
+      expect(r.threshold).toMatchObject({ gated: false, ungated: "embedder", cut: null, top: 0.05 });
+      expect(r.excluded.filter((x) => x.reason === "BELOW_THRESHOLD")).toEqual([]);
+      // the scope still decides: the Tucsons are offered, the Sorento is not
+      expect(r.lots.map((l) => l.lot_key).sort()).toEqual(["VT001", "VT002", "VT003", "VT004"]);
+      expect(r.excluded).toContainEqual({ lot_key: "VS001", reason: "MODEL_SCOPE" });
+      expect(thresholdText(r.threshold, (n) => n.toFixed(3))).toMatch(/^기준 미적용 — 질의 T 가 AAA 출품 T 와 다른 임베더\(지문 다름\)/);
+      expect(thresholdText({ ...r.threshold, fingerprint: TRIAL_STANDIN_FINGERPRINT }, (n) => n.toFixed(3))).toContain("시험용 해시 · 임베더 사이드카 없음, Q63");
+      // the same scores from the same embedder: the floor holds and sales is told why
+      const same = await target(q, ctx, { search: scripted(w, scores), embedder: w.embedder }, NOW, gate);
+      expect(same.threshold).toMatchObject({ gated: true, ungated: null });
+      expect(same.lots).toEqual([]);
+      expect(same.queued_for_sales).toEqual([{ customer_id: "C002", reason: "BELOW_THRESHOLD" }]);
+      // class and anything requests carry no T to gate on, whatever the embedder
+      const cls = await target(inquiry({ text: "SUV 아무거나", body_types: ["suv"] }), ctx, { search: foreign, embedder: w.embedder }, NOW, gate);
+      expect(cls.threshold).toMatchObject({ gated: false, ungated: "mode" });
+      expect(thresholdText(cls.threshold, (n) => n.toFixed(3))).toBe("기준 없음 — 차종만 지정·아무거나 요청은 T 유사도 기준을 쓰지 않음");
     });
 
     it("reads the T similarity, so a colour or option wish never moves the calibrated floor", async () => {

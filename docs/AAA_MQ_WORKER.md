@@ -128,9 +128,10 @@ worker 는 시작할 때와 다시 연결할 때마다, **활성 release `<R>`**
 | `manifest.published.<R>` | `ReleaseManifest`(서명 포함, §8.6) | release 를 만들 때 |
 | `space.ready.<R>` | `SpaceReadyEvent {release_id, space_id, at, lots?}` | 그 release 의 lot 벡터 · 노드가 탐색 가능해졌을 때 |
 | `release.activated.<R>` | `ReleaseActivatedEvent {release_id, at, routing_key: "search.text.<R>", previous_release_id?}` | 활성으로 바꿀 때(`g9 encode activate`), **worker 시작 때, 그리고 10분마다** |
+| `auction.round.<state>.<source>` (1.2) | `AuctionRoundEvent {source, round_code, round_label?, auction_date, state: scheduled \| open \| closed, starts_at, ends_at, at, basis: observed \| announced \| default}` — 출품 · 가격 · 식별자 없음 | 회차의 경매 개시(`open`) · 경매 종료(`closed`)를 인식할 때, 그리고 그날 회차들을 **10분마다**(`AAA_SEARCH_CONTRACT.md` §8.2 · §8.4) |
 
 - 교환기 `vector.control`(topic, durable). 속성 `content_type: application/json`, 헤더 `schema_version: "2"`. 지속 메시지일 필요 없음.
-- CRM 은 연결할 때마다 배타 큐 `crm.control.<무작위>` 를 만들어 `manifest.published.#` · `space.ready.#` · `release.activated.#` 를 받습니다. 지난 메시지는 받지 못하므로 `release.activated` 를 **10분마다 다시** 보내 주세요 — 그 전까지 CRM 은 기본값(`CRM_RELEASE_ID`, 없으면 `vr-6.0.0-e1`)으로 보냅니다.
+- CRM 은 연결할 때마다 배타 큐 `crm.control.<무작위>` 를 만들어 `manifest.published.#` · `space.ready.#` · `release.activated.#` · `auction.round.#`(키트 0.6.0) 를 받습니다. 지난 메시지는 받지 못하므로 `release.activated` 를 **10분마다 다시** 보내 주세요 — 그 전까지 CRM 은 기본값(`CRM_RELEASE_ID`, 없으면 `vr-6.0.0-e1`)으로 보냅니다.
 - 매니페스트 서명 확인은 CRM 에 아직 없습니다(PRD Q59). CRM 은 매니페스트의 버전 · 지문을 관측 경고(`observeRelease`)에만 씁니다.
 
 ## 7. 파이썬 클라이언트 — pika

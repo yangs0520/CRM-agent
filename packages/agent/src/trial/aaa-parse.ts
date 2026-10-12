@@ -13,6 +13,7 @@
 import { LotPrice, type AccidentJudgment, type ColorGroup, type VehicleDetails } from "@crm/contracts";
 import { isMissingChainNode } from "@crm/encoding";
 import { z } from "zod";
+import { normalizeResult, type NormalizedResult } from "../listing.js";
 import { judgmentFromCoarse, judgmentFromPos, judgmentNone, type JudgmentSource } from "../v6/judgments.js";
 import { parseLotKey, SITES } from "../v6/lots.js";
 import type { ListingT, NodePathT } from "../v6/ports.js";
@@ -60,7 +61,7 @@ export interface TrialIssue {
   detail?: string;
 }
 
-export type NormalizedResult = "낙찰" | "유찰" | "취소" | "미확인";
+export { normalizeResult, type NormalizedResult };
 
 export interface TrialEstimate {
   pred_manwon: number | null;
@@ -293,17 +294,6 @@ const LotNormRow = z.object({
 const NodeRow = z.object({ layer: z.enum(["W", "D", "I", "C", "O"]), id: z.string(), vec: z.array(z.number()), codebook_version: nstr });
 
 // ------------------------------------------------------------------ mapping
-
-/** 낙찰/유찰/취소/미확인 from the collector's result label (never from price_status). */
-export function normalizeResult(raw: string | null | undefined): { result: NormalizedResult | null; note: string | null } {
-  const r = (raw ?? "").trim();
-  if (!r) return { result: null, note: null };
-  if (r === "낙찰" || r === "SOLD") return { result: "낙찰", note: null };
-  if (r === "상담체결" || r === "후상담 낙찰" || r === "SOLD_NEGOTIATED") return { result: "낙찰", note: "후상담" };
-  if (r === "유찰" || r === "UNSOLD") return { result: "유찰", note: null };
-  if (r === "취소" || r === "출품취소" || r === "CANCELLED" || r === "WITHDRAWN") return { result: "취소", note: r === "출품취소" || r === "WITHDRAWN" ? "출품취소" : null };
-  return { result: "미확인", note: r === "미확인" ? null : r };
-}
 
 const PROVISIONAL_ROUND = /^D\d{8}$/;
 const stripPart = (label: string): string => label.replace(/^부위 \d+[A-Za-z]?\. /, "").replace(/\(\d랭크\)$/, "");

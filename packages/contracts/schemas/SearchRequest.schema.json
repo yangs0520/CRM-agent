@@ -874,6 +874,48 @@
               "type": "null"
             }
           ]
+        },
+        "listing": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "states": {
+                  "minItems": 1,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "upcoming",
+                      "in_auction",
+                      "passed"
+                    ]
+                  }
+                },
+                "horizon_days": {
+                  "default": 7,
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 30
+                },
+                "passed_until": {
+                  "default": "round_close",
+                  "type": "string",
+                  "const": "round_close"
+                },
+                "dedupe_vis": {
+                  "default": true,
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "states"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },

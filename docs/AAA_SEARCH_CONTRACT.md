@@ -2,7 +2,8 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 | AAA_SEARCH_CONTRACT 1.1 (2026-10-11, AAA 합의 전) — CRM-agent 가 AUTO AUCTION ANALYSIS(이하 AAA)에 요청하는 탐색 계약. PRD v1.8 §8.10 계약 제안을 대신함 |
+| 문서 | AAA_SEARCH_CONTRACT 1.2 (2026-10-12, AAA 합의 전) — CRM-agent 가 AUTO AUCTION ANALYSIS(이하 AAA)에 요청하는 탐색 계약. PRD v1.8 §8.10 계약 제안을 대신함 |
+| 1.2 변경 | 사용자 결정 Q67 · Q68 · Q69 와 검토 요청 "AAA 경매 개시 \| 경매 종료 상태 인식 > 상태 인식 정보 > CRM 전송"(PRD v1.15 §3 D19). **출품 상태** `price.listing_state` · `state_at`, **회차 상태** `price.round_state` · `round_ends_at`, X5 `listing.starts_at` · `ends_at`, X2 **출품 창** `filters.listing`, vector.control **회차 알림** `auction.round.<state>.<source>`, 예측 낙찰가 `price.estimate_manwon` 채움(§8). 모두 선택 칸 — 없으면 1.1 그대로 |
 | 1.1 변경 | 사용자 결정 Q31 · Q32 · Q34(PRD v1.10 §3 D15). **골격 사고** = 2랭크 교환 또는 A · B · C 랭크의 판금·용접 · 교환(자동차관리법 기준) — `accident.frame_es` → `frame`(새 뜻), `frame_paint` · X2 `frame_counts_paint` 삭제(§4.3 · §4.4). **외판 n판 도장** = 외판 13곳의 도장 · 판금·용접 위치 수 — `accident.outer_min` · `outer_max` 신설, `paint_max` 가 이 값을 읽음, 도장 이력 없음 = 외판 0판 도장(§4.1 · §4.3 · §4.4). 위치마다 분류 집합 `judged[].classes`. **차량 식별키 VIS** = VIN 10~17자리 — X3 결과 `vis`(§3.1), `lot_key` 는 내부 출품 참조. 목록 표시 표(§4.5), §5 항목 6 · 7 · 8 · 10, §6, §7 갱신. 0.1 에서 이름만 바뀐 칸은 아직 운영 X3 에 없으므로 봉투 `schema_version` 은 `"2"` 그대로 |
 | 대상 | AAA 수집기 · 인코더 담당 |
 | 근거 | 사용자 정의(차종·세대 > 하위군 > 클러스터, CRM 역할, 요청 3 · 4.1 · 4.2 — 원문은 PRD §3 D14), 사용자 결정 Q31 · Q32 · Q34(원문은 PRD §3 D15), CRM-agent PRD v1.10 §3 D14 · D15 · FR-4.10 · FR-5.6 · FR-6.13 ~ FR-6.17 |
@@ -218,7 +219,7 @@ CRM 의 같은 표: `CRM:agent/src/v6/lots.ts` `CLASS_RULES`. 한 lot 이 두 �
 | `checks` | 요청 키별 `pass` \| `unknown` (`scope` · `generation` · `seats` · `options_required` · `color4` · `exclude_codes.color4` · `accident`). 실패는 돌려주지 않음 | 아니요 |
 | `lot_key` | 출품 식별 `<source>\|<round>\|<venue>\|<lane>\|<entry>` — **4.2 목록 밖, 내부 전용**. 1.1: 내부 출품 참조(가격 · X5 경매일 · VIN 없는 lot 의 조인) — 차량 식별키는 `vis` | 아니요 |
 | `vis` | **차량 식별키 VIS** (1.1, Q34) = VIN 10~17자리 8글자 — 대문자, I · O · Q 없음(`^[A-HJ-NPR-Z0-9]{8}$`). VIN 이 없으면 null. 차량번호를 넣지 마세요: 형식이 틀린 값(소문자 · 차량번호 · 전체 VIN)이 하나라도 있으면 CRM 은 응답 전체를 거부합니다 | 자사 재고(낙찰 · 매입)만 "재고번호"로. 경매 전 · 유찰 출품은 아니요 |
-| `price` | `LotPrice`(낙찰가 · 희망가 · 예측가 …, `CRM:contracts/src/messages.ts:309-320`) — **4.2 목록 밖, 내부 전용** (CRM 제시 가격 규칙이 필요) | 아니요 (제시 가격만) |
+| `price` | `LotPrice`(낙찰가 · 희망가 · 예측가 …, `CRM:contracts/src/messages.ts`) — **4.2 목록 밖, 내부 전용** (CRM 제시 가격 규칙이 필요). 1.2: `listing_state` · `state_at` · `round_state` · `round_ends_at`(§8), `estimate_manwon` 은 출품 리스트의 예측 시세 | 아니요 (제시 가격만) |
 | 탐색 메타 | `rank` · `score` · `block_cos`(R5 기준은 `block_cos.T`) · `blocks_used` · `path` · `ladder` · `t_centroid_cos` · `matched_chunks` — 차 정보가 아니라 일치 정보 | 아니요 |
 
 **돌려주지 않는 것**(4.2 밖): 경매장 · 출품번호 · 경매일 칸(승인자는 `lot_key` 와 X5 로 봄), 시작가 · 낙찰가를 결과 본문에(가격은 `price` 에만), 사고 등급 숫자 · `legal` · 사이트 원 기호 · 평가점, `flags` · `anomalies`, 전체 VIN · 차량번호(VIS 는 `vis` 칸으로만), 성능점검 항목, 이력, S 슬롯, 부위 심각도, 이전 출품 요약, 가격 분포, 고객군, 마킹.
@@ -247,6 +248,11 @@ disc_config: { cats: {...}, ccStep: 0.1 }       // 응답마다 한 번 (= state
 ### 3.3 응답 수준 `diagnostics.process` (요청 `return.process_trace` 일 때)
 
 `{ mode, chain: "V"|"G"|"mixed", stage1: [{layer, node, label, cos, n}], stage2: [{c_node, codes, s_c, n}], ladder, candidates }` — 4.1 의 각 단계를 승인자 · 시험 화면에 보이기 위한 것입니다.
+
+CRM 이 읽는 다른 응답 칸 두 개(PRD v1.16 §3 R9, CRM 키트 0.6.1):
+
+- `observed.embedder_fingerprint_match` — 질의 T 를 만든 임베더(X2 `embedder.fingerprint`)가 출품 T 의 임베더와 같은지. **CRM 은 이 값이 true 일 때만 T 유사도 기준(R5)을 겁니다**(Q70). 다른 임베더의 T(지금 CRM 의 시험용 해시 T, Q63)와의 코사인은 ≈ 0 이라 기준을 걸면 범위 안 출품이 모두 빠집니다. 늘 정직하게 채워 주세요.
+- `diagnostics.excluded: { hard, filter }` — A0 에서 뺀 수(하드 제외 · 범위 · 세대 · 연식 · 가격 · 주행 · 코드 · 인승 · 옵션 · 색상 · 사고). CRM 화면 4.1 줄이 "1차로 읽은 출품 (candidates + hard + filter)대 → 하드 제외 · 범위·필터 제외 → 후보" 로 보입니다. 결과가 없을 때 `ladder` 는 `"all"` 기본값이므로 CRM 은 후보 0대면 사다리를 "—" 로 둡니다.
 
 ### 3.4 X3 결과 예시 (만든 값)
 
@@ -441,5 +447,82 @@ CRM 이 보이는 반환 값(승인자만):
 5. **판정**: §4.4 × §4.5 의 모든 칸을 만든 `pos` 기록으로 — 깨끗한 KOLON 상세 = 무사고 · 외판 0판 도장 PASS, K Car 상세 표시 없음 = 무사고 · 외판 도장 UNKNOWN · 골격 사고 없음 PASS(K Car 은 교환 · 판금을 적음), 쿼터패널 도장 · 판금 = 골격 사고 아님 · 외판 1판, 쿼터패널 교환 = 골격 사고 · 외판 0판, 앞도어 교환 + 도장 = 외판 1판(`classes`), 사이드멤버 판금 = 골격 사고, P05 판금 = 외판 0판, 글로비스 의견 문장만 = 부분.
 6. **그룹 정보**: 같은 `lot_key` 의 `group.node.key` 가 `crm.vehicle_node.node_key` 와 같고, 클러스터는 ACTIVE · MATCH 만.
 7. **VIS**: VIN 이 있는 lot 의 `vis` = 그 VIN 의 10~17자리, VIN 이 없는 lot 은 null, 차량번호 · 소문자 · 전체 VIN 이 든 결과 0건(2026-10-01 KOLON 회차처럼 VIN 0대인 날은 모두 null).
+8. **출품 상태 · 회차 (1.2)**: §8.7.
+
+
+## 8. 출품 상태 · 회차 개시 · 종료 (1.2)
+
+사용자 결정(2026-10-12, 원문은 PRD §3 D19) — **Q67** "권장 사항 수용: 유찰분 한정 희망가 > 후보군 입력": 출품은 회차가 시작(경매 개시)되기 전까지만 경매 전(예측 낙찰가)으로 제시하고, 시작 뒤에는 유찰된 차만 희망가로 다시 후보에 넣는다. **Q68** "경매일.경매 종료 시각(통상 ~18:00 이전)": 유찰 차는 그 경매일의 경매 종료까지만 제시한다. **Q69** "3사 동일 원칙 적용, 고객 제안 불가 사유 없음 · CRM 담당자 승인 책임 하에 외부 반출 허용": KOLON 도 같은 규칙(약관 제14조 검토는 나중에). 검토 요청 "AAA 경매 개시 | 경매 종료 상태 인식 > 상태 인식 정보 > CRM 전송"의 답이 이 절입니다.
+
+### 8.1 출품 상태 `price.listing_state` (X3 결과 · X5 항목)
+
+검색할 때 수집기 DB(`auc.auction_result` 최신 판 · `auc.lot_current.status` · `auc.auction_event`)에서 읽습니다. `state_at` = 수집기가 그 상태를 마지막으로 본 때.
+
+| 값 | 뜻 | CRM |
+| --- | --- | --- |
+| `upcoming` | 목록 공개, 회차 시작 전, 결과 없음 | 예측 낙찰가 × 가산 (회차가 `scheduled` 일 때만) |
+| `in_auction` | 회차가 시작됐고 결과 전(사이트의 '진행' 표시가 없어도 회차가 열렸으면) | 제시 안 함 `IN_AUCTION` |
+| `passed` | 유찰(오토벨 '상담 접수' 포함) | 희망가 × 가산 — 회차가 `closed` 가 되면 `PASSED_CLOSED` |
+| `sold` · `sold_negotiated` | 낙찰 · 상담체결(후상담 낙찰) | 제시 안 함(자사 낙찰이면 재고) |
+| `cancelled` · `withdrawn` | 취소(목록에서 사라짐 포함) · 출품취소 | 제시 안 함 |
+| `unknown` | 경매일이 지났는데 결과 없음 · 결과 UNKNOWN · 수집기 lot 과 이어지지 않는 키 | 제시 안 함 |
+
+### 8.2 회차 상태 `price.round_state` · `round_ends_at` — 경매 개시 · 종료 인식
+
+회차 = `<source>|<round>`(lot key 앞 두 칸, `auction_event.external_event_id`). 값: `scheduled`(개시 전) · `open`(개시 ~ 종료) · `closed`(종료 — 그날 판매 끝, 후상담 포함). `round_ends_at` = 경매 종료(공지 또는 인식). 아래 신호 중 **먼저 온 것**으로 바꿉니다.
+
+| 사이트 | 개시 신호 | 종료 신호 | 공지 시각 |
+| --- | --- | --- | --- |
+| K Car | 결과 목록 행의 `AUC_STAT_NM` 진행 · 경매중, 또는 그 회차의 첫 결과(`AAA:collector/src/sites/kcar/normalize.ts:66-77`) | 행의 `AUC_STAT_NM` 종료 · 마감은 **입찰 종료**(후상담은 그 뒤에도 — 상담 낙찰) → 공지 종료 시각 | `AUC_STRT_END_DATETIME` "시작 ~ 종료"(`normalize.ts:39-43`) → `auction_event.starts_at` · `ends_at` |
+| 오토벨 | 카드 '경매 중 · 진행' 또는 첫 결과(`glovis/normalize.ts:36-44`) | 회차 종료 표시 없음 — 모든 출품에 결과가 생기면 입찰 종료, 후상담('상담 접수' → '상담 체결')은 그 뒤에도 → 공지 종료가 없으면 기본 18:00 | 목록 화면의 회차 시작(`glovis/list.ts:37`), 종료 없음. 수집 일정 기본값 18:30 은 수집 창이지 경매 종료가 아님 — `ends_at` 으로 보내지 않음 |
+| KOLON | 공개 `auc/status` 회차 상태 이름(`aucNoStatusNm`) 진행, 출품 '진행' | `auc/status` 후상담 마감 `aftDeadLineDate`(= 경매 종료) 또는 상태 이름 종료(`kolon/api.ts:62-72`) | `aucStartPlanDate` → starts_at, `aftDeadLineDate` → ends_at |
+
+- 개시: 관측 신호, 아니면 공지 시작 시각(없으면 사이트 기본 시작)이 지나면 `open`. 수집 작업이 돌지 않아도(세션 없음 등) 시각으로 엽니다.
+- 종료: 관측 신호(KOLON), 아니면 공지 종료 시각, 아니면 그 경매일 **18:00 KST**(Q68 "통상 ~18:00 이전")가 지나면 `closed`.
+- 실시간 작업 중 X3 · X5 의 상태는 수집기 DB 를 **60초 안에** 따릅니다(작업이 끝난 뒤의 원장 갱신을 기다리지 않음).
+
+### 8.3 X2 출품 창 `filters.listing`
+
+```json
+"listing": { "states": ["upcoming", "passed"], "horizon_days": 7, "passed_until": "round_close", "dedupe_vis": true }
+```
+
+순위 **전에** SQL 에서 거릅니다(창 · 기본 하드 제외 · 범위를 먼저 — 그 안에서 W > D > I 빔과 T 순위, §1.2 "범위 안"). `upcoming` 은 회차가 `scheduled` 이고 경매일 ≤ 오늘 + `horizon_days`(KST), `passed` 는 회차가 `closed` 가 되기 전까지, `in_auction` 은 `states` 에 있을 때만(CRM 은 보내지 않음 — Q67). 낙찰 · 상담체결 · 취소 · 출품취소 · 미확인은 늘 뺍니다. `dedupe_vis`: VIS 마다 1대 — 예정(가까운 날) > 진행 중 > 유찰(최근), VIS 없는 차는 묶지 않음. 적용 가격 필터는 예정 = 예측 낙찰가, 유찰 = 희망가(시작가는 쓰지 않음). 칸이 없으면 1.1 동작. 내보낸 `SearchRequest` 스키마는 모르는 필터 칸을 막지 않아, 1.1 worker 는 이 칸을 무시합니다.
+
+### 8.4 회차 알림 — vector.control `auction.round.<state>.<source>`
+
+AAA 가 회차의 개시(`open`) · 종료(`closed`)를 인식할 때와, 그날 회차들을 **10분마다** 다시(마지막 값을 남기지 않는 RabbitMQ 에서 새로 붙은 CRM 이 알도록 — `release.activated` 와 같은 방식) 보냅니다. 본문 `AuctionRoundEvent`:
+
+```json
+{ "source": "kolon", "round_code": "1396", "round_label": "1396회", "auction_date": "2026-10-14", "state": "closed",
+  "starts_at": "2026-10-14T13:00:00+09:00", "ends_at": "2026-10-14T17:55:00+09:00", "at": "2026-10-14T08:55:02Z", "basis": "observed" }
+```
+
+`basis`: `observed`(사이트가 보여 줌) · `announced`(공지 시각이 지남) · `default`(공지 없이 기본 시각). `at` = 보낸 때(다시 보낼 때마다 새 값). 출품 · 가격 · VIN · 차량번호 · `ext_lot_id` 없음. 권한은 이미 있음(`aaa` 는 vector.control 쓰기, `crm` 은 제어 큐에 `auction.round.#` 묶기 — 실제 RabbitMQ 시험으로 확인). CRM 은 회차마다 마지막 상태를 두고(늦게 온 옛 알림은 버림), 지난 날짜는 지웁니다.
+
+### 8.5 X5 항목
+
+`price` 에 §8.1 · §8.2 칸, `listing` 에 `starts_at` · `ends_at`(회차의 공지 · 인식 개시 · 종료, 모르면 null)를 더합니다. 승인 직전 재확인(운영 METHOD 3, PRD Q66)이 이 값을 씁니다.
+
+### 8.6 CRM 처리 (키트 0.6.0 — 구현됨)
+
+`CRM:agent/src/listing.ts` · `lot-price.ts`. 실시간 검색(MQ, `norm/` 최근 날짜)은 검색 시각으로 판정하고, 날짜를 고른 문의 시험과 시험 콘솔은 그날 그대로(창 없음) 봅니다.
+
+1. 회차 상태 = AAA 의 `round_state`(X3 · X5) → 회차 알림 → X5 의 경매일 · 시각: 지난 날 = 종료, 다음 날 = 개시 전, 경매일에는 공지 시작부터 개시(시작을 모르면 그날 처음부터 개시로 봄 — 경매일에 시작을 모르는 출품은 경매 전으로 제시하지 않음). 종료 시각(AAA `round_ends_at` → 알림 → X5 `ends_at` → 경매일 18:00 KST, 설정 `auction_close_fallback_kst`)이 지나면 무엇을 들었든 종료.
+2. 결과 없음 + 개시 전 → 예측 낙찰가. 개시 뒤 → `IN_AUCTION`. 종료 뒤 결과 없음 → `RESULT_UNKNOWN`.
+3. 유찰 + 종료 전 → 희망가. 종료 뒤이거나 경매일을 알 수 없음(X5 실패 등) → `PASSED_CLOSED`.
+4. 화면(문의·검색 탭)의 각 결과에 상태(예정 D-2 · 13:00 개시 / 진행 중 / 유찰 · 17:55 경매 종료 …), 탭 위에 회차 알림 줄, `sudo g9crm status` 에 `[경매 회차]`.
+
+### 8.7 수용 시험 (1.2)
+
+1. 오늘 + 3일 경매의 결과 없는 lot → `upcoming`, `round_state = scheduled`, `estimate_manwon` = 출품 리스트의 시세.
+2. 실시간 작업 중 한 lot 에 SOLD 를 쓰면 60초 안에 X3 에서 빠지고 X5 는 `sold`.
+3. 회차 공지 시작이 지나면(사이트 표시 전이라도) 결과 없는 lot 은 `in_auction` · 회차 `open`, `filters.listing` 이 있으면 X3 에 없음. 유찰이 되면 `passed` 로 다시 나옴.
+4. KOLON `aftDeadLineDate` 가 지나면 회차 `closed`, 그 회차 유찰 lot 이 X3 에서 빠짐. 공지 종료가 없는 오토벨은 18:00 에 `closed`(`basis: default`).
+5. 회차가 바뀔 때마다 `auction.round.<state>.<source>` 1건, 그 뒤 10분마다 다시 — 본문에 출품 · 가격 · 식별자 없음.
+6. KOLON 상담체결(금액 비공개) · 출품취소 · 결과 없는 지난 회차는 X3 에 없음, X5 는 각각 `sold_negotiated` · `withdrawn` · `unknown`.
+7. 같은 VIS 의 10-08 유찰 lot 과 10-14 예정 lot → 예정 lot 만.
+8. 무작위 T 로 출품 3대인 차종을 찾아도 3대 모두 후보(범위 먼저).
+9. `filters.listing` 이 없는 X2 는 v7.12.1 과 같은 결과(표기 수정 빼고).
 
 내부 매입 검토용 — 외부 공유 금지

@@ -13,6 +13,7 @@ import { C_LABELS, groupInputFromDetails, nodeTitle, pickGroup, recomputeGroup, 
 import { judgmentText } from "../v6/judgments.js";
 import { accidentPolicyKo, type Conditions } from "../v6/requirements.js";
 import { gateScore, messagePicks, modeText, type ExcludedReason, type SalesReason, type ScoredLot, type TargetingResult } from "../v6/targeting.js";
+import { STANDIN_FINGERPRINT } from "./standin.js";
 
 export { modeText };
 
@@ -184,17 +185,51 @@ export function codesText(codes: Readonly<Record<string, readonly string[]>>): s
     .join(" | ");
 }
 
-/** The 4.1 탐색 단계 card of a run: one summary line, then the stage-1 nodes and the stage-2 C nodes. */
-export function processSummary(p: ProcessTrace): string[] {
+/** AUTO AUCTION ANALYSIS's A0 counts (X3 `diagnostics.excluded`): the lots it read in stage 1 and dropped before ranking. */
+export interface A0Excluded {
+  /** 하드 제외 (등급 9 · VIN 이상 …). */
+  hard: number;
+  /** 범위 · 세대 · 연식 · 적용 가격 · 주행 · 제외 코드 · 인승 · 옵션 · 색상 · 사고 filters. */
+  filter: number;
+}
+
+/** `diagnostics.excluded` when it holds AUTO AUCTION ANALYSIS's { hard, filter } counts (free-form diagnostics); else null. */
+export function a0Excluded(diagnostics: Readonly<Record<string, unknown>>): A0Excluded | null {
+  const e = diagnostics["excluded"];
+  if (!e || typeof e !== "object") return null;
+  const { hard, filter } = e as Record<string, unknown>;
+  const count = (x: unknown): x is number => Number.isInteger(x) && (x as number) >= 0;
+  return count(hard) && count(filter) ? { hard, filter } : null;
+}
+
+/**
+ * The 4.1 탐색 단계 card of a run: one summary line, AUTO AUCTION ANALYSIS's A0 counts when it sent them, why a T search
+ * found no candidate when its T came from another embedder, then the spec sentence and the seed.
+ */
+export function processSummary(p: ProcessTrace, o: { a0?: A0Excluded | null; threshold?: Pick<TargetingResult["threshold"], "ungated" | "fingerprint"> | null } = {}): string[] {
+  // without a candidate AUTO AUCTION ANALYSIS writes ladder "all" whatever it searched: there is no ladder to show
+  const none = p.candidates === 0;
+  const foreignT = none && (p.mode === "model" || p.mode === "spec") && o.threshold?.ungated === "embedder";
   return [
-    `방식 ${p.mode} · 1차 사슬 ${CHAIN_NAMES[p.chain]} · 사다리 ${LADDER_NAMES[p.ladder]} · 후보 ${p.candidates}대`,
+    `방식 ${p.mode} · 1차 사슬 ${CHAIN_NAMES[p.chain]} · 사다리 ${none ? "—" : LADDER_NAMES[p.ladder]} · 후보 ${p.candidates}대`,
+    ...(o.a0
+      ? [`AAA A0 필터: 1차로 읽은 출품 ${fmtInt(p.candidates + o.a0.hard + o.a0.filter)}대 → 하드 제외 ${fmtInt(o.a0.hard)} · 범위·필터 제외 ${fmtInt(o.a0.filter)} → 후보 ${fmtInt(p.candidates)}대`]
+      : []),
+    ...(foreignT
+      ? [
+          `후보 0대 이유: AAA 는 1차 후보(노드 빔 · T 상위)를 원장 전체에서 T 로 먼저 고르고 범위 · 연식은 그 뒤에 봄 — ${o.threshold!.fingerprint === STANDIN_FINGERPRINT ? "시험용 해시 T" : "다른 임베더의 T"}로는 범위 안 출품이 우연히만 후보에 듦 (AAA 작업 프롬프트 v2 6번 '범위 먼저' · 임베더 사이드카 Q63)`,
+        ]
+      : []),
     ...(p.spec ? [`제원 문장: ${p.spec.sentence}${Object.keys(p.spec.n).length ? ` · N ${Object.entries(p.spec.n).map(([k, v]) => `${k} ${v}`).join(", ")}` : ""}`] : []),
     ...(p.seed ? [`무작위 시드: ${p.seed} (같은 문의는 같은 결과)`] : []),
   ];
 }
 
 export function thresholdText(t: TargetingResult["threshold"], fmt: (x: number) => string): string {
-  if (!t.gated) return "기준 없음 — 차종만 지정·아무거나 요청은 T 유사도 기준을 쓰지 않음";
+  if (!t.gated)
+    return t.ungated === "embedder"
+      ? `기준 미적용 — 질의 T 가 AAA 출품 T 와 다른 임베더(${t.fingerprint === STANDIN_FINGERPRINT ? "시험용 해시 · 임베더 사이드카 없음, Q63" : "지문 다름"})라 T 유사도에 뜻이 없음: 범위 · 필터 · 가격 상태로만 판정 (Q70)`
+      : "기준 없음 — 차종만 지정·아무거나 요청은 T 유사도 기준을 쓰지 않음";
   const abs = t.abs === null ? "T 유사도 · 절대 기준 보정 전" : `T 유사도 ≥ ${fmt(t.abs)}`;
   const top = t.top === null ? "범위 안 결과 없음" : `범위 안 1위 ${fmt(t.top)} × ${fmt(t.rel)}`;
   return `${abs} · ${top}${t.cut !== null && Number.isFinite(t.cut) ? ` → 기준 ${fmt(t.cut)}` : ""} (${t.scope === "fingerprint" ? "이 임베더 지문의 값" : "기본값"})`;

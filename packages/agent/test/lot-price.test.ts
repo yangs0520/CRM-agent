@@ -33,6 +33,20 @@ describe("X3 price -> offer (PRD §3 D4 · D8)", () => {
   it("never offers cancelled lots", () => {
     expect(classifyLotPrice(lot({ result: "취소" }))).toMatchObject({ applied_price: null, reason: "CANCELLED" });
   });
+
+  it("reads every result label AAA writes, so a sold or withdrawn lot never passes as one still to come", () => {
+    // AAA canon (canon_archive.js): SOLD_NEGOTIATED → 상담체결, WITHDRAWN → 출품취소, UNKNOWN → 미확인 - with an estimate on the lot
+    for (const r of ["상담체결", "후상담 낙찰", "SOLD_NEGOTIATED", "SOLD"]) {
+      expect(classifyLotPrice(lot({ result: r })), r).toMatchObject({ auction_result: null, applied_price: null, reason: "WON_BY_US_UNKNOWN" });
+      expect(classifyLotPrice(lot({ result: r, won_by_us: false })), r).toMatchObject({ auction_result: "sold_other", reason: "NEVER_OFFERED" });
+    }
+    expect(classifyLotPrice(lot({ result: "상담체결", won_by_us: true }))).toMatchObject({ auction_result: "won", applied_price: null, reason: "NO_APPLIED_PRICE" }); // KOLON: price undisclosed
+    expect(classifyLotPrice(lot({ result: "상담체결", won_by_us: true, hammer_manwon: 1900 }))).toMatchObject({ auction_result: "won", applied_price: 19_000_000 });
+    for (const r of ["출품취소", "WITHDRAWN", "CANCELLED"]) expect(classifyLotPrice(lot({ result: r })), r).toMatchObject({ applied_price: null, reason: "CANCELLED" });
+    expect(classifyLotPrice(lot({ result: "UNSOLD", hope_manwon: 2200 }))).toMatchObject({ auction_result: "passed", applied_price: 22_000_000 });
+    for (const r of ["미확인", "UNKNOWN", "경매 중", "?"]) expect(classifyLotPrice(lot({ result: r })), r).toMatchObject({ auction_result: null, applied_price: null, reason: "RESULT_UNKNOWN" });
+    for (const r of [null, "", " ", "출품 예정", "경매 예정", "LISTED"]) expect(classifyLotPrice(lot({ result: r })), String(r)).toMatchObject({ auction_result: "upcoming", applied_price: 24_100_000 });
+  });
 });
 
 describe("재고번호 = VIS of G9's own stock (PRD §3 D15, Q34)", () => {

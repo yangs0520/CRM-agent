@@ -17,7 +17,7 @@
  * 내부 매입 검토용 — 외부 공유 금지
  */
 var BUCKET = 'g9-crm-data-PROJECT';  // ← 설치 때 안내된 버킷 이름으로 바꾸세요
-var GS_VERSION = 'crm-0.5.0';        // 이 Code.gs 의 버전 — 화면 '요약'과 ?diag 에서 확인
+var GS_VERSION = 'crm-0.6.0';        // 이 Code.gs 의 버전 — 화면 '요약'과 ?diag 에서 확인
 var API = 'https://storage.googleapis.com/storage/v1/b/';
 var UPLOAD = 'https://storage.googleapis.com/upload/storage/v1/b/';
 var STATE_FILES = { summary: 'state/summary.json', messages: 'state/messages.json', approvals: 'state/approvals.json', inquiries: 'state/inquiries.json' };
@@ -43,6 +43,19 @@ function doGet(e) {
 }
 
 /* ── 버킷(GCS JSON API) ───────────────────────────── */
+/** BUCKET 을 안 바꿨거나 버킷 이름 형식이 아니면 바로 알림(버킷에 묻기 전) */
+function bucketCheck_() {
+  if (/PROJECT/.test(BUCKET)) throw new Error('Code.gs 맨 위 BUCKET 을 설치 때 나온 버킷 이름(예: g9-crm-data-g9auto)으로 바꾸고 저장 → 배포 관리 → 새 버전으로 배포하세요');
+  if (!/^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$/.test(BUCKET)) throw new Error('BUCKET 이름 형식이 아닙니다: ' + BUCKET);
+}
+/** 버킷 응답 코드 → 할 일 */
+function bucketHint_(code) {
+  if (code === 400) return 'BUCKET 이름을 확인하세요';
+  if (code === 401) return '다시 로그인하거나 getState 를 한 번 실행해 권한을 승인하세요';
+  if (code === 403) return '이 계정에 버킷 권한이 없습니다 — 배포 계정을 APPROVERS 로 bootstrap 을 다시 실행하세요';
+  if (code === 404) return 'BUCKET 이름이 맞는지 · 설치가 끝났는지 확인하세요';
+  return '잠시 뒤 다시 시도하세요';
+}
 function headers_() { return { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }; }
 function objBase_(name) { return API + encodeURIComponent(BUCKET) + '/o/' + encodeURIComponent(name); }
 function objUrl_(name) { return objBase_(name) + '?alt=media'; }
@@ -76,7 +89,7 @@ function gcsCreateJson_(name, value) {
     { method: 'post', contentType: 'application/json; charset=utf-8', payload: body, headers: headers_(), muteHttpExceptions: true });
   var code = r.getResponseCode();
   if (code === 412) throw new Error('같은 요청 번호가 이미 있습니다 — 다시 눌러 주세요');
-  if (code !== 200) throw new Error('요청을 버킷에 쓰지 못했습니다(' + code + ') — appsscript.json 쓰기 권한(devstorage.read_write) 승인 필요');
+  if (code !== 200) throw new Error('요청을 버킷에 쓰지 못했습니다(' + code + ') — ' + bucketHint_(code));
 }
 
 function account_() {
@@ -93,6 +106,7 @@ function account_() {
  *   (화면이 가진 것과 같은 세대이거나, 이번에 내용을 읽지 못함: 읽는 사이에 VM 이 새로 올렸거나 일시 오류 → 다음 갱신 때 다시)
  */
 function getState(have) {
+  bucketCheck_();
   have = have || {};
   var keys = Object.keys(STATE_FILES);
   var out = { summary: null, messages: null, approvals: null, inquiries: null, account: account_(), gs_version: GS_VERSION, bucket: BUCKET,
@@ -134,6 +148,7 @@ function getState(have) {
  * @return {string} 요청 번호(requestResult 로 결과 확인)
  */
 function submitRequest(req) {
+  bucketCheck_();
   req = req || {};
   var kind = String(req.kind || '');
   if (REQUEST_KINDS.indexOf(kind) < 0) throw new Error('알 수 없는 요청: ' + kind.slice(0, 30));
@@ -199,6 +214,7 @@ function refId_(v, what) {
  * @param {string} id  submitRequest 가 돌려준 번호
  */
 function requestResult(id) {
+  bucketCheck_();
   id = String(id || '');
   if (!REQUEST_ID_RE.test(id)) throw new Error('요청 번호 오류');
   var t = gcsText_('requests/' + id + '.done.json');
@@ -210,6 +226,7 @@ function requestResult(id) {
  * @param {string} id  submitRequest 가 돌려준 번호
  */
 function getTest(id) {
+  bucketCheck_();
   id = String(id || '');
   if (!REQUEST_ID_RE.test(id)) throw new Error('요청 번호 오류');
   var t = gcsText_(TESTS_PREFIX + id + '.json');
@@ -222,6 +239,7 @@ function diagPage_() {
   var url = '', rows = [], err = '', reach = false, waiting = 0;
   try { url = ScriptApp.getService().getUrl() || ''; } catch (e) { url = ''; }
   try {
+    bucketCheck_();
     gcsList_('state/', 1);
     reach = true;
     var st = getState();

@@ -97,6 +97,16 @@ export const AgentConfig = z.object({
   mileage_tolerance: z.number().default(0.15),
   top_vehicles: z.number().int().default(10),
   dispatch_relaxed: z.boolean().default(false),
+  /**
+   * 출품 창 (PRD §3 D19 — Q67 · Q68): a lot is offered as 경매 전 only before its round opens and at most this many days
+   * ahead; once the round opens only its passed lots come back (희망가) until 경매 종료.
+   */
+  listing_horizon_days: z.number().int().min(0).max(30).default(7),
+  /** 경매 종료 when nothing announces it: this KST time of the auction day (Q68 "통상 ~18:00 이전"). */
+  auction_close_fallback_kst: z
+    .string()
+    .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "HH:MM")
+    .default("18:00"),
   /** Search-score threshold per embedder fingerprint (R5); production fingerprints start uncalibrated. */
   score_thresholds: ScoreThresholds.default(() => ({
     default: { ...DEFAULT_SCORE_THRESHOLDS.default },

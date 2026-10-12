@@ -6,6 +6,7 @@
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { CrmRepository, MessageRepository, type Db } from "../../src/storage/index.js";
 
 export const SEED_PHONE = "+998000004567";
@@ -46,7 +47,19 @@ export async function seedCloud(db: Db, opts: { name?: string } = {}): Promise<{
 /** The synthetic AAA day (test/fixtures/aaa/norm) as AUTO AUCTION ANALYSIS's bucket holds it: norm/<file>. */
 export const AAA_FIXTURE_DIR = fileURLToPath(new URL("../fixtures/aaa/norm/", import.meta.url));
 export const AAA_DATE = "2026-10-06";
+/**
+ * The synthetic AAA day as a live search sees it: the day after the cloud tests' clock (2026-10-11 12:00 KST), so its
+ * lots are 경매 전 for the 출품 창 (PRD §3 D19). On its own date (10-06) every lot would be past its auction.
+ */
+export const AAA_LIVE_DATE = "2026-10-12";
 
-export function putAaaDay(bucket: { putBytes(name: string, body: Buffer, contentType?: string): void }): void {
-  for (const f of readdirSync(AAA_FIXTURE_DIR).sort()) bucket.putBytes(`norm/${f}`, readFileSync(`${AAA_FIXTURE_DIR}${f}`), f.endsWith(".json") ? "application/json" : "application/gzip");
+/** The synthetic AAA day in an AAA bucket (norm/<file>), moved to `date`: file names and every date inside. */
+export function putAaaDay(bucket: { putBytes(name: string, body: Buffer, contentType?: string): void }, date: string = AAA_DATE): void {
+  const move = (text: string) => text.replaceAll(AAA_DATE, date).replaceAll(AAA_DATE.replaceAll("-", ""), date.replaceAll("-", ""));
+  for (const f of readdirSync(AAA_FIXTURE_DIR).sort()) {
+    const raw = readFileSync(`${AAA_FIXTURE_DIR}${f}`);
+    const gz = !f.endsWith(".json");
+    const body = date === AAA_DATE ? raw : gz ? gzipSync(Buffer.from(move(gunzipSync(raw).toString("utf8")), "utf8")) : Buffer.from(move(raw.toString("utf8")), "utf8");
+    bucket.putBytes(`norm/${move(f)}`, body, gz ? "application/gzip" : "application/json");
+  }
 }

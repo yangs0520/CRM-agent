@@ -8,11 +8,26 @@
  * collector fills the fields.
  */
 import type { AgentConfig, AuctionResult, LotPrice } from "@crm/contracts";
+import { listingStateOf, roundStateAt, type ListingClock } from "./listing.js";
 import { markUp } from "./pricing.js";
+
+export { normalizeResult, type NormalizedResult } from "./listing.js";
 
 const MANWON = 10_000;
 
-export type NotOfferedReason = "WON_BY_US_UNKNOWN" | "TRANSACTION_KIND_UNKNOWN" | "NO_APPLIED_PRICE" | "CANCELLED" | "NEVER_OFFERED";
+/**
+ * Why a lot is not offered. IN_AUCTION and PASSED_CLOSED are the 출품 창 of PRD §3 D19: a lot with no result is not
+ * offered once its round has opened (Q67), and a passed lot only until its auction closes (Q68).
+ */
+export type NotOfferedReason =
+  | "WON_BY_US_UNKNOWN"
+  | "TRANSACTION_KIND_UNKNOWN"
+  | "NO_APPLIED_PRICE"
+  | "CANCELLED"
+  | "NEVER_OFFERED"
+  | "RESULT_UNKNOWN"
+  | "IN_AUCTION"
+  | "PASSED_CLOSED";
 
 export interface LotOfferBasis {
   /** Lot state in D4 terms; null when it cannot be decided yet. */
@@ -25,29 +40,57 @@ export interface LotOfferBasis {
 const krw = (manwon: number | null): number | null => (manwon === null ? null : manwon * MANWON);
 const target = (auction_result: AuctionResult, applied: number | null): LotOfferBasis =>
   applied === null ? { auction_result, applied_price: null, reason: "NO_APPLIED_PRICE" } : { auction_result, applied_price: applied, reason: null };
+const notOffered = (reason: NotOfferedReason, auction_result: AuctionResult | null = null): LotOfferBasis => ({ auction_result, applied_price: null, reason });
 
-export function classifyLotPrice(p: LotPrice): LotOfferBasis {
+/**
+ * The lot state and 적용 가격 of an X3 / X5 price. With a clock (live searches) the 출품 창 applies too: a lot with no
+ * result only while its round is scheduled, a passed lot only until its round closes - and not when nothing tells
+ * its auction day. Without one (trial, other methods) the state alone decides.
+ */
+export function classifyLotPrice(p: LotPrice, t?: ListingClock | null): LotOfferBasis {
   if (p.status === "낙찰가") {
     if (p.won_by_us === true) return target("won", krw(p.hammer_manwon));
-    if (p.won_by_us === false) return { auction_result: "sold_other", applied_price: null, reason: "NEVER_OFFERED" };
-    return { auction_result: null, applied_price: null, reason: "WON_BY_US_UNKNOWN" };
+    if (p.won_by_us === false) return notOffered("NEVER_OFFERED", "sold_other");
+    return notOffered("WON_BY_US_UNKNOWN");
   }
   if (p.status === "실거래가") {
     if (p.transaction_kind === "매입") return target("purchased", krw(p.transaction_manwon));
-    if (p.transaction_kind === "판매") return { auction_result: "sold", applied_price: null, reason: "NEVER_OFFERED" };
-    return { auction_result: null, applied_price: null, reason: "TRANSACTION_KIND_UNKNOWN" };
+    if (p.transaction_kind === "판매") return notOffered("NEVER_OFFERED", "sold");
+    return notOffered("TRANSACTION_KIND_UNKNOWN");
   }
   // 거래 가격 없음
-  const result = (p.result ?? "").trim();
-  if (result === "유찰") return target("passed", krw(p.hope_manwon));
-  if (result === "취소") return { auction_result: null, applied_price: null, reason: "CANCELLED" };
-  if (result === "낙찰") return { auction_result: null, applied_price: null, reason: "WON_BY_US_UNKNOWN" }; // hammered, price not in yet
-  return target("upcoming", krw(p.estimate_manwon));
+  const state = listingStateOf(p);
+  switch (state) {
+    case "sold":
+    case "sold_negotiated":
+      // hammered (낙찰 · 상담체결) with no price in the X3: not in yet, or KOLON keeps it undisclosed
+      if (p.won_by_us === true) return target("won", krw(p.hammer_manwon));
+      if (p.won_by_us === false) return notOffered("NEVER_OFFERED", "sold_other");
+      return notOffered("WON_BY_US_UNKNOWN");
+    case "cancelled":
+    case "withdrawn":
+      return notOffered("CANCELLED");
+    case "unknown":
+      return notOffered("RESULT_UNKNOWN");
+    case "passed": {
+      const round = t ? roundStateAt(p, t) : null;
+      if (round && (round.state === null || round.state === "closed")) return notOffered("PASSED_CLOSED", "passed");
+      return target("passed", krw(p.hope_manwon));
+    }
+    case "in_auction":
+      return notOffered("IN_AUCTION");
+    case "upcoming": {
+      const round = t ? roundStateAt(p, t) : null;
+      if (round?.state === "open") return notOffered("IN_AUCTION");
+      if (round?.state === "closed") return notOffered("RESULT_UNKNOWN");
+      return target("upcoming", krw(p.estimate_manwon));
+    }
+  }
 }
 
 /** 제시 가격 of an X3 lot (KRW, rounded up per config), or null with the reason it is not offered. */
-export function offerPriceForLot(p: LotPrice, cfg: Pick<AgentConfig, "offer_markup" | "offer_price_round">): { offer_price: number | null } & LotOfferBasis {
-  const basis = classifyLotPrice(p);
+export function offerPriceForLot(p: LotPrice, cfg: Pick<AgentConfig, "offer_markup" | "offer_price_round">, t?: ListingClock | null): { offer_price: number | null } & LotOfferBasis {
+  const basis = classifyLotPrice(p, t);
   return { ...basis, offer_price: basis.applied_price === null ? null : markUp(basis.applied_price, "KRW", cfg) };
 }
 

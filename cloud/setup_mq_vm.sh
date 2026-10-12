@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # G9 MQ 가상 머신 설치 — Google Cloud 가상 머신(g9-mq, Debian 12)에서 root로 실행
 #   bootstrap.sh 가 자동으로 부릅니다. 다시 실행해도 됩니다(인증서·계정 비밀번호·큐는 그대로 두고 설정만 다시 맞춤).
-# RabbitMQ(AMQP 0-9-1)를 TLS 5671 로만 엽니다. 평문 5672 는 닫힘. 관리 화면은 VM 안(127.0.0.1:15672)에서만.
+# RabbitMQ(AMQP 0-9-1)를 TLS 5671 로만 엽니다. 평문 5672 는 닫힘. 관리 플러그인(HTTP 15672)은 켜지 않음 — 점검은 rabbitmqctl 로.
 #   vhost /vector  CRM + AUTO AUCTION ANALYSIS 공용(검색 요청·답)
 #   vhost /crm     CRM 전용(AAA 계정은 접근 못 함)
 #   vhost /studio  웹 시안 주고받기(계약 g9-studio/1, 키트 0.6.3): CRM(crm) · 수집기(aaa) · STUDIO VM(studio) —
@@ -20,7 +20,6 @@ MQ_ROOT="${MQ_ROOT:-/srv/g9-mq}"
 RMQ_ETC="${RMQ_ETC:-/etc/rabbitmq}"
 BIN_DIR="${BIN_DIR:-/usr/local/bin}"
 AMQPS_PORT="${AMQPS_PORT:-5671}"
-MGMT_PORT="${MGMT_PORT:-15672}"
 MQ_USERS="crm aaa studio"
 CERT_DAYS=825
 RENEW_SECONDS=$((30 * 86400))
@@ -67,6 +66,15 @@ rmq_start() {
 }
 
 # The server certificate still names this VM (the internal IP or the zone can change when the VM is recreated).
+# Only AMQPS may listen beyond loopback; the HTTP API (15672) must not exist at all.
+check_listeners() {
+  local l
+  l="$(rabbitmq-diagnostics -q listeners 2>/dev/null || true)"
+  if printf '%s\n' "$l" | grep -q 'port: 15672\|protocol: http'; then die "HTTP 관리 리스너가 열려 있습니다 — $RMQ_ETC/enabled_plugins 확인"; fi
+  if printf '%s\n' "$l" | grep -q 'protocol: amqp,'; then die "평문 AMQP 리스너가 열려 있습니다 — $RMQ_ETC/rabbitmq.conf 확인"; fi
+  printf '%s\n' "$l" | grep -q "port: ${AMQPS_PORT}, protocol: amqp/ssl" || die "TLS ${AMQPS_PORT} 리스너가 없습니다"
+}
+
 san_ok() {
   local san; san="$(openssl x509 -noout -ext subjectAltName -in "$1" 2>/dev/null | tail -n +2 | tr -d ' \n')"
   case ",$san," in *",IPAddress:${INTERNAL_IP},"*) ;; *) return 1 ;; esac
@@ -102,7 +110,7 @@ ensure_tls() {
 }
 
 write_config() {
-  say "RabbitMQ 설정 (TLS 5671 만 · 평문 5672 닫음 · 관리 화면 127.0.0.1)"
+  say "RabbitMQ 설정 (TLS 5671 만 · 평문 5672 닫음 · 관리 플러그인 끔)"
   install -d -m 755 "$RMQ_ETC"
   cat > "$RMQ_ETC/rabbitmq.conf" <<EOF
 # G9 MQ — written by setup_mq_vm.sh (changes are overwritten on the next install)
@@ -116,8 +124,6 @@ ssl_options.fail_if_no_peer_cert = false
 ssl_options.versions.1 = tlsv1.3
 ssl_options.versions.2 = tlsv1.2
 ssl_options.honor_cipher_order = true
-management.tcp.ip = 127.0.0.1
-management.tcp.port = ${MGMT_PORT}
 loopback_users.guest = true
 EOF
   # Erlang distribution and epmd stay on the loopback interface (the CLI tools talk to rabbit@localhost).
@@ -126,7 +132,9 @@ EOF
 NODENAME=rabbit@localhost
 SERVER_ADDITIONAL_ERL_ARGS="-kernel inet_dist_use_interface {127,0,0,1}"
 EOF
-  echo "[rabbitmq_management]." > "$RMQ_ETC/enabled_plugins"
+  # No management plugin: Debian 12's RabbitMQ 3.10 ignored management.tcp.ip and listened on [::]:15672, and nobody
+  # can log into it anyway (no tagged user). Topology goes in with rabbitmqctl import_definitions; g9mq uses rabbitmqctl.
+  echo "[]." > "$RMQ_ETC/enabled_plugins"
   chmod 644 "$RMQ_ETC/rabbitmq.conf" "$RMQ_ETC/rabbitmq-env.conf" "$RMQ_ETC/enabled_plugins"
   if [ "${G9_NO_SYSTEMD:-0}" != 1 ]; then
     install -d -m 755 /etc/systemd/system/epmd.socket.d
@@ -233,6 +241,7 @@ main() {
   ensure_tls
   write_config
   rmq_start
+  check_listeners
   apply_accounts
   apply_topology
   install_tools

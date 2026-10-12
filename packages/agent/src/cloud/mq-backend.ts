@@ -16,9 +16,10 @@ import { AAA_BASELINE, type AgentConfig, type Customer, type Inquiry, type Searc
 import { SidecarEmbedderClient, type EmbedderClient } from "@crm/encoding";
 import { AmqpSearchClient, amqpConnector, MqError, type AmqpConnector, type MqErrorCode, type MqStatus } from "../mq/client.js";
 import { ReleaseAwareEmbedder, ReleaseTracker, RELEASE_ID_RE } from "../mq/release.js";
+import { RoundTracker, type RoundSummary } from "../mq/rounds.js";
 import { amqpSettingsFromEnv, describeAmqp, MqConfigError, mqTimeoutMs } from "../mq/settings.js";
 import { STANDIN_FINGERPRINT, STANDIN_T_LABEL, TrialEmbedder } from "../trial/standin.js";
-import { searchHitRows } from "../trial/hits.js";
+import { a0Excluded, searchHitRows } from "../trial/hits.js";
 import type { LotRecord, LotSource, SearchClient } from "../v6/ports.js";
 import { target } from "../v6/targeting.js";
 import { dryRunContext, type AaaRun } from "./aaa-norm.js";
@@ -41,6 +42,8 @@ export interface MqBackendOptions {
   tLabel: string;
   /** X5 (CRM_X5_URL); null = no lot lookup - the CRM ranks on the X3 values alone. */
   lots?: LotSource | null;
+  /** 경매 개시 · 종료 from vector.control (the client fills it); the 출품 창 and the screen read it. */
+  rounds?: RoundTracker | null;
   breakerBaseMs?: number;
   now?: () => number;
   log?: (line: string) => void;
@@ -63,6 +66,8 @@ export interface CloudMqStatus extends MqStatus {
   consecutive_failures: number;
   t_label: string;
   x5: boolean;
+  /** Rounds of today and later as AUTO AUCTION ANALYSIS last announced them (empty before its 1.2). */
+  rounds: RoundSummary[];
 }
 
 export class MqBackend {
@@ -98,6 +103,7 @@ export class MqBackend {
       consecutive_failures: this.failures,
       t_label: this.opts.tLabel,
       x5: !!this.opts.lots,
+      rounds: this.opts.rounds?.list() ?? [],
     };
   }
 
@@ -141,13 +147,16 @@ export class MqBackend {
         }
       : undefined;
     try {
-      const result = await target(inquiry, dryRunContext(customer), { search, embedder: this.opts.embedder, ...(lots ? { lots } : {}) }, now, cfg);
+      const rounds = this.opts.rounds ?? null;
+      // a live search: the 출품 창 at `now` (PRD §3 D19)
+      const listingClock = { rounds: rounds ? (k: string) => rounds.lookup(k) : null };
+      const result = await target(inquiry, dryRunContext(customer), { search, embedder: this.opts.embedder, ...(lots ? { lots } : {}), listingClock }, now, cfg);
       const r = response as SearchResponse | null;
       if (!r) throw new MqError("MALFORMED_REPLY", "검색 답이 없습니다");
       this.failures = 0;
       this.openUntil = 0;
       return {
-        run: { result, hits: searchHitRows(r.results, result), results: r.results, process: r.diagnostics.process ?? null },
+        run: { result, hits: searchHitRows(r.results, result), results: r.results, process: r.diagnostics.process ?? null, a0: a0Excluded(r.diagnostics) },
         release: r.release_id,
         codebook: r.codebook.version,
         encoder: r.encoder_version,
@@ -174,18 +183,21 @@ export interface MqFromEnv {
  * (not yet started), the release tracker (default CRM_RELEASE_ID, else the AAA baseline) and the embedder - the
  * sidecar at CRM_EMBEDDER_URL when set, else the stand-in hash T, labelled as such on every result.
  */
-export function mqBackendFromEnv(env: NodeJS.ProcessEnv, opts: { lots?: LotSource | null; log?: (line: string) => void; connector?: AmqpConnector } = {}): MqFromEnv | null {
+export function mqBackendFromEnv(env: NodeJS.ProcessEnv, opts: { lots?: LotSource | null; log?: (line: string) => void; connector?: AmqpConnector; privateReply?: boolean } = {}): MqFromEnv | null {
   const settings = amqpSettingsFromEnv(env);
   if (!settings) return null;
   const release = (env.CRM_RELEASE_ID ?? "").trim() || AAA_BASELINE.release_id;
   if (!RELEASE_ID_RE.test(release)) throw new MqConfigError(`CRM_RELEASE_ID 가 release 이름 형식이 아닙니다: ${JSON.stringify(release)}`);
   const tracker = new ReleaseTracker(release);
+  const rounds = new RoundTracker();
   const target = describeAmqp(settings);
   const client = new AmqpSearchClient({
     connector: opts.connector ?? amqpConnector(settings),
     target,
     tracker,
+    rounds,
     timeoutMs: mqTimeoutMs(env),
+    ...(opts.privateReply ? { privateReply: true } : {}),
     ...(opts.log ? { log: opts.log } : {}),
   });
   const sidecar = (env.CRM_EMBEDDER_URL ?? "").trim();
@@ -193,6 +205,6 @@ export function mqBackendFromEnv(env: NodeJS.ProcessEnv, opts: { lots?: LotSourc
     ? new SidecarEmbedderClient(sidecar)
     : new TrialEmbedder({ release_id: release, embedder_fingerprint: STANDIN_FINGERPRINT, space_id: AAA_BASELINE.codebook.space_id, codebook_version: AAA_BASELINE.codebook.version, encoder_version: AAA_BASELINE.encoder_version });
   const tLabel = sidecar ? "임베더 사이드카 (질의 T)" : `${STANDIN_T_LABEL} — 임베더 사이드카 없음, 순위는 참고만`;
-  const backend = new MqBackend({ client, embedder: new ReleaseAwareEmbedder(inner, tracker), tLabel, lots: opts.lots ?? null, ...(opts.log ? { log: opts.log } : {}) });
+  const backend = new MqBackend({ client, embedder: new ReleaseAwareEmbedder(inner, tracker), tLabel, lots: opts.lots ?? null, rounds, ...(opts.log ? { log: opts.log } : {}) });
   return { backend, client, target };
 }

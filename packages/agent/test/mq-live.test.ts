@@ -29,6 +29,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { main } from "../src/cli.js";
 import { AmqpSearchClient, amqpConnector, MqError, workerQueue } from "../src/mq/client.js";
 import { ReleaseTracker } from "../src/mq/release.js";
+import { RoundTracker } from "../src/mq/rounds.js";
 import { amqpSettingsFromEnv, type AmqpSettings } from "../src/mq/settings.js";
 import { migrate, openPglite, WebDraftRepository, type Db } from "../src/storage/index.js";
 import { ApproveClient } from "../src/studio/approve.js";
@@ -154,6 +155,41 @@ describe.skipIf(!!why)(`X2 → X3 on a real RabbitMQ${why ? ` (skipped: ${why})`
     for (let i = 0; i < 50 && tracker.current().source !== "control"; i++) await tick(20);
     expect(tracker.current()).toMatchObject({ release_id: REL, source: "control" });
     await client.close();
+  }, 30_000);
+
+  it("AAA's 경매 개시 · 종료 reach the CRM on vector.control (auction.round.*) with the accounts' real permissions", async () => {
+    const tracker = new ReleaseTracker(REL);
+    const rounds = new RoundTracker();
+    const client = new AmqpSearchClient({ connector: amqpConnector(settings), tracker, rounds, timeoutMs: 3_000, log: () => {} });
+    await client.connect();
+    const today = new Date(Date.now() + 9 * 3_600_000).toISOString().slice(0, 10);
+    const ev = { source: "kolon", round_code: "1396", round_label: "1396회", auction_date: today, state: "open", starts_at: null, ends_at: null, at: new Date().toISOString(), basis: "observed" };
+    worker!.ch.publish("vector.control", "auction.round.open.kolon", Buffer.from(JSON.stringify(ev)), { contentType: "application/json" });
+    for (let i = 0; i < 50 && !rounds.lookup("kolon|1396|ANSEONG|A|1004"); i++) await tick(20);
+    expect(rounds.lookup("kolon|1396|ANSEONG|A|1004")).toEqual({ state: "open", ends_at: null });
+    await client.close();
+  }, 30_000);
+
+  it("a one-off client (mq-check, cloud-sync --once) gets its replies while the service consumes crm.search.reply", async () => {
+    // VM 2026-10-12: g9-crm-sync and `crm mq-check` both consumed crm.search.reply; the service took the check's reply
+    const service = new AmqpSearchClient({ connector: amqpConnector(settings), timeoutMs: 3_000, log: () => {} });
+    const check = new AmqpSearchClient({ connector: amqpConnector(settings), timeoutMs: 3_000, privateReply: true, log: () => {} });
+    await service.connect();
+    await check.connect();
+    expect(check.replyQueue).toMatch(/^crm\.search\.reply\.[0-9a-f-]{36}$/);
+    const reqs = ["P1", "P2", "P3", "P4"].map((id) => x2(id));
+    const res = await Promise.all(reqs.map((r) => check.search(r)));
+    expect(res.map((r) => r.request_id)).toEqual(reqs.map((r) => r.request_id));
+    const mine = x2("S1");
+    const own = await service.search(mine);
+    expect(own.request_id).toBe(mine.request_id);
+    expect(check.status()).toMatchObject({ sent: 4, replies: 4, timeouts: 0 });
+    expect(service.status()).toMatchObject({ sent: 1, replies: 1, late: 0 });
+    const q = check.replyQueue;
+    await check.close();
+    for (let i = 0; i < 50 && queueDepth(q) !== -1; i++) await tick(50);
+    expect(queueDepth(q)).toBe(-1); // exclusive + auto-delete: gone with the connection
+    await service.close();
   }, 30_000);
 
   it("timeout, no worker queue, and a malformed reply dead-lettered to crm.search.reply.dlq", async () => {

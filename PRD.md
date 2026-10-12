@@ -2,13 +2,13 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 | PRD v1.18 (v1.17 + 2026-10-12 소유자 답 ①~⑧ — 웹 시안 주고받기: CRM 요청 › STUDIO 시안 › 수집기 자료 › CRM 승인 · 배포 › MQ 알림, MQ VM vhost `/studio`, 경매장 사진 규칙 통일(K Car · 오토벨만, KOLON 제외), 전송 X7(§3 D21)) |
+| 문서 | PRD v1.18 (v1.17 + 2026-10-12 소유자 답 ①~⑧ — 웹 시안 주고받기: CRM 요청 › STUDIO 시안 › 수집기 자료 › CRM 승인 · 배포 › MQ 알림, MQ VM vhost `/studio`, 경매장 사진 규칙 통일(K Car · 오토벨만, KOLON 제외), 전송 X7(§3 D21); v1.17 = v1.16 + 웹 게시 인계(§3 D20) · CRM 키트 0.6.3) |
 | 작성일 | 2026-10-12 |
 | 대상 | 고객 · CRM-agent (`yangs0520/CRM-agent`) · AUTO AUCTION ANALYSIS (G9AUTO 수집기·인코더, 중고차 벡터북 v6) |
 | 기준 규격 | 중고차 벡터북 v6.0.0 (2026-10-04) — `used_car_vector_codebook_v6.json` (layout_sha256 `7de872234ea9b830…`), `VECTORBOOK_v6.md` |
 | AUTO AUCTION ANALYSIS 현재 버전 | **코드북 6.0.0 · 인코더 enc-2.1.0** (2026-10-10 사용자 공유, §3 D7) — 첫 벡터 릴리스 `vr-6.0.0-e1` 의 기준 |
 | 등급 | 내부 매입 검토용 — 외부 공유 금지 (VECTORBOOK v6 등급 승계) |
-| 확정 | Q1~Q17 결정으로 v1.0 확정(§3 D3·D4). v1.1 은 연동 스택 결정(§3 D5)과 검토 2건(§3 R6·R7), v1.2 는 Q18~Q20 결정(§3 D6)과 TypeScript 즉시 전환(§14.2 · §14.6), v1.3 은 AUTO AUCTION ANALYSIS 현재 버전(§3 D7), v1.4 는 인코더 사실 확인 결과(Q22)·Q21 결정·문의 파서 보완(§3 D8), v1.5 는 Q23 결정과 그 구현(§3 D9). v1.6 은 시험 콘솔(§3 D10), v1.7 은 Q24 결정과 그 구현(§3 D11), v1.8 은 WhatsApp 사용자 결정과 수신 구현(§3 D12), 요청 2~5 의 검토와 구현(§3 D13), v1.9 는 사용자 정의 2건(AUTO AUCTION ANALYSIS 정규화 분류 · CRM 역할)과 요청 1~4 — 탐색 모드 · 처리 4.1 · 참조 키 4.2 · 외판·골격 판정 키 · 묶음 고객 출력(§3 D14), v1.10 은 Q31 · Q32 · Q34 결정과 그 구현(§3 D15), v1.11 은 클라우드 설치 요청(VM 인스턴스 · Apps Script URL)과 그 구현 — 설치 키트 · 버킷 다리 · CRM 화면(§3 D16), v1.12 는 문의 입력 값 · AAA 반환 값 확인 창 요청과 그 구현 — 문의·검색 탭 · 문의 시험 · AAA norm/ 시험 대역(§3 D17), v1.13 은 AAA 연결 순서 결정(1 norm/ → 2 MQ 검색 → 3 X5)과 그 구현 — MQ 클라이언트 · X5 HTTP 클라이언트 · AAA 쪽 사양 2건(§3 D18, AAA 와는 미확인), v1.17 는 요청 ⑤ 의 웹 게시 인계와 그 구현 — 받아 오기 · 발송 계획 · 승인 방식 · 결과 알리기 · 전송 X6(§3 D20), v1.18 는 2026-10-12 소유자 답 ①~⑧ 과 그 CRM 쪽 구현 — 규칙 통일 · MQ `/studio` · 웹 시안 요청 · 상태 · CRM 관리 화면 승인 · `draft.released` · 전송 X7(§3 D21). 열린 확인 사항 Q25~Q30 · Q33 · Q35~Q42 · Q44~Q78 · Q80(§12, Q79 는 닫힘) |
+| 확정 | Q1~Q17 결정으로 v1.0 확정(§3 D3·D4). v1.1 은 연동 스택 결정(§3 D5)과 검토 2건(§3 R6·R7), v1.2 는 Q18~Q20 결정(§3 D6)과 TypeScript 즉시 전환(§14.2 · §14.6), v1.3 은 AUTO AUCTION ANALYSIS 현재 버전(§3 D7), v1.4 는 인코더 사실 확인 결과(Q22)·Q21 결정·문의 파서 보완(§3 D8), v1.5 는 Q23 결정과 그 구현(§3 D9). v1.6 은 시험 콘솔(§3 D10), v1.7 은 Q24 결정과 그 구현(§3 D11), v1.8 은 WhatsApp 사용자 결정과 수신 구현(§3 D12), 요청 2~5 의 검토와 구현(§3 D13), v1.9 는 사용자 정의 2건(AUTO AUCTION ANALYSIS 정규화 분류 · CRM 역할)과 요청 1~4 — 탐색 모드 · 처리 4.1 · 참조 키 4.2 · 외판·골격 판정 키 · 묶음 고객 출력(§3 D14), v1.10 은 Q31 · Q32 · Q34 결정과 그 구현(§3 D15), v1.11 은 클라우드 설치 요청(VM 인스턴스 · Apps Script URL)과 그 구현 — 설치 키트 · 버킷 다리 · CRM 화면(§3 D16), v1.12 는 문의 입력 값 · AAA 반환 값 확인 창 요청과 그 구현 — 문의·검색 탭 · 문의 시험 · AAA norm/ 시험 대역(§3 D17), v1.13 은 AAA 연결 순서 결정(1 norm/ → 2 MQ 검색 → 3 X5)과 그 구현 — MQ 클라이언트 · X5 HTTP 클라이언트 · AAA 쪽 사양 2건(§3 D18, AAA 와는 미확인), v1.14 는 실제 경매 출품(현재 진행 \| 예정) 반영 검토와 결과 표기 수정(§3 R8), v1.15 는 Q67 · Q68 · Q69 결정과 경매 개시 · 종료 인식 검토 · 그 구현 — 출품 창 · 회차 알림(§3 D19), v1.16 은 MQ 문의 시험 "검색 0대"의 검토와 수정(§3 R9), v1.17 은 요청 ⑤ 의 웹 게시 인계와 그 구현 — 받아 오기 · 발송 계획 · 승인 방식 · 결과 알리기 · 전송 X6(§3 D20), v1.18 은 2026-10-12 소유자 답 ①~⑧ 과 그 CRM 쪽 구현 — 규칙 통일 · MQ `/studio` · 웹 시안 요청 · 상태 · CRM 관리 화면 승인 · `draft.released` · 전송 X7(§3 D21). 열린 확인 사항 Q25~Q30 · Q33 · Q35~Q42 · Q44~Q66 · Q70~Q78 · Q80(§12, Q79 는 닫힘) |
 
 **변경 이력**
 
@@ -35,6 +35,9 @@
 | v1.11 | §3 D16 — 사용자 요청(원문 그대로 기록) "1. GCP 상에 VM 인스턴스 생성 2. APP script URL 생성 요청"과 답 2개(VM = CRM VM + MQ VM 둘 다, Apps Script = CRM 화면). 이 세션은 GCP 자격 증명이 없어 **사용자가 실행하는 설치 키트** `g9-crm-kit-v0.4.0.tgz` 로 전달: `cloud/bootstrap.sh`(Cloud Shell — 전용 서비스 계정 2 · CRM 전용 버킷 · Cloud NAT · 방화벽 · VM `g9-crm` · `g9-mq`, 외부 IP 없음, IAP SSH), `setup_mq_vm.sh`(RabbitMQ TLS 5671 만 · 자체 CA · vhost `/vector` · `/crm` · 최소 권한 계정 `crm` · `aaa` · 공용 토폴로지, `g9mq`), `setup_crm_vm.sh`(PostgreSQL 16 + pgvector · Node 22 SHA-256 확인 · systemd 4개 · `g9crm`), MQ 접속 정보는 VM 끼리 파이프로. 버킷 다리 `crm cloud-sync`(`src/cloud/gcs.ts` · `bridge.ts` — 요청 처리 → 상태 파일 3개, 가린 사본만), Apps Script CRM 화면(`cloud/apps_script/` — 발송 승인 · 메시지 로그 · 요약, 웹 앱 URL 은 사용자가 배포), 선택 웹훅(`WEBHOOK_HOST` — caddy · `/webhooks/whatsapp`). 패키지 0.4.0, `crm version`. 운영 안내 `cloud/README.md`. FR-6.18 · FR-6.19, §10 · §14.1 · §14.4, 수용 기준 AC-50~AC-53, 새 확인 사항 Q44~Q54. 검토 반영(같은 판): 버킷 정책을 CRM 서비스 계정 · 승인자 · 프로젝트 소유자로 좁히고(편집자 · 뷰어 편의 권한 제거) 소프트 삭제 끔, 방화벽 차단 규칙 `g9-deny-ingress`(웹훅 외부 IP 에 SSH 가 열리지 않게), MQ 토폴로지 적재를 rabbitmq 계정이 읽을 수 있는 사본으로, 요청 잡기 표 `crm_cloud_requests`(마이그레이션 006 — 동시 실행 · 결과 재전송 때 한 번만 적용), 구분 기호가 여럿인 전화번호 가림, 메모 200자, 화면의 분류 체크 · 고객 메시지만 분류 · 읽기 실패 때 보던 것 유지, 관리 화면은 PC 의 IAP 터널로만(웹 미리보기 안 됨) |
 | v1.12 | §3 D17 — 사용자 요청(원문 그대로 기록) "APP script 배포 완료>고객 인쿼리 입력 값 확인 창이 없음&&AAA 반환 값 확인 창도 없음". Apps Script 첫 탭 **문의·검색**: 최근 14일 문의(300건) + 문의 시험 20건, 문의마다 **입력 값**(시험 콘솔 읽은 조건 문구) · **AAA 반환 값**(대역 `mq` 저장된 검색 · `aaa-norm` 시험 대역 · `none` 연결 전, 기준 · 4.1 단계 · 결과 표 · CRM 판단 · 제시 가격). 새 요청 `INQUIRY_TEST`(→ `state/tests/<id>.json`, 20건, 요청 파일은 답 뒤 지움), 새 상태 파일 `state/inquiries.json`, 요약 `inquiries_today` · `tests`. AAA 연결 전 대역: `CRM_AAA_NORM_BUCKET` 이면 AAA 버킷 `norm/` 일자 파일로 시험 콘솔과 같은 세계 · 시험 실행(`src/cloud/aaa-norm.ts` · `inquiries.ts`, PGlite 없이 메모리, "시험 대역 T(문장 임베딩 아님)"). 설치 `AAA_NORM_BUCKET` — IAM 조건으로 `norm/` 읽기 · 목록만, 균일 액세스가 아니면 멈춤. `Code.gs` `crm-0.4.1`(`getTest`), 키트 0.4.1. FR-6.20 · FR-6.21, §10, 수용 기준 AC-54~AC-56, 새 확인 사항 Q55~Q58 |
 | v1.13 | §3 D18 — 사용자 결정(원문 그대로 기록) "권장 순서 수용>1.2.3 순차 진행 요청": ① norm/ 읽기(키트 0.4.1, 끝남) ② AAA 탐색 worker + CRM MQ 클라이언트 → 실시간 검색 X2 → X3 을 RabbitMQ 로, norm/ 는 대신 경로 ③ X5 를 VPC 내부 HTTP 로. 구현(키트 0.5.0): `AmqpSearchClient`(amqplib 2.0.1 — TLS · 자체 CA, confirm · mandatory, `crm.search.reply` passive · 수동 ack, 형식 오류 → DLQ, 제한 시간 20초, 라우팅 불가 = "AAA worker 없음", 끊기면 실패 처리 · 재연결, `vector.control` → 기존 release 처리에 꽂음), 검색 대역 순서 mq → aaa-norm → none + 차단기(60초~10분), `crm mq-check` · `g9crm status` MQ 줄, `HttpLotSource`(`POST /x5/lots`, 메타데이터 ID 토큰 audience `g9-aaa-x5`, 재시도 · 검증), `crm x5-check`, bootstrap `AAA_VM`(태그 `g9-aaa` · 방화벽 `g9-allow-x5` · `CRM_X5_URL`). 계약: `SpaceReadyEvent` · `ReleaseActivatedEvent` · `ErrorCode.INVALID_REQUEST`. AAA 쪽 사양 `docs/AAA_MQ_WORKER.md` · `docs/AAA_X5_HTTP.md`. 실제 RabbitMQ 시험 5건 포함 696건. X5 = PostGraphile(Q18)을 HTTP 로 바꿈. 열린 기본값 Q59~Q66 |
+| v1.14 | §3 R8 — 사용자 요청(원문 그대로 기록) "시험 버전 결과는 작동함. 실제 경매 출품 내역(현재 진행 \| 예정) 반영 검토 요청"의 검토. 지금: MQ 검색은 원장 전체(지난 회차 포함)에서 찾고 낙찰만 빼며, X3 예측 낙찰가가 늘 비어 예정 출품은 모두 "적용 가격 없음", 경매 중 결과는 실시간 작업이 끝난 뒤에야 원장으로. 제안(계약 1.2 초안): 출품 상태 `listing_state` · `state_at`, X2 `filters.listing`(예정 · 진행 중 · 최근 유찰 창, VIS 하나), 예측 낙찰가 저장 · 반환, 수집기 DB 를 1분 안에 따름, 후보는 창 · 범위를 먼저 SQL 로. 이번 구현: 결과 표기 — 상담체결 · 후상담 낙찰 → 낙찰, 출품취소 → 취소, 미확인 · 모르는 표기 → `RESULT_UNKNOWN`(제시 안 함). 699건. 열린 질문 Q67 ~ Q69 |
+| v1.15 | §3 D19 — 사용자 결정(원문 그대로 기록) Q67 "권장 사항 수용: 유찰분 한정 희망가>후보군 입력" · Q68 "경매일.경매 종료 시각(통상 ~18:00 이전)" · Q69 "3사 동일 원칙 적용 … CRM 담당자 승인 책임 하에 외부 반출 허용" 과 검토 요청 "AAA 경매 개시 \| 경매 종료 상태 인식>상태 인식 정보>CRM 전송". 검토: 세 사이트 모두 개시 · 종료 신호가 있고(K Car `AUC_STAT_NM` · 시작~종료, 오토벨 카드 표시 · 회차 시작, KOLON `auc/status` 후상담 마감) 공지 시각은 이미 수집되지만 AAA 는 회차 상태를 기록 · 전송하지 않음. 계약 1.2(`docs/AAA_SEARCH_CONTRACT.md` §8): 출품 상태 · 회차 상태(X3 · X5 `price`), X5 `starts_at` · `ends_at`, X2 출품 창 `filters.listing`, vector.control 회차 알림 `auction.round.<state>.<source>`. 구현(키트 0.6.0): 판정(회차 개시 전만 경매 전, 개시 뒤 `IN_AUCTION`, 유찰은 경매 종료까지 · 그 뒤 `PASSED_CLOSED`, 종료를 모르면 18:00 KST), `RoundTracker`, 화면 상태 · 회차 줄, `g9crm status` `[경매 회차]`, Apps Script `crm-0.6.0`. 712건. Q67 ~ Q69 결정 |
+| v1.16 | §3 R9 — 사용자 MQ 문의 시험 결과(model · 연식 2021 ~ 2023 · 출품 창, "후보 0대 · 검색 0대 · 추천 0대 · 제외 0대 → 영업 담당자")의 검토. 0대는 AAA 쪽: 7.12.1 은 1차 후보(노드 빔 · T 상위 k×5)를 원장 전체에서 T 로 먼저 고르고 범위 · 연식은 그 뒤에 봄 — 시험용 해시 T(Q63)로는 범위 안 출품이 우연히만 듦, "사다리 범위 전체"는 결과가 없을 때의 기본 표기. CRM 결함 1건: T 기준(시험용 해시 지문 행 0.400)이 MQ 에서 해시 T 와 AAA 출품 T 의 코사인(≈ 0)에 걸려, AAA 가 범위 안 출품을 돌려줘도 모두 빠졌을 것. 수정(키트 0.6.1): T 기준은 X3 `observed.embedder_fingerprint_match` 일 때만(Q70 기본값), 시험 세계는 그 값을 정직하게, 4.1 줄에 사다리 "—" · AAA A0 제외(`diagnostics.excluded`) · 후보 0대 이유. 714건. Q70 |
 | v1.17 | §3 D20 — 사용자 요청(원문 그대로 기록) "5. CRM 작업 진행 요청" 중 CRM 몫(웹 게시 인계)과 앞선 소유자 결정 "자동 게시 범위>게시 승인 대상 전체". 웹 플랫폼(Catalogue-STUDIO `web/`)이 승인키로 공개한 WhatsApp 게시를 `crm web-posts` 가 서명한 `GET postOutbox` 로 받아 `crm_web_posts`(마이그레이션 `007_web_posts`)에 남기고, 같은 트랜잭션에서 받는 사람(WhatsApp 으로 닿고 WhatsApp 광고 · 전체 기록 중 최신이 동의, 같은 시각이면 철회, 200명까지)마다 승인 대기 발송(고정 번호, 고객 문구 = 광고 표시 · G9 AUTO TRADERS · 제목 · 주소 · 수신 거부, 영 · 프 · 스 · 러)을 만듦. 승인 방식 `crm`(기본, 사람) · `web-key`(승인키 = 발송 승인, `DispatchApprovals` 를 `web-key:<사이트>/<릴리스>` 로 — 동의 재확인 · outbox 트랜잭션 그대로). 결과는 서명한 `POST postResult` 로 건수만 — `accepted`(수) · `skipped`(받는 사람 없음 · 잘못된 게시 · 모두 반려), `sent` 는 발송기 전에는 없음, 못 보낸 결과는 다음 패스에 · 404 와 `skipped` 의 409 는 끝(`accepted` 의 409 는 닿은 것으로 봄). 문의 없는 발송의 승인은 그 채널 최신 광고 · 전체 기록이 철회면 막고 웹 게시는 동의와 그 뒤 다른 채널 철회 없음을 요구. 새 전송 X6(§3 D2) · 외부 연결 허용 목록에 G9 웹 함수 주소(§9). 키트 0.6.2 — 서비스 `g9-crm-web-posts` · `g9crm cred set web` · `web-approval` · `web-sync`. FR-6.22, §10, 수용 기준 AC-61, 새 확인 사항 Q71~Q74 |
 | v1.18 | §3 D21 — 2026-10-12 소유자 답(원문 그대로 기록) ①~⑧: ① 경매장 사진을 웹 시안 · 운영 페이지에(인용 — STUDIO VM 이 만들고 CRM 이 승인 · 배포) ② 두 저장소 규칙 통일 — 경매 출품 정보 · 낙찰가 기반 제시 가격 · 경매장 사진은 CRM 승인 아래에서 1:1 발송과 웹페이지로만(D11 결정 1 · D12 결정 4 를 웹까지) ③ O3 착수 · 첫 경로 `photos/2026-10-06/글로비스_1135/` ④ 수집기가 저장 · CRM 은 참조 값만 ⑤ 승인키는 CRM 관리 화면(CRM 이 승인 · 배포 권리) ⑥ MQ VM 은 있는 그대로 ⑦ 8단계 메서드 ⑧ K Car · 오토벨 다시 게시 문제 없음(KOLON 제외). 구현(키트 0.6.3): MQ VM vhost `/studio`(교환기 `studio.flow` · `dlx.studio`, 큐 `studio.in` · `aaa.studio` · `crm.studio` + DLQ, 계정 `studio` 추가, 셋 다 선언 권한 없음 · 자기 큐만 읽기 · topic 권한으로 자기 몫 routing key 만), 계약 `g9-studio/1`, `crm_web_drafts`(마이그레이션 `008_web_drafts`), `StudioMqClient`(confirm · mandatory · passive · 수동 ack · DLQ), `crm studio request \| events \| status` · 서비스 `g9-crm-studio`, 관리 화면 **웹 시안**(요청 · 상태 · 미리보기 · 승인자 이메일 + 승인키 → 서명 HTTPS `crmApproveDraft` 한 번 → `draft.released`), 전송 X7. 승인키는 MQ · DB · 로그 · 버킷 어디에도 없음 |
 
@@ -1492,6 +1495,136 @@ APP script 배포 완료>고객 인쿼리 입력 값 확인 창이 없음&&AAA �
 | Q65 | `aaa` 접속 정보 옮기기(Q47 의 답) | Cloud Shell 한 줄(`g9mq cred export aaa` → `g9 cred import-mq`), `/srv/g9/.creds/mq.env` root 0600 |
 | Q66 | 운영 METHOD 3(저장된 검색 · 승인 카드 · outbox 재발행 · `EXPIRED` → batch · `NO_ROUTE` 재임베딩) | 아직 시험 실행만. AAA worker 가 답하고 사이드카가 붙은 뒤 `wa-worker` 또는 별도 서비스에 `CRMAgent` 를 연결 |
 
+### R8. 검토 결과 — 실제 경매 출품(현재 진행 | 예정) 반영 (사용자 요청, v1.14)
+
+**사용자 원문 (2026-10-12, 그대로).**
+
+```text
+시험 버전 결과는 작동함. 실제 경매 출품 내역(현재 진행 | 예정) 반영 검토 요청
+```
+
+**읽은 뜻.** 문의·검색 탭의 시험 실행(§3 D17 · D18)이 동작하는 것을 확인했고, 검색 결과에 실제 경매 출품 — 지금 진행 중인 회차와 목록이 공개된 예정 회차 — 이 어떻게 반영되는지 검토해 달라는 요청. 자세한 판은 `docs/LIVE_LISTINGS_REVIEW.md`(코드 근거 · 계약 1.2 초안 · 확인 방법).
+
+**결과 — 지금 반영되는 것과 안 되는 것 (AAA v7.12.1 · 이 저장소 기준).**
+
+| 출품 상태 | 지금 | 원인 |
+| --- | --- | --- |
+| 예정(목록 공개, 경매 전) | 원장에는 목록 작업 직후 들어오지만(어제−2 ~ +7일), **추천되지 않음** — 모두 "적용 가격 없음" | AAA X3 · X5 의 `estimate_manwon` 이 늘 null. 예측 시세는 대시보드에서만 계산 |
+| 진행 중(오늘 회차) | 경매 중 낙찰이 반영되지 않음 — 회차가 끝날 때까지 '경매 전' | 원장 갱신 = 실시간 작업이 끝난 뒤. 수집기 DB 에는 10초 안에 있음 |
+| 유찰 | 희망가로 추천 — **날짜 제한 없음** | 검색 후보 = 원장 전체, 출품 상태 · 날짜 창 없음 |
+| 낙찰 · 상담체결 · 취소 · 출품취소 · 미확인 | 낙찰은 빠짐. KOLON 상담체결(금액 비공개) · 출품취소 · 결과 없는 지난 회차는 '경매 전'으로 나옴 | 결과 표기 불일치(canon 한국어 표기 ↔ AAA `SOLD` 집합 · CRM 판정), 출품취소는 원장 열이 없음 |
+
+검색 후보도 질의 T 에 기댑니다. 빔과 T 상위 k 를 원장 전체에서 뽑고 범위는 그 뒤에 검사하므로, 시험 대역 T(Q63)로는 범위 안 출품이 우연히만 후보에 듭니다. (v1.16: 사용자 MQ 시험에서 실제로 0대 — §3 R9) `norm/` 대신 경로는 가장 늦은 날짜 하루만 엽니다.
+
+**이번에 구현한 것 (C1).** `classifyLotPrice` 가 결과 표기를 `normalizeResult` 로 읽습니다(`packages/agent/src/lot-price.ts` 로 옮김, `trial/aaa-parse.ts` 는 다시 내보냄).
+
+- 상담체결 · 후상담 낙찰 · SOLD_NEGOTIATED → 낙찰: 자사 낙찰 여부가 없으면 `WON_BY_US_UNKNOWN`, 타인 낙찰이면 `NEVER_OFFERED`.
+- 출품취소 · WITHDRAWN → `CANCELLED`.
+- 미확인 · UNKNOWN · 모르는 표기 → 새 사유 `RESULT_UNKNOWN`("경매 결과 미확인, 제시 안 함").
+- 결과 없음 · '출품 예정' · '경매 예정' · LISTED 만 경매 전입니다.
+
+예측 낙찰가가 들어오는 순간 팔린 차나 철회된 차가 '경매 전'으로 제시될 길을 막았습니다. 시험 699건 통과(새 1건 — AAA 가 쓰는 모든 표기).
+
+**제안 (계약 1.2 초안 — AAA 1회차, 지시문 준비됨).**
+
+- 출품 상태 `price.listing_state` 와 `state_at`. 값은 `upcoming` · `in_auction` · `passed` · `sold` · `sold_negotiated` · `cancelled` · `withdrawn` · `unknown`.
+- X2 `filters.listing`: `states` · `passed_within_days` · `horizon_days` · `dedupe_vis`. 칸이 없으면 지금과 같은 동작입니다.
+- 예측 낙찰가를 원장에 저장하고 X3 · X5 로 반환합니다. 출품 리스트의 시세와 같은 값입니다.
+- 상태 · 결과 · 가격은 수집기 DB 를 1분 안에 따릅니다.
+- 후보는 창 · 하드 제외 · 범위를 **먼저 SQL 로** 거른 뒤 그 안에서 W > D > I 빔 · T 로 고릅니다(계약 §1.2 "범위 안").
+- 적용 가격 필터는 예측 낙찰가 · 희망가로 합니다(시작가는 쓰지 않음).
+- 같은 차(VIS)는 하나만 돌려줍니다.
+- 상담체결도 하드 제외합니다.
+- class · 아무거나의 순서 없는 `LIMIT 20000` 을 없앱니다.
+
+CRM 쪽은 계약 칸 받기 · 설정 · 화면 상태 열 · `norm/` 창(C2 ~ C6)을 AAA 와 같이 합니다. 승인 직전 X5 재확인(C7)은 운영 METHOD 3 연결 때(Q66) 합니다.
+
+**사용자 확인이 남은 것 (§12).**
+
+| # | 내용 | 권장(기본값) |
+| --- | --- | --- |
+| Q67 | 진행 중(회차 시작 뒤, 결과 전) 출품을 고객에게 제안할까 | 회차 시작 전까지만 '예정'으로 제안, 시작 뒤에는 빼고 유찰이 되면 희망가로 다시 |
+| Q68 | 유찰 차를 언제까지 제안할까 | 경매일 + 2일, 같은 차가 다시 출품되면 새 출품만 |
+| Q69 | KOLON 경매 출품(예정 · 유찰)을 고객에게 제안할까 | 내부(승인 화면)만 — AAA 저장소 CLAUDE.md §4 의 2026-10-12 규칙("KOLON 사진 · 출품 정보는 밖으로 내보내지 않는다")이 CRM 고객 제안에도 적용되는지 확인 필요. 앞선 CRM 결정(수집 사진 = G9 사진)과 KOLON 에서 다름 |
+
+→ 같은 날 Q67 · Q68 · Q69 모두 결정(§3 D19). Q69 는 권장과 달리 3사 같은 원칙.
+
+### D19. Q67 · Q68 · Q69 결정 · 경매 개시 · 종료 인식 — 출품 창과 회차 알림 (사용자 결정, v1.15)
+
+**사용자 원문 (2026-10-12, 그대로).**
+
+```text
+Q67. 권장 사항 수용: 유찰분 한정 희망가>후보군 입력
+Q68. 경매일.경매 종료 시각(통상 ~18:00 이전)
+
+* 검토요청: AAA 경매 개시 | 경매 종료 상태 인식>상태 인식 정보>CRM 전송
+
+Q69. KOLON 출품(예정·유찰)을 고객에게 제안할까요? 3사 동일 원칙 적용, 고객 제안 불가 사유 없음.
+
+* CRM 담당자 승인 책임 하에 외부 반출 허용>KOLON 약관 제14조 사진·출품 정보 내용 추후 검토 예정
+```
+
+같은 메시지의 확인 결과: 키트 0.5.2 설치 뒤 `sudo g9crm mq-check` → "AAA worker 가 851 ms 에 답했습니다 (결과 1대 · enc-2.3.0 · release vr-6.0.0-e1)" — §3 D18 의 MQ 검색이 실제 VM 사이에서 끝까지 동작함(전용 응답 큐 `crm.search.reply.<uuid>`).
+
+**읽은 뜻.**
+
+| # | 결정 | 규칙 |
+| --- | --- | --- |
+| Q67 | 권장 수용 | 출품은 회차가 **개시되기 전까지만** 경매 전(예측 낙찰가 × 가산)으로 제시. 개시 뒤 결과 없는 출품은 빼고(`IN_AUCTION`), **유찰된 출품만 희망가로 후보에 다시** 넣음 |
+| Q68 | 경매일 경매 종료까지 | 유찰 차는 그 경매일의 **경매 종료**(후상담 포함 그날 판매 끝)까지만 희망가로 제시(`PASSED_CLOSED`). 종료 = AAA 가 인식 · 공지한 시각, 모르면 그날 **18:00 KST**("통상 ~18:00 이전"). 경매일을 알 수 없으면 제시하지 않음 |
+| Q69 | 3사 같은 원칙 | KOLON 출품도 K Car · 오토벨과 같은 규칙으로 제안(CRM 담당자 승인 책임). CRM 코드에 KOLON 예외가 없어 바꿀 것 없음. AAA 저장소 `claude/web-inventory-feed` CLAUDE.md §4 의 KOLON 문장(2026-10-12)은 이 결정과 다름 → AAA 세션 지시문에 넣음. 약관 제14조 사진 · 출품 정보 검토는 나중에 |
+| 검토 요청 | 경매 개시 · 종료 인식 → CRM 전송 | 아래 |
+
+**검토 결과 — 경매 개시 · 종료 인식.** 세 사이트 모두 신호가 있고 공지 시각도 `auc.auction_event.starts_at` · `ends_at` 에 이미 들어오지만, AAA 는 **회차 상태를 기록하지도 CRM 에 보내지도 않음**(X5 는 경매일만, X3 는 아무것도). 사이트별 신호(코드 근거는 `docs/LIVE_LISTINGS_REVIEW.md` §7 · `docs/AAA_SEARCH_CONTRACT.md` §8.2):
+
+| 사이트 | 개시 | 종료 | 공지 시각 |
+| --- | --- | --- | --- |
+| K Car | 결과 행 `AUC_STAT_NM` 진행 · 경매중, 첫 결과 | `AUC_STAT_NM` 종료 · 마감 = 입찰 종료(후상담은 그 뒤에도) | `AUC_STRT_END_DATETIME` 시작 ~ 종료 |
+| 오토벨 | 카드 '경매 중 · 진행', 첫 결과 | 회차 종료 표시 없음 — 모든 출품에 결과 = 입찰 종료, 후상담은 그 뒤에도 | 회차 시작만(수집 기본값 18:30 은 수집 창) |
+| KOLON | 공개 `auc/status` 회차 상태 이름 · 출품 '진행' | `auc/status` 후상담 마감 `aftDeadLineDate` · 상태 이름 | `aucStartPlanDate` · `aftDeadLineDate` |
+
+**결정한 설계 (계약 1.2, `docs/AAA_SEARCH_CONTRACT.md` §8).**
+
+| 영역 | 결정 |
+| --- | --- |
+| 회차 상태 | `scheduled` · `open` · `closed` — 개시 = 관측 신호 또는 공지(없으면 사이트 기본) 시작이 지남, 종료 = 관측 신호 또는 공지 종료, 없으면 경매일 18:00 KST. 실시간 작업 중 수집기 DB 를 60초 안에 따름 |
+| 출품 상태 | `upcoming` · `in_auction` · `passed` · `sold` · `sold_negotiated` · `cancelled` · `withdrawn` · `unknown`(검색할 때 수집기 DB 에서) |
+| 전송 | ① X3 결과 `price.listing_state` · `state_at` · `round_state` · `round_ends_at`(검색 시점 정본) ② X5 같은 칸 + `listing.starts_at` · `ends_at`(승인 직전 재확인) ③ vector.control `auction.round.<state>.<source>` `AuctionRoundEvent`(바뀔 때 + 10분마다, 출품 정보 없음). 새 MQ 권한 없음 — 실제 RabbitMQ 로 확인 |
+| X2 출품 창 | `filters.listing {states: [upcoming, passed], horizon_days: 7, passed_until: round_close, dedupe_vis: true}` — AAA 가 순위 전에 SQL 로(범위도 먼저), 없으면 1.1 동작. v7.12.1 worker 는 무시(스키마가 모르는 칸을 막지 않음) |
+| CRM 판정 | 회차 상태 = AAA(X3 · X5) → 회차 알림 → X5 경매일 · 시각(지난 날 종료, 다음 날 개시 전, 경매일에는 공지 시작부터 — 시작을 모르면 그날 처음부터 개시). 종료 시각이 지나면 무엇을 들었든 종료. 결과 없음 + 개시 전 → 예측 낙찰가, 개시 뒤 → `IN_AUCTION`, 종료 뒤 → `RESULT_UNKNOWN`. 유찰 + 종료 전 → 희망가, 종료 뒤 · 경매일 모름 → `PASSED_CLOSED`. AAA 의 출품 상태가 결과 표기보다 앞섬 |
+| 적용 범위 | 실시간 검색(MQ, `norm/` 최근 날짜)은 검색 시각으로 판정, 날짜를 고른 문의 시험 · 시험 콘솔 · 다른 METHOD 는 창 없이(그날 그대로) |
+| 설정 | `listing_horizon_days` 7 · `auction_close_fallback_kst` "18:00"(설정 파일 — 관리 화면 칸은 아직) |
+| 화면 · 상태 | 문의·검색 탭 결과마다 상태("예정 D-2 · 13:00 개시" · "진행 중" · "유찰 · 17:55 경매 종료" · "유찰 · 경매 종료"), 탭 위 회차 알림 줄, X2 줄 끝 "출품 창: 예정(개시 전 · 7일 안) · 유찰(경매 종료까지) · 차 1대씩", `sudo g9crm status` `[경매 회차]`, Apps Script `crm-0.6.0` |
+| 캐시 | 실제 문의의 시험 검색은 KST 시각(1시간) · 회차 알림 변화 · release · 설정이 같을 때만 다시 쓰고 바뀌면 다시 검색(하루 캐시였음) |
+
+**구현.** `packages/contracts/src/messages.ts`(`ListingState` · `RoundState` · `ListingFilter` · `AuctionRoundEvent`, `LotPrice` · `Listing` · X2 칸) · `config.ts` · `packages/agent/src/listing.ts`(새 — `normalizeResult` 를 옮김, `roundStateAt` · `listingStateOf` · `listingStateText` · `listingClockOf`) · `lot-price.ts`(`IN_AUCTION` · `PASSED_CLOSED`) · `mq/rounds.ts`(새 `RoundTracker`) · `mq/client.ts`(제어 큐에 `auction.round.#`) · `v6/targeting.ts`(`listingClock` · X2 `filters.listing`) · `cloud/{mq-backend,aaa-norm,inquiries}.ts` · `cloud/g9crm` · `cloud/apps_script/{Index.html,Code.gs}` · 스키마 다시 생성 · `docs/{AAA_SEARCH_CONTRACT,AAA_MQ_WORKER,AAA_X5_HTTP,LIVE_LISTINGS_REVIEW}.md`.
+
+**검증.** 시험 712건 통과(전 699): `listing.test.ts` 9(회차 상태 · Q67 · Q68 판정 · 화면 문구 · X2 창 · `RoundTracker`), `apps-script.test.ts` 1(Chromium — 결과마다 상태 · 경매 회차 줄, 마크업은 글자로), `cloud.test.ts` 출품 창 MQ 1(경매일 14:00 시작 모름 → `IN_AUCTION`, AAA 유찰 → 희망가 37,500,000, 17:56 → `PASSED_CLOSED`, 회차 알림 종료 → 제외, 날짜 지정 시험은 창 없음), `mq.test.ts` 1, **실제 RabbitMQ** `mq-live.test.ts` 1(`aaa` 가 보낸 `auction.round.open.kolon` 을 `crm` 이 받음). 시험 AAA 날짜(10-06)는 클라우드 · 화면 시험에서 **내일(10-12)로 옮겨** 올림(`putAaaDay(…, AAA_LIVE_DATE)`) — 시계(10-11)보다 지난 날이면 이제 아무것도 제시되지 않으므로.
+
+**남은 것.** AAA 쪽(지시문 2판 — 예측 낙찰가 · 출품 상태 · 회차 인식과 알림 · 출품 창 · CLAUDE.md KOLON 문장), `norm/` 대신 경로의 날짜 창(검토 C6), 승인 직전 X5 재확인(C7, Q66), 관리 화면의 출품 창 설정 칸, 다른 METHOD(1 · 2 · 4 · 벡터북)의 창 적용(운영에 붙을 때).
+
+### R9. 검토 결과 — MQ 문의 시험 "검색 0대"(시험용 해시 T) (사용자 시험 결과, v1.16)
+
+사용자가 붙여 준 AAA 반환 값(키트 0.6.0, 요지): "AAA 검색(X2 → X3, MQ) — release vr-6.0.0-e1 · T: 시험용 해시 … · X5 사용", 검색 방식 model, 검색 점수 기준 "T 유사도 ≥ 0.400 · 범위 안 결과 없음", 4.1 탐색 단계 "방식 model · 1차 사슬 V (VIN W > D > I) · 사다리 범위 전체 · 후보 0대", X2 필터 "연식 2021 ~ 2023 · … 출품 창: 예정(개시 전 · 7일 안) · 유찰(경매 종료까지) · 차 1대씩", 결과 "검색 0대 · 추천 0대 · 제외 0대 — 요청 차종 범위 안의 검색 결과 없음 → 영업 담당자 (FR-6.4)".
+
+| 확인 | 결과 |
+| --- | --- |
+| MQ 왕복 · X2(계약 1.2 출품 창) · 화면(0.6.0) | 정상 — X2 가 출품 창을 싣고 AAA worker 가 답함 |
+| 0대가 생긴 자리 | AAA — X3 에 결과가 없음. CRM 이 뺀 차는 0대 |
+| 원인 1 — AAA 7.12.1 `encoder/g9_encoder/search_request.py` | model · spec · anything(T 있음)은 1차 후보를 **T 로 먼저** 고름: 노드 중심과 T 코사인 상위 `beam_b`(20) 노드의 출품(k×5 = 50대에서 멈춤) + 원장 전체 T 상위 k×5(50대). 범위 · 세대 · 연식 · 가격 등 A0 필터는 그 뒤. 시험용 해시 T 는 AAA 의 T(arctic-embed)와 다른 공간이라 이 약 100대 안에 범위 안 출품이 우연히만 듦 → 후보 0 → 결과 0. "사다리 범위 전체"는 결과가 없을 때 AAA 가 쓰는 기본 표기(실제로 넓힌 것이 아님) |
+| 원인 2 — CRM (AAA 가 '범위 먼저'로 고친 뒤 드러날 결함) | CRM 의 T 기준(시험용 해시 지문 행 abs 0.400 · rel 0.55)은 시험 세계(출품 T 도 해시)에서 보정한 값. MQ 에서는 AAA 가 해시 T 와 자기 출품 T 의 코사인(≈ 0)을 돌려주므로, 범위 안 출품이 와도 모두 "검색 점수 기준 미만"으로 빠졌을 것 — Q63 의 "T 유사도 점수 · 기준은 … 뜻이 없음"과 어긋남 |
+
+**수정 (키트 0.6.1).**
+
+- **T 기준(Q70 기본값):** AAA 가 같은 임베더의 T 라고 확인할 때(X3 `observed.embedder_fingerprint_match`)만 겁니다. 아니면 검색 점수 기준 줄이 "기준 미적용 — 질의 T 가 AAA 출품 T 와 다른 임베더(시험용 해시 · 임베더 사이드카 없음, Q63)라 T 유사도에 뜻이 없음: 범위 · 필터 · 가격 상태로만 판정 (Q70)" 이 되고, 범위 · 필터 · 가격 상태(Q67 · Q68)는 그대로 판정합니다. 신형 / 구형 선호 가점은 그대로 model · spec 에서. 시험 세계(`TrialSearchClient`)는 이 값을 정직하게 보냅니다 — 질의 T 가 시험용 해시면 true(출품 T 도 해시), 다른 임베더면 false(전에는 늘 false 였고 CRM 이 읽지 않았음).
+- **4.1 탐색 단계:** 후보 0대면 사다리 "—", AAA 가 `diagnostics.excluded {hard, filter}` 를 보내면 "AAA A0 필터: 1차로 읽은 출품 N대 → 하드 제외 a · 범위·필터 제외 b → 후보 c대", model · spec 이고 다른 임베더 T 로 후보 0대면 이유 한 줄("후보 0대 이유: AAA 는 1차 후보(노드 빔 · T 상위)를 원장 전체에서 T 로 먼저 고르고 범위 · 연식은 그 뒤에 봄 — 시험용 해시 T로는 범위 안 출품이 우연히만 후보에 듦 (AAA 작업 프롬프트 v2 6번 '범위 먼저' · 임베더 사이드카 Q63)"). Apps Script 는 바뀌지 않음(`crm-0.6.0` 그대로 — 줄은 VM 이 만듦).
+
+**구현.** `packages/agent/src/v6/targeting.ts`(`ThresholdApplied.ungated` "mode" \| "embedder", `gated = T 모드 && 같은 임베더`) · `trial/world-core.ts`(`observed.embedder_fingerprint_match`) · `trial/hits.ts`(`thresholdText` · `processSummary` · `a0Excluded`) · `cloud/{aaa-norm,mq-backend,inquiries}.ts`(`AaaRun.a0`) · `trial/pages.ts`.
+
+**검증.** 시험 714건 통과(전 712): `methods.test.ts` 1(다른 임베더 T 와 잡음 코사인 → 기준 미적용 · 투싼 4대 제시 · 쏘렌토는 범위 밖, 같은 임베더 → 모두 기준 미만 · 영업, 차급 요청은 "기준 없음"), `cloud.test.ts` 1(사용자 화면 재현 — 결과 0 · A0 하드 2 · 범위·필터 98 → 4.1 세 줄과 기준 미적용, 범위 안 잡음 코사인 → 제시 1, 같은 임베더 → 0), 시험 세계 단언 2(`trial-data` · `trial-console`).
+
+**남은 것.** AAA 쪽 — 지시문 v2 6번 '범위 먼저'(범위 · 세대 · 연식으로 후보를 먼저 정하고 T 는 그 안의 순위만), 그리고 1번 예측 낙찰가 · 2~5번 출품 상태 · 창. CRM 쪽 — 임베더 사이드카(Q63 · Q52). 그 전까지 MQ 의 model · spec 문의는 대부분 0대이므로, 날짜를 골라 `norm/` 시험 대역(출품 T 도 해시라 T 비교에 뜻이 있음)으로 보거나 차급 · 아무거나 요청(T 없음, AAA G 사슬)으로 봅니다. 예측 낙찰가가 오기 전에는 예정 출품은 "적용 가격 없음"으로 빠집니다.
+
 ### D20. 웹 게시 인계 — 웹 플랫폼 승인 게시를 CRM 발송 게이트로 (사용자 요청, v1.17)
 
 **사용자 원문 (2026-10-11, 그대로).**
@@ -1611,7 +1744,7 @@ CRM 요청>STUDIO 시안 생성 시작>COLLECOR 자료 요청>STUDIO 전송 데�
 | MQ VM 전송 | 200 뒤 곧바로 `draft.released`. 브로커가 확인하지 않으면 줄에 남고 `g9-crm-studio` 가 1분 뒤부터 다시 보냄(한 번 확인되면 끝). 본문은 STUDIO 가 받는 모양 그대로 검사(시안 id · `versionName`/`releaseName` 200자 · 공백 없음 · https 운영 주소 — 웹 200 답의 `releaseName` 도 같은 규칙, 아니면 `bad-answer`) |
 | 접속 정보 | CRM VM: `g9crm cred import-mq` 가 `CRM_STUDIO_AMQP_URL=amqps://crm:…@g9-mq…:5671/%2Fstudio` 를 더 씀(없으면 `CRM_AMQP_URL` 의 vhost 를 `/studio` 로 바꿔 씀), crm 계정만 받음, 저장 뒤 `g9-crm-sync` · `g9-crm-studio` · `g9-crm-admin` 재시작. 관리 화면 서비스가 `mq.env` · `web.env` 를 읽음(요청 · 승인). 수집기 VM: `g9mq cred export aaa` → `sudo g9 cred import-mq`(`/studio` · `/vector`). STUDIO VM: `g9mq cred export studio`(`vhost: "/studio"`, `vhosts: ["/studio"]`) → `sudo g9studio cred import-mq`(STUDIO 키트 — `bootstrap_studio.sh` 가 이미 옮김). 둘 다 Cloud Shell 한 줄(값은 화면 · 파일에 남지 않음) |
 | 상태 · 확인 | `sudo g9crm status` 의 `[웹 시안]`(MQ 상태 · 받음 · 형식 오류 · 보냄 · 상태별 건수 · 승인 꺼짐 여부 — `/run/g9-crm-studio/status.json`, 비밀 없음) · `sudo g9crm studio`(목록) · `sudo g9crm studio-sync`(한 번 연결 · 쌓인 알림 받기 · 못 보낸 것 다시 보내기) · `sudo g9crm log studio` · `sudo g9mq status`(`/studio` 권한 · topic 권한 · 큐) |
-| 버전 | 키트 **0.6.3**(세 패키지 · lock · `KIT_VERSION` · `cloud/VERSION`). Apps Script 는 바뀌지 않음(`crm-0.5.0`) |
+| 버전 | 키트 **0.6.3**(세 패키지 · lock · `KIT_VERSION` · `cloud/VERSION`). Apps Script 는 바뀌지 않음(`crm-0.6.0` 그대로) |
 
 **전송 X7 (§3 D2 에 더함).**
 
@@ -1635,7 +1768,7 @@ CRM 요청>STUDIO 시안 생성 시작>COLLECOR 자료 요청>STUDIO 전송 데�
 
 **구현.** `packages/agent/src/studio/{contract,settings,client,approve,flow,service}.ts` · `storage/web-drafts.ts` · `storage/migrations.ts`(`008_web_drafts`) · `admin/web-drafts.ts` · `admin/server.ts`(웹 시안 탭) · `cli.ts`(`studio request | events | status`, 관리 화면 연결) · `mq/client.ts`(`checkExchange` · `appId` · `TOPOLOGY_MISSING`) · `cloud/status-file.ts` · `cloud/{setup_mq_vm.sh,g9mq,rabbitmq/definitions.json,g9crm,setup_crm_vm.sh,bootstrap.sh,systemd/g9-crm-studio.service,systemd/g9-crm-admin.service}`. 키트 0.6.3.
 
-**검증.** `npm run build` · `npm run typecheck` 통과, 시험 760건 통과 · 건너뜀 0(이번 단계 전 718 — 이 환경에는 RabbitMQ 3.12 와 PostgreSQL 16 이 있어 실제 브로커 · DB 시험도 돎): 새 `studio.test.ts` 37 — 계약(참조 값: K Car · 오토벨 폴더 · VIS 통과, KOLON · 코오롱 · 오토허브 · 차량번호 모양 · 17자리 VIN · 없는 날짜 · `..` · 역슬래시 · 51개 · 중복 거절; `draft.request` · `draft.released` 본문 그대로; `crm.studio` 메시지 거절 22가지 — 종류 · routing key · `type` · `correlation_id` · `from` · `app_id` · 사이트 · `at` · 크기 · 형식 · 각 종류의 값), 설정(`CRM_STUDIO_AMQP_URL` · `CRM_AMQP_URL` 에서 `/studio` 만들기 · vhost · amqps · CA, 오류에 비밀번호 없음; 승인 설정 · 비밀 값 앞뒤 공백 뗌), 메모리 브로커 `/studio`(보내기 속성 · `studio.in` 에만 도착, 알림으로 상태 이동 · 중복 · 늦은 알림 · 모르는 요청은 바꾸지 않고 ack, 계약 밖 3종 · 처리 오류 → `crm.studio.dlq`, topic 권한 밖 → `ACCESS_REFUSED` 와 재연결, 라우팅 불가 → `NO_ROUTE`, nack, 토폴로지 없음 → `TOPOLOGY_MISSING`, 브로커 꺼짐 → 기록 · 1분 뒤 한 번 다시 보냄), 승인(웹 시험 벡터 4번 재현, 200 → `released` · `draft.released`, 키가 DB · 로그 · 메시지에 없음, 403 `not-approver` · `bad-key` → 고친 키로 다시, 응답을 잃은 승인(웹은 배포) → `approve_failed` `http-0` → 다른 승인자 409 · 틀린 키 403 → 같은 승인자 다시 → 웹 200 `already` → `released` · `draft.released` 한 번, 409 4종 · 409 `superseded` → 대체됨(끝, 다시 승인해도 웹을 부르지 않음) · 같은 사이트의 새 `draft.ready` 가 앞선 `ready` · 틀린 키 줄을 대체하고 승인 중 · 응답 없음 · 다른 사이트 · 늦게 온 앞선 시안은 그대로 · 5회 잠김 · `locked` · 401 · 응답 없음 · 입력 검사는 웹을 부르지 않음, 바쁨 · 5분 뒤 다시, 확인 안 된 `draft.released` 한 번 다시), 관리 화면(CSRF · KOLON 거절 · 목록 · 상세 · 승인 양식 · 틀린 키 403 에 키가 다시 보이지 않음 · 대체됨 시안은 승인 양식 없음 · 미리보기 링크 아님 · 목록 승인 대기 수에서 빠짐 · 배포 뒤 409 · MQ · 웹 설정이 없을 때 문구), CLI(`studio status` · `request` 의 설정 · 입력 오류 종료 2 · 출력에 비밀번호 없음), Apps Script 요청 종류로는 승인 불가, 키트(`definitions.json` 토폴로지가 계약과 같음, `setup_mq_vm.sh` 권한 · topic 권한 문자열 — 각 계정의 쓰기 패턴이 자기 종류에만 맞음, `bash -n` 6개, 유닛 · `UNITS` · 관리 화면 env, root 에서 `g9mq cred export` 세 계정 · `g9crm cred import-mq` 가 crm 만 받고 `/studio` 주소를 쓰며 세 서비스를 다시 시작). `mq-live.test.ts` +2 — **실제 RabbitMQ 3.12**(`setup_mq_vm.sh` 시험 모드): `/studio` 권한 · topic 권한 표가 계약 그대로, `studio` 는 `/vector` 거부, `crm` 의 `studio.in` 읽기 · 큐 선언 · `data.ready` 보내기 거부(`write access to topic 'data.ready' … refused for user 'crm'`), `aaa` 의 `crm.studio` 읽기 거부, `studio` 의 `draft.request` 거부; 대역 STUDIO(`studio` 계정) · 대역 수집기(`aaa` 계정)와 8단계 끝까지 — `draft.released` 가 `studio.in` 에 도착 · 계약 밖 알림 `crm.studio.dlq` 1건 · `crm studio request` 종료 0 · `crm studio events --once` 가 알림 3건 반영. `postgres-live.test.ts` +1(실제 PostgreSQL 16: 같은 알림이 동시에 두 번 → 한 번 적용, 승인 두 번 동시 → 한 번 잡힘). `storage.test.ts` 마이그레이션 목록. 키트: `make_kit.sh` 0.6.3(비밀 검사 통과, 새 유닛 · `definitions.json` 포함), `systemd-analyze verify`(이 환경에 `/opt/node` 가 없다는 것 말고 문제 없음), 임시 루트에서 `g9crm status` 의 `[웹 시안]` 줄, 관리 화면을 띄워 웹 시안 탭(설정 없을 때 문구) 확인. **실제 STUDIO VM · 수집기 v7.11.23 · 웹 `crmApproveDraft` 와는 미확인** — 세 VM 과 웹 함수를 설치한 뒤 `cloud/README.md` 18장 순서로 한 번 끝까지.
+**검증.** `npm run build` · `npm run typecheck` 통과, 시험 760건 통과 · 건너뜀 0 — 기준 브랜치(키트 0.6.1)와 합친 뒤 35파일 778건 통과 · 건너뜀 0(이번 단계 전 718 — 이 환경에는 RabbitMQ 3.12 와 PostgreSQL 16 이 있어 실제 브로커 · DB 시험도 돎): 새 `studio.test.ts` 37 — 계약(참조 값: K Car · 오토벨 폴더 · VIS 통과, KOLON · 코오롱 · 오토허브 · 차량번호 모양 · 17자리 VIN · 없는 날짜 · `..` · 역슬래시 · 51개 · 중복 거절; `draft.request` · `draft.released` 본문 그대로; `crm.studio` 메시지 거절 22가지 — 종류 · routing key · `type` · `correlation_id` · `from` · `app_id` · 사이트 · `at` · 크기 · 형식 · 각 종류의 값), 설정(`CRM_STUDIO_AMQP_URL` · `CRM_AMQP_URL` 에서 `/studio` 만들기 · vhost · amqps · CA, 오류에 비밀번호 없음; 승인 설정 · 비밀 값 앞뒤 공백 뗌), 메모리 브로커 `/studio`(보내기 속성 · `studio.in` 에만 도착, 알림으로 상태 이동 · 중복 · 늦은 알림 · 모르는 요청은 바꾸지 않고 ack, 계약 밖 3종 · 처리 오류 → `crm.studio.dlq`, topic 권한 밖 → `ACCESS_REFUSED` 와 재연결, 라우팅 불가 → `NO_ROUTE`, nack, 토폴로지 없음 → `TOPOLOGY_MISSING`, 브로커 꺼짐 → 기록 · 1분 뒤 한 번 다시 보냄), 승인(웹 시험 벡터 4번 재현, 200 → `released` · `draft.released`, 키가 DB · 로그 · 메시지에 없음, 403 `not-approver` · `bad-key` → 고친 키로 다시, 응답을 잃은 승인(웹은 배포) → `approve_failed` `http-0` → 다른 승인자 409 · 틀린 키 403 → 같은 승인자 다시 → 웹 200 `already` → `released` · `draft.released` 한 번, 409 4종 · 409 `superseded` → 대체됨(끝, 다시 승인해도 웹을 부르지 않음) · 같은 사이트의 새 `draft.ready` 가 앞선 `ready` · 틀린 키 줄을 대체하고 승인 중 · 응답 없음 · 다른 사이트 · 늦게 온 앞선 시안은 그대로 · 5회 잠김 · `locked` · 401 · 응답 없음 · 입력 검사는 웹을 부르지 않음, 바쁨 · 5분 뒤 다시, 확인 안 된 `draft.released` 한 번 다시), 관리 화면(CSRF · KOLON 거절 · 목록 · 상세 · 승인 양식 · 틀린 키 403 에 키가 다시 보이지 않음 · 대체됨 시안은 승인 양식 없음 · 미리보기 링크 아님 · 목록 승인 대기 수에서 빠짐 · 배포 뒤 409 · MQ · 웹 설정이 없을 때 문구), CLI(`studio status` · `request` 의 설정 · 입력 오류 종료 2 · 출력에 비밀번호 없음), Apps Script 요청 종류로는 승인 불가, 키트(`definitions.json` 토폴로지가 계약과 같음, `setup_mq_vm.sh` 권한 · topic 권한 문자열 — 각 계정의 쓰기 패턴이 자기 종류에만 맞음, `bash -n` 6개, 유닛 · `UNITS` · 관리 화면 env, root 에서 `g9mq cred export` 세 계정 · `g9crm cred import-mq` 가 crm 만 받고 `/studio` 주소를 쓰며 세 서비스를 다시 시작). `mq-live.test.ts` +2 — **실제 RabbitMQ 3.12**(`setup_mq_vm.sh` 시험 모드): `/studio` 권한 · topic 권한 표가 계약 그대로, `studio` 는 `/vector` 거부, `crm` 의 `studio.in` 읽기 · 큐 선언 · `data.ready` 보내기 거부(`write access to topic 'data.ready' … refused for user 'crm'`), `aaa` 의 `crm.studio` 읽기 거부, `studio` 의 `draft.request` 거부; 대역 STUDIO(`studio` 계정) · 대역 수집기(`aaa` 계정)와 8단계 끝까지 — `draft.released` 가 `studio.in` 에 도착 · 계약 밖 알림 `crm.studio.dlq` 1건 · `crm studio request` 종료 0 · `crm studio events --once` 가 알림 3건 반영. `postgres-live.test.ts` +1(실제 PostgreSQL 16: 같은 알림이 동시에 두 번 → 한 번 적용, 승인 두 번 동시 → 한 번 잡힘). `storage.test.ts` 마이그레이션 목록. 키트: `make_kit.sh` 0.6.3(비밀 검사 통과, 새 유닛 · `definitions.json` 포함), `systemd-analyze verify`(이 환경에 `/opt/node` 가 없다는 것 말고 문제 없음), 임시 루트에서 `g9crm status` 의 `[웹 시안]` 줄, 관리 화면을 띄워 웹 시안 탭(설정 없을 때 문구) 확인. **실제 STUDIO VM · 수집기 v7.12.2 · 웹 `crmApproveDraft` 와는 미확인** — 세 VM 과 웹 함수를 설치한 뒤 `cloud/README.md` 18장 순서로 한 번 끝까지.
 
 **사용자 확인이 남은 것 (기본값으로 동작, §12).**
 
@@ -2153,7 +2286,7 @@ Meta Cloud API 웹훅을 받아 CRM 원장(`crm_messages`)에 넣는 계약입�
 
 ## 12. 확인이 필요한 것
 
-Q1~Q24 는 모두 결정·확인되었습니다(§3 D3·D4·D6·D8·D9·D11). v1.9 의 열린 질문은 Q25~Q38 입니다. Q30~Q38 은 §3 D14 의 기본값이며, 답이 오기 전까지 기본값으로 동작합니다. v1.10 에서 Q31 · Q32 · Q34 가 결정되었고(§3 D15), 그 구현에서 나온 기본값을 Q39~Q42 으로 올렸습니다. v1.11 의 클라우드 설치(§3 D16)에서 나온 기본값은 Q44~Q54 입니다(Q43 번호는 쓰지 않았습니다). v1.12 의 문의·검색(§3 D17)에서 나온 기본값은 Q55~Q58 입니다. v1.13 은 AAA 연결 순서(§3 D18)의 기본값 Q59~Q66 을 더했습니다(Q47 은 Q65 로 답함). v1.17 의 웹 게시 인계(§3 D20)에서 나온 기본값은 Q71~Q74 입니다. v1.18 의 웹 시안 주고받기(§3 D21)에서 나온 기본값은 Q75~Q80 입니다(Q79 는 웹 `crmApproveDraft` 가 같은 요청의 재승인에 이미 한 배포로 답하게 바뀌어 닫힘).
+Q1~Q24 는 모두 결정·확인되었습니다(§3 D3·D4·D6·D8·D9·D11). v1.9 의 열린 질문은 Q25~Q38 입니다. Q30~Q38 은 §3 D14 의 기본값이며, 답이 오기 전까지 기본값으로 동작합니다. v1.10 에서 Q31 · Q32 · Q34 가 결정되었고(§3 D15), 그 구현에서 나온 기본값을 Q39~Q42 으로 올렸습니다. v1.11 의 클라우드 설치(§3 D16)에서 나온 기본값은 Q44~Q54 입니다(Q43 번호는 쓰지 않았습니다). v1.12 의 문의·검색(§3 D17)에서 나온 기본값은 Q55~Q58 입니다. v1.13 은 AAA 연결 순서(§3 D18)의 기본값 Q59~Q66 을 더했습니다(Q47 은 Q65 로 답함). v1.14 는 실제 경매 출품 반영 검토(§3 R8)의 질문 Q67~Q69 를 더했고, v1.15 에서 셋 모두 결정되었습니다(§3 D19). v1.16 은 MQ 문의 시험 결과 검토(§3 R9)의 기본값 Q70 을 더했습니다. v1.17 의 웹 게시 인계(§3 D20)에서 나온 기본값은 Q71~Q74 입니다. v1.18 의 웹 시안 주고받기(§3 D21)에서 나온 기본값은 Q75~Q80 입니다(Q79 는 웹 `crmApproveDraft` 가 같은 요청의 재승인에 이미 한 배포로 답하게 바뀌어 닫힘).
 
 | # | 질문 | 내용 | 지금 |
 | --- | --- | --- | --- |
@@ -2195,10 +2328,14 @@ Q1~Q24 는 모두 결정·확인되었습니다(§3 D3·D4·D6·D8·D9·D11). v1
 | Q60 | X5 를 VPC 안 평문 HTTP 로 둘까 | ID 토큰(1시간, 대상 `g9-aaa-x5` 전용)이 유일한 문. `default-allow-internal`(10.128.0.0/9 모든 포트)이 있으면 VPC 안 다른 VM 도 8095 에 닿음. Google 은 VM 간 트래픽을 물리 경계를 넘을 때 암호화 | 기본값: 평문 + 토큰, AAA 는 내부 IP 에서만 들음. 필요하면 MQ 처럼 자체 CA 로 https(CRM 쪽은 https 를 이미 받음) |
 | Q61 | X5 응답에 `vis`(VIN 10~17) 칸을 둘까 | §3 D15 는 허용. `LotLookupItem` 에 칸이 없음(계약 §5 항목 6) | 기본값: 없음. 승인 카드가 X5 로 VIS 를 보여야 하면 계약에 더함 |
 | Q62 | 대화형 · batch 라우팅 키 | §3 R3 그림은 키 하나가 두 큐로 — direct 교환기에서는 요청이 두 큐에 복사되어 두 번 탐색됨 | 기본값: `search.text.<R>`(대화형, 매니페스트 키) · `search.text.<R>.batch` |
-| Q63 | MQ X2 의 T — CRM VM 에 임베더 사이드카가 없음 | AAA 의 T 유사도 점수 · 기준은 시험용 해시 T 와의 비교라 뜻이 없음. 범위 · 필터 · 9종 · 그룹 · 판정은 실제 값 | 기본값: 시험용 해시 T 를 보내고 메모에 표시. 사이드카를 두면 `CRM_EMBEDDER_URL`(같은 기종 Q52 와 함께 결정) |
+| Q63 | MQ X2 의 T — CRM VM 에 임베더 사이드카가 없음 | AAA 의 T 유사도 점수 · 기준은 시험용 해시 T 와의 비교라 뜻이 없음. 범위 · 필터 · 9종 · 그룹 · 판정은 실제 값. AAA 7.12.1 은 1차 후보도 T 로 고르므로 model · spec 문의는 대부분 0대(§3 R9) | 기본값: 시험용 해시 T 를 보내고 메모에 표시, 이 T 에는 T 기준을 걸지 않음(Q70). 사이드카를 두면 `CRM_EMBEDDER_URL`(같은 기종 Q52 와 함께 결정) |
 | Q64 | 활성 release 알림을 놓친 CRM | RabbitMQ 에는 마지막 값을 남기는 기능이 없어, CRM 이 다시 붙기 전의 `release.activated` 는 사라짐 | 기본값: AAA 가 시작 때 · 10분마다 다시 알림. 그 전에는 `CRM_RELEASE_ID`, 없으면 `vr-6.0.0-e1` |
 | Q65 | `aaa` 접속 정보를 수집기 VM 에 어떻게 줄까(Q47 의 답) | 비밀번호는 MQ VM root 파일에만 있음 | 기본값: Cloud Shell 한 줄 `gcloud compute ssh g9-mq … 'sudo g9mq cred export aaa' \| gcloud compute ssh g9-collector … 'sudo g9 cred import-mq'`(AAA 쪽 새 명령) → `/srv/g9/.creds/mq.env`(root 0600) |
 | Q66 | 운영 METHOD 3 를 언제 붙일까 | 지금 MQ · X5 는 문의·검색의 시험 실행에만 쓰임(저장 · 발송 계획 없음). FR-3.5(outbox 재발행) · 3.7(`EXPIRED` → batch) · 3.8(`NO_ROUTE` 재임베딩)도 그때 | 기본값: AAA worker 가 답하고 사이드카가 붙은 뒤 `CRMAgent` 를 `wa-worker`(또는 별도 서비스)에 연결 — 승인 흐름은 그대로 |
+| Q67 | 진행 중(오늘 회차 시작 뒤, 결과 전) 출품을 고객에게 제안할까 | 승인 → 고객 회신 → 입찰 사이에 호명될 가능성이 큼. AAA 는 `lot_current.status = IN_AUCTION` 을 바로 가짐(§3 R8) | **결정(v1.15, §3 D19)** — 권장 수용: 회차 개시 전까지만 경매 전으로 제시, 개시 뒤에는 유찰분만 희망가로 후보(`IN_AUCTION`) |
+| Q68 | 유찰 차를 언제까지 제안할까 | 지금은 날짜 제한 없음 — 모든 지난 회차의 유찰 차가 희망가로 나옴 | **결정(v1.15, §3 D19)** — 그 경매일의 경매 종료까지(통상 ~18:00 이전 — 종료를 모르면 18:00 KST), 그 뒤 `PASSED_CLOSED` |
+| Q69 | KOLON 경매 출품(예정 · 유찰)을 고객에게 제안할까 | AAA 저장소 `claude/web-inventory-feed` CLAUDE.md §4(2026-10-12 "사용자 결정"): KOLON 사진 · 출품 정보는 약관 제14조 해석대로 밖으로 내보내지 않음, 다시 게시할 경매장 사진은 K Car · 오토벨뿐. 앞선 CRM 결정(§3 D12 — 수집 사진 = G9 사진, 승인 뒤 발송)과 KOLON 에서 다름 | **결정(v1.15, §3 D19)** — 3사 같은 원칙, CRM 담당자 승인 책임 하에 반출 허용. KOLON 약관 제14조 검토는 나중에 |
+| Q70 | 시험용 해시 T(사이드카 없음)로 MQ 검색할 때의 T 기준 | AAA 가 돌려주는 T 코사인은 해시 T 와 자기 출품 T(다른 임베더)의 값이라 ≈ 0. 시험 세계(출품 T 도 해시)에서 보정한 0.400 을 그대로 쓰면 범위 안 출품이 모두 "검색 점수 기준 미만"으로 빠짐(§3 R9) | 기본값: AAA 가 같은 임베더의 T 라고 확인할 때(X3 `observed.embedder_fingerprint_match`)만 T 기준. 아니면 범위 · 필터 · 가격 상태로만 판정, 순위는 참고. 사이드카가 붙으면 다시 켜짐 |
 | Q71 | 웹 게시 인계의 승인 방식 | 소유자 결정 "자동 게시 범위>게시 승인 대상 전체" 는 웹의 채널 게시를 말함. WhatsApp 은 고객별 광고라 CRM 의 사람 승인(FR-6.11 · S2)을 거칠지, 승인키 승인을 발송 승인으로 볼지 | 기본값: `crm`(사람 승인). `web-key` 는 `sudo g9crm web-approval web-key` — 수신 동의 재확인 · outbox 트랜잭션은 그대로(§3 D20) |
 | Q72 | 웹 게시를 받을 사람 | WhatsApp 으로 닿고 WhatsApp 광고 · 전체 기록 중 최신이 동의인 고객 전부(같은 시각이면 철회, 예전 STOP 뒤 재동의는 받음, 그 동의와 같거나 뒤의 다른 채널 광고 · 전체 철회는 뺌), 게시 하나에 200명(최근 동의 순). 국가 · 언어 · 관심 차종으로 좁히기 · 빈도 상한은 없음 | 기본값: 그대로. 좁히는 규칙 · 빈도는 사용자 결정 뒤 |
 | Q73 | WhatsApp 발송기 · 광고 템플릿 · 결제 수단 | 승인한 발송은 outbox 까지. 웹에는 `accepted` · `skipped` 만 알리고 `sent` 는 없음 | 기본값: 발송 없음(`WA_SEND_ENABLED=false`). 발송기 · 언어별 광고 템플릿 승인 · 결제 수단 등록 뒤 `sent` · `failed` 보고 |

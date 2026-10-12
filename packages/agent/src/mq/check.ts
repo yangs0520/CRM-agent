@@ -1,6 +1,6 @@
 /**
  * `crm mq-check`: one X2 → X3 round trip from the CRM VM (PRD §3 D18). Connects with the CRM account (TLS with the MQ
- * CA), checks crm.search.reply passively, publishes the smallest valid X2 - a random draw (`mode: anything`, no T,
+ * CA), declares its own exclusive reply queue crm.search.reply.<uuid> (the running g9-crm-sync owns crm.search.reply), publishes the smallest valid X2 - a random draw (`mode: anything`, no T,
  * k 1, origin channel `mq-check`; the contract has no dry-run flag, so AAA answers it like any request) - and reports
  * one of: the AAA worker answered in N ms, it answered with an error code, there is no worker queue for the release
  * (unroutable), or nothing came back within the timeout. No customer data is in the request.

@@ -26,7 +26,7 @@
 | ⑦ 8단계 | `draft.request` → `draft.started` → `data.request` → `data.ready` → `data.received` → `draft.ready` → (`crmApproveDraft`) → `draft.released`. 새 서비스 `g9-crm-studio` 가 STUDIO 알림을 받아 시안 상태를 옮기고, 못 보낸 요청 · 배포 알림을 다시 보냄(18장) |
 | ⑧ K Car · 오토벨만 | KOLON 회차 폴더(KOLON · 코오롱 · 오토허브)와 K Car · 오토벨로 알아볼 수 없는 회차 폴더는 CRM 이 요청 단계에서 거절(약관 제14조). 수집기 · 웹 계약도 거절. 1:1 발송도 같음: METHOD 3 발송 계획에 KOLON 출품을 넣지 않고(추천이 KOLON 뿐이면 영업 담당자 `KOLON_ONLY`), KOLON 출품이 든 계획은 승인할 수 없음 |
 
-Apps Script 는 바뀌지 않음(`crm-0.5.0`) — 웹 시안은 관리 화면에서만(Apps Script 요청으로는 승인할 수 없음).
+Apps Script 는 바뀌지 않음(`crm-0.6.0` 그대로) — 웹 시안은 관리 화면에서만(Apps Script 요청으로는 승인할 수 없음).
 
 ### v0.6.2 — 웹 게시 인계 (2026-10-11 요청)
 
@@ -39,7 +39,33 @@ Apps Script 는 바뀌지 않음(`crm-0.5.0`) — 웹 시안은 관리 화면에
 | 승인 | 기본 **crm** — 사람이 관리 화면 · Apps Script **발송 승인** 탭에서 승인(지금까지와 같은 카드, 내부 확인에 "웹 게시 인계" 줄). 선택 **web-key** — 웹 승인키 승인을 발송 승인으로 봄(`sudo g9crm web-approval web-key`). 어느 쪽이든 승인할 때 수신 동의를 다시 보고, 승인은 outbox 적재까지 |
 | 결과 알리기 | 웹 `postResult` 로 **건수만**: 받을 사람이 있으면 `accepted`(보낼 때 살아 있는 발송 수), 없거나 CRM 에서 모두 반려하면 `skipped`. **`sent` 는 보내지 않습니다** — 발송기가 없고 `WA_SEND_ENABLED=false` 그대로 |
 | 설치 | `sudo g9crm cred set web`(웹 함수 주소 · `CRM_WEBHOOK_SECRET`, 화면에 안 보임) → 서비스 켬. 확인 `sudo g9crm web-sync` · `status` 의 `[웹 게시 인계]` 줄 |
-| Apps Script | 바뀌지 않음(`GS_VERSION` `crm-0.5.0` 그대로) — 다시 붙여넣지 않아도 됩니다 |
+| Apps Script | 바뀌지 않음(`GS_VERSION` 그대로) — 다시 붙여넣지 않아도 됩니다 |
+
+### v0.6.1 — MQ 문의 시험 "검색 0대"의 원인 표시 · T 기준 (2026-10-12 시험 결과)
+
+시험 결과(요지): AAA 검색(X2 → X3, MQ) · T 시험용 해시 · model · 연식 2021 ~ 2023 → "후보 0대 · 검색 0대 · 추천 0대 · 제외 0대 → 영업 담당자". 근거: `PRD.md` §3 R9.
+
+| 확인 | 반영 |
+| --- | --- |
+| 0대의 원인 | AAA(7.12.1)가 1차 후보를 T 로 먼저 고르고(노드 빔 · T 상위 약 100대) 범위 · 연식은 그 뒤에 봄 — 시험용 해시 T 로는 범위 안 출품이 우연히만 듦. CRM 이 뺀 차는 0대. 고칠 곳은 AAA 지시문 v2 **6번 '범위 먼저'** 와 임베더 사이드카(Q63) |
+| CRM 결함(고침) | T 기준(0.400)이 MQ 에서는 해시 T 와 AAA 출품 T 의 코사인(≈ 0)에 걸려, AAA 가 범위 안 출품을 돌려줘도 모두 "검색 점수 기준 미만"으로 빠졌을 것 → **AAA 가 같은 임베더의 T 라고 확인할 때만 T 기준**(Q70 기본값). 화면: "기준 미적용 — … 범위 · 필터 · 가격 상태로만 판정 (Q70)" |
+| 화면 4.1 탐색 단계 | 후보 0대면 사다리 "—"(AAA 의 "범위 전체"는 결과 없을 때의 기본 표기), AAA 가 보낸 A0 제외 수("1차로 읽은 출품 N대 → 하드 제외 a · 범위·필터 제외 b → 후보 c대"), T 로 후보 0대면 이유 한 줄 |
+
+Apps Script 는 그대로(`crm-0.6.0`). 그 전까지 MQ 의 차종 지정(model) 문의는 대부분 0대입니다 — 날짜를 골라 `norm/` 시험 대역으로 보거나, 차급 · 아무거나 요청으로 보세요.
+
+### v0.6.0 — 출품 창 · 경매 개시 · 종료 (2026-10-12 결정)
+
+결정 · 요청(그대로): "Q67. 권장 사항 수용: 유찰분 한정 희망가>후보군 입력" · "Q68. 경매일.경매 종료 시각(통상 ~18:00 이전)" · "검토요청: AAA 경매 개시 | 경매 종료 상태 인식>상태 인식 정보>CRM 전송" · "Q69 … 3사 동일 원칙 적용, 고객 제안 불가 사유 없음 · CRM 담당자 승인 책임 하에 외부 반출 허용". 근거와 결정 표: `PRD.md` §3 D19, 검토 `docs/LIVE_LISTINGS_REVIEW.md`, 계약 `docs/AAA_SEARCH_CONTRACT.md` §8.
+
+| 요청 | 반영 |
+| --- | --- |
+| Q67 | 출품은 회차가 **개시되기 전까지만** 예측 낙찰가로 제시. 개시 뒤 결과 없는 출품은 "제외 — 경매 진행 중", 유찰되면 **희망가로 다시 후보** |
+| Q68 | 유찰 차는 그 경매일 **경매 종료까지만**(AAA 가 알려 준 종료, 모르면 그날 18:00 KST). 그 뒤, 또는 경매일을 알 수 없으면 "제외 — 유찰 — 경매 종료 뒤…". **지난 회차 유찰 차는 이제 제시되지 않음** |
+| Q69 | KOLON 도 같은 원칙 — CRM 에 KOLON 예외 없음(바꿀 것 없음). AAA 쪽 CLAUDE.md 의 KOLON 문장은 AAA 세션 지시문으로 |
+| 검토 요청 | 세 사이트 모두 개시 · 종료 신호가 있지만 AAA 는 회차 상태를 기록 · 전송하지 않음 → 계약 1.2: X3 · X5 에 출품 상태 · 회차 상태, MQ `vector.control` 에 회차 알림 `auction.round.<state>.<source>`. CRM 은 이미 받을 준비가 됨(아래). AAA 쪽은 지시문 2판 |
+| (확인) 키트 0.5.2 | `sudo g9crm mq-check` → "AAA worker 가 851 ms 에 답했습니다" — MQ 검색이 실제 VM 사이에서 끝까지 동작 |
+
+화면: 문의·검색 탭 결과마다 상태("예정 D-1 · 13:00 개시" · "진행 중" · "유찰 · 17:55 경매 종료"), 탭 위 "경매 회차: …" 줄(AAA 알림 전에는 "AAA 알림 없음 — 경매일 · 시각으로 판단"), 읽은 조건 끝에 "출품 창: 예정(개시 전 · 7일 안) · 유찰(경매 종료까지) · 차 1대씩". VM: `sudo g9crm status` 에 `[경매 회차]`. AAA 가 상태를 보내기 전에는 X5 의 경매일과 18:00 으로 판정합니다. 예정 출품은 AAA 가 예측 낙찰가를 보내기 전까지 계속 "적용 가격 없음" 입니다.
 
 ### v0.5.0 — AAA 검색 MQ 연결 · X5 출품 조회 (2026-10-11 결정)
 
@@ -115,7 +141,7 @@ Apps Script 는 바뀌지 않음(`crm-0.5.0`) — 웹 시안은 관리 화면에
 | g9-mq | RabbitMQ(Debian 패키지) · 자체 CA · 서버 인증서(이름 `g9-mq`, `g9-mq.asia-northeast3-a.c.<프로젝트>.internal`, 내부 IP) | `/srv/g9-mq/tls`(CA 키는 root 만) · 계정 비밀번호 `/srv/g9-mq/creds/<계정>.pass`(0600) · 설정 `/etc/rabbitmq/rabbitmq.conf` · 명령 `sudo g9mq` |
 | g9-crm | PostgreSQL 16(PGDG 저장소 · 서명 키 지문 확인) + pgvector · Node.js 22.23.3(nodejs.org, SHA-256 확인) · CRM 코드 | 코드 `/srv/g9-crm/app`(root 소유 · 읽기 전용) · 설정 `/etc/g9-crm/crm.env` · 비밀 `/srv/g9-crm/.creds/*.env`(root 0600) · 명령 `sudo g9crm` |
 
-MQ 는 평문 5672 를 닫고 TLS 5671 만 엽니다(TLS 1.2 · 1.3). 관리 화면 15672 · Erlang 포트(epmd 4369 포함)는 127.0.0.1 에만 열립니다. `guest` 계정은 지웁니다.
+MQ 는 평문 5672 를 닫고 TLS 5671 만 엽니다(TLS 1.2 · 1.3). RabbitMQ 관리 플러그인(HTTP 15672)은 켜지 않습니다(키트 0.5.1 — Debian 12 의 3.10 이 127.0.0.1 설정을 무시하고 모든 주소에 열었음; 점검은 `g9mq status` 의 rabbitmqctl). Erlang 포트(epmd 4369 포함)는 127.0.0.1 에만 열리고, 설치가 끝날 때 리스너를 검사해 5671 밖의 것이 보이면 멈춥니다. `guest` 계정은 지웁니다.
 
 | vhost | 계정 | configure · write · read |
 | --- | --- | --- |
@@ -256,7 +282,7 @@ gcloud compute ssh g9-mq  --zone asia-northeast3-a --tunnel-through-iap --comman
 5. 저장 → 함수 목록에서 `getState` 를 골라 **실행** → **권한 검토** → 계정 선택 → "Google에서 확인하지 않은 앱" 이면 **고급 → G9 CRM(으)로 이동(안전하지 않음)** → **허용**. 권한은 버킷 읽기·쓰기 · 외부 요청 · 내 이메일 세 가지입니다.
 6. **배포 → 새 배포** → 유형 선택(톱니) **웹 앱** → 실행 사용자 **나** · 액세스 권한 **나만** → **배포**.
 7. 나오는 **웹 앱 URL**(`https://script.google.com/macros/s/…/exec`)이 CRM 화면 주소입니다. 휴대폰 홈 화면에 추가해 두세요.
-8. 확인: 주소 뒤에 `?diag` 를 붙여 엽니다(`…/exec?diag`). 버킷 **연결됨**, 상태 파일 4개(`summary` · `messages` · `approvals` · `inquiries`)의 시각, `crm-0.5.0` 이 보이면 됩니다.
+8. 확인: 주소 뒤에 `?diag` 를 붙여 엽니다(`…/exec?diag`). 버킷 **연결됨**, 상태 파일 4개(`summary` · `messages` · `approvals` · `inquiries`)의 시각, `crm-0.6.0` 이 보이면 됩니다.
 
 - **배포하는 Google 계정 = 승인자 계정이어야 합니다.** "실행 사용자 나 · 액세스 나만" 이라 요청의 `actor` 는 늘 배포한 계정입니다. Cloud Shell 과 다른 계정으로 배포했다면 `APPROVERS="그 계정"` 을 붙여 bootstrap 을 다시 실행하세요. 아니면 VM 이 모든 요청을 "승인 권한이 없는 계정입니다" 로 거절합니다.
 - 버킷 권한은 `APPROVERS` 의 계정마다 bootstrap 이 줍니다(`roles/storage.objectUser`). 손으로 더한 버킷 권한은 bootstrap 을 다시 실행하면 지워지니, 계정을 바꿀 때는 `APPROVERS=` 로 다시 실행하세요.
@@ -369,8 +395,8 @@ Cloud Shell 에서 VM 에 들어가기: `gcloud compute ssh g9-crm --zone asia-n
 
 | MQ VM (`sudo g9mq …`) | 하는 일 |
 | --- | --- |
-| `status` | 서비스 · 리스너(5671 · 127.0.0.1:15672 만) · vhost · 계정 · 권한(`/studio` 는 topic 권한도) · 큐 대기 건수 · 인증서 만료일 |
-| `cred export crm\|aaa\|studio` | 접속 정보 JSON(`user` · `password` · `vhost` · `vhosts` · `host` · `port` · `ca_pem`)을 표준 출력으로 — bootstrap(crm) · 한 줄 명령(aaa → 수집기, studio → STUDIO VM, 18장)이 넘길 때만. 화면에 띄우거나 파일로 저장하지 마세요. `vhosts`: crm `/vector` · `/crm` · `/studio`, aaa `/vector` · `/studio`, studio `/studio` |
+| `status` | 서비스 · 리스너(5671 과 127.0.0.1 clustering 만 — 15672 가 보이면 0.5.1 이상으로 bootstrap 다시 실행) · vhost · 계정 · 권한(`/studio` 는 topic 권한도) · 큐 대기 건수 · 인증서 만료일 |
+| `cred export crm\|aaa\|studio` | 접속 정보 JSON(`user` · `password` · `vhost` · `vhosts` · `host` · `port` · `ca_pem`)을 표준 출력으로 — bootstrap(crm) · 한 줄 명령(aaa → 수집기, studio → STUDIO VM)이 넘길 때만. 화면에 띄우거나 파일로 저장하지 마세요 |
 | `cred rotate crm\|aaa\|studio` | 비밀번호 새로 만들기. `crm` 은 bootstrap 을 다시 실행하면 CRM 으로 옮겨짐, `aaa` · `studio` 는 한 줄 명령 다시 |
 | `log` | RabbitMQ 로그 실시간 |
 
@@ -419,7 +445,7 @@ DB · 자격 증명 · MQ 비밀번호 · 인증서는 그대로이고, 코드�
    MQ 설치가 **있는 `g9-mq` 위에** vhost `/studio` · 계정 `studio`(새 비밀번호 파일) · 권한 · topic 권한 · 교환기 · 큐를 더합니다(기존 `/vector` · `/crm` · 계정 · 비밀번호 · 인증서 · 큐 · 메시지는 그대로). CRM 설치가 마이그레이션 `008_web_drafts` 와 새 서비스 `g9-crm-studio` 를 넣고, MQ 접속 정보 옮기기가 `/studio` 주소를 더해 `g9-crm-studio` 를 켭니다. 끝에 `== 완료 — v0.6.3 crm-ok mq-ok` 와 `== MQ /studio (웹 시안 …)` 의 한 줄 명령 두 개가 나오면 됩니다.
 2. 확인(MQ VM): `sudo g9mq status` 의 `[권한 /studio]`(crm · aaa · studio 세 줄) · `[topic 권한 /studio]` · `[큐 /studio]`(studio.in · aaa.studio · crm.studio + .dlq).
 3. 확인(CRM VM): `sudo g9crm status` 의 `[웹 시안] MQ connected · …` → `sudo g9crm studio-sync` → `studio mq=connected received=0 …`.
-4. **수집기에 `aaa` 접속 정보 넘기기**(수집기 키트 v7.11.23 이상 — `sudo g9 cred import-mq` 가 `/studio` 주소까지 저장하고 STUDIO 자료 서비스를 켬), Cloud Shell 한 줄:
+4. **수집기에 `aaa` 접속 정보 넘기기**(수집기 키트 v7.12.2 이상 — `sudo g9 cred import-mq` 가 `/vector` · `/studio` 주소를 한 파일에 저장하고 탐색 worker · STUDIO 자료 서비스를 다시 시작), Cloud Shell 한 줄:
    ```bash
    gcloud compute ssh g9-mq --zone asia-northeast3-a --tunnel-through-iap --quiet --command 'sudo g9mq cred export aaa' 2>/dev/null | gcloud compute ssh g9-collector --zone asia-northeast3-a --quiet --command 'sudo g9 cred import-mq'
    ```
@@ -447,13 +473,32 @@ DB · 자격 증명 · MQ 비밀번호 · 인증서는 그대로이고, 코드�
 4. (선택) 웹 승인키 승인을 발송 승인으로 보려면 `sudo g9crm web-approval web-key` — 새로 받는 게시부터. 되돌리기 `sudo g9crm web-approval crm`.
 5. Apps Script 는 그대로 둡니다(바뀐 파일 없음).
 
+**v0.6.0 → v0.6.1** (T 기준 · 0대 이유 표시):
+1. Cloud Shell: 키트 올리기 →
+   ```bash
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.6.1.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+   ```
+   (처음에 붙인 `APPROVERS=` · `WEBHOOK_HOST=` 도 같이.) 끝에 `== 완료 — v0.6.1 crm-ok mq-ok`.
+2. Apps Script: 바꿀 것 없음(`crm-0.6.0` 그대로).
+3. 확인: 화면 문의·검색 탭에서 날짜를 비우고 같은 문의를 [검색] → 검색 점수 기준 "기준 미적용 — …", 4.1 탐색 단계에 "AAA A0 필터: …" 와 "후보 0대 이유: …".
+
+**v0.5.2 → v0.6.0** (출품 창 · 경매 개시 · 종료):
+1. Cloud Shell: 키트 올리기 →
+   ```bash
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.6.0.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+   ```
+   (처음에 붙인 `APPROVERS=` · `WEBHOOK_HOST=` 도 같이.) 끝에 `== 완료 — v0.6.0 crm-ok mq-ok`.
+2. Apps Script: `Index.html` 과 `Code.gs`(`GS_VERSION = 'crm-0.6.0'`) 를 새 판으로 바꿔 붙여넣기 → `Code.gs` 맨 위 `BUCKET` 을 `g9-crm-data-g9auto` 로 → 저장 → **배포 관리 → 연필 → 버전: 새 버전 → 배포**(주소 그대로).
+3. 확인(CRM VM): `sudo g9crm status` 에 `[경매 회차] AAA 알림 없음 — …` (AAA 가 회차 알림을 보내기 시작하면 회차 목록) · 화면 문의·검색 탭에서 [검색] → 결과마다 상태, 읽은 조건 끝에 "출품 창: …".
+4. AAA 쪽(담당 세션): 지시문 2판(출품 상태 · 예측 낙찰가 · 회차 개시 · 종료 인식과 알림 · 출품 창). MQ 권한은 바꿀 것 없음.
+
 **v0.4.1 → v0.5.0** (AAA 검색 MQ · X5):
 1. Cloud Shell: 키트 올리기 →
    ```bash
    rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.5.0.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
    ```
    (처음에 `APPROVERS=` · `WEBHOOK_HOST=` 를 붙였다면 그것도 같이. X5 를 아직 켜지 않으려면 `AAA_VM=` 을 빼세요.) 끝에 `== 완료 — v0.5.0 crm-ok mq-ok`, `X5 출품 조회: http://g9-collector…:8095 — …` 가 나오면 됩니다. MQ 접속 정보는 이미 옮겨져 있고, 이번 판부터 `g9-crm-sync` 가 그것을 읽습니다.
-2. Apps Script: `Index.html` 만 새 판으로(문의·검색 탭 위 'AAA 검색: MQ …' 줄) → `Code.gs` 도 `GS_VERSION = 'crm-0.5.0'` 판으로 바꿔 붙여넣기 → `BUCKET` 을 내 버킷 이름으로 → 저장 → **배포 관리 → 연필 → 버전: 새 버전 → 배포**(주소 그대로).
+2. Apps Script: `Index.html` 만 새 판으로(문의·검색 탭 위 'AAA 검색: MQ …' 줄) → `Code.gs` 도 `GS_VERSION = 'crm-0.5.2'` 판으로 바꿔 붙여넣기 → `BUCKET` 을 내 버킷 이름으로 → 저장 → **배포 관리 → 연필 → 버전: 새 버전 → 배포**(주소 그대로).
 3. 확인(CRM VM): `sudo g9crm status` 의 `[MQ 검색] connected` 줄 → `sudo g9crm mq-check` (AAA worker 가 생기기 전에는 `AAA worker 없음 — …` 이 정상) → `sudo g9crm x5-check` (AAA X5 서비스가 생기기 전에는 `X5 에 연결하지 못했습니다 …` 가 정상).
 4. AAA 쪽(담당 세션): `docs/AAA_MQ_WORKER.md` · `docs/AAA_X5_HTTP.md` 대로 worker 와 X5 서비스를 만든 뒤, Cloud Shell 에서 `aaa` 접속 정보를 넘기는 한 줄(15장)을 실행.
 
@@ -529,7 +574,7 @@ done
 | WhatsApp 결제 수단 | 미등록(사용자 · Meta) — 2026-10-01 부터 결제 수단이 없으면 메시지가 전달되지 않음 | 발송기 전에 WhatsApp Manager 에 결제 수단 등록(PRD Q28 · Q73) |
 | 웹 게시 인계 받는 사람 규칙 · 승인 방식 | 기본값(WhatsApp 광고 수신 동의 고객 전부, 200명까지 · 사람 승인) | 사용자 확인(PRD Q71 · Q72) · 정보통신망법 제50조(Q29) |
 | 웹 게시 인계 사이트 | `g9-promo` 하나(서비스는 `--site` 하나만 돔) | 사이트가 늘면 서비스 사본 또는 `--site` 여러 개 |
-| 웹 시안 — 끝까지 확인 | **v0.6.3** CRM 쪽 완료 · MQ 토폴로지 · 권한은 실제 RabbitMQ 3.12 와 대역 STUDIO · 수집기 · 웹 함수 대역으로 확인. 실제 STUDIO VM · 수집기 v7.11.23 · 웹 `crmApproveDraft` 와는 미확인 | 세 VM · 웹 함수를 설치한 뒤 18장 순서로 한 번 끝까지 |
+| 웹 시안 — 끝까지 확인 | **v0.6.3** CRM 쪽 완료 · MQ 토폴로지 · 권한은 실제 RabbitMQ 3.12 와 대역 STUDIO · 수집기 · 웹 함수 대역으로 확인. 실제 STUDIO VM · 수집기 v7.12.2 · 웹 `crmApproveDraft` 와는 미확인 | 세 VM · 웹 함수를 설치한 뒤 18장 순서로 한 번 끝까지 |
 | 응답 없이 끝난 승인 | 한 번만 보내므로(두 번째 키 시도 · 두 번째 배포가 없게) 응답이 없으면 그 자리에서는 배포 여부를 모름 → `approve_failed`. **같은 승인자가 다시 승인하면** 웹이 이미 한 배포를 그대로 알려 줌(200 `already`, 키 다시 확인, 두 번 배포 없음) → 배포됨 · `draft.released` | 닫힘(PRD Q79) — 웹 함수 배포가 이 판 이상이어야 함 |
 | MQ VM 판 | Debian 12 · Debian 패키지 RabbitMQ 그대로(소유자 ⑥ "구현 완료") | 판 올리기는 새 VM · 스냅샷으로 따로(PRD Q77) |
 
@@ -583,14 +628,14 @@ gcloud storage buckets remove-iam-policy-binding gs://g9-g9auto-data --member se
 | --- | --- |
 | 켜진 것 | 문의·검색 탭의 **문의 시험**과 **저장된 검색이 없는 실제 문의의 시험 실행**이 먼저 MQ 로 갑니다(AAA 반환 값의 검색 대역 `AAA 검색 (X2 → X3)`). 저장 · 발송 계획 · 고객 메시지는 없습니다 |
 | 보내는 곳 | 교환기 `aaa.search`, 라우팅 키 `search.text.<release>`(대화형 · 문의) — batch 는 `search.text.<release>.batch`. release 는 AAA 가 `vector.control` 로 알린 값, 알림 전에는 `vr-6.0.0-e1`(설정 `CRM_RELEASE_ID`) |
-| 답 | `crm.search.reply` (passive 확인 · 수동 ack). 계약(X3 `schema_version "2"`)에 맞지 않는 답은 `crm.search.reply.dlq` 로 버림 |
+| 답 | 상시 서비스 `g9-crm-sync` 는 `crm.search.reply` (passive 확인 · 수동 ack). 한 번 실행하는 명령(`g9crm mq-check` · `g9crm sync`)은 자기 전용 배타 큐 `crm.search.reply.<무작위>` — 같은 큐를 둘이 읽으면 서로의 답을 가져가 시간 초과가 남(키트 0.5.2, 2026-10-12 VM 에서 확인). 계약(X3 `schema_version "2"`)에 맞지 않는 답은 `crm.search.reply.dlq` 로 버림(전용 큐는 버리기만) |
 | 기다리는 시간 | 20초(`CRM_MQ_TIMEOUT_SECONDS`). AAA worker 큐가 없으면 기다리지 않고 바로 "AAA worker 없음" |
 | 대신 경로 | MQ 가 답하지 못하면 그 검색은 `norm/` 시험 대역(없으면 '연결 전')으로 — 화면 메모 `MQ 검색 실패 → 대신 표시: <이유> · …`. 그 뒤 60초 동안 MQ 를 쉬고(실패가 이어지면 120 · 240 … 600초), 한 번 성공하면 다시 MQ 먼저 |
 | 연결 끊김 | 기다리던 검색은 곧바로 대신 경로로, 1 · 2 · 5 · 10 · 30초 간격으로 다시 연결(브로커 재시작 시험 통과) |
-| T 블록 | CRM VM 에 임베더 사이드카가 아직 없어 **시험용 해시 T** 를 보냅니다(화면 메모에 표시). AAA 의 T 유사도 점수는 참고만 — 범위 · 필터 · 9종 · 그룹 · 판정은 AAA 의 실제 값 |
+| T 블록 | CRM VM 에 임베더 사이드카가 아직 없어 **시험용 해시 T** 를 보냅니다(화면 메모에 표시). AAA 의 T 유사도 점수는 참고만 — 범위 · 필터 · 9종 · 그룹 · 판정은 AAA 의 실제 값. 이 T 에는 T 기준을 걸지 않습니다(Q70, 키트 0.6.1). AAA 7.12.1 은 1차 후보를 T 로 고르므로 차종 지정(model · spec) 문의는 대부분 **0대** — AAA 지시문 v2 6번 '범위 먼저' 뒤에 풀림(`PRD.md` §3 R9). `mq-check` 의 최소 X2 는 T 없는 무작위 1대라 이 영향이 없음 |
 | 상태 | `sudo g9crm status` 의 `[MQ 검색]` 줄(서비스가 10초마다 `/run/g9-crm-sync/status.json` 에 씀) · Apps Script 문의·검색 탭 위 'AAA 검색: MQ …' 줄 · 동기화 로그 끝의 `mq=connected` |
 
-**왕복 확인** (CRM VM): `sudo g9crm mq-check` → 접속(TLS · 로그인 · `crm.search.reply`) 뒤 최소 X2(무작위 1대, 고객 없음)를 보내고:
+**왕복 확인** (CRM VM): `sudo g9crm mq-check` → 접속(TLS · 로그인 · 전용 응답 큐 `crm.search.reply.<무작위>`) 뒤 최소 X2(무작위 1대, 고객 없음)를 보내고:
 
 | 출력 | 뜻 |
 | --- | --- |
@@ -712,7 +757,7 @@ CRM VM (관리 화면 · g9-crm-studio)        MQ VM g9-mq (/studio)            
 **다른 VM 에 접속 정보 넘기기** (Cloud Shell, 값은 화면 · 파일에 남지 않음 — bootstrap 끝에도 나옴):
 
 ```bash
-# 수집기(aaa — /vector · /studio): 수집기 키트 v7.11.23 의 sudo g9 cred import-mq
+# 수집기(aaa — /vector · /studio): 수집기 키트 v7.12.2 의 sudo g9 cred import-mq
 gcloud compute ssh g9-mq --zone asia-northeast3-a --tunnel-through-iap --quiet --command 'sudo g9mq cred export aaa' 2>/dev/null | gcloud compute ssh g9-collector --zone asia-northeast3-a --quiet --command 'sudo g9 cred import-mq'
 # STUDIO VM(studio — /studio 만): STUDIO 키트(Catalogue-STUDIO web/studio)의 sudo g9studio cred import-mq — bootstrap_studio.sh 가 이미 옮겼으면 건너뜀
 gcloud compute ssh g9-mq --zone asia-northeast3-a --tunnel-through-iap --quiet --command 'sudo g9mq cred export studio' 2>/dev/null | gcloud compute ssh g9-studio --zone asia-northeast3-a --tunnel-through-iap --quiet --command 'sudo g9studio cred import-mq'
