@@ -1,4 +1,4 @@
-# VM 별 명령어 집합 (CRM 키트 v0.5.2 · 경매 분석 키트 v7.11.20 기준)
+# VM 별 명령어 집합 (CRM 키트 v0.6.0 · 경매 분석 키트 v7.12.1 기준)
 
 내부 매입 검토용 — 외부 공유 금지. 프로젝트 `g9auto`, 영역 `asia-northeast3-a`(서울).
 
@@ -30,7 +30,7 @@ gcloud compute ssh g9-collector --zone asia-northeast3-a                        
 ### 0.2 CRM 키트 설치 · 업데이트 (g9-crm + g9-mq 함께)
 
 ```bash
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.5.2.tgz && \
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.6.0.tgz && \
   AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
 ```
 
@@ -42,7 +42,7 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.5.2.tgz && \
 | `WEBHOOK_HOST=도메인` | WhatsApp 웹훅 공개(고정 IP · 443) | 공개 안 함 |
 | `CRM_MACHINE` · `MQ_MACHINE` · `BUCKET` · `PROJECT` | 기종 · 버킷 · 프로젝트 바꾸기(새로 만들 때만) | 기본값 |
 
-- 끝 줄 `== 완료 — v0.5.2 crm-ok mq-ok` 이면 성공. 다시 실행해도 있는 것(VM · DB · 비밀번호 · 인증서)은 그대로입니다.
+- 끝 줄 `== 완료 — v0.6.0 crm-ok mq-ok` 이면 성공. 다시 실행해도 있는 것(VM · DB · 비밀번호 · 인증서)은 그대로입니다.
 - **다시 실행할 때는 처음과 같은 변수를 붙이세요** (승인자 · 웹훅 · 검색 설정을 실행할 때마다 다시 씀).
 
 ### 0.3 설치 로그
@@ -82,7 +82,7 @@ gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 87
 
 | 명령 | 하는 일 |
 | --- | --- |
-| `status` | 서비스 · 버킷 · 승인자 · **AAA 검색**(MQ 연결 · release · 마지막 답 / norm/) · **X5** · 자격 증명 · 마지막 동기화 |
+| `status` | 서비스 · 버킷 · 승인자 · **AAA 검색**(MQ 연결 · release · 마지막 답 / norm/) · **경매 회차**(AAA 의 경매 개시 · 종료 알림, 키트 0.6.0) · **X5** · 자격 증명 · 마지막 동기화 |
 | `log [admin\|sync\|wa-webhook\|wa-worker]` | 로그 실시간 보기 (Ctrl+C 로 끝, 이름 없으면 전부) |
 | `restart` | 켜져 있는 서비스 다시 시작 |
 | `cred status` | 자격 증명 있음/없음 (값은 안 보임) |
@@ -167,7 +167,7 @@ sudo journalctl -u rabbitmq-server -n 100
 
 ## 3. g9-collector (경매 분석) — `sudo g9 <명령>`
 
-경매 분석 저장소의 명령입니다(키트 v7.11.20, `cloud/g9` · `cloud/README.md`). CRM 쪽에서는 바꾸지 않습니다.
+경매 분석 저장소의 명령입니다(키트 v7.12.1, `cloud/g9` · `cloud/README.md`). CRM 쪽에서는 바꾸지 않습니다.
 
 ### 3.1 운영
 
@@ -228,7 +228,7 @@ sudo journalctl -u rabbitmq-server -n 100
 | 주소 | 하는 일 |
 | --- | --- |
 | `…/exec` | CRM 화면 (문의·검색 · 발송 승인 · 메시지 로그 · 요약) |
-| `…/exec?diag` | 버킷 연결 · 상태 파일 4개 시각 · `crm-0.5.2` · 처리 대기 요청 |
+| `…/exec?diag` | 버킷 연결 · 상태 파일 4개 시각 · `crm-0.6.0` · 처리 대기 요청 |
 
 갱신: `Code.gs` · `Index.html` 붙여넣기 → `BUCKET` 다시 넣기 → **배포 관리 → 연필 → 버전: 새 버전 → 배포** (주소 유지).
 
@@ -243,6 +243,7 @@ sudo journalctl -u rabbitmq-server -n 100
 | 승인 요청이 "처리 대기"로 남음 | g9-crm | `sudo g9crm log sync` (승인자 계정 · 오류 확인) |
 | "AAA worker 없음" | g9-mq → g9-crm | `sudo g9mq status` 의 큐 · 소비자 → `sudo g9crm mq-check` |
 | AAA 반환 값이 시험 대역만 나옴 | g9-crm | `status` 의 `[AAA 검색]` 줄 — MQ 실패면 norm/ 으로 대신함 |
+| 경매 중인데 출품이 "제외 — 경매 진행 중" · 유찰 차가 "경매 종료 뒤" | g9-crm | 정상(Q67 · Q68 출품 창). `status` 의 `[경매 회차]` — AAA 알림이 없으면 경매일 · 시각, 종료를 모르면 18:00 으로 판단 |
 | norm/ 날짜가 오래됨 | g9-collector | `sudo g9 encode status` → `sudo g9 encode run` |
 | X5 연결 확인 | g9-crm | `sudo g9crm x5-check '<lot_key>'` |
 | Claude 키 등록 · 교체 | g9-crm | `sudo g9crm cred set anthropic` |

@@ -1,4 +1,4 @@
-# G9 CRM 클라우드 — 설치 · 운영 안내 (키트 v0.5.0)
+# G9 CRM 클라우드 — 설치 · 운영 안내 (키트 v0.6.0)
 
 내부 매입 검토용 — 외부 공유 금지.
 
@@ -10,6 +10,20 @@
 | --- | --- |
 | ① VM 인스턴스 | `bootstrap.sh` 한 번으로 서비스 계정 2개 · 버킷 · Cloud NAT · 방화벽 · VM 2대(`g9-crm` · `g9-mq`)를 만들고 설치까지 합니다 |
 | ② Apps Script URL | `cloud/apps_script/` 의 파일 3개를 script.google.com 에 붙여넣고 웹 앱으로 배포 → `…/exec` 주소 |
+
+### v0.6.0 — 출품 창 · 경매 개시 · 종료 (2026-10-12 결정)
+
+결정 · 요청(그대로): "Q67. 권장 사항 수용: 유찰분 한정 희망가>후보군 입력" · "Q68. 경매일.경매 종료 시각(통상 ~18:00 이전)" · "검토요청: AAA 경매 개시 | 경매 종료 상태 인식>상태 인식 정보>CRM 전송" · "Q69 … 3사 동일 원칙 적용, 고객 제안 불가 사유 없음 · CRM 담당자 승인 책임 하에 외부 반출 허용". 근거와 결정 표: `PRD.md` §3 D19, 검토 `docs/LIVE_LISTINGS_REVIEW.md`, 계약 `docs/AAA_SEARCH_CONTRACT.md` §8.
+
+| 요청 | 반영 |
+| --- | --- |
+| Q67 | 출품은 회차가 **개시되기 전까지만** 예측 낙찰가로 제시. 개시 뒤 결과 없는 출품은 "제외 — 경매 진행 중", 유찰되면 **희망가로 다시 후보** |
+| Q68 | 유찰 차는 그 경매일 **경매 종료까지만**(AAA 가 알려 준 종료, 모르면 그날 18:00 KST). 그 뒤, 또는 경매일을 알 수 없으면 "제외 — 유찰 — 경매 종료 뒤…". **지난 회차 유찰 차는 이제 제시되지 않음** |
+| Q69 | KOLON 도 같은 원칙 — CRM 에 KOLON 예외 없음(바꿀 것 없음). AAA 쪽 CLAUDE.md 의 KOLON 문장은 AAA 세션 지시문으로 |
+| 검토 요청 | 세 사이트 모두 개시 · 종료 신호가 있지만 AAA 는 회차 상태를 기록 · 전송하지 않음 → 계약 1.2: X3 · X5 에 출품 상태 · 회차 상태, MQ `vector.control` 에 회차 알림 `auction.round.<state>.<source>`. CRM 은 이미 받을 준비가 됨(아래). AAA 쪽은 지시문 2판 |
+| (확인) 키트 0.5.2 | `sudo g9crm mq-check` → "AAA worker 가 851 ms 에 답했습니다" — MQ 검색이 실제 VM 사이에서 끝까지 동작 |
+
+화면: 문의·검색 탭 결과마다 상태("예정 D-1 · 13:00 개시" · "진행 중" · "유찰 · 17:55 경매 종료"), 탭 위 "경매 회차: …" 줄(AAA 알림 전에는 "AAA 알림 없음 — 경매일 · 시각으로 판단"), 읽은 조건 끝에 "출품 창: 예정(개시 전 · 7일 안) · 유찰(경매 종료까지) · 차 1대씩". VM: `sudo g9crm status` 에 `[경매 회차]`. AAA 가 상태를 보내기 전에는 X5 의 경매일과 18:00 으로 판정합니다. 예정 출품은 AAA 가 예측 낙찰가를 보내기 전까지 계속 "적용 가격 없음" 입니다.
 
 ### v0.5.0 — AAA 검색 MQ 연결 · X5 출품 조회 (2026-10-11 결정)
 
@@ -126,10 +140,10 @@ Apps Script 는 Google 계정 무료 한도 안에서 돌아갑니다. 화면이
    ```bash
    gcloud config set project g9auto
    ```
-2. Cloud Shell 메뉴 **⋮ → 업로드** 로 `g9-crm-kit-v0.5.0.tgz` 를 올립니다.
+2. Cloud Shell 메뉴 **⋮ → 업로드** 로 `g9-crm-kit-v0.6.0.tgz` 를 올립니다.
 3. 풀고 실행
    ```bash
-   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.5.0.tgz && bash g9-crm-kit/cloud/bootstrap.sh
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.6.0.tgz && bash g9-crm-kit/cloud/bootstrap.sh
    ```
 4. 10~20분 걸립니다(MQ 3~5분, CRM 5~10분). 설치는 VM 안의 systemd 작업(`g9-mq-setup` · `g9-crm-setup`)으로 돌아서, Cloud Shell 이 끊겨도 계속됩니다. 같은 명령을 다시 실행하면 이어서 봅니다.
 5. 끝에 이렇게 나오면 성공입니다.
@@ -149,7 +163,7 @@ Apps Script 는 Google 계정 무료 한도 안에서 돌아갑니다. 화면이
 
 **문의·검색 시험 대역 · X5 를 켜려면** (권장 — 14장 · 16장): 3번 명령 앞에 `AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector` 를 붙입니다.
 ```bash
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.5.0.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.6.0.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
 ```
 
 **버킷 권한.** 버킷에 닿는 것은 CRM VM 서비스 계정 · 승인자 계정 · 프로젝트 소유자뿐입니다. 프로젝트 수준에서 저장소 역할(`roles/storage.*`)을 받은 계정이 있으면 이 버킷에도 닿으므로 bootstrap 이 `!! 프로젝트 수준 저장소 권한이 …` 로 알립니다 — 필요 없는 것이면 IAM 콘솔에서 빼세요(bootstrap 은 프로젝트 IAM 을 바꾸지 않음).
@@ -216,7 +230,7 @@ gcloud compute ssh g9-mq  --zone asia-northeast3-a --tunnel-through-iap --comman
 5. 저장 → 함수 목록에서 `getState` 를 골라 **실행** → **권한 검토** → 계정 선택 → "Google에서 확인하지 않은 앱" 이면 **고급 → G9 CRM(으)로 이동(안전하지 않음)** → **허용**. 권한은 버킷 읽기·쓰기 · 외부 요청 · 내 이메일 세 가지입니다.
 6. **배포 → 새 배포** → 유형 선택(톱니) **웹 앱** → 실행 사용자 **나** · 액세스 권한 **나만** → **배포**.
 7. 나오는 **웹 앱 URL**(`https://script.google.com/macros/s/…/exec`)이 CRM 화면 주소입니다. 휴대폰 홈 화면에 추가해 두세요.
-8. 확인: 주소 뒤에 `?diag` 를 붙여 엽니다(`…/exec?diag`). 버킷 **연결됨**, 상태 파일 4개(`summary` · `messages` · `approvals` · `inquiries`)의 시각, `crm-0.5.2` 이 보이면 됩니다.
+8. 확인: 주소 뒤에 `?diag` 를 붙여 엽니다(`…/exec?diag`). 버킷 **연결됨**, 상태 파일 4개(`summary` · `messages` · `approvals` · `inquiries`)의 시각, `crm-0.6.0` 이 보이면 됩니다.
 
 - **배포하는 Google 계정 = 승인자 계정이어야 합니다.** "실행 사용자 나 · 액세스 나만" 이라 요청의 `actor` 는 늘 배포한 계정입니다. Cloud Shell 과 다른 계정으로 배포했다면 `APPROVERS="그 계정"` 을 붙여 bootstrap 을 다시 실행하세요. 아니면 VM 이 모든 요청을 "승인 권한이 없는 계정입니다" 로 거절합니다.
 - 버킷 권한은 `APPROVERS` 의 계정마다 bootstrap 이 줍니다(`roles/storage.objectUser`). 손으로 더한 버킷 권한은 bootstrap 을 다시 실행하면 지워지니, 계정을 바꿀 때는 `APPROVERS=` 로 다시 실행하세요.
@@ -361,6 +375,16 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v<버전>.tgz && bash g9-crm-kit/cloud/b
 ```
 
 DB · 자격 증명 · MQ 비밀번호 · 인증서는 그대로이고, 코드를 바꾼 뒤 `crm migrate` 와 서비스 재시작을 합니다. Apps Script 는 `GS_VERSION` 이 바뀐 판에서만 다시 붙여넣습니다(4장 갱신).
+
+**v0.5.2 → v0.6.0** (출품 창 · 경매 개시 · 종료):
+1. Cloud Shell: 키트 올리기 →
+   ```bash
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.6.0.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+   ```
+   (처음에 붙인 `APPROVERS=` · `WEBHOOK_HOST=` 도 같이.) 끝에 `== 완료 — v0.6.0 crm-ok mq-ok`.
+2. Apps Script: `Index.html` 과 `Code.gs`(`GS_VERSION = 'crm-0.6.0'`) 를 새 판으로 바꿔 붙여넣기 → `Code.gs` 맨 위 `BUCKET` 을 `g9-crm-data-g9auto` 로 → 저장 → **배포 관리 → 연필 → 버전: 새 버전 → 배포**(주소 그대로).
+3. 확인(CRM VM): `sudo g9crm status` 에 `[경매 회차] AAA 알림 없음 — …` (AAA 가 회차 알림을 보내기 시작하면 회차 목록) · 화면 문의·검색 탭에서 [검색] → 결과마다 상태, 읽은 조건 끝에 "출품 창: …".
+4. AAA 쪽(담당 세션): 지시문 2판(출품 상태 · 예측 낙찰가 · 회차 개시 · 종료 인식과 알림 · 출품 창). MQ 권한은 바꿀 것 없음.
 
 **v0.4.1 → v0.5.0** (AAA 검색 MQ · X5):
 1. Cloud Shell: 키트 올리기 →

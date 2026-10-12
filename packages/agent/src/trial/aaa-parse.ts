@@ -13,7 +13,7 @@
 import { LotPrice, type AccidentJudgment, type ColorGroup, type VehicleDetails } from "@crm/contracts";
 import { isMissingChainNode } from "@crm/encoding";
 import { z } from "zod";
-import { normalizeResult, type NormalizedResult } from "../lot-price.js";
+import { normalizeResult, type NormalizedResult } from "../listing.js";
 import { judgmentFromCoarse, judgmentFromPos, judgmentNone, type JudgmentSource } from "../v6/judgments.js";
 import { parseLotKey, SITES } from "../v6/lots.js";
 import type { ListingT, NodePathT } from "../v6/ports.js";

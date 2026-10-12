@@ -15,12 +15,13 @@ import { GcsClient, GcsError, metadataTokenProvider } from "../src/cloud/gcs.js"
 import { MqBackend } from "../src/cloud/mq-backend.js";
 import { AmqpSearchClient } from "../src/mq/client.js";
 import { ReleaseAwareEmbedder, ReleaseTracker } from "../src/mq/release.js";
-import { AgentConfig, SearchRequest } from "@crm/contracts";
+import { RoundTracker } from "../src/mq/rounds.js";
+import { AgentConfig, SearchRequest, SearchResponse, type LotPrice } from "@crm/contracts";
 import { FakeBroker } from "./helpers/fake-amqp.js";
 import { CrmRepository, MessageRepository, type Db } from "../src/storage/index.js";
 import { KIT_VERSION } from "../src/version.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
-import { AAA_DATE, putAaaDay, seedCloud, SEED_EMAIL, SEED_KEY, SEED_PHONE } from "./helpers/cloud-seed.js";
+import { AAA_LIVE_DATE, putAaaDay, seedCloud, SEED_EMAIL, SEED_KEY, SEED_PHONE } from "./helpers/cloud-seed.js";
 import { startGcsMock, type GcsMock } from "./helpers/gcs-mock.js";
 
 const NOW = new Date("2026-10-11T03:00:00.000Z"); // 12:00 KST
@@ -365,10 +366,12 @@ describe("requests", () => {
 });
 
 describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
+  // the synthetic AAA day is published as tomorrow (AAA_LIVE_DATE): a live search judges its lots at NOW (출품 창, §3 D19)
+  const AAA_DATE = AAA_LIVE_DATE;
   let aaaGcs: GcsMock;
   beforeEach(async () => {
     aaaGcs = await startGcsMock("g9-aaa-data-test");
-    putAaaDay(aaaGcs);
+    putAaaDay(aaaGcs, AAA_DATE);
     // never opened: a collector file, a nested copy, a file outside norm/
     aaaGcs.put("norm/sub/dashboard_2026-10-07.json", { date: "2026-10-07" });
     aaaGcs.put("출품리스트_2026-10-06.json", { plate: "00가0000" });
@@ -415,7 +418,7 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     expect(s.note).toContain("실제 AAA 검색(X2 → X3) 아님");
     expect(s.threshold).toMatch(/^T 유사도 ≥ 0\.400 · 범위 안 1위 0\.\d{3} × 0\.550 → 기준 0\.\d{3}/);
     expect(s.process[0]).toMatch(/^방식 model · 1차 사슬 V/);
-    expect(s.x2_filters).toBe("적용 가격  ~ 3,520만 · 연식 2019 ~  · 주행 —");
+    expect(s.x2_filters).toBe("적용 가격  ~ 3,520만 · 연식 2019 ~  · 주행 — · 출품 창: 예정(개시 전 · 7일 안) · 유찰(경매 종료까지) · 차 1대씩");
     const pick = s.hits.find((h) => h.picked)!;
     expect(pick).toMatchObject({
       group: "기아 쏘렌토 › MQ4 · 디젤 A/T › 구동 미상 · 7인승 · 2.2",
@@ -529,7 +532,8 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     expect(q2).toMatchObject({ source: "whatsapp", customer: { customer_id: "C1", name: "Test Aziz", phone_last4: "4567" }, search: { backend: "none", hits: [] } });
     expect(q2.text_redacted).toBe("Need 7 seater Carnival 2021, white, sunroof, no accident, 4WD. I am [NAME]");
     expect(q2.input).toMatchObject({ makes_models: "carnival", year: "2021 ~ 2021", unchecked: "4WD" });
-    expect(q2.search.x2_filters).toBe("적용 가격  ~  · 연식 2020 ~ 2022 · 주행 —");
+    expect(q2.search.x2_filters).toBe("적용 가격  ~  · 연식 2020 ~ 2022 · 주행 — · 출품 창: 예정(개시 전 · 7일 안) · 유찰(경매 종료까지) · 차 1대씩");
+    expect((q2.search.x2_request as { filters: { listing: unknown } }).filters.listing).toEqual({ states: ["upcoming", "passed"], horizon_days: 7, passed_until: "round_close", dedupe_vis: true });
     expect((q2.search.x2_request as { filters: { scope: unknown } }).filters.scope).toBeTruthy();
     // the stored search of Q1 is what AAA returned through the CRM (mq): the approval card's rows
     const q1 = list.inquiries.find((e) => e.id === "Q1")!;
@@ -539,7 +543,7 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
       {
         rank: null, group: "기아 쏘렌토 › 신형쏘렌토(MQ4) · 디젤 A/T › 4WD", clusters: ["내부 군 A"],
         details: "기아 쏘렌토 신형쏘렌토(MQ4) 시그니처 · 2021년식(최초등록 2021-03) · 52,000 km · 흰색 · 디젤 · 2,151cc · 자동 · 7인승",
-        vis: "NA123456", house: "K Car · 1004회 · 2001", auction_date: "2026-10-12", score: null, checks: ["seats 7", "미확인: 옵션 썬루프"], judgment: "무사고",
+        vis: "NA123456", house: "K Car · 1004회 · 2001", auction_date: "2026-10-12", state: null, score: null, checks: ["seats 7", "미확인: 옵션 썬루프"], judgment: "무사고",
         decision: "추천 1", picked: true, offer_price: null, currency: null, internal_price: 30_800_000, internal_price_basis: "예측 낙찰가",
       },
     ]);
@@ -570,7 +574,7 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     expect(testFile("reqCache0002")!.inquiry.search).toMatchObject({ hits_total: 0, picks: 0, outcome: "요청 차종 범위 안의 검색 결과 없음 → 영업 담당자 (FR-6.4)" });
     expect(aaa.builds).toBe(1);
     // AAA uploads the day again (new generation): rebuilt after the listing is refreshed (5 minutes), searched again
-    putAaaDay(aaaGcs);
+    putAaaDay(aaaGcs, AAA_DATE);
     t += 301_000;
     await b.runOnce();
     expect(aaa.builds).toBe(2);
@@ -630,6 +634,64 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     const bare = new InquiryExporter({ mq, log: (l) => bareLogs.push(l) });
     const t = await bare.runTest("reqMqBare001", "쏘렌토", null, NOW, AgentConfig.parse({}));
     expect(t.search).toMatchObject({ backend: "none", error: expect.stringContaining("MQ 검색 잠시 쉼") });
+    await mqClient.close();
+  });
+
+  it("출품 창 over MQ (§3 D19 — Q67 · Q68): X2 asks for it; on the auction day a lot with no result waits, a passed lot is offered at its 희망가 until 경매 종료", async () => {
+    await seed();
+    const aaa = aaaBackend();
+    const w = await aaa.open();
+    const rel = w.world.release.release_id;
+    const broker = new FakeBroker();
+    // the worker answers with the day's search, lot 2001's price as AAA would send it from the collector DB
+    let patch2001: Partial<LotPrice> = {};
+    broker.serve(broker.workerQueue(rel), async (req) => {
+      const res = SearchResponse.parse(await w.world.search.search(SearchRequest.parse(req)));
+      return ["search.text.response.v1", { ...res, results: res.results.map((r) => (r.lot_key === SEED_KEY ? { ...r, price: { ...r.price, ...patch2001 } } : r)) }];
+    });
+    // the auction day (AAA_LIVE_DATE) at 14:00 KST; X5 knows the day but no times
+    let t = Date.parse(`${AAA_DATE}T05:00:00Z`);
+    const tracker = new ReleaseTracker(rel);
+    const rounds = new RoundTracker(() => t);
+    const mqClient = new AmqpSearchClient({ connector: broker.connector, tracker, rounds, timeoutMs: 500, connectWaitMs: 50, log: () => {} });
+    await mqClient.connect();
+    const mq = new MqBackend({ client: mqClient, embedder: new ReleaseAwareEmbedder(w.world.embedder, tracker), tLabel: "시험 T", lots: w.world.lotSource, rounds, log: () => {} });
+    const b = new CloudBridge(db, { store: client(), approvers: [APPROVER], now: () => new Date(t), heartbeatSeconds: 0, log: () => {}, inquiries: new InquiryExporter({ aaa, mq, log: () => {} }) });
+    const run = async (id: string) => {
+      request(id, { kind: "INQUIRY_TEST", text: TEXT });
+      expect(await b.runOnce()).toMatchObject({ requests: 1, ok: 1 });
+      const s = testFile(id)!.inquiry.search;
+      return { s, hit: s.hits.find((h) => h.house === "K Car · 1004회 · 2001")! };
+    };
+    // 1. AAA before 1.2 (no states): on its auction day without a known start the round counts as opened (Q67)
+    let { s, hit } = await run("reqWindow001");
+    expect(s).toMatchObject({ backend: "mq", picks: 0, outcome: expect.stringContaining("영업 담당자") });
+    expect(hit).toMatchObject({ auction_date: AAA_DATE, state: "진행 중", decision: "제외 — 경매 진행 중 — 유찰되면 희망가로 다시 후보 (Q67)", offer_price: null, internal_price: null });
+    const x2 = broker.published.filter((p) => p.exchange === "aaa.search").at(-1)!;
+    expect((x2.body as SearchRequest).filters.listing).toEqual({ states: ["upcoming", "passed"], horizon_days: 7, passed_until: "round_close", dedupe_vis: true });
+    // 2. it passed: AAA says so with its round's end (17:55) - offered at the 희망가 until then
+    patch2001 = { result: "유찰", listing_state: "passed", round_state: "open", round_ends_at: `${AAA_DATE}T17:55:00+09:00`, hope_manwon: 3000 };
+    ({ s, hit } = await run("reqWindow002"));
+    expect(s).toMatchObject({ picks: 1 });
+    expect(hit).toMatchObject({ state: "유찰 · 17:55 경매 종료", decision: "추천 1", offer_price: 37_500_000, internal_price: 30_000_000, internal_price_basis: "희망가 (유찰)" });
+    // 3. after 경매 종료 it is not offered any more
+    t = Date.parse(`${AAA_DATE}T08:56:00Z`); // 17:56 KST
+    ({ s, hit } = await run("reqWindow003"));
+    expect(hit).toMatchObject({ state: "유찰 · 경매 종료", decision: "제외 — 유찰 — 경매 종료 뒤이거나 경매일 확인 안 됨, 제시 안 함 (Q68)", offer_price: null });
+    // 4. the round event decides when the X3 has no round state: AAA announced 경매 종료 at 15:30
+    t = Date.parse(`${AAA_DATE}T06:40:00Z`); // 15:40 KST
+    patch2001 = { result: "유찰", hope_manwon: 3000 };
+    broker.control("auction.round.closed.kcar", { source: "kcar", round_code: "R1004", round_label: "1004회", auction_date: AAA_DATE, state: "closed", starts_at: null, ends_at: `${AAA_DATE}T15:30:00+09:00`, at: new Date(t).toISOString(), basis: "observed" });
+    await new Promise((r) => setTimeout(r, 10));
+    ({ s, hit } = await run("reqWindow004"));
+    expect(hit).toMatchObject({ state: "유찰 · 경매 종료", offer_price: null });
+    expect(inquiries().backend.mq!.rounds).toEqual([
+      { source: "kcar", round_code: "R1004", round_label: "1004회", auction_date: AAA_DATE, state: "closed", starts_at: null, ends_at: `${AAA_DATE}T15:30:00+09:00`, basis: "observed" },
+    ]);
+    // the chosen-day test looks at the day as it was: no 출품 창
+    request("reqWindow005", { kind: "INQUIRY_TEST", text: TEXT, date: AAA_DATE });
+    await b.runOnce();
+    expect(testFile("reqWindow005")!.inquiry.search).toMatchObject({ backend: "aaa-norm", picks: 1 });
     await mqClient.close();
   });
 

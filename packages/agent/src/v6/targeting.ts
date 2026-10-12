@@ -30,6 +30,7 @@ import {
   AAA_BASELINE,
   AAA_EMBEDDER_BASELINE,
   AgentConfig,
+  ListingFilter,
   UNKNOWN_CREDIT as UNKNOWN_CREDIT_DEFAULT,
   scoreThresholdFor,
   SearchRequest,
@@ -48,6 +49,7 @@ import {
 } from "@crm/contracts";
 import { BLOCKS, blockCos, encodeF32, isMissingChainNode, observeRelease, referenceScore, tOnly, WEIGHT_PROFILES, type EmbedderClient, type VersionWarning } from "@crm/encoding";
 import { checkConstraints } from "../constraints.js";
+import { listingClockOf, type RoundLookup } from "../listing.js";
 import { offerPriceForLot, type NotOfferedReason } from "../lot-price.js";
 import { dispatchItems, groupPicks, messageOrder, renderMessage, type MessagePick } from "../message.js";
 import { convert, fmtKm } from "../money.js";
@@ -239,6 +241,12 @@ export interface TargetingDeps {
   embedder: EmbedderClient;
   /** X5, for the lot vectors of the results (profile rerank); optional. */
   lots?: LotSource;
+  /**
+   * 출품 창 (PRD §3 D19 — Q67 · Q68): judge each lot at `now` from AAA's listing and round state, the round events
+   * (`rounds`) and X5's auction day and times, and send `filters.listing`. Live searches set it; the trial (past days)
+   * does not.
+   */
+  listingClock?: { rounds?: RoundLookup | null };
 }
 
 /** Text the query T is built from: the redacted message, or the structured fields when there is no text. */
@@ -651,7 +659,13 @@ export interface SearchRequestOptions {
   anything?: "preference" | "random" | null;
   /** The preference T block a `preference` request sends instead of `t`. */
   chunkT?: Float32Array | null;
+  /** Send the 출품 창 (`filters.listing`, §3 D19): live searches; the trial and a chosen past day do not. */
+  listing?: boolean;
 }
+
+/** 출품 창 of a live search (PRD §3 D19): 경매 전 lots before their round opens (Q67), passed lots until 경매 종료 (Q68). */
+export const listingFilter = (cfg: Pick<AgentConfig, "listing_horizon_days">): ListingFilter =>
+  ListingFilter.parse({ states: ["upcoming", "passed"], horizon_days: cfg.listing_horizon_days, passed_until: "round_close", dedupe_vis: true });
 
 /**
  * The X2 request of an inquiry per mode (AAA_SEARCH_CONTRACT §1.4, §2): `t` is the embedded inquiry text (model) or
@@ -735,6 +749,7 @@ export function buildSearchRequest(
       exclude_codes: exclude,
       scope: scopeFilter(modelScope(q)),
       ...cond.filters,
+      ...(opts.listing ? { listing: listingFilter(cfg) } : {}),
     },
     params: { k: cfg.top_vehicles * cfg.search_k_factor },
     return: { path: true, block_scores: true, comparables: false },
@@ -790,7 +805,7 @@ export async function target(inquiryIn: Inquiry, ctx: TargetingContext, deps: Ta
   const spec = mode === "spec" ? specQuery(inquiry) : null;
   const [t] = await deps.embedder.embedQueries([spec ? specSentence(spec) : queryText(inquiry)]);
   const release = await deps.embedder.release();
-  const request = buildSearchRequest(inquiry, customer, t!, release, lang, now, cfg, { mode, anything: basis === "group" ? "random" : basis, chunkT: prefT });
+  const request = buildSearchRequest(inquiry, customer, t!, release, lang, now, cfg, { mode, anything: basis === "group" ? "random" : basis, chunkT: prefT, listing: !!deps.listingClock });
   const response: SearchResponse = await deps.search.search(request);
 
   const warnings: VersionWarning[] = [
@@ -875,7 +890,7 @@ export async function target(inquiryIn: Inquiry, ctx: TargetingContext, deps: Ta
   const vehicles: Vehicle[] = [];
   let aboveCut = 0;
   for (const { r, details, lot, classes, codes, evidence, group, scoped, in_scope } of judged) {
-    const offer = offerPriceForLot(r.price, cfg);
+    const offer = offerPriceForLot(r.price, cfg, deps.listingClock ? listingClockOf(now, x5.get(r.lot_key)?.listing ?? lot?.listing ?? null, deps.listingClock.rounds?.(r.lot_key) ?? null, cfg) : null);
     const vehicle = offer.offer_price === null || !lot ? null : lotToVehicle(lot, details, group, r.vis);
     if (vehicle) vehicles.push(vehicle);
     if (scope.unresolved.length) {

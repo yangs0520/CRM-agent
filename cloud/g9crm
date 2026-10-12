@@ -83,6 +83,18 @@ mq_status() {
   [ -z "$e" ] || echo "  최근 오류: $e"
 }
 
+# [경매 회차] 경매 개시 · 종료 as AAA last announced them on vector.control (auction.round.*, PRD §3 D19)
+round_status() {
+  [ -n "$MQ_ON" ] && [ -s "$STATUS_FILE" ] || return 0
+  local n; n="$(jq -r '.mq.rounds // [] | length' "$STATUS_FILE" 2>/dev/null || echo 0)"
+  if [ "${n:-0}" = 0 ]; then echo "[경매 회차] AAA 알림 없음 — 경매일 · 시각으로 판단 (경매 종료를 모르면 18:00)"; return 0; fi
+  echo "[경매 회차] AAA 알림 (경매 개시 · 종료 — 예정은 개시 전까지, 유찰은 종료까지 제시)"
+  jq -r '.mq.rounds[] | [.source, (.round_label // .round_code), .auction_date, .state, .basis, (.starts_at // "-"), (.ends_at // "-"), .at] | @tsv' "$STATUS_FILE" 2>/dev/null |
+    while IFS=$'\t' read -r src label day state basis st en at; do
+      echo "  $src $label $day $state ($basis) · 개시 $(kst "${st#-}" '?') · 종료 $(kst "${en#-}" '?') · 알림 $(kst "$at")"
+    done
+}
+
 cred_status() {
   printf '%-10s %s\n' db "$(have db)" anthropic "$(have anthropic)" wa "$(have wa)" mq "$(have mq)"
 }
@@ -97,6 +109,7 @@ case "${1:-}" in
     echo "[승인자] $(sed -n 's/^CRM_CLOUD_APPROVERS=//p' "$ETC_DIR/crm.env" 2>/dev/null | tr ',' ' ')"
     AAA="$(sed -n 's/^CRM_AAA_NORM_BUCKET=//p' "$ETC_DIR/crm.env" 2>/dev/null)"
     mq_status
+    round_status
     if [ -n "$AAA" ]; then echo "[AAA norm/] 시험 대역${MQ_ON:+(MQ 가 답하지 못할 때 대신)} — gs://$AAA/norm/ 읽기 (문장 임베딩 아님 · 발송 없음)"
     elif [ -z "$MQ_ON" ]; then echo "[AAA 검색] 연결 전 — 문의 해석과 보낼 X2 요청만 (켜기: Cloud Shell 에서 AAA_NORM_BUCKET=<버킷> 을 붙여 bootstrap)"; fi
     X5="$(sed -n 's/^CRM_X5_URL=//p' "$ETC_DIR/crm.env" 2>/dev/null)"

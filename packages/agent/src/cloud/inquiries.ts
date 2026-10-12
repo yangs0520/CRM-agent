@@ -17,6 +17,7 @@
 import { createHash } from "node:crypto";
 import { AAA_BASELINE, Customer as CustomerSchema, Inquiry, VehicleDetails, VIS_RE, type AgentConfig, type AuctionResult, type Customer, type SearchRequest, type Vehicle } from "@crm/contracts";
 import { kstDayStart } from "../admin/messages.js";
+import { listingClockOf, listingStateText, type ListingClock } from "../listing.js";
 import { offerPriceForLot } from "../lot-price.js";
 import { detailsLine, vehicleDetails } from "../message.js";
 import { redactForLabeling } from "../messages/dataset.js";
@@ -34,6 +35,7 @@ import { inquiryConditions } from "../v6/requirements.js";
 import { buildSearchRequest, modelScope, modeText, queryText, searchMode, uncheckedTerms, withSpec, type ExcludedReason, type SalesReason, type TargetingResult } from "../v6/targeting.js";
 import { UNNAMED_CUSTOMER } from "../whatsapp/customers.js";
 import { AaaDataError, runAaaSearch, type AaaNormBackend, type AaaRun, type AaaWorld } from "./aaa-norm.js";
+import type { RoundSummary, RoundTracker } from "../mq/rounds.js";
 import type { MqBackend, MqRun } from "./mq-backend.js";
 
 export const INQUIRY_DAYS = 14;
@@ -84,6 +86,8 @@ export interface CloudHit {
   /** "K Car · 1004회 · 2001". */
   house: string | null;
   auction_date: string | null;
+  /** 출품 상태 at the search (PRD §3 D19): "예정 D-2 · 13:00 개시" · "진행 중" · "유찰 · 17:55 경매 종료" … */
+  state: string | null;
   /** Search score (with the thresholded T similarity when it differs). */
   score: string | null;
   checks: string[];
@@ -149,6 +153,11 @@ export interface CloudMqBackend {
   x5: boolean;
   /** Where a search goes when MQ cannot answer. */
   fallback: "aaa-norm" | "none";
+  /**
+   * 경매 개시 · 종료 as AUTO AUCTION ANALYSIS last announced them (today and later) - without the publish and receive
+   * times, so the 10-minute re-announcements do not change (and re-upload) inquiries.json.
+   */
+  rounds: Array<Omit<RoundSummary, "at" | "received_at">>;
 }
 
 export interface CloudInquiries {
@@ -194,7 +203,14 @@ const orNull = (s: string): string | null => (s && s !== "—" ? s : null);
 
 /** The X2 price / year / mileage filters in one line, as the trial page's 읽은 조건 card shows them. */
 export function x2FiltersText(f: SearchRequest["filters"]): string {
-  return `적용 가격 ${man(f.applied_price_min_manwon)} ~ ${man(f.applied_price_max_manwon)} · 연식 ${f.year_min ?? ""} ~ ${f.year_max ?? ""} · 주행 ${f.mileage_max_km != null ? `${fmtInt(Math.round(f.mileage_max_km))} km 이하` : "—"}`;
+  const base = `적용 가격 ${man(f.applied_price_min_manwon)} ~ ${man(f.applied_price_max_manwon)} · 연식 ${f.year_min ?? ""} ~ ${f.year_max ?? ""} · 주행 ${f.mileage_max_km != null ? `${fmtInt(Math.round(f.mileage_max_km))} km 이하` : "—"}`;
+  return f.listing ? `${base} · ${listingWindowText(f.listing)}` : base;
+}
+
+/** The 출품 창 of an X2 in one phrase (PRD §3 D19): "출품 창: 예정(개시 전 · 7일 안) · 유찰(경매 종료까지) · 차 1대씩". */
+export function listingWindowText(l: NonNullable<SearchRequest["filters"]["listing"]>): string {
+  const parts = l.states.map((st) => (st === "upcoming" ? `예정(개시 전 · ${l.horizon_days}일 안)` : st === "passed" ? "유찰(경매 종료까지)" : "진행 중"));
+  return `출품 창: ${parts.join(" · ")}${l.dedupe_vis ? " · 차 1대씩" : ""}`;
 }
 
 /** 입력 값 of an inquiry; `run` (when searched) gives the mode and scope as targeting saw them. */
@@ -278,7 +294,7 @@ export function aaaNote(w: AaaWorld): string {
 export function noneSearch(q: Inquiry, customer: Customer | undefined, now: string, cfg: AgentConfig, error: string | null = null): CloudSearch {
   const spec = withSpec(q);
   const mode = searchMode(spec);
-  const req = buildSearchRequest(spec, customer, new Float32Array(256), { release_id: AAA_BASELINE.release_id, embedder_fingerprint: "none" }, detectLanguage(q.text ?? queryText(q)), now, cfg, { mode, anything: mode === "anything" ? "random" : null });
+  const req = buildSearchRequest(spec, customer, new Float32Array(256), { release_id: AAA_BASELINE.release_id, embedder_fingerprint: "none" }, detectLanguage(q.text ?? queryText(q)), now, cfg, { mode, anything: mode === "anything" ? "random" : null, listing: true });
   return {
     ...emptySearch("none", NOTE_NONE),
     mode: modeText({ mode, anything_basis: mode === "anything" ? "random" : null }),
@@ -307,12 +323,23 @@ export interface RunSource {
   release: string | null;
   codebook: string | null;
   auctionDate: (lotKey: string) => string | null;
+  /** The 출품 창 clock of a lot (live searches); null = judged without it (trial, a chosen day). */
+  clock: ((lotKey: string) => ListingClock | null) | null;
 }
 
-/** aaa-norm: one dry run mapped to the screen's rows, at most `maxHits`. */
-export function aaaSearch(w: AaaWorld, run: AaaRun, at: string, cfg: AgentConfig, maxHits: number): CloudSearch {
+/** aaa-norm: one dry run mapped to the screen's rows, at most `maxHits`; `live` = judged at `at` (not a chosen day). */
+export function aaaSearch(w: AaaWorld, run: AaaRun, at: string, cfg: AgentConfig, maxHits: number, live = false, rounds: RoundTracker | null = null): CloudSearch {
+  const auctionDate = (k: string) => w.world.byKey.get(k)?.auction_date ?? null;
   return runSearch(
-    { backend: "aaa-norm", note: aaaNote(w), aaa_date: w.date, release: w.world.release.release_id, codebook: w.world.release.codebook_version, auctionDate: (k) => w.world.byKey.get(k)?.auction_date ?? null },
+    {
+      backend: "aaa-norm",
+      note: aaaNote(w),
+      aaa_date: w.date,
+      release: w.world.release.release_id,
+      codebook: w.world.release.codebook_version,
+      auctionDate,
+      clock: live ? (k) => listingClockOf(at, { auction_date: auctionDate(k) }, rounds?.lookup(k) ?? null, cfg) : null,
+    },
     run,
     at,
     cfg,
@@ -321,9 +348,17 @@ export function aaaSearch(w: AaaWorld, run: AaaRun, at: string, cfg: AgentConfig
 }
 
 /** mq: a live dry run mapped to the same rows; the auction date comes from X5 when it answered. */
-export function mqSearch(m: MqRun, at: string, cfg: AgentConfig, maxHits: number, tLabel: string, x5: boolean): CloudSearch {
+export function mqSearch(m: MqRun, at: string, cfg: AgentConfig, maxHits: number, tLabel: string, x5: boolean, rounds: RoundTracker | null = null): CloudSearch {
   return runSearch(
-    { backend: "mq", note: mqNote(m, tLabel, x5), aaa_date: null, release: m.release, codebook: m.codebook, auctionDate: (k) => m.lots.get(k)?.listing.auction_date ?? null },
+    {
+      backend: "mq",
+      note: mqNote(m, tLabel, x5),
+      aaa_date: null,
+      release: m.release,
+      codebook: m.codebook,
+      auctionDate: (k) => m.lots.get(k)?.listing.auction_date ?? null,
+      clock: (k) => listingClockOf(at, m.lots.get(k)?.listing ?? null, rounds?.lookup(k) ?? null, cfg),
+    },
     m.run,
     at,
     cfg,
@@ -338,7 +373,8 @@ export function runSearch(src: RunSource, run: AaaRun, at: string, cfg: AgentCon
   const hits = run.hits.slice(0, maxHits).map((x): CloudHit => {
     const r = byKey.get(x.lot_key);
     const p = picks.get(x.lot_key);
-    const o = r ? offerPriceForLot(r.price, cfg) : null;
+    const clock = src.clock?.(x.lot_key) ?? null;
+    const o = r ? offerPriceForLot(r.price, cfg, clock) : null;
     const group = p?.group ?? null;
     const details = p?.details ?? r?.details ?? null;
     return {
@@ -349,6 +385,7 @@ export function runSearch(src: RunSource, run: AaaRun, at: string, cfg: AgentCon
       vis: x.vis && VIS_RE.test(x.vis) ? x.vis : null,
       house: houseOf(x.lot_key),
       auction_date: src.auctionDate(x.lot_key),
+      state: r ? listingStateText(r.price, clock) : null,
       score: hitScoreText(x, num3),
       checks: p?.reasons ?? [],
       judgment: x.judgment ?? p?.judgment ?? null,
@@ -400,6 +437,7 @@ export function storedSearch(s: Record<string, unknown>, lots: ReadonlyMap<strin
       vis: [pick?.vis, lot?.vis].find((x): x is string => typeof x === "string" && VIS_RE.test(x)) ?? null,
       house: houseOf(key, lot),
       auction_date: lot?.auction_date ?? null,
+      state: null,
       score: typeof pick?.search_score === "number" ? num3(pick.search_score) : null,
       checks: list(pick?.reasons),
       judgment: typeof pick?.judgment === "string" ? pick.judgment : null,
@@ -461,6 +499,8 @@ export interface InquiryExportOptions {
 }
 
 const hash = (v: unknown): string => createHash("sha256").update(JSON.stringify(v)).digest("hex").slice(0, 16);
+/** The KST hour of an instant ("2026-10-12T14"), for cache keys. */
+const kstHourStart = (now: Date): string => new Date(now.getTime() + 9 * 3_600_000).toISOString().slice(0, 13);
 
 /**
  * Builds inquiries.json and runs INQUIRY_TEST. Dry runs of real inquiries are kept in memory per inquiry (its stored
@@ -483,6 +523,11 @@ export class InquiryExporter {
     return this.opts.mq ?? null;
   }
 
+  /** 경매 개시 · 종료 heard on vector.control (with the MQ backend). */
+  get rounds(): RoundTracker | null {
+    return this.opts.mq?.opts.rounds ?? null;
+  }
+
   /** A live MQ search, or why there is none (MQ off: null; skipped or failed: the reason). */
   private async tryMq(q: Inquiry, customer: Customer, at: string, cfg: AgentConfig, maxHits: number): Promise<{ search: CloudSearch; input: CloudInquiryInput } | { failed: string } | null> {
     const mq = this.mq;
@@ -491,7 +536,7 @@ export class InquiryExporter {
     if (skip) return { failed: skip };
     try {
       const m = await mq.run(q, customer, at, cfg);
-      return { search: mqSearch(m, at, cfg, maxHits, mq.opts.tLabel, !!mq.opts.lots), input: inquiryInput(q, m.run.result) };
+      return { search: mqSearch(m, at, cfg, maxHits, mq.opts.tLabel, !!mq.opts.lots, mq.opts.rounds ?? null), input: inquiryInput(q, m.run.result) };
     } catch (err) {
       this.log(`cloud-sync mq search error=${err instanceof Error && "code" in err ? String((err as { code: unknown }).code) : (err as Error).name || "Error"}`);
       return { failed: (err as Error).message || "MQ 검색 실패" };
@@ -510,8 +555,10 @@ export class InquiryExporter {
     if (live && "search" in live) ({ search, input } = live);
     else if (this.aaa) {
       const w = await this.aaa.open(date, { fresh: true });
-      const run = await runAaaSearch(w.world, q, customer, at, cfg);
-      search = aaaSearch(w, run, at, cfg, MAX_TEST_HITS);
+      // a chosen day is looked at as it was; the newest day is judged now (출품 창, §3 D19)
+      const rounds = this.rounds;
+      const run = await runAaaSearch(w.world, q, customer, at, cfg, date ? undefined : { rounds: rounds ? (k) => rounds.lookup(k) : null });
+      search = aaaSearch(w, run, at, cfg, MAX_TEST_HITS, !date, rounds);
       input = inquiryInput(q, run.result);
     } else {
       if (date) throw new AaaDataError("AAA 데이터 버킷이 설정되지 않아 날짜를 고를 수 없습니다 — 날짜를 비우고 검색하세요");
@@ -535,6 +582,7 @@ export class InquiryExporter {
       t: st.t_label,
       x5: st.x5,
       fallback: this.aaa ? "aaa-norm" : "none",
+      rounds: st.rounds.map(({ at: _at, received_at: _received, ...r }) => r),
     };
   }
 
@@ -581,8 +629,11 @@ export class InquiryExporter {
     }
     const cfgKey = hash(cfg);
     const at = now.toISOString();
-    // a live search of a real inquiry is kept for the KST day and the release (AAA's lots change daily)
-    const mqKey = this.mq ? `mq|${this.mq.release()}|${kstDayStart(now)}|${cfgKey}` : null;
+    // a live search of a real inquiry is kept for the KST hour, the release and the round states: lots open, pass and
+    // close during an auction day (출품 창, §3 D19), so a day-long cache would offer what is no longer on sale
+    const rounds = this.rounds;
+    const slot = `${kstHourStart(now)}|${rounds?.version() ?? 0}`;
+    const mqKey = this.mq ? `mq|${this.mq.release()}|${slot}|${cfgKey}` : null;
     let runs = 0;
     const keep = new Set<string>();
     const inquiries: CloudInquiry[] = [];
@@ -615,14 +666,14 @@ export class InquiryExporter {
       if (found) ({ search, input } = found);
       else if (world) {
         // 2. norm/ dry run (also when the MQ search could not answer)
-        const key = `${world.key}|${hash(q)}|${cfgKey}`;
+        const key = `${world.key}|${slot}|${hash(q)}|${cfgKey}`;
         keep.add(q.inquiry_id);
         if (cached?.key === key) ({ search, input } = cached);
         else if (budget()) {
           runs += 1;
           try {
-            const run = await runAaaSearch(world.world, q, customer, at, cfg);
-            search = aaaSearch(world, run, at, cfg, MAX_LIST_HITS);
+            const run = await runAaaSearch(world.world, q, customer, at, cfg, { rounds: rounds ? (k) => rounds.lookup(k) : null });
+            search = aaaSearch(world, run, at, cfg, MAX_LIST_HITS, true, rounds);
             input = inquiryInput(q, run.result);
             this.runs.set(q.inquiry_id, { key, search, input });
           } catch (err) {

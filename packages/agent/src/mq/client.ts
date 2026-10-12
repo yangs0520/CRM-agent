@@ -9,7 +9,8 @@
  *            validated with the X3 contract; unknown or late replies are acked and logged by id only; a malformed
  *            reply is nacked without requeue (→ dlx.vector → crm.search.reply.dlq)
  *   control  vector.control (topic) through an exclusive crm.control.<random> queue: manifest.published · space.ready ·
- *            release.activated → ReleaseTracker (the active release)
+ *            release.activated → ReleaseTracker (the active release); auction.round.* → RoundTracker (경매 개시 · 종료,
+ *            AAA_SEARCH_CONTRACT 1.2 §8.4)
  *
  * One connection with a confirm channel (searches) and a plain channel (control). On connection loss every pending
  * search fails at once (DISCONNECTED) and the client reconnects with backoff; a search while disconnected waits a
@@ -21,6 +22,7 @@ import { hostname } from "node:os";
 import { MqEnvelope, SearchError, SearchResponse, type SearchRequest } from "@crm/contracts";
 import type { SearchClient } from "../v6/ports.js";
 import { CONTROL_EVENTS, RELEASE_ID_RE, type ActiveRelease, type ReleaseTracker } from "./release.js";
+import { ROUND_EVENT, type RoundTracker } from "./rounds.js";
 import type { AmqpSettings } from "./settings.js";
 import type { z } from "zod";
 
@@ -177,6 +179,8 @@ export interface AmqpSearchClientOptions {
   target?: string;
   /** Active release from vector.control; without it the control queue is not declared. */
   tracker?: ReleaseTracker | null;
+  /** Round states from vector.control `auction.round.*` (needs `tracker`: it rides on the same control queue). */
+  rounds?: RoundTracker | null;
   /** Per search (default 20 s): the pending promise is rejected and the message expires after it. */
   timeoutMs?: number;
   prefetch?: number;
@@ -480,10 +484,17 @@ export class AmqpSearchClient implements SearchClient {
       const name = `${CONTROL_QUEUE_PREFIX}${randomUUID()}`;
       await cc.assertQueue(name, { exclusive: true, autoDelete: true, durable: false });
       for (const e of CONTROL_EVENTS) await cc.bindQueue(name, CONTROL_EXCHANGE, `${e}.#`);
+      const rounds = this.opts.rounds ?? null;
+      if (rounds) await cc.bindQueue(name, CONTROL_EXCHANGE, `${ROUND_EVENT}.#`);
       await cc.consume(
         name,
         (msg) => {
           if (!msg) return;
+          const round = rounds?.handle(msg.fields.routingKey, msg.content) ?? null;
+          if (round !== null) {
+            if (round === "invalid") this.log(`mq control invalid event=${msg.fields.routingKey.split(".").slice(0, 3).join(".")}`);
+            return;
+          }
           const what = tracker.handle(msg.fields.routingKey, msg.content);
           if (what === "release.activated") this.log(`mq control release.activated release=${tracker.current().release_id}`);
           else if (what === "invalid") this.log(`mq control invalid event=${msg.fields.routingKey.split(".").slice(0, 2).join(".")}`);

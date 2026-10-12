@@ -12,6 +12,7 @@ import { MqBackend } from "../src/cloud/mq-backend.js";
 import { pingRequest, runMqCheck } from "../src/mq/check.js";
 import { AmqpSearchClient, amqpErrorText, MqError, routingKey, workerQueue, type AmqpMessage } from "../src/mq/client.js";
 import { controlEventOf, ReleaseAwareEmbedder, ReleaseTracker } from "../src/mq/release.js";
+import { RoundTracker } from "../src/mq/rounds.js";
 import { amqpSettingsFromEnv, describeAmqp, MqConfigError, mqTimeoutMs } from "../src/mq/settings.js";
 import { RuleBasedInquiryParser } from "../src/parser/rules.js";
 import { FakeBroker } from "./helpers/fake-amqp.js";
@@ -38,7 +39,7 @@ function x2(lane: "interactive" | "batch" = "interactive", release = REL): Searc
   });
 }
 
-function setup(opts: { timeoutMs?: number; tracker?: ReleaseTracker | null; logs?: string[] } = {}) {
+function setup(opts: { timeoutMs?: number; tracker?: ReleaseTracker | null; logs?: string[]; rounds?: RoundTracker } = {}) {
   const broker = new FakeBroker();
   const world = fixtureWorld();
   const logs = opts.logs ?? [];
@@ -46,6 +47,7 @@ function setup(opts: { timeoutMs?: number; tracker?: ReleaseTracker | null; logs
     connector: broker.connector,
     target: "amqps://g9-mq.test:5671/vector (crm)",
     tracker: opts.tracker === undefined ? new ReleaseTracker(REL) : opts.tracker,
+    ...(opts.rounds ? { rounds: opts.rounds } : {}),
     timeoutMs: opts.timeoutMs ?? 2_000,
     connectWaitMs: 100,
     reconnectDelaysMs: [5, 10],
@@ -275,6 +277,22 @@ describe("AmqpSearchClient", () => {
     expect([...broker.queues.keys()].filter((q) => q.startsWith("crm.control."))).toHaveLength(0);
     expect(controlEventOf("release.activated.vr-1")).toBe("release.activated");
     expect(controlEventOf("release.activatedX")).toBeNull();
+  });
+
+  it("hears 경매 개시 · 종료 on the same control queue (auction.round.*, contract 1.2 §8.4) - and logs a malformed one by name only", async () => {
+    const rounds = new RoundTracker(() => Date.parse("2026-10-14T04:30:00Z"));
+    const { broker, client, logs } = setup({ rounds });
+    await client.connect();
+    const body = { source: "glovis", round_code: "1136", round_label: "제1136회", auction_date: "2026-10-14", state: "open", starts_at: "2026-10-14T13:00:00+09:00", ends_at: null, at: "2026-10-14T04:01:00Z", basis: "observed" };
+    broker.control("auction.round.open.glovis", body);
+    broker.control("auction.round.closed.glovis", { ...body, state: "open" }); // key and body disagree
+    broker.control("release.activated", { release_id: REL, at: "2026-10-14T04:01:00Z", routing_key: `search.text.${REL}` });
+    await tick(5);
+    expect(rounds.lookup("glovis|1136|1100||0101")).toEqual({ state: "open", ends_at: null });
+    expect(logs).toContain("mq control invalid event=auction.round.closed");
+    expect(logs).toContain(`mq control release.activated release=${REL}`); // release events are unaffected
+    expect(logs.join("\n")).not.toContain("제1136회");
+    await client.close();
   });
 });
 

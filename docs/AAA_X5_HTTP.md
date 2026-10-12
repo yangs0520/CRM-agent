@@ -68,7 +68,7 @@ AAA 쪽(만들 것) — 요청마다:
 | `blocks_present` | `lot6.mask576` 에서 값이 있는 블록(V · C · O · T · N · S) |
 | `path` | `{w, d, i, c, o}` = `lot6.w_id … o_id` (`include.nodes` 가 false 면 null) |
 | `price` | `LotPrice`(내부 전용, §8.7) — `lot_norm` 의 낙찰가 · 희망가 · 시작가 · 예측가 · 결과(`include.price` 가 false 면 null) |
-| `listing` | 연식 · 제조사 · 차종 · 세대 · 등급 · 연료 · 주행 · 경매장 · 출품번호 · 경매일 (승인자 확인용 내부 칸) |
+| `listing` | 연식 · 제조사 · 차종 · 세대 · 등급 · 연료 · 주행 · 경매장 · 출품번호 · 경매일 (승인자 확인용 내부 칸). 1.2: `starts_at` · `ends_at` — 회차의 경매 개시 · 종료(공지 또는 인식, 모르면 null), `price` 에 `listing_state` · `state_at` · `round_state` · `round_ends_at` · 예측 낙찰가(`AAA_SEARCH_CONTRACT.md` §8) |
 
 **넣지 않는 것:** 차량번호, 전체 VIN(17자리) · VIN 1~9 · `vin11` · `vin10`, `ext_lot_id`(글로비스 gn 토큰), KOLON `carRegFileUrl` · `carRegFileId` · 사용자 id · `carNo`, 사진 주소, 판매자 · 고객 정보, 이상값 원문, 성능점검 원문. VIS(VIN 10~17, PRD §3 D15)는 허용되지만 `LotLookupItem` 에 아직 칸이 없습니다 — 필요해지면 `vis`(대문자 8자 또는 null) 칸을 계약에 더하고 같은 규칙으로 채움(PRD Q61).
 
