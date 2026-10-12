@@ -523,7 +523,9 @@ WEBHOOK_HOST=wa.example.com bash g9-crm-kit/cloud/bootstrap.sh
 2. CRM VM 에 caddy 를 깔고 `https://<도메인>/webhooks/whatsapp` 만 127.0.0.1:8790 으로 넘깁니다. 다른 경로는 404, 본문은 3.5 MiB 까지. 인증서는 자동(443 TLS-ALPN)입니다.
 3. 끝에 나오는 대로 DNS 를 설정합니다: `DNS A 레코드: wa.example.com -> <IP>`. DNS 가 퍼지면 caddy 가 인증서를 받습니다.
 4. `sudo g9crm cred set wa` 로 값 5개를 넣습니다(아직이라면).
-5. Meta 개발자 앱 → WhatsApp → 구성 → 콜백 URL `https://wa.example.com/webhooks/whatsapp`, 확인 토큰 = `cred set wa` 에 넣은 값 → 확인 및 저장 → 웹훅 필드 `messages` 구독.
+5. Meta 개발자 앱 → WhatsApp → 구성 → 콜백 URL `https://wa.example.com/webhooks/whatsapp`, 확인 토큰 = `cred set wa` 에 넣은 값 → 확인 및 저장 → 웹훅 필드 구독: `messages` · `smb_message_echoes` · `history` · `smb_app_state_sync` · `account_update` · `user_id_update`(공존 연결에 필요. 지금 CRM 은 `messages` · `smb_message_echoes` · `history` · `user_id_update` 를 처리하고, `smb_app_state_sync` · `account_update` 는 다음 키트에서). 일부 웹훅은 앱이 개발 모드면 오지 않으므로 운영 전에 앱을 공개(Live)로 바꿉니다.
+
+번호 연결(공존) 경로와 순서, 2026-10 요금 · Embedded Signup v4 사실은 `docs/WHATSAPP_ONBOARDING_REVIEW.md` 를 보세요.
 
 - 켠 뒤에는 bootstrap 을 다시 실행할 때마다 같은 `WEBHOOK_HOST` 를 붙이세요.
 - 끄기: `sudo systemctl disable --now caddy`(VM) → Cloud Shell 에서

@@ -1,0 +1,74 @@
+{
+  "_note": "G9 CRM design tokens. 'color.light' and 'color.dark' are the live Apps Script screen's CSS variables (cloud/apps_script/Index.html :root). 'color.draft' are extra colors used by the 2026-10-12 drafts; their dark values are proposals. Internal use only — 내부 매입 검토용, 외부 공유 금지.",
+  "color": {
+    "light": {
+      "bg": "#eef1f3", "panel": "#ffffff", "panel2": "#f5f7f8", "ink": "#131b22", "muted": "#5b6874", "line": "#d8dfe5",
+      "accent": "#1d5bb8", "accentInk": "#ffffff",
+      "ok": "#13744a", "okBg": "#def2e7", "warn": "#8f5500", "warnBg": "#f8ecd5", "bad": "#b0261f", "badBg": "#f9e2df",
+      "labelInquiry": "#1d5bb8", "labelFile": "#0e7066", "labelDocument": "#6a3fb5", "labelFund": "#8f5500", "labelOther": "#4a5864"
+    },
+    "dark": {
+      "bg": "#101418", "panel": "#182026", "panel2": "#1f2930", "ink": "#e3e9ee", "muted": "#9aa8b4", "line": "#2e3a44",
+      "accent": "#6ea4ff", "accentInk": "#0b1220",
+      "ok": "#5fd08e", "okBg": "#12301f", "warn": "#f0b860", "warnBg": "#33270f", "bad": "#ff8a80", "badBg": "#3a1714",
+      "labelInquiry": "#6ea4ff", "labelFile": "#4fc7b8", "labelDocument": "#b493f0", "labelFund": "#f0b860", "labelOther": "#9aa8b4"
+    },
+    "draft": {
+      "_note": "light value / proposed dark value",
+      "selectedRow": ["#e3ecfa", "#1a2a42"],
+      "purpleSoft": ["#ece4f8", "#2a2140"],
+      "tealSoft": ["#dcf1ee", "#11302c"],
+      "graySoft": ["#eceff2", "#232d35"],
+      "chatBackground": ["#e7ecef", "#0d1114"],
+      "bubbleIncoming": ["#ffffff", "#182026"],
+      "bubbleCrm": ["#dbe7fb", "#1a2c4a"],
+      "bubbleCrmBorder": ["#b9cff3", "#2b4a7a"],
+      "bubblePhoneApp": ["#eef3f8", "#1c2630"],
+      "bubblePendingBorder": ["#8f5500", "#f0b860"],
+      "stageDone": ["#1d5bb8", "#6ea4ff"],
+      "stageNow": ["#6a3fb5", "#b493f0"],
+      "stageTodo": ["#d8dfe5", "#2e3a44"],
+      "avatar": ["#1d5bb8", "#0e7066", "#6a3fb5", "#8f5500", "#4a5864", "#13744a"]
+    },
+    "stageGroups": {
+      "_note": "pill background / text, light",
+      "sales_1_3": ["#e3ecfa", "#1d5bb8"],
+      "contract_4_8": ["#ece4f8", "#6a3fb5"],
+      "payment_9_11": ["#f8ecd5", "#8f5500"],
+      "shippingDocs_12_14": ["#def2e7", "#13744a"]
+    },
+    "status": {
+      "unhandled": ["badBg", "bad"],
+      "inProgress": ["warnBg", "warn"],
+      "done": ["okBg", "ok"],
+      "read": ["okBg", "ok"],
+      "windowOpen": ["okBg", "ok"],
+      "windowClosed": ["graySoft", "labelOther"],
+      "internalNotice": "bad"
+    }
+  },
+  "type": {
+    "family": "system-ui, -apple-system, 'Segoe UI', 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', sans-serif",
+    "mono": "ui-monospace, Consolas, monospace",
+    "size": { "micro": 11, "caption": 12, "small": 13, "base": 15, "appTitle": 17, "screenTitle": 18, "listTitle": 21, "stat": 24 },
+    "lineHeight": { "base": 1.5, "chat": 1.45 },
+    "weight": { "regular": 400, "semibold": 600, "bold": 700, "brand": 800 }
+  },
+  "space": [4, 6, 8, 10, 12, 14, 16, 24],
+  "radius": { "badge": 9, "pill": 18, "button": 8, "card": 10, "bubble": 12, "bubbleTail": 2, "avatar": "50%" },
+  "size": {
+    "touchMin": 44,
+    "phone": [390, 844], "pc": [1440, 900],
+    "contentMaxCurrentTabs": 860, "contentMaxWideTabs": 1200,
+    "rail": 72, "chatList": [340, 420], "infoPanel": 330,
+    "avatar": { "header": 40, "row": 46, "phoneRow": 48, "panel": 72 },
+    "phoneTabBar": 58, "stageBar": { "segments": 14, "height": [6, 8], "gap": [2, 3] }
+  },
+  "rules": {
+    "contrastMin": "4.5:1 text (3:1 at 24px+)",
+    "noEmoji": true,
+    "icons": "inline stroke SVG, 2px stroke, round caps; icon-only buttons need aria-label",
+    "colorNotAlone": "states differ in lightness or text too, not hue alone",
+    "noWhatsAppBranding": "no WhatsApp logo, green palette, chat wallpaper or icon set — layout pattern only"
+  }
+}
