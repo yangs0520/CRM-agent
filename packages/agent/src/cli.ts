@@ -139,7 +139,7 @@ commands:
                                   approves, default) | web-key (the web approval key approves, consent re-checked);
                                   every 60 s, --once for one pass
   studio request (--photo-prefix P | --stock-ids A,B) [--reason manual|stock|price|schedule] [--by NAME]
-                                  웹 시안 요청 (PRD §3 D23): a crm_web_drafts row and draft.request on MQ /studio
+                                  웹 시안 요청 (PRD §3 D24): a crm_web_drafts row and draft.request on MQ /studio
                                   (CRM_STUDIO_AMQP_URL, else CRM_AMQP_URL with vhost /studio; CRM_AMQP_CA) - reference
                                   values only (photos/<day>/<house_round>/ or VIS; a leading gs:// or g9-g9auto-data/
                                   is dropped, a missing final / added); K Car · 오토벨 folders only, KOLON refused; exit 1
@@ -642,7 +642,7 @@ interface StudioArgs {
   limit?: string;
 }
 
-/** `crm studio request | events | status` (PRD §3 D23). Output: request ids, statuses, references and counts - no secret. */
+/** `crm studio request | events | status` (PRD §3 D24). Output: request ids, statuses, references and counts - no secret. */
 async function studioCommand(sub: string | undefined, values: StudioArgs, env: NodeJS.ProcessEnv): Promise<number> {
   const subs = ["request", "events", "status"];
   if (!sub || !subs.includes(sub)) throw new UsageError(`studio needs one of: ${subs.join(", ")}`);

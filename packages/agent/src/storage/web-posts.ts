@@ -1,6 +1,6 @@
 /**
  * crm_web_posts (migration 007_web_posts): the WhatsApp posts the G9 web platform handed to the CRM send gate and what
- * the CRM reported back (web/handoff.ts, PRD §3 D22). The row holds the page's address, title and caption; recipients
+ * the CRM reported back (web/handoff.ts, PRD §3 D23). The row holds the page's address, title and caption; recipients
  * live in the post's crm_dispatches rows (data.source "web-release") and only their count leaves the CRM.
  */
 import type { Db, Queryable } from "./db.js";

@@ -1,6 +1,6 @@
 /**
  * crm_web_drafts (migration 008_web_drafts): the web page drafts the CRM requested from the STUDIO VM over MQ /studio
- * and what became of them (studio/flow.ts, PRD §3 D23). One row per request id; the chain's events move it forward
+ * and what became of them (studio/flow.ts, PRD §3 D24). One row per request id; the chain's events move it forward
  * only - a duplicate or late event changes nothing (the consumer acks it), so redeliveries are harmless.
  *
  *   requested -> started -> data_received -> ready | failed        (STUDIO: draft.started · data.received · draft.ready · draft.failed)

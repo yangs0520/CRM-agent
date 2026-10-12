@@ -13,7 +13,7 @@
 
 ### v0.6.3 — 웹 시안 주고받기 · MQ `/studio` (2026-10-12 결정)
 
-결정(그대로, 검토서 "먼저 정해 주실 것"의 답 — 전문은 `PRD.md` §3 D23): ① "인용, STUDIO VM: serverless webpage 생성>CRM: 승인>배포" ② "두 저장소 규칙 통일 요청>CRM 승인 하에 정보 발송 가능" ③ "네>GCP 저장 경로:=g9-g9auto-data/photos/2026-10-06/글로비스_1135" ④ "수집기 저장>CRM 참조 값만 요청|승인" ⑤ "③ 검토 인용>CRM 관리 화면" · "CRM 승인.배포 권리 가짐" ⑥ "MQ VM RabbitMQ GCP 내에 MQ VM 구현 완료" ⑦ "CRM 요청>STUDIO 시안 생성 시작>COLLECOR 자료 요청>STUDIO 전송 데이터 수령 확인>STUDIO 시안 생성 완료>CRM 시안 정보 송부>CRM 승인.배포>MQ VM전송" ⑧ "K Car·오토벨>다시 게시=문제 없음".
+결정(그대로, 검토서 "먼저 정해 주실 것"의 답 — 전문은 `PRD.md` §3 D24): ① "인용, STUDIO VM: serverless webpage 생성>CRM: 승인>배포" ② "두 저장소 규칙 통일 요청>CRM 승인 하에 정보 발송 가능" ③ "네>GCP 저장 경로:=g9-g9auto-data/photos/2026-10-06/글로비스_1135" ④ "수집기 저장>CRM 참조 값만 요청|승인" ⑤ "③ 검토 인용>CRM 관리 화면" · "CRM 승인.배포 권리 가짐" ⑥ "MQ VM RabbitMQ GCP 내에 MQ VM 구현 완료" ⑦ "CRM 요청>STUDIO 시안 생성 시작>COLLECOR 자료 요청>STUDIO 전송 데이터 수령 확인>STUDIO 시안 생성 완료>CRM 시안 정보 송부>CRM 승인.배포>MQ VM전송" ⑧ "K Car·오토벨>다시 게시=문제 없음".
 
 | # | 반영 (이 키트 — CRM VM · MQ VM) |
 | --- | --- |
@@ -22,7 +22,7 @@
 | ③ 첫 경로 | 관리 화면 **웹 시안**에 사진 폴더 `photos/2026-10-06/글로비스_1135/` 를 넣어 요청 |
 | ④ 참조 값만 | CRM 은 사진 폴더 접두어나 재고번호(VIS) 목록만 보냄. 자료 · 사진은 수집기가 STUDIO 에 직접. CRM VM 에 수집기 버킷 `photos/` 권한을 주지 않음 |
 | ⑤ 승인키 = CRM 관리 화면 | 관리 화면(127.0.0.1:8765, IAP 터널)의 시안 화면에서 **승인자 이메일 + 승인키** → VM 이 웹 함수 `crmApproveDraft` 에 서명 HTTPS 로 **한 번** → 웹이 키를 확인(5회 잠금)하고 그 버전을 배포 · 자동 게시. 키는 MQ 를 지나지 않고 DB · 로그 · 버킷 · 화면 어디에도 남지 않음 |
-| ⑥ MQ VM 그대로 | 있는 `g9-mq` 에 vhost **`/studio`** · 계정 **`studio`** 만 더함(bootstrap 다시 실행 — 기존 vhost · 계정 · 비밀번호 · 큐 · 메시지 그대로). 판 올리기는 따로(PRD Q84) |
+| ⑥ MQ VM 그대로 | 있는 `g9-mq` 에 vhost **`/studio`** · 계정 **`studio`** 만 더함(bootstrap 다시 실행 — 기존 vhost · 계정 · 비밀번호 · 큐 · 메시지 그대로). 판 올리기는 따로(PRD Q85) |
 | ⑦ 8단계 | `draft.request` → `draft.started` → `data.request` → `data.ready` → `data.received` → `draft.ready` → (`crmApproveDraft`) → `draft.released`. 새 서비스 `g9-crm-studio` 가 STUDIO 알림을 받아 시안 상태를 옮기고, 못 보낸 요청 · 배포 알림을 다시 보냄(18장) |
 | ⑧ K Car · 오토벨만 | KOLON 회차 폴더(KOLON · 코오롱 · 오토허브)와 K Car · 오토벨로 알아볼 수 없는 회차 폴더는 CRM 이 요청 단계에서 거절(약관 제14조). 수집기 · 웹 계약도 거절. 1:1 발송도 같음: METHOD 3 발송 계획에 KOLON 출품을 넣지 않고(추천이 KOLON 뿐이면 영업 담당자 `KOLON_ONLY`), KOLON 출품이 든 계획은 승인할 수 없음 |
 
@@ -30,7 +30,7 @@ Apps Script 는 바뀌지 않음(`crm-0.6.0` 그대로) — 웹 시안은 관리
 
 ### v0.6.2 — 웹 게시 인계 (2026-10-11 요청)
 
-요청(그대로): "5. CRM 작업 진행 요청" — 이 판은 그중 WhatsApp 인계 받기(웹 플랫폼 쪽은 Catalogue-STUDIO `web/`). 앞서 소유자가 정한 것: "자동 게시 범위>게시 승인 대상 전체". 근거와 결정: `PRD.md` §3 D22.
+요청(그대로): "5. CRM 작업 진행 요청" — 이 판은 그중 WhatsApp 인계 받기(웹 플랫폼 쪽은 Catalogue-STUDIO `web/`). 앞서 소유자가 정한 것: "자동 게시 범위>게시 승인 대상 전체". 근거와 결정: `PRD.md` §3 D23.
 
 | 반영 | 내용 |
 | --- | --- |
@@ -571,14 +571,14 @@ done
 | 모니터링 | 지표 쓰기 권한만, Ops Agent 없음 | Cloud Monitoring 대시보드 · 경보(P4) |
 | 3.5 MiB 넘는 웹훅 본문 | caddy 2.6 이 413 이 아니라 502 로 거절 | Meta 는 그보다 큰 본문을 보내지 않음 |
 | 관리 화면 RabbitMQ | 플러그인은 켜져 있지만 로그인할 관리 계정 없음 | `sudo g9mq status` 사용 |
-| WhatsApp 발송기 | 없음 — 승인한 발송(METHOD 3 · 웹 게시 인계 모두)은 outbox 에 쌓이기만 하고, 웹에는 `sent` 를 보고하지 않음(`WA_SEND_ENABLED=false`) | 발송기(보내는 순간의 창 · 템플릿 · 동의 다시 확인 · 같은 사용자 6초에 1건) — 그 뒤 `sent` · `failed` 보고(PRD Q80) |
-| WhatsApp 마케팅 템플릿 | 없음 — 웹 게시 인계 발송은 모두 `requires_template: true`(24시간 창 밖의 광고는 승인된 템플릿으로만) | Meta 에서 광고 템플릿(언어별) 승인 받기 · 템플릿 이름 정하기(PRD Q80) |
-| WhatsApp 결제 수단 | 미등록(사용자 · Meta) — 2026-10-01 부터 결제 수단이 없으면 메시지가 전달되지 않음 | 발송기 전에 WhatsApp Manager 에 결제 수단 등록(PRD Q28 · Q80) |
-| 웹 게시 인계 받는 사람 규칙 · 승인 방식 | 기본값(WhatsApp 광고 수신 동의 고객 전부, 200명까지 · 사람 승인) | 사용자 확인(PRD Q78 · Q79) · 정보통신망법 제50조(Q29) |
+| WhatsApp 발송기 | 없음 — 승인한 발송(METHOD 3 · 웹 게시 인계 모두)은 outbox 에 쌓이기만 하고, 웹에는 `sent` 를 보고하지 않음(`WA_SEND_ENABLED=false`) | 발송기(보내는 순간의 창 · 템플릿 · 동의 다시 확인 · 같은 사용자 6초에 1건) — 그 뒤 `sent` · `failed` 보고(PRD Q81) |
+| WhatsApp 마케팅 템플릿 | 없음 — 웹 게시 인계 발송은 모두 `requires_template: true`(24시간 창 밖의 광고는 승인된 템플릿으로만) | Meta 에서 광고 템플릿(언어별) 승인 받기 · 템플릿 이름 정하기(PRD Q81) |
+| WhatsApp 결제 수단 | 미등록(사용자 · Meta) — 2026-10-01 부터 결제 수단이 없으면 메시지가 전달되지 않음 | 발송기 전에 WhatsApp Manager 에 결제 수단 등록(PRD Q28 · Q81) |
+| 웹 게시 인계 받는 사람 규칙 · 승인 방식 | 기본값(WhatsApp 광고 수신 동의 고객 전부, 200명까지 · 사람 승인) | 사용자 확인(PRD Q79 · Q80) · 정보통신망법 제50조(Q29) |
 | 웹 게시 인계 사이트 | `g9-promo` 하나(서비스는 `--site` 하나만 돔) | 사이트가 늘면 서비스 사본 또는 `--site` 여러 개 |
 | 웹 시안 — 끝까지 확인 | **v0.6.3** CRM 쪽 완료 · MQ 토폴로지 · 권한은 실제 RabbitMQ 3.12 와 대역 STUDIO · 수집기 · 웹 함수 대역으로 확인. 실제 STUDIO VM · 수집기 v7.12.2 · 웹 `crmApproveDraft` 와는 미확인 | 세 VM · 웹 함수를 설치한 뒤 18장 순서로 한 번 끝까지 |
-| 응답 없이 끝난 승인 | 한 번만 보내므로(두 번째 키 시도 · 두 번째 배포가 없게) 응답이 없으면 그 자리에서는 배포 여부를 모름 → `approve_failed`. **같은 승인자가 다시 승인하면** 웹이 이미 한 배포를 그대로 알려 줌(200 `already`, 키 다시 확인, 두 번 배포 없음) → 배포됨 · `draft.released` | 닫힘(PRD Q86) — 웹 함수 배포가 이 판 이상이어야 함 |
-| MQ VM 판 | Debian 12 · Debian 패키지 RabbitMQ 그대로(소유자 ⑥ "구현 완료") | 판 올리기는 새 VM · 스냅샷으로 따로(PRD Q84) |
+| 응답 없이 끝난 승인 | 한 번만 보내므로(두 번째 키 시도 · 두 번째 배포가 없게) 응답이 없으면 그 자리에서는 배포 여부를 모름 → `approve_failed`. **같은 승인자가 다시 승인하면** 웹이 이미 한 배포를 그대로 알려 줌(200 `already`, 키 다시 확인, 두 번 배포 없음) → 배포됨 · `draft.released` | 닫힘(PRD Q87) — 웹 함수 배포가 이 판 이상이어야 함 |
+| MQ VM 판 | Debian 12 · Debian 패키지 RabbitMQ 그대로(소유자 ⑥ "구현 완료") | 판 올리기는 새 VM · 스냅샷으로 따로(PRD Q85) |
 
 ## 13. 키트 만들기 (개발 환경)
 
@@ -671,7 +671,7 @@ CRM 이 AAA 에서 출품의 벡터 · 노드 경로 · 가격 · 목록 칸을 
 
 ## 17. 웹 게시 인계 (웹 플랫폼 → CRM 발송 게이트)
 
-웹 플랫폼(Catalogue-STUDIO `web/`, Firebase)은 승인키로 공개한 릴리스를 Facebook · Instagram 에는 직접 올리지만, **WhatsApp 은 고객에게 가는 메시지라 직접 보내지 않고 CRM 에 넘깁니다**(상태 "CRM 으로 넘김"). CRM VM 의 `g9-crm-web-posts` 가 그것을 받아 CRM 의 발송 승인 · 수신 동의 관문을 거치게 합니다. 근거: `PRD.md` §3 D22 · 전송 X6.
+웹 플랫폼(Catalogue-STUDIO `web/`, Firebase)은 승인키로 공개한 릴리스를 Facebook · Instagram 에는 직접 올리지만, **WhatsApp 은 고객에게 가는 메시지라 직접 보내지 않고 CRM 에 넘깁니다**(상태 "CRM 으로 넘김"). CRM VM 의 `g9-crm-web-posts` 가 그것을 받아 CRM 의 발송 승인 · 수신 동의 관문을 거치게 합니다. 근거: `PRD.md` §3 D23 · 전송 X6.
 
 ```
 웹 플랫폼 (승인키 승인 → release → WhatsApp 게시 "CRM 으로 넘김")
@@ -711,7 +711,7 @@ crm_outbox (발송기 없음 — WA_SEND_ENABLED=false, 아무것도 나가지 �
 
 ## 18. 웹 시안 (MQ `/studio` · CRM 승인)
 
-2026-10-12 결정 ①~⑧(위 v0.6.3 표, 근거 `PRD.md` §3 D23 · 계약 `g9-studio/1`). 경매장 사진(K Car · 오토벨)과 출품 정보가 웹으로 나가는 길은 이것 하나이고, 승인은 CRM 이 합니다.
+2026-10-12 결정 ①~⑧(위 v0.6.3 표, 근거 `PRD.md` §3 D24 · 계약 `g9-studio/1`). 경매장 사진(K Car · 오토벨)과 출품 정보가 웹으로 나가는 길은 이것 하나이고, 승인은 CRM 이 합니다.
 
 ```
 CRM VM (관리 화면 · g9-crm-studio)        MQ VM g9-mq (/studio)             STUDIO VM g9-studio          수집기 VM g9-collector

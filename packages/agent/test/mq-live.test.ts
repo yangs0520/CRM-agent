@@ -9,7 +9,7 @@
  * crm.search.reply.dlq, reconnect after a broker restart, crm refused on aaa.* queues, vector.control release,
  * TLS name check, a wrong password, and `crm mq-check`.
  *
- * The same broker then carries vhost /studio (contract g9-studio/1, PRD §3 D23): the accounts crm · aaa · studio with
+ * The same broker then carries vhost /studio (contract g9-studio/1, PRD §3 D24): the accounts crm · aaa · studio with
  * their permissions and topic permissions as set by the script (each refused outside its share), and the whole chain
  * with a stand-in STUDIO worker (account studio) and a stand-in collector (account aaa) - CRM request -> draft.started ->
  * data.request -> data.ready -> data.received -> draft.ready -> CRM approval (crmApproveDraft on a loopback web double)

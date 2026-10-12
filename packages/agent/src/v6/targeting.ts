@@ -107,7 +107,7 @@ export type ExcludedReason = NotOfferedReason | "CONSTRAINTS" | "REQUIREMENTS" |
  * FR-6.4: NO_RESULTS (no hit inside the model scope), BELOW_THRESHOLD (no in-scope hit reached the
  * search-score threshold), NO_MATCH (in-scope hits, none offerable within the conditions - relaxed
  * alternatives stay internal). OPTED_OUT: the inquirer withdrew all consent after asking (crm_consents). KOLON_ONLY:
- * every pick is a KOLON lot, and KOLON photos and listings never go out (PRD §3 D23) - nothing to send.
+ * every pick is a KOLON lot, and KOLON photos and listings never go out (PRD §3 D24) - nothing to send.
  */
 export type SalesReason = QueueReason | "LANGUAGE" | "MODEL_UNRESOLVED" | "NO_RESULTS" | "BELOW_THRESHOLD" | "NO_MATCH" | "OPTED_OUT" | "KOLON_ONLY";
 
@@ -1071,7 +1071,7 @@ export async function target(inquiryIn: Inquiry, ctx: TargetingContext, deps: Ta
   if (!picks.length) return toSales(top === null ? "NO_RESULTS" : aboveCut === 0 ? "BELOW_THRESHOLD" : "NO_MATCH");
   if (relaxed && !cfg.dispatch_relaxed) return toSales("NO_MATCH");
   if (result.handoff) return toSales("LANGUAGE");
-  // KOLON lots never go out (terms art. 14 read as internal management data, 2026-09-27; PRD §3 D23): the customer
+  // KOLON lots never go out (terms art. 14 read as internal management data, 2026-09-27; PRD §3 D24): the customer
   // message carries the K Car · 오토벨 picks only. KOLON picks stay in result.lots for the internal screens.
   const outbound = picks.filter((p) => !isKolonLot(p.lot_key));
   if (!outbound.length) return toSales("KOLON_ONLY");

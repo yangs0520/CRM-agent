@@ -1,5 +1,5 @@
 /**
- * The CRM approval of a web draft (owner's answer 2026-10-12 ⑤ "CRM 승인.배포 권리 가짐", PRD §3 D23): the approver
+ * The CRM approval of a web draft (owner's answer 2026-10-12 ⑤ "CRM 승인.배포 권리 가짐", PRD §3 D24): the approver
  * types an e-mail and a personal approval key into the CRM admin screen (127.0.0.1:8765 through the IAP tunnel); the
  * CRM VM sends them ONCE, signed, to the web function crmApproveDraft (Catalogue-STUDIO web/functions/src/drafts.ts):
  *

@@ -1,5 +1,5 @@
 /**
- * The web draft chain on the CRM side (PRD §3 D23, contract g9-studio/1, transfer X7): the contract's reference values
+ * The web draft chain on the CRM side (PRD §3 D24, contract g9-studio/1, transfer X7): the contract's reference values
  * and messages, the /studio settings, the MQ client against the in-memory /studio broker (publish with confirm ·
  * mandatory · topic permission, consume with manual ack · DLQ), the crm_web_drafts state machine (duplicates, late and
  * unknown events), the approval through crmApproveDraft against a loopback web double that verifies every signature
