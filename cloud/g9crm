@@ -215,7 +215,7 @@ case "${1:-}" in
           "CRM_STUDIO_AMQP_URL=amqps://$U:$P@$H:$N/%2Fstudio" "CRM_AMQP_CA=$ETC_DIR/mq-ca.pem"
         unset P
         echo "MQ 접속 정보를 저장했습니다: amqps://$H:$N (/vector · /crm · /studio, 계정 $U — 비밀번호는 표시하지 않음)"
-        [ "$HAS_STUDIO" = 1 ] || echo "주의: 이 접속 정보의 vhost 목록에 /studio 가 없습니다 — MQ VM 이 키트 0.5.2 전 판입니다(bootstrap.sh 를 다시 실행하면 MQ 설치부터 맞춤)."
+        [ "$HAS_STUDIO" = 1 ] || echo "주의: 이 접속 정보의 vhost 목록에 /studio 가 없습니다 — MQ VM 이 키트 0.6.3 전 판입니다(bootstrap.sh 를 다시 실행하면 MQ 설치부터 맞춤)."
         # the services read mq.env at start: restart them so the live AAA search and the web drafts use the new values
         if systemctl is-enabled --quiet g9-crm-sync 2>/dev/null; then systemctl restart g9-crm-sync && echo "g9-crm-sync 다시 시작 (MQ 검색 켬)"; fi
         { systemctl enable g9-crm-studio >/dev/null 2>&1 && systemctl restart g9-crm-studio && echo "g9-crm-studio 켬 (웹 시안 — MQ /studio)"; } || true

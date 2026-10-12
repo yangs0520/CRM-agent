@@ -1,5 +1,5 @@
 /**
- * The web draft chain on the CRM side (PRD §3 D20, contract g9-studio/1, transfer X7): the contract's reference values
+ * The web draft chain on the CRM side (PRD §3 D21, contract g9-studio/1, transfer X7): the contract's reference values
  * and messages, the /studio settings, the MQ client against the in-memory /studio broker (publish with confirm ·
  * mandatory · topic permission, consume with manual ack · DLQ), the crm_web_drafts state machine (duplicates, late and
  * unknown events), the approval through crmApproveDraft against a loopback web double that verifies every signature
@@ -510,7 +510,7 @@ describe("the /studio client and the draft rows", () => {
     broker.nackPublishes = true;
     expect((await consumer.publish("draft.request", id, Buffer.from("{}")).catch((e) => e)).code).toBe("NACKED");
     broker.nackPublishes = false;
-    // no studio.flow on the broker: the install is older than kit 0.5.2
+    // no studio.flow on the broker: the install is older than kit 0.6.3
     const bare = new FakeBroker({ topology: "studio" });
     bare.bindings.delete("studio.flow");
     const old = new StudioMqClient({ connector: bare.connector, reconnect: false, log: () => {} });

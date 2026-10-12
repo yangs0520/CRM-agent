@@ -1,5 +1,5 @@
 /**
- * The web release hand-off (PRD §3 D19, transfer X6): the shared request signature (contract test vectors), the client
+ * The web release hand-off (PRD §3 D20, transfer X6): the shared request signature (contract test vectors), the client
  * of the web functions against a loopback double that verifies every signature with the contract algorithm, the pass
  * (audience by WhatsApp marketing consent, dispatches, accepted / skipped reports, retries, final answers, the web-key
  * approval mode), the consent re-check of a dispatch without an inquiry, the approval screens and `crm web-posts`.

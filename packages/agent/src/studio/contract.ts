@@ -1,5 +1,5 @@
 /**
- * Contract g9-studio/1 (PRD §3 D20, transfer X7): the web draft chain over the MQ VM's vhost /studio, shared word for
+ * Contract g9-studio/1 (PRD §3 D21, transfer X7): the web draft chain over the MQ VM's vhost /studio, shared word for
  * word with Catalogue-STUDIO (the STUDIO worker, web/studio) and AUTO AUCTION ANALYSIS (collector/src/crm/studio_data.ts).
  *
  *   CRM request > STUDIO draft started > COLLECTOR data requested > data ready > STUDIO data received > draft ready

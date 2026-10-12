@@ -89,7 +89,7 @@ export interface ApprovalRow {
   reasons: string[];
 }
 
-/** A dispatch the web release hand-off planned (web/handoff.ts, PRD §3 D19): no inquiry, no lots - a page address. */
+/** A dispatch the web release hand-off planned (web/handoff.ts, PRD §3 D20): no inquiry, no lots - a page address. */
 export function isWebRelease(d: Record<string, unknown>): boolean {
   return d.source === WEB_RELEASE_SOURCE;
 }

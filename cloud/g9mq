@@ -37,7 +37,7 @@ case "${1:-}" in
         check_user "${3:-}"; u="$3"; f="$MQ_ROOT/creds/$u.pass"
         [ -s "$f" ] || { echo "$u 비밀번호 파일이 없습니다 — bootstrap.sh 를 다시 실행하세요" >&2; exit 1; }
         # crm: /vector (shared search) · /crm (CRM only) · /studio (web drafts); aaa: /vector · /studio; studio: /studio only.
-        # vhost = the first one (crm · aaa keep "/vector" as before kit 0.5.2)
+        # vhost = the first one (crm · aaa keep "/vector" as before kit 0.6.3)
         case "$u" in
           crm) vh='["/vector","/crm","/studio"]'; v1=/vector ;;
           aaa) vh='["/vector","/studio"]'; v1=/vector ;;

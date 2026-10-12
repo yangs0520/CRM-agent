@@ -11,7 +11,7 @@
  *                                          to 300 characters and scrubbed like the web's scrubNote
  *
  *   POST <prefix>/crmApproveDraft          {siteId, draftId, versionName, configVersion, approverEmail, approvalKey, requestId}
- *                                          (Catalogue-STUDIO web/functions/src/drafts.ts, PRD §3 D20) answered in the web's
+ *                                          (Catalogue-STUDIO web/functions/src/drafts.ts, PRD §3 D21) answered in the web's
  *                                          order: 405, 401, 400 bad JSON / fields, 403 not-approver, 409 superseded (the
  *                                          request's draft was replaced by a newer CRM draft of the site - a test sets the
  *                                          status as the web's registerDraft would), 409 not-review, 409

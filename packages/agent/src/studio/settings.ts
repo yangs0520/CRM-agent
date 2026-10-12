@@ -1,9 +1,9 @@
 /**
- * Settings of the web draft chain on the CRM VM (PRD §3 D20):
+ * Settings of the web draft chain on the CRM VM (PRD §3 D21):
  *
  *   MQ   CRM_STUDIO_AMQP_URL  amqps://crm:<pw>@<MQ host>:5671/%2Fstudio (written by `g9crm cred import-mq` into
  *                             /srv/g9-crm/.creds/mq.env); without it the URL is derived from CRM_AMQP_URL (same account,
- *                             vhost /studio) - so a VM whose mq.env predates kit 0.5.2 works once the MQ VM has /studio.
+ *                             vhost /studio) - so a VM whose mq.env predates kit 0.6.3 works once the MQ VM has /studio.
  *        CRM_AMQP_CA          the MQ VM's own CA (the same file as for /vector)
  *   web  CRM_WEB_FUNCTIONS_URL · CRM_WEBHOOK_SECRET(_FILE) (/srv/g9-crm/.creds/web.env, the same values as the WhatsApp
  *        hand-off): the admin screen calls crmApproveDraft with them. The secret is used trimmed, as the web signs.

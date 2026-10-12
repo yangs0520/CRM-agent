@@ -361,20 +361,20 @@ npm run trial-page     # 시험 웹 페이지 packages/agent/dist/crm-trial.html
 GCP 에 CRM VM(`g9-crm`) · MQ VM(`g9-mq`)을 만들고, 휴대폰 · PC 용 CRM 화면(Apps Script 웹 앱)을 붙입니다. 설치는 사용자가 Cloud Shell 에서 키트로 합니다. 자세한 절차 · 비용 · 보안 · 지우기는 [cloud/README.md](cloud/README.md) 에 있습니다.
 
 ```bash
-bash cloud/make_kit.sh                                  # 개발 환경: g9-crm-kit-v0.5.2.tgz 만들기
+bash cloud/make_kit.sh                                  # 개발 환경: g9-crm-kit-v0.6.3.tgz 만들기
 # Cloud Shell (키트 업로드 뒤):
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.5.2.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
-# → 끝 줄 "v0.5.2 crm-ok mq-ok" · MQ /studio 한 줄 명령 2개(aaa → 수집기, studio → STUDIO VM) · 버킷 이름 · 문의·검색(AAA 시험 대역) · X5 주소 · 관리 화면 터널 명령 · 빠진 자격 증명
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.6.3.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+# → 끝 줄 "v0.6.3 crm-ok mq-ok" · MQ /studio 한 줄 명령 2개(aaa → 수집기, studio → STUDIO VM) · 버킷 이름 · 문의·검색(AAA 시험 대역) · X5 주소 · 관리 화면 터널 명령 · 빠진 자격 증명
 ```
 
-- **만드는 것:** 전용 서비스 계정 2개 · CRM 전용 버킷 `g9-crm-data-<프로젝트>`(권한은 CRM 서비스 계정 · 승인자 · 프로젝트 소유자만, 소프트 삭제 끔) · Cloud NAT · 방화벽(IAP SSH · 서브넷 안 AMQPS 허용 800, 그 밖 전부 차단 900) · VM 2대(외부 IP 없음). MQ 는 RabbitMQ TLS 5671 · vhost `/vector` · `/crm` · `/studio`(v0.5.2, 계정 crm · aaa · studio), CRM 은 PostgreSQL 16 + pgvector · Node 22 · systemd 서비스(`g9-crm-admin` · `g9-crm-sync` · `g9-crm-wa-webhook` · `g9-crm-wa-worker` · `g9-crm-web-posts` · `g9-crm-studio`).
+- **만드는 것:** 전용 서비스 계정 2개 · CRM 전용 버킷 `g9-crm-data-<프로젝트>`(권한은 CRM 서비스 계정 · 승인자 · 프로젝트 소유자만, 소프트 삭제 끔) · Cloud NAT · 방화벽(IAP SSH · 서브넷 안 AMQPS 허용 800, 그 밖 전부 차단 900) · VM 2대(외부 IP 없음). MQ 는 RabbitMQ TLS 5671 · vhost `/vector` · `/crm` · `/studio`(v0.6.3, 계정 crm · aaa · studio), CRM 은 PostgreSQL 16 + pgvector · Node 22 · systemd 서비스(`g9-crm-admin` · `g9-crm-sync` · `g9-crm-wa-webhook` · `g9-crm-wa-worker` · `g9-crm-web-posts` · `g9-crm-studio`).
 - **CRM 화면:** `cloud/apps_script/` 의 `Code.gs` · `Index.html` · `appsscript.json` 을 script.google.com 에 붙여넣고 `BUCKET` 을 바꾼 뒤 웹 앱(실행 사용자 나 · 액세스 나만)으로 배포 → `…/exec` 주소. 문의·검색(첫 탭) · 발송 승인 · 메시지 로그 · 요약 탭.
 - **문의·검색 (v0.4.1, PRD §3 D17):** 문의마다 **입력 값**(CRM 이 읽은 조건)과 **AAA 반환 값**(검색 대역 · 기준 · 4.1 단계 · 결과 표 · CRM 판단 · 제시 가격), 그리고 화면에서 문의를 넣어 보는 **문의 시험**(`INQUIRY_TEST` → `state/tests/<id>.json`, 발송 · 저장 없음). AAA 의 MQ 검색이 생기기 전까지는 `AAA_NORM_BUCKET`(→ VM `CRM_AAA_NORM_BUCKET`)을 주면 AAA 버킷 `norm/` 일자 파일로 시험 대역 검색(시험 콘솔과 같은 코드, "시험 대역 T(문장 임베딩 아님)"), 주지 않으면 "AAA 연결 전 — 반환 값 없음" 과 보낼 X2 요청만. VM 서비스 계정은 IAM 조건으로 `norm/` 읽기 · 목록만 받습니다.
 - **AAA 검색 MQ · X5 (v0.5.0, PRD §3 D18 — 사용자 결정 "권장 순서 수용>1.2.3 순차 진행 요청"):** `crm cloud-sync` 가 `CRM_AMQP_URL` · `CRM_AMQP_CA`(bootstrap 이 MQ VM 에서 옮김)로 RabbitMQ 에 붙어 문의·검색의 시험 실행을 **X2 → X3**(`AmqpSearchClient` — TLS · 자체 CA, publisher confirm · mandatory, `crm.search.reply` passive, 형식 오류 답 → DLQ, 끊기면 재연결, `vector.control` 로 활성 release)로 먼저 보내고, 답하지 못하면 `norm/` 시험 대역(없으면 연결 전)으로 대신합니다 — 차단기 60초~10분. `AAA_VM=g9-collector` 를 주면 AAA VM 에 태그 `g9-aaa` · 방화벽 `g9-allow-x5` 를 두고 **X5**(`HttpLotSource` — `POST /x5/lots`, 메타데이터 서버의 Google 서명 ID 토큰, 공유 비밀 없음)를 켭니다. 확인: `sudo g9crm mq-check` · `sudo g9crm x5-check`. AAA 쪽 사양: [docs/AAA_MQ_WORKER.md](docs/AAA_MQ_WORKER.md) · [docs/AAA_X5_HTTP.md](docs/AAA_X5_HTTP.md) — AAA 가 만들기 전까지 두 클라이언트는 **실제 RabbitMQ · HTTP 모의 서버로만 확인됨(AAA 와는 미확인)**.
 - **버킷 다리:** `crm cloud-sync` 가 30초마다 화면의 요청(`requests/<id>.json`)을 관리 화면과 같은 경로로 처리하고(번호를 DB 에 먼저 잡아 한 번만 적용) 상태 파일(`state/summary.json` · `messages.json` · `approvals.json` · `inquiries.json`, 가린 사본만)을 올립니다. 발송은 꺼진 채(`WA_SEND_ENABLED=false`)입니다.
 - **VM 명령:** `sudo g9crm status | log | mq-check | x5-check | cred set anthropic | cred set wa | cred set web | web-approval | web-sync | studio | studio-sync | sync | version`, `sudo g9mq status | cred export aaa | cred export studio`. 관리 화면은 VM 안 127.0.0.1:8765 — gcloud 가 깔린 PC 에서 `gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 8765:127.0.0.1:8765` 뒤 `http://localhost:8765`(Cloud Shell 웹 미리보기로는 열리지 않음).
 
-## 웹 게시 인계 (요청 ⑤ "CRM 작업 진행 요청", PRD §3 D19 · 전송 X6)
+## 웹 게시 인계 (요청 ⑤ "CRM 작업 진행 요청", PRD §3 D20 · 전송 X6)
 
 G9 웹 플랫폼(Catalogue-STUDIO `web/`)이 승인키로 공개한 릴리스의 **WhatsApp 게시**는 웹이 직접 보내지 않고 CRM 발송 게이트로 넘어옵니다(`packages/agent/src/web`).
 
@@ -385,7 +385,7 @@ G9 웹 플랫폼(Catalogue-STUDIO `web/`)이 승인키로 공개한 릴리스의
 - **비밀 값.** `CRM_WEBHOOK_SECRET` 은 웹과 바이트까지 같아야 합니다 — 끝 줄바꿈 없이(웹 쪽은 `openssl rand -hex 32 | tr -d '\n' | … secrets:set CRM_WEBHOOK_SECRET --data-file=-`). `outbox=HTTP 401` 이면 대개 이것입니다.
 - 운영(자격 증명 `sudo g9crm cred set web`, 승인 방식 `web-approval`, 한 번 돌리기 `web-sync`): [cloud/README.md](cloud/README.md) 17장.
 
-## 웹 시안 (2026-10-12 결정 ①~⑧, PRD §3 D20 · 전송 X7)
+## 웹 시안 (2026-10-12 결정 ①~⑧, PRD §3 D21 · 전송 X7)
 
 경매장 사진(K Car · 오토벨)과 경매 출품 정보는 **CRM 승인을 거친 것만** 밖으로 나갑니다 — CRM 1:1 발송과 STUDIO 웹페이지 두 길뿐이고, KOLON 은 어느 길로도 나가지 않습니다(약관 제14조). 웹페이지의 길은 MQ VM 의 vhost `/studio`(계약 `g9-studio/1`, `packages/agent/src/studio`)입니다.
 
@@ -459,8 +459,8 @@ const graph = await agent.graph();           // VECTOR GRAPH
 
 ## 로드맵
 
-- X2/X3(RabbitMQ) · X5(VPC HTTP) 실제 클라이언트는 키트 0.5.0 에 있음 — AAA 쪽 worker · X5 서비스([docs/AAA_MQ_WORKER.md](docs/AAA_MQ_WORKER.md) · [docs/AAA_X5_HTTP.md](docs/AAA_X5_HTTP.md))가 생긴 뒤 AAA 와 확인. 임베더 사이드카(`CRM_EMBEDDER_URL`) · METHOD CLI · 운영 METHOD 3(저장 · 승인 카드)은 그 뒤(PRD §11 P0·P1, Q67~)
-- WhatsApp 발송기(보내는 순간의 창 · 템플릿 · 동의 확인, 번호판 가린 사진 업로드), Meta Business Suite · HTML 웹 폼 어댑터(PRD FR-1.5), outbox 발행 worker — 그 뒤 웹 게시 인계가 `sent` · `failed` 를 보고(PRD Q69). 그 전에 사용자 · Meta: 광고 템플릿 승인 · 결제 수단
+- X2/X3(RabbitMQ) · X5(VPC HTTP) 실제 클라이언트는 키트 0.5.0 에 있음 — AAA 쪽 worker · X5 서비스([docs/AAA_MQ_WORKER.md](docs/AAA_MQ_WORKER.md) · [docs/AAA_X5_HTTP.md](docs/AAA_X5_HTTP.md))가 생긴 뒤 AAA 와 확인. 임베더 사이드카(`CRM_EMBEDDER_URL`) · METHOD CLI · 운영 METHOD 3(저장 · 승인 카드)은 그 뒤(PRD §11 P0·P1, Q71~)
+- WhatsApp 발송기(보내는 순간의 창 · 템플릿 · 동의 확인, 번호판 가린 사진 업로드), Meta Business Suite · HTML 웹 폼 어댑터(PRD FR-1.5), outbox 발행 worker — 그 뒤 웹 게시 인계가 `sent` · `failed` 를 보고(PRD Q73). 그 전에 사용자 · Meta: 광고 템플릿 승인 · 결제 수단
 - AUTO AUCTION ANALYSIS 쪽 탐색 계약([docs/AAA_SEARCH_CONTRACT.md](docs/AAA_SEARCH_CONTRACT.md) — X2 소비자 · 처리 4.1 · 그룹 정보 · 9종 · 판정, PRD Q25), 공개 세대 코드 `gen_code`(Q30), 수집기 상세 자료(색상 · 옵션 · 외판 · 깨끗한 상세 기록, Q26), 운영 지문의 검색 점수 기준 보정(Q27), 열린 기본값 Q30 · Q33 · Q35~Q42, X3 `vis`(Q34 결정)
 - 사용자 대기: 대화 내보내기 파일 업로드(요청 1 — `crm messages import-export` 로 가져옴), WhatsApp Business 계정(요청 2 — PRD §3 D12 경로)
 - 수집기의 자사 낙찰 여부·실거래가 종류 칸(PRD Q22 ④)이 생기면 자사 낙찰·자사 매입 제시 자동 적용

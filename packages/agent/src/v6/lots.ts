@@ -28,7 +28,7 @@ export function parseLotKey(key: string): { round: string | null; venue_code: st
 
 /**
  * A KOLON lot (lot key source "kolon"): its photos and listing never go out, by either path (terms art. 14 read as
- * internal management data, 2026-09-27; PRD §3 D20). Internal search and review may still show it.
+ * internal management data, 2026-09-27; PRD §3 D21). Internal search and review may still show it.
  */
 export function isKolonLot(key: string): boolean {
   return key.split("|", 1)[0]!.trim().toLowerCase() === "kolon";

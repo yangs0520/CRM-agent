@@ -2,7 +2,7 @@
  * Admin screen (관리 화면): set the offer markup (제시용 가산 비율), the USD / EUR quote
  * rates and the search-score threshold of the active embedder fingerprint (R5), approve
  * dispatches before anything is sent (발송 승인, PRD Q24), manage the customer message
- * log (메시지 로그, R7: ./messages.ts) and request and approve web page drafts (웹 시안, PRD §3 D20: ./web-drafts.ts).
+ * log (메시지 로그, R7: ./messages.ts) and request and approve web page drafts (웹 시안, PRD §3 D21: ./web-drafts.ts).
  *
  *   crm admin            # then open http://127.0.0.1:8765
  *

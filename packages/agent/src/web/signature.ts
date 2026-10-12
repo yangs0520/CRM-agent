@@ -1,5 +1,5 @@
 /**
- * Signed requests between the CRM and the G9 web platform's functions (PRD §3 D19, transfer X6): the same contract the
+ * Signed requests between the CRM and the G9 web platform's functions (PRD §3 D20, transfer X6): the same contract the
  * web side implements in Catalogue-STUDIO web/shared/src/signature.ts.
  *
  *   x-g9-signature: t=<unix seconds>,v1=<lowercase hex HMAC-SHA256(secret, "<t>.<METHOD> <pathWithQuery>.<body>")>
