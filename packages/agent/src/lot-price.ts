@@ -12,7 +12,24 @@ import { markUp } from "./pricing.js";
 
 const MANWON = 10_000;
 
-export type NotOfferedReason = "WON_BY_US_UNKNOWN" | "TRANSACTION_KIND_UNKNOWN" | "NO_APPLIED_PRICE" | "CANCELLED" | "NEVER_OFFERED";
+export type NotOfferedReason = "WON_BY_US_UNKNOWN" | "TRANSACTION_KIND_UNKNOWN" | "NO_APPLIED_PRICE" | "CANCELLED" | "NEVER_OFFERED" | "RESULT_UNKNOWN";
+
+export type NormalizedResult = "낙찰" | "유찰" | "취소" | "미확인";
+
+/**
+ * 낙찰/유찰/취소/미확인 from the collector's result label (never from price_status): AAA's canon writes 낙찰 · 상담체결 ·
+ * 유찰 · 취소 · 출품취소 · 미확인 (`AAA:vectorbook/canon_archive.js:18`), older files the enum. No label (or a label that
+ * says the auction is still ahead) = no result yet; any other label is 미확인, never a lot still to come.
+ */
+export function normalizeResult(raw: string | null | undefined): { result: NormalizedResult | null; note: string | null } {
+  const r = (raw ?? "").trim();
+  if (!r || r === "출품 예정" || r === "경매 예정" || r === "LISTED") return { result: null, note: null };
+  if (r === "낙찰" || r === "SOLD") return { result: "낙찰", note: null };
+  if (r === "상담체결" || r === "후상담 낙찰" || r === "SOLD_NEGOTIATED") return { result: "낙찰", note: "후상담" };
+  if (r === "유찰" || r === "UNSOLD") return { result: "유찰", note: null };
+  if (r === "취소" || r === "출품취소" || r === "CANCELLED" || r === "WITHDRAWN") return { result: "취소", note: r === "출품취소" || r === "WITHDRAWN" ? "출품취소" : null };
+  return { result: "미확인", note: r === "미확인" ? null : r };
+}
 
 export interface LotOfferBasis {
   /** Lot state in D4 terms; null when it cannot be decided yet. */
@@ -38,10 +55,16 @@ export function classifyLotPrice(p: LotPrice): LotOfferBasis {
     return { auction_result: null, applied_price: null, reason: "TRANSACTION_KIND_UNKNOWN" };
   }
   // 거래 가격 없음
-  const result = (p.result ?? "").trim();
+  const { result } = normalizeResult(p.result);
   if (result === "유찰") return target("passed", krw(p.hope_manwon));
   if (result === "취소") return { auction_result: null, applied_price: null, reason: "CANCELLED" };
-  if (result === "낙찰") return { auction_result: null, applied_price: null, reason: "WON_BY_US_UNKNOWN" }; // hammered, price not in yet
+  if (result === "낙찰") {
+    // hammered (낙찰 · 상담체결) with no price in the X3: not in yet, or KOLON keeps it undisclosed
+    if (p.won_by_us === true) return target("won", krw(p.hammer_manwon));
+    if (p.won_by_us === false) return { auction_result: "sold_other", applied_price: null, reason: "NEVER_OFFERED" };
+    return { auction_result: null, applied_price: null, reason: "WON_BY_US_UNKNOWN" };
+  }
+  if (result === "미확인") return { auction_result: null, applied_price: null, reason: "RESULT_UNKNOWN" };
   return target("upcoming", krw(p.estimate_manwon));
 }
 

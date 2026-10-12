@@ -47,6 +47,7 @@ const REASONS: Readonly<Record<NotOfferedReason, string>> = {
   NO_APPLIED_PRICE: "적용 가격 없음 (예측 시세·희망가 없음)",
   CANCELLED: "취소",
   NEVER_OFFERED: "타인 낙찰·판매 완료, 제시 안 함",
+  RESULT_UNKNOWN: "경매 결과 미확인, 제시 안 함",
 };
 const BASIS: Readonly<Record<string, string>> = { upcoming: "예측 낙찰가", passed: "희망가", won: "낙찰가", purchased: "매입가" };
 const SAMPLES = [
