@@ -83,7 +83,7 @@
 | g9-mq | RabbitMQ(Debian 패키지) · 자체 CA · 서버 인증서(이름 `g9-mq`, `g9-mq.asia-northeast3-a.c.<프로젝트>.internal`, 내부 IP) | `/srv/g9-mq/tls`(CA 키는 root 만) · 계정 비밀번호 `/srv/g9-mq/creds/<계정>.pass`(0600) · 설정 `/etc/rabbitmq/rabbitmq.conf` · 명령 `sudo g9mq` |
 | g9-crm | PostgreSQL 16(PGDG 저장소 · 서명 키 지문 확인) + pgvector · Node.js 22.23.3(nodejs.org, SHA-256 확인) · CRM 코드 | 코드 `/srv/g9-crm/app`(root 소유 · 읽기 전용) · 설정 `/etc/g9-crm/crm.env` · 비밀 `/srv/g9-crm/.creds/*.env`(root 0600) · 명령 `sudo g9crm` |
 
-MQ 는 평문 5672 를 닫고 TLS 5671 만 엽니다(TLS 1.2 · 1.3). 관리 화면 15672 · Erlang 포트(epmd 4369 포함)는 127.0.0.1 에만 열립니다. `guest` 계정은 지웁니다.
+MQ 는 평문 5672 를 닫고 TLS 5671 만 엽니다(TLS 1.2 · 1.3). RabbitMQ 관리 플러그인(HTTP 15672)은 켜지 않습니다(키트 0.5.1 — Debian 12 의 3.10 이 127.0.0.1 설정을 무시하고 모든 주소에 열었음; 점검은 `g9mq status` 의 rabbitmqctl). Erlang 포트(epmd 4369 포함)는 127.0.0.1 에만 열리고, 설치가 끝날 때 리스너를 검사해 5671 밖의 것이 보이면 멈춥니다. `guest` 계정은 지웁니다.
 
 | vhost | 계정 | configure · write · read |
 | --- | --- | --- |
@@ -322,7 +322,7 @@ Cloud Shell 에서 VM 에 들어가기: `gcloud compute ssh g9-crm --zone asia-n
 
 | MQ VM (`sudo g9mq …`) | 하는 일 |
 | --- | --- |
-| `status` | 서비스 · 리스너(5671 · 127.0.0.1:15672 만) · vhost · 계정 · 권한 · 큐 대기 건수 · 인증서 만료일 |
+| `status` | 서비스 · 리스너(5671 과 127.0.0.1 clustering 만 — 15672 가 보이면 0.5.1 이상으로 bootstrap 다시 실행) · vhost · 계정 · 권한 · 큐 대기 건수 · 인증서 만료일 |
 | `cred export crm\|aaa` | 접속 정보 JSON 을 표준 출력으로 — bootstrap(crm) · AAA 담당의 한 줄 명령(aaa, 15장)이 넘길 때만. 화면에 띄우거나 파일로 저장하지 마세요 |
 | `cred rotate crm\|aaa` | 비밀번호 새로 만들기. `crm` 은 bootstrap 을 다시 실행하면 CRM 으로 옮겨짐 |
 | `log` | RabbitMQ 로그 실시간 |

@@ -1,4 +1,4 @@
-# VM 별 명령어 집합 (CRM 키트 v0.5.0 · 경매 분석 키트 v7.11.20 기준)
+# VM 별 명령어 집합 (CRM 키트 v0.5.1 · 경매 분석 키트 v7.11.20 기준)
 
 내부 매입 검토용 — 외부 공유 금지. 프로젝트 `g9auto`, 영역 `asia-northeast3-a`(서울).
 
@@ -30,7 +30,7 @@ gcloud compute ssh g9-collector --zone asia-northeast3-a                        
 ### 0.2 CRM 키트 설치 · 업데이트 (g9-crm + g9-mq 함께)
 
 ```bash
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.5.0.tgz && \
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.5.1.tgz && \
   AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
 ```
 
@@ -42,7 +42,7 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.5.0.tgz && \
 | `WEBHOOK_HOST=도메인` | WhatsApp 웹훅 공개(고정 IP · 443) | 공개 안 함 |
 | `CRM_MACHINE` · `MQ_MACHINE` · `BUCKET` · `PROJECT` | 기종 · 버킷 · 프로젝트 바꾸기(새로 만들 때만) | 기본값 |
 
-- 끝 줄 `== 완료 — v0.5.0 crm-ok mq-ok` 이면 성공. 다시 실행해도 있는 것(VM · DB · 비밀번호 · 인증서)은 그대로입니다.
+- 끝 줄 `== 완료 — v0.5.1 crm-ok mq-ok` 이면 성공. 다시 실행해도 있는 것(VM · DB · 비밀번호 · 인증서)은 그대로입니다.
 - **다시 실행할 때는 처음과 같은 변수를 붙이세요** (승인자 · 웹훅 · 검색 설정을 실행할 때마다 다시 씀).
 
 ### 0.3 설치 로그
@@ -143,7 +143,7 @@ sudo journalctl -u g9-crm-sync -n 100    # 지난 로그 100줄
 
 | 명령 | 하는 일 |
 | --- | --- |
-| `status` | 서비스 · 리스너(TLS 5671 만) · vhost · 계정 · 권한 · **큐 대기 건수 · 소비자 수** · 인증서 만료일 |
+| `status` | 서비스 · 리스너(TLS 5671 + 127.0.0.1 clustering 만; **15672 가 보이면 0.5.1 로 bootstrap 다시 실행**) · vhost · 계정 · 권한 · **큐 대기 건수 · 소비자 수** · 인증서 만료일 |
 | `cred export <crm\|aaa>` | 접속 정보 JSON 을 표준 출력으로 — **다른 VM 으로 바로 넘길 때만** (0.4) |
 | `cred rotate <crm\|aaa>` | 비밀번호 새로 만들기 → crm 은 bootstrap 다시 실행, aaa 는 0.4 다시 실행 |
 | `log` | RabbitMQ 로그 실시간 보기 (Ctrl+C 로 끝) |

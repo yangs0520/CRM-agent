@@ -17,7 +17,7 @@ check_user() { case "${1:-}" in crm|aaa) ;; *) echo "계정은 crm 또는 aaa �
 case "${1:-}" in
   status)
     if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then systemctl --no-pager status rabbitmq-server 2>/dev/null | sed -n '1,4p' || true; fi
-    echo; echo "[리스너] (amqp/ssl 5671 · 관리 화면 127.0.0.1:15672 만 있어야 함)"
+    echo; echo "[리스너] (amqp/ssl 5671 과 127.0.0.1 의 clustering 만 있어야 함 — 15672 가 보이면 키트 0.5.1 이상으로 bootstrap 다시 실행)"
     rabbitmq-diagnostics -q listeners 2>/dev/null || echo "  RabbitMQ 가 응답하지 않습니다"
     echo; echo "[vhost]"; rabbitmqctl -q -s list_vhosts 2>/dev/null | sed 's/^/  /'
     echo; echo "[계정]"; rabbitmqctl -q -s list_users 2>/dev/null | sed 's/^/  /'
