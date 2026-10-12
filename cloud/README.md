@@ -216,7 +216,7 @@ gcloud compute ssh g9-mq  --zone asia-northeast3-a --tunnel-through-iap --comman
 5. 저장 → 함수 목록에서 `getState` 를 골라 **실행** → **권한 검토** → 계정 선택 → "Google에서 확인하지 않은 앱" 이면 **고급 → G9 CRM(으)로 이동(안전하지 않음)** → **허용**. 권한은 버킷 읽기·쓰기 · 외부 요청 · 내 이메일 세 가지입니다.
 6. **배포 → 새 배포** → 유형 선택(톱니) **웹 앱** → 실행 사용자 **나** · 액세스 권한 **나만** → **배포**.
 7. 나오는 **웹 앱 URL**(`https://script.google.com/macros/s/…/exec`)이 CRM 화면 주소입니다. 휴대폰 홈 화면에 추가해 두세요.
-8. 확인: 주소 뒤에 `?diag` 를 붙여 엽니다(`…/exec?diag`). 버킷 **연결됨**, 상태 파일 4개(`summary` · `messages` · `approvals` · `inquiries`)의 시각, `crm-0.5.0` 이 보이면 됩니다.
+8. 확인: 주소 뒤에 `?diag` 를 붙여 엽니다(`…/exec?diag`). 버킷 **연결됨**, 상태 파일 4개(`summary` · `messages` · `approvals` · `inquiries`)의 시각, `crm-0.5.2` 이 보이면 됩니다.
 
 - **배포하는 Google 계정 = 승인자 계정이어야 합니다.** "실행 사용자 나 · 액세스 나만" 이라 요청의 `actor` 는 늘 배포한 계정입니다. Cloud Shell 과 다른 계정으로 배포했다면 `APPROVERS="그 계정"` 을 붙여 bootstrap 을 다시 실행하세요. 아니면 VM 이 모든 요청을 "승인 권한이 없는 계정입니다" 로 거절합니다.
 - 버킷 권한은 `APPROVERS` 의 계정마다 bootstrap 이 줍니다(`roles/storage.objectUser`). 손으로 더한 버킷 권한은 bootstrap 을 다시 실행하면 지워지니, 계정을 바꿀 때는 `APPROVERS=` 로 다시 실행하세요.
@@ -368,7 +368,7 @@ DB · 자격 증명 · MQ 비밀번호 · 인증서는 그대로이고, 코드�
    rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.5.0.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
    ```
    (처음에 `APPROVERS=` · `WEBHOOK_HOST=` 를 붙였다면 그것도 같이. X5 를 아직 켜지 않으려면 `AAA_VM=` 을 빼세요.) 끝에 `== 완료 — v0.5.0 crm-ok mq-ok`, `X5 출품 조회: http://g9-collector…:8095 — …` 가 나오면 됩니다. MQ 접속 정보는 이미 옮겨져 있고, 이번 판부터 `g9-crm-sync` 가 그것을 읽습니다.
-2. Apps Script: `Index.html` 만 새 판으로(문의·검색 탭 위 'AAA 검색: MQ …' 줄) → `Code.gs` 도 `GS_VERSION = 'crm-0.5.0'` 판으로 바꿔 붙여넣기 → `BUCKET` 을 내 버킷 이름으로 → 저장 → **배포 관리 → 연필 → 버전: 새 버전 → 배포**(주소 그대로).
+2. Apps Script: `Index.html` 만 새 판으로(문의·검색 탭 위 'AAA 검색: MQ …' 줄) → `Code.gs` 도 `GS_VERSION = 'crm-0.5.2'` 판으로 바꿔 붙여넣기 → `BUCKET` 을 내 버킷 이름으로 → 저장 → **배포 관리 → 연필 → 버전: 새 버전 → 배포**(주소 그대로).
 3. 확인(CRM VM): `sudo g9crm status` 의 `[MQ 검색] connected` 줄 → `sudo g9crm mq-check` (AAA worker 가 생기기 전에는 `AAA worker 없음 — …` 이 정상) → `sudo g9crm x5-check` (AAA X5 서비스가 생기기 전에는 `X5 에 연결하지 못했습니다 …` 가 정상).
 4. AAA 쪽(담당 세션): `docs/AAA_MQ_WORKER.md` · `docs/AAA_X5_HTTP.md` 대로 worker 와 X5 서비스를 만든 뒤, Cloud Shell 에서 `aaa` 접속 정보를 넘기는 한 줄(15장)을 실행.
 
