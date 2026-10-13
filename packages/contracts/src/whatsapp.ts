@@ -14,7 +14,10 @@
  *
  * Coexistence (WhatsApp Business app next to the Cloud API): field `smb_message_echoes` carries
  * what staff sent from the phone app (value.message_echoes[], `to` = the customer), field
- * `history` up to 180 days of past chats (value.history[].threads[].messages[]).
+ * `history` up to 180 days of past chats (value.history[].threads[].messages[]), field
+ * `smb_app_state_sync` the Business app's contacts (value.state_sync[]: names staff gave to numbers,
+ * added or removed), and field `account_update` notices about the account (value.event, e.g.
+ * PARTNER_ADDED, PARTNER_REMOVED, ACCOUNT_DELETED).
  *
  * Everything here is personal data (numbers, names, texts): it stays in the CRM DB.
  */
@@ -211,9 +214,49 @@ export const WaHistoryValue = z.object({
 });
 export type WaHistoryValue = z.infer<typeof WaHistoryValue>;
 
+/** The contact of a state_sync item: the name staff saved in the WhatsApp Business app and the number. */
+export const WaStateSyncContact = z.object({
+  full_name: z.string().optional(),
+  first_name: z.string().optional(),
+  phone_number: z.string().optional(),
+});
+export type WaStateSyncContact = z.infer<typeof WaStateSyncContact>;
+
 /**
- * The envelope, checked shallowly by the webhook (WABA id, phone-number id) before the one inbox
- * insert; `value` is read per field by the worker with the schemas above.
+ * One element of value.state_sync[] (field "smb_app_state_sync"): `type` "contact" with `action` "add"
+ * (also a change) or "remove"; metadata.timestamp orders the changes of one number (deliveries can come
+ * out of order). Other types and actions are kept as strings and ignored by the reader.
+ */
+export const WaStateSyncItem = z.object({
+  type: z.string(),
+  contact: WaStateSyncContact.optional(),
+  action: z.string().optional(),
+  metadata: z.object({ timestamp: WaTimestamp.optional() }).optional(),
+});
+export type WaStateSyncItem = z.infer<typeof WaStateSyncItem>;
+
+export const WaStateSyncValue = z.object({
+  messaging_product: z.string().optional(),
+  metadata: WaMetadata.optional(),
+  state_sync: z.array(WaStateSyncItem).optional(),
+});
+export type WaStateSyncValue = z.infer<typeof WaStateSyncValue>;
+
+/**
+ * value of field "account_update": the event name and, for partner events, the WABA in `waba_info`
+ * (the entry id may then be a business portfolio id). Ban, restriction and violation details and the
+ * business number are dropped: the CRM keeps the event name only.
+ */
+export const WaAccountUpdateValue = z.object({
+  event: z.string().optional(),
+  waba_info: z.object({ waba_id: z.string().optional() }).optional(),
+});
+export type WaAccountUpdateValue = z.infer<typeof WaAccountUpdateValue>;
+
+/**
+ * The envelope, checked shallowly by the webhook (shape; WABA id and phone-number id once the account
+ * is connected) before the one inbox insert; `value` is read per field by the worker with the schemas
+ * above, which skips entries of any other account.
  */
 export const WaWebhook = z.object({
   object: z.string(),

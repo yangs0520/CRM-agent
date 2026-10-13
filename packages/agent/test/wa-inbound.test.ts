@@ -1,13 +1,35 @@
+import { mkdtempSync } from "node:fs";
 import type { Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { WaTimestamp, waTime } from "@crm/contracts";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { importLabels, trainFromLog } from "../src/messages/dataset.js";
-import { CrmRepository, MessageRepository, type Db } from "../src/storage/index.js";
+import { main } from "../src/cli.js";
+import { CrmRepository, MessageRepository, migrate, openPglite, type Db } from "../src/storage/index.js";
+import { WaOnboardingRepository } from "../src/storage/wa-onboarding.js";
 import { countryFromBsuid, countryFromNumber } from "../src/whatsapp/calling-codes.js";
 import { WhatsAppInbound, type InboundOptions } from "../src/whatsapp/inbound.js";
 import { startWebhookServer } from "../src/whatsapp/webhook-server.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
-import { BUSINESS_NUMBER, contact, envelope, metaJson, post, textEnvelope, textMessage, ts, webhookConfig } from "./helpers/wa.js";
+import {
+  ACCOUNT,
+  accountUpdateEnvelope,
+  BUSINESS_NUMBER,
+  contact,
+  dashboardSample,
+  envelope,
+  metaJson,
+  PHONE_NUMBER_ID,
+  post,
+  stateSyncEnvelope,
+  stateSyncItem,
+  textEnvelope,
+  textMessage,
+  ts,
+  WABA_ID,
+  webhookConfig,
+} from "./helpers/wa.js";
 
 let db: Db;
 let messages: MessageRepository;
@@ -282,9 +304,10 @@ describe("wa-worker: log, window, statuses", () => {
         ],
       }),
       { object: "whatsapp_business_account", entry: [{ id: "100000000000001", changes: [{ field: "account_update", value: { event: "VERIFIED_ACCOUNT" } }] }] },
+      { object: "whatsapp_business_account", entry: [{ id: "100000000000001", changes: [{ field: "message_template_status_update", value: { event: "APPROVED" } }] }] },
     );
     const r = await run();
-    expect(r).toMatchObject({ messages: 5, malformed: 1, ignored_fields: 1, customers_created: 1 });
+    expect(r).toMatchObject({ messages: 5, malformed: 1, ignored_fields: 1, account_updates: 1, customers_created: 1 });
     expect(await customerOf("wa_id", "15550100099")).toBeNull();
     const image = (await messages.getMessageByExternalId("whatsapp", "wamid.M1"))!;
     expect(image).toMatchObject({ type: "image", text: "I sent the money today, TT copy attached", media: [{ kind: "image", id: "media-1", mime_type: "image/jpeg", sha256: "abc=" }] });
@@ -455,6 +478,229 @@ describe("wa-worker: inquiries, consent, history", () => {
     expect(await count("crm_inquiries")).toBe(0);
     expect(await count("crm_outbox")).toBe(0);
     expect(await messages.windowOf(id)).toBeNull();
+  });
+});
+
+describe("wa-worker: the connected account", () => {
+  const AT = "2026-10-10T06:00:00Z";
+  const foreignEntry = (id: string, wamid: string, from: string) => ({
+    id,
+    changes: [{ field: "messages", value: { metadata: { phone_number_id: "200000000000999" }, contacts: [contact({ wa_id: from, name: "Test Foreign" })], messages: [textMessage({ id: wamid, from, body: "hello", at: AT })] } }],
+  });
+
+  it("skips entries of another WABA or phone number and Meta's dashboard samples once the ids are known", async () => {
+    const ours = textEnvelope({ id: "wamid.AF1", from: "15550100201", name: "Test Ours", body: "hello", at: AT });
+    const otherWaba = envelope("messages", { contacts: [contact({ wa_id: "15550100202", name: "Test Foreign" })], messages: [textMessage({ id: "wamid.AF2", from: "15550100202", body: "hi", at: AT })] }, { waba: "100000000000999" });
+    const otherPhone = envelope("messages", { contacts: [contact({ wa_id: "15550100203", name: "Test Foreign" })], messages: [textMessage({ id: "wamid.AF3", from: "15550100203", body: "hi", at: AT })] }, { phoneNumberId: "200000000000999" });
+    // one body, three entries: ours, another WABA, and an empty one of another WABA
+    const mixed = {
+      object: "whatsapp_business_account",
+      entry: [(textEnvelope({ id: "wamid.AF4", from: "15550100201", body: "again", at: AT }).entry as unknown[])[0], foreignEntry("100000000000998", "wamid.AF5", "15550100205"), { id: "100000000000997" }],
+    };
+    await ingest(dashboardSample(), otherWaba, otherPhone, ours, mixed);
+    const r = await run({ account: ACCOUNT });
+    expect(r).toMatchObject({ inbox_rows: 5, messages: 2, foreign_entries: 5, customers_created: 1, failed_rows: 0 });
+    expect(await count("crm_messages")).toBe(2);
+    expect(await count("crm_customers")).toBe(1);
+    for (const wa of ["15550100199", "15550100202", "15550100203", "15550100205"]) expect(await customerOf("wa_id", wa)).toBeNull();
+    expect(await messages.getMessageByExternalId("whatsapp", "ABGGFlA5Fpa")).toBeNull();
+    expect(lines.some((l) => /wa-worker inbox=\d+ foreign_entries=1$/.test(l))).toBe(true);
+
+    // without the ids (a local run) nothing is filtered: the VM starts the worker only once wa-ids.env exists
+    expect(await worker().processRaw(metaJson(otherWaba))).toMatchObject({ messages: 1, foreign_entries: 0 });
+  });
+
+  it("applies only the account's rows the webhook stored in pending mode, never the dashboard sample", async () => {
+    const server: Server = await startWebhookServer(webhookConfig({ account: null }), messages, { port: 0, log: () => undefined });
+    try {
+      for (const body of [dashboardSample(), textEnvelope({ id: "wamid.PE1", from: "15550100206", name: "Test Pending", body: "Do you have Kia Morning 2018?", at: AT })]) {
+        expect(await post(server, body)).toMatchObject({ status: 200, text: "ok" });
+      }
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+    expect(await run({ account: ACCOUNT })).toMatchObject({ inbox_rows: 2, messages: 1, foreign_entries: 1, customers_created: 1, failed_rows: 0 });
+    expect((await crm.getCustomer((await customerOf("wa_id", "15550100206"))!))!.name).toBe("Test Pending");
+    expect(await customerOf("wa_id", "15550100199")).toBeNull();
+    expect(await messages.inboxCounts()).toEqual({ pending: 0, processed: 2, parked: 0 });
+  });
+
+  it("records account_update notices: the event name only, once per body; a partner notice by waba_info", async () => {
+    await ingest(
+      accountUpdateEnvelope({ phone_number: "15550109999", event: "PARTNER_REMOVED", ban_info: { waba_ban_state: ["SCHEDULE_FOR_DISABLE"], waba_ban_date: "DATE" } }),
+      accountUpdateEnvelope({ event: "partner removed; DROP TABLE crm_customers" }),
+      // partner events: the entry id can be the business portfolio, the WABA is in waba_info
+      accountUpdateEnvelope({ event: "PARTNER_ADDED", waba_info: { waba_id: WABA_ID, owner_business_id: "300000000000003" } }, "300000000000003"),
+      accountUpdateEnvelope({ event: "PARTNER_ADDED", waba_info: { waba_id: "100000000000999", owner_business_id: "300000000000003" } }, "300000000000003"),
+      accountUpdateEnvelope({ event: "VERIFIED_ACCOUNT", phone_number: "15550109999" }, "0"),
+    );
+    const r = await run({ account: ACCOUNT });
+    expect(r).toMatchObject({ inbox_rows: 5, account_updates: 3, foreign_entries: 2, ignored_fields: 0, failed_rows: 0 });
+    const events = await new WaOnboardingRepository(db).recent();
+    expect(events.map((e) => [e.kind, e.waba_id, e.phone_number_id, e.sync_type, e.data, e.actor])).toEqual([
+      ["account_update", WABA_ID, null, null, { event: "PARTNER_ADDED" }, "meta:webhook"],
+      ["account_update", WABA_ID, null, null, {}, "meta:webhook"],
+      ["account_update", WABA_ID, null, null, { event: "PARTNER_REMOVED" }, "meta:webhook"],
+    ]);
+    const stored = JSON.stringify(events);
+    for (const s of ["15550109999", "SCHEDULE_FOR_DISABLE", "DROP", "300000000000003", "VERIFIED_ACCOUNT"]) expect(stored).not.toContain(s);
+    const logged = lines.join("\n");
+    expect(logged).toContain("wa-worker account_update event=PARTNER_REMOVED");
+    expect(logged).toContain("wa-worker account_update event=unknown");
+    for (const s of ["15550109999", "DROP", "SCHEDULE_FOR_DISABLE"]) expect(logged).not.toContain(s);
+
+    // the same body processed again (a worker that stopped before finishing the row) adds nothing
+    const w = worker({ account: ACCOUNT });
+    const raw = metaJson(accountUpdateEnvelope({ event: "ACCOUNT_DELETED" }));
+    expect(await w.processRaw(raw, "2026-10-10T05:00:00Z")).toMatchObject({ account_updates: 1, duplicates: 0 });
+    expect(await w.processRaw(raw, "2026-10-10T05:00:00Z")).toMatchObject({ account_updates: 0, duplicates: 1 });
+    const last = (await new WaOnboardingRepository(db).recent(1))[0]!;
+    expect(last).toMatchObject({ data: { event: "ACCOUNT_DELETED" }, at: "2026-10-10T05:00:00.000Z" });
+  });
+});
+
+describe("crm wa-worker with the account ids", () => {
+  it("passes WA_WABA_ID and WA_PHONE_NUMBER_ID to the worker; one without the other is refused", { timeout: 90_000 }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "crm-wa-account-"));
+    const local = await openPglite(join(dir, "db"));
+    try {
+      await migrate(local);
+      const repo = new MessageRepository(local);
+      await repo.insertInbox(metaJson(dashboardSample()));
+      await repo.insertInbox(metaJson(textEnvelope({ id: "wamid.CA1", from: "15550100241", name: "Test Cli Account", body: "hello", at: new Date(Date.now() - 60_000).toISOString() })));
+    } finally {
+      await local.close();
+    }
+    const out: string[] = [];
+    const spies = (["log", "error"] as const).map((k) => vi.spyOn(console, k).mockImplementation((...a: unknown[]) => void out.push(a.map(String).join(" "))));
+    try {
+      const cli = (env: Record<string, string>) => main(["--pglite", join(dir, "db"), "wa-worker", "--once"], env);
+      expect(await cli({ WA_WABA_ID: WABA_ID })).toBe(2);
+      expect(out.at(-1)).toMatch(/^crm: WA_PHONE_NUMBER_ID is not set/);
+      expect(await cli({ WA_WABA_ID: WABA_ID, WA_PHONE_NUMBER_ID: PHONE_NUMBER_ID })).toBe(0);
+      expect(JSON.parse(out.at(-1)!)).toMatchObject({ inbox_rows: 2, messages: 1, foreign_entries: 1, customers_created: 1, failed_rows: 0, purged_removed_contacts: 0 });
+      expect(out.join("\n")).not.toMatch(/15550100241|Test Cli Account|test user name|15550100199/);
+    } finally {
+      for (const s of spies) s.mockRestore();
+    }
+  });
+});
+
+describe("wa-worker: the Business app's contacts (smb_app_state_sync)", () => {
+  const t = (s: string) => `2026-10-10T06:00:${s}Z`;
+  const book = async (digits: string) =>
+    (await db.query<{ full_name: string | null; first_name: string | null; synced_at: Date | string }>("SELECT full_name, first_name, synced_at FROM crm_wa_address_book WHERE phone_digits = $1", [digits])).rows[0] ?? null;
+
+  it("keeps names by number: unknown types ignored, malformed items counted, names cleaned and never logged", async () => {
+    await ingest(
+      stateSyncEnvelope([
+        stateSyncItem({ phone: "+1 555-010-0211", full_name: "  Zara Fixture-Contact ", first_name: "Zara", at: t("10") }),
+        stateSyncItem({ phone: "15550100212", first_name: "Yusuf Onlyfirst", at: t("10") }),
+        stateSyncItem({ phone: "15550100213", type: "label", full_name: "Not A Contact", at: t("10") }),
+        stateSyncItem({ phone: "15550100214", action: "rename", full_name: "Odd Action", at: t("10") }),
+        stateSyncItem({ phone: "12", full_name: "Too Short", at: t("10") }),
+        { type: "contact", contact: { phone_number: "15550100215", full_name: "No Time" }, action: "add" },
+        { type: "contact", contact: { phone_number: "15550100216", full_name: "Bad Time" }, action: "add", metadata: { timestamp: "soon" } },
+        stateSyncItem({ phone: "15550100217", full_name: `\u0000 ${"가".repeat(250)}\u0007 `, first_name: "   ", at: t("10") }),
+      ]),
+    );
+    expect(await run({ account: ACCOUNT })).toMatchObject({ inbox_rows: 1, contacts_synced: 3, ignored_fields: 2, malformed: 3, failed_rows: 0 });
+    expect(await book("15550100211")).toMatchObject({ full_name: "Zara Fixture-Contact", first_name: "Zara" });
+    expect(await messages.addressBookName("15550100211")).toBe("Zara Fixture-Contact");
+    expect(await messages.addressBookName("15550100212")).toBe("Yusuf Onlyfirst");
+    const long = (await book("15550100217"))!;
+    expect(long.first_name).toBeNull();
+    expect(Array.from(long.full_name!)).toHaveLength(200);
+    expect(long.full_name).toBe("가".repeat(200));
+    for (const d of ["15550100213", "15550100214", "15550100215", "15550100216"]) expect(await book(d)).toBeNull();
+    expect(await count("crm_customers")).toBe(0);
+    const logged = lines.join("\n");
+    for (const s of ["Zara", "Yusuf", "가가", "15550100211", "5550100212"]) expect(logged).not.toContain(s);
+  });
+
+  it("lets the newest change win whatever the delivery order; a removal clears the name and keeps a marker until the purge", async () => {
+    const sync = async (...items: Array<Record<string, unknown>>) => {
+      await ingest(stateSyncEnvelope(items));
+      return run({ account: ACCOUNT });
+    };
+    expect(await sync(stateSyncItem({ phone: "15550100221", full_name: "First Name Set", at: t("10") }))).toMatchObject({ contacts_synced: 1 });
+    // an older add delivered late is not applied
+    expect(await sync(stateSyncItem({ phone: "15550100221", full_name: "Older Name", at: t("05") }))).toMatchObject({ contacts_synced: 0, failed_rows: 0 });
+    expect(await messages.addressBookName("15550100221")).toBe("First Name Set");
+    // the removal clears the names; an add older than it cannot bring them back; a newer add does
+    expect(await sync(stateSyncItem({ phone: "15550100221", action: "remove", at: t("20") }))).toMatchObject({ contacts_synced: 1 });
+    expect(await messages.addressBookName("15550100221")).toBeNull();
+    expect(await book("15550100221")).toMatchObject({ full_name: null, first_name: null });
+    expect(await sync(stateSyncItem({ phone: "15550100221", full_name: "Late Older Add", at: t("15") }))).toMatchObject({ contacts_synced: 0 });
+    expect(await messages.addressBookName("15550100221")).toBeNull();
+    expect(await sync(stateSyncItem({ phone: "15550100221", full_name: "Added Again", at: t("25") }))).toMatchObject({ contacts_synced: 1 });
+    expect(await messages.addressBookName("15550100221")).toBe("Added Again");
+    // the same second: the later delivery wins
+    expect(await sync(stateSyncItem({ phone: "15550100221", full_name: "Same Second", at: t("25") }))).toMatchObject({ contacts_synced: 1 });
+    expect(await messages.addressBookName("15550100221")).toBe("Same Second");
+    // a removal of a number never seen leaves a marker too (an older add may still be on its way)
+    expect(await sync(stateSyncItem({ phone: "15550100222", action: "remove", at: t("20") }), stateSyncItem({ phone: "15550100222", full_name: "Earlier Add", at: t("10") }))).toMatchObject({ contacts_synced: 1 });
+    expect(await messages.addressBookName("15550100222")).toBeNull();
+    // a time far ahead is taken as the receipt time, so it cannot block the changes that follow
+    expect(await sync(stateSyncItem({ phone: "15550100223", full_name: "Clock Ahead", at: "2026-10-11T06:00:00Z" }))).toMatchObject({ contacts_synced: 1 });
+    expect(new Date((await book("15550100223"))!.synced_at).toISOString()).toBe(clock.toISOString());
+    clock = new Date("2026-10-10T06:01:00Z");
+    expect(await sync(stateSyncItem({ phone: "15550100223", full_name: "Clock Fixed", at: "2026-10-10T06:00:40Z" }))).toMatchObject({ contacts_synced: 1 });
+    expect(await messages.addressBookName("15550100223")).toBe("Clock Fixed");
+
+    // markers go after the retention period; named entries stay
+    expect(await messages.purgeAddressBookMarkers(30)).toBe(0);
+    await db.exec("UPDATE crm_wa_address_book SET updated_at = now() - interval '31 days'");
+    expect(await messages.purgeAddressBookMarkers(30)).toBe(1);
+    expect(await book("15550100222")).toBeNull();
+    expect(await count("crm_wa_address_book")).toBe(2);
+  });
+
+  it("names a new customer from the address book when the profile name is missing or blank; the profile name comes first", async () => {
+    await ingest(
+      stateSyncEnvelope([
+        stateSyncItem({ phone: "15550100231", full_name: "Book Full Name", first_name: "Book", at: t("01") }),
+        stateSyncItem({ phone: "15550100232", first_name: "Bookfirst", at: t("01") }),
+        stateSyncItem({ phone: "15550100233", full_name: "Book Loses", at: t("01") }),
+        stateSyncItem({ phone: "15550100235", full_name: "Book History", at: t("01") }),
+        stateSyncItem({ phone: "15550100236", full_name: "Book Echo", at: t("01") }),
+      ]),
+    );
+    await run({ account: ACCOUNT });
+    await ingest(
+      textEnvelope({ id: "wamid.NF1", from: "15550100231", body: "hi", at: t("02") }),
+      envelope("messages", { contacts: [{ wa_id: "15550100232", profile: { name: "   " } }], messages: [textMessage({ id: "wamid.NF2", from: "15550100232", body: "hi", at: t("02") })] }),
+      textEnvelope({ id: "wamid.NF3", from: "15550100233", name: "Profile Wins", body: "hi", at: t("02") }),
+      textEnvelope({ id: "wamid.NF4", from: "15550100234", body: "hi", at: t("02") }),
+      envelope("history", { history: [{ threads: [{ id: "15550100235", messages: [{ from: "15550100235", id: "wamid.NF5", timestamp: ts("2026-09-01T06:00:00Z"), type: "text", text: { body: "old chat" } }] }] }] }),
+      envelope("smb_message_echoes", { message_echoes: [{ from: BUSINESS_NUMBER, to: "15550100236", id: "wamid.NF6", timestamp: ts(t("03")), type: "text", text: { body: "staff wrote first" } }] }),
+    );
+    expect(await run({ account: ACCOUNT })).toMatchObject({ customers_created: 6, failed_rows: 0 });
+    const nameOf = async (wa: string) => (await crm.getCustomer((await customerOf("wa_id", wa))!))!.name;
+    expect(await nameOf("15550100231")).toBe("Book Full Name");
+    expect(await nameOf("15550100232")).toBe("Bookfirst");
+    expect(await nameOf("15550100233")).toBe("Profile Wins");
+    expect(await nameOf("15550100234")).toBe("WhatsApp user");
+    expect(await nameOf("15550100235")).toBe("Book History");
+    expect(await nameOf("15550100236")).toBe("Book Echo");
+
+    // contacts that arrive after the history: an unnamed customer takes the name, a named one keeps its own
+    await ingest(envelope("history", { history: [{ threads: [{ id: "15550100237", messages: [{ from: "15550100237", id: "wamid.NF7", timestamp: ts("2026-09-01T06:00:00Z"), type: "text", text: { body: "older chat" } }] }] }] }));
+    await run({ account: ACCOUNT });
+    expect(await nameOf("15550100237")).toBe("WhatsApp user");
+    await ingest(
+      stateSyncEnvelope([
+        stateSyncItem({ phone: "15550100237", full_name: "Synced Later", at: t("20") }),
+        stateSyncItem({ phone: "15550100233", full_name: "Not Over The Profile", at: t("20") }),
+        stateSyncItem({ phone: "15550100234", action: "remove", at: t("20") }),
+      ]),
+    );
+    expect(await run({ account: ACCOUNT })).toMatchObject({ contacts_synced: 3, failed_rows: 0 });
+    expect(await nameOf("15550100237")).toBe("Synced Later");
+    expect(await nameOf("15550100233")).toBe("Profile Wins");
+    expect(await nameOf("15550100234")).toBe("WhatsApp user");
+    const logged = lines.join("\n");
+    for (const s of ["Book", "Synced Later", "Profile Wins", "1555010023"]) expect(logged).not.toContain(s);
   });
 });
 

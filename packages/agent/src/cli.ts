@@ -49,7 +49,7 @@ import { MessageRepository } from "./storage/messages.js";
 import { InquiryParser } from "./parser/index.js";
 import { MessageClassifier } from "./messages/log.js";
 import { applyModel, exportForLabeling, importLabels, trainFromLog } from "./messages/dataset.js";
-import { ConfigError, webhookConfigFromEnv, workerConfigFromEnv } from "./whatsapp/config.js";
+import { ConfigError, describeAccount, describeWebhookMode, webhookConfigFromEnv, workerConfigFromEnv } from "./whatsapp/config.js";
 import { startWebhookServer } from "./whatsapp/webhook-server.js";
 import { runWorkerLoop, WhatsAppInbound } from "./whatsapp/inbound.js";
 import { importChatExport, ImportError } from "./whatsapp/import-export.js";
@@ -301,7 +301,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           db = pgDb(url, { max: 4 });
         }
         const server = await startWebhookServer(cfg, new MessageRepository(db), { host: values.host, port });
-        console.log(`WhatsApp webhook: http://${shown(server, values.host, port)}/webhooks/whatsapp  (behind the TLS proxy; Ctrl+C to stop)`);
+        console.log(`WhatsApp webhook: http://${shown(server, values.host, port)}/webhooks/whatsapp  (behind the proxy; Ctrl+C to stop)`);
+        console.log(`WhatsApp webhook mode: ${describeWebhookMode(cfg)}`);
         await untilStopped(server);
         await db.close();
         return 0;
@@ -315,18 +316,20 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           await migrate(db);
           const cfg = await new SettingsStore(db, location).loadConfig();
           const parser = new InquiryParser({ useLlm: cfg.use_llm, model: cfg.llm_model, apiKeySha256: cfg.llm_api_key_sha256, apiKeyEnv: cfg.llm_api_key_env });
-          const inbound = new WhatsAppInbound(db, { parser });
+          const inbound = new WhatsAppInbound(db, { parser, account: wcfg.account });
           if (values.once) {
             const report = await inbound.runOnce();
             const purged = await inbound.messages.purgeInbox(wcfg.retentionDays);
             const expiredParked = await inbound.messages.expireParkedInbox(wcfg.retentionDays);
-            console.log(JSON.stringify({ ...report, purged, expired_parked: expiredParked }));
+            const removedContacts = await inbound.messages.purgeAddressBookMarkers(wcfg.retentionDays);
+            console.log(JSON.stringify({ ...report, purged, expired_parked: expiredParked, purged_removed_contacts: removedContacts }));
             return report.failed_rows ? 1 : 0;
           }
           const stop = new AbortController();
           process.once("SIGINT", () => stop.abort());
           process.once("SIGTERM", () => stop.abort());
-          console.log(`wa-worker: every ${interval} s, receive only (Ctrl+C to stop)`);
+          const scope = wcfg.account ? `account ${describeAccount(wcfg.account)}, entries of other accounts skipped` : "no account set (WA_WABA_ID / WA_PHONE_NUMBER_ID), nothing filtered";
+          console.log(`wa-worker: every ${interval} s, receive only; ${scope} (Ctrl+C to stop)`);
           await runWorkerLoop(inbound, { intervalSeconds: interval, retentionDays: wcfg.retentionDays, signal: stop.signal });
           return 0;
         } finally {

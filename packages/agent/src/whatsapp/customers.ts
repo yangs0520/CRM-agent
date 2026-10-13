@@ -7,9 +7,12 @@
  *    customers → nothing is merged: the pair becomes a merge candidate for a person, and the message
  *    goes to the BSUID's customer.
  * 3. Not found → an existing customer whose stored phone has the same digits is linked when there is
- *    exactly one; otherwise a customer is created: "CWA-" + random id, the WhatsApp profile name (or
- *    "WhatsApp user"), "+" + wa_id, the country from the calling code (BSUID prefix as fallback) and
- *    the language of the first text (v6/language.ts).
+ *    exactly one; otherwise a customer is created: "CWA-" + random id, the WhatsApp profile name (else
+ *    the name staff saved for the number in the WhatsApp Business app - address book, field
+ *    smb_app_state_sync - else "WhatsApp user"), "+" + wa_id, the country from the calling code (BSUID
+ *    prefix as fallback) and the language of the first text (v6/language.ts).
+ * A customer still called "WhatsApp user" takes the profile name when one arrives, or the address-book
+ * name when the contact sync brings one (history chunks and contacts can arrive in either order).
  * Keys are locked per value for the transaction, so concurrent deliveries create one customer.
  * Numbers, BSUIDs and names stay in the CRM DB; nothing here logs them.
  */
@@ -83,10 +86,11 @@ export async function resolveWaCustomer(
   if (!customerId) {
     if (!ctx.create) return null;
     const lang = ctx.firstText ? detectLanguage(ctx.firstText) : "other";
+    const saved = party.profile_name?.trim() ? null : waId ? await repo.addressBookName(waId, tx) : null;
     const customer = await crm.upsertCustomer(
       {
         customer_id: newWaCustomerId(),
-        name: party.profile_name?.trim() || UNNAMED_CUSTOMER,
+        name: party.profile_name?.trim() || saved || UNNAMED_CUSTOMER,
         channel: "whatsapp",
         phone: waId ? `+${waId}` : null,
         country: countryFromNumber(waId) ?? countryFromBsuid(bsuid),
@@ -123,6 +127,40 @@ export async function resolveWaCustomer(
     );
   }
   return { customer_id: customerId, created, linked_by_phone: linkedByPhone, conflict };
+}
+
+export interface AddressBookChange {
+  /** wa_id digits of the contact's number. */
+  digits: string;
+  action: "add" | "remove";
+  full_name?: string | null;
+  first_name?: string | null;
+  /** Meta's time of the change: an older change than the stored one is not applied. */
+  at: string;
+}
+
+/**
+ * One contact change of the WhatsApp Business app (field smb_app_state_sync), under the same per-number
+ * lock as customer registration, so a customer created at the same moment either sees the name or gets
+ * it here. An applied "add" with a name also names the number's customer when it is still unnamed
+ * ("WhatsApp user": its history arrived before the contacts). A removal never renames anyone.
+ */
+export async function applyAddressBookChange(tx: Queryable, repo: MessageRepository, change: AddressBookChange): Promise<{ applied: boolean; named: boolean }> {
+  await tx.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`wa_id:${change.digits}`]);
+  const applied =
+    change.action === "add"
+      ? await repo.upsertAddressBookEntry(change.digits, { full_name: change.full_name, first_name: change.first_name }, change.at, tx)
+      : await repo.removeAddressBookEntry(change.digits, change.at, tx);
+  if (!applied || change.action !== "add") return { applied, named: false };
+  const name = await repo.addressBookName(change.digits, tx);
+  if (!name) return { applied, named: false };
+  const { rows } = await tx.query<{ customer_id: string }>(
+    `UPDATE crm_customers SET data = jsonb_set(data, '{name}', to_jsonb($2::text)), updated_at = now()
+      WHERE customer_id = (SELECT customer_id FROM crm_customer_identities WHERE kind = 'wa_id' AND value = $1) AND data->>'name' = $3
+      RETURNING customer_id`,
+    [change.digits, name, UNNAMED_CUSTOMER],
+  );
+  return { applied, named: rows.length > 0 };
 }
 
 /** Link a new key (number change, BSUID rotation) to the customer; a key owned by another customer becomes a merge candidate. */

@@ -15,12 +15,15 @@ export const APP_SECRET = "test-app-secret-0001-not-real";
 export const PREVIOUS_SECRET = "test-app-secret-0000-previous";
 export const VERIFY_TOKEN = "test-verify-token-0001-not-real";
 
+/** The test account (made-up ids). */
+export const ACCOUNT = { wabaId: WABA_ID, phoneNumberId: PHONE_NUMBER_ID } as const;
+
+/** With the test account; `{ account: null }` for pending mode. */
 export function webhookConfig(over: Partial<WebhookConfig> = {}): WebhookConfig {
   return {
     appSecrets: [new Secret(APP_SECRET)],
     verifyToken: new Secret(VERIFY_TOKEN),
-    wabaId: WABA_ID,
-    phoneNumberId: PHONE_NUMBER_ID,
+    account: { ...ACCOUNT },
     port: 0,
     maxBytes: 3_670_016,
     ...over,
@@ -66,6 +69,52 @@ export function envelope(field: string, value: Record<string, unknown>, opts: { 
       {
         id: opts.waba ?? WABA_ID,
         changes: [{ field, value: { messaging_product: "whatsapp", metadata: { ...metadata, ...(opts.phoneNumberId ? { phone_number_id: opts.phoneNumberId } : {}) }, ...value } }],
+      },
+    ],
+  };
+}
+
+/** One state_sync element (field smb_app_state_sync): a contact added or removed in the Business app. */
+export function stateSyncItem(o: { phone: string; action?: string; type?: string; full_name?: string; first_name?: string; at: string }): Record<string, unknown> {
+  return {
+    type: o.type ?? "contact",
+    contact: { ...(o.full_name !== undefined ? { full_name: o.full_name } : {}), ...(o.first_name !== undefined ? { first_name: o.first_name } : {}), phone_number: o.phone },
+    action: o.action ?? "add",
+    metadata: { timestamp: ts(o.at) },
+  };
+}
+
+/** Field smb_app_state_sync with these items. */
+export function stateSyncEnvelope(items: Array<Record<string, unknown>>, opts: { waba?: string; phoneNumberId?: string } = {}): Record<string, unknown> {
+  return envelope("smb_app_state_sync", { state_sync: items }, opts);
+}
+
+/** Field account_update as Meta sends it: no metadata; partner events name the WABA in waba_info. */
+export function accountUpdateEnvelope(value: Record<string, unknown>, entryId = WABA_ID): Record<string, unknown> {
+  return { object: "whatsapp_business_account", entry: [{ id: entryId, time: 1760076000, changes: [{ field: "account_update", value }] }] };
+}
+
+/**
+ * The sample Meta's app dashboard sends with "Test" on the webhook fields page: entry id "0", made-up
+ * numbers. Signed with the app secret like any delivery.
+ */
+export function dashboardSample(): Record<string, unknown> {
+  return {
+    object: "whatsapp_business_account",
+    entry: [
+      {
+        id: "0",
+        changes: [
+          {
+            field: "messages",
+            value: {
+              messaging_product: "whatsapp",
+              metadata: { display_phone_number: "15550100000", phone_number_id: "123456123" },
+              contacts: [{ profile: { name: "test user name" }, wa_id: "15550100199" }],
+              messages: [{ from: "15550100199", id: "ABGGFlA5Fpa", timestamp: "1504902988", type: "text", text: { body: "this is a text message" } }],
+            },
+          },
+        ],
       },
     ],
   };

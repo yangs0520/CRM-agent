@@ -2,15 +2,17 @@ import type { Server } from "node:http";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { WaMessagesValue, WaWebhook } from "@crm/contracts";
 import { MessageRepository, type Db } from "../src/storage/index.js";
-import { ConfigError, Secret, secretFromEnv, webhookConfigFromEnv } from "../src/whatsapp/config.js";
+import { ConfigError, describeWebhookMode, Secret, secretFromEnv, webhookConfigFromEnv, workerConfigFromEnv } from "../src/whatsapp/config.js";
 import { checkSignature, signPayload } from "../src/whatsapp/signature.js";
 import { makeWebhookServer, startWebhookServer, type InboxWriter } from "../src/whatsapp/webhook-server.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 import {
   APP_SECRET,
   call,
+  dashboardSample,
   envelope,
   metaJson,
+  PHONE_NUMBER_ID,
   post,
   PREVIOUS_SECRET,
   signed,
@@ -87,6 +89,42 @@ describe("configuration", () => {
     expect(() => webhookConfigFromEnv({ ...env, WA_WEBHOOK_MAX_BYTES: "lots" })).toThrow(/WA_WEBHOOK_MAX_BYTES/);
     expect(() => secretFromEnv({ X: "a", X_FILE: "/nonexistent" }, "X", { required: true })).toThrow(/not both/);
     expect(webhookConfigFromEnv({ ...env, WA_APP_SECRET_PREVIOUS: PREVIOUS_SECRET }).appSecrets).toHaveLength(2);
+  });
+
+  it("takes the account ids together or not at all: none is pending mode, one alone names the missing one", () => {
+    expect(webhookConfigFromEnv(env).account).toEqual({ wabaId: WABA_ID, phoneNumberId: PHONE_NUMBER_ID });
+    const hook = { WA_APP_SECRET: APP_SECRET, WA_WEBHOOK_VERIFY_TOKEN: VERIFY_TOKEN };
+    expect(webhookConfigFromEnv(hook).account).toBeNull();
+    expect(webhookConfigFromEnv({ ...hook, WA_WABA_ID: "  ", WA_PHONE_NUMBER_ID: "" }).account).toBeNull();
+    const refused = (e: Record<string, string>): Error => {
+      try {
+        webhookConfigFromEnv(e);
+      } catch (err) {
+        expect(err).toBeInstanceOf(ConfigError);
+        return err as Error;
+      }
+      throw new Error("accepted");
+    };
+    expect(refused({ ...hook, WA_WABA_ID: WABA_ID }).message).toMatch(/^WA_PHONE_NUMBER_ID is not set/);
+    expect(refused({ ...hook, WA_PHONE_NUMBER_ID: PHONE_NUMBER_ID }).message).toMatch(/^WA_WABA_ID is not set/);
+    const bad = refused({ ...hook, WA_WABA_ID: "1555-0100-77x", WA_PHONE_NUMBER_ID: PHONE_NUMBER_ID });
+    expect(bad.message).toMatch(/^WA_WABA_ID must be the numeric id/);
+    expect(bad.message).not.toContain("1555-0100-77x");
+    expect(refused({ ...hook, WA_WABA_ID: WABA_ID, WA_PHONE_NUMBER_ID: "123" }).message).toMatch(/^WA_PHONE_NUMBER_ID must be the numeric id/);
+
+    // the worker reads the same pair (null allowed) and still refuses a sender
+    expect(workerConfigFromEnv({}).account).toBeNull();
+    expect(workerConfigFromEnv({ WA_WABA_ID: WABA_ID, WA_PHONE_NUMBER_ID: PHONE_NUMBER_ID })).toEqual({ retentionDays: 30, account: { wabaId: WABA_ID, phoneNumberId: PHONE_NUMBER_ID } });
+    expect(() => workerConfigFromEnv({ WA_PHONE_NUMBER_ID: PHONE_NUMBER_ID })).toThrow(/^WA_WABA_ID is not set/);
+    expect(() => workerConfigFromEnv({ WA_SEND_ENABLED: "true" })).toThrow(/WA_SEND_ENABLED/);
+
+    // the start line names the mode; ids only by their last 4 digits, never a secret
+    const pending = describeWebhookMode(webhookConfigFromEnv(hook));
+    expect(pending).toMatch(/^pending/);
+    const account = describeWebhookMode(webhookConfigFromEnv(env));
+    expect(account).toContain("…0001");
+    expect(account).toContain("…0002");
+    for (const line of [pending, account]) for (const s of [WABA_ID, PHONE_NUMBER_ID, APP_SECRET, VERIFY_TOKEN]) expect(line).not.toContain(s);
   });
 });
 
@@ -210,6 +248,53 @@ describe("crm wa-webhook", () => {
     // a lying content-length header does not get a bigger body in
     expect((await call(server, "POST", "/webhooks/whatsapp", { body: over.raw, headers: { ...headers, "Content-Length": "abc" } })).status).toBe(400);
     expect(await inboxRows()).toBe(1);
+  });
+
+  it("in pending mode (no account ids): answers the handshake with only the secret and token, stores any signed body", async () => {
+    lines = [];
+    const cfg = webhookConfigFromEnv({ WA_APP_SECRET: APP_SECRET, WA_WEBHOOK_VERIFY_TOKEN: VERIFY_TOKEN, WA_WEBHOOK_PORT: "0" });
+    expect(cfg.account).toBeNull();
+    server = await startWebhookServer(cfg, new MessageRepository(db), { port: 0, log: (l) => lines.push(l) });
+    const q = (token: string) => "/webhooks/whatsapp?" + new URLSearchParams({ "hub.mode": "subscribe", "hub.verify_token": token, "hub.challenge": "7300000002" }).toString();
+    const shake = await call(server, "GET", q(VERIFY_TOKEN));
+    expect([shake.status, shake.text]).toEqual([200, "7300000002"]);
+    expect((await call(server, "GET", q("wrong-token-0000000000000"))).status).toBe(403);
+
+    // Meta's dashboard sample (entry id "0") and another account's body: stored, the worker decides later
+    const sample = dashboardSample();
+    const foreign = envelope("messages", { contacts: [{ wa_id: "15550100301" }] }, { waba: "100000000000999", phoneNumberId: "200000000000999" });
+    for (const body of [sample, foreign, textEnvelope({ id: "wamid.PM1", from: "15550100302", body: "hello", at: AT })]) {
+      const res = await post(server, body);
+      expect([res.status, res.text]).toEqual([200, "ok"]);
+    }
+    expect(await post(server, sample)).toMatchObject({ status: 200, text: "ok" });
+    expect(await inboxRows()).toBe(3);
+    expect(lines.filter((l) => l.startsWith("wa-webhook POST 200") && l.includes("account=pending") && /inbox=\d+/.test(l))).toHaveLength(3);
+    expect(lines.some((l) => l.includes("account=pending") && l.includes("duplicate"))).toBe(true);
+
+    // every other check is unchanged: signature, content type, JSON, shape
+    const { raw } = signed(sample);
+    expect((await call(server, "POST", "/webhooks/whatsapp", { body: raw, headers: { "Content-Type": "application/json" } })).status).toBe(401);
+    expect((await post(server, sample, { secret: "not-the-app-secret-000000" })).status).toBe(401);
+    expect((await call(server, "POST", "/webhooks/whatsapp", { body: raw, headers: { "Content-Type": "text/plain", "X-Hub-Signature-256": signPayload(raw, APP_SECRET) } })).status).toBe(415);
+    const junk = Buffer.from('{"object":"whatsapp_business_account","entry":[', "utf8");
+    expect((await call(server, "POST", "/webhooks/whatsapp", { body: junk, headers: { "Content-Type": "application/json", "X-Hub-Signature-256": signPayload(junk, APP_SECRET) } })).status).toBe(400);
+    const many = { object: "whatsapp_business_account", entry: Array.from({ length: 101 }, (_, i) => ({ id: String(100000000000100 + i), changes: [] })) };
+    const hundred = { ...many, entry: many.entry.slice(0, 100) };
+    for (const shape of [many, { object: "page", entry: [] }, { object: "whatsapp_business_account", entry: [{ changes: [] }] }, { object: "whatsapp_business_account", entry: [{ id: 7 }] }]) {
+      expect(await post(server, shape)).toMatchObject({ status: 200, text: "ignored" });
+    }
+    expect(await post(server, hundred)).toMatchObject({ status: 200, text: "ok" });
+    expect(await inboxRows()).toBe(4);
+    const logged = lines.join("\n");
+    for (const s of [VERIFY_TOKEN, APP_SECRET, "hub.", "15550100302", "test user name", "ABGGFlA5Fpa"]) expect(logged).not.toContain(s);
+  });
+
+  it("with the account ids keeps ignoring Meta's dashboard sample and other accounts", async () => {
+    await start();
+    for (const body of [dashboardSample(), envelope("messages", {}, { waba: "100000000000999" })]) expect(await post(server, body)).toMatchObject({ status: 200, text: "ignored" });
+    expect(await inboxRows()).toBe(0);
+    expect(lines.join("\n")).not.toContain("account=pending");
   });
 
   it("answers 503 when the inbox cannot be written (Meta retries), and logs no body, number or name", async () => {

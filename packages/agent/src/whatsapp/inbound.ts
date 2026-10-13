@@ -13,7 +13,19 @@
  *   rank (failed never overrides delivered or read);
  * - echo (coexistence, staff wrote from the phone app): logged as direction "echo"; never the window;
  * - history (coexistence onboarding): logged with the original time, source "history", already
- *   handled; never the window, never an inquiry.
+ *   handled; never the window, never an inquiry;
+ * - smb_app_state_sync (coexistence): the Business app's contacts into crm_wa_address_book by number
+ *   (digits), the newest change by Meta's timestamp wins, so deliveries out of order are harmless; the
+ *   name stands in for a missing profile name when the number's customer is created, and names a
+ *   customer still called "WhatsApp user". Names are never logged;
+ * - account_update: the event name (only when it looks like one, A-Z 0-9 _) into
+ *   crm_wa_onboarding_events, once per body; nothing else of the notice is kept.
+ * With the account (option `account`, WA_WABA_ID + WA_PHONE_NUMBER_ID) entries of another WABA and
+ * changes of another phone number are skipped (counted foreign_entries): bodies the webhook stored in
+ * pending mode - Meta's dashboard samples with entry id "0" among them - are never applied. A partner
+ * account_update that names our WABA in waba_info counts as ours (its entry id can be a business
+ * portfolio id). Without the account nothing is filtered (local runs; the VM starts the worker only
+ * once the ids exist).
  * Events older than 7 days + 1 hour (Meta's retry horizon) when the webhook stored them are recorded as
  * stale and not applied - except a consent withdrawal, which counts however late it comes; events more
  * than 5 minutes in the future are flagged. A message whose timestamp is no time is skipped as malformed.
@@ -27,7 +39,7 @@
  *
  * Logs carry ids and counts only.
  */
-import { WaContact, WaMessage, WaMetadata, WaStatus, WaWebhook, waTime, type Inquiry } from "@crm/contracts";
+import { WaAccountUpdateValue, WaContact, WaMessage, WaMetadata, WaStateSyncItem, WaStatus, WaWebhook, waTime, type Inquiry } from "@crm/contracts";
 import type { ClassifyInput } from "../messages/classify.js";
 import { attachmentType, logMessage, messageLanguage, MessageClassifier } from "../messages/log.js";
 import type { ParseOptions } from "../parser/rules.js";
@@ -35,7 +47,9 @@ import { InquiryParser } from "../parser/index.js";
 import type { Db } from "../storage/db.js";
 import { MessageRepository, type MediaMeta, type StoredMessage } from "../storage/messages.js";
 import { CrmRepository } from "../storage/repository.js";
-import { linkNewKey, resolveWaCustomer, waDigits, type WaParty } from "./customers.js";
+import { META_ID_RE, WaOnboardingRepository } from "../storage/wa-onboarding.js";
+import type { WaAccount } from "./config.js";
+import { applyAddressBookChange, linkNewKey, resolveWaCustomer, waDigits, type WaParty } from "./customers.js";
 
 export interface InquiryParserLike {
   parse(text: string, customerId: string, opts?: ParseOptions): Promise<Inquiry>;
@@ -54,6 +68,8 @@ export interface InboundOptions {
   batchSize?: number;
   leaseSeconds?: number;
   learnedThreshold?: number;
+  /** The connected account: entries of any other are skipped. Unset or null: nothing is filtered. */
+  account?: WaAccount | null;
 }
 
 export const DEBOUNCE_SECONDS = 90;
@@ -74,7 +90,10 @@ export type InboundCounts = Record<
   | "identity_conflicts"
   | "consents"
   | "ignored_fields"
-  | "errors",
+  | "errors"
+  | "foreign_entries"
+  | "account_updates"
+  | "contacts_synced",
   number
 >;
 
@@ -90,7 +109,11 @@ export interface RunReport extends InboundCounts {
 const zero = (): InboundCounts => ({
   messages: 0, statuses: 0, echoes: 0, history: 0, duplicates: 0, stale: 0, future: 0, malformed: 0,
   customers_created: 0, identity_conflicts: 0, consents: 0, ignored_fields: 0, errors: 0,
+  foreign_entries: 0, account_updates: 0, contacts_synced: 0,
 });
+
+/** An account_update event name as Meta writes them (PARTNER_REMOVED, ACCOUNT_DELETED …); anything else is not kept. */
+const EVENT_RE = /^[A-Z0-9_]{1,64}$/u;
 
 interface Content {
   type: string;
@@ -166,7 +189,9 @@ const isPlainOther = (l: string) => l === "other.unknown" || l === "other.greeti
 export class WhatsAppInbound {
   readonly messages: MessageRepository;
   readonly crm: CrmRepository;
+  readonly onboarding: WaOnboardingRepository;
   readonly classifier: MessageClassifier;
+  readonly account: WaAccount | null;
   private readonly now: () => Date;
   private readonly parser: InquiryParserLike;
   private readonly log: (line: string) => void;
@@ -178,6 +203,8 @@ export class WhatsAppInbound {
   ) {
     this.messages = new MessageRepository(db);
     this.crm = new CrmRepository(db);
+    this.onboarding = new WaOnboardingRepository(db);
+    this.account = opts.account ?? null;
     this.classifier = new MessageClassifier(this.messages, opts.learnedThreshold);
     this.now = opts.now ?? (() => new Date());
     this.parser = opts.parser ?? new InquiryParser();
@@ -245,8 +272,14 @@ export class WhatsAppInbound {
       return counts;
     }
     for (const entry of env.data.entry) {
-      for (const change of entry.changes ?? []) {
+      const changes = entry.changes ?? [];
+      if (!changes.length && this.account && entry.id !== this.account.wabaId) counts.foreign_entries += 1;
+      for (const change of changes) {
         const v = change.value;
+        if (!this.isOurs(entry.id, change.field, v)) {
+          counts.foreign_entries += 1;
+          continue;
+        }
         const meta = WaMetadata.safeParse(v["metadata"] ?? {});
         const metadata = meta.success ? meta.data : {};
         switch (change.field) {
@@ -273,12 +306,33 @@ export class WhatsAppInbound {
           case "user_id_update":
             await this.userIdUpdate(v, counts);
             break;
+          case "smb_app_state_sync":
+            for (const item of each(v["state_sync"], WaStateSyncItem, counts)) await this.stateSync(item, ref, counts);
+            break;
+          case "account_update":
+            await this.accountUpdate(entry.id, v, ref, counts);
+            break;
           default:
             counts.ignored_fields += 1;
         }
       }
     }
     return counts;
+  }
+
+  /**
+   * Whether a change belongs to the connected account: its entry is our WABA (or, for an account_update,
+   * waba_info names it) and its metadata.phone_number_id, when present, is our number. True without an account.
+   */
+  private isOurs(entryId: string, field: string, v: Record<string, unknown>): boolean {
+    const a = this.account;
+    if (!a) return true;
+    const meta = v["metadata"] as { phone_number_id?: unknown } | undefined;
+    if (meta && typeof meta === "object" && meta.phone_number_id !== undefined && meta.phone_number_id !== a.phoneNumberId) return false;
+    if (entryId === a.wabaId) return true;
+    if (field !== "account_update") return false;
+    const info = v["waba_info"] as { waba_id?: unknown } | undefined;
+    return !!info && typeof info === "object" && info.waba_id === a.wabaId;
   }
 
   /** Seconds between the event time and `ref` (when the body was received). */
@@ -470,6 +524,61 @@ export class WhatsAppInbound {
   }
 
   /**
+   * One contact of the Business app's address book (field smb_app_state_sync): "add" (also a change) or
+   * "remove" by number, applied when Meta's timestamp is not older than the stored change. A time more
+   * than `futureSeconds` ahead is taken as the receipt time, so a wrong clock cannot block later changes.
+   */
+  private async stateSync(item: WaStateSyncItem, ref: number, counts: InboundCounts): Promise<void> {
+    if (item.type !== "contact" || (item.action !== "add" && item.action !== "remove")) {
+      counts.ignored_fields += 1;
+      return;
+    }
+    const digits = waDigits(item.contact?.phone_number);
+    if (!digits || item.metadata?.timestamp === undefined) {
+      counts.malformed += 1;
+      return;
+    }
+    const at = this.timeOf(item.metadata.timestamp, counts);
+    if (!at) return;
+    const when = -this.ageSeconds(at, ref) > this.o.futureSeconds ? new Date(ref).toISOString() : at;
+    const action = item.action;
+    const r = await this.db.transaction((tx) =>
+      applyAddressBookChange(tx, this.messages, { digits, action, full_name: item.contact?.full_name, first_name: item.contact?.first_name, at: when }),
+    );
+    if (r.applied) counts.contacts_synced += 1;
+  }
+
+  /**
+   * An account notice (field "account_update"): the event name and the WABA (waba_info, else the entry id,
+   * when they are Meta ids) as an onboarding event at the time the webhook stored it - once, however often
+   * the body is processed. Ban, restriction and violation details and the business number are not kept.
+   */
+  private async accountUpdate(entryId: string, v: Record<string, unknown>, ref: number, counts: InboundCounts): Promise<void> {
+    const parsed = WaAccountUpdateValue.safeParse(v);
+    const value = parsed.success ? parsed.data : {};
+    const event = value.event && EVENT_RE.test(value.event) ? value.event : null;
+    // with the account, its own id (isOurs matched one of the two); without, waba_info first
+    const ids = [value.waba_info?.waba_id, entryId].filter((id): id is string => !!id && META_ID_RE.test(id));
+    const wabaId = this.account ? (ids.includes(this.account.wabaId) ? this.account.wabaId : null) : (ids[0] ?? null);
+    const data = event ? { event } : {};
+    const at = new Date(ref).toISOString();
+    await this.db.transaction(async (tx) => {
+      const { rows } = await tx.query(
+        `SELECT 1 FROM crm_wa_onboarding_events
+          WHERE kind = 'account_update' AND at = $1::timestamptz AND waba_id IS NOT DISTINCT FROM $2::text AND data = $3::jsonb LIMIT 1`,
+        [at, wabaId, JSON.stringify(data)],
+      );
+      if (rows.length) {
+        counts.duplicates += 1;
+        return;
+      }
+      await this.onboarding.add({ kind: "account_update", at, waba_id: wabaId, data, actor: "meta:webhook" }, tx);
+      counts.account_updates += 1;
+      this.log(`wa-worker account_update event=${event ?? "unknown"}`);
+    });
+  }
+
+  /**
    * BSUID rotation notice (field "user_id_update"). Meta's field names are not confirmed yet, so the
    * value is read leniently: objects with a previous id (previous_user_id / old_user_id), a new one
    * (new_user_id / user_id) and optionally wa_id; the new id joins the customer of the old one.
@@ -604,6 +713,9 @@ export async function runWorkerLoop(inbound: WhatsAppInbound, opts: { intervalSe
       // parked rows are never processed; past the retention they go too, with a line for a person to follow up
       const expired = await inbound.messages.expireParkedInbox(opts.retentionDays);
       if (expired) log(`wa-worker expired parked inbox rows=${expired} (never processed)`);
+      // removed contacts: the nameless markers that kept late, older "add" deliveries out
+      const markers = await inbound.messages.purgeAddressBookMarkers(opts.retentionDays);
+      if (markers) log(`wa-worker purged removed contacts=${markers}`);
       lastPurge = Date.now();
     }
     await new Promise<void>((resolve) => {
