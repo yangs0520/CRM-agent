@@ -1,4 +1,4 @@
-# VM 별 명령어 집합 (CRM 키트 v0.7.0 · 경매 분석 키트 v7.12.1 기준)
+# VM 별 명령어 집합 (CRM 키트 v0.8.0 · 경매 분석 키트 v7.12.1 기준)
 
 내부 매입 검토용 — 외부 공유 금지. 프로젝트 `g9auto`, 영역 `asia-northeast3-a`(서울).
 
@@ -30,8 +30,8 @@ gcloud compute ssh g9-collector --zone asia-northeast3-a                        
 ### 0.2 CRM 키트 설치 · 업데이트 (g9-crm + g9-mq 함께)
 
 ```bash
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.7.0.tgz && \
-  AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.0.tgz && \
+  WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
 ```
 
 | 변수 (명령 앞에 붙임) | 뜻 | 빼면 |
@@ -39,11 +39,13 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.7.0.tgz && \
 | `AAA_NORM_BUCKET=g9-g9auto-data` | 경매 분석 `norm/` 만 읽기 → 문의·검색 시험 대역 | 그 검색 꺼짐(권한은 남음, 0.5) |
 | `AAA_VM=g9-collector` | X5 출품 조회 연결(그 VM 에 태그 `g9-aaa` + 방화벽 `g9-allow-x5`) | X5 꺼짐 |
 | `APPROVERS="a@gmail.com b@gmail.com"` | Apps Script 승인 계정 | Cloud Shell 계정 |
-| `WEBHOOK_HOST=도메인` | WhatsApp 웹훅 공개(고정 IP · 443) | 공개 안 함 |
+| `WEBHOOK_MODE=cloudrun` | WhatsApp 웹훅을 Cloud Run 중계로 공개(도메인 없이 — VM 에 외부 IP 없음, cloud/README 10장) | 지난 설정 유지(`off` 로 끔) |
+| `RELAY_IMAGE=이미지` | Cloud Run 중계의 caddy 이미지 바꾸기(Docker Hub 내려받기 한도 때) | 돌고 있는 이미지 |
+| `WEBHOOK_HOST=도메인` | WhatsApp 웹훅을 도메인으로 공개(고정 IP · 443) — `cloudrun` 과 함께 쓰지 않음 | 지난 설정 유지 |
 | `CRM_MACHINE` · `MQ_MACHINE` · `BUCKET` · `PROJECT` | 기종 · 버킷 · 프로젝트 바꾸기(새로 만들 때만) | 기본값 |
 
-- 끝 줄 `== 완료 — v0.7.0 crm-ok mq-ok` 이면 성공. 다시 실행해도 있는 것(VM · DB · 비밀번호 · 인증서)은 그대로입니다.
-- **다시 실행할 때는 처음과 같은 변수를 붙이세요** (승인자 · 웹훅 · 검색 설정을 실행할 때마다 다시 씀).
+- 끝 줄 `== 완료 — v0.8.0 crm-ok mq-ok` 이면 성공. 다시 실행해도 있는 것(VM · DB · 비밀번호 · 인증서)은 그대로입니다.
+- **다시 실행할 때는 처음과 같은 변수를 붙이세요** (승인자 · 검색 설정을 실행할 때마다 다시 씀). 웹훅은 변수가 없으면 지난 설정 그대로.
 
 ### 0.3 설치 로그
 
@@ -82,12 +84,20 @@ gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 87
 
 | 명령 | 하는 일 |
 | --- | --- |
-| `status` | 서비스 · 버킷 · 승인자 · **AAA 검색**(MQ 연결 · release · 마지막 답 / norm/) · **경매 회차**(AAA 의 경매 개시 · 종료 알림, 키트 0.6.0) · **X5** · 자격 증명 · 마지막 동기화 |
-| `log [admin\|sync\|wa-webhook\|wa-worker]` | 로그 실시간 보기 (Ctrl+C 로 끝, 이름 없으면 전부) |
+| `status` | 서비스 · 버킷 · 승인자 · **AAA 검색**(MQ 연결 · release · 마지막 답 / norm/) · **경매 회차**(AAA 의 경매 개시 · 종료 알림, 키트 0.6.0) · **X5** · **WhatsApp 웹훅 · 연결** · **ERP 접속 포인트**(키트 0.8.0) · 자격 증명 · 마지막 동기화 |
+| `log [admin\|sync\|wa-webhook\|wa-worker\|caddy]` | 로그 실시간 보기 (Ctrl+C 로 끝, 이름 없으면 CRM 전부) |
 | `restart` | 켜져 있는 서비스 다시 시작 |
 | `cred status` | 자격 증명 있음/없음 (값은 안 보임) |
 | `cred set anthropic` | 회사 Claude API 키 입력(안 보임) → 키 지문 고정 |
-| `cred set wa` | WhatsApp 앱 비밀 · 웹훅 확인 토큰 · 전화번호 ID · WABA ID · 접근 토큰 → 웹훅 · 수신 서비스 켬 (발송은 꺼진 채) |
+| `cred set wa-hook` | WhatsApp 앱 시크릿 · 웹훅 확인 토큰(안 보임) → 웹훅 '연결 전' 모드로 켬 |
+| `cred set wa` | (손으로 받은 값이 있을 때만) 앱 시크릿 · 확인 토큰 · 전화번호 ID · WABA ID · 접근 토큰 → 웹훅 · 수신 서비스 켬 |
+| `wa app <앱 ID> <설정 ID>` | Meta 개발자 앱 ID · Embedded Signup 설정 ID 저장(공개 값) |
+| `wa connect` | 1회용 연결 주소 → PC 브라우저에서 WhatsApp Business 앱 연결 → 계정 ID · 토큰 저장 · 앱 구독 · 서비스 다시 시작 (이때부터 24시간 안에 `wa sync`) |
+| `wa status` | 연결 · 앱 구독 · 동기화 · 마지막 웹훅 + Meta 확인(번호 끝 4자리 · 플랫폼 · 구독 앱) |
+| `wa subscribe` | 앱 구독(subscribed_apps) 다시 |
+| `wa sync [contacts\|history\|both]` | 연락처 → 과거 대화 동기화 요청(연결 뒤 24시간 안 · 이 계정의 웹훅이 온 뒤 · 종류마다 한 번) |
+| `privacy` | 회사 이름 · 연락 이메일 → 개인정보처리방침 `<공개 주소>/privacy` |
+| `erp feed [--after N] [--limit N]` · `erp ack --upto N` · `erp link <D-0001> <ERP 번호>` · `erp unlink <D-0001>` · `erp status` | ERP 접속 포인트 — 거래 변경 피드(JSON 줄) · 확인 · 연결 키 (`docs/ERP_INTERFACE.md`) |
 | `cred import-mq` | MQ 접속 정보 JSON 을 표준 입력으로 받아 저장 (bootstrap 이 씀 — 손으로 쓸 일 없음) |
 | `mq-check [--release R]` | AAA 검색 MQ 왕복 한 번 → "worker 가 N ms 에 답함" / "worker 없음" |
 | `x5-check ['<lot_key>' …]` | X5 출품 조회 한 번 (키 없이는 시험 키 — "없음"이 정상) |
@@ -101,8 +111,9 @@ gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 87
 | --- | --- | --- |
 | `g9-crm-admin` | 관리 화면 127.0.0.1:8765 | 설치 때 |
 | `g9-crm-sync` | `crm cloud-sync` — 버킷 ↔ DB, 30초마다, MQ/X5 상태 파일 | 설치 때 |
-| `g9-crm-wa-webhook` | WhatsApp 웹훅 127.0.0.1:8790 (`/webhooks/whatsapp`) | `cred set wa` 뒤 |
-| `g9-crm-wa-worker` | WhatsApp 수신 → 고객 · 메시지 로그 · 분류 · 문의 | `cred set wa` 뒤 |
+| `g9-crm-wa-webhook` | WhatsApp 웹훅 127.0.0.1:8790 (`/webhooks/whatsapp`) — 자기 uid · 수신함에 넣기만 | `cred set wa-hook` 뒤 |
+| `g9-crm-wa-worker` | WhatsApp 수신 → 고객 · 메시지 로그 · 분류 · 문의 (연결된 계정 것만) | `wa connect` 뒤 |
+| `caddy` | 웹훅 공개 경로 3개(`/webhooks/whatsapp` · `/connect/` · `/privacy`) — Cloud Run 중계면 VPC 안 :8791, 도메인이면 443 | 웹훅을 켤 때 |
 
 ```bash
 sudo systemctl status g9-crm-sync        # 한 서비스 상태
@@ -115,8 +126,10 @@ sudo journalctl -u g9-crm-sync -n 100    # 지난 로그 100줄
 | 위치 | 내용 |
 | --- | --- |
 | `/srv/g9-crm/app` | 설치된 코드 |
-| `/etc/g9-crm/crm.env` | 비밀 아닌 설정 (버킷 · 승인자 · AAA 검색 · X5 주소 · 발송 꺼짐) |
-| `/srv/g9-crm/.creds/` | 비밀 (db · anthropic · wa · mq) — root 만 읽음 |
+| `/etc/g9-crm/crm.env` | 비밀 아닌 설정 (버킷 · 승인자 · AAA 검색 · X5 주소 · 웹훅 방식 · 공개 주소 · 발송 꺼짐) |
+| `/etc/g9-crm/wa-app.env` | Meta 앱 ID · Embedded Signup 설정 ID (공개 값) |
+| `/srv/g9-crm/.creds/` | 비밀 (db · ingest-db · anthropic · wa-hook · wa-ids · wa-token · mq) — root 만 읽음 |
+| `/srv/g9-crm/public/privacy.html` | 개인정보처리방침 (`sudo g9crm privacy`) |
 | `/etc/g9-crm/mq-ca.pem` | MQ CA 인증서 |
 | `/run/g9-crm-sync/status.json` | MQ · X5 연결 상태 (`status` 가 읽음) |
 
@@ -132,6 +145,9 @@ sudo journalctl -u g9-crm-sync -n 100    # 지난 로그 100줄
 | `crm mq-check [--release R] [--lane interactive\|batch] [--timeout S]` | MQ 왕복 시험 |
 | `crm x5-check [lot_key …]` | X5 조회 시험 |
 | `crm wa-webhook [--port P]` · `crm wa-worker [--once]` | WhatsApp 수신 |
+| `crm wa-connect --result-fd N` · `crm wa-subscribe` · `crm wa-sync [--type …]` · `crm wa-status [--remote] [--brief]` | WhatsApp 번호 연결 · 확인 (보통은 `sudo g9crm wa …`) |
+| `crm privacy-page --company=… --contact=…` | 개인정보처리방침 HTML (표준 출력) |
+| `crm erp feed\|ack\|link\|unlink\|status` | ERP 접속 포인트 |
 | `crm messages import-export …` · `export-for-labeling` · `import-labels` · `train` | 대화 내보내기 가져오기 · 분류 학습 데이터 |
 | `crm eval-search …` | 검색 품질 측정 (집계만) |
 | `crm llm-pin [--env NAME] [--save]` | Claude 키 지문 확인 · 고정 |
@@ -247,6 +263,8 @@ sudo journalctl -u rabbitmq-server -n 100
 | norm/ 날짜가 오래됨 | g9-collector | `sudo g9 encode status` → `sudo g9 encode run` |
 | X5 연결 확인 | g9-crm | `sudo g9crm x5-check '<lot_key>'` |
 | Claude 키 등록 · 교체 | g9-crm | `sudo g9crm cred set anthropic` |
-| WhatsApp 켜기 | g9-crm | `sudo g9crm cred set wa` (공개 주소는 0.2 의 `WEBHOOK_HOST`) |
+| WhatsApp 켜기 · 번호 연결 | Cloud Shell → g9-crm | 0.2 에 `WEBHOOK_MODE=cloudrun` → `sudo g9crm cred set wa-hook` → `wa app` → `privacy` → Meta 확인 및 저장 → `wa connect` → 시험 메시지 → `wa sync` (cloud/README 10장) |
+| WhatsApp 연결 상태 | g9-crm | `sudo g9crm wa status` |
+| ERP 피드 보기 | g9-crm | `sudo g9crm erp status` · `sudo g9crm erp feed` |
 | MQ 비밀번호 교체 | g9-mq | `sudo g9mq cred rotate crm` → 0.2 다시 실행 |
 | 새 키트로 업데이트 | Cloud Shell | 0.2 (같은 변수로) → Apps Script 새 버전 |

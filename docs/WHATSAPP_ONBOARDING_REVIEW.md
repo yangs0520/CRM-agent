@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 | WHATSAPP_ONBOARDING_REVIEW 1.1 (2026-10-13) — 1.0(2026-10-12, 사용자 요청 "Whatsapp buisness 계정과 webhook 진행 방안 검토")에 §7 을 더하고 §0 · §4 · §5 를 고침. 1.1 의 요청(원문 그대로): "whatsApp business계정 가입 완료>URL확인 요청: https://web.whatsapp.com/" · "APP script URL 사용 검토" |
+| 문서 | WHATSAPP_ONBOARDING_REVIEW 1.2 (2026-10-13) — 1.2: 키트 0.8.0 으로 만듦(명령 이름 · 순서를 실제대로, PRD §3 D23). 1.1: 1.0(2026-10-12, 사용자 요청 "Whatsapp buisness 계정과 webhook 진행 방안 검토")에 §7 을 더하고 §0 · §4 · §5 를 고침. 1.1 의 요청(원문 그대로): "whatsApp business계정 가입 완료>URL확인 요청: https://web.whatsapp.com/" · "APP script URL 사용 검토" |
 | 근거 | 사용자 결정 PRD §3 D12(개인용 → Business 앱 → 공존, 과거 대화 가져오기, Meta 정책 따름), Q28(2026-10-13 P1 진행 결정) · Q29 · Q53, 키트 0.7.0 의 받기 전용 웹훅, Meta 개발자 문서(2026-10 검색으로 확인 — 이 작업 환경에서는 developers.facebook.com 을 직접 열 수 없어 검색 결과의 Meta 페이지 요약으로 확인). 1.1 은 조사 4건 · 검증 3건(2026-10-13)을 더함. 검증 때는 검색 한도가 끝나 날짜가 붙은 Meta · Google 사실 일부를 다시 확인하지 못했고, 그런 곳에는 '재확인 못 함' 을 적음 |
 | 등급 | 내부 매입 검토용 — 외부 공유 금지 |
 
@@ -12,9 +12,9 @@
 | --- | --- |
 | 1 | **번호 연결은 공존(Coexistence) 그대로.** +82 번호도 이제 공존이 됩니다(Meta 변경 기록 — 한국 · 일본 · 호주 · EU 등 추가, 2026-04-15 나이지리아 · 남아공까지). D12 결정을 바꿀 이유가 없습니다 |
 | 2 | **연결 방법은 G9 자체 Meta 앱의 Embedded Signup v4(P1) — 2026-10-13 사용자 결정으로 진행.** 자기 사업용 직접 개발자는 App Review · 고급 접근이 필요 없고, 앱이 개발 모드일 때는 앱 역할(관리자)이 있는 사람에게 권한이 보입니다. Meta 의 공존 안내는 Tech Provider 를 전제로 적혀 있어 첫 시도에서 막힐 수 있습니다. 막히면 Tech Provider 정식 등록(P2) 또는 공존을 지원하는 파트너(P3) — 그때 사용자 결정 |
-| 3 | **웹훅 주소(2026-10-13 고침): Apps Script URL 은 쓰지 않습니다(§7.2).** 서명(`X-Hub-Signature-256`)을 확인할 수 없기 때문입니다. 기본값은 **W2′** — Cloud Run `*.run.app` 이 받은 요청을 그대로 CRM VM 의 내부 IP 로 넘깁니다. 도메인 · 공개 IP 가 필요 없고, 서명 확인은 지금 수신기가 그대로 합니다. G9 에 이미 도메인이 있으면 W1(도메인 + CRM VM)도 됩니다 |
+| 3 | **웹훅 주소(2026-10-13 고침): Apps Script URL 은 쓰지 않습니다(§7.2).** 서명(`X-Hub-Signature-256`)을 확인할 수 없기 때문입니다. **W2′ 로 결정(2026-10-13 사용자: 도메인 없음 → W2, 키트 0.8.0)** — Cloud Run `*.run.app` 이 받은 요청을 그대로 CRM VM 의 내부 IP 로 넘깁니다. 도메인 · 공개 IP 가 필요 없고, 서명 확인은 지금 수신기가 그대로 합니다. G9 에 이미 도메인이 있으면 W1(도메인 + CRM VM)도 됩니다 |
 | 4 | **2026-10 에 바뀐 것 4가지:** Embedded Signup v2 · v3 는 **2026-10-15 종료**(v4 만), 2026-10-01 요금 개편(서비스 메시지도 번호당 월 1,000건을 넘으면 과금 · 24시간 창 안 유틸리티도 과금), 결제 수단이 없으면 서비스 메시지 전달 중단, Tech Provider 의 접근 확인(Access Verification) 폐지 |
-| 5 | **CRM 쪽 남은 일(키트 0.8.0 후보, §7.5):** W2′ 배포 · 방화벽, 웹훅 '확인 전용' 시작(앱 시크릿 · 확인 토큰만), 공존 연결 페이지(ES v4) · 코드 교환 · `subscribed_apps`, 연락처 · 이력 동기화 명령(웹훅이 실제로 온 뒤에만 실행), `smb_app_state_sync` · `account_update` 처리, `/privacy` 페이지, 웹훅 전용 DB 역할 `crm_wa_ingest` · 비밀 파일 나누기. 발송기는 그대로 꺼 둠 |
+| 5 | **CRM 쪽 일(키트 0.8.0 으로 만듦, §7.5):** W2′ 배포 · 방화벽, 웹훅 '확인 전용' 시작(앱 시크릿 · 확인 토큰만), 공존 연결 페이지(ES v4) · 코드 교환 · `subscribed_apps`, 연락처 · 이력 동기화 명령(웹훅이 실제로 온 뒤에만 실행), `smb_app_state_sync` · `account_update` 처리, `/privacy` 페이지, 웹훅 전용 DB 역할 `crm_wa_ingest` · 비밀 파일 나누기. 발송기는 그대로 꺼 둠 |
 | 6 | **진행 순서 고침(2026-10-13, §7.4):** 1.0 의 순서대로 하면 과거 대화(한 번만 받을 수 있음)를 잃을 수 있었습니다. `cred set wa` 의 번호 ID · WABA ID · 토큰은 연결한 뒤에야 생기고, 이력 동기화는 웹훅이 받을 준비가 된 뒤에 불러야 합니다. §5 를 고친 순서로 바꿨습니다 |
 | 7 | **https://web.whatsapp.com/ 은 연결 · 웹훅을 설정하는 곳이 아닙니다(§7.1).** 휴대폰 앱의 '연결된 기기' 화면입니다. 직원이 PC 에서 읽고 답하는 데는 계속 쓰고, 공존 연결 뒤에 다시 연결합니다 |
 
@@ -59,7 +59,7 @@
 
 2026-10-13 고침: W2′ 를 더해 기본값으로 바꿨습니다. Apps Script(W3)와 그 밖의 방안은 §7.2 · §7.3 에 있습니다.
 
-| | **W2′ Cloud Run 통과 전달 (기본값)** | W1 도메인 + CRM VM | W2 Cloud Run 수신 → 버킷 → VM |
+| | **W2′ Cloud Run 통과 전달 (결정 · 0.8.0)** | W1 도메인 + CRM VM | W2 Cloud Run 수신 → 버킷 → VM |
 | --- | --- | --- | --- |
 | 만드는 법 | Cloud Run(서울)에 작은 전달 컨테이너를 올립니다. 받은 요청을 Direct VPC egress 로 CRM VM 내부 IP 의 caddy(새 내부 포트)에 넘기고, caddy 가 127.0.0.1:8790 수신기로 넘깁니다. 방화벽은 Cloud Run 쪽에서 오는 그 포트만 엽니다. 키트 0.8.0 | 키트에 있음: `WEBHOOK_HOST=<도메인> bash bootstrap.sh` → 고정 IP · 443 · caddy · 자동 인증서 → DNS A 레코드 | Cloud Run 에 새 수신기(서명 확인) → 비공개 버킷에 본문 저장 → VM 이 가져감(새로 만들어야 함) |
 | 공개 주소 | `https://<서비스>-<프로젝트 번호>.asia-northeast3.run.app`(Google 관리 인증서) | `https://<도메인>` | run.app |
@@ -69,7 +69,7 @@
 | 비용(대략) | 약 0원(Cloud Run 무료 한도 안) | 연 약 8만 원(도메인 약 US$10.5 + 고정 IP 약 US$44) | 월 0 ~ 약 3,000원(버킷 조회 포함) |
 | 코드 | S ~ M(전달 컨테이너 · 배포 명령 · 내부 포트 · 방화벽) | 수신기는 그대로. 연결 페이지 · `/privacy` 경로는 0.8.0 | M ~ L |
 | 먼저 확인할 것 | Meta 'Verify and save' 가 run.app 주소를 받는지(§5 의 5번이 그 시험 — 안 되면 W1). 프로젝트 조직 정책이 공개 호출(allUsers)을 막으면 W1 | A 레코드는 'DNS only'(Cloudflare 의 주황 구름 끄기), DNS 가 퍼진 뒤 `sudo systemctl restart caddy` | — |
-| 권장 | **기본값** | G9 에 이미 도메인이 있을 때(하위 도메인 `wa.<회사 도메인>` 은 구입 불필요) | 권하지 않음 |
+| 권장 | **결정(2026-10-13)** | G9 에 이미 도메인이 있을 때(하위 도메인 `wa.<회사 도메인>` 은 구입 불필요) | 권하지 않음 |
 
 ## 5. 진행 순서 (2026-10-13 고침)
 
@@ -79,14 +79,14 @@
 | --- | --- | --- | --- | --- |
 | 0 | 휴대폰: 중요한 대화를 **대화 내보내기**로 백업 → 같은 휴대폰에서 **WhatsApp Business 앱**(2.24.17 이상)으로 번호 옮기기. **2026-10-13 사용자: 가입 완료.** 이제 Business 앱을 평소대로 1:1 대화에 씁니다(파트너 안내 약 7일 — Meta 공식 기준은 아님). 번호를 지웠다 다시 등록하지 않습니다(활동 기록이 처음부터) | 휴대폰 | 사용자 | Business 앱에서 기존 대화가 보임 |
 | 1 | Meta **비즈니스 포트폴리오** 만들기 → **비즈니스 인증**(사업자등록증 · 주소. 확인은 전화 · SMS · WhatsApp · 이메일(회사 도메인 주소) · 도메인 중 하나). 연결 · 받기의 선행 조건은 아니라서 나머지와 **함께** 진행 | https://business.facebook.com | 사용자 | 설정에 "인증됨"(며칠 걸릴 수 있음) |
-| 2 | **CRM 키트 0.8.0**(§7.5) 만들기 · 설치 | Cloud Shell | Claude(승인 시) → 사용자 설치 | `v0.8.0` |
-| 3 | 웹훅 주소 열기. **W2′:** bootstrap 이 Cloud Run 을 배포하고 주소를 알려 줌. **W1:** 도메인 → A 레코드(DNS only) → DNS 가 퍼지면 `sudo systemctl restart caddy`. 그다음 VM 에서 `sudo g9crm cred set wa-hook`(0.8.0 — 앱 시크릿 · 확인 토큰 2개만) → 수신기가 '확인 전용'으로 켜짐 | Cloud Shell · VM | 사용자 | `cred set wa-hook` 전에는 502(수신기 꺼짐)가 정상, 그 뒤 `https://<주소>/webhooks/whatsapp` 맨 GET 이 403 |
-| 4 | Meta **개발자 앱**: 유형 Business, WhatsApp 사용 사례, 포트폴리오 연결 → 기본 설정(개인정보처리방침 `https://<주소>/privacy` · 아이콘 · 분류) → 허용 도메인 · 유효한 OAuth 리디렉션 URI 에 연결 페이지 주소 → Facebook Login for Business › 구성 › **WhatsApp Embedded Signup**(권한 `whatsapp_business_management` · `whatsapp_business_messaging` · `business_management`) | https://developers.facebook.com/apps | 사용자 | 앱 ID · 설정 ID(공개 값) → `sudo g9crm wa app <앱 ID> <설정 ID>`(0.8.0) |
+| 2 | **CRM 키트 0.8.0** 설치: `WEBHOOK_MODE=cloudrun` 을 붙여 bootstrap(cloud/README 9 · 10장) | Cloud Shell | 사용자 | `== 완료 — v0.8.0 crm-ok mq-ok` · `Meta 콜백 URL: https://g9-crm-wa-relay-….run.app/webhooks/whatsapp` |
+| 3 | 웹훅 주소 열기. **W2′:** bootstrap 이 Cloud Run 을 배포하고 주소를 알려 줌. **W1:** 도메인 → A 레코드(DNS only) → DNS 가 퍼지면 `sudo systemctl restart caddy`. 그다음 VM 에서 `sudo g9crm cred set wa-hook`(앱 시크릿 · 확인 토큰 2개만) → 수신기가 '연결 전' 모드로 켜짐 → `sudo g9crm privacy`(회사 이름 · 연락 이메일 → `/privacy`) | Cloud Shell · VM | 사용자 | `cred set wa-hook` 전에는 502(수신기 꺼짐)가 정상, 그 뒤 `https://<주소>/webhooks/whatsapp` 맨 GET 이 403 |
+| 4 | Meta **개발자 앱**: 유형 Business, WhatsApp 사용 사례, 포트폴리오 연결 → 기본 설정(개인정보처리방침 `https://<주소>/privacy` · 아이콘 · 분류) → 허용 도메인 · 유효한 OAuth 리디렉션 URI 에 연결 페이지 주소 → Facebook Login for Business › 구성 › **WhatsApp Embedded Signup**(권한 `whatsapp_business_management` · `whatsapp_business_messaging` · `business_management`) | https://developers.facebook.com/apps | 사용자 | 앱 ID · 설정 ID(공개 값) → `sudo g9crm wa app <앱 ID> <설정 ID>` |
 | 5 | 같은 앱 › WhatsApp › 구성: 콜백 URL `https://<주소>/webhooks/whatsapp` · 확인 토큰 → **Verify and save** → 필드 구독 `messages` · `smb_message_echoes` · `history` · `smb_app_state_sync` · `account_update` · `user_id_update` | https://developers.facebook.com/apps | 사용자 | 'Verify and save' 성공 — W2′ 의 run.app 수락 시험이기도 함(안 되면 W1) |
-| 6 | 앱을 **개발 모드**로 둔 채 `sudo g9crm wa connect-link`(0.8.0)가 준 1회용 주소를 엶 → "기존 WhatsApp Business 앱 연결" → Business 앱에 온 Facebook Business 메시지에서 연결 · **이력 공유 동의** → 코드 입력(또는 QR) | 연결 페이지 · 휴대폰 | 사용자 | 연결 완료 화면. **이때부터 24시간** 안에 9번까지. 권한 · 자격 오류면 P2 · P3 결정(Q28) |
+| 6 | 앱을 **개발 모드**로 둔 채 `sudo g9crm wa connect` 가 보여 주는 1회용 주소를 PC 브라우저에서 엶 → "기존 WhatsApp Business 앱 연결" → Business 앱에 온 Facebook Business 메시지에서 연결 · **이력 공유 동의** → 코드 입력(또는 QR) | 연결 페이지 · 휴대폰 | 사용자 | 연결 완료 화면. **이때부터 24시간** 안에 9번까지. 권한 · 자격 오류면 P2 · P3 결정(Q28) |
 | 7 | 코드 교환(자동): 연결 페이지가 받은 WABA ID · 전화번호 ID · 코드를 VM 이 받아 비즈니스 토큰으로 바꾸고 저장 → 수신기 · worker 를 '전체' 모드로 다시 시작 → `POST /<WABA ID>/subscribed_apps` | CRM | CRM | `sudo g9crm wa status` — 번호 · WABA · 앱 구독 OK. 값은 화면 · 로그에 안 나옴 |
 | 8 | 웹훅 도착 확인: 다른 휴대폰에서 G9 번호로 메시지 1건 → 메시지 로그에 실시간으로. 안 오면 앱을 **공개(Live)** 로 바꾸고 다시(개발 모드에서 안 오는 웹훅이 있다는 보고 — 재확인 못 함) | 휴대폰 · 화면 | 사용자 | 메시지 로그에 그 메시지 |
-| 9 | 연락처 · 이력 동기화(한 번만): `sudo g9crm wa sync`(0.8.0) — 연락처 → 이력. 웹훅이 한 건도 오지 않았으면 명령이 실행을 거부함 | VM | 사용자(명령 한 줄) | 메시지 로그에 출처 `history`(최대 180일, 단계별로 옴) |
+| 9 | 연락처 · 이력 동기화(한 번만): `sudo g9crm wa sync` — 연락처 → 이력. 웹훅이 한 건도 오지 않았으면 명령이 실행을 거부함 | VM | 사용자(명령 한 줄) | 메시지 로그에 출처 `history`(최대 180일, 단계별로 옴) |
 | 10 | WhatsApp Manager → **결제 수단 등록(Q71)** · 번호 · 표시 이름 확인 | https://business.facebook.com/wa/manage/home/ | 사용자 | 결제 수단 "활성" |
 | 11 | PC 의 **WhatsApp Web 다시 연결**(공존 연결 순간 연결된 기기가 모두 풀림). Windows 용 WhatsApp 앱은 공존을 지원하지 않으므로 브라우저로 | https://web.whatsapp.com/ | 사용자 | 직원 답장이 메시지 로그에 담당자 답장(`echo`)으로 |
 | 12 | 앱 **공개(Live)** 전환(8번에서 안 했으면) | https://developers.facebook.com/apps | 사용자 | 앱 모드 "Live" |
@@ -139,7 +139,7 @@
 
 | 방안 | 서명 확인 | 공개 IP | 비용(연) | 코드 | 판정 |
 | --- | --- | --- | --- | --- | --- |
-| **W2′** Cloud Run 통과 전달 → VM 내부 IP | 됨(지금 수신기) | 없음 | 약 0원 | S ~ M | **기본값** — run.app 수락은 §5 의 5번에서 확인 |
+| **W2′** Cloud Run 통과 전달 → VM 내부 IP | 됨(지금 수신기) | 없음 | 약 0원 | S ~ M | **결정 · 0.8.0** — run.app 수락은 §5 의 5번에서 확인 |
 | W1 도메인 + CRM VM(caddy) | 됨(지금 수신기) | 있음(443) | 약 8만 원(대부분 고정 IP) | 수신기는 0 | 도메인이 이미 있을 때. 0.8.0 의 보강(§7.5 의 7 · 8)을 먼저 |
 | W2 Cloud Run 수신 → 버킷 → VM | 됨(새 코드) | 없음 | 약 0 ~ 4만 원 | M ~ L | 권하지 않음 — 원문이 버킷을 거침 |
 | W3 Apps Script 중계 | **불가** | 없음 | 0 | M | **쓰지 않음**(§7.2) |
@@ -156,13 +156,13 @@
 | 도메인 설정 직후 "403 이면 정상" | 수신기는 비밀 값 파일이 있어야 켜짐 → 그 전에는 caddy 가 502 | 502 는 정상, `cred set wa-hook` 뒤 403 |
 | 앱 구독 누락 | 연결된 WABA 에 앱을 구독(`POST /<WABA ID>/subscribed_apps`)해야 그 번호의 웹훅이 옴 | 코드 교환 단계에서 자동 |
 
-### 7.5 키트 0.8.0 작업 (승인 시)
+### 7.5 키트 0.8.0 작업 (2026-10-13 만듦 — 모두 들어감)
 
 | # | 작업 | 크기 |
 | --- | --- | --- |
 | 1 | W2′ 배포: 전달 컨테이너(본문 · 헤더를 바꾸지 않고 `/webhooks/whatsapp` · `/privacy` · `/connect/<1회용>` 만 넘김, 그 밖은 404), bootstrap 의 `WEBHOOK_MODE=cloudrun`(Cloud Run 서비스 · Direct VPC egress · 공개 호출), VM caddy 의 내부 포트, 방화벽(우선순위 800, Cloud Run 쪽에서만 그 포트) | M |
 | 2 | 수신기 '확인 전용' 시작: `cred set wa-hook`(앱 시크릿 · 확인 토큰), ID 가 없을 때 온 서명된 본문은 수신함에 보관 | S |
-| 3 | 공존 연결 페이지(ES v4, `featureType: whatsapp_business_app_onboarding`) · `wa app` · `wa connect-link`(1회용 · 짧은 만료) · 코드 교환 → `wa.env` 저장 · 다시 시작 · `subscribed_apps` | M |
+| 3 | 공존 연결 페이지(ES v4, `featureType: whatsapp_business_app_onboarding`) · `wa app` · `wa connect`(1회용 주소 · 30분) · 코드 교환 → `wa-ids.env` · `wa-token.env` 저장 · 다시 시작 · `subscribed_apps` | M |
 | 4 | `wa sync`(연락처 → 이력, 웹훅 도착 전 거부, 24시간 안내) · `wa status` | S |
 | 5 | 웹훅 필드 `smb_app_state_sync`(Business 앱 연락처 → 고객) · `account_update`(연결 · 해제 상태) 처리 | S ~ M |
 | 6 | `/privacy` 정적 페이지(G9 · 연락처 · 처리 목적 · 보관 · 삭제 요청 방법 — 사용자 확인 뒤 공개) | S |
