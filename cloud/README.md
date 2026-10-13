@@ -1,4 +1,4 @@
-# G9 CRM 클라우드 — 설치 · 운영 안내 (키트 v0.7.0)
+# G9 CRM 클라우드 — 설치 · 운영 안내 (키트 v0.8.0)
 
 내부 매입 검토용 — 외부 공유 금지.
 
@@ -10,6 +10,29 @@
 | --- | --- |
 | ① VM 인스턴스 | `bootstrap.sh` 한 번으로 서비스 계정 2개 · 버킷 · Cloud NAT · 방화벽 · VM 2대(`g9-crm` · `g9-mq`)를 만들고 설치까지 합니다 |
 | ② Apps Script URL | `cloud/apps_script/` 의 파일 3개를 script.google.com 에 붙여넣고 웹 앱으로 배포 → `…/exec` 주소 |
+
+### v0.8.0 — WhatsApp 번호 연결(Cloud Run 중계 · 연결 페이지 · 동기화) · ERP 접속 포인트 (2026-10-13 결정)
+
+답(그대로): "1. 키트 0.8.0을 만들까요?> 네" · "2. 없습니다.>W2 진행" · "3. Automotive ERP 진행 중에 있음. 구상 예정 임. ERP 접속 포인트만 형성>추후 구현에서 접속 포인트 사용 예정" · "4. 브라우저|앱 2가지 다 사용>브라우저 기반 연동 이용 예정". 근거와 결정 표: `PRD.md` §3 D23.
+
+| 답 | 반영 |
+| --- | --- |
+| 키트 0.8.0 | 아래 전부 |
+| 도메인 없음 → W2 | **Cloud Run 중계**(`WEBHOOK_MODE=cloudrun`): 공개 주소 `https://g9-crm-wa-relay-….run.app` 이 받은 요청을 **바꾸지 않고** CRM VM 내부 IP(8791)로 넘김 — VM 에 외부 IP · 도메인 없음, Cloud Run 에는 비밀 값 · 저장 없음, 서명 확인은 VM 수신기. 버킷을 거치는 방식(W2)은 원문이 버킷에 남아 쓰지 않음(10장) |
+| ERP 접속 포인트만 | 거래가 바뀔 때마다(만들기 · 단계 · 수정 · 자동 이동) 한 줄씩 쌓이는 **변경 피드**와 연결 키 `erp_ref` · `sudo g9crm erp feed\|ack\|link\|status` · 계약 `erp-feed/0.1`(`docs/ERP_INTERFACE.md`). 아무것도 보내지 않고, 고객 이름 · 번호 · 메모 · 대화는 넣지 않음(17장) |
+| 브라우저 · 앱 → 브라우저 | 연결 뒤 PC 는 **브라우저 WhatsApp Web** 만(Windows 앱은 공존 미지원 — 거기서 보낸 답장은 CRM 에 남지 않음) |
+
+| 새 것 | 내용 |
+| --- | --- |
+| 번호 연결 | `sudo g9crm wa connect` 가 1회용 연결 페이지(Embedded Signup v4 · 공존)를 열고, PC 브라우저에서 연결이 끝나면 코드 → 토큰 교환 · 계정 확인 · 앱 구독 · 서비스 다시 시작까지 함(10장) |
+| 웹훅 '연결 전' 모드 | `sudo g9crm cred set wa-hook`(앱 시크릿 · 확인 토큰 두 개)만으로 웹훅을 켜서 Meta '확인 및 저장'을 먼저 통과 — 연결 전에 온 서명된 본문은 보관만 하고, 수신 서비스는 연결된 계정 것만 처리(대시보드 '테스트' 예시는 건너뜀) |
+| 동기화 | `sudo g9crm wa sync` — 연락처 → 과거 대화(최대 180일). 연결 뒤 24시간 안, 이 계정의 웹훅이 한 번이라도 온 뒤, 종류마다 한 번만(어기면 명령이 거절) |
+| 연락처 · 연결 알림 | `smb_app_state_sync`(Business 앱 연락처 이름 — 고객이 이름 없이 오면 이 이름을 씀) · `account_update`(연결 · 해제 알림 — `wa status` 에 보임) |
+| 개인정보처리방침 | `sudo g9crm privacy` → `<공개 주소>/privacy`(한국어 · 영어, Meta 앱 기본 설정에 넣을 주소) |
+| 최소 권한 | 웹훅 프로세스는 DB 계정 `crm_wa_ingest`(수신함에 넣기만)와 앱 시크릿 · 확인 토큰만 가짐. 접근 토큰은 `wa subscribe` · `wa sync` · `wa status` 명령만 읽음. 자격 증명 파일을 `wa-hook` · `wa-ids` · `wa-token` 셋으로 나눔(0.7.0 의 `wa.env` 는 설치 때 자동으로 나눔) |
+| 로그 | Cloud Run 중계의 요청 · 출력 로그는 남기지 않음(`_Default` 싱크 제외 `g9-crm-wa-relay-logs` — 주소에 확인 토큰 · 1회용 링크가 실림). VM 쪽 로그는 그대로 |
+
+Apps Script 는 그대로(`crm-0.7.0`).
 
 ### v0.7.0 — 화면 새 디자인 · 대화 · 고객 로그 · 거래 진행의 컨트롤 (2026-10-12 요청)
 
@@ -81,6 +104,8 @@ Apps Script 는 그대로(`crm-0.6.0`). 그 전까지 MQ 의 차종 지정(model
 ## 1. 만들어지는 것
 
 ```
+Meta(WhatsApp) ──HTTPS──▶ Cloud Run g9-crm-wa-relay (*.run.app · 비밀 · 저장 없음, WEBHOOK_MODE=cloudrun 일 때만)
+                               │ Direct VPC egress → g9-crm 내부 IP:8791 (방화벽 g9-allow-wa-relay: 서울 서브넷만)
 [휴대폰 · PC] ─ Apps Script 웹 앱 (나만 열림) ─┐  읽기: state/*.json   쓰기: requests/<id>.json
                                               ▼
                            gs://g9-crm-data-<프로젝트>  (CRM 전용 버킷 · 비공개 · 서울)
@@ -90,7 +115,8 @@ Apps Script 는 그대로(`crm-0.6.0`). 그 전까지 MQ 의 차종 지정(model
   │  PostgreSQL 16 + pgvector (localhost)                  RabbitMQ (TLS 5671 만)  │
   │  g9-crm-sync   버킷 ↔ DB (crm cloud-sync)              vhost /vector · /crm    │
   │  g9-crm-admin  관리 화면 127.0.0.1:8765 ── IAP SSH 터널로만                    │
-  │  g9-crm-wa-*   WhatsApp 웹훅 · 수신 (자격 증명을 넣을 때 켬)                   │
+  │  caddy :8791   /webhooks/whatsapp · /connect/<1회용> · /privacy 만 (웹훅을 켤 때) │
+  │  g9-crm-wa-*   WhatsApp 웹훅(자기 uid · 수신함에 넣기만) · 수신(연결 뒤)        │
   │                         └──────── amqps 5671 (같은 서브넷만) ────────┘          │
   │ g9-collector (AUTO AUCTION ANALYSIS, 이미 있음)                                │
   │   ├ 버킷 g9-g9auto-data/norm/ ── (AAA_NORM_BUCKET 을 줄 때만) g9-crm 이 읽기만 │
@@ -101,7 +127,7 @@ Apps Script 는 그대로(`crm-0.6.0`). 그 전까지 MQ 의 차종 지정(model
 
 | 종류 | 이름 | 설정 |
 | --- | --- | --- |
-| API | compute · storage · iam · logging · monitoring · iap | 이미 켜져 있으면 그대로 |
+| API | compute · storage · iam · logging · monitoring · iap (+ `run` — 웹훅 Cloud Run 중계를 켤 때) | 이미 켜져 있으면 그대로 |
 | 서비스 계정 | `g9-crm-vm@<프로젝트>.iam.gserviceaccount.com` | 프로젝트: `roles/logging.logWriter` · `roles/monitoring.metricWriter`. CRM 버킷에만 `roles/storage.objectAdmin`(`AAA_NORM_BUCKET` 을 주면 AAA 버킷 `norm/` 읽기도). 기본 Compute 계정은 쓰지 않음 |
 | 서비스 계정 | `g9-mq-vm@<프로젝트>.iam.gserviceaccount.com` | `roles/logging.logWriter` · `roles/monitoring.metricWriter` 만 |
 | 버킷 | `gs://g9-crm-data-<프로젝트>` (`BUCKET=` 로 바꿈) | 서울(asia-northeast3) · 균일 버킷 수준 접근 · 공개 접근 방지 · 소프트 삭제 끔 · `requests/` 30일 뒤 삭제. 경매 데이터 버킷 `g9-g9auto-data` 와 따로 — 고객 데이터가 경매 데이터와 섞이지 않음 |
@@ -114,7 +140,8 @@ Apps Script 는 그대로(`crm-0.6.0`). 그 전까지 MQ 의 차종 지정(model
 | VM | `g9-mq` | e2-small(`MQ_MACHINE=`) · Debian 12 · pd-balanced 10GB · 태그 `g9-mq` · 외부 IP 없음 · 서비스 계정 `g9-mq-vm` |
 | (선택) AAA 읽기 | AAA 버킷(`AAA_NORM_BUCKET=`, 예 `g9-g9auto-data`)에 바인딩 하나: `g9-crm-vm` = `roles/storage.objectViewer` + IAM 조건 `g9-crm-aaa-norm-read` | `AAA_NORM_BUCKET` 을 줄 때만. `norm/` 아래 객체 읽기와 `norm/` 으로 시작하는 목록만(14장). 그 버킷의 다른 바인딩은 바꾸지도 지우지도 않음. 균일한 버킷 수준 액세스가 꺼진 버킷이면 아무것도 바꾸지 않고 멈춤 |
 | (선택) X5 | 방화벽 `g9-allow-x5`(800, tcp:8095 ← 태그 `g9-crm` → 태그 `g9-aaa`) · AAA VM 에 태그 `g9-aaa` · CRM VM 메타데이터 `g9-crm-x5-url` | `AAA_VM=<AAA VM>` 을 줄 때만(`X5_PORT` 기본 8095 · `AAA_ZONE` 기본 asia-northeast3-a). 바꾸기 전에 AAA VM 이 있는지 보고, 없으면 아무것도 바꾸지 않고 멈춤. AAA VM 의 다른 설정 · 서비스 계정 · 디스크는 그대로(16장) |
-| (선택) 웹훅 | 고정 IP `g9-crm-ip` · 방화벽 `g9-allow-https`(800, tcp:443 ← 0.0.0.0/0 → 태그 `g9-crm-web`) | `WEBHOOK_HOST=<도메인>` 을 줄 때만. 없으면 외부에 아무것도 열지 않음(10장). 외부 IP 에서 닿는 것은 443 뿐(SSH 22 는 `g9-deny-ingress` 가 막음) |
+| (선택) 웹훅 — Cloud Run 중계 | Cloud Run 서비스 `g9-crm-wa-relay`(서울 · 공개 호출 · Direct VPC egress · 이미지 `caddy:2.11.2-alpine` — `RELAY_IMAGE=` 로 바꿈) · 서비스 계정 `g9-crm-relay`(권한 없음) · 방화벽 `g9-allow-wa-relay`(800, tcp:8791 ← 서울 default 서브넷 범위 → 태그 `g9-crm`) · 로그 제외 `g9-crm-wa-relay-logs`(`_Default` 싱크 — 그 서비스의 요청 · 출력 로그) | `WEBHOOK_MODE=cloudrun` 을 줄 때(한 번 켜면 다시 실행해도 유지, 끄기 `WEBHOOK_MODE=off`). CRM VM 에 외부 IP 를 붙이지 않음(10장) |
+| (선택) 웹훅 — 도메인 | 고정 IP `g9-crm-ip` · 방화벽 `g9-allow-https`(800, tcp:443 ← 0.0.0.0/0 → 태그 `g9-crm-web`) | `WEBHOOK_HOST=<도메인>` 을 줄 때만. 외부 IP 에서 닿는 것은 443 뿐(SSH 22 는 `g9-deny-ingress` 가 막음) |
 
 방화벽 규칙은 없을 때만 만듭니다. 같은 이름이 이미 있으면 바꾸지도 지우지도 않습니다. 이미 있는 `g9-allow-*` 규칙의 우선순위가 900 이상이면(이 키트의 이전 판으로 만든 경우) 차단 규칙에 가리므로, bootstrap 이 `gcloud compute firewall-rules update <이름> --priority 800` 을 보이고 차단 규칙을 만들지 않습니다 — 그 명령을 실행한 뒤 다시 실행하세요. 웹훅을 켤 때는 차단 규칙이 없으면 멈춥니다(외부 IP 에 SSH 가 열리지 않게).
 
@@ -139,10 +166,10 @@ MQ 는 평문 5672 를 닫고 TLS 5671 만 엽니다(TLS 1.2 · 1.3). RabbitMQ �
 | --- | --- | --- |
 | `g9-crm-admin` | 관리 화면 `crm admin --host 127.0.0.1 --port 8765` | 설치 때 |
 | `g9-crm-sync` | 버킷 다리 `crm cloud-sync --interval 30` | 설치 때 |
-| `g9-crm-wa-webhook` | WhatsApp 웹훅 `crm wa-webhook --host 127.0.0.1 --port 8790` | `sudo g9crm cred set wa` 뒤 |
-| `g9-crm-wa-worker` | 수신함 → 고객 · 메시지 로그 · 문의 `crm wa-worker --interval 5` | `sudo g9crm cred set wa` 뒤 |
+| `g9-crm-wa-webhook` | WhatsApp 웹훅 `crm wa-webhook --host 127.0.0.1 --port 8790` — **자기만의 uid**(`DynamicUser`), DB 계정 `crm_wa_ingest`(수신함에 넣기만) | `sudo g9crm cred set wa-hook` 뒤(연결 전에는 '연결 전' 모드) |
+| `g9-crm-wa-worker` | 수신함 → 고객 · 메시지 로그 · 문의 `crm wa-worker --interval 5` — 연결된 계정 것만 | `sudo g9crm wa connect` 뒤 |
 
-모든 서비스는 로그인 없는 계정 `g9crm` 으로 돌고, 시스템을 읽기 전용으로 봅니다(`ProtectSystem=strict` · `ProtectHome` · `PrivateTmp` · `NoNewPrivileges` 등). 발송은 `WA_SEND_ENABLED=false` — 아무것도 보내지 않습니다.
+웹훅을 뺀 서비스는 로그인 없는 계정 `g9crm` 으로, 웹훅은 실행할 때마다 새로 생기는 자기 uid 로 돌고(다른 서비스의 환경 변수 · 비밀 값을 읽지 못함), 모두 시스템을 읽기 전용으로 봅니다(`ProtectSystem=strict` · `ProtectHome` · `PrivateTmp` · `NoNewPrivileges` 등). 발송은 `WA_SEND_ENABLED=false` — 아무것도 보내지 않습니다.
 
 ## 2. 비용 (대략, 한 달)
 
@@ -156,7 +183,8 @@ MQ 는 평문 5672 를 닫고 TLS 5671 만 엽니다(TLS 1.2 · 1.3). RabbitMQ �
 | Cloud NAT (VM 2대 + 처리량) | 약 US$2~4 |
 | 버킷 · 로그 · IAP | 거의 0 (수 MB · 무료 한도 안) |
 | **합계** | **약 US$45~65** |
-| (선택) 웹훅 고정 IP 사용 중 | + 약 US$4 |
+| (선택) 웹훅 Cloud Run 중계 | 거의 0 (요청이 적어 무료 한도 안) |
+| (선택) 웹훅 도메인 방식의 고정 IP | + 약 US$4 (도메인 값 따로) |
 
 Apps Script 는 Google 계정 무료 한도 안에서 돌아갑니다. 화면이 열려 있을 때만 30초마다 버킷을 읽습니다(창을 내리면 멈춤).
 
@@ -168,15 +196,15 @@ Apps Script 는 Google 계정 무료 한도 안에서 돌아갑니다. 화면이
    ```bash
    gcloud config set project g9auto
    ```
-2. Cloud Shell 메뉴 **⋮ → 업로드** 로 `g9-crm-kit-v0.7.0.tgz` 를 올립니다.
+2. Cloud Shell 메뉴 **⋮ → 업로드** 로 `g9-crm-kit-v0.8.0.tgz` 를 올립니다.
 3. 풀고 실행
    ```bash
-   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.7.0.tgz && bash g9-crm-kit/cloud/bootstrap.sh
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.0.tgz && bash g9-crm-kit/cloud/bootstrap.sh
    ```
 4. 10~20분 걸립니다(MQ 3~5분, CRM 5~10분). 설치는 VM 안의 systemd 작업(`g9-mq-setup` · `g9-crm-setup`)으로 돌아서, Cloud Shell 이 끊겨도 계속됩니다. 같은 명령을 다시 실행하면 이어서 봅니다.
 5. 끝에 이렇게 나오면 성공입니다.
    ```
-   == 완료 — v0.7.0 crm-ok mq-ok
+   == 완료 — v0.8.0 crm-ok mq-ok
    버킷 이름: g9-crm-data-g9auto   (Apps Script 화면 Code.gs 의 BUCKET 에 넣을 값 …)
    관리 화면(VM 안에서만 열림 — gcloud 가 깔린 PC 에서):
      gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 8765:127.0.0.1:8765
@@ -191,7 +219,7 @@ Apps Script 는 Google 계정 무료 한도 안에서 돌아갑니다. 화면이
 
 **문의·검색 시험 대역 · X5 를 켜려면** (권장 — 14장 · 16장): 3번 명령 앞에 `AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector` 를 붙입니다.
 ```bash
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.7.0.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.0.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
 ```
 
 **버킷 권한.** 버킷에 닿는 것은 CRM VM 서비스 계정 · 승인자 계정 · 프로젝트 소유자뿐입니다. 프로젝트 수준에서 저장소 역할(`roles/storage.*`)을 받은 계정이 있으면 이 버킷에도 닿으므로 bootstrap 이 `!! 프로젝트 수준 저장소 권한이 …` 로 알립니다 — 필요 없는 것이면 IAM 콘솔에서 빼세요(bootstrap 은 프로젝트 IAM 을 바꾸지 않음).
@@ -210,7 +238,9 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.7.0.tgz && AAA_NORM_BUCKET=g9-g9auto-
 | `MQ_MACHINE` | `e2-small` | MQ VM 기종 (새로 만들 때만) |
 | `BUCKET` | `g9-crm-data-<프로젝트>` | 버킷 이름 (63자까지) |
 | `APPROVERS` | Cloud Shell 계정 | 승인자 Google 계정, 공백 또는 쉼표로 여럿 |
-| `WEBHOOK_HOST` | 없음 | WhatsApp 웹훅 도메인 (10장) |
+| `WEBHOOK_MODE` | 지금 설정 유지 | `cloudrun` = WhatsApp 웹훅을 Cloud Run 중계로(도메인 없이, 10장) · `off` = 끔. 없으면 지난 설정 그대로 |
+| `RELAY_IMAGE` | 돌고 있는 이미지(처음 `docker.io/library/caddy:2.11.2-alpine`) | Cloud Run 중계의 caddy 이미지 — Docker Hub 내려받기 한도에 걸리면 Artifact Registry 등의 사본 |
+| `WEBHOOK_HOST` | 없음 | WhatsApp 웹훅 도메인 방식(10장) — `WEBHOOK_MODE=cloudrun` 과 함께 쓰지 않음 |
 | `AAA_NORM_BUCKET` | 없음 | AUTO AUCTION ANALYSIS 버킷(예 `g9-g9auto-data`) — 문의·검색 시험 대역 · MQ 대신 경로. `norm/` 읽기만 줌 (14장) |
 | `AAA_VM` | 없음 | AUTO AUCTION ANALYSIS 가상 머신(예 `g9-collector`) — X5 출품 조회. 그 VM 에 태그 `g9-aaa` 만 더함 (16장) |
 | `X5_PORT` · `AAA_ZONE` | `8095` · `asia-northeast3-a` | X5 포트 · AAA VM 영역 (`AAA_VM` 과 함께) |
@@ -219,7 +249,7 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.7.0.tgz && AAA_NORM_BUCKET=g9-g9auto-
 ### 다시 실행
 
 - 있는 것(서비스 계정 · 버킷 · 방화벽 · VM · DB · 비밀번호 · 인증서 · 자격 증명)은 그대로 두고 코드와 설정만 다시 설치합니다.
-- **승인자 · 웹훅 도메인 · AAA 버킷은 실행할 때마다 다시 씁니다.** 다른 계정으로 Cloud Shell 을 열었거나 웹훅 · 시험 대역을 켜 둔 상태라면 `APPROVERS=` · `WEBHOOK_HOST=` · `AAA_NORM_BUCKET=` 를 처음과 같게 붙이세요. `AAA_NORM_BUCKET` 없이 다시 실행하면 VM 은 "AAA 연결 전" 으로 돌아갑니다(AAA 버킷에 준 읽기 권한은 남음 — 빼는 명령은 14장).
+- **승인자 · AAA 버킷은 실행할 때마다 다시 씁니다.** 다른 계정으로 Cloud Shell 을 열었거나 시험 대역을 켜 둔 상태라면 `APPROVERS=` · `AAA_NORM_BUCKET=` 를 처음과 같게 붙이세요. 웹훅(v0.8.0)은 변수가 없으면 지난 설정(Cloud Run 중계 · 도메인 · 꺼짐)을 그대로 둡니다. `AAA_NORM_BUCKET` 없이 다시 실행하면 VM 은 "AAA 연결 전" 으로 돌아갑니다(AAA 버킷에 준 읽기 권한은 남음 — 빼는 명령은 14장).
 - MQ 접속 정보를 옮기지 못했다는 줄이 나오면 다시 실행하면 됩니다.
 
 ### 실패했을 때
@@ -285,19 +315,23 @@ G9 AUTO TRADERS 디자인(v0.7.0): PC 는 왼쪽 메뉴 띠 · 위 막대, 휴�
 
 ```bash
 gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap
-sudo g9crm cred status            # db · anthropic · wa · mq 있음/없음 (값은 표시하지 않음)
+sudo g9crm cred status            # db · ingest-db · anthropic · wa-hook · wa-ids · wa-token · mq 있음/없음 (값은 표시하지 않음)
 sudo g9crm cred set anthropic     # 회사 Claude API 키 (화면에 안 보임) → 키 지문 고정
-sudo g9crm cred set wa            # WhatsApp(Meta) 값 5개 (화면에 안 보임) → 웹훅 · 수신 서비스 켬
+sudo g9crm cred set wa-hook       # WhatsApp 앱 시크릿 · 웹훅 확인 토큰 (화면에 안 보임) → 웹훅 '연결 전' 모드로 켬
+sudo g9crm wa connect             # 번호 연결 → 계정 ID · 접근 토큰은 연결이 저장 (10장)
 ```
 
 | 항목 | 넣는 값 | 저장 | 그 뒤 |
 | --- | --- | --- | --- |
 | `db` | 설치가 만듦(DB `crm` · 계정 `crm` · 무작위 비밀번호) | `.creds/db.env` (`CRM_DATABASE_URL`) | — |
 | `anthropic` | `sk-ant-…` 키 | `.creds/anthropic.env` | `crm llm-pin --env ANTHROPIC_API_KEY --save` 로 키 지문(SHA-256)을 DB 에 고정. 다른 키는 거부됨 |
-| `wa` | 앱 시크릿 · 웹훅 확인 토큰(직접 정함, 16자 이상) · 전화번호 ID · WABA ID · 접근 토큰 | `.creds/wa.env` | `g9-crm-wa-webhook` · `g9-crm-wa-worker` 켬. `WA_SEND_ENABLED=false` 그대로 |
+| `ingest-db` | 설치가 만듦(계정 `crm_wa_ingest` — 수신함 `crm_wa_inbox` 에 넣기 · 번호 읽기만) | `.creds/ingest-db.env` (`CRM_WA_INGEST_DATABASE_URL`) | 웹훅만 씀 |
+| `wa-hook` | 앱 시크릿 · 웹훅 확인 토큰(직접 정함, 16자 이상) — `cred set wa-hook` | `.creds/wa-hook.env` | `g9-crm-wa-webhook` 켬('연결 전' 모드). `wa connect` 도 앱 시크릿을 씀 |
+| `wa-ids` | WABA ID · 전화번호 ID — `wa connect` 가 저장 | `.creds/wa-ids.env` | 웹훅이 그 계정 것만 받고 `g9-crm-wa-worker` 가 켜짐 |
+| `wa-token` | 접근 토큰 — `wa connect` 가 저장 | `.creds/wa-token.env` | `wa subscribe` · `wa sync` · `wa status` 명령만 읽음(웹훅 · 수신 서비스는 읽지 않음). `WA_SEND_ENABLED=false` 그대로 |
 | `mq` | bootstrap 이 옮김 | `.creds/mq.env` · `/etc/g9-crm/mq-ca.pem` | 저장만(CRM AMQP 클라이언트는 아직 없음) |
 
-키 · 토큰은 채팅이나 문서에 붙여넣지 말고 이 명령으로만 넣으세요. 값은 root 만 읽는 파일에 있고 화면 · 로그에 나오지 않습니다.
+키 · 토큰은 채팅이나 문서에 붙여넣지 말고 이 명령으로만 넣으세요. 값은 root 만 읽는 파일에 있고 화면 · 로그에 나오지 않습니다. 손으로 받은 WhatsApp 값 다섯 개가 있으면(다른 연결 방법) `sudo g9crm cred set wa` 로 한꺼번에 넣을 수 있습니다 — 위 세 파일로 나뉘어 저장됩니다. v0.7.0 에서 만든 `wa.env` 는 설치가 자동으로 나눕니다.
 
 ## 6. 승인 흐름
 
@@ -366,12 +400,15 @@ Cloud Shell 에서 VM 에 들어가기: `gcloud compute ssh g9-crm --zone asia-n
 
 | CRM VM (`sudo g9crm …`) | 하는 일 |
 | --- | --- |
-| `status` | 서비스 · 버킷 · 승인자 · **MQ 검색**(연결 상태 · release · 마지막 답 · 쉼 · 최근 오류) · AAA norm/ · **X5**(주소 · 마지막 성공) · 발송 설정 · 자격 증명 · 마지막 동기화 · 키트 · Node |
+| `status` | 서비스 · 버킷 · 승인자 · **MQ 검색**(연결 상태 · release · 마지막 답 · 쉼 · 최근 오류) · AAA norm/ · **X5**(주소 · 마지막 성공) · **WhatsApp 웹훅 · 연결** · **ERP 접속 포인트** · 발송 설정 · 자격 증명 · 마지막 동기화 · 키트 · Node |
 | `mq-check [--release R] [--lane batch]` | MQ 왕복 시험 한 번 → "AAA worker 가 N ms 에 답했습니다" / "AAA worker 없음" / "답이 없습니다"(15장) |
 | `x5-check ['<lot_key>' …]` | X5 조회 한 번(키 없이는 시험 키 — "없음 1" 이 정상, 16장) |
-| `log [admin\|sync\|wa-webhook\|wa-worker]` | 로그 실시간(Ctrl+C), 없으면 전부 |
+| `log [admin\|sync\|wa-webhook\|wa-worker\|caddy]` | 로그 실시간(Ctrl+C), 없으면 CRM 전부 |
 | `restart` | 켜진 서비스 다시 시작 |
-| `cred status` · `cred set anthropic` · `cred set wa` | 5장 |
+| `cred status` · `cred set anthropic` · `cred set wa-hook` · `cred set wa` | 5장 |
+| `wa app <앱 ID> <설정 ID>` · `wa connect` · `wa status` · `wa subscribe` · `wa sync [contacts\|history\|both]` | WhatsApp 번호 연결 · 확인 · 동기화(10장) |
+| `privacy` | 회사 이름 · 연락 이메일 → 개인정보처리방침 `<공개 주소>/privacy`(10장) |
+| `erp feed\|ack\|link\|unlink\|status …` | ERP 접속 포인트(17장) |
 | `cred import-mq` | bootstrap 전용(MQ 접속 정보를 표준 입력으로) — 저장 뒤 `g9-crm-sync` 를 다시 시작해 MQ 검색을 켬 |
 | `sync` | 버킷 동기화 한 번 |
 | `migrate` | DB 마이그레이션 |
@@ -398,7 +435,8 @@ gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 87
 
 ## 8. 보안 메모
 
-- **외부 IP 없음.** 두 VM 모두 외부 IP 가 없고(웹훅을 켜면 CRM VM 만 443), 나가는 연결은 Cloud NAT 로만 합니다. 들어오는 것은 차단 규칙 `g9-deny-ingress`(우선순위 900)가 default VPC 규칙보다 먼저 막고, 그 앞의 허용 규칙(800)만 통과합니다: SSH 는 IAP 터널(35.235.240.0/20)로만, MQ 5671 은 서울 default 서브넷 범위에서만(다른 리전 default 서브넷 · `default-allow-internal` 로는 닿지 않음), 웹훅을 켜면 CRM VM 의 443 만. 차단 규칙을 만들지 못한 경우(위 1장 우선순위 안내)에는 `default-allow-internal` 때문에 5671 이 다른 리전 default 서브넷에서도 닿을 수 있습니다 — 그래도 TLS 와 계정 비밀번호가 필요합니다.
+- **WhatsApp 웹훅(v0.8.0).** Cloud Run 중계는 받은 요청을 바꾸지 않고 VM 내부 IP:8791 로 넘기기만 합니다 — 비밀 값 · 저장 없음, 요청 로그도 남기지 않음(`_Default` 싱크 제외). VM 의 caddy 는 `/webhooks/whatsapp` · `/connect/<1회용>` · `/privacy` 만 넘기고 나머지는 404, 요청 주소를 로그에 남기지 않습니다(확인 토큰 · 1회용 링크). 서명 확인은 VM 수신기가 하고, 수신기는 **자기만의 uid** 와 수신함에 넣기만 하는 DB 계정으로 돌며 접근 토큰을 갖지 않습니다. 연결 페이지는 `wa connect` 가 도는 동안만, 1회용 주소(32바이트 무작위)로 열리고, 받은 코드는 VM 에서 바로 토큰으로 바꿔 root 전용 파일에만 둡니다.
+- **외부 IP 없음.** 두 VM 모두 외부 IP 가 없고(도메인 방식 웹훅을 켜면 CRM VM 만 443), 나가는 연결은 Cloud NAT 로만 합니다. 들어오는 것은 차단 규칙 `g9-deny-ingress`(우선순위 900)가 default VPC 규칙보다 먼저 막고, 그 앞의 허용 규칙(800)만 통과합니다: SSH 는 IAP 터널(35.235.240.0/20)로만, MQ 5671 은 서울 default 서브넷 범위에서만(다른 리전 default 서브넷 · `default-allow-internal` 로는 닿지 않음), 웹훅을 켜면 CRM VM 의 443 만. 차단 규칙을 만들지 못한 경우(위 1장 우선순위 안내)에는 `default-allow-internal` 때문에 5671 이 다른 리전 default 서브넷에서도 닿을 수 있습니다 — 그래도 TLS 와 계정 비밀번호가 필요합니다.
 - **전용 서비스 계정 · 최소 권한.** 로그 · 지표 쓰기와 CRM 버킷 객체 권한뿐입니다(`AAA_NORM_BUCKET` 을 주면 AAA 버킷 `norm/` 읽기 · 목록이 더해짐). MQ VM 은 버킷 권한이 없습니다.
 - **전용 버킷 · 좁은 버킷 권한.** 경매 데이터 버킷과 따로입니다(그 버킷의 `crm/` 은 수집기 마킹 엔진용). 비공개 · 공개 접근 방지 · 소프트 삭제 끔. 버킷 권한은 CRM VM 서비스 계정 · 승인자 · 프로젝트 소유자뿐이고 프로젝트 편집자 · 뷰어 편의 권한을 뺐습니다 — 수집기 VM 은 기본 Compute 서비스 계정(프로젝트 편집자)으로 돌지만 이 버킷의 상태 파일을 읽거나 요청 파일을 쓸 수 없습니다. 프로젝트 소유자는 사람 계정만 두세요.
 - **가린 사본만 밖으로.** 버킷에는 가린 본문과 번호 끝 4자리만 갑니다. 발송 승인 카드의 메시지 본문은 고객에게 나갈 그대로입니다(VIN · 차량번호 없음, 자사 재고만 재고번호). 원문 · 전체 번호는 DB 와 관리 화면에만 있습니다.
@@ -419,10 +457,19 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v<버전>.tgz && bash g9-crm-kit/cloud/b
 
 DB · 자격 증명 · MQ 비밀번호 · 인증서는 그대로이고, 코드를 바꾼 뒤 `crm migrate` 와 서비스 재시작을 합니다. Apps Script 는 `GS_VERSION` 이 바뀐 판에서만 다시 붙여넣습니다(4장 갱신).
 
+**v0.7.0 → v0.8.0** (WhatsApp 번호 연결 · Cloud Run 중계 · ERP 접속 포인트):
+1. Cloud Shell: 키트 올리기 → (도메인이 없으므로 Cloud Run 중계로)
+   ```bash
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.0.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+   ```
+   (처음에 붙인 `APPROVERS=` 도 같이.) 끝에 `== 완료 — v0.8.0 crm-ok mq-ok` 와 `WhatsApp 웹훅: Cloud Run 전달(W2′) — …`, `Meta 콜백 URL: https://g9-crm-wa-relay-….run.app/webhooks/whatsapp`, 다음 순서 7줄. DB 에 연결 기록 · 연락처 · ERP 피드 표가 생깁니다(`008_wa_onboarding` · `009_erp_access` — 이미 있는 거래는 피드에 한 줄씩).
+2. Apps Script: 바꿀 것 없음(`crm-0.7.0` 그대로).
+3. 그다음 10장 순서(2번 `cred set wa-hook` 부터). 확인: `sudo g9crm status` 의 `[WhatsApp 웹훅]` · `[WhatsApp 연결] 연결 전 …` · `[ERP 접속 포인트] …`.
+
 **v0.6.1 → v0.7.0** (새 디자인 · 대화 · 고객 로그 · 거래 진행):
 1. Cloud Shell: 키트 올리기 →
    ```bash
-   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.7.0.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.0.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
    ```
    (처음에 붙인 `APPROVERS=` · `WEBHOOK_HOST=` 도 같이.) 끝에 `== 완료 — v0.7.0 crm-ok mq-ok`. DB 에 거래 · 메모 표가 생깁니다(`007_deals`, 기존 자료는 그대로).
 2. Apps Script: `Index.html` 과 `Code.gs`(`GS_VERSION = 'crm-0.7.0'`)를 새 판으로 바꿔 붙여넣기 → `Code.gs` 맨 위 `BUCKET` 을 `g9-crm-data-g9auto` 로 → 저장 → **배포 관리 → 연필 → 버전: 새 버전 → 배포**(주소 그대로). `appsscript.json` 은 그대로.
@@ -466,28 +513,66 @@ DB · 자격 증명 · MQ 비밀번호 · 인증서는 그대로이고, 코드�
 2. Apps Script: `Code.gs` · `Index.html` 을 새 판으로 바꿔 붙여넣기 → `Code.gs` 맨 위 `BUCKET` 을 내 버킷 이름으로 → 저장 → **배포 관리 → 연필 → 버전: 새 버전 → 배포**(주소 그대로). `appsscript.json` 은 그대로.
 3. 확인: `…/exec?diag` 에 `crm-0.4.1` · 상태 파일 4개(`state/inquiries.json` 포함). 화면 첫 탭 **문의·검색** 에서 `쏘렌토 디젤 2020년식 이상 예산 4000만원` 으로 [검색].
 
-## 10. WhatsApp 웹훅 켜기 (나중에)
+## 10. WhatsApp 웹훅 · 번호 연결 (v0.8.0)
 
-> **2026-10-13 (PRD §3 R11).** Apps Script 웹 앱 URL 은 웹훅 주소로 쓰지 않습니다 — 요청 헤더를 읽지 못해 Meta 서명(`X-Hub-Signature-256`)을 확인할 수 없습니다. 도메인 없이 여는 기본 방법(W2′, Cloud Run `*.run.app` → 이 VM 내부 IP)은 키트 0.8.0 에서 만듭니다. 아래 순서(값 5개를 먼저 넣고 연결)는 번호 연결 전에는 할 수 없습니다 — 번호 연결과 함께 하는 순서는 `docs/WHATSAPP_ONBOARDING_REVIEW.md` §5(2026-10-13 고침)를 따르세요. 이 절은 도메인이 이미 있을 때(W1)의 웹훅 부분만 설명합니다.
+번호 연결은 공존(Business 앱을 그대로 쓰면서 Cloud API 를 붙임) · G9 자체 Meta 앱의 Embedded Signup v4 입니다(PRD Q28 · §3 R11). 웹훅 주소는 두 가지 중 하나입니다.
 
-Meta 가 웹훅을 부르려면 공개 HTTPS 주소가 필요합니다. 도메인을 하나 정하고(예 `wa.example.com`) bootstrap 을 다시 실행합니다.
+| | **Cloud Run 중계 (기본, `WEBHOOK_MODE=cloudrun`)** | 도메인 (`WEBHOOK_HOST=<도메인>`) |
+| --- | --- | --- |
+| 공개 주소 | `https://g9-crm-wa-relay-….run.app` (Google 인증서) | `https://<도메인>` (caddy 자동 인증서) |
+| CRM VM | 공개 IP 없음. Cloud Run 이 받은 요청을 **그대로** VPC 안으로 넘김(Direct VPC egress → VM 내부 IP:8791, 방화벽 `g9-allow-wa-relay` 는 서울 서브넷에서만) | 고정 IP · 443 공개 |
+| 서명 확인 | VM 의 수신기(`X-Hub-Signature-256`) — Cloud Run 에는 비밀 값 · 저장 없음 | 같음 |
+| 비용 | 거의 0 (Cloud Run 무료 한도 안) | 도메인 + 고정 IP 연 약 8만 원 |
 
+Apps Script 웹 앱 URL 은 웹훅으로 쓰지 않습니다(요청 헤더를 못 읽어 서명을 확인할 수 없음 — PRD §3 R11).
+
+공개 경로는 셋뿐이고 나머지는 404 입니다: `/webhooks/whatsapp`(웹훅) · `/connect/<1회용>`(번호 연결 페이지 — `sudo g9crm wa connect` 가 도는 동안만) · `/privacy`(개인정보처리방침 — `sudo g9crm privacy` 뒤).
+
+### 순서 (한 번만)
+
+과거 대화 동기화는 **한 번만** 됩니다. 순서를 지키세요 — 웹훅이 받을 준비가 된 뒤에 동기화해야 이력이 들어옵니다.
+
+| # | 할 일 | 어디서 | 확인 |
+| --- | --- | --- | --- |
+| 1 | Cloud Shell: `WEBHOOK_MODE=cloudrun` 을 붙여 bootstrap (아래 명령) | Cloud Shell | 끝에 `WhatsApp 웹훅: Cloud Run 전달(W2′) — …` 와 `Meta 콜백 URL: https://g9-crm-wa-relay-….run.app/webhooks/whatsapp` |
+| 2 | `sudo g9crm cred set wa-hook` — 앱 시크릿 · 웹훅 확인 토큰(직접 정한 16자 이상) 두 개만 | CRM VM | 웹훅이 '연결 전' 모드로 켜짐. `curl -s -o /dev/null -w '%{http_code}\n' https://<중계 주소>/webhooks/whatsapp` → `403`(이 전에는 `502` 가 정상) |
+| 3 | `sudo g9crm wa app <앱 ID> <설정 ID>` (Meta 개발자 앱 ID · Facebook Login for Business 구성의 설정 ID — 공개 값) | CRM VM | `/etc/g9-crm/wa-app.env` |
+| 4 | `sudo g9crm privacy` — 회사 이름 · 연락 이메일을 넣으면 개인정보처리방침 페이지를 올림 | CRM VM | 브라우저로 `https://<중계 주소>/privacy` |
+| 5 | Meta 개발자 앱(https://developers.facebook.com/apps): 기본 설정의 개인정보처리방침 URL `https://<중계 주소>/privacy` · 앱 도메인 · Facebook Login for Business 설정의 **허용 도메인**(JavaScript SDK)에 `<중계 주소의 호스트>` → WhatsApp › 구성: 콜백 URL `https://<중계 주소>/webhooks/whatsapp` + 확인 토큰 → **확인 및 저장** → 웹훅 필드 구독 `messages` · `smb_message_echoes` · `history` · `smb_app_state_sync` · `account_update` · `user_id_update` | PC 브라우저 | '확인 및 저장' 성공(Meta 가 run.app 주소를 받는지의 시험이기도 함 — 안 되면 도메인 방식) |
+| 6 | `sudo g9crm wa connect` → 화면의 1회용 주소를 **PC 브라우저**(비즈니스 포트폴리오를 관리하는 Facebook 계정으로 로그인)에서 열기 → [연결 시작] → "기존 WhatsApp Business 앱 연결" → 휴대폰 Business 앱의 안내에서 연결 · **대화 기록 공유 동의** | CRM VM · PC · 휴대폰 | VM 화면에 `연결됨 — 번호 끝 1234 …`. 번호 ID · WABA ID · 토큰이 저장되고 웹훅 · 수신 서비스가 다시 시작. **이때부터 24시간 안에 9번까지** |
+| 7 | 다른 휴대폰에서 G9 번호로 메시지 한 통 | 휴대폰 | 화면 대화 탭 · `sudo g9crm wa status` 의 '마지막 웹훅'. 안 오면 앱을 공개(Live)로 바꾼 뒤 다시 |
+| 8 | `sudo g9crm wa status` | CRM VM | 연결 · 앱 구독 OK · 남은 시간 |
+| 9 | `sudo g9crm wa sync` — 연락처 → 과거 대화(최대 180일, 몇 분에 걸쳐 세 번에 나뉘어 옴) | CRM VM | 메시지 로그에 출처 `history`. 웹훅이 한 번도 오지 않았거나 24시간이 지났으면 명령이 거절함 |
+| 10 | WhatsApp Manager(https://business.facebook.com/wa/manage/home/) → **결제 수단 등록**(Q71) | PC 브라우저 | 결제 수단 "활성" |
+| 11 | PC 의 WhatsApp Web 다시 연결(연결 순간 연결된 기기가 모두 풀림). Windows 용 WhatsApp 앱은 공존을 지원하지 않으므로 **브라우저**로(Q80) | https://web.whatsapp.com/ | 직원 답장이 메시지 로그에 '휴대폰 앱' 으로 |
+| 12 | 앱 공개(Live) 전환(7번에서 안 했으면) | 개발자 앱 | 앱 모드 Live |
+
+1번 명령(처음에 붙인 다른 변수도 같이):
 ```bash
-WEBHOOK_HOST=wa.example.com bash g9-crm-kit/cloud/bootstrap.sh
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.0.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
 ```
+한 번 켠 뒤에는 `WEBHOOK_MODE` 없이 다시 실행해도 Cloud Run 중계를 그대로 둡니다(끄기는 `WEBHOOK_MODE=off`).
 
-1. 고정 IP `g9-crm-ip` 를 만들어 g9-crm 에 붙이고, 방화벽 `g9-allow-https`(443, 우선순위 800) · 태그 `g9-crm-web` 을 더합니다. 외부 IP 로는 443 만 닿습니다 — `default-allow-ssh`(0.0.0.0/0 → 22) 같은 기본 규칙은 차단 규칙 `g9-deny-ingress` 가 먼저 막습니다(차단 규칙이 없으면 bootstrap 이 외부 IP 를 붙이기 전에 멈춤).
-2. CRM VM 에 caddy 를 깔고 `https://<도메인>/webhooks/whatsapp` 만 127.0.0.1:8790 으로 넘깁니다. 다른 경로는 404, 본문은 3.5 MiB 까지. 인증서는 자동(443 TLS-ALPN)입니다.
-3. 끝에 나오는 대로 DNS 를 설정합니다: `DNS A 레코드: wa.example.com -> <IP>`. Cloudflare 라면 'DNS only'(주황 구름 끔)로 둡니다 — 프록시를 켜면 인증서를 받지 못하고 본문이 제3자를 거칩니다. DNS 가 퍼지면(`dig +short wa.example.com`) VM 에서 `sudo systemctl restart caddy` 로 인증서를 바로 받게 합니다. 수신기를 켜기 전(값을 넣기 전)에는 웹훅 주소가 502 로 답하는 것이 정상입니다.
-4. `sudo g9crm cred set wa` 로 값 5개를 넣습니다(아직이라면).
-5. Meta 개발자 앱 → WhatsApp → 구성 → 콜백 URL `https://wa.example.com/webhooks/whatsapp`, 확인 토큰 = `cred set wa` 에 넣은 값 → 확인 및 저장 → 웹훅 필드 구독: `messages` · `smb_message_echoes` · `history` · `smb_app_state_sync` · `account_update` · `user_id_update`(공존 연결에 필요. 지금 CRM 은 `messages` · `smb_message_echoes` · `history` · `user_id_update` 를 처리하고, `smb_app_state_sync` · `account_update` 는 다음 키트에서). 일부 웹훅은 앱이 개발 모드면 오지 않으므로 운영 전에 앱을 공개(Live)로 바꿉니다.
+- **6번에서 권한 · 자격 오류**(Meta 가 공존 연결을 Tech Provider 에게만 허용하는 경우)가 나면 Tech Provider 등록(P2) 또는 파트너(P3)를 정합니다(Q28). 연결 페이지는 30분 동안 열려 있고, 실패하면 같은 주소로 다시 시도할 수 있습니다(세 번 실패하면 명령을 다시 실행).
+- 연결 페이지는 Facebook 의 JavaScript SDK(`connect.facebook.net`)만 불러옵니다. 주소는 1회용이며 연결이 끝나거나 명령을 끝내면 닫힙니다. 받은 코드는 VM 에서 바로 토큰으로 바꾸고(코드는 30초만 유효), 토큰은 root 전용 파일(`wa-token.env`)에만 둡니다 — 화면 · 로그 · DB 에 남지 않습니다.
+- 손으로 받은 값(다른 연결 방법 · 시스템 사용자 토큰)이 있으면 `sudo g9crm cred set wa` 로 다섯 값을 한꺼번에 넣을 수도 있습니다.
+- 발송은 여전히 꺼져 있습니다(`WA_SEND_ENABLED=false`). 받기만 합니다.
 
-번호 연결(공존) 경로와 순서, 2026-10 요금 · Embedded Signup v4 사실은 `docs/WHATSAPP_ONBOARDING_REVIEW.md` 를 보세요.
+### 서비스 · 파일
 
-- 켠 뒤에는 bootstrap 을 다시 실행할 때마다 같은 `WEBHOOK_HOST` 를 붙이세요.
-- 끄기: `sudo systemctl disable --now caddy`(VM) → Cloud Shell 에서
-  `gcloud compute instances delete-access-config g9-crm --zone asia-northeast3-a --access-config-name external-nat` → `gcloud compute addresses delete g9-crm-ip --region asia-northeast3` → 방화벽 `g9-allow-https` 삭제.
-- 발송은 여전히 꺼져 있습니다. 받기만 합니다.
+| 무엇 | 언제 켜짐 | 쓰는 값 |
+| --- | --- | --- |
+| `g9-crm-wa-webhook` (127.0.0.1:8790) | `cred set wa-hook` 뒤. 연결 전에는 서명된 본문을 받아 두기만('연결 전' 모드), 연결 뒤에는 그 WABA · 번호의 것만 | `wa-hook.env`(앱 시크릿 · 확인 토큰) · `wa-ids.env` · **DB 계정 `crm_wa_ingest`**(수신함에 넣기만 — `ingest-db.env`). 접근 토큰 없음 |
+| `g9-crm-wa-worker` | 연결 뒤(`wa-ids.env` 가 생기면) | `db.env` · `wa-ids.env` — 다른 계정의 본문(Meta 대시보드 '테스트' 예시 포함)은 건너뜀 |
+| `crm wa-connect` (127.0.0.1:8792) | `sudo g9crm wa connect` 가 도는 동안만 | `wa-hook.env` · `wa-app.env` |
+| caddy | 웹훅을 켜면 | 중계: `http://:8791`(VPC 안, 방화벽으로 서울 서브넷만) · 도메인: `https://<도메인>` |
+
+### 끄기
+
+- Cloud Run 중계: `WEBHOOK_MODE=off` 로 bootstrap 다시 실행(VM 의 caddy 를 끔) → Cloud Shell 에서 `gcloud run services delete g9-crm-wa-relay --region asia-northeast3` → `gcloud compute firewall-rules delete g9-allow-wa-relay`.
+- 도메인: `sudo systemctl disable --now caddy`(VM) → Cloud Shell 에서
+  `gcloud compute instances delete-access-config g9-crm --zone asia-northeast3-a --access-config-name external-nat` → `gcloud compute addresses delete g9-crm-ip --region asia-northeast3` → 방화벽 `g9-allow-https` 삭제. 도메인을 다시 쓰려면 매번 같은 `WEBHOOK_HOST` 를 붙이세요.
+- 번호 연결 해제는 휴대폰 Business 앱의 연결 설정에서 합니다(메뉴 이름은 앱 판에 따라 다름). `account_update` 웹훅이 오면 `sudo g9crm wa status` 에 보입니다.
 
 ## 11. 전부 지우기 (사용자가 실행)
 
@@ -496,8 +581,11 @@ WEBHOOK_HOST=wa.example.com bash g9-crm-kit/cloud/bootstrap.sh
 ```bash
 P=$(gcloud config get-value project); Z=asia-northeast3-a; R=asia-northeast3
 gcloud compute instances delete g9-crm g9-mq --zone $Z                       # 부팅 디스크도 함께 지워짐
-gcloud compute addresses delete g9-crm-ip --region $R                        # 웹훅을 켰을 때만
-gcloud compute firewall-rules delete g9-allow-iap-ssh g9-allow-amqps g9-deny-ingress   # 웹훅을 켰으면 g9-allow-https 도
+gcloud compute addresses delete g9-crm-ip --region $R                        # 웹훅 도메인 방식을 켰을 때만
+gcloud run services delete g9-crm-wa-relay --region $R                      # 웹훅 Cloud Run 중계를 켰을 때만
+gcloud iam service-accounts delete g9-crm-relay@$P.iam.gserviceaccount.com  #   〃
+gcloud logging sinks update _Default --remove-exclusions=g9-crm-wa-relay-logs  # 〃
+gcloud compute firewall-rules delete g9-allow-iap-ssh g9-allow-amqps g9-deny-ingress   # 웹훅을 켰으면 g9-allow-wa-relay 또는 g9-allow-https 도
 gcloud compute routers nats delete g9-nat --router g9-router --region $R
 gcloud compute routers delete g9-router --region $R
 gcloud storage rm --recursive gs://g9-crm-data-$P                           # 버킷과 그 안의 모든 파일
@@ -529,7 +617,9 @@ done
 | 3.5 MiB 넘는 웹훅 본문 | caddy 2.6 이 413 이 아니라 502 로 거절 | Meta 는 그보다 큰 본문을 보내지 않음 |
 | 관리 화면 RabbitMQ | 플러그인은 켜져 있지만 로그인할 관리 계정 없음 | `sudo g9mq status` 사용 |
 | 화면의 [승인 요청] · 발송 | **v0.7.0** 쓴 글은 발송 승인 대기까지(24시간 창 · 수신 거부 확인). 발송기 없음(`WA_SEND_ENABLED=false`) · 템플릿 · 첨부 없음 | WhatsApp 발송기와 승인된 템플릿(PRD Q28 · Q71) |
-| WhatsApp 웹훅 주소 · 번호 연결 | 도메인(W1) 방식만 있고 꺼짐. 공존 연결 페이지 · 동기화 명령 없음 | 키트 0.8.0 후보: Cloud Run 통과 전달(W2′) · 확인 전용 시작 · 연결 페이지 · 코드 교환 · `wa sync` · `/privacy`(PRD Q53 · §3 R11) |
+| WhatsApp 번호 연결 | **v0.8.0** Cloud Run 중계 · 연결 페이지 · 동기화 · `/privacy` 가 있음. 실제 Meta 연결 · Cloud Run 배포는 아직 시험하지 못함(가짜 Graph · 가짜 gcloud 로 시험) | 10장 순서대로 처음 연결할 때 확인. Meta 가 run.app 주소를 받지 않으면 도메인 방식 |
+| 화면의 ERP 참조 표시 | `erp link` 가 남긴 거래 기록이 화면에 `erp_ref` 로 보임 | 다음 Apps Script 판에서 'ERP 참조' |
+| ERP 연동 | **v0.8.0** 접속 포인트(변경 피드 · 연결 키)만. 보내는 쪽 · ERP → CRM 없음 | ERP 구상 뒤(PRD Q79) |
 | 거래 | **v0.7.0** 담당자가 만들고 옮김, 탐색 · 제시만 자동. 문의에서 거래를 자동으로 만들지 않음(G9 어시스트가 제안) · 서류 · PI 파일 첨부 없음 | 파일 보관, ERP 연동(PRD Q79 — 문의 → 거래 자동 생성은 하지 않기로 결정, Q78) |
 
 ## 13. 키트 만들기 (개발 환경)
@@ -621,3 +711,16 @@ CRM 이 AAA 에서 출품의 벡터 · 노드 경로 · 가격 · 목록 칸을 
 | 끄기 | `AAA_VM` 없이 bootstrap 을 다시 실행하면 `CRM_X5_URL` 이 비어 꺼짐. 태그 · 방화벽까지 빼려면 Cloud Shell 에서 `gcloud compute instances remove-tags g9-collector --zone asia-northeast3-a --tags g9-aaa` · `gcloud compute firewall-rules delete g9-allow-x5` |
 | 포트를 바꿀 때 | 이미 있는 `g9-allow-x5` 는 바꾸지 않으므로 먼저 `gcloud compute firewall-rules delete g9-allow-x5` 뒤 `X5_PORT=<새 포트>` 로 다시 실행 |
 
+## 17. ERP 접속 포인트 (v0.8.0)
+
+Automotive ERP 는 아직 구상 중이라(PRD Q79), 이번 판은 ERP 가 나중에 붙을 **자리만** 만듭니다. 아무것도 보내지 않습니다. 자세한 형식: `docs/ERP_INTERFACE.md`(계약 `erp-feed/0.1`).
+
+| 무엇 | 내용 |
+| --- | --- |
+| 변경 피드 | 거래가 바뀔 때마다(만들기 · 단계 · 수정 · 탐색 · 제시 자동 이동) 커밋 때 한 줄(`crm_erp_outbox`) — 그 순간의 거래 모습(단계 · 상태 · 통화 · 제시가 · PI 번호 · PI 금액 · 받은 금액 · 조건 · 제시 · 서류)과 바뀐 것(단계 · 입금액 · 입금일 · 바뀐 항목 이름) |
+| 빼는 것 | 고객 이름 · 번호 · 이메일(고객은 `customer_id` 만) · 메모 글(있다는 표시만) · 대화 — Q79 ④ 가 정해질 때까지 |
+| 연결 키 | `erp_ref`(ERP 쪽 번호) — `sudo g9crm erp link D-0001 <ERP 번호>`. 한 ERP 번호는 거래 하나에만. 거래 기록에 '수정'으로 남음 |
+| 읽기 · 확인 | `sudo g9crm erp feed [--after N] [--limit N]` (JSON 한 줄씩, 확인 전 것) → ERP 가 받은 만큼 `sudo g9crm erp ack --upto N`. 같은 줄이 두 번 올 수 있으니 받는 쪽은 `id` 로 걸러야 함 |
+| 상태 | `sudo g9crm erp status` — 확인 전 · 확인함 · ERP 참조가 있는 거래 수(`sudo g9crm status` 의 `[ERP 접속 포인트]`) |
+
+ERP → CRM 방향(PI 번호 · 입금 확인을 ERP 에서 받아 오기)은 아직 없습니다. 생기더라도 거래 단계는 담당자가 확정합니다(Q73) — ERP 값은 G9 어시스트의 '제안'으로만 들어옵니다.
