@@ -408,6 +408,76 @@ CREATE TABLE crm_customer_notes (
 CREATE INDEX crm_customer_notes_customer ON crm_customer_notes (customer_id, at DESC);
 `,
   },
+  {
+    version: "008_wa_onboarding",
+    sql: `
+-- WhatsApp coexistence onboarding (PRD §3 D23, kit 0.8.0): what was connected and when, the app subscription, the one-time
+-- contact and history sync requests, and account_update notices. IDs are Meta's numeric ids (not phone numbers); the
+-- access token is never stored here (root-only file on the VM).
+CREATE TABLE crm_wa_onboarding_events (
+  id              bigserial PRIMARY KEY,
+  at              timestamptz NOT NULL DEFAULT now(),
+  kind            text NOT NULL CHECK (kind IN ('connected', 'subscribed', 'sync_requested', 'account_update')),
+  waba_id         text CHECK (waba_id ~ '^[0-9]{5,25}$'),
+  phone_number_id text CHECK (phone_number_id ~ '^[0-9]{5,25}$'),
+  sync_type       text CHECK (sync_type IN ('smb_app_state_sync', 'history')),
+  data            jsonb NOT NULL DEFAULT '{}',  -- Meta request id, account_update event name; no personal data
+  actor           text CHECK (char_length(actor) <= 80),
+  CHECK ((kind = 'sync_requested') = (sync_type IS NOT NULL))
+);
+CREATE INDEX crm_wa_onboarding_events_kind ON crm_wa_onboarding_events (kind, at DESC, id DESC);
+
+-- the WhatsApp Business app's address book (field smb_app_state_sync): names staff gave to numbers. Not customers by
+-- itself - a number becomes a customer only when it writes; then this name stands in for a missing profile name.
+CREATE TABLE crm_wa_address_book (
+  phone_digits text PRIMARY KEY CHECK (phone_digits ~ '^[0-9]{6,15}$'),
+  full_name    text CHECK (char_length(full_name) <= 200),
+  first_name   text CHECK (char_length(first_name) <= 200),
+  synced_at    timestamptz NOT NULL,                 -- Meta's timestamp of the newest change applied
+  updated_at   timestamptz NOT NULL DEFAULT now()
+);
+`,
+  },
+  {
+    version: "009_erp_access",
+    sql: `
+-- ERP access point (PRD §3 D23, Q79; docs/ERP_INTERFACE.md): the link key on the deal and a feed of every deal change.
+-- Each crm_deal_events row (create, stage, edit - staff or automatic) gets one outbox row at commit, with the deal as it
+-- stood then. Nothing is sent: an ERP reads the feed (crm erp feed) and acknowledges what it took (crm erp ack).
+-- No personal data: the customer is its customer_id only.
+ALTER TABLE crm_deals ADD COLUMN erp_ref text UNIQUE CHECK (erp_ref ~ '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$');
+
+CREATE TABLE crm_erp_outbox (
+  id         bigserial PRIMARY KEY,
+  event_id   bigint NOT NULL UNIQUE REFERENCES crm_deal_events (id) ON DELETE CASCADE,
+  deal_id    text NOT NULL,
+  kind       text NOT NULL CHECK (kind IN ('create', 'stage', 'edit')),
+  deal       jsonb NOT NULL,                     -- the deal when the change committed
+  created_at timestamptz NOT NULL DEFAULT now(),
+  acked_at   timestamptz,
+  acked_by   text CHECK (char_length(acked_by) <= 80)
+);
+CREATE INDEX crm_erp_outbox_pending ON crm_erp_outbox (id) WHERE acked_at IS NULL;
+
+CREATE FUNCTION crm_erp_outbox_capture() RETURNS trigger LANGUAGE plpgsql AS $fn$
+BEGIN
+  INSERT INTO crm_erp_outbox (event_id, deal_id, kind, deal)
+  SELECT NEW.id, d.deal_id, NEW.kind, jsonb_build_object(
+           'deal_id', d.deal_id, 'customer_id', d.customer_id, 'title', d.title, 'stage', d.stage, 'status', d.status,
+           'currency', d.currency, 'offer_amount', d.offer_amount, 'pi_no', d.pi_no, 'pi_amount', d.pi_amount,
+           'received_amount', d.received_amount, 'terms', d.terms, 'proposal', d.proposal, 'docs', d.docs,
+           'erp_ref', d.erp_ref, 'created_at', d.created_at, 'updated_at', d.updated_at, 'stage_at', d.stage_at)
+    FROM crm_deals d WHERE d.deal_id = NEW.deal_id
+  ON CONFLICT (event_id) DO NOTHING;
+  RETURN NULL;
+END
+$fn$;
+
+-- deferred to commit, so the snapshot shows the deal after every statement of the change
+CREATE CONSTRAINT TRIGGER crm_erp_outbox_capture AFTER INSERT ON crm_deal_events
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION crm_erp_outbox_capture();
+`,
+  },
 ];
 
 /** Apply pending migrations; returns the versions applied now. */

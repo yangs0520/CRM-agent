@@ -20,6 +20,10 @@
  *                                                         CRM_X5_URL = X5 lot lookup over the VPC
  *   crm mq-check [--release R] [--lane interactive|batch] [--timeout S]   one X2 → X3 round trip
  *   crm x5-check [--release R] [lot_key …]              one X5 lookup (ID token from the metadata server)
+ *   crm wa-connect --result-fd 3 [--port 8792]          WhatsApp coexistence: the one-time Embedded Signup page + code exchange
+ *   crm wa-subscribe | wa-sync [--type …] | wa-status [--remote] [--brief]
+ *   crm privacy-page --company NAME --contact EMAIL     the /privacy page (HTML on stdout)
+ *   crm erp feed|ack|link|status                        ERP access point: deal-change feed (docs/ERP_INTERFACE.md)
  *   crm version
  *
  * Database: CRM_DATABASE_URL (postgresql://...), or --pglite <dir> for a local
@@ -65,6 +69,8 @@ import { runMqCheck } from "./mq/check.js";
 import { RELEASE_ID_RE } from "./mq/release.js";
 import { amqpSettingsFromEnv, describeAmqp, MqConfigError, mqTimeoutMs } from "./mq/settings.js";
 import { runX5Check, X5_AUDIENCE, X5ConfigError, x5FromEnv } from "./x5/client.js";
+import { waCommand, type WaCommand } from "./whatsapp/cli.js";
+import { erpCommand, ErpError } from "./erp/cli.js";
 
 const USAGE = `usage: crm [--pglite <dir>] <command> [options]
 
@@ -114,6 +120,21 @@ commands:
                                   one X5 lookup over CRM_X5_URL with an ID token from the metadata server (audience
                                   g9-aaa-x5); without lot keys a probe key that AAA reports missing; exit 0 when AAA
                                   answered
+  wa-connect --result-fd N [--port P] [--timeout-minutes M]
+                                  WhatsApp coexistence (PRD §3 D23): serve the one-time Embedded Signup v4 page on
+                                  127.0.0.1 (default 8792, public through CRM_PUBLIC_URL/connect/<token>), exchange the code,
+                                  check the account, subscribe the app; WA_WABA_ID / WA_PHONE_NUMBER_ID / WA_ACCESS_TOKEN go to
+                                  file descriptor N only (sudo g9crm wa connect stores them); env WA_APP_ID, WA_ES_CONFIG_ID,
+                                  WA_APP_SECRET, CRM_PUBLIC_URL
+  wa-subscribe                    POST /<WABA>/subscribed_apps again (env WA_WABA_ID, WA_ACCESS_TOKEN)
+  wa-sync [--type contacts|history|both]
+                                  ask Meta for the Business app's contacts and chat history (once each, within 24 h of
+                                  connecting, only after a webhook of this account has arrived)
+  wa-status [--remote] [--brief]  connection, subscription, sync and last webhook; --remote asks the Graph API too
+  privacy-page --company NAME --contact EMAIL [--date YYYY-MM-DD]
+                                  the privacy policy page (Korean + English) as HTML on stdout
+  erp feed [--after ID] [--limit N] | erp ack --upto ID [--by NAME] | erp link <deal_id> <erp_ref> | erp status
+                                  ERP access point: every deal change as JSON lines (docs/ERP_INTERFACE.md); nothing is sent
   version                         print the kit version
 
 database: CRM_DATABASE_URL=postgresql://..., or --pglite <dir> (local development)`;
@@ -164,6 +185,15 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       release: { type: "string" },
       lane: { type: "string" },
       timeout: { type: "string" },
+      after: { type: "string" },
+      upto: { type: "string" },
+      type: { type: "string" },
+      remote: { type: "boolean", default: false },
+      brief: { type: "boolean", default: false },
+      company: { type: "string" },
+      contact: { type: "string" },
+      "result-fd": { type: "string" },
+      "timeout-minutes": { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -313,6 +343,14 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         return await mqCheckCommand(values, env);
       case "x5-check":
         return await x5CheckCommand(values, rest, env);
+      case "wa-connect":
+      case "wa-subscribe":
+      case "wa-sync":
+      case "wa-status":
+      case "privacy-page":
+        return await waCommand(command as WaCommand, values, env, { openDb: async () => (await openDb(values.pglite, env)).db });
+      case "erp":
+        return await erpCommand(rest[0], rest.slice(1), values, env, { openDb: async () => (await openDb(values.pglite, env)).db });
 
       case "version":
         console.log(KIT_VERSION);
@@ -321,7 +359,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         throw new UsageError(`unknown command ${JSON.stringify(command)}`);
     }
   } catch (err) {
-    if (err instanceof ConfigError || err instanceof ImportError || err instanceof MqConfigError || err instanceof X5ConfigError) {
+    if (err instanceof ConfigError || err instanceof ImportError || err instanceof MqConfigError || err instanceof X5ConfigError || err instanceof ErpError) {
       console.error(`crm: ${err.message}`);
       return 2;
     }
