@@ -443,7 +443,8 @@ CREATE TABLE crm_wa_address_book (
     sql: `
 -- ERP access point (PRD §3 D23, Q79; docs/ERP_INTERFACE.md): the link key on the deal and a feed of every deal change.
 -- Each crm_deal_events row (create, stage, edit - staff or automatic) gets one outbox row at commit, with the deal as it
--- stood then. Nothing is sent: an ERP reads the feed (crm erp feed) and acknowledges what it took (crm erp ack).
+-- stood then; deals that exist when this runs get one row each (their latest change). Nothing is sent: an ERP reads
+-- the feed (crm erp feed) and acknowledges what it took (crm erp ack).
 -- No personal data: the customer is its customer_id only.
 ALTER TABLE crm_deals ADD COLUMN erp_ref text UNIQUE CHECK (erp_ref ~ '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$');
 
@@ -459,15 +460,19 @@ CREATE TABLE crm_erp_outbox (
 );
 CREATE INDEX crm_erp_outbox_pending ON crm_erp_outbox (id) WHERE acked_at IS NULL;
 
-CREATE FUNCTION crm_erp_outbox_capture() RETURNS trigger LANGUAGE plpgsql AS $fn$
-BEGIN
-  INSERT INTO crm_erp_outbox (event_id, deal_id, kind, deal)
-  SELECT NEW.id, d.deal_id, NEW.kind, jsonb_build_object(
+-- the deal as the feed shows it (no next_action, no assignee: working notes, not for the ERP)
+CREATE FUNCTION crm_erp_deal_snapshot(d crm_deals) RETURNS jsonb LANGUAGE sql STABLE AS $fn$
+  SELECT jsonb_build_object(
            'deal_id', d.deal_id, 'customer_id', d.customer_id, 'title', d.title, 'stage', d.stage, 'status', d.status,
            'currency', d.currency, 'offer_amount', d.offer_amount, 'pi_no', d.pi_no, 'pi_amount', d.pi_amount,
            'received_amount', d.received_amount, 'terms', d.terms, 'proposal', d.proposal, 'docs', d.docs,
            'erp_ref', d.erp_ref, 'created_at', d.created_at, 'updated_at', d.updated_at, 'stage_at', d.stage_at)
-    FROM crm_deals d WHERE d.deal_id = NEW.deal_id
+$fn$;
+
+CREATE FUNCTION crm_erp_outbox_capture() RETURNS trigger LANGUAGE plpgsql AS $fn$
+BEGIN
+  INSERT INTO crm_erp_outbox (event_id, deal_id, kind, deal)
+  SELECT NEW.id, d.deal_id, NEW.kind, crm_erp_deal_snapshot(d) FROM crm_deals d WHERE d.deal_id = NEW.deal_id
   ON CONFLICT (event_id) DO NOTHING;
   RETURN NULL;
 END
@@ -476,6 +481,14 @@ $fn$;
 -- deferred to commit, so the snapshot shows the deal after every statement of the change
 CREATE CONSTRAINT TRIGGER crm_erp_outbox_capture AFTER INSERT ON crm_deal_events
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION crm_erp_outbox_capture();
+
+-- deals that already exist (kit 0.7.0): one item each - their latest change, with the deal as it is now - so an ERP that
+-- starts reading sees every deal once; their older changes stay out of the feed
+INSERT INTO crm_erp_outbox (event_id, deal_id, kind, deal)
+SELECT e.id, d.deal_id, e.kind, crm_erp_deal_snapshot(d)
+  FROM crm_deals d
+  JOIN LATERAL (SELECT x.id, x.kind FROM crm_deal_events x WHERE x.deal_id = d.deal_id ORDER BY x.at DESC, x.id DESC LIMIT 1) e ON true
+ ORDER BY e.id;
 `,
   },
 ];

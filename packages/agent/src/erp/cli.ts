@@ -1,5 +1,5 @@
 /**
- * `crm erp <feed|ack|link|status>` - the ERP access point (PRD §3 D23, Q79; docs/ERP_INTERFACE.md). Q79 (2026-10-13):
+ * `crm erp <feed|ack|link|unlink|status>` - the ERP access point (PRD §3 D23, Q79; docs/ERP_INTERFACE.md). Q79 (2026-10-13):
  * build only the access point now; a later version connects the ERP ("Automotive ERP", still being planned) to it.
  * Nothing is sent from here - an ERP (or a connector beside it) reads and acknowledges:
  *
@@ -9,6 +9,7 @@
  *                                             acknowledged or not (a cursor, or re-reading after a loss on the ERP side).
  *   erp ack --upto ID [--by NAME]             the items up to ID were taken (default by "erp"); repeating it is harmless
  *   erp link <deal_id> <erp_ref> [--by NAME]  the ERP's key on a deal (one deal per key; recorded as a deal change)
+ *   erp unlink <deal_id> [--by NAME]          take the key off a deal (one put on the wrong deal; recorded the same way)
  *   erp status [--brief] [--json]             pending and acknowledged counts, oldest pending, last ack, linked deals;
  *                                             --brief is the one line of `g9crm status` [ERP 접속 포인트]
  *
@@ -31,14 +32,14 @@ export interface ErpCliDeps {
   now?: () => Date;
 }
 
-const SUBCOMMANDS = ["feed", "ack", "link", "status"] as const;
+const SUBCOMMANDS = ["feed", "ack", "link", "unlink", "status"] as const;
 type ErpSub = (typeof SUBCOMMANDS)[number];
 /** The command-line options that belong to `erp`, and which subcommand takes each. */
 const OPTIONS: Readonly<Record<string, readonly ErpSub[]>> = {
   after: ["feed"],
   limit: ["feed"],
   upto: ["ack"],
-  by: ["ack", "link"],
+  by: ["ack", "link", "unlink"],
   brief: ["status"],
   json: ["status"],
 };
@@ -120,6 +121,17 @@ export async function erpCommand(sub: string | undefined, args: readonly string[
         if (!r.changed) out(`거래 ${r.deal_id}: 이미 ERP 참조 ${r.erp_ref} 에 연결되어 있음 (바뀐 것 없음)`);
         else if (r.previous) out(`거래 ${r.deal_id} 의 ERP 참조를 바꿨습니다: ${r.previous} → ${r.erp_ref} (${by})`);
         else out(`거래 ${r.deal_id} ↔ ERP 참조 ${r.erp_ref} 연결됨 (${by})`);
+        return 0;
+      };
+      break;
+    }
+    case "unlink": {
+      if (args.length !== 1) throw new ErpError("erp unlink <거래 번호 D-0001> 처럼 거래 번호 하나를 적으세요");
+      const dealId = parseDealId(args[0]!);
+      const by = parseErpActor(str("by") ?? ERP_DEFAULT_ACTOR);
+      run = async (feed) => {
+        const r = await feed.unlink(dealId, by);
+        out(r.changed ? `거래 ${r.deal_id} 의 ERP 참조 ${r.previous} 를 뺐습니다 (${by})` : `거래 ${r.deal_id}: ERP 참조가 없음 (바뀐 것 없음)`);
         return 0;
       };
       break;

@@ -60,7 +60,8 @@ export interface ErpListOptions {
 
 export interface ErpLinkResult {
   deal_id: string;
-  erp_ref: string;
+  /** The key now (null after unlink). */
+  erp_ref: string | null;
   /** The key before (null: the deal had none). */
   previous: string | null;
   /** false: the deal already had this key - nothing recorded. */
@@ -300,6 +301,30 @@ export class ErpFeed {
       if (isUniqueViolation(err)) throw new ErpError(`ERP 참조 ${ref}: 이미 다른 거래에 연결되어 있습니다`);
       throw err;
     }
+  }
+
+  /**
+   * Take a deal's ERP key off (a key put on the wrong deal); recorded as an edit like `link`. A deal without a key is
+   * left as it is (changed false, nothing recorded).
+   */
+  async unlink(dealId: string, by?: string | null): Promise<ErpLinkResult> {
+    const id = parseDealId(dealId);
+    const actor = parseErpActor(by);
+    const at = this.now().toISOString();
+    return this.db.transaction(async (tx) => {
+      const { rows } = await tx.query<{ erp_ref: string | null }>("SELECT erp_ref FROM crm_deals WHERE deal_id = $1 FOR UPDATE", [id]);
+      if (!rows[0]) throw new ErpError(`없는 거래입니다: ${id}`);
+      const previous = rows[0].erp_ref;
+      if (previous === null) return { deal_id: id, erp_ref: null, previous, changed: false };
+      await tx.query("UPDATE crm_deals SET erp_ref = NULL, updated_at = $2 WHERE deal_id = $1", [id, at]);
+      await tx.query("INSERT INTO crm_deal_events (deal_id, at, actor, kind, data) VALUES ($1, $2, $3, 'edit', $4)", [
+        id,
+        at,
+        actor,
+        JSON.stringify({ changed: { erp_ref: { from: previous, to: null } } }),
+      ]);
+      return { deal_id: id, erp_ref: null, previous, changed: true };
+    });
   }
 
   async status(): Promise<ErpFeedStatus> {

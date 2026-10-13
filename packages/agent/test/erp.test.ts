@@ -29,7 +29,7 @@ import {
 import { main } from "../src/cli.js";
 import { erpCommand, ErpError as CliErpError, statusLines } from "../src/erp/cli.js";
 import { ErpError, ErpFeed } from "../src/erp/feed.js";
-import { CrmRepository, DEAL_DOCS, DEAL_STAGE_COUNT, DEAL_STATUSES, DealRepository, DOC_STATES, migrate, openPglite, pgDb, PROPOSAL_KINDS, type Db } from "../src/storage/index.js";
+import { CrmRepository, DEAL_DOCS, DEAL_STAGE_COUNT, DEAL_STATUSES, DealRepository, DOC_STATES, migrate, MIGRATIONS, openPglite, pgDb, PROPOSAL_KINDS, type Db } from "../src/storage/index.js";
 import { DispatchApprovals } from "../src/v6/approvals.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 import { seedCloud, SEED_EMAIL, SEED_PHONE } from "./helpers/cloud-seed.js";
@@ -223,6 +223,14 @@ describe("ERP outbox and feed (erp-feed/0.1)", () => {
     // the deal log the screen shows has the link with its actor
     const ev = await new DealRepository(db).listEvents(["D-0001"]);
     expect(ev[0]).toMatchObject({ kind: "edit", actor: "erp", data: { changed: { erp_ref: { from: "INV-2026/001", to: "INV-2026/002" } } } });
+    // a key on the wrong deal comes off again (recorded); a deal without a key is left as it is
+    expect(await f.unlink("D-0002", "kim")).toEqual({ deal_id: "D-0002", erp_ref: null, previous: "INV-2026/001", changed: true });
+    expect(await f.unlink("D-0002")).toMatchObject({ changed: false, previous: null });
+    const off = (await f.list()).at(-1)!;
+    expect(off).toMatchObject({ id: "10", kind: "edit", actor: "kim", deal_id: "D-0002", erp_ref: null, deal: { erp_ref: null }, change: { data: { changed: ["erp_ref"] } } });
+    expect(await f.link("D-0001", "INV-2026/001", "erp")).toMatchObject({ changed: true, previous: "INV-2026/002" });
+    await expect(f.unlink("D-9999")).rejects.toThrow(new ErpError("없는 거래입니다: D-9999"));
+    for (const id of ["12", "d-0001", ""]) await expect(f.unlink(id), id).rejects.toThrow(ErpError);
   });
 
   it("counts pending, acknowledged and linked for g9crm status", async () => {
@@ -240,6 +248,35 @@ describe("ERP outbox and feed (erp-feed/0.1)", () => {
     const full = statusLines(s, false);
     expect(full).toHaveLength(4);
     expect(full[0]).toContain(ERP_FEED_SCHEMA);
+  });
+});
+
+describe("migration 009 on a database that already has deals (kit 0.7.0)", () => {
+  it("puts each existing deal in the feed once - its latest change, the deal as it is now - and then every new change", async () => {
+    const old = await openPglite();
+    try {
+      await migrate(old, MIGRATIONS.filter((m) => m.version < "009"));
+      await seedCloud(old);
+      const deals = new DealRepository(old);
+      await deals.create({ customer_id: "C1", title: "쏘렌토", currency: "USD", by: STAFF, at: at(1) }); // D-0001
+      await deals.moveStage({ deal_id: "D-0001", stage: 4, by: STAFF, at: at(2) });
+      await deals.edit({ deal_id: "D-0001", changes: { pi_no: "PI-7", pi_amount: 12500 }, by: STAFF, at: at(3) });
+      await deals.create({ customer_id: "C1", title: "투싼", by: STAFF, at: at(4) }); // D-0002
+      expect(await migrate(old)).toEqual(["009_erp_access"]);
+      const f = new ErpFeed(old, { now: () => NOW });
+      const items = await f.list();
+      expect(items.map((i) => [i.deal_id, i.kind, i.event_id, i.at])).toEqual([
+        ["D-0001", "edit", "3", at(3)],
+        ["D-0002", "create", "4", at(4)],
+      ]);
+      expect(items[0]!.deal).toMatchObject({ stage: 4, pi_no: "PI-7", pi_amount: "12500.00", currency: "USD", erp_ref: null });
+      for (const i of items) expect(ErpFeedItem.parse(i)).toEqual(i);
+      // from here on, every change
+      await deals.moveStage({ deal_id: "D-0002", stage: 2, by: STAFF, at: at(5) });
+      expect((await f.list()).map((i) => [i.deal_id, i.kind])).toEqual([["D-0001", "edit"], ["D-0002", "create"], ["D-0002", "stage"]]);
+    } finally {
+      await old.close();
+    }
   });
 });
 
@@ -362,11 +399,15 @@ describe("crm erp", () => {
     expect((await cli("link", ["D-0001", "INV-1"])).out).toEqual(["거래 D-0001 ↔ ERP 참조 INV-1 연결됨 (erp)"]);
     expect((await cli("link", ["D-0001", "INV-1"])).out).toEqual(["거래 D-0001: 이미 ERP 참조 INV-1 에 연결되어 있음 (바뀐 것 없음)"]);
     expect((await cli("link", ["D-0001", "INV-2"], { by: "kim" })).out).toEqual(["거래 D-0001 의 ERP 참조를 바꿨습니다: INV-1 → INV-2 (kim)"]);
+    expect((await cli("unlink", ["D-0001"])).out).toEqual(["거래 D-0001 의 ERP 참조 INV-2 를 뺐습니다 (erp)"]);
+    expect((await cli("unlink", ["D-0001"])).out).toEqual(["거래 D-0001: ERP 참조가 없음 (바뀐 것 없음)"]);
+    expect((await cli("link", ["D-0001", "INV-2"], { by: "kim" })).out).toEqual(["거래 D-0001 ↔ ERP 참조 INV-2 연결됨 (kim)"]);
     const brief = await cli("status", [], { brief: true });
     expect(brief.out).toHaveLength(1);
-    expect(brief.out[0]).toMatch(/^확인 전 7건 \(가장 오래된 변경 .+ KST\) · 확인함 0건 · ERP 참조가 있는 거래 1건$/u);
+    // 5 deal changes + link, change, unlink, link again
+    expect(brief.out[0]).toMatch(/^확인 전 9건 \(가장 오래된 변경 .+ KST\) · 확인함 0건 · ERP 참조가 있는 거래 1건$/u);
     const json = await cli("status", [], { json: true });
-    expect(ErpFeedStatus.parse(JSON.parse(json.out[0]!))).toMatchObject({ pending: 7, acked: 0, linked_deals: 1 });
+    expect(ErpFeedStatus.parse(JSON.parse(json.out[0]!))).toMatchObject({ pending: 9, acked: 0, linked_deals: 1 });
     expect((await cli("status")).out).toHaveLength(4);
   });
 
@@ -391,6 +432,10 @@ describe("crm erp", () => {
       ["link", ["0001", "INV-1"], {}],
       ["link", ["D-0001", "INV-1", "x"], {}],
       ["link", ["D-0001", "INV-1"], { after: "1" }],
+      ["unlink", [], {}],
+      ["unlink", ["D-0001", "INV-1"], {}],
+      ["unlink", ["0001"], {}],
+      ["unlink", ["D-0001"], { upto: "1" }],
       ["status", [], { brief: true, json: true }],
       ["status", ["x"], {}],
       ["status", [], { upto: "1" }],
@@ -437,7 +482,7 @@ describe("crm erp", () => {
       expect(await main(["--pglite", dir, "erp", "link", "D-0002", "PI-ERP-1"], {})).toBe(2);
       expect(err.at(-1)).toBe("crm: 없는 거래입니다: D-0002");
       expect(await main(["erp"], {})).toBe(2); // no database needed to refuse
-      expect(err.at(-1)).toBe("crm: erp 다음에 feed · ack · link · status 중 하나를 적으세요");
+      expect(err.at(-1)).toBe("crm: erp 다음에 feed · ack · link · unlink · status 중 하나를 적으세요");
     } finally {
       log.mockRestore();
       error.mockRestore();
