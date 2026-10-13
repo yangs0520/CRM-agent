@@ -33,6 +33,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { isLoopback, safeEqual } from "../admin/http.js";
 import { WaWebhook } from "@crm/contracts";
 import { WEBHOOK_PATH, type WaAccount, type WebhookConfig } from "./config.js";
+import { entryIsOurs } from "./ours.js";
 import { checkSignature, SIGNATURE_HEADER } from "./signature.js";
 
 export interface InboxWriter {
@@ -94,20 +95,6 @@ interface Counts {
 }
 
 /**
- * An entry whose id is not the WABA (a partner notice may carry the business portfolio's id) is still ours when it has
- * changes and every one is an account_update naming our WABA in value.waba_info - the worker's rule (inbound.ts isOurs).
- */
-function accountNoticeFor(changes: ReadonlyArray<{ field: string; value: Record<string, unknown> }>, account: WaAccount): boolean {
-  return (
-    changes.length > 0 &&
-    changes.every((c) => {
-      const info = c.value["waba_info"] as { waba_id?: unknown } | undefined;
-      return c.field === "account_update" && !!info && typeof info === "object" && info.waba_id === account.wabaId;
-    })
-  );
-}
-
-/**
  * Shallow check of a signed payload: the right object and shape, and - with an account - ours (WABA,
  * phone number); counts for the log. `account` null (pending mode) skips only the id match.
  */
@@ -117,7 +104,7 @@ function inspectPayload(body: unknown, account: WaAccount | null): { ours: boole
   if (!parsed.success || parsed.data.object !== "whatsapp_business_account" || parsed.data.entry.length > MAX_ENTRIES) return { ours: false, counts };
   counts.entries = parsed.data.entry.length;
   for (const e of parsed.data.entry) {
-    if (account && e.id !== account.wabaId && !accountNoticeFor(e.changes ?? [], account)) return { ours: false, counts };
+    if (account && !entryIsOurs(e, account.wabaId)) return { ours: false, counts };
     for (const c of e.changes ?? []) {
       const v = c.value;
       const meta = v["metadata"] as { phone_number_id?: unknown } | undefined;

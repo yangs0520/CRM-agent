@@ -50,6 +50,7 @@ import { CrmRepository } from "../storage/repository.js";
 import { META_ID_RE, WaOnboardingRepository } from "../storage/wa-onboarding.js";
 import type { WaAccount } from "./config.js";
 import { applyAddressBookChange, linkNewKey, resolveWaCustomer, waDigits, type WaParty } from "./customers.js";
+import { accountNoticeFor } from "./ours.js";
 
 export interface InquiryParserLike {
   parse(text: string, customerId: string, opts?: ParseOptions): Promise<Inquiry>;
@@ -329,10 +330,8 @@ export class WhatsAppInbound {
     if (!a) return true;
     const meta = v["metadata"] as { phone_number_id?: unknown } | undefined;
     if (meta && typeof meta === "object" && meta.phone_number_id !== undefined && meta.phone_number_id !== a.phoneNumberId) return false;
-    if (entryId === a.wabaId) return true;
-    if (field !== "account_update") return false;
-    const info = v["waba_info"] as { waba_id?: unknown } | undefined;
-    return !!info && typeof info === "object" && info.waba_id === a.wabaId;
+    // ours.ts, change by change: a partner account_update under the portfolio's id still counts
+    return entryId === a.wabaId || accountNoticeFor([{ field, value: v }], a.wabaId);
   }
 
   /** Seconds between the event time and `ref` (when the body was received). */

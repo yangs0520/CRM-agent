@@ -7,6 +7,7 @@
  * Meta's ids only - never a phone number, a name or the access token.
  */
 import type { Db, Queryable } from "./db.js";
+import { entryIsOurs, type EntryLike } from "../whatsapp/ours.js";
 
 export const ONBOARDING_KINDS = ["connected", "subscribed", "sync_requested", "account_update"] as const;
 export type OnboardingKind = (typeof ONBOARDING_KINDS)[number];
@@ -106,8 +107,8 @@ export class WaOnboardingRepository {
   }
 
   /**
-   * The newest webhook body stored after `since` that carries an entry of `wabaId` (signature already checked by the
-   * webhook): proof that Meta delivers this account's webhooks to the CRM. Looks at the `scan` newest rows' ids first
+   * The newest webhook body stored after `since` that carries an entry of `wabaId` (whatsapp/ours.ts - a partner
+   * account_update naming it counts too; signature already checked by the webhook): proof that Meta delivers this account's webhooks to the CRM. Looks at the `scan` newest rows' ids first
    * and reads their bodies one at a time, newest first - in account mode the newest row almost always matches, so a
    * status line never pulls hundreds of bodies (up to 3.5 MiB each).
    */
@@ -126,7 +127,7 @@ export class WaOnboardingRepository {
         continue;
       }
       const entries = (body as { entry?: unknown } | null)?.entry;
-      if (Array.isArray(entries) && entries.some((e) => (e as { id?: unknown } | null)?.id === wabaId)) {
+      if (Array.isArray(entries) && entries.some((e) => entryIsOurs(e as EntryLike | null, wabaId))) {
         return { inbox_id: r.id, received_at: new Date(r.received_at).toISOString() };
       }
     }
