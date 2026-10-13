@@ -23,7 +23,7 @@
  *   crm wa-connect --result-fd 3 [--port 8792]          WhatsApp coexistence: the one-time Embedded Signup page + code exchange
  *   crm wa-subscribe | wa-sync [--type …] | wa-status [--remote] [--brief]
  *   crm privacy-page --company NAME --contact EMAIL     the /privacy page (HTML on stdout)
- *   crm erp feed|ack|link|status                        ERP access point: deal-change feed (docs/ERP_INTERFACE.md)
+ *   crm erp feed|ack|link|unlink|status                 ERP access point: deal-change feed (docs/ERP_INTERFACE.md)
  *   crm version
  *
  * Database: CRM_DATABASE_URL (postgresql://...), or --pglite <dir> for a local
@@ -137,6 +137,7 @@ commands:
   privacy-page --company NAME --contact EMAIL [--date YYYY-MM-DD]
                                   the privacy policy page (Korean + English) as HTML on stdout
   erp feed [--after ID] [--limit N] | erp ack --upto ID [--by NAME] | erp link <deal_id> <erp_ref> [--by NAME] |
+  erp unlink <deal_id> [--by NAME] |
   erp status [--brief|--json]     ERP access point (docs/ERP_INTERFACE.md): every deal change as JSON lines. Without --after:
                                   the changes not yet acknowledged; with --after: everything after ID (re-read). Nothing is sent
   version                         print the kit version
