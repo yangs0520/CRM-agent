@@ -136,8 +136,9 @@ commands:
   wa-status [--remote] [--brief]  connection, subscription, sync and last webhook; --remote asks the Graph API too
   privacy-page --company NAME --contact EMAIL [--date YYYY-MM-DD]
                                   the privacy policy page (Korean + English) as HTML on stdout
-  erp feed [--after ID] [--limit N] | erp ack --upto ID [--by NAME] | erp link <deal_id> <erp_ref> | erp status
-                                  ERP access point: every deal change as JSON lines (docs/ERP_INTERFACE.md); nothing is sent
+  erp feed [--after ID] [--limit N] | erp ack --upto ID [--by NAME] | erp link <deal_id> <erp_ref> [--by NAME] |
+  erp status [--brief|--json]     ERP access point (docs/ERP_INTERFACE.md): every deal change as JSON lines. Without --after:
+                                  the changes not yet acknowledged; with --after: everything after ID (re-read). Nothing is sent
   version                         print the kit version
 
 database: CRM_DATABASE_URL=postgresql://..., or --pglite <dir> (local development)`;

@@ -1080,7 +1080,7 @@ const DEPLOY = [
   "--command", "caddy", "--args", "reverse-proxy,--from,:8080,--to,http://10.178.0.5:8791", "--port", "8080",
   "--allow-unauthenticated", "--ingress", "all", "--network", "default", "--subnet", "default", "--vpc-egress", "private-ranges-only",
   "--service-account", "g9-crm-relay@g9test.iam.gserviceaccount.com", "--execution-environment", "gen2", "--cpu", "1", "--memory", "512Mi", "--concurrency", "40",
-  "--min-instances", "0", "--max-instances", "3", "--timeout", "60", "--quiet",
+  "--min-instances", "0", "--max-instances", "3", "--timeout", "120", "--quiet",
 ];
 const metadataOf = (c: string[]) => c[c.indexOf("--metadata") + 1] ?? "";
 

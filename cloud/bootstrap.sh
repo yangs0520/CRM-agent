@@ -325,7 +325,7 @@ if [ "$WEBHOOK_MODE" = cloudrun ]; then
        --command caddy --args "reverse-proxy,--from,:8080,--to,http://$CRM_IP:$RELAY_PORT" --port 8080 \
        --allow-unauthenticated --ingress all --network default --subnet "$SUBNET" --vpc-egress private-ranges-only \
        --service-account "$RELAY_SA" --execution-environment gen2 --cpu 1 --memory 512Mi --concurrency 40 \
-       --min-instances 0 --max-instances 3 --timeout 60 --quiet 2>&1 | tee "$TMPD/relay-deploy.log"; then
+       --min-instances 0 --max-instances 3 --timeout 120 --quiet 2>&1 | tee "$TMPD/relay-deploy.log"; then
     echo "!! Cloud Run 배포 실패 — 흔한 원인:"
     HINT=""
     if grep -qiE 'allUsers|allowedPolicyMemberDomains|organization policy|constraints/' "$TMPD/relay-deploy.log"; then
