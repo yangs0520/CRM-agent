@@ -10,8 +10,10 @@ ConditionPathExists=/srv/g9-crm/.creds/ingest-db.env
 
 [Service]
 Type=simple
-User=g9crm
-Group=g9crm
+# its own throw-away uid, not g9crm: the internet-facing process cannot read /proc/<pid>/environ of the g9crm services
+# (admin · sync · worker hold CRM_DATABASE_URL of the owner role) or of a running `sudo g9crm wa …` (the access token).
+# It writes nothing; systemd reads the root-only EnvironmentFiles before it drops to that uid.
+DynamicUser=yes
 # no db.env (role crm) and no access token: CRM_WA_INGEST_DATABASE_URL may only insert into crm_wa_inbox
 EnvironmentFile=/etc/g9-crm/crm.env
 EnvironmentFile=/srv/g9-crm/.creds/ingest-db.env

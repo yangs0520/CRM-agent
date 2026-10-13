@@ -4,11 +4,15 @@
 #   /connect/*         → 127.0.0.1:8792  crm wa-connect (only while `sudo g9crm wa connect` runs; else 502), body ≤ 64 KiB
 #   /privacy           → /srv/g9-crm/public/privacy.html (`sudo g9crm privacy`; 404 until then) — that one file only
 #   anything else      → 404
-# No access log (the handshake query carries the verify token, /connect/ the one-time link). Certificates: automatic
+# No access log, and the default log drops http.log.error: both would write the request URI, and the handshake query
+# carries the verify token, /connect/ the one-time link (upstream failures show in the CRM units' own logs). Certificates: automatic
 # HTTPS with the TLS-ALPN challenge on 443 only — port 80 is closed by the firewall, so the HTTP challenge and the
 # HTTP→HTTPS redirect are off (failed HTTP challenges would only use up the CA's failed-validation limit).
 {
 	admin localhost:2019
+	log default {
+		exclude http.log.error
+	}
 	auto_https disable_redirects
 	cert_issuer acme {
 		disable_http_challenge

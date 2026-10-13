@@ -123,7 +123,10 @@ describe("caddy templates", () => {
       ]) {
         expect(t).toContain(line);
       }
-      expect(t).not.toMatch(/^\s*log\b/mu);
+      // no access log; the only log block is the global one that drops http.log.error (it would write the request URI,
+      // and the handshake query carries the verify token, /connect/ the one-time link)
+      expect(t.split("\n").filter((l) => /^\s*log\b/u.test(l))).toEqual(["\tlog default {"]);
+      expect(t).toContain("\t\texclude http.log.error\n");
       expect(t.match(/reverse_proxy/gu)).toHaveLength(2);
     }
     expect(RELAY).toContain("auto_https off");
@@ -333,11 +336,18 @@ describe("systemd units", () => {
     expect(values(u, "EnvironmentFile")).toEqual(["/etc/g9-crm/crm.env", "-/srv/g9-crm/.creds/db.env", "-/srv/g9-crm/.creds/anthropic.env", "/srv/g9-crm/.creds/wa-ids.env"]);
   });
 
-  it("every unit runs as g9crm with the hardening block, and none reads the old wa.env or a token file", () => {
+  it("every unit has the hardening block and reads neither the old wa.env nor a token file; the webhook has its own uid", () => {
     expect(UNIT_FILES.sort()).toEqual(["g9-crm-admin.service", "g9-crm-sync.service", "g9-crm-wa-webhook.service", "g9-crm-wa-worker.service"]);
     for (const f of UNIT_FILES) {
       const u = unit(f);
-      expect(values(u, "User")).toEqual(["g9crm"]);
+      if (f === "g9-crm-wa-webhook.service") {
+        // the internet-facing process must not share g9crm's uid (it could read the other services' environ)
+        expect(values(u, "DynamicUser")).toEqual(["yes"]);
+        expect(values(u, "User")).toEqual([]);
+        expect(values(u, "Group")).toEqual([]);
+      } else {
+        expect(values(u, "User")).toEqual(["g9crm"]);
+      }
       for (const line of ["NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "CapabilityBoundingSet=", "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX", "UMask=0077"]) {
         expect(u.split("\n")).toContain(line);
       }

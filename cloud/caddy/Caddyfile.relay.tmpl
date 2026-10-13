@@ -6,10 +6,14 @@
 #   /connect/*         → 127.0.0.1:8792  crm wa-connect (only while `sudo g9crm wa connect` runs; else 502), body ≤ 64 KiB
 #   /privacy           → /srv/g9-crm/public/privacy.html (`sudo g9crm privacy`; 404 until then) — that one file only
 #   anything else      → 404
-# No access log (the handshake query carries the verify token, /connect/ the one-time link).
+# No access log, and the default log drops http.log.error: both would write the request URI, and the handshake query
+# carries the verify token, /connect/ the one-time link (upstream failures show in the CRM units' own logs).
 {
 	auto_https off
 	admin localhost:2019
+	log default {
+		exclude http.log.error
+	}
 }
 
 http://:8791 {
