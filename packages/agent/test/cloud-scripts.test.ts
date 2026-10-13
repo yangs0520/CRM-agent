@@ -745,6 +745,12 @@ describe("g9crm (G9CRM_LIB=1)", () => {
       expect(r.code).toBe(0);
       expect(readFileSync(join(etc, "wa-app.env"), "utf8").split("\n").filter((l) => !l.startsWith("#"))).toEqual(["WA_APP_ID=123456789012345", "WA_ES_CONFIG_ID=987654321098765", ""]);
       expect(mode(join(etc, "wa-app.env"))).toBe(0o644);
+      // no public URL (webhook off): no host-less callback URL, but how to get one
+      expect(r.stdout).not.toContain(" /webhooks/whatsapp");
+      expect(r.stdout).toContain("WEBHOOK_MODE=cloudrun");
+      writeFileSync(join(etc, "crm.env"), `CRM_PUBLIC_URL=${RUN_URL}\n`);
+      const on = g9crmLib("wa_app 123456789012345 987654321098765", { ETC_DIR: etc, CRM_ROOT: etc });
+      expect(on.stdout).toContain(`콜백 URL ${RUN_URL}/webhooks/whatsapp`);
       for (const args of ["abc 1234567", "1234567", "1234567 1234567 1234567", "1234 1234567", "'1234567;id' 1234567"]) {
         const bad = g9crmLib(`wa_app ${args}`, { ETC_DIR: join(etc, "other"), CRM_ROOT: etc });
         expect([args, bad.code]).toEqual([args, 2]);

@@ -211,7 +211,12 @@ wa_app() {  # app_id config_id
   chmod 644 "$ETC_DIR/wa-app.env.new"; mv -f "$ETC_DIR/wa-app.env.new" "$ETC_DIR/wa-app.env"
   echo "저장했습니다: 앱 ID $1 · 설정 ID $2 ($ETC_DIR/wa-app.env)"
   [ -s "$CRM_ROOT/public/privacy.html" ] || echo "다음: sudo g9crm privacy (개인정보처리방침 페이지)"
-  echo "그다음: Meta 앱 › WhatsApp › 구성에서 콜백 URL $(setting CRM_PUBLIC_URL)/webhooks/whatsapp → Verify and save · 필드 구독 → sudo g9crm wa connect"
+  local url; url="$(setting CRM_PUBLIC_URL)"
+  if [ -n "$url" ]; then
+    echo "그다음: Meta 앱 › WhatsApp › 구성에서 콜백 URL $url/webhooks/whatsapp → Verify and save · 필드 구독 → sudo g9crm wa connect"
+  else
+    echo "그다음: 웹훅 공개 주소가 아직 없습니다(웹훅 꺼짐) — Cloud Shell 에서 WEBHOOK_MODE=cloudrun 을 붙여 bootstrap 을 다시 실행한 뒤 Meta 에 콜백 URL 을 넣으세요"
+  fi
 }
 
 wa_connect() {
