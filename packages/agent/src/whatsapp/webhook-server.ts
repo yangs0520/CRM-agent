@@ -19,7 +19,8 @@
  *     4. X-Hub-Signature-256 well-formed and matching (current or previous secret) on the raw bytes   else 401
  *     5. JSON                                                            else 400
  *     6. object whatsapp_business_account, ≤ 100 entries, the envelope parses (WaWebhook); with the
- *        account ids also every entry.id = WA_WABA_ID and every metadata.phone_number_id =
+ *        account ids also every entry.id = WA_WABA_ID (or the entry holds only account_update changes whose
+ *        value.waba_info.waba_id = WA_WABA_ID - partner notices) and every metadata.phone_number_id =
  *        WA_PHONE_NUMBER_ID (pending mode: not matched)                  else 200 "ignored" (never retried, never stored)
  *     7. one insert into crm_wa_inbox (a byte-identical redelivery is a no-op) → 200 "ok"; database error → 503
  * Parsing, customer lookup and classification happen later in `crm wa-worker`.
@@ -93,6 +94,20 @@ interface Counts {
 }
 
 /**
+ * An entry whose id is not the WABA (a partner notice may carry the business portfolio's id) is still ours when it has
+ * changes and every one is an account_update naming our WABA in value.waba_info - the worker's rule (inbound.ts isOurs).
+ */
+function accountNoticeFor(changes: ReadonlyArray<{ field: string; value: Record<string, unknown> }>, account: WaAccount): boolean {
+  return (
+    changes.length > 0 &&
+    changes.every((c) => {
+      const info = c.value["waba_info"] as { waba_id?: unknown } | undefined;
+      return c.field === "account_update" && !!info && typeof info === "object" && info.waba_id === account.wabaId;
+    })
+  );
+}
+
+/**
  * Shallow check of a signed payload: the right object and shape, and - with an account - ours (WABA,
  * phone number); counts for the log. `account` null (pending mode) skips only the id match.
  */
@@ -102,7 +117,7 @@ function inspectPayload(body: unknown, account: WaAccount | null): { ours: boole
   if (!parsed.success || parsed.data.object !== "whatsapp_business_account" || parsed.data.entry.length > MAX_ENTRIES) return { ours: false, counts };
   counts.entries = parsed.data.entry.length;
   for (const e of parsed.data.entry) {
-    if (account && e.id !== account.wabaId) return { ours: false, counts };
+    if (account && e.id !== account.wabaId && !accountNoticeFor(e.changes ?? [], account)) return { ours: false, counts };
     for (const c of e.changes ?? []) {
       const v = c.value;
       const meta = v["metadata"] as { phone_number_id?: unknown } | undefined;

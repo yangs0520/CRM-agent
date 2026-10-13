@@ -107,17 +107,21 @@ export class WaOnboardingRepository {
 
   /**
    * The newest webhook body stored after `since` that carries an entry of `wabaId` (signature already checked by the
-   * webhook): proof that Meta delivers this account's webhooks to the CRM. Reads at most `scan` newest rows.
+   * webhook): proof that Meta delivers this account's webhooks to the CRM. Looks at the `scan` newest rows' ids first
+   * and reads their bodies one at a time, newest first - in account mode the newest row almost always matches, so a
+   * status line never pulls hundreds of bodies (up to 3.5 MiB each).
    */
   async webhookSeenSince(wabaId: string, since: string, scan = 500): Promise<{ inbox_id: string; received_at: string } | null> {
-    const { rows } = await this.db.query<{ id: string; raw: Uint8Array; received_at: Date | string }>(
-      "SELECT id::text AS id, raw, received_at FROM crm_wa_inbox WHERE received_at > $1::timestamptz ORDER BY id DESC LIMIT $2",
+    const { rows: ids } = await this.db.query<{ id: string; received_at: Date | string }>(
+      "SELECT id::text AS id, received_at FROM crm_wa_inbox WHERE received_at > $1::timestamptz ORDER BY id DESC LIMIT $2",
       [since, scan],
     );
-    for (const r of rows) {
+    for (const r of ids) {
+      const { rows } = await this.db.query<{ raw: Uint8Array }>("SELECT raw FROM crm_wa_inbox WHERE id = $1::bigint", [r.id]);
+      if (!rows[0]) continue; // purged meanwhile
       let body: unknown;
       try {
-        body = JSON.parse(Buffer.from(r.raw).toString("utf8"));
+        body = JSON.parse(Buffer.from(rows[0].raw).toString("utf8"));
       } catch {
         continue;
       }

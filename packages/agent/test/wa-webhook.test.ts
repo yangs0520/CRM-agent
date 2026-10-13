@@ -7,6 +7,7 @@ import { checkSignature, signPayload } from "../src/whatsapp/signature.js";
 import { makeWebhookServer, startWebhookServer, type InboxWriter } from "../src/whatsapp/webhook-server.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 import {
+  accountUpdateEnvelope,
   APP_SECRET,
   call,
   dashboardSample,
@@ -227,6 +228,30 @@ describe("crm wa-webhook", () => {
       expect(res.text).toBe("ignored");
     }
     expect(await inboxRows()).toBe(0);
+  });
+
+  it("with an account, keeps a partner notice whose entry id is the portfolio's but whose waba_info names our WABA", async () => {
+    await start();
+    const PORTFOLIO = "300000000000003";
+    const ours = accountUpdateEnvelope({ event: "PARTNER_REMOVED", waba_info: { waba_id: WABA_ID } }, PORTFOLIO);
+    let res = await post(server, ours);
+    expect(res.status).toBe(200);
+    expect(res.text).toBe("ok");
+    // another WABA's notice, a notice without waba_info, and an entry mixing a notice with messages stay foreign
+    const mixed = { object: "whatsapp_business_account", entry: [{ id: PORTFOLIO, time: 1760076000, changes: [
+      { field: "account_update", value: { event: "PARTNER_ADDED", waba_info: { waba_id: WABA_ID } } },
+      { field: "messages", value: {} },
+    ] }] };
+    for (const foreign of [
+      accountUpdateEnvelope({ event: "PARTNER_REMOVED", waba_info: { waba_id: "100000000000999" } }, PORTFOLIO),
+      accountUpdateEnvelope({ event: "PARTNER_REMOVED" }, PORTFOLIO),
+      mixed,
+    ]) {
+      res = await post(server, foreign);
+      expect(res.status).toBe(200);
+      expect(res.text).toBe("ignored");
+    }
+    expect(await inboxRows()).toBe(1);
   });
 
   it("caps the size by the declared length and by the running total (chunked), and accepts exactly the cap", async () => {
