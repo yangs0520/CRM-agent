@@ -1019,7 +1019,7 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
  * A kit folder (cloud/ only) and a fake gcloud that keeps a little state: whether the VMs and the relay service exist,
  * the CRM VM's metadata, the firewall rules. Every call is recorded (arguments separated by \x1f).
  */
-function fakeCloud(state: { vm?: boolean; relay?: boolean; meta?: Record<string, string>; nat?: string; deployFail?: string; noAllUsers?: boolean; exclusion?: boolean } = {}) {
+function fakeCloud(state: { vm?: boolean; relay?: boolean; relayImage?: string; meta?: Record<string, string>; nat?: string; deployFail?: string; noAllUsers?: boolean; exclusion?: boolean } = {}) {
   const root = tmp("g9-boot-");
   const kit = join(root, "kit/g9-crm-kit");
   const s = join(root, "state");
@@ -1029,6 +1029,7 @@ function fakeCloud(state: { vm?: boolean; relay?: boolean; meta?: Record<string,
   const kv = readFileSync(join(CLOUD, "VERSION"), "utf8").trim();
   if (state.vm) for (const vm of ["g9-crm", "g9-mq"]) writeFileSync(join(s, `vm_${vm}`), "");
   if (state.relay) writeFileSync(join(s, "relay_url"), RUN_URL);
+  writeFileSync(join(s, "relay_image"), state.relayImage ?? "docker.io/library/caddy:2.11.2-alpine");
   writeFileSync(join(s, "meta.json"), JSON.stringify(Object.entries(state.meta ?? {}).map(([key, value]) => ({ key, value }))));
   writeFileSync(join(s, "nat"), state.nat ?? "");
   if (state.deployFail) writeFileSync(join(s, "deploy_fail"), state.deployFail);
@@ -1043,7 +1044,7 @@ S=${s}
 a="$*"
 case "$a" in
   "run services describe g9-crm-wa-relay"*"--format=json"*) [ -s "$S/relay_url" ] || { echo "ERROR: Cannot find service" >&2; exit 1; }
-     jq -n --arg u "$(cat "$S/relay_url")" '{metadata: {name: "g9-crm-wa-relay"}, status: {url: $u}}'; exit 0 ;;
+     jq -n --arg u "$(cat "$S/relay_url")" --arg i "$(cat "$S/relay_image")" '{metadata: {name: "g9-crm-wa-relay"}, spec: {template: {spec: {containers: [{image: $i}]}}}, status: {url: $u}}'; exit 0 ;;
   "run services describe g9-crm-wa-relay"*) [ -s "$S/relay_url" ] && { cat "$S/relay_url"; echo; exit 0; }; echo "ERROR: Cannot find service" >&2; exit 1 ;;
   "run deploy g9-crm-wa-relay"*) if [ -s "$S/deploy_fail" ]; then cat "$S/deploy_fail" >&2; exit 1; fi
      echo "Deploying container to Cloud Run service [g9-crm-wa-relay]" >&2; printf '%s' "${RUN_URL}" > "$S/relay_url"; echo "Service URL: ${RUN_URL}"; exit 0 ;;
@@ -1208,6 +1209,34 @@ describe.skipIf(!JQ)("bootstrap.sh with a fake gcloud", () => {
       expect(c.find("compute", "instances", "delete-access-config")).toEqual([]);
     } finally {
       c.cleanup();
+    }
+  });
+
+  it("a kept relay is redeployed with the image it runs; if that redeploy fails, the running one stays and the install goes on", () => {
+    const kept = fakeCloud({ vm: true, relay: true, relayImage: "docker.io/library/caddy:2.10.2-alpine", meta: { "g9-crm-webhook-mode": "cloudrun" }, exclusion: true });
+    try {
+      expect(kept.run().code).toBe(0);
+      const deploy = kept.find("run", "deploy")[0]!;
+      expect(deploy).toContain("docker.io/library/caddy:2.10.2-alpine");
+    } finally {
+      kept.cleanup();
+    }
+    const given = fakeCloud({ vm: true, relay: true, relayImage: "docker.io/library/caddy:2.10.2-alpine", meta: { "g9-crm-webhook-mode": "cloudrun" }, exclusion: true });
+    try {
+      expect(given.run({ RELAY_IMAGE: "asia-northeast3-docker.pkg.dev/p/r/caddy:2.11.2-alpine" }).code).toBe(0);
+      expect(given.find("run", "deploy")[0]).toContain("asia-northeast3-docker.pkg.dev/p/r/caddy:2.11.2-alpine");
+    } finally {
+      given.cleanup();
+    }
+    const failing = fakeCloud({ vm: true, relay: true, meta: { "g9-crm-webhook-mode": "cloudrun" }, exclusion: true, deployFail: "ERROR: (gcloud.run.deploy) toomanyrequests: You have reached your pull rate limit." });
+    try {
+      const r = failing.run();
+      expect(r.code, r.stdout).toBe(0);
+      expect(r.stdout).toContain("지금 돌고 있는 판");
+      expect(failing.find("compute", "scp").length).toBeGreaterThan(0);
+      expect(metadataOf(failing.find("compute", "instances", "add-metadata", "g9-crm").at(-1)!)).toContain(`g9-crm-public-url=${RUN_URL}`);
+    } finally {
+      failing.cleanup();
     }
   });
 

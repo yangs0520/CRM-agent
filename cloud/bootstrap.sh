@@ -50,7 +50,7 @@ CRM_SA="$CRM_SA_NAME@$PROJECT.iam.gserviceaccount.com"; MQ_SA="$MQ_SA_NAME@$PROJ
 WEBHOOK_HOST="$(printf '%s' "${WEBHOOK_HOST:-}" | tr '[:upper:]' '[:lower:]')"
 WEBHOOK_MODE="$(printf '%s' "${WEBHOOK_MODE:-}" | tr '[:upper:]' '[:lower:]')"
 RELAY_SVC=g9-crm-wa-relay; RELAY_SA_NAME=g9-crm-relay; RELAY_SA="$RELAY_SA_NAME@$PROJECT.iam.gserviceaccount.com"
-RELAY_PORT=8791; RELAY_IMAGE="${RELAY_IMAGE:-docker.io/library/caddy:2.11.2-alpine}"
+RELAY_PORT=8791; RELAY_IMAGE_GIVEN="${RELAY_IMAGE:-}"; RELAY_IMAGE="${RELAY_IMAGE:-docker.io/library/caddy:2.11.2-alpine}"
 APPROVERS="${APPROVERS:-$(gcloud config get-value account 2>/dev/null || true)}"
 APPROVERS="$(printf '%s' "$APPROVERS" | tr ',;' '  ' | tr '[:upper:]' '[:lower:]' | xargs)"
 AAA_NORM_BUCKET="$(printf '%s' "${AAA_NORM_BUCKET:-}" | tr '[:upper:]' '[:lower:]' | sed 's#^gs://##; s#/.*$##')"
@@ -85,6 +85,11 @@ RELAY_JSON="$(gcloud run services describe "$RELAY_SVC" "${GR[@]}" --format=json
 RELAY_FOUND="$(printf '%s' "$RELAY_JSON" | jq -r '.metadata.name // empty' 2>/dev/null || true)"
 RELAY_URL_NOW="$(printf '%s' "$RELAY_JSON" | jq -r '.status.url // empty' 2>/dev/null || true)"
 [[ "$RELAY_URL_NOW" =~ ^https://[a-z0-9.-]+\.run\.app$ ]] || RELAY_URL_NOW=""
+# a kept relay is redeployed with the image it already runs (unless RELAY_IMAGE is given), not the kit's default
+if [ -n "$RELAY_FOUND" ] && [ -z "$RELAY_IMAGE_GIVEN" ]; then
+  RELAY_IMAGE_NOW="$(printf '%s' "$RELAY_JSON" | jq -r '.spec.template.spec.containers[0].image // empty' 2>/dev/null || true)"
+  if [[ "$RELAY_IMAGE_NOW" =~ ^[a-z0-9.-]+(:[0-9]{1,5})?/[a-z0-9._/-]+(:[A-Za-z0-9._-]{1,128})?(@sha256:[0-9a-f]{64})?$ ]]; then RELAY_IMAGE="$RELAY_IMAGE_NOW"; fi
+fi
 WEBHOOK_KEPT=""
 if [ -z "$WEBHOOK_MODE" ]; then
   OLD_META="$(gcloud compute instances describe "$CRM_VM" "${GZ[@]}" --format=json 2>/dev/null || true)"
@@ -338,7 +343,13 @@ if [ "$WEBHOOK_MODE" = cloudrun ]; then
       echo "   조직 정책이 공개 호출(allUsers)을 막음 → WEBHOOK_HOST=<도메인>(W1)"
       echo "   Docker Hub 내려받기 한도 → RELAY_IMAGE=<다른 저장소의 caddy 이미지>"
     fi
-    die "WhatsApp 웹훅 전달 서비스를 배포하지 못했습니다 — 위 메시지를 확인하세요(웹훅 없이 쓰려면 WEBHOOK_MODE=off)"
+    # the service that already runs keeps serving: go on with it rather than stop the whole upgrade
+    if [ -n "$RELAY_FOUND" ] && [ -n "$RELAY_URL_NOW" ]; then
+      echo "!! 전달 서비스를 다시 배포하지 못했습니다 — 지금 돌고 있는 판($RELAY_URL_NOW)을 그대로 두고 설치를 계속합니다."
+      echo "   $CRM_VM 의 내부 IP 가 바뀌었다면($CRM_IP) 원인을 고친 뒤 이 명령을 다시 실행하세요."
+    else
+      die "WhatsApp 웹훅 전달 서비스를 배포하지 못했습니다 — 위 메시지를 확인하세요(웹훅 없이 쓰려면 WEBHOOK_MODE=off)"
+    fi
   fi
   PUBLIC_URL="$(gcloud run services describe "$RELAY_SVC" "${GR[@]}" --format='value(status.url)')"
   [[ "$PUBLIC_URL" =~ ^https://[a-z0-9.-]+\.run\.app$ ]] || die "Cloud Run 주소가 이상합니다: ${PUBLIC_URL:-없음}"
