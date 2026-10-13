@@ -468,6 +468,8 @@ DB · 자격 증명 · MQ 비밀번호 · 인증서는 그대로이고, 코드�
 
 ## 10. WhatsApp 웹훅 켜기 (나중에)
 
+> **2026-10-13 (PRD §3 R11).** Apps Script 웹 앱 URL 은 웹훅 주소로 쓰지 않습니다 — 요청 헤더를 읽지 못해 Meta 서명(`X-Hub-Signature-256`)을 확인할 수 없습니다. 도메인 없이 여는 기본 방법(W2′, Cloud Run `*.run.app` → 이 VM 내부 IP)은 키트 0.8.0 에서 만듭니다. 아래 순서(값 5개를 먼저 넣고 연결)는 번호 연결 전에는 할 수 없습니다 — 번호 연결과 함께 하는 순서는 `docs/WHATSAPP_ONBOARDING_REVIEW.md` §5(2026-10-13 고침)를 따르세요. 이 절은 도메인이 이미 있을 때(W1)의 웹훅 부분만 설명합니다.
+
 Meta 가 웹훅을 부르려면 공개 HTTPS 주소가 필요합니다. 도메인을 하나 정하고(예 `wa.example.com`) bootstrap 을 다시 실행합니다.
 
 ```bash
@@ -476,7 +478,7 @@ WEBHOOK_HOST=wa.example.com bash g9-crm-kit/cloud/bootstrap.sh
 
 1. 고정 IP `g9-crm-ip` 를 만들어 g9-crm 에 붙이고, 방화벽 `g9-allow-https`(443, 우선순위 800) · 태그 `g9-crm-web` 을 더합니다. 외부 IP 로는 443 만 닿습니다 — `default-allow-ssh`(0.0.0.0/0 → 22) 같은 기본 규칙은 차단 규칙 `g9-deny-ingress` 가 먼저 막습니다(차단 규칙이 없으면 bootstrap 이 외부 IP 를 붙이기 전에 멈춤).
 2. CRM VM 에 caddy 를 깔고 `https://<도메인>/webhooks/whatsapp` 만 127.0.0.1:8790 으로 넘깁니다. 다른 경로는 404, 본문은 3.5 MiB 까지. 인증서는 자동(443 TLS-ALPN)입니다.
-3. 끝에 나오는 대로 DNS 를 설정합니다: `DNS A 레코드: wa.example.com -> <IP>`. DNS 가 퍼지면 caddy 가 인증서를 받습니다.
+3. 끝에 나오는 대로 DNS 를 설정합니다: `DNS A 레코드: wa.example.com -> <IP>`. Cloudflare 라면 'DNS only'(주황 구름 끔)로 둡니다 — 프록시를 켜면 인증서를 받지 못하고 본문이 제3자를 거칩니다. DNS 가 퍼지면(`dig +short wa.example.com`) VM 에서 `sudo systemctl restart caddy` 로 인증서를 바로 받게 합니다. 수신기를 켜기 전(값을 넣기 전)에는 웹훅 주소가 502 로 답하는 것이 정상입니다.
 4. `sudo g9crm cred set wa` 로 값 5개를 넣습니다(아직이라면).
 5. Meta 개발자 앱 → WhatsApp → 구성 → 콜백 URL `https://wa.example.com/webhooks/whatsapp`, 확인 토큰 = `cred set wa` 에 넣은 값 → 확인 및 저장 → 웹훅 필드 구독: `messages` · `smb_message_echoes` · `history` · `smb_app_state_sync` · `account_update` · `user_id_update`(공존 연결에 필요. 지금 CRM 은 `messages` · `smb_message_echoes` · `history` · `user_id_update` 를 처리하고, `smb_app_state_sync` · `account_update` 는 다음 키트에서). 일부 웹훅은 앱이 개발 모드면 오지 않으므로 운영 전에 앱을 공개(Live)로 바꿉니다.
 
@@ -527,7 +529,8 @@ done
 | 3.5 MiB 넘는 웹훅 본문 | caddy 2.6 이 413 이 아니라 502 로 거절 | Meta 는 그보다 큰 본문을 보내지 않음 |
 | 관리 화면 RabbitMQ | 플러그인은 켜져 있지만 로그인할 관리 계정 없음 | `sudo g9mq status` 사용 |
 | 화면의 [승인 요청] · 발송 | **v0.7.0** 쓴 글은 발송 승인 대기까지(24시간 창 · 수신 거부 확인). 발송기 없음(`WA_SEND_ENABLED=false`) · 템플릿 · 첨부 없음 | WhatsApp 발송기와 승인된 템플릿(PRD Q28 · Q71) |
-| 거래 | **v0.7.0** 담당자가 만들고 옮김, 탐색 · 제시만 자동. 문의에서 거래를 자동으로 만들지 않음(G9 어시스트가 제안) · 서류 · PI 파일 첨부 없음 | 문의 → 거래 자동 생성을 켤지(Q73), 파일 보관 |
+| WhatsApp 웹훅 주소 · 번호 연결 | 도메인(W1) 방식만 있고 꺼짐. 공존 연결 페이지 · 동기화 명령 없음 | 키트 0.8.0 후보: Cloud Run 통과 전달(W2′) · 확인 전용 시작 · 연결 페이지 · 코드 교환 · `wa sync` · `/privacy`(PRD Q53 · §3 R11) |
+| 거래 | **v0.7.0** 담당자가 만들고 옮김, 탐색 · 제시만 자동. 문의에서 거래를 자동으로 만들지 않음(G9 어시스트가 제안) · 서류 · PI 파일 첨부 없음 | 파일 보관, ERP 연동(PRD Q79 — 문의 → 거래 자동 생성은 하지 않기로 결정, Q78) |
 
 ## 13. 키트 만들기 (개발 환경)
 
