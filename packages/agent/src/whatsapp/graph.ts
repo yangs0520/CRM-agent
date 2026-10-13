@@ -12,7 +12,9 @@
  *
  * Tokens and the app secret are `Secret`s: sent only to the Graph host (bearer header, or the exchange's query string),
  * never put into an error, a log line or a return value other than the exchanged token itself. Errors carry the HTTP
- * status, Meta's error code / subcode and a shortened message with anything token-like removed.
+ * status, Meta's error code / subcode and a shortened message with the call's own secrets (token, app secret, code)
+ * and anything else token-like removed. Replies are read with a running size cap (a missing or false Content-Length
+ * never makes the client buffer more than GRAPH_MAX_RESPONSE_BYTES); list items that are not objects are skipped.
  */
 import { Secret } from "./config.js";
 import { META_ID_RE, type SyncType } from "../storage/wa-onboarding.js";
@@ -60,6 +62,12 @@ export interface PhoneNumber {
 /** Anything token-like (long runs of letters and digits) out of a message Meta wrote. */
 export const scrub = (s: string): string => s.replace(/[A-Za-z0-9_|-]{32,}/gu, "[…]").replace(/\s+/gu, " ").trim().slice(0, 200);
 
+/** `s` without any occurrence of the given secret values (longest first, so a secret inside another goes too). */
+const redact = (s: string, secrets: readonly string[]): string =>
+  [...secrets].filter((x) => x.length >= 4).sort((a, b) => b.length - a.length).reduce((t, x) => t.split(x).join("[…]"), s);
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
 function checkBase(base: string): string {
   let u: URL;
   try {
@@ -104,7 +112,7 @@ export class WaGraph {
     metaId(appId, "앱 ID");
     if (!/^[A-Za-z0-9_.#|-]{8,2048}$/u.test(code)) throw new GraphError("INPUT", "연결 코드 형식이 아닙니다");
     const q = new URLSearchParams({ client_id: appId, client_secret: appSecret.reveal(), code });
-    const body = await this.#call("GET", "/oauth/access_token", { query: q, auth: null });
+    const body = await this.#call("GET", "/oauth/access_token", { query: q, auth: null, secrets: [appSecret.reveal(), code] });
     const token = (body as { access_token?: unknown }).access_token;
     if (typeof token !== "string" || !/^[A-Za-z0-9._|-]{20,1024}$/u.test(token)) throw new GraphError("SCHEMA", "코드 교환 응답에 토큰이 없습니다");
     return new Secret(token);
@@ -116,14 +124,14 @@ export class WaGraph {
     const body = await this.#call("GET", "/debug_token", {
       query: new URLSearchParams({ input_token: token.reveal() }),
       auth: new Secret(`${appId}|${appSecret.reveal()}`),
+      secrets: [token.reveal(), appSecret.reveal()],
     });
-    const data = (body as { data?: { granular_scopes?: unknown; is_valid?: unknown } }).data;
-    if (!data || typeof data !== "object") throw new GraphError("SCHEMA", "debug_token 응답 형식이 다릅니다");
+    const data = (body as { data?: unknown }).data;
+    if (!isObject(data)) throw new GraphError("SCHEMA", "debug_token 응답 형식이 다릅니다");
     if (data.is_valid === false) throw new GraphError("HTTP", "토큰이 유효하지 않습니다(debug_token)");
     const ids = new Set<string>();
-    for (const g of Array.isArray(data.granular_scopes) ? data.granular_scopes : []) {
-      const s = g as { scope?: unknown; target_ids?: unknown };
-      if (s.scope !== "whatsapp_business_management" || !Array.isArray(s.target_ids)) continue;
+    for (const s of Array.isArray(data.granular_scopes) ? data.granular_scopes : []) {
+      if (!isObject(s) || s.scope !== "whatsapp_business_management" || !Array.isArray(s.target_ids)) continue;
       for (const id of s.target_ids) if (typeof id === "string" && META_ID_RE.test(id)) ids.add(id);
     }
     return [...ids];
@@ -135,9 +143,8 @@ export class WaGraph {
     });
     const data = (body as { data?: unknown }).data;
     if (!Array.isArray(data)) throw new GraphError("SCHEMA", "전화번호 목록 응답 형식이 다릅니다");
-    return data.flatMap((p): PhoneNumber[] => {
-      const r = p as Record<string, unknown>;
-      if (typeof r.id !== "string" || !META_ID_RE.test(r.id)) return [];
+    return data.flatMap((r): PhoneNumber[] => {
+      if (!isObject(r) || typeof r.id !== "string" || !META_ID_RE.test(r.id)) return [];
       const str = (k: string) => (typeof r[k] === "string" ? (r[k] as string) : null);
       return [{ id: r.id, display_phone_number: str("display_phone_number"), verified_name: str("verified_name"), platform_type: str("platform_type"), quality_rating: str("quality_rating") }];
     });
@@ -153,9 +160,10 @@ export class WaGraph {
     const body = await this.#call("GET", `/${metaId(wabaId, "WABA ID")}/subscribed_apps`, {});
     const data = (body as { data?: unknown }).data;
     if (!Array.isArray(data)) throw new GraphError("SCHEMA", "구독 앱 목록 응답 형식이 다릅니다");
-    return data.map((a) => {
-      const d = ((a as { whatsapp_business_api_data?: unknown }).whatsapp_business_api_data ?? a) as Record<string, unknown>;
-      return { id: typeof d.id === "string" ? d.id : null, name: typeof d.name === "string" ? d.name : null };
+    return data.flatMap((a) => {
+      if (!isObject(a)) return [];
+      const d = isObject(a.whatsapp_business_api_data) ? a.whatsapp_business_api_data : a;
+      return [{ id: typeof d.id === "string" ? d.id : null, name: typeof d.name === "string" ? d.name : null }];
     });
   }
 
@@ -176,8 +184,9 @@ export class WaGraph {
     return { request_id: typeof id === "string" && id.length <= 200 ? id : null };
   }
 
-  async #call(method: "GET" | "POST", path: string, opts: { query?: URLSearchParams; json?: unknown; auth?: Secret | null }): Promise<unknown> {
+  async #call(method: "GET" | "POST", path: string, opts: { query?: URLSearchParams; json?: unknown; auth?: Secret | null; secrets?: string[] }): Promise<unknown> {
     const auth = opts.auth === undefined ? this.#token : opts.auth;
+    const secrets = [...(opts.secrets ?? []), ...(auth ? [auth.reveal()] : [])];
     if (opts.auth === undefined && !auth) throw new GraphError("INPUT", "접근 토큰이 없습니다(연결 전이거나 WA_ACCESS_TOKEN 없음)");
     const url = `${this.base}/${this.version}${path}${opts.query ? `?${opts.query.toString()}` : ""}`;
     const headers: Record<string, string> = { Accept: "application/json" };
@@ -196,10 +205,11 @@ export class WaGraph {
     let text: string;
     try {
       const declared = Number(res.headers.get("content-length") ?? 0);
-      if (declared > GRAPH_MAX_RESPONSE_BYTES) throw new GraphError("TOO_LARGE", "Graph API 응답이 너무 큽니다", res.status);
-      const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.length > GRAPH_MAX_RESPONSE_BYTES) throw new GraphError("TOO_LARGE", "Graph API 응답이 너무 큽니다", res.status);
-      text = buf.toString("utf8");
+      if (declared > GRAPH_MAX_RESPONSE_BYTES) {
+        await res.body?.cancel().catch(() => {});
+        throw new GraphError("TOO_LARGE", "Graph API 응답이 너무 큽니다", res.status);
+      }
+      text = (await readCapped(res, GRAPH_MAX_RESPONSE_BYTES)).toString("utf8");
     } catch (err) {
       if (err instanceof GraphError) throw err;
       if (ctl.signal.aborted) throw new GraphError("TIMEOUT", `Graph API 응답 없음(${Math.round(this.#timeoutMs / 1000)}초)`, res.status);
@@ -217,12 +227,31 @@ export class WaGraph {
       const e = (body as { error?: { message?: unknown; code?: unknown; error_subcode?: unknown } } | null)?.error;
       const code = typeof e?.code === "number" ? e.code : null;
       const sub = typeof e?.error_subcode === "number" ? e.error_subcode : null;
-      const msg = typeof e?.message === "string" ? scrub(e.message) : "";
+      const msg = typeof e?.message === "string" ? scrub(redact(e.message, secrets)) : "";
       throw new GraphError("HTTP", `Graph API ${res.status}${code !== null ? ` · 코드 ${code}${sub !== null ? `/${sub}` : ""}` : ""}${msg ? ` — ${msg}` : ""}`, res.status, code, sub);
     }
     if (body === null || typeof body !== "object") throw new GraphError("SCHEMA", "Graph API 응답 형식이 다릅니다", res.status);
     return body;
   }
+}
+
+/** The body bytes, reading at most `max` (one byte more cancels the stream: TOO_LARGE). */
+async function readCapped(res: Response, max: number): Promise<Buffer> {
+  if (!res.body) return Buffer.alloc(0);
+  const reader = res.body.getReader();
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel().catch(() => {});
+      throw new GraphError("TOO_LARGE", "Graph API 응답이 너무 큽니다", res.status);
+    }
+    chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+  }
+  return Buffer.concat(chunks, size);
 }
 
 /** WA_GRAPH_BASE / WA_GRAPH_VERSION from the environment (defaults: graph.facebook.com, v24.0). */

@@ -1,0 +1,176 @@
+/**
+ * The public privacy policy page (`crm privacy-page`, PRD §3 D23): Meta asks every app for a privacy policy URL, and
+ * `sudo g9crm privacy` installs this page as /srv/g9-crm/public/privacy.html, served at <CRM_PUBLIC_URL>/privacy.
+ *
+ * One complete HTML document, Korean first and then English, describing what the CRM actually does with WhatsApp data
+ * (what is received, why, where it is kept, who else processes it, how long, the person's rights). The only inputs
+ * are the company name, a contact e-mail address and the date; they are validated (no control or format characters,
+ * no angle brackets) and HTML-escaped wherever they appear. No scripts, no external resources (fonts, images, styles):
+ * inline CSS only, so the page works under a `default-src 'none'; style-src 'unsafe-inline'` policy.
+ */
+import { ConfigError } from "./config.js";
+
+export interface PrivacyPageInput {
+  company: string;
+  contact: string;
+  /** Effective date, YYYY-MM-DD. */
+  date: string;
+}
+
+export const PRIVACY_EMAIL_RE = /^[^\s@<>]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$/u;
+export const COMPANY_MAX = 80;
+const UNSAFE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>]/u;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/u;
+
+/** Python html.escape(quote=True). */
+const esc = (value: string): string =>
+  value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#x27;");
+
+/** Checked page inputs (ConfigError in Korean otherwise); `today` (KST date) when no date is given. */
+export function checkPrivacyInput(raw: { company?: unknown; contact?: unknown; date?: unknown }, today: string): PrivacyPageInput {
+  const company = typeof raw.company === "string" ? raw.company.trim() : "";
+  const n = [...company].length;
+  if (n < 1 || n > COMPANY_MAX) throw new ConfigError(`회사 이름(--company)은 1~${COMPANY_MAX}자입니다`);
+  if (UNSAFE.test(company)) throw new ConfigError("회사 이름(--company)에 제어 문자나 < > 를 넣을 수 없습니다");
+  const contact = typeof raw.contact === "string" ? raw.contact.trim() : "";
+  if (!PRIVACY_EMAIL_RE.test(contact) || UNSAFE.test(contact)) throw new ConfigError("연락 이메일(--contact)이 이메일 주소 형식이 아닙니다");
+  const date = raw.date === undefined || raw.date === "" ? today : raw.date;
+  if (typeof date !== "string" || !DATE_RE.test(date) || Number.isNaN(Date.parse(`${date}T00:00:00Z`)) || new Date(`${date}T00:00:00Z`).toISOString().slice(0, 10) !== date) {
+    throw new ConfigError("시행일(--date)은 YYYY-MM-DD 로 적습니다");
+  }
+  return { company, contact, date };
+}
+
+const CSS = `
+:root{color-scheme:light dark}
+body{margin:0;padding:24px 16px 48px;font:16px/1.65 system-ui,-apple-system,"Segoe UI","Apple SD Gothic Neo","Malgun Gothic",sans-serif;color:#1b1b1b;background:#fff}
+main{max-width:760px;margin:0 auto}
+h1{font-size:1.55em;line-height:1.3;margin:0 0 .3em}
+h2{font-size:1.1em;margin:1.7em 0 .4em}
+p,li{overflow-wrap:anywhere}
+ul{padding-left:1.3em}
+.meta{color:#555;margin:0 0 1.5em}
+hr{border:0;border-top:1px solid #ddd;margin:3em 0}
+a{color:#0b57d0}
+@media (prefers-color-scheme:dark){body{color:#e6e6e6;background:#151515}.meta{color:#aaa}hr{border-top-color:#333}a{color:#8ab4f8}}
+`.trim();
+
+/** The page as one HTML document (UTF-8). Inputs must come from `checkPrivacyInput`. */
+export function renderPrivacyPage(input: PrivacyPageInput): string {
+  const company = esc(input.company);
+  const contact = esc(input.contact);
+  const date = esc(input.date);
+  const ko = `<article lang="ko" id="ko">
+<h1>개인정보 처리방침</h1>
+<p class="meta">${company} · 시행일 ${date} · <a href="#en">English</a></p>
+
+<h2>1. 운영자</h2>
+<p>이 방침은 ${company}(이하 “회사”)가 WhatsApp 으로 받은 개인정보를 어떻게 다루는지 설명합니다. 문의: ${contact}</p>
+
+<h2>2. 받는 WhatsApp 정보</h2>
+<ul>
+<li>WhatsApp 전화번호</li>
+<li>WhatsApp 프로필 이름</li>
+<li>주고받은 메시지, 그리고 첨부 파일의 메타데이터(종류 · 크기 등)</li>
+<li>회사 WhatsApp Business 앱의 연락처에 저장된 이름</li>
+</ul>
+
+<h2>3. 이용 목적</h2>
+<ul>
+<li>차량 문의에 답하기</li>
+<li>견적 보내기</li>
+<li>수출 거래 진행</li>
+<li>대화 기록 보관</li>
+</ul>
+
+<h2>4. 보관 장소</h2>
+<p>회사가 관리하는 Google Cloud 서울 리전의 서버에 보관합니다.</p>
+
+<h2>5. 함께 처리하는 곳</h2>
+<ul>
+<li>Meta — WhatsApp 서비스 제공자로서 메시지를 전달합니다.</li>
+<li>AI 서비스 — 문의 내용을 읽는 데 도움을 받을 수 있습니다. 이때 전화번호와 이름은 지운 뒤 보냅니다.</li>
+</ul>
+
+<h2>6. 보관 기간</h2>
+<ul>
+<li>WhatsApp 이 보낸 원본 알림(웹훅)은 30일 뒤 지웁니다.</li>
+<li>대화 기록은 거래 관계가 이어지는 동안, 또는 삭제를 요청하실 때까지 보관합니다. 법령이 더 오래 보관하도록 정한 경우에는 그 기간 동안 보관합니다.</li>
+</ul>
+
+<h2>7. 정보 주체의 권리</h2>
+<p>내 정보의 열람 · 정정 · 삭제는 ${contact} 로 요청하실 수 있습니다. 메시지를 더 받고 싶지 않으면 STOP 이라고 답장하세요.</p>
+
+<h2>8. 판매하지 않음</h2>
+<p>회사는 개인정보를 팔지 않습니다.</p>
+
+<h2>9. 변경</h2>
+<p>이 방침이 바뀌면 이 페이지에 새 내용을 올리고 시행일을 바꿉니다. 시행일: ${date}</p>
+</article>`;
+  const en = `<article lang="en" id="en">
+<h1>Privacy Policy</h1>
+<p class="meta">${company} · Effective ${date} · <a href="#ko">한국어</a></p>
+
+<h2>1. Who we are</h2>
+<p>This policy explains how ${company} (“we”) handles personal data received through WhatsApp. Contact: ${contact}</p>
+
+<h2>2. WhatsApp data we receive</h2>
+<ul>
+<li>Your WhatsApp phone number</li>
+<li>Your WhatsApp profile name</li>
+<li>The messages we exchange, and metadata of their attachments (type, size and similar)</li>
+<li>Names saved in the contacts of our WhatsApp Business app</li>
+</ul>
+
+<h2>3. Why we use it</h2>
+<ul>
+<li>To answer vehicle inquiries</li>
+<li>To send quotes</li>
+<li>To carry out export deals</li>
+<li>To keep a record of the conversation</li>
+</ul>
+
+<h2>4. Where it is kept</h2>
+<p>On servers we control on Google Cloud, in the Seoul region.</p>
+
+<h2>5. Who else processes it</h2>
+<ul>
+<li>Meta — as the provider of WhatsApp, it delivers the messages.</li>
+<li>An AI service may help us read inquiries. Phone numbers and names are removed before anything is sent to it.</li>
+</ul>
+
+<h2>6. How long we keep it</h2>
+<ul>
+<li>Raw webhook notifications from WhatsApp are deleted after 30 days.</li>
+<li>Conversation records are kept while our business relationship lasts, or until you ask us to delete them, unless the law requires us to keep them longer.</li>
+</ul>
+
+<h2>7. Your rights</h2>
+<p>You can ask for access to, correction of or deletion of your data at ${contact}. Reply STOP to stop receiving messages from us.</p>
+
+<h2>8. We do not sell personal data</h2>
+<p>We do not sell your personal data.</p>
+
+<h2>9. Changes</h2>
+<p>If this policy changes, we will post the new version on this page and update the date. Effective date: ${date}</p>
+</article>`;
+  return `<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>개인정보 처리방침 · Privacy Policy — ${company}</title>
+<style>
+${CSS}
+</style>
+</head>
+<body>
+<main>
+${ko}
+<hr>
+${en}
+</main>
+</body>
+</html>
+`;
+}
