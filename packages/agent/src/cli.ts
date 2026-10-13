@@ -7,7 +7,7 @@
  *   crm llm-pin [--env ANTHROPIC_API_KEY] [--save]
  *   crm import-workspace <dir>
  *   crm --pglite <dir> trial --data <dir> [--date YYYY-MM-DD] [--port 8766]
- *   crm wa-webhook [--port 8790]                       WhatsApp webhook (127.0.0.1 behind the TLS proxy)
+ *   crm wa-webhook [--port 8790]                       WhatsApp webhook (127.0.0.1 behind the proxy)
  *   crm wa-worker [--once] [--interval 5]               inbox → customers → message log → inquiries
  *   crm messages import-export --file <txt> --me <name> [--customer-phone +…] [--customer-id C…] [--utc-offset +09:00]
  *   crm messages export-for-labeling --out <jsonl> [--limit N]
@@ -85,11 +85,14 @@ commands:
                                   (dashboard_<D>.json [+ lot_norm / nodes]); needs --pglite, sends nothing,
                                   default 127.0.0.1:${TRIAL_PORT}
   wa-webhook [--port P]           WhatsApp webhook, 127.0.0.1 only (default WA_WEBHOOK_PORT or 8790); env WA_APP_SECRET(_FILE),
-                                  WA_APP_SECRET_PREVIOUS(_FILE), WA_WEBHOOK_VERIFY_TOKEN(_FILE), WA_WABA_ID, WA_PHONE_NUMBER_ID,
-                                  WA_WEBHOOK_MAX_BYTES; database CRM_WA_INGEST_DATABASE_URL (else CRM_DATABASE_URL)
+                                  WA_APP_SECRET_PREVIOUS(_FILE), WA_WEBHOOK_VERIFY_TOKEN(_FILE), WA_WEBHOOK_MAX_BYTES;
+                                  WA_WABA_ID + WA_PHONE_NUMBER_ID set together (both unset = pending mode: the handshake works
+                                  and every signed body is stored for the worker); database CRM_WA_INGEST_DATABASE_URL (else
+                                  CRM_DATABASE_URL)
   wa-worker [--once] [--interval S]
                                   WhatsApp inbox → customers → message log → classification → inquiries (receives only;
-                                  WA_SEND_ENABLED must stay false); --once for cron and tests
+                                  WA_SEND_ENABLED must stay false); env WA_WABA_ID + WA_PHONE_NUMBER_ID: entries of other
+                                  accounts are skipped; --once for cron and tests
   messages import-export --file F --me NAME [--customer-phone N | --customer-id ID] [--utc-offset +09:00]
                                   a WhatsApp "Export chat" .txt into the message log (history: no inquiries, no window)
   messages export-for-labeling --out F [--limit N]
@@ -154,49 +157,56 @@ async function openDb(pgliteDir: string | undefined, env: NodeJS.ProcessEnv): Pr
 class UsageError extends Error {}
 
 export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
-  const { values, positionals } = parseArgs({
-    args: argv,
-    allowPositionals: true,
-    options: {
-      pglite: { type: "string" },
-      host: { type: "string", default: "127.0.0.1" },
-      port: { type: "string" },
-      data: { type: "string" },
-      date: { type: "string" },
-      env: { type: "string" },
-      save: { type: "boolean", default: false },
-      once: { type: "boolean", default: false },
-      interval: { type: "string" },
-      file: { type: "string" },
-      me: { type: "string" },
-      "customer-phone": { type: "string" },
-      "customer-id": { type: "string" },
-      "utc-offset": { type: "string" },
-      out: { type: "string" },
-      source: { type: "string" },
-      by: { type: "string" },
-      apply: { type: "boolean", default: false },
-      limit: { type: "string" },
-      set: { type: "string" },
-      json: { type: "boolean", default: false },
-      bootstrap: { type: "string" },
-      seed: { type: "string" },
-      bucket: { type: "string" },
-      release: { type: "string" },
-      lane: { type: "string" },
-      timeout: { type: "string" },
-      after: { type: "string" },
-      upto: { type: "string" },
-      type: { type: "string" },
-      remote: { type: "boolean", default: false },
-      brief: { type: "boolean", default: false },
-      company: { type: "string" },
-      contact: { type: "string" },
-      "result-fd": { type: "string" },
-      "timeout-minutes": { type: "string" },
-      help: { type: "boolean", short: "h", default: false },
-    },
-  });
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: argv,
+      allowPositionals: true,
+      options: {
+        pglite: { type: "string" },
+        host: { type: "string", default: "127.0.0.1" },
+        port: { type: "string" },
+        data: { type: "string" },
+        date: { type: "string" },
+        env: { type: "string" },
+        save: { type: "boolean", default: false },
+        once: { type: "boolean", default: false },
+        interval: { type: "string" },
+        file: { type: "string" },
+        me: { type: "string" },
+        "customer-phone": { type: "string" },
+        "customer-id": { type: "string" },
+        "utc-offset": { type: "string" },
+        out: { type: "string" },
+        source: { type: "string" },
+        by: { type: "string" },
+        apply: { type: "boolean", default: false },
+        limit: { type: "string" },
+        set: { type: "string" },
+        json: { type: "boolean", default: false },
+        bootstrap: { type: "string" },
+        seed: { type: "string" },
+        bucket: { type: "string" },
+        release: { type: "string" },
+        lane: { type: "string" },
+        timeout: { type: "string" },
+        after: { type: "string" },
+        upto: { type: "string" },
+        type: { type: "string" },
+        remote: { type: "boolean", default: false },
+        brief: { type: "boolean", default: false },
+        company: { type: "string" },
+        contact: { type: "string" },
+        "result-fd": { type: "string" },
+        "timeout-minutes": { type: "string" },
+        help: { type: "boolean", short: "h", default: false },
+      },
+    });
+  } catch (err) {
+    console.error(`crm: ${(err as Error).message}\n\n${USAGE}`);
+    return 2;
+  }
+  const { values, positionals } = parsed;
   const [command, ...rest] = positionals;
   if (values.help || !command) {
     console.log(USAGE);
