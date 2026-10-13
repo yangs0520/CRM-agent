@@ -16,7 +16,7 @@
 #   wa subscribe               앱 구독(subscribed_apps) 다시
 #   wa sync [contacts|history|both]   연락처 → 이력 동기화 요청(연결 뒤 24시간 안 · 웹훅이 온 뒤 · 각 한 번)
 #   privacy                    회사 이름 · 연락 이메일 → 개인정보처리방침 <공개 주소>/privacy
-#   erp feed|ack|link|status … ERP 접속 포인트 (docs/ERP_INTERFACE.md)
+#   erp feed|ack|link|unlink|status …   ERP 접속 포인트 (docs/ERP_INTERFACE.md)
 #   mq-check [--release R]     AAA 검색 MQ 왕복 시험 한 번(TLS · 로그인 · 응답 큐 · 최소 X2) → "worker 가 N ms 에 답함" / "worker 없음"
 #   x5-check ['<lot_key>' …]   X5 출품 조회 한 번(메타데이터 ID 토큰 → POST /x5/lots) — 키 없이는 시험 키(없음이 정상)
 #   sync                       버킷 동기화 한 번(요청 처리 → 상태 파일 올리기) — 서비스와 겹쳐도 요청은 한 번만 적용

@@ -1025,7 +1025,7 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
  * A kit folder (cloud/ only) and a fake gcloud that keeps a little state: whether the VMs and the relay service exist,
  * the CRM VM's metadata, the firewall rules. Every call is recorded (arguments separated by \x1f).
  */
-function fakeCloud(state: { vm?: boolean; relay?: boolean; relayImage?: string; meta?: Record<string, string>; nat?: string; deployFail?: string; noAllUsers?: boolean; exclusion?: boolean } = {}) {
+function fakeCloud(state: { vm?: boolean; relay?: boolean; relayImage?: string; relayReady?: string; relayCreated?: string; meta?: Record<string, string>; nat?: string; deployFail?: string; noAllUsers?: boolean; exclusion?: boolean } = {}) {
   const root = tmp("g9-boot-");
   const kit = join(root, "kit/g9-crm-kit");
   const s = join(root, "state");
@@ -1036,6 +1036,8 @@ function fakeCloud(state: { vm?: boolean; relay?: boolean; relayImage?: string; 
   if (state.vm) for (const vm of ["g9-crm", "g9-mq"]) writeFileSync(join(s, `vm_${vm}`), "");
   if (state.relay) writeFileSync(join(s, "relay_url"), RUN_URL);
   writeFileSync(join(s, "relay_image"), state.relayImage ?? "docker.io/library/caddy:2.11.2-alpine");
+  writeFileSync(join(s, "relay_ready"), state.relayReady ?? "g9-crm-wa-relay-00001-abc");
+  writeFileSync(join(s, "relay_created"), state.relayCreated ?? state.relayReady ?? "g9-crm-wa-relay-00001-abc");
   writeFileSync(join(s, "meta.json"), JSON.stringify(Object.entries(state.meta ?? {}).map(([key, value]) => ({ key, value }))));
   writeFileSync(join(s, "nat"), state.nat ?? "");
   if (state.deployFail) writeFileSync(join(s, "deploy_fail"), state.deployFail);
@@ -1050,7 +1052,7 @@ S=${s}
 a="$*"
 case "$a" in
   "run services describe g9-crm-wa-relay"*"--format=json"*) [ -s "$S/relay_url" ] || { echo "ERROR: Cannot find service" >&2; exit 1; }
-     jq -n --arg u "$(cat "$S/relay_url")" --arg i "$(cat "$S/relay_image")" '{metadata: {name: "g9-crm-wa-relay"}, spec: {template: {spec: {containers: [{image: $i}]}}}, status: {url: $u}}'; exit 0 ;;
+     jq -n --arg u "$(cat "$S/relay_url")" --arg i "$(cat "$S/relay_image")" --arg r "$(cat "$S/relay_ready")" --arg c "$(cat "$S/relay_created")" '{metadata: {name: "g9-crm-wa-relay"}, spec: {template: {spec: {containers: [{image: $i}]}}}, status: {url: $u, latestReadyRevisionName: $r, latestCreatedRevisionName: $c}}'; exit 0 ;;
   "run services describe g9-crm-wa-relay"*) [ -s "$S/relay_url" ] && { cat "$S/relay_url"; echo; exit 0; }; echo "ERROR: Cannot find service" >&2; exit 1 ;;
   "run deploy g9-crm-wa-relay"*) if [ -s "$S/deploy_fail" ]; then cat "$S/deploy_fail" >&2; exit 1; fi
      echo "Deploying container to Cloud Run service [g9-crm-wa-relay]" >&2; printf '%s' "${RUN_URL}" > "$S/relay_url"; echo "Service URL: ${RUN_URL}"; exit 0 ;;
@@ -1128,7 +1130,10 @@ describe.skipIf(!JQ)("bootstrap.sh with a fake gcloud", () => {
       expect(c.find("compute", "addresses", "create")).toEqual([]);
       expect(r.stdout).toContain(`Meta 콜백 URL:           ${RUN_URL}/webhooks/whatsapp`);
       expect(r.stdout).toContain(`개인정보처리방침 URL:    ${RUN_URL}/privacy`);
-      expect(r.stdout).toContain("앱 도메인 · 허용 도메인: g9-crm-wa-relay-123456789012.asia-northeast3.run.app");
+      expect(r.stdout).toContain("앱 도메인:               g9-crm-wa-relay-123456789012.asia-northeast3.run.app   (JavaScript SDK 허용 도메인: https://g9-crm-wa-relay-123456789012.asia-northeast3.run.app)");
+      // the Meta app comes first: its secret and the Embedded Signup configuration are what steps 1 and 2 ask for
+      expect(r.stdout.indexOf("먼저 Meta 개발자 앱")).toBeLessThan(r.stdout.indexOf("1. sudo g9crm cred set wa-hook"));
+      expect(r.stdout).toContain("JavaScript SDK로 로그인 '예'");
       expect(r.stdout).toContain(`전달 확인: ${RUN_URL} → g9-crm caddy 응답함 (/privacy 404)`);
       for (const step of ["sudo g9crm cred set wa-hook", "sudo g9crm wa app <앱 ID> <설정 ID>", "sudo g9crm privacy", "Verify and save", "smb_app_state_sync", "sudo g9crm wa connect", "sudo g9crm wa status", "sudo g9crm wa sync"]) expect(r.stdout).toContain(step);
       expect(r.stdout).toContain("아직 없는 것: anthropic");
@@ -1233,6 +1238,25 @@ describe.skipIf(!JQ)("bootstrap.sh with a fake gcloud", () => {
       expect(given.find("run", "deploy")[0]).toContain("asia-northeast3-docker.pkg.dev/p/r/caddy:2.11.2-alpine");
     } finally {
       given.cleanup();
+    }
+    // the template holds the image of a failed deploy (newest revision is not the ready one): back to the kit's image
+    const failedLast = fakeCloud({ vm: true, relay: true, relayImage: "docker.io/library/caddy:typo", relayReady: "g9-crm-wa-relay-00001-abc", relayCreated: "g9-crm-wa-relay-00002-xyz", meta: { "g9-crm-webhook-mode": "cloudrun" }, exclusion: true });
+    try {
+      expect(failedLast.run().code).toBe(0);
+      expect(failedLast.find("run", "deploy")[0]).toContain("docker.io/library/caddy:2.11.2-alpine");
+    } finally {
+      failedLast.cleanup();
+    }
+    // a relay that never served (its only revision failed) is not "running": a failed redeploy still stops the run
+    const never = fakeCloud({ vm: true, relay: true, relayReady: "", relayCreated: "g9-crm-wa-relay-00001-abc", meta: { "g9-crm-webhook-mode": "cloudrun" }, exclusion: true, deployFail: "ERROR: (gcloud.run.deploy) toomanyrequests: You have reached your pull rate limit." });
+    try {
+      const r = never.run();
+      expect(r.code).toBe(1);
+      expect(r.stdout).not.toContain("지금 돌고 있는 판");
+      expect(r.stdout).toContain("RELAY_IMAGE=");
+      expect(never.find("compute", "scp")).toEqual([]);
+    } finally {
+      never.cleanup();
     }
     const failing = fakeCloud({ vm: true, relay: true, meta: { "g9-crm-webhook-mode": "cloudrun" }, exclusion: true, deployFail: "ERROR: (gcloud.run.deploy) toomanyrequests: You have reached your pull rate limit." });
     try {

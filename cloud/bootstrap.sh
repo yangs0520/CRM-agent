@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # G9 CRM 클라우드 — Cloud Shell에서 한 번 실행: 서비스 계정 · 버킷 · 네트워크 · 가상 머신 2대(CRM · MQ) 만들기 → 설치
-#   tar xzf g9-crm-kit-v0.5.0.tgz && bash g9-crm-kit/cloud/bootstrap.sh
+#   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v<버전>.tgz && bash g9-crm-kit/cloud/bootstrap.sh
 # 다시 실행하면 있는 것은 그대로 두고 코드만 새로 설치합니다.
 # 기본값 바꾸기(선택): CRM_MACHINE=e2-standard-2 · MQ_MACHINE=e2-small · BUCKET=<이름> · APPROVERS="a@gmail.com b@gmail.com"
 #   WhatsApp 웹훅 공개(Meta → /webhooks/whatsapp · 연결 페이지 /connect/<1회용> · /privacy 만, 그 밖은 404):
@@ -85,8 +85,14 @@ RELAY_JSON="$(gcloud run services describe "$RELAY_SVC" "${GR[@]}" --format=json
 RELAY_FOUND="$(printf '%s' "$RELAY_JSON" | jq -r '.metadata.name // empty' 2>/dev/null || true)"
 RELAY_URL_NOW="$(printf '%s' "$RELAY_JSON" | jq -r '.status.url // empty' 2>/dev/null || true)"
 [[ "$RELAY_URL_NOW" =~ ^https://[a-z0-9.-]+\.run\.app$ ]] || RELAY_URL_NOW=""
-# a kept relay is redeployed with the image it already runs (unless RELAY_IMAGE is given), not the kit's default
-if [ -n "$RELAY_FOUND" ] && [ -z "$RELAY_IMAGE_GIVEN" ]; then
+# "running" = a revision became ready; a service whose revisions all failed (a first deploy that hit the Docker Hub limit)
+# still reports a URL, so the URL alone proves nothing
+RELAY_READY="$(printf '%s' "$RELAY_JSON" | jq -r '.status.latestReadyRevisionName // empty' 2>/dev/null || true)"
+RELAY_CREATED="$(printf '%s' "$RELAY_JSON" | jq -r '.status.latestCreatedRevisionName // empty' 2>/dev/null || true)"
+[ -n "$RELAY_READY" ] || RELAY_URL_NOW=""
+# a kept relay is redeployed with the image it serves (unless RELAY_IMAGE is given), not the kit's default - only when the
+# newest revision is the ready one: after a failed deploy the template holds the image that failed
+if [ -n "$RELAY_FOUND" ] && [ -z "$RELAY_IMAGE_GIVEN" ] && [ -n "$RELAY_READY" ] && [ "$RELAY_READY" = "$RELAY_CREATED" ]; then
   RELAY_IMAGE_NOW="$(printf '%s' "$RELAY_JSON" | jq -r '.spec.template.spec.containers[0].image // empty' 2>/dev/null || true)"
   if [[ "$RELAY_IMAGE_NOW" =~ ^[a-z0-9.-]+(:[0-9]{1,5})?/[a-z0-9._/-]+(:[A-Za-z0-9._-]{1,128})?(@sha256:[0-9a-f]{64})?$ ]]; then RELAY_IMAGE="$RELAY_IMAGE_NOW"; fi
 fi
@@ -473,7 +479,11 @@ else
   fi
   echo "  Meta 콜백 URL:           $PUBLIC_URL/webhooks/whatsapp  (확인 토큰 = sudo g9crm cred set wa-hook 에 넣은 값)"
   echo "  개인정보처리방침 URL:    $PUBLIC_URL/privacy  (sudo g9crm privacy 뒤에 열림 — 그 전에는 404)"
-  echo "  앱 도메인 · 허용 도메인: ${PUBLIC_URL#https://}"
+  echo "  앱 도메인:               ${PUBLIC_URL#https://}   (JavaScript SDK 허용 도메인: $PUBLIC_URL)"
+  echo "  먼저 Meta 개발자 앱(https://developers.facebook.com/apps): 유형 Business · WhatsApp 사용 사례 · 비즈니스 포트폴리오 연결"
+  echo "    → Facebook 로그인(비즈니스) › 설정: 클라이언트 OAuth 로그인 · 웹 OAuth 로그인 · JavaScript SDK로 로그인 '예',"
+  echo "      JavaScript SDK 허용 도메인 $PUBLIC_URL → 구성 만들기: WhatsApp Embedded Signup (whatsapp_business_management ·"
+  echo "      whatsapp_business_messaging · business_management) → 앱 ID · 앱 시크릿 · 설정 ID 를 얻음"
   echo "  다음 순서 — CRM 가상 머신에서 (gcloud compute ssh $CRM_VM --zone $ZONE --tunnel-through-iap):"
   echo "    1. sudo g9crm cred set wa-hook          앱 시크릿 · 확인 토큰 → 수신기 '확인 전용'$(has_cred wa-hook && echo ' — 등록됨' || true)"
   echo "    2. sudo g9crm wa app <앱 ID> <설정 ID>   Meta 개발자 앱의 공개 값(앱 ID · Embedded Signup 설정 ID)"

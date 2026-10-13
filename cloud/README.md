@@ -464,7 +464,7 @@ DB · 자격 증명 · MQ 비밀번호 · 인증서는 그대로이고, 코드�
    ```
    (처음에 붙인 `APPROVERS=` 도 같이.) 끝에 `== 완료 — v0.8.0 crm-ok mq-ok` 와 `WhatsApp 웹훅: Cloud Run 전달(W2′) — …`, `Meta 콜백 URL: https://g9-crm-wa-relay-….run.app/webhooks/whatsapp`, 다음 순서 7줄. DB 에 연결 기록 · 연락처 · ERP 피드 표가 생깁니다(`008_wa_onboarding` · `009_erp_access` — 이미 있는 거래는 피드에 한 줄씩).
 2. Apps Script: 바꿀 것 없음(`crm-0.7.0` 그대로).
-3. 그다음 10장 순서(2번 `cred set wa-hook` 부터). 확인: `sudo g9crm status` 의 `[WhatsApp 웹훅]` · `[WhatsApp 연결] 연결 전 …` · `[ERP 접속 포인트] …`.
+3. 그다음 10장 순서(2번 Meta 개발자 앱부터). 확인: `sudo g9crm status` 의 `[WhatsApp 웹훅]` · `[WhatsApp 연결] 연결 전 …` · `[ERP 접속 포인트] …`.
 
 **v0.6.1 → v0.7.0** (새 디자인 · 대화 · 고객 로그 · 거래 진행):
 1. Cloud Shell: 키트 올리기 →
@@ -535,17 +535,18 @@ Apps Script 웹 앱 URL 은 웹훅으로 쓰지 않습니다(요청 헤더를 �
 | # | 할 일 | 어디서 | 확인 |
 | --- | --- | --- | --- |
 | 1 | Cloud Shell: `WEBHOOK_MODE=cloudrun` 을 붙여 bootstrap (아래 명령) | Cloud Shell | 끝에 `WhatsApp 웹훅: Cloud Run 전달(W2′) — …` 와 `Meta 콜백 URL: https://g9-crm-wa-relay-….run.app/webhooks/whatsapp` |
-| 2 | `sudo g9crm cred set wa-hook` — 앱 시크릿 · 웹훅 확인 토큰(직접 정한 16자 이상) 두 개만 | CRM VM | 웹훅이 '연결 전' 모드로 켜짐. `curl -s -o /dev/null -w '%{http_code}\n' https://<중계 주소>/webhooks/whatsapp` → `403`(이 전에는 `502` 가 정상) |
-| 3 | `sudo g9crm wa app <앱 ID> <설정 ID>` (Meta 개발자 앱 ID · Facebook Login for Business 구성의 설정 ID — 공개 값) | CRM VM | `/etc/g9-crm/wa-app.env` |
-| 4 | `sudo g9crm privacy` — 회사 이름 · 연락 이메일을 넣으면 개인정보처리방침 페이지를 올림 | CRM VM | 브라우저로 `https://<중계 주소>/privacy` |
-| 5 | Meta 개발자 앱(https://developers.facebook.com/apps): 기본 설정의 개인정보처리방침 URL `https://<중계 주소>/privacy` · 앱 도메인 · Facebook Login for Business 설정의 **허용 도메인**(JavaScript SDK)에 `<중계 주소의 호스트>` → WhatsApp › 구성: 콜백 URL `https://<중계 주소>/webhooks/whatsapp` + 확인 토큰 → **확인 및 저장** → 웹훅 필드 구독 `messages` · `smb_message_echoes` · `history` · `smb_app_state_sync` · `account_update` · `user_id_update` | PC 브라우저 | '확인 및 저장' 성공(Meta 가 run.app 주소를 받는지의 시험이기도 함 — 안 되면 도메인 방식) |
-| 6 | `sudo g9crm wa connect` → 화면의 1회용 주소를 **PC 브라우저**(비즈니스 포트폴리오를 관리하는 Facebook 계정으로 로그인)에서 열기 → [연결 시작] → "기존 WhatsApp Business 앱 연결" → 휴대폰 Business 앱의 안내에서 연결 · **대화 기록 공유 동의** | CRM VM · PC · 휴대폰 | VM 화면에 `연결됨 — 번호 끝 1234 …`. 번호 ID · WABA ID · 토큰이 저장되고 웹훅 · 수신 서비스가 다시 시작. **이때부터 24시간 안에 9번까지** |
-| 7 | 다른 휴대폰에서 G9 번호로 메시지 한 통 | 휴대폰 | 화면 대화 탭 · `sudo g9crm wa status` 의 '마지막 웹훅'. 안 오면 앱을 공개(Live)로 바꾼 뒤 다시 |
-| 8 | `sudo g9crm wa status` | CRM VM | 연결 · 앱 구독 OK · 남은 시간 |
-| 9 | `sudo g9crm wa sync` — 연락처 → 과거 대화(최대 180일, 몇 분에 걸쳐 세 번에 나뉘어 옴) | CRM VM | 메시지 로그에 출처 `history`. 웹훅이 한 번도 오지 않았거나 24시간이 지났으면 명령이 거절함 |
-| 10 | WhatsApp Manager(https://business.facebook.com/wa/manage/home/) → **결제 수단 등록**(Q71) | PC 브라우저 | 결제 수단 "활성" |
-| 11 | PC 의 WhatsApp Web 다시 연결(연결 순간 연결된 기기가 모두 풀림). Windows 용 WhatsApp 앱은 공존을 지원하지 않으므로 **브라우저**로(Q80) | https://web.whatsapp.com/ | 직원 답장이 메시지 로그에 '휴대폰 앱' 으로 |
-| 12 | 앱 공개(Live) 전환(7번에서 안 했으면) | 개발자 앱 | 앱 모드 Live |
+| 2 | Meta 개발자 앱 만들기(https://developers.facebook.com/apps): 유형 Business · WhatsApp 사용 사례 · 비즈니스 포트폴리오 연결 → **Facebook 로그인(비즈니스) › 설정**: 클라이언트 OAuth 로그인 · 웹 OAuth 로그인 · **JavaScript SDK로 로그인 '예'**, **JavaScript SDK 허용 도메인** `https://<중계 주소의 호스트>` → **구성 만들기**: WhatsApp Embedded Signup(권한 `whatsapp_business_management` · `whatsapp_business_messaging` · `business_management`) | PC 브라우저 | 앱 ID · 앱 시크릿(기본 설정) · 설정 ID(구성) |
+| 3 | `sudo g9crm cred set wa-hook` — 앱 시크릿 · 웹훅 확인 토큰(직접 정한 16자 이상) 두 개만 | CRM VM | 웹훅이 '연결 전' 모드로 켜짐. `curl -s -o /dev/null -w '%{http_code}\n' https://<중계 주소>/webhooks/whatsapp` → `403`(이 전에는 `502` 가 정상) |
+| 4 | `sudo g9crm wa app <앱 ID> <설정 ID>` (공개 값) | CRM VM | `/etc/g9-crm/wa-app.env` |
+| 5 | `sudo g9crm privacy` — 회사 이름 · 연락 이메일을 넣으면 개인정보처리방침 페이지를 올림 | CRM VM | 브라우저로 `https://<중계 주소>/privacy` |
+| 6 | 개발자 앱 기본 설정의 개인정보처리방침 URL `https://<중계 주소>/privacy` · 앱 도메인 `<중계 주소의 호스트>` → WhatsApp › 구성: 콜백 URL `https://<중계 주소>/webhooks/whatsapp` + 확인 토큰 → **확인 및 저장** → 웹훅 필드 구독 `messages` · `smb_message_echoes` · `history` · `smb_app_state_sync` · `account_update` · `user_id_update` | PC 브라우저 | '확인 및 저장' 성공(Meta 가 run.app 주소를 받는지의 시험이기도 함 — 안 되면 도메인 방식) |
+| 7 | `sudo g9crm wa connect` → 화면의 1회용 주소를 **PC 브라우저**(비즈니스 포트폴리오를 관리하는 Facebook 계정으로 로그인)에서 열기 → [연결 시작] → "기존 WhatsApp Business 앱 연결" → 휴대폰 Business 앱의 안내에서 연결 · **대화 기록 공유 동의** | CRM VM · PC · 휴대폰 | VM 화면에 `연결됨 — 번호 끝 1234 …`. 번호 ID · WABA ID · 토큰이 저장되고 웹훅 · 수신 서비스가 다시 시작. **이때부터 24시간 안에 10번까지**. 연결 창이 바로 닫히면 2번 설정(JavaScript SDK · 허용 도메인 · 구성)을 확인 |
+| 8 | 다른 휴대폰에서 G9 번호로 메시지 한 통 | 휴대폰 | 화면 대화 탭 · `sudo g9crm wa status` 의 '마지막 웹훅'. 안 오면 앱을 공개(Live)로 바꾼 뒤 다시 |
+| 9 | `sudo g9crm wa status` | CRM VM | 연결 · 앱 구독 OK · 남은 시간 |
+| 10 | `sudo g9crm wa sync` — 연락처 → 과거 대화(최대 180일, 몇 분에 걸쳐 세 번에 나뉘어 옴) | CRM VM | 메시지 로그에 출처 `history`. 웹훅이 한 번도 오지 않았거나 24시간이 지났으면 명령이 거절함 |
+| 11 | WhatsApp Manager(https://business.facebook.com/wa/manage/home/) → **결제 수단 등록**(Q71) | PC 브라우저 | 결제 수단 "활성" |
+| 12 | PC 의 WhatsApp Web 다시 연결(연결 순간 연결된 기기가 모두 풀림). Windows 용 WhatsApp 앱은 공존을 지원하지 않으므로 **브라우저**로(Q80) | https://web.whatsapp.com/ | 직원 답장이 메시지 로그에 '휴대폰 앱' 으로 |
+| 13 | 앱 공개(Live) 전환(8번에서 안 했으면) | 개발자 앱 | 앱 모드 Live |
 
 1번 명령(처음에 붙인 다른 변수도 같이):
 ```bash
@@ -553,7 +554,7 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.0.tgz && WEBHOOK_MODE=cloudrun AAA_
 ```
 한 번 켠 뒤에는 `WEBHOOK_MODE` 없이 다시 실행해도 Cloud Run 중계를 그대로 둡니다(끄기는 `WEBHOOK_MODE=off`).
 
-- **6번에서 권한 · 자격 오류**(Meta 가 공존 연결을 Tech Provider 에게만 허용하는 경우)가 나면 Tech Provider 등록(P2) 또는 파트너(P3)를 정합니다(Q28). 연결 페이지는 30분 동안 열려 있고, 실패하면 같은 주소로 다시 시도할 수 있습니다(세 번 실패하면 명령을 다시 실행).
+- **7번에서 권한 · 자격 오류**(Meta 가 공존 연결을 Tech Provider 에게만 허용하는 경우)가 나면 Tech Provider 등록(P2) 또는 파트너(P3)를 정합니다(Q28). 연결 페이지는 30분 동안 열려 있고, 실패하면 같은 주소로 다시 시도할 수 있습니다(세 번 실패하면 명령을 다시 실행).
 - 연결 페이지는 Facebook 의 JavaScript SDK(`connect.facebook.net`)만 불러옵니다. 주소는 1회용이며 연결이 끝나거나 명령을 끝내면 닫힙니다. 받은 코드는 VM 에서 바로 토큰으로 바꾸고(코드는 30초만 유효), 토큰은 root 전용 파일(`wa-token.env`)에만 둡니다 — 화면 · 로그 · DB 에 남지 않습니다.
 - 손으로 받은 값(다른 연결 방법 · 시스템 사용자 토큰)이 있으면 `sudo g9crm cred set wa` 로 다섯 값을 한꺼번에 넣을 수도 있습니다.
 - 발송은 여전히 꺼져 있습니다(`WA_SEND_ENABLED=false`). 받기만 합니다.

@@ -196,7 +196,8 @@ const SCRIPT = `
     var code = response && response.authResponse && response.authResponse.code;
     if (typeof code !== "string" || !code) {
       if (notice) show(notice[0], notice[1], notice[2]);
-      else show("연결을 마치지 않았습니다.", "warn", "다시 [연결 시작]을 누르세요.");
+      // no code and no word from Meta: usually the app's Facebook Login for Business settings
+      else show("연결을 마치지 않았습니다.", "warn", "다시 [연결 시작]을 누르세요. 창이 바로 닫혔다면 Meta 개발자 앱의 Facebook 로그인(비즈니스) 설정을 확인하세요: JavaScript SDK로 로그인 '예' · JavaScript SDK 허용 도메인에 " + location.origin + " · WhatsApp Embedded Signup 구성.");
       enable();
       return;
     }
