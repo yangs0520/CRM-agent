@@ -1,13 +1,22 @@
 #!/usr/bin/env bash
 # G9 CRM 명령 (g9-crm 가상 머신 안에서): sudo g9crm <명령>
-#   status                     서비스 · 버킷 · 승인자 · AAA 검색(MQ 연결 · release · 마지막 답 / norm/) · 자격 증명 · 마지막 동기화
-#   log [admin|sync|wa-webhook|wa-worker]   로그 실시간 보기 (Ctrl+C로 끝, 없으면 전부)
+#   status                     서비스 · 버킷 · 승인자 · AAA 검색 · WhatsApp 웹훅 · 연결 · ERP 접속 포인트 · 자격 증명 · 마지막 동기화
+#   log [admin|sync|wa-webhook|wa-worker|caddy]   로그 실시간 보기 (Ctrl+C로 끝, 없으면 CRM 전부)
 #   restart                    켜져 있는 서비스 다시 시작
 #   cred status                자격 증명 있음/없음 (값은 표시하지 않음)
 #   cred set anthropic         회사 Claude API 키 입력(화면에 안 보임) → 키 지문 고정(crm llm-pin --save)
-#   cred set wa                WhatsApp 앱 비밀 · 웹훅 확인 토큰 · 전화번호 ID · WABA ID · 접근 토큰 → 웹훅·수신 서비스 켬
-#                              (발송은 꺼진 채 WA_SEND_ENABLED=false)
+#   cred set wa-hook           WhatsApp 앱 시크릿 · 웹훅 확인 토큰(2개) → 웹훅 켬 — 계정 연결 전에는 '확인 전용'
+#   cred set wa                (수동 — 보통은 wa connect) 앱 시크릿 · 확인 토큰 · 전화번호 ID · WABA ID · 접근 토큰
+#                              → 웹훅 · 수신 서비스 켬 (발송은 꺼진 채 WA_SEND_ENABLED=false)
 #   cred import-mq             MQ 접속 정보 JSON 을 표준 입력으로 받아 저장(bootstrap 이 g9mq cred export 를 넘길 때만)
+#   wa app <앱 ID> <설정 ID>    Meta 개발자 앱 ID · Embedded Signup 설정 ID(공개 값) 저장
+#   wa connect                 1회용 연결 주소 → PC 브라우저에서 WhatsApp Business 앱 연결 → 계정 ID · 토큰 저장
+#                              → 앱 구독 → 웹훅 · 수신 서비스 다시 시작 (이때부터 24시간 안에 wa sync)
+#   wa status                  연결 · 앱 구독 · 동기화 · 마지막 웹훅 + Meta 확인(번호 끝 4자리 · 플랫폼 · 구독 앱)
+#   wa subscribe               앱 구독(subscribed_apps) 다시
+#   wa sync [contacts|history|both]   연락처 → 이력 동기화 요청(연결 뒤 24시간 안 · 웹훅이 온 뒤 · 각 한 번)
+#   privacy                    회사 이름 · 연락 이메일 → 개인정보처리방침 <공개 주소>/privacy
+#   erp feed|ack|link|status … ERP 접속 포인트 (docs/ERP_INTERFACE.md)
 #   mq-check [--release R]     AAA 검색 MQ 왕복 시험 한 번(TLS · 로그인 · 응답 큐 · 최소 X2) → "worker 가 N ms 에 답함" / "worker 없음"
 #   x5-check ['<lot_key>' …]   X5 출품 조회 한 번(메타데이터 ID 토큰 → POST /x5/lots) — 키 없이는 시험 키(없음이 정상)
 #   sync                       버킷 동기화 한 번(요청 처리 → 상태 파일 올리기) — 서비스와 겹쳐도 요청은 한 번만 적용
@@ -25,7 +34,14 @@ RUN_AS="${RUN_AS:-g9crm}"
 CREDS="$CRM_ROOT/.creds"
 CLI="$CRM_ROOT/app/packages/agent/dist/cli.js"
 UNITS="g9-crm-admin g9-crm-sync g9-crm-wa-webhook g9-crm-wa-worker"
-if [ "$(id -u)" -ne 0 ]; then echo "sudo g9crm $* 로 실행하세요"; exit 1; fi
+
+# Credential files (root 0600 in $CREDS) and who reads them — each process gets only what it needs:
+#   db.env         CRM_DATABASE_URL (role crm)                        admin · sync · worker · commands
+#   ingest-db.env  CRM_WA_INGEST_DATABASE_URL (role crm_wa_ingest)    webhook only (insert into crm_wa_inbox)
+#   wa-hook.env    WA_APP_SECRET · WA_WEBHOOK_VERIFY_TOKEN            webhook · wa connect
+#   wa-ids.env     WA_WABA_ID · WA_PHONE_NUMBER_ID                    webhook · worker · wa commands
+#   wa-token.env   WA_ACCESS_TOKEN                                    wa subscribe · wa sync · wa status only
+# Public, non-secret: $ETC_DIR/crm.env (CRM_WEBHOOK_MODE · CRM_PUBLIC_URL …) and $ETC_DIR/wa-app.env (WA_APP_ID · WA_ES_CONFIG_ID).
 
 # KEY=VALUE lines into the environment, without shell expansion (the same files systemd reads).
 load_env() {
@@ -49,10 +65,14 @@ crm_with() {
 }
 
 # A value that is safe in a systemd EnvironmentFile and in load_env: no spaces, quotes, backslashes or $.
+# Written in a subshell with umask 077 next to the file, then renamed (root-owned 0600; chown only as root = always,
+# except the script tests).
 write_secret_env() {
-  local file="$1"; shift
+  local file="$1" kv; shift
   ( umask 077; : > "$file.new"; for kv in "$@"; do printf '%s\n' "$kv" >> "$file.new"; done )
-  chmod 600 "$file.new"; chown root:root "$file.new"; mv -f "$file.new" "$file"
+  chmod 600 "$file.new"
+  if [ "$(id -u)" -eq 0 ]; then chown root:root "$file.new"; fi
+  mv -f "$file.new" "$file"
 }
 
 ask() {  # ask <var> <prompt> <regex> <hint>
@@ -63,6 +83,9 @@ ask() {  # ask <var> <prompt> <regex> <hint>
 }
 
 have() { [ -s "$CREDS/$1.env" ] && echo 있음 || echo 없음; }
+
+# a non-secret setting from $ETC_DIR/crm.env (empty when missing)
+setting() { [ -r "$ETC_DIR/crm.env" ] || return 0; sed -n "s/^$1=//p" "$ETC_DIR/crm.env" | tail -n 1; }
 
 STATUS_FILE=/run/g9-crm-sync/status.json
 kst() { local t; [ -n "${1:-}" ] && t="$(TZ=Asia/Seoul date -d "$1" '+%m-%d %H:%M:%S' 2>/dev/null)" && echo "$t" || echo "${2:-없음}"; }
@@ -96,8 +119,164 @@ round_status() {
 }
 
 cred_status() {
-  printf '%-10s %s\n' db "$(have db)" anthropic "$(have anthropic)" wa "$(have wa)" mq "$(have mq)"
+  printf '%-10s %s\n' db "$(have db)" ingest-db "$(have ingest-db)" anthropic "$(have anthropic)" \
+    wa-hook "$(have wa-hook)" wa-ids "$(have wa-ids)" wa-token "$(have wa-token)" mq "$(have mq)"
 }
+
+# [WhatsApp 웹훅]: how Meta reaches the VM (bootstrap WEBHOOK_MODE) and what the receiver can do now
+webhook_status() {
+  local mode url how page
+  mode="$(setting CRM_WEBHOOK_MODE)"; url="$(setting CRM_PUBLIC_URL)"
+  case "$mode" in
+    cloudrun) how="Cloud Run 전달(W2′)" ;;
+    domain) how="도메인(W1)" ;;
+    *) echo "[WhatsApp 웹훅] 꺼짐 (켜기: Cloud Shell 에서 WEBHOOK_MODE=cloudrun 을 붙여 bootstrap)"; return 0 ;;
+  esac
+  echo "[WhatsApp 웹훅] $how · $url/webhooks/whatsapp"
+  if [ -s "$CRM_ROOT/public/privacy.html" ]; then page="$url/privacy"; else page="없음 — sudo g9crm privacy"; fi
+  if [ ! -s "$CREDS/wa-hook.env" ]; then echo "  수신기 꺼짐 — sudo g9crm cred set wa-hook (앱 시크릿 · 확인 토큰) · 개인정보처리방침 $page"
+  elif [ ! -s "$CREDS/wa-ids.env" ]; then echo "  확인 전용(계정 연결 전 — 서명된 본문은 수신함에 보관) · 개인정보처리방침 $page"
+  else echo "  계정 연결됨 · 개인정보처리방침 $page"; fi
+}
+
+# [WhatsApp 연결]: `crm wa-status --brief` (ids only, never the token), at most three lines
+link_status() {
+  if [ ! -s "$CREDS/wa-ids.env" ]; then echo "[WhatsApp 연결] 연결 전 — sudo g9crm wa connect"; return 0; fi
+  echo "[WhatsApp 연결]"
+  { crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" "$CREDS/wa-ids.env" -- wa-status --brief 2>&1 || echo "확인 실패 — sudo g9crm wa status"; } | head -n 3 | sed 's/^/  /' || true
+}
+
+# [ERP 접속 포인트]: `crm erp status --brief`
+erp_status() {
+  echo "[ERP 접속 포인트]"
+  { crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- erp status --brief 2>&1 || echo "확인 실패 — sudo g9crm erp status"; } | head -n 3 | sed 's/^/  /' || true
+}
+
+# Turn on (or restart) the WhatsApp services whose credential files are in place (see the units' conditions).
+start_wa_units() {
+  if [ -s "$CREDS/wa-hook.env" ] && [ -s "$CREDS/ingest-db.env" ]; then
+    systemctl enable g9-crm-wa-webhook >/dev/null 2>&1
+    systemctl restart g9-crm-wa-webhook
+    if [ -s "$CREDS/wa-ids.env" ]; then echo "웹훅 다시 시작 (127.0.0.1:8790 — 이 계정의 본문만 받음)"
+    else echo "웹훅 다시 시작 (127.0.0.1:8790 — 확인 전용: 계정 연결 전, 서명된 본문은 수신함에 보관)"; fi
+  elif [ ! -s "$CREDS/ingest-db.env" ]; then
+    echo "!! 웹훅 DB 계정(ingest-db.env)이 없어 웹훅을 켜지 않았습니다 — Cloud Shell 에서 bootstrap 을 다시 실행하세요"
+  fi
+  if [ -s "$CREDS/wa-ids.env" ]; then
+    systemctl enable g9-crm-wa-worker >/dev/null 2>&1
+    systemctl restart g9-crm-wa-worker
+    echo "수신 서비스(wa-worker) 다시 시작"
+  fi
+}
+
+# The lines `crm wa-connect` writes to its result descriptor: WA_WABA_ID=, WA_PHONE_NUMBER_ID= and WA_ACCESS_TOKEN=,
+# each exactly once, nothing else (no blank or extra line, no CR). Written to wa-token.env and wa-ids.env; anything
+# else is refused and nothing is written. Values are never printed except the two ids. Parsed with parameter
+# expansion only (a here-string could go through a temporary file).
+store_connect_result() {
+  local rest="${1:-}" line k v n=0 waba="" phone="" token=""
+  local id_re='^[0-9]{5,25}$' token_re='^[A-Za-z0-9._|-]{20,1024}$'
+  while [ -n "$rest" ]; do
+    line="${rest%%$'\n'*}"
+    if [[ "$rest" == *$'\n'* ]]; then rest="${rest#*$'\n'}"; else rest=""; fi
+    n=$((n + 1))
+    k="${line%%=*}"; v="${line#*=}"
+    if [ "$k" = "$line" ]; then n=99; break; fi
+    case "$k" in
+      WA_WABA_ID) if [ -z "$waba" ] && [[ "$v" =~ $id_re ]]; then waba="$v"; else n=99; break; fi ;;
+      WA_PHONE_NUMBER_ID) if [ -z "$phone" ] && [[ "$v" =~ $id_re ]]; then phone="$v"; else n=99; break; fi ;;
+      WA_ACCESS_TOKEN) if [ -z "$token" ] && [[ "$v" =~ $token_re ]]; then token="$v"; else n=99; break; fi ;;
+      *) n=99; break ;;
+    esac
+  done
+  if [ "$n" -ne 3 ] || [ -z "$waba" ] || [ -z "$phone" ] || [ -z "$token" ]; then
+    token=""
+    echo "연결 결과의 형식이 맞지 않습니다 — 아무것도 저장하지 않았습니다(sudo g9crm wa connect 를 다시 실행하세요)" >&2
+    return 2
+  fi
+  install -d -m 700 "$CREDS"
+  write_secret_env "$CREDS/wa-token.env" "WA_ACCESS_TOKEN=$token"
+  token=""
+  write_secret_env "$CREDS/wa-ids.env" "WA_WABA_ID=$waba" "WA_PHONE_NUMBER_ID=$phone"
+  echo "저장했습니다: WABA $waba · 전화번호 ID $phone (접근 토큰은 $CREDS/wa-token.env — 표시하지 않음)"
+}
+
+wa_app() {  # app_id config_id
+  if ! [[ "${1:-}" =~ ^[0-9]{5,25}$ && "${2:-}" =~ ^[0-9]{5,25}$ ]] || [ "$#" -ne 2 ]; then
+    echo "sudo g9crm wa app <앱 ID> <설정 ID> — 둘 다 숫자(개발자 앱의 앱 ID · Facebook 로그인(비즈니스) › 구성의 Embedded Signup 설정 ID)"
+    exit 2
+  fi
+  install -d -m 755 "$ETC_DIR"
+  printf '# G9 CRM — Meta app (public values), written by sudo g9crm wa app\nWA_APP_ID=%s\nWA_ES_CONFIG_ID=%s\n' "$1" "$2" > "$ETC_DIR/wa-app.env.new"
+  chmod 644 "$ETC_DIR/wa-app.env.new"; mv -f "$ETC_DIR/wa-app.env.new" "$ETC_DIR/wa-app.env"
+  echo "저장했습니다: 앱 ID $1 · 설정 ID $2 ($ETC_DIR/wa-app.env)"
+  [ -s "$CRM_ROOT/public/privacy.html" ] || echo "다음: sudo g9crm privacy (개인정보처리방침 페이지)"
+  echo "그다음: Meta 앱 › WhatsApp › 구성에서 콜백 URL $(setting CRM_PUBLIC_URL)/webhooks/whatsapp → Verify and save · 필드 구독 → sudo g9crm wa connect"
+}
+
+wa_connect() {
+  local url out="" rc=0 yn
+  url="$(setting CRM_PUBLIC_URL)"
+  [ -s "$CREDS/wa-hook.env" ] || { echo "먼저 sudo g9crm cred set wa-hook (앱 시크릿 · 웹훅 확인 토큰)"; exit 1; }
+  [ -s "$ETC_DIR/wa-app.env" ] || { echo "먼저 sudo g9crm wa app <앱 ID> <설정 ID> (Meta 개발자 앱의 공개 값)"; exit 1; }
+  [ -n "$url" ] || { echo "웹훅 공개 주소가 없습니다(웹훅 꺼짐) — Cloud Shell 에서 WEBHOOK_MODE=cloudrun 을 붙여 bootstrap 을 다시 실행하세요"; exit 1; }
+  systemctl is-active --quiet caddy 2>/dev/null || { echo "caddy 가 꺼져 있어 연결 페이지가 열리지 않습니다 — sudo systemctl restart caddy · sudo g9crm log caddy"; exit 1; }
+  if [ -s "$CREDS/wa-ids.env" ]; then
+    read -r -p "이미 연결한 계정이 있습니다. 새로 연결하면 계정 ID · 접근 토큰을 바꿉니다. 계속할까요? [y/N] " yn
+    case "$yn" in y|Y|yes|YES) ;; *) echo "그만뒀습니다 — 바꾼 것 없음"; exit 0 ;; esac
+  fi
+  echo "연결 페이지를 엽니다. 아래 1회용 주소를 비즈니스 포트폴리오 관리자 Facebook 계정으로 로그인된 PC 브라우저에서 여세요."
+  echo "끝나면 이 명령이 저절로 이어집니다 (그만두기: Ctrl+C)."
+  # The token comes back on descriptor 3 (a pipe into $out), the page's log lines go to the terminal (4 = our stdout,
+  # closed again for the child).
+  # A trap keeps this shell alive through Ctrl+C: wa-connect waits for a finish already running and may still hand
+  # over a result, which must not be thrown away (runuser re-raises the signal it caught after the child ends).
+  trap 'echo' INT
+  exec 4>&1
+  out="$(crm_with "$ETC_DIR/crm.env" "$ETC_DIR/wa-app.env" "$CREDS/db.env" "$CREDS/wa-hook.env" -- wa-connect --result-fd 3 3>&1 1>&4 4>&-)" || rc=$?
+  exec 4>&-
+  trap - INT
+  if [ -z "$out" ]; then
+    case "$rc" in
+      0) echo "연결 결과를 받지 못했습니다 — 바꾼 것 없음. 다시: sudo g9crm wa connect"; exit 1 ;;
+      3|130) echo "시간이 지났거나 그만뒀습니다 — 바꾼 것 없음. 다시: sudo g9crm wa connect"; exit 3 ;;
+      *) echo "연결하지 못했습니다(위 메시지) — 바꾼 것 없음. 다시: sudo g9crm wa connect"; exit "$rc" ;;
+    esac
+  fi
+  if ! store_connect_result "$out"; then out=""; exit 1; fi
+  out=""
+  start_wa_units
+  echo
+  echo "연결했습니다. 이때부터 24시간 안에:"
+  echo "  1. 다른 휴대폰에서 G9 번호로 시험 메시지를 보내고 → sudo g9crm wa status (마지막 웹훅 · 앱 구독 확인)"
+  echo "  2. sudo g9crm wa sync              연락처 → 이력 (한 번만 — 웹훅이 온 뒤에)"
+  echo "  3. PC 의 WhatsApp Web 다시 연결 · WhatsApp Manager 결제 수단 · 앱 공개(Live)"
+}
+
+privacy_page() {
+  local url company email tmp rc=0 email_re='^[^[:space:]@<>]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$'
+  url="$(setting CRM_PUBLIC_URL)"
+  echo "개인정보처리방침 페이지를 만듭니다(한국어 · 영어). Meta 앱 › 설정 › 기본 설정의 '개인정보처리방침 URL' 에 넣는 주소입니다."
+  read -r -p "회사 이름 (1~80자): " company
+  read -r -p "연락 이메일 (열람 · 삭제 요청을 받을 주소): " email
+  if [ -z "${company// /}" ] || [[ "$company" =~ [[:cntrl:]] || "$company" == *[\<\>]* ]]; then
+    echo "회사 이름은 1~80자, 제어 문자나 < > 없이 적습니다 — 바꾼 것 없음"; exit 2
+  fi
+  [[ "$email" =~ $email_re ]] || { echo "이메일 주소 형식이 아닙니다 — 바꾼 것 없음"; exit 2; }
+  install -d -m 755 "$CRM_ROOT/public"
+  tmp="$(mktemp "$CRM_ROOT/public/.privacy.XXXXXX")"
+  crm_with "$ETC_DIR/crm.env" -- privacy-page --company="$company" --contact="$email" > "$tmp" || rc=$?
+  if [ "$rc" -ne 0 ] || ! head -c 15 "$tmp" | grep -qi '^<!doctype html>'; then
+    rm -f "$tmp"; echo "페이지를 만들지 못했습니다(위 메시지) — 바꾼 것 없음"; exit "$(( rc ? rc : 1 ))"
+  fi
+  chmod 644 "$tmp"; mv -f "$tmp" "$CRM_ROOT/public/privacy.html"
+  if [ -n "$url" ]; then echo "공개했습니다: $url/privacy"
+  else echo "저장했습니다($CRM_ROOT/public/privacy.html) — 웹훅이 꺼져 있어 아직 공개되지 않습니다(WEBHOOK_MODE=cloudrun 으로 bootstrap)"; fi
+}
+
+# tests: `G9CRM_LIB=1 source cloud/g9crm` defines the functions above and stops here
+if [ "${G9CRM_LIB:-0}" = 1 ]; then return 0 2>/dev/null || exit 0; fi
+if [ "$(id -u)" -ne 0 ]; then echo "sudo g9crm $* 로 실행하세요"; exit 1; fi
 
 case "${1:-}" in
   status)
@@ -105,19 +284,22 @@ case "${1:-}" in
       [ "$u" = caddy ] && ! command -v caddy >/dev/null && continue
       printf '%-20s %-9s %s\n' "$u" "$(systemctl is-active "$u" 2>/dev/null || true)" "$(systemctl is-enabled "$u" 2>/dev/null || true)"
     done
-    echo; echo "[버킷] $(sed -n 's/^CRM_BUCKET=//p' "$ETC_DIR/crm.env" 2>/dev/null)"
-    echo "[승인자] $(sed -n 's/^CRM_CLOUD_APPROVERS=//p' "$ETC_DIR/crm.env" 2>/dev/null | tr ',' ' ')"
-    AAA="$(sed -n 's/^CRM_AAA_NORM_BUCKET=//p' "$ETC_DIR/crm.env" 2>/dev/null)"
+    echo; echo "[버킷] $(setting CRM_BUCKET)"
+    echo "[승인자] $(setting CRM_CLOUD_APPROVERS | tr ',' ' ')"
+    AAA="$(setting CRM_AAA_NORM_BUCKET)"
     mq_status
     round_status
     if [ -n "$AAA" ]; then echo "[AAA norm/] 시험 대역${MQ_ON:+(MQ 가 답하지 못할 때 대신)} — gs://$AAA/norm/ 읽기 (문장 임베딩 아님 · 발송 없음)"
     elif [ -z "$MQ_ON" ]; then echo "[AAA 검색] 연결 전 — 문의 해석과 보낼 X2 요청만 (켜기: Cloud Shell 에서 AAA_NORM_BUCKET=<버킷> 을 붙여 bootstrap)"; fi
-    X5="$(sed -n 's/^CRM_X5_URL=//p' "$ETC_DIR/crm.env" 2>/dev/null)"
+    X5="$(setting CRM_X5_URL)"
     if [ -n "$X5" ]; then
       echo "[X5 출품 조회] $X5/x5/lots · 마지막 성공 $(kst "$(jq -r '.x5.last_ok_at // empty' "$STATUS_FILE" 2>/dev/null || true)") (확인: sudo g9crm x5-check)"
       E5="$(jq -r '.x5.last_error // empty' "$STATUS_FILE" 2>/dev/null || true)"; [ -z "$E5" ] || echo "  최근 오류: $E5"
     else echo "[X5 출품 조회] 꺼짐 (켜기: Cloud Shell 에서 AAA_VM=g9-collector 를 붙여 bootstrap)"; fi
-    echo "[발송] WA_SEND_ENABLED=$(sed -n 's/^WA_SEND_ENABLED=//p' "$ETC_DIR/crm.env" 2>/dev/null) (false = 아무것도 보내지 않음)"
+    echo "[발송] WA_SEND_ENABLED=$(setting WA_SEND_ENABLED) (false = 아무것도 보내지 않음)"
+    webhook_status
+    link_status
+    erp_status
     echo; echo "[자격 증명]"; cred_status | sed 's/^/  /'
     echo; echo "[마지막 동기화] $(journalctl -u g9-crm-sync -n 1 -o cat --no-pager 2>/dev/null || true)"
     echo "[키트] $(cat "$CRM_ROOT/.kit_version" 2>/dev/null || echo 기록 없음) · Node $("$NODE_PREFIX/node/bin/node" -v 2>/dev/null || echo 없음)"
@@ -126,7 +308,8 @@ case "${1:-}" in
     case "${2:-}" in
       "") exec journalctl -u 'g9-crm-*' -f -n 50 --no-pager ;;
       admin|sync|wa-webhook|wa-worker) exec journalctl -u "g9-crm-$2" -f -n 50 --no-pager ;;
-      *) echo "sudo g9crm log [admin|sync|wa-webhook|wa-worker]"; exit 2 ;;
+      caddy) exec journalctl -u caddy -f -n 50 --no-pager ;;
+      *) echo "sudo g9crm log [admin|sync|wa-webhook|wa-worker|caddy]"; exit 2 ;;
     esac ;;
   restart)
     for u in $UNITS; do systemctl is-enabled --quiet "$u" 2>/dev/null && systemctl restart "$u" && echo "다시 시작: $u"; done; true ;;
@@ -140,18 +323,34 @@ case "${1:-}" in
         echo "저장했습니다. 키 지문(SHA-256)을 고정합니다:"
         crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" "$CREDS/anthropic.env" -- llm-pin --env ANTHROPIC_API_KEY --save
         for u in g9-crm-admin g9-crm-wa-worker; do systemctl is-enabled --quiet "$u" 2>/dev/null && systemctl restart "$u"; done; true ;;
+      "set wa-hook")
+        [ -s "$CREDS/ingest-db.env" ] || { echo "웹훅 DB 계정(ingest-db.env)이 없습니다 — Cloud Shell 에서 bootstrap 을 다시 실행하세요(키트 0.8.0 설치). 저장하지 않았습니다."; exit 1; }
+        echo "WhatsApp 앱 시크릿 · 웹훅 확인 토큰을 차례로 붙여넣으세요 — 화면에 표시되지 않습니다."
+        ask S1 "앱 시크릿(App Secret — Meta 앱 › 설정 › 기본 설정)" '^[A-Za-z0-9]{16,128}$' "영문·숫자 16자 이상"
+        ask S2 "웹훅 확인 토큰(Verify Token — 직접 정한 값, Meta 의 콜백 설정에도 같은 값)" '^[A-Za-z0-9._~-]{16,128}$' "영문·숫자·._~- 16자 이상"
+        write_secret_env "$CREDS/wa-hook.env" "WA_APP_SECRET=$S1" "WA_WEBHOOK_VERIFY_TOKEN=$S2"
+        unset S1 S2
+        echo "저장했습니다."
+        start_wa_units
+        URL="$(setting CRM_PUBLIC_URL)"
+        if [ -n "$URL" ]; then echo "확인: $URL/webhooks/whatsapp 를 브라우저로 열면 403 이 정상(수신기 동작) · 다음: sudo g9crm wa app <앱 ID> <설정 ID>"
+        else echo "웹훅이 꺼져 있습니다 — Cloud Shell 에서 WEBHOOK_MODE=cloudrun 을 붙여 bootstrap 을 다시 실행하세요"; fi ;;
       "set wa")
+        echo "(수동 입력 — 보통은 sudo g9crm wa connect 가 계정 ID · 토큰을 저장합니다)"
         echo "WhatsApp(Meta) 값 5개를 차례로 붙여넣으세요 — 화면에 표시되지 않습니다. 발송은 꺼진 채입니다(WA_SEND_ENABLED=false)."
         ask S1 "앱 시크릿(App Secret)" '^[A-Za-z0-9]{16,128}$' "영문·숫자 16자 이상"
         ask S2 "웹훅 확인 토큰(Verify Token, 직접 정한 값)" '^[A-Za-z0-9._~-]{16,128}$' "영문·숫자·._~- 16자 이상"
         ask S3 "전화번호 ID(Phone number ID)" '^[0-9]{5,25}$' "숫자"
         ask S4 "WhatsApp 비즈니스 계정 ID(WABA ID)" '^[0-9]{5,25}$' "숫자"
         ask S5 "접근 토큰(Access Token)" '^[A-Za-z0-9._|-]{20,1024}$' "영문·숫자 20자 이상"
-        write_secret_env "$CREDS/wa.env" "WA_APP_SECRET=$S1" "WA_WEBHOOK_VERIFY_TOKEN=$S2" "WA_PHONE_NUMBER_ID=$S3" "WA_WABA_ID=$S4" "WA_ACCESS_TOKEN=$S5"
+        install -d -m 700 "$CREDS"
+        write_secret_env "$CREDS/wa-hook.env" "WA_APP_SECRET=$S1" "WA_WEBHOOK_VERIFY_TOKEN=$S2"
+        write_secret_env "$CREDS/wa-token.env" "WA_ACCESS_TOKEN=$S5"
+        write_secret_env "$CREDS/wa-ids.env" "WA_WABA_ID=$S4" "WA_PHONE_NUMBER_ID=$S3"
         unset S1 S2 S3 S4 S5
-        systemctl enable g9-crm-wa-webhook g9-crm-wa-worker >/dev/null 2>&1
-        systemctl restart g9-crm-wa-webhook g9-crm-wa-worker
-        echo "저장했습니다. 웹훅(127.0.0.1:8790)·수신 서비스를 켰습니다 — sudo g9crm status" ;;
+        echo "저장했습니다(wa-hook.env · wa-ids.env · wa-token.env)."
+        start_wa_units
+        echo "확인: sudo g9crm status · sudo g9crm wa status" ;;
       "import-mq "*)
         J="$(head -c 65536)"
         jq -e 'type == "object" and (.user|type) == "string" and (.password|type) == "string" and (.host|type) == "string" and (.port|type) == "number" and (.ca_pem|type) == "string"' >/dev/null 2>&1 <<<"$J" \
@@ -168,8 +367,27 @@ case "${1:-}" in
         echo "MQ 접속 정보를 저장했습니다: amqps://$H:$N (/vector · /crm, 계정 $U — 비밀번호는 표시하지 않음)"
         # the sync service reads mq.env at start: restart it so the live AAA search uses the new values
         if systemctl is-enabled --quiet g9-crm-sync 2>/dev/null; then systemctl restart g9-crm-sync && echo "g9-crm-sync 다시 시작 (MQ 검색 켬)"; fi ;;
-      *) echo "sudo g9crm cred status | cred set anthropic | cred set wa | cred import-mq"; exit 2 ;;
+      *) echo "sudo g9crm cred status | cred set anthropic | cred set wa-hook | cred set wa | cred import-mq"; exit 2 ;;
     esac ;;
+  wa)
+    case "${2:-}" in
+      app) shift 2; wa_app "$@" ;;
+      connect) wa_connect ;;
+      status)
+        # ids and token are optional here: before the connection the remote part says so and exits 0
+        crm_with "$ETC_DIR/crm.env" "$ETC_DIR/wa-app.env" "$CREDS/db.env" "$CREDS/wa-ids.env" "$CREDS/wa-token.env" -- wa-status --remote ;;
+      subscribe)
+        if [ ! -s "$CREDS/wa-ids.env" ] || [ ! -s "$CREDS/wa-token.env" ]; then echo "먼저 sudo g9crm wa connect (계정 ID · 접근 토큰이 없습니다)"; exit 2; fi
+        crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" "$CREDS/wa-ids.env" "$CREDS/wa-token.env" -- wa-subscribe ;;
+      sync)
+        T="${3:-both}"
+        case "$T" in contacts|history|both) ;; *) echo "sudo g9crm wa sync [contacts|history|both]   (기본 both — 연락처 → 이력)"; exit 2 ;; esac
+        if [ ! -s "$CREDS/wa-ids.env" ] || [ ! -s "$CREDS/wa-token.env" ]; then echo "먼저 sudo g9crm wa connect (계정 ID · 접근 토큰이 없습니다)"; exit 2; fi
+        crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" "$CREDS/wa-ids.env" "$CREDS/wa-token.env" -- wa-sync --type "$T" ;;
+      *) echo "sudo g9crm wa app <앱 ID> <설정 ID> | wa connect | wa status | wa subscribe | wa sync [contacts|history|both]"; exit 2 ;;
+    esac ;;
+  privacy) privacy_page ;;
+  erp) shift; crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- erp "$@" ;;
   mq-check)
     [ -s "$CREDS/mq.env" ] || { echo "MQ 접속 정보가 없습니다 — Cloud Shell 에서 bootstrap.sh 를 다시 실행하세요"; exit 1; }
     shift; crm_with "$ETC_DIR/crm.env" "$CREDS/mq.env" -- mq-check "$@" ;;

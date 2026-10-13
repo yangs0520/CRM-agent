@@ -1,16 +1,42 @@
-# G9 CRM — public HTTPS for the WhatsApp webhook only (written by setup_crm_vm.sh from cloud/caddy/Caddyfile.tmpl).
-# Everything except /webhooks/whatsapp answers 404; the CRM webhook server listens on 127.0.0.1:8790 and checks
-# the Meta signature itself. Certificates: automatic HTTPS (Let's Encrypt / ZeroSSL, TLS-ALPN on port 443).
+# G9 CRM — W1 (domain): public HTTPS for the WhatsApp routes only (written by setup_crm_vm.sh from
+# cloud/caddy/Caddyfile.tmpl when WEBHOOK_HOST is set; the Cloud Run relay W2′ uses Caddyfile.relay.tmpl instead).
+#   /webhooks/whatsapp → 127.0.0.1:8790  crm wa-webhook (checks the Meta signature itself), body ≤ 3.5 MiB
+#   /connect/*         → 127.0.0.1:8792  crm wa-connect (only while `sudo g9crm wa connect` runs; else 502), body ≤ 64 KiB
+#   /privacy           → /srv/g9-crm/public/privacy.html (`sudo g9crm privacy`; 404 until then) — that one file only
+#   anything else      → 404
+# No access log (the handshake query carries the verify token, /connect/ the one-time link). Certificates: automatic
+# HTTPS with the TLS-ALPN challenge on 443 only — port 80 is closed by the firewall, so the HTTP challenge and the
+# HTTP→HTTPS redirect are off (failed HTTP challenges would only use up the CA's failed-validation limit).
 {
 	admin localhost:2019
+	auto_https disable_redirects
+	cert_issuer acme {
+		disable_http_challenge
+	}
 }
 
 __WEBHOOK_HOST__ {
-	request_body {
-		max_size 3584KiB
-	}
 	handle /webhooks/whatsapp {
+		request_body {
+			max_size 3584KiB
+		}
 		reverse_proxy 127.0.0.1:8790
+	}
+	handle /connect/* {
+		request_body {
+			max_size 64KiB
+		}
+		reverse_proxy 127.0.0.1:8792
+	}
+	handle /privacy {
+		header {
+			Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+			X-Content-Type-Options nosniff
+			Referrer-Policy no-referrer
+		}
+		root * /srv/g9-crm/public
+		rewrite * /privacy.html
+		file_server
 	}
 	handle {
 		respond 404

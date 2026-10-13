@@ -3,13 +3,18 @@
 #   bootstrap.sh 가 자동으로 부릅니다. 다시 실행해도 됩니다(DB·자격 증명·설정은 그대로 두고 코드만 바꿈).
 # 설치 위치: /srv/g9-crm/app (코드, root 소유 · 읽기 전용) · 서비스 계정 g9crm(로그인 없음)
 # 서비스: g9-crm-admin(관리 화면 127.0.0.1:8765) · g9-crm-sync(버킷 ↔ Apps Script 화면)
-#         g9-crm-wa-webhook · g9-crm-wa-worker 는 WhatsApp 자격 증명을 넣을 때(sudo g9crm cred set wa) 켜짐
+#         g9-crm-wa-webhook 은 sudo g9crm cred set wa-hook(앱 시크릿 · 확인 토큰) 뒤에 켜짐 — 계정 ID 전에는 '확인 전용'
+#         g9-crm-wa-worker 는 sudo g9crm wa connect 가 계정 ID 를 저장한 뒤에 켜짐
+# WhatsApp 웹훅 공개(bootstrap 의 WEBHOOK_MODE): cloudrun = Cloud Run 전달 → caddy 내부 포트 8791 · domain = caddy HTTPS 443
+#   경로는 /webhooks/whatsapp · /connect/<1회용> · /privacy 만(그 밖은 404). 꺼짐이면 caddy 를 끔.
 # 비밀 값은 /srv/g9-crm/.creds/*.env (root 만 읽음) — 화면·로그에 나오지 않음.
+#   db.env(계정 crm) · ingest-db.env(계정 crm_wa_ingest: 수신함 INSERT 만 — 웹훅 전용) · wa-hook.env · wa-ids.env · wa-token.env
+#   0.7.0 의 wa.env(값 5개)는 이 셋으로 나눈 뒤 지움.
 #
 # Local testing (not for production): paths can be overridden through the environment (CRM_ROOT, ETC_DIR, BIN_DIR,
-# UNIT_DIR, NODE_PREFIX), G9_SKIP_APT=1 skips packages, PSQL_ADMIN replaces `runuser -u postgres -- psql` and
+# UNIT_DIR, NODE_PREFIX, CADDY_DIR), G9_SKIP_APT=1 skips packages, PSQL_ADMIN replaces `runuser -u postgres -- psql` and
 # PG_HOST / PG_PORT the local server, RUN_AS the account that runs `crm`; CRM_BUCKET / CRM_CLOUD_APPROVERS / WEBHOOK_HOST /
-# CRM_AAA_NORM_BUCKET / CRM_X5_URL replace the metadata server.
+# WEBHOOK_MODE / CRM_PUBLIC_URL / CRM_AAA_NORM_BUCKET / CRM_X5_URL replace the metadata server.
 # Source the file with G9_CRM_LIB=1 to get the functions only.
 set -euo pipefail
 
@@ -19,6 +24,7 @@ ETC_DIR="${ETC_DIR:-/etc/g9-crm}"
 BIN_DIR="${BIN_DIR:-/usr/local/bin}"
 UNIT_DIR="${UNIT_DIR:-/etc/systemd/system}"
 NODE_PREFIX="${NODE_PREFIX:-/opt}"
+CADDY_DIR="${CADDY_DIR:-/etc/caddy}"
 PG_HOST="${PG_HOST:-127.0.0.1}"
 PG_PORT="${PG_PORT:-5432}"
 PG_MAJOR=16
@@ -31,13 +37,28 @@ PGDG_FPR=B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
 
 say() { echo "== $*"; }
 die() { echo "!! $*" >&2; exit 1; }
-meta() { curl -fs --max-time 3 -H 'Metadata-Flavor: Google' "http://metadata.google.internal/computeMetadata/v1/instance/attributes/$1" 2>/dev/null || true; }
+# A VM metadata attribute; empty when bootstrap did not set it (404). Any other failure stops the setup: an empty value
+# would quietly turn settings off (the webhook among them).
+meta() {
+  local out rc=0
+  out="$(curl -fs --max-time 3 --retry 3 --retry-delay 1 -H 'Metadata-Flavor: Google' "http://metadata.google.internal/computeMetadata/v1/instance/attributes/$1" 2>/dev/null)" || rc=$?
+  case "$rc" in
+    0) printf '%s' "$out" ;;
+    22) ;;
+    *) die "메타데이터 서버에서 $1 을 읽지 못했습니다(curl $rc) — 잠시 뒤 bootstrap 을 다시 실행하세요" ;;
+  esac
+}
 psql_admin() { if [ -n "${PSQL_ADMIN:-}" ]; then $PSQL_ADMIN "$@"; else runuser -u postgres -- psql -p "$PG_PORT" "$@"; fi; }
 
 read_settings() {
   BUCKET="${CRM_BUCKET:-$(meta g9-crm-bucket)}"
   APPROVERS="${CRM_CLOUD_APPROVERS:-$(meta g9-crm-approvers)}"
   WEBHOOK_HOST="${WEBHOOK_HOST:-$(meta g9-crm-webhook-host)}"
+  # WhatsApp webhook exposure (bootstrap WEBHOOK_MODE, set on every run): cloudrun = the Cloud Run relay W2′ → caddy
+  # http://:8791 · domain = WEBHOOK_HOST with caddy on 443 (W1) · empty = off. PUBLIC_URL is the origin Meta and the
+  # connect page use (https://…, no path, no trailing slash): the run.app URL or https://<WEBHOOK_HOST>.
+  WEBHOOK_MODE="${WEBHOOK_MODE:-$(meta g9-crm-webhook-mode)}"
+  PUBLIC_URL="${CRM_PUBLIC_URL:-$(meta g9-crm-public-url)}"
   # AUTO AUCTION ANALYSIS bucket whose norm/ the 문의·검색 screen searches (시험 대역); empty = AAA 연결 전.
   # Set by bootstrap on every run (AAA_NORM_BUCKET): a run without it turns the search back off.
   AAA_NORM_BUCKET="${CRM_AAA_NORM_BUCKET:-$(meta g9-crm-aaa-norm-bucket)}"
@@ -51,6 +72,23 @@ read_settings() {
   [[ -z "$AAA_NORM_BUCKET" || "$AAA_NORM_BUCKET" =~ ^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$ ]] || die "AAA 버킷 이름이 이상합니다: $AAA_NORM_BUCKET"
   [[ -z "$AAA_NORM_BUCKET" || "$AAA_NORM_BUCKET" != "$BUCKET" ]] || die "AAA 버킷이 CRM 버킷과 같습니다: $AAA_NORM_BUCKET"
   [[ -z "$X5_URL" || "$X5_URL" =~ ^http://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?:[0-9]{2,5}$ ]] || die "X5 주소가 이상합니다: $X5_URL"
+  [ "$WEBHOOK_MODE" != off ] || WEBHOOK_MODE=""
+  if [ -n "$WEBHOOK_HOST" ]; then
+    case "$WEBHOOK_MODE" in
+      ""|domain) WEBHOOK_MODE=domain ;;
+      *) die "웹훅 도메인($WEBHOOK_HOST)과 웹훅 방식 '$WEBHOOK_MODE' 를 함께 쓸 수 없습니다 — bootstrap 을 다시 실행하세요" ;;
+    esac
+  fi
+  case "$WEBHOOK_MODE" in
+    "") PUBLIC_URL="" ;;
+    cloudrun) [ -n "$PUBLIC_URL" ] || die "웹훅 방식이 cloudrun 인데 공개 주소(g9-crm-public-url)가 없습니다 — bootstrap 을 다시 실행하세요" ;;
+    domain)
+      [ -n "$WEBHOOK_HOST" ] || die "웹훅 방식이 domain 인데 웹훅 도메인(g9-crm-webhook-host)이 없습니다 — bootstrap 을 다시 실행하세요"
+      [ -n "$PUBLIC_URL" ] || PUBLIC_URL="https://$WEBHOOK_HOST"
+      [ "$PUBLIC_URL" = "https://$WEBHOOK_HOST" ] || die "공개 주소($PUBLIC_URL)가 웹훅 도메인($WEBHOOK_HOST)과 다릅니다 — bootstrap 을 다시 실행하세요" ;;
+    *) die "웹훅 방식이 이상합니다: $WEBHOOK_MODE (cloudrun · domain · 빈 값)" ;;
+  esac
+  [[ -z "$PUBLIC_URL" || "$PUBLIC_URL" =~ ^https://[a-z0-9.-]+(:[0-9]{2,5})?$ ]] || die "공개 주소가 이상합니다: $PUBLIC_URL (https://<이름> — 경로 · 끝의 / 없이)"
 }
 
 install_packages() {
@@ -72,7 +110,7 @@ install_packages() {
   echo "deb [signed-by=$kr] https://apt.postgresql.org/pub/repos/apt ${codename}-pgdg main" > /etc/apt/sources.list.d/pgdg.list
   apt-get update -qq
   apt-get install -y -qq "postgresql-$PG_MAJOR" "postgresql-$PG_MAJOR-pgvector" >/dev/null
-  if [ -n "$WEBHOOK_HOST" ]; then apt-get install -y -qq caddy >/dev/null; fi
+  if [ -n "$WEBHOOK_MODE" ]; then apt-get install -y -qq caddy >/dev/null; fi
 }
 
 configure_postgres() {
@@ -85,26 +123,68 @@ configure_postgres() {
   die "PostgreSQL 이 시작되지 않았습니다 — journalctl -u postgresql@$PG_MAJOR-main -n 50"
 }
 
-# Role crm (no superuser) owning database crm; its password is kept in db.env only (sent to psql through stdin).
-ensure_database() {
-  say "DB crm · 계정 crm (비밀번호는 $CREDS/db.env 에만)"
-  install -d -m 700 -o root -g root "$CREDS"
+# root:root for a credentials file (setup always runs as root; the script tests may not)
+as_root_owned() { if [ "$(id -u)" -eq 0 ]; then chown root:root "$1"; fi; }
+
+# The password kept in a credentials file (a 48-hex value written by this script), or a new one.
+db_password() {  # file var role
   local pw=""
-  [ -s "$CREDS/db.env" ] && pw="$(sed -n 's#^CRM_DATABASE_URL=postgresql://crm:\([0-9a-f]\{32,\}\)@.*#\1#p' "$CREDS/db.env" | head -1)"
+  [ -s "$CREDS/$1" ] && pw="$(sed -n "s#^$2=postgresql://$3:\\([0-9a-f]\\{32,\\}\\)@.*#\\1#p" "$CREDS/$1" | head -1)"
   [ -n "$pw" ] || pw="$(openssl rand -hex 24)"
+  printf '%s' "$pw"
+}
+
+# One KEY=VALUE line into a root-only 0600 file (written next to it, then renamed).
+write_db_env() {  # file line
+  ( umask 077; printf '%s\n' "$2" > "$CREDS/$1.new" )
+  chmod 600 "$CREDS/$1.new"; as_root_owned "$CREDS/$1.new"; mv -f "$CREDS/$1.new" "$CREDS/$1"
+}
+
+# Role crm (no superuser) owning database crm, and role crm_wa_ingest for the public webhook (no rights until
+# grant_ingest); their passwords are kept in db.env / ingest-db.env only (sent to psql through stdin).
+ensure_database() {
+  say "DB crm · 계정 crm · crm_wa_ingest (비밀번호는 $CREDS/db.env · ingest-db.env 에만)"
+  install -d -m 700 -o root -g root "$CREDS"
+  local pw ipw
+  pw="$(db_password db.env CRM_DATABASE_URL crm)"
+  ipw="$(db_password ingest-db.env CRM_WA_INGEST_DATABASE_URL crm_wa_ingest)"
   psql_admin -X -q -v ON_ERROR_STOP=1 -d postgres >/dev/null <<SQL
 SET log_statement = 'none';
 SET log_min_error_statement = panic;
 SET client_min_messages = warning;
 SELECT 'CREATE ROLE crm LOGIN' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'crm') \gexec
 ALTER ROLE crm WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '${pw}';
+SELECT 'CREATE ROLE crm_wa_ingest LOGIN' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'crm_wa_ingest') \gexec
+ALTER ROLE crm_wa_ingest WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 16 PASSWORD '${ipw}';
 SELECT 'CREATE DATABASE crm OWNER crm ENCODING ''UTF8'' TEMPLATE template0' WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'crm') \gexec
 REVOKE ALL ON DATABASE crm FROM PUBLIC;
 SQL
   # pgvector is not a trusted extension: the superuser creates it once, the migration's IF NOT EXISTS is then a no-op
   printf 'SET client_min_messages = warning;\nCREATE EXTENSION IF NOT EXISTS vector;\n' | psql_admin -X -q -v ON_ERROR_STOP=1 -d crm >/dev/null
-  ( umask 077; printf 'CRM_DATABASE_URL=postgresql://crm:%s@%s:%s/crm\n' "$pw" "$PG_HOST" "$PG_PORT" > "$CREDS/db.env.new" )
-  mv -f "$CREDS/db.env.new" "$CREDS/db.env"; chmod 600 "$CREDS/db.env"; chown root:root "$CREDS/db.env"
+  write_db_env db.env "CRM_DATABASE_URL=postgresql://crm:$pw@$PG_HOST:$PG_PORT/crm"
+  write_db_env ingest-db.env "CRM_WA_INGEST_DATABASE_URL=postgresql://crm_wa_ingest:$ipw@$PG_HOST:$PG_PORT/crm"
+}
+
+# The webhook's role may insert raw bodies into crm_wa_inbox and read back the new row's id, nothing else (no other
+# table, no SELECT of raw, no UPDATE / DELETE). Run by the superuser on database crm after every migration, in one
+# transaction; the REVOKEs undo anything granted before. The SQL is the text between the marker lines (the tests run
+# exactly that text on a PostgreSQL 16 server).
+grant_ingest() {
+  say "웹훅 DB 계정 권한 (crm_wa_ingest: 수신함 INSERT · id 읽기만)"
+  sed '/^#/d' <<'SQL' | psql_admin -X -q -v ON_ERROR_STOP=1 -d crm >/dev/null
+# BEGIN ingest-grants
+BEGIN;
+SET LOCAL client_min_messages = warning;
+GRANT CONNECT ON DATABASE crm TO crm_wa_ingest;
+GRANT USAGE ON SCHEMA public TO crm_wa_ingest;
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM crm_wa_ingest;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM crm_wa_ingest;
+GRANT INSERT ON TABLE crm_wa_inbox TO crm_wa_ingest;
+GRANT SELECT (id) ON TABLE crm_wa_inbox TO crm_wa_ingest;
+GRANT USAGE ON SEQUENCE crm_wa_inbox_id_seq TO crm_wa_ingest;
+COMMIT;
+# END ingest-grants
+SQL
 }
 
 # Node.js from nodejs.org, the version pinned by the kit, checked against SHASUMS256.txt (and the kit's own copy).
@@ -168,6 +248,8 @@ CRM_BUCKET=${BUCKET}
 CRM_CLOUD_APPROVERS=${APPROVERS}
 CRM_AAA_NORM_BUCKET=${AAA_NORM_BUCKET}
 CRM_X5_URL=${X5_URL}
+CRM_WEBHOOK_MODE=${WEBHOOK_MODE}
+CRM_PUBLIC_URL=${PUBLIC_URL}
 WA_SEND_ENABLED=false
 TZ=Asia/Seoul
 NODE_ENV=production
@@ -190,6 +272,56 @@ run_crm_as_service_user() {
   )
 }
 
+# A credentials file that only root reads: KEY=VALUE lines (values checked by the caller), written next to it, renamed.
+write_secret_file() {  # file KEY=VALUE…
+  local file="$1" kv; shift
+  ( umask 077; : > "$file.new"; for kv in "$@"; do printf '%s\n' "$kv" >> "$file.new"; done )
+  chmod 600 "$file.new"; as_root_owned "$file.new"; mv -f "$file.new" "$file"
+}
+
+# 0.7.0 kept the five WhatsApp values in one wa.env, read by the webhook and the worker alike. 0.8.0 splits them so
+# each process gets only what it needs: wa-hook.env (app secret, verify token: webhook, wa-connect), wa-ids.env (WABA
+# and phone number ids: webhook, worker, wa-* commands), wa-token.env (access token: wa-subscribe / wa-sync /
+# wa-status only). A file that already exists is newer than wa.env and is kept; a value that does not have the shape
+# `g9crm cred set` accepts is dropped. wa.env is removed afterwards. Values are never printed.
+migrate_wa_creds() {
+  local old="$CREDS/wa.env" line k v secret="" previous="" verify="" waba="" phone="" token="" made=""
+  local token_re='^[A-Za-z0-9._|-]{20,1024}$'
+  [ -f "$old" ] || return 0
+  say "WhatsApp 자격 증명 나누기 (wa.env → wa-hook.env · wa-ids.env · wa-token.env)"
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|'#'*) continue ;; esac
+    k="${line%%=*}"; v="${line#*=}"
+    case "$k" in
+      WA_APP_SECRET) [[ "$v" =~ ^[A-Za-z0-9]{16,128}$ ]] && secret="$v" ;;
+      WA_APP_SECRET_PREVIOUS) [[ "$v" =~ ^[A-Za-z0-9]{16,128}$ ]] && previous="$v" ;;
+      WA_WEBHOOK_VERIFY_TOKEN) [[ "$v" =~ ^[A-Za-z0-9._~-]{16,128}$ ]] && verify="$v" ;;
+      WA_WABA_ID) [[ "$v" =~ ^[0-9]{5,25}$ ]] && waba="$v" ;;
+      WA_PHONE_NUMBER_ID) [[ "$v" =~ ^[0-9]{5,25}$ ]] && phone="$v" ;;
+      WA_ACCESS_TOKEN) [[ "$v" =~ $token_re ]] && token="$v" ;;
+    esac
+  done < "$old"
+  if [ -n "$secret" ] && [ -n "$verify" ] && [ ! -e "$CREDS/wa-hook.env" ]; then
+    if [ -n "$previous" ]; then
+      write_secret_file "$CREDS/wa-hook.env" "WA_APP_SECRET=$secret" "WA_WEBHOOK_VERIFY_TOKEN=$verify" "WA_APP_SECRET_PREVIOUS=$previous"
+    else
+      write_secret_file "$CREDS/wa-hook.env" "WA_APP_SECRET=$secret" "WA_WEBHOOK_VERIFY_TOKEN=$verify"
+    fi
+    made="$made wa-hook.env"
+  fi
+  if [ -n "$waba" ] && [ -n "$phone" ] && [ ! -e "$CREDS/wa-ids.env" ]; then
+    write_secret_file "$CREDS/wa-ids.env" "WA_WABA_ID=$waba" "WA_PHONE_NUMBER_ID=$phone"
+    made="$made wa-ids.env"
+  fi
+  if [ -n "$token" ] && [ ! -e "$CREDS/wa-token.env" ]; then
+    write_secret_file "$CREDS/wa-token.env" "WA_ACCESS_TOKEN=$token"
+    made="$made wa-token.env"
+  fi
+  unset secret previous verify token
+  rm -f "$old"
+  echo "   만듦:${made:- 없음(이미 있거나 값의 형식이 맞지 않음)} · wa.env 지움"
+}
+
 install_units() {
   say "서비스 등록"
   local u
@@ -201,22 +333,44 @@ install_units() {
   systemctl daemon-reload
   systemctl enable g9-crm-admin g9-crm-sync >/dev/null 2>&1
   systemctl restart g9-crm-admin g9-crm-sync
-  if [ -s "$CREDS/wa.env" ]; then
-    systemctl enable g9-crm-wa-webhook g9-crm-wa-worker >/dev/null 2>&1
-    systemctl restart g9-crm-wa-webhook g9-crm-wa-worker
+  # the webhook needs its two secrets and the insert-only role; the worker the account ids (see the units)
+  if [ -s "$CREDS/wa-hook.env" ] && [ -s "$CREDS/ingest-db.env" ]; then
+    systemctl enable g9-crm-wa-webhook >/dev/null 2>&1
+    systemctl restart g9-crm-wa-webhook
   else
-    systemctl disable --now g9-crm-wa-webhook g9-crm-wa-worker >/dev/null 2>&1 || true
+    systemctl disable --now g9-crm-wa-webhook >/dev/null 2>&1 || true
+  fi
+  if [ -s "$CREDS/wa-ids.env" ]; then
+    systemctl enable g9-crm-wa-worker >/dev/null 2>&1
+    systemctl restart g9-crm-wa-worker
+  else
+    systemctl disable --now g9-crm-wa-worker >/dev/null 2>&1 || true
   fi
 }
 
-# Optional public webhook: only /webhooks/whatsapp for WEBHOOK_HOST, automatic HTTPS, body limit 3.5 MiB.
+# The caddy configuration this script writes starts with this line (anything else in $CADDY_DIR/Caddyfile is left alone).
+CADDY_MARK="# G9 CRM"
+
+# WhatsApp routes through caddy (cloud/caddy/*.tmpl): /webhooks/whatsapp → 127.0.0.1:8790, /connect/* → 127.0.0.1:8792,
+# /privacy → $CRM_ROOT/public/privacy.html, anything else 404. cloudrun: plain HTTP on :8791 for the Cloud Run relay
+# (firewall: the Seoul subnet only); domain: automatic HTTPS on 443 for WEBHOOK_HOST; off: our caddy is stopped.
 setup_caddy() {
-  [ -n "$WEBHOOK_HOST" ] || return 0
-  say "웹훅 HTTPS (caddy · https://$WEBHOOK_HOST/webhooks/whatsapp)"
-  install -d -m 755 /etc/caddy
-  sed "s/__WEBHOOK_HOST__/$WEBHOOK_HOST/g" "$KIT/cloud/caddy/Caddyfile.tmpl" > /etc/caddy/Caddyfile.new
-  caddy validate --config /etc/caddy/Caddyfile.new --adapter caddyfile >/dev/null 2>&1 || { rm -f /etc/caddy/Caddyfile.new; die "Caddyfile 확인 실패"; }
-  mv -f /etc/caddy/Caddyfile.new /etc/caddy/Caddyfile; chmod 644 /etc/caddy/Caddyfile
+  install -d -m 755 -o root -g root "$CRM_ROOT/public"
+  local tmpl
+  case "$WEBHOOK_MODE" in
+    cloudrun) tmpl="$KIT/cloud/caddy/Caddyfile.relay.tmpl"; say "웹훅 전달 (Cloud Run → caddy :8791 · $PUBLIC_URL/webhooks/whatsapp)" ;;
+    domain) tmpl="$KIT/cloud/caddy/Caddyfile.tmpl"; say "웹훅 HTTPS (caddy · $PUBLIC_URL/webhooks/whatsapp)" ;;
+    *)
+      if [ -f "$CADDY_DIR/Caddyfile" ] && head -n 1 "$CADDY_DIR/Caddyfile" | grep -q "^$CADDY_MARK"; then
+        say "웹훅 꺼짐 — caddy 끔"
+        [ "${G9_NO_SYSTEMD:-0}" = 1 ] || systemctl disable --now caddy >/dev/null 2>&1 || true
+      fi
+      return 0 ;;
+  esac
+  install -d -m 755 "$CADDY_DIR"
+  sed "s/__WEBHOOK_HOST__/$WEBHOOK_HOST/g" "$tmpl" > "$CADDY_DIR/Caddyfile.new"
+  caddy validate --config "$CADDY_DIR/Caddyfile.new" --adapter caddyfile >/dev/null 2>&1 || { rm -f "$CADDY_DIR/Caddyfile.new"; die "Caddyfile 확인 실패"; }
+  chmod 644 "$CADDY_DIR/Caddyfile.new"; mv -f "$CADDY_DIR/Caddyfile.new" "$CADDY_DIR/Caddyfile"
   [ "${G9_NO_SYSTEMD:-0}" = 1 ] && return 0
   systemctl enable caddy >/dev/null 2>&1
   systemctl reload-or-restart caddy
@@ -225,7 +379,7 @@ setup_caddy() {
 main() {
   [ "$(id -u)" -eq 0 ] || die "root 로 실행하세요 (sudo)"
   read_settings
-  say "G9 CRM 설치 — 키트 $(cat "$KIT/cloud/VERSION") · 버킷 ${BUCKET:-없음} · 웹훅 ${WEBHOOK_HOST:-없음(외부 공개 없음)} · AAA norm/ ${AAA_NORM_BUCKET:-없음} · X5 ${X5_URL:-꺼짐}"
+  say "G9 CRM 설치 — 키트 $(cat "$KIT/cloud/VERSION") · 버킷 ${BUCKET:-없음} · 웹훅 ${WEBHOOK_MODE:+$WEBHOOK_MODE $PUBLIC_URL}${WEBHOOK_MODE:-꺼짐(외부 공개 없음)} · AAA norm/ ${AAA_NORM_BUCKET:-없음} · X5 ${X5_URL:-꺼짐}"
   rm -f "$CRM_ROOT/.setup_ok"
   [ "${G9_NO_SYSTEMD:-0}" = 1 ] || timedatectl set-timezone Asia/Seoul || true
   install_packages
@@ -237,6 +391,8 @@ main() {
   write_env
   say "DB 마이그레이션"
   run_crm_as_service_user migrate
+  grant_ingest
+  migrate_wa_creds
   install_units
   setup_caddy
   cp "$KIT/cloud/VERSION" "$CRM_ROOT/.kit_version"

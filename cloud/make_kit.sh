@@ -54,8 +54,12 @@ fi
 # nothing that does not belong in a kit
 bad="$(cd "$K" && find . \( -name node_modules -o -name .git -o -name test -o -name tests -o -name fixtures -o -name '*.env' -o -name '.creds' -o -name '*.key' -o -name '*.pem' -o -name '*.pass' -o -name '*.tsbuildinfo' -o -name 'PRD.md' -o -name 'docs' \) -print)"
 [ -z "$bad" ] || die "키트에 넣으면 안 되는 파일: $bad"
-if grep -rIlE -e '-----BEGIN ([A-Z]+ )?PRIVATE KEY-----' -e 'sk-ant-[A-Za-z0-9_-]{16,}' -e 'WA_APP_SECRET=[A-Za-z0-9]' -e 'WA_ACCESS_TOKEN=[A-Za-z0-9]' -e 'CRM_DATABASE_URL=postgres(ql)?://[^:]+:[A-Za-z0-9_-]{8,}@' "$K" >/dev/null; then
-  grep -rIlE -e '-----BEGIN ([A-Z]+ )?PRIVATE KEY-----' -e 'sk-ant-[A-Za-z0-9_-]{16,}' -e 'WA_APP_SECRET=[A-Za-z0-9]' -e 'WA_ACCESS_TOKEN=[A-Za-z0-9]' -e 'CRM_DATABASE_URL=postgres(ql)?://[^:]+:[A-Za-z0-9_-]{8,}@' "$K" | sed 's/^/   /' >&2
+# secret-looking values (a key, a token, a database password): the same patterns the credential files use
+SECRET_RE=(-e '-----BEGIN ([A-Z]+ )?PRIVATE KEY-----' -e 'sk-ant-[A-Za-z0-9_-]{16,}' -e 'WA_APP_SECRET(_PREVIOUS)?=[A-Za-z0-9]'
+  -e 'WA_WEBHOOK_VERIFY_TOKEN=[A-Za-z0-9._~-]' -e 'WA_ACCESS_TOKEN=[A-Za-z0-9]'
+  -e '(CRM_DATABASE_URL|CRM_WA_INGEST_DATABASE_URL)=postgres(ql)?://[^:]+:[A-Za-z0-9_-]{8,}@')
+if grep -rIlE "${SECRET_RE[@]}" "$K" >/dev/null; then
+  grep -rIlE "${SECRET_RE[@]}" "$K" | sed 's/^/   /' >&2
   die "비밀 값처럼 보이는 파일이 있습니다 — 중단"
 fi
 

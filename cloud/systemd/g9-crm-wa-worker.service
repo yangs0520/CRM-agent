@@ -2,8 +2,9 @@
 Description=G9 CRM WhatsApp inbox worker (receive only)
 After=network-online.target postgresql.service postgresql@16-main.service
 Wants=network-online.target
-# installed but off until `sudo g9crm cred set wa` stores the WhatsApp credentials
-ConditionPathExists=/srv/g9-crm/.creds/wa.env
+# installed but off until `sudo g9crm wa connect` (or `cred set wa`) stores the account ids: a worker without them
+# would filter nothing and apply what the webhook kept in pending mode (Meta's dashboard samples included)
+ConditionPathExists=/srv/g9-crm/.creds/wa-ids.env
 
 [Service]
 Type=simple
@@ -12,7 +13,8 @@ Group=g9crm
 EnvironmentFile=/etc/g9-crm/crm.env
 EnvironmentFile=-/srv/g9-crm/.creds/db.env
 EnvironmentFile=-/srv/g9-crm/.creds/anthropic.env
-EnvironmentFile=-/srv/g9-crm/.creds/wa.env
+# the account ids only: no app secret, no access token (receive only)
+EnvironmentFile=/srv/g9-crm/.creds/wa-ids.env
 WorkingDirectory=/srv/g9-crm/app
 ExecStart=/opt/node/bin/node /srv/g9-crm/app/packages/agent/dist/cli.js wa-worker --interval 5
 Restart=on-failure

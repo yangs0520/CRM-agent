@@ -2,16 +2,21 @@
 Description=G9 CRM WhatsApp webhook (127.0.0.1:8790, behind caddy)
 After=network-online.target postgresql.service postgresql@16-main.service
 Wants=network-online.target
-# installed but off until `sudo g9crm cred set wa` stores the WhatsApp credentials
-ConditionPathExists=/srv/g9-crm/.creds/wa.env
+# installed but off until `sudo g9crm cred set wa-hook` stores the app secret and the verify token; it also needs the
+# insert-only database role crm_wa_ingest (ingest-db.env, written by setup_crm_vm.sh). Without wa-ids.env (before
+# `sudo g9crm wa connect`) it runs in pending mode: handshake, and every signed body kept for the worker.
+ConditionPathExists=/srv/g9-crm/.creds/wa-hook.env
+ConditionPathExists=/srv/g9-crm/.creds/ingest-db.env
 
 [Service]
 Type=simple
 User=g9crm
 Group=g9crm
+# no db.env (role crm) and no access token: CRM_WA_INGEST_DATABASE_URL may only insert into crm_wa_inbox
 EnvironmentFile=/etc/g9-crm/crm.env
-EnvironmentFile=-/srv/g9-crm/.creds/db.env
-EnvironmentFile=-/srv/g9-crm/.creds/wa.env
+EnvironmentFile=/srv/g9-crm/.creds/ingest-db.env
+EnvironmentFile=/srv/g9-crm/.creds/wa-hook.env
+EnvironmentFile=-/srv/g9-crm/.creds/wa-ids.env
 WorkingDirectory=/srv/g9-crm/app
 ExecStart=/opt/node/bin/node /srv/g9-crm/app/packages/agent/dist/cli.js wa-webhook --host 127.0.0.1 --port 8790
 Restart=on-failure
