@@ -358,10 +358,15 @@ npm run trial-page     # 시험 웹 페이지 packages/agent/dist/crm-trial.html
 GCP 에 CRM VM(`g9-crm`) · MQ VM(`g9-mq`)을 만들고, 휴대폰 · PC 용 CRM 화면(Apps Script 웹 앱)을 붙입니다. 설치는 사용자가 Cloud Shell 에서 키트로 합니다. 자세한 절차 · 비용 · 보안 · 지우기는 [cloud/README.md](cloud/README.md) 에 있습니다.
 
 ```bash
-bash cloud/make_kit.sh                                  # 개발 환경: g9-crm-kit-v0.8.1.tgz 만들기
+bash cloud/make_kit.sh                                  # 개발 환경: g9-crm-kit-v0.8.2.tgz 만들기
 # Cloud Shell (키트 업로드 뒤):
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.1.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
-# → 끝 줄 "v0.8.1 crm-ok mq-ok" · 버킷 이름 · 문의·검색(AAA 시험 대역) · X5 주소 · WhatsApp 웹훅(Cloud Run 중계 주소 · 다음 순서) · 관리 화면 터널 명령 · 빠진 자격 증명
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.2.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+# → 끝 줄 "v0.8.2 crm-ok mq-ok" · 버킷 이름 · 문의·검색(AAA 시험 대역) · X5 주소 · WhatsApp 웹훅(Cloud Run 중계 주소 · 다음 순서) · 관리 화면 터널 명령 · 빠진 자격 증명
+```
+
+PC 의 PowerShell 에서(키트 0.8.2, `windows/g9crm-install.ps1` — Cloud Shell 에 올리고 같은 명령을 실행, gcloud 가 없으면 붙여넣을 한 줄을 클립보드로):
+```powershell
+powershell -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -ExpectedSha256 <키트 SHA-256 앞 8자>   # 이어 보기: -Watch · 수동: -Manual
 ```
 
 - **만드는 것:** 전용 서비스 계정 2개 · CRM 전용 버킷 `g9-crm-data-<프로젝트>`(권한은 CRM 서비스 계정 · 승인자 · 프로젝트 소유자만, 소프트 삭제 끔) · Cloud NAT · 방화벽(IAP SSH · 서브넷 안 AMQPS 허용 800, 그 밖 전부 차단 900) · VM 2대(외부 IP 없음). MQ 는 RabbitMQ TLS 5671 · vhost `/vector` · `/crm`, CRM 은 PostgreSQL 16 + pgvector · Node 22 · systemd 서비스(`g9-crm-admin` · `g9-crm-sync` · `g9-crm-wa-webhook` · `g9-crm-wa-worker`).

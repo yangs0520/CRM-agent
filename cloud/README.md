@@ -1,4 +1,4 @@
-# G9 CRM 클라우드 — 설치 · 운영 안내 (키트 v0.8.1)
+# G9 CRM 클라우드 — 설치 · 운영 안내 (키트 v0.8.2)
 
 내부 매입 검토용 — 외부 공유 금지.
 
@@ -10,6 +10,20 @@
 | --- | --- |
 | ① VM 인스턴스 | `bootstrap.sh` 한 번으로 서비스 계정 2개 · 버킷 · Cloud NAT · 방화벽 · VM 2대(`g9-crm` · `g9-mq`)를 만들고 설치까지 합니다 |
 | ② Apps Script URL | `cloud/apps_script/` 의 파일 3개를 script.google.com 에 붙여넣고 웹 앱으로 배포 → `…/exec` 주소 |
+
+### v0.8.2 — PC 의 PowerShell 에서 설치: `windows/g9crm-install.ps1` (2026-10-14 요청)
+
+요청(그대로): "0.8.x를 WEBHOOK_MODE=cloudrun>powershell 설치 실행 프롬프트 생성 요청". 근거: `PRD.md` §3 D23 보충(v1.23).
+
+| 무엇 | 반영 |
+| --- | --- |
+| PowerShell 설치 실행 | **`g9crm-install.ps1`**(키트와 따로 받는 파일): 키트 SHA-256 확인 → Cloud Shell 에 올리기(`gcloud cloud-shell scp`) → Cloud Shell 에서 `WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh`(`gcloud cloud-shell ssh`). 3장 'PC 의 PowerShell 에서' |
+| 0.8.x | 지정하지 않으면 스크립트 폴더 · 현재 폴더 · 다운로드 · 다운로드\G9-cloud 에서 가장 높은 `g9-crm-kit-v0.8.*.tgz` |
+| 끊겨도 계속 | 설치는 Cloud Shell 안에서 백그라운드로(로그 `~/g9crm-install.log`) — PC 창을 닫거나 연결이 끊겨도 계속, `-Watch` 로 이어 봄. 이미 돌고 있으면 두 번째로 시작하지 않음 |
+| gcloud 가 없으면 | `-Manual`(자동 전환): Cloud Shell 에 붙여넣을 한 줄(SHA-256 확인 포함)을 클립보드에 복사하고 Cloud Shell · 키트 폴더를 엶 |
+| 비밀 값 | 묻지도 저장하지도 않음. gcloud 로그인은 사용자가 직접(`gcloud auth login`) |
+
+키트 0.8.2 는 0.8.1 과 코드가 같습니다(이 README 만 다름). 0.8.1 을 이미 설치했으면 다시 설치하지 않아도 됩니다.
 
 ### v0.8.1 — Meta 개발자 앱 설정 보충: 유효한 OAuth 리디렉션 URI (2026-10-14 요청)
 
@@ -23,7 +37,7 @@
 | 개발 모드 로그인 | 앱이 개발 모드이면 앱 역할(관리자 · 개발자)이 있는 Facebook 계정만 로그인됨 — 앱을 만든 계정(= 비즈니스 포트폴리오 관리자)으로 연결(10장 7번) |
 | Graph 버전 | 첨부 문서의 최신 v25.0 과 달리 키트는 v24.0(지원 기간 안 — 바꿀 것 없음) |
 
-설치: 0.8.0 을 이미 설치했으면 다시 설치하지 않아도 됩니다(바뀐 것은 안내 문구뿐 — Meta 앱에 리디렉션 URI 만 넣으면 됨). 아직이면 0.8.1 로 9장 'v0.7.0 → v0.8.0' 절차.
+설치: 0.8.0 을 이미 설치했으면 다시 설치하지 않아도 됩니다(바뀐 것은 안내 문구뿐 — Meta 앱에 리디렉션 URI 만 넣으면 됨). 아직이면 9장 'v0.7.0 → v0.8.0' 절차(지금은 0.8.2 키트).
 
 ### v0.8.0 — WhatsApp 번호 연결(Cloud Run 중계 · 연결 페이지 · 동기화) · ERP 접속 포인트 (2026-10-13 결정)
 
@@ -210,15 +224,15 @@ Apps Script 는 Google 계정 무료 한도 안에서 돌아갑니다. 화면이
    ```bash
    gcloud config set project g9auto
    ```
-2. Cloud Shell 메뉴 **⋮ → 업로드** 로 `g9-crm-kit-v0.8.1.tgz` 를 올립니다.
+2. Cloud Shell 메뉴 **⋮ → 업로드** 로 `g9-crm-kit-v0.8.2.tgz` 를 올립니다.
 3. 풀고 실행
    ```bash
-   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.1.tgz && bash g9-crm-kit/cloud/bootstrap.sh
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.2.tgz && bash g9-crm-kit/cloud/bootstrap.sh
    ```
 4. 10~20분 걸립니다(MQ 3~5분, CRM 5~10분). 설치는 VM 안의 systemd 작업(`g9-mq-setup` · `g9-crm-setup`)으로 돌아서, Cloud Shell 이 끊겨도 계속됩니다. 같은 명령을 다시 실행하면 이어서 봅니다.
 5. 끝에 이렇게 나오면 성공입니다.
    ```
-   == 완료 — v0.8.1 crm-ok mq-ok
+   == 완료 — v0.8.2 crm-ok mq-ok
    버킷 이름: g9-crm-data-g9auto   (Apps Script 화면 Code.gs 의 BUCKET 에 넣을 값 …)
    관리 화면(VM 안에서만 열림 — gcloud 가 깔린 PC 에서):
      gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 8765:127.0.0.1:8765
@@ -233,8 +247,39 @@ Apps Script 는 Google 계정 무료 한도 안에서 돌아갑니다. 화면이
 
 **문의·검색 시험 대역 · X5 를 켜려면** (권장 — 14장 · 16장): 3번 명령 앞에 `AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector` 를 붙입니다.
 ```bash
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.1.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.2.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
 ```
+
+### PC 의 PowerShell 에서 (선택, v0.8.2)
+
+Cloud Shell 에 직접 올리고 붙여넣는 대신, Windows PC 의 PowerShell 에서 위 명령(`WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector`)을 실행합니다. 스크립트는 키트와 따로 받는 `g9crm-install.ps1`(저장소 `windows/`)입니다.
+
+준비(처음 한 번): [Google Cloud SDK](https://cloud.google.com/sdk/docs/install) 설치 → 새 PowerShell 에서 `gcloud auth login`(브라우저에서 프로젝트 소유자 계정으로 승인). SDK 가 없으면 스크립트가 아래 수동 방식으로 넘어갑니다.
+
+```powershell
+cd $HOME\Downloads                      # 키트와 g9crm-install.ps1 을 둔 폴더
+powershell -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -ExpectedSha256 <받은 키트 SHA-256 앞 8자>
+```
+
+| 단계 | 하는 일 |
+| --- | --- |
+| 키트 | 스크립트 폴더 · 현재 폴더 · 다운로드 · 다운로드\G9-cloud 에서 가장 높은 `g9-crm-kit-v0.8.*.tgz`(또는 `-Kit <경로>`) → SHA-256 을 보이고 `-ExpectedSha256` 과 비교 |
+| 확인 | 프로젝트 · 웹훅 · 승인자 · AAA 값과 gcloud 계정을 보이고 "진행할까요? (Y/N)" |
+| 올리기 | `gcloud cloud-shell scp` 로 키트와 실행 파일(`g9crm-install-run.sh`, 비밀 값 없음)을 Cloud Shell 홈에 — 처음이면 Cloud Shell 을 켜느라 1~2분, SSH 키 만들기 · 호스트 키 저장 질문이 나오면 답함 |
+| 설치 | `gcloud cloud-shell ssh --authorize-session` 으로 Cloud Shell 에서 키트 SHA-256 · 버전 확인 → 풀기 → bootstrap 을 **백그라운드로**(로그 `~/g9crm-install.log`) → 로그를 PC 창에 보여 줌. 끝에 `== 설치 결과: 성공` 과 Meta 콜백 URL · 앱 도메인 |
+
+| 옵션 | 뜻 |
+| --- | --- |
+| `-Watch` | 돌고 있는(또는 끝난) 설치의 로그 · 결과를 다시 봄 — PC 창이 닫혔거나 연결이 끊겼을 때(설치는 Cloud Shell 에서 계속됨) |
+| `-Manual` | gcloud 없이: Cloud Shell 에 붙여넣을 한 줄(SHA-256 확인 포함)을 클립보드에 복사하고 Cloud Shell · 키트 폴더를 엶 → ⋮ → 업로드 → 붙여넣기 |
+| `-Approvers a@gmail.com,b@gmail.com` | 승인자(없으면 Cloud Shell 계정). 처음 설치 때 `APPROVERS=` 를 붙였다면 같게 |
+| `-AaaNormBucket none` · `-AaaVm none` | 그 변수를 붙이지 않음(기본은 붙임) |
+| `-WebhookMode keep` | `WEBHOOK_MODE` 없이(지난 설정 유지) |
+| `-Project` · `-Kit` · `-Yes` | 프로젝트(기본 `g9auto`) · 키트 경로 · 확인 질문 없이 |
+
+- 스크립트를 더블클릭하거나 `.\g9crm-install.ps1` 로 바로 실행하면 실행 정책 · '인터넷에서 받은 파일' 표시 때문에 막힐 수 있습니다 — 위처럼 `powershell -ExecutionPolicy Bypass -File …` 로 실행하세요(그 실행에만 적용, PC 설정은 그대로).
+- 자동 연결(`gcloud cloud-shell`)이 안 되면 `-Manual` 로 같은 설치를 브라우저 Cloud Shell 에서 합니다.
+- 비밀번호 · 토큰은 묻지도 저장하지도 않습니다. Cloud Shell 에 남는 것은 키트 · `g9crm-install-run.sh` · 로그 · 결과 코드뿐입니다.
 
 **버킷 권한.** 버킷에 닿는 것은 CRM VM 서비스 계정 · 승인자 계정 · 프로젝트 소유자뿐입니다. 프로젝트 수준에서 저장소 역할(`roles/storage.*`)을 받은 계정이 있으면 이 버킷에도 닿으므로 bootstrap 이 `!! 프로젝트 수준 저장소 권한이 …` 로 알립니다 — 필요 없는 것이면 IAM 콘솔에서 빼세요(bootstrap 은 프로젝트 IAM 을 바꾸지 않음).
 
@@ -471,21 +516,21 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v<버전>.tgz && bash g9-crm-kit/cloud/b
 
 DB · 자격 증명 · MQ 비밀번호 · 인증서는 그대로이고, 코드를 바꾼 뒤 `crm migrate` 와 서비스 재시작을 합니다. Apps Script 는 `GS_VERSION` 이 바뀐 판에서만 다시 붙여넣습니다(4장 갱신).
 
-**v0.8.0 → v0.8.1** (안내 문구만 — 다시 설치하지 않아도 됨): 하려면 `rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.1.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh`(Cloud Run 중계는 그대로 둠). 끝에 `== 완료 — v0.8.1 crm-ok mq-ok`. DB · Apps Script 바뀜 없음.
+**v0.8.0 · v0.8.1 → v0.8.2** (안내 문구 · README 만 — 다시 설치하지 않아도 됨): 하려면 `rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.2.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh`(Cloud Run 중계는 그대로 둠) 또는 PC 에서 `g9crm-install.ps1`(3장). 끝에 `== 완료 — v0.8.2 crm-ok mq-ok`. DB · Apps Script 바뀜 없음.
 
-**v0.7.0 → v0.8.0** (WhatsApp 번호 연결 · Cloud Run 중계 · ERP 접속 포인트 — 0.8.1 키트로):
+**v0.7.0 → v0.8.0** (WhatsApp 번호 연결 · Cloud Run 중계 · ERP 접속 포인트 — 0.8.2 키트로, PC 에서는 `g9crm-install.ps1` 이 같은 명령을 실행):
 1. Cloud Shell: 키트 올리기 → (도메인이 없으므로 Cloud Run 중계로)
    ```bash
-   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.1.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.2.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
    ```
-   (처음에 붙인 `APPROVERS=` 도 같이.) 끝에 `== 완료 — v0.8.1 crm-ok mq-ok` 와 `WhatsApp 웹훅: Cloud Run 전달(W2′) — …`, `Meta 콜백 URL: https://g9-crm-wa-relay-….run.app/webhooks/whatsapp`, 다음 순서 7줄. DB 에 연결 기록 · 연락처 · ERP 피드 표가 생깁니다(`008_wa_onboarding` · `009_erp_access` — 이미 있는 거래는 피드에 한 줄씩).
+   (처음에 붙인 `APPROVERS=` 도 같이.) 끝에 `== 완료 — v0.8.2 crm-ok mq-ok` 와 `WhatsApp 웹훅: Cloud Run 전달(W2′) — …`, `Meta 콜백 URL: https://g9-crm-wa-relay-….run.app/webhooks/whatsapp`, 다음 순서 7줄. DB 에 연결 기록 · 연락처 · ERP 피드 표가 생깁니다(`008_wa_onboarding` · `009_erp_access` — 이미 있는 거래는 피드에 한 줄씩).
 2. Apps Script: 바꿀 것 없음(`crm-0.7.0` 그대로).
 3. 그다음 10장 순서(2번 Meta 개발자 앱부터). 확인: `sudo g9crm status` 의 `[WhatsApp 웹훅]` · `[WhatsApp 연결] 연결 전 …` · `[ERP 접속 포인트] …`.
 
 **v0.6.1 → v0.7.0** (새 디자인 · 대화 · 고객 로그 · 거래 진행):
 1. Cloud Shell: 키트 올리기 →
    ```bash
-   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.1.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.2.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
    ```
    (처음에 붙인 `APPROVERS=` · `WEBHOOK_HOST=` 도 같이.) 끝에 `== 완료 — v0.7.0 crm-ok mq-ok`. DB 에 거래 · 메모 표가 생깁니다(`007_deals`, 기존 자료는 그대로).
 2. Apps Script: `Index.html` 과 `Code.gs`(`GS_VERSION = 'crm-0.7.0'`)를 새 판으로 바꿔 붙여넣기 → `Code.gs` 맨 위 `BUCKET` 을 `g9-crm-data-g9auto` 로 → 저장 → **배포 관리 → 연필 → 버전: 새 버전 → 배포**(주소 그대로). `appsscript.json` 은 그대로.
@@ -566,7 +611,7 @@ Apps Script 웹 앱 URL 은 웹훅으로 쓰지 않습니다(요청 헤더를 �
 
 1번 명령(처음에 붙인 다른 변수도 같이):
 ```bash
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.1.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.2.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
 ```
 한 번 켠 뒤에는 `WEBHOOK_MODE` 없이 다시 실행해도 Cloud Run 중계를 그대로 둡니다(끄기는 `WEBHOOK_MODE=off`).
 

@@ -1,0 +1,2 @@
+# Windows PowerShell 5.1 needs the UTF-8 BOM and reads CRLF; keep the bytes exactly as committed
+*.ps1 -text

@@ -2,13 +2,13 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 | PRD v1.22 (v1.21 + 개발자 계정 가입 뒤 Meta 앱 설정 보충 — 유효한 OAuth 리디렉션 URI, 키트 0.8.1(§3 D23 보충). v1.21: v1.20 + 사용자 답 — 키트 0.8.0 만들기 · 도메인 없음 → W2 · ERP 접속 포인트만 · 브라우저 기반: WhatsApp 번호 연결(Cloud Run 중계 · 연결 페이지 · 동기화)과 ERP 접속 포인트(§3 D23)) |
+| 문서 | PRD v1.23 (v1.22 + PC 의 PowerShell 설치 스크립트 `windows/g9crm-install.ps1`, 키트 0.8.2(§3 D23 보충). v1.22: v1.21 + 개발자 계정 가입 뒤 Meta 앱 설정 보충 — 유효한 OAuth 리디렉션 URI, 키트 0.8.1(§3 D23 보충). v1.21: v1.20 + 사용자 답 — 키트 0.8.0 만들기 · 도메인 없음 → W2 · ERP 접속 포인트만 · 브라우저 기반: WhatsApp 번호 연결(Cloud Run 중계 · 연결 페이지 · 동기화)과 ERP 접속 포인트(§3 D23)) |
 | 작성일 | 2026-10-13 |
 | 대상 | 고객 · CRM-agent (`yangs0520/CRM-agent`) · AUTO AUCTION ANALYSIS (G9AUTO 수집기·인코더, 중고차 벡터북 v6) |
 | 기준 규격 | 중고차 벡터북 v6.0.0 (2026-10-04) — `used_car_vector_codebook_v6.json` (layout_sha256 `7de872234ea9b830…`), `VECTORBOOK_v6.md` |
 | AUTO AUCTION ANALYSIS 현재 버전 | **코드북 6.0.0 · 인코더 enc-2.1.0** (2026-10-10 사용자 공유, §3 D7) — 첫 벡터 릴리스 `vr-6.0.0-e1` 의 기준 |
 | 등급 | 내부 매입 검토용 — 외부 공유 금지 (VECTORBOOK v6 등급 승계) |
-| 확정 | Q1~Q17 결정으로 v1.0 확정(§3 D3·D4). v1.1 은 연동 스택 결정(§3 D5)과 검토 2건(§3 R6·R7), v1.2 는 Q18~Q20 결정(§3 D6)과 TypeScript 즉시 전환(§14.2 · §14.6), v1.3 은 AUTO AUCTION ANALYSIS 현재 버전(§3 D7), v1.4 는 인코더 사실 확인 결과(Q22)·Q21 결정·문의 파서 보완(§3 D8), v1.5 는 Q23 결정과 그 구현(§3 D9). v1.6 은 시험 콘솔(§3 D10), v1.7 은 Q24 결정과 그 구현(§3 D11), v1.8 은 WhatsApp 사용자 결정과 수신 구현(§3 D12), 요청 2~5 의 검토와 구현(§3 D13), v1.9 는 사용자 정의 2건(AUTO AUCTION ANALYSIS 정규화 분류 · CRM 역할)과 요청 1~4 — 탐색 모드 · 처리 4.1 · 참조 키 4.2 · 외판·골격 판정 키 · 묶음 고객 출력(§3 D14), v1.10 은 Q31 · Q32 · Q34 결정과 그 구현(§3 D15), v1.11 은 클라우드 설치 요청(VM 인스턴스 · Apps Script URL)과 그 구현 — 설치 키트 · 버킷 다리 · CRM 화면(§3 D16), v1.12 는 문의 입력 값 · AAA 반환 값 확인 창 요청과 그 구현 — 문의·검색 탭 · 문의 시험 · AAA norm/ 시험 대역(§3 D17), v1.13 은 AAA 연결 순서 결정(1 norm/ → 2 MQ 검색 → 3 X5)과 그 구현 — MQ 클라이언트 · X5 HTTP 클라이언트 · AAA 쪽 사양 2건(§3 D18, AAA 와는 미확인), v1.14 는 실제 경매 출품(현재 진행 \| 예정) 반영 검토와 결과 표기 수정(§3 R8), v1.15 는 Q67 · Q68 · Q69 결정과 경매 개시 · 종료 인식 검토 · 그 구현 — 출품 창 · 회차 알림(§3 D19), v1.16 은 MQ 문의 시험 "검색 0대"의 검토와 수정(§3 R9), v1.17 은 WhatsApp 진행 방안 검토(§3 R10)와 고객별 로그 · 거래 진행 UI 시안(§3 D20), v1.18 은 WhatsApp Web 형 대화 화면 시안과 GPT 첨부 자료(§3 D21), v1.19 는 GPT 시안 적용과 그 컨트롤 — 거래 14단계 · 고객 메모 · 승인 요청 · 새 화면(§3 D22), v1.20 은 사용자 답 — Q28(P1 진행) · Q71~Q76 · Q78 결정, Q53 검토(Apps Script URL 은 웹훅으로 쓰지 않음, 기본값 W2′), WhatsApp 진행 순서 고침, ERP 연동 질문(§3 R11). v1.21 은 사용자 답 — Q53 · Q80 결정과 키트 0.8.0: WhatsApp 번호 연결(Cloud Run 중계 W2′ · 연결 페이지 · 동기화 · /privacy) · ERP 접속 포인트(§3 D23). v1.22 는 D23 보충 — Meta 앱 설정에 유효한 OAuth 리디렉션 URI(키트 0.8.1). 열린 확인 사항 Q25~Q27 · Q29 · Q30 · Q33 · Q35~Q42 · Q44~Q52 · Q54~Q66 · Q70 · Q77 · Q79(§12) |
+| 확정 | Q1~Q17 결정으로 v1.0 확정(§3 D3·D4). v1.1 은 연동 스택 결정(§3 D5)과 검토 2건(§3 R6·R7), v1.2 는 Q18~Q20 결정(§3 D6)과 TypeScript 즉시 전환(§14.2 · §14.6), v1.3 은 AUTO AUCTION ANALYSIS 현재 버전(§3 D7), v1.4 는 인코더 사실 확인 결과(Q22)·Q21 결정·문의 파서 보완(§3 D8), v1.5 는 Q23 결정과 그 구현(§3 D9). v1.6 은 시험 콘솔(§3 D10), v1.7 은 Q24 결정과 그 구현(§3 D11), v1.8 은 WhatsApp 사용자 결정과 수신 구현(§3 D12), 요청 2~5 의 검토와 구현(§3 D13), v1.9 는 사용자 정의 2건(AUTO AUCTION ANALYSIS 정규화 분류 · CRM 역할)과 요청 1~4 — 탐색 모드 · 처리 4.1 · 참조 키 4.2 · 외판·골격 판정 키 · 묶음 고객 출력(§3 D14), v1.10 은 Q31 · Q32 · Q34 결정과 그 구현(§3 D15), v1.11 은 클라우드 설치 요청(VM 인스턴스 · Apps Script URL)과 그 구현 — 설치 키트 · 버킷 다리 · CRM 화면(§3 D16), v1.12 는 문의 입력 값 · AAA 반환 값 확인 창 요청과 그 구현 — 문의·검색 탭 · 문의 시험 · AAA norm/ 시험 대역(§3 D17), v1.13 은 AAA 연결 순서 결정(1 norm/ → 2 MQ 검색 → 3 X5)과 그 구현 — MQ 클라이언트 · X5 HTTP 클라이언트 · AAA 쪽 사양 2건(§3 D18, AAA 와는 미확인), v1.14 는 실제 경매 출품(현재 진행 \| 예정) 반영 검토와 결과 표기 수정(§3 R8), v1.15 는 Q67 · Q68 · Q69 결정과 경매 개시 · 종료 인식 검토 · 그 구현 — 출품 창 · 회차 알림(§3 D19), v1.16 은 MQ 문의 시험 "검색 0대"의 검토와 수정(§3 R9), v1.17 은 WhatsApp 진행 방안 검토(§3 R10)와 고객별 로그 · 거래 진행 UI 시안(§3 D20), v1.18 은 WhatsApp Web 형 대화 화면 시안과 GPT 첨부 자료(§3 D21), v1.19 는 GPT 시안 적용과 그 컨트롤 — 거래 14단계 · 고객 메모 · 승인 요청 · 새 화면(§3 D22), v1.20 은 사용자 답 — Q28(P1 진행) · Q71~Q76 · Q78 결정, Q53 검토(Apps Script URL 은 웹훅으로 쓰지 않음, 기본값 W2′), WhatsApp 진행 순서 고침, ERP 연동 질문(§3 R11). v1.21 은 사용자 답 — Q53 · Q80 결정과 키트 0.8.0: WhatsApp 번호 연결(Cloud Run 중계 W2′ · 연결 페이지 · 동기화 · /privacy) · ERP 접속 포인트(§3 D23). v1.22 는 D23 보충 — Meta 앱 설정에 유효한 OAuth 리디렉션 URI(키트 0.8.1), v1.23 은 PC 의 PowerShell 설치 스크립트(키트 0.8.2). 열린 확인 사항 Q25~Q27 · Q29 · Q30 · Q33 · Q35~Q42 · Q44~Q52 · Q54~Q66 · Q70 · Q77 · Q79(§12) |
 
 **변경 이력**
 
@@ -44,6 +44,7 @@
 | v1.20 | §3 R11 — 사용자 답(원문 그대로 기록) "Q28: …>whatsApp business계정 가입 완료>URL확인 요청: https://web.whatsapp.com/" · "Q53: …>APP script URL 사용 검토" · "Q71~Q76 기본값 …>확인>ERP연동 예정" · "새 기본값 Q78 …>확인". ① web.whatsapp.com 은 휴대폰 앱의 '연결된 기기' 화면 — 연결 · 웹훅 설정 곳이 아니고 CRM 이 쓸 공식 API 도 없음. Q28 = P1 결정. ② Apps Script URL 은 웹훅으로 쓰지 않음(요청 헤더를 못 읽어 `X-Hub-Signature-256` 확인 불가 · 302 · 상태 코드 지정 불가 · 경매 웹 앱과 할당량 공유 · 원문이 개인 계정 · 버킷을 거침). Q53 기본값을 W2′(Cloud Run `*.run.app` 통과 전달 → CRM VM 내부 IP, 도메인 · 공개 IP 없음)로. ③ 진행 순서 고침 — v1.17 순서로는 한 번뿐인 이력 동기화를 잃을 수 있었음(연결 전에는 없는 ID 를 `cred set wa` 에 요구, 콜백 · 필드 구독 · 앱 구독이 동기화 뒤). ④ Q71~Q76 · Q78 결정(키트 0.7.0 그대로, 코드 변경 없음), ERP 연동 Q79 · 공존 준비 확인 Q80 추가. 키트 0.8.0 후보 목록. `docs/WHATSAPP_ONBOARDING_REVIEW.md` 1.1(§7). 문서만 — 키트 0.7.0 그대로 |
 | v1.21 | §3 D23 — 사용자 답(원문 그대로 기록) "1. 키트 0.8.0을 만들까요?> 네" · "2. 없습니다.>W2 진행" · "3. Automotive ERP 진행 중에 있음. 구상 예정 임. ERP 접속 포인트만 형성>추후 구현에서 접속 포인트 사용 예정" · "4. 브라우저\|앱 2가지 다 사용>브라우저 기반 연동 이용 예정". 키트 0.8.0: ① Cloud Run 중계(`WEBHOOK_MODE=cloudrun` — `*.run.app` 이 요청을 바꾸지 않고 VM 내부 IP:8791 로, VM 외부 IP 없음, 요청 로그 제외) ② 웹훅 '연결 전' 모드(`cred set wa-hook`) · 자기 uid · DB 계정 `crm_wa_ingest` · 비밀 파일 셋으로 나눔 ③ `wa connect`(1회용 Embedded Signup v4 페이지 · 코드 교환 · 계정 확인 · `subscribed_apps`) · `wa status` · `wa subscribe` · `wa sync`(24시간 · 웹훅 도착 뒤 · 종류마다 한 번) · `privacy` ④ 웹훅 `smb_app_state_sync`(연락처 이름) · `account_update` ⑤ ERP 접속 포인트(`crm_erp_outbox` · `erp_ref` · `erp feed|ack|link|unlink|status` · 계약 `erp-feed/0.1`, `docs/ERP_INTERFACE.md`). Q53 = W2′ 결정, Q80 = 브라우저 결정. 검토(5관점 · 반박 검증)에서 확인된 9건 중 8건, 고친 뒤 독립 확인에서 나온 5건 고침. 시험 857 |
 | v1.22 | §3 D23 보충 — 사용자 알림(원문 그대로 기록) "https://developers.facebook.com/apps/ 현재 로그인 가입 상태" · "LLM용복사 첨부"(Meta 문서 *Facebook Login for the Web with the JavaScript SDK*). 첨부 문서와 Embedded Signup 구현 안내를 연결 페이지에 맞춰 봄: SDK 불러오기 · `FB.init` · `FB.login` 은 연결 페이지가 이미 함(일반 로그인의 `scope` · `/me` 대신 구성 ID). 빠져 있던 것 — **유효한 OAuth 리디렉션 URI**(Meta 는 연결을 연 페이지의 도메인이 JavaScript SDK 허용 도메인과 리디렉션 URI 둘 다에 있어야 결과를 돌려줌)를 cloud/README 10장 2번 · bootstrap 끝 안내 · 연결 페이지 안내에 넣고, 개발 모드에서는 앱 역할이 있는 계정만 로그인된다는 안내를 더함. 키트 0.8.1(안내 문구만 — 0.8.0 설치본은 다시 설치하지 않아도 됨) |
+| v1.23 | §3 D23 보충 — 사용자 요청(원문 그대로 기록) "0.8.x를 WEBHOOK_MODE=cloudrun>powershell 설치 실행 프롬프트 생성 요청". `windows/g9crm-install.ps1`(키트와 따로 받는 PC 파일, Windows PowerShell 5.1 · 7): 키트 SHA-256 확인 → `gcloud cloud-shell scp` 로 Cloud Shell 홈에 키트와 실행 파일 → `gcloud cloud-shell ssh --authorize-session` 으로 `WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector` bootstrap 을 Cloud Shell 안에서 백그라운드로(끊겨도 계속, `-Watch` 이어 보기, 두 번 시작 안 함) · gcloud 가 없으면 `-Manual`(붙여넣을 한 줄을 클립보드로). 비밀 값을 묻거나 저장하지 않음. 키트 0.8.2 = 0.8.1 + cloud/README 3장 설명(코드 같음). 시험: 실행 파일(bash)과 스크립트 전체(PowerShell 7 + 가짜 gcloud), PSScriptAnalyzer 5.1 호환 규칙 0건 |
 
 ## 1. 요약과 프로세스 정의
 
@@ -1785,6 +1786,19 @@ Q69. KOLON 출품(예정·유찰)을 고객에게 제안할까요? 3사 동일 �
 | 최신 Graph v25.0 | 키트는 v24.0(지원 기간 안 — 그대로) |
 
 이 세션에서는 Meta 개발자 사이트에 닿지 못해(네트워크 정책) 화면 문구는 검색 결과의 Meta 안내로 확인함 — 실제 메뉴 이름은 판에 따라 다를 수 있음.
+
+**v1.23 보충 — PC 의 PowerShell 에서 설치(키트 0.8.2).** 요청 "0.8.x를 WEBHOOK_MODE=cloudrun>powershell 설치 실행 프롬프트 생성 요청". bootstrap 은 jq · bash 가 있는 Cloud Shell 에서 돌아야 하므로(PC 에서 직접 돌리지 않음), PC 스크립트는 Cloud Shell 을 원격으로 씁니다.
+
+| 결정 | 내용 |
+| --- | --- |
+| 경로 | `gcloud cloud-shell scp`(키트 · `g9crm-install-run.sh`) → `gcloud cloud-shell ssh --authorize-session --command=bash g9crm-install-run.sh run`. 명령 줄에는 따옴표 · `&` · `%` 가 없는 짧은 문장만 넘김(gcloud.cmd 를 거치는 Windows 인자 처리 문제를 피함) — 값은 실행 파일 안에 좁은 형식 검사를 거친 작은따옴표 값으로 |
+| 끊김 | bootstrap 을 `setsid nohup` 으로 Cloud Shell 안에서 돌리고 PC 는 로그만 따라감 — 창을 닫거나 연결이 끊겨도 계속, `-Watch` 로 이어 봄, 돌고 있으면 두 번째 실행은 따라가기만 |
+| 확인 | PC 에서 SHA-256(`-ExpectedSha256` 앞 8자 이상) → Cloud Shell 에서 같은 SHA-256 · 키트 안 VERSION = 파일 이름 버전 |
+| 대체 | gcloud 가 없거나 자동 연결이 안 되면 `-Manual`: SHA-256 확인을 앞에 붙인 한 줄을 클립보드로 · Cloud Shell 과 키트 폴더를 엶 |
+| 비밀 | 비밀번호 · 토큰을 묻지 않고 저장하지 않음. gcloud 로그인(`gcloud auth login`)은 사용자가 브라우저에서 |
+| 파일 | UTF-8 BOM · CRLF(Windows PowerShell 5.1 이 한글을 바르게 읽음), `.gitattributes` `*.ps1 -text` |
+
+실제 Windows · Cloud Shell 에서는 시험하지 못함 — PowerShell 7(리눅스) · 가짜 gcloud · 가짜 Cloud Shell 홈으로 시험했고, Windows 쪽 `gcloud cloud-shell`(PuTTY 도구 사용)이 안 되면 `-Manual` 이 같은 설치를 함.
 
 ## 4. 배경과 문제
 
