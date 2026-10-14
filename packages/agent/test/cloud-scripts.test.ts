@@ -1130,7 +1130,8 @@ describe.skipIf(!JQ)("bootstrap.sh with a fake gcloud", () => {
       expect(c.find("compute", "addresses", "create")).toEqual([]);
       expect(r.stdout).toContain(`Meta 콜백 URL:           ${RUN_URL}/webhooks/whatsapp`);
       expect(r.stdout).toContain(`개인정보처리방침 URL:    ${RUN_URL}/privacy`);
-      expect(r.stdout).toContain("앱 도메인:               g9-crm-wa-relay-123456789012.asia-northeast3.run.app   (JavaScript SDK 허용 도메인: https://g9-crm-wa-relay-123456789012.asia-northeast3.run.app)");
+      expect(r.stdout).toContain("앱 도메인:               g9-crm-wa-relay-123456789012.asia-northeast3.run.app   (JavaScript SDK 허용 도메인: https://g9-crm-wa-relay-123456789012.asia-northeast3.run.app · 유효한 OAuth 리디렉션 URI: https://g9-crm-wa-relay-123456789012.asia-northeast3.run.app/)");
+      expect(r.stdout).toContain("유효한 OAuth 리디렉션 URI https://g9-crm-wa-relay-123456789012.asia-northeast3.run.app/ · JavaScript SDK 허용 도메인");
       // the Meta app comes first: its secret and the Embedded Signup configuration are what steps 1 and 2 ask for
       expect(r.stdout.indexOf("먼저 Meta 개발자 앱")).toBeLessThan(r.stdout.indexOf("1. sudo g9crm cred set wa-hook"));
       expect(r.stdout).toContain("JavaScript SDK로 로그인 '예'");

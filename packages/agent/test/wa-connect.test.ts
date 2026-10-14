@@ -221,6 +221,10 @@ describe("connect page markup", () => {
     for (const e of ['"WA_EMBEDDED_SIGNUP"', '"FINISH"', '"FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING"', '"FINISH_ONLY_WABA"', '"CANCEL"', '"ERROR"']) expect(html).toContain(e);
     expect(html).toContain("2026-10-13 16:05 KST 까지");
     expect(html).toContain('<button id="start" type="button" disabled>연결 시작</button>');
+    // no code back: the hint names both domain fields Meta checks (allowed domains and valid OAuth redirect URIs) and the app role rule
+    expect(html).toContain('JavaScript SDK 허용 도메인에 " + location.origin');
+    expect(html).toContain('유효한 OAuth 리디렉션 URI 에 " + location.origin + "/ · ');
+    expect(html).toContain("앱 역할(관리자 · 개발자)이 있는 Facebook 계정");
   });
 
   it("CSP: the nonce on the inline script and style, the SDK host, nothing else; a bad nonce is refused", () => {

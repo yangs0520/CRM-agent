@@ -1,4 +1,4 @@
-# G9 CRM 클라우드 — 설치 · 운영 안내 (키트 v0.8.0)
+# G9 CRM 클라우드 — 설치 · 운영 안내 (키트 v0.8.1)
 
 내부 매입 검토용 — 외부 공유 금지.
 
@@ -10,6 +10,20 @@
 | --- | --- |
 | ① VM 인스턴스 | `bootstrap.sh` 한 번으로 서비스 계정 2개 · 버킷 · Cloud NAT · 방화벽 · VM 2대(`g9-crm` · `g9-mq`)를 만들고 설치까지 합니다 |
 | ② Apps Script URL | `cloud/apps_script/` 의 파일 3개를 script.google.com 에 붙여넣고 웹 앱으로 배포 → `…/exec` 주소 |
+
+### v0.8.1 — Meta 개발자 앱 설정 보충: 유효한 OAuth 리디렉션 URI (2026-10-14 요청)
+
+요청(그대로): "https://developers.facebook.com/apps/ 현재 로그인 가입 상태" · "LLM용복사 첨부"(Meta 문서 *Facebook Login for the Web with the JavaScript SDK*). 근거: `PRD.md` §3 D23 보충(v1.22).
+
+| 무엇 | 반영 |
+| --- | --- |
+| 개발자 계정 가입 · 로그인 | 10장 2번(Meta 개발자 앱 만들기)부터 진행. 앱 ID · 앱 시크릿 · 설정 ID 를 얻음 |
+| 첨부 문서와 맞춰 봄 | 연결 페이지(`wa connect`)가 문서의 JavaScript SDK 부분(SDK 불러오기 · `FB.init` · `FB.login`)을 이미 함 — **코드를 따로 만들 필요 없음**. 다른 점: 일반 Facebook 로그인(`scope: public_profile,email` · `/me` · 로그인 버튼 · `FB.logout`)이 아니라 **Facebook 로그인(비즈니스)의 구성 ID**(`config_id`)로 WhatsApp Embedded Signup 을 엶 |
+| 빠져 있던 설정 | **유효한 OAuth 리디렉션 URI** `https://<중계 주소의 호스트>/` — Meta 는 연결을 연 페이지의 도메인이 'JavaScript SDK 허용 도메인'과 '유효한 OAuth 리디렉션 URI' **둘 다**에 있어야 WABA ID · 번호 ID · 코드를 돌려줌. 10장 2번 · bootstrap 끝 안내 · 연결 페이지의 '창이 바로 닫혔다면' 안내에 넣음 |
+| 개발 모드 로그인 | 앱이 개발 모드이면 앱 역할(관리자 · 개발자)이 있는 Facebook 계정만 로그인됨 — 앱을 만든 계정(= 비즈니스 포트폴리오 관리자)으로 연결(10장 7번) |
+| Graph 버전 | 첨부 문서의 최신 v25.0 과 달리 키트는 v24.0(지원 기간 안 — 바꿀 것 없음) |
+
+설치: 0.8.0 을 이미 설치했으면 다시 설치하지 않아도 됩니다(바뀐 것은 안내 문구뿐 — Meta 앱에 리디렉션 URI 만 넣으면 됨). 아직이면 0.8.1 로 9장 'v0.7.0 → v0.8.0' 절차.
 
 ### v0.8.0 — WhatsApp 번호 연결(Cloud Run 중계 · 연결 페이지 · 동기화) · ERP 접속 포인트 (2026-10-13 결정)
 
@@ -196,15 +210,15 @@ Apps Script 는 Google 계정 무료 한도 안에서 돌아갑니다. 화면이
    ```bash
    gcloud config set project g9auto
    ```
-2. Cloud Shell 메뉴 **⋮ → 업로드** 로 `g9-crm-kit-v0.8.0.tgz` 를 올립니다.
+2. Cloud Shell 메뉴 **⋮ → 업로드** 로 `g9-crm-kit-v0.8.1.tgz` 를 올립니다.
 3. 풀고 실행
    ```bash
-   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.0.tgz && bash g9-crm-kit/cloud/bootstrap.sh
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.1.tgz && bash g9-crm-kit/cloud/bootstrap.sh
    ```
 4. 10~20분 걸립니다(MQ 3~5분, CRM 5~10분). 설치는 VM 안의 systemd 작업(`g9-mq-setup` · `g9-crm-setup`)으로 돌아서, Cloud Shell 이 끊겨도 계속됩니다. 같은 명령을 다시 실행하면 이어서 봅니다.
 5. 끝에 이렇게 나오면 성공입니다.
    ```
-   == 완료 — v0.8.0 crm-ok mq-ok
+   == 완료 — v0.8.1 crm-ok mq-ok
    버킷 이름: g9-crm-data-g9auto   (Apps Script 화면 Code.gs 의 BUCKET 에 넣을 값 …)
    관리 화면(VM 안에서만 열림 — gcloud 가 깔린 PC 에서):
      gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 8765:127.0.0.1:8765
@@ -219,7 +233,7 @@ Apps Script 는 Google 계정 무료 한도 안에서 돌아갑니다. 화면이
 
 **문의·검색 시험 대역 · X5 를 켜려면** (권장 — 14장 · 16장): 3번 명령 앞에 `AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector` 를 붙입니다.
 ```bash
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.0.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.1.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
 ```
 
 **버킷 권한.** 버킷에 닿는 것은 CRM VM 서비스 계정 · 승인자 계정 · 프로젝트 소유자뿐입니다. 프로젝트 수준에서 저장소 역할(`roles/storage.*`)을 받은 계정이 있으면 이 버킷에도 닿으므로 bootstrap 이 `!! 프로젝트 수준 저장소 권한이 …` 로 알립니다 — 필요 없는 것이면 IAM 콘솔에서 빼세요(bootstrap 은 프로젝트 IAM 을 바꾸지 않음).
@@ -457,19 +471,21 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v<버전>.tgz && bash g9-crm-kit/cloud/b
 
 DB · 자격 증명 · MQ 비밀번호 · 인증서는 그대로이고, 코드를 바꾼 뒤 `crm migrate` 와 서비스 재시작을 합니다. Apps Script 는 `GS_VERSION` 이 바뀐 판에서만 다시 붙여넣습니다(4장 갱신).
 
-**v0.7.0 → v0.8.0** (WhatsApp 번호 연결 · Cloud Run 중계 · ERP 접속 포인트):
+**v0.8.0 → v0.8.1** (안내 문구만 — 다시 설치하지 않아도 됨): 하려면 `rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.1.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh`(Cloud Run 중계는 그대로 둠). 끝에 `== 완료 — v0.8.1 crm-ok mq-ok`. DB · Apps Script 바뀜 없음.
+
+**v0.7.0 → v0.8.0** (WhatsApp 번호 연결 · Cloud Run 중계 · ERP 접속 포인트 — 0.8.1 키트로):
 1. Cloud Shell: 키트 올리기 → (도메인이 없으므로 Cloud Run 중계로)
    ```bash
-   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.0.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.1.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
    ```
-   (처음에 붙인 `APPROVERS=` 도 같이.) 끝에 `== 완료 — v0.8.0 crm-ok mq-ok` 와 `WhatsApp 웹훅: Cloud Run 전달(W2′) — …`, `Meta 콜백 URL: https://g9-crm-wa-relay-….run.app/webhooks/whatsapp`, 다음 순서 7줄. DB 에 연결 기록 · 연락처 · ERP 피드 표가 생깁니다(`008_wa_onboarding` · `009_erp_access` — 이미 있는 거래는 피드에 한 줄씩).
+   (처음에 붙인 `APPROVERS=` 도 같이.) 끝에 `== 완료 — v0.8.1 crm-ok mq-ok` 와 `WhatsApp 웹훅: Cloud Run 전달(W2′) — …`, `Meta 콜백 URL: https://g9-crm-wa-relay-….run.app/webhooks/whatsapp`, 다음 순서 7줄. DB 에 연결 기록 · 연락처 · ERP 피드 표가 생깁니다(`008_wa_onboarding` · `009_erp_access` — 이미 있는 거래는 피드에 한 줄씩).
 2. Apps Script: 바꿀 것 없음(`crm-0.7.0` 그대로).
 3. 그다음 10장 순서(2번 Meta 개발자 앱부터). 확인: `sudo g9crm status` 의 `[WhatsApp 웹훅]` · `[WhatsApp 연결] 연결 전 …` · `[ERP 접속 포인트] …`.
 
 **v0.6.1 → v0.7.0** (새 디자인 · 대화 · 고객 로그 · 거래 진행):
 1. Cloud Shell: 키트 올리기 →
    ```bash
-   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.0.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.1.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
    ```
    (처음에 붙인 `APPROVERS=` · `WEBHOOK_HOST=` 도 같이.) 끝에 `== 완료 — v0.7.0 crm-ok mq-ok`. DB 에 거래 · 메모 표가 생깁니다(`007_deals`, 기존 자료는 그대로).
 2. Apps Script: `Index.html` 과 `Code.gs`(`GS_VERSION = 'crm-0.7.0'`)를 새 판으로 바꿔 붙여넣기 → `Code.gs` 맨 위 `BUCKET` 을 `g9-crm-data-g9auto` 로 → 저장 → **배포 관리 → 연필 → 버전: 새 버전 → 배포**(주소 그대로). `appsscript.json` 은 그대로.
@@ -535,12 +551,12 @@ Apps Script 웹 앱 URL 은 웹훅으로 쓰지 않습니다(요청 헤더를 �
 | # | 할 일 | 어디서 | 확인 |
 | --- | --- | --- | --- |
 | 1 | Cloud Shell: `WEBHOOK_MODE=cloudrun` 을 붙여 bootstrap (아래 명령) | Cloud Shell | 끝에 `WhatsApp 웹훅: Cloud Run 전달(W2′) — …` 와 `Meta 콜백 URL: https://g9-crm-wa-relay-….run.app/webhooks/whatsapp` |
-| 2 | Meta 개발자 앱 만들기(https://developers.facebook.com/apps): 유형 Business · WhatsApp 사용 사례 · 비즈니스 포트폴리오 연결 → **Facebook 로그인(비즈니스) › 설정**: 클라이언트 OAuth 로그인 · 웹 OAuth 로그인 · **JavaScript SDK로 로그인 '예'**, **JavaScript SDK 허용 도메인** `https://<중계 주소의 호스트>` → **구성 만들기**: WhatsApp Embedded Signup(권한 `whatsapp_business_management` · `whatsapp_business_messaging` · `business_management`) | PC 브라우저 | 앱 ID · 앱 시크릿(기본 설정) · 설정 ID(구성) |
+| 2 | Meta 개발자 앱 만들기(https://developers.facebook.com/apps): 유형 Business · WhatsApp 사용 사례 · 비즈니스 포트폴리오 연결 → **Facebook 로그인(비즈니스) › 설정**: 클라이언트 OAuth 로그인 · 웹 OAuth 로그인 · HTTPS 적용 · **JavaScript SDK로 로그인 '예'**, **유효한 OAuth 리디렉션 URI** `https://<중계 주소의 호스트>/` · **JavaScript SDK 허용 도메인** `https://<중계 주소의 호스트>`(둘 다 있어야 연결 결과가 옴) → **구성 만들기**: WhatsApp Embedded Signup(권한 `whatsapp_business_management` · `whatsapp_business_messaging` · `business_management`). Facebook 로그인 웹 문서의 예시 코드(로그인 버튼 · `scope: public_profile,email` · `/me`)는 만들지 않음 — 연결 페이지가 같은 SDK 로 함 | PC 브라우저 | 앱 ID · 앱 시크릿(기본 설정) · 설정 ID(구성) |
 | 3 | `sudo g9crm cred set wa-hook` — 앱 시크릿 · 웹훅 확인 토큰(직접 정한 16자 이상) 두 개만 | CRM VM | 웹훅이 '연결 전' 모드로 켜짐. `curl -s -o /dev/null -w '%{http_code}\n' https://<중계 주소>/webhooks/whatsapp` → `403`(이 전에는 `502` 가 정상) |
 | 4 | `sudo g9crm wa app <앱 ID> <설정 ID>` (공개 값) | CRM VM | `/etc/g9-crm/wa-app.env` |
 | 5 | `sudo g9crm privacy` — 회사 이름 · 연락 이메일을 넣으면 개인정보처리방침 페이지를 올림 | CRM VM | 브라우저로 `https://<중계 주소>/privacy` |
 | 6 | 개발자 앱 기본 설정의 개인정보처리방침 URL `https://<중계 주소>/privacy` · 앱 도메인 `<중계 주소의 호스트>` → WhatsApp › 구성: 콜백 URL `https://<중계 주소>/webhooks/whatsapp` + 확인 토큰 → **확인 및 저장** → 웹훅 필드 구독 `messages` · `smb_message_echoes` · `history` · `smb_app_state_sync` · `account_update` · `user_id_update` | PC 브라우저 | '확인 및 저장' 성공(Meta 가 run.app 주소를 받는지의 시험이기도 함 — 안 되면 도메인 방식) |
-| 7 | `sudo g9crm wa connect` → 화면의 1회용 주소를 **PC 브라우저**(비즈니스 포트폴리오를 관리하는 Facebook 계정으로 로그인)에서 열기 → [연결 시작] → "기존 WhatsApp Business 앱 연결" → 휴대폰 Business 앱의 안내에서 연결 · **대화 기록 공유 동의** | CRM VM · PC · 휴대폰 | VM 화면에 `연결됨 — 번호 끝 1234 …`. 번호 ID · WABA ID · 토큰이 저장되고 웹훅 · 수신 서비스가 다시 시작. **이때부터 24시간 안에 10번까지**. 연결 창이 바로 닫히면 2번 설정(JavaScript SDK · 허용 도메인 · 구성)을 확인 |
+| 7 | `sudo g9crm wa connect` → 화면의 1회용 주소를 **PC 브라우저**(비즈니스 포트폴리오를 관리하는 Facebook 계정으로 로그인)에서 열기 → [연결 시작] → "기존 WhatsApp Business 앱 연결" → 휴대폰 Business 앱의 안내에서 연결 · **대화 기록 공유 동의** | CRM VM · PC · 휴대폰 | VM 화면에 `연결됨 — 번호 끝 1234 …`. 번호 ID · WABA ID · 토큰이 저장되고 웹훅 · 수신 서비스가 다시 시작. **이때부터 24시간 안에 10번까지**. 연결 창이 바로 닫히면 2번 설정(JavaScript SDK · 허용 도메인 · 리디렉션 URI · 구성)을 확인. 앱이 개발 모드이면 앱 역할(관리자 · 개발자)이 있는 Facebook 계정으로만 로그인됨 |
 | 8 | 다른 휴대폰에서 G9 번호로 메시지 한 통 | 휴대폰 | 화면 대화 탭 · `sudo g9crm wa status` 의 '마지막 웹훅'. 안 오면 앱을 공개(Live)로 바꾼 뒤 다시 |
 | 9 | `sudo g9crm wa status` | CRM VM | 연결 · 앱 구독 OK · 남은 시간 |
 | 10 | `sudo g9crm wa sync` — 연락처 → 과거 대화(최대 180일, 몇 분에 걸쳐 세 번에 나뉘어 옴) | CRM VM | 메시지 로그에 출처 `history`. 웹훅이 한 번도 오지 않았거나 24시간이 지났으면 명령이 거절함 |
@@ -550,7 +566,7 @@ Apps Script 웹 앱 URL 은 웹훅으로 쓰지 않습니다(요청 헤더를 �
 
 1번 명령(처음에 붙인 다른 변수도 같이):
 ```bash
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.0.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.1.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
 ```
 한 번 켠 뒤에는 `WEBHOOK_MODE` 없이 다시 실행해도 Cloud Run 중계를 그대로 둡니다(끄기는 `WEBHOOK_MODE=off`).
 
