@@ -63,6 +63,10 @@ param(
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
+# the options this run was given, for the "run again" hints (a function's own $PSBoundParameters is a different one)
+$SelfArgs = @{}
+foreach ($k in $PSBoundParameters.Keys) { $SelfArgs[$k] = $PSBoundParameters[$k] }
+$approverList = @()
 
 $KitNameRe = '^g9-crm-kit-v(0\.8\.\d{1,3})\.tgz$'
 $Runner = 'g9crm-install-run.sh'
@@ -72,11 +76,25 @@ function Write-Step([string]$Text) { Write-Host ''; Write-Host "== $Text" -Foreg
 function Write-Bad([string]$Text) { Write-Host "!! $Text" -ForegroundColor Red }
 function Write-Note([string]$Text) { Write-Host "   $Text" }
 
-# how to run this script again, from any folder
+# a PowerShell single-quoted literal: no $ expansion when the user pastes it
+function ConvertTo-PsLiteral([string]$Text) { return "'" + $Text.Replace("'", "''") + "'" }
+
+# how to run this script again, from any folder, with the options this run was given (not -Watch · -Manual · -Yes)
 function Get-SelfCommand([string]$Extra) {
   $path = $PSCommandPath
   if (-not $path) { $path = '.\g9crm-install.ps1' }
-  $cmd = "powershell -NoProfile -ExecutionPolicy Bypass -File `"$path`""
+  $cmd = 'powershell -NoProfile -ExecutionPolicy Bypass -File ' + (ConvertTo-PsLiteral $path)
+  if ($SelfArgs.ContainsKey('Kit')) {
+    $k = $Kit
+    try { $k = (Get-Item -LiteralPath $Kit).FullName } catch { $k = $Kit }
+    $cmd += ' -Kit ' + (ConvertTo-PsLiteral $k)
+  }
+  if ($SelfArgs.ContainsKey('ExpectedSha256')) { $cmd += " -ExpectedSha256 $ExpectedSha256" }
+  if ($SelfArgs.ContainsKey('Project')) { $cmd += " -Project $Project" }
+  if ($SelfArgs.ContainsKey('WebhookMode')) { $cmd += " -WebhookMode $WebhookMode" }
+  if ($SelfArgs.ContainsKey('Approvers') -and $script:approverList -and $script:approverList.Count -gt 0) { $cmd += ' -Approvers ' + ($script:approverList -join ',') }
+  if ($SelfArgs.ContainsKey('AaaNormBucket')) { if ($AaaNormBucket) { $cmd += " -AaaNormBucket $AaaNormBucket" } else { $cmd += ' -AaaNormBucket none' } }
+  if ($SelfArgs.ContainsKey('AaaVm')) { if ($AaaVm) { $cmd += " -AaaVm $AaaVm" } else { $cmd += ' -AaaVm none' } }
   if ($Extra) { $cmd += " $Extra" }
   return $cmd
 }
@@ -365,14 +383,22 @@ function Invoke-Runner([string]$Gcloud, [string]$Mode) {
 
 function Show-AfterFailure([string]$Mode, [int]$Code) {
   Write-Host ''
-  if ($Code -lt 0) {
-    Write-Bad 'Cloud Shell 에서 결과를 받지 못했습니다 — 연결이 끊겼거나(설치는 Cloud Shell 에서 계속됨) 실행 파일이 없습니다.'
+  if ($Code -lt 0 -and $Mode -eq 'run') {
+    Write-Bad 'Cloud Shell 에서 결과를 받지 못했습니다 — 연결이 끊긴 것이면 설치는 Cloud Shell 에서 계속됩니다.'
     Write-Note ('이어 보기(30분 안에): ' + (Get-SelfCommand '-Watch'))
+  } elseif ($Code -lt 0) {
+    Write-Bad 'Cloud Shell 에서 결과를 받지 못했습니다 — 연결이 끊겼거나, 위에 No such file 이 보이면 이 Cloud Shell 에는 이 스크립트로 시작한 설치가 없습니다.'
+    Write-Note ('다시 이어 보기: ' + (Get-SelfCommand '-Watch'))
+    Write-Note ('설치가 없으면 설치 명령(-Watch 없이, 처음과 같은 옵션 — 기본값이었다면 이대로): ' + (Get-SelfCommand ''))
   } elseif ($Mode -eq 'watch') {
-    Write-Bad '설치가 끝나지 않았거나 실패했습니다 — 위 로그의 !! 줄을 보고 설치 명령을 다시 실행하세요(-Watch 없이, 처음과 같은 옵션).'
-    Write-Note (Get-SelfCommand '')
+    Write-Bad '설치가 끝나지 않았거나 실패했습니다 — 위 로그의 !! 줄을 보고 설치 명령을 다시 실행하세요(있는 것은 그대로 두고 이어서 함).'
+    Write-Note ('-Watch 없이, 처음과 같은 옵션으로(기본값이었다면 이대로): ' + (Get-SelfCommand ''))
   } else {
     Write-Bad '설치가 끝나지 않았거나 실패했습니다 — 위 로그의 !! 줄을 보고 같은 설치 명령을 다시 실행하세요(있는 것은 그대로 두고 이어서 함).'
+    Write-Note (Get-SelfCommand '')
+  }
+  if ($Code -ge 0) {
+    Write-Note ("로그에 나온 gcloud 명령은 이 PowerShell 에서 gcloud.cmd 로 입력합니다. 예: gcloud.cmd compute ssh g9-crm --project $Project --zone asia-northeast3-a --tunnel-through-iap --command 'sudo journalctl -u g9-crm-setup -n 80 -o cat'  (MQ 는 g9-mq · g9-mq-setup)")
   }
   Write-Note ('자동 연결(gcloud cloud-shell)이 안 되면: ' + (Get-SelfCommand '-Manual'))
 }
@@ -384,6 +410,7 @@ function Show-Next([int]$Warn) {
   Write-Note '2. Meta 개발자 앱: Facebook 로그인(비즈니스) › 설정 — 유효한 OAuth 리디렉션 URI https://<중계 주소>/ · JavaScript SDK 허용 도메인 https://<중계 주소> → 구성(WhatsApp Embedded Signup)'
   Write-Note '3. CRM VM 에서: sudo g9crm cred set wa-hook → sudo g9crm wa app <앱 ID> <설정 ID> → sudo g9crm privacy'
   Write-Note "   (접속: gcloud.cmd compute ssh g9-crm --project $Project --zone asia-northeast3-a --tunnel-through-iap)"
+  Write-Note '위 로그에 나온 gcloud 명령(관리 화면 터널 등)을 이 PowerShell 에 입력할 때는 gcloud 대신 gcloud.cmd 로 씁니다.'
 }
 
 # --- modes -----------------------------------------------------------------------------------------------------------
@@ -463,7 +490,8 @@ try {
   $AaaNormBucket = $AaaNormBucket.Trim().ToLowerInvariant(); if ($AaaNormBucket -eq 'none') { $AaaNormBucket = '' }
   $AaaVm = $AaaVm.Trim().ToLowerInvariant(); if ($AaaVm -eq 'none') { $AaaVm = '' }
   Test-Argument
-  $approverList = Get-ApproverList
+  $script:approverList = Get-ApproverList
+  $approverList = $script:approverList
 
   $gcloud = $null
   if (-not $Manual) {
@@ -505,9 +533,10 @@ try {
       }
       # a real call: an expired or revoked login, or an account without the project, stops here
       $projectId = $null
-      try { $projectId = ((Get-GcloudOutput $gcloud @('projects', 'describe', $Project, '--format=json')) -join "`n" | ConvertFrom-Json).projectId } catch { $projectId = $null }
+      try { $projectId = ((Get-GcloudOutput $gcloud @('projects', 'describe', $Project, '--format=json', '--quiet')) -join "`n" | ConvertFrom-Json).projectId } catch { $projectId = $null }
       if ($projectId -ne $Project) {
-        throw "gcloud 계정 $account 로 프로젝트 $Project 에 닿지 못했습니다 — 로그인이 만료됐거나 다른 계정입니다. gcloud.cmd auth login (프로젝트 소유자 계정) 후 다시 실행하세요"
+        throw ("gcloud 계정 $account 로 프로젝트 $Project 에 닿지 못했습니다 — 로그인이 만료됐거나 다른 계정입니다. gcloud.cmd auth login (프로젝트 소유자 계정) 후 다시 실행하세요. " +
+          "gcloud 의 오류: gcloud.cmd projects describe $Project · 안 되면: " + (Get-SelfCommand '-Manual'))
       }
       Write-Note "gcloud 계정: $account · 프로젝트 $Project 확인 (Cloud Shell 도 이 계정의 것)"
       $go = $true

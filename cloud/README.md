@@ -24,7 +24,7 @@
 | 성공 판정 | Cloud Shell 쪽 실행 파일이 마지막에 알리는 결과 줄로만 — `== 완료 — v… crm-ok mq-ok` 이고 bootstrap 이 0 으로 끝났을 때 '성공'(bootstrap 의 `!!` 줄은 경고로 세어 보임). gcloud 의 종료 코드는 Cloud Shell 쪽 실패를 다 전하지 않음(Windows 에서는 1 만 전함) |
 | 비밀 값 | 묻지도 저장하지도 않음. gcloud 로그인은 사용자가 직접(`gcloud.cmd auth login`) |
 
-키트 0.8.2 는 0.8.1 과 코드가 같습니다(이 README 만 다름). 0.8.1 을 이미 설치했으면 다시 설치하지 않아도 됩니다.
+키트 0.8.2 는 0.8.1 과 CRM 코드가 같고, 다른 것은 이 README 와 bootstrap 이 VM 설치 로그를 **이번 실행의 줄만** 보여 주는 것(전에는 같은 이름의 앞선 실행 — 실패한 실행의 `!!` 줄까지 — 이 섞여 보일 수 있었음)뿐입니다. 0.8.1 을 이미 설치했으면 다시 설치하지 않아도 됩니다.
 
 ### v0.8.1 — Meta 개발자 앱 설정 보충: 유효한 OAuth 리디렉션 URI (2026-10-14 요청)
 
@@ -519,7 +519,7 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v<버전>.tgz && bash g9-crm-kit/cloud/b
 
 DB · 자격 증명 · MQ 비밀번호 · 인증서는 그대로이고, 코드를 바꾼 뒤 `crm migrate` 와 서비스 재시작을 합니다. Apps Script 는 `GS_VERSION` 이 바뀐 판에서만 다시 붙여넣습니다(4장 갱신).
 
-**v0.8.0 · v0.8.1 → v0.8.2** (안내 문구 · README 만 — 다시 설치하지 않아도 됨): 하려면 `rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.2.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh`(Cloud Run 중계는 그대로 둠) 또는 PC 에서 `g9crm-install.ps1`(3장). 끝에 `== 완료 — v0.8.2 crm-ok mq-ok`. DB · Apps Script 바뀜 없음.
+**v0.8.0 · v0.8.1 → v0.8.2** (안내 문구 · README · 설치 로그 표시만 — 다시 설치하지 않아도 됨): 하려면 `rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.2.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh`(Cloud Run 중계는 그대로 둠) 또는 PC 에서 `g9crm-install.ps1`(3장). 끝에 `== 완료 — v0.8.2 crm-ok mq-ok`. DB · Apps Script 바뀜 없음.
 
 **v0.7.0 → v0.8.0** (WhatsApp 번호 연결 · Cloud Run 중계 · ERP 접속 포인트 — 0.8.2 키트로, PC 에서는 `g9crm-install.ps1` 이 같은 명령을 실행):
 1. Cloud Shell: 키트 올리기 → (도메인이 없으므로 Cloud Run 중계로)

@@ -330,7 +330,8 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
         '  "config get-value") if [ -n "${FAKE_ACCOUNT:-}" ]; then echo "$FAKE_ACCOUNT"; else echo "(unset)" >&2; fi ;;',
         '  "projects describe") if [ -n "${FAKE_NOPROJECT:-}" ]; then echo "ERROR: (gcloud.projects.describe) permission denied" >&2; exit 1; fi',
         '     printf \'{\\n  "projectId": "%s",\\n  "lifecycleState": "ACTIVE"\\n}\\n\' "$3" ;;',
-        '  "cloud-shell scp") cp "${3#localhost:}" "$FAKE_HOME/${4#cloudshell:}"',
+        '  "cloud-shell scp") if [ -n "${FAKE_SCP_FAIL:-}" ]; then echo "ERROR: (gcloud.cloud-shell.scp) [pscp.exe] exited with return code [1]." >&2; exit 1; fi',
+        '     cp "${3#localhost:}" "$FAKE_HOME/${4#cloudshell:}"',
         '     if [ -n "${FAKE_CORRUPT:-}" ] && [[ "$4" == *.tgz ]]; then printf x >> "$FAKE_HOME/${4#cloudshell:}"; fi ;;',
         '  "cloud-shell ssh") cmd=""; for a in "$@"; do case "$a" in --command=*) cmd="${a#--command=}" ;; esac; done',
         '     ( cd "$FAKE_HOME" && HOME="$FAKE_HOME" bash -c "$cmd" ); rc=$?',
@@ -372,7 +373,7 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
 
   const UPLOAD_AND_RUN = [
     "config get-value account",
-    "projects describe g9auto --format=json",
+    "projects describe g9auto --format=json --quiet",
     "cloud-shell scp localhost:g9-crm-kit-v0.8.9.tgz cloudshell:g9-crm-kit-v0.8.9.tgz",
     "cloud-shell scp localhost:g9crm-install-run.sh cloudshell:g9crm-install-run.sh",
     "cloud-shell ssh --authorize-session --command=bash g9crm-install-run.sh run",
@@ -419,7 +420,9 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     const empty = setup();
     const w = empty.run(["-Watch"]);
     expect(w.out).toContain("Cloud Shell 에서 결과를 받지 못했습니다");
-    expect(w.out).toContain(`-File "${SCRIPT}" -Watch`);
+    expect(w.out).toContain(`다시 이어 보기: powershell -NoProfile -ExecutionPolicy Bypass -File '${SCRIPT}' -Watch`);
+    // nothing started from this script in that Cloud Shell: the install command too, not only -Watch again
+    expect(w.out).toContain(`설치가 없으면 설치 명령(-Watch 없이, 처음과 같은 옵션 — 기본값이었다면 이대로): powershell -NoProfile -ExecutionPolicy Bypass -File '${SCRIPT}'\n`);
     expect(w.out).not.toContain("유효한 OAuth 리디렉션 URI");
     expect(w.status).toBe(1);
   });
@@ -430,13 +433,26 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
       const r = s.run(["-Kit", s.kit, "-Yes"], { STUB_RC: "1", FAKE_SSH: ssh });
       expect(r.status, ssh).toBe(1);
       expect(r.out).toContain("!! 설치 결과: 실패(코드 1)");
-      expect(r.out).toContain(`-File "${SCRIPT}" -Manual`);
+      expect(r.out).toContain(`-File '${SCRIPT}' -Kit '${s.kit}' -Manual`);
+      // bootstrap's own hints say "gcloud compute ssh …"; in PowerShell that has to be gcloud.cmd
+      expect(r.out).toContain("로그에 나온 gcloud 명령은 이 PowerShell 에서 gcloud.cmd 로 입력합니다. 예: gcloud.cmd compute ssh g9-crm --project g9auto");
       expect(r.out).not.toContain("유효한 OAuth 리디렉션 URI");
     }
     const s = setup();
     const v = s.run(["-Kit", s.kit, "-Yes"], { STUB_DONE: "crm-버전다름(0.8.1) mq-ok", FAKE_SSH: "openssh" });
     expect(v.status).toBe(1);
     expect(v.out).toContain("완료 줄이 'v0.8.9 crm-ok mq-ok' 가 아닙니다");
+  });
+
+  it("re-run hints keep the options this run was given (and quote the paths for PowerShell)", () => {
+    const s = setup();
+    const r = s.run(["-Kit", s.kit, "-Yes", "-ExpectedSha256", sha256(s.kit).slice(0, 8), "-WebhookMode", "keep", "-Approvers", "A@example.com,b@example.com", "-AaaVm", "none"], { FAKE_SCP_FAIL: "1" });
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("올리지 못했습니다(gcloud cloud-shell scp 코드 1)");
+    expect(r.out).toContain(
+      `안 되면: powershell -NoProfile -ExecutionPolicy Bypass -File '${SCRIPT}' -Kit '${s.kit}' -ExpectedSha256 ${sha256(s.kit).slice(0, 8)} -WebhookMode keep -Approvers a@example.com,b@example.com -AaaVm none -Manual`,
+    );
+    expect(readdirSync(s.temp)).toEqual([]);
   });
 
   it("warnings: exit 0 with the next steps, after a red line pointing at the '!!' lines", () => {

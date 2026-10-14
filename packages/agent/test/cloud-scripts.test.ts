@@ -1128,6 +1128,18 @@ describe.skipIf(!JQ)("bootstrap.sh with a fake gcloud", () => {
       const excl = c.find("logging", "sinks", "update", "_Default")[0]!;
       expect(excl.find((a) => a.startsWith("--add-exclusion="))).toMatch(/^--add-exclusion=name=g9-crm-wa-relay-logs,filter=resource\.type="cloud_run_revision" AND resource\.labels\.service_name="g9-crm-wa-relay" AND \(log_id\("run\.googleapis\.com\/requests"\)/u);
       expect(c.find("compute", "addresses", "create")).toEqual([]);
+      // each VM setup's journal is followed from this run's start only (a failed earlier run's '!!' line is not replayed)
+      const cmdOf = (x: string[]) => x[x.indexOf("--command") + 1] ?? "";
+      const sshCmds = c.find("compute", "ssh").map(cmdOf);
+      // (the start command spans several lines, which this fake's call log splits: check it in the script itself)
+      expect(readFileSync(join(CLOUD, "bootstrap.sh"), "utf8")).toContain(
+        "echo @\\$(date +%s) | sudo tee /var/lib/g9-kit/$unit.since >/dev/null\n    sudo systemd-run --quiet --unit $unit",
+      );
+      for (const unit of ["g9-mq-setup", "g9-crm-setup"]) {
+        const follow = sshCmds.find((x) => x.includes(`journalctl -u ${unit} `))!;
+        expect(follow).toContain(`S=$(cat /var/lib/g9-kit/${unit}.since 2>/dev/null || echo -1h); journalctl -u ${unit} --since "$S" -n all -f -o cat --no-pager`);
+        expect(spawnSync("bash", ["-n", "-c", follow]).status).toBe(0);
+      }
       expect(r.stdout).toContain(`Meta 콜백 URL:           ${RUN_URL}/webhooks/whatsapp`);
       expect(r.stdout).toContain(`개인정보처리방침 URL:    ${RUN_URL}/privacy`);
       expect(r.stdout).toContain("앱 도메인:               g9-crm-wa-relay-123456789012.asia-northeast3.run.app   (JavaScript SDK 허용 도메인: https://g9-crm-wa-relay-123456789012.asia-northeast3.run.app · 유효한 OAuth 리디렉션 URI: https://g9-crm-wa-relay-123456789012.asia-northeast3.run.app/)");

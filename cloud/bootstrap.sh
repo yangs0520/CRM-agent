@@ -413,9 +413,11 @@ run_setup() {  # vm unit tarball dir script marker
     sudo systemctl reset-failed $unit >/dev/null 2>&1 || true
     sudo install -d -m 700 /var/lib/g9-kit && sudo rm -rf /var/lib/g9-kit/$dir $marker && sudo mkdir -m 700 /var/lib/g9-kit/$dir
     sudo tar xzf ~/g9-kit-$unit.tgz -C /var/lib/g9-kit/$dir --no-same-owner && rm -f ~/g9-kit-$unit.tgz
+    echo @\$(date +%s) | sudo tee /var/lib/g9-kit/$unit.since >/dev/null
     sudo systemd-run --quiet --unit $unit --collect -p TimeoutStartSec=3600 bash /var/lib/g9-kit/$dir/g9-crm-kit/cloud/$script"
+  # only this run's lines (journalctl -u matches every earlier run of the unit name too, e.g. a failed one's '!!' line)
   gcloud compute ssh "$vm" "${GZ[@]}" --tunnel-through-iap --quiet --command \
-    "sudo bash -c 'journalctl -u $unit -f -n 50 -o cat --no-pager & J=\$!; sleep 3; while systemctl is-active --quiet $unit; do sleep 5; done; sleep 2; kill \$J 2>/dev/null; true'" || true
+    "sudo bash -c 'S=\$(cat /var/lib/g9-kit/$unit.since 2>/dev/null || echo -1h); journalctl -u $unit --since \"\$S\" -n all -f -o cat --no-pager & J=\$!; sleep 3; while systemctl is-active --quiet $unit; do sleep 5; done; sleep 2; kill \$J 2>/dev/null; true'" || true
   if ! gcloud compute ssh "$vm" "${GZ[@]}" --tunnel-through-iap --quiet --command "test -f $marker"; then
     echo "!! $vm 설치가 끝나지 않았거나 실패했습니다. 로그:"
     echo "   gcloud compute ssh $vm --zone $ZONE --tunnel-through-iap --command 'sudo journalctl -u $unit -n 80 -o cat'"
