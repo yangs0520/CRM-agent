@@ -44,7 +44,7 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.2.tgz && \
 | `WEBHOOK_HOST=도메인` | WhatsApp 웹훅을 도메인으로 공개(고정 IP · 443) — `cloudrun` 과 함께 쓰지 않음 | 지난 설정 유지 |
 | `CRM_MACHINE` · `MQ_MACHINE` · `BUCKET` · `PROJECT` | 기종 · 버킷 · 프로젝트 바꾸기(새로 만들 때만) | 기본값 |
 
-- PC 의 PowerShell 에서 같은 설치: `powershell -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -ExpectedSha256 <앞 8자>` (키트와 따로 받는 파일 — Cloud Shell 에 올리고 위 명령을 백그라운드로 실행, `-Watch` 이어 보기 · `-Manual` 붙여넣기용 한 줄, cloud/README 3장).
+- PC 의 PowerShell 에서 같은 설치: `cd $HOME\Downloads`(키트와 스크립트를 둔 폴더) → `powershell -NoProfile -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -ExpectedSha256 <앞 8자>` (키트와 따로 받는 파일 — Cloud Shell 에 올리고 위 명령을 백그라운드로 실행, `-Watch` 이어 보기(30분 안에) · `-Manual` 붙여넣기용 한 줄, cloud/README 3장). PowerShell 에서 gcloud 는 `gcloud.cmd` 로.
 - 끝 줄 `== 완료 — v0.8.2 crm-ok mq-ok` 이면 성공. 다시 실행해도 있는 것(VM · DB · 비밀번호 · 인증서)은 그대로입니다.
 - **다시 실행할 때는 처음과 같은 변수를 붙이세요** (승인자 · 검색 설정을 실행할 때마다 다시 씀). 웹훅은 변수가 없으면 지난 설정 그대로.
 

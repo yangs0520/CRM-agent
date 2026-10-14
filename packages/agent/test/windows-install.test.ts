@@ -3,15 +3,19 @@
  * WEBHOOK_MODE=cloudrun), checked locally without a cloud:
  * - always: the file is UTF-8 with a BOM and CRLF (Windows PowerShell 5.1 reads non-ASCII text right only with a BOM);
  *   the Cloud Shell runner it embeds (bash) passes `bash -n` and shellcheck; the runner itself in a fake Cloud Shell
- *   home with a stub kit: run · watch · a second run while one is going · a dropped connection · hash and version
- *   mismatch · a failing bootstrap;
- * - with PowerShell (pwsh on PATH or CRM_TEST_PWSH): the whole script against a fake gcloud — upload and run, the
- *   values it hands bootstrap.sh, -Watch, -Manual (and that its one-line command works in bash), no gcloud, not logged
- *   in, a hash mismatch, bad input, and which kit it picks.
+ *   home with a stub kit — run · watch · its verdict line "G9CRM-RESULT" (success only with "crm-ok mq-ok", warnings
+ *   counted) · a second run while one is going (same or different upload) · a newer upload of the runner mid-install ·
+ *   a stale pid file · a dropped connection · hash and version mismatch · a failing bootstrap;
+ * - with PowerShell (pwsh on PATH or CRM_TEST_PWSH): the whole script against a fake gcloud whose `cloud-shell ssh`
+ *   exits like the real one on Windows (plink: only remote 1 comes through) or elsewhere (OpenSSH: always 0) — upload
+ *   and run, the values bootstrap.sh gets, the verdict decides success, -Watch, -Manual (and that its one-line command
+ *   works in bash), no gcloud, not logged in / no project, Y/N answers (also Hangul keys), a hash mismatch, bad input,
+ *   which kit it picks, and that the staging folder is gone.
+ * The 5.1 language check is PSScriptAnalyzer's PSUseCompatibleSyntax / PSUseCompatibleCommands (cloud/README 13장).
  * All values are made up.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -42,7 +46,10 @@ afterAll(() => {
 
 const sha256 = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
 
-/** A kit tarball whose bootstrap.sh prints what it was given, counts its runs and exits with STUB_RC after STUB_SLEEP s. */
+/**
+ * A kit tarball whose bootstrap.sh prints what it was given, counts its runs, prints STUB_WARN as a "!!" line, ends
+ * with "== 완료 — v<VERSION> <STUB_DONE or crm-ok mq-ok>" and exits with STUB_RC after STUB_SLEEP seconds.
+ */
 function stubKit(dir: string, version: string, fileVersion = version): string {
   const src = tmp("g9-kitsrc-");
   mkdirSync(join(src, "g9-crm-kit", "cloud"), { recursive: true });
@@ -54,8 +61,9 @@ function stubKit(dir: string, version: string, fileVersion = version): string {
       'echo "stub bootstrap: PROJECT=$PROJECT CLOUDSDK_CORE_PROJECT=$CLOUDSDK_CORE_PROJECT WEBHOOK_MODE=${WEBHOOK_MODE-<unset>} APPROVERS=${APPROVERS-<unset>} AAA_NORM_BUCKET=${AAA_NORM_BUCKET-<unset>} AAA_VM=${AAA_VM-<unset>} WEBHOOK_HOST=${WEBHOOK_HOST-<unset>}"',
       'echo run >> "$HOME/stub-runs"',
       'sleep "${STUB_SLEEP:-0}"',
+      '[ -z "${STUB_WARN:-}" ] || echo "!! $STUB_WARN"',
       'echo "   WhatsApp 웹훅: early summary line"',
-      "echo; echo \"== 완료 — v$(cat \"$(dirname \"$0\")/VERSION\") crm-ok mq-ok\"",
+      'echo; echo "== 완료 — v$(cat "$(dirname "$0")/VERSION") ${STUB_DONE:-crm-ok mq-ok}"',
       'echo "WhatsApp 웹훅: Cloud Run 전달(W2′) — https://g9-crm-wa-relay-123.asia-northeast3.run.app"',
       'echo "  Meta 콜백 URL:           https://g9-crm-wa-relay-123.asia-northeast3.run.app/webhooks/whatsapp"',
       'echo "다음: CRM 가상 머신에 접속해 자격 증명을 등록하세요 — 아직 없는 것: anthropic wa"',
@@ -105,14 +113,27 @@ function cloudShell(opts: { ver?: string; kitVersion?: string; sha?: string } = 
   const ver = opts.ver ?? "0.8.9";
   const kit = stubKit(home, opts.kitVersion ?? ver, ver);
   const name = `g9-crm-kit-v${ver}.tgz`;
-  writeFileSync(join(home, "g9crm-install-run.sh"), runnerText(name, opts.sha ?? sha256(kit), ver, CLOUDRUN_ENV));
-  const runner = (mode: string, env: Record<string, string> = {}): Run => {
-    const r = spawnSync("bash", ["g9crm-install-run.sh", mode], { cwd: home, env: { ...process.env, HOME: home, ...env }, encoding: "utf8", timeout: 30_000 });
+  const write = (envLines = CLOUDRUN_ENV) => writeFileSync(join(home, "g9crm-install-run.sh"), runnerText(name, opts.sha ?? sha256(kit), ver, envLines));
+  write();
+  const env = (extra: Record<string, string> = {}) => ({ ...process.env, HOME: home, ...extra });
+  const runner = (mode: string, extra: Record<string, string> = {}): Run => {
+    const r = spawnSync("bash", ["g9crm-install-run.sh", mode], { cwd: home, env: env(extra), encoding: "utf8", timeout: 30_000 });
     return { status: r.status, out: `${r.stdout}${r.stderr}` };
   };
+  const background = (mode: string, extra: Record<string, string> = {}) => {
+    const p = spawn("bash", ["g9crm-install-run.sh", mode], { cwd: home, env: env(extra), detached: true });
+    let out = "";
+    p.stdout.on("data", (b: Buffer) => (out += b.toString()));
+    p.stderr.on("data", (b: Buffer) => (out += b.toString()));
+    const done = new Promise<Run>((res) => p.on("close", (c) => res({ status: c, out })));
+    return { p, done };
+  };
   const runs = () => (existsSync(join(home, "stub-runs")) ? readFileSync(join(home, "stub-runs"), "utf8").trim().split("\n").length : 0);
-  return { home, kit, runner, runs };
+  const log = () => readFileSync(join(home, "g9crm-install.log"), "utf8");
+  return { home, kit, write, runner, background, runs, log };
 }
+
+const lastLine = (out: string) => out.trimEnd().split("\n").at(-1);
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -125,20 +146,22 @@ async function until(cond: () => boolean, ms = 15_000): Promise<void> {
 }
 
 describe("windows/g9crm-install.ps1 — file and the Cloud Shell runner", () => {
-  it("is UTF-8 with a BOM and CRLF line ends, ASCII-safe for Windows PowerShell 5.1", () => {
+  it("is UTF-8 with a BOM and CRLF line ends, without PowerShell 7-only operators, and asks for no secret", () => {
     expect([...RAW.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+    expect(TEXT.startsWith("<#")).toBe(true); // one BOM: a second one would make "<#" a command and the help block code
     expect(TEXT.includes("\r\n")).toBe(true);
     expect(TEXT.replace(/\r\n/gu, "").includes("\n")).toBe(false);
-    // no PowerShell 7-only null operators (syntax errors in 5.1) outside the bash runner; the full 5.1 check is
-    // PSScriptAnalyzer's PSUseCompatibleSyntax / PSUseCompatibleCommands (README "PC 에서 설치")
     const lines = TEXT.split("\r\n");
     const from = lines.indexOf("$RunnerTemplate = @'");
     const to = lines.indexOf("'@", from);
     const ps = [...lines.slice(0, from), ...lines.slice(to + 1)].join("\n");
     expect(ps).not.toMatch(/\?\?|\?\./u);
     expect(ps).toContain("Set-StrictMode -Version 2.0");
-    // never asks for a password or token
+    // Hangul letters are identifier characters in PowerShell: "$Warn건" is the variable "Warn건" — write "$($Warn)건"
+    expect(TEXT).not.toMatch(/\$[A-Za-z_][A-Za-z0-9_]*[\uac00-\ud7a3\u3131-\u318e]/u);
     expect(ps).not.toMatch(/Read-Host[^\n]*-AsSecureString|password|token/iu);
+    // gcloud.cmd, never a bare gcloud the execution policy could block (gcloud.ps1), in what the user is told to type
+    expect(ps).not.toMatch(/[^.\w]gcloud (auth|compute)/u);
   });
 
   it("the runner passes bash -n and shellcheck", () => {
@@ -153,85 +176,134 @@ describe("windows/g9crm-install.ps1 — file and the Cloud Shell runner", () => 
     }
   });
 
-  it("run: checks the kit, runs bootstrap once with the values, and ends with the result and the summary", () => {
+  it("run: checks the kit, runs bootstrap once with the values, ends with the result, the summary and G9CRM-RESULT 0", () => {
     const cs = cloudShell();
     const r = cs.runner("run");
     expect(r.status).toBe(0);
     expect(r.out).toContain("== 키트 확인: g9-crm-kit-v0.8.9.tgz");
     expect(r.out).toContain("stub bootstrap: PROJECT=g9auto CLOUDSDK_CORE_PROJECT=g9auto WEBHOOK_MODE=cloudrun APPROVERS=<unset> AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector WEBHOOK_HOST=<unset>");
     expect(r.out).toContain("== 설치 결과: 성공 (v0.8.9)");
-    // the summary picks the final lines, not the early "   WhatsApp 웹훅:" one
     const summary = r.out.slice(r.out.indexOf("== 설치 결과"));
     expect(summary).toContain("== 완료 — v0.8.9 crm-ok mq-ok");
     expect(summary).toContain("Meta 콜백 URL:");
     expect(summary).not.toContain("early summary line");
+    expect(lastLine(r.out)).toBe("G9CRM-RESULT 0");
     expect(cs.runs()).toBe(1);
     expect(readFileSync(join(cs.home, "g9crm-install.rc"), "utf8").trim()).toBe("0");
-    // watch afterwards: the log tail and the same result
     const w = cs.runner("watch");
     expect(w.status).toBe(0);
     expect(w.out).toContain("== 설치 결과: 성공 (v0.8.9)");
+    expect(lastLine(w.out)).toBe("G9CRM-RESULT 0");
     expect(cs.runs()).toBe(1);
   });
 
-  it("a failing bootstrap: exit 1 and the failure line", () => {
+  it("success with warnings: '!!' lines from bootstrap are counted and shown next to the verdict", () => {
+    const cs = cloudShell();
+    const r = cs.runner("run", { STUB_WARN: "MQ 접속 정보를 옮기지 못했습니다 — 다시 실행하세요" });
+    expect(r.status).toBe(0);
+    expect(r.out).toContain("== 설치 결과: 성공 (v0.8.9) — 경고 1건(아래 !! 줄을 먼저 확인)");
+    expect(r.out.slice(r.out.indexOf("== 설치 결과"))).toContain("!! MQ 접속 정보를 옮기지 못했습니다");
+    expect(lastLine(r.out)).toBe("G9CRM-RESULT 0 WARN=1");
+  });
+
+  it("not a success: bootstrap exit 0 but the 완료 line is not crm-ok mq-ok (버전다름)", () => {
+    const cs = cloudShell();
+    const r = cs.runner("run", { STUB_DONE: "crm-버전다름(0.8.1) mq-ok" });
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("!! 설치는 끝났지만 완료 줄이 'v0.8.9 crm-ok mq-ok' 가 아닙니다:");
+    expect(r.out).not.toContain("설치 결과: 성공");
+    expect(lastLine(r.out)).toBe("G9CRM-RESULT 1");
+  });
+
+  it("a failing bootstrap: exit 1, the failure line and how to go on", () => {
     const cs = cloudShell();
     const r = cs.runner("run", { STUB_RC: "7" });
     expect(r.status).toBe(1);
     expect(r.out).toContain("!! 설치 결과: 실패(코드 7)");
+    expect(r.out).toContain("같은 설치 명령을 다시 실행하면");
+    expect(lastLine(r.out)).toBe("G9CRM-RESULT 1");
+    // watch names the install command, not "the same command" (which would be watch again)
+    const w = cs.runner("watch");
+    expect(w.status).toBe(1);
+    expect(w.out).toContain("설치 명령을 다시 실행하세요(-Watch 없이");
   });
 
-  it("refuses a kit whose SHA-256 differs from the PC's, or whose VERSION differs from its name", () => {
+  it("refuses a kit whose SHA-256 differs from the PC's, or whose VERSION differs from its name — exit 1 for any failure", () => {
     const bad = cloudShell({ sha: "b".repeat(64) });
     const r = bad.runner("run");
-    expect(r.status).toBe(3);
+    expect(r.status).toBe(1);
     expect(r.out).toContain("SHA-256 이 PC 의 값과 다릅니다");
+    expect(lastLine(r.out)).toBe("G9CRM-RESULT 1");
     expect(bad.runs()).toBe(0);
     expect(existsSync(join(bad.home, "g9-crm-kit"))).toBe(false);
 
     const other = cloudShell({ ver: "0.8.9", kitVersion: "0.8.8" });
     const v = other.runner("run");
-    expect(v.status).toBe(4);
+    expect(v.status).toBe(1);
     expect(v.out).toContain("키트 안의 버전(0.8.8)이 파일 이름(v0.8.9)과 다릅니다");
     expect(other.runs()).toBe(0);
   });
 
-  it("watch with no install yet: exit 2", () => {
+  it("watch with no install yet: exit 1 and G9CRM-RESULT 1", () => {
     const cs = cloudShell();
     const r = cs.runner("watch");
-    expect(r.status).toBe(2);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("설치 기록이 없습니다");
+    expect(lastLine(r.out)).toBe("G9CRM-RESULT 1");
+  });
+
+  it("a stale pid file pointing at another process (even one named like the runner) is not taken for the install", () => {
+    const cs = cloudShell();
+    const decoy = spawn("bash", ["-c", "sleep 20; true", "g9crm-install-run.sh"], { cwd: cs.home });
+    writeFileSync(join(cs.home, "g9crm-install.pid"), `${decoy.pid}\n`);
+    const r = cs.runner("watch");
+    decoy.kill();
+    expect(r.status).toBe(1);
     expect(r.out).toContain("설치 기록이 없습니다");
   });
 
   it("a second run while one is going follows it instead of starting another", async () => {
     const cs = cloudShell();
-    const env = { ...process.env, HOME: cs.home, STUB_SLEEP: "3" };
-    const first = spawn("bash", ["g9crm-install-run.sh", "run"], { cwd: cs.home, env });
-    let firstOut = "";
-    first.stdout.on("data", (b: Buffer) => (firstOut += b.toString()));
-    const firstDone = new Promise<number | null>((res) => first.on("close", (c) => res(c)));
+    const first = cs.background("run", { STUB_SLEEP: "3" });
     await until(() => cs.runs() === 1);
-    const second = await new Promise<Run>((res) => {
-      const p = spawn("bash", ["g9crm-install-run.sh", "run"], { cwd: cs.home, env });
-      let out = "";
-      p.stdout.on("data", (b: Buffer) => (out += b.toString()));
-      p.on("close", (c) => res({ status: c, out }));
-    });
+    const second = await cs.background("run", { STUB_SLEEP: "3" }).done;
     expect(second.out).toContain("이미 설치가 돌고 있습니다");
     expect(second.status).toBe(0);
-    expect(await firstDone).toBe(0);
-    expect(firstOut).toContain("== 설치 결과: 성공");
+    expect(lastLine(second.out)).toBe("G9CRM-RESULT 0");
+    const f = await first.done;
+    expect(f.status).toBe(0);
+    expect(f.out).toContain("== 설치 결과: 성공");
     expect(cs.runs()).toBe(1);
+  });
+
+  it("a different upload (other values) while one is going: follows it, then says the new values are not applied", async () => {
+    const cs = cloudShell();
+    const first = cs.background("run", { STUB_SLEEP: "3" });
+    await until(() => cs.runs() === 1);
+    // what a second PowerShell run with -Approvers leaves: the same file name, a longer file, rewritten in place
+    cs.write([...CLOUDRUN_ENV.filter((l) => l !== "unset APPROVERS"), "export APPROVERS='owner@example.com other@example.com'"]);
+    const second = await cs.background("run").done;
+    expect(second.out).toContain("이미 설치가 돌고 있습니다");
+    expect(second.out).toContain("!! 위는 앞서 시작한 설치(v0.8.9)의 결과입니다 — 이번에 올린 키트 · 설정(v0.8.9)은 아직 적용되지 않았습니다");
+    expect(second.status).toBe(1);
+    expect(lastLine(second.out)).toBe("G9CRM-RESULT 1");
+    await first.done;
+    // the running bash scripts did not read the rewritten file past main: one bootstrap, no syntax errors
+    expect(cs.runs()).toBe(1);
+    expect(cs.log()).not.toMatch(/syntax error|unexpected/u);
+    // after it ends, running the new upload starts the new install
+    const again = cs.runner("run");
+    expect(again.status).toBe(0);
+    expect(again.out).toContain("APPROVERS=owner@example.com other@example.com");
+    expect(cs.runs()).toBe(2);
   });
 
   it("a dropped connection (SIGHUP to the session) does not stop the install; watch shows it finished", async () => {
     const cs = cloudShell();
-    const p = spawn("bash", ["g9crm-install-run.sh", "run"], { cwd: cs.home, env: { ...process.env, HOME: cs.home, STUB_SLEEP: "2" }, detached: true });
-    p.stdout.resume();
-    const closed = new Promise<void>((res) => p.on("close", () => res()));
+    const { p, done } = cs.background("run", { STUB_SLEEP: "2" });
     await until(() => cs.runs() === 1);
     process.kill(-p.pid!, "SIGHUP");
-    await closed;
+    await done;
     expect(existsSync(join(cs.home, "g9crm-install.rc"))).toBe(false);
     await until(() => existsSync(join(cs.home, "g9crm-install.rc")));
     const w = cs.runner("watch");
@@ -241,7 +313,11 @@ describe("windows/g9crm-install.ps1 — file and the Cloud Shell runner", () => 
 });
 
 describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake gcloud", () => {
-  /** A fake gcloud: config get-value account · cloud-shell scp localhost:X cloudshell:Y · cloud-shell ssh --command=C. */
+  /**
+   * A fake gcloud: config get-value account · projects describe P --format=json · cloud-shell scp localhost:X
+   * cloudshell:Y (FAKE_CORRUPT=1 damages the kit) · cloud-shell ssh --command=C, exiting like real gcloud: with plink
+   * (Windows, the default here) only a remote 1 comes back as 1, with OpenSSH (FAKE_SSH=openssh) always 0.
+   */
   function fakeGcloud(dir: string): string {
     const bin = join(dir, "bin");
     mkdirSync(bin, { recursive: true });
@@ -252,9 +328,14 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
         'printf \'%s\\n\' "$*" >> "$FAKE_LOG"',
         'case "$1 $2" in',
         '  "config get-value") if [ -n "${FAKE_ACCOUNT:-}" ]; then echo "$FAKE_ACCOUNT"; else echo "(unset)" >&2; fi ;;',
-        '  "cloud-shell scp") cp "${3#localhost:}" "$FAKE_HOME/${4#cloudshell:}" ;;',
+        '  "projects describe") if [ -n "${FAKE_NOPROJECT:-}" ]; then echo "ERROR: (gcloud.projects.describe) permission denied" >&2; exit 1; fi',
+        '     printf \'{\\n  "projectId": "%s",\\n  "lifecycleState": "ACTIVE"\\n}\\n\' "$3" ;;',
+        '  "cloud-shell scp") cp "${3#localhost:}" "$FAKE_HOME/${4#cloudshell:}"',
+        '     if [ -n "${FAKE_CORRUPT:-}" ] && [[ "$4" == *.tgz ]]; then printf x >> "$FAKE_HOME/${4#cloudshell:}"; fi ;;',
         '  "cloud-shell ssh") cmd=""; for a in "$@"; do case "$a" in --command=*) cmd="${a#--command=}" ;; esac; done',
-        '     cd "$FAKE_HOME" && HOME="$FAKE_HOME" bash -c "$cmd" ;;',
+        '     ( cd "$FAKE_HOME" && HOME="$FAKE_HOME" bash -c "$cmd" ); rc=$?',
+        '     if [ "${FAKE_SSH:-putty}" = putty ] && [ "$rc" = 1 ]; then echo "ERROR: (gcloud.cloud-shell.ssh) [plink.exe] exited with return code [1]." >&2; exit 1; fi',
+        "     exit 0 ;;",
         '  *) echo "fake gcloud: $*" >&2; exit 9 ;;',
         "esac",
         "",
@@ -269,26 +350,33 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     const pc = join(d, "pc");
     const home = join(d, "cloudshell");
     const user = join(d, "user");
-    mkdirSync(pc);
-    mkdirSync(home);
-    mkdirSync(user);
+    const temp = join(d, "temp");
+    for (const x of [pc, home, user, temp, join(d, "empty")]) mkdirSync(x);
     const kit = stubKit(pc, "0.8.9");
     const bin = fakeGcloud(d);
     const log = join(d, "gcloud.log");
-    const run = (args: string[], env: Record<string, string> = {}): Run => {
+    const run = (args: string[], env: Record<string, string> = {}, input?: string): Run => {
       const path = opts.gcloud === false ? join(d, "empty") : [bin, "/usr/bin", "/bin"].join(delimiter);
-      if (opts.gcloud === false) mkdirSync(join(d, "empty"), { recursive: true });
-      const r = spawnSync(PWSH!, ["-NoProfile", "-NonInteractive", "-File", SCRIPT, ...args], {
+      const r = spawnSync(PWSH!, ["-NoProfile", ...(input === undefined ? ["-NonInteractive"] : []), "-File", SCRIPT, ...args], {
         cwd: pc,
-        env: { PATH: path, HOME: user, FAKE_LOG: log, FAKE_HOME: home, FAKE_ACCOUNT: opts.account ?? "owner@example.com", ...env },
+        env: { PATH: path, HOME: user, TMPDIR: temp, FAKE_LOG: log, FAKE_HOME: home, FAKE_ACCOUNT: opts.account ?? "owner@example.com", ...env },
         encoding: "utf8",
+        input: input ?? "",
         timeout: 60_000,
       });
       return { status: r.status, out: `${r.stdout}${r.stderr}` };
     };
     const calls = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
-    return { d, pc, home, kit, run, calls };
+    return { d, pc, home, temp, kit, run, calls };
   }
+
+  const UPLOAD_AND_RUN = [
+    "config get-value account",
+    "projects describe g9auto --format=json",
+    "cloud-shell scp localhost:g9-crm-kit-v0.8.9.tgz cloudshell:g9-crm-kit-v0.8.9.tgz",
+    "cloud-shell scp localhost:g9crm-install-run.sh cloudshell:g9crm-install-run.sh",
+    "cloud-shell ssh --authorize-session --command=bash g9crm-install-run.sh run",
+  ];
 
   it("uploads the kit and the runner, runs bootstrap with WEBHOOK_MODE=cloudrun and the AAA values, exit 0", () => {
     const s = setup();
@@ -296,17 +384,15 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     const r = s.run(["-Kit", s.kit, "-ExpectedSha256", sha.slice(0, 8), "-Yes"]);
     expect(r.out).toContain(`SHA-256 ${sha}`);
     expect(r.out).toContain(`SHA-256 일치(${sha.slice(0, 8)})`);
+    expect(r.out).toContain("gcloud 계정: owner@example.com · 프로젝트 g9auto 확인");
     expect(r.out).toContain("stub bootstrap: PROJECT=g9auto CLOUDSDK_CORE_PROJECT=g9auto WEBHOOK_MODE=cloudrun APPROVERS=<unset> AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector WEBHOOK_HOST=<unset>");
     expect(r.out).toContain("== 설치 결과: 성공 (v0.8.9)");
+    expect(r.out).not.toContain("G9CRM-RESULT"); // the verdict line is read, not shown
     expect(r.out).toContain("유효한 OAuth 리디렉션 URI");
+    expect(r.out).toContain("gcloud.cmd compute ssh g9-crm --project g9auto --zone asia-northeast3-a --tunnel-through-iap");
     expect(r.status).toBe(0);
-    expect(s.calls()).toEqual([
-      "config get-value account",
-      "cloud-shell scp localhost:g9-crm-kit-v0.8.9.tgz cloudshell:g9-crm-kit-v0.8.9.tgz",
-      "cloud-shell scp localhost:g9crm-install-run.sh cloudshell:g9crm-install-run.sh",
-      "cloud-shell ssh --authorize-session --command=bash g9crm-install-run.sh run",
-    ]);
-    // the uploaded runner: LF only, no BOM, the checked values, nothing secret
+    expect(s.calls()).toEqual(UPLOAD_AND_RUN);
+    // the uploaded runner: LF only, no BOM, the checked values; the PC staging folder is gone
     const runner = readFileSync(join(s.home, "g9crm-install-run.sh"));
     expect([...runner.subarray(0, 2)]).toEqual([0x23, 0x21]);
     const text = runner.toString("utf8");
@@ -314,12 +400,51 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     expect(text).toContain(`KIT_SHA='${sha}'`);
     expect(text).toContain("  export WEBHOOK_MODE='cloudrun'");
     expect(sha256(join(s.home, "g9-crm-kit-v0.8.9.tgz"))).toBe(sha);
+    expect(readdirSync(s.temp)).toEqual([]);
 
-    // -Watch afterwards
     const w = s.run(["-Watch"]);
     expect(w.status).toBe(0);
     expect(w.out).toContain("== 설치 결과: 성공 (v0.8.9)");
     expect(s.calls().at(-1)).toBe("cloud-shell ssh --authorize-session --command=bash g9crm-install-run.sh watch");
+  });
+
+  it("Cloud Shell-side failures that gcloud reports as exit 0 are failures here: a damaged upload, -Watch with nothing there", () => {
+    const s = setup();
+    const r = s.run(["-Kit", s.kit, "-Yes"], { FAKE_CORRUPT: "1" });
+    expect(r.out).toContain("SHA-256 이 PC 의 값과 다릅니다");
+    expect(r.out).toContain("설치가 끝나지 않았거나 실패했습니다");
+    expect(r.out).not.toContain("유효한 OAuth 리디렉션 URI");
+    expect(r.status).toBe(1);
+
+    const empty = setup();
+    const w = empty.run(["-Watch"]);
+    expect(w.out).toContain("Cloud Shell 에서 결과를 받지 못했습니다");
+    expect(w.out).toContain(`-File "${SCRIPT}" -Watch`);
+    expect(w.out).not.toContain("유효한 OAuth 리디렉션 URI");
+    expect(w.status).toBe(1);
+  });
+
+  it("a failing install, with plink's or OpenSSH's exit codes: non-zero exit and how to go on", () => {
+    for (const ssh of ["putty", "openssh"]) {
+      const s = setup();
+      const r = s.run(["-Kit", s.kit, "-Yes"], { STUB_RC: "1", FAKE_SSH: ssh });
+      expect(r.status, ssh).toBe(1);
+      expect(r.out).toContain("!! 설치 결과: 실패(코드 1)");
+      expect(r.out).toContain(`-File "${SCRIPT}" -Manual`);
+      expect(r.out).not.toContain("유효한 OAuth 리디렉션 URI");
+    }
+    const s = setup();
+    const v = s.run(["-Kit", s.kit, "-Yes"], { STUB_DONE: "crm-버전다름(0.8.1) mq-ok", FAKE_SSH: "openssh" });
+    expect(v.status).toBe(1);
+    expect(v.out).toContain("완료 줄이 'v0.8.9 crm-ok mq-ok' 가 아닙니다");
+  });
+
+  it("warnings: exit 0 with the next steps, after a red line pointing at the '!!' lines", () => {
+    const s = setup();
+    const r = s.run(["-Kit", s.kit, "-Yes"], { STUB_WARN: "https://g9-crm-wa-relay-123.asia-northeast3.run.app 이 502" });
+    expect(r.status).toBe(0);
+    expect(r.out).toContain("경고 1건 — 위 !! 줄을 먼저 확인하세요");
+    expect(r.out).toContain("유효한 OAuth 리디렉션 URI");
   });
 
   it("keep mode, approvers and no AAA values: the variables bootstrap.sh gets", () => {
@@ -330,19 +455,24 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     expect(r.out).toContain("stub bootstrap: PROJECT=g9auto CLOUDSDK_CORE_PROJECT=g9auto WEBHOOK_MODE=<unset> APPROVERS=owner@example.com b@example.com AAA_NORM_BUCKET=<unset> AAA_VM=<unset> WEBHOOK_HOST=<unset>");
   });
 
-  it("a failing install: non-zero exit and how to go on (-Watch, -Manual)", () => {
+  it("Y/N: y in Hangul mode (ㅛ) goes on; unclear answers are asked again, n stops before any upload", () => {
     const s = setup();
-    const r = s.run(["-Kit", s.kit, "-Yes"], { STUB_RC: "1" });
-    expect(r.status).not.toBe(0);
-    expect(r.out).toContain("!! 설치 결과: 실패(코드 1)");
-    expect(r.out).toContain("-Watch");
-    expect(r.out).toContain("-Manual");
+    const r = s.run(["-Kit", s.kit], {}, "ㅛ\n");
+    expect(r.status).toBe(0);
+    expect(r.out).toContain("== 설치 결과: 성공 (v0.8.9)");
+
+    const t = setup();
+    const n = t.run(["-Kit", t.kit], {}, "maybe\nㅜ\n");
+    expect(n.status).toBe(0);
+    expect(n.out).toContain("Y(예) 또는 N(아니오)로 답하세요.");
+    expect(n.out).toContain("그만둠 — 아무것도 올리지 않았습니다.");
+    expect(t.calls()).toEqual(UPLOAD_AND_RUN.slice(0, 2));
   });
 
-  it("refuses before any gcloud call: SHA-256 mismatch, a bad approver, a bad project, a bad VM name", () => {
+  it("refuses before any gcloud call: SHA-256 mismatch (with what to do), a bad approver, a bad project, a bad VM name", () => {
     const s = setup();
     for (const [args, msg] of [
-      [["-ExpectedSha256", "deadbeef"], "SHA-256 이 다릅니다"],
+      [["-ExpectedSha256", "deadbeef"], "을 지우고 키트를 다시 받으세요 — 새 파일 이름이 '… (1).tgz' 이면 g9-crm-kit-v0.8.9.tgz 로 바꾸세요"],
       [["-Approvers", "not-an-email"], "승인자 계정이 이메일 주소가 아닙니다"],
       [["-Project", "x"], "프로젝트 ID 가 이상합니다"],
       [["-AaaVm", "g9-crm"], "AaaVm 은 AUTO AUCTION ANALYSIS 가상 머신입니다"],
@@ -355,13 +485,19 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     expect(s.calls()).toEqual([]);
   });
 
-  it("not logged in to gcloud: stops after the account check, uploads nothing", () => {
+  it("not logged in, or the login cannot reach the project: stops before uploading", () => {
     const s = setup({ account: "" });
     const r = s.run(["-Kit", s.kit, "-Yes"]);
     expect(r.status).toBe(1);
-    expect(r.out).toContain("gcloud 에 로그인되어 있지 않습니다");
-    expect(s.calls()).toEqual(["config get-value account"]);
-    expect(existsSync(join(s.home, "g9-crm-kit-v0.8.9.tgz"))).toBe(false);
+    expect(r.out).toContain("gcloud 에 로그인되어 있지 않습니다 — 먼저 PowerShell 에서 gcloud.cmd auth login");
+    expect(s.calls()).toEqual(UPLOAD_AND_RUN.slice(0, 1));
+
+    const t = setup();
+    const p = t.run(["-Kit", t.kit, "-Yes"], { FAKE_NOPROJECT: "1" });
+    expect(p.status).toBe(1);
+    expect(p.out).toContain("gcloud 계정 owner@example.com 로 프로젝트 g9auto 에 닿지 못했습니다");
+    expect(t.calls()).toEqual(UPLOAD_AND_RUN.slice(0, 2));
+    expect(existsSync(join(t.home, "g9-crm-kit-v0.8.9.tgz"))).toBe(false);
   });
 
   it("without gcloud: falls back to -Manual, and its one-line command installs in a Cloud Shell-like bash", () => {
@@ -375,7 +511,6 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
       `echo '${sha}  g9-crm-kit-v0.8.9.tgz' | sha256sum -c && rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.9.tgz && ` +
         "PROJECT='g9auto' CLOUDSDK_CORE_PROJECT='g9auto' WEBHOOK_MODE='cloudrun' AAA_NORM_BUCKET='g9-g9auto-data' AAA_VM='g9-collector' bash g9-crm-kit/cloud/bootstrap.sh",
     );
-    // what the user does in Cloud Shell: upload the kit to the home folder and paste the line
     copyFileSync(s.kit, join(s.home, "g9-crm-kit-v0.8.9.tgz"));
     const b = spawnSync("bash", ["-c", line!], { cwd: s.home, env: { ...process.env, HOME: s.home }, encoding: "utf8" });
     expect(b.stdout).toContain("g9-crm-kit-v0.8.9.tgz: OK");
@@ -383,7 +518,7 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     expect(b.status).toBe(0);
   });
 
-  it("picks the highest 0.8.x kit next to the script (0.8.10 over 0.8.9), ignoring other names", () => {
+  it("picks the highest 0.8.x kit next to the script (0.8.10 over 0.8.9), lists the others, ignores other names", () => {
     const s = setup({ gcloud: false });
     const here = join(s.d, "here");
     mkdirSync(here);
@@ -392,6 +527,7 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     stubKit(here, "0.8.10");
     stubKit(here, "0.9.0");
     writeFileSync(join(here, "g9-crm-kit-v0.8.11.tgz.part"), "partial");
+    writeFileSync(join(here, "g9-crm-kit-v0.8.12 (1).tgz"), "a browser's second copy");
     const r = spawnSync(PWSH!, ["-NoProfile", "-NonInteractive", "-File", join(here, "g9crm-install.ps1"), "-Manual"], {
       cwd: s.home,
       env: { PATH: join(s.d, "empty"), HOME: join(s.d, "user") },
@@ -400,5 +536,6 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     });
     expect(r.status).toBe(0);
     expect(r.stdout).toContain(`== 키트: ${join(here, "g9-crm-kit-v0.8.10.tgz")}`);
+    expect(r.stdout).toContain(`다른 키트(쓰지 않음): ${join(here, "g9-crm-kit-v0.8.9.tgz")}`);
   });
 });

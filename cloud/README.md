@@ -17,11 +17,12 @@
 
 | 무엇 | 반영 |
 | --- | --- |
-| PowerShell 설치 실행 | **`g9crm-install.ps1`**(키트와 따로 받는 파일): 키트 SHA-256 확인 → Cloud Shell 에 올리기(`gcloud cloud-shell scp`) → Cloud Shell 에서 `WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh`(`gcloud cloud-shell ssh`). 3장 'PC 의 PowerShell 에서' |
+| PowerShell 설치 실행 | **`g9crm-install.ps1`**(키트와 따로 받는 파일): 키트 SHA-256 확인 → gcloud 로그인 · 프로젝트 확인 → Cloud Shell 에 올리기(`gcloud cloud-shell scp`) → Cloud Shell 에서 `WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh`(`gcloud cloud-shell ssh`). 3장 'PC 의 PowerShell 에서' |
 | 0.8.x | 지정하지 않으면 스크립트 폴더 · 현재 폴더 · 다운로드 · 다운로드\G9-cloud 에서 가장 높은 `g9-crm-kit-v0.8.*.tgz` |
-| 끊겨도 계속 | 설치는 Cloud Shell 안에서 백그라운드로(로그 `~/g9crm-install.log`) — PC 창을 닫거나 연결이 끊겨도 계속, `-Watch` 로 이어 봄. 이미 돌고 있으면 두 번째로 시작하지 않음 |
+| 끊겨도 계속 | 설치는 Cloud Shell 안에서 백그라운드로(로그 `~/g9crm-install.log`) — PC 창을 닫거나 연결이 끊겨도 계속(보통 10~20분). 그때는 **30분 안에** `-Watch` 로 결과를 봄(Cloud Shell 의 gcloud 로그인은 PC 가 붙어 있는 동안만 연장됨). 이미 돌고 있으면 두 번째로 시작하지 않음 |
 | gcloud 가 없으면 | `-Manual`(자동 전환): Cloud Shell 에 붙여넣을 한 줄(SHA-256 확인 포함)을 클립보드에 복사하고 Cloud Shell · 키트 폴더를 엶 |
-| 비밀 값 | 묻지도 저장하지도 않음. gcloud 로그인은 사용자가 직접(`gcloud auth login`) |
+| 성공 판정 | Cloud Shell 쪽 실행 파일이 마지막에 알리는 결과 줄로만 — `== 완료 — v… crm-ok mq-ok` 이고 bootstrap 이 0 으로 끝났을 때 '성공'(bootstrap 의 `!!` 줄은 경고로 세어 보임). gcloud 의 종료 코드는 Cloud Shell 쪽 실패를 다 전하지 않음(Windows 에서는 1 만 전함) |
+| 비밀 값 | 묻지도 저장하지도 않음. gcloud 로그인은 사용자가 직접(`gcloud.cmd auth login`) |
 
 키트 0.8.2 는 0.8.1 과 코드가 같습니다(이 README 만 다름). 0.8.1 을 이미 설치했으면 다시 설치하지 않아도 됩니다.
 
@@ -254,30 +255,32 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.2.tgz && AAA_NORM_BUCKET=g9-g9auto-
 
 Cloud Shell 에 직접 올리고 붙여넣는 대신, Windows PC 의 PowerShell 에서 위 명령(`WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector`)을 실행합니다. 스크립트는 키트와 따로 받는 `g9crm-install.ps1`(저장소 `windows/`)입니다.
 
-준비(처음 한 번): [Google Cloud SDK](https://cloud.google.com/sdk/docs/install) 설치 → 새 PowerShell 에서 `gcloud auth login`(브라우저에서 프로젝트 소유자 계정으로 승인). SDK 가 없으면 스크립트가 아래 수동 방식으로 넘어갑니다.
+준비(처음 한 번): [Google Cloud SDK](https://cloud.google.com/sdk/docs/install) 설치 → 새 PowerShell 에서 `gcloud.cmd auth login`(브라우저에서 프로젝트 소유자 계정으로 승인) → `gcloud.cmd config set project g9auto`. PowerShell 에서는 `gcloud` 대신 **`gcloud.cmd`** 로 씁니다(SDK 의 `gcloud.ps1` 은 실행 정책에 막힐 수 있음). SDK 가 없으면 스크립트가 아래 수동 방식으로 넘어갑니다.
 
 ```powershell
 cd $HOME\Downloads                      # 키트와 g9crm-install.ps1 을 둔 폴더
-powershell -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -ExpectedSha256 <받은 키트 SHA-256 앞 8자>
+powershell -NoProfile -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -ExpectedSha256 <받은 키트 SHA-256 앞 8자>
 ```
 
 | 단계 | 하는 일 |
 | --- | --- |
 | 키트 | 스크립트 폴더 · 현재 폴더 · 다운로드 · 다운로드\G9-cloud 에서 가장 높은 `g9-crm-kit-v0.8.*.tgz`(또는 `-Kit <경로>`) → SHA-256 을 보이고 `-ExpectedSha256` 과 비교 |
-| 확인 | 프로젝트 · 웹훅 · 승인자 · AAA 값과 gcloud 계정을 보이고 "진행할까요? (Y/N)" |
+| 확인 | 프로젝트 · 웹훅 · 승인자 · AAA 값과 gcloud 계정을 보이고(그 계정으로 프로젝트에 실제로 닿는지 확인 — 로그인이 만료됐으면 여기서 멈춤) "진행할까요? (Y/N)" |
 | 올리기 | `gcloud cloud-shell scp` 로 키트와 실행 파일(`g9crm-install-run.sh`, 비밀 값 없음)을 Cloud Shell 홈에 — 처음이면 Cloud Shell 을 켜느라 1~2분, SSH 키 만들기 · 호스트 키 저장 질문이 나오면 답함 |
-| 설치 | `gcloud cloud-shell ssh --authorize-session` 으로 Cloud Shell 에서 키트 SHA-256 · 버전 확인 → 풀기 → bootstrap 을 **백그라운드로**(로그 `~/g9crm-install.log`) → 로그를 PC 창에 보여 줌. 끝에 `== 설치 결과: 성공` 과 Meta 콜백 URL · 앱 도메인 |
+| 설치 | `gcloud cloud-shell ssh --authorize-session` 으로 Cloud Shell 에서 키트 SHA-256 · 버전 확인 → 풀기 → bootstrap 을 **백그라운드로**(로그 `~/g9crm-install.log`) → 로그를 PC 창에 보여 줌. 끝에 `== 설치 결과: 성공 (v…)`(경고가 있으면 `— 경고 N건` 과 그 `!!` 줄) · Meta 콜백 URL · 앱 도메인 → 다음 할 일. 실패면 `!! 설치 결과: …` 와 다시 실행할 명령 |
 
 | 옵션 | 뜻 |
 | --- | --- |
-| `-Watch` | 돌고 있는(또는 끝난) 설치의 로그 · 결과를 다시 봄 — PC 창이 닫혔거나 연결이 끊겼을 때(설치는 Cloud Shell 에서 계속됨) |
+| `-Watch` | 돌고 있는(또는 끝난) 설치의 로그 · 결과를 다시 봄 — PC 창이 닫혔거나 연결이 끊겼을 때(설치는 Cloud Shell 에서 계속됨, 30분 안에). 설치를 다시 시작하지는 않음 — 실패했으면 `-Watch` 없이 다시 실행 |
 | `-Manual` | gcloud 없이: Cloud Shell 에 붙여넣을 한 줄(SHA-256 확인 포함)을 클립보드에 복사하고 Cloud Shell · 키트 폴더를 엶 → ⋮ → 업로드 → 붙여넣기 |
 | `-Approvers a@gmail.com,b@gmail.com` | 승인자(없으면 Cloud Shell 계정). 처음 설치 때 `APPROVERS=` 를 붙였다면 같게 |
 | `-AaaNormBucket none` · `-AaaVm none` | 그 변수를 붙이지 않음(기본은 붙임) |
 | `-WebhookMode keep` | `WEBHOOK_MODE` 없이(지난 설정 유지) |
 | `-Project` · `-Kit` · `-Yes` | 프로젝트(기본 `g9auto`) · 키트 경로 · 확인 질문 없이 |
 
-- 스크립트를 더블클릭하거나 `.\g9crm-install.ps1` 로 바로 실행하면 실행 정책 · '인터넷에서 받은 파일' 표시 때문에 막힐 수 있습니다 — 위처럼 `powershell -ExecutionPolicy Bypass -File …` 로 실행하세요(그 실행에만 적용, PC 설정은 그대로).
+- 스크립트를 더블클릭하거나 `.\g9crm-install.ps1` 로 바로 실행하면 실행 정책 · '인터넷에서 받은 파일' 표시 때문에 막힐 수 있습니다 — 위처럼 `powershell -NoProfile -ExecutionPolicy Bypass -File …` 로 실행하세요(그 실행에만 적용, PC 설정은 그대로). 명령은 키트와 스크립트를 둔 폴더에서 실행합니다(스크립트가 알려 주는 다시 실행 명령은 전체 경로라 어느 폴더에서나 됨).
+- 키트를 다시 받았는데 브라우저가 `g9-crm-kit-v0.8.2 (1).tgz` 로 저장했으면, 옛 파일을 지우고 새 파일 이름을 `g9-crm-kit-v0.8.2.tgz` 로 바꾸세요(스크립트는 그 이름만 찾음).
+- 설치 뒤 CRM VM 접속(10장): PowerShell 에서 `gcloud.cmd compute ssh g9-crm --project g9auto --zone asia-northeast3-a --tunnel-through-iap`.
 - 자동 연결(`gcloud cloud-shell`)이 안 되면 `-Manual` 로 같은 설치를 브라우저 Cloud Shell 에서 합니다.
 - 비밀번호 · 토큰은 묻지도 저장하지도 않습니다. Cloud Shell 에 남는 것은 키트 · `g9crm-install-run.sh` · 로그 · 결과 코드뿐입니다.
 
@@ -482,7 +485,7 @@ Cloud Shell 에서 VM 에 들어가기: `gcloud compute ssh g9-crm --zone asia-n
 
 ### 관리 화면 (VM 안에서만)
 
-관리 화면은 VM 의 127.0.0.1:8765 에만 열립니다. **gcloud 가 깔린 PC** 에서 IAP SSH 터널로 엽니다([gcloud 설치](https://cloud.google.com/sdk/docs/install) 뒤 `gcloud auth login` · `gcloud config set project g9auto`).
+관리 화면은 VM 의 127.0.0.1:8765 에만 열립니다. **gcloud 가 깔린 PC** 에서 IAP SSH 터널로 엽니다([gcloud 설치](https://cloud.google.com/sdk/docs/install) 뒤 `gcloud auth login` · `gcloud config set project g9auto` — PowerShell 에서는 `gcloud.cmd …`).
 
 ```bash
 gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 8765:127.0.0.1:8765
@@ -694,6 +697,7 @@ bash cloud/make_kit.sh            # → g9-crm-kit-v<cloud/VERSION>.tgz (뒤에 
 - 넣는 것: `package.json` · `package-lock.json` · `packages/{contracts,encoding,agent}/{package.json,dist}` · `cloud/`(스크립트 · systemd · caddy · rabbitmq · apps_script · 이 문서 · `VERSION` · `NODE_VERSION` · `NODE_SHA256`).
 - 넣지 않는 것: `node_modules` · 시험 · 시험 자료 · PRD · 문서 · `.git` · `*.env` · `.creds` · 키 · 인증서. 개인 키 머리글 · `sk-ant-` · 값 있는 `WA_APP_SECRET=` · 비밀번호 든 DB 주소가 보이면 멈춥니다.
 - `NODE_SHA256` 은 만들 때 nodejs.org 에서 받은 해시입니다. VM 은 내려받은 Node 를 nodejs.org 의 `SHASUMS256.txt` 와 이 값 둘 다로 확인합니다.
+- PC 설치 스크립트 `windows/g9crm-install.ps1` 은 키트에 넣지 않고 따로 전달합니다(UTF-8 BOM · CRLF — `.gitattributes` 가 그대로 둠). 시험: `CRM_TEST_PWSH=<pwsh 경로> npx vitest run packages/agent/test/windows-install.test.ts`(pwsh 가 없으면 bash 쪽만). Windows PowerShell 5.1 호환은 PSScriptAnalyzer `PSUseCompatibleSyntax`(5.1) · `PSUseCompatibleCommands`(`win-48_x64_10.0.17763.0_5.1.17763.316_x64_4.0.30319.42000_framework`)로 확인.
 
 ## 14. 문의·검색 (AAA 시험 대역)
 

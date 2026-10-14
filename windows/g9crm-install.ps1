@@ -9,8 +9,10 @@
   Cloud Shell 에서 cloud/bootstrap.sh 를 WEBHOOK_MODE=cloudrun 으로 실행합니다(gcloud cloud-shell ssh).
   cloud/README.md 3장 · 9장의 Cloud Shell 명령과 같은 일을 합니다:
     rm -rf g9-crm-kit && tar xzf g9-crm-kit-v<버전>.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
-  설치는 Cloud Shell 안에서 백그라운드로 돌아 PC 연결이 끊겨도 계속되고(로그 ~/g9crm-install.log), -Watch 로 이어 봅니다.
-  비밀번호 · 토큰은 묻지도 저장하지도 않습니다. gcloud 로그인은 사용자가 직접(gcloud auth login, 브라우저).
+  설치는 Cloud Shell 안에서 백그라운드로 돌아(로그 ~/g9crm-install.log) PC 창을 닫아도 계속되고(보통 10~20분),
+  -Watch 로 이어 봅니다. 성공 여부는 Cloud Shell 쪽 실행 파일이 마지막에 알리는 결과 줄로 정합니다(gcloud 의 종료 코드는
+  Cloud Shell 쪽 실패를 다 전하지 않음). 비밀번호 · 토큰은 묻지도 저장하지도 않습니다(gcloud 로그인은 사용자가 직접:
+  gcloud.cmd auth login).
 
   gcloud 가 없거나 자동 연결이 안 되면 -Manual: 키트 확인 → Cloud Shell 명령을 클립보드에 복사 → Cloud Shell 과
   키트 폴더를 엶 → Cloud Shell 메뉴 ⋮ → 업로드로 키트를 올리고 붙여넣기.
@@ -37,11 +39,11 @@
   확인 질문 없이 진행.
 
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -ExpectedSha256 025c83d7
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -ExpectedSha256 025c83d7
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -Watch
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -Watch
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -Manual
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -Manual
 #>
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost', '', Justification = 'interactive installer output')]
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', '', Justification = 'script parameters are read inside the functions')]
@@ -70,6 +72,15 @@ function Write-Step([string]$Text) { Write-Host ''; Write-Host "== $Text" -Foreg
 function Write-Bad([string]$Text) { Write-Host "!! $Text" -ForegroundColor Red }
 function Write-Note([string]$Text) { Write-Host "   $Text" }
 
+# how to run this script again, from any folder
+function Get-SelfCommand([string]$Extra) {
+  $path = $PSCommandPath
+  if (-not $path) { $path = '.\g9crm-install.ps1' }
+  $cmd = "powershell -NoProfile -ExecutionPolicy Bypass -File `"$path`""
+  if ($Extra) { $cmd += " $Extra" }
+  return $cmd
+}
+
 # --- input checks (the same shapes bootstrap.sh accepts) --------------------------------------------------------------
 function Test-Argument {
   if ($Project -notmatch '^[a-z][a-z0-9-]{4,28}[a-z0-9]$') { throw "프로젝트 ID 가 이상합니다: $Project" }
@@ -94,12 +105,23 @@ function Get-ApproverList {
   return , $list
 }
 
+# Y/N, also the 2-set Hangul keys for y / yes / n / no; three unclear answers count as no
+function Read-YesNo([string]$Prompt) {
+  for ($i = 0; $i -lt 3; $i++) {
+    $a = "$(Read-Host $Prompt)".Trim().ToLowerInvariant()
+    if ($a -match '^(y|yes|ㅛ|ㅛㄷㄴ|예|네)$') { return $true }
+    if ($a -match '^(n|no|ㅜ|ㅜㅐ|아니오|아니요)$') { return $false }
+    Write-Note 'Y(예) 또는 N(아니오)로 답하세요.'
+  }
+  return $false
+}
+
 # --- the kit ---------------------------------------------------------------------------------------------------------
 function Find-Kit {
   if ($Kit) {
     if (-not (Test-Path -LiteralPath $Kit -PathType Leaf)) { throw "키트 파일이 없습니다: $Kit" }
     $item = Get-Item -LiteralPath $Kit
-    if ($item.Name -notmatch $KitNameRe) { throw "키트 파일 이름이 g9-crm-kit-v0.8.<번호>.tgz 가 아닙니다: $($item.Name)" }
+    if ($item.Name -notmatch $KitNameRe) { throw "키트 파일 이름이 g9-crm-kit-v0.8.<번호>.tgz 가 아닙니다: $($item.Name) — 브라우저가 '… (1).tgz' 로 저장했으면 이름을 바꾸세요" }
     return $item
   }
   $downloads = Join-Path $HOME 'Downloads'
@@ -109,20 +131,22 @@ function Find-Kit {
   if ($found.Count -eq 0) {
     throw ("키트(g9-crm-kit-v0.8.*.tgz)를 찾지 못했습니다 — 찾은 곳: " + ($dirs -join ', ') + ". -Kit <경로> 로 정하세요")
   }
-  return $found |
-    Sort-Object @{ Expression = { [version]($_.Name -replace $KitNameRe, '$1') }; Descending = $true }, @{ Expression = { $_.LastWriteTime }; Descending = $true } |
-    Select-Object -First 1
+  $sorted = @($found |
+      Sort-Object @{ Expression = { [version]($_.Name -replace $KitNameRe, '$1') }; Descending = $true }, @{ Expression = { $_.LastWriteTime }; Descending = $true })
+  if ($sorted.Count -gt 1) { Write-Note ('다른 키트(쓰지 않음): ' + (($sorted | Select-Object -Skip 1 | ForEach-Object { $_.FullName }) -join ', ')) }
+  return $sorted[0]
 }
 
 function Get-Sha256([string]$Path) { return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
 
-function Test-KitHash([string]$Sha) {
+function Test-KitHash($KitItem, [string]$Sha) {
   if (-not $ExpectedSha256) {
     Write-Note '받은 SHA-256 과 위 값의 앞 8자를 비교하세요(-ExpectedSha256 <앞 8자> 로 주면 자동으로 확인).'
     return
   }
   if (-not $Sha.StartsWith($ExpectedSha256.ToLowerInvariant())) {
-    throw "SHA-256 이 다릅니다 — 받은 값 $ExpectedSha256 · 이 파일 $($Sha.Substring(0, 16))… 키트를 다시 받으세요"
+    throw ("SHA-256 이 다릅니다 — 받은 값 $ExpectedSha256 · 이 파일 $($Sha.Substring(0, 16))…. 이 파일($($KitItem.FullName))을 지우고 " +
+      "키트를 다시 받으세요 — 새 파일 이름이 '… (1).tgz' 이면 $($KitItem.Name) 로 바꾸세요")
   }
   Write-Note "SHA-256 일치($($ExpectedSha256.ToLowerInvariant()))"
 }
@@ -139,25 +163,35 @@ function Get-EnvLine([string[]]$ApproverList) {
 }
 
 # The Cloud Shell side (bash). __KIT_FILE__ · __KIT_SHA__ · __KIT_VER__ · __ENV__ are filled in by Get-RunnerText.
+# Its last line on run/watch is "G9CRM-RESULT <0|1> [WARN=<n>]" — the PC decides success from that line alone, because
+# gcloud cloud-shell ssh does not pass the remote exit code on (on Windows only 1 comes through, via plink).
 $RunnerTemplate = @'
 #!/usr/bin/env bash
 # g9crm-install-run.sh — PC 의 g9crm-install.ps1 이 만들어 Cloud Shell 홈에 올린 파일(비밀 값 없음).
 #   bash g9crm-install-run.sh run     키트 확인(SHA-256 · 버전) → 풀기 → bootstrap 을 백그라운드로 → 로그 보기
 #                                     (이미 돌고 있으면 새로 시작하지 않고 그 로그를 이어 봄)
 #   bash g9crm-install-run.sh watch   돌고 있는(또는 끝난) 설치의 로그 · 결과
-# 로그 ~/g9crm-install.log · 결과 코드 ~/g9crm-install.rc. 내부 매입 검토용 — 외부 공유 금지.
+# 로그 ~/g9crm-install.log · 결과 코드 ~/g9crm-install.rc · 시작한 설치 ~/g9crm-install.started. 마지막 줄
+# "G9CRM-RESULT 0|1 [WARN=n]" 을 PC 가 읽음. 내부 매입 검토용 — 외부 공유 금지.
 set -uo pipefail
 cd "$HOME" || exit 1
 KIT_FILE='__KIT_FILE__'
 KIT_SHA='__KIT_SHA__'
 KIT_VER='__KIT_VER__'
 SELF="$HOME/g9crm-install-run.sh"
-LOG="$HOME/g9crm-install.log"; PIDF="$HOME/g9crm-install.pid"; RCF="$HOME/g9crm-install.rc"
+LOG="$HOME/g9crm-install.log"; PIDF="$HOME/g9crm-install.pid"; RCF="$HOME/g9crm-install.rc"; STARTF="$HOME/g9crm-install.started"
+WARN=0
 
-alive() {
+# this file's own hash: the same kit and the same values give the same file
+fingerprint() { sha256sum "$SELF" | cut -c1-64; }
+
+# the pid of the background install, only if it is exactly "bash $SELF inner" (never this process)
+running_pid() {
   local pid
   pid="$(cat "$PIDF" 2>/dev/null)" || return 1
-  [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null && grep -qa g9crm-install-run "/proc/$pid/cmdline" 2>/dev/null
+  [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" != "$$" ] && kill -0 "$pid" 2>/dev/null || return 1
+  [ "$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)" = "bash $SELF inner " ] || return 1
+  echo "$pid"
 }
 
 inner() {
@@ -169,65 +203,103 @@ __ENV__
   return "$rc"
 }
 
-summary() {
-  grep -E '^== 완료|^WhatsApp 웹훅:|Meta 콜백 URL|개인정보처리방침 URL|앱 도메인|^다음: ' "$LOG" | tail -n 8
+again() {
+  if [ "$1" = watch ]; then
+    echo "   → 설치 명령을 다시 실행하세요(-Watch 없이, 처음과 같은 옵션) — 있는 것은 그대로 두고 이어서 합니다. Cloud Shell 에서는: bash g9crm-install-run.sh run"
+  else
+    echo "   → 같은 설치 명령을 다시 실행하면 있는 것은 그대로 두고 이어서 합니다(cloud/README.md 3장 '실패했을 때')"
+  fi
 }
 
+# 0 = installed as this file asks; 1 = not (failed, stopped, not finished cleanly, or a different install's result)
 result() {
-  local rc=""
+  local mode="$1" rc started ver
   rc="$(cat "$RCF" 2>/dev/null)" || rc=""
+  started="$(cat "$STARTF" 2>/dev/null)" || started=""
+  ver="${started#* }"; [ -n "$started" ] || ver="$KIT_VER"
   echo
-  if [ "$rc" = 0 ]; then
-    echo "== 설치 결과: 성공 (v$KIT_VER)"
-    summary
-    return 0
-  elif [ -n "$rc" ]; then
-    echo "!! 설치 결과: 실패(코드 $rc) — 위 로그의 '!!' 줄을 보세요. 같은 명령을 다시 실행하면 있는 것은 두고 이어서 합니다(cloud/README.md 3장 '실패했을 때')"
+  if [ -n "$started" ] && [ "${started%% *}" != "$(fingerprint)" ]; then
+    echo "!! 위는 앞서 시작한 설치(v$ver)의 결과입니다 — 이번에 올린 키트 · 설정(v$KIT_VER)은 아직 적용되지 않았습니다"
+    again "$mode"
     return 1
   fi
-  echo "!! 설치가 결과 없이 멈췄습니다(Cloud Shell 이 다시 시작됐을 수 있음) — 같은 명령을 다시 실행하세요"
-  return 1
+  if [ -z "$rc" ]; then
+    echo "!! 설치가 결과 없이 멈췄습니다(Cloud Shell 이 다시 시작됐을 수 있음)"
+    again "$mode"
+    return 1
+  fi
+  if [ "$rc" != 0 ]; then
+    echo "!! 설치 결과: 실패(코드 $rc) — 위 로그의 '!!' 줄을 보세요"
+    again "$mode"
+    return 1
+  fi
+  if ! grep -qF "== 완료 — v$ver crm-ok mq-ok" "$LOG"; then
+    echo "!! 설치는 끝났지만 완료 줄이 'v$ver crm-ok mq-ok' 가 아닙니다:"
+    grep -E '^== 완료|^!! ' "$LOG" | tail -n 8
+    again "$mode"
+    return 1
+  fi
+  WARN="$(grep -c '^!! ' "$LOG")"
+  if [ "$WARN" -gt 0 ]; then
+    echo "== 설치 결과: 성공 (v$ver) — 경고 ${WARN}건(아래 !! 줄을 먼저 확인)"
+    grep '^!! ' "$LOG" | tail -n 8
+  else
+    echo "== 설치 결과: 성공 (v$ver)"
+  fi
+  grep -E '^== 완료|^WhatsApp 웹훅:|Meta 콜백 URL|개인정보처리방침 URL|앱 도메인|^다음: ' "$LOG" | tail -n 8
+  return 0
 }
 
 follow() {
-  if alive; then
-    echo "== 설치가 Cloud Shell 에서 돌고 있습니다(~/g9crm-install.log) — 이 창을 닫거나 연결이 끊겨도 계속됩니다"
-    tail -n +1 --pid="$(cat "$PIDF")" -f "$LOG"
+  local mode="$1" pid
+  if pid="$(running_pid)"; then
+    echo "== 설치가 Cloud Shell 에서 돌고 있습니다(~/g9crm-install.log) — PC 창을 닫아도 계속됩니다(보통 10~20분, 30분 안에 -Watch 로 결과 확인)"
+    tail -n +1 --pid="$pid" -f "$LOG"
   elif [ -f "$LOG" ]; then
-    tail -n 60 "$LOG"
+    if [ "$mode" = run ]; then cat "$LOG"; else tail -n 60 "$LOG"; fi
   else
-    echo "!! Cloud Shell 에 설치 기록이 없습니다 — 먼저 g9crm-install.ps1 로 설치를 시작하세요"
-    return 2
+    echo "!! Cloud Shell 에 설치 기록이 없습니다 — 먼저 설치 명령(g9crm-install.ps1, -Watch 없이)을 실행하세요"
+    return 1
   fi
-  result
+  result "$mode"
 }
 
 start() {
-  if alive; then
+  local ver
+  if running_pid > /dev/null; then
     echo "== 이미 설치가 돌고 있습니다 — 새로 시작하지 않고 그 로그를 이어 봅니다"
-    follow
+    follow run
     return $?
   fi
-  [ -f "$KIT_FILE" ] || { echo "!! Cloud Shell 홈에 $KIT_FILE 이 없습니다 — 다시 올리세요"; return 3; }
-  printf '%s  %s\n' "$KIT_SHA" "$KIT_FILE" | sha256sum -c --status || { echo "!! Cloud Shell 의 $KIT_FILE SHA-256 이 PC 의 값과 다릅니다 — 다시 올리세요"; return 3; }
-  rm -rf g9-crm-kit && tar xzf "$KIT_FILE" || { echo "!! 키트를 풀지 못했습니다: $KIT_FILE"; return 4; }
-  local ver
+  [ -f "$KIT_FILE" ] || { echo "!! Cloud Shell 홈에 $KIT_FILE 이 없습니다 — 다시 올리세요"; return 1; }
+  printf '%s  %s\n' "$KIT_SHA" "$KIT_FILE" | sha256sum -c --status || { echo "!! Cloud Shell 의 $KIT_FILE SHA-256 이 PC 의 값과 다릅니다 — 다시 올리세요"; return 1; }
+  rm -rf g9-crm-kit && tar xzf "$KIT_FILE" || { echo "!! 키트를 풀지 못했습니다: $KIT_FILE (Cloud Shell 홈의 남은 공간: df -h ~)"; return 1; }
   ver="$(cat g9-crm-kit/cloud/VERSION 2>/dev/null)" || ver=""
-  [ "$ver" = "$KIT_VER" ] || { echo "!! 키트 안의 버전(${ver:-없음})이 파일 이름(v$KIT_VER)과 다릅니다"; return 4; }
+  [ "$ver" = "$KIT_VER" ] || { echo "!! 키트 안의 버전(${ver:-없음})이 파일 이름(v$KIT_VER)과 다릅니다"; return 1; }
   echo "== 키트 확인: $KIT_FILE · SHA-256 ${KIT_SHA:0:16}… · v$ver"
   rm -f "$RCF"; : > "$LOG"
+  echo "$(fingerprint) $KIT_VER" > "$STARTF"
   setsid nohup bash "$SELF" inner >> "$LOG" 2>&1 < /dev/null &
   echo "$!" > "$PIDF"
   sleep 1
-  follow
+  follow run
 }
 
-case "${1:-run}" in
-  run) start ;;
-  watch) follow ;;
-  inner) inner ;;
-  *) echo "사용: bash g9crm-install-run.sh run|watch"; exit 2 ;;
-esac
+main() {
+  local rc
+  case "${1:-run}" in
+    run) start; rc=$? ;;
+    watch) follow watch; rc=$? ;;
+    inner) inner; return $? ;;
+    *) echo "사용: bash g9crm-install-run.sh run|watch"; return 2 ;;
+  esac
+  [ "$rc" = 0 ] || rc=1
+  if [ "$WARN" -gt 0 ]; then echo "G9CRM-RESULT $rc WARN=$WARN"; else echo "G9CRM-RESULT $rc"; fi
+  return "$rc"
+}
+
+# one line, read whole before it runs: a newer upload of this file mid-install cannot change what runs after main
+main "$@"; exit $?
 '@
 
 function Get-RunnerText([string]$KitName, [string]$Sha, [string]$Ver, [string[]]$EnvLines) {
@@ -271,19 +343,47 @@ function Get-GcloudOutput([string]$Gcloud, [string[]]$GcloudArgs) {
   } finally { $ErrorActionPreference = $eap }
 }
 
-function Show-AfterFailure {
-  Write-Note 'Cloud Shell 연결이 끊긴 것이면 설치는 Cloud Shell 에서 계속됩니다 — 이어 보기:'
-  Write-Note '  powershell -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -Watch'
-  Write-Note '설치가 실패한 것이면 위 로그의 !! 줄을 보고 같은 명령으로 다시 실행하세요(있는 것은 그대로 두고 이어서 함).'
-  Write-Note '자동 연결(gcloud cloud-shell)이 안 되면: powershell -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -Manual'
+# runs the Cloud Shell runner (run | watch), shows its output, and returns its verdict line as
+# @{ Code = 0|1|-1 (-1: no verdict — connection dropped or the runner missing); Warn = n }
+function Invoke-Runner([string]$Gcloud, [string]$Mode) {
+  $verdict = @{ Code = -1; Warn = 0 }
+  $eap = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    & $Gcloud cloud-shell ssh --authorize-session "--command=bash $Runner $Mode" | ForEach-Object {
+      $line = "$_"
+      if ($line -match '^G9CRM-RESULT ([01])(?: WARN=(\d+))?\s*$') {
+        $verdict.Code = [int]$Matches[1]
+        if ($Matches.Count -gt 2 -and $Matches[2]) { $verdict.Warn = [int]$Matches[2] }
+      } else {
+        Write-Host $line
+      }
+    }
+  } finally { $ErrorActionPreference = $eap }
+  return $verdict
 }
 
-function Show-Next {
+function Show-AfterFailure([string]$Mode, [int]$Code) {
+  Write-Host ''
+  if ($Code -lt 0) {
+    Write-Bad 'Cloud Shell 에서 결과를 받지 못했습니다 — 연결이 끊겼거나(설치는 Cloud Shell 에서 계속됨) 실행 파일이 없습니다.'
+    Write-Note ('이어 보기(30분 안에): ' + (Get-SelfCommand '-Watch'))
+  } elseif ($Mode -eq 'watch') {
+    Write-Bad '설치가 끝나지 않았거나 실패했습니다 — 위 로그의 !! 줄을 보고 설치 명령을 다시 실행하세요(-Watch 없이, 처음과 같은 옵션).'
+    Write-Note (Get-SelfCommand '')
+  } else {
+    Write-Bad '설치가 끝나지 않았거나 실패했습니다 — 위 로그의 !! 줄을 보고 같은 설치 명령을 다시 실행하세요(있는 것은 그대로 두고 이어서 함).'
+  }
+  Write-Note ('자동 연결(gcloud cloud-shell)이 안 되면: ' + (Get-SelfCommand '-Manual'))
+}
+
+function Show-Next([int]$Warn) {
+  if ($Warn -gt 0) { Write-Bad "경고 $($Warn)건 — 위 !! 줄을 먼저 확인하세요(MQ 접속 정보 · 중계 응답이면 같은 설치 명령을 다시 실행)." }
   Write-Step '다음 (cloud/README.md 10장 순서)'
   Write-Note '1. 위 Meta 콜백 URL · 앱 도메인(run.app 주소)을 적어 둡니다.'
   Write-Note '2. Meta 개발자 앱: Facebook 로그인(비즈니스) › 설정 — 유효한 OAuth 리디렉션 URI https://<중계 주소>/ · JavaScript SDK 허용 도메인 https://<중계 주소> → 구성(WhatsApp Embedded Signup)'
   Write-Note '3. CRM VM 에서: sudo g9crm cred set wa-hook → sudo g9crm wa app <앱 ID> <설정 ID> → sudo g9crm privacy'
-  Write-Note '   (접속: gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap)'
+  Write-Note "   (접속: gcloud.cmd compute ssh g9-crm --project $Project --zone asia-northeast3-a --tunnel-through-iap)"
 }
 
 # --- modes -----------------------------------------------------------------------------------------------------------
@@ -304,15 +404,16 @@ function Invoke-Manual($KitItem, [string]$Sha, [string[]]$EnvLines) {
   } else {
     Write-Note "Cloud Shell: $CloudShellUrl&project=$Project"
   }
-  Show-Next
+  Show-Next 0
   return 0
 }
 
 function Invoke-Watch([string]$Gcloud) {
   Write-Step 'Cloud Shell 의 설치 로그 이어 보기'
-  $rc = Invoke-GcloudShown $Gcloud @('cloud-shell', 'ssh', '--authorize-session', "--command=bash $Runner watch")
-  if ($rc -eq 0) { Show-Next } else { Show-AfterFailure }
-  return $rc
+  $v = Invoke-Runner $Gcloud 'watch'
+  if ($v.Code -eq 0) { Show-Next $v.Warn; return 0 }
+  Show-AfterFailure 'watch' $v.Code
+  return 1
 }
 
 function Invoke-Auto([string]$Gcloud, $KitItem, [string]$Sha, [string]$Ver, [string[]]$EnvLines) {
@@ -333,19 +434,22 @@ function Invoke-Auto([string]$Gcloud, $KitItem, [string]$Sha, [string]$Ver, [str
         $rc = Invoke-GcloudShown $Gcloud @('cloud-shell', 'scp', "localhost:$f", "cloudshell:$f")
         if ($rc -ne 0) {
           Write-Bad "올리지 못했습니다(gcloud cloud-shell scp 코드 $rc): $f"
-          Write-Note '처음이면 SSH 키 만들기 · 호스트 키 저장 질문에 답했는지 확인하세요. 안 되면 -Manual 로.'
-          return $rc
+          Write-Note '처음이면 SSH 키 만들기 · 호스트 키 저장 질문에 답했는지, gcloud 로그인이 만료되지 않았는지(gcloud.cmd auth login) 확인하세요.'
+          Write-Note ('안 되면: ' + (Get-SelfCommand '-Manual'))
+          return 1
         }
       }
     } finally { Pop-Location }
-
-    Write-Step 'Cloud Shell 에서 설치 시작 — 10~20분 (설치는 Cloud Shell 안에서 돌아 이 창을 닫아도 계속됨)'
-    $rc = Invoke-GcloudShown $Gcloud @('cloud-shell', 'ssh', '--authorize-session', "--command=bash $Runner run")
-    if ($rc -eq 0) { Show-Next } else { Show-AfterFailure }
-    return $rc
   } finally {
+    # nothing on the PC is needed once both files are in Cloud Shell (closing the window later skips finally blocks)
     Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
   }
+
+  Write-Step 'Cloud Shell 에서 설치 시작 — 보통 10~20분 (설치는 Cloud Shell 안에서 돌아 이 창을 닫아도 계속됨 — 그때는 30분 안에 -Watch 로 결과 확인)'
+  $v = Invoke-Runner $Gcloud 'run'
+  if ($v.Code -eq 0) { Show-Next $v.Warn; return 0 }
+  Show-AfterFailure 'run' $v.Code
+  return 1
 }
 
 # --- main ------------------------------------------------------------------------------------------------------------
@@ -366,7 +470,7 @@ try {
     $gcloud = Find-Gcloud
     if (-not $gcloud) {
       Write-Bad 'gcloud(Google Cloud SDK)가 이 PC 에 없습니다 — 수동 방식(-Manual)으로 진행합니다.'
-      Write-Note '자동 방식을 쓰려면 SDK 설치(https://cloud.google.com/sdk/docs/install) → 새 PowerShell 에서 gcloud auth login'
+      Write-Note '자동 방식을 쓰려면 SDK 설치(https://cloud.google.com/sdk/docs/install) → 새 PowerShell 에서 gcloud.cmd auth login'
       $Manual = $true
     }
   }
@@ -380,7 +484,7 @@ try {
     Write-Step "키트: $($kitItem.FullName)"
     $sha = Get-Sha256 $kitItem.FullName
     Write-Note "SHA-256 $sha (앞 8자 $($sha.Substring(0, 8)))"
-    Test-KitHash $sha
+    Test-KitHash $kitItem $sha
     $envLines = Get-EnvLine $approverList
 
     Write-Step '설치 내용'
@@ -397,11 +501,17 @@ try {
     } else {
       $account = @(Get-GcloudOutput $gcloud @('config', 'get-value', 'account')) | Select-Object -Last 1
       if (-not $account -or $account -notmatch '@') {
-        throw 'gcloud 에 로그인되어 있지 않습니다 — 먼저 PowerShell 에서 gcloud auth login (브라우저에서 프로젝트 소유자 계정으로 승인) 후 다시 실행하세요'
+        throw 'gcloud 에 로그인되어 있지 않습니다 — 먼저 PowerShell 에서 gcloud.cmd auth login (브라우저에서 프로젝트 소유자 계정으로 승인) 후 다시 실행하세요'
       }
-      Write-Note "gcloud 계정: $account (Cloud Shell 도 이 계정의 것)"
+      # a real call: an expired or revoked login, or an account without the project, stops here
+      $projectId = $null
+      try { $projectId = ((Get-GcloudOutput $gcloud @('projects', 'describe', $Project, '--format=json')) -join "`n" | ConvertFrom-Json).projectId } catch { $projectId = $null }
+      if ($projectId -ne $Project) {
+        throw "gcloud 계정 $account 로 프로젝트 $Project 에 닿지 못했습니다 — 로그인이 만료됐거나 다른 계정입니다. gcloud.cmd auth login (프로젝트 소유자 계정) 후 다시 실행하세요"
+      }
+      Write-Note "gcloud 계정: $account · 프로젝트 $Project 확인 (Cloud Shell 도 이 계정의 것)"
       $go = $true
-      if (-not $Yes) { $go = (Read-Host '진행할까요? (Y/N)') -match '^(y|yes|예|네)$' }
+      if (-not $Yes) { $go = Read-YesNo '진행할까요? (Y/N)' }
       if ($go) { $exitCode = Invoke-Auto $gcloud $kitItem $sha $ver $envLines }
       else { Write-Note '그만둠 — 아무것도 올리지 않았습니다.'; $exitCode = 0 }
     }

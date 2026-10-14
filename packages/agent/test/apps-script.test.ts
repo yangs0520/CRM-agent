@@ -1507,7 +1507,8 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       await page.click("#refresh");
       await page.locator('.msgrow.pending .bubble', { hasText: "Deposit received, thank you." }).waitFor({ timeout: 5000 });
       await page.locator("aside.info .note-item", { hasText: "계약금 입금 확인 — 계약서 오늘 발송" }).waitFor({ timeout: 5000 });
-      expect(await page.inputValue("#draftText")).toBe("");
+      // the composer empties when the request's upload callback runs (send → onOk), not at a fixed point after the refresh
+      await expect.poll(() => page.inputValue("#draftText"), { timeout: 5000 }).toBe("");
       await page.click('nav button[data-tab="approvals"]');
       const draft = page.locator("article.card[data-dispatch^='draft-']");
       expect(await draft.locator("[data-body]").textContent()).toBe("Deposit received, thank you. The contract follows today.");
