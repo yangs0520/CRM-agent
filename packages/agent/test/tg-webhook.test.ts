@@ -418,7 +418,7 @@ describe("tg inbox: lease, backoff, park, hold, dedupe keys, retention", () => {
     expect(await tg.releaseHeld([])).toBe(0);
     expect(await tg.releaseHeld([CONNECTION_ID])).toBe(2);
     expect((await tg.claimTgInbox()).map((r) => [r.id, r.attempts])).toEqual([["1", 1], ["2", 1]]);
-    // held again (the connection was disabled meanwhile): held_at keeps the first hold
+    // held again (released while still undecided): held_at keeps the first hold
     await tg.holdTgInbox("1", CONNECTION_ID);
     await tg.finishTgInbox("2", { messages: 1 });
     expect(await tg.deleteHeld([OTHER_CONNECTION_ID])).toBe(2);
@@ -426,6 +426,87 @@ describe("tg inbox: lease, backoff, park, hold, dedupe keys, retention", () => {
     await db.exec("UPDATE crm_tg_inbox SET held_at = now() - interval '8 days' WHERE held_connection IS NOT NULL");
     expect(await tg.expireHeld(7)).toBe(1);
     expect(await tg.tgInboxCounts()).toEqual({ pending: 0, held: 0, parked: 0, processed: 1 });
+  });
+
+  it("defers without counting an attempt (retry_after, 30 s doubling capped at 1 h), parks only past 7 days, and keeps a parked body only for an allowed account", async () => {
+    await ingest(businessMessage(950001, { message_id: 1, at: AT, text: "x1" }));
+    const wait = async (id: string) => (await db.query<{ s: number }>("SELECT round(extract(epoch FROM next_attempt_at - now()))::int AS s FROM crm_tg_inbox WHERE id = $1::bigint", [id])).rows[0]!.s;
+    const result = async (id: string) => (await db.query<{ result: unknown }>("SELECT result FROM crm_tg_inbox WHERE id = $1::bigint", [id])).rows[0]!.result;
+    await tg.claimTgInbox();
+    // the first: 30 s, unless retry_after asks more
+    expect(await tg.deferTgInbox("1", "TgApiError:RATE", { retryAfter: 90 })).toEqual({ parked: false, seconds: 90 });
+    expect(await row("1")).toMatchObject({ attempts: 0, last_error: "TgApiError:RATE" });
+    // then 30 s × 2^n, n = the deferrals before (at most 2^7), never past an hour; a huge retry_after is cut to a day
+    const expected = [60, 120, 240, 480, 960, 1920, 3600, 3600, 3600, 3600];
+    for (const [i, s] of expected.entries()) {
+      await due();
+      expect((await tg.claimTgInbox()).map((r) => r.attempts)).toEqual([1]);
+      expect(await tg.deferTgInbox("1", "TgApiError:NETWORK"), `deferral ${i + 2}`).toEqual({ parked: false, seconds: s });
+    }
+    expect(await result("1")).toEqual({ deferred: 11 });
+    expect(await row("1")).toMatchObject({ attempts: 0 });
+    await due();
+    await tg.claimTgInbox();
+    expect(await tg.deferTgInbox("1", "TgApiError:RATE", { retryAfter: 10 ** 12 })).toEqual({ parked: false, seconds: 86_400 });
+    expect(await wait("1")).toBe(86_400);
+    // a counted failure or a hold ends the run of deferrals
+    await due();
+    await tg.claimTgInbox();
+    expect(await tg.failTgInbox("1", "BrokenDriver")).toEqual({ parked: false });
+    expect(await result("1")).toBeNull();
+    await due();
+    await tg.claimTgInbox();
+    expect(await tg.deferTgInbox("1", "TgApiError:NETWORK")).toEqual({ parked: false, seconds: 30 });
+
+    // 7 days old: parked at last - the body kept for an allowed account's connection, emptied otherwise (unknown, pending, denied)
+    await ingest(businessMessage(950002, { message_id: 2, at: AT, text: "x2" }), businessMessage(950003, { message_id: 3, at: AT, text: "x3" }));
+    expect((await tg.claimTgInbox()).map((r) => r.id)).toEqual(["2", "3"]);
+    await tg.upsertConnection({ connection_id: CONNECTION_ID, owner_user_id: OWNER.id, is_enabled: true });
+    await tg.upsertConnection({ connection_id: OTHER_CONNECTION_ID, owner_user_id: STRANGER.id, is_enabled: true });
+    await tg.setOwner(OWNER.id, "allowed", "test");
+    await db.exec("UPDATE crm_tg_inbox SET received_at = now() - interval '8 days'");
+    expect(await tg.deferTgInbox("2", "TgApiError:SERVER", { connectionId: CONNECTION_ID })).toMatchObject({ parked: true });
+    expect(await tg.deferTgInbox("3", "TgApiError:SERVER", { connectionId: OTHER_CONNECTION_ID })).toMatchObject({ parked: true });
+    expect([(await row("2")).raw_len > 0, (await row("3")).raw_len]).toEqual([true, 0]);
+    expect(await tg.tgInboxCounts()).toMatchObject({ parked: 2, pending: 1 });
+
+    // the 5th counted failure parks the same way: unknown connection (none given) → emptied
+    await ingest(businessMessage(950010, { message_id: 10, at: AT, text: "y" }), businessMessage(950011, { message_id: 11, at: AT, text: "z" }));
+    for (let i = 1; i <= 5; i += 1) {
+      await due();
+      for (const r of await tg.claimTgInbox()) {
+        if (r.id === "1") continue;
+        expect(await tg.failTgInbox(r.id, "BrokenDriver", { connectionId: r.id === "4" ? CONNECTION_ID : null })).toEqual({ parked: i === 5 });
+      }
+    }
+    expect([(await row("4")).raw_len > 0, (await row("5")).raw_len]).toEqual([true, 0]);
+  });
+
+  it("sweeps held rows of decided accounts: released for allowed, deleted for denied, kept for undecided or unknown; per-owner release and delete pick the connections themselves", async () => {
+    const C3 = "test-connection-0003-not-real";
+    const C9 = "test-connection-0009-not-real";
+    const held = [CONNECTION_ID, C3, OTHER_CONNECTION_ID, C9];
+    await ingest(...held.map((c, i) => businessMessage(960001 + i, { message_id: i + 1, at: AT, text: "x", connection: c })));
+    for (const r of await tg.claimTgInbox()) await tg.holdTgInbox(r.id, held[Number(r.id) - 1]!);
+    expect(await tg.sweepHeld()).toEqual({ released: 0, deleted: 0 });
+    // OWNER has two connections (C3 recorded only after the first); STRANGER one; C9 is known to nobody
+    await tg.upsertConnection({ connection_id: CONNECTION_ID, owner_user_id: OWNER.id, is_enabled: false });
+    await tg.upsertConnection({ connection_id: OTHER_CONNECTION_ID, owner_user_id: STRANGER.id, is_enabled: true });
+    expect(await tg.sweepHeld()).toEqual({ released: 0, deleted: 0 });
+    await tg.upsertConnection({ connection_id: C3, owner_user_id: OWNER.id, is_enabled: true });
+    expect(await tg.releaseHeldForOwner(OWNER.id)).toBe(2);
+    expect(await tg.deleteHeldForOwner(String(STRANGER.id))).toBe(1);
+    expect((await db.query<{ held_connection: string | null }>("SELECT held_connection FROM crm_tg_inbox ORDER BY id")).rows.map((r) => r.held_connection)).toEqual([null, null, C9]);
+    expect(await tg.releaseHeldForOwner(7000000999)).toBe(0);
+    // the sweep: an allowed account's (connection on or off), a denied account's, nobody's
+    for (const r of await tg.claimTgInbox()) await tg.holdTgInbox(r.id, held[Number(r.id) - 1]!);
+    await ingest(businessMessage(960010, { message_id: 10, at: AT, text: "x", connection: OTHER_CONNECTION_ID }));
+    for (const r of await tg.claimTgInbox()) await tg.holdTgInbox(r.id, OTHER_CONNECTION_ID);
+    await tg.setOwner(OWNER.id, "allowed", "test");
+    await tg.setOwner(STRANGER.id, "denied", "test");
+    expect(await tg.sweepHeld()).toEqual({ released: 2, deleted: 1 });
+    expect(await tg.tgInboxCounts()).toEqual({ pending: 2, held: 1, parked: 0, processed: 0 });
+    expect(await tg.sweepHeld()).toEqual({ released: 0, deleted: 0 });
   });
 
   it("empties a foreign body when finishing it, and frees update_id 48 h after a row is finished or parked", async () => {
@@ -624,6 +705,87 @@ describe("tg edits, deletes and the media queue", () => {
     await tg.finishMedia(x!.id, { status: "stored", sha256: "b".repeat(64) });
     expect((await messages().getMessage(bare))!.media).toBeNull();
   });
+
+  it("retries temporary failures past 5 attempts (retry_after, the exponent capped), fails them only at 7 days; requeues failed rows", async () => {
+    const id = await log("b:1:2:30", { media: [{ kind: "image", file_unique_id: "test-uniq-r1" }] });
+    await tg.addMedia([{ message_id: id, idx: 0, file_id: "test-file-id-r1-not-real", file_unique_id: "test-uniq-r1", kind: "image" }]);
+    const state = async () => (await db.query<{ status: string; attempts: number; last_error: string | null; wait: number }>(
+      "SELECT status, attempts, last_error, round(extract(epoch FROM next_attempt_at - now()))::int AS wait FROM crm_tg_media")).rows[0]!;
+    const claim = async () => {
+      await db.exec("UPDATE crm_tg_media SET next_attempt_at = now() - interval '1 second' WHERE status = 'pending'");
+      return (await tg.claimMedia())[0]!;
+    };
+    // 30 s, 60 s, … at most an hour; never failed by the count
+    const waits: number[] = [];
+    for (let i = 1; i <= 12; i += 1) {
+      const r = await claim();
+      expect(await tg.failMedia(r.id, "TgApiError:NETWORK", { transient: true })).toEqual({ failed: false });
+      waits.push((await state()).wait);
+    }
+    expect(waits).toEqual([30, 60, 120, 240, 480, 960, 1920, 3600, 3600, 3600, 3600, 3600]);
+    // retry_after when it asks more (a day at most)
+    let r = await claim();
+    expect(await tg.failMedia(r.id, "TgApiError:RATE", { transient: true, retryAfter: 7200 })).toEqual({ failed: false });
+    expect((await state()).wait).toBe(7200);
+    r = await claim();
+    await tg.failMedia(r.id, "TgApiError:RATE", { transient: true, retryAfter: 10 ** 12 });
+    expect((await state()).wait).toBe(86_400);
+    // 1000 attempts: no interval overflow
+    await db.exec("UPDATE crm_tg_media SET attempts = 999");
+    r = await claim();
+    expect(await tg.failMedia(r.id, "TgApiError:SERVER", { transient: true })).toEqual({ failed: false });
+    expect(await state()).toMatchObject({ status: "pending", attempts: 1000, wait: 3600 });
+    // an error about the file after that: the count applies again (5 reached long ago)
+    r = await claim();
+    expect(await tg.failMedia(r.id, "TgApiError:INPUT")).toEqual({ failed: true });
+    expect(await tg.requeueFailedMedia()).toBe(1);
+    expect(await state()).toMatchObject({ status: "pending", attempts: 0, last_error: null });
+    expect((await state()).wait).toBeLessThanOrEqual(0);
+    // 7 days old: a temporary error fails it at last
+    await db.exec("UPDATE crm_tg_media SET created_at = now() - interval '8 days'");
+    r = await claim();
+    expect(await tg.failMedia(r.id, "GcsError", { transient: true })).toEqual({ failed: true });
+    // the guard: an outcome for a file the row no longer holds (an edit replaced it meanwhile) records nothing
+    expect(await tg.requeueFailedMedia()).toBe(1);
+    r = await claim();
+    expect(await tg.replaceMedia({ message_id: id, idx: 0, file_id: "test-file-id-r2-not-real", file_unique_id: "test-uniq-r2", kind: "image", mime_type: "image/png", size: 7 })).toBe(true);
+    expect(await tg.failMedia(r.id, "TgApiError:INPUT", { fileUniqueId: "test-uniq-r1" })).toEqual({ failed: false });
+    await tg.finishMedia(r.id, { status: "stored", object_name: "media/telegram/2026/10/test-uniq-r1.jpg", sha256: "d".repeat(64), stored_size: 9 }, { fileUniqueId: "test-uniq-r1" });
+    expect((await db.query("SELECT file_id, file_unique_id, kind, mime_type, size::int AS size, status, attempts, object_name, sha256, last_error FROM crm_tg_media")).rows).toEqual([
+      { file_id: "test-file-id-r2-not-real", file_unique_id: "test-uniq-r2", kind: "image", mime_type: "image/png", size: 7, status: "pending", attempts: 0, object_name: null, sha256: null, last_error: null },
+    ]);
+    expect((await messages().getMessage(id))!.media![0]).not.toHaveProperty("stored");
+    // the same file again: nothing to re-queue; a row not queued yet is added
+    expect(await tg.replaceMedia({ message_id: id, idx: 0, file_id: "test-file-id-r2b-not-real", file_unique_id: "test-uniq-r2", kind: "image" })).toBe(false);
+    expect(await tg.replaceMedia({ message_id: id, idx: 1, file_id: "test-file-id-r3-not-real", file_unique_id: "test-uniq-r3", kind: "document" })).toBe(true);
+    expect(await tg.mediaCounts()).toMatchObject({ pending: 2, failed: 0 });
+  });
+
+  it("an edit with another attachment replaces media[0] and type, keeping the earlier item with the text in data.edits; the same attachment is only a text edit", async () => {
+    const first = { kind: "image", mime_type: "image/jpeg", size: 100, file_unique_id: "test-uniq-e1", stored: true, sha256: "e".repeat(64) };
+    const id = await log("b:1:2:40", { text: "this one", media: [first] });
+    const edit = (edited_at: string, e: Omit<Parameters<TelegramRepository["applyEdit"]>[1], "edited_at">) => db.transaction((q) => tg.applyEdit(id, { edited_at, ...e }, q));
+    // the same file with a new caption: a text edit, media untouched
+    const caption = await edit("2026-10-15T01:01:00Z", { text: "this one!", media: { kind: "image", mime_type: "image/jpeg", size: 100, file_unique_id: "test-uniq-e1" }, type: "image" });
+    expect(caption).toMatchObject({ outcome: "edited", replaced: false, message: { text: "this one!", media: [first], data: { edits: [{ at: "2026-10-15T01:00:00.000Z", text: "this one" }] } } });
+    expect((caption.message.data.edits as unknown[])[0]).not.toHaveProperty("media");
+    // the same caption and file: "same"
+    expect(await edit("2026-10-15T01:02:00Z", { text: "this one!", media: { kind: "image", file_unique_id: "test-uniq-e1" } })).toMatchObject({ outcome: "same", replaced: false });
+    // another photo, the same caption: replaced, the earlier item (stored, sha256) kept with the text
+    const second = { kind: "image", mime_type: "image/jpeg", size: 120, file_unique_id: "test-uniq-e2" };
+    const photo = await edit("2026-10-15T01:03:00Z", { text: "this one!", media: second, type: "image" });
+    expect(photo).toMatchObject({ outcome: "edited", replaced: true, message: { text: "this one!", type: "image", media: [second] } });
+    expect((photo.message.data.edits as unknown[]).at(-1)).toEqual({ at: "2026-10-15T01:02:00.000Z", text: "this one!", media: first });
+    // a document in its place: another kind and type
+    const doc = { kind: "document", mime_type: "application/pdf", size: 5, file_unique_id: "test-uniq-e3", filename: "spec.pdf" };
+    expect(await edit("2026-10-15T01:04:00Z", { text: "the spec", media: doc, type: "document" })).toMatchObject({ outcome: "edited", replaced: true });
+    const stored = (await messages().getMessage(id))!;
+    expect(stored).toMatchObject({ type: "document", text: "the spec", media: [doc] });
+    expect((stored.data.edits as unknown[]).at(-1)).toEqual({ at: "2026-10-15T01:03:00.000Z", text: "this one!", media: second });
+    // an older one changes nothing
+    expect(await edit("2026-10-15T01:00:30Z", { text: "late", media: { kind: "image", file_unique_id: "test-uniq-late" }, type: "image" })).toMatchObject({ outcome: "older", replaced: false });
+    expect((await messages().getMessage(id))!.media).toEqual([doc]);
+  });
 });
 
 // ------------------------------------------------------------------ the same storage on a real PostgreSQL 16 (node-postgres)
@@ -744,6 +906,35 @@ describe.skipIf(noLivePg !== null)(`tg storage on live PostgreSQL (${noLivePg ??
     await live.finishMedia(media!.id, { status: "stored", object_name: "media/telegram/2026/10/test-uniq-live.jpg", sha256: "c".repeat(64), stored_size: 2048 });
     expect((await msgs.getMessage(id))!.media).toEqual([{ kind: "image", mime_type: "image/jpeg", stored: true, sha256: "c".repeat(64) }]);
     expect(await live.mediaCounts()).toMatchObject({ stored: 1, pending: 0 });
+
+    // the review fixes' statements on PostgreSQL 16: a replaced attachment re-queued, temporary failures past the
+    // count with retry_after, the requeue; deferrals, parking with the body rule, the sweep and the per-owner release
+    const replaced = await pg!.transaction(async (q) =>
+      live.applyEdit(id, { edited_at: "2026-10-15T03:00:00Z", text: "photo of the car, 2019", media: { kind: "image", mime_type: "image/jpeg", file_unique_id: "test-uniq-live2" }, type: "image" }, q),
+    );
+    expect(replaced).toMatchObject({ outcome: "edited", replaced: true, message: { media: [{ file_unique_id: "test-uniq-live2" }] } });
+    expect(await live.replaceMedia({ message_id: id, idx: 0, file_id: "test-file-id-live2-not-real", file_unique_id: "test-uniq-live2", kind: "image" })).toBe(true);
+    for (let i = 0; i < 6; i += 1) {
+      await pg!.query("UPDATE crm_tg_media SET next_attempt_at = now() - interval '1 second' WHERE status = 'pending'");
+      const [m] = await live.claimMedia();
+      expect(await live.failMedia(m!.id, "TgApiError:RATE", { transient: true, retryAfter: 120, fileUniqueId: "test-uniq-live2" })).toEqual({ failed: false });
+    }
+    await pg!.query("UPDATE crm_tg_media SET status = 'failed'");
+    expect(await live.requeueFailedMedia()).toBe(1);
+    expect(await live.mediaCounts()).toMatchObject({ pending: 1, failed: 0 });
+    await pg!.query("UPDATE crm_tg_inbox SET next_attempt_at = now() - interval '1 second' WHERE processed_at IS NULL");
+    const ids3 = (await live.claimTgInbox(20)).map((r) => r.id);
+    expect(ids3.length).toBeGreaterThanOrEqual(3);
+    expect(await live.deferTgInbox(ids3[0]!, "TgApiError:NETWORK", { retryAfter: 45, connectionId: CONNECTION_ID })).toEqual({ parked: false, seconds: 45 });
+    await pg!.query("UPDATE crm_tg_inbox SET received_at = now() - interval '8 days' WHERE id = $1::bigint", [ids3[1]]);
+    expect(await live.deferTgInbox(ids3[1]!, "TgApiError:NETWORK", { connectionId: "test-connection-unknown-not-real" })).toMatchObject({ parked: true });
+    expect((await pg!.query<{ n: number }>("SELECT length(raw)::int AS n FROM crm_tg_inbox WHERE id = $1::bigint", [ids3[1]])).rows).toEqual([{ n: 0 }]);
+    await live.holdTgInbox(ids3[2]!, CONNECTION_ID);
+    expect(await live.sweepHeld()).toEqual({ released: 1, deleted: 0 });
+    await live.holdTgInbox(ids3[2]!, CONNECTION_ID);
+    expect(await live.releaseHeldForOwner(OWNER.id)).toBe(1);
+    await live.holdTgInbox(ids3[2]!, CONNECTION_ID);
+    expect(await live.deleteHeldForOwner(String(OWNER.id))).toBe(1);
 
     // the webhook writing through node-postgres
     const server = await startTgWebhookServer(tgWebhookConfig(), live, { port: 0, log: () => {} });

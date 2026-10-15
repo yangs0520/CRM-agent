@@ -31,7 +31,8 @@ import { DispatchApprovals } from "../src/v6/approvals.js";
 import { channelDecision } from "../src/v6/channels.js";
 import { KIT_VERSION } from "../src/version.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
-import { AAA_LIVE_DATE, putAaaDay, seedCloud, seedTelegram, SEED_EMAIL, SEED_KEY, SEED_PHONE, SEED_TG } from "./helpers/cloud-seed.js";
+import { AAA_LIVE_DATE, putAaaDay, seedCloud, seedTelegram, seedTelegramSenders, SEED_EMAIL, SEED_KEY, SEED_PHONE, SEED_TG } from "./helpers/cloud-seed.js";
+import { tgExternalId } from "../src/storage/telegram.js";
 import { startGcsMock, type GcsMock } from "./helpers/gcs-mock.js";
 
 const NOW = new Date("2026-10-11T03:00:00.000Z"); // 12:00 KST
@@ -1139,6 +1140,57 @@ describe("Telegram customers (kit 0.9.0: receive only)", () => {
     for (const s of [SEED_TG.username, String(SEED_TG.user_id), String(SEED_TG.owner_user_id), "b:7000000001", "Camry 2019"]) expect(all, s).not.toContain(s);
   });
 
+  it("messages.json says who sent a Telegram message - staff, the account's automatic message (away · greeting · scheduled), the bot - and a customer's own automatic reply; WhatsApp: null (TGAPI-5 · SCR-2)", async () => {
+    const { inbound, outbound } = await seed();
+    const waEcho = (await new MessageRepository(db).insertMessage({ channel: "whatsapp", external_id: "wamid.E1", direction: "echo", source: "live", customer_id: "C1", type: "text", sent_at: "2026-10-11T01:06:00Z", text: "ok", state: "done" }))!;
+    const tg = await seedTelegram(db);
+    const more = await seedTelegramSenders(db);
+    const state = await buildCloudState(db, { now: () => NOW });
+    const sent = (id: string) => {
+      const m = state.messages.messages.find((x) => x.message_id === id)!;
+      return [m.direction, m.sender];
+    };
+    expect({
+      staff: sent(tg.echo), automatic: sent(more.auto), away: sent(more.away), bot: sent(more.bot),
+      customer: sent(tg.inbound), customerAutomatic: sent(more.autoIn), location: sent(more.live),
+      waIn: sent(inbound), waOut: sent(outbound), waEcho: sent(waEcho),
+    }).toEqual({
+      staff: ["echo", "staff"], automatic: ["echo", "auto"], away: ["echo", "auto"], bot: ["echo", "bot"],
+      customer: ["in", null], customerAutomatic: ["in", "auto"], location: ["in", null],
+      waIn: ["in", null], waOut: ["out", null], waEcho: ["echo", null],
+    });
+    // every exported message carries the field (null when the channel does not say)
+    expect(state.messages.messages.filter((m) => !(m.sender === null || ["staff", "auto", "bot"].includes(m.sender)))).toEqual([]);
+  });
+
+  it("a live location that moved is not 'edited' in messages.json; an edited text still is (SCR-6)", async () => {
+    await seed();
+    const tg = await seedTelegram(db);
+    const more = await seedTelegramSenders(db);
+    const state = await buildCloudState(db, { now: () => NOW });
+    const m = (id: string) => state.messages.messages.find((x) => x.message_id === id)!;
+    expect(m(more.live)).toMatchObject({ kind: "location", text_redacted: null, edited: false, deleted: false });
+    expect(m(tg.edited)).toMatchObject({ kind: "text", edited: true });
+  });
+
+  it("approvals.json masks the inquiry text with the inquirer's names as well as the recipient's: a Telegram inquiry broadcast to a WhatsApp customer of its cluster (SCR-3)", async () => {
+    await seed();
+    await seedTelegram(db);
+    const crm = new CrmRepository(db);
+    await crm.upsertInquiry({ inquiry_id: "QTG2", customer_id: C, created_at: "2026-10-11T02:06:00Z", text: `Hi, Rustam Testov here (${SEED_TG.username}), Camry 2020? Aziz sent me`, source: "telegram" });
+    // METHOD 3 with broadcast_to_cluster (the default): a similar customer gets a plan that carries the inquirer's inquiry
+    await crm.recordDispatch({ dispatch_id: "DSIM1", inquiry_id: "QTG2", channel: "whatsapp", created_at: "2026-10-11T02:50:00Z", subject: "Camry", body: "1) Toyota Camry 2020", recipient_ids: ["C1"], lot_keys: [], currency: "USD" });
+    const state = await buildCloudState(db, { now: () => NOW });
+    const card = state.approvals.pending.find((p) => p.dispatch_id === "DSIM1")!;
+    expect(card.customer).toMatchObject({ customer_id: "C1", name: "Test Aziz", channel: "whatsapp" });
+    // the inquirer's stored, first and last name and bare username, and the recipient's name
+    expect(card.inquiry_text_redacted).toBe("Hi, [NAME] [NAME] here ([NAME]), Camry 2020? [NAME] sent me");
+    // the recipient's own inquiry as before
+    expect(state.approvals.pending.find((p) => p.dispatch_id === "D1")!.inquiry_text_redacted).toBe("Sorento 2021 please, call me [PHONE] or [EMAIL]");
+    const all = JSON.stringify(state.approvals);
+    for (const s of [SEED_TG.username, SEED_TG.first_name, SEED_TG.last_name]) expect(all, s).not.toContain(s);
+  });
+
   it("MESSAGE_DRAFT for a Telegram customer is refused before the window check, without template wording; WhatsApp drafts are unchanged", async () => {
     await seed();
     await seedTelegram(db);
@@ -1225,13 +1277,13 @@ describe("Telegram customers (kit 0.9.0: receive only)", () => {
       for (const s of [
         "Telegram 자동 등록", "<b>Telegram</b><span><span class=\"mono\">TG …1234</span> <span class=\"muted\">· Business 연결</span>", "(연결: Telegram ID · Telegram 사용자 이름)",
         "<bdi>Rustam Testov</bdi> <span class=\"muted\">(Telegram 프로필에서 추출)</span>", "<b>발송</b>", "Telegram 발송은 0.9.1 부터 — Telegram Web 에서 답하세요 — 고객의 마지막 메시지 10-11 11:40 KST",
-        "수신 3 · 발신 0 · Telegram (직원) 1 · 미처리 3", "회사 Telegram 계정에서 보냄 (직원) · 분류 안 함", "수정됨 10-11 11:05", "삭제됨 10-11 11:21", "고치기 전 내용 1개", "Camry 2019 price please?",
+        "수신 3 · 발신 0 · 회사 Telegram 계정 1 · 미처리 3", "회사 Telegram 계정에서 보냄 (직원) · 분류 안 함", "수정됨 10-11 11:05", "삭제됨 10-11 11:21", "고치기 전 내용 1개", "Camry 2019 price please?",
         "대화 <span class=\"muted\">· Telegram · 4건</span>", "Telegram 전체 — 수신 거부 (10-11 11:45)",
       ]) expect(thread, s).toContain(s);
       // (the original texts are shown here, and only here - the username in a text included; never the whole id)
       for (const s of ["WhatsApp", "휴대폰 앱", "+998", "템플릿", "24시간 창", String(SEED_TG.user_id)]) expect(thread, s).not.toContain(s);
       // the staff reply's classification card names the company account
-      expect((await admin.call("GET", `/messages/thread?focus=${tg.echo}`)).text).toContain("회사 Telegram 계정에서 보낸 메시지(직원 · 부재 중 자동 응답 · 봇)는 분류하지 않습니다.");
+      expect((await admin.call("GET", `/messages/thread?focus=${tg.echo}`)).text).toContain("회사 Telegram 계정에서 보낸 메시지(직원 · 자동 · 예약 메시지 · 봇)는 분류하지 않습니다.");
       // the list: TG …1234 instead of a number, the marks, the names masked in previews
       const list = (await admin.call("GET", "/messages?state=all")).text;
       for (const s of ["ru", "TG …1234", "Telegram (직원)", "수정됨 10-11 11:05", "삭제됨 10-11 11:21", "[NAME] again: is the Camry still there?", "<option value=\"telegram\">Telegram</option>"]) expect(list, s).toContain(s);
@@ -1240,6 +1292,80 @@ describe("Telegram customers (kit 0.9.0: receive only)", () => {
       const wa = (await admin.call("GET", `/messages/thread?focus=${inbound}`)).text;
       for (const s of ["<b>WhatsApp</b>", "+998 ••• 4567", "<b>24시간 창</b>", "수신 2 · 발신 1 · 휴대폰 앱 0 · 미처리 2"]) expect(wa, s).toContain(s);
       expect(wa).not.toContain("Telegram");
+    } finally {
+      await admin.close();
+    }
+  });
+
+  it("admin screen: who sent a Telegram echo (직원 · 자동 · 예약 메시지 · 봇), a customer's automatic reply marked, no 수정됨 on a moved live location, the shared-phone row the same on both cards, the Telegram rules (TGAPI-5 · SCR-2 · SCR-5 · SCR-6 · SCR-7)", async () => {
+    await seed();
+    const tg = await seedTelegram(db);
+    const more = await seedTelegramSenders(db);
+    // the Telegram customer shared their own contact card and its number is the WhatsApp customer's: a candidate, never a link
+    await new MessageRepository(db).addMergeCandidate(C, "C1", "tg_contact_phone", tgExternalId(SEED_TG.owner_user_id, SEED_TG.user_id, 26));
+    // an edit replaced the photo with a document: the worker keeps the earlier item with that version (data.edits[].media)
+    const replaced = (await new MessageRepository(db).insertMessage({
+      channel: "telegram", external_id: tgExternalId(SEED_TG.owner_user_id, SEED_TG.user_id, 27), direction: "in", source: "live", customer_id: C, type: "document", sent_at: "2026-10-11T02:17:00Z",
+      text: "price list", media: [{ kind: "document", mime_type: "application/pdf", size: 2000, file_unique_id: "AgADnew", filename: "price_list.pdf" }] as never, state: "open",
+      data: { business: true, edited_at: "2026-10-11T02:18:00Z", edits: [{ at: "2026-10-11T02:17:00.000Z", text: "price list", media: { kind: "image", mime_type: "image/jpeg", size: 1000, file_unique_id: "AgADold", stored: true } }] },
+    }))!;
+    /** One bubble of a thread page, by message id. */
+    const bubbleOf = (html: string, id: string) => {
+      const at = html.indexOf(`id="m-${id}"`);
+      const next = html.indexOf('<div class="msg ', at + 1);
+      return html.slice(at, next < 0 ? undefined : next);
+    };
+    /** A bubble's meta line in a thread page, by message id. */
+    const meta = (html: string, id: string) => {
+      const at = html.indexOf(`id="m-${id}"`);
+      expect(at, id).toBeGreaterThan(0);
+      const from = html.indexOf('<div class="meta">', at);
+      return html.slice(from, html.indexOf("</div>", from));
+    };
+    /** A list row, by the message id its links focus. */
+    const row = (html: string, id: string) => html.split("<tr").find((r) => r.includes(`focus=${id}`)) ?? "";
+    const admin = await adminServer();
+    try {
+      const thread = (await admin.call("GET", `/messages/thread?customer=${C}&focus=${more.autoIn}`)).text;
+      // the company side: staff, the account's automatic message (also under the earlier name data.away), the bot
+      expect(meta(thread, tg.echo)).toContain("회사 Telegram 계정에서 보냄 (직원) · 분류 안 함");
+      for (const id of [more.auto, more.away]) expect(meta(thread, id), id).toContain("회사 Telegram 계정에서 보냄 (자동 · 예약 메시지) · 분류 안 함");
+      expect(meta(thread, more.bot)).toContain("회사 Telegram 계정에서 보냄 (봇) · 분류 안 함");
+      expect(thread).not.toContain("부재 중");
+      // the customer's own account answered by itself: marked, classified, explained on its card; not on their own messages
+      expect(meta(thread, more.autoIn)).toContain('수신 · <span class="warn">자동 응답</span>');
+      expect(meta(thread, tg.inbound)).not.toContain("자동 응답");
+      expect(thread).toContain("고객 계정이 자동으로 보낸 메시지(부재 · 인사 · 예약 메시지)입니다 — 분류는 하지만 문의로 만들지 않고 고객 언어 판별에도 쓰지 않습니다.");
+      // a live location's moves are not edits; a changed text is
+      expect(meta(thread, more.live)).not.toContain("수정됨");
+      expect(meta(thread, tg.edited)).toContain("수정됨 10-11 11:05");
+      // the version before an attachment was replaced names the earlier attachment
+      const history = bubbleOf(thread, replaced);
+      expect(history).toContain('📎 문서 (<bdi>price_list.pdf</bdi>)');
+      expect(history).toContain('고치기 전 내용 1개</summary><ol class="muted" style="margin:4px 0; padding-left:18px"><li><span class="muted">10-11 11:17</span> <span dir="auto">price list</span> <span class="att">📎 이미지</span> <span class="muted">(바꾸기 전 첨부)</span></li></ol>');
+      expect(bubbleOf(thread, tg.edited)).not.toContain("바꾸기 전 첨부");
+      expect(thread).toContain("수신 6 · 발신 0 · 회사 Telegram 계정 4 · 미처리 6");
+      // the shared phone: the same sentence on both customers' cards (the stored pair has no direction)
+      const phoneRow = (other: string) => `이 고객과 다른 고객(<span class="mono">${other}</span>)이 같은 전화번호로 이어집니다(Telegram 에서 공유한 연락처 카드) — 자동으로 합치지 않았습니다`;
+      expect(thread).toContain(phoneRow("C1"));
+      const wa = (await admin.call("GET", "/messages/thread?customer=C1")).text;
+      expect(wa).toContain(phoneRow(C));
+      for (const page of [thread, wa]) expect(page).not.toContain("고객 본인의 전화번호가");
+      // TG_RULES: the username is never shown nor used to find the customer; the app language only when ko · ru · ar
+      for (const s of [
+        "@사용자 이름은 바뀔 수 있어 고객을 찾는 데 쓰지 않고 화면에도 보이지 않습니다(메시지 속 이름 가리기에만 씀)",
+        "언어 = 고객 앱의 언어 설정이 한국어 · 러시아어 · 아랍어이면 그 언어, 그 밖에는 첫 문자 메시지에서 판별(/start 같은 봇 명령은 빼고)",
+        "회사 계정에서 보낸 메시지(직원 · 자동 · 예약 메시지 · 봇)는 분류하지 않습니다",
+      ]) expect(thread, s).toContain(s);
+      expect(thread).not.toContain("표시용으로만");
+      // the list: the sender per echo, the customer's automatic reply marked, no 수정됨 on the live location
+      const list = (await admin.call("GET", "/messages?state=all")).text;
+      expect(row(list, tg.echo)).toContain("Telegram (직원)");
+      for (const id of [more.auto, more.away]) expect(row(list, id), id).toContain("Telegram (자동 · 예약 메시지)");
+      expect(row(list, more.bot)).toContain("Telegram (봇)");
+      expect(row(list, more.autoIn)).toContain('<div class="muted">자동 응답</div>');
+      expect(row(list, more.live)).not.toContain("수정됨");
+      expect(row(list, tg.edited)).toContain("수정됨 10-11 11:05");
     } finally {
       await admin.close();
     }

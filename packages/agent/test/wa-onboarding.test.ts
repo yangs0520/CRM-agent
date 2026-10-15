@@ -404,12 +404,17 @@ describe("privacy page", () => {
     const headings = (part: string) => [...part.matchAll(/<h2>(\d+)\. ([^<]+)<\/h2>/gu)].map((m) => [Number(m[1]), m[2]]);
     expect(headings(html.slice(ko, en))).toEqual(KO_HEADINGS.map((h, i) => [i + 1, h]));
     expect(headings(html.slice(en))).toEqual(EN_HEADINGS.map((h, i) => [i + 1, h]));
-    for (const s of ["프로필 이름", "첨부 파일의 메타데이터", "WhatsApp Business 앱의 연락처", "견적", "수출 거래", "서울 리전", "Meta", "전화번호와 이름은 지운 뒤", "30일", "STOP", "팔지 않습니다", `시행일: ${today}`]) {
+    for (const s of ["프로필 이름", "첨부 파일의 메타데이터", "WhatsApp Business 앱의 연락처", "견적", "수출 거래", "서울 리전", "Meta", "30일", "STOP", "팔지 않습니다", `시행일: ${today}`]) {
       expect(html.slice(ko, en)).toContain(s);
     }
-    for (const s of ["profile name", "metadata of their attachments", "Seoul region", "Phone numbers and names are removed", "30 days", "unless the law requires", "Reply STOP", `Effective date: ${today}`]) {
+    for (const s of ["profile name", "metadata of their attachments", "Seoul region", "30 days", "unless the law requires", "Reply STOP", `Effective date: ${today}`]) {
       expect(html.slice(en)).toContain(s);
     }
+    // what the AI service gets: the texts with the customer's names (the inquiry parser masks them too since SCR-4), numbers,
+    // e-mail addresses and messenger ids masked - said precisely, in both articles
+    expect(html.slice(ko, en)).toContain("<li>AI 서비스 — 문의 내용을 읽는 데 도움을 받을 수 있습니다. 이때 고객 이름(프로필 이름 · Telegram 이름과 사용자 이름)과 전화번호 · 이메일 · 메신저 아이디는 가린 뒤 보냅니다.</li>");
+    expect(html.slice(en)).toContain("<li>An AI service may help us read inquiries. Your name (your profile name, your Telegram name and username), phone numbers, e-mail addresses and messenger IDs are masked before anything is sent to it.</li>");
+    for (const s of ["전화번호와 이름은 지운 뒤", "Phone numbers and names are removed"]) expect(html, s).not.toContain(s);
     // Telegram (kit 0.9.0): what is received, edits and deletions kept with a mark, attachments stored, the processor, retention, /stop
     const koTg = html.slice(html.indexOf("받는 Telegram 정보"), html.indexOf("이용 목적"));
     for (const s of ["Telegram Business", "Telegram 사용자 ID · @사용자 이름 · 프로필 이름 · 언어 설정", "1:1 대화", "고객 메시지와 직원 답장", "수정 · 삭제 표시", "삭제된 메시지도 삭제 표시와 함께 보관",
@@ -420,6 +425,10 @@ describe("privacy page", () => {
     const enTg = html.slice(html.indexOf("Telegram data we receive"), html.indexOf("Why we use it"));
     for (const s of ["Telegram Business", "Telegram user ID, @username, profile name and language setting", "One-to-one chats", "edits and deletions marked", "a deleted message is kept, marked as deleted",
       "Attachments up to 20 MB", "Google Cloud storage in Seoul", "only when you share your contact"]) expect(enTg, s).toContain(s);
+    // an edited Telegram message keeps its earlier versions (the worker's data.edits: the newest 10, a replaced attachment's
+    // earlier file included) - said in both articles (SCR-1)
+    expect(koTg).toContain("고친 메시지는 고치기 전 내용(최근 10개까지, 바꾼 첨부 파일 포함)도 함께 보관하고, 삭제된 메시지도 삭제 표시와 함께 보관합니다");
+    expect(enTg).toContain("an edited message keeps its earlier versions (up to the last 10, a replaced attachment included), and a deleted message is kept, marked as deleted");
     for (const s of ["received through WhatsApp and Telegram", "as the provider of Telegram, it delivers the messages", "servers are outside Korea", "Raw webhook updates from Telegram are deleted after 30 days", "On Telegram, send /stop or ask our staff"]) {
       expect(html.slice(en), s).toContain(s);
     }

@@ -2,8 +2,8 @@
  * The synthetic CRM records behind the cloud bridge tests (cloud.test.ts) and the Apps Script screen tests fed by the
  * bridge's real export (apps-script.test.ts): one customer with a message carrying a phone and an e-mail, an outgoing
  * reply, an old message, the open 24-hour window, one pending dispatch with its search and lot; a Telegram customer as
- * the Telegram worker records one (seedTelegram); and the synthetic AAA day as an AAA bucket holds it. Synthetic data
- * only (made-up 7000000xxx Telegram ids).
+ * the Telegram worker records one (seedTelegram; seedTelegramSenders adds its automatic, bot and live-location
+ * messages); and the synthetic AAA day as an AAA bucket holds it. Synthetic data only (made-up 7000000xxx Telegram ids).
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -93,6 +93,30 @@ export async function seedTelegram(db: Db): Promise<{ edited: string; echo: stri
   const inbound = await insert(14, { direction: "in", at: "2026-10-11T02:40:00Z", labels: true, text: `${SEED_TG.username} again: is the Camry still there?` });
   await crm.upsertInquiry({ inquiry_id: "QTG1", customer_id: c, created_at: "2026-10-11T02:05:00Z", text: `Camry 2020 price, ${SEED_TG.first_name} ${SEED_TG.last_name} @${SEED_TG.username}`, source: "telegram" });
   return { edited, echo, deleted, inbound };
+}
+
+/**
+ * Five more messages of seedTelegram's customer (call seedTelegram first), as the Telegram worker records them: the
+ * company account's automatic message (away, greeting or scheduled - Telegram's is_from_offline: data.automatic), one
+ * the connected bot sent (data.by_bot), one carrying the earlier draft name data.away, the customer's own account
+ * answering by itself (data.automatic on a customer message: classified, never a draft) and a live location that moved
+ * (type location, data.edited_at set by the move). All between seedTelegram's staff reply and its deleted message.
+ */
+export async function seedTelegramSenders(db: Db): Promise<{ auto: string; bot: string; away: string; autoIn: string; live: string }> {
+  const messages = new MessageRepository(db);
+  const ext = (n: number) => tgExternalId(SEED_TG.owner_user_id, SEED_TG.user_id, n);
+  const insert = async (n: number, o: { direction: "in" | "echo"; at: string; text: string | null; type?: string; data: Record<string, unknown>; labels?: boolean }) =>
+    (await messages.insertMessage({
+      channel: "telegram", external_id: ext(n), direction: o.direction, source: "live", customer_id: SEED_TG.customer_id, type: o.type ?? "text", sent_at: o.at, text: o.text, lang: o.text ? "en" : null,
+      ...(o.labels ? { labels: [{ label: "inquiry.stock", confidence: 0.9, source: "rules", evidence: [] }], label_source: "rules" as const } : {}),
+      state: o.direction === "in" ? "open" : "done", data: { business: true, ...o.data },
+    }))!;
+  const auto = await insert(21, { direction: "echo", at: "2026-10-11T02:11:00Z", text: "Hello! Thanks for writing to G9. We reply within a day.", data: { automatic: true } });
+  const bot = await insert(22, { direction: "echo", at: "2026-10-11T02:12:00Z", text: "Your request is noted.", data: { by_bot: true } });
+  const away = await insert(23, { direction: "echo", at: "2026-10-11T02:13:00Z", text: "We are away until Monday.", data: { away: true } });
+  const autoIn = await insert(24, { direction: "in", at: "2026-10-11T02:14:00Z", labels: true, text: "Thanks for contacting Test Motors! Toyota Camry 2020 in stock.", data: { automatic: true } });
+  const live = await insert(25, { direction: "in", at: "2026-10-11T02:15:00Z", type: "location", text: null, data: { location: { latitude: 41.31, longitude: 69.28 }, edited_at: "2026-10-11T02:16:00Z" } });
+  return { auto, bot, away, autoIn, live };
 }
 
 /** The synthetic AAA day (test/fixtures/aaa/norm) as AUTO AUCTION ANALYSIS's bucket holds it: norm/<file>. */

@@ -3,7 +3,10 @@
  *
  * Pinned to the company's account: it only runs with the API key whose SHA-256
  * fingerprint is configured (llm_api_key_sha256), refuses other bearer credentials
- * and other endpoints, and sends only the PII-redacted copy of the text.
+ * and other endpoints, and sends only the redacted copy of the text: personal-data
+ * patterns (redactPii) and the customer's own names (ParseOptions.names, masked as
+ * the screens and exports mask them). Long digit runs stay: they are years and
+ * amounts here ("2018 2019 2020", "150 000 000").
  */
 import { createHash, timingSafeEqual } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
@@ -11,8 +14,49 @@ import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { ACCIDENT_POLICIES, ColorGroup, Inquiry, Need } from "@crm/contracts";
 import { z } from "zod";
 import { redactPii } from "../privacy.js";
+import { escapeRegExp } from "../pyre.js";
 import { OPTION_CODES } from "./aliases.js";
 import { generationReading, matchModels, newId, type ParseOptions } from "./rules.js";
+
+const HANGUL_WORD = /^\p{Script=Hangul}+$/u;
+const CYRILLIC_WORD = /^\p{Script=Cyrillic}+$/u;
+const ARABIC_WORD = /^\p{Script=Arabic}+$/u;
+
+/**
+ * Where a name word stands in text, with what its script attaches: Korean particles and endings after it (김철수입니다),
+ * a Russian case ending in place of a final vowel (Ивану), an Arabic conjunction, preposition or article in front
+ * (ومحمد; kept). The same rule as messages/dataset.ts redactForLabeling (a test pins the two together).
+ */
+function namePattern(w: string): { re: RegExp; keepPrefix: boolean } {
+  const START = String.raw`(?<![\p{L}\p{N}])`;
+  const END = String.raw`(?![\p{L}\p{N}])`;
+  if (HANGUL_WORD.test(w)) return { re: new RegExp(`${START}${escapeRegExp(w)}`, "gu"), keepPrefix: false };
+  if (CYRILLIC_WORD.test(w)) {
+    const stem = w.length >= 4 && /[аяйьоеыиу]$/iu.test(w) ? w.slice(0, -1) : w;
+    return { re: new RegExp(`${START}${escapeRegExp(stem)}\\p{Script=Cyrillic}{0,3}${END}`, "giu"), keepPrefix: false };
+  }
+  if (ARABIC_WORD.test(w)) return { re: new RegExp(`${START}([وفبلك]?(?:ال)?)${escapeRegExp(w)}${END}`, "gu"), keepPrefix: true };
+  return { re: new RegExp(`${START}${escapeRegExp(w)}${END}`, "giu"), keepPrefix: false };
+}
+
+/**
+ * `text` with the words of the customer's names replaced by [NAME] (words of 2+ characters, longest first), as
+ * redactForLabeling masks them - without its other steps, so the years and amounts the parser must read survive.
+ * Returns the text and how many words were masked.
+ */
+export function maskNameWords(text: string, names: readonly string[]): { text: string; masked: number } {
+  const words = [...new Set(names.flatMap((n) => n.split(/[\s.,'"()-]+/u)).filter((w) => w.length >= 2 && !/^\[/u.test(w)))].sort((a, b) => b.length - a.length);
+  let s = text;
+  let masked = 0;
+  for (const w of words) {
+    const { re, keepPrefix } = namePattern(w);
+    s = s.replace(re, (_m, pre: unknown) => {
+      masked += 1;
+      return `${keepPrefix && typeof pre === "string" ? pre : ""}[NAME]`;
+    });
+  }
+  return { text: s, masked };
+}
 
 export const DEFAULT_LLM_MODEL = "claude-opus-5-5";
 export const ANTHROPIC_API_BASE = "https://api.anthropic.com";
@@ -252,7 +296,10 @@ export class ClaudeInquiryParser {
   }
 
   async parse(text: string, customerId: string, opts: ParseOptions = {}): Promise<Inquiry> {
-    const outgoing = redactPii(text); // only the redacted copy leaves the CRM; the Inquiry keeps the original
+    // only the redacted copy leaves the CRM - personal-data patterns, then the customer's own names; the Inquiry keeps the original
+    const pii = redactPii(text);
+    const named = maskNameWords(pii.text, opts.names ?? []);
+    const outgoing = { text: named.text, counts: named.masked ? { ...pii.counts, customer_name: named.masked } : pii.counts };
     const total = Object.values(outgoing.counts).reduce((a, b) => a + b, 0);
     if (total) this.logger.info(`redacted personal data before Claude parsing: ${JSON.stringify(outgoing.counts)}`);
     const response = await this.client.beta.messages.parse({

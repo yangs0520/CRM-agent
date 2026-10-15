@@ -9,7 +9,8 @@
  *    first name; an empty one gives "Telegram …<last 4 digits>", never a placeholder that would mask words in texts),
  *    channel telegram, no phone, no country, the language from the app's language_code (ko, ru, ar) else from the first
  *    text (never a bot command: "/start" reads as English) else the default. A customer first seen through a staff
- *    reply takes the language of their own first message.
+ *    reply, or through a message their account sent by itself (away, greeting, scheduled), takes the language of their
+ *    own first message.
  * 3. The username (lower case, without "@") is for display only: usernames are given up and taken by others, so it is
  *    re-pointed to whoever holds it now and never resolved or merged on. The profile (names, username, language_code,
  *    the business account) goes to crm_tg_contacts.
@@ -129,13 +130,14 @@ export async function resolveTgCustomer(
         [customerId, name, unnamedTgCustomer(userId)],
       );
     }
-    // a customer first seen through a staff reply (no language then): their own first message names it - only while
-    // the language is still the default and no message of theirs is logged yet (a staff reply passes no language)
+    // a customer first seen through a staff reply - or through a message their account sent by itself - has no
+    // language then: their own first message names it - only while the language is still the default and no message
+    // of theirs is logged yet (a staff reply and an automatic message pass no language; data.automatic ones don't count)
     if (language && language !== "en") {
       await tx.query(
         `UPDATE crm_customers SET data = jsonb_set(data, '{language}', to_jsonb($2::text)), updated_at = now()
           WHERE customer_id = $1 AND coalesce(data->>'language', 'en') = 'en'
-            AND NOT EXISTS (SELECT 1 FROM crm_messages WHERE customer_id = $1 AND direction = 'in')`,
+            AND NOT EXISTS (SELECT 1 FROM crm_messages m WHERE m.customer_id = $1 AND m.direction = 'in' AND NOT (m.data @> '{"automatic": true}'::jsonb))`,
         [customerId, language],
       );
     }

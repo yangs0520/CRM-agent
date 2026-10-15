@@ -362,9 +362,10 @@ function Get-GcloudOutput([string]$Gcloud, [string[]]$GcloudArgs) {
 }
 
 # runs the Cloud Shell runner (run | watch), shows its output, and returns its verdict line as
-# @{ Code = 0|1|-1 (-1: no verdict — connection dropped or the runner missing); Warn = n }
+# @{ Code = 0|1|-1 (-1: no verdict — connection dropped or the runner missing); Warn = n; Ver = the kit version of
+# the result line '== 설치 결과: 성공 (v…)' ('' when there is none) }
 function Invoke-Runner([string]$Gcloud, [string]$Mode) {
-  $verdict = @{ Code = -1; Warn = 0 }
+  $verdict = @{ Code = -1; Warn = 0; Ver = '' }
   $eap = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
   try {
@@ -374,6 +375,7 @@ function Invoke-Runner([string]$Gcloud, [string]$Mode) {
         $verdict.Code = [int]$Matches[1]
         if ($Matches.Count -gt 2 -and $Matches[2]) { $verdict.Warn = [int]$Matches[2] }
       } else {
+        if ($line -match '^== 설치 결과: 성공 \(v(0\.\d{1,3}\.\d{1,3})\)') { $verdict.Ver = $Matches[1] }
         Write-Host $line
       }
     }
@@ -403,14 +405,23 @@ function Show-AfterFailure([string]$Mode, [int]$Code) {
   Write-Note ('자동 연결(gcloud cloud-shell)이 안 되면: ' + (Get-SelfCommand '-Manual'))
 }
 
-function Show-Next([int]$Warn) {
+# Telegram's commands (cred set telegram, tg …) came with kit 0.9.0: its step only for that kit or a later one
+# ('' = the version is not known: shown)
+function Test-TelegramKit([string]$Ver) {
+  if (-not $Ver) { return $true }
+  try { return ([version]$Ver -ge [version]'0.9.0') } catch { return $true }
+}
+
+function Show-Next([int]$Warn, [string]$Ver) {
   if ($Warn -gt 0) { Write-Bad "경고 $($Warn)건 — 위 !! 줄을 먼저 확인하세요(MQ 접속 정보 · 중계 응답이면 같은 설치 명령을 다시 실행)." }
   Write-Step '다음 (cloud/README.md 10장 순서)'
   Write-Note '1. 위 Meta 콜백 URL · 앱 도메인(run.app 주소)을 적어 둡니다.'
   Write-Note '2. Meta 개발자 앱: Facebook 로그인(비즈니스) › 설정 — 유효한 OAuth 리디렉션 URI https://<중계 주소>/ · JavaScript SDK 허용 도메인 https://<중계 주소> → 구성(WhatsApp Embedded Signup)'
   Write-Note '3. CRM VM 에서: sudo g9crm cred set wa-hook → sudo g9crm wa app <앱 ID> <설정 ID> → sudo g9crm privacy'
-  Write-Note '4. Telegram(WhatsApp 과 따로 — 받기만): @BotFather 에서 CRM 전용 새 봇(Business Mode 켬) → CRM VM 에서 sudo g9crm cred set telegram'
-  Write-Note '   → 회사 Telegram 계정 앱 › 설정 › Telegram Business › 챗봇에 그 봇 연결(권한은 모두 끄기) → sudo g9crm tg allow'
+  if (Test-TelegramKit $Ver) {
+    Write-Note '4. Telegram(WhatsApp 과 따로 — 받기만): 경매 분석 알림 봇이 아닌 봇(없으면 @BotFather 에서 새로 — Business Mode 켬) → CRM VM 에서 sudo g9crm cred set telegram(저장 전에 그 봇을 보여 주고 yes 를 받음)'
+    Write-Note '   → 회사 Telegram 계정 앱 › 설정 › Telegram Business › 챗봇에 그 봇 연결(권한은 모두 끄기) → sudo g9crm tg status → sudo g9crm tg allow <사용자 ID>'
+  }
   Write-Note "   (CRM VM 접속: gcloud.cmd compute ssh g9-crm --project $Project --zone asia-northeast3-a --tunnel-through-iap)"
   Write-Note '위 로그에 나온 gcloud 명령(관리 화면 터널 등)을 이 PowerShell 에 입력할 때는 gcloud 대신 gcloud.cmd 로 씁니다.'
 }
@@ -433,14 +444,14 @@ function Invoke-Manual($KitItem, [string]$Sha, [string[]]$EnvLines) {
   } else {
     Write-Note "Cloud Shell: $CloudShellUrl&project=$Project"
   }
-  Show-Next 0
+  Show-Next 0 ($KitItem.Name -replace $KitNameRe, '$1')
   return 0
 }
 
 function Invoke-Watch([string]$Gcloud) {
   Write-Step 'Cloud Shell 의 설치 로그 이어 보기'
   $v = Invoke-Runner $Gcloud 'watch'
-  if ($v.Code -eq 0) { Show-Next $v.Warn; return 0 }
+  if ($v.Code -eq 0) { Show-Next $v.Warn $v.Ver; return 0 }
   Show-AfterFailure 'watch' $v.Code
   return 1
 }
@@ -476,7 +487,7 @@ function Invoke-Auto([string]$Gcloud, $KitItem, [string]$Sha, [string]$Ver, [str
 
   Write-Step 'Cloud Shell 에서 설치 시작 — 보통 10~20분 (설치는 Cloud Shell 안에서 돌아 이 창을 닫아도 계속됨 — 그때는 30분 안에 -Watch 로 결과 확인)'
   $v = Invoke-Runner $Gcloud 'run'
-  if ($v.Code -eq 0) { Show-Next $v.Warn; return 0 }
+  if ($v.Code -eq 0) { Show-Next $v.Warn $Ver; return 0 }
   Show-AfterFailure 'run' $v.Code
   return 1
 }

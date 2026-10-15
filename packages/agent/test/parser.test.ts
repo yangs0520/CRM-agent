@@ -11,11 +11,14 @@ import {
   InquiryParser,
   InquiryParseError,
   keyFingerprint,
+  maskNameWords,
   matchAliases,
   pinnedClient,
   RuleBasedInquiryParser,
   type MessagesParseClient,
 } from "../src/parser/index.js";
+import { redactForLabeling } from "../src/messages/dataset.js";
+import { redactPii } from "../src/privacy.js";
 
 const KEY = "sk-ant-test-company-key";
 const PIN = keyFingerprint(KEY);
@@ -57,6 +60,41 @@ describe("Claude parser", () => {
     expect(sent).not.toContain("John Smith");
     expect(sent).toContain("[PHONE]");
     expect(q.text).toBe(text);
+  });
+
+  it("masks the customer's own names and username (ParseOptions.names) before sending, keeps years and amounts, and the inquiry keeps the original", async () => {
+    const client = fakeClient({ stop_reason: "end_turn", parsed_output: extraction });
+    const info = vi.fn();
+    const text = "Hi, Rustam Testov here (rustam_test01), need Camry 2018 2019 2020, budget 150 000 000 won. Рустаму позвоните, 김철수입니다";
+    const q = await new ClaudeInquiryParser({ client, logger: { info, warn: () => {} } }).parse(text, "C1", { names: ["Rustam Testov", "rustam_test01", "Рустам", "김철수"] });
+    const sent = (client.calls[0]!.messages as Array<{ content: string }>)[0]!.content;
+    expect(sent).toBe("Hi, [NAME] [NAME] here ([NAME]), need Camry 2018 2019 2020, budget 150 000 000 won. [NAME] позвоните, [NAME]입니다");
+    expect(q.text).toBe(text);
+    // counts only in the log, never a name
+    expect(info).toHaveBeenCalledWith('redacted personal data before Claude parsing: {"customer_name":5}');
+    // without names (as before): only the patterns
+    const bare = fakeClient({ stop_reason: "end_turn", parsed_output: extraction });
+    await new ClaudeInquiryParser({ client: bare, logger: quiet }).parse(text, "C1");
+    expect((bare.calls[0]!.messages as Array<{ content: string }>)[0]!.content).toBe(text);
+    // the rule parser ignores them (it runs in the CRM)
+    expect(new RuleBasedInquiryParser().parse("Kia Ray 2020", "C1", { names: ["Ray"] }).models).toEqual(["ray"]);
+  });
+
+  it("masks names as the screens and exports do (redactForLabeling), only without its long-digit rule", () => {
+    const names = ["Test Buyer", "test_buyer_77", "Иван", "محمد", "김철수"];
+    for (const t of [
+      "Hello, Test Buyer here, @handle and test_buyer_77, mail test@example.com",
+      "Ивану нужен Sorento, Ивана нет дома",
+      "ومحمد يريد سيارة بمحمد",
+      "김철수입니다. 쏘렌토 2019 있나요? 철수",
+      "Name: John Smith, tel 010-1234-5678",
+    ]) {
+      expect(maskNameWords(redactPii(t).text, names).text, t).toBe(redactForLabeling(t, names));
+    }
+    // the one difference: long digit runs are years and amounts here, not phone numbers
+    expect(maskNameWords("Sorento 2018 2019 2020", names).text).toBe("Sorento 2018 2019 2020");
+    expect(redactForLabeling("Sorento 2018 2019 2020", names)).toBe("Sorento [PHONE]");
+    expect(maskNameWords("x", [])).toEqual({ text: "x", masked: 0 });
   });
 
   it("never sends a stock number (VIS) a customer quotes back (Q34)", async () => {

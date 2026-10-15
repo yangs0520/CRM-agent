@@ -5,10 +5,14 @@
  *
  * One complete HTML document, Korean first and then English, describing what the CRM actually does with WhatsApp and
  * Telegram data (what is received, why, where it is kept, who else processes it, how long, the person's rights) - for
- * Telegram: the Business-mode chats of the company account, edits and deletions kept with a mark, attachments up to
- * 20 MB stored in the Seoul bucket, the raw webhook updates deleted after 30 days, /stop. The only inputs
- * are the company name, a contact e-mail address and the date; they are validated (no control or format characters,
- * no angle brackets) and HTML-escaped wherever they appear. No scripts, no external resources (fonts, images, styles),
+ * Telegram: the Business-mode chats of the company account, edits and deletions kept with a mark (an edited message
+ * with its earlier versions, the newest 10 - storage/telegram.ts TG_EDITS_KEPT - a replaced attachment's earlier file
+ * included), attachments up to 20 MB stored in the Seoul bucket, the raw webhook updates deleted after 30 days, /stop;
+ * and what the AI service gets: texts with the customer's names (stored, WhatsApp profile, Telegram name and username -
+ * messages/aliases.ts), phone numbers, e-mail addresses and messenger ids masked (privacy.ts redactPii, the inquiry
+ * parser and the Claude relabel). The only inputs are the company name, a contact e-mail address and the date; they
+ * are validated (no control or format characters, no angle brackets) and HTML-escaped wherever they appear. No
+ * scripts, no external resources (fonts, images, styles),
  * no links outside the page: inline CSS only, so the page works under a `default-src 'none'; style-src 'unsafe-inline'`
  * policy.
  */
@@ -83,7 +87,7 @@ export function renderPrivacyPage(input: PrivacyPageInput): string {
 <p>회사 Telegram 계정(Telegram Business)에 연결한 회사 봇을 통해 받습니다.</p>
 <ul>
 <li>Telegram 사용자 ID · @사용자 이름 · 프로필 이름 · 언어 설정</li>
-<li>회사 Telegram 계정과의 1:1 대화 — 고객 메시지와 직원 답장, 수정 · 삭제 표시(삭제된 메시지도 삭제 표시와 함께 보관합니다)</li>
+<li>회사 Telegram 계정과의 1:1 대화 — 고객 메시지와 직원 답장, 수정 · 삭제 표시. 고친 메시지는 고치기 전 내용(최근 10개까지, 바꾼 첨부 파일 포함)도 함께 보관하고, 삭제된 메시지도 삭제 표시와 함께 보관합니다</li>
 <li>첨부 파일(20MB 이하) — Google Cloud 서울 저장소에 보관합니다</li>
 <li>전화번호 — 고객이 연락처를 공유할 때만</li>
 </ul>
@@ -103,7 +107,7 @@ export function renderPrivacyPage(input: PrivacyPageInput): string {
 <ul>
 <li>Meta — WhatsApp 서비스 제공자로서 메시지를 전달합니다.</li>
 <li>Telegram — Telegram 서비스 제공자로서 메시지를 전달합니다. Telegram 의 서버는 한국 밖에 있습니다.</li>
-<li>AI 서비스 — 문의 내용을 읽는 데 도움을 받을 수 있습니다. 이때 전화번호와 이름은 지운 뒤 보냅니다.</li>
+<li>AI 서비스 — 문의 내용을 읽는 데 도움을 받을 수 있습니다. 이때 고객 이름(프로필 이름 · Telegram 이름과 사용자 이름)과 전화번호 · 이메일 · 메신저 아이디는 가린 뒤 보냅니다.</li>
 </ul>
 
 <h2>7. 보관 기간</h2>
@@ -141,7 +145,7 @@ export function renderPrivacyPage(input: PrivacyPageInput): string {
 <p>We receive it through our bot connected to our company Telegram account (Telegram Business).</p>
 <ul>
 <li>Your Telegram user ID, @username, profile name and language setting</li>
-<li>One-to-one chats with our company Telegram account — your messages and our staff's replies, with edits and deletions marked (a deleted message is kept, marked as deleted)</li>
+<li>One-to-one chats with our company Telegram account — your messages and our staff's replies, with edits and deletions marked: an edited message keeps its earlier versions (up to the last 10, a replaced attachment included), and a deleted message is kept, marked as deleted</li>
 <li>Attachments up to 20 MB — kept in our Google Cloud storage in Seoul</li>
 <li>Your phone number — only when you share your contact</li>
 </ul>
@@ -161,7 +165,7 @@ export function renderPrivacyPage(input: PrivacyPageInput): string {
 <ul>
 <li>Meta — as the provider of WhatsApp, it delivers the messages.</li>
 <li>Telegram — as the provider of Telegram, it delivers the messages. Telegram's servers are outside Korea.</li>
-<li>An AI service may help us read inquiries. Phone numbers and names are removed before anything is sent to it.</li>
+<li>An AI service may help us read inquiries. Your name (your profile name, your Telegram name and username), phone numbers, e-mail addresses and messenger IDs are masked before anything is sent to it.</li>
 </ul>
 
 <h2>7. How long we keep it</h2>

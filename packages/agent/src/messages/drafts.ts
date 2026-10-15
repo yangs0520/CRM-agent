@@ -4,7 +4,8 @@
  * flushes its own channel only, so a customer who writes on both gets one inquiry per channel.
  *
  * A customer's live texts wait in a draft until 90 s pass without a new one, or 10 min after the first. The joined text
- * (original, CRM DB only) goes through the inquiry parser (rules, or Claude on a redacted copy when enabled); a draft
+ * (original, CRM DB only) goes through the inquiry parser (rules, or Claude on a redacted copy when enabled - the
+ * customer's names, from messages/aliases.ts, are passed so that copy has them masked too); a draft
  * with an inquiry label - or with only greetings / unknown texts - whose parse names vehicle constraints becomes an
  * inquiry (source = the channel), written in one transaction with its claim-check outbox message (exchange crm.inquiry,
  * routing key inquiry.<channel>, inquiry_id only; PRD X1). Draft texts sent before the customer withdrew all consent on
@@ -17,6 +18,7 @@ import type { ParseOptions } from "../parser/rules.js";
 import type { Db } from "../storage/db.js";
 import type { MessageRepository, StoredMessage } from "../storage/messages.js";
 import type { CrmRepository } from "../storage/repository.js";
+import { customerAliases } from "./aliases.js";
 
 export interface InquiryParserLike {
   parse(text: string, customerId: string, opts?: ParseOptions): Promise<Inquiry>;
@@ -84,6 +86,8 @@ export class DraftFlusher {
         log(`${logPrefix} draft customer=${customerId} closed after opt-out messages=${withdrawn.length}`);
       }
       const rows = drafts.filter((m) => !withdrawn.includes(m.message_id));
+      // the customer's names (stored, WhatsApp profile, Telegram names and username), looked up once when a parse needs them
+      let names: string[] | null = null;
       // an older group is always ready: the next group started more than `debounce` after its last text
       for (const group of groupDrafts(rows, this.debounceSeconds, this.draftMaxSeconds)) {
         const first = Date.parse(group[0]!.sent_at);
@@ -97,7 +101,8 @@ export class DraftFlusher {
         if (asks) {
           let parsed: Inquiry;
           try {
-            parsed = await parser.parse(group.map((m) => m.text ?? "").join("\n"), customerId, { now: group.at(-1)!.sent_at, overrides: { source: channel } });
+            names ??= (await customerAliases(db, [customerId])).get(customerId) ?? [];
+            parsed = await parser.parse(group.map((m) => m.text ?? "").join("\n"), customerId, { now: group.at(-1)!.sent_at, overrides: { source: channel }, names });
           } catch (err) {
             // the draft stays and is tried again on the next pass
             log(`${logPrefix} draft customer=${customerId} parse failed error=${(err as Error).name}`);

@@ -5,10 +5,10 @@
 # 서비스: g9-crm-admin(관리 화면 127.0.0.1:8765) · g9-crm-sync(버킷 ↔ Apps Script 화면)
 #         g9-crm-wa-webhook 은 sudo g9crm cred set wa-hook(앱 시크릿 · 확인 토큰) 뒤에 켜짐 — 계정 ID 전에는 '확인 전용'
 #         g9-crm-wa-worker 는 sudo g9crm wa connect 가 계정 ID 를 저장한 뒤에 켜짐
-#         g9-crm-tg-webhook(127.0.0.1:8793) · g9-crm-tg-worker 는 sudo g9crm cred set telegram(CRM 전용 봇 토큰) 뒤에 켜짐 — 받기만
+#         g9-crm-tg-webhook(127.0.0.1:8793) · g9-crm-tg-worker 는 sudo g9crm cred set telegram(CRM 에 쓸 봇의 토큰) 뒤에 켜짐 — 받기만
 # 웹훅 공개(bootstrap 의 WEBHOOK_MODE — WhatsApp · Telegram 같은 주소): cloudrun = Cloud Run 전달 → caddy 내부 포트 8791 ·
 #   domain = caddy HTTPS 443. 경로는 /webhooks/whatsapp · /webhooks/telegram · /connect/<1회용> · /privacy 만(그 밖은 404).
-#   꺼짐이면 caddy 를 끔.
+#   꺼짐이면 caddy 를 끔. 공개 주소가 바뀌면(domain ↔ cloudrun · 중계를 새로 만듦) Telegram 웹훅을 새 주소로 다시 등록.
 # 비밀 값은 /srv/g9-crm/.creds/*.env (root 만 읽음) — 화면·로그에 나오지 않음.
 #   db.env(계정 crm) · ingest-db.env(계정 crm_wa_ingest: 수신함 INSERT 만 — 웹훅 전용) · wa-hook.env · wa-ids.env · wa-token.env
 #   0.7.0 의 wa.env(값 5개)는 이 셋으로 나눈 뒤 지움.
@@ -284,10 +284,14 @@ EOF
   chmod 644 "$ETC_DIR/crm.env.new"; mv -f "$ETC_DIR/crm.env.new" "$ETC_DIR/crm.env"
 }
 
-run_crm_as_service_user() {
-  local f line k v
+# crm <args> as the service user with only the given env files (KEY=VALUE lines, no shell expansion — the same reading
+# as g9crm's crm_with), in a subshell so nothing leaks into the setup
+run_crm_with() {  # file… -- args…
+  local files=() f line k v
+  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do files+=("$1"); shift; done
+  shift
   (
-    for f in "$ETC_DIR/crm.env" "$CREDS/db.env"; do
+    for f in "${files[@]}"; do
       [ -r "$f" ] || continue
       while IFS= read -r line || [ -n "$line" ]; do
         case "$line" in ''|'#'*) continue ;; esac
@@ -297,6 +301,42 @@ run_crm_as_service_user() {
     done
     exec runuser -u "$RUN_AS" -- "$NODE_PREFIX/node/bin/node" "$APP/packages/agent/dist/cli.js" "$@"
   )
+}
+
+run_crm_as_service_user() { run_crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- "$@"; }
+
+# CRM_PUBLIC_URL as the last run wrote it into crm.env (empty: none yet, or the webhook was off) — read before write_env
+# replaces it, so retarget_tg_webhook can tell that the public address changed
+remember_public_url() {
+  OLD_PUBLIC_URL=""
+  [ -r "$ETC_DIR/crm.env" ] || return 0
+  OLD_PUBLIC_URL="$(sed -n 's/^CRM_PUBLIC_URL=//p' "$ETC_DIR/crm.env" | tail -n 1)"
+  # only a value of the shape read_settings writes (it goes into a command line below)
+  [[ -z "$OLD_PUBLIC_URL" || "$OLD_PUBLIC_URL" =~ ^https://[a-z0-9.-]+(:[0-9]{2,5})?$ ]] || OLD_PUBLIC_URL=""
+}
+
+# The public address changed (domain ↔ cloudrun, a relay made again, the webhook turned on again) while Telegram is set
+# up (token and secret): register the webhook at the new address now — Telegram keeps posting to the old one and drops
+# what it could not deliver after 24 hours. tg-setwebhook may replace a webhook still on the previous address
+# (--previous-url) and nothing else: another program's webhook stays, and the "!!" line says what to do. Its own lines
+# are indented, except its "!!" lines (the PC installer counts those). Webhook mode turned off: the route is gone — say
+# so (deleteWebhook needs only the token: `tg webhook off`). Never stops the setup.
+retarget_tg_webhook() {
+  [ -s "$CREDS/tg-token.env" ] && [ -s "$CREDS/tg-hook.env" ] || return 0
+  [ "${OLD_PUBLIC_URL:-}" != "$PUBLIC_URL" ] || return 0
+  if [ -z "$PUBLIC_URL" ]; then
+    echo "!! 웹훅 경로가 꺼졌습니다 — Telegram 이 보낸 것은 24시간 뒤 사라집니다: sudo g9crm tg webhook off 또는 다시 켜기"
+    return 0
+  fi
+  say "Telegram 웹훅 다시 등록 (공개 주소가 바뀜: ${OLD_PUBLIC_URL:-없음} → $PUBLIC_URL)"
+  local prev=() ok=1
+  [ -z "${OLD_PUBLIC_URL:-}" ] || prev=(--previous-url "$OLD_PUBLIC_URL/webhooks/telegram")
+  if [ "${G9_NO_SYSTEMD:-0}" != 1 ] && ! systemctl is-active --quiet caddy 2>/dev/null; then
+    echo "   caddy 가 꺼져 있어 등록하지 않았습니다(Telegram 이 웹훅에 닿지 못함) — sudo g9crm log caddy"; ok=0
+  elif ! run_crm_with "$ETC_DIR/crm.env" "$CREDS/tg-token.env" "$CREDS/tg-hook.env" -- tg-setwebhook "${prev[@]}" 2>&1 | sed -e '/^!! /!s/^/   /'; then
+    ok=0
+  fi
+  [ "$ok" = 1 ] || echo "!! Telegram 웹훅을 새 주소로 다시 등록하지 못했습니다 — sudo g9crm tg webhook (전 주소가 남아 있으면 --force)"
 }
 
 # A credentials file that only root reads: KEY=VALUE lines (values checked by the caller), written next to it, renamed.
@@ -429,6 +469,7 @@ main() {
   ensure_database
   install_node
   install_app
+  remember_public_url
   write_env
   say "DB 마이그레이션"
   run_crm_as_service_user migrate
@@ -436,6 +477,7 @@ main() {
   migrate_wa_creds
   install_units
   setup_caddy
+  retarget_tg_webhook
   cp "$KIT/cloud/VERSION" "$CRM_ROOT/.kit_version"
   touch "$CRM_ROOT/.setup_ok"
   say "설치 완료 — CRM $(run_crm_as_service_user version 2>/dev/null || echo ?) · 확인: sudo g9crm status"

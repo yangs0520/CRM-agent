@@ -5,20 +5,31 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TgBusinessConnection } from "@crm/contracts";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { GcsClient } from "../src/cloud/gcs.js";
+import { GcsClient, GcsError } from "../src/cloud/gcs.js";
 import { CrmRepository, MessageRepository, type Db } from "../src/storage/index.js";
 import { TelegramRepository, tgExternalId } from "../src/storage/telegram.js";
 import { TG_FILE_MAX_BYTES, TgApiError, TgBotApi, type TgBotApiLike } from "../src/telegram/bot-api.js";
 import { tgCommand } from "../src/telegram/cli.js";
 import { tgContentOf } from "../src/telegram/content.js";
-import { runTgWorkerLoop, TelegramInbound, tgConnectionInput, tgMediaContentType, tgMediaObjectName, type TgInboundOptions } from "../src/telegram/inbound.js";
+import {
+  runTgWorkerLoop,
+  TelegramInbound,
+  tgConnectionIdOf,
+  tgConnectionInput,
+  tgMediaContentType,
+  tgMediaObjectName,
+  tgTransientMediaError,
+  type TgInboundOptions,
+} from "../src/telegram/inbound.js";
 import { buildTgStatus, TgRemoteStatus, writeTgStatusFile } from "../src/telegram/status.js";
 import { startTgWebhookServer } from "../src/telegram/webhook-server.js";
 import { Secret } from "../src/whatsapp/config.js";
 import { WhatsAppInbound } from "../src/whatsapp/inbound.js";
+import type { InquiryParserLike } from "../src/messages/drafts.js";
+import { InquiryParser, RuleBasedInquiryParser, type MessagesParseClient } from "../src/parser/index.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 import { startGcsMock } from "./helpers/gcs-mock.js";
-import { fail, ok, startTgApiMock } from "./helpers/tg-api-mock.js";
+import { fail, ok, startTgApiMock, type TgApiReply } from "./helpers/tg-api-mock.js";
 import {
   BOT,
   BOT_ID,
@@ -133,9 +144,9 @@ describe("tg-worker: business accounts (the allowlist)", () => {
     // a held row is no attempt: the claim's count is given back
     expect((await db.query<{ attempts: number }>("SELECT attempts FROM crm_tg_inbox WHERE held_connection IS NOT NULL")).rows.map((r) => r.attempts)).toEqual([0, 0]);
 
-    // sudo g9crm tg allow (the only account waiting)
+    // sudo g9crm tg allow <사용자 ID>
     const out: string[] = [];
-    expect(await tgCommand("tg-allow", {}, {}, { openDb: async () => shared(), out: (l) => out.push(l), err: (l) => out.push(l) })).toBe(0);
+    expect(await tgCommand("tg-allow", { user: String(OWNER.id) }, {}, { openDb: async () => shared(), out: (l) => out.push(l), err: (l) => out.push(l) })).toBe(0);
     expect(out.join("\n")).toContain(`허용했습니다: @g9_motors_test (G9 Motors Test) · 사용자 ID ${OWNER.id}`);
     expect(out.join("\n")).toContain("보류했던 업데이트 2건");
     const r = await run();
@@ -152,7 +163,7 @@ describe("tg-worker: business accounts (the allowlist)", () => {
     for (const s of [String(OWNER.id), CONNECTION_ID, "g9_motors_test", "G9 Motors", "Sorento"]) expect(joined).not.toContain(s);
   });
 
-  it("empties a denied account's updates, a group chat and an unsubscribed kind (foreign, ignored); a connection that is off holds until it is on", async () => {
+  it("empties a denied account's updates, a group chat and an unsubscribed kind (foreign, ignored); an allowed account's are applied whatever the stored connection state", async () => {
     // a stranger connected the public bot to their own business account, then was denied
     await ingest(businessConnection(nextId(), { id: OTHER_CONNECTION_ID, owner: STRANGER }));
     await run();
@@ -172,13 +183,112 @@ describe("tg-worker: business accounts (the allowlist)", () => {
     expect(await count("crm_customers")).toBe(0);
     expect(lines).toContain("tg-worker connection enabled owner=denied rights=can_reply");
 
-    // our account turned the bot off: its messages wait; on again: released and applied in the same pass
-    await ingest(businessConnection(nextId(), { enabled: false }), msg({ message_id: 4, at: AT, text: "hello while off" }));
-    expect(await run()).toMatchObject({ connections: 1, held: 1, messages: 0 });
+    // our account turned the bot off, and that update was stored before a message sent while it was on (Telegram queues
+    // connection updates per account and messages per chat, delivered in parallel): applied all the same - Telegram
+    // sends business updates only while a connection is on; an edit and a delete of that chat too
+    await ingest(businessConnection(nextId(), { enabled: false }), msg({ message_id: 4, at: AT, text: "sent while on" }));
+    expect(await run()).toMatchObject({ connections: 1, held: 0, messages: 1 });
     expect(lines).toContain("tg-worker connection disabled owner=allowed rights=none");
+    expect((await logged(4)).text).toBe("sent while on");
+    await ingest(editedBusinessMessage(nextId(), { message_id: 4, at: AT, edited_at: t(20), text: "sent while on (edited)" }), deletedBusinessMessages(nextId(), [4]));
+    expect(await run()).toMatchObject({ edits: 1, deletes: 1, held: 0 });
+    expect(await logged(4)).toMatchObject({ text: "sent while on (edited)", data: { deleted_at: "2026-10-10T06:00:30.000Z" } });
+    // a row held for an allowed account's connection that was off (as before this fix): the next pass's sweep releases it
+    await ingest(msg({ message_id: 5, at: AT, text: "held by an earlier build" }));
+    const [old] = await tg.claimTgInbox();
+    await tg.holdTgInbox(old!.id, CONNECTION_ID);
+    expect(await run()).toMatchObject({ released: 1, messages: 1, held: 0 });
+    expect(lines).toContain("tg-worker held rows of decided accounts released=1 deleted=0");
+    expect((await logged(5)).text).toBe("held by an earlier build");
+    // on again: nothing was waiting
     await ingest(businessConnection(nextId(), { enabled: true }));
-    expect(await run()).toMatchObject({ inbox_rows: 2, connections: 1, released: 1, messages: 1 });
-    expect((await logged(4)).text).toBe("hello while off");
+    expect(await run()).toMatchObject({ inbox_rows: 1, connections: 1, released: 0 });
+    expect(await tg.tgInboxCounts()).toMatchObject({ held: 0, parked: 0 });
+  });
+
+  it("holds only while nobody has decided: a pending account's updates wait even when its connection is on or off; tg deny deletes them", async () => {
+    await ingest(businessConnection(nextId(), { enabled: false }), msg({ message_id: 1, at: AT, text: "pending account, connection off" }));
+    expect(await run()).toMatchObject({ connections: 1, held: 1, messages: 0 });
+    await ingest(businessConnection(nextId(), { enabled: true }), msg({ message_id: 2, at: AT, text: "pending account, connection on" }));
+    expect(await run()).toMatchObject({ connections: 1, held: 1, released: 0, messages: 0 });
+    expect(await tg.tgInboxCounts()).toMatchObject({ held: 2 });
+    // denied: the bodies go with the decision (the CLI's statement picks the account's connections itself)
+    await tg.setOwner(OWNER.id, "denied", "test");
+    expect(await tg.deleteHeldForOwner(OWNER.id)).toBe(2);
+    expect(await tg.tgInboxCounts()).toMatchObject({ held: 0, pending: 0 });
+    expect(await count("crm_customers")).toBe(0);
+  });
+
+  it("never leaves a row held for an allowed account when tg allow lands between gate() and the hold (the sweep after the hold)", async () => {
+    await connected({}, null);
+    await ingest(msg({ message_id: 1, at: AT, text: "Need Kia Ray 2020" }));
+    const w = worker();
+    const [row] = await tg.claimTgInbox();
+    // the worker read the decision: pending → hold
+    const r = await w.processUpdate(row!.raw, row!.received_at);
+    expect(r.hold).toBe(CONNECTION_ID);
+    // `tg allow` commits now: its release finds nothing held yet
+    await tg.setOwner(OWNER.id, "allowed", "test");
+    expect(await tg.releaseHeldForOwner(OWNER.id)).toBe(0);
+    // the worker's hold - and the sweep right after it sees the decision
+    expect(await w.settle(row!.id, r)).toEqual({ released: 1, deleted: 0 });
+    expect(await tg.tgInboxCounts()).toMatchObject({ held: 0, pending: 1 });
+    expect(await run()).toMatchObject({ inbox_rows: 1, messages: 1, held: 0 });
+    expect((await logged(1)).text).toBe("Need Kia Ray 2020");
+  });
+
+  it("applies in the same pass a row whose account tg allow allowed while the worker was between its decision read and the hold", async () => {
+    await connected({}, null);
+    await ingest(msg({ message_id: 1, at: AT, text: "Need Kia Ray 2020" }));
+    let allowed = false;
+    class AllowMidway extends TelegramInbound {
+      override async processUpdate(raw: Buffer, receivedAt?: string) {
+        const r = await super.processUpdate(raw, receivedAt);
+        if (!allowed) {
+          allowed = true;
+          // tg allow commits after gate() read "pending" and before the hold: its release finds nothing held yet
+          await tg.setOwner(OWNER.id, "allowed", "test");
+          expect(await tg.releaseHeld([CONNECTION_ID])).toBe(0);
+        }
+        return r;
+      }
+    }
+    const w = new AllowMidway(db, { now: () => clock, log: (l) => lines.push(l) });
+    expect(await w.runOnce()).toMatchObject({ inbox_rows: 2, held: 1, released: 1, messages: 1 });
+    expect(await tg.tgInboxCounts()).toMatchObject({ held: 0, pending: 0, processed: 1 });
+  });
+
+  it("releases on the next pass a row held while tg allow's transaction was still open (its release ran before the hold, its commit after the sweep)", async () => {
+    await connected({}, null);
+    await ingest(msg({ message_id: 1, at: AT, text: "Need Kia Ray 2020" }));
+    const w = worker();
+    const [row] = await tg.claimTgInbox();
+    const r = await w.processUpdate(row!.raw, row!.received_at);
+    // the CLI's release statement ran inside its transaction before the hold: nothing to release
+    expect(await tg.releaseHeldForOwner(OWNER.id)).toBe(0);
+    // the hold, and a sweep that cannot see the uncommitted decision yet
+    expect(await w.settle(row!.id, r)).toEqual({ released: 0, deleted: 0 });
+    expect(await tg.tgInboxCounts()).toMatchObject({ held: 1 });
+    // the decision commits: the next pass's sweep releases the row and applies it
+    await tg.setOwner(OWNER.id, "allowed", "test");
+    expect(await run()).toMatchObject({ released: 1, messages: 1, held: 0 });
+    expect(await tg.tgInboxCounts()).toMatchObject({ held: 0, pending: 0, processed: 1 });
+  });
+
+  it("deletes, never keeps, a row held as tg deny lands - and a denied account's rows held earlier go with the next sweep", async () => {
+    await connected({}, null);
+    await ingest(msg({ message_id: 1, at: AT, text: "someone else's chat" }), msg({ message_id: 2, at: AT, text: "and another" }));
+    const w = worker();
+    const [a, b] = await tg.claimTgInbox();
+    const ra = await w.processUpdate(a!.raw, a!.received_at);
+    await tg.setOwner(OWNER.id, "denied", "test");
+    expect(await tg.deleteHeldForOwner(OWNER.id)).toBe(0);
+    expect(await w.settle(a!.id, ra)).toEqual({ released: 0, deleted: 1 });
+    // a row held before the decision (and missed by the CLI) is deleted by the next pass's sweep
+    await tg.holdTgInbox(b!.id, CONNECTION_ID);
+    expect(await run()).toMatchObject({ held_deleted: 1, inbox_rows: 0 });
+    expect(lines).toContain("tg-worker held rows of decided accounts released=0 deleted=1");
+    expect(await count("crm_tg_inbox")).toBe(0);
   });
 
   it("asks getBusinessConnection for a connection it has not seen; without the Bot API, or when it fails, the row is retried", async () => {
@@ -204,6 +314,100 @@ describe("tg-worker: business accounts (the allowlist)", () => {
     } finally {
       await mock.close();
     }
+  });
+
+  it("defers a row while getBusinessConnection fails for a temporary reason: no attempt counted, retry_after honoured, at most an hour apart, never parked within 7 days", async () => {
+    await tg.setOwner(OWNER.id, "allowed", "test");
+    let reply: TgApiReply = fail(429, "Too Many Requests: retry after 600", 600);
+    const mock = await startTgApiMock({ token: TG_TOKEN, routes: { getBusinessConnection: () => reply } });
+    const inbox = async () =>
+      (await db.query<{ attempts: number; parked: boolean; last_error: string | null; result: unknown; wait: number; raw_len: number }>(
+        `SELECT attempts, parked_at IS NOT NULL AS parked, last_error, result, round(extract(epoch FROM next_attempt_at - now()))::int AS wait,
+                length(raw)::int AS raw_len FROM crm_tg_inbox WHERE processed_at IS NULL ORDER BY id`,
+      )).rows;
+    try {
+      const api = new TgBotApi({ base: mock.base, token: new Secret(TG_TOKEN) });
+      await ingest(msg({ message_id: 1, at: AT, text: "hello" }));
+      // rate-limited: due again after retry_after, not after the 30 s step; the claim's attempt is given back
+      expect(await run({ api })).toMatchObject({ inbox_rows: 1, failed_rows: 1, deferred_rows: 1, parked_rows: 0, messages: 0 });
+      let [row] = await inbox();
+      expect(row).toMatchObject({ attempts: 0, parked: false, last_error: "TgApiError:RATE", result: { deferred: 1 } });
+      expect(row!.wait).toBeGreaterThanOrEqual(598);
+      // unreachable, overloaded, refusing the token: 12 more deferrals (5 would have parked it before), at most an hour apart
+      for (const [i, r] of [{ status: 502, text: "Bad Gateway" }, fail(401, "Unauthorized"), fail(500, "Internal Server Error")].flatMap((x) => [x, x, x, x]).entries()) {
+        reply = r;
+        await due();
+        expect(await run({ api }), `deferral ${i + 2}`).toMatchObject({ deferred_rows: 1, parked_rows: 0 });
+      }
+      [row] = await inbox();
+      expect(row).toMatchObject({ attempts: 0, parked: false, last_error: "TgApiError:SERVER", result: { deferred: 13 } });
+      expect(row!.raw_len).toBeGreaterThan(0);
+      expect(row!.wait).toBeGreaterThan(3500);
+      expect(row!.wait).toBeLessThanOrEqual(3600);
+      expect(lines.join("\n")).toMatch(/tg-worker inbox=\d+ deferred error=TgApiError:SERVER retry_in=3600s/u);
+      // the API answers again: applied, and the next deferral run starts from 30 s
+      reply = ok(businessConnectionObject());
+      await due();
+      expect(await run({ api })).toMatchObject({ inbox_rows: 1, messages: 1, failed_rows: 0, deferred_rows: 0 });
+
+      // a row 8 days old (someone else's connection, never seen) still failing: parked at last, its body emptied
+      reply = { status: 503, text: "Service Unavailable" };
+      await ingest(msg({ message_id: 1, at: AT, customer: BUYER2, text: "a chat of another account", connection: OTHER_CONNECTION_ID }));
+      await db.exec("UPDATE crm_tg_inbox SET received_at = now() - interval '8 days' WHERE processed_at IS NULL");
+      expect(await run({ api })).toMatchObject({ deferred_rows: 1, parked_rows: 1 });
+      expect(await tg.tgInboxCounts()).toMatchObject({ parked: 1, pending: 0 });
+      expect((await db.query<{ n: number }>("SELECT length(raw)::int AS n FROM crm_tg_inbox WHERE parked_at IS NOT NULL")).rows).toEqual([{ n: 0 }]);
+      expect(lines.join("\n")).toMatch(/deferred error=TgApiError:SERVER retry_in=\d+s parked \(7 days\)/u);
+      for (const s of [TG_TOKEN, CONNECTION_ID, OTHER_CONNECTION_ID, mock.base, "Too Many Requests"]) expect(lines.join("\n")).not.toContain(s);
+    } finally {
+      await mock.close();
+    }
+  });
+
+  it("holds a row whose connection the Bot API does not know (released when it is seen and its account allowed, else expired); a parked body is kept only for an allowed account", async () => {
+    await tg.setOwner(OWNER.id, "allowed", "test");
+    const UNKNOWN = "test-connection-0009-not-real";
+    const mock = await startTgApiMock({ token: TG_TOKEN, routes: { getBusinessConnection: fail(400, "Bad Request: business connection not found") } });
+    try {
+      const api = new TgBotApi({ base: mock.base, token: new Secret(TG_TOKEN) });
+      await ingest(msg({ message_id: 1, at: AT, text: "sent before the connection was known", connection: UNKNOWN }));
+      expect(await run({ api })).toMatchObject({ inbox_rows: 1, held: 1, failed_rows: 0, messages: 0 });
+      expect((await db.query("SELECT held_connection, attempts, length(raw) > 0 AS body FROM crm_tg_inbox")).rows).toEqual([{ held_connection: UNKNOWN, attempts: 0, body: true }]);
+      expect(lines).toContain("tg-worker connection unknown to the Bot API (TgApiError:INPUT): held until it is seen (TG_HELD_DAYS)");
+      // its business_connection arrives, the account is allowed: released and applied in the same pass
+      await ingest(businessConnection(nextId(), { id: UNKNOWN }));
+      expect(await run({ api })).toMatchObject({ connections: 1, released: 1, messages: 1 });
+      expect((await logged(1)).text).toBe("sent before the connection was known");
+      // one never seen again is deleted after TG_HELD_DAYS by the housekeeping
+      await ingest(msg({ message_id: 2, at: AT, customer: BUYER2, text: "never seen", connection: "test-connection-0010-not-real" }));
+      expect(await run({ api })).toMatchObject({ held: 1 });
+      await db.exec("UPDATE crm_tg_inbox SET held_at = now() - interval '8 days' WHERE held_connection IS NOT NULL");
+      expect(await tg.expireHeld(7)).toBe(1);
+      expect(await tg.tgInboxCounts()).toMatchObject({ held: 0, pending: 0, parked: 0 });
+    } finally {
+      await mock.close();
+    }
+
+    // counted failures: a row of a connection nobody knows (no Bot API to ask) is parked with its body emptied; one of
+    // an allowed account keeps it for a person to look at
+    await ingest(msg({ message_id: 3, at: AT, customer: BUYER2, text: "unknown connection", connection: "test-connection-0011-not-real" }));
+    for (let i = 1; i <= 5; i += 1) {
+      expect(await run()).toMatchObject({ failed_rows: 1, deferred_rows: 0, parked_rows: i === 5 ? 1 : 0 });
+      await due();
+    }
+    class Failing extends TelegramInbound {
+      override async processUpdate(): Promise<never> {
+        throw Object.assign(new Error("connection reset"), { name: "BrokenDriver" });
+      }
+    }
+    await ingest(msg({ message_id: 4, at: AT, text: "ours, failing", connection: UNKNOWN }));
+    const failing = new Failing(db, { now: () => clock, log: (l) => lines.push(l) });
+    for (let i = 1; i <= 5; i += 1) {
+      await failing.runOnce();
+      await due();
+    }
+    const { rows } = await db.query<{ last_error: string; body: boolean }>("SELECT last_error, length(raw) > 0 AS body FROM crm_tg_inbox WHERE parked_at IS NOT NULL ORDER BY id");
+    expect(rows).toEqual([{ last_error: "UnknownConnection", body: false }, { last_error: "BrokenDriver", body: true }]);
   });
 });
 
@@ -301,11 +505,12 @@ describe("tg-worker: customers", () => {
 });
 
 describe("tg-worker: the message log", () => {
-  it("logs customer messages and staff replies (Web or app, the away message, the bot) by account · chat · message id; a redelivery adds nothing", async () => {
+  it("logs customer messages and staff replies (Web or app, an automatic message, the bot) by account · chat · message id; a redelivery adds nothing", async () => {
     await connected();
     await ingest(
       msg({ message_id: 10, at: t(0), text: "Do you have Kia Sorento 2019?" }),
       msg({ message_id: 11, at: t(5), from: OWNER, text: "Yes, lot 3", extra: { reply_to_message: { message_id: 10, date: unix(t(0)), chat: privateChat(BUYER), text: "quoted" } } }),
+      // the account's away, greeting or scheduled message
       msg({ message_id: 12, at: t(6), from: OWNER, text: "We are away until Monday", extra: { is_from_offline: true } }),
       msg({ message_id: 13, at: t(7), from: BOT, text: "Bot reply", extra: { sender_business_bot: tgUser(BOT) } }),
     );
@@ -315,9 +520,12 @@ describe("tg-worker: the message log", () => {
     expect(m10).toMatchObject({ channel: "telegram", direction: "in", source: "live", state: "open", draft: true, lang: "en", data: { business: true } });
     expect(m10.labels.map((h) => h.label)).toEqual(["inquiry.stock"]);
     expect(await logged(11)).toMatchObject({ direction: "echo", state: "done", draft: false, labels: [], label_source: null, context_id: m10.external_id, customer_id: m10.customer_id });
-    expect((await logged(11)).data).not.toHaveProperty("away");
-    expect(await logged(12)).toMatchObject({ direction: "echo", data: { away: true } });
+    expect((await logged(11)).data).not.toHaveProperty("automatic");
+    expect(await logged(12)).toMatchObject({ direction: "echo", data: { automatic: true } });
+    // the 0.9.0 drafts' key is gone (unreleased: nothing to migrate)
+    expect((await logged(12)).data).not.toHaveProperty("away");
     expect(await logged(13)).toMatchObject({ direction: "echo", data: { by_bot: true } });
+    expect((await logged(13)).data).not.toHaveProperty("automatic");
     // staff replies never move the 24-hour time
     expect((await tg.tgContact(m10.customer_id!))!.last_inbound_at).toBe("2026-10-10T06:00:00.000Z");
     // the same message delivered again under another update id
@@ -330,6 +538,34 @@ describe("tg-worker: the message log", () => {
     expect(await run()).toMatchObject({ messages: 1, duplicates: 0 });
     expect((await logged(10, BUYER)).text).toBe("Do you have Kia Sorento 2019?");
     expect((await messages.getMessageByExternalId("telegram", tgExternalId(STRANGER.id, BUYER.id, 10)))!.text).toBe("Same id, other account");
+  });
+
+  it("logs a customer's automatic message (their own away or greeting reply, is_from_offline) as theirs, classified - never a draft, an inquiry or their language", async () => {
+    await connected();
+    // a dealer whose app names no language; our staff wrote first
+    const dealer: TgPerson = { id: 7000000131, first_name: "Test", last_name: "Dealer" };
+    const greeting = "Здравствуйте! Спасибо за обращение в Test Auto LLC. Мы продаём Hyundai, Kia и Toyota 2019-2021. Ответим скоро.";
+    await ingest(
+      msg({ message_id: 1, at: t(0), customer: dealer, from: OWNER, text: "Hello, do you still need cars from Korea?" }),
+      msg({ message_id: 2, at: t(1), customer: dealer, text: greeting, extra: { is_from_offline: true } }),
+    );
+    expect(await run()).toMatchObject({ messages: 1, echoes: 1, customers_created: 1, failed_rows: 0 });
+    const auto = await logged(2, dealer);
+    expect(auto).toMatchObject({ direction: "in", state: "open", draft: false, data: { business: true, automatic: true } });
+    expect(auto.labels.length).toBeGreaterThan(0);
+    const id = (await customerOf(dealer))!;
+    // not Russian from their automatic text
+    expect((await crm.getCustomer(id))!.language).toBe("en");
+    // past the quiet period: no inquiry built from it
+    clock = new Date("2026-10-10T06:20:00Z");
+    expect(await run()).toMatchObject({ inquiries: 0 });
+    expect(await count("crm_inquiries")).toBe(0);
+    // their own first message names the language and drafts as usual
+    await ingest(msg({ message_id: 3, at: "2026-10-10T06:20:00Z", customer: dealer, text: "Нужен Kia Sorento 2019 дизель" }));
+    await run();
+    expect((await crm.getCustomer(id))!.language).toBe("ru");
+    expect(await logged(3, dealer)).toMatchObject({ draft: true });
+    expect((await logged(3, dealer)).data).not.toHaveProperty("automatic");
   });
 
   it("maps every content type: photo (largest), album, video note, animation, voice, document, sticker and poll (done), location, venue, forward", async () => {
@@ -429,6 +665,47 @@ describe("tg-worker: drafts and inquiries", () => {
     ]);
     expect((await messages.listMessages({ customer_id: customer })).every((m) => m.inquiry_id === inquiry!.inquiry_id && !m.draft)).toBe(true);
     expect(lines).toContain(`tg-worker inquiry=${inquiry!.inquiry_id} customer=${customer} messages=3`);
+  });
+
+  it("gives the inquiry parser the customer's names, so the copy Claude gets has them masked - Telegram names and username, the WhatsApp profile name", async () => {
+    await connected();
+    const seen: Array<{ channel: string; text: string; names: readonly string[] | undefined }> = [];
+    const capture = (channel: string): InquiryParserLike => ({
+      parse: async (text, customerId, opts) => (seen.push({ channel, text, names: opts?.names }), new RuleBasedInquiryParser().parse(text, customerId, opts)),
+    });
+    const text = "Hi, Test Buyer here (test_buyer_77), need Kia Sorento 2018 2019 2020, budget 15 000 USD";
+    await ingest(msg({ message_id: 1, at: at("00:00"), text }));
+    clock = new Date(at("05:00"));
+    expect(await run({ parser: capture("telegram") })).toMatchObject({ inquiries: 1 });
+    // WhatsApp: the same flusher, the stored and profile names
+    const wa = new WhatsAppInbound(db, { now: () => clock, log: (l) => lines.push(l), parser: capture("whatsapp") });
+    await messages.insertInbox(metaJson(textEnvelope({ id: "wamid.NAMES1", from: "15550100311", name: "Test Profile", body: "Need Hyundai Porter 2 2019 please", at: at("00:00") })));
+    expect(await wa.runOnce()).toMatchObject({ messages: 1, inquiries: 1 });
+    expect(seen).toEqual([
+      { channel: "telegram", text, names: ["Test Buyer", "Test", "Buyer", "test_buyer_77"] },
+      { channel: "whatsapp", text: "Need Hyundai Porter 2 2019 please", names: ["Test Profile"] },
+    ]);
+
+    // through the Claude parser (use_llm): the names are gone from what leaves the CRM, the years and the amount stay
+    const calls: Array<Record<string, unknown>> = [];
+    const extraction = {
+      makes: ["kia"], models: ["sorento"], year_min: 2018, year_max: 2020, budget_min: null, budget_max: 15000, currency: "USD", mileage_max_km: null,
+      fuels: [], transmissions: [], body_types: [], quantity: null, destination_country: null, colors: null, colors_excluded: null, options: null,
+      seats: null, accident: null, generations: null, generation_pref: null, intent: null, tiers: null, displacement_cc: null, first_registration: null,
+    };
+    const client: MessagesParseClient = { beta: { messages: { parse: async (params) => (calls.push(params), { stop_reason: "end_turn", parsed_output: extraction }) } } };
+    const claude = new InquiryParser({ useLlm: true, client, logger: { info: () => {}, warn: () => {} } });
+    await ingest(msg({ message_id: 2, at: at("10:00"), text: "Test again: Buyer wants a Kia Ray too, write to test_buyer_77" }));
+    clock = new Date(at("15:00"));
+    expect(await run({ parser: claude })).toMatchObject({ inquiries: 1 });
+    const sent = JSON.stringify(calls.map((c) => c.messages));
+    for (const s of ["Test", "Buyer", "test_buyer_77"]) expect(sent, s).not.toContain(s);
+    expect(sent).toContain("[NAME] again: [NAME] wants a Kia Ray too");
+    const customer = (await customerOf(BUYER))!;
+    expect((await crm.listInquiries(customer)).map((q) => [q.source, q.text]).sort()).toEqual([
+      ["telegram", text],
+      ["telegram", "Test again: Buyer wants a Kia Ray too, write to test_buyer_77"],
+    ]);
   });
 
   it("keeps one customer's WhatsApp and Telegram drafts apart: an inquiry per channel; a Telegram /stop closes only Telegram drafts", async () => {
@@ -602,6 +879,30 @@ describe("tg-worker: attachments", () => {
     expect(tgMediaContentType(null, JPEG)).toBe("application/octet-stream");
     expect(tgMediaObjectName("AgADBAADq7cxG", "ab".repeat(32), "image/jpeg", "2026-10-15T01:02:03Z")).toBe("media/telegram/2026/10/AgADBAADq7cxG.jpg");
     expect(tgMediaObjectName("../../x", "ab".repeat(32), "application/octet-stream", "2026-01-31T23:59:59Z")).toBe(`media/telegram/2026/01/${"ab".repeat(32)}.bin`);
+    // the three concrete Office types only: a sender-chosen "+xml" (or any other) subtype is stored as bytes, never as XML
+    const OOXML = ["wordprocessingml.document", "spreadsheetml.sheet", "presentationml.presentation"].map((t) => `application/vnd.openxmlformats-officedocument.${t}`);
+    for (const t of OOXML) expect(tgMediaContentType(t, NOT_PDF), t).toBe(t);
+    const XHTML = Buffer.from(`<x:html xmlns:x="http://www.w3.org/1999/xhtml"><x:script>fetch("/beacon")</x:script></x:html>`);
+    for (const t of [
+      "application/vnd.openxmlformats-officedocument.x+xml",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+      "application/vnd.openxmlformats-officedocument.drawing",
+      "application/xhtml+xml",
+      "application/xml",
+    ]) {
+      expect(tgMediaContentType(t, XHTML), t).toBe("application/octet-stream");
+    }
+    expect(tgMediaObjectName("u1", "ab".repeat(32), tgMediaContentType("application/vnd.openxmlformats-officedocument.x+xml", XHTML), "2026-10-15T01:02:03Z")).toBe("media/telegram/2026/10/u1.bin");
+    // the log keeps no "+" type either (the declared type is the sender's)
+    const evil = tgContentOf({ message_id: 1, date: unix(AT), chat: { id: 1, type: "private" }, document: { file_id: "test-file-id-x-not-real", file_unique_id: "test-uniq-x", mime_type: "application/vnd.openxmlformats-officedocument.x+xml" } });
+    expect([evil.media![0]!.mime_type, evil.files[0]!.mime_type]).toEqual([null, null]);
+    const docx = tgContentOf({ message_id: 1, date: unix(AT), chat: { id: 1, type: "private" }, document: { file_id: "test-file-id-y-not-real", file_unique_id: "test-uniq-y", mime_type: OOXML[0] } });
+    expect(docx.media![0]!.mime_type).toBe(OOXML[0]);
+    // the connection a body names, for a parked row's fate (no other value read)
+    expect(tgConnectionIdOf(tgJson(msg({ message_id: 1, at: AT, text: "x" })))).toBe(CONNECTION_ID);
+    expect(tgConnectionIdOf(tgJson(deletedBusinessMessages(1, [1], { connection: OTHER_CONNECTION_ID })))).toBe(OTHER_CONNECTION_ID);
+    expect(tgConnectionIdOf(tgJson(businessConnection(1)))).toBe(CONNECTION_ID);
+    for (const raw of [Buffer.from("not json"), tgJson({ update_id: 1, message: { text: "x" } }), Buffer.alloc(0)]) expect(tgConnectionIdOf(raw)).toBeNull();
   });
 
   it("stores attachments once in the bucket with an allowlisted type; the message's media item gains stored and sha256 - never a token or file path", async () => {
@@ -662,7 +963,7 @@ describe("tg-worker: attachments", () => {
     }
   });
 
-  it("is too large by the declared size, by getFile, by Telegram's refusal and by the download; fails after 5 attempts; skips without a bucket", async () => {
+  it("is too large by the declared size, by getFile, by Telegram's refusal and by the download; fails after 5 attempts for an error about the file; skips without a bucket", async () => {
     const BIG = TG_FILE_MAX_BYTES + 1;
     const mock = await startTgApiMock({
       token: TG_TOKEN,
@@ -671,7 +972,7 @@ describe("tg-worker: attachments", () => {
           const id = (req.json as { file_id: string }).file_id;
           if (id.includes("bigfile")) return ok({ file_id: id, file_unique_id: "test-uniq-bigfile", file_size: BIG });
           if (id.includes("refused")) return fail(400, "Bad Request: file is too big");
-          return fail(500, "Internal Server Error");
+          return fail(400, "Bad Request: invalid file_id");
         },
       },
     });
@@ -700,10 +1001,10 @@ describe("tg-worker: attachments", () => {
         { file_unique_id: "test-uniq-declared", status: "too_large", attempts: 1, last_error: "declared" },
         { file_unique_id: "test-uniq-bigfile", status: "too_large", attempts: 1, last_error: "getFile" },
         { file_unique_id: "test-uniq-refused", status: "too_large", attempts: 1, last_error: "download" },
-        { file_unique_id: "test-uniq-broken", status: "failed", attempts: 5, last_error: "TgApiError:SERVER" },
+        { file_unique_id: "test-uniq-broken", status: "failed", attempts: 5, last_error: "TgApiError:INPUT" },
       ]);
       expect(gcs.objects.size).toBe(0);
-      expect(lines.join("\n")).toContain("error=TgApiError:SERVER gave up");
+      expect(lines.join("\n")).toContain("error=TgApiError:INPUT gave up");
 
       // a download that runs past 20 MB while it is read
       const counting: TgBotApiLike = {
@@ -724,9 +1025,156 @@ describe("tg-worker: attachments", () => {
       expect(await run({ api })).toMatchObject({ messages: 1, media_skipped: 1 });
       expect(mock.requests.length).toBe(calls);
       expect(await tg.mediaCounts()).toEqual({ pending: 0, stored: 0, too_large: 4, failed: 1, skipped: 1 });
-      for (const s of [TG_TOKEN, "Internal Server Error", "file_9.zip"]) expect(lines.join("\n")).not.toContain(s);
+      for (const s of [TG_TOKEN, "invalid file_id", "file_9.zip"]) expect(lines.join("\n")).not.toContain(s);
     } finally {
       await mock.close();
+      await gcs.close();
+    }
+  });
+
+  it("tells temporary errors (Bot API, bucket, a short download) from errors about the file", () => {
+    for (const kind of ["NETWORK", "SERVER", "RATE", "AUTH"] as const) expect(tgTransientMediaError(new TgApiError(kind, "x")), kind).toBe(true);
+    for (const kind of ["INPUT", "PROTOCOL", "CONFLICT", "TOO_LARGE"] as const) expect(tgTransientMediaError(new TgApiError(kind, "x")), kind).toBe(false);
+    for (const status of [0, 408, 429, 500, 502, 503, 401, 403]) expect(tgTransientMediaError(new GcsError("put x", status)), String(status)).toBe(true);
+    for (const status of [400, 404, 412]) expect(tgTransientMediaError(new GcsError("put x", status)), String(status)).toBe(false);
+    expect(tgTransientMediaError(new RangeError("x"))).toBe(false);
+  });
+
+  it("retries an attachment through temporary errors - retry_after honoured, at most an hour apart, never failed within 7 days - and tg-media-retry puts failed rows back", async () => {
+    let mode: "rate" | "network" | "auth" | "server" | "short" | "ok" = "rate";
+    const api: TgBotApiLike = {
+      getMe: () => Promise.reject(new Error("unused")),
+      getWebhookInfo: () => Promise.reject(new Error("unused")),
+      getBusinessConnection: () => Promise.reject(new Error("unused")),
+      getFile: async (id) => {
+        if (mode === "rate") throw new TgApiError("RATE", "Telegram getFile 429 — Too Many Requests", 429, 429, 3600);
+        if (mode === "network") throw new TgApiError("NETWORK", "Telegram Bot API 에 닿지 못했습니다(getFile · TypeError)");
+        if (mode === "auth") throw new TgApiError("AUTH", "Telegram getFile 401 — Unauthorized", 401, 401);
+        if (mode === "server") throw new TgApiError("SERVER", "Telegram getFile 502", 502, 502);
+        return { file_id: id, file_unique_id: "test-uniq-t1", file_size: JPEG.length + (mode === "short" ? 1 : 0), file_path: "photos/file_t1.jpg" };
+      },
+      downloadFile: async () => new Uint8Array(JPEG),
+    };
+    const gcs = await startGcsMock();
+    const store = new GcsClient({ bucket: gcs.bucket, apiBase: gcs.base, tokens: { token: async () => gcs.token, invalidate: () => {} }, retryDelaysMs: [1, 1] });
+    const media = async () =>
+      (await db.query<{ status: string; attempts: number; last_error: string | null; wait: number }>(
+        "SELECT status, attempts, last_error, round(extract(epoch FROM next_attempt_at - now()))::int AS wait FROM crm_tg_media ORDER BY id",
+      )).rows[0]!;
+    const mediaDue = () => db.exec("UPDATE crm_tg_media SET next_attempt_at = now() - interval '1 second' WHERE status = 'pending'");
+    try {
+      await connected();
+      await ingest(msg({ message_id: 1, at: t(1), extra: { photo: tgPhoto("t1", JPEG.length) } }));
+      // rate-limited for an hour: the next try waits that long
+      expect(await run({ api, store })).toMatchObject({ messages: 1, media_stored: 0, media_failed: 0 });
+      expect(await media()).toMatchObject({ status: "pending", attempts: 1, last_error: "TgApiError:RATE" });
+      expect((await media()).wait).toBeGreaterThanOrEqual(3599);
+      // unreachable, a refused token, a server error, a download short of its size, the bucket failing: 14 more tries,
+      // still pending (5 would have failed it before), the wait capped at an hour
+      for (const m of ["network", "auth", "server", "short"] as const) {
+        mode = m;
+        for (let i = 0; i < 3; i += 1) {
+          await mediaDue();
+          expect(await run({ api, store }), `${m} ${i}`).toMatchObject({ media_failed: 0, media_stored: 0 });
+        }
+      }
+      mode = "ok";
+      gcs.failNext.push(503, 503, 503, 503, 503, 503);
+      for (let i = 0; i < 2; i += 1) {
+        await mediaDue();
+        expect(await run({ api, store })).toMatchObject({ media_failed: 0, media_stored: 0 });
+      }
+      expect(await media()).toMatchObject({ status: "pending", attempts: 15, last_error: "GcsError" });
+      expect((await media()).wait).toBeGreaterThan(3590);
+      expect((await media()).wait).toBeLessThanOrEqual(3600);
+      expect(lines.join("\n")).toMatch(/tg-worker media=\d+ failed attempt=\d+ error=SizeMismatch temporary/u);
+      // the outage is over: stored
+      await mediaDue();
+      expect(await run({ api, store })).toMatchObject({ media_stored: 1, media_failed: 0 });
+      expect([...gcs.objects.keys()]).toEqual([expect.stringMatching(/^media\/telegram\/\d{4}\/\d{2}\/test-uniq-t1\.jpg$/u)]);
+
+      // however long a row has retried, the interval never overflows; 7 days old, a temporary error fails it at last
+      mode = "network";
+      await ingest(msg({ message_id: 2, at: t(2), extra: { photo: tgPhoto("t2", JPEG.length) } }));
+      expect(await run({ api, store })).toMatchObject({ messages: 1, media_failed: 0 });
+      await db.exec("UPDATE crm_tg_media SET attempts = 60 WHERE status = 'pending'");
+      await mediaDue();
+      expect(await run({ api, store })).toMatchObject({ media_failed: 0 });
+      const long = (await db.query<{ attempts: number; wait: number }>("SELECT attempts, round(extract(epoch FROM next_attempt_at - now()))::int AS wait FROM crm_tg_media WHERE status = 'pending'")).rows;
+      expect(long).toHaveLength(1);
+      expect(long[0]!.attempts).toBe(61);
+      expect(long[0]!.wait).toBeGreaterThan(3590);
+      expect(long[0]!.wait).toBeLessThanOrEqual(3600);
+      await db.exec("UPDATE crm_tg_media SET created_at = now() - interval '8 days' WHERE status = 'pending'");
+      await mediaDue();
+      expect(await run({ api, store })).toMatchObject({ media_failed: 1 });
+      expect(lines.join("\n")).toMatch(/error=TgApiError:NETWORK temporary gave up/u);
+      expect(await tg.mediaCounts()).toMatchObject({ failed: 1, stored: 1, pending: 0 });
+      // crm tg-media-retry: back in line, attempts and error cleared - and fetched once the API works
+      expect(await tg.requeueFailedMedia()).toBe(1);
+      expect(await db.query("SELECT status, attempts, last_error FROM crm_tg_media WHERE file_unique_id = 'test-uniq-t2'")).toMatchObject({ rows: [{ status: "pending", attempts: 0, last_error: null }] });
+      expect(await tg.requeueFailedMedia()).toBe(0);
+      mode = "ok";
+      expect(await run({ api, store })).toMatchObject({ media_stored: 1, media_failed: 0 });
+      expect(await tg.mediaCounts()).toMatchObject({ failed: 0, stored: 2, pending: 0 });
+      for (const s of ["photos/file_t1.jpg", "test-file-id", "Too Many Requests", "Unauthorized"]) expect(lines.join("\n")).not.toContain(s);
+    } finally {
+      await gcs.close();
+    }
+  });
+
+  it("an edit that replaces the attachment keeps the earlier item in data.edits and fetches the new file; the earlier copy stays in the bucket", async () => {
+    const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 3)]);
+    const bytes: Record<string, Buffer> = { "test-uniq-first": JPEG, "test-uniq-second": PNG, "test-uniq-third": NOT_PDF };
+    const api: TgBotApiLike = {
+      getMe: () => Promise.reject(new Error("unused")),
+      getWebhookInfo: () => Promise.reject(new Error("unused")),
+      getBusinessConnection: () => Promise.reject(new Error("unused")),
+      getFile: async (id) => {
+        const unique = id.replace(/^test-file-id-/u, "test-uniq-").replace(/-not-real$/u, "");
+        return { file_id: id, file_unique_id: unique, file_size: bytes[unique]!.length, file_path: `documents/${unique}.bin` };
+      },
+      downloadFile: async (path) => new Uint8Array(bytes[path.replace(/^documents\//u, "").replace(/\.bin$/u, "")]!),
+    };
+    const gcs = await startGcsMock();
+    const store = new GcsClient({ bucket: gcs.bucket, apiBase: gcs.base, tokens: { token: async () => gcs.token, invalidate: () => {} }, retryDelaysMs: [1, 1] });
+    try {
+      await connected();
+      await ingest(msg({ message_id: 1, at: t(0), caption: "this one", extra: { photo: tgPhoto("first", JPEG.length) } }));
+      expect(await run({ api, store })).toMatchObject({ messages: 1, media_stored: 1 });
+      const firstItem = (await logged(1)).media![0]!;
+      expect(firstItem).toMatchObject({ kind: "image", file_unique_id: "test-uniq-first", stored: true });
+      // Edit → replace photo, the same caption
+      await ingest(editedBusinessMessage(nextId(), { message_id: 1, at: t(0), edited_at: t(10), caption: "this one", extra: { photo: tgPhoto("second", PNG.length) } }));
+      expect(await run({ api, store })).toMatchObject({ edits: 1, duplicates: 0, media_stored: 1 });
+      const edited = await logged(1);
+      expect(edited).toMatchObject({ type: "image", text: "this one", data: { edited_at: "2026-10-10T06:00:10.000Z", edits: [{ at: "2026-10-10T06:00:00.000Z", text: "this one", media: firstItem }] } });
+      expect(edited.media).toEqual([{ kind: "image", mime_type: "image/jpeg", size: PNG.length, file_unique_id: "test-uniq-second", stored: true, sha256: createHash("sha256").update(PNG).digest("hex") }]);
+      const rows = async () => (await db.query<{ idx: number; file_unique_id: string; status: string; attempts: number; object_name: string | null }>("SELECT idx, file_unique_id, status, attempts, object_name FROM crm_tg_media ORDER BY id")).rows;
+      // one queue row per item: it took the new file (and was stored again); the earlier object is still in the bucket
+      expect(await rows()).toEqual([{ idx: 0, file_unique_id: "test-uniq-second", status: "stored", attempts: 1, object_name: expect.stringMatching(/test-uniq-second\.bin$/u) }]);
+      expect([...gcs.objects.keys()].map((k) => k.replace(/^media\/telegram\/\d{4}\/\d{2}\//u, "")).sort()).toEqual(["test-uniq-first.jpg", "test-uniq-second.bin"]);
+      // a caption edit with the same photo: the text history only, nothing fetched again
+      await ingest(editedBusinessMessage(nextId(), { message_id: 1, at: t(0), edited_at: t(20), caption: "this one, 2019", extra: { photo: tgPhoto("second", PNG.length) } }));
+      expect(await run({ api, store })).toMatchObject({ edits: 1, media_stored: 0 });
+      const captioned = await logged(1);
+      expect(captioned.text).toBe("this one, 2019");
+      expect((captioned.data.edits as Array<Record<string, unknown>>).at(-1)).toEqual({ at: "2026-10-10T06:00:10.000Z", text: "this one" });
+      expect(captioned.media![0]).toMatchObject({ file_unique_id: "test-uniq-second", stored: true });
+      expect((await rows())[0]).toMatchObject({ file_unique_id: "test-uniq-second", status: "stored" });
+      // the photo replaced by a document: another kind and type
+      await ingest(editedBusinessMessage(nextId(), { message_id: 1, at: t(0), edited_at: t(25), caption: "this one, 2019", extra: { document: tgFile("third", { mime_type: "application/pdf", file_name: "spec.pdf", file_size: NOT_PDF.length }) } }));
+      expect(await run({ api, store })).toMatchObject({ edits: 1, media_stored: 1 });
+      const third = await logged(1);
+      expect(third).toMatchObject({ type: "document", media: [{ kind: "document", file_unique_id: "test-uniq-third", filename: "spec.pdf", stored: true }] });
+      expect((third.data.edits as Array<Record<string, unknown>>).at(-1)).toMatchObject({ text: "this one, 2019", media: { kind: "image", file_unique_id: "test-uniq-second", stored: true } });
+      expect(gcs.objects.size).toBe(3);
+      // an older edit delivered late changes nothing and queues nothing
+      await ingest(editedBusinessMessage(nextId(), { message_id: 1, at: t(0), edited_at: t(5), caption: "late", extra: { photo: tgPhoto("late", 10) } }));
+      expect(await run({ api, store })).toMatchObject({ edits: 0, duplicates: 1, media_stored: 0 });
+      expect((await rows()).map((r) => r.file_unique_id)).toEqual(["test-uniq-third"]);
+      expect(JSON.stringify((await db.query("SELECT media, data FROM crm_messages")).rows)).not.toMatch(/file_id|not-real|documents\//u);
+    } finally {
       await gcs.close();
     }
   });
@@ -824,7 +1272,14 @@ describe("tg-worker: status file", () => {
       await loop;
       expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ bot: { username: BOT_USERNAME, business: false }, webhook: { set: true, ours: true, error_kind: null } });
       expect(routes(mock)).toEqual(["getMe", "getWebhookInfo"]);
-      expect(out).toEqual(expect.arrayContaining(["tg-worker purged inbox rows=1", "tg-worker expired parked inbox rows=1 (never processed)", "tg-worker expired held inbox rows=1 (business account never allowed)"]));
+      expect(out).toEqual(
+        expect.arrayContaining([
+          "tg-worker purged inbox rows=1",
+          "tg-worker expired parked inbox rows=1 (never processed)",
+          "tg-worker expired held inbox rows=1 — 허용되지 않은 회사 계정의 보류 업데이트 1건 삭제(TG_HELD_DAYS)",
+        ]),
+      );
+      expect(out.join("\n")).not.toContain("never allowed");
       const { rows } = await db.query<{ update_id: string | null }>("SELECT update_id::text AS update_id FROM crm_tg_inbox");
       expect(rows).toEqual([{ update_id: null }]);
     } finally {

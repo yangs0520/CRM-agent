@@ -17,14 +17,16 @@
  *      running VM from a stopped one).
  *
  * Privacy: message texts leave the database only redacted (redactForLabeling: e-mail, phone, card, id, plate, handle
- * and the customer's own names masked - stored, WhatsApp profile and Telegram names, messages/aliases.ts); numbers and
- * Telegram user ids only as their last four digits, never a Telegram username. The dispatch body is the exact message
- * the customer would get. Approving only marks the dispatch approved and enqueues its outbox message, as on the admin
- * screen; nothing is sent while WA_SEND_ENABLED and TG_SEND_ENABLED are false, and a Telegram dispatch cannot be
- * approved at all in this kit (receive only - v6/approvals.ts). A MESSAGE_DRAFT only records a dispatch waiting for
- * approval (kind draft: the typed text, no lots), refused for a Telegram customer, outside the customer's 24-hour
- * window or after an opt-out. An INQUIRY_TEST stores nothing in the CRM tables; its request file (the typed text) is
- * deleted once answered and its result keeps the text only redacted. Log lines carry counts and error classes only.
+ * and the customer's own names masked - stored, WhatsApp profile and Telegram names, messages/aliases.ts; an approval
+ * card's inquiry text with its inquirer's names and its recipient's); numbers and Telegram user ids only as their last
+ * four digits, never a Telegram username; who sent a Telegram message only as staff / auto / bot. The dispatch body is
+ * the exact message the customer would get. Approving only marks the dispatch approved and enqueues its outbox
+ * message, as on the admin screen; nothing is sent while WA_SEND_ENABLED and TG_SEND_ENABLED are false, and a Telegram
+ * dispatch cannot be approved at all in this kit (receive only - v6/approvals.ts). A MESSAGE_DRAFT only records a
+ * dispatch waiting for approval (kind draft: the typed text, no lots), refused for a Telegram customer, outside the
+ * customer's 24-hour window or after an opt-out. An INQUIRY_TEST stores nothing in the CRM tables; its request file
+ * (the typed text) is deleted once answered and its result keeps the text only redacted. Log lines carry counts and
+ * error classes only.
  */
 import { createHash, randomBytes } from "node:crypto";
 import type { Customer } from "@crm/contracts";
@@ -35,7 +37,7 @@ import { customerAliases } from "../messages/aliases.js";
 import { redactForLabeling } from "../messages/dataset.js";
 import { FILE_OBJECTS, FILE_PARTS, isMessageLabel, LABEL_GROUPS, MESSAGE_LABELS, type FileObject, type FilePart, type LabelGroup, type MessageLabel } from "../messages/taxonomy.js";
 import type { Db } from "../storage/db.js";
-import { MESSAGE_STATES, MessageRepository, type ConsentRecord, type MessageState } from "../storage/messages.js";
+import { MESSAGE_STATES, MessageRepository, type ConsentRecord, type MessageState, type StoredMessage } from "../storage/messages.js";
 import { CrmRepository, DispatchStateError, type DispatchRow } from "../storage/repository.js";
 import { SettingsStore } from "../storage/settings.js";
 import { ConsentWithdrawnError, DispatchApprovals, SendUnavailableError } from "../v6/approvals.js";
@@ -178,10 +180,20 @@ export interface CloudMessage {
   text_redacted: string | null;
   labels: Array<{ label: string; source: string; confidence: number }>;
   state: MessageState;
-  /** Edited after it was sent (Telegram edits: data.edited_at); the text is the newest version. */
+  /**
+   * Edited after it was sent (Telegram edits: data.edited_at); the text is the newest version. Never for a location: a
+   * live location's moves arrive as edits, and Telegram does not mark them edited either.
+   */
   edited: boolean;
   /** Deleted in the chat (Telegram deletes: data.deleted_at); the CRM keeps the record, marked. */
   deleted: boolean;
+  /**
+   * Who sent it, where the channel says (Telegram). A company-side message (echo): "staff" (a person on Telegram Web or
+   * the app), "auto" (the account sent it by itself - its away, greeting or a scheduled message: data.automatic) or
+   * "bot" (the connected bot: data.by_bot). A customer message: "auto" when their own account sent it by itself (never
+   * made an inquiry), else null. WhatsApp and other channels: null.
+   */
+  sender: "staff" | "auto" | "bot" | null;
 }
 
 export interface CloudMessages {
@@ -336,8 +348,9 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
       text_redacted: m.text ? redactForLabeling(m.text, x?.names ?? customerNames(m.customer_name)) : null,
       labels: m.labels.map((h) => ({ label: h.label, source: h.source, confidence: h.confidence })),
       state: m.state,
-      edited: typeof m.data?.edited_at === "string",
+      edited: typeof m.data?.edited_at === "string" && m.type !== "location",
       deleted: typeof m.data?.deleted_at === "string",
+      sender: messageSender(m),
     };
   });
 
@@ -396,6 +409,17 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
   };
 }
 
+/**
+ * CloudMessage.sender from the stored flags (Telegram worker): data.by_bot, data.automatic (Telegram's is_from_offline:
+ * an away, greeting or scheduled message - on either side) and data.away, the name an earlier 0.9.0 build wrote.
+ */
+function messageSender(m: Pick<StoredMessage, "channel" | "direction" | "data">): CloudMessage["sender"] {
+  if (m.channel !== "telegram") return null;
+  const automatic = m.data?.automatic === true || m.data?.away === true;
+  if (m.direction === "echo") return m.data?.by_bot === true ? "bot" : automatic ? "auto" : "staff";
+  return m.direction === "in" && automatic ? "auto" : null;
+}
+
 /** What the exported customer objects add to the log row: language, channel, the Telegram id tail and the names to mask. */
 interface CustomerExtra {
   language: string | null;
@@ -423,6 +447,10 @@ async function pendingApproval(crm: CrmRepository, db: Db, d: DispatchRow, ctx: 
   const customer: Customer | null = recipients[0] ? await crm.getCustomer(recipients[0]) : null;
   const extra = customer ? (await customerExtras(db, [customer.customer_id])).get(customer.customer_id) : undefined;
   const inquiry = typeof d.inquiry_id === "string" ? await crm.getInquiry(d.inquiry_id) : null;
+  // the inquiry is masked with its inquirer's names as well as the recipient's: a cluster broadcast (METHOD 3) carries
+  // one customer's inquiry to another customer
+  const asker = inquiry && inquiry.customer_id !== customer?.customer_id ? ((await customerAliases(db, [inquiry.customer_id])).get(inquiry.customer_id) ?? []) : [];
+  const inquiryNames = [...new Set([...asker, ...(extra?.names ?? customerNames(customer?.name))])];
   const draft = d.kind === "draft";
   const { head, rows } = draft ? { head: ["담당자가 CRM 화면에서 쓴 메시지 — 차량 · 사진 없음" + (typeof d.drafted_by === "string" ? ` (${d.drafted_by})` : "")], rows: [] } : approvalRows(d, ctx);
   const xs = Array.isArray(d.items) ? (d.items as Array<Record<string, unknown>>) : [];
@@ -461,7 +489,7 @@ async function pendingApproval(crm: CrmRepository, db: Db, d: DispatchRow, ctx: 
         }
       : null,
     recipients: recipients.length,
-    inquiry_text_redacted: inquiry?.text ? redactForLabeling(inquiry.text, extra?.names ?? customerNames(customer?.name)) : null,
+    inquiry_text_redacted: inquiry?.text ? redactForLabeling(inquiry.text, inquiryNames) : null,
     body: String(d.body ?? ""),
     notes: head,
     items,

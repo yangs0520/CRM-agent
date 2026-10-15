@@ -145,12 +145,13 @@ button.small, button.btn.small { min-height: 34px; padding: 4px 10px; font-size:
 .status.fail { background: var(--danger-soft); color: var(--danger); }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
 .w { color: var(--amber); font-weight: 600; }
-/* channel chip (WhatsApp · Telegram) and the edited / deleted marks of a message */
+/* channel chip (WhatsApp · Telegram) and the automatic-reply / edited / deleted marks of a message */
 .chan { display: inline-block; font-size: 11px; font-weight: 600; border-radius: 6px; padding: 0 6px; line-height: 18px; border: 1px solid var(--line-strong); color: var(--muted); white-space: nowrap; vertical-align: middle; }
 .chan.ch-whatsapp { color: var(--success); border-color: currentColor; }
 .chan.ch-telegram { color: var(--accent-ink); border-color: currentColor; }
 .mark { display: inline-block; font-size: 11px; border-radius: 6px; padding: 0 6px; line-height: 18px; background: var(--surface-hover); color: var(--muted); white-space: nowrap; }
 .mark.del { background: var(--danger-soft); color: var(--danger); }
+.mark.auto { background: var(--amber-soft); color: var(--amber); }
 .msgrow.deleted .bubble { opacity: .7; }
 
 /* ── avatars, stage bar ── */
@@ -499,6 +500,13 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
   // channels the CRM receives (crm_messages.channel / the customer's channel) and who sends a company-side reply (echo) on each
   var CHANNEL_NAME = { whatsapp: 'WhatsApp', telegram: 'Telegram' };
   var ECHO_NAME = { whatsapp: '휴대폰 앱', telegram: 'Telegram (직원)' };
+  // who sent a Telegram company-side message (messages.json sender): staff, the account by itself (its away or greeting
+  // message, or a scheduled one), the connected bot - and the log title of each
+  var TG_SENDER = { staff: 'Telegram (직원)', auto: 'Telegram (자동 · 예약)', bot: 'Telegram (봇)' };
+  var TG_LOG_TITLE = { staff: '담당자 답장 (Telegram)', auto: '자동 · 예약 메시지 (Telegram)', bot: '봇 메시지 (Telegram)' };
+  // a customer message their own Telegram account sent by itself (sender auto on direction in): marked, never an inquiry
+  var AUTO_MARK = '자동 응답';
+  var AUTO_TITLE = '고객 계정이 자동으로 보낸 메시지(부재 · 인사 · 예약) — 문의로 만들지 않습니다';
   // Telegram is received from kit 0.9.0 and sent from 0.9.1: no window, no draft (the VM refuses MESSAGE_DRAFT for a Telegram customer)
   var TG_PILL = 'Telegram · 발송은 다음 판(0.9.1)';
   var TG_COMPOSER = 'Telegram 발송은 0.9.1 부터 — Telegram Web 에서 답하세요';
@@ -902,11 +910,19 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
   function channelName(ch) { var k = chanKey(ch); return own(CHANNEL_NAME, k) ? CHANNEL_NAME[k] : str(ch); }
   /* the channel as a chip (no raw channel value on the screen for the known ones) */
   function chanChip(ch) { var n = channelName(ch); return n ? h('span', { class: 'chan ch-' + (own(CHANNEL_NAME, chanKey(ch)) ? chanKey(ch) : 'other'), text: n }) : null; }
-  function echoName(ch) { var k = chanKey(ch); return own(ECHO_NAME, k) ? ECHO_NAME[k] : DIRECTION.echo; }
-  function dirName(x) { return x.direction === 'echo' ? echoName(x.channel) : DIRECTION[x.direction] || str(x.direction); }
-  /* 수정됨 · 삭제됨 (Telegram edits and deletes; the CRM keeps a deleted message, marked) */
+  /* who sent a company-side message (echo): the WhatsApp phone app, or on Telegram staff, the account by itself or the bot */
+  function echoName(x) {
+    var k = chanKey(x && x.channel), s = str(x && x.sender);
+    if (k === 'telegram' && own(TG_SENDER, s)) return TG_SENDER[s];
+    return own(ECHO_NAME, k) ? ECHO_NAME[k] : DIRECTION.echo;
+  }
+  function dirName(x) { return x.direction === 'echo' ? echoName(x) : DIRECTION[x.direction] || str(x.direction); }
+  /* a customer message their own account sent by itself (Telegram: away, greeting or scheduled) */
+  function autoReply(x) { return !!x && x.direction === 'in' && x.sender === 'auto'; }
+  /* 자동 응답 · 수정됨 · 삭제됨 (Telegram: the customer's account answering by itself, edits and deletes; the CRM keeps a deleted message, marked) */
   function changeMarks(x) {
-    return [x && x.edited ? h('span', { class: 'mark', text: '수정됨' }) : null, x && x.deleted ? h('span', { class: 'mark del', text: '삭제됨' }) : null].filter(Boolean);
+    return [autoReply(x) ? h('span', { class: 'mark auto', text: AUTO_MARK, title: AUTO_TITLE }) : null,
+      x && x.edited ? h('span', { class: 'mark', text: '수정됨' }) : null, x && x.deleted ? h('span', { class: 'mark del', text: '삭제됨' }) : null].filter(Boolean);
   }
   function nameOf(c) { return str(c && c.name).trim() || '이름 없음'; }
   function initials(c) {
@@ -1106,7 +1122,8 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
    * · a 문의 with no deal in progress → a new deal.
    */
   function suggestFor(x) {
-    if (x.direction !== 'in' || x.state === 'done' || !x.customer) return null;
+    // nothing from a message the customer's account sent by itself: it is never an inquiry
+    if (x.direction !== 'in' || x.state === 'done' || !x.customer || autoReply(x)) return null;
     var id = x.customer.customer_id, labels = arr(x.labels).map(function (l) { return str(l && l.label); });
     var d = dealsOf(id).filter(function (y) { return y.status === 'open'; })[0];
     if (!d) return model().full && !currentDeal(id) && labels.some(function (l) { return /^inquiry\./.test(l); }) ? { kind: 'new', text: '진행 중인 거래가 없습니다 — 이 문의로 새 거래를 만들까요?' } : null;
@@ -1138,7 +1155,7 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
   function lastLine(id) {
     var t = arr(model().thread[id]), x = t[t.length - 1];
     if (!x) { var p = arr(model().pending[id])[0]; return p ? '승인 대기: ' + str(p.body).split('\n')[0] : '메시지 없음 (최근 14일)'; }
-    var who = x.direction === 'echo' ? (chanKey(x.channel) === 'telegram' ? echoName(x.channel) + ': ' : '나(휴대폰): ') : x.direction === 'out' ? 'CRM: ' : '';
+    var who = x.direction === 'echo' ? (chanKey(x.channel) === 'telegram' ? echoName(x) + ': ' : '나(휴대폰): ') : x.direction === 'out' ? 'CRM: ' : autoReply(x) ? AUTO_MARK + ': ' : '';
     return who + (str(x.text_redacted).split('\n')[0] || '(' + (KIND_NAME[x.kind] || str(x.kind) || '내용 없음') + ')');
   }
   function contactRow(id, pressed, pick) {
@@ -1194,7 +1211,7 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     var bubble = h('div', { class: 'bubble' }, text ? [text] : [h('span', { class: 'kind', text: '(' + (KIND_NAME[x.kind] || str(x.kind) || '내용 없음') + ')' })]);
     if (dir !== 'in') {
       return h('div', { class: 'msgrow out ' + (dir === 'echo' ? 'phone' : 'crm') + (x.deleted ? ' deleted' : ''), 'data-message': id }, [bubble,
-        h('div', { class: 'bmeta' }, [dir === 'echo' ? echoName(x.channel) : 'CRM', origin ? ' · ' + origin : '', ' · ' + hm(x.at)].concat(changeMarks(x)))]);
+        h('div', { class: 'bmeta' }, [dir === 'echo' ? echoName(x) : 'CRM', origin ? ' · ' + origin : '', ' · ' + hm(x.at)].concat(changeMarks(x)))]);
     }
     var stKey = 'm:' + id + ':state', lbKey = 'm:' + id + ':labels';
     var acts = [];
@@ -1373,7 +1390,8 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
   function logEntry(it) {
     var x = it.x, ic = 'chat', title = '', text = '', chips = [];
     if (it.t === 'msg') {
-      title = x.direction === 'in' ? '고객 메시지' : x.direction === 'echo' ? '담당자 답장 (' + (chanKey(x.channel) === 'telegram' ? 'Telegram' : '휴대폰 앱') + ')' : 'CRM 발송';
+      title = x.direction === 'in' ? '고객 메시지' : x.direction !== 'echo' ? 'CRM 발송'
+        : chanKey(x.channel) === 'telegram' ? (own(TG_LOG_TITLE, str(x.sender)) ? TG_LOG_TITLE[str(x.sender)] : TG_LOG_TITLE.staff) : '담당자 답장 (휴대폰 앱)';
       text = str(x.text_redacted) || '(' + (KIND_NAME[x.kind] || str(x.kind)) + ')';
       if (x.direction === 'in') chips = arr(x.labels).map(labelChip).concat([stateChip(x.state)]);
       chips = chips.concat(changeMarks(x));

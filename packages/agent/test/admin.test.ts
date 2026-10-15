@@ -370,6 +370,12 @@ describe("message log (메시지 로그)", () => {
     await has("?obj=engine", ["Нужно видео", "send photo of the engine"], ["كم سعر"]);
     await has("?state=done", ["صباح الخير", "хороший вариант"], ["Нужно видео"]);
     await has("?state=all&dir=echo", ["хороший вариант", "휴대폰 앱 (echo)", "메시지 1건"], ["Нужно видео"]);
+    // the direction filter names every company-side message (WhatsApp phone app and Telegram account alike, SCR-8); a
+    // WhatsApp row still says where it came from
+    const echoes = await list("?state=all&dir=echo");
+    expect(echoes).toContain('<option value="echo" selected>회사 쪽 답장 (echo)</option>');
+    expect(echoes).not.toContain('<option value="echo" selected>휴대폰 앱 (echo)</option>');
+    expect(echoes).toContain('<div class="muted">휴대폰 앱 (echo)</div>');
     await has("?src=manual", ["조건에 맞는 메시지가 없습니다"], ["Нужно видео"]);
     await has("?src=none&state=all", ["хороший вариант"], ["Нужно видео"]);
     await has("?days=today", ["Нужно видео"], ["Пришлите"]);

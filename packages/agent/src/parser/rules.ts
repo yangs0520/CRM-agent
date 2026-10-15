@@ -215,6 +215,12 @@ export interface ParseOptions {
   now?: string;
   currency?: string;
   overrides?: Partial<InquiryInput>;
+  /**
+   * The customer's names (messages/aliases.ts customerAliases: the stored name, the WhatsApp profile name, the Telegram
+   * first name, last name and username): masked before a text leaves the CRM (the Claude parser). The rule parser,
+   * which runs in the CRM, ignores them.
+   */
+  names?: readonly string[];
 }
 
 /** `<prefix>-<UTC yyyymmddHHMMSS>-<6 hex>`. */

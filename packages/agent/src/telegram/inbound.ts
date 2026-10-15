@@ -7,22 +7,31 @@
  * Inbox rows the webhook stored are claimed under a lease and read one update at a time:
  * - business_connection: the connection (business account, on/off, rights) into crm_tg_connections, logged with its
  *   state and rights only ("권한을 줄이세요" when more than reading and replying is granted); an allowed account's
- *   connection that is on releases the rows held for it.
+ *   connection releases the rows held for it.
  * - business_message / edited_business_message / deleted_business_messages: the connection is looked up - one the worker
  *   has not seen (the bot was connected before the webhook, or the update was lost) is asked from the Bot API
- *   (getBusinessConnection; without the API, or when it fails, the row is retried) - and the business account's
- *   decision (`sudo g9crm tg allow|deny`) applies: denied → finished with the body emptied (foreign); not decided yet,
- *   or the connection is off → held (released by tg allow or when it is on again; deleted after TG_HELD_DAYS or by tg
- *   deny); allowed → applied. Group and channel chats and the account's own Saved Messages are foreign too. Anyone can
- *   connect a public bot to their own business account: nothing of an account is recorded before it is allowed.
+ *   (getBusinessConnection; without the API the row is retried; while the API is unreachable, overloaded, rate-limiting
+ *   or refusing the token the row is deferred - no attempt counted, Telegram's retry_after honoured, parked only after
+ *   TG_TRANSIENT_DAYS; a connection the Bot API does not know is held) - and the business account's decision
+ *   (`sudo g9crm tg allow|deny`) applies: denied → finished with the body emptied (foreign); not decided yet → held
+ *   (released by tg allow; deleted after TG_HELD_DAYS or by tg deny); allowed → applied, whatever the stored connection
+ *   state (Telegram sends business updates only while a connection is on, so a row that finds it off was sent before;
+ *   is_enabled is for the status and the 0.9.1 send gate). Every pass, and right after each hold, the held rows of
+ *   decided accounts are swept (released or deleted), so a decision that lands while a row is being held is never
+ *   missed. Group and channel chats and the account's own Saved Messages are foreign too. Anyone can connect a public
+ *   bot to their own business account: nothing of an account is recorded before it is allowed.
  * - customer message (from = the chat's user): the customer (customers.ts), the message log row (idempotent by external
  *   id b:<account>:<chat>:<message>), classification, opt-out keywords (/stop, стоп …) as consent withdrawals on channel
- *   telegram, the last inbound time (the 0.9.1 24-hour rule), the attachment download queue, and the inquiry draft;
- * - staff message (from = the business account on Telegram Web or the app, its away message, or the bot): direction
- *   echo, done; never classified, never a draft, never the 24-hour time;
- * - edit: applied when newer than the stored version - a text keeps the previous version (the newest 10), a live
- *   location replaces the point; a customer's changed text still in its draft is classified again (blank or an opt-out:
- *   out of the draft) and an opt-out in it counts; an edit that arrives before its message is logged as the message;
+ *   telegram, the last inbound time (the 0.9.1 24-hour rule), the attachment download queue, and the inquiry draft. One
+ *   their account sent by itself (is_from_offline: their away or greeting message, or one they scheduled) is
+ *   data.automatic: logged and classified, never a draft, never the customer's language;
+ * - staff message (from = the business account on Telegram Web or the app, or the bot): direction echo, done; never
+ *   classified, never a draft, never the 24-hour time; data.automatic for the account's away, greeting or scheduled
+ *   messages (is_from_offline), data.by_bot for the bot's;
+ * - edit: applied when newer than the stored version - a text keeps the previous version (the newest 10), a replaced
+ *   attachment (another file or kind) keeps the earlier item with it and queues the new file, a live location replaces
+ *   the point; a customer's changed text still in its draft is classified again (blank or an opt-out: out of the draft)
+ *   and an opt-out in it counts; an edit that arrives before its message is logged as the message;
  * - delete: data.deleted_at on the row - the text stays (the CRM keeps the record and shows it deleted); a deleted draft
  *   text leaves the draft; unknown ids are counted (ignored).
  * Updates older than 25 hours when the webhook stored them (Telegram keeps undelivered updates 24 hours; an edit is
@@ -31,9 +40,12 @@
  *
  * Attachments (TG_MEDIA on, a bucket and the API): getFile → download (≤ 20 MB) → gs://<bucket>/media/telegram/<YYYY>/
  * <MM>/<file_unique_id>.<ext>, written once (ifGenerationMatch 0), with the declared content type when it is on the
- * allowlist and - for images and PDF - the bytes agree, else application/octet-stream; retried apart from the inbox
- * (5 attempts), too_large past 20 MB. The file path (its URL holds the token) is used once and kept nowhere. Without
- * the media switch, a bucket or the API, queued attachments become skipped.
+ * allowlist (concrete types only, no "+xml" kind) and - for images and PDF - the bytes agree, else
+ * application/octet-stream; retried apart from the inbox - 5 attempts for an error about the file; a temporary one (the
+ * Bot API or the bucket unreachable, overloaded, rate-limiting or refusing credentials, a broken transfer) is retried
+ * with a backoff capped at 1 h and Telegram's retry_after until the row is TG_TRANSIENT_DAYS old (`crm tg-media-retry`
+ * puts failed rows back) - too_large past 20 MB. The file path (its URL holds the token) is used once and kept nowhere.
+ * Without the media switch, a bucket or the API, queued attachments become skipped.
  *
  * Inquiry drafts: the shared flusher (../messages/drafts.ts) on channel telegram - inquiry source telegram, outbox
  * routing key inquiry.telegram, consent channel telegram.
@@ -43,14 +55,14 @@
  */
 import { createHash } from "node:crypto";
 import { TgBusinessConnection, TgBusinessMessagesDeleted, TgMessage, TgUpdate, tgTime } from "@crm/contracts";
-import type { BlobStore } from "../cloud/gcs.js";
+import { GcsError, type BlobStore } from "../cloud/gcs.js";
 import { DraftFlusher, type InquiryParserLike } from "../messages/drafts.js";
 import { logMessage, messageLanguage, MessageClassifier } from "../messages/log.js";
 import { InquiryParser } from "../parser/index.js";
 import type { Db, Queryable } from "../storage/db.js";
 import { MessageRepository, type StoredMessage } from "../storage/messages.js";
 import { CrmRepository } from "../storage/repository.js";
-import { TelegramRepository, tgExternalId, type TgConnection, type TgConnectionInput, type TgMediaRow, type TgOwnerStatus } from "../storage/telegram.js";
+import { TelegramRepository, TG_TRANSIENT_DAYS, tgExternalId, type TgConnection, type TgConnectionInput, type TgMediaRow, type TgOwnerStatus } from "../storage/telegram.js";
 import { TG_FILE_MAX_BYTES, TgApiError, type TgBotApiLike } from "./bot-api.js";
 import { tgContentOf } from "./content.js";
 import { linkTgContactPhone, lockTgUser, resolveTgCustomer, type TgParty } from "./customers.js";
@@ -113,8 +125,13 @@ export interface TgRunReport extends TgCounts {
   media_too_large: number;
   media_skipped: number;
   inbox_rows: number;
+  /** Rows that failed this pass (deferred ones included). */
   failed_rows: number;
+  /** Of those, rows deferred without an attempt counted (the Bot API unreachable or refusing for now). */
+  deferred_rows: number;
   parked_rows: number;
+  /** Held rows deleted because their account was denied (the sweep). */
+  held_deleted: number;
   inquiries: number;
   drafts_closed: number;
   model_version: number | null;
@@ -125,7 +142,7 @@ export interface TgUpdateResult {
   counts: TgCounts;
   /** Finish with the body emptied: someone else's or a denied account, not a private chat, not subscribed. */
   blank: boolean;
-  /** Hold the row for this connection (its account is not allowed yet, or the connection is off). */
+  /** Hold the row for this connection (its account is not decided yet, or the Bot API does not know the connection). */
   hold: string | null;
 }
 
@@ -148,6 +165,51 @@ export function tgErrorTag(err: unknown): string {
   return err instanceof TgApiError ? `${name}:${err.kind}` : name;
 }
 
+/** Bot API errors that say nothing about the request: unreachable, overloaded, rate-limiting, or the token refused for now. */
+const TRANSIENT_API_KINDS: ReadonlySet<string> = new Set(["NETWORK", "SERVER", "RATE", "AUTH"]);
+
+/**
+ * An attachment error that says nothing about the file - retried until the row is TG_TRANSIENT_DAYS old, not counted
+ * toward TG_MEDIA_MAX_ATTEMPTS: the Bot API unreachable, overloaded, rate-limiting or refusing the token; the bucket
+ * unreachable, timing out, overloaded or refusing the VM's credentials (GCS 0, 408, 429, 5xx, 401, 403); a download
+ * that ended short of its size.
+ */
+export function tgTransientMediaError(err: unknown): boolean {
+  if (err instanceof TgApiError) return TRANSIENT_API_KINDS.has(err.kind);
+  if (err instanceof GcsError) return err.status === 0 || err.status === 408 || err.status === 429 || err.status >= 500 || err.status === 401 || err.status === 403;
+  return err instanceof TgWorkerError && err.name === "SizeMismatch";
+}
+
+/** getBusinessConnection failed for a reason that says nothing about the connection: the row is deferred, not failed. */
+class TgDeferred extends TgWorkerError {
+  /** The cause's tag (TgApiError:NETWORK …). */
+  readonly tag: string;
+  readonly retryAfter: number | null;
+  constructor(cause: TgApiError) {
+    super("TgDeferred", "the Bot API is unavailable for now");
+    this.tag = tgErrorTag(cause);
+    this.retryAfter = cause.retryAfter;
+  }
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** The business connection an inbox body names (a business update's business_connection_id, a connection's id); null when none or unreadable. */
+export function tgConnectionIdOf(raw: Buffer): string | null {
+  try {
+    const u: unknown = JSON.parse(raw.toString("utf8"));
+    if (!isObject(u)) return null;
+    for (const k of ["business_message", "edited_business_message", "deleted_business_messages"]) {
+      const v = u[k];
+      if (isObject(v) && typeof v.business_connection_id === "string") return v.business_connection_id;
+    }
+    const c = u.business_connection;
+    return isObject(c) && typeof c.id === "string" ? c.id : null;
+  } catch {
+    return null;
+  }
+}
+
 /** A business_connection (or getBusinessConnection) as stored; rights before Bot API 9.0 were one can_reply. */
 export function tgConnectionInput(c: TgBusinessConnection): TgConnectionInput {
   return {
@@ -164,11 +226,17 @@ export function tgConnectionInput(c: TgBusinessConnection): TgConnectionInput {
 
 // ------------------------------------------------------------------ attachments: content type and object name
 
+/**
+ * The content types an attachment may be stored with: concrete types only - no pattern, no "+xml" or other structured
+ * suffix a browser might render as a document (the sender declares the type).
+ */
 const MEDIA_CONTENT_TYPES: ReadonlySet<string> = new Set([
   "image/jpeg", "image/png", "image/webp", "image/gif", "video/mp4", "video/quicktime", "audio/ogg", "audio/mpeg", "audio/mp4",
   "application/pdf", "application/zip", "text/plain", "application/msword",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 ]);
-const OOXML_RE = /^application\/vnd\.openxmlformats-officedocument\.[a-z0-9.+-]{1,100}$/u;
 
 const startsWith = (b: Uint8Array, bytes: readonly number[], at = 0): boolean => bytes.every((x, i) => b[at + i] === x);
 const ascii = (s: string): number[] => Array.from(s, (ch) => ch.charCodeAt(0));
@@ -195,7 +263,7 @@ const EXTENSIONS: Readonly<Record<string, string>> = {
  */
 export function tgMediaContentType(declared: string | null | undefined, bytes: Uint8Array): string {
   const t = (declared ?? "").split(";")[0]!.trim().toLowerCase();
-  if (!MEDIA_CONTENT_TYPES.has(t) && !OOXML_RE.test(t)) return "application/octet-stream";
+  if (!MEDIA_CONTENT_TYPES.has(t)) return "application/octet-stream";
   const check = MAGIC[t];
   if (check && !check(bytes)) return "application/octet-stream";
   return t;
@@ -290,8 +358,10 @@ export class TelegramInbound {
     if (this.classifier.modelError) this.log(`tg-worker model unreadable (${this.classifier.modelError}); rules only`);
     const report: TgRunReport = {
       ...zero(), media_stored: 0, media_failed: 0, media_too_large: 0, media_skipped: 0,
-      inbox_rows: 0, failed_rows: 0, parked_rows: 0, inquiries: 0, drafts_closed: 0, model_version: modelVersion,
+      inbox_rows: 0, failed_rows: 0, deferred_rows: 0, parked_rows: 0, held_deleted: 0, inquiries: 0, drafts_closed: 0, model_version: modelVersion,
     };
+    // held rows of accounts decided since (also rows an older version held for a connection that was off)
+    this.swept(await this.tg.sweepHeld(), report);
     for (;;) {
       const rows = await this.tg.claimTgInbox(this.o.batchSize, this.o.leaseSeconds);
       if (!rows.length) break;
@@ -299,15 +369,23 @@ export class TelegramInbound {
         report.inbox_rows += 1;
         try {
           const r = await this.processUpdate(row.raw, row.received_at);
-          if (r.hold) await this.tg.holdTgInbox(row.id, r.hold);
-          else await this.tg.finishTgInbox(row.id, r.counts, { blank: r.blank });
+          const s = await this.settle(row.id, r);
           for (const k of Object.keys(r.counts) as Array<keyof TgCounts>) report[k] += r.counts[k];
           this.log(`tg-worker inbox=${row.id} ${fmt(r.counts)}${r.blank ? " blanked" : ""}`);
+          this.swept(s, report);
         } catch (err) {
-          // the error class only: driver and API messages can quote values
-          const tag = tgErrorTag(err);
-          const { parked } = await this.tg.failTgInbox(row.id, tag);
+          // the error class only: driver and API messages can quote values; a parked body is kept only for an allowed account
+          const connectionId = tgConnectionIdOf(row.raw);
           report.failed_rows += 1;
+          if (err instanceof TgDeferred) {
+            const { parked, seconds } = await this.tg.deferTgInbox(row.id, err.tag, { retryAfter: err.retryAfter, connectionId });
+            report.deferred_rows += 1;
+            if (parked) report.parked_rows += 1;
+            this.log(`tg-worker inbox=${row.id} deferred error=${err.tag} retry_in=${seconds}s${parked ? ` parked (${TG_TRANSIENT_DAYS} days)` : ""}`);
+            continue;
+          }
+          const tag = tgErrorTag(err);
+          const { parked } = await this.tg.failTgInbox(row.id, tag, { connectionId });
           if (parked) report.parked_rows += 1;
           this.log(`tg-worker inbox=${row.id} failed attempt=${row.attempts} error=${tag}${parked ? " parked" : ""}`);
         }
@@ -318,6 +396,27 @@ export class TelegramInbound {
     report.drafts_closed = flushed.closed;
     await this.fetchMedia(report);
     return report;
+  }
+
+  /**
+   * Record a processed update on its claimed inbox row: finished, or held - and right after a hold, the held rows of
+   * decided accounts are swept. A `tg allow|deny` committed between the decision read in gate() and the hold is then
+   * seen by the sweep; one committed later finds the row already held (or, when its release ran inside its
+   * transaction before the hold, the next pass's sweep settles it). Returns what the sweep did.
+   */
+  async settle(rowId: string, r: TgUpdateResult): Promise<{ released: number; deleted: number }> {
+    if (!r.hold) {
+      await this.tg.finishTgInbox(rowId, r.counts, { blank: r.blank });
+      return { released: 0, deleted: 0 };
+    }
+    await this.tg.holdTgInbox(rowId, r.hold);
+    return this.tg.sweepHeld();
+  }
+
+  private swept(s: { released: number; deleted: number }, report: TgRunReport): void {
+    report.released += s.released;
+    report.held_deleted += s.deleted;
+    if (s.released || s.deleted) this.log(`tg-worker held rows of decided accounts released=${s.released} deleted=${s.deleted}`);
   }
 
   /**
@@ -369,24 +468,43 @@ export class TelegramInbound {
     const owner = await this.tg.ownerStatus(conn.owner_user_id);
     counts.connections += 1;
     this.logConnection(conn, owner, false);
-    if (owner === "allowed" && conn.is_enabled) counts.released += await this.tg.releaseHeld([conn.connection_id]);
+    // on or off: what was held for an allowed account's connection was sent while it was on (or before the Bot API knew it)
+    if (owner === "allowed") counts.released += await this.tg.releaseHeld([conn.connection_id]);
     // a denied account's details are in crm_tg_connections already: the body is not kept
     return { counts, blank: owner === "denied", hold: null };
   }
 
-  /** The connection and its account's decision; a connection not seen yet is asked from the Bot API (else the row is retried). */
+  /**
+   * The connection and its account's decision. Held only while nobody has decided on the account (or the Bot API does
+   * not know the connection); an allowed account's update is applied whatever the stored is_enabled - Telegram sends
+   * business updates only while a connection is on, so one that finds it stored as off was sent before the switch, or
+   * the stored state is older than it. A connection not seen yet is asked from the Bot API: without the API the row is
+   * retried; a temporary API failure defers it (TgDeferred, no attempt counted); a refusal (INPUT: "business connection
+   * not found") holds it under that id - released if a business_connection for it comes and its account is allowed,
+   * else deleted after TG_HELD_DAYS.
+   */
   private async gate(connectionId: string): Promise<Gate> {
     let conn = await this.tg.getConnection(connectionId);
     if (!conn) {
       if (!this.api) throw new TgWorkerError("UnknownConnection", "business connection not seen yet and no Bot API to ask");
-      const fetched = await this.api.getBusinessConnection(connectionId);
+      let fetched: TgBusinessConnection;
+      try {
+        fetched = await this.api.getBusinessConnection(connectionId);
+      } catch (err) {
+        if (err instanceof TgApiError && TRANSIENT_API_KINDS.has(err.kind)) throw new TgDeferred(err);
+        if (err instanceof TgApiError && err.kind === "INPUT") {
+          this.log(`tg-worker connection unknown to the Bot API (${tgErrorTag(err)}): held until it is seen (TG_HELD_DAYS)`);
+          return { hold: connectionId };
+        }
+        throw err;
+      }
       if (fetched.id !== connectionId) throw new TgWorkerError("ConnectionMismatch", "getBusinessConnection answered another connection");
       conn = await this.tg.upsertConnection(tgConnectionInput(fetched));
       this.logConnection(conn, await this.tg.ownerStatus(conn.owner_user_id), true);
     }
     const owner = await this.tg.ownerStatus(conn.owner_user_id);
     if (owner === "denied") return { foreign: true };
-    if (owner === "pending" || !conn.is_enabled) return { hold: conn.connection_id };
+    if (owner === "pending") return { hold: conn.connection_id };
     return { apply: conn };
   }
 
@@ -447,10 +565,12 @@ export class TelegramInbound {
     const at = tgTime(m.date);
     const { stale, future } = this.age(editedAt ?? at, ref);
     const c = tgContentOf(m);
-    const customer = await resolveTgCustomer(tx, this.crm, this.messages, this.tg, partyOf(m.chat, m.from?.language_code ?? null), {
+    // sent by their account itself (their away or greeting message, or one they scheduled): no request, no language
+    const automatic = m.is_from_offline === true;
+    const customer = await resolveTgCustomer(tx, this.crm, this.messages, this.tg, partyOf(m.chat, automatic ? null : (m.from?.language_code ?? null)), {
       at,
       // a bot command says nothing about the language ("/start" reads as English)
-      firstText: c.command ? null : c.text,
+      firstText: c.command || automatic ? null : c.text,
       evidence: k.externalId,
       create: true,
       ownerUserId: k.owner,
@@ -475,9 +595,10 @@ export class TelegramInbound {
         context_id: k.context,
         lang: c.command ? null : messageLanguage(c.text),
         state: stale || c.done ? "done" : "open",
-        draft: !stale && c.draftable && !optOut,
+        draft: !stale && !automatic && c.draftable && !optOut,
         data: {
           ...c.data,
+          ...(automatic ? { automatic: true } : {}),
           ...(editedAt ? { edited_at: editedAt } : {}),
           ...(stale ? { stale: true } : {}),
           ...(future ? { future: true } : {}),
@@ -510,7 +631,10 @@ export class TelegramInbound {
     return r.id;
   }
 
-  /** Staff wrote on Telegram Web or the app (or the account's away message, or the bot): logged as echo, done. */
+  /**
+   * Staff wrote on Telegram Web or the app - or the account sent its away, greeting or a scheduled message
+   * (is_from_offline: data.automatic), or the bot did (data.by_bot): logged as echo, done.
+   */
   private async staffMessage(tx: Queryable, m: TgMessage, k: Keys, ref: number, counts: TgCounts, editedAt: string | null): Promise<string | null> {
     const at = tgTime(m.date);
     const { stale } = this.age(editedAt ?? at, ref);
@@ -536,7 +660,7 @@ export class TelegramInbound {
         state: "done",
         data: {
           ...c.data,
-          ...(m.is_from_offline ? { away: true } : {}),
+          ...(m.is_from_offline ? { automatic: true } : {}),
           ...(m.sender_business_bot ? { by_bot: true } : {}),
           ...(editedAt ? { edited_at: editedAt } : {}),
           ...(stale ? { stale: true } : {}),
@@ -581,9 +705,13 @@ export class TelegramInbound {
     const c = tgContentOf(m);
     // a live location arrives as a stream of edits: the newest point replaces the old one, nothing else changes
     const location = c.type === "location" && !m.venue ? (c.data.location as Record<string, unknown>) : undefined;
+    // the attachment as the edit carries it: another file or kind than media[0] replaces it ("replace photo / file")
+    const item = c.media?.[0];
     const r = await this.tg.applyEdit(
       row.message_id,
-      location ? { edited_at: editedAt, location } : { edited_at: editedAt, text: c.text, lang: c.command ? null : messageLanguage(c.text) },
+      location
+        ? { edited_at: editedAt, location }
+        : { edited_at: editedAt, text: c.text, lang: c.command ? null : messageLanguage(c.text), ...(item ? { media: item, type: c.type } : {}) },
       tx,
     );
     if (r.outcome === "older") {
@@ -591,6 +719,9 @@ export class TelegramInbound {
       return;
     }
     counts.edits += 1;
+    // the new file is fetched like any attachment; the earlier copy stays in the bucket as that version
+    const file = c.files[0];
+    if (r.replaced && file) await this.tg.replaceMedia({ ...file, message_id: row.message_id }, tx);
     if (r.outcome !== "edited" || row.direction !== "in" || !row.customer_id) return;
     const classified = c.classify ? this.classifier.classify(c.classify) : null;
     const optOut = classified?.labels.find((h) => h.label === "other.opt_out" && h.source === "rules");
@@ -684,7 +815,7 @@ export class TelegramInbound {
   }
 
   private async tooLarge(row: TgMediaRow, why: string, report: TgRunReport): Promise<void> {
-    await this.tg.finishMedia(row.id, { status: "too_large", error: why });
+    await this.tg.finishMedia(row.id, { status: "too_large", error: why }, { fileUniqueId: row.file_unique_id });
     report.media_too_large += 1;
     this.log(`tg-worker media=${row.id} too_large (${why})`);
   }
@@ -702,7 +833,7 @@ export class TelegramInbound {
       const name = tgMediaObjectName(row.file_unique_id, sha256, type, row.created_at);
       // written once: null (412) = the same file is there already (another message, or a retry after a crash)
       await store.putBytes(name, bytes, type, { ifGenerationMatch: 0 });
-      await this.tg.finishMedia(row.id, { status: "stored", object_name: name, sha256, stored_size: bytes.length });
+      await this.tg.finishMedia(row.id, { status: "stored", object_name: name, sha256, stored_size: bytes.length }, { fileUniqueId: row.file_unique_id });
       report.media_stored += 1;
     } catch (err) {
       // over 20 MB (counted while reading, or Telegram's "file is too big"): the file stays on Telegram
@@ -710,10 +841,13 @@ export class TelegramInbound {
         await this.tooLarge(row, "download", report);
         return;
       }
+      // a temporary error is no verdict on the file (its id stays valid): retried until the row is TG_TRANSIENT_DAYS old
       const tag = tgErrorTag(err);
-      const { failed } = await this.tg.failMedia(row.id, tag);
+      const transient = tgTransientMediaError(err);
+      const retryAfter = err instanceof TgApiError ? err.retryAfter : null;
+      const { failed } = await this.tg.failMedia(row.id, tag, { transient, retryAfter, fileUniqueId: row.file_unique_id });
       if (failed) report.media_failed += 1;
-      this.log(`tg-worker media=${row.id} failed attempt=${row.attempts} error=${tag}${failed ? " gave up" : ""}`);
+      this.log(`tg-worker media=${row.id} failed attempt=${row.attempts} error=${tag}${transient ? " temporary" : ""}${failed ? " gave up" : ""}`);
     }
   }
 }
@@ -727,7 +861,10 @@ export interface TgHousekeeping {
   dedupe_released: number;
 }
 
-/** Hourly: processed bodies past the retention, parked ones too, held ones past TG_HELD_DAYS, update ids 48 h after. */
+/**
+ * Hourly: processed bodies past the retention, parked ones too, held ones past TG_HELD_DAYS (an account nobody allowed
+ * in time, or a connection the Bot API never knew), update ids 48 h after.
+ */
 export async function tgHousekeeping(tg: TelegramRepository, opts: { retentionDays: number; heldDays: number }): Promise<TgHousekeeping> {
   return {
     purged: await tg.purgeTgInbox(opts.retentionDays),
@@ -766,7 +903,7 @@ export async function runTgWorkerLoop(inbound: TelegramInbound, opts: TgWorkerLo
       if (h.purged) log(`tg-worker purged inbox rows=${h.purged}`);
       // parked rows are never processed; past the retention they go too, with a line for a person to follow up
       if (h.expired_parked) log(`tg-worker expired parked inbox rows=${h.expired_parked} (never processed)`);
-      if (h.expired_held) log(`tg-worker expired held inbox rows=${h.expired_held} (business account never allowed)`);
+      if (h.expired_held) log(`tg-worker expired held inbox rows=${h.expired_held} — 허용되지 않은 회사 계정의 보류 업데이트 ${h.expired_held}건 삭제(TG_HELD_DAYS)`);
       lastPurge = Date.now();
     }
     if (opts.statusFile) {

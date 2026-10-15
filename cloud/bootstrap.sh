@@ -502,14 +502,17 @@ else
   echo "    6. 다른 휴대폰에서 G9 번호로 시험 메시지 → sudo g9crm wa status"
   echo "    7. sudo g9crm wa sync                   연락처 → 이력 (24시간 안에 한 번)"
   # Telegram (kit 0.9.0, receive only): the same public address — the relay passes every path on, so nothing to redeploy
-  if [ "$WEBHOOK_MODE" = cloudrun ]; then TG_VIA="같은 중계 — 재배포 없음"; else TG_VIA="같은 도메인 — 바꿀 것 없음"; fi
+  # for it. The credential files prove only that the token and the secret are there, not that the webhook is registered
+  # at this address: the VM setup registers it again when the address changed; `sudo g9crm status` shows the truth.
+  if [ "$WEBHOOK_MODE" = cloudrun ]; then TG_VIA="같은 중계 — 재배포 없음"; else TG_VIA="같은 도메인"; fi
   echo "Telegram 웹훅: $PUBLIC_URL/webhooks/telegram ($TG_VIA)"
   echo "  Telegram 순서(WhatsApp 과 따로 — 받기만, 회사 Telegram 계정의 1:1 대화):"
-  echo "    ① @BotFather: 새 봇 /newbot (경매 분석 알림 봇과 다른 봇) → Bot Settings › Business Mode 켜기"
-  echo "    ② sudo g9crm cred set telegram          봇 토큰(화면에 안 보임) → 웹훅 비밀 값 · 웹훅 등록까지$(has_cred tg-token && has_cred tg-hook && echo ' — 등록됨' || true)"
+  echo "    ① 봇 준비: 경매 분석 알림 봇이 아닌 봇(없으면 @BotFather /newbot) → @BotFather › Bot Settings › Business Mode 켜기"
+  echo "    ② sudo g9crm cred set telegram          봇 토큰(화면에 안 보임) → 그 봇 확인 · yes → 웹훅 비밀 값 · 웹훅 등록까지$(has_cred tg-token && has_cred tg-hook && echo ' — 토큰 · 비밀 값 있음' || true)"
   echo "    ③ 회사 Telegram 계정 앱 › 설정 › Telegram Business › 챗봇 → @봇 연결, 권한은 모두 끄기(받기만)"
-  echo "    ④ sudo g9crm tg status → sudo g9crm tg allow   연결한 회사 계정 허용(그때부터 기록)"
+  echo "    ④ sudo g9crm tg status → sudo g9crm tg allow <사용자 ID>   연결한 회사 계정 허용(그때부터 기록)"
   echo "    ⑤ 다른 계정에서 시험 메시지 → CRM 화면 확인"
+  echo "  공개 주소가 바뀌면 설치가 웹훅을 다시 등록합니다 — 확인: sudo g9crm status 의 [Telegram 연결]"
 fi
 # WhatsApp / Telegram credentials come later (steps above); the two webhook roles' URL files come with the install
 MISSING="$(printf '%s\n' "$CRED" | awk '$2 == "없음" && $1 !~ /^(wa|tg)-(hook|ids|token)$/ {print $1}' | tr '\n' ' ')"

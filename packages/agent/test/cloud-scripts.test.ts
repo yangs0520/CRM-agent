@@ -10,17 +10,19 @@
  *   migration: crm_wa_ingest inserts into crm_wa_inbox, crm_tg_ingest into crm_tg_inbox, each reads the new id and
  *   nothing else (not the other's inbox); as root also the real ensure_database + grant_ingest, logging in with the
  *   passwords it wrote;
- * - setup_crm_vm.sh functions (G9_CRM_LIB=1): read_settings, migrate_wa_creds, write_env, install_units, setup_caddy;
+ * - setup_crm_vm.sh functions (G9_CRM_LIB=1): read_settings, migrate_wa_creds, write_env, install_units, setup_caddy,
+ *   and (as root, stub node) the Telegram webhook registered again when the public address changed;
  * - g9crm functions (G9CRM_LIB=1): store_connect_result, wa_app, cred status, the Telegram status lines; as root the
  *   real commands with a stub node and systemctl: `wa connect` (result on descriptor 3, page log on the terminal),
- *   privacy, wa status / sync / subscribe, erp, `cred set telegram`, tg webhook / status / allow / deny, log, status -
- *   each with only the credential files it may read;
+ *   privacy, wa status / sync / subscribe, erp, `cred set telegram` (the token's bot shown before anything is saved),
+ *   tg webhook / status / allow / deny / media-retry, log, status - each with only the credential files it may read;
  * - bootstrap.sh against a fake gcloud: cloudrun / domain / off / keep, the Cloud Run deploy, the VM metadata, the
  *   summary (WhatsApp and Telegram), and the refusals;
  * - make_kit.sh's secret patterns: what they catch, and no false alarm on what the kit ships.
  * Each part is skipped when its tool is missing; the root-only parts without root. All values are made up.
  */
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, chownSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, request, type IncomingHttpHeaders, type Server } from "node:http";
 import { createServer as createNetServer, type AddressInfo } from "node:net";
@@ -908,6 +910,105 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
     }
   });
 
+  it.skipIf(!isRoot)("the public address changed while Telegram is set up: setup registers the webhook at the new one (replacing only this CRM's previous one), says so when it cannot, and when the route is off - never stopping", () => {
+    const root = tmp("g9-retarget-");
+    try {
+      const etc = join(root, "etc");
+      const crmRoot = join(root, "srv");
+      const creds = join(crmRoot, ".creds");
+      const stub = join(root, "stub");
+      const bin = join(root, "bin");
+      for (const d of [etc, creds, stub, bin, join(root, "opt/node/bin")]) mkdirSync(d, { recursive: true });
+      // crm: records its arguments and environment names, prints a line, a "!!" line and an error line, exits with rc
+      writeFileSync(
+        join(root, "opt/node/bin/node"),
+        `#!/bin/bash\nshift\nprintf '%s\\n' "$*" >> ${stub}/args\n{ env | cut -d= -f1 | sort | tr '\\n' ' '; echo; } >> ${stub}/envs\n` +
+          `echo "봇 @g9_example_bot"\necho "!! Business Mode 가 꺼져 있습니다 — stub"\necho "이 봇에는 이미 다른 웹훅(hooks.example.net)이 걸려 있습니다 — stub" >&2\n` +
+          `exit "$(cat ${stub}/rc 2>/dev/null || echo 0)"\n`,
+      );
+      writeFileSync(join(bin, "systemctl"), `#!/bin/bash\nprintf '%s\\n' "$*" >> ${stub}/systemctl\n[ "$1" = is-active ] && [ -e ${stub}/caddy-down ] && exit 3\nexit 0\n`);
+      for (const f of [join(root, "opt/node/bin/node"), join(bin, "systemctl")]) chmodSync(f, 0o755);
+      writeFileSync(join(creds, "db.env"), "CRM_DATABASE_URL=postgresql://crm:made-up@127.0.0.1:5432/crm\n");
+      writeFileSync(join(creds, "tg-ingest-db.env"), TG_INGEST_URL);
+      writeFileSync(join(creds, "tg-token.env"), `TG_BOT_TOKEN=${TG_TOKEN}\n`);
+      writeFileSync(join(creds, "tg-hook.env"), `TG_WEBHOOK_SECRET=${TG_SECRET}\n`);
+      const read = (f: string) => (existsSync(join(stub, f)) ? readFileSync(join(stub, f), "utf8").trim().split("\n").filter(Boolean) : []);
+      const base = { CRM_ROOT: crmRoot, ETC_DIR: etc, NODE_PREFIX: join(root, "opt"), RUN_AS: "root", PATH: `${bin}:${process.env.PATH}` };
+      // what main() runs around it: the previous address is read before write_env replaces crm.env
+      const setup = (env: Record<string, string> = {}) => {
+        const r = setupLib("remember_public_url; read_settings; write_env; retarget_tg_webhook; echo setup-goes-on", { ...base, ...env });
+        expect([r.code, r.stderr]).toEqual([0, ""]);
+        expect(r.stdout.endsWith("setup-goes-on\n")).toBe(true);
+        return r.stdout.split("\n").slice(0, -2);
+      };
+      const FAILED = "!! Telegram 웹훅을 새 주소로 다시 등록하지 못했습니다 — sudo g9crm tg webhook (전 주소가 남아 있으면 --force)";
+
+      // domain → cloudrun: tg-setwebhook with the previous address, the token, the secret and crm.env only
+      writeFileSync(join(etc, "crm.env"), "CRM_WEBHOOK_MODE=domain\nCRM_PUBLIC_URL=https://wa.example.com\nTG_SEND_ENABLED=false\n");
+      expect(setup({ WEBHOOK_MODE: "cloudrun", CRM_PUBLIC_URL: RUN_URL })).toEqual([
+        `== Telegram 웹훅 다시 등록 (공개 주소가 바뀜: https://wa.example.com → ${RUN_URL})`,
+        "   봇 @g9_example_bot",
+        "!! Business Mode 가 꺼져 있습니다 — stub",
+        "   이 봇에는 이미 다른 웹훅(hooks.example.net)이 걸려 있습니다 — stub",
+      ]);
+      expect(read("args")).toEqual(["tg-setwebhook --previous-url https://wa.example.com/webhooks/telegram"]);
+      const names = read("envs")[0]!.split(" ");
+      for (const k of ["TG_BOT_TOKEN", "TG_WEBHOOK_SECRET", "CRM_PUBLIC_URL", "TG_SEND_ENABLED"]) expect(names).toContain(k);
+      for (const k of ["CRM_DATABASE_URL", "CRM_TG_INGEST_DATABASE_URL"]) expect(names).not.toContain(k);
+      expect(read("systemctl")).toEqual(["is-active --quiet caddy"]);
+      expect(readFileSync(join(etc, "crm.env"), "utf8")).toContain(`\nCRM_PUBLIC_URL=${RUN_URL}\n`);
+
+      // the same address again: nothing to do
+      expect(setup({ WEBHOOK_MODE: "cloudrun", CRM_PUBLIC_URL: RUN_URL })).toEqual([]);
+      expect(read("args")).toHaveLength(1);
+
+      // cloudrun → domain, Telegram refuses (another program's webhook is there): a "!!" line, the setup goes on
+      writeFileSync(join(stub, "rc"), "2");
+      const refused = setup({ WEBHOOK_HOST: "crm.example.org" });
+      expect(refused.at(-1)).toBe(FAILED);
+      expect(read("args").at(-1)).toBe(`tg-setwebhook --previous-url ${RUN_URL}/webhooks/telegram`);
+      rmSync(join(stub, "rc"));
+
+      // caddy is down: not registered, said so
+      writeFileSync(join(stub, "caddy-down"), "");
+      expect(setup({ WEBHOOK_MODE: "cloudrun", CRM_PUBLIC_URL: RUN_URL })).toEqual([
+        `== Telegram 웹훅 다시 등록 (공개 주소가 바뀜: https://crm.example.org → ${RUN_URL})`,
+        "   caddy 가 꺼져 있어 등록하지 않았습니다(Telegram 이 웹훅에 닿지 못함) — sudo g9crm log caddy",
+        FAILED,
+      ]);
+      expect(read("args")).toHaveLength(2);
+      rmSync(join(stub, "caddy-down"));
+
+      // the webhook mode turned off: the route is gone
+      expect(setup()).toEqual(["!! 웹훅 경로가 꺼졌습니다 — Telegram 이 보낸 것은 24시간 뒤 사라집니다: sudo g9crm tg webhook off 또는 다시 켜기"]);
+      expect(read("args")).toHaveLength(2);
+      // and on again: nothing to replace from crm.env (no --previous-url) - tg-setwebhook still refuses another URL
+      expect(setup({ WEBHOOK_MODE: "cloudrun", CRM_PUBLIC_URL: RUN_URL })[0]).toBe(`== Telegram 웹훅 다시 등록 (공개 주소가 바뀜: 없음 → ${RUN_URL})`);
+      expect(read("args").at(-1)).toBe("tg-setwebhook");
+
+      // a previous value of another shape in crm.env is not passed on
+      writeFileSync(join(etc, "crm.env"), "CRM_PUBLIC_URL=https://wa.example.com/x y\n");
+      setup({ WEBHOOK_MODE: "cloudrun", CRM_PUBLIC_URL: RUN_URL });
+      expect(read("args").at(-1)).toBe("tg-setwebhook");
+
+      // Telegram not set up (no secret): nothing, whatever changed
+      rmSync(join(creds, "tg-hook.env"));
+      const runs = read("args").length;
+      expect(setup({ WEBHOOK_HOST: "wa.example.com" })).toEqual([]);
+      expect(setup()).toEqual([]);
+      expect(read("args")).toHaveLength(runs);
+      // the token and the secret never reach the output
+      for (const s of [TG_TOKEN, TG_SECRET]) expect(JSON.stringify(read("args")) + JSON.stringify(read("envs"))).not.toContain(s);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+    // main(): the previous address is read before write_env replaces it; the webhook is registered once caddy is up
+    const mainBody = readFileSync(SETUP, "utf8").split("\nmain() {\n")[1]!.split("\n}\n")[0]!;
+    const at = ["remember_public_url", "write_env", "install_units", "setup_caddy", "retarget_tg_webhook", 'touch "$CRM_ROOT/.setup_ok"'].map((s) => mainBody.indexOf(s));
+    expect(at.every((x) => x > 0)).toBe(true);
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+  });
+
   it.skipIf(!isRoot || !CADDY)("setup_caddy writes the relay or the domain Caddyfile, creates the public folder, and turns off only its own caddy", () => {
     const root = tmp("g9-caddy-setup-");
     try {
@@ -1079,7 +1180,7 @@ describe("g9crm (G9CRM_LIB=1)", () => {
       // before `cred set telegram`: the address is there, the receiver and the worker are off
       expect(lines("tg_webhook_status; tg_link_status")).toEqual([
         `[Telegram 웹훅] Cloud Run 전달(W2′ — WhatsApp 과 같은 중계) · ${RUN_URL}/webhooks/telegram`,
-        "  수신기 꺼짐 — sudo g9crm cred set telegram (CRM 전용으로 새로 만든 봇의 토큰)",
+        "  수신기 꺼짐 — sudo g9crm cred set telegram (CRM 에 쓸 봇의 토큰 — 경매 분석 알림 봇은 안 됨)",
         "[Telegram 연결] 작업 꺼짐 — sudo g9crm cred set telegram",
       ]);
       // the secret without the ingest role (an install older than 0.9.0)
@@ -1104,13 +1205,17 @@ describe("g9crm (G9CRM_LIB=1)", () => {
       });
       expect(lines("tg_link_status")).toEqual([
         "[Telegram 연결] 봇 @g9_example_bot · 웹훅 등록됨(대기 3) · 회사 계정 허용 0 · 대기 1 · 보류 4 · 첨부 대기 1",
-        "!! 허용 대기 중인 Telegram 계정 1 — sudo g9crm tg allow",
+        // never a bare `tg allow`: who is waiting first (anyone can connect the public bot), then the id
+        "!! 허용 대기 중인 Telegram 계정 1 — sudo g9crm tg status 로 누구인지 확인 → sudo g9crm tg allow <사용자 ID> (모르는 계정은 tg deny <사용자 ID>)",
         "!! 웹훅 오류(10-15 10:02:03): Wrong response from the webhook: 502 Bad Gateway [2J x",
         "!! 봇 권한이 넓습니다 — 휴대폰 앱에서 권한을 끄세요",
         "!! Business Mode 꺼짐 — @BotFather › Bot Settings › Business Mode",
         "!! 처리하지 못한 업데이트 1 — sudo g9crm log tg-worker",
-        "  첨부 받기 실패 2 · 20MB 넘음 1",
+        "  첨부 받기 실패 2 · 20MB 넘음 1 — 다시 받기: sudo g9crm tg media-retry",
       ]);
+      // only files over 20 MB: nothing to fetch again (they stay on Telegram)
+      status({ media: { pending: 0, failed: 0, too_large: 2 } });
+      expect(lines("tg_link_status").at(-1)).toBe("  첨부 받기 실패 0 · 20MB 넘음 2");
       // before the first successful Bot API call (bot / webhook null), a rejected token, another program's webhook
       status({ bot: null, webhook: null });
       expect(lines("tg_link_status")[0]).toBe("[Telegram 연결] 봇 확인 전 · 웹훅 확인 전 · 회사 계정 허용 1 · 대기 0 · 보류 0 · 첨부 대기 0");
@@ -1156,8 +1261,9 @@ describe("g9crm (G9CRM_LIB=1)", () => {
 /**
  * A VM layout in a temporary folder: crm.env, wa-app.env and the credential files, a stub `node` (it records its
  * arguments and the names of its environment variables - the last run's and every run's -, then acts by the `mode`
- * file), a stub `systemctl` and a stub `journalctl` (both record their arguments). The Telegram worker's status file
- * would be run/status.json.
+ * file; `tg-botinfo` acts by the `botinfo` file instead and records the SHA-256 of the TG_BOT_TOKEN it was given, never
+ * the token), a stub `systemctl` and a stub `journalctl` (both record their arguments). The Telegram worker's status
+ * file would be run/status.json.
  */
 function fakeVm() {
   const root = tmp("g9crm-vm-");
@@ -1181,6 +1287,18 @@ shift   # the cli.js path
 printf '%s\\n' "$*" >> "$D/node.args"
 env | cut -d= -f1 | sort > "$D/node.env"
 { env | cut -d= -f1 | sort | tr '\\n' ' '; echo; } >> "$D/node.envs"
+if [ "$1" = tg-botinfo ]; then
+  printf '%s' "$TG_BOT_TOKEN" | sha256sum | cut -c1-64 >> "$D/botinfo.token"
+  case "$(cat "$D/botinfo" 2>/dev/null || echo ok)" in
+    ok) echo "봇 @g9_example_bot (표시 이름 G9 Example) · Business Mode 켜짐 · 웹훅: 없음"
+        echo "웹훅이 없는 봇입니다 — getUpdates 로 이 봇을 쓰는 프로그램(예: 경매 분석 g9-collector 의 알림 봇)이 있으면 웹훅을 거는 순간 그 프로그램이 메시지를 못 받습니다"; exit 0 ;;
+    elsewhere) echo "봇 @g9_other_bot (표시 이름 Other Program) · Business Mode 꺼짐 · 웹훅: 다른 주소(hooks.example.net)"
+        echo "다른 주소의 웹훅이 걸려 있습니다 — 이 CRM 의 전 주소가 아니면 다른 프로그램이 이 봇을 쓰고 있습니다(그 프로그램의 봇이면 쓰지 마세요)"; exit 0 ;;
+    auth) echo "토큰이 맞지 않습니다 — Telegram 이 거절했습니다(Telegram getMe 401 — Unauthorized): @BotFather › /mybots › 봇 › API Token 에서 확인하세요" >&2; exit 1 ;;
+    noname) echo "봇 ? · Business Mode 켜짐 · 웹훅: 없음"; exit 0 ;;
+    *) echo "stub: unknown botinfo mode" >&2; exit 9 ;;
+  esac
+fi
 case "$(cat "$D/mode")" in
   ok) echo "page: 연결 페이지를 엽니다"; echo "page: stderr" >&2
       if [ -e /proc/self/fd/4 ]; then echo "fd4-open"; fi
@@ -1211,6 +1329,10 @@ esac
     crmRoot,
     env,
     setMode: (m: string) => writeFileSync(join(stub, "mode"), m),
+    /** what `crm tg-botinfo` answers: ok (no webhook) · elsewhere (another program's webhook) · auth (refused) · noname */
+    setBotinfo: (m: string) => writeFileSync(join(stub, "botinfo"), m),
+    /** the SHA-256 of each TG_BOT_TOKEN `crm tg-botinfo` was run with */
+    botinfoTokens: () => read("botinfo.token").trim().split("\n").filter(Boolean),
     caddyDown: () => writeFileSync(join(stub, "caddy-down"), ""),
     statusFile,
     args: () => read("node.args").trim().split("\n").filter(Boolean),
@@ -1431,8 +1553,60 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
       expect(r.stdout).toContain("경매 분석(g9-collector)의 알림 봇");
       expect(r.stdout).toContain("sudo g9 cred set telegram");
       expect(r.stdout).toContain("getUpdates");
+      expect(r.stdout).not.toContain("새로 만든 봇입니까");
+      // a well-formed token is shown (which bot, its webhook) before the yes question; a bad shape never reaches crm
+      expect(r.stdout.indexOf("봇 @g9_example_bot (표시 이름 G9 Example) · Business Mode 켜짐 · 웹훅: 없음")).toBeGreaterThan(r.stdout.indexOf("getUpdates"));
+      expect(r.stdout.indexOf("이 봇(@g9_example_bot)을 CRM Telegram 수신에 씁니까? 경매 분석 알림 봇이면 안 됩니다 (yes 입력)")).toBeGreaterThan(r.stdout.indexOf("웹훅: 없음"));
+      expect(vm.args()).toEqual(Array(5).fill("tg-botinfo"));
+      expect(vm.botinfoTokens()).toEqual(Array(5).fill(createHash("sha256").update(TG_TOKEN).digest("hex")));
       expect(vm.systemctl()).toEqual([]);
-      expect(vm.args()).toEqual([]);
+    } finally {
+      vm.cleanup();
+    }
+  });
+
+  it("cred set telegram shows the token's bot BEFORE saving (the token in that one run's environment only) and saves nothing when Telegram refuses it or no bot comes back", () => {
+    const vm = fakeVm();
+    try {
+      vm.setMode("lines");
+      vm.tgFiles({ ingest: true });
+      const before = readdirSync(vm.creds).sort();
+      // a refused token: crm's reason, then nothing saved (2) - the yes question is never asked
+      vm.setBotinfo("auth");
+      const refused = vm.g9crm("cred set telegram", `${TG_TOKEN}\nyes\n`);
+      expect(refused.code).toBe(2);
+      expect(refused.stderr).toContain("토큰이 맞지 않습니다");
+      expect(refused.stdout).toContain("이 토큰의 봇을 확인하지 못했습니다(위 메시지) — 저장하지 않았습니다.");
+      expect(refused.stdout).not.toContain("수신에 씁니까");
+      // an answer without a bot username: nothing saved either
+      vm.setBotinfo("noname");
+      const noname = vm.g9crm("cred set telegram", `${TG_TOKEN}\nyes\n`);
+      expect(noname.code).toBe(2);
+      expect(noname.stdout).toContain("저장하지 않았습니다");
+      expect(noname.stdout).not.toContain("수신에 씁니까");
+      // another program's webhook: shown with its host, then the operator decides (here: no)
+      vm.setBotinfo("elsewhere");
+      const busy = vm.g9crm("cred set telegram", `${TG_TOKEN}\nno\n`);
+      expect(busy.code).toBe(2);
+      expect(busy.stdout).toContain("봇 @g9_other_bot (표시 이름 Other Program) · Business Mode 꺼짐 · 웹훅: 다른 주소(hooks.example.net)\n");
+      expect(busy.stdout).toContain("이 봇(@g9_other_bot)을 CRM Telegram 수신에 씁니까? 경매 분석 알림 봇이면 안 됩니다 (yes 입력)\n");
+      expect(busy.stdout).toContain("그만뒀습니다 — 저장하지 않았습니다.");
+      expect(readdirSync(vm.creds).sort()).toEqual(before);
+      expect(vm.systemctl()).toEqual([]);
+
+      // what crm got: the typed token through its environment (hash only recorded) with crm.env - never as an argument,
+      // never a credential file, the database or the webhook secret
+      expect(vm.args()).toEqual(["tg-botinfo", "tg-botinfo", "tg-botinfo"]);
+      expect(vm.botinfoTokens()).toEqual(Array(3).fill(createHash("sha256").update(TG_TOKEN).digest("hex")));
+      for (const names of vm.allEnvNames()) {
+        for (const k of ["TG_BOT_TOKEN", "CRM_PUBLIC_URL", "TG_SEND_ENABLED"]) expect(names).toContain(k);
+        for (const k of ["CRM_DATABASE_URL", "TG_WEBHOOK_SECRET", "CRM_TG_INGEST_DATABASE_URL", "CRM_WA_INGEST_DATABASE_URL", "WA_APP_SECRET"]) expect(names).not.toContain(k);
+      }
+      for (const r of [refused, noname, busy]) {
+        expect(r.stdout + r.stderr).not.toContain(TG_TOKEN);
+        expect(r.stdout + r.stderr).not.toContain(TG_TOKEN.split(":")[1]!);
+      }
+      expect(readFileSync(join(vm.root, "stub/node.args"), "utf8")).not.toContain(TG_TOKEN.split(":")[1]!);
     } finally {
       vm.cleanup();
     }
@@ -1453,8 +1627,11 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
       for (const s of [TG_TOKEN, TG_TOKEN.split(":")[1]!, secret]) expect(r.stdout).not.toContain(s);
       expect(vm.systemctl()).toEqual(["enable g9-crm-tg-webhook", "restart g9-crm-tg-webhook", "enable g9-crm-tg-worker", "restart g9-crm-tg-worker", "is-active --quiet caddy"]);
       expect(r.stdout).toContain("Telegram 웹훅 다시 시작 (127.0.0.1:8793");
+      // the bot was shown and confirmed before anything was saved
+      expect(r.stdout.indexOf("이 봇(@g9_example_bot)을 CRM Telegram 수신에 씁니까?")).toBeGreaterThan(r.stdout.indexOf("봇 @g9_example_bot (표시 이름 G9 Example)"));
+      expect(r.stdout.indexOf("저장했습니다(tg-token.env · tg-hook.env")).toBeGreaterThan(r.stdout.indexOf("수신에 씁니까?"));
       // setWebhook at once (a new secret only works after it): the token and the secret, no database, no WhatsApp value
-      expect(vm.args()).toEqual(["tg-setwebhook"]);
+      expect(vm.args()).toEqual(["tg-botinfo", "tg-setwebhook"]);
       const names = vm.envNames();
       for (const k of ["TG_BOT_TOKEN", "TG_WEBHOOK_SECRET", "CRM_PUBLIC_URL", "TG_SEND_ENABLED"]) expect(names).toContain(k);
       for (const k of ["CRM_DATABASE_URL", "CRM_TG_INGEST_DATABASE_URL", "CRM_WA_INGEST_DATABASE_URL", "WA_APP_SECRET", "WA_WEBHOOK_VERIFY_TOKEN", "ANTHROPIC_API_KEY"]) expect(names).not.toContain(k);
@@ -1464,7 +1641,7 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
       const again = readFileSync(join(vm.creds, "tg-hook.env"), "utf8");
       expect(again).toMatch(/^TG_WEBHOOK_SECRET=[0-9a-f]{64}\n$/u);
       expect(again).not.toBe(hook);
-      expect(vm.args()).toEqual(["tg-setwebhook", "tg-setwebhook"]);
+      expect(vm.args()).toEqual(["tg-botinfo", "tg-setwebhook", "tg-botinfo", "tg-setwebhook"]);
     } finally {
       vm.cleanup();
     }
@@ -1480,13 +1657,13 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
       expect(down.code).toBe(0);
       expect(down.stdout).toContain("caddy 가 꺼져 있어");
       expect(down.stdout).toContain("다음: 그 뒤 sudo g9crm tg webhook");
-      expect(vm.args()).toEqual([]);
+      expect(vm.args()).toEqual(["tg-botinfo"]);
       expect(existsSync(join(vm.creds, "tg-token.env"))).toBe(true);
       writeFileSync(join(vm.env.ETC_DIR, "crm.env"), "CRM_WEBHOOK_MODE=\nCRM_PUBLIC_URL=\nTG_SEND_ENABLED=false\n");
       const off = vm.g9crm("cred set telegram", `${TG_TOKEN}\nyes\n`);
       expect(off.code).toBe(0);
       expect(off.stdout).toContain("WEBHOOK_MODE=cloudrun");
-      expect(vm.args()).toEqual([]);
+      expect(vm.args()).toEqual(["tg-botinfo", "tg-botinfo"]);
       // Telegram unreachable / refused: the command fails with crm's exit code, the files stay for `tg webhook`
       writeFileSync(join(vm.env.ETC_DIR, "crm.env"), `CRM_WEBHOOK_MODE=cloudrun\nCRM_PUBLIC_URL=${RUN_URL}\nTG_SEND_ENABLED=false\n`);
       rmSync(join(vm.root, "stub/caddy-down"));
@@ -1497,7 +1674,7 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
         expect(r.stdout).toContain("웹훅 등록이 끝나지 않았습니다(위 메시지) — 고친 뒤 sudo g9crm tg webhook");
         expect(readFileSync(join(vm.creds, "tg-token.env"), "utf8")).toBe(`TG_BOT_TOKEN=${TG_TOKEN}\n`);
       }
-      expect(vm.args()).toEqual(["tg-setwebhook", "tg-setwebhook"]);
+      expect(vm.args()).toEqual(["tg-botinfo", "tg-botinfo", "tg-botinfo", "tg-setwebhook", "tg-botinfo", "tg-setwebhook"]);
     } finally {
       vm.cleanup();
     }
@@ -1586,11 +1763,37 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
       for (const bad of ["tg allow 1234", `tg allow ${"9".repeat(21)}`, "tg allow abc", "tg allow 7000000001x", "tg allow -7000000001", "tg allow '7000000001;id'", "tg allow '7000000001 7000000002'", "tg allow 7000000001 7000000002", "tg allow ''", "tg deny", "tg deny abc", "tg deny 7000000001 7000000002", "tg deny ''"]) {
         const r = vm.g9crm(bad);
         expect([bad, r.code]).toEqual([bad, 2]);
+        expect(r.stdout).toMatch(/sudo g9crm tg (allow|deny) <사용자 ID>/u);
       }
       expect(vm.args()).toHaveLength(5);
-      // several accounts waiting and no id given: crm lists them and refuses - the exit code comes through
+      // no id: crm allows nothing - it lists the accounts waiting with their allow / deny lines and exits 2, passed on
       vm.setMode("refused");
       expect(vm.g9crm("tg allow").code).toBe(2);
+      expect(vm.args().at(-1)).toBe("tg-allow");
+    } finally {
+      vm.cleanup();
+    }
+  });
+
+  it("tg media-retry: the failed attachments back in line - database only, no token, the exit code passed on", () => {
+    const vm = fakeVm();
+    try {
+      vm.setMode("lines");
+      vm.tgFiles({ ingest: true, token: true, hook: true });
+      expect(vm.g9crm("tg media-retry")).toMatchObject({ code: 0, stdout: "line1\nline2\nline3\nline4\n" });
+      expect(vm.args()).toEqual(["tg-media-retry"]);
+      expect(vm.envNames()).toContain("CRM_DATABASE_URL");
+      for (const k of ["TG_BOT_TOKEN", "TG_WEBHOOK_SECRET", "CRM_TG_INGEST_DATABASE_URL", "WA_APP_SECRET"]) expect(vm.envNames()).not.toContain(k);
+      for (const bad of ["tg media-retry now", "tg media-retry --all"]) {
+        const r = vm.g9crm(bad);
+        expect([bad, r.code]).toEqual([bad, 2]);
+        expect(r.stdout).toContain("sudo g9crm tg media-retry");
+      }
+      expect(vm.args()).toHaveLength(1);
+      vm.setMode("apifail");
+      expect(vm.g9crm("tg media-retry").code).toBe(1);
+      // the usage of `tg` names it
+      expect(vm.g9crm("tg bogus").stdout).toContain("tg allow <사용자 ID> | tg deny <사용자 ID> | tg media-retry");
     } finally {
       vm.cleanup();
     }
@@ -1621,7 +1824,10 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
       ]);
 
       const help = vm.g9crm("--help").stdout;
-      for (const s of ["log [admin|sync|wa-webhook|wa-worker|tg-webhook|tg-worker|caddy]", "cred set telegram", "tg webhook [--force]", "tg webhook off", "tg status", "tg allow [<user id>]", "tg deny <user id>", "경매 분석 알림 봇은 안 됨"]) expect(help).toContain(s);
+      for (const s of ["log [admin|sync|wa-webhook|wa-worker|tg-webhook|tg-worker|caddy]", "cred set telegram", "tg webhook [--force]", "tg webhook off", "tg status", "tg allow <사용자 ID>", "tg deny <사용자 ID>", "tg media-retry", "경매 분석 알림 봇은 안 됨"]) expect(help).toContain(s);
+      // allowing needs the id; the bot is shown before its token is saved (no "new bot" requirement)
+      for (const s of ["tg allow [<", "새로 만든 봇의 토큰"]) expect(help).not.toContain(s);
+      expect(help).toContain("ID 없이 tg allow 는 대기 중인 계정과 그 명령만 보여 줌(허용하지 않음)");
       const usage = vm.g9crm("cred bogus");
       expect([usage.code, usage.stdout]).toEqual([2, expect.stringContaining("cred set telegram")]);
     } finally {
@@ -1647,7 +1853,7 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
       expect(before).toContain(
         wa +
           `[Telegram 웹훅] Cloud Run 전달(W2′ — WhatsApp 과 같은 중계) · ${RUN_URL}/webhooks/telegram\n` +
-          "  수신기 꺼짐 — sudo g9crm cred set telegram (CRM 전용으로 새로 만든 봇의 토큰)\n" +
+          "  수신기 꺼짐 — sudo g9crm cred set telegram (CRM 에 쓸 봇의 토큰 — 경매 분석 알림 봇은 안 됨)\n" +
           "[Telegram 연결] 작업 꺼짐 — sudo g9crm cred set telegram\n" +
           "[ERP 접속 포인트]\n",
       );
@@ -1674,7 +1880,7 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
         `[Telegram 웹훅] Cloud Run 전달(W2′ — WhatsApp 과 같은 중계) · ${RUN_URL}/webhooks/telegram\n` +
           "  수신기 켬(127.0.0.1:8793 — 비밀 헤더가 맞는 Business 업데이트만 보관) · 등록 확인: sudo g9crm tg status\n" +
           "[Telegram 연결] 봇 @g9_example_bot · 웹훅 정상(대기 0) · 회사 계정 허용 1 · 대기 1 · 보류 2 · 첨부 대기 0\n" +
-          "!! 허용 대기 중인 Telegram 계정 1 — sudo g9crm tg allow\n" +
+          "!! 허용 대기 중인 Telegram 계정 1 — sudo g9crm tg status 로 누구인지 확인 → sudo g9crm tg allow <사용자 ID> (모르는 계정은 tg deny <사용자 ID>)\n" +
           "[ERP 접속 포인트]\n",
       );
       // status never runs crm with the bot token or the webhook secret (it reads the worker's file)
@@ -1830,28 +2036,32 @@ describe.skipIf(!JQ)("bootstrap.sh with a fake gcloud", () => {
       const lines = r.stdout.split("\n");
       const at = lines.indexOf(`Telegram 웹훅: ${RUN_URL}/webhooks/telegram (같은 중계 — 재배포 없음)`);
       expect(at).toBeGreaterThan(lines.findIndex((l) => l.startsWith("WhatsApp 웹훅: ")));
-      expect(lines.slice(at + 1, at + 7)).toEqual([
+      expect(lines.slice(at + 1, at + 8)).toEqual([
         "  Telegram 순서(WhatsApp 과 따로 — 받기만, 회사 Telegram 계정의 1:1 대화):",
-        "    ① @BotFather: 새 봇 /newbot (경매 분석 알림 봇과 다른 봇) → Bot Settings › Business Mode 켜기",
-        "    ② sudo g9crm cred set telegram          봇 토큰(화면에 안 보임) → 웹훅 비밀 값 · 웹훅 등록까지",
+        "    ① 봇 준비: 경매 분석 알림 봇이 아닌 봇(없으면 @BotFather /newbot) → @BotFather › Bot Settings › Business Mode 켜기",
+        "    ② sudo g9crm cred set telegram          봇 토큰(화면에 안 보임) → 그 봇 확인 · yes → 웹훅 비밀 값 · 웹훅 등록까지",
         "    ③ 회사 Telegram 계정 앱 › 설정 › Telegram Business › 챗봇 → @봇 연결, 권한은 모두 끄기(받기만)",
-        "    ④ sudo g9crm tg status → sudo g9crm tg allow   연결한 회사 계정 허용(그때부터 기록)",
+        // allowing names the account's id (from tg status); a bare `tg allow` allows nothing
+        "    ④ sudo g9crm tg status → sudo g9crm tg allow <사용자 ID>   연결한 회사 계정 허용(그때부터 기록)",
         "    ⑤ 다른 계정에서 시험 메시지 → CRM 화면 확인",
+        "  공개 주소가 바뀌면 설치가 웹훅을 다시 등록합니다 — 확인: sudo g9crm status 의 [Telegram 연결]",
       ]);
       expect(lines.filter((l) => l.startsWith("Telegram 웹훅:"))).toHaveLength(1);
-      expect(lines[at + 7]).toMatch(/^다음: /u);
+      expect(lines[at + 8]).toMatch(/^다음: /u);
       expect(c.find("run", "deploy")).toHaveLength(1);
     } finally {
       c.cleanup();
     }
   });
 
-  it("the summary: Telegram registered, a missing Telegram ingest role reported as a broken install (WhatsApp / Telegram credentials never are)", () => {
+  it("the summary: Telegram's token and secret there (not 'registered' - the files prove no webhook), a missing Telegram ingest role reported as a broken install (WhatsApp / Telegram credentials never are)", () => {
     const done = fakeCloud({ vm: true, relay: true, meta: { "g9-crm-webhook-mode": "cloudrun" }, exclusion: true, cred: { anthropic: "있음", "tg-hook": "있음", "tg-token": "있음" } });
     try {
       const r = done.run();
       expect(r.code, r.stdout).toBe(0);
-      expect(r.stdout).toContain("    ② sudo g9crm cred set telegram          봇 토큰(화면에 안 보임) → 웹훅 비밀 값 · 웹훅 등록까지 — 등록됨\n");
+      expect(r.stdout).toContain("    ② sudo g9crm cred set telegram          봇 토큰(화면에 안 보임) → 그 봇 확인 · yes → 웹훅 비밀 값 · 웹훅 등록까지 — 토큰 · 비밀 값 있음\n");
+      expect(r.stdout).not.toContain("— 등록됨\n    ③");
+      expect(r.stdout).toContain("\n  공개 주소가 바뀌면 설치가 웹훅을 다시 등록합니다 — 확인: sudo g9crm status 의 [Telegram 연결]\n");
       expect(r.stdout).toContain("자격 증명: (WhatsApp · Telegram 외) 모두 등록됨 — sudo g9crm status 로 확인");
       expect(r.stdout).not.toContain("아직 없는 것");
     } finally {
@@ -1918,7 +2128,10 @@ describe.skipIf(!JQ)("bootstrap.sh with a fake gcloud", () => {
       expect(metadataOf(domain.find("compute", "instances", "add-metadata", "g9-crm")[0]!)).toContain("|g9-crm-webhook-host=wa.example.com|g9-crm-webhook-mode=domain|g9-crm-public-url=https://wa.example.com|");
       expect(r.stdout).toContain("DNS A 레코드: wa.example.com -> 34.64.0.10");
       expect(r.stdout).toContain("Meta 콜백 URL:           https://wa.example.com/webhooks/whatsapp");
-      expect(r.stdout).toContain("\nTelegram 웹훅: https://wa.example.com/webhooks/telegram (같은 도메인 — 바꿀 것 없음)\n");
+      // the same domain - but whether the bot's webhook is there is for the setup (it registers again on a change) and
+      // `sudo g9crm status` to say, not this summary
+      expect(r.stdout).toContain("\nTelegram 웹훅: https://wa.example.com/webhooks/telegram (같은 도메인)\n");
+      expect(r.stdout).not.toContain("바꿀 것 없음");
     } finally {
       domain.cleanup();
     }

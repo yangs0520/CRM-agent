@@ -13,8 +13,9 @@
  * succeeded. A failed call keeps the last values and sets webhook.error_kind (AUTH = the token is refused); before any
  * success the webhook object then carries only error_kind. Telegram keeps the last delivery error for good, so it is
  * shown only while no update has arrived since it happened. Business accounts are counted once each (allowed, pending
- * = waiting for `sudo g9crm tg allow` with a connection that is on, denied); disabled, can_reply and extra_rights count
- * connections.
+ * = waiting for a decision - `sudo g9crm tg status` → `sudo g9crm tg allow <사용자 ID>` - with a connection that is on,
+ * denied); disabled, can_reply and extra_rights count connections. inbox.held counts rows waiting for that decision (or
+ * for the Bot API to know their connection); a row deferred through a Bot API outage is pending.
  */
 import { chmodSync, renameSync, writeFileSync } from "node:fs";
 import { tgTime, type TgWebhookInfo } from "@crm/contracts";

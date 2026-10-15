@@ -9,8 +9,9 @@
 #   cred set wa-hook           WhatsApp 앱 시크릿 · 웹훅 확인 토큰(2개) → 웹훅 켬 — 계정 연결 전에는 '확인 전용'
 #   cred set wa                (수동 — 보통은 wa connect) 앱 시크릿 · 확인 토큰 · 전화번호 ID · WABA ID · 접근 토큰
 #                              → 웹훅 · 수신 서비스 켬 (발송은 꺼진 채 WA_SEND_ENABLED=false)
-#   cred set telegram          CRM 전용으로 새로 만든 봇의 토큰(@BotFather — 경매 분석 알림 봇은 안 됨, 화면에 안 보임)
-#                              → 웹훅 비밀 값 새로 만듦 → Telegram 웹훅 · 수신 서비스 켬 → 웹훅 등록(tg webhook)
+#   cred set telegram          CRM 에 쓸 봇의 토큰(화면에 안 보임 — 경매 분석 알림 봇은 안 됨) → 저장하기 전에 그 봇
+#                              (@사용자 이름 · 표시 이름 · Business Mode · 웹훅)을 보여 주고 yes 를 받음 → 웹훅 비밀 값
+#                              새로 만듦 → Telegram 웹훅 · 수신 서비스 켬 → 웹훅 등록(tg webhook)
 #                              (받기만 — 발송은 꺼진 채 TG_SEND_ENABLED=false)
 #   cred import-mq             MQ 접속 정보 JSON 을 표준 입력으로 받아 저장(bootstrap 이 g9mq cred export 를 넘길 때만)
 #   wa app <앱 ID> <설정 ID>    Meta 개발자 앱 ID · Embedded Signup 설정 ID(공개 값) 저장
@@ -22,9 +23,11 @@
 #   tg webhook [--force]       Telegram 에 웹훅 등록(setWebhook <공개 주소>/webhooks/telegram · 비밀 값 · Business 업데이트만)
 #                              — 다른 주소가 걸려 있으면 멈춤(다른 프로그램의 봇이 아닌지 확인한 뒤 --force)
 #   tg webhook off             웹훅 등록 지움(deleteWebhook — 대기 중인 업데이트는 그대로 둠)
-#   tg status                  봇 · 웹훅(대기 · 마지막 오류) · 연결한 회사 계정 · 수신함 · 첨부
-#   tg allow [<user id>]       연결한 회사 Telegram 계정 허용 — 이때부터 그 계정의 1:1 대화를 기록(보류분 포함)
-#   tg deny <user id>          그 계정 거절 — 보류분을 지우고 앞으로 오는 것도 기록하지 않음
+#   tg status                  봇 · 웹훅(대기 · 마지막 오류) · 연결한 회사 계정(사용자 ID) · 수신함 · 첨부
+#   tg allow <사용자 ID>       연결한 회사 Telegram 계정 허용(ID 는 tg status 에 나옴) — 이때부터 그 계정의 1:1 대화를
+#                              기록(보류분 포함). ID 없이 tg allow 는 대기 중인 계정과 그 명령만 보여 줌(허용하지 않음)
+#   tg deny <사용자 ID>        그 계정 거절 — 보류분을 지우고 앞으로 오는 것도 기록하지 않음
+#   tg media-retry             받지 못한 첨부(실패)를 다시 받을 차례로 돌림 — tg-worker 가 곧 다시 받음
 #   privacy                    회사 이름 · 연락 이메일 → 개인정보처리방침 <공개 주소>/privacy
 #   erp feed|ack|link|unlink|status …   ERP 접속 포인트 (docs/ERP_INTERFACE.md)
 #   mq-check [--release R]     AAA 검색 MQ 왕복 시험 한 번(TLS · 로그인 · 응답 큐 · 최소 X2) → "worker 가 N ms 에 답함" / "worker 없음"
@@ -54,7 +57,9 @@ UNITS="g9-crm-admin g9-crm-sync g9-crm-wa-webhook g9-crm-wa-worker g9-crm-tg-web
 #   tg-ingest-db.env  CRM_TG_INGEST_DATABASE_URL (role crm_tg_ingest)   Telegram webhook only (insert into crm_tg_inbox)
 #   tg-hook.env       TG_WEBHOOK_SECRET (64 hex, made by cred set)      Telegram webhook · tg webhook
 #   tg-token.env      TG_BOT_TOKEN                                      tg-worker · tg webhook [off] · tg status only —
-#                                                                       never the webhook, never `status`
+#                                                                       never the webhook, never `status` (`cred set
+#                                                                       telegram` hands the typed token to tg-botinfo
+#                                                                       in that one run's environment, before saving)
 # Public, non-secret: $ETC_DIR/crm.env (CRM_WEBHOOK_MODE · CRM_PUBLIC_URL …) and $ETC_DIR/wa-app.env (WA_APP_ID · WA_ES_CONFIG_ID).
 
 # KEY=VALUE lines into the environment, without shell expansion (the same files systemd reads).
@@ -178,7 +183,7 @@ tg_webhook_status() {
     *) echo "[Telegram 웹훅] 꺼짐 (켜기: Cloud Shell 에서 WEBHOOK_MODE=cloudrun 을 붙여 bootstrap)"; return 0 ;;
   esac
   echo "[Telegram 웹훅] $how · $url/webhooks/telegram"
-  if [ ! -s "$CREDS/tg-hook.env" ]; then echo "  수신기 꺼짐 — sudo g9crm cred set telegram (CRM 전용으로 새로 만든 봇의 토큰)"
+  if [ ! -s "$CREDS/tg-hook.env" ]; then echo "  수신기 꺼짐 — sudo g9crm cred set telegram (CRM 에 쓸 봇의 토큰 — 경매 분석 알림 봇은 안 됨)"
   elif [ ! -s "$CREDS/tg-ingest-db.env" ]; then echo "  수신기 꺼짐 — 웹훅 DB 계정(tg-ingest-db.env)이 없음: Cloud Shell 에서 bootstrap 을 다시 실행"
   else echo "  수신기 켬(127.0.0.1:8793 — 비밀 헤더가 맞는 Business 업데이트만 보관) · 등록 확인: sudo g9crm tg status"; fi
 }
@@ -208,7 +213,7 @@ tg_link_status() {
        elif $wh.last_error != null then "웹훅 등록됨(대기 \($wh.pending | n))"
        else "웹훅 정상(대기 \($wh.pending | n))" end) as $w
     | "[Telegram 연결] \($b) · \($w) · 회사 계정 허용 \($c.allowed | n) · 대기 \($c.pending | n) · 보류 \($i.held | n) · 첨부 대기 \($m.pending | n)",
-      (if ($c.pending | n) > 0 then "!! 허용 대기 중인 Telegram 계정 \($c.pending | n) — sudo g9crm tg allow" else empty end),
+      (if ($c.pending | n) > 0 then "!! 허용 대기 중인 Telegram 계정 \($c.pending | n) — sudo g9crm tg status 로 누구인지 확인 → sudo g9crm tg allow <사용자 ID> (모르는 계정은 tg deny <사용자 ID>)" else empty end),
       (if ($wh | type) == "object" and $wh.last_error != null then "!! 웹훅 오류(\($errat)): \($wh.last_error | text(120))" else empty end),
       (if ($c.extra_rights | n) > 0 then "!! 봇 권한이 넓습니다 — 휴대폰 앱에서 권한을 끄세요" else empty end),
       (if ($bot | type) == "object" and $bot.business == false then "!! Business Mode 꺼짐 — @BotFather › Bot Settings › Business Mode" else empty end),
@@ -216,7 +221,7 @@ tg_link_status() {
        elif $wh.error_kind == "AUTH" then "!! 봇 토큰이 거절됩니다(AUTH) — @BotFather 에서 토큰을 확인한 뒤 sudo g9crm cred set telegram"
        else "!! Bot API 확인 실패(\($wh.error_kind | text(24))) — sudo g9crm log tg-worker" end),
       (if ($i.parked | n) > 0 then "!! 처리하지 못한 업데이트 \($i.parked | n) — sudo g9crm log tg-worker" else empty end),
-      (if ($m.failed | n) + ($m.too_large | n) > 0 then "  첨부 받기 실패 \($m.failed | n) · 20MB 넘음 \($m.too_large | n)" else empty end)
+      (if ($m.failed | n) + ($m.too_large | n) > 0 then "  첨부 받기 실패 \($m.failed | n) · 20MB 넘음 \($m.too_large | n)\(if ($m.failed | n) > 0 then " — 다시 받기: sudo g9crm tg media-retry" else "" end)" else empty end)
   ' "$TG_STATUS_FILE" 2>/dev/null || echo "[Telegram 연결] 상태 파일을 읽지 못했습니다 — sudo g9crm log tg-worker"
 }
 
@@ -256,7 +261,7 @@ start_tg_units() {
   if [ -s "$CREDS/tg-token.env" ]; then
     systemctl enable g9-crm-tg-worker >/dev/null 2>&1
     systemctl restart g9-crm-tg-worker
-    echo "Telegram 수신 서비스(tg-worker) 다시 시작 — 허용한 회사 계정의 대화만 기록(sudo g9crm tg allow)"
+    echo "Telegram 수신 서비스(tg-worker) 다시 시작 — 허용한 회사 계정의 대화만 기록(sudo g9crm tg status → sudo g9crm tg allow <사용자 ID>)"
   fi
 }
 
@@ -464,12 +469,23 @@ case "${1:-}" in
         echo "확인: sudo g9crm status · sudo g9crm wa status" ;;
       "set telegram")
         [ -s "$CREDS/tg-ingest-db.env" ] || { echo "Telegram 웹훅 DB 계정(tg-ingest-db.env)이 없습니다 — Cloud Shell 에서 bootstrap 을 다시 실행하세요(키트 0.9.0 설치). 저장하지 않았습니다."; exit 1; }
-        echo "Telegram 봇 토큰을 붙여넣으세요 — 화면에 표시되지 않습니다. 웹훅 비밀 값은 이 명령이 새로 만듭니다(표시하지 않음)."
-        echo "주의: @BotFather 에서 CRM 전용으로 새로 만든 봇(/newbot)이어야 합니다. 경매 분석(g9-collector)의 알림 봇"
-        echo "  (sudo g9 cred set telegram 에 넣은 봇)은 안 됩니다 — 그 봇은 getUpdates 로 받고 있어, 웹훅을 걸면 오토벨 주소"
-        echo "  받기가 멈추고 그 봇의 대화가 CRM 으로 들어옵니다."
+        echo "Telegram 봇 토큰을 붙여넣으세요 — 화면에 표시되지 않습니다. 저장하기 전에 그 토큰의 봇을 보여 드립니다."
+        echo "웹훅 비밀 값은 이 명령이 새로 만듭니다(표시하지 않음)."
+        echo "주의: 경매 분석(g9-collector)의 알림 봇(sudo g9 cred set telegram 에 넣은 봇)은 안 됩니다 — 그 봇은 getUpdates 로"
+        echo "  받고 있어, 웹훅을 걸면 오토벨 주소 받기가 멈추고 그 봇의 대화가 CRM 으로 들어옵니다. 다른 프로그램이 쓰지 않는"
+        echo "  봇이나 @BotFather 에서 새로 만든 봇(/newbot)을 쓰세요."
         ask BOT_TOKEN "봇 토큰(@BotFather 가 준 숫자:영문 값)" '^[0-9]{5,16}:[A-Za-z0-9_-]{30,64}$' "숫자:영문·숫자 30자 이상"
-        read -r -p "이 봇은 CRM 전용으로 새로 만든 봇입니까? (yes 입력) " YES || true
+        # Which bot the token belongs to, BEFORE anything is saved: crm tg-botinfo (getMe · getWebhookInfo) with the
+        # typed token in the environment of that one run only — never a file, never an argument. Its first line is
+        # "봇 @<username> (표시 이름 …) · Business Mode … · 웹훅: …"; a refused token or no answer: nothing is saved.
+        RC=0; INFO="$(export TG_BOT_TOKEN="$BOT_TOKEN"; crm_with "$ETC_DIR/crm.env" -- tg-botinfo)" || RC=$?
+        [ -z "$INFO" ] || printf '%s\n' "$INFO"
+        BOT_NAME="${INFO%%$'\n'*}"; BOT_NAME="${BOT_NAME#봇 @}"; BOT_NAME="${BOT_NAME%% *}"
+        if [ "$RC" -ne 0 ] || [[ "$INFO" != "봇 @"* ]] || ! [[ "$BOT_NAME" =~ ^[A-Za-z0-9_]{1,64}$ ]]; then
+          unset BOT_TOKEN; echo "이 토큰의 봇을 확인하지 못했습니다(위 메시지) — 저장하지 않았습니다."; exit 2
+        fi
+        echo "이 봇(@$BOT_NAME)을 CRM Telegram 수신에 씁니까? 경매 분석 알림 봇이면 안 됩니다 (yes 입력)"
+        read -r -p "> " YES || true
         if [ "$YES" != yes ]; then unset BOT_TOKEN; echo "그만뒀습니다 — 저장하지 않았습니다."; exit 2; fi
         SECRET="$(openssl rand -hex 32)"
         [[ "$SECRET" =~ ^[0-9a-f]{64}$ ]] || { unset BOT_TOKEN SECRET; echo "웹훅 비밀 값을 만들지 못했습니다(openssl) — 저장하지 않았습니다."; exit 1; }
@@ -540,17 +556,22 @@ case "${1:-}" in
         if [ -s "$CREDS/tg-token.env" ]; then crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" "$CREDS/tg-token.env" -- tg-status --remote
         else crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- tg-status; fi ;;
       allow)
-        # database only: without an id, the one business account waiting (several: crm lists them and stops)
+        # database only. Without an id nothing is allowed (anyone can connect the public bot to their own business
+        # account): crm lists the accounts waiting with their `sudo g9crm tg allow <ID>` / `tg deny <ID>` lines, exit 2
         case "$#" in
           2) crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- tg-allow ;;
-          3) [[ "$3" =~ ^[0-9]{5,20}$ ]] || { echo "sudo g9crm tg allow [<user id>] — 숫자 5~20자리(sudo g9crm tg status 에 나옴)"; exit 2; }
+          3) [[ "$3" =~ ^[0-9]{5,20}$ ]] || { echo "sudo g9crm tg allow <사용자 ID> — 숫자 5~20자리(sudo g9crm tg status 에 나옴)"; exit 2; }
              crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- tg-allow --user "$3" ;;
-          *) echo "sudo g9crm tg allow [<user id>]"; exit 2 ;;
+          *) echo "sudo g9crm tg allow <사용자 ID>   (ID 없이: 허용 대기 중인 계정과 그 명령만 보여 줌)"; exit 2 ;;
         esac ;;
       deny)
-        if [ "$#" -ne 3 ] || ! [[ "$3" =~ ^[0-9]{5,20}$ ]]; then echo "sudo g9crm tg deny <user id> — 숫자 5~20자리(sudo g9crm tg status 에 나옴)"; exit 2; fi
+        if [ "$#" -ne 3 ] || ! [[ "$3" =~ ^[0-9]{5,20}$ ]]; then echo "sudo g9crm tg deny <사용자 ID> — 숫자 5~20자리(sudo g9crm tg status 에 나옴)"; exit 2; fi
         crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- tg-deny --user "$3" ;;
-      *) echo "sudo g9crm tg webhook [--force] | tg webhook off | tg status | tg allow [<user id>] | tg deny <user id>"; exit 2 ;;
+      media-retry)
+        # database only: attachments marked failed go back in line; the worker fetches them again (file ids stay valid)
+        [ "$#" -eq 2 ] || { echo "sudo g9crm tg media-retry"; exit 2; }
+        crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- tg-media-retry ;;
+      *) echo "sudo g9crm tg webhook [--force] | tg webhook off | tg status | tg allow <사용자 ID> | tg deny <사용자 ID> | tg media-retry"; exit 2 ;;
     esac ;;
   privacy) privacy_page ;;
   erp) shift; crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- erp "$@" ;;

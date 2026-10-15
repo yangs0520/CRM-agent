@@ -25,6 +25,7 @@ import {
   TG_SECRET,
   TG_TOKEN,
   tgJson,
+  tgPhoto,
   unix,
   type TgConnectionOpts,
 } from "./helpers/tg.js";
@@ -82,7 +83,8 @@ describe("crm tg-setwebhook / tg-unsetwebhook (Bot API only, no database)", () =
       expect(text).toContain(`봇 @${BOT_USERNAME}`);
       expect(text).toContain(`웹훅 ${URL_OURS} — 등록됨(주소 일치)`);
       expect(text).toContain("아직 전달 안 된 업데이트 3");
-      expect(text).toContain(`챗봇 에서 @${BOT_USERNAME} 을 연결하고 권한은 모두 끄세요(받기만) → sudo g9crm tg status → sudo g9crm tg allow`);
+      // the next step names tg status first and allows by id only (a bare tg allow allows nothing)
+      expect(out).toContain(`다음: 회사 Telegram 계정 앱 › 설정 › Telegram Business › 챗봇 에서 @${BOT_USERNAME} 을 연결하고 권한은 모두 끄세요(받기만) → sudo g9crm tg status → sudo g9crm tg allow <사용자 ID>`);
       expect(text).not.toContain("Business Mode");
       for (const s of [TG_TOKEN, TG_TOKEN.split(":")[1]!, TG_SECRET, mock.base]) expect(text).not.toContain(s);
       // run again: our own URL is there already - no --force needed
@@ -136,6 +138,96 @@ describe("crm tg-setwebhook / tg-unsetwebhook (Bot API only, no database)", () =
       for (const s of [TG_TOKEN, TG_SECRET, "short-secret-not-real", "12:not-a-token", mock.base]) expect(printed()).not.toContain(s);
     } finally {
       await mock.close();
+    }
+  });
+
+  it("--previous-url (the setup after the public address changed): replaces this CRM's webhook at exactly that address, never another one; a bad value is 2 before any call", async () => {
+    const OLD = "https://old-relay.example.test/webhooks/telegram";
+    const mock = await botApiMock(OLD);
+    try {
+      expect(await main(["tg-setwebhook", "--previous-url", OLD], env(mock))).toBe(0);
+      expect(routes(mock)).toEqual(["getMe", "getWebhookInfo", "setWebhook", "getWebhookInfo"]);
+      expect(mock.url()).toBe(URL_OURS);
+      expect(out).toContain("이 CRM 의 전 주소(old-relay.example.test)에 걸린 웹훅을 새 주소로 바꿉니다");
+      expect(printed()).toContain("등록됨(주소 일치)");
+      // again: our own URL now - the previous one is not needed, nothing else changes
+      expect(await main(["tg-setwebhook", "--previous-url", OLD], env(mock))).toBe(0);
+    } finally {
+      await mock.close();
+    }
+    // another program's webhook stays, whatever previous address is given
+    const other = "https://hooks.example.net/bot999999:AAsomeone-elses-token/x?secret=abc";
+    const busy = await botApiMock(other);
+    try {
+      out.length = 0;
+      expect(await main(["tg-setwebhook", "--previous-url", OLD], env(busy))).toBe(2);
+      expect(routes(busy)).toEqual(["getMe", "getWebhookInfo"]);
+      expect(busy.url()).toBe(other);
+      expect(printed()).toContain("이미 다른 웹훅(hooks.example.net)이 걸려 있습니다");
+      expect(printed()).not.toContain("전 주소");
+      // only an https URL with our path, no account, query or fragment
+      for (const bad of ["http://old-relay.example.test/webhooks/telegram", "https://old-relay.example.test/webhooks/whatsapp", "https://hooks.example.net/bot999999:AAsomeone-elses-token/x", "https://u:p@old-relay.example.test/webhooks/telegram", `${OLD}?x=1`, `${OLD}#x`, "not a url", ""]) {
+        out.length = 0;
+        expect([bad, await main(["tg-setwebhook", "--previous-url", bad], env(busy))]).toEqual([bad, 2]);
+        expect(out.at(-1)).toMatch(/^crm: --previous-url 는 이 CRM 의 전 웹훅 주소/u);
+      }
+      expect(routes(busy)).toEqual(["getMe", "getWebhookInfo"]);
+      for (const s of ["someone-elses-token", "secret=abc", TG_TOKEN, TG_SECRET]) expect(printed()).not.toContain(s);
+    } finally {
+      await busy.close();
+    }
+  });
+
+  it("tg-botinfo: which bot a token belongs to, before g9crm saves it - fixed first line, the getUpdates warning, Business Mode; never the token", async () => {
+    const info = (mock: TgApiMock, over: Record<string, string> = {}) => main(["tg-botinfo"], { TG_BOT_TOKEN: TG_TOKEN, TG_API_BASE: mock.base, CRM_PUBLIC_URL: PUBLIC, ...over });
+    // no webhook: the bot may be read with getUpdates by another program (the auction-analysis alert bot is one)
+    const fresh = await botApiMock();
+    try {
+      expect(await info(fresh)).toBe(0);
+      expect(routes(fresh)).toEqual(["getMe", "getWebhookInfo"]);
+      expect(out).toEqual([
+        `봇 @${BOT_USERNAME} (표시 이름 G9 CRM Test) · Business Mode 켜짐 · 웹훅: 없음`,
+        "웹훅이 없는 봇입니다 — getUpdates 로 이 봇을 쓰는 프로그램(예: 경매 분석 g9-collector 의 알림 봇)이 있으면 웹훅을 거는 순간 그 프로그램이 메시지를 못 받습니다",
+      ]);
+      // our own webhook: nothing to warn about
+      out.length = 0;
+      fresh.on("getWebhookInfo", ok({ url: URL_OURS, pending_update_count: 0 }));
+      expect(await info(fresh)).toBe(0);
+      expect(out).toEqual([`봇 @${BOT_USERNAME} (표시 이름 G9 CRM Test) · Business Mode 켜짐 · 웹훅: 이 CRM 주소`]);
+      // without a public URL nothing is this CRM's address
+      out.length = 0;
+      expect(await info(fresh, { CRM_PUBLIC_URL: "" })).toBe(0);
+      expect(out[0]).toBe(`봇 @${BOT_USERNAME} (표시 이름 G9 CRM Test) · Business Mode 켜짐 · 웹훅: 다른 주소(crm.example.test)`);
+      // another program's webhook (its host only), Business Mode off, a display name with control characters
+      out.length = 0;
+      fresh.on("getWebhookInfo", ok({ url: "https://hooks.example.net/bot999999:AAsomeone-elses-token/x?secret=abc", pending_update_count: 2 }));
+      fresh.on("getMe", ok({ ...ME, first_name: "Alert\u001b[2J Bot", can_connect_to_business: false }));
+      expect(await info(fresh)).toBe(0);
+      expect(out).toEqual([
+        `봇 @${BOT_USERNAME} (표시 이름 Alert [2J Bot) · Business Mode 꺼짐 · 웹훅: 다른 주소(hooks.example.net)`,
+        "다른 주소의 웹훅이 걸려 있습니다 — 이 CRM 의 전 주소가 아니면 다른 프로그램이 이 봇을 쓰고 있습니다(그 프로그램의 봇이면 쓰지 마세요)",
+        "Business Mode 가 꺼져 있습니다 — 회사 계정에 연결하기 전에 @BotFather › /mybots › 이 봇 › Bot Settings › Business Mode 를 켜세요",
+      ]);
+      // a token Telegram refuses: "토큰이 맞지 않습니다", exit 1, no second call
+      out.length = 0;
+      const before = fresh.requests.length;
+      fresh.on("getMe", fail(401, "Unauthorized"));
+      expect(await info(fresh)).toBe(1);
+      expect(out).toEqual([expect.stringMatching(/^토큰이 맞지 않습니다 — Telegram 이 거절했습니다\(Telegram getMe 401 — Unauthorized\): @BotFather/u)]);
+      expect(routes(fresh).slice(before)).toEqual(["getMe"]);
+      // Telegram unreachable for getWebhookInfo: 1 (g9crm then saves nothing either)
+      fresh.on("getMe", ok(ME));
+      fresh.on("getWebhookInfo", fail(500, "Internal Server Error"));
+      expect(await info(fresh)).toBe(1);
+      // it holds the token: TG_SEND_ENABLED and a missing or bad token are refused before any call
+      const calls = fresh.requests.length;
+      expect(await info(fresh, { TG_SEND_ENABLED: "true" })).toBe(2);
+      expect(await info(fresh, { TG_BOT_TOKEN: "" })).toBe(2);
+      expect(await info(fresh, { TG_BOT_TOKEN: "12:not-a-token" })).toBe(2);
+      expect(fresh.requests).toHaveLength(calls);
+      for (const s of [TG_TOKEN, TG_TOKEN.split(":")[1]!, "someone-elses-token", "secret=abc", "/bot999999", fresh.base]) expect(printed()).not.toContain(s);
+    } finally {
+      await fresh.close();
     }
   });
 
@@ -272,7 +364,7 @@ describe("crm tg-status / tg-allow / tg-deny (database)", () => {
     out.length = 0;
     expect(await cmd("tg-status", { brief: true })).toBe(0);
     expect(out).toHaveLength(3);
-    expect(out[0]).toBe("회사 계정 허용 1 · 허용 대기 1 · 거부 0 · 연결 꺼짐 0 — sudo g9crm tg allow");
+    expect(out[0]).toBe("회사 계정 허용 1 · 허용 대기 1 · 거부 0 · 연결 꺼짐 0 — sudo g9crm tg status → sudo g9crm tg allow <사용자 ID>");
     await expect(cmd("tg-status", { remote: true, brief: true }, { TG_BOT_TOKEN: TG_TOKEN })).rejects.toThrow(/--remote 와 --brief/);
     // --remote holds the token: TG_SEND_ENABLED and a missing token are refused before the database
     await expect(cmd("tg-status", { remote: true }, { TG_BOT_TOKEN: TG_TOKEN, TG_SEND_ENABLED: "1" })).rejects.toThrow(/TG_SEND_ENABLED/);
@@ -306,13 +398,26 @@ describe("crm tg-status / tg-allow / tg-deny (database)", () => {
     }
   });
 
-  it("tg-allow: none waiting (2, how to connect), one (allowed, its held updates released), several (listed, 2), --user picks one; a bad --user is 2", async () => {
+  it("tg-allow: none waiting (2, how to connect); without --user nothing is allowed, even with one account waiting (listed with its allow / deny lines, 2); --user allows and releases; a bad --user is 2", async () => {
     expect(await cmd("tg-allow")).toBe(2);
-    expect(out.at(-1)).toMatch(/^허용 대기 중인 Telegram 계정이 없습니다 — 회사 Telegram 계정 앱 › 설정 › Telegram Business › 챗봇/);
+    expect(out).toEqual([
+      "허용 대기 중인 Telegram 계정이 없습니다 — 회사 Telegram 계정 앱 › 설정 › Telegram Business › 챗봇 에서 이 봇을 연결하고 권한은 모두 끄세요(받기만)(먼저 sudo g9crm tg webhook), 그다음 sudo g9crm tg status → sudo g9crm tg allow <사용자 ID>",
+    ]);
     out.length = 0;
+    // one account waiting - it may be a stranger who connected the public bot: shown, not allowed, its updates stay held
     await connect();
     await hold(CONNECTION_ID, 2);
-    expect(await cmd("tg-allow")).toBe(0);
+    expect(await cmd("tg-allow")).toBe(2);
+    expect(out).toEqual([
+      "허용 대기 중인 Telegram 계정 1 — 아무것도 허용하지 않았습니다. 회사 계정(@사용자 이름 · 이름)이 맞는지 확인하고 그 줄의 명령을 실행하세요:",
+      `  @g9_motors_test (G9 Motors Test) · 사용자 ID ${OWNER.id} · 연결 1(켜짐 1) — 허용: sudo g9crm tg allow ${OWNER.id} · 모르는 계정이면 거부: sudo g9crm tg deny ${OWNER.id}`,
+    ]);
+    expect(await tg.ownerStatus(OWNER.id)).toBe("pending");
+    expect(await tg.tgInboxCounts()).toMatchObject({ pending: 0, held: 2 });
+    expect((await db.query("SELECT count(*)::int AS n FROM crm_tg_owners")).rows).toEqual([{ n: 0 }]);
+    // the id from that line
+    out.length = 0;
+    expect(await cmd("tg-allow", { user: String(OWNER.id) })).toBe(0);
     expect(out[0]).toBe(`허용했습니다: @g9_motors_test (G9 Motors Test) · 사용자 ID ${OWNER.id} — 보류했던 업데이트 2건을 작업(tg-worker)이 곧 처리합니다`);
     expect(await tg.ownerStatus(OWNER.id)).toBe("allowed");
     expect(await tg.tgInboxCounts()).toMatchObject({ pending: 2, held: 0 });
@@ -327,10 +432,10 @@ describe("crm tg-status / tg-allow / tg-deny (database)", () => {
     await connect({ id: OTHER_CONNECTION_ID, owner: STRANGER });
     await connect({ id: "test-connection-0003-not-real", owner: second });
     expect(await cmd("tg-allow")).toBe(2);
-    expect(out[0]).toMatch(/^허용 대기 중인 계정이 여럿입니다/);
+    expect(out[0]).toMatch(/^허용 대기 중인 Telegram 계정 2 — 아무것도 허용하지 않았습니다/u);
     expect(out.slice(1).sort()).toEqual([
-      `  sudo g9crm tg allow ${STRANGER.id}   @other_shop_test (Other Shop Test) · 사용자 ID ${STRANGER.id} · 연결 1(켜짐 1)`,
-      `  sudo g9crm tg allow ${second.id}   @another_shop_test (Another Shop Test) · 사용자 ID ${second.id} · 연결 1(켜짐 1)`,
+      `  @other_shop_test (Other Shop Test) · 사용자 ID ${STRANGER.id} · 연결 1(켜짐 1) — 허용: sudo g9crm tg allow ${STRANGER.id} · 모르는 계정이면 거부: sudo g9crm tg deny ${STRANGER.id}`,
+      `  @another_shop_test (Another Shop Test) · 사용자 ID ${second.id} · 연결 1(켜짐 1) — 허용: sudo g9crm tg allow ${second.id} · 모르는 계정이면 거부: sudo g9crm tg deny ${second.id}`,
     ].sort());
     expect(await tg.ownerStatus(STRANGER.id)).toBe("pending");
     out.length = 0;
@@ -363,5 +468,88 @@ describe("crm tg-status / tg-allow / tg-deny (database)", () => {
     out.length = 0;
     expect(await cmd("tg-deny", { user: String(OWNER.id) })).toBe(0);
     expect(printed()).toContain("이미 기록한 대화는 그대로 남습니다");
+  });
+
+  it("tg-allow / tg-deny settle the rows held for every connection of the account, also one the worker recorded while the command ran", async () => {
+    /** tgCommand whose database runs `during` once, right after the command has read the account's connections. */
+    const racing = (command: TgCommand, values: TgCliValues, during: () => Promise<void>) => {
+      let fired = false;
+      return tgCommand(command, values, {}, {
+        openDb: async () => ({
+          query: async (s, p) => {
+            const r = await db.query(s, p);
+            if (!fired && /FROM crm_tg_connections c WHERE c\.owner_user_id = \$1/u.test(s)) {
+              fired = true;
+              await during();
+            }
+            return r;
+          },
+          exec: (s) => db.exec(s),
+          transaction: (fn) => db.transaction(fn),
+          close: async () => {},
+        }),
+        out: (l) => out.push(l),
+        err: (l) => out.push(l),
+      });
+    };
+    const LATE = "test-connection-0009-not-real";
+    await connect();
+    await hold(CONNECTION_ID, 2);
+    // the account reconnects (a new connection id) and a message is held under it between the read and the decision
+    expect(await racing("tg-allow", { user: String(OWNER.id) }, async () => {
+      await connect({ id: LATE });
+      await hold(LATE, 1);
+    })).toBe(0);
+    expect(out[0]).toContain("보류했던 업데이트 3건을 작업(tg-worker)이 곧 처리합니다");
+    expect(await tg.tgInboxCounts()).toMatchObject({ pending: 3, held: 0 });
+
+    // deny: the same - nothing of a denied account stays held
+    out.length = 0;
+    const LATER = "test-connection-0010-not-real";
+    await connect({ id: OTHER_CONNECTION_ID, owner: STRANGER });
+    await hold(OTHER_CONNECTION_ID, 1);
+    expect(await racing("tg-deny", { user: String(STRANGER.id) }, async () => {
+      await connect({ id: LATER, owner: STRANGER });
+      await hold(LATER, 2);
+    })).toBe(0);
+    expect(out[0]).toContain("보류했던 업데이트 3건을 지웠고");
+    expect(await tg.tgInboxCounts()).toMatchObject({ held: 0 });
+    expect((await db.query("SELECT count(*)::int AS n FROM crm_tg_inbox WHERE held_connection IS NOT NULL")).rows).toEqual([{ n: 0 }]);
+  });
+
+  it("tg-media-retry puts the attachments marked failed back in line (others untouched) and says how many; tg-status points at it while some failed", async () => {
+    // an allowed account's customer sent three photos; no bucket in this test: their rows end up skipped
+    await connect();
+    await tg.setOwner(OWNER.id, "allowed", "test");
+    for (const [i, name] of ["a", "b", "c"].entries()) {
+      const u = businessMessage((updateId += 1), { message_id: 100 + i, at: AT, extra: { photo: tgPhoto(name) } });
+      await tg.insertTgInbox(u.update_id, tgJson(u));
+    }
+    expect(await new TelegramInbound(db, { now: () => new Date("2026-10-10T06:00:30Z"), log: () => {} }).runOnce()).toMatchObject({ messages: 3 });
+    // as the worker leaves them after a long outage (failed), or a file over 20 MB (too_large)
+    await db.exec(
+      `UPDATE crm_tg_media SET status = CASE file_unique_id WHEN 'test-uniq-c' THEN 'too_large' ELSE 'failed' END, attempts = 5,
+              next_attempt_at = now() + interval '1 hour', last_error = 'NETWORK'`,
+    );
+    expect(await cmd("tg-status")).toBe(0);
+    expect(out.at(-1)).toBe("[Telegram 첨부] 받을 것 0 · 저장 0 · 20MB 넘음 1 · 실패 2 · 건너뜀 0 — 실패한 첨부 다시 받기: sudo g9crm tg media-retry");
+    out.length = 0;
+    expect(await cmd("tg-status", { brief: true })).toBe(0);
+    expect(out.at(-1)).toBe("첨부 받을 것 0 · 실패 2 · 20MB 넘음 1 — 실패한 첨부 다시 받기: sudo g9crm tg media-retry");
+
+    out.length = 0;
+    expect(await cmd("tg-media-retry")).toBe(0);
+    expect(out).toEqual(["받지 못한 첨부 2건을 다시 받을 차례로 돌렸습니다 — 작업(tg-worker)이 곧 다시 받습니다(확인: sudo g9crm tg status)"]);
+    const { rows } = await db.query<{ u: string; status: string; attempts: number; due: boolean; last_error: string | null }>(
+      "SELECT file_unique_id AS u, status, attempts, next_attempt_at <= now() AS due, last_error FROM crm_tg_media ORDER BY file_unique_id",
+    );
+    expect(rows).toEqual([
+      { u: "test-uniq-a", status: "pending", attempts: 0, due: true, last_error: null },
+      { u: "test-uniq-b", status: "pending", attempts: 0, due: true, last_error: null },
+      { u: "test-uniq-c", status: "too_large", attempts: 5, due: false, last_error: "NETWORK" },
+    ]);
+    out.length = 0;
+    expect(await cmd("tg-media-retry")).toBe(0);
+    expect(out).toEqual(["다시 받을 첨부가 없습니다(실패 0)"]);
   });
 });

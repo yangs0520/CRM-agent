@@ -9,7 +9,8 @@
  *   mismatch · a failing bootstrap;
  * - with PowerShell (pwsh on PATH or CRM_TEST_PWSH): the whole script against a fake gcloud whose `cloud-shell ssh`
  *   exits like the real one on Windows (plink: only remote 1 comes through) or elsewhere (OpenSSH: always 0) — upload
- *   and run, the values bootstrap.sh gets, the verdict decides success (and the next steps, Telegram's among them),
+ *   and run, the values bootstrap.sh gets, the verdict decides success (and the next steps - Telegram's only for a 0.9
+ *   kit or later, its version from the kit or, with -Watch, from the runner's result line),
  *   -Watch, -Manual (and that its one-line command works in bash), no gcloud, not logged in / no project, Y/N answers
  *   (also Hangul keys), a hash mismatch, bad input, which kit it picks (the highest 0.9.x / 0.8.x), and that the
  *   staging folder is gone.
@@ -404,11 +405,10 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     expect(r.out).not.toContain("G9CRM-RESULT"); // the verdict line is read, not shown
     expect(r.out).toContain("유효한 OAuth 리디렉션 URI");
     expect(r.out).toContain("gcloud.cmd compute ssh g9-crm --project g9auto --zone asia-northeast3-a --tunnel-through-iap");
-    // Telegram: bootstrap's line reaches the PC, and the next steps name its commands
+    // Telegram: bootstrap's line reaches the PC; a 0.8.x kit has no Telegram commands, so the next steps leave them out
     expect(r.out).toContain("Telegram 웹훅: https://g9-crm-wa-relay-123.asia-northeast3.run.app/webhooks/telegram (같은 중계 — 재배포 없음)");
-    expect(r.out).toContain("4. Telegram(WhatsApp 과 따로 — 받기만): @BotFather 에서 CRM 전용 새 봇(Business Mode 켬) → CRM VM 에서 sudo g9crm cred set telegram");
-    expect(r.out).toContain("→ 회사 Telegram 계정 앱 › 설정 › Telegram Business › 챗봇에 그 봇 연결(권한은 모두 끄기) → sudo g9crm tg allow");
-    expect(r.out.indexOf("sudo g9crm cred set telegram")).toBeGreaterThan(r.out.indexOf("3. CRM VM 에서: sudo g9crm cred set wa-hook"));
+    expect(r.out).toContain("3. CRM VM 에서: sudo g9crm cred set wa-hook");
+    for (const s of ["4. Telegram", "sudo g9crm cred set telegram", "sudo g9crm tg "]) expect(r.out).not.toContain(s);
     expect(r.status).toBe(0);
     expect(s.calls()).toEqual(UPLOAD_AND_RUN);
     // the uploaded runner: LF only, no BOM, the checked values; the PC staging folder is gone
@@ -425,6 +425,40 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     expect(w.status).toBe(0);
     expect(w.out).toContain("== 설치 결과: 성공 (v0.8.9)");
     expect(s.calls().at(-1)).toBe("cloud-shell ssh --authorize-session --command=bash g9crm-install-run.sh watch");
+    // -Watch knows the version only from the runner's result line: 0.8.9 there, so no Telegram step either
+    expect(w.out).toContain("3. CRM VM 에서: sudo g9crm cred set wa-hook");
+    expect(w.out).not.toContain("4. Telegram");
+  });
+
+  it("the Telegram next step comes with a 0.9 kit or later only (run, -Watch, -Manual): the bot shown before saving, allowing by the account's id", () => {
+    const TG_STEP = [
+      "4. Telegram(WhatsApp 과 따로 — 받기만): 경매 분석 알림 봇이 아닌 봇(없으면 @BotFather 에서 새로 — Business Mode 켬) → CRM VM 에서 sudo g9crm cred set telegram(저장 전에 그 봇을 보여 주고 yes 를 받음)",
+      "   → 회사 Telegram 계정 앱 › 설정 › Telegram Business › 챗봇에 그 봇 연결(권한은 모두 끄기) → sudo g9crm tg status → sudo g9crm tg allow <사용자 ID>",
+    ];
+    const hasStep = (out: string) => TG_STEP.every((l) => out.split("\n").some((x) => x.trimEnd() === `   ${l}`));
+    const s = setup();
+    const nine = stubKit(s.pc, "0.9.0");
+    const r = s.run(["-Kit", nine, "-Yes"]);
+    expect(r.status).toBe(0);
+    expect(hasStep(r.out)).toBe(true);
+    expect(r.out.indexOf("sudo g9crm cred set telegram")).toBeGreaterThan(r.out.indexOf("3. CRM VM 에서: sudo g9crm cred set wa-hook"));
+    // never a bare `tg allow`, never "a new bot" as the only choice
+    expect(r.out).not.toMatch(/sudo g9crm tg allow(?! <사용자 ID>)/u);
+    expect(r.out).not.toContain("CRM 전용 새 봇");
+    const w = s.run(["-Watch"]);
+    expect(w.status).toBe(0);
+    expect(w.out).toContain("== 설치 결과: 성공 (v0.9.0)");
+    expect(hasStep(w.out)).toBe(true);
+
+    // -Manual: the version of the kit it hands over
+    const m = setup({ gcloud: false });
+    const manual8 = m.run(["-Kit", m.kit]);
+    expect(manual8.status).toBe(0);
+    expect(manual8.out).toContain("3. CRM VM 에서: sudo g9crm cred set wa-hook");
+    expect(manual8.out).not.toContain("4. Telegram");
+    const manual9 = m.run(["-Kit", stubKit(m.pc, "0.9.10")]);
+    expect(manual9.status).toBe(0);
+    expect(hasStep(manual9.out)).toBe(true);
   });
 
   it("Cloud Shell-side failures that gcloud reports as exit 0 are failures here: a damaged upload, -Watch with nothing there", () => {

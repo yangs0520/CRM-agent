@@ -11,7 +11,8 @@
  *   crm wa-worker [--once] [--interval 5]               inbox → customers → message log → inquiries
  *   crm tg-webhook [--port 8793]                       Telegram webhook (127.0.0.1 behind the proxy; no bot token)
  *   crm tg-worker [--once] [--interval 5]               Telegram inbox → business accounts → customers → message log → inquiries
- *   crm tg-setwebhook [--force] | tg-unsetwebhook | tg-status [--remote] [--brief] | tg-allow [--user ID] | tg-deny --user ID
+ *   crm tg-botinfo | tg-setwebhook [--force] [--previous-url URL] | tg-unsetwebhook | tg-status [--remote] [--brief] |
+ *       tg-allow --user ID | tg-deny --user ID | tg-media-retry
  *   crm messages import-export --file <txt> --me <name> [--customer-phone +…] [--customer-id C…] [--utc-offset +09:00]
  *   crm messages export-for-labeling --out <jsonl> [--limit N]
  *   crm messages import-labels --file <jsonl> --source claude-session|manual [--by <name>]
@@ -113,15 +114,20 @@ commands:
                                   into CRM_BUCKET media/telegram/ (TG_MEDIA=off: none). Receives only: TG_SEND_ENABLED must
                                   stay false. env TG_BOT_TOKEN(_FILE), TG_API_BASE, TG_INBOX_RETENTION_DAYS (30), TG_HELD_DAYS
                                   (7), CRM_TG_STATUS_FILE (JSON for g9crm status); --once for cron and tests
-  tg-setwebhook [--force]         getMe → getWebhookInfo → setWebhook(CRM_PUBLIC_URL/webhooks/telegram, TG_WEBHOOK_SECRET, the
+  tg-botinfo                      which bot TG_BOT_TOKEN belongs to (getMe, getWebhookInfo): @username, display name, Business
+                                  Mode, webhook none / this CRM / another host; a refused token is 1; no database
+  tg-setwebhook [--force] [--previous-url URL]
+                                  getMe → getWebhookInfo → setWebhook(CRM_PUBLIC_URL/webhooks/telegram, TG_WEBHOOK_SECRET, the
                                   four business updates, 4 connections; pending updates kept) → getWebhookInfo; another URL
-                                  already set on the bot is refused without --force; no database
+                                  already set on the bot is refused without --force, except exactly --previous-url (this
+                                  CRM's webhook at its previous public address); no database
   tg-unsetwebhook                 deleteWebhook (pending updates kept); no database
   tg-status [--remote] [--brief]  business accounts, inbox, attachments; --remote asks the Bot API too (getMe, getWebhookInfo;
                                   needs TG_BOT_TOKEN)
-  tg-allow [--user ID]            allow a business account (its owner's user id; without --user the only one waiting): its
-                                  held updates are processed
+  tg-allow --user ID              allow a business account (its owner's user id, from tg-status): its held updates are
+                                  processed; without --user nothing is allowed - the accounts waiting are listed (exit 2)
   tg-deny --user ID               deny a business account: its held updates are deleted, later ones finished without a body
+  tg-media-retry                  attachments marked failed back in line: the worker fetches them again
   messages import-export --file F --me NAME [--customer-phone N | --customer-id ID] [--utc-offset +09:00]
                                   a WhatsApp "Export chat" .txt into the message log (history: no inquiries, no window)
   messages export-for-labeling --out F [--limit N]
@@ -232,6 +238,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         "timeout-minutes": { type: "string" },
         user: { type: "string" },
         force: { type: "boolean", default: false },
+        "previous-url": { type: "string" },
         help: { type: "boolean", short: "h", default: false },
       },
     });
@@ -420,11 +427,13 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         return await waCommand(command as WaCommand, values, env, { openDb: async () => (await openDb(values.pglite, env)).db });
       case "erp":
         return await erpCommand(rest[0], rest.slice(1), values, env, { openDb: async () => (await openDb(values.pglite, env)).db });
+      case "tg-botinfo":
       case "tg-setwebhook":
       case "tg-unsetwebhook":
       case "tg-status":
       case "tg-allow":
       case "tg-deny":
+      case "tg-media-retry":
         return await tgCommand(command as TgCommand, values, env, { openDb: async () => (await openDb(values.pglite, env)).db });
 
       case "version":
@@ -557,7 +566,7 @@ async function tgWorkerCommand(values: { pglite?: string; once?: boolean; interv
     process.once("SIGINT", () => stop.abort());
     process.once("SIGTERM", () => stop.abort());
     const media = store ? `attachments into gs://${wcfg.bucket}/media/telegram/` : `attachments not fetched (${wcfg.media ? "no CRM_BUCKET" : "TG_MEDIA=off"})`;
-    console.log(`tg-worker: every ${interval} s, receive only; allowed business accounts only (sudo g9crm tg allow); ${media} (Ctrl+C to stop)`);
+    console.log(`tg-worker: every ${interval} s, receive only; allowed business accounts only (sudo g9crm tg status → sudo g9crm tg allow <ID>); ${media} (Ctrl+C to stop)`);
     await runTgWorkerLoop(inbound, { intervalSeconds: interval, retentionDays: wcfg.retentionDays, heldDays: wcfg.heldDays, signal: stop.signal, statusFile: wcfg.statusFile, remote });
     return 0;
   } finally {

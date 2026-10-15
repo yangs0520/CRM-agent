@@ -80,10 +80,13 @@ const cleanFilename = (v: string | undefined): string | undefined => {
   return s ? Array.from(s).slice(0, FILENAME_MAX).join("").trim() || undefined : undefined;
 };
 
-/** The declared type without parameters ("audio/ogg; codecs=opus" → "audio/ogg"), lower case; anything odd → null. */
+/**
+ * The declared type without parameters ("audio/ogg; codecs=opus" → "audio/ogg"), lower case; anything odd → null - a
+ * structured "+" suffix too ("image/svg+xml", "…+xml": the sender declares the type, and such a type is never kept).
+ */
 const cleanMime = (v: string | undefined): string | null => {
   const s = (v ?? "").split(";")[0]!.trim().toLowerCase();
-  return /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,127}$/u.test(s) ? s : null;
+  return /^[a-z0-9][a-z0-9!#$&^_.-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.-]{0,127}$/u.test(s) ? s : null;
 };
 
 /** The largest size of a photo (Telegram lists them smallest first): by pixels, then by bytes. */

@@ -33,7 +33,7 @@ import type { CloudCustomers } from "../src/cloud/customers.js";
 import { InquiryExporter, MAX_INQUIRY_TEXT, type CloudInquiries, type CloudInquiryInput, type CloudSearch } from "../src/cloud/inquiries.js";
 import { LABEL_DISPLAY, MESSAGE_LABELS } from "../src/messages/taxonomy.js";
 import { CrmRepository, DEAL_DOCS, DEAL_EDIT_FIELDS, DEAL_ID_RE, DEAL_STAGES, DEAL_STATUSES, DealRepository, DOC_STATES, MessageRepository, PROPOSAL_KINDS, type Db } from "../src/storage/index.js";
-import { AAA_LIVE_DATE, putAaaDay, seedCloud, seedTelegram, SEED_EMAIL, SEED_PHONE, SEED_TG } from "./helpers/cloud-seed.js";
+import { AAA_LIVE_DATE, putAaaDay, seedCloud, seedTelegram, seedTelegramSenders, SEED_EMAIL, SEED_PHONE, SEED_TG } from "./helpers/cloud-seed.js";
 import { startGcsMock } from "./helpers/gcs-mock.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 
@@ -190,7 +190,7 @@ const FIXTURE_NOW = new Date("2026-10-11T03:00:00.000Z");
 function syntheticState(now = FIXTURE_NOW): CloudState {
   const at = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
   const cust = (id: string, name: string, last4: string, country: string, lang: string) => ({ customer_id: id, name, phone_last4: last4, tg_last4: null, country, lang, channel: "whatsapp" });
-  const flags = { edited: false, deleted: false };
+  const flags = { edited: false, deleted: false, sender: null };
   const messages = [
     { message_id: "msg-001", at: at(5), direction: "in", source: "live", channel: "whatsapp", customer: cust("cus-1", XSS_NAME, "0101", "KZ", "ru"), kind: "text", text_redacted: XSS_TEXT, labels: [{ label: "inquiry.price", source: "rules", confidence: 0.9 }], state: "open", ...flags },
     { message_id: "msg-002", at: at(15), direction: "in", source: "live", channel: "whatsapp", customer: cust("cus-2", "Test Buyer", "0202", "GE", "en"), kind: "text", text_redacted: "please send engine photos, my number is [전화번호]", labels: [{ label: "file.photo", source: "rules", confidence: 0.8 }], state: "doing", ...flags },
@@ -318,10 +318,10 @@ function telegramState(now = FIXTURE_NOW): CloudState {
   const at = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
   const tg = { customer_id: "cus-4", name: TG_NAME, phone_last4: null, tg_last4: "1234", country: null, lang: "ru", channel: "telegram" };
   const msg = (id: string, minAgo: number, direction: string, text: string, over: Partial<CloudMessage> = {}): CloudMessage => ({
-    message_id: id, at: at(minAgo), direction, source: "live", channel: "telegram", customer: tg, kind: "text", text_redacted: text, labels: [], state: direction === "in" ? "open" : "done", edited: false, deleted: false, ...over,
+    message_id: id, at: at(minAgo), direction, source: "live", channel: "telegram", customer: tg, kind: "text", text_redacted: text, labels: [], state: direction === "in" ? "open" : "done", edited: false, deleted: false, sender: null, ...over,
   });
   const messages = [
-    msg("msg-104", 4, "echo", "We will check, [NAME]."),
+    msg("msg-104", 4, "echo", "We will check, [NAME].", { sender: "staff" }),
     msg("msg-103", 6, "in", "wrong chat, sorry", { deleted: true, labels: [{ label: "other.unknown", source: "rules", confidence: 0.5 }] }),
     msg("msg-101", 8, "in", "Camry 2020 price please?", { edited: true, labels: [{ label: "inquiry.price", source: "rules", confidence: 0.9 }] }),
   ];
@@ -346,6 +346,23 @@ function telegramState(now = FIXTURE_NOW): CloudState {
       dispatches: [{ dispatch_id: "dsp-0003", customer_id: "cus-4", kind: "draft", status: "pending_approval", created_at: at(1), decided_at: null, decided_by: null, body: "We have the Camry.", lots: 0 }, ...st.customers.dispatches],
     },
   };
+}
+/* ── the same Telegram customer with messages.json's sender (TGAPI-5 · SCR-2): the company account's automatic message
+   (away · greeting · scheduled), the bot's, and the customer's own account answering by itself (an inquiry-looking
+   text: classified, never a draft, so no deal is suggested from it) ── */
+function telegramSendersState(now = FIXTURE_NOW): CloudState {
+  const st = telegramState(now);
+  const at = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
+  const tg = st.messages.messages.find((m) => m.message_id === "msg-104")!.customer;
+  const msg = (id: string, minAgo: number, direction: string, sender: CloudMessage["sender"], text: string, over: Partial<CloudMessage> = {}): CloudMessage => ({
+    message_id: id, at: at(minAgo), direction, source: "live", channel: "telegram", customer: tg, kind: "text", text_redacted: text, labels: [], state: direction === "in" ? "open" : "done", edited: false, deleted: false, sender, ...over,
+  });
+  const extra = [
+    msg("msg-107", 2, "echo", "auto", "Hello! Thanks for writing to G9. We reply within a day."),
+    msg("msg-106", 3, "echo", "bot", "Your request is noted."),
+    msg("msg-105", 5, "in", "auto", "Thanks for contacting Test Motors! Toyota Camry 2020 in stock.", { labels: [{ label: "inquiry.stock", source: "rules", confidence: 0.9 }] }),
+  ];
+  return { ...st, messages: { ...st.messages, messages: [...extra, ...st.messages.messages] } };
 }
 /** Field names (and nesting) of a state value: what the screen reads, without the values. */
 function shape(v: unknown): unknown {
@@ -1317,6 +1334,50 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await page.close();
     }
   });
+
+  it("Telegram senders (TGAPI-5 · SCR-2): the account's automatic message and the bot's are not staff replies; a customer's automatic reply is marked and suggests no deal", async () => {
+    seed(gcs, telegramSendersState());
+    const { page, problems } = await open(1440);
+    const AUTO_TITLE = "고객 계정이 자동으로 보낸 메시지(부재 · 인사 · 예약) — 문의로 만들지 않습니다";
+    try {
+      // 대화: the newest line names the automatic message, not staff
+      await page.click('nav button[data-tab="chat"]');
+      expect(await page.locator('button.contact[data-customer="cus-4"] .last').textContent()).toBe("Telegram (자동 · 예약): Hello! Thanks for writing to G9. We reply within a day.");
+      await page.click('button.contact[data-customer="cus-4"]');
+      const thread = page.locator("section.thread");
+      const bmeta = (id: string) => thread.locator(`.msgrow[data-message="${id}"] .bmeta`).textContent();
+      expect(await bmeta("msg-107")).toContain("Telegram (자동 · 예약)");
+      expect(await bmeta("msg-106")).toContain("Telegram (봇)");
+      expect(await bmeta("msg-104")).toContain("Telegram (직원)");
+      for (const id of ["msg-107", "msg-106"]) expect(await bmeta(id), id).not.toContain("직원");
+      // the customer's account answered by itself: a mark (with what it means), and no deal suggested from it
+      const auto = thread.locator('.msgrow[data-message="msg-105"] .mark');
+      expect(await auto.allTextContents()).toEqual(["자동 응답"]);
+      expect(await auto.getAttribute("title")).toBe(AUTO_TITLE);
+      expect(await thread.locator('.msgrow[data-message="msg-101"] .mark').allTextContents()).toEqual(["수정됨"]);
+      expect(await page.locator('[data-suggest="msg-105"]').count()).toBe(0);
+      expect(await page.locator('[data-suggest="msg-101"]').count()).toBe(1); // the customer's own inquiry still is
+      // 메시지 로그: the sender in the direction column, the mark on the customer's automatic reply
+      await page.click('nav button[data-tab="messages"]');
+      const line = (id: string) => page.locator(`li.msg[data-message="${id}"] .line1`);
+      expect(await line("msg-107").locator(".dir").textContent()).toBe("Telegram (자동 · 예약)");
+      expect(await line("msg-106").locator(".dir").textContent()).toBe("Telegram (봇)");
+      expect(await line("msg-104").locator(".dir").textContent()).toBe("Telegram (직원)");
+      expect(await line("msg-105").locator(".dir").textContent()).toBe("수신");
+      expect(await line("msg-105").locator(".mark").allTextContents()).toEqual(["자동 응답"]);
+      expect(await line("msg-001").locator(".mark").count()).toBe(0);
+      // 고객 로그: titles per sender, newest first; the marks
+      await page.click('nav button[data-tab="logs"]');
+      await page.click('#logList button.contact[data-customer="cus-4"]');
+      const detail = page.locator(".log-detail");
+      expect(await detail.locator('li.tl-item[data-log="msg"] .tl-top > span').allTextContents()).toEqual(["자동 · 예약 메시지 (Telegram)", "봇 메시지 (Telegram)", "담당자 답장 (Telegram)", "고객 메시지", "고객 메시지", "고객 메시지"]);
+      expect(await detail.locator('li.tl-item[data-log="msg"] .mark').allTextContents()).toEqual(["자동 응답", "삭제됨", "수정됨"]);
+      expect(await noHorizontalScroll(page)).toBe(true);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
 });
 
 /* ── the screen fed by the VM bridge's real export (PGlite -> CloudBridge -> mock GCS over HTTP -> Code.gs) ── */
@@ -1692,9 +1753,10 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
     }
   });
 
-  it("a Telegram customer from the VM export: chip, TG tail, marks, the disabled composer, no WhatsApp wording on its thread; the VM refuses its draft", async () => {
+  it("a Telegram customer from the VM export: chip, TG tail, marks, the senders, the disabled composer, no WhatsApp wording on its thread; the VM refuses its draft", async () => {
     await seedCloud(db);
     const tg = await seedTelegram(db);
+    const more = await seedTelegramSenders(db);
     await bridge.runOnce();
     const { page, problems } = await openPage(1440);
     try {
@@ -1710,6 +1772,12 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       expect(await thread.locator(`.msgrow[data-message="${tg.edited}"] .mark`).allTextContents()).toEqual(["수정됨"]);
       expect(await thread.locator(`.msgrow[data-message="${tg.deleted}"] .mark`).allTextContents()).toEqual(["삭제됨"]);
       expect(await thread.locator(`.msgrow[data-message="${tg.echo}"] .bmeta`).textContent()).toContain("Telegram (직원)");
+      // who sent it, from the worker's flags through messages.json (TGAPI-5 · SCR-2); a moved live location is no edit (SCR-6)
+      for (const id of [more.auto, more.away]) expect(await thread.locator(`.msgrow[data-message="${id}"] .bmeta`).textContent(), id).toContain("Telegram (자동 · 예약)");
+      expect(await thread.locator(`.msgrow[data-message="${more.bot}"] .bmeta`).textContent()).toContain("Telegram (봇)");
+      expect(await thread.locator(`.msgrow[data-message="${more.autoIn}"] .mark`).allTextContents()).toEqual(["자동 응답"]);
+      expect(await thread.locator(`.msgrow[data-message="${more.live}"] .bubble`).textContent()).toBe("(위치)");
+      expect(await thread.locator(`.msgrow[data-message="${more.live}"] .mark`).count()).toBe(0);
       for (const x of ["WhatsApp", "휴대폰", "템플릿", "24시간"]) expect(await thread.textContent(), x).not.toContain(x);
       await page.click('nav button[data-tab="inquiries"]');
       expect(await page.locator('li[data-inquiry="QTG1"] .head .dir').textContent()).toBe("Telegram");
