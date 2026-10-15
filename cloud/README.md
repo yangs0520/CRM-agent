@@ -11,6 +11,49 @@
 | ① VM 인스턴스 | `bootstrap.sh` 한 번으로 서비스 계정 2개 · 버킷 · Cloud NAT · 방화벽 · VM 2대(`g9-crm` · `g9-mq`)를 만들고 설치까지 합니다 |
 | ② Apps Script URL | `cloud/apps_script/` 의 파일 3개를 script.google.com 에 붙여넣고 웹 앱으로 배포 → `…/exec` 주소 |
 
+### v0.10.0 — 바이어 연동: ERP 일 마감 원장(Google Drive) · 회사 Telegram 계정 세션(MTProto) · 대화 탭 '바이어' (2026-10-15 결정)
+
+답(그대로, 드라이브 계정 주소는 가림): "Q.88>1차 Google Drive 'G:\…(회사 Workspace 계정)'에 있는 원장 파일 자동 읽기(일 마감 원장 업데이트|파일명: 재고관리대장_원장_마감_20261015)>2차 ERP 연결 시 자동 연동" · "Q89>ERP원본, CRM 읽기 전용" · "Q90>CRM 문서 4.3 표 인용" · "Q91> ERP 바이어와 연결된 고객만 전체 표시" · "Q92>MTProto" · "Q93>ERP바이어 전체(국가별/텍스트 차순 정렬(오름|내림)|계약 내역별(최신순|금액순|장기 재고)" · "Q94>1차 자동 제안만, 확정은 담당자>2치 ERP 연결 시: ERP 확정 거래.계약.입금.출고.서류 자동 연동" · "Q95>한번에" · "2차 ERP 연동 사항은 현재 확정 사항은 아니며, 추후 잠정 진행 예정". 근거와 결정 표: `PRD.md` §3 D25, 검토: `docs/BUYER_LINK_REVIEW.md` 1.1.
+
+| 요청 | 반영 |
+| --- | --- |
+| Q88 일 마감 원장 자동 읽기(1차) | CRM VM 이 Google Drive 폴더의 `재고관리대장_원장_마감_YYYYMMDD.json` 가운데 **이름의 날짜가 가장 늦은 것**을 30분마다 확인해, 바뀌었으면 바이어 · 계약 · 대차만 뽑아 CRM 에 들입니다(원장 파일 자체는 VM 디스크 · 버킷에 남기지 않음). 폴더는 회사 Workspace 계정에 있고 CRM 은 다른 계정의 GCP 프로젝트라, 폴더를 CRM 전용 서비스 계정 **`g9-crm-drive@<프로젝트>.iam.gserviceaccount.com` 에 '뷰어'로 공유**합니다(키 파일 없음 — 그 폴더만 읽힘). PC 의 `G:\` 경로는 VM 이 볼 수 없어 drive.google.com 의 폴더 주소로 지정합니다. 2차(ERP 연결 시 자동 연동)는 만들지 않음 |
+| Q89 ERP 원본 · CRM 읽기 전용 | 화면에 ERP 자료를 고치는 단추 없음. 불러오기가 실패하면 이전 것을 그대로 보임 |
+| Q90 들이는 범위(검토 4.3 표) | 바이어(코드 · 국적 · 이름 · 전화 · 이메일 · 메신저 · 별칭) · 계약(계약서 번호 · 계약일 · 차종 · 연식 · VIN 끝 6자리 · 금액 · 받은 금액 · 상태 · 완납일 · 출고일 · 문서) · 대차(청구 · 입금 · 미수 합계 · 최근 입금일 · 계약별 미수). 들이지 않음: 매출이익 · 원가 · 전표 금액 · 거래처 · 차량번호 · 매입 담당 · 메모 · 계약서 파일 · VIN 전체 |
+| Q91 연결된 고객만 전체 번호 | 화면 자료의 전체 번호 · Telegram 사용자 ID 는 ERP 바이어에 연결된 고객에게만. 나머지는 끝 4자리 그대로. Telegram 연락처 '확인' 후보도 끝 4자리 |
+| Q92 MTProto | VM 이 회사 Telegram 계정에 기기 하나로 로그인(`sudo g9crm cred set tg-user`). ① 연락처(친구 목록)를 읽어 ERP 바이어와 맞춤 — 맞은 것만 저장 ② 화면에서 **승인한** 메시지를 회사 계정으로 보냄(`sudo g9crm tg send on` 뒤 · 24시간 제한 없음). 받기는 0.9.x 챗봇 그대로 |
+| Q93 대화 탭 '바이어' | [대화 \| 바이어] 전환 — ERP 바이어 전체, 정렬 6가지(국가별 · 이름 ↑ · 이름 ↓ · 최근 계약 · 계약 금액 · 장기 재고), 검색. 고르면 이어진 고객들의 대화를 합쳐 보이고 오른쪽에 바이어 칸(바이어 정보 · 계약 내역 · 대차 내역) |
+| Q94 제안만(1차) | 거래에 같은 바이어의 ERP 계약 후보 → [ERP 계약 연결], ERP 입금 · 완납 · 출고 → 단계 7 · 10 · 13 '제안' 줄(누르면 단계 창이 더할 금액 · 날짜를 채워 열림 — 저장은 담당자). 2차(확정 자동 연동)는 만들지 않음 |
+| Q95 한 번에 | 키트 0.10.0 하나. 0.9.2 로 계획했던 봇 발송기는 만들지 않음 — Telegram 발송은 회사 계정 세션이 맡음 |
+
+| 새 것 | 내용 |
+| --- | --- |
+| ERP 원장 읽기 | `g9-crm-sync` 가 `erp.env` 의 Drive 폴더를 30분마다(`ERP_DRIVE_INTERVAL_MIN`) 확인 — 같은 파일 · 같은 내용이면 건너뜀, 바뀌면 원장(64MB 까지)을 메모리로 받아 바이어 · 계약 · 대차만 한 번에 바꿔 넣음. 실패하면 이전 것 그대로 + `[ERP 원장]` 에 까닭. 바이어 수가 반 넘게 줄어든 원장은 들이지 않음(`erp import --force` 로만) |
+| 회사 Telegram 계정 세션 | 서비스 `g9-crm-tg-user`(자기 uid): 연락처 6시간마다(`tg contacts` 로 바로) → 바이어 · 고객과 맞은 것만 저장 · `tg send on` 이면 승인한 Telegram 발송을 3초 간격 · 하루 100건까지 · 상태(`tg user`). 로그인 · 끊기는 `cred set tg-user` · `cred clear tg-user` |
+| DB | 마이그레이션 `011_buyers`: `crm_erp_imports` · `crm_erp_buyers` · `crm_erp_contracts` · `crm_buyer_links` · `crm_tg_account_contacts` · `crm_tg_account_status`, `crm_dispatches` 에 발송 칸(보낼 차례 · 보내는 중 · 보냄 · 보내지 못함) |
+| GCP | API 2개(Drive · IAM Credentials) · 서비스 계정 `g9-crm-drive`(역할 없음) · `g9-crm-vm` 에 그 계정 하나의 토큰 생성자 권한 — bootstrap 이 만듦(다시 실행해도 그대로) |
+| 명령 | `erp drive [<폴더 URL 또는 ID> \| off]` · `erp import [--force] [<JSON 경로>]` · `cred set tg-user` · `cred clear tg-user` · `tg send [on\|off]` · `tg contacts` · `tg user` · `log tg-user`. `status` 에 `[ERP 원장]` · `[Telegram 계정(MTProto)]` |
+| 화면(Apps Script `crm-0.10.0`) | 대화 탭 [대화 \| 바이어] · 바이어 칸 · 대화 시작 링크 · 바이어 연결 · Telegram 연락처 확인 · 거래의 ERP 계약 · 단계 제안 · 발송 상태(4장) |
+| 개인정보처리방침 | Telegram 절에 '회사 계정의 연락처를 읽어 바이어와 맞은 것만(이름 · 번호 · 사용자 이름 · ID) 보관 · 담당자가 승인한 메시지를 회사 계정으로 보냄(자동 발송 없음)' — `sudo g9crm privacy` 를 다시 실행해야 올라감 |
+
+**출시 전 검토(6관점 — 보안 · ERP 불러오기 · 발송 · 바이어 연결 · 화면 · 운영).** 보고 53건(겹친 것을 빼면 45건) 가운데 44건을 고치고 1건은 남김. 큰 것: ① 이미 보낸 Telegram 메시지가 '보내지 못함'으로 남을 수 있던 오류 분류(Telegram 이 중복 발송을 코드 500 으로 알림) — 보낸 것으로 기록 ② 수신 거부가 초안보다 늦게 기록되면 승인 · 발송이 통과되던 판정 — 고객이 그 뒤에 쓴 것이 없으면 막음, 바이어에 이어진 다른 채널의 거부도 막음 ③ 단계 제안을 연달아 따르면 입금액이 두 번 더해지던 것 — '더할 금액'만 채움 ④ ERP 날짜 형식에 따라 계약이 빠지던 것 · 깨진 이모지 하나로 불러오기가 계속 실패하던 것 ⑤ 로그인 · 계정 확인 명령의 세션을 같은 계정으로 도는 다른 서비스가 읽을 수 있던 것 — 전용 계정 `g9crm-tg` ⑥ `cred set tg-user` 를 두 창에서 함께 돌리면 확인하지 않은 세션이 들어갈 수 있던 것 — 잠금 ⑦ 연결이 끊긴 사이 GramJS 가 쥐고 있던 발송이 나중에 나가던 것 — 그 클라이언트를 버림 ⑧ 바이어 이름 · 별칭의 연도 · 색상 낱말이 가려지던 것. 남긴 1건: buyers.json 이 최대(바이어 2,000 · 계약 20,000 — 약 8MB)일 때 Telegram 상태가 바뀌면 화면이 다시 받음(실제 규모에서는 수백 KB).
+
+**설치 · 업데이트 순서** (0.9.x 에서 — 9장 'v0.9.x → v0.10.0' 과 19장):
+
+1. Cloud Shell: 지금과 같은 명령으로 0.10.0(처음에 붙인 `APPROVERS=` 도 같이)
+   ```bash
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.10.0.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+   ```
+   PC 에서는 `g9crm-install.ps1`(버전이 가장 높은 키트 — 0.10.0). 끝에 `== 완료 — v0.10.0 crm-ok mq-ok` 와 `ERP 원장 폴더 공유 대상(뷰어): g9-crm-drive@g9auto.iam.gserviceaccount.com`.
+2. Apps Script: `Index.html` · `Code.gs`(`crm-0.10.0`) 다시 붙여넣기 → `BUCKET` → 새 버전 배포. `?diag` 에 `crm-0.10.0`.
+3. Google Drive(웹): ERP 마감 원장 폴더 › 공유 › 1번의 `g9-crm-drive@…` 를 **뷰어**로.
+4. CRM VM: `sudo g9crm erp drive <폴더 주소>` → 폴더 이름 · 최신 마감 원장 확인 → `yes` → 1분 안에 첫 불러오기(바로: `sudo g9crm erp import`) → `sudo g9crm status` 의 `[ERP 원장]` · 화면 대화 탭 [바이어]. ERP 화면의 바이어 · 계약 수와 한 바이어의 미수금을 비교해 주세요(PRD Q97).
+5. https://my.telegram.org 에 **회사 Telegram 계정 번호로** 로그인 › API development tools → api_id · api_hash.
+6. CRM VM: `sudo g9crm cred set tg-user` → 안내를 읽고 api_id · api_hash · 회사 번호 → 로그인 코드(보통 Telegram 앱으로) · 2단계 비밀번호 → `계정: …` 이 회사 계정이면 `yes`.
+7. `sudo g9crm tg user`(연락처 맞춤 건수) · 화면 [바이어] 위 'Telegram 연락처 확인 n건'(이름이 비슷한 연락처 → [연결] · [아님]).
+8. 보낼 준비가 되면 `sudo g9crm tg send on` — 그 뒤 화면에서 승인한 Telegram 메시지가 회사 계정으로 나감(3초 간격 · 하루 100건).
+9. `sudo g9crm privacy` 다시 → `/privacy` 의 Telegram 절에 연락처 · 발송 문장.
+
 ### v0.9.1 — Telegram 연결 실패(getMe · TypeError) 고침 (2026-10-15 요청)
 
 요청(CRM VM 화면 그대로):
@@ -499,7 +542,7 @@ sudo g9crm cred set tg-user       # 회사 Telegram 계정 세션(MTProto): api_
 | `tg-ingest-db` | 설치가 만듦(계정 `crm_tg_ingest` — Telegram 수신함 `crm_tg_inbox` 에 넣기 · 번호 읽기만, v0.9.0) | `.creds/tg-ingest-db.env` (`CRM_TG_INGEST_DATABASE_URL`) | Telegram 웹훅만 씀 |
 | `tg-hook` | 웹훅 비밀 값(16진수 64자) — `cred set telegram` 이 새로 만듦(입력하지 않고 표시하지 않음) | `.creds/tg-hook.env` (`TG_WEBHOOK_SECRET`) | `g9-crm-tg-webhook` 이 헤더를 확인 · `tg webhook` 이 setWebhook 에 실음. `cred set telegram` 을 다시 하면 새 값 → 바로 다시 등록 |
 | `tg-token` | 봇 토큰(@BotFather) — `cred set telegram` 에서 입력(화면에 안 보임). 저장하기 전에 그 토큰으로 봇을 확인(`crm tg-botinfo` — 토큰은 그 한 번의 실행 환경으로만, 파일 · 명령줄에 없음)하고 `yes` 를 받음. 확인이 안 되면(`토큰이 맞지 않습니다` 등) 저장하지 않음 | `.creds/tg-token.env` (`TG_BOT_TOKEN`) | `g9-crm-tg-worker` 와 `tg webhook` · `tg webhook off` · `tg status` 명령만 읽음 — 웹훅 · `status` 는 읽지 않음. `TG_SEND_ENABLED=false` 그대로 |
-| `tg-user` | (v0.10.0) my.telegram.org 에서 **회사 계정으로** 만든 api_id(숫자) · api_hash(32자, 화면에 안 보임) · 회사 계정 전화번호 → Telegram 앱으로 온 로그인 코드 · 2단계 비밀번호(쓰면 — 안 보임 · 저장 안 함). 로그인 결과(세션)는 화면 · 명령줄 · 로그에 나오지 않고, `계정: <이름> @<사용자명> · 사용자 ID …1234` 를 보고 `yes` 해야 저장 — 아니면 그 세션을 로그아웃하고 지움 | `.creds/tg-user.env` (`TG_USER_API_ID` · `TG_USER_API_HASH` · `TG_USER_SESSION`) | `g9-crm-tg-user`(자기 uid) 켬 · 로그인 · 로그아웃 · 계정 확인 명령만 읽음. 발송은 `tg send on` 전까지 꺼짐. 끊기: `cred clear tg-user` 또는 휴대폰 Telegram › 설정 › 기기 |
+| `tg-user` | (v0.10.0) my.telegram.org 에서 **회사 계정으로** 만든 api_id(숫자) · api_hash(32자, 화면에 안 보임) · 회사 계정 전화번호 → 로그인 코드(보통 회사 계정이 로그인된 Telegram 앱으로, 아니면 SMS · 전화 · 로그인 이메일로 — 화면 안내대로) · 2단계 비밀번호(쓰면 — 안 보임 · 저장 안 함). 로그인 결과(세션)는 화면 · 명령줄 · 로그에 나오지 않고, `계정: <이름> @<사용자명> · 사용자 ID …1234` 를 보고 `yes` 해야 저장 — 아니면 그 세션을 로그아웃하고 지움. 이미 세션이 있으면 새 세션을 `yes` 한 뒤에야 옛 세션을 로그아웃하고 바꿈(그 전에 실패하면 옛 세션 그대로). 한 번에 하나만(`cred set` · `cred clear` 가 서로 기다리지 않고 거절) | `.creds/tg-user.env` (`TG_USER_API_ID` · `TG_USER_API_HASH` · `TG_USER_SESSION`) — 확인 전에는 실행마다 다른 `tg-user.pending.*`(root 0600, 끝나면 지움) | `g9-crm-tg-user`(자기 uid)가 읽음. 로그인 · 계정 확인 · 로그아웃은 전용 계정 `g9crm-tg`(DB 없음)로 실행 — 다른 서비스가 그 환경을 읽지 못함. 발송은 `tg send on` 전까지 꺼짐. 끊기: `cred clear tg-user` 또는 휴대폰 Telegram › 설정 › 기기 |
 | `mq` | bootstrap 이 옮김 | `.creds/mq.env` · `/etc/g9-crm/mq-ca.pem` | 저장만(CRM AMQP 클라이언트는 아직 없음) |
 
 키 · 토큰은 채팅이나 문서에 붙여넣지 말고 이 명령으로만 넣으세요. 값은 root 만 읽는 파일에 있고 화면 · 로그에 나오지 않습니다. Telegram 봇 토큰도 같습니다 — 경매 분석 VM 의 `sudo g9 cred set telegram`(알림 봇)과는 다른 명령이고, 봇도 그 알림 봇이 아니어야 합니다(18장). 손으로 받은 WhatsApp 값 다섯 개가 있으면(다른 연결 방법) `sudo g9crm cred set wa` 로 한꺼번에 넣을 수 있습니다 — 위 세 파일로 나뉘어 저장됩니다. v0.7.0 에서 만든 `wa.env` 는 설치가 자동으로 나눕니다.
@@ -520,7 +563,8 @@ state/approvals.json ──▶ Apps Script 화면 [승인] ──▶ requests/<i
 ```
 
 - 승인자 기록은 `apps-script:<계정>` 입니다. 관리 화면 승인과 같은 표에 남습니다.
-- 승인해도 `WA_SEND_ENABLED=false` 라 고객에게 나가지 않습니다. 발송기는 아직 없습니다. Telegram(v0.9.0)은 받기만 해서(`TG_SEND_ENABLED=false`) Telegram 고객의 [승인 요청]과 Telegram 발송 승인은 VM 이 거절합니다 — 반려는 됩니다(발송은 0.9.2).
+- WhatsApp 은 승인해도 `WA_SEND_ENABLED=false` 라 고객에게 나가지 않습니다(발송기 없음). Telegram 은 v0.10.0 부터 `sudo g9crm tg send on` 이면 승인한 초안을 회사 계정 세션이 보냅니다(19장) — 꺼져 있으면 Telegram 고객의 [승인 요청] · 바이어 칸의 보내기 · Telegram 발송 승인을 VM 이 거절합니다(반려는 됨).
+- **바이어 요청(v0.10.0)**: `BUYER_LINK` · `BUYER_UNLINK`(고객 ↔ 바이어 손 연결 · 해제) · `TG_CONTACT_LINK` · `TG_CONTACT_DISMISS`(Telegram 연락처 후보 [연결] · [아님]) · `BUYER_TG_DRAFT`(바이어의 Telegram 고객에게 초안 — 없으면 맞은 연락처로 고객 `CTG-…` 를 만듦, 발송 승인으로) · `ERP_SYNC`([지금 불러오기]) · `DEAL_ERP_LINK`([ERP 계약 연결]).
 - 메시지 상태(미처리 · 처리 중 · 완료)와 분류 고치기도 같은 길로 갑니다. 분류에 `other.opt_out`(수신 거부)을 더하면 관리 화면처럼 수신 동의 철회로 기록됩니다.
 - **거래 · 메모 · [승인 요청](v0.7.0)** 도 같은 길입니다: `DEAL_CREATE` · `DEAL_STAGE` · `DEAL_EDIT` → `crm_deals` 와 `crm_deal_events`(누가 · 언제 · 무엇 · 근거 메시지), `CUSTOMER_NOTE` → `crm_customer_notes`, `MESSAGE_DRAFT` → 발송 승인 대기(`crm_dispatches`, `kind: draft`, 번호 `draft-<요청 번호>`). 근거 메시지를 붙인 단계 반영 · 새 거래는 그 메시지를 처리 완료로 바꿉니다. 같은 요청을 두 번 적용하지 않습니다(요청 번호를 거래 · 기록 · 메모에 남김).
 - 요청 하나는 한 번만 처리됩니다. 결과 파일이 이미 있으면 다시 하지 않습니다. 처리 전에 요청 번호를 DB(`crm_cloud_requests`)에 잡아 두므로 서비스와 `sudo g9crm sync` 가 동시에 돌아도 한 번만 적용되고, 결과 파일을 올리지 못했으면 다음 번에 DB 에 남긴 결과를 다시 올립니다(요청을 다시 적용하지 않음).
@@ -540,8 +584,12 @@ state/approvals.json ──▶ Apps Script 화면 [승인] ──▶ requests/<i
 | 근거 메시지가 이 거래의 고객 메시지가 아닙니다 | 다른 고객의 메시지를 근거로 붙임 |
 | 24시간 창이 닫혀 있습니다 — … (승인된 템플릿만) | 고객의 마지막 WhatsApp 메시지에서 24시간이 지남 — 자유 메시지 불가 |
 | 수신을 거부한 고객입니다 — 메시지를 보낼 수 없습니다 | 고객의 마지막 메시지 뒤에 수신 거부(전체)가 기록됨 |
-| Telegram 발송은 아직 꺼져 있습니다(키트 0.9.2 예정) — Telegram Web 에서 직접 답하세요 | Telegram 고객의 [승인 요청] — 0.9.x 는 받기만(화면의 보내기 칸도 꺼져 있음) |
-| Telegram 발송은 아직 없습니다 — 반려하세요 | Telegram 발송 승인 — [반려]만 됨 |
+| Telegram 발송이 꺼져 있습니다 — VM 에서 sudo g9crm tg send on | Telegram 발송이 꺼진 동안 Telegram 고객의 [승인 요청] · 바이어 칸의 보내기 · Telegram 발송 승인 — [반려]는 됨 |
+| 이 바이어(다른 채널의 고객)가 수신을 거부했습니다 — … | 바이어에 이어진 다른 고객(예: WhatsApp)이 수신을 거부한 뒤 쓴 글이 없음 — 바이어 칸의 보내기 · 그 승인 · 발송 모두 멈춤 |
+| 이 바이어와 이어진 Telegram 연락처가 없습니다 — … | 바이어 칸의 보내기 — 맞은 연락처 · Telegram 고객이 없음([Telegram 에서 열기]로 대화를 시작하거나 연락처를 바이어에 연결) |
+| ERP 원장 폴더가 설정되어 있지 않습니다 — VM 에서 sudo g9crm erp drive <폴더 URL 또는 ID> | [지금 불러오기] — 폴더 지정 전 |
+| 이 거래의 고객은 ERP 바이어에 연결되어 있지 않습니다 — 먼저 [바이어 연결] · 이 거래 고객의 바이어 계약이 아닙니다 · 취소한 거래에는 ERP 계약을 연결하지 않습니다 · ERP 참조 …: 이미 거래 D-… 에 연결되어 있습니다 | [ERP 계약 연결] |
+| ERP 바이어가 없습니다 · Telegram 연락처가 없습니다 · 바이어 코드는 1 ~ 80자입니다 (제어 문자 없이) | 바이어 · 연락처 요청의 값 |
 | (수신 동의 철회 문구) | 고객이 수신을 거부함 — 승인 불가 |
 | 요청 파일이 너무 큽니다 · 요청 형식이 잘못되었습니다 · 알 수 없는 요청 종류입니다 | 16 KiB 초과 · 형식 오류 · 열 종류 밖 |
 | 문의 내용을 입력하세요 · 문의는 2000자까지입니다 · 날짜는 YYYY-MM-DD 로 적으세요 | 문의 시험의 입력 |
@@ -1057,3 +1105,94 @@ ERP → CRM 방향(PI 번호 · 입금 확인을 ERP 에서 받아 오기)은 �
 | 기본값 | 웹훅 원본(`crm_tg_inbox`) 30일 뒤 지움 · 보류 7일 · 일시 장애로 미룬 업데이트 · 첨부 7일 · 메시지보다 먼저 온 삭제 표시 8일 · 첨부 받기 켬. 메시지 로그 · 고객 기록 · 첨부는 지우지 않음 |
 | Telegram 에 닿지 못할 때 | `… 닿지 못했습니다(getMe · TypeError · ETIMEDOUT/ENETUNREACH)` 처럼 원인 코드가 나옵니다(0.9.1 — 주소 · 토큰은 안 보임). 0.9.0 에서 코드 없이 `getMe · TypeError` 로 멈추던 것은 Node.js 의 주소당 250ms 대기 때문이었고 0.9.1 에서 고침(위 v0.9.1 절). 토큰 명령은 응답 없는 호출을 1.5초 · 3초 뒤 두 번 더 하고, 그래도 안 되면 `… · 3번 시도`. 확인: VM 에서 `curl -sI https://api.telegram.org` — 첫 줄에 302 면 닿음 |
 | 발송 | 봇은 보내지 않습니다. v0.10.0 부터 승인한 초안은 회사 계정 세션(`g9-crm-tg-user`)이 보냄 — `sudo g9crm tg send on` 일 때만, 24시간 제한 없음(19장). 0.9.2 로 계획했던 봇 발송(24시간 안 · 챗봇 '답장' 권한)은 만들지 않았습니다. CRM 이 보낸 메시지는 챗봇으로 되돌아와 회사 쪽 답장으로 기록되고, 화면은 그것을 'CRM' 이 보낸 것으로 보임(같은 메시지 ID) |
+
+## 19. ERP 원장 · 회사 Telegram 계정 (v0.10.0)
+
+ERP(재고 관리 대장)의 **일 마감 원장**에서 바이어 · 계약 · 대차만 읽어 CRM 에 읽기 전용으로 두고, **회사 Telegram 계정의 세션**(MTProto — VM 이 그 계정에 기기 하나 'G9 CRM (VM)' 로 로그인)으로 연락처를 바이어와 맞추고 담당자가 승인한 메시지를 회사 계정으로 보냅니다. 화면은 대화 탭 [대화 \| 바이어] · 바이어 칸(4장). 근거: `PRD.md` §3 D25, `docs/BUYER_LINK_REVIEW.md` 1.1.
+
+```
+ERP(브라우저 앱) ─ 일 마감 → Google Drive 폴더(회사 Workspace) 재고관리대장_원장_마감_YYYYMMDD.json
+   └─(폴더를 g9-crm-drive@<프로젝트> 에 '뷰어'로 공유)
+g9-crm-sync(30분마다 · 화면의 [지금 불러오기]): 메타데이터 토큰 → IAM Credentials(g9-crm-drive 의 15분 읽기 토큰)
+   → Drive 목록(이름의 날짜가 가장 늦은 것 — 내일보다 늦은 이름은 건너뜀) → 바뀌었으면 내려받기(메모리, 64MB 까지)
+   → 바이어 · 계약 · 대차만 crm_erp_* 에(한 번에 바꿈 — 실패하면 이전 것 그대로) → 바이어 연결 다시 → state/buyers.json → 화면
+g9-crm-tg-user(자기 uid · 5초마다 · 연락처는 6시간마다): 회사 Telegram 계정 세션
+   → 연락처 중 바이어 · 고객과 맞은 것과 이름 후보만 crm_tg_account_contacts → 바이어 연결 다시
+   → (tg send on 일 때) 승인한 Telegram 발송 → 회사 계정 이름으로 보냄 → 보냄 · 보내지 못함 → 화면
+받기는 그대로: Business 챗봇 → g9-crm-tg-webhook → g9-crm-tg-worker (18장) — CRM 이 보낸 메시지가 되돌아오면 CRM 이 보낸 것으로 표시
+```
+
+### 순서 (한 번만)
+
+| # | 할 일 | 어디서 | 확인 |
+| --- | --- | --- | --- |
+| 1 | 0.10.0 키트로 bootstrap(9장 'v0.9.x → v0.10.0') | Cloud Shell(또는 PC 의 `g9crm-install.ps1`) | 끝에 `ERP 원장 폴더 공유 대상(뷰어): g9-crm-drive@<프로젝트>.iam.gserviceaccount.com` |
+| 2 | ERP 마감 원장 폴더 › 공유 › 1번의 주소를 **뷰어**로 추가(알림 보내기는 꺼도 됨) | Google Drive(웹, 회사 Workspace 계정) | 공유가 막히면 회사 Workspace 의 외부 공유 제한 — Workspace 관리자에게 이 주소와의 공유를 허용해 달라고 함(이 GCP 프로젝트는 gmail 계정 소유) |
+| 3 | `sudo g9crm erp drive <폴더 주소>` — drive.google.com 에서 그 폴더를 열었을 때의 주소(`https://drive.google.com/drive/folders/<ID>`) 또는 ID. PC 의 `G:\…` 경로는 VM 이 볼 수 없음 | CRM VM | `폴더: <이름>` · `최신 마감 원장: 재고관리대장_원장_마감_YYYYMMDD.json (크기 · 수정 시각)` → `이 폴더(…)를 ERP 마감 원장 폴더로 씁니까? 30분마다 … (yes 입력)` 에 `yes` → `첫 불러오기는 1분 안에 돕니다`. 공유가 안 됐으면 공유할 주소와 함께 멈춤(바꾼 것 없음) |
+| 4 | 첫 불러오기 확인 — 바로 하려면 `sudo g9crm erp import` | CRM VM · 화면 | `ERP 원장 불러옴: <파일> · 바이어 n · 계약 n` · `sudo g9crm status` 의 `[ERP 원장]` · 화면 대화 탭 [바이어]. **ERP 화면의 바이어 · 계약 수, 그리고 한 바이어의 미수금이 CRM 과 같은지** 한 번 비교(PRD Q97) |
+| 5 | https://my.telegram.org 에 **회사 Telegram 계정 번호로** 로그인 › API development tools → 앱 하나 만들기(이름은 아무거나) → api_id(숫자) · api_hash(32자) | PC 브라우저 | 다른 사람(직원 개인) 계정으로 만든 값은 쓰지 않음 |
+| 6 | `sudo g9crm cred set tg-user` — 안내를 읽고 → api_id → api_hash(안 보임) → 회사 계정 번호(+82 …) → 로그인 코드(보통 회사 계정이 로그인된 Telegram 앱으로, 아니면 SMS · 전화 · 이메일 — 화면 안내대로) → 2단계 비밀번호(쓰면, 안 보임) | CRM VM · 회사 휴대폰 | `계정: <이름> @<사용자명> · 사용자 ID …1234` → `이 계정(…)이 회사 Telegram 계정입니까? 직원 개인 계정이면 안 됩니다 (yes 입력)` 에 `yes` → `저장했습니다(tg-user.env — 값은 표시하지 않음). g9-crm-tg-user 켬`. 휴대폰 Telegram › 설정 › 기기에 'G9 CRM (VM)' 이 보임(새 기기 로그인 알림도 옴 — 정상) |
+| 7 | `sudo g9crm tg user` → 연락처 맞춤 결과 · 화면 [바이어] 위 'Telegram 연락처 확인 n건'(이름이 비슷한 연락처 — [연결] · [아님]) | CRM VM · 화면 | `연락처 저장 n (전화 · 사용자 이름 · 고객 · 이름 후보 · 직접 연결 · 아님)` |
+| 8 | 보낼 준비가 되면 `sudo g9crm tg send on` | CRM VM | `Telegram 발송을 켰습니다 …` — 그 뒤 화면에서 승인한 Telegram 메시지(고객 대화의 [승인 요청] · 바이어 칸의 보내기)가 회사 계정으로 나감 |
+| 9 | `sudo g9crm privacy` 다시(회사 이름 · 연락 이메일) | CRM VM | `/privacy` 의 Telegram 절에 '회사 계정의 연락처를 읽어 바이어와 맞은 것만 보관 · 담당자가 승인한 메시지를 회사 계정으로 보냄(자동 발송 없음)' |
+
+### 서비스 · 파일
+
+| 무엇 | 언제 켜짐 | 쓰는 값 |
+| --- | --- | --- |
+| `g9-crm-sync` 의 ERP 읽기 | `/etc/g9-crm/erp.env` 가 있을 때 — 시작할 때 · 30분마다(`ERP_DRIVE_INTERVAL_MIN`, 5~1440) · 화면의 [지금 불러오기] | VM 서비스 계정의 메타데이터 토큰 → `g9-crm-drive` 의 15분짜리 `drive.readonly` 토큰(메모리에만). 원장 파일은 메모리에서 뽑고 버림 |
+| `g9-crm-tg-user` | `cred set tg-user` 의 `yes` 뒤(세션 파일이 있을 때만 — 설치도 그 규칙) | `.creds/tg-user.env`(세션) · `db.env` · `tg-send.env`. 자기 uid(`DynamicUser`), 멈출 때 진행 중인 발송이 끝날 때까지 최대 120초 기다림. 한 데이터베이스에 하나만(둘째는 바로 끝남) |
+| 로그인 · 계정 확인 · 로그아웃 | `cred set tg-user` · `cred clear tg-user` 안에서만 | 전용 계정 `g9crm-tg`(DB 없음 · 디스크에 쓰지 않음)로 실행 — 다른 서비스(계정 `g9crm`)가 그 환경을 읽지 못함 |
+| `/etc/g9-crm/erp.env` | `erp drive` | `ERP_DRIVE_FOLDER`(비밀 아님 0644). 손으로 넣은 `ERP_DRIVE_INTERVAL_MIN`(5~1440) · `ERP_DRIVE_SA` 는 맞는 값일 때만 남김. 설치가 그대로 둠 |
+| `/etc/g9-crm/tg-send.env` | `tg send on\|off` | `TG_SEND_ENABLED`(crm.env 보다 우선) — 손으로 `TG_SEND_MIN_GAP_SECONDS`(3) · `TG_SEND_DAILY_MAX`(100) · `TG_SEND_MAX_AGE_HOURS`(72)도 둘 수 있음. 설치가 그대로 둠 |
+| `/srv/g9-crm/.creds/tg-user.env` | `cred set tg-user` 의 `yes` | `TG_USER_API_ID` · `TG_USER_API_HASH` · `TG_USER_SESSION`(root 0600) |
+| DB 표(`011_buyers`) | 설치 때 | `crm_erp_imports`(불러오기 기록 — 파일 이름 · 마감 날짜 · 건수 · 경고 · 오류만) · `crm_erp_buyers` · `crm_erp_contracts` · `crm_buyer_links` · `crm_tg_account_contacts` · `crm_tg_account_status`, `crm_dispatches` 의 발송 칸 |
+| 버킷 `state/buyers.json` | 바뀔 때 | 화면의 바이어 목록 · 칸(바이어 2,000 · 계약 20,000 까지 — 넘으면 최근 것만, 연결된 바이어는 늘 포함) |
+
+### 상태 보기
+
+`sudo g9crm status` 의 두 단락:
+
+```
+[ERP 원장] Google Drive 폴더 <ID> · 자동 읽기 (공유 대상 · 끄기: sudo g9crm erp drive)
+  <거울의 바이어 · 계약 건수와 마감 날짜 · 마지막 불러오기(파일 · 시각 · 실패면 그 까닭) — 3줄까지>
+[Telegram 계정(MTProto)] 세션 있음 · 발송 켜짐|꺼짐 (sudo g9crm tg send · tg user)
+  연결됨 · <이름> @<사용자명> · …1234 · 연락처 저장 n (전화 n · 사용자 이름 n · 고객 n · 이름 후보 n · 직접 연결 n · 아님 n) · 동기화 <시각>
+  발송 켜짐 · 오늘 보냄 n · 보낼 차례 n · 실패(24시간) n      (꺼져 있으면: 발송 꺼짐(sudo g9crm tg send on) · 보낼 차례 n)
+```
+
+| 보이는 것 | 뜻 · 할 일 |
+| --- | --- |
+| `[ERP 원장] 자동 읽기 꺼짐 — …` | 폴더 지정 전 — 2 · 3번 |
+| 불러오기 실패 — `… 공유 …` · `폴더를 …` | 폴더를 `g9-crm-drive@…` 에 뷰어로 공유했는지(2번) → `sudo g9crm erp drive <폴더 주소>` 다시 |
+| `… 토큰을 만들 권한이 없습니다 — Cloud Shell 에서 bootstrap 을 다시 실행하세요` | `g9-crm-vm` 의 토큰 생성자 권한이 없음 — bootstrap 다시 |
+| `바뀐 것 없음` | 같은 파일 · 같은 내용 — 정상(ERP 에서 그날 마감 원장이 폴더에 올라갔는지) |
+| `바이어 수가 n → m 으로 줄었습니다 — …` | 원장이 잘린 것 같아 들이지 않음(이전 것 그대로). 파일을 확인한 뒤 들이려면 `sudo g9crm erp import --force` |
+| 경고 `날짜를 읽지 못한 계약 n건` · `옛 코드(별칭)로 적힌 계약 n건` · `전표 입금 합계가 받은 금액보다 큰 계약 n건` · `날짜가 미래인 파일 n개 무시` | 들이기는 했음. 건수만(이름 · 금액 없음) — ERP 쪽 자료를 확인할 때 참고 |
+| `[Telegram 계정(MTProto)] 세션 없음 — …` | 6번 전 |
+| `연결 안 됨` · `오류: … 다시 로그인` | 세션이 끝남(휴대폰에서 'G9 CRM (VM)' 을 종료했거나 Telegram 이 끊음) — `sudo g9crm cred set tg-user` 다시 |
+| `멈춤 <시각> 까지(계정 제한)` | Telegram 이 이 계정의 발송을 제한(PEER_FLOOD) — 24시간 멈춘 뒤 다시. 너무 많이 · 처음 보는 상대에게 보내지 마세요 |
+| `!! 상태가 … 갱신되지 않았습니다 — …` | 서비스가 멈춤 — `sudo g9crm log tg-user` · `sudo g9crm restart` |
+| `!! 확인받지 못한 세션 파일이 남아 있습니다 — sudo g9crm cred clear tg-user` | `cred set tg-user` 가 강제로 끊긴 흔적 — 그 명령으로 정리(지금 세션도 로그아웃하므로 그 뒤 `cred set tg-user` 다시) |
+
+`sudo g9crm tg user` 는 더 자세히(연결 · 계정 · 연락처 · 발송 · 오늘 보냄 · 보낼 차례 · 24시간 실패 · 멈춤 · 오류 · 상태 기록 시각) — DB 에서 읽고 세션을 열지 않습니다. 화면의 요약 탭에도 'ERP 바이어 · Telegram 계정' 칸이 있습니다.
+
+### 끄기
+
+- ERP 자동 읽기: `sudo g9crm erp drive off`(erp.env 지움 — 이미 들인 자료는 그대로 · 화면에 마지막 마감 날짜). 공유도 끊으려면 Drive 에서 `g9-crm-drive@…` 공유 해제.
+- Telegram 발송만: `sudo g9crm tg send off` — 승인했지만 아직 안 보낸 것은 남았다가 다시 켜면 나감(승인 뒤 72시간이 지난 것은 보내지 않음).
+- 회사 Telegram 세션: `sudo g9crm cred clear tg-user`(서비스 멈춤 → 로그아웃 → 파일 지움 → 발송 꺼짐). 또는 휴대폰 Telegram › 설정 › 기기 › 'G9 CRM (VM)' 종료 뒤 `cred clear tg-user`(파일 정리).
+
+### 알아 둘 것
+
+| 항목 | 내용 |
+| --- | --- |
+| 세션이 닿는 범위 | 회사 Telegram 계정 전체(모든 대화 · 연락처)에 닿는 로그인입니다. CRM 코드는 내 계정 · 연락처 목록 · 받는 사람 찾기(대화 목록) · 1:1 글 보내기 · 로그아웃만 씀 — 대화 기록 읽기 · 그룹 · 채널 · 읽음 표시 · 연락처 고치기 없음. 세션은 root 만 읽는 파일에만, 화면 · 로그에 나오지 않음(8장) |
+| 연락처 | 메모리에서 바이어 · 고객과 맞춰 보고 **맞은 것만** 저장 — 전화가 한 바이어의 번호와 같음(확정) · 바이어 메신저 칸의 @사용자 이름(확정) · 이미 CRM 의 Telegram 고객 · 사람이 정한 것 · 이름이 비슷하고(0.85 이상) 국가 번호가 바이어 국적과 같음(후보 — 사람이 [연결] · [아님]). 맞지 않은 개인 연락처는 저장하지 않음 |
+| 바이어 연결 | 고객 하나에 바이어 하나. 자동: WhatsApp 번호 = 바이어 번호, Telegram 고객 = 맞은 연락처. 한 번호가 바이어 둘에 맞으면 잇지 않음. 손으로 한 연결 · 해제는 자동이 덮지 않음(ERP 에서 바이어 코드가 바뀌면 별칭을 따라 옮김). 전체 번호 · Telegram ID 는 바이어에 연결된 고객의 화면 자료에만(Q91) |
+| 발송 | 담당자가 승인한 초안만, 화면에 보인 글 그대로(서식 없음), 1:1 사용자에게만. 3초 간격 · 하루 100건(KST) · 승인 뒤 72시간까지. 보내기 직전에 수신 거부를 다시 봄 — 고객(또는 같은 바이어의 다른 채널 고객)이 거부한 뒤 쓴 글이 없으면 보내지 않음. Telegram 이 기다리라고 하면(FLOOD) 그만큼, 계정 제한(PEER_FLOOD)이면 24시간 멈춤. 같은 발송은 두 번 나가지 않음(Telegram 쪽 중복 번호) |
+| 24시간 | 회사 계정 세션으로 보내므로 챗봇의 24시간 제한이 없음. 받기는 0.9.x 챗봇 그대로(18장) |
+| 되돌아오는 메시지 | CRM 이 보낸 메시지는 챗봇으로 회사 쪽 답장처럼 되돌아옴 → 같은 계정 · 같은 메시지 번호면 'CRM' 이 보낸 것으로 하나만 보임(실제 계정으로는 아직 확인 전) |
+| 원장 범위 | 바이어(코드 · 국적 · 이름 · 전화 · 이메일 · 메신저 · 별칭) · 계약(계약서 번호 · 계약일 · 차종 · 연식 · VIN 끝 6자리 · 금액 · 받은 금액 · 상태 · 완납일 · 출고일 · 문서) · 대차(청구 · 입금 · 미수 합계 · 최근 입금일 · 계약별 미수). 원가 · 이익 · 전표 금액 · 거래처 · 차량번호 · 매입 담당 · 메모 · 계약서 파일은 읽지 않음. 받은 금액은 ERP 차량의 '받은 금액' 그대로(PRD Q97) |
+| GramJS | Telegram 연결 라이브러리 GramJS 는 2026-07 부터 보관(archived) 상태 — 2.26.22 를 고정해 씀(PRD Q96). 설치가 그 의존 패키지의 미리 만든 실행 파일(bufferutil · utf-8-validate)을 지우고 JavaScript 판을 씀 |
+| 2차(만들지 않음) | ERP 연결 시 자동 연동 · ERP 확정 거래 · 계약 · 입금 · 출고 · 서류 자동 연동은 확정 사항이 아님(Q88 · Q94) — 지금은 제안만 |
