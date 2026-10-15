@@ -10,7 +10,7 @@
 
 - 비밀번호 · 토큰은 명령이 화면에 안 보이게 묻습니다. 채팅 · 메모 · 파일에 붙여넣지 마세요.
 - `cred export` 처럼 비밀이 나오는 명령은 **다른 명령으로 바로 넘길 때만** 씁니다(아래 0.4).
-- **Telegram 봇 명령이 둘입니다.** `sudo g9crm cred set telegram`(g9-crm — CRM 이 회사 계정의 대화를 받는 봇, 웹훅) 과 `sudo g9 cred set telegram`(g9-collector — 경매 분석의 알림 봇, getUpdates 로 오토벨 주소를 받음)은 **다른 명령 · 다른 봇**입니다. 같은 봇(토큰)을 CRM 에 넣으면 경매 분석 쪽 받기가 멈춥니다.
+- **Telegram 봇 명령이 둘입니다.** `sudo g9crm cred set telegram`(g9-crm — CRM 이 회사 계정의 대화를 받는 봇, 웹훅) 과 `sudo g9 cred set telegram`(g9-collector — 경매 분석의 알림 봇, getUpdates 로 오토벨 주소를 받음)은 **다른 명령 · 다른 봇**입니다. 같은 봇(토큰)을 CRM 에 넣으면 경매 분석 쪽 받기가 멈춥니다 — `sudo g9crm cred set telegram` 은 저장하기 전에 그 토큰의 봇(@사용자명 · 표시 이름 · Business Mode · 웹훅 상태)을 보여 주고, 웹훅이 없는 봇(getUpdates 로 쓰일 수 있음)이면 경고한 뒤 `yes` 를 받습니다.
 
 ---
 
@@ -45,8 +45,9 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.9.0.tgz && \
 | `WEBHOOK_HOST=도메인` | WhatsApp 웹훅을 도메인으로 공개(고정 IP · 443) — `cloudrun` 과 함께 쓰지 않음 | 지난 설정 유지 |
 | `CRM_MACHINE` · `MQ_MACHINE` · `BUCKET` · `PROJECT` | 기종 · 버킷 · 프로젝트 바꾸기(새로 만들 때만) | 기본값 |
 
-- PC 의 PowerShell 에서 같은 설치: `cd $HOME\Downloads`(키트와 스크립트를 둔 폴더) → `powershell -NoProfile -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -ExpectedSha256 <앞 8자>` (키트와 따로 받는 파일 — 0.9.x 키트를 먼저 고름(없으면 0.8.x), Cloud Shell 에 올리고 위 명령을 백그라운드로 실행, `-Watch` 이어 보기(30분 안에) · `-Manual` 붙여넣기용 한 줄, cloud/README 3장). PowerShell 에서 gcloud 는 `gcloud.cmd` 로.
+- PC 의 PowerShell 에서 같은 설치: `cd $HOME\Downloads`(키트와 스크립트를 둔 폴더) → `powershell -NoProfile -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -ExpectedSha256 <앞 8자>` (키트와 따로 받는 파일 — 0.9.x 키트를 먼저 고름(없으면 0.8.x), Cloud Shell 에 올리고 위 명령을 백그라운드로 실행, `-Watch` 이어 보기(30분 안에) · `-Manual` 붙여넣기용 한 줄, 끝의 '다음' 안내에 Telegram 4번은 0.9 키트일 때만, cloud/README 3장). PowerShell 에서 gcloud 는 `gcloud.cmd` 로.
 - 끝 줄 `== 완료 — v0.9.0 crm-ok mq-ok` 이면 성공(웹훅을 켜 두었으면 `Telegram 웹훅: <중계 주소>/webhooks/telegram (같은 중계 — 재배포 없음)` 과 Telegram 순서 ①~⑤). 다시 실행해도 있는 것(VM · DB · 비밀번호 · 인증서)은 그대로입니다.
+- 공개 주소가 바뀌면(`WEBHOOK_MODE` · `WEBHOOK_HOST` 를 바꿈 · 중계를 다시 만듦) Telegram 을 켜 둔 CRM VM 에서 설치가 Telegram 웹훅을 새 주소로 다시 등록합니다. 못 하면 `!! Telegram 웹훅을 새 주소로 다시 등록하지 못했습니다 — sudo g9crm tg webhook (전 주소가 남아 있으면 --force)` — 성공할 때까지 다음 실행마다 다시 시도(cloud/README 3장 '다시 실행'). Telegram 을 켜 둔 채 `WEBHOOK_MODE=off` 면 `tg webhook off` 를 할 때까지 `!! 웹훅 경로가 꺼졌습니다 — …`.
 - 0.8.x → 0.9.0: Apps Script 가 `crm-0.9.0` 으로 바뀌어 `Code.gs` · `Index.html` 을 다시 붙여넣습니다(아래 4). Cloud Run 중계는 다시 배포하지 않습니다.
 - **다시 실행할 때는 처음과 같은 변수를 붙이세요** (승인자 · 검색 설정을 실행할 때마다 다시 씀). 웹훅은 변수가 없으면 지난 설정 그대로.
 
@@ -99,13 +100,14 @@ gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 87
 | `wa status` | 연결 · 앱 구독 · 동기화 · 마지막 웹훅 + Meta 확인(번호 끝 4자리 · 플랫폼 · 구독 앱) |
 | `wa subscribe` | 앱 구독(subscribed_apps) 다시 |
 | `wa sync [contacts\|history\|both]` | 연락처 → 과거 대화 동기화 요청(연결 뒤 24시간 안 · 이 계정의 웹훅이 온 뒤 · 종류마다 한 번) |
-| `cred set telegram` | (키트 0.9.0) CRM 에 쓸 Telegram 봇 토큰 입력(안 보임 — 경매 분석 알림 봇은 안 됨, `yes` 확인) → 웹훅 비밀 값 새로 만듦 → Telegram 웹훅 · 수신 서비스 켬 → 웹훅 등록(`tg webhook`) |
+| `cred set telegram` | (키트 0.9.0) CRM 에 쓸 Telegram 봇 토큰 입력(안 보임) → **저장하기 전에** 그 봇을 보임(`봇 @사용자명 (표시 이름 …) · Business Mode 켜짐\|꺼짐 · 웹훅: 없음\|이 CRM 주소\|다른 주소(<호스트>)` — 웹훅이 없는 봇이면 getUpdates 로 그 봇을 쓰는 프로그램이 멈춘다는 경고) → `yes`(경매 분석 알림 봇은 안 됨 — 다른 프로그램이 쓰지 않는 봇이면 있던 봇도 됨) → 웹훅 비밀 값 새로 만듦 → Telegram 웹훅 · 수신 서비스 켬 → 웹훅 등록(`tg webhook`). 토큰이 맞지 않거나 `yes` 가 아니면 아무것도 저장하지 않음 |
 | `tg webhook [--force]` | Telegram 에 웹훅 등록(`<공개 주소>/webhooks/telegram` · 비밀 값 · Business 업데이트만) → `봇 @…` · 등록 결과 · 다음 할 일. 다른 웹훅이 걸린 봇이면 멈춤(다른 프로그램의 봇이 아닌지 확인한 뒤 `--force`) |
 | `tg webhook off` | 웹훅 등록 지움(deleteWebhook — 아직 전달 안 된 업데이트는 Telegram 이 24시간 보관) |
-| `tg status` | 회사 계정(허용 · 허용 대기 · 거부 · 연결 · 권한) · 수신함 · 첨부 + Telegram 확인(봇 · Business Mode · 웹훅 · 마지막 전달 오류) |
-| `tg allow [<ID>]` | 연결한 회사 Telegram 계정 허용 → 그때부터 그 계정의 1:1 대화 기록(보류분 포함). ID 없이는 허용 대기 중인 한 계정 |
-| `tg deny <ID>` | 그 계정 거부 → 보류분을 지우고 앞으로 오는 것도 본문 없이 끝냄 |
-| `privacy` | 회사 이름 · 연락 이메일 → 개인정보처리방침 `<공개 주소>/privacy` (Telegram 절 포함 — 같은 주소가 봇의 방침) |
+| `tg status` | 회사 계정(허용 · 허용 대기 · 거부 · 연결 · 권한 — 허용 대기 계정은 그 줄에 허용 · 거부 명령) · 수신함 · 첨부 + Telegram 확인(봇 · Business Mode · 웹훅 · 마지막 전달 오류) |
+| `tg allow <사용자 ID>` | 연결한 회사 Telegram 계정 허용(사용자 ID 는 `tg status` 에 나옴) → 그때부터 그 계정의 1:1 대화 기록(보류분 포함). ID 없이 `tg allow` 는 아무것도 허용하지 않고 허용 대기 계정과 그 `tg allow <ID>` · `tg deny <ID>` 명령만 보임(종료 코드 2) |
+| `tg deny <사용자 ID>` | 그 계정 거부 → 보류분을 지우고 앞으로 오는 것도 본문 없이 끝냄 |
+| `tg media-retry` | 받지 못한 첨부('첨부 받기 실패')를 다시 받을 차례로 돌림 → 작업이 곧 다시 받음(일시 장애는 7일까지 저절로 다시 받고, 파일 자체 오류는 5번 — 그 뒤 실패로 남은 것을 원인이 풀린 뒤에) |
+| `privacy` | 회사 이름 · 연락 이메일 → 개인정보처리방침 `<공개 주소>/privacy` (Telegram 절 포함 — 고친 메시지의 이전 판 10개 · 지운 메시지도 표시와 함께 보관, AI 서비스에는 고객 이름과 알아볼 수 있는 연락처를 가려서 — 알아보지 못한 연락처는 그대로 갈 수 있다고. 같은 주소가 봇의 방침) |
 | `erp feed [--after N] [--limit N]` · `erp ack --upto N` · `erp link <D-0001> <ERP 번호>` · `erp unlink <D-0001>` · `erp status` | ERP 접속 포인트 — 거래 변경 피드(JSON 줄) · 확인 · 연결 키 (`docs/ERP_INTERFACE.md`) |
 | `cred import-mq` | MQ 접속 정보 JSON 을 표준 입력으로 받아 저장 (bootstrap 이 씀 — 손으로 쓸 일 없음) |
 | `mq-check [--release R]` | AAA 검색 MQ 왕복 한 번 → "worker 가 N ms 에 답함" / "worker 없음" |
@@ -123,7 +125,7 @@ gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 87
 | `g9-crm-wa-webhook` | WhatsApp 웹훅 127.0.0.1:8790 (`/webhooks/whatsapp`) — 자기 uid · 수신함에 넣기만 | `cred set wa-hook` 뒤 |
 | `g9-crm-wa-worker` | WhatsApp 수신 → 고객 · 메시지 로그 · 분류 · 문의 (연결된 계정 것만) | `wa connect` 뒤 |
 | `g9-crm-tg-webhook` | Telegram 웹훅 127.0.0.1:8793 (`/webhooks/telegram`) — 자기 uid · 비밀 헤더 확인 · 수신함에 넣기만 · 봇 토큰 없음 | `cred set telegram` 뒤 |
-| `g9-crm-tg-worker` | Telegram 수신 → 허용한 회사 계정만 → 고객 · 메시지 로그 · 분류 · 문의 · 첨부(20MB 이하 → 버킷 `media/telegram/`), 상태 파일 | `cred set telegram` 뒤 (기록은 `tg allow` 뒤) |
+| `g9-crm-tg-worker` | Telegram 수신 → 허용한 회사 계정만 → 고객 · 메시지 로그 · 분류 · 문의 · 첨부(20MB 이하 → 버킷 `media/telegram/`), 상태 파일 | `cred set telegram` 뒤 (기록은 `tg allow <사용자 ID>` 뒤) |
 | `caddy` | 웹훅 공개 경로 4개(`/webhooks/whatsapp` · `/webhooks/telegram` · `/connect/` · `/privacy`) — Cloud Run 중계면 VPC 안 :8791, 도메인이면 443 | 웹훅을 켤 때 |
 
 ```bash
@@ -142,7 +144,8 @@ sudo journalctl -u g9-crm-sync -n 100    # 지난 로그 100줄
 | `/srv/g9-crm/.creds/` | 비밀 (db · ingest-db · anthropic · wa-hook · wa-ids · wa-token · tg-ingest-db · tg-hook · tg-token · mq) — root 만 읽음 |
 | `/srv/g9-crm/.creds/tg-ingest-db.env` | Telegram 웹훅의 DB 계정 `crm_tg_ingest`(수신함에 넣기만) — 설치가 만듦, Telegram 웹훅만 읽음 |
 | `/srv/g9-crm/.creds/tg-hook.env` | Telegram 웹훅 비밀 값(16진수 64자) — `cred set telegram` 이 만듦, Telegram 웹훅 · `tg webhook` 만 읽음 |
-| `/srv/g9-crm/.creds/tg-token.env` | Telegram 봇 토큰 — `cred set telegram` 에서 입력, `g9-crm-tg-worker` · `tg webhook [off]` · `tg status` 만 읽음(웹훅 · `status` 는 안 읽음) |
+| `/srv/g9-crm/.creds/tg-token.env` | Telegram 봇 토큰 — `cred set telegram` 에서 입력(저장 전 봇 확인은 그 실행의 환경으로만), `g9-crm-tg-worker` · `tg webhook [off]` · `tg status` 만 읽음(웹훅 · `status` 는 안 읽음) |
+| `/srv/g9-crm/.tg-webhook-prev` | 공개 주소가 바뀌었는데 Telegram 웹훅을 아직 새 주소로 옮기지 못했을 때만 있음(전 공개 주소, root 0600) — 설치가 다시 등록에 성공하거나 `tg webhook`(성공) · `tg webhook off` 하면 지워짐 |
 | `/srv/g9-crm/public/privacy.html` | 개인정보처리방침 (`sudo g9crm privacy`) |
 | `/etc/g9-crm/mq-ca.pem` | MQ CA 인증서 |
 | `/run/g9-crm-sync/status.json` | MQ · X5 연결 상태 (`status` 가 읽음) |
@@ -162,7 +165,7 @@ sudo journalctl -u g9-crm-sync -n 100    # 지난 로그 100줄
 | `crm wa-webhook [--port P]` · `crm wa-worker [--once]` | WhatsApp 수신 |
 | `crm wa-connect --result-fd N` · `crm wa-subscribe` · `crm wa-sync [--type …]` · `crm wa-status [--remote] [--brief]` | WhatsApp 번호 연결 · 확인 (보통은 `sudo g9crm wa …`) |
 | `crm tg-webhook [--port P]` · `crm tg-worker [--once] [--interval S]` | Telegram 수신 (웹훅 127.0.0.1:8793 — 봇 토큰을 읽지 않음 · 작업 — `--once` 는 JSON 보고 한 줄) |
-| `crm tg-setwebhook [--force]` · `crm tg-unsetwebhook` · `crm tg-status [--remote] [--brief]` · `crm tg-allow [--user ID]` · `crm tg-deny --user ID` | Telegram 웹훅 등록 · 지우기 · 확인 · 회사 계정 허용 · 거부 (보통은 `sudo g9crm tg …`). `TG_SEND_ENABLED` 가 false 가 아니면 토큰을 쓰는 명령은 거절(종료 코드 2) |
+| `crm tg-botinfo` · `crm tg-setwebhook [--force] [--previous-url URL]` · `crm tg-unsetwebhook` · `crm tg-status [--remote] [--brief]` · `crm tg-allow [--user ID]` · `crm tg-deny --user ID` · `crm tg-media-retry` | Telegram 토큰의 봇 확인(`TG_BOT_TOKEN`, DB 없음 — `cred set telegram` 이 저장 전에 씀) · 웹훅 등록(`--previous-url` = 이 CRM 의 전 웹훅 주소 — 거기 걸린 웹훅만 `--force` 없이 바꿈, 설치가 주소가 바뀌었을 때 씀) · 지우기 · 확인 · 회사 계정 허용(`--user` 없이는 허용 대기 목록만, 종료 코드 2) · 거부 · 실패한 첨부 다시 받기 (보통은 `sudo g9crm tg …`). `TG_SEND_ENABLED` 가 false 가 아니면 토큰을 쓰는 명령은 거절(종료 코드 2) |
 | `crm privacy-page --company=… --contact=…` | 개인정보처리방침 HTML (표준 출력) |
 | `crm erp feed\|ack\|link\|unlink\|status` | ERP 접속 포인트 |
 | `crm messages import-export …` · `export-for-labeling` · `import-labels` · `train` | 대화 내보내기 가져오기 · 분류 학습 데이터 |
@@ -282,10 +285,12 @@ sudo journalctl -u rabbitmq-server -n 100
 | Claude 키 등록 · 교체 | g9-crm | `sudo g9crm cred set anthropic` (켜져 있는 Telegram 작업도 다시 시작) |
 | WhatsApp 켜기 · 번호 연결 | Cloud Shell → g9-crm | 0.2 에 `WEBHOOK_MODE=cloudrun` → `sudo g9crm cred set wa-hook` → `wa app` → `privacy` → Meta 확인 및 저장 → `wa connect` → 시험 메시지 → `wa sync` (cloud/README 10장) |
 | WhatsApp 연결 상태 | g9-crm | `sudo g9crm wa status` |
-| Telegram 켜기 · 회사 계정 연결 | Cloud Shell → 휴대폰 → g9-crm | 0.2(0.9.0 키트) → 봇 Business Mode(@BotFather) → `sudo g9crm cred set telegram` → 회사 계정 앱 › 설정 › Telegram Business › 챗봇(권한 모두 끔) → `sudo g9crm tg status` → `sudo g9crm tg allow` → 시험 메시지 → `sudo g9crm privacy` (cloud/README 18장) |
-| Telegram 메시지가 CRM 에 안 옴 | g9-crm | `sudo g9crm status` 의 `[Telegram 연결]`(허용 대기 · 보류 · 웹훅 대기 · `!!` 줄) → `sudo g9crm tg status`(회사 계정 · 웹훅 · 마지막 전달 오류) → 회사 계정이 '허용 대기'면 `sudo g9crm tg allow` · 연결 꺼짐이면 휴대폰 챗봇 설정 → `sudo g9crm log tg-worker` |
+| Telegram 켜기 · 회사 계정 연결 | Cloud Shell → 휴대폰 → g9-crm | 0.2(0.9.0 키트) → 봇 Business Mode(@BotFather) → `sudo g9crm cred set telegram`(저장 전에 나오는 봇이 맞는지 보고 `yes`) → 회사 계정 앱 › 설정 › Telegram Business › 챗봇(권한 모두 끔) → `sudo g9crm tg status` → 회사 계정 줄의 `sudo g9crm tg allow <사용자 ID>` → 시험 메시지 → `sudo g9crm privacy` (cloud/README 18장) |
+| Telegram 메시지가 CRM 에 안 옴 | g9-crm | `sudo g9crm status` 의 `[Telegram 연결]`(허용 대기 · 보류 · 웹훅 대기 · `!!` 줄) → `sudo g9crm tg status`(회사 계정 · 웹훅 · 마지막 전달 오류) → 회사 계정이 '허용 대기'면 `sudo g9crm tg allow <사용자 ID>` · 연결 꺼짐이면 휴대폰 챗봇 설정 → `sudo g9crm log tg-worker` |
 | Telegram 웹훅 오류 · 웹훅 없음 | g9-crm | `sudo g9crm tg status` → `sudo g9crm tg webhook`(다른 웹훅이 걸린 봇이면 멈춤 — 확인 뒤 `--force`) → `sudo g9crm log tg-webhook` · `log caddy` |
-| 모르는 Telegram 계정이 '허용 대기' | g9-crm | `sudo g9crm tg status` 로 사용자 ID 확인 → `sudo g9crm tg deny <ID>` |
+| 공개 주소를 바꾼 뒤(도메인 ↔ 중계 · 중계를 다시 만듦) · 설치에 `!! Telegram 웹훅을 새 주소로 다시 등록하지 못했습니다` | Cloud Shell → g9-crm | 설치가 웹훅을 새 주소로 다시 등록(실패하면 다음 실행마다 다시) — 바로 하려면 `sudo g9crm tg webhook`(이 CRM 의 전 주소가 남아 멈추면 확인 뒤 `--force`). 새 도메인이면 DNS 가 퍼진 뒤에 |
+| Telegram 첨부를 받지 못함(`첨부 받기 실패 F`) | g9-crm | 일시 장애는 7일까지 저절로 다시 받음. 실패로 남은 것은 원인이 풀린 뒤 `sudo g9crm tg media-retry` → `sudo g9crm tg status` 의 `[Telegram 첨부]` |
+| 모르는 Telegram 계정이 '허용 대기' | g9-crm | `sudo g9crm tg status` 로 사용자 ID 확인 → `sudo g9crm tg deny <사용자 ID>` |
 | Telegram 끄기 | g9-crm | `sudo g9crm tg webhook off` (서비스까지는 cloud/README 18장 '끄기') — `WEBHOOK_MODE=off` 전에 먼저 |
 | ERP 피드 보기 | g9-crm | `sudo g9crm erp status` · `sudo g9crm erp feed` |
 | MQ 비밀번호 교체 | g9-mq | `sudo g9mq cred rotate crm` → 0.2 다시 실행 |

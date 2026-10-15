@@ -540,7 +540,7 @@ describe("tg-worker: the message log", () => {
     expect((await messages.getMessageByExternalId("telegram", tgExternalId(STRANGER.id, BUYER.id, 10)))!.text).toBe("Same id, other account");
   });
 
-  it("logs a customer's automatic message (their own away or greeting reply, is_from_offline) as theirs, classified - never a draft, an inquiry or their language", async () => {
+  it("logs a customer's automatic message (their own away or greeting reply, is_from_offline) as theirs, classified and done - never a draft, an inquiry or their language", async () => {
     await connected();
     // a dealer whose app names no language; our staff wrote first
     const dealer: TgPerson = { id: 7000000131, first_name: "Test", last_name: "Dealer" };
@@ -551,7 +551,8 @@ describe("tg-worker: the message log", () => {
     );
     expect(await run()).toMatchObject({ messages: 1, echoes: 1, customers_created: 1, failed_rows: 0 });
     const auto = await logged(2, dealer);
-    expect(auto).toMatchObject({ direction: "in", state: "open", draft: false, data: { business: true, automatic: true } });
+    // nothing for staff to do: done, not open
+    expect(auto).toMatchObject({ direction: "in", state: "done", draft: false, data: { business: true, automatic: true } });
     expect(auto.labels.length).toBeGreaterThan(0);
     const id = (await customerOf(dealer))!;
     // not Russian from their automatic text
@@ -564,7 +565,7 @@ describe("tg-worker: the message log", () => {
     await ingest(msg({ message_id: 3, at: "2026-10-10T06:20:00Z", customer: dealer, text: "Нужен Kia Sorento 2019 дизель" }));
     await run();
     expect((await crm.getCustomer(id))!.language).toBe("ru");
-    expect(await logged(3, dealer)).toMatchObject({ draft: true });
+    expect(await logged(3, dealer)).toMatchObject({ draft: true, state: "open" });
     expect((await logged(3, dealer)).data).not.toHaveProperty("automatic");
   });
 
@@ -708,6 +709,30 @@ describe("tg-worker: drafts and inquiries", () => {
     ]);
   });
 
+  it("keeps the words of a customer's name that name a car in the copy Claude gets - a Telegram 'Ray Kim' asking for a Kia Ray, a WhatsApp profile 'Kia Motors Tashkent'", async () => {
+    await connected();
+    const calls: Array<Record<string, unknown>> = [];
+    const extraction = {
+      makes: ["kia"], models: ["ray"], year_min: 2019, year_max: null, budget_min: null, budget_max: 9000, currency: "USD", mileage_max_km: null,
+      fuels: [], transmissions: [], body_types: [], quantity: null, destination_country: null, colors: null, colors_excluded: null, options: null,
+      seats: null, accident: null, generations: null, generation_pref: null, intent: null, tiers: null, displacement_cc: null, first_registration: null,
+    };
+    const client: MessagesParseClient = { beta: { messages: { parse: async (params) => (calls.push(params), { stop_reason: "end_turn", parsed_output: extraction }) } } };
+    const claude = new InquiryParser({ useLlm: true, client, logger: { info: () => {}, warn: () => {} } });
+    const ray: TgPerson = { id: 7000000141, first_name: "Ray", last_name: "Kim", username: "ray_kim_77", language_code: "en" };
+    await ingest(msg({ message_id: 1, at: at("00:00"), customer: ray, text: "Need Kia Ray 2019, budget 9000 USD. Kim, write to ray_kim_77" }));
+    clock = new Date(at("05:00"));
+    expect(await run({ parser: claude })).toMatchObject({ inquiries: 1 });
+    const wa = new WhatsAppInbound(db, { now: () => clock, log: (l) => lines.push(l), parser: claude });
+    await messages.insertInbox(metaJson(textEnvelope({ id: "wamid.CARNAME1", from: "15550100321", name: "Kia Motors Tashkent", body: "Kia Motors Tashkent here: need 5 Kia Sorento", at: at("00:00") })));
+    expect(await wa.runOnce()).toMatchObject({ messages: 1, inquiries: 1 });
+    // the make and the model stay; the other words of the names (and the username) are masked
+    expect(calls.map((c) => (c.messages as Array<{ content: string }>)[0]!.content)).toEqual([
+      "Need Kia Ray 2019, budget 9000 USD. [NAME], write to [NAME]",
+      "Kia [NAME] [NAME] here: need 5 Kia Sorento",
+    ]);
+  });
+
   it("keeps one customer's WhatsApp and Telegram drafts apart: an inquiry per channel; a Telegram /stop closes only Telegram drafts", async () => {
     // one customer known on both channels (a person linked them earlier)
     const id = "CWA-00000000b1";
@@ -821,6 +846,35 @@ describe("tg-worker: edits and deletes", () => {
     clock = new Date("2026-10-10T07:00:00Z");
     expect((await run()).inquiries).toBe(0);
     expect(await count("crm_inquiries")).toBe(0);
+  });
+
+  it("logs a message whose delete came first already marked deleted - never a draft or an inquiry: a customer's message, a staff echo, an edit logged as the message", async () => {
+    await connected();
+    // the messages' rows were deferred (each row has its own backoff clock), the delete's row came due first
+    await ingest(
+      msg({ message_id: 81, at: t(0), text: "Need Kia Sorento 2019 diesel, budget 30000 USD" }),
+      msg({ message_id: 82, at: t(1), from: OWNER, text: "Lot 3 is 9000 USD" }),
+      editedBusinessMessage(nextId(), { message_id: 83, at: t(2), edited_at: t(4), text: "Need Hyundai Porter 2 2019 (edited)" }),
+    );
+    await db.exec("UPDATE crm_tg_inbox SET next_attempt_at = now() + interval '1 hour'");
+    await ingest(deletedBusinessMessages(nextId(), [81, 82, 83]));
+    expect(await run()).toMatchObject({ inbox_rows: 1, deletes: 0, ignored: 3, messages: 0, failed_rows: 0 });
+    // the messages after all: each logged already marked
+    await due();
+    expect(await run()).toMatchObject({ inbox_rows: 3, messages: 2, echoes: 1, edits: 1, deletes: 3, failed_rows: 0 });
+    const deleted = { deleted_at: "2026-10-10T06:00:30.000Z" };
+    expect(await logged(81)).toMatchObject({ direction: "in", text: "Need Kia Sorento 2019 diesel, budget 30000 USD", draft: false, inquiry_id: null, data: deleted });
+    expect(await logged(82)).toMatchObject({ direction: "echo", text: "Lot 3 is 9000 USD", data: deleted });
+    expect(await logged(83)).toMatchObject({ direction: "in", text: "Need Hyundai Porter 2 2019 (edited)", draft: false, data: { ...deleted, edited_at: "2026-10-10T06:00:04.000Z" } });
+    // past the quiet period: no inquiry from deleted texts
+    clock = new Date("2026-10-10T07:00:00Z");
+    expect((await run()).inquiries).toBe(0);
+    expect(await count("crm_inquiries")).toBe(0);
+    // a redelivery changes nothing; a message the delete did not name drafts as usual
+    await ingest(msg({ message_id: 81, at: t(0), text: "Need Kia Sorento 2019 diesel, budget 30000 USD" }), msg({ message_id: 84, at: "2026-10-10T07:00:00Z", text: "Need Kia Ray 2020" }));
+    expect(await run()).toMatchObject({ duplicates: 1, messages: 1, deletes: 0 });
+    expect(await logged(84)).toMatchObject({ draft: true });
+    expect((await logged(84)).data).not.toHaveProperty("deleted_at");
   });
 });
 
@@ -1035,9 +1089,58 @@ describe("tg-worker: attachments", () => {
   it("tells temporary errors (Bot API, bucket, a short download) from errors about the file", () => {
     for (const kind of ["NETWORK", "SERVER", "RATE", "AUTH"] as const) expect(tgTransientMediaError(new TgApiError(kind, "x")), kind).toBe(true);
     for (const kind of ["INPUT", "PROTOCOL", "CONFLICT", "TOO_LARGE"] as const) expect(tgTransientMediaError(new TgApiError(kind, "x")), kind).toBe(false);
+    // the Bot API server's 400 for every file it could not get from Telegram for now (their 5xx and 429 too): temporary
+    const unavailable = "Telegram getFile 400 — Bad Request: wrong file_id or the file is temporarily unavailable";
+    expect(tgTransientMediaError(new TgApiError("INPUT", unavailable, 400, 400))).toBe(true);
+    expect(tgTransientMediaError(new TgApiError("INPUT", unavailable.replace("temporarily", "Temporarily"), 400, null))).toBe(true);
+    // any other 400 is about the file; so is a download's 404 (the path expired: getFile again), whatever its text
+    expect(tgTransientMediaError(new TgApiError("INPUT", "Telegram getFile 400 — Bad Request: invalid file_id", 400, 400))).toBe(false);
+    expect(tgTransientMediaError(new TgApiError("INPUT", "file is temporarily unavailable", 404, null))).toBe(false);
     for (const status of [0, 408, 429, 500, 502, 503, 401, 403]) expect(tgTransientMediaError(new GcsError("put x", status)), String(status)).toBe(true);
     for (const status of [400, 404, 412]) expect(tgTransientMediaError(new GcsError("put x", status)), String(status)).toBe(false);
     expect(tgTransientMediaError(new RangeError("x"))).toBe(false);
+  });
+
+  it("retries Telegram's 400 'file is temporarily unavailable' like any temporary error, and fails a file only after 5 errors about it - however many temporary tries came first", async () => {
+    let reply: TgApiReply = fail(400, "Bad Request: wrong file_id or the file is temporarily unavailable");
+    const mock = await startTgApiMock({ token: TG_TOKEN, routes: { getFile: () => reply, "file:photos/file_u1.jpg": { bytes: JPEG } } });
+    const gcs = await startGcsMock();
+    const store = new GcsClient({ bucket: gcs.bucket, apiBase: gcs.base, tokens: { token: async () => gcs.token, invalidate: () => {} }, retryDelaysMs: [1, 1] });
+    const api = new TgBotApi({ base: mock.base, token: new Secret(TG_TOKEN) });
+    const media = async () => (await db.query<{ status: string; attempts: number; hard_attempts: number; last_error: string | null }>("SELECT status, attempts, hard_attempts, last_error FROM crm_tg_media ORDER BY id")).rows;
+    const mediaDue = () => db.exec("UPDATE crm_tg_media SET next_attempt_at = now() - interval '1 second' WHERE status = 'pending'");
+    try {
+      await connected();
+      await ingest(msg({ message_id: 1, at: t(1), extra: { photo: tgPhoto("u1", JPEG.length) } }));
+      // Telegram cannot give the file for now: 7 tries and still pending (it was failed at the 5th before), none counted
+      expect(await run({ api, store })).toMatchObject({ messages: 1, media_failed: 0, media_stored: 0 });
+      for (let i = 2; i <= 7; i += 1) {
+        await mediaDue();
+        expect(await run({ api, store }), `try ${i}`).toMatchObject({ media_failed: 0, media_stored: 0 });
+      }
+      expect(await media()).toEqual([{ status: "pending", attempts: 7, hard_attempts: 0, last_error: "TgApiError:INPUT" }]);
+      expect(lines.join("\n")).toMatch(/tg-worker media=\d+ failed attempt=7 error=TgApiError:INPUT temporary$/mu);
+      // then Telegram refuses the file id itself: the first of 5 such errors, not the 8th attempt
+      reply = fail(400, "Bad Request: invalid file_id");
+      await mediaDue();
+      expect(await run({ api, store })).toMatchObject({ media_failed: 0 });
+      expect(await media()).toMatchObject([{ status: "pending", attempts: 8, hard_attempts: 1 }]);
+      for (let i = 2; i <= 5; i += 1) {
+        await mediaDue();
+        expect((await run({ api, store })).media_failed, `refusal ${i}`).toBe(i === 5 ? 1 : 0);
+      }
+      expect(await media()).toEqual([{ status: "failed", attempts: 12, hard_attempts: 5, last_error: "TgApiError:INPUT" }]);
+      expect(lines.join("\n")).toMatch(/failed attempt=12 error=TgApiError:INPUT gave up/u);
+      // tg-media-retry clears both counts; the file is stored once Telegram gives it
+      expect(await tg.requeueFailedMedia()).toBe(1);
+      expect(await media()).toMatchObject([{ status: "pending", attempts: 0, hard_attempts: 0, last_error: null }]);
+      reply = ok({ file_id: "test-file-id-u1-not-real", file_unique_id: "test-uniq-u1", file_size: JPEG.length, file_path: "photos/file_u1.jpg" });
+      expect(await run({ api, store })).toMatchObject({ media_stored: 1, media_failed: 0 });
+      for (const s of [TG_TOKEN, "temporarily unavailable", "invalid file_id", "file_u1", "test-file-id"]) expect(lines.join("\n")).not.toContain(s);
+    } finally {
+      await mock.close();
+      await gcs.close();
+    }
   });
 
   it("retries an attachment through temporary errors - retry_after honoured, at most an hour apart, never failed within 7 days - and tg-media-retry puts failed rows back", async () => {
@@ -1251,7 +1354,7 @@ describe("tg-worker: status file", () => {
     }
   });
 
-  it("runs passes until stopped: the status file every pass, the hourly housekeeping (old bodies, parked, held, update ids)", async () => {
+  it("runs passes until stopped: the status file every pass, the hourly housekeeping (old bodies, parked, held, update ids, delete marks)", async () => {
     const dir = mkdtempSync(join(tmpdir(), "crm-tg-loop-"));
     const file = join(dir, "status.json");
     await connected();
@@ -1260,6 +1363,9 @@ describe("tg-worker: status file", () => {
       UPDATE crm_tg_inbox SET parked_at = now(), attempts = 5, received_at = now() - interval '31 days' WHERE update_id = ${uid - 2};
       UPDATE crm_tg_inbox SET held_connection = '${OTHER_CONNECTION_ID}', held_at = now() - interval '8 days' WHERE update_id = ${uid - 1};
       UPDATE crm_tg_inbox SET processed_at = now() - interval '49 hours' WHERE update_id = ${uid}`);
+    // a delete whose message never came (9 days), one recent
+    await db.exec(`INSERT INTO crm_tg_deleted (external_id, deleted_at, created_at) VALUES
+      ('${ext(91)}', now() - interval '9 days', now() - interval '9 days'), ('${ext(92)}', now(), now())`);
     const mock = await startTgApiMock({ token: TG_TOKEN, routes: { getMe: ok({ id: BOT_ID, is_bot: true, username: BOT_USERNAME }), getWebhookInfo: ok({ url: URL_OURS, pending_update_count: 0 }) } });
     const stop = new AbortController();
     const out: string[] = [];
@@ -1277,11 +1383,13 @@ describe("tg-worker: status file", () => {
           "tg-worker purged inbox rows=1",
           "tg-worker expired parked inbox rows=1 (never processed)",
           "tg-worker expired held inbox rows=1 — 허용되지 않은 회사 계정의 보류 업데이트 1건 삭제(TG_HELD_DAYS)",
+          "tg-worker expired delete marks=1 (their messages never came)",
         ]),
       );
       expect(out.join("\n")).not.toContain("never allowed");
       const { rows } = await db.query<{ update_id: string | null }>("SELECT update_id::text AS update_id FROM crm_tg_inbox");
       expect(rows).toEqual([{ update_id: null }]);
+      expect((await db.query("SELECT external_id FROM crm_tg_deleted")).rows).toEqual([{ external_id: ext(92) }]);
     } finally {
       stop.abort();
       await mock.close();

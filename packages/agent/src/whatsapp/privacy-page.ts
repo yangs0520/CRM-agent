@@ -8,9 +8,14 @@
  * Telegram: the Business-mode chats of the company account, edits and deletions kept with a mark (an edited message
  * with its earlier versions, the newest 10 - storage/telegram.ts TG_EDITS_KEPT - a replaced attachment's earlier file
  * included), attachments up to 20 MB stored in the Seoul bucket, the raw webhook updates deleted after 30 days, /stop;
- * and what the AI service gets: texts with the customer's names (stored, WhatsApp profile, Telegram name and username -
- * messages/aliases.ts), phone numbers, e-mail addresses and messenger ids masked (privacy.ts redactPii, the inquiry
- * parser and the Claude relabel). The only inputs are the company name, a contact e-mail address and the date; they
+ * and what the AI service gets (the inquiry parser's copy and the Claude relabel's), said without over-claiming: the
+ * customer's names masked (stored, WhatsApp profile, Telegram name and username - messages/aliases.ts; privacy.ts
+ * maskNameWords, which leaves a name word that is also a car make or model, so the page says that too) and the contact
+ * details privacy.ts redactPii recognizes, named by examples that always hold: e-mail addresses, messenger ids, phone
+ * numbers written with "+" and a country code or with "tel" right in front. The parser's copy keeps digit runs (years,
+ * amounts), so a number redactPii does not recognize reaches it as written - bare digits ("90 123 45 67"), "00971 …",
+ * a label it does not know ("phone number:", "номер телефона") - and the page says such contact details may be sent
+ * as written. The only inputs are the company name, a contact e-mail address and the date; they
  * are validated (no control or format characters, no angle brackets) and HTML-escaped wherever they appear. No
  * scripts, no external resources (fonts, images, styles),
  * no links outside the page: inline CSS only, so the page works under a `default-src 'none'; style-src 'unsafe-inline'`
@@ -107,7 +112,7 @@ export function renderPrivacyPage(input: PrivacyPageInput): string {
 <ul>
 <li>Meta — WhatsApp 서비스 제공자로서 메시지를 전달합니다.</li>
 <li>Telegram — Telegram 서비스 제공자로서 메시지를 전달합니다. Telegram 의 서버는 한국 밖에 있습니다.</li>
-<li>AI 서비스 — 문의 내용을 읽는 데 도움을 받을 수 있습니다. 이때 고객 이름(프로필 이름 · Telegram 이름과 사용자 이름)과 전화번호 · 이메일 · 메신저 아이디는 가린 뒤 보냅니다.</li>
+<li>AI 서비스 — 문의 내용을 읽는 데 도움을 받을 수 있습니다. 이때 고객 이름(프로필 이름 · Telegram 이름 · 사용자 이름)과 알아볼 수 있는 연락처(이메일 · 메신저 아이디, '+'와 국가 번호로 쓰거나 앞에 'tel'을 붙인 전화번호 등)는 가린 뒤 보냅니다. 알아보지 못한 연락처(예: 숫자만 쓴 전화번호)는 쓴 그대로 전달될 수 있습니다. 이름 가운데 차량 제조사나 차종 이름과 같은 낱말은 문의를 읽는 데 필요해 그대로 둡니다.</li>
 </ul>
 
 <h2>7. 보관 기간</h2>
@@ -165,7 +170,7 @@ export function renderPrivacyPage(input: PrivacyPageInput): string {
 <ul>
 <li>Meta — as the provider of WhatsApp, it delivers the messages.</li>
 <li>Telegram — as the provider of Telegram, it delivers the messages. Telegram's servers are outside Korea.</li>
-<li>An AI service may help us read inquiries. Your name (your profile name, your Telegram name and username), phone numbers, e-mail addresses and messenger IDs are masked before anything is sent to it.</li>
+<li>An AI service may help us read inquiries. Your name (your profile name, your Telegram name and username) and the contact details we can recognize (e-mail addresses, messenger IDs, phone numbers written with + and a country code or with 'tel' in front, and the like) are masked before anything is sent to it. Contact details we do not recognize (for example a phone number written as digits only) may be sent as written. A word of your name that is also a car make or model name is left as it is, because the inquiry needs it.</li>
 </ul>
 
 <h2>7. How long we keep it</h2>

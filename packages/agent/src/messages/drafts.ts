@@ -5,7 +5,8 @@
  *
  * A customer's live texts wait in a draft until 90 s pass without a new one, or 10 min after the first. The joined text
  * (original, CRM DB only) goes through the inquiry parser (rules, or Claude on a redacted copy when enabled - the
- * customer's names, from messages/aliases.ts, are passed so that copy has them masked too); a draft
+ * customer's names, from messages/aliases.ts, are passed so that copy has them masked too, the words of a name that
+ * name a car excepted: privacy.ts maskNameWords); a draft
  * with an inquiry label - or with only greetings / unknown texts - whose parse names vehicle constraints becomes an
  * inquiry (source = the channel), written in one transaction with its claim-check outbox message (exchange crm.inquiry,
  * routing key inquiry.<channel>, inquiry_id only; PRD X1). Draft texts sent before the customer withdrew all consent on

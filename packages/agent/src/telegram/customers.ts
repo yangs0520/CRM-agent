@@ -11,9 +11,10 @@
  *    text (never a bot command: "/start" reads as English) else the default. A customer first seen through a staff
  *    reply, or through a message their account sent by itself (away, greeting, scheduled), takes the language of their
  *    own first message.
- * 3. The username (lower case, without "@") is for display only: usernames are given up and taken by others, so it is
- *    re-pointed to whoever holds it now and never resolved or merged on. The profile (names, username, language_code,
- *    the business account) goes to crm_tg_contacts.
+ * 3. The username (lower case, without "@") is never shown: it is used only to mask the customer's names in texts
+ *    (messages/aliases.ts) and is re-pointed to whoever holds it now - usernames are given up and taken by others, so it
+ *    is never resolved or merged on. The profile (names, username, language_code, the business account) goes to
+ *    crm_tg_contacts.
  * 4. A contact card the customer shared of themselves gives a phone_e164 identity (+digits) and a merge candidate
  *    ("tg_contact_phone") with every other customer whose phone has the same digits - never an automatic link, never
  *    crm_customers.data.phone.

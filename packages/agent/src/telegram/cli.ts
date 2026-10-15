@@ -423,12 +423,14 @@ async function allow(values: TgCliValues, deps: TgCliDeps, io: Io): Promise<numb
     }
     const before = await tg.ownerStatus(ownerId);
     const conns: TgConnection[] = await tg.connectionsOf(ownerId);
-    // the decision and the release together; the held rows are chosen inside the statement (every connection of the
-    // account, one recorded a moment ago included), so none stays held for an allowed account
-    const released = await db.transaction(async (tx) => {
-      await tg.setOwner(ownerId, "allowed", by, tx);
-      return tg.releaseHeldForOwner(ownerId, tx);
-    });
+    // Two statements, not one transaction: the decision is committed first, then the held rows are released - chosen
+    // inside the statement (every connection of the account, one recorded a moment ago included), so the count takes in
+    // a row the worker held a moment before. A worker that read "pending" before the decision and holds a row only after
+    // the release sees the decision in its own sweep right after the hold and releases the row itself (inside a
+    // transaction the decision stayed invisible to that sweep until COMMIT, and such a row waited for the next pass).
+    // Should the release fail, the worker's sweep at the start of every pass settles it: none stays held either way.
+    await tg.setOwner(ownerId, "allowed", by);
+    const released = await tg.releaseHeldForOwner(ownerId);
     const who = conns[0] ? describeOwner(conns[0]) : `사용자 ID ${ownerId}`;
     io.out(`허용했습니다: ${who}${before === "allowed" ? " (이미 허용됨)" : ""} — 보류했던 업데이트 ${released}건을 작업(tg-worker)이 곧 처리합니다`);
     if (before === "denied") io.out("거부했던 계정을 허용으로 바꿨습니다 — 거부 동안 온 대화는 남아 있지 않습니다");
@@ -448,11 +450,10 @@ async function deny(values: TgCliValues, deps: TgCliDeps, io: Io): Promise<numbe
     const tg = new TelegramRepository(db);
     const before = await tg.ownerStatus(ownerId);
     const conns = await tg.connectionsOf(ownerId);
-    // like allow: the decision and the deletion together, the held rows chosen inside the statement
-    const deleted = await db.transaction(async (tx) => {
-      await tg.setOwner(ownerId, "denied", by, tx);
-      return tg.deleteHeldForOwner(ownerId, tx);
-    });
+    // like allow: the decision committed first, then the held rows (chosen inside the statement) deleted - a row the
+    // worker holds after that is deleted by its own sweep right after the hold, so no body of a denied account stays
+    await tg.setOwner(ownerId, "denied", by);
+    const deleted = await tg.deleteHeldForOwner(ownerId);
     const who = conns[0] ? describeOwner(conns[0]) : `사용자 ID ${ownerId}`;
     io.out(`거부했습니다: ${who} — 보류했던 업데이트 ${deleted}건을 지웠고, 앞으로 이 계정의 대화는 본문 없이 끝냅니다`);
     if (before === "allowed") io.out("허용했던 계정입니다 — 이미 기록한 대화는 그대로 남습니다");

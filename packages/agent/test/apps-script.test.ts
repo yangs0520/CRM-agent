@@ -349,7 +349,8 @@ function telegramState(now = FIXTURE_NOW): CloudState {
 }
 /* ── the same Telegram customer with messages.json's sender (TGAPI-5 · SCR-2): the company account's automatic message
    (away · greeting · scheduled), the bot's, and the customer's own account answering by itself (an inquiry-looking
-   text: classified, never a draft, so no deal is suggested from it) ── */
+   text: classified, never a draft, so no deal is suggested from it; the worker stores it done - kept open here, as
+   after 다시 미처리, so the suggestion guard is what keeps the deal card away) ── */
 function telegramSendersState(now = FIXTURE_NOW): CloudState {
   const st = telegramState(now);
   const at = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
@@ -363,6 +364,17 @@ function telegramSendersState(now = FIXTURE_NOW): CloudState {
     msg("msg-105", 5, "in", "auto", "Thanks for contacting Test Motors! Toyota Camry 2020 in stock.", { labels: [{ label: "inquiry.stock", source: "rules", confidence: 0.9 }] }),
   ];
   return { ...st, messages: { ...st.messages, messages: [...extra, ...st.messages.messages] } };
+}
+/* ── the customer's own account answering by itself as the newest message of the chat, stored done as the worker
+   stores it (it needs nothing from staff): the contact list's last line must say so, not read as the customer's words ── */
+function telegramAutoReplyLastState(now = FIXTURE_NOW): CloudState {
+  const st = telegramSendersState(now);
+  const auto = st.messages.messages.find((m) => m.message_id === "msg-105")!;
+  const newest: CloudMessage = {
+    ...auto, message_id: "msg-108", at: new Date(now.getTime() - 60_000).toISOString(), text_redacted: "I am away until Monday.\nUrgent? Write to the office.",
+    labels: [{ label: "other.unknown", source: "rules", confidence: 0.5 }], state: "done",
+  };
+  return { ...st, messages: { ...st.messages, messages: [newest, ...st.messages.messages] } };
 }
 /** Field names (and nesting) of a state value: what the screen reads, without the values. */
 function shape(v: unknown): unknown {
@@ -1373,6 +1385,27 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await detail.locator('li.tl-item[data-log="msg"] .tl-top > span').allTextContents()).toEqual(["자동 · 예약 메시지 (Telegram)", "봇 메시지 (Telegram)", "담당자 답장 (Telegram)", "고객 메시지", "고객 메시지", "고객 메시지"]);
       expect(await detail.locator('li.tl-item[data-log="msg"] .mark').allTextContents()).toEqual(["자동 응답", "삭제됨", "수정됨"]);
       expect(await noHorizontalScroll(page)).toBe(true);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("Telegram: a customer's automatic reply as the newest message - the contact list's last line says '자동 응답: ', a customer's own message has no prefix", async () => {
+    seed(gcs, telegramAutoReplyLastState());
+    const { page, problems } = await open(1440);
+    const last = (id: string) => page.locator(`button.contact[data-customer="${id}"] .last`).textContent();
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      // its first line, after the mark's word (lastLine)
+      expect(await last("cus-4")).toBe("자동 응답: I am away until Monday.");
+      // the customers' own newest messages keep no prefix: a text, an attachment without text
+      expect(await last("cus-2")).toBe("please send engine photos, my number is [전화번호]");
+      expect(await last("cus-3")).toBe("(사진)");
+      // stored done, it adds nothing to 미처리 (the badge counts msg-105 - kept open -, msg-103 and msg-101); its bubble has the mark
+      expect(await page.locator('button.contact[data-customer="cus-4"] .badge').textContent()).toBe("3");
+      await page.click('button.contact[data-customer="cus-4"]');
+      expect(await page.locator('section.thread .msgrow[data-message="msg-108"] .mark').allTextContents()).toEqual(["자동 응답"]);
       expect(problems).toEqual([]);
     } finally {
       await page.close();

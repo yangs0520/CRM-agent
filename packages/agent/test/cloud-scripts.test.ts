@@ -11,7 +11,8 @@
  *   nothing else (not the other's inbox); as root also the real ensure_database + grant_ingest, logging in with the
  *   passwords it wrote;
  * - setup_crm_vm.sh functions (G9_CRM_LIB=1): read_settings, migrate_wa_creds, write_env, install_units, setup_caddy,
- *   and (as root, stub node) the Telegram webhook registered again when the public address changed;
+ *   and (as root, stub node) the Telegram webhook registered again when the public address changed (the change kept
+ *   pending across runs until a registration succeeded);
  * - g9crm functions (G9CRM_LIB=1): store_connect_result, wa_app, cred status, the Telegram status lines; as root the
  *   real commands with a stub node and systemctl: `wa connect` (result on descriptor 3, page log on the terminal),
  *   privacy, wa status / sync / subscribe, erp, `cred set telegram` (the token's bot shown before anything is saved),
@@ -910,38 +911,50 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
     }
   });
 
-  it.skipIf(!isRoot)("the public address changed while Telegram is set up: setup registers the webhook at the new one (replacing only this CRM's previous one), says so when it cannot, and when the route is off - never stopping", () => {
+  /**
+   * The Telegram re-registration on a VM layout in `root` (as root): the Telegram files in place, a stub `crm` that
+   * records its arguments and environment names, prints a line, a "!!" line and an error line and exits with stub/rc,
+   * a stub systemctl (caddy down while stub/caddy-down exists). `setup(env)` runs what main() runs around it - the
+   * settings, the previous address read before write_env replaces crm.env, then retarget_tg_webhook - and returns the
+   * lines before "the setup goes on"; `pending()` is the change setup keeps until it is registered (or null).
+   */
+  function retargetRig(root: string) {
+    const etc = join(root, "etc");
+    const crmRoot = join(root, "srv");
+    const creds = join(crmRoot, ".creds");
+    const stub = join(root, "stub");
+    const bin = join(root, "bin");
+    for (const d of [etc, creds, stub, bin, join(root, "opt/node/bin")]) mkdirSync(d, { recursive: true });
+    writeFileSync(
+      join(root, "opt/node/bin/node"),
+      `#!/bin/bash\nshift\nprintf '%s\\n' "$*" >> ${stub}/args\n{ env | cut -d= -f1 | sort | tr '\\n' ' '; echo; } >> ${stub}/envs\n` +
+        `echo "봇 @g9_example_bot"\necho "!! Business Mode 가 꺼져 있습니다 — stub"\necho "이 봇에는 이미 다른 웹훅(hooks.example.net)이 걸려 있습니다 — stub" >&2\n` +
+        `exit "$(cat ${stub}/rc 2>/dev/null || echo 0)"\n`,
+    );
+    writeFileSync(join(bin, "systemctl"), `#!/bin/bash\nprintf '%s\\n' "$*" >> ${stub}/systemctl\n[ "$1" = is-active ] && [ -e ${stub}/caddy-down ] && exit 3\nexit 0\n`);
+    for (const f of [join(root, "opt/node/bin/node"), join(bin, "systemctl")]) chmodSync(f, 0o755);
+    writeFileSync(join(creds, "db.env"), "CRM_DATABASE_URL=postgresql://crm:made-up@127.0.0.1:5432/crm\n");
+    writeFileSync(join(creds, "tg-ingest-db.env"), TG_INGEST_URL);
+    writeFileSync(join(creds, "tg-token.env"), `TG_BOT_TOKEN=${TG_TOKEN}\n`);
+    writeFileSync(join(creds, "tg-hook.env"), `TG_WEBHOOK_SECRET=${TG_SECRET}\n`);
+    const read = (f: string) => (existsSync(join(stub, f)) ? readFileSync(join(stub, f), "utf8").trim().split("\n").filter(Boolean) : []);
+    const base = { CRM_ROOT: crmRoot, ETC_DIR: etc, NODE_PREFIX: join(root, "opt"), RUN_AS: "root", PATH: `${bin}:${process.env.PATH}` };
+    const mark = join(crmRoot, ".tg-webhook-prev");
+    const setup = (env: Record<string, string> = {}) => {
+      const r = setupLib("read_settings; remember_public_url; write_env; retarget_tg_webhook; echo setup-goes-on", { ...base, ...env });
+      expect([r.code, r.stderr]).toEqual([0, ""]);
+      expect(r.stdout.endsWith("setup-goes-on\n")).toBe(true);
+      return r.stdout.split("\n").slice(0, -2);
+    };
+    return { etc, creds, stub, base, mark, read, setup, pending: () => (existsSync(mark) ? readFileSync(mark, "utf8") : null) };
+  }
+  const RETARGET_FAILED = "!! Telegram 웹훅을 새 주소로 다시 등록하지 못했습니다 — sudo g9crm tg webhook (전 주소가 남아 있으면 --force)";
+  const ROUTE_OFF = "!! 웹훅 경로가 꺼졌습니다 — Telegram 이 보낸 것은 24시간 뒤 사라집니다: sudo g9crm tg webhook off 또는 다시 켜기";
+
+  it.skipIf(!isRoot)("the public address changed while Telegram is set up: setup registers the webhook at the new one (replacing only this CRM's previous one), says so when it cannot - and tries again on every run until it could - and when the route is off; never stopping", () => {
     const root = tmp("g9-retarget-");
     try {
-      const etc = join(root, "etc");
-      const crmRoot = join(root, "srv");
-      const creds = join(crmRoot, ".creds");
-      const stub = join(root, "stub");
-      const bin = join(root, "bin");
-      for (const d of [etc, creds, stub, bin, join(root, "opt/node/bin")]) mkdirSync(d, { recursive: true });
-      // crm: records its arguments and environment names, prints a line, a "!!" line and an error line, exits with rc
-      writeFileSync(
-        join(root, "opt/node/bin/node"),
-        `#!/bin/bash\nshift\nprintf '%s\\n' "$*" >> ${stub}/args\n{ env | cut -d= -f1 | sort | tr '\\n' ' '; echo; } >> ${stub}/envs\n` +
-          `echo "봇 @g9_example_bot"\necho "!! Business Mode 가 꺼져 있습니다 — stub"\necho "이 봇에는 이미 다른 웹훅(hooks.example.net)이 걸려 있습니다 — stub" >&2\n` +
-          `exit "$(cat ${stub}/rc 2>/dev/null || echo 0)"\n`,
-      );
-      writeFileSync(join(bin, "systemctl"), `#!/bin/bash\nprintf '%s\\n' "$*" >> ${stub}/systemctl\n[ "$1" = is-active ] && [ -e ${stub}/caddy-down ] && exit 3\nexit 0\n`);
-      for (const f of [join(root, "opt/node/bin/node"), join(bin, "systemctl")]) chmodSync(f, 0o755);
-      writeFileSync(join(creds, "db.env"), "CRM_DATABASE_URL=postgresql://crm:made-up@127.0.0.1:5432/crm\n");
-      writeFileSync(join(creds, "tg-ingest-db.env"), TG_INGEST_URL);
-      writeFileSync(join(creds, "tg-token.env"), `TG_BOT_TOKEN=${TG_TOKEN}\n`);
-      writeFileSync(join(creds, "tg-hook.env"), `TG_WEBHOOK_SECRET=${TG_SECRET}\n`);
-      const read = (f: string) => (existsSync(join(stub, f)) ? readFileSync(join(stub, f), "utf8").trim().split("\n").filter(Boolean) : []);
-      const base = { CRM_ROOT: crmRoot, ETC_DIR: etc, NODE_PREFIX: join(root, "opt"), RUN_AS: "root", PATH: `${bin}:${process.env.PATH}` };
-      // what main() runs around it: the previous address is read before write_env replaces crm.env
-      const setup = (env: Record<string, string> = {}) => {
-        const r = setupLib("remember_public_url; read_settings; write_env; retarget_tg_webhook; echo setup-goes-on", { ...base, ...env });
-        expect([r.code, r.stderr]).toEqual([0, ""]);
-        expect(r.stdout.endsWith("setup-goes-on\n")).toBe(true);
-        return r.stdout.split("\n").slice(0, -2);
-      };
-      const FAILED = "!! Telegram 웹훅을 새 주소로 다시 등록하지 못했습니다 — sudo g9crm tg webhook (전 주소가 남아 있으면 --force)";
+      const { etc, creds, stub, mark, read, setup, pending } = retargetRig(root);
 
       // domain → cloudrun: tg-setwebhook with the previous address, the token, the secret and crm.env only
       writeFileSync(join(etc, "crm.env"), "CRM_WEBHOOK_MODE=domain\nCRM_PUBLIC_URL=https://wa.example.com\nTG_SEND_ENABLED=false\n");
@@ -957,56 +970,137 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
       for (const k of ["CRM_DATABASE_URL", "CRM_TG_INGEST_DATABASE_URL"]) expect(names).not.toContain(k);
       expect(read("systemctl")).toEqual(["is-active --quiet caddy"]);
       expect(readFileSync(join(etc, "crm.env"), "utf8")).toContain(`\nCRM_PUBLIC_URL=${RUN_URL}\n`);
+      expect(pending()).toBeNull(); // registered: nothing left pending
 
       // the same address again: nothing to do
       expect(setup({ WEBHOOK_MODE: "cloudrun", CRM_PUBLIC_URL: RUN_URL })).toEqual([]);
       expect(read("args")).toHaveLength(1);
 
-      // cloudrun → domain, Telegram refuses (another program's webhook is there): a "!!" line, the setup goes on
+      // cloudrun → domain, Telegram refuses (another program's webhook is there): a "!!" line, the setup goes on - and
+      // the change stays pending (root only): every later run tries again with the same previous address until it can
       writeFileSync(join(stub, "rc"), "2");
-      const refused = setup({ WEBHOOK_HOST: "crm.example.org" });
-      expect(refused.at(-1)).toBe(FAILED);
-      expect(read("args").at(-1)).toBe(`tg-setwebhook --previous-url ${RUN_URL}/webhooks/telegram`);
+      expect(setup({ WEBHOOK_HOST: "crm.example.org" }).at(-1)).toBe(RETARGET_FAILED);
+      expect(pending()).toBe(`${RUN_URL}\n`);
+      expect([mode(mark), statSync(mark).uid]).toEqual([0o600, 0]);
+      expect(setup({ WEBHOOK_HOST: "crm.example.org" }).at(-1)).toBe(RETARGET_FAILED);
       rmSync(join(stub, "rc"));
+      expect(setup({ WEBHOOK_HOST: "crm.example.org" })[0]).toBe(`== Telegram 웹훅 다시 등록 (공개 주소가 바뀜: ${RUN_URL} → https://crm.example.org)`);
+      expect(read("args").slice(1)).toEqual(Array(3).fill(`tg-setwebhook --previous-url ${RUN_URL}/webhooks/telegram`));
+      expect(pending()).toBeNull();
+      expect(setup({ WEBHOOK_HOST: "crm.example.org" })).toEqual([]);
+      expect(read("args")).toHaveLength(4);
 
-      // caddy is down: not registered, said so
+      // caddy is down: not registered, said so - still pending
       writeFileSync(join(stub, "caddy-down"), "");
       expect(setup({ WEBHOOK_MODE: "cloudrun", CRM_PUBLIC_URL: RUN_URL })).toEqual([
         `== Telegram 웹훅 다시 등록 (공개 주소가 바뀜: https://crm.example.org → ${RUN_URL})`,
         "   caddy 가 꺼져 있어 등록하지 않았습니다(Telegram 이 웹훅에 닿지 못함) — sudo g9crm log caddy",
-        FAILED,
+        RETARGET_FAILED,
       ]);
-      expect(read("args")).toHaveLength(2);
+      expect(read("args")).toHaveLength(4);
+      expect(pending()).toBe("https://crm.example.org\n");
       rmSync(join(stub, "caddy-down"));
 
-      // the webhook mode turned off: the route is gone
-      expect(setup()).toEqual(["!! 웹훅 경로가 꺼졌습니다 — Telegram 이 보낸 것은 24시간 뒤 사라집니다: sudo g9crm tg webhook off 또는 다시 켜기"]);
-      expect(read("args")).toHaveLength(2);
-      // and on again: nothing to replace from crm.env (no --previous-url) - tg-setwebhook still refuses another URL
+      // the webhook mode turned off: the route is gone - said on every run while the webhook may still be on an old
+      // address (until `g9crm tg webhook off` clears the mark, or the mode is on again)
+      expect(setup()).toEqual([ROUTE_OFF]);
+      expect(setup()).toEqual([ROUTE_OFF]);
+      expect(read("args")).toHaveLength(4);
+      // and on again: the webhook is where the last registration left it - that address is the one replaced
+      expect(setup({ WEBHOOK_MODE: "cloudrun", CRM_PUBLIC_URL: RUN_URL })[0]).toBe(`== Telegram 웹훅 다시 등록 (공개 주소가 바뀜: https://crm.example.org → ${RUN_URL})`);
+      expect(read("args").at(-1)).toBe("tg-setwebhook --previous-url https://crm.example.org/webhooks/telegram");
+      expect(pending()).toBeNull();
+
+      // off once more, and the webhook removed meanwhile (`tg webhook off` clears the mark): quiet; on again with no
+      // previous address to replace - caddy down, so pending with no address; off again before it could register: no
+      // webhook of this CRM is anywhere, so nothing is said (still pending); on again: registered
+      expect(setup()).toEqual([ROUTE_OFF]);
+      expect(pending()).toBe(`${RUN_URL}\n`);
+      rmSync(mark);
+      expect(setup()).toEqual([]);
+      writeFileSync(join(stub, "caddy-down"), "");
+      expect(setup({ WEBHOOK_MODE: "cloudrun", CRM_PUBLIC_URL: RUN_URL })).toEqual([
+        `== Telegram 웹훅 다시 등록 (공개 주소가 바뀜: 없음 → ${RUN_URL})`,
+        "   caddy 가 꺼져 있어 등록하지 않았습니다(Telegram 이 웹훅에 닿지 못함) — sudo g9crm log caddy",
+        RETARGET_FAILED,
+      ]);
+      expect(pending()).toBe("\n");
+      expect(setup()).toEqual([]);
+      expect(pending()).toBe("\n");
+      rmSync(join(stub, "caddy-down"));
       expect(setup({ WEBHOOK_MODE: "cloudrun", CRM_PUBLIC_URL: RUN_URL })[0]).toBe(`== Telegram 웹훅 다시 등록 (공개 주소가 바뀜: 없음 → ${RUN_URL})`);
       expect(read("args").at(-1)).toBe("tg-setwebhook");
+      expect(pending()).toBeNull();
 
-      // a previous value of another shape in crm.env is not passed on
+      // a previous value of another shape - in crm.env or in the mark - is not passed on
       writeFileSync(join(etc, "crm.env"), "CRM_PUBLIC_URL=https://wa.example.com/x y\n");
       setup({ WEBHOOK_MODE: "cloudrun", CRM_PUBLIC_URL: RUN_URL });
       expect(read("args").at(-1)).toBe("tg-setwebhook");
+      writeFileSync(mark, "https://wa.example.com/x y\n", { mode: 0o600 });
+      setup({ WEBHOOK_MODE: "cloudrun", CRM_PUBLIC_URL: RUN_URL });
+      expect(read("args").at(-1)).toBe("tg-setwebhook");
+      expect(pending()).toBeNull();
 
-      // Telegram not set up (no secret): nothing, whatever changed
+      // Telegram not set up (no secret): nothing, whatever changed - and nothing kept pending
       rmSync(join(creds, "tg-hook.env"));
       const runs = read("args").length;
       expect(setup({ WEBHOOK_HOST: "wa.example.com" })).toEqual([]);
       expect(setup()).toEqual([]);
       expect(read("args")).toHaveLength(runs);
+      expect(pending()).toBeNull();
       // the token and the secret never reach the output
       for (const s of [TG_TOKEN, TG_SECRET]) expect(JSON.stringify(read("args")) + JSON.stringify(read("envs"))).not.toContain(s);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-    // main(): the previous address is read before write_env replaces it; the webhook is registered once caddy is up
+    // main(): the settings first, then the previous address read before write_env replaces it; the webhook is
+    // registered once the units and caddy are up
     const mainBody = readFileSync(SETUP, "utf8").split("\nmain() {\n")[1]!.split("\n}\n")[0]!;
-    const at = ["remember_public_url", "write_env", "install_units", "setup_caddy", "retarget_tg_webhook", 'touch "$CRM_ROOT/.setup_ok"'].map((s) => mainBody.indexOf(s));
+    const at = ["read_settings", "remember_public_url", "write_env", "install_units", "setup_caddy", "retarget_tg_webhook", 'touch "$CRM_ROOT/.setup_ok"'].map((s) => mainBody.indexOf(s));
     expect(at.every((x) => x > 0)).toBe(true);
     expect(at).toEqual([...at].sort((a, b) => a - b));
+  });
+
+  it.skipIf(!isRoot)("a run that stops after write_env keeps the change pending: the next run (crm.env already holds the new address) still registers the webhook there, replacing the address before the change; a second change while one is pending keeps that address", () => {
+    const root = tmp("g9-retarget-");
+    try {
+      const { etc, base, mark, read, setup, pending } = retargetRig(root);
+      writeFileSync(join(etc, "crm.env"), "CRM_WEBHOOK_MODE=domain\nCRM_PUBLIC_URL=https://wa.example.com\nTG_SEND_ENABLED=false\n");
+      // run 1: the new address goes into crm.env, then the setup stops (the migration, the units or caddy failed)
+      const stopped = (env: Record<string, string>) => {
+        const r = setupLib("read_settings; remember_public_url; write_env; echo stopped; exit 1", { ...base, ...env });
+        expect([r.code, r.stdout, r.stderr]).toEqual([1, "stopped\n", ""]);
+      };
+      stopped({ WEBHOOK_MODE: "cloudrun", CRM_PUBLIC_URL: RUN_URL });
+      expect(readFileSync(join(etc, "crm.env"), "utf8")).toContain(`\nCRM_PUBLIC_URL=${RUN_URL}\n`);
+      expect(pending()).toBe("https://wa.example.com\n");
+      expect([mode(mark), statSync(mark).uid]).toEqual([0o600, 0]);
+      expect(read("args")).toEqual([]);
+
+      // run 2, the same install again: crm.env says nothing changed, the mark says the webhook is still on the old address
+      expect(setup({ WEBHOOK_MODE: "cloudrun", CRM_PUBLIC_URL: RUN_URL })).toEqual([
+        `== Telegram 웹훅 다시 등록 (공개 주소가 바뀜: https://wa.example.com → ${RUN_URL})`,
+        "   봇 @g9_example_bot",
+        "!! Business Mode 가 꺼져 있습니다 — stub",
+        "   이 봇에는 이미 다른 웹훅(hooks.example.net)이 걸려 있습니다 — stub",
+      ]);
+      expect(read("args")).toEqual(["tg-setwebhook --previous-url https://wa.example.com/webhooks/telegram"]);
+      // registered (exit 0): the mark is gone and the next run has nothing to do
+      expect(pending()).toBeNull();
+      expect(setup({ WEBHOOK_MODE: "cloudrun", CRM_PUBLIC_URL: RUN_URL })).toEqual([]);
+      expect(read("args")).toHaveLength(1);
+
+      // a second change while one is pending: run 1 to a domain stops, run 2 goes on to another domain - the webhook
+      // has not left the relay address, so that is the one replaced
+      stopped({ WEBHOOK_HOST: "crm.example.org" });
+      expect(pending()).toBe(`${RUN_URL}\n`);
+      expect(setup({ WEBHOOK_HOST: "crm2.example.org" })[0]).toBe(`== Telegram 웹훅 다시 등록 (공개 주소가 바뀜: ${RUN_URL} → https://crm2.example.org)`);
+      expect(read("args").at(-1)).toBe(`tg-setwebhook --previous-url ${RUN_URL}/webhooks/telegram`);
+      expect(pending()).toBeNull();
+      expect(readFileSync(join(etc, "crm.env"), "utf8")).toContain("\nCRM_PUBLIC_URL=https://crm2.example.org\n");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it.skipIf(!isRoot || !CADDY)("setup_caddy writes the relay or the domain Caddyfile, creates the public folder, and turns off only its own caddy", () => {
@@ -1617,8 +1711,13 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
     try {
       vm.setMode("lines");
       vm.tgFiles({ ingest: true });
+      // a change of public address the setup still had to register (another bot's, or this one's) is settled once the
+      // webhook is registered at the current address
+      const mark = join(vm.crmRoot, ".tg-webhook-prev");
+      writeFileSync(mark, "https://wa.example.com\n", { mode: 0o600 });
       const r = vm.g9crm("cred set telegram", `${TG_TOKEN}\nyes\n`);
       expect([r.code, r.stderr]).toEqual([0, ""]);
+      expect(existsSync(mark)).toBe(false);
       expect(readFileSync(join(vm.creds, "tg-token.env"), "utf8")).toBe(`TG_BOT_TOKEN=${TG_TOKEN}\n`);
       const hook = readFileSync(join(vm.creds, "tg-hook.env"), "utf8");
       expect(hook).toMatch(/^TG_WEBHOOK_SECRET=[0-9a-f]{64}\n$/u);
@@ -1653,6 +1752,9 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
       vm.setMode("lines");
       vm.tgFiles({ ingest: true });
       vm.caddyDown();
+      // nothing registered in any of these runs: the setup's pending change of public address stays
+      const mark = join(vm.crmRoot, ".tg-webhook-prev");
+      writeFileSync(mark, "https://wa.example.com\n", { mode: 0o600 });
       const down = vm.g9crm("cred set telegram", `${TG_TOKEN}\nyes\n`);
       expect(down.code).toBe(0);
       expect(down.stdout).toContain("caddy 가 꺼져 있어");
@@ -1675,6 +1777,7 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
         expect(readFileSync(join(vm.creds, "tg-token.env"), "utf8")).toBe(`TG_BOT_TOKEN=${TG_TOKEN}\n`);
       }
       expect(vm.args()).toEqual(["tg-botinfo", "tg-botinfo", "tg-botinfo", "tg-setwebhook", "tg-botinfo", "tg-setwebhook"]);
+      expect(readFileSync(mark, "utf8")).toBe("https://wa.example.com\n");
     } finally {
       vm.cleanup();
     }
@@ -1691,22 +1794,36 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
       vm.tgFiles({ hook: true });
       expect(vm.args()).toEqual([]);
 
+      // the setup's pending change of public address (setup_crm_vm.sh TG_PREV_MARK, root 0600): settled by a
+      // registration that worked, kept after one that did not (the next setup run tries again)
+      const mark = join(vm.crmRoot, ".tg-webhook-prev");
+      const pendingChange = () => writeFileSync(mark, "https://wa.example.com\n", { mode: 0o600 });
+      pendingChange();
       expect(vm.g9crm("tg webhook").code).toBe(0);
+      expect(existsSync(mark)).toBe(false);
+      pendingChange();
       expect(vm.g9crm("tg webhook --force").code).toBe(0);
+      expect(existsSync(mark)).toBe(false);
       expect(vm.args()).toEqual(["tg-setwebhook", "tg-setwebhook --force"]);
       const names = vm.envNames();
       for (const k of ["TG_BOT_TOKEN", "TG_WEBHOOK_SECRET", "CRM_PUBLIC_URL"]) expect(names).toContain(k);
       for (const k of ["CRM_DATABASE_URL", "CRM_TG_INGEST_DATABASE_URL", "CRM_WA_INGEST_DATABASE_URL", "WA_APP_SECRET"]) expect(names).not.toContain(k);
+      pendingChange();
       vm.setMode("refused");
       expect(vm.g9crm("tg webhook").code).toBe(2); // e.g. another URL is set: crm refuses without --force
       vm.setMode("apifail");
       expect(vm.g9crm("tg webhook --force").code).toBe(1);
+      expect(existsSync(mark)).toBe(true);
 
-      // off: deleteWebhook needs neither caddy nor the public URL, and never sees the secret
-      vm.setMode("lines");
+      // off: deleteWebhook needs neither caddy nor the public URL, and never sees the secret; once it worked no webhook
+      // is left on an old address - the pending change is settled too (not after a failure)
       vm.caddyDown();
       writeFileSync(join(vm.env.ETC_DIR, "crm.env"), "CRM_WEBHOOK_MODE=\nCRM_PUBLIC_URL=\nTG_SEND_ENABLED=false\n");
+      expect(vm.g9crm("tg webhook off").code).toBe(1);
+      expect(existsSync(mark)).toBe(true);
+      vm.setMode("lines");
       expect(vm.g9crm("tg webhook off").code).toBe(0);
+      expect(existsSync(mark)).toBe(false);
       expect(vm.args().at(-1)).toBe("tg-unsetwebhook");
       expect(vm.envNames()).toContain("TG_BOT_TOKEN");
       for (const k of ["TG_WEBHOOK_SECRET", "CRM_DATABASE_URL", "CRM_TG_INGEST_DATABASE_URL"]) expect(vm.envNames()).not.toContain(k);

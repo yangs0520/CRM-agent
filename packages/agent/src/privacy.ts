@@ -7,11 +7,14 @@
  *   (?m)^                      -> start or after "\n" only
  *   (?P<name>)                 -> (?<name>)
  *
- * Free-standing personal names without a label are not detected; the CRM keeps the
- * original text, only the outgoing copy is redacted. Stock numbers (재고번호 = VIS, Q34)
- * are a CRM rule beyond the Python port.
+ * Free-standing personal names without a label are not detected by redactPii; the customer's
+ * own known names are masked by maskNameWords, the one name rule of the CRM (screens, the
+ * labelling export, the Claude parser's copy). The CRM keeps the original text, only the
+ * outgoing copy is redacted. Stock numbers (재고번호 = VIS, Q34) are a CRM rule beyond the
+ * Python port.
  */
-import { ci, D, LINE_START, S, S_CHARS, W } from "./pyre.js";
+import { MAKE_ALIASES, MODEL_ALIASES } from "./parser/aliases.js";
+import { ci, D, escapeRegExp, LINE_START, S, S_CHARS, W } from "./pyre.js";
 
 /** Python `\bword\b` for an ASCII word under (?i:). */
 const word = (w: string) => `(?<!${W})${ci(w)}(?!${W})`;
@@ -162,4 +165,88 @@ export function blankPii(text: string): string {
   let s = text;
   for (const pattern of [EMAIL, PHONE_INTL, PHONE_KR, PHONE_CIS]) s = s.replace(pattern, (m) => " ".repeat(m.length));
   return s;
+}
+
+// ------------------------------------------------------------------ the customer's own names
+
+/** How a name - and a vocabulary entry, to compare with one - is cut into words. */
+const NAME_SPLIT = /[\s.,'"()-]+/u;
+const nameWords = (s: string): string[] => s.split(NAME_SPLIT).filter(Boolean);
+
+let vehicleTerms: { terms: ReadonlySet<string>; longest: number } | null = null;
+/**
+ * The car makes, models and aliases the inquiry parser knows (parser/aliases.ts MAKE_ALIASES and MODEL_ALIASES, every
+ * spelling and its canonical name), lower case and cut into words as names are ("kia", "ray", "land rover",
+ * "mercedes benz"); `longest` = the most words one has. Built on first use.
+ */
+function vehicleVocabulary(): { terms: ReadonlySet<string>; longest: number } {
+  if (!vehicleTerms) {
+    const terms = new Set([...MAKE_ALIASES, ...MODEL_ALIASES].flatMap(([alias, canon]) => [alias, canon]).map((v) => nameWords(v.toLowerCase()).join(" ")).filter(Boolean));
+    vehicleTerms = { terms, longest: Math.max(1, ...[...terms].map((t) => t.split(" ").length)) };
+  }
+  return vehicleTerms;
+}
+
+/**
+ * The words of a customer's names that masking replaces: 2+ characters, no "[…]" placeholder, longest first - without
+ * the words that name a car. A name word, or a run of a name's consecutive words, that is a make, model or alias the
+ * inquiry parser knows (case-insensitive, whole words: "Ray" of "Ray Kim", "Kia" of "Kia Motors Tashkent", "Land
+ * Rover" of "Land Rover Center") stays: masking it would hide what the customer asks for ("Need Kia Ray 2019"). A word
+ * that is only part of a longer name ("Khan" of the Rexton Sports Khan) is masked.
+ */
+export function nameWordsToMask(names: readonly string[]): string[] {
+  const { terms, longest } = vehicleVocabulary();
+  const words = new Set<string>();
+  const cars = new Set<string>();
+  for (const name of names) {
+    const ws = nameWords(name);
+    for (const [i, w] of ws.entries()) {
+      words.add(w);
+      for (let n = 1; n <= longest && i + n <= ws.length; n += 1) {
+        const run = ws.slice(i, i + n);
+        if (terms.has(run.join(" ").toLowerCase())) for (const x of run) cars.add(x.toLowerCase());
+      }
+    }
+  }
+  return [...words].filter((w) => w.length >= 2 && !/^\[/u.test(w) && !cars.has(w.toLowerCase())).sort((a, b) => b.length - a.length);
+}
+
+const HANGUL_WORD = /^\p{Script=Hangul}+$/u;
+const CYRILLIC_WORD = /^\p{Script=Cyrillic}+$/u;
+const ARABIC_WORD = /^\p{Script=Arabic}+$/u;
+
+/**
+ * Where a name word stands in text, with what its script attaches: Korean particles and endings after it
+ * (김철수입니다, 철수야), a Russian case ending in place of a final vowel (Ивану, Марию), an Arabic conjunction,
+ * preposition or article in front (ومحمد, بالحسن; kept in the output). Never inside another word's start.
+ */
+function namePattern(w: string): { re: RegExp; keepPrefix: boolean } {
+  const START = String.raw`(?<![\p{L}\p{N}])`;
+  const END = String.raw`(?![\p{L}\p{N}])`;
+  if (HANGUL_WORD.test(w)) return { re: new RegExp(`${START}${escapeRegExp(w)}`, "gu"), keepPrefix: false };
+  if (CYRILLIC_WORD.test(w)) {
+    const stem = w.length >= 4 && /[аяйьоеыиу]$/iu.test(w) ? w.slice(0, -1) : w;
+    return { re: new RegExp(`${START}${escapeRegExp(stem)}\\p{Script=Cyrillic}{0,3}${END}`, "giu"), keepPrefix: false };
+  }
+  if (ARABIC_WORD.test(w)) return { re: new RegExp(`${START}([وفبلك]?(?:ال)?)${escapeRegExp(w)}${END}`, "gu"), keepPrefix: true };
+  return { re: new RegExp(`${START}${escapeRegExp(w)}${END}`, "giu"), keepPrefix: false };
+}
+
+/**
+ * `text` with the words of the customer's names (nameWordsToMask: car words stay) replaced by [NAME], with the endings
+ * each script attaches (namePattern). The one name rule of the CRM: the screens and the labelling export
+ * (messages/dataset.ts redactForLabeling, after redactPii and the long-digit rule) and the copy the Claude inquiry
+ * parser sends (parser/claude.ts, after redactPii) both mask with it. Returns the text and how many words were masked.
+ */
+export function maskNameWords(text: string, names: readonly string[]): { text: string; masked: number } {
+  let s = text;
+  let masked = 0;
+  for (const w of nameWordsToMask(names)) {
+    const { re, keepPrefix } = namePattern(w);
+    s = s.replace(re, (_m, pre: unknown) => {
+      masked += 1;
+      return `${keepPrefix && typeof pre === "string" ? pre : ""}[NAME]`;
+    });
+  }
+  return { text: s, masked };
 }

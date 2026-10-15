@@ -1,10 +1,12 @@
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
+import { chownSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { TgBusinessConnection } from "@crm/contracts";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
-import { migrate, openPglite, type Db } from "../src/storage/index.js";
+import { migrate, openPglite, pgDb, type Db } from "../src/storage/index.js";
 import { TelegramRepository } from "../src/storage/telegram.js";
 import { tgCommand, type TgCliValues, type TgCommand } from "../src/telegram/cli.js";
 import { TelegramInbound, tgConnectionInput } from "../src/telegram/inbound.js";
@@ -312,6 +314,8 @@ describe("crm tg-webhook and tg-worker through main()", () => {
       for (const s of [TG_TOKEN, "Sorento", "Test Buyer", String(BUYER.id), String(OWNER.id), CONNECTION_ID, "Unauthorized"]) expect(text).not.toContain(s);
     } finally {
       await mock.close();
+      // the PGlite folder (about 40 MB) and the status file
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
@@ -471,13 +475,16 @@ describe("crm tg-status / tg-allow / tg-deny (database)", () => {
   });
 
   it("tg-allow / tg-deny settle the rows held for every connection of the account, also one the worker recorded while the command ran", async () => {
+    /** transactions opened after the command read the account (the decision must be committed on its own - the
+     * worker's sweep has to see it: the live PostgreSQL tests below; migrate's transactions come before) */
+    let late = 0;
     /** tgCommand whose database runs `during` once, right after the command has read the account's connections. */
     const racing = (command: TgCommand, values: TgCliValues, during: () => Promise<void>) => {
       let fired = false;
       return tgCommand(command, values, {}, {
         openDb: async () => ({
-          query: async (s, p) => {
-            const r = await db.query(s, p);
+          query: async <R,>(s: string, p?: unknown[]) => {
+            const r = await db.query<R>(s, p);
             if (!fired && /FROM crm_tg_connections c WHERE c\.owner_user_id = \$1/u.test(s)) {
               fired = true;
               await during();
@@ -485,7 +492,10 @@ describe("crm tg-status / tg-allow / tg-deny (database)", () => {
             return r;
           },
           exec: (s) => db.exec(s),
-          transaction: (fn) => db.transaction(fn),
+          transaction: (fn) => {
+            if (fired) late += 1;
+            return db.transaction(fn);
+          },
           close: async () => {},
         }),
         out: (l) => out.push(l),
@@ -515,6 +525,8 @@ describe("crm tg-status / tg-allow / tg-deny (database)", () => {
     expect(out[0]).toContain("보류했던 업데이트 3건을 지웠고");
     expect(await tg.tgInboxCounts()).toMatchObject({ held: 0 });
     expect((await db.query("SELECT count(*)::int AS n FROM crm_tg_inbox WHERE held_connection IS NOT NULL")).rows).toEqual([{ n: 0 }]);
+    // two statements, the decision first: no transaction around the decision and the release / deletion
+    expect(late).toBe(0);
   });
 
   it("tg-media-retry puts the attachments marked failed back in line (others untouched) and says how many; tg-status points at it while some failed", async () => {
@@ -551,5 +563,209 @@ describe("crm tg-status / tg-allow / tg-deny (database)", () => {
     out.length = 0;
     expect(await cmd("tg-media-retry")).toBe(0);
     expect(out).toEqual(["다시 받을 첨부가 없습니다(실패 0)"]);
+  });
+});
+
+// ------------------------------------------------------------------ tg-allow / tg-deny next to the worker (live PostgreSQL)
+
+/*
+ * The command and the worker on separate connections of a real server (node-postgres, READ COMMITTED - as the two
+ * processes on the VM): the worker's hold, and its sweep right after the hold (TelegramInbound.settle), land in the
+ * middle of the command. PGlite has a single connection, so this needs PostgreSQL: a scratch cluster on a free loopback
+ * port, removed afterwards. Skipped without the server binaries (CRM_TEST_PG_BIN, default /usr/lib/postgresql/16/bin)
+ * or pgvector; as root the cluster runs as the postgres user (initdb refuses root).
+ */
+const PG_BIN = process.env.CRM_TEST_PG_BIN ?? "/usr/lib/postgresql/16/bin";
+const asRoot = userInfo().uid === 0;
+
+function postgresIds(): { uid: number; gid: number } | null {
+  try {
+    const uid = Number(execFileSync("id", ["-u", "postgres"], { encoding: "utf8" }).trim());
+    const gid = Number(execFileSync("id", ["-g", "postgres"], { encoding: "utf8" }).trim());
+    return Number.isInteger(uid) && Number.isInteger(gid) ? { uid, gid } : null;
+  } catch {
+    return null;
+  }
+}
+
+function pgvectorInstalled(): boolean {
+  try {
+    const share = execFileSync(join(PG_BIN, "pg_config"), ["--sharedir"], { encoding: "utf8" }).trim();
+    return existsSync(join(share, "extension", "vector.control"));
+  } catch {
+    return false;
+  }
+}
+
+const pgIds = asRoot ? postgresIds() : null;
+const pgWhy = !existsSync(join(PG_BIN, "initdb"))
+  ? `no PostgreSQL server binaries in ${PG_BIN}`
+  : !pgvectorInstalled()
+    ? "pgvector is not installed"
+    : asRoot && !pgIds
+      ? "running as root without a postgres user"
+      : null;
+
+/** A server command, as the postgres user when this runs as root. */
+function pgRun(cmd: string, args: string[]): void {
+  const bin = join(PG_BIN, cmd);
+  if (asRoot) execFileSync("runuser", ["-u", "postgres", "--", bin, ...args], { stdio: ["ignore", "pipe", "pipe"] });
+  else execFileSync(bin, args, { stdio: ["ignore", "pipe", "pipe"] });
+}
+
+/** Whether the postgres user can write into `dir`. */
+function pgReachable(dir: string): boolean {
+  try {
+    execFileSync("runuser", ["-u", "postgres", "--", "test", "-w", dir], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const s = createServer();
+    s.once("error", reject);
+    s.listen(0, "127.0.0.1", () => {
+      const port = (s.address() as AddressInfo).port;
+      s.close(() => resolve(port));
+    });
+  });
+}
+
+describe.skipIf(pgWhy !== null)(`crm tg-allow / tg-deny next to the worker on a live PostgreSQL (${pgWhy ?? PG_BIN})`, () => {
+  let dir = "";
+  let data = "";
+  let started = false;
+  let cliDb: Db | null = null;
+  let workerDb: Db | null = null;
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(process.env.CRM_TEST_PG_DIR ?? tmpdir(), "crm-tg-pg-"));
+    if (pgIds) {
+      chownSync(dir, pgIds.uid, pgIds.gid);
+      if (!pgReachable(dir)) {
+        // a parent the postgres user cannot enter (a 0700 home or session folder): use /tmp
+        rmSync(dir, { recursive: true, force: true });
+        dir = mkdtempSync("/tmp/crm-tg-pg-");
+        chownSync(dir, pgIds.uid, pgIds.gid);
+      }
+    }
+    data = join(dir, "data");
+    pgRun("initdb", ["-D", data, "-U", "crm_test", "--auth=trust", "-E", "UTF8", "--no-locale", "--no-sync"]);
+    const port = await freePort();
+    pgRun("pg_ctl", ["-D", data, "-l", join(dir, "server.log"), "-w", "-t", "60", "-o", `-p ${port} -k ${dir} -c listen_addresses=127.0.0.1 -c fsync=off`, "start"]);
+    started = true;
+    const admin = pgDb(`postgresql://crm_test@127.0.0.1:${port}/postgres`, { max: 1 });
+    await admin.query("CREATE DATABASE crm");
+    await admin.close();
+    // the command's pool and the worker's: separate connections, like the two processes
+    cliDb = pgDb(`postgresql://crm_test@127.0.0.1:${port}/crm`, { max: 2 });
+    workerDb = pgDb(`postgresql://crm_test@127.0.0.1:${port}/crm`, { max: 2 });
+    await migrate(workerDb);
+  }, 120_000);
+
+  afterAll(async () => {
+    await cliDb?.close();
+    await workerDb?.close();
+    if (started) pgRun("pg_ctl", ["-D", data, "-m", "fast", "-w", "stop"]);
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }, 60_000);
+
+  const worker = () => new TelegramRepository(workerDb!);
+  let updateId = 9000;
+  /** The worker's side: a business message the webhook stored, held because the worker's gate read "pending". */
+  const holdOne = async (connection: string) => {
+    const u = businessMessage((updateId += 1), { message_id: updateId, at: AT, text: `held ${updateId}`, connection });
+    const { id } = await worker().insertTgInbox(u.update_id, tgJson(u));
+    await worker().holdTgInbox(id!, connection);
+  };
+  const count = async (where: string) => (await workerDb!.query<{ n: number }>(`SELECT count(*)::int AS n FROM crm_tg_inbox ${where}`)).rows[0]!.n;
+  /** No decision, one connection of the account, one row held for it before the command. */
+  const fresh = async (o: TgConnectionOpts) => {
+    await workerDb!.exec("TRUNCATE crm_tg_inbox, crm_tg_connections, crm_tg_owners RESTART IDENTITY");
+    await worker().upsertConnection(tgConnectionInput(TgBusinessConnection.parse(businessConnectionObject(o))));
+    await holdOne(o.id ?? CONNECTION_ID);
+    out.length = 0;
+  };
+
+  type Step = "setOwner" | "releaseHeldForOwner" | "deleteHeldForOwner";
+  /**
+   * The command on its own pool; once, right after its call of `step` returned, the worker (whose gate read "pending"
+   * before the decision) holds one more row on its own connection - and with `sweep` runs its sweep right after the
+   * hold, as TelegramInbound.settle does. Returns the exit code and what that sweep did.
+   */
+  async function interleaved(command: "tg-allow" | "tg-deny", user: number, step: Step, connection: string, sweep: boolean) {
+    const proto = TelegramRepository.prototype as unknown as Record<Step, (...args: unknown[]) => Promise<unknown>>;
+    const original = proto[step];
+    const seen = { fired: false, swept: null as { released: number; deleted: number } | null };
+    proto[step] = async function (this: TelegramRepository, ...args: unknown[]) {
+      const r = await original.apply(this, args);
+      if (!seen.fired) {
+        seen.fired = true;
+        await holdOne(connection);
+        if (sweep) seen.swept = await worker().sweepHeld();
+      }
+      return r;
+    };
+    try {
+      const code = await tgCommand(command, { user: String(user) }, {}, {
+        openDb: async () => ({ query: (s, p) => cliDb!.query(s, p), exec: (s) => cliDb!.exec(s), transaction: (fn) => cliDb!.transaction(fn), close: async () => {} }),
+        out: (l) => out.push(l),
+        err: (l) => out.push(l),
+      });
+      return { code, ...seen };
+    } finally {
+      proto[step] = original;
+    }
+  }
+
+  it("tg-allow --user commits the decision before the release: a row the worker held a moment before is released and counted, one it holds after the release is released by its own sweep - none stays held", async () => {
+    const cases = [
+      // the hold lands after the decision, the worker's sweep later: the command's release takes it (and counts it)
+      { step: "setOwner", sweep: false, counted: 2, swept: null },
+      // the hold and the worker's sweep both land before the release: the sweep sees the decision and releases all
+      { step: "setOwner", sweep: true, counted: 0, swept: { released: 2, deleted: 0 } },
+      // the hold lands after the release: the sweep right after it sees the decision (inside one transaction it did
+      // not - the row stayed held until the next pass)
+      { step: "releaseHeldForOwner", sweep: true, counted: 1, swept: { released: 1, deleted: 0 } },
+    ] as const;
+    const seen: unknown[] = [];
+    for (const c of cases) {
+      await fresh({});
+      const r = await interleaved("tg-allow", OWNER.id, c.step, CONNECTION_ID, c.sweep);
+      const owner = await worker().ownerStatus(OWNER.id);
+      seen.push({ ...c, ...r, line: out[0], owner, held: await count("WHERE held_connection IS NOT NULL"), queued: await count("WHERE held_connection IS NULL AND processed_at IS NULL") });
+    }
+    // every case: allowed, both rows back in line for the next pass, none held
+    expect(seen).toEqual(
+      cases.map((c) => ({
+        ...c, code: 0, fired: true, owner: "allowed", held: 0, queued: 2,
+        line: `허용했습니다: @g9_motors_test (G9 Motors Test) · 사용자 ID ${OWNER.id} — 보류했던 업데이트 ${c.counted}건을 작업(tg-worker)이 곧 처리합니다`,
+      })),
+    );
+  });
+
+  it("tg-deny --user likewise: the rows held before and a moment before are deleted and counted, one held after the deletion is deleted by the worker's sweep - no body of the denied account stays", async () => {
+    const cases = [
+      { step: "setOwner", sweep: false, counted: 2, swept: null },
+      { step: "setOwner", sweep: true, counted: 0, swept: { released: 0, deleted: 2 } },
+      { step: "deleteHeldForOwner", sweep: true, counted: 1, swept: { released: 0, deleted: 1 } },
+    ] as const;
+    const seen: unknown[] = [];
+    for (const c of cases) {
+      await fresh({ id: OTHER_CONNECTION_ID, owner: STRANGER });
+      const r = await interleaved("tg-deny", STRANGER.id, c.step, OTHER_CONNECTION_ID, c.sweep);
+      const owner = await worker().ownerStatus(STRANGER.id);
+      seen.push({ ...c, ...r, line: out[0], owner, rows: await count("") });
+    }
+    // every case: denied, no row (no body) of the account left
+    expect(seen).toEqual(
+      cases.map((c) => ({
+        ...c, code: 0, fired: true, owner: "denied", rows: 0,
+        line: `거부했습니다: @other_shop_test (Other Shop Test) · 사용자 ID ${STRANGER.id} — 보류했던 업데이트 ${c.counted}건을 지웠고, 앞으로 이 계정의 대화는 본문 없이 끝냅니다`,
+      })),
+    );
   });
 });

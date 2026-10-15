@@ -11,10 +11,11 @@
  * cards, plates, labelled names), then any remaining run of 9 or more digits (a bare international number
  * such as "15550100001"), then the customer's own name words with the endings each script attaches
  * (김철수입니다, Ивану, ومحمد) - the stored name, the WhatsApp profile name and the Telegram first name, last name
- * and username (messages/aliases.ts). The learned tokens drop digit runs as well.
+ * and username (messages/aliases.ts) - by privacy.ts maskNameWords, the rule the Claude inquiry parser's copy
+ * uses too: words of a name that name a car ("Kia" of "Kia Motors Tashkent") are not masked. The learned
+ * tokens drop digit runs as well.
  */
-import { redactPii } from "../privacy.js";
-import { escapeRegExp } from "../text.js";
+import { maskNameWords, redactPii } from "../privacy.js";
 import type { MessageRepository, StoredMessage } from "../storage/messages.js";
 import { customerAliases } from "./aliases.js";
 import type { LabelHit } from "./classify.js";
@@ -37,37 +38,12 @@ import {
  */
 const LONG_DIGITS = /(?<![\p{N}])\+?\(?\p{N}(?:[\p{Zs}\t.\-()]{0,3}\p{N}){8,}(?![\p{N}])/gu;
 
-const HANGUL_WORD = /^\p{Script=Hangul}+$/u;
-const CYRILLIC_WORD = /^\p{Script=Cyrillic}+$/u;
-const ARABIC_WORD = /^\p{Script=Arabic}+$/u;
-
 /**
- * Where a name word stands in text, with what its script attaches: Korean particles and endings after it
- * (김철수입니다, 철수야), a Russian case ending in place of a final vowel (Ивану, Марию), an Arabic
- * conjunction, preposition or article in front (ومحمد, بالحسن; kept in the output). Never inside another
- * word's start.
+ * Text safe to show outside the CRM DB: PII patterns, long digit runs and the customer's name words replaced (the
+ * names by privacy.ts maskNameWords - the Claude parser's copy differs only in keeping long digit runs).
  */
-function namePattern(w: string): { re: RegExp; keepPrefix: boolean } {
-  const START = String.raw`(?<![\p{L}\p{N}])`;
-  const END = String.raw`(?![\p{L}\p{N}])`;
-  if (HANGUL_WORD.test(w)) return { re: new RegExp(`${START}${escapeRegExp(w)}`, "gu"), keepPrefix: false };
-  if (CYRILLIC_WORD.test(w)) {
-    const stem = w.length >= 4 && /[аяйьоеыиу]$/iu.test(w) ? w.slice(0, -1) : w;
-    return { re: new RegExp(`${START}${escapeRegExp(stem)}\\p{Script=Cyrillic}{0,3}${END}`, "giu"), keepPrefix: false };
-  }
-  if (ARABIC_WORD.test(w)) return { re: new RegExp(`${START}([وفبلك]?(?:ال)?)${escapeRegExp(w)}${END}`, "gu"), keepPrefix: true };
-  return { re: new RegExp(`${START}${escapeRegExp(w)}${END}`, "giu"), keepPrefix: false };
-}
-
-/** Text safe to show outside the CRM DB: PII patterns, long digit runs and the customer's name words replaced. */
 export function redactForLabeling(text: string, names: readonly string[] = []): string {
-  let s = redactPii(text).text.replace(LONG_DIGITS, "[PHONE]");
-  const words = [...new Set(names.flatMap((n) => n.split(/[\s.,'"()-]+/u)).filter((w) => w.length >= 2 && !/^\[/u.test(w)))].sort((a, b) => b.length - a.length);
-  for (const w of words) {
-    const { re, keepPrefix } = namePattern(w);
-    s = s.replace(re, (_m, pre: unknown) => `${keepPrefix && typeof pre === "string" ? pre : ""}[NAME]`);
-  }
-  return s;
+  return maskNameWords(redactPii(text).text.replace(LONG_DIGITS, "[PHONE]"), names).text;
 }
 
 export interface LabelingRow {

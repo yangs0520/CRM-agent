@@ -11,16 +11,21 @@
  * conflict target) → claimed under a lease → finished (raw emptied when the whole update was foreign), failed (backoff,
  * parked after INBOX_MAX_ATTEMPTS), deferred (the Bot API is unreachable or refusing for now: no attempt counted, parked
  * only past TG_TRANSIENT_DAYS), or held for a business account nobody has decided on yet - or for a connection the Bot
- * API does not know (released by `g9crm tg allow` or the worker's sweep once the account is allowed, deleted by
- * `g9crm tg deny`, the sweep once it is denied, or after TG_HELD_DAYS) → update_id released 48 h after the row is
- * finished or parked → deleted after TG_INBOX_RETENTION_DAYS. A parked row keeps its body only when its connection's
- * account is allowed: anything else may be someone else's chat.
+ * API does not know (released by `g9crm tg allow <사용자 ID>` or the worker's sweep once the account is allowed, deleted
+ * by `g9crm tg deny <사용자 ID>`, the sweep once it is denied, or after TG_HELD_DAYS) → update_id released 48 h after
+ * the row is finished or parked → deleted after TG_INBOX_RETENTION_DAYS. A parked row keeps its body only when its
+ * connection's account is allowed: anything else may be someone else's chat.
  *
- * Attachment row life: queued with the message → claimed under a lease (each claim counts) → stored, too_large, or
- * failed: after TG_MEDIA_MAX_ATTEMPTS for an error about the file, only past TG_TRANSIENT_DAYS for a temporary one (the
- * Bot API or the bucket unreachable, overloaded or refusing credentials) - Telegram's file ids stay valid, so a long
- * outage only delays the copy; `crm tg-media-retry` puts failed rows back. An edit that replaces the attachment
- * re-queues the row with the new file (the earlier object stays in the bucket).
+ * Attachment row life: queued with the message → claimed under a lease (each claim counts in `attempts`, which drives
+ * the backoff) → stored, too_large, or failed: after TG_MEDIA_MAX_ATTEMPTS failures about the file (`hard_attempts`;
+ * temporary failures are not counted there), or past TG_TRANSIENT_DAYS of temporary ones (the Bot API or the bucket
+ * unreachable, overloaded or refusing credentials, Telegram's "file is temporarily unavailable") - Telegram's file ids
+ * stay valid, so a long outage only delays the copy; `crm tg-media-retry` puts failed rows back. An edit that replaces
+ * the attachment re-queues the row with the new file (the earlier object stays in the bucket).
+ *
+ * A delete that comes before its message (inbox rows are retried on their own clocks, so a deferred message can come
+ * after its delete) leaves a mark under the message's external id (crm_tg_deleted, TG_DELETE_MARK_DAYS): the message
+ * is then logged already marked deleted - never a draft.
  */
 import type { MediaMeta, StoredMessage } from "./messages.js";
 import { cleanAddressBookName, INBOX_MAX_ATTEMPTS, MessageRepository } from "./messages.js";
@@ -37,6 +42,11 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 export const TG_TRANSIENT_DAYS = 7;
 /** The longest retry_after honoured (a larger one is Telegram's mistake, and an interval past it could overflow). */
 export const TG_RETRY_AFTER_MAX_SECONDS = 86_400;
+/**
+ * How long the mark of a delete whose message the log has not seen is kept: longer than TG_TRANSIENT_DAYS, so a
+ * message deferred through a whole Bot API outage still finds it; a message that never came leaves it to expire.
+ */
+export const TG_DELETE_MARK_DAYS = 8;
 
 /** Telegram's retry_after as seconds to wait: 0 without one, at most TG_RETRY_AFTER_MAX_SECONDS. */
 const retrySeconds = (v: number | null | undefined): number =>
@@ -63,7 +73,10 @@ export function tgIdText(v: TgIdInput): string {
   return v;
 }
 
-/** A username as kept for display: without "@", at most 64 characters of Telegram's alphabet; anything else → null. */
+/**
+ * A username as stored: without "@", at most 64 characters of Telegram's alphabet; anything else → null. A business
+ * account's is shown by `g9crm tg status`; a customer's is never shown - it only masks their names in texts.
+ */
 export function cleanTgUsername(v: string | null | undefined): string | null {
   const u = (v ?? "").trim().replace(/^@/u, "");
   return /^[A-Za-z0-9_]{1,64}$/u.test(u) ? u : null;
@@ -230,16 +243,18 @@ export type TgMediaMeta = Omit<MediaMeta, "id" | "omitted"> & { file_unique_id?:
 export type TgMediaStatus = "pending" | "stored" | "too_large" | "failed" | "skipped";
 
 /**
- * After this many attempts a media row whose last error is about the file (a refused file id, a reply of the wrong
- * shape, anything not temporary) becomes failed. Temporary errors do not end a row this way (TG_TRANSIENT_DAYS).
+ * After this many failures about the file (a refused file id, a reply of the wrong shape, anything not temporary -
+ * counted in hard_attempts) a media row becomes failed. Temporary failures are not counted there: they end a row only
+ * past TG_TRANSIENT_DAYS.
  */
 export const TG_MEDIA_MAX_ATTEMPTS = 5;
 
 /** How a failed attempt is recorded (failMedia). */
 export interface TgMediaFailure {
   /**
-   * The Bot API or the bucket was unreachable, overloaded or refused the credentials, or the transfer broke: retried
-   * with the backoff (and Telegram's retry_after) until the row is TG_TRANSIENT_DAYS old, whatever the attempt count.
+   * The Bot API or the bucket was unreachable, overloaded or refused the credentials, Telegram could not get the file
+   * for now, or the transfer broke: retried with the backoff (and Telegram's retry_after) until the row is
+   * TG_TRANSIENT_DAYS old, never counted toward TG_MEDIA_MAX_ATTEMPTS.
    */
   transient?: boolean;
   /** Seconds Telegram asked to wait (429 retry_after). */
@@ -427,9 +442,9 @@ export class TelegramRepository {
    * The held rows of decided accounts, settled: released (due at once) when the connection's account is allowed,
    * deleted when it is denied - the body of a denied account's chat is not kept. Rows of undecided accounts and of
    * connections nobody knows stay. The worker runs this right after each hold and at the start of every pass, which
-   * closes the race with `g9crm tg allow|deny`: a decision committed before the sweep is seen by it; one committed
-   * later finds the row held when it releases or deletes - or, when its release ran inside its transaction before the
-   * hold, leaves the row to the next pass's sweep.
+   * closes the race with `g9crm tg allow|deny`, which commits the decision before it releases or deletes: a decision
+   * committed before the sweep is seen by it; one committed later finds the row already held when it releases or
+   * deletes.
    */
   async sweepHeld(q: Queryable = this.db): Promise<{ released: number; deleted: number }> {
     const { rows } = await q.query<{ released: number; deleted: number }>(
@@ -443,8 +458,8 @@ export class TelegramRepository {
   }
 
   /**
-   * Release the rows held for any connection of this business account (`g9crm tg allow`); the connections are chosen
-   * inside the statement, so one first seen a moment ago is included. Returns the count.
+   * Release the rows held for any connection of this business account (`g9crm tg allow <사용자 ID>`); the connections
+   * are chosen inside the statement, so one first seen a moment ago is included. Returns the count.
    */
   async releaseHeldForOwner(ownerUserId: TgIdInput, q: Queryable = this.db): Promise<number> {
     const { rows } = await q.query<{ n: number }>(
@@ -671,10 +686,10 @@ export class TelegramRepository {
   }
 
   /**
-   * Point a display username at this customer, in the caller's transaction under the advisory lock on
-   * "tg_username:<name>" (taken here). Usernames are reassignable, so they are never resolved or merged on: the
-   * username leaves any other customer, this customer's other usernames go, then it is linked here. A username that is
-   * not one (or null) only removes this customer's.
+   * Point a username (identity kind tg_username - never shown; it masks the customer's names in texts) at this
+   * customer, in the caller's transaction under the advisory lock on "tg_username:<name>" (taken here). Usernames are
+   * reassignable, so they are never resolved or merged on: the username leaves any other customer, this customer's
+   * other usernames go, then it is linked here. A username that is not one (or null) only removes this customer's.
    */
   async repointTgUsername(customerId: string, username: string | null | undefined, at: string, q: Queryable): Promise<string | null> {
     const name = normalizeTgUsername(username);
@@ -757,10 +772,13 @@ export class TelegramRepository {
   /**
    * Mark deleted messages (deleted_business_messages): data.deleted_at is set once (the first delete wins) and the text
    * stays - the CRM keeps the record and shows it as deleted. A message still in its inquiry draft leaves it (draft
-   * false, no inquiry). Unknown external ids are not returned.
+   * false, no inquiry). Unknown external ids are not returned; each gets a mark in crm_tg_deleted (the first delete
+   * wins), so a message that comes after its delete is logged already marked (deleteMark). In the caller's transaction,
+   * under the chat's lock - the one every insert of that chat's messages takes.
    */
   async markDeleted(channel: string, externalIds: readonly string[], at: string, q: Queryable): Promise<TgDeleted[]> {
     if (!externalIds.length) return [];
+    const when = new Date(at).toISOString();
     const { rows } = await q.query<TgDeleted>(
       `WITH old AS (SELECT message_id, draft, data ? 'deleted_at' AS had FROM crm_messages
                      WHERE channel = $1 AND external_id = ANY($2::text[]) FOR UPDATE)
@@ -768,9 +786,37 @@ export class TelegramRepository {
               data = CASE WHEN old.had THEN m.data ELSE m.data || jsonb_build_object('deleted_at', $3::text) END
          FROM old WHERE m.message_id = old.message_id
        RETURNING m.message_id, m.external_id, old.draft AS was_draft, NOT old.had AS newly`,
-      [channel, [...externalIds], new Date(at).toISOString()],
+      [channel, [...externalIds], when],
     );
+    const found = new Set(rows.map((r) => r.external_id));
+    // delete marks are Telegram's (crm_tg_deleted is keyed by the external id alone)
+    const early = channel === "telegram" ? [...new Set(externalIds)].filter((x) => !found.has(x)) : [];
+    if (early.length) {
+      await q.query(
+        "INSERT INTO crm_tg_deleted (external_id, deleted_at) SELECT x, $2::timestamptz FROM unnest($1::text[]) AS x ON CONFLICT (external_id) DO NOTHING",
+        [early, when],
+      );
+    }
     return rows.sort((a, b) => externalIds.indexOf(a.external_id) - externalIds.indexOf(b.external_id));
+  }
+
+  /**
+   * When a delete that came before this message marked it (crm_tg_deleted), as ISO; null when none did. Every path that
+   * logs a message (a customer's, a staff echo, an edit logged as the message) reads it under the chat's lock and
+   * stores the message already marked: data.deleted_at, never a draft.
+   */
+  async deleteMark(externalId: string, q: Queryable = this.db): Promise<string | null> {
+    const { rows } = await q.query<{ deleted_at: Date | string }>("SELECT deleted_at FROM crm_tg_deleted WHERE external_id = $1", [externalId]);
+    return rows[0] ? iso(rows[0].deleted_at) : null;
+  }
+
+  /** Delete marks older than `days` (their message never came); returns the count. */
+  async expireDeleteMarks(days: number = TG_DELETE_MARK_DAYS): Promise<number> {
+    const { rows } = await this.db.query<{ n: number }>(
+      "WITH gone AS (DELETE FROM crm_tg_deleted WHERE created_at < now() - make_interval(days => $1) RETURNING 1) SELECT count(*)::int AS n FROM gone",
+      [days],
+    );
+    return rows[0]?.n ?? 0;
   }
 
   // ------------------------------------------------------------------ attachments (getFile → the CRM bucket)
@@ -791,14 +837,14 @@ export class TelegramRepository {
 
   /**
    * An edit replaced the message's attachment: the (message, idx) row takes the new file and is due at once (pending,
-   * attempts 0, the earlier object name, sha256 and size cleared); a row not queued yet is added. Only when the
-   * file_unique_id differs - the same file needs no new copy. The earlier object stays in the bucket. True when queued.
+   * both attempt counts 0, the earlier object name, sha256 and size cleared); a row not queued yet is added. Only when
+   * the file_unique_id differs - the same file needs no new copy. The earlier object stays in the bucket. True when queued.
    */
   async replaceMedia(r: TgMediaInput, q: Queryable = this.db): Promise<boolean> {
     const { rows } = await q.query<{ id: string }>(
       `INSERT INTO crm_tg_media (message_id, idx, file_id, file_unique_id, kind, mime_type, size) VALUES ($1, $2, $3, $4, $5, $6, $7)
        ON CONFLICT (message_id, idx) DO UPDATE SET file_id = EXCLUDED.file_id, file_unique_id = EXCLUDED.file_unique_id, kind = EXCLUDED.kind,
-              mime_type = EXCLUDED.mime_type, size = EXCLUDED.size, status = 'pending', attempts = 0, next_attempt_at = now(),
+              mime_type = EXCLUDED.mime_type, size = EXCLUDED.size, status = 'pending', attempts = 0, hard_attempts = 0, next_attempt_at = now(),
               object_name = NULL, sha256 = NULL, stored_size = NULL, last_error = NULL, updated_at = now()
         WHERE crm_tg_media.file_unique_id IS DISTINCT FROM EXCLUDED.file_unique_id
        RETURNING id::text AS id`,
@@ -843,18 +889,20 @@ export class TelegramRepository {
   }
 
   /**
-   * A failed download: due again after greatest(retry_after, least(1 h, 30 s × 2^min(attempts - 1, 7))) - the exponent
-   * is capped, so the interval never overflows however long a row retries. Failed for good after
-   * TG_MEDIA_MAX_ATTEMPTS when the error is about the file; a temporary one (`transient`) fails the row only once it is
+   * A failed download: due again after greatest(retry_after, least(1 h, 30 s × 2^min(attempts - 1, 7))) - every try
+   * counts there, and the exponent is capped, so the interval never overflows however long a row retries. An error
+   * about the file adds one to hard_attempts and fails the row at TG_MEDIA_MAX_ATTEMPTS of those, however many
+   * temporary tries came before; a temporary one (`transient`) is not counted there and fails the row only once it is
    * TG_TRANSIENT_DAYS old. `errorClass` is a class or kind, never a message.
    */
   async failMedia(id: string, errorClass: string, f: TgMediaFailure = {}): Promise<{ failed: boolean }> {
     const { rows } = await this.db.query<{ failed: boolean }>(
       `UPDATE crm_tg_media SET last_error = left($2, 80), updated_at = now(),
+              hard_attempts = hard_attempts + CASE WHEN $3::boolean THEN 0 ELSE 1 END,
               next_attempt_at = now() + greatest(make_interval(secs => $4::double precision),
                                                  least(interval '1 hour', interval '30 seconds' * power(2, least(greatest(attempts - 1, 0), 7)))),
               status = CASE WHEN $3::boolean AND created_at < now() - make_interval(days => $6::int) THEN 'failed'
-                            WHEN NOT $3::boolean AND attempts >= $5 THEN 'failed'
+                            WHEN NOT $3::boolean AND hard_attempts + 1 >= $5 THEN 'failed'
                             ELSE status END
         WHERE id = $1::bigint AND status = 'pending' AND ($7::text IS NULL OR file_unique_id = $7::text)
         RETURNING status = 'failed' AS failed`,
@@ -863,10 +911,13 @@ export class TelegramRepository {
     return { failed: rows[0]?.failed ?? false };
   }
 
-  /** `crm tg-media-retry`: every failed row back to pending, due at once, its attempts and error cleared. Returns the count. */
+  /**
+   * `crm tg-media-retry`: every failed row back to pending, due at once, both attempt counts and the error cleared.
+   * Returns the count.
+   */
   async requeueFailedMedia(q: Queryable = this.db): Promise<number> {
     const { rows } = await q.query<{ n: number }>(
-      `WITH r AS (UPDATE crm_tg_media SET status = 'pending', attempts = 0, next_attempt_at = now(), last_error = NULL, updated_at = now()
+      `WITH r AS (UPDATE crm_tg_media SET status = 'pending', attempts = 0, hard_attempts = 0, next_attempt_at = now(), last_error = NULL, updated_at = now()
                    WHERE status = 'failed' RETURNING 1)
        SELECT count(*)::int AS n FROM r`,
     );

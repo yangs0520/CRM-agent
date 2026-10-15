@@ -664,7 +664,21 @@ describe("tg edits, deletes and the media queue", () => {
     const again = await db.transaction((q) => tg.markDeleted("telegram", ["b:1:2:10"], "2026-10-15T04:00:00Z", q));
     expect(again).toEqual([{ message_id: a, external_id: "b:1:2:10", was_draft: false, newly: false }]);
     expect(await messages().getMessage(a)).toMatchObject({ text: "Sorento 2019?", draft: false, inquiry_id: null, data: { deleted_at: "2026-10-15T03:00:00.000Z" } });
+    // an id the log has not seen leaves a mark (the first delete wins) for its message to find when it comes; 8 days
+    const marks = async () =>
+      (await db.query<{ external_id: string; deleted_at: Date | string }>("SELECT external_id, deleted_at FROM crm_tg_deleted ORDER BY external_id")).rows.map((r) => [
+        r.external_id, new Date(r.deleted_at).toISOString(),
+      ]);
+    expect(await marks()).toEqual([["b:1:2:99", "2026-10-15T03:00:00.000Z"]]);
+    expect(await db.transaction((q) => tg.markDeleted("telegram", ["b:1:2:98", "b:1:2:99", "b:1:2:98"], "2026-10-15T05:00:00Z", q))).toEqual([]);
+    expect(await marks()).toEqual([["b:1:2:98", "2026-10-15T05:00:00.000Z"], ["b:1:2:99", "2026-10-15T03:00:00.000Z"]]);
+    expect([await tg.deleteMark("b:1:2:99"), await tg.deleteMark("b:1:2:10")]).toEqual(["2026-10-15T03:00:00.000Z", null]);
+    expect(await tg.expireDeleteMarks()).toBe(0);
+    await db.exec("UPDATE crm_tg_deleted SET created_at = now() - interval '9 days' WHERE external_id = 'b:1:2:99'");
+    expect(await tg.expireDeleteMarks()).toBe(1);
+    expect(await marks()).toEqual([["b:1:2:98", "2026-10-15T05:00:00.000Z"]]);
     expect(await db.transaction((q) => tg.markDeleted("whatsapp", ["b:1:2:11"], AT, q))).toEqual([]);
+    expect(await tg.deleteMark("b:1:2:11")).toBeNull(); // marks are Telegram's only
     expect(await db.transaction((q) => tg.markDeleted("telegram", [], AT, q))).toEqual([]);
   });
 
@@ -709,8 +723,8 @@ describe("tg edits, deletes and the media queue", () => {
   it("retries temporary failures past 5 attempts (retry_after, the exponent capped), fails them only at 7 days; requeues failed rows", async () => {
     const id = await log("b:1:2:30", { media: [{ kind: "image", file_unique_id: "test-uniq-r1" }] });
     await tg.addMedia([{ message_id: id, idx: 0, file_id: "test-file-id-r1-not-real", file_unique_id: "test-uniq-r1", kind: "image" }]);
-    const state = async () => (await db.query<{ status: string; attempts: number; last_error: string | null; wait: number }>(
-      "SELECT status, attempts, last_error, round(extract(epoch FROM next_attempt_at - now()))::int AS wait FROM crm_tg_media")).rows[0]!;
+    const state = async () => (await db.query<{ status: string; attempts: number; hard_attempts: number; last_error: string | null; wait: number }>(
+      "SELECT status, attempts, hard_attempts, last_error, round(extract(epoch FROM next_attempt_at - now()))::int AS wait FROM crm_tg_media")).rows[0]!;
     const claim = async () => {
       await db.exec("UPDATE crm_tg_media SET next_attempt_at = now() - interval '1 second' WHERE status = 'pending'");
       return (await tg.claimMedia())[0]!;
@@ -734,12 +748,20 @@ describe("tg edits, deletes and the media queue", () => {
     await db.exec("UPDATE crm_tg_media SET attempts = 999");
     r = await claim();
     expect(await tg.failMedia(r.id, "TgApiError:SERVER", { transient: true })).toEqual({ failed: false });
-    expect(await state()).toMatchObject({ status: "pending", attempts: 1000, wait: 3600 });
-    // an error about the file after that: the count applies again (5 reached long ago)
-    r = await claim();
-    expect(await tg.failMedia(r.id, "TgApiError:INPUT")).toEqual({ failed: true });
+    expect(await state()).toMatchObject({ status: "pending", attempts: 1000, hard_attempts: 0, wait: 3600 });
+    // errors about the file after that: only they count toward the 5 - the 1000 temporary tries before do not, nor
+    // one in between; the backoff still runs on every try
+    for (let i = 1; i <= TG_MEDIA_MAX_ATTEMPTS; i += 1) {
+      r = await claim();
+      expect(await tg.failMedia(r.id, "TgApiError:INPUT"), `about the file ${i}`).toEqual({ failed: i === TG_MEDIA_MAX_ATTEMPTS });
+      if (i === 2) {
+        r = await claim();
+        expect(await tg.failMedia(r.id, "TgApiError:NETWORK", { transient: true })).toEqual({ failed: false });
+      }
+    }
+    expect(await state()).toMatchObject({ status: "failed", attempts: 1006, hard_attempts: TG_MEDIA_MAX_ATTEMPTS, last_error: "TgApiError:INPUT", wait: 3600 });
     expect(await tg.requeueFailedMedia()).toBe(1);
-    expect(await state()).toMatchObject({ status: "pending", attempts: 0, last_error: null });
+    expect(await state()).toMatchObject({ status: "pending", attempts: 0, hard_attempts: 0, last_error: null });
     expect((await state()).wait).toBeLessThanOrEqual(0);
     // 7 days old: a temporary error fails it at last
     await db.exec("UPDATE crm_tg_media SET created_at = now() - interval '8 days'");
@@ -748,11 +770,13 @@ describe("tg edits, deletes and the media queue", () => {
     // the guard: an outcome for a file the row no longer holds (an edit replaced it meanwhile) records nothing
     expect(await tg.requeueFailedMedia()).toBe(1);
     r = await claim();
+    await db.exec("UPDATE crm_tg_media SET hard_attempts = 3");
     expect(await tg.replaceMedia({ message_id: id, idx: 0, file_id: "test-file-id-r2-not-real", file_unique_id: "test-uniq-r2", kind: "image", mime_type: "image/png", size: 7 })).toBe(true);
     expect(await tg.failMedia(r.id, "TgApiError:INPUT", { fileUniqueId: "test-uniq-r1" })).toEqual({ failed: false });
     await tg.finishMedia(r.id, { status: "stored", object_name: "media/telegram/2026/10/test-uniq-r1.jpg", sha256: "d".repeat(64), stored_size: 9 }, { fileUniqueId: "test-uniq-r1" });
-    expect((await db.query("SELECT file_id, file_unique_id, kind, mime_type, size::int AS size, status, attempts, object_name, sha256, last_error FROM crm_tg_media")).rows).toEqual([
-      { file_id: "test-file-id-r2-not-real", file_unique_id: "test-uniq-r2", kind: "image", mime_type: "image/png", size: 7, status: "pending", attempts: 0, object_name: null, sha256: null, last_error: null },
+    // the new file starts afresh: both counts 0
+    expect((await db.query("SELECT file_id, file_unique_id, kind, mime_type, size::int AS size, status, attempts, hard_attempts, object_name, sha256, last_error FROM crm_tg_media")).rows).toEqual([
+      { file_id: "test-file-id-r2-not-real", file_unique_id: "test-uniq-r2", kind: "image", mime_type: "image/png", size: 7, status: "pending", attempts: 0, hard_attempts: 0, object_name: null, sha256: null, last_error: null },
     ]);
     expect((await messages().getMessage(id))!.media![0]).not.toHaveProperty("stored");
     // the same file again: nothing to re-queue; a row not queued yet is added
@@ -900,6 +924,11 @@ describe.skipIf(noLivePg !== null)(`tg storage on live PostgreSQL (${noLivePg ??
     });
     expect(edited).toMatchObject({ outcome: "edited", message: { text: "photo of the car, 2019", data: { edits: [{ at: "2026-10-15T01:00:00.000Z", text: "photo of the car" }] } } });
     expect(await pg!.transaction((q) => live.markDeleted("telegram", [ext], "2026-10-15T02:00:00Z", q))).toEqual([{ message_id: id, external_id: ext, was_draft: true, newly: true }]);
+    // an id the log has not seen yet: a delete mark, read back as the same instant
+    const early = tgExternalId(OWNER.id, BUYER.id, 42);
+    expect(await pg!.transaction((q) => live.markDeleted("telegram", [ext, early, early], "2026-10-15T02:30:00Z", q))).toEqual([{ message_id: id, external_id: ext, was_draft: false, newly: false }]);
+    expect([await live.deleteMark(early), await live.deleteMark(ext)]).toEqual(["2026-10-15T02:30:00.000Z", null]);
+    expect(await live.expireDeleteMarks()).toBe(0);
     await live.addMedia([{ message_id: id, idx: 0, file_id: "test-file-id-live-not-real", file_unique_id: "test-uniq-live", kind: "image", mime_type: "image/jpeg", size: 2048 }]);
     const [media] = await live.claimMedia();
     expect(media).toMatchObject({ idx: 0, size: 2048, attempts: 1 });
@@ -919,8 +948,14 @@ describe.skipIf(noLivePg !== null)(`tg storage on live PostgreSQL (${noLivePg ??
       const [m] = await live.claimMedia();
       expect(await live.failMedia(m!.id, "TgApiError:RATE", { transient: true, retryAfter: 120, fileUniqueId: "test-uniq-live2" })).toEqual({ failed: false });
     }
+    // then an error about the file: the first of its 5 (the six temporary tries are not counted there)
+    await pg!.query("UPDATE crm_tg_media SET next_attempt_at = now() - interval '1 second' WHERE status = 'pending'");
+    const [hard] = await live.claimMedia();
+    expect(await live.failMedia(hard!.id, "TgApiError:INPUT", { fileUniqueId: "test-uniq-live2" })).toEqual({ failed: false });
+    expect((await pg!.query("SELECT attempts, hard_attempts FROM crm_tg_media")).rows).toEqual([{ attempts: 7, hard_attempts: 1 }]);
     await pg!.query("UPDATE crm_tg_media SET status = 'failed'");
     expect(await live.requeueFailedMedia()).toBe(1);
+    expect((await pg!.query("SELECT attempts, hard_attempts FROM crm_tg_media")).rows).toEqual([{ attempts: 0, hard_attempts: 0 }]);
     expect(await live.mediaCounts()).toMatchObject({ pending: 1, failed: 0 });
     await pg!.query("UPDATE crm_tg_inbox SET next_attempt_at = now() - interval '1 second' WHERE processed_at IS NULL");
     const ids3 = (await live.claimTgInbox(20)).map((r) => r.id);

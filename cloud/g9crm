@@ -47,6 +47,10 @@ RUN_AS="${RUN_AS:-g9crm}"
 CREDS="$CRM_ROOT/.creds"
 CLI="$CRM_ROOT/app/packages/agent/dist/cli.js"
 UNITS="g9-crm-admin g9-crm-sync g9-crm-wa-webhook g9-crm-wa-worker g9-crm-tg-webhook g9-crm-tg-worker"
+# The VM setup's mark of a change of public address the Telegram webhook has not followed yet (setup_crm_vm.sh
+# TG_PREV_MARK — the setup registers again on every run while it is there): settled here too once `tg webhook`
+# registered the current address or `tg webhook off` removed the webhook.
+TG_PREV_MARK="$CRM_ROOT/.tg-webhook-prev"
 
 # Credential files (root 0600 in $CREDS) and who reads them — each process gets only what it needs:
 #   db.env            CRM_DATABASE_URL (role crm)                       admin · sync · workers · commands
@@ -275,7 +279,13 @@ tg_webhook_ready() {
 
 # `crm tg-setwebhook`: getMe → getWebhookInfo (another URL there: refused without --force) → setWebhook(<public
 # URL>/webhooks/telegram, the secret, the business updates only) → getWebhookInfo. The token and the secret, no database.
-tg_set_webhook() { crm_with "$ETC_DIR/crm.env" "$CREDS/tg-token.env" "$CREDS/tg-hook.env" -- tg-setwebhook "$@"; }
+# Registered (exit 0): the webhook is on the current address, so a change the setup had still to register is settled.
+tg_set_webhook() {
+  local rc=0
+  crm_with "$ETC_DIR/crm.env" "$CREDS/tg-token.env" "$CREDS/tg-hook.env" -- tg-setwebhook "$@" || rc=$?
+  if [ "$rc" -eq 0 ]; then rm -f "$TG_PREV_MARK"; fi
+  return "$rc"
+}
 
 # The lines `crm wa-connect` writes to its result descriptor: WA_WABA_ID=, WA_PHONE_NUMBER_ID= and WA_ACCESS_TOKEN=,
 # each exactly once, nothing else (no blank or extra line, no CR). Written to wa-token.env and wa-ids.env; anything
@@ -547,7 +557,9 @@ case "${1:-}" in
           3:off)
             # deleteWebhook (pending updates are kept): only the token — no caddy, no public URL needed
             [ -s "$CREDS/tg-token.env" ] || { echo "봇 토큰이 없습니다(sudo g9crm cred set telegram 전) — 지울 웹훅도 없습니다"; exit 1; }
-            crm_with "$ETC_DIR/crm.env" "$CREDS/tg-token.env" -- tg-unsetwebhook ;;
+            crm_with "$ETC_DIR/crm.env" "$CREDS/tg-token.env" -- tg-unsetwebhook
+            # no webhook left on an old address: nothing for the setup to register again
+            rm -f "$TG_PREV_MARK" ;;
           *) echo "sudo g9crm tg webhook [--force] | tg webhook off"; exit 2 ;;
         esac ;;
       status)

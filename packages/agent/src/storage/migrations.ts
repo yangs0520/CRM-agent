@@ -511,8 +511,9 @@ CREATE TABLE crm_tg_inbox (
   attempts integer NOT NULL DEFAULT 0,
   next_attempt_at timestamptz NOT NULL DEFAULT now(),  -- also the lease of a claimed row
   processed_at timestamptz,
-  parked_at timestamptz,                       -- after 5 failed attempts a person looks at it
-  held_connection text,                        -- waiting for \`g9crm tg allow\` (or a connection to be enabled again)
+  parked_at timestamptz,                       -- after 5 failed attempts (or 7 days of Bot API outage) a person looks at it
+  held_connection text,                        -- waiting for the account's decision (\`g9crm tg allow|deny <사용자 ID>\`)
+                                               -- or for the Bot API to know the connection
   held_at timestamptz,
   last_error text,                             -- error class only, never payload text
   result jsonb                                 -- counts only
@@ -535,7 +536,7 @@ CREATE TABLE crm_tg_connections (
 CREATE INDEX crm_tg_connections_owner ON crm_tg_connections (owner_user_id);
 
 -- The allowlist: business accounts (owner user ids) whose chats the CRM records. Anyone can connect a public bot to
--- their own business account, so nothing is recorded for an owner until \`g9crm tg allow\`.
+-- their own business account, so nothing is recorded for an owner until it is allowed (\`g9crm tg allow <사용자 ID>\`).
 CREATE TABLE crm_tg_owners (
   owner_user_id bigint PRIMARY KEY,
   status text NOT NULL CHECK (status IN ('allowed','denied')),
@@ -567,7 +568,8 @@ CREATE TABLE crm_tg_media (
   mime_type text,
   size bigint,
   status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','stored','too_large','failed','skipped')),
-  attempts integer NOT NULL DEFAULT 0,
+  attempts integer NOT NULL DEFAULT 0,         -- every try (drives the backoff)
+  hard_attempts integer NOT NULL DEFAULT 0,    -- failures about the file only: failed at 5 (temporary errors: 7 days)
   next_attempt_at timestamptz NOT NULL DEFAULT now(),
   object_name text,
   sha256 text,
@@ -578,6 +580,14 @@ CREATE TABLE crm_tg_media (
   UNIQUE (message_id, idx)
 );
 CREATE INDEX crm_tg_media_pending ON crm_tg_media (next_attempt_at) WHERE status = 'pending';
+
+-- Deletes that came before their message (inbox rows are retried on their own clocks): the message's external id
+-- (b:<account>:<chat>:<message>), so the message is logged already marked deleted when it comes. Kept 8 days.
+CREATE TABLE crm_tg_deleted (
+  external_id text PRIMARY KEY,
+  deleted_at timestamptz NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
 `,
   },
 ];

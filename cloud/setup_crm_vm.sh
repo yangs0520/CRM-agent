@@ -8,7 +8,8 @@
 #         g9-crm-tg-webhook(127.0.0.1:8793) · g9-crm-tg-worker 는 sudo g9crm cred set telegram(CRM 에 쓸 봇의 토큰) 뒤에 켜짐 — 받기만
 # 웹훅 공개(bootstrap 의 WEBHOOK_MODE — WhatsApp · Telegram 같은 주소): cloudrun = Cloud Run 전달 → caddy 내부 포트 8791 ·
 #   domain = caddy HTTPS 443. 경로는 /webhooks/whatsapp · /webhooks/telegram · /connect/<1회용> · /privacy 만(그 밖은 404).
-#   꺼짐이면 caddy 를 끔. 공개 주소가 바뀌면(domain ↔ cloudrun · 중계를 새로 만듦) Telegram 웹훅을 새 주소로 다시 등록.
+#   꺼짐이면 caddy 를 끔. 공개 주소가 바뀌면(domain ↔ cloudrun · 중계를 새로 만듦) Telegram 웹훅을 새 주소로 다시 등록 —
+#   등록될 때까지 전 주소를 /srv/g9-crm/.tg-webhook-prev 에 두고 다음 실행 때 다시 시도.
 # 비밀 값은 /srv/g9-crm/.creds/*.env (root 만 읽음) — 화면·로그에 나오지 않음.
 #   db.env(계정 crm) · ingest-db.env(계정 crm_wa_ingest: 수신함 INSERT 만 — 웹훅 전용) · wa-hook.env · wa-ids.env · wa-token.env
 #   0.7.0 의 wa.env(값 5개)는 이 셋으로 나눈 뒤 지움.
@@ -36,6 +37,10 @@ CREDS="$CRM_ROOT/.creds"
 APP="$CRM_ROOT/app"
 RUN_AS="${RUN_AS:-g9crm}"
 UNITS="g9-crm-admin g9-crm-sync g9-crm-wa-webhook g9-crm-wa-worker g9-crm-tg-webhook g9-crm-tg-worker"
+# A change of public address the Telegram webhook has not followed yet (root 0600): the address before the change, empty
+# when there was none. remember_public_url writes it, retarget_tg_webhook removes it once tg-setwebhook succeeded (g9crm
+# also does after its own `tg webhook` succeeded or `tg webhook off`).
+TG_PREV_MARK="$CRM_ROOT/.tg-webhook-prev"
 # PGDG archive signing key (https://www.postgresql.org/download/linux/debian/)
 PGDG_FPR=B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
 
@@ -305,38 +310,54 @@ run_crm_with() {  # file… -- args…
 
 run_crm_as_service_user() { run_crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- "$@"; }
 
-# CRM_PUBLIC_URL as the last run wrote it into crm.env (empty: none yet, or the webhook was off) — read before write_env
-# replaces it, so retarget_tg_webhook can tell that the public address changed
+# CRM_PUBLIC_URL as the last run wrote it into crm.env (empty: none yet, or the webhook was off), read after
+# read_settings and before write_env replaces it. When it differs from this run's address while Telegram is set up
+# (token and secret), the change is kept as pending in $TG_PREV_MARK (the address before it) until retarget_tg_webhook
+# has registered the new one - crm.env alone would forget it: a run that stops after write_env (migrate, the units,
+# caddy) or whose registration fails leaves the mark, and the next run registers again. A mark already there is kept:
+# the webhook has not left that address yet.
 remember_public_url() {
-  OLD_PUBLIC_URL=""
-  [ -r "$ETC_DIR/crm.env" ] || return 0
-  OLD_PUBLIC_URL="$(sed -n 's/^CRM_PUBLIC_URL=//p' "$ETC_DIR/crm.env" | tail -n 1)"
-  # only a value of the shape read_settings writes (it goes into a command line below)
-  [[ -z "$OLD_PUBLIC_URL" || "$OLD_PUBLIC_URL" =~ ^https://[a-z0-9.-]+(:[0-9]{2,5})?$ ]] || OLD_PUBLIC_URL=""
+  local old=""
+  if [ -r "$ETC_DIR/crm.env" ]; then
+    old="$(sed -n 's/^CRM_PUBLIC_URL=//p' "$ETC_DIR/crm.env" | tail -n 1)"
+    # only a value of the shape read_settings writes (it goes into a command line later)
+    [[ -z "$old" || "$old" =~ ^https://[a-z0-9.-]+(:[0-9]{2,5})?$ ]] || old=""
+  fi
+  if [ -s "$CREDS/tg-token.env" ] && [ -s "$CREDS/tg-hook.env" ] && [ "$old" != "$PUBLIC_URL" ] && [ ! -e "$TG_PREV_MARK" ]; then
+    ( umask 077; printf '%s\n' "$old" > "$TG_PREV_MARK.new" )
+    chmod 600 "$TG_PREV_MARK.new"; as_root_owned "$TG_PREV_MARK.new"; mv -f "$TG_PREV_MARK.new" "$TG_PREV_MARK"
+  fi
 }
 
-# The public address changed (domain ↔ cloudrun, a relay made again, the webhook turned on again) while Telegram is set
-# up (token and secret): register the webhook at the new address now — Telegram keeps posting to the old one and drops
-# what it could not deliver after 24 hours. tg-setwebhook may replace a webhook still on the previous address
-# (--previous-url) and nothing else: another program's webhook stays, and the "!!" line says what to do. Its own lines
-# are indented, except its "!!" lines (the PC installer counts those). Webhook mode turned off: the route is gone — say
-# so (deleteWebhook needs only the token: `tg webhook off`). Never stops the setup.
+# A pending change of public address (domain ↔ cloudrun, a relay made again, the webhook turned on again) while Telegram
+# is set up: register the webhook at the new address now — Telegram keeps posting to the old one and drops what it could
+# not deliver after 24 hours. tg-setwebhook may replace a webhook still on the address before the change
+# (--previous-url, from $TG_PREV_MARK) and nothing else: another program's webhook stays, and the "!!" line says what to
+# do. The mark goes only when tg-setwebhook exits 0; caddy down or any failure keeps it, so the next run tries again.
+# Its own lines are indented, except its "!!" lines (the PC installer counts those). Webhook mode off: the route is
+# gone — said on every run while the webhook may still be on the address in the mark, until `tg webhook off`
+# (deleteWebhook needs only the token) or the mode is on again (that address is then the one replaced); a mark naming
+# no address (nothing registered since) waits silently for the mode to come on. Never stops the setup.
 retarget_tg_webhook() {
+  [ -e "$TG_PREV_MARK" ] || return 0
   [ -s "$CREDS/tg-token.env" ] && [ -s "$CREDS/tg-hook.env" ] || return 0
-  [ "${OLD_PUBLIC_URL:-}" != "$PUBLIC_URL" ] || return 0
+  local prev args=() ok=1
+  prev="$(head -n 1 "$TG_PREV_MARK" 2>/dev/null || true)"
+  # only a value of the shape remember_public_url writes (it goes into the command line)
+  [[ -z "$prev" || "$prev" =~ ^https://[a-z0-9.-]+(:[0-9]{2,5})?$ ]] || prev=""
   if [ -z "$PUBLIC_URL" ]; then
-    echo "!! 웹훅 경로가 꺼졌습니다 — Telegram 이 보낸 것은 24시간 뒤 사라집니다: sudo g9crm tg webhook off 또는 다시 켜기"
+    [ -z "$prev" ] || echo "!! 웹훅 경로가 꺼졌습니다 — Telegram 이 보낸 것은 24시간 뒤 사라집니다: sudo g9crm tg webhook off 또는 다시 켜기"
     return 0
   fi
-  say "Telegram 웹훅 다시 등록 (공개 주소가 바뀜: ${OLD_PUBLIC_URL:-없음} → $PUBLIC_URL)"
-  local prev=() ok=1
-  [ -z "${OLD_PUBLIC_URL:-}" ] || prev=(--previous-url "$OLD_PUBLIC_URL/webhooks/telegram")
+  say "Telegram 웹훅 다시 등록 (공개 주소가 바뀜: ${prev:-없음} → $PUBLIC_URL)"
+  [ -z "$prev" ] || args=(--previous-url "$prev/webhooks/telegram")
   if [ "${G9_NO_SYSTEMD:-0}" != 1 ] && ! systemctl is-active --quiet caddy 2>/dev/null; then
     echo "   caddy 가 꺼져 있어 등록하지 않았습니다(Telegram 이 웹훅에 닿지 못함) — sudo g9crm log caddy"; ok=0
-  elif ! run_crm_with "$ETC_DIR/crm.env" "$CREDS/tg-token.env" "$CREDS/tg-hook.env" -- tg-setwebhook "${prev[@]}" 2>&1 | sed -e '/^!! /!s/^/   /'; then
+  elif ! run_crm_with "$ETC_DIR/crm.env" "$CREDS/tg-token.env" "$CREDS/tg-hook.env" -- tg-setwebhook "${args[@]}" 2>&1 | sed -e '/^!! /!s/^/   /'; then
     ok=0
   fi
-  [ "$ok" = 1 ] || echo "!! Telegram 웹훅을 새 주소로 다시 등록하지 못했습니다 — sudo g9crm tg webhook (전 주소가 남아 있으면 --force)"
+  if [ "$ok" = 1 ]; then rm -f "$TG_PREV_MARK"
+  else echo "!! Telegram 웹훅을 새 주소로 다시 등록하지 못했습니다 — sudo g9crm tg webhook (전 주소가 남아 있으면 --force)"; fi
 }
 
 # A credentials file that only root reads: KEY=VALUE lines (values checked by the caller), written next to it, renamed.

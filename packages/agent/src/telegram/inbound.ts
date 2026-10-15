@@ -13,18 +13,19 @@
  *   (getBusinessConnection; without the API the row is retried; while the API is unreachable, overloaded, rate-limiting
  *   or refusing the token the row is deferred - no attempt counted, Telegram's retry_after honoured, parked only after
  *   TG_TRANSIENT_DAYS; a connection the Bot API does not know is held) - and the business account's decision
- *   (`sudo g9crm tg allow|deny`) applies: denied → finished with the body emptied (foreign); not decided yet → held
- *   (released by tg allow; deleted after TG_HELD_DAYS or by tg deny); allowed → applied, whatever the stored connection
- *   state (Telegram sends business updates only while a connection is on, so a row that finds it off was sent before;
- *   is_enabled is for the status and the 0.9.1 send gate). Every pass, and right after each hold, the held rows of
- *   decided accounts are swept (released or deleted), so a decision that lands while a row is being held is never
- *   missed. Group and channel chats and the account's own Saved Messages are foreign too. Anyone can connect a public
- *   bot to their own business account: nothing of an account is recorded before it is allowed.
+ *   (`sudo g9crm tg allow|deny <사용자 ID>`) applies: denied → finished with the body emptied (foreign); not decided
+ *   yet → held (released by tg allow; deleted after TG_HELD_DAYS or by tg deny); allowed → applied, whatever the stored
+ *   connection state (Telegram sends business updates only while a connection is on, so a row that finds it off was
+ *   sent before; is_enabled is for the status and the 0.9.1 send gate). Every pass, and right after each hold, the held
+ *   rows of decided accounts are swept (released or deleted), so a decision that lands while a row is being held is
+ *   never missed. Group and channel chats and the account's own Saved Messages are foreign too. Anyone can connect a
+ *   public bot to their own business account: nothing of an account is recorded before it is allowed.
  * - customer message (from = the chat's user): the customer (customers.ts), the message log row (idempotent by external
  *   id b:<account>:<chat>:<message>), classification, opt-out keywords (/stop, стоп …) as consent withdrawals on channel
  *   telegram, the last inbound time (the 0.9.1 24-hour rule), the attachment download queue, and the inquiry draft. One
  *   their account sent by itself (is_from_offline: their away or greeting message, or one they scheduled) is
- *   data.automatic: logged and classified, never a draft, never the customer's language;
+ *   data.automatic: logged and classified, done (it needs nothing from staff), never a draft, never the customer's
+ *   language;
  * - staff message (from = the business account on Telegram Web or the app, or the bot): direction echo, done; never
  *   classified, never a draft, never the 24-hour time; data.automatic for the account's away, greeting or scheduled
  *   messages (is_from_offline), data.by_bot for the bot's;
@@ -33,7 +34,9 @@
  *   the point; a customer's changed text still in its draft is classified again (blank or an opt-out: out of the draft)
  *   and an opt-out in it counts; an edit that arrives before its message is logged as the message;
  * - delete: data.deleted_at on the row - the text stays (the CRM keeps the record and shows it deleted); a deleted draft
- *   text leaves the draft; unknown ids are counted (ignored).
+ *   text leaves the draft; unknown ids are counted (ignored) and marked for TG_DELETE_MARK_DAYS: a message whose row
+ *   comes after its delete's (rows are retried on their own clocks) is logged already marked deleted, never a draft -
+ *   a customer's message, a staff echo and an edit logged as the message alike.
  * Updates older than 25 hours when the webhook stored them (Telegram keeps undelivered updates 24 hours; an edit is
  * judged by its edit_date) are logged as stale: no draft, no 24-hour time - an opt-out still counts. More than 5
  * minutes ahead: flagged future. Every write of one chat runs under its user's advisory lock.
@@ -41,10 +44,11 @@
  * Attachments (TG_MEDIA on, a bucket and the API): getFile → download (≤ 20 MB) → gs://<bucket>/media/telegram/<YYYY>/
  * <MM>/<file_unique_id>.<ext>, written once (ifGenerationMatch 0), with the declared content type when it is on the
  * allowlist (concrete types only, no "+xml" kind) and - for images and PDF - the bytes agree, else
- * application/octet-stream; retried apart from the inbox - 5 attempts for an error about the file; a temporary one (the
- * Bot API or the bucket unreachable, overloaded, rate-limiting or refusing credentials, a broken transfer) is retried
- * with a backoff capped at 1 h and Telegram's retry_after until the row is TG_TRANSIENT_DAYS old (`crm tg-media-retry`
- * puts failed rows back) - too_large past 20 MB. The file path (its URL holds the token) is used once and kept nowhere.
+ * application/octet-stream; retried apart from the inbox - failed after 5 errors about the file (temporary ones are not
+ * counted); a temporary one (the Bot API or the bucket unreachable, overloaded, rate-limiting or refusing credentials,
+ * Telegram's 400 "… the file is temporarily unavailable", a broken transfer) is retried with a backoff capped at 1 h
+ * and Telegram's retry_after until the row is TG_TRANSIENT_DAYS old (`crm tg-media-retry` puts failed rows back) -
+ * too_large past 20 MB. The file path (its URL holds the token) is used once and kept nowhere.
  * Without the media switch, a bucket or the API, queued attachments become skipped.
  *
  * Inquiry drafts: the shared flusher (../messages/drafts.ts) on channel telegram - inquiry source telegram, outbox
@@ -62,7 +66,16 @@ import { InquiryParser } from "../parser/index.js";
 import type { Db, Queryable } from "../storage/db.js";
 import { MessageRepository, type StoredMessage } from "../storage/messages.js";
 import { CrmRepository } from "../storage/repository.js";
-import { TelegramRepository, TG_TRANSIENT_DAYS, tgExternalId, type TgConnection, type TgConnectionInput, type TgMediaRow, type TgOwnerStatus } from "../storage/telegram.js";
+import {
+  TelegramRepository,
+  TG_DELETE_MARK_DAYS,
+  TG_TRANSIENT_DAYS,
+  tgExternalId,
+  type TgConnection,
+  type TgConnectionInput,
+  type TgMediaRow,
+  type TgOwnerStatus,
+} from "../storage/telegram.js";
 import { TG_FILE_MAX_BYTES, TgApiError, type TgBotApiLike } from "./bot-api.js";
 import { tgContentOf } from "./content.js";
 import { linkTgContactPhone, lockTgUser, resolveTgCustomer, type TgParty } from "./customers.js";
@@ -169,13 +182,23 @@ export function tgErrorTag(err: unknown): string {
 const TRANSIENT_API_KINDS: ReadonlySet<string> = new Set(["NETWORK", "SERVER", "RATE", "AUTH"]);
 
 /**
+ * Telegram's answer when it could not get a file from its own servers for now: the Bot API server reports every
+ * upstream failure of a file request - their 5xx and 429 too - as 400 "Bad Request: wrong file_id or the file is
+ * temporarily unavailable". The file id may still be good: such a 400 is retried like any temporary error.
+ */
+const FILE_TEMPORARILY_UNAVAILABLE = /temporarily unavailable/iu;
+
+/**
  * An attachment error that says nothing about the file - retried until the row is TG_TRANSIENT_DAYS old, not counted
- * toward TG_MEDIA_MAX_ATTEMPTS: the Bot API unreachable, overloaded, rate-limiting or refusing the token; the bucket
- * unreachable, timing out, overloaded or refusing the VM's credentials (GCS 0, 408, 429, 5xx, 401, 403); a download
- * that ended short of its size.
+ * toward TG_MEDIA_MAX_ATTEMPTS: the Bot API unreachable, overloaded, rate-limiting or refusing the token, or answering
+ * 400 "… the file is temporarily unavailable"; the bucket unreachable, timing out, overloaded or refusing the VM's
+ * credentials (GCS 0, 408, 429, 5xx, 401, 403); a download that ended short of its size.
  */
 export function tgTransientMediaError(err: unknown): boolean {
-  if (err instanceof TgApiError) return TRANSIENT_API_KINDS.has(err.kind);
+  if (err instanceof TgApiError) {
+    if (TRANSIENT_API_KINDS.has(err.kind)) return true;
+    return err.kind === "INPUT" && (err.code ?? err.status) === 400 && FILE_TEMPORARILY_UNAVAILABLE.test(err.message);
+  }
   if (err instanceof GcsError) return err.status === 0 || err.status === 408 || err.status === 429 || err.status >= 500 || err.status === 401 || err.status === 403;
   return err instanceof TgWorkerError && err.name === "SizeMismatch";
 }
@@ -400,9 +423,9 @@ export class TelegramInbound {
 
   /**
    * Record a processed update on its claimed inbox row: finished, or held - and right after a hold, the held rows of
-   * decided accounts are swept. A `tg allow|deny` committed between the decision read in gate() and the hold is then
-   * seen by the sweep; one committed later finds the row already held (or, when its release ran inside its
-   * transaction before the hold, the next pass's sweep settles it). Returns what the sweep did.
+   * decided accounts are swept. `tg allow|deny` commits the decision before it releases or deletes, so a decision
+   * committed between the read in gate() and the hold is seen by this sweep, and one committed later finds the row
+   * already held. Returns what the sweep did.
    */
   async settle(rowId: string, r: TgUpdateResult): Promise<{ released: number; deleted: number }> {
     if (!r.hold) {
@@ -579,6 +602,9 @@ export class TelegramInbound {
       counts.malformed += 1;
       return null;
     }
+    // a delete that came first (its row was due before this one): logged already marked, never a draft (under the
+    // chat's lock, which the delete took too)
+    const deletedAt = await this.tg.deleteMark(k.externalId, tx);
     const classified = c.classify ? this.classifier.classify(c.classify) : null;
     const optOut = classified?.labels.some((h) => h.label === "other.opt_out") ?? false;
     const r = await logMessage(tx, this.messages, this.classifier, {
@@ -594,12 +620,14 @@ export class TelegramInbound {
         media: c.media,
         context_id: k.context,
         lang: c.command ? null : messageLanguage(c.text),
-        state: stale || c.done ? "done" : "open",
-        draft: !stale && !automatic && c.draftable && !optOut,
+        // their own automatic reply needs nothing from staff
+        state: stale || c.done || automatic ? "done" : "open",
+        draft: !stale && !automatic && !deletedAt && c.draftable && !optOut,
         data: {
           ...c.data,
           ...(automatic ? { automatic: true } : {}),
           ...(editedAt ? { edited_at: editedAt } : {}),
+          ...(deletedAt ? { deleted_at: deletedAt } : {}),
           ...(stale ? { stale: true } : {}),
           ...(future ? { future: true } : {}),
           ...(customer.created ? { new_customer: true } : {}),
@@ -616,6 +644,7 @@ export class TelegramInbound {
       return null;
     }
     counts.messages += 1;
+    if (deletedAt) counts.deletes += 1;
     if (customer.created) counts.customers_created += 1;
     counts.consents += r.revoked;
     // their own contact card: a phone identity and merge candidates, never a link
@@ -644,6 +673,8 @@ export class TelegramInbound {
       counts.malformed += 1;
       return null;
     }
+    // deleted before it was logged (see customerMessage)
+    const deletedAt = await this.tg.deleteMark(k.externalId, tx);
     const r = await logMessage(tx, this.messages, this.classifier, {
       message: {
         channel: TG_CHANNEL,
@@ -663,6 +694,7 @@ export class TelegramInbound {
           ...(m.is_from_offline ? { automatic: true } : {}),
           ...(m.sender_business_bot ? { by_bot: true } : {}),
           ...(editedAt ? { edited_at: editedAt } : {}),
+          ...(deletedAt ? { deleted_at: deletedAt } : {}),
           ...(stale ? { stale: true } : {}),
           ...(customer.created ? { new_customer: true } : {}),
         },
@@ -676,6 +708,7 @@ export class TelegramInbound {
       return null;
     }
     counts.echoes += 1;
+    if (deletedAt) counts.deletes += 1;
     if (stale) counts.stale += 1;
     if (customer.created) counts.customers_created += 1;
     if (c.files.length) await this.tg.addMedia(c.files.map((f) => ({ ...f, message_id: r.id! })), tx);
@@ -789,7 +822,8 @@ export class TelegramInbound {
         if (x.newly) counts.deletes += 1;
         else counts.duplicates += 1;
       }
-      // messages the CRM never saw (sent before the bot was connected)
+      // messages the log has not seen: sent before the bot was connected - or their own rows are still to come (each
+      // row is retried on its own clock): markDeleted left a mark, so such a message is logged already marked
       counts.ignored += ids.length - rows.length;
     });
     return { counts, blank: false, hold: null };
@@ -859,11 +893,13 @@ export interface TgHousekeeping {
   expired_parked: number;
   expired_held: number;
   dedupe_released: number;
+  /** Marks of deletes whose message never came (TG_DELETE_MARK_DAYS). */
+  expired_delete_marks: number;
 }
 
 /**
  * Hourly: processed bodies past the retention, parked ones too, held ones past TG_HELD_DAYS (an account nobody allowed
- * in time, or a connection the Bot API never knew), update ids 48 h after.
+ * in time, or a connection the Bot API never knew), update ids 48 h after, delete marks past TG_DELETE_MARK_DAYS.
  */
 export async function tgHousekeeping(tg: TelegramRepository, opts: { retentionDays: number; heldDays: number }): Promise<TgHousekeeping> {
   return {
@@ -871,6 +907,7 @@ export async function tgHousekeeping(tg: TelegramRepository, opts: { retentionDa
     expired_parked: await tg.expireParkedTgInbox(opts.retentionDays),
     expired_held: await tg.expireHeld(opts.heldDays),
     dedupe_released: await tg.releaseDedupeKeys(48),
+    expired_delete_marks: await tg.expireDeleteMarks(TG_DELETE_MARK_DAYS),
   };
 }
 
@@ -904,6 +941,7 @@ export async function runTgWorkerLoop(inbound: TelegramInbound, opts: TgWorkerLo
       // parked rows are never processed; past the retention they go too, with a line for a person to follow up
       if (h.expired_parked) log(`tg-worker expired parked inbox rows=${h.expired_parked} (never processed)`);
       if (h.expired_held) log(`tg-worker expired held inbox rows=${h.expired_held} — 허용되지 않은 회사 계정의 보류 업데이트 ${h.expired_held}건 삭제(TG_HELD_DAYS)`);
+      if (h.expired_delete_marks) log(`tg-worker expired delete marks=${h.expired_delete_marks} (their messages never came)`);
       lastPurge = Date.now();
     }
     if (opts.statusFile) {
