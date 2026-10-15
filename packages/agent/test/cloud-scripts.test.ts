@@ -1,19 +1,23 @@
 /**
- * The cloud scripts and the pieces they install, checked locally without a cloud (kit 0.8.0):
+ * The cloud scripts and the pieces they install, checked locally without a cloud (kit 0.8.0, Telegram receive 0.9.0):
  * - cloud/*.sh, g9crm, g9mq: `bash -n`, and `shellcheck -S warning` when /usr/bin/shellcheck exists;
  * - both caddy templates: `caddy validate` (caddy 2.6.2, as on Debian 12), and the relay one served for real on a
- *   loopback port in front of two stub upstreams (bytes and signature header unchanged, body limits, /privacy and its
- *   headers, 404 everywhere else, 502 while the connect page is not running);
+ *   loopback port in front of three stub upstreams (bytes, signature and secret headers unchanged, body limits,
+ *   /privacy and its headers, 404 everywhere else, 502 while the connect page is not running);
  * - the systemd units: which credential files each service reads (and `systemd-analyze verify` when it exists);
- * - setup_crm_vm.sh's ingest grants (the SQL between `# BEGIN ingest-grants` and `# END ingest-grants`) on a live
- *   PostgreSQL 16 scratch cluster with every migration: crm_wa_ingest inserts into crm_wa_inbox and reads the new id,
- *   nothing else; as root also the real ensure_database + grant_ingest, logging in with the passwords it wrote;
- * - setup_crm_vm.sh functions (G9_CRM_LIB=1): read_settings, migrate_wa_creds, write_env, setup_caddy;
- * - g9crm functions (G9CRM_LIB=1): store_connect_result, wa_app, cred status; as root the real commands with a stub
- *   node and systemctl: `wa connect` (result on descriptor 3, page log on the terminal), privacy, wa status / sync /
- *   subscribe, erp, and the status lines - each with only the credential files it may read;
+ * - setup_crm_vm.sh's ingest grants (the SQL between `# BEGIN ingest-grants` / `# END ingest-grants` and between
+ *   `# BEGIN tg-ingest-grants` / `# END tg-ingest-grants`) on a live PostgreSQL 16 scratch cluster with every
+ *   migration: crm_wa_ingest inserts into crm_wa_inbox, crm_tg_ingest into crm_tg_inbox, each reads the new id and
+ *   nothing else (not the other's inbox); as root also the real ensure_database + grant_ingest, logging in with the
+ *   passwords it wrote;
+ * - setup_crm_vm.sh functions (G9_CRM_LIB=1): read_settings, migrate_wa_creds, write_env, install_units, setup_caddy;
+ * - g9crm functions (G9CRM_LIB=1): store_connect_result, wa_app, cred status, the Telegram status lines; as root the
+ *   real commands with a stub node and systemctl: `wa connect` (result on descriptor 3, page log on the terminal),
+ *   privacy, wa status / sync / subscribe, erp, `cred set telegram`, tg webhook / status / allow / deny, log, status -
+ *   each with only the credential files it may read;
  * - bootstrap.sh against a fake gcloud: cloudrun / domain / off / keep, the Cloud Run deploy, the VM metadata, the
- *   summary, and the refusals.
+ *   summary (WhatsApp and Telegram), and the refusals;
+ * - make_kit.sh's secret patterns: what they catch, and no false alarm on what the kit ships.
  * Each part is skipped when its tool is missing; the root-only parts without root. All values are made up.
  */
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
@@ -25,6 +29,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MessageRepository, migrate, pgDb, type Db } from "../src/storage/index.js";
+import { TelegramRepository } from "../src/storage/telegram.js";
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const CLOUD = join(ROOT, "cloud");
@@ -79,6 +84,10 @@ const WABA = "200000000000002";
 const PHONE = "100000000000001";
 const TOKEN = "EAAtestonly0123456789abcdefghijTOKEN";
 const RUN_URL = "https://g9-crm-wa-relay-123456789012.asia-northeast3.run.app";
+// made-up values in the shapes Telegram uses (a bot token is <bot id>:<30-64 characters>; never "AA" after the colon)
+const TG_TOKEN = "123456:TEST-not-real-0000000000000000000000000";
+const TG_SECRET = "0123456789abcdef".repeat(4);
+const TG_INGEST_URL = "CRM_TG_INGEST_DATABASE_URL=postgresql://crm_tg_ingest:made-up@127.0.0.1:5432/crm\n";
 
 // ------------------------------------------------------------------ syntax
 
@@ -103,14 +112,49 @@ describe("cloud scripts: syntax", () => {
 const TEMPLATE = readFileSync(join(CLOUD, "caddy/Caddyfile.tmpl"), "utf8");
 const RELAY = readFileSync(join(CLOUD, "caddy/Caddyfile.relay.tmpl"), "utf8");
 
+// the Telegram route as both templates carry it: its own exact-path handle, 1 MiB, the receiver on 8793
+const TG_ROUTE = "\thandle /webhooks/telegram {\n\t\trequest_body {\n\t\t\tmax_size 1MiB\n\t\t}\n\t\treverse_proxy 127.0.0.1:8793\n\t}\n";
+
+/** Every route object in caddy's adapted JSON (subroutes included). */
+function routesOf(node: unknown): Array<{ match?: Array<{ path?: string[] }>; handle?: unknown[] }> {
+  const out: Array<{ match?: Array<{ path?: string[] }>; handle?: unknown[] }> = [];
+  const walk = (v: unknown): void => {
+    if (Array.isArray(v)) return v.forEach(walk);
+    if (!v || typeof v !== "object") return;
+    const o = v as Record<string, unknown>;
+    if (Array.isArray(o.handle)) out.push(o as { match?: Array<{ path?: string[] }>; handle?: unknown[] });
+    Object.values(o).forEach(walk);
+  };
+  walk(node);
+  return out;
+}
+
+/** Every handler object under a route (subroutes included). */
+function handlersOf(node: unknown): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
+  const walk = (v: unknown): void => {
+    if (Array.isArray(v)) return v.forEach(walk);
+    if (!v || typeof v !== "object") return;
+    const o = v as Record<string, unknown>;
+    if (typeof o.handler === "string") out.push(o);
+    Object.values(o).forEach(walk);
+  };
+  walk(node);
+  return out;
+}
+
 describe("caddy templates", () => {
-  it("serve the same three routes, 404 elsewhere, no access log, and carry setup's marker", () => {
+  it("serve the same four routes, 404 elsewhere, no access log, and carry setup's marker", () => {
     for (const t of [TEMPLATE, RELAY]) {
       expect(t.startsWith("# G9 CRM")).toBe(true);
       for (const line of [
         "handle /webhooks/whatsapp {",
         "max_size 3584KiB",
         "reverse_proxy 127.0.0.1:8790",
+        "handle /webhooks/telegram {",
+        "max_size 1MiB",
+        "reverse_proxy 127.0.0.1:8793",
+        "#   /webhooks/telegram → 127.0.0.1:8793  crm tg-webhook (checks X-Telegram-Bot-Api-Secret-Token itself), body ≤ 1 MiB",
         "handle /connect/* {",
         "max_size 64KiB",
         "reverse_proxy 127.0.0.1:8792",
@@ -127,7 +171,11 @@ describe("caddy templates", () => {
       // and the handshake query carries the verify token, /connect/ the one-time link)
       expect(t.split("\n").filter((l) => /^\s*log\b/u.test(l))).toEqual(["\tlog default {"]);
       expect(t).toContain("\t\texclude http.log.error\n");
-      expect(t.match(/reverse_proxy/gu)).toHaveLength(2);
+      expect(t.match(/reverse_proxy/gu)).toHaveLength(3);
+      // Telegram: one more route next to WhatsApp's, ahead of /connect/*
+      expect(t).toContain(TG_ROUTE);
+      expect(t.indexOf(TG_ROUTE)).toBeGreaterThan(t.indexOf("handle /webhooks/whatsapp {"));
+      expect(t.indexOf(TG_ROUTE)).toBeLessThan(t.indexOf("handle /connect/* {"));
     }
     expect(RELAY).toContain("auto_https off");
     expect(RELAY).toContain("http://:8791 {");
@@ -148,6 +196,12 @@ describe("caddy templates", () => {
         expect(v.status, `${name}: ${v.stderr}`).toBe(0);
         const json = JSON.parse(execFileSync(CADDY!, ["adapt", "--config", f, "--adapter", "caddyfile"], { encoding: "utf8", env, stdio: ["ignore", "pipe", "ignore"] }));
         const server = Object.values(json.apps.http.servers as Record<string, { listen: string[]; automatic_https?: { disable?: boolean } }>)[0]!;
+        // the Telegram route as caddy reads it: 1 MiB = 1048576 bytes, then the receiver on 8793
+        const tg = routesOf(server).filter((r) => r.match?.some((m) => m.path?.includes("/webhooks/telegram")));
+        expect(tg).toHaveLength(1);
+        const handlers = handlersOf(tg[0]);
+        expect(handlers.filter((h) => h.handler === "request_body").map((h) => h.max_size)).toEqual([1048576]);
+        expect(handlers.filter((h) => h.handler === "reverse_proxy").map((h) => h.upstreams)).toEqual([[{ dial: "127.0.0.1:8793" }]]);
         if (name === "relay") {
           expect(server.listen).toEqual([":8791"]);
           expect(server.automatic_https?.disable).toBe(true);
@@ -204,22 +258,26 @@ describe.skipIf(!CADDY)("the relay Caddyfile served by caddy (W2′ path on the 
   let caddy: ChildProcess | null = null;
   const hookSeen: Seen[] = [];
   const connectSeen: Seen[] = [];
+  const tgSeen: Seen[] = [];
   let hook: { server: Server; port: number };
   let connect: { server: Server; port: number };
+  let tg: { server: Server; port: number };
 
   beforeAll(async () => {
     dir = tmp("g9-caddy-run-");
     mkdirSync(join(dir, "public"));
     hook = await stubServer(hookSeen, "ok-hook");
     connect = await stubServer(connectSeen, "ok-connect");
+    tg = await stubServer(tgSeen, "ok-tg");
     port = await freePort();
     const conf = RELAY.replace("http://:8791 {", `http://:${port} {`)
       .replace("admin localhost:2019", "admin off")
       .replaceAll("127.0.0.1:8790", `127.0.0.1:${hook.port}`)
       .replaceAll("127.0.0.1:8792", `127.0.0.1:${connect.port}`)
+      .replaceAll("127.0.0.1:8793", `127.0.0.1:${tg.port}`)
       .replaceAll("/srv/g9-crm/public", join(dir, "public"));
     const directives = conf.split("\n").filter((l) => !l.startsWith("#")).join("\n");
-    expect(directives).not.toMatch(/:8791|:8790|:8792|\/srv\/g9-crm|localhost:2019/u);
+    expect(directives).not.toMatch(/:8791|:8790|:8792|:8793|\/srv\/g9-crm|localhost:2019/u);
     writeFileSync(join(dir, "Caddyfile"), conf);
     caddy = spawn(CADDY!, ["run", "--config", join(dir, "Caddyfile"), "--adapter", "caddyfile"], {
       env: { ...process.env, HOME: dir, XDG_DATA_HOME: join(dir, "data"), XDG_CONFIG_HOME: join(dir, "config") },
@@ -244,6 +302,7 @@ describe.skipIf(!CADDY)("the relay Caddyfile served by caddy (W2′ path on the 
     }
     hook?.server.close();
     connect?.server.close();
+    tg?.server.close();
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
@@ -269,6 +328,32 @@ describe.skipIf(!CADDY)("the relay Caddyfile served by caddy (W2′ path on the 
     const ok = await raw(port, "POST", "/webhooks/whatsapp", Buffer.alloc(3_000_000, 0x20), { "content-type": "application/json" });
     expect(ok.status).toBe(200);
     expect(hookSeen.at(-1)!.body.length).toBe(3_000_000);
+  });
+
+  it("passes a Telegram webhook POST through unchanged to its own receiver: bytes, the secret header, content type", async () => {
+    const hooks = hookSeen.length;
+    const body = Buffer.from(JSON.stringify({ update_id: 900000001, business_message: { message_id: 7, date: 1760000000, chat: { id: 7000000001, type: "private" }, text: "made-up" } }));
+    const r = await raw(port, "POST", "/webhooks/telegram", body, { "content-type": "application/json", "x-telegram-bot-api-secret-token": TG_SECRET });
+    expect([r.status, r.body]).toEqual([200, "ok-tg"]);
+    const got = tgSeen.at(-1)!;
+    expect([got.method, got.url]).toEqual(["POST", "/webhooks/telegram"]);
+    expect(got.body.equals(body)).toBe(true);
+    expect(got.headers["x-telegram-bot-api-secret-token"]).toBe(TG_SECRET);
+    expect(got.headers["content-type"]).toBe("application/json");
+    // a request without the header reaches the receiver too: the receiver, not caddy, answers 401
+    await raw(port, "POST", "/webhooks/telegram", body, { "content-type": "application/json" });
+    expect(tgSeen.at(-1)!.headers["x-telegram-bot-api-secret-token"]).toBeUndefined();
+    expect(hookSeen.length).toBe(hooks);
+  });
+
+  it("keeps a Telegram body over 1 MiB from the receiver, and takes one of exactly 1 MiB", async () => {
+    const before = tgSeen.length;
+    const big = await raw(port, "POST", "/webhooks/telegram", Buffer.alloc(1024 * 1024 + 1, 0x20), { "content-type": "application/json", "x-telegram-bot-api-secret-token": TG_SECRET });
+    expect(big.status).toBeGreaterThanOrEqual(400);
+    expect(tgSeen.length).toBe(before); // the upstream never saw a complete request
+    const ok = await raw(port, "POST", "/webhooks/telegram", Buffer.alloc(1024 * 1024, 0x20), { "content-type": "application/json", "x-telegram-bot-api-secret-token": TG_SECRET });
+    expect(ok.status).toBe(200);
+    expect(tgSeen.at(-1)!.body.length).toBe(1024 * 1024);
   });
 
   it("sends /connect/<link> and /connect/<link>/finish to the connect page, up to 64 KiB", async () => {
@@ -302,12 +387,15 @@ describe.skipIf(!CADDY)("the relay Caddyfile served by caddy (W2′ path on the 
   it("answers 404 to everything else", async () => {
     const hooks = hookSeen.length;
     const connects = connectSeen.length;
-    for (const path of ["/", "/privacy.html", "/privacy/", "/public/privacy.html", "/secret.env", "/../secret.env", "/%2e%2e/secret.env", "/webhooks/whatsapp/x", "/webhooks", "/connect", "/admin", "/.creds/db.env"]) {
+    const tgs = tgSeen.length;
+    for (const path of ["/", "/privacy.html", "/privacy/", "/public/privacy.html", "/secret.env", "/../secret.env", "/%2e%2e/secret.env", "/webhooks/whatsapp/x", "/webhooks/telegram/x", "/webhooks/telegram/", "/webhooks/telegramx", "/webhooks", "/connect", "/admin", "/.creds/db.env"]) {
       const r = await raw(port, "GET", path);
       expect([path, r.status]).toEqual([path, 404]);
       expect(r.body).not.toContain("not-served");
     }
-    expect([hookSeen.length, connectSeen.length]).toEqual([hooks, connects]);
+    const post = await raw(port, "POST", "/webhooks/telegram/x", Buffer.from("{}"), { "content-type": "application/json", "x-telegram-bot-api-secret-token": TG_SECRET });
+    expect(post.status).toBe(404);
+    expect([hookSeen.length, connectSeen.length, tgSeen.length]).toEqual([hooks, connects, tgs]);
   });
 
   it("answers 502 while the connect page is not running", async () => {
@@ -336,22 +424,65 @@ describe("systemd units", () => {
     expect(values(u, "EnvironmentFile")).toEqual(["/etc/g9-crm/crm.env", "-/srv/g9-crm/.creds/db.env", "-/srv/g9-crm/.creds/anthropic.env", "/srv/g9-crm/.creds/wa-ids.env"]);
   });
 
-  it("every unit has the hardening block and reads neither the old wa.env nor a token file; the webhook has its own uid", () => {
-    expect(UNIT_FILES.sort()).toEqual(["g9-crm-admin.service", "g9-crm-sync.service", "g9-crm-wa-webhook.service", "g9-crm-wa-worker.service"]);
+  it("Telegram webhook: the secret and its own insert-only role on 127.0.0.1:8793; no db.env, no bot token", () => {
+    const u = unit("g9-crm-tg-webhook.service");
+    expect(values(u, "Description")).toEqual(["G9 CRM Telegram webhook (127.0.0.1:8793, behind caddy)"]);
+    expect(values(u, "ConditionPathExists")).toEqual(["/srv/g9-crm/.creds/tg-hook.env", "/srv/g9-crm/.creds/tg-ingest-db.env"]);
+    expect(values(u, "EnvironmentFile")).toEqual(["/etc/g9-crm/crm.env", "/srv/g9-crm/.creds/tg-ingest-db.env", "/srv/g9-crm/.creds/tg-hook.env"]);
+    expect(values(u, "ExecStart")).toEqual(["/opt/node/bin/node /srv/g9-crm/app/packages/agent/dist/cli.js tg-webhook --host 127.0.0.1 --port 8793"]);
+    // started like the WhatsApp webhook (network, PostgreSQL) and on at boot once enabled
+    const wa = unit("g9-crm-wa-webhook.service");
+    for (const k of ["After", "Wants", "WantedBy", "Restart", "RestartSec", "TimeoutStopSec", "WorkingDirectory"]) expect([k, values(u, k)]).toEqual([k, values(wa, k)]);
+  });
+
+  it("Telegram worker: the bot token only (no webhook secret, no ingest role), as g9crm, with its status file under /run", () => {
+    const u = unit("g9-crm-tg-worker.service");
+    expect(values(u, "ConditionPathExists")).toEqual(["/srv/g9-crm/.creds/tg-token.env"]);
+    expect(values(u, "EnvironmentFile")).toEqual(["/etc/g9-crm/crm.env", "-/srv/g9-crm/.creds/db.env", "-/srv/g9-crm/.creds/anthropic.env", "/srv/g9-crm/.creds/tg-token.env"]);
+    expect([values(u, "User"), values(u, "Group")]).toEqual([["g9crm"], ["g9crm"]]);
+    expect(values(u, "RuntimeDirectory")).toEqual(["g9-crm-tg-worker"]);
+    expect(values(u, "RuntimeDirectoryMode")).toEqual(["0755"]);
+    expect(values(u, "Environment")).toEqual(["CRM_TG_STATUS_FILE=/run/g9-crm-tg-worker/status.json"]);
+    expect(values(u, "ExecStart")).toEqual(["/opt/node/bin/node /srv/g9-crm/app/packages/agent/dist/cli.js tg-worker --interval 5"]);
+    const wa = unit("g9-crm-wa-worker.service");
+    for (const k of ["After", "Wants", "WantedBy", "Restart", "RestartSec", "TimeoutStopSec", "WorkingDirectory"]) expect([k, values(u, k)]).toEqual([k, values(wa, k)]);
+  });
+
+  it("every unit has the hardening block and reads neither the old wa.env nor a token file it does not need; each webhook has its own uid", () => {
+    expect(UNIT_FILES.sort()).toEqual([
+      "g9-crm-admin.service",
+      "g9-crm-sync.service",
+      "g9-crm-tg-webhook.service",
+      "g9-crm-tg-worker.service",
+      "g9-crm-wa-webhook.service",
+      "g9-crm-wa-worker.service",
+    ]);
+    const hardening = unit("g9-crm-wa-webhook.service").split("\n").filter((l) => /^(NoNewPrivileges|Protect|Private|Restrict|LockPersonality|CapabilityBoundingSet|SystemCallArchitectures|UMask)/u.test(l));
+    expect(hardening).toHaveLength(19);
     for (const f of UNIT_FILES) {
       const u = unit(f);
-      if (f === "g9-crm-wa-webhook.service") {
-        // the internet-facing process must not share g9crm's uid (it could read the other services' environ)
+      if (f === "g9-crm-wa-webhook.service" || f === "g9-crm-tg-webhook.service") {
+        // the internet-facing processes must not share g9crm's uid (they could read the other services' environ)
         expect(values(u, "DynamicUser")).toEqual(["yes"]);
         expect(values(u, "User")).toEqual([]);
         expect(values(u, "Group")).toEqual([]);
       } else {
+        expect(values(u, "DynamicUser")).toEqual([]);
         expect(values(u, "User")).toEqual(["g9crm"]);
       }
       for (const line of ["NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "CapabilityBoundingSet=", "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX", "UMask=0077"]) {
         expect(u.split("\n")).toContain(line);
       }
+      for (const line of hardening) expect([f, u.split("\n")]).toEqual([f, expect.arrayContaining([line])]);
       expect(u).not.toMatch(/wa\.env|wa-token\.env/u);
+      // the Telegram files: the bot token in the Telegram worker only, the secret and the ingest role in its webhook only
+      const files = [...values(u, "EnvironmentFile"), ...values(u, "ConditionPathExists")].map((p) => p.replace(/^-/u, "").split("/").at(-1));
+      expect([f, files.includes("tg-token.env")]).toEqual([f, f === "g9-crm-tg-worker.service"]);
+      expect([f, files.includes("tg-hook.env")]).toEqual([f, f === "g9-crm-tg-webhook.service"]);
+      expect([f, files.includes("tg-ingest-db.env")]).toEqual([f, f === "g9-crm-tg-webhook.service"]);
+      expect([f, files.includes("ingest-db.env")]).toEqual([f, f === "g9-crm-wa-webhook.service"]);
+      expect([f, files.includes("db.env")]).toEqual([f, !f.includes("webhook")]);
+      expect([f, /\btg-token\.env\b/u.test(u)]).toEqual([f, f === "g9-crm-tg-worker.service"]);
     }
   });
 
@@ -370,16 +501,25 @@ describe("systemd units", () => {
 
 // ------------------------------------------------------------------ ingest grants on PostgreSQL 16
 
-/** The SQL setup_crm_vm.sh runs after every migration (lines strictly between the markers). */
-function ingestGrantsSql(): string {
+/** The SQL setup_crm_vm.sh runs for one webhook role after every migration (lines strictly between the markers). */
+function grantsSql(name: "ingest-grants" | "tg-ingest-grants"): string {
   const lines = readFileSync(SETUP, "utf8").split("\n");
-  const a = lines.indexOf("# BEGIN ingest-grants");
-  const b = lines.indexOf("# END ingest-grants");
+  const a = lines.indexOf(`# BEGIN ${name}`);
+  const b = lines.indexOf(`# END ${name}`);
   expect(a).toBeGreaterThan(0);
   expect(b).toBeGreaterThan(a);
-  expect(lines.indexOf("# BEGIN ingest-grants", a + 1)).toBe(-1);
-  return lines.slice(a + 1, b).join("\n");
+  expect(lines.indexOf(`# BEGIN ${name}`, a + 1)).toBe(-1);
+  const sql = lines.slice(a + 1, b).join("\n");
+  expect(sql).not.toMatch(/^#/mu);
+  expect(sql.trim().split("\n")[0]).toBe("BEGIN;");
+  expect(sql.trim().split("\n").at(-1)).toBe("COMMIT;");
+  return sql;
 }
+const ingestGrantsSql = () => grantsSql("ingest-grants");
+const tgGrantsSql = () => grantsSql("tg-ingest-grants");
+
+// the ingest role's insert, exactly as the Telegram webhook sends it: no conflict target (the role cannot read update_id)
+const TG_INSERT = "INSERT INTO crm_tg_inbox (update_id, raw) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING id::text AS id";
 
 const PG_BIN = process.env.CRM_TEST_PG_BIN ?? "/usr/lib/postgresql/16/bin";
 
@@ -451,20 +591,29 @@ describe.skipIf(pgWhy !== null)(`ingest grants on a live PostgreSQL (${pgWhy ?? 
     if (dir) rmSync(dir, { recursive: true, force: true });
   }, 60_000);
 
+  /**
+   * The production layout, once for the tests below: role crm owns database crm (no superuser), the superuser created
+   * pgvector, every migration (010_telegram among them), then both grant blocks - twice, as every setup run applies them.
+   */
+  let prepared: Promise<Db> | null = null;
+  const prepare = () =>
+    (prepared ??= (async () => {
+      const admin = sock("crm_test", "postgres");
+      for (const stmt of ["CREATE ROLE crm LOGIN NOSUPERUSER", "CREATE ROLE crm_wa_ingest LOGIN NOSUPERUSER", "CREATE ROLE crm_tg_ingest LOGIN NOSUPERUSER", "CREATE DATABASE crm OWNER crm", "REVOKE ALL ON DATABASE crm FROM PUBLIC"]) await admin.exec(stmt);
+      const superCrm = sock("crm_test", "crm");
+      await superCrm.exec("CREATE EXTENSION IF NOT EXISTS vector");
+      const crm = sock("crm", "crm");
+      await migrate(crm);
+      for (let i = 0; i < 2; i++) {
+        await superCrm.exec(ingestGrantsSql());
+        await superCrm.exec(tgGrantsSql());
+      }
+      return superCrm;
+    })());
+
   it("crm_wa_ingest inserts into crm_wa_inbox and reads the new id - nothing else (the extracted SQL, run twice)", async () => {
     const sql = ingestGrantsSql();
-    expect(sql).not.toMatch(/^#/mu);
-    expect(sql.trim().split("\n")[0]).toBe("BEGIN;");
-    expect(sql.trim().split("\n").at(-1)).toBe("COMMIT;");
-    // the production layout: role crm owns database crm (no superuser), the superuser created pgvector
-    const admin = sock("crm_test", "postgres");
-    for (const stmt of ["CREATE ROLE crm LOGIN NOSUPERUSER", "CREATE ROLE crm_wa_ingest LOGIN NOSUPERUSER", "CREATE DATABASE crm OWNER crm", "REVOKE ALL ON DATABASE crm FROM PUBLIC"]) await admin.exec(stmt);
-    const superCrm = sock("crm_test", "crm");
-    await superCrm.exec("CREATE EXTENSION IF NOT EXISTS vector");
-    const crm = sock("crm", "crm");
-    await migrate(crm);
-    await superCrm.exec(sql);
-    await superCrm.exec(sql); // every setup run applies it again
+    const superCrm = await prepare();
 
     const ingest = sock("crm_wa_ingest", "crm");
     const inbox = new MessageRepository(ingest);
@@ -485,6 +634,9 @@ describe.skipIf(pgWhy !== null)(`ingest grants on a live PostgreSQL (${pgWhy ?? 
     await denied(ingest, "INSERT INTO crm_messages (message_id, channel, external_id, direction, source, type, sent_at) VALUES ('m1', 'whatsapp', 'x', 'in', 'live', 'text', now())");
     await denied(ingest, "SELECT 1 FROM crm_wa_onboarding_events");
     await denied(ingest, "CREATE TABLE crm_ingest_probe (a int)");
+    // nor the Telegram inbox (the REVOKE ALL of its own block covers tables added later, crm_tg_inbox among them)
+    await denied(ingest, "SELECT id FROM crm_tg_inbox");
+    await expect(ingest.query(TG_INSERT, ["1", Buffer.from("{}")])).rejects.toThrow(/permission denied/u);
     // a grant someone added by hand is taken back by the next setup run
     await superCrm.exec("GRANT SELECT ON crm_customers TO crm_wa_ingest");
     expect((await ingest.query("SELECT count(*) FROM crm_customers")).rows).toHaveLength(1);
@@ -492,26 +644,77 @@ describe.skipIf(pgWhy !== null)(`ingest grants on a live PostgreSQL (${pgWhy ?? 
     await denied(ingest, "SELECT 1 FROM crm_customers");
   }, 60_000);
 
-  it.skipIf(!isRoot)("setup's ensure_database writes both URL files (0600) and grant_ingest applies the block - logins use those passwords", async () => {
+  it("crm_tg_ingest inserts into crm_tg_inbox (deduped on update_id) and reads the new id - nothing else, not the WhatsApp inbox", async () => {
+    const sql = tgGrantsSql();
+    expect(sql).toContain("GRANT INSERT ON TABLE crm_tg_inbox TO crm_tg_ingest;");
+    const superCrm = await prepare();
+    const ingest = sock("crm_tg_ingest", "crm");
+    const body = Buffer.from(JSON.stringify({ update_id: 900000001, business_message: { message_id: 1, date: 1760000000, chat: { id: 7000000001, type: "private" } } }));
+    const first = await ingest.query<{ id: string }>(TG_INSERT, ["900000001", body]);
+    expect(first.rows).toHaveLength(1);
+    expect(first.rows[0]!.id).toMatch(/^[0-9]+$/u);
+    // Telegram redelivers an update with the same update_id (bytes may differ): nothing new, no error, no id
+    expect((await ingest.query(TG_INSERT, ["900000001", body])).rows).toEqual([]);
+    expect((await ingest.query(TG_INSERT, ["900000001", Buffer.from("{\"update_id\":900000001}")])).rows).toEqual([]);
+    expect((await ingest.query(TG_INSERT, ["900000002", body])).rows).toHaveLength(1);
+    expect((await ingest.query("SELECT id FROM crm_tg_inbox")).rows).toHaveLength(2);
+    // the webhook's own repository call works with exactly these grants
+    const repo = new TelegramRepository(ingest);
+    expect(await repo.insertTgInbox(900000004, body)).toEqual({ id: expect.stringMatching(/^[0-9]+$/u), inserted: true });
+    expect(await repo.insertTgInbox(900000004, body)).toEqual({ id: null, inserted: false });
+    // the stored bytes are the posted ones (read back by the owner role)
+    const raw = await superCrm.query<{ raw: Buffer }>("SELECT raw FROM crm_tg_inbox WHERE update_id = 900000001");
+    expect(raw.rows[0]!.raw.equals(body)).toBe(true);
+
+    await denied(ingest, "SELECT raw FROM crm_tg_inbox");
+    await denied(ingest, "SELECT update_id FROM crm_tg_inbox");
+    await denied(ingest, "SELECT * FROM crm_tg_inbox");
+    await denied(ingest, "UPDATE crm_tg_inbox SET attempts = attempts + 1");
+    await denied(ingest, "DELETE FROM crm_tg_inbox");
+    await denied(ingest, "SELECT 1 FROM crm_customers");
+    await denied(ingest, "SELECT 1 FROM crm_messages");
+    await denied(ingest, "INSERT INTO crm_messages (message_id, channel, external_id, direction, source, type, sent_at) VALUES ('m1', 'telegram', 'x', 'in', 'live', 'text', now())");
+    await denied(ingest, "SELECT 1 FROM crm_tg_connections");
+    await denied(ingest, "SELECT 1 FROM crm_tg_owners");
+    await denied(ingest, "SELECT 1 FROM crm_tg_contacts");
+    await denied(ingest, "SELECT 1 FROM crm_tg_media");
+    await denied(ingest, "CREATE TABLE crm_tg_ingest_probe (a int)");
+    // nor the WhatsApp inbox
+    await denied(ingest, "SELECT id FROM crm_wa_inbox");
+    await expect(new MessageRepository(ingest).insertInbox(Buffer.from("{\"object\":\"whatsapp_business_account\",\"entry\":[{\"id\":\"9\"}]}"))).rejects.toThrow(/permission denied/u);
+    // a grant someone added by hand is taken back by the next setup run
+    await superCrm.exec("GRANT SELECT ON crm_tg_inbox TO crm_tg_ingest");
+    expect((await ingest.query("SELECT raw FROM crm_tg_inbox")).rows).toHaveLength(3);
+    await superCrm.exec(sql);
+    await denied(ingest, "SELECT raw FROM crm_tg_inbox");
+    expect((await ingest.query(TG_INSERT, ["900000003", body])).rows).toHaveLength(1);
+  }, 60_000);
+
+  it.skipIf(!isRoot)("setup's ensure_database writes the three URL files (0600) and grant_ingest applies both blocks - logins use those passwords", async () => {
     const root = tmp("g9-crm-root-");
     try {
       const env = { G9_CRM_LIB: "1", CRM_ROOT: root, PSQL_ADMIN: `${join(PG_BIN, "psql")} -h ${dir} -p ${port} -U crm_test`, PG_HOST: "127.0.0.1", PG_PORT: String(port) };
       const run = (fn: string) => bash(`set -euo pipefail; source "$SETUP"; ${fn}`, { ...env, SETUP });
+      const files = ["db.env", "ingest-db.env", "tg-ingest-db.env"];
+      const read = () => files.map((f) => readFileSync(join(root, ".creds", f), "utf8"));
       const r1 = run("ensure_database");
       expect(r1.stderr).toBe("");
       expect(r1.code).toBe(0);
-      const dbEnv = readFileSync(join(root, ".creds/db.env"), "utf8");
-      const ingestEnv = readFileSync(join(root, ".creds/ingest-db.env"), "utf8");
+      const [dbEnv, ingestEnv, tgEnv] = read() as [string, string, string];
       expect(dbEnv).toMatch(new RegExp(`^CRM_DATABASE_URL=postgresql://crm:[0-9a-f]{48}@127\\.0\\.0\\.1:${port}/crm\\n$`, "u"));
       expect(ingestEnv).toMatch(new RegExp(`^CRM_WA_INGEST_DATABASE_URL=postgresql://crm_wa_ingest:[0-9a-f]{48}@127\\.0\\.0\\.1:${port}/crm\\n$`, "u"));
-      expect([mode(join(root, ".creds")), mode(join(root, ".creds/db.env")), mode(join(root, ".creds/ingest-db.env"))]).toEqual([0o700, 0o600, 0o600]);
-      expect(r1.stdout).not.toContain(dbEnv.split(":")[2]!.split("@")[0]!);
-      // a second run keeps both passwords
+      expect(tgEnv).toMatch(new RegExp(`^CRM_TG_INGEST_DATABASE_URL=postgresql://crm_tg_ingest:[0-9a-f]{48}@127\\.0\\.0\\.1:${port}/crm\\n$`, "u"));
+      expect([mode(join(root, ".creds")), ...files.map((f) => mode(join(root, ".creds", f)))]).toEqual([0o700, 0o600, 0o600, 0o600]);
+      const passwords = [dbEnv, ingestEnv, tgEnv].map((e) => e.split(":")[2]!.split("@")[0]!);
+      expect(new Set(passwords).size).toBe(3);
+      for (const pw of passwords) expect(r1.stdout + r1.stderr).not.toContain(pw);
+      // a second run keeps every password
       expect(run("ensure_database").code).toBe(0);
-      expect([readFileSync(join(root, ".creds/db.env"), "utf8"), readFileSync(join(root, ".creds/ingest-db.env"), "utf8")]).toEqual([dbEnv, ingestEnv]);
+      expect(read()).toEqual([dbEnv, ingestEnv, tgEnv]);
       // as setup does: migrate as crm (over TCP with scram - the written password works), then the grants
       const crmUrl = dbEnv.trim().slice("CRM_DATABASE_URL=".length);
       const ingestUrl = ingestEnv.trim().slice("CRM_WA_INGEST_DATABASE_URL=".length);
+      const tgUrl = tgEnv.trim().slice("CRM_TG_INGEST_DATABASE_URL=".length);
       const crm = pgDb(crmUrl, { max: 1 });
       opened.push(crm);
       expect((await crm.query<{ u: string }>("SELECT current_user AS u")).rows[0]!.u).toBe("crm");
@@ -522,15 +725,25 @@ describe.skipIf(pgWhy !== null)(`ingest grants on a live PostgreSQL (${pgWhy ?? 
       opened.push(ingest);
       expect((await new MessageRepository(ingest).insertInbox(Buffer.from("{\"object\":\"whatsapp_business_account\",\"entry\":[{\"id\":\"1\"}]}"))).inserted).toBe(true);
       await denied(ingest, "SELECT raw FROM crm_wa_inbox");
-      const wrong = pgDb(ingestUrl.replace(/:[0-9a-f]{48}@/u, `:${"0".repeat(48)}@`), { max: 1 });
-      opened.push(wrong);
-      await expect(wrong.query("SELECT 1")).rejects.toThrow(/password authentication failed/u);
-      const roles = await crm.query<{ rolname: string; rolsuper: boolean; rolcreatedb: boolean; rolcreaterole: boolean; rolreplication: boolean; rolconnlimit: number }>(
-        "SELECT rolname, rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolconnlimit FROM pg_roles WHERE rolname IN ('crm', 'crm_wa_ingest') ORDER BY rolname",
+      await denied(ingest, "SELECT id FROM crm_tg_inbox");
+      const tg = pgDb(tgUrl, { max: 1 });
+      opened.push(tg);
+      expect((await tg.query<{ u: string }>("SELECT current_user AS u")).rows[0]!.u).toBe("crm_tg_ingest");
+      expect((await tg.query(TG_INSERT, ["910000001", Buffer.from("{\"update_id\":910000001,\"business_connection\":{}}")])).rows).toHaveLength(1);
+      await denied(tg, "SELECT raw FROM crm_tg_inbox");
+      await denied(tg, "SELECT id FROM crm_wa_inbox");
+      for (const url of [ingestUrl, tgUrl]) {
+        const wrong = pgDb(url.replace(/:[0-9a-f]{48}@/u, `:${"0".repeat(48)}@`), { max: 1 });
+        opened.push(wrong);
+        await expect(wrong.query("SELECT 1")).rejects.toThrow(/password authentication failed/u);
+      }
+      const roles = await crm.query<{ rolname: string; rolsuper: boolean; rolcreatedb: boolean; rolcreaterole: boolean; rolreplication: boolean; rolbypassrls: boolean; rolconnlimit: number }>(
+        "SELECT rolname, rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls, rolconnlimit FROM pg_roles WHERE rolname IN ('crm', 'crm_wa_ingest', 'crm_tg_ingest') ORDER BY rolname",
       );
       expect(roles.rows).toEqual([
-        { rolname: "crm", rolsuper: false, rolcreatedb: false, rolcreaterole: false, rolreplication: false, rolconnlimit: -1 },
-        { rolname: "crm_wa_ingest", rolsuper: false, rolcreatedb: false, rolcreaterole: false, rolreplication: false, rolconnlimit: 16 },
+        { rolname: "crm", rolsuper: false, rolcreatedb: false, rolcreaterole: false, rolreplication: false, rolbypassrls: false, rolconnlimit: -1 },
+        { rolname: "crm_tg_ingest", rolsuper: false, rolcreatedb: false, rolcreaterole: false, rolreplication: false, rolbypassrls: false, rolconnlimit: 16 },
+        { rolname: "crm_wa_ingest", rolsuper: false, rolcreatedb: false, rolcreaterole: false, rolreplication: false, rolbypassrls: false, rolconnlimit: 16 },
       ]);
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -557,7 +770,7 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
   });
 
   it("read_settings refuses a bad public URL (it goes into crm.env) and a bad or conflicting mode", () => {
-    for (const url of ["http://g9.run.app", `${RUN_URL}/`, `${RUN_URL}/webhooks`, "https://G9.run.app", `${RUN_URL}?x=1`, "https://user@g9.run.app", "https://g9.run.app:1", `${RUN_URL}\nWA_SEND_ENABLED=true`, "https://g9 .run.app", "g9.run.app"]) {
+    for (const url of ["http://g9.run.app", `${RUN_URL}/`, `${RUN_URL}/webhooks`, "https://G9.run.app", `${RUN_URL}?x=1`, "https://user@g9.run.app", "https://g9.run.app:1", `${RUN_URL}\nWA_SEND_ENABLED=true`, `${RUN_URL}\nTG_SEND_ENABLED=true`, "https://g9 .run.app", "g9.run.app"]) {
       const r = setupLib(SHOW, { WEBHOOK_MODE: "cloudrun", CRM_PUBLIC_URL: url });
       expect([url, r.code]).toEqual([url, 1]);
       expect(r.stderr).toContain("공개 주소가 이상합니다");
@@ -644,6 +857,8 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
       expect(env).toContain("CRM_WEBHOOK_MODE=cloudrun");
       expect(env).toContain(`CRM_PUBLIC_URL=${RUN_URL}`);
       expect(env).toContain("WA_SEND_ENABLED=false");
+      expect(env).toContain("TG_SEND_ENABLED=false");
+      expect(env.filter((l) => /^(WA|TG)_SEND_ENABLED=/u.test(l))).toEqual(["WA_SEND_ENABLED=false", "TG_SEND_ENABLED=false"]);
       expect(mode(join(etc, "crm.env"))).toBe(0o644);
       expect(setupLib("read_settings; write_env", { ETC_DIR: etc }).code).toBe(0);
       const off = readFileSync(join(etc, "crm.env"), "utf8").split("\n");
@@ -651,6 +866,45 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
       expect(off).toContain("CRM_PUBLIC_URL=");
     } finally {
       rmSync(etc, { recursive: true, force: true });
+    }
+  });
+
+  it("install_units installs all six units and turns each service on only with its credential files (Telegram: secret + ingest role, token)", () => {
+    const root = tmp("g9-install-units-");
+    try {
+      const bin = join(root, "bin");
+      const creds = join(root, "srv/.creds");
+      for (const d of [bin, creds, join(root, "units"), join(root, "usr-bin")]) mkdirSync(d, { recursive: true });
+      writeFileSync(join(bin, "systemctl"), `#!/bin/bash\nprintf '%s\\n' "$*" >> ${join(root, "systemctl.log")}\n`);
+      chmodSync(join(bin, "systemctl"), 0o755);
+      const env = { CRM_ROOT: join(root, "srv"), UNIT_DIR: join(root, "units"), BIN_DIR: join(root, "usr-bin"), PATH: `${bin}:${process.env.PATH}` };
+      const install = () => {
+        rmSync(join(root, "systemctl.log"), { force: true });
+        const r = setupLib("install_units", env);
+        expect([r.code, r.stderr]).toEqual([0, ""]);
+        return readFileSync(join(root, "systemctl.log"), "utf8").trim().split("\n");
+      };
+      const base = ["daemon-reload", "enable g9-crm-admin g9-crm-sync", "restart g9-crm-admin g9-crm-sync"];
+      const on = (u: string) => [`enable ${u}`, `restart ${u}`];
+      const off = (u: string) => [`disable --now ${u}`];
+      // a fresh install: nothing but admin and sync
+      expect(install()).toEqual([...base, ...off("g9-crm-wa-webhook"), ...off("g9-crm-wa-worker"), ...off("g9-crm-tg-webhook"), ...off("g9-crm-tg-worker")]);
+      expect(readdirSync(join(root, "units")).sort()).toEqual(UNIT_FILES.slice().sort());
+      for (const f of UNIT_FILES) expect(readFileSync(join(root, "units", f), "utf8")).toBe(unit(f));
+      expect(readFileSync(join(root, "usr-bin/g9crm"), "utf8")).toBe(readFileSync(G9CRM, "utf8"));
+      // the Telegram secret alone (no ingest role yet: an old install): the webhook stays off; an empty token file too
+      writeFileSync(join(creds, "tg-hook.env"), `TG_WEBHOOK_SECRET=${TG_SECRET}\n`);
+      writeFileSync(join(creds, "tg-token.env"), "");
+      expect(install().slice(-2)).toEqual([...off("g9-crm-tg-webhook"), ...off("g9-crm-tg-worker")]);
+      // with the role and the token: both on; the WhatsApp services are not touched by the Telegram files
+      writeFileSync(join(creds, "tg-ingest-db.env"), TG_INGEST_URL);
+      writeFileSync(join(creds, "tg-token.env"), `TG_BOT_TOKEN=${TG_TOKEN}\n`);
+      expect(install()).toEqual([...base, ...off("g9-crm-wa-webhook"), ...off("g9-crm-wa-worker"), ...on("g9-crm-tg-webhook"), ...on("g9-crm-tg-worker")]);
+      // the token without the secret: the worker only
+      rmSync(join(creds, "tg-hook.env"));
+      expect(install().slice(-3)).toEqual([...off("g9-crm-tg-webhook"), ...on("g9-crm-tg-worker")]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 
@@ -768,6 +1022,8 @@ describe("g9crm (G9CRM_LIB=1)", () => {
       writeFileSync(join(root, ".creds/db.env"), "CRM_DATABASE_URL=x\n");
       writeFileSync(join(root, ".creds/wa-hook.env"), "WA_APP_SECRET=x\n");
       writeFileSync(join(root, ".creds/wa-ids.env"), "");
+      writeFileSync(join(root, ".creds/tg-ingest-db.env"), TG_INGEST_URL);
+      writeFileSync(join(root, ".creds/tg-token.env"), `TG_BOT_TOKEN=${TG_TOKEN}\n`);
       const r = g9crmLib("cred_status", { CRM_ROOT: root });
       expect(r.stdout.trim().split("\n").map((l) => l.split(/\s+/u))).toEqual([
         ["db", "있음"],
@@ -776,8 +1032,114 @@ describe("g9crm (G9CRM_LIB=1)", () => {
         ["wa-hook", "있음"],
         ["wa-ids", "없음"],
         ["wa-token", "없음"],
+        ["tg-ingest-db", "있음"],
+        ["tg-hook", "없음"],
+        ["tg-token", "있음"],
         ["mq", "없음"],
       ]);
+      // one column wide enough for the longest name ("tg-ingest-db"), values never shown
+      expect(r.stdout.split("\n")[0]).toBe(`${"db".padEnd(13)} 있음`);
+      expect(r.stdout.split("\n")[6]).toBe("tg-ingest-db  있음");
+      expect(r.stdout).not.toContain(TG_TOKEN);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(!JQ)("Telegram status lines: the webhook address and receiver, then [Telegram 연결] from the worker's status file (never the token)", () => {
+    const root = tmp("g9crm-tg-status-");
+    try {
+      const etc = join(root, "etc");
+      const creds = join(root, "srv/.creds");
+      for (const d of [etc, creds]) mkdirSync(d, { recursive: true });
+      writeFileSync(join(etc, "crm.env"), `CRM_WEBHOOK_MODE=cloudrun\nCRM_PUBLIC_URL=${RUN_URL}\nTG_SEND_ENABLED=false\n`);
+      const file = join(root, "status.json");
+      const env = { CRM_ROOT: join(root, "srv"), ETC_DIR: etc, TG_STATUS_FILE: file };
+      const lines = (fn: string) => {
+        const r = g9crmLib(fn, env);
+        expect([r.code, r.stderr]).toEqual([0, ""]);
+        expect(r.stdout).not.toContain(TG_TOKEN);
+        return r.stdout.split("\n").slice(0, -1);
+      };
+      const status = (over: Record<string, unknown> = {}) =>
+        writeFileSync(
+          file,
+          JSON.stringify({
+            at: new Date().toISOString(),
+            bot: { username: "g9_example_bot", business: true },
+            webhook: { set: true, ours: true, pending: 0, last_error_at: null, last_error: null, error_kind: null },
+            connections: { allowed: 1, pending: 0, denied: 0, disabled: 0, can_reply: 0, extra_rights: 0 },
+            inbox: { pending: 0, held: 0, parked: 0 },
+            media: { pending: 0, failed: 0, too_large: 0 },
+            last_update_at: new Date().toISOString(),
+            ...over,
+          }),
+        );
+
+      // before `cred set telegram`: the address is there, the receiver and the worker are off
+      expect(lines("tg_webhook_status; tg_link_status")).toEqual([
+        `[Telegram 웹훅] Cloud Run 전달(W2′ — WhatsApp 과 같은 중계) · ${RUN_URL}/webhooks/telegram`,
+        "  수신기 꺼짐 — sudo g9crm cred set telegram (CRM 전용으로 새로 만든 봇의 토큰)",
+        "[Telegram 연결] 작업 꺼짐 — sudo g9crm cred set telegram",
+      ]);
+      // the secret without the ingest role (an install older than 0.9.0)
+      writeFileSync(join(creds, "tg-hook.env"), `TG_WEBHOOK_SECRET=${TG_SECRET}\n`);
+      expect(lines("tg_webhook_status")[1]).toBe("  수신기 꺼짐 — 웹훅 DB 계정(tg-ingest-db.env)이 없음: Cloud Shell 에서 bootstrap 을 다시 실행");
+      writeFileSync(join(creds, "tg-ingest-db.env"), TG_INGEST_URL);
+      writeFileSync(join(creds, "tg-token.env"), `TG_BOT_TOKEN=${TG_TOKEN}\n`);
+      expect(lines("tg_webhook_status")[1]).toBe("  수신기 켬(127.0.0.1:8793 — 비밀 헤더가 맞는 Business 업데이트만 보관) · 등록 확인: sudo g9crm tg status");
+      // the worker has not written its file yet
+      expect(lines("tg_link_status")).toEqual(["[Telegram 연결] 상태 파일 없음 — g9-crm-tg-worker 가 꺼져 있거나 시작 중 (sudo g9crm log tg-worker)"]);
+
+      // all well: one line
+      status();
+      expect(lines("tg_link_status")).toEqual(["[Telegram 연결] 봇 @g9_example_bot · 웹훅 정상(대기 0) · 회사 계정 허용 1 · 대기 0 · 보류 0 · 첨부 대기 0"]);
+      // what needs a hand: "!!" lines (the error time in KST, Telegram's message without control characters)
+      status({
+        bot: { username: "g9_example_bot", business: false },
+        webhook: { set: true, ours: true, pending: 3, last_error_at: "2026-10-15T01:02:03.000Z", last_error: "Wrong response from the webhook: 502 Bad Gateway\u001b[2J\nx", error_kind: null },
+        connections: { allowed: 0, pending: 1, denied: 0, disabled: 0, can_reply: 0, extra_rights: 1 },
+        inbox: { pending: 2, held: 4, parked: 1 },
+        media: { pending: 1, failed: 2, too_large: 1 },
+      });
+      expect(lines("tg_link_status")).toEqual([
+        "[Telegram 연결] 봇 @g9_example_bot · 웹훅 등록됨(대기 3) · 회사 계정 허용 0 · 대기 1 · 보류 4 · 첨부 대기 1",
+        "!! 허용 대기 중인 Telegram 계정 1 — sudo g9crm tg allow",
+        "!! 웹훅 오류(10-15 10:02:03): Wrong response from the webhook: 502 Bad Gateway [2J x",
+        "!! 봇 권한이 넓습니다 — 휴대폰 앱에서 권한을 끄세요",
+        "!! Business Mode 꺼짐 — @BotFather › Bot Settings › Business Mode",
+        "!! 처리하지 못한 업데이트 1 — sudo g9crm log tg-worker",
+        "  첨부 받기 실패 2 · 20MB 넘음 1",
+      ]);
+      // before the first successful Bot API call (bot / webhook null), a rejected token, another program's webhook
+      status({ bot: null, webhook: null });
+      expect(lines("tg_link_status")[0]).toBe("[Telegram 연결] 봇 확인 전 · 웹훅 확인 전 · 회사 계정 허용 1 · 대기 0 · 보류 0 · 첨부 대기 0");
+      status({ bot: null, webhook: { error_kind: "AUTH" } });
+      expect(lines("tg_link_status")).toEqual([
+        "[Telegram 연결] 봇 확인 전 · 웹훅 확인 전 · 회사 계정 허용 1 · 대기 0 · 보류 0 · 첨부 대기 0",
+        "!! 봇 토큰이 거절됩니다(AUTH) — @BotFather 에서 토큰을 확인한 뒤 sudo g9crm cred set telegram",
+      ]);
+      status({ webhook: { set: true, ours: false, pending: 0, last_error_at: null, last_error: null, error_kind: "NETWORK" } });
+      expect(lines("tg_link_status")).toEqual([
+        "[Telegram 연결] 봇 @g9_example_bot · 웹훅이 다른 주소(sudo g9crm tg status) · 회사 계정 허용 1 · 대기 0 · 보류 0 · 첨부 대기 0",
+        "!! Bot API 확인 실패(NETWORK) — sudo g9crm log tg-worker",
+      ]);
+      status({ webhook: { set: false, ours: false, pending: 0 }, bot: { username: "bad name\u001b[0m", business: true } });
+      expect(lines("tg_link_status")[0]).toBe("[Telegram 연결] 봇 ? · 웹훅 없음(등록 전 — sudo g9crm tg webhook) · 회사 계정 허용 1 · 대기 0 · 보류 0 · 첨부 대기 0");
+      // a file the worker stopped writing (over 10 minutes), and one that is not JSON
+      status({ at: "2020-01-01T00:00:00.000Z" });
+      expect(lines("tg_link_status")).toEqual(["[Telegram 연결] 상태 파일이 오래됨(01-01 09:00:00) — sudo g9crm log tg-worker"]);
+      status({ at: new Date(Date.now() - 11 * 60_000).toISOString() });
+      expect(lines("tg_link_status")[0]).toMatch(/^\[Telegram 연결\] 상태 파일이 오래됨\([0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\) — sudo g9crm log tg-worker$/u);
+      status({ at: new Date(Date.now() - 9 * 60_000).toISOString() });
+      expect(lines("tg_link_status")[0]).toMatch(/^\[Telegram 연결\] 봇 @g9_example_bot · /u);
+      writeFileSync(file, "{not json");
+      expect(lines("tg_link_status")).toEqual(["[Telegram 연결] 상태 파일을 읽지 못했습니다 — sudo g9crm log tg-worker"]);
+      // webhook mode off: the Telegram address is off too
+      writeFileSync(join(etc, "crm.env"), "CRM_WEBHOOK_MODE=\nCRM_PUBLIC_URL=\n");
+      expect(lines("tg_webhook_status")).toEqual(["[Telegram 웹훅] 꺼짐 (켜기: Cloud Shell 에서 WEBHOOK_MODE=cloudrun 을 붙여 bootstrap)"]);
+      writeFileSync(join(etc, "crm.env"), "CRM_WEBHOOK_MODE=domain\nCRM_PUBLIC_URL=https://wa.example.com\n");
+      expect(lines("tg_webhook_status")[0]).toBe("[Telegram 웹훅] 도메인(W1) · https://wa.example.com/webhooks/telegram");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -793,7 +1155,9 @@ describe("g9crm (G9CRM_LIB=1)", () => {
 
 /**
  * A VM layout in a temporary folder: crm.env, wa-app.env and the credential files, a stub `node` (it records its
- * arguments and the names of its environment variables, then acts by the `mode` file) and a stub `systemctl`.
+ * arguments and the names of its environment variables - the last run's and every run's -, then acts by the `mode`
+ * file), a stub `systemctl` and a stub `journalctl` (both record their arguments). The Telegram worker's status file
+ * would be run/status.json.
  */
 function fakeVm() {
   const root = tmp("g9crm-vm-");
@@ -803,7 +1167,7 @@ function fakeVm() {
   const bin = join(root, "bin");
   const stub = join(root, "stub");
   for (const d of [etc, creds, bin, stub, join(root, "opt/node/bin")]) mkdirSync(d, { recursive: true });
-  writeFileSync(join(etc, "crm.env"), `CRM_BUCKET=g9-crm-data-test\nCRM_WEBHOOK_MODE=cloudrun\nCRM_PUBLIC_URL=${RUN_URL}\nWA_SEND_ENABLED=false\n`);
+  writeFileSync(join(etc, "crm.env"), `CRM_BUCKET=g9-crm-data-test\nCRM_WEBHOOK_MODE=cloudrun\nCRM_PUBLIC_URL=${RUN_URL}\nWA_SEND_ENABLED=false\nTG_SEND_ENABLED=false\n`);
   writeFileSync(join(etc, "wa-app.env"), "WA_APP_ID=123456789012345\nWA_ES_CONFIG_ID=987654321098765\n");
   writeFileSync(join(creds, "db.env"), "CRM_DATABASE_URL=postgresql://crm:made-up@127.0.0.1:5432/crm\n");
   writeFileSync(join(creds, "ingest-db.env"), "CRM_WA_INGEST_DATABASE_URL=postgresql://crm_wa_ingest:made-up@127.0.0.1:5432/crm\n");
@@ -816,6 +1180,7 @@ D=${stub}
 shift   # the cli.js path
 printf '%s\\n' "$*" >> "$D/node.args"
 env | cut -d= -f1 | sort > "$D/node.env"
+{ env | cut -d= -f1 | sort | tr '\\n' ' '; echo; } >> "$D/node.envs"
 case "$(cat "$D/mode")" in
   ok) echo "page: 연결 페이지를 엽니다"; echo "page: stderr" >&2
       if [ -e /proc/self/fd/4 ]; then echo "fd4-open"; fi
@@ -827,6 +1192,7 @@ case "$(cat "$D/mode")" in
   privacy) printf '<!doctype html>\\n<html lang="ko"><body>%s</body></html>\\n' "$*" ;;
   refused) echo "동기화를 요청하지 않았습니다: 연결 기록이 없습니다" >&2; exit 2 ;;
   lines) printf 'line1\\nline2\\nline3\\nline4\\n' ;;
+  apifail) echo "Telegram Bot API 에 닿지 못했습니다(NETWORK)" >&2; exit 1 ;;
   *) echo "stub: unknown mode" >&2; exit 9 ;;
 esac
 `,
@@ -834,7 +1200,10 @@ esac
   chmodSync(join(root, "opt/node/bin/node"), 0o755);
   writeFileSync(join(bin, "systemctl"), `#!/bin/bash\nprintf '%s\\n' "$*" >> ${stub}/systemctl.log\n[ "$1" = is-active ] && [ -e ${stub}/caddy-down ] && exit 3\nexit 0\n`);
   chmodSync(join(bin, "systemctl"), 0o755);
-  const env = { CRM_ROOT: crmRoot, ETC_DIR: etc, NODE_PREFIX: join(root, "opt"), RUN_AS: "root", PATH: `${bin}:${process.env.PATH}` };
+  writeFileSync(join(bin, "journalctl"), `#!/bin/bash\nprintf '%s\\n' "$*" >> ${stub}/journalctl.log\n`);
+  chmodSync(join(bin, "journalctl"), 0o755);
+  const statusFile = join(root, "run/status.json");
+  const env = { CRM_ROOT: crmRoot, ETC_DIR: etc, NODE_PREFIX: join(root, "opt"), RUN_AS: "root", PATH: `${bin}:${process.env.PATH}`, TG_STATUS_FILE: statusFile };
   const read = (f: string) => (existsSync(join(stub, f)) ? readFileSync(join(stub, f), "utf8") : "");
   return {
     root,
@@ -843,9 +1212,19 @@ esac
     env,
     setMode: (m: string) => writeFileSync(join(stub, "mode"), m),
     caddyDown: () => writeFileSync(join(stub, "caddy-down"), ""),
+    statusFile,
     args: () => read("node.args").trim().split("\n").filter(Boolean),
     envNames: () => read("node.env").trim().split("\n"),
+    /** the environment variable names of every node run so far, one list per run */
+    allEnvNames: () => read("node.envs").trim().split("\n").filter(Boolean).map((l) => l.trim().split(" ")),
     systemctl: () => read("systemctl.log").trim().split("\n").filter(Boolean),
+    journalctl: () => read("journalctl.log").trim().split("\n").filter(Boolean),
+    /** the Telegram credential files cred set telegram (and setup, for the ingest role) would write */
+    tgFiles: (files: { ingest?: boolean; token?: boolean; hook?: boolean }) => {
+      if (files.ingest) writeFileSync(join(creds, "tg-ingest-db.env"), TG_INGEST_URL);
+      if (files.token) writeFileSync(join(creds, "tg-token.env"), `TG_BOT_TOKEN=${TG_TOKEN}\n`);
+      if (files.hook) writeFileSync(join(creds, "tg-hook.env"), `TG_WEBHOOK_SECRET=${TG_SECRET}\n`);
+    },
     g9crm: (args: string, input?: string) => bash(`bash "$G9CRM" ${args}`, { ...env, G9CRM }, input),
     lib: (fn: string) => bash(`set -euo pipefail; source "$G9CRM"; ${fn}`, { ...env, G9CRM_LIB: "1", G9CRM }),
     cleanup: () => rmSync(root, { recursive: true, force: true }),
@@ -1017,6 +1396,294 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
       vm.cleanup();
     }
   });
+
+  it("cred set telegram refuses without the Telegram ingest role, a token of another shape or no typed yes - and writes nothing", () => {
+    const vm = fakeVm();
+    try {
+      vm.setMode("lines");
+      // an install older than 0.9.0: no role crm_tg_ingest yet
+      const old = vm.g9crm("cred set telegram", `${TG_TOKEN}\nyes\n`);
+      expect(old).toMatchObject({ code: 1, stdout: expect.stringContaining("bootstrap 을 다시 실행하세요(키트 0.9.0 설치)") });
+      vm.tgFiles({ ingest: true });
+      const before = readdirSync(vm.creds).sort();
+      expect(before).toEqual(["db.env", "ingest-db.env", "tg-ingest-db.env", "wa-hook.env"]);
+      for (const [input, msg] of [
+        ["not-a-token\nyes\n", "형식이 맞지 않습니다"],
+        ["12345:short-tail\nyes\n", "형식이 맞지 않습니다"],
+        [`${TG_TOKEN}x;id\nyes\n`, "형식이 맞지 않습니다"],
+        [`${TG_TOKEN}\r\nyes\n`, "형식이 맞지 않습니다"],
+        [`bot${TG_TOKEN}\nyes\n`, "형식이 맞지 않습니다"],
+        [`${TG_TOKEN}\nno\n`, "그만뒀습니다"],
+        [`${TG_TOKEN}\nYES\n`, "그만뒀습니다"],
+        [`${TG_TOKEN}\ny\n`, "그만뒀습니다"],
+        [`${TG_TOKEN}\n`, "그만뒀습니다"],
+        ["", "형식이 맞지 않습니다"],
+      ] as const) {
+        const r = vm.g9crm("cred set telegram", input);
+        expect([JSON.stringify(input), r.code]).toEqual([JSON.stringify(input), 2]);
+        expect(r.stdout).toContain(msg);
+        expect(r.stdout + r.stderr).not.toContain(TG_TOKEN.split(":")[1]!);
+        expect(readdirSync(vm.creds).sort()).toEqual(before);
+      }
+      // the warning about the auction-analysis alert bot comes before the token is asked for
+      expect(old.stdout).not.toContain("경매 분석");
+      const r = vm.g9crm("cred set telegram", `${TG_TOKEN}\nno\n`);
+      expect(r.stdout).toContain("경매 분석(g9-collector)의 알림 봇");
+      expect(r.stdout).toContain("sudo g9 cred set telegram");
+      expect(r.stdout).toContain("getUpdates");
+      expect(vm.systemctl()).toEqual([]);
+      expect(vm.args()).toEqual([]);
+    } finally {
+      vm.cleanup();
+    }
+  });
+
+  it("cred set telegram stores the token and a new 64-hex secret (0600, never shown), starts both services and registers the webhook with the token and the secret only", () => {
+    const vm = fakeVm();
+    try {
+      vm.setMode("lines");
+      vm.tgFiles({ ingest: true });
+      const r = vm.g9crm("cred set telegram", `${TG_TOKEN}\nyes\n`);
+      expect([r.code, r.stderr]).toEqual([0, ""]);
+      expect(readFileSync(join(vm.creds, "tg-token.env"), "utf8")).toBe(`TG_BOT_TOKEN=${TG_TOKEN}\n`);
+      const hook = readFileSync(join(vm.creds, "tg-hook.env"), "utf8");
+      expect(hook).toMatch(/^TG_WEBHOOK_SECRET=[0-9a-f]{64}\n$/u);
+      const secret = hook.trim().slice("TG_WEBHOOK_SECRET=".length);
+      for (const f of ["tg-token.env", "tg-hook.env"]) expect([f, mode(join(vm.creds, f))]).toEqual([f, 0o600]);
+      for (const s of [TG_TOKEN, TG_TOKEN.split(":")[1]!, secret]) expect(r.stdout).not.toContain(s);
+      expect(vm.systemctl()).toEqual(["enable g9-crm-tg-webhook", "restart g9-crm-tg-webhook", "enable g9-crm-tg-worker", "restart g9-crm-tg-worker", "is-active --quiet caddy"]);
+      expect(r.stdout).toContain("Telegram 웹훅 다시 시작 (127.0.0.1:8793");
+      // setWebhook at once (a new secret only works after it): the token and the secret, no database, no WhatsApp value
+      expect(vm.args()).toEqual(["tg-setwebhook"]);
+      const names = vm.envNames();
+      for (const k of ["TG_BOT_TOKEN", "TG_WEBHOOK_SECRET", "CRM_PUBLIC_URL", "TG_SEND_ENABLED"]) expect(names).toContain(k);
+      for (const k of ["CRM_DATABASE_URL", "CRM_TG_INGEST_DATABASE_URL", "CRM_WA_INGEST_DATABASE_URL", "WA_APP_SECRET", "WA_WEBHOOK_VERIFY_TOKEN", "ANTHROPIC_API_KEY"]) expect(names).not.toContain(k);
+      expect(r.stdout).toContain("line1"); // crm's own report is passed through
+      // again: a new secret every time (rotation), the same token file
+      expect(vm.g9crm("cred set telegram", `${TG_TOKEN}\nyes\n`).code).toBe(0);
+      const again = readFileSync(join(vm.creds, "tg-hook.env"), "utf8");
+      expect(again).toMatch(/^TG_WEBHOOK_SECRET=[0-9a-f]{64}\n$/u);
+      expect(again).not.toBe(hook);
+      expect(vm.args()).toEqual(["tg-setwebhook", "tg-setwebhook"]);
+    } finally {
+      vm.cleanup();
+    }
+  });
+
+  it("cred set telegram leaves setWebhook as the next step without a public URL or caddy, and passes a failed setWebhook's exit code on (files kept)", () => {
+    const vm = fakeVm();
+    try {
+      vm.setMode("lines");
+      vm.tgFiles({ ingest: true });
+      vm.caddyDown();
+      const down = vm.g9crm("cred set telegram", `${TG_TOKEN}\nyes\n`);
+      expect(down.code).toBe(0);
+      expect(down.stdout).toContain("caddy 가 꺼져 있어");
+      expect(down.stdout).toContain("다음: 그 뒤 sudo g9crm tg webhook");
+      expect(vm.args()).toEqual([]);
+      expect(existsSync(join(vm.creds, "tg-token.env"))).toBe(true);
+      writeFileSync(join(vm.env.ETC_DIR, "crm.env"), "CRM_WEBHOOK_MODE=\nCRM_PUBLIC_URL=\nTG_SEND_ENABLED=false\n");
+      const off = vm.g9crm("cred set telegram", `${TG_TOKEN}\nyes\n`);
+      expect(off.code).toBe(0);
+      expect(off.stdout).toContain("WEBHOOK_MODE=cloudrun");
+      expect(vm.args()).toEqual([]);
+      // Telegram unreachable / refused: the command fails with crm's exit code, the files stay for `tg webhook`
+      writeFileSync(join(vm.env.ETC_DIR, "crm.env"), `CRM_WEBHOOK_MODE=cloudrun\nCRM_PUBLIC_URL=${RUN_URL}\nTG_SEND_ENABLED=false\n`);
+      rmSync(join(vm.root, "stub/caddy-down"));
+      for (const [m, code] of [["apifail", 1], ["refused", 2]] as const) {
+        vm.setMode(m);
+        const r = vm.g9crm("cred set telegram", `${TG_TOKEN}\nyes\n`);
+        expect([m, r.code]).toEqual([m, code]);
+        expect(r.stdout).toContain("웹훅 등록이 끝나지 않았습니다(위 메시지) — 고친 뒤 sudo g9crm tg webhook");
+        expect(readFileSync(join(vm.creds, "tg-token.env"), "utf8")).toBe(`TG_BOT_TOKEN=${TG_TOKEN}\n`);
+      }
+      expect(vm.args()).toEqual(["tg-setwebhook", "tg-setwebhook"]);
+    } finally {
+      vm.cleanup();
+    }
+  });
+
+  it("tg webhook [--force | off]: preconditions like wa connect, the token and the secret only (off: the token only), exit codes passed on", () => {
+    const vm = fakeVm();
+    try {
+      vm.setMode("lines");
+      expect(vm.g9crm("tg webhook")).toMatchObject({ code: 1, stdout: expect.stringContaining("먼저 sudo g9crm cred set telegram") });
+      expect(vm.g9crm("tg webhook off")).toMatchObject({ code: 1, stdout: expect.stringContaining("봇 토큰이 없습니다") });
+      vm.tgFiles({ ingest: true, token: true });
+      expect(vm.g9crm("tg webhook").code).toBe(1); // the secret is missing
+      vm.tgFiles({ hook: true });
+      expect(vm.args()).toEqual([]);
+
+      expect(vm.g9crm("tg webhook").code).toBe(0);
+      expect(vm.g9crm("tg webhook --force").code).toBe(0);
+      expect(vm.args()).toEqual(["tg-setwebhook", "tg-setwebhook --force"]);
+      const names = vm.envNames();
+      for (const k of ["TG_BOT_TOKEN", "TG_WEBHOOK_SECRET", "CRM_PUBLIC_URL"]) expect(names).toContain(k);
+      for (const k of ["CRM_DATABASE_URL", "CRM_TG_INGEST_DATABASE_URL", "CRM_WA_INGEST_DATABASE_URL", "WA_APP_SECRET"]) expect(names).not.toContain(k);
+      vm.setMode("refused");
+      expect(vm.g9crm("tg webhook").code).toBe(2); // e.g. another URL is set: crm refuses without --force
+      vm.setMode("apifail");
+      expect(vm.g9crm("tg webhook --force").code).toBe(1);
+
+      // off: deleteWebhook needs neither caddy nor the public URL, and never sees the secret
+      vm.setMode("lines");
+      vm.caddyDown();
+      writeFileSync(join(vm.env.ETC_DIR, "crm.env"), "CRM_WEBHOOK_MODE=\nCRM_PUBLIC_URL=\nTG_SEND_ENABLED=false\n");
+      expect(vm.g9crm("tg webhook off").code).toBe(0);
+      expect(vm.args().at(-1)).toBe("tg-unsetwebhook");
+      expect(vm.envNames()).toContain("TG_BOT_TOKEN");
+      for (const k of ["TG_WEBHOOK_SECRET", "CRM_DATABASE_URL", "CRM_TG_INGEST_DATABASE_URL"]) expect(vm.envNames()).not.toContain(k);
+      const runs = vm.args().length;
+      expect(vm.g9crm("tg webhook")).toMatchObject({ code: 1, stdout: expect.stringContaining("WEBHOOK_MODE=cloudrun") });
+      writeFileSync(join(vm.env.ETC_DIR, "crm.env"), `CRM_WEBHOOK_MODE=cloudrun\nCRM_PUBLIC_URL=${RUN_URL}\n`);
+      expect(vm.g9crm("tg webhook")).toMatchObject({ code: 1, stdout: expect.stringContaining("caddy 가 꺼져 있어") });
+      for (const bad of ["tg webhook --forse", "tg webhook on", "tg webhook off now", "tg webhook --force --force", "tg", "tg bogus", "tg status --brief", "tg status --remote"]) {
+        const r = vm.g9crm(bad);
+        expect([bad, r.code]).toEqual([bad, 2]);
+        expect(r.stdout).toContain("sudo g9crm tg");
+      }
+      expect(vm.args()).toHaveLength(runs);
+    } finally {
+      vm.cleanup();
+    }
+  });
+
+  it("tg status: the database part with db.env, the remote part only with the token; never the secret or the ingest role", () => {
+    const vm = fakeVm();
+    try {
+      vm.setMode("lines");
+      expect(vm.g9crm("tg status")).toMatchObject({ code: 0, stdout: "line1\nline2\nline3\nline4\n" });
+      expect(vm.args()).toEqual(["tg-status"]);
+      expect(vm.envNames()).toContain("CRM_DATABASE_URL");
+      expect(vm.envNames()).not.toContain("TG_BOT_TOKEN");
+      vm.tgFiles({ ingest: true, token: true, hook: true });
+      expect(vm.g9crm("tg status").code).toBe(0);
+      expect(vm.args().at(-1)).toBe("tg-status --remote");
+      for (const k of ["CRM_DATABASE_URL", "TG_BOT_TOKEN"]) expect(vm.envNames()).toContain(k);
+      for (const k of ["TG_WEBHOOK_SECRET", "CRM_TG_INGEST_DATABASE_URL", "WA_APP_SECRET"]) expect(vm.envNames()).not.toContain(k);
+      vm.setMode("apifail");
+      expect(vm.g9crm("tg status").code).toBe(1);
+    } finally {
+      vm.cleanup();
+    }
+  });
+
+  it("tg allow [<id>] / tg deny <id>: database only, ids of 5-20 digits, anything else refused before crm runs", () => {
+    const vm = fakeVm();
+    try {
+      vm.setMode("lines");
+      vm.tgFiles({ ingest: true, token: true, hook: true });
+      expect(vm.g9crm("tg allow").code).toBe(0);
+      expect(vm.g9crm("tg allow 7000000001").code).toBe(0);
+      expect(vm.g9crm("tg deny 7000000002").code).toBe(0);
+      expect(vm.g9crm("tg allow 12345").code).toBe(0);
+      expect(vm.g9crm(`tg allow ${"9".repeat(20)}`).code).toBe(0);
+      expect(vm.args()).toEqual(["tg-allow", "tg-allow --user 7000000001", "tg-deny --user 7000000002", "tg-allow --user 12345", `tg-allow --user ${"9".repeat(20)}`]);
+      for (const names of vm.allEnvNames()) {
+        expect(names).toContain("CRM_DATABASE_URL");
+        for (const k of ["TG_BOT_TOKEN", "TG_WEBHOOK_SECRET", "CRM_TG_INGEST_DATABASE_URL"]) expect(names).not.toContain(k);
+      }
+      for (const bad of ["tg allow 1234", `tg allow ${"9".repeat(21)}`, "tg allow abc", "tg allow 7000000001x", "tg allow -7000000001", "tg allow '7000000001;id'", "tg allow '7000000001 7000000002'", "tg allow 7000000001 7000000002", "tg allow ''", "tg deny", "tg deny abc", "tg deny 7000000001 7000000002", "tg deny ''"]) {
+        const r = vm.g9crm(bad);
+        expect([bad, r.code]).toEqual([bad, 2]);
+      }
+      expect(vm.args()).toHaveLength(5);
+      // several accounts waiting and no id given: crm lists them and refuses - the exit code comes through
+      vm.setMode("refused");
+      expect(vm.g9crm("tg allow").code).toBe(2);
+    } finally {
+      vm.cleanup();
+    }
+  });
+
+  it("log tg-webhook | tg-worker follows that unit; cred set anthropic restarts the Telegram worker too; the help names the Telegram commands", () => {
+    const vm = fakeVm();
+    try {
+      expect(vm.g9crm("log tg-webhook").code).toBe(0);
+      expect(vm.g9crm("log tg-worker").code).toBe(0);
+      expect(vm.journalctl()).toEqual(["-u g9-crm-tg-webhook -f -n 50 --no-pager", "-u g9-crm-tg-worker -f -n 50 --no-pager"]);
+      const bad = vm.g9crm("log tg");
+      expect(bad.code).toBe(2);
+      expect(bad.stdout).toContain("tg-webhook|tg-worker");
+
+      vm.setMode("lines");
+      const key = "sk-ant-test-not-real-000000000000";
+      const r = vm.g9crm("cred set anthropic", `${key}\n`);
+      expect(r.code).toBe(0);
+      expect(r.stdout).not.toContain(key);
+      expect(vm.systemctl()).toEqual([
+        "is-enabled --quiet g9-crm-admin",
+        "restart g9-crm-admin",
+        "is-enabled --quiet g9-crm-wa-worker",
+        "restart g9-crm-wa-worker",
+        "is-enabled --quiet g9-crm-tg-worker",
+        "restart g9-crm-tg-worker",
+      ]);
+
+      const help = vm.g9crm("--help").stdout;
+      for (const s of ["log [admin|sync|wa-webhook|wa-worker|tg-webhook|tg-worker|caddy]", "cred set telegram", "tg webhook [--force]", "tg webhook off", "tg status", "tg allow [<user id>]", "tg deny <user id>", "경매 분석 알림 봇은 안 됨"]) expect(help).toContain(s);
+      const usage = vm.g9crm("cred bogus");
+      expect([usage.code, usage.stdout]).toEqual([2, expect.stringContaining("cred set telegram")]);
+    } finally {
+      vm.cleanup();
+    }
+  });
+
+  it("status: both send flags, the WhatsApp sections as before, then [Telegram 웹훅] and [Telegram 연결] (with and without the worker's file) - no run sees the bot token", () => {
+    const vm = fakeVm();
+    try {
+      vm.setMode("lines");
+      const wa = vm.lib("webhook_status; link_status").stdout;
+      const statusLines = () => {
+        const r = vm.g9crm("status");
+        expect([r.code, r.stderr]).toEqual([0, ""]);
+        expect(r.stdout).not.toContain(TG_TOKEN.split(":")[1]!);
+        expect(r.stdout).not.toContain(TG_SECRET);
+        return r.stdout;
+      };
+      const before = statusLines();
+      expect(before).toContain("\n[발송] WA_SEND_ENABLED=false · TG_SEND_ENABLED=false (false = 아무것도 보내지 않음)\n");
+      // the WhatsApp lines are byte for byte what webhook_status / link_status print, and Telegram follows them
+      expect(before).toContain(
+        wa +
+          `[Telegram 웹훅] Cloud Run 전달(W2′ — WhatsApp 과 같은 중계) · ${RUN_URL}/webhooks/telegram\n` +
+          "  수신기 꺼짐 — sudo g9crm cred set telegram (CRM 전용으로 새로 만든 봇의 토큰)\n" +
+          "[Telegram 연결] 작업 꺼짐 — sudo g9crm cred set telegram\n" +
+          "[ERP 접속 포인트]\n",
+      );
+      for (const u of ["g9-crm-tg-webhook", "g9-crm-tg-worker"]) expect(vm.systemctl()).toContain(`is-active ${u}`);
+      expect(before).toMatch(/\n {2}tg-ingest-db {2}없음\n {2}tg-hook {7}없음\n {2}tg-token {6}없음\n/u);
+
+      vm.tgFiles({ ingest: true, token: true, hook: true });
+      expect(statusLines()).toContain("[Telegram 연결] 상태 파일 없음 — g9-crm-tg-worker 가 꺼져 있거나 시작 중 (sudo g9crm log tg-worker)\n");
+      mkdirSync(join(vm.root, "run"));
+      writeFileSync(
+        vm.statusFile,
+        JSON.stringify({
+          at: new Date().toISOString(),
+          bot: { username: "g9_example_bot", business: true },
+          webhook: { set: true, ours: true, pending: 0, last_error_at: null, last_error: null, error_kind: null },
+          connections: { allowed: 1, pending: 1, denied: 0, disabled: 0, can_reply: 0, extra_rights: 0 },
+          inbox: { pending: 0, held: 2, parked: 0 },
+          media: { pending: 0, failed: 0, too_large: 0 },
+          last_update_at: null,
+        }),
+      );
+      const after = statusLines();
+      expect(after).toContain(
+        `[Telegram 웹훅] Cloud Run 전달(W2′ — WhatsApp 과 같은 중계) · ${RUN_URL}/webhooks/telegram\n` +
+          "  수신기 켬(127.0.0.1:8793 — 비밀 헤더가 맞는 Business 업데이트만 보관) · 등록 확인: sudo g9crm tg status\n" +
+          "[Telegram 연결] 봇 @g9_example_bot · 웹훅 정상(대기 0) · 회사 계정 허용 1 · 대기 1 · 보류 2 · 첨부 대기 0\n" +
+          "!! 허용 대기 중인 Telegram 계정 1 — sudo g9crm tg allow\n" +
+          "[ERP 접속 포인트]\n",
+      );
+      // status never runs crm with the bot token or the webhook secret (it reads the worker's file)
+      expect(vm.allEnvNames().length).toBeGreaterThan(0);
+      for (const names of vm.allEnvNames()) for (const k of ["TG_BOT_TOKEN", "TG_WEBHOOK_SECRET"]) expect(names).not.toContain(k);
+    } finally {
+      vm.cleanup();
+    }
+  });
 });
 
 // ------------------------------------------------------------------ bootstrap.sh against a fake gcloud
@@ -1025,7 +1692,14 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
  * A kit folder (cloud/ only) and a fake gcloud that keeps a little state: whether the VMs and the relay service exist,
  * the CRM VM's metadata, the firewall rules. Every call is recorded (arguments separated by \x1f).
  */
-function fakeCloud(state: { vm?: boolean; relay?: boolean; relayImage?: string; relayReady?: string; relayCreated?: string; meta?: Record<string, string>; nat?: string; deployFail?: string; noAllUsers?: boolean; exclusion?: boolean } = {}) {
+// `sudo g9crm cred status` on a VM after setup, before any WhatsApp / Telegram credential (as g9crm prints it)
+const CRED_STATUS: Record<string, "있음" | "없음"> = { db: "있음", "ingest-db": "있음", anthropic: "없음", "wa-hook": "없음", "wa-ids": "없음", "wa-token": "없음", "tg-ingest-db": "있음", "tg-hook": "없음", "tg-token": "없음", mq: "있음" };
+const credStatusText = (over: Record<string, "있음" | "없음"> = {}) =>
+  Object.entries({ ...CRED_STATUS, ...over })
+    .map(([k, v]) => `${k.padEnd(13)} ${v}\n`)
+    .join("");
+
+function fakeCloud(state: { vm?: boolean; relay?: boolean; relayImage?: string; relayReady?: string; relayCreated?: string; meta?: Record<string, string>; nat?: string; deployFail?: string; noAllUsers?: boolean; exclusion?: boolean; cred?: Record<string, "있음" | "없음"> } = {}) {
   const root = tmp("g9-boot-");
   const kit = join(root, "kit/g9-crm-kit");
   const s = join(root, "state");
@@ -1043,7 +1717,7 @@ function fakeCloud(state: { vm?: boolean; relay?: boolean; relayImage?: string; 
   if (state.deployFail) writeFileSync(join(s, "deploy_fail"), state.deployFail);
   if (state.noAllUsers) writeFileSync(join(s, "no_allusers"), "");
   writeFileSync(join(s, "sink.json"), JSON.stringify({ name: "_Default", exclusions: state.exclusion ? [{ name: "g9-crm-wa-relay-logs" }] : [] }));
-  writeFileSync(join(s, "cred_status"), "db         있음\ningest-db  있음\nanthropic  없음\nwa-hook    없음\nwa-ids     없음\nwa-token   없음\nmq         있음\n");
+  writeFileSync(join(s, "cred_status"), credStatusText(state.cred));
   writeFileSync(
     join(bin, "gcloud"),
     `#!/bin/bash
@@ -1150,10 +1824,49 @@ describe.skipIf(!JQ)("bootstrap.sh with a fake gcloud", () => {
       expect(r.stdout).toContain(`전달 확인: ${RUN_URL} → g9-crm caddy 응답함 (/privacy 404)`);
       for (const step of ["sudo g9crm cred set wa-hook", "sudo g9crm wa app <앱 ID> <설정 ID>", "sudo g9crm privacy", "Verify and save", "smb_app_state_sync", "sudo g9crm wa connect", "sudo g9crm wa status", "sudo g9crm wa sync"]) expect(r.stdout).toContain(step);
       expect(r.stdout).toContain("아직 없는 것: anthropic");
-      expect(r.stdout).not.toMatch(/아직 없는 것:.*wa-/u);
+      expect(r.stdout).not.toMatch(/아직 없는 것:.*(wa|tg)-/u);
       expect(r.stdout).toContain("crm-ok mq-ok");
+      // Telegram: its own block after WhatsApp's, the same address and relay (nothing redeployed for it)
+      const lines = r.stdout.split("\n");
+      const at = lines.indexOf(`Telegram 웹훅: ${RUN_URL}/webhooks/telegram (같은 중계 — 재배포 없음)`);
+      expect(at).toBeGreaterThan(lines.findIndex((l) => l.startsWith("WhatsApp 웹훅: ")));
+      expect(lines.slice(at + 1, at + 7)).toEqual([
+        "  Telegram 순서(WhatsApp 과 따로 — 받기만, 회사 Telegram 계정의 1:1 대화):",
+        "    ① @BotFather: 새 봇 /newbot (경매 분석 알림 봇과 다른 봇) → Bot Settings › Business Mode 켜기",
+        "    ② sudo g9crm cred set telegram          봇 토큰(화면에 안 보임) → 웹훅 비밀 값 · 웹훅 등록까지",
+        "    ③ 회사 Telegram 계정 앱 › 설정 › Telegram Business › 챗봇 → @봇 연결, 권한은 모두 끄기(받기만)",
+        "    ④ sudo g9crm tg status → sudo g9crm tg allow   연결한 회사 계정 허용(그때부터 기록)",
+        "    ⑤ 다른 계정에서 시험 메시지 → CRM 화면 확인",
+      ]);
+      expect(lines.filter((l) => l.startsWith("Telegram 웹훅:"))).toHaveLength(1);
+      expect(lines[at + 7]).toMatch(/^다음: /u);
+      expect(c.find("run", "deploy")).toHaveLength(1);
     } finally {
       c.cleanup();
+    }
+  });
+
+  it("the summary: Telegram registered, a missing Telegram ingest role reported as a broken install (WhatsApp / Telegram credentials never are)", () => {
+    const done = fakeCloud({ vm: true, relay: true, meta: { "g9-crm-webhook-mode": "cloudrun" }, exclusion: true, cred: { anthropic: "있음", "tg-hook": "있음", "tg-token": "있음" } });
+    try {
+      const r = done.run();
+      expect(r.code, r.stdout).toBe(0);
+      expect(r.stdout).toContain("    ② sudo g9crm cred set telegram          봇 토큰(화면에 안 보임) → 웹훅 비밀 값 · 웹훅 등록까지 — 등록됨\n");
+      expect(r.stdout).toContain("자격 증명: (WhatsApp · Telegram 외) 모두 등록됨 — sudo g9crm status 로 확인");
+      expect(r.stdout).not.toContain("아직 없는 것");
+    } finally {
+      done.cleanup();
+    }
+    // an install older than 0.9.0 (no tg-ingest-db.env): reported with the hint; the token alone is not "registered"
+    const old = fakeCloud({ vm: true, relay: true, meta: { "g9-crm-webhook-mode": "cloudrun" }, exclusion: true, cred: { "tg-ingest-db": "없음", "tg-token": "있음" } });
+    try {
+      const r = old.run();
+      expect(r.code, r.stdout).toBe(0);
+      expect(r.stdout).toContain("아직 없는 것: anthropic tg-ingest-db \n");
+      expect(r.stdout).toContain("  (tg-ingest-db 가 없으면 설치가 잘못된 것 — 이 명령을 다시 실행하세요)");
+      expect(r.stdout).toContain("웹훅 비밀 값 · 웹훅 등록까지\n");
+    } finally {
+      old.cleanup();
     }
   });
 
@@ -1205,6 +1918,7 @@ describe.skipIf(!JQ)("bootstrap.sh with a fake gcloud", () => {
       expect(metadataOf(domain.find("compute", "instances", "add-metadata", "g9-crm")[0]!)).toContain("|g9-crm-webhook-host=wa.example.com|g9-crm-webhook-mode=domain|g9-crm-public-url=https://wa.example.com|");
       expect(r.stdout).toContain("DNS A 레코드: wa.example.com -> 34.64.0.10");
       expect(r.stdout).toContain("Meta 콜백 URL:           https://wa.example.com/webhooks/whatsapp");
+      expect(r.stdout).toContain("\nTelegram 웹훅: https://wa.example.com/webhooks/telegram (같은 도메인 — 바꿀 것 없음)\n");
     } finally {
       domain.cleanup();
     }
@@ -1216,16 +1930,20 @@ describe.skipIf(!JQ)("bootstrap.sh with a fake gcloud", () => {
       expect(off.find("services", "enable")[0]).not.toContain("run.googleapis.com");
       expect(metadataOf(off.find("compute", "instances", "add-metadata", "g9-crm")[0]!)).toContain("|g9-crm-webhook-host=|g9-crm-webhook-mode=|g9-crm-public-url=|");
       expect(r.stdout).toContain("WhatsApp 웹훅: 꺼짐");
+      expect(r.stdout).toContain("\nTelegram 웹훅: 꺼짐 — WhatsApp 과 같은 공개 주소를 씀(WEBHOOK_MODE=cloudrun)\n");
+      expect(r.stdout).not.toContain("/webhooks/telegram");
     } finally {
       off.cleanup();
     }
   });
 
   it("WEBHOOK_MODE=off removes the relay service and points at a left-over external IP", () => {
-    const c = fakeCloud({ vm: true, relay: true, nat: "34.64.0.10", meta: { "g9-crm-webhook-mode": "cloudrun" } });
+    const c = fakeCloud({ vm: true, relay: true, nat: "34.64.0.10", meta: { "g9-crm-webhook-mode": "cloudrun" }, cred: { "tg-token": "있음", "tg-hook": "있음" } });
     try {
       const r = c.run({ WEBHOOK_MODE: "off" });
       expect(r.code, r.stdout).toBe(0);
+      // a bot that had its webhook here: say how to take it off at Telegram (deleteWebhook needs only the token)
+      expect(r.stdout).toContain("\nTelegram 웹훅: 꺼짐 — 봇에 웹훅을 등록했었다면 CRM 가상 머신에서 sudo g9crm tg webhook off\n");
       expect(c.find("run", "services", "delete", "g9-crm-wa-relay")).toHaveLength(1);
       expect(c.find("run", "deploy")).toEqual([]);
       expect(metadataOf(c.find("compute", "instances", "add-metadata", "g9-crm")[0]!)).toContain("|g9-crm-webhook-mode=|g9-crm-public-url=|");
@@ -1312,5 +2030,51 @@ describe.skipIf(!JQ)("bootstrap.sh with a fake gcloud", () => {
     } finally {
       closed.cleanup();
     }
+  });
+});
+
+// ------------------------------------------------------------------ make_kit.sh: secret-looking values stop the build
+
+describe("make_kit.sh secret patterns", () => {
+  const MAKE_KIT = join(CLOUD, "make_kit.sh");
+  /** The lines of INPUT that make_kit's SECRET_RE grep would stop the kit build on. */
+  const caught = (input: string): string[] => {
+    const r = bash(`eval "$(sed -n '/^SECRET_RE=(/,/)$/p' "$MK")"; printf '%s' "$INPUT" | grep -E "\${SECRET_RE[@]}" || true`, { MK: MAKE_KIT, INPUT: input });
+    expect([r.code, r.stderr]).toEqual([0, ""]);
+    return r.stdout.split("\n").filter(Boolean);
+  };
+
+  it("catch the Telegram values (bot token, webhook secret, the ingest role's URL) and still the WhatsApp ones", () => {
+    const lines = [
+      `TG_BOT_TOKEN=${TG_TOKEN}`,
+      `TG_WEBHOOK_SECRET=${TG_SECRET}`,
+      `CRM_TG_INGEST_DATABASE_URL=postgresql://crm_tg_ingest:${"a1".repeat(24)}@127.0.0.1:5432/crm`,
+      // a token as @BotFather issues it (bot id, ":AA", 33 more), wherever it stands
+      `curl https://api.telegram.org/bot1234567890:AA${"x".repeat(33)}/getMe`,
+      `CRM_WA_INGEST_DATABASE_URL=postgresql://crm_wa_ingest:${"a1".repeat(24)}@127.0.0.1:5432/crm`,
+      `WA_ACCESS_TOKEN=${TOKEN}`,
+    ];
+    expect(caught(lines.join("\n") + "\n")).toEqual(lines);
+  });
+
+  it("leave alone what the scripts and the code legitimately say", () => {
+    const fine = [
+      'write_secret_env "$CREDS/tg-token.env" "TG_BOT_TOKEN=$BOT_TOKEN"',
+      'write_secret_env "$CREDS/tg-hook.env" "TG_WEBHOOK_SECRET=$SECRET"',
+      'write_db_env tg-ingest-db.env "CRM_TG_INGEST_DATABASE_URL=postgresql://crm_tg_ingest:$tpw@$PG_HOST:$PG_PORT/crm"',
+      "TG_BOT_TOKEN_FILE=/run/credentials/tg-token",
+      "| `tg-hook.env` | `TG_WEBHOOK_SECRET=<64 hex>` |",
+      "ask BOT_TOKEN '^[0-9]{5,16}:[A-Za-z0-9_-]{30,64}$'",
+    ];
+    expect(caught(fine.join("\n") + "\n")).toEqual([]);
+  });
+
+  it("find nothing in what the kit ships today: cloud/ (as make_kit copies it) and the TypeScript the dist is built from", () => {
+    const r = bash(
+      `eval "$(sed -n '/^SECRET_RE=(/,/)$/p' "$MK")"
+       cd "$ROOT" && grep -rIlE "\${SECRET_RE[@]}" --exclude=make_kit.sh --exclude='*.tgz' --exclude='*.env' --exclude-dir=.creds --exclude='*.key' --exclude='*.pass' --exclude='*.pem' cloud packages/*/src package.json package-lock.json packages/*/package.json || true`,
+      { MK: MAKE_KIT, ROOT },
+    );
+    expect([r.stdout, r.stderr]).toEqual(["", ""]);
   });
 });

@@ -4,7 +4,9 @@
  * after that the auction-lot information and photos may go out through the channel adapter.
  * Rejection enqueues nothing. Used by the agent and by the admin screen's approval queue. A plan whose
  * recipient withdrew consent after it was made (crm_consents, targeting.ts consentBlocks) cannot be approved; the same
- * holds for a message drafted on the Apps Script screen (kind draft, cloud/bridge.ts).
+ * holds for a message drafted on the Apps Script screen (kind draft, cloud/bridge.ts). Neither can a dispatch on a
+ * channel the CRM cannot send on yet: Telegram, received since kit 0.9.0 and sent from kit 0.9.1 - such a dispatch is
+ * rejected instead (nothing creates one: the screen refuses Telegram drafts and targeting has no Telegram channel).
  */
 import { CrmRepository, type DispatchRow } from "../storage/repository.js";
 import { consentBlocks } from "./targeting.js";
@@ -12,6 +14,11 @@ import { consentBlocks } from "./targeting.js";
 /** The recipient withdrew consent since the plan was made: reject it instead. */
 export class ConsentWithdrawnError extends Error {
   override name = "ConsentWithdrawnError";
+}
+
+/** The dispatch's channel has no sending in this kit (Telegram until 0.9.1): reject it instead. */
+export class SendUnavailableError extends Error {
+  override name = "SendUnavailableError";
 }
 
 export interface Decider {
@@ -40,6 +47,8 @@ export class DispatchApprovals {
   async approve(dispatchId: string, who: Decider): Promise<void> {
     const row = (await this.repo.listDispatches()).find((d) => d.dispatch_id === dispatchId);
     const channel = typeof row?.channel === "string" ? row.channel : "unknown";
+    // Telegram is receive-only in this kit: an approved Telegram dispatch would wait in the outbox for a sender that does not exist
+    if (row?.status === "pending_approval" && channel.trim().toLowerCase() === "telegram") throw new SendUnavailableError("Telegram 발송은 아직 없습니다 — 반려하세요");
     const stored = typeof row?.inquiry_id === "string" ? await this.repo.getInquiry(row.inquiry_id) : null;
     // a message drafted on the screen (kind draft) has no inquiry: an opt-out after it was written blocks it the same way
     const firstRecipient = Array.isArray(row?.recipient_ids) ? row.recipient_ids.map(String)[0] : undefined;

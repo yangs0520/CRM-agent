@@ -491,6 +491,95 @@ SELECT e.id, d.deal_id, e.kind, crm_erp_deal_snapshot(d)
  ORDER BY e.id;
 `,
   },
+  {
+    version: "010_telegram",
+    sql: `
+-- Telegram receive (kit 0.9.0, docs/TELEGRAM_CHANNEL_REVIEW.md): a Business-mode "connected bot" on the company Telegram
+-- account. Ids, usernames, names and texts are personal data: they stay in this database. The bot token is never stored.
+ALTER TABLE crm_customer_identities DROP CONSTRAINT crm_customer_identities_kind_check;
+ALTER TABLE crm_customer_identities ADD CONSTRAINT crm_customer_identities_kind_check
+  CHECK (kind IN ('wa_id','wa_bsuid','wa_parent_bsuid','wa_username','phone_e164','email','tg_user_id','tg_username'));
+
+-- Telegram webhook bodies. The ingest role crm_tg_ingest may only INSERT and SELECT (id) (deployment grants, setup_crm_vm.sh).
+-- update_id is the dedupe key while Telegram may redeliver (it keeps undelivered updates 24 h); the worker sets it to NULL
+-- 48 h after the row is finished, because Telegram restarts update ids at random after a week without updates.
+CREATE TABLE crm_tg_inbox (
+  id bigserial PRIMARY KEY,
+  update_id bigint UNIQUE CHECK (update_id >= 0),
+  raw bytea NOT NULL,                          -- emptied when the whole update was foreign (another or a denied account)
+  received_at timestamptz NOT NULL DEFAULT now(),
+  attempts integer NOT NULL DEFAULT 0,
+  next_attempt_at timestamptz NOT NULL DEFAULT now(),  -- also the lease of a claimed row
+  processed_at timestamptz,
+  parked_at timestamptz,                       -- after 5 failed attempts a person looks at it
+  held_connection text,                        -- waiting for \`g9crm tg allow\` (or a connection to be enabled again)
+  held_at timestamptz,
+  last_error text,                             -- error class only, never payload text
+  result jsonb                                 -- counts only
+);
+CREATE INDEX crm_tg_inbox_pending ON crm_tg_inbox (next_attempt_at) WHERE processed_at IS NULL AND parked_at IS NULL AND held_connection IS NULL;
+CREATE INDEX crm_tg_inbox_held ON crm_tg_inbox (held_connection) WHERE held_connection IS NOT NULL;
+
+-- Business connections the bot has seen (business_connection updates, or getBusinessConnection on a cache miss).
+CREATE TABLE crm_tg_connections (
+  connection_id text PRIMARY KEY,
+  owner_user_id bigint NOT NULL,
+  owner_chat_id bigint,
+  owner_username text,
+  owner_name text,
+  is_enabled boolean NOT NULL,
+  rights jsonb NOT NULL DEFAULT '{}',
+  connected_at timestamptz,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX crm_tg_connections_owner ON crm_tg_connections (owner_user_id);
+
+-- The allowlist: business accounts (owner user ids) whose chats the CRM records. Anyone can connect a public bot to
+-- their own business account, so nothing is recorded for an owner until \`g9crm tg allow\`.
+CREATE TABLE crm_tg_owners (
+  owner_user_id bigint PRIMARY KEY,
+  status text NOT NULL CHECK (status IN ('allowed','denied')),
+  decided_at timestamptz NOT NULL DEFAULT now(),
+  decided_by text NOT NULL
+);
+
+-- Telegram profile of a customer (name masking, the 0.9.1 24-hour rule).
+CREATE TABLE crm_tg_contacts (
+  customer_id text PRIMARY KEY REFERENCES crm_customers(customer_id) ON DELETE CASCADE,
+  tg_user_id bigint NOT NULL UNIQUE,
+  username text,
+  first_name text,
+  last_name text,
+  language_code text,
+  owner_user_id bigint,
+  last_inbound_at timestamptz,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- Attachment downloads (getFile ≤ 20 MB) into the CRM bucket, retried apart from the inbox.
+CREATE TABLE crm_tg_media (
+  id bigserial PRIMARY KEY,
+  message_id text NOT NULL REFERENCES crm_messages(message_id) ON DELETE CASCADE,
+  idx integer NOT NULL,
+  file_id text NOT NULL,
+  file_unique_id text NOT NULL,
+  kind text NOT NULL,
+  mime_type text,
+  size bigint,
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','stored','too_large','failed','skipped')),
+  attempts integer NOT NULL DEFAULT 0,
+  next_attempt_at timestamptz NOT NULL DEFAULT now(),
+  object_name text,
+  sha256 text,
+  stored_size bigint,
+  last_error text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (message_id, idx)
+);
+CREATE INDEX crm_tg_media_pending ON crm_tg_media (next_attempt_at) WHERE status = 'pending';
+`,
+  },
 ];
 
 /** Apply pending migrations; returns the versions applied now. */

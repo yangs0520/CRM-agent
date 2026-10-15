@@ -51,7 +51,8 @@ const MAX_ENTRIES = 100;
 const CHALLENGE = /^[0-9A-Za-z_-]{1,64}$/u;
 const HANDSHAKE_KEYS = ["hub.challenge", "hub.mode", "hub.verify_token"];
 
-function reply(res: ServerResponse, status: number, body: string, extra: Record<string, string> = {}): void {
+/** A text/plain reply, never cached or sniffed (the Telegram webhook answers with it too: never JSON, see telegram/webhook-server.ts). */
+export function reply(res: ServerResponse, status: number, body: string, extra: Record<string, string> = {}): void {
   const data = Buffer.from(body, "utf8");
   res.writeHead(status, {
     "Content-Type": "text/plain; charset=utf-8",
@@ -64,7 +65,7 @@ function reply(res: ServerResponse, status: number, body: string, extra: Record<
 }
 
 /** The body, or "too-large" once the running total passes `max` (the rest is drained and discarded). */
-function readBody(req: IncomingMessage, max: number): Promise<Buffer | "too-large" | "aborted"> {
+export function readBody(req: IncomingMessage, max: number): Promise<Buffer | "too-large" | "aborted"> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let size = 0;

@@ -36,25 +36,26 @@
  * greetings / unknown texts - whose parse names vehicle constraints becomes an inquiry, written in one
  * transaction with its claim-check outbox message (crm.inquiry, inquiry_id only; PRD X1). Draft texts
  * sent before the customer withdrew all consent ("… Sorento", then STOP) are closed without an inquiry.
+ * The flusher is shared with the Telegram worker (../messages/drafts.ts); this worker closes WhatsApp
+ * drafts only (source, consent channel and routing key inquiry.whatsapp).
  *
  * Logs carry ids and counts only.
  */
-import { WaAccountUpdateValue, WaContact, WaMessage, WaMetadata, WaStateSyncItem, WaStatus, WaWebhook, waTime, type Inquiry } from "@crm/contracts";
+import { WaAccountUpdateValue, WaContact, WaMessage, WaMetadata, WaStateSyncItem, WaStatus, WaWebhook, waTime } from "@crm/contracts";
 import type { ClassifyInput } from "../messages/classify.js";
+import { DEBOUNCE_SECONDS, DRAFT_MAX_SECONDS, DraftFlusher, type InquiryParserLike } from "../messages/drafts.js";
 import { attachmentType, logMessage, messageLanguage, MessageClassifier } from "../messages/log.js";
-import type { ParseOptions } from "../parser/rules.js";
 import { InquiryParser } from "../parser/index.js";
 import type { Db } from "../storage/db.js";
-import { MessageRepository, type MediaMeta, type StoredMessage } from "../storage/messages.js";
+import { MessageRepository, type MediaMeta } from "../storage/messages.js";
 import { CrmRepository } from "../storage/repository.js";
 import { META_ID_RE, WaOnboardingRepository } from "../storage/wa-onboarding.js";
 import type { WaAccount } from "./config.js";
 import { applyAddressBookChange, linkNewKey, resolveWaCustomer, waDigits, type WaParty } from "./customers.js";
 import { accountNoticeFor } from "./ours.js";
 
-export interface InquiryParserLike {
-  parse(text: string, customerId: string, opts?: ParseOptions): Promise<Inquiry>;
-}
+// moved to the shared flusher (../messages/drafts.ts); still exported from here
+export { DEBOUNCE_SECONDS, DRAFT_MAX_SECONDS, groupDrafts, type InquiryParserLike } from "../messages/drafts.js";
 
 export interface InboundOptions {
   /** Clock (tests use a fixed one). */
@@ -73,8 +74,6 @@ export interface InboundOptions {
   account?: WaAccount | null;
 }
 
-export const DEBOUNCE_SECONDS = 90;
-export const DRAFT_MAX_SECONDS = 600;
 export const STALE_SECONDS = (7 * 24 + 1) * 3600;
 export const FUTURE_SECONDS = 300;
 
@@ -180,13 +179,6 @@ export function consentFromPayload(payload: string | null): { purpose: "marketin
   return null;
 }
 
-const hasVehicleConstraints = (q: Inquiry): boolean =>
-  q.makes.length > 0 || q.models.length > 0 || q.body_types.length > 0 || q.fuels.length > 0 || q.transmissions.length > 0 ||
-  q.year_min !== null || q.year_max !== null || q.budget_min !== null || q.budget_max !== null || q.mileage_max !== null;
-
-const isInquiryLabel = (l: string) => l.startsWith("inquiry.");
-const isPlainOther = (l: string) => l === "other.unknown" || l === "other.greeting" || l === "other.thanks";
-
 export class WhatsAppInbound {
   readonly messages: MessageRepository;
   readonly crm: CrmRepository;
@@ -196,6 +188,7 @@ export class WhatsAppInbound {
   private readonly now: () => Date;
   private readonly parser: InquiryParserLike;
   private readonly log: (line: string) => void;
+  private readonly drafts: DraftFlusher;
   private readonly o: Required<Pick<InboundOptions, "debounceSeconds" | "draftMaxSeconds" | "staleSeconds" | "futureSeconds" | "batchSize" | "leaseSeconds">>;
 
   constructor(
@@ -218,6 +211,18 @@ export class WhatsAppInbound {
       batchSize: opts.batchSize ?? 20,
       leaseSeconds: opts.leaseSeconds ?? 300,
     };
+    this.drafts = new DraftFlusher({
+      db,
+      messages: this.messages,
+      crm: this.crm,
+      parser: this.parser,
+      log: this.log,
+      now: this.now,
+      debounceSeconds: this.o.debounceSeconds,
+      draftMaxSeconds: this.o.draftMaxSeconds,
+      channel: "whatsapp",
+      logPrefix: "wa-worker",
+    });
   }
 
   /** Everything due now: inbox rows until none is left, then the drafts whose quiet period ended. */
@@ -603,78 +608,12 @@ export class WhatsAppInbound {
   }
 
   /**
-   * Close the drafts whose quiet period ended: an inquiry (plus its outbox message, same transaction)
+   * Close the WhatsApp drafts whose quiet period ended: an inquiry (plus its outbox message, same transaction)
    * when the joined text asks for vehicles, otherwise the texts stay conversation items for sales.
    */
   async flushDrafts(): Promise<{ inquiries: number; closed: number }> {
-    const now = this.now().getTime();
-    let inquiries = 0;
-    let closed = 0;
-    for (const customerId of await this.messages.draftCustomers()) {
-      const drafts = await this.db.transaction((tx) => this.messages.draftMessages(customerId, tx));
-      // texts sent up to the customer's newest withdrawal of all consent are no request any more
-      const revoked = await this.messages.revokedAllAt(customerId, "whatsapp");
-      const withdrawn = revoked ? drafts.filter((m) => Date.parse(m.sent_at) <= Date.parse(revoked)).map((m) => m.message_id) : [];
-      if (withdrawn.length) {
-        await this.db.transaction((tx) => this.messages.closeDraft(withdrawn, null, tx));
-        closed += 1;
-        this.log(`wa-worker draft customer=${customerId} closed after opt-out messages=${withdrawn.length}`);
-      }
-      const rows = drafts.filter((m) => !withdrawn.includes(m.message_id));
-      // an older group is always ready: the next group started more than `debounce` after its last text
-      for (const group of groupDrafts(rows, this.o.debounceSeconds, this.o.draftMaxSeconds)) {
-        const first = Date.parse(group[0]!.sent_at);
-        const last = Date.parse(group.at(-1)!.sent_at);
-        const ready = now - last >= this.o.debounceSeconds * 1000 || now - first >= this.o.draftMaxSeconds * 1000;
-        if (!ready) continue;
-        const labels = group.flatMap((m) => m.labels.map((h) => h.label));
-        const asks = labels.some(isInquiryLabel) || labels.every(isPlainOther);
-        // parsed outside the transaction (a Claude parser may be slow); the rows are re-checked inside
-        let inquiry: Inquiry | null = null;
-        if (asks) {
-          let parsed: Inquiry;
-          try {
-            parsed = await this.parser.parse(group.map((m) => m.text ?? "").join("\n"), customerId, { now: group.at(-1)!.sent_at, overrides: { source: "whatsapp" } });
-          } catch (err) {
-            // the draft stays and is tried again on the next pass
-            this.log(`wa-worker draft customer=${customerId} parse failed error=${(err as Error).name}`);
-            continue;
-          }
-          if (hasVehicleConstraints(parsed)) inquiry = { ...parsed, source: "whatsapp", status: "new" };
-        }
-        const ids = group.map((m) => m.message_id);
-        const wrote = await this.db.transaction(async (tx) => {
-          const still = new Set((await this.messages.draftMessages(customerId, tx)).map((m) => m.message_id));
-          if (!ids.every((id) => still.has(id))) return false;
-          if (inquiry) {
-            await this.crm.upsertInquiry(inquiry, tx);
-            await this.crm.enqueue({ message_id: inquiry.inquiry_id, exchange: "crm.inquiry", routing_key: "inquiry.whatsapp", payload: { inquiry_id: inquiry.inquiry_id } }, tx);
-          }
-          await this.messages.closeDraft(ids, inquiry?.inquiry_id ?? null, tx);
-          return true;
-        });
-        if (!wrote) continue;
-        closed += 1;
-        if (inquiry) {
-          inquiries += 1;
-          this.log(`wa-worker inquiry=${inquiry.inquiry_id} customer=${customerId} messages=${ids.length}`);
-        }
-      }
-    }
-    return { inquiries, closed };
+    return this.drafts.flush();
   }
-}
-
-/** Split a customer's draft texts: a new group after a gap longer than `debounce`, or when the group is `max` old. */
-export function groupDrafts(rows: readonly StoredMessage[], debounceSeconds: number, maxSeconds: number): StoredMessage[][] {
-  const groups: StoredMessage[][] = [];
-  for (const m of rows) {
-    const g = groups.at(-1);
-    const t = Date.parse(m.sent_at);
-    if (g && t - Date.parse(g.at(-1)!.sent_at) <= debounceSeconds * 1000 && t - Date.parse(g[0]!.sent_at) <= maxSeconds * 1000) g.push(m);
-    else groups.push([m]);
-  }
-  return groups;
 }
 
 /** Elements of a raw array that parse; the others are counted as malformed. */

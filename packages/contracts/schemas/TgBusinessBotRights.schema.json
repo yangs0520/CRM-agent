@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "can_reply": {
+      "type": "boolean"
+    },
+    "can_read_messages": {
+      "type": "boolean"
+    },
+    "can_delete_sent_messages": {
+      "type": "boolean"
+    },
+    "can_delete_all_messages": {
+      "type": "boolean"
+    },
+    "can_edit_name": {
+      "type": "boolean"
+    },
+    "can_edit_bio": {
+      "type": "boolean"
+    },
+    "can_edit_profile_photo": {
+      "type": "boolean"
+    },
+    "can_edit_username": {
+      "type": "boolean"
+    },
+    "can_change_gift_settings": {
+      "type": "boolean"
+    },
+    "can_view_gifts_and_stars": {
+      "type": "boolean"
+    },
+    "can_convert_gifts_to_stars": {
+      "type": "boolean"
+    },
+    "can_transfer_and_upgrade_gifts": {
+      "type": "boolean"
+    },
+    "can_transfer_stars": {
+      "type": "boolean"
+    },
+    "can_manage_stories": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": {}
+}

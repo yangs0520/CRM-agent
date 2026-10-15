@@ -13,7 +13,8 @@ export async function resetTestDb(db: Db): Promise<void> {
        crm_dispatches, crm_outbox, crm_customer_vectors, crm_customer_blocks, crm_agent_state, crm_searches,
        crm_customer_identities, crm_customer_merge_candidates, crm_wa_inbox, crm_messages, crm_message_label_log,
        crm_wa_status_events, crm_wa_contacts, crm_consents, crm_classifier_models, crm_cloud_requests, crm_deals, crm_deal_events,
-       crm_customer_notes, crm_wa_onboarding_events, crm_wa_address_book, crm_erp_outbox RESTART IDENTITY CASCADE;
+       crm_customer_notes, crm_wa_onboarding_events, crm_wa_address_book, crm_erp_outbox,
+       crm_tg_inbox, crm_tg_connections, crm_tg_owners, crm_tg_contacts, crm_tg_media RESTART IDENTITY CASCADE;
      ALTER SEQUENCE crm_deal_no RESTART WITH 1`,
   );
 }

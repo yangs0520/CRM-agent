@@ -1,9 +1,13 @@
 /**
  * The bucket bridge (cloud/bridge.ts) against a local GCS mock and PGlite: the state files the Apps Script reads
  * (shape, redaction), the requests it writes (approve / reject / relabel / state and every refusal), change-only
- * uploads, the metadata token cache and the `crm cloud-sync` command. Synthetic data only.
+ * uploads, the metadata token cache and the `crm cloud-sync` command; and a Telegram customer (kit 0.9.0, receive
+ * only) on every screen: the exported fields, the names masked, the draft and approval refusals, the admin screen.
+ * Synthetic data only.
  */
 import { mkdtempSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { request as httpRequest, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -17,13 +21,17 @@ import { MqBackend } from "../src/cloud/mq-backend.js";
 import { AmqpSearchClient } from "../src/mq/client.js";
 import { ReleaseAwareEmbedder, ReleaseTracker } from "../src/mq/release.js";
 import { RoundTracker } from "../src/mq/rounds.js";
-import { AgentConfig, SearchRequest, SearchResponse, type LotPrice } from "@crm/contracts";
+import { AgentConfig, Customer, SearchRequest, SearchResponse, type LotPrice } from "@crm/contracts";
 import { FakeBroker } from "./helpers/fake-amqp.js";
-import { CrmRepository, DealRepository, MessageRepository, type Db } from "../src/storage/index.js";
+import { startAdminServer } from "../src/admin/server.js";
+import { customerAliases } from "../src/messages/aliases.js";
+import { hitsFromExtraction, type ClaudeMessageLabeler } from "../src/messages/claude.js";
+import { CrmRepository, DealRepository, MessageRepository, SettingsStore, type Db } from "../src/storage/index.js";
 import { DispatchApprovals } from "../src/v6/approvals.js";
+import { channelDecision } from "../src/v6/channels.js";
 import { KIT_VERSION } from "../src/version.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
-import { AAA_LIVE_DATE, putAaaDay, seedCloud, SEED_EMAIL, SEED_KEY, SEED_PHONE } from "./helpers/cloud-seed.js";
+import { AAA_LIVE_DATE, putAaaDay, seedCloud, seedTelegram, SEED_EMAIL, SEED_KEY, SEED_PHONE, SEED_TG } from "./helpers/cloud-seed.js";
 import { startGcsMock, type GcsMock } from "./helpers/gcs-mock.js";
 
 const NOW = new Date("2026-10-11T03:00:00.000Z"); // 12:00 KST
@@ -885,7 +893,7 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
     expect(c.window_hours).toBe(24);
     expect(c.customers).toEqual([
       {
-        customer_id: "C1", name: "Test Aziz", phone_last4: "4567", country: "UZ", lang: "ru", channel: "whatsapp", quote_currency: null, since: "2026-09-01T00:00:00.000Z", // its first message
+        customer_id: "C1", name: "Test Aziz", phone_last4: "4567", tg_last4: null, country: "UZ", lang: "ru", channel: "whatsapp", quote_currency: null, since: "2026-09-01T00:00:00.000Z", // its first message
         last_in_at: "2026-10-11T01:00:00.000Z", consent: null, counts: { in: 2, out: 1, echo: 0, open: 1, inquiries: 1, dispatches: 1 }, last_at: NOW.toISOString(),
       },
     ]);
@@ -1060,5 +1068,204 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
       ok: true,
       request: { schema_version: 1, id: base.id, kind: "DEAL_STAGE", actor: APPROVER, note: "n", deal_id: "D-0001", stage: 7, amount: 100.5, paid_on: "2026-10-11", message_id: "m1" },
     });
+  });
+});
+
+describe("Telegram customers (kit 0.9.0: receive only)", () => {
+  const TG_DRAFT_REFUSAL = "Telegram 발송은 아직 꺼져 있습니다(키트 0.9.1 예정) — Telegram Web 에서 직접 답하세요";
+  const TG_APPROVE_REFUSAL = "Telegram 발송은 아직 없습니다 — 반려하세요";
+  const C = SEED_TG.customer_id;
+  const pass = (now: () => Date = () => NOW) => bridge({ now }).runOnce();
+
+  /** The loopback admin screen over this test's database. */
+  async function adminServer(extra: { messageLabeler?: () => ClaudeMessageLabeler } = {}): Promise<{ call: (method: string, path: string, body?: string) => Promise<{ status: number; text: string }>; close: () => Promise<void>; store: SettingsStore }> {
+    const store = new SettingsStore(db, "postgresql://db.internal:5432/crm");
+    const server: Server = await startAdminServer(store, {
+      port: 0, approvals: new DispatchApprovals(new CrmRepository(db), () => NOW.toISOString()), messages: new MessageRepository(db), now: () => NOW,
+      ...(extra.messageLabeler ? { messageLabeler: extra.messageLabeler } : {}),
+    });
+    const { port } = server.address() as AddressInfo;
+    const call = (method: string, path: string, body?: string) =>
+      new Promise<{ status: number; text: string }>((resolve, reject) => {
+        const headers: Record<string, string> = { Host: `127.0.0.1:${port}` };
+        if (body !== undefined) Object.assign(headers, { "Content-Type": "application/x-www-form-urlencoded", "Content-Length": String(Buffer.byteLength(body)) });
+        const req = httpRequest({ host: "127.0.0.1", port, method, path, headers }, (res) => {
+          const chunks: Buffer[] = [];
+          res.on("data", (c: Buffer) => chunks.push(c));
+          res.on("end", () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") }));
+        });
+        req.on("error", reject);
+        req.end(body);
+      });
+    return { call, store, close: () => new Promise<void>((r) => server.close(() => r())) };
+  }
+
+  it("exports the Telegram customer: channel, the id's last four digits (no phone, no username), last_in_at from crm_tg_contacts, edited / deleted, Telegram names masked", async () => {
+    const { inbound } = await seed();
+    const tg = await seedTelegram(db);
+    const state = await buildCloudState(db, { now: () => NOW });
+    // messages.json: newest first; the customer object names the channel and the id tail
+    const mine = state.messages.messages.filter((m) => m.channel === "telegram");
+    expect(mine.map((m) => [m.message_id, m.direction, m.edited, m.deleted])).toEqual([
+      [tg.inbound, "in", false, false],
+      [tg.deleted, "in", false, true],
+      [tg.echo, "echo", false, false],
+      [tg.edited, "in", true, false],
+    ]);
+    const customer = { customer_id: C, name: "Rustam Testov", phone_last4: null, tg_last4: "1234", country: null, lang: "ru", channel: "telegram" };
+    for (const m of mine) expect(m.customer).toEqual(customer);
+    // the stored name, the first and last name and the username (with or without "@") are masked; the deleted text is kept
+    const text = (id: string) => mine.find((m) => m.message_id === id)!.text_redacted;
+    expect(text(tg.edited)).toBe("Hi, [NAME] [NAME] here ([HANDLE]). Camry 2020 price please?");
+    expect(text(tg.echo)).toBe("We will check, [NAME].");
+    expect(text(tg.inbound)).toBe("[NAME] again: is the Camry still there?");
+    expect(text(tg.deleted)).toBe("wrong chat, sorry");
+    // a WhatsApp message: the same shape, no Telegram fields
+    expect(state.messages.messages.find((m) => m.message_id === inbound)).toMatchObject({ edited: false, deleted: false, customer: { phone_last4: "4567", tg_last4: null, channel: "whatsapp" } });
+    // customers.json: the card's newest live message is the Telegram one
+    const card = state.customers.customers.find((c) => c.customer_id === C)!;
+    expect(card).toEqual({
+      customer_id: C, name: "Rustam Testov", phone_last4: null, tg_last4: "1234", country: null, lang: "ru", channel: "telegram", quote_currency: null, since: "2026-10-11T00:30:00.000Z",
+      last_in_at: "2026-10-11T02:40:00.000Z", consent: null, counts: { in: 3, out: 0, echo: 1, open: 3, inquiries: 1, dispatches: 0 }, last_at: "2026-10-11T02:40:00.000Z",
+    });
+    expect(state.customers.customers.find((c) => c.customer_id === "C1")).toMatchObject({ tg_last4: null, last_in_at: "2026-10-11T01:00:00.000Z" });
+    // inquiries.json: source telegram, the customer with channel and tail, the text masked
+    const q = state.inquiries.inquiries.find((e) => e.id === "QTG1")!;
+    expect(q).toMatchObject({ source: "telegram", customer: { customer_id: C, name: "Rustam Testov", phone_last4: null, channel: "telegram", tg_last4: "1234" } });
+    expect(q.text_redacted).toBe("Camry 2020 price, [NAME] [NAME] [HANDLE]");
+    expect(state.inquiries.inquiries.find((e) => e.id === "Q1")!.customer).toEqual({ customer_id: "C1", name: "Test Aziz", phone_last4: "4567", channel: "whatsapp", tg_last4: null });
+    // nothing in the export carries the username, the whole id, the business account or the message keys
+    const all = JSON.stringify(state);
+    for (const s of [SEED_TG.username, String(SEED_TG.user_id), String(SEED_TG.owner_user_id), "b:7000000001", "Camry 2019"]) expect(all, s).not.toContain(s);
+  });
+
+  it("MESSAGE_DRAFT for a Telegram customer is refused before the window check, without template wording; WhatsApp drafts are unchanged", async () => {
+    await seed();
+    await seedTelegram(db);
+    // the Telegram customer wrote 20 minutes ago: no window would refuse it
+    request("draftTg00001", { kind: "MESSAGE_DRAFT", customer_id: C, text: "We have the Camry." });
+    request("draftWa00001", { kind: "MESSAGE_DRAFT", customer_id: "C1", text: "PI attached." });
+    expect(await pass()).toMatchObject({ requests: 2, ok: 1, rejected: 1 });
+    expect(done("draftTg00001")).toMatchObject({ ok: false, error: TG_DRAFT_REFUSAL });
+    expect(done("draftWa00001")?.ok).toBe(true);
+    // two days later both windows are closed: the Telegram answer is still the Telegram one
+    request("draftTg00002", { kind: "MESSAGE_DRAFT", customer_id: C, text: "hello" });
+    await pass(() => new Date("2026-10-13T03:00:00.000Z"));
+    expect(done("draftTg00002")).toMatchObject({ ok: false, error: TG_DRAFT_REFUSAL });
+    for (const id of ["draftTg00001", "draftTg00002"]) expect(done(id)!.error, id).not.toMatch(/템플릿|24시간/);
+    const rows = await new CrmRepository(db).listDispatches();
+    expect(rows.map((d) => d.dispatch_id).sort()).toEqual(["D1", "draft-draftWa00001"]);
+  });
+
+  it("a Telegram dispatch cannot be approved (DispatchApprovals, DISPATCH_APPROVE, the admin screen): refused, nothing enqueued; rejecting it works", async () => {
+    await seed();
+    await seedTelegram(db);
+    const crm = new CrmRepository(db);
+    await crm.recordDispatch({ dispatch_id: "DTG1", inquiry_id: null, channel: "telegram", created_at: "2026-10-11T02:50:00Z", kind: "draft", subject: "직접 작성", body: "We have the Camry.", recipient_ids: [C], lot_keys: [] });
+    await expect(new DispatchApprovals(crm, () => NOW.toISOString()).approve("DTG1", { by: "kim" })).rejects.toMatchObject({ name: "SendUnavailableError", message: TG_APPROVE_REFUSAL });
+    request("reqTgAppr001", { kind: "DISPATCH_APPROVE", dispatch_id: "DTG1" });
+    await pass();
+    expect(done("reqTgAppr001")).toMatchObject({ ok: false, error: TG_APPROVE_REFUSAL });
+    expect((await db.query("SELECT 1 FROM crm_outbox")).rows).toHaveLength(0);
+    // the approval card: the customer with the id tail, the channel; the inquiry text masked
+    const card = (gcs.json(STATE_FILES.approvals) as CloudApprovals).pending.find((p) => p.dispatch_id === "DTG1")!;
+    expect(card.customer).toEqual({ customer_id: C, name: "Rustam Testov", phone_last4: null, tg_last4: "1234", lang: "ru", channel: "telegram" });
+    // the admin screen says so on the card and answers an approval with the refusal
+    const admin = await adminServer();
+    try {
+      const page = (await admin.call("GET", "/approvals")).text;
+      expect(page).toContain("채널 Telegram");
+      expect(page).toContain("Telegram 발송은 아직 없습니다 — 반려하세요");
+      expect(page).toContain(">승인 — 보내기</button>"); // the button text stays
+      expect(page.match(/Telegram 발송은 아직 없습니다/g)).toHaveLength(1); // only the Telegram card
+      const token = /name="csrf" value="([^"]+)"/.exec(page)![1]!;
+      const res = await admin.call("POST", "/approvals/decide", new URLSearchParams({ csrf: token, dispatch_id: "DTG1", decision: "approve", by: "kim" }).toString());
+      expect(res.status).toBe(400);
+      expect(res.text).toContain(TG_APPROVE_REFUSAL);
+      expect((await db.query("SELECT 1 FROM crm_outbox")).rows).toHaveLength(0);
+      expect((await admin.call("POST", "/approvals/decide", new URLSearchParams({ csrf: token, dispatch_id: "DTG1", decision: "reject", by: "kim" }).toString())).status).toBe(303);
+      expect((await crm.listDispatches()).find((d) => d.dispatch_id === "DTG1")!.status).toBe("rejected");
+    } finally {
+      await admin.close();
+    }
+    // WhatsApp approvals are unchanged
+    request("reqWaAppr001", { kind: "DISPATCH_APPROVE", dispatch_id: "D1" });
+    await pass();
+    expect(done("reqWaAppr001")?.ok).toBe(true);
+  });
+
+  it("targeting never offers on Telegram: the channel is not registered", () => {
+    const cfg = AgentConfig.parse({});
+    const customer = Customer.parse({ customer_id: C, name: "Rustam Testov", channel: "telegram" });
+    expect(channelDecision(customer, NOW.toISOString(), NOW.toISOString(), cfg)).toEqual({ customer_id: C, channel: "telegram", eligible: false, reason: "CHANNEL_NOT_REGISTERED" });
+    expect(cfg.channels).not.toContain("telegram");
+  });
+
+  it("customerAliases: stored, WhatsApp profile and Telegram names (username without @), never a placeholder", async () => {
+    await seed();
+    await seedTelegram(db);
+    const crm = new CrmRepository(db);
+    await new MessageRepository(db).touchWindow("C1", "2026-10-11T01:00:00Z", "Aziz Profile");
+    await crm.upsertCustomer({ customer_id: "CWA-unnamed", name: "WhatsApp user", channel: "whatsapp" });
+    await crm.upsertCustomer({ customer_id: "CTG-unnamed", name: "Telegram …0001", channel: "telegram" });
+    const names = await customerAliases(db, ["C1", C, "CWA-unnamed", "CTG-unnamed", "C-missing"]);
+    expect(Object.fromEntries(names)).toEqual({ C1: ["Test Aziz", "Aziz Profile"], [C]: ["Rustam Testov", "Rustam", "Testov", SEED_TG.username] });
+    expect([...(await customerAliases(db, null)).keys()].sort()).toEqual(["C1", C]);
+    expect(await customerAliases(db, [])).toEqual(new Map());
+  });
+
+  it("admin screen: the Telegram row (TG …1234, no phone), the echo label, edited / deleted marks, no sending before 0.9.1; WhatsApp customers as before", async () => {
+    const { inbound } = await seed();
+    const tg = await seedTelegram(db);
+    // the customer sent /stop on Telegram (the worker records the withdrawal with channel telegram)
+    await new MessageRepository(db).addConsent({ customer_id: C, channel: "telegram", purpose: "all", status: "revoked", method: "opt_out_keyword", evidence: tg.inbound, recorded_by: "tg-worker", at: "2026-10-11T02:45:00Z" });
+    const admin = await adminServer();
+    try {
+      const thread = (await admin.call("GET", `/messages/thread?customer=${C}&focus=${tg.edited}`)).text;
+      for (const s of [
+        "Telegram 자동 등록", "<b>Telegram</b><span><span class=\"mono\">TG …1234</span> <span class=\"muted\">· Business 연결</span>", "(연결: Telegram ID · Telegram 사용자 이름)",
+        "<bdi>Rustam Testov</bdi> <span class=\"muted\">(Telegram 프로필에서 추출)</span>", "<b>발송</b>", "Telegram 발송은 0.9.1 부터 — Telegram Web 에서 답하세요 — 고객의 마지막 메시지 10-11 11:40 KST",
+        "수신 3 · 발신 0 · Telegram (직원) 1 · 미처리 3", "회사 Telegram 계정에서 보냄 (직원) · 분류 안 함", "수정됨 10-11 11:05", "삭제됨 10-11 11:21", "고치기 전 내용 1개", "Camry 2019 price please?",
+        "대화 <span class=\"muted\">· Telegram · 4건</span>", "Telegram 전체 — 수신 거부 (10-11 11:45)",
+      ]) expect(thread, s).toContain(s);
+      // (the original texts are shown here, and only here - the username in a text included; never the whole id)
+      for (const s of ["WhatsApp", "휴대폰 앱", "+998", "템플릿", "24시간 창", String(SEED_TG.user_id)]) expect(thread, s).not.toContain(s);
+      // the staff reply's classification card names the company account
+      expect((await admin.call("GET", `/messages/thread?focus=${tg.echo}`)).text).toContain("회사 Telegram 계정에서 보낸 메시지(직원 · 부재 중 자동 응답 · 봇)는 분류하지 않습니다.");
+      // the list: TG …1234 instead of a number, the marks, the names masked in previews
+      const list = (await admin.call("GET", "/messages?state=all")).text;
+      for (const s of ["ru", "TG …1234", "Telegram (직원)", "수정됨 10-11 11:05", "삭제됨 10-11 11:21", "[NAME] again: is the Camry still there?", "<option value=\"telegram\">Telegram</option>"]) expect(list, s).toContain(s);
+      for (const s of [String(SEED_TG.user_id), `${SEED_TG.username} again`]) expect(list, s).not.toContain(s);
+      // the WhatsApp customer's card is unchanged
+      const wa = (await admin.call("GET", `/messages/thread?focus=${inbound}`)).text;
+      for (const s of ["<b>WhatsApp</b>", "+998 ••• 4567", "<b>24시간 창</b>", "수신 2 · 발신 1 · 휴대폰 앱 0 · 미처리 2"]) expect(wa, s).toContain(s);
+      expect(wa).not.toContain("Telegram");
+    } finally {
+      await admin.close();
+    }
+  });
+
+  it("admin screen: Claude 재분류 of a Telegram message masks the Telegram names (stored, first / last name, username)", async () => {
+    await seed();
+    const tg = await seedTelegram(db);
+    const sent: Array<{ text: string; names: readonly string[] }> = [];
+    const fake: ClaudeMessageLabeler = {
+      async classify(text, names) {
+        sent.push({ text, names });
+        return hitsFromExtraction({ labels: [{ label: "inquiry.price", confidence: 0.8, evidence: [], objects: [], parts: [], transfer: null, topic: null, opt_out_scope: null }] }, text);
+      },
+    };
+    const admin = await adminServer({ messageLabeler: () => fake });
+    try {
+      const cfg = await admin.store.loadConfig();
+      await admin.store.saveConfig({ ...cfg, use_llm: true, llm_api_key_sha256: `sha256:${"0".repeat(64)}` }, { keepAdminSettings: true });
+      const page = (await admin.call("GET", `/messages/thread?focus=${tg.inbound}`)).text;
+      const token = /name="csrf" value="([^"]+)"/.exec(page)![1]!;
+      const res = await admin.call("POST", "/messages/claude", new URLSearchParams({ csrf: token, id: tg.inbound, by: "kim" }).toString());
+      expect(res.status).toBe(303);
+      expect(sent.map((x) => x.names)).toEqual([["Rustam Testov", "Rustam", "Testov", SEED_TG.username]]);
+    } finally {
+      await admin.close();
+    }
   });
 });

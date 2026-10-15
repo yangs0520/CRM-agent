@@ -33,7 +33,7 @@ import type { CloudCustomers } from "../src/cloud/customers.js";
 import { InquiryExporter, MAX_INQUIRY_TEXT, type CloudInquiries, type CloudInquiryInput, type CloudSearch } from "../src/cloud/inquiries.js";
 import { LABEL_DISPLAY, MESSAGE_LABELS } from "../src/messages/taxonomy.js";
 import { CrmRepository, DEAL_DOCS, DEAL_EDIT_FIELDS, DEAL_ID_RE, DEAL_STAGES, DEAL_STATUSES, DealRepository, DOC_STATES, MessageRepository, PROPOSAL_KINDS, type Db } from "../src/storage/index.js";
-import { AAA_LIVE_DATE, putAaaDay, seedCloud, SEED_EMAIL, SEED_PHONE } from "./helpers/cloud-seed.js";
+import { AAA_LIVE_DATE, putAaaDay, seedCloud, seedTelegram, SEED_EMAIL, SEED_PHONE, SEED_TG } from "./helpers/cloud-seed.js";
 import { startGcsMock } from "./helpers/gcs-mock.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 
@@ -189,13 +189,14 @@ const XSS_TEXT = `<script>window.__xss=2</script> price for Sonata 2019? <b>bold
 const FIXTURE_NOW = new Date("2026-10-11T03:00:00.000Z");
 function syntheticState(now = FIXTURE_NOW): CloudState {
   const at = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
-  const cust = (id: string, name: string, last4: string, country: string, lang: string) => ({ customer_id: id, name, phone_last4: last4, country, lang });
+  const cust = (id: string, name: string, last4: string, country: string, lang: string) => ({ customer_id: id, name, phone_last4: last4, tg_last4: null, country, lang, channel: "whatsapp" });
+  const flags = { edited: false, deleted: false };
   const messages = [
-    { message_id: "msg-001", at: at(5), direction: "in", source: "live", channel: "whatsapp", customer: cust("cus-1", XSS_NAME, "0101", "KZ", "ru"), kind: "text", text_redacted: XSS_TEXT, labels: [{ label: "inquiry.price", source: "rules", confidence: 0.9 }], state: "open" },
-    { message_id: "msg-002", at: at(15), direction: "in", source: "live", channel: "whatsapp", customer: cust("cus-2", "Test Buyer", "0202", "GE", "en"), kind: "text", text_redacted: "please send engine photos, my number is [전화번호]", labels: [{ label: "file.photo", source: "rules", confidence: 0.8 }], state: "doing" },
-    { message_id: "msg-003", at: at(30), direction: "out", source: "live", channel: "whatsapp", customer: cust("cus-2", "Test Buyer", "0202", "GE", "en"), kind: "text", text_redacted: "Here are the photos.", labels: [], state: "done" },
-    { message_id: "msg-004", at: at(60), direction: "in", source: "live", channel: "whatsapp", customer: cust("cus-3", "", "0303", "KG", "ru"), kind: "image", text_redacted: null, labels: [{ label: "fund.transfer", source: "learned", confidence: 0.7 }, { label: "doc.contract", source: "manual", confidence: 1 }], state: "open" },
-    { message_id: "msg-005", at: at(90), direction: "echo", source: "history", channel: "whatsapp", customer: cust("cus-3", "", "0303", "KG", "ru"), kind: "text", text_redacted: "ok", labels: [{ label: "other.thanks", source: "rules", confidence: 0.6 }], state: "done" },
+    { message_id: "msg-001", at: at(5), direction: "in", source: "live", channel: "whatsapp", customer: cust("cus-1", XSS_NAME, "0101", "KZ", "ru"), kind: "text", text_redacted: XSS_TEXT, labels: [{ label: "inquiry.price", source: "rules", confidence: 0.9 }], state: "open", ...flags },
+    { message_id: "msg-002", at: at(15), direction: "in", source: "live", channel: "whatsapp", customer: cust("cus-2", "Test Buyer", "0202", "GE", "en"), kind: "text", text_redacted: "please send engine photos, my number is [전화번호]", labels: [{ label: "file.photo", source: "rules", confidence: 0.8 }], state: "doing", ...flags },
+    { message_id: "msg-003", at: at(30), direction: "out", source: "live", channel: "whatsapp", customer: cust("cus-2", "Test Buyer", "0202", "GE", "en"), kind: "text", text_redacted: "Here are the photos.", labels: [], state: "done", ...flags },
+    { message_id: "msg-004", at: at(60), direction: "in", source: "live", channel: "whatsapp", customer: cust("cus-3", "", "0303", "KG", "ru"), kind: "image", text_redacted: null, labels: [{ label: "fund.transfer", source: "learned", confidence: 0.7 }, { label: "doc.contract", source: "manual", confidence: 1 }], state: "open", ...flags },
+    { message_id: "msg-005", at: at(90), direction: "echo", source: "history", channel: "whatsapp", customer: cust("cus-3", "", "0303", "KG", "ru"), kind: "text", text_redacted: "ok", labels: [{ label: "other.thanks", source: "rules", confidence: 0.6 }], state: "done", ...flags },
   ] satisfies CloudMessage[];
   const approvals = {
     schema_version: 1,
@@ -208,7 +209,7 @@ function syntheticState(now = FIXTURE_NOW): CloudState {
         subject: null,
         currency: "USD",
         recipients: 1,
-        customer: { customer_id: "cus-1", name: XSS_NAME, phone_last4: "0101", lang: "ru", channel: "whatsapp" },
+        customer: { customer_id: "cus-1", name: XSS_NAME, phone_last4: "0101", tg_last4: null, lang: "ru", channel: "whatsapp" },
         inquiry_text_redacted: XSS_TEXT,
         body: "1) Hyundai Sonata DN8 2.0 LPi 2020, 45,000 km — 9,800 USD\n2) Hyundai Sonata DN8 2.0 2021 — 11,200 USD",
         notes: ["검색 방식: 차종 지정 (model)"],
@@ -224,7 +225,7 @@ function syntheticState(now = FIXTURE_NOW): CloudState {
         subject: "Tucson 2019",
         currency: "USD",
         recipients: 1,
-        customer: { customer_id: "cus-2", name: "Test Buyer", phone_last4: "0202", lang: "en", channel: "whatsapp" },
+        customer: { customer_id: "cus-2", name: "Test Buyer", phone_last4: "0202", tg_last4: null, lang: "en", channel: "whatsapp" },
         inquiry_text_redacted: "any Tucson 2019?",
         body: "1) Hyundai Tucson TL 2019 — 12,000 USD",
         notes: [],
@@ -266,7 +267,7 @@ function syntheticState(now = FIXTURE_NOW): CloudState {
         }),
       },
       {
-        id: "inq-0001", at: at(40), source: "whatsapp", customer: { customer_id: "cus-1", name: XSS_NAME, phone_last4: "0101" }, text_redacted: XSS_TEXT, input: input(),
+        id: "inq-0001", at: at(40), source: "whatsapp", customer: { customer_id: "cus-1", name: XSS_NAME, phone_last4: "0101", channel: "whatsapp", tg_last4: null }, text_redacted: XSS_TEXT, input: input(),
         search: search({ mode: "차종 지정 (model) — 문의 문장 T, 차종 범위 안 T 유사도 기준", x2_filters: "적용 가격  ~  · 연식 2018 ~ 2020 · 주행 —", x2_request: { mode: "model", filters: { year_min: 2018, year_max: 2020 }, note: XSS_TEXT } }),
       },
     ],
@@ -307,6 +308,45 @@ function syntheticState(now = FIXTURE_NOW): CloudState {
   } satisfies CloudCustomers;
   return { summary, messages: { schema_version: 1, generated_at: at(1), days: 14, messages }, approvals, inquiries, customers } satisfies CloudState;
 }
+/* ── the same state with a Telegram customer (kit 0.9.0: received, not sent): no number, the id's last four digits, an
+   edited, a deleted and a staff message, an inquiry with source telegram and a Telegram dispatch nobody can approve ── */
+const TG_NAME = `Rustam <b>Testov</b>`;
+const TG_PILL = "Telegram · 발송은 다음 판(0.9.1)";
+const TG_COMPOSER = "Telegram 발송은 0.9.1 부터 — Telegram Web 에서 답하세요";
+function telegramState(now = FIXTURE_NOW): CloudState {
+  const st = syntheticState(now);
+  const at = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
+  const tg = { customer_id: "cus-4", name: TG_NAME, phone_last4: null, tg_last4: "1234", country: null, lang: "ru", channel: "telegram" };
+  const msg = (id: string, minAgo: number, direction: string, text: string, over: Partial<CloudMessage> = {}): CloudMessage => ({
+    message_id: id, at: at(minAgo), direction, source: "live", channel: "telegram", customer: tg, kind: "text", text_redacted: text, labels: [], state: direction === "in" ? "open" : "done", edited: false, deleted: false, ...over,
+  });
+  const messages = [
+    msg("msg-104", 4, "echo", "We will check, [NAME]."),
+    msg("msg-103", 6, "in", "wrong chat, sorry", { deleted: true, labels: [{ label: "other.unknown", source: "rules", confidence: 0.5 }] }),
+    msg("msg-101", 8, "in", "Camry 2020 price please?", { edited: true, labels: [{ label: "inquiry.price", source: "rules", confidence: 0.9 }] }),
+  ];
+  return {
+    ...st,
+    messages: { ...st.messages, messages: [...messages, ...st.messages.messages] },
+    approvals: {
+      ...st.approvals,
+      // listed first (the screen sorts by time): shape() lets the last entry's items win
+      pending: [{
+        dispatch_id: "dsp-0003", kind: "draft", created_at: at(1), subject: "직접 작성", currency: null, recipients: 1, customer: { customer_id: "cus-4", name: TG_NAME, phone_last4: null, tg_last4: "1234", lang: "ru", channel: "telegram" },
+        inquiry_text_redacted: null, body: "We have the Camry.", notes: ["담당자가 CRM 화면에서 쓴 메시지 — 차량 · 사진 없음"], items: [],
+      }, ...st.approvals.pending],
+    },
+    inquiries: {
+      ...st.inquiries,
+      inquiries: [...st.inquiries.inquiries, { ...st.inquiries.inquiries[1]!, id: "inq-0002", at: at(8), source: "telegram", customer: { customer_id: "cus-4", name: TG_NAME, phone_last4: null, channel: "telegram", tg_last4: "1234" }, text_redacted: "Camry 2020 price, [NAME] [HANDLE]" }],
+    },
+    customers: {
+      ...st.customers,
+      customers: [{ ...tg, quote_currency: null, since: "2026-10-01T00:00:00.000Z", last_in_at: at(6), consent: null, counts: { in: 2, out: 0, echo: 1, open: 2, inquiries: 1, dispatches: 1 }, last_at: at(1) }, ...st.customers.customers],
+      dispatches: [{ dispatch_id: "dsp-0003", customer_id: "cus-4", kind: "draft", status: "pending_approval", created_at: at(1), decided_at: null, decided_by: null, body: "We have the Camry.", lots: 0 }, ...st.customers.dispatches],
+    },
+  };
+}
 /** Field names (and nesting) of a state value: what the screen reads, without the values. */
 function shape(v: unknown): unknown {
   if (Array.isArray(v)) {
@@ -338,7 +378,7 @@ describe("Apps Script manifest and files", () => {
 
   it("keeps the placeholder bucket, the version and the label codes in step with the CRM", () => {
     expect(CODE).toContain("var BUCKET = 'g9-crm-data-PROJECT';  // ← 설치 때 안내된 버킷 이름으로 바꾸세요");
-    expect(CODE).toContain("var GS_VERSION = 'crm-0.7.0';");
+    expect(CODE).toContain("var GS_VERSION = 'crm-0.9.0';");
     const ctx = loadCode(new MockGcs());
     expect(plain(ctx.MESSAGE_LABELS)).toEqual([...MESSAGE_LABELS]);
     expect(plain(ctx.REQUEST_KINDS)).toEqual(["DISPATCH_APPROVE", "DISPATCH_REJECT", "MESSAGE_RELABEL", "MESSAGE_STATE", "INQUIRY_TEST", "DEAL_CREATE", "DEAL_STAGE", "DEAL_EDIT", "CUSTOMER_NOTE", "MESSAGE_DRAFT"]);
@@ -379,7 +419,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     gcs.put("requests/bbbbbbbb22222222.done.json", { ok: true });
     const diag = gs.doGet({ parameter: { diag: "" } });
     expect(diag.title).toBe("G9 CRM 진단");
-    for (const s of ["crm-0.7.0", EXEC_URL, BUCKET, "연결됨", "state/summary.json", "state/messages.json", "state/approvals.json", "state/inquiries.json", "state/customers.json", "0.5.0", "처리 대기 요청: <b>1</b>건", "내부 매입 검토용 — 외부 공유 금지"]) expect(diag.content, s).toContain(s);
+    for (const s of ["crm-0.9.0", EXEC_URL, BUCKET, "연결됨", "state/summary.json", "state/messages.json", "state/approvals.json", "state/inquiries.json", "state/customers.json", "0.5.0", "처리 대기 요청: <b>1</b>건", "내부 매입 검토용 — 외부 공유 금지"]) expect(diag.content, s).toContain(s);
     expect(diag.content).not.toContain("BUCKET 을 설치 때"); // bucket was set
   });
 
@@ -411,7 +451,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     expect(first.inquiries).toEqual(st.inquiries);
     expect(first.customers).toEqual(st.customers);
     expect(first.account).toBe(OWNER);
-    expect(first.gs_version).toBe("crm-0.7.0");
+    expect(first.gs_version).toBe("crm-0.9.0");
     expect(first.bucket).toBe(BUCKET);
     expect(first.unchanged).toEqual([]);
     const files = first.files as Record<string, { generation: string; updated: string; size: number }>;
@@ -488,7 +528,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     expect(id).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
     const req = gcs.json(`requests/${id}.json`)!;
     expect(Object.keys(req).sort()).toEqual(["actor", "at", "dispatch_id", "gs_version", "id", "kind", "note", "schema_version"]);
-    expect(req).toMatchObject({ schema_version: 1, id, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", actor: OWNER, gs_version: "crm-0.7.0" });
+    expect(req).toMatchObject({ schema_version: 1, id, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", actor: OWNER, gs_version: "crm-0.9.0" });
     expect(req.note).toBe("가".repeat(200));
     // a longer note is refused, not cut (the VM keeps 200 characters and refuses more)
     expect(() => gs.submitRequest({ kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", note: "가".repeat(201) })).toThrow(/메모는 200자까지입니다/);
@@ -587,7 +627,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     const id = gs.submitRequest({ kind: "INQUIRY_TEST", text: "  쏘렌토 2021\n디젤  ", date: " 2026-10-06 ", note: "ignored", dispatch_id: "d" });
     const req = gcs.json(`requests/${id}.json`)!;
     expect(Object.keys(req).sort()).toEqual(["actor", "at", "date", "gs_version", "id", "kind", "schema_version", "text"]);
-    expect(req).toMatchObject({ kind: "INQUIRY_TEST", text: "쏘렌토 2021\n디젤", date: "2026-10-06", actor: OWNER, gs_version: "crm-0.7.0" });
+    expect(req).toMatchObject({ kind: "INQUIRY_TEST", text: "쏘렌토 2021\n디젤", date: "2026-10-06", actor: OWNER, gs_version: "crm-0.9.0" });
     const plainId = gs.submitRequest({ kind: "INQUIRY_TEST", text: "아무거나" });
     expect(gcs.json(`requests/${plainId}.json`)).not.toHaveProperty("date");
     const bad: Array<[unknown, RegExp]> = [
@@ -768,7 +808,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       // 요약
       await page.click('nav button[data-tab="summary"]');
       const sum = await page.textContent("#tab-summary");
-      for (const s of ["발송 승인 대기", "오늘 메시지", "미처리", "오늘 문의", "문의 시험 (최근 20건)", "문의·검색", "AAA 검색: 시험 대역 — gs://g9-aaa-data-test/norm/ · 최근 2026-10-06", "crm-0.7.0", "0.5.0", BUCKET, OWNER, "만든 시각 2026-10-11 11:59"]) expect(sum, s).toContain(s);
+      for (const s of ["발송 승인 대기", "오늘 메시지", "미처리", "오늘 문의", "문의 시험 (최근 20건)", "문의·검색", "AAA 검색: 시험 대역 — gs://g9-aaa-data-test/norm/ · 최근 2026-10-06", "crm-0.9.0", "0.5.0", BUCKET, OWNER, "만든 시각 2026-10-11 11:59"]) expect(sum, s).toContain(s);
       expect(await noHorizontalScroll(page)).toBe(true);
       expect(await page.locator("text=내부 매입 검토용 — 외부 공유 금지").count()).toBe(2);
       expect(problems).toEqual([]);
@@ -809,7 +849,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       const names = gcs.names("requests/");
       expect(names).toHaveLength(1);
       const req = gcs.json(names[0]!)!;
-      expect(req).toMatchObject({ schema_version: 1, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", note: "가격 확인함", actor: OWNER, gs_version: "crm-0.7.0" });
+      expect(req).toMatchObject({ schema_version: 1, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", note: "가격 확인함", actor: OWNER, gs_version: "crm-0.9.0" });
       // the VM processes it: result + the dispatch leaves the pending list
       const st = syntheticState();
       gcs.put(`requests/${String(req.id)}.done.json`, { schema_version: 1, id: req.id, ok: true, at: new Date().toISOString() });
@@ -1162,6 +1202,121 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await page.close();
     }
   });
+
+  it("Telegram (kit 0.9.0): channel chips, the TG tail, no WhatsApp wording on its thread, the disabled composer, edited / deleted marks, the inquiry source; markup as text", async () => {
+    seed(gcs, telegramState());
+    const { page, problems } = await open(1440);
+    const ids = () => page.locator("button.contact[data-customer]").evaluateAll((els: Element[]) => els.map((e) => e.getAttribute("data-customer")));
+    try {
+      // 발송 승인: both send flags named; the Telegram card has its chip, its pill and says it cannot be approved
+      expect(await page.textContent("#tab-approvals .page-head")).toContain("VM 설정(WA_SEND_ENABLED · TG_SEND_ENABLED)");
+      const tgCard = page.locator('article[data-dispatch="dsp-0003"]');
+      expect(await tgCard.locator("h3").textContent()).toBe(`${TG_NAME} TG …1234`);
+      expect(await tgCard.locator(".pill").first().textContent()).toBe("직접 작성");
+      expect(await tgCard.locator(".chan").textContent()).toBe("Telegram");
+      expect(await tgCard.locator('[data-pill="telegram"]').textContent()).toBe(TG_PILL);
+      expect(await tgCard.locator('[data-note="telegram"]').textContent()).toBe("Telegram 발송은 아직 없습니다 — 승인할 수 없으니 반려하세요 (발송은 키트 0.9.1 부터)");
+      expect(await tgCard.textContent()).not.toContain("24시간");
+      expect(await page.locator('article[data-dispatch="dsp-0001"] .chan').textContent()).toBe("WhatsApp");
+      expect(await page.locator('article[data-dispatch="dsp-0001"] [data-note="telegram"]').count()).toBe(0);
+
+      // 대화: the contact row - name and the id's last four digits, the chip, the newest line (a staff reply)
+      await page.click('nav button[data-tab="chat"]');
+      const row = page.locator('button.contact[data-customer="cus-4"]');
+      expect(await row.locator("strong").textContent()).toBe(`${TG_NAME} TG …1234`);
+      expect(await row.locator(".chan").textContent()).toBe("Telegram");
+      expect(await row.locator(".last").textContent()).toBe("Telegram (직원): We will check, [NAME].");
+      expect(await row.locator(".meta").textContent()).not.toContain("창");
+      expect(await page.locator('button.contact[data-customer="cus-1"] .chan').textContent()).toBe("WhatsApp");
+      // 창 열림 leaves the Telegram customer out; the search finds it by the id's last four digits
+      await page.click('button.chip[data-filter="window"]');
+      expect(await ids()).toEqual(["cus-1", "cus-2"]);
+      await page.click('button.chip[data-filter="all"]');
+      await page.fill("#chatSearch", "1234");
+      expect(await ids()).toEqual(["cus-4"]);
+      await page.fill("#chatSearch", "");
+
+      // the thread: chip and tail in the header, the Telegram pill, the composer off with the Telegram reason
+      await page.click('button.contact[data-customer="cus-4"]');
+      const thread = page.locator("section.thread");
+      expect(await thread.getAttribute("aria-label")).toBe(`${TG_NAME} 대화`);
+      expect(await thread.locator(".thread-head .chan").textContent()).toBe("Telegram");
+      expect(await thread.locator(".thread-head .who .muted").textContent()).toBe("러시아어 · TG …1234");
+      expect(await thread.locator('.thread-head [data-pill="telegram"]').textContent()).toBe(TG_PILL);
+      expect(await page.locator("#draftText").isDisabled()).toBe(true);
+      expect(await page.locator("#draftSend").isDisabled()).toBe(true);
+      expect(await page.locator("#draftText").getAttribute("placeholder")).toBe(TG_COMPOSER);
+      expect(await thread.locator(".winline").textContent()).toBe(TG_COMPOSER);
+      // the staff reply's label, the marks
+      expect(await thread.locator('.msgrow[data-message="msg-104"] .bmeta').textContent()).toContain("Telegram (직원)");
+      expect(await thread.locator('.msgrow[data-message="msg-101"] .mark').allTextContents()).toEqual(["수정됨"]);
+      expect(await thread.locator('.msgrow[data-message="msg-103"] .mark').allTextContents()).toEqual(["삭제됨"]);
+      expect(await thread.locator('.msgrow[data-message="msg-103"]').getAttribute("class")).toContain("deleted");
+      expect(await thread.locator('.msgrow[data-message="msg-103"] .bubble').textContent()).toBe("wrong chat, sorry"); // kept, marked
+      // the info pane: a Telegram row instead of the number, no window
+      const info = page.locator("aside.info");
+      const kv = await info.locator("dl.kv").textContent();
+      expect(kv).toContain("TelegramTG …1234 · Business 연결");
+      expect(kv).toContain("발송0.9.1 부터 — Telegram Web 에서 답하기");
+      for (const part of [await thread.textContent(), await info.textContent()]) {
+        for (const x of ["WhatsApp", "휴대폰", "템플릿", "24시간"]) expect(part, x).not.toContain(x);
+      }
+      // a WhatsApp customer's thread is as before
+      await page.click('button.contact[data-customer="cus-1"]');
+      expect(await thread.locator(".winline").textContent()).toContain("24시간 창 열림 · 23시간 남음");
+      expect(await thread.locator(".thread-head .chan").textContent()).toBe("WhatsApp");
+      expect(await page.locator("#draftText").isDisabled()).toBe(false);
+
+      // 메시지 로그: the chip, the staff reply per channel, the marks
+      await page.click('nav button[data-tab="messages"]');
+      const line = (id: string) => page.locator(`li.msg[data-message="${id}"] .line1`);
+      expect(await line("msg-101").locator(".chan").textContent()).toBe("Telegram");
+      expect(await line("msg-101").locator(".mark").allTextContents()).toEqual(["수정됨"]);
+      expect(await line("msg-103").locator(".mark").allTextContents()).toEqual(["삭제됨"]);
+      expect(await line("msg-104").locator(".dir").textContent()).toBe("Telegram (직원)");
+      expect(await line("msg-104").locator(".who").textContent()).toBe(`${TG_NAME} TG …1234`);
+      expect(await line("msg-005").locator(".dir").textContent()).toBe("휴대폰 앱 · 이력");
+      expect(await line("msg-001").locator(".chan").textContent()).toBe("WhatsApp");
+      expect(await line("msg-001").locator(".mark").count()).toBe(0);
+
+      // 고객 로그: the staff reply per channel, the marks
+      await page.click('nav button[data-tab="logs"]');
+      await page.click('#logList button.contact[data-customer="cus-4"]');
+      const detail = page.locator(".log-detail");
+      expect(await detail.locator("h3").first().textContent()).toBe(`${TG_NAME} TG …1234`);
+      expect(await detail.locator('li.tl-item[data-log="msg"] .tl-top > span').allTextContents()).toEqual(["담당자 답장 (Telegram)", "고객 메시지", "고객 메시지"]);
+      expect(await detail.locator('li.tl-item[data-log="msg"] .mark').allTextContents()).toEqual(["삭제됨", "수정됨"]);
+
+      // 문의·검색: the source label and the customer with its tail
+      await page.click('nav button[data-tab="inquiries"]');
+      const head = page.locator('li[data-inquiry="inq-0002"] .head');
+      expect(await head.locator(".dir").textContent()).toBe("Telegram");
+      expect(await head.locator(".who").textContent()).toBe(`${TG_NAME} TG …1234`);
+
+      // no raw channel value anywhere; markup stays text
+      expect(await page.textContent("main")).not.toMatch(/\b(?:telegram|whatsapp)\b/);
+      expect(await page.evaluate(() => ({ xss: (window as unknown as Record<string, unknown>).__xss ?? null, tags: document.querySelectorAll("main img, main script, main b").length }))).toEqual({ xss: null, tags: 0 });
+      expect(await noHorizontalScroll(page)).toBe(true);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("Telegram on a 390 px phone: the thread opens from the list with its chip and the disabled composer, without sideways scroll", async () => {
+    seed(gcs, telegramState());
+    const { page, problems } = await open(390);
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-4"]');
+      expect(await page.locator("section.thread .thread-head .chan").textContent()).toBe("Telegram");
+      expect(await page.locator("#draftSend").isDisabled()).toBe(true);
+      expect(await noHorizontalScroll(page)).toBe(true);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
 });
 
 /* ── the screen fed by the VM bridge's real export (PGlite -> CloudBridge -> mock GCS over HTTP -> Code.gs) ── */
@@ -1178,6 +1333,7 @@ describe("the bridge's real export", () => {
   it("has the same fields as the hand-written fixture the screen tests use", async () => {
     await resetTestDb(db);
     await seedCloud(db);
+    await seedTelegram(db); // a Telegram customer in the same export (kit 0.9.0)
     await new CrmRepository(db).recordDispatch({ dispatch_id: "D0", inquiry_id: "Q1", channel: "whatsapp", created_at: "2026-10-11T00:10:00Z", subject: "s", body: "b", recipient_ids: ["C1"], lot_keys: [], currency: "KRW" });
     await new CrmRepository(db).decideDispatch("D0", "rejected", { by: "kim", at: "2026-10-11T00:20:00Z", note: null });
     const deals = new DealRepository(db);
@@ -1199,6 +1355,14 @@ describe("the bridge's real export", () => {
     }
     expect(keys(fake.customers.customers.map((c) => c.counts))).toEqual(keys(real.customers.customers.map((c) => c.counts)));
     expect(real.approvals.pending.map((p) => p.kind).sort()).toEqual(["draft", "offer"]);
+    // the Telegram fixture has the same fields; the real Telegram customer is shown as the fixture's is
+    const tg = telegramState();
+    expect(shape(tg.messages)).toEqual(shape(real.messages));
+    expect(shape(tg.approvals)).toEqual(shape(real.approvals));
+    expect(keys(tg.customers.customers)).toEqual(keys(real.customers.customers));
+    const realTg = real.messages.messages.find((m) => m.channel === "telegram")!;
+    expect(realTg.customer).toMatchObject({ phone_last4: null, tg_last4: "1234", channel: "telegram" });
+    expect(real.customers.customers.find((c) => c.channel === "telegram")).toMatchObject({ phone_last4: null, tg_last4: "1234" });
   });
 
   it("inquiries.json: the fixture's fields are the real export's (stored search, aaa-norm search, test, none)", async () => {
@@ -1522,6 +1686,40 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       const main = await page.textContent("main");
       for (const s of [SEED_PHONE, SEED_PHONE.slice(1), SEED_EMAIL]) expect(main, s).not.toContain(s);
       expect(await page.evaluate(() => ({ xss: (window as unknown as Record<string, unknown>).__xss ?? null, tags: document.querySelectorAll("main img, main script, main b").length }))).toEqual({ xss: null, tags: 0 });
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("a Telegram customer from the VM export: chip, TG tail, marks, the disabled composer, no WhatsApp wording on its thread; the VM refuses its draft", async () => {
+    await seedCloud(db);
+    const tg = await seedTelegram(db);
+    await bridge.runOnce();
+    const { page, problems } = await openPage(1440);
+    try {
+      const C = SEED_TG.customer_id;
+      expect(await page.locator(`button.contact[data-customer="${C}"] strong`).textContent()).toBe("Rustam Testov TG …1234");
+      await page.click(`button.contact[data-customer="${C}"]`);
+      const thread = page.locator("section.thread");
+      expect(await thread.getAttribute("aria-label")).toBe("Rustam Testov 대화");
+      expect(await thread.locator(".thread-head .chan").textContent()).toBe("Telegram");
+      expect(await thread.locator(".winline").textContent()).toBe("Telegram 발송은 0.9.1 부터 — Telegram Web 에서 답하세요");
+      expect(await page.locator("#draftSend").isDisabled()).toBe(true);
+      expect(await thread.locator(`.msgrow[data-message="${tg.edited}"] .bubble`).textContent()).toBe("Hi, [NAME] [NAME] here ([HANDLE]). Camry 2020 price please?");
+      expect(await thread.locator(`.msgrow[data-message="${tg.edited}"] .mark`).allTextContents()).toEqual(["수정됨"]);
+      expect(await thread.locator(`.msgrow[data-message="${tg.deleted}"] .mark`).allTextContents()).toEqual(["삭제됨"]);
+      expect(await thread.locator(`.msgrow[data-message="${tg.echo}"] .bmeta`).textContent()).toContain("Telegram (직원)");
+      for (const x of ["WhatsApp", "휴대폰", "템플릿", "24시간"]) expect(await thread.textContent(), x).not.toContain(x);
+      await page.click('nav button[data-tab="inquiries"]');
+      expect(await page.locator('li[data-inquiry="QTG1"] .head .dir').textContent()).toBe("Telegram");
+      // neither the username nor the whole id reaches the screen
+      const main = await page.textContent("main");
+      for (const x of [SEED_TG.username, String(SEED_TG.user_id)]) expect(main, x).not.toContain(x);
+      // a draft written by hand for the Telegram customer is refused by the VM
+      const id = gs.submitRequest({ kind: "MESSAGE_DRAFT", customer_id: C, text: "We have the Camry." });
+      expect(await bridge.runOnce()).toMatchObject({ requests: 1, rejected: 1 });
+      expect(gcs.json(`requests/${id}.done.json`)).toMatchObject({ ok: false, error: "Telegram 발송은 아직 꺼져 있습니다(키트 0.9.1 예정) — Telegram Web 에서 직접 답하세요" });
       expect(problems).toEqual([]);
     } finally {
       await page.close();

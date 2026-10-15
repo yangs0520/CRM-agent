@@ -398,15 +398,30 @@ describe("privacy page", () => {
     const en = html.indexOf('<article lang="en"');
     expect(ko).toBeGreaterThan(0);
     expect(en).toBeGreaterThan(ko);
-    for (const s of ["운영자", "받는 WhatsApp 정보", "이용 목적", "보관 장소", "함께 처리하는 곳", "보관 기간", "정보 주체의 권리", "판매하지 않음", "변경"]) expect(html.slice(ko, en)).toContain(s);
-    for (const s of ["Who we are", "WhatsApp data we receive", "Why we use it", "Where it is kept", "Who else processes it", "How long we keep it", "Your rights", "We do not sell personal data", "Changes"]) {
-      expect(html.slice(en)).toContain(s);
-    }
+    const KO_HEADINGS = ["운영자", "받는 WhatsApp 정보", "받는 Telegram 정보", "이용 목적", "보관 장소", "함께 처리하는 곳", "보관 기간", "정보 주체의 권리", "판매하지 않음", "변경"];
+    const EN_HEADINGS = ["Who we are", "WhatsApp data we receive", "Telegram data we receive", "Why we use it", "Where it is kept", "Who else processes it", "How long we keep it", "Your rights", "We do not sell personal data", "Changes"];
+    // every heading once, in this order, numbered 1-10 (the Telegram section right after the WhatsApp one)
+    const headings = (part: string) => [...part.matchAll(/<h2>(\d+)\. ([^<]+)<\/h2>/gu)].map((m) => [Number(m[1]), m[2]]);
+    expect(headings(html.slice(ko, en))).toEqual(KO_HEADINGS.map((h, i) => [i + 1, h]));
+    expect(headings(html.slice(en))).toEqual(EN_HEADINGS.map((h, i) => [i + 1, h]));
     for (const s of ["프로필 이름", "첨부 파일의 메타데이터", "WhatsApp Business 앱의 연락처", "견적", "수출 거래", "서울 리전", "Meta", "전화번호와 이름은 지운 뒤", "30일", "STOP", "팔지 않습니다", `시행일: ${today}`]) {
       expect(html.slice(ko, en)).toContain(s);
     }
     for (const s of ["profile name", "metadata of their attachments", "Seoul region", "Phone numbers and names are removed", "30 days", "unless the law requires", "Reply STOP", `Effective date: ${today}`]) {
       expect(html.slice(en)).toContain(s);
+    }
+    // Telegram (kit 0.9.0): what is received, edits and deletions kept with a mark, attachments stored, the processor, retention, /stop
+    const koTg = html.slice(html.indexOf("받는 Telegram 정보"), html.indexOf("이용 목적"));
+    for (const s of ["Telegram Business", "Telegram 사용자 ID · @사용자 이름 · 프로필 이름 · 언어 설정", "1:1 대화", "고객 메시지와 직원 답장", "수정 · 삭제 표시", "삭제된 메시지도 삭제 표시와 함께 보관",
+      "첨부 파일(20MB 이하)", "Google Cloud 서울 저장소에 보관", "전화번호 — 고객이 연락처를 공유할 때만"]) expect(koTg, s).toContain(s);
+    for (const s of ["WhatsApp · Telegram 으로 받은", "Telegram — Telegram 서비스 제공자로서 메시지를 전달합니다", "서버는 한국 밖", "Telegram 웹훅 원본", "Telegram 에서는 /stop 을 보내거나 담당자에게 요청"]) {
+      expect(html.slice(ko, en), s).toContain(s);
+    }
+    const enTg = html.slice(html.indexOf("Telegram data we receive"), html.indexOf("Why we use it"));
+    for (const s of ["Telegram Business", "Telegram user ID, @username, profile name and language setting", "One-to-one chats", "edits and deletions marked", "a deleted message is kept, marked as deleted",
+      "Attachments up to 20 MB", "Google Cloud storage in Seoul", "only when you share your contact"]) expect(enTg, s).toContain(s);
+    for (const s of ["received through WhatsApp and Telegram", "as the provider of Telegram, it delivers the messages", "servers are outside Korea", "Raw webhook updates from Telegram are deleted after 30 days", "On Telegram, send /stop or ask our staff"]) {
+      expect(html.slice(en), s).toContain(s);
     }
   });
 

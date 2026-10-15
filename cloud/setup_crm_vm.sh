@@ -5,11 +5,15 @@
 # 서비스: g9-crm-admin(관리 화면 127.0.0.1:8765) · g9-crm-sync(버킷 ↔ Apps Script 화면)
 #         g9-crm-wa-webhook 은 sudo g9crm cred set wa-hook(앱 시크릿 · 확인 토큰) 뒤에 켜짐 — 계정 ID 전에는 '확인 전용'
 #         g9-crm-wa-worker 는 sudo g9crm wa connect 가 계정 ID 를 저장한 뒤에 켜짐
-# WhatsApp 웹훅 공개(bootstrap 의 WEBHOOK_MODE): cloudrun = Cloud Run 전달 → caddy 내부 포트 8791 · domain = caddy HTTPS 443
-#   경로는 /webhooks/whatsapp · /connect/<1회용> · /privacy 만(그 밖은 404). 꺼짐이면 caddy 를 끔.
+#         g9-crm-tg-webhook(127.0.0.1:8793) · g9-crm-tg-worker 는 sudo g9crm cred set telegram(CRM 전용 봇 토큰) 뒤에 켜짐 — 받기만
+# 웹훅 공개(bootstrap 의 WEBHOOK_MODE — WhatsApp · Telegram 같은 주소): cloudrun = Cloud Run 전달 → caddy 내부 포트 8791 ·
+#   domain = caddy HTTPS 443. 경로는 /webhooks/whatsapp · /webhooks/telegram · /connect/<1회용> · /privacy 만(그 밖은 404).
+#   꺼짐이면 caddy 를 끔.
 # 비밀 값은 /srv/g9-crm/.creds/*.env (root 만 읽음) — 화면·로그에 나오지 않음.
 #   db.env(계정 crm) · ingest-db.env(계정 crm_wa_ingest: 수신함 INSERT 만 — 웹훅 전용) · wa-hook.env · wa-ids.env · wa-token.env
 #   0.7.0 의 wa.env(값 5개)는 이 셋으로 나눈 뒤 지움.
+#   tg-ingest-db.env(계정 crm_tg_ingest: Telegram 수신함 INSERT 만 — Telegram 웹훅 전용) · tg-hook.env(웹훅 비밀 값) ·
+#   tg-token.env(봇 토큰)
 #
 # Local testing (not for production): paths can be overridden through the environment (CRM_ROOT, ETC_DIR, BIN_DIR,
 # UNIT_DIR, NODE_PREFIX, CADDY_DIR), G9_SKIP_APT=1 skips packages, PSQL_ADMIN replaces `runuser -u postgres -- psql` and
@@ -31,7 +35,7 @@ PG_MAJOR=16
 CREDS="$CRM_ROOT/.creds"
 APP="$CRM_ROOT/app"
 RUN_AS="${RUN_AS:-g9crm}"
-UNITS="g9-crm-admin g9-crm-sync g9-crm-wa-webhook g9-crm-wa-worker"
+UNITS="g9-crm-admin g9-crm-sync g9-crm-wa-webhook g9-crm-wa-worker g9-crm-tg-webhook g9-crm-tg-worker"
 # PGDG archive signing key (https://www.postgresql.org/download/linux/debian/)
 PGDG_FPR=B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
 
@@ -54,9 +58,9 @@ read_settings() {
   BUCKET="${CRM_BUCKET:-$(meta g9-crm-bucket)}"
   APPROVERS="${CRM_CLOUD_APPROVERS:-$(meta g9-crm-approvers)}"
   WEBHOOK_HOST="${WEBHOOK_HOST:-$(meta g9-crm-webhook-host)}"
-  # WhatsApp webhook exposure (bootstrap WEBHOOK_MODE, set on every run): cloudrun = the Cloud Run relay W2′ → caddy
-  # http://:8791 · domain = WEBHOOK_HOST with caddy on 443 (W1) · empty = off. PUBLIC_URL is the origin Meta and the
-  # connect page use (https://…, no path, no trailing slash): the run.app URL or https://<WEBHOOK_HOST>.
+  # Webhook exposure (bootstrap WEBHOOK_MODE, set on every run): cloudrun = the Cloud Run relay W2′ → caddy
+  # http://:8791 · domain = WEBHOOK_HOST with caddy on 443 (W1) · empty = off. PUBLIC_URL is the origin Meta, Telegram
+  # and the connect page use (https://…, no path, no trailing slash): the run.app URL or https://<WEBHOOK_HOST>.
   WEBHOOK_MODE="${WEBHOOK_MODE:-$(meta g9-crm-webhook-mode)}"
   PUBLIC_URL="${CRM_PUBLIC_URL:-$(meta g9-crm-public-url)}"
   # AUTO AUCTION ANALYSIS bucket whose norm/ the 문의·검색 screen searches (시험 대역); empty = AAA 연결 전.
@@ -140,14 +144,16 @@ write_db_env() {  # file line
   chmod 600 "$CREDS/$1.new"; as_root_owned "$CREDS/$1.new"; mv -f "$CREDS/$1.new" "$CREDS/$1"
 }
 
-# Role crm (no superuser) owning database crm, and role crm_wa_ingest for the public webhook (no rights until
-# grant_ingest); their passwords are kept in db.env / ingest-db.env only (sent to psql through stdin).
+# Role crm (no superuser) owning database crm, and the roles crm_wa_ingest / crm_tg_ingest for the two public webhooks
+# (no rights until grant_ingest); their passwords are kept in db.env / ingest-db.env / tg-ingest-db.env only (sent to
+# psql through stdin).
 ensure_database() {
-  say "DB crm · 계정 crm · crm_wa_ingest (비밀번호는 $CREDS/db.env · ingest-db.env 에만)"
+  say "DB crm · 계정 crm · crm_wa_ingest · crm_tg_ingest (비밀번호는 $CREDS/db.env · ingest-db.env · tg-ingest-db.env 에만)"
   install -d -m 700 -o root -g root "$CREDS"
-  local pw ipw
+  local pw ipw tpw
   pw="$(db_password db.env CRM_DATABASE_URL crm)"
   ipw="$(db_password ingest-db.env CRM_WA_INGEST_DATABASE_URL crm_wa_ingest)"
+  tpw="$(db_password tg-ingest-db.env CRM_TG_INGEST_DATABASE_URL crm_tg_ingest)"
   psql_admin -X -q -v ON_ERROR_STOP=1 -d postgres >/dev/null <<SQL
 SET log_statement = 'none';
 SET log_min_error_statement = panic;
@@ -156,6 +162,8 @@ SELECT 'CREATE ROLE crm LOGIN' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE ro
 ALTER ROLE crm WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '${pw}';
 SELECT 'CREATE ROLE crm_wa_ingest LOGIN' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'crm_wa_ingest') \gexec
 ALTER ROLE crm_wa_ingest WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 16 PASSWORD '${ipw}';
+SELECT 'CREATE ROLE crm_tg_ingest LOGIN' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'crm_tg_ingest') \gexec
+ALTER ROLE crm_tg_ingest WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 16 PASSWORD '${tpw}';
 SELECT 'CREATE DATABASE crm OWNER crm ENCODING ''UTF8'' TEMPLATE template0' WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'crm') \gexec
 REVOKE ALL ON DATABASE crm FROM PUBLIC;
 SQL
@@ -163,14 +171,16 @@ SQL
   printf 'SET client_min_messages = warning;\nCREATE EXTENSION IF NOT EXISTS vector;\n' | psql_admin -X -q -v ON_ERROR_STOP=1 -d crm >/dev/null
   write_db_env db.env "CRM_DATABASE_URL=postgresql://crm:$pw@$PG_HOST:$PG_PORT/crm"
   write_db_env ingest-db.env "CRM_WA_INGEST_DATABASE_URL=postgresql://crm_wa_ingest:$ipw@$PG_HOST:$PG_PORT/crm"
+  write_db_env tg-ingest-db.env "CRM_TG_INGEST_DATABASE_URL=postgresql://crm_tg_ingest:$tpw@$PG_HOST:$PG_PORT/crm"
 }
 
-# The webhook's role may insert raw bodies into crm_wa_inbox and read back the new row's id, nothing else (no other
-# table, no SELECT of raw, no UPDATE / DELETE). Run by the superuser on database crm after every migration, in one
-# transaction; the REVOKEs undo anything granted before. The SQL is the text between the marker lines (the tests run
-# exactly that text on a PostgreSQL 16 server).
+# Each webhook's role may insert raw bodies into its own inbox and read back the new row's id, nothing else (no other
+# table - the other webhook's inbox included -, no SELECT of raw or of the dedupe key, no UPDATE / DELETE):
+# crm_wa_ingest → crm_wa_inbox, crm_tg_ingest → crm_tg_inbox. Run by the superuser on database crm after every
+# migration, one transaction per role; the REVOKEs undo anything granted before. The SQL is the text between the
+# marker lines (the tests run exactly that text on a PostgreSQL 16 server).
 grant_ingest() {
-  say "웹훅 DB 계정 권한 (crm_wa_ingest: 수신함 INSERT · id 읽기만)"
+  say "웹훅 DB 계정 권한 (crm_wa_ingest · crm_tg_ingest: 각자의 수신함 INSERT · id 읽기만)"
   sed '/^#/d' <<'SQL' | psql_admin -X -q -v ON_ERROR_STOP=1 -d crm >/dev/null
 # BEGIN ingest-grants
 BEGIN;
@@ -184,6 +194,22 @@ GRANT SELECT (id) ON TABLE crm_wa_inbox TO crm_wa_ingest;
 GRANT USAGE ON SEQUENCE crm_wa_inbox_id_seq TO crm_wa_ingest;
 COMMIT;
 # END ingest-grants
+SQL
+  # Telegram (migration 010_telegram): the insert has no conflict target, so SELECT (id) is all it needs - update_id,
+  # the dedupe key, stays unreadable like raw
+  sed '/^#/d' <<'SQL' | psql_admin -X -q -v ON_ERROR_STOP=1 -d crm >/dev/null
+# BEGIN tg-ingest-grants
+BEGIN;
+SET LOCAL client_min_messages = warning;
+GRANT CONNECT ON DATABASE crm TO crm_tg_ingest;
+GRANT USAGE ON SCHEMA public TO crm_tg_ingest;
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM crm_tg_ingest;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM crm_tg_ingest;
+GRANT INSERT ON TABLE crm_tg_inbox TO crm_tg_ingest;
+GRANT SELECT (id) ON TABLE crm_tg_inbox TO crm_tg_ingest;
+GRANT USAGE ON SEQUENCE crm_tg_inbox_id_seq TO crm_tg_ingest;
+COMMIT;
+# END tg-ingest-grants
 SQL
 }
 
@@ -251,6 +277,7 @@ CRM_X5_URL=${X5_URL}
 CRM_WEBHOOK_MODE=${WEBHOOK_MODE}
 CRM_PUBLIC_URL=${PUBLIC_URL}
 WA_SEND_ENABLED=false
+TG_SEND_ENABLED=false
 TZ=Asia/Seoul
 NODE_ENV=production
 EOF
@@ -346,20 +373,34 @@ install_units() {
   else
     systemctl disable --now g9-crm-wa-worker >/dev/null 2>&1 || true
   fi
+  # Telegram: the webhook needs its secret and the insert-only role, the worker the bot token (`g9crm cred set telegram`)
+  if [ -s "$CREDS/tg-hook.env" ] && [ -s "$CREDS/tg-ingest-db.env" ]; then
+    systemctl enable g9-crm-tg-webhook >/dev/null 2>&1
+    systemctl restart g9-crm-tg-webhook
+  else
+    systemctl disable --now g9-crm-tg-webhook >/dev/null 2>&1 || true
+  fi
+  if [ -s "$CREDS/tg-token.env" ]; then
+    systemctl enable g9-crm-tg-worker >/dev/null 2>&1
+    systemctl restart g9-crm-tg-worker
+  else
+    systemctl disable --now g9-crm-tg-worker >/dev/null 2>&1 || true
+  fi
 }
 
 # The caddy configuration this script writes starts with this line (anything else in $CADDY_DIR/Caddyfile is left alone).
 CADDY_MARK="# G9 CRM"
 
-# WhatsApp routes through caddy (cloud/caddy/*.tmpl): /webhooks/whatsapp → 127.0.0.1:8790, /connect/* → 127.0.0.1:8792,
-# /privacy → $CRM_ROOT/public/privacy.html, anything else 404. cloudrun: plain HTTP on :8791 for the Cloud Run relay
-# (firewall: the Seoul subnet only); domain: automatic HTTPS on 443 for WEBHOOK_HOST; off: our caddy is stopped.
+# Webhook routes through caddy (cloud/caddy/*.tmpl): /webhooks/whatsapp → 127.0.0.1:8790, /webhooks/telegram →
+# 127.0.0.1:8793, /connect/* → 127.0.0.1:8792, /privacy → $CRM_ROOT/public/privacy.html, anything else 404. cloudrun:
+# plain HTTP on :8791 for the Cloud Run relay (firewall: the Seoul subnet only); domain: automatic HTTPS on 443 for
+# WEBHOOK_HOST; off: our caddy is stopped.
 setup_caddy() {
   install -d -m 755 -o root -g root "$CRM_ROOT/public"
   local tmpl
   case "$WEBHOOK_MODE" in
-    cloudrun) tmpl="$KIT/cloud/caddy/Caddyfile.relay.tmpl"; say "웹훅 전달 (Cloud Run → caddy :8791 · $PUBLIC_URL/webhooks/whatsapp)" ;;
-    domain) tmpl="$KIT/cloud/caddy/Caddyfile.tmpl"; say "웹훅 HTTPS (caddy · $PUBLIC_URL/webhooks/whatsapp)" ;;
+    cloudrun) tmpl="$KIT/cloud/caddy/Caddyfile.relay.tmpl"; say "웹훅 전달 (Cloud Run → caddy :8791 · $PUBLIC_URL/webhooks/whatsapp · /webhooks/telegram)" ;;
+    domain) tmpl="$KIT/cloud/caddy/Caddyfile.tmpl"; say "웹훅 HTTPS (caddy · $PUBLIC_URL/webhooks/whatsapp · /webhooks/telegram)" ;;
     *)
       if [ -f "$CADDY_DIR/Caddyfile" ] && head -n 1 "$CADDY_DIR/Caddyfile" | grep -q "^$CADDY_MARK"; then
         say "웹훅 꺼짐 — caddy 끔"

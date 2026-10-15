@@ -74,7 +74,8 @@ export function secretFromEnv(env: Env, name: string, opts: { required: boolean;
   return new Secret(value);
 }
 
-function intFromEnv(env: Env, name: string, fallback: number, min: number, max: number): number {
+/** NAME as an integer in [min, max]; unset or empty = `fallback` (telegram/config.ts reads its numbers with it too). */
+export function intFromEnv(env: Env, name: string, fallback: number, min: number, max: number): number {
   const raw = env[name];
   if (raw === undefined || raw === "") return fallback;
   const n = Number(raw);

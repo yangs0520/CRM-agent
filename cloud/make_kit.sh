@@ -55,9 +55,11 @@ fi
 bad="$(cd "$K" && find . \( -name node_modules -o -name .git -o -name test -o -name tests -o -name fixtures -o -name '*.env' -o -name '.creds' -o -name '*.key' -o -name '*.pem' -o -name '*.pass' -o -name '*.tsbuildinfo' -o -name 'PRD.md' -o -name 'docs' \) -print)"
 [ -z "$bad" ] || die "키트에 넣으면 안 되는 파일: $bad"
 # secret-looking values (a key, a token, a database password): the same patterns the credential files use
+# (a Telegram bot token as @BotFather issues it: the bot id, a colon, "AA" and 33 more characters)
 SECRET_RE=(-e '-----BEGIN ([A-Z]+ )?PRIVATE KEY-----' -e 'sk-ant-[A-Za-z0-9_-]{16,}' -e 'WA_APP_SECRET(_PREVIOUS)?=[A-Za-z0-9]'
   -e 'WA_WEBHOOK_VERIFY_TOKEN=[A-Za-z0-9._~-]' -e 'WA_ACCESS_TOKEN=[A-Za-z0-9]'
-  -e '(CRM_DATABASE_URL|CRM_WA_INGEST_DATABASE_URL)=postgres(ql)?://[^:]+:[A-Za-z0-9_-]{8,}@')
+  -e 'TG_BOT_TOKEN=[0-9]' -e 'TG_WEBHOOK_SECRET=[A-Za-z0-9_-]' -e '[0-9]{8,10}:AA[A-Za-z0-9_-]{33}'
+  -e '(CRM_DATABASE_URL|CRM_WA_INGEST_DATABASE_URL|CRM_TG_INGEST_DATABASE_URL)=postgres(ql)?://[^:]+:[A-Za-z0-9_-]{8,}@')
 if grep -rIlE "${SECRET_RE[@]}" "$K" >/dev/null; then
   grep -rIlE "${SECRET_RE[@]}" "$K" | sed 's/^/   /' >&2
   die "비밀 값처럼 보이는 파일이 있습니다 — 중단"

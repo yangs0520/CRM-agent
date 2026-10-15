@@ -1,11 +1,11 @@
 ﻿<#
 .SYNOPSIS
-  G9 CRM 키트 0.8.x 를 PC 의 PowerShell 에서 설치 — WhatsApp 웹훅 Cloud Run 중계(WEBHOOK_MODE=cloudrun).
+  G9 CRM 키트 0.9.x 를 PC 의 PowerShell 에서 설치 — WhatsApp · Telegram 웹훅 Cloud Run 중계(WEBHOOK_MODE=cloudrun).
 
 .DESCRIPTION
   내부 매입 검토용 — 외부 공유 금지.
 
-  키트(g9-crm-kit-v0.8.*.tgz)의 SHA-256 을 확인한 뒤 사용자의 Cloud Shell 에 올리고(gcloud cloud-shell scp),
+  키트(g9-crm-kit-v0.9.*.tgz — 0.8.* 도 됨)의 SHA-256 을 확인한 뒤 사용자의 Cloud Shell 에 올리고(gcloud cloud-shell scp),
   Cloud Shell 에서 cloud/bootstrap.sh 를 WEBHOOK_MODE=cloudrun 으로 실행합니다(gcloud cloud-shell ssh).
   cloud/README.md 3장 · 9장의 Cloud Shell 명령과 같은 일을 합니다:
     rm -rf g9-crm-kit && tar xzf g9-crm-kit-v<버전>.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
@@ -18,7 +18,7 @@
   키트 폴더를 엶 → Cloud Shell 메뉴 ⋮ → 업로드로 키트를 올리고 붙여넣기.
 
 .PARAMETER Kit
-  키트 파일 경로. 없으면 이 스크립트 폴더 · 현재 폴더 · 다운로드 · 다운로드\G9-cloud 에서 가장 높은 0.8.x 를 고릅니다.
+  키트 파일 경로. 없으면 이 스크립트 폴더 · 현재 폴더 · 다운로드 · 다운로드\G9-cloud 에서 가장 높은 판(0.9.x, 없으면 0.8.x)을 고릅니다.
 .PARAMETER ExpectedSha256
   받은 키트의 SHA-256(앞 8자 이상). 다르면 멈춥니다.
 .PARAMETER Project
@@ -68,7 +68,7 @@ $SelfArgs = @{}
 foreach ($k in $PSBoundParameters.Keys) { $SelfArgs[$k] = $PSBoundParameters[$k] }
 $approverList = @()
 
-$KitNameRe = '^g9-crm-kit-v(0\.8\.\d{1,3})\.tgz$'
+$KitNameRe = '^g9-crm-kit-v(0\.[89]\.\d{1,3})\.tgz$'
 $Runner = 'g9crm-install-run.sh'
 $CloudShellUrl = 'https://shell.cloud.google.com/?show=terminal'
 
@@ -139,7 +139,7 @@ function Find-Kit {
   if ($Kit) {
     if (-not (Test-Path -LiteralPath $Kit -PathType Leaf)) { throw "키트 파일이 없습니다: $Kit" }
     $item = Get-Item -LiteralPath $Kit
-    if ($item.Name -notmatch $KitNameRe) { throw "키트 파일 이름이 g9-crm-kit-v0.8.<번호>.tgz 가 아닙니다: $($item.Name) — 브라우저가 '… (1).tgz' 로 저장했으면 이름을 바꾸세요" }
+    if ($item.Name -notmatch $KitNameRe) { throw "키트 파일 이름이 g9-crm-kit-v0.9.<번호>.tgz(또는 0.8.<번호>) 가 아닙니다: $($item.Name) — 브라우저가 '… (1).tgz' 로 저장했으면 이름을 바꾸세요" }
     return $item
   }
   $downloads = Join-Path $HOME 'Downloads'
@@ -147,7 +147,7 @@ function Find-Kit {
     Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) } | Select-Object -Unique
   $found = @(foreach ($d in $dirs) { Get-ChildItem -LiteralPath $d -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $KitNameRe } })
   if ($found.Count -eq 0) {
-    throw ("키트(g9-crm-kit-v0.8.*.tgz)를 찾지 못했습니다 — 찾은 곳: " + ($dirs -join ', ') + ". -Kit <경로> 로 정하세요")
+    throw ("키트(g9-crm-kit-v0.9.*.tgz)를 찾지 못했습니다 — 찾은 곳: " + ($dirs -join ', ') + ". -Kit <경로> 로 정하세요")
   }
   $sorted = @($found |
       Sort-Object @{ Expression = { [version]($_.Name -replace $KitNameRe, '$1') }; Descending = $true }, @{ Expression = { $_.LastWriteTime }; Descending = $true })
@@ -264,7 +264,7 @@ result() {
   else
     echo "== 설치 결과: 성공 (v$ver)"
   fi
-  grep -E '^== 완료|^WhatsApp 웹훅:|Meta 콜백 URL|개인정보처리방침 URL|앱 도메인|^다음: ' "$LOG" | tail -n 8
+  grep -E '^== 완료|^WhatsApp 웹훅:|Meta 콜백 URL|개인정보처리방침 URL|앱 도메인|^Telegram 웹훅:|^다음: ' "$LOG" | tail -n 14
   return 0
 }
 
@@ -409,7 +409,9 @@ function Show-Next([int]$Warn) {
   Write-Note '1. 위 Meta 콜백 URL · 앱 도메인(run.app 주소)을 적어 둡니다.'
   Write-Note '2. Meta 개발자 앱: Facebook 로그인(비즈니스) › 설정 — 유효한 OAuth 리디렉션 URI https://<중계 주소>/ · JavaScript SDK 허용 도메인 https://<중계 주소> → 구성(WhatsApp Embedded Signup)'
   Write-Note '3. CRM VM 에서: sudo g9crm cred set wa-hook → sudo g9crm wa app <앱 ID> <설정 ID> → sudo g9crm privacy'
-  Write-Note "   (접속: gcloud.cmd compute ssh g9-crm --project $Project --zone asia-northeast3-a --tunnel-through-iap)"
+  Write-Note '4. Telegram(WhatsApp 과 따로 — 받기만): @BotFather 에서 CRM 전용 새 봇(Business Mode 켬) → CRM VM 에서 sudo g9crm cred set telegram'
+  Write-Note '   → 회사 Telegram 계정 앱 › 설정 › Telegram Business › 챗봇에 그 봇 연결(권한은 모두 끄기) → sudo g9crm tg allow'
+  Write-Note "   (CRM VM 접속: gcloud.cmd compute ssh g9-crm --project $Project --zone asia-northeast3-a --tunnel-through-iap)"
   Write-Note '위 로그에 나온 gcloud 명령(관리 화면 터널 등)을 이 PowerShell 에 입력할 때는 gcloud 대신 gcloud.cmd 로 씁니다.'
 }
 

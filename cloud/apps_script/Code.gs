@@ -12,14 +12,16 @@
  *   → VM(crm cloud-sync)이 관리 화면과 같은 경로로 처리하고 requests/<id>.done.json(결과)을 올림 → 화면은 requestResult 로 읽음
  *   버킷에 쓸 수 있는 계정은 CRM VM 서비스 계정 · 승인자 · 프로젝트 소유자뿐(bootstrap 이 정함) — 이것이 접근 통제
  *   요청의 actor 는 이 화면이 적는 기록. VM 은 그 계정이 CRM_CLOUD_APPROVERS(설치 때 Cloud Shell 계정)에 있을 때만 처리
- * 승인해도 발송은 VM 설정(WA_SEND_ENABLED=false)을 따릅니다 — 처음에는 아무것도 보내지 않습니다.
+ * 승인해도 발송은 VM 설정(WA_SEND_ENABLED=false · TG_SEND_ENABLED=false)을 따릅니다 — 처음에는 아무것도 보내지 않습니다.
  * [승인 요청](MESSAGE_DRAFT)도 바로 보내지 않고 발송 승인 대기에 올립니다(24시간 창 밖 · 수신 거부 고객은 VM 이 거절).
+ * Telegram(키트 0.9.0): 받기만 합니다 — Telegram 고객의 [승인 요청]과 Telegram 발송 승인은 VM 이 거절(발송은 0.9.1 부터).
+ *   화면은 채널(WhatsApp · Telegram)을 표시하고, Telegram 고객은 번호 대신 Telegram ID 끝 4자리(TG …1234)로 보여 줍니다.
  * 화면: 기본 = CRM 화면 · ?diag = 진단(버킷 연결 · 상태 파일 시각 · 버전 · 배포 주소)
  * 배포: 배포 → 새 배포 → 유형 웹 앱 → 실행 사용자 "나" · 액세스 권한 "나만"
  * 내부 매입 검토용 — 외부 공유 금지
  */
 var BUCKET = 'g9-crm-data-PROJECT';  // ← 설치 때 안내된 버킷 이름으로 바꾸세요
-var GS_VERSION = 'crm-0.7.0';        // 이 Code.gs 의 버전 — 화면 '요약'과 ?diag 에서 확인
+var GS_VERSION = 'crm-0.9.0';        // 이 Code.gs 의 버전 — 화면 '요약'과 ?diag 에서 확인
 var API = 'https://storage.googleapis.com/storage/v1/b/';
 var UPLOAD = 'https://storage.googleapis.com/upload/storage/v1/b/';
 var STATE_FILES = { summary: 'state/summary.json', messages: 'state/messages.json', approvals: 'state/approvals.json', inquiries: 'state/inquiries.json',

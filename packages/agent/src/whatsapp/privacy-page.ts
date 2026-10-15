@@ -1,12 +1,16 @@
 /**
  * The public privacy policy page (`crm privacy-page`, PRD §3 D23): Meta asks every app for a privacy policy URL, and
- * `sudo g9crm privacy` installs this page as /srv/g9-crm/public/privacy.html, served at <CRM_PUBLIC_URL>/privacy.
+ * `sudo g9crm privacy` installs this page as /srv/g9-crm/public/privacy.html, served at <CRM_PUBLIC_URL>/privacy. The
+ * same address serves the Telegram bot (kit 0.9.0): it can go on the bot's description and business cards.
  *
- * One complete HTML document, Korean first and then English, describing what the CRM actually does with WhatsApp data
- * (what is received, why, where it is kept, who else processes it, how long, the person's rights). The only inputs
+ * One complete HTML document, Korean first and then English, describing what the CRM actually does with WhatsApp and
+ * Telegram data (what is received, why, where it is kept, who else processes it, how long, the person's rights) - for
+ * Telegram: the Business-mode chats of the company account, edits and deletions kept with a mark, attachments up to
+ * 20 MB stored in the Seoul bucket, the raw webhook updates deleted after 30 days, /stop. The only inputs
  * are the company name, a contact e-mail address and the date; they are validated (no control or format characters,
- * no angle brackets) and HTML-escaped wherever they appear. No scripts, no external resources (fonts, images, styles):
- * inline CSS only, so the page works under a `default-src 'none'; style-src 'unsafe-inline'` policy.
+ * no angle brackets) and HTML-escaped wherever they appear. No scripts, no external resources (fonts, images, styles),
+ * no links outside the page: inline CSS only, so the page works under a `default-src 'none'; style-src 'unsafe-inline'`
+ * policy.
  */
 import { ConfigError } from "./config.js";
 
@@ -65,7 +69,7 @@ export function renderPrivacyPage(input: PrivacyPageInput): string {
 <p class="meta">${company} · 시행일 ${date} · <a href="#en">English</a></p>
 
 <h2>1. 운영자</h2>
-<p>이 방침은 ${company}(이하 “회사”)가 WhatsApp 으로 받은 개인정보를 어떻게 다루는지 설명합니다. 문의: ${contact}</p>
+<p>이 방침은 ${company}(이하 “회사”)가 WhatsApp · Telegram 으로 받은 개인정보를 어떻게 다루는지 설명합니다. 문의: ${contact}</p>
 
 <h2>2. 받는 WhatsApp 정보</h2>
 <ul>
@@ -75,7 +79,16 @@ export function renderPrivacyPage(input: PrivacyPageInput): string {
 <li>회사 WhatsApp Business 앱의 연락처에 저장된 이름</li>
 </ul>
 
-<h2>3. 이용 목적</h2>
+<h2>3. 받는 Telegram 정보</h2>
+<p>회사 Telegram 계정(Telegram Business)에 연결한 회사 봇을 통해 받습니다.</p>
+<ul>
+<li>Telegram 사용자 ID · @사용자 이름 · 프로필 이름 · 언어 설정</li>
+<li>회사 Telegram 계정과의 1:1 대화 — 고객 메시지와 직원 답장, 수정 · 삭제 표시(삭제된 메시지도 삭제 표시와 함께 보관합니다)</li>
+<li>첨부 파일(20MB 이하) — Google Cloud 서울 저장소에 보관합니다</li>
+<li>전화번호 — 고객이 연락처를 공유할 때만</li>
+</ul>
+
+<h2>4. 이용 목적</h2>
 <ul>
 <li>차량 문의에 답하기</li>
 <li>견적 보내기</li>
@@ -83,28 +96,30 @@ export function renderPrivacyPage(input: PrivacyPageInput): string {
 <li>대화 기록 보관</li>
 </ul>
 
-<h2>4. 보관 장소</h2>
+<h2>5. 보관 장소</h2>
 <p>회사가 관리하는 Google Cloud 서울 리전의 서버에 보관합니다.</p>
 
-<h2>5. 함께 처리하는 곳</h2>
+<h2>6. 함께 처리하는 곳</h2>
 <ul>
 <li>Meta — WhatsApp 서비스 제공자로서 메시지를 전달합니다.</li>
+<li>Telegram — Telegram 서비스 제공자로서 메시지를 전달합니다. Telegram 의 서버는 한국 밖에 있습니다.</li>
 <li>AI 서비스 — 문의 내용을 읽는 데 도움을 받을 수 있습니다. 이때 전화번호와 이름은 지운 뒤 보냅니다.</li>
 </ul>
 
-<h2>6. 보관 기간</h2>
+<h2>7. 보관 기간</h2>
 <ul>
 <li>WhatsApp 이 보낸 원본 알림(웹훅)은 30일 뒤 지웁니다.</li>
-<li>대화 기록은 거래 관계가 이어지는 동안, 또는 삭제를 요청하실 때까지 보관합니다. 법령이 더 오래 보관하도록 정한 경우에는 그 기간 동안 보관합니다.</li>
+<li>Telegram 웹훅 원본(Telegram 이 보낸 원본 알림)도 30일 뒤 지웁니다.</li>
+<li>대화 기록은 거래 관계가 이어지는 동안, 또는 삭제를 요청하실 때까지 보관합니다. 법령이 더 오래 보관하도록 정한 경우에는 그 기간 동안 보관합니다. Telegram 첨부 파일도 대화 기록과 같습니다.</li>
 </ul>
 
-<h2>7. 정보 주체의 권리</h2>
-<p>내 정보의 열람 · 정정 · 삭제는 ${contact} 로 요청하실 수 있습니다. 메시지를 더 받고 싶지 않으면 STOP 이라고 답장하세요.</p>
+<h2>8. 정보 주체의 권리</h2>
+<p>내 정보의 열람 · 정정 · 삭제는 ${contact} 로 요청하실 수 있습니다. 메시지를 더 받고 싶지 않으면 STOP 이라고 답장하세요. Telegram 에서는 /stop 을 보내거나 담당자에게 요청하세요.</p>
 
-<h2>8. 판매하지 않음</h2>
+<h2>9. 판매하지 않음</h2>
 <p>회사는 개인정보를 팔지 않습니다.</p>
 
-<h2>9. 변경</h2>
+<h2>10. 변경</h2>
 <p>이 방침이 바뀌면 이 페이지에 새 내용을 올리고 시행일을 바꿉니다. 시행일: ${date}</p>
 </article>`;
   const en = `<article lang="en" id="en">
@@ -112,7 +127,7 @@ export function renderPrivacyPage(input: PrivacyPageInput): string {
 <p class="meta">${company} · Effective ${date} · <a href="#ko">한국어</a></p>
 
 <h2>1. Who we are</h2>
-<p>This policy explains how ${company} (“we”) handles personal data received through WhatsApp. Contact: ${contact}</p>
+<p>This policy explains how ${company} (“we”) handles personal data received through WhatsApp and Telegram. Contact: ${contact}</p>
 
 <h2>2. WhatsApp data we receive</h2>
 <ul>
@@ -122,7 +137,16 @@ export function renderPrivacyPage(input: PrivacyPageInput): string {
 <li>Names saved in the contacts of our WhatsApp Business app</li>
 </ul>
 
-<h2>3. Why we use it</h2>
+<h2>3. Telegram data we receive</h2>
+<p>We receive it through our bot connected to our company Telegram account (Telegram Business).</p>
+<ul>
+<li>Your Telegram user ID, @username, profile name and language setting</li>
+<li>One-to-one chats with our company Telegram account — your messages and our staff's replies, with edits and deletions marked (a deleted message is kept, marked as deleted)</li>
+<li>Attachments up to 20 MB — kept in our Google Cloud storage in Seoul</li>
+<li>Your phone number — only when you share your contact</li>
+</ul>
+
+<h2>4. Why we use it</h2>
 <ul>
 <li>To answer vehicle inquiries</li>
 <li>To send quotes</li>
@@ -130,28 +154,30 @@ export function renderPrivacyPage(input: PrivacyPageInput): string {
 <li>To keep a record of the conversation</li>
 </ul>
 
-<h2>4. Where it is kept</h2>
+<h2>5. Where it is kept</h2>
 <p>On servers we control on Google Cloud, in the Seoul region.</p>
 
-<h2>5. Who else processes it</h2>
+<h2>6. Who else processes it</h2>
 <ul>
 <li>Meta — as the provider of WhatsApp, it delivers the messages.</li>
+<li>Telegram — as the provider of Telegram, it delivers the messages. Telegram's servers are outside Korea.</li>
 <li>An AI service may help us read inquiries. Phone numbers and names are removed before anything is sent to it.</li>
 </ul>
 
-<h2>6. How long we keep it</h2>
+<h2>7. How long we keep it</h2>
 <ul>
 <li>Raw webhook notifications from WhatsApp are deleted after 30 days.</li>
-<li>Conversation records are kept while our business relationship lasts, or until you ask us to delete them, unless the law requires us to keep them longer.</li>
+<li>Raw webhook updates from Telegram are deleted after 30 days too.</li>
+<li>Conversation records are kept while our business relationship lasts, or until you ask us to delete them, unless the law requires us to keep them longer. Telegram attachments are kept the same way.</li>
 </ul>
 
-<h2>7. Your rights</h2>
-<p>You can ask for access to, correction of or deletion of your data at ${contact}. Reply STOP to stop receiving messages from us.</p>
+<h2>8. Your rights</h2>
+<p>You can ask for access to, correction of or deletion of your data at ${contact}. Reply STOP to stop receiving messages from us. On Telegram, send /stop or ask our staff.</p>
 
-<h2>8. We do not sell personal data</h2>
+<h2>9. We do not sell personal data</h2>
 <p>We do not sell your personal data.</p>
 
-<h2>9. Changes</h2>
+<h2>10. Changes</h2>
 <p>If this policy changes, we will post the new version on this page and update the date. Effective date: ${date}</p>
 </article>`;
   return `<!doctype html>

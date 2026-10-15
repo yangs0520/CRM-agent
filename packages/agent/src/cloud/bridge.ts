@@ -17,25 +17,28 @@
  *      running VM from a stopped one).
  *
  * Privacy: message texts leave the database only redacted (redactForLabeling: e-mail, phone, card, id, plate, handle
- * and the customer's own names masked); numbers only as their last four digits. The dispatch body is the exact message
+ * and the customer's own names masked - stored, WhatsApp profile and Telegram names, messages/aliases.ts); numbers and
+ * Telegram user ids only as their last four digits, never a Telegram username. The dispatch body is the exact message
  * the customer would get. Approving only marks the dispatch approved and enqueues its outbox message, as on the admin
- * screen; nothing is sent while WA_SEND_ENABLED is false. A MESSAGE_DRAFT only records a dispatch waiting for approval
- * (kind draft: the typed text, no lots), refused outside the customer's 24-hour window or after an opt-out. An
- * INQUIRY_TEST stores nothing in the CRM tables; its request file (the typed text) is deleted once answered and its
- * result keeps the text only redacted. Log lines carry counts and error classes only.
+ * screen; nothing is sent while WA_SEND_ENABLED and TG_SEND_ENABLED are false, and a Telegram dispatch cannot be
+ * approved at all in this kit (receive only - v6/approvals.ts). A MESSAGE_DRAFT only records a dispatch waiting for
+ * approval (kind draft: the typed text, no lots), refused for a Telegram customer, outside the customer's 24-hour
+ * window or after an opt-out. An INQUIRY_TEST stores nothing in the CRM tables; its request file (the typed text) is
+ * deleted once answered and its result keeps the text only redacted. Log lines carry counts and error classes only.
  */
 import { createHash, randomBytes } from "node:crypto";
 import type { Customer } from "@crm/contracts";
 import { approvalContext, approvalRows } from "../admin/approvals.js";
 import { kstDayStart, manualLabels, type LabelDraft } from "../admin/messages.js";
 import type { LabelHit } from "../messages/classify.js";
+import { customerAliases } from "../messages/aliases.js";
 import { redactForLabeling } from "../messages/dataset.js";
 import { FILE_OBJECTS, FILE_PARTS, isMessageLabel, LABEL_GROUPS, MESSAGE_LABELS, type FileObject, type FilePart, type LabelGroup, type MessageLabel } from "../messages/taxonomy.js";
 import type { Db } from "../storage/db.js";
 import { MESSAGE_STATES, MessageRepository, type ConsentRecord, type MessageState } from "../storage/messages.js";
 import { CrmRepository, DispatchStateError, type DispatchRow } from "../storage/repository.js";
 import { SettingsStore } from "../storage/settings.js";
-import { ConsentWithdrawnError, DispatchApprovals } from "../v6/approvals.js";
+import { ConsentWithdrawnError, DispatchApprovals, SendUnavailableError } from "../v6/approvals.js";
 import {
   DEAL_DOCS,
   DEAL_EDIT_FIELDS,
@@ -108,6 +111,8 @@ export const MESSAGE_LIMIT = 2000;
 export const RECENT_DECIDED = 20;
 /** decided_by / actor prefix of decisions made on the Apps Script screen. */
 export const APPS_SCRIPT_ACTOR = "apps-script:";
+/** MESSAGE_DRAFT for a Telegram customer: kit 0.9.0 only receives Telegram messages (sending is kit 0.9.1). */
+const TELEGRAM_DRAFT_REFUSED = "Telegram 발송은 아직 꺼져 있습니다(키트 0.9.1 예정) — Telegram Web 에서 직접 답하세요";
 /** An INQUIRY_TEST answers within this time (the AAA day is downloaded and built on the first one). */
 const TEST_TIMEOUT_MS = 120_000;
 export const testFileName = (id: string): string => `${TESTS_PREFIX}${id}.json`;
@@ -151,8 +156,12 @@ export interface CloudCustomer {
   customer_id: string;
   name: string | null;
   phone_last4: string | null;
+  /** The last four digits of the Telegram user id (a Telegram customer has no phone); never the username. */
+  tg_last4: string | null;
   country: string | null;
   lang: string | null;
+  /** The customer's channel as stored (whatsapp, telegram …). */
+  channel: string | null;
 }
 
 export interface CloudMessage {
@@ -169,6 +178,10 @@ export interface CloudMessage {
   text_redacted: string | null;
   labels: Array<{ label: string; source: string; confidence: number }>;
   state: MessageState;
+  /** Edited after it was sent (Telegram edits: data.edited_at); the text is the newest version. */
+  edited: boolean;
+  /** Deleted in the chat (Telegram deletes: data.deleted_at); the CRM keeps the record, marked. */
+  deleted: boolean;
 }
 
 export interface CloudMessages {
@@ -209,7 +222,7 @@ export interface CloudPendingApproval {
   created_at: string | null;
   subject: string | null;
   currency: string | null;
-  customer: { customer_id: string; name: string | null; phone_last4: string | null; lang: string | null; channel: string | null } | null;
+  customer: { customer_id: string; name: string | null; phone_last4: string | null; tg_last4: string | null; lang: string | null; channel: string | null } | null;
   recipients: number;
   inquiry_text_redacted: string | null;
   /** The exact customer message that would be sent. */
@@ -316,11 +329,15 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
       direction: m.direction,
       source: m.source,
       channel: m.channel,
-      customer: m.customer_id ? { customer_id: m.customer_id, name: m.customer_name, phone_last4: last4(m.customer_phone), country: m.customer_country, lang: x?.language ?? null } : null,
+      customer: m.customer_id
+        ? { customer_id: m.customer_id, name: m.customer_name, phone_last4: last4(m.customer_phone), tg_last4: x?.tg_last4 ?? null, country: m.customer_country, lang: x?.language ?? null, channel: x?.channel ?? null }
+        : null,
       kind: m.type,
-      text_redacted: m.text ? redactForLabeling(m.text, customerNames(m.customer_name, x?.profile_name)) : null,
+      text_redacted: m.text ? redactForLabeling(m.text, x?.names ?? customerNames(m.customer_name)) : null,
       labels: m.labels.map((h) => ({ label: h.label, source: h.source, confidence: h.confidence })),
       state: m.state,
+      edited: typeof m.data?.edited_at === "string",
+      deleted: typeof m.data?.deleted_at === "string",
     };
   });
 
@@ -379,20 +396,32 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
   };
 }
 
-async function customerExtras(db: Db, ids: readonly string[]): Promise<Map<string, { language: string | null; profile_name: string | null }>> {
+/** What the exported customer objects add to the log row: language, channel, the Telegram id tail and the names to mask. */
+interface CustomerExtra {
+  language: string | null;
+  channel: string | null;
+  tg_last4: string | null;
+  /** Stored, WhatsApp profile and Telegram names (messages/aliases.ts). */
+  names: string[];
+}
+
+async function customerExtras(db: Db, ids: readonly string[]): Promise<Map<string, CustomerExtra>> {
   if (!ids.length) return new Map();
-  const { rows } = await db.query<{ customer_id: string; language: string | null; profile_name: string | null }>(
-    `SELECT c.customer_id, c.data->>'language' AS language, w.profile_name
-       FROM crm_customers c LEFT JOIN crm_wa_contacts w ON w.customer_id = c.customer_id WHERE c.customer_id = ANY($1::text[])`,
+  const { rows } = await db.query<{ customer_id: string; name: string | null; language: string | null; channel: string | null; tg_user_id: string | null }>(
+    `SELECT c.customer_id, c.data->>'name' AS name, c.data->>'language' AS language, c.channel, t.tg_user_id::text AS tg_user_id
+       FROM crm_customers c LEFT JOIN crm_tg_contacts t ON t.customer_id = c.customer_id WHERE c.customer_id = ANY($1::text[])`,
     [[...ids]],
   );
-  return new Map(rows.map((r) => [r.customer_id, { language: r.language, profile_name: r.profile_name }]));
+  const names = await customerAliases(db, ids);
+  return new Map(
+    rows.map((r) => [r.customer_id, { language: r.language, channel: r.channel, tg_last4: last4(r.tg_user_id), names: names.get(r.customer_id) ?? customerNames(r.name) }]),
+  );
 }
 
 async function pendingApproval(crm: CrmRepository, db: Db, d: DispatchRow, ctx: Awaited<ReturnType<typeof approvalContext>>): Promise<CloudPendingApproval> {
   const recipients = Array.isArray(d.recipient_ids) ? d.recipient_ids.map(String) : [];
   const customer: Customer | null = recipients[0] ? await crm.getCustomer(recipients[0]) : null;
-  const profile = customer ? ((await customerExtras(db, [customer.customer_id])).get(customer.customer_id)?.profile_name ?? null) : null;
+  const extra = customer ? (await customerExtras(db, [customer.customer_id])).get(customer.customer_id) : undefined;
   const inquiry = typeof d.inquiry_id === "string" ? await crm.getInquiry(d.inquiry_id) : null;
   const draft = d.kind === "draft";
   const { head, rows } = draft ? { head: ["담당자가 CRM 화면에서 쓴 메시지 — 차량 · 사진 없음" + (typeof d.drafted_by === "string" ? ` (${d.drafted_by})` : "")], rows: [] } : approvalRows(d, ctx);
@@ -426,10 +455,13 @@ async function pendingApproval(crm: CrmRepository, db: Db, d: DispatchRow, ctx: 
     subject: typeof d.subject === "string" ? d.subject : null,
     currency: typeof d.currency === "string" ? d.currency : null,
     customer: customer
-      ? { customer_id: customer.customer_id, name: customer.name, phone_last4: last4(customer.phone), lang: customer.language ?? null, channel: typeof d.channel === "string" ? d.channel : customer.channel }
+      ? {
+          customer_id: customer.customer_id, name: customer.name, phone_last4: last4(customer.phone), tg_last4: extra?.tg_last4 ?? null, lang: customer.language ?? null,
+          channel: typeof d.channel === "string" ? d.channel : customer.channel,
+        }
       : null,
     recipients: recipients.length,
-    inquiry_text_redacted: inquiry?.text ? redactForLabeling(inquiry.text, customerNames(customer?.name, profile)) : null,
+    inquiry_text_redacted: inquiry?.text ? redactForLabeling(inquiry.text, extra?.names ?? customerNames(customer?.name)) : null,
     body: String(d.body ?? ""),
     notes: head,
     items,
@@ -829,7 +861,7 @@ export class CloudBridge {
         if (want === "approved") await this.approvals.approve(id, { by, note: req.note ?? null });
         else await this.approvals.reject(id, { by, note: req.note ?? null });
       } catch (err) {
-        if (err instanceof ConsentWithdrawnError) throw new Refused(err.message);
+        if (err instanceof ConsentWithdrawnError || err instanceof SendUnavailableError) throw new Refused(err.message);
         if (err instanceof DispatchStateError) {
           const row = (await this.crm.listDispatches()).find((d) => d.dispatch_id === id);
           if (!row) throw new Refused("발송이 없습니다");
@@ -911,14 +943,17 @@ export class CloudBridge {
 
   /**
    * MESSAGE_DRAFT: a dispatch waiting for approval, kind draft (the typed text as its body, no lots), id draft-<request
-   * id> so a retried request records nothing new. Refused outside the 24-hour window (free text can only answer a
-   * customer's message - after that only approved templates, PRD Q71) and after an opt-out newer than the customer's
-   * last message. Nothing is sent: approval enqueues it like any dispatch, and WA_SEND_ENABLED stays false.
+   * id> so a retried request records nothing new. Refused for a Telegram customer (kit 0.9.0 receives Telegram only;
+   * staff answer on Telegram Web - checked before the window, with no template wording: Telegram has none), outside the
+   * 24-hour window (free text can only answer a customer's message - after that only approved templates, PRD Q71) and
+   * after an opt-out newer than the customer's last message. Nothing is sent: approval enqueues it like any dispatch,
+   * and WA_SEND_ENABLED stays false.
    */
   private async draft(req: CloudRequest, by: string): Promise<void> {
     if (by.length > 80) throw new Refused("담당자 계정 이름이 너무 깁니다 (80자까지)");
     const customer = await this.crm.getCustomer(req.customer_id!);
     if (!customer) throw new Refused("고객이 없습니다");
+    if (customer.channel.trim().toLowerCase() === "telegram") throw new Refused(TELEGRAM_DRAFT_REFUSED);
     const now = this.now();
     const contact = await this.messages.waContact(customer.customer_id);
     const last = contact ? Date.parse(contact.last_inbound_at) : NaN;

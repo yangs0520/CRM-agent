@@ -145,6 +145,13 @@ button.small, button.btn.small { min-height: 34px; padding: 4px 10px; font-size:
 .status.fail { background: var(--danger-soft); color: var(--danger); }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
 .w { color: var(--amber); font-weight: 600; }
+/* channel chip (WhatsApp · Telegram) and the edited / deleted marks of a message */
+.chan { display: inline-block; font-size: 11px; font-weight: 600; border-radius: 6px; padding: 0 6px; line-height: 18px; border: 1px solid var(--line-strong); color: var(--muted); white-space: nowrap; vertical-align: middle; }
+.chan.ch-whatsapp { color: var(--success); border-color: currentColor; }
+.chan.ch-telegram { color: var(--accent-ink); border-color: currentColor; }
+.mark { display: inline-block; font-size: 11px; border-radius: 6px; padding: 0 6px; line-height: 18px; background: var(--surface-hover); color: var(--muted); white-space: nowrap; }
+.mark.del { background: var(--danger-soft); color: var(--danger); }
+.msgrow.deleted .bubble { opacity: .7; }
 
 /* ── avatars, stage bar ── */
 .avatar { width: 40px; height: 40px; flex: 0 0 40px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 700; background: var(--surface-hover); color: var(--ink); letter-spacing: .02em; }
@@ -489,9 +496,15 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
   var STATES = [['open', '미처리'], ['doing', '처리 중'], ['done', '완료']];
   var STATE_NAME = { open: '미처리', doing: '처리 중', done: '완료' };
   var DIRECTION = { in: '수신', out: '발신', echo: '휴대폰 앱' };
+  // channels the CRM receives (crm_messages.channel / the customer's channel) and who sends a company-side reply (echo) on each
+  var CHANNEL_NAME = { whatsapp: 'WhatsApp', telegram: 'Telegram' };
+  var ECHO_NAME = { whatsapp: '휴대폰 앱', telegram: 'Telegram (직원)' };
+  // Telegram is received from kit 0.9.0 and sent from 0.9.1: no window, no draft (the VM refuses MESSAGE_DRAFT for a Telegram customer)
+  var TG_PILL = 'Telegram · 발송은 다음 판(0.9.1)';
+  var TG_COMPOSER = 'Telegram 발송은 0.9.1 부터 — Telegram Web 에서 답하세요';
   var ORIGIN = { history: '이력', import: '가져온 대화' };
   var SOURCE = { rules: '규칙', learned: '학습 모델', 'claude-session': 'Claude 세션', claude: 'Claude', manual: '직원' };
-  var KIND_NAME = { text: '텍스트', image: '사진', video: '영상', document: '문서', audio: '음성', sticker: '스티커', location: '위치', contacts: '연락처' };
+  var KIND_NAME = { text: '텍스트', image: '사진', video: '영상', document: '문서', audio: '음성', sticker: '스티커', location: '위치', contacts: '연락처', unsupported: '지원하지 않는 형식' };
   // Approval card rows (packages/agent/src/cloud/bridge.ts CloudApprovalItem); keys not listed here are shown under their own name.
   var ITEM_HANDLED = { no: 1, n: 1, group: 1, group_title: 1, sub_label: 1, currency: 1, internal_price_basis: 1 };
   var ITEM_ROWS = [['vis', 'VIS (차량 식별키)'], ['group', '차종·세대 › 하위군'], ['clusters', '클러스터 (내부 이름)'], ['house', '경매장 · 회차 · 출품번호'],
@@ -501,7 +514,7 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     DEAL_CREATE: '거래를 만들었습니다', DEAL_STAGE: '거래 단계를 반영했습니다', DEAL_EDIT: '거래를 수정했습니다', CUSTOMER_NOTE: '메모를 저장했습니다', MESSAGE_DRAFT: '승인 요청을 올렸습니다 — 발송 승인에서 승인' };
   // 문의·검색 (packages/agent/src/cloud/inquiries.ts CloudInquiry); input keys not listed here are shown under their own name.
   var TEXT_MAX = 2000;  // Code.gs MAX_INQUIRY_CHARS = the VM's limit
-  var INQ_SOURCE = { whatsapp: 'WhatsApp', import: '가져온 대화', manual: '직접 입력', test: '문의 시험' };
+  var INQ_SOURCE = { whatsapp: 'WhatsApp', telegram: 'Telegram', import: '가져온 대화', manual: '직접 입력', test: '문의 시험' };
   var BACKEND_NAME = { 'aaa-norm': 'AAA 정규화 파일 — 시험 대역', mq: 'AAA 검색 (X2 → X3)', none: 'AAA 연결 전' };
   var INPUT_ROWS = [['mode', '검색 방식'], ['scope', '차종 범위'], ['keys', '차종·세대 키'], ['makes_models', '제조사 · 차종'], ['year', '연식'], ['budget', '예산'],
     ['mileage', '주행'], ['fuel_body_transmission', '연료 · 차체 · 변속'], ['seats', '승차인원'], ['colors', '색상'], ['options', '옵션'], ['accident', '사고'],
@@ -880,7 +893,20 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
   function who(c) {
     c = c || {};
     var name = str(c.name).trim() || '이름 없음';
-    return name + (c.phone_last4 ? ' …' + str(c.phone_last4) : '');
+    // a Telegram customer has no number: the last four digits of its Telegram user id (never the username)
+    return name + (c.phone_last4 ? ' …' + str(c.phone_last4) : c.tg_last4 ? ' TG …' + str(c.tg_last4) : '');
+  }
+  function own(map, k) { return Object.prototype.hasOwnProperty.call(map, k); }
+  function chanKey(ch) { return str(ch).trim().toLowerCase(); }
+  function isTg(c) { return chanKey(c && c.channel) === 'telegram'; }
+  function channelName(ch) { var k = chanKey(ch); return own(CHANNEL_NAME, k) ? CHANNEL_NAME[k] : str(ch); }
+  /* the channel as a chip (no raw channel value on the screen for the known ones) */
+  function chanChip(ch) { var n = channelName(ch); return n ? h('span', { class: 'chan ch-' + (own(CHANNEL_NAME, chanKey(ch)) ? chanKey(ch) : 'other'), text: n }) : null; }
+  function echoName(ch) { var k = chanKey(ch); return own(ECHO_NAME, k) ? ECHO_NAME[k] : DIRECTION.echo; }
+  function dirName(x) { return x.direction === 'echo' ? echoName(x.channel) : DIRECTION[x.direction] || str(x.direction); }
+  /* 수정됨 · 삭제됨 (Telegram edits and deletes; the CRM keeps a deleted message, marked) */
+  function changeMarks(x) {
+    return [x && x.edited ? h('span', { class: 'mark', text: '수정됨' }) : null, x && x.deleted ? h('span', { class: 'mark del', text: '삭제됨' }) : null].filter(Boolean);
   }
   function nameOf(c) { return str(c && c.name).trim() || '이름 없음'; }
   function initials(c) {
@@ -1006,7 +1032,7 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
   function buildModel() {
     var m = { cust: {}, order: [], thread: {}, deals: {}, dealById: {}, events: {}, notes: {}, disp: {}, pending: {}, inq: {}, last: {}, full: !!S.customers };
     function seen(id, c, at) {
-      if (!m.cust[id]) { m.cust[id] = { customer_id: id, name: c.name, phone_last4: c.phone_last4, country: c.country || null, lang: c.lang || null, last_in_at: null, consent: null, counts: null, partial: true }; m.order.push(id); }
+      if (!m.cust[id]) { m.cust[id] = { customer_id: id, name: c.name, phone_last4: c.phone_last4, tg_last4: c.tg_last4 || null, country: c.country || null, lang: c.lang || null, channel: c.channel || null, last_in_at: null, consent: null, counts: null, partial: true }; m.order.push(id); }
       if (at && str(at) > str(m.last[id])) m.last[id] = at;
     }
     var C = S.customers || {};
@@ -1028,17 +1054,20 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
   function model() { if (!M) M = buildModel(); return M; }
   function openCount(id) { return arr(model().thread[id]).filter(function (x) { return x.direction === 'in' && x.state === 'open'; }).length; }
   function windowOf(c) {
+    if (isTg(c)) return { known: false, open: false, tg: true };   // no sending on Telegram before 0.9.1: no window to count
     var t = Date.parse(str(c && c.last_in_at));
     if (isNaN(t)) return { known: false, open: false };
     var until = t + WINDOW_MS, left = until - Date.now();
     return { known: true, open: left > 0, until: new Date(until).toISOString(), hours: Math.max(0, Math.floor(left / 3600000)), minutes: Math.max(0, Math.floor(left / 60000)) };
   }
   function windowText(w) {
+    if (w.tg) return TG_PILL;
     if (!w.known) return '창 없음 — 고객이 보낸 WhatsApp 메시지가 없음';
     if (!w.open) return '24시간 창 닫힘 — ' + kst(w.until) + ' 에 닫힘';
     return '24시간 창 열림 · ' + (w.hours ? w.hours + '시간' : w.minutes + '분') + ' 남음 (' + kst(w.until) + ' 까지)';
   }
   function windowPill(w) {
+    if (w.tg) return h('span', { class: 'pill', 'data-pill': 'telegram', text: TG_PILL });
     if (!w.known) return h('span', { class: 'pill', text: '창 없음' });
     return h('span', { class: 'pill ' + (w.open ? 'ok' : 'bad'), title: windowText(w) }, [icon('clock'), w.open ? (w.hours ? w.hours + '시간 남음' : w.minutes + '분 남음') : '창 닫힘']);
   }
@@ -1103,13 +1132,13 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     if (f === 'window' && !windowOf(c).open) return false;
     if (f === 'deal' && !currentDeal(id)) return false;
     if (!q) return true;
-    var hay = [c.name, c.phone_last4, c.country, countryName(c.country)].concat(arr(model().deals[id]).map(function (d) { return d.title + ' ' + d.deal_id; })).join(' ').toLowerCase();
+    var hay = [c.name, c.phone_last4, c.tg_last4, c.country, countryName(c.country)].concat(arr(model().deals[id]).map(function (d) { return d.title + ' ' + d.deal_id; })).join(' ').toLowerCase();
     return hay.indexOf(q) >= 0;
   }
   function lastLine(id) {
     var t = arr(model().thread[id]), x = t[t.length - 1];
     if (!x) { var p = arr(model().pending[id])[0]; return p ? '승인 대기: ' + str(p.body).split('\n')[0] : '메시지 없음 (최근 14일)'; }
-    var who = x.direction === 'echo' ? '나(휴대폰): ' : x.direction === 'out' ? 'CRM: ' : '';
+    var who = x.direction === 'echo' ? (chanKey(x.channel) === 'telegram' ? echoName(x.channel) + ': ' : '나(휴대폰): ') : x.direction === 'out' ? 'CRM: ' : '';
     return who + (str(x.text_redacted).split('\n')[0] || '(' + (KIND_NAME[x.kind] || str(x.kind) || '내용 없음') + ')');
   }
   function contactRow(id, pressed, pick) {
@@ -1121,7 +1150,7 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
       h('span', { class: 'copy' }, [
         h('span', { class: 'top' }, [h('strong', { text: who(c) }), h('time', { class: n ? 'late' : null, text: t ? shortWhen(t) : '' })]),
         h('span', { class: 'last', text: lastLine(id) }),
-        h('span', { class: 'meta' }, [h('span', { text: meta.join(' · ') }), h('span', { class: 'sp' }), h('span', { class: 'badge', text: n ? String(n) : '' })])
+        h('span', { class: 'meta' }, [chanChip(c.channel), h('span', { text: meta.join(' · ') }), h('span', { class: 'sp' }), h('span', { class: 'badge', text: n ? String(n) : '' })])
       ])
     ])]);
   }
@@ -1131,7 +1160,7 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     var ul = $('contacts'); if (!ul) return;
     clear(ul);
     var ids = model().order.filter(matches);
-    if (!ids.length) ul.appendChild(h('li', null, [empty(model().order.length ? '조건에 맞는 고객이 없습니다' : '대화가 없습니다 — WhatsApp 연결 전이거나 최근 14일 메시지가 없음')]));
+    if (!ids.length) ul.appendChild(h('li', null, [empty(model().order.length ? '조건에 맞는 고객이 없습니다' : '대화가 없습니다 — 메신저 연결 전이거나 최근 14일 메시지가 없음')]));
     ids.forEach(function (id) { ul.appendChild(contactRow(id, id === UI.cust, pickChat)); });
   }
   function inboxPane() {
@@ -1164,8 +1193,8 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     var text = str(x.text_redacted);
     var bubble = h('div', { class: 'bubble' }, text ? [text] : [h('span', { class: 'kind', text: '(' + (KIND_NAME[x.kind] || str(x.kind) || '내용 없음') + ')' })]);
     if (dir !== 'in') {
-      return h('div', { class: 'msgrow out ' + (dir === 'echo' ? 'phone' : 'crm'), 'data-message': id }, [bubble,
-        h('div', { class: 'bmeta' }, [dir === 'echo' ? '휴대폰 앱' : 'CRM', origin ? ' · ' + origin : '', ' · ' + hm(x.at)])]);
+      return h('div', { class: 'msgrow out ' + (dir === 'echo' ? 'phone' : 'crm') + (x.deleted ? ' deleted' : ''), 'data-message': id }, [bubble,
+        h('div', { class: 'bmeta' }, [dir === 'echo' ? echoName(x.channel) : 'CRM', origin ? ' · ' + origin : '', ' · ' + hm(x.at)].concat(changeMarks(x)))]);
     }
     var stKey = 'm:' + id + ':state', lbKey = 'm:' + id + ':labels';
     var acts = [];
@@ -1173,8 +1202,8 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     if (x.state === 'open') acts.push(h('button', { type: 'button', 'data-act': 'doing', disabled: busy(stKey), onclick: function () { send(stKey, { kind: 'MESSAGE_STATE', message_id: id, state: 'doing' }, '처리 중'); }, text: '처리 중' }));
     if (x.state === 'done') acts.push(h('button', { type: 'button', 'data-act': 'reopen', disabled: busy(stKey), onclick: function () { send(stKey, { kind: 'MESSAGE_STATE', message_id: id, state: 'open' }, '미처리'); }, text: '다시 미처리' }));
     acts.push(h('button', { type: 'button', 'data-act': 'relabel', onclick: function () { relabelDialog(x); }, text: '분류 고치기' }));
-    var out = [h('div', { class: 'msgrow in', 'data-message': id }, [bubble,
-      h('div', { class: 'bmeta' }, arr(x.labels).map(labelChip).concat([stateChip(x.state), origin ? origin : null, hm(x.at)])),
+    var out = [h('div', { class: 'msgrow in' + (x.deleted ? ' deleted' : ''), 'data-message': id }, [bubble,
+      h('div', { class: 'bmeta' }, arr(x.labels).map(labelChip).concat([stateChip(x.state), origin ? origin : null, hm(x.at)], changeMarks(x))),
       h('div', { class: 'bacts' }, acts), reqBox(stKey), reqBox(lbKey)])];
     var s = suggestFor(x);
     if (s) out.push(assistCard(x, s));
@@ -1211,13 +1240,13 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
   }
   function threadPane() {
     var id = UI.cust, c = id && model().cust[id];
-    if (!c) return h('section', { class: 'thread' }, [empty(model().order.length ? '왼쪽에서 고객을 고르세요' : '대화가 없습니다 — WhatsApp 연결 전')]);
+    if (!c) return h('section', { class: 'thread' }, [empty(model().order.length ? '왼쪽에서 고객을 고르세요' : '대화가 없습니다 — 메신저 연결 전')]);
     var w = windowOf(c), d = currentDeal(id);
     var head = h('header', { class: 'thread-head' }, [
       h('button', { type: 'button', class: 'icon-btn mobile-only', 'aria-label': '대화 목록으로', onclick: function () { UI.pane = 'list'; renderChat(); } }, [icon('back')]),
       avatar(c),
-      h('div', { class: 'who' }, [h('strong', { text: nameOf(c) }), ' ', h('span', { class: 'gname', text: str(c.country).toUpperCase() }),
-        h('span', { class: 'muted', text: [countryName(c.country), langName(c.lang), c.phone_last4 ? '…' + c.phone_last4 : ''].filter(Boolean).join(' · ') })]),
+      h('div', { class: 'who' }, [h('strong', { text: nameOf(c) }), ' ', chanChip(c.channel), ' ', h('span', { class: 'gname', text: str(c.country).toUpperCase() }),
+        h('span', { class: 'muted', text: [countryName(c.country), langName(c.lang), c.phone_last4 ? '…' + c.phone_last4 : c.tg_last4 ? 'TG …' + c.tg_last4 : ''].filter(Boolean).join(' · ') })]),
       windowPill(w),
       h('button', { type: 'button', class: 'icon-btn', 'aria-label': '고객 로그', title: '고객 로그', onclick: function () { UI.logCust = id; UI.logPane = 'detail'; setTab('logs'); } }, [icon('log')]),
       h('button', { type: 'button', class: 'icon-btn', 'aria-label': '고객 · 거래 정보', title: '고객 · 거래 정보', 'aria-pressed': UI.info ? 'true' : 'false', 'data-act': 'info', onclick: function () { UI.info = !UI.info; renderChat(); } }, [icon('panel')])
@@ -1238,10 +1267,10 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     return h('section', { class: 'thread', 'aria-label': nameOf(c) + ' 대화' }, [head, strip, scroll, composer(id, c, w)]);
   }
   function composer(id, c, w) {
-    var key = 'c:' + id + ':draft', revoked = c.consent === 'revoked', closed = !w.open;
+    var key = 'c:' + id + ':draft', revoked = c.consent === 'revoked', closed = !w.open, tg = !!w.tg;
     var count = h('span', { class: 'muted', id: 'draftCount', text: Array.from(UI.drafts[id] || '').length + ' / ' + DRAFT_MAX + '자' });
     var ta = h('textarea', { id: 'draftText', maxlength: String(DRAFT_MAX), rows: '2', 'aria-label': '보낼 메시지', disabled: closed || revoked,
-      placeholder: revoked ? '수신 거부한 고객 — 보낼 수 없습니다' : closed ? '24시간 창이 닫혀 자유 메시지를 쓸 수 없습니다' : '메시지 입력 — [승인 요청] 뒤 발송 승인에서 승인해야 나갑니다',
+      placeholder: tg ? TG_COMPOSER : revoked ? '수신 거부한 고객 — 보낼 수 없습니다' : closed ? '24시간 창이 닫혀 자유 메시지를 쓸 수 없습니다' : '메시지 입력 — [승인 요청] 뒤 발송 승인에서 승인해야 나갑니다',
       value: UI.drafts[id] || '', oninput: function (e) { UI.drafts[id] = e.target.value; count.textContent = Array.from(e.target.value).length + ' / ' + DRAFT_MAX + '자'; } });
     var go = h('button', { type: 'button', class: 'btn primary', id: 'draftSend', 'data-act': 'draft', disabled: closed || revoked || busy(key) }, ['승인 요청', icon('arrow')]);
     go.addEventListener('click', function () {
@@ -1251,7 +1280,7 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
       send(key, { kind: 'MESSAGE_DRAFT', customer_id: id, text: text }, '승인 요청', function () { delete UI.drafts[id]; });
     });
     return h('div', { class: 'composer' }, [
-      h('div', { class: 'winline' + (closed ? ' closed' : '') }, [icon('clock'), revoked ? '수신 거부한 고객 — 메시지를 보낼 수 없습니다' : windowText(w) + (closed && w.known ? ' — 자유 메시지 불가, 승인된 템플릿만 (템플릿은 다음 판)' : '')]),
+      h('div', { class: 'winline' + (closed ? ' closed' : '') }, [icon('clock'), tg ? TG_COMPOSER : revoked ? '수신 거부한 고객 — 메시지를 보낼 수 없습니다' : windowText(w) + (closed && w.known ? ' — 자유 메시지 불가, 승인된 템플릿만 (템플릿은 다음 판)' : '')]),
       h('div', { class: 'composer-box' }, [ta, h('div', { class: 'composer-tools' }, [count, h('span', { class: 'sp' }), go])]),
       reqBox(key),
       h('div', { class: 'composer-foot' }, [icon('lock'), ' CRM 이 쓴 메시지는 발송 승인 뒤에만 나갑니다 (지금은 발송 꺼짐)'])
@@ -1264,13 +1293,18 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     var consent = c.consent === 'revoked' ? h('span', { class: 'pill bad', text: '수신 거부' }) : c.consent === 'granted' ? h('span', { class: 'pill ok' }, [icon('check'), '수신 동의']) : h('span', { class: 'pill', text: '동의 기록 없음' });
     var noteTa = h('textarea', { id: 'noteText', maxlength: String(NOTE_MAX), rows: '2', placeholder: '메모 (' + NOTE_MAX + '자까지) — 고객에게 보이지 않음', 'aria-label': '고객 메모', value: UI.notes[noteKey] || '',
       oninput: function (e) { UI.notes[noteKey] = e.target.value; } });
+    // a Telegram customer: the Telegram id's last four digits instead of a number, and no 24-hour window (no sending before 0.9.1)
+    var reachRow = w.tg
+      ? [h('dt', { text: 'Telegram' }), h('dd', { text: (c.tg_last4 ? 'TG …' + c.tg_last4 : '—') + ' · Business 연결' })]
+      : [h('dt', { text: '번호' }), h('dd', { text: c.phone_last4 ? '…' + c.phone_last4 : '—' })];
+    var sendRow = w.tg
+      ? [h('dt', { text: '발송' }), h('dd', { text: '0.9.1 부터 — Telegram Web 에서 답하기' })]
+      : [h('dt', { text: '24시간 창' }), h('dd', { text: !w.known ? '없음' : w.open ? kst(w.until) + ' 까지' : '닫힘' })];
     var kids = [
       h('h3', null, ['고객 정보', h('span', { class: 'sp' }), h('button', { type: 'button', class: 'icon-btn', 'aria-label': '고객 정보 닫기', onclick: function () { UI.info = false; renderChat(); } }, [icon('close')])]),
       h('div', { class: 'person' }, [avatar(c, 'lg'), h('div', null, [h('strong', { text: nameOf(c) }), h('span', { class: 'muted', text: [countryName(c.country), langName(c.lang)].filter(Boolean).join(' · ') }), h('div', null, [consent])])]),
-      h('dl', { class: 'kv' }, [h('dt', { text: '번호' }), h('dd', { text: c.phone_last4 ? '…' + c.phone_last4 : '—' }),
-        h('dt', { text: '고객 등록' }), h('dd', { text: c.since ? kst(c.since, true).slice(0, 10) : '—' }),
-        h('dt', { text: '24시간 창' }), h('dd', { text: !w.known ? '없음' : w.open ? kst(w.until) + ' 까지' : '닫힘' }),
-        h('dt', { text: '견적 통화' }), h('dd', { text: c.quote_currency || '문의 기준' })]),
+      h('dl', { class: 'kv' }, reachRow.concat([h('dt', { text: '고객 등록' }), h('dd', { text: c.since ? kst(c.since, true).slice(0, 10) : '—' })], sendRow,
+        [h('dt', { text: '견적 통화' }), h('dd', { text: c.quote_currency || '문의 기준' })])),
       h('h3', null, ['거래', h('span', { class: 'count', text: String(deals.length) }), h('span', { class: 'sp' }),
         model().full ? h('button', { type: 'button', class: 'btn ghost small', 'data-act': 'new-deal', onclick: function () { dealCreateDialog(id, {}); } }, [icon('plus'), '새 거래']) : null])
     ];
@@ -1339,9 +1373,10 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
   function logEntry(it) {
     var x = it.x, ic = 'chat', title = '', text = '', chips = [];
     if (it.t === 'msg') {
-      title = x.direction === 'in' ? '고객 메시지' : x.direction === 'echo' ? '담당자 답장 (휴대폰 앱)' : 'CRM 발송';
+      title = x.direction === 'in' ? '고객 메시지' : x.direction === 'echo' ? '담당자 답장 (' + (chanKey(x.channel) === 'telegram' ? 'Telegram' : '휴대폰 앱') + ')' : 'CRM 발송';
       text = str(x.text_redacted) || '(' + (KIND_NAME[x.kind] || str(x.kind)) + ')';
       if (x.direction === 'in') chips = arr(x.labels).map(labelChip).concat([stateChip(x.state)]);
+      chips = chips.concat(changeMarks(x));
     } else if (it.t === 'inq') {
       var sr = x.search || {};
       ic = 'search'; title = '문의 · 탐색';
@@ -1377,7 +1412,7 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     if (!UI.logCust || !m.cust[UI.logCust]) UI.logCust = ids[0];
     var q = UI.logQ.trim().toLowerCase();
     var list = h('ul', { class: 'custlist', id: 'logList' });
-    ids.filter(function (id) { var c = m.cust[id]; return !q || [c.name, c.phone_last4, c.country, countryName(c.country)].join(' ').toLowerCase().indexOf(q) >= 0; })
+    ids.filter(function (id) { var c = m.cust[id]; return !q || [c.name, c.phone_last4, c.tg_last4, c.country, countryName(c.country)].join(' ').toLowerCase().indexOf(q) >= 0; })
       .forEach(function (id) { list.appendChild(contactRow(id, id === UI.logCust, function (x) { UI.logCust = x; UI.logPane = 'detail'; keepFocus(renderLogs); })); });
     var c = m.cust[UI.logCust], items = logItems(UI.logCust);
     var counts = {}; items.forEach(function (it) { counts[it.t] = (counts[it.t] || 0) + 1; });
@@ -1893,14 +1928,15 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     return h('article', { class: 'card', 'data-dispatch': id }, [
       h('div', { class: 'row', style: 'margin:0 0 6px' }, [avatar(c), h('h3', { text: who(c) }), h('span', { class: 'sp' }),
         h('span', { class: 'pill' + (draft ? ' warn' : ''), text: draft ? '직접 작성' : '차량 제시' + (Array.isArray(p.items) && p.items.length ? ' ' + p.items.length + '대' : '') }),
-        w ? windowPill(w) : null]),
-      h('div', { class: 'muted', text: [c.lang ? '언어 ' + str(c.lang) : '', c.channel ? str(c.channel) : '', Number(p.recipients) > 1 ? '받는 사람 ' + Number(p.recipients) + '명' : '', '요청 ' + kst(p.created_at)].filter(Boolean).join(' · ') }),
+        chanChip(c.channel), w ? windowPill(w) : null]),
+      h('div', { class: 'muted', text: [c.lang ? '언어 ' + str(c.lang) : '', Number(p.recipients) > 1 ? '받는 사람 ' + Number(p.recipients) + '명' : '', '요청 ' + kst(p.created_at)].filter(Boolean).join(' · ') }),
       p.subject ? h('div', { class: 'muted', text: str(p.subject) }) : null,
       h('div', { class: 'label', text: '고객 문의 (개인정보를 지운 사본)' }),
       h('div', { class: 'box', text: str(p.inquiry_text_redacted) || '—' }),
       h('div', { class: 'label', text: '고객에게 보낼 메시지 — 승인하면 이 내용 그대로' }),
       h('div', { class: 'box send', 'data-body': '', text: str(p.body) }),
-      draft && w && !w.open ? h('div', { class: 'note', text: '24시간 창이 닫혔습니다 — 승인해도 자유 메시지는 보낼 수 없습니다 (템플릿만).' }) : null,
+      isTg(c) ? h('div', { class: 'note', 'data-note': 'telegram', text: 'Telegram 발송은 아직 없습니다 — 승인할 수 없으니 반려하세요 (발송은 키트 0.9.1 부터)' })
+        : draft && w && !w.open && !w.tg ? h('div', { class: 'note', text: '24시간 창이 닫혔습니다 — 승인해도 자유 메시지는 보낼 수 없습니다 (템플릿만).' }) : null,
       itemsBox(p),
       h('div', { class: 'label', text: '메모' }), note,
       h('div', { class: 'row' }, [
@@ -1916,7 +1952,7 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     var pending = a && Array.isArray(a.pending) ? a.pending.slice() : [];
     $('nApprovals').textContent = pending.length ? String(pending.length) : '';
     box.appendChild(h('div', { class: 'page-head' }, [h('div', { class: 'eyebrow', text: 'Approval' }), h('h2', { text: '발송 승인' }),
-      h('p', { text: '승인하면 VM 이 발송 대기열에 넣습니다. 실제 발송은 VM 설정(WA_SEND_ENABLED)을 따릅니다 — 지금은 꺼져 있습니다.' })]));
+      h('p', { text: '승인하면 VM 이 발송 대기열에 넣습니다. 실제 발송은 VM 설정(WA_SEND_ENABLED · TG_SEND_ENABLED)을 따릅니다 — 지금은 둘 다 꺼져 있고, Telegram 은 받기만 합니다(발송은 키트 0.9.1).' })]));
     if (!a) { box.appendChild(empty(S.files.approvals === null ? 'VM 이 아직 승인 파일을 올리지 않았습니다 (state/approvals.json).' : '불러오는 중…')); return; }
     if (!pending.length) box.appendChild(empty('승인을 기다리는 발송이 없습니다.'));
     var grid = h('div', { class: 'cards-2' });
@@ -1943,10 +1979,11 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
       onkeydown: function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); UI.open = open ? null : id; renderMessages(); } } }, [
       h('div', { class: 'line1' }, [
         h('span', { class: 'muted', text: kst(m.at) }),
-        h('span', { class: 'dir', text: (DIRECTION[m.direction] || str(m.direction)) + (ORIGIN[m.source] ? ' · ' + ORIGIN[m.source] : '') }),
+        chanChip(m.channel),
+        h('span', { class: 'dir', text: dirName(m) + (ORIGIN[m.source] ? ' · ' + ORIGIN[m.source] : '') }),
         h('span', { class: 'who', text: who(m.customer) }),
         stateChip(m.state)
-      ]),
+      ].concat(changeMarks(m))),
       h('div', null, (m.labels || []).length ? m.labels.map(labelChip) : [h('span', { class: 'muted', text: '분류 없음' })])
     ]);
     return h('li', { class: 'msg', 'data-message': id }, [head, open ? msgDetail(m) : null]);

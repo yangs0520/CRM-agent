@@ -1,6 +1,7 @@
-# G9 CRM — W1 (domain): public HTTPS for the WhatsApp routes only (written by setup_crm_vm.sh from
+# G9 CRM — W1 (domain): public HTTPS for the WhatsApp and Telegram routes only (written by setup_crm_vm.sh from
 # cloud/caddy/Caddyfile.tmpl when WEBHOOK_HOST is set; the Cloud Run relay W2′ uses Caddyfile.relay.tmpl instead).
 #   /webhooks/whatsapp → 127.0.0.1:8790  crm wa-webhook (checks the Meta signature itself), body ≤ 3.5 MiB
+#   /webhooks/telegram → 127.0.0.1:8793  crm tg-webhook (checks X-Telegram-Bot-Api-Secret-Token itself), body ≤ 1 MiB
 #   /connect/*         → 127.0.0.1:8792  crm wa-connect (only while `sudo g9crm wa connect` runs; else 502), body ≤ 64 KiB
 #   /privacy           → /srv/g9-crm/public/privacy.html (`sudo g9crm privacy`; 404 until then) — that one file only
 #   anything else      → 404
@@ -25,6 +26,12 @@ __WEBHOOK_HOST__ {
 			max_size 3584KiB
 		}
 		reverse_proxy 127.0.0.1:8790
+	}
+	handle /webhooks/telegram {
+		request_body {
+			max_size 1MiB
+		}
+		reverse_proxy 127.0.0.1:8793
 	}
 	handle /connect/* {
 		request_body {

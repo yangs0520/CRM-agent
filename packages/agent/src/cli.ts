@@ -9,6 +9,9 @@
  *   crm --pglite <dir> trial --data <dir> [--date YYYY-MM-DD] [--port 8766]
  *   crm wa-webhook [--port 8790]                       WhatsApp webhook (127.0.0.1 behind the proxy)
  *   crm wa-worker [--once] [--interval 5]               inbox → customers → message log → inquiries
+ *   crm tg-webhook [--port 8793]                       Telegram webhook (127.0.0.1 behind the proxy; no bot token)
+ *   crm tg-worker [--once] [--interval 5]               Telegram inbox → business accounts → customers → message log → inquiries
+ *   crm tg-setwebhook [--force] | tg-unsetwebhook | tg-status [--remote] [--brief] | tg-allow [--user ID] | tg-deny --user ID
  *   crm messages import-export --file <txt> --me <name> [--customer-phone +…] [--customer-id C…] [--utc-offset +09:00]
  *   crm messages export-for-labeling --out <jsonl> [--limit N]
  *   crm messages import-labels --file <jsonl> --source claude-session|manual [--by <name>]
@@ -51,6 +54,13 @@ import { MessageClassifier } from "./messages/log.js";
 import { applyModel, exportForLabeling, importLabels, trainFromLog } from "./messages/dataset.js";
 import { ConfigError, describeAccount, describeWebhookMode, webhookConfigFromEnv, workerConfigFromEnv } from "./whatsapp/config.js";
 import { startWebhookServer } from "./whatsapp/webhook-server.js";
+import { TG_WEBHOOK_PATH, tgWebhookConfigFromEnv, tgWebhookUrlFromEnv, tgWorkerConfigFromEnv } from "./telegram/config.js";
+import { startTgWebhookServer } from "./telegram/webhook-server.js";
+import { TelegramRepository } from "./storage/telegram.js";
+import { TgBotApi } from "./telegram/bot-api.js";
+import { runTgWorkerLoop, TelegramInbound, tgHousekeeping } from "./telegram/inbound.js";
+import { buildTgStatus, TgRemoteStatus, writeTgStatusFile } from "./telegram/status.js";
+import { tgCommand, type TgCommand } from "./telegram/cli.js";
 import { runWorkerLoop, WhatsAppInbound } from "./whatsapp/inbound.js";
 import { importChatExport, ImportError } from "./whatsapp/import-export.js";
 import { parseEvalSet } from "./eval/grades.js";
@@ -93,6 +103,25 @@ commands:
                                   WhatsApp inbox → customers → message log → classification → inquiries (receives only;
                                   WA_SEND_ENABLED must stay false); env WA_WABA_ID + WA_PHONE_NUMBER_ID: entries of other
                                   accounts are skipped; --once for cron and tests
+  tg-webhook [--port P]           Telegram webhook, 127.0.0.1 only (default TG_WEBHOOK_PORT or 8793); env TG_WEBHOOK_SECRET(_FILE)
+                                  (the X-Telegram-Bot-Api-Secret-Token value), TG_WEBHOOK_MAX_BYTES; stores the four business
+                                  updates only; never reads the bot token; database CRM_TG_INGEST_DATABASE_URL (else
+                                  CRM_DATABASE_URL)
+  tg-worker [--once] [--interval S]
+                                  Telegram inbox → business accounts (only those allowed with tg-allow; others held, denied
+                                  ones dropped) → customers → message log → classification → inquiries; attachments ≤ 20 MB
+                                  into CRM_BUCKET media/telegram/ (TG_MEDIA=off: none). Receives only: TG_SEND_ENABLED must
+                                  stay false. env TG_BOT_TOKEN(_FILE), TG_API_BASE, TG_INBOX_RETENTION_DAYS (30), TG_HELD_DAYS
+                                  (7), CRM_TG_STATUS_FILE (JSON for g9crm status); --once for cron and tests
+  tg-setwebhook [--force]         getMe → getWebhookInfo → setWebhook(CRM_PUBLIC_URL/webhooks/telegram, TG_WEBHOOK_SECRET, the
+                                  four business updates, 4 connections; pending updates kept) → getWebhookInfo; another URL
+                                  already set on the bot is refused without --force; no database
+  tg-unsetwebhook                 deleteWebhook (pending updates kept); no database
+  tg-status [--remote] [--brief]  business accounts, inbox, attachments; --remote asks the Bot API too (getMe, getWebhookInfo;
+                                  needs TG_BOT_TOKEN)
+  tg-allow [--user ID]            allow a business account (its owner's user id; without --user the only one waiting): its
+                                  held updates are processed
+  tg-deny --user ID               deny a business account: its held updates are deleted, later ones finished without a body
   messages import-export --file F --me NAME [--customer-phone N | --customer-id ID] [--utc-offset +09:00]
                                   a WhatsApp "Export chat" .txt into the message log (history: no inquiries, no window)
   messages export-for-labeling --out F [--limit N]
@@ -201,6 +230,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         contact: { type: "string" },
         "result-fd": { type: "string" },
         "timeout-minutes": { type: "string" },
+        user: { type: "string" },
+        force: { type: "boolean", default: false },
         help: { type: "boolean", short: "h", default: false },
       },
     });
@@ -319,6 +350,29 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         await db.close();
         return 0;
       }
+      case "tg-webhook": {
+        // the webhook secret only: the bot token is never read here (the worker and the tg-* commands hold it)
+        const cfg = tgWebhookConfigFromEnv(env);
+        const port = values.port === undefined ? cfg.port : Number(values.port);
+        if (!Number.isInteger(port) || port < 0 || port > 65535) throw new UsageError(`invalid --port ${values.port}`);
+        // the ingest role may only insert into crm_tg_inbox: migrations run elsewhere (crm migrate), except on a local PGlite
+        let db: Db;
+        if (values.pglite) {
+          db = await openPglite(values.pglite);
+          await migrate(db);
+        } else {
+          const url = env.CRM_TG_INGEST_DATABASE_URL ?? env.CRM_DATABASE_URL;
+          if (!url) throw new UsageError("CRM_TG_INGEST_DATABASE_URL (or CRM_DATABASE_URL) is not set (or pass --pglite <dir>)");
+          db = pgDb(url, { max: 4 });
+        }
+        const server = await startTgWebhookServer(cfg, new TelegramRepository(db), { host: values.host, port });
+        console.log(`Telegram webhook: http://${shown(server, values.host, port)}${TG_WEBHOOK_PATH}  (behind the proxy; Ctrl+C to stop)`);
+        await untilStopped(server);
+        await db.close();
+        return 0;
+      }
+      case "tg-worker":
+        return await tgWorkerCommand(values, env);
       case "wa-worker": {
         const wcfg = workerConfigFromEnv(env);
         const interval = Number(values.interval ?? 5);
@@ -366,6 +420,12 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         return await waCommand(command as WaCommand, values, env, { openDb: async () => (await openDb(values.pglite, env)).db });
       case "erp":
         return await erpCommand(rest[0], rest.slice(1), values, env, { openDb: async () => (await openDb(values.pglite, env)).db });
+      case "tg-setwebhook":
+      case "tg-unsetwebhook":
+      case "tg-status":
+      case "tg-allow":
+      case "tg-deny":
+        return await tgCommand(command as TgCommand, values, env, { openDb: async () => (await openDb(values.pglite, env)).db });
 
       case "version":
         console.log(KIT_VERSION);
@@ -446,6 +506,60 @@ async function messagesCommand(sub: string | undefined, values: MessagesArgs, en
         return 0;
       }
     }
+  } finally {
+    await db.close();
+  }
+}
+
+/**
+ * `crm tg-worker`: the Telegram receive worker loop (or one pass with --once: a JSON report line, exit 1 when a row
+ * failed). TG_SEND_ENABLED is refused before anything else; the token goes to the Bot API client only.
+ * CRM_GCS_API_BASE / CRM_GCE_METADATA_URL point attachments at local mocks in tests (https or loopback http only).
+ */
+async function tgWorkerCommand(values: { pglite?: string; once?: boolean; interval?: string }, env: NodeJS.ProcessEnv): Promise<number> {
+  const wcfg = tgWorkerConfigFromEnv(env);
+  const interval = Number(values.interval ?? 5);
+  if (!Number.isFinite(interval) || interval < 1 || interval > 3600) throw new UsageError(`invalid --interval ${values.interval}`);
+  const api = new TgBotApi({ base: wcfg.apiBase, token: wcfg.token });
+  const store =
+    wcfg.media && wcfg.bucket
+      ? new GcsClient({
+          bucket: wcfg.bucket,
+          apiBase: endpoint(env.CRM_GCS_API_BASE, GCS_API_BASE, "CRM_GCS_API_BASE"),
+          tokens: metadataTokenProvider({ url: endpoint(env.CRM_GCE_METADATA_URL, GCE_METADATA_TOKEN_URL, "CRM_GCE_METADATA_URL") }),
+        })
+      : null;
+  let expectedUrl: string | null = null;
+  try {
+    expectedUrl = env.CRM_PUBLIC_URL?.trim() ? tgWebhookUrlFromEnv(env) : null;
+  } catch {
+    // the status file then judges the webhook by its path
+  }
+  // the status file's Bot API facts (getMe hourly, getWebhookInfo every 5 minutes)
+  const remote = wcfg.statusFile ? new TgRemoteStatus(api, { expectedUrl }) : null;
+  const { db, location } = await openDb(values.pglite, env);
+  try {
+    await migrate(db);
+    const cfg = await new SettingsStore(db, location).loadConfig();
+    const parser = new InquiryParser({ useLlm: cfg.use_llm, model: cfg.llm_model, apiKeySha256: cfg.llm_api_key_sha256, apiKeyEnv: cfg.llm_api_key_env });
+    const inbound = new TelegramInbound(db, { parser, api, store, media: wcfg.media });
+    if (values.once) {
+      const report = await inbound.runOnce();
+      const kept = await tgHousekeeping(inbound.tg, { retentionDays: wcfg.retentionDays, heldDays: wcfg.heldDays });
+      if (wcfg.statusFile && remote) {
+        await remote.refresh();
+        writeTgStatusFile(wcfg.statusFile, await buildTgStatus(inbound.tg, remote, new Date()));
+      }
+      console.log(JSON.stringify({ ...report, ...kept }));
+      return report.failed_rows ? 1 : 0;
+    }
+    const stop = new AbortController();
+    process.once("SIGINT", () => stop.abort());
+    process.once("SIGTERM", () => stop.abort());
+    const media = store ? `attachments into gs://${wcfg.bucket}/media/telegram/` : `attachments not fetched (${wcfg.media ? "no CRM_BUCKET" : "TG_MEDIA=off"})`;
+    console.log(`tg-worker: every ${interval} s, receive only; allowed business accounts only (sudo g9crm tg allow); ${media} (Ctrl+C to stop)`);
+    await runTgWorkerLoop(inbound, { intervalSeconds: interval, retentionDays: wcfg.retentionDays, heldDays: wcfg.heldDays, signal: stop.signal, statusFile: wcfg.statusFile, remote });
+    return 0;
   } finally {
     await db.close();
   }

@@ -1,16 +1,18 @@
 /**
- * windows/g9crm-install.ps1 — the PC-side installer for kit 0.8.x (Cloud Shell upload + bootstrap with
- * WEBHOOK_MODE=cloudrun), checked locally without a cloud:
+ * windows/g9crm-install.ps1 — the PC-side installer for kit 0.9.x (0.8.x still taken) (Cloud Shell upload + bootstrap
+ * with WEBHOOK_MODE=cloudrun), checked locally without a cloud:
  * - always: the file is UTF-8 with a BOM and CRLF (Windows PowerShell 5.1 reads non-ASCII text right only with a BOM);
  *   the Cloud Shell runner it embeds (bash) passes `bash -n` and shellcheck; the runner itself in a fake Cloud Shell
  *   home with a stub kit — run · watch · its verdict line "G9CRM-RESULT" (success only with "crm-ok mq-ok", warnings
- *   counted) · a second run while one is going (same or different upload) · a newer upload of the runner mid-install ·
- *   a stale pid file · a dropped connection · hash and version mismatch · a failing bootstrap;
+ *   counted, the WhatsApp and Telegram summary lines shown) · a second run while one is going (same or different
+ *   upload) · a newer upload of the runner mid-install · a stale pid file · a dropped connection · hash and version
+ *   mismatch · a failing bootstrap;
  * - with PowerShell (pwsh on PATH or CRM_TEST_PWSH): the whole script against a fake gcloud whose `cloud-shell ssh`
  *   exits like the real one on Windows (plink: only remote 1 comes through) or elsewhere (OpenSSH: always 0) — upload
- *   and run, the values bootstrap.sh gets, the verdict decides success, -Watch, -Manual (and that its one-line command
- *   works in bash), no gcloud, not logged in / no project, Y/N answers (also Hangul keys), a hash mismatch, bad input,
- *   which kit it picks, and that the staging folder is gone.
+ *   and run, the values bootstrap.sh gets, the verdict decides success (and the next steps, Telegram's among them),
+ *   -Watch, -Manual (and that its one-line command works in bash), no gcloud, not logged in / no project, Y/N answers
+ *   (also Hangul keys), a hash mismatch, bad input, which kit it picks (the highest 0.9.x / 0.8.x), and that the
+ *   staging folder is gone.
  * The 5.1 language check is PSScriptAnalyzer's PSUseCompatibleSyntax / PSUseCompatibleCommands (cloud/README 13장).
  * All values are made up.
  */
@@ -66,6 +68,8 @@ function stubKit(dir: string, version: string, fileVersion = version): string {
       'echo; echo "== 완료 — v$(cat "$(dirname "$0")/VERSION") ${STUB_DONE:-crm-ok mq-ok}"',
       'echo "WhatsApp 웹훅: Cloud Run 전달(W2′) — https://g9-crm-wa-relay-123.asia-northeast3.run.app"',
       'echo "  Meta 콜백 URL:           https://g9-crm-wa-relay-123.asia-northeast3.run.app/webhooks/whatsapp"',
+      'echo "Telegram 웹훅: https://g9-crm-wa-relay-123.asia-northeast3.run.app/webhooks/telegram (같은 중계 — 재배포 없음)"',
+      'echo "  Telegram 순서(WhatsApp 과 따로 — 받기만, 회사 Telegram 계정의 1:1 대화):"',
       'echo "다음: CRM 가상 머신에 접속해 자격 증명을 등록하세요 — 아직 없는 것: anthropic wa"',
       'exit "${STUB_RC:-0}"',
       "",
@@ -187,6 +191,15 @@ describe("windows/g9crm-install.ps1 — file and the Cloud Shell runner", () => 
     expect(summary).toContain("== 완료 — v0.8.9 crm-ok mq-ok");
     expect(summary).toContain("Meta 콜백 URL:");
     expect(summary).not.toContain("early summary line");
+    // the summary lines in the order bootstrap printed them, Telegram's first line among them (not its steps)
+    expect(summary.split("\n").slice(1, 6)).toEqual([
+      "== 완료 — v0.8.9 crm-ok mq-ok",
+      "WhatsApp 웹훅: Cloud Run 전달(W2′) — https://g9-crm-wa-relay-123.asia-northeast3.run.app",
+      "  Meta 콜백 URL:           https://g9-crm-wa-relay-123.asia-northeast3.run.app/webhooks/whatsapp",
+      "Telegram 웹훅: https://g9-crm-wa-relay-123.asia-northeast3.run.app/webhooks/telegram (같은 중계 — 재배포 없음)",
+      "다음: CRM 가상 머신에 접속해 자격 증명을 등록하세요 — 아직 없는 것: anthropic wa",
+    ]);
+    expect(summary).not.toContain("Telegram 순서");
     expect(lastLine(r.out)).toBe("G9CRM-RESULT 0");
     expect(cs.runs()).toBe(1);
     expect(readFileSync(join(cs.home, "g9crm-install.rc"), "utf8").trim()).toBe("0");
@@ -391,6 +404,11 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     expect(r.out).not.toContain("G9CRM-RESULT"); // the verdict line is read, not shown
     expect(r.out).toContain("유효한 OAuth 리디렉션 URI");
     expect(r.out).toContain("gcloud.cmd compute ssh g9-crm --project g9auto --zone asia-northeast3-a --tunnel-through-iap");
+    // Telegram: bootstrap's line reaches the PC, and the next steps name its commands
+    expect(r.out).toContain("Telegram 웹훅: https://g9-crm-wa-relay-123.asia-northeast3.run.app/webhooks/telegram (같은 중계 — 재배포 없음)");
+    expect(r.out).toContain("4. Telegram(WhatsApp 과 따로 — 받기만): @BotFather 에서 CRM 전용 새 봇(Business Mode 켬) → CRM VM 에서 sudo g9crm cred set telegram");
+    expect(r.out).toContain("→ 회사 Telegram 계정 앱 › 설정 › Telegram Business › 챗봇에 그 봇 연결(권한은 모두 끄기) → sudo g9crm tg allow");
+    expect(r.out.indexOf("sudo g9crm cred set telegram")).toBeGreaterThan(r.out.indexOf("3. CRM VM 에서: sudo g9crm cred set wa-hook"));
     expect(r.status).toBe(0);
     expect(s.calls()).toEqual(UPLOAD_AND_RUN);
     // the uploaded runner: LF only, no BOM, the checked values; the PC staging folder is gone
@@ -534,7 +552,7 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     expect(b.status).toBe(0);
   });
 
-  it("picks the highest 0.8.x kit next to the script (0.8.10 over 0.8.9), lists the others, ignores other names", () => {
+  it("picks the highest kit next to the script (0.9.0 over 0.8.10 over 0.8.9), lists the others, ignores other names and versions", () => {
     const s = setup({ gcloud: false });
     const here = join(s.d, "here");
     mkdirSync(here);
@@ -542,16 +560,43 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     stubKit(here, "0.8.9");
     stubKit(here, "0.8.10");
     stubKit(here, "0.9.0");
-    writeFileSync(join(here, "g9-crm-kit-v0.8.11.tgz.part"), "partial");
-    writeFileSync(join(here, "g9-crm-kit-v0.8.12 (1).tgz"), "a browser's second copy");
-    const r = spawnSync(PWSH!, ["-NoProfile", "-NonInteractive", "-File", join(here, "g9crm-install.ps1"), "-Manual"], {
-      cwd: s.home,
-      env: { PATH: join(s.d, "empty"), HOME: join(s.d, "user") },
-      encoding: "utf8",
-      timeout: 60_000,
-    });
+    stubKit(here, "0.7.9");
+    stubKit(here, "0.10.0");
+    stubKit(here, "1.0.0");
+    writeFileSync(join(here, "g9-crm-kit-v0.9.1.tgz.part"), "partial");
+    writeFileSync(join(here, "g9-crm-kit-v0.9.2 (1).tgz"), "a browser's second copy");
+    const run = () =>
+      spawnSync(PWSH!, ["-NoProfile", "-NonInteractive", "-File", join(here, "g9crm-install.ps1"), "-Manual"], {
+        cwd: s.home,
+        env: { PATH: join(s.d, "empty"), HOME: join(s.d, "user") },
+        encoding: "utf8",
+        timeout: 60_000,
+      });
+    const r = run();
     expect(r.status).toBe(0);
-    expect(r.stdout).toContain(`== 키트: ${join(here, "g9-crm-kit-v0.8.10.tgz")}`);
-    expect(r.stdout).toContain(`다른 키트(쓰지 않음): ${join(here, "g9-crm-kit-v0.8.9.tgz")}`);
+    expect(r.stdout).toContain(`== 키트: ${join(here, "g9-crm-kit-v0.9.0.tgz")}`);
+    expect(r.stdout).toContain(`다른 키트(쓰지 않음): ${join(here, "g9-crm-kit-v0.8.10.tgz")}, ${join(here, "g9-crm-kit-v0.8.9.tgz")}\n`);
+    expect(r.stdout).toContain("프로젝트 g9auto · 키트 v0.9.0");
+    expect(r.stdout).toContain(`'${sha256(join(here, "g9-crm-kit-v0.9.0.tgz"))}  g9-crm-kit-v0.9.0.tgz' | sha256sum -c && rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.9.0.tgz && `);
+    // 0.9.10 sorts as a version, not as text; 0.8.x is still taken when it is all there is
+    stubKit(here, "0.9.10");
+    expect(run().stdout).toContain(`== 키트: ${join(here, "g9-crm-kit-v0.9.10.tgz")}`);
+    for (const v of ["0.9.0", "0.9.10"]) rmSync(join(here, `g9-crm-kit-v${v}.tgz`));
+    expect(run().stdout).toContain(`== 키트: ${join(here, "g9-crm-kit-v0.8.10.tgz")}`);
+  });
+
+  it("-Kit takes a 0.9.x or 0.8.x kit name and refuses any other version, before any gcloud call", () => {
+    const s = setup();
+    const nine = stubKit(s.pc, "0.9.0");
+    const r = s.run(["-Kit", nine, "-Yes"]);
+    expect(r.status).toBe(0);
+    expect(r.out).toContain("== 설치 결과: 성공 (v0.9.0)");
+    for (const v of ["0.10.0", "1.0.0", "0.7.9"]) {
+      const kit = stubKit(s.pc, v);
+      const bad = s.run(["-Kit", kit, "-Yes"]);
+      expect([v, bad.status]).toEqual([v, 1]);
+      expect(bad.out).toContain(`키트 파일 이름이 g9-crm-kit-v0.9.<번호>.tgz(또는 0.8.<번호>) 가 아닙니다: g9-crm-kit-v${v}.tgz`);
+    }
+    expect(s.calls().filter((c) => c.startsWith("cloud-shell"))).toHaveLength(3); // the 0.9.0 run only
   });
 });

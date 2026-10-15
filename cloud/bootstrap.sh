@@ -3,7 +3,8 @@
 #   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v<버전>.tgz && bash g9-crm-kit/cloud/bootstrap.sh
 # 다시 실행하면 있는 것은 그대로 두고 코드만 새로 설치합니다.
 # 기본값 바꾸기(선택): CRM_MACHINE=e2-standard-2 · MQ_MACHINE=e2-small · BUCKET=<이름> · APPROVERS="a@gmail.com b@gmail.com"
-#   WhatsApp 웹훅 공개(Meta → /webhooks/whatsapp · 연결 페이지 /connect/<1회용> · /privacy 만, 그 밖은 404):
+#   웹훅 공개(Meta → /webhooks/whatsapp · Telegram → /webhooks/telegram · 연결 페이지 /connect/<1회용> · /privacy 만,
+#   그 밖은 404 — Telegram 은 같은 주소 · 같은 중계를 씀):
 #     WEBHOOK_MODE=cloudrun  Cloud Run 전달 서비스 g9-crm-wa-relay(서울, 공개 run.app 주소 · 비밀 없음 · 저장 없음)가 요청을
 #                            바꾸지 않고 Direct VPC egress 로 CRM VM 내부 IP:8791(caddy)에 넘김. VM 에 외부 IP · 도메인 없음.
 #                            서비스 계정 g9-crm-relay(권한 없음) · 방화벽 g9-allow-wa-relay(tcp:8791 ← 서울 서브넷만) ·
@@ -465,6 +466,10 @@ CRED="$("${SSH_CRM[@]}" 'sudo g9crm cred status' 2>/dev/null || true)"
 has_cred() { printf '%s\n' "$CRED" | awk -v k="$1" '$1 == k && $2 == "있음" {f = 1} END {exit !f}'; }
 if [ "$WEBHOOK_MODE" = off ]; then
   echo "WhatsApp 웹훅: 꺼짐 — 켜려면 WEBHOOK_MODE=cloudrun 을 붙여 다시 실행(도메인이 있으면 WEBHOOK_HOST=<도메인>)"
+  # the route is gone with caddy: a webhook still registered with Telegram only fails (undelivered updates are dropped
+  # after 24 hours) — deleteWebhook needs only the token, not the public address
+  if has_cred tg-token; then echo "Telegram 웹훅: 꺼짐 — 봇에 웹훅을 등록했었다면 CRM 가상 머신에서 sudo g9crm tg webhook off"
+  else echo "Telegram 웹훅: 꺼짐 — WhatsApp 과 같은 공개 주소를 씀(WEBHOOK_MODE=cloudrun)"; fi
 else
   echo "WhatsApp 웹훅: $WEBHOOK_LABEL"
   if [ "$WEBHOOK_MODE" = domain ]; then
@@ -496,16 +501,26 @@ else
   echo "    5. sudo g9crm wa connect                1회용 연결 주소 → PC 브라우저에서 Business 앱 연결 (이때부터 24시간)$(has_cred wa-ids && echo ' — 연결됨' || true)"
   echo "    6. 다른 휴대폰에서 G9 번호로 시험 메시지 → sudo g9crm wa status"
   echo "    7. sudo g9crm wa sync                   연락처 → 이력 (24시간 안에 한 번)"
+  # Telegram (kit 0.9.0, receive only): the same public address — the relay passes every path on, so nothing to redeploy
+  if [ "$WEBHOOK_MODE" = cloudrun ]; then TG_VIA="같은 중계 — 재배포 없음"; else TG_VIA="같은 도메인 — 바꿀 것 없음"; fi
+  echo "Telegram 웹훅: $PUBLIC_URL/webhooks/telegram ($TG_VIA)"
+  echo "  Telegram 순서(WhatsApp 과 따로 — 받기만, 회사 Telegram 계정의 1:1 대화):"
+  echo "    ① @BotFather: 새 봇 /newbot (경매 분석 알림 봇과 다른 봇) → Bot Settings › Business Mode 켜기"
+  echo "    ② sudo g9crm cred set telegram          봇 토큰(화면에 안 보임) → 웹훅 비밀 값 · 웹훅 등록까지$(has_cred tg-token && has_cred tg-hook && echo ' — 등록됨' || true)"
+  echo "    ③ 회사 Telegram 계정 앱 › 설정 › Telegram Business › 챗봇 → @봇 연결, 권한은 모두 끄기(받기만)"
+  echo "    ④ sudo g9crm tg status → sudo g9crm tg allow   연결한 회사 계정 허용(그때부터 기록)"
+  echo "    ⑤ 다른 계정에서 시험 메시지 → CRM 화면 확인"
 fi
-MISSING="$(printf '%s\n' "$CRED" | awk '$2 == "없음" && $1 !~ /^wa-/ {print $1}' | tr '\n' ' ')"
+# WhatsApp / Telegram credentials come later (steps above); the two webhook roles' URL files come with the install
+MISSING="$(printf '%s\n' "$CRED" | awk '$2 == "없음" && $1 !~ /^(wa|tg)-(hook|ids|token)$/ {print $1}' | tr '\n' ' ')"
 if [ -z "$CRED" ]; then echo "자격 증명: 확인하지 못했습니다 — CRM 가상 머신에서 sudo g9crm cred status"
-elif [ -z "${MISSING// /}" ]; then echo "자격 증명: (WhatsApp 외) 모두 등록됨 — sudo g9crm status 로 확인"
+elif [ -z "${MISSING// /}" ]; then echo "자격 증명: (WhatsApp · Telegram 외) 모두 등록됨 — sudo g9crm status 로 확인"
 else
   echo "다음: CRM 가상 머신에 접속해 자격 증명을 등록하세요 — 아직 없는 것: $MISSING"
   echo "  gcloud compute ssh $CRM_VM --zone $ZONE --tunnel-through-iap"
   for s in $MISSING; do case $s in
     anthropic) echo "  sudo g9crm cred set anthropic     회사 Claude API 키(문의 해석)" ;;
     mq) echo "  (mq 는 이 명령을 다시 실행하면 옮겨짐)" ;;
-    db|ingest-db) echo "  ($s 가 없으면 설치가 잘못된 것 — 이 명령을 다시 실행하세요)" ;;
+    db|ingest-db|tg-ingest-db) echo "  ($s 가 없으면 설치가 잘못된 것 — 이 명령을 다시 실행하세요)" ;;
   esac; done
 fi

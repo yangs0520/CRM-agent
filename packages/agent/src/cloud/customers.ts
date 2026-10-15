@@ -5,8 +5,9 @@
  *
  * Which customers: those with a message or an inquiry in the last 14 days, a deal in progress or changed in the last 90
  * days, a note in the last 14 days, or a dispatch waiting for approval - the most recently active 500. Names are shown
- * as stored (the screen already shows them on approval cards); numbers only as their last four digits. Note texts are
- * what staff typed on the screen. Dispatch bodies are the exact messages the customer would get.
+ * as stored (the screen already shows them on approval cards); numbers and Telegram user ids only as their last four
+ * digits, never a Telegram username. Note texts are what staff typed on the screen. Dispatch bodies are the exact
+ * messages the customer would get.
  */
 import { DealRepository, type CustomerNote, type Deal, type DealEvent } from "../storage/deals.js";
 import type { Db } from "../storage/db.js";
@@ -24,13 +25,18 @@ export interface CloudCustomerCard {
   customer_id: string;
   name: string | null;
   phone_last4: string | null;
+  /** The last four digits of the Telegram user id (a Telegram customer has no phone); never the username. */
+  tg_last4: string | null;
   country: string | null;
   lang: string | null;
   channel: string | null;
   quote_currency: string | null;
   /** When the CRM recorded the customer (else its first message). */
   since: string | null;
-  /** The newest live WhatsApp message from the customer: the 24-hour window is open until this + 24 h. */
+  /**
+   * The newest live message from the customer on the customer's channel: WhatsApp (crm_wa_contacts; the 24-hour window
+   * is open until this + 24 h) or Telegram (crm_tg_contacts; nothing is sent on Telegram before kit 0.9.1).
+   */
   last_in_at: string | null;
   /** The newest consent record (purpose all or service): granted, revoked, or none recorded. */
   consent: "granted" | "revoked" | null;
@@ -96,12 +102,13 @@ export async function buildCustomers(db: Db, now: Date): Promise<CloudCustomers>
 
   const { rows: cards } = await db.query<{
     customer_id: string; name: string | null; phone: string | null; country: string | null; language: string | null; channel: string | null; quote_currency: string | null;
-    created_at: Date | string | null; last_inbound_at: Date | string | null; consent: string | null;
+    created_at: Date | string | null; last_inbound_at: Date | string | null; tg_user_id: string | null; consent: string | null;
     n_in: number; n_out: number; n_echo: number; n_open: number; n_inq: number; n_disp: number;
   }>(
     `SELECT c.customer_id, c.data->>'name' AS name, c.data->>'phone' AS phone, c.country, c.data->>'language' AS language, c.channel,
             c.data->>'quote_currency' AS quote_currency,
-            coalesce(c.created_at, (SELECT min(m.sent_at) FROM crm_messages m WHERE m.customer_id = c.customer_id)) AS created_at, w.last_inbound_at,
+            coalesce(c.created_at, (SELECT min(m.sent_at) FROM crm_messages m WHERE m.customer_id = c.customer_id)) AS created_at,
+            CASE WHEN lower(c.channel) = 'telegram' THEN t.last_inbound_at ELSE w.last_inbound_at END AS last_inbound_at, t.tg_user_id::text AS tg_user_id,
             (SELECT status FROM crm_consents k WHERE k.customer_id = c.customer_id AND k.purpose IN ('all', 'service') ORDER BY k.at DESC, k.id DESC LIMIT 1) AS consent,
             (SELECT count(*) FILTER (WHERE direction = 'in') FROM crm_messages m WHERE m.customer_id = c.customer_id)::int AS n_in,
             (SELECT count(*) FILTER (WHERE direction = 'out') FROM crm_messages m WHERE m.customer_id = c.customer_id)::int AS n_out,
@@ -110,6 +117,7 @@ export async function buildCustomers(db: Db, now: Date): Promise<CloudCustomers>
             (SELECT count(*) FROM crm_inquiries q WHERE q.customer_id = c.customer_id)::int AS n_inq,
             (SELECT count(*) FROM crm_dispatches d WHERE d.data->'recipient_ids' @> jsonb_build_array(c.customer_id))::int AS n_disp
        FROM crm_customers c LEFT JOIN crm_wa_contacts w ON w.customer_id = c.customer_id
+       LEFT JOIN crm_tg_contacts t ON t.customer_id = c.customer_id
       WHERE c.customer_id = ANY($1::text[])`,
     [ids],
   );
@@ -121,6 +129,7 @@ export async function buildCustomers(db: Db, now: Date): Promise<CloudCustomers>
       customer_id: r.customer_id,
       name: r.name,
       phone_last4: last4(r.phone),
+      tg_last4: last4(r.tg_user_id),
       country: r.country,
       lang: r.language,
       channel: r.channel,

@@ -2,6 +2,8 @@
  * 발송 승인 (PRD Q24): METHOD 3 dispatch plans wait here until a person approves them.
  * Approving enqueues the claim-check outbox message; the channel adapter then sends the
  * auction-lot information (and photos, once the adapters attach them). Rejecting sends nothing.
+ * A Telegram dispatch cannot be approved (kit 0.9.0 receives Telegram only - v6/approvals.ts):
+ * its card says so, and approving it answers with the refusal.
  * Same guards as the rest of the admin screen (the caller checks the Host header; every
  * form carries the CSRF token).
  */
@@ -9,7 +11,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { SpecQuery, VehicleDetails, VIS_RE, type SearchMode, type Vehicle } from "@crm/contracts";
 import { detailsLine, vehicleDetails } from "../message.js";
 import { CrmRepository, DispatchStateError, type DispatchRow } from "../storage/repository.js";
-import { ConsentWithdrawnError, type DispatchApprovals } from "../v6/approvals.js";
+import { ConsentWithdrawnError, SendUnavailableError, type DispatchApprovals } from "../v6/approvals.js";
 import { nodeTitle, storedPickGroup, type PickGroup } from "../v6/groups.js";
 import { lotKeyHouse, parseLotKey, specText } from "../v6/lots.js";
 import { modeText } from "../v6/targeting.js";
@@ -29,6 +31,10 @@ export const APPROVAL_PATHS: ApprovalPaths = { page: "/approvals", post: "/appro
 
 const list = (xs: unknown): string[] => (Array.isArray(xs) ? xs.map(String) : []);
 const record = (x: unknown): Record<string, unknown> | null => (x && typeof x === "object" && !Array.isArray(x) ? (x as Record<string, unknown>) : null);
+/** The dispatch's channel by name (the stored value for any other channel). */
+const CHANNEL_NAME: Readonly<Record<string, string>> = { whatsapp: "WhatsApp", telegram: "Telegram" };
+const channelOf = (d: DispatchRow): string => (typeof d.channel === "string" ? d.channel.trim().toLowerCase() : "");
+const channelText = (d: DispatchRow): string => (Object.hasOwn(CHANNEL_NAME, channelOf(d)) ? CHANNEL_NAME[channelOf(d)]! : String(d.channel ?? "-"));
 
 /**
  * What the approval card shows beside the body, read from the stored searches (the targeting result of the
@@ -168,7 +174,8 @@ function card(d: DispatchRow, csrf: string, post: string, ctx?: ApprovalContext 
   const lots = list(d.lot_keys);
   return `<section class="card">
   <h2>${esc(String(d.subject ?? d.dispatch_id))}</h2>
-  <p class="muted"><code>${esc(d.dispatch_id)}</code> · ${esc(String(d.created_at ?? "").slice(0, 16).replace("T", " "))} UTC · 채널 ${esc(String(d.channel ?? "-"))} · 견적 통화 ${esc(String(d.currency ?? "KRW"))} · 받는 사람 ${recipients.length}명 (<code>${esc(recipients.join(", "))}</code>) · 차량 ${lots.length}대</p>
+  <p class="muted"><code>${esc(d.dispatch_id)}</code> · ${esc(String(d.created_at ?? "").slice(0, 16).replace("T", " "))} UTC · 채널 ${esc(channelText(d))} · 견적 통화 ${esc(String(d.currency ?? "KRW"))} · 받는 사람 ${recipients.length}명 (<code>${esc(recipients.join(", "))}</code>) · 차량 ${lots.length}대</p>
+  ${channelOf(d) === "telegram" ? '<p class="banner err" role="note">Telegram 발송은 아직 없습니다 — 반려하세요 (Telegram 은 키트 0.9.0 에서 받기만 하고, 발송은 0.9.1 부터)</p>' : ""}
   <pre>${esc(String(d.body ?? ""))}</pre>
   ${internalTable(d, ctx)}
   <p class="muted">사진: 승인한 뒤 채널 어댑터가 경매장 사진을 붙여 보낼 수 있습니다(차량번호 가림 확인). 차량: <code>${esc(lots.join(", "))}</code></p>
@@ -269,7 +276,7 @@ export function approvalRoutes(
         else if (decision === "reject") await approvals.reject(id, who);
         else throw new RangeError("승인 또는 반려를 고르세요");
       } catch (err) {
-        if (err instanceof DispatchStateError || err instanceof RangeError || err instanceof ConsentWithdrawnError) {
+        if (err instanceof DispatchStateError || err instanceof RangeError || err instanceof ConsentWithdrawnError || err instanceof SendUnavailableError) {
           await page(400, res, { error: err instanceof RangeError && /approver/.test(err.message) ? "승인자 이름을 적어 주세요" : err.message });
           return true;
         }

@@ -20,7 +20,7 @@ export type MessageSource = "live" | "history" | "import";
 export type MessageState = "open" | "doing" | "done";
 export const MESSAGE_STATES: readonly MessageState[] = ["open", "doing", "done"];
 
-export type IdentityKind = "wa_id" | "wa_bsuid" | "wa_parent_bsuid" | "wa_username" | "phone_e164" | "email";
+export type IdentityKind = "wa_id" | "wa_bsuid" | "wa_parent_bsuid" | "wa_username" | "phone_e164" | "email" | "tg_user_id" | "tg_username";
 
 /** Attachment metadata; the bytes are never stored here. */
 export interface MediaMeta {
@@ -576,16 +576,20 @@ export class MessageRepository {
 
   // ------------------------------------------------------------------ inquiry drafts (debounce)
 
-  async draftCustomers(): Promise<string[]> {
-    const { rows } = await this.db.query<{ customer_id: string }>("SELECT DISTINCT customer_id FROM crm_messages WHERE draft AND customer_id IS NOT NULL ORDER BY customer_id");
+  /** Customers with draft messages on this channel (each worker flushes its own channel: messages/drafts.ts). */
+  async draftCustomers(channel: string): Promise<string[]> {
+    const { rows } = await this.db.query<{ customer_id: string }>(
+      "SELECT DISTINCT customer_id FROM crm_messages WHERE draft AND customer_id IS NOT NULL AND channel = $1 ORDER BY customer_id",
+      [channel],
+    );
     return rows.map((r) => r.customer_id);
   }
 
-  /** The customer's draft messages in order, locked for the caller's transaction. */
-  async draftMessages(customerId: string, q: Queryable): Promise<StoredMessage[]> {
+  /** The customer's draft messages on this channel in order, locked for the caller's transaction. */
+  async draftMessages(customerId: string, channel: string, q: Queryable): Promise<StoredMessage[]> {
     const { rows } = await q.query<MessageRow>(
-      `SELECT ${MESSAGE_COLUMNS} FROM crm_messages WHERE draft AND customer_id = $1 ORDER BY sent_at, message_id FOR UPDATE`,
-      [customerId],
+      `SELECT ${MESSAGE_COLUMNS} FROM crm_messages WHERE draft AND customer_id = $1 AND channel = $2 ORDER BY sent_at, message_id FOR UPDATE`,
+      [customerId, channel],
     );
     return rows.map(toMessage);
   }
