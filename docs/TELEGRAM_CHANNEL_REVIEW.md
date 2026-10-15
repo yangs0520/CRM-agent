@@ -185,7 +185,7 @@
 | CRM 앱(화면) | 대화 · 고객 로그 · 문의 · 승인 | 같음 + Telegram 표시 · '수정됨' · '삭제됨' |
 | 고객 식별 | 전화번호(wa_id) | Telegram user id(전화번호 없음 — 고객이 연락처를 공유할 때만, WhatsApp 고객과는 '병합 후보'만) |
 | CRM 에서 보내기 | 승인 뒤(지금 `WA_SEND_ENABLED=false`) · 24시간 밖은 유료 템플릿 | 0.9.0 은 없음(`TG_SEND_ENABLED=false`, 화면의 보내기 칸 꺼짐) → 0.9.1: 승인한 초안을 봇이 회사 계정 이름으로(24시간 안 · 답장 권한), 24시간 밖은 직원이 Telegram Web 에서 |
-| 시작 조건 | 비즈니스 인증 + 앱 검수 | 봇 Business Mode + 회사 계정 설정 › Telegram Business › 챗봇에서 연결 + `sudo g9crm tg allow` |
+| 시작 조건 | 비즈니스 인증 + 앱 검수 | 봇 Business Mode + 회사 계정 설정 › Telegram Business › 챗봇에서 연결 + `sudo g9crm tg allow <사용자 ID>` |
 
 다른 점 하나 더: 공개 봇은 **누구나 자기 Business 계정에 연결할 수 있습니다.** 그래서 CRM 은 `sudo g9crm tg allow` 로 허용한 회사 계정의 대화만 기록하고, 허용 전에 온 메시지는 보류했다가(7일) 허용하면 처리합니다. 거부한 계정의 메시지는 본문을 남기지 않습니다.
 
@@ -210,7 +210,7 @@
 | "g9yangs" 가 그 알림 봇(휴대폰에서 "[G9 클라우드]" 알림이 오는 대화방의 봇) | **CRM 에 쓰지 않음** — 같은 토큰에 웹훅을 걸면 그쪽 getUpdates 가 409 로 멈춰 오토벨 주소를 못 받고, 그 대화(오토벨 진입 주소)가 CRM 으로 들어올 수 있음. @BotFather 에서 CRM 전용 새 봇(/newbot, 사용자명은 `…bot` 으로 끝남) |
 | 다른 프로그램이 쓰지 않는 봇 | 그대로 써도 됨 — @BotFather › 봇 › Bot Settings › Business Mode 켜기 |
 
-- 봇의 '이름'(표시 이름)과 '사용자명'(@…bot)은 다릅니다. `sudo g9crm cred set telegram` 이 토큰을 확인한 뒤 실제 `@사용자명`을 보여 주고, 'yes' 를 입력해야 저장합니다.
+- 봇의 '이름'(표시 이름)과 '사용자명'(@…bot)은 다릅니다. `sudo g9crm cred set telegram` 은 토큰을 받은 뒤 **저장하기 전에** 그 토큰의 봇(`@사용자명` · 표시 이름 · Business Mode · 웹훅 상태)을 보여 주고, 웹훅이 없는 봇이면 "getUpdates 로 이 봇을 쓰는 프로그램(경매 분석 알림 봇 등)이 있으면 멈춘다"고 경고한 뒤 'yes' 를 입력해야 저장합니다.
 - 토큰은 채팅 · 메모에 붙여넣지 말고 VM 의 `sudo g9crm cred set telegram` 에서만 입력합니다(화면에 보이지 않음).
 
 ### 10.4 키트 0.9.0 (수신) — 설치 뒤 순서
@@ -219,7 +219,7 @@
 2. 봇 준비(10.3) — Business Mode 켜기.
 3. VM: `sudo g9crm cred set telegram` → 토큰 입력(화면에 안 보임) → 'yes' → 웹훅 비밀은 VM 이 만들고 바로 웹훅 등록(`tg webhook`).
 4. 회사 계정 휴대폰 앱: 설정 › Telegram Business › 챗봇 → 봇 사용자명 → 대화 범위 선택 → 권한은 모두 끔(받기만 — 답장 권한은 0.9.1 에서).
-5. VM: `sudo g9crm tg status` → 대기 중인 회사 계정 확인 → `sudo g9crm tg allow`.
+5. VM: `sudo g9crm tg status` → 대기 중인 계정이 회사 계정(@사용자명 · 이름)인지 확인 → 그 줄에 적힌 `sudo g9crm tg allow <사용자 ID>`(ID 없이 `tg allow` 만 치면 대기 목록만 보여 줌 — 모르는 계정은 `sudo g9crm tg deny <사용자 ID>`).
 6. 다른 Telegram 계정에서 회사 계정으로 시험 메시지 → CRM 화면 대화 탭에 Telegram 표시로 나오는지.
 7. `sudo g9crm privacy` 다시 실행 → /privacy 에 Telegram 절.
 
