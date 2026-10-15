@@ -656,9 +656,17 @@ export async function runWorkerLoop(inbound: WhatsAppInbound, opts: { intervalSe
       if (markers) log(`wa-worker purged removed contacts=${markers}`);
       lastPurge = Date.now();
     }
+    // the wait's abort listener goes when its timer fires (one per pass would pile up on the signal)
     await new Promise<void>((resolve) => {
-      const t = setTimeout(resolve, opts.intervalSeconds * 1000);
-      opts.signal.addEventListener("abort", () => (clearTimeout(t), resolve()), { once: true });
+      const stop = () => {
+        clearTimeout(t);
+        resolve();
+      };
+      const t = setTimeout(() => {
+        opts.signal.removeEventListener("abort", stop);
+        resolve();
+      }, opts.intervalSeconds * 1000);
+      opts.signal.addEventListener("abort", stop, { once: true });
     });
   }
 }

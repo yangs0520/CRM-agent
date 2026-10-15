@@ -20,8 +20,9 @@
  * Between the two (kit 0.10.0): the ERP day-close ledger sync (`erp`, erp/sync.ts - when due, or at once after an
  * ERP_SYNC request) and the buyer relink every `relinkMinutes` (buyers/link.ts). Buyer requests: BUYER_LINK ·
  * BUYER_UNLINK (manual links), TG_CONTACT_LINK · TG_CONTACT_DISMISS (a person decides on a Telegram contact),
- * BUYER_TG_DRAFT (a message to the buyer's Telegram customer, made from its contact when there is none yet), ERP_SYNC
- * and DEAL_ERP_LINK (the ERP contract number as a deal's erp_ref, through ErpFeed.link). The ERP mirror itself is never
+ * BUYER_TG_DRAFT (a message to the buyer's Telegram customer, made from its contact when there is none yet; refused
+ * when any customer linked to the buyer opted out - a buyer is one person), ERP_SYNC and DEAL_ERP_LINK (the ERP
+ * contract number as a deal's erp_ref, through ErpFeed.link; not on a cancelled deal). The ERP mirror itself is never
  * changed here (Q89).
  *
  * Privacy: message texts leave the database only redacted (redactForLabeling: e-mail, phone, card, id, plate, handle
@@ -53,8 +54,7 @@ import type { Db } from "../storage/db.js";
 import { MESSAGE_STATES, MessageRepository, type ConsentRecord, type MessageState, type StoredMessage } from "../storage/messages.js";
 import { CrmRepository, DispatchStateError, type DispatchRow } from "../storage/repository.js";
 import { SettingsStore } from "../storage/settings.js";
-import { TelegramRepository } from "../storage/telegram.js";
-import { ConsentWithdrawnError, DispatchApprovals, SendUnavailableError, TG_SEND_REFUSED } from "../v6/approvals.js";
+import { BUYER_WITHDRAWN, buyerWithdrawn, ConsentWithdrawnError, DispatchApprovals, SendUnavailableError, TG_SEND_REFUSED, withdrawnCustomers } from "../v6/approvals.js";
 import { buildBuyers, type CloudBuyers } from "./buyers.js";
 import {
   DEAL_DOCS,
@@ -1132,29 +1132,26 @@ export class CloudBridge {
    * customer: only while TG_SEND_ENABLED is true (else TG_SEND_REFUSED - checked first, with no template wording:
    * Telegram has none), and with no 24-hour window - the company account writes as a person. WhatsApp: refused outside
    * the 24-hour window (free text can only answer a customer's message - after that only approved templates, PRD Q71).
-   * Both: refused after an opt-out newer than the customer's last message (or with no message from them since). Nothing
-   * is sent here: approval enqueues it like any dispatch (a Telegram one also into the tg-user send queue), and
-   * WA_SEND_ENABLED stays false.
+   * Both: refused after an opt-out newer than the customer's last message (or with no message from them since) - the
+   * rule approval and the tg-user sender check again (v6/approvals.ts withdrawnCustomers). Nothing is sent here:
+   * approval enqueues it like any dispatch (a Telegram one also into the tg-user send queue), and WA_SEND_ENABLED stays
+   * false.
    */
   private async draft(req: CloudRequest, by: string, customerId: string, extra: Record<string, unknown> = {}): Promise<void> {
     if (by.length > 80) throw new Refused("담당자 계정 이름이 너무 깁니다 (80자까지)");
     const customer = await this.crm.getCustomer(customerId);
     if (!customer) throw new Refused("고객이 없습니다");
     const now = this.now();
-    let last: number;
     if (customer.channel.trim().toLowerCase() === "telegram") {
       if (!this.telegramSend) throw new Refused(TG_SEND_REFUSED);
-      const contact = await new TelegramRepository(this.db).tgContact(customer.customer_id);
-      last = contact?.last_inbound_at ? Date.parse(contact.last_inbound_at) : NaN;
     } else {
       const contact = await this.messages.waContact(customer.customer_id);
-      last = contact ? Date.parse(contact.last_inbound_at) : NaN;
+      const last = contact ? Date.parse(contact.last_inbound_at) : NaN;
       if (Number.isNaN(last) || last + WINDOW_HOURS * 3_600_000 <= now.getTime()) {
         throw new Refused("24시간 창이 닫혀 있습니다 — 고객이 마지막으로 보낸 때부터 24시간이 지나 자유 메시지는 보낼 수 없습니다 (승인된 템플릿만)");
       }
     }
-    const w = (await this.crm.consentWithdrawals()).get(customer.customer_id);
-    if (w && w.scope === "all" && (Number.isNaN(last) || Date.parse(w.at) >= last)) throw new Refused("수신을 거부한 고객입니다 — 메시지를 보낼 수 없습니다");
+    if ((await withdrawnCustomers(this.db, [customer.customer_id])).size) throw new Refused("수신을 거부한 고객입니다 — 메시지를 보낼 수 없습니다");
     await this.crm.recordDispatch({
       dispatch_id: `draft-${req.id}`,
       inquiry_id: null,
@@ -1203,6 +1200,8 @@ export class CloudBridge {
         if (!this.telegramSend) throw new Refused(TG_SEND_REFUSED);
         // a retried request whose dispatch is there already: done
         if ((await this.db.query("SELECT 1 FROM crm_dispatches WHERE dispatch_id = $1", [`draft-${req.id}`])).rows.length) return;
+        // a buyer is one person: an opt-out of any customer linked to it (a STOP on WhatsApp too) stops the draft
+        if (await buyerWithdrawn(this.db, req.buyer_code!)) throw new Refused(BUYER_WITHDRAWN);
         const { customer_id } = await telegramCustomerForBuyer(this.db, req.buyer_code!, { by, now });
         await this.draft(req, by, customer_id, { buyer_code: req.buyer_code });
         return;
@@ -1217,12 +1216,13 @@ export class CloudBridge {
 
   /**
    * DEAL_ERP_LINK: the ERP contract number becomes the deal's erp_ref (ErpFeed.link - a deal event by the approver, so
-   * the deal log and the ERP feed show it). Only a contract of the buyer the deal's customer is linked to; a number
-   * another deal holds is refused by ErpFeed.link; the same number again changes nothing.
+   * the deal log and the ERP feed show it). Only a contract of the buyer the deal's customer is linked to, and never on
+   * a cancelled deal; a number another deal holds is refused by ErpFeed.link; the same number again changes nothing.
    */
   private async dealErpLink(req: CloudRequest, by: string): Promise<void> {
     const deal = await this.deals.getDeal(req.deal_id!);
     if (!deal) throw new Refused("거래가 없습니다");
+    if (deal.status === "cancelled") throw new Refused("취소한 거래에는 ERP 계약을 연결하지 않습니다");
     const { rows: buyer } = await this.db.query<{ code: string }>(
       "SELECT b.code FROM crm_buyer_links l JOIN crm_erp_buyers b ON b.code = l.buyer_code WHERE l.customer_id = $1",
       [deal.customer_id],

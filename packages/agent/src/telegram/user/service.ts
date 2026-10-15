@@ -9,9 +9,20 @@
  *      it (`crm tg-contacts-sync` - the request is cleared once handled), and on the pass after a newer successful ERP
  *      import (the buyers changed: contacts that match them now - or no longer - are not left for hours); FLOOD waits
  *      Telegram's seconds, other failures 5 minutes;
- *   3. the sender (sender.ts), only while TG_SEND_ENABLED is true;
- *   4. the status row (status.ts), at most once in 30 s while it does not change. The PEER_FLOOD stop and the last sync
+ *   3. the sender (sender.ts), only while TG_SEND_ENABLED is true - the status row is written again after each
+ *      dispatch it settles (and after the account check and the contact list when they ran), so a long queue or a
+ *      slow pass never looks like a stopped service;
+ *   4. the send queue's housekeeping (sender.ts), every pass whether sending is on or off and whatever the connection:
+ *      claims left in `sending` (a process killed mid-send) back in line, approvals older than TG_SEND_MAX_AGE_HOURS
+ *      failed;
+ *   5. the status row (status.ts), at most once in 30 s while it does not change. The PEER_FLOOD stop and the last sync
  *      time are read back from it at start, so a restart keeps the 24-hour stop.
+ *
+ * A stop (SIGTERM) ends the pass: the Telegram step under way finishes - a delivery at most 60 s (sender.ts), plus
+ * at most 10 s to abandon a client after a failed send; the account check or the contact list at most 90 s - and the
+ * pass's other Telegram steps are skipped; then the status row, and the session is closed (≤ 10 s, cli.ts). Under
+ * 120 s in all, so systemd's stop timeout never kills a send half-way; a claim it still leaves in `sending` is put
+ * back by the housekeeping of the next run.
  *
  * Other `crm` commands never open the session (two connections with one session make Telegram drop both): they read
  * and write the database, which this service reads every pass. Log lines: counts, dispatch ids and error tags only.
@@ -21,7 +32,7 @@ import type { Db } from "../../storage/db.js";
 import { last4, TgUserError, type TgUserApi, type TgUserMe } from "./api.js";
 import type { TgUserServiceConfig } from "./config.js";
 import { storedContactCounts, syncTgContacts, type ContactsSyncReport, type Relink } from "./contacts.js";
-import { TgSender, type TgSendPassReport } from "./sender.js";
+import { TgSender, type TgSendHousekeeping, type TgSendPassReport } from "./sender.js";
 import { clearSyncRequest, pendingSyncRequest, readTgAccountStatus, sendCounts, TG_STATUS_MIN_WRITE_MS, writeTgAccountStatus, type TgAccountStatus } from "./status.js";
 
 /** me() again after this long (the status's "connected", and an ended session noticed without a send). */
@@ -32,7 +43,9 @@ export const TG_RECONNECT_MS: readonly number[] = [30_000, 60_000, 120_000, 300_
 export const TG_CONTACTS_RETRY_MS = 5 * 60_000;
 export const RELOGIN = "다시 로그인: sudo g9crm cred set tg-user";
 
-export interface TgUserServiceOptions extends TgUserServiceConfig {
+export interface TgUserServiceOptions extends Omit<TgUserServiceConfig, "maxAgeHours"> {
+  /** TG_SEND_MAX_AGE_HOURS (default 72). */
+  maxAgeHours?: number;
   now?: () => Date;
   log?: (line: string) => void;
   /** buyers/link.ts relinkBuyers after each contacts sync (tests substitute it). */
@@ -45,6 +58,9 @@ export interface TgUserPassReport {
   connected: boolean | null;
   contacts: Omit<ContactsSyncReport, "relink"> | null;
   send: TgSendPassReport | null;
+  /** The send queue's housekeeping of a pass that did not send (the sender's run does it otherwise). */
+  housekeeping: TgSendHousekeeping | null;
+  /** The status row was written in this pass (after a send, or at its end). */
   status_written: boolean;
   error: string | null;
 }
@@ -81,6 +97,7 @@ export class TgUserService {
   #stopping = false;
   #lastStatus: string | null = null;
   #lastStatusAt = 0;
+  #statusWrites = 0;
   readonly #now: () => Date;
   readonly #log: (line: string) => void;
   readonly #relink: Relink;
@@ -96,9 +113,12 @@ export class TgUserService {
     this.sender = new TgSender(db, api, {
       minGapSeconds: opts.minGapSeconds,
       dailyMax: opts.dailyMax,
+      ...(opts.maxAgeHours !== undefined ? { maxAgeHours: opts.maxAgeHours } : {}),
       now: this.#now,
       log: this.#log,
       stopping: () => this.#stopping,
+      // the status row after each dispatch (at most once in 30 s while it does not change)
+      onSettled: async () => void (await this.#writeStatus()),
       ...(opts.sleep ? { sleep: opts.sleep } : {}),
     });
   }
@@ -115,15 +135,20 @@ export class TgUserService {
 
   async runOnce(): Promise<TgUserPassReport> {
     if (!this.#loaded) await this.#load();
-    const report: TgUserPassReport = { connected: null, contacts: null, send: null, status_written: false, error: null };
+    const report: TgUserPassReport = { connected: null, contacts: null, send: null, housekeeping: null, status_written: false, error: null };
+    const writes = this.#statusWrites;
     if (!this.stopped) await this.#checkAccount();
-    if (!this.stopped && this.account && this.connected) {
+    // a stop (SIGTERM) lets the step under way finish and skips the pass's other Telegram steps
+    if (!this.stopped && this.account && this.connected && !this.#stopping) {
       report.contacts = await this.#contacts();
-      if (this.opts.sendEnabled && !this.stopped) report.send = await this.#send();
+      if (this.opts.sendEnabled && !this.stopped && !this.#stopping) report.send = await this.#send();
     }
+    // every pass, whatever the switch, the session and the connection (the sender's run did it when it ran)
+    if (!report.send) report.housekeeping = await this.#housekeeping();
     report.connected = this.connected;
     report.error = this.error();
-    report.status_written = await this.#writeStatus();
+    await this.#writeStatus();
+    report.status_written = this.#statusWrites > writes;
     return report;
   }
 
@@ -175,6 +200,8 @@ export class TgUserService {
       this.#accountError = `Telegram 에 연결하지 못했습니다(${tagOf(err)}) — ${Math.round(wait / 1000)}초 뒤 다시`;
       this.#log(`tg-user connect failed error=${tagOf(err)} retry_in=${Math.round(wait / 1000)}s`);
     }
+    // a call that can take a while: the status row right after it (a slow pass never looks like a stopped service)
+    await this.#writeStatus();
   }
 
   async #contacts(): Promise<Omit<ContactsSyncReport, "relink"> | null> {
@@ -213,17 +240,31 @@ export class TgUserService {
       this.#log(`tg-user contacts failed error=${tagOf(err)} retry_in=${Math.round(wait / 1000)}s`);
     }
     if (requested) await clearSyncRequest(this.db, requested);
+    // as after the account check: the status row right after a call that can take a while
+    await this.#writeStatus();
     return out;
   }
 
   async #send(): Promise<TgSendPassReport | null> {
     try {
       const r = await this.sender.run(this.account!.user_id);
-      if (r.sent || r.failed || r.requeued || r.recovered) this.#log(`tg-user send sent=${r.sent} failed=${r.failed} requeued=${r.requeued} recovered=${r.recovered}${r.stopped ? ` stopped=${r.stopped}` : ""}`);
+      if (r.sent || r.failed || r.requeued || r.recovered || r.expired) {
+        this.#log(`tg-user send sent=${r.sent} failed=${r.failed} requeued=${r.requeued} recovered=${r.recovered} expired=${r.expired}${r.stopped ? ` stopped=${r.stopped}` : ""}`);
+      }
       if (this.sender.authFailed) this.connected = false;
       return r;
     } catch (err) {
       this.#log(`tg-user send pass failed error=${className(err)}`);
+      return null;
+    }
+  }
+
+  /** Claims left over and old approvals (sender.ts housekeeping; the sender logs each dispatch). */
+  async #housekeeping(): Promise<TgSendHousekeeping | null> {
+    try {
+      return await this.sender.housekeeping();
+    } catch (err) {
+      this.#log(`tg-user housekeeping failed error=${className(err)}`);
       return null;
     }
   }
@@ -249,11 +290,15 @@ export class TgUserService {
     await writeTgAccountStatus(this.db, s);
     this.#lastStatus = key;
     this.#lastStatusAt = now.getTime();
+    this.#statusWrites += 1;
     return true;
   }
 }
 
-/** Run passes every `intervalSeconds` until the signal; an unexpected failure is logged (class only) and the loop goes on. */
+/**
+ * Run passes every `intervalSeconds` until the signal; an unexpected failure is logged (class only) and the loop goes
+ * on. Each wait's abort listener is removed when its timer fires (one per pass would pile up on the signal otherwise).
+ */
 export async function runTgUserLoop(service: TgUserService, opts: { intervalSeconds: number; signal: AbortSignal; log?: (line: string) => void }): Promise<void> {
   const log = opts.log ?? ((line: string) => console.log(line));
   // a stop ends the sends of the pass under way (systemd waits for this process before it starts the next one)
@@ -264,9 +309,17 @@ export async function runTgUserLoop(service: TgUserService, opts: { intervalSeco
     } catch (err) {
       log(`tg-user pass failed error=${className(err)}`);
     }
+    if (opts.signal.aborted) break;
     await new Promise<void>((resolve) => {
-      const t = setTimeout(resolve, opts.intervalSeconds * 1000);
-      opts.signal.addEventListener("abort", () => (clearTimeout(t), resolve()), { once: true });
+      const stop = () => {
+        clearTimeout(t);
+        resolve();
+      };
+      const t = setTimeout(() => {
+        opts.signal.removeEventListener("abort", stop);
+        resolve();
+      }, opts.intervalSeconds * 1000);
+      opts.signal.addEventListener("abort", stop, { once: true });
     });
   }
 }

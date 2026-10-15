@@ -77,7 +77,7 @@ import { formatEvalReport } from "./eval/report.js";
 import { AaaNormBackend } from "./cloud/aaa-norm.js";
 import { CloudBridge, parseApprovers, passLine, runCloudSyncLoop } from "./cloud/bridge.js";
 import { relinkBuyers } from "./buyers/link.js";
-import { erpDriveSyncFromEnv } from "./erp/sync.js";
+import { erpDriveSyncFromEnv, type ErpDriveSync } from "./erp/sync.js";
 import { InquiryExporter } from "./cloud/inquiries.js";
 import { BUCKET_RE, GCE_METADATA_TOKEN_URL, GCS_API_BASE, GcsClient, metadataTokenProvider } from "./cloud/gcs.js";
 import { KIT_VERSION } from "./version.js";
@@ -147,8 +147,9 @@ commands:
   tg-user [--once] [--interval S] the session's service (the only process that holds it): the account's contacts that match ERP
                                   buyers, CRM customers or a person's decision → crm_tg_account_contacts (unmatched ones never
                                   stored) → buyer links; approved Telegram dispatches sent when TG_SEND_ENABLED=true (gap
-                                  TG_SEND_MIN_GAP_SECONDS 3, TG_SEND_DAILY_MAX 100 a KST day); status crm_tg_account_status;
-                                  env TG_USER_API_ID, TG_USER_API_HASH(_FILE), TG_USER_SESSION(_FILE),
+                                  TG_SEND_MIN_GAP_SECONDS 3, TG_SEND_DAILY_MAX 100 a KST day, approvals older than
+                                  TG_SEND_MAX_AGE_HOURS 72 not sent); status crm_tg_account_status; one per database (a
+                                  second one exits 2); env TG_USER_API_ID, TG_USER_API_HASH(_FILE), TG_USER_SESSION(_FILE),
                                   TG_CONTACTS_INTERVAL_HOURS (6)
   tg-user-status [--brief]        the service's status row in Korean (database only)
   tg-contacts-sync                ask the running service to read the contacts on its next pass (database only)
@@ -648,6 +649,22 @@ async function evalSearchCommand(values: { data?: string; set?: string; date?: s
 }
 
 /**
+ * The cloud-sync pass's ERP day-close ledger sync, or null (ERP_DRIVE_FOLDER unset). A bad erp.env value turns off the
+ * ERP sync only - one line naming the variable, never its value - and the bridge runs on: stopping the command would
+ * leave the screen without its VM (systemd restarting it every 30 s).
+ */
+function cloudSyncErp(env: NodeJS.ProcessEnv, db: Db): ErpDriveSync | null {
+  try {
+    return erpDriveSyncFromEnv(env, db, { log: (line) => console.log(line), onImported: (q) => relinkBuyers(q, new Date()).then(() => undefined) });
+  } catch (err) {
+    if (!(err instanceof ConfigError)) throw err;
+    const name = /^[A-Z][A-Z0-9_]{2,63}(?=\s|$)/u.exec(err.message)?.[0] ?? "erp.env";
+    console.error(`ERP 원장: 설정 오류 — 자동 읽기 꺼짐 (${name})`);
+    return null;
+  }
+}
+
+/**
  * `crm cloud-sync`: the bucket bridge loop (or one pass with --once). CRM_GCS_API_BASE / CRM_GCE_METADATA_URL point it
  * at local mocks in tests; only https or a loopback http address is accepted.
  */
@@ -681,7 +698,7 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
   try {
     await migrate(db);
     // the ERP day-close ledger from Drive (ERP_DRIVE_FOLDER; erp.env): each import relinks the buyers in its transaction
-    const erp = erpDriveSyncFromEnv(env, db, { log: (line) => console.log(line), onImported: (q) => relinkBuyers(q, new Date()).then(() => undefined) });
+    const erp = cloudSyncErp(env, db);
     const bridge = new CloudBridge(db, { store, approvers, inquiries: new InquiryExporter({ aaa, mq: live?.backend ?? null }), telegramSend, erp });
     const passLog = (line: string) => console.log(live ? `${line} mq=${live.client.status().state}` : line);
     if (live) {

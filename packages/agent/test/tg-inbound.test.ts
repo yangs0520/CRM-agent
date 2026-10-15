@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { getEventListeners } from "node:events";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -22,6 +23,7 @@ import {
   type TgInboundOptions,
 } from "../src/telegram/inbound.js";
 import { buildTgStatus, TgRemoteStatus, writeTgStatusFile } from "../src/telegram/status.js";
+import { tgSentMessageId } from "../src/telegram/user/sender.js";
 import { startTgWebhookServer } from "../src/telegram/webhook-server.js";
 import { Secret } from "../src/whatsapp/config.js";
 import { WhatsAppInbound } from "../src/whatsapp/inbound.js";
@@ -578,6 +580,32 @@ describe("tg-worker: the message log", () => {
     await ingest(editedBusinessMessage(nextId(), { message_id: 25, at: t(7), from: OWNER, text: "Yes, lot 3 (edited)" }));
     expect(await run()).toMatchObject({ echoes: 1, edits: 1 });
     expect(await logged(25)).toMatchObject({ dispatch_id: "draft-echo0005", data: { origin: "crm", edited_at: expect.any(String) } });
+  });
+
+  it("the CRM's message is the sending account's: another connected account's own message with the same id stays staff's (message ids count per account)", async () => {
+    await connected();
+    await connected({ id: OTHER_CONNECTION_ID, owner: STRANGER });
+    await ingest(msg({ message_id: 30, at: t(0), text: "Do you have Kia Sorento 2019?" }));
+    await run();
+    const customerId = (await customerOf(BUYER))!;
+    // the tg-user service sent it from the company account (OWNER) as that account's message 31
+    expect(tgSentMessageId(String(OWNER.id), "31")).toBe("7000000001:31");
+    await crm.recordDispatch({ dispatch_id: "draft-acct0001", inquiry_id: null, channel: "telegram", created_at: t(1), kind: "draft", body: "Yes, lot 3", recipient_ids: [customerId] });
+    await db.query(
+      `UPDATE crm_dispatches SET status = 'approved', decided_by = 'approver@example.test', decided_at = $2, send_state = 'sent', sent_at = $2, sent_message_id = $3
+        WHERE dispatch_id = $1`,
+      ["draft-acct0001", t(2), tgSentMessageId(String(OWNER.id), "31")],
+    );
+    // the other business account's own message 31 to the same customer: staff's, not the CRM's
+    await ingest(msg({ message_id: 31, at: t(3), from: STRANGER, text: "Typed by the other shop", connection: OTHER_CONNECTION_ID }));
+    expect(await run()).toMatchObject({ echoes: 1, failed_rows: 0 });
+    const other = (await messages.getMessageByExternalId("telegram", ext(31, BUYER, STRANGER)))!;
+    expect(other).toMatchObject({ direction: "echo", customer_id: customerId, dispatch_id: null });
+    expect(other.data).not.toHaveProperty("origin");
+    // the company account's message 31: the CRM's
+    await ingest(msg({ message_id: 31, at: t(4), from: OWNER, text: "Yes, lot 3" }));
+    expect(await run()).toMatchObject({ echoes: 1, failed_rows: 0 });
+    expect(await logged(31)).toMatchObject({ direction: "echo", dispatch_id: "draft-acct0001", data: { origin: "crm", dispatch_id: "draft-acct0001" } });
   });
 
   it("logs a customer's automatic message (their own away or greeting reply, is_from_offline) as theirs, classified and done - never a draft, an inquiry or their language", async () => {
@@ -1393,6 +1421,24 @@ describe("tg-worker: status file", () => {
     } finally {
       await mock.close();
     }
+  });
+
+  it("the loop leaves no abort listener behind per pass", async () => {
+    const stop = new AbortController();
+    const inbound = worker();
+    const runOnce = inbound.runOnce.bind(inbound);
+    let passes = 0;
+    let most = 0;
+    inbound.runOnce = async () => {
+      passes += 1;
+      most = Math.max(most, getEventListeners(stop.signal, "abort").length);
+      if (passes === 100) stop.abort();
+      return runOnce();
+    };
+    await runTgWorkerLoop(inbound, { intervalSeconds: 0, retentionDays: 30, heldDays: 7, signal: stop.signal, log: () => {} });
+    expect(passes).toBe(100);
+    // each wait's listener is gone when its timer fired
+    expect(most).toBe(0);
   });
 
   it("runs passes until stopped: the status file every pass, the hourly housekeeping (old bodies, parked, held, update ids, delete marks)", async () => {

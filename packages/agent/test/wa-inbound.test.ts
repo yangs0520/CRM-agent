@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -9,7 +10,7 @@ import { main } from "../src/cli.js";
 import { CrmRepository, MessageRepository, migrate, openPglite, type Db } from "../src/storage/index.js";
 import { WaOnboardingRepository } from "../src/storage/wa-onboarding.js";
 import { countryFromBsuid, countryFromNumber } from "../src/whatsapp/calling-codes.js";
-import { WhatsAppInbound, type InboundOptions } from "../src/whatsapp/inbound.js";
+import { runWorkerLoop, WhatsAppInbound, type InboundOptions } from "../src/whatsapp/inbound.js";
 import { startWebhookServer } from "../src/whatsapp/webhook-server.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 import {
@@ -765,5 +766,25 @@ describe("logs", () => {
       await new Promise((resolve) => server.close(resolve));
       for (const s of spies) s.mockRestore();
     }
+  });
+});
+
+describe("wa-worker: the loop", () => {
+  it("leaves no abort listener behind per pass", async () => {
+    const stop = new AbortController();
+    const inbound = worker();
+    const runOnce = inbound.runOnce.bind(inbound);
+    let passes = 0;
+    let most = 0;
+    inbound.runOnce = async () => {
+      passes += 1;
+      most = Math.max(most, getEventListeners(stop.signal, "abort").length);
+      if (passes === 100) stop.abort();
+      return runOnce();
+    };
+    await runWorkerLoop(inbound, { intervalSeconds: 0, retentionDays: 30, signal: stop.signal, log: () => {} });
+    expect(passes).toBe(100);
+    // each wait's listener is gone when its timer fired
+    expect(most).toBe(0);
   });
 });

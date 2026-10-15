@@ -6,25 +6,38 @@
  * of answers and errors - with only the allowed requests made, here and in the source. Synthetic data only.
  */
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import fs, { existsSync, readdirSync, readFileSync } from "node:fs";
+import net from "node:net";
+import os from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Api, errors, helpers, sessions, TelegramClient } from "telegram";
+import type { TelegramClientParams } from "telegram/client/telegramBaseClient.js";
+import { _handleUpdate } from "telegram/client/updates.js";
 import { AuthKey } from "telegram/crypto/AuthKey.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { stableLong, TgUserError } from "../src/telegram/user/api.js";
+import { stableLong, TgUserError, tgUserErrorKind } from "../src/telegram/user/api.js";
+import { tgUserCommand } from "../src/telegram/user/cli.js";
 import { TG_SESSION_RE, tgUserSessionFromEnv } from "../src/telegram/user/config.js";
 import {
+  abandonGramJsClient,
   GramJsTgUserApi,
   GramJsTgUserLogin,
+  gramJsClient,
   openGramJsTgUserApi,
   openGramJsTgUserLogin,
   sentMessageId,
+  TG_USER_CLOSE_TIMEOUT_MS,
+  TG_USER_CONNECT_TIMEOUT_MS,
   TG_USER_DEVICE,
   TG_USER_REQUESTS,
+  TG_USER_SEND_TIMEOUT_MS,
+  TG_USER_TIMEOUT_MS,
   tgUserClientParams,
   tgUserClientsOpen,
   tgUserErrorOf,
+  TgUserSession,
+  tgUserSession,
   type GramJsClientLike,
 } from "../src/telegram/user/gramjs.js";
 import { KIT_VERSION } from "../src/version.js";
@@ -161,6 +174,10 @@ describe("StringSession and the client's settings (offline)", () => {
       expect(client._initRequest).toMatchObject({ deviceModel: "G9 CRM (VM)", systemVersion: "Linux", appVersion: KIT_VERSION, langCode: "ko", systemLangCode: "ko", apiId: 123456 });
       expect(client._connectionRetries).toBe(3);
       expect(client.floodSleepThreshold).toBe(0);
+      // the check of replayed server messages: GramJS 2.26.22 reads `securityChecks` (its default sets another key)
+      expect(tgUserClientParams().securityChecks).toBe(true);
+      expect(client._securityChecks).toBe(true);
+      expect(new TelegramClient(new sessions.StringSession(""), CREDS.apiId, API_HASH, { ...tgUserClientParams(), securityChecks: undefined })._securityChecks).toBe(false);
       expect(client.session).toBeInstanceOf(sessions.StringSession);
       for (const level of ["error", "warn", "info", "debug"] as const) expect(client._log.canSend(level as never)).toBe(false);
       // even a level that slips through writes nothing
@@ -290,7 +307,10 @@ describe("the adapter over a fake client", () => {
       [new errors.RPCError("USER_DEACTIVATED", req, 401), { kind: "AUTH" }],
       [new errors.RPCError("PEER_ID_INVALID", req, 400), { kind: "INPUT", rpc: "PEER_ID_INVALID" }],
       [new errors.RPCError("RANDOM_ID_DUPLICATE", req, 400), { kind: "INPUT", rpc: "RANDOM_ID_DUPLICATE" }],
+      // as Telegram sends it: code 500 - by its name a refusal (the message is there), not an outage
+      [new errors.RPCError("RANDOM_ID_DUPLICATE", req, 500), { kind: "INPUT", rpc: "RANDOM_ID_DUPLICATE" }],
       [new errors.RPCError("INTERNAL", req, 500), { kind: "NETWORK" }],
+      [new errors.RPCError("SOME_NEW_OUTAGE", req, 500), { kind: "NETWORK", rpc: "SOME_NEW_OUTAGE" }],
       [Object.assign(new Error("connect ECONNREFUSED 149.154.167.50:80 Synthetic secret body 0001"), { code: "ECONNREFUSED" }), { kind: "NETWORK", message: "Telegram 에 닿지 못했습니다(보내기 · Error · ECONNREFUSED)" }],
     ];
     for (const [err, want] of cases) {
@@ -403,4 +423,287 @@ describe("the adapter over a fake client", () => {
     const l3 = keep(new GramJsTgUserLogin(email, { save: () => "" }, { ...CREDS, phone: "+821000000001" }));
     await expect(l3.sendCode()).rejects.toMatchObject({ rpc: "EMAIL_SETUP_REQUIRED" });
   });
+});
+
+// ------------------------------------------------------------------ kit 0.10.0 review: GramJS's queue, entities, limits
+
+/** Poll until `ok()` (at most `ms`). */
+async function until(ok: () => boolean, ms = 5_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!ok()) {
+    if (Date.now() > end) throw new Error("timed out waiting");
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+/**
+ * A network for GramJS's own MTProtoSender without any socket: a Connection class whose connect() succeeds (after a
+ * macrotask, as a socket would), whose send() records what went out and whose recv() never brings an answer.
+ */
+function fakeNetwork() {
+  const net = { opened: 0, sent: 0 };
+  class FakeConnection {
+    _ip: string;
+    _port: number;
+    _dcId: number;
+    _log: unknown;
+    _proxy: unknown;
+    _testServers: unknown;
+    _connected = false;
+    #wake: (() => void) | null = null;
+    constructor(o: { ip: string; port: number; dcId: number; loggers: unknown; proxy?: unknown; testServers?: unknown }) {
+      this._ip = o.ip;
+      this._port = o.port;
+      this._dcId = o.dcId;
+      this._log = o.loggers;
+      this._proxy = o.proxy;
+      this._testServers = o.testServers;
+    }
+    isConnected(): boolean {
+      return this._connected;
+    }
+    async connect(): Promise<void> {
+      await new Promise((r) => setImmediate(r));
+      net.opened += 1;
+      this._connected = true;
+    }
+    async disconnect(): Promise<void> {
+      this._connected = false;
+      this.#wake?.();
+    }
+    async send(): Promise<void> {
+      if (!this._connected) throw new Error("closed");
+      net.sent += 1;
+    }
+    async recv(): Promise<Buffer> {
+      await new Promise<void>((r) => (this.#wake = r));
+      throw new Error("closed");
+    }
+    toString(): string {
+      return "fake";
+    }
+  }
+  return { net, FakeConnection };
+}
+
+/** What the test reads inside GramJS's MTProtoSender (none of it is in GramJS's typings). */
+interface SenderView {
+  _sendQueue: { _queue: unknown[]; _pendingStates: unknown[] };
+  _pendingState: { values(): unknown[] };
+  _securityChecks: boolean;
+  _state: { securityChecks: boolean };
+  _reconnect(): Promise<void>;
+  reconnect(): void;
+}
+
+describe("a send without Telegram's answer abandons its client (kit 0.10.0 review)", () => {
+  it("over fake clients: the client of a send that failed with NETWORK is destroyed at once and the next request opens a fresh one; Telegram's answers keep it", async () => {
+    const made: FakeClient[] = [];
+    let mode: "reset" | "silent" | "ok" | "duplicate" = "reset";
+    const open = (): FakeClient => {
+      const c = new FakeClient({
+        "users.GetUsers": () => {
+          throw Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+        },
+        "messages.SendMessage": (req) => {
+          if (mode === "reset") throw Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+          if (mode === "silent") return new Promise(() => {});
+          if (mode === "duplicate") throw new errors.RPCError("RANDOM_ID_DUPLICATE", req, 500);
+          return new Api.UpdateShortSentMessage({ out: true, id: 555, pts: 1, ptsCount: 1, date: 0 });
+        },
+      });
+      made.push(c);
+      return c;
+    };
+    const api = keep(new GramJsTgUserApi(open, { sendTimeoutMs: 50 }));
+    const send = () => api.sendText("7000000201", "-1234567890201", "Synthetic body 0001", { randomId: stableLong("d-abandon") });
+    expect(made).toHaveLength(1);
+    // the connection broke after the request went out: abandoned before the sender hears of it
+    await expect(send()).rejects.toMatchObject({ kind: "NETWORK", message: "Telegram 에 닿지 못했습니다(보내기 · Error · ECONNRESET)" });
+    expect(made.map((c) => c.destroyed)).toEqual([1]);
+    // no answer in time: the same, with a fresh client
+    mode = "silent";
+    await expect(send()).rejects.toMatchObject({ kind: "NETWORK", message: "Telegram 응답 없음(보내기 · 0초)" });
+    expect(made.map((c) => c.destroyed)).toEqual([1, 1]);
+    // the next request opens a fresh client; an abandoned one is never asked again
+    mode = "ok";
+    expect(await send()).toBe("555");
+    expect(made.map((c) => [c.connects, c.destroyed, c.classes()])).toEqual([
+      [1, 1, ["messages.SendMessage"]],
+      [1, 1, ["messages.SendMessage"]],
+      [1, 0, ["messages.SendMessage"]],
+    ]);
+    // Telegram's answers keep the client: RANDOM_ID_DUPLICATE (code 500) is a refusal, not an outage
+    mode = "duplicate";
+    await expect(send()).rejects.toMatchObject({ kind: "INPUT", rpc: "RANDOM_ID_DUPLICATE" });
+    await expect(api.sendText("7000000201", "hash", "x")).rejects.toMatchObject({ kind: "INPUT" });
+    // a NETWORK failure of another request leaves the client to GramJS's own reconnect
+    await expect(api.me()).rejects.toMatchObject({ kind: "NETWORK" });
+    expect(made).toHaveLength(3);
+    expect(made[2]!.destroyed).toBe(0);
+    await api.close();
+    expect(made.map((c) => c.destroyed)).toEqual([1, 1, 1]);
+    expect(tgUserErrorKind("RANDOM_ID_DUPLICATE", 500)).toBe("INPUT");
+  });
+
+  it("over GramJS's own sender (no network): a SendMessage left without its answer is dropped and the sender cannot connect again to send it - destroy() alone keeps it and sends it again on a reconnect", async () => {
+    const session = await syntheticSession();
+    /** A client connected over a fake network; the answer to InitConnection never comes, so it is let through by hand. */
+    const connected = async () => {
+      const { net, FakeConnection } = fakeNetwork();
+      const c = new TelegramClient(tgUserSession(new Secret(session)), CREDS.apiId, API_HASH, { ...tgUserClientParams(), connection: FakeConnection as unknown as TelegramClientParams["connection"] });
+      void c.connect().catch(() => {});
+      await until(() => c.connected === true && net.sent === 1);
+      c._connectedDeferred.resolve();
+      return { c, net, sender: c._sender as unknown as SenderView };
+    };
+    const send = new Api.messages.SendMessage({ peer: new Api.InputPeerUser({ userId: big("7000000201"), accessHash: big("-1234567890201") }), message: "Synthetic body 0002", randomId: big(stableLong("d-gramjs")) });
+
+    // what GramJS does without the adapter: destroy() keeps the request, and a reconnect under way sends it again
+    const control = await connected();
+    void control.c.invoke(send).catch(() => {});
+    await until(() => control.net.sent === 2);
+    await control.c.destroy();
+    expect(control.sender._pendingState.values()).toHaveLength(2);
+    void control.sender._reconnect.call(control.sender);
+    await until(() => control.net.opened === 2 && control.net.sent >= 3);
+    await abandonGramJsClient(control.c);
+
+    // the adapter: the send times out, the client is abandoned at once
+    const { c, net, sender } = await connected();
+    expect([sender._securityChecks, sender._state.securityChecks]).toEqual([true, true]);
+    let factoryCalls = 0;
+    const api = keep(new GramJsTgUserApi(() => (factoryCalls++ ? new FakeClient() : gramJsClient(c)), { sendTimeoutMs: 200 }));
+    await expect(api.sendText("7000000201", "-1234567890201", "Synthetic body 0002", { randomId: stableLong("d-gramjs") })).rejects.toMatchObject({ kind: "NETWORK" });
+    // it went out once and its answer never came; GramJS held it - now nothing is left to send again
+    expect(net.sent).toBe(2);
+    expect(c._destroyed).toBe(true);
+    expect(sender._sendQueue._queue.filter(Boolean)).toEqual([]);
+    expect(sender._sendQueue._pendingStates).toEqual([]);
+    expect(sender._pendingState.values()).toEqual([]);
+    // an automatic reconnect - started before, or asked for after - can neither connect nor send
+    sender.reconnect();
+    await Promise.race([Object.getPrototypeOf(sender)._reconnect.call(sender), new Promise((r) => setTimeout(r, 2_000))]);
+    await new Promise((r) => setTimeout(r, 50));
+    expect([net.opened, net.sent]).toEqual([1, 2]);
+    expect(c.connected).toBe(false);
+    // the next request opens a fresh client (here a fake)
+    expect(factoryCalls).toBe(1);
+  });
+
+  it("the session keeps no entities: the users of an answer and of an update are not stored (GramJS's StringSession adds a row each time, phone numbers too)", async () => {
+    const users = Array.from({ length: 100 }, (_, i) => user(`70000003${String(i).padStart(2, "0")}`, { phone: `7700000${String(i).padStart(4, "0")}` }));
+    const answer = new Api.contacts.Contacts({ contacts: [], savedCount: 0, users });
+    const rows = (s: unknown) => (s as { _entities: Set<unknown> })._entities.size;
+    // GramJS's own StringSession: 100 rows more with every contacts answer, without end
+    const plain = new sessions.StringSession("");
+    for (let k = 0; k < 3; k += 1) plain.processEntities(answer);
+    expect(rows(plain)).toBe(300);
+    // the session the adapter gives GramJS, through GramJS's own invoke (a stub sender answers) and update handling
+    const client = new TelegramClient(tgUserSession(new Secret(await syntheticSession())), CREDS.apiId, API_HASH, tgUserClientParams());
+    expect(client.session).toBeInstanceOf(TgUserSession);
+    client._sender = { userDisconnected: false, addStateToQueue: (state: { resolve(v: unknown): void }) => state.resolve(answer) } as never;
+    client._connectedDeferred.resolve();
+    for (let k = 0; k < 3; k += 1) expect(await client.invoke(new Api.contacts.GetContacts({ hash: big(0) }))).toBe(answer);
+    _handleUpdate(client, new Api.Updates({ updates: [], users, chats: [], date: 0, seq: 0 }) as never);
+    expect(rows(client.session)).toBe(0);
+    // nothing to look a peer up in - and the adapter never does: its requests carry their peers
+    expect(() => client.session.getInputEntity("7000000300")).toThrow();
+    expect(tgUserSession(null).save()).toBe("");
+    client._sender = undefined;
+    await client.destroy();
+  });
+
+  it("time limits: the wait for GramJS's reconnect and connecting share one; a call's total bounds the connection and the request; nothing goes to GramJS when no time is left", async () => {
+    expect([TG_USER_CONNECT_TIMEOUT_MS, TG_USER_TIMEOUT_MS, TG_USER_SEND_TIMEOUT_MS, TG_USER_CLOSE_TIMEOUT_MS]).toEqual([30_000, 60_000, 20_000, 10_000]);
+    // GramJS reconnects for 200 ms and gives up; our connect() then hangs: NETWORK at 300 ms in all, not 200 + 300
+    const slow = new FakeClient({ "users.GetUsers": () => [user("7000000001", { self: true })] });
+    slow.connecting = true;
+    setTimeout(() => (slow.connecting = false), 200);
+    slow.connect = () => new Promise<boolean>(() => {});
+    const a = keep(new GramJsTgUserApi(slow, { connectTimeoutMs: 300 }));
+    const t0 = Date.now();
+    await expect(a.me()).rejects.toMatchObject({ kind: "NETWORK", message: "Telegram 응답 없음(계정 확인 · 연결 · 0초)" });
+    expect(Date.now() - t0).toBeLessThan(450);
+    await a.close();
+    // a send's total (the sender's limit per delivery) cuts a longer request limit short
+    const silent = new FakeClient({ "messages.SendMessage": () => new Promise(() => {}) });
+    const b = keep(new GramJsTgUserApi(silent, { sendTimeoutMs: 60_000 }));
+    const t1 = Date.now();
+    await expect(b.sendText("7000000201", "-1234567890201", "x", { randomId: "1", timeoutMs: 100 })).rejects.toMatchObject({ kind: "NETWORK" });
+    expect(Date.now() - t1).toBeLessThan(1_000);
+    // no time left: refused before GramJS gets the request (connecting, or sending)
+    await expect(b.sendText("7000000201", "-1234567890201", "x", { randomId: "1", timeoutMs: 0 })).rejects.toMatchObject({ kind: "NETWORK", message: "Telegram 요청 시간이 다 됐습니다(보내기 · 연결 전)" });
+    silent.connected = true;
+    await expect(b.sendText("7000000201", "-1234567890201", "x", { randomId: "1", timeoutMs: 0 })).rejects.toMatchObject({ kind: "NETWORK", message: "Telegram 요청 시간이 다 됐습니다(보내기)" });
+    expect(silent.classes()).toEqual(["messages.SendMessage"]);
+  });
+});
+
+describe("the session commands need no home, no database and no disk (g9crm runs them as their own user, HOME=/nonexistent)", () => {
+  it("tg-user-login, tg-user-whoami and tg-user-logout over GramJS's own client: nothing written, HOME never asked for, no database - only Telegram's socket (refused here)", async () => {
+    const home = `/nonexistent-crm-test-${process.pid}`;
+    const env = { TG_USER_API_ID: "123456", TG_USER_API_HASH: API_HASH, TG_USER_SESSION: await syntheticSession(), TG_USER_PHONE: "+821000000001", HOME: home };
+    const savedHome = process.env.HOME;
+    const cwdBefore = readdirSync(process.cwd()).sort();
+    const touched: string[] = [];
+    const refuse = (name: string) => () => {
+      touched.push(name);
+      throw Object.assign(new Error(`${name} is not allowed here`), { code: "EACCES" });
+    };
+    // opening for writing, and every call that writes, creates or moves something
+    const writes = /^[wa]|\+/u;
+    const realOpenSync = fs.openSync;
+    const realOpen = fs.promises.open;
+    const spies = [
+      ...(["writeFileSync", "appendFileSync", "mkdirSync", "mkdtempSync", "renameSync", "copyFileSync", "symlinkSync", "createWriteStream", "writeFile", "appendFile", "mkdir"] as const).map((name) =>
+        vi.spyOn(fs, name).mockImplementation(refuse(name) as never),
+      ),
+      ...(["writeFile", "appendFile", "mkdir"] as const).map((name) => vi.spyOn(fs.promises, name).mockImplementation(refuse(`promises.${name}`) as never)),
+      vi.spyOn(fs, "openSync").mockImplementation(((path: fs.PathLike, flags?: fs.OpenMode, mode?: fs.Mode) =>
+        typeof flags === "string" && writes.test(flags) ? refuse("openSync")() : realOpenSync(path, flags, mode)) as never),
+      vi.spyOn(fs.promises, "open").mockImplementation(((path: fs.PathLike, flags?: string | number, mode?: fs.Mode) =>
+        typeof flags === "string" && writes.test(flags) ? refuse("promises.open")() : realOpen(path, flags, mode)) as never),
+      vi.spyOn(os, "homedir").mockImplementation(() => (touched.push("homedir"), home)),
+      // Telegram is never reached from a test: the socket is refused at once
+      vi.spyOn(net.Socket.prototype, "connect").mockImplementation(function (this: net.Socket) {
+        process.nextTick(() => this.emit("error", Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" })));
+        return this;
+      } as never),
+    ];
+    process.env.HOME = home;
+    const out: string[] = [];
+    const err: string[] = [];
+    const deps = {
+      openDb: async (): Promise<never> => {
+        throw new Error("the session commands open no database");
+      },
+      out: (l: string) => void out.push(l),
+      err: (l: string) => void err.push(l),
+      checkFd: () => {},
+      writeResult: () => {
+        throw new Error("nothing to hand over");
+      },
+      prompter: { ask: async () => null, askHidden: async () => null },
+    };
+    try {
+      expect(await tgUserCommand("tg-user-whoami", {}, env, deps)).toBe(1);
+      expect(await tgUserCommand("tg-user-logout", {}, env, deps)).toBe(1);
+      expect(await tgUserCommand("tg-user-login", { "result-fd": "3" }, env, deps)).toBe(1);
+    } finally {
+      for (const s of spies) s.mockRestore();
+      if (savedHome === undefined) delete process.env.HOME;
+      else process.env.HOME = savedHome;
+    }
+    expect(err).toEqual([
+      "계정을 확인하지 못했습니다: Telegram 에 연결하지 못했습니다(계정 확인) — VM 에서 Telegram 으로 나가는 연결을 확인하세요",
+      "로그아웃하지 못했습니다: Telegram 에 연결하지 못했습니다(로그아웃) — VM 에서 Telegram 으로 나가는 연결을 확인하세요 — 세션이 남아 있으면 휴대폰 앱 › 설정 › 기기 에서 'G9 CRM (VM)' 을 끊으세요",
+      "로그인 코드를 보내지 못했습니다: Telegram 에 닿지 못함(Telegram 에 연결하지 못했습니다(코드 보내기))",
+    ]);
+    expect(out).toEqual([]);
+    expect(touched).toEqual([]);
+    expect(existsSync(home)).toBe(false);
+    expect(readdirSync(process.cwd()).sort()).toEqual(cwdBefore);
+    expect(tgUserClientsOpen()).toBe(0);
+  }, 60_000);
 });

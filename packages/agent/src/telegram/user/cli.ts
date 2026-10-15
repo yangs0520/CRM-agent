@@ -17,11 +17,19 @@
  *
  * A session may be used by one connection at a time (Telegram drops both of two: AUTH_KEY_DUPLICATED), so only the
  * service holds it while it runs: login runs before it starts, logout after it stopped, whoami right after login; the
- * status and the sync request go through the database. GramJS is loaded only by the four commands that open the
- * session. Exit codes: 0 done; 1 Telegram refused or could not be reached; 2 bad input (ConfigError - the CLI prints
- * it). The api hash and the session are never printed; output is Korean, with the account's name, @username and the
- * last four digits of its user id - no contact's data.
+ * status and the sync request go through the database. And only one `crm tg-user` runs per database - the unit, or a
+ * `--once` by hand, not both: the service takes pg_try_advisory_lock(TG_USER_LOCK_KEY) on a connection of its own for
+ * the whole run (a pooled connection could go back to the pool and lose it) before it opens the session, and gives it
+ * back when it ends; when another process holds it, the command stops with exit 2 (`g9-crm-tg-user 가 실행 중입니다`;
+ * systemd's RestartPreventExitStatus=2 does not start it again). A lost lock connection stops the loop with exit 1
+ * (systemd starts it again). login, logout and whoami open no database, write nothing to disk and never ask for HOME
+ * (g9crm runs them as a user of their own with HOME=/nonexistent): GramJS gets a StringSession object, and the session
+ * leaves only through the result descriptor. GramJS is loaded only by the four commands that open the session. Exit
+ * codes: 0 done; 1 Telegram refused or could not be reached; 2 bad input (ConfigError - the CLI prints it), or the
+ * service is running. The api hash and the session are never printed; output is Korean, with the account's name,
+ * @username and the last four digits of its user id - no contact's data.
  */
+import pg from "pg";
 import type { Db } from "../../storage/db.js";
 import { migrate } from "../../storage/migrations.js";
 import { ConfigError, type Secret } from "../../whatsapp/config.js";
@@ -36,6 +44,42 @@ export type TgUserCliValues = Readonly<Record<string, string | boolean | undefin
 type Env = Readonly<Record<string, string | undefined>>;
 export const TG_USER_COMMANDS = ["tg-user-login", "tg-user-logout", "tg-user-whoami", "tg-user", "tg-user-status", "tg-contacts-sync"] as const;
 export type TgUserCommand = (typeof TG_USER_COMMANDS)[number];
+
+/**
+ * The service's advisory lock: the two-key form ("G9CR", 1), a key space of its own - the CRM's other advisory locks
+ * use one key (hashtext), and the two never meet.
+ */
+export const TG_USER_LOCK_KEY: readonly [number, number] = [0x47394352, 1];
+/** Why `crm tg-user` stops at once (exit 2): another process holds the lock. */
+export const TG_USER_RUNNING = "g9-crm-tg-user 가 실행 중입니다 — 한 세션은 한 프로세스만 씁니다";
+
+/** A database connection of the service's own, for its lock (held as long as the connection is open). */
+export interface TgUserLockConnection {
+  query<R = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<{ rows: R[] }>;
+  /** Close the connection (the server gives the lock back with it). */
+  end(): Promise<void>;
+  /** Called when the connection breaks while the service runs (the lock is gone with it). */
+  onLost?(listener: (err: unknown) => void): void;
+}
+
+/**
+ * The lock's connection: a node-postgres client of its own for CRM_DATABASE_URL; with --pglite (or no URL: tests) the
+ * database itself, which is one session per process.
+ */
+async function lockConnection(db: Db, values: TgUserCliValues, env: Env): Promise<TgUserLockConnection> {
+  const url = env.CRM_DATABASE_URL;
+  if (typeof values.pglite === "string" || !url) return { query: (sql, params) => db.query(sql, params), end: async () => {} };
+  const client = new pg.Client({ connectionString: url, application_name: "g9-crm-tg-user lock" });
+  let lost: ((err: unknown) => void) | null = null;
+  // a broken connection must not become an uncaught 'error' event
+  client.on("error", (err) => lost?.(err));
+  await client.connect();
+  return {
+    query: async <R>(sql: string, params?: unknown[]) => ({ rows: (await client.query(sql, params)).rows as R[] }),
+    end: () => client.end(),
+    onLost: (listener) => void (lost = listener),
+  };
+}
 
 export interface TgUserCliDeps {
   /** Opens CRM_DATABASE_URL (or --pglite); the command closes what it opened. */
@@ -54,6 +98,8 @@ export interface TgUserCliDeps {
   writeResult?: (fd: number, session: string) => void;
   /** Stops the service loop (tests); default SIGINT / SIGTERM. */
   signal?: AbortSignal;
+  /** The service lock's own connection (tests); default node-postgres for CRM_DATABASE_URL, else the database itself. */
+  lockConnection?: (db: Db) => Promise<TgUserLockConnection>;
   relink?: Relink;
   sleep?: (ms: number) => Promise<void>;
   log?: (line: string) => void;
@@ -184,33 +230,55 @@ async function service(values: TgUserCliValues, env: Env, deps: TgUserCliDeps, i
   tgUserSessionFromEnv(env);
   const log = deps.log ?? ((line: string) => console.log(line));
   return withDb(deps, async (db) => {
-    const api = await openApi(env, deps);
+    // one tg-user per database: the lock first, on a connection of its own, before the session is opened
+    const lock = await (deps.lockConnection ? deps.lockConnection(db) : lockConnection(db, values, env));
+    let locked = false;
     try {
-      const svc = new TgUserService(db, api, {
-        ...cfg,
-        now: io.now,
-        log,
-        ...(deps.relink ? { relink: deps.relink } : {}),
-        ...(deps.sleep ? { sleep: deps.sleep } : {}),
-      });
-      if (values.once === true) {
-        const r = await svc.runOnce();
-        io.out(JSON.stringify(r));
-        return r.connected ? 0 : 1;
+      const { rows } = await lock.query<{ ok: boolean }>("SELECT pg_try_advisory_lock($1::int, $2::int) AS ok", [...TG_USER_LOCK_KEY]);
+      locked = rows[0]?.ok === true;
+      if (!locked) {
+        io.err(TG_USER_RUNNING);
+        return 2;
       }
-      const stop = new AbortController();
-      if (deps.signal) deps.signal.addEventListener("abort", () => stop.abort(), { once: true });
-      else {
-        process.once("SIGINT", () => stop.abort());
-        process.once("SIGTERM", () => stop.abort());
+      const api = await openApi(env, deps);
+      try {
+        const svc = new TgUserService(db, api, {
+          ...cfg,
+          now: io.now,
+          log,
+          ...(deps.relink ? { relink: deps.relink } : {}),
+          ...(deps.sleep ? { sleep: deps.sleep } : {}),
+        });
+        if (values.once === true) {
+          const r = await svc.runOnce();
+          io.out(JSON.stringify(r));
+          return r.connected ? 0 : 1;
+        }
+        const stop = new AbortController();
+        if (deps.signal) deps.signal.addEventListener("abort", () => stop.abort(), { once: true });
+        else {
+          process.once("SIGINT", () => stop.abort());
+          process.once("SIGTERM", () => stop.abort());
+        }
+        // the lock went with its connection: stop (exit 1), systemd starts the service again and it takes the lock anew
+        let lost = false;
+        lock.onLost?.((err) => {
+          if (lost) return;
+          lost = true;
+          log(`tg-user lock connection lost error=${(err as Error)?.name || "Error"}: stopping (the service is started again)`);
+          stop.abort();
+        });
+        log(
+          `tg-user: every ${interval} s; contacts every ${cfg.contactsIntervalHours} h; sending ${cfg.sendEnabled ? `on (gap ${cfg.minGapSeconds} s, ${cfg.dailyMax} a KST day, approvals for ${cfg.maxAgeHours} h)` : "off (TG_SEND_ENABLED=false)"} (Ctrl+C to stop)`,
+        );
+        await runTgUserLoop(svc, { intervalSeconds: interval, signal: stop.signal, log });
+        return lost ? 1 : 0;
+      } finally {
+        await api.close();
       }
-      log(
-        `tg-user: every ${interval} s; contacts every ${cfg.contactsIntervalHours} h; sending ${cfg.sendEnabled ? `on (gap ${cfg.minGapSeconds} s, ${cfg.dailyMax} a KST day)` : "off (TG_SEND_ENABLED=false)"} (Ctrl+C to stop)`,
-      );
-      await runTgUserLoop(svc, { intervalSeconds: interval, signal: stop.signal, log });
-      return 0;
     } finally {
-      await api.close();
+      if (locked) await lock.query("SELECT pg_advisory_unlock($1::int, $2::int)", [...TG_USER_LOCK_KEY]).catch(() => {});
+      await lock.end().catch(() => {});
     }
   });
 }

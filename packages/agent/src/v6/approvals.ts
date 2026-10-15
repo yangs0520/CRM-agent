@@ -3,20 +3,62 @@
  * Approval enqueues the claim-check outbox message (dispatch_id only) in the same transaction;
  * after that the auction-lot information and photos may go out through the channel adapter.
  * Rejection enqueues nothing. Used by the agent and by the admin screen's approval queue. A plan whose
- * recipient withdrew consent after it was made (crm_consents, targeting.ts consentBlocks) cannot be approved; the same
- * holds for a message drafted on the Apps Script screen (kind draft, cloud/bridge.ts).
+ * recipient withdrew consent after it was made (crm_consents, targeting.ts consentBlocks) cannot be approved.
+ *
+ * A message drafted on the Apps Script screen (kind draft, cloud/bridge.ts) follows the opt-out rule of the draft
+ * itself (withdrawnCustomers, below) - the same function decides when the draft is written, when it is approved and
+ * when the tg-user sender is about to send it: whatever the dispatch's times, a customer whose newest consent record
+ * is a withdrawal and who has written nothing since is not written to. A draft to an ERP buyer (data.buyer_code, the
+ * screen's BUYER_TG_DRAFT) is refused as well when any customer linked to that buyer - on any channel - is withdrawn
+ * so (buyerWithdrawn): a buyer is one person.
  *
  * Telegram (kit 0.10.0, PRD Q92 · Q95): approved Telegram messages are sent from the company account by the tg-user
  * service (MTProto) - only while TG_SEND_ENABLED is true on the VM. Then approving a Telegram dispatch also puts it in
  * the send queue (send_state queued, next_send_at = the approval time) in the same transaction; while it is false the
  * approval is refused (SendUnavailableError) and the dispatch waits, or is rejected.
  */
+import type { Queryable } from "../storage/db.js";
 import { CrmRepository, DispatchStateError, type DispatchRow, type OutboxMessage } from "../storage/repository.js";
 import { tgSendEnabledFromEnv } from "../telegram/config.js";
 import { consentBlocks } from "./targeting.js";
 
 /** Why a Telegram draft or approval is refused while TG_SEND_ENABLED is false (the screens show it as is). */
 export const TG_SEND_REFUSED = "Telegram 발송이 꺼져 있습니다 — VM 에서 sudo g9crm tg send on";
+/** Why a draft to an ERP buyer is refused: a customer linked to the buyer (on any channel) withdrew consent. */
+export const BUYER_WITHDRAWN = "이 바이어(다른 채널의 고객)가 수신을 거부했습니다 — 보내지 않습니다";
+/** Why an approval is refused: the recipient withdrew consent; and the same for a draft to an ERP buyer. */
+const RECIPIENT_WITHDRAWN = "받는 사람이 수신을 거부했습니다 — 승인할 수 없습니다. 반려하세요";
+const BUYER_WITHDRAWN_APPROVAL = "이 바이어(다른 채널의 고객)가 수신을 거부했습니다 — 승인할 수 없습니다. 반려하세요";
+
+/**
+ * The customers among `ids` who may not be written to now: their newest consent record of purpose all or service
+ * (the consent customers.json shows) is a withdrawal, and they have written nothing after its time - the newest
+ * customer message (last_inbound_at of crm_tg_contacts / crm_wa_contacts) is not later, or there is none. No dispatch
+ * time takes part: an opt-out typed before a draft but recorded after it (worker lag, a webhook delivered again) still
+ * counts; a message written after the opt-out is a conversation the customer started again.
+ */
+export async function withdrawnCustomers(q: Queryable, ids: readonly string[]): Promise<Set<string>> {
+  const wanted = [...new Set(ids.filter((id) => typeof id === "string" && id))];
+  if (!wanted.length) return new Set();
+  const { rows } = await q.query<{ customer_id: string }>(
+    `SELECT c.id AS customer_id
+       FROM unnest($1::text[]) AS c(id)
+       JOIN LATERAL (SELECT k.status, k.at FROM crm_consents k WHERE k.customer_id = c.id AND k.purpose IN ('all', 'service')
+                      ORDER BY k.at DESC, k.id DESC LIMIT 1) newest ON true
+       LEFT JOIN crm_tg_contacts t ON t.customer_id = c.id
+       LEFT JOIN crm_wa_contacts w ON w.customer_id = c.id
+      WHERE newest.status = 'revoked'
+        AND (greatest(t.last_inbound_at, w.last_inbound_at) IS NULL OR greatest(t.last_inbound_at, w.last_inbound_at) <= newest.at)`,
+    [wanted],
+  );
+  return new Set(rows.map((r) => r.customer_id));
+}
+
+/** Whether a customer now linked to the ERP buyer (crm_buyer_links, any channel) may not be written to (above). */
+export async function buyerWithdrawn(q: Queryable, buyerCode: string): Promise<boolean> {
+  const { rows } = await q.query<{ customer_id: string }>("SELECT customer_id FROM crm_buyer_links WHERE buyer_code = $1", [buyerCode]);
+  return (await withdrawnCustomers(q, rows.map((r) => r.customer_id))).size > 0;
+}
 
 /**
  * TG_SEND_ENABLED: true | 1 = approved Telegram messages are sent from the company account (`sudo g9crm tg send on`);
@@ -76,15 +118,18 @@ export class DispatchApprovals {
     const channel = typeof row?.channel === "string" ? row.channel : "unknown";
     // a Telegram dispatch approved while sending is off would wait for a sender that does not run
     if (row?.status === "pending_approval" && isTelegram(row) && !this.telegramSend) throw new SendUnavailableError(TG_SEND_REFUSED);
-    const stored = typeof row?.inquiry_id === "string" ? await this.repo.getInquiry(row.inquiry_id) : null;
-    // a message drafted on the screen (kind draft) has no inquiry: an opt-out after it was written blocks it the same way
-    const firstRecipient = Array.isArray(row?.recipient_ids) ? row.recipient_ids.map(String)[0] : undefined;
-    const inquiry = stored ?? (row?.kind === "draft" && firstRecipient && typeof row.created_at === "string" ? { customer_id: firstRecipient, created_at: row.created_at } : null);
-    if (row?.status === "pending_approval" && inquiry) {
-      const withdrawals = await this.repo.consentWithdrawals();
-      const recipients = Array.isArray(row.recipient_ids) ? row.recipient_ids.map(String) : [];
-      if (recipients.some((id) => consentBlocks(withdrawals.get(id), id, inquiry))) {
-        throw new ConsentWithdrawnError("받는 사람이 수신을 거부했습니다 — 승인할 수 없습니다. 반려하세요");
+    const recipients = Array.isArray(row?.recipient_ids) ? row.recipient_ids.map(String) : [];
+    if (row?.status === "pending_approval" && row.kind === "draft") {
+      // a message drafted on the screen: the draft's own opt-out rule, whatever the dispatch's times
+      if ((await withdrawnCustomers(this.repo.db, recipients)).size) throw new ConsentWithdrawnError(RECIPIENT_WITHDRAWN);
+      // to an ERP buyer: an opt-out of any customer linked to that buyer (another channel too) stops it
+      if (typeof row.buyer_code === "string" && (await buyerWithdrawn(this.repo.db, row.buyer_code))) throw new ConsentWithdrawnError(BUYER_WITHDRAWN_APPROVAL);
+    } else if (row?.status === "pending_approval" && typeof row.inquiry_id === "string") {
+      // a vehicle proposal: the inquirer by an "all" withdrawal after the inquiry, any other recipient by any withdrawal
+      const inquiry = await this.repo.getInquiry(row.inquiry_id);
+      if (inquiry) {
+        const withdrawals = await this.repo.consentWithdrawals();
+        if (recipients.some((id) => consentBlocks(withdrawals.get(id), id, inquiry))) throw new ConsentWithdrawnError(RECIPIENT_WITHDRAWN);
       }
     }
     const decision = { ...decider(who), at: this.now() };

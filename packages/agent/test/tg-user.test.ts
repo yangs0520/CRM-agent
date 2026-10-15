@@ -6,16 +6,28 @@
  * exact approved body, the echo marked as the CRM's), the status row and the commands, and that no body, phone
  * number, name, username, Telegram id, access hash or session reaches a log line or the terminal. Synthetic data only.
  */
+import { getEventListeners } from "node:events";
 import { PassThrough } from "node:stream";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { main } from "../src/cli.js";
 import { relinkBuyers, type RelinkReport } from "../src/buyers/link.js";
 import { CrmRepository, MessageRepository, type Db, type Queryable } from "../src/storage/index.js";
-import { stableLong, TgUserError, type TgCodeVia, type TgUserApi, type TgUserContact, type TgUserLoginApi, type TgUserMe } from "../src/telegram/user/api.js";
-import { tgUserCommand, type TgUserCliDeps, type TgUserCliValues, type TgUserCommand } from "../src/telegram/user/cli.js";
+import { TelegramRepository } from "../src/storage/telegram.js";
+import { stableLong, TgUserError, tgUserErrorKind, type TgCodeVia, type TgUserApi, type TgUserContact, type TgUserLoginApi, type TgUserMe } from "../src/telegram/user/api.js";
+import {
+  TG_USER_LOCK_KEY,
+  TG_USER_RUNNING,
+  tgUserCommand,
+  type TgUserCliDeps,
+  type TgUserCliValues,
+  type TgUserCommand,
+  type TgUserLockConnection,
+} from "../src/telegram/user/cli.js";
+import { ConsentWithdrawnError, DispatchApprovals, withdrawnCustomers } from "../src/v6/approvals.js";
 import {
   DEFAULT_TG_CONTACTS_INTERVAL_HOURS,
   DEFAULT_TG_SEND_DAILY_MAX,
+  DEFAULT_TG_SEND_MAX_AGE_HOURS,
   DEFAULT_TG_SEND_MIN_GAP_SECONDS,
   tgUserCredentialsFromEnv,
   tgUserPhoneFromEnv,
@@ -24,8 +36,16 @@ import {
 } from "../src/telegram/user/config.js";
 import { storedContactCounts, syncTgContacts } from "../src/telegram/user/contacts.js";
 import { accountLine, CODE_PROMPT, PASSWORD_PROMPT, runTgUserLogin, TerminalPrompter, type Prompter } from "../src/telegram/user/login.js";
-import { kstDayStartOf, TG_SEND_BACKOFF_SECONDS, TG_SEND_MAX_ATTEMPTS, TgSender } from "../src/telegram/user/sender.js";
-import { TgUserService } from "../src/telegram/user/service.js";
+import {
+  kstDayStartOf,
+  TG_SEND_BACKOFF_SECONDS,
+  TG_SEND_BUYER_WITHDRAWN,
+  TG_SEND_DELIVERY_MS,
+  TG_SEND_DUPLICATE_NOTE,
+  TG_SEND_MAX_ATTEMPTS,
+  TgSender,
+} from "../src/telegram/user/sender.js";
+import { runTgUserLoop, TgUserService } from "../src/telegram/user/service.js";
 import { formatTgAccountStatus, readTgAccountStatus } from "../src/telegram/user/status.js";
 import { ConfigError } from "../src/whatsapp/config.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
@@ -71,7 +91,7 @@ const C_DISMISSED = contact(7, { phone_e164: "821000000007", first_name: "Dismis
 const C_MANUAL = contact(8, { phone_e164: "821000000008", first_name: "Manual", last_name: "Link" });
 /** (c) the sender tests' recipient (customer CTG-test0101) as the account's contact list has them */
 const RECIPIENT: TgUserContact = { user_id: "7000000101", access_hash: HASH, phone_e164: null, first_name: "Recipient", last_name: null, username: null, mutual: true };
-const NO_RELINK = async (): Promise<RelinkReport> => ({ linked: { phone: 0, tg_contact: 0 }, contacts: { phone: 0, username: 0, name: 0 }, ambiguous: 0 });
+const NO_RELINK = async (): Promise<RelinkReport> => ({ linked: { phone: 0, tg_contact: 0 }, contacts: { phone: 0, username: 0, name: 0 }, ambiguous: 0, moved: 0 });
 
 let db: Db;
 let crm: CrmRepository;
@@ -184,7 +204,7 @@ function fakeRelink(calls: Array<{ now: Date; rows: number }>) {
                     WHERE c.match IS NULL AND c.phone_e164 = ANY(b.phones)`);
     await q.query("UPDATE crm_tg_account_contacts SET match = 'username', buyer_code = $1, score = 1 WHERE match IS NULL AND lower(username) = 'ae_example_trading'", [AE]);
     await q.query("UPDATE crm_tg_account_contacts SET match = 'name', buyer_code = $1, score = 1 WHERE match IS NULL AND first_name = 'Test' AND last_name = 'Buyer' AND phone_e164 LIKE '7%'", [KZ]);
-    return { linked: { phone: 0, tg_contact: 0 }, contacts: { phone: 1, username: 1, name: 1 }, ambiguous: 0 };
+    return { linked: { phone: 0, tg_contact: 0 }, contacts: { phone: 1, username: 1, name: 1 }, ambiguous: 0, moved: 0 };
   };
 }
 
@@ -213,12 +233,16 @@ class FakeApi implements TgUserApi {
     if (this.contactsError) throw this.contactsError;
     return this.list;
   }
-  async resolveUser(userId: string): Promise<string | null> {
+  /** The time limit each resolveUser / sendText was given. */
+  limits: Array<[string, number | undefined]> = [];
+  async resolveUser(userId: string, opts: { timeoutMs?: number } = {}): Promise<string | null> {
     this.calls.push("resolveUser");
+    this.limits.push(["resolveUser", opts.timeoutMs]);
     return this.dialogs.get(userId) ?? null;
   }
-  async sendText(userId: string, hash: string, text: string, opts: { randomId?: string } = {}): Promise<string | null> {
+  async sendText(userId: string, hash: string, text: string, opts: { randomId?: string; timeoutMs?: number } = {}): Promise<string | null> {
     this.calls.push("sendText");
+    this.limits.push(["sendText", opts.timeoutMs]);
     this.sent.push({ userId, hash, text, randomId: opts.randomId });
     const r = this.results.shift();
     if (r instanceof TgUserError) throw r;
@@ -300,12 +324,17 @@ describe("tg-user settings", () => {
     }
     expect(tgUserServiceConfigFromEnv({})).toEqual({
       sendEnabled: false, contactsIntervalHours: DEFAULT_TG_CONTACTS_INTERVAL_HOURS, minGapSeconds: DEFAULT_TG_SEND_MIN_GAP_SECONDS, dailyMax: DEFAULT_TG_SEND_DAILY_MAX,
+      maxAgeHours: DEFAULT_TG_SEND_MAX_AGE_HOURS,
     });
-    expect([DEFAULT_TG_CONTACTS_INTERVAL_HOURS, DEFAULT_TG_SEND_MIN_GAP_SECONDS, DEFAULT_TG_SEND_DAILY_MAX]).toEqual([6, 3, 100]);
-    expect(tgUserServiceConfigFromEnv({ TG_SEND_ENABLED: " TRUE ", TG_CONTACTS_INTERVAL_HOURS: "72", TG_SEND_MIN_GAP_SECONDS: "10", TG_SEND_DAILY_MAX: "1000" }))
-      .toEqual({ sendEnabled: true, contactsIntervalHours: 72, minGapSeconds: 10, dailyMax: 1000 });
+    expect([DEFAULT_TG_CONTACTS_INTERVAL_HOURS, DEFAULT_TG_SEND_MIN_GAP_SECONDS, DEFAULT_TG_SEND_DAILY_MAX, DEFAULT_TG_SEND_MAX_AGE_HOURS]).toEqual([6, 3, 100, 72]);
+    expect(tgUserServiceConfigFromEnv({ TG_SEND_ENABLED: " TRUE ", TG_CONTACTS_INTERVAL_HOURS: "72", TG_SEND_MIN_GAP_SECONDS: "10", TG_SEND_DAILY_MAX: "1000", TG_SEND_MAX_AGE_HOURS: "720" }))
+      .toEqual({ sendEnabled: true, contactsIntervalHours: 72, minGapSeconds: 10, dailyMax: 1000, maxAgeHours: 720 });
     expect(tgUserServiceConfigFromEnv({ TG_SEND_ENABLED: "1" }).sendEnabled).toBe(true);
-    for (const [k, v] of [["TG_SEND_ENABLED", "yes"], ["TG_CONTACTS_INTERVAL_HOURS", "0"], ["TG_CONTACTS_INTERVAL_HOURS", "73"], ["TG_SEND_DAILY_MAX", "1001"], ["TG_SEND_MIN_GAP_SECONDS", "0"]]) {
+    expect(tgUserServiceConfigFromEnv({ TG_SEND_MAX_AGE_HOURS: "1" }).maxAgeHours).toBe(1);
+    for (const [k, v] of [
+      ["TG_SEND_ENABLED", "yes"], ["TG_CONTACTS_INTERVAL_HOURS", "0"], ["TG_CONTACTS_INTERVAL_HOURS", "73"], ["TG_SEND_DAILY_MAX", "1001"], ["TG_SEND_MIN_GAP_SECONDS", "0"],
+      ["TG_SEND_MAX_AGE_HOURS", "0"], ["TG_SEND_MAX_AGE_HOURS", "721"], ["TG_SEND_MAX_AGE_HOURS", "72h"],
+    ]) {
       expect(() => tgUserServiceConfigFromEnv({ [k!]: v }), `${k}=${v}`).toThrow(new RegExp(`^${k}`));
     }
   });
@@ -392,8 +421,9 @@ describe("sender", () => {
     const r = await sender(api).run(ACCOUNT.user_id);
     expect(r).toMatchObject({ sent: 1, failed: 0, requeued: 0, stopped: null });
     expect(api.sent).toEqual([{ userId: "7000000101", hash: HASH, text: BODY, randomId: stableLong("draft-req0001") }]);
+    // the sending account with Telegram's message id (ids count per account)
     expect(await row("draft-req0001")).toEqual({
-      send_state: "sent", send_attempts: 1, next_send_at: clock.toISOString(), sent_at: clock.toISOString(), sent_message_id: "100", send_error: null,
+      send_state: "sent", send_attempts: 1, next_send_at: clock.toISOString(), sent_at: clock.toISOString(), sent_message_id: `${ACCOUNT.user_id}:100`, send_error: null,
     });
     for (const id of ["draft-req0002", "draft-req0003", "draft-req0004"]) expect((await row(id)).send_state).toBe("queued");
     // nothing due: nothing sent again
@@ -468,7 +498,7 @@ describe("sender", () => {
     expect(await s.run(ACCOUNT.user_id)).toMatchObject({ sent: 1, failed: 1 });
     // ordered by next_send_at: d-next was due first
     expect(await row("d-next")).toMatchObject({ send_state: "failed", send_error: "받는 사람의 개인정보 설정 · 차단으로 보낼 수 없습니다(USER_PRIVACY_RESTRICTED)" });
-    expect(await row("d-flood")).toMatchObject({ send_state: "sent", sent_message_id: null, send_error: null, send_attempts: 2 });
+    expect(await row("d-flood")).toMatchObject({ send_state: "sent", sent_message_id: null, send_error: TG_SEND_DUPLICATE_NOTE, send_attempts: 2 });
     await dispatch({ id: "d-input", next: clock.toISOString() });
     api.results.push(new TgUserError("INPUT", "x", { rpc: "PEER_ID_INVALID" }));
     expect(await s.run(ACCOUNT.user_id)).toMatchObject({ failed: 1 });
@@ -581,6 +611,167 @@ describe("sender", () => {
     await sender(new FakeApi()).run(ACCOUNT.user_id);
     const m = await messages.getMessageByExternalId("telegram", `b:${ACCOUNT.user_id}:7000000101:100`);
     expect(m).toMatchObject({ dispatch_id: "d-echo", data: { business: true, dispatch_id: "d-echo", origin: "crm" } });
+  });
+
+  it("RANDOM_ID_DUPLICATE as Telegram sends it (code 500) after a lost answer: recorded sent once - no message id, said so - never tried again", async () => {
+    await recipient();
+    await dispatch({ id: "d-dup" });
+    const api = new FakeApi();
+    const s = sender(api);
+    // 1st try: the answer is lost (the message went out)
+    api.results.push(new TgUserError("NETWORK", "Telegram 응답 없음(보내기 · 20초)"));
+    expect(await s.run(ACCOUNT.user_id)).toMatchObject({ requeued: 1 });
+    advance(30_000);
+    // 2nd: Telegram refuses the copy with code 500 - by its name a refusal, not an outage
+    const kind = tgUserErrorKind("RANDOM_ID_DUPLICATE", 500);
+    expect(kind).toBe("INPUT");
+    api.results.push(new TgUserError(kind, "Telegram 보내기 — RANDOM_ID_DUPLICATE", { rpc: "RANDOM_ID_DUPLICATE" }));
+    expect(await s.run(ACCOUNT.user_id)).toMatchObject({ sent: 1, requeued: 0, failed: 0 });
+    expect(await row("d-dup")).toMatchObject({ send_state: "sent", send_attempts: 2, sent_message_id: null, send_error: TG_SEND_DUPLICATE_NOTE });
+    expect(logs.at(-1)).toBe("tg-user dispatch=d-dup sent attempt=2 (already sent: RANDOM_ID_DUPLICATE, message id unknown)");
+    // never again, however long
+    advance(8 * 3_600_000);
+    expect(await s.run(ACCOUNT.user_id)).toMatchObject({ sent: 0, requeued: 0 });
+    expect(api.sent).toHaveLength(2);
+    // the name decides whatever kind an error carrying it was given
+    await dispatch({ id: "d-dup2", next: clock.toISOString() });
+    api.results.push(new TgUserError("NETWORK", "x", { rpc: "RANDOM_ID_DUPLICATE" }));
+    expect(await s.run(ACCOUNT.user_id)).toMatchObject({ sent: 1, requeued: 0 });
+    expect((await row("d-dup2")).send_state).toBe("sent");
+    // other names: a 5xx is an outage, 420 a flood wait, 401 the session; a known name wins over its code
+    expect([tgUserErrorKind("INTERNAL", 500), tgUserErrorKind("SOME_NEW_ERROR", 503), tgUserErrorKind("SOME_NEW_ERROR", 420), tgUserErrorKind("SOME_NEW_ERROR", 401)]).toEqual(["NETWORK", "NETWORK", "FLOOD", "AUTH"]);
+    expect([tgUserErrorKind("RANDOM_ID_DUPLICATE", 400), tgUserErrorKind("USER_PRIVACY_RESTRICTED", 500), tgUserErrorKind("FLOOD_WAIT_7", 500)]).toEqual(["INPUT", "PRIVACY", "FLOOD"]);
+  });
+
+  it("an opt-out typed before the draft but recorded after it stops the approval and the send, whatever the times; a message written after it starts the conversation again", async () => {
+    await recipient();
+    const tg = new TelegramRepository(db);
+    await tg.upsertTgContact({ customer_id: "CTG-test0101", tg_user_id: "7000000101", first_name: "Recipient", owner_user_id: ACCOUNT.user_id });
+    const draft = (id: string, created: string) =>
+      crm.recordDispatch({
+        dispatch_id: id, inquiry_id: null, channel: "telegram", created_at: created, kind: "draft", subject: "직접 작성", body: BODY, recipient_ids: ["CTG-test0101"],
+        lot_keys: [], items: [], currency: null, drafted_by: "staff@example.test",
+      });
+    // 10:00:03 KST the screen's draft is recorded - no withdrawal in the database yet
+    await draft("draft-race01", "2026-10-15T01:00:03Z");
+    // then the worker logs the customer's "/stop", sent at 10:00:00 (the consent's time is the message's)
+    await tg.touchTgInbound("CTG-test0101", "2026-10-15T01:00:00Z");
+    await messages.addConsent({ customer_id: "CTG-test0101", channel: "telegram", purpose: "all", status: "revoked", method: "opt_out_keyword", evidence: "m-stop", recorded_by: "tg-worker", at: "2026-10-15T01:00:00Z" });
+    expect([...(await withdrawnCustomers(db, ["CTG-test0101", "CTG-nobody"]))]).toEqual(["CTG-test0101"]);
+    const approvals = new DispatchApprovals(crm, () => clock.toISOString(), { telegramSend: true });
+    await expect(approvals.approve("draft-race01", { by: "approver@example.test" })).rejects.toThrow(ConsentWithdrawnError);
+    await expect(approvals.approve("draft-race01", { by: "approver@example.test" })).rejects.toThrow("받는 사람이 수신을 거부했습니다 — 승인할 수 없습니다. 반려하세요");
+    expect((await row("draft-race01")).send_state).toBeNull();
+    // approved all the same (before the opt-out was logged): the sender does not send it either
+    await db.query("UPDATE crm_dispatches SET status = 'approved', decided_by = 'approver@example.test', decided_at = $1, send_state = 'queued', next_send_at = $1 WHERE dispatch_id = 'draft-race01'", [clock.toISOString()]);
+    const api = new FakeApi();
+    expect(await sender(api).run(ACCOUNT.user_id)).toMatchObject({ sent: 0, failed: 1 });
+    expect(api.sent).toEqual([]);
+    expect(await row("draft-race01")).toMatchObject({ send_state: "failed", send_error: "받는 사람이 수신을 거부했습니다(승인 뒤) — 보내지 않았습니다" });
+    // a marketing opt-out does not stop a message a person wrote; a newer "service" consent ends the withdrawal
+    await customer("CTG-test0102", "7000000102");
+    await customer("CTG-test0103", "7000000103");
+    await messages.addConsent({ customer_id: "CTG-test0102", channel: "telegram", purpose: "marketing", status: "revoked", method: "opt_out_keyword", evidence: "m-mkt", recorded_by: "tg-worker", at: "2026-10-15T01:00:00Z" });
+    await messages.addConsent({ customer_id: "CTG-test0103", channel: "telegram", purpose: "all", status: "revoked", method: "opt_out_keyword", evidence: "m-3", recorded_by: "tg-worker", at: "2026-10-15T01:00:00Z" });
+    await messages.addConsent({ customer_id: "CTG-test0103", channel: "telegram", purpose: "service", status: "granted", method: "verbal_logged", evidence: "m-4", recorded_by: "staff", at: "2026-10-15T01:30:00Z" });
+    expect([...(await withdrawnCustomers(db, ["CTG-test0102", "CTG-test0103"]))]).toEqual([]);
+    // the customer writes again after the /stop: a new draft is approved and goes out
+    await tg.touchTgInbound("CTG-test0101", "2026-10-15T02:30:00Z");
+    expect([...(await withdrawnCustomers(db, ["CTG-test0101"]))]).toEqual([]);
+    await draft("draft-race02", "2026-10-15T02:31:00Z");
+    await approvals.approve("draft-race02", { by: "approver@example.test" });
+    expect(await sender(api).run(ACCOUNT.user_id)).toMatchObject({ sent: 1 });
+    expect(api.sent.map((x) => x.randomId)).toEqual([stableLong("draft-race02")]);
+  });
+
+  it("a draft to an ERP buyer is neither approved nor sent while another customer linked to the buyer - on WhatsApp - is opted out", async () => {
+    await recipient();
+    await crm.upsertCustomer({ customer_id: "CWA-test0201", name: "Kazakh WhatsApp", channel: "whatsapp", phone: "+77000000001", country: null, created_at: "2026-10-01T00:00:00Z" });
+    await db.query("INSERT INTO crm_buyer_links (customer_id, buyer_code, how, by) VALUES ('CTG-test0101', $1, 'tg_contact', 'relink'), ('CWA-test0201', $1, 'phone', 'relink')", [KZ]);
+    // STOP on WhatsApp, nothing written since
+    await messages.touchWindow("CWA-test0201", "2026-10-15T01:00:00Z", null);
+    await messages.addConsent({ customer_id: "CWA-test0201", channel: "whatsapp", purpose: "all", status: "revoked", method: "opt_out_keyword", evidence: "wamid.stop", recorded_by: "wa-worker", at: "2026-10-15T01:00:00Z" });
+    const buyerDraft = (id: string) =>
+      crm.recordDispatch({
+        dispatch_id: id, inquiry_id: null, channel: "telegram", created_at: "2026-10-15T02:00:00Z", kind: "draft", subject: "직접 작성", body: BODY, recipient_ids: ["CTG-test0101"],
+        lot_keys: [], items: [], currency: null, drafted_by: "staff@example.test", buyer_code: KZ,
+      });
+    await buyerDraft("draft-buyer01");
+    const approvals = new DispatchApprovals(crm, () => clock.toISOString(), { telegramSend: true });
+    await expect(approvals.approve("draft-buyer01", { by: "approver@example.test" })).rejects.toThrow("이 바이어(다른 채널의 고객)가 수신을 거부했습니다 — 승인할 수 없습니다. 반려하세요");
+    // queued all the same: not sent
+    await db.query("UPDATE crm_dispatches SET status = 'approved', decided_by = 'approver@example.test', decided_at = $1, send_state = 'queued', next_send_at = $1 WHERE dispatch_id = 'draft-buyer01'", [clock.toISOString()]);
+    const api = new FakeApi();
+    expect(await sender(api).run(ACCOUNT.user_id)).toMatchObject({ sent: 0, failed: 1 });
+    expect(await row("draft-buyer01")).toMatchObject({ send_state: "failed", send_error: TG_SEND_BUYER_WITHDRAWN });
+    // a customer no longer linked to the buyer does not count (a manual unlink)
+    await db.query("UPDATE crm_buyer_links SET buyer_code = NULL, how = 'manual' WHERE customer_id = 'CWA-test0201'");
+    await buyerDraft("draft-buyer02");
+    await approvals.approve("draft-buyer02", { by: "approver@example.test" });
+    expect(await sender(api).run(ACCOUNT.user_id)).toMatchObject({ sent: 1 });
+    // linked again; they wrote on WhatsApp after their STOP: the buyer may be written to
+    await db.query("UPDATE crm_buyer_links SET buyer_code = $1, how = 'phone' WHERE customer_id = 'CWA-test0201'", [KZ]);
+    await messages.touchWindow("CWA-test0201", "2026-10-15T02:10:00Z", null);
+    await buyerDraft("draft-buyer03");
+    await approvals.approve("draft-buyer03", { by: "approver@example.test" });
+    advance(5_000);
+    expect(await sender(api).run(ACCOUNT.user_id)).toMatchObject({ sent: 1 });
+    expect(api.sent.map((x) => x.randomId)).toEqual([stableLong("draft-buyer02"), stableLong("draft-buyer03")]);
+  });
+
+  it("an approval older than TG_SEND_MAX_AGE_HOURS (72 h) is never sent - failed, approve it again - also while sending is off; a fresh one goes out", async () => {
+    await recipient();
+    // approved 73 hours ago (sending was off since), and an hour ago
+    await dispatch({ id: "d-old", created: "2026-10-12T02:00:00Z" });
+    await dispatch({ id: "d-new", created: "2026-10-15T02:00:00Z", next: "2026-10-15T02:31:00Z" });
+    const api = new FakeApi();
+    api.list = [RECIPIENT];
+    const off = await service(api, { sendEnabled: false }).runOnce();
+    expect(off).toMatchObject({ send: null, housekeeping: { recovered: 0, expired: 1 } });
+    expect(await row("d-old")).toMatchObject({ send_state: "failed", send_error: "승인 뒤 72시간이 지나 보내지 않았습니다 — 다시 [승인 요청] 하세요", next_send_at: clock.toISOString() });
+    expect(logs).toContain("tg-user dispatch=d-old approval older than 72 h → failed");
+    expect((await row("d-new")).send_state).toBe("queued");
+    // `tg send on`: only the fresh approval goes out
+    const on = await service(api).runOnce();
+    expect(on.send).toMatchObject({ sent: 1, expired: 0 });
+    expect(api.sent.map((x) => x.randomId)).toEqual([stableLong("d-new")]);
+    expect((await row("d-old")).send_state).toBe("failed");
+    // TG_SEND_MAX_AGE_HOURS sets the limit; an approval crossing it while it waits is not claimed
+    await dispatch({ id: "d-3h", created: "2026-10-15T00:00:00Z", next: clock.toISOString() });
+    const s = new TgSender(db, api, { minGapSeconds: 3, dailyMax: 100, maxAgeHours: 2, now, log, sleep: async (ms) => void advance(ms) });
+    expect(await s.run(ACCOUNT.user_id)).toMatchObject({ sent: 0, expired: 1 });
+    expect((await row("d-3h")).send_error).toBe("승인 뒤 2시간이 지나 보내지 않았습니다 — 다시 [승인 요청] 하세요");
+    expect(api.sent).toHaveLength(1);
+  });
+
+  it("one delivery - the access hash and the send - gets at most TG_SEND_DELIVERY_MS (60 s) in all", async () => {
+    await recipient(false);
+    await dispatch({ id: "d-limit" });
+    const api = new FakeApi();
+    api.dialogs.set("7000000101", HASH);
+    expect(await sender(api).run(ACCOUNT.user_id)).toMatchObject({ sent: 1 });
+    expect(TG_SEND_DELIVERY_MS).toBe(60_000);
+    expect(api.limits.map(([what]) => what)).toEqual(["resolveUser", "sendText"]);
+    const [resolveMs, sendMs] = api.limits.map(([, ms]) => ms!);
+    expect(resolveMs).toBeGreaterThan(55_000);
+    expect(resolveMs).toBeLessThanOrEqual(TG_SEND_DELIVERY_MS);
+    // the send gets what the dialogs left of the same limit
+    expect(sendMs).toBeLessThanOrEqual(resolveMs!);
+  });
+
+  it("never waits out a long gap inside a pass: the pass ends and a later one sends when the gap is over", async () => {
+    await recipient();
+    for (const [i, id] of ["g-1", "g-2"].entries()) await dispatch({ id, next: `2026-10-15T02:3${i}:00Z` });
+    const api = new FakeApi();
+    const waits: number[] = [];
+    const s = new TgSender(db, api, { minGapSeconds: 600, dailyMax: 100, now, log, sleep: async (ms) => (waits.push(ms), void advance(ms)) });
+    expect(await s.run(ACCOUNT.user_id)).toMatchObject({ sent: 1, stopped: "gap" });
+    advance(5_000);
+    expect(await s.run(ACCOUNT.user_id)).toMatchObject({ sent: 0, stopped: "gap" });
+    advance(600_000);
+    expect(await s.run(ACCOUNT.user_id)).toMatchObject({ sent: 1 });
+    expect(waits).toEqual([]);
+    expect(api.sent).toHaveLength(2);
   });
 });
 
@@ -712,6 +903,87 @@ describe("tg-user service", () => {
     down.meError = null;
     expect(await svc2.runOnce()).toMatchObject({ connected: true, error: null });
   });
+
+  it("puts claims left in `sending` back in line on every pass - with sending off, an ended session or no connection too", async () => {
+    await recipient();
+    await dispatch({ id: "d-left1", state: "sending", next: "2026-10-15T02:50:00Z", attempts: 1 });
+    expect(await service(new FakeApi(), { sendEnabled: false }).runOnce()).toMatchObject({ send: null, housekeeping: { recovered: 1, expired: 0 } });
+    expect(await row("d-left1")).toMatchObject({ send_state: "queued", send_attempts: 1 });
+    // the session ended: no Telegram call at all, the housekeeping still runs (out of attempts: failed)
+    await dispatch({ id: "d-left2", state: "sending", next: "2026-10-15T02:50:00Z", attempts: TG_SEND_MAX_ATTEMPTS });
+    const ended = new FakeApi();
+    ended.meError = new TgUserError("AUTH", "x", { rpc: "SESSION_REVOKED" });
+    expect(await service(ended).runOnce()).toMatchObject({ connected: false, send: null, housekeeping: { recovered: 1 } });
+    expect((await row("d-left2")).send_state).toBe("failed");
+    // Telegram unreachable
+    await dispatch({ id: "d-left3", state: "sending", next: "2026-10-15T02:50:00Z", attempts: 2 });
+    const down = new FakeApi();
+    down.meError = new TgUserError("NETWORK", "Telegram 에 닿지 못했습니다(계정 확인 · Error · ECONNREFUSED)");
+    expect(await service(down).runOnce()).toMatchObject({ connected: false, housekeeping: { recovered: 1 } });
+    expect((await row("d-left3")).send_state).toBe("queued");
+    expect(ended.calls).toEqual(["me"]);
+  });
+
+  it("writes the status row after each dispatch it settles (a long queue is not a stopped service), at most once in 30 s while nothing changes", async () => {
+    await recipient();
+    for (const [i, id] of ["q-1", "q-2", "q-3"].entries()) await dispatch({ id, next: `2026-10-15T02:3${i}:00Z` });
+    const api = new FakeApi();
+    api.list = [RECIPIENT];
+    const seen: string[] = [];
+    const svc = new TgUserService(recording(db, seen), api, {
+      sendEnabled: true, contactsIntervalHours: 6, minGapSeconds: 3, dailyMax: 100, now, log, sleep: async (ms) => void advance(ms), relink: fakeRelink([]),
+    });
+    // what each write said: sent_today of the status rows written
+    const written = () =>
+      seen.filter((s) => s.startsWith("INSERT INTO crm_tg_account_status")).map((s) => (JSON.parse(JSON.parse(s.slice(s.lastIndexOf(' ["') + 1))[0]) as { sent_today: number }).sent_today);
+    const r = await svc.runOnce();
+    expect(r).toMatchObject({ send: { sent: 3 }, status_written: true });
+    // after the account check, after the contact list, then after each of the three sends; the pass's own last write
+    // found nothing new
+    expect(written()).toEqual([0, 0, 1, 2, 3]);
+    expect((await readTgAccountStatus(db))!).toMatchObject({ sent_today: 3, queued: 0, at: clock.toISOString() });
+    advance(5_000);
+    expect(await svc.runOnce()).toMatchObject({ status_written: false });
+    expect(written()).toHaveLength(5);
+  });
+
+  it("a stop (SIGTERM) during the account check lets it finish and skips the pass's contacts and sends; the housekeeping and the status row still run", async () => {
+    await recipient();
+    await dispatch({ id: "d-stop1" });
+    await dispatch({ id: "d-left", state: "sending", next: "2026-10-15T02:50:00Z", attempts: 1 });
+    let svc: TgUserService | null = null;
+    class StoppedDuringMe extends FakeApi {
+      override async me(): Promise<TgUserMe> {
+        svc?.stop();
+        return super.me();
+      }
+    }
+    const api = new StoppedDuringMe();
+    api.list = [RECIPIENT];
+    svc = service(api);
+    expect(await svc.runOnce()).toMatchObject({ connected: true, contacts: null, send: null, housekeeping: { recovered: 1 }, status_written: true });
+    expect(api.calls).toEqual(["me"]);
+    expect((await row("d-stop1")).send_state).toBe("queued");
+  });
+
+  it("the loop leaves no abort listener behind per pass", async () => {
+    const stop = new AbortController();
+    let passes = 0;
+    let most = 0;
+    const fake = {
+      runOnce: async () => {
+        passes += 1;
+        most = Math.max(most, getEventListeners(stop.signal, "abort").length);
+        if (passes === 200) stop.abort();
+        return {};
+      },
+      stop: () => {},
+    } as unknown as TgUserService;
+    await runTgUserLoop(fake, { intervalSeconds: 0, signal: stop.signal, log: () => {} });
+    expect(passes).toBe(200);
+    // the loop's own stop listener; each wait's listener is gone when its timer fired
+    expect(most).toBe(1);
+  });
 });
 
 // ------------------------------------------------------------------ the commands
@@ -787,6 +1059,67 @@ describe("tg-user commands", () => {
     expect((await loop).code).toBe(0);
     expect(looping.closed).toBe(1);
     expect(logs).toContain("tg-user: every 1 s; contacts every 6 h; sending off (TG_SEND_ENABLED=false) (Ctrl+C to stop)");
+  });
+
+  it("one tg-user per database: a second one (the unit runs, a --once by hand) stops with exit 2 before it opens the session; the lock is given back at the end", async () => {
+    // the server's advisory locks as PostgreSQL keeps them: per connection, given back with it
+    const holders = new Map<string, object>();
+    const statements: string[] = [];
+    const lockServer = async (): Promise<TgUserLockConnection> => {
+      const me = {};
+      return {
+        query: async <R>(sql: string, params?: unknown[]) => {
+          statements.push(sql);
+          const key = JSON.stringify(params);
+          if (sql.includes("pg_try_advisory_lock")) {
+            const held = holders.get(key);
+            if (!held) holders.set(key, me);
+            return { rows: [{ ok: !held || held === me }] as R[] };
+          }
+          if (sql.includes("pg_advisory_unlock")) {
+            const mine = holders.get(key) === me;
+            if (mine) holders.delete(key);
+            return { rows: [{ pg_advisory_unlock: mine }] as R[] };
+          }
+          throw new Error(`unexpected ${sql}`);
+        },
+        end: async () => {
+          for (const [k, v] of [...holders]) if (v === me) holders.delete(k);
+        },
+      };
+    };
+    const opened: string[] = [];
+    const stop = new AbortController();
+    const looping = new FakeApi();
+    const loop = run("tg-user", { interval: "1" }, ENV, { openApi: () => (opened.push("loop"), looping), signal: stop.signal, lockConnection: lockServer });
+    for (let i = 0; i < 200 && !looping.calls.includes("me"); i += 1) await new Promise((r) => setTimeout(r, 10));
+    expect(holders.size).toBe(1);
+    // the service runs: a --once by hand stops at once - no client opened, nothing sent to Telegram
+    const second = await run("tg-user", { once: true }, ENV, { openApi: () => (opened.push("once"), new FakeApi()), lockConnection: lockServer });
+    expect(second).toMatchObject({ code: 2, out: [], err: [TG_USER_RUNNING] });
+    expect(opened).toEqual(["loop"]);
+    stop.abort();
+    expect((await loop).code).toBe(0);
+    // given back: the next run takes it, and gives it back too
+    expect(holders.size).toBe(0);
+    expect((await run("tg-user", { once: true }, ENV, { openApi: () => (opened.push("once"), new FakeApi()), lockConnection: lockServer })).code).toBe(0);
+    expect(opened).toEqual(["loop", "once"]);
+    expect(holders.size).toBe(0);
+    expect(statements.filter((s) => s.includes("pg_try_advisory_lock"))).toHaveLength(3);
+    expect(statements.every((s) => /^SELECT pg_(?:try_advisory_lock|advisory_unlock)\(\$1::int, \$2::int\)/u.test(s))).toBe(true);
+    expect(TG_USER_LOCK_KEY).toEqual([0x47394352, 1]);
+    expect(TG_USER_RUNNING).toBe("g9-crm-tg-user 가 실행 중입니다 — 한 세션은 한 프로세스만 씁니다");
+    // a lost lock connection stops the loop with exit 1 (systemd starts it again and it takes the lock anew)
+    let lose: ((err: unknown) => void) | null = null;
+    const losing = run("tg-user", { interval: "1" }, ENV, {
+      openApi: () => new FakeApi(),
+      signal: new AbortController().signal,
+      lockConnection: async () => ({ ...(await lockServer()), onLost: (l) => void (lose = l) }),
+    });
+    for (let i = 0; i < 200 && !lose; i += 1) await new Promise((r) => setTimeout(r, 10));
+    lose!(Object.assign(new Error("Connection terminated unexpectedly"), { name: "Error" }));
+    expect((await losing).code).toBe(1);
+    expect(logs).toContain("tg-user lock connection lost error=Error: stopping (the service is started again)");
   });
 
   it("tg-user-whoami and tg-user-logout: the account line; an ended session; Telegram unreachable", async () => {
@@ -901,7 +1234,8 @@ describe("tg-user-login", () => {
     expect(r.err).toEqual(["로그인 코드를 보냈습니다 — 회사 계정으로 로그인된 Telegram 앱(휴대폰 · PC)의 'Telegram' 대화에서 확인하세요"]);
     expect(api.steps).toEqual(["sendCode", "signIn 12345"]);
     expect(api.closed).toBe(1);
-    expect(CODE_PROMPT).toBe("Telegram 앱으로 온 로그인 코드:");
+    // where the code went is the line before; the prompt names every way it can come
+    expect(CODE_PROMPT).toBe("로그인 코드(Telegram 앱 · SMS · 전화 · 이메일로 온 것):");
     expect(PASSWORD_PROMPT).toBe("2단계 인증 비밀번호(화면에 안 보임):");
   });
 

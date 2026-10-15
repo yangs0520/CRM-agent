@@ -72,14 +72,17 @@ export interface TgUserContact {
 export interface TgUserApi {
   me(): Promise<TgUserMe>;
   contacts(): Promise<TgUserContact[]>;
-  /** The access hash of a user among the account's 200 newest dialogs; null when not there. */
-  resolveUser(userId: string): Promise<string | null>;
+  /**
+   * The access hash of a user among the account's 200 newest dialogs; null when not there. `timeoutMs`: the whole call
+   * - any wait for a connection and the request - at most this long (NETWORK after it).
+   */
+  resolveUser(userId: string, opts?: { timeoutMs?: number }): Promise<string | null>;
   /**
    * Send `text` exactly as given (no parse mode, no entities) to one user; returns Telegram's message id (null when
    * Telegram's answer carried none - the message went out). `randomId` (signed 64-bit, decimal) makes a repeat of the
-   * same message a RANDOM_ID_DUPLICATE refusal instead of a second copy.
+   * same message a RANDOM_ID_DUPLICATE refusal instead of a second copy. `timeoutMs` as for resolveUser.
    */
-  sendText(userId: string, accessHash: string, text: string, opts?: { randomId?: string }): Promise<string | null>;
+  sendText(userId: string, accessHash: string, text: string, opts?: { randomId?: string; timeoutMs?: number }): Promise<string | null>;
   logout(): Promise<void>;
   /** Disconnect (the session stays valid); the process may open a client again afterwards. */
   close(): Promise<void>;
@@ -121,15 +124,28 @@ const PRIVACY_RPC: ReadonlySet<string> = new Set([
 ]);
 const NETWORK_RPC: ReadonlySet<string> = new Set(["RPC_CALL_FAIL", "RPC_MCGET_FAIL", "INTERNAL", "TIMEOUT", "TIMEDOUT"]);
 const FLOOD_RPC: ReadonlySet<string> = new Set(["FLOOD", "FLOOD_WAIT", "SLOWMODE_WAIT", "PHONE_PASSWORD_FLOOD", "PHONE_NUMBER_FLOOD"]);
+/**
+ * Refusals Telegram sends with a 5xx code although they are answers, not outages: RANDOM_ID_DUPLICATE (500) says the
+ * message with this random id is already there - the sender records it sent, never tries it again.
+ */
+const INPUT_RPC: ReadonlySet<string> = new Set(["RANDOM_ID_DUPLICATE"]);
 
-/** The kind of a Telegram RPC error by its name and code (gramjs.ts maps GramJS's errors with it). */
+/**
+ * The kind of a Telegram RPC error - by its name first, then by its code (gramjs.ts maps GramJS's errors with it): a
+ * known name decides whatever code it came with (RANDOM_ID_DUPLICATE arrives as 500); an unknown name goes by its code
+ * (420 FLOOD, 401 AUTH, 5xx NETWORK), else INPUT.
+ */
 export function tgUserErrorKind(rpc: string, code: number | null): TgUserErrorKind {
   const name = rpc.toUpperCase();
   if (name === "PEER_FLOOD") return "PEER_FLOOD";
-  if (FLOOD_RPC.has(name) || /^FLOOD_(?:PREMIUM_)?WAIT_\d+$/u.test(name) || /^SLOWMODE_WAIT_\d+$/u.test(name) || code === 420) return "FLOOD";
-  if (AUTH_RPC.has(name) || code === 401) return "AUTH";
+  if (FLOOD_RPC.has(name) || /^FLOOD_(?:PREMIUM_)?WAIT_\d+$/u.test(name) || /^SLOWMODE_WAIT_\d+$/u.test(name)) return "FLOOD";
+  if (AUTH_RPC.has(name)) return "AUTH";
   if (PRIVACY_RPC.has(name)) return "PRIVACY";
-  if (NETWORK_RPC.has(name) || (code !== null && (code >= 500 || code === -503 || code === -500))) return "NETWORK";
+  if (INPUT_RPC.has(name)) return "INPUT";
+  if (NETWORK_RPC.has(name)) return "NETWORK";
+  if (code === 420) return "FLOOD";
+  if (code === 401) return "AUTH";
+  if (code !== null && (code >= 500 || code === -503 || code === -500)) return "NETWORK";
   return "INPUT";
 }
 

@@ -14,6 +14,8 @@
  *   TG_CONTACTS_INTERVAL_HOURS   tg-user                          6 (1-72): how often the contact list is read
  *   TG_SEND_MIN_GAP_SECONDS      tg-user                          3 (1-600): at least this long between two sends
  *   TG_SEND_DAILY_MAX            tg-user                          100 (1-1000): sends per KST day; the rest wait
+ *   TG_SEND_MAX_AGE_HOURS        tg-user                          72 (1-720): an approval older than this is not sent
+ *                                                                (the dispatch fails: approve it again)
  */
 import { ConfigError, intFromEnv, Secret, secretFromEnv } from "../../whatsapp/config.js";
 import { tgSendEnabledFromEnv } from "../config.js";
@@ -23,6 +25,7 @@ type Env = Readonly<Record<string, string | undefined>>;
 export const DEFAULT_TG_CONTACTS_INTERVAL_HOURS = 6;
 export const DEFAULT_TG_SEND_MIN_GAP_SECONDS = 3;
 export const DEFAULT_TG_SEND_DAILY_MAX = 100;
+export const DEFAULT_TG_SEND_MAX_AGE_HOURS = 72;
 /** api_id of my.telegram.org: a positive 32-bit integer. */
 const API_ID_RE = /^[1-9][0-9]{2,9}$/u;
 const API_HASH_RE = /^[0-9a-fA-F]{32}$/u;
@@ -70,6 +73,8 @@ export interface TgUserServiceConfig {
   contactsIntervalHours: number;
   minGapSeconds: number;
   dailyMax: number;
+  /** Hours after its approval a queued dispatch may still be sent. */
+  maxAgeHours: number;
 }
 
 /** The service's switches and limits (the credentials are read apart). */
@@ -79,5 +84,6 @@ export function tgUserServiceConfigFromEnv(env: Env): TgUserServiceConfig {
     contactsIntervalHours: intFromEnv(env, "TG_CONTACTS_INTERVAL_HOURS", DEFAULT_TG_CONTACTS_INTERVAL_HOURS, 1, 72),
     minGapSeconds: intFromEnv(env, "TG_SEND_MIN_GAP_SECONDS", DEFAULT_TG_SEND_MIN_GAP_SECONDS, 1, 600),
     dailyMax: intFromEnv(env, "TG_SEND_DAILY_MAX", DEFAULT_TG_SEND_DAILY_MAX, 1, 1000),
+    maxAgeHours: intFromEnv(env, "TG_SEND_MAX_AGE_HOURS", DEFAULT_TG_SEND_MAX_AGE_HOURS, 1, 720),
   };
 }

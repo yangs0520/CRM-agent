@@ -29,7 +29,8 @@
  * - staff message (from = the business account on Telegram Web or the app, or the bot): direction echo, done; never
  *   classified, never a draft, never the 24-hour time; data.automatic for the account's away, greeting or scheduled
  *   messages (is_from_offline), data.by_bot for the bot's; the account's own message that the tg-user service sent for
- *   a dispatch (its id = the dispatch's sent_message_id, same customer) gets data.dispatch_id and data.origin 'crm';
+ *   a dispatch (the dispatch's sent_message_id names this business account and this message id - ids count per
+ *   account - same customer) gets data.dispatch_id and data.origin 'crm';
  * - edit: applied when newer than the stored version - a text keeps the previous version (the newest 10), a replaced
  *   attachment (another file or kind) keeps the earlier item with it and queues the new file, a live location replaces
  *   the point; a customer's changed text still in its draft is classified again (blank or an opt-out: out of the draft)
@@ -680,7 +681,7 @@ export class TelegramInbound {
     // sent by the account itself (not the bot, not its away or scheduled message): maybe the CRM's dispatch (under the
     // chat's lock, which the sender takes too when it records sent_message_id)
     const own = !m.sender_business_bot && !m.is_from_offline && String(m.from?.id ?? "") === k.owner;
-    const dispatchId = own ? await crmDispatchForEcho(tx, customer.customer_id, m.message_id) : null;
+    const dispatchId = own ? await crmDispatchForEcho(tx, customer.customer_id, k.owner, m.message_id) : null;
     // deleted before it was logged (see customerMessage)
     const deletedAt = await this.tg.deleteMark(k.externalId, tx);
     const r = await logMessage(tx, this.messages, this.classifier, {
@@ -958,9 +959,17 @@ export async function runTgWorkerLoop(inbound: TelegramInbound, opts: TgWorkerLo
       await remote?.refresh();
       writeTgStatusFile(opts.statusFile, await buildTgStatus(inbound.tg, remote, new Date()), log);
     }
+    // the wait's abort listener goes when its timer fires (one per pass would pile up on the signal)
     await new Promise<void>((resolve) => {
-      const t = setTimeout(resolve, opts.intervalSeconds * 1000);
-      opts.signal.addEventListener("abort", () => (clearTimeout(t), resolve()), { once: true });
+      const stop = () => {
+        clearTimeout(t);
+        resolve();
+      };
+      const t = setTimeout(() => {
+        opts.signal.removeEventListener("abort", stop);
+        resolve();
+      }, opts.intervalSeconds * 1000);
+      opts.signal.addEventListener("abort", stop, { once: true });
     });
   }
 }

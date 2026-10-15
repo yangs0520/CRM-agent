@@ -12,15 +12,30 @@
  * dropped in memory: no handler is registered.
  *
  * - StringSession only, always as an object: GramJS turns a plain string into a StoreSession that writes the session
- *   to disk (node-localstorage) - never used here.
+ *   to disk (node-localstorage) - never used here. The session keeps no entities (TgUserSession, processEntities does
+ *   nothing): GramJS's MemorySession adds a row - id, access hash, username, phone number, name - for every user of
+ *   every answer and update, without end (the whole contact list every few hours). Nothing here resolves a peer through
+ *   GramJS's caches: every request names its peer as an input object GramJS takes as it is (InputPeerUser with the
+ *   access hash this module keeps, InputUserSelf, InputPeerEmpty); the login's requests name none.
  * - A logger that writes nothing (level none, and log() empty): GramJS's own lines can carry ids and errors.
  * - The device the account's "Active sessions" list shows: G9 CRM (VM) · Linux · the kit version · ko.
- * - connectionRetries 3; floodSleepThreshold 0 (every FLOOD_WAIT comes back to the caller, which decides); each request
- *   has its own time limit (60 s, connecting 30 s): GramJS waits for a connection without end otherwise. GramJS
- *   reconnects by itself after a drop - a request waits for that instead of racing it - and gives up after
- *   connectionRetries tries; only then (idle and disconnected) does the next request connect again.
+ * - connectionRetries 3; floodSleepThreshold 0 (every FLOOD_WAIT comes back to the caller, which decides);
+ *   securityChecks on (GramJS 2.26.22 reads `securityChecks` - its own default sets another key, so the check of
+ *   replayed server messages is off unless it is passed).
+ * - Time limits (GramJS waits for a connection without end otherwise): the connection - waiting while GramJS reconnects
+ *   by itself, then connecting - 30 s in all; then the request: 60 s; a send (messages.SendMessage) and the dialogs a
+ *   send looks its recipient up in (messages.GetDialogs) 20 s. A caller may set a shorter total for one call (the
+ *   sender's limit per delivery). GramJS reconnects by itself after a drop - a request waits for that instead of racing
+ *   it - and gives up after connectionRetries tries; only then (idle and disconnected) does the next request connect.
+ * - A send that failed with NETWORK (no connection, or no answer in time) may still sit in GramJS's queue, and GramJS
+ *   sends whatever it holds again once it reconnects - later, after the CRM recorded the try as failed, or after the
+ *   customer opted out. destroy() alone keeps those requests (MTProtoSender's _sendQueue and _pendingState), and an
+ *   automatic reconnect already under way connects that sender again. So that client is abandoned at once: every
+ *   unanswered request is dropped, the sender is kept from connecting or sending again, the client is destroyed, and
+ *   the next request opens a fresh one (gramJsClient · abandonGramJsClient).
  * - One client per process (a second open throws until the first is closed): two connections with one session make
- *   Telegram drop both (AUTH_KEY_DUPLICATED). Other `crm` commands talk to the running service through the database.
+ *   Telegram drop both (AUTH_KEY_DUPLICATED). An abandoned client is destroyed before its successor connects. Other
+ *   `crm` commands talk to the running service through the database.
  * - Errors become TgUserError (api.ts): the kind, Telegram's error name, a Korean message - never the request's values.
  */
 import { Api, errors, helpers, Logger, password as srp, sessions, TelegramClient } from "telegram";
@@ -49,8 +64,14 @@ import type { TgUserCredentials } from "./config.js";
 /** What the account's "Active sessions" list shows for this VM (InitConnection). */
 export const TG_USER_DEVICE = { deviceModel: "G9 CRM (VM)", systemVersion: "Linux", appVersion: KIT_VERSION, langCode: "ko", systemLangCode: "ko" } as const;
 export const TG_USER_CONNECTION_RETRIES = 3;
+/** A request's own time limit: the account, the contacts, logout, the login's steps. */
 export const TG_USER_TIMEOUT_MS = 60_000;
+/** A send (messages.SendMessage), and the dialogs a send looks its recipient up in (messages.GetDialogs). */
+export const TG_USER_SEND_TIMEOUT_MS = 20_000;
+/** The connection before a request: the wait while GramJS reconnects by itself and our connect(), together. */
 export const TG_USER_CONNECT_TIMEOUT_MS = 30_000;
+/** Destroying a client (close, or abandoning one after a failed send). */
+export const TG_USER_CLOSE_TIMEOUT_MS = 10_000;
 /** GetDialogs page size of resolveUser. */
 export const TG_DIALOGS_LIMIT = 200;
 /** The requests this module makes (the test checks the source against it). */
@@ -66,11 +87,73 @@ export interface GramJsClientLike {
   readonly connecting?: boolean;
   connect(): Promise<boolean>;
   invoke(request: Api.AnyRequest): Promise<unknown>;
+  /** Close for good: nothing this client still holds may go out afterwards. */
   destroy(): Promise<void>;
 }
 
-/** A TelegramClient as GramJsClientLike: `connecting` from its sender (GramJS's own connect loop or auto-reconnect). */
-function clientLike(c: TelegramClient): GramJsClientLike {
+/** What abandonGramJsClient touches inside GramJS 2.26.22's MTProtoSender (none of it is in GramJS's typings). */
+interface SenderInternals {
+  _sendQueue?: { _queue?: unknown[]; _pendingStates?: unknown[] };
+  _pendingState?: { values(): unknown[]; clear(): void };
+  _retries?: number;
+  _userConnected?: boolean;
+  _connection?: { disconnect(): Promise<void> };
+  connect?: unknown;
+  reconnect?: unknown;
+  _reconnect?: unknown;
+  _sendLoop?: unknown;
+  _recvLoop?: unknown;
+}
+
+/** A GramJS RequestState as far as dropping it goes. */
+interface RequestStateLike {
+  promise?: Promise<unknown>;
+  reject?: (reason?: unknown) => void;
+}
+
+/**
+ * Abandon a client for good (gramjs.ts module comment): its sender forgets every request it has no answer to - those
+ * waiting in its send queue and those sent and waiting for the answer, which GramJS would send again after a
+ * reconnect - and the invoke waiting on each ends with an error; the sender can no longer connect, reconnect or run
+ * its loops (a reconnect already under way finds nothing to send and cannot connect; a connection one still opens is
+ * closed at once); then the client is destroyed. Synchronous up to the destroy, so nothing goes out in between.
+ */
+export function abandonGramJsClient(c: TelegramClient): Promise<void> {
+  const s = c._sender as unknown as SenderInternals | undefined;
+  if (s) {
+    const shut = async (): Promise<void> => {
+      s._userConnected = false;
+      await s._connection?.disconnect().catch(() => {});
+    };
+    s._retries = 0;
+    s.connect = async () => false;
+    s.reconnect = () => {};
+    s._reconnect = async () => {};
+    s._sendLoop = shut;
+    s._recvLoop = shut;
+    const queue = s._sendQueue;
+    const states = new Set<RequestStateLike>(
+      [...(queue?._queue ?? []), ...(queue?._pendingStates ?? []), ...(s._pendingState?.values() ?? [])].filter((x): x is RequestStateLike => !!x && typeof x === "object"),
+    );
+    if (queue) {
+      queue._queue = [];
+      queue._pendingStates = [];
+    }
+    s._pendingState?.clear();
+    for (const state of states) {
+      // a dropped request nobody waits on (an acknowledgement) must not become an unhandled rejection
+      state.promise?.catch(() => {});
+      state.reject?.(new Error("the Telegram account client was abandoned"));
+    }
+  }
+  return c.destroy();
+}
+
+/**
+ * A TelegramClient as GramJsClientLike: `connecting` from its sender (GramJS's own connect loop or auto-reconnect);
+ * destroy() abandons it (abandonGramJsClient), so a request it still holds never goes out later.
+ */
+export function gramJsClient(c: TelegramClient): GramJsClientLike {
   return {
     get connected() {
       return c.connected;
@@ -81,15 +164,25 @@ function clientLike(c: TelegramClient): GramJsClientLike {
     },
     connect: () => c.connect(),
     invoke: (request) => c.invoke(request),
-    destroy: () => c.destroy(),
+    destroy: () => abandonGramJsClient(c),
   };
 }
 
 export interface GramJsOptions {
   /** Per request (default 60 s). */
   timeoutMs?: number;
-  /** Connecting (default 30 s). */
+  /** A send and the dialogs it looks its recipient up in (default 20 s). */
+  sendTimeoutMs?: number;
+  /** The connection before a request: the wait for GramJS's own reconnect and connecting, together (default 30 s). */
   connectTimeoutMs?: number;
+  /** Destroying a client (default 10 s). */
+  closeTimeoutMs?: number;
+}
+
+/** One call's limits: the request's own (`requestMs`), and the whole call's - connection and request - (`totalMs`). */
+interface CallLimits {
+  requestMs?: number;
+  totalMs?: number;
 }
 
 /** GramJS's logger, silenced: level none, and nothing written even if a level slips through. */
@@ -152,7 +245,10 @@ export function tgUserErrorOf(err: unknown, what: string): TgUserError {
   return new TgUserError("NETWORK", `Telegram 에 닿지 못했습니다(${what} · ${className(err)}${code ? ` · ${code}` : ""})`);
 }
 
-/** `p`, or NETWORK after `ms` (the request may still finish inside GramJS: a send repeats with the same random id). */
+/**
+ * `p`, or NETWORK after `ms`. The request may still be under way inside GramJS: a send's client is abandoned then
+ * (GramJsTgUserApi.sendText), and a send that did reach Telegram is refused when tried again (the same random id).
+ */
 async function within<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   try {
@@ -204,41 +300,79 @@ export function sentMessageId(result: unknown, randomId: string): string | null 
 
 class GramJsConnection {
   #closed = false;
+  /** The client in use; null after a reset until the next request opens one. */
+  #client: GramJsClientLike | null;
+  /** An abandoned client being destroyed: the next request waits for it (never two connections at once). */
+  #resetting: Promise<void> | null = null;
+  readonly #open: () => GramJsClientLike;
   readonly #timeoutMs: number;
   readonly #connectTimeoutMs: number;
+  readonly #closeTimeoutMs: number;
 
-  constructor(
-    readonly client: GramJsClientLike,
-    opts: GramJsOptions,
-  ) {
-    claimClient();
+  /** `client`: the client, or how to open one (the service's: a fresh client after a reset). Opens the first now. */
+  constructor(client: GramJsClientLike | (() => GramJsClientLike), opts: GramJsOptions) {
+    this.#open = typeof client === "function" ? client : () => client;
     this.#timeoutMs = opts.timeoutMs ?? TG_USER_TIMEOUT_MS;
     this.#connectTimeoutMs = opts.connectTimeoutMs ?? TG_USER_CONNECT_TIMEOUT_MS;
+    this.#closeTimeoutMs = opts.closeTimeoutMs ?? TG_USER_CLOSE_TIMEOUT_MS;
+    claimClient();
+    try {
+      this.#client = this.#open();
+    } catch (err) {
+      openClients -= 1;
+      throw err;
+    }
   }
 
   /**
-   * One request: connect when needed, then invoke - both with a time limit; failures as TgUserError. While GramJS is
-   * (re)connecting by itself, the request waits for it (up to the connect limit) - never a second connect() racing
-   * GramJS's own; connect() is called only when GramJS is idle and disconnected (never connected yet, or its
-   * auto-reconnect gave up after connectionRetries).
+   * One request: connect when needed, then invoke - each with a time limit, and the whole call within `limits.totalMs`
+   * when given; failures as TgUserError. While GramJS is (re)connecting by itself, the request waits for it - never a
+   * second connect() racing GramJS's own; connect() is called only when GramJS is idle and disconnected (never connected
+   * yet, or its auto-reconnect gave up after connectionRetries). The wait and the connect share one limit (30 s).
    */
-  async call(request: Api.AnyRequest, what: string): Promise<unknown> {
+  async call(request: Api.AnyRequest, what: string, limits: CallLimits = {}): Promise<unknown> {
     if (this.#closed) throw new Error("the Telegram account client is closed");
+    if (this.#resetting) await this.#resetting;
+    const start = Date.now();
+    const end = limits.totalMs === undefined ? Number.POSITIVE_INFINITY : start + Math.max(0, limits.totalMs);
     try {
-      if (!this.client.connected) {
-        const until = Date.now() + this.#connectTimeoutMs;
-        while (this.client.connecting && !this.client.connected && Date.now() < until) {
-          await new Promise((done) => setTimeout(done, Math.min(250, this.#connectTimeoutMs)));
+      const client = (this.#client ??= this.#open());
+      if (!client.connected) {
+        const until = Math.min(start + this.#connectTimeoutMs, end);
+        while (client.connecting && !client.connected && Date.now() < until) {
+          await new Promise((done) => setTimeout(done, Math.max(1, Math.min(250, until - Date.now()))));
         }
-        if (!this.client.connected) {
-          if (this.client.connecting) throw new TgUserError("NETWORK", `Telegram 에 다시 연결하는 중입니다(${what})`);
-          const ok = await within(this.client.connect(), this.#connectTimeoutMs, `${what} · 연결`);
+        if (!client.connected) {
+          if (client.connecting) throw new TgUserError("NETWORK", `Telegram 에 다시 연결하는 중입니다(${what})`);
+          if (until - Date.now() <= 0) throw new TgUserError("NETWORK", `Telegram 요청 시간이 다 됐습니다(${what} · 연결 전)`);
+          const ok = await within(client.connect(), until - Date.now(), `${what} · 연결`);
           if (!ok) throw new TgUserError("NETWORK", `Telegram 에 연결하지 못했습니다(${what})`);
         }
       }
-      return await within(this.client.invoke(request), this.#timeoutMs, what);
+      // no time left for the request: it is not handed to GramJS at all
+      const ms = Math.min(limits.requestMs ?? this.#timeoutMs, end - Date.now());
+      if (ms <= 0) throw new TgUserError("NETWORK", `Telegram 요청 시간이 다 됐습니다(${what})`);
+      return await within(client.invoke(request), ms, what);
     } catch (err) {
       throw tgUserErrorOf(err, what);
+    }
+  }
+
+  /**
+   * Abandon the client in use (a send failed with NETWORK - no connection, no answer in time, or a Telegram outage
+   * GramJS retries inside invoke - so GramJS may still hold it): destroyed now, nothing it holds goes out later, and
+   * the next request opens a fresh one.
+   */
+  async reset(): Promise<void> {
+    const c = this.#client;
+    this.#client = null;
+    if (!c) return;
+    const done = within(c.destroy(), this.#closeTimeoutMs, "끊기").catch(() => {});
+    this.#resetting = done;
+    try {
+      await done;
+    } finally {
+      if (this.#resetting === done) this.#resetting = null;
     }
   }
 
@@ -246,24 +380,39 @@ class GramJsConnection {
     if (this.#closed) return;
     this.#closed = true;
     openClients -= 1;
-    await within(this.client.destroy(), 10_000, "끊기").catch(() => {});
+    if (this.#resetting) await this.#resetting;
+    const c = this.#client;
+    this.#client = null;
+    if (c) await within(c.destroy(), this.#closeTimeoutMs, "끊기").catch(() => {});
   }
 }
 
-/** The client's settings: the device, 3 connection retries, every FLOOD_WAIT to the caller, a logger that writes nothing. */
+/**
+ * The client's settings: the device, 3 connection retries, every FLOOD_WAIT to the caller, the check of replayed server
+ * messages on, a logger that writes nothing.
+ */
 export function tgUserClientParams(): TelegramClientParams {
-  return { connectionRetries: TG_USER_CONNECTION_RETRIES, ...TG_USER_DEVICE, baseLogger: new SilentLogger(), floodSleepThreshold: 0 };
+  return { connectionRetries: TG_USER_CONNECTION_RETRIES, ...TG_USER_DEVICE, baseLogger: new SilentLogger(), floodSleepThreshold: 0, securityChecks: true };
 }
 
-/** A TelegramClient for this session (a StringSession object, never a string), silenced; not connected yet. */
-function newClient(creds: TgUserCredentials, session: sessions.StringSession): TelegramClient {
+/**
+ * The session as GramJS gets it: a StringSession that keeps no entities. GramJS hands every answer and update to
+ * processEntities, and MemorySession would store a new row for each user in it (id, access hash, username, phone
+ * number, name) without end; nothing here looks a peer up in it (the module comment).
+ */
+export class TgUserSession extends sessions.StringSession {
+  override processEntities(): void {}
+}
+
+/** A TelegramClient for this session (a TgUserSession object, never a string), silenced; not connected yet. */
+function newClient(creds: TgUserCredentials, session: TgUserSession): TelegramClient {
   return new TelegramClient(session, creds.apiId, creds.apiHash.reveal(), tgUserClientParams());
 }
 
-/** The StringSession of TG_USER_SESSION; a value GramJS cannot read is a ConfigError (no value shown). */
-function stringSession(session: Secret | null): sessions.StringSession {
+/** The session of TG_USER_SESSION (none: a new, empty one); a value GramJS cannot read is a ConfigError (no value). */
+export function tgUserSession(session: Secret | null): TgUserSession {
   try {
-    return new sessions.StringSession(session ? session.reveal() : "");
+    return new TgUserSession(session ? session.reveal() : "");
   } catch {
     throw new ConfigError("TG_USER_SESSION is not a session string GramJS can read (sudo g9crm cred set tg-user)");
   }
@@ -273,11 +422,14 @@ function stringSession(session: Secret | null): sessions.StringSession {
 
 export class GramJsTgUserApi implements TgUserApi {
   readonly #conn: GramJsConnection;
-  /** Access hashes seen in contacts() and resolveUser() (user id → hash), memory only. */
+  readonly #sendTimeoutMs: number;
+  /** Access hashes seen in contacts() and resolveUser() (user id → hash), memory only - kept across client resets. */
   readonly #hashes = new Map<string, string>();
 
-  constructor(client: GramJsClientLike, opts: GramJsOptions = {}) {
+  /** `client`: a client, or how to open one - after a send failed with NETWORK, the next request opens a fresh one. */
+  constructor(client: GramJsClientLike | (() => GramJsClientLike), opts: GramJsOptions = {}) {
     this.#conn = new GramJsConnection(client, opts);
+    this.#sendTimeoutMs = opts.sendTimeoutMs ?? TG_USER_SEND_TIMEOUT_MS;
   }
 
   async me(): Promise<TgUserMe> {
@@ -303,28 +455,38 @@ export class GramJsTgUserApi implements TgUserApi {
     return out;
   }
 
-  async resolveUser(userId: string): Promise<string | null> {
+  async resolveUser(userId: string, opts: { timeoutMs?: number } = {}): Promise<string | null> {
     if (!TG_USER_ID_RE.test(userId)) throw new TgUserError("INPUT", "Telegram 사용자 ID 형식이 아닙니다");
     const cached = this.#hashes.get(userId);
     if (cached) return cached;
     const r = await this.#conn.call(
       new Api.messages.GetDialogs({ offsetDate: 0, offsetId: 0, offsetPeer: new Api.InputPeerEmpty(), limit: TG_DIALOGS_LIMIT, hash: big(0) }),
       "대화 목록",
+      { requestMs: this.#sendTimeoutMs, ...(opts.timeoutMs !== undefined ? { totalMs: opts.timeoutMs } : {}) },
     );
     // users only: the dialogs' chats and top messages are not read
     if (r instanceof Api.messages.Dialogs || r instanceof Api.messages.DialogsSlice) for (const u of r.users) if (u instanceof Api.User) this.#remember(u);
     return this.#hashes.get(userId) ?? null;
   }
 
-  async sendText(userId: string, accessHash: string, text: string, opts: { randomId?: string } = {}): Promise<string | null> {
+  async sendText(userId: string, accessHash: string, text: string, opts: { randomId?: string; timeoutMs?: number } = {}): Promise<string | null> {
     if (!TG_USER_ID_RE.test(userId) || !TG_ACCESS_HASH_RE.test(accessHash)) throw new TgUserError("INPUT", "받는 사람 ID 형식이 아닙니다");
     if (!text.trim() || text.length > TG_TEXT_MAX) throw new TgUserError("INPUT", `본문은 1~${TG_TEXT_MAX}자입니다`);
     const randomId = opts.randomId ?? randomLong();
     if (!/^-?[1-9][0-9]{0,19}$/u.test(randomId)) throw new TgUserError("INPUT", "random id 형식이 아닙니다");
-    const r = await this.#conn.call(
-      new Api.messages.SendMessage({ peer: new Api.InputPeerUser({ userId: big(userId), accessHash: big(accessHash) }), message: text, randomId: big(randomId) }),
-      "보내기",
-    );
+    let r: unknown;
+    try {
+      r = await this.#conn.call(
+        new Api.messages.SendMessage({ peer: new Api.InputPeerUser({ userId: big(userId), accessHash: big(accessHash) }), message: text, randomId: big(randomId) }),
+        "보내기",
+        { requestMs: this.#sendTimeoutMs, ...(opts.timeoutMs !== undefined ? { totalMs: opts.timeoutMs } : {}) },
+      );
+    } catch (err) {
+      // NETWORK (no connection, no answer in time, a Telegram outage): GramJS may still hold the request and send it
+      // after a reconnect - not from this client (abandoned now; the next request opens a fresh one)
+      if (err instanceof TgUserError && err.kind === "NETWORK") await this.#conn.reset();
+      throw err;
+    }
     return sentMessageId(r, randomId);
   }
 
@@ -345,10 +507,19 @@ export class GramJsTgUserApi implements TgUserApi {
   }
 }
 
-/** The service's (and whoami's / logout's) client for TG_USER_SESSION; nothing is connected until the first request. */
+/**
+ * The service's (and whoami's / logout's) client for TG_USER_SESSION; nothing is connected until the first request.
+ * After a send that failed with NETWORK, a fresh client of the same session replaces the abandoned one.
+ */
 export function openGramJsTgUserApi(creds: TgUserCredentials, session: Secret, opts: GramJsOptions = {}): GramJsTgUserApi {
   if (openClients > 0) throw new Error(ONE_CLIENT);
-  return new GramJsTgUserApi(clientLike(newClient(creds, stringSession(session))), opts);
+  // read once here: a value GramJS cannot read stops the command before anything is opened
+  let first: TgUserSession | null = tgUserSession(session);
+  return new GramJsTgUserApi(() => {
+    const s = first ?? tgUserSession(session);
+    first = null;
+    return gramJsClient(newClient(creds, s));
+  }, opts);
 }
 
 // ------------------------------------------------------------------ TgUserLoginApi
@@ -431,6 +602,6 @@ export class GramJsTgUserLogin implements TgUserLoginApi {
 /** A new, empty session for `crm tg-user-login`. */
 export function openGramJsTgUserLogin(creds: TgUserCredentials & { phone: string }, opts: GramJsOptions = {}): GramJsTgUserLogin {
   if (openClients > 0) throw new Error(ONE_CLIENT);
-  const session = stringSession(null);
-  return new GramJsTgUserLogin(clientLike(newClient(creds, session)), session, creds, opts);
+  const session = tgUserSession(null);
+  return new GramJsTgUserLogin(gramJsClient(newClient(creds, session)), session, creds, opts);
 }

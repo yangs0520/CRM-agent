@@ -1,9 +1,10 @@
 /**
  * `crm tg-user-login --result-fd 3` (kit 0.10.0, spec §3.3): a new session of the company Telegram account, made on
  * the VM while `sudo g9crm cred set tg-user` runs (before the tg-user service starts). Telegram sends a login code
- * (to the account's app, else SMS); the operator types it at the prompt, then - when 2-step verification is on - the
- * password, which is not echoed. Prompts go to stderr; the session string goes to the result descriptor only (one
- * line), never to the terminal, a log or the database; stdout gets one line, the account:
+ * (to the account's app, else by SMS, a call or e-mail - a line says which); the operator types it at the prompt,
+ * then - when 2-step verification is on - the password, which is not echoed. Prompts go to stderr; the session string
+ * goes to the result descriptor only (one line), never to the terminal, a log or the database; stdout gets one line,
+ * the account:
  *
  *   계정: <이름> @<username> · 사용자 ID …1234
  *
@@ -19,7 +20,8 @@ import { ConfigError } from "../../whatsapp/config.js";
 import { plain } from "../../whatsapp/onboarding.js";
 import { last4, TG_USERNAME_RE, TgUserError, type TgCodeVia, type TgUserLoginApi, type TgUserMe } from "./api.js";
 
-export const CODE_PROMPT = "Telegram 앱으로 온 로그인 코드:";
+/** Where the code went is said on the line before (VIA); the prompt itself names every way it can come. */
+export const CODE_PROMPT = "로그인 코드(Telegram 앱 · SMS · 전화 · 이메일로 온 것):";
 export const PASSWORD_PROMPT = "2단계 인증 비밀번호(화면에 안 보임):";
 /** Tries for the code and for the password. */
 export const LOGIN_TRIES = 3;
