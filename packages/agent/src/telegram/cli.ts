@@ -19,9 +19,9 @@
  * Exit codes: 0 done; 1 a Bot API or network failure; 2 a refused precondition or bad input (ConfigError - the CLI
  * prints it). Output goes through deps.out / deps.err (Korean). The token and the webhook secret are `Secret`s: they go
  * to the Bot API host only and are never printed, logged or stored; Telegram's error texts are printed without tokens
- * or URLs. Commands holding the token refuse TG_SEND_ENABLED first. The business accounts are the company's own (or
- * strangers who connected the public bot): their user id, @username and name are printed so a person can decide -
- * never a customer's.
+ * or URLs. Commands holding the token check TG_SEND_ENABLED first (either value; a typo is refused). The business
+ * accounts are the company's own (or strangers who connected the public bot): their user id, @username and name are
+ * printed so a person can decide - never a customer's.
  */
 import { tgTime } from "@crm/contracts";
 import type { Db } from "../storage/db.js";
@@ -97,7 +97,7 @@ export async function tgCommand(command: TgCommand, values: TgCliValues, env: En
 // ------------------------------------------------------------------ helpers
 
 /**
- * The Bot API client of the token commands; TG_SEND_ENABLED is refused before the token is read. A call that got no
+ * The Bot API client of the token commands; TG_SEND_ENABLED is checked before the token is read. A call that got no
  * answer is tried up to three times (1.5 s, then 3 s apart): one command run should not fail on one dropped connection.
  */
 function botApi(env: Env, deps: TgCliDeps): TgBotApi {

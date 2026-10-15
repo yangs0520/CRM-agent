@@ -8,7 +8,9 @@
  * Telegram: the Business-mode chats of the company account, edits and deletions kept with a mark (an edited message
  * with its earlier versions, the newest 10 - storage/telegram.ts TG_EDITS_KEPT - a replaced attachment's earlier file
  * included), attachments up to 20 MB stored in the Seoul bucket, the raw webhook updates deleted after 30 days, /stop;
- * and what the AI service gets (the inquiry parser's copy and the Claude relabel's), said without over-claiming: the
+ * since kit 0.10.0 also the company account's contact list (read to match contacts to buyers, only the matched entries
+ * kept: name, phone number, username, Telegram id) and messages sent from the company account only after staff
+ * approved them (never automatically); and what the AI service gets (the inquiry parser's copy and the Claude relabel's), said without over-claiming: the
  * customer's names masked (stored, WhatsApp profile, Telegram name and username - messages/aliases.ts; privacy.ts
  * maskNameWords, which leaves a name word that is also a car make or model, so the page says that too) and the contact
  * details privacy.ts redactPii recognizes, named by examples that always hold: e-mail addresses, messenger ids, phone
@@ -96,6 +98,8 @@ export function renderPrivacyPage(input: PrivacyPageInput): string {
 <li>첨부 파일(20MB 이하) — Google Cloud 서울 저장소에 보관합니다</li>
 <li>전화번호 — 고객이 연락처를 공유할 때만</li>
 </ul>
+<p>회사 Telegram 계정의 연락처 목록도 읽습니다. 연락처를 회사의 바이어와 맞추는 데에만 쓰고, 바이어와 맞은 연락처만 보관합니다(이름 · 전화번호 · @사용자 이름 · Telegram 사용자 ID). 맞지 않은 연락처는 보관하지 않습니다.</p>
+<p>회사 Telegram 계정으로는 담당자가 승인한 메시지만 보냅니다. 메시지를 자동으로 보내지 않습니다.</p>
 
 <h2>4. 이용 목적</h2>
 <ul>
@@ -154,6 +158,8 @@ export function renderPrivacyPage(input: PrivacyPageInput): string {
 <li>Attachments up to 20 MB — kept in our Google Cloud storage in Seoul</li>
 <li>Your phone number — only when you share your contact</li>
 </ul>
+<p>We also read the contact list of our company Telegram account. We use it only to match contacts to our buyers, and we keep only the contacts that match a buyer (name, phone number, @username and Telegram user ID). Contacts that do not match are not kept.</p>
+<p>From our company Telegram account we send only messages that our staff approved. Messages are not sent automatically.</p>
 
 <h2>4. Why we use it</h2>
 <ul>

@@ -9,7 +9,7 @@ import { chownSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { main } from "../src/cli.js";
 import { ClaudeMessageClassifier } from "../src/messages/claude.js";
 import { ClaudeInquiryParser, type MessagesParseClient } from "../src/parser/index.js";
@@ -440,6 +440,26 @@ describe("privacy page", () => {
     }
   });
 
+  it("the company Telegram account (kit 0.10.0): its contact list read to match buyers, only matched entries kept, only staff-approved messages sent - Korean and English", () => {
+    const html = renderPrivacyPage({ company: "G9 Test", contact: "privacy@example.test", date: today });
+    const koTg = html.slice(html.indexOf("받는 Telegram 정보"), html.indexOf("이용 목적"));
+    const enTg = html.slice(html.indexOf("Telegram data we receive"), html.indexOf("Why we use it"));
+    expect(koTg).toContain(
+      "<p>회사 Telegram 계정의 연락처 목록도 읽습니다. 연락처를 회사의 바이어와 맞추는 데에만 쓰고, 바이어와 맞은 연락처만 보관합니다(이름 · 전화번호 · @사용자 이름 · Telegram 사용자 ID). 맞지 않은 연락처는 보관하지 않습니다.</p>",
+    );
+    expect(koTg).toContain("<p>회사 Telegram 계정으로는 담당자가 승인한 메시지만 보냅니다. 메시지를 자동으로 보내지 않습니다.</p>");
+    expect(enTg).toContain(
+      "<p>We also read the contact list of our company Telegram account. We use it only to match contacts to our buyers, and we keep only the contacts that match a buyer (name, phone number, @username and Telegram user ID). Contacts that do not match are not kept.</p>",
+    );
+    expect(enTg).toContain("<p>From our company Telegram account we send only messages that our staff approved. Messages are not sent automatically.</p>");
+    // the bot's part as before, the contact list and the sending after it (not presented as received through the bot)
+    expect(koTg.indexOf("회사 봇을 통해 받습니다")).toBeLessThan(koTg.indexOf("연락처 목록도 읽습니다"));
+    expect(koTg.indexOf("<li>전화번호 — 고객이 연락처를 공유할 때만</li>")).toBeLessThan(koTg.indexOf("연락처 목록도 읽습니다"));
+    expect(enTg.indexOf("through our bot connected to our company Telegram account")).toBeLessThan(enTg.indexOf("We also read the contact list"));
+    // still no link, script or outside resource
+    expect(html).not.toMatch(/<script|<link|<img|<iframe|src=|@import|url\(|https?:\/\//iu);
+  });
+
   it("the AI sentence holds for both copies the AI service gets (inquiry parser, Claude relabel): names and recognizable contact details masked, a car word in a name kept", async () => {
     // what each path really sends: the fake client keeps the user content and declines, so nothing else runs
     const sent = async (via: "parser" | "relabel", text: string, names: string[]): Promise<string> => {
@@ -482,7 +502,9 @@ describe("privacy page", () => {
 
 describe("crm CLI exit codes", () => {
   it("main(): 0 done, 1 Graph failure, 2 refused or bad input; wa-connect flags and hand-over", { timeout: 180_000 }, async () => {
-    const dir = join(mkdtempSync(join(tmpdir(), "crm-wa-")), "db");
+    const root = mkdtempSync(join(tmpdir(), "crm-wa-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const dir = join(root, "db");
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const printed = () => [...log.mock.calls, ...error.mock.calls].map((c) => c.join(" ")).join("\n");

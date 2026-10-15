@@ -12,7 +12,10 @@
  *   TG_BOT_TOKEN(_FILE)          worker, crm tg-setwebhook / tg-unsetwebhook / tg-status --remote - NEVER the webhook:
  *                                the token is every right of the bot, and the webhook never needs it
  *   TG_API_BASE                  worker, CLI     https://api.telegram.org (tests: http on 127.0.0.1)
- *   TG_SEND_ENABLED              worker, CLI     false - this version receives only (sending is kit 0.9.2); true is refused
+ *   TG_SEND_ENABLED              tg-user,        true|1: the tg-user service sends approved Telegram dispatches from the
+ *                                cloud-sync,     company account (MTProto, kit 0.10.0) and the screens may draft and
+ *                                admin           approve them; false|0|empty: nothing is sent. The worker, the webhook and
+ *                                                the token commands accept either value; anything else is a ConfigError
  *   TG_INBOX_RETENTION_DAYS      worker          30: webhook bodies are deleted this long after they arrived
  *   TG_HELD_DAYS                 worker          7: bodies held for a business account not allowed yet are deleted after this
  *   TG_MEDIA                     worker          on: attachments ≤ 20 MB are copied to the CRM bucket; off: never downloaded
@@ -39,12 +42,16 @@ export const TG_WEBHOOK_PORTS: readonly number[] = [443, 80, 88, 8443];
 
 type Env = Readonly<Record<string, string | undefined>>;
 
-/** TG_SEND_ENABLED must be false, 0 or empty: nothing in this version sends a Telegram message. */
-export function assertTgSendDisabled(env: Env): void {
-  const send = (env.TG_SEND_ENABLED ?? "false").trim().toLowerCase();
-  if (send !== "false" && send !== "0" && send !== "") {
-    throw new ConfigError("TG_SEND_ENABLED must stay false: this version receives only (Telegram sending comes with kit 0.9.2)");
-  }
+/**
+ * TG_SEND_ENABLED (kit 0.10.0): true or 1 = the tg-user service sends Telegram dispatches staff approved (and the
+ * screen may draft them); false, 0 or empty = off. Case and surrounding blanks do not matter; anything else is a
+ * ConfigError, so a typo never decides whether messages go out.
+ */
+export function tgSendEnabledFromEnv(env: Env): boolean {
+  const send = (env.TG_SEND_ENABLED ?? "").trim().toLowerCase();
+  if (send === "true" || send === "1") return true;
+  if (send === "false" || send === "0" || send === "") return false;
+  throw new ConfigError("TG_SEND_ENABLED must be true or false (1 or 0)");
 }
 
 /** TG_WEBHOOK_SECRET(_FILE), checked against Telegram's alphabet. */
@@ -116,9 +123,9 @@ export interface TgWorkerConfig {
   bucket: string | null;
 }
 
-/** The worker's settings; TG_SEND_ENABLED is refused before anything else is read. */
+/** The worker's settings; TG_SEND_ENABLED is checked first (either value - the worker sends nothing). */
 export function tgWorkerConfigFromEnv(env: Env): TgWorkerConfig {
-  assertTgSendDisabled(env);
+  tgSendEnabledFromEnv(env);
   const media = (env.TG_MEDIA ?? "").trim().toLowerCase();
   if (media !== "" && media !== "on" && media !== "off") throw new ConfigError("TG_MEDIA must be on or off");
   const bucket = (env.CRM_BUCKET ?? "").trim() || null;
@@ -139,9 +146,9 @@ export interface TgCliConfig {
   apiBase: string;
 }
 
-/** The token and API base of the crm tg-* commands that call the Bot API; TG_SEND_ENABLED is refused first. */
+/** The token and API base of the crm tg-* commands that call the Bot API; TG_SEND_ENABLED is checked first (either value). */
 export function tgCliConfigFromEnv(env: Env): TgCliConfig {
-  assertTgSendDisabled(env);
+  tgSendEnabledFromEnv(env);
   return { token: tgTokenFromEnv(env), apiBase: tgApiBaseFromEnv(env) };
 }
 

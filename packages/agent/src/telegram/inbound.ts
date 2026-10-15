@@ -1,8 +1,8 @@
 /**
  * `crm tg-worker` (kit 0.9.0, docs/TELEGRAM_CHANNEL_REVIEW.md §5, §10): Telegram Business updates from crm_tg_inbox into
- * the message log. Sending stays off (TG_SEND_ENABLED=false): nothing here sends, marks as read or deletes a Telegram
- * message; the only Bot API calls are getBusinessConnection, getFile and the file download (and getMe / getWebhookInfo
- * for the status file).
+ * the message log. Nothing here sends, marks as read or deletes a Telegram message (approved messages go out from the
+ * company account through the tg-user service, kit 0.10.0); the only Bot API calls are getBusinessConnection, getFile
+ * and the file download (and getMe / getWebhookInfo for the status file).
  *
  * Inbox rows the webhook stored are claimed under a lease and read one update at a time:
  * - business_connection: the connection (business account, on/off, rights) into crm_tg_connections, logged with its
@@ -16,19 +16,20 @@
  *   (`sudo g9crm tg allow|deny <사용자 ID>`) applies: denied → finished with the body emptied (foreign); not decided
  *   yet → held (released by tg allow; deleted after TG_HELD_DAYS or by tg deny); allowed → applied, whatever the stored
  *   connection state (Telegram sends business updates only while a connection is on, so a row that finds it off was
- *   sent before; is_enabled is for the status and the 0.9.2 send gate). Every pass, and right after each hold, the held
+ *   sent before; is_enabled is for the status). Every pass, and right after each hold, the held
  *   rows of decided accounts are swept (released or deleted), so a decision that lands while a row is being held is
  *   never missed. Group and channel chats and the account's own Saved Messages are foreign too. Anyone can connect a
  *   public bot to their own business account: nothing of an account is recorded before it is allowed.
  * - customer message (from = the chat's user): the customer (customers.ts), the message log row (idempotent by external
  *   id b:<account>:<chat>:<message>), classification, opt-out keywords (/stop, стоп …) as consent withdrawals on channel
- *   telegram, the last inbound time (the 0.9.2 24-hour rule), the attachment download queue, and the inquiry draft. One
+ *   telegram, the last inbound time (shown on the screen), the attachment download queue, and the inquiry draft. One
  *   their account sent by itself (is_from_offline: their away or greeting message, or one they scheduled) is
  *   data.automatic: logged and classified, done (it needs nothing from staff), never a draft, never the customer's
  *   language;
  * - staff message (from = the business account on Telegram Web or the app, or the bot): direction echo, done; never
  *   classified, never a draft, never the 24-hour time; data.automatic for the account's away, greeting or scheduled
- *   messages (is_from_offline), data.by_bot for the bot's;
+ *   messages (is_from_offline), data.by_bot for the bot's; the account's own message that the tg-user service sent for
+ *   a dispatch (its id = the dispatch's sent_message_id, same customer) gets data.dispatch_id and data.origin 'crm';
  * - edit: applied when newer than the stored version - a text keeps the previous version (the newest 10), a replaced
  *   attachment (another file or kind) keeps the earlier item with it and queues the new file, a live location replaces
  *   the point; a customer's changed text still in its draft is classified again (blank or an opt-out: out of the draft)
@@ -80,6 +81,7 @@ import { TG_FILE_MAX_BYTES, TgApiError, type TgBotApiLike } from "./bot-api.js";
 import { tgContentOf } from "./content.js";
 import { linkTgContactPhone, lockTgUser, resolveTgCustomer, type TgParty } from "./customers.js";
 import { buildTgStatus, extraRights, grantedRights, TgRemoteStatus, writeTgStatusFile } from "./status.js";
+import { crmDispatchForEcho } from "./user/sender.js";
 
 /** The message channel (crm_messages.channel, consent channel, inquiry source). */
 export const TG_CHANNEL = "telegram";
@@ -662,7 +664,9 @@ export class TelegramInbound {
 
   /**
    * Staff wrote on Telegram Web or the app - or the account sent its away, greeting or a scheduled message
-   * (is_from_offline: data.automatic), or the bot did (data.by_bot): logged as echo, done.
+   * (is_from_offline: data.automatic), or the bot did (data.by_bot): logged as echo, done. The account's own message
+   * whose id is the sent_message_id of a Telegram dispatch to this customer is the one the tg-user service sent for it
+   * (kit 0.10.0): data.dispatch_id and data.origin 'crm' (the screen shows it as the CRM's message).
    */
   private async staffMessage(tx: Queryable, m: TgMessage, k: Keys, ref: number, counts: TgCounts, editedAt: string | null): Promise<string | null> {
     const at = tgTime(m.date);
@@ -673,6 +677,10 @@ export class TelegramInbound {
       counts.malformed += 1;
       return null;
     }
+    // sent by the account itself (not the bot, not its away or scheduled message): maybe the CRM's dispatch (under the
+    // chat's lock, which the sender takes too when it records sent_message_id)
+    const own = !m.sender_business_bot && !m.is_from_offline && String(m.from?.id ?? "") === k.owner;
+    const dispatchId = own ? await crmDispatchForEcho(tx, customer.customer_id, m.message_id) : null;
     // deleted before it was logged (see customerMessage)
     const deletedAt = await this.tg.deleteMark(k.externalId, tx);
     const r = await logMessage(tx, this.messages, this.classifier, {
@@ -689,8 +697,10 @@ export class TelegramInbound {
         context_id: k.context,
         lang: messageLanguage(c.text),
         state: "done",
+        ...(dispatchId ? { dispatch_id: dispatchId } : {}),
         data: {
           ...c.data,
+          ...(dispatchId ? { dispatch_id: dispatchId, origin: "crm" } : {}),
           ...(m.is_from_offline ? { automatic: true } : {}),
           ...(m.sender_business_bot ? { by_bot: true } : {}),
           ...(editedAt ? { edited_at: editedAt } : {}),

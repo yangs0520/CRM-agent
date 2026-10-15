@@ -11,19 +11,19 @@ import { createServer as createNetServer } from "node:net";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { inspect } from "node:util";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { TG_DATE_MAX, TgBusinessBotRights, TgBusinessConnection, TgMessage, TgUpdate, tgTime } from "@crm/contracts";
 import { main } from "../src/cli.js";
 import { CrmRepository, MessageRepository, migrate, pgDb, type Db } from "../src/storage/index.js";
 import { normalizeTgUsername, TelegramRepository, TG_EDITS_KEPT, TG_MEDIA_MAX_ATTEMPTS, tgExternalId, tgIdText } from "../src/storage/telegram.js";
 import {
-  assertTgSendDisabled,
   DEFAULT_TG_HELD_DAYS,
   DEFAULT_TG_INBOX_RETENTION_DAYS,
   DEFAULT_TG_WEBHOOK_MAX_BYTES,
   DEFAULT_TG_WEBHOOK_PORT,
   TG_WEBHOOK_PATH,
   tgCliConfigFromEnv,
+  tgSendEnabledFromEnv,
   tgWebhookConfigFromEnv,
   tgWebhookUrlFromEnv,
   tgWorkerConfigFromEnv,
@@ -82,6 +82,7 @@ describe("Telegram configuration", () => {
       expect(e.message).not.toContain(bad.trim());
     }
     const dir = mkdtempSync(join(tmpdir(), "tg-cfg-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
     writeFileSync(join(dir, "secret"), `${TG_SECRET}\n`);
     expect(tgWebhookConfigFromEnv({ TG_WEBHOOK_SECRET_FILE: join(dir, "secret") }).secret.reveal()).toBe(TG_SECRET);
     expect(refused(() => tgWebhookConfigFromEnv({ ...hook, TG_WEBHOOK_SECRET_FILE: join(dir, "secret") })).message).toMatch(/not both/);
@@ -97,13 +98,19 @@ describe("Telegram configuration", () => {
     for (const shown of [JSON.stringify(cfg), inspect(cfg, { depth: 5 })]) expect(shown).not.toContain(TG_TOKEN.split(":")[1]);
   });
 
-  it("the worker and the CLI refuse TG_SEND_ENABLED before anything else, and read the token, base and options", () => {
-    for (const on of ["true", "1", "yes", "TRUE"]) {
-      for (const f of [() => tgWorkerConfigFromEnv({ TG_SEND_ENABLED: on }), () => tgCliConfigFromEnv({ TG_SEND_ENABLED: on }), () => assertTgSendDisabled({ TG_SEND_ENABLED: on })]) {
-        expect(refused(f).message).toMatch(/^TG_SEND_ENABLED must stay false/);
+  it("TG_SEND_ENABLED (kit 0.10.0): true|1 on, false|0|empty off, anything else refused - the worker and the CLI take either value", () => {
+    for (const on of ["true", "1", "TRUE", " True "]) {
+      expect(tgSendEnabledFromEnv({ TG_SEND_ENABLED: on })).toBe(true);
+      expect(tgWorkerConfigFromEnv({ TG_SEND_ENABLED: on, TG_BOT_TOKEN: TG_TOKEN })).toMatchObject({ media: true });
+      expect(tgCliConfigFromEnv({ TG_SEND_ENABLED: on, TG_BOT_TOKEN: TG_TOKEN })).toMatchObject({ apiBase: "https://api.telegram.org" });
+    }
+    for (const off of [undefined, "", "false", "0", " FALSE "]) expect(tgSendEnabledFromEnv({ TG_SEND_ENABLED: off })).toBe(false);
+    // a typo never decides whether messages go out: refused before anything else is read
+    for (const bad of ["yes", "on", "2", "ture"]) {
+      for (const f of [() => tgWorkerConfigFromEnv({ TG_SEND_ENABLED: bad }), () => tgCliConfigFromEnv({ TG_SEND_ENABLED: bad }), () => tgSendEnabledFromEnv({ TG_SEND_ENABLED: bad })]) {
+        expect(refused(f).message).toBe("TG_SEND_ENABLED must be true or false (1 or 0)");
       }
     }
-    for (const off of [undefined, "", "false", "0", " FALSE "]) expect(() => assertTgSendDisabled({ TG_SEND_ENABLED: off })).not.toThrow();
     const w = tgWorkerConfigFromEnv({ TG_BOT_TOKEN: TG_TOKEN });
     expect({ ...w, token: String(w.token) }).toEqual({
       token: "[secret]", apiBase: "https://api.telegram.org", retentionDays: DEFAULT_TG_INBOX_RETENTION_DAYS, heldDays: DEFAULT_TG_HELD_DAYS,

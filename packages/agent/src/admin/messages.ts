@@ -5,8 +5,8 @@
  *                           object, state, channel, direction, label source, period, search) and the list,
  *                           newest first: masked number "…1234", language, a redacted preview, label chips, state
  *   GET  /messages/thread   ?customer=..&focus=.. - the customer card extracted from the webhook (WhatsApp: the
- *                           masked number and the 24 h window; Telegram: the user id's last four digits, no
- *                           sending before kit 0.9.2), the conversation (in / out / echo bubbles; Telegram:
+ *                           masked number and the 24 h window; Telegram: the user id's last four digits and
+ *                           whether approved drafts go out - TG_SEND_ENABLED), the conversation (in / out / echo bubbles; Telegram:
  *                           who sent an echo - staff, the account by itself (away, greeting, scheduled) or
  *                           the bot -, a customer's own automatic reply, edits (not a live location's moves)
  *                           and deletes marked) and the labels of the focused message with their evidence;
@@ -66,6 +66,7 @@ import {
 } from "../storage/messages.js";
 import type { CrmRepository } from "../storage/repository.js";
 import { TelegramRepository, type TgContact } from "../storage/telegram.js";
+import { TG_SEND_REFUSED } from "../v6/approvals.js";
 import { callingCode } from "../whatsapp/calling-codes.js";
 import { readForm, safeEqual, send } from "./http.js";
 import { adminNav, esc, type NavLink } from "./page.js";
@@ -518,6 +519,8 @@ export interface ThreadInput {
   paths: MessagePaths;
   nav: NavLink[];
   approvalsHref?: string | null;
+  /** TG_SEND_ENABLED of this VM (the Telegram customer's 발송 row). */
+  telegramSend?: boolean;
   message?: string | null;
   error?: string | null;
   draft?: LabelDraft | null;
@@ -531,10 +534,15 @@ function windowText(contact: ThreadInput["contact"], now: Date): string {
     : `<span class="warn">닫힘 — ${esc(kst(new Date(closes).toISOString(), now))} KST 에 닫힘 (템플릿만 가능)</span>`;
 }
 
-/** Telegram: nothing is sent before kit 0.9.2 (staff answer on Telegram Web); the customer's newest live message. */
-function tgWindowText(tg: ThreadInput["tg"], now: Date): string {
+/**
+ * Telegram: approved drafts go out from the company account (the tg-user session) only while TG_SEND_ENABLED is
+ * true, with no 24-hour window; otherwise staff answer on Telegram Web. Plus the customer's newest live message.
+ */
+function tgWindowText(tg: ThreadInput["tg"], now: Date, telegramSend: boolean): string {
   const last = tg?.last_inbound_at ? ` — 고객의 마지막 메시지 ${esc(kst(tg.last_inbound_at, now))} KST` : "";
-  return `<span class="muted">Telegram 발송은 0.9.2 부터 — Telegram Web 에서 답하세요${last}</span>`;
+  return telegramSend
+    ? `<span class="ok">켜짐 — 승인한 초안을 회사 Telegram 계정으로 보냄(24시간 제한 없음)${last}</span>`
+    : `<span class="muted">${esc(TG_SEND_REFUSED)} — 그 전에는 Telegram Web 에서 답하세요${last}</span>`;
 }
 
 function consentText(consents: readonly ConsentRecord[], now: Date): string {
@@ -569,7 +577,7 @@ function customerCard(p: ThreadInput): string {
     ["국가", c.country ? `${esc(c.country)}${code && code !== "1" ? ` <span class="muted">— 국가번호 +${esc(code)}</span>` : ""}` : '<span class="muted">모름</span>'],
     ["언어", esc(c.language)],
     ["견적 통화", c.quote_currency ? esc(c.quote_currency) : '<span class="muted">문의 기준 (기본 KRW)</span>'],
-    tg ? ["발송", tgWindowText(p.tg, p.now)] : ["24시간 창", windowText(p.contact, p.now)],
+    tg ? ["발송", tgWindowText(p.tg, p.now, p.telegramSend === true)] : ["24시간 창", windowText(p.contact, p.now)],
     // a Telegram echo is staff's, the account's automatic message or the bot's: counted under the company account
     ["메시지", p.counts ? `수신 ${fmtInt(p.counts.in)} · 발신 ${fmtInt(p.counts.out)} · ${tg ? "회사 Telegram 계정" : "휴대폰 앱"} ${fmtInt(p.counts.echo)} · 미처리 ${fmtInt(p.counts.todo)}` : "—"],
     ["수신 동의", consentText(p.consents, p.now)],
@@ -601,7 +609,7 @@ ${tg ? TG_RULES : WA_RULES}
 }
 
 const WA_RULES = `<p class="note">이름 = 웹훅 contacts[].profile.name · 번호 = wa_id (+국가번호) · 국가 = 국가번호, 없으면 BSUID 국가 접두 · 언어 = 첫 문자 메시지에서 판별. wa_id 나 BSUID 가 이미 있으면 같은 고객에 연결하고, 둘이 다른 고객을 가리키면 자동으로 합치지 않고 담당자 확인으로 넘깁니다. 메시지 안의 다른 사람 연락처(contacts 메시지)로는 고객을 만들지 않습니다. 24시간 창은 고객이 보낸 메시지(그리고 Meta 기준으로는 고객의 전화)로 열리며, CRM 은 전화를 보지 못합니다. 휴대폰 앱에서 보낸 메시지(echo)와 가져온 이력은 창을 바꾸지 않습니다.</p>`;
-const TG_RULES = `<p class="note">회사 Telegram 계정(Telegram Business)에 연결한 봇이 받은 1:1 대화입니다. 이름 = Telegram 프로필의 이름 · 성 · ID = Telegram 사용자 ID(화면에는 끝 4자리만) · 언어 = 고객 앱의 언어 설정이 한국어 · 러시아어 · 아랍어이면 그 언어, 그 밖에는 첫 문자 메시지에서 판별(/start 같은 봇 명령은 빼고) · 국가와 번호는 Telegram 이 알려 주지 않습니다. 같은 고객은 Telegram 사용자 ID 로만 찾습니다 — @사용자 이름은 바뀔 수 있어 고객을 찾는 데 쓰지 않고 화면에도 보이지 않습니다(메시지 속 이름 가리기에만 씀). 고객이 자기 연락처를 공유하면 그 번호를 따로 기록하고, 같은 번호의 다른 고객이 있으면 자동으로 합치지 않고 담당자 확인으로 넘깁니다. 회사 계정에서 보낸 메시지(직원 · 자동 · 예약 메시지 · 봇)는 분류하지 않습니다. 고객 계정이 자동으로 보낸 메시지(부재 · 인사 · 예약 메시지 — '자동 응답' 표시)는 분류하지만 문의로 만들지 않고 언어 판별에도 쓰지 않습니다. 고객이 고치거나 지운 메시지는 표시와 함께 남고, 고친 메시지는 고치기 전 내용도 최근 10개까지 남습니다. 발송은 키트 0.9.2 부터 — 그 전에는 Telegram Web 에서 답하세요.</p>`;
+const TG_RULES = `<p class="note">회사 Telegram 계정(Telegram Business)에 연결한 봇이 받은 1:1 대화입니다. 이름 = Telegram 프로필의 이름 · 성 · ID = Telegram 사용자 ID(화면에는 끝 4자리만) · 언어 = 고객 앱의 언어 설정이 한국어 · 러시아어 · 아랍어이면 그 언어, 그 밖에는 첫 문자 메시지에서 판별(/start 같은 봇 명령은 빼고) · 국가와 번호는 Telegram 이 알려 주지 않습니다. 같은 고객은 Telegram 사용자 ID 로만 찾습니다 — @사용자 이름은 바뀔 수 있어 고객을 찾는 데 쓰지 않고 화면에도 보이지 않습니다(메시지 속 이름 가리기에만 씀). 고객이 자기 연락처를 공유하면 그 번호를 따로 기록하고, 같은 번호의 다른 고객이 있으면 자동으로 합치지 않고 담당자 확인으로 넘깁니다. 회사 계정에서 보낸 메시지(직원 · 자동 · 예약 메시지 · 봇)는 분류하지 않습니다. 고객 계정이 자동으로 보낸 메시지(부재 · 인사 · 예약 메시지 — '자동 응답' 표시)는 분류하지만 문의로 만들지 않고 언어 판별에도 쓰지 않습니다. 고객이 고치거나 지운 메시지는 표시와 함께 남고, 고친 메시지는 고치기 전 내용도 최근 10개까지 남습니다. 발송: VM 에서 sudo g9crm tg send on 이면 담당자가 승인한 초안을 회사 Telegram 계정(VM 의 로그인 세션)으로 보냅니다 — 꺼져 있으면 Telegram Web 에서 답하세요.</p>`;
 
 /** Customer text without bidi controls, escaped (the evidence spans index the stored text, so this runs per segment). */
 const plainText = (text: string): string => esc(text.replace(BIDI_CONTROLS, ""));
@@ -833,6 +841,8 @@ export interface MessageRouteOptions {
   nav?: (current: string) => Promise<NavLink[]>;
   /** Link for a dispatch waiting for approval (발송 승인), when the screen has the queue. */
   approvalsHref?: string | null;
+  /** TG_SEND_ENABLED of this VM (default false: the Telegram 발송 row says sending is off). */
+  telegramSend?: boolean;
   /**
    * "Claude 재분류": the labeler factory while use_llm and the pinned key fingerprint are configured, else null
    * (then neither the button nor the route exists). The factory may throw AccountPinError.
@@ -903,6 +913,7 @@ export function messageRoutes(o: MessageRouteOptions): (req: IncomingMessage, re
       paths,
       nav: await nav(paths.page),
       approvalsHref: o.approvalsHref ?? null,
+      telegramSend: o.telegramSend === true,
       ...extra,
     });
   };

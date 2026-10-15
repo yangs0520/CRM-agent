@@ -6,9 +6,16 @@
  * Which customers: those with a message or an inquiry in the last 14 days, a deal in progress or changed in the last 90
  * days, a note in the last 14 days, or a dispatch waiting for approval - the most recently active 500. Names are shown
  * as stored (the screen already shows them on approval cards); numbers and Telegram user ids only as their last four
- * digits, never a Telegram username. Note texts are what staff typed on the screen. Dispatch bodies are the exact
- * messages the customer would get.
+ * digits, never a Telegram username - except for a customer linked to an ERP buyer (kit 0.10.0, Q91): its card also
+ * carries the whole number (phone_full) and Telegram user id (tg_user_id) for the screen's conversation links. Note
+ * texts are what staff typed on the screen. Dispatch bodies are the exact messages the customer would get; a Telegram
+ * dispatch carries its send state (the tg-user service sends approved ones from the company account).
+ *
+ * ERP suggestions on deals (Q94, phase 1 - data only, nothing moves by itself): the ERP contract its erp_ref names
+ * (status, received, unpaid, paid and release), up to 5 contracts of the customer's buyer no deal holds yet, and the
+ * stage the ERP's payments, completion and release point to (입금 확인 7 · 완납 확인 10 · 출고 13).
  */
+import { CONTRACT_COLUMNS, contractUnpaid, plusDigits, type ContractRow } from "./buyers.js";
 import { DealRepository, type CustomerNote, type Deal, type DealEvent } from "../storage/deals.js";
 import type { Db } from "../storage/db.js";
 import { last4 } from "./inquiries.js";
@@ -35,7 +42,7 @@ export interface CloudCustomerCard {
   since: string | null;
   /**
    * The newest live message from the customer on the customer's channel: WhatsApp (crm_wa_contacts; the 24-hour window
-   * is open until this + 24 h) or Telegram (crm_tg_contacts; nothing is sent on Telegram before kit 0.9.2).
+   * is open until this + 24 h) or Telegram (crm_tg_contacts; shown only - the company account's session sends with no window).
    */
   last_in_at: string | null;
   /** The newest consent record (purpose all or service): granted, revoked, or none recorded. */
@@ -43,9 +50,44 @@ export interface CloudCustomerCard {
   counts: { in: number; out: number; echo: number; open: number; inquiries: number; dispatches: number };
   /** The newest activity (message, inquiry, deal change, note, dispatch) - the list order. */
   last_at: string | null;
+  /** The ERP buyer the customer is linked to (buyers.json), else null. */
+  buyer_code: string | null;
+  /** How: phone (WhatsApp number) · tg_contact (the company account's contact) · manual (on the screen); null when not linked. */
+  buyer_how: "phone" | "tg_contact" | "manual" | null;
+  /** Linked to a buyer only (Q91): the whole number, "+digits" (identity wa_id, else phone_e164). */
+  phone_full: string | null;
+  /** Linked to a buyer only (Q91): the whole Telegram user id. */
+  tg_user_id: string | null;
 }
 
-export type CloudDeal = Deal;
+/** The ERP contract a deal's erp_ref names (several vehicle lines of one contract number summed up). */
+export interface CloudDealErp {
+  contract_no: string;
+  status: "진행" | "완납" | "종결";
+  received_krw: number;
+  unpaid_krw: number;
+  paid_date: string | null;
+  shipped: boolean;
+  out_date: string | null;
+}
+
+/** A contract of the deal customer's buyer that no deal holds yet (DEAL_ERP_LINK). */
+export interface CloudErpCandidate {
+  no: string;
+  date: string | null;
+  model: string | null;
+  amount_krw: number | null;
+}
+
+/** The stage the ERP points to: 7 입금 확인 (received, last payment day) · 10 완납 확인 (amount, paid day) · 13 출고 (out day). */
+export interface CloudStageHint {
+  to: 7 | 10 | 13;
+  why: "입금 확인" | "완납 확인" | "출고";
+  amount_krw: number | null;
+  date: string | null;
+}
+
+export type CloudDeal = Deal & { erp: CloudDealErp | null; erp_candidates: CloudErpCandidate[]; stage_hint: CloudStageHint | null };
 export type CloudDealEvent = DealEvent;
 export type CloudNote = CustomerNote;
 
@@ -61,6 +103,11 @@ export interface CloudCustomerDispatch {
   /** The exact message the customer would get (cut at 4,096 characters). */
   body: string;
   lots: number;
+  /** An approved Telegram message: queued (보낼 차례) · sending · sent · failed; null for anything else. */
+  send_state: "queued" | "sending" | "sent" | "failed" | null;
+  sent_at: string | null;
+  /** Why it was not sent (Korean, from the sender). */
+  send_error: string | null;
 }
 
 export interface CloudCustomers {
@@ -68,6 +115,8 @@ export interface CloudCustomers {
   generated_at: string;
   days: number;
   window_hours: number;
+  /** What the CRM can send on this VM: Telegram from the company account when TG_SEND_ENABLED; WhatsApp not yet. */
+  channels: { telegram_send: boolean; whatsapp_send: false };
   customers: CloudCustomerCard[];
   deals: CloudDeal[];
   events: CloudDealEvent[];
@@ -75,10 +124,19 @@ export interface CloudCustomers {
   dispatches: CloudCustomerDispatch[];
 }
 
-const iso = (v: Date | string | null | undefined): string | null => (v === null || v === undefined || v === "" ? null : new Date(v).toISOString());
+export interface BuildCustomersOptions {
+  /** TG_SEND_ENABLED of this VM (channels.telegram_send). */
+  telegramSend?: boolean;
+}
 
-export async function buildCustomers(db: Db, now: Date): Promise<CloudCustomers> {
+const iso = (v: Date | string | null | undefined): string | null => (v === null || v === undefined || v === "" ? null : new Date(v).toISOString());
+const SEND_STATES = ["queued", "sending", "sent", "failed"] as const;
+/** Deals that may still move: the ERP's stage suggestions are for these only. */
+const MOVABLE = new Set(["open", "hold"]);
+
+export async function buildCustomers(db: Db, now: Date, opts: BuildCustomersOptions = {}): Promise<CloudCustomers> {
   const generated_at = now.toISOString();
+  const channels = { telegram_send: opts.telegramSend === true, whatsapp_send: false as const };
   const since = new Date(now.getTime() - CUSTOMER_DAYS * 86_400_000).toISOString();
   const dealSince = new Date(now.getTime() - DEAL_DAYS * 86_400_000).toISOString();
   const deals = new DealRepository(db);
@@ -98,12 +156,14 @@ export async function buildCustomers(db: Db, now: Date): Promise<CloudCustomers>
   );
   const ids = active.map((r) => r.customer_id);
   const lastAt = new Map(active.map((r) => [r.customer_id, iso(r.last_at)]));
-  if (!ids.length) return { schema_version: 1, generated_at, days: CUSTOMER_DAYS, window_hours: WINDOW_HOURS, customers: [], deals: [], events: [], notes: [], dispatches: [] };
+  if (!ids.length) return { schema_version: 1, generated_at, days: CUSTOMER_DAYS, window_hours: WINDOW_HOURS, channels, customers: [], deals: [], events: [], notes: [], dispatches: [] };
 
+  // the whole number and Telegram id are read only for customers linked to a buyer of the ERP mirror (Q91)
   const { rows: cards } = await db.query<{
     customer_id: string; name: string | null; phone: string | null; country: string | null; language: string | null; channel: string | null; quote_currency: string | null;
     created_at: Date | string | null; last_inbound_at: Date | string | null; tg_user_id: string | null; consent: string | null;
     n_in: number; n_out: number; n_echo: number; n_open: number; n_inq: number; n_disp: number;
+    buyer_code: string | null; buyer_how: CloudCustomerCard["buyer_how"]; full_wa: string | null; full_phone: string | null; full_tg: string | null;
   }>(
     `SELECT c.customer_id, c.data->>'name' AS name, c.data->>'phone' AS phone, c.country, c.data->>'language' AS language, c.channel,
             c.data->>'quote_currency' AS quote_currency,
@@ -115,9 +175,15 @@ export async function buildCustomers(db: Db, now: Date): Promise<CloudCustomers>
             (SELECT count(*) FILTER (WHERE direction = 'echo') FROM crm_messages m WHERE m.customer_id = c.customer_id)::int AS n_echo,
             (SELECT count(*) FILTER (WHERE direction = 'in' AND state = 'open') FROM crm_messages m WHERE m.customer_id = c.customer_id)::int AS n_open,
             (SELECT count(*) FROM crm_inquiries q WHERE q.customer_id = c.customer_id)::int AS n_inq,
-            (SELECT count(*) FROM crm_dispatches d WHERE d.data->'recipient_ids' @> jsonb_build_array(c.customer_id))::int AS n_disp
+            (SELECT count(*) FROM crm_dispatches d WHERE d.data->'recipient_ids' @> jsonb_build_array(c.customer_id))::int AS n_disp,
+            b.code AS buyer_code, CASE WHEN b.code IS NOT NULL THEN l.how END AS buyer_how,
+            CASE WHEN b.code IS NOT NULL THEN (SELECT i.value FROM crm_customer_identities i WHERE i.customer_id = c.customer_id AND i.kind = 'wa_id' ORDER BY i.last_seen DESC, i.value LIMIT 1) END AS full_wa,
+            CASE WHEN b.code IS NOT NULL THEN (SELECT i.value FROM crm_customer_identities i WHERE i.customer_id = c.customer_id AND i.kind = 'phone_e164' ORDER BY i.last_seen DESC, i.value LIMIT 1) END AS full_phone,
+            CASE WHEN b.code IS NOT NULL THEN coalesce(t.tg_user_id::text, (SELECT i.value FROM crm_customer_identities i WHERE i.customer_id = c.customer_id AND i.kind = 'tg_user_id' ORDER BY i.last_seen DESC, i.value LIMIT 1)) END AS full_tg
        FROM crm_customers c LEFT JOIN crm_wa_contacts w ON w.customer_id = c.customer_id
        LEFT JOIN crm_tg_contacts t ON t.customer_id = c.customer_id
+       LEFT JOIN crm_buyer_links l ON l.customer_id = c.customer_id
+       LEFT JOIN crm_erp_buyers b ON b.code = l.buyer_code
       WHERE c.customer_id = ANY($1::text[])`,
     [ids],
   );
@@ -139,14 +205,22 @@ export async function buildCustomers(db: Db, now: Date): Promise<CloudCustomers>
       consent: r.consent === "granted" || r.consent === "revoked" ? r.consent : null,
       counts: { in: r.n_in, out: r.n_out, echo: r.n_echo, open: r.n_open, inquiries: r.n_inq, dispatches: r.n_disp },
       last_at: lastAt.get(id) ?? null,
+      buyer_code: r.buyer_code,
+      buyer_how: r.buyer_code ? r.buyer_how : null,
+      phone_full: r.buyer_code ? plusDigits(r.full_wa ?? r.full_phone) : null,
+      tg_user_id: r.buyer_code && r.full_tg && /^[1-9][0-9]{0,19}$/u.test(r.full_tg) ? r.full_tg : null,
     }];
   });
   const listedIds = new Set(customers.map((c) => c.customer_id));
-  const dealList = listed.filter((d) => listedIds.has(d.customer_id));
+  const buyerOf = new Map(customers.filter((c) => c.buyer_code !== null).map((c) => [c.customer_id, c.buyer_code!]));
+  const dealList = await withErp(db, listed.filter((d) => listedIds.has(d.customer_id)), buyerOf);
 
-  const { rows: disp } = await db.query<{ dispatch_id: string; customer_id: string; data: Record<string, unknown>; status: string; created_at: Date | string; decided_at: Date | string | null; decided_by: string | null }>(
-    `SELECT dispatch_id, customer_id, data, status, created_at, decided_at, decided_by FROM (
-       SELECT dispatch_id, data->'recipient_ids'->>0 AS customer_id, data, status, created_at, decided_at, decided_by,
+  const { rows: disp } = await db.query<{
+    dispatch_id: string; customer_id: string; data: Record<string, unknown>; status: string; created_at: Date | string; decided_at: Date | string | null; decided_by: string | null;
+    send_state: string | null; sent_at: Date | string | null; send_error: string | null;
+  }>(
+    `SELECT dispatch_id, customer_id, data, status, created_at, decided_at, decided_by, send_state, sent_at, send_error FROM (
+       SELECT dispatch_id, data->'recipient_ids'->>0 AS customer_id, data, status, created_at, decided_at, decided_by, send_state, sent_at, send_error,
               row_number() OVER (PARTITION BY data->'recipient_ids'->>0 ORDER BY created_at DESC, dispatch_id DESC) AS n
          FROM crm_dispatches WHERE data->'recipient_ids'->>0 = ANY($1::text[]) AND (status = 'pending_approval' OR created_at >= $2)
      ) x WHERE n <= $3 ORDER BY created_at DESC, dispatch_id DESC`,
@@ -162,6 +236,9 @@ export async function buildCustomers(db: Db, now: Date): Promise<CloudCustomers>
     decided_by: d.decided_by,
     body: String(d.data.body ?? "").slice(0, MAX_DISPATCH_BODY),
     lots: Array.isArray(d.data.lot_keys) ? d.data.lot_keys.length : 0,
+    send_state: (SEND_STATES as readonly string[]).includes(d.send_state ?? "") ? (d.send_state as CloudCustomerDispatch["send_state"]) : null,
+    sent_at: iso(d.sent_at),
+    send_error: d.send_error ? d.send_error.slice(0, 300) : null,
   }));
 
   return {
@@ -169,10 +246,86 @@ export async function buildCustomers(db: Db, now: Date): Promise<CloudCustomers>
     generated_at,
     days: CUSTOMER_DAYS,
     window_hours: WINDOW_HOURS,
+    channels,
     customers,
     deals: dealList,
     events: await deals.listEvents(dealList.map((d) => d.deal_id)),
     notes: await deals.listNotes([...listedIds]),
     dispatches,
   };
+}
+
+/** One contract number's lines (a contract may cover several vehicles) as a deal sees it. */
+function dealErp(no: string, lines: readonly ContractRow[]): CloudDealErp & { last_paid_date: string | null; amount_krw: number | null; paid: boolean; terminated: boolean } {
+  const max = (xs: Array<string | null>) => xs.reduce<string | null>((m, x) => (x !== null && (m === null || x > m) ? x : m), null);
+  const status = lines.some((l) => l.status === "진행") ? "진행" : lines.some((l) => l.status === "완납") ? "완납" : "종결";
+  const amounts = lines.map((l) => (l.amount_krw === null ? null : Number(l.amount_krw)));
+  const received_krw = lines.reduce((s, l) => s + Number(l.received_krw ?? 0), 0);
+  const terminated = lines.every((l) => l.close_kind === "terminated");
+  return {
+    contract_no: no,
+    status,
+    received_krw,
+    unpaid_krw: lines.reduce((s, l) => s + contractUnpaid({ status: l.status, amount_krw: l.amount_krw === null ? null : Number(l.amount_krw), received_krw: Number(l.received_krw ?? 0) }), 0),
+    paid_date: status === "진행" ? null : max(lines.map((l) => l.paid_date)),
+    shipped: lines.every((l) => l.shipped === true),
+    out_date: max(lines.map((l) => l.out_date)),
+    last_paid_date: max(lines.map((l) => l.last_paid_date)),
+    amount_krw: amounts.some((a) => a !== null) ? amounts.reduce<number>((s, a) => s + (a ?? 0), 0) : null,
+    // paid in full: 완납, or closed as final (완결 = paid and shipped)
+    paid: lines.every((l) => l.status === "완납" || (l.status === "종결" && l.close_kind === "final")),
+    terminated,
+  };
+}
+
+/**
+ * The deals with their ERP suggestions (Q94): `erp` when erp_ref names an imported contract; `erp_candidates` (up to 5,
+ * newest first) for a deal without one - contracts of its customer's buyer with a number, not terminated, held by no
+ * deal; `stage_hint` for a deal still open or on hold - the first of: money received and stage < 7 → 7 입금 확인
+ * (received, last payment day), paid in full and stage < 10 → 10 완납 확인 (contract amount, paid day), shipped and stage
+ * < 13 → 13 출고 (out day). A terminated contract suggests nothing.
+ */
+async function withErp(db: Db, list: readonly Deal[], buyerOf: ReadonlyMap<string, string>): Promise<CloudDeal[]> {
+  if (!list.length) return [];
+  const { rows: refs } = await db.query<{ deal_id: string; erp_ref: string }>("SELECT deal_id, erp_ref FROM crm_deals WHERE deal_id = ANY($1::text[]) AND erp_ref IS NOT NULL", [list.map((d) => d.deal_id)]);
+  const refOf = new Map(refs.map((r) => [r.deal_id, r.erp_ref]));
+  const { rows: lines } = refs.length
+    ? await db.query<ContractRow>(`SELECT ${CONTRACT_COLUMNS} FROM crm_erp_contracts WHERE contract_no = ANY($1::text[]) ORDER BY erp_vid`, [[...new Set(refOf.values())]])
+    : { rows: [] as ContractRow[] };
+  const linesOf = new Map<string, ContractRow[]>();
+  for (const l of lines) linesOf.set(l.contract_no!, [...(linesOf.get(l.contract_no!) ?? []), l]);
+  const needs = [...new Set(list.filter((d) => !linesOf.has(refOf.get(d.deal_id) ?? "") && d.status !== "cancelled" && buyerOf.has(d.customer_id)).map((d) => buyerOf.get(d.customer_id)!))];
+  const { rows: open } = needs.length
+    ? await db.query<{ buyer_code: string; no: string; date: string | null; model: string | null; amount_krw: number | null }>(
+        `SELECT k.buyer_code, k.contract_no AS no, to_char(max(k.contract_date), 'YYYY-MM-DD') AS date,
+                string_agg(DISTINCT k.model, ' · ' ORDER BY k.model) AS model, sum(k.amount_krw)::float8 AS amount_krw
+           FROM crm_erp_contracts k
+          WHERE k.buyer_code = ANY($1::text[]) AND k.contract_no IS NOT NULL AND k.close_kind IS DISTINCT FROM 'terminated'
+            AND NOT EXISTS (SELECT 1 FROM crm_deals d WHERE d.erp_ref = k.contract_no)
+          GROUP BY k.buyer_code, k.contract_no`,
+        [needs],
+      )
+    : { rows: [] };
+  const candidatesOf = new Map<string, CloudErpCandidate[]>();
+  for (const r of open) candidatesOf.set(r.buyer_code, [...(candidatesOf.get(r.buyer_code) ?? []), { no: r.no, date: r.date, model: r.model, amount_krw: r.amount_krw === null ? null : Number(r.amount_krw) }]);
+  for (const xs of candidatesOf.values()) xs.sort((a, b) => (b.date ?? "").localeCompare(a.date ?? "") || b.no.localeCompare(a.no));
+
+  return list.map((d) => {
+    const ref = refOf.get(d.deal_id);
+    const mine = ref ? linesOf.get(ref) : undefined;
+    const e = mine ? dealErp(ref!, mine) : null;
+    let stage_hint: CloudStageHint | null = null;
+    if (e && !e.terminated && MOVABLE.has(d.status)) {
+      if (e.received_krw > 0 && d.stage < 7) stage_hint = { to: 7, why: "입금 확인", amount_krw: e.received_krw, date: e.last_paid_date ?? e.paid_date };
+      else if (e.paid && d.stage < 10) stage_hint = { to: 10, why: "완납 확인", amount_krw: e.amount_krw ?? e.received_krw, date: e.paid_date };
+      else if (e.shipped && d.stage < 13) stage_hint = { to: 13, why: "출고", amount_krw: null, date: e.out_date };
+    }
+    const code = buyerOf.get(d.customer_id);
+    return {
+      ...d,
+      erp: e ? { contract_no: e.contract_no, status: e.status, received_krw: e.received_krw, unpaid_krw: e.unpaid_krw, paid_date: e.paid_date, shipped: e.shipped, out_date: e.out_date } : null,
+      erp_candidates: !e && d.status !== "cancelled" && code ? (candidatesOf.get(code) ?? []).slice(0, 5) : [],
+      stage_hint,
+    };
+  });
 }

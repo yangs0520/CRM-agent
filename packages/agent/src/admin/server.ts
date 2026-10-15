@@ -226,6 +226,7 @@ export function makeAdminServer(store: SettingsStore, opts: AdminServerOptions =
         csrf,
         nav,
         approvalsHref: approvals ? APPROVAL_PATHS.page : null,
+        telegramSend: approvals?.telegramSend === true,
         now: opts.now,
         claude: async () => {
           const cfg = await store.loadConfig();

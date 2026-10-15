@@ -666,7 +666,7 @@ export class TelegramRepository {
     );
   }
 
-  /** The newest live customer message (the 0.9.2 24-hour rule); last_inbound_at only moves forward. */
+  /** The newest live customer message (shown on the screen); last_inbound_at only moves forward. */
   async touchTgInbound(customerId: string, at: string, q: Queryable = this.db): Promise<void> {
     await q.query(
       "UPDATE crm_tg_contacts SET last_inbound_at = greatest(coalesce(last_inbound_at, $2::timestamptz), $2::timestamptz) WHERE customer_id = $1",

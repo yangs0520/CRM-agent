@@ -3,7 +3,9 @@
  * (shape, redaction), the requests it writes (approve / reject / relabel / state and every refusal), change-only
  * uploads, the metadata token cache and the `crm cloud-sync` command; and a Telegram customer (kit 0.9.0, receive
  * only) on every screen: the exported fields, the names masked, the draft and approval refusals, the admin screen.
- * Synthetic data only.
+ * Kit 0.10.0: buyers.json (the ERP mirror, written directly into the crm_erp_* tables), the whole numbers only for
+ * linked customers (Q91), the buyer requests, Telegram drafts and approvals with TG_SEND_ENABLED on and off, the ERP
+ * sync's force flag and the deal suggestions (Q94). Synthetic data only.
  */
 import { mkdtempSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { request as httpRequest, type Server } from "node:http";
@@ -13,8 +15,13 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { main } from "../src/cli.js";
 import { AaaNormBackend } from "../src/cloud/aaa-norm.js";
-import { buildCloudState, checkRequest, CloudBridge, internalPrice, parseApprovers, passLine, STATE_FILES, TESTS_PREFIX, type CloudApprovals, type CloudDone, type CloudMessages, type CloudSummary } from "../src/cloud/bridge.js";
+import {
+  buildCloudState, checkRequest, CloudBridge, internalPrice, parseApprovers, passLine, REQUEST_KINDS, STATE_FILES, TESTS_PREFIX,
+  type CloudApprovals, type CloudBridgeOptions, type CloudDone, type CloudMessages, type CloudSummary, type ErpSyncLike,
+} from "../src/cloud/bridge.js";
 import type { CloudCustomers } from "../src/cloud/customers.js";
+import { buildBuyers, MAX_BUYERS, MAX_CONTRACTS, type CloudBuyers } from "../src/cloud/buyers.js";
+import { relinkBuyers } from "../src/buyers/link.js";
 import { InquiryExporter, type CloudInquiries, type CloudTestFile } from "../src/cloud/inquiries.js";
 import { GcsClient, GcsError, metadataTokenProvider } from "../src/cloud/gcs.js";
 import { MqBackend } from "../src/cloud/mq-backend.js";
@@ -27,12 +34,12 @@ import { startAdminServer } from "../src/admin/server.js";
 import { customerAliases } from "../src/messages/aliases.js";
 import { hitsFromExtraction, type ClaudeMessageLabeler } from "../src/messages/claude.js";
 import { CrmRepository, DealRepository, MessageRepository, SettingsStore, type Db } from "../src/storage/index.js";
-import { DispatchApprovals } from "../src/v6/approvals.js";
+import { DispatchApprovals, telegramSendFromEnv } from "../src/v6/approvals.js";
 import { channelDecision } from "../src/v6/channels.js";
 import { KIT_VERSION } from "../src/version.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 import { AAA_LIVE_DATE, putAaaDay, seedCloud, seedTelegram, seedTelegramSenders, SEED_EMAIL, SEED_KEY, SEED_PHONE, SEED_TG } from "./helpers/cloud-seed.js";
-import { tgExternalId } from "../src/storage/telegram.js";
+import { TelegramRepository, tgExternalId } from "../src/storage/telegram.js";
 import { startGcsMock, type GcsMock } from "./helpers/gcs-mock.js";
 
 const NOW = new Date("2026-10-11T03:00:00.000Z"); // 12:00 KST
@@ -135,7 +142,7 @@ describe("bridge passes", () => {
     const { inbound } = await seed();
     const b = bridge();
     const first = await b.runOnce();
-    expect(first).toMatchObject({ requests: 0, uploaded: ["approvals", "messages", "inquiries", "customers", "summary"], pending_approvals: 1, messages: 2, inquiries: 1, customers: 1, deals: 0 });
+    expect(first).toMatchObject({ requests: 0, uploaded: ["approvals", "messages", "inquiries", "customers", "buyers", "summary"], pending_approvals: 1, messages: 2, inquiries: 1, customers: 1, deals: 0, buyers: 0 });
     expect((gcs.json(STATE_FILES.summary) as CloudSummary).counts.pending_approvals).toBe(1);
     expect((gcs.json(STATE_FILES.messages) as CloudMessages).messages).toHaveLength(2);
     expect((gcs.json(STATE_FILES.approvals) as CloudApprovals).pending).toHaveLength(1);
@@ -144,11 +151,11 @@ describe("bridge passes", () => {
     const later = bridge({ now: () => new Date(NOW.getTime() + 60_000) });
     expect((await later.runOnce()).uploaded).toEqual([]); // a new process compares with the bucket
     expect((await b.runOnce()).uploaded).toEqual([]);
-    expect([gcs.writes(STATE_FILES.summary), gcs.writes(STATE_FILES.messages), gcs.writes(STATE_FILES.approvals), gcs.writes(STATE_FILES.inquiries), gcs.writes(STATE_FILES.customers)]).toEqual([1, 1, 1, 1, 1]);
+    expect([gcs.writes(STATE_FILES.summary), gcs.writes(STATE_FILES.messages), gcs.writes(STATE_FILES.approvals), gcs.writes(STATE_FILES.inquiries), gcs.writes(STATE_FILES.customers), gcs.writes(STATE_FILES.buyers)]).toEqual([1, 1, 1, 1, 1, 1]);
     // a state change: messages, customers (open count) and summary (unprocessed count) change, approvals not
     await new MessageRepository(db).setState(inbound, { state: "doing", by: "kim" });
     expect((await b.runOnce()).uploaded).toEqual(["messages", "customers", "summary"]);
-    expect(passLine(await b.runOnce())).toBe("cloud-sync requests=0 ok=0 rejected=0 deferred=0 uploaded=- pending_approvals=1 messages=2 inquiries=1 customers=1 deals=0 auto_moves=0");
+    expect(passLine(await b.runOnce())).toBe("cloud-sync requests=0 ok=0 rejected=0 deferred=0 uploaded=- pending_approvals=1 messages=2 inquiries=1 customers=1 deals=0 auto_moves=0 buyers=0");
   });
 
   it("rewrites summary.json on the heartbeat even when unchanged", async () => {
@@ -295,7 +302,11 @@ describe("requests", () => {
     expect(done("reqBroken001")).toBeNull();
     expect((await broken.runOnce()).rejected).toBe(1);
     expect(done("reqBroken001")?.error).toBe("처리하지 못했습니다 — VM 로그를 확인하세요");
-    expect(lines).toEqual(["cloud-sync request reqBroken001 error=TypeError attempt=1", "cloud-sync request reqBroken001 error=TypeError attempt=2", "cloud-sync request reqBroken001 error=TypeError attempt=3"]);
+    // the buyer relink (a transaction too) fails once and waits for its next interval
+    expect(lines).toEqual([
+      "cloud-sync request reqBroken001 error=TypeError attempt=1", "cloud-sync relink error=TypeError",
+      "cloud-sync request reqBroken001 error=TypeError attempt=2", "cloud-sync request reqBroken001 error=TypeError attempt=3",
+    ]);
   });
 
   it("two passes at once apply each request once; an answer whose upload failed is written again, never applied again", async () => {
@@ -835,7 +846,16 @@ describe("crm cloud-sync", () => {
     try {
       const env = { CRM_GCS_API_BASE: gcs.base, CRM_GCE_METADATA_URL: gcs.tokenUrl, CRM_CLOUD_APPROVERS: APPROVER };
       expect(await main(["--pglite", dir, "cloud-sync", "--bucket", gcs.bucket, "--once"], env)).toBe(0);
-      expect(out.at(-1)).toBe("cloud-sync requests=0 ok=0 rejected=0 deferred=0 uploaded=approvals,messages,inquiries,customers,summary pending_approvals=0 messages=0 inquiries=0 customers=0 deals=0 auto_moves=0");
+      expect(out.at(-1)).toBe("cloud-sync requests=0 ok=0 rejected=0 deferred=0 uploaded=approvals,messages,inquiries,customers,buyers,summary pending_approvals=0 messages=0 inquiries=0 customers=0 deals=0 auto_moves=0 buyers=0");
+      // no ERP_DRIVE_FOLDER, no TG_SEND_ENABLED: no ERP, no Telegram sending
+      expect((gcs.json(STATE_FILES.buyers) as CloudBuyers).erp.configured).toBe(false);
+      expect((gcs.json(STATE_FILES.customers) as CloudCustomers).channels).toEqual({ telegram_send: false, whatsapp_send: false });
+      // TG_SEND_ENABLED=true reaches the screen files; anything but true / false / 1 / 0 stops the command
+      expect(await main(["--pglite", dir, "cloud-sync", "--bucket", gcs.bucket, "--once"], { ...env, TG_SEND_ENABLED: "true" })).toBe(0);
+      expect((gcs.json(STATE_FILES.customers) as CloudCustomers).channels).toEqual({ telegram_send: true, whatsapp_send: false });
+      expect((gcs.json(STATE_FILES.buyers) as CloudBuyers).telegram.send_enabled).toBe(true);
+      expect(await main(["--pglite", dir, "cloud-sync", "--bucket", gcs.bucket, "--once"], { ...env, TG_SEND_ENABLED: "yes" })).toBe(2);
+      expect(err.join("\n")).toContain("TG_SEND_ENABLED must be true or false");
       expect((gcs.json(STATE_FILES.inquiries) as CloudInquiries).backend).toEqual({ kind: "none", bucket: null, dates: [], latest: null, error: null });
       expect((gcs.json(STATE_FILES.summary) as CloudSummary).kit_version).toBe(KIT_VERSION);
       expect(await main(["--pglite", dir, "cloud-sync", "--once"], {})).toBe(2);
@@ -896,6 +916,7 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
       {
         customer_id: "C1", name: "Test Aziz", phone_last4: "4567", tg_last4: null, country: "UZ", lang: "ru", channel: "whatsapp", quote_currency: null, since: "2026-09-01T00:00:00.000Z", // its first message
         last_in_at: "2026-10-11T01:00:00.000Z", consent: null, counts: { in: 2, out: 1, echo: 0, open: 1, inquiries: 1, dispatches: 1 }, last_at: NOW.toISOString(),
+        buyer_code: null, buyer_how: null, phone_full: null, tg_user_id: null, // not linked to an ERP buyer: last four digits only (Q91)
       },
     ]);
     expect(c.deals.map((x) => [x.deal_id, x.stage, x.status])).toEqual([["D-0001", 1, "open"]]);
@@ -1072,17 +1093,17 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
   });
 });
 
-describe("Telegram customers (kit 0.9.0: receive only)", () => {
-  const TG_DRAFT_REFUSAL = "Telegram 발송은 아직 꺼져 있습니다(키트 0.9.2 예정) — Telegram Web 에서 직접 답하세요";
-  const TG_APPROVE_REFUSAL = "Telegram 발송은 아직 없습니다 — 반려하세요";
+describe("Telegram customers (kit 0.9.0 receive; 0.10.0: sending refused while TG_SEND_ENABLED is false, the default)", () => {
+  const TG_DRAFT_REFUSAL = "Telegram 발송이 꺼져 있습니다 — VM 에서 sudo g9crm tg send on";
+  const TG_APPROVE_REFUSAL = TG_DRAFT_REFUSAL;
   const C = SEED_TG.customer_id;
   const pass = (now: () => Date = () => NOW) => bridge({ now }).runOnce();
 
   /** The loopback admin screen over this test's database. */
-  async function adminServer(extra: { messageLabeler?: () => ClaudeMessageLabeler } = {}): Promise<{ call: (method: string, path: string, body?: string) => Promise<{ status: number; text: string }>; close: () => Promise<void>; store: SettingsStore }> {
+  async function adminServer(extra: { messageLabeler?: () => ClaudeMessageLabeler; telegramSend?: boolean } = {}): Promise<{ call: (method: string, path: string, body?: string) => Promise<{ status: number; text: string }>; close: () => Promise<void>; store: SettingsStore }> {
     const store = new SettingsStore(db, "postgresql://db.internal:5432/crm");
     const server: Server = await startAdminServer(store, {
-      port: 0, approvals: new DispatchApprovals(new CrmRepository(db), () => NOW.toISOString()), messages: new MessageRepository(db), now: () => NOW,
+      port: 0, approvals: new DispatchApprovals(new CrmRepository(db), () => NOW.toISOString(), { telegramSend: extra.telegramSend === true }), messages: new MessageRepository(db), now: () => NOW,
       ...(extra.messageLabeler ? { messageLabeler: extra.messageLabeler } : {}),
     });
     const { port } = server.address() as AddressInfo;
@@ -1128,6 +1149,7 @@ describe("Telegram customers (kit 0.9.0: receive only)", () => {
     expect(card).toEqual({
       customer_id: C, name: "Rustam Testov", phone_last4: null, tg_last4: "1234", country: null, lang: "ru", channel: "telegram", quote_currency: null, since: "2026-10-11T00:30:00.000Z",
       last_in_at: "2026-10-11T02:40:00.000Z", consent: null, counts: { in: 3, out: 0, echo: 1, open: 3, inquiries: 1, dispatches: 0 }, last_at: "2026-10-11T02:40:00.000Z",
+      buyer_code: null, buyer_how: null, phone_full: null, tg_user_id: null,
     });
     expect(state.customers.customers.find((c) => c.customer_id === "C1")).toMatchObject({ tg_last4: null, last_in_at: "2026-10-11T01:00:00.000Z" });
     // inquiries.json: source telegram, the customer with channel and tail, the text masked
@@ -1209,7 +1231,7 @@ describe("Telegram customers (kit 0.9.0: receive only)", () => {
     expect(rows.map((d) => d.dispatch_id).sort()).toEqual(["D1", "draft-draftWa00001"]);
   });
 
-  it("a Telegram dispatch cannot be approved (DispatchApprovals, DISPATCH_APPROVE, the admin screen): refused, nothing enqueued; rejecting it works", async () => {
+  it("a Telegram dispatch cannot be approved while sending is off (DispatchApprovals, DISPATCH_APPROVE, the admin screen): refused, nothing enqueued; rejecting it works", async () => {
     await seed();
     await seedTelegram(db);
     const crm = new CrmRepository(db);
@@ -1227,9 +1249,10 @@ describe("Telegram customers (kit 0.9.0: receive only)", () => {
     try {
       const page = (await admin.call("GET", "/approvals")).text;
       expect(page).toContain("채널 Telegram");
-      expect(page).toContain("Telegram 발송은 아직 없습니다 — 반려하세요");
+      expect(page).toContain("Telegram 발송이 꺼져 있습니다 — VM 에서 sudo g9crm tg send on — 켜기 전에는 승인할 수 없습니다(반려는 됩니다)");
       expect(page).toContain(">승인 — 보내기</button>"); // the button text stays
-      expect(page.match(/Telegram 발송은 아직 없습니다/g)).toHaveLength(1); // only the Telegram card
+      expect(page.match(/Telegram 발송이 꺼져 있습니다/g)).toHaveLength(1); // only the Telegram card
+      expect(page).not.toContain("0.9.2");
       const token = /name="csrf" value="([^"]+)"/.exec(page)![1]!;
       const res = await admin.call("POST", "/approvals/decide", new URLSearchParams({ csrf: token, dispatch_id: "DTG1", decision: "approve", by: "kim" }).toString());
       expect(res.status).toBe(400);
@@ -1266,7 +1289,7 @@ describe("Telegram customers (kit 0.9.0: receive only)", () => {
     expect(await customerAliases(db, [])).toEqual(new Map());
   });
 
-  it("admin screen: the Telegram row (TG …1234, no phone), the echo label, edited / deleted marks, no sending before 0.9.2; WhatsApp customers as before", async () => {
+  it("admin screen: the Telegram row (TG …1234, no phone), the echo label, edited / deleted marks, the 발송 row follows TG_SEND_ENABLED; WhatsApp customers as before", async () => {
     const { inbound } = await seed();
     const tg = await seedTelegram(db);
     // the customer sent /stop on Telegram (the worker records the withdrawal with channel telegram)
@@ -1276,7 +1299,7 @@ describe("Telegram customers (kit 0.9.0: receive only)", () => {
       const thread = (await admin.call("GET", `/messages/thread?customer=${C}&focus=${tg.edited}`)).text;
       for (const s of [
         "Telegram 자동 등록", "<b>Telegram</b><span><span class=\"mono\">TG …1234</span> <span class=\"muted\">· Business 연결</span>", "(연결: Telegram ID · Telegram 사용자 이름)",
-        "<bdi>Rustam Testov</bdi> <span class=\"muted\">(Telegram 프로필에서 추출)</span>", "<b>발송</b>", "Telegram 발송은 0.9.2 부터 — Telegram Web 에서 답하세요 — 고객의 마지막 메시지 10-11 11:40 KST",
+        "<bdi>Rustam Testov</bdi> <span class=\"muted\">(Telegram 프로필에서 추출)</span>", "<b>발송</b>", "Telegram 발송이 꺼져 있습니다 — VM 에서 sudo g9crm tg send on — 그 전에는 Telegram Web 에서 답하세요 — 고객의 마지막 메시지 10-11 11:40 KST",
         "수신 3 · 발신 0 · 회사 Telegram 계정 1 · 미처리 3", "회사 Telegram 계정에서 보냄 (직원) · 분류 안 함", "수정됨 10-11 11:05", "삭제됨 10-11 11:21", "고치기 전 내용 1개", "Camry 2019 price please?",
         "대화 <span class=\"muted\">· Telegram · 4건</span>", "Telegram 전체 — 수신 거부 (10-11 11:45)",
       ]) expect(thread, s).toContain(s);
@@ -1292,8 +1315,18 @@ describe("Telegram customers (kit 0.9.0: receive only)", () => {
       const wa = (await admin.call("GET", `/messages/thread?focus=${inbound}`)).text;
       for (const s of ["<b>WhatsApp</b>", "+998 ••• 4567", "<b>24시간 창</b>", "수신 2 · 발신 1 · 휴대폰 앱 0 · 미처리 2"]) expect(wa, s).toContain(s);
       expect(wa).not.toContain("Telegram");
+      expect(thread).not.toContain("0.9.2");
     } finally {
       await admin.close();
+    }
+    // TG_SEND_ENABLED=true: approved drafts go out from the company account, no 24-hour window
+    const on = await adminServer({ telegramSend: true });
+    try {
+      const thread = (await on.call("GET", `/messages/thread?customer=${C}&focus=${tg.edited}`)).text;
+      expect(thread).toContain("켜짐 — 승인한 초안을 회사 Telegram 계정으로 보냄(24시간 제한 없음) — 고객의 마지막 메시지 10-11 11:40 KST");
+      expect(thread).not.toContain("Telegram 발송이 꺼져 있습니다");
+    } finally {
+      await on.close();
     }
   });
 
@@ -1356,6 +1389,7 @@ describe("Telegram customers (kit 0.9.0: receive only)", () => {
         "@사용자 이름은 바뀔 수 있어 고객을 찾는 데 쓰지 않고 화면에도 보이지 않습니다(메시지 속 이름 가리기에만 씀)",
         "언어 = 고객 앱의 언어 설정이 한국어 · 러시아어 · 아랍어이면 그 언어, 그 밖에는 첫 문자 메시지에서 판별(/start 같은 봇 명령은 빼고)",
         "회사 계정에서 보낸 메시지(직원 · 자동 · 예약 메시지 · 봇)는 분류하지 않습니다",
+        "발송: VM 에서 sudo g9crm tg send on 이면 담당자가 승인한 초안을 회사 Telegram 계정(VM 의 로그인 세션)으로 보냅니다 — 꺼져 있으면 Telegram Web 에서 답하세요.",
       ]) expect(thread, s).toContain(s);
       expect(thread).not.toContain("표시용으로만");
       // the list: the sender per echo, the customer's automatic reply marked, no 수정됨 on the live location
@@ -1393,5 +1427,512 @@ describe("Telegram customers (kit 0.9.0: receive only)", () => {
     } finally {
       await admin.close();
     }
+  });
+});
+
+describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, Telegram sending, deal suggestions)", () => {
+  const KZ = "KZ.TEST BUYER";
+  const AE = "AE.EXAMPLE TRADING";
+  const OTHER = "KZ.OTHER BUYER";
+  const LEGACY = "TEST-LEGACY-01";
+  const TG_SEND_REFUSED = "Telegram 발송이 꺼져 있습니다 — VM 에서 sudo g9crm tg send on";
+  /** 09:30 KST on 10-11: stock days run to 2026-10-11. */
+  const IMPORTED_AT = "2026-10-11T00:30:00.000Z";
+  const C = SEED_TG.customer_id;
+  const KZC = "CWA-kz0001";
+  const customers = () => gcs.json(STATE_FILES.customers) as CloudCustomers;
+  const buyers = () => gcs.json(STATE_FILES.buyers) as CloudBuyers;
+  const buyerOf = (code: string) => buyers().buyers.find((b) => b.code === code)!;
+  const card = (id: string) => customers().customers.find((c) => c.customer_id === id);
+  const makeBridge = (o: Partial<CloudBridgeOptions> = {}) => new CloudBridge(db, { store: client(), approvers: [APPROVER], now: () => NOW, heartbeatSeconds: 0, log: () => {}, ...o });
+  const pass = (o: Partial<CloudBridgeOptions> = {}) => makeBridge(o).runOnce();
+  const on = { telegramSend: true } as const;
+  const answers = (ids: readonly string[]) => Object.fromEntries(ids.map((id) => [id, done(id) === null ? "(none)" : done(id)!.ok ? "ok" : done(id)!.error]));
+
+  type Line = {
+    no?: string | null; date: string; model: string; year: number; vin?: string | null; amount: number | null; usd?: number | null; received: number; lastPaid?: string | null;
+    status: "진행" | "완납" | "종결"; close?: "final" | "terminated" | null; paid?: string | null; in?: string | null; out?: string | null; shipped?: boolean; doc?: string | null;
+  };
+  async function contract(importId: string, vid: string, buyer: string, k: Line): Promise<void> {
+    await db.query(
+      `INSERT INTO crm_erp_contracts (erp_vid, buyer_code, contract_no, contract_date, model, year, vin_tail, amount_krw, amount_usd, received_krw, last_paid_date,
+         status, close_kind, paid_date, in_date, out_date, shipped, doc, import_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
+      [vid, buyer, k.no ?? null, k.date, k.model, k.year, k.vin ?? null, k.amount, k.usd ?? null, k.received, k.lastPaid ?? null, k.status, k.close ?? null, k.paid ?? null, k.in ?? null, k.out ?? null, k.shipped ?? false, k.doc ?? null, importId],
+    );
+  }
+
+  /** The mirror of one day-close ledger: four buyers (standard codes and a legacy one) and six contract lines. */
+  async function seedErp(): Promise<string> {
+    const { rows } = await db.query<{ id: string }>(
+      `INSERT INTO crm_erp_imports (source, file_id, file_name, close_date, md5, imported_at, status, buyers, contracts)
+       VALUES ('drive', 'file-test-0001', '재고관리대장_원장_마감_20261010.json', '2026-10-10', '0123456789abcdef0123456789abcdef', $1, 'ok', 4, 6) RETURNING import_id::text AS id`,
+      [IMPORTED_AT],
+    );
+    const id = rows[0]!.id;
+    const buyer = (b: { code: string; iso: string | null; name: string; phone?: string; messenger?: string; email?: string; phones?: string[]; aliases?: string[]; legacy?: boolean }) =>
+      db.query("INSERT INTO crm_erp_buyers (code, iso, name, phone, messenger, email, phones, aliases, legacy, import_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", [
+        b.code, b.iso, b.name, b.phone ?? null, b.messenger ?? null, b.email ?? null, b.phones ?? [], JSON.stringify(b.aliases ?? []), b.legacy ?? false, id,
+      ]);
+    await buyer({ code: KZ, iso: "KZ", name: "TEST BUYER", phone: "+7 700 000 0001", messenger: "Telegram @kz_test_buyer", email: "kz.test@example.com", phones: ["77000000001"], aliases: ["KZ.TEST BUYR"] });
+    await buyer({ code: AE, iso: "AE", name: "EXAMPLE TRADING", phone: "+971 50 000 0001", phones: ["971500000001"] });
+    await buyer({ code: OTHER, iso: "KZ", name: "OTHER BUYER", phones: ["77000000003"] });
+    await buyer({ code: LEGACY, iso: null, name: LEGACY, legacy: true });
+    await contract(id, "V1", KZ, { no: "G9_20261001-1", date: "2026-10-01", model: "Kia Sorento", year: 2021, vin: "A12345", amount: 30_000_000, received: 10_000_000, lastPaid: "2026-10-03", status: "진행", in: "2026-08-28", doc: "P/I" });
+    await contract(id, "V2", KZ, { no: "G9_20260915-2", date: "2026-09-15", model: "Hyundai Porter 2", year: 2020, vin: "B23456", amount: 20_000_000, received: 20_000_000, lastPaid: "2026-10-08", status: "완납", paid: "2026-10-08", in: "2026-08-01", out: "2026-10-09", shipped: true, doc: "정식 01차" });
+    await contract(id, "V3", KZ, { no: "G9_20260801-1", date: "2026-08-01", model: "Kia Morning", year: 2019, vin: "C34567", amount: 15_000_000, received: 1_000_000, lastPaid: "2026-08-02", status: "종결", close: "terminated", in: "2026-07-20" });
+    await contract(id, "V4", KZ, { date: "2026-10-05", model: "Hyundai Avante", year: 2022, vin: "D45678", amount: 12_000_000, received: 0, status: "진행", in: "2026-08-01" });
+    await contract(id, "V5", AE, { no: "G9_20261009-1", date: "2026-10-09", model: "Toyota Camry", year: 2020, vin: "E56789", amount: 25_000_000, usd: 18000.5, received: 0, status: "진행", in: "2026-10-01" });
+    await contract(id, "V6", OTHER, { no: "G9_20261008-1", date: "2026-10-08", model: "Kia K5", year: 2021, amount: 18_000_000, received: 18_000_000, lastPaid: "2026-10-09", status: "완납", paid: "2026-10-09", in: "2026-09-20" });
+    return id;
+  }
+
+  /** A WhatsApp customer whose number is the Kazakh buyer's; its message today names the buyer. */
+  async function kzCustomer(): Promise<string> {
+    const messages = new MessageRepository(db);
+    await new CrmRepository(db).upsertCustomer({ customer_id: KZC, name: "Kazakh Test", channel: "whatsapp", phone: "+77000000001", country: "KZ", language: "ru", created_at: "2026-10-01T00:00:00Z" });
+    await messages.linkIdentity("wa_id", "77000000001", KZC, "2026-10-01T00:00:00Z");
+    const id = (await messages.insertMessage({ channel: "whatsapp", external_id: "wamid.KZ1", direction: "in", source: "live", customer_id: KZC, type: "text", sent_at: "2026-10-11T01:30:00Z", text: "Hi, TEST BUYER here, need Sorento 2021 to Almaty" }))!;
+    await messages.touchWindow(KZC, "2026-10-11T01:30:00Z", null);
+    return id;
+  }
+
+  /** The company account's contacts: one with the Kazakh buyer's number, one whose name is the Emirati buyer's (a candidate). */
+  async function tgContacts(): Promise<void> {
+    const add = (id: string, phone: string, first: string, last: string, username: string | null) =>
+      db.query("INSERT INTO crm_tg_account_contacts (user_id, access_hash, phone_e164, first_name, last_name, username, seen_at) VALUES ($1, '-1234567890123', $2, $3, $4, $5, $6)", [id, phone, first, last, username, "2026-10-11T01:00:00Z"]);
+    await add("7000000001", "77000000001", "Kazakh", "Contact", "kz_contact01");
+    await add("7000000002", "971500000002", "Example", "Trading", null);
+  }
+
+  /** A Telegram customer with a message today (identity tg_user_id, profile, last_inbound_at). */
+  async function tgCustomer(id: string, userId: string, name: string): Promise<void> {
+    const messages = new MessageRepository(db);
+    const tg = new TelegramRepository(db);
+    await new CrmRepository(db).upsertCustomer({ customer_id: id, name, channel: "telegram", created_at: "2026-10-05T00:00:00Z" });
+    await messages.linkIdentity("tg_user_id", userId, id, "2026-10-05T00:00:00Z");
+    await tg.upsertTgContact({ customer_id: id, tg_user_id: userId, first_name: name });
+    await messages.insertMessage({ channel: "telegram", external_id: tgExternalId(SEED_TG.owner_user_id, userId, 1), direction: "in", source: "live", customer_id: id, type: "text", sent_at: "2026-10-11T02:30:00Z", text: "Hello" });
+    await tg.touchTgInbound(id, "2026-10-11T02:30:00Z");
+  }
+
+  it("buyers.json: every ERP buyer - Korean country, links, its Telegram contact, contracts newest first with stock bands for unshipped ones, ledger totals - the candidates, the ERP and Telegram lines", async () => {
+    await seedErp();
+    await kzCustomer();
+    await tgContacts();
+    await db.query("INSERT INTO crm_tg_account_status (id, data) VALUES (1, $1)", [JSON.stringify({ connected: true, account: { first_name: "G9 Test", username: "g9_test_account", user_id_last4: "0001" }, contacts_synced_at: "2026-10-11T01:00:00Z", error: null, sent_today: 0 })]);
+    expect(await pass(on)).toMatchObject({ buyers: 4, uploaded: ["approvals", "messages", "inquiries", "customers", "buyers", "summary"] });
+    const b = buyers();
+    expect(b.schema_version).toBe(1);
+    expect(b.erp).toEqual({ configured: true, file_name: "재고관리대장_원장_마감_20261010.json", close_date: "2026-10-10", imported_at: IMPORTED_AT, status: "ok", error: null, buyers: 4, contracts: 6, age_bands: { watch: 30, long: 40, bad: 60 } });
+    expect(b.telegram).toEqual({ send_enabled: true, connected: true, account: { first_name: "G9 Test", username: "g9_test_account", user_id_last4: "0001" }, contacts_synced_at: "2026-10-11T01:00:00.000Z", error: null });
+    expect(b.buyers.map((x) => [x.code, x.country])).toEqual([[AE, "UAE"], [OTHER, "카자흐스탄"], [KZ, "카자흐스탄"], [LEGACY, null]]);
+    expect(buyerOf(KZ)).toEqual({
+      code: KZ, iso: "KZ", country: "카자흐스탄", name: "TEST BUYER", phone: "+7 700 000 0001", messenger: "Telegram @kz_test_buyer", email: "kz.test@example.com",
+      aliases: ["KZ.TEST BUYR"], legacy: false,
+      customers: [{ customer_id: KZC, channel: "whatsapp", how: "phone" }],
+      whatsapp: "+77000000001",
+      telegram: { user_id: "7000000001", username: "kz_contact01", phone: "+77000000001", customer_id: null },
+      contracts: [
+        { vid: "V4", no: null, date: "2026-10-05", model: "Hyundai Avante", year: 2022, vin_tail: "D45678", amount_krw: 12_000_000, amount_usd: null, received_krw: 0, unpaid_krw: 12_000_000, status: "진행", close_kind: null, paid_date: null, last_paid_date: null, in_date: "2026-08-01", out_date: null, shipped: false, stock_days: 71, band: "bad", doc: null },
+        { vid: "V1", no: "G9_20261001-1", date: "2026-10-01", model: "Kia Sorento", year: 2021, vin_tail: "A12345", amount_krw: 30_000_000, amount_usd: null, received_krw: 10_000_000, unpaid_krw: 20_000_000, status: "진행", close_kind: null, paid_date: null, last_paid_date: "2026-10-03", in_date: "2026-08-28", out_date: null, shipped: false, stock_days: 44, band: "long", doc: "P/I" },
+        { vid: "V2", no: "G9_20260915-2", date: "2026-09-15", model: "Hyundai Porter 2", year: 2020, vin_tail: "B23456", amount_krw: 20_000_000, amount_usd: null, received_krw: 20_000_000, unpaid_krw: 0, status: "완납", close_kind: null, paid_date: "2026-10-08", last_paid_date: "2026-10-08", in_date: "2026-08-01", out_date: "2026-10-09", shipped: true, stock_days: null, band: null, doc: "정식 01차" },
+        { vid: "V3", no: "G9_20260801-1", date: "2026-08-01", model: "Kia Morning", year: 2019, vin_tail: "C34567", amount_krw: 15_000_000, amount_usd: null, received_krw: 1_000_000, unpaid_krw: 0, status: "종결", close_kind: "terminated", paid_date: null, last_paid_date: "2026-08-02", in_date: "2026-07-20", out_date: null, shipped: false, stock_days: null, band: null, doc: null },
+      ],
+      // the terminated contract counts as closed and stays out of the amounts; the worst unshipped stock decides the band
+      totals: { contracts: 4, open: 2, paid: 1, closed: 1, billed_krw: 62_000_000, received_krw: 30_000_000, unpaid_krw: 32_000_000, last_contract_date: "2026-10-05", last_paid_date: "2026-10-08", max_stock_days: 71, band: "bad" },
+    });
+    expect(buyerOf(AE)).toMatchObject({
+      iso: "AE", country: "UAE", customers: [], whatsapp: "+971500000001", telegram: null, aliases: [], legacy: false,
+      contracts: [{ vid: "V5", no: "G9_20261009-1", amount_krw: 25_000_000, amount_usd: 18000.5, unpaid_krw: 25_000_000, stock_days: 10, band: "normal", doc: null }],
+      totals: { contracts: 1, open: 1, paid: 0, closed: 0, billed_krw: 25_000_000, received_krw: 0, unpaid_krw: 25_000_000, last_contract_date: "2026-10-09", last_paid_date: null, max_stock_days: 10, band: "normal" },
+    });
+    // paid in full but not shipped: still in stock
+    expect(buyerOf(OTHER).contracts[0]).toMatchObject({ status: "완납", unpaid_krw: 0, shipped: false, stock_days: 21, band: "normal" });
+    expect(buyerOf(LEGACY)).toEqual({
+      code: LEGACY, iso: null, country: null, name: LEGACY, phone: null, messenger: null, email: null, aliases: [], legacy: true, customers: [], whatsapp: null, telegram: null, contracts: [],
+      totals: { contracts: 0, open: 0, paid: 0, closed: 0, billed_krw: 0, received_krw: 0, unpaid_krw: 0, last_contract_date: null, last_paid_date: null, max_stock_days: null, band: null },
+    });
+    expect(b.candidates).toEqual([{ tg_user_id: "7000000002", name: "Example Trading", phone: "+971500000002", username: null, buyer_code: AE, score: 1 }]);
+    // a newer import that failed: the mirror (and its ledger) stays, the line says why
+    await db.query("INSERT INTO crm_erp_imports (source, file_name, status, error, imported_at) VALUES ('drive', '재고관리대장_원장_마감_20261011.json', 'failed', '원장 JSON 을 읽지 못했습니다', '2026-10-11T02:00:00Z')");
+    await pass(on);
+    expect(buyers().erp).toMatchObject({ file_name: "재고관리대장_원장_마감_20261010.json", close_date: "2026-10-10", imported_at: IMPORTED_AT, status: "failed", error: "원장 JSON 을 읽지 못했습니다", buyers: 4, contracts: 6 });
+    expect(buyerOf(KZ).contracts).toHaveLength(4);
+  });
+
+  it("keeps buyers.json within 2,000 buyers and 20,000 contracts: the newest by contract date, and says so in erp.error", async () => {
+    await seedErp();
+    expect([MAX_BUYERS, MAX_CONTRACTS]).toEqual([2000, 20_000]);
+    const cut = await buildBuyers(db, NOW, { maxBuyers: 2 });
+    expect(cut.buyers.map((b) => b.code)).toEqual([AE, OTHER]);
+    expect(cut.erp.error).toBe("화면에는 최근 바이어 2명(전체 4명) · 계약 2건(전체 6건)만 보냅니다");
+    const few = await buildBuyers(db, NOW, { maxContracts: 3 });
+    expect(few.buyers.map((b) => [b.code, b.contracts.map((c) => c.vid)])).toEqual([[AE, ["V5"]], [OTHER, ["V6"]], [KZ, ["V4"]], [LEGACY, []]]);
+    expect(few.erp.error).toBe("화면에는 최근 계약 3건(전체 6건)만 보냅니다");
+    expect((await buildBuyers(db, NOW)).erp.error).toBeNull();
+  });
+
+  it("Q91: the whole number and Telegram user id only on the cards of customers linked to an ERP buyer; the last four digits everywhere else; the buyer's name masked", async () => {
+    await seed();
+    await seedTelegram(db);
+    await seedErp();
+    const kzMessage = await kzCustomer();
+    await pass();
+    expect(card(KZC)).toMatchObject({ phone_last4: "0001", buyer_code: KZ, buyer_how: "phone", phone_full: "+77000000001", tg_user_id: null });
+    expect(card("C1")).toMatchObject({ phone_last4: "4567", buyer_code: null, buyer_how: null, phone_full: null, tg_user_id: null });
+    expect(card(C)).toMatchObject({ tg_last4: "1234", buyer_code: null, buyer_how: null, phone_full: null, tg_user_id: null });
+    // the linked buyer's name is one of the customer's names to mask; a destination stays readable
+    expect((gcs.json(STATE_FILES.messages) as CloudMessages).messages.find((m) => m.message_id === kzMessage)!.text_redacted).toBe("Hi, [NAME] [NAME] here, need Sorento 2021 to Almaty");
+    request("q91Link00001", { kind: "BUYER_LINK", customer_id: C, buyer_code: AE });
+    await pass();
+    expect(done("q91Link00001")?.ok).toBe(true);
+    expect(card(C)).toMatchObject({ buyer_code: AE, buyer_how: "manual", phone_full: null, tg_user_id: String(SEED_TG.user_id) });
+    const others = JSON.stringify([gcs.json(STATE_FILES.messages), gcs.json(STATE_FILES.approvals), gcs.json(STATE_FILES.inquiries), gcs.json(STATE_FILES.summary)]);
+    for (const s of [String(SEED_TG.user_id), "77000000001", PHONE.slice(1)]) expect(others, s).not.toContain(s);
+    expect(JSON.stringify(customers())).not.toContain(PHONE.slice(1)); // C1 is linked to no buyer
+    request("q91Unlink001", { kind: "BUYER_UNLINK", customer_id: C });
+    await pass();
+    expect(card(C)).toMatchObject({ buyer_code: null, buyer_how: null, phone_full: null, tg_user_id: null });
+    expect(JSON.stringify(customers())).not.toContain(String(SEED_TG.user_id));
+    expect(buyerOf(AE).customers).toEqual([]);
+    expect(buyerOf(KZ).customers).toEqual([{ customer_id: KZC, channel: "whatsapp", how: "phone" }]);
+  });
+
+  it("BUYER_LINK · BUYER_UNLINK · TG_CONTACT_LINK · TG_CONTACT_DISMISS: manual links, a person's decision on a contact (its customer linked at once), every refusal", async () => {
+    await seedTelegram(db);
+    await seedErp();
+    await kzCustomer();
+    await tgContacts();
+    await tgCustomer("CTG-test0002", "7000000002", "Example Trading");
+    const ids = ["bLink0000001", "bLink0000002", "bLink0000003", "bLink0000004", "bLink0000005", "bLink0000006", "tgLink000001", "tgLink000002", "tgLink000003", "tgDism000001", "tgDism000002"];
+    request(ids[0]!, { kind: "BUYER_LINK", customer_id: C, buyer_code: AE });
+    request(ids[1]!, { kind: "BUYER_LINK", customer_id: C, buyer_code: "AE.NOBODY" });
+    request(ids[2]!, { kind: "BUYER_LINK", customer_id: "C-missing", buyer_code: AE });
+    request(ids[3]!, { kind: "BUYER_LINK", customer_id: C, buyer_code: "AE.BAD\u0007CODE" });
+    request(ids[4]!, { kind: "BUYER_LINK", customer_id: C });
+    request(ids[5]!, { kind: "BUYER_UNLINK" });
+    request(ids[6]!, { kind: "TG_CONTACT_LINK", tg_user_id: "7000000002", buyer_code: AE });
+    request(ids[7]!, { kind: "TG_CONTACT_LINK", tg_user_id: "7000009999", buyer_code: AE });
+    request(ids[8]!, { kind: "TG_CONTACT_LINK", tg_user_id: "abc", buyer_code: AE });
+    request(ids[9]!, { kind: "TG_CONTACT_DISMISS", tg_user_id: 7000000001 });
+    request(ids[10]!, { kind: "TG_CONTACT_DISMISS", tg_user_id: "7000009999" });
+    expect(await pass()).toMatchObject({ requests: 11, ok: 3, rejected: 8 });
+    expect(answers(ids)).toEqual({
+      bLink0000001: "ok", bLink0000002: "ERP 바이어가 없습니다", bLink0000003: "고객이 없습니다", bLink0000004: "바이어 코드는 1 ~ 80자입니다 (제어 문자 없이)",
+      bLink0000005: "바이어 코드가 없습니다", bLink0000006: "고객 번호가 없습니다",
+      tgLink000001: "ok", tgLink000002: "Telegram 연락처가 없습니다", tgLink000003: "Telegram 사용자 ID 가 없습니다", tgDism000001: "ok", tgDism000002: "Telegram 연락처가 없습니다",
+    });
+    expect((await db.query("SELECT user_id, buyer_code, match FROM crm_tg_account_contacts ORDER BY user_id")).rows).toEqual([
+      { user_id: "7000000001", buyer_code: null, match: "dismissed" },
+      { user_id: "7000000002", buyer_code: AE, match: "manual" },
+    ]);
+    expect(card(C)).toMatchObject({ buyer_code: AE, buyer_how: "manual" });
+    expect(card("CTG-test0002")).toMatchObject({ buyer_code: AE, buyer_how: "tg_contact", tg_user_id: "7000000002" });
+    expect(buyers().candidates).toEqual([]);
+    expect(buyerOf(AE)).toMatchObject({
+      customers: [{ customer_id: C, channel: "telegram", how: "manual" }, { customer_id: "CTG-test0002", channel: "telegram", how: "tg_contact" }],
+      telegram: { user_id: "7000000002", username: null, phone: "+971500000002", customer_id: "CTG-test0002" },
+    });
+    expect(buyerOf(KZ)).toMatchObject({ telegram: null, customers: [{ customer_id: KZC, channel: "whatsapp", how: "phone" }] });
+    // an unlink is a manual row without a buyer: the relink leaves it so
+    request("bUnlink00001", { kind: "BUYER_UNLINK", customer_id: KZC });
+    await pass();
+    expect(done("bUnlink00001")?.ok).toBe(true);
+    expect(card(KZC)).toMatchObject({ buyer_code: null, buyer_how: null, phone_full: null });
+    await relinkBuyers(db, NOW);
+    expect((await db.query("SELECT buyer_code, how, by FROM crm_buyer_links WHERE customer_id = $1", [KZC])).rows).toEqual([{ buyer_code: null, how: "manual", by: `apps-script:${APPROVER}` }]);
+  });
+
+  it("BUYER_TG_DRAFT and Telegram drafts / approvals: refused while sending is off; on, the buyer's Telegram customer is made from its contact and approval queues the message", async () => {
+    await seed();
+    await seedTelegram(db);
+    await seedErp();
+    await tgContacts();
+    // off (the default): refused before anything is made
+    request("tgOff0000001", { kind: "BUYER_TG_DRAFT", buyer_code: KZ, text: "Hello from G9" });
+    await pass();
+    expect(done("tgOff0000001")).toMatchObject({ ok: false, error: TG_SEND_REFUSED });
+    expect((await db.query("SELECT 1 FROM crm_customers WHERE channel = 'telegram'")).rows).toHaveLength(1);
+    expect(customers().channels).toEqual({ telegram_send: false, whatsapp_send: false });
+    expect(buyers().telegram.send_enabled).toBe(false);
+    // on: the customer is made from the matched contact and linked; the draft waits for approval like any other
+    request("tgDraft00001", { kind: "BUYER_TG_DRAFT", buyer_code: KZ, text: "  Hello from G9  ", note: "첫 연락" });
+    request("tgDraft00002", { kind: "BUYER_TG_DRAFT", buyer_code: LEGACY, text: "Hello" });
+    request("tgDraft00003", { kind: "BUYER_TG_DRAFT", buyer_code: KZ, text: " " });
+    await pass(on);
+    expect(answers(["tgDraft00001", "tgDraft00002", "tgDraft00003"])).toEqual({
+      tgDraft00001: "ok",
+      tgDraft00002: "이 바이어와 이어진 Telegram 연락처가 없습니다 — Telegram 연락처를 바이어에 연결하거나 [Telegram 에서 열기]로 대화를 시작하세요",
+      tgDraft00003: "보낼 메시지를 입력하세요",
+    });
+    const made = (await new MessageRepository(db).findIdentity("tg_user_id", "7000000001"))!;
+    expect(made).toMatch(/^CTG-[0-9a-f]{10}$/);
+    expect(customers().channels).toEqual({ telegram_send: true, whatsapp_send: false });
+    expect(card(made)).toMatchObject({ name: "Kazakh Contact", channel: "telegram", phone_last4: null, tg_last4: "0001", buyer_code: KZ, buyer_how: "tg_contact", phone_full: null, tg_user_id: "7000000001" });
+    expect(buyerOf(KZ).telegram).toEqual({ user_id: "7000000001", username: "kz_contact01", phone: "+77000000001", customer_id: made });
+    const pending = (gcs.json(STATE_FILES.approvals) as CloudApprovals).pending.find((p) => p.dispatch_id === "draft-tgDraft00001")!;
+    expect(pending).toMatchObject({ kind: "draft", body: "Hello from G9", customer: { customer_id: made, tg_last4: "0001", channel: "telegram" } });
+    expect((await new CrmRepository(db).listDispatches()).find((d) => d.dispatch_id === "draft-tgDraft00001")).toMatchObject({ channel: "telegram", kind: "draft", status: "pending_approval", buyer_code: KZ, recipient_ids: [made], note: "첫 연락" });
+    // a second message to the buyer goes to the same customer
+    request("tgDraft00004", { kind: "BUYER_TG_DRAFT", buyer_code: KZ, text: "Second message" });
+    await pass(on);
+    expect((await new CrmRepository(db).listDispatches()).find((d) => d.dispatch_id === "draft-tgDraft00004")!.recipient_ids).toEqual([made]);
+    expect((await db.query("SELECT 1 FROM crm_customers WHERE channel = 'telegram'")).rows).toHaveLength(2);
+    // approval puts it in the tg-user send queue (and enqueues the outbox message as every approval does)
+    request("tgAppr000001", { kind: "DISPATCH_APPROVE", dispatch_id: "draft-tgDraft00001" });
+    await pass(on);
+    expect(done("tgAppr000001")?.ok).toBe(true);
+    const { rows: queued } = await db.query<{ status: string; send_state: string | null; next_send_at: Date | string | null; send_attempts: number }>(
+      "SELECT status, send_state, next_send_at, send_attempts FROM crm_dispatches WHERE dispatch_id = 'draft-tgDraft00001'",
+    );
+    expect(queued[0]).toMatchObject({ status: "approved", send_state: "queued", send_attempts: 0 });
+    expect(new Date(queued[0]!.next_send_at!).toISOString()).toBe(NOW.toISOString());
+    expect((await db.query("SELECT routing_key, payload FROM crm_outbox")).rows).toEqual([{ routing_key: "dispatch.telegram", payload: { dispatch_id: "draft-tgDraft00001" } }]);
+    expect(customers().dispatches.find((x) => x.dispatch_id === "draft-tgDraft00001")).toMatchObject({ status: "approved", send_state: "queued", sent_at: null, send_error: null });
+    // the sender's states as the screen gets them; other dispatches have none
+    await db.query("UPDATE crm_dispatches SET send_state = 'sent', sent_at = '2026-10-11T03:00:05Z', sent_message_id = '501' WHERE dispatch_id = 'draft-tgDraft00001'");
+    await db.query(
+      `UPDATE crm_dispatches SET status = 'approved', decided_by = 'kim', decided_at = '2026-10-11T03:00:00Z', send_state = 'failed', send_error = '받는 사람이 메시지를 받지 않도록 설정했습니다'
+        WHERE dispatch_id = 'draft-tgDraft00004'`,
+    );
+    // the sent message comes back through the Business bot as the account's own message: the CRM's (origin crm)
+    const echo = (await new MessageRepository(db).insertMessage({
+      channel: "telegram", external_id: tgExternalId(SEED_TG.owner_user_id, 7000000001, 501), direction: "echo", source: "live", customer_id: made, type: "text", sent_at: "2026-10-11T03:00:06Z",
+      text: "Hello from G9", state: "done", data: { business: true, origin: "crm", dispatch_id: "draft-tgDraft00001" },
+    }))!;
+    await pass(on);
+    expect(customers().dispatches.filter((x) => x.customer_id === made).map((x) => [x.dispatch_id, x.send_state, x.sent_at, x.send_error])).toEqual([
+      ["draft-tgDraft00004", "failed", null, "받는 사람이 메시지를 받지 않도록 설정했습니다"],
+      ["draft-tgDraft00001", "sent", "2026-10-11T03:00:05.000Z", null],
+    ]);
+    expect(customers().dispatches.find((x) => x.dispatch_id === "D1")).toMatchObject({ send_state: null, sent_at: null, send_error: null });
+    const msgs = (gcs.json(STATE_FILES.messages) as CloudMessages).messages;
+    expect(msgs.find((m) => m.message_id === echo)).toMatchObject({ direction: "echo", sender: "staff", origin: "crm" });
+    expect(msgs.filter((m) => m.message_id !== echo).map((m) => m.origin)).toEqual(msgs.filter((m) => m.message_id !== echo).map(() => null));
+    // MESSAGE_DRAFT to a Telegram customer: no 24-hour window (two days after their last message) - never after an opt-out
+    const later = () => new Date("2026-10-13T03:00:00.000Z");
+    request("tgMsgDraft01", { kind: "MESSAGE_DRAFT", customer_id: C, text: "Still interested?" });
+    await pass({ ...on, now: later });
+    expect(done("tgMsgDraft01")?.ok).toBe(true);
+    expect((await new CrmRepository(db).listDispatches()).find((x) => x.dispatch_id === "draft-tgMsgDraft01")).toMatchObject({ channel: "telegram", status: "pending_approval" });
+    await new MessageRepository(db).addConsent({ customer_id: C, channel: "telegram", purpose: "all", status: "revoked", method: "opt_out_keyword", evidence: null, recorded_by: "test", at: "2026-10-11T02:50:00Z" });
+    await new MessageRepository(db).addConsent({ customer_id: made, channel: "telegram", purpose: "all", status: "revoked", method: "verbal_logged", evidence: null, recorded_by: "test", at: "2026-10-11T02:00:00Z" });
+    request("tgMsgDraft02", { kind: "MESSAGE_DRAFT", customer_id: C, text: "Hello?" });
+    request("tgMsgDraft03", { kind: "MESSAGE_DRAFT", customer_id: made, text: "Hello?" }); // never wrote since: still refused
+    await pass({ ...on, now: later });
+    expect(answers(["tgMsgDraft02", "tgMsgDraft03"])).toEqual({ tgMsgDraft02: "수신을 거부한 고객입니다 — 메시지를 보낼 수 없습니다", tgMsgDraft03: "수신을 거부한 고객입니다 — 메시지를 보낼 수 없습니다" });
+  });
+
+  it("buyers.json names the customer a BUYER_TG_DRAFT goes to: a linked Telegram customer before a matched contact that is not a customer yet", async () => {
+    await seedTelegram(db);
+    await seedErp();
+    await tgContacts(); // 7000000001 matches KZ by phone - no customer of its own yet
+    await tgCustomer("CTG-test0009", "7000000009", "Second Account");
+    request("bLinkKz00001", { kind: "BUYER_LINK", customer_id: "CTG-test0009", buyer_code: KZ });
+    await pass(on);
+    expect(done("bLinkKz00001")?.ok).toBe(true);
+    expect(buyerOf(KZ).telegram).toEqual({ user_id: "7000000009", username: null, phone: null, customer_id: "CTG-test0009" });
+    request("tgDraftKz001", { kind: "BUYER_TG_DRAFT", buyer_code: KZ, text: "Hello again" });
+    await pass(on);
+    expect(done("tgDraftKz001")?.ok).toBe(true);
+    expect((await new CrmRepository(db).listDispatches()).find((d) => d.dispatch_id === "draft-tgDraftKz001")!.recipient_ids).toEqual(["CTG-test0009"]);
+    expect(await new MessageRepository(db).findIdentity("tg_user_id", "7000000001")).toBeNull(); // nothing made for the contact
+  });
+
+  it("admin screen with TG_SEND_ENABLED: the Telegram card says it goes from the company account, and approving queues it; WhatsApp approvals get no send state", async () => {
+    await seed();
+    await seedTelegram(db);
+    const crm = new CrmRepository(db);
+    await crm.recordDispatch({ dispatch_id: "DTG2", inquiry_id: null, channel: "telegram", created_at: "2026-10-11T02:50:00Z", kind: "draft", subject: "직접 작성", body: "We have the Camry.", recipient_ids: [C], lot_keys: [] });
+    const approvals = new DispatchApprovals(crm, () => NOW.toISOString(), { telegramSend: true });
+    expect(approvals.telegramSend).toBe(true);
+    const server: Server = await startAdminServer(new SettingsStore(db, "postgresql://db.internal:5432/crm"), { port: 0, approvals, messages: new MessageRepository(db), now: () => NOW });
+    const { port } = server.address() as AddressInfo;
+    const call = (method: string, path: string, body?: string) =>
+      new Promise<{ status: number; text: string }>((resolve, reject) => {
+        const headers: Record<string, string> = { Host: `127.0.0.1:${port}` };
+        if (body !== undefined) Object.assign(headers, { "Content-Type": "application/x-www-form-urlencoded", "Content-Length": String(Buffer.byteLength(body)) });
+        const req = httpRequest({ host: "127.0.0.1", port, method, path, headers }, (res) => {
+          const chunks: Buffer[] = [];
+          res.on("data", (c: Buffer) => chunks.push(c));
+          res.on("end", () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") }));
+        });
+        req.on("error", reject);
+        req.end(body);
+      });
+    try {
+      const page = (await call("GET", "/approvals")).text;
+      expect(page).toContain("승인하면 회사 Telegram 계정에서 이 내용 그대로 보냅니다 (Telegram 발송기가 차례로 보냄)");
+      expect(page).not.toContain("Telegram 발송이 꺼져 있습니다");
+      const token = /name="csrf" value="([^"]+)"/.exec(page)![1]!;
+      const res = await call("POST", "/approvals/decide", new URLSearchParams({ csrf: token, dispatch_id: "DTG2", decision: "approve", by: "kim" }).toString());
+      expect(res.status).toBe(303);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+    expect((await db.query("SELECT status, send_state, decided_by FROM crm_dispatches WHERE dispatch_id = 'DTG2'")).rows).toEqual([{ status: "approved", send_state: "queued", decided_by: "kim" }]);
+    await expect(approvals.approve("DTG2", { by: "lee" })).rejects.toMatchObject({ name: "DispatchStateError" });
+    await approvals.approve("D1", { by: "lee" });
+    expect((await db.query("SELECT status, send_state FROM crm_dispatches WHERE dispatch_id = 'D1'")).rows).toEqual([{ status: "approved", send_state: null }]);
+  });
+
+  it("ERP_SYNC: refused without ERP_DRIVE_FOLDER; with it this pass's ERP tick imports now - otherwise the tick runs unforced, and its failure never stops the pass", async () => {
+    request("erpSync00001", { kind: "ERP_SYNC" });
+    await pass();
+    expect(done("erpSync00001")).toMatchObject({ ok: false, error: "ERP 원장 폴더가 설정되어 있지 않습니다 — VM 에서 sudo g9crm erp drive <폴더 URL 또는 ID>" });
+    expect(buyers().erp).toMatchObject({ configured: false, file_name: null, status: null, error: null, buyers: 0, contracts: 0 });
+    const ticks: boolean[] = [];
+    const lines: string[] = [];
+    let fail = false;
+    const erp: ErpSyncLike = {
+      tick: async (_now, o) => {
+        ticks.push(o?.force === true);
+        if (fail) throw new RangeError("drive down");
+        return o?.force ? { status: "unchanged", file_name: "재고관리대장_원장_마감_20261010.json", buyers: 4, contracts: 6, error: null } : null;
+      },
+    };
+    const b = makeBridge({ erp, log: (l) => lines.push(l) });
+    await b.runOnce();
+    expect(buyers().erp.configured).toBe(true);
+    request("erpSync00002", { kind: "ERP_SYNC" });
+    await b.runOnce();
+    expect(done("erpSync00002")?.ok).toBe(true);
+    await b.runOnce();
+    fail = true;
+    expect((await b.runOnce()).uploaded).toEqual([]);
+    expect(ticks).toEqual([false, true, false, false]);
+    expect(lines).toEqual(["cloud-sync erp status=unchanged buyers=4 contracts=6", "cloud-sync erp error=RangeError"]);
+  });
+
+  it("DEAL_ERP_LINK and the deal suggestions (Q94): the ERP contract on the deal, candidates of the customer's buyer, stage hints 7 · 10 · 13 - nothing moves by itself", async () => {
+    await seed();
+    await seedErp();
+    await kzCustomer();
+    const deals = new DealRepository(db);
+    const at = "2026-10-11T02:00:00.000Z";
+    await deals.create({ customer_id: KZC, title: "쏘렌토 2021", by: "kim", at }); // D-0001 at 1
+    await deals.create({ customer_id: KZC, title: "포터2 2020", stage: 8, by: "kim", at }); // D-0002 at 8
+    await deals.create({ customer_id: "C1", title: "아반떼", by: "kim", at }); // D-0003: its customer is no buyer's
+    await pass();
+    const deal = (id: string) => customers().deals.find((d) => d.deal_id === id)!;
+    // contracts of the buyer with a number, not terminated, held by no deal - newest first (V3 terminated, V4 without a number)
+    const offered = [
+      { no: "G9_20261001-1", date: "2026-10-01", model: "Kia Sorento", amount_krw: 30_000_000 },
+      { no: "G9_20260915-2", date: "2026-09-15", model: "Hyundai Porter 2", amount_krw: 20_000_000 },
+    ];
+    expect(deal("D-0001")).toMatchObject({ erp: null, erp_candidates: offered, stage_hint: null });
+    expect(deal("D-0003")).toMatchObject({ erp: null, erp_candidates: [], stage_hint: null });
+    const ids = ["dErp00000001", "dErp00000002", "dErp00000003", "dErp00000004", "dErp00000005", "dErp00000006", "dErp00000007", "dErp00000008", "dErp00000009"];
+    request(ids[0]!, { kind: "DEAL_ERP_LINK", deal_id: "D-0001", contract_no: "G9_20261001-1" });
+    request(ids[1]!, { kind: "DEAL_ERP_LINK", deal_id: "D-0002", contract_no: "G9_20261001-1" }); // D-0001 holds it now
+    request(ids[2]!, { kind: "DEAL_ERP_LINK", deal_id: "D-0002", contract_no: "G9_20261009-1" }); // the Emirati buyer's
+    request(ids[3]!, { kind: "DEAL_ERP_LINK", deal_id: "D-0002", contract_no: "G9_29990101-1" });
+    request(ids[4]!, { kind: "DEAL_ERP_LINK", deal_id: "D-0003", contract_no: "G9_20261001-1" });
+    request(ids[5]!, { kind: "DEAL_ERP_LINK", deal_id: "D-0999", contract_no: "G9_20261001-1" });
+    request(ids[6]!, { kind: "DEAL_ERP_LINK", deal_id: "D-0002" });
+    request(ids[7]!, { kind: "DEAL_ERP_LINK", deal_id: "12", contract_no: "G9_20261001-1" });
+    request(ids[8]!, { kind: "DEAL_ERP_LINK", deal_id: "D-0002", contract_no: "G9_20260915-2" });
+    await pass();
+    expect(answers(ids)).toEqual({
+      dErp00000001: "ok",
+      dErp00000002: "ERP 참조 G9_20261001-1: 이미 거래 D-0001 에 연결되어 있습니다",
+      dErp00000003: "이 거래 고객의 바이어 계약이 아닙니다",
+      dErp00000004: "ERP 계약이 없습니다 (ERP 마감 원장에 그 계약서 번호가 없습니다)",
+      dErp00000005: "이 거래의 고객은 ERP 바이어에 연결되어 있지 않습니다 — 먼저 [바이어 연결]",
+      dErp00000006: "거래가 없습니다",
+      dErp00000007: "ERP 계약서 번호가 없습니다",
+      dErp00000008: "거래 번호가 없습니다",
+      dErp00000009: "ok",
+    });
+    expect(deal("D-0001")).toMatchObject({
+      erp: { contract_no: "G9_20261001-1", status: "진행", received_krw: 10_000_000, unpaid_krw: 20_000_000, paid_date: null, shipped: false, out_date: null },
+      erp_candidates: [],
+      stage_hint: { to: 7, why: "입금 확인", amount_krw: 10_000_000, date: "2026-10-03" },
+    });
+    expect(deal("D-0002")).toMatchObject({
+      erp: { contract_no: "G9_20260915-2", status: "완납", received_krw: 20_000_000, unpaid_krw: 0, paid_date: "2026-10-08", shipped: true, out_date: "2026-10-09" },
+      stage_hint: { to: 10, why: "완납 확인", amount_krw: 20_000_000, date: "2026-10-08" },
+    });
+    // the link is a deal event by the approver (deal log, ERP feed); no deal moved
+    expect(customers().events.find((e) => e.deal_id === "D-0001" && e.kind === "edit")).toMatchObject({ actor: `apps-script:${APPROVER}`, data: { changed: { erp_ref: { from: null, to: "G9_20261001-1" } } } });
+    expect([(await deals.getDeal("D-0001"))!.stage, (await deals.getDeal("D-0002"))!.stage]).toEqual([1, 8]);
+    // staff confirm: the next hint follows the deal
+    await deals.moveStage({ deal_id: "D-0002", stage: 10, amount: 20_000_000, paid_on: "2026-10-08", by: "kim", at });
+    await deals.moveStage({ deal_id: "D-0001", stage: 7, amount: 10_000_000, paid_on: "2026-10-03", by: "kim", at });
+    await pass();
+    expect(deal("D-0002").stage_hint).toEqual({ to: 13, why: "출고", amount_krw: null, date: "2026-10-09" });
+    expect(deal("D-0001").stage_hint).toBeNull();
+    await deals.moveStage({ deal_id: "D-0002", stage: 13, by: "kim", at });
+    await pass();
+    expect(deal("D-0002").stage_hint).toBeNull();
+    // a terminated contract suggests no stage; a cancelled deal gets no candidates
+    await deals.create({ customer_id: KZC, title: "모닝", stage: 2, by: "kim", at }); // D-0004
+    await deals.create({ customer_id: KZC, title: "취소한 문의", by: "kim", at }); // D-0005
+    await deals.edit({ deal_id: "D-0005", changes: { status: "cancelled" }, by: "kim", at });
+    request("dErp00000010", { kind: "DEAL_ERP_LINK", deal_id: "D-0004", contract_no: "G9_20260801-1" });
+    await pass();
+    expect(done("dErp00000010")?.ok).toBe(true);
+    expect(deal("D-0004")).toMatchObject({ erp: { contract_no: "G9_20260801-1", status: "종결", received_krw: 1_000_000, unpaid_krw: 0, paid_date: null }, erp_candidates: [], stage_hint: null });
+    expect(deal("D-0005")).toMatchObject({ erp: null, erp_candidates: [], stage_hint: null });
+    expect((await deals.getDeal("D-0004"))!.stage).toBe(2);
+  });
+
+  it("writes buyers.json only when it changed, and relinks every 5 minutes (a new number is linked on the next relink, not before)", async () => {
+    await seedErp();
+    let t = NOW.getTime();
+    const b = makeBridge({ now: () => new Date(t) });
+    await b.runOnce();
+    t += 60_000;
+    expect((await b.runOnce()).uploaded).toEqual([]);
+    expect(gcs.writes(STATE_FILES.buyers)).toBe(1);
+    // the mirror changes (a new day-close ledger): buyers.json only
+    await db.query("UPDATE crm_erp_contracts SET received_krw = 15000000, last_paid_date = '2026-10-10' WHERE erp_vid = 'V1'");
+    t += 60_000;
+    expect((await b.runOnce()).uploaded).toEqual(["buyers"]);
+    expect(buyerOf(KZ).totals).toMatchObject({ received_krw: 35_000_000, unpaid_krw: 27_000_000, last_paid_date: "2026-10-10" });
+    // a customer with the buyer's number: linked by the relink 5 minutes after the last one
+    await kzCustomer();
+    t += 60_000;
+    await b.runOnce();
+    expect(card(KZC)).toMatchObject({ buyer_code: null });
+    t = NOW.getTime() + 5 * 60_000;
+    await b.runOnce();
+    expect(card(KZC)).toMatchObject({ buyer_code: KZ, buyer_how: "phone", phone_full: "+77000000001" });
+    expect(buyerOf(KZ).customers).toEqual([{ customer_id: KZC, channel: "whatsapp", how: "phone" }]);
+  });
+
+  it("checks the buyer requests before anything touches the database; TG_SEND_ENABLED values", () => {
+    const base = { schema_version: 1, id: "chk000000002", actor: APPROVER };
+    const bad: Array<[Record<string, unknown>, string]> = [
+      [{ kind: "BUYER_LINK", buyer_code: KZ }, "고객 번호가 없습니다"],
+      [{ kind: "BUYER_LINK", customer_id: "C1" }, "바이어 코드가 없습니다"],
+      [{ kind: "BUYER_LINK", customer_id: "C1", buyer_code: "x".repeat(81) }, "바이어 코드는 1 ~ 80자입니다 (제어 문자 없이)"],
+      [{ kind: "BUYER_LINK", customer_id: "C1", buyer_code: "  " }, "바이어 코드는 1 ~ 80자입니다 (제어 문자 없이)"],
+      [{ kind: "BUYER_LINK", customer_id: "C1", buyer_code: 7 }, "바이어 코드는 1 ~ 80자입니다 (제어 문자 없이)"],
+      [{ kind: "BUYER_UNLINK" }, "고객 번호가 없습니다"],
+      [{ kind: "TG_CONTACT_LINK", buyer_code: KZ }, "Telegram 사용자 ID 가 없습니다"],
+      [{ kind: "TG_CONTACT_LINK", tg_user_id: "-7000000001", buyer_code: KZ }, "Telegram 사용자 ID 가 없습니다"],
+      [{ kind: "TG_CONTACT_LINK", tg_user_id: "7000000001" }, "바이어 코드가 없습니다"],
+      [{ kind: "TG_CONTACT_DISMISS", tg_user_id: 1.5 }, "Telegram 사용자 ID 가 없습니다"],
+      [{ kind: "BUYER_TG_DRAFT", text: "hi" }, "바이어 코드가 없습니다"],
+      [{ kind: "BUYER_TG_DRAFT", buyer_code: KZ }, "보낼 메시지를 입력하세요"],
+      [{ kind: "BUYER_TG_DRAFT", buyer_code: KZ, text: "가".repeat(1001) }, "메시지는 1000자까지입니다"],
+      [{ kind: "DEAL_ERP_LINK", contract_no: "G9_20261001-1" }, "거래 번호가 없습니다"],
+      [{ kind: "DEAL_ERP_LINK", deal_id: "D-0001", contract_no: " " }, "ERP 계약서 번호가 없습니다"],
+      [{ kind: "DEAL_ERP_LINK", deal_id: "D-0001", contract_no: "x".repeat(65) }, "ERP 계약서 번호는 64자까지입니다 (제어 문자 없이)"],
+    ];
+    for (const [r, error] of bad) expect(checkRequest({ ...base, ...r }, base.id, [APPROVER]), JSON.stringify(r)).toEqual({ ok: false, error });
+    expect(checkRequest({ ...base, kind: "TG_CONTACT_LINK", tg_user_id: 7000000001, buyer_code: KZ, ignored: "x" }, base.id, [APPROVER])).toEqual({
+      ok: true, request: { schema_version: 1, id: base.id, kind: "TG_CONTACT_LINK", actor: APPROVER, tg_user_id: "7000000001", buyer_code: KZ },
+    });
+    expect(checkRequest({ ...base, kind: "ERP_SYNC" }, base.id, [APPROVER])).toEqual({ ok: true, request: { schema_version: 1, id: base.id, kind: "ERP_SYNC", actor: APPROVER } });
+    expect(checkRequest({ ...base, kind: "BUYER_TG_DRAFT", buyer_code: KZ, text: "  Hello  " }, base.id, [APPROVER])).toMatchObject({ ok: true, request: { buyer_code: KZ, text: "Hello" } });
+    expect(checkRequest({ ...base, kind: "DEAL_ERP_LINK", deal_id: "D-0001", contract_no: " G9_20261001-1 " }, base.id, [APPROVER])).toMatchObject({ ok: true, request: { deal_id: "D-0001", contract_no: "G9_20261001-1" } });
+    expect(checkRequest({ ...base, kind: "BUYER_UNLINK", customer_id: "C1", actor: "someone@example.com" }, base.id, [APPROVER])).toEqual({ ok: false, error: "승인 권한이 없는 계정입니다" });
+    expect(REQUEST_KINDS.slice(-7)).toEqual(["BUYER_LINK", "BUYER_UNLINK", "TG_CONTACT_LINK", "TG_CONTACT_DISMISS", "BUYER_TG_DRAFT", "ERP_SYNC", "DEAL_ERP_LINK"]);
+    expect(STATE_FILES.buyers).toBe("state/buyers.json");
+    expect(["true", "1", " TRUE ", "false", "0", "", undefined].map((v) => telegramSendFromEnv({ TG_SEND_ENABLED: v }))).toEqual([true, true, true, false, false, false, false]);
+    expect(() => telegramSendFromEnv({ TG_SEND_ENABLED: "yes" })).toThrow(/TG_SEND_ENABLED must be true or false/);
   });
 });

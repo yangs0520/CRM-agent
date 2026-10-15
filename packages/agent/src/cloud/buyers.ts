@@ -1,0 +1,449 @@
+/**
+ * state/buyers.json for the Apps Script screen (kit 0.10.0, docs/BUYER_LINK_REVIEW.md §6, PRD Q88~Q95): every ERP
+ * buyer of the read-only mirror (crm_erp_buyers · crm_erp_contracts, imported from the ERP's day-close ledger - Q89:
+ * nothing here is edited on the screen), with the CRM customers linked to it (buyers/link.ts), its contracts newest
+ * first and its ledger totals, the Telegram contact to start a conversation with, the contacts waiting for a person
+ * (name candidates), and the state of the ERP import and of the company Telegram account session.
+ *
+ * What goes out (Q90, the review's table 4.3): code, country, name, phone, e-mail, messenger and aliases of a buyer;
+ * contract number, date, model, year, the last six characters of the VIN, amounts, received, status, paid, release
+ * and the document of each contract; billed / received / unpaid totals and the last payment day. Never costs,
+ * margins, vendors, plate numbers, purchasers or memos (the mirror does not hold them). Full numbers and Telegram user
+ * ids are ERP buyers' and their contacts' only (Q91); a customer card keeps the last-4 rule unless it is linked
+ * (cloud/customers.ts).
+ *
+ * Stock days and the stock band are given only for contracted vehicles not shipped - and not for a closed (종결)
+ * contract, whose vehicle is no longer contracted - counted as the import counts them (erp/ledger.ts stockDays and
+ * ageBand: days from the in-date to the import day, KST; bands from the ledger's settings, default 관심 30 · 장기 40 ·
+ * 악성 60 days). At most 2,000 buyers and 20,000 contracts are written (the newest by contract date; erp.error says so
+ * when more are left out).
+ */
+import { ageBand, DEFAULT_AGE_BANDS, kstDay, stockDays, type AgeBands, type ErpAgeBand } from "../erp/ledger.js";
+import type { Db } from "../storage/db.js";
+
+export { DEFAULT_AGE_BANDS, type AgeBands };
+export const MAX_BUYERS = 2000;
+export const MAX_CONTRACTS = 20_000;
+/** Name candidates listed for review (best score first). */
+export const MAX_CANDIDATES = 500;
+
+export type ContractStatus = "진행" | "완납" | "종결";
+export type StockBand = ErpAgeBand;
+const BAND_RANK: Readonly<Record<StockBand, number>> = { normal: 0, watch: 1, long: 2, bad: 3 };
+
+export interface CloudBuyerContract {
+  /** The ERP's vehicle id (one contract line per vehicle). */
+  vid: string;
+  no: string | null;
+  date: string | null;
+  model: string | null;
+  year: number | null;
+  /** The last six characters of the VIN, never the whole VIN. */
+  vin_tail: string | null;
+  amount_krw: number | null;
+  amount_usd: number | null;
+  received_krw: number;
+  /** What is still owed on a contract in progress (완납 · 종결: 0). */
+  unpaid_krw: number;
+  status: ContractStatus;
+  close_kind: "final" | "terminated" | null;
+  paid_date: string | null;
+  last_paid_date: string | null;
+  in_date: string | null;
+  out_date: string | null;
+  shipped: boolean;
+  /** Contracted and not shipped: days in stock up to the import day; else null. */
+  stock_days: number | null;
+  band: StockBand | null;
+  /** "P/I", "정식 01차" … or null. */
+  doc: string | null;
+}
+
+export interface CloudBuyerTotals {
+  contracts: number;
+  open: number;
+  paid: number;
+  closed: number;
+  /** Over the contracts not terminated (파기). */
+  billed_krw: number;
+  received_krw: number;
+  unpaid_krw: number;
+  last_contract_date: string | null;
+  last_paid_date: string | null;
+  max_stock_days: number | null;
+  band: StockBand | null;
+}
+
+export interface CloudBuyer {
+  code: string;
+  iso: string | null;
+  /** Korean country name (the ISO code when the table has none; null without ISO). */
+  country: string | null;
+  name: string;
+  /** As written in the ERP. */
+  phone: string | null;
+  messenger: string | null;
+  email: string | null;
+  aliases: string[];
+  legacy: boolean;
+  /** CRM customers linked to the buyer and how (phone · tg_contact · manual). */
+  customers: Array<{ customer_id: string; channel: string; how: string }>;
+  /** The first ERP phone that parses, "+digits" (wa.me). */
+  whatsapp: string | null;
+  /** The buyer's Telegram user: its matched contact, else a linked Telegram customer. */
+  telegram: { user_id: string; username: string | null; phone: string | null; customer_id: string | null } | null;
+  /** Newest first. */
+  contracts: CloudBuyerContract[];
+  totals: CloudBuyerTotals;
+}
+
+export interface CloudBuyerCandidate {
+  tg_user_id: string;
+  name: string;
+  phone: string | null;
+  username: string | null;
+  buyer_code: string;
+  score: number;
+}
+
+export interface CloudBuyers {
+  schema_version: 1;
+  generated_at: string;
+  erp: {
+    /** The Drive folder is set (ERP_DRIVE_FOLDER) or a ledger was imported before. */
+    configured: boolean;
+    /** The ledger the mirror holds (the newest import that went through). */
+    file_name: string | null;
+    close_date: string | null;
+    imported_at: string | null;
+    /** The newest import attempt. */
+    status: "ok" | "failed" | null;
+    /** The newest attempt's failure and/or the size note. */
+    error: string | null;
+    buyers: number;
+    contracts: number;
+    age_bands: AgeBands;
+  };
+  telegram: {
+    /** TG_SEND_ENABLED of this VM: approved Telegram messages are sent from the company account. */
+    send_enabled: boolean;
+    connected: boolean | null;
+    account: { first_name: string | null; username: string | null; user_id_last4: string | null } | null;
+    contacts_synced_at: string | null;
+    error: string | null;
+  };
+  buyers: CloudBuyer[];
+  candidates: CloudBuyerCandidate[];
+}
+
+/** Korean country names as the screen shows them (UAE and 한국 as on the 대화 tab). */
+const COUNTRY_KO: Readonly<Record<string, string>> = {
+  KZ: "카자흐스탄", RU: "러시아", KG: "키르기스스탄", UZ: "우즈베키스탄", TJ: "타지키스탄", TM: "투르크메니스탄", AZ: "아제르바이잔", GE: "조지아",
+  AM: "아르메니아", MN: "몽골", BY: "벨라루스", UA: "우크라이나", MD: "몰도바",
+  AE: "UAE", SA: "사우디아라비아", OM: "오만", QA: "카타르", KW: "쿠웨이트", BH: "바레인", JO: "요르단", IQ: "이라크", LB: "레바논",
+  SY: "시리아", YE: "예멘", PS: "팔레스타인", IL: "이스라엘", TR: "튀르키예", IR: "이란", AF: "아프가니스탄", CY: "키프로스",
+  EG: "이집트", LY: "리비아", DZ: "알제리", TN: "튀니지", MA: "모로코", SD: "수단", SS: "남수단", ET: "에티오피아", ER: "에리트레아",
+  KE: "케냐", TZ: "탄자니아", UG: "우간다", RW: "르완다", BI: "부룬디", NG: "나이지리아", GH: "가나", CI: "코트디부아르", SN: "세네갈",
+  CM: "카메룬", CD: "콩고민주공화국", CG: "콩고", AO: "앙골라", ZA: "남아프리카공화국", MZ: "모잠비크", ZM: "잠비아", ZW: "짐바브웨",
+  SO: "소말리아", DJ: "지부티", TG: "토고", BJ: "베냉", BF: "부르키나파소", ML: "말리", NE: "니제르", TD: "차드", GA: "가봉",
+  LR: "라이베리아", SL: "시에라리온", GN: "기니", GM: "감비아", MR: "모리타니", MW: "말라위", MG: "마다가스카르", BW: "보츠와나",
+  NA: "나미비아", LS: "레소토", SZ: "에스와티니", MU: "모리셔스",
+  PK: "파키스탄", IN: "인도", BD: "방글라데시", LK: "스리랑카", NP: "네팔", MM: "미얀마", KH: "캄보디아", LA: "라오스", VN: "베트남",
+  TH: "태국", PH: "필리핀", ID: "인도네시아", MY: "말레이시아", SG: "싱가포르", BN: "브루나이", TL: "동티모르", KR: "한국", CN: "중국",
+  HK: "홍콩", MO: "마카오", TW: "대만", JP: "일본", AU: "호주", NZ: "뉴질랜드", PG: "파푸아뉴기니", FJ: "피지",
+  US: "미국", CA: "캐나다", MX: "멕시코", GT: "과테말라", SV: "엘살바도르", HN: "온두라스", NI: "니카라과", CR: "코스타리카",
+  PA: "파나마", BZ: "벨리즈", CU: "쿠바", DO: "도미니카공화국", HT: "아이티", JM: "자메이카", TT: "트리니다드토바고", BS: "바하마",
+  CO: "콜롬비아", VE: "베네수엘라", EC: "에콰도르", PE: "페루", BO: "볼리비아", PY: "파라과이", CL: "칠레", AR: "아르헨티나",
+  UY: "우루과이", BR: "브라질", GY: "가이아나", SR: "수리남",
+  GB: "영국", DE: "독일", FR: "프랑스", NL: "네덜란드", BE: "벨기에", IT: "이탈리아", ES: "스페인", PT: "포르투갈", PL: "폴란드",
+  GR: "그리스", LT: "리투아니아", LV: "라트비아", EE: "에스토니아", FI: "핀란드", SE: "스웨덴", NO: "노르웨이", DK: "덴마크",
+  CH: "스위스", AT: "오스트리아", CZ: "체코", SK: "슬로바키아", HU: "헝가리", RO: "루마니아", BG: "불가리아", RS: "세르비아",
+  HR: "크로아티아", SI: "슬로베니아", BA: "보스니아 헤르체고비나", MK: "북마케도니아", AL: "알바니아", ME: "몬테네그로", IE: "아일랜드",
+};
+
+/** The Korean name of a country (its ISO code when the table has none; null without one). */
+export const countryName = (iso: string | null | undefined): string | null => (iso ? (COUNTRY_KO[iso] ?? iso) : null);
+
+const iso = (v: Date | string | null | undefined): string | null => {
+  if (v === null || v === undefined || v === "") return null;
+  const t = v instanceof Date ? v.getTime() : Date.parse(v);
+  return Number.isNaN(t) ? null : new Date(t).toISOString();
+};
+const num = (v: unknown): number | null => (v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Number(v));
+const textList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+/** "+digits" of an E.164 number (7-15 digits), else null. */
+export const plusDigits = (v: string | null | undefined): string | null => {
+  const d = (v ?? "").replace(/\D/gu, "");
+  return d.length >= 7 && d.length <= 15 && !d.startsWith("0") ? `+${d}` : null;
+};
+
+/** The ledger's age bands as the import stored them (crm_erp_imports.age_bands): whole days 1-3650, else the defaults. */
+export function ageBands(v: unknown): AgeBands {
+  const o = v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+  const pick = (k: keyof AgeBands): number => {
+    const n = Number(o[k]);
+    return Number.isInteger(n) && n > 0 && n <= 3650 ? n : DEFAULT_AGE_BANDS[k];
+  };
+  return { watch: pick("watch"), long: pick("long"), bad: pick("bad") };
+}
+
+/** What a contract still owes: amount − received for a contract in progress (never below 0); 완납 · 종결 owe nothing. */
+export function contractUnpaid(c: { status: string; amount_krw: number | null; received_krw: number }): number {
+  if (c.status !== "진행" || c.amount_krw === null) return 0;
+  return Math.max(0, c.amount_krw - c.received_krw);
+}
+
+export interface ContractRow {
+  erp_vid: string;
+  buyer_code: string;
+  contract_no: string | null;
+  contract_date: string | null;
+  model: string | null;
+  year: number | null;
+  vin_tail: string | null;
+  amount_krw: number | null;
+  amount_usd: number | null;
+  received_krw: number | null;
+  last_paid_date: string | null;
+  status: ContractStatus;
+  close_kind: "final" | "terminated" | null;
+  paid_date: string | null;
+  in_date: string | null;
+  out_date: string | null;
+  shipped: boolean;
+  doc: string | null;
+}
+
+/** The contract columns as the screen files read them (dates as YYYY-MM-DD, amounts as numbers). */
+export const CONTRACT_COLUMNS = `erp_vid, buyer_code, contract_no, to_char(contract_date, 'YYYY-MM-DD') AS contract_date, model, year,
+  vin_tail, amount_krw::float8 AS amount_krw, amount_usd::float8 AS amount_usd, received_krw::float8 AS received_krw,
+  to_char(last_paid_date, 'YYYY-MM-DD') AS last_paid_date, status, close_kind, to_char(paid_date, 'YYYY-MM-DD') AS paid_date,
+  to_char(in_date, 'YYYY-MM-DD') AS in_date, to_char(out_date, 'YYYY-MM-DD') AS out_date, shipped, doc`;
+
+/** One contract line of buyers.json; `importDay` (KST) ends the stock days of a vehicle not shipped. */
+export function cloudContract(r: ContractRow, importDay: string, bands: AgeBands): CloudBuyerContract {
+  const amount_krw = num(r.amount_krw);
+  const received_krw = num(r.received_krw) ?? 0;
+  // stock age (the import's own count): a contracted vehicle not shipped yet - a closed (종결) contract has none
+  const stock_days = !r.shipped && r.status !== "종결" ? stockDays({ in_date: r.in_date, out_date: r.out_date, shipped: false }, importDay) : null;
+  return {
+    vid: r.erp_vid,
+    no: r.contract_no,
+    date: r.contract_date,
+    model: r.model,
+    year: num(r.year),
+    vin_tail: r.vin_tail,
+    amount_krw,
+    amount_usd: num(r.amount_usd),
+    received_krw,
+    unpaid_krw: contractUnpaid({ status: r.status, amount_krw, received_krw }),
+    status: r.status,
+    close_kind: r.close_kind,
+    paid_date: r.paid_date,
+    last_paid_date: r.last_paid_date,
+    in_date: r.in_date,
+    out_date: r.out_date,
+    shipped: r.shipped === true,
+    stock_days,
+    band: stock_days === null ? null : ageBand(stock_days, bands),
+    doc: r.doc,
+  };
+}
+
+const maxDay = (xs: Array<string | null>): string | null => xs.reduce<string | null>((m, x) => (x !== null && (m === null || x > m) ? x : m), null);
+
+/** A buyer's totals over its contract lines (amounts over the lines not terminated). */
+export function contractTotals(cs: readonly CloudBuyerContract[]): CloudBuyerTotals {
+  const live = cs.filter((c) => c.close_kind !== "terminated");
+  const banded = cs.filter((c) => c.band !== null && c.stock_days !== null);
+  const worst = banded.reduce<CloudBuyerContract | null>((w, c) => (!w || BAND_RANK[c.band!] > BAND_RANK[w.band!] || (c.band === w.band && c.stock_days! > w.stock_days!) ? c : w), null);
+  return {
+    contracts: cs.length,
+    open: cs.filter((c) => c.status === "진행").length,
+    paid: cs.filter((c) => c.status === "완납").length,
+    closed: cs.filter((c) => c.status === "종결").length,
+    billed_krw: live.reduce((s, c) => s + (c.amount_krw ?? 0), 0),
+    received_krw: live.reduce((s, c) => s + c.received_krw, 0),
+    unpaid_krw: live.reduce((s, c) => s + c.unpaid_krw, 0),
+    last_contract_date: maxDay(cs.map((c) => c.date)),
+    last_paid_date: maxDay(cs.flatMap((c) => [c.last_paid_date, c.paid_date])),
+    max_stock_days: banded.length ? Math.max(...banded.map((c) => c.stock_days!)) : null,
+    band: worst?.band ?? null,
+  };
+}
+
+const MATCH_RANK: Readonly<Record<string, number>> = { manual: 0, phone: 1, username: 2 };
+
+export interface BuildBuyersOptions {
+  /** ERP_DRIVE_FOLDER is set on this VM. */
+  erpConfigured?: boolean;
+  /** TG_SEND_ENABLED of this VM. */
+  telegramSend?: boolean;
+  /** Size guard (tests use smaller ones). */
+  maxBuyers?: number;
+  maxContracts?: number;
+}
+
+export async function buildBuyers(db: Db, now: Date, opts: BuildBuyersOptions = {}): Promise<CloudBuyers> {
+  const maxBuyers = opts.maxBuyers ?? MAX_BUYERS;
+  const maxContracts = opts.maxContracts ?? MAX_CONTRACTS;
+  type ImportRow = { import_id: string; file_name: string; close_date: string | null; imported_at: Date | string; status: "ok" | "failed"; error: string | null; age_bands: unknown };
+  const importCols = "import_id::text AS import_id, file_name, to_char(close_date, 'YYYY-MM-DD') AS close_date, imported_at, status, error, age_bands";
+  const { rows: lastRows } = await db.query<ImportRow>(`SELECT ${importCols} FROM crm_erp_imports ORDER BY import_id DESC LIMIT 1`);
+  const last = lastRows[0] ?? null;
+  const mirror = last?.status === "ok" ? last : ((await db.query<ImportRow>(`SELECT ${importCols} FROM crm_erp_imports WHERE status = 'ok' ORDER BY import_id DESC LIMIT 1`)).rows[0] ?? null);
+  const bands = ageBands(mirror?.age_bands);
+  const importDay = kstDay(mirror ? new Date(mirror.imported_at) : now);
+
+  const { rows: sizes } = await db.query<{ buyers: number; contracts: number }>(
+    "SELECT (SELECT count(*) FROM crm_erp_buyers)::int AS buyers, (SELECT count(*) FROM crm_erp_contracts)::int AS contracts",
+  );
+  const total = sizes[0] ?? { buyers: 0, contracts: 0 };
+  // the newest buyers by their last contract, then the newest contracts of those
+  const { rows: buyerRows } = await db.query<{ code: string; iso: string | null; name: string; phone: string | null; messenger: string | null; email: string | null; phones: unknown; aliases: unknown; legacy: boolean }>(
+    `SELECT b.code, b.iso, b.name, b.phone, b.messenger, b.email, b.phones, b.aliases, b.legacy FROM crm_erp_buyers b
+      ORDER BY (SELECT max(k.contract_date) FROM crm_erp_contracts k WHERE k.buyer_code = b.code) DESC NULLS LAST, b.code LIMIT $1`,
+    [maxBuyers],
+  );
+  const codes = buyerRows.map((b) => b.code);
+  const { rows: contractRows } = codes.length
+    ? await db.query<ContractRow>(
+        `SELECT ${CONTRACT_COLUMNS} FROM crm_erp_contracts WHERE buyer_code = ANY($1::text[])
+          ORDER BY contract_date DESC NULLS LAST, contract_no DESC NULLS LAST, erp_vid DESC LIMIT $2`,
+        [codes, maxContracts],
+      )
+    : { rows: [] as ContractRow[] };
+  const contractsOf = new Map<string, CloudBuyerContract[]>();
+  for (const r of contractRows) {
+    const list = contractsOf.get(r.buyer_code) ?? [];
+    list.push(cloudContract(r, importDay, bands));
+    contractsOf.set(r.buyer_code, list);
+  }
+  const left: string[] = [];
+  if (total.buyers > buyerRows.length) left.push(`바이어 ${buyerRows.length.toLocaleString("en-US")}명(전체 ${total.buyers.toLocaleString("en-US")}명)`);
+  if (total.contracts > contractRows.length) left.push(`계약 ${contractRows.length.toLocaleString("en-US")}건(전체 ${total.contracts.toLocaleString("en-US")}건)`);
+  const sizeNote = left.length ? `화면에는 최근 ${left.join(" · ")}만 보냅니다` : null;
+
+  // links, Telegram contacts and the Telegram customers of these buyers
+  const { rows: links } = await db.query<{ buyer_code: string; customer_id: string; how: string; channel: string; tg_user_id: string | null; tg_username: string | null; last_inbound_at: Date | string | null }>(
+    `SELECT l.buyer_code, l.customer_id, l.how, c.channel, t.tg_user_id::text AS tg_user_id, t.username AS tg_username, t.last_inbound_at
+       FROM crm_buyer_links l JOIN crm_customers c ON c.customer_id = l.customer_id LEFT JOIN crm_tg_contacts t ON t.customer_id = l.customer_id
+      WHERE l.buyer_code = ANY($1::text[]) ORDER BY l.customer_id`,
+    [codes],
+  );
+  const { rows: contacts } = await db.query<{ user_id: string; phone_e164: string | null; first_name: string | null; last_name: string | null; username: string | null; buyer_code: string; match: string; score: number | null; seen_at: Date | string }>(
+    `SELECT user_id, phone_e164, first_name, last_name, username, buyer_code, match, score, seen_at FROM crm_tg_account_contacts
+      WHERE buyer_code = ANY($1::text[]) AND match IN ('phone', 'username', 'manual', 'name')`,
+    [codes],
+  );
+  const matched = contacts.filter((c) => c.match !== "name");
+  const { rows: idRows } = await db.query<{ customer_id: string; kind: string; value: string }>(
+    `SELECT customer_id, kind, value FROM crm_customer_identities
+      WHERE (kind IN ('tg_user_id', 'phone_e164') AND customer_id = ANY($1::text[])) OR (kind = 'tg_user_id' AND value = ANY($2::text[]))
+      ORDER BY last_seen DESC, customer_id`,
+    [[...new Set(links.map((l) => l.customer_id))], matched.map((c) => c.user_id)],
+  );
+  const customerOfTg = new Map<string, string>();
+  const tgOfCustomer = new Map<string, string>();
+  const phoneOfCustomer = new Map<string, string>();
+  for (const r of idRows) {
+    if (r.kind === "tg_user_id") {
+      if (!customerOfTg.has(r.value)) customerOfTg.set(r.value, r.customer_id);
+      if (!tgOfCustomer.has(r.customer_id)) tgOfCustomer.set(r.customer_id, r.value);
+    } else if (!phoneOfCustomer.has(r.customer_id)) phoneOfCustomer.set(r.customer_id, r.value);
+  }
+  const linksOf = new Map<string, typeof links>();
+  for (const l of links) linksOf.set(l.buyer_code, [...(linksOf.get(l.buyer_code) ?? []), l]);
+  const contactsOf = new Map<string, typeof matched>();
+  for (const c of matched) contactsOf.set(c.buyer_code, [...(contactsOf.get(c.buyer_code) ?? []), c]);
+
+  /**
+   * The buyer's Telegram as BUYER_TG_DRAFT reaches it (telegramCustomerForBuyer, buyers/link.ts): the best matched
+   * contact (manual › phone › username, newest), then a linked Telegram customer - the contact's own first, else the
+   * newest - is the one a draft goes to; with none, the draft creates the contact's customer (customer_id null here).
+   */
+  const telegramOf = (code: string): CloudBuyer["telegram"] => {
+    const mine = linksOf.get(code) ?? [];
+    const best = [...(contactsOf.get(code) ?? [])].sort(
+      (a, b) => (MATCH_RANK[a.match] ?? 9) - (MATCH_RANK[b.match] ?? 9) || (iso(b.seen_at) ?? "").localeCompare(iso(a.seen_at) ?? "") || a.user_id.localeCompare(b.user_id),
+    )[0];
+    const tgId = (l: (typeof mine)[number]): string | null => l.tg_user_id ?? tgOfCustomer.get(l.customer_id) ?? null;
+    const own = (l: (typeof mine)[number]): number => (best && tgId(l) === best.user_id ? 0 : 1);
+    const t = mine
+      .filter((l) => l.channel.trim().toLowerCase() === "telegram" && tgId(l))
+      .sort((a, b) => own(a) - own(b) || (iso(b.last_inbound_at) ?? "").localeCompare(iso(a.last_inbound_at) ?? "") || a.customer_id.localeCompare(b.customer_id))[0];
+    if (t) {
+      const id = tgId(t)!;
+      const same = best?.user_id === id ? best : undefined;
+      return { user_id: id, username: t.tg_username ?? same?.username ?? null, phone: plusDigits(same?.phone_e164 ?? phoneOfCustomer.get(t.customer_id)), customer_id: t.customer_id };
+    }
+    if (!best) return null;
+    return { user_id: best.user_id, username: best.username ?? null, phone: plusDigits(best.phone_e164), customer_id: customerOfTg.get(best.user_id) ?? null };
+  };
+
+  const buyers: CloudBuyer[] = buyerRows
+    .map((b) => {
+      const contracts = contractsOf.get(b.code) ?? [];
+      return {
+        code: b.code,
+        iso: b.iso,
+        country: countryName(b.iso),
+        name: b.name,
+        phone: b.phone,
+        messenger: b.messenger,
+        email: b.email,
+        aliases: textList(b.aliases),
+        legacy: b.legacy === true,
+        customers: (linksOf.get(b.code) ?? []).map((l) => ({ customer_id: l.customer_id, channel: l.channel, how: l.how })),
+        whatsapp: textList(b.phones).map(plusDigits).find((p) => p !== null) ?? null,
+        telegram: telegramOf(b.code),
+        contracts,
+        totals: contractTotals(contracts),
+      };
+    })
+    .sort((a, b) => a.code.localeCompare(b.code, "en"));
+
+  const candidates: CloudBuyerCandidate[] = contacts
+    .filter((c) => c.match === "name")
+    .map((c) => ({
+      tg_user_id: c.user_id,
+      name: [c.first_name, c.last_name].map((x) => (x ?? "").trim()).filter(Boolean).join(" "),
+      phone: plusDigits(c.phone_e164),
+      username: c.username,
+      buyer_code: c.buyer_code,
+      score: Math.round(Number(c.score ?? 0) * 100) / 100,
+    }))
+    .sort((a, b) => b.score - a.score || a.buyer_code.localeCompare(b.buyer_code, "en") || a.tg_user_id.localeCompare(b.tg_user_id))
+    .slice(0, MAX_CANDIDATES);
+
+  const { rows: tgRows } = await db.query<{ data: Record<string, unknown> }>("SELECT data FROM crm_tg_account_status WHERE id = 1");
+  const tg = tgRows[0]?.data ?? null;
+  const account = tg?.account && typeof tg.account === "object" && !Array.isArray(tg.account) ? (tg.account as Record<string, unknown>) : null;
+  const str = (v: unknown, max: number): string | null => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
+
+  const failed = last?.status === "failed" ? (str(last.error, 300) ?? "불러오지 못했습니다") : null;
+  return {
+    schema_version: 1,
+    generated_at: now.toISOString(),
+    erp: {
+      configured: opts.erpConfigured === true || last !== null,
+      file_name: mirror?.file_name ?? null,
+      close_date: mirror?.close_date ?? null,
+      imported_at: iso(mirror?.imported_at),
+      status: last?.status ?? null,
+      error: [failed, sizeNote].filter((x): x is string => x !== null).join(" · ") || null,
+      buyers: total.buyers,
+      contracts: total.contracts,
+      age_bands: bands,
+    },
+    telegram: {
+      send_enabled: opts.telegramSend === true,
+      connected: typeof tg?.connected === "boolean" ? tg.connected : null,
+      account: account ? { first_name: str(account.first_name, 128), username: str(account.username, 64), user_id_last4: str(account.user_id_last4, 4) } : null,
+      contacts_synced_at: iso(typeof tg?.contacts_synced_at === "string" ? tg.contacts_synced_at : null),
+      error: str(tg?.error, 300),
+    },
+    buyers,
+    candidates,
+  };
+}

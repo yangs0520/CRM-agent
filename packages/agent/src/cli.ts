@@ -13,6 +13,9 @@
  *   crm tg-worker [--once] [--interval 5]               Telegram inbox → business accounts → customers → message log → inquiries
  *   crm tg-botinfo | tg-setwebhook [--force] [--previous-url URL] | tg-unsetwebhook | tg-status [--remote] [--brief] |
  *       tg-allow --user ID | tg-deny --user ID | tg-media-retry
+ *   crm tg-user-login --result-fd 3 | tg-user-logout | tg-user-whoami   the company Telegram account's session (MTProto)
+ *   crm tg-user [--once] [--interval 5]                  that session: contacts → buyers, approved Telegram sends, status
+ *   crm tg-user-status [--brief] | tg-contacts-sync      its status / ask it to read the contacts now (database only)
  *   crm messages import-export --file <txt> --me <name> [--customer-phone +…] [--customer-id C…] [--utc-offset +09:00]
  *   crm messages export-for-labeling --out <jsonl> [--limit N]
  *   crm messages import-labels --file <jsonl> --source claude-session|manual [--by <name>]
@@ -28,6 +31,8 @@
  *   crm wa-subscribe | wa-sync [--type …] | wa-status [--remote] [--brief]
  *   crm privacy-page --company NAME --contact EMAIL     the /privacy page (HTML on stdout)
  *   crm erp feed|ack|link|unlink|status                 ERP access point: deal-change feed (docs/ERP_INTERFACE.md)
+ *   crm erp-drive check --folder <ID|URL> | erp-drive account | erp-import [--file F] [--force] |
+ *       erp-buyers-status [--brief]                     the ERP day-close ledger from Google Drive (read-only buyer mirror)
  *   crm version
  *
  * Database: CRM_DATABASE_URL (postgresql://...), or --pglite <dir> for a local
@@ -48,7 +53,7 @@ import { TrialConsole } from "./trial/console.js";
 import { startTrialServer, TRIAL_PORT } from "./trial/server.js";
 import { openTrialWorld } from "./trial/world.js";
 import { CRMAgent } from "./v6/agent.js";
-import { DispatchApprovals } from "./v6/approvals.js";
+import { DispatchApprovals, telegramSendFromEnv } from "./v6/approvals.js";
 import { CrmRepository } from "./storage/repository.js";
 import { MessageRepository } from "./storage/messages.js";
 import { InquiryParser } from "./parser/index.js";
@@ -63,6 +68,7 @@ import { TgBotApi } from "./telegram/bot-api.js";
 import { runTgWorkerLoop, TelegramInbound, tgHousekeeping } from "./telegram/inbound.js";
 import { buildTgStatus, TgRemoteStatus, writeTgStatusFile } from "./telegram/status.js";
 import { tgCommand, type TgCommand } from "./telegram/cli.js";
+import { tgUserCommand, type TgUserCommand } from "./telegram/user/cli.js";
 import { runWorkerLoop, WhatsAppInbound } from "./whatsapp/inbound.js";
 import { importChatExport, ImportError } from "./whatsapp/import-export.js";
 import { parseEvalSet } from "./eval/grades.js";
@@ -70,6 +76,8 @@ import { runEvalSearch } from "./eval/harness.js";
 import { formatEvalReport } from "./eval/report.js";
 import { AaaNormBackend } from "./cloud/aaa-norm.js";
 import { CloudBridge, parseApprovers, passLine, runCloudSyncLoop } from "./cloud/bridge.js";
+import { relinkBuyers } from "./buyers/link.js";
+import { erpDriveSyncFromEnv } from "./erp/sync.js";
 import { InquiryExporter } from "./cloud/inquiries.js";
 import { BUCKET_RE, GCE_METADATA_TOKEN_URL, GCS_API_BASE, GcsClient, metadataTokenProvider } from "./cloud/gcs.js";
 import { KIT_VERSION } from "./version.js";
@@ -83,6 +91,7 @@ import { amqpSettingsFromEnv, describeAmqp, MqConfigError, mqTimeoutMs } from ".
 import { runX5Check, X5_AUDIENCE, X5ConfigError, x5FromEnv } from "./x5/client.js";
 import { waCommand, type WaCommand } from "./whatsapp/cli.js";
 import { erpCommand, ErpError } from "./erp/cli.js";
+import { erpDriveCommand, type ErpDriveCommand } from "./erp/drive-cli.js";
 
 const USAGE = `usage: crm [--pglite <dir>] <command> [options]
 
@@ -112,8 +121,8 @@ commands:
   tg-worker [--once] [--interval S]
                                   Telegram inbox → business accounts (only those allowed with tg-allow; others held, denied
                                   ones dropped) → customers → message log → classification → inquiries; attachments ≤ 20 MB
-                                  into CRM_BUCKET media/telegram/ (TG_MEDIA=off: none). Receives only: TG_SEND_ENABLED must
-                                  stay false. env TG_BOT_TOKEN(_FILE), TG_API_BASE, TG_INBOX_RETENTION_DAYS (30), TG_HELD_DAYS
+                                  into CRM_BUCKET media/telegram/ (TG_MEDIA=off: none). Receives only (sending is tg-user).
+                                  env TG_BOT_TOKEN(_FILE), TG_API_BASE, TG_INBOX_RETENTION_DAYS (30), TG_HELD_DAYS
                                   (7), CRM_TG_STATUS_FILE (JSON for g9crm status); --once for cron and tests
   tg-botinfo                      which bot TG_BOT_TOKEN belongs to (getMe, getWebhookInfo): @username, display name, Business
                                   Mode, webhook none / this CRM / another host; a refused token is 1; no database
@@ -129,6 +138,20 @@ commands:
                                   processed; without --user nothing is allowed - the accounts waiting are listed (exit 2)
   tg-deny --user ID               deny a business account: its held updates are deleted, later ones finished without a body
   tg-media-retry                  attachments marked failed back in line: the worker fetches them again
+  tg-user-login --result-fd N     a new session of the company Telegram account (MTProto, GramJS): sends the login code,
+                                  prompts for it (and the 2-step password, hidden) on the terminal, the session string to
+                                  file descriptor N only, "계정: <이름> @<username> · 사용자 ID …1234" on stdout; env
+                                  TG_USER_API_ID, TG_USER_API_HASH(_FILE), TG_USER_PHONE; no database
+  tg-user-logout                  auth.LogOut of TG_USER_SESSION(_FILE) (stop tg-user first); no database
+  tg-user-whoami                  the account line of TG_USER_SESSION(_FILE); no database
+  tg-user [--once] [--interval S] the session's service (the only process that holds it): the account's contacts that match ERP
+                                  buyers, CRM customers or a person's decision → crm_tg_account_contacts (unmatched ones never
+                                  stored) → buyer links; approved Telegram dispatches sent when TG_SEND_ENABLED=true (gap
+                                  TG_SEND_MIN_GAP_SECONDS 3, TG_SEND_DAILY_MAX 100 a KST day); status crm_tg_account_status;
+                                  env TG_USER_API_ID, TG_USER_API_HASH(_FILE), TG_USER_SESSION(_FILE),
+                                  TG_CONTACTS_INTERVAL_HOURS (6)
+  tg-user-status [--brief]        the service's status row in Korean (database only)
+  tg-contacts-sync                ask the running service to read the contacts on its next pass (database only)
   messages import-export --file F --me NAME [--customer-phone N | --customer-id ID] [--utc-offset +09:00]
                                   a WhatsApp "Export chat" .txt into the message log (history: no inquiries, no window)
   messages export-for-labeling --out F [--limit N]
@@ -150,7 +173,9 @@ commands:
                                   CRM_RELEASE_ID until AAA announces one, CRM_EMBEDDER_URL = embedder sidecar, else
                                   the stand-in T), CRM_AAA_NORM_BUCKET = AAA's norm/ day files (시험 대역 T), else none;
                                   CRM_X5_URL = X5 lot lookup (POST /x5/lots, Google ID token); CRM_MQ_STATUS_FILE =
-                                  JSON status for g9crm status
+                                  JSON status for g9crm status. Buyers (0.10.0): ERP_DRIVE_FOLDER = the ERP day-close
+                                  ledger folder (imported when due or on ERP_SYNC; state/buyers.json), buyer links
+                                  re-applied every 5 min; TG_SEND_ENABLED=true allows Telegram drafts and approvals
   mq-check [--release R] [--lane interactive|batch] [--timeout S]
                                   one X2 -> X3 round trip over CRM_AMQP_URL: TLS + login, crm.search.reply (passive),
                                   a minimal X2 (random draw, k 1, no customer) -> "worker answered in N ms" / AAA
@@ -176,6 +201,16 @@ commands:
   erp unlink <deal_id> [--by NAME] |
   erp status [--brief|--json]     ERP access point (docs/ERP_INTERFACE.md): every deal change as JSON lines. Without --after:
                                   the changes not yet acknowledged; with --after: everything after ID (re-read). Nothing is sent
+  erp-drive check --folder <ID|URL>
+                                  the ERP day-close ledger folder on Google Drive (no database): "폴더: <이름>", then the newest
+                                  재고관리대장_원장_마감_YYYYMMDD.json (size, modified) or "마감 원장 파일이 없습니다"; a refusal
+                                  names the account to share the folder with (Viewer). Token: g9-crm-drive (IAM Credentials,
+                                  drive.readonly) minted with the VM's metadata token; env ERP_DRIVE_SA (default
+                                  g9-crm-drive@<project>), ERP_METADATA_BASE / ERP_IAMCRED_API_BASE / ERP_DRIVE_API_BASE (tests)
+  erp-drive account               that account's e-mail (g9-crm-drive@<project>.iam.gserviceaccount.com)
+  erp-import [--file F] [--force] one import now into the read-only buyer mirror: the newest close file of ERP_DRIVE_FOLDER (or a
+                                  local ledger JSON); skipped when the mirror already holds it, unless --force
+  erp-buyers-status [--brief]     the mirror (buyers, contracts, the ledger it holds) and the latest attempts
   version                         print the kit version
 
 database: CRM_DATABASE_URL=postgresql://..., or --pglite <dir> (local development)`;
@@ -242,6 +277,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         user: { type: "string" },
         force: { type: "boolean", default: false },
         "previous-url": { type: "string" },
+        folder: { type: "string" },
         help: { type: "boolean", short: "h", default: false },
       },
     });
@@ -270,13 +306,15 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       case "admin": {
         const port = Number(values.port ?? DEFAULT_PORT);
         if (!Number.isInteger(port) || port < 0 || port > 65535) throw new UsageError(`invalid --port ${values.port}`);
+        // Telegram approvals only while TG_SEND_ENABLED (tg-send.env) is true
+        const telegramSend = telegramSendFromEnv(env);
         const { db, location } = await openDb(values.pglite, env);
         await migrate(db);
         const repo = new CrmRepository(db);
         const server = await startAdminServer(new SettingsStore(db, location), {
           host: values.host,
           port,
-          approvals: new DispatchApprovals(repo),
+          approvals: new DispatchApprovals(repo, undefined, { telegramSend }),
           activeFingerprint: () => repo.latestEmbedderFingerprint(),
           messages: new MessageRepository(db),
         });
@@ -430,6 +468,10 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         return await waCommand(command as WaCommand, values, env, { openDb: async () => (await openDb(values.pglite, env)).db });
       case "erp":
         return await erpCommand(rest[0], rest.slice(1), values, env, { openDb: async () => (await openDb(values.pglite, env)).db });
+      case "erp-drive":
+      case "erp-import":
+      case "erp-buyers-status":
+        return await erpDriveCommand(command as ErpDriveCommand, rest, values, env, { openDb: async () => (await openDb(values.pglite, env)).db });
       case "tg-botinfo":
       case "tg-setwebhook":
       case "tg-unsetwebhook":
@@ -438,6 +480,13 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       case "tg-deny":
       case "tg-media-retry":
         return await tgCommand(command as TgCommand, values, env, { openDb: async () => (await openDb(values.pglite, env)).db });
+      case "tg-user-login":
+      case "tg-user-logout":
+      case "tg-user-whoami":
+      case "tg-user":
+      case "tg-user-status":
+      case "tg-contacts-sync":
+        return await tgUserCommand(command as TgUserCommand, values, env, { openDb: async () => (await openDb(values.pglite, env)).db });
 
       case "version":
         console.log(KIT_VERSION);
@@ -525,7 +574,7 @@ async function messagesCommand(sub: string | undefined, values: MessagesArgs, en
 
 /**
  * `crm tg-worker`: the Telegram receive worker loop (or one pass with --once: a JSON report line, exit 1 when a row
- * failed). TG_SEND_ENABLED is refused before anything else; the token goes to the Bot API client only.
+ * failed). TG_SEND_ENABLED is checked first (either value: the worker sends nothing); the token goes to the Bot API client only.
  * CRM_GCS_API_BASE / CRM_GCE_METADATA_URL point attachments at local mocks in tests (https or loopback http only).
  */
 async function tgWorkerCommand(values: { pglite?: string; once?: boolean; interval?: string }, env: NodeJS.ProcessEnv): Promise<number> {
@@ -612,6 +661,8 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
   const tokenUrl = endpoint(env.CRM_GCE_METADATA_URL, GCE_METADATA_TOKEN_URL, "CRM_GCE_METADATA_URL");
   const approvers = parseApprovers(env.CRM_CLOUD_APPROVERS);
   if (!approvers.length) console.error("crm: CRM_CLOUD_APPROVERS is empty - every request from the Apps Script screen is refused");
+  // Telegram drafts and approvals from the screen only while TG_SEND_ENABLED (tg-send.env) is true
+  const telegramSend = telegramSendFromEnv(env);
   const aaaBucket = (env.CRM_AAA_NORM_BUCKET ?? "").trim();
   if (aaaBucket && !BUCKET_RE.test(aaaBucket)) throw new UsageError(`invalid CRM_AAA_NORM_BUCKET ${JSON.stringify(aaaBucket)}`);
   if (aaaBucket && aaaBucket === bucket) throw new UsageError("CRM_AAA_NORM_BUCKET must be the AUTO AUCTION ANALYSIS bucket, not the CRM bucket");
@@ -629,7 +680,9 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
   let ticker: NodeJS.Timeout | undefined;
   try {
     await migrate(db);
-    const bridge = new CloudBridge(db, { store, approvers, inquiries: new InquiryExporter({ aaa, mq: live?.backend ?? null }) });
+    // the ERP day-close ledger from Drive (ERP_DRIVE_FOLDER; erp.env): each import relinks the buyers in its transaction
+    const erp = erpDriveSyncFromEnv(env, db, { log: (line) => console.log(line), onImported: (q) => relinkBuyers(q, new Date()).then(() => undefined) });
+    const bridge = new CloudBridge(db, { store, approvers, inquiries: new InquiryExporter({ aaa, mq: live?.backend ?? null }), telegramSend, erp });
     const passLog = (line: string) => console.log(live ? `${line} mq=${live.client.status().state}` : line);
     if (live) {
       // the first pass waits up to 5 s for the connection; after that it reconnects in the background
@@ -649,7 +702,7 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
     ticker = setInterval(writeStatus, 10_000);
     ticker.unref();
     const searchLine = [live ? `MQ ${live.target}` : null, aaa ? `gs://${aaaBucket}/norm/ (시험 대역${live ? ", 대신" : ""})` : null].filter(Boolean).join(" → ") || "연결 전";
-    console.log(`cloud-sync: gs://${bucket} every ${interval} s, approvers ${approvers.length}, AAA ${searchLine}, X5 ${x5 ? x5.url : "꺼짐"} (Ctrl+C to stop)`);
+    console.log(`cloud-sync: gs://${bucket} every ${interval} s, approvers ${approvers.length}, AAA ${searchLine}, X5 ${x5 ? x5.url : "꺼짐"}, ERP 원장 ${erp ? "Drive" : "꺼짐"}, Telegram 발송 ${telegramSend ? "켜짐" : "꺼짐"} (Ctrl+C to stop)`);
     await runCloudSyncLoop(bridge, { intervalSeconds: interval, signal: stop.signal, log: passLog });
     return 0;
   } finally {

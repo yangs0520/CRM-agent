@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TgBusinessConnection } from "@crm/contracts";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { GcsClient, GcsError } from "../src/cloud/gcs.js";
 import { CrmRepository, MessageRepository, type Db } from "../src/storage/index.js";
 import { TelegramRepository, tgExternalId } from "../src/storage/telegram.js";
@@ -538,6 +538,46 @@ describe("tg-worker: the message log", () => {
     expect(await run()).toMatchObject({ messages: 1, duplicates: 0 });
     expect((await logged(10, BUYER)).text).toBe("Do you have Kia Sorento 2019?");
     expect((await messages.getMessageByExternalId("telegram", tgExternalId(STRANGER.id, BUYER.id, 10)))!.text).toBe("Same id, other account");
+  });
+
+  it("the account's own message the tg-user service sent for a dispatch is the CRM's: data.dispatch_id and data.origin crm (kit 0.10.0)", async () => {
+    await connected();
+    await ingest(msg({ message_id: 20, at: t(0), text: "Do you have Kia Sorento 2019?" }));
+    await run();
+    const customerId = (await customerOf(BUYER))!;
+    // what the sender records: sent, with Telegram's message id
+    const sent = async (id: string, recipient: string, messageId: string) => {
+      await crm.recordDispatch({ dispatch_id: id, inquiry_id: null, channel: "telegram", created_at: t(1), kind: "draft", body: "Yes, lot 3", recipient_ids: [recipient] });
+      await db.query(
+        `UPDATE crm_dispatches SET status = 'approved', decided_by = 'approver@example.test', decided_at = $2, send_state = 'sent', sent_at = $2, sent_message_id = $3
+          WHERE dispatch_id = $1`,
+        [id, t(2), messageId],
+      );
+    };
+    await sent("draft-echo0001", customerId, "21");
+    // the same message id for another customer, and ids of messages that are not the account's own
+    await sent("draft-echo0002", "CTG-other0002", "22");
+    await sent("draft-echo0003", customerId, "23");
+    await sent("draft-echo0004", customerId, "24");
+    await ingest(
+      msg({ message_id: 21, at: t(3), from: OWNER, text: "Yes, lot 3" }),
+      msg({ message_id: 22, at: t(4), from: OWNER, text: "Typed on Telegram Web" }),
+      msg({ message_id: 23, at: t(5), from: BOT, text: "Bot reply", extra: { sender_business_bot: tgUser(BOT) } }),
+      msg({ message_id: 24, at: t(6), from: OWNER, text: "We are away", extra: { is_from_offline: true } }),
+    );
+    expect(await run()).toMatchObject({ echoes: 4, failed_rows: 0 });
+    expect(await logged(21)).toMatchObject({ direction: "echo", state: "done", dispatch_id: "draft-echo0001", data: { business: true, dispatch_id: "draft-echo0001", origin: "crm" } });
+    for (const id of [22, 23, 24]) {
+      const m = await logged(id);
+      expect(m.dispatch_id, String(id)).toBeNull();
+      expect(m.data, String(id)).not.toHaveProperty("origin");
+      expect(m.data, String(id)).not.toHaveProperty("dispatch_id");
+    }
+    // an edit of the CRM's message that comes before the message is logged as the message: the CRM's too
+    await sent("draft-echo0005", customerId, "25");
+    await ingest(editedBusinessMessage(nextId(), { message_id: 25, at: t(7), from: OWNER, text: "Yes, lot 3 (edited)" }));
+    expect(await run()).toMatchObject({ echoes: 1, edits: 1 });
+    expect(await logged(25)).toMatchObject({ dispatch_id: "draft-echo0005", data: { origin: "crm", edited_at: expect.any(String) } });
   });
 
   it("logs a customer's automatic message (their own away or greeting reply, is_from_offline) as theirs, classified and done - never a draft, an inquiry or their language", async () => {
@@ -1288,6 +1328,7 @@ describe("tg-worker: status file", () => {
 
   it("writes bot, webhook and counts - Telegram's last error without token or URL, no customer data; a failed call keeps the values and names its kind", async () => {
     const dir = mkdtempSync(join(tmpdir(), "crm-tg-status-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
     const file = join(dir, "status.json");
     const mock = await startTgApiMock({
       token: TG_TOKEN,
@@ -1356,6 +1397,7 @@ describe("tg-worker: status file", () => {
 
   it("runs passes until stopped: the status file every pass, the hourly housekeeping (old bodies, parked, held, update ids, delete marks)", async () => {
     const dir = mkdtempSync(join(tmpdir(), "crm-tg-loop-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
     const file = join(dir, "status.json");
     await connected();
     await ingest(msg({ message_id: 1, at: AT, text: "old" }), msg({ message_id: 2, at: AT, text: "parked" }), msg({ message_id: 3, at: AT, text: "held", connection: OTHER_CONNECTION_ID }), msg({ message_id: 4, at: AT, text: "recent" }));

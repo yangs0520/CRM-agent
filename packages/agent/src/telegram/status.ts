@@ -28,7 +28,7 @@ const FIVE_MINUTES_MS = 300_000;
 /** Longest last_error kept in the file. */
 export const TG_STATUS_ERROR_MAX = 120;
 
-/** Rights a receive-only CRM may have (sending in 0.9.2 needs can_reply); any other granted right is too much. */
+/** Rights the receive-only bot may have (the company account's own session sends since 0.10.0); any other right is too much. */
 export const TG_READ_RIGHTS: ReadonlySet<string> = new Set(["can_reply", "can_read_messages"]);
 
 /** The granted rights (true booleans), sorted. */

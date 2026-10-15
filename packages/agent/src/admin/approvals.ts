@@ -2,8 +2,9 @@
  * 발송 승인 (PRD Q24): METHOD 3 dispatch plans wait here until a person approves them.
  * Approving enqueues the claim-check outbox message; the channel adapter then sends the
  * auction-lot information (and photos, once the adapters attach them). Rejecting sends nothing.
- * A Telegram dispatch cannot be approved (kit 0.9.0 receives Telegram only - v6/approvals.ts):
- * its card says so, and approving it answers with the refusal.
+ * A Telegram dispatch (kit 0.10.0) is sent from the company account by the tg-user service once
+ * approved - only while TG_SEND_ENABLED is true (v6/approvals.ts): its card says which, and
+ * approving it while sending is off answers with the refusal.
  * Same guards as the rest of the admin screen (the caller checks the Host header; every
  * form carries the CSRF token).
  */
@@ -11,7 +12,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { SpecQuery, VehicleDetails, VIS_RE, type SearchMode, type Vehicle } from "@crm/contracts";
 import { detailsLine, vehicleDetails } from "../message.js";
 import { CrmRepository, DispatchStateError, type DispatchRow } from "../storage/repository.js";
-import { ConsentWithdrawnError, SendUnavailableError, type DispatchApprovals } from "../v6/approvals.js";
+import { ConsentWithdrawnError, SendUnavailableError, TG_SEND_REFUSED, type DispatchApprovals } from "../v6/approvals.js";
 import { nodeTitle, storedPickGroup, type PickGroup } from "../v6/groups.js";
 import { lotKeyHouse, parseLotKey, specText } from "../v6/lots.js";
 import { modeText } from "../v6/targeting.js";
@@ -169,13 +170,19 @@ export function internalTable(d: DispatchRow, ctx: ApprovalContext | null | unde
   </details>`;
 }
 
-function card(d: DispatchRow, csrf: string, post: string, ctx?: ApprovalContext | null): string {
+/** The Telegram line of a card: sent from the company account once approved, or why it cannot be approved now. */
+const telegramNote = (telegramSend: boolean): string =>
+  telegramSend
+    ? '<p class="banner ok" role="note">승인하면 회사 Telegram 계정에서 이 내용 그대로 보냅니다 (Telegram 발송기가 차례로 보냄)</p>'
+    : `<p class="banner err" role="note">${esc(TG_SEND_REFUSED)} — 켜기 전에는 승인할 수 없습니다(반려는 됩니다)</p>`;
+
+function card(d: DispatchRow, csrf: string, post: string, ctx?: ApprovalContext | null, telegramSend = false): string {
   const recipients = list(d.recipient_ids);
   const lots = list(d.lot_keys);
   return `<section class="card">
   <h2>${esc(String(d.subject ?? d.dispatch_id))}</h2>
   <p class="muted"><code>${esc(d.dispatch_id)}</code> · ${esc(String(d.created_at ?? "").slice(0, 16).replace("T", " "))} UTC · 채널 ${esc(channelText(d))} · 견적 통화 ${esc(String(d.currency ?? "KRW"))} · 받는 사람 ${recipients.length}명 (<code>${esc(recipients.join(", "))}</code>) · 차량 ${lots.length}대</p>
-  ${channelOf(d) === "telegram" ? '<p class="banner err" role="note">Telegram 발송은 아직 없습니다 — 반려하세요 (Telegram 은 키트 0.9.x 에서 받기만 하고, 발송은 0.9.2 부터)</p>' : ""}
+  ${channelOf(d) === "telegram" ? telegramNote(telegramSend) : ""}
   <pre>${esc(String(d.body ?? ""))}</pre>
   ${internalTable(d, ctx)}
   <p class="muted">사진: 승인한 뒤 채널 어댑터가 경매장 사진을 붙여 보낼 수 있습니다(차량번호 가림 확인). 차량: <code>${esc(lots.join(", "))}</code></p>
@@ -198,7 +205,11 @@ function card(d: DispatchRow, csrf: string, post: string, ctx?: ApprovalContext 
 </section>`;
 }
 
-export function renderApprovals(p: { pending: DispatchRow[]; decided: DispatchRow[]; csrf: string; paths: ApprovalPaths; message?: string | null; error?: string | null; nav?: readonly NavLink[] | null; context?: ApprovalContext | null }): string {
+export function renderApprovals(p: {
+  pending: DispatchRow[]; decided: DispatchRow[]; csrf: string; paths: ApprovalPaths; message?: string | null; error?: string | null; nav?: readonly NavLink[] | null; context?: ApprovalContext | null;
+  /** TG_SEND_ENABLED of this VM (the Telegram cards' line). */
+  telegramSend?: boolean;
+}): string {
   let banner = "";
   if (p.message) banner = `<p class="banner ok" role="status">${esc(p.message)}</p>`;
   if (p.error) banner = `<p class="banner err" role="alert">${esc(p.error)}</p>`;
@@ -227,7 +238,7 @@ ${adminNav(p.nav)}${p.paths.back ? `<p><a href="${esc(p.paths.back.href)}">← $
 <p class="muted">경매 출품 차량 정보·사진은 여기서 승인한 뒤에만 고객에게 보냅니다(PRD Q24). 승인하면 발송 대기열(outbox)에 들어가고, 반려하면 보내지 않습니다.</p>
 ${banner}
 <h2>승인 대기 ${p.pending.length}건</h2>
-${p.pending.map((d) => card(d, p.csrf, p.paths.post, p.context)).join("\n") || '<p class="muted">승인을 기다리는 발송이 없습니다.</p>'}
+${p.pending.map((d) => card(d, p.csrf, p.paths.post, p.context, p.telegramSend === true)).join("\n") || '<p class="muted">승인을 기다리는 발송이 없습니다.</p>'}
 <section class="card"><h2>최근 결정</h2>
 <div class="table-wrap"><table><thead><tr><th>시각 (UTC)</th><th>발송</th><th>결정</th><th>승인자</th><th>메모</th></tr></thead><tbody>
 ${decided}
@@ -250,7 +261,7 @@ export function approvalRoutes(
     const all = await approvals.repo.listDispatches();
     const decided = all.filter((d) => d.status !== "pending_approval").sort((a, b) => String(b.decided_at).localeCompare(String(a.decided_at))).slice(0, 20);
     const pending = all.filter((d) => d.status === "pending_approval");
-    send(res, status, renderApprovals({ pending, decided, csrf, paths, nav: await nav(paths.page), context: await approvalContext(approvals.repo, pending), ...extra }));
+    send(res, status, renderApprovals({ pending, decided, csrf, paths, nav: await nav(paths.page), context: await approvalContext(approvals.repo, pending), telegramSend: approvals.telegramSend, ...extra }));
   };
   return async (req, res, url) => {
     if (req.method === "GET" && url.pathname === paths.page) {

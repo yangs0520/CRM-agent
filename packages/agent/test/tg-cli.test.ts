@@ -119,7 +119,7 @@ describe("crm tg-setwebhook / tg-unsetwebhook (Bot API only, no database)", () =
     }
   });
 
-  it("refuses before any call: a port Telegram does not deliver to, no public URL, a bad secret, TG_SEND_ENABLED (2); a refused token is 1", async () => {
+  it("refuses before any call: a port Telegram does not deliver to, no public URL, a bad secret, a bad TG_SEND_ENABLED (2); a refused token is 1", async () => {
     const mock = await botApiMock();
     try {
       expect(await main(["tg-setwebhook"], env(mock, { CRM_PUBLIC_URL: "https://crm.example.test:8080" }))).toBe(2);
@@ -128,8 +128,9 @@ describe("crm tg-setwebhook / tg-unsetwebhook (Bot API only, no database)", () =
       expect(out.at(-1)).toMatch(/CRM_PUBLIC_URL/);
       expect(await main(["tg-setwebhook"], env(mock, { TG_WEBHOOK_SECRET: "short-secret-not-real" }))).toBe(2);
       expect(out.at(-1)).toMatch(/TG_WEBHOOK_SECRET/);
-      expect(await main(["tg-setwebhook"], env(mock, { TG_SEND_ENABLED: "true" }))).toBe(2);
-      expect(out.at(-1)).toMatch(/TG_SEND_ENABLED must stay false/);
+      // TG_SEND_ENABLED may be either value since kit 0.10.0 (the tg-user service sends); a typo is still refused
+      expect(await main(["tg-setwebhook"], env(mock, { TG_SEND_ENABLED: "maybe" }))).toBe(2);
+      expect(out.at(-1)).toMatch(/TG_SEND_ENABLED must be true or false/);
       expect(await main(["tg-setwebhook"], env(mock, { TG_BOT_TOKEN: "12:not-a-token" }))).toBe(2);
       expect(out.at(-1)).toMatch(/TG_BOT_TOKEN/);
       expect(mock.requests).toEqual([]);
@@ -221,9 +222,9 @@ describe("crm tg-setwebhook / tg-unsetwebhook (Bot API only, no database)", () =
       fresh.on("getMe", ok(ME));
       fresh.on("getWebhookInfo", fail(500, "Internal Server Error"));
       expect(await info(fresh)).toBe(1);
-      // it holds the token: TG_SEND_ENABLED and a missing or bad token are refused before any call
+      // it holds the token: a TG_SEND_ENABLED typo and a missing or bad token are refused before any call
       const calls = fresh.requests.length;
-      expect(await info(fresh, { TG_SEND_ENABLED: "true" })).toBe(2);
+      expect(await info(fresh, { TG_SEND_ENABLED: "yes" })).toBe(2);
       expect(await info(fresh, { TG_BOT_TOKEN: "" })).toBe(2);
       expect(await info(fresh, { TG_BOT_TOKEN: "12:not-a-token" })).toBe(2);
       expect(fresh.requests).toHaveLength(calls);
@@ -294,7 +295,7 @@ describe("crm tg-webhook and tg-worker through main()", () => {
     expect(printed()).not.toContain("has spaces");
   });
 
-  it("tg-worker --once: one JSON report line and the status file; TG_SEND_ENABLED or no token is refused (2) before the database; a failed row exits 1", { timeout: 90_000 }, async () => {
+  it("tg-worker --once: one JSON report line and the status file; a bad TG_SEND_ENABLED or no token is refused (2) before the database; a failed row exits 1", { timeout: 90_000 }, async () => {
     const dir = mkdtempSync(join(tmpdir(), "crm-tg-worker-"));
     const dbDir = join(dir, "db");
     const statusFile = join(dir, "status.json");
@@ -314,14 +315,15 @@ describe("crm tg-webhook and tg-worker through main()", () => {
       const env = { TG_BOT_TOKEN: TG_TOKEN, TG_API_BASE: mock.base, CRM_TG_STATUS_FILE: statusFile, CRM_PUBLIC_URL: PUBLIC };
       const cli = (over: Record<string, string> = {}) => main(["--pglite", dbDir, "tg-worker", "--once"], { ...env, ...over });
       // refused before the database is opened
-      expect(await cli({ TG_SEND_ENABLED: "true" })).toBe(2);
-      expect(out.at(-1)).toMatch(/^crm: TG_SEND_ENABLED must stay false/);
+      expect(await cli({ TG_SEND_ENABLED: "maybe" })).toBe(2);
+      expect(out.at(-1)).toMatch(/^crm: TG_SEND_ENABLED must be true or false/);
       expect(await cli({ TG_BOT_TOKEN: "" })).toBe(2);
       expect(out.at(-1)).toMatch(/^crm: TG_BOT_TOKEN/);
       expect(await cli({ TG_MEDIA: "maybe" })).toBe(2);
       expect(existsSync(statusFile)).toBe(false);
 
-      expect(await cli()).toBe(0);
+      // sending on (kit 0.10.0: the tg-user service sends) does not stop the receive worker
+      expect(await cli({ TG_SEND_ENABLED: "true" })).toBe(0);
       const report = JSON.parse(out.at(-1)!);
       expect(report).toMatchObject({ inbox_rows: 2, connections: 1, messages: 1, customers_created: 1, failed_rows: 0, purged: 0, expired_parked: 0, expired_held: 0, dedupe_released: 0 });
       const status = JSON.parse(readFileSync(statusFile, "utf8"));
@@ -405,8 +407,8 @@ describe("crm tg-status / tg-allow / tg-deny (database)", () => {
     expect(out).toHaveLength(3);
     expect(out[0]).toBe("회사 계정 허용 1 · 허용 대기 1 · 거부 0 · 연결 꺼짐 0 — sudo g9crm tg status → sudo g9crm tg allow <사용자 ID>");
     await expect(cmd("tg-status", { remote: true, brief: true }, { TG_BOT_TOKEN: TG_TOKEN })).rejects.toThrow(/--remote 와 --brief/);
-    // --remote holds the token: TG_SEND_ENABLED and a missing token are refused before the database
-    await expect(cmd("tg-status", { remote: true }, { TG_BOT_TOKEN: TG_TOKEN, TG_SEND_ENABLED: "1" })).rejects.toThrow(/TG_SEND_ENABLED/);
+    // --remote holds the token: a TG_SEND_ENABLED typo and a missing token are refused before the database
+    await expect(cmd("tg-status", { remote: true }, { TG_BOT_TOKEN: TG_TOKEN, TG_SEND_ENABLED: "on" })).rejects.toThrow(/TG_SEND_ENABLED must be true or false/);
     await expect(cmd("tg-status", { remote: true }, {})).rejects.toThrow(/TG_BOT_TOKEN/);
   });
 
