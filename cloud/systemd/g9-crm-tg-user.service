@@ -27,9 +27,11 @@ RestartSec=30
 # exit 2 = a bad setting (ConfigError): no restart loop - `sudo g9crm cred set tg-user` again (an ended session keeps the
 # service running idle, the error in its status)
 RestartPreventExitStatus=2
-TimeoutStopSec=30
+# a send in flight ends - sent, or cleanly given up - before SIGKILL: the service caps one send well under 90 s
+TimeoutStopSec=120
 # hardening: read-only system, no home directories, no privilege gain; the database is reached over 127.0.0.1,
-# Telegram's data centres over the internet (outbound TCP 80)
+# Telegram's data centres over the internet (outbound TCP 80 - and 443 once GramJS has switched data centre: the port
+# goes into the session with the new address)
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

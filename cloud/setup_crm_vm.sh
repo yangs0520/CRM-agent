@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # G9 CRM 가상 머신 설치 — Google Cloud 가상 머신(g9-crm, Debian 12)에서 root로 실행
 #   bootstrap.sh 가 자동으로 부릅니다. 다시 실행해도 됩니다(DB·자격 증명·설정은 그대로 두고 코드만 바꿈).
-# 설치 위치: /srv/g9-crm/app (코드, root 소유 · 읽기 전용) · 서비스 계정 g9crm(로그인 없음)
+# 설치 위치: /srv/g9-crm/app (코드, root 소유 · 읽기 전용) · 서비스 계정 g9crm(로그인 없음) · g9crm-tg(로그인 · 홈 · 그룹 없음 —
+#   회사 Telegram 세션을 다루는 1회용 명령만: sudo g9crm cred set|clear tg-user 의 로그인 · 계정 확인 · 로그아웃)
 # 서비스: g9-crm-admin(관리 화면 127.0.0.1:8765) · g9-crm-sync(버킷 ↔ Apps Script 화면)
 #         g9-crm-wa-webhook 은 sudo g9crm cred set wa-hook(앱 시크릿 · 확인 토큰) 뒤에 켜짐 — 계정 ID 전에는 '확인 전용'
 #         g9-crm-wa-worker 는 sudo g9crm wa connect 가 계정 ID 를 저장한 뒤에 켜짐
@@ -21,8 +22,10 @@
 #
 # Local testing (not for production): paths can be overridden through the environment (CRM_ROOT, ETC_DIR, BIN_DIR,
 # UNIT_DIR, NODE_PREFIX, CADDY_DIR), G9_SKIP_APT=1 skips packages, PSQL_ADMIN replaces `runuser -u postgres -- psql` and
-# PG_HOST / PG_PORT the local server, RUN_AS the account that runs `crm`; CRM_BUCKET / CRM_CLOUD_APPROVERS / WEBHOOK_HOST /
-# WEBHOOK_MODE / CRM_PUBLIC_URL / CRM_AAA_NORM_BUCKET / CRM_X5_URL replace the metadata server.
+# PG_HOST / PG_PORT the local server, RUN_AS the account that runs `crm` (TG_RUN_AS the one of the Telegram session
+# commands), TG_USER_LOCK_WAIT how long install_units waits for a running `g9crm cred set|clear tg-user`;
+# CRM_BUCKET / CRM_CLOUD_APPROVERS / WEBHOOK_HOST / WEBHOOK_MODE / CRM_PUBLIC_URL / CRM_AAA_NORM_BUCKET / CRM_X5_URL
+# replace the metadata server.
 # Source the file with G9_CRM_LIB=1 to get the functions only.
 set -euo pipefail
 
@@ -39,6 +42,12 @@ PG_MAJOR=16
 CREDS="$CRM_ROOT/.creds"
 APP="$CRM_ROOT/app"
 RUN_AS="${RUN_AS:-g9crm}"
+# `g9crm cred set|clear tg-user` runs crm tg-user-login / -whoami / -logout as this account (the company Telegram
+# account's session and api hash in their environment): not g9crm, whose processes could read /proc/<pid>/environ
+TG_RUN_AS="${TG_RUN_AS:-g9crm-tg}"
+# The lock g9crm holds while `cred set|clear tg-user` runs (it refuses a second run at once); install_units waits for
+# it this many seconds before turning g9-crm-tg-user on or off, then leaves the unit to that command
+TG_USER_LOCK_WAIT="${TG_USER_LOCK_WAIT:-120}"
 UNITS="g9-crm-admin g9-crm-sync g9-crm-wa-webhook g9-crm-wa-worker g9-crm-tg-webhook g9-crm-tg-worker g9-crm-tg-user"
 # A change of public address the Telegram webhook has not followed yet (root 0600): the address before the change, empty
 # when there was none. remember_public_url writes it, retarget_tg_webhook removes it once tg-setwebhook succeeded (g9crm
@@ -242,16 +251,31 @@ install_node() {
   fi
   rm -rf "$dir.new"; mkdir -p "$dir.new"
   tar xJf "$tmp/node.tar.xz" -C "$dir.new" --strip-components=1 --no-same-owner
+  # run by every account of the CRM (the Telegram session commands' own included): readable, written by root only
+  chmod -R go-w,a+rX "$dir.new"
   rm -rf "$tmp" "$dir"; mv "$dir.new" "$dir"
   ln -sfn "$dir" "$NODE_PREFIX/node"
 }
 
 ensure_service_user() {
   id g9crm >/dev/null 2>&1 || useradd --system --home-dir "$CRM_ROOT" --no-create-home --shell /usr/sbin/nologin g9crm
+  # The account of the Telegram session commands (TG_RUN_AS): no home, no login shell, no password, its own group and
+  # no other - a supplementary group could open what that group reads (g9crm's: erp import's private copies). It reads
+  # the code and node (world-readable) and nothing in $CREDS (root 0700); it needs no database.
+  id "$TG_RUN_AS" >/dev/null 2>&1 || useradd --system --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin --user-group "$TG_RUN_AS"
+  if [ "$(id -G "$TG_RUN_AS")" != "$(id -g "$TG_RUN_AS")" ]; then usermod -G "" "$TG_RUN_AS"; fi
   install -d -m 755 -o root -g root "$CRM_ROOT"
 }
 
-# Code: prebuilt dist + package-lock from the kit, production dependencies only; root-owned so the services cannot change it.
+# bufferutil and utf-8-validate (dependencies of the websocket package GramJS loads) ship prebuilt native binaries for
+# several platforms. Without them each loads its own JavaScript (fallback.js) - so the process that holds the company
+# Telegram account's session runs no native code from the registry. Wherever npm put them in the tree.
+drop_native_prebuilds() {  # dir
+  find "$1" -type d \( -path '*/node_modules/bufferutil/prebuilds' -o -path '*/node_modules/utf-8-validate/prebuilds' \) -prune -exec rm -rf -- {} +
+}
+
+# Code: prebuilt dist + package-lock from the kit, production dependencies only; root-owned so the services cannot change
+# it, and readable by every account that runs it (the services, g9crm and the Telegram session commands).
 install_app() {
   say "코드 설치 (npm ci --omit=dev)"
   local new="$APP.new" p
@@ -264,7 +288,8 @@ install_app() {
   done
   ( cd "$new" && PATH="$NODE_PREFIX/node/bin:$PATH" HOME=/root npm_config_cache="$CRM_ROOT/.npm-cache" \
       npm ci --omit=dev --ignore-scripts --no-audit --no-fund --update-notifier=false --loglevel=error >/dev/null )
-  chown -R root:root "$new"; chmod -R go-w "$new"
+  drop_native_prebuilds "$new"
+  chown -R root:root "$new"; chmod -R go-w,a+rX "$new"
   rm -rf "$APP.old"
   [ -d "$APP" ] && mv "$APP" "$APP.old"
   mv "$new" "$APP"
@@ -457,14 +482,28 @@ install_units() {
   else
     systemctl disable --now g9-crm-tg-worker >/dev/null 2>&1 || true
   fi
-  # the company Telegram account (MTProto): only with the session `g9crm cred set tg-user` saved after the account was
-  # confirmed; a restart stops the old process before the new one starts (never two with one session)
-  if [ -s "$CREDS/tg-user.env" ]; then
+  tg_user_unit
+}
+
+# The company Telegram account (MTProto): on only with the session `g9crm cred set tg-user` saved after the account was
+# confirmed; a restart stops the old process before the new one starts (never two with one session). Decided under
+# g9crm's lock of `cred set|clear tg-user` ($CREDS/.tg-user.lock - they refuse to start while the setup holds it):
+# never between their stop and their rename or deletion of tg-user.env (a session being replaced or logged out). One of
+# them still running after TG_USER_LOCK_WAIT seconds sets the unit itself when it ends: left alone, and said so.
+tg_user_unit() {
+  local um
+  um="$(umask)"; umask 077
+  exec 9>>"$CREDS/.tg-user.lock"
+  umask "$um"
+  if ! flock -w "$TG_USER_LOCK_WAIT" 9; then
+    echo "!! sudo g9crm cred set|clear tg-user 가 실행 중이라 g9-crm-tg-user 는 그대로 두었습니다 — 그 명령이 끝난 뒤 sudo g9crm restart"
+  elif [ -s "$CREDS/tg-user.env" ]; then
     systemctl enable g9-crm-tg-user >/dev/null 2>&1
     systemctl restart g9-crm-tg-user
   else
     systemctl disable --now g9-crm-tg-user >/dev/null 2>&1 || true
   fi
+  exec 9>&-
 }
 
 # The caddy configuration this script writes starts with this line (anything else in $CADDY_DIR/Caddyfile is left alone).

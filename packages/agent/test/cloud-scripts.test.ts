@@ -11,16 +11,20 @@
  *   migration: crm_wa_ingest inserts into crm_wa_inbox, crm_tg_ingest into crm_tg_inbox, each reads the new id and
  *   nothing else (not the other's inbox); as root also the real ensure_database + grant_ingest, logging in with the
  *   passwords it wrote;
- * - setup_crm_vm.sh functions (G9_CRM_LIB=1): read_settings, migrate_wa_creds, write_env, install_units, setup_caddy,
- *   and (as root, stub node) the Telegram webhook registered again when the public address changed (the change kept
- *   pending across runs until a registration succeeded);
+ * - setup_crm_vm.sh functions (G9_CRM_LIB=1): read_settings, migrate_wa_creds, write_env, install_units (the company
+ *   Telegram account's unit under g9crm's lock), setup_caddy, ensure_service_user (the Telegram session commands' own
+ *   account), drop_native_prebuilds (and GramJS loading without them), and (as root, stub node) the Telegram webhook
+ *   registered again when the public address changed (the change kept pending across runs until a registration
+ *   succeeded);
  * - g9crm functions (G9CRM_LIB=1): store_connect_result, wa_app, cred status, the Telegram status lines, the Drive
  *   folder address, the send switch; as root the real commands with a stub node, systemctl and curl: `wa connect`
  *   (result on descriptor 3, page log on the terminal), privacy, wa status / sync / subscribe, erp, `cred set telegram`
  *   (the token's bot shown before anything is saved), tg webhook / status / allow / deny / media-retry, log, status;
- *   0.10.0: erp drive / import (a private copy of a local file), `cred set tg-user` (the session on descriptor 3, the
- *   account shown before the service starts), cred clear tg-user, tg send / contacts / user - each with only the
- *   credential files it may read, and never a session, an api hash or a phone number on the terminal;
+ *   0.10.0: erp drive / import (a private copy of a local file, capped), `cred set tg-user` (the session on descriptor 3,
+ *   the account shown before the service starts, an old session replaced only after that, one run at a time, a full
+ *   disk on a private tmpfs), cred clear tg-user, tg send / contacts / user - each with only the credential files it may
+ *   read, the session commands as their own account (a fake runuser records it; once through the real one as nobody),
+ *   and never a session, an api hash or a phone number on the terminal;
  * - bootstrap.sh against a fake gcloud: cloudrun / domain / off / keep, the Cloud Run deploy, the VM metadata, the ERP
  *   Drive reader account (g9-crm-drive) and its one binding, the summary (WhatsApp, Telegram, the ERP share address),
  *   and the refusals;
@@ -30,7 +34,7 @@
  */
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, chownSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { createServer, request, type IncomingHttpHeaders, type Server } from "node:http";
 import { createServer as createNetServer, type AddressInfo } from "node:net";
 import { tmpdir, userInfo } from "node:os";
@@ -57,6 +61,8 @@ const SHELLCHECK = existsSync("/usr/bin/shellcheck") ? "/usr/bin/shellcheck" : n
 const CADDY = which("caddy");
 const SYSTEMD_ANALYZE = which("systemd-analyze");
 const JQ = which("jq");
+// a mount namespace of a test's own (a full tmpfs for one run, gone with it) - where this machine allows one
+const UNSHARE = which("unshare") && spawnSync("unshare", ["-m", "true"]).status === 0 ? which("unshare") : null;
 
 interface Run {
   code: number;
@@ -84,6 +90,23 @@ function freePort(): Promise<number> {
       s.close(() => resolve(port));
     });
   });
+}
+
+/**
+ * flock(1)'s exclusive lock on `file`, held by one process (bash that becomes sleep, the lock on its descriptor 9 - so
+ * killing it releases the lock and leaves nothing running); resolves once held, with the function that releases it.
+ */
+async function holdFlock(file: string, seconds = 120): Promise<() => Promise<void>> {
+  const holder = spawn("bash", ["-c", 'exec 9>>"$1" && flock 9 && echo locked && exec sleep "$2"', "holder", file, String(seconds)], { stdio: ["ignore", "pipe", "ignore"] });
+  const gone = new Promise<void>((res) => holder.once("close", () => res()));
+  await new Promise<void>((res, rej) => {
+    holder.stdout!.on("data", (b: Buffer) => b.toString().includes("locked") && res());
+    holder.once("close", () => rej(new Error("the lock holder ended before it held the lock")));
+  });
+  return async () => {
+    holder.kill("SIGKILL");
+    await gone;
+  };
 }
 
 // made-up values in the shapes Meta uses
@@ -492,7 +515,11 @@ describe("systemd units", () => {
     // its status goes to the database: no runtime directory, no status file
     expect([values(u, "RuntimeDirectory"), values(u, "Environment")]).toEqual([[], []]);
     const worker = unit("g9-crm-tg-worker.service");
-    for (const k of ["After", "Wants", "WantedBy", "TimeoutStopSec", "WorkingDirectory"]) expect([k, values(u, k)]).toEqual([k, values(worker, k)]);
+    for (const k of ["After", "Wants", "WantedBy", "WorkingDirectory"]) expect([k, values(u, k)]).toEqual([k, values(worker, k)]);
+    // a send in flight ends before SIGKILL (the service caps one send well under 90 s) - not the worker's 30 s
+    expect([values(u, "TimeoutStopSec"), values(worker, "TimeoutStopSec")]).toEqual([["120"], ["30"]]);
+    // GramJS reaches Telegram on TCP 80, and on 443 once it has switched data centre
+    expect(u).toContain("(outbound TCP 80 - and 443 once GramJS has switched data centre");
   });
 
   it("the settings the setup keeps: the bridge loads erp.env and tg-send.env, the admin screen tg-send.env - optional, right after crm.env", () => {
@@ -1001,6 +1028,151 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
       expect(install().slice(-1)).toEqual(off("g9-crm-tg-user"));
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("install_units turns g9-crm-tg-user on or off only under g9crm's lock of cred set|clear tg-user: it waits for one running, and leaves the unit to one still running after TG_USER_LOCK_WAIT seconds - said on a '!!' line", async () => {
+    const root = tmp("g9-units-lock-");
+    const holders: Array<() => Promise<void>> = [];
+    try {
+      const bin = join(root, "bin");
+      const creds = join(root, "srv/.creds");
+      for (const d of [bin, creds, join(root, "units"), join(root, "usr-bin")]) mkdirSync(d, { recursive: true });
+      writeFileSync(join(bin, "systemctl"), `#!/bin/bash\nprintf '%s\\n' "$*" >> ${join(root, "systemctl.log")}\n`);
+      chmodSync(join(bin, "systemctl"), 0o755);
+      writeFileSync(join(creds, "tg-user.env"), TG_USER_FILE, { mode: 0o600 });
+      const env = { CRM_ROOT: join(root, "srv"), UNIT_DIR: join(root, "units"), BIN_DIR: join(root, "usr-bin"), PATH: `${bin}:${process.env.PATH}` };
+      const lock = join(creds, ".tg-user.lock");
+      const calls = () => {
+        const l = existsSync(join(root, "systemctl.log")) ? readFileSync(join(root, "systemctl.log"), "utf8").trim().split("\n") : [];
+        rmSync(join(root, "systemctl.log"), { force: true });
+        return l;
+      };
+      // nobody holds it: the unit on as before; the lock file the setup made is root-only
+      let r = setupLib("install_units", env);
+      expect([r.code, r.stdout, r.stderr]).toEqual([0, "== 서비스 등록\n", ""]);
+      expect(calls().slice(-2)).toEqual(["enable g9-crm-tg-user", "restart g9-crm-tg-user"]);
+      expect(mode(lock)).toBe(0o600);
+      // a cred set|clear tg-user still running after the wait: the rest as usual, the account's unit left to that command
+      let release = await holdFlock(lock);
+      holders.push(release);
+      let t = Date.now();
+      r = setupLib("install_units", { ...env, TG_USER_LOCK_WAIT: "1" });
+      expect(Date.now() - t).toBeGreaterThanOrEqual(900);
+      expect([r.code, r.stderr]).toEqual([0, ""]);
+      expect(r.stdout).toBe("== 서비스 등록\n!! sudo g9crm cred set|clear tg-user 가 실행 중이라 g9-crm-tg-user 는 그대로 두었습니다 — 그 명령이 끝난 뒤 sudo g9crm restart\n");
+      const held = calls();
+      expect(held).toContain("restart g9-crm-admin g9-crm-sync");
+      expect(held.filter((c) => c.includes("g9-crm-tg-user"))).toEqual([]);
+      await release();
+      // one that ends within the wait (here: a cred clear that deleted the session): the setup waits for it, then goes
+      // by the file as that command left it
+      release = await holdFlock(lock, 1);
+      holders.push(release);
+      rmSync(join(creds, "tg-user.env"));
+      t = Date.now();
+      r = setupLib("install_units", { ...env, TG_USER_LOCK_WAIT: "30" });
+      expect(Date.now() - t).toBeGreaterThanOrEqual(400);
+      expect([r.code, r.stdout, r.stderr]).toEqual([0, "== 서비스 등록\n", ""]);
+      expect(calls().slice(-1)).toEqual(["disable --now g9-crm-tg-user"]);
+    } finally {
+      for (const release of holders) await release();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(!isRoot)("ensure_service_user makes the Telegram session commands' account (TG_RUN_AS, default g9crm-tg) once: a system account with no home, no login shell, its own group and no other", () => {
+    const root = tmp("g9-users-");
+    try {
+      const bin = join(root, "bin");
+      const users = join(root, "users");
+      for (const d of [bin, users]) mkdirSync(d);
+      // a little account table: users/<name> holds its group ids, its own group first
+      writeFileSync(
+        join(bin, "id"),
+        `#!/bin/bash\nU=${users}\ncase "$1" in\n  -g) [ -e "$U/$2" ] || exit 1; cut -d' ' -f1 "$U/$2" ;;\n  -G) [ -e "$U/$2" ] || exit 1; cat "$U/$2" ;;\n  *) [ -e "$U/$1" ] || { echo "id: '$1': no such user" >&2; exit 1; } ;;\nesac\n`,
+      );
+      writeFileSync(join(bin, "useradd"), `#!/bin/bash\n{ printf '%s|' useradd "$@"; echo; } >> ${root}/calls\necho 990 > "${users}/\${!#}"\n`);
+      writeFileSync(join(bin, "usermod"), `#!/bin/bash\n{ printf '%s|' usermod "$@"; echo; } >> ${root}/calls\ncut -d' ' -f1 "${users}/\${!#}" > ${users}/.x && mv ${users}/.x "${users}/\${!#}"\n`);
+      for (const f of ["id", "useradd", "usermod"]) chmodSync(join(bin, f), 0o755);
+      const env = { CRM_ROOT: join(root, "srv"), PATH: `${bin}:${process.env.PATH}` };
+      const calls = () => (existsSync(join(root, "calls")) ? readFileSync(join(root, "calls"), "utf8").trim().split("\n") : []);
+      const run = () => expect(setupLib("ensure_service_user", env)).toEqual({ code: 0, stdout: "", stderr: "" });
+      run();
+      expect(calls()).toEqual([
+        `useradd|--system|--home-dir|${env.CRM_ROOT}|--no-create-home|--shell|/usr/sbin/nologin|g9crm|`,
+        "useradd|--system|--home-dir|/nonexistent|--no-create-home|--shell|/usr/sbin/nologin|--user-group|g9crm-tg|",
+      ]);
+      expect(mode(env.CRM_ROOT)).toBe(0o755);
+      // again: nothing to do
+      run();
+      expect(calls()).toHaveLength(2);
+      // a supplementary group given to it by other means: taken away (its own group stays), once
+      writeFileSync(join(users, "g9crm-tg"), "990 991\n");
+      run();
+      run();
+      expect(calls().slice(2)).toEqual(["usermod|-G||g9crm-tg|"]);
+      expect(readFileSync(join(users, "g9crm-tg"), "utf8")).toBe("990\n");
+      // the account name follows TG_RUN_AS
+      expect(setupLib('echo "$TG_RUN_AS"', { TG_RUN_AS: "crm-tg-test" }).stdout).toBe("crm-tg-test\n");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("install_app drops the prebuilt native binaries of bufferutil and utf-8-validate right after npm ci - wherever npm put them - and nothing else, then makes the code readable for every account (written by root only)", () => {
+    const root = tmp("g9-prebuilds-");
+    try {
+      const gone = [
+        "node_modules/bufferutil/prebuilds/linux-x64/bufferutil.node",
+        "node_modules/bufferutil/prebuilds/darwin-arm64/bufferutil.node",
+        "node_modules/utf-8-validate/prebuilds/linux-x64/node.napi.node",
+        "node_modules/websocket/node_modules/bufferutil/prebuilds/linux-arm64/bufferutil.node",
+        "packages/agent/node_modules/utf-8-validate/prebuilds/win32-x64/node.napi.node",
+      ];
+      const kept = [
+        "node_modules/bufferutil/fallback.js",
+        "node_modules/bufferutil/index.js",
+        "node_modules/utf-8-validate/fallback.js",
+        "node_modules/websocket/node_modules/bufferutil/fallback.js",
+        "node_modules/other/prebuilds/linux-x64/other.node",
+        "node_modules/bufferutil-extra/prebuilds/linux-x64/x.node",
+        "packages/agent/dist/prebuilds/x.js",
+      ];
+      for (const f of [...gone, ...kept]) {
+        mkdirSync(join(root, f, ".."), { recursive: true });
+        writeFileSync(join(root, f), "x");
+      }
+      expect(setupLib(`drop_native_prebuilds "${root}"`)).toEqual({ code: 0, stdout: "", stderr: "" });
+      const left = execFileSync("find", [root, "-type", "f"], { encoding: "utf8" }).trim().split("\n").map((f) => f.slice(root.length + 1)).sort();
+      expect(left).toEqual(kept.slice().sort());
+      for (const p of ["node_modules/bufferutil", "node_modules/utf-8-validate", "node_modules/websocket/node_modules/bufferutil"]) expect([p, existsSync(join(root, p, "prebuilds"))]).toEqual([p, false]);
+      // install_app: npm ci, then this, then root-owned and readable by every account (the Telegram session commands' too)
+      const body = readFileSync(SETUP, "utf8").split("\ninstall_app() {\n")[1]!.split("\n}\n")[0]!;
+      const at = ["npm ci --omit=dev --ignore-scripts", 'drop_native_prebuilds "$new"', 'chown -R root:root "$new"; chmod -R go-w,a+rX "$new"', 'mv "$new" "$APP"'].map((s) => body.indexOf(s));
+      expect(at.every((x) => x > 0)).toBe(true);
+      expect(at).toEqual([...at].sort((a, b) => a - b));
+      expect(readFileSync(SETUP, "utf8")).toContain('  chmod -R go-w,a+rX "$dir.new"\n');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("without those binaries GramJS still loads: bufferutil and utf-8-validate fall back to their JavaScript", () => {
+    const dir = tmp("g9-fallback-");
+    try {
+      // as on the VM after drop_native_prebuilds: node-gyp-build finds no native build
+      writeFileSync(join(dir, "no-prebuilds.cjs"), 'const M = require("node:module"); const load = M._load;\nM._load = function (r, ...a) { if (r === "node-gyp-build") return () => { throw new Error("no native build (test)"); }; return load.call(this, r, ...a); };\n');
+      const probe =
+        'require("telegram"); const { StringSession } = require("telegram/sessions"); new StringSession("");' +
+        'const k = Object.keys(require.cache); const bu = require("bufferutil"), uv = require("utf-8-validate");' +
+        'const out = Buffer.alloc(4); bu.mask(Buffer.from([1, 2, 3, 4]), Buffer.from([9, 9, 9, 9]), out, 0, 4);' +
+        'console.log(JSON.stringify({ fallback: ["bufferutil", "utf-8-validate"].map((p) => k.some((f) => f.endsWith(`/node_modules/${p}/fallback.js`))), native: k.filter((f) => f.endsWith(".node")), mask: out.toString("hex"), utf8: [uv(Buffer.from("한국어")), uv(Buffer.from([0xff]))] }));';
+      const r = spawnSync(process.execPath, ["-r", join(dir, "no-prebuilds.cjs"), "-e", probe], { cwd: join(ROOT, "packages/agent"), encoding: "utf8", timeout: 60_000 });
+      expect([r.status, r.stderr]).toEqual([0, ""]);
+      expect(JSON.parse(r.stdout)).toEqual({ fallback: [true, true], native: [], mask: "080b0a0d", utf8: [true, false] });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
@@ -1525,9 +1697,14 @@ describe("g9crm (G9CRM_LIB=1)", () => {
  * `erpaccount`, erp-drive check by `erpcheck`, erp-import by `erpimport` (it records the file it was given: path, modes,
  * owner, SHA-256), tg-user-login by `loginmode` (it reads the code from stdin, records the api id, the phone and the
  * SHA-256 of the api hash in `login`, and hands the `session` file's content over on descriptor 3), tg-user-whoami by
- * `whoami` and tg-user-logout by `logout` (both record the SHA-256 of the session they were given). Every run also
- * records TG_SEND_ENABLED and ERP_DRIVE_FOLDER (no secrets) in `settings`.
+ * `whoami` and tg-user-logout by `logout` (both record the SHA-256 of the session they were given); tg-user-status
+ * --brief prints the `tgbrief` file when there is one. Every run also records TG_SEND_ENABLED and ERP_DRIVE_FOLDER (no
+ * secrets) in `settings`, and the commands that found descriptor 9 (g9crm's lock) open in `fd9`.
+ * A fake `runuser` (first in PATH) records the account each crm command was to run as - `runuser.log`: "<account>
+ * <crm args>" - and runs it through the real runuser as root (RUN_AS=root; TG_RUN_AS is left to g9crm's default, an
+ * account this machine need not have).
  */
+const RUNUSER = which("runuser");
 function fakeVm() {
   const root = tmp("g9crm-vm-");
   const etc = join(root, "etc");
@@ -1551,6 +1728,8 @@ printf '%s\\n' "$*" >> "$D/node.args"
 env | cut -d= -f1 | sort > "$D/node.env"
 { env | cut -d= -f1 | sort | tr '\\n' ' '; echo; } >> "$D/node.envs"
 echo "TG_SEND_ENABLED=\${TG_SEND_ENABLED-<unset>} ERP_DRIVE_FOLDER=\${ERP_DRIVE_FOLDER-<unset>}" >> "$D/settings"
+if [ -e /proc/self/fd/9 ]; then echo "$1" >> "$D/fd9"; fi
+echo "$(id -un) $1 $(if [ -r ${creds}/db.env ]; then echo reads-creds; else echo no-creds; fi)" >> "$D/whoran"
 act() { cat "$D/$1" 2>/dev/null || echo ok; }
 h256() { printf '%s' "$1" | sha256sum | cut -c1-64; }
 case "$1" in
@@ -1605,6 +1784,7 @@ case "$1" in
       *) echo "stub: unknown whoami mode" >&2; exit 9 ;;
     esac ;;
   tg-user-logout)
+    [ -n "\${TG_USER_SESSION:-}" ] || { echo "TG_USER_SESSION 이 없습니다" >&2; exit 2; }
     h256 "$TG_USER_SESSION" >> "$D/logout.session"
     case "$(act logout)" in
       ok) echo "로그아웃했습니다(이 VM 의 세션 종료)"; exit 0 ;;
@@ -1613,6 +1793,7 @@ case "$1" in
       *) echo "stub: unknown logout mode" >&2; exit 9 ;;
     esac ;;
   tg-user-status)
+    if [ "\${2:-}" = --brief ] && [ -e "$D/tgbrief" ]; then cat "$D/tgbrief"; exit 0; fi
     if [ "\${2:-}" = --brief ]; then echo "연결됨 · G9 Test @g9_test_co · 사용자 ID …0001 · 연락처 저장 3"; echo "발송 꺼짐(sudo g9crm tg send on) · 보낼 차례 0"; echo "오류: 없음"; echo "(넷째 줄)"
     else echo "[Telegram 계정(MTProto)] 연결됨 · G9 Test @g9_test_co · 사용자 ID …0001"; fi; exit 0 ;;
   tg-contacts-sync) echo "연락처 다시 읽기를 요청했습니다 — 실행 중인 g9-crm-tg-user 가 몇 초 안에 읽습니다(확인: sudo g9crm tg user)"; exit 0 ;;
@@ -1646,10 +1827,19 @@ esac
 `,
   );
   chmodSync(join(root, "opt/node/bin/node"), 0o755);
-  writeFileSync(join(bin, "systemctl"), `#!/bin/bash\nprintf '%s\\n' "$*" >> ${stub}/systemctl.log\n[ "$1" = is-active ] && [ -e ${stub}/caddy-down ] && exit 3\nexit 0\n`);
+  writeFileSync(
+    join(bin, "systemctl"),
+    `#!/bin/bash\nprintf '%s\\n' "$*" >> ${stub}/systemctl.log\n[ "$1" = is-active ] && [ -e ${stub}/caddy-down ] && exit 3\n[ "$1" = stop ] && [ -e ${stub}/slow-stop ] && sleep 2\nexit 0\n`,
+  );
   chmodSync(join(bin, "systemctl"), 0o755);
   writeFileSync(join(bin, "journalctl"), `#!/bin/bash\nprintf '%s\\n' "$*" >> ${stub}/journalctl.log\n`);
   chmodSync(join(bin, "journalctl"), 0o755);
+  // runuser -u <account> -- <node> <cli.js> <crm args…>
+  writeFileSync(
+    join(bin, "runuser"),
+    `#!/bin/bash\n[ "$1" = -u ] && [ "$3" = -- ] || { echo "fake runuser: $*" >&2; exit 125; }\nprintf '%s %s\\n' "$2" "\${*:6}" >> ${stub}/runuser.log\nexec ${RUNUSER} -u root -- "\${@:4}"\n`,
+  );
+  chmodSync(join(bin, "runuser"), 0o755);
   const statusFile = join(root, "run/status.json");
   const importDir = join(root, "run-tmpfs");
   mkdirSync(importDir);
@@ -1693,8 +1883,22 @@ esac
     /** kit 0.10.0: how each new crm command answers (see the stub), and what it recorded */
     act: (file: "erpaccount" | "erpcheck" | "erpimport" | "loginmode" | "whoami" | "logout", m: string) => writeFileSync(join(stub, file), m),
     setSession: (s: string) => writeFileSync(join(stub, "session"), s),
+    /** what `crm tg-user-status --brief` prints (default: its four stub lines) */
+    setBrief: (lines: string[]) => writeFileSync(join(stub, "tgbrief"), lines.map((l) => `${l}\n`).join("")),
     stubFile: (f: string) => read(f),
     lines: (f: string) => read(f).trim().split("\n").filter(Boolean),
+    /** [account, crm command] of every crm run so far (the fake runuser's record) */
+    runs: () =>
+      read("runuser.log")
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((l) => l.split(" ").slice(0, 2) as [string, string]),
+    /** the session files in .creds: tg-user.env and any pending one */
+    tgFilesNow: () => readdirSync(creds).filter((f) => f.startsWith("tg-user")).sort(),
+    lockFile: join(creds, ".tg-user.lock"),
+    /** another `cred set|clear tg-user` (or the setup) holding the lock - one process; released by the returned function */
+    holdLock: () => holdFlock(join(creds, ".tg-user.lock")),
     importDir,
     etc,
     cleanup: () => rmSync(root, { recursive: true, force: true }),
@@ -2271,10 +2475,13 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
     try {
       const none = vm.g9crm("erp drive");
       expect([none.code, none.stderr]).toEqual([0, ""]);
-      expect(none.stdout.split("\n").slice(0, 3)).toEqual([
+      expect(none.stdout.split("\n")).toEqual([
         "ERP 마감 원장 폴더: 없음 — 자동 읽기 꺼짐 (켜기: sudo g9crm erp drive <폴더 URL 또는 ID>)",
         "공유 대상(뷰어): g9-crm-drive@g9test.iam.gserviceaccount.com",
         "  Google Drive(웹)에서 그 폴더 › 공유 › 위 주소를 '뷰어'로 추가 — 폴더의 재고관리대장_원장_마감_YYYYMMDD.json 중 날짜가 가장 늦은 것을 읽음",
+        // the address is outside the folder's Workspace, which may forbid that
+        "  공유가 막히면(회사 Workspace 의 외부 공유 제한) Workspace 관리자에게 이 주소와의 공유를 허용해 달라고 하세요",
+        "",
       ]);
       writeFileSync(join(vm.etc, "erp.env"), `ERP_DRIVE_FOLDER=${FOLDER}\n`);
       expect(vm.g9crm("erp drive").stdout.split("\n")[0]).toBe(`ERP 마감 원장 폴더: https://drive.google.com/drive/folders/${FOLDER} — 자동 읽기 켬 (끄기: sudo g9crm erp drive off)`);
@@ -2427,7 +2634,7 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
     }
   });
 
-  it("erp import refuses a missing or unreadable path, a name that is not .json, a file over 64 MB and extra arguments - before crm runs, nothing copied", () => {
+  it("erp import refuses a missing or unreadable path, a name that is not .json, a file over 64 MB and extra arguments - before crm runs, nothing left behind", () => {
     const vm = fakeVm();
     try {
       writeFileSync(join(vm.etc, "erp.env"), `ERP_DRIVE_FOLDER=${FOLDER}\n`);
@@ -2468,14 +2675,19 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
       const r = vm.g9crm("cred set tg-user", LOGIN_INPUT());
       expect(r.code).toBe(0);
       expect(r.stderr).toBe("Telegram 앱으로 온 로그인 코드:\n");
-      for (const s of ["회사 Telegram 계정 전체(모든 대화 · 연락처 · 그룹)", "https://my.telegram.org", "API development tools", "Telegram 앱(회사 계정이 로그인된 휴대폰 · PC)", "2단계 인증 비밀번호", "설정 › 기기에서 'G9 CRM (VM)'", "sudo g9crm cred clear tg-user", "sudo g9crm tg send on 전까지 꺼짐"]) expect(r.stdout).toContain(s);
+      for (const s of ["회사 Telegram 계정 전체(모든 대화 · 연락처 · 그룹)", "https://my.telegram.org", "API development tools", "2단계 인증 비밀번호", "설정 › 기기에서 'G9 CRM (VM)'", "sudo g9crm cred clear tg-user", "sudo g9crm tg send on 전까지 꺼짐"]) expect(r.stdout).toContain(s);
+      // where the login code goes: usually the account's Telegram app, else SMS or the login e-mail (crm's prompt says
+      // which) - never "not SMS"
+      expect(r.stdout).toContain("\n  · 로그인 코드는 보통 회사 계정이 로그인된 Telegram 앱으로 옵니다 — 아니면 SMS · 로그인 이메일로 올 수 있으니 아래 안내를 따르세요.\n");
+      expect(r.stdout).toContain("\nTelegram 에 로그인합니다 (그만두기: Ctrl+C)\n");
+      for (const s of ["SMS 가 아니라", "코드는 회사 계정의 Telegram 앱으로 갑니다"]) expect(r.stdout).not.toContain(s);
       // the three values, root-only
       expect(readFileSync(join(vm.creds, "tg-user.env"), "utf8")).toBe(TG_USER_FILE);
       expect([mode(join(vm.creds, "tg-user.env")), statSync(join(vm.creds, "tg-user.env")).uid]).toEqual([0o600, 0]);
       // nothing secret on the terminal, in crm's arguments, or in a file other than tg-user.env
       for (const s of [TG_API_HASH, TG_SESSION, TG_SESSION.slice(0, 40), "+821000000001", "10-0000-0001"]) expect(r.stdout + r.stderr).not.toContain(s);
       expect(vm.args()).toEqual(["tg-user-login --result-fd 3", "tg-user-whoami"]);
-      expect(readdirSync(vm.creds).sort()).toEqual(["db.env", "ingest-db.env", "tg-user.env", "wa-hook.env"]);
+      expect(readdirSync(vm.creds).sort()).toEqual([".tg-user.lock", "db.env", "ingest-db.env", "tg-user.env", "wa-hook.env"]);
       // the login: the typed values in its environment only (the phone without spaces and hyphens), the code from the
       // terminal; no database, no session
       expect(vm.lines("login")).toEqual([`id=${TG_API_ID} phone=+821000000001 hash=${sha(TG_API_HASH)}`, "code=24680"]);
@@ -2486,10 +2698,18 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
       expect(vm.lines("whoami.session")).toEqual([sha(TG_SESSION)]);
       for (const k of ["TG_USER_API_ID", "TG_USER_API_HASH", "TG_USER_SESSION"]) expect(whoami).toContain(k);
       for (const k of ["CRM_DATABASE_URL", "TG_USER_PHONE"]) expect(whoami).not.toContain(k);
-      // the account shown before the question; the service stopped during the login and started after yes
+      // the account shown before the question; the service stopped, then started, after yes
       expect(r.stdout).toContain("계정: G9 Test @g9_test_co · 사용자 ID …0001\n이 계정(G9 Test @g9_test_co · 사용자 ID …0001)이 회사 Telegram 계정입니까? 직원 개인 계정이면 안 됩니다 (yes 입력)\n");
       expect(r.stdout.indexOf("회사 Telegram 계정입니까?")).toBeLessThan(r.stdout.indexOf("저장했습니다(tg-user.env"));
       expect(vm.systemctl()).toEqual(["stop g9-crm-tg-user", "enable g9-crm-tg-user", "restart g9-crm-tg-user"]);
+      // both ran as the session commands' own account (g9crm's default), not as RUN_AS - and without the lock's descriptor
+      expect(vm.runs()).toEqual([
+        ["g9crm-tg", "tg-user-login"],
+        ["g9crm-tg", "tg-user-whoami"],
+      ]);
+      expect(vm.stubFile("fd9")).toBe("");
+      // what is left in .creds: the session and the (empty, root-only) lock of cred set|clear tg-user
+      expect([readFileSync(vm.lockFile, "utf8"), mode(vm.lockFile)]).toEqual(["", 0o600]);
       // sending off until `tg send on`
       expect(existsSync(join(vm.etc, "tg-send.env"))).toBe(false);
       expect(r.stdout).toContain("sudo g9crm tg send on\n");
@@ -2593,9 +2813,11 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
         run.child.stdin.write(`${TG_API_ID}\n${TG_API_HASH}\n+82 10-0000-0001\n24680\n`); // no answer yet: stdin stays open
         for (let i = 0; i < 300 && !run.out().includes("회사 Telegram 계정입니까?"); i++) await new Promise((r) => setTimeout(r, 50));
         expect(run.out()).toContain("회사 Telegram 계정입니까?");
-        // until the answer the session is pending - root-only, not the file the setup and the service read
-        const pending = join(vm.creds, "tg-user.pending");
-        expect([existsSync(pending), mode(pending), existsSync(join(vm.creds, "tg-user.env"))]).toEqual([true, 0o600, false]);
+        // until the answer the session is pending - in a file of this run's own, root-only, not the file the setup and
+        // the service read
+        const files = vm.tgFilesNow();
+        expect(files).toEqual([expect.stringMatching(/^tg-user\.pending\.[A-Za-z0-9]{6}$/u)]);
+        expect([mode(join(vm.creds, files[0]!)), readFileSync(join(vm.creds, files[0]!), "utf8")]).toEqual([0o600, TG_USER_FILE]);
         run.child.kill(signal);
         const end = await run.done;
         // Ctrl+C at the question is a "no" (exit 2, said so); SIGHUP ends the shell - its EXIT trap logs the session out
@@ -2603,7 +2825,9 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
         if (signal === "SIGINT") expect(run.out()).toContain("그만뒀습니다 — 방금 만든 세션을 로그아웃하고 지웁니다");
         run.child.stdin.end();
         expect(vm.lines("logout.session")).toEqual([sha(TG_SESSION)]);
-        expect(readdirSync(vm.creds).filter((f) => f.startsWith("tg-user"))).toEqual([]);
+        expect(vm.tgFilesNow()).toEqual([]);
+        // and the lock went with the run
+        expect(spawnSync("flock", ["-n", vm.lockFile, "true"]).status).toBe(0);
         expect(vm.systemctl().filter((l) => /^(enable|restart|start)\b/u.test(l))).toEqual([]);
         expect(run.out()).not.toContain(TG_SESSION.slice(0, 40));
       } finally {
@@ -2612,54 +2836,109 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
     }
   });
 
-  it("cred set tg-user: a session a killed run left pending is logged out and deleted before the new login", () => {
+  it("cred set tg-user: what killed runs left pending - every tg-user.pending* there: whole, empty, half-written .new - is logged out with what it holds and deleted before the new login", () => {
     const vm = fakeVm();
     try {
-      writeFileSync(join(vm.creds, "tg-user.pending"), TG_USER_FILE.replace(TG_SESSION, TG_SESSION_OLD), { mode: 0o600 });
+      const old = TG_USER_FILE.replace(TG_SESSION, TG_SESSION_OLD);
+      writeFileSync(join(vm.creds, "tg-user.pending.AbC123"), old, { mode: 0o600 });
+      // killed right after mktemp, and while writing (no session line yet: crm refuses it - the operator is told)
+      writeFileSync(join(vm.creds, "tg-user.pending.XyZ789"), "", { mode: 0o600 });
+      writeFileSync(join(vm.creds, "tg-user.pending.XyZ789.new"), `TG_USER_API_ID=${TG_API_ID}\nTG_USER_API_HASH=${TG_API_HASH}\n`, { mode: 0o600 });
+      // the one fixed name an earlier build used
+      writeFileSync(join(vm.creds, "tg-user.pending"), old, { mode: 0o600 });
       vm.setSession(TG_SESSION);
       const r = vm.g9crm("cred set tg-user", LOGIN_INPUT());
       expect(r.code).toBe(0);
-      expect(r.stdout).toContain("확인받지 못한 채 남은 세션(tg-user.pending)을 로그아웃하고 지웁니다:\n로그아웃했습니다(이 VM 의 세션 종료)\n");
-      expect(vm.args()).toEqual(["tg-user-logout", "tg-user-login --result-fd 3", "tg-user-whoami"]);
-      expect(vm.lines("logout.session")).toEqual([sha(TG_SESSION_OLD)]);
-      expect(readdirSync(vm.creds).filter((f) => f.startsWith("tg-user"))).toEqual(["tg-user.env"]);
+      const head = (f: string) => `확인받지 못한 채 남은 세션(${f})을 로그아웃하고 지웁니다:\n`;
+      expect(r.stdout).toContain(
+        `${head("tg-user.pending")}로그아웃했습니다(이 VM 의 세션 종료)\n${head("tg-user.pending.AbC123")}로그아웃했습니다(이 VM 의 세션 종료)\n` +
+          `${head("tg-user.pending.XyZ789.new")}!! 로그아웃하지 못했습니다(위 메시지) — 세션 파일은 지웠습니다. 휴대폰 Telegram › 설정 › 기기에서 'G9 CRM (VM)' 을 종료하세요\nTelegram 에 로그인합니다`,
+      );
+      expect(r.stdout).not.toContain(head("tg-user.pending.XyZ789"));
+      expect(r.stderr).toContain("TG_USER_SESSION 이 없습니다");
+      expect(vm.args()).toEqual(["tg-user-logout", "tg-user-logout", "tg-user-logout", "tg-user-login --result-fd 3", "tg-user-whoami"]);
+      expect(vm.lines("logout.session")).toEqual([sha(TG_SESSION_OLD), sha(TG_SESSION_OLD)]);
+      expect(vm.tgFilesNow()).toEqual(["tg-user.env"]);
       expect(readFileSync(join(vm.creds, "tg-user.env"), "utf8")).toBe(TG_USER_FILE);
     } finally {
       vm.cleanup();
     }
   });
 
-  it("cred set tg-user with a session there: asks first (n changes nothing); y logs the old one out (service off first) before the new login - the hash typed in capitals is saved as Telegram shows it - and sending is back off until tg send on", () => {
+  it("cred set tg-user with a session there: asks first (n changes nothing); the session there keeps working until the new one is confirmed - a failed new login, no yes or no account leave it, its service and sending as they were (said so) -; after yes the service stops, the old session is logged out, the new one takes its place and the service starts - the hash typed in capitals saved as Telegram shows it - and sending is back off until tg send on", () => {
     const vm = fakeVm();
     try {
       const old = TG_USER_FILE.replace(TG_SESSION, TG_SESSION_OLD);
       writeFileSync(join(vm.creds, "tg-user.env"), old, { mode: 0o600 });
       writeFileSync(join(vm.etc, "tg-send.env"), "TG_SEND_ENABLED=true\n");
+      const unchanged = () => {
+        expect([readFileSync(join(vm.creds, "tg-user.env"), "utf8"), vm.tgFilesNow()]).toEqual([old, ["tg-user.env"]]);
+        expect(readFileSync(join(vm.etc, "tg-send.env"), "utf8")).toBe("TG_SEND_ENABLED=true\n");
+        expect(vm.systemctl()).toEqual([]);
+        expect(vm.lines("logout.session")).not.toContain(sha(TG_SESSION_OLD));
+      };
       const no = vm.g9crm("cred set tg-user", "n\n");
       expect([no.code, no.stdout]).toEqual([0, "그만뒀습니다 — 바꾼 것 없음\n"]);
-      expect(readFileSync(join(vm.creds, "tg-user.env"), "utf8")).toBe(old);
-      expect([vm.args(), vm.systemctl()]).toEqual([[], []]);
+      expect(vm.args()).toEqual([]);
+      unchanged();
 
       vm.setSession(TG_SESSION);
-      const r = vm.g9crm("cred set tg-user", `y\n${TG_API_ID}\n${TG_API_HASH.toUpperCase()}\n+82 10-0000-0001\n24680\nyes\n`);
+      const KEPT = "지금 세션 · g9-crm-tg-user 는 그대로입니다(바꾼 것 없음)\n";
+      const input = (answer: string) => `y\n${TG_API_ID}\n${TG_API_HASH.toUpperCase()}\n+82 10-0000-0001\n24680\n${answer}`;
+      // the new login fails (a wrong code): nothing stopped, nothing logged out
+      vm.act("loginmode", "refused");
+      const failed = vm.g9crm("cred set tg-user", input("yes\n"));
+      expect(failed.code).toBe(1);
+      expect(failed.stdout).toContain(`로그인하지 못했습니다(위 메시지) — 저장하지 않았습니다. 다시: sudo g9crm cred set tg-user\n${KEPT}`);
+      unchanged();
+      // the new session not confirmed, or no account behind it: that one logged out, the old one kept
+      vm.act("loginmode", "ok");
+      const notYes = vm.g9crm("cred set tg-user", input("no\n"));
+      expect(notYes.code).toBe(2);
+      expect(notYes.stdout).toContain(`그만뒀습니다 — 방금 만든 세션을 로그아웃하고 지웁니다\n로그아웃했습니다(이 VM 의 세션 종료)\n${KEPT}`);
+      vm.act("whoami", "fail");
+      const noAccount = vm.g9crm("cred set tg-user", input("yes\n"));
+      expect([noAccount.code, noAccount.stdout]).toEqual([1, expect.stringContaining(`그 세션을 로그아웃하고 지웁니다. 다시: sudo g9crm cred set tg-user\n로그아웃했습니다(이 VM 의 세션 종료)\n${KEPT}`)]);
+      vm.act("whoami", "ok");
+      expect(vm.lines("logout.session")).toEqual([sha(TG_SESSION), sha(TG_SESSION)]);
+      unchanged();
+
+      // confirmed: only now the service stops, the old session is logged out and the new one takes its place
+      const before = vm.args().length;
+      const r = vm.g9crm("cred set tg-user", input("yes\n"));
       expect(r.code).toBe(0);
-      expect(vm.args()).toEqual(["tg-user-logout", "tg-user-login --result-fd 3", "tg-user-whoami"]);
-      expect(vm.lines("logout.session")).toEqual([sha(TG_SESSION_OLD)]);
-      expect(vm.lines("login")[0]).toBe(`id=${TG_API_ID} phone=+821000000001 hash=${sha(TG_API_HASH)}`);
-      expect(readFileSync(join(vm.creds, "tg-user.env"), "utf8")).toBe(TG_USER_FILE);
+      expect(vm.args().slice(before)).toEqual(["tg-user-login --result-fd 3", "tg-user-whoami", "tg-user-logout"]);
+      expect(vm.lines("logout.session").at(-1)).toBe(sha(TG_SESSION_OLD));
+      expect(vm.lines("login").at(-2)).toBe(`id=${TG_API_ID} phone=+821000000001 hash=${sha(TG_API_HASH)}`);
+      expect([readFileSync(join(vm.creds, "tg-user.env"), "utf8"), vm.tgFilesNow()]).toEqual([TG_USER_FILE, ["tg-user.env"]]);
       expect(vm.systemctl()).toEqual([
-        "disable --now g9-crm-tg-user",
+        "stop g9-crm-tg-user",
         "is-enabled --quiet g9-crm-sync",
         "restart g9-crm-sync",
         "is-enabled --quiet g9-crm-admin",
         "restart g9-crm-admin",
-        "stop g9-crm-tg-user",
         "enable g9-crm-tg-user",
         "restart g9-crm-tg-user",
       ]);
+      expect(r.stdout.indexOf("회사 Telegram 계정입니까?")).toBeGreaterThan(-1);
+      expect(r.stdout.indexOf("회사 Telegram 계정입니까?")).toBeLessThan(r.stdout.indexOf("이전 세션을 로그아웃합니다:\n로그아웃했습니다(이 VM 의 세션 종료)\n"));
+      expect(r.stdout).not.toContain(KEPT);
       expect(readFileSync(join(vm.etc, "tg-send.env"), "utf8").split("\n").filter((l) => !l.startsWith("#"))).toEqual(["TG_SEND_ENABLED=false", ""]);
       expect(r.stdout).toContain("Telegram 발송을 껐습니다(TG_SEND_ENABLED=false — 켜기: sudo g9crm tg send on)");
       for (const s of [TG_SESSION, TG_SESSION_OLD, TG_API_HASH, TG_API_HASH.toUpperCase()]) expect(r.stdout + r.stderr).not.toContain(s);
+
+      // the old session cannot be logged out (Telegram out of reach): the confirmed one is installed all the same, and
+      // the operator is told which device to end
+      writeFileSync(join(vm.creds, "tg-user.env"), old, { mode: 0o600 });
+      vm.act("logout", "fail");
+      const stuck = vm.g9crm("cred set tg-user", input("yes\n"));
+      expect(stuck.code).toBe(0);
+      expect(stuck.stdout).toContain(
+        "이전 세션을 로그아웃합니다:\n!! 로그아웃하지 못했습니다(위 메시지) — 세션 파일은 지웠습니다. 휴대폰 Telegram › 설정 › 기기에서 'G9 CRM (VM)' 을 종료하세요\n" +
+          "  새 세션도 'G9 CRM (VM)' 입니다 — 둘이 보이면 마지막 활동이 이른 쪽이 이전 세션입니다\n",
+      );
+      expect([readFileSync(join(vm.creds, "tg-user.env"), "utf8"), vm.tgFilesNow()]).toEqual([TG_USER_FILE, ["tg-user.env"]]);
+      expect(vm.systemctl().slice(-2)).toEqual(["enable g9-crm-tg-user", "restart g9-crm-tg-user"]);
     } finally {
       vm.cleanup();
     }
@@ -2688,6 +2967,7 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
         ].join("\n"),
       );
       expect(vm.args()).toEqual(["tg-user-logout"]);
+      expect(vm.runs()).toEqual([["g9crm-tg", "tg-user-logout"]]);
       expect(vm.lines("logout.session")).toEqual([sha(TG_SESSION)]);
       for (const k of ["TG_USER_API_ID", "TG_USER_API_HASH", "TG_USER_SESSION"]) expect(vm.envNames()).toContain(k);
       expect(vm.envNames()).not.toContain("CRM_DATABASE_URL");
@@ -2708,41 +2988,334 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
       expect(existsSync(join(vm.creds, "tg-user.env"))).toBe(false);
       // a session a killed `cred set tg-user` left pending (no trap ran): logged out with itself and deleted as well
       session(false);
-      writeFileSync(join(vm.creds, "tg-user.pending"), TG_USER_FILE.replace(TG_SESSION, TG_SESSION_OLD), { mode: 0o600 });
+      writeFileSync(join(vm.creds, "tg-user.pending.Qw3rTy"), TG_USER_FILE.replace(TG_SESSION, TG_SESSION_OLD), { mode: 0o600 });
       vm.act("logout", "ok");
       const stale = vm.g9crm("cred clear tg-user");
       expect(stale.code).toBe(0);
       expect(stale.stdout).toBe(
-        "확인받지 못한 채 남은 세션(tg-user.pending)을 로그아웃하고 지웁니다:\n로그아웃했습니다(이 VM 의 세션 종료)\n" +
+        "확인받지 못한 채 남은 세션(tg-user.pending.Qw3rTy)을 로그아웃하고 지웁니다:\n로그아웃했습니다(이 VM 의 세션 종료)\n" +
           `로그아웃했습니다(이 VM 의 세션 종료)\ng9-crm-tg-user 끔 · 회사 Telegram 세션 지움(${vm.creds}/tg-user.env)\n`,
       );
       expect(vm.lines("logout.session").slice(-2)).toEqual([sha(TG_SESSION_OLD), sha(TG_SESSION)]);
-      expect(readdirSync(vm.creds).filter((f) => f.startsWith("tg-user"))).toEqual([]);
+      expect(vm.tgFilesNow()).toEqual([]);
+      // every logout ran as the session commands' account
+      expect(new Set(vm.runs().map(([u]) => u))).toEqual(new Set(["g9crm-tg"]));
       for (const out of [r, gone, failed, stale]) expect(out.stdout + out.stderr).not.toContain(TG_SESSION.slice(0, 40));
     } finally {
       vm.cleanup();
     }
   });
 
-  it("tg send on|off: on only with a session; tg-send.env (0644) written, the bridge, the admin screen and the account's service restarted; tg send shows the state; anything else refused - no crm run", () => {
+  const BUSY = "다른 sudo g9crm cred set|clear tg-user 가 실행 중입니다 — 끝난 뒤 다시\n";
+  /** `cred set tg-user` started in the background, waiting at its question (stdin still open) */
+  async function atQuestion(vm: ReturnType<typeof fakeVm>) {
+    const run = vm.start(["cred", "set", "tg-user"]);
+    run.child.stdin.write(`${TG_API_ID}\n${TG_API_HASH}\n+82 10-0000-0001\n24680\n`);
+    for (let i = 0; i < 300 && !run.out().includes("회사 Telegram 계정입니까?"); i++) await new Promise((r) => setTimeout(r, 50));
+    expect(run.out()).toContain("회사 Telegram 계정입니까?");
+    return run;
+  }
+  /** a background run still going (a test that failed half-way): ended, so nothing is left running */
+  async function endRun(run: Awaited<ReturnType<typeof atQuestion>> | undefined) {
+    if (!run || run.child.exitCode !== null || run.child.signalCode !== null) return;
+    run.child.kill("SIGKILL");
+    await run.done;
+  }
+
+  it("cred set|clear tg-user run one at a time (flock on .creds/.tg-user.lock): while another holds the lock - or the setup, turning the unit on or off - both are refused at once and change nothing", async () => {
+    const vm = fakeVm();
+    try {
+      writeFileSync(join(vm.creds, "tg-user.env"), TG_USER_FILE, { mode: 0o600 });
+      vm.setSession(TG_SESSION_OLD);
+      const release = await vm.holdLock();
+      try {
+        for (const [args, input] of [
+          ["cred set tg-user", `y\n${LOGIN_INPUT()}`],
+          ["cred clear tg-user", ""],
+        ] as const) {
+          const r = vm.g9crm(args, input);
+          expect([args, r.code, r.stdout, r.stderr]).toEqual([args, 1, BUSY, ""]);
+        }
+      } finally {
+        await release();
+      }
+      expect([vm.args(), vm.systemctl()]).toEqual([[], []]);
+      expect([readFileSync(join(vm.creds, "tg-user.env"), "utf8"), vm.tgFilesNow()]).toEqual([TG_USER_FILE, ["tg-user.env"]]);
+      // free again: it runs
+      expect(vm.g9crm("cred clear tg-user").code).toBe(0);
+      expect(vm.args()).toEqual(["tg-user-logout"]);
+    } finally {
+      vm.cleanup();
+    }
+  });
+
+  it("cred set tg-user waiting at its question holds the lock: another cred set or a cred clear is refused and its pending session left alone (nothing logs it out), status says a run is waiting - and its yes then saves its own session", async () => {
+    const vm = fakeVm();
+    let run: Awaited<ReturnType<typeof atQuestion>> | undefined;
+    try {
+      vm.setSession(TG_SESSION);
+      run = await atQuestion(vm);
+      const [pending] = vm.tgFilesNow();
+      expect(pending).toMatch(/^tg-user\.pending\.[A-Za-z0-9]{6}$/u);
+      vm.setSession(TG_SESSION_OLD);
+      const other = vm.g9crm("cred set tg-user", LOGIN_INPUT());
+      const clear = vm.g9crm("cred clear tg-user");
+      for (const r of [other, clear]) expect([r.code, r.stdout]).toEqual([1, BUSY]);
+      // not a left-over: a run is waiting for its answer
+      vm.setMode("lines");
+      const s = vm.g9crm("status").stdout;
+      expect(s).toContain(
+        "[Telegram 계정(MTProto)] 세션 없음 — sudo g9crm cred set tg-user (연락처를 ERP 바이어와 잇기 · 승인한 메시지 발송)\n" +
+          "  (sudo g9crm cred set|clear tg-user 실행 중 — 확인을 기다리는 세션 파일이 있음)\n[ERP 접속 포인트]\n",
+      );
+      expect(s).not.toContain("!! 확인받지 못한 세션 파일");
+      expect([vm.tgFilesNow(), vm.lines("logout.session"), vm.systemctl().filter((l) => !l.startsWith("is-"))]).toEqual([[pending], [], []]);
+      run.child.stdin.end("yes\n");
+      expect(await run.done).toEqual({ code: 0, signal: null });
+      expect([readFileSync(join(vm.creds, "tg-user.env"), "utf8"), vm.tgFilesNow()]).toEqual([TG_USER_FILE, ["tg-user.env"]]);
+      expect(vm.args().filter((a) => a.startsWith("tg-user-"))).toEqual(["tg-user-login --result-fd 3", "tg-user-whoami"]);
+      expect(vm.lines("logout.session")).toEqual([]);
+    } finally {
+      await endRun(run);
+      vm.cleanup();
+    }
+  });
+
+  it("cred set tg-user puts its session in place only over what it asked about: a tg-user.env that appeared by other means while it waited is kept, and the new session logged out", async () => {
+    const vm = fakeVm();
+    let run: Awaited<ReturnType<typeof atQuestion>> | undefined;
+    try {
+      vm.setSession(TG_SESSION);
+      run = await atQuestion(vm);
+      const other = TG_USER_FILE.replace(TG_SESSION, TG_SESSION_OLD);
+      writeFileSync(join(vm.creds, "tg-user.env"), other, { mode: 0o600 });
+      run.child.stdin.end("yes\n");
+      expect(await run.done).toEqual({ code: 1, signal: null });
+      expect(run.out()).toContain(
+        `!! 그 사이에 다른 회사 Telegram 세션이 저장되었습니다(${vm.creds}/tg-user.env) — 바꾸지 않았습니다. 방금 만든 세션을 로그아웃하고 지웁니다\n로그아웃했습니다(이 VM 의 세션 종료)\n`,
+      );
+      expect([readFileSync(join(vm.creds, "tg-user.env"), "utf8"), vm.tgFilesNow()]).toEqual([other, ["tg-user.env"]]);
+      expect(vm.lines("logout.session")).toEqual([sha(TG_SESSION)]);
+      expect(vm.systemctl()).toEqual([]);
+    } finally {
+      await endRun(run);
+      vm.cleanup();
+    }
+  });
+
+  it("cred set tg-user, once confirmed, does not stop halfway: Ctrl+C while the service stops is ignored - the old session is logged out, the new one put in place and the service started", async () => {
+    const vm = fakeVm();
+    let run: Awaited<ReturnType<typeof atQuestion>> | undefined;
+    try {
+      writeFileSync(join(vm.creds, "tg-user.env"), TG_USER_FILE.replace(TG_SESSION, TG_SESSION_OLD), { mode: 0o600 });
+      vm.setSession(TG_SESSION);
+      writeFileSync(join(vm.root, "stub/slow-stop"), ""); // systemctl stop takes 2 s
+      run = vm.start(["cred", "set", "tg-user"]);
+      run.child.stdin.end(`y\n${LOGIN_INPUT()}`);
+      for (let i = 0; i < 300 && !vm.systemctl().includes("stop g9-crm-tg-user"); i++) await new Promise((r) => setTimeout(r, 25));
+      expect(vm.systemctl()).toContain("stop g9-crm-tg-user");
+      run.child.kill("SIGINT");
+      expect(await run.done).toEqual({ code: 0, signal: null });
+      expect(run.out()).toContain("이전 세션을 로그아웃합니다:\n로그아웃했습니다(이 VM 의 세션 종료)\n저장했습니다(tg-user.env");
+      expect([readFileSync(join(vm.creds, "tg-user.env"), "utf8"), vm.tgFilesNow()]).toEqual([TG_USER_FILE, ["tg-user.env"]]);
+      expect(vm.lines("logout.session")).toEqual([sha(TG_SESSION_OLD)]);
+      expect(vm.systemctl().slice(-2)).toEqual(["enable g9-crm-tg-user", "restart g9-crm-tg-user"]);
+    } finally {
+      await endRun(run);
+      vm.cleanup();
+    }
+  });
+
+  it("status flags a session file a killed cred set tg-user left pending (no run holds the lock) - and, with a session there, that cred clear ends that one too; status itself changes nothing and reads no session", () => {
+    const vm = fakeVm();
+    try {
+      vm.setMode("lines");
+      writeFileSync(join(vm.creds, "tg-user.pending.AbC123"), TG_USER_FILE, { mode: 0o600 });
+      const FLAG = "!! 확인받지 못한 세션 파일이 남아 있습니다 — sudo g9crm cred clear tg-user\n";
+      expect(vm.g9crm("status").stdout).toContain(`(연락처를 ERP 바이어와 잇기 · 승인한 메시지 발송)\n${FLAG}[ERP 접속 포인트]\n`);
+      writeFileSync(join(vm.creds, "tg-user.env"), TG_USER_FILE.replace(TG_SESSION, TG_SESSION_OLD), { mode: 0o600 });
+      expect(vm.g9crm("status").stdout).toContain(`  오류: 없음\n${FLAG}  cred clear 는 지금 세션도 로그아웃합니다 — 그 뒤 sudo g9crm cred set tg-user 로 다시 로그인\n[ERP 접속 포인트]\n`);
+      expect(vm.tgFilesNow()).toEqual(["tg-user.env", "tg-user.pending.AbC123"]);
+      expect(vm.args()).not.toContain("tg-user-logout");
+      for (const names of vm.allEnvNames()) expect(names).not.toContain("TG_USER_SESSION");
+      // nothing pending: no line
+      rmSync(join(vm.creds, "tg-user.pending.AbC123"));
+      expect(vm.g9crm("status").stdout).not.toContain("확인받지 못한 세션 파일");
+    } finally {
+      vm.cleanup();
+    }
+  });
+
+  it.skipIf(!UNSHARE)("cred set tg-user on a full disk: the pending session cannot be written - nothing half-written stays, the session is logged out with the values in memory, and the operator is told", () => {
+    const vm = fakeVm();
+    try {
+      vm.setSession(TG_SESSION);
+      // .creds on a 4 KiB tmpfs already full, in a mount namespace of this run's own (gone with it)
+      const script = `mount -t tmpfs -o size=4k,mode=0700 tmpfs "$CREDS_DIR" && head -c 4096 /dev/zero > "$CREDS_DIR/.fill" || exit 99
+rc=0; bash "$G9CRM" cred set tg-user || rc=$?
+echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
+      const r = spawnSync(UNSHARE!, ["-m", "bash", "-c", script], { env: { LANG: "C.UTF-8", HOME: tmpdir(), ...vm.env, G9CRM, CREDS_DIR: vm.creds }, input: LOGIN_INPUT(), encoding: "utf8", timeout: 60_000 });
+      expect(r.status).toBe(0);
+      expect(r.stdout.trim().split("\n").slice(-2)).toEqual(["rc=1", ".fill .tg-user.lock"]);
+      expect(r.stdout).toContain("\n로그아웃했습니다(이 VM 의 세션 종료)\n세션을 저장하지 못했습니다 — 휴대폰 Telegram › 설정 › 기기에서 'G9 CRM (VM)' 이 보이면 종료하세요\nrc=1\n");
+      expect(r.stdout).not.toContain("회사 Telegram 계정입니까?");
+      // logged out with what the run held - the session in that one run's environment - as the session commands' account
+      expect(vm.lines("logout.session")).toEqual([sha(TG_SESSION)]);
+      expect(vm.args()).toEqual(["tg-user-login --result-fd 3", "tg-user-logout"]);
+      expect(vm.runs()).toEqual([
+        ["g9crm-tg", "tg-user-login"],
+        ["g9crm-tg", "tg-user-logout"],
+      ]);
+      const logoutEnv = vm.allEnvNames().at(-1)!;
+      for (const k of ["TG_USER_API_ID", "TG_USER_API_HASH", "TG_USER_SESSION"]) expect(logoutEnv).toContain(k);
+      for (const k of ["CRM_DATABASE_URL", "TG_USER_PHONE"]) expect(logoutEnv).not.toContain(k);
+      expect(vm.systemctl()).toEqual([]);
+      for (const s of [TG_SESSION.slice(0, 40), TG_API_HASH]) expect(r.stdout + r.stderr).not.toContain(s);
+      // the tmpfs went with its namespace: the folder underneath is as it was
+      expect(readdirSync(vm.creds).sort()).toEqual(["db.env", "ingest-db.env", "wa-hook.env"]);
+      expect(readFileSync("/proc/mounts", "utf8")).not.toContain(vm.creds);
+    } finally {
+      vm.cleanup();
+    }
+  });
+
+  it.skipIf(spawnSync("id", ["nobody"]).status !== 0)("through the real runuser as an unprivileged account (nobody standing in for g9crm-tg): the session still arrives on descriptor 3, whoami and logout read it from the root-only file g9crm loads, and that account reads nothing in .creds", () => {
+    const vm = fakeVm();
+    try {
+      rmSync(join(vm.root, "bin/runuser")); // the real one
+      chmodSync(vm.root, 0o755); // the stub node reachable for that account; .creds stays root 0700
+      chmodSync(join(vm.root, "stub"), 0o777);
+      chmodSync(vm.creds, 0o700);
+      vm.setSession(TG_SESSION);
+      const env = { ...vm.env, TG_RUN_AS: "nobody", G9CRM };
+      const r = bash(`bash "$G9CRM" cred set tg-user`, env, LOGIN_INPUT());
+      expect([r.code, r.stderr]).toEqual([0, "Telegram 앱으로 온 로그인 코드:\n"]);
+      expect([readFileSync(join(vm.creds, "tg-user.env"), "utf8"), mode(join(vm.creds, "tg-user.env"))]).toEqual([TG_USER_FILE, 0o600]);
+      expect(bash(`bash "$G9CRM" cred clear tg-user`, env).code).toBe(0);
+      expect(vm.lines("whoran")).toEqual(["nobody tg-user-login no-creds", "nobody tg-user-whoami no-creds", "nobody tg-user-logout no-creds"]);
+      expect(vm.lines("whoami.session")).toEqual([sha(TG_SESSION)]);
+      expect(vm.lines("logout.session")).toEqual([sha(TG_SESSION)]);
+      expect(vm.stubFile("fd9")).toBe("");
+      expect(vm.tgFilesNow()).toEqual([]);
+    } finally {
+      vm.cleanup();
+    }
+  });
+
+  it("erp import copies at most 64 MiB and one byte of what the path names, and the copy's size decides - a link to a larger file is refused, never let through by a stat of the link - while exactly 64 MiB is imported", () => {
+    const vm = fakeVm();
+    try {
+      writeFileSync(join(vm.etc, "erp.env"), `ERP_DRIVE_FOLDER=${FOLDER}\n`);
+      const dir = join(vm.root, "files");
+      mkdirSync(dir);
+      const big = join(dir, "big.bin");
+      writeFileSync(big, "");
+      truncateSync(big, 64 * 1024 * 1024 + 1); // sparse
+      symlinkSync(big, join(dir, "재고관리대장_원장_마감_20261015.json"));
+      const r = vm.g9crm(`erp import '${join(dir, "재고관리대장_원장_마감_20261015.json")}'`);
+      expect([r.code, r.stdout, r.stderr]).toEqual([2, "파일이 64MB 를 넘습니다 — 불러오지 않았습니다\n", ""]);
+      expect(vm.args()).toEqual([]);
+      expect(readdirSync(vm.importDir)).toEqual([]);
+      // crm's cap exactly, through a link too: copied whole and imported
+      const cap = join(dir, "cap.bin");
+      writeFileSync(cap, "");
+      truncateSync(cap, 64 * 1024 * 1024);
+      symlinkSync(cap, join(dir, "ledger.json"));
+      const ok = vm.g9crm(`erp import '${join(dir, "ledger.json")}'`);
+      expect([ok.code, ok.stdout]).toEqual([0, expect.stringContaining("ERP 원장 불러옴: ledger.json · 바이어 2 · 계약 3\n")]);
+      const [copy, fileMode, dirMode, digest] = vm.lines("import.file");
+      expect(copy!.endsWith("/ledger.json")).toBe(true);
+      expect([fileMode, dirMode, digest]).toEqual(["640 0 0", "750 0 0", createHash("sha256").update(Buffer.alloc(64 * 1024 * 1024)).digest("hex")]);
+      expect(readdirSync(vm.importDir)).toEqual([]);
+    } finally {
+      vm.cleanup();
+    }
+  });
+
+  it("erp drive keeps a hand-set ERP_DRIVE_INTERVAL_MIN only as crm takes it (5-1440 minutes) and ERP_DRIVE_SA only as a service account's address - else drops it, said before the question -; the check sees only the kept address, and the question names the interval that applies", () => {
+    const vm = fakeVm();
+    try {
+      const erpEnv = () => readFileSync(join(vm.etc, "erp.env"), "utf8").split("\n").filter((l) => !l.startsWith("#"));
+      const run = (lines: string[]) => {
+        writeFileSync(join(vm.etc, "erp.env"), lines.map((l) => `${l}\n`).join(""));
+        const r = vm.g9crm(`erp drive ${FOLDER}`, "yes\n");
+        expect([r.code, r.stderr]).toEqual([0, ""]);
+        return r.stdout;
+      };
+      const question = (n: number) => `이 폴더(G9 원장 마감)를 ERP 마감 원장 폴더로 씁니까? ${n}분마다 최신 마감 원장에서 바이어 · 계약 · 대차만 CRM 에 들입니다 (yes 입력)\n`;
+      const dropped = (v: string) => `erp.env 의 ERP_DRIVE_INTERVAL_MIN=${v} 은(는) 5~1440(분)이 아니라 빼고 기본 30분으로 합니다\n`;
+      // values crm would refuse when the bridge starts (a restart every 30 s): dropped and said
+      let out = run([`ERP_DRIVE_FOLDER=${FOLDER}`, "ERP_DRIVE_INTERVAL_MIN=3", "ERP_DRIVE_SA=someone@example.com"]);
+      expect(out).toContain(`(1.2 MB · 2026-10-15 18:05 KST 수정)\n${dropped("3")}erp.env 의 ERP_DRIVE_SA=someone@example.com 은(는) 서비스 계정 주소가 아니라 빼고 기본 계정(g9-crm-drive)으로 합니다\n${question(30)}`);
+      expect(vm.envNames()).not.toContain("ERP_DRIVE_SA");
+      expect(erpEnv()).toEqual([`ERP_DRIVE_FOLDER=${FOLDER}`, ""]);
+      for (const bad of ["4", "1441", "0", "60m", "-30", "99999", " 60"]) {
+        out = run([`ERP_DRIVE_INTERVAL_MIN=${bad}`]);
+        expect([bad, out]).toEqual([bad, expect.stringContaining(`${dropped(bad)}${question(30)}`)]);
+        expect([bad, erpEnv()]).toEqual([bad, [`ERP_DRIVE_FOLDER=${FOLDER}`, ""]]);
+      }
+      // taken (the last line of each, as systemd reads the file): carried over; the check with that address, the
+      // question with that interval
+      out = run(["ERP_DRIVE_INTERVAL_MIN=10", "ERP_DRIVE_INTERVAL_MIN=1440", "ERP_DRIVE_SA=g9-crm-drive@crm.example.com.iam.gserviceaccount.com"]);
+      expect(out).toContain(`(1.2 MB · 2026-10-15 18:05 KST 수정)\n${question(1440)}`);
+      expect(vm.envNames()).toContain("ERP_DRIVE_SA");
+      expect(erpEnv()).toEqual([`ERP_DRIVE_FOLDER=${FOLDER}`, "ERP_DRIVE_INTERVAL_MIN=1440", "ERP_DRIVE_SA=g9-crm-drive@crm.example.com.iam.gserviceaccount.com", ""]);
+      out = run(["ERP_DRIVE_INTERVAL_MIN=005"]);
+      expect(out).toContain(question(5));
+      expect(erpEnv()).toEqual([`ERP_DRIVE_FOLDER=${FOLDER}`, "ERP_DRIVE_INTERVAL_MIN=5", ""]);
+      // no yes: nothing changes, notes or not
+      writeFileSync(join(vm.etc, "erp.env"), "ERP_DRIVE_INTERVAL_MIN=3\n");
+      const no = vm.g9crm(`erp drive ${FOLDER}`, "no\n");
+      expect([no.code, no.stdout]).toEqual([2, expect.stringContaining(`${dropped("3")}${question(30)}`)]);
+      expect(readFileSync(join(vm.etc, "erp.env"), "utf8")).toBe("ERP_DRIVE_INTERVAL_MIN=3\n");
+    } finally {
+      vm.cleanup();
+    }
+  });
+
+  it("tg send on|off: on only with a session; both show the queue as the account's service last recorded it (database only, never the session) and off what becomes of approvals still waiting; tg-send.env (0644) written, the bridge, the admin screen and the account's service restarted; tg send shows the state; anything else refused before crm runs", () => {
     const vm = fakeVm();
     try {
       const sendFile = join(vm.etc, "tg-send.env");
       expect(vm.g9crm("tg send")).toMatchObject({ code: 0, stdout: `Telegram 발송: 꺼짐 (TG_SEND_ENABLED=false — ${sendFile})\n회사 Telegram 세션: 없음 — 보내려면 먼저 sudo g9crm cred set tg-user\n` });
       expect(vm.g9crm("tg send on")).toMatchObject({ code: 1, stdout: "먼저 sudo g9crm cred set tg-user — 회사 Telegram 세션이 없어 보낼 수 없습니다. 바꾼 것 없음\n" });
       expect(existsSync(sendFile)).toBe(false);
+      expect(vm.args()).toEqual([]);
       writeFileSync(join(vm.creds, "tg-user.env"), TG_USER_FILE, { mode: 0o600 });
       const restarts = ["g9-crm-sync", "g9-crm-admin", "g9-crm-tg-user"].flatMap((u) => [`is-enabled --quiet ${u}`, `restart ${u}`]);
+      const restarted = "다시 시작: g9-crm-sync\n다시 시작: g9-crm-admin\n다시 시작: g9-crm-tg-user\n";
+      vm.setBrief(["연결됨 · G9 Test @g9_test_co · 사용자 ID …0001 · 연락처 저장 3", "발송 꺼짐(sudo g9crm tg send on) · 보낼 차례 3", "오류: 없음"]);
       const on = vm.g9crm("tg send on");
-      expect(on.code).toBe(0);
-      expect(on.stdout.split("\n")[0]).toBe("Telegram 발송을 켰습니다(TG_SEND_ENABLED=true) — 화면에서 승인한 Telegram 메시지만 회사 계정으로 보냅니다(자동 발송 없음)");
+      expect([on.code, on.stderr]).toEqual([0, ""]);
+      expect(on.stdout).toBe(
+        "Telegram 발송을 켰습니다(TG_SEND_ENABLED=true) — 화면에서 승인한 Telegram 메시지만 회사 계정으로 보냅니다(자동 발송 없음)\n" +
+          `  바꾸기 전 g9-crm-tg-user 의 마지막 기록: 발송 꺼짐(sudo g9crm tg send on) · 보낼 차례 3\n${restarted}`,
+      );
       expect(readFileSync(sendFile, "utf8").split("\n").filter((l) => !l.startsWith("#"))).toEqual(["TG_SEND_ENABLED=true", ""]);
       expect(mode(sendFile)).toBe(0o644);
       expect(vm.systemctl()).toEqual(restarts);
       expect(vm.g9crm("tg send").stdout).toBe(`Telegram 발송: 켜짐 (TG_SEND_ENABLED=true — ${sendFile})\n회사 Telegram 세션: 있음 — 켜기 · 끄기: sudo g9crm tg send on|off\n`);
-      expect(vm.g9crm("tg send off").code).toBe(0);
+      vm.setBrief(["연결됨 · G9 Test @g9_test_co · 사용자 ID …0001 · 연락처 저장 3", "발송 켜짐 · 오늘 보냄 1 · 보낼 차례 3 · 실패(24시간) 0", "오류: 없음"]);
+      const off = vm.g9crm("tg send off");
+      expect([off.code, off.stderr]).toEqual([0, ""]);
+      expect(off.stdout).toBe(
+        "Telegram 발송을 껐습니다(TG_SEND_ENABLED=false) — 화면의 Telegram 보내기 · 승인도 멈춤\n" +
+          "  바꾸기 전 g9-crm-tg-user 의 마지막 기록: 발송 켜짐 · 오늘 보냄 1 · 보낼 차례 3 · 실패(24시간) 0\n" +
+          `승인했지만 아직 보내지 않은 Telegram 메시지는 남아 있다가 다시 켜면 나갑니다 — 72시간이 지난 승인은 보내지 않습니다\n${restarted}`,
+      );
       expect(readFileSync(sendFile, "utf8").split("\n").filter((l) => !l.startsWith("#"))).toEqual(["TG_SEND_ENABLED=false", ""]);
       expect(vm.systemctl()).toEqual([...restarts, ...restarts]);
+      // the queue from the database, as the service account - never the session, never the session commands' account
+      expect(vm.args()).toEqual(["tg-user-status --brief", "tg-user-status --brief"]);
+      expect(vm.runs().map(([u]) => u)).toEqual(["root", "root"]);
+      for (const names of vm.allEnvNames()) {
+        expect(names).toContain("CRM_DATABASE_URL");
+        for (const k of ["TG_USER_SESSION", "TG_USER_API_HASH", "TG_USER_API_ID"]) expect(names).not.toContain(k);
+      }
+      // nothing recorded yet (the service never ran): said so; the switch is set all the same
+      vm.setBrief(["기록 없음 — g9-crm-tg-user 가 아직 돌지 않았습니다(먼저 sudo g9crm cred set tg-user)"]);
+      expect(vm.g9crm("tg send on").stdout).toContain("(자동 발송 없음)\n  보낼 차례: 기록 없음 — sudo g9crm tg user\n다시 시작: g9-crm-sync\n");
+      expect(readFileSync(sendFile, "utf8").split("\n").filter((l) => !l.startsWith("#"))).toEqual(["TG_SEND_ENABLED=true", ""]);
       // crm.env keeps the setup's false: the switch lives in tg-send.env alone
       expect(readFileSync(join(vm.etc, "crm.env"), "utf8")).toContain("\nTG_SEND_ENABLED=false\n");
       for (const bad of ["tg send yes", "tg send true", "tg send on now", "tg send ''"]) {
@@ -2750,7 +3323,7 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
         expect([bad, r.code]).toEqual([bad, 2]);
         expect(r.stdout).toContain("sudo g9crm tg send [on|off]");
       }
-      expect(vm.args()).toEqual([]);
+      expect(vm.args()).toHaveLength(3);
     } finally {
       vm.cleanup();
     }
