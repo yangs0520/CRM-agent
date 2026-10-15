@@ -358,25 +358,26 @@ npm run trial-page     # 시험 웹 페이지 packages/agent/dist/crm-trial.html
 GCP 에 CRM VM(`g9-crm`) · MQ VM(`g9-mq`)을 만들고, 휴대폰 · PC 용 CRM 화면(Apps Script 웹 앱)을 붙입니다. 설치는 사용자가 Cloud Shell 에서 키트로 합니다. 자세한 절차 · 비용 · 보안 · 지우기는 [cloud/README.md](cloud/README.md) 에 있습니다.
 
 ```bash
-bash cloud/make_kit.sh                                  # 개발 환경: g9-crm-kit-v0.8.2.tgz 만들기
+bash cloud/make_kit.sh                                  # 개발 환경: g9-crm-kit-v0.9.0.tgz 만들기
 # Cloud Shell (키트 업로드 뒤):
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.2.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
-# → 끝 줄 "v0.8.2 crm-ok mq-ok" · 버킷 이름 · 문의·검색(AAA 시험 대역) · X5 주소 · WhatsApp 웹훅(Cloud Run 중계 주소 · 다음 순서) · 관리 화면 터널 명령 · 빠진 자격 증명
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.9.0.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+# → 끝 줄 "v0.9.0 crm-ok mq-ok" · 버킷 이름 · 문의·검색(AAA 시험 대역) · X5 주소 · WhatsApp 웹훅(Cloud Run 중계 주소 · 다음 순서) · Telegram 웹훅(같은 중계 · 순서 ①~⑤) · 관리 화면 터널 명령 · 빠진 자격 증명
 ```
 
-PC 의 PowerShell 에서(키트 0.8.2, `windows/g9crm-install.ps1` — Cloud Shell 에 올리고 같은 명령을 실행, gcloud 가 없으면 붙여넣을 한 줄을 클립보드로):
+PC 의 PowerShell 에서(키트 0.9.x — 없으면 0.8.x, `windows/g9crm-install.ps1` — Cloud Shell 에 올리고 같은 명령을 실행, gcloud 가 없으면 붙여넣을 한 줄을 클립보드로):
 ```powershell
 cd $HOME\Downloads      # 키트와 g9crm-install.ps1 을 둔 폴더
 powershell -NoProfile -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -ExpectedSha256 <키트 SHA-256 앞 8자>   # 이어 보기: -Watch · 수동: -Manual
 ```
 
-- **만드는 것:** 전용 서비스 계정 2개 · CRM 전용 버킷 `g9-crm-data-<프로젝트>`(권한은 CRM 서비스 계정 · 승인자 · 프로젝트 소유자만, 소프트 삭제 끔) · Cloud NAT · 방화벽(IAP SSH · 서브넷 안 AMQPS 허용 800, 그 밖 전부 차단 900) · VM 2대(외부 IP 없음). MQ 는 RabbitMQ TLS 5671 · vhost `/vector` · `/crm`, CRM 은 PostgreSQL 16 + pgvector · Node 22 · systemd 서비스(`g9-crm-admin` · `g9-crm-sync` · `g9-crm-wa-webhook` · `g9-crm-wa-worker`).
+- **만드는 것:** 전용 서비스 계정 2개 · CRM 전용 버킷 `g9-crm-data-<프로젝트>`(권한은 CRM 서비스 계정 · 승인자 · 프로젝트 소유자만, 소프트 삭제 끔) · Cloud NAT · 방화벽(IAP SSH · 서브넷 안 AMQPS 허용 800, 그 밖 전부 차단 900) · VM 2대(외부 IP 없음). MQ 는 RabbitMQ TLS 5671 · vhost `/vector` · `/crm`, CRM 은 PostgreSQL 16 + pgvector · Node 22 · systemd 서비스(`g9-crm-admin` · `g9-crm-sync` · `g9-crm-wa-webhook` · `g9-crm-wa-worker` · `g9-crm-tg-webhook` · `g9-crm-tg-worker`).
 - **CRM 화면:** `cloud/apps_script/` 의 `Code.gs` · `Index.html` · `appsscript.json` 을 script.google.com 에 붙여넣고 `BUCKET` 을 바꾼 뒤 웹 앱(실행 사용자 나 · 액세스 나만)으로 배포 → `…/exec` 주소. G9 AUTO TRADERS 디자인(키트 0.7.0): 대화(첫 탭 — 고객 목록 · 대화 · 고객 · 거래 정보, [승인 요청]) · 고객 로그 · 거래 진행(14단계) · 발송 승인 · 문의·검색 · 메시지 로그 · 요약 탭.
 - **문의·검색 (v0.4.1, PRD §3 D17):** 문의마다 **입력 값**(CRM 이 읽은 조건)과 **AAA 반환 값**(검색 대역 · 기준 · 4.1 단계 · 결과 표 · CRM 판단 · 제시 가격), 그리고 화면에서 문의를 넣어 보는 **문의 시험**(`INQUIRY_TEST` → `state/tests/<id>.json`, 발송 · 저장 없음). AAA 의 MQ 검색이 생기기 전까지는 `AAA_NORM_BUCKET`(→ VM `CRM_AAA_NORM_BUCKET`)을 주면 AAA 버킷 `norm/` 일자 파일로 시험 대역 검색(시험 콘솔과 같은 코드, "시험 대역 T(문장 임베딩 아님)"), 주지 않으면 "AAA 연결 전 — 반환 값 없음" 과 보낼 X2 요청만. VM 서비스 계정은 IAM 조건으로 `norm/` 읽기 · 목록만 받습니다.
 - **AAA 검색 MQ · X5 (v0.5.0, PRD §3 D18 — 사용자 결정 "권장 순서 수용>1.2.3 순차 진행 요청"):** `crm cloud-sync` 가 `CRM_AMQP_URL` · `CRM_AMQP_CA`(bootstrap 이 MQ VM 에서 옮김)로 RabbitMQ 에 붙어 문의·검색의 시험 실행을 **X2 → X3**(`AmqpSearchClient` — TLS · 자체 CA, publisher confirm · mandatory, `crm.search.reply` passive, 형식 오류 답 → DLQ, 끊기면 재연결, `vector.control` 로 활성 release)로 먼저 보내고, 답하지 못하면 `norm/` 시험 대역(없으면 연결 전)으로 대신합니다 — 차단기 60초~10분. `AAA_VM=g9-collector` 를 주면 AAA VM 에 태그 `g9-aaa` · 방화벽 `g9-allow-x5` 를 두고 **X5**(`HttpLotSource` — `POST /x5/lots`, 메타데이터 서버의 Google 서명 ID 토큰, 공유 비밀 없음)를 켭니다. 확인: `sudo g9crm mq-check` · `sudo g9crm x5-check`. AAA 쪽 사양: [docs/AAA_MQ_WORKER.md](docs/AAA_MQ_WORKER.md) · [docs/AAA_X5_HTTP.md](docs/AAA_X5_HTTP.md) — AAA 가 만들기 전까지 두 클라이언트는 **실제 RabbitMQ · HTTP 모의 서버로만 확인됨(AAA 와는 미확인)**.
-- **버킷 다리:** `crm cloud-sync` 가 30초마다 화면의 요청(`requests/<id>.json`)을 관리 화면과 같은 경로로 처리하고(번호를 DB 에 먼저 잡아 한 번만 적용) 상태 파일(`state/summary.json` · `messages.json` · `approvals.json` · `inquiries.json`, 가린 사본만)을 올립니다. 발송은 꺼진 채(`WA_SEND_ENABLED=false`)입니다.
+- **버킷 다리:** `crm cloud-sync` 가 30초마다 화면의 요청(`requests/<id>.json`)을 관리 화면과 같은 경로로 처리하고(번호를 DB 에 먼저 잡아 한 번만 적용) 상태 파일(`state/summary.json` · `messages.json` · `approvals.json` · `inquiries.json`, 가린 사본만)을 올립니다. 발송은 꺼진 채(`WA_SEND_ENABLED=false` · `TG_SEND_ENABLED=false`)입니다.
 - **WhatsApp 번호 연결 · ERP 접속 포인트 (v0.8.0, PRD §3 D23):** `WEBHOOK_MODE=cloudrun` 이면 Cloud Run `g9-crm-wa-relay`(`*.run.app`)가 요청을 바꾸지 않고 VM 내부 IP:8791(caddy)로 넘김 — VM 외부 IP · 도메인 없음. VM 에서 `cred set wa-hook` → `wa app` → `privacy` → Meta 확인 및 저장 → `wa connect`(1회용 Embedded Signup v4 페이지 · 코드 교환 · 앱 구독) → 시험 메시지 → `wa sync`(연락처 · 과거 대화, 24시간 안 · 한 번). 웹훅은 자기 uid · 수신함 전용 DB 계정. ERP 는 거래 변경 피드(`erp feed|ack|link|unlink|status`, 계약 `erp-feed/0.1`, [docs/ERP_INTERFACE.md](docs/ERP_INTERFACE.md))만 — 보내는 것 없음.
-- **VM 명령:** `sudo g9crm status | log | mq-check | x5-check | cred set anthropic | cred set wa-hook | wa app|connect|status|subscribe|sync | privacy | erp … | sync | version`, `sudo g9mq status | cred export aaa`. 관리 화면은 VM 안 127.0.0.1:8765 — gcloud 가 깔린 PC 에서 `gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 8765:127.0.0.1:8765` 뒤 `http://localhost:8765`(Cloud Shell 웹 미리보기로는 열리지 않음).
+- **Telegram 수신 (v0.9.0, PRD §3 D24):** 회사 Telegram 계정(같은 회사 번호)에 CRM 봇을 Telegram Business 챗봇으로 연결 → 같은 Cloud Run 중계 → VM caddy `/webhooks/telegram` → `crm tg-webhook`(127.0.0.1:8793 · 비밀 헤더 확인 · 수신함 전용 DB 계정 · 봇 토큰 없음) → `crm tg-worker`(허용한 회사 계정만 · 고객 `CTG-…` · 메시지 로그 · 수정 · 삭제 표시 · 첨부 20MB 이하 → CRM 버킷 `media/telegram/` · 문의) — 받기만(`TG_SEND_ENABLED=false`, 발송은 0.9.1). VM 에서 `cred set telegram` → 회사 계정 앱 › 설정 › Telegram Business › 챗봇 → `tg status` → `tg allow`. 문서: [cloud/README.md](cloud/README.md) 18장 · [docs/VM_COMMANDS.md](docs/VM_COMMANDS.md) · 결정 [docs/TELEGRAM_CHANNEL_REVIEW.md](docs/TELEGRAM_CHANNEL_REVIEW.md) 10장.
+- **VM 명령:** `sudo g9crm status | log | mq-check | x5-check | cred set anthropic | cred set wa-hook | cred set telegram | wa app|connect|status|subscribe|sync | tg webhook|status|allow|deny | privacy | erp … | sync | version`, `sudo g9mq status | cred export aaa`. 관리 화면은 VM 안 127.0.0.1:8765 — gcloud 가 깔린 PC 에서 `gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 8765:127.0.0.1:8765` 뒤 `http://localhost:8765`(Cloud Shell 웹 미리보기로는 열리지 않음).
 
 ## CLI
 
