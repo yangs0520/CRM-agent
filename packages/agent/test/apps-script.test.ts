@@ -29,7 +29,7 @@ import {
 import { AgentConfig } from "@crm/contracts";
 import { relinkBuyers } from "../src/buyers/link.js";
 import { AaaNormBackend } from "../src/cloud/aaa-norm.js";
-import type { CloudBuyer, CloudBuyerContract, CloudBuyers } from "../src/cloud/buyers.js";
+import { TG_STALE_ERROR, type CloudBuyer, type CloudBuyerContract, type CloudBuyers } from "../src/cloud/buyers.js";
 import { GcsClient } from "../src/cloud/gcs.js";
 import type { CloudCustomers } from "../src/cloud/customers.js";
 import { InquiryExporter, MAX_INQUIRY_TEXT, type CloudInquiries, type CloudInquiryInput, type CloudSearch } from "../src/cloud/inquiries.js";
@@ -312,8 +312,11 @@ function syntheticState(now = FIXTURE_NOW): CloudState {
   } satisfies CloudCustomers;
   return { summary, messages: { schema_version: 1, generated_at: at(1), days: 14, messages }, approvals, inquiries, customers, buyers: syntheticBuyers(now) } satisfies CloudState;
 }
-/** A customers.json card not linked to an ERP buyer (no whole number, no whole Telegram id - Q91), a dispatch the Telegram sender never took. */
-const UNLINKED = { buyer_code: null, buyer_how: null, phone_full: null, tg_user_id: null };
+/**
+ * A customers.json card not linked to an ERP buyer (no whole number, no whole Telegram id - Q91; nobody unlinked it by
+ * hand, so the VM may still link it), a dispatch the Telegram sender never took.
+ */
+const UNLINKED = { buyer_code: null, buyer_how: null, phone_full: null, tg_user_id: null, buyer_in_erp: false, buyer_unlinked: false };
 const UNSENT = { send_state: null, sent_at: null, send_error: null };
 
 /* ── state/buyers.json (kit 0.10.0, typed against the bridge's CloudBuyers): five ERP buyers - standard codes of four
@@ -338,7 +341,7 @@ function syntheticBuyers(now = FIXTURE_NOW): CloudBuyers {
   return {
     schema_version: 1,
     generated_at: new Date(now.getTime() - 60_000).toISOString(),
-    erp: { configured: true, file_name: "재고관리대장_원장_마감_20261010.json", close_date: "2026-10-10", imported_at: "2026-10-10T09:30:00.000Z", status: "ok", error: null, buyers: 5, contracts: 6, age_bands: { watch: 30, long: 40, bad: 60 } },
+    erp: { configured: true, folder: true, file_name: "재고관리대장_원장_마감_20261010.json", close_date: "2026-10-10", imported_at: "2026-10-10T09:30:00.000Z", status: "ok", error: null, buyers: 5, contracts: 6, age_bands: { watch: 30, long: 40, bad: 60 } },
     telegram: { send_enabled: false, connected: true, account: { first_name: "G9 Office", username: "g9_office_test", user_id_last4: "0001" }, contacts_synced_at: "2026-10-11T02:00:00.000Z", error: null },
     buyers: [
       buyer(KZ, {
@@ -369,9 +372,10 @@ function syntheticBuyers(now = FIXTURE_NOW): CloudBuyers {
         totals: { contracts: 1, open: 1, paid: 0, closed: 0, billed_krw: 30_000_000, received_krw: 0, unpaid_krw: 30_000_000, last_contract_date: "2026-10-09", last_paid_date: null, max_stock_days: 36, band: "watch" },
       }),
     ],
+    // an unconfirmed contact's number masked by the VM (calling code and last four, Q91)
     candidates: [
-      { tg_user_id: "7000000201", name: "Test Buyer Almaty", phone: "+77000000201", username: "tb_almaty_test", buyer_code: KZ, score: 0.91 },
-      { tg_user_id: "7000000202", name: CAND_NAME, phone: null, username: null, buyer_code: AE, score: 0.87 },
+      { tg_user_id: "7000000201", name: "Test Buyer Almaty", phone_hint: "+7 … 0201", username: "tb_almaty_test", buyer_code: KZ, score: 0.91 },
+      { tg_user_id: "7000000202", name: CAND_NAME, phone_hint: null, username: null, buyer_code: AE, score: 0.87 },
     ],
   };
 }
@@ -458,19 +462,20 @@ function buyerState(opts: { telegramSend?: boolean } = {}, now = FIXTURE_NOW): C
   const at = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
   const send = opts.telegramSend === true;
   const link: Record<string, Partial<CloudCustomers["customers"][number]>> = {
-    "cus-1": { buyer_code: KZ, buyer_how: "phone", phone_full: "+77000000101" },
-    "cus-4": { buyer_code: AE, buyer_how: "tg_contact", tg_user_id: "7000001234" },
+    "cus-1": { buyer_code: KZ, buyer_how: "phone", phone_full: "+77000000101", buyer_in_erp: true },
+    "cus-4": { buyer_code: AE, buyer_how: "tg_contact", tg_user_id: "7000001234", buyer_in_erp: true },
   };
+  // stage hints: amount_krw is the ERP's figure; add_krw what a deal in won has not recorded yet (none for other currencies)
   const deals: CloudCustomers["deals"] = [
     ...st.customers.deals.map((d) =>
       d.deal_id === "D-0012" ? { ...d, erp_candidates: [{ no: "G9_20261005-1", date: "2026-10-05", model: "Kia Sorento", amount_krw: 25_000_000 }, { no: "G9_20260901-2", date: "2026-09-01", model: "Hyundai Tucson", amount_krw: 18_000_000 }] }
-      : d.deal_id === "D-0009" ? { ...d, erp: { contract_no: "G9_20260712-1", status: "진행" as const, received_krw: 3_000_000, unpaid_krw: 9_000_000, paid_date: null, shipped: false, out_date: null }, stage_hint: { to: 7 as const, why: "입금 확인" as const, amount_krw: 3_000_000, date: "2026-07-20" } }
-      : d.deal_id === "D-0007" ? { ...d, erp: { contract_no: "G9_20260930-1", status: "진행" as const, received_krw: 1_000_000, unpaid_krw: 14_000_000, paid_date: null, shipped: false, out_date: null }, stage_hint: { to: 7 as const, why: "입금 확인" as const, amount_krw: 1_000_000, date: "2026-10-01" } }
+      : d.deal_id === "D-0009" ? { ...d, erp: { contract_no: "G9_20260712-1", status: "진행" as const, received_krw: 3_000_000, unpaid_krw: 9_000_000, paid_date: null, shipped: false, out_date: null }, stage_hint: { to: 7 as const, why: "입금 확인" as const, amount_krw: 3_000_000, add_krw: null, date: "2026-07-20" } }
+      : d.deal_id === "D-0007" ? { ...d, erp: { contract_no: "G9_20260930-1", status: "진행" as const, received_krw: 1_000_000, unpaid_krw: 14_000_000, paid_date: null, shipped: false, out_date: null }, stage_hint: { to: 7 as const, why: "입금 확인" as const, amount_krw: 1_000_000, add_krw: null, date: "2026-10-01" } }
       : d),
     {
       ...st.customers.deals[0]!, deal_id: "D-0015", customer_id: "cus-4", title: "Toyota Camry 2020", stage: 5, currency: "KRW", offer_amount: 21_000_000, pi_no: null, pi_amount: 21_000_000, terms: null, proposal: {}, updated_at: at(60), stage_at: at(60),
       erp: { contract_no: "G9_20260820-1", status: "진행", received_krw: 5_000_000, unpaid_krw: 16_000_000, paid_date: null, shipped: false, out_date: null }, erp_candidates: [],
-      stage_hint: { to: 7, why: "입금 확인", amount_krw: 5_000_000, date: "2026-08-25" },
+      stage_hint: { to: 7, why: "입금 확인", amount_krw: 5_000_000, add_krw: 5_000_000, date: "2026-08-25" },
     },
   ];
   const tgDraft = (id: string, minAgo: number, body: string, over: Partial<CloudCustomers["dispatches"][number]>): CloudCustomers["dispatches"][number] => ({
@@ -951,6 +956,47 @@ async function buyerMode(page: any): Promise<void> {
   await page.click('nav button[data-tab="chat"]');
   await page.click('.seg button[data-chat-mode="buyer"]');
   await page.locator("#buyerList").waitFor();
+}
+/** Click 새로고침 and wait until that refresh is drawn: every refresh that lands rewrites #updated, after its redraw. */
+async function refreshed(page: any): Promise<void> {
+  await page.evaluate(() => {
+    const w = window as unknown as Record<string, any>;
+    w.__drawn = 0;
+    w.__drawObs?.disconnect();
+    w.__drawObs = new MutationObserver(() => w.__drawn++);
+    w.__drawObs.observe(document.querySelector("#updated"), { childList: true, characterData: true, subtree: true });
+  });
+  await page.click("#refresh");
+  await page.waitForFunction(() => (window as unknown as Record<string, number>).__drawn > 0);
+}
+/* where the buyer list and the info pane are scrolled; whether a buyer's row is inside the list's visible part */
+const place = (page: any): Promise<{ list: number; info: number }> =>
+  page.evaluate(() => ({ list: Math.round(document.querySelector("#buyerList")!.scrollTop), info: Math.round(document.querySelector("#tab-chat aside.info")!.scrollTop) }));
+const inView = (page: any, code: string): Promise<boolean> =>
+  page.evaluate((c: string) => {
+    const ul = document.querySelector("#buyerList")!;
+    const b = Array.from(ul.querySelectorAll("button.contact")).find((e) => e.getAttribute("data-buyer") === c);
+    if (!b) return false;
+    const r = b.getBoundingClientRect(), u = ul.getBoundingClientRect();
+    return r.top >= u.top && r.bottom <= u.bottom;
+  }, code);
+/* R5 M2: a buyer list longer than a page of 200 - 450 more buyers "KZ.PAGE BUYER 0000" … (one contract each; DEEP, on the
+   second page, with 40 so the info pane scrolls on 계약 내역) - and 60 more WhatsApp customers, so the 대화 list scrolls.
+   added: buyers "KZ.ADDED BUYER 000" … that come before all of them (a later import) */
+const DEEP = "KZ.PAGE BUYER 0300";
+function longState(added = 0): CloudState {
+  const st = buyerState();
+  const kz = st.buyers.buyers.find((b) => b.code === KZ)!;
+  const extra: CloudBuyer[] = [...Array.from({ length: added }, (_, i) => `KZ.ADDED BUYER ${String(i).padStart(3, "0")}`), ...Array.from({ length: 450 }, (_, i) => `KZ.PAGE BUYER ${String(i).padStart(4, "0")}`)].map((code) => {
+    const contracts = code === DEEP ? Array.from({ length: 40 }, (_, k) => ({ ...kz.contracts[0]!, vid: `vp-${k}`, no: `G9_20261005-${k + 2}` })) : kz.contracts.slice(0, 1);
+    return { ...kz, code, name: code.slice(3), aliases: [], customers: [], telegram: null, contracts, totals: { ...kz.totals, contracts: contracts.length } };
+  });
+  const plain = st.customers.customers.find((c) => c.customer_id === "cus-2")!;
+  const cards = Array.from({ length: 60 }, (_, i) => {
+    const t = new Date(FIXTURE_NOW.getTime() - (600 + i) * 60_000).toISOString();
+    return { ...plain, customer_id: `cus-p${String(i).padStart(2, "0")}`, name: `Page Customer ${i}`, phone_last4: String(1000 + i), last_in_at: t, last_at: t };
+  });
+  return { ...st, buyers: { ...st.buyers, buyers: [...st.buyers.buyers, ...extra] }, customers: { ...st.customers, customers: [...st.customers.customers, ...cards] } };
 }
 
 describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs -> mock GCS)", () => {
@@ -1731,7 +1777,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
     const two = (send: boolean): CloudState => {
       const st = buyerState({ telegramSend: send });
       for (const b of st.buyers.buyers) if (b.code === AE) b.customers = [...b.customers, { customer_id: "cus-3", channel: "whatsapp", how: "manual" }];
-      return { ...st, customers: { ...st.customers, customers: st.customers.customers.map((c) => (c.customer_id === "cus-3" ? { ...c, buyer_code: AE, buyer_how: "manual" as const, phone_full: "+996000000303" } : c)) } };
+      return { ...st, customers: { ...st.customers, customers: st.customers.customers.map((c) => (c.customer_id === "cus-3" ? { ...c, buyer_code: AE, buyer_how: "manual" as const, phone_full: "+996000000303", buyer_in_erp: true } : c)) } };
     };
     seed(gcs, two(false));
     const { page, problems } = await open(1440);
@@ -1950,7 +1996,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
     }
   });
 
-  it("Telegram contacts to confirm: the banner in 바이어, the dialog (name · number · → buyer · score, markup as text, no username), [연결] TG_CONTACT_LINK and [아님] TG_CONTACT_DISMISS", async () => {
+  it("Telegram contacts to confirm: the banner in 바이어, the dialog (name · masked number · → buyer · score, markup as text, no username, never the whole number or the Telegram id), [연결] TG_CONTACT_LINK and [아님] TG_CONTACT_DISMISS", async () => {
     seed(gcs, buyerState());
     const { page, problems } = await open(1440);
     try {
@@ -1962,11 +2008,13 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await page.textContent("#dlgTitle")).toBe("Telegram 연락처 확인 2건");
       const first = page.locator('#dlg li[data-candidate="7000000201"]');
       const second = page.locator('#dlg li[data-candidate="7000000202"]');
-      expect(await first.locator(".line1").textContent()).toBe("Test Buyer Almaty+77000000201");
+      // R5 L1: an unconfirmed contact keeps the last-4 rule (Q91) - the VM's masked number, as text
+      expect(await first.locator(".line1").textContent()).toBe("Test Buyer Almaty+7 … 0201");
+      expect(await first.locator("[data-phone-hint]").textContent()).toBe("+7 … 0201");
       expect(await first.locator(".line2").textContent()).toBe(`→${KZ}TEST BUYER · 카자흐스탄이름 유사도 91%`);
       expect(await second.locator(".line1").textContent()).toBe(`${CAND_NAME}전화 없음`);
       expect(await second.locator(".line2").textContent()).toBe(`→${AE}EXAMPLE TRADING · UAE이름 유사도 87%`);
-      expect(await page.textContent("#dlg")).not.toContain("tb_almaty_test");
+      for (const s of ["tb_almaty_test", "77000000201", "7000000201", "7000000202"]) expect(await page.textContent("#dlg"), s).not.toContain(s);
       // [연결] confirms the candidate for its buyer
       await first.locator('[data-act="cand-link"]').click();
       await first.locator(".status.wait").waitFor();
@@ -1987,6 +2035,12 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await page.locator("#dlg li[data-candidate]").count()).toBe(1);
       await page.click('#dlg button[aria-label="닫기"]');
       expect(await page.textContent('[data-act="candidates"]')).toBe("Telegram 연락처 확인 1건");
+      // a hint that is not masked (whole digits, or markup around them) is cut to its last four on the screen too
+      gcs.put("state/buyers.json", { ...st.buyers, candidates: [{ ...st.buyers.candidates[0]!, phone_hint: "+7 700 000 0201" }, { ...st.buyers.candidates[1]!, phone_hint: "<b>+971</b> 50 000 0202" }] });
+      await page.click("#refresh");
+      await page.locator('[data-act="candidates"]', { hasText: "2건" }).waitFor({ timeout: 5000 });
+      await page.click('[data-act="candidates"]');
+      expect(await page.locator("#dlg [data-phone-hint]").allTextContents()).toEqual(["… 0201", "… 0202"]);
       expect(await noXss(page)).toEqual({ xss: null, tags: 0 });
       expect(problems).toEqual([]);
     } finally {
@@ -2003,13 +2057,13 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       const d15 = page.locator('aside.info .deal-card[data-deal="D-0015"]');
       expect(await d15.locator("[data-erp-badge]").textContent()).toBe("ERP G9_20260820-1 · 진행 · 미수 16,000,000원");
       expect(await d15.locator("[data-stage-hint] p").textContent()).toBe("ERP: 입금 확인 — 단계 7 로?");
-      expect(await d15.locator("[data-hint-facts]").textContent()).toBe("ERP 금액 5,000,000원 · 입금일 2026-08-25");
+      expect(await d15.locator("[data-hint-facts]").textContent()).toBe("ERP 받은 금액 5,000,000원 · 입금일 2026-08-25");
       expect(await d15.locator('[data-act="erp-link"]').count()).toBe(0);
-      // the suggestion fills the existing stage dialog: a won deal gets the ERP's amount and payment day
+      // the suggestion fills the existing stage dialog: a won deal that recorded nothing yet gets the whole ERP figure (its add_krw) and the payment day
       await d15.locator('[data-act="hint-stage"]').click();
       expect(await page.textContent("#dlgTitle")).toBe("거래 단계 반영");
       expect([await page.inputValue("#stTo"), await page.inputValue("#stAmount"), await page.inputValue("#stPaid")]).toEqual(["7", "5000000", "2026-08-25"]);
-      expect(await page.textContent("#dlg [data-erp-note]")).toBe("ERP 제안 — 입금 확인 · ERP 금액 5,000,000원 · 2026-08-25 · 확인한 뒤 반영하세요");
+      expect(await page.textContent("#dlg [data-erp-note]")).toBe("ERP 제안 — 입금 확인 · ERP 받은 금액 5,000,000원 · 2026-08-25 · 확인한 뒤 반영하세요");
       await page.click('[data-act="stage-save"]');
       await d15.locator(".status.wait").waitFor();
       expect(await d15.locator('[data-act="hint-stage"]').isDisabled()).toBe(true);
@@ -2021,18 +2075,18 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await page.click('button.contact[data-customer="cus-3"]');
       const d09 = page.locator('aside.info .deal-card[data-deal="D-0009"]');
       expect(await d09.locator("[data-erp-badge]").textContent()).toBe("ERP G9_20260712-1 · 진행 · 미수 9,000,000원");
-      expect(await d09.locator("[data-hint-facts]").textContent()).toBe("ERP 금액 3,000,000원 · 입금일 2026-07-20 — 원화 금액이라 단계 창에는 넣지 않습니다");
+      expect(await d09.locator("[data-hint-facts]").textContent()).toBe("ERP 받은 금액 3,000,000원 · 입금일 2026-07-20 — 원화 금액이라 단계 창에는 넣지 않습니다");
       await d09.locator('[data-act="hint-stage"]').click();
       expect([await page.inputValue("#stTo"), await page.inputValue("#stAmount"), await page.inputValue("#stPaid")]).toEqual(["7", "", "2026-07-20"]);
-      expect(await page.textContent("#dlg [data-erp-note]")).toBe("ERP 제안 — 입금 확인 · ERP 금액 3,000,000원 · 2026-07-20 — ERP 금액은 원화입니다, 거래 통화(USD)로 적으세요 · 확인한 뒤 반영하세요");
+      expect(await page.textContent("#dlg [data-erp-note]")).toBe("ERP 제안 — 입금 확인 · ERP 받은 금액 3,000,000원 · 2026-07-20 — ERP 금액은 원화입니다, 거래 통화(USD)로 적으세요 · 확인한 뒤 반영하세요");
       await page.click('#dlg button[aria-label="닫기"]');
       // a deal with no currency yet is not taken for won either
       await page.click('button.contact[data-customer="cus-2"]');
       const d07 = page.locator('aside.info .deal-card[data-deal="D-0007"]');
-      expect(await d07.locator("[data-hint-facts]").textContent()).toBe("ERP 금액 1,000,000원 · 입금일 2026-10-01 — 원화 금액이라 단계 창에는 넣지 않습니다");
+      expect(await d07.locator("[data-hint-facts]").textContent()).toBe("ERP 받은 금액 1,000,000원 · 입금일 2026-10-01 — 원화 금액이라 단계 창에는 넣지 않습니다");
       await d07.locator('[data-act="hint-stage"]').click();
       expect([await page.inputValue("#stTo"), await page.inputValue("#stAmount"), await page.inputValue("#stPaid")]).toEqual(["7", "", "2026-10-01"]);
-      expect(await page.textContent("#dlg [data-erp-note]")).toBe("ERP 제안 — 입금 확인 · ERP 금액 1,000,000원 · 2026-10-01 — ERP 금액은 원화입니다, 거래 통화로 적으세요 · 확인한 뒤 반영하세요");
+      expect(await page.textContent("#dlg [data-erp-note]")).toBe("ERP 제안 — 입금 확인 · ERP 받은 금액 1,000,000원 · 2026-10-01 — ERP 금액은 원화입니다, 거래 통화로 적으세요 · 확인한 뒤 반영하세요");
       await page.click('#dlg button[aria-label="닫기"]');
       // contracts of the buyer no deal holds yet: [ERP 계약 연결] → pick one → DEAL_ERP_LINK
       await page.click('button.contact[data-customer="cus-1"]');
@@ -2194,6 +2248,318 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       const hrefs: string[] = await page.locator("a[href]").evaluateAll((els: Element[]) => els.map((e) => e.getAttribute("href") ?? ""));
       for (const h of hrefs) expect(h).toMatch(/^https:\/\/(t\.me\/(\+[0-9]{7,15}|[A-Za-z0-9_]{1,64})|wa\.me\/[0-9]{7,15})$/);
       expect(await noXss(page)).toEqual({ xss: null, tags: 0 });
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("the ERP stage hint fills in only what a won deal has not recorded (add_krw) - never the ERP figure on top of an earlier deposit (R5 M1)", async () => {
+    // D-0015 (won) recorded the 5,000,000 deposit at stage 7; the ERP now says the contract is paid in full: 21,000,000.
+    // add_krw: what is left to add (the VM sends null when nothing is; undefined here = a hint without the field)
+    const paid = (received: number, add: number | null | undefined): CloudState => {
+      const st = buyerState();
+      const hint = { to: 10 as const, why: "완납 확인" as const, amount_krw: 21_000_000, ...(add === undefined ? {} : { add_krw: add }), date: "2026-10-01" };
+      return {
+        ...st,
+        customers: {
+          ...st.customers,
+          deals: st.customers.deals.map((d) => (d.deal_id !== "D-0015" ? d : {
+            ...d, stage: 8, received_amount: received,
+            erp: { contract_no: "G9_20260820-1", status: "완납" as const, received_krw: 21_000_000, unpaid_krw: 0, paid_date: "2026-10-01", shipped: false, out_date: null },
+            stage_hint: hint as CloudCustomers["deals"][number]["stage_hint"],
+          })),
+        },
+      };
+    };
+    seed(gcs, paid(5_000_000, 16_000_000));
+    const { page, problems } = await open(1440);
+    const d15 = page.locator('aside.info .deal-card[data-deal="D-0015"]');
+    const dialog = async () => [await page.inputValue("#stTo"), await page.inputValue("#stAmount"), await page.inputValue("#stPaid")];
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-4"]');
+      expect(await d15.locator("[data-stage-hint] p").textContent()).toBe("ERP: 완납 확인 — 단계 10 로?");
+      expect(await d15.locator("[data-hint-facts]").textContent()).toBe("ERP 받은 금액 21,000,000원 — 거래에 이미 5,000,000원 · 더할 금액 16,000,000원 · 완납일 2026-10-01");
+      await d15.locator('[data-act="hint-stage"]').click();
+      expect(await dialog()).toEqual(["10", "16000000", "2026-10-01"]);
+      expect(await page.textContent("#dlg [data-erp-note]")).toBe("ERP 제안 — 완납 확인 · ERP 받은 금액 21,000,000원 — 거래에 이미 5,000,000원 · 더할 금액 16,000,000원 · 2026-10-01 · 확인한 뒤 반영하세요");
+      await page.click('[data-act="stage-save"]');
+      await d15.locator(".status.wait").waitFor();
+      // the deal ends at the ERP's 21,000,000 (5,000,000 + 16,000,000), not 26,000,000
+      expect(lastReq()).toMatchObject({ kind: "DEAL_STAGE", deal_id: "D-0015", stage: 10, amount: 16_000_000, paid_on: "2026-10-01" });
+      answer(lastReq());
+      await d15.locator(".status.ok").waitFor({ timeout: 5000 });
+      // the deal already holds the whole figure (add_krw null): nothing to add, the amount box stays empty (the VM's next
+      // files; the answer's own refreshes may land first, so wait for the text)
+      const facts = () => d15.locator("[data-hint-facts]").textContent();
+      for (const [received, add, text] of [
+        [21_000_000, null, "ERP 받은 금액 21,000,000원 — 거래에 이미 21,000,000원 · 더할 금액 없음 · 완납일 2026-10-01"],
+        [22_000_000, -1_000_000, "ERP 받은 금액 21,000,000원 — 거래에 이미 22,000,000원 · 더할 금액 없음 · 완납일 2026-10-01"],
+        // a hint without add_krw (another VM version): the ERP figure as text only - still never in the box
+        [5_000_000, undefined, "ERP 받은 금액 21,000,000원 · 완납일 2026-10-01"],
+      ] as const) {
+        seed(gcs, paid(received, add));
+        await page.click("#refresh");
+        await expect.poll(facts, { timeout: 5000 }).toBe(text);
+        await d15.locator('[data-act="hint-stage"]').click();
+        expect(await dialog(), text).toEqual(["10", "", "2026-10-01"]);
+        await page.click('#dlg button[aria-label="닫기"]');
+      }
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("a long buyer list (R5 M2): pages of 200 with [더 보기], search and sort over every buyer, the selected buyer kept in the list; picks, card tabs and refreshes keep the list's and the info pane's place, the minute timer leaves 바이어 alone until the day turns", async () => {
+    seed(gcs, longState());
+    const { page, problems } = await open(1440, (p) => p.clock.install({ time: FIXTURE_NOW }));
+    const rows = () => page.locator("#buyerList button.contact[data-buyer]").count();
+    const more = page.locator('#buyerList [data-act="buyer-more"]');
+    const same = () => page.evaluate(() => (document.querySelector("#buyerList") as unknown as Record<string, unknown>).__same === true);
+    try {
+      await buyerMode(page);
+      expect(await page.locator("section.inbox h2").textContent()).toBe("바이어455");
+      expect(await rows()).toBe(200);
+      expect(await more.textContent()).toBe("더 보기 (255명 남음)");
+      // search and sort are over every buyer, not only the page shown
+      await page.fill("#buyerSearch", "page buyer 0420");
+      expect(await buyerOrder(page)).toEqual(["KZ.PAGE BUYER 0420"]);
+      await page.fill("#buyerSearch", "");
+      await page.selectOption("#buyerSort", "name_desc");
+      expect((await buyerOrder(page)).slice(0, 4)).toEqual([UZ, OLD, KZ, "KZ.PAGE BUYER 0449"]);
+      await page.selectOption("#buyerSort", "country");
+      // [더 보기]: the next page where the list is
+      await more.click();
+      expect(await rows()).toBe(400);
+      expect(await more.textContent()).toBe("더 보기 (55명 남음)");
+      // a buyer of the second page: the list does not jump back to its top - nor is it drawn again (the same rows, one marked)
+      await page.locator(`#buyerList button[data-buyer="${DEEP}"]`).scrollIntoViewIfNeeded();
+      const listTop = (await place(page)).list;
+      expect(listTop).toBeGreaterThan(10_000);
+      await page.evaluate(() => { (document.querySelector("#buyerList") as unknown as Record<string, unknown>).__same = true; });
+      await page.click(`#buyerList button[data-buyer="${DEEP}"]`);
+      expect(await page.locator(`#buyerList button[data-buyer="${DEEP}"]`).getAttribute("aria-pressed")).toBe("true");
+      expect(await page.locator('#buyerList button.contact[aria-pressed="true"]').count()).toBe(1);
+      expect((await place(page)).list).toBe(listTop);
+      // the card's tab, then the pane scrolled: both kept across the VM's next files (the list drawn again for them)
+      await page.click('aside.info button[data-btab="contracts"]');
+      expect(await place(page)).toEqual({ list: listTop, info: 0 });
+      expect(await same()).toBe(true);
+      await page.evaluate(() => { document.querySelector("#tab-chat aside.info")!.scrollTop = 400; });
+      seed(gcs, longState());
+      await refreshed(page);
+      expect(await same()).toBe(false);
+      expect(await place(page)).toEqual({ list: listTop, info: 400 });
+      expect(await rows()).toBe(400);
+      expect(await inView(page, DEEP)).toBe(true);
+      expect(await page.locator('aside.info button[data-btab="contracts"]').getAttribute("aria-pressed")).toBe("true");
+      // the minute timer: nothing counts down in 바이어, so no redraw ...
+      await page.evaluate(() => { (document.querySelector("#buyerList") as unknown as Record<string, unknown>).__same = true; });
+      await page.clock.runFor(61_000);
+      expect(await same()).toBe(true);
+      // ... until the day turns (오늘 · 어제): redrawn, in the same place
+      await page.clock.setFixedTime(new Date(FIXTURE_NOW.getTime() + 86_400_000));
+      await page.clock.runFor(61_000);
+      expect(await same()).toBe(false);
+      expect(await place(page)).toEqual({ list: listTop, info: 400 });
+      // a later import puts 150 buyers before the selected one (row 303 → 453, past the 400 drawn): it stays in the list
+      seed(gcs, longState(150));
+      await refreshed(page);
+      expect(await rows()).toBe(600);
+      expect(await page.locator(`#buyerList button[data-buyer="${DEEP}"]`).getAttribute("aria-pressed")).toBe("true");
+      expect(await more.textContent()).toBe("더 보기 (5명 남음)");
+      // another sort or search starts again at the first page, from the top (the selected buyer, row 453, comes with 더 보기)
+      await page.selectOption("#buyerSort", "name_asc");
+      expect((await place(page)).list).toBe(0);
+      expect(await rows()).toBe(200);
+      expect(await page.locator(`#buyerList button[data-buyer="${DEEP}"]`).count()).toBe(0);
+      expect(await page.locator("section.thread").getAttribute("data-thread-buyer")).toBe(DEEP);
+      await page.evaluate(() => { document.querySelector("#buyerList")!.scrollTop = 5000; });
+      // 대화 keeps its own list's place across a refresh and the minute's redraw (its windows count down); back in 바이어, the same
+      await page.click('.seg button[data-chat-mode="chat"]');
+      await page.evaluate(() => { document.querySelector("#contacts")!.scrollTop = 1500; });
+      const contacts = () => page.evaluate(() => Math.round(document.querySelector("#contacts")!.scrollTop));
+      expect(await contacts()).toBe(1500);
+      seed(gcs, longState());
+      await refreshed(page);
+      expect(await contacts()).toBe(1500);
+      await page.evaluate(() => { (document.querySelector("#contacts") as unknown as Record<string, unknown>).__same = true; });
+      await page.clock.runFor(61_000);
+      expect(await page.evaluate(() => (document.querySelector("#contacts") as unknown as Record<string, unknown>).__same === true)).toBe(false);
+      expect(await contacts()).toBe(1500);
+      await page.click('.seg button[data-chat-mode="buyer"]');
+      expect((await place(page)).list).toBe(5000);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("a long buyer list on a 390 px phone (R5 M2): back from a buyer's conversation - with a refresh there - the list is where it was; no sideways scroll", async () => {
+    seed(gcs, longState());
+    const { page, problems } = await open(390);
+    try {
+      await buyerMode(page);
+      await page.evaluate(() => { document.querySelector("#buyerList")!.scrollTop = 6000; });
+      const top = (await place(page)).list;
+      expect(top).toBe(6000);
+      expect(await noHorizontalScroll(page)).toBe(true);
+      // a tap on the row at the top of the list (as it is: no scrolling it into view first)
+      const code: string = await page.evaluate(() => {
+        const ul = document.querySelector("#buyerList")!, r = ul.getBoundingClientRect();
+        const b = document.elementFromPoint(r.left + 40, r.top + 60)!.closest("button.contact") as HTMLButtonElement;
+        b.click();
+        return b.getAttribute("data-buyer")!;
+      });
+      expect(await page.locator("section.inbox").isVisible()).toBe(false);
+      seed(gcs, longState());
+      await refreshed(page);
+      await page.click('section.thread button[aria-label="바이어 목록으로"]');
+      expect((await place(page)).list).toBe(top);
+      expect(await page.evaluate(() => {
+        const ul = document.querySelector("#buyerList")!, r = ul.getBoundingClientRect();
+        return document.elementFromPoint(r.left + 40, r.top + 60)!.closest("button.contact")!.getAttribute("data-buyer");
+      })).toBe(code);
+      expect(await noHorizontalScroll(page)).toBe(true);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("the ERP line (R5 L3 · L4): [지금 불러오기] only with the Drive folder (erp.folder); a failed first import speaks of no earlier ledger; no buyers.json at all (a VM before 0.10.0) says which kit lists buyers", async () => {
+    const st = buyerState();
+    // the mirror came from a file (sudo g9crm erp import <파일>): no folder for ERP_SYNC to read
+    seed(gcs, { ...st, buyers: { ...st.buyers, erp: { ...st.buyers.erp, folder: false } } });
+    const { page, problems } = await open(1440);
+    const info = page.locator("aside.info");
+    try {
+      await buyerMode(page);
+      await page.click(`#buyerList button[data-buyer="${KZ}"]`);
+      expect(await info.locator("[data-erp-line]").textContent()).toBe("ERP 마감 2026-10-10 기준 · 불러온 시각 2026-10-10 18:30");
+      expect(await page.locator("#erpSync").count()).toBe(0);
+      expect(await info.locator('.erp-line [data-erp-folder="off"]').textContent()).toBe("Drive 폴더가 설정되어 있지 않습니다 — VM 에서 sudo g9crm erp drive <폴더 URL 또는 ID>");
+      expect(await noHorizontalScroll(page)).toBe(true);
+      // the folder set (the VM's next file): [지금 불러오기] and no such line
+      gcs.put("state/buyers.json", st.buyers);
+      await refreshed(page);
+      expect(await page.locator("#erpSync").count()).toBe(1);
+      expect(await info.locator("[data-erp-folder]").count()).toBe(0);
+      // the first import of all failed: there is no earlier ledger to speak of
+      gcs.put("state/buyers.json", { ...st.buyers, erp: { ...st.buyers.erp, file_name: null, close_date: null, imported_at: null, status: "failed", error: "폴더를 CRM 서비스 계정에 공유했는지 확인", buyers: 0, contracts: 0 }, buyers: [], candidates: [] });
+      await refreshed(page);
+      expect(await info.locator("[data-erp-line]").textContent()).toBe("ERP 마감 원장 없음");
+      expect(await info.locator("[data-erp-error]").textContent()).toBe("불러오지 못함 — 폴더를 CRM 서비스 계정에 공유했는지 확인");
+      expect(await page.locator("#erpSync").count()).toBe(1);
+      // a VM before kit 0.10.0 writes no buyers.json: not a missing ERP folder
+      gcs.objects.delete("state/buyers.json");
+      await refreshed(page);
+      expect(await page.textContent('#buyerList [data-empty="buyers"]')).toBe("VM 키트 0.10.0 이상에서 바이어 목록이 나옵니다");
+      expect(await page.textContent("section.thread")).toBe("VM 키트 0.10.0 이상에서 바이어 목록이 나옵니다");
+      expect(await page.textContent("aside.info")).toBe("바이어 (ERP)VM 키트 0.10.0 이상에서 바이어 목록이 나옵니다");
+      expect(await page.textContent("#tab-chat")).not.toContain("erp drive");
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("대화 (R5 L5): a linked buyer buyers.json does not list - gone from the ERP, or past the screen's newest buyers - and a customer unlinked by hand (no automatic link again)", async () => {
+    const st = buyerState();
+    const cards = st.customers.customers.map((c) =>
+      c.customer_id === "cus-1" ? { ...c, buyer_code: "KZ.GONE BUYER", buyer_how: "phone" as const, buyer_in_erp: false, phone_full: null }
+      : c.customer_id === "cus-3" ? { ...c, buyer_code: "KZ.OLDER BUYER", buyer_how: "manual" as const, buyer_in_erp: true, phone_full: "+996000000303" }
+      : c.customer_id === "cus-2" ? { ...c, buyer_unlinked: true }
+      : c);
+    seed(gcs, { ...st, customers: { ...st.customers, customers: cards } });
+    const { page, problems } = await open(1440);
+    const info = page.locator("aside.info");
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      // the code is no longer in the ERP mirror: said so, no whole number, [연결 해제] to clear it
+      await page.click('button.contact[data-customer="cus-1"]');
+      expect(await info.locator("[data-buyer-link]").textContent()).toBe("KZ.GONE BUYER · 전화번호로 자동");
+      expect(await info.locator("[data-buyer-missing]").getAttribute("data-buyer-missing")).toBe("erp");
+      expect(await info.locator("[data-buyer-missing]").textContent()).toBe("ERP 원장에 없는 바이어 코드입니다 — ERP 에서 지웠거나 코드가 바뀌었습니다");
+      expect(await info.locator("dd[data-reach]").textContent()).toBe("…0101");
+      expect(await info.locator('[data-act="buyer-unlink"]').count()).toBe(1);
+      expect(await info.locator("[data-buyer-card]").count()).toBe(0);
+      // in the ERP but not among the buyers the screen gets (buyers.json carries the newest 2,000): not 'deleted'
+      await page.click('button.contact[data-customer="cus-3"]');
+      expect(await info.locator("[data-buyer-missing]").getAttribute("data-buyer-missing")).toBe("cut");
+      expect(await info.locator("[data-buyer-missing]").textContent()).toBe("화면 목록(최근 바이어 5명)에 없는 바이어입니다");
+      expect(await info.locator('[data-act="buyer-unlink"]').count()).toBe(1);
+      // unlinked by hand: the VM will not link it again by itself - said next to [바이어 연결]
+      await page.click('button.contact[data-customer="cus-2"]');
+      expect(await info.locator("[data-buyer-unlinked]").textContent()).toBe("손으로 연결 해제함 — 자동 연결 안 함");
+      expect(await info.locator('[data-act="buyer-link"]').isEnabled()).toBe(true);
+      expect(await info.locator("[data-buyer-missing]").count()).toBe(0);
+      // a customer linked to a listed buyer: its card, none of these lines
+      await page.click('button.contact[data-customer="cus-4"]');
+      expect(await info.locator(`[data-buyer-card="${AE}"]`).count()).toBe(1);
+      expect(await info.locator("[data-buyer-missing], [data-buyer-unlinked]").count()).toBe(0);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("amounts the ERP has only in dollars: a contract in progress owes '—' in won - listed under 계약별 미수 (never '미수가 없습니다'), left out of the total - and a deal's ERP badge says 미수 —", async () => {
+    const st = buyerState();
+    for (const b of st.buyers.buyers) {
+      if (b.code !== GE) continue;
+      b.contracts = [{ ...b.contracts[0]!, amount_krw: null, amount_usd: 21_500, received_krw: 0, unpaid_krw: null }];
+      b.totals = { ...b.totals, billed_krw: 0, received_krw: 0, unpaid_krw: 0 };
+    }
+    const deals = st.customers.deals.map((d) => (d.deal_id === "D-0007" && d.erp ? { ...d, erp: { ...d.erp, unpaid_krw: null } } : d));
+    seed(gcs, { ...st, customers: { ...st.customers, deals } });
+    const { page, problems } = await open(1440);
+    const card = page.locator(`aside.info [data-buyer-card="${GE}"]`);
+    try {
+      await buyerMode(page);
+      expect(await page.locator(`#buyerList button[data-buyer="${GE}"] .meta > *`).allTextContents()).toEqual(["WA", "진행 1", "관심 36일"]);
+      await page.click(`#buyerList button[data-buyer="${GE}"]`);
+      await card.locator('button[data-btab="contracts"]').click();
+      expect(await cells(card.locator('table[data-table="contracts"] tbody tr'))).toEqual([
+        ["G9_20261009-1P/I", "2026-10-09", "Hyundai Avante · 2022", "F60006", "—USD 21,500.00", "0원", "—", "진행", "36일 · 관심", "—"]]);
+      await card.locator('button[data-btab="ledger"]').click();
+      expect(await card.locator("[data-ledger]").textContent()).toBe("청구 합계0원입금 합계0원미수0원원화 금액 없는 계약 1건 빼고최근 입금일—");
+      expect(await cells(card.locator('table[data-table="unpaid"] tbody tr'))).toEqual([["G9_20261009-1", "Hyundai Avante · 2022", "—USD 21,500.00", "0원", "—", "—"]]);
+      expect(await card.textContent()).not.toContain("미수가 없습니다");
+      expect(await card.textContent()).toContain("미수 — 는 원화 금액이 없는 계약(USD)이라 원화 미수를 모름");
+      // a deal whose ERP contract has no won amount: 미수 —
+      await page.click('.seg button[data-chat-mode="chat"]');
+      await page.click('button.contact[data-customer="cus-2"]');
+      expect(await page.textContent('aside.info .deal-card[data-deal="D-0007"] [data-erp-badge]')).toBe("ERP G9_20260930-1 · 진행 · 미수 —");
+      await page.click('nav button[data-tab="deals"]');
+      expect(await page.textContent('button.deal-tile[data-deal="D-0007"] [data-erp-badge]')).toBe("ERP G9_20260930-1 · 진행 · 미수 —");
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("요약: the company Telegram account - a service that stopped writing its status (connected null) or failed says why; '로그인 전' only with no account and no error", async () => {
+    const st = buyerState();
+    const account = st.buyers.telegram.account;
+    seed(gcs, { ...st, buyers: { ...st.buyers, telegram: { ...st.buyers.telegram, connected: null, error: TG_STALE_ERROR } } });
+    const { page, problems } = await open(1440);
+    const line = () => page.locator('[data-card="buyers"] dl > *').allTextContents().then((xs: string[]) => xs[xs.indexOf("Telegram 계정 (MTProto)") + 1]);
+    try {
+      await page.click('nav button[data-tab="summary"]');
+      expect(await line()).toBe(`G9 Office @g9_office_test …0001 — ${TG_STALE_ERROR}`);
+      for (const [telegram, text] of [
+        [{ connected: false, account, error: "세션이 끝났습니다 — sudo g9crm cred set tg-user" }, "G9 Office @g9_office_test …0001 · 연결 안 됨 — 세션이 끝났습니다 — sudo g9crm cred set tg-user"],
+        [{ connected: true, account, error: "Telegram 이 계정의 발송을 제한했습니다 (24시간)" }, "G9 Office @g9_office_test …0001 · 연결됨 — Telegram 이 계정의 발송을 제한했습니다 (24시간)"],
+        [{ connected: null, account: null, error: TG_STALE_ERROR }, TG_STALE_ERROR],
+        [{ connected: null, account: null, error: null }, "로그인 전 — VM 에서 sudo g9crm cred set tg-user"],
+      ] as const) {
+        gcs.put("state/buyers.json", { ...st.buyers, telegram: { ...st.buyers.telegram, ...telegram } });
+        await refreshed(page);
+        expect(await line(), text).toBe(text);
+      }
       expect(problems).toEqual([]);
     } finally {
       await page.close();
@@ -2712,7 +3078,7 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
     }
   });
 
-  it("바이어 from the VM export (kit 0.10.0): list, card and conversation; a contact's [연결], [바이어 연결] and the buyer's Telegram draft through the VM, its send state back on the bubble; [지금 불러오기] without an ERP folder", async () => {
+  it("바이어 from the VM export (kit 0.10.0): list, card and conversation; a contact's [연결], [바이어 연결] and the buyer's Telegram draft through the VM, its send state back on the bubble; without an ERP folder no [지금 불러오기] but the command to set one", async () => {
     await seedCloud(db, { name: XSS_CUSTOMER });
     await seedTelegram(db);
     await seedErp(db);
@@ -2741,6 +3107,9 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       await page.click('[data-act="candidates"]');
       const cand = page.locator('#dlg li[data-candidate="7000000302"]');
       expect(await cand.locator(".line2").textContent()).toBe(`→${ERP_UZ}TEST AZIZ · 우즈베키스탄이름 유사도 100%`);
+      // the contact is not confirmed yet: its number masked by the VM (calling code · last four), never the whole one
+      expect(await cand.locator("[data-phone-hint]").textContent()).toMatch(/^\+\d{1,3} … 0302$/);
+      expect(await page.textContent("#dlg")).not.toContain("998000000302");
       await cand.locator('[data-act="cand-link"]').click();
       await cand.locator(".status.wait").waitFor();
       expect(await vm.runOnce()).toMatchObject({ requests: 1, ok: 1 });
@@ -2790,11 +3159,10 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       expect(await queued.locator(".bmeta").textContent()).toContain("직접 작성 · 보낼 차례");
       expect((await db.query<{ send_state: string }>("SELECT send_state FROM crm_dispatches WHERE status = 'approved'")).rows).toEqual([{ send_state: "queued" }]);
 
-      // [지금 불러오기] on a VM without an ERP folder: the VM says so
-      await page.click("#erpSync");
-      await info.locator(".erp-line .status.wait").waitFor();
-      expect(await vm.runOnce()).toMatchObject({ requests: 1, rejected: 1 });
-      await info.locator(".erp-line .status.fail", { hasText: "실패: ERP 원장 폴더가 설정되어 있지 않습니다 — VM 에서 sudo g9crm erp drive <폴더 URL 또는 ID>" }).waitFor({ timeout: 5000 });
+      // a VM without an ERP folder (the mirror came from a file): no [지금 불러오기] - the VM would refuse ERP_SYNC - but what to set
+      expect(await info.locator(".erp-line [data-erp-line]").textContent()).toBe("ERP 마감 2026-10-10 기준 · 불러온 시각 2026-10-10 18:30");
+      expect(await page.locator("#erpSync").count()).toBe(0);
+      expect(await info.locator('.erp-line [data-erp-folder="off"]').textContent()).toBe("Drive 폴더가 설정되어 있지 않습니다 — VM 에서 sudo g9crm erp drive <폴더 URL 또는 ID>");
       expect(await noXss(page)).toEqual({ xss: null, tags: 0 });
       expect(problems).toEqual([]);
     } finally {
