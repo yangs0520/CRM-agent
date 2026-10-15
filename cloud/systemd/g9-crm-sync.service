@@ -8,6 +8,10 @@ Type=simple
 User=g9crm
 Group=g9crm
 EnvironmentFile=/etc/g9-crm/crm.env
+# kept across setup runs (setup rewrites crm.env): ERP_DRIVE_FOLDER (`sudo g9crm erp drive` — the ERP day-close ledger
+# read from Google Drive) and TG_SEND_ENABLED (`sudo g9crm tg send on|off` — Telegram drafts and approvals)
+EnvironmentFile=-/etc/g9-crm/erp.env
+EnvironmentFile=-/etc/g9-crm/tg-send.env
 EnvironmentFile=-/srv/g9-crm/.creds/db.env
 # MQ (CRM_AMQP_URL · CRM_AMQP_CA): live AAA search X2 → X3; without it the norm/ 시험 대역 (or none) answers
 EnvironmentFile=-/srv/g9-crm/.creds/mq.env

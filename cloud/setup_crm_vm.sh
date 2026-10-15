@@ -6,6 +6,9 @@
 #         g9-crm-wa-webhook 은 sudo g9crm cred set wa-hook(앱 시크릿 · 확인 토큰) 뒤에 켜짐 — 계정 ID 전에는 '확인 전용'
 #         g9-crm-wa-worker 는 sudo g9crm wa connect 가 계정 ID 를 저장한 뒤에 켜짐
 #         g9-crm-tg-webhook(127.0.0.1:8793) · g9-crm-tg-worker 는 sudo g9crm cred set telegram(CRM 에 쓸 봇의 토큰) 뒤에 켜짐 — 받기만
+#         g9-crm-tg-user(회사 Telegram 계정 MTProto — 연락처 · 승인한 메시지 발송)는 sudo g9crm cred set tg-user 뒤에 켜짐
+# 설정 파일 중 /etc/g9-crm/erp.env(ERP 마감 원장 Google Drive 폴더 — sudo g9crm erp drive) · tg-send.env(Telegram 발송 —
+#   sudo g9crm tg send on|off)는 다시 실행해도 그대로 둠(crm.env 만 새로 씀)
 # 웹훅 공개(bootstrap 의 WEBHOOK_MODE — WhatsApp · Telegram 같은 주소): cloudrun = Cloud Run 전달 → caddy 내부 포트 8791 ·
 #   domain = caddy HTTPS 443. 경로는 /webhooks/whatsapp · /webhooks/telegram · /connect/<1회용> · /privacy 만(그 밖은 404).
 #   꺼짐이면 caddy 를 끔. 공개 주소가 바뀌면(domain ↔ cloudrun · 중계를 새로 만듦) Telegram 웹훅을 새 주소로 다시 등록 —
@@ -14,7 +17,7 @@
 #   db.env(계정 crm) · ingest-db.env(계정 crm_wa_ingest: 수신함 INSERT 만 — 웹훅 전용) · wa-hook.env · wa-ids.env · wa-token.env
 #   0.7.0 의 wa.env(값 5개)는 이 셋으로 나눈 뒤 지움.
 #   tg-ingest-db.env(계정 crm_tg_ingest: Telegram 수신함 INSERT 만 — Telegram 웹훅 전용) · tg-hook.env(웹훅 비밀 값) ·
-#   tg-token.env(봇 토큰)
+#   tg-token.env(봇 토큰) · tg-user.env(회사 Telegram 계정 세션 — g9-crm-tg-user 만 읽음)
 #
 # Local testing (not for production): paths can be overridden through the environment (CRM_ROOT, ETC_DIR, BIN_DIR,
 # UNIT_DIR, NODE_PREFIX, CADDY_DIR), G9_SKIP_APT=1 skips packages, PSQL_ADMIN replaces `runuser -u postgres -- psql` and
@@ -36,7 +39,7 @@ PG_MAJOR=16
 CREDS="$CRM_ROOT/.creds"
 APP="$CRM_ROOT/app"
 RUN_AS="${RUN_AS:-g9crm}"
-UNITS="g9-crm-admin g9-crm-sync g9-crm-wa-webhook g9-crm-wa-worker g9-crm-tg-webhook g9-crm-tg-worker"
+UNITS="g9-crm-admin g9-crm-sync g9-crm-wa-webhook g9-crm-wa-worker g9-crm-tg-webhook g9-crm-tg-worker g9-crm-tg-user"
 # A change of public address the Telegram webhook has not followed yet (root 0600): the address before the change, empty
 # when there was none. remember_public_url writes it, retarget_tg_webhook removes it once tg-setwebhook succeeded (g9crm
 # also does after its own `tg webhook` succeeded or `tg webhook off`).
@@ -417,6 +420,13 @@ install_units() {
   install -m 755 "$KIT/cloud/g9crm" "$BIN_DIR/g9crm"
   install -d -m 755 "$CRM_ROOT/cloud"
   cp "$KIT/cloud/VERSION" "$CRM_ROOT/cloud/VERSION"
+  # every credential file stays root-only 0600, whatever wrote it (the Telegram account's session above all: systemd
+  # loads it as root). The non-secret erp.env / tg-send.env in $ETC_DIR are neither read nor changed here.
+  local f
+  for f in "$CREDS"/*.env; do
+    [ -f "$f" ] || continue
+    chmod 600 "$f"; as_root_owned "$f"
+  done
   [ "${G9_NO_SYSTEMD:-0}" = 1 ] && return 0
   systemctl daemon-reload
   systemctl enable g9-crm-admin g9-crm-sync >/dev/null 2>&1
@@ -446,6 +456,14 @@ install_units() {
     systemctl restart g9-crm-tg-worker
   else
     systemctl disable --now g9-crm-tg-worker >/dev/null 2>&1 || true
+  fi
+  # the company Telegram account (MTProto): only with the session `g9crm cred set tg-user` saved after the account was
+  # confirmed; a restart stops the old process before the new one starts (never two with one session)
+  if [ -s "$CREDS/tg-user.env" ]; then
+    systemctl enable g9-crm-tg-user >/dev/null 2>&1
+    systemctl restart g9-crm-tg-user
+  else
+    systemctl disable --now g9-crm-tg-user >/dev/null 2>&1 || true
   fi
 }
 

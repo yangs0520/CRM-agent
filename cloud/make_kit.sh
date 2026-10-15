@@ -55,10 +55,17 @@ fi
 bad="$(cd "$K" && find . \( -name node_modules -o -name .git -o -name test -o -name tests -o -name fixtures -o -name '*.env' -o -name '.creds' -o -name '*.key' -o -name '*.pem' -o -name '*.pass' -o -name '*.tsbuildinfo' -o -name 'PRD.md' -o -name 'docs' \) -print)"
 [ -z "$bad" ] || die "키트에 넣으면 안 되는 파일: $bad"
 # secret-looking values (a key, a token, a database password): the same patterns the credential files use
-# (a Telegram bot token as @BotFather issues it: the bot id, a colon, "AA" and 33 more characters)
+# (a Telegram bot token as @BotFather issues it: the bot id, a colon, "AA" and 33 more characters). The company
+# Telegram account (tg-user.env): its session and api hash assigned, an api hash of 32 hex wherever it is assigned, and
+# a bare GramJS session string (StringSession.save) - "1" and the base64 of DC id (1-5), address length (< 64), address,
+# port and the 256-byte auth key: 1, A|B, A|Q|g|w, A, then 340 or more - starting at a boundary (so not inside a longer
+# base64 run; a bare 32-hex value or a long base64 run of another shape is no alarm).
 SECRET_RE=(-e '-----BEGIN ([A-Z]+ )?PRIVATE KEY-----' -e 'sk-ant-[A-Za-z0-9_-]{16,}' -e 'WA_APP_SECRET(_PREVIOUS)?=[A-Za-z0-9]'
   -e 'WA_WEBHOOK_VERIFY_TOKEN=[A-Za-z0-9._~-]' -e 'WA_ACCESS_TOKEN=[A-Za-z0-9]'
   -e 'TG_BOT_TOKEN=[0-9]' -e 'TG_WEBHOOK_SECRET=[A-Za-z0-9_-]' -e '[0-9]{8,10}:AA[A-Za-z0-9_-]{33}'
+  -e 'TG_USER_SESSION=[A-Za-z0-9+/_-]' -e 'TG_USER_API_HASH=[0-9A-Fa-f]'
+  -e '[Aa][Pp][Ii]_?[Hh][Aa][Ss][Hh][^0-9A-Za-z]{1,4}[0-9A-Fa-f]{32}([^0-9A-Za-z]|$)'
+  -e '(^|[^A-Za-z0-9+/_-])1[AB][AQgw]A[A-Za-z0-9+/_-]{340,}'
   -e '(CRM_DATABASE_URL|CRM_WA_INGEST_DATABASE_URL|CRM_TG_INGEST_DATABASE_URL)=postgres(ql)?://[^:]+:[A-Za-z0-9_-]{8,}@')
 if grep -rIlE "${SECRET_RE[@]}" "$K" >/dev/null; then
   grep -rIlE "${SECRET_RE[@]}" "$K" | sed 's/^/   /' >&2

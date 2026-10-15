@@ -26,6 +26,9 @@
 #   프로젝트 편집자 · 뷰어(기본 Compute 서비스 계정을 쓰는 다른 VM 포함)는 버킷을 읽거나 쓰지 못합니다.
 # AUTO AUCTION ANALYSIS 가상 머신(g9-collector)은 AAA_VM 을 줄 때만 태그 g9-aaa 를 더하고, 그 버킷에는 AAA_NORM_BUCKET 을 줄 때만
 # norm/ 읽기 바인딩 하나를 더합니다.
+# ERP 마감 원장(Google Drive): 권한 없는 서비스 계정 g9-crm-drive 를 만들고, CRM VM 계정이 그 계정의 Drive 읽기 토큰만
+#   만들 수 있게 합니다(그 계정 하나에 roles/iam.serviceAccountTokenCreator — 프로젝트 전체 아님). ERP 원장 폴더는 요약의
+#   'ERP 원장 폴더 공유 대상(뷰어)' 주소에 공유합니다.
 set -euo pipefail
 export CLOUDSDK_CORE_DISABLE_PROMPTS=1          # 질문 없이 기본값으로 (휴대폰에서 멈추지 않게)
 KIT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -46,8 +49,9 @@ REGION=asia-northeast3; ZONE=asia-northeast3-a
 CRM_VM=g9-crm; MQ_VM=g9-mq
 CRM_MACHINE="${CRM_MACHINE:-e2-medium}"; MQ_MACHINE="${MQ_MACHINE:-e2-small}"
 BUCKET="${BUCKET:-g9-crm-data-$PROJECT}"; BUCKET="${BUCKET:0:63}"; BUCKET="${BUCKET%%[-_.]}"
-CRM_SA_NAME=g9-crm-vm; MQ_SA_NAME=g9-mq-vm
+CRM_SA_NAME=g9-crm-vm; MQ_SA_NAME=g9-mq-vm; DRIVE_SA_NAME=g9-crm-drive
 CRM_SA="$CRM_SA_NAME@$PROJECT.iam.gserviceaccount.com"; MQ_SA="$MQ_SA_NAME@$PROJECT.iam.gserviceaccount.com"
+DRIVE_SA="$DRIVE_SA_NAME@$PROJECT.iam.gserviceaccount.com"
 WEBHOOK_HOST="$(printf '%s' "${WEBHOOK_HOST:-}" | tr '[:upper:]' '[:lower:]')"
 WEBHOOK_MODE="$(printf '%s' "${WEBHOOK_MODE:-}" | tr '[:upper:]' '[:lower:]')"
 RELAY_SVC=g9-crm-wa-relay; RELAY_SA_NAME=g9-crm-relay; RELAY_SA="$RELAY_SA_NAME@$PROJECT.iam.gserviceaccount.com"
@@ -124,7 +128,8 @@ if [ -n "$AAA_NORM_BUCKET" ]; then echo "   AAA 시험 대역 검색: gs://$AAA_
 if [ -n "$AAA_VM" ]; then echo "   X5 출품 조회: $X5_URL (AAA VM 에는 네트워크 태그 g9-aaa 만 더함)"; else echo "   X5 출품 조회: 끔"; fi
 
 say "API 켜기 (처음 1~2분)"
-APIS=(compute.googleapis.com storage.googleapis.com iam.googleapis.com logging.googleapis.com monitoring.googleapis.com iap.googleapis.com)
+# iamcredentials + drive: the VM reads the ERP day-close ledger with a short-lived drive.readonly token of g9-crm-drive
+APIS=(compute.googleapis.com storage.googleapis.com iam.googleapis.com iamcredentials.googleapis.com drive.googleapis.com logging.googleapis.com monitoring.googleapis.com iap.googleapis.com)
 [ "$WEBHOOK_MODE" != cloudrun ] || APIS+=(run.googleapis.com)
 if ! gcloud services enable "${APIS[@]}" "${G[@]}"; then
   die "API를 켜지 못했습니다. 이 프로젝트에 결제 계정이 연결되어 있는지 확인하세요: https://console.cloud.google.com/billing/linkedaccount?project=$PROJECT"
@@ -170,6 +175,17 @@ for sa in "$CRM_SA" "$MQ_SA"; do
   bind_project "$sa" roles/logging.logWriter
   bind_project "$sa" roles/monitoring.metricWriter
 done
+# The ERP day-close ledger reader: no role at all — the ERP's Google Drive folder is shared with it (Viewer) and the CRM
+# VM mints its short-lived drive.readonly tokens through IAM Credentials (Google refuses a token an account mints for
+# itself, hence an account of its own). The only binding is on this one account: the CRM VM's account as its token
+# creator — never project-wide, never on the VM's own account. add-iam-policy-binding keeps a binding already there.
+ensure_sa "$DRIVE_SA_NAME" "G9 CRM ERP Drive reader"
+for i in $(seq 1 8); do
+  if gcloud iam service-accounts add-iam-policy-binding "$DRIVE_SA" --member "serviceAccount:$CRM_SA" \
+       --role roles/iam.serviceAccountTokenCreator --condition=None "${G[@]}" >/dev/null 2>&1; then break; fi
+  [ "$i" = 8 ] && die "$CRM_SA 에 $DRIVE_SA 의 토큰 만들기 권한을 주지 못했습니다(프로젝트 소유자 계정으로 실행하세요)"; sleep 10
+done
+echo "   ERP 원장 읽기 계정 $DRIVE_SA (권한 없음) — 토큰은 $CRM_SA 만 만듦(그 계정 하나에만 roles/iam.serviceAccountTokenCreator)"
 
 say "버킷 (비공개, 서울 — 경매 데이터 버킷과 따로)"
 if ! gcloud storage buckets describe "gs://$BUCKET" "${G[@]}" >/dev/null 2>&1; then
@@ -454,6 +470,9 @@ case "$V_CRM" in "$KITVER "*"crm $KITVER"*) OK_CRM=crm-ok ;; *) OK_CRM="crm-버�
 say "완료 — v$KITVER $OK_CRM $OK_MQ"
 [ "$OK_CRM" = crm-ok ] && [ "$OK_MQ" = mq-ok ] || echo "!! 설치된 버전이 키트와 다릅니다. 로그: gcloud compute ssh $CRM_VM --zone $ZONE --tunnel-through-iap --command 'sudo journalctl -u g9-crm-setup -n 80 -o cat'"
 echo "버킷 이름: $BUCKET   (Apps Script 화면 Code.gs 의 BUCKET 에 넣을 값 — cloud/README.md 'Apps Script 배포')"
+echo "ERP 원장 폴더 공유 대상(뷰어): $DRIVE_SA"
+echo "  ERP 마감 원장(재고관리대장_원장_마감_YYYYMMDD.json)이 있는 Google Drive 폴더를 위 주소에 '뷰어'로 공유 → CRM 가상 머신에서 sudo g9crm erp drive <폴더 URL>"
+echo "Telegram 회사 계정(선택 — 연락처를 바이어와 잇기 · 승인한 메시지 발송): CRM 가상 머신에서 sudo g9crm cred set tg-user → sudo g9crm tg send on"
 if [ -n "$AAA_NORM_BUCKET" ]; then echo "문의·검색: AAA 시험 대역 — gs://$AAA_NORM_BUCKET/norm/ 의 최근 날짜로 검색(문장 임베딩 아님 · 발송 없음)"
 else echo "문의·검색: AAA 연결 전 — 문의 해석과 보낼 X2 요청만. 시험 대역을 켜려면 AAA_NORM_BUCKET=g9-g9auto-data 를 붙여 다시 실행"; fi
 if [ -n "$AAA_VM" ]; then echo "X5 출품 조회: $X5_URL — AAA 쪽 X5 서비스(docs/AAA_X5_HTTP.md)가 생긴 뒤 CRM VM 에서 sudo g9crm x5-check"
@@ -514,8 +533,9 @@ else
   echo "    ⑤ 다른 계정에서 시험 메시지 → CRM 화면 확인"
   echo "  공개 주소가 바뀌면 설치가 웹훅을 다시 등록합니다 — 확인: sudo g9crm status 의 [Telegram 연결]"
 fi
-# WhatsApp / Telegram credentials come later (steps above); the two webhook roles' URL files come with the install
-MISSING="$(printf '%s\n' "$CRED" | awk '$2 == "없음" && $1 !~ /^(wa|tg)-(hook|ids|token)$/ {print $1}' | tr '\n' ' ')"
+# WhatsApp / Telegram credentials come later (steps above, the company account's session too); the two webhook roles'
+# URL files come with the install
+MISSING="$(printf '%s\n' "$CRED" | awk '$2 == "없음" && $1 !~ /^((wa|tg)-(hook|ids|token)|tg-user)$/ {print $1}' | tr '\n' ' ')"
 if [ -z "$CRED" ]; then echo "자격 증명: 확인하지 못했습니다 — CRM 가상 머신에서 sudo g9crm cred status"
 elif [ -z "${MISSING// /}" ]; then echo "자격 증명: (WhatsApp · Telegram 외) 모두 등록됨 — sudo g9crm status 로 확인"
 else
