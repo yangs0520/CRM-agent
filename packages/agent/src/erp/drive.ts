@@ -22,7 +22,7 @@
 import { GcsError, metadataTokenProvider, type TokenProvider } from "../cloud/gcs.js";
 import { networkCauseCodes } from "../telegram/bot-api.js";
 import { ConfigError } from "../whatsapp/config.js";
-import { cleanText, ledgerDate } from "./ledger.js";
+import { cleanText, kstDay, ledgerDate } from "./ledger.js";
 
 export const DRIVE_API_BASE = "https://www.googleapis.com/drive/v3";
 export const IAMCRED_API_BASE = "https://iamcredentials.googleapis.com/v1";
@@ -212,10 +212,35 @@ export function driveServiceAccount(projectId: string): string | null {
   return `${ERP_DRIVE_SA_ID}@${m[2]}${m[1] ? `.${m[1]}` : ""}.iam.gserviceaccount.com`;
 }
 
-/** The newest close file: the latest date in the name, then the latest modifiedTime; null when there is none. */
-export function pickNewest(files: readonly DriveCloseFile[]): DriveCloseFile | null {
+/** The latest close date a file name may carry at `now`: tomorrow in Korea. */
+export const latestCloseDate = (now: Date): string => kstDay(new Date(now.getTime() + 86_400_000));
+
+/** The close file to import, and the files passed over for a date in the future. */
+export interface CloseFileChoice {
+  /** The newest close file not dated after tomorrow (KST); null when none is left. */
+  file: DriveCloseFile | null;
+  /** Close files whose name carries a date after tomorrow (KST). */
+  future: number;
+  /** "날짜가 미래인 파일 n개 무시" when some were passed over (the import row, `crm erp-drive check`); else null. */
+  warning: string | null;
+}
+
+/**
+ * The close file to import at `now`: the latest date in the name, then the latest modifiedTime. A name dated after
+ * tomorrow (KST) is passed over and counted - a typo ("2027…" for "2026…") would otherwise win every pass until that day.
+ */
+export function chooseCloseFile(files: readonly DriveCloseFile[], now: Date): CloseFileChoice {
+  const last = latestCloseDate(now);
+  const usable = files.filter((f) => f.close_date <= last);
+  const future = files.length - usable.length;
   const t = (f: DriveCloseFile) => (f.modified_at ? Date.parse(f.modified_at) : -Infinity);
-  return [...files].sort((a, b) => b.close_date.localeCompare(a.close_date) || t(b) - t(a) || a.id.localeCompare(b.id))[0] ?? null;
+  const file = [...usable].sort((a, b) => b.close_date.localeCompare(a.close_date) || t(b) - t(a) || a.id.localeCompare(b.id))[0] ?? null;
+  return { file, future, warning: future ? `날짜가 미래인 파일 ${future}개 무시` : null };
+}
+
+/** The newest close file at `now` (default: this moment) as chooseCloseFile picks it; null when there is none. */
+export function pickNewest(files: readonly DriveCloseFile[], now: Date = new Date()): DriveCloseFile | null {
+  return chooseCloseFile(files, now).file;
 }
 
 /** One files.list item as a close file, or null (another name, a Google Docs type, a malformed entry). */

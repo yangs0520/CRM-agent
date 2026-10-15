@@ -5,8 +5,9 @@
  * cached, and kept to Drive; the VM's token goes to IAM only; the folder check, the listing (NFC names, the close-file
  * pattern, paging, at most 5 pages), the newest file by the date in its name, the 64 MiB cap and the deadline; errors
  * with a kind and what to check, never a token or an address; the sync (start, interval, unchanged file, force, a failed
- * import keeps the mirror, the status recovers) and `crm erp-drive check` / `erp-import` / `erp-buyers-status`.
- * Synthetic data only.
+ * import keeps the mirror, the status recovers) and `crm erp-drive check` / `erp-import` / `erp-buyers-status`. Review
+ * R2: a name dated after tomorrow (KST) never wins and is counted; a ledger that would gut the mirror fails - the
+ * screen's forced pass included - until the operator's `erp-import --force`. Synthetic data only.
  */
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
@@ -18,6 +19,7 @@ import { main } from "../src/cli.js";
 import { ErpBuyerRepository } from "../src/erp/buyers.js";
 import { buyersStatusLines, erpDriveCommand, formatBytes } from "../src/erp/drive-cli.js";
 import {
+  chooseCloseFile,
   DRIVE_API_BASE,
   DRIVE_READONLY_SCOPE,
   driveNeedsShare,
@@ -29,6 +31,7 @@ import {
   IAMCRED_API_BASE,
   parseDriveFolder,
   pickNewest,
+  type DriveCloseFile,
   type ErpDriveClientOptions,
 } from "../src/erp/drive.js";
 import { ErpError } from "../src/erp/feed.js";
@@ -427,6 +430,40 @@ describe("ErpDriveSync (the cloud-sync pass)", () => {
     for (const s of [...mock.issued(), ...LEDGER_SECRETS, "77000000001", "+7 700", "971500000001", "Test Buyer", "KZ.TEST", "kz.buyer@example.com"]) expect(text).not.toContain(s);
   });
 
+  it("L3: a close file dated after tomorrow (KST) is passed over and counted - in the import row and the log - and never wins", async () => {
+    // the sync imports the real newest file and says why the other one was left
+    addClose("fileM0001", "20261014");
+    addClose("fileM0002", "20271014");
+    const s = sync();
+    expect(await s.tick(NOW)).toMatchObject({ status: "ok", file_name: closeName("20261014"), warning: "날짜가 미래인 파일 1개 무시" });
+    expect((await new ErpBuyerRepository(db).lastImports(1))[0]).toMatchObject({ file_id: "fileM0001", status: "ok", warning: "날짜가 미래인 파일 1개 무시" });
+    expect(logs).toEqual([`ERP 원장 불러옴: ${closeName("20261014")} · 바이어 2 · 계약 2 · 경고: 날짜가 미래인 파일 1개 무시`]);
+    // when only such a file is left, nothing is downloaded and the failure says why; the mirror stays
+    mock.files.splice(mock.files.findIndex((x) => x.id === "fileM0001"), 1);
+    expect(await s.tick(later(30))).toMatchObject({ status: "failed", error: "마감 원장 파일이 없습니다 (재고관리대장_원장_마감_YYYYMMDD.json · 날짜가 미래인 파일 1개 무시)" });
+    expect(await new ErpBuyerRepository(db).status()).toMatchObject({ buyers: 2, current: { file_id: "fileM0001" } });
+    expect(mock.routes("media")).toHaveLength(1);
+    // on the day before the date in its name, it is a close file like any other
+    expect(await s.tick(new Date("2027-10-13T09:00:00Z"))).toMatchObject({ status: "ok", file_name: closeName("20271014"), warning: null });
+
+    // the choice itself - NOW is 18:00 KST on 10-15: tomorrow (10-16) is the last date a name may carry
+    const f = (id: string, yyyymmdd: string, modified = "2026-10-15T09:00:00.000Z"): DriveCloseFile => ({
+      id,
+      name: closeName(yyyymmdd),
+      close_date: `${yyyymmdd.slice(0, 4)}-${yyyymmdd.slice(4, 6)}-${yyyymmdd.slice(6)}`,
+      size: 1,
+      md5: null,
+      modified_at: modified,
+    });
+    const files = [f("typo", "20271015"), f("today", "20261015"), f("dayafter", "20261017"), f("tomorrow", "20261016", "2026-10-14T00:00:00.000Z")];
+    expect(pickNewest(files, NOW)!.id).toBe("tomorrow");
+    expect(chooseCloseFile(files, NOW)).toEqual({ file: files[3], future: 2, warning: "날짜가 미래인 파일 2개 무시" });
+    // from midnight KST (15:00 UTC) the 17th is tomorrow
+    expect(chooseCloseFile(files, new Date("2026-10-15T15:00:00Z"))).toMatchObject({ file: { id: "dayafter" }, future: 1 });
+    expect(chooseCloseFile([files[0]!], NOW)).toEqual({ file: null, future: 1, warning: "날짜가 미래인 파일 1개 무시" });
+    expect(chooseCloseFile([files[1]!], NOW)).toEqual({ file: files[1], future: 0, warning: null });
+  });
+
   it("from the environment: off without ERP_DRIVE_FOLDER; a folder URL; the interval; bad values are ConfigErrors", () => {
     expect(erpDriveSyncFromEnv({}, db)).toBeNull();
     expect(erpDriveSyncFromEnv({ ERP_DRIVE_FOLDER: "  " }, db)).toBeNull();
@@ -549,6 +586,50 @@ describe("crm erp-drive check · erp-import · erp-buyers-status", () => {
     await expect(erpDriveCommand("erp-import", [], { file: join(dir, "missing.json") }, {}, deps())).rejects.toThrow(ErpError);
     // the mirror is the last good import
     expect(await new ErpBuyerRepository(db).status()).toMatchObject({ buyers: 1, contracts: 1, current: { file_name: closeName("20261016") }, last: { status: "failed", file_name: "broken.json" } });
+  });
+
+  it("check (L3): a close file dated after tomorrow is not shown as the newest - the same choice as the sync's", async () => {
+    addClose("fileM0011", "20261014");
+    addClose("fileM0012", "20991015");
+    expect(await main(["erp-drive", "check", "--folder", FOLDER], { ...mock.env })).toBe(0);
+    expect(out).toEqual([
+      `폴더: ${FOLDER_NAME}`,
+      expect.stringMatching(new RegExp(`^최신 마감 원장: ${closeName("20261014")} \\(`, "u")),
+      "(날짜가 미래인 파일 1개 무시 — 이름의 날짜가 내일보다 늦음)",
+    ]);
+  });
+
+  it("L2: a ledger that would shrink the mirror below half fails - the screen's ERP_SYNC too - and keeps it; `erp-import --force` lets it in", async () => {
+    const many = (n: number) =>
+      ledgerFile({ customers: Array.from({ length: n }, (_, i) => ({ id: `c${i}`, code: `KZ.TEST BUYER ${i}`, name: `Test Buyer ${i}` })), vehicles: [], vouchers: [] });
+    const shrunk = (from: number, to: number) => `바이어 수가 ${from} → ${to} 으로 줄었습니다 — 원장 파일을 확인하세요 (그래도 들이려면 sudo g9crm erp import --force)`;
+    const repo = new ErpBuyerRepository(db);
+    addClose("fileN0001", "20261014", many(24));
+    const s = new ErpDriveSync(db, FOLDER, { client: client(), log: () => {} });
+    expect(await s.tick(NOW)).toMatchObject({ status: "ok", buyers: 24 });
+    addClose("fileN0002", "20261015", many(11));
+    expect(await s.tick(later(30))).toMatchObject({ status: "failed", file_name: closeName("20261015"), error: shrunk(24, 11) });
+    // the screen's ERP_SYNC is a forced tick: it imports now, but never past the guard
+    expect(await s.tick(later(31), { force: true })).toMatchObject({ status: "failed", error: shrunk(24, 11) });
+    expect(await repo.status()).toMatchObject({ buyers: 24, current: { file_id: "fileN0001" }, last: { status: "failed", file_id: "fileN0002", error: shrunk(24, 11) } });
+    expect((await repo.lastImports(5)).map((r) => [r.status, r.file_id])).toEqual([["failed", "fileN0002"], ["ok", "fileN0001"]]);
+    // the operator checked the file: sudo g9crm erp import --force
+    const env = { ...mock.env, ERP_DRIVE_FOLDER: FOLDER };
+    expect(await erpDriveCommand("erp-import", [], {}, env, deps())).toBe(1);
+    expect(err.at(-1)).toBe(`ERP 원장 불러오기 실패: ${shrunk(24, 11)}`);
+    expect(await erpDriveCommand("erp-import", [], { force: true }, env, deps())).toBe(0);
+    expect(out.at(-1)).toBe(`ERP 원장 불러옴: ${closeName("20261015")} · 바이어 11 · 계약 0`);
+    expect(await repo.status()).toMatchObject({ buyers: 11, current: { file_id: "fileN0002" } });
+    // a local file goes through the same guard
+    const dir = tempDir();
+    const [larger, smaller] = [join(dir, closeName("20261016")), join(dir, closeName("20261017"))];
+    writeFileSync(larger, many(22));
+    writeFileSync(smaller, many(5));
+    expect(await erpDriveCommand("erp-import", [], { file: larger }, {}, deps())).toBe(0);
+    expect(await erpDriveCommand("erp-import", [], { file: smaller }, {}, deps())).toBe(1);
+    expect(err.at(-1)).toBe(`ERP 원장 불러오기 실패: ${shrunk(22, 5)}`);
+    expect(await erpDriveCommand("erp-import", [], { file: smaller, force: true }, {}, deps())).toBe(0);
+    expect(await repo.counts()).toEqual({ buyers: 5, contracts: 0 });
   });
 
   it("erp-buyers-status: the mirror, the latest failure and the automatic reading; --brief is at most 3 lines", async () => {

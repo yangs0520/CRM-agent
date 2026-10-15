@@ -12,12 +12,16 @@
  * a failed import - the file, the parser or the hook - leaves the previous mirror as it was. Imports run one at a time:
  * each takes SHARE ROW EXCLUSIVE on the three tables, which waits for another import but not for the screen's reads.
  *
+ * An extract that would empty or gut the mirror - and with it every buyer link - is refused (ErpImportError, the mirror
+ * stays): one without any buyer, and one with fewer than half the buyers of the last ok import when that had at least
+ * ERP_SHRINK_MIN_BUYERS - unless forced (`crm erp-import --force`, after the operator checked the file).
+ *
  * Failed attempts are rows too (the screen shows the last one); the same failure again (same file, same error) moves
  * that row's time instead of adding rows every pass. Old rows are pruned to the last ERP_IMPORTS_KEEP, never the one
  * the mirror points at.
  */
 import type { Db, Queryable } from "../storage/db.js";
-import { DEFAULT_AGE_BANDS, ERP_MESSAGE_MAX, type AgeBands, type ErpExtract } from "./ledger.js";
+import { DEFAULT_AGE_BANDS, ERP_MESSAGE_MAX, ERP_NO_BUYERS_TEXT, type AgeBands, type ErpExtract } from "./ledger.js";
 
 export type ErpImportSource = "drive" | "file";
 export type ErpImportStatus = "ok" | "failed";
@@ -62,6 +66,11 @@ export interface ErpImportResult {
   contracts: number;
 }
 
+export interface ErpImportOptions {
+  /** Let in an extract with fewer than half the mirror's buyers (`crm erp-import --force`; never the screen's ERP_SYNC). */
+  force?: boolean;
+}
+
 export interface ErpMirrorStatus {
   /** Rows in the mirror now. */
   buyers: number;
@@ -79,6 +88,8 @@ export class ErpImportError extends Error {
 
 /** Import rows kept (older ones are pruned, except the one the mirror points at). */
 export const ERP_IMPORTS_KEEP = 200;
+/** A mirror of at least this many buyers may not shrink to fewer than half in one import unless forced. */
+export const ERP_SHRINK_MIN_BUYERS = 20;
 /** Rows per INSERT statement. */
 const CHUNK = 1000;
 /** An import waits this long for another one to finish. */
@@ -182,11 +193,22 @@ export class ErpBuyerRepository {
   /**
    * Replace the mirror with `extract` in one transaction (`q` when the caller holds one, else a new one): the import
    * row, then buyers and contracts, then the onImported hook. Only the columns of migration 011 are written - the
-   * extract's stock days are not stored. A failure anywhere rolls all of it back.
+   * extract's stock days are not stored. A failure anywhere rolls all of it back. Refused (ErpImportError) without a
+   * buyer, or with fewer than half the buyers of the last ok import when that had ERP_SHRINK_MIN_BUYERS or more (unless
+   * `opts.force`).
    */
-  async importExtract(extract: ErpExtract, meta: ErpImportMeta, q?: Queryable): Promise<ErpImportResult> {
-    if (!q) return this.db.transaction((tx) => this.importExtract(extract, meta, tx));
+  async importExtract(extract: ErpExtract, meta: ErpImportMeta, q?: Queryable, opts: ErpImportOptions = {}): Promise<ErpImportResult> {
+    if (!q) return this.db.transaction((tx) => this.importExtract(extract, meta, tx, opts));
     await this.lock(q);
+    if (!extract.buyers.length) throw new ErpImportError(ERP_NO_BUYERS_TEXT);
+    if (!opts.force) {
+      const held = await this.lastOk(q);
+      if (held && held.buyers >= ERP_SHRINK_MIN_BUYERS && extract.buyers.length * 2 < held.buyers) {
+        throw new ErpImportError(
+          `바이어 수가 ${held.buyers} → ${extract.buyers.length} 으로 줄었습니다 — 원장 파일을 확인하세요 (그래도 들이려면 sudo g9crm erp import --force)`,
+        );
+      }
+    }
     const { rows } = await q.query<{ import_id: string }>(
       `INSERT INTO crm_erp_imports (source, file_id, file_name, close_date, md5, modified_at, exported_at, imported_at, status, warning,
                                     buyers, contracts, age_bands)

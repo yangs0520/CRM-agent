@@ -4,7 +4,9 @@
  *
  *   when    at start, then at most once per ERP_DRIVE_INTERVAL_MIN (default 30, 5-1440) - at once when forced (the
  *           screen's ERP_SYNC request; `crm erp-import` runs one import now)
- *   which   the latest date in the file name, then the latest modifiedTime (erp/drive.ts)
+ *   which   the latest date in the file name - not after tomorrow (KST): a later one is a typo that would win every pass
+ *           until that day, so it is passed over and counted in the import's warning - then the latest modifiedTime
+ *           (erp/drive.ts chooseCloseFile)
  *   skip    the file the mirror holds - the same Drive id and md5 (modifiedTime when Drive gives no md5) as the last ok
  *           import - while that import is also the latest attempt: after a failed attempt the file is imported again,
  *           so the status recovers without waiting for a new close file. `force` imports it anyway.
@@ -12,6 +14,9 @@
  *           (another process may have just imported it), replace the mirror, onImported (relinkBuyers, Part C). Any
  *           failure - listing, an empty folder, download, parse, the hook - is a `failed` row with a Korean error and
  *           the previous mirror stays.
+ *   guard   a ledger without buyers, or with fewer than half the buyers of a mirror of 20 or more, is refused like any
+ *           other failure (erp/buyers.ts). Only the operator's `crm erp-import --force` (run with force) lets it in - the
+ *           screen's ERP_SYNC (tick with force) imports now, but never past the guard.
  *
  * The raw file is held in memory only: never written to disk or the bucket. Log lines are Korean - file names, counts
  * and errors, never a buyer, a phone number or a token.
@@ -23,18 +28,18 @@ import type { Db, Queryable } from "../storage/db.js";
 import { ConfigError, intFromEnv } from "../whatsapp/config.js";
 import { cutMessage, errorClass, ErpBuyerRepository, ErpImportError, type ErpImportMeta, type ErpImportRow } from "./buyers.js";
 import {
+  chooseCloseFile,
   closeDateOfName,
   ERP_DRIVE_FOLDER_RE,
   ERP_DRIVE_MAX_BYTES,
   ErpDriveError,
   erpDriveClientFromEnv,
   parseDriveFolder,
-  pickNewest,
   tooLargeText,
   type DriveCloseFile,
   type ErpDriveLike,
 } from "./drive.js";
-import { cleanText, ErpLedgerError, parseErpLedger, type ErpExtract } from "./ledger.js";
+import { cleanText, ErpLedgerError, joinWarnings, parseErpLedger, type ErpExtract } from "./ledger.js";
 
 export const ERP_DRIVE_DEFAULT_INTERVAL_MIN = 30;
 /** The file name of an attempt that failed before a file was chosen (the folder could not be listed, or has none). */
@@ -86,19 +91,24 @@ async function heldImport(repo: ErpBuyerRepository, same: (row: ErpImportRow) =>
   return last && last.status === "ok" && same(last) ? last : null;
 }
 
-/** Download → parse → one transaction (lock, the skip check again, replace, hook). Null: skipped as unchanged. */
+/**
+ * Parse → one transaction (lock, the skip check again, replace, hook). Null: skipped as unchanged. `force` imports the
+ * file the mirror holds again; `shrink` lets it past the shrink guard (erp/buyers.ts); `warning` (the file choice's)
+ * goes before the ledger's own in the import row.
+ */
 async function importBytes(
   db: Db,
   repo: ErpBuyerRepository,
   bytes: Uint8Array,
   meta: ErpImportMeta,
-  opts: { force: boolean; now: Date; same: (row: ErpImportRow) => boolean },
+  opts: { force: boolean; shrink: boolean; now: Date; same: (row: ErpImportRow) => boolean; warning?: string | null },
 ): Promise<{ extract: ErpExtract; buyers: number; contracts: number } | null> {
-  const extract = parseErpLedger(bytes, { now: opts.now });
+  const parsed = parseErpLedger(bytes, { now: opts.now });
+  const extract = opts.warning ? { ...parsed, warning: joinWarnings([opts.warning, parsed.warning]) } : parsed;
   const result = await db.transaction(async (tx) => {
     await repo.lock(tx);
     if (!opts.force && (await heldImport(repo, opts.same, tx))) return null;
-    return repo.importExtract(extract, meta, tx);
+    return repo.importExtract(extract, meta, tx, { force: opts.shrink });
   });
   return result ? { extract, buyers: result.buyers, contracts: result.contracts } : null;
 }
@@ -162,8 +172,8 @@ export class ErpDriveSync {
 
   /**
    * At most once per interval, at start, and when forced (the screen's ERP_SYNC: then the newest file is imported even
-   * when it is the one the mirror holds); null when it did not run (not due, or a pass still running). Never throws for
-   * Drive, the file or the database: a failure is a `failed` report (and row).
+   * when it is the one the mirror holds - never past the shrink guard); null when it did not run (not due, or a pass
+   * still running). Never throws for Drive, the file or the database: a failure is a `failed` report (and row).
    */
   async tick(now: Date, opts: { force?: boolean } = {}): Promise<ErpSyncReport | null> {
     if (this.#running) return null;
@@ -171,15 +181,23 @@ export class ErpDriveSync {
     const since = this.#lastRun === null ? null : now.getTime() - this.#lastRun;
     // a clock set back (since < 0) does not hold the pass off for that long
     if (!force && since !== null && since >= 0 && since < this.intervalMs) return null;
-    return this.run(now, { force });
+    return this.#pass(now, { force, shrink: false });
   }
 
-  /** One attempt now, whatever the interval (`crm erp-import`); it counts as the interval's pass. */
+  /**
+   * One attempt now, whatever the interval (`crm erp-import`); it counts as the interval's pass. `force` - the
+   * operator's --force - imports the file the mirror holds again and lets in a ledger that shrinks the mirror.
+   */
   async run(now: Date, opts: { force?: boolean } = {}): Promise<ErpSyncReport> {
+    const force = opts.force === true;
+    return this.#pass(now, { force, shrink: force });
+  }
+
+  async #pass(now: Date, opts: { force: boolean; shrink: boolean }): Promise<ErpSyncReport> {
     this.#running = true;
     this.#lastRun = now.getTime();
     try {
-      const report = await this.#attempt(now, opts.force === true);
+      const report = await this.#attempt(now, opts);
       this.#log(erpSyncLine(report));
       return report;
     } finally {
@@ -187,16 +205,17 @@ export class ErpDriveSync {
     }
   }
 
-  async #attempt(now: Date, force: boolean): Promise<ErpSyncReport> {
+  async #attempt(now: Date, { force, shrink }: { force: boolean; shrink: boolean }): Promise<ErpSyncReport> {
     const repo = new ErpBuyerRepository(this.db, this.opts.onImported ? { onImported: this.opts.onImported } : {});
     let meta: ErpImportMeta = { source: "drive", file_id: null, file_name: ERP_DRIVE_FOLDER_LABEL, at: now.toISOString() };
     try {
       const listing = await this.client.listCloseFiles(this.folderId);
-      const file = pickNewest(listing.files);
+      const choice = chooseCloseFile(listing.files, now);
+      const file = choice.file;
       if (!file) {
         // Drive lists a folder that is not shared with the caller as empty: the folder itself then answers 404
         if (!listing.seen) await this.client.folder(this.folderId);
-        const more = listing.truncated ? " · 폴더에 파일이 많아 최근 수정된 것만 봄" : "";
+        const more = [listing.truncated ? "폴더에 파일이 많아 최근 수정된 것만 봄" : null, choice.warning].filter(Boolean).map((s) => ` · ${s}`).join("");
         throw new ErpImportError(`마감 원장 파일이 없습니다 (재고관리대장_원장_마감_YYYYMMDD.json${more})`);
       }
       meta = { source: "drive", file_id: file.id, file_name: file.name, close_date: file.close_date, md5: file.md5, modified_at: file.modified_at, at: now.toISOString() };
@@ -208,7 +227,7 @@ export class ErpDriveSync {
       const bytes = await this.client.download(file);
       // Drive gives every uploaded file an md5; one computed here keeps the skip check exact if it did not
       meta = { ...meta, md5: file.md5 ?? md5Hex(bytes) };
-      const r = await importBytes(this.db, repo, bytes, meta, { force, now, same });
+      const r = await importBytes(this.db, repo, bytes, meta, { force, shrink, now, same, warning: choice.warning });
       if (!r) return unchangedReport(file.name, (await repo.lastOk())!);
       return okReport(file.name, file.close_date, r);
     } catch (err) {
@@ -220,7 +239,7 @@ export class ErpDriveSync {
 /**
  * One import of a local ledger file (`crm erp-import --file`), read into memory (64 MiB at most): skipped when its md5
  * is the mirror's and that import is the latest attempt (unless forced), else imported like a Drive file - a failure is
- * a `failed` row, the previous mirror stays.
+ * a `failed` row, the previous mirror stays. `force` (the operator's --force) also lets it past the shrink guard.
  */
 export async function importErpFile(
   db: Db,
@@ -245,7 +264,7 @@ export async function importErpFile(
       const held = await heldImport(repo, same);
       if (held) return unchangedReport(name, held);
     }
-    const r = await importBytes(db, repo, bytes, meta, { force, now, same });
+    const r = await importBytes(db, repo, bytes, meta, { force, shrink: force, now, same });
     const report = r ? okReport(name, meta.close_date ?? null, r) : unchangedReport(name, (await repo.lastOk())!);
     log(erpSyncLine(report));
     return report;

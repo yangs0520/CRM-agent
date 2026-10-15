@@ -30,8 +30,8 @@ import {
   ERP_DRIVE_PAGE_SIZE,
   ErpDriveError,
   erpDriveClientFromEnv,
+  chooseCloseFile,
   parseDriveFolder,
-  pickNewest,
   type ErpDriveLike,
 } from "./drive.js";
 import { ErpError } from "./feed.js";
@@ -160,9 +160,12 @@ async function driveCommand(args: readonly string[], values: Values, env: Env, d
   try {
     const folder = await client.folder(folderId);
     const listing = await client.listCloseFiles(folderId);
-    const newest = pickNewest(listing.files);
+    // the file the sync would import now: the latest close date up to tomorrow (KST) - a future-dated name is passed over
+    const choice = chooseCloseFile(listing.files, (deps.now ?? (() => new Date()))());
+    const newest = choice.file;
     out(`폴더: ${folder.name}`);
     out(newest ? `최신 마감 원장: ${newest.name} (${formatBytes(newest.size)} · ${newest.modified_at ? `${kst(newest.modified_at)} 수정` : "수정 시각 모름"})` : "마감 원장 파일이 없습니다");
+    if (choice.warning) out(`(${choice.warning} — 이름의 날짜가 내일보다 늦음)`);
     if (listing.truncated) out(`(폴더에 파일이 많아 최근 수정된 ${ERP_DRIVE_PAGE_SIZE * ERP_DRIVE_MAX_PAGES}개만 확인했습니다)`);
     return 0;
   } catch (e) {

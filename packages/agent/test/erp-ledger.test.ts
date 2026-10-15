@@ -5,15 +5,20 @@
  * P/I and 정식 documents, the VIN's last 6, phones written with their country code, the last payment of uncut 입금
  * vouchers - and the import: one transaction, the mirror replaced as a whole, failures recorded once, and none of what
  * the CRM must not hold (plate numbers, purchasing staff, memos, notes, vendors, costs, voucher amounts and accounts,
- * the full VIN) in any table or in the extract. Synthetic data only.
+ * the full VIN) in any table or in the extract. Then what review R2 found a real ledger may hold: dates in other
+ * notations (kept, counted when unreadable), lone surrogates and amounts beyond their column (the import must still be
+ * stored), old codes (aliases) on contracts, vouchers above received, phone notations, ledgers that would empty or gut
+ * the mirror, contracts covered by another (ctRef) and invisible characters in codes. Synthetic data only.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { ErpBuyerRepository, ErpImportError, type ErpImportMeta } from "../src/erp/buyers.js";
+import { ERP_SHRINK_MIN_BUYERS, ErpBuyerRepository, ErpImportError, type ErpImportMeta } from "../src/erp/buyers.js";
 import {
   ageBand,
+  cleanText,
   contractDoc,
   DEFAULT_AGE_BANDS,
   ErpLedgerError,
+  joinWarnings,
   krwAmount,
   kstDay,
   ledgerDate,
@@ -24,6 +29,7 @@ import {
   usdAmount,
   vinTail,
   type ErpContract,
+  type ErpExtract,
 } from "../src/erp/ledger.js";
 import type { Db } from "../src/storage/index.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
@@ -431,5 +437,376 @@ describe("import into the mirror (migration 011)", () => {
     for (let i = 0; i < 6; i += 1) await repo.recordFailure({ source: "drive", file_name: "(Drive 폴더)", at: `2026-10-17T0${i}:00:00Z` }, `오류 ${i}`);
     await repo.prune(db, 3);
     expect((await repo.lastImports(20)).map((r) => r.import_id)).toEqual(["9", "8", "7", "1"]);
+  });
+});
+
+/** A ledger file with only the buyers, vehicles and vouchers a test gives (none of the synthetic ones). */
+const only = (state: { customers?: unknown[]; vehicles?: unknown[]; vouchers?: unknown[] }, opts: { exportedAt?: string } = {}): string =>
+  ledgerFile({ customers: [], vehicles: [], vouchers: [], ...state }, opts);
+
+/** What parseErpLedger threw for a file (null when it read it). */
+function thrown(text: string): Error | null {
+  try {
+    parseErpLedger(text, { now: NOW });
+  } catch (err) {
+    return err as Error;
+  }
+  return null;
+}
+
+/** Every string anywhere in a value. */
+const strings = (v: unknown): string[] =>
+  typeof v === "string" ? [v] : Array.isArray(v) ? v.flatMap(strings) : v !== null && typeof v === "object" ? Object.values(v).flatMap(strings) : [];
+
+/** U+FFFD and invisible format characters, made from their code points (the source holds none of them as such). */
+const FFFD = String.fromCodePoint(0xfffd);
+const LRM = String.fromCodePoint(0x200e);
+const ZWSP = String.fromCodePoint(0x200b);
+const SHY = String.fromCodePoint(0xad);
+const BOM = String.fromCodePoint(0xfeff);
+
+describe("review R2: what a real ledger may hold", () => {
+  it("M2: reads the date notations the ERP may write (ko-KR, Excel serial days, epoch ms, zones); refuses days that do not exist", () => {
+    // ko-KR toLocaleDateString / toLocaleString (the date as written) and the long form
+    expect(ledgerDate("2026. 10. 15.")).toBe("2026-10-15");
+    expect(ledgerDate("2026. 1. 5")).toBe("2026-01-05");
+    expect(ledgerDate("2026.10.15.")).toBe("2026-10-15");
+    expect(ledgerDate("2026. 10. 15. 오후 3:30:00")).toBe("2026-10-15");
+    expect(ledgerDate("2026년 10월 15일")).toBe("2026-10-15");
+    // Excel serial days, a number or a text (the fraction is the time of day)
+    expect(ledgerDate(46_310)).toBe("2026-10-15");
+    expect(ledgerDate("46310")).toBe("2026-10-15");
+    expect(ledgerDate(46_310.99)).toBe("2026-10-15");
+    // epoch milliseconds: the KST day
+    expect(ledgerDate(Date.UTC(2026, 9, 15, 14, 59))).toBe("2026-10-15");
+    expect(ledgerDate(Date.UTC(2026, 9, 15, 15, 0))).toBe("2026-10-16");
+    // ISO times with a zone however written: the KST day; without a zone: the date as written
+    expect(ledgerDate("2026-10-15 23:30:00+09:00")).toBe("2026-10-15");
+    expect(ledgerDate("2026-10-15T00:00:00.000+0900")).toBe("2026-10-15");
+    expect(ledgerDate("2026-10-14T20:00:00-05:00")).toBe("2026-10-15");
+    expect(ledgerDate("2026-10-15t15:30z")).toBe("2026-10-16");
+    expect(ledgerDate("2026-10-15T23:30:00")).toBe("2026-10-15");
+    // not a day, or not one of 1990-2100
+    for (const v of ["2026. 2. 30.", "2026-02-30T10:00:00Z", "2026-10-15T25:00:00Z", "2026.10.15.12", "10/15/2026", "1989-12-31", "21010101", "4631", "다음 주"]) {
+      expect(ledgerDate(v), v).toBeNull();
+    }
+    for (const v of [19_999, 32_873, 80_001, 1e11, 20_261_015, -46_310, 0]) expect(ledgerDate(v), String(v)).toBeNull();
+    for (const v of [true, null, undefined, {}, ["2026-10-15"]]) expect(ledgerDate(v)).toBeNull();
+  });
+
+  it("M2: a contract whose date cannot be read stays (without a date, counted); any out date means shipped - and the import stores it", async () => {
+    const x = parseErpLedger(
+      only({
+        customers: [{ id: "c1", code: "KZ.TEST BUYER", name: "Test Buyer" }],
+        vehicles: [
+          // dates as ko-KR text and an Excel serial day: read
+          { id: "d1", status: "계약완료", customer: "KZ.TEST BUYER", contractDate: "2026. 10. 1.", inDate: "2026. 9. 1.", outStatus: "입고요청" },
+          { id: "d2", status: "판매완료", customer: "KZ.TEST BUYER", contractDate: 46_300, outDate: "2026. 10. 12.", paidDate: "2026. 10. 10." },
+          // a contract date the CRM cannot read: kept without one; an out date it cannot read: shipped all the same
+          { id: "d3", status: "계약완료", customer: "KZ.TEST BUYER", contractDate: "다음 주", inDate: "2026-09-01", outDate: "출고함", outStatus: "입고요청" },
+          // epoch milliseconds; an in date, a paid date and a payment date it cannot read
+          { id: "d4", status: "계약완료", customer: "KZ.TEST BUYER", contractDate: Date.UTC(2026, 9, 1, 3), inDate: "어제", paidDate: "?" },
+          // what the ERP itself counts as no date: not contracts
+          { id: "d5", status: "계약완료", customer: "KZ.TEST BUYER", contractDate: "  " },
+          { id: "d6", status: "계약완료", customer: "KZ.TEST BUYER", contractDate: 0 },
+          { id: "d7", status: "계약완료", customer: "KZ.TEST BUYER", contractDate: null },
+        ],
+        vouchers: [{ id: "p1", type: "입금", vid: "d4", date: "지난달" }],
+      }),
+      { now: NOW },
+    );
+    expect(x.contracts.map((c) => [c.erp_vid, c.contract_date, c.shipped, c.out_date, c.in_date, c.paid_date, c.stock_days, c.band])).toEqual([
+      ["d1", "2026-10-01", false, null, "2026-09-01", null, 44, "long"],
+      ["d2", "2026-10-05", true, "2026-10-12", null, "2026-10-10", null, null],
+      ["d3", null, true, null, "2026-09-01", null, null, null],
+      ["d4", "2026-10-01", false, null, null, null, null, null],
+    ]);
+    expect(x.warning).toBe("날짜를 읽지 못한 계약 1건 — 계약일 비움 · 날짜를 읽지 못해 비운 값 4건(출고일 1 · 입고일 1 · 완납일 1 · 입금일 1)");
+    // stored without a date - nothing about it is guessed
+    await new ErpBuyerRepository(db).importExtract(x, META);
+    const { rows } = await db.query<{ erp_vid: string; d: string | null; shipped: boolean; o: string | null }>(
+      "SELECT erp_vid, to_char(contract_date, 'YYYY-MM-DD') AS d, shipped, to_char(out_date, 'YYYY-MM-DD') AS o FROM crm_erp_contracts ORDER BY erp_vid",
+    );
+    expect(rows).toEqual([
+      { erp_vid: "d1", d: "2026-10-01", shipped: false, o: null },
+      { erp_vid: "d2", d: "2026-10-05", shipped: true, o: "2026-10-12" },
+      { erp_vid: "d3", d: null, shipped: true, o: null },
+      { erp_vid: "d4", d: "2026-10-01", shipped: false, o: null },
+    ]);
+  });
+
+  it("M3: lone UTF-16 surrogates come out well-formed and amounts beyond their column are left empty (counted) - PostgreSQL takes the import", async () => {
+    const hi = "\ud83d";
+    const lo = "\udc00";
+    const x = parseErpLedger(
+      only(
+        {
+          customers: [
+            { id: "c1", code: "KZ.TEST BUYER", name: `Test ${hi} Buyer`, messenger: `@kz_test${lo}`, aliases: [`OLD ${hi}`] },
+            { id: "c2", code: `테스트${hi}상사`, name: "테스트 상사" },
+          ],
+          vehicles: [
+            {
+              id: "s1", status: "계약완료", customer: `테스트${hi}상사`, contractDate: "2026-10-01", contractNo: `G9_20261001-1${lo}`, model: `Kia ${lo}`,
+              salesKrw: 1e16, salesUsd: 999_999_999_999.996, received: 12_345_678_901_234_567,
+            },
+            { id: "s2", status: "계약완료", customer: "KZ.TEST BUYER", contractDate: "2026-10-02", salesKrw: Number.MAX_SAFE_INTEGER, salesUsd: 999_999_999_999.99 },
+          ],
+        },
+        { exportedAt: "99999" },
+      ),
+      { now: NOW },
+    );
+    for (const s of strings(x)) expect(s, JSON.stringify(s)).not.toMatch(/\p{Cs}/u);
+    expect(x.buyers.map((b) => [b.code, b.name, b.messenger, b.aliases])).toEqual([
+      ["KZ.TEST BUYER", `Test ${FFFD} Buyer`, `@kz_test${FFFD}`, [`OLD ${FFFD}`]],
+      [`테스트${FFFD}상사`, "테스트 상사", null, []],
+    ]);
+    expect(x.contracts.map((c) => [c.erp_vid, c.buyer_code, c.contract_no, c.model, c.amount_krw, c.amount_usd, c.received_krw])).toEqual([
+      ["s1", `테스트${FFFD}상사`, `G9_20261001-1${FFFD}`, `Kia ${FFFD}`, null, null, 0],
+      ["s2", "KZ.TEST BUYER", null, null, Number.MAX_SAFE_INTEGER, 999_999_999_999.99, 0],
+    ]);
+    expect(x.warning).toBe("너무 커서 비운 금액 3건");
+    // an export time the database cannot hold ("+099999-…") is dropped as well
+    expect(x.exported_at).toBeNull();
+    expect(cleanText(`a${hi}b`, 10)).toBe(`a${FFFD}b`);
+    expect([usdAmount(999_999_999_999.994), usdAmount(999_999_999_999.995), krwAmount(9_999_999_999_999_998), krwAmount(Number.MAX_SAFE_INTEGER)]).toEqual([
+      999_999_999_999.99,
+      null,
+      null,
+      Number.MAX_SAFE_INTEGER,
+    ]);
+    // stored (before: 22P02 for the surrogate in the jsonb chunk, 22003 for the dollars) and read back as written
+    expect(await new ErpBuyerRepository(db).importExtract(x, META)).toMatchObject({ buyers: 2, contracts: 2 });
+    const { rows } = await db.query<{ erp_vid: string; model: string | null; buyer_code: string; amount_usd: string | null; amount_krw: string | null }>(
+      "SELECT erp_vid, model, buyer_code, amount_usd::text AS amount_usd, amount_krw::text AS amount_krw FROM crm_erp_contracts ORDER BY erp_vid",
+    );
+    expect(rows).toEqual([
+      { erp_vid: "s1", model: `Kia ${FFFD}`, buyer_code: `테스트${FFFD}상사`, amount_usd: null, amount_krw: null },
+      { erp_vid: "s2", model: null, buyer_code: "KZ.TEST BUYER", amount_usd: "999999999999.99", amount_krw: "9007199254740991" },
+    ]);
+    const { rows: names } = await db.query<{ name: string; aliases: unknown }>("SELECT name, aliases FROM crm_erp_buyers ORDER BY name DESC");
+    expect(names).toEqual([{ name: "테스트 상사", aliases: [] }, { name: `Test ${FFFD} Buyer`, aliases: [`OLD ${FFFD}`] }]);
+  });
+
+  it("M5: a contract written with a buyer's old code (alias) goes to that buyer; a code two buyers list as an alias stays code-only (counted)", () => {
+    const x = parseErpLedger(
+      only({
+        customers: [
+          { id: "c1", code: "KZ.TEST BUYER", name: "Test Buyer", phone: "+7 700 000 0001", aliases: ["KZ.TEST BUYER OLD", "SHARED OLD"] },
+          { id: "c2", code: "AE.EXAMPLE TRADING", name: "Example Trading", aliases: ["SHARED OLD", "KZ.TEST BUYER"] },
+        ],
+        vehicles: [
+          { id: "a1", status: "계약완료", customer: "KZ.TEST BUYER OLD", contractDate: "2025-01-10" },
+          { id: "a2", status: "판매완료", customer: "SHARED OLD", contractDate: "2025-02-10" },
+          // a buyer's own code stays that buyer's, although another lists it as an alias
+          { id: "a3", status: "계약완료", customer: "KZ.TEST BUYER", contractDate: "2026-10-01" },
+          { id: "a4", status: "계약완료", customer: `KZ.TEST BUYER OLD${ZWSP}`, contractDate: "2025-03-10" },
+        ],
+      }),
+      { now: NOW },
+    );
+    expect(x.contracts.map((c) => [c.erp_vid, c.buyer_code])).toEqual([["a1", "KZ.TEST BUYER"], ["a2", "SHARED OLD"], ["a3", "KZ.TEST BUYER"], ["a4", "KZ.TEST BUYER"]]);
+    expect(x.buyers.map((b) => [b.code, b.legacy, b.phones, b.aliases])).toEqual([
+      ["KZ.TEST BUYER", false, ["77000000001"], ["KZ.TEST BUYER OLD", "SHARED OLD"]],
+      ["AE.EXAMPLE TRADING", false, [], ["SHARED OLD", "KZ.TEST BUYER"]],
+      ["SHARED OLD", true, [], []],
+    ]);
+    expect(x.warning).toBe("옛 코드(별칭)로 적힌 계약 2건 — 그 바이어에 넣음 · 두 바이어 이상의 별칭인 코드로 적힌 계약 1건 — 코드로만 둠");
+  });
+
+  it("M4: received stays the ERP's 받은 금액; contracts whose uncut 입금 vouchers add up to more are counted - no voucher amount is kept", async () => {
+    const x = parseErpLedger(
+      only({
+        customers: [{ id: "c1", code: "KZ.TEST BUYER", name: "Test Buyer" }],
+        vehicles: [
+          { id: "r1", status: "계약완료", customer: "KZ.TEST BUYER", contractDate: "2026-10-01", salesKrw: 20_000_000, received: 5_000_000 },
+          { id: "r2", status: "계약완료", customer: "KZ.TEST BUYER", contractDate: "2026-10-02", salesKrw: 20_000_000, received: "8,000,000" },
+          { id: "r3", status: "계약완료", customer: "KZ.TEST BUYER", contractDate: "2026-10-03", salesKrw: 20_000_000 },
+        ],
+        vouchers: [
+          // r1: more than received
+          { id: "p1", type: "입금", vid: "r1", date: "2026-10-02", amount: 5_000_000 },
+          { id: "p2", type: "입금", vid: "r1", date: "2026-10-03", amount: "1,357,913" },
+          // r2: exactly received - a cut voucher and a 출금 never count
+          { id: "p3", type: "입금", vid: "r2", date: "2026-10-03", amount: 3_000_000 },
+          { id: "p4", type: "입금", vid: "r2", date: "2026-10-04", amount: 5_000_000 },
+          { id: "p5", type: "입금", vid: "r2", date: "2026-10-05", amount: 9_753_197, cut: true },
+          { id: "p6", type: "출금", vid: "r2", date: "2026-10-05", amount: 7_531_975 },
+          // r3: a payment and no received at all
+          { id: "p7", type: "입금", vid: "r3", date: "2026-10-04", amount: 2_469_135 },
+        ],
+      }),
+      { now: NOW },
+    );
+    expect(x.contracts.map((c) => [c.erp_vid, c.received_krw, c.last_paid_date])).toEqual([
+      ["r1", 5_000_000, "2026-10-03"],
+      ["r2", 8_000_000, "2026-10-04"],
+      ["r3", 0, "2026-10-04"],
+    ]);
+    expect(x.warning).toBe("전표 입금 합계가 받은 금액보다 큰 계약 2건 — ERP 의 받은 금액을 확인하세요");
+    // the vouchers' amounts and totals are in neither the extract nor any table
+    const hidden = ["1357913", "6357913", "9753197", "7531975", "2469135"];
+    const text = JSON.stringify(x);
+    for (const s of hidden) expect(text).not.toContain(s);
+    await new ErpBuyerRepository(db).importExtract(x, META);
+    for (const r of await everyRow()) for (const s of hidden) expect(r.json, `${r.table} holds ${s}`).not.toContain(s);
+  });
+
+  it("L1: phones - a (0) trunk group after the country code is dropped; a number dialled through a Korean carrier's prefix is not matchable", () => {
+    expect(ledgerPhones("+971 (0)50 000 0001", "+44 (0) 20 0000 0001", "00971 (0)50 000 0002", "+82(0)10-0000-0001")).toEqual([
+      "971500000001",
+      "442000000001",
+      "971500000002",
+      "821000000001",
+    ]);
+    // 001 · 002 · 005 · 006 · 008 · 00700 · 00365 · 00345 written apart: the 00 may be the carrier's or the country code's
+    expect(
+      ledgerPhones(
+        "001-7-700-000-0001",
+        "002 971 50 000 0001",
+        "005.82.10.0000.0001",
+        "006-7-700-000-0002",
+        "008 7 700 000 0003",
+        "00700-971-50-000-0001",
+        "00365 7 700 000 0004",
+        "00345.971.50.000.0002",
+      ),
+    ).toEqual([]);
+    // 00 and a country code stay numbers, and so does an area code in brackets
+    expect(ledgerPhones("0020 100 000 0001", "00 7 700 000 0005", "0082 10 0000 0002", "+7 (700) 000-00-06")).toEqual(["201000000001", "77000000005", "821000000002", "77000000006"]);
+    // the carrier form is kept as written; only the matchable number is in phones
+    const x = parseErpLedger(only({ customers: [{ id: "c1", code: "KZ.TEST BUYER", name: "Test Buyer", phone: "001-7-700-000-0001", messenger: "WhatsApp +971 (0)50 000 0001" }] }), {
+      now: NOW,
+    });
+    expect(x.buyers[0]).toMatchObject({ phone: "001-7-700-000-0001", messenger: "WhatsApp +971 (0)50 000 0001", phones: ["971500000001"] });
+  });
+
+  it("L2: refuses a ledger without a buyer list (state.customers) or without any buyer - it would empty the mirror", () => {
+    const vehicles = [{ id: "v1", status: "계약완료", customer: "KZ.TEST BUYER", contractDate: "2026-10-01" }];
+    const noList = "바이어 목록(customers)이 없는 원장입니다 — 들이지 않았습니다";
+    for (const state of [{ vehicles, vouchers: [] }, { vehicles, vouchers: [], customers: null }, { vehicles, vouchers: [], customers: { c1: {} } }]) {
+      const err = thrown(JSON.stringify({ app: "g9-ledger", version: 2, state }));
+      expect(err).toBeInstanceOf(ErpLedgerError);
+      expect(err!.message).toBe(noList);
+    }
+    expect(thrown(JSON.stringify({ vehicles, vouchers: [] }))?.message).toBe(noList);
+    // a buyer list without a usable buyer, and no contract: nothing to mirror
+    const none = thrown(only({ customers: [{ id: "c1", code: "" }, "x"], vehicles: [{ id: "s1", status: "미판매", customer: "KZ.TEST BUYER", contractDate: "2026-10-01" }] }));
+    expect(none).toBeInstanceOf(ErpLedgerError);
+    expect(none!.message).toBe("ERP 원장의 바이어 목록이 비어 있습니다 (바이어 0명) — 들이지 않았습니다");
+    // contracts alone still make (code-only) buyers
+    expect(parseErpLedger(only({ customers: [], vehicles }), { now: NOW }).buyers.map((b) => b.code)).toEqual(["KZ.TEST BUYER"]);
+  });
+
+  it("L2: an import that shrinks a mirror of 20+ buyers to fewer than half fails and keeps the mirror, unless forced", async () => {
+    const ledger = (n: number): ErpExtract =>
+      parseErpLedger(only({ customers: Array.from({ length: n }, (_, i) => ({ id: `c${i}`, code: `KZ.TEST BUYER ${i}`, name: `Test Buyer ${i}` })) }), { now: NOW });
+    const repo = new ErpBuyerRepository(db);
+    await repo.importExtract(ledger(20), META);
+    const err = await repo.importExtract(ledger(9), { ...META, file_id: "fileTest0002" }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ErpImportError);
+    expect((err as Error).message).toBe("바이어 수가 20 → 9 으로 줄었습니다 — 원장 파일을 확인하세요 (그래도 들이려면 sudo g9crm erp import --force)");
+    expect(ERP_SHRINK_MIN_BUYERS).toBe(20);
+    expect(await repo.status()).toMatchObject({ buyers: 20, current: { import_id: "1" }, last: { import_id: "1" } });
+    // half is not fewer than half; a mirror under 20 buyers may shrink; forced, any may
+    expect(await repo.importExtract(ledger(10), { ...META, file_id: "fileTest0003" })).toMatchObject({ import_id: "2", buyers: 10 });
+    expect(await repo.importExtract(ledger(4), { ...META, file_id: "fileTest0004" })).toMatchObject({ import_id: "3", buyers: 4 });
+    await repo.importExtract(ledger(30), { ...META, file_id: "fileTest0005" });
+    expect(await repo.importExtract(ledger(3), { ...META, file_id: "fileTest0006" }, undefined, { force: true })).toMatchObject({ import_id: "5", buyers: 3 });
+    // an extract without any buyer never empties the mirror, forced or not
+    const empty: ErpExtract = { ...ledger(1), buyers: [], contracts: [] };
+    for (const force of [false, true]) {
+      const e = await repo.importExtract(empty, { ...META, file_id: "fileTest0007" }, undefined, { force }).catch((x: unknown) => x);
+      expect(e).toBeInstanceOf(ErpImportError);
+      expect((e as Error).message).toBe("ERP 원장의 바이어 목록이 비어 있습니다 (바이어 0명) — 들이지 않았습니다");
+    }
+    expect(await repo.counts()).toEqual({ buyers: 3, contracts: 0 });
+  });
+
+  it("L4: a vehicle under another's contract (ctRef) without its own number or document takes that vehicle's", () => {
+    const x = parseErpLedger(
+      only({
+        customers: [{ id: "c1", code: "AE.EXAMPLE TRADING", name: "Example Trading" }],
+        vehicles: [
+          { id: "h1", status: "계약완료", customer: "AE.EXAMPLE TRADING", contractDate: "2026-10-01", contractNo: "G9_20261001-1", ctDoc: { type: "PI" } },
+          { id: "k1", status: "계약완료", customer: "AE.EXAMPLE TRADING", contractDate: "2026-10-01", contractNo: "", ctRef: "h1" },
+          { id: "k2", status: "계약완료", customer: "AE.EXAMPLE TRADING", contractDate: "2026-10-01", contractNo: "G9_20261001-2", ctDoc: { type: "contract", rev: 1 }, ctRef: "h1" },
+          { id: "k3", status: "계약완료", customer: "AE.EXAMPLE TRADING", contractDate: "2026-10-01", ctDoc: { type: "" }, ctRef: "h1" },
+          // a reference to nothing, or to itself, gives nothing
+          { id: "k4", status: "계약완료", customer: "AE.EXAMPLE TRADING", contractDate: "2026-10-01", ctRef: "missing" },
+          { id: "k5", status: "계약완료", customer: "AE.EXAMPLE TRADING", contractDate: "2026-10-01", ctRef: "k5" },
+        ],
+      }),
+      { now: NOW },
+    );
+    expect(x.contracts.map((c) => [c.erp_vid, c.contract_no, c.doc])).toEqual([
+      ["h1", "G9_20261001-1", "P/I"],
+      ["k1", "G9_20261001-1", "P/I"],
+      ["k2", "G9_20261001-2", "정식 01차"],
+      ["k3", "G9_20261001-1", "P/I"],
+      ["k4", null, null],
+      ["k5", null, null],
+    ]);
+  });
+
+  it("L7: invisible format characters (LRM, ZWSP, soft hyphen, BOM) in buyer codes and vehicle ids are stripped on both sides - the buyer stays", () => {
+    const x = parseErpLedger(
+      only({
+        customers: [
+          { id: "c1", code: `AE.EXAMPLE TRADING${LRM}`, name: "Example Trading" },
+          { id: "c2", code: `${BOM}KZ.TEST${SHY} BUYER${ZWSP}`, name: "Test Buyer" },
+        ],
+        vehicles: [
+          { id: "v1", status: "계약완료", customer: `${LRM}AE.EXAMPLE TRADING`, contractDate: "2026-10-01" },
+          { id: `v2${ZWSP}`, status: "계약완료", customer: "KZ.TEST BUYER", contractDate: "2026-10-02", contractNo: `G9_20261002-1${LRM}` },
+        ],
+        vouchers: [{ id: "p1", type: "입금", vid: "v2", date: "2026-10-04" }],
+      }),
+      { now: NOW },
+    );
+    expect(x.buyers.map((b) => [b.code, b.iso, b.name])).toEqual([
+      ["AE.EXAMPLE TRADING", "AE", "Example Trading"],
+      ["KZ.TEST BUYER", "KZ", "Test Buyer"],
+    ]);
+    expect(x.contracts.map((c) => [c.erp_vid, c.buyer_code, c.contract_no, c.last_paid_date])).toEqual([
+      ["v1", "AE.EXAMPLE TRADING", null, null],
+      ["v2", "KZ.TEST BUYER", "G9_20261002-1", "2026-10-04"],
+    ]);
+    expect(x.warning).toBeNull();
+  });
+
+  it("warnings: counts only, the most important first, whole parts within 300 characters", () => {
+    // a ledger with every kind of note: the first ones whole, never past 300
+    const big = parseErpLedger(
+      only({
+        customers: [
+          { id: "c1", code: "KZ.TEST BUYER", name: "Test Buyer", aliases: ["OLD 1", "SHARED"] },
+          { id: "c2", code: "AE.EXAMPLE TRADING", name: "Example Trading", aliases: ["SHARED"] },
+          { id: "c3", code: "" },
+          { id: "c4", code: "KZ.TEST BUYER" },
+        ],
+        vehicles: [
+          { id: "w1", status: "계약완료", customer: "OLD 1", contractDate: "언젠가", outDate: "?", inDate: "?", paidDate: "?", salesKrw: 1e17, received: 1 },
+          { id: "w2", status: "계약완료", customer: "SHARED", contractDate: "2026-10-01" },
+          { id: "w2", status: "계약완료", customer: "SHARED", contractDate: "2026-10-01" },
+          { status: "계약완료", customer: "SHARED", contractDate: "2026-10-01" },
+          { id: "w3", status: "계약완료", customer: " ", contractDate: "2026-10-01" },
+        ],
+        vouchers: [{ id: "p1", type: "입금", vid: "w1", date: "?", amount: 2 }],
+      }),
+      { now: NOW },
+    );
+    expect(big.warning!.startsWith("건너뛴 계약 3건(번호 없음 1 · 바이어 코드 없음 1 · 번호 중복 1) · 날짜를 읽지 못한 계약 1건 — 계약일 비움 · ")).toBe(true);
+    expect([...big.warning!].length).toBeLessThanOrEqual(300);
+    for (const s of ["Test Buyer", "OLD 1", "SHARED", "KZ.TEST", "1e17", "100000000000000000"]) expect(big.warning).not.toContain(s);
+    // the joining itself
+    expect(joinWarnings([null, "가", undefined, "", "나"])).toBe("가 · 나");
+    expect(joinWarnings([])).toBeNull();
+    const parts = Array.from({ length: 12 }, (_, i) => `경고 ${String(i).padStart(2, "0")} `.padEnd(40, "ㅡ"));
+    const w = joinWarnings(parts)!;
+    expect([...w].length).toBeLessThanOrEqual(300);
+    expect(w).toBe(`${parts.slice(0, 6).join(" · ")} · …`);
+    expect([...joinWarnings(["x".repeat(400)])!]).toHaveLength(300);
   });
 });
