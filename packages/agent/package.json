@@ -24,6 +24,7 @@
     "@crm/encoding": "0.9.1",
     "amqplib": "2.0.1",
     "pg": "8.23.1",
+    "telegram": "2.26.22",
     "zod": "4.6.5"
   },
   "devDependencies": {

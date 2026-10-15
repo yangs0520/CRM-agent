@@ -590,6 +590,106 @@ CREATE TABLE crm_tg_deleted (
 );
 `,
   },
+  {
+    version: "011_buyers",
+    sql: `
+-- Buyers (kit 0.10.0, docs/BUYER_LINK_REVIEW.md, PRD §3 D25): a read-only mirror of the ERP's buyers and contracts,
+-- imported from its day-close ledger on Google Drive (no costs, margins, vendors, plate numbers or memos); which CRM
+-- customer belongs to which buyer; the company Telegram account's contacts that match buyers (MTProto session); and
+-- the send state of approved Telegram messages.
+CREATE TABLE crm_erp_imports (
+  import_id   bigserial PRIMARY KEY,
+  source      text NOT NULL CHECK (source IN ('drive', 'file')),
+  file_id     text CHECK (char_length(file_id) <= 200),
+  file_name   text NOT NULL CHECK (char_length(file_name) BETWEEN 1 AND 200),
+  close_date  date,
+  md5         text CHECK (md5 ~ '^[0-9a-f]{32}$'),
+  modified_at timestamptz,
+  exported_at timestamptz,
+  imported_at timestamptz NOT NULL DEFAULT now(),
+  status      text NOT NULL CHECK (status IN ('ok', 'failed')),
+  error       text CHECK (char_length(error) <= 300),
+  warning     text CHECK (char_length(warning) <= 300),
+  buyers      integer NOT NULL DEFAULT 0,
+  contracts   integer NOT NULL DEFAULT 0,
+  age_bands   jsonb NOT NULL DEFAULT '{"watch": 30, "long": 40, "bad": 60}'
+);
+CREATE TABLE crm_erp_buyers (
+  code      text PRIMARY KEY CHECK (char_length(code) BETWEEN 1 AND 80),
+  iso       text CHECK (iso ~ '^[A-Z]{2}$'),
+  name      text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 120),
+  phone     text CHECK (char_length(phone) <= 80),
+  messenger text CHECK (char_length(messenger) <= 120),
+  email     text CHECK (char_length(email) <= 160),
+  phones    text[] NOT NULL DEFAULT '{}',
+  aliases   jsonb NOT NULL DEFAULT '[]',
+  legacy    boolean NOT NULL DEFAULT false,
+  import_id bigint NOT NULL REFERENCES crm_erp_imports (import_id)
+);
+CREATE INDEX crm_erp_buyers_phones ON crm_erp_buyers USING gin (phones);
+CREATE TABLE crm_erp_contracts (
+  erp_vid        text PRIMARY KEY CHECK (char_length(erp_vid) BETWEEN 1 AND 80),
+  buyer_code     text NOT NULL CHECK (char_length(buyer_code) BETWEEN 1 AND 80),
+  contract_no    text CHECK (char_length(contract_no) <= 64),
+  contract_date  date,
+  model          text CHECK (char_length(model) <= 120),
+  year           smallint,
+  vin_tail       text CHECK (vin_tail ~ '^[A-Z0-9]{1,6}$'),
+  amount_krw     numeric(16, 0),
+  amount_usd     numeric(14, 2),
+  received_krw   numeric(16, 0) NOT NULL DEFAULT 0,
+  last_paid_date date,
+  status         text NOT NULL CHECK (status IN ('진행', '완납', '종결')),
+  close_kind     text CHECK (close_kind IN ('final', 'terminated')),
+  paid_date      date,
+  in_date        date,
+  out_date       date,
+  shipped        boolean NOT NULL DEFAULT false,
+  doc            text CHECK (char_length(doc) <= 20),
+  import_id      bigint NOT NULL REFERENCES crm_erp_imports (import_id)
+);
+CREATE INDEX crm_erp_contracts_buyer ON crm_erp_contracts (buyer_code, contract_date DESC);
+CREATE INDEX crm_erp_contracts_no ON crm_erp_contracts (contract_no) WHERE contract_no IS NOT NULL;
+CREATE TABLE crm_buyer_links (
+  customer_id text PRIMARY KEY REFERENCES crm_customers (customer_id) ON DELETE CASCADE,
+  buyer_code  text CHECK (char_length(buyer_code) BETWEEN 1 AND 80),
+  how         text NOT NULL CHECK (how IN ('phone', 'tg_contact', 'manual')),
+  by          text NOT NULL CHECK (char_length(by) BETWEEN 1 AND 80),
+  at          timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX crm_buyer_links_buyer ON crm_buyer_links (buyer_code) WHERE buyer_code IS NOT NULL;
+CREATE TABLE crm_tg_account_contacts (
+  user_id     text PRIMARY KEY CHECK (user_id ~ '^[1-9][0-9]{0,19}$'),
+  access_hash text CHECK (access_hash ~ '^-?[0-9]{1,20}$'),
+  phone_e164  text CHECK (phone_e164 ~ '^[1-9][0-9]{6,14}$'),
+  first_name  text CHECK (char_length(first_name) <= 128),
+  last_name   text CHECK (char_length(last_name) <= 128),
+  username    text CHECK (username ~ '^[A-Za-z0-9_]{1,64}$'),
+  mutual      boolean NOT NULL DEFAULT false,
+  in_contacts boolean NOT NULL DEFAULT true,
+  buyer_code  text CHECK (char_length(buyer_code) BETWEEN 1 AND 80),
+  match       text CHECK (match IN ('phone', 'username', 'name', 'manual', 'dismissed')),
+  score       real,
+  seen_at     timestamptz NOT NULL,
+  updated_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX crm_tg_account_contacts_phone ON crm_tg_account_contacts (phone_e164) WHERE phone_e164 IS NOT NULL;
+CREATE INDEX crm_tg_account_contacts_buyer ON crm_tg_account_contacts (buyer_code) WHERE buyer_code IS NOT NULL;
+CREATE TABLE crm_tg_account_status (
+  id         smallint PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  data       jsonb NOT NULL DEFAULT '{}',
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE crm_dispatches
+  ADD COLUMN send_state      text CHECK (send_state IN ('queued', 'sending', 'sent', 'failed')),
+  ADD COLUMN send_attempts   integer NOT NULL DEFAULT 0,
+  ADD COLUMN next_send_at    timestamptz,
+  ADD COLUMN sent_at         timestamptz,
+  ADD COLUMN sent_message_id text CHECK (char_length(sent_message_id) <= 40),
+  ADD COLUMN send_error      text CHECK (char_length(send_error) <= 300);
+CREATE INDEX crm_dispatches_send ON crm_dispatches (next_send_at) WHERE send_state IN ('queued', 'sending');
+`,
+  },
 ];
 
 /** Apply pending migrations; returns the versions applied now. */
