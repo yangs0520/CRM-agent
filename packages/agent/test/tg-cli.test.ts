@@ -233,6 +233,41 @@ describe("crm tg-setwebhook / tg-unsetwebhook (Bot API only, no database)", () =
     }
   });
 
+  it("tg-botinfo (kit 0.9.1): a call that got no answer is made again 1.5 s later; when none answers, the codes, the tries and a token-free check", async () => {
+    let n = 0;
+    const mock = await botApiMock("", { getMe: () => (++n === 1 ? { drop: true } : ok(ME)) });
+    try {
+      const t0 = Date.now();
+      expect(await main(["tg-botinfo"], { TG_BOT_TOKEN: TG_TOKEN, TG_API_BASE: mock.base, CRM_PUBLIC_URL: PUBLIC })).toBe(0);
+      expect(Date.now() - t0).toBeGreaterThanOrEqual(1_400);
+      expect(routes(mock)).toEqual(["getMe", "getMe", "getWebhookInfo"]);
+      expect(out[0]).toBe(`봇 @${BOT_USERNAME} (표시 이름 G9 CRM Test) · Business Mode 켜짐 · 웹훅: 없음`);
+      // never answered: three tries (the waits shortened here), then what failed and how to check without the token
+      out.length = 0;
+      mock.requests.length = 0;
+      mock.on("getMe", { drop: true });
+      const errs: string[] = [];
+      const code = await tgCommand("tg-botinfo", {} as TgCliValues, { TG_BOT_TOKEN: TG_TOKEN, TG_API_BASE: mock.base }, {
+        openDb: async () => {
+          throw new Error("tg-botinfo opens no database");
+        },
+        out: (l) => out.push(l),
+        err: (l) => errs.push(l),
+        retryDelaysMs: [5, 5],
+      });
+      expect(code).toBe(1);
+      expect(routes(mock)).toEqual(["getMe", "getMe", "getMe"]);
+      expect(errs).toEqual([
+        expect.stringMatching(
+          /^봇 확인\(getMe\) 실패: Telegram Bot API 에 닿지 못했습니다\(getMe · TypeError · [A-Z][A-Z0-9_]+ · 3번 시도\) — VM 에서 api\.telegram\.org 로 나가는 연결을 확인하세요\(토큰 없이 시험: curl -sI https:\/\/api\.telegram\.org — 첫 줄에 302 가 나오면 닿음\)$/u,
+        ),
+      ]);
+      for (const s of [TG_TOKEN, TG_TOKEN.split(":")[1]!, mock.base, "127.0.0.1"]) expect([...errs, ...out].join("\n")).not.toContain(s);
+    } finally {
+      await mock.close();
+    }
+  }, 20_000);
+
   it("tg-unsetwebhook deletes the webhook and keeps the pending updates (no drop)", async () => {
     const mock = await botApiMock(URL_OURS);
     try {

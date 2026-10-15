@@ -5,7 +5,7 @@
  * Rejection enqueues nothing. Used by the agent and by the admin screen's approval queue. A plan whose
  * recipient withdrew consent after it was made (crm_consents, targeting.ts consentBlocks) cannot be approved; the same
  * holds for a message drafted on the Apps Script screen (kind draft, cloud/bridge.ts). Neither can a dispatch on a
- * channel the CRM cannot send on yet: Telegram, received since kit 0.9.0 and sent from kit 0.9.1 - such a dispatch is
+ * channel the CRM cannot send on yet: Telegram, received since kit 0.9.0 and sent from kit 0.9.2 - such a dispatch is
  * rejected instead (nothing creates one: the screen refuses Telegram drafts and targeting has no Telegram channel).
  */
 import { CrmRepository, type DispatchRow } from "../storage/repository.js";
@@ -16,7 +16,7 @@ export class ConsentWithdrawnError extends Error {
   override name = "ConsentWithdrawnError";
 }
 
-/** The dispatch's channel has no sending in this kit (Telegram until 0.9.1): reject it instead. */
+/** The dispatch's channel has no sending in this kit (Telegram until 0.9.2): reject it instead. */
 export class SendUnavailableError extends Error {
   override name = "SendUnavailableError";
 }

@@ -29,7 +29,7 @@ import { migrate } from "../storage/migrations.js";
 import { TelegramRepository, type TgConnection, type TgConnectionWithOwner, type TgPendingOwner } from "../storage/telegram.js";
 import { ConfigError } from "../whatsapp/config.js";
 import { kstTime, plain } from "../whatsapp/onboarding.js";
-import { TG_ALLOWED_UPDATES, TG_MAX_CONNECTIONS, TgApiError, TgBotApi } from "./bot-api.js";
+import { TG_ALLOWED_UPDATES, TG_MAX_CONNECTIONS, TG_RETRY_DELAYS_MS, TgApiError, TgBotApi } from "./bot-api.js";
 import { TG_WEBHOOK_PATH, tgCliConfigFromEnv, tgWebhookSecretFromEnv, tgWebhookUrlFromEnv } from "./config.js";
 import { connectionCounts, extraRights, grantedRights, isOurWebhook, scrubTgError } from "./status.js";
 
@@ -47,6 +47,8 @@ export interface TgCliDeps {
   now?: () => Date;
   /** fetch for the Bot API (tests). */
   fetchImpl?: typeof fetch;
+  /** Waits before repeating a Bot API call that got no answer (default TG_RETRY_DELAYS_MS: 1.5 s, 3 s; tests). */
+  retryDelaysMs?: readonly number[];
 }
 
 interface Io {
@@ -94,10 +96,18 @@ export async function tgCommand(command: TgCommand, values: TgCliValues, env: En
 
 // ------------------------------------------------------------------ helpers
 
-/** The Bot API client of the token commands; TG_SEND_ENABLED is refused before the token is read. */
+/**
+ * The Bot API client of the token commands; TG_SEND_ENABLED is refused before the token is read. A call that got no
+ * answer is tried up to three times (1.5 s, then 3 s apart): one command run should not fail on one dropped connection.
+ */
 function botApi(env: Env, deps: TgCliDeps): TgBotApi {
   const cfg = tgCliConfigFromEnv(env);
-  return new TgBotApi({ base: cfg.apiBase, token: cfg.token, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) });
+  return new TgBotApi({
+    base: cfg.apiBase,
+    token: cfg.token,
+    retryDelaysMs: deps.retryDelaysMs ?? TG_RETRY_DELAYS_MS,
+    ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+  });
 }
 
 /** A Bot API failure in Korean with what to check (the message is already free of tokens and URLs). */
@@ -106,7 +116,7 @@ export function tgFailure(err: unknown): string {
   let hint = "";
   if (err.kind === "AUTH") hint = " — 봇 토큰이 거절됩니다: @BotFather 에서 토큰을 확인하고 sudo g9crm cred set telegram";
   else if (err.kind === "RATE") hint = ` — 요청이 너무 잦습니다: ${err.retryAfter ?? 30}초 뒤 다시 실행하세요`;
-  else if (err.kind === "NETWORK") hint = " — VM 에서 api.telegram.org 로 나가는 연결을 확인하세요";
+  else if (err.kind === "NETWORK") hint = " — VM 에서 api.telegram.org 로 나가는 연결을 확인하세요(토큰 없이 시험: curl -sI https://api.telegram.org — 첫 줄에 302 가 나오면 닿음)";
   else if (err.kind === "CONFLICT") hint = " — 다른 프로그램이 이 봇의 업데이트를 받고 있습니다(getUpdates): CRM 전용 봇인지 확인하세요";
   return `${err.message}${hint}`;
 }

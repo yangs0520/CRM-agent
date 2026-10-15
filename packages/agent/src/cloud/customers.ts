@@ -35,7 +35,7 @@ export interface CloudCustomerCard {
   since: string | null;
   /**
    * The newest live message from the customer on the customer's channel: WhatsApp (crm_wa_contacts; the 24-hour window
-   * is open until this + 24 h) or Telegram (crm_tg_contacts; nothing is sent on Telegram before kit 0.9.1).
+   * is open until this + 24 h) or Telegram (crm_tg_contacts; nothing is sent on Telegram before kit 0.9.2).
    */
   last_in_at: string | null;
   /** The newest consent record (purpose all or service): granted, revoked, or none recorded. */

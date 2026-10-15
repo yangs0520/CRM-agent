@@ -12,7 +12,7 @@
  *   TG_BOT_TOKEN(_FILE)          worker, crm tg-setwebhook / tg-unsetwebhook / tg-status --remote - NEVER the webhook:
  *                                the token is every right of the bot, and the webhook never needs it
  *   TG_API_BASE                  worker, CLI     https://api.telegram.org (tests: http on 127.0.0.1)
- *   TG_SEND_ENABLED              worker, CLI     false - this version receives only (sending is kit 0.9.1); true is refused
+ *   TG_SEND_ENABLED              worker, CLI     false - this version receives only (sending is kit 0.9.2); true is refused
  *   TG_INBOX_RETENTION_DAYS      worker          30: webhook bodies are deleted this long after they arrived
  *   TG_HELD_DAYS                 worker          7: bodies held for a business account not allowed yet are deleted after this
  *   TG_MEDIA                     worker          on: attachments ≤ 20 MB are copied to the CRM bucket; off: never downloaded
@@ -43,7 +43,7 @@ type Env = Readonly<Record<string, string | undefined>>;
 export function assertTgSendDisabled(env: Env): void {
   const send = (env.TG_SEND_ENABLED ?? "false").trim().toLowerCase();
   if (send !== "false" && send !== "0" && send !== "") {
-    throw new ConfigError("TG_SEND_ENABLED must stay false: this version receives only (Telegram sending comes with kit 0.9.1)");
+    throw new ConfigError("TG_SEND_ENABLED must stay false: this version receives only (Telegram sending comes with kit 0.9.2)");
   }
 }
 

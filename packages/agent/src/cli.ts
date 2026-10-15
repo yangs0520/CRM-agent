@@ -39,6 +39,7 @@ import { parseArgs } from "node:util";
 import { DEFAULT_PORT, startAdminServer } from "./admin/server.js";
 import type { Server } from "node:http";
 import { keyFingerprint } from "./parser/claude.js";
+import { preferIpv4Connections } from "./net-defaults.js";
 import { describeDatabase, openPglite, pgDb, type Db } from "./storage/db.js";
 import { importWorkspace } from "./storage/import-workspace.js";
 import { migrate } from "./storage/migrations.js";
@@ -194,6 +195,8 @@ async function openDb(pgliteDir: string | undefined, env: NodeJS.ProcessEnv): Pr
 class UsageError extends Error {}
 
 export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
+  // IPv4 first, 5 s per address: Node's 250 ms cut the handshake to api.telegram.org short on the VM (net-defaults.ts)
+  preferIpv4Connections();
   let parsed;
   try {
     parsed = parseArgs({

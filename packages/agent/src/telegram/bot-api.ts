@@ -15,9 +15,13 @@
  * database row or a return value. Errors carry a kind, the HTTP status, Telegram's error_code and retry_after, and
  * Telegram's description with the token (the whole token, not only its secret part), every URL, the base and the
  * call's own values (secret_token, file id, file path, connection id) removed, cut to 200 characters; a network failure
- * carries only the error's class name (fetch's message and cause can hold the URL). Replies are read with a running
- * size cap (1 MiB for JSON, the caller's cap for a file) and redirects are refused (one would carry the token
- * elsewhere).
+ * carries only the error's class name and the error codes under it ("TypeError · ETIMEDOUT/ENETUNREACH" - fetch's
+ * message and cause text can hold the URL, so they are never shown). Replies are read with a running size cap (1 MiB
+ * for JSON, the caller's cap for a file) and redirects are refused (one would carry the token elsewhere).
+ *
+ * With `retryDelaysMs` (the token commands of telegram/cli.ts: 1.5 s, then 3 s), a call that never got an answer -
+ * fetch threw before our own timeout - is made again, for the calls that are safe to repeat (all of this client's: they
+ * read, or set the same value again). A timeout, an HTTP error or Telegram's refusal is not repeated here.
  */
 import { TgBotUser, TgBusinessConnection, TgFileInfo, TgWebhookInfo } from "@crm/contracts";
 import type { z } from "zod";
@@ -35,6 +39,10 @@ export const TG_ALLOWED_UPDATES: readonly string[] = ["business_connection", "bu
 export const TG_MAX_CONNECTIONS = 4;
 /** Longest error message (Telegram's description included). */
 export const TG_ERROR_MAX = 200;
+/** Waits before the second and third try of a call that got no answer (the token commands use them). */
+export const TG_RETRY_DELAYS_MS: readonly number[] = [1_500, 3_000];
+/** Calls that may be made again after a failure with no answer: they read, or set the same value again. */
+export const TG_RETRY_SAFE: ReadonlySet<string> = new Set(["getMe", "getWebhookInfo", "setWebhook", "deleteWebhook", "getBusinessConnection", "getFile"]);
 
 /**
  * AUTH = the token is wrong or revoked (401, 404 on the bot path) or the call is forbidden (403); RATE = 429 (see
@@ -77,6 +85,8 @@ export interface TgBotApiOptions {
   timeoutMs?: number;
   /** Per file download (default 60 s). */
   downloadTimeoutMs?: number;
+  /** Waits before each repeat of a TG_RETRY_SAFE call that got no answer (default none: one try). */
+  retryDelaysMs?: readonly number[];
   fetchImpl?: typeof fetch;
 }
 
@@ -119,6 +129,36 @@ const className = (err: unknown): string => {
   return typeof n === "string" && /^[A-Za-z][A-Za-z0-9_]{0,40}$/u.test(n) ? n : "Error";
 };
 
+/**
+ * The error codes under a failed fetch, at most three: its cause's code and, for an AggregateError (one error per
+ * address tried), each one's - "ETIMEDOUT/ENETUNREACH", "ENOTFOUND", "UND_ERR_SOCKET". Codes only: never a message,
+ * an address or the URL. "" when there is none.
+ */
+export function networkCauseCodes(err: unknown): string {
+  const codes: string[] = [];
+  const add = (e: unknown) => {
+    const c = (e as { code?: unknown } | null)?.code;
+    if (typeof c === "string" && /^[A-Z][A-Z0-9_]{1,40}$/u.test(c) && !codes.includes(c)) codes.push(c);
+  };
+  const cause = (err as { cause?: unknown } | null)?.cause;
+  add(cause);
+  const each = (cause as { errors?: unknown } | null)?.errors;
+  if (Array.isArray(each)) for (const e of each) add(e);
+  if (!codes.length) add((cause as { cause?: unknown } | null)?.cause);
+  return codes.slice(0, 3).join("/");
+}
+
+/** "TypeError · ETIMEDOUT/ENETUNREACH" (or the class name alone). */
+const failureOf = (err: unknown): string => {
+  const codes = networkCauseCodes(err);
+  return codes ? `${className(err)} · ${codes}` : className(err);
+};
+
+/** Failures where fetch threw before our timeout: no answer came, so a TG_RETRY_SAFE call may be made again. */
+const UNANSWERED = new WeakSet<TgApiError>();
+const unanswered = (e: TgApiError): TgApiError => (UNANSWERED.add(e), e);
+const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+
 /** HTTP status or Telegram error_code → kind (the bot path: 401 and 404 mean the token is wrong). */
 function kindOf(code: number): TgApiErrorKind {
   if (code === 401 || code === 403 || code === 404) return "AUTH";
@@ -153,6 +193,7 @@ export class TgBotApi implements TgBotApiLike {
   readonly #fetch: typeof fetch;
   readonly #timeoutMs: number;
   readonly #downloadTimeoutMs: number;
+  readonly #retryDelaysMs: readonly number[];
 
   constructor(opts: TgBotApiOptions) {
     const base = normalizeTgApiBase(opts.base ?? DEFAULT_TG_API_BASE);
@@ -163,6 +204,7 @@ export class TgBotApi implements TgBotApiLike {
     this.#fetch = opts.fetchImpl ?? fetch;
     this.#timeoutMs = opts.timeoutMs ?? TG_API_TIMEOUT_MS;
     this.#downloadTimeoutMs = opts.downloadTimeoutMs ?? TG_DOWNLOAD_TIMEOUT_MS;
+    this.#retryDelaysMs = (opts.retryDelaysMs ?? []).filter((ms) => Number.isFinite(ms) && ms >= 0);
   }
 
   async getMe(): Promise<TgBotUser> {
@@ -223,7 +265,7 @@ export class TgBotApi implements TgBotApiLike {
         res = await this.#fetch(`${this.base}/file/bot${this.#token.reveal()}/${filePath}`, { method: "GET", signal: ctl.signal, redirect: "error" });
       } catch (err) {
         if (ctl.signal.aborted) throw new TgApiError("NETWORK", `Telegram 파일 받기 응답 없음(${seconds}초)`);
-        throw new TgApiError("NETWORK", `Telegram 파일 서버에 닿지 못했습니다(${className(err)})`);
+        throw new TgApiError("NETWORK", `Telegram 파일 서버에 닿지 못했습니다(${failureOf(err)})`);
       }
       if (!res.ok) {
         await res.body?.cancel().catch(() => {});
@@ -241,7 +283,7 @@ export class TgBotApi implements TgBotApiLike {
       } catch (err) {
         if (err instanceof TgApiError) throw err;
         if (ctl.signal.aborted) throw new TgApiError("NETWORK", `Telegram 파일 받기 응답 없음(${seconds}초)`, res.status);
-        throw new TgApiError("NETWORK", `Telegram 파일을 끝까지 받지 못했습니다(${className(err)})`, res.status);
+        throw new TgApiError("NETWORK", `Telegram 파일을 끝까지 받지 못했습니다(${failureOf(err)})`, res.status);
       }
     } finally {
       clearTimeout(timer);
@@ -260,7 +302,21 @@ export class TgBotApi implements TgBotApiLike {
     return parsed.data as z.infer<T>;
   }
 
+  /** One Bot API call; a TG_RETRY_SAFE one that got no answer is made again after each of `retryDelaysMs`. */
   async #call(method: string, params: Record<string, unknown>, extra: readonly string[] = []): Promise<unknown> {
+    const delays = TG_RETRY_SAFE.has(method) ? this.#retryDelaysMs : [];
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.#callOnce(method, params, extra, attempt > 0 && attempt === delays.length ? attempt + 1 : 0);
+      } catch (err) {
+        if (!(err instanceof TgApiError) || !UNANSWERED.has(err) || attempt >= delays.length) throw err;
+        await sleep(delays[attempt]!);
+      }
+    }
+  }
+
+  /** `tries` > 0: the last of that many tries, said in a failure with no answer. */
+  async #callOnce(method: string, params: Record<string, unknown>, extra: readonly string[], tries: number): Promise<unknown> {
     const secrets = this.#secrets(extra);
     const seconds = Math.round(this.#timeoutMs / 1000);
     const ctl = new AbortController();
@@ -278,7 +334,7 @@ export class TgBotApi implements TgBotApiLike {
         });
       } catch (err) {
         if (ctl.signal.aborted) throw new TgApiError("NETWORK", `Telegram Bot API 응답 없음(${method} · ${seconds}초)`);
-        throw new TgApiError("NETWORK", `Telegram Bot API 에 닿지 못했습니다(${method} · ${className(err)})`);
+        throw unanswered(new TgApiError("NETWORK", `Telegram Bot API 에 닿지 못했습니다(${method} · ${failureOf(err)}${tries ? ` · ${tries}번 시도` : ""})`));
       }
       try {
         const declared = Number(res.headers.get("content-length") ?? 0);

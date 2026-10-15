@@ -16,13 +16,13 @@
  *   (`sudo g9crm tg allow|deny <사용자 ID>`) applies: denied → finished with the body emptied (foreign); not decided
  *   yet → held (released by tg allow; deleted after TG_HELD_DAYS or by tg deny); allowed → applied, whatever the stored
  *   connection state (Telegram sends business updates only while a connection is on, so a row that finds it off was
- *   sent before; is_enabled is for the status and the 0.9.1 send gate). Every pass, and right after each hold, the held
+ *   sent before; is_enabled is for the status and the 0.9.2 send gate). Every pass, and right after each hold, the held
  *   rows of decided accounts are swept (released or deleted), so a decision that lands while a row is being held is
  *   never missed. Group and channel chats and the account's own Saved Messages are foreign too. Anyone can connect a
  *   public bot to their own business account: nothing of an account is recorded before it is allowed.
  * - customer message (from = the chat's user): the customer (customers.ts), the message log row (idempotent by external
  *   id b:<account>:<chat>:<message>), classification, opt-out keywords (/stop, стоп …) as consent withdrawals on channel
- *   telegram, the last inbound time (the 0.9.1 24-hour rule), the attachment download queue, and the inquiry draft. One
+ *   telegram, the last inbound time (the 0.9.2 24-hour rule), the attachment download queue, and the inquiry draft. One
  *   their account sent by itself (is_from_offline: their away or greeting message, or one they scheduled) is
  *   data.automatic: logged and classified, done (it needs nothing from staff), never a draft, never the customer's
  *   language;

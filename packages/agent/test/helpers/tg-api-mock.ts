@@ -30,6 +30,8 @@ export interface TgApiReply {
   /** Send without Content-Length, in 64 KiB chunks. */
   noLength?: boolean;
   delayMs?: number;
+  /** Close the connection without an answer (a request lost on the way: fetch throws). */
+  drop?: boolean;
 }
 export type TgApiHandler = (req: TgApiRequest) => TgApiReply | Promise<TgApiReply>;
 
@@ -83,6 +85,10 @@ export async function startTgApiMock(opts: { token?: string; routes?: Record<str
         : h ? await h(r)
         : fail(404, "Not Found");
       if (reply.delayMs) await new Promise((done) => setTimeout(done, reply.delayMs));
+      if (reply.drop) {
+        req.socket.destroy();
+        return;
+      }
       const data = reply.bytes ?? Buffer.from(reply.text ?? JSON.stringify(reply.json ?? {}), "utf8");
       const type = reply.bytes ? "application/octet-stream" : reply.text !== undefined ? "text/plain" : "application/json";
       if (reply.noLength) {

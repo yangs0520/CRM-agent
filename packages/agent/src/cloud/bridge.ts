@@ -113,8 +113,8 @@ export const MESSAGE_LIMIT = 2000;
 export const RECENT_DECIDED = 20;
 /** decided_by / actor prefix of decisions made on the Apps Script screen. */
 export const APPS_SCRIPT_ACTOR = "apps-script:";
-/** MESSAGE_DRAFT for a Telegram customer: kit 0.9.0 only receives Telegram messages (sending is kit 0.9.1). */
-const TELEGRAM_DRAFT_REFUSED = "Telegram 발송은 아직 꺼져 있습니다(키트 0.9.1 예정) — Telegram Web 에서 직접 답하세요";
+/** MESSAGE_DRAFT for a Telegram customer: kit 0.9.0 only receives Telegram messages (sending is kit 0.9.2). */
+const TELEGRAM_DRAFT_REFUSED = "Telegram 발송은 아직 꺼져 있습니다(키트 0.9.2 예정) — Telegram Web 에서 직접 답하세요";
 /** An INQUIRY_TEST answers within this time (the AAA day is downloaded and built on the first one). */
 const TEST_TIMEOUT_MS = 120_000;
 export const testFileName = (id: string): string => `${TESTS_PREFIX}${id}.json`;

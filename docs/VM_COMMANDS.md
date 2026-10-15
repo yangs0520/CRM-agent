@@ -1,4 +1,4 @@
-# VM 별 명령어 집합 (CRM 키트 v0.9.0 · 경매 분석 키트 v7.12.1 기준)
+# VM 별 명령어 집합 (CRM 키트 v0.9.1 · 경매 분석 키트 v7.12.1 기준)
 
 내부 매입 검토용 — 외부 공유 금지. 프로젝트 `g9auto`, 영역 `asia-northeast3-a`(서울).
 
@@ -31,7 +31,7 @@ gcloud compute ssh g9-collector --zone asia-northeast3-a                        
 ### 0.2 CRM 키트 설치 · 업데이트 (g9-crm + g9-mq 함께)
 
 ```bash
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.9.0.tgz && \
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.9.1.tgz && \
   WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
 ```
 
@@ -46,7 +46,7 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.9.0.tgz && \
 | `CRM_MACHINE` · `MQ_MACHINE` · `BUCKET` · `PROJECT` | 기종 · 버킷 · 프로젝트 바꾸기(새로 만들 때만) | 기본값 |
 
 - PC 의 PowerShell 에서 같은 설치: `cd $HOME\Downloads`(키트와 스크립트를 둔 폴더) → `powershell -NoProfile -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -ExpectedSha256 <앞 8자>` (키트와 따로 받는 파일 — 0.9.x 키트를 먼저 고름(없으면 0.8.x), Cloud Shell 에 올리고 위 명령을 백그라운드로 실행, `-Watch` 이어 보기(30분 안에) · `-Manual` 붙여넣기용 한 줄, 끝의 '다음' 안내에 Telegram 4번은 0.9 키트일 때만, cloud/README 3장). PowerShell 에서 gcloud 는 `gcloud.cmd` 로.
-- 끝 줄 `== 완료 — v0.9.0 crm-ok mq-ok` 이면 성공(웹훅을 켜 두었으면 `Telegram 웹훅: <중계 주소>/webhooks/telegram (같은 중계 — 재배포 없음)` 과 Telegram 순서 ①~⑤). 다시 실행해도 있는 것(VM · DB · 비밀번호 · 인증서)은 그대로입니다.
+- 끝 줄 `== 완료 — v0.9.1 crm-ok mq-ok` 이면 성공(웹훅을 켜 두었으면 `Telegram 웹훅: <중계 주소>/webhooks/telegram (같은 중계 — 재배포 없음)` 과 Telegram 순서 ①~⑤). 다시 실행해도 있는 것(VM · DB · 비밀번호 · 인증서)은 그대로입니다.
 - 공개 주소가 바뀌면(`WEBHOOK_MODE` · `WEBHOOK_HOST` 를 바꿈 · 중계를 다시 만듦) Telegram 을 켜 둔 CRM VM 에서 설치가 Telegram 웹훅을 새 주소로 다시 등록합니다. 못 하면 `!! Telegram 웹훅을 새 주소로 다시 등록하지 못했습니다 — sudo g9crm tg webhook (전 주소가 남아 있으면 --force)` — 성공할 때까지 다음 실행마다 다시 시도(cloud/README 3장 '다시 실행'). Telegram 을 켜 둔 채 `WEBHOOK_MODE=off` 면 `tg webhook off` 를 할 때까지 `!! 웹훅 경로가 꺼졌습니다 — …`.
 - 0.8.x → 0.9.0: Apps Script 가 `crm-0.9.0` 으로 바뀌어 `Code.gs` · `Index.html` 을 다시 붙여넣습니다(아래 4). Cloud Run 중계는 다시 배포하지 않습니다.
 - **다시 실행할 때는 처음과 같은 변수를 붙이세요** (승인자 · 검색 설정을 실행할 때마다 다시 씀). 웹훅은 변수가 없으면 지난 설정 그대로.
@@ -100,7 +100,7 @@ gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 87
 | `wa status` | 연결 · 앱 구독 · 동기화 · 마지막 웹훅 + Meta 확인(번호 끝 4자리 · 플랫폼 · 구독 앱) |
 | `wa subscribe` | 앱 구독(subscribed_apps) 다시 |
 | `wa sync [contacts\|history\|both]` | 연락처 → 과거 대화 동기화 요청(연결 뒤 24시간 안 · 이 계정의 웹훅이 온 뒤 · 종류마다 한 번) |
-| `cred set telegram` | (키트 0.9.0) CRM 에 쓸 Telegram 봇 토큰 입력(안 보임) → **저장하기 전에** 그 봇을 보임(`봇 @사용자명 (표시 이름 …) · Business Mode 켜짐\|꺼짐 · 웹훅: 없음\|이 CRM 주소\|다른 주소(<호스트>)` — 웹훅이 없는 봇이면 getUpdates 로 그 봇을 쓰는 프로그램이 멈춘다는 경고) → `yes`(경매 분석 알림 봇은 안 됨 — 다른 프로그램이 쓰지 않는 봇이면 있던 봇도 됨) → 웹훅 비밀 값 새로 만듦 → Telegram 웹훅 · 수신 서비스 켬 → 웹훅 등록(`tg webhook`). 토큰이 맞지 않거나 `yes` 가 아니면 아무것도 저장하지 않음 |
+| `cred set telegram` | (키트 0.9.0) CRM 에 쓸 Telegram 봇 토큰 입력(안 보임) → **저장하기 전에** 그 봇을 보임(`봇 @사용자명 (표시 이름 …) · Business Mode 켜짐\|꺼짐 · 웹훅: 없음\|이 CRM 주소\|다른 주소(<호스트>)` — 웹훅이 없는 봇이면 getUpdates 로 그 봇을 쓰는 프로그램이 멈춘다는 경고) → `yes`(경매 분석 알림 봇은 안 됨 — 다른 프로그램이 쓰지 않는 봇이면 있던 봇도 됨) → 웹훅 비밀 값 새로 만듦 → Telegram 웹훅 · 수신 서비스 켬 → 웹훅 등록(`tg webhook`). 토큰이 맞지 않거나 `yes` 가 아니면 아무것도 저장하지 않음. 0.9.1: Telegram 에 닿지 못하면 원인 코드(예: `ETIMEDOUT/ENETUNREACH`)와 토큰 없는 확인 명령(`curl -sI https://api.telegram.org` — 첫 줄 302 면 닿음)을 보이고, 응답 없는 호출은 1.5초 · 3초 뒤 두 번 더 |
 | `tg webhook [--force]` | Telegram 에 웹훅 등록(`<공개 주소>/webhooks/telegram` · 비밀 값 · Business 업데이트만) → `봇 @…` · 등록 결과 · 다음 할 일. 다른 웹훅이 걸린 봇이면 멈춤(다른 프로그램의 봇이 아닌지 확인한 뒤 `--force`) |
 | `tg webhook off` | 웹훅 등록 지움(deleteWebhook — 아직 전달 안 된 업데이트는 Telegram 이 24시간 보관) |
 | `tg status` | 회사 계정(허용 · 허용 대기 · 거부 · 연결 · 권한 — 허용 대기 계정은 그 줄에 허용 · 거부 명령) · 수신함 · 첨부 + Telegram 확인(봇 · Business Mode · 웹훅 · 마지막 전달 오류) |

@@ -1820,7 +1820,7 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       // a draft written by hand for the Telegram customer is refused by the VM
       const id = gs.submitRequest({ kind: "MESSAGE_DRAFT", customer_id: C, text: "We have the Camry." });
       expect(await bridge.runOnce()).toMatchObject({ requests: 1, rejected: 1 });
-      expect(gcs.json(`requests/${id}.done.json`)).toMatchObject({ ok: false, error: "Telegram 발송은 아직 꺼져 있습니다(키트 0.9.1 예정) — Telegram Web 에서 직접 답하세요" });
+      expect(gcs.json(`requests/${id}.done.json`)).toMatchObject({ ok: false, error: "Telegram 발송은 아직 꺼져 있습니다(키트 0.9.2 예정) — Telegram Web 에서 직접 답하세요" });
       expect(problems).toEqual([]);
     } finally {
       await page.close();

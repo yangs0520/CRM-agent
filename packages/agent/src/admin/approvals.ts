@@ -175,7 +175,7 @@ function card(d: DispatchRow, csrf: string, post: string, ctx?: ApprovalContext 
   return `<section class="card">
   <h2>${esc(String(d.subject ?? d.dispatch_id))}</h2>
   <p class="muted"><code>${esc(d.dispatch_id)}</code> · ${esc(String(d.created_at ?? "").slice(0, 16).replace("T", " "))} UTC · 채널 ${esc(channelText(d))} · 견적 통화 ${esc(String(d.currency ?? "KRW"))} · 받는 사람 ${recipients.length}명 (<code>${esc(recipients.join(", "))}</code>) · 차량 ${lots.length}대</p>
-  ${channelOf(d) === "telegram" ? '<p class="banner err" role="note">Telegram 발송은 아직 없습니다 — 반려하세요 (Telegram 은 키트 0.9.0 에서 받기만 하고, 발송은 0.9.1 부터)</p>' : ""}
+  ${channelOf(d) === "telegram" ? '<p class="banner err" role="note">Telegram 발송은 아직 없습니다 — 반려하세요 (Telegram 은 키트 0.9.x 에서 받기만 하고, 발송은 0.9.2 부터)</p>' : ""}
   <pre>${esc(String(d.body ?? ""))}</pre>
   ${internalTable(d, ctx)}
   <p class="muted">사진: 승인한 뒤 채널 어댑터가 경매장 사진을 붙여 보낼 수 있습니다(차량번호 가림 확인). 차량: <code>${esc(lots.join(", "))}</code></p>

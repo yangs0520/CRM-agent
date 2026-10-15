@@ -1073,7 +1073,7 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
 });
 
 describe("Telegram customers (kit 0.9.0: receive only)", () => {
-  const TG_DRAFT_REFUSAL = "Telegram 발송은 아직 꺼져 있습니다(키트 0.9.1 예정) — Telegram Web 에서 직접 답하세요";
+  const TG_DRAFT_REFUSAL = "Telegram 발송은 아직 꺼져 있습니다(키트 0.9.2 예정) — Telegram Web 에서 직접 답하세요";
   const TG_APPROVE_REFUSAL = "Telegram 발송은 아직 없습니다 — 반려하세요";
   const C = SEED_TG.customer_id;
   const pass = (now: () => Date = () => NOW) => bridge({ now }).runOnce();
@@ -1266,7 +1266,7 @@ describe("Telegram customers (kit 0.9.0: receive only)", () => {
     expect(await customerAliases(db, [])).toEqual(new Map());
   });
 
-  it("admin screen: the Telegram row (TG …1234, no phone), the echo label, edited / deleted marks, no sending before 0.9.1; WhatsApp customers as before", async () => {
+  it("admin screen: the Telegram row (TG …1234, no phone), the echo label, edited / deleted marks, no sending before 0.9.2; WhatsApp customers as before", async () => {
     const { inbound } = await seed();
     const tg = await seedTelegram(db);
     // the customer sent /stop on Telegram (the worker records the withdrawal with channel telegram)
@@ -1276,7 +1276,7 @@ describe("Telegram customers (kit 0.9.0: receive only)", () => {
       const thread = (await admin.call("GET", `/messages/thread?customer=${C}&focus=${tg.edited}`)).text;
       for (const s of [
         "Telegram 자동 등록", "<b>Telegram</b><span><span class=\"mono\">TG …1234</span> <span class=\"muted\">· Business 연결</span>", "(연결: Telegram ID · Telegram 사용자 이름)",
-        "<bdi>Rustam Testov</bdi> <span class=\"muted\">(Telegram 프로필에서 추출)</span>", "<b>발송</b>", "Telegram 발송은 0.9.1 부터 — Telegram Web 에서 답하세요 — 고객의 마지막 메시지 10-11 11:40 KST",
+        "<bdi>Rustam Testov</bdi> <span class=\"muted\">(Telegram 프로필에서 추출)</span>", "<b>발송</b>", "Telegram 발송은 0.9.2 부터 — Telegram Web 에서 답하세요 — 고객의 마지막 메시지 10-11 11:40 KST",
         "수신 3 · 발신 0 · 회사 Telegram 계정 1 · 미처리 3", "회사 Telegram 계정에서 보냄 (직원) · 분류 안 함", "수정됨 10-11 11:05", "삭제됨 10-11 11:21", "고치기 전 내용 1개", "Camry 2019 price please?",
         "대화 <span class=\"muted\">· Telegram · 4건</span>", "Telegram 전체 — 수신 거부 (10-11 11:45)",
       ]) expect(thread, s).toContain(s);

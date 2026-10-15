@@ -8,11 +8,14 @@ import { inspect } from "node:util";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { GcsClient, metadataTokenProvider } from "../src/cloud/gcs.js";
 import {
+  networkCauseCodes,
   redactTg,
   TG_ALLOWED_UPDATES,
   TG_FILE_MAX_BYTES,
   TG_MAX_CONNECTIONS,
   TG_MAX_RESPONSE_BYTES,
+  TG_RETRY_DELAYS_MS,
+  TG_RETRY_SAFE,
   TgApiError,
   TgBotApi,
 } from "../src/telegram/bot-api.js";
@@ -198,7 +201,7 @@ describe("Bot API calls", () => {
     expect(Array.from(redactTg("가 ".repeat(300))).length).toBeLessThanOrEqual(200);
   });
 
-  it("times out, reports unreachable hosts by class name only, and asks fetch not to follow redirects", async () => {
+  it("times out, reports unreachable hosts by class name and error code only, and asks fetch not to follow redirects", async () => {
     mock.on("getMe", { delayMs: 400, ...ok({ id: BOT_ID, is_bot: true, username: BOT_USERNAME }) });
     const t = await failure(api({ timeoutMs: 60 }).getMe());
     expect(t.kind).toBe("NETWORK");
@@ -206,9 +209,9 @@ describe("Bot API calls", () => {
     const closed = await startTgApiMock();
     const base = closed.base;
     await closed.close();
-    const n = await failure(api({ base }).getMe(), [base]);
+    const n = await failure(api({ base }).getMe(), [base, "127.0.0.1", "fetch failed"]);
     expect(n).toMatchObject({ kind: "NETWORK", status: 0 });
-    expect(n.message).toMatch(/TypeError|Error/);
+    expect(n.message).toBe("Telegram Bot API 에 닿지 못했습니다(getMe · TypeError · ECONNREFUSED)");
 
     const inits: RequestInit[] = [];
     const urls: string[] = [];
@@ -287,6 +290,120 @@ describe("Bot API file downloads", () => {
     mock.on(`file:${FILE_PATH}`, { delayMs: 400, bytes: Buffer.from("late") });
     const e = await failure(api({ downloadTimeoutMs: 60 }).downloadFile(FILE_PATH), [FILE_PATH]);
     expect(e.kind).toBe("NETWORK");
+  });
+});
+
+describe("a call with no answer (kit 0.9.1): the error codes under it, and the repeats of the token commands", () => {
+  const BOT = { id: BOT_ID, is_bot: true, username: BOT_USERNAME };
+  /** What Node's fetch throws when every address of the host failed: one error per address under an AggregateError. */
+  const everyAddressFailed = () =>
+    new TypeError("fetch failed", {
+      cause: Object.assign(
+        new AggregateError(
+          [
+            Object.assign(new Error("connect ETIMEDOUT 149.154.167.220:443"), { code: "ETIMEDOUT" }),
+            Object.assign(new Error("connect ENETUNREACH 2001:67c:4e8:f004::9:443"), { code: "ENETUNREACH" }),
+          ],
+          `connect to https://api.telegram.org/bot${TG_TOKEN}/getMe failed`,
+        ),
+        { code: "ETIMEDOUT" },
+      ),
+    });
+  /** fetch that plays `steps` in order: throw (no answer), answer {ok, result}, an HTTP status, or wait for the abort. */
+  const scripted = (steps: Array<"none" | "ok" | "hang" | number>) => {
+    const calls: string[] = [];
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      calls.push(url.slice(url.lastIndexOf("/") + 1));
+      const step = steps[Math.min(calls.length - 1, steps.length - 1)];
+      if (step === "none") throw everyAddressFailed();
+      if (step === "ok") return new Response(JSON.stringify({ ok: true, result: calls.at(-1) === "getMe" ? BOT : true }), { status: 200 });
+      if (step === "hang") {
+        return new Promise<Response>((_, reject) =>
+          init.signal?.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" }))),
+        );
+      }
+      return new Response(JSON.stringify({ ok: false, error_code: step, description: "Unauthorized" }), { status: step });
+    }) as unknown as typeof fetch;
+    return { fetchImpl, calls };
+  };
+  const client = (fetchImpl: typeof fetch, retryDelaysMs?: readonly number[], timeoutMs?: number) =>
+    new TgBotApi({ base: DEFAULT_TG_API_BASE, token: new Secret(TG_TOKEN), fetchImpl, ...(retryDelaysMs ? { retryDelaysMs } : {}), ...(timeoutMs ? { timeoutMs } : {}) });
+  const HIDDEN = ["149.154.167.220", "2001:67c", "fetch failed", "connect "];
+
+  it("names the codes under the failure - one per address tried - and never fetch's text, an address or the token", async () => {
+    const { fetchImpl } = scripted(["none"]);
+    const e = await failure(client(fetchImpl).getMe(), HIDDEN);
+    expect(e).toMatchObject({ kind: "NETWORK", status: 0 });
+    expect(e.message).toBe("Telegram Bot API 에 닿지 못했습니다(getMe · TypeError · ETIMEDOUT/ENETUNREACH)");
+    const d = await failure(client(fetchImpl).downloadFile(FILE_PATH), [...HIDDEN, FILE_PATH]);
+    expect(d.message).toBe("Telegram 파일 서버에 닿지 못했습니다(TypeError · ETIMEDOUT/ENETUNREACH)");
+    // the helper alone: the cause's code, an AggregateError's, one level deeper when the cause has none; codes only
+    const typeErr = (cause: unknown) => new TypeError("fetch failed", { cause });
+    const coded = (code: unknown, more: object = {}) => Object.assign(new Error("x 10.1.2.3:443"), { code, ...more });
+    expect(networkCauseCodes(typeErr(coded("ENOTFOUND")))).toBe("ENOTFOUND");
+    expect(networkCauseCodes(typeErr(coded(undefined, { cause: coded("ECONNRESET") })))).toBe("ECONNRESET");
+    expect(networkCauseCodes(typeErr(Object.assign(new AggregateError([coded("ETIMEDOUT"), coded("ETIMEDOUT"), coded("EHOSTUNREACH")]), { code: "ETIMEDOUT" })))).toBe("ETIMEDOUT/EHOSTUNREACH");
+    expect(networkCauseCodes(typeErr(new AggregateError(["A", "B", "C", "D"].map((c) => coded(`E${c}X`)))))).toBe("EAX/EBX/ECX");
+    for (const junk of ["econnreset", "E", `E${"X".repeat(45)}`, "ETIMEDOUT 1.2.3.4", 110, null]) expect(networkCauseCodes(typeErr(coded(junk))), String(junk)).toBe("");
+    expect(networkCauseCodes(new TypeError("fetch failed"))).toBe("");
+    expect(networkCauseCodes("not an error")).toBe("");
+  });
+
+  it("repeats a call that got no answer after each wait, and says how many tries it took when none answered", async () => {
+    const twice = scripted(["none", "none", "ok"]);
+    expect(await client(twice.fetchImpl, [5, 5]).getMe()).toMatchObject({ id: BOT_ID });
+    expect(twice.calls).toEqual(["getMe", "getMe", "getMe"]);
+    const never = scripted(["none"]);
+    const t0 = Date.now();
+    const e = await failure(client(never.fetchImpl, [20, 40]).getMe(), HIDDEN);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(55);
+    expect(never.calls).toHaveLength(3);
+    expect(e.message).toBe("Telegram Bot API 에 닿지 못했습니다(getMe · TypeError · ETIMEDOUT/ENETUNREACH · 3번 시도)");
+    // every call of this client may be repeated: each reads, or sets the same value again
+    expect([...TG_RETRY_SAFE].sort()).toEqual(["deleteWebhook", "getBusinessConnection", "getFile", "getMe", "getWebhookInfo", "setWebhook"]);
+    expect(TG_RETRY_SAFE.has("sendMessage")).toBe(false);
+    expect(TG_RETRY_DELAYS_MS).toEqual([1_500, 3_000]);
+    for (const [name, call] of [
+      ["getWebhookInfo", (a: TgBotApi) => a.getWebhookInfo()],
+      ["setWebhook", (a: TgBotApi) => a.setWebhook({ url: WEBHOOK_URL, secret_token: new Secret(TG_SECRET) })],
+      ["deleteWebhook", (a: TgBotApi) => a.deleteWebhook()],
+    ] as const) {
+      const once = scripted(["none", "ok"]);
+      await call(client(once.fetchImpl, [1])).catch(() => undefined);
+      expect(once.calls, name).toEqual([name, name]);
+    }
+    // without retryDelaysMs (the worker, which has its own backoff) a call is made once
+    const single = scripted(["none", "ok"]);
+    await failure(client(single.fetchImpl).getMe(), HIDDEN);
+    expect(single.calls).toHaveLength(1);
+  });
+
+  it("does not repeat a timeout, an HTTP error, Telegram's refusal or a download", async () => {
+    const hang = scripted(["hang", "ok"]);
+    expect((await failure(client(hang.fetchImpl, [1, 1], 30).getMe())).message).toBe("Telegram Bot API 응답 없음(getMe · 0초)");
+    expect(hang.calls).toHaveLength(1);
+    const bad = scripted([502, "ok"]);
+    expect((await failure(client(bad.fetchImpl, [1, 1]).getMe())).kind).toBe("SERVER");
+    expect(bad.calls).toHaveLength(1);
+    const refused = scripted([401, "ok"]);
+    expect((await failure(client(refused.fetchImpl, [1, 1]).getMe())).kind).toBe("AUTH");
+    expect(refused.calls).toHaveLength(1);
+    const file = scripted(["none", "ok"]);
+    await failure(client(file.fetchImpl, [1, 1]).downloadFile(FILE_PATH), [...HIDDEN, FILE_PATH]);
+    expect(file.calls).toHaveLength(1);
+  });
+
+  it("through a real socket: a connection closed with no answer is made again, and the token stays in the path", async () => {
+    let n = 0;
+    mock.on("getMe", () => (++n === 1 ? { drop: true } : ok(BOT)));
+    const real = new TgBotApi({ base: mock.base, token: new Secret(TG_TOKEN), retryDelaysMs: [5] });
+    expect(await real.getMe()).toMatchObject({ id: BOT_ID });
+    expect(mock.requests.map((r) => r.route)).toEqual(["getMe", "getMe"]);
+    tokenOnlyInPath();
+    // once only: the code of the dropped connection, nothing else
+    mock.on("getMe", { drop: true });
+    const e = await failure(api().getMe(), ["127.0.0.1", "other side closed"]);
+    expect(e.message).toMatch(/^Telegram Bot API 에 닿지 못했습니다\(getMe · TypeError · [A-Z][A-Z0-9_]+\)$/u);
   });
 });
 
