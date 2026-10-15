@@ -6,14 +6,18 @@
  * Which customers: those with a message or an inquiry in the last 14 days, a deal in progress or changed in the last 90
  * days, a note in the last 14 days, or a dispatch waiting for approval - the most recently active 500. Names are shown
  * as stored (the screen already shows them on approval cards); numbers and Telegram user ids only as their last four
- * digits, never a Telegram username - except for a customer linked to an ERP buyer (kit 0.10.0, Q91): its card also
- * carries the whole number (phone_full) and Telegram user id (tg_user_id) for the screen's conversation links. Note
- * texts are what staff typed on the screen. Dispatch bodies are the exact messages the customer would get; a Telegram
- * dispatch carries its send state (the tg-user service sends approved ones from the company account).
+ * digits, never a Telegram username - except for a customer linked to a buyer of the ERP mirror (kit 0.10.0, Q91): its
+ * card also carries the whole number (phone_full) and Telegram user id (tg_user_id) for the screen's conversation
+ * links. A person's link to a code the mirror no longer has (the ERP dropped or renamed the buyer, and no buyer lists
+ * the old code as an alias - buyers/link.ts) is shown as it is - buyer_code with buyer_in_erp false - and carries no
+ * whole number; a person's unlink is buyer_unlinked (automatic linking is off for that customer). Note texts are what
+ * staff typed on the screen. Dispatch bodies are the exact messages the customer would get; a Telegram dispatch
+ * carries its send state (the tg-user service sends approved ones from the company account).
  *
  * ERP suggestions on deals (Q94, phase 1 - data only, nothing moves by itself): the ERP contract its erp_ref names
- * (status, received, unpaid, paid and release), up to 5 contracts of the customer's buyer no deal holds yet, and the
- * stage the ERP's payments, completion and release point to (입금 확인 7 · 완납 확인 10 · 출고 13).
+ * (status, received, unpaid, paid and release), up to 5 contracts of the customer's buyer no deal holds yet (newest
+ * first, one day's numbers as numbers), and the stage the ERP's payments, completion and release point to (입금 확인 7
+ * · 완납 확인 10 · 출고 13) with what the stage dialog would add to the deal's received amount.
  */
 import { CONTRACT_COLUMNS, contractUnpaid, plusDigits, type ContractRow } from "./buyers.js";
 import { DealRepository, type CustomerNote, type Deal, type DealEvent } from "../storage/deals.js";
@@ -50,22 +54,30 @@ export interface CloudCustomerCard {
   counts: { in: number; out: number; echo: number; open: number; inquiries: number; dispatches: number };
   /** The newest activity (message, inquiry, deal change, note, dispatch) - the list order. */
   last_at: string | null;
-  /** The ERP buyer the customer is linked to (buyers.json), else null. */
+  /** The ERP buyer code the customer is linked to (crm_buyer_links), also one the mirror no longer has; else null. */
   buyer_code: string | null;
+  /** buyer_code is a buyer of the ERP mirror (buyers.json); false for a code the ERP dropped, or without a link. */
+  buyer_in_erp: boolean;
   /** How: phone (WhatsApp number) · tg_contact (the company account's contact) · manual (on the screen); null when not linked. */
   buyer_how: "phone" | "tg_contact" | "manual" | null;
-  /** Linked to a buyer only (Q91): the whole number, "+digits" (identity wa_id, else phone_e164). */
+  /** A person unlinked the customer from any buyer (BUYER_UNLINK): automatic linking stays off for it. */
+  buyer_unlinked: boolean;
+  /** Linked to a buyer of the mirror only (Q91): the whole number, "+digits" (identity wa_id, else phone_e164). */
   phone_full: string | null;
-  /** Linked to a buyer only (Q91): the whole Telegram user id. */
+  /** Linked to a buyer of the mirror only (Q91): the whole Telegram user id. */
   tg_user_id: string | null;
 }
 
-/** The ERP contract a deal's erp_ref names (several vehicle lines of one contract number summed up). */
+/**
+ * The ERP contract a deal's erp_ref names (several vehicle lines of one contract number summed up; a terminated line -
+ * 파기 - left out of the money, paid and shipped while the contract has others).
+ */
 export interface CloudDealErp {
   contract_no: string;
   status: "진행" | "완납" | "종결";
   received_krw: number;
-  unpaid_krw: number;
+  /** null: in progress without a KRW amount (USD only) - what it owes in won is not known. */
+  unpaid_krw: number | null;
   paid_date: string | null;
   shipped: boolean;
   out_date: string | null;
@@ -83,7 +95,14 @@ export interface CloudErpCandidate {
 export interface CloudStageHint {
   to: 7 | 10 | 13;
   why: "입금 확인" | "완납 확인" | "출고";
+  /** The ERP's figure: what it received (7), the contract amount (10); null for 13. */
   amount_krw: number | null;
+  /**
+   * What the stage dialog should add to the deal's received amount (it adds what it is given): for a deal in KRW and
+   * hints 7 · 10, the ERP's figure minus what the deal received already - null when nothing is left, for a deal in
+   * another currency (or none) and for 13.
+   */
+  add_krw: number | null;
   date: string | null;
 }
 
@@ -163,7 +182,8 @@ export async function buildCustomers(db: Db, now: Date, opts: BuildCustomersOpti
     customer_id: string; name: string | null; phone: string | null; country: string | null; language: string | null; channel: string | null; quote_currency: string | null;
     created_at: Date | string | null; last_inbound_at: Date | string | null; tg_user_id: string | null; consent: string | null;
     n_in: number; n_out: number; n_echo: number; n_open: number; n_inq: number; n_disp: number;
-    buyer_code: string | null; buyer_how: CloudCustomerCard["buyer_how"]; full_wa: string | null; full_phone: string | null; full_tg: string | null;
+    buyer_code: string | null; buyer_in_erp: boolean; buyer_how: CloudCustomerCard["buyer_how"]; buyer_unlinked: boolean;
+    full_wa: string | null; full_phone: string | null; full_tg: string | null;
   }>(
     `SELECT c.customer_id, c.data->>'name' AS name, c.data->>'phone' AS phone, c.country, c.data->>'language' AS language, c.channel,
             c.data->>'quote_currency' AS quote_currency,
@@ -176,7 +196,8 @@ export async function buildCustomers(db: Db, now: Date, opts: BuildCustomersOpti
             (SELECT count(*) FILTER (WHERE direction = 'in' AND state = 'open') FROM crm_messages m WHERE m.customer_id = c.customer_id)::int AS n_open,
             (SELECT count(*) FROM crm_inquiries q WHERE q.customer_id = c.customer_id)::int AS n_inq,
             (SELECT count(*) FROM crm_dispatches d WHERE d.data->'recipient_ids' @> jsonb_build_array(c.customer_id))::int AS n_disp,
-            b.code AS buyer_code, CASE WHEN b.code IS NOT NULL THEN l.how END AS buyer_how,
+            l.buyer_code, b.code IS NOT NULL AS buyer_in_erp, CASE WHEN l.buyer_code IS NOT NULL THEN l.how END AS buyer_how,
+            coalesce(l.how = 'manual' AND l.buyer_code IS NULL, false) AS buyer_unlinked,
             CASE WHEN b.code IS NOT NULL THEN (SELECT i.value FROM crm_customer_identities i WHERE i.customer_id = c.customer_id AND i.kind = 'wa_id' ORDER BY i.last_seen DESC, i.value LIMIT 1) END AS full_wa,
             CASE WHEN b.code IS NOT NULL THEN (SELECT i.value FROM crm_customer_identities i WHERE i.customer_id = c.customer_id AND i.kind = 'phone_e164' ORDER BY i.last_seen DESC, i.value LIMIT 1) END AS full_phone,
             CASE WHEN b.code IS NOT NULL THEN coalesce(t.tg_user_id::text, (SELECT i.value FROM crm_customer_identities i WHERE i.customer_id = c.customer_id AND i.kind = 'tg_user_id' ORDER BY i.last_seen DESC, i.value LIMIT 1)) END AS full_tg
@@ -206,13 +227,15 @@ export async function buildCustomers(db: Db, now: Date, opts: BuildCustomersOpti
       counts: { in: r.n_in, out: r.n_out, echo: r.n_echo, open: r.n_open, inquiries: r.n_inq, dispatches: r.n_disp },
       last_at: lastAt.get(id) ?? null,
       buyer_code: r.buyer_code,
+      buyer_in_erp: r.buyer_in_erp === true,
       buyer_how: r.buyer_code ? r.buyer_how : null,
-      phone_full: r.buyer_code ? plusDigits(r.full_wa ?? r.full_phone) : null,
-      tg_user_id: r.buyer_code && r.full_tg && /^[1-9][0-9]{0,19}$/u.test(r.full_tg) ? r.full_tg : null,
+      buyer_unlinked: r.buyer_unlinked === true,
+      phone_full: r.buyer_in_erp === true ? plusDigits(r.full_wa ?? r.full_phone) : null,
+      tg_user_id: r.buyer_in_erp === true && r.full_tg && /^[1-9][0-9]{0,19}$/u.test(r.full_tg) ? r.full_tg : null,
     }];
   });
   const listedIds = new Set(customers.map((c) => c.customer_id));
-  const buyerOf = new Map(customers.filter((c) => c.buyer_code !== null).map((c) => [c.customer_id, c.buyer_code!]));
+  const buyerOf = new Map(customers.filter((c) => c.buyer_in_erp && c.buyer_code !== null).map((c) => [c.customer_id, c.buyer_code!]));
   const dealList = await withErp(db, listed.filter((d) => listedIds.has(d.customer_id)), buyerOf);
 
   const { rows: disp } = await db.query<{
@@ -255,35 +278,44 @@ export async function buildCustomers(db: Db, now: Date, opts: BuildCustomersOpti
   };
 }
 
-/** One contract number's lines (a contract may cover several vehicles) as a deal sees it. */
+/**
+ * One contract number's lines (a contract may cover several vehicles) as a deal sees it. A terminated line (파기) is
+ * left out of the money, the dates, paid and shipped while the contract has other lines - a cancelled vehicle never
+ * holds back 완납 확인 or 출고 of the rest; a contract whose lines are all terminated is read as it is (and suggests nothing).
+ */
 function dealErp(no: string, lines: readonly ContractRow[]): CloudDealErp & { last_paid_date: string | null; amount_krw: number | null; paid: boolean; terminated: boolean } {
   const max = (xs: Array<string | null>) => xs.reduce<string | null>((m, x) => (x !== null && (m === null || x > m) ? x : m), null);
   const status = lines.some((l) => l.status === "진행") ? "진행" : lines.some((l) => l.status === "완납") ? "완납" : "종결";
-  const amounts = lines.map((l) => (l.amount_krw === null ? null : Number(l.amount_krw)));
-  const received_krw = lines.reduce((s, l) => s + Number(l.received_krw ?? 0), 0);
-  const terminated = lines.every((l) => l.close_kind === "terminated");
+  const live = lines.filter((l) => l.close_kind !== "terminated");
+  const terminated = live.length === 0;
+  const basis = terminated ? lines : live;
+  const amounts = basis.map((l) => (l.amount_krw === null ? null : Number(l.amount_krw)));
+  const unpaid = basis.map((l) => contractUnpaid({ status: l.status, amount_krw: l.amount_krw === null ? null : Number(l.amount_krw), received_krw: Number(l.received_krw ?? 0) }));
   return {
     contract_no: no,
     status,
-    received_krw,
-    unpaid_krw: lines.reduce((s, l) => s + contractUnpaid({ status: l.status, amount_krw: l.amount_krw === null ? null : Number(l.amount_krw), received_krw: Number(l.received_krw ?? 0) }), 0),
-    paid_date: status === "진행" ? null : max(lines.map((l) => l.paid_date)),
-    shipped: lines.every((l) => l.shipped === true),
-    out_date: max(lines.map((l) => l.out_date)),
-    last_paid_date: max(lines.map((l) => l.last_paid_date)),
+    received_krw: basis.reduce((s, l) => s + Number(l.received_krw ?? 0), 0),
+    // an unknown amount (USD only, in progress) counts as nothing; all unknown: null
+    unpaid_krw: unpaid.some((u) => u !== null) ? unpaid.reduce<number>((s, u) => s + (u ?? 0), 0) : null,
+    paid_date: status === "진행" ? null : max(basis.map((l) => l.paid_date)),
+    shipped: basis.every((l) => l.shipped === true),
+    out_date: max(basis.map((l) => l.out_date)),
+    last_paid_date: max(basis.map((l) => l.last_paid_date)),
     amount_krw: amounts.some((a) => a !== null) ? amounts.reduce<number>((s, a) => s + (a ?? 0), 0) : null,
     // paid in full: 완납, or closed as final (완결 = paid and shipped)
-    paid: lines.every((l) => l.status === "완납" || (l.status === "종결" && l.close_kind === "final")),
+    paid: basis.every((l) => l.status === "완납" || (l.status === "종결" && l.close_kind === "final")),
     terminated,
   };
 }
 
 /**
  * The deals with their ERP suggestions (Q94): `erp` when erp_ref names an imported contract; `erp_candidates` (up to 5,
- * newest first) for a deal without one - contracts of its customer's buyer with a number, not terminated, held by no
- * deal; `stage_hint` for a deal still open or on hold - the first of: money received and stage < 7 → 7 입금 확인
- * (received, last payment day), paid in full and stage < 10 → 10 완납 확인 (contract amount, paid day), shipped and stage
- * < 13 → 13 출고 (out day). A terminated contract suggests nothing.
+ * newest first - one day's numbers as numbers, "…-10" before "…-9") for a deal without one - contracts of its
+ * customer's buyer with a number, not terminated, held by no deal; `stage_hint` for a deal still open or on hold - the
+ * first of: money received and stage < 7 → 7 입금 확인 (received, last payment day), paid in full and stage < 10 → 10
+ * 완납 확인 (contract amount, paid day), shipped and stage < 13 → 13 출고 (out day). A terminated contract suggests
+ * nothing. `add_krw` is what the stage dialog may add to the deal's received amount without counting money twice:
+ * for a deal in KRW, the ERP's figure minus what the deal received already (7 and 10 only; null when nothing is left).
  */
 async function withErp(db: Db, list: readonly Deal[], buyerOf: ReadonlyMap<string, string>): Promise<CloudDeal[]> {
   if (!list.length) return [];
@@ -302,23 +334,32 @@ async function withErp(db: Db, list: readonly Deal[], buyerOf: ReadonlyMap<strin
            FROM crm_erp_contracts k
           WHERE k.buyer_code = ANY($1::text[]) AND k.contract_no IS NOT NULL AND k.close_kind IS DISTINCT FROM 'terminated'
             AND NOT EXISTS (SELECT 1 FROM crm_deals d WHERE d.erp_ref = k.contract_no)
-          GROUP BY k.buyer_code, k.contract_no`,
+          GROUP BY k.buyer_code, k.contract_no
+          ORDER BY max(k.contract_date) DESC NULLS LAST, length(k.contract_no) DESC, k.contract_no DESC`,
         [needs],
       )
     : { rows: [] };
+  // newest first as the query orders them
   const candidatesOf = new Map<string, CloudErpCandidate[]>();
   for (const r of open) candidatesOf.set(r.buyer_code, [...(candidatesOf.get(r.buyer_code) ?? []), { no: r.no, date: r.date, model: r.model, amount_krw: r.amount_krw === null ? null : Number(r.amount_krw) }]);
-  for (const xs of candidatesOf.values()) xs.sort((a, b) => (b.date ?? "").localeCompare(a.date ?? "") || b.no.localeCompare(a.no));
 
   return list.map((d) => {
     const ref = refOf.get(d.deal_id);
     const mine = ref ? linesOf.get(ref) : undefined;
     const e = mine ? dealErp(ref!, mine) : null;
+    // what the stage dialog adds to the deal's received amount: a KRW deal only, never what it holds already
+    const add = (figure: number | null): number | null => {
+      if (d.currency !== "KRW" || figure === null) return null;
+      const left = figure - Number(d.received_amount ?? 0);
+      return left > 0 ? left : null;
+    };
     let stage_hint: CloudStageHint | null = null;
     if (e && !e.terminated && MOVABLE.has(d.status)) {
-      if (e.received_krw > 0 && d.stage < 7) stage_hint = { to: 7, why: "입금 확인", amount_krw: e.received_krw, date: e.last_paid_date ?? e.paid_date };
-      else if (e.paid && d.stage < 10) stage_hint = { to: 10, why: "완납 확인", amount_krw: e.amount_krw ?? e.received_krw, date: e.paid_date };
-      else if (e.shipped && d.stage < 13) stage_hint = { to: 13, why: "출고", amount_krw: null, date: e.out_date };
+      if (e.received_krw > 0 && d.stage < 7) stage_hint = { to: 7, why: "입금 확인", amount_krw: e.received_krw, add_krw: add(e.received_krw), date: e.last_paid_date ?? e.paid_date };
+      else if (e.paid && d.stage < 10) {
+        const amount = e.amount_krw ?? e.received_krw;
+        stage_hint = { to: 10, why: "완납 확인", amount_krw: amount, add_krw: add(amount), date: e.paid_date };
+      } else if (e.shipped && d.stage < 13) stage_hint = { to: 13, why: "출고", amount_krw: null, add_krw: null, date: e.out_date };
     }
     const code = buyerOf.get(d.customer_id);
     return {

@@ -19,9 +19,10 @@ import {
   buildCloudState, checkRequest, CloudBridge, internalPrice, parseApprovers, passLine, REQUEST_KINDS, STATE_FILES, TESTS_PREFIX,
   type CloudApprovals, type CloudBridgeOptions, type CloudDone, type CloudMessages, type CloudSummary, type ErpSyncLike,
 } from "../src/cloud/bridge.js";
-import type { CloudCustomers } from "../src/cloud/customers.js";
-import { buildBuyers, MAX_BUYERS, MAX_CONTRACTS, type CloudBuyers } from "../src/cloud/buyers.js";
-import { relinkBuyers } from "../src/buyers/link.js";
+import { buildCustomers, type CloudCustomers } from "../src/cloud/customers.js";
+import { buildBuyers, MAX_BUYERS, MAX_CONTRACTS, TG_STALE_ERROR, type CloudBuyers } from "../src/cloud/buyers.js";
+import { relinkBuyers, TG_CONTACT_DECIDED_ELSEWHERE } from "../src/buyers/link.js";
+import { TG_STATUS_STALE_MS } from "../src/telegram/user/status.js";
 import { InquiryExporter, type CloudInquiries, type CloudTestFile } from "../src/cloud/inquiries.js";
 import { GcsClient, GcsError, metadataTokenProvider } from "../src/cloud/gcs.js";
 import { MqBackend } from "../src/cloud/mq-backend.js";
@@ -916,7 +917,7 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
       {
         customer_id: "C1", name: "Test Aziz", phone_last4: "4567", tg_last4: null, country: "UZ", lang: "ru", channel: "whatsapp", quote_currency: null, since: "2026-09-01T00:00:00.000Z", // its first message
         last_in_at: "2026-10-11T01:00:00.000Z", consent: null, counts: { in: 2, out: 1, echo: 0, open: 1, inquiries: 1, dispatches: 1 }, last_at: NOW.toISOString(),
-        buyer_code: null, buyer_how: null, phone_full: null, tg_user_id: null, // not linked to an ERP buyer: last four digits only (Q91)
+        buyer_code: null, buyer_in_erp: false, buyer_how: null, buyer_unlinked: false, phone_full: null, tg_user_id: null, // not linked to an ERP buyer: last four digits only (Q91)
       },
     ]);
     expect(c.deals.map((x) => [x.deal_id, x.stage, x.status])).toEqual([["D-0001", 1, "open"]]);
@@ -1149,7 +1150,7 @@ describe("Telegram customers (kit 0.9.0 receive; 0.10.0: sending refused while T
     expect(card).toEqual({
       customer_id: C, name: "Rustam Testov", phone_last4: null, tg_last4: "1234", country: null, lang: "ru", channel: "telegram", quote_currency: null, since: "2026-10-11T00:30:00.000Z",
       last_in_at: "2026-10-11T02:40:00.000Z", consent: null, counts: { in: 3, out: 0, echo: 1, open: 3, inquiries: 1, dispatches: 0 }, last_at: "2026-10-11T02:40:00.000Z",
-      buyer_code: null, buyer_how: null, phone_full: null, tg_user_id: null,
+      buyer_code: null, buyer_in_erp: false, buyer_how: null, buyer_unlinked: false, phone_full: null, tg_user_id: null,
     });
     expect(state.customers.customers.find((c) => c.customer_id === "C1")).toMatchObject({ tg_last4: null, last_in_at: "2026-10-11T01:00:00.000Z" });
     // inquiries.json: source telegram, the customer with channel and tail, the text masked
@@ -1520,11 +1521,14 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     await seedErp();
     await kzCustomer();
     await tgContacts();
-    await db.query("INSERT INTO crm_tg_account_status (id, data) VALUES (1, $1)", [JSON.stringify({ connected: true, account: { first_name: "G9 Test", username: "g9_test_account", user_id_last4: "0001" }, contacts_synced_at: "2026-10-11T01:00:00Z", error: null, sent_today: 0 })]);
+    await db.query("INSERT INTO crm_tg_account_status (id, data) VALUES (1, $1)", [
+      JSON.stringify({ connected: true, account: { first_name: "G9 Test", username: "g9_test_account", user_id_last4: "0001" }, contacts_synced_at: "2026-10-11T01:00:00Z", error: null, sent_today: 0, at: "2026-10-11T02:59:30.000Z" }),
+    ]);
     expect(await pass(on)).toMatchObject({ buyers: 4, uploaded: ["approvals", "messages", "inquiries", "customers", "buyers", "summary"] });
     const b = buyers();
     expect(b.schema_version).toBe(1);
-    expect(b.erp).toEqual({ configured: true, file_name: "재고관리대장_원장_마감_20261010.json", close_date: "2026-10-10", imported_at: IMPORTED_AT, status: "ok", error: null, buyers: 4, contracts: 6, age_bands: { watch: 30, long: 40, bad: 60 } });
+    // a ledger imported before, no ERP folder on this VM (no [지금 불러오기])
+    expect(b.erp).toEqual({ configured: true, folder: false, file_name: "재고관리대장_원장_마감_20261010.json", close_date: "2026-10-10", imported_at: IMPORTED_AT, status: "ok", error: null, buyers: 4, contracts: 6, age_bands: { watch: 30, long: 40, bad: 60 } });
     expect(b.telegram).toEqual({ send_enabled: true, connected: true, account: { first_name: "G9 Test", username: "g9_test_account", user_id_last4: "0001" }, contacts_synced_at: "2026-10-11T01:00:00.000Z", error: null });
     expect(b.buyers.map((x) => [x.code, x.country])).toEqual([[AE, "UAE"], [OTHER, "카자흐스탄"], [KZ, "카자흐스탄"], [LEGACY, null]]);
     expect(buyerOf(KZ)).toEqual({
@@ -1553,7 +1557,9 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
       code: LEGACY, iso: null, country: null, name: LEGACY, phone: null, messenger: null, email: null, aliases: [], legacy: true, customers: [], whatsapp: null, telegram: null, contracts: [],
       totals: { contracts: 0, open: 0, paid: 0, closed: 0, billed_krw: 0, received_krw: 0, unpaid_krw: 0, last_contract_date: null, last_paid_date: null, max_stock_days: null, band: null },
     });
-    expect(b.candidates).toEqual([{ tg_user_id: "7000000002", name: "Example Trading", phone: "+971500000002", username: null, buyer_code: AE, score: 1 }]);
+    // a candidate nobody confirmed: its number as a hint only (Q91); the user id is the request key
+    expect(b.candidates).toEqual([{ tg_user_id: "7000000002", name: "Example Trading", phone_hint: "+971 … 0002", username: null, buyer_code: AE, score: 1 }]);
+    expect(JSON.stringify(b)).not.toContain("971500000002");
     // a newer import that failed: the mirror (and its ledger) stays, the line says why
     await db.query("INSERT INTO crm_erp_imports (source, file_name, status, error, imported_at) VALUES ('drive', '재고관리대장_원장_마감_20261011.json', 'failed', '원장 JSON 을 읽지 못했습니다', '2026-10-11T02:00:00Z')");
     await pass(on);
@@ -1561,7 +1567,7 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     expect(buyerOf(KZ).contracts).toHaveLength(4);
   });
 
-  it("keeps buyers.json within 2,000 buyers and 20,000 contracts: the newest by contract date, and says so in erp.error", async () => {
+  it("keeps buyers.json within 2,000 buyers and 20,000 contracts: linked buyers first, then the newest by contract date; totals over all contracts; says so in erp.error", async () => {
     await seedErp();
     expect([MAX_BUYERS, MAX_CONTRACTS]).toEqual([2000, 20_000]);
     const cut = await buildBuyers(db, NOW, { maxBuyers: 2 });
@@ -1570,7 +1576,22 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     const few = await buildBuyers(db, NOW, { maxContracts: 3 });
     expect(few.buyers.map((b) => [b.code, b.contracts.map((c) => c.vid)])).toEqual([[AE, ["V5"]], [OTHER, ["V6"]], [KZ, ["V4"]], [LEGACY, []]]);
     expect(few.erp.error).toBe("화면에는 최근 계약 3건(전체 6건)만 보냅니다");
-    expect((await buildBuyers(db, NOW)).erp.error).toBeNull();
+    const full = await buildBuyers(db, NOW);
+    expect(full.erp.error).toBeNull();
+    // the totals are the buyer's whole ledger, whatever the guard leaves out of its lines
+    for (const b of few.buyers) expect(b.totals, b.code).toEqual(full.buyers.find((x) => x.code === b.code)!.totals);
+    expect(few.buyers.find((b) => b.code === KZ)!.totals).toEqual({
+      contracts: 4, open: 2, paid: 1, closed: 1, billed_krw: 62_000_000, received_krw: 30_000_000, unpaid_krw: 32_000_000, last_contract_date: "2026-10-05", last_paid_date: "2026-10-08", max_stock_days: 71, band: "bad",
+    });
+    // buyers linked to a CRM customer come first - the guard never cuts them (here the oldest, and one without contracts)
+    await kzCustomer();
+    await relinkBuyers(db, NOW); // KZC by its number
+    expect((await buildBuyers(db, NOW, { maxBuyers: 2 })).buyers.map((b) => b.code)).toEqual([AE, KZ]);
+    await new CrmRepository(db).upsertCustomer({ customer_id: "CWA-legacy01", name: "Legacy Test", channel: "whatsapp", created_at: "2026-10-01T00:00:00Z" });
+    await db.query("INSERT INTO crm_buyer_links (customer_id, buyer_code, how, by) VALUES ('CWA-legacy01', $1, 'manual', 'kim')", [LEGACY]);
+    const linked = await buildBuyers(db, NOW, { maxBuyers: 2 });
+    expect(linked.buyers.map((b) => b.code)).toEqual([KZ, LEGACY]);
+    expect(linked.buyers.find((b) => b.code === KZ)!.totals).toEqual(full.buyers.find((b) => b.code === KZ)!.totals);
   });
 
   it("Q91: the whole number and Telegram user id only on the cards of customers linked to an ERP buyer; the last four digits everywhere else; the buyer's name masked", async () => {
@@ -1781,7 +1802,7 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     request("erpSync00001", { kind: "ERP_SYNC" });
     await pass();
     expect(done("erpSync00001")).toMatchObject({ ok: false, error: "ERP 원장 폴더가 설정되어 있지 않습니다 — VM 에서 sudo g9crm erp drive <폴더 URL 또는 ID>" });
-    expect(buyers().erp).toMatchObject({ configured: false, file_name: null, status: null, error: null, buyers: 0, contracts: 0 });
+    expect(buyers().erp).toMatchObject({ configured: false, folder: false, file_name: null, status: null, error: null, buyers: 0, contracts: 0 });
     const ticks: boolean[] = [];
     const lines: string[] = [];
     let fail = false;
@@ -1794,7 +1815,8 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     };
     const b = makeBridge({ erp, log: (l) => lines.push(l) });
     await b.runOnce();
-    expect(buyers().erp.configured).toBe(true);
+    // the folder is set on this VM: [지금 불러오기] works (erp.folder), even before a first import
+    expect(buyers().erp).toMatchObject({ configured: true, folder: true, file_name: null });
     request("erpSync00002", { kind: "ERP_SYNC" });
     await b.runOnce();
     expect(done("erpSync00002")?.ok).toBe(true);
@@ -1848,11 +1870,12 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     expect(deal("D-0001")).toMatchObject({
       erp: { contract_no: "G9_20261001-1", status: "진행", received_krw: 10_000_000, unpaid_krw: 20_000_000, paid_date: null, shipped: false, out_date: null },
       erp_candidates: [],
-      stage_hint: { to: 7, why: "입금 확인", amount_krw: 10_000_000, date: "2026-10-03" },
+      // a deal without a currency: the ERP's won figure is shown, never added by the stage dialog (add_krw null)
+      stage_hint: { to: 7, why: "입금 확인", amount_krw: 10_000_000, add_krw: null, date: "2026-10-03" },
     });
     expect(deal("D-0002")).toMatchObject({
       erp: { contract_no: "G9_20260915-2", status: "완납", received_krw: 20_000_000, unpaid_krw: 0, paid_date: "2026-10-08", shipped: true, out_date: "2026-10-09" },
-      stage_hint: { to: 10, why: "완납 확인", amount_krw: 20_000_000, date: "2026-10-08" },
+      stage_hint: { to: 10, why: "완납 확인", amount_krw: 20_000_000, add_krw: null, date: "2026-10-08" },
     });
     // the link is a deal event by the approver (deal log, ERP feed); no deal moved
     expect(customers().events.find((e) => e.deal_id === "D-0001" && e.kind === "edit")).toMatchObject({ actor: `apps-script:${APPROVER}`, data: { changed: { erp_ref: { from: null, to: "G9_20261001-1" } } } });
@@ -1861,7 +1884,7 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     await deals.moveStage({ deal_id: "D-0002", stage: 10, amount: 20_000_000, paid_on: "2026-10-08", by: "kim", at });
     await deals.moveStage({ deal_id: "D-0001", stage: 7, amount: 10_000_000, paid_on: "2026-10-03", by: "kim", at });
     await pass();
-    expect(deal("D-0002").stage_hint).toEqual({ to: 13, why: "출고", amount_krw: null, date: "2026-10-09" });
+    expect(deal("D-0002").stage_hint).toEqual({ to: 13, why: "출고", amount_krw: null, add_krw: null, date: "2026-10-09" });
     expect(deal("D-0001").stage_hint).toBeNull();
     await deals.moveStage({ deal_id: "D-0002", stage: 13, by: "kim", at });
     await pass();
@@ -1876,6 +1899,155 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     expect(deal("D-0004")).toMatchObject({ erp: { contract_no: "G9_20260801-1", status: "종결", received_krw: 1_000_000, unpaid_krw: 0, paid_date: null }, erp_candidates: [], stage_hint: null });
     expect(deal("D-0005")).toMatchObject({ erp: null, erp_candidates: [], stage_hint: null });
     expect((await deals.getDeal("D-0004"))!.stage).toBe(2);
+  });
+
+  it("a USD-only contract in progress owes an unknown amount: unpaid_krw null on its line and on a deal's ERP contract, left out of the totals", async () => {
+    const id = await seedErp();
+    await contract(id, "V7", AE, { no: "G9_20261010-1", date: "2026-10-10", model: "Kia Carnival", year: 2022, amount: null, usd: 21000, received: 0, status: "진행", in: "2026-10-05" });
+    const ae = (await buildBuyers(db, NOW)).buyers.find((x) => x.code === AE)!;
+    expect(ae.contracts.map((c) => [c.vid, c.amount_krw, c.amount_usd, c.unpaid_krw])).toEqual([["V7", null, 21000, null], ["V5", 25_000_000, 18000.5, 25_000_000]]);
+    expect(ae.totals).toMatchObject({ contracts: 2, open: 2, billed_krw: 25_000_000, received_krw: 0, unpaid_krw: 25_000_000 });
+    // a deal on it: no won amount owed that anyone knows
+    await new CrmRepository(db).upsertCustomer({ customer_id: "CWA-ae0001", name: "Emirati Test", channel: "whatsapp", created_at: "2026-10-01T00:00:00Z" });
+    await new MessageRepository(db).linkIdentity("wa_id", "971500000001", "CWA-ae0001", "2026-10-01T00:00:00Z");
+    await relinkBuyers(db, NOW);
+    await new DealRepository(db).create({ customer_id: "CWA-ae0001", title: "카니발", by: "kim", at: "2026-10-11T02:00:00.000Z" }); // D-0001
+    await db.query("UPDATE crm_deals SET erp_ref = 'G9_20261010-1' WHERE deal_id = 'D-0001'");
+    expect((await buildCustomers(db, NOW)).deals.find((d) => d.deal_id === "D-0001")!.erp).toEqual({
+      contract_no: "G9_20261010-1", status: "진행", received_krw: 0, unpaid_krw: null, paid_date: null, shipped: false, out_date: null,
+    });
+  });
+
+  it("one day's contract numbers sort as numbers (…-10 before …-9): the buyer's lines and a deal's ERP candidates", async () => {
+    const id = await seedErp();
+    await contract(id, "V8", OTHER, { no: "G9_20261008-9", date: "2026-10-08", model: "Kia K8", year: 2022, amount: 30_000_000, received: 0, status: "진행", in: "2026-09-25" });
+    await contract(id, "V9", OTHER, { no: "G9_20261008-10", date: "2026-10-08", model: "Kia K3", year: 2022, amount: 15_000_000, received: 0, status: "진행", in: "2026-09-25" });
+    expect((await buildBuyers(db, NOW)).buyers.find((x) => x.code === OTHER)!.contracts.map((c) => c.no)).toEqual(["G9_20261008-10", "G9_20261008-9", "G9_20261008-1"]);
+    await new CrmRepository(db).upsertCustomer({ customer_id: "CWA-other01", name: "Other Test", channel: "whatsapp", created_at: "2026-10-01T00:00:00Z" });
+    await new MessageRepository(db).linkIdentity("wa_id", "77000000003", "CWA-other01", "2026-10-01T00:00:00Z");
+    await relinkBuyers(db, NOW);
+    await new DealRepository(db).create({ customer_id: "CWA-other01", title: "K 시리즈", by: "kim", at: "2026-10-11T02:00:00.000Z" }); // D-0001
+    expect((await buildCustomers(db, NOW)).deals.find((d) => d.deal_id === "D-0001")!.erp_candidates.map((x) => x.no)).toEqual(["G9_20261008-10", "G9_20261008-9", "G9_20261008-1"]);
+  });
+
+  it("a person's decision about a customer wins in buyers.json: its contact is no longer the buyer's Telegram once the customer is linked to another buyer or unlinked, and a draft to the buyer is refused", async () => {
+    await seedTelegram(db);
+    await seedErp();
+    await tgContacts(); // 7000000001 has the Kazakh buyer's number
+    await tgCustomer("CTG-cust0001", "7000000001", "Kazakh Contact");
+    await pass(on);
+    expect(buyerOf(KZ).telegram).toEqual({ user_id: "7000000001", username: "kz_contact01", phone: "+77000000001", customer_id: "CTG-cust0001" });
+    expect(card("CTG-cust0001")).toMatchObject({ buyer_code: KZ, buyer_how: "tg_contact", tg_user_id: "7000000001" });
+    // staff: this person is the other Kazakh buyer's - the contact matched by number no longer reaches the first buyer
+    request("decide000001", { kind: "BUYER_LINK", customer_id: "CTG-cust0001", buyer_code: OTHER });
+    await pass(on);
+    request("decide000002", { kind: "BUYER_TG_DRAFT", buyer_code: KZ, text: "Hello" });
+    await pass(on);
+    expect(answers(["decide000001", "decide000002"])).toEqual({ decide000001: "ok", decide000002: TG_CONTACT_DECIDED_ELSEWHERE });
+    expect(buyerOf(KZ).telegram).toBeNull();
+    expect(buyerOf(OTHER).telegram).toEqual({ user_id: "7000000001", username: null, phone: null, customer_id: "CTG-cust0001" });
+    // unlinked by a person: nobody's Telegram
+    request("decide000003", { kind: "BUYER_UNLINK", customer_id: "CTG-cust0001" });
+    await pass(on);
+    expect([buyerOf(KZ).telegram, buyerOf(OTHER).telegram]).toEqual([null, null]);
+    expect((await new CrmRepository(db).listDispatches()).filter((d) => d.channel === "telegram" && d.kind === "draft")).toEqual([]);
+  });
+
+  it("customers.json shows a person's decisions as they are: an unlink (buyer_unlinked) and a link to a code the ERP dropped (buyer_in_erp false, no whole numbers)", async () => {
+    await seedTelegram(db);
+    await seedErp();
+    await tgContacts();
+    await tgCustomer("CTG-cust0001", "7000000001", "Kazakh Contact");
+    await pass(on);
+    expect(card("CTG-cust0001")).toMatchObject({ buyer_code: KZ, buyer_in_erp: true, buyer_how: "tg_contact", buyer_unlinked: false, tg_user_id: "7000000001" });
+    request("cards0000001", { kind: "BUYER_UNLINK", customer_id: "CTG-cust0001" });
+    await pass(on);
+    expect(card("CTG-cust0001")).toMatchObject({ buyer_code: null, buyer_in_erp: false, buyer_how: null, buyer_unlinked: true, phone_full: null, tg_user_id: null });
+    // linked by hand to a buyer the ERP then drops (no buyer lists the code as an alias): shown as it is, no whole numbers
+    request("cards0000002", { kind: "BUYER_LINK", customer_id: "CTG-cust0001", buyer_code: OTHER });
+    await pass(on);
+    expect(card("CTG-cust0001")).toMatchObject({ buyer_code: OTHER, buyer_in_erp: true, buyer_how: "manual", buyer_unlinked: false, tg_user_id: "7000000001" });
+    await db.query("DELETE FROM crm_erp_contracts WHERE buyer_code = $1", [OTHER]);
+    await db.query("DELETE FROM crm_erp_buyers WHERE code = $1", [OTHER]);
+    await relinkBuyers(db, NOW);
+    await pass(on);
+    expect(card("CTG-cust0001")).toMatchObject({ buyer_code: OTHER, buyer_in_erp: false, buyer_how: "manual", buyer_unlinked: false, phone_full: null, tg_user_id: null, tg_last4: "0001" });
+    expect(buyers().buyers.map((b) => b.code)).not.toContain(OTHER);
+    expect(JSON.stringify(customers())).not.toContain("7000000001");
+  });
+
+  it("stage hints: add_krw - what the stage dialog may add to a KRW deal's received amount without counting money twice; the ERP figure stays in amount_krw", async () => {
+    await seedErp();
+    await kzCustomer();
+    const deals = new DealRepository(db);
+    const at = "2026-10-11T02:00:00.000Z";
+    await deals.create({ customer_id: KZC, title: "쏘렌토 2021", currency: "KRW", by: "kim", at }); // D-0001
+    await deals.create({ customer_id: KZC, title: "포터2 2020", currency: "USD", by: "kim", at }); // D-0002
+    await pass();
+    request("hint00000001", { kind: "DEAL_ERP_LINK", deal_id: "D-0001", contract_no: "G9_20261001-1" });
+    request("hint00000002", { kind: "DEAL_ERP_LINK", deal_id: "D-0002", contract_no: "G9_20260915-2" });
+    await pass();
+    expect(answers(["hint00000001", "hint00000002"])).toEqual({ hint00000001: "ok", hint00000002: "ok" });
+    const deal = (dealId: string) => customers().deals.find((d) => d.deal_id === dealId)!;
+    expect(deal("D-0001").stage_hint).toEqual({ to: 7, why: "입금 확인", amount_krw: 10_000_000, add_krw: 10_000_000, date: "2026-10-03" });
+    expect(deal("D-0002").stage_hint).toEqual({ to: 7, why: "입금 확인", amount_krw: 20_000_000, add_krw: null, date: "2026-10-08" }); // a USD deal: shown, never added
+    // staff take the payment; the ERP then has the contract paid in full: only what the deal has not received yet
+    await deals.moveStage({ deal_id: "D-0001", stage: 7, amount: 10_000_000, paid_on: "2026-10-03", by: "kim", at });
+    await db.query("UPDATE crm_erp_contracts SET received_krw = 30000000, status = '완납', paid_date = '2026-10-10', last_paid_date = '2026-10-10' WHERE erp_vid = 'V1'");
+    await pass();
+    expect(deal("D-0001").stage_hint).toEqual({ to: 10, why: "완납 확인", amount_krw: 30_000_000, add_krw: 20_000_000, date: "2026-10-10" });
+    await deals.moveStage({ deal_id: "D-0001", stage: 10, amount: deal("D-0001").stage_hint!.add_krw!, paid_on: "2026-10-10", by: "kim", at });
+    expect((await deals.getDeal("D-0001"))!.received_amount).toBe(30_000_000);
+    await pass();
+    expect(deal("D-0001").stage_hint).toBeNull(); // not shipped yet
+  });
+
+  it("a terminated vehicle of a contract never holds back 완납 확인 or 출고 of the rest: paid and shipped over the lines not terminated", async () => {
+    const id = await seedErp();
+    await kzCustomer();
+    // one contract of two vehicles: one sold, paid and shipped; the other terminated (파기)
+    await contract(id, "VA", KZ, { no: "G9_20261002-1", date: "2026-10-02", model: "Kia Ray", year: 2021, amount: 10_000_000, received: 10_000_000, lastPaid: "2026-10-08", status: "완납", paid: "2026-10-08", in: "2026-09-01", out: "2026-10-09", shipped: true });
+    await contract(id, "VB", KZ, { no: "G9_20261002-1", date: "2026-10-02", model: "Kia Morning", year: 2020, amount: 8_000_000, received: 0, status: "종결", close: "terminated", in: "2026-09-01" });
+    const deals = new DealRepository(db);
+    const at = "2026-10-11T02:00:00.000Z";
+    await deals.create({ customer_id: KZC, title: "레이 · 모닝", stage: 7, by: "kim", at }); // D-0001
+    await pass();
+    request("hint00000003", { kind: "DEAL_ERP_LINK", deal_id: "D-0001", contract_no: "G9_20261002-1" });
+    await pass();
+    expect(done("hint00000003")?.ok).toBe(true);
+    const deal = () => customers().deals.find((d) => d.deal_id === "D-0001")!;
+    expect(deal().erp).toEqual({ contract_no: "G9_20261002-1", status: "완납", received_krw: 10_000_000, unpaid_krw: 0, paid_date: "2026-10-08", shipped: true, out_date: "2026-10-09" });
+    expect(deal().stage_hint).toEqual({ to: 10, why: "완납 확인", amount_krw: 10_000_000, add_krw: null, date: "2026-10-08" });
+    await deals.moveStage({ deal_id: "D-0001", stage: 10, by: "kim", at });
+    await pass();
+    expect(deal().stage_hint).toEqual({ to: 13, why: "출고", amount_krw: null, add_krw: null, date: "2026-10-09" });
+  });
+
+  it("the company Telegram account's line is the tg-user service's status while fresh; a stopped service (status older than its staleness limit) shows no connection and says so, without rewriting buyers.json every pass", async () => {
+    const account = { first_name: "G9 Test", username: "g9_test_account", user_id_last4: "0001" };
+    const status = (at: Date, extra: Record<string, unknown> = {}) =>
+      db.query("INSERT INTO crm_tg_account_status (id, data) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data", [
+        JSON.stringify({ connected: true, account, contacts_synced_at: "2026-10-11T01:00:00Z", error: null, at: at.toISOString(), ...extra }),
+      ]);
+    const ago = (ms: number) => new Date(NOW.getTime() - ms);
+    await status(ago(60_000));
+    expect((await buildBuyers(db, NOW)).telegram).toEqual({ send_enabled: false, connected: true, account, contacts_synced_at: "2026-10-11T01:00:00.000Z", error: null });
+    await status(ago(60_000), { connected: false, error: "Telegram 세션이 끊겼습니다 — 다시 로그인" });
+    expect((await buildBuyers(db, NOW)).telegram).toMatchObject({ connected: false, error: "Telegram 세션이 끊겼습니다 — 다시 로그인" });
+    // the service stopped writing: its last word is not the account's state any more
+    expect(TG_STALE_ERROR).toBe("g9-crm-tg-user 상태가 3분 넘게 갱신되지 않았습니다 — sudo g9crm tg user");
+    await status(ago(TG_STATUS_STALE_MS + 1000));
+    expect((await buildBuyers(db, NOW)).telegram).toEqual({ send_enabled: false, connected: null, account, contacts_synced_at: "2026-10-11T01:00:00.000Z", error: TG_STALE_ERROR });
+    // the same words pass after pass: buyers.json is not uploaded again while the service stays down
+    let t = NOW.getTime();
+    const b = makeBridge({ now: () => new Date(t) });
+    await b.runOnce();
+    expect(buyers().telegram).toMatchObject({ connected: null, error: TG_STALE_ERROR });
+    t += 60_000;
+    expect((await b.runOnce()).uploaded).toEqual([]);
+    // a row the service never wrote (only a contacts-sync request): nothing either way
+    await db.query("UPDATE crm_tg_account_status SET data = $1", [JSON.stringify({ sync_requested: "2026-10-11T02:00:00Z" })]);
+    expect((await buildBuyers(db, NOW)).telegram).toEqual({ send_enabled: false, connected: null, account: null, contacts_synced_at: null, error: null });
   });
 
   it("writes buyers.json only when it changed, and relinks every 5 minutes (a new number is linked on the next relink, not before)", async () => {

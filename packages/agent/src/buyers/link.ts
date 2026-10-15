@@ -8,24 +8,36 @@
  *   how = tg_contact  the customer's Telegram user id (identity tg_user_id) is a contact of the company account matched
  *                     to a buyer by phone, username or by a person (crm_tg_account_contacts.match phone · username · manual)
  *   how = manual      set on the screen (BUYER_LINK); a manual unlink (BUYER_UNLINK) is a manual row without a buyer.
- *                     A manual row wins: relinkBuyers never changes or removes it.
+ *                     A manual row wins: relinkBuyers never changes or removes it - except to follow the ERP renaming
+ *                     a buyer (below) - and a customer a person put with another buyer or with none is never a
+ *                     buyer's Telegram customer through a matched contact (telegramCustomerForBuyer, cloud/buyers.ts).
  *
  * Contacts (rows Part B's contacts sync stored; relinkBuyers re-matches the ones nobody decided on - match null, phone,
  * username or name - and never touches manual or dismissed ones):
  *   phone     the contact's phone_e164 is in exactly one buyer's phones
  *   username  the buyer's messenger field holds @name / t.me/name equal (case-insensitive) to the contact's username
- *   name      a candidate only: the normalised name (letters and digits, case- and diacritic-folded, token-sorted) has a
- *             Dice coefficient on bigrams ≥ 0.85 with the buyer's name or one of its aliases, and the country of the
- *             contact's calling code is the buyer's ISO (unknown country or a buyer without ISO: no candidate). A person
- *             confirms it (TG_CONTACT_LINK → manual) or dismisses it (TG_CONTACT_DISMISS → dismissed).
+ *             (not a handle inside another site's link or a link's query string, not "@name.more" - normalizeName ·
+ *             messengerUsernames)
+ *   name      a candidate only: the normalised name (letters and digits, case- and diacritic-folded - also ı → i,
+ *             ə → e, ß → ss -, legal-form and trade words left out, token-sorted; no transliteration between scripts:
+ *             a Cyrillic or Arabic name never matches a Latin one) has a Dice coefficient on bigrams ≥ 0.85 with the
+ *             buyer's name or one of its aliases, and the country of the contact's calling code is the buyer's ISO
+ *             (unknown country or a buyer without ISO: no candidate). A person confirms it (TG_CONTACT_LINK → manual)
+ *             or dismisses it (TG_CONTACT_DISMISS → dismissed).
  * A phone in two or more buyers' phones links nothing (counted in RelinkReport.ambiguous); a customer whose numbers and
  * Telegram contact name different buyers is not linked either. No customer is created here (telegramCustomerForBuyer
  * creates one when staff write to a buyer, BUYER_TG_DRAFT).
  *
- * Cost: a handful of statements per run (four reads, at most three batched writes) under one advisory lock, so the
- * cloud-sync pass can run it every 5 minutes and the ERP import (Part A) and the contacts sync (Part B) after each run.
- * Nothing here logs; names, numbers and ids stay in the CRM DB.
+ * The ERP renames a buyer (a new code, the old one kept in its aliases): a person's link of a customer (manual row) or
+ * of a contact (match manual) naming a code the mirror no longer has moves to the one buyer that lists that code as an
+ * alias - still manual, `by` and `at` unchanged (the person's decision, re-addressed; RelinkReport.moved). With no such
+ * buyer, or two, the row stays as the person left it; customers.json shows its code with buyer_in_erp false.
+ *
+ * Cost: a handful of statements per run (four reads, at most three batched writes, two more when a renamed code is
+ * followed) under one advisory lock, so the cloud-sync pass can run it every 5 minutes and the ERP import (Part A) and
+ * the contacts sync (Part B) after each run. Nothing here logs; names, numbers and ids stay in the CRM DB.
  */
+import { BUYER_FORM_WORDS } from "../messages/aliases.js";
 import type { Db, Queryable } from "../storage/db.js";
 import { CrmRepository } from "../storage/repository.js";
 import { TelegramRepository } from "../storage/telegram.js";
@@ -38,6 +50,8 @@ export interface RelinkReport {
   contacts: { phone: number; username: number; name: number };
   /** Phones that belong to more than one buyer (nothing linked for them). */
   ambiguous: number;
+  /** A person's links (customer rows and contacts) moved from a code the ERP renamed to the buyer that lists it as an alias. */
+  moved: number;
 }
 
 export type LinkHow = "phone" | "tg_contact" | "manual";
@@ -97,23 +111,58 @@ const CALLING_CODES: Readonly<Record<string, readonly string[]>> = {
 
 const digitsOf = (v: string | null | undefined): string => (v ?? "").replace(/\D/gu, "");
 
+/** The calling code of an international number (digits, with or without "+"): the longest prefix the table has; null when unknown. */
+export function callingCode(phone: string | null | undefined): string | null {
+  const d = digitsOf(phone);
+  if (d.length < 7 || d.startsWith("0")) return null;
+  for (let n = 3; n >= 1; n -= 1) if (CALLING_CODES[d.slice(0, n)]) return d.slice(0, n);
+  return null;
+}
+
 /** The countries of an international number's calling code (digits, with or without "+"); [] when unknown. */
 export function callingCountries(phone: string | null | undefined): string[] {
+  const code = callingCode(phone);
+  return code ? [...CALLING_CODES[code]!] : [];
+}
+
+/**
+ * A number shown without its middle, for people nobody has linked to a buyer yet (Q91: the whole number only for
+ * buyers and linked customers): "+971 … 0002" (calling code, last four digits), "… 0002" when the code is unknown;
+ * null without a number.
+ */
+export function phoneHint(phone: string | null | undefined): string | null {
   const d = digitsOf(phone);
-  if (d.length < 7 || d.startsWith("0")) return [];
-  for (let n = 3; n >= 1; n -= 1) {
-    const hit = CALLING_CODES[d.slice(0, n)];
-    if (hit) return [...hit];
-  }
-  return [];
+  if (d.length < 4) return null;
+  const code = callingCode(d);
+  return `${code ? `+${code} ` : ""}… ${d.slice(-4)}`;
 }
 
 // ------------------------------------------------------------------ names and usernames
 
-/** Letters and digits only, case- and diacritic-folded, words sorted: "Tëst  BUYER-1" → "1 buyer test". */
+/** Latin letters NFKD does not take apart (Turkish dotless i, Azerbaijani schwa, sharp s, …), lower case. */
+const FOLD: Readonly<Record<string, string>> = { ı: "i", ə: "e", ß: "ss", ø: "o", đ: "d", ł: "l", ħ: "h", æ: "ae", œ: "oe", þ: "th" };
+const FOLD_RE = /[ıəßøđłħæœþ]/gu;
+/** Modifier letters written as apostrophes inside a word (Uzbek oʻ / gʻ, ʼ): no letter of the name. */
+const MODIFIER_APOSTROPHES = /[\u02b9-\u02bf]/gu;
+
+/** Case and diacritics folded: NFKD without its marks (ё → е, й → и, ş → s), lower case, ı → i, ə → e, ß → ss, ø → o …. */
+const fold = (s: string): string =>
+  s.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase().replace(FOLD_RE, (c) => FOLD[c] ?? c).replace(MODIFIER_APOSTROPHES, "");
+
+let formWords: ReadonlySet<string> | null = null;
+/** BUYER_FORM_WORDS folded as names are ("трейд" → "треид"). */
+const folded = (): ReadonlySet<string> => (formWords ??= new Set([...BUYER_FORM_WORDS].map(fold)));
+
+/**
+ * A name as the matching compares it: letters and digits only, case- and diacritic-folded (NFKD, and ı → i, ə → e,
+ * ß → ss, ø → o …), without legal-form and trade words (messages/aliases.ts BUYER_FORM_WORDS: "LLC", "TRADING",
+ * "MOTORS", "ТОО"; all of them when nothing else is left), words sorted: "Tëst  BUYER-1" → "1 buyer test", "ALI
+ * HASSAN TRADING LLC" → "ali hassan". Scripts are not transliterated ("Алексей" is not "Aleksei").
+ */
 export function normalizeName(s: string | null | undefined): string {
-  const folded = (s ?? "").normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase();
-  return folded.split(/[^\p{L}\p{N}]+/u).filter(Boolean).sort().join(" ");
+  const words = fold(s ?? "").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const named = words.filter((w) => !folded().has(w));
+  return (named.length ? named : words).sort().join(" ");
 }
 
 type Bigrams = { grams: Map<string, number>; n: number; text: string };
@@ -148,12 +197,22 @@ const withoutIso = (s: string): string => s.replace(/^[A-Z]{2}\.(?=\S)/u, "");
 /** t.me paths that are no username. */
 const NOT_USERNAMES = new Set(["joinchat", "addstickers", "addemoji", "addlist", "addtheme", "share", "proxy", "socks", "setlanguage", "confirmphone", "contact", "login", "invoice", "boost"]);
 
-/** Telegram usernames (lower case, without "@") written in a buyer's messenger field as @name or t.me/name. */
+/** A link: a scheme ("https://…") or a host with a path ("t.me/…", "instagram.com/@…"), up to the next space. */
+const LINK_RE = /[a-z][a-z0-9+.-]*:\/\/\S*|(?<![\p{L}\p{N}_@.-])(?:[a-z0-9-]+\.)+[a-z]{2,}\/\S*/giu;
+
+/**
+ * Telegram usernames (lower case, without "@") written in a buyer's messenger field as @name or t.me/name. Not a
+ * handle that goes on with a dot ("Instagram @johnny.store" - Telegram names have none; a full stop after a name is
+ * fine), an @ inside a link (another site's "instagram.com/@name", a query string "t.me/john?start=@ref") or an
+ * e-mail address.
+ */
 export function messengerUsernames(messenger: string | null | undefined): string[] {
   const s = messenger ?? "";
   const out = new Set<string>();
-  for (const m of s.matchAll(/(?<![A-Za-z0-9_@.])@([A-Za-z][A-Za-z0-9_]{3,31})(?![A-Za-z0-9_])/gu)) out.add(m[1]!.toLowerCase());
-  for (const m of s.matchAll(/(?<![A-Za-z0-9_])(?:t|telegram)\.me\/(?:s\/)?@?([A-Za-z][A-Za-z0-9_]{3,31})(?![A-Za-z0-9_])/giu)) out.add(m[1]!.toLowerCase());
+  for (const m of s.replace(LINK_RE, " ").matchAll(/(?<![A-Za-z0-9_@.])@([A-Za-z][A-Za-z0-9_]{3,31})(?![A-Za-z0-9_]|\.[A-Za-z0-9_])/gu)) out.add(m[1]!.toLowerCase());
+  // t.me paths of the links without their query strings and fragments
+  const paths = s.replace(LINK_RE, (link) => link.replace(/[?#].*$/u, ""));
+  for (const m of paths.matchAll(/(?<![A-Za-z0-9_])(?:t|telegram)\.me\/(?:s\/)?@?([A-Za-z][A-Za-z0-9_]{3,31})(?![A-Za-z0-9_])/giu)) out.add(m[1]!.toLowerCase());
   return [...out].filter((u) => !NOT_USERNAMES.has(u));
 }
 
@@ -269,25 +328,71 @@ async function underLock<T>(q: Queryable, fn: (tx: Queryable) => Promise<T>): Pr
 
 const textList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
-/** Re-apply the automatic links; manual links and unlinks are never changed. */
+/** Re-apply the automatic links; manual links and unlinks are never changed (only re-addressed when the ERP renames a buyer). */
 export async function relinkBuyers(q: Queryable, now: Date): Promise<RelinkReport> {
   return underLock(q, (tx) => relinkIn(tx, now));
 }
 
+/**
+ * A code the mirror no longer has → the current buyer that lists it among its aliases (the ERP renamed the buyer and
+ * kept the old code); a code two or more buyers list maps to none (null).
+ */
+function renamedCodes(buyers: ReadonlyArray<{ code: string; aliases: unknown }>, codes: ReadonlySet<string>): Map<string, string | null> {
+  const to = new Map<string, string | null>();
+  for (const b of buyers) {
+    for (const old of new Set(textList(b.aliases).map((a) => a.trim()))) {
+      if (!old || codes.has(old)) continue;
+      to.set(old, to.has(old) && to.get(old) !== b.code ? null : b.code);
+    }
+  }
+  return to;
+}
+
 async function relinkIn(tx: Queryable, now: Date): Promise<RelinkReport> {
   const at = now.toISOString();
-  const report: RelinkReport = { linked: { phone: 0, tg_contact: 0 }, contacts: { phone: 0, username: 0, name: 0 }, ambiguous: 0 };
+  const report: RelinkReport = { linked: { phone: 0, tg_contact: 0 }, contacts: { phone: 0, username: 0, name: 0 }, ambiguous: 0, moved: 0 };
   const { rows: buyerRows } = await tx.query<{ code: string; iso: string | null; name: string; messenger: string | null; phones: unknown; aliases: unknown }>(
     "SELECT code, iso, name, messenger, phones, aliases FROM crm_erp_buyers",
   );
   const index = new BuyerIndex(buyerRows.map((b) => ({ code: b.code, iso: b.iso, name: b.name, messenger: b.messenger, phones: textList(b.phones), aliases: textList(b.aliases) })));
   const codes = new Set(buyerRows.map((b) => b.code));
   const ambiguous = new Set<string>();
-
-  // 1. contacts nobody decided on: phone, username, else a name candidate
+  const { rows: links } = await tx.query<{ customer_id: string; buyer_code: string | null; how: LinkHow }>("SELECT customer_id, buyer_code, how FROM crm_buyer_links");
   const { rows: contacts } = await tx.query<MatchContact & { buyer_code: string | null; match: ContactMatch | null; score: number | null }>(
     "SELECT user_id, phone_e164, first_name, last_name, username, buyer_code, match, score FROM crm_tg_account_contacts",
   );
+
+  // 0. a person's links naming a code the ERP renamed: to the buyer that lists the old code as an alias (still manual,
+  //    `by` and `at` as the person left them - a manual row's `by` is the person, never crm:auto); unmappable rows stay
+  const renamed = renamedCodes(buyerRows, codes);
+  const newCode = (code: string | null): string | null => (code !== null && !codes.has(code) ? (renamed.get(code) ?? null) : null);
+  const movedLinks = links.flatMap((l) => {
+    const to = l.how === "manual" ? newCode(l.buyer_code) : null;
+    return to ? [{ row: l, to }] : [];
+  });
+  if (movedLinks.length) {
+    await tx.query(
+      `UPDATE crm_buyer_links l SET buyer_code = u.code FROM unnest($1::text[], $2::text[], $3::text[]) AS u(customer_id, old, code)
+        WHERE l.customer_id = u.customer_id AND l.how = 'manual' AND l.buyer_code = u.old`,
+      [movedLinks.map((m) => m.row.customer_id), movedLinks.map((m) => m.row.buyer_code), movedLinks.map((m) => m.to)],
+    );
+    for (const m of movedLinks) m.row.buyer_code = m.to;
+  }
+  const movedContacts = contacts.flatMap((c) => {
+    const to = c.match === "manual" ? newCode(c.buyer_code) : null;
+    return to ? [{ row: c, to }] : [];
+  });
+  if (movedContacts.length) {
+    await tx.query(
+      `UPDATE crm_tg_account_contacts c SET buyer_code = u.code, updated_at = $4 FROM unnest($1::text[], $2::text[], $3::text[]) AS u(user_id, old, code)
+        WHERE c.user_id = u.user_id AND c.match = 'manual' AND c.buyer_code = u.old`,
+      [movedContacts.map((m) => m.row.user_id), movedContacts.map((m) => m.row.buyer_code), movedContacts.map((m) => m.to), at],
+    );
+    for (const m of movedContacts) m.row.buyer_code = m.to;
+  }
+  report.moved = movedLinks.length + movedContacts.length;
+
+  // 1. contacts nobody decided on: phone, username, else a name candidate
   const changed: Array<{ user_id: string; code: string | null; match: string | null; score: number | null }> = [];
   /** Telegram user id → the buyer its customer is linked to (a person's link counts while the buyer is in the mirror). */
   const linkedContacts = new Map<string, string>();
@@ -346,7 +451,6 @@ async function relinkIn(tx: Queryable, now: Date): Promise<RelinkReport> {
   }
 
   // 3. write what changed; manual rows stay as they are
-  const { rows: links } = await tx.query<{ customer_id: string; buyer_code: string | null; how: LinkHow }>("SELECT customer_id, buyer_code, how FROM crm_buyer_links");
   const existing = new Map(links.map((l) => [l.customer_id, l]));
   const upserts: Array<{ customer_id: string; code: string; how: string }> = [];
   for (const [id, d] of desired) {
@@ -374,11 +478,11 @@ async function relinkIn(tx: Queryable, now: Date): Promise<RelinkReport> {
 
 /** One log line of a relink: counts only. */
 export function relinkLine(r: RelinkReport): string {
-  return `linked_phone=${r.linked.phone} linked_tg=${r.linked.tg_contact} contacts_phone=${r.contacts.phone} contacts_username=${r.contacts.username} candidates=${r.contacts.name} ambiguous=${r.ambiguous}`;
+  return `linked_phone=${r.linked.phone} linked_tg=${r.linked.tg_contact} contacts_phone=${r.contacts.phone} contacts_username=${r.contacts.username} candidates=${r.contacts.name} ambiguous=${r.ambiguous} moved=${r.moved ?? 0}`;
 }
 
-/** Something changed (a link or a contact match). */
-export const relinkChanged = (r: RelinkReport): boolean => r.linked.phone + r.linked.tg_contact + r.contacts.phone + r.contacts.username + r.contacts.name > 0;
+/** Something changed (a link, a contact match or a person's link following a renamed code). */
+export const relinkChanged = (r: RelinkReport): boolean => r.linked.phone + r.linked.tg_contact + r.contacts.phone + r.contacts.username + r.contacts.name + (r.moved ?? 0) > 0;
 
 // ------------------------------------------------------------------ the screen's link changes
 
@@ -470,12 +574,18 @@ export async function dismissTgContact(q: Queryable, userId: string, now: Date):
   });
 }
 
+/** BUYER_TG_DRAFT for a buyer whose only matched contacts are customers a person put with another buyer or with none. */
+export const TG_CONTACT_DECIDED_ELSEWHERE =
+  "이 바이어의 Telegram 연락처는 담당자가 다른 바이어에 연결했거나 바이어 연결을 해제한 고객입니다 — 그 고객의 바이어 연결을 확인하세요";
+
 /**
  * The buyer's Telegram customer for a message written to the buyer (BUYER_TG_DRAFT): a Telegram customer linked to
  * the buyer (the one that is the buyer's matched contact first, then the one who wrote last), else the CRM customer of
  * the buyer's matched contact (phone, username or a person's link), else a new customer made from that contact - "CTG-"
  * + random id, the contact's name, identity tg_user_id, its Telegram profile (names and username, for masking) - linked
- * tg_contact. A buyer without a matched contact or a linked Telegram customer is refused.
+ * tg_contact. A matched contact whose CRM customer a person linked to another buyer or unlinked (a manual row naming
+ * another buyer or none) is passed over: a person's decision about a customer wins. A buyer without a usable matched
+ * contact or a linked Telegram customer is refused.
  */
 export async function telegramCustomerForBuyer(db: Db, buyerCode: string, who: { by: string; now: Date }): Promise<{ customer_id: string; created: boolean }> {
   const by = actor(who.by);
@@ -484,13 +594,16 @@ export async function telegramCustomerForBuyer(db: Db, buyerCode: string, who: {
     await tx.query("SET LOCAL lock_timeout = '10s'");
     await lockBuyerLinks(tx);
     await requireBuyer(tx, buyerCode);
-    const { rows: contacts } = await tx.query<{ user_id: string; first_name: string | null; last_name: string | null; username: string | null }>(
-      `SELECT user_id, first_name, last_name, username FROM crm_tg_account_contacts
-        WHERE buyer_code = $1 AND match IN ('phone', 'username', 'manual')
-        ORDER BY match = 'manual' DESC, match = 'phone' DESC, seen_at DESC, user_id LIMIT 1`,
+    const { rows: contacts } = await tx.query<{ user_id: string; first_name: string | null; last_name: string | null; username: string | null; elsewhere: boolean }>(
+      `SELECT c.user_id, c.first_name, c.last_name, c.username,
+              EXISTS (SELECT 1 FROM crm_customer_identities i JOIN crm_buyer_links l ON l.customer_id = i.customer_id
+                       WHERE i.kind = 'tg_user_id' AND i.value = c.user_id AND l.how = 'manual' AND l.buyer_code IS DISTINCT FROM $1) AS elsewhere
+         FROM crm_tg_account_contacts c
+        WHERE c.buyer_code = $1 AND c.match IN ('phone', 'username', 'manual')
+        ORDER BY c.match = 'manual' DESC, c.match = 'phone' DESC, c.seen_at DESC, c.user_id`,
       [buyerCode],
     );
-    const contact = contacts[0] ?? null;
+    const contact = contacts.find((c) => !c.elsewhere) ?? null;
     const { rows: linked } = await tx.query<{ customer_id: string }>(
       `SELECT l.customer_id FROM crm_buyer_links l JOIN crm_customers c ON c.customer_id = l.customer_id
          LEFT JOIN crm_tg_contacts t ON t.customer_id = l.customer_id
@@ -499,6 +612,7 @@ export async function telegramCustomerForBuyer(db: Db, buyerCode: string, who: {
       [buyerCode, contact?.user_id ?? null],
     );
     if (linked[0]) return { customer_id: linked[0].customer_id, created: false };
+    if (!contact && contacts.length) throw new BuyerLinkError(TG_CONTACT_DECIDED_ELSEWHERE);
     if (!contact) throw new BuyerLinkError("이 바이어와 이어진 Telegram 연락처가 없습니다 — Telegram 연락처를 바이어에 연결하거나 [Telegram 에서 열기]로 대화를 시작하세요");
     await lockTgUser(tx, contact.user_id);
     const crm = new CrmRepository(db);
