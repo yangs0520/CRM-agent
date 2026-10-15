@@ -1,9 +1,9 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WaTimestamp, waTime } from "@crm/contracts";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { importLabels, trainFromLog } from "../src/messages/dataset.js";
 import { main } from "../src/cli.js";
 import { CrmRepository, MessageRepository, migrate, openPglite, type Db } from "../src/storage/index.js";
@@ -562,6 +562,7 @@ describe("wa-worker: the connected account", () => {
 describe("crm wa-worker with the account ids", () => {
   it("passes WA_WABA_ID and WA_PHONE_NUMBER_ID to the worker; one without the other is refused", { timeout: 90_000 }, async () => {
     const dir = mkdtempSync(join(tmpdir(), "crm-wa-account-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
     const local = await openPglite(join(dir, "db"));
     try {
       await migrate(local);

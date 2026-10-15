@@ -1,7 +1,7 @@
-import { mkdtempSync, writeFileSync, cpSync } from "node:fs";
+import { mkdtempSync, writeFileSync, cpSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { AdminInputError, CrmRepository, importWorkspace, migrate, MIGRATIONS, openPglite, parseOfferMarkup, SettingsStore, type Db } from "../src/storage/index.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 
@@ -178,6 +178,7 @@ describe("repository", () => {
 describe("workspace import", () => {
   it("moves the Python sample workspace and is idempotent", async () => {
     const ws = mkdtempSync(join(tmpdir(), "crm-ws-"));
+    onTestFinished(() => rmSync(ws, { recursive: true, force: true }));
     cpSync(new URL("../../../data/sample", import.meta.url), ws, { recursive: true });
     const dispatch = { dispatch_id: "D9", inquiry_id: "Q1", customer_cluster_id: 0, recipient_ids: ["C001"], vehicle_ids: ["V0001"], channel: "whatsapp", subject: "s", message: "m", created_at: "2026-10-01T09:00:00Z" };
     writeFileSync(join(ws, "outbox.jsonl"), JSON.stringify(dispatch) + "\n");
