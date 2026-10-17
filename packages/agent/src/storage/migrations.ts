@@ -829,9 +829,30 @@ ALTER TABLE crm_web_posts ADD CONSTRAINT crm_web_posts_state_check
   },
 ];
 
-/** Apply pending migrations; returns the versions applied now. */
+/**
+ * Versions this line never applies, recorded by databases it cannot bring up to date: the web line's own kits 0.6.2 ·
+ * 0.6.3 · 0.7.1 (branch claude/web-posts-handoff before PR #2, never installed - PRD Q106) named the web tables
+ * 007_web_posts · 008_web_drafts, and the unreleased kit011-i build added 012_templates on top. Such a database has
+ * crm_web_posts already, so 012_web_posts would stop at CREATE TABLE after 008 … 011 were applied.
+ */
+export const FOREIGN_MIGRATIONS: readonly string[] = ["007_web_posts", "008_web_drafts", "012_templates"];
+
+/** The database carries FOREIGN_MIGRATIONS: nothing was applied. */
+export class MigrationLineError extends Error {
+  constructor(readonly versions: readonly string[]) {
+    super(
+      `이 DB 에는 이 키트가 올릴 수 없는 마이그레이션이 적용되어 있습니다: ${versions.join(", ")} — STUDIO 시안 브랜치의 키트 0.6.2 · 0.6.3 · 0.7.1(설치하지 않은 판, PRD Q106) 또는 배포하지 않은 개발판이 만든 DB 입니다. ` +
+        "아무것도 바꾸지 않고 멈췄습니다. 그 판을 설치하기 전의 백업으로 DB 를 되돌린 뒤 다시 실행하거나, 이 DB 를 그대로 둔 채 개발 쪽에 알려 주세요.",
+    );
+    this.name = "MigrationLineError";
+  }
+}
+
+/** Apply pending migrations; returns the versions applied now. Throws MigrationLineError, before any change, on a database of another line. */
 export async function migrate(db: Db, migrations: readonly Migration[] = MIGRATIONS): Promise<string[]> {
   await db.exec("CREATE TABLE IF NOT EXISTS crm_schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())");
+  const foreign = await db.query<{ version: string }>("SELECT version FROM crm_schema_migrations WHERE version = ANY($1::text[]) ORDER BY version", [[...FOREIGN_MIGRATIONS]]);
+  if (foreign.rows.length) throw new MigrationLineError(foreign.rows.map((r) => r.version));
   const applied: string[] = [];
   for (const m of migrations) {
     const done = await db.transaction(async (tx) => {

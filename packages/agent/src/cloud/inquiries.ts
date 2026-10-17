@@ -253,7 +253,10 @@ const outcomeOf = (r: Pick<TargetingResult, "queued_for_sales" | "lots" | "relax
   const searchReasons: readonly SalesReason[] = ["MODEL_UNRESOLVED", "NO_RESULTS", "BELOW_THRESHOLD", "NO_MATCH", "LANGUAGE"];
   const q = r.queued_for_sales.find((x) => searchReasons.includes(x.reason));
   if (q) return QUEUE_LABELS[q.reason] ?? q.reason;
-  return r.lots.length ? `추천 ${r.lots.length}대${r.relaxed ? " (조건을 모두 만족하는 차가 없어 완화 — 내부 확인용)" : ""}` : null;
+  const relaxed = r.relaxed ? " (조건을 모두 만족하는 차가 없어 완화 — 내부 확인용)" : "";
+  // every pick is a KOLON lot: they stay in lots for the internal screens, nothing goes to the customer (PRD §3 D27 ⑧)
+  if (r.lots.length && r.queued_for_sales.some((x) => x.reason === "KOLON_ONLY")) return `${QUEUE_LABELS.KOLON_ONLY} — 추천 ${r.lots.length}대는 내부 확인용${relaxed}`;
+  return r.lots.length ? `추천 ${r.lots.length}대${relaxed}` : null;
 };
 
 const emptySearch = (backend: SearchBackend, note: string): CloudSearch => ({

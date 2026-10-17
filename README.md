@@ -403,7 +403,7 @@ G9 웹 플랫폼(Catalogue-STUDIO `web/`)이 승인키로 공개한 릴리스의
 - **결과.** `POST <함수 주소>/postResult` 로 건수만: 받을 사람 있음 → `accepted`(보낼 때 살아 있는 발송 수), 없음 · 잘못된 게시 · 모두 반려 → `skipped`(0). **`sent` 는 보내지 않습니다**(발송기 없음, `WA_SEND_ENABLED=false`). 웹에 닿지 않으면 다음 번에 다시(웹이 답하지 않으면 그 패스의 나머지 결과도), 404 와 `skipped` 의 409 는 끝. `accepted` 의 409 는 앞선 시도가 닿고 답만 잃은 것으로 보고 계속 지켜봅니다(뒤에 모두 반려되면 `skipped`).
 - **비밀 값.** `CRM_WEBHOOK_SECRET` 은 웹과 바이트까지 같아야 합니다 — 끝 줄바꿈 없이(웹 쪽은 `openssl rand -hex 32 | tr -d '\n' | … secrets:set CRM_WEBHOOK_SECRET --data-file=-`). `outbox=HTTP 401` 이면 대개 이것입니다.
 - 운영(자격 증명 `sudo g9crm cred set web`, 승인 방식 `web-approval`, 한 번 돌리기 `web-sync`): [cloud/README.md](cloud/README.md) 20장.
-- **v0.12.0 에서 바뀐 것.** 기본 꺼짐 — `sudo g9crm web-posts on` 으로 켬(`cred set web` 만으로는 켜지지 않음 — 그 값은 STUDIO 사진 페이지 승인에도 씀; 0.11.0 에서 켜 둔 VM 은 설치가 켜진 채 둠) · 바이어에 이어진 다른 고객의 광고 · 전체 거부도 받는 사람에서 빼고 이미 계획한 발송도 승인하지 않음 · 비밀 값은 양쪽 모두 앞뒤 공백을 떼고 비교 · 고객 사진 페이지 배포의 게시는 광고로 계획하지 않음(`customer-page` → `skipped`) · 화면에는 '웹 게시 안내'. 운영: [cloud/README.md](cloud/README.md) 20장(PRD §3 D28).
+- **v0.12.0 에서 바뀐 것.** 기본 꺼짐 — `sudo g9crm web-posts on` 으로 켬(`cred set web` 만으로는 켜지지 않음 — 그 값은 STUDIO 사진 페이지 승인에도 씀; 0.11.0 에서 켜 둔 VM 은 설치가 켜진 채 둠 — `web.env` 가 있으면 `systemctl` 로 꺼 두었어도 켜지므로 쓰지 않으면 `sudo g9crm web-posts off`) · 바이어에 이어진 다른 고객의 광고 · 전체 거부도 받는 사람에서 빼고 이미 계획한 발송도 승인하지 않음 · 비밀 값은 양쪽 모두 앞뒤 공백을 떼고 비교 · 고객 사진 페이지 배포의 게시는 광고로 계획하지 않음(`customer-page` → `skipped`) · 화면에는 '웹 게시 안내'. 운영: [cloud/README.md](cloud/README.md) 20장(PRD §3 D28).
 
 ## 웹 시안 (2026-10-12 결정 ①~⑧, PRD §3 D27 · 전송 X7)
 

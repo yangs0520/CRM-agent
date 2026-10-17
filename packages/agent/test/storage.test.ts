@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync, cpSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";
-import { AdminInputError, CrmRepository, importWorkspace, migrate, MIGRATIONS, openPglite, parseOfferMarkup, SettingsStore, type Db } from "../src/storage/index.js";
+import { AdminInputError, CrmRepository, importWorkspace, migrate, MigrationLineError, MIGRATIONS, openPglite, parseOfferMarkup, SettingsStore, type Db } from "../src/storage/index.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 
 let db: Db;
@@ -24,13 +24,42 @@ describe("migrations", () => {
     expect(ext.rows).toHaveLength(1);
   });
 
-  it("bring a database from any earlier kit up to date: 0.11.0 lacks 014_templates, 0.10.0 lacks 012_web_posts · 013_web_drafts too, 0.7.1 lacks 008_wa_onboarding … 011_buyers and 014", async () => {
+  it("bring a database up to date with whatever it lacks: 0.11.0 lacks 014_templates, 0.10.0 lacks 012_web_posts · 013_web_drafts too, and a synthetic order with 012 · 013 recorded before 008_wa_onboarding … 011_buyers", async () => {
     for (const lacking of [["014_templates"], ["012_web_posts", "013_web_drafts", "014_templates"], ["008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "014_templates"]]) {
       const old = await openPglite();
       try {
         await migrate(old, MIGRATIONS.filter((m) => !lacking.includes(m.version)));
         expect(await migrate(old)).toEqual(lacking);
         expect(await migrate(old)).toEqual([]);
+      } finally {
+        await old.close();
+      }
+    }
+  });
+
+  it("stop before any change on a database of the web line's own kits (007_web_posts · 008_web_drafts) or the unreleased kit011-i build (+ 012_templates), with a clear error", async () => {
+    const base = MIGRATIONS.slice(0, 7); // 001_init … 007_deals
+    const webLine = [{ version: "007_web_posts", sql: MIGRATIONS[11]!.sql }, { version: "008_web_drafts", sql: MIGRATIONS[12]!.sql }];
+    const cases = [
+      { db: "web line 0.7.1", applied: [...base, ...webLine], extra: [] as string[], names: "007_web_posts, 008_web_drafts" },
+      { db: "kit011-i", applied: [...base, ...MIGRATIONS.slice(7, 11), ...webLine], extra: ["012_templates"], names: "007_web_posts, 008_web_drafts, 012_templates" },
+    ];
+    const versions = async (d: Db) => (await d.query<{ version: string }>("SELECT version FROM crm_schema_migrations ORDER BY version")).rows.map((r) => r.version);
+    const tables = async (d: Db) => (await d.query<{ t: string }>("SELECT table_name AS t FROM information_schema.tables WHERE table_schema = 'public' ORDER BY 1")).rows.map((r) => r.t);
+    for (const c of cases) {
+      const old = await openPglite();
+      try {
+        await migrate(old, c.applied);
+        for (const v of c.extra) await old.query("INSERT INTO crm_schema_migrations (version) VALUES ($1)", [v]);
+        const before = { versions: await versions(old), tables: await tables(old) };
+        const err = await migrate(old).then(() => null, (e: unknown) => e);
+        expect([c.db, err]).toEqual([c.db, expect.any(MigrationLineError)]);
+        expect((err as MigrationLineError).versions.join(", ")).toBe(c.names);
+        expect((err as Error).message).toContain(`적용되어 있습니다: ${c.names} — `);
+        expect((err as Error).message).toContain("아무것도 바꾸지 않고 멈췄습니다");
+        // nothing applied: no 008 … 011 on the 0.7.1 database, no crm_templates, the same tables
+        expect({ versions: await versions(old), tables: await tables(old) }).toEqual(before);
+        expect(before.tables).not.toContain("crm_templates");
       } finally {
         await old.close();
       }

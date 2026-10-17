@@ -46,12 +46,12 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.0.tgz && \
 | `WEBHOOK_HOST=도메인` | WhatsApp 웹훅을 도메인으로 공개(고정 IP · 443) — `cloudrun` 과 함께 쓰지 않음 | 지난 설정 유지 |
 | `CRM_MACHINE` · `MQ_MACHINE` · `BUCKET` · `PROJECT` | 기종 · 버킷 · 프로젝트 바꾸기(새로 만들 때만) | 기본값 |
 
-- PC 의 PowerShell 에서 같은 설치: `cd $HOME\Downloads`(키트와 스크립트를 둔 폴더) → `powershell -NoProfile -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -ExpectedSha256 <앞 8자>` (키트와 따로 받는 파일 — 0.8.0 이상 0.13.0 미만 키트 중 가장 높은 판(0.12.x, 없으면 0.11.x · 0.10.x · 0.9.x · 0.8.x)을 고름, Cloud Shell 에 올리고 위 명령을 백그라운드로 실행, `-Watch` 이어 보기(30분 안에) · `-Manual` 붙여넣기용 한 줄, 끝의 '다음' 안내에 Telegram 4번은 0.9 키트부터 · ERP 5번 · 회사 계정 6번은 0.10 부터 · 정형 문구 7번 · 웹 함수 8번은 0.11 부터, cloud/README 3장). PowerShell 에서 gcloud 는 `gcloud.cmd` 로.
+- PC 의 PowerShell 에서 같은 설치: `cd $HOME\Downloads`(키트와 스크립트를 둔 폴더) → `powershell -NoProfile -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -ExpectedSha256 <앞 8자>` (키트와 따로 받는 파일 — 0.8.0 이상 0.13.0 미만 키트 중 가장 높은 판(0.12.x, 없으면 0.11.x · 0.10.x · 0.9.x · 0.8.x)을 고름, Cloud Shell 에 올리고 위 명령을 백그라운드로 실행, `-Watch` 이어 보기(30분 안에) · `-Manual` 붙여넣기용 한 줄, 끝의 '다음' 안내에 Telegram 4번은 0.9 키트부터 · ERP 5번 · 회사 계정 6번은 0.10 부터 · 0.11 은 7번(웹 게시 인계 · 웹 시안) · 0.12 부터 정형 문구 7번 · 웹 함수(STUDIO 승인) 8번 · Apps Script `crm-0.12.0`, cloud/README 3장). PowerShell 에서 gcloud 는 `gcloud.cmd` 로.
 - 끝 줄 `== 완료 — v0.12.0 crm-ok mq-ok` 이면 성공(0.10.0 부터: 그 위에 `ERP 원장 폴더 공유 대상(뷰어): g9-crm-drive@<프로젝트>.iam.gserviceaccount.com` — ERP 마감 원장 폴더를 이 주소에 '뷰어'로 공유 · 0.12.0: `STUDIO 사진 페이지(웹 시안 — MQ /studio): …` · `정형 문구(키트 0.12.0): v1 초안(ko · en)이 승인 대기로 들어갑니다 — …` · web.env 가 없으면 `웹 함수 연결(선택 — …): … sudo g9crm cred set web` 줄)(웹훅을 켜 두었으면 `Telegram 웹훅: <중계 주소>/webhooks/telegram (같은 중계 — 재배포 없음)` 과 Telegram 순서 ①~⑤). 다시 실행해도 있는 것(VM · DB · 비밀번호 · 인증서 · 정형 문구)은 그대로입니다.
 - 공개 주소가 바뀌면(`WEBHOOK_MODE` · `WEBHOOK_HOST` 를 바꿈 · 중계를 다시 만듦) Telegram 을 켜 둔 CRM VM 에서 설치가 Telegram 웹훅을 새 주소로 다시 등록합니다. 못 하면 `!! Telegram 웹훅을 새 주소로 다시 등록하지 못했습니다 — sudo g9crm tg webhook (전 주소가 남아 있으면 --force)` — 성공할 때까지 다음 실행마다 다시 시도(cloud/README 3장 '다시 실행'). Telegram 을 켜 둔 채 `WEBHOOK_MODE=off` 면 `tg webhook off` 를 할 때까지 `!! 웹훅 경로가 꺼졌습니다 — …`.
 - 0.8.x → 0.9.0: Apps Script 가 `crm-0.9.0` 으로 바뀌어 `Code.gs` · `Index.html` 을 다시 붙여넣습니다(아래 5). Cloud Run 중계는 다시 배포하지 않습니다.
 - 0.9.x → 0.10.0: bootstrap 이 API 2개(Drive · IAM Credentials) · 권한 없는 서비스 계정 `g9-crm-drive` · CRM VM 계정에 그 계정 하나의 '서비스 계정 토큰 생성자'를 더함(프로젝트 전체 권한 아님). Apps Script 는 `crm-0.10.0` — 두 파일을 다시 붙여넣습니다.
-- 0.10.x · 0.11.0 → 0.12.0: (0.10.x 에서만) MQ VM 에 vhost `/studio` · 계정 `studio` · 교환기 `studio.flow` · 큐 `studio.in` · `aaa.studio` · `crm.studio`(+ `.dlq`)가 더해지고(bootstrap 이 맞춤 — 있던 vhost · 계정 · 비밀번호 · 큐 · 메시지는 그대로) CRM VM 은 MQ 접속 정보에 `/studio` 가 함께 들어가 `g9-crm-studio` 가 켜짐. DB 는 0.11.0 이면 `014_templates` 만, 0.10.x 면 `012_web_posts` · `013_web_drafts` · `014_templates`. 마이그레이션 뒤 **정형 문구 v1 초안(T01~T11 · ko · en)이 승인 대기**로 들어감(없는 유형만 — 다시 실행해도 그대로). 설치 뒤 `sudo g9crm templates` 로 읽고 `sudo g9crm templates approve all`(승인하는 사람 이름을 물음). STUDIO 사진 페이지 승인을 쓰려면 `sudo g9crm cred set web`(웹 게시 인계는 쓸 때만 그 뒤 `sudo g9crm web-posts on` — 기본 꺼짐; 0.11.0 에서 `cred set web` 으로 켜 둔 인계는 설치가 켜진 채 둠). 고객 사진 페이지(화면의 [사진 페이지 요청])는 **꺼진 채**로 설치됨 — STUDIO 쪽 변경 뒤 `sudo g9crm studio pages on`. Apps Script 는 `crm-0.12.0` — 두 파일을 다시 붙여넣습니다. 수집기 · STUDIO VM 의 `/studio` 접속 정보는 0.4 의 한 줄씩(0.11.0 에서 이미 했으면 그대로).
+- 0.10.x · 0.11.0 → 0.12.0: (0.10.x 에서만) MQ VM 에 vhost `/studio` · 계정 `studio` · 교환기 `studio.flow` · 큐 `studio.in` · `aaa.studio` · `crm.studio`(+ `.dlq`)가 더해지고(bootstrap 이 맞춤 — 있던 vhost · 계정 · 비밀번호 · 큐 · 메시지는 그대로) CRM VM 은 MQ 접속 정보에 `/studio` 가 함께 들어가 `g9-crm-studio` 가 켜짐. DB 는 0.11.0 이면 `014_templates` 만, 0.10.x 면 `012_web_posts` · `013_web_drafts` · `014_templates`. 마이그레이션 뒤 **정형 문구 v1 초안(T01~T11 · ko · en)이 승인 대기**로 들어감(없는 유형만 — 다시 실행해도 그대로). 설치 뒤 `sudo g9crm templates` 로 읽고 `sudo g9crm templates approve all`(승인하는 사람 이름을 물음). STUDIO 사진 페이지 승인을 쓰려면 `sudo g9crm cred set web`(웹 게시 인계는 쓸 때만 그 뒤 `sudo g9crm web-posts on` — 기본 꺼짐; 0.11.0 에서 `cred set web` 으로 켜 둔 인계는 설치가 켜진 채 둠 — `web.env` 가 있으면 서비스를 `systemctl` 로 꺼 두었어도 켜지므로 쓰지 않으면 설치 뒤 `sudo g9crm web-posts off`). 고객 사진 페이지(화면의 [사진 페이지 요청])는 **꺼진 채**로 설치됨 — STUDIO 쪽 변경 뒤 `sudo g9crm studio pages on`. Apps Script 는 `crm-0.12.0` — 두 파일을 다시 붙여넣습니다. 수집기 · STUDIO VM 의 `/studio` 접속 정보는 0.4 의 한 줄씩(0.11.0 에서 이미 했으면 그대로).
 - **다시 실행할 때는 처음과 같은 변수를 붙이세요** (승인자 · 검색 설정을 실행할 때마다 다시 씀). 웹훅은 변수가 없으면 지난 설정 그대로.
 
 ### 0.3 설치 로그
@@ -246,7 +246,7 @@ sudo journalctl -u rabbitmq-server -n 100
 
 ## 3. g9-collector (경매 분석) — `sudo g9 <명령>`
 
-경매 분석 저장소의 명령입니다(키트 v7.12.6, `cloud/g9` · `cloud/README.md`). CRM 쪽에서는 바꾸지 않습니다.
+경매 분석 저장소의 명령입니다(키트 v7.12.9 기준 — 이 목록과 코드 비교는 v7.12.6 의 `cloud/g9` · `cloud/README.md` 에서 읽음). CRM 쪽에서는 바꾸지 않습니다.
 
 ### 3.1 운영
 

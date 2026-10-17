@@ -35,6 +35,7 @@ import { startAdminServer } from "../src/admin/server.js";
 import { customerAliases } from "../src/messages/aliases.js";
 import { buyerNameFor } from "../src/messages/templates.js";
 import { hitsFromExtraction, type ClaudeMessageLabeler } from "../src/messages/claude.js";
+import { QUEUE_LABELS } from "../src/trial/hits.js";
 import { CrmRepository, DealRepository, MessageRepository, SettingsStore, type Db } from "../src/storage/index.js";
 import { DispatchApprovals, telegramSendFromEnv } from "../src/v6/approvals.js";
 import { channelDecision } from "../src/v6/channels.js";
@@ -535,6 +536,26 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     expect(done("reqLost00001")).toMatchObject({ ok: true, result: "state/tests/reqLost00001.json" });
     expect(gcs.writes("state/tests/reqLost00001.json")).toBe(1);
     expect(gcs.objects.has("requests/reqLost00001.json")).toBe(false);
+  });
+
+  it("a stored search whose picks are all KOLON lots says nothing goes out (KOLON_ONLY, PRD §3 D27 ⑧) - the picks stay listed for the internal screen", async () => {
+    await seed();
+    const crm = new CrmRepository(db);
+    const KOLON = "kolon|1396|ANSEONG|A|1004";
+    await crm.upsertInquiry({ inquiry_id: "QK", customer_id: "C1", created_at: "2026-10-11T03:00:00Z", text: "Carnival 2021", source: "whatsapp" });
+    // METHOD 3 as targeting stores it: the KOLON pick in lots, the customer to sales with KOLON_ONLY, no dispatch
+    await crm.saveSearch({
+      search_id: "SK", inquiry_id: "QK", customer_id: "C1", release_id: "r1", created_at: "2026-10-11T03:01:00Z", mode: "model", anything_basis: null, request: {},
+      lots: [{ lot_key: KOLON, vis: null, reasons: [] }], excluded: [], relaxed: false, queued_for_sales: [{ customer_id: "C1", reason: "KOLON_ONLY" }],
+    } as never);
+    await withAaa(null).runOnce();
+    const list = inquiries();
+    const qk = list.inquiries.find((e) => e.id === "QK")!;
+    expect(qk.search).toMatchObject({ backend: "mq", picks: 1, outcome: `${QUEUE_LABELS.KOLON_ONLY} — 추천 1대는 내부 확인용` });
+    expect(qk.search.outcome).toContain("보내지 않음");
+    expect(qk.search.hits).toMatchObject([{ house: expect.stringMatching(/^KOLON/), picked: true }]);
+    // a K Car pick still reads 추천 N대
+    expect(list.inquiries.find((e) => e.id === "Q1")!.search.outcome).toBe("추천 1대");
   });
 
   it("without CRM_AAA_NORM_BUCKET: parse only, the X2 request it would send, 'AAA 연결 전 — 반환 값 없음'", async () => {
