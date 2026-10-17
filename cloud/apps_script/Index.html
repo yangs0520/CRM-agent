@@ -622,7 +622,9 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   var INVISIBLE_RE = /[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/;
   var TPL_VM_NOTE = 'VM 이 ERP 값을 다시 읽어 만듭니다 — 보낼 글은 발송 승인 카드에 나온 글입니다';
   var NO_TEMPLATES_FILE = 'VM 키트 0.11.0 이상에서 정형 문구를 쓸 수 있습니다';
-  var NO_TEMPLATES = '사용 중인 정형 문구가 없습니다 — VM 에서 sudo g9crm templates approve';
+  // templates.json seller = null: the ERP ledger has no seller account, so a type with {{g9_bank}} (T04) cannot go (the VM's words)
+  var NO_SELLER = 'ERP 판매자 계좌가 없습니다 — ERP 원장의 판매자 설정(settings.seller) 은행 · 계좌를 확인하고 다시 불러오세요';
+  var NO_TEMPLATES = '사용 중인 정형 문구가 없습니다 — VM 에서 sudo g9crm templates 로 읽고 sudo g9crm templates approve all';
   // a recipient with no message from them and none sent to them (customers.json first_contact, Q111): marked, never refused
   var FIRST_CONTACT = '최초 연락';
   var FIRST_TITLE = '받은 메시지도 보낸 메시지도 없는 상대 — 처음 연락합니다 (횟수 제한 없음)';
@@ -634,6 +636,8 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     ready: ['시안 준비 — VM 관리 화면에서 승인키 승인', 'warn'], approving: ['승인 중', 'warn'], approve_failed: ['승인 실패 — VM 관리 화면에서 다시', 'bad'],
     released: ['배포됨', 'ok'], failed: ['실패', 'bad'], superseded: ['새 시안으로 바뀜', ''] };
   var PAGE_DAYS = 14;   // a link goes out for a page released within 14 days (the VM checks it again)
+  // web_pages.json sendable false within 14 days: the site was released again since, so the address shows another page (messages/gates.ts)
+  var PAGE_NEWER = '이 사이트에 더 새 배포가 있어 이 주소의 내용이 바뀌었습니다 — 새 사진 페이지로 다시 만드세요';
   var NO_PAGES = '사진 페이지가 없습니다 — 발송 승인의 차량 제시에서 [사진 페이지 요청]';
   var VIS_RE = /^[A-HJ-NPR-Z0-9]{8}$/;
   // the collector and STUDIO refuse KOLON lots (약관 제14조); the approval card's house reads "KOLON(오토허브) · …회 · …"
@@ -2153,6 +2157,10 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     return h('span', { class: 'pill' + (p === 'proposal' ? ' warn' : p === 'service' ? ' ok' : ''), 'data-purpose': p || null, text: own(TPL_PURPOSE, p) ? TPL_PURPOSE[p] : p || '—' });
   }
   function firstBadge() { return h('span', { class: 'pill warn', 'data-first-contact': '', title: FIRST_TITLE, text: FIRST_CONTACT }); }
+  /* G9's seller account as templates.json gives it - the bank and the last four digits, never the number (null: none given) */
+  function tplSeller() { var s = S.templates && S.templates.seller; return s && typeof s === 'object' && /^[0-9]{4}$/.test(str(s.account_last4)) ? s : null; }
+  /* templates.json says the ERP has no seller account (seller: null): {{g9_bank}} cannot be filled, so T04 cannot go */
+  function tplNoSeller() { return !!S.templates && S.templates.seller === null; }
   /* why there is nothing to pick: '' when there are active types */
   function tplWhy() { return !S.templates ? NO_TEMPLATES_FILE : tplList().length ? '' : NO_TEMPLATES; }
   /* [정형 문구] in a composer: off with the composer (Telegram sending off, an opt-out …) or without active types */
@@ -2171,11 +2179,14 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     return pages().filter(function (p) { return arr(p.customers).indexOf(cid) >= 0; })
       .sort(function (a, b) { var x = str(a.released_at || a.created_at), y = str(b.released_at || b.created_at); return x < y ? 1 : x > y ? -1 : 0; });
   }
-  /* a page a link may go out for: released with an https address, within PAGE_DAYS (the VM checks it again, with the customer link) */
-  function pageSendable(p) {
-    var t = Date.parse(str(p && p.released_at));
-    return !!p && p.status === 'released' && !!httpsAddress(p.live_url) && !isNaN(t) && Date.now() - t <= PAGE_DAYS * 86400000;
-  }
+  /* released within PAGE_DAYS */
+  function pageRecent(p) { var t = Date.parse(str(p && p.released_at)); return !isNaN(t) && Date.now() - t <= PAGE_DAYS * 86400000; }
+  /*
+   * a page a link may go out for: released with an https address, within PAGE_DAYS, and not marked unsendable by the VM
+   * (web_pages.json sendable: false - a newer release of the site shows something else at the address; the VM checks it
+   * all again, with the customer link)
+   */
+  function pageSendable(p) { return !!p && p.status === 'released' && p.sendable !== false && !!httpsAddress(p.live_url) && pageRecent(p); }
   /* photos left out of a page: a count, or counts by cause ({plateMasking, missing}) */
   function droppedOf(v) {
     if (num(v) !== null) return v;
@@ -2183,8 +2194,9 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     return Object.keys(v).reduce(function (s, k) { return s + (num(v[k]) !== null ? v[k] : 0); }, 0);
   }
   function pageCounts(p) {
-    var d = droppedOf(p.dropped), k = num(p.kolon_refused);
-    return ['차량 ' + (num(p.vehicles) !== null ? p.vehicles : '—'), '사진 ' + (num(p.photos) !== null ? p.photos : '—'), d ? '뺀 사진 ' + d : '', k ? 'KOLON 제외 ' + k : ''].filter(Boolean).join(' · ');
+    // (no KOLON count: the VM refuses a request with a KOLON-only vehicle as a whole - it never builds a page without them)
+    var d = droppedOf(p.dropped);
+    return ['차량 ' + (num(p.vehicles) !== null ? p.vehicles : '—'), '사진 ' + (num(p.photos) !== null ? p.photos : '—'), d ? '뺀 사진 ' + d : ''].filter(Boolean).join(' · ');
   }
   function pageChip(p) {
     var s = own(PAGE_STATUS, str(p.status)) ? PAGE_STATUS[p.status] : [str(p.status) || '—', ''];
@@ -2200,7 +2212,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     if (!isTg(c)) return 'Telegram 고객에게만 보냅니다';
     if (!tgSend()) return 'Telegram 발송 꺼짐 — VM 에서 sudo g9crm tg send on';
     if (c.consent === 'revoked') return '수신 거부한 고객 — 보낼 수 없습니다';
-    if (!pageSendable(p)) return httpsAddress(p.live_url) ? '배포된 지 ' + PAGE_DAYS + '일이 지났습니다 — 차량 제시에서 다시 요청하세요' : 'https 주소가 없습니다';
+    if (!pageSendable(p)) return !httpsAddress(p.live_url) ? 'https 주소가 없습니다' : pageRecent(p) ? PAGE_NEWER : '배포된 지 ' + PAGE_DAYS + '일이 지났습니다 — 차량 제시에서 다시 요청하세요';
     if (!linkTemplate()) return 'T11 차량 사진 페이지 안내가 사용 중이 아닙니다 — VM 에서 sudo g9crm templates approve T11';
     return '';
   }
@@ -2246,25 +2258,51 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     if (k === 'vessel') return Array.from(v).length > VESSEL_MAX || /[0-9]{3}/.test(v) ? '선명은 ' + VESSEL_MAX + '자까지, 숫자 3자리 연속 없이 적으세요' : '';
     return /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v + 'T00:00:00Z')) && new Date(v + 'T00:00:00Z').toISOString().slice(0, 10) === v ? '' : 'ETA 는 YYYY-MM-DD 로 적으세요';
   }
+  /* an amount as the VM writes it (messages/templates.ts formatAmount): thousands commas, dollars with cents only when there are cents */
+  function tplAmount(n, cur) {
+    var fixed = cur === 'USD' && Math.round(n * 100) % 100 !== 0 ? (Math.round(n * 100) / 100).toFixed(2) : String(Math.round(n)), p = fixed.split('.');
+    return p[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (p[1] ? '.' + p[1] : '');
+  }
+  /* the ERP document in a message (messages/templates.ts formatDocKind): P/I · 정식 계약서(01차), English proforma invoice (P/I) · sales contract (revision 01) */
+  function tplDoc(doc, lang) {
+    doc = str(doc);
+    var rev = /^정식\s*(\d{2})차$/.exec(doc);
+    if (!doc) return '';
+    if (doc === 'P/I') return lang === 'ko' ? 'P/I' : 'proforma invoice (P/I)';
+    if (rev) return lang === 'ko' ? '정식 계약서(' + rev[1] + '차)' : 'sales contract (revision ' + rev[1] + ')';
+    if (doc === '정식') return lang === 'ko' ? '정식 계약서' : 'sales contract';
+    return doc;
+  }
   /*
-   * The values the screen can fill for its preview: the ERP buyer's name (else the customer's), the company, the picked ERP
-   * rows (several rows: their values joined, money summed in one currency), B/L · vessel · ETA as typed and the picked page's
-   * address. g9_bank - the G9 account from the ERP seller settings - is never on the screen: only the VM puts it in.
+   * The values the screen can fill for its preview, by the VM's rules (messages/templates.ts erpValues · buyerNameFor): the
+   * ERP buyer's name, else the customer's name once they have written (the VM takes their own profile name - never a name
+   * the company saved); the company; the picked ERP rows - the vehicle values one per row, the contract values each
+   * distinct value once, joined with ', ', a value missing on any row = missing; the amount summed in the rows' common
+   * currency (USD when every row has dollars, else KRW), received and unpaid in KRW only, paid_date and release_date the
+   * latest of the rows; B/L · vessel · ETA as typed and the picked page's address. g9_bank - the G9 account from the ERP
+   * seller settings - is never on the screen: only the VM puts it in.
    */
   function tplValues(ctx, st) {
     var rows = ctx.rows.filter(function (x) { return st.vids.indexOf(rowVid(x)) >= 0; }), v = { company: TPL_COMPANY };
-    function list(f) { var out = []; rows.forEach(function (x) { var s = f(x); s = s == null ? '' : String(s).trim(); if (s && out.indexOf(s) < 0) out.push(s); }); return out.join(', '); }
-    function sum(f, digits) {
-      if (!rows.length || !rows.every(function (x) { return num(f(x)) !== null; })) return '';
-      return rows.reduce(function (s, x) { return s + f(x); }, 0).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+    function val(x) { return x == null ? '' : String(x).trim(); }
+    function list(f, distinct) {
+      var out = [];
+      if (!rows.length || rows.some(function (x) { return !val(f(x)); })) return '';
+      rows.forEach(function (x) { var s = val(f(x)); if (!distinct || out.indexOf(s) < 0) out.push(s); });
+      return out.join(', ');
     }
-    v.buyer_name = str(ctx.buyer && ctx.buyer.name).trim() || str(ctx.cust && ctx.cust.name).trim();
-    v.contract_no = list(function (x) { return x.no; }); v.contract_date = list(function (x) { return x.date; }); v.doc_kind = list(function (x) { return x.doc; });
-    v.model = list(function (x) { return x.model; }); v.year = list(function (x) { return x.year; }); v.vin_last6 = list(function (x) { return x.vin_tail; });
-    v.currency = sum(function (x) { return x.amount_usd; }, 2) ? 'USD' : sum(function (x) { return x.amount_krw; }, 0) ? 'KRW' : '';
-    v.amount = v.currency === 'USD' ? sum(function (x) { return x.amount_usd; }, 2) : v.currency === 'KRW' ? sum(function (x) { return x.amount_krw; }, 0) : '';
-    v.received = sum(function (x) { return x.received_krw; }, 0); v.unpaid = sum(function (x) { return x.unpaid_krw; }, 0);
-    v.paid_date = list(function (x) { return x.paid_date; }); v.release_date = list(function (x) { return x.out_date; });
+    function latest(f) { var xs = rows.map(function (x) { return val(f(x)); }); return !xs.length || xs.indexOf('') >= 0 ? '' : xs.sort()[xs.length - 1]; }
+    function every(f) { return rows.length > 0 && rows.every(function (x) { return num(f(x)) !== null; }); }
+    function total(f) { return rows.reduce(function (s, x) { return s + (num(f(x)) !== null ? f(x) : 0); }, 0); }
+    v.buyer_name = str(ctx.buyer && ctx.buyer.name).trim() || (ctx.cust && ctx.cust.last_in_at ? str(ctx.cust.name).trim() : '');
+    v.contract_no = list(function (x) { return x.no; }, true); v.contract_date = list(function (x) { return x.date; }, true);
+    v.doc_kind = list(function (x) { return tplDoc(x.doc, st.lang); }, true);
+    v.model = list(function (x) { return x.model; }, false); v.year = list(function (x) { return x.year; }, false); v.vin_last6 = list(function (x) { return x.vin_tail; }, false);
+    v.currency = every(function (x) { return x.amount_usd; }) ? 'USD' : every(function (x) { return x.amount_krw; }) ? 'KRW' : '';
+    v.amount = v.currency ? tplAmount(total(function (x) { return v.currency === 'USD' ? x.amount_usd : x.amount_krw; }), v.currency) : '';
+    v.received = v.currency === 'KRW' ? tplAmount(total(function (x) { return x.received_krw; }), 'KRW') : '';
+    v.unpaid = v.currency === 'KRW' && every(function (x) { return x.unpaid_krw; }) ? tplAmount(total(function (x) { return x.unpaid_krw; }), 'KRW') : '';
+    v.paid_date = latest(function (x) { return x.paid_date || x.last_paid_date; }); v.release_date = latest(function (x) { return x.shipped === true ? x.out_date : null; });
     TPL_MANUAL.forEach(function (f) { var s = str(st.manual[f[0]]).trim(); if (s && !manualBad(f[0], s)) v[f[0]] = s; });
     var pg = ctx.pages.filter(function (p) { return p.request_id === st.page; })[0];
     if (pg) v.page_url = str(pg.live_url);
@@ -2280,7 +2318,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     while ((m = re.exec(body))) {
       if (m.index > last) parts.push({ t: body.slice(last, m.index) });
       var name = m[1], spec = tplVar(t, name), val = own(values, name) ? str(values[name]) : '';
-      if (spec && TPL_VM_VARS.indexOf(name) >= 0) { parts.push({ vm: name }); if (vm.indexOf(name) < 0) vm.push(name); }
+      if (spec && TPL_VM_VARS.indexOf(name) >= 0 && !tplNoSeller()) { parts.push({ vm: name }); if (vm.indexOf(name) < 0) vm.push(name); }
       else if (spec && val) parts.push({ t: val });
       else if (spec && spec.required === false) parts.push({ t: '' });
       else { parts.push({ miss: name }); if (miss.indexOf(name) < 0) miss.push(name); }
@@ -2355,7 +2393,10 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     function preview(r) {
       return h('div', { class: 'box tpl-preview', 'data-tpl-preview': '' }, r.parts.map(function (p) {
         if (p.t != null) return p.t;
-        if (p.vm) return h('span', { class: 'vm', 'data-slot': p.vm, title: 'VM 이 ERP 판매자 설정에서 넣습니다', text: '‹' + varName(p.vm) + ' — VM 이 넣음›' });
+        if (p.vm) {
+          var sl = tplSeller();
+          return h('span', { class: 'vm', 'data-slot': p.vm, title: 'VM 이 ERP 판매자 설정에서 넣습니다', text: '‹' + varName(p.vm) + (sl ? ' ' + [str(sl.bank).trim(), '…' + str(sl.account_last4)].filter(Boolean).join(' ') : '') + ' — VM 이 넣음›' });
+        }
         return h('span', { class: 'miss', 'data-slot': p.miss, title: '값이 없습니다 — 채워야 보낼 수 있습니다', text: '‹' + varName(p.miss) + ' 없음›' });
       }));
     }
@@ -2391,6 +2432,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
       var bad = TPL_MANUAL.map(function (f) { return tplUses(t, [f[0]]) ? manualBad(f[0], st.manual[f[0]].trim()) : ''; }).filter(Boolean)[0];
       if (bad) return dlgFail(bad);
       var r = tplRender(t, st.lang, tplValues(ctx, st));
+      if (r.miss.indexOf('g9_bank') >= 0) return dlgFail(NO_SELLER);
       if (r.miss.length) return dlgFail('빈 값이 있습니다: ' + r.miss.map(varName).join(' · ') + ' — ERP 계약 · 직접 입력 · 사진 페이지를 채우세요');
       if (r.left) return dlgFail('채우지 않은 칸({{ … }})이 남아 있습니다');
       var req = { kind: 'TEMPLATE_DRAFT', type_id: t.type_id, version: t.version, lang: st.lang };

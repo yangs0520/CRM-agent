@@ -826,7 +826,7 @@ const DRAFT_KINDS: ReadonlySet<RequestKind> = new Set(["MESSAGE_DRAFT", "BUYER_T
 export const ATTACHMENTS_REFUSED = "첨부(파일 · 사진)는 아직 보낼 수 없습니다 — 키트 0.12.0 부터";
 /** STUDIO_REQUEST on a VM without the MQ /studio settings. */
 export const STUDIO_NOT_CONFIGURED =
-  "사진 페이지를 요청할 수 없습니다 — 이 VM 에 MQ(/studio) 접속 정보가 없습니다. Cloud Shell 에서 bootstrap.sh 를 다시 실행해 MQ VM 의 /studio 와 접속 정보를 옮긴 뒤, VM 에서 sudo g9crm status 의 [웹 시안] 줄을 확인하세요";
+  "사진 페이지를 요청할 수 없습니다 — 이 VM 에 MQ(/studio) 접속 정보가 없습니다. Cloud Shell 에서 bootstrap.sh 를 다시 실행해 MQ VM 의 /studio 와 접속 정보를 옮긴 뒤, VM 에서 sudo g9crm status 의 [STUDIO] 줄을 확인하세요";
 /** STUDIO_REQUEST takes 1-50 VIS (= the contract's MAX_STOCK_IDS). */
 export const MAX_PAGE_VIS = 50;
 

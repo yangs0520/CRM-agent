@@ -17,17 +17,24 @@ import {
   CloudBridge,
   MAX_DRAFT_CHARS,
   MAX_NOTE_CHARS,
+  MAX_PAGE_VIS,
   REQUEST_ID_RE,
   REQUEST_KINDS,
   STATE_FILES,
   TESTS_PREFIX,
   type CloudApprovals,
   type CloudMessage,
-  type CloudState,
+  type CloudState as BridgeState,
   type CloudSummary,
 } from "../src/cloud/bridge.js";
-import { AgentConfig } from "@crm/contracts";
-import { relinkBuyers } from "../src/buyers/link.js";
+import { BL_NO_RE, ERP_VARIABLES, MANUAL_VARIABLES, MAX_ERP_ROWS, TEMPLATE_ID_RE, TEMPLATE_LANGS, TemplateRepository, VARIABLES } from "../src/messages/templates.js";
+import { WEB_PAGE_DAYS } from "../src/messages/gates.js";
+import { STUDIO_REQUEST_ID_RE } from "../src/studio/contract.js";
+import type { CloudTemplate, CloudTemplates, CloudWebPage, CloudWebPages } from "../src/cloud/templates.js";
+import { AgentConfig, VIS_RE } from "@crm/contracts";
+import { linkCustomer, relinkBuyers } from "../src/buyers/link.js";
+import { WebDraftFlow } from "../src/studio/flow.js";
+import { DRAFT_STATUSES } from "../src/storage/web-drafts.js";
 import { AaaNormBackend } from "../src/cloud/aaa-norm.js";
 import { TG_STALE_ERROR, type CloudBuyer, type CloudBuyerContract, type CloudBuyers } from "../src/cloud/buyers.js";
 import { GcsClient } from "../src/cloud/gcs.js";
@@ -186,6 +193,8 @@ const plain = <T>(v: T): T => (v === undefined ? v : (JSON.parse(JSON.stringify(
 
 /* ── synthetic state in the bucket layout (schema_version 1; typed against the bridge's CloudState and compared with
    the shape of its real export below, so a renamed field fails here too) ── */
+/** The bridge's state; templates.json and web_pages.json (kit 0.11.0) only where a fixture has them (a VM before 0.11.0 writes neither). */
+type CloudState = Omit<BridgeState, "templates" | "web_pages"> & Partial<Pick<BridgeState, "templates" | "web_pages">>;
 const XSS_NAME = `<img src=x onerror="window.__xss=1">Ivan`;
 const XSS_TEXT = `<script>window.__xss=2</script> price for Sonata 2019? <b>bold</b>`;
 const FIXTURE_NOW = new Date("2026-10-11T03:00:00.000Z");
@@ -326,29 +335,7 @@ const UNSENT = { send_state: null, sent_at: null, send_error: null };
  */
 const FIRST_011 = { first_contact: false };
 const CARD_011 = { template: null, first_contact: false, account_included: false, web_page: null };
-const DISPATCH_011 = { template: null };
-/** buyers.json contract rows: the mirror's row id under its own name too (the screen sends it as erp_vids; vid until then) */
-const row011 = (vid: string) => ({ erp_vid: vid });
-/*
- * The kit 0.11.0 fields the screen reads, which the VM side built alongside this screen (part B) adds to the bridge's
- * export: while the real export lacks one, the comparisons with it leave that field out of the fixture; once it has it,
- * it is compared like every other field (a different name or place then fails here). templates.json and web_pages.json
- * likewise: uploaded and compared only once the bridge has them.
- */
-const KIT011_FIELDS: ReadonlySet<string> = new Set(["template", "first_contact", "account_included", "web_page", "erp_vid"]);
-const KIT011_FILES = ["templates", "web_pages"];
-const KIT011_KINDS = ["TEMPLATE_DRAFT", "STUDIO_REQUEST"];
-/** A shape() of the fixture without the kit 0.11.0 fields the real export's shape lacks. */
-function pre011(fake: unknown, real: unknown): unknown {
-  if (Array.isArray(fake)) return fake.map((x) => pre011(x, Array.isArray(real) ? real[0] : undefined));
-  if (!fake || typeof fake !== "object") return fake;
-  const r = real && typeof real === "object" && !Array.isArray(real) ? (real as Record<string, unknown>) : {};
-  return Object.fromEntries(Object.entries(fake).filter(([k]) => !KIT011_FIELDS.has(k) || k in r).map(([k, v]) => [k, pre011(v, r[k])]));
-}
-/** Field names of the fixture without the kit 0.11.0 ones the real export lacks. */
-const keys011 = (fake: string[], real: string[]): string[] => fake.filter((k) => !KIT011_FIELDS.has(k) || real.includes(k));
-/** The state files a bridge pass uploaded, without templates.json and web_pages.json (kit 0.11.0, part B). */
-const core = (uploaded: unknown): string[] => (Array.isArray(uploaded) ? (uploaded as string[]).filter((k) => !KIT011_FILES.includes(k)) : []);
+const DISPATCH_011 = { template: null, web_page: null };
 
 /* ── state/buyers.json (kit 0.10.0, typed against the bridge's CloudBuyers): five ERP buyers - standard codes of four
    countries and a legacy code with no country - with contracts in progress, paid, terminated and shipped, the three
@@ -361,7 +348,7 @@ const GE = "GE.DEMO MOTORS";
 const CAND_NAME = `Example <b>Trading</b> <img src=x onerror="window.__xss=6">`;
 function syntheticBuyers(now = FIXTURE_NOW): CloudBuyers {
   const contract = (vid: string, over: Partial<CloudBuyerContract>): CloudBuyerContract => ({
-    vid, ...row011(vid), no: null, date: null, model: null, year: null, vin_tail: null, amount_krw: null, amount_usd: null, received_krw: 0, unpaid_krw: 0, status: "진행", close_kind: null,
+    vid, no: null, date: null, model: null, year: null, vin_tail: null, amount_krw: null, amount_usd: null, received_krw: 0, unpaid_krw: 0, status: "진행", close_kind: null,
     paid_date: null, last_paid_date: null, in_date: null, out_date: null, shipped: false, stock_days: null, band: null, doc: null, ...over,
   });
   const buyer = (code: string, over: Partial<CloudBuyer>): CloudBuyer => ({
@@ -543,37 +530,9 @@ function buyerState(opts: { telegramSend?: boolean } = {}, now = FIXTURE_NOW): C
   };
 }
 /* ── kit 0.11.0: state/templates.json (the active boilerplate types) and state/web_pages.json (the STUDIO pages linked to
-   customers) as the build spec §3.7 lays them out - typed here: the VM side that writes them is built alongside this
-   screen (part B). Synthetic texts and addresses only. ── */
-interface ScreenTemplateVar {
-  name: string;
-  source: string;
-  required: boolean;
-  format: string | null;
-}
-interface ScreenTemplate {
-  type_id: string;
-  version: number;
-  name_ko: string;
-  purpose: "reply" | "service" | "proposal";
-  langs: string[];
-  bodies: { ko: string; en: string };
-  variables: ScreenTemplateVar[];
-}
-interface ScreenPage {
-  request_id: string;
-  status: string;
-  created_at: string;
-  released_at: string | null;
-  live_url: string | null;
-  vehicles: number | null;
-  photos: number | null;
-  dropped: number | null;
-  kolon_refused?: number;
-  customers: string[];
-  sent_to: string[];
-}
-type ScreenState = CloudState & { templates?: { v: 1; generated_at: string; templates: ScreenTemplate[] }; web_pages?: { v: 1; generated_at: string; pages: ScreenPage[] } };
+   customers), typed against the bridge's CloudTemplates and CloudWebPages (cloud/templates.ts) and compared with its
+   real export below. Synthetic texts and addresses only. ── */
+type ScreenState = CloudState;
 const PAGE_URL = "https://g9-promo.web.app/";
 const PAGE_LIVE = "0123456789abcdef0123456789abcdef";
 const PAGE_READY = "1123456789abcdef0123456789abcdef";
@@ -582,46 +541,51 @@ const PAGE_OLD = "3123456789abcdef0123456789abcdef";
 const PAGE_BAD_URL = "4123456789abcdef0123456789abcdef";
 const PAGE_WA = "5123456789abcdef0123456789abcdef";
 const TPL_VM_NOTE = "VM 이 ERP 값을 다시 읽어 만듭니다 — 보낼 글은 발송 승인 카드에 나온 글입니다";
-function templatesFile(now = FIXTURE_NOW): NonNullable<ScreenState["templates"]> {
-  const v = (name: string, source: string, required = true, format: string | null = null): ScreenTemplateVar => ({ name, source, required, format });
-  const t = (type_id: string, name_ko: string, purpose: ScreenTemplate["purpose"], ko: string, en: string, variables: ScreenTemplateVar[], version = 1): ScreenTemplate => ({
+function templatesFile(now = FIXTURE_NOW): CloudTemplates {
+  // a variable as the register keeps it: its source and format from the catalogue (messages/templates.ts VARIABLES)
+  const v = (name: string, required = true) => ({ name, source: VARIABLES[name]!.source, required, format: VARIABLES[name]!.format });
+  const t = (type_id: string, name_ko: string, purpose: CloudTemplate["purpose"], ko: string, en: string, variables: CloudTemplate["variables"], version = 1): CloudTemplate => ({
     type_id, version, name_ko, purpose, langs: ["ko", "en"], bodies: { ko, en }, variables,
   });
-  const erp = (...names: string[]) => names.map((n) => v(n, "erp"));
+  const erp = (...names: string[]) => names.map((n) => v(n));
   return {
     v: 1,
     generated_at: new Date(now.getTime() - 60_000).toISOString(),
     templates: [
-      t("T01", "인사", "reply", "안녕하세요 {{buyer_name}} 님, {{company}} 입니다.", "Hello {{buyer_name}}, this is {{company}}.", [v("buyer_name", "buyer"), v("company", "constant")]),
+      t("T01", "인사", "reply", "안녕하세요 {{buyer_name}} 님, {{company}} 입니다.", "Hello {{buyer_name}}, this is {{company}}.", [v("buyer_name"), v("company")]),
       t("T03", "P/I · 계약 진행 안내", "service", "{{buyer_name}} 님, {{model}} {{year}} (VIN …{{vin_last6}}) 계약 {{contract_no}} ({{doc_kind}}, {{contract_date}}) 을 진행합니다. {{company}}",
         "Dear {{buyer_name}}, contract {{contract_no}} ({{doc_kind}}, {{contract_date}}) for {{model}} {{year}} (VIN …{{vin_last6}}) is in progress. {{company}}",
-        [v("buyer_name", "buyer"), ...erp("contract_no", "doc_kind", "contract_date", "model", "year", "vin_last6"), v("company", "constant")]),
+        [v("buyer_name"), ...erp("contract_no", "doc_kind", "contract_date", "model", "year", "vin_last6"), v("company")]),
       t("T04", "송금 안내", "service", "{{buyer_name}} 님, 계약 {{contract_no}} 의 {{currency}} {{amount}} 을 아래 계좌로 보내 주세요: {{g9_bank}}",
         "Dear {{buyer_name}}, please transfer {{currency}} {{amount}} for contract {{contract_no}} to: {{g9_bank}}",
-        [v("buyer_name", "buyer"), ...erp("contract_no", "currency", "amount"), v("g9_bank", "seller")], 2),
+        [v("buyer_name"), ...erp("contract_no", "currency", "amount"), v("g9_bank")], 2),
       t("T08", "B/L · 선명 · ETA", "service", "{{buyer_name}} 님, {{model}} 선적: B/L {{bl_no}} · 선명 {{vessel}} · ETA {{eta}}",
         "Dear {{buyer_name}}, your {{model}} is on board: B/L {{bl_no}}, vessel {{vessel}}, ETA {{eta}}.",
-        [v("buyer_name", "buyer"), ...erp("model"), v("bl_no", "manual", true, "^[A-Z]{4}[0-9]{6,12}$"), v("vessel", "manual"), v("eta", "manual", true, "date")]),
+        [v("buyer_name"), ...erp("model"), v("bl_no"), v("vessel"), v("eta")]),
       t("T11", "차량 사진 페이지 안내", "proposal", "{{buyer_name}} 님, 차량 사진은 이 페이지에서 보실 수 있습니다: {{page_url}}", "Dear {{buyer_name}}, the photos of the vehicles are on this page: {{page_url}}",
-        [v("buyer_name", "buyer"), v("page_url", "web_page")]),
+        [v("buyer_name"), v("page_url")]),
     ],
+    erp_close_date: "2026-10-10",
+    // G9's seller account as the screen gets it: the bank and the last four digits only
+    seller: { bank: "TEST BANK", account_last4: "0000" },
   };
 }
-function webPagesFile(now = FIXTURE_NOW): NonNullable<ScreenState["web_pages"]> {
+function webPagesFile(now = FIXTURE_NOW): CloudWebPages {
   const at = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
-  const page = (request_id: string, status: string, minAgo: number, over: Partial<ScreenPage> = {}): ScreenPage => ({
-    request_id, status, created_at: at(minAgo), released_at: null, live_url: null, vehicles: null, photos: null, dropped: null, customers: ["cus-4"], sent_to: [], ...over,
+  const page = (request_id: string, status: CloudWebPage["status"], minAgo: number, over: Partial<CloudWebPage> = {}): CloudWebPage => ({
+    request_id, status, created_at: at(minAgo), released_at: null, live_url: null, vehicles: null, photos: null, dropped: null, failure: null, customers: ["cus-4"], sent_to: [], sendable: false, ...over,
   });
   return {
     v: 1,
     generated_at: at(1),
     pages: [
-      page(PAGE_LIVE, "released", 1500, { released_at: at(1440), live_url: PAGE_URL, vehicles: 3, photos: 24, dropped: 2, kolon_refused: 1, sent_to: [] }),
+      page(PAGE_LIVE, "released", 1500, { released_at: at(1440), live_url: PAGE_URL, vehicles: 3, photos: 24, dropped: 2, sent_to: [], sendable: true }),
       page(PAGE_READY, "ready", 60, { vehicles: 2, photos: 16, dropped: 0 }),
-      page(PAGE_FAILED, "failed", 120),
+      page(PAGE_FAILED, "failed", 120, { failure: { stage: "data", code: "NO_PHOTOS" } }),
       page(PAGE_OLD, "released", 30_000, { released_at: at(29_000), live_url: PAGE_URL, vehicles: 1, photos: 8, dropped: 0, sent_to: ["cus-4"] }),
-      page(PAGE_BAD_URL, "released", 200, { released_at: at(190), live_url: `javascript:window.__xss=7//<img src=x onerror="window.__xss=8">`, vehicles: 1, photos: 4, dropped: 0 }),
-      page(PAGE_WA, "released", 300, { released_at: at(290), live_url: PAGE_URL, vehicles: 1, photos: 6, dropped: 0, customers: ["cus-1"] }),
+      // an address the VM would never write: the screen's own check keeps it from becoming a link
+      page(PAGE_BAD_URL, "released", 200, { released_at: at(190), live_url: `javascript:window.__xss=7//<img src=x onerror="window.__xss=8">`, vehicles: 1, photos: 4, dropped: 0, sendable: true }),
+      page(PAGE_WA, "released", 300, { released_at: at(290), live_url: PAGE_URL, vehicles: 1, photos: 6, dropped: 0, customers: ["cus-1"], sendable: true }),
     ],
   };
 }
@@ -640,7 +604,7 @@ function kit011State(now = FIXTURE_NOW): ScreenState {
   const cus5 = { customer_id: "cus-5", name: "Nodir", phone_last4: null, tg_last4: "5555", lang: "ko", channel: "telegram" };
   const ae = st.buyers.buyers.find((b) => b.code === AE)!;
   const base = ae.contracts[0]!;
-  ae.contracts = [base, ...Array.from({ length: 10 }, (_, i) => ({ ...base, vid: `v-21${i}`, ...row011(`v-21${i}`), no: `G9_20260901-${i + 2}`, vin_tail: `E${String(70000 + i)}`, status: "완납" as const }))];
+  ae.contracts = [base, ...Array.from({ length: 10 }, (_, i) => ({ ...base, vid: `v-21${i}`, no: `G9_20260901-${i + 2}`, vin_tail: `E${String(70000 + i)}`, status: "완납" as const }))];
   const [offer1, offer2] = st.approvals.pending.filter((p) => p.kind === "offer");
   const lot = (no: number, vis: string | null, house: string | null) => ({ ...offer1!.items[0]!, no, vis, house });
   const tplCard = (dispatch_id: string, minAgo: number, customer: typeof cus5 | (typeof st.approvals.pending)[number]["customer"], body: string, over: Record<string, unknown>) => ({
@@ -666,7 +630,7 @@ function kit011State(now = FIXTURE_NOW): ScreenState {
       dispatches: [
         { dispatch_id: "draft-tpl-04", customer_id: "cus-4", kind: "draft", status: "pending_approval", created_at: at(3), decided_at: null, decided_by: null, body: T04_BODY, lots: 0, ...UNSENT, ...DISPATCH_011 },
         { dispatch_id: "draft-tpl-03", customer_id: "cus-4", kind: "draft", status: "approved", created_at: at(25), decided_at: at(24), decided_by: `apps-script:${OWNER}`, body: "Dear EXAMPLE TRADING, contract G9_20260820-1 is in progress.", lots: 0,
-          ...UNSENT, send_state: "sent", sent_at: SENT_AT, template: { type_id: "T03", version: 1, name_ko: "P/I · 계약 진행 안내", lang: "en", purpose: "service" } },
+          ...UNSENT, send_state: "sent", sent_at: SENT_AT, template: { type_id: "T03", version: 1, name_ko: "P/I · 계약 진행 안내", lang: "en", purpose: "service" }, web_page: null },
         { dispatch_id: "draft-tpl-11", customer_id: "cus-5", kind: "draft", status: "pending_approval", created_at: at(2), decided_at: null, decided_by: null, body: T11_BODY, lots: 0, ...UNSENT, ...DISPATCH_011 },
         ...st.customers.dispatches,
       ],
@@ -911,13 +875,21 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
   });
 
   it("writes requests the VM bridge accepts (same kinds, id pattern, note limit and state file names)", () => {
-    // kit 0.11.0's TEMPLATE_DRAFT and STUDIO_REQUEST, templates.json and web_pages.json: the bridge gets them from part B,
-    // built alongside this screen - once it has either kind it must have both, and every request below is checked by it
-    const vmKinds: readonly string[] = REQUEST_KINDS, vm011 = KIT011_KINDS.some((k) => vmKinds.includes(k));
-    expect([...(plain(gs.REQUEST_KINDS) as string[])].sort()).toEqual([...vmKinds, ...(vm011 ? [] : KIT011_KINDS)].sort());
+    // the same kinds in the same order (kit 0.11.0: TEMPLATE_DRAFT and STUDIO_REQUEST), the same state files (templates.json, web_pages.json)
+    expect(plain(gs.REQUEST_KINDS)).toEqual([...REQUEST_KINDS]);
     expect(gs.MAX_NOTE_CHARS).toBe(MAX_NOTE_CHARS);
     expect(INDEX).toContain(`var NOTE_MAX = ${MAX_NOTE_CHARS};`);
-    expect(plain(gs.STATE_FILES)).toEqual({ ...STATE_FILES, templates: "state/templates.json", web_pages: "state/web_pages.json" });
+    expect(plain(gs.STATE_FILES)).toEqual({ ...STATE_FILES });
+    // kit 0.11.0: the screen's limits and patterns are the VM's (types, languages, ERP rows, typed values, pages, VIS)
+    expect(String(gs.TEMPLATE_ID_RE)).toBe(String(TEMPLATE_ID_RE).replace(/u$/, ""));
+    expect(plain(gs.TEMPLATE_LANGS)).toEqual([...TEMPLATE_LANGS]);
+    expect(gs.MAX_ERP_VIDS).toBe(MAX_ERP_ROWS);
+    expect(plain(gs.MANUAL_FIELDS)).toEqual([...MANUAL_VARIABLES]);
+    expect(String(gs.BL_NO_RE)).toBe(String(BL_NO_RE).replace(/u$/, ""));
+    expect(String(gs.WEB_DRAFT_ID_RE)).toBe(String(STUDIO_REQUEST_ID_RE));
+    expect(gs.MAX_STUDIO_VIS).toBe(MAX_PAGE_VIS);
+    expect(String(gs.VIS_RE)).toBe(String(VIS_RE));
+    expect(INDEX).toContain(`var PAGE_DAYS = ${WEB_PAGE_DAYS};`);
     expect(String(gs.REQUEST_ID_RE)).toBe(String(REQUEST_ID_RE));
     const ids = [
       gs.submitRequest({ kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", note: "x".repeat(MAX_NOTE_CHARS) }),
@@ -945,15 +917,13 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
       // kit 0.11.0: the account check on an approval; drafts with an empty attachments list
       gs.submitRequest({ kind: "DISPATCH_APPROVE", dispatch_id: "draft-tpl-04", confirm_account: true }),
       gs.submitRequest({ kind: "MESSAGE_DRAFT", customer_id: "cus-1", text: "hello", attachments: [] }),
-    ];
-    const ids011 = [
+      // kit 0.11.0: boilerplate drafts (ten ERP rows, typed T08 values with an edited text, a page link) and STUDIO page requests (50 VIS)
       gs.submitRequest({ kind: "TEMPLATE_DRAFT", customer_id: "cus-4", type_id: "T03", version: 1, lang: "en", erp_vids: Array.from({ length: 10 }, (_, i) => `v-21${i}`) }),
       gs.submitRequest({ kind: "TEMPLATE_DRAFT", buyer_code: AE, type_id: "T08", version: 1, lang: "ko", erp_vids: ["v-201"], manual: { bl_no: "ABCD123456", vessel: "TEST CARRIER", eta: "2026-11-02" }, body: "가".repeat(MAX_DRAFT_CHARS) }),
       gs.submitRequest({ kind: "TEMPLATE_DRAFT", customer_id: "cus-5", type_id: "T11", version: 1, lang: "ko", web_draft_id: PAGE_LIVE, note: "첫 연락" }),
       gs.submitRequest({ kind: "STUDIO_REQUEST", customer_id: "cus-1", dispatch_id: "dsp-0001", vis: Array.from({ length: 50 }, (_, i) => `LA${String(100000 + i)}`) }),
       gs.submitRequest({ kind: "STUDIO_REQUEST", customer_id: "cus-4", vis: ["GL000004"] }),
     ];
-    if (vm011) ids.push(...ids011);
     expect(gs.MAX_INQUIRY_CHARS).toBe(MAX_INQUIRY_TEXT);
     expect(gs.MAX_DRAFT_CHARS).toBe(MAX_DRAFT_CHARS);
     expect(INDEX).toContain(`var DRAFT_MAX = ${MAX_DRAFT_CHARS};`);
@@ -2855,7 +2825,8 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
   /* ── kit 0.11.0: 정형 문구 · [최초 연락] · the approval card's template, page link and account check · 사진 페이지 ── */
   const FIRST_TITLE = "받은 메시지도 보낸 메시지도 없는 상대 — 처음 연락합니다 (횟수 제한 없음)";
   const ACCOUNT_WARN = "입금 계좌번호가 든 글입니다 — 승인하기 전에 계좌번호가 G9 계좌(ERP 판매자 설정)와 같은지 확인하세요";
-  const T03_EN = "Dear EXAMPLE TRADING, contract G9_20260820-1 (P/I, 2026-08-20) for Toyota Camry 2020 (VIN …D40004) is in progress. G9 AUTO TRADERS";
+  // the document as the VM writes it in English (messages/templates.ts formatDocKind)
+  const T03_EN = "Dear EXAMPLE TRADING, contract G9_20260820-1 (proforma invoice (P/I), 2026-08-20) for Toyota Camry 2020 (VIN …D40004) is in progress. G9 AUTO TRADERS";
   const tplDialog = (page: any) => page.locator('dialog#dlg[data-kind="template"]');
   const reqKeys = (r: Record<string, unknown>) => Object.keys(r).filter((k) => !["actor", "at", "gs_version", "id", "schema_version"].includes(k)).sort();
 
@@ -2965,7 +2936,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await composer.locator('button[data-act="template"]').click();
       await dlg.locator('[data-tpl="T04"] input').click();
       await dlg.locator('[data-tpl-erp] label[data-vid="v-201"] input').click();
-      expect(await dlg.locator("[data-tpl-preview]").textContent()).toBe("Dear EXAMPLE TRADING, please transfer KRW 21,000,000 for contract G9_20260820-1 to: ‹G9 계좌 — VM 이 넣음›");
+      expect(await dlg.locator("[data-tpl-preview]").textContent()).toBe("Dear EXAMPLE TRADING, please transfer KRW 21,000,000 for contract G9_20260820-1 to: ‹G9 계좌 TEST BANK …0000 — VM 이 넣음›");
       expect(await dlg.locator('[data-tpl-preview] .vm[data-slot="g9_bank"]').count()).toBe(1);
       expect(await page.locator("#tplText").count()).toBe(0);
       expect(await dlg.locator("[data-tpl-fixed]").isVisible()).toBe(true);
@@ -2975,6 +2946,20 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       req = lastReq();
       expect(reqKeys(req)).toEqual(["customer_id", "erp_vids", "kind", "lang", "type_id", "version"]);
       expect(req).toMatchObject({ type_id: "T04", version: 2, erp_vids: ["v-201"] });
+      answer(req);
+      await composer.locator(".status.ok").waitFor({ timeout: 5000 });
+      // the ERP has no seller account (templates.json seller: null): T04's account slot is missing - in red, nothing sent
+      const st = kit011State();
+      gcs.put("state/templates.json", { ...st.templates!, seller: null });
+      await refreshed(page);
+      await composer.locator('button[data-act="template"]').click();
+      await dlg.locator('[data-tpl="T04"] input').click();
+      await dlg.locator('[data-tpl-erp] label[data-vid="v-201"] input').click();
+      expect(await dlg.locator("[data-tpl-preview] .miss").allTextContents()).toEqual(["‹G9 계좌 없음›"]);
+      const sent = gcs.names("requests/").length;
+      await dlg.locator('button[data-act="tpl-send"]').click();
+      expect(await dlg.locator("#dlgErr").textContent()).toBe("ERP 판매자 계좌가 없습니다 — ERP 원장의 판매자 설정(settings.seller) 은행 · 계좌를 확인하고 다시 불러오세요");
+      expect(gcs.names("requests/")).toHaveLength(sent);
       expect(await noXss(page)).toEqual({ xss: null, tags: 0 });
       expect(problems).toEqual([]);
     } finally {
@@ -3004,12 +2989,13 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await dlg.locator("[data-tpl-to]").textContent()).toBe("받는 고객 Nodir TG …5555 최초 연락");
       await dlg.locator('[data-tpl="T01"] input').click();
       expect(await dlg.locator('[data-tpl-lang="ko"]').getAttribute("aria-pressed")).toBe("true");
-      // no ERP buyer: the customer's own name
-      expect(await dlg.locator("[data-tpl-preview]").textContent()).toBe("안녕하세요 Nodir 님, G9 AUTO TRADERS 입니다.");
+      // no ERP buyer and the customer never wrote: no name of their own yet (the VM never takes a saved contact name) - in red
+      expect(await dlg.locator("[data-tpl-preview]").textContent()).toBe("안녕하세요 ‹바이어 이름 없음› 님, G9 AUTO TRADERS 입니다.");
+      expect(await dlg.locator("[data-tpl-preview] .miss").allTextContents()).toEqual(["‹바이어 이름 없음›"]);
       // T11 for a customer with no page: said, and nothing to send
       await dlg.locator('[data-tpl="T11"] input').click();
       expect(await dlg.locator('[data-tpl-page="none"]').count()).toBe(1);
-      expect(await dlg.locator("[data-tpl-preview] .miss").allTextContents()).toEqual(["‹사진 페이지 주소 없음›"]);
+      expect(await dlg.locator("[data-tpl-preview] .miss").allTextContents()).toEqual(["‹바이어 이름 없음›", "‹사진 페이지 주소 없음›"]);
       await dlg.locator(".dlg-foot button", { hasText: "취소" }).click();
       await page.click('button.contact[data-customer="cus-4"]');
       expect(await thread.locator("[data-first-contact]").count()).toBe(0);
@@ -3145,7 +3131,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await row(PAGE_READY).locator('[data-act="page-send"], a').count()).toBe(0);
       expect(await row(PAGE_FAILED).locator("[data-page-status]").textContent()).toBe("실패");
       expect(await row(PAGE_LIVE).locator("[data-page-status]").textContent()).toBe("배포됨");
-      expect(await row(PAGE_LIVE).locator(".muted").textContent()).toBe("10-10 12:00 · 차량 3 · 사진 24 · 뺀 사진 2 · KOLON 제외 1");
+      expect(await row(PAGE_LIVE).locator(".muted").textContent()).toBe("10-10 12:00 · 차량 3 · 사진 24 · 뺀 사진 2");
       const open1 = row(PAGE_LIVE).locator("a[data-page-link]");
       expect([await open1.getAttribute("href"), await open1.getAttribute("target"), await open1.getAttribute("rel")]).toEqual([PAGE_URL, "_blank", "noopener noreferrer"]);
       expect(await row(PAGE_OLD).locator("[data-page-sent]").textContent()).toBe("보냄");
@@ -3155,6 +3141,14 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await row(PAGE_BAD_URL).locator("a").count()).toBe(0);
       expect(await row(PAGE_BAD_URL).locator('[data-act="page-send"]').getAttribute("title")).toBe("https 주소가 없습니다");
       expect(await noXss(page)).toEqual({ xss: null, tags: 0 });
+      // the VM's sendable: false within 14 days - the site was released again since, so the address shows another page
+      const st = kit011State();
+      gcs.put("state/web_pages.json", { ...st.web_pages!, pages: st.web_pages!.pages.map((p) => (p.request_id === PAGE_LIVE ? { ...p, sendable: false } : p)) });
+      await refreshed(page);
+      expect(await row(PAGE_LIVE).locator('[data-act="page-send"]').isDisabled()).toBe(true);
+      expect(await row(PAGE_LIVE).locator('[data-act="page-send"]').getAttribute("title")).toBe("이 사이트에 더 새 배포가 있어 이 주소의 내용이 바뀌었습니다 — 새 사진 페이지로 다시 만드세요");
+      gcs.put("state/web_pages.json", st.web_pages!);
+      await refreshed(page);
 
       await row(PAGE_LIVE).locator('[data-act="page-send"]').click();
       const dlg = tplDialog(page);
@@ -3246,7 +3240,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       gcs.put("state/templates.json", { ...templatesFile(), templates: [] });
       gcs.put("state/web_pages.json", { ...webPagesFile(), pages: [] });
       await refreshed(page);
-      expect(await btn.getAttribute("title")).toBe("사용 중인 정형 문구가 없습니다 — VM 에서 sudo g9crm templates approve");
+      expect(await btn.getAttribute("title")).toBe("사용 중인 정형 문구가 없습니다 — VM 에서 sudo g9crm templates 로 읽고 sudo g9crm templates approve all");
       expect(await btn.isDisabled()).toBe(true);
       expect(await page.locator('aside.info [data-pages="none"]').count()).toBe(1);
       gcs.put("state/templates.json", templatesFile());
@@ -3319,34 +3313,59 @@ describe("the bridge's real export", () => {
     await deals.moveStage({ deal_id: "D-0001", stage: 3, proposal: ["stock", "price"], by: "kim", at: "2026-10-11T00:40:00Z" });
     await deals.addNote({ customer_id: "C1", text: "메모", by: "kim", at: "2026-10-11T00:50:00Z" });
     await new CrmRepository(db).recordDispatch({ dispatch_id: "draft-x", inquiry_id: null, channel: "whatsapp", created_at: "2026-10-11T00:55:00Z", kind: "draft", body: "hi", recipient_ids: ["C1"], lot_keys: [] });
+    // kit 0.11.0: the v1 types approved, G9's seller account, a released and a failed STUDIO page made for C1
+    await new TemplateRepository(db).seed("2026-10-10T00:00:00Z");
+    await new TemplateRepository(db).approve("all", "Owner Test", "2026-10-10T01:00:00Z");
+    await db.query("INSERT INTO crm_erp_seller (id, name, bank, account, beneficiary, account_digits) VALUES (true, 'G9 TEST', 'TEST BANK', '000-000-000000', 'G9 TEST', '000000000000')");
+    for (const [rid, status, extra] of [[PAGE_LIVE, "released", { live_url: "https://g9-promo.web.app", approved_at: "2026-10-11T02:00:00Z" }], [PAGE_FAILED, "failed", { failure_stage: "data", failure_code: "NO_PHOTOS" }]] as const) {
+      await db.query(
+        `INSERT INTO crm_web_drafts (request_id, site_id, reason, ref, requested_by, status, live_url, approved_at, failure_stage, failure_code, counts, created_at, updated_at)
+         VALUES ($1, 'g9-promo', 'manual', '{"stockIds":["NA123456"]}', 'test', $2, $3, $4, $5, $6, '{"vehicles": 1, "photos": 8, "photosDropped": {"plateMasking": 1, "missing": 0}}', '2026-10-11T01:00:00Z', '2026-10-11T02:00:00Z')`,
+        [rid, status, "live_url" in extra ? extra.live_url : null, "approved_at" in extra ? extra.approved_at : null, "failure_stage" in extra ? extra.failure_stage : null, "failure_code" in extra ? extra.failure_code : null],
+      );
+      await db.query("INSERT INTO crm_web_draft_links (request_id, customer_id, created_by) VALUES ($1, 'C1', 'test')", [rid]);
+    }
     const real = await buildCloudState(db, { now: () => BRIDGE_NOW });
     const fake = syntheticState();
     expect(shape(fake.summary)).toEqual(shape(real.summary));
     expect(shape(fake.messages)).toEqual(shape(real.messages));
-    expect(pre011(shape(fake.approvals), shape(real.approvals))).toEqual(shape(real.approvals));
+    expect(shape(fake.approvals)).toEqual(shape(real.approvals));
     // customers.json: the same keys at each level (proposal, docs and event data are free-form)
     const keys = (xs: readonly object[]) => [...new Set(xs.flatMap((x) => Object.keys(x)))].sort();
     expect(Object.keys(fake.customers).sort()).toEqual(Object.keys(real.customers).sort());
     for (const k of ["customers", "deals", "events", "notes", "dispatches"] as const) {
       expect(real.customers[k].length, k).toBeGreaterThan(0);
-      expect(keys011(keys(fake.customers[k]), keys(real.customers[k])), k).toEqual(keys(real.customers[k]));
+      expect(keys(fake.customers[k]), k).toEqual(keys(real.customers[k]));
     }
     expect(keys(fake.customers.customers.map((c) => c.counts))).toEqual(keys(real.customers.customers.map((c) => c.counts)));
     expect(real.approvals.pending.map((p) => p.kind).sort()).toEqual(["draft", "offer"]);
     // the Telegram fixture has the same fields; the real Telegram customer is shown as the fixture's is
     const tg = telegramState();
     expect(shape(tg.messages)).toEqual(shape(real.messages));
-    expect(pre011(shape(tg.approvals), shape(real.approvals))).toEqual(shape(real.approvals));
-    expect(keys011(keys(tg.customers.customers), keys(real.customers.customers))).toEqual(keys(real.customers.customers));
-    // kit 0.11.0 (part B): once the bridge exports templates.json and web_pages.json, the fixture's are their shape
-    const r011 = real as unknown as Record<string, Record<string, unknown> | undefined>, f011 = kit011State();
-    for (const [name, list] of [["templates", "templates"], ["web_pages", "pages"]] as const) {
-      const file = r011[name];
-      if (!file) continue;
-      expect(Object.keys(f011[name]!).sort(), name).toEqual(Object.keys(file).sort());
-      const rows = Array.isArray(file[list]) ? (file[list] as object[]) : [];
-      if (rows.length) expect(keys((f011[name] as unknown as Record<string, object[]>)[list]!), name).toEqual(keys(rows));
-    }
+    expect(shape(tg.approvals)).toEqual(shape(real.approvals));
+    expect(keys(tg.customers.customers)).toEqual(keys(real.customers.customers));
+    // kit 0.11.0: templates.json and web_pages.json - the fixture's are the real export's, down to the variables, the
+    // seller (bank and last four digits only) and a page's failure; the approval card and dispatch fields with values
+    const f011 = kit011State();
+    expect(Object.keys(f011.templates!).sort()).toEqual(Object.keys(real.templates).sort());
+    expect(real.templates.templates.map((t) => t.type_id)).toEqual(["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T08", "T09", "T10", "T11"]);
+    expect(keys(f011.templates!.templates)).toEqual(keys(real.templates.templates));
+    expect(keys(f011.templates!.templates.flatMap((t) => t.variables))).toEqual(keys(real.templates.templates.flatMap((t) => t.variables)));
+    expect(keys([f011.templates!.templates[0]!.bodies])).toEqual(keys([real.templates.templates[0]!.bodies]));
+    expect(real.templates.seller).toEqual({ bank: "TEST BANK", account_last4: "0000" });
+    expect(Object.keys(f011.templates!.seller!).sort()).toEqual(Object.keys(real.templates.seller!).sort());
+    // the screen's preview sorts the variables as the VM's catalogue does: from the ERP rows, typed by hand, filled by the VM only - each with a name
+    expect(INDEX).toContain(`var TPL_ERP_VARS = [${ERP_VARIABLES.map((n) => `'${n}'`).join(", ")}];`);
+    expect(INDEX).toContain(`var TPL_VM_VARS = [${Object.keys(VARIABLES).filter((n) => VARIABLES[n]!.source === "erp_seller").map((n) => `'${n}'`).join(", ")}];`);
+    for (const n of MANUAL_VARIABLES) expect(INDEX, n).toContain(`['${n}', `);
+    for (const n of new Set(real.templates.templates.flatMap((t) => t.variables.map((v) => v.name)))) expect(INDEX, n).toMatch(new RegExp(`[{ ]${n}: '`, "u"));
+    // every web draft status the VM writes has a label on the screen (PAGE_STATUS)
+    for (const s of DRAFT_STATUSES) expect(INDEX, s).toMatch(new RegExp(`[{ ]${s}: \\['`, "u"));
+    expect(Object.keys(f011.web_pages!).sort()).toEqual(Object.keys(real.web_pages).sort());
+    expect(real.web_pages.pages.map((p) => [p.request_id, p.status, p.sendable])).toEqual([[PAGE_LIVE, "released", true], [PAGE_FAILED, "failed", false]]);
+    expect(keys(f011.web_pages!.pages)).toEqual(keys(real.web_pages.pages));
+    expect(keys(f011.web_pages!.pages.flatMap((p) => (p.failure ? [p.failure] : [])))).toEqual(keys(real.web_pages.pages.flatMap((p) => (p.failure ? [p.failure] : []))));
+    expect(JSON.stringify(real.templates)).not.toContain("000-000-000000");
     const realTg = real.messages.messages.find((m) => m.channel === "telegram")!;
     expect(realTg.customer).toMatchObject({ phone_last4: null, tg_last4: "1234", channel: "telegram" });
     expect(real.customers.customers.find((c) => c.channel === "telegram")).toMatchObject({ phone_last4: null, tg_last4: "1234" });
@@ -3405,7 +3424,7 @@ describe("the bridge's real export", () => {
       ["dispatches", fake.customers.dispatches, real.customers.dispatches],
     ] as const) {
       expect(keys(r).length, name).toBeGreaterThan(0);
-      expect(keys011(keys(f), keys(r)), name).toEqual(keys(r));
+      expect(keys(f), name).toEqual(keys(r));
     }
     expect(Object.keys(fake.customers).sort()).toEqual(Object.keys(real.customers).sort());
     expect(real.customers.channels).toEqual({ telegram_send: true, whatsapp_send: false });
@@ -3492,7 +3511,7 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
     const { inbound } = await seedCloud(db, { name: XSS_CUSTOMER });
     const pass = await bridge.runOnce();
     expect(pass).toMatchObject({ pending_approvals: 1, messages: 2 });
-    expect(core(pass.uploaded)).toEqual(["approvals", "messages", "inquiries", "customers", "buyers", "summary"]);
+    expect(pass.uploaded).toEqual(["approvals", "messages", "inquiries", "customers", "buyers", "templates", "web_pages", "summary"]);
     const { page, problems } = await openPage();
     try {
       // 발송 승인: the exact body, the customer as text, the internal rows
@@ -3547,7 +3566,7 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       await page.locator(`li.msg[data-message="${inbound}"] .status.wait`).waitFor();
       const relabeled = await bridge.runOnce();
       expect(relabeled).toMatchObject({ requests: 1, ok: 1 });
-      expect(core(relabeled.uploaded)).toEqual(["messages"]);
+      expect(relabeled.uploaded).toEqual(["messages"]);
       await page.locator(`li.msg[data-message="${inbound}"] .status.ok`).waitFor({ timeout: 5000 });
       // right after the answer and after the new export arrives, the saved labels stay ticked
       await page.waitForFunction((id: string) => (document.querySelector(`li.msg[data-message="${id}"] .head`)?.textContent ?? "").includes("가격"), inbound, { timeout: 5000 });
@@ -3581,7 +3600,7 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
     const vmBridge = new CloudBridge(db, { store: crmStore, approvers: [OWNER], now: () => BRIDGE_NOW, heartbeatSeconds: 0, log: () => {}, inquiries: new InquiryExporter({ aaa, log: () => {} }) });
     const pass = await vmBridge.runOnce();
     expect(pass).toMatchObject({ inquiries: 2 });
-    expect(core(pass.uploaded)).toEqual(["approvals", "messages", "inquiries", "customers", "buyers", "summary"]);
+    expect(pass.uploaded).toEqual(["approvals", "messages", "inquiries", "customers", "buyers", "templates", "web_pages", "summary"]);
     const { page, problems } = await openPage();
     try {
       // 문의·검색: the stored search of Q1 and the 시험 대역 search of Q2
@@ -3606,7 +3625,7 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       expect(req).not.toHaveProperty("date");
       const tested = await vmBridge.runOnce();
       expect(tested).toMatchObject({ requests: 1, ok: 1 });
-      expect(core(tested.uploaded)).toEqual(["inquiries", "summary"]);
+      expect(tested.uploaded).toEqual(["inquiries", "summary"]);
       await page.locator("#testOut [data-test-result]").waitFor({ timeout: 5000 });
       expect(await page.textContent("#testOut .status.ok")).toBe("검색했습니다 — 결과는 아래, 목록에는 다음 갱신 때 들어갑니다");
       const out = page.locator("#testOut [data-test-result]");
@@ -3872,6 +3891,198 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       expect(await info.locator(".erp-line [data-erp-line]").textContent()).toBe("ERP 마감 2026-10-10 기준 · 불러온 시각 2026-10-10 18:30");
       expect(await page.locator("#erpSync").count()).toBe(0);
       expect(await info.locator('.erp-line [data-erp-folder="off"]').textContent()).toBe("Drive 폴더가 설정되어 있지 않습니다 — VM 에서 sudo g9crm erp drive <폴더 URL 또는 ID>");
+      expect(await noXss(page)).toEqual({ xss: null, tags: 0 });
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  /*
+   * Kit 0.11.0 end to end - the screen, Code.gs, the VM bridge and its dispatch, one request kind after another: the
+   * v1 types approved, the Telegram customer linked to AE.EXAMPLE TRADING (its one contract v-2), G9's seller account
+   * in the mirror, a vehicle proposal to that customer with a K Car and a KOLON lot, a stand-in /studio publisher.
+   */
+  it("kit 0.11.0 end to end: [정형 문구] → TEMPLATE_DRAFT (Code.gs) → the VM's draft is the screen's preview → its card → approved; T04 from the buyer composer with G9's account → approved only with '입금 계좌 = G9 계좌 확인' (confirm_account); [사진 페이지 요청] → STUDIO_REQUEST → /studio request and link; released → [링크 보내기] → T11 → approved", async () => {
+    await seedCloud(db);
+    await seedTelegram(db);
+    await seedErp(db);
+    const C = SEED_TG.customer_id;
+    const crm = new CrmRepository(db);
+    await linkCustomer(db, C, ERP_AE, "test", BRIDGE_NOW);
+    await new TemplateRepository(db).seed("2026-10-10T00:00:00Z");
+    await new TemplateRepository(db).approve("all", "Owner Test", "2026-10-10T01:00:00Z");
+    await db.query(
+      "INSERT INTO crm_erp_seller (id, name, bank, account, beneficiary, swift, account_digits) VALUES (true, 'G9 TEST', 'TEST BANK', '000-000-000000', 'G9 TEST', 'TESTKRSE', '000000000000')",
+    );
+    const KCAR = "kcar|R1004|172|B|2002", KOLON = "kolon|R1396|01|A|0001";
+    for (const [key, house, vis] of [[KCAR, "K Car", "AB123456"], [KOLON, "KOLON", "KL123456"]] as const) {
+      await crm.upsertLot({ vehicle_id: key, lot_key: key, make: "toyota", model: "camry", year: 2020, mileage_km: 61_000, price: 21_000_000, auction_result: "upcoming", auction_house: house, lot_no: "2002", auction_date: "2026-10-13", vis });
+    }
+    await crm.recordDispatch({ dispatch_id: "D-tg-offer", inquiry_id: "QTG1", channel: "telegram", created_at: "2026-10-11T02:50:00Z", subject: "[문의 QTG1] 2대", currency: "USD", body: "Dear Rustam,\n1. Toyota Camry 2020\n2. Toyota Camry 2020", recipient_ids: [C], lot_keys: [KCAR, KOLON] });
+    const published: Array<{ type: string; id: string; body: Record<string, unknown> }> = [];
+    const studio = new WebDraftFlow(db, {
+      publisher: { publish: async (type, id, body) => void published.push({ type, id, body: JSON.parse(body.toString("utf8")) as Record<string, unknown> }) },
+      approver: null, now: () => BRIDGE_NOW, log: () => {},
+    });
+    const vm = new CloudBridge(db, { store: crmStore, approvers: [OWNER], now: () => BRIDGE_NOW, heartbeatSeconds: 0, log: () => {}, telegramSend: true, studio });
+    expect((await vm.runOnce()).uploaded).toEqual(["approvals", "messages", "inquiries", "customers", "buyers", "templates", "web_pages", "summary"]);
+    /** The requests in the bucket the VM has not answered yet (no <id>.done.json next to them). */
+    const unanswered = (): string[] => {
+      const names = gcs.names("requests/");
+      return names.filter((n) => !n.endsWith(".done.json") && !names.includes(n.replace(/\.json$/u, ".done.json")));
+    };
+    /** The one request waiting for the VM. */
+    const waiting = (): Record<string, unknown> & { id: string } => {
+      const open = unanswered();
+      expect(open).toHaveLength(1);
+      return gcs.json(open[0]!) as Record<string, unknown> & { id: string };
+    };
+    const answer = (id: string) => gcs.json(`requests/${id}.done.json`) as { ok: boolean; error?: string };
+    /** A dispatch as stored (its data merged in) with its send state, which is a column of its own. */
+    const dispatch = async (id: string) => {
+      const d = (await crm.getDispatch(id)) as unknown as Record<string, unknown> & { body: string };
+      const { rows } = await db.query<{ send_state: string | null }>("SELECT send_state FROM crm_dispatches WHERE dispatch_id = $1", [id]);
+      return { ...d, send_state: rows[0]?.send_state ?? null };
+    };
+    const { page, problems } = await openPage(1440);
+    const dlg = page.locator('dialog#dlg[data-kind="template"]');
+    try {
+      // T03 from the customer's composer: English (the customer writes Russian), AE's contract; references only
+      await page.click('nav button[data-tab="chat"]');
+      await page.click(`button.contact[data-customer="${C}"]`);
+      const composer = page.locator("section.thread .composer");
+      await composer.locator('button[data-act="template"]').click();
+      await dlg.locator('[data-tpl="T03"] input').click();
+      expect(await dlg.locator('[data-tpl-lang="en"]').getAttribute("aria-pressed")).toBe("true");
+      await dlg.locator('[data-tpl-erp] label[data-vid="v-2"] input').click();
+      expect(await dlg.locator("[data-tpl-preview] .miss").count()).toBe(0);
+      const p03 = await page.locator("#tplText").inputValue();
+      await dlg.locator('button[data-act="tpl-send"]').click();
+      await composer.locator(".status.wait").waitFor();
+      const r03 = waiting();
+      expect(r03).toMatchObject({ kind: "TEMPLATE_DRAFT", customer_id: C, type_id: "T03", version: 1, lang: "en", erp_vids: ["v-2"], actor: OWNER });
+      expect(r03).not.toHaveProperty("body");
+      expect(await vm.runOnce()).toMatchObject({ requests: 1, ok: 1 });
+      await composer.locator(".status.ok", { hasText: "승인 요청을 올렸습니다" }).waitFor({ timeout: 5000 });
+      // the VM read the ERP row again and rendered the same text the screen previewed
+      const d03 = await dispatch(`draft-${r03.id}`);
+      expect(d03.body).toBe(p03);
+      expect(d03.body).toContain("We are proceeding with the proforma invoice (P/I) for the contract below.\n\nContract No.: G9_20260901-1\nContract date: 2026-09-01\nVehicle: Toyota Camry (2020)\nVIN (last 6): B20002");
+      expect(d03).toMatchObject({ kind: "draft", status: "pending_approval", subject: "P/I · 계약 진행 안내", buyer_code: ERP_AE, account_included: false, first_contact: false,
+        template: { type_id: "T03", version: 1, lang: "en", purpose: "service", erp_vids: ["v-2"], edited: false, erp_close_date: "2026-10-10" } });
+      await page.click('nav button[data-tab="approvals"]');
+      const c03 = page.locator(`article.card[data-dispatch="draft-${r03.id}"]`);
+      await c03.waitFor({ timeout: 5000 });
+      expect(await c03.locator("[data-body]").textContent()).toBe(p03);
+      expect(await c03.locator("[data-kind-tag]").textContent()).toBe("P/I · 계약 진행 안내 · EN");
+      expect(await c03.locator("[data-template-ref]").textContent()).toBe("정형 문구 T03@1 · 서비스 · 영어");
+      expect(await c03.locator("[data-erp-close]").textContent()).toBe("ERP 마감 2026-10-10 기준");
+      expect([await c03.locator("[data-first-contact]").count(), await c03.locator("[data-account]").count(), await c03.locator("[data-edited]").count()]).toEqual([0, 0, 0]);
+      await c03.locator('button[data-act="approve"]').click();
+      await c03.locator(".status.wait").waitFor();
+      expect(waiting()).toMatchObject({ kind: "DISPATCH_APPROVE", dispatch_id: `draft-${r03.id}` });
+      expect(waiting()).not.toHaveProperty("confirm_account");
+      expect(await vm.runOnce()).toMatchObject({ requests: 1, ok: 1 });
+      expect(await dispatch(`draft-${r03.id}`)).toMatchObject({ status: "approved" });
+
+      // T04 from the buyer composer (buyer_code): the screen never has the account - the VM puts the seller's in
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('.seg button[data-chat-mode="buyer"]');
+      await page.click(`#buyerList button[data-buyer="${ERP_AE}"]`);
+      const bcomp = page.locator('.composer[data-composer="buyer"]');
+      await bcomp.locator('button[data-act="template"]').click();
+      await dlg.locator('[data-tpl="T04"] input').click();
+      await dlg.locator('[data-tpl-erp] label[data-vid="v-2"] input').click();
+      const slot = "‹G9 계좌 TEST BANK …0000 — VM 이 넣음›";
+      expect(await dlg.locator('[data-tpl-preview] .vm[data-slot="g9_bank"]').textContent()).toBe(slot);
+      const p04 = (await dlg.locator("[data-tpl-preview]").textContent()) as string;
+      await dlg.locator('button[data-act="tpl-send"]').click();
+      await bcomp.locator(".status.wait").waitFor();
+      const r04 = waiting();
+      expect(r04).toMatchObject({ kind: "TEMPLATE_DRAFT", buyer_code: ERP_AE, type_id: "T04", version: 1, lang: "en", erp_vids: ["v-2"] });
+      expect(r04).not.toHaveProperty("customer_id");
+      expect(await vm.runOnce()).toMatchObject({ requests: 1, ok: 1 });
+      const d04 = await dispatch(`draft-${r04.id}`);
+      expect(d04.body).toBe(p04.replace(slot, "Bank: TEST BANK\nAccount No.: 000-000-000000\nBeneficiary: G9 TEST\nSWIFT: TESTKRSE"));
+      expect(d04.body).toContain("Contract amount: USD 15,500");
+      expect(d04).toMatchObject({ recipient_ids: [C], account_included: true, buyer_code: ERP_AE, template: { type_id: "T04", erp_vids: ["v-2"] } });
+      // an approval without the check (written through Code.gs as any screen would) is refused by the VM
+      const bare = gs.submitRequest({ kind: "DISPATCH_APPROVE", dispatch_id: `draft-${r04.id}` });
+      expect(await vm.runOnce()).toMatchObject({ requests: 1, ok: 0, rejected: 1 });
+      expect(answer(bare)).toMatchObject({ ok: false, error: expect.stringContaining("계좌 확인 체크가 필요합니다") });
+      // the card: the warning and the box; [승인] without it stays on the screen, with it the VM approves
+      await page.click('nav button[data-tab="approvals"]');
+      const c04 = page.locator(`article.card[data-dispatch="draft-${r04.id}"]`);
+      await c04.waitFor({ timeout: 5000 });
+      expect(await c04.locator("[data-body]").textContent()).toBe(d04.body);
+      expect(await c04.locator("[data-account]").textContent()).toContain("입금 계좌 = G9 계좌 확인");
+      await c04.locator('button[data-act="approve"]').click();
+      await c04.locator(".status.fail", { hasText: "계좌 확인 체크가 필요합니다" }).waitFor();
+      expect(unanswered()).toEqual([]);
+      await c04.locator("[data-confirm-account]").check();
+      await c04.locator('button[data-act="approve"]').click();
+      await c04.locator(".status.wait").waitFor();
+      expect(waiting()).toMatchObject({ kind: "DISPATCH_APPROVE", dispatch_id: `draft-${r04.id}`, confirm_account: true });
+      expect(await vm.runOnce()).toMatchObject({ requests: 1, ok: 1 });
+      expect(await dispatch(`draft-${r04.id}`)).toMatchObject({ status: "approved", send_state: "queued" });
+
+      // [사진 페이지 요청] on the vehicle proposal: the KOLON lot stays off; the VM sends the VIS to /studio and links the page
+      const offer = page.locator('article.card[data-dispatch="D-tg-offer"]');
+      await offer.locator('button[data-act="studio"]').click();
+      const sdlg = page.locator('dialog#dlg[data-kind="studio"]');
+      expect(await sdlg.locator('label[data-lot="KL123456"] input').isDisabled()).toBe(true);
+      expect(await sdlg.locator('label[data-lot="AB123456"] input').isChecked()).toBe(true);
+      await sdlg.locator('button[data-act="studio-save"]').click();
+      await offer.locator(".status.wait").waitFor();
+      expect(waiting()).toMatchObject({ kind: "STUDIO_REQUEST", customer_id: C, dispatch_id: "D-tg-offer", vis: ["AB123456"] });
+      expect(await vm.runOnce()).toMatchObject({ requests: 1, ok: 1 });
+      await offer.locator(".status.ok", { hasText: "사진 페이지를 요청했습니다" }).waitFor({ timeout: 5000 });
+      expect(published.map((p) => [p.type, p.body.reason, p.body.ref])).toEqual([["draft.request", "manual", { stockIds: ["AB123456"] }]]);
+      const rid = published[0]!.id;
+      expect((await db.query("SELECT request_id, customer_id, dispatch_id, created_by FROM crm_web_draft_links")).rows).toEqual([{ request_id: rid, customer_id: C, dispatch_id: "D-tg-offer", created_by: `apps-script:${OWNER}` }]);
+      // the KOLON vehicle asked for anyway (Code.gs cannot know the house): the VM refuses it, nothing is published
+      const kolon = gs.submitRequest({ kind: "STUDIO_REQUEST", customer_id: C, dispatch_id: "D-tg-offer", vis: ["KL123456"] });
+      expect(await vm.runOnce()).toMatchObject({ requests: 1, rejected: 1 });
+      expect(answer(kolon)).toMatchObject({ ok: false, error: expect.stringContaining("KOLON 출품 1대는 사진 페이지에 쓸 수 없습니다") });
+      expect(published).toHaveLength(1);
+
+      // released on the VM admin page (approval key - not on this screen): the customer's 사진 페이지 → [링크 보내기] → T11
+      await db.query(
+        `UPDATE crm_web_drafts SET status = 'released', live_url = 'https://g9-promo.web.app', approved_at = $2, approved_by = 'approver@example.test',
+                counts = '{"vehicles": 1, "photos": 12, "photosDropped": {"plateMasking": 1, "missing": 0}}' WHERE request_id = $1`,
+        [rid, new Date(BRIDGE_NOW.getTime() - 3_600_000).toISOString()],
+      );
+      await vm.runOnce();
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('.seg button[data-chat-mode="chat"]');
+      await refreshed(page);
+      await page.click(`button.contact[data-customer="${C}"]`);
+      const prow = page.locator(`aside.info li[data-page="${rid}"]`);
+      await prow.waitFor({ timeout: 5000 });
+      expect(await prow.locator("[data-page-status]").textContent()).toBe("배포됨");
+      expect(await prow.locator(".muted").textContent()).toBe("10-11 11:00 · 차량 1 · 사진 12 · 뺀 사진 1");
+      await prow.locator('[data-act="page-send"]').click();
+      expect(await dlg.locator('[data-tpl="T11"] input').isChecked()).toBe(true);
+      const p11 = await page.locator("#tplText").inputValue();
+      expect(p11).toContain("\nhttps://g9-promo.web.app\n");
+      await dlg.locator('button[data-act="tpl-send"]').click();
+      await composer.locator(".status.wait").waitFor();
+      const r11 = waiting();
+      expect(r11).toMatchObject({ kind: "TEMPLATE_DRAFT", customer_id: C, type_id: "T11", version: 1, lang: "en", web_draft_id: rid });
+      expect(r11).not.toHaveProperty("body");
+      expect(await vm.runOnce()).toMatchObject({ requests: 1, ok: 1 });
+      const d11 = await dispatch(`draft-${r11.id}`);
+      expect(d11.body).toBe(p11);
+      expect(d11).toMatchObject({ subject: "차량 사진 페이지 안내", web_page: { request_id: rid, live_url: "https://g9-promo.web.app" }, template: { type_id: "T11", purpose: "proposal" } });
+      await page.click('nav button[data-tab="approvals"]');
+      const c11 = page.locator(`article.card[data-dispatch="draft-${r11.id}"]`);
+      await c11.waitFor({ timeout: 5000 });
+      expect(await c11.locator("[data-web-page] a[data-page-link]").getAttribute("href")).toBe("https://g9-promo.web.app");
+      await c11.locator('button[data-act="approve"]').click();
+      await c11.locator(".status.wait").waitFor();
+      expect(await vm.runOnce()).toMatchObject({ requests: 1, ok: 1 });
+      expect(await dispatch(`draft-${r11.id}`)).toMatchObject({ status: "approved", send_state: "queued" });
       expect(await noXss(page)).toEqual({ xss: null, tags: 0 });
       expect(problems).toEqual([]);
     } finally {

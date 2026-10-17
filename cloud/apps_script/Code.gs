@@ -408,7 +408,7 @@ function templateRequest_(req, o) {
     if (!Array.isArray(req.erp_vids)) throw new Error('ERP 줄이 올바르지 않습니다');
     var vids = [];
     req.erp_vids.forEach(function (x) {
-      if (typeof x !== 'string' || !x.trim() || Array.from(x).length > MAX_ERP_VID_CHARS || CONTROL_RE.test(x)) throw new Error('ERP 줄 번호가 올바르지 않습니다');
+      if (typeof x !== 'string' || !x.trim() || Array.from(x).length > MAX_ERP_VID_CHARS || CONTROL_RE.test(x) || INVISIBLE_RE.test(x)) throw new Error('ERP 줄 번호가 올바르지 않습니다');
       if (vids.indexOf(x) < 0) vids.push(x);
     });
     if (vids.length > MAX_ERP_VIDS) throw new Error('ERP 줄은 ' + MAX_ERP_VIDS + '개까지 고릅니다');
@@ -426,7 +426,7 @@ function templateRequest_(req, o) {
       if (m[k] == null || m[k] === '') return;
       var s = typeof m[k] === 'string' ? m[k].trim() : '';
       if (k === 'bl_no' && !BL_NO_RE.test(s)) throw new Error('B/L 번호는 영문 대문자 4자 + 숫자 6 ~ 12자입니다 (예: ABCD123456)');
-      if (k === 'vessel' && (!s || Array.from(s).length > MAX_VESSEL_CHARS || /[0-9]{3}/.test(s) || CONTROL_RE.test(s))) throw new Error('선명은 ' + MAX_VESSEL_CHARS + '자까지, 숫자 3자리 연속 없이 적으세요');
+      if (k === 'vessel' && (!s || Array.from(s).length > MAX_VESSEL_CHARS || /[0-9]{3}/.test(s) || CONTROL_RE.test(s) || INVISIBLE_RE.test(s) || s.indexOf('{{') >= 0)) throw new Error('선명은 ' + MAX_VESSEL_CHARS + '자까지, 숫자 3자리 연속 없이 적으세요');
       if (k === 'eta' && !isDay_(s)) throw new Error('ETA 는 YYYY-MM-DD 로 적으세요');
       manual[k] = s;
       n++;

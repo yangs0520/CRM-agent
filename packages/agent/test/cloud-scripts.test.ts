@@ -46,6 +46,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MessageRepository, migrate, pgDb, type Db } from "../src/storage/index.js";
 import { TelegramRepository } from "../src/storage/telegram.js";
+import { templatesSummary } from "../src/messages/templates.js";
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const CLOUD = join(ROOT, "cloud");
@@ -3608,6 +3609,9 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       expect(vm.stubFile("tpl.argv").trimEnd().split("\n")).toEqual(["templates", "list"]);
       vm.setTemplatesSummary("정형 문구: 사용 중 11종 · 승인 대기 0종");
       expect(block()).toBe("[정형 문구] 사용 중 11종 · 승인 대기 0종\n");
+      // the line the real CLI prints (messages/templates.ts templatesSummary, `crm templates list` first line) is read the same way
+      vm.setTemplatesSummary(templatesSummary({ active: 3, proposed: 8 }));
+      expect(block().split("\n")[0]).toBe("[정형 문구] 사용 중 3종 · 승인 대기 8종");
       vm.setTemplatesSummary("정형 문구: 사용 중 0종 · 승인 대기 0종");
       expect(block()).toBe("[정형 문구] 사용 중 0종 · 승인 대기 0종\n  정형 문구가 없습니다 — sudo g9crm templates seed\n");
       // only the numbers are taken from crm's line
