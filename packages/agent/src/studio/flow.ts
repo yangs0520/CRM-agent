@@ -1,0 +1,209 @@
+/**
+ * The CRM's three steps of the web draft chain (owner's answers 2026-10-12 ⑤ ⑦, PRD §3 D24):
+ *
+ *   request   a person (admin screen) or `crm studio request` names reference values only - a photo folder prefix
+ *             (photos/<day>/<house_round>/) or VIS stock ids - and a reason; the row is written, then draft.request goes
+ *             to studio.flow. A publish that fails leaves the row "to be sent again" (the events service retries)
+ *   events    `crm studio events` consumes crm.studio: draft.started · data.received · draft.ready · draft.failed move
+ *             the row forward (duplicates and late deliveries change nothing)
+ *   approve   the approver's e-mail and key go once to crmApproveDraft over signed HTTPS (never on MQ); on 200 the row is
+ *             released and draft.released goes to studio.flow ("MQ VM 전송"); a refusal keeps the web's code (409
+ *             superseded makes the row superseded: a newer CRM draft of the site replaced it on the web)
+ *
+ * Nothing here logs a key, a body or customer data; log lines carry the request id's first 12 digits and codes.
+ */
+import type { Db } from "../storage/db.js";
+import { WebDraftRepository, type ClaimRefusal, type EventOutcome, type WebDraftRow } from "../storage/web-drafts.js";
+import { approveErrorCode, approveInputError, type ApproveClient, type ApproveResult } from "./approve.js";
+import { checkRef, draftReleasedBody, draftRequestBody, newRequestId, STUDIO_SITE, type CrmInbound, type DraftReason, REASONS, type StudioType } from "./contract.js";
+import { shortRequestId } from "./client.js";
+
+/** The publishing half of the /studio client (StudioMqClient; tests may pass a stand-in). */
+export interface StudioPublisher {
+  publish(type: StudioType, requestId: string, body: Buffer): Promise<void>;
+}
+
+export class DraftInputError extends Error {
+  override name = "DraftInputError";
+}
+
+export interface RequestResult {
+  row: WebDraftRow;
+  /** draft.request was confirmed by the broker. */
+  sent: boolean;
+  /** Why not (Korean, no secret). */
+  error: string | null;
+}
+
+export type ApproveOutcome =
+  | { ok: true; row: WebDraftRow; result: Extract<ApproveResult, { kind: "released" }>; releasedSent: boolean; releasedError: string | null }
+  | { ok: false; refusal: ClaimRefusal; row: WebDraftRow | null }
+  | { ok: false; refusal: "input"; message: string; row: WebDraftRow | null }
+  | { ok: false; refusal: "web"; result: Exclude<ApproveResult, { kind: "released" }>; row: WebDraftRow };
+
+export interface WebDraftFlowOptions {
+  /** null = MQ is not configured (or sending is switched off): requests cannot be made (the screen says so). */
+  publisher: StudioPublisher | null;
+  /** Why there is no publisher, in Korean, when it is not "no MQ settings" (CRM_STUDIO_ENABLED=0). */
+  publisherOff?: string | null;
+  /** null = CRM_WEB_FUNCTIONS_URL / CRM_WEBHOOK_SECRET missing: drafts cannot be approved. */
+  approver: ApproveClient | null;
+  now?: () => Date;
+  log?: (line: string) => void;
+}
+
+const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err)).slice(0, 200);
+
+export class WebDraftFlow {
+  readonly drafts: WebDraftRepository;
+  private readonly now: () => Date;
+  private readonly log: (line: string) => void;
+
+  constructor(
+    readonly db: Db,
+    private readonly opts: WebDraftFlowOptions,
+  ) {
+    this.drafts = new WebDraftRepository(db);
+    this.now = opts.now ?? (() => new Date());
+    this.log = opts.log ?? ((line) => console.log(line));
+  }
+
+  get canRequest(): boolean {
+    return !!this.opts.publisher;
+  }
+
+  /** Why requests cannot be made (Korean), or null when they can. */
+  get requestOffText(): string | null {
+    if (this.opts.publisher) return null;
+    return this.opts.publisherOff ?? "MQ(/studio) 접속 정보가 없어 시안을 요청할 수 없습니다 — Cloud Shell 에서 bootstrap.sh 를 다시 실행하세요";
+  }
+
+  /** Sending is switched off on purpose (CRM_STUDIO_ENABLED=0): the reason in Korean, else null. */
+  get sendingOffText(): string | null {
+    return this.opts.publisher ? null : this.opts.publisherOff ?? null;
+  }
+
+  get canApprove(): boolean {
+    return !!this.opts.approver;
+  }
+
+  /** Record a request and publish draft.request. Bad input throws DraftInputError (Korean). */
+  async request(p: { reason: string; ref: unknown; requestedBy: string }): Promise<RequestResult> {
+    if (!this.opts.publisher) throw new DraftInputError(this.requestOffText!);
+    if (!(REASONS as readonly string[]).includes(p.reason)) throw new DraftInputError(`사유는 ${REASONS.join(" · ")} 중 하나입니다`);
+    const c = checkRef(p.ref);
+    if (!c.ok) throw new DraftInputError(c.error);
+    const by = p.requestedBy.trim();
+    if (!by || [...by].length > 80) throw new DraftInputError("요청자 이름을 넣으세요 (80자까지)");
+    const at = this.now().toISOString();
+    const requestId = newRequestId();
+    const row = await this.drafts.create({ request_id: requestId, site_id: STUDIO_SITE, reason: p.reason as DraftReason, ref: c.ref, requested_by: by, at });
+    const sent = await this.sendRequest(row);
+    return { row: (await this.drafts.get(requestId)) ?? row, sent: sent === null, error: sent };
+  }
+
+  /** draft.request of a row; null when the broker confirmed it, else the error (kept on the row). */
+  private async sendRequest(row: WebDraftRow): Promise<string | null> {
+    try {
+      await this.opts.publisher!.publish("draft.request", row.request_id, draftRequestBody(row.request_id, row.reason, row.ref, this.now()));
+      await this.drafts.markSent(row.request_id, "request", this.now().toISOString());
+      this.log(`studio draft.request sent request=${shortRequestId(row.request_id)} reason=${row.reason}`);
+      return null;
+    } catch (err) {
+      const e = errText(err);
+      await this.drafts.markSendError(row.request_id, e);
+      return e;
+    }
+  }
+
+  /** draft.released of a released row; null when confirmed. */
+  private async sendReleased(row: WebDraftRow): Promise<string | null> {
+    if (!this.opts.publisher) return this.opts.publisherOff ?? "MQ(/studio) 접속 정보가 없습니다";
+    try {
+      await this.opts.publisher.publish(
+        "draft.released",
+        row.request_id,
+        draftReleasedBody(row.request_id, { draftId: row.draft_id!, versionName: row.version_name!, liveUrl: row.live_url!, releaseName: row.release_name! }, this.now()),
+      );
+      await this.drafts.markSent(row.request_id, "released", this.now().toISOString());
+      this.log(`studio draft.released sent request=${shortRequestId(row.request_id)}`);
+      return null;
+    } catch (err) {
+      const e = errText(err);
+      await this.drafts.markSendError(row.request_id, e);
+      return e;
+    }
+  }
+
+  /**
+   * One event from crm.studio (the consumer acks after this returns, and dead-letters when it throws). A newer
+   * draft.ready of the site also marks the older rows the web superseded (WebDraftRepository.supersedeOlder).
+   */
+  async handle(event: CrmInbound): Promise<EventOutcome> {
+    const { outcome, superseded } = await this.drafts.apply(event, this.now().toISOString());
+    this.log(`studio ${event.type} request=${shortRequestId(event.env.requestId)} ${outcome}`);
+    for (const id of superseded) this.log(`studio superseded request=${shortRequestId(id)} by=${shortRequestId(event.env.requestId)}`);
+    return outcome;
+  }
+
+  /**
+   * Approve a ready draft with the approver's e-mail and key (sent once to the web, kept nowhere). On 200 the row is
+   * released and draft.released is published; a refusal or an error is recorded by its code.
+   */
+  async approve(requestId: string, input: { approverEmail: string; approvalKey: string }): Promise<ApproveOutcome> {
+    const bad = approveInputError(input);
+    if (bad) return { ok: false, refusal: "input", message: bad, row: await this.drafts.get(requestId) };
+    if (!this.opts.approver) {
+      return { ok: false, refusal: "input", message: "웹 함수 주소 · CRM_WEBHOOK_SECRET 이 없어 승인할 수 없습니다 (sudo g9crm cred set web)", row: await this.drafts.get(requestId) };
+    }
+    const claim = await this.drafts.claimApproval(requestId, this.now().toISOString());
+    if (!claim.ok) return { ok: false, refusal: claim.why, row: claim.row };
+    const d = claim.row;
+    let result: ApproveResult;
+    try {
+      result = await this.opts.approver.approve({
+        siteId: d.site_id,
+        draftId: d.draft_id!,
+        versionName: d.version_name!,
+        configVersion: d.config_version!,
+        approverEmail: input.approverEmail,
+        approvalKey: input.approvalKey,
+        requestId: d.request_id,
+      });
+    } catch {
+      result = { kind: "error", status: 0, error: null };
+    }
+    const at = this.now().toISOString();
+    if (result.kind !== "released") {
+      await this.drafts.approveFailed(requestId, approveErrorCode(result), at);
+      this.log(`studio approve refused request=${shortRequestId(requestId)} code=${approveErrorCode(result)}`);
+      return { ok: false, refusal: "web", result, row: (await this.drafts.get(requestId))! };
+    }
+    await this.drafts.released(requestId, { approvedBy: input.approverEmail.trim().toLowerCase(), liveUrl: result.liveUrl, releaseName: result.releaseName, at });
+    this.log(`studio approve released request=${shortRequestId(requestId)} posts=${result.posts.length}${result.already ? " already=1" : ""}`);
+    const row = (await this.drafts.get(requestId))!;
+    const sent = await this.sendReleased(row);
+    return { ok: true, row: (await this.drafts.get(requestId))!, result, releasedSent: sent === null, releasedError: sent };
+  }
+
+  /**
+   * Messages the broker has not confirmed, sent again (the events service, every pass): draft.request of rows still
+   * "requested" and draft.released of released rows, untouched for a minute (the screen that made them may be sending).
+   */
+  async resendUnsent(olderThanMs = 60_000): Promise<{ requests: number; released: number; errors: number }> {
+    const out = { requests: 0, released: 0, errors: 0 };
+    if (!this.opts.publisher) return out;
+    const before = new Date(this.now().getTime() - olderThanMs).toISOString();
+    for (const row of await this.drafts.unsent(before)) {
+      const err = row.status === "released" ? await this.sendReleased(row) : await this.sendRequest(row);
+      if (err) {
+        // the broker is out of reach or refuses: the rest waits for the next pass (each try waits for a connection)
+        out.errors += 1;
+        break;
+      }
+      if (row.status === "released") out.released += 1;
+      else out.requests += 1;
+    }
+    return out;
+  }
+}

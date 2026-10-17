@@ -54,6 +54,7 @@ export type MqErrorCode =
   | "AAA_ERROR"
   | "ACCESS_REFUSED"
   | "REPLY_QUEUE_MISSING"
+  | "TOPOLOGY_MISSING"
   | "TOO_LARGE"
   | "CLOSED";
 
@@ -75,11 +76,13 @@ export class MqError extends Error {
 export interface AmqpMessage {
   content: Buffer;
   fields: { routingKey: string; exchange: string; deliveryTag: number; replyCode?: number; replyText?: string };
-  properties: { correlationId?: string; messageId?: string; type?: string; contentType?: string; replyTo?: string; headers?: Record<string, unknown> };
+  properties: { correlationId?: string; messageId?: string; type?: string; contentType?: string; replyTo?: string; appId?: string; headers?: Record<string, unknown> };
 }
 
 export interface AmqpChannel {
   checkQueue(queue: string): Promise<unknown>;
+  /** Passive exchange check (the /studio client: studio.flow is declared by the MQ install, never by a client). */
+  checkExchange(exchange: string): Promise<unknown>;
   assertQueue(queue: string, options?: Record<string, unknown>): Promise<{ queue: string }>;
   bindQueue(queue: string, source: string, pattern: string): Promise<unknown>;
   prefetch(count: number): Promise<unknown>;

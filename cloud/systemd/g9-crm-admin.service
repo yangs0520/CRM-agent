@@ -12,6 +12,11 @@ EnvironmentFile=/etc/g9-crm/crm.env
 EnvironmentFile=-/etc/g9-crm/tg-send.env
 EnvironmentFile=-/srv/g9-crm/.creds/db.env
 EnvironmentFile=-/srv/g9-crm/.creds/anthropic.env
+# 웹 시안 page (PRD §3 D24): MQ /studio to send draft.request / draft.released (CRM_STUDIO_AMQP_URL · CRM_AMQP_CA) and
+# the web functions address + CRM_WEBHOOK_SECRET to call crmApproveDraft once per approval; without them the page shows
+# the drafts but cannot request / approve
+EnvironmentFile=-/srv/g9-crm/.creds/mq.env
+EnvironmentFile=-/srv/g9-crm/.creds/web.env
 WorkingDirectory=/srv/g9-crm/app
 ExecStart=/opt/node/bin/node /srv/g9-crm/app/packages/agent/dist/cli.js admin --host 127.0.0.1 --port 8765
 Restart=on-failure

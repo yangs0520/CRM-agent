@@ -1,0 +1,382 @@
+/**
+ * Contract g9-studio/1 (PRD §3 D24, transfer X7): the web draft chain over the MQ VM's vhost /studio, shared word for
+ * word with Catalogue-STUDIO (the STUDIO worker, web/studio) and AUTO AUCTION ANALYSIS (collector/src/crm/studio_data.ts).
+ *
+ *   CRM request > STUDIO draft started > COLLECTOR data requested > data ready > STUDIO data received > draft ready
+ *   > CRM approval (crmApproveDraft over signed HTTPS - the approval key never travels on MQ) > draft.released on MQ
+ *
+ *   exchange studio.flow (topic) - routing key = message type; dead letters dlx.studio (direct)
+ *   queues   studio.in (draft.request · data.ready · draft.released)   STUDIO reads
+ *            aaa.studio (data.request · data.received)                 collector reads
+ *            crm.studio (draft.started · data.received · draft.ready · draft.failed)   CRM reads
+ *
+ * Body: UTF-8 JSON, at most 262,144 bytes - the envelope {kind, type, requestId, siteId, from, at} and the type's
+ * payload on the same level (a consumer also reads the payload from a "payload" object; unknown fields are ignored).
+ * Messages never carry approval keys, secrets, plate numbers, full VINs, ext_lot_id, raw start / hammer prices, grades
+ * or customer data. The CRM sends reference values only: a photo folder prefix or VIS stock ids.
+ */
+import { randomBytes } from "node:crypto";
+import { VIS_RE } from "@crm/contracts";
+
+export const STUDIO_KIND = "g9-studio/1";
+export const STUDIO_VHOST = "/studio";
+export const STUDIO_EXCHANGE = "studio.flow";
+export const STUDIO_DLX = "dlx.studio";
+/** The queue the CRM consumes and its dead-letter queue. */
+export const CRM_STUDIO_QUEUE = "crm.studio";
+export const CRM_STUDIO_DLQ = "crm.studio.dlq";
+export const STUDIO_SITE = "g9-promo";
+export const MAX_STUDIO_BYTES = 262_144;
+export const STUDIO_PREFETCH = 4;
+/** STUDIO waits this long for data.ready before it reports draft.failed {stage: "data", code: "timeout"}. */
+export const DATA_TIMEOUT_MS = 10 * 60_000;
+
+export const STUDIO_TYPES = ["draft.request", "draft.started", "data.request", "data.ready", "data.received", "draft.ready", "draft.failed", "draft.released"] as const;
+export type StudioType = (typeof STUDIO_TYPES)[number];
+export type StudioParty = "crm" | "aaa" | "studio";
+/** Who publishes each type (= the envelope's `from` and the message's app_id). */
+export const FROM_OF: Readonly<Record<StudioType, StudioParty>> = {
+  "draft.request": "crm",
+  "draft.started": "studio",
+  "data.request": "studio",
+  "data.ready": "aaa",
+  "data.received": "studio",
+  "draft.ready": "studio",
+  "draft.failed": "studio",
+  "draft.released": "crm",
+};
+/** What the CRM publishes (its topic write permission) and what reaches crm.studio (its bindings). */
+export const CRM_PUBLISHES = ["draft.request", "draft.released"] as const satisfies readonly StudioType[];
+export const CRM_CONSUMES = ["draft.started", "data.received", "draft.ready", "draft.failed"] as const satisfies readonly StudioType[];
+export type CrmInboundType = (typeof CRM_CONSUMES)[number];
+
+export const STUDIO_REQUEST_ID_RE = /^[0-9a-f]{32}$/;
+export const REASONS = ["manual", "stock", "price", "schedule"] as const;
+export type DraftReason = (typeof REASONS)[number];
+export const FAILURE_STAGES = ["data", "photos", "build", "check", "deploy", "register"] as const;
+export type FailureStage = (typeof FAILURE_STAGES)[number];
+export const MAX_STOCK_IDS = 50;
+/** photos/<auction day>/<house_round>/ - the collector's photo extraction folder (e.g. photos/2026-10-06/글로비스_1135/). */
+export const PHOTO_PREFIX_RE = /^photos\/(\d{4}-\d{2}-\d{2})\/([^/]{1,80})\/$/;
+/** Firebase draft ids as the web functions accept them. */
+export const DRAFT_ID_RE = /^[A-Za-z0-9_-]{1,60}$/;
+/** A failure code as the CRM stores it; anything else is kept as "other" (codes carry no personal data). */
+export const FAILURE_CODE_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/;
+
+/** Korean plate-number-like runs (2-3 digits, one Hangul syllable, 4 digits, spaces allowed between) and 17-character
+ *  VINs: never in a reference value. */
+export const PLATE_LIKE = /(?<![0-9A-Za-z.])\d{2,3}\s?[가-힣]\s?\d{4}(?![0-9])/u;
+export const FULL_VIN = /(?<![A-Z0-9])[A-HJ-NPR-Z0-9]{17}(?![A-Z0-9])/;
+/** FULL_VIN in either case (a lower-case VIN in a folder name or a failure code is still a VIN). */
+export const FULL_VIN_I = new RegExp(FULL_VIN.source, "i");
+/**
+ * A KOLON round folder (KOLON · 코오롱 · 오토허브): KOLON photos and listings never go into a web draft - STUDIO and the
+ * collector refuse them (terms art. 14 as they read it, 2026-09-27), so the CRM refuses them before the request. CRM
+ * 1:1 vehicle proposals (METHOD 3) keep all three houses (PRD §3 D19).
+ */
+export const KOLON_RE = /kolon|코오롱|오토허브|autohub/iu;
+/** The collector's bucket: the owner may name a folder with it in front (g9-g9auto-data/photos/…, gs://…). */
+export const COLLECTOR_BUCKET = "g9-g9auto-data";
+/** draft.ready's versionName as Firebase Hosting names a version (STUDIO's draft-build checks the same shape). */
+export const VERSION_NAME_RE = /^sites\/([a-z0-9-]{1,63})\/versions\/[A-Za-z0-9_-]{1,80}$/;
+
+/**
+ * The auction house of a round folder as the collector reads it (AUTO AUCTION ANALYSIS collector/src/crm/studio_feed.ts
+ * siteOfRound): KOLON anywhere in the name first, then the company part before the last "_". Null = not K Car / 오토벨.
+ */
+export function houseOfRound(round: string): "kcar" | "glovis" | "kolon" | null {
+  const t = round.normalize("NFC").trim();
+  if (KOLON_RE.test(t)) return "kolon";
+  const co = t.replace(/_[^_]*$/u, "").replace(/\s+/gu, "").toLowerCase();
+  if (["글로비스", "오토벨", "현대글로비스", "glovis", "autobell"].includes(co)) return "glovis";
+  if (["kcar", "케이카", "kcarauction"].includes(co)) return "kcar";
+  return null;
+}
+
+/**
+ * A photo folder as a person types it (admin form, CLI) -> the contract's reference value: white space trimmed, a
+ * leading gs:// and the collector's bucket name dropped, a missing final "/" added. Only the collector's bucket is
+ * dropped - another bucket name stays and is refused by checkRef. The owner's answer ③ named the folder as
+ * "g9-g9auto-data/photos/2026-10-06/글로비스_1135".
+ */
+export function photoPrefixInput(text: string): string {
+  let p = text.normalize("NFC").trim();
+  if (p.startsWith("gs://")) p = p.slice(5);
+  if (p.startsWith(`${COLLECTOR_BUCKET}/`)) p = p.slice(COLLECTOR_BUCKET.length + 1);
+  if (p && !p.endsWith("/")) p += "/";
+  return p;
+}
+
+/** A short value without white space or control characters, 1..max characters (versionName, releaseName). */
+export const plainText = (v: unknown, max: number): v is string => typeof v === "string" && v.length > 0 && v.length <= max && !/[\s\p{Cc}]/u.test(v);
+
+export type StudioRef = { photoPrefix: string } | { stockIds: string[] };
+
+export type RefCheck = { ok: true; ref: StudioRef } | { ok: false; error: string };
+
+const isDay = (s: string): boolean => {
+  const d = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+};
+
+/**
+ * A reference value as the contract allows it (exactly one of photoPrefix · stockIds), with the reason in Korean when
+ * it is not. Stricter than the collector's check: a KOLON round folder, and a folder whose house the collector would
+ * not map to K Car or 오토벨 (it would come back excluded as "unmapped"), are refused here already.
+ */
+export function checkRef(raw: unknown): RefCheck {
+  const r = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
+  if (!r) return { ok: false, error: "참조 값이 없습니다 (사진 폴더 또는 재고번호)" };
+  const hasP = r.photoPrefix !== undefined;
+  const hasS = r.stockIds !== undefined;
+  if (hasP === hasS) return { ok: false, error: "사진 폴더와 재고번호 중 하나만 넣으세요" };
+  if (hasP) {
+    const p = typeof r.photoPrefix === "string" ? r.photoPrefix.normalize("NFC") : null;
+    const m = p === null ? null : PHOTO_PREFIX_RE.exec(p);
+    if (!p || !m) return { ok: false, error: "사진 폴더는 photos/<경매일>/<회사_회차>/ 모양입니다 (예: photos/2026-10-06/글로비스_1135/)" };
+    if (!isDay(m[1]!)) return { ok: false, error: "사진 폴더의 경매일이 날짜가 아닙니다" };
+    const round = m[2]!;
+    if (round === "." || round.includes("..") || /[\\\u0000-\u001f\u007f*?"<>|#%:]/u.test(round) || round.trim() !== round) {
+      return { ok: false, error: "사진 폴더 이름에 쓸 수 없는 글자가 있습니다" };
+    }
+    if (PLATE_LIKE.test(round) || FULL_VIN_I.test(round)) return { ok: false, error: "사진 폴더 이름에 차량번호 · 차대번호 모양이 있습니다" };
+    const house = houseOfRound(round);
+    if (house === "kolon") return { ok: false, error: "KOLON 사진 · 출품 정보는 웹 시안에 쓰지 않습니다 (STUDIO · 수집기가 거절 — 약관 제14조 · 2026-09-27) — K Car · 오토벨 폴더만" };
+    if (!house) return { ok: false, error: "K Car · 오토벨 회차 폴더만 요청할 수 있습니다 (예: 글로비스_1135 · 케이카_1004 — 수집기가 경매장을 알아보는 이름)" };
+    return { ok: true, ref: { photoPrefix: p } };
+  }
+  const s = r.stockIds;
+  if (!Array.isArray(s) || s.length < 1) return { ok: false, error: "재고번호(VIS 8자리)를 하나 이상 넣으세요" };
+  if (s.length > MAX_STOCK_IDS) return { ok: false, error: `재고번호는 한 번에 ${MAX_STOCK_IDS}개까지입니다` };
+  if (!s.every((x) => typeof x === "string" && VIS_RE.test(x))) return { ok: false, error: "재고번호는 VIS 8자리입니다 (VIN 10~17번째 — 영문 대문자 · 숫자, I · O · Q 없음)" };
+  if (new Set(s).size !== s.length) return { ok: false, error: "같은 재고번호가 두 번 있습니다" };
+  return { ok: true, ref: { stockIds: [...(s as string[])] } };
+}
+
+/** "a, b c" -> ["A", "B", "C"] (the admin form and the CLI); case folded to upper case, empty items dropped. */
+export function splitStockIds(text: string): string[] {
+  return text
+    .split(/[\s,;]+/u)
+    .map((x) => x.trim().toUpperCase())
+    .filter(Boolean);
+}
+
+/** A reference value in one short line (screens, CLI): the folder, or the stock ids (first five and a count). */
+export function draftRefText(ref: unknown): string {
+  const r = ref && typeof ref === "object" ? (ref as Record<string, unknown>) : {};
+  if (typeof r.photoPrefix === "string") return r.photoPrefix;
+  if (Array.isArray(r.stockIds)) {
+    const ids = r.stockIds.map(String);
+    return `재고번호 ${ids.slice(0, 5).join(" ")}${ids.length > 5 ? ` 외 ${ids.length - 5}개` : ""} (${ids.length}대)`;
+  }
+  return "—";
+}
+
+/** A new request id: 32 random lowercase hex digits (also the message correlation id). */
+export const newRequestId = (): string => randomBytes(16).toString("hex");
+/** A message id: 32 random lowercase hex digits. */
+export const newStudioMessageId = (): string => randomBytes(16).toString("hex");
+
+export interface StudioEnvelope {
+  kind: typeof STUDIO_KIND;
+  type: StudioType;
+  requestId: string;
+  siteId: string;
+  from: StudioParty;
+  at: string;
+}
+
+const envelope = (type: StudioType, requestId: string, at: Date): StudioEnvelope => {
+  if (!STUDIO_REQUEST_ID_RE.test(requestId)) throw new RangeError("requestId must be 32 lowercase hex digits");
+  return { kind: STUDIO_KIND, type, requestId, siteId: STUDIO_SITE, from: FROM_OF[type], at: at.toISOString() };
+};
+
+const bytes = (o: unknown): Buffer => {
+  const b = Buffer.from(JSON.stringify(o), "utf8");
+  if (b.length > MAX_STUDIO_BYTES) throw new RangeError(`a g9-studio/1 message is at most ${MAX_STUDIO_BYTES} bytes`);
+  return b;
+};
+
+/** draft.request (crm -> studio): the reason and a checked reference value. */
+export function draftRequestBody(requestId: string, reason: DraftReason, ref: StudioRef, at: Date): Buffer {
+  if (!(REASONS as readonly string[]).includes(reason)) throw new RangeError("unknown reason");
+  const c = checkRef(ref);
+  if (!c.ok) throw new RangeError(c.error);
+  return bytes({ ...envelope("draft.request", requestId, at), reason, ref: c.ref });
+}
+
+export interface ReleasedPayload {
+  draftId: string;
+  versionName: string;
+  liveUrl: string;
+  releaseName: string;
+}
+
+/**
+ * draft.released (crm -> studio) after the web released the approved version. Checked as STUDIO checks it (web/studio
+ * parseInbound): a body STUDIO would dead-letter is never published - the broker would confirm it and the CRM would
+ * take the "MQ VM 전송" step as done.
+ */
+export function draftReleasedBody(requestId: string, p: ReleasedPayload, at: Date): Buffer {
+  if (!DRAFT_ID_RE.test(p.draftId)) throw new RangeError("draft.released: invalid draftId");
+  if (!plainText(p.versionName, 200)) throw new RangeError("draft.released: invalid versionName");
+  if (!isHttpsPage(p.liveUrl)) throw new RangeError("draft.released: liveUrl is not an https page");
+  if (!plainText(p.releaseName, 200)) throw new RangeError("draft.released: invalid releaseName");
+  return bytes({ ...envelope("draft.released", requestId, at), draftId: p.draftId, versionName: p.versionName, liveUrl: p.liveUrl, releaseName: p.releaseName });
+}
+
+// ------------------------------------------------------------------ what the CRM receives
+
+export interface DataReceived {
+  ok: boolean;
+  vehicles: number;
+  photos: number;
+  missing: number;
+}
+
+export interface DraftReady {
+  draftId: string;
+  previewUrl: string;
+  versionName: string;
+  expireTime: string;
+  configVersion: number;
+  vehicles: number;
+  photos: number;
+  photosDropped: { plateMasking: number; missing: number };
+}
+
+export interface DraftFailed {
+  stage: FailureStage;
+  code: string;
+}
+
+export type CrmInbound =
+  | { ok: true; type: "draft.started"; env: StudioEnvelope }
+  | { ok: true; type: "data.received"; env: StudioEnvelope; received: DataReceived }
+  | { ok: true; type: "draft.ready"; env: StudioEnvelope; ready: DraftReady }
+  | { ok: true; type: "draft.failed"; env: StudioEnvelope; failed: DraftFailed };
+
+/** Why a message was refused (logged as this word, then dead-lettered). */
+export type InboundRefusal = { ok: false; why: string };
+
+export interface InboundMessage {
+  content: Buffer;
+  fields: { routingKey: string };
+  properties: { correlationId?: string; type?: string; contentType?: string; appId?: string };
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const count = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 1_000_000;
+const AT_Z = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
+
+/** An https address without credentials, white space or control characters (preview and live pages). */
+export function isHttpsPage(url: unknown, max = 2000): url is string {
+  if (typeof url !== "string" || !url || url.length > max || /[\s\p{Cc}]/u.test(url)) return false;
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" && !u.username && !u.password && !!u.hostname;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A Firebase Hosting preview-channel page of the site the version belongs to: https, host
+ * "<site>--<channel>.web.app" (or .firebaseapp.com), no credentials, port, query or fragment. The approver opens this
+ * link from the admin screen next to the approval form, so it may not point anywhere else.
+ */
+export function isPreviewPage(url: unknown, site: string): url is string {
+  if (!isHttpsPage(url, 300)) return false;
+  const u = new URL(url);
+  if (u.port || u.search || u.hash || url.includes("#") || url.includes("?")) return false;
+  const host = u.hostname.toLowerCase();
+  const m = /^([a-z0-9-]+)\.(?:web\.app|firebaseapp\.com)$/.exec(host);
+  return !!m && m[1]!.startsWith(`${site}--`) && m[1]!.length > site.length + 2;
+}
+
+/**
+ * One message from crm.studio: the envelope (kind, a type the CRM consumes, routing key = type = properties.type,
+ * a 32-hex requestId = correlation id, site g9-promo, from = the type's publisher = app_id, `at` in UTC) and the
+ * payload fields the type requires. Unknown extra fields are ignored.
+ */
+export function parseCrmInbound(msg: InboundMessage): CrmInbound | InboundRefusal {
+  if (msg.content.length > MAX_STUDIO_BYTES) return { ok: false, why: "too-large" };
+  const ct = msg.properties.contentType;
+  if (ct !== undefined && ct !== "application/json") return { ok: false, why: "content-type" };
+  let b: unknown;
+  try {
+    b = JSON.parse(msg.content.toString("utf8"));
+  } catch {
+    return { ok: false, why: "json" };
+  }
+  if (!isObj(b)) return { ok: false, why: "json" };
+  if (b.kind !== STUDIO_KIND) return { ok: false, why: "kind" };
+  const type = b.type as CrmInboundType;
+  if (!(CRM_CONSUMES as readonly string[]).includes(type)) return { ok: false, why: "type" };
+  if (msg.fields.routingKey !== type || (msg.properties.type !== undefined && msg.properties.type !== type)) return { ok: false, why: "routing-key" };
+  if (typeof b.requestId !== "string" || !STUDIO_REQUEST_ID_RE.test(b.requestId)) return { ok: false, why: "request-id" };
+  if (msg.properties.correlationId !== undefined && msg.properties.correlationId !== b.requestId) return { ok: false, why: "correlation-id" };
+  if (b.siteId !== STUDIO_SITE) return { ok: false, why: "site" };
+  if (b.from !== FROM_OF[type] || (msg.properties.appId !== undefined && msg.properties.appId !== b.from)) return { ok: false, why: "from" };
+  if (typeof b.at !== "string" || !AT_Z.test(b.at) || Number.isNaN(Date.parse(b.at))) return { ok: false, why: "at" };
+  const env: StudioEnvelope = { kind: STUDIO_KIND, type, requestId: b.requestId, siteId: STUDIO_SITE, from: FROM_OF[type], at: b.at };
+  const inner = isObj(b.payload) ? b.payload : {};
+  const pl = (k: string): unknown => (b as Record<string, unknown>)[k] ?? inner[k];
+  switch (type) {
+    case "draft.started":
+      return pl("stage") === "started" ? { ok: true, type, env } : { ok: false, why: "started" };
+    case "data.received": {
+      const r = { ok: pl("ok"), vehicles: pl("vehicles"), photos: pl("photos"), missing: pl("missing") };
+      if (typeof r.ok !== "boolean" || !count(r.vehicles) || !count(r.photos) || !count(r.missing)) return { ok: false, why: "received" };
+      return { ok: true, type, env, received: r as DataReceived };
+    }
+    case "draft.ready": {
+      const dropped = pl("photosDropped");
+      const r = {
+        draftId: pl("draftId"),
+        previewUrl: pl("previewUrl"),
+        versionName: pl("versionName"),
+        expireTime: pl("expireTime"),
+        configVersion: pl("configVersion"),
+        vehicles: pl("vehicles"),
+        photos: pl("photos"),
+      };
+      if (typeof r.draftId !== "string" || !DRAFT_ID_RE.test(r.draftId)) return { ok: false, why: "draft-id" };
+      if (!isHttpsPage(r.previewUrl)) return { ok: false, why: "preview-url" };
+      // the version as Firebase names it, and a preview page of that version's site (the approver opens this link)
+      const version = typeof r.versionName === "string" ? VERSION_NAME_RE.exec(r.versionName) : null;
+      if (!version) return { ok: false, why: "version-name" };
+      if (!isPreviewPage(r.previewUrl, version[1]!)) return { ok: false, why: "preview-url" };
+      if (typeof r.expireTime !== "string" || r.expireTime.length > 40 || Number.isNaN(Date.parse(r.expireTime))) return { ok: false, why: "expire-time" };
+      if (!Number.isInteger(r.configVersion) || (r.configVersion as number) < 0) return { ok: false, why: "config-version" };
+      if (!count(r.vehicles) || !count(r.photos)) return { ok: false, why: "ready-counts" };
+      if (!isObj(dropped) || !count(dropped.plateMasking) || !count(dropped.missing)) return { ok: false, why: "photos-dropped" };
+      return {
+        ok: true,
+        type,
+        env,
+        ready: {
+          draftId: r.draftId,
+          previewUrl: r.previewUrl,
+          versionName: version[0],
+          expireTime: new Date(r.expireTime).toISOString(),
+          configVersion: r.configVersion as number,
+          vehicles: r.vehicles,
+          photos: r.photos,
+          photosDropped: { plateMasking: dropped.plateMasking, missing: dropped.missing },
+        },
+      };
+    }
+    case "draft.failed": {
+      const stage = pl("stage");
+      const code = pl("code");
+      if (typeof stage !== "string" || !(FAILURE_STAGES as readonly string[]).includes(stage)) return { ok: false, why: "stage" };
+      if (typeof code !== "string" || !code || code.length > 80) return { ok: false, why: "code" };
+      // a code is a short token; anything else (free text that could carry a folder or a name, a token with a VIN in
+      // it in either case) is kept as "other" - the code is stored, shown on the admin screen and printed by the CLI
+      const clean = FAILURE_CODE_RE.test(code) && !FULL_VIN_I.test(code);
+      return { ok: true, type, env, failed: { stage: stage as FailureStage, code: clean ? code : "other" } };
+    }
+  }
+  return { ok: false, why: "type" };
+}

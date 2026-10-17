@@ -524,18 +524,30 @@ describe("systemd units", () => {
 
   it("the settings the setup keeps: the bridge loads erp.env and tg-send.env, the admin screen tg-send.env - optional, right after crm.env", () => {
     expect(values(unit("g9-crm-sync.service"), "EnvironmentFile")).toEqual(["/etc/g9-crm/crm.env", "-/etc/g9-crm/erp.env", "-/etc/g9-crm/tg-send.env", "-/srv/g9-crm/.creds/db.env", "-/srv/g9-crm/.creds/mq.env"]);
-    expect(values(unit("g9-crm-admin.service"), "EnvironmentFile")).toEqual(["/etc/g9-crm/crm.env", "-/etc/g9-crm/tg-send.env", "-/srv/g9-crm/.creds/db.env", "-/srv/g9-crm/.creds/anthropic.env"]);
+    // the admin screen's 웹 시안 page: MQ /studio (requests) and the web functions + secret (crmApproveDraft)
+    expect(values(unit("g9-crm-admin.service"), "EnvironmentFile")).toEqual([
+      "/etc/g9-crm/crm.env",
+      "-/etc/g9-crm/tg-send.env",
+      "-/srv/g9-crm/.creds/db.env",
+      "-/srv/g9-crm/.creds/anthropic.env",
+      "-/srv/g9-crm/.creds/mq.env",
+      "-/srv/g9-crm/.creds/web.env",
+    ]);
+    expect(values(unit("g9-crm-web-posts.service"), "EnvironmentFile")).toEqual(["/etc/g9-crm/crm.env", "-/srv/g9-crm/.creds/db.env", "-/srv/g9-crm/.creds/web.env"]);
+    expect(values(unit("g9-crm-studio.service"), "EnvironmentFile")).toEqual(["/etc/g9-crm/crm.env", "-/srv/g9-crm/.creds/db.env", "-/srv/g9-crm/.creds/mq.env"]);
   });
 
   it("every unit has the hardening block and reads neither the old wa.env nor a token file it does not need; each webhook and the company account have their own uid", () => {
     expect(UNIT_FILES.sort()).toEqual([
       "g9-crm-admin.service",
+      "g9-crm-studio.service",
       "g9-crm-sync.service",
       "g9-crm-tg-user.service",
       "g9-crm-tg-webhook.service",
       "g9-crm-tg-worker.service",
       "g9-crm-wa-webhook.service",
       "g9-crm-wa-worker.service",
+      "g9-crm-web-posts.service",
     ]);
     const hardening = unit("g9-crm-wa-webhook.service").split("\n").filter((l) => /^(NoNewPrivileges|Protect|Private|Restrict|LockPersonality|CapabilityBoundingSet|SystemCallArchitectures|UMask)/u.test(l));
     expect(hardening).toHaveLength(19);
@@ -979,7 +991,7 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
     }
   });
 
-  it("install_units installs all seven units and turns each service on only with its credential files (Telegram: secret + ingest role, token; the company account: its session, made root-only 0600)", () => {
+  it("install_units installs all nine units and turns each service on only with its credential files (Telegram: secret + ingest role, token; the company account: its session, made root-only 0600 - last; web posts: web.env; web drafts: mq.env)", () => {
     const root = tmp("g9-install-units-");
     try {
       const bin = join(root, "bin");
@@ -997,22 +1009,24 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
       const base = ["daemon-reload", "enable g9-crm-admin g9-crm-sync", "restart g9-crm-admin g9-crm-sync"];
       const on = (u: string) => [`enable ${u}`, `restart ${u}`];
       const off = (u: string) => [`disable --now ${u}`];
+      // the web line's services (web.env · mq.env) come before the company account, which may wait for a lock
+      const webOff = [...off("g9-crm-web-posts"), ...off("g9-crm-studio")];
       // a fresh install: nothing but admin and sync
-      expect(install()).toEqual([...base, ...off("g9-crm-wa-webhook"), ...off("g9-crm-wa-worker"), ...off("g9-crm-tg-webhook"), ...off("g9-crm-tg-worker"), ...off("g9-crm-tg-user")]);
+      expect(install()).toEqual([...base, ...off("g9-crm-wa-webhook"), ...off("g9-crm-wa-worker"), ...off("g9-crm-tg-webhook"), ...off("g9-crm-tg-worker"), ...webOff, ...off("g9-crm-tg-user")]);
       expect(readdirSync(join(root, "units")).sort()).toEqual(UNIT_FILES.slice().sort());
       for (const f of UNIT_FILES) expect(readFileSync(join(root, "units", f), "utf8")).toBe(unit(f));
       expect(readFileSync(join(root, "usr-bin/g9crm"), "utf8")).toBe(readFileSync(G9CRM, "utf8"));
       // the Telegram secret alone (no ingest role yet: an old install): the webhook stays off; an empty token file too
       writeFileSync(join(creds, "tg-hook.env"), `TG_WEBHOOK_SECRET=${TG_SECRET}\n`);
       writeFileSync(join(creds, "tg-token.env"), "");
-      expect(install().slice(-3)).toEqual([...off("g9-crm-tg-webhook"), ...off("g9-crm-tg-worker"), ...off("g9-crm-tg-user")]);
+      expect(install().slice(-5)).toEqual([...off("g9-crm-tg-webhook"), ...off("g9-crm-tg-worker"), ...webOff, ...off("g9-crm-tg-user")]);
       // with the role and the token: both on; the WhatsApp services are not touched by the Telegram files
       writeFileSync(join(creds, "tg-ingest-db.env"), TG_INGEST_URL);
       writeFileSync(join(creds, "tg-token.env"), `TG_BOT_TOKEN=${TG_TOKEN}\n`);
-      expect(install()).toEqual([...base, ...off("g9-crm-wa-webhook"), ...off("g9-crm-wa-worker"), ...on("g9-crm-tg-webhook"), ...on("g9-crm-tg-worker"), ...off("g9-crm-tg-user")]);
+      expect(install()).toEqual([...base, ...off("g9-crm-wa-webhook"), ...off("g9-crm-wa-worker"), ...on("g9-crm-tg-webhook"), ...on("g9-crm-tg-worker"), ...webOff, ...off("g9-crm-tg-user")]);
       // the token without the secret: the worker only
       rmSync(join(creds, "tg-hook.env"));
-      expect(install().slice(-4)).toEqual([...off("g9-crm-tg-webhook"), ...on("g9-crm-tg-worker"), ...off("g9-crm-tg-user")]);
+      expect(install().slice(-6)).toEqual([...off("g9-crm-tg-webhook"), ...on("g9-crm-tg-worker"), ...webOff, ...off("g9-crm-tg-user")]);
       // the company account's session (cred set tg-user): an empty file is none; a real one turns its service on (a
       // restart: the old process stops before the new one starts) and is made root-only 0600 whatever wrote it - like
       // every credential file; the bot's services do not depend on it
@@ -1021,11 +1035,17 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
       writeFileSync(join(creds, "tg-user.env"), TG_USER_FILE);
       chmodSync(join(creds, "tg-user.env"), 0o644);
       chmodSync(join(creds, "tg-token.env"), 0o640);
-      expect(install()).toEqual([...base, ...off("g9-crm-wa-webhook"), ...off("g9-crm-wa-worker"), ...off("g9-crm-tg-webhook"), ...on("g9-crm-tg-worker"), ...on("g9-crm-tg-user")]);
+      expect(install()).toEqual([...base, ...off("g9-crm-wa-webhook"), ...off("g9-crm-wa-worker"), ...off("g9-crm-tg-webhook"), ...on("g9-crm-tg-worker"), ...webOff, ...on("g9-crm-tg-user")]);
       for (const f of ["tg-user.env", "tg-token.env", "tg-ingest-db.env"]) expect([f, mode(join(creds, f)), statSync(join(creds, f)).uid]).toEqual([f, 0o600, userInfo().uid]);
       expect(readFileSync(join(creds, "tg-user.env"), "utf8")).toBe(TG_USER_FILE);
       rmSync(join(creds, "tg-user.env"));
       expect(install().slice(-1)).toEqual(off("g9-crm-tg-user"));
+      // the web functions' address and secret (cred set web): the hand-off on; the MQ credentials (import-mq): the drafts
+      writeFileSync(join(creds, "web.env"), "CRM_WEB_FUNCTIONS_URL=https://asia-northeast3-g9test.cloudfunctions.net\n");
+      expect(install().slice(-4)).toEqual([...on("g9-crm-web-posts"), ...off("g9-crm-studio"), ...off("g9-crm-tg-user")]);
+      writeFileSync(join(creds, "mq.env"), "CRM_AMQP_CA=/etc/g9-crm/mq-ca.pem\n");
+      expect(install().slice(-5)).toEqual([...on("g9-crm-web-posts"), ...on("g9-crm-studio"), ...off("g9-crm-tg-user")]);
+      for (const f of ["web.env", "mq.env"]) expect([f, mode(join(creds, f))]).toEqual([f, 0o600]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -1497,6 +1517,7 @@ describe("g9crm (G9CRM_LIB=1)", () => {
         ["tg-token", "있음"],
         ["tg-user", "없음"],
         ["mq", "없음"],
+        ["web", "없음"],
       ]);
       // one column wide enough for the longest name ("tg-ingest-db"), values never shown
       expect(r.stdout.split("\n")[0]).toBe(`${"db".padEnd(13)} 있음`);
@@ -2399,7 +2420,7 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
       ]);
 
       const help = vm.g9crm("--help").stdout;
-      for (const s of ["log [admin|sync|wa-webhook|wa-worker|tg-webhook|tg-worker|tg-user|caddy]", "cred set telegram", "tg webhook [--force]", "tg webhook off", "tg status", "tg allow <사용자 ID>", "tg deny <사용자 ID>", "tg media-retry", "경매 분석 알림 봇은 안 됨"]) expect(help).toContain(s);
+      for (const s of ["log [admin|sync|wa-webhook|wa-worker|tg-webhook|tg-worker|tg-user|web-posts|studio|caddy]", "cred set telegram", "tg webhook [--force]", "tg webhook off", "tg status", "tg allow <사용자 ID>", "tg deny <사용자 ID>", "tg media-retry", "경매 분석 알림 봇은 안 됨"]) expect(help).toContain(s);
       // allowing needs the id; the bot is shown before its token is saved (no "new bot" requirement)
       for (const s of ["tg allow [<", "새로 만든 봇의 토큰"]) expect(help).not.toContain(s);
       expect(help).toContain("ID 없이 tg allow 는 대기 중인 계정과 그 명령만 보여 줌(허용하지 않음)");
@@ -3413,7 +3434,7 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       const help = vm.g9crm("--help").stdout;
       for (const s of ["cred set tg-user", "cred clear tg-user", "tg user", "tg contacts", "tg send [on|off]", "erp drive <폴더 URL 또는 ID>", "erp drive [off]", "erp import [--force] [<JSON 경로>]", "tg-user.env"]) expect(help).toContain(s);
       expect(help).not.toContain(TG_SESSION.slice(0, 40));
-      expect(vm.g9crm("cred bogus").stdout).toContain("cred set telegram | cred set tg-user | cred clear tg-user | cred import-mq");
+      expect(vm.g9crm("cred bogus").stdout).toContain("cred set telegram | cred set tg-user | cred clear tg-user | cred set web | cred import-mq");
       expect(vm.g9crm("tg bogus").stdout).toContain("tg media-retry | tg user | tg contacts | tg send [on|off]");
       expect(vm.g9crm("erp drive a b").stdout).toBe("sudo g9crm erp drive [<폴더 URL 또는 ID> | off] | erp import [--force] [<JSON 경로>] | erp feed|ack|link|unlink|status …\n");
     } finally {

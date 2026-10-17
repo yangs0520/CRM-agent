@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # G9 MQ 명령 (g9-mq 가상 머신 안에서): sudo g9mq <명령>
-#   status                 서비스 · 리스너(TLS 5671 만) · vhost · 계정 · 권한 · 큐 대기 건수 · 인증서 만료일
-#   cred export <계정>     crm|aaa 접속 정보 JSON(계정 · 비밀번호 · vhost · 주소 · 포트 · CA 인증서)을 표준 출력으로
-#                          — bootstrap 이 CRM 가상 머신으로 바로 넘길 때만 씁니다(화면에 띄우거나 파일로 저장하지 마세요)
-#   cred rotate <계정>     crm|aaa 비밀번호 새로 만들기 → CRM 쪽은 bootstrap 을 다시 실행하면 옮겨짐
+#   status                 서비스 · 리스너(TLS 5671 만) · vhost · 계정 · 권한(/studio 는 topic 권한도) · 큐 대기 건수 · /studio 정책 · 인증서 만료일
+#   cred export <계정>     crm|aaa|studio 접속 정보 JSON(계정 · 비밀번호 · vhost · vhosts · 주소 · 포트 · CA 인증서)을 표준 출력으로
+#                          — 다른 가상 머신으로 바로 넘길 때만 씁니다(화면에 띄우거나 파일로 저장하지 마세요):
+#                            crm    bootstrap 이 CRM VM 의 g9crm cred import-mq 로(/vector · /crm · /studio)
+#                            aaa    Cloud Shell 한 줄로 수집기 VM 의 g9 cred import-mq 로(/vector · /studio)
+#                            studio Cloud Shell 한 줄로 STUDIO VM 의 g9studio cred import-mq 로(/studio 만)
+#   cred rotate <계정>     crm|aaa|studio 비밀번호 새로 만들기 → CRM 쪽은 bootstrap 을 다시 실행하면 옮겨짐(aaa · studio 는 한 줄 다시)
 #   log                    RabbitMQ 로그 실시간 보기 (Ctrl+C로 끝)
 set -euo pipefail
 MQ_ROOT="${MQ_ROOT:-/srv/g9-mq}"
@@ -12,7 +15,7 @@ MQ_FQDN="$(sed -n 's/^MQ_FQDN=//p' "$MQ_ROOT/host.env")"
 AMQPS_PORT="$(sed -n 's/^AMQPS_PORT=//p' "$MQ_ROOT/host.env")"
 if [ "$(id -u)" -ne 0 ]; then echo "sudo g9mq $* 로 실행하세요"; exit 1; fi
 
-check_user() { case "${1:-}" in crm|aaa) ;; *) echo "계정은 crm 또는 aaa 입니다"; exit 2 ;; esac; }
+check_user() { case "${1:-}" in crm|aaa|studio) ;; *) echo "계정은 crm · aaa · studio 중 하나입니다"; exit 2 ;; esac; }
 
 case "${1:-}" in
   status)
@@ -21,8 +24,10 @@ case "${1:-}" in
     rabbitmq-diagnostics -q listeners 2>/dev/null || echo "  RabbitMQ 가 응답하지 않습니다"
     echo; echo "[vhost]"; rabbitmqctl -q -s list_vhosts 2>/dev/null | sed 's/^/  /'
     echo; echo "[계정]"; rabbitmqctl -q -s list_users 2>/dev/null | sed 's/^/  /'
-    for v in /vector /crm; do echo; echo "[권한 $v] 계정 · configure · write · read"; rabbitmqctl -q -s list_permissions -p "$v" 2>/dev/null | sed 's/^/  /'; done
-    for v in /vector /crm; do echo; echo "[큐 $v] 이름 · 대기 · 소비자"; rabbitmqctl -q -s list_queues -p "$v" name messages consumers 2>/dev/null | sed 's/^/  /'; done
+    for v in /vector /crm /studio; do echo; echo "[권한 $v] 계정 · configure · write · read"; rabbitmqctl -q -s list_permissions -p "$v" 2>/dev/null | sed 's/^/  /'; done
+    echo; echo "[topic 권한 /studio] 계정 · 교환기 · 쓰기(routing key) · 읽기"; rabbitmqctl -q -s list_topic_permissions -p /studio 2>/dev/null | sed 's/^/  /'
+    for v in /vector /crm /studio; do echo; echo "[큐 $v] 이름 · 대기 · 소비자"; rabbitmqctl -q -s list_queues -p "$v" name messages consumers 2>/dev/null | sed 's/^/  /'; done
+    echo; echo "[정책 /studio] (studio-dlq: .dlq 큐 7일 · 1000건까지, 오래된 것부터 버림)"; rabbitmqctl -q -s list_policies -p /studio 2>/dev/null | sed 's/^/  /'
     echo; echo "[인증서] 서버 $(openssl x509 -noout -enddate -in "$MQ_ROOT/tls/server.pem" 2>/dev/null | cut -d= -f2) 까지 · CA $(openssl x509 -noout -enddate -in "$MQ_ROOT/tls/ca.pem" 2>/dev/null | cut -d= -f2) 까지"
     echo "[주소] amqps://$MQ_FQDN:$AMQPS_PORT · [키트] $(cat "$MQ_ROOT/.kit_version" 2>/dev/null || echo 기록 없음)"
     ;;
@@ -31,11 +36,16 @@ case "${1:-}" in
       export)
         check_user "${3:-}"; u="$3"; f="$MQ_ROOT/creds/$u.pass"
         [ -s "$f" ] || { echo "$u 비밀번호 파일이 없습니다 — bootstrap.sh 를 다시 실행하세요" >&2; exit 1; }
-        # crm uses /vector (shared search) and /crm (CRM only); aaa only /vector
-        if [ "$u" = crm ]; then vh='["/vector","/crm"]'; else vh='["/vector"]'; fi
-        jq -n --arg user "$u" --rawfile pw "$f" --arg host "$MQ_FQDN" --argjson port "$AMQPS_PORT" --argjson vhosts "$vh" \
+        # crm: /vector (shared search) · /crm (CRM only) · /studio (web drafts); aaa: /vector · /studio; studio: /studio only.
+        # vhost = the first one (crm · aaa keep "/vector" as before kit 0.11.0)
+        case "$u" in
+          crm) vh='["/vector","/crm","/studio"]'; v1=/vector ;;
+          aaa) vh='["/vector","/studio"]'; v1=/vector ;;
+          *) vh='["/studio"]'; v1=/studio ;;
+        esac
+        jq -n --arg user "$u" --rawfile pw "$f" --arg host "$MQ_FQDN" --argjson port "$AMQPS_PORT" --argjson vhosts "$vh" --arg vhost "$v1" \
           --rawfile ca "$MQ_ROOT/tls/ca.pem" \
-          '{user: $user, password: ($pw | rtrimstr("\n")), vhost: "/vector", vhosts: $vhosts, host: $host, port: $port, ca_pem: $ca}'
+          '{user: $user, password: ($pw | rtrimstr("\n")), vhost: $vhost, vhosts: $vhosts, host: $host, port: $port, ca_pem: $ca}'
         ;;
       rotate)
         check_user "${3:-}"; u="$3"; f="$MQ_ROOT/creds/$u.pass"
@@ -43,10 +53,13 @@ case "${1:-}" in
         printf '%s\n' "$pw" | rabbitmqctl -q change_password "$u" >/dev/null
         ( umask 077; printf '%s\n' "$pw" > "$f.new" ); mv -f "$f.new" "$f"; chmod 600 "$f"; touch "$MQ_ROOT/creds/.$u.synced"
         echo "$u 비밀번호를 바꿨습니다(값은 표시하지 않음)."
-        if [ "$u" = crm ]; then echo "CRM 가상 머신에 옮기기: Cloud Shell 에서 bootstrap.sh 를 다시 실행하세요(옮기는 값은 화면에 나오지 않음)."
-        else echo "AUTO AUCTION ANALYSIS 쪽 접속 정보도 바꿔야 합니다(AMQP 연결을 붙일 때 안내)."; fi
+        case "$u" in
+          crm) echo "CRM 가상 머신에 옮기기: Cloud Shell 에서 bootstrap.sh 를 다시 실행하세요(옮기는 값은 화면에 나오지 않음)." ;;
+          aaa) echo "수집기 VM 에 옮기기: Cloud Shell 에서 g9mq cred export aaa → g9 cred import-mq 한 줄을 다시 실행하세요(CRM cloud/README.md 웹 시안 장)." ;;
+          *) echo "STUDIO VM 에 옮기기: Cloud Shell 에서 g9mq cred export studio → STUDIO VM 의 g9studio cred import-mq 한 줄을 다시 실행하세요(CRM cloud/README.md 웹 시안 장)." ;;
+        esac
         ;;
-      *) echo "sudo g9mq cred export crm|aaa  ·  sudo g9mq cred rotate crm|aaa"; exit 2 ;;
+      *) echo "sudo g9mq cred export crm|aaa|studio  ·  sudo g9mq cred rotate crm|aaa|studio"; exit 2 ;;
     esac ;;
   log)
     if [ -d /run/systemd/system ]; then exec journalctl -u rabbitmq-server -f -n 50 --no-pager

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # G9 CRM 클라우드 — Cloud Shell에서 한 번 실행: 서비스 계정 · 버킷 · 네트워크 · 가상 머신 2대(CRM · MQ) 만들기 → 설치
 #   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v<버전>.tgz && bash g9-crm-kit/cloud/bootstrap.sh
-# 다시 실행하면 있는 것은 그대로 두고 코드만 새로 설치합니다.
+# 다시 실행하면 있는 것은 그대로 두고 코드만 새로 설치합니다(MQ VM 은 vhost · 계정 · 권한 · 토폴로지를 다시 맞춤 — 0.11.0 부터
+# 웹 시안용 vhost /studio · 계정 studio 가 더해짐. 기존 vhost · 계정 · 비밀번호 · 큐 · 메시지는 그대로).
 # 기본값 바꾸기(선택): CRM_MACHINE=e2-standard-2 · MQ_MACHINE=e2-small · BUCKET=<이름> · APPROVERS="a@gmail.com b@gmail.com"
 #   웹훅 공개(Meta → /webhooks/whatsapp · Telegram → /webhooks/telegram · 연결 페이지 /connect/<1회용> · /privacy 만,
 #   그 밖은 404 — Telegram 은 같은 주소 · 같은 중계를 씀):
@@ -463,6 +464,13 @@ else
   echo "!! MQ 접속 정보를 옮기지 못했습니다 — 이 명령을 다시 실행하세요"
 fi
 
+say "MQ /studio (웹 시안 — 계약 g9-studio/1)"
+echo "   CRM(crm) 접속 정보에는 /studio 가 함께 들어갔습니다. 수집기(aaa) · STUDIO VM(studio) 접속 정보는 각 VM 의 가져오기 명령이"
+echo "   생긴 뒤 Cloud Shell 에서 한 줄씩 넘기세요(값은 화면 · 파일에 남지 않음 — cloud/README.md 웹 시안 장):"
+echo "   gcloud compute ssh $MQ_VM --zone $ZONE --tunnel-through-iap --quiet --command 'sudo g9mq cred export aaa' 2>/dev/null | gcloud compute ssh ${AAA_VM:-g9-collector} --zone $AAA_ZONE --quiet --command 'sudo g9 cred import-mq'"
+echo "   gcloud compute ssh $MQ_VM --zone $ZONE --tunnel-through-iap --quiet --command 'sudo g9mq cred export studio' 2>/dev/null | gcloud compute ssh g9-studio --zone $ZONE --tunnel-through-iap --quiet --command 'sudo g9studio cred import-mq'"
+echo "   (STUDIO 키트의 bootstrap_studio.sh 를 Cloud Shell 에서 실행했다면 studio 접속 정보는 이미 옮겨졌습니다)"
+
 V_CRM="$("${SSH_CRM[@]}" 'cat /srv/g9-crm/.kit_version 2>/dev/null; sudo g9crm version 2>/dev/null' 2>/dev/null | tr '\n' ' ' || true)"
 V_MQ="$("${SSH_MQ[@]}" 'cat /srv/g9-mq/.kit_version 2>/dev/null' 2>/dev/null | tr -d '\n' || true)"
 case "$V_CRM" in "$KITVER "*"crm $KITVER"*) OK_CRM=crm-ok ;; *) OK_CRM="crm-버전다름($V_CRM)" ;; esac
@@ -478,6 +486,7 @@ else echo "문의·검색: AAA 연결 전 — 문의 해석과 보낼 X2 요청�
 if [ -n "$AAA_VM" ]; then echo "X5 출품 조회: $X5_URL — AAA 쪽 X5 서비스(docs/AAA_X5_HTTP.md)가 생긴 뒤 CRM VM 에서 sudo g9crm x5-check"
 else echo "X5 출품 조회: 끔 — 켜려면 AAA_VM=g9-collector 를 붙여 다시 실행"; fi
 echo "AAA 검색(MQ): AAA 탐색 worker(docs/AAA_MQ_WORKER.md)가 생긴 뒤 CRM VM 에서 sudo g9crm mq-check — 그 전에는 위의 시험 대역(또는 연결 전)으로 답함"
+echo "웹 시안(MQ /studio): 관리 화면 '웹 시안'에서 요청 · 승인 — 확인: CRM VM 에서 sudo g9crm studio-sync · sudo g9crm status 의 [웹 시안] 줄"
 echo "관리 화면(VM 안에서만 열림 — gcloud 가 깔린 PC 에서):"
 echo "  gcloud compute ssh $CRM_VM --zone $ZONE --tunnel-through-iap -- -L 8765:127.0.0.1:8765"
 echo "  → 그 PC 의 브라우저 http://localhost:8765  (Cloud Shell '웹 미리보기'로는 열리지 않음 — 관리 화면이 다른 주소 이름을 거절)"

@@ -33,6 +33,12 @@
  *   crm erp feed|ack|link|unlink|status                 ERP access point: deal-change feed (docs/ERP_INTERFACE.md)
  *   crm erp-drive check --folder <ID|URL> | erp-drive account | erp-import [--file F] [--force] |
  *       erp-buyers-status [--brief]                     the ERP day-close ledger from Google Drive (read-only buyer mirror)
+ *   crm web-posts [--site g9-promo] [--interval 60] [--once]  web release hand-off: WhatsApp posts of the G9 web platform
+ *                                                         -> CRM send gate (CRM_WEB_FUNCTIONS_URL, CRM_WEBHOOK_SECRET(_FILE))
+ *   crm studio request (--photo-prefix P | --stock-ids a,b) [--reason manual] [--by NAME]   web draft request over MQ /studio
+ *   crm studio events [--interval 30] [--once]            consume crm.studio (draft.started · data.received · draft.ready ·
+ *                                                         draft.failed), send unconfirmed draft.request / draft.released again
+ *   crm studio status [--limit 20]                        the web drafts the CRM requested (no MQ)
  *   crm version
  *
  * Database: CRM_DATABASE_URL (postgresql://...), or --pglite <dir> for a local
@@ -81,6 +87,8 @@ import { erpDriveSyncFromEnv, type ErpDriveSync } from "./erp/sync.js";
 import { InquiryExporter } from "./cloud/inquiries.js";
 import { BUCKET_RE, GCE_METADATA_TOKEN_URL, GCS_API_BASE, GcsClient, metadataTokenProvider } from "./cloud/gcs.js";
 import { KIT_VERSION } from "./version.js";
+import { DEFAULT_WEB_SITE, WEB_SITE_RE, WebFunctionsClient } from "./web/client.js";
+import { handoffLine, runWebPostsLoop, WebPostHandoff, webPostsConfigFromEnv } from "./web/handoff.js";
 import { AAA_BASELINE } from "@crm/contracts";
 import { mqBackendFromEnv } from "./cloud/mq-backend.js";
 import { writeServiceStatus } from "./cloud/status-file.js";
@@ -92,6 +100,13 @@ import { runX5Check, X5_AUDIENCE, X5ConfigError, x5FromEnv } from "./x5/client.j
 import { waCommand, type WaCommand } from "./whatsapp/cli.js";
 import { erpCommand, ErpError } from "./erp/cli.js";
 import { erpDriveCommand, type ErpDriveCommand } from "./erp/drive-cli.js";
+import { ApproveClient } from "./studio/approve.js";
+import { REASONS, draftRefText, photoPrefixInput, splitStockIds } from "./studio/contract.js";
+import { DraftInputError, WebDraftFlow } from "./studio/flow.js";
+import { eventHandler, runStudioLoop, studioClientFromEnv, studioLine, writeStudioStatus } from "./studio/service.js";
+import { approveConfigFromEnv, STUDIO_OFF_TEXT, studioSendingEnabled } from "./studio/settings.js";
+import type { StudioMqClient } from "./studio/client.js";
+import { STATUS_TEXT } from "./admin/web-drafts.js";
 
 const USAGE = `usage: crm [--pglite <dir>] <command> [options]
 
@@ -212,6 +227,28 @@ commands:
   erp-import [--file F] [--force] one import now into the read-only buyer mirror: the newest close file of ERP_DRIVE_FOLDER (or a
                                   local ledger JSON); skipped when the mirror already holds it, unless --force
   erp-buyers-status [--brief]     the mirror (buyers, contracts, the ledger it holds) and the latest attempts
+  web-posts [--site S] [--interval S] [--once]
+                                  web release hand-off (CRM VM): WhatsApp posts the G9 web platform released with its
+                                  approval key (signed GET postOutbox, site default ${DEFAULT_WEB_SITE}) become dispatches
+                                  waiting for approval, one per customer whose newest WhatsApp marketing consent is a
+                                  grant (at most CRM_WEB_POSTS_MAX_RECIPIENTS, default 200); results go back as counts
+                                  (signed POST postResult: accepted / skipped - never sent, there is no sender). Env
+                                  CRM_WEB_FUNCTIONS_URL, CRM_WEBHOOK_SECRET(_FILE), CRM_WEB_POSTS_APPROVAL = crm (a person
+                                  approves, default) | web-key (the web approval key approves, consent re-checked);
+                                  every 60 s, --once for one pass
+  studio request (--photo-prefix P | --stock-ids A,B) [--reason manual|stock|price|schedule] [--by NAME]
+                                  웹 시안 요청 (PRD §3 D24): a crm_web_drafts row and draft.request on MQ /studio
+                                  (CRM_STUDIO_AMQP_URL, else CRM_AMQP_URL with vhost /studio; CRM_AMQP_CA) - reference
+                                  values only (photos/<day>/<house_round>/ or VIS; a leading gs:// or g9-g9auto-data/
+                                  is dropped, a missing final / added); K Car · 오토벨 folders only, KOLON refused; exit 1
+                                  when the broker did not confirm (g9-crm-studio sends it again); CRM_STUDIO_ENABLED=0
+                                  switches the CRM's sending on /studio off (here and on the admin screen)
+  studio events [--interval S] [--once]
+                                  consume crm.studio (draft.started · data.received · draft.ready · draft.failed) into
+                                  crm_web_drafts, send unconfirmed draft.request / draft.released again every 30 s;
+                                  CRM_STUDIO_STATUS_FILE = JSON status for g9crm status. Approving is on the admin screen
+                                  only (the key goes once to crmApproveDraft over signed HTTPS, never on MQ)
+  studio status [--limit N]       the requested web drafts, newest first (status, reason, reference, counts, addresses)
   version                         print the kit version
 
 database: CRM_DATABASE_URL=postgresql://..., or --pglite <dir> (local development)`;
@@ -263,9 +300,13 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         bootstrap: { type: "string" },
         seed: { type: "string" },
         bucket: { type: "string" },
+        site: { type: "string" },
         release: { type: "string" },
         lane: { type: "string" },
         timeout: { type: "string" },
+        "photo-prefix": { type: "string" },
+        "stock-ids": { type: "string" },
+        reason: { type: "string" },
         after: { type: "string" },
         upto: { type: "string" },
         type: { type: "string" },
@@ -312,16 +353,18 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         const { db, location } = await openDb(values.pglite, env);
         await migrate(db);
         const repo = new CrmRepository(db);
+        const drafts = adminDraftFlow(db, env);
         const server = await startAdminServer(new SettingsStore(db, location), {
           host: values.host,
           port,
           approvals: new DispatchApprovals(repo, undefined, { telegramSend }),
           activeFingerprint: () => repo.latestEmbedderFingerprint(),
           messages: new MessageRepository(db),
+          webDrafts: drafts.flow,
         });
-        const addr = server.address();
-        console.log(`관리 화면: http://${shown(server, values.host, port)}  (Ctrl+C to stop)`);
+        console.log(`관리 화면: http://${shown(server, values.host, port)}  (웹 시안: ${drafts.note} · Ctrl+C to stop)`);
         await untilStopped(server);
+        await drafts.client?.close();
         await db.close();
         return 0;
       }
@@ -457,6 +500,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         return await evalSearchCommand(values);
       case "cloud-sync":
         return await cloudSyncCommand(values, env);
+      case "web-posts":
+        return await webPostsCommand(values, env);
       case "mq-check":
         return await mqCheckCommand(values, env);
       case "x5-check":
@@ -488,6 +533,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       case "tg-user-status":
       case "tg-contacts-sync":
         return await tgUserCommand(command as TgUserCommand, values, env, { openDb: async () => (await openDb(values.pglite, env)).db });
+      case "studio":
+        return await studioCommand(rest[0], values, env);
 
       case "version":
         console.log(KIT_VERSION);
@@ -496,7 +543,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         throw new UsageError(`unknown command ${JSON.stringify(command)}`);
     }
   } catch (err) {
-    if (err instanceof ConfigError || err instanceof ImportError || err instanceof MqConfigError || err instanceof X5ConfigError || err instanceof ErpError) {
+    if (err instanceof ConfigError || err instanceof ImportError || err instanceof MqConfigError || err instanceof X5ConfigError || err instanceof ErpError || err instanceof DraftInputError) {
       console.error(`crm: ${err.message}`);
       return 2;
     }
@@ -729,6 +776,38 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
   }
 }
 
+/**
+ * `crm web-posts`: the web release hand-off loop (or one pass with --once). Settings from the environment
+ * (webPostsConfigFromEnv - a missing one stops with its name); the secret is never printed. --once exits 1 when the
+ * outbox could not be read or a result did not reach the web (both are tried again on the next pass).
+ */
+async function webPostsCommand(values: { pglite?: string; site?: string; interval?: string; once?: boolean }, env: NodeJS.ProcessEnv): Promise<number> {
+  const site = values.site ?? DEFAULT_WEB_SITE;
+  if (!WEB_SITE_RE.test(site)) throw new UsageError(`invalid --site ${JSON.stringify(site)}`);
+  const interval = Number(values.interval ?? 60);
+  if (!Number.isFinite(interval) || interval < 5 || interval > 3600) throw new UsageError(`invalid --interval ${values.interval} (5-3600 s)`);
+  const cfg = webPostsConfigFromEnv(env);
+  const client = new WebFunctionsClient({ baseUrl: cfg.baseUrl, secret: cfg.secret });
+  const { db } = await openDb(values.pglite, env);
+  try {
+    await migrate(db);
+    const handoff = new WebPostHandoff(db, { client, siteId: site, approval: cfg.approval, maxRecipients: cfg.maxRecipients });
+    if (values.once) {
+      const report = await handoff.runOnce();
+      console.log(handoffLine(report));
+      return report.outbox_error || report.report_errors ? 1 : 0;
+    }
+    const stop = new AbortController();
+    process.once("SIGINT", () => stop.abort());
+    process.once("SIGTERM", () => stop.abort());
+    console.log(`web-posts: ${new URL(cfg.baseUrl).host} site ${site} every ${interval} s, approval ${cfg.approval}, at most ${cfg.maxRecipients} recipients a post, no sender - nothing is sent (Ctrl+C to stop)`);
+    await runWebPostsLoop(handoff, { intervalSeconds: interval, signal: stop.signal });
+    return 0;
+  } finally {
+    await db.close();
+  }
+}
+
 /** `crm mq-check`: connect with CRM_AMQP_URL, one minimal X2, report what came back (Korean). Exit 0 when AAA answered. */
 async function mqCheckCommand(values: { release?: string; lane?: string; timeout?: string }, env: NodeJS.ProcessEnv): Promise<number> {
   const lane = values.lane ?? "interactive";
@@ -766,6 +845,152 @@ async function x5CheckCommand(values: { release?: string }, keys: string[], env:
   const r = await runX5Check(x5.source, { release, keys });
   for (const line of r.lines) console.log(line);
   return r.ok ? 0 : 1;
+}
+
+/**
+ * The admin screen's 웹 시안 page: a publish-only /studio client (connecting in the background) and the crmApproveDraft
+ * client, each only when its settings are there. A bad setting is reported and leaves that half off - the rest of the
+ * admin screen still starts.
+ */
+function adminDraftFlow(db: Db, env: NodeJS.ProcessEnv): { flow: WebDraftFlow; client: StudioMqClient | null; note: string } {
+  let client: StudioMqClient | null = null;
+  let approver: ApproveClient | null = null;
+  const notes: string[] = [];
+  const sending = studioSendingEnabled(env);
+  try {
+    const s = sending ? studioClientFromEnv(env) : null;
+    if (!sending) notes.push("요청 꺼짐(CRM_STUDIO_ENABLED=0)");
+    else if (s) {
+      client = s.client;
+      client.start();
+      notes.push(`요청 ${s.target}`);
+    } else notes.push("요청 꺼짐(MQ 접속 정보 없음)");
+  } catch (err) {
+    notes.push(`요청 꺼짐(${(err as Error).message})`);
+  }
+  try {
+    const cfg = approveConfigFromEnv(env);
+    if (cfg) {
+      approver = new ApproveClient(cfg);
+      notes.push(`승인 ${new URL(cfg.baseUrl).host}`);
+    } else notes.push("승인 꺼짐(웹 함수 주소 · CRM_WEBHOOK_SECRET 없음)");
+  } catch (err) {
+    notes.push(`승인 꺼짐(${(err as Error).message})`);
+  }
+  return { flow: new WebDraftFlow(db, { publisher: client, publisherOff: sending ? null : STUDIO_OFF_TEXT, approver }), client, note: notes.join(" · ") };
+}
+
+interface StudioArgs {
+  pglite?: string;
+  "photo-prefix"?: string;
+  "stock-ids"?: string;
+  reason?: string;
+  by?: string;
+  interval?: string;
+  once?: boolean;
+  limit?: string;
+}
+
+/** `crm studio request | events | status` (PRD §3 D24). Output: request ids, statuses, references and counts - no secret. */
+async function studioCommand(sub: string | undefined, values: StudioArgs, env: NodeJS.ProcessEnv): Promise<number> {
+  const subs = ["request", "events", "status"];
+  if (!sub || !subs.includes(sub)) throw new UsageError(`studio needs one of: ${subs.join(", ")}`);
+  if (sub === "status") {
+    const limit = values.limit === undefined ? 20 : Number(values.limit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new UsageError(`invalid --limit ${values.limit}`);
+    const { db } = await openDb(values.pglite, env);
+    try {
+      await migrate(db);
+      const flow = new WebDraftFlow(db, { publisher: null, approver: null });
+      const counts = await flow.drafts.statusCounts();
+      console.log(`웹 시안: ${Object.entries(counts).filter(([, n]) => n).map(([k, n]) => `${k} ${n}`).join(" · ") || "없음"}`);
+      for (const d of await flow.drafts.list(limit)) {
+        const where = d.status === "released" ? ` · 운영 ${d.live_url}` : d.preview_url ? ` · 미리보기 ${d.preview_url}` : "";
+        const why = d.status === "failed" ? ` · ${d.failure_stage}/${d.failure_code}` : d.approve_error ? ` · 승인 ${d.approve_error}` : "";
+        // a row STUDIO has answered was received, confirmed or not
+        const sent = d.request_sent_at || d.status !== "requested" ? "" : " · MQ 아직 안 보냄";
+        console.log(`${d.created_at.slice(0, 16)}Z ${d.request_id} ${d.status} (${STATUS_TEXT[d.status]}) · ${d.reason} · ${draftRefText(d.ref)}${why}${where}${sent}`);
+      }
+      return 0;
+    } finally {
+      await db.close();
+    }
+  }
+  if (sub === "request") {
+    const prefix = values["photo-prefix"];
+    const ids = values["stock-ids"];
+    if ((prefix === undefined) === (ids === undefined)) throw new UsageError("studio request needs --photo-prefix <photos/<day>/<house_round>/> or --stock-ids <VIS,VIS,...> (one of them)");
+    const reason = values.reason ?? "manual";
+    if (!(REASONS as readonly string[]).includes(reason)) throw new UsageError(`invalid --reason ${reason} (${REASONS.join(" | ")})`);
+    if (!studioSendingEnabled(env)) {
+      console.error(`crm: ${STUDIO_OFF_TEXT}`);
+      return 2;
+    }
+    const s = studioClientFromEnv(env, { reconnect: false, log: () => {} });
+    if (!s) {
+      console.error("crm: MQ 접속 정보(CRM_STUDIO_AMQP_URL 또는 CRM_AMQP_URL)가 없습니다 — Cloud Shell 에서 bootstrap.sh 를 다시 실행하면 옮겨짐");
+      return 2;
+    }
+    const { db } = await openDb(values.pglite, env);
+    try {
+      await migrate(db);
+      const flow = new WebDraftFlow(db, { publisher: s.client, approver: null, log: () => {} });
+      const r = await flow.request({ reason, ref: prefix !== undefined ? { photoPrefix: photoPrefixInput(prefix) } : { stockIds: splitStockIds(ids!) }, requestedBy: values.by ?? "crm studio request" });
+      if (r.sent) console.log(`요청 ${r.row.request_id} · ${draftRefText(r.row.ref)} · ${reason} → draft.request 보냄 (${s.target})`);
+      else console.log(`요청 ${r.row.request_id} · ${draftRefText(r.row.ref)} 기록함 — MQ 로 보내지 못함: ${r.error} (g9-crm-studio 가 다시 보냄)`);
+      return r.sent ? 0 : 1;
+    } finally {
+      await s.client.close();
+      await db.close();
+    }
+  }
+  // events
+  const interval = Number(values.interval ?? 30);
+  if (!Number.isFinite(interval) || interval < 5 || interval > 3600) throw new UsageError(`invalid --interval ${values.interval} (5-3600 s)`);
+  const { db } = await openDb(values.pglite, env);
+  let client: StudioMqClient | null = null;
+  try {
+    await migrate(db);
+    let flow: WebDraftFlow | null = null;
+    const s = studioClientFromEnv(env, { onEvent: (e) => eventHandler(flow!)(e), ...(values.once ? { reconnect: false } : {}) });
+    if (!s) {
+      console.error("crm: MQ 접속 정보(CRM_STUDIO_AMQP_URL 또는 CRM_AMQP_URL)가 없습니다 — Cloud Shell 에서 bootstrap.sh 를 다시 실행하면 옮겨짐");
+      return 2;
+    }
+    client = s.client;
+    flow = new WebDraftFlow(db, { publisher: client, approver: null });
+    const statusFile = (env.CRM_STUDIO_STATUS_FILE ?? "").trim();
+    if (values.once) {
+      try {
+        await client.connect();
+      } catch (err) {
+        console.error(`crm: ${(err as Error).message}`);
+        writeStudioStatus(statusFile, client.status(), await flow.drafts.statusCounts(), null);
+        return 1;
+      }
+      const resent = await flow.resendUnsent();
+      // what is already waiting in crm.studio: until a quiet half second (at most 5 s)
+      let seen = -1;
+      for (let i = 0; i < 50 && seen !== client.status().received; i++) {
+        seen = client.status().received;
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      const counts = await flow.drafts.statusCounts();
+      console.log(studioLine(client.status(), counts, resent));
+      writeStudioStatus(statusFile, client.status(), counts, resent);
+      return resent.errors ? 1 : 0;
+    }
+    const stop = new AbortController();
+    process.once("SIGINT", () => stop.abort());
+    process.once("SIGTERM", () => stop.abort());
+    client.start();
+    console.log(`studio events: ${s.target} · crm.studio → crm_web_drafts · resend every ${interval} s (Ctrl+C to stop)`);
+    await runStudioLoop(flow, client, { intervalSeconds: interval, signal: stop.signal, statusFile });
+    return 0;
+  } finally {
+    await client?.close();
+    await db.close();
+  }
 }
 
 /** An endpoint override: https anywhere, http only on a loopback address (test mocks). */

@@ -7,7 +7,14 @@
  *
  * Checks: round trip and correlation under concurrency, timeout, unroutable (no worker queue), malformed reply →
  * crm.search.reply.dlq, reconnect after a broker restart, crm refused on aaa.* queues, vector.control release,
- * TLS name check, a wrong password, and `crm mq-check`. The broker is stopped afterwards.
+ * TLS name check, a wrong password, and `crm mq-check`.
+ *
+ * The same broker then carries vhost /studio (contract g9-studio/1, PRD §3 D24): the accounts crm · aaa · studio with
+ * their permissions and topic permissions as set by the script (each refused outside its share), and the whole chain
+ * with a stand-in STUDIO worker (account studio) and a stand-in collector (account aaa) - CRM request -> draft.started ->
+ * data.request -> data.ready -> data.received -> draft.ready -> CRM approval (crmApproveDraft on a loopback web double)
+ * -> draft.released in studio.in - plus a malformed event dead-lettered to crm.studio.dlq and `crm studio request` /
+ * `crm studio events --once`. The broker is stopped afterwards.
  *
  * Skipped without rabbitmq-server / rabbitmqctl, without root (the setup script and the broker's files need it), or
  * with CRM_TEST_MQ=0.
@@ -24,7 +31,14 @@ import { AmqpSearchClient, amqpConnector, MqError, workerQueue } from "../src/mq
 import { ReleaseTracker } from "../src/mq/release.js";
 import { RoundTracker } from "../src/mq/rounds.js";
 import { amqpSettingsFromEnv, type AmqpSettings } from "../src/mq/settings.js";
+import { migrate, openPglite, WebDraftRepository, type Db } from "../src/storage/index.js";
+import { ApproveClient } from "../src/studio/approve.js";
+import { StudioMqClient } from "../src/studio/client.js";
+import { WebDraftFlow } from "../src/studio/flow.js";
+import { studioAmqpSettingsFromEnv } from "../src/studio/settings.js";
+import { Secret } from "../src/whatsapp/config.js";
 import { fixtureWorld } from "./helpers/v6-fixtures.js";
+import { startWebMock } from "./helpers/web-mock.js";
 
 const ROOT = join(import.meta.dirname, "../../..");
 const has = (bin: string) => {
@@ -260,4 +274,180 @@ describe.skipIf(!!why)(`X2 → X3 on a real RabbitMQ${why ? ` (skipped: ${why})`
     expect(existsSync(join(dir, "creds/crm.pass"))).toBe(true);
     expect(readFileSync(join(dir, "creds/crm.pass"), "utf8").trim()).toBe(crmPw);
   }, 30_000);
+
+  // ---------------------------------------------------------------- /studio (contract g9-studio/1)
+
+  const GLOVIS = "photos/2026-10-06/\uAE00\uB85C\uBE44\uC2A4_1135/";
+  const studioDepth = (name: string): number => {
+    const line = ctl("-s", "list_queues", "-p", "/studio", "name", "messages").split("\n").find((l) => l.split(/\s+/)[0] === name);
+    return line ? Number(line.split(/\s+/)[1]) : -1;
+  };
+  const exportOf = (u: string) => JSON.parse(execFileSync("bash", [join(ROOT, "cloud/g9mq"), "cred", "export", u], { env: { ...process.env, MQ_ROOT: dir }, encoding: "utf8" })) as { user: string; password: string; vhost: string; vhosts: string[] };
+  const open = async (u: "crm" | "aaa" | "studio", vhost = "/studio") => {
+    const conn = await connect({ protocol: "amqps", hostname: "127.0.0.1", port: 5671, username: u, password: exportOf(u).password, vhost, heartbeat: 30 }, { ca: [ca] });
+    conn.on("error", () => {});
+    return conn;
+  };
+  /** Publish as a party on its own confirm channel; resolves true when confirmed, false when the broker refused it. */
+  const publishAs = async (conn: ChannelModel, type: string, body: Record<string, unknown>, appId: string): Promise<boolean> => {
+    const ch = await conn.createConfirmChannel();
+    ch.on("error", () => {});
+    try {
+      ch.publish("studio.flow", type, Buffer.from(JSON.stringify(body)), { persistent: true, mandatory: true, contentType: "application/json", messageId: crypto.randomUUID().replaceAll("-", ""), correlationId: String(body.requestId), type, appId, timestamp: Math.floor(Date.now() / 1000) });
+      await ch.waitForConfirms();
+      await ch.close();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const env = (type: string, requestId: string, from: string, payload: Record<string, unknown>) => ({ kind: "g9-studio/1", type, requestId, siteId: "g9-promo", from, at: new Date().toISOString(), ...payload });
+
+  it("/studio: the script's accounts, permissions and topic permissions; g9mq exports studio with /studio only", async () => {
+    expect(exportOf("studio")).toMatchObject({ user: "studio", vhost: "/studio", vhosts: ["/studio"] });
+    expect(exportOf("crm").vhosts).toEqual(["/vector", "/crm", "/studio"]);
+    expect(exportOf("aaa").vhosts).toEqual(["/vector", "/studio"]);
+    const perms = ctl("-s", "list_permissions", "-p", "/studio").trim().split("\n").map((l) => l.trim().split(/\s+/)).sort();
+    expect(perms).toEqual([
+      ["aaa", "^$", "^studio\\.flow$", "^aaa\\.studio$"],
+      ["crm", "^$", "^studio\\.flow$", "^crm\\.studio$"],
+      ["studio", "^$", "^studio\\.flow$", "^studio\\.in$"],
+    ]);
+    const topics = ctl("-s", "list_topic_permissions", "-p", "/studio").trim().split("\n").map((l) => l.trim().split(/\s+/)).sort();
+    expect(topics).toEqual([
+      ["aaa", "studio.flow", "^data\\.ready$", ".*"],
+      ["crm", "studio.flow", "^(draft\\.request|draft\\.released)$", ".*"],
+      ["studio", "studio.flow", "^(draft\\.started|data\\.request|data\\.received|draft\\.ready|draft\\.failed)$", ".*"],
+    ]);
+    // the three dead-letter queues (and only they) are bounded by the policy studio-dlq: 7 days, 1000 messages, oldest dropped
+    const policyOf = Object.fromEntries(ctl("-s", "list_queues", "-p", "/studio", "name", "policy").trim().split("\n").map((l) => l.trim().split(/\s+/)));
+    for (const q of ["studio.in", "aaa.studio", "crm.studio"]) {
+      expect(policyOf[`${q}.dlq`], q).toBe("studio-dlq");
+      expect(policyOf[q] ?? "", q).toBe("");
+    }
+    const policy = ctl("-s", "list_policies", "-p", "/studio");
+    for (const part of ['"message-ttl":604800000', '"max-length":1000', '"overflow":"drop-head"']) expect(policy).toContain(part);
+    // studio has no business on /vector or /crm
+    for (const v of ["/vector", "/crm"]) expect(ctl("-s", "list_permissions", "-p", v)).not.toMatch(/^studio\s/m);
+    expect(await open("studio", "/vector").then(() => "connected", (e) => String(e.message))).toMatch(/ACCESS_REFUSED|access to vhost|ConnectionClose/);
+    // each account is refused outside its share: crm reads only crm.studio, aaa only aaa.studio; nobody declares
+    const crm = await open("crm");
+    const refusedConsume = async (conn: ChannelModel, q: string) => {
+      const ch = await conn.createChannel();
+      ch.on("error", () => {});
+      return ch.consume(q, () => {}).then(() => "consumed", (e) => String(e.message));
+    };
+    expect(await refusedConsume(crm, "studio.in")).toContain("read access to queue 'studio.in' in vhost '/studio' refused for user 'crm'");
+    const ch = await crm.createChannel();
+    ch.on("error", () => {});
+    expect(await ch.assertQueue("crm.tmp", { durable: false }).then(() => "declared", (e) => String(e.message))).toContain("configure access to queue 'crm.tmp' in vhost '/studio' refused for user 'crm'");
+    const aaa = await open("aaa");
+    expect(await refusedConsume(aaa, "crm.studio")).toContain("refused for user 'aaa'");
+    // topic permissions: a routing key outside the account's share is refused (the channel closes, the confirm fails)
+    const studio = await open("studio");
+    expect(await publishAs(studio, "draft.request", env("draft.request", "0".repeat(32), "crm", {}), "studio")).toBe(false);
+    expect(await publishAs(aaa, "draft.ready", env("draft.ready", "0".repeat(32), "studio", {}), "aaa")).toBe(false);
+    const crmClient = new StudioMqClient({ connector: amqpConnector(studioAmqpSettingsFromEnv({ CRM_AMQP_URL: crmEnv.CRM_AMQP_URL, CRM_AMQP_CA: crmEnv.CRM_AMQP_CA })!), reconnect: false, log: () => {} });
+    await crmClient.connect();
+    const refused = await crmClient.publish("data.ready", "0".repeat(32), Buffer.from("{}")).catch((e) => e);
+    expect(refused).toBeInstanceOf(MqError);
+    expect(refused.code).toBe("ACCESS_REFUSED");
+    expect(refused.message).toContain("write access to topic 'data.ready' in exchange 'studio.flow' in vhost '/studio' refused for user 'crm'");
+    await crmClient.close();
+    for (const c of [crm, aaa, studio]) await c.close().catch(() => {});
+  }, 60_000);
+
+  it("/studio: the whole chain - CRM request > STUDIO > collector > STUDIO > CRM approval > draft.released - and a malformed event to crm.studio.dlq", async () => {
+    const pg: Db = await openPglite();
+    await migrate(pg);
+    const web = await startWebMock({ secret: "test-crm-webhook-secret-0123456789abcdef-not-real" });
+    const released: Array<Record<string, unknown>> = [];
+    /** request ids STUDIO has answered with draft.ready (confirmed). */
+    const readySent = new Set<string>();
+    const studio = await open("studio");
+    const aaa = await open("aaa");
+    try {
+      // the stand-in collector: data.request -> data.ready (counts only; the feed is STUDIO's business)
+      const ac = await aaa.createChannel();
+      await ac.consume("aaa.studio", async (m) => {
+        if (!m) return;
+        const b = JSON.parse(m.content.toString("utf8"));
+        if (b.type === "data.request") await publishAs(aaa, "data.ready", env("data.ready", b.requestId, "aaa", { feed: null, excluded: { kolon: 0, noVis: 0, noData: 0, unmapped: 0, other: 0 } }), "aaa");
+        ac.ack(m);
+      });
+      // the stand-in STUDIO worker
+      const sc = await studio.createChannel();
+      await sc.consume("studio.in", async (m) => {
+        if (!m) return;
+        const b = JSON.parse(m.content.toString("utf8"));
+        const id = b.requestId as string;
+        if (b.type === "draft.request") {
+          await publishAs(studio, "draft.started", env("draft.started", id, "studio", { stage: "started" }), "studio");
+          await publishAs(studio, "data.request", env("data.request", id, "studio", { ref: b.ref }), "studio");
+        } else if (b.type === "data.ready") {
+          await publishAs(studio, "data.received", env("data.received", id, "studio", { ok: true, vehicles: 2, photos: 8, missing: 0 }), "studio");
+          if (await publishAs(studio, "draft.ready", env("draft.ready", id, "studio", { draftId: "live1", previewUrl: "https://g9-web-test--c-live1.web.app", versionName: "sites/g9-web-test/versions/live1", expireTime: "2099-01-01T00:00:00.000Z", configVersion: 3, vehicles: 2, photos: 8, photosDropped: { plateMasking: 0, missing: 0 } }), "studio")) readySent.add(id);
+        } else if (b.type === "draft.released") released.push(b);
+        sc.ack(m);
+      });
+      // the CRM: a /studio client that consumes crm.studio into crm_web_drafts and publishes the CRM's two types
+      const settings = studioAmqpSettingsFromEnv({ CRM_AMQP_URL: crmEnv.CRM_AMQP_URL, CRM_AMQP_CA: crmEnv.CRM_AMQP_CA })!;
+      expect(settings.vhost).toBe("/studio");
+      let flow: WebDraftFlow;
+      const logs: string[] = [];
+      const client = new StudioMqClient({ connector: amqpConnector(settings), onEvent: (e) => flow.handle(e).then(() => {}), log: (l) => logs.push(l) });
+      flow = new WebDraftFlow(pg, { publisher: client, approver: new ApproveClient({ baseUrl: web.base, secret: new Secret("test-crm-webhook-secret-0123456789abcdef-not-real") }), log: (l) => logs.push(l) });
+      await client.connect();
+      const { row, sent } = await flow.request({ reason: "manual", ref: { photoPrefix: GLOVIS }, requestedBy: "live-test" });
+      expect(sent).toBe(true);
+      const repo = new WebDraftRepository(pg);
+      for (let i = 0; i < 100 && (await repo.get(row.request_id))?.status !== "ready"; i++) await tick(50);
+      const ready = (await repo.get(row.request_id))!;
+      expect(ready).toMatchObject({ status: "ready", draft_id: "live1", counts: { received: { ok: true, vehicles: 2, photos: 8, missing: 0 }, vehicles: 2, photos: 8 } });
+      expect(ready.events.map((e) => e.type)).toEqual(["draft.request", "draft.started", "data.received", "draft.ready"]);
+      // the approval: the key goes to the web once; "MQ VM 전송" = draft.released in studio.in
+      web.addDraft({ draftId: "live1", versionName: "sites/g9-web-test/versions/live1", configVersion: 3 });
+      web.addApprover("approver@g9.test", "synthetic-live-approval-key");
+      const out = await flow.approve(row.request_id, { approverEmail: "approver@g9.test", approvalKey: "synthetic-live-approval-key" });
+      expect(out).toMatchObject({ ok: true, releasedSent: true, row: { status: "released", live_url: "https://g9-web-test.web.app" } });
+      for (let i = 0; i < 100 && !released.length; i++) await tick(50);
+      expect(released).toHaveLength(1);
+      expect(released[0]).toMatchObject({ type: "draft.released", requestId: row.request_id, from: "crm", draftId: "live1", liveUrl: "https://g9-web-test.web.app" });
+      expect(JSON.stringify(released)).not.toContain("synthetic-live-approval-key");
+      // a malformed event from STUDIO is nacked by the CRM and lands in crm.studio.dlq
+      const before = studioDepth("crm.studio.dlq");
+      expect(await publishAs(studio, "draft.ready", env("draft.ready", row.request_id, "studio", { draftId: "live1", previewUrl: "http://not-https.example" }), "studio")).toBe(true);
+      for (let i = 0; i < 30 && studioDepth("crm.studio.dlq") === before; i++) await tick(100);
+      expect(studioDepth("crm.studio.dlq")).toBe(before + 1);
+      expect(studioDepth("crm.studio")).toBe(0);
+      expect(logs.some((l) => /^studio mq invalid type=draft\.ready request=[0-9a-f]{12} why=preview-url → crm\.studio\.dlq$/.test(l))).toBe(true);
+      await client.close();
+
+      // the CLI: crm studio request (exit 0, confirmed) and crm studio events --once (takes what STUDIO answered)
+      const dbDir = mkdtempSync(join(tmpdir(), "crm-studio-live-"));
+      const out2: string[] = [];
+      const log = console.log;
+      console.log = (...a: unknown[]) => void out2.push(a.join(" "));
+      try {
+        const cliEnv = { CRM_STUDIO_AMQP_URL: crmEnv.CRM_AMQP_URL.replace("%2Fvector", "%2Fstudio"), CRM_AMQP_CA: crmEnv.CRM_AMQP_CA };
+        expect(await main(["--pglite", join(dbDir, "db"), "studio", "request", "--stock-ids", "PA000001,PA000002", "--reason", "stock", "--by", "live-cli"], cliEnv)).toBe(0);
+        expect(out2.at(-1)).toMatch(/^요청 [0-9a-f]{32} · 재고번호 PA000001 PA000002 \(2대\) · stock → draft\.request 보냄 \(amqps:\/\/127\.0\.0\.1:5671\/studio \(crm\)\)$/);
+        // STUDIO and the collector answer the new request (draft.started · data.received · draft.ready wait in crm.studio for the CLI)
+        const cliId = /^요청 ([0-9a-f]{32})/.exec(out2.at(-1)!)![1]!;
+        for (let i = 0; i < 200 && !readySent.has(cliId); i++) await tick(25);
+        expect(readySent.has(cliId)).toBe(true);
+        expect(await main(["--pglite", join(dbDir, "db"), "studio", "events", "--once"], cliEnv)).toBe(0);
+        expect(out2.at(-1)).toMatch(/^studio mq=connected received=3 invalid=0 handler_errors=0 published=0 resent=0 resend_errors=0 requested=0 ready=1 /);
+        expect(out2.join("\n")).not.toContain(exportOf("crm").password);
+      } finally {
+        console.log = log;
+        rmSync(dbDir, { recursive: true, force: true });
+      }
+    } finally {
+      await studio.close().catch(() => {});
+      await aaa.close().catch(() => {});
+      await web.close();
+      await pg.close();
+    }
+  }, 90_000);
 });

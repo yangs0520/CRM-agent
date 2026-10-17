@@ -8,6 +8,8 @@
 #         g9-crm-wa-worker 는 sudo g9crm wa connect 가 계정 ID 를 저장한 뒤에 켜짐
 #         g9-crm-tg-webhook(127.0.0.1:8793) · g9-crm-tg-worker 는 sudo g9crm cred set telegram(CRM 에 쓸 봇의 토큰) 뒤에 켜짐 — 받기만
 #         g9-crm-tg-user(회사 Telegram 계정 MTProto — 연락처 · 승인한 메시지 발송)는 sudo g9crm cred set tg-user 뒤에 켜짐
+#         g9-crm-web-posts(웹 게시 인계)는 웹 함수 주소 · CRM_WEBHOOK_SECRET 을 넣을 때(sudo g9crm cred set web) 켜짐
+#         g9-crm-studio(웹 시안 — MQ /studio)는 MQ 접속 정보가 들어올 때(bootstrap 의 g9crm cred import-mq) 켜짐
 # 설정 파일 중 /etc/g9-crm/erp.env(ERP 마감 원장 Google Drive 폴더 — sudo g9crm erp drive) · tg-send.env(Telegram 발송 —
 #   sudo g9crm tg send on|off)는 다시 실행해도 그대로 둠(crm.env 만 새로 씀)
 # 웹훅 공개(bootstrap 의 WEBHOOK_MODE — WhatsApp · Telegram 같은 주소): cloudrun = Cloud Run 전달 → caddy 내부 포트 8791 ·
@@ -19,6 +21,7 @@
 #   0.7.0 의 wa.env(값 5개)는 이 셋으로 나눈 뒤 지움.
 #   tg-ingest-db.env(계정 crm_tg_ingest: Telegram 수신함 INSERT 만 — Telegram 웹훅 전용) · tg-hook.env(웹훅 비밀 값) ·
 #   tg-token.env(봇 토큰) · tg-user.env(회사 Telegram 계정 세션 — g9-crm-tg-user 만 읽음)
+#   mq.env(MQ 접속 — /vector · /crm · /studio) · web.env(웹 함수 주소 · CRM_WEBHOOK_SECRET — 웹 게시 인계 · 웹 시안 승인)
 #
 # Local testing (not for production): paths can be overridden through the environment (CRM_ROOT, ETC_DIR, BIN_DIR,
 # UNIT_DIR, NODE_PREFIX, CADDY_DIR), G9_SKIP_APT=1 skips packages, PSQL_ADMIN replaces `runuser -u postgres -- psql` and
@@ -48,7 +51,7 @@ TG_RUN_AS="${TG_RUN_AS:-g9crm-tg}"
 # The lock g9crm holds while `cred set|clear tg-user` runs (it refuses a second run at once); install_units waits for
 # it this many seconds before turning g9-crm-tg-user on or off, then leaves the unit to that command
 TG_USER_LOCK_WAIT="${TG_USER_LOCK_WAIT:-120}"
-UNITS="g9-crm-admin g9-crm-sync g9-crm-wa-webhook g9-crm-wa-worker g9-crm-tg-webhook g9-crm-tg-worker g9-crm-tg-user"
+UNITS="g9-crm-admin g9-crm-sync g9-crm-wa-webhook g9-crm-wa-worker g9-crm-tg-webhook g9-crm-tg-worker g9-crm-tg-user g9-crm-web-posts g9-crm-studio"
 # A change of public address the Telegram webhook has not followed yet (root 0600): the address before the change, empty
 # when there was none. remember_public_url writes it, retarget_tg_webhook removes it once tg-setwebhook succeeded (g9crm
 # also does after its own `tg webhook` succeeded or `tg webhook off`).
@@ -482,6 +485,21 @@ install_units() {
   else
     systemctl disable --now g9-crm-tg-worker >/dev/null 2>&1 || true
   fi
+  # web release hand-off (PRD §3 D23): on once `g9crm cred set web` stored the functions address and the secret
+  if [ -s "$CREDS/web.env" ]; then
+    systemctl enable g9-crm-web-posts >/dev/null 2>&1
+    systemctl restart g9-crm-web-posts
+  else
+    systemctl disable --now g9-crm-web-posts >/dev/null 2>&1 || true
+  fi
+  # web drafts over MQ /studio (PRD §3 D24): on once the MQ credentials are there (import-mq also turns it on)
+  if [ -s "$CREDS/mq.env" ]; then
+    systemctl enable g9-crm-studio >/dev/null 2>&1
+    systemctl restart g9-crm-studio
+  else
+    systemctl disable --now g9-crm-studio >/dev/null 2>&1 || true
+  fi
+  # last: it may wait up to TG_USER_LOCK_WAIT seconds for a running `g9crm cred set|clear tg-user`
   tg_user_unit
 }
 

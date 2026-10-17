@@ -1,0 +1,48 @@
+[Unit]
+Description=G9 CRM web drafts over MQ /studio (crm.studio events in; draft.request and draft.released sent again until confirmed)
+After=network-online.target postgresql.service postgresql@16-main.service
+Wants=network-online.target
+# installed but off until the MQ credentials are imported (bootstrap: g9mq cred export crm | g9crm cred import-mq)
+ConditionPathExists=/srv/g9-crm/.creds/mq.env
+
+[Service]
+Type=simple
+User=g9crm
+Group=g9crm
+EnvironmentFile=/etc/g9-crm/crm.env
+EnvironmentFile=-/srv/g9-crm/.creds/db.env
+# MQ (CRM_STUDIO_AMQP_URL - else CRM_AMQP_URL with vhost /studio - and CRM_AMQP_CA); no web secret here: approving is
+# the admin screen's (the approval key goes once to crmApproveDraft, never on MQ)
+EnvironmentFile=-/srv/g9-crm/.creds/mq.env
+# status for `sudo g9crm status` (MQ state · counts), rewritten every 30 s
+RuntimeDirectory=g9-crm-studio
+RuntimeDirectoryMode=0755
+Environment=CRM_STUDIO_STATUS_FILE=/run/g9-crm-studio/status.json
+WorkingDirectory=/srv/g9-crm/app
+ExecStart=/opt/node/bin/node /srv/g9-crm/app/packages/agent/dist/cli.js studio events --interval 30
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=30
+# hardening: read-only system, no home directories, no privilege gain; the database is reached over 127.0.0.1
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
