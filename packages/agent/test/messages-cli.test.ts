@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
@@ -33,6 +33,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   for (const s of spies) s.mockRestore();
+  rmSync(dir, { recursive: true, force: true });
 });
 
 const cli = (...args: string[]) => main(["--pglite", join(dir, "db"), ...args], {});

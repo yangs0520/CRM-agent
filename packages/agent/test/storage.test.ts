@@ -1,7 +1,7 @@
-import { mkdtempSync, writeFileSync, cpSync } from "node:fs";
+import { mkdtempSync, writeFileSync, cpSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { AdminInputError, CrmRepository, importWorkspace, migrate, MIGRATIONS, openPglite, parseOfferMarkup, SettingsStore, type Db } from "../src/storage/index.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 
@@ -18,13 +18,13 @@ describe("migrations", () => {
   it("apply once and are recorded", async () => {
     expect(await migrate(db)).toEqual([]);
     const { rows } = await db.query<{ version: string }>("SELECT version FROM crm_schema_migrations");
-    expect(rows.map((r) => r.version)).toEqual(["001_init", "002_methods", "003_dispatch_approval", "004_whatsapp", "005_vis", "006_cloud_requests", "007_deals", "012_web_posts", "013_web_drafts"]);
+    expect(rows.map((r) => r.version)).toEqual(["001_init", "002_methods", "003_dispatch_approval", "004_whatsapp", "005_vis", "006_cloud_requests", "007_deals", "008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "012_web_posts", "013_web_drafts"]);
     const ext = await db.query("SELECT 1 FROM pg_extension WHERE extname = 'vector'");
     expect(ext.rows).toHaveLength(1);
   });
 
-  it("bring a database from either branch's kit up to date: 0.6.3 lacks 007_deals, 0.7.0 lacks 012_web_posts · 013_web_drafts", async () => {
-    for (const lacking of [["007_deals"], ["012_web_posts", "013_web_drafts"]]) {
+  it("bring a database from either branch's kit up to date: 0.10.0 lacks 012_web_posts · 013_web_drafts, 0.7.1 lacks 008_wa_onboarding … 011_buyers", async () => {
+    for (const lacking of [["012_web_posts", "013_web_drafts"], ["008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers"]]) {
       const old = await openPglite();
       try {
         await migrate(old, MIGRATIONS.filter((m) => !lacking.includes(m.version)));
@@ -48,7 +48,7 @@ describe("VIS and 재고번호 (PRD §3 D15, Q34)", () => {
       await row("L1", { vehicle_id: "L1", ...lot, auction_result: "won", vis: "NA123456" });
       await row("L2", { vehicle_id: "L2", ...lot, auction_result: "upcoming" });
       await row("L3", { vehicle_id: "L3", ...lot, auction_result: "won", vis: "12가3456" }); // never a plate
-      expect(await migrate(old)).toEqual(["005_vis", "006_cloud_requests", "007_deals", "012_web_posts", "013_web_drafts"]);
+      expect(await migrate(old)).toEqual(["005_vis", "006_cloud_requests", "007_deals", "008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "012_web_posts", "013_web_drafts"]);
       const { rows } = await old.query<{ vehicle_id: string; vis: string | null; stock_no: string | null }>("SELECT vehicle_id, vis, stock_no FROM crm_lots ORDER BY vehicle_id");
       expect(rows).toEqual([
         { vehicle_id: "L1", vis: "NA123456", stock_no: "NA123456" },
@@ -191,6 +191,7 @@ describe("repository", () => {
 describe("workspace import", () => {
   it("moves the Python sample workspace and is idempotent", async () => {
     const ws = mkdtempSync(join(tmpdir(), "crm-ws-"));
+    onTestFinished(() => rmSync(ws, { recursive: true, force: true }));
     cpSync(new URL("../../../data/sample", import.meta.url), ws, { recursive: true });
     const dispatch = { dispatch_id: "D9", inquiry_id: "Q1", customer_cluster_id: 0, recipient_ids: ["C001"], vehicle_ids: ["V0001"], channel: "whatsapp", subject: "s", message: "m", created_at: "2026-10-01T09:00:00Z" };
     writeFileSync(join(ws, "outbox.jsonl"), JSON.stringify(dispatch) + "\n");

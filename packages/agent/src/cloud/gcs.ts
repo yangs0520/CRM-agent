@@ -1,11 +1,13 @@
 /**
  * A minimal Google Cloud Storage client over the JSON API (fetch only, no SDK) for the bucket bridge
- * (cloud/bridge.ts): list, read text or bytes, write JSON, delete. On the CRM VM the access token comes from the
- * GCE metadata server (the VM's dedicated service account; IAM limits it to the CRM bucket and, when AAA_NORM_BUCKET
- * is set at install, to reading norm/ of the AUTO AUCTION ANALYSIS bucket - cloud/aaa-norm.ts).
+ * (cloud/bridge.ts): list, read text or bytes, write JSON, delete; and for the Telegram worker, write bytes (attachments,
+ * kit 0.9.0). On the CRM VM the access token comes from the GCE metadata server (the VM's dedicated service account;
+ * IAM limits it to the CRM bucket and, when AAA_NORM_BUCKET is set at install, to reading norm/ of the AUTO AUCTION
+ * ANALYSIS bucket - cloud/aaa-norm.ts).
  *
  * Tokens never appear in errors or logs; errors carry the operation, the HTTP status and the object name
- * (object names are request ids, state file names and AAA norm/ file names - no personal data).
+ * (object names are request ids, state file names, AAA norm/ file names and Telegram's opaque file_unique_id - no
+ * personal data).
  */
 
 export const GCS_API_BASE = "https://storage.googleapis.com";
@@ -109,6 +111,11 @@ export interface ReadOnlyStore {
   getBytes(name: string): Promise<Uint8Array | null>;
 }
 
+/** The slice the Telegram worker uses to store attachments (telegram/inbound.ts; tests may substitute it). */
+export interface BlobStore {
+  putBytes(name: string, bytes: Uint8Array, contentType: string, opts?: { ifGenerationMatch?: number | string }): Promise<{ generation: string } | null>;
+}
+
 /** The slice of the client the bridge uses (tests may substitute it). */
 export interface ObjectStore {
   list(prefix: string): Promise<GcsObject[]>;
@@ -120,7 +127,7 @@ export interface ObjectStore {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const retryable = (status: number) => status === 0 || status === 408 || status === 429 || status >= 500;
 
-export class GcsClient implements ObjectStore {
+export class GcsClient implements ObjectStore, BlobStore {
   readonly bucket: string;
   private readonly base: string;
   private readonly doFetch: typeof fetch;
@@ -210,6 +217,25 @@ export class GcsClient implements ObjectStore {
     const q = new URLSearchParams({ uploadType: "media", name });
     if (opts.ifGenerationMatch !== undefined) q.set("ifGenerationMatch", String(opts.ifGenerationMatch));
     const res = await this.request("put", name, `${this.objectsUrl(true)}?${q}`, { method: "POST", headers: { "Content-Type": "application/json; charset=utf-8" }, body: JSON.stringify(value) }, [412]);
+    if (res.status === 412) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
+    const body = (await res.json().catch(() => ({}))) as { generation?: unknown };
+    return { generation: String(body.generation ?? "") };
+  }
+
+  /**
+   * Write raw bytes with their content type (`type/subtype`, parameters allowed). `ifGenerationMatch: 0` creates the
+   * object only when absent; on a failed precondition (412) the result is null and nothing was written.
+   */
+  async putBytes(name: string, bytes: Uint8Array, contentType: string, opts: { ifGenerationMatch?: number | string } = {}): Promise<{ generation: string } | null> {
+    if (!/^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,127}(?:; ?[a-z0-9_-]{1,32}=[a-z0-9_.-]{1,64})?$/iu.test(contentType)) {
+      throw new RangeError("putBytes: content type is not type/subtype");
+    }
+    const q = new URLSearchParams({ uploadType: "media", name });
+    if (opts.ifGenerationMatch !== undefined) q.set("ifGenerationMatch", String(opts.ifGenerationMatch));
+    const res = await this.request("put", name, `${this.objectsUrl(true)}?${q}`, { method: "POST", headers: { "Content-Type": contentType }, body: bytes }, [412]);
     if (res.status === 412) {
       await res.body?.cancel().catch(() => {});
       return null;

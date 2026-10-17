@@ -1,0 +1,233 @@
+/**
+ * The Telegram worker's status file (CRM_TG_STATUS_FILE, /run/g9-crm-tg-worker/status.json from the unit's
+ * RuntimeDirectory), read by `sudo g9crm status` with jq so that command never loads the bot token. Written every pass,
+ * atomically (temporary file + rename), mode 0644. It holds no secret and no customer data: the bot's username, the
+ * webhook's state (Telegram's last delivery error scrubbed of tokens and URLs), counts of business accounts, inbox rows
+ * and attachments, and when the newest webhook body arrived.
+ *
+ *   {"at", "bot": {username, business} | null, "webhook": {set, ours, pending, last_error_at, last_error, error_kind} | null,
+ *    "connections": {allowed, pending, denied, disabled, can_reply, extra_rights}, "inbox": {pending, held, parked},
+ *    "media": {pending, failed, too_large}, "last_update_at"}
+ *
+ * bot / webhook come from the Bot API (getMe hourly, getWebhookInfo every 5 minutes) and are null until a call
+ * succeeded. A failed call keeps the last values and sets webhook.error_kind (AUTH = the token is refused); before any
+ * success the webhook object then carries only error_kind. Telegram keeps the last delivery error for good, so it is
+ * shown only while no update has arrived since it happened. Business accounts are counted once each (allowed, pending
+ * = waiting for a decision - `sudo g9crm tg status` → `sudo g9crm tg allow <사용자 ID>` - with a connection that is on,
+ * denied); disabled, can_reply and extra_rights count connections. inbox.held counts rows waiting for that decision (or
+ * for the Bot API to know their connection); a row deferred through a Bot API outage is pending.
+ */
+import { chmodSync, renameSync, writeFileSync } from "node:fs";
+import { tgTime, type TgWebhookInfo } from "@crm/contracts";
+import type { TelegramRepository, TgConnectionWithOwner } from "../storage/telegram.js";
+import { redactTg, TgApiError, type TgBotApiLike } from "./bot-api.js";
+import { TG_WEBHOOK_PATH } from "./config.js";
+
+const HOUR_MS = 3_600_000;
+const FIVE_MINUTES_MS = 300_000;
+/** Longest last_error kept in the file. */
+export const TG_STATUS_ERROR_MAX = 120;
+
+/** Rights the receive-only bot may have (the company account's own session sends since 0.10.0); any other right is too much. */
+export const TG_READ_RIGHTS: ReadonlySet<string> = new Set(["can_reply", "can_read_messages"]);
+
+/** The granted rights (true booleans), sorted. */
+export const grantedRights = (rights: Readonly<Record<string, boolean>>): string[] =>
+  Object.keys(rights)
+    .filter((k) => rights[k] === true)
+    .sort();
+
+/** Granted rights beyond reading and replying (delete, edit, profile, gifts, stars …): "권한을 줄이세요". */
+export const extraRights = (granted: readonly string[]): string[] => granted.filter((k) => !TG_READ_RIGHTS.has(k));
+
+export interface TgBotState {
+  username: string;
+  /** getMe can_connect_to_business: Business Mode is on in @BotFather. */
+  business: boolean;
+}
+
+export interface TgWebhookState {
+  /** A webhook URL is set (null: not known yet - only error_kind is). */
+  set: boolean | null;
+  /** It is this CRM's (CRM_PUBLIC_URL/webhooks/telegram). */
+  ours: boolean | null;
+  /** Updates Telegram has not delivered yet (kept 24 hours). */
+  pending: number | null;
+  last_error_at: string | null;
+  /** Telegram's last_error_message without tokens or URLs, at most 120 characters. */
+  last_error: string | null;
+  /** The kind of the last failed Bot API call (AUTH, NETWORK, RATE …); null when the last calls succeeded. */
+  error_kind: string | null;
+}
+
+export interface TgConnectionCounts {
+  allowed: number;
+  pending: number;
+  denied: number;
+  disabled: number;
+  can_reply: number;
+  extra_rights: number;
+}
+
+export interface TgStatusFile {
+  at: string;
+  bot: TgBotState | null;
+  webhook: TgWebhookState | null;
+  connections: TgConnectionCounts;
+  inbox: { pending: number; held: number; parked: number };
+  media: { pending: number; failed: number; too_large: number };
+  last_update_at: string | null;
+}
+
+/** Business accounts and connections by state (see the module comment). */
+export function connectionCounts(conns: readonly TgConnectionWithOwner[]): TgConnectionCounts {
+  const owners = (status: TgConnectionWithOwner["owner_status"], pred: (c: TgConnectionWithOwner) => boolean) =>
+    new Set(conns.filter((c) => c.owner_status === status && pred(c)).map((c) => c.owner_user_id)).size;
+  return {
+    allowed: owners("allowed", (c) => c.is_enabled),
+    pending: owners("pending", (c) => c.is_enabled),
+    denied: owners("denied", () => true),
+    disabled: conns.filter((c) => !c.is_enabled && c.owner_status !== "denied").length,
+    can_reply: conns.filter((c) => c.is_enabled && c.owner_status === "allowed" && c.rights.can_reply === true).length,
+    extra_rights: conns.filter((c) => c.is_enabled && c.owner_status !== "denied" && extraRights(grantedRights(c.rights)).length > 0).length,
+  };
+}
+
+/** Whether a webhook URL is this CRM's: equal to the expected one, or (without one) https and our path. */
+export function isOurWebhook(url: string, expected: string | null): boolean {
+  if (!url) return false;
+  if (expected) return url === expected;
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" && u.pathname === TG_WEBHOOK_PATH;
+  } catch {
+    return false;
+  }
+}
+
+/** Telegram's error text fit for the file and a terminal: no token, URL or control character, at most `max` characters. */
+export function scrubTgError(message: string, max = TG_STATUS_ERROR_MAX): string {
+  return Array.from(redactTg(message).replace(/[\p{Cc}\p{Cf}]/gu, " ")).slice(0, max).join("").trim();
+}
+
+const errorKind = (err: unknown): string => (err instanceof TgApiError ? err.kind : (err as Error)?.name || "Error");
+
+/** getWebhookInfo as the file shows it (error_kind filled in by the caller). */
+export function webhookState(info: TgWebhookInfo, expected: string | null): Omit<TgWebhookState, "error_kind"> {
+  let lastAt: string | null = null;
+  try {
+    lastAt = info.last_error_date ? tgTime(info.last_error_date) : null;
+  } catch {
+    lastAt = null;
+  }
+  return {
+    set: info.url !== "",
+    ours: isOurWebhook(info.url, expected),
+    pending: info.pending_update_count,
+    last_error_at: lastAt,
+    last_error: info.last_error_message ? scrubTgError(info.last_error_message) || null : null,
+  };
+}
+
+export interface TgRemoteOptions {
+  /** CRM_PUBLIC_URL/webhooks/telegram when known. */
+  expectedUrl: string | null;
+  now?: () => Date;
+  /** getMe every (default 1 h). */
+  meEveryMs?: number;
+  /** getWebhookInfo every (default 5 min). */
+  infoEveryMs?: number;
+  /** After a failed call, the next try (default 5 min). */
+  retryMs?: number;
+}
+
+/** The Bot API facts of the status file, fetched only when due; a failure keeps the last values and records its kind. */
+export class TgRemoteStatus {
+  #bot: TgBotState | null = null;
+  #webhook: Omit<TgWebhookState, "error_kind"> | null = null;
+  #meError: string | null = null;
+  #infoError: string | null = null;
+  #meDue = 0;
+  #infoDue = 0;
+  private readonly now: () => Date;
+
+  constructor(
+    private readonly api: TgBotApiLike,
+    private readonly opts: TgRemoteOptions,
+  ) {
+    this.now = opts.now ?? (() => new Date());
+  }
+
+  /** Call what is due (both at the first call). */
+  async refresh(): Promise<void> {
+    const now = this.now().getTime();
+    const retry = this.opts.retryMs ?? FIVE_MINUTES_MS;
+    if (now >= this.#meDue) {
+      try {
+        const me = await this.api.getMe();
+        this.#bot = { username: me.username, business: me.can_connect_to_business === true };
+        this.#meError = null;
+        this.#meDue = now + (this.opts.meEveryMs ?? HOUR_MS);
+      } catch (err) {
+        this.#meError = errorKind(err);
+        this.#meDue = now + retry;
+      }
+    }
+    if (now >= this.#infoDue) {
+      try {
+        this.#webhook = webhookState(await this.api.getWebhookInfo(), this.opts.expectedUrl);
+        this.#infoError = null;
+        this.#infoDue = now + (this.opts.infoEveryMs ?? FIVE_MINUTES_MS);
+      } catch (err) {
+        this.#infoError = errorKind(err);
+        this.#infoDue = now + retry;
+      }
+    }
+  }
+
+  get bot(): TgBotState | null {
+    return this.#bot;
+  }
+
+  /** null until getWebhookInfo succeeded, unless a call failed: then at least the error's kind. */
+  get webhook(): TgWebhookState | null {
+    const errorKind = this.#infoError ?? this.#meError;
+    if (this.#webhook) return { ...this.#webhook, error_kind: errorKind };
+    return errorKind ? { set: null, ours: null, pending: null, last_error_at: null, last_error: null, error_kind: errorKind } : null;
+  }
+}
+
+/** The file's content: the database counts now and the remote facts as last fetched. */
+export async function buildTgStatus(tg: TelegramRepository, remote: Pick<TgRemoteStatus, "bot" | "webhook"> | null, now: Date): Promise<TgStatusFile> {
+  const inbox = await tg.tgInboxCounts();
+  const media = await tg.mediaCounts();
+  const lastUpdateAt = await tg.lastUpdateAt();
+  let webhook = remote?.webhook ?? null;
+  // Telegram never clears its last delivery error: once an update has arrived after it, deliveries work again
+  if (webhook?.last_error_at && lastUpdateAt && Date.parse(lastUpdateAt) > Date.parse(webhook.last_error_at)) {
+    webhook = { ...webhook, last_error_at: null, last_error: null };
+  }
+  return {
+    at: now.toISOString(),
+    bot: remote?.bot ?? null,
+    webhook,
+    connections: connectionCounts(await tg.listConnections()),
+    inbox: { pending: inbox.pending, held: inbox.held, parked: inbox.parked },
+    media: { pending: media.pending, failed: media.failed, too_large: media.too_large },
+    last_update_at: lastUpdateAt,
+  };
+}
+
+/** Write the file atomically (temporary file + rename), 0644; a failure is logged by its code only. True when written. */
+export function writeTgStatusFile(file: string, status: TgStatusFile, log: (line: string) => void = (l) => console.error(l)): boolean {
+  try {
+    const tmp = `${file}.tmp`;
+    writeFileSync(tmp, JSON.stringify(status, null, 1) + "\n", { mode: 0o644 });
+    chmodSync(tmp, 0o644);
+    renameSync(tmp, file);
+    return true;
+  } catch (err) {
+    log(`tg-worker status file error=${(err as NodeJS.ErrnoException).code ?? (err as Error).name}`);
+    return false;
+  }
+}

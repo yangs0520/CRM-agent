@@ -1,14 +1,16 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { main } from "../src/cli.js";
 import { keyFingerprint } from "../src/parser/claude.js";
 import { openPglite, SettingsStore } from "../src/storage/index.js";
 
 describe("crm CLI", () => {
   it("migrates, pins only the key fingerprint and keeps the admin markup", { timeout: 90_000 }, async () => {
-    const dir = join(mkdtempSync(join(tmpdir(), "crm-cli-")), "db");
+    const root = mkdtempSync(join(tmpdir(), "crm-cli-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const dir = join(root, "db");
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     try {

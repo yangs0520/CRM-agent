@@ -12,30 +12,50 @@
  *      the database, never by applying the request again;
  *   2. writes the screen's state files - state/summary.json, state/messages.json, state/approvals.json,
  *      state/inquiries.json (문의·검색: parsed inquiries and what AUTO AUCTION ANALYSIS returned), state/customers.json
- *      (customers, deals, notes - cloud/customers.ts) - only when
+ *      (customers, deals, notes - cloud/customers.ts), state/buyers.json (kit 0.10.0: the ERP buyers, their contracts
+ *      and ledger totals, links and Telegram contacts - cloud/buyers.ts) - only when
  *      their content (minus generated_at) changed (summary.json also every `heartbeatSeconds`, so the screen can tell a
  *      running VM from a stopped one).
  *
+ * Between the two (kit 0.10.0): the ERP day-close ledger sync (`erp`, erp/sync.ts - when due, or at once after an
+ * ERP_SYNC request) and the buyer relink every `relinkMinutes` (buyers/link.ts). Buyer requests: BUYER_LINK ·
+ * BUYER_UNLINK (manual links), TG_CONTACT_LINK · TG_CONTACT_DISMISS (a person decides on a Telegram contact),
+ * BUYER_TG_DRAFT (a message to the buyer's Telegram customer, made from its contact when there is none yet; refused
+ * when any customer linked to the buyer opted out - a buyer is one person), ERP_SYNC and DEAL_ERP_LINK (the ERP
+ * contract number as a deal's erp_ref, through ErpFeed.link; not on a cancelled deal). The ERP mirror itself is never
+ * changed here (Q89).
+ *
  * Privacy: message texts leave the database only redacted (redactForLabeling: e-mail, phone, card, id, plate, handle
- * and the customer's own names masked); numbers only as their last four digits. The dispatch body is the exact message
+ * and the customer's own names masked - stored, WhatsApp profile and Telegram names and the linked buyer's names,
+ * messages/aliases.ts; an approval card's inquiry text with its inquirer's names and its recipient's); numbers and
+ * Telegram user ids only as their last four digits - whole only on the cards of customers linked to an ERP buyer and
+ * in buyers.json (Q91) - never a Telegram username outside buyers.json; who sent a Telegram message only as staff /
+ * auto / bot (origin crm: the CRM's own message, sent by the tg-user service). The dispatch body is the exact message
  * the customer would get. Approving only marks the dispatch approved and enqueues its outbox message, as on the admin
- * screen; nothing is sent while WA_SEND_ENABLED is false. A MESSAGE_DRAFT only records a dispatch waiting for approval
- * (kind draft: the typed text, no lots), refused outside the customer's 24-hour window or after an opt-out. An
- * INQUIRY_TEST stores nothing in the CRM tables; its request file (the typed text) is deleted once answered and its
- * result keeps the text only redacted. Log lines carry counts and error classes only.
+ * screen; nothing is sent on WhatsApp (WA_SEND_ENABLED stays false), and a Telegram dispatch is approved - and queued
+ * for the tg-user sender - only while TG_SEND_ENABLED is true (`telegramSend`; v6/approvals.ts). A MESSAGE_DRAFT only
+ * records a dispatch waiting for approval (kind draft: the typed text, no lots): for a Telegram customer only while
+ * TG_SEND_ENABLED is true (no 24-hour window on Telegram), for WhatsApp inside the customer's 24-hour window, never
+ * after an opt-out. An INQUIRY_TEST stores nothing in the CRM tables; its request file (the typed text) is deleted once
+ * answered and its result keeps the text only redacted. Log lines carry counts and error classes only.
  */
 import { createHash, randomBytes } from "node:crypto";
 import type { Customer } from "@crm/contracts";
 import { approvalContext, approvalRows } from "../admin/approvals.js";
 import { kstDayStart, manualLabels, type LabelDraft } from "../admin/messages.js";
+import { BuyerLinkError, confirmTgContact, dismissTgContact, isBuyerCode, linkCustomer, relinkBuyers, relinkChanged, relinkLine, telegramCustomerForBuyer, tgUserIdText, unlinkCustomer } from "../buyers/link.js";
+import type { ErpSyncReport } from "../erp/sync.js";
+import { ErpError, ErpFeed } from "../erp/feed.js";
 import type { LabelHit } from "../messages/classify.js";
+import { customerAliases } from "../messages/aliases.js";
 import { redactForLabeling } from "../messages/dataset.js";
 import { FILE_OBJECTS, FILE_PARTS, isMessageLabel, LABEL_GROUPS, MESSAGE_LABELS, type FileObject, type FilePart, type LabelGroup, type MessageLabel } from "../messages/taxonomy.js";
 import type { Db } from "../storage/db.js";
-import { MESSAGE_STATES, MessageRepository, type ConsentRecord, type MessageState } from "../storage/messages.js";
+import { MESSAGE_STATES, MessageRepository, type ConsentRecord, type MessageState, type StoredMessage } from "../storage/messages.js";
 import { CrmRepository, DispatchStateError, type DispatchRow } from "../storage/repository.js";
 import { SettingsStore } from "../storage/settings.js";
-import { ConsentWithdrawnError, DispatchApprovals } from "../v6/approvals.js";
+import { BUYER_WITHDRAWN, buyerWithdrawn, ConsentWithdrawnError, DispatchApprovals, SendUnavailableError, TG_SEND_REFUSED, withdrawnCustomers } from "../v6/approvals.js";
+import { buildBuyers, type CloudBuyers } from "./buyers.js";
 import {
   DEAL_DOCS,
   DEAL_EDIT_FIELDS,
@@ -80,6 +100,7 @@ export const STATE_FILES = {
   approvals: "state/approvals.json",
   inquiries: "state/inquiries.json",
   customers: "state/customers.json",
+  buyers: "state/buyers.json",
 } as const;
 export const REQUESTS_PREFIX = "requests/";
 /** INQUIRY_TEST results: state/tests/<request id>.json (the last MAX_TESTS kept). */
@@ -95,6 +116,13 @@ export const REQUEST_KINDS = [
   "DEAL_EDIT",
   "CUSTOMER_NOTE",
   "MESSAGE_DRAFT",
+  "BUYER_LINK",
+  "BUYER_UNLINK",
+  "TG_CONTACT_LINK",
+  "TG_CONTACT_DISMISS",
+  "BUYER_TG_DRAFT",
+  "ERP_SYNC",
+  "DEAL_ERP_LINK",
 ] as const;
 export type RequestKind = (typeof REQUEST_KINDS)[number];
 export const REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
@@ -108,6 +136,12 @@ export const MESSAGE_LIMIT = 2000;
 export const RECENT_DECIDED = 20;
 /** decided_by / actor prefix of decisions made on the Apps Script screen. */
 export const APPS_SCRIPT_ACTOR = "apps-script:";
+/** ERP_SYNC on a VM without ERP_DRIVE_FOLDER. */
+const ERP_NOT_CONFIGURED = "ERP 원장 폴더가 설정되어 있지 않습니다 — VM 에서 sudo g9crm erp drive <폴더 URL 또는 ID>";
+/** The buyer relink runs this often in the cloud-sync pass (and after every ERP import and contacts sync). */
+export const RELINK_MINUTES = 5;
+/** An ERP contract number (DEAL_ERP_LINK), as crm_erp_contracts keeps it. */
+const MAX_CONTRACT_NO = 64;
 /** An INQUIRY_TEST answers within this time (the AAA day is downloaded and built on the first one). */
 const TEST_TIMEOUT_MS = 120_000;
 export const testFileName = (id: string): string => `${TESTS_PREFIX}${id}.json`;
@@ -151,8 +185,12 @@ export interface CloudCustomer {
   customer_id: string;
   name: string | null;
   phone_last4: string | null;
+  /** The last four digits of the Telegram user id (a Telegram customer has no phone); never the username. */
+  tg_last4: string | null;
   country: string | null;
   lang: string | null;
+  /** The customer's channel as stored (whatsapp, telegram …). */
+  channel: string | null;
 }
 
 export interface CloudMessage {
@@ -169,6 +207,27 @@ export interface CloudMessage {
   text_redacted: string | null;
   labels: Array<{ label: string; source: string; confidence: number }>;
   state: MessageState;
+  /**
+   * Edited after it was sent (Telegram edits: data.edited_at); the text is the newest version. Never for a location: a
+   * live location's moves arrive as edits, and Telegram does not mark them edited either.
+   */
+  edited: boolean;
+  /** Deleted in the chat (Telegram deletes: data.deleted_at); the CRM keeps the record, marked. */
+  deleted: boolean;
+  /**
+   * Who sent it, where the channel says (Telegram). A company-side message (echo): "staff" (a person on Telegram Web or
+   * the app), "auto" (the account sent it by itself - its away, greeting or a scheduled message: data.automatic) or
+   * "bot" (the connected bot: data.by_bot). A customer message: "auto" when their own account sent it by itself (never
+   * made an inquiry), else null. WhatsApp and other channels: null.
+   */
+  sender: "staff" | "auto" | "bot" | null;
+  /**
+   * "crm": the CRM's own message - an approved dispatch the tg-user service sent from the company account, delivered
+   * back by the Business bot as the account's message (data.origin, kit 0.10.0); null for anything else.
+   */
+  origin: "crm" | null;
+  /** origin crm: the dispatch it delivered (the screen then shows this message in place of the dispatch's bubble). */
+  dispatch_id: string | null;
 }
 
 export interface CloudMessages {
@@ -209,7 +268,7 @@ export interface CloudPendingApproval {
   created_at: string | null;
   subject: string | null;
   currency: string | null;
-  customer: { customer_id: string; name: string | null; phone_last4: string | null; lang: string | null; channel: string | null } | null;
+  customer: { customer_id: string; name: string | null; phone_last4: string | null; tg_last4: string | null; lang: string | null; channel: string | null } | null;
   recipients: number;
   inquiry_text_redacted: string | null;
   /** The exact customer message that would be sent. */
@@ -232,6 +291,7 @@ export interface CloudState {
   approvals: CloudApprovals;
   inquiries: CloudInquiries;
   customers: CloudCustomers;
+  buyers: CloudBuyers;
 }
 
 export interface CloudRequest {
@@ -265,6 +325,12 @@ export interface CloudRequest {
   doc?: { kind: DealDoc; state: DocState };
   /** DEAL_EDIT: the fields to change (null clears an optional one). */
   fields?: DealChanges;
+  /** BUYER_LINK, TG_CONTACT_LINK, BUYER_TG_DRAFT: an ERP buyer code (1-80 characters). */
+  buyer_code?: string;
+  /** TG_CONTACT_LINK, TG_CONTACT_DISMISS: a contact of the company Telegram account (digits). */
+  tg_user_id?: string;
+  /** DEAL_ERP_LINK: the ERP contract number to put on the deal. */
+  contract_no?: string;
   actor: string;
   at?: string;
   gs_version?: string;
@@ -294,6 +360,10 @@ export interface BuildStateOptions {
   inquiries?: InquiryExporter;
   /** The tests to list in inquiries.json (the bridge reads them from state/tests/). */
   tests?: readonly CloudInquiry[];
+  /** TG_SEND_ENABLED of this VM (customers.json channels, buyers.json telegram.send_enabled). */
+  telegramSend?: boolean;
+  /** ERP_DRIVE_FOLDER is set (buyers.json erp.configured). */
+  erpConfigured?: boolean;
 }
 
 /** The state files as objects, without uploading anything (the bridge and the Apps Script test use it). */
@@ -316,11 +386,18 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
       direction: m.direction,
       source: m.source,
       channel: m.channel,
-      customer: m.customer_id ? { customer_id: m.customer_id, name: m.customer_name, phone_last4: last4(m.customer_phone), country: m.customer_country, lang: x?.language ?? null } : null,
+      customer: m.customer_id
+        ? { customer_id: m.customer_id, name: m.customer_name, phone_last4: last4(m.customer_phone), tg_last4: x?.tg_last4 ?? null, country: m.customer_country, lang: x?.language ?? null, channel: x?.channel ?? null }
+        : null,
       kind: m.type,
-      text_redacted: m.text ? redactForLabeling(m.text, customerNames(m.customer_name, x?.profile_name)) : null,
+      text_redacted: m.text ? redactForLabeling(m.text, x?.names ?? customerNames(m.customer_name)) : null,
       labels: m.labels.map((h) => ({ label: h.label, source: h.source, confidence: h.confidence })),
       state: m.state,
+      edited: typeof m.data?.edited_at === "string" && m.type !== "location",
+      deleted: typeof m.data?.deleted_at === "string",
+      sender: messageSender(m),
+      origin: m.data?.origin === "crm" ? "crm" : null,
+      dispatch_id: m.data?.origin === "crm" ? (m.dispatch_id ?? (typeof m.data?.dispatch_id === "string" ? m.data.dispatch_id : null)) : null,
     };
   });
 
@@ -354,8 +431,10 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
   // inquiries: parsed values and the latest search of each (and the screen's tests)
   const tests = opts.tests ?? [];
   const inquiries = await (opts.inquiries ?? new InquiryExporter()).build(db, now, await new SettingsStore(db, "cloud-sync").loadConfig(), tests);
-  // customers, deals, notes (대화 · 고객 로그 · 거래 진행)
-  const customers = await buildCustomers(db, now);
+  // customers, deals, notes (대화 · 고객 로그 · 거래 진행); the ERP buyers (대화 › 바이어)
+  const telegramSend = opts.telegramSend === true;
+  const customers = await buildCustomers(db, now, { telegramSend });
+  const buyers = await buildBuyers(db, now, { telegramSend, erpConfigured: opts.erpConfigured === true });
   const active = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM crm_deals WHERE status IN ('open', 'hold')");
   return {
     summary: {
@@ -376,24 +455,52 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
     approvals: { schema_version: 1, generated_at, pending, recent_decided },
     inquiries,
     customers,
+    buyers,
   };
 }
 
-async function customerExtras(db: Db, ids: readonly string[]): Promise<Map<string, { language: string | null; profile_name: string | null }>> {
+/**
+ * CloudMessage.sender from the stored flags (Telegram worker): data.by_bot, data.automatic (Telegram's is_from_offline:
+ * an away, greeting or scheduled message - on either side) and data.away, the name an earlier 0.9.0 build wrote.
+ */
+function messageSender(m: Pick<StoredMessage, "channel" | "direction" | "data">): CloudMessage["sender"] {
+  if (m.channel !== "telegram") return null;
+  const automatic = m.data?.automatic === true || m.data?.away === true;
+  if (m.direction === "echo") return m.data?.by_bot === true ? "bot" : automatic ? "auto" : "staff";
+  return m.direction === "in" && automatic ? "auto" : null;
+}
+
+/** What the exported customer objects add to the log row: language, channel, the Telegram id tail and the names to mask. */
+interface CustomerExtra {
+  language: string | null;
+  channel: string | null;
+  tg_last4: string | null;
+  /** Stored, WhatsApp profile and Telegram names (messages/aliases.ts). */
+  names: string[];
+}
+
+async function customerExtras(db: Db, ids: readonly string[]): Promise<Map<string, CustomerExtra>> {
   if (!ids.length) return new Map();
-  const { rows } = await db.query<{ customer_id: string; language: string | null; profile_name: string | null }>(
-    `SELECT c.customer_id, c.data->>'language' AS language, w.profile_name
-       FROM crm_customers c LEFT JOIN crm_wa_contacts w ON w.customer_id = c.customer_id WHERE c.customer_id = ANY($1::text[])`,
+  const { rows } = await db.query<{ customer_id: string; name: string | null; language: string | null; channel: string | null; tg_user_id: string | null }>(
+    `SELECT c.customer_id, c.data->>'name' AS name, c.data->>'language' AS language, c.channel, t.tg_user_id::text AS tg_user_id
+       FROM crm_customers c LEFT JOIN crm_tg_contacts t ON t.customer_id = c.customer_id WHERE c.customer_id = ANY($1::text[])`,
     [[...ids]],
   );
-  return new Map(rows.map((r) => [r.customer_id, { language: r.language, profile_name: r.profile_name }]));
+  const names = await customerAliases(db, ids);
+  return new Map(
+    rows.map((r) => [r.customer_id, { language: r.language, channel: r.channel, tg_last4: last4(r.tg_user_id), names: names.get(r.customer_id) ?? customerNames(r.name) }]),
+  );
 }
 
 async function pendingApproval(crm: CrmRepository, db: Db, d: DispatchRow, ctx: Awaited<ReturnType<typeof approvalContext>>): Promise<CloudPendingApproval> {
   const recipients = Array.isArray(d.recipient_ids) ? d.recipient_ids.map(String) : [];
   const customer: Customer | null = recipients[0] ? await crm.getCustomer(recipients[0]) : null;
-  const profile = customer ? ((await customerExtras(db, [customer.customer_id])).get(customer.customer_id)?.profile_name ?? null) : null;
+  const extra = customer ? (await customerExtras(db, [customer.customer_id])).get(customer.customer_id) : undefined;
   const inquiry = typeof d.inquiry_id === "string" ? await crm.getInquiry(d.inquiry_id) : null;
+  // the inquiry is masked with its inquirer's names as well as the recipient's: a cluster broadcast (METHOD 3) carries
+  // one customer's inquiry to another customer
+  const asker = inquiry && inquiry.customer_id !== customer?.customer_id ? ((await customerAliases(db, [inquiry.customer_id])).get(inquiry.customer_id) ?? []) : [];
+  const inquiryNames = [...new Set([...asker, ...(extra?.names ?? customerNames(customer?.name))])];
   const draft = d.kind === "draft";
   const { head, rows } = draft ? { head: ["담당자가 CRM 화면에서 쓴 메시지 — 차량 · 사진 없음" + (typeof d.drafted_by === "string" ? ` (${d.drafted_by})` : "")], rows: [] } : approvalRows(d, ctx);
   const xs = Array.isArray(d.items) ? (d.items as Array<Record<string, unknown>>) : [];
@@ -426,10 +533,13 @@ async function pendingApproval(crm: CrmRepository, db: Db, d: DispatchRow, ctx: 
     subject: typeof d.subject === "string" ? d.subject : null,
     currency: typeof d.currency === "string" ? d.currency : null,
     customer: customer
-      ? { customer_id: customer.customer_id, name: customer.name, phone_last4: last4(customer.phone), lang: customer.language ?? null, channel: typeof d.channel === "string" ? d.channel : customer.channel }
+      ? {
+          customer_id: customer.customer_id, name: customer.name, phone_last4: last4(customer.phone), tg_last4: extra?.tg_last4 ?? null, lang: customer.language ?? null,
+          channel: typeof d.channel === "string" ? d.channel : customer.channel,
+        }
       : null,
     recipients: recipients.length,
-    inquiry_text_redacted: inquiry?.text ? redactForLabeling(inquiry.text, customerNames(customer?.name, profile)) : null,
+    inquiry_text_redacted: inquiry?.text ? redactForLabeling(inquiry.text, inquiryNames) : null,
     body: String(d.body ?? ""),
     notes: head,
     items,
@@ -477,6 +587,7 @@ export function checkRequest(raw: unknown, fileId: string, approvers: readonly s
     return { ok: true, request: out };
   }
   if (kind === "DEAL_CREATE" || kind === "DEAL_STAGE" || kind === "DEAL_EDIT" || kind === "CUSTOMER_NOTE" || kind === "MESSAGE_DRAFT") return checkDealRequest(r, out);
+  if (BUYER_KINDS.has(kind)) return checkBuyerRequest(r, out);
   if (kind === "DISPATCH_APPROVE" || kind === "DISPATCH_REJECT") {
     const id = str(r.dispatch_id, 200);
     if (!id) return { ok: false, error: "발송 번호가 없습니다" };
@@ -607,6 +718,45 @@ function checkDealRequest(r: Record<string, unknown>, out: CloudRequest): Reques
   return { ok: true, request: out };
 }
 
+/** The buyer requests of kit 0.10.0. */
+const BUYER_KINDS: ReadonlySet<RequestKind> = new Set(["BUYER_LINK", "BUYER_UNLINK", "TG_CONTACT_LINK", "TG_CONTACT_DISMISS", "BUYER_TG_DRAFT", "ERP_SYNC", "DEAL_ERP_LINK"]);
+
+/** BUYER_LINK · BUYER_UNLINK · TG_CONTACT_LINK · TG_CONTACT_DISMISS · BUYER_TG_DRAFT · ERP_SYNC · DEAL_ERP_LINK. */
+function checkBuyerRequest(r: Record<string, unknown>, out: CloudRequest): RequestCheck {
+  const kind = out.kind;
+  if (kind === "ERP_SYNC") return { ok: true, request: out };
+  if (kind === "BUYER_LINK" || kind === "BUYER_UNLINK") {
+    const cid = str(r.customer_id, 200);
+    if (!cid) return { ok: false, error: "고객 번호가 없습니다" };
+    out.customer_id = cid;
+  }
+  if (kind === "TG_CONTACT_LINK" || kind === "TG_CONTACT_DISMISS") {
+    const uid = tgUserIdText(r.tg_user_id);
+    if (!uid) return { ok: false, error: "Telegram 사용자 ID 가 없습니다" };
+    out.tg_user_id = uid;
+  }
+  if (kind === "BUYER_LINK" || kind === "TG_CONTACT_LINK" || kind === "BUYER_TG_DRAFT") {
+    if (r.buyer_code === undefined || r.buyer_code === null || r.buyer_code === "") return { ok: false, error: "바이어 코드가 없습니다" };
+    if (!isBuyerCode(r.buyer_code)) return { ok: false, error: "바이어 코드는 1 ~ 80자입니다 (제어 문자 없이)" };
+    out.buyer_code = r.buyer_code;
+  }
+  if (kind === "BUYER_TG_DRAFT") {
+    const text = typeof r.text === "string" ? r.text.trim() : "";
+    if (!text) return { ok: false, error: "보낼 메시지를 입력하세요" };
+    if (textLen(text) > MAX_DRAFT_CHARS) return { ok: false, error: `메시지는 ${MAX_DRAFT_CHARS}자까지입니다` };
+    out.text = text;
+  }
+  if (kind === "DEAL_ERP_LINK") {
+    if (typeof r.deal_id !== "string" || !DEAL_ID_RE.test(r.deal_id) || r.deal_id.length > 40) return { ok: false, error: "거래 번호가 없습니다" };
+    out.deal_id = r.deal_id;
+    const no = typeof r.contract_no === "string" ? r.contract_no.trim() : "";
+    if (!no) return { ok: false, error: "ERP 계약서 번호가 없습니다" };
+    if (textLen(no) > MAX_CONTRACT_NO || /[\u0000-\u001f\u007f-\u009f]/u.test(no)) return { ok: false, error: `ERP 계약서 번호는 ${MAX_CONTRACT_NO}자까지입니다 (제어 문자 없이)` };
+    out.contract_no = no;
+  }
+  return { ok: true, request: out };
+}
+
 /** A request the domain refused (answered ok:false); anything else is retried on the next pass. */
 class Refused extends Error {}
 
@@ -631,6 +781,13 @@ export interface PassReport {
   deals: number;
   /** Deals moved to 탐색 / 제시 by themselves this pass. */
   auto_moves: number;
+  /** ERP buyers in buyers.json. */
+  buyers: number;
+}
+
+/** The ERP day-close ledger sync as the pass drives it (erp/sync.ts ErpDriveSync). */
+export interface ErpSyncLike {
+  tick(now: Date, opts?: { force?: boolean }): Promise<ErpSyncReport | null>;
 }
 
 export interface CloudBridgeOptions {
@@ -646,6 +803,15 @@ export interface CloudBridgeOptions {
   inquiries?: InquiryExporter;
   /** An INQUIRY_TEST is answered "시간 초과" after this long (default 120 s). */
   testTimeoutMs?: number;
+  /**
+   * TG_SEND_ENABLED: Telegram drafts and approvals are allowed (approval queues the message for the tg-user sender);
+   * false: both are refused with TG_SEND_REFUSED. Default false.
+   */
+  telegramSend?: boolean;
+  /** The ERP ledger sync (ERP_DRIVE_FOLDER set), ticked every pass and forced by ERP_SYNC; null/absent = off. */
+  erp?: ErpSyncLike | null;
+  /** The buyer relink runs at most this often (default RELINK_MINUTES; 0 = every pass). */
+  relinkMinutes?: number;
 }
 
 export class CloudBridge {
@@ -663,6 +829,12 @@ export class CloudBridge {
   readonly deals: DealRepository;
   /** state/tests/<id>.json -> its generation and entry, as read from the bucket. */
   private readonly tests = new Map<string, { generation: string; entry: CloudInquiry | null }>();
+  /** Telegram drafts and approvals are allowed (TG_SEND_ENABLED). */
+  readonly telegramSend: boolean;
+  /** An ERP_SYNC request came in: this pass's ERP tick imports now. */
+  private erpForce = false;
+  /** When this process last ran the buyer relink (ms; 0 = not yet). */
+  private lastRelink = 0;
 
   constructor(
     readonly db: Db,
@@ -672,15 +844,18 @@ export class CloudBridge {
     this.log = opts.log ?? ((line) => console.error(line));
     this.crm = new CrmRepository(db);
     this.messages = new MessageRepository(db);
-    this.approvals = new DispatchApprovals(this.crm, () => this.now().toISOString());
+    this.telegramSend = opts.telegramSend === true;
+    this.approvals = new DispatchApprovals(this.crm, () => this.now().toISOString(), { telegramSend: this.telegramSend });
     this.inquiries = opts.inquiries ?? new InquiryExporter({ log: this.log });
     this.deals = new DealRepository(db);
   }
 
-  /** One pass: requests first, then the state files. */
+  /** One pass: requests first, then the ERP ledger and the buyer links, then the state files. */
   async runOnce(): Promise<PassReport> {
-    const report: PassReport = { requests: 0, ok: 0, rejected: 0, deferred: 0, uploaded: [], pending_approvals: 0, messages: 0, inquiries: 0, customers: 0, deals: 0, auto_moves: 0 };
+    const report: PassReport = { requests: 0, ok: 0, rejected: 0, deferred: 0, uploaded: [], pending_approvals: 0, messages: 0, inquiries: 0, customers: 0, deals: 0, auto_moves: 0, buyers: 0 };
     await this.processRequests(report);
+    await this.erpTick();
+    await this.relink();
     // 탐색 · 제시 move on by themselves (PRD Q73); a failure here never stops the pass
     try {
       report.auto_moves = (await this.deals.autoAdvance(this.now().toISOString())).length;
@@ -688,16 +863,48 @@ export class CloudBridge {
       this.log(`cloud-sync deals auto error=${(err as Error).name || "Error"}`);
     }
     const tests = await this.loadTests();
-    const state = await buildCloudState(this.db, { now: this.now, inquiries: this.inquiries, tests, ...(this.opts.kitVersion ? { kitVersion: this.opts.kitVersion } : {}) });
+    const state = await buildCloudState(this.db, {
+      now: this.now, inquiries: this.inquiries, tests, telegramSend: this.telegramSend, erpConfigured: !!this.opts.erp, ...(this.opts.kitVersion ? { kitVersion: this.opts.kitVersion } : {}),
+    });
     report.pending_approvals = state.summary.counts.pending_approvals;
     report.messages = state.messages.messages.length;
     report.inquiries = state.inquiries.inquiries.length;
     report.customers = state.customers.customers.length;
     report.deals = state.customers.deals.length;
-    for (const key of ["approvals", "messages", "inquiries", "customers", "summary"] as const) {
+    report.buyers = state.buyers.buyers.length;
+    for (const key of ["approvals", "messages", "inquiries", "customers", "buyers", "summary"] as const) {
       if (await this.upload(STATE_FILES[key], state[key], key === "summary")) report.uploaded.push(key);
     }
     return report;
+  }
+
+  /** The ERP ledger sync's tick (forced after an ERP_SYNC request); counts and the error class are logged, nothing else. */
+  private async erpTick(): Promise<void> {
+    const erp = this.opts.erp;
+    if (!erp) return;
+    const force = this.erpForce;
+    this.erpForce = false;
+    try {
+      const r = await erp.tick(this.now(), { force });
+      if (r) this.log(`cloud-sync erp status=${r.status} buyers=${r.buyers} contracts=${r.contracts}`);
+    } catch (err) {
+      this.log(`cloud-sync erp error=${(err as Error).name || "Error"}`);
+    }
+  }
+
+  /** The buyer relink every relinkMinutes (buyers/link.ts); a line only when a link or a contact match changed. */
+  private async relink(): Promise<void> {
+    const now = this.now();
+    const every = (this.opts.relinkMinutes ?? RELINK_MINUTES) * 60_000;
+    if (this.lastRelink && now.getTime() - this.lastRelink < every) return;
+    // a failing relink is tried again on the next interval, not on every pass
+    this.lastRelink = now.getTime();
+    try {
+      const r = await relinkBuyers(this.db, now);
+      if (relinkChanged(r)) this.log(`cloud-sync relink ${relinkLine(r)}`);
+    } catch (err) {
+      this.log(`cloud-sync relink error=${(err as Error).name || "Error"}`);
+    }
   }
 
   private async processRequests(report: PassReport): Promise<void> {
@@ -820,7 +1027,17 @@ export class CloudBridge {
       }
       return;
     }
-    if (req.kind === "MESSAGE_DRAFT") return this.draft(req, by);
+    if (req.kind === "MESSAGE_DRAFT") return this.draft(req, by, req.customer_id!);
+    if (BUYER_KINDS.has(req.kind)) {
+      if (by.length > 80) throw new Refused("담당자 계정 이름이 너무 깁니다 (80자까지)");
+      try {
+        await this.applyBuyer(req, by);
+      } catch (err) {
+        if (err instanceof BuyerLinkError || err instanceof ErpError) throw new Refused(err.message);
+        throw err;
+      }
+      return;
+    }
     if (req.kind === "DISPATCH_APPROVE" || req.kind === "DISPATCH_REJECT") {
       const id = req.dispatch_id!;
       const want = req.kind === "DISPATCH_APPROVE" ? "approved" : "rejected";
@@ -829,7 +1046,7 @@ export class CloudBridge {
         if (want === "approved") await this.approvals.approve(id, { by, note: req.note ?? null });
         else await this.approvals.reject(id, { by, note: req.note ?? null });
       } catch (err) {
-        if (err instanceof ConsentWithdrawnError) throw new Refused(err.message);
+        if (err instanceof ConsentWithdrawnError || err instanceof SendUnavailableError) throw new Refused(err.message);
         if (err instanceof DispatchStateError) {
           const row = (await this.crm.listDispatches()).find((d) => d.dispatch_id === id);
           if (!row) throw new Refused("발송이 없습니다");
@@ -910,23 +1127,31 @@ export class CloudBridge {
   }
 
   /**
-   * MESSAGE_DRAFT: a dispatch waiting for approval, kind draft (the typed text as its body, no lots), id draft-<request
-   * id> so a retried request records nothing new. Refused outside the 24-hour window (free text can only answer a
-   * customer's message - after that only approved templates, PRD Q71) and after an opt-out newer than the customer's
-   * last message. Nothing is sent: approval enqueues it like any dispatch, and WA_SEND_ENABLED stays false.
+   * MESSAGE_DRAFT (and BUYER_TG_DRAFT for the buyer's Telegram customer): a dispatch waiting for approval, kind draft
+   * (the typed text as its body, no lots), id draft-<request id> so a retried request records nothing new. A Telegram
+   * customer: only while TG_SEND_ENABLED is true (else TG_SEND_REFUSED - checked first, with no template wording:
+   * Telegram has none), and with no 24-hour window - the company account writes as a person. WhatsApp: refused outside
+   * the 24-hour window (free text can only answer a customer's message - after that only approved templates, PRD Q71).
+   * Both: refused after an opt-out newer than the customer's last message (or with no message from them since) - the
+   * rule approval and the tg-user sender check again (v6/approvals.ts withdrawnCustomers). Nothing is sent here:
+   * approval enqueues it like any dispatch (a Telegram one also into the tg-user send queue), and WA_SEND_ENABLED stays
+   * false.
    */
-  private async draft(req: CloudRequest, by: string): Promise<void> {
+  private async draft(req: CloudRequest, by: string, customerId: string, extra: Record<string, unknown> = {}): Promise<void> {
     if (by.length > 80) throw new Refused("담당자 계정 이름이 너무 깁니다 (80자까지)");
-    const customer = await this.crm.getCustomer(req.customer_id!);
+    const customer = await this.crm.getCustomer(customerId);
     if (!customer) throw new Refused("고객이 없습니다");
     const now = this.now();
-    const contact = await this.messages.waContact(customer.customer_id);
-    const last = contact ? Date.parse(contact.last_inbound_at) : NaN;
-    if (Number.isNaN(last) || last + WINDOW_HOURS * 3_600_000 <= now.getTime()) {
-      throw new Refused("24시간 창이 닫혀 있습니다 — 고객이 마지막으로 보낸 때부터 24시간이 지나 자유 메시지는 보낼 수 없습니다 (승인된 템플릿만)");
+    if (customer.channel.trim().toLowerCase() === "telegram") {
+      if (!this.telegramSend) throw new Refused(TG_SEND_REFUSED);
+    } else {
+      const contact = await this.messages.waContact(customer.customer_id);
+      const last = contact ? Date.parse(contact.last_inbound_at) : NaN;
+      if (Number.isNaN(last) || last + WINDOW_HOURS * 3_600_000 <= now.getTime()) {
+        throw new Refused("24시간 창이 닫혀 있습니다 — 고객이 마지막으로 보낸 때부터 24시간이 지나 자유 메시지는 보낼 수 없습니다 (승인된 템플릿만)");
+      }
     }
-    const w = (await this.crm.consentWithdrawals()).get(customer.customer_id);
-    if (w && w.scope === "all" && Date.parse(w.at) >= last) throw new Refused("수신을 거부한 고객입니다 — 메시지를 보낼 수 없습니다");
+    if ((await withdrawnCustomers(this.db, [customer.customer_id])).size) throw new Refused("수신을 거부한 고객입니다 — 메시지를 보낼 수 없습니다");
     await this.crm.recordDispatch({
       dispatch_id: `draft-${req.id}`,
       inquiry_id: null,
@@ -940,8 +1165,73 @@ export class CloudBridge {
       items: [],
       currency: null,
       drafted_by: by,
+      ...extra,
       ...(req.note ? { note: req.note } : {}),
     });
+  }
+
+  /**
+   * The buyer requests (kit 0.10.0). Links: BUYER_LINK / BUYER_UNLINK write a manual row; TG_CONTACT_LINK /
+   * TG_CONTACT_DISMISS record a person's decision on a contact and relink in the same transaction (buyers/link.ts).
+   * ERP_SYNC: this pass's ERP tick imports now (refused without ERP_DRIVE_FOLDER). BUYER_TG_DRAFT and DEAL_ERP_LINK
+   * below. A refusal of the domain is a BuyerLinkError or an ErpError (answered with its message).
+   */
+  private async applyBuyer(req: CloudRequest, by: string): Promise<void> {
+    const now = this.now();
+    switch (req.kind) {
+      case "BUYER_LINK":
+        await linkCustomer(this.db, req.customer_id!, req.buyer_code!, by, now);
+        return;
+      case "BUYER_UNLINK":
+        await unlinkCustomer(this.db, req.customer_id!, by, now);
+        return;
+      case "TG_CONTACT_LINK":
+        await confirmTgContact(this.db, req.tg_user_id!, req.buyer_code!, now);
+        return;
+      case "TG_CONTACT_DISMISS":
+        await dismissTgContact(this.db, req.tg_user_id!, now);
+        return;
+      case "ERP_SYNC":
+        if (!this.opts.erp) throw new Refused(ERP_NOT_CONFIGURED);
+        this.erpForce = true;
+        return;
+      case "BUYER_TG_DRAFT": {
+        // sending off: refused before anything is created
+        if (!this.telegramSend) throw new Refused(TG_SEND_REFUSED);
+        // a retried request whose dispatch is there already: done
+        if ((await this.db.query("SELECT 1 FROM crm_dispatches WHERE dispatch_id = $1", [`draft-${req.id}`])).rows.length) return;
+        // a buyer is one person: an opt-out of any customer linked to it (a STOP on WhatsApp too) stops the draft
+        if (await buyerWithdrawn(this.db, req.buyer_code!)) throw new Refused(BUYER_WITHDRAWN);
+        const { customer_id } = await telegramCustomerForBuyer(this.db, req.buyer_code!, { by, now });
+        await this.draft(req, by, customer_id, { buyer_code: req.buyer_code });
+        return;
+      }
+      case "DEAL_ERP_LINK":
+        await this.dealErpLink(req, by);
+        return;
+      default:
+        throw new Refused("알 수 없는 요청 종류입니다");
+    }
+  }
+
+  /**
+   * DEAL_ERP_LINK: the ERP contract number becomes the deal's erp_ref (ErpFeed.link - a deal event by the approver, so
+   * the deal log and the ERP feed show it). Only a contract of the buyer the deal's customer is linked to, and never on
+   * a cancelled deal; a number another deal holds is refused by ErpFeed.link; the same number again changes nothing.
+   */
+  private async dealErpLink(req: CloudRequest, by: string): Promise<void> {
+    const deal = await this.deals.getDeal(req.deal_id!);
+    if (!deal) throw new Refused("거래가 없습니다");
+    if (deal.status === "cancelled") throw new Refused("취소한 거래에는 ERP 계약을 연결하지 않습니다");
+    const { rows: buyer } = await this.db.query<{ code: string }>(
+      "SELECT b.code FROM crm_buyer_links l JOIN crm_erp_buyers b ON b.code = l.buyer_code WHERE l.customer_id = $1",
+      [deal.customer_id],
+    );
+    if (!buyer[0]) throw new Refused("이 거래의 고객은 ERP 바이어에 연결되어 있지 않습니다 — 먼저 [바이어 연결]");
+    const { rows: lines } = await this.db.query<{ buyer_code: string }>("SELECT DISTINCT buyer_code FROM crm_erp_contracts WHERE contract_no = $1", [req.contract_no!]);
+    if (!lines.length) throw new Refused("ERP 계약이 없습니다 (ERP 마감 원장에 그 계약서 번호가 없습니다)");
+    if (!lines.some((l) => l.buyer_code === buyer[0]!.code)) throw new Refused("이 거래 고객의 바이어 계약이 아닙니다");
+    await new ErpFeed(this.db, { now: this.now }).link(deal.deal_id, req.contract_no!, by);
   }
 
   /**
@@ -1046,7 +1336,7 @@ function contentHash(value: unknown): string {
 
 /** One log line of a pass: counts only. */
 export function passLine(r: PassReport): string {
-  return `cloud-sync requests=${r.requests} ok=${r.ok} rejected=${r.rejected} deferred=${r.deferred} uploaded=${r.uploaded.join(",") || "-"} pending_approvals=${r.pending_approvals} messages=${r.messages} inquiries=${r.inquiries} customers=${r.customers} deals=${r.deals} auto_moves=${r.auto_moves}`;
+  return `cloud-sync requests=${r.requests} ok=${r.ok} rejected=${r.rejected} deferred=${r.deferred} uploaded=${r.uploaded.join(",") || "-"} pending_approvals=${r.pending_approvals} messages=${r.messages} inquiries=${r.inquiries} customers=${r.customers} deals=${r.deals} auto_moves=${r.auto_moves} buyers=${r.buyers}`;
 }
 
 /** Passes every `intervalSeconds` until `signal` aborts; a failing pass is logged (error class) and the loop goes on. */

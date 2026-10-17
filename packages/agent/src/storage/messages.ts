@@ -1,9 +1,10 @@
 /**
  * The customer message log, WhatsApp inbox, identities, window, consents and learned classifier
- * models in PostgreSQL (migration 004_whatsapp; whatsapp-design §6, impl-decisions R1, R7, R8).
+ * models in PostgreSQL (migration 004_whatsapp; whatsapp-design §6, impl-decisions R1, R7, R8), and
+ * the WhatsApp Business app's address book (migration 008, field smb_app_state_sync).
  *
- * Message texts, numbers, BSUIDs and profile names are personal data: they are stored here and
- * nowhere else. Errors written to the inbox carry an error class only, never a value.
+ * Message texts, numbers, BSUIDs, profile names and address-book names are personal data: they are
+ * stored here and nowhere else. Errors written to the inbox carry an error class only, never a value.
  */
 import { createHash, randomBytes } from "node:crypto";
 import type { LabelHit } from "../messages/classify.js";
@@ -19,7 +20,7 @@ export type MessageSource = "live" | "history" | "import";
 export type MessageState = "open" | "doing" | "done";
 export const MESSAGE_STATES: readonly MessageState[] = ["open", "doing", "done"];
 
-export type IdentityKind = "wa_id" | "wa_bsuid" | "wa_parent_bsuid" | "wa_username" | "phone_e164" | "email";
+export type IdentityKind = "wa_id" | "wa_bsuid" | "wa_parent_bsuid" | "wa_username" | "phone_e164" | "email" | "tg_user_id" | "tg_username";
 
 /** Attachment metadata; the bytes are never stored here. */
 export interface MediaMeta {
@@ -177,6 +178,17 @@ const RANK_SQL = (col: string) =>
 export const INBOX_MAX_ATTEMPTS = 5;
 
 export const newMessageId = (): string => `M-${randomBytes(8).toString("hex")}`;
+
+/** Longest address-book name kept (the column's CHECK). */
+export const ADDRESS_BOOK_NAME_MAX = 200;
+
+/** An address-book name as stored: control characters blanked, trimmed, at most 200 code points; empty → null. */
+export function cleanAddressBookName(v: string | null | undefined): string | null {
+  const clean = (v ?? "").replace(/[\u0000-\u001f\u007f-\u009f]/gu, " ").trim();
+  if (!clean) return null;
+  return Array.from(clean).slice(0, ADDRESS_BOOK_NAME_MAX).join("").trim() || null;
+}
+
 const labelIds = (labels: readonly LabelHit[] | null | undefined): string[] => (labels ?? []).map((h) => h.label);
 
 const MESSAGE_COLUMNS = `message_id, channel, external_id, direction, source, customer_id, type, sent_at, received_at, text, media, context_id, lang,
@@ -564,16 +576,20 @@ export class MessageRepository {
 
   // ------------------------------------------------------------------ inquiry drafts (debounce)
 
-  async draftCustomers(): Promise<string[]> {
-    const { rows } = await this.db.query<{ customer_id: string }>("SELECT DISTINCT customer_id FROM crm_messages WHERE draft AND customer_id IS NOT NULL ORDER BY customer_id");
+  /** Customers with draft messages on this channel (each worker flushes its own channel: messages/drafts.ts). */
+  async draftCustomers(channel: string): Promise<string[]> {
+    const { rows } = await this.db.query<{ customer_id: string }>(
+      "SELECT DISTINCT customer_id FROM crm_messages WHERE draft AND customer_id IS NOT NULL AND channel = $1 ORDER BY customer_id",
+      [channel],
+    );
     return rows.map((r) => r.customer_id);
   }
 
-  /** The customer's draft messages in order, locked for the caller's transaction. */
-  async draftMessages(customerId: string, q: Queryable): Promise<StoredMessage[]> {
+  /** The customer's draft messages on this channel in order, locked for the caller's transaction. */
+  async draftMessages(customerId: string, channel: string, q: Queryable): Promise<StoredMessage[]> {
     const { rows } = await q.query<MessageRow>(
-      `SELECT ${MESSAGE_COLUMNS} FROM crm_messages WHERE draft AND customer_id = $1 ORDER BY sent_at, message_id FOR UPDATE`,
-      [customerId],
+      `SELECT ${MESSAGE_COLUMNS} FROM crm_messages WHERE draft AND customer_id = $1 AND channel = $2 ORDER BY sent_at, message_id FOR UPDATE`,
+      [customerId, channel],
     );
     return rows.map(toMessage);
   }
@@ -625,6 +641,58 @@ export class MessageRepository {
       [customerId],
     );
     return rows.map((r) => ({ ...r, at: iso(r.at)! }));
+  }
+
+  // ------------------------------------------------------------------ address book (coexistence contacts)
+
+  /**
+   * A contact staff saved in the WhatsApp Business app, applied only when `at` (Meta's timestamp of the
+   * change) is not older than the stored one, so deliveries out of order keep the newest state. Names are
+   * trimmed, control characters blanked, cut to 200 characters; empty → null. True when applied.
+   */
+  async upsertAddressBookEntry(
+    phoneDigits: string,
+    names: { full_name?: string | null; first_name?: string | null },
+    at: string,
+    q: Queryable = this.db,
+  ): Promise<boolean> {
+    const { rows } = await q.query<{ phone_digits: string }>(
+      `INSERT INTO crm_wa_address_book (phone_digits, full_name, first_name, synced_at) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (phone_digits) DO UPDATE SET full_name = EXCLUDED.full_name, first_name = EXCLUDED.first_name,
+         synced_at = EXCLUDED.synced_at, updated_at = now()
+         WHERE crm_wa_address_book.synced_at <= EXCLUDED.synced_at
+       RETURNING phone_digits`,
+      [phoneDigits, cleanAddressBookName(names.full_name), cleanAddressBookName(names.first_name), at],
+    );
+    return rows.length > 0;
+  }
+
+  /**
+   * The contact was removed in the Business app (same ordering rule as the upsert). The names go at once;
+   * the number stays as a nameless marker with the change time, so an older "add" delivered late cannot
+   * bring the name back, until purgeAddressBookMarkers removes it. True when applied.
+   */
+  async removeAddressBookEntry(phoneDigits: string, at: string, q: Queryable = this.db): Promise<boolean> {
+    return this.upsertAddressBookEntry(phoneDigits, {}, at, q);
+  }
+
+  /** The saved name for these digits: full name, else first name; null when none (or removed). */
+  async addressBookName(phoneDigits: string, q: Queryable = this.db): Promise<string | null> {
+    const { rows } = await q.query<{ name: string | null }>(
+      "SELECT coalesce(full_name, first_name) AS name FROM crm_wa_address_book WHERE phone_digits = $1",
+      [phoneDigits],
+    );
+    return rows[0]?.name ?? null;
+  }
+
+  /** Delete the nameless markers of removed contacts last changed more than `days` ago; returns the count. */
+  async purgeAddressBookMarkers(days: number): Promise<number> {
+    const { rows } = await this.db.query<{ n: number }>(
+      `WITH gone AS (DELETE FROM crm_wa_address_book WHERE full_name IS NULL AND first_name IS NULL AND updated_at < now() - make_interval(days => $1) RETURNING 1)
+       SELECT count(*)::int AS n FROM gone`,
+      [days],
+    );
+    return rows[0]?.n ?? 0;
   }
 
   // ------------------------------------------------------------------ labelled dataset and models

@@ -1,0 +1,53 @@
+# G9 CRM — W2′ (Cloud Run relay): the VM's internal listener for the WhatsApp and Telegram routes (written by
+# setup_crm_vm.sh from cloud/caddy/Caddyfile.relay.tmpl when the webhook mode is cloudrun). Cloud Run g9-crm-wa-relay
+# passes every request unchanged (body, X-Hub-Signature-256, X-Telegram-Bot-Api-Secret-Token) over Direct VPC egress
+# to http://<VM internal IP>:8791; the firewall rule g9-allow-wa-relay opens tcp:8791 from the Seoul subnet range only.
+# Plain HTTP inside the VPC: TLS ends at Cloud Run. Telegram needed no relay change (same service, same port).
+#   /webhooks/whatsapp → 127.0.0.1:8790  crm wa-webhook (checks the Meta signature itself), body ≤ 3.5 MiB
+#   /webhooks/telegram → 127.0.0.1:8793  crm tg-webhook (checks X-Telegram-Bot-Api-Secret-Token itself), body ≤ 1 MiB
+#   /connect/*         → 127.0.0.1:8792  crm wa-connect (only while `sudo g9crm wa connect` runs; else 502), body ≤ 64 KiB
+#   /privacy           → /srv/g9-crm/public/privacy.html (`sudo g9crm privacy`; 404 until then) — that one file only
+#   anything else      → 404
+# No access log, and the default log drops http.log.error: both would write the request URI, and the handshake query
+# carries the verify token, /connect/ the one-time link (upstream failures show in the CRM units' own logs).
+{
+	auto_https off
+	admin localhost:2019
+	log default {
+		exclude http.log.error
+	}
+}
+
+http://:8791 {
+	handle /webhooks/whatsapp {
+		request_body {
+			max_size 3584KiB
+		}
+		reverse_proxy 127.0.0.1:8790
+	}
+	handle /webhooks/telegram {
+		request_body {
+			max_size 1MiB
+		}
+		reverse_proxy 127.0.0.1:8793
+	}
+	handle /connect/* {
+		request_body {
+			max_size 64KiB
+		}
+		reverse_proxy 127.0.0.1:8792
+	}
+	handle /privacy {
+		header {
+			Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+			X-Content-Type-Options nosniff
+			Referrer-Policy no-referrer
+		}
+		root * /srv/g9-crm/public
+		rewrite * /privacy.html
+		file_server
+	}
+	handle {
+		respond 404
+	}
+}

@@ -1133,7 +1133,7 @@ describe("MQ VM kit: /studio topology, permissions, exports, CRM units", () => {
     const admin = read("cloud/systemd/g9-crm-admin.service");
     expect(admin).toContain("EnvironmentFile=-/srv/g9-crm/.creds/mq.env");
     expect(admin).toContain("EnvironmentFile=-/srv/g9-crm/.creds/web.env");
-    for (const f of ["cloud/setup_crm_vm.sh", "cloud/g9crm"]) expect(read(f)).toMatch(/UNITS="g9-crm-admin g9-crm-sync g9-crm-wa-webhook g9-crm-wa-worker g9-crm-web-posts g9-crm-studio"/);
+    for (const f of ["cloud/setup_crm_vm.sh", "cloud/g9crm"]) expect(read(f)).toMatch(/UNITS="g9-crm-admin g9-crm-sync g9-crm-wa-webhook g9-crm-wa-worker g9-crm-tg-webhook g9-crm-tg-worker g9-crm-tg-user g9-crm-web-posts g9-crm-studio"/);
     const g9crm = read("cloud/g9crm");
     expect(g9crm).toContain('"CRM_STUDIO_AMQP_URL=amqps://$U:$P@$H:$N/%2Fstudio"');
     expect(g9crm).toContain("studio events --once");

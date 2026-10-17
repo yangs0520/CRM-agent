@@ -277,7 +277,7 @@ npm run build && npm run trial-page     # → packages/agent/dist/crm-trial.html
 
 ```bash
 node packages/agent/dist/cli.js migrate                                   # 004_whatsapp · 005_vis 포함
-node packages/agent/dist/cli.js wa-webhook                                # 127.0.0.1:8790/webhooks/whatsapp (TLS 프록시 뒤)
+node packages/agent/dist/cli.js wa-webhook                                # 127.0.0.1:8790/webhooks/whatsapp (프록시 뒤)
 node packages/agent/dist/cli.js wa-worker                                 # 5초마다 (--interval S), cron 이면 --once
 ```
 
@@ -361,18 +361,31 @@ npm run trial-page     # 시험 웹 페이지 packages/agent/dist/crm-trial.html
 GCP 에 CRM VM(`g9-crm`) · MQ VM(`g9-mq`)을 만들고, 휴대폰 · PC 용 CRM 화면(Apps Script 웹 앱)을 붙입니다. 설치는 사용자가 Cloud Shell 에서 키트로 합니다. 자세한 절차 · 비용 · 보안 · 지우기는 [cloud/README.md](cloud/README.md) 에 있습니다.
 
 ```bash
-bash cloud/make_kit.sh                                  # 개발 환경: g9-crm-kit-v0.7.1.tgz 만들기
+bash cloud/make_kit.sh                                  # 개발 환경: g9-crm-kit-v0.11.0.tgz 만들기
 # Cloud Shell (키트 업로드 뒤):
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.7.1.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
-# → 끝 줄 "v0.7.1 crm-ok mq-ok" · MQ /studio 한 줄 명령 2개(aaa → 수집기, studio → STUDIO VM) · 버킷 이름 · 문의·검색(AAA 시험 대역) · X5 주소 · 관리 화면 터널 명령 · 빠진 자격 증명
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.11.0.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+# → 끝 줄 "v0.11.0 crm-ok mq-ok" · MQ /studio 한 줄 명령 2개(aaa → 수집기, studio → STUDIO VM) · ERP 원장 폴더 공유 대상(g9-crm-drive@…) · 버킷 이름 · 문의·검색(AAA 시험 대역) · X5 주소 · WhatsApp 웹훅(Cloud Run 중계 주소 · 다음 순서) · Telegram 웹훅(같은 중계 · 순서 ①~⑤) · 관리 화면 터널 명령 · 빠진 자격 증명
 ```
 
-- **만드는 것:** 전용 서비스 계정 2개 · CRM 전용 버킷 `g9-crm-data-<프로젝트>`(권한은 CRM 서비스 계정 · 승인자 · 프로젝트 소유자만, 소프트 삭제 끔) · Cloud NAT · 방화벽(IAP SSH · 서브넷 안 AMQPS 허용 800, 그 밖 전부 차단 900) · VM 2대(외부 IP 없음). MQ 는 RabbitMQ TLS 5671 · vhost `/vector` · `/crm` · `/studio`(v0.6.3, 계정 crm · aaa · studio), CRM 은 PostgreSQL 16 + pgvector · Node 22 · systemd 서비스(`g9-crm-admin` · `g9-crm-sync` · `g9-crm-wa-webhook` · `g9-crm-wa-worker` · `g9-crm-web-posts` · `g9-crm-studio`).
+PC 의 PowerShell 에서(폴더에서 버전이 가장 높은 키트 — 0.11.0, `windows/g9crm-install.ps1` — Cloud Shell 에 올리고 같은 명령을 실행, gcloud 가 없으면 붙여넣을 한 줄을 클립보드로, 끝의 다음 할 일에 Telegram 은 0.9 키트일 때만):
+```powershell
+cd $HOME\Downloads      # 키트와 g9crm-install.ps1 을 둔 폴더
+powershell -NoProfile -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -ExpectedSha256 <키트 SHA-256 앞 8자>   # 이어 보기: -Watch · 수동: -Manual
+```
+
+- **만드는 것:** 전용 서비스 계정 2개 · CRM 전용 버킷 `g9-crm-data-<프로젝트>`(권한은 CRM 서비스 계정 · 승인자 · 프로젝트 소유자만, 소프트 삭제 끔) · Cloud NAT · 방화벽(IAP SSH · 서브넷 안 AMQPS 허용 800, 그 밖 전부 차단 900) · VM 2대(외부 IP 없음). MQ 는 RabbitMQ TLS 5671 · vhost `/vector` · `/crm`, CRM 은 PostgreSQL 16 + pgvector · Node 22 · systemd 서비스(`g9-crm-admin` · `g9-crm-sync` · `g9-crm-wa-webhook` · `g9-crm-wa-worker` · `g9-crm-tg-webhook` · `g9-crm-tg-worker`).
 - **CRM 화면:** `cloud/apps_script/` 의 `Code.gs` · `Index.html` · `appsscript.json` 을 script.google.com 에 붙여넣고 `BUCKET` 을 바꾼 뒤 웹 앱(실행 사용자 나 · 액세스 나만)으로 배포 → `…/exec` 주소. G9 AUTO TRADERS 디자인(키트 0.7.0): 대화(첫 탭 — 고객 목록 · 대화 · 고객 · 거래 정보, [승인 요청]) · 고객 로그 · 거래 진행(14단계) · 발송 승인 · 문의·검색 · 메시지 로그 · 요약 탭.
 - **문의·검색 (v0.4.1, PRD §3 D17):** 문의마다 **입력 값**(CRM 이 읽은 조건)과 **AAA 반환 값**(검색 대역 · 기준 · 4.1 단계 · 결과 표 · CRM 판단 · 제시 가격), 그리고 화면에서 문의를 넣어 보는 **문의 시험**(`INQUIRY_TEST` → `state/tests/<id>.json`, 발송 · 저장 없음). AAA 의 MQ 검색이 생기기 전까지는 `AAA_NORM_BUCKET`(→ VM `CRM_AAA_NORM_BUCKET`)을 주면 AAA 버킷 `norm/` 일자 파일로 시험 대역 검색(시험 콘솔과 같은 코드, "시험 대역 T(문장 임베딩 아님)"), 주지 않으면 "AAA 연결 전 — 반환 값 없음" 과 보낼 X2 요청만. VM 서비스 계정은 IAM 조건으로 `norm/` 읽기 · 목록만 받습니다.
 - **AAA 검색 MQ · X5 (v0.5.0, PRD §3 D18 — 사용자 결정 "권장 순서 수용>1.2.3 순차 진행 요청"):** `crm cloud-sync` 가 `CRM_AMQP_URL` · `CRM_AMQP_CA`(bootstrap 이 MQ VM 에서 옮김)로 RabbitMQ 에 붙어 문의·검색의 시험 실행을 **X2 → X3**(`AmqpSearchClient` — TLS · 자체 CA, publisher confirm · mandatory, `crm.search.reply` passive, 형식 오류 답 → DLQ, 끊기면 재연결, `vector.control` 로 활성 release)로 먼저 보내고, 답하지 못하면 `norm/` 시험 대역(없으면 연결 전)으로 대신합니다 — 차단기 60초~10분. `AAA_VM=g9-collector` 를 주면 AAA VM 에 태그 `g9-aaa` · 방화벽 `g9-allow-x5` 를 두고 **X5**(`HttpLotSource` — `POST /x5/lots`, 메타데이터 서버의 Google 서명 ID 토큰, 공유 비밀 없음)를 켭니다. 확인: `sudo g9crm mq-check` · `sudo g9crm x5-check`. AAA 쪽 사양: [docs/AAA_MQ_WORKER.md](docs/AAA_MQ_WORKER.md) · [docs/AAA_X5_HTTP.md](docs/AAA_X5_HTTP.md) — AAA 가 만들기 전까지 두 클라이언트는 **실제 RabbitMQ · HTTP 모의 서버로만 확인됨(AAA 와는 미확인)**.
-- **버킷 다리:** `crm cloud-sync` 가 30초마다 화면의 요청(`requests/<id>.json`)을 관리 화면과 같은 경로로 처리하고(번호를 DB 에 먼저 잡아 한 번만 적용) 상태 파일(`state/summary.json` · `messages.json` · `approvals.json` · `inquiries.json`, 가린 사본만)을 올립니다. 발송은 꺼진 채(`WA_SEND_ENABLED=false`)입니다.
-- **VM 명령:** `sudo g9crm status | log | mq-check | x5-check | cred set anthropic | cred set wa | cred set web | web-approval | web-sync | studio | studio-sync | sync | version`, `sudo g9mq status | cred export aaa | cred export studio`. 관리 화면은 VM 안 127.0.0.1:8765 — gcloud 가 깔린 PC 에서 `gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 8765:127.0.0.1:8765` 뒤 `http://localhost:8765`(Cloud Shell 웹 미리보기로는 열리지 않음).
+- **버킷 다리:** `crm cloud-sync` 가 30초마다 화면의 요청(`requests/<id>.json`)을 관리 화면과 같은 경로로 처리하고(번호를 DB 에 먼저 잡아 한 번만 적용) 상태 파일(`state/summary.json` · `messages.json` · `approvals.json` · `inquiries.json`, 가린 사본만)을 올립니다. 발송은 꺼진 채(`WA_SEND_ENABLED=false` · `TG_SEND_ENABLED=false`)입니다.
+- **WhatsApp 번호 연결 · ERP 접속 포인트 (v0.8.0, PRD §3 D23):** `WEBHOOK_MODE=cloudrun` 이면 Cloud Run `g9-crm-wa-relay`(`*.run.app`)가 요청을 바꾸지 않고 VM 내부 IP:8791(caddy)로 넘김 — VM 외부 IP · 도메인 없음. VM 에서 `cred set wa-hook` → `wa app` → `privacy` → Meta 확인 및 저장 → `wa connect`(1회용 Embedded Signup v4 페이지 · 코드 교환 · 앱 구독) → 시험 메시지 → `wa sync`(연락처 · 과거 대화, 24시간 안 · 한 번). 웹훅은 자기 uid · 수신함 전용 DB 계정. ERP 는 거래 변경 피드(`erp feed|ack|link|unlink|status`, 계약 `erp-feed/0.1`, [docs/ERP_INTERFACE.md](docs/ERP_INTERFACE.md))만 — 보내는 것 없음.
+- **Telegram 수신 (v0.9.0, PRD §3 D24):** 회사 Telegram 계정(같은 회사 번호)에 CRM 봇을 Telegram Business 챗봇으로 연결 → 같은 Cloud Run 중계 → VM caddy `/webhooks/telegram` → `crm tg-webhook`(127.0.0.1:8793 · 비밀 헤더 확인 · 수신함 전용 DB 계정 · 봇 토큰 없음) → `crm tg-worker`(허용한 회사 계정만 — 연결 상태와 상관없이 처리, 아직 허용하지 않은 계정의 것만 7일 보류 · 연결 조회가 일시 장애면 미뤘다가 다시(7일까지) · 고객 `CTG-…` · 메시지 로그 · 수정 · 삭제 표시(삭제가 메시지보다 먼저 와도) · 회사 쪽 답장은 직원 / 자동 · 예약 / 봇 구분, 고객 계정의 자동 응답은 완료로(문의 아님) · 첨부 20MB 이하 → CRM 버킷 `media/telegram/`(일시 장애는 7일까지, 파일 오류는 5번 다시 받기 · `tg media-retry`) · 문의 — Claude 해석기에는 고객 이름을 가린 사본(차량 제조사 · 차종 낱말은 그대로)) — 받기만(`TG_SEND_ENABLED=false`) — 0.10.0 부터 발송은 회사 계정 세션(아래 '바이어 연동'). VM 에서 `cred set telegram`(저장 전에 그 봇을 보이고 `yes`) → 회사 계정 앱 › 설정 › Telegram Business › 챗봇 → `tg status` → `tg allow <사용자 ID>`(ID 없이는 허용 대기 목록만). 공개 주소가 바뀌면 설치가 웹훅을 다시 등록(실패하면 `!!` 줄 · 다음 실행 때 다시). 문서: [cloud/README.md](cloud/README.md) 18장 · [docs/VM_COMMANDS.md](docs/VM_COMMANDS.md) · 결정 [docs/TELEGRAM_CHANNEL_REVIEW.md](docs/TELEGRAM_CHANNEL_REVIEW.md) 10장.
+- **v0.9.1 — Telegram 연결 고침:** VM 에서 `cred set telegram` 이 `getMe · TypeError` 로 멈추던 것 — Node.js 가 주소(IPv4 · IPv6)마다 250ms 만 기다려, IPv6 경로가 없는 VM 에서 먼 api.telegram.org 연결이 끊김. 모든 `crm` 프로세스가 IPv4 먼저 · 주소당 5초(`packages/agent/src/net-defaults.ts`), 실패하면 원인 코드(`ETIMEDOUT/ENETUNREACH` 등), 토큰 명령은 응답 없는 호출을 1.5초 · 3초 뒤 두 번 더. Telegram 발송은 0.10.0(회사 계정 세션).
+- **바이어 연동 검토 (PRD v1.27 §3 R13 — v1.28 에서 결정 · 0.10.0 으로 만듦):** 사용자의 ERP(재고 관리 대장 — 브라우저 단일 HTML 앱)의 바이어 정보 · 계약 · 대차를 CRM 에 읽기 전용으로 들이는 길(원장 JSON 에서 바이어 · 계약 · 대차만), Telegram 연락처(친구 목록)와 바이어 잇기(챗봇은 연락처를 못 읽음 → Telegram Desktop 연락처 내보내기 · 손 연결), 대화 탭 '바이어' 목록과 [Telegram · WhatsApp 에서 열기]. 확인 사항 Q88~Q95 — [docs/BUYER_LINK_REVIEW.md](docs/BUYER_LINK_REVIEW.md).
+- **바이어 연동 (v0.10.0, PRD §3 D25):** ① ERP 일 마감 원장(`재고관리대장_원장_마감_YYYYMMDD.json`, Google Drive 폴더 — 권한 없는 전용 서비스 계정 `g9-crm-drive` 에 뷰어 공유, VM 이 IAM Credentials 로 15분 읽기 토큰)을 30분마다 읽어 바이어 · 계약 · 대차만 읽기 전용 거울로(`src/erp/` — 원장 파일은 메모리에서 뽑고 버림, 실패하면 이전 거울 그대로) ② 회사 Telegram 계정의 사용자 세션(MTProto, GramJS 2.26.22 고정 — `src/telegram/user/`): 연락처를 바이어와 맞춰 맞은 것만 저장 · 담당자가 승인한 메시지를 회사 계정으로 발송(`TG_SEND_ENABLED` — 간격 · 하루 상한 · FLOOD/PEER_FLOOD 멈춤) ③ 바이어 ↔ 고객 연결(전화 · Telegram 연락처 · 손 — `src/buyers/link.ts`), `state/buyers.json`, 전체 번호는 바이어에 연결된 고객만(Q91) ④ 화면: 대화 탭 [대화 | 바이어] · 정렬 6가지 · 바이어 칸(바이어 정보 · 계약 내역 · 대차 내역) · 대화 시작 링크 · 계약 후보 · 단계 7 · 10 · 13 제안. VM 에서 `erp drive <폴더 URL>` · `erp import` · `cred set tg-user` · `tg send on` · `tg user`. 문서: [cloud/README.md](cloud/README.md) 19장 · [docs/BUYER_LINK_REVIEW.md](docs/BUYER_LINK_REVIEW.md) 1.1.
+- **파일 · 사진 · DM 전송 검토 (PRD v1.29 §3 R14 — 검토만, 만든 것 없음):** ① ERP 계약서 PDF(ERP Drive 에서 그 번호의 파일을 찾아 고정 사본 → 미리 보기 뒤 승인 → 회사 Telegram 계정 발송, 세션 호출 5 → 7 은 사용자 결정) ② AAA \| STUDIO 사진 · 템플릿(2026-10-12 STUDIO 결정과 그 CRM 구현이 합치지 않은 브랜치 `claude/web-posts-handoff` 에 있음 — 합친 뒤 배포된 STUDIO 페이지 링크를 1:1 승인 발송, 대화 안 사진 앨범은 선택, KOLON 은 Q104) ③ 정형 문구(VM 문구 등록부 · 유형 선택 → ERP 값으로 채움 → 지금 승인 관문 그대로). 확인 사항 Q99~Q112 — [docs/FILE_PHOTO_DM_REVIEW.md](docs/FILE_PHOTO_DM_REVIEW.md).
+- **웹 게시 인계 · 웹 시안 (v0.11.0 = v0.10.0 + v0.6.2 · v0.6.3 · v0.7.1 합침, PRD §3 D26 · D27 — 아래 두 절):** 웹 플랫폼이 승인키로 공개한 WhatsApp 게시 → CRM 발송 승인 대기(`g9-crm-web-posts`, 전송 X6), 웹 시안 요청 · 상태 · CRM 승인(MQ VM vhost `/studio`, `g9-crm-studio`, 관리 화면 **웹 시안**, 전송 X7). 마이그레이션 `012_web_posts` · `013_web_drafts`. Apps Script 는 그대로(`crm-0.10.0`).
+- **VM 명령:** `sudo g9crm status | log | mq-check | x5-check | cred set anthropic | cred set wa-hook | cred set telegram | wa app|connect|status|subscribe|sync | tg webhook|status|allow <사용자 ID>|deny <사용자 ID>|media-retry | privacy | erp … | erp drive <폴더> | erp import | cred set tg-user | cred clear tg-user | tg send on|off | tg contacts | tg user | cred set web | web-approval | web-sync | studio | studio-sync | sync | version`, `sudo g9mq status | cred export aaa | cred export studio`. 관리 화면은 VM 안 127.0.0.1:8765 — gcloud 가 깔린 PC 에서 `gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 8765:127.0.0.1:8765` 뒤 `http://localhost:8765`(Cloud Shell 웹 미리보기로는 열리지 않음).
 
 ## 웹 게시 인계 (요청 ⑤ "CRM 작업 진행 요청", PRD §3 D26 · 전송 X6)
 
@@ -383,7 +396,7 @@ G9 웹 플랫폼(Catalogue-STUDIO `web/`)이 승인키로 공개한 릴리스의
 - **승인.** `CRM_WEB_POSTS_APPROVAL=crm`(기본): 사람이 관리 화면 · Apps Script 발송 승인에서(카드에 고객 문구 그대로와 "웹 게시 인계" 내부 줄). `web-key`(소유자 결정 "자동 게시 범위>게시 승인 대상 전체"를 고를 때): `DispatchApprovals.approve` 를 `web-key:<사이트>/<릴리스>` 로 불러 수신 동의 재확인 · outbox 한 트랜잭션을 그대로 거치고, 철회한 고객 몫은 자동 반려. 문의 없는 발송의 승인은 이제 받는 사람의 그 채널 최신 광고 · 전체 기록이 철회면 막고, 웹 게시면 동의 기록이 있어야 하며 그 뒤 다른 채널의 철회도 없어야 합니다.
 - **결과.** `POST <함수 주소>/postResult` 로 건수만: 받을 사람 있음 → `accepted`(보낼 때 살아 있는 발송 수), 없음 · 잘못된 게시 · 모두 반려 → `skipped`(0). **`sent` 는 보내지 않습니다**(발송기 없음, `WA_SEND_ENABLED=false`). 웹에 닿지 않으면 다음 번에 다시(웹이 답하지 않으면 그 패스의 나머지 결과도), 404 와 `skipped` 의 409 는 끝. `accepted` 의 409 는 앞선 시도가 닿고 답만 잃은 것으로 보고 계속 지켜봅니다(뒤에 모두 반려되면 `skipped`).
 - **비밀 값.** `CRM_WEBHOOK_SECRET` 은 웹과 바이트까지 같아야 합니다 — 끝 줄바꿈 없이(웹 쪽은 `openssl rand -hex 32 | tr -d '\n' | … secrets:set CRM_WEBHOOK_SECRET --data-file=-`). `outbox=HTTP 401` 이면 대개 이것입니다.
-- 운영(자격 증명 `sudo g9crm cred set web`, 승인 방식 `web-approval`, 한 번 돌리기 `web-sync`): [cloud/README.md](cloud/README.md) 17장.
+- 운영(자격 증명 `sudo g9crm cred set web`, 승인 방식 `web-approval`, 한 번 돌리기 `web-sync`): [cloud/README.md](cloud/README.md) 20장.
 
 ## 웹 시안 (2026-10-12 결정 ①~⑧, PRD §3 D27 · 전송 X7)
 
@@ -399,7 +412,7 @@ CRM 요청 (draft.request: 사유 + 사진 폴더 접두어 | VIS)  →  STUDIO 
 - **상태.** `crm studio events`(키트 서비스 `g9-crm-studio`)가 `crm.studio` 의 알림으로 `crm_web_drafts` 를 앞으로만 옮깁니다(같은 알림 · 늦은 알림 · 모르는 요청은 그대로 ack, 계약 밖은 `crm.studio.dlq`). 브로커가 확인하지 않은 `draft.request` · `draft.released` 는 1분 뒤부터 다시 보냅니다.
 - **승인.** 상세 화면에서 미리보기를 본 뒤 승인자 이메일 + 승인키 → `POST <CRM_WEB_FUNCTIONS_URL>/crmApproveDraft`(`CRM_WEBHOOK_SECRET` 서명, 웹 시험 벡터 재현, 다시 시도 없음) → 200 이면 `released` + `draft.released`, 403 `not-approver` · `bad-key` · `locked` 와 409 `stale` · `expired` · `version-mismatch` · `not-review` 는 한국어 이유. 409 `superseded`(같은 사이트의 더 새 CRM 요청 시안이 웹에서 이 시안을 대체함 — 웹은 사이트마다 가장 나중에 등록된 CRM 시안만 승인받음)는 끝난 상태 **대체됨**이고, 같은 사이트의 새 `draft.ready` 가 오면 앞서 준비된 시안도 곧바로 대체됨으로 바뀝니다(승인 양식 없음 — 최신 시안을 승인). **승인키는 MQ · DB · 로그 · 버킷 · 응답 화면에 남지 않습니다.** Apps Script 화면으로는 승인할 수 없습니다.
 - **MQ 권한.** `crm` 은 `/studio` 에서 `crm.studio` 만 읽고 `draft.request` · `draft.released` 만 보낼 수 있습니다(topic 권한, 선언 권한 없음 — 실제 RabbitMQ 로 시험). 접속 정보는 `CRM_STUDIO_AMQP_URL`(없으면 `CRM_AMQP_URL` 의 vhost 를 `/studio` 로).
-- 운영(한 줄 명령 · 결과 표 · 끄기): [cloud/README.md](cloud/README.md) 18장.
+- 운영(한 줄 명령 · 결과 표 · 끄기): [cloud/README.md](cloud/README.md) 21장.
 
 ## CLI
 
@@ -412,6 +425,11 @@ node packages/agent/dist/cli.js --pglite ./crm-db admin                         
 node packages/agent/dist/cli.js --pglite ./crm-db-trial trial --data ./aaa-norm   # 시험 콘솔 http://127.0.0.1:8766 (발송 없음)
 node packages/agent/dist/cli.js wa-webhook                                       # WhatsApp 웹훅 127.0.0.1:8790 (WA_* 환경 변수)
 node packages/agent/dist/cli.js wa-worker [--once]                               # 수신함 → 고객 · 메시지 로그 · 문의
+node packages/agent/dist/cli.js wa-connect --result-fd 3 3>result.env            # 1회용 연결 페이지 127.0.0.1:8792 (WA_APP_ID · WA_ES_CONFIG_ID · WA_APP_SECRET · CRM_PUBLIC_URL)
+node packages/agent/dist/cli.js --pglite ./crm-db wa-status [--remote] [--brief] # 연결 · 구독 · 동기화 · 마지막 웹훅
+node packages/agent/dist/cli.js --pglite ./crm-db wa-sync [--type contacts|history|both]   # 연락처 → 과거 대화 (24시간 안 · 한 번)
+node packages/agent/dist/cli.js privacy-page --company="G9" --contact="privacy@example.com"   # 개인정보처리방침 HTML
+node packages/agent/dist/cli.js --pglite ./crm-db erp feed [--after N] [--limit N]           # ERP 피드 (JSON 줄) · erp ack --upto N · link · unlink · status
 node packages/agent/dist/cli.js --pglite ./crm-db messages import-export --file chat.txt --me "G9 Sales" --customer-phone +15550100001
 node packages/agent/dist/cli.js --pglite ./crm-db messages export-for-labeling --out ./private/unlabelled.jsonl
 node packages/agent/dist/cli.js --pglite ./crm-db messages import-labels --file ./private/labels.jsonl --source claude-session

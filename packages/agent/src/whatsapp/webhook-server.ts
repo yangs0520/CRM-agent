@@ -1,8 +1,15 @@
 /**
  * Public WhatsApp webhook (`crm wa-webhook`, whatsapp-design §5): its own process, bound to
- * 127.0.0.1 only behind the TLS proxy, with no admin routes (and the admin screen mounts none of
- * these). It holds the app secret and the verify token, never the access token, and with the
- * crm_wa_ingest role it can only insert into crm_wa_inbox.
+ * 127.0.0.1 only behind the proxy (W2′: Cloud Run relay → VM caddy :8791; W1: caddy with the domain's
+ * TLS), with no admin routes (and the admin screen mounts none of these). It holds the app secret and
+ * the verify token, never the access token, and with the crm_wa_ingest role it can only insert into
+ * crm_wa_inbox.
+ *
+ * Two modes (config.ts): with the account ids (WA_WABA_ID + WA_PHONE_NUMBER_ID) it stores only that
+ * account's bodies; in pending mode (no ids yet: before `sudo g9crm wa connect`) step 6 checks the shape
+ * only and every signed body is stored - Meta's "Verify and save" and dashboard samples work before the
+ * connection, and the worker, which runs only once the ids are known, skips entries of any other
+ * account (the samples' entry.id "0" included). The signature check is the same in both modes.
  *
  *   GET  /webhooks/whatsapp   subscription handshake: hub.mode=subscribe, hub.verify_token, hub.challenge
  *   POST /webhooks/whatsapp   in this order:
@@ -11,18 +18,22 @@
  *     3. raw bytes read with a running cap (the header is not trusted)   else 413
  *     4. X-Hub-Signature-256 well-formed and matching (current or previous secret) on the raw bytes   else 401
  *     5. JSON                                                            else 400
- *     6. object whatsapp_business_account, ≤ 100 entries, every entry.id = WA_WABA_ID and every
- *        metadata.phone_number_id = WA_PHONE_NUMBER_ID                   else 200 "ignored" (never retried, never stored)
+ *     6. object whatsapp_business_account, ≤ 100 entries, the envelope parses (WaWebhook); with the
+ *        account ids also every entry.id = WA_WABA_ID (or the entry holds only account_update changes whose
+ *        value.waba_info.waba_id = WA_WABA_ID - partner notices) and every metadata.phone_number_id =
+ *        WA_PHONE_NUMBER_ID (pending mode: not matched)                  else 200 "ignored" (never retried, never stored)
  *     7. one insert into crm_wa_inbox (a byte-identical redelivery is a no-op) → 200 "ok"; database error → 503
  * Parsing, customer lookup and classification happen later in `crm wa-worker`.
  *
- * Logs: method, status, byte length, entry / message / status counts, inbox id and latency - never
- * the body, the query string (it carries the verify token), numbers, names, texts or signatures.
+ * Logs: method, status, byte length, entry / message / status counts, inbox id, account=pending in
+ * pending mode, and latency - never the body, the query string (it carries the verify token), numbers,
+ * names, texts or signatures.
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { isLoopback, safeEqual } from "../admin/http.js";
 import { WaWebhook } from "@crm/contracts";
-import { WEBHOOK_PATH, type WebhookConfig } from "./config.js";
+import { WEBHOOK_PATH, type WaAccount, type WebhookConfig } from "./config.js";
+import { entryIsOurs } from "./ours.js";
 import { checkSignature, SIGNATURE_HEADER } from "./signature.js";
 
 export interface InboxWriter {
@@ -40,7 +51,8 @@ const MAX_ENTRIES = 100;
 const CHALLENGE = /^[0-9A-Za-z_-]{1,64}$/u;
 const HANDSHAKE_KEYS = ["hub.challenge", "hub.mode", "hub.verify_token"];
 
-function reply(res: ServerResponse, status: number, body: string, extra: Record<string, string> = {}): void {
+/** A text/plain reply, never cached or sniffed (the Telegram webhook answers with it too: never JSON, see telegram/webhook-server.ts). */
+export function reply(res: ServerResponse, status: number, body: string, extra: Record<string, string> = {}): void {
   const data = Buffer.from(body, "utf8");
   res.writeHead(status, {
     "Content-Type": "text/plain; charset=utf-8",
@@ -53,7 +65,7 @@ function reply(res: ServerResponse, status: number, body: string, extra: Record<
 }
 
 /** The body, or "too-large" once the running total passes `max` (the rest is drained and discarded). */
-function readBody(req: IncomingMessage, max: number): Promise<Buffer | "too-large" | "aborted"> {
+export function readBody(req: IncomingMessage, max: number): Promise<Buffer | "too-large" | "aborted"> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -83,18 +95,21 @@ interface Counts {
   statuses: number;
 }
 
-/** Shallow check of a signed payload: ours (WABA, phone number) and the right object; counts for the log. */
-function inspectPayload(body: unknown, cfg: WebhookConfig): { ours: boolean; counts: Counts } {
+/**
+ * Shallow check of a signed payload: the right object and shape, and - with an account - ours (WABA,
+ * phone number); counts for the log. `account` null (pending mode) skips only the id match.
+ */
+function inspectPayload(body: unknown, account: WaAccount | null): { ours: boolean; counts: Counts } {
   const counts: Counts = { entries: 0, messages: 0, statuses: 0 };
   const parsed = WaWebhook.safeParse(body);
   if (!parsed.success || parsed.data.object !== "whatsapp_business_account" || parsed.data.entry.length > MAX_ENTRIES) return { ours: false, counts };
   counts.entries = parsed.data.entry.length;
   for (const e of parsed.data.entry) {
-    if (e.id !== cfg.wabaId) return { ours: false, counts };
+    if (account && !entryIsOurs(e, account.wabaId)) return { ours: false, counts };
     for (const c of e.changes ?? []) {
       const v = c.value;
       const meta = v["metadata"] as { phone_number_id?: unknown } | undefined;
-      if (meta && typeof meta === "object" && meta.phone_number_id !== undefined && meta.phone_number_id !== cfg.phoneNumberId) return { ours: false, counts };
+      if (account && meta && typeof meta === "object" && meta.phone_number_id !== undefined && meta.phone_number_id !== account.phoneNumberId) return { ours: false, counts };
       for (const key of ["messages", "message_echoes"]) if (Array.isArray(v[key])) counts.messages += (v[key] as unknown[]).length;
       if (Array.isArray(v["statuses"])) counts.statuses += (v["statuses"] as unknown[]).length;
     }
@@ -139,9 +154,10 @@ export function makeWebhookServer(cfg: WebhookConfig, inbox: InboxWriter, opts: 
       } catch {
         return done(400, "bad request", `bytes=${raw.length} reason=json`);
       }
-      const { ours, counts } = inspectPayload(body, cfg);
-      if (!ours) return done(200, "ignored", `bytes=${raw.length} ignored=foreign-or-malformed`);
-      const shape = `bytes=${raw.length} entries=${counts.entries} messages=${counts.messages} statuses=${counts.statuses}`;
+      const { ours, counts } = inspectPayload(body, cfg.account);
+      const mode = cfg.account ? "" : " account=pending";
+      if (!ours) return done(200, "ignored", `bytes=${raw.length} ignored=foreign-or-malformed${mode}`);
+      const shape = `bytes=${raw.length} entries=${counts.entries} messages=${counts.messages} statuses=${counts.statuses}${mode}`;
       let stored: { id: string | null; inserted: boolean };
       try {
         stored = await inbox.insertInbox(raw);

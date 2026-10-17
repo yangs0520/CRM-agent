@@ -408,8 +408,288 @@ CREATE TABLE crm_customer_notes (
 CREATE INDEX crm_customer_notes_customer ON crm_customer_notes (customer_id, at DESC);
 `,
   },
-  // 007_deals (kit 0.7.0) and 012_web_posts (kit 0.6.2) were released from two branches with the same number. Both
-  // stay as they are: versions are recorded whole, so a database from either kit gets only the ones it lacks (kit 0.7.1).
+  {
+    version: "008_wa_onboarding",
+    sql: `
+-- WhatsApp coexistence onboarding (PRD §3 D23, kit 0.8.0): what was connected and when, the app subscription, the one-time
+-- contact and history sync requests, and account_update notices. IDs are Meta's numeric ids (not phone numbers); the
+-- access token is never stored here (root-only file on the VM).
+CREATE TABLE crm_wa_onboarding_events (
+  id              bigserial PRIMARY KEY,
+  at              timestamptz NOT NULL DEFAULT now(),
+  kind            text NOT NULL CHECK (kind IN ('connected', 'subscribed', 'sync_requested', 'account_update')),
+  waba_id         text CHECK (waba_id ~ '^[0-9]{5,25}$'),
+  phone_number_id text CHECK (phone_number_id ~ '^[0-9]{5,25}$'),
+  sync_type       text CHECK (sync_type IN ('smb_app_state_sync', 'history')),
+  data            jsonb NOT NULL DEFAULT '{}',  -- Meta request id, account_update event name; no personal data
+  actor           text CHECK (char_length(actor) <= 80),
+  CHECK ((kind = 'sync_requested') = (sync_type IS NOT NULL))
+);
+CREATE INDEX crm_wa_onboarding_events_kind ON crm_wa_onboarding_events (kind, at DESC, id DESC);
+
+-- the WhatsApp Business app's address book (field smb_app_state_sync): names staff gave to numbers. Not customers by
+-- itself - a number becomes a customer only when it writes; then this name stands in for a missing profile name.
+CREATE TABLE crm_wa_address_book (
+  phone_digits text PRIMARY KEY CHECK (phone_digits ~ '^[0-9]{6,15}$'),
+  full_name    text CHECK (char_length(full_name) <= 200),
+  first_name   text CHECK (char_length(first_name) <= 200),
+  synced_at    timestamptz NOT NULL,                 -- Meta's timestamp of the newest change applied
+  updated_at   timestamptz NOT NULL DEFAULT now()
+);
+`,
+  },
+  {
+    version: "009_erp_access",
+    sql: `
+-- ERP access point (PRD §3 D23, Q79; docs/ERP_INTERFACE.md): the link key on the deal and a feed of every deal change.
+-- Each crm_deal_events row (create, stage, edit - staff or automatic) gets one outbox row at commit, with the deal as it
+-- stood then; deals that exist when this runs get one row each (their latest change). Nothing is sent: an ERP reads
+-- the feed (crm erp feed) and acknowledges what it took (crm erp ack).
+-- No personal data: the customer is its customer_id only.
+ALTER TABLE crm_deals ADD COLUMN erp_ref text UNIQUE CHECK (erp_ref ~ '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$');
+
+CREATE TABLE crm_erp_outbox (
+  id         bigserial PRIMARY KEY,
+  event_id   bigint NOT NULL UNIQUE REFERENCES crm_deal_events (id) ON DELETE CASCADE,
+  deal_id    text NOT NULL,
+  kind       text NOT NULL CHECK (kind IN ('create', 'stage', 'edit')),
+  deal       jsonb NOT NULL,                     -- the deal when the change committed
+  created_at timestamptz NOT NULL DEFAULT now(),
+  acked_at   timestamptz,
+  acked_by   text CHECK (char_length(acked_by) <= 80)
+);
+CREATE INDEX crm_erp_outbox_pending ON crm_erp_outbox (id) WHERE acked_at IS NULL;
+
+-- the deal as the feed shows it (no next_action, no assignee: working notes, not for the ERP)
+CREATE FUNCTION crm_erp_deal_snapshot(d crm_deals) RETURNS jsonb LANGUAGE sql STABLE AS $fn$
+  SELECT jsonb_build_object(
+           'deal_id', d.deal_id, 'customer_id', d.customer_id, 'title', d.title, 'stage', d.stage, 'status', d.status,
+           'currency', d.currency, 'offer_amount', d.offer_amount, 'pi_no', d.pi_no, 'pi_amount', d.pi_amount,
+           'received_amount', d.received_amount, 'terms', d.terms, 'proposal', d.proposal, 'docs', d.docs,
+           'erp_ref', d.erp_ref, 'created_at', d.created_at, 'updated_at', d.updated_at, 'stage_at', d.stage_at)
+$fn$;
+
+CREATE FUNCTION crm_erp_outbox_capture() RETURNS trigger LANGUAGE plpgsql AS $fn$
+BEGIN
+  INSERT INTO crm_erp_outbox (event_id, deal_id, kind, deal)
+  SELECT NEW.id, d.deal_id, NEW.kind, crm_erp_deal_snapshot(d) FROM crm_deals d WHERE d.deal_id = NEW.deal_id
+  ON CONFLICT (event_id) DO NOTHING;
+  RETURN NULL;
+END
+$fn$;
+
+-- deferred to commit, so the snapshot shows the deal after every statement of the change
+CREATE CONSTRAINT TRIGGER crm_erp_outbox_capture AFTER INSERT ON crm_deal_events
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION crm_erp_outbox_capture();
+
+-- deals that already exist (kit 0.7.0): one item each - their latest change, with the deal as it is now - so an ERP that
+-- starts reading sees every deal once; their older changes stay out of the feed
+INSERT INTO crm_erp_outbox (event_id, deal_id, kind, deal)
+SELECT e.id, d.deal_id, e.kind, crm_erp_deal_snapshot(d)
+  FROM crm_deals d
+  JOIN LATERAL (SELECT x.id, x.kind FROM crm_deal_events x WHERE x.deal_id = d.deal_id ORDER BY x.at DESC, x.id DESC LIMIT 1) e ON true
+ ORDER BY e.id;
+`,
+  },
+  {
+    version: "010_telegram",
+    sql: `
+-- Telegram receive (kit 0.9.0, docs/TELEGRAM_CHANNEL_REVIEW.md): a Business-mode "connected bot" on the company Telegram
+-- account. Ids, usernames, names and texts are personal data: they stay in this database. The bot token is never stored.
+ALTER TABLE crm_customer_identities DROP CONSTRAINT crm_customer_identities_kind_check;
+ALTER TABLE crm_customer_identities ADD CONSTRAINT crm_customer_identities_kind_check
+  CHECK (kind IN ('wa_id','wa_bsuid','wa_parent_bsuid','wa_username','phone_e164','email','tg_user_id','tg_username'));
+
+-- Telegram webhook bodies. The ingest role crm_tg_ingest may only INSERT and SELECT (id) (deployment grants, setup_crm_vm.sh).
+-- update_id is the dedupe key while Telegram may redeliver (it keeps undelivered updates 24 h); the worker sets it to NULL
+-- 48 h after the row is finished, because Telegram restarts update ids at random after a week without updates.
+CREATE TABLE crm_tg_inbox (
+  id bigserial PRIMARY KEY,
+  update_id bigint UNIQUE CHECK (update_id >= 0),
+  raw bytea NOT NULL,                          -- emptied when the whole update was foreign (another or a denied account)
+  received_at timestamptz NOT NULL DEFAULT now(),
+  attempts integer NOT NULL DEFAULT 0,
+  next_attempt_at timestamptz NOT NULL DEFAULT now(),  -- also the lease of a claimed row
+  processed_at timestamptz,
+  parked_at timestamptz,                       -- after 5 failed attempts (or 7 days of Bot API outage) a person looks at it
+  held_connection text,                        -- waiting for the account's decision (\`g9crm tg allow|deny <사용자 ID>\`)
+                                               -- or for the Bot API to know the connection
+  held_at timestamptz,
+  last_error text,                             -- error class only, never payload text
+  result jsonb                                 -- counts only
+);
+CREATE INDEX crm_tg_inbox_pending ON crm_tg_inbox (next_attempt_at) WHERE processed_at IS NULL AND parked_at IS NULL AND held_connection IS NULL;
+CREATE INDEX crm_tg_inbox_held ON crm_tg_inbox (held_connection) WHERE held_connection IS NOT NULL;
+
+-- Business connections the bot has seen (business_connection updates, or getBusinessConnection on a cache miss).
+CREATE TABLE crm_tg_connections (
+  connection_id text PRIMARY KEY,
+  owner_user_id bigint NOT NULL,
+  owner_chat_id bigint,
+  owner_username text,
+  owner_name text,
+  is_enabled boolean NOT NULL,
+  rights jsonb NOT NULL DEFAULT '{}',
+  connected_at timestamptz,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX crm_tg_connections_owner ON crm_tg_connections (owner_user_id);
+
+-- The allowlist: business accounts (owner user ids) whose chats the CRM records. Anyone can connect a public bot to
+-- their own business account, so nothing is recorded for an owner until it is allowed (\`g9crm tg allow <사용자 ID>\`).
+CREATE TABLE crm_tg_owners (
+  owner_user_id bigint PRIMARY KEY,
+  status text NOT NULL CHECK (status IN ('allowed','denied')),
+  decided_at timestamptz NOT NULL DEFAULT now(),
+  decided_by text NOT NULL
+);
+
+-- Telegram profile of a customer (name masking, the 0.9.1 24-hour rule).
+CREATE TABLE crm_tg_contacts (
+  customer_id text PRIMARY KEY REFERENCES crm_customers(customer_id) ON DELETE CASCADE,
+  tg_user_id bigint NOT NULL UNIQUE,
+  username text,
+  first_name text,
+  last_name text,
+  language_code text,
+  owner_user_id bigint,
+  last_inbound_at timestamptz,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- Attachment downloads (getFile ≤ 20 MB) into the CRM bucket, retried apart from the inbox.
+CREATE TABLE crm_tg_media (
+  id bigserial PRIMARY KEY,
+  message_id text NOT NULL REFERENCES crm_messages(message_id) ON DELETE CASCADE,
+  idx integer NOT NULL,
+  file_id text NOT NULL,
+  file_unique_id text NOT NULL,
+  kind text NOT NULL,
+  mime_type text,
+  size bigint,
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','stored','too_large','failed','skipped')),
+  attempts integer NOT NULL DEFAULT 0,         -- every try (drives the backoff)
+  hard_attempts integer NOT NULL DEFAULT 0,    -- failures about the file only: failed at 5 (temporary errors: 7 days)
+  next_attempt_at timestamptz NOT NULL DEFAULT now(),
+  object_name text,
+  sha256 text,
+  stored_size bigint,
+  last_error text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (message_id, idx)
+);
+CREATE INDEX crm_tg_media_pending ON crm_tg_media (next_attempt_at) WHERE status = 'pending';
+
+-- Deletes that came before their message (inbox rows are retried on their own clocks): the message's external id
+-- (b:<account>:<chat>:<message>), so the message is logged already marked deleted when it comes. Kept 8 days.
+CREATE TABLE crm_tg_deleted (
+  external_id text PRIMARY KEY,
+  deleted_at timestamptz NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+`,
+  },
+  {
+    version: "011_buyers",
+    sql: `
+-- Buyers (kit 0.10.0, docs/BUYER_LINK_REVIEW.md, PRD §3 D25): a read-only mirror of the ERP's buyers and contracts,
+-- imported from its day-close ledger on Google Drive (no costs, margins, vendors, plate numbers or memos); which CRM
+-- customer belongs to which buyer; the company Telegram account's contacts that match buyers (MTProto session); and
+-- the send state of approved Telegram messages.
+CREATE TABLE crm_erp_imports (
+  import_id   bigserial PRIMARY KEY,
+  source      text NOT NULL CHECK (source IN ('drive', 'file')),
+  file_id     text CHECK (char_length(file_id) <= 200),
+  file_name   text NOT NULL CHECK (char_length(file_name) BETWEEN 1 AND 200),
+  close_date  date,
+  md5         text CHECK (md5 ~ '^[0-9a-f]{32}$'),
+  modified_at timestamptz,
+  exported_at timestamptz,
+  imported_at timestamptz NOT NULL DEFAULT now(),
+  status      text NOT NULL CHECK (status IN ('ok', 'failed')),
+  error       text CHECK (char_length(error) <= 300),
+  warning     text CHECK (char_length(warning) <= 300),
+  buyers      integer NOT NULL DEFAULT 0,
+  contracts   integer NOT NULL DEFAULT 0,
+  age_bands   jsonb NOT NULL DEFAULT '{"watch": 30, "long": 40, "bad": 60}'
+);
+CREATE TABLE crm_erp_buyers (
+  code      text PRIMARY KEY CHECK (char_length(code) BETWEEN 1 AND 80),
+  iso       text CHECK (iso ~ '^[A-Z]{2}$'),
+  name      text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 120),
+  phone     text CHECK (char_length(phone) <= 80),
+  messenger text CHECK (char_length(messenger) <= 120),
+  email     text CHECK (char_length(email) <= 160),
+  phones    text[] NOT NULL DEFAULT '{}',
+  aliases   jsonb NOT NULL DEFAULT '[]',
+  legacy    boolean NOT NULL DEFAULT false,
+  import_id bigint NOT NULL REFERENCES crm_erp_imports (import_id)
+);
+CREATE INDEX crm_erp_buyers_phones ON crm_erp_buyers USING gin (phones);
+CREATE TABLE crm_erp_contracts (
+  erp_vid        text PRIMARY KEY CHECK (char_length(erp_vid) BETWEEN 1 AND 80),
+  buyer_code     text NOT NULL CHECK (char_length(buyer_code) BETWEEN 1 AND 80),
+  contract_no    text CHECK (char_length(contract_no) <= 64),
+  contract_date  date,
+  model          text CHECK (char_length(model) <= 120),
+  year           smallint,
+  vin_tail       text CHECK (vin_tail ~ '^[A-Z0-9]{1,6}$'),
+  amount_krw     numeric(16, 0),
+  amount_usd     numeric(14, 2),
+  received_krw   numeric(16, 0) NOT NULL DEFAULT 0,
+  last_paid_date date,
+  status         text NOT NULL CHECK (status IN ('진행', '완납', '종결')),
+  close_kind     text CHECK (close_kind IN ('final', 'terminated')),
+  paid_date      date,
+  in_date        date,
+  out_date       date,
+  shipped        boolean NOT NULL DEFAULT false,
+  doc            text CHECK (char_length(doc) <= 20),
+  import_id      bigint NOT NULL REFERENCES crm_erp_imports (import_id)
+);
+CREATE INDEX crm_erp_contracts_buyer ON crm_erp_contracts (buyer_code, contract_date DESC);
+CREATE INDEX crm_erp_contracts_no ON crm_erp_contracts (contract_no) WHERE contract_no IS NOT NULL;
+CREATE TABLE crm_buyer_links (
+  customer_id text PRIMARY KEY REFERENCES crm_customers (customer_id) ON DELETE CASCADE,
+  buyer_code  text CHECK (char_length(buyer_code) BETWEEN 1 AND 80),
+  how         text NOT NULL CHECK (how IN ('phone', 'tg_contact', 'manual')),
+  by          text NOT NULL CHECK (char_length(by) BETWEEN 1 AND 80),
+  at          timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX crm_buyer_links_buyer ON crm_buyer_links (buyer_code) WHERE buyer_code IS NOT NULL;
+CREATE TABLE crm_tg_account_contacts (
+  user_id     text PRIMARY KEY CHECK (user_id ~ '^[1-9][0-9]{0,19}$'),
+  access_hash text CHECK (access_hash ~ '^-?[0-9]{1,20}$'),
+  phone_e164  text CHECK (phone_e164 ~ '^[1-9][0-9]{6,14}$'),
+  first_name  text CHECK (char_length(first_name) <= 128),
+  last_name   text CHECK (char_length(last_name) <= 128),
+  username    text CHECK (username ~ '^[A-Za-z0-9_]{1,64}$'),
+  mutual      boolean NOT NULL DEFAULT false,
+  in_contacts boolean NOT NULL DEFAULT true,
+  buyer_code  text CHECK (char_length(buyer_code) BETWEEN 1 AND 80),
+  match       text CHECK (match IN ('phone', 'username', 'name', 'manual', 'dismissed')),
+  score       real,
+  seen_at     timestamptz NOT NULL,
+  updated_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX crm_tg_account_contacts_phone ON crm_tg_account_contacts (phone_e164) WHERE phone_e164 IS NOT NULL;
+CREATE INDEX crm_tg_account_contacts_buyer ON crm_tg_account_contacts (buyer_code) WHERE buyer_code IS NOT NULL;
+CREATE TABLE crm_tg_account_status (
+  id         smallint PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  data       jsonb NOT NULL DEFAULT '{}',
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE crm_dispatches
+  ADD COLUMN send_state      text CHECK (send_state IN ('queued', 'sending', 'sent', 'failed')),
+  ADD COLUMN send_attempts   integer NOT NULL DEFAULT 0,
+  ADD COLUMN next_send_at    timestamptz,
+  ADD COLUMN sent_at         timestamptz,
+  ADD COLUMN sent_message_id text CHECK (char_length(sent_message_id) <= 40),
+  ADD COLUMN send_error      text CHECK (char_length(send_error) <= 300);
+CREATE INDEX crm_dispatches_send ON crm_dispatches (next_send_at) WHERE send_state IN ('queued', 'sending');
+`,
+  },
   {
     version: "012_web_posts",
     sql: `

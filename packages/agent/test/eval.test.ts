@@ -1,9 +1,9 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { VehicleDetails } from "@crm/contracts";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { main } from "../src/cli.js";
 import { EvalIntent, gradedLot, intentScope, lotInScope, parseEvalSet, silverGrade, type GradedLot } from "../src/eval/grades.js";
 import { runEvalSearch, type EvalReport } from "../src/eval/harness.js";
@@ -333,6 +333,7 @@ describe("crm eval-search over the trial world (synthetic fixtures)", () => {
 
   it("runs from the command line: text, --json, and refuses a bad set with its line numbers", { timeout: 60_000 }, async () => {
     const dir = mkdtempSync(join(tmpdir(), "crm-eval-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
     const good = join(dir, "set.jsonl");
     writeFileSync(good, set.map((l) => JSON.stringify(l)).join("\n"));
     const bad = join(dir, "bad.jsonl");

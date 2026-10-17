@@ -5,7 +5,7 @@
  * Synthetic data only.
  */
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statfsSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -27,13 +27,15 @@ import {
   type CloudSummary,
 } from "../src/cloud/bridge.js";
 import { AgentConfig } from "@crm/contracts";
+import { relinkBuyers } from "../src/buyers/link.js";
 import { AaaNormBackend } from "../src/cloud/aaa-norm.js";
+import { TG_STALE_ERROR, type CloudBuyer, type CloudBuyerContract, type CloudBuyers } from "../src/cloud/buyers.js";
 import { GcsClient } from "../src/cloud/gcs.js";
 import type { CloudCustomers } from "../src/cloud/customers.js";
 import { InquiryExporter, MAX_INQUIRY_TEXT, type CloudInquiries, type CloudInquiryInput, type CloudSearch } from "../src/cloud/inquiries.js";
 import { LABEL_DISPLAY, MESSAGE_LABELS } from "../src/messages/taxonomy.js";
 import { CrmRepository, DEAL_DOCS, DEAL_EDIT_FIELDS, DEAL_ID_RE, DEAL_STAGES, DEAL_STATUSES, DealRepository, DOC_STATES, MessageRepository, PROPOSAL_KINDS, type Db } from "../src/storage/index.js";
-import { AAA_LIVE_DATE, putAaaDay, seedCloud, SEED_EMAIL, SEED_PHONE } from "./helpers/cloud-seed.js";
+import { AAA_LIVE_DATE, putAaaDay, seedCloud, seedTelegram, seedTelegramSenders, SEED_EMAIL, SEED_PHONE, SEED_TG } from "./helpers/cloud-seed.js";
 import { startGcsMock } from "./helpers/gcs-mock.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 
@@ -189,13 +191,14 @@ const XSS_TEXT = `<script>window.__xss=2</script> price for Sonata 2019? <b>bold
 const FIXTURE_NOW = new Date("2026-10-11T03:00:00.000Z");
 function syntheticState(now = FIXTURE_NOW): CloudState {
   const at = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
-  const cust = (id: string, name: string, last4: string, country: string, lang: string) => ({ customer_id: id, name, phone_last4: last4, country, lang });
+  const cust = (id: string, name: string, last4: string, country: string, lang: string) => ({ customer_id: id, name, phone_last4: last4, tg_last4: null, country, lang, channel: "whatsapp" });
+  const flags = { edited: false, deleted: false, sender: null, origin: null, dispatch_id: null };
   const messages = [
-    { message_id: "msg-001", at: at(5), direction: "in", source: "live", channel: "whatsapp", customer: cust("cus-1", XSS_NAME, "0101", "KZ", "ru"), kind: "text", text_redacted: XSS_TEXT, labels: [{ label: "inquiry.price", source: "rules", confidence: 0.9 }], state: "open" },
-    { message_id: "msg-002", at: at(15), direction: "in", source: "live", channel: "whatsapp", customer: cust("cus-2", "Test Buyer", "0202", "GE", "en"), kind: "text", text_redacted: "please send engine photos, my number is [전화번호]", labels: [{ label: "file.photo", source: "rules", confidence: 0.8 }], state: "doing" },
-    { message_id: "msg-003", at: at(30), direction: "out", source: "live", channel: "whatsapp", customer: cust("cus-2", "Test Buyer", "0202", "GE", "en"), kind: "text", text_redacted: "Here are the photos.", labels: [], state: "done" },
-    { message_id: "msg-004", at: at(60), direction: "in", source: "live", channel: "whatsapp", customer: cust("cus-3", "", "0303", "KG", "ru"), kind: "image", text_redacted: null, labels: [{ label: "fund.transfer", source: "learned", confidence: 0.7 }, { label: "doc.contract", source: "manual", confidence: 1 }], state: "open" },
-    { message_id: "msg-005", at: at(90), direction: "echo", source: "history", channel: "whatsapp", customer: cust("cus-3", "", "0303", "KG", "ru"), kind: "text", text_redacted: "ok", labels: [{ label: "other.thanks", source: "rules", confidence: 0.6 }], state: "done" },
+    { message_id: "msg-001", at: at(5), direction: "in", source: "live", channel: "whatsapp", customer: cust("cus-1", XSS_NAME, "0101", "KZ", "ru"), kind: "text", text_redacted: XSS_TEXT, labels: [{ label: "inquiry.price", source: "rules", confidence: 0.9 }], state: "open", ...flags },
+    { message_id: "msg-002", at: at(15), direction: "in", source: "live", channel: "whatsapp", customer: cust("cus-2", "Test Buyer", "0202", "GE", "en"), kind: "text", text_redacted: "please send engine photos, my number is [전화번호]", labels: [{ label: "file.photo", source: "rules", confidence: 0.8 }], state: "doing", ...flags },
+    { message_id: "msg-003", at: at(30), direction: "out", source: "live", channel: "whatsapp", customer: cust("cus-2", "Test Buyer", "0202", "GE", "en"), kind: "text", text_redacted: "Here are the photos.", labels: [], state: "done", ...flags },
+    { message_id: "msg-004", at: at(60), direction: "in", source: "live", channel: "whatsapp", customer: cust("cus-3", "", "0303", "KG", "ru"), kind: "image", text_redacted: null, labels: [{ label: "fund.transfer", source: "learned", confidence: 0.7 }, { label: "doc.contract", source: "manual", confidence: 1 }], state: "open", ...flags },
+    { message_id: "msg-005", at: at(90), direction: "echo", source: "history", channel: "whatsapp", customer: cust("cus-3", "", "0303", "KG", "ru"), kind: "text", text_redacted: "ok", labels: [{ label: "other.thanks", source: "rules", confidence: 0.6 }], state: "done", ...flags },
   ] satisfies CloudMessage[];
   const approvals = {
     schema_version: 1,
@@ -208,7 +211,7 @@ function syntheticState(now = FIXTURE_NOW): CloudState {
         subject: null,
         currency: "USD",
         recipients: 1,
-        customer: { customer_id: "cus-1", name: XSS_NAME, phone_last4: "0101", lang: "ru", channel: "whatsapp" },
+        customer: { customer_id: "cus-1", name: XSS_NAME, phone_last4: "0101", tg_last4: null, lang: "ru", channel: "whatsapp" },
         inquiry_text_redacted: XSS_TEXT,
         body: "1) Hyundai Sonata DN8 2.0 LPi 2020, 45,000 km — 9,800 USD\n2) Hyundai Sonata DN8 2.0 2021 — 11,200 USD",
         notes: ["검색 방식: 차종 지정 (model)"],
@@ -224,7 +227,7 @@ function syntheticState(now = FIXTURE_NOW): CloudState {
         subject: "Tucson 2019",
         currency: "USD",
         recipients: 1,
-        customer: { customer_id: "cus-2", name: "Test Buyer", phone_last4: "0202", lang: "en", channel: "whatsapp" },
+        customer: { customer_id: "cus-2", name: "Test Buyer", phone_last4: "0202", tg_last4: null, lang: "en", channel: "whatsapp" },
         inquiry_text_redacted: "any Tucson 2019?",
         body: "1) Hyundai Tucson TL 2019 — 12,000 USD",
         notes: [],
@@ -266,24 +269,26 @@ function syntheticState(now = FIXTURE_NOW): CloudState {
         }),
       },
       {
-        id: "inq-0001", at: at(40), source: "whatsapp", customer: { customer_id: "cus-1", name: XSS_NAME, phone_last4: "0101" }, text_redacted: XSS_TEXT, input: input(),
+        id: "inq-0001", at: at(40), source: "whatsapp", customer: { customer_id: "cus-1", name: XSS_NAME, phone_last4: "0101", channel: "whatsapp", tg_last4: null }, text_redacted: XSS_TEXT, input: input(),
         search: search({ mode: "차종 지정 (model) — 문의 문장 T, 차종 범위 안 T 유사도 기준", x2_filters: "적용 가격  ~  · 연식 2018 ~ 2020 · 주행 —", x2_request: { mode: "model", filters: { year_min: 2018, year_max: 2020 }, note: XSS_TEXT } }),
       },
     ],
   } satisfies CloudInquiries;
   const card = (c: ReturnType<typeof cust>, lastIn: string | null, counts: Partial<CloudCustomers["customers"][number]["counts"]> = {}) => ({
     ...c, channel: "whatsapp", quote_currency: null, since: "2026-10-01T00:00:00.000Z", last_in_at: lastIn, consent: null,
-    counts: { in: 1, out: 0, echo: 0, open: 1, inquiries: 0, dispatches: 0, ...counts }, last_at: lastIn,
+    counts: { in: 1, out: 0, echo: 0, open: 1, inquiries: 0, dispatches: 0, ...counts }, last_at: lastIn, ...UNLINKED,
   });
   const deal = (over: Partial<CloudCustomers["deals"][number]> & Pick<CloudCustomers["deals"][number], "deal_id" | "customer_id" | "title" | "stage">) => ({
     status: "open" as const, currency: "USD", offer_amount: null, pi_no: null, pi_amount: null, received_amount: 0, terms: null, next_action: null, proposal: {}, docs: {},
-    assignee: "apps-script:owner@example.com", created_at: at(3000), created_by: "apps-script:owner@example.com", updated_at: at(120), stage_at: at(120), ...over,
+    assignee: "apps-script:owner@example.com", created_at: at(3000), created_by: "apps-script:owner@example.com", updated_at: at(120), stage_at: at(120),
+    erp: null, erp_candidates: [], stage_hint: null, ...over,
   });
   const customers = {
     schema_version: 1,
     generated_at: at(1),
     days: 14,
     window_hours: 24,
+    channels: { telegram_send: false, whatsapp_send: false as const },
     customers: [
       { ...card(cust("cus-1", XSS_NAME, "0101", "KZ", "ru"), at(5), { inquiries: 1, dispatches: 2 }), consent: "granted" as const },
       card(cust("cus-2", "Test Buyer", "0202", "GE", "en"), at(15), { out: 1, dispatches: 2, open: 0 }),
@@ -301,11 +306,210 @@ function syntheticState(now = FIXTURE_NOW): CloudState {
     ],
     notes: [{ id: "1", customer_id: "cus-1", at: at(50), actor: "apps-script:owner@example.com", text: `${XSS_NAME} 부산항 반입 예정` }],
     dispatches: [
-      { dispatch_id: "dsp-0001", customer_id: "cus-1", kind: "offer" as const, status: "pending_approval", created_at: at(10), decided_at: null, decided_by: null, body: approvals.pending[0]!.body, lots: 2 },
-      { dispatch_id: "draft-aaaa1111", customer_id: "cus-1", kind: "draft" as const, status: "approved", created_at: at(200), decided_at: at(190), decided_by: "apps-script:owner@example.com", body: `PI attached ${XSS_TEXT}`, lots: 0 },
+      { dispatch_id: "dsp-0001", customer_id: "cus-1", kind: "offer" as const, status: "pending_approval", created_at: at(10), decided_at: null, decided_by: null, body: approvals.pending[0]!.body, lots: 2, ...UNSENT },
+      { dispatch_id: "draft-aaaa1111", customer_id: "cus-1", kind: "draft" as const, status: "approved", created_at: at(200), decided_at: at(190), decided_by: "apps-script:owner@example.com", body: `PI attached ${XSS_TEXT}`, lots: 0, ...UNSENT },
     ],
   } satisfies CloudCustomers;
-  return { summary, messages: { schema_version: 1, generated_at: at(1), days: 14, messages }, approvals, inquiries, customers } satisfies CloudState;
+  return { summary, messages: { schema_version: 1, generated_at: at(1), days: 14, messages }, approvals, inquiries, customers, buyers: syntheticBuyers(now) } satisfies CloudState;
+}
+/**
+ * A customers.json card not linked to an ERP buyer (no whole number, no whole Telegram id - Q91; nobody unlinked it by
+ * hand, so the VM may still link it), a dispatch the Telegram sender never took.
+ */
+const UNLINKED = { buyer_code: null, buyer_how: null, phone_full: null, tg_user_id: null, buyer_in_erp: false, buyer_unlinked: false };
+const UNSENT = { send_state: null, sent_at: null, send_error: null };
+
+/* ── state/buyers.json (kit 0.10.0, typed against the bridge's CloudBuyers): five ERP buyers - standard codes of four
+   countries and a legacy code with no country - with contracts in progress, paid, terminated and shipped, the three
+   stock bands, and two Telegram contacts waiting for a person. Nobody is linked here (buyerState links them). ── */
+const KZ = "KZ.TEST BUYER";
+const AE = "AE.EXAMPLE TRADING";
+const UZ = "UZ.SAMPLE AUTO";
+const OLD = "OLD BUYER 7";
+const GE = "GE.DEMO MOTORS";
+const CAND_NAME = `Example <b>Trading</b> <img src=x onerror="window.__xss=6">`;
+function syntheticBuyers(now = FIXTURE_NOW): CloudBuyers {
+  const contract = (vid: string, over: Partial<CloudBuyerContract>): CloudBuyerContract => ({
+    vid, no: null, date: null, model: null, year: null, vin_tail: null, amount_krw: null, amount_usd: null, received_krw: 0, unpaid_krw: 0, status: "진행", close_kind: null,
+    paid_date: null, last_paid_date: null, in_date: null, out_date: null, shipped: false, stock_days: null, band: null, doc: null, ...over,
+  });
+  const buyer = (code: string, over: Partial<CloudBuyer>): CloudBuyer => ({
+    code, iso: null, country: null, name: code, phone: null, messenger: null, email: null, aliases: [], legacy: false, customers: [], whatsapp: null, telegram: null, contracts: [],
+    totals: { contracts: 0, open: 0, paid: 0, closed: 0, billed_krw: 0, received_krw: 0, unpaid_krw: 0, last_contract_date: null, last_paid_date: null, max_stock_days: null, band: null },
+    ...over,
+  });
+  return {
+    schema_version: 1,
+    generated_at: new Date(now.getTime() - 60_000).toISOString(),
+    erp: { configured: true, folder: true, file_name: "재고관리대장_원장_마감_20261010.json", close_date: "2026-10-10", imported_at: "2026-10-10T09:30:00.000Z", status: "ok", error: null, buyers: 5, contracts: 6, age_bands: { watch: 30, long: 40, bad: 60 } },
+    telegram: { send_enabled: false, connected: true, account: { first_name: "G9 Office", username: "g9_office_test", user_id_last4: "0001" }, contacts_synced_at: "2026-10-11T02:00:00.000Z", error: null },
+    buyers: [
+      buyer(KZ, {
+        iso: "KZ", country: "카자흐스탄", name: "TEST BUYER", phone: "+7 700 000 0101", messenger: "WhatsApp +7 700 000 0101", email: "kz.buyer@example.com", aliases: ["TEST BUYER ALMATY"],
+        whatsapp: "+77000000101", telegram: { user_id: "7000000101", username: "kz_test_buyer", phone: "+77000000101", customer_id: null },
+        contracts: [
+          contract("v-103", { no: "G9_20261005-1", date: "2026-10-05", model: "Kia Sorento", year: 2021, vin_tail: "A10001", amount_krw: 25_000_000, received_krw: 10_000_000, unpaid_krw: 15_000_000, last_paid_date: "2026-10-08", in_date: "2026-08-27", stock_days: 45, band: "long", doc: "정식 01차" }),
+          contract("v-102", { no: "G9_20260901-2", date: "2026-09-01", model: "Hyundai Tucson", year: 2019, vin_tail: "B20002", amount_krw: 18_000_000, amount_usd: 13_500.5, received_krw: 18_000_000, status: "완납", paid_date: "2026-09-20", last_paid_date: "2026-09-20", in_date: "2026-08-20", out_date: "2026-09-25", shipped: true, doc: "정식 02차" }),
+          contract("v-101", { date: "2026-07-15", model: "Hyundai Porter II", year: 2018, vin_tail: "C30003", amount_krw: 12_000_000, status: "종결", close_kind: "terminated", in_date: "2026-07-01", doc: "P/I" }),
+        ],
+        totals: { contracts: 3, open: 1, paid: 1, closed: 1, billed_krw: 43_000_000, received_krw: 28_000_000, unpaid_krw: 15_000_000, last_contract_date: "2026-10-05", last_paid_date: "2026-10-08", max_stock_days: 45, band: "long" },
+      }),
+      buyer(AE, {
+        iso: "AE", country: "UAE", name: "EXAMPLE TRADING", phone: "+971 50 000 0001", messenger: "Telegram",
+        whatsapp: "+971500000001", telegram: { user_id: "7000001234", username: null, phone: "+971500000001", customer_id: null },
+        contracts: [contract("v-201", { no: "G9_20260820-1", date: "2026-08-20", model: "Toyota Camry", year: 2020, vin_tail: "D40004", amount_krw: 21_000_000, received_krw: 5_000_000, unpaid_krw: 16_000_000, last_paid_date: "2026-08-25", in_date: "2026-08-01", stock_days: 71, band: "bad", doc: "P/I" })],
+        totals: { contracts: 1, open: 1, paid: 0, closed: 0, billed_krw: 21_000_000, received_krw: 5_000_000, unpaid_krw: 16_000_000, last_contract_date: "2026-08-20", last_paid_date: "2026-08-25", max_stock_days: 71, band: "bad" },
+      }),
+      buyer(UZ, { iso: "UZ", country: "우즈베키스탄", name: "SAMPLE AUTO", phone: "+998 90 000 0001", email: "sample.auto@example.com", whatsapp: "+998900000001" }),
+      buyer(OLD, {
+        phone: "010-0000-0001", aliases: ["OLD 7"], legacy: true,
+        contracts: [contract("v-401", { no: "G9_20260110-1", date: "2026-01-10", model: "Kia Bongo III", year: 2017, vin_tail: "E50005", amount_krw: 9_000_000, received_krw: 9_000_000, status: "완납", paid_date: "2026-01-30", last_paid_date: "2026-01-30", in_date: "2026-01-05", out_date: "2026-02-03", shipped: true, doc: "정식 01차" })],
+        totals: { contracts: 1, open: 0, paid: 1, closed: 0, billed_krw: 9_000_000, received_krw: 9_000_000, unpaid_krw: 0, last_contract_date: "2026-01-10", last_paid_date: "2026-01-30", max_stock_days: null, band: null },
+      }),
+      buyer(GE, {
+        iso: "GE", country: "조지아", name: "DEMO MOTORS", phone: "+995 555 000 001", messenger: "@demo_motors_ge", whatsapp: "+995555000001",
+        contracts: [contract("v-501", { no: "G9_20261009-1", date: "2026-10-09", model: "Hyundai Avante", year: 2022, vin_tail: "F60006", amount_krw: 30_000_000, unpaid_krw: 30_000_000, in_date: "2026-09-05", stock_days: 36, band: "watch", doc: "P/I" })],
+        totals: { contracts: 1, open: 1, paid: 0, closed: 0, billed_krw: 30_000_000, received_krw: 0, unpaid_krw: 30_000_000, last_contract_date: "2026-10-09", last_paid_date: null, max_stock_days: 36, band: "watch" },
+      }),
+    ],
+    // an unconfirmed contact's number masked by the VM (calling code and last four, Q91)
+    candidates: [
+      { tg_user_id: "7000000201", name: "Test Buyer Almaty", phone_hint: "+7 … 0201", username: "tb_almaty_test", buyer_code: KZ, score: 0.91 },
+      { tg_user_id: "7000000202", name: CAND_NAME, phone_hint: null, username: null, buyer_code: AE, score: 0.87 },
+    ],
+  };
+}
+/* ── the same state with a Telegram customer (kit 0.9.0: received, not sent): no number, the id's last four digits, an
+   edited, a deleted and a staff message, an inquiry with source telegram and a Telegram dispatch nobody can approve ── */
+const TG_NAME = `Rustam <b>Testov</b>`;
+/* kit 0.10.0: Telegram is sent from the company account once the VM's TG_SEND_ENABLED is on (customers.json channels) */
+const TG_PILL = "Telegram · 발송 꺼짐";
+const TG_PILL_ON = "Telegram · 승인 뒤 발송";
+const TG_COMPOSER = "Telegram 발송 꺼짐 — VM 에서 sudo g9crm tg send on (그 전에는 Telegram 에서 직접 답하세요)";
+const TG_COMPOSER_ON = "Telegram — [승인 요청] 뒤 발송 승인에서 승인하면 회사 Telegram 계정으로 나갑니다";
+const TG_REFUSED = "Telegram 발송이 꺼져 있습니다 — VM 에서 sudo g9crm tg send on";
+function telegramState(now = FIXTURE_NOW): CloudState {
+  const st = syntheticState(now);
+  const at = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
+  const tg = { customer_id: "cus-4", name: TG_NAME, phone_last4: null, tg_last4: "1234", country: null, lang: "ru", channel: "telegram" };
+  const msg = (id: string, minAgo: number, direction: string, text: string, over: Partial<CloudMessage> = {}): CloudMessage => ({
+    message_id: id, at: at(minAgo), direction, source: "live", channel: "telegram", customer: tg, kind: "text", text_redacted: text, labels: [], state: direction === "in" ? "open" : "done", edited: false, deleted: false, sender: null, origin: null, ...over,
+  });
+  const messages = [
+    msg("msg-104", 4, "echo", "We will check, [NAME].", { sender: "staff" }),
+    msg("msg-103", 6, "in", "wrong chat, sorry", { deleted: true, labels: [{ label: "other.unknown", source: "rules", confidence: 0.5 }] }),
+    msg("msg-101", 8, "in", "Camry 2020 price please?", { edited: true, labels: [{ label: "inquiry.price", source: "rules", confidence: 0.9 }] }),
+  ];
+  return {
+    ...st,
+    messages: { ...st.messages, messages: [...messages, ...st.messages.messages] },
+    approvals: {
+      ...st.approvals,
+      // listed first (the screen sorts by time): shape() lets the last entry's items win
+      pending: [{
+        dispatch_id: "dsp-0003", kind: "draft", created_at: at(1), subject: "직접 작성", currency: null, recipients: 1, customer: { customer_id: "cus-4", name: TG_NAME, phone_last4: null, tg_last4: "1234", lang: "ru", channel: "telegram" },
+        inquiry_text_redacted: null, body: "We have the Camry.", notes: ["담당자가 CRM 화면에서 쓴 메시지 — 차량 · 사진 없음"], items: [],
+      }, ...st.approvals.pending],
+    },
+    inquiries: {
+      ...st.inquiries,
+      inquiries: [...st.inquiries.inquiries, { ...st.inquiries.inquiries[1]!, id: "inq-0002", at: at(8), source: "telegram", customer: { customer_id: "cus-4", name: TG_NAME, phone_last4: null, channel: "telegram", tg_last4: "1234" }, text_redacted: "Camry 2020 price, [NAME] [HANDLE]" }],
+    },
+    customers: {
+      ...st.customers,
+      customers: [{ ...tg, quote_currency: null, since: "2026-10-01T00:00:00.000Z", last_in_at: at(6), consent: null, counts: { in: 2, out: 0, echo: 1, open: 2, inquiries: 1, dispatches: 1 }, last_at: at(1), ...UNLINKED }, ...st.customers.customers],
+      dispatches: [{ dispatch_id: "dsp-0003", customer_id: "cus-4", kind: "draft", status: "pending_approval", created_at: at(1), decided_at: null, decided_by: null, body: "We have the Camry.", lots: 0, ...UNSENT }, ...st.customers.dispatches],
+    },
+  };
+}
+/* ── the same Telegram customer with messages.json's sender (TGAPI-5 · SCR-2): the company account's automatic message
+   (away · greeting · scheduled), the bot's, and the customer's own account answering by itself (an inquiry-looking
+   text: classified, never a draft, so no deal is suggested from it; the worker stores it done - kept open here, as
+   after 다시 미처리, so the suggestion guard is what keeps the deal card away) ── */
+function telegramSendersState(now = FIXTURE_NOW): CloudState {
+  const st = telegramState(now);
+  const at = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
+  const tg = st.messages.messages.find((m) => m.message_id === "msg-104")!.customer;
+  const msg = (id: string, minAgo: number, direction: string, sender: CloudMessage["sender"], text: string, over: Partial<CloudMessage> = {}): CloudMessage => ({
+    message_id: id, at: at(minAgo), direction, source: "live", channel: "telegram", customer: tg, kind: "text", text_redacted: text, labels: [], state: direction === "in" ? "open" : "done", edited: false, deleted: false, sender, origin: null, ...over,
+  });
+  const extra = [
+    msg("msg-107", 2, "echo", "auto", "Hello! Thanks for writing to G9. We reply within a day."),
+    msg("msg-106", 3, "echo", "bot", "Your request is noted."),
+    msg("msg-105", 5, "in", "auto", "Thanks for contacting Test Motors! Toyota Camry 2020 in stock.", { labels: [{ label: "inquiry.stock", source: "rules", confidence: 0.9 }] }),
+  ];
+  return { ...st, messages: { ...st.messages, messages: [...extra, ...st.messages.messages] } };
+}
+/* ── the customer's own account answering by itself as the newest message of the chat, stored done as the worker
+   stores it (it needs nothing from staff): the contact list's last line must say so, not read as the customer's words ── */
+function telegramAutoReplyLastState(now = FIXTURE_NOW): CloudState {
+  const st = telegramSendersState(now);
+  const auto = st.messages.messages.find((m) => m.message_id === "msg-105")!;
+  const newest: CloudMessage = {
+    ...auto, message_id: "msg-108", at: new Date(now.getTime() - 60_000).toISOString(), text_redacted: "I am away until Monday.\nUrgent? Write to the office.",
+    labels: [{ label: "other.unknown", source: "rules", confidence: 0.5 }], state: "done",
+  };
+  return { ...st, messages: { ...st.messages, messages: [newest, ...st.messages.messages] } };
+}
+/* ── kit 0.10.0: the Telegram state with buyers linked - cus-1 (WhatsApp) to KZ.TEST BUYER by its number, cus-4
+   (Telegram) to AE.EXAMPLE TRADING by the company account's contact, so their cards carry the whole number and
+   Telegram id (Q91); deals with an ERP contract (a won deal and a dollar deal, each with a suggested stage) and one
+   with contracts to link; Telegram drafts the sender took (queued · sending · sent · failed) and the company account's
+   copy of the sent one (origin crm) ── */
+const SENT_AT = "2026-10-11T02:45:00.000Z"; // 11:45 KST
+function buyerState(opts: { telegramSend?: boolean } = {}, now = FIXTURE_NOW): CloudState {
+  const st = telegramState(now);
+  const at = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
+  const send = opts.telegramSend === true;
+  const link: Record<string, Partial<CloudCustomers["customers"][number]>> = {
+    "cus-1": { buyer_code: KZ, buyer_how: "phone", phone_full: "+77000000101", buyer_in_erp: true },
+    "cus-4": { buyer_code: AE, buyer_how: "tg_contact", tg_user_id: "7000001234", buyer_in_erp: true },
+  };
+  // stage hints: amount_krw is the ERP's figure; add_krw what a deal in won has not recorded yet (none for other currencies)
+  const deals: CloudCustomers["deals"] = [
+    ...st.customers.deals.map((d) =>
+      d.deal_id === "D-0012" ? { ...d, erp_candidates: [{ no: "G9_20261005-1", date: "2026-10-05", model: "Kia Sorento", amount_krw: 25_000_000 }, { no: "G9_20260901-2", date: "2026-09-01", model: "Hyundai Tucson", amount_krw: 18_000_000 }] }
+      : d.deal_id === "D-0009" ? { ...d, erp: { contract_no: "G9_20260712-1", status: "진행" as const, received_krw: 3_000_000, unpaid_krw: 9_000_000, paid_date: null, shipped: false, out_date: null }, stage_hint: { to: 7 as const, why: "입금 확인" as const, amount_krw: 3_000_000, add_krw: null, date: "2026-07-20" } }
+      : d.deal_id === "D-0007" ? { ...d, erp: { contract_no: "G9_20260930-1", status: "진행" as const, received_krw: 1_000_000, unpaid_krw: 14_000_000, paid_date: null, shipped: false, out_date: null }, stage_hint: { to: 7 as const, why: "입금 확인" as const, amount_krw: 1_000_000, add_krw: null, date: "2026-10-01" } }
+      : d),
+    {
+      ...st.customers.deals[0]!, deal_id: "D-0015", customer_id: "cus-4", title: "Toyota Camry 2020", stage: 5, currency: "KRW", offer_amount: 21_000_000, pi_no: null, pi_amount: 21_000_000, terms: null, proposal: {}, updated_at: at(60), stage_at: at(60),
+      erp: { contract_no: "G9_20260820-1", status: "진행", received_krw: 5_000_000, unpaid_krw: 16_000_000, paid_date: null, shipped: false, out_date: null }, erp_candidates: [],
+      stage_hint: { to: 7, why: "입금 확인", amount_krw: 5_000_000, add_krw: 5_000_000, date: "2026-08-25" },
+    },
+  ];
+  const tgDraft = (id: string, minAgo: number, body: string, over: Partial<CloudCustomers["dispatches"][number]>): CloudCustomers["dispatches"][number] => ({
+    dispatch_id: id, customer_id: "cus-4", kind: "draft", status: "approved", created_at: at(minAgo), decided_at: at(minAgo - 1), decided_by: `apps-script:${OWNER}`, body, lots: 0, ...UNSENT, ...over,
+  });
+  const tg = st.messages.messages.find((m) => m.message_id === "msg-104")!.customer;
+  const echo: CloudMessage = { message_id: "msg-109", at: at(15), direction: "echo", source: "live", channel: "telegram", customer: tg, kind: "text", text_redacted: "The Camry is ready.", labels: [], state: "done", edited: false, deleted: false, sender: "staff", origin: "crm", dispatch_id: "draft-tg-01" };
+  const buyers = syntheticBuyers(now);
+  buyers.telegram.send_enabled = send;
+  for (const b of buyers.buyers) {
+    if (b.code === KZ) b.customers = [{ customer_id: "cus-1", channel: "whatsapp", how: "phone" }];
+    if (b.code === AE) {
+      b.customers = [{ customer_id: "cus-4", channel: "telegram", how: "tg_contact" }];
+      b.telegram = { ...b.telegram!, customer_id: "cus-4" };
+    }
+  }
+  return {
+    ...st,
+    messages: { ...st.messages, messages: [echo, ...st.messages.messages] },
+    customers: {
+      ...st.customers,
+      channels: { telegram_send: send, whatsapp_send: false },
+      customers: st.customers.customers.map((c) => ({ ...c, ...(link[c.customer_id] ?? {}) })),
+      deals,
+      dispatches: [
+        tgDraft("draft-tg-04", 50, "Sorry, the price changed.", { send_state: "failed", send_error: "상대가 메시지를 받지 않습니다 (개인정보 설정)" }),
+        tgDraft("draft-tg-03", 40, "The Camry leaves Incheon on Friday.", { send_state: "sending" }),
+        tgDraft("draft-tg-02", 30, "Invoice attached.", { send_state: "queued" }),
+        tgDraft("draft-tg-01", 20, "The Camry is ready.", { send_state: "sent", sent_at: SENT_AT }),
+        ...st.customers.dispatches,
+      ],
+    },
+    buyers,
+  };
 }
 /** Field names (and nesting) of a state value: what the screen reads, without the values. */
 function shape(v: unknown): unknown {
@@ -322,6 +526,7 @@ function seed(gcs: MockGcs, st: CloudState = syntheticState()): void {
   gcs.put("state/approvals.json", st.approvals);
   gcs.put("state/inquiries.json", st.inquiries);
   gcs.put("state/customers.json", st.customers);
+  gcs.put("state/buyers.json", st.buyers);
 }
 
 describe("Apps Script manifest and files", () => {
@@ -338,10 +543,12 @@ describe("Apps Script manifest and files", () => {
 
   it("keeps the placeholder bucket, the version and the label codes in step with the CRM", () => {
     expect(CODE).toContain("var BUCKET = 'g9-crm-data-PROJECT';  // ← 설치 때 안내된 버킷 이름으로 바꾸세요");
-    expect(CODE).toContain("var GS_VERSION = 'crm-0.7.0';");
+    expect(CODE).toContain("var GS_VERSION = 'crm-0.10.0';");
     const ctx = loadCode(new MockGcs());
     expect(plain(ctx.MESSAGE_LABELS)).toEqual([...MESSAGE_LABELS]);
-    expect(plain(ctx.REQUEST_KINDS)).toEqual(["DISPATCH_APPROVE", "DISPATCH_REJECT", "MESSAGE_RELABEL", "MESSAGE_STATE", "INQUIRY_TEST", "DEAL_CREATE", "DEAL_STAGE", "DEAL_EDIT", "CUSTOMER_NOTE", "MESSAGE_DRAFT"]);
+    expect(plain(ctx.REQUEST_KINDS)).toEqual(["DISPATCH_APPROVE", "DISPATCH_REJECT", "MESSAGE_RELABEL", "MESSAGE_STATE", "INQUIRY_TEST", "DEAL_CREATE", "DEAL_STAGE", "DEAL_EDIT", "CUSTOMER_NOTE", "MESSAGE_DRAFT",
+      "BUYER_LINK", "BUYER_UNLINK", "TG_CONTACT_LINK", "TG_CONTACT_DISMISS", "BUYER_TG_DRAFT", "ERP_SYNC", "DEAL_ERP_LINK"]);
+    expect(plain(ctx.STATE_FILES)).toMatchObject({ buyers: "state/buyers.json" });
     // the screen's label names are the taxonomy's Korean head · detail
     for (const l of MESSAGE_LABELS) {
       const d = LABEL_DISPLAY[l];
@@ -379,7 +586,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     gcs.put("requests/bbbbbbbb22222222.done.json", { ok: true });
     const diag = gs.doGet({ parameter: { diag: "" } });
     expect(diag.title).toBe("G9 CRM 진단");
-    for (const s of ["crm-0.7.0", EXEC_URL, BUCKET, "연결됨", "state/summary.json", "state/messages.json", "state/approvals.json", "state/inquiries.json", "state/customers.json", "0.5.0", "처리 대기 요청: <b>1</b>건", "내부 매입 검토용 — 외부 공유 금지"]) expect(diag.content, s).toContain(s);
+    for (const s of ["crm-0.10.0", EXEC_URL, BUCKET, "연결됨", "state/summary.json", "state/messages.json", "state/approvals.json", "state/inquiries.json", "state/customers.json", "state/buyers.json", "0.5.0", "처리 대기 요청: <b>1</b>건", "내부 매입 검토용 — 외부 공유 금지"]) expect(diag.content, s).toContain(s);
     expect(diag.content).not.toContain("BUCKET 을 설치 때"); // bucket was set
   });
 
@@ -410,29 +617,39 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     expect(first.approvals).toEqual(st.approvals);
     expect(first.inquiries).toEqual(st.inquiries);
     expect(first.customers).toEqual(st.customers);
+    expect(first.buyers).toEqual(st.buyers);
     expect(first.account).toBe(OWNER);
-    expect(first.gs_version).toBe("crm-0.7.0");
+    expect(first.gs_version).toBe("crm-0.10.0");
     expect(first.bucket).toBe(BUCKET);
     expect(first.unchanged).toEqual([]);
     const files = first.files as Record<string, { generation: string; updated: string; size: number }>;
-    expect(Object.keys(files).sort()).toEqual(["approvals", "customers", "inquiries", "messages", "summary"]);
+    expect(Object.keys(files).sort()).toEqual(["approvals", "buyers", "customers", "inquiries", "messages", "summary"]);
     // the screen sends back the generations it holds: nothing is downloaded again
-    const have = { summary: files.summary!.generation, messages: files.messages!.generation, approvals: files.approvals!.generation, inquiries: files.inquiries!.generation, customers: files.customers!.generation };
+    const have = { summary: files.summary!.generation, messages: files.messages!.generation, approvals: files.approvals!.generation, inquiries: files.inquiries!.generation, customers: files.customers!.generation, buyers: files.buyers!.generation };
     const before = gcs.log.length;
     const second = plain(gs.getState(have));
-    expect(second.unchanged).toEqual(["summary", "messages", "approvals", "inquiries", "customers"]);
-    expect([second.summary, second.messages, second.approvals, second.inquiries, second.customers]).toEqual([null, null, null, null, null]);
+    expect(second.unchanged).toEqual(["summary", "messages", "approvals", "inquiries", "customers", "buyers"]);
+    expect([second.summary, second.messages, second.approvals, second.inquiries, second.customers, second.buyers]).toEqual([null, null, null, null, null, null]);
     expect(gcs.log.slice(before).filter((l) => l.path.includes("alt=media"))).toHaveLength(0);
     // one file changes on the VM: only that one comes back
     gcs.put("state/approvals.json", { ...st.approvals, pending: [] });
     const third = plain(gs.getState(have));
-    expect(third.unchanged).toEqual(["summary", "messages", "inquiries", "customers"]);
+    expect(third.unchanged).toEqual(["summary", "messages", "inquiries", "customers", "buyers"]);
     expect((third.approvals as { pending: unknown[] }).pending).toEqual([]);
     // a new inquiries.json (a test answered on the VM) comes back alone
     gcs.put("state/inquiries.json", { ...st.inquiries, inquiries: st.inquiries.inquiries.slice(1) });
     const fourth = plain(gs.getState({ ...have, approvals: (third.files as Record<string, { generation: string }>).approvals!.generation }));
-    expect(fourth.unchanged).toEqual(["summary", "messages", "approvals", "customers"]);
+    expect(fourth.unchanged).toEqual(["summary", "messages", "approvals", "customers", "buyers"]);
     expect((fourth.inquiries as CloudInquiries).inquiries.map((e) => e.id)).toEqual(["inq-0001"]);
+    // buyers.json (kit 0.10.0) changes alone after an ERP import; a VM before 0.10.0 has none: null, nothing to keep
+    gcs.put("state/buyers.json", { ...st.buyers, buyers: st.buyers.buyers.slice(0, 1) });
+    const fifth = plain(gs.getState(have));
+    expect(fifth.unchanged).toEqual(["summary", "messages", "customers"]);
+    expect((fifth.buyers as CloudBuyers).buyers.map((b) => b.code)).toEqual([KZ]);
+    gcs.objects.delete("state/buyers.json");
+    const sixth = plain(gs.getState(have));
+    expect([sixth.buyers, (sixth.files as Record<string, unknown>).buyers]).toEqual([null, null]);
+    expect(sixth.unchanged).not.toContain("buyers");
   });
 
   it("getState reports missing files as null and a broken bucket as an error", () => {
@@ -454,7 +671,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     seed(gcs, st);
     const first = plain(gs.getState());
     const files = first.files as Record<string, { generation: string }>;
-    const have = { summary: files.summary!.generation, messages: files.messages!.generation, approvals: files.approvals!.generation, inquiries: files.inquiries!.generation, customers: files.customers!.generation };
+    const have = { summary: files.summary!.generation, messages: files.messages!.generation, approvals: files.approvals!.generation, inquiries: files.inquiries!.generation, customers: files.customers!.generation, buyers: files.buyers!.generation };
     // the VM rewrites approvals.json right after its metadata was read: the content read of that generation is a 404
     gcs.put("state/approvals.json", { ...st.approvals, pending: [] });
     const handle = gcs.handle.bind(gcs);
@@ -468,14 +685,14 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     };
     const second = plain(gs.getState(have));
     expect(raced).toBe(true);
-    expect(second.unchanged).toEqual(["summary", "messages", "inquiries", "customers", "approvals"]);
+    expect(second.unchanged).toEqual(["summary", "messages", "inquiries", "customers", "buyers", "approvals"]);
     expect(second.approvals).toBeNull();
     expect(second.errors).toEqual({});
     expect((second.files as Record<string, unknown>).approvals).not.toBeNull();
     // a failed read (5xx) also keeps it, with an error to show
     gcs.handle = (method, url, headers, body) => (url.includes("alt=media") ? { status: 503, body: "busy" } : handle(method, url, headers, body));
     const third = plain(gs.getState(have));
-    expect(third.unchanged).toEqual(["summary", "messages", "inquiries", "customers", "approvals"]);
+    expect(third.unchanged).toEqual(["summary", "messages", "inquiries", "customers", "buyers", "approvals"]);
     expect(third.errors).toEqual({ approvals: "읽기 오류 503" });
     // the next read gets the new file
     gcs.handle = handle;
@@ -488,7 +705,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     expect(id).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
     const req = gcs.json(`requests/${id}.json`)!;
     expect(Object.keys(req).sort()).toEqual(["actor", "at", "dispatch_id", "gs_version", "id", "kind", "note", "schema_version"]);
-    expect(req).toMatchObject({ schema_version: 1, id, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", actor: OWNER, gs_version: "crm-0.7.0" });
+    expect(req).toMatchObject({ schema_version: 1, id, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", actor: OWNER, gs_version: "crm-0.10.0" });
     expect(req.note).toBe("가".repeat(200));
     // a longer note is refused, not cut (the VM keeps 200 characters and refuses more)
     expect(() => gs.submitRequest({ kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", note: "가".repeat(201) })).toThrow(/메모는 200자까지입니다/);
@@ -527,6 +744,15 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
       gs.submitRequest({ kind: "DEAL_EDIT", deal_id: "D-0012", fields: { title: "쏘렌토", status: "hold", currency: null, offer_amount: null, pi_no: "PI-1", pi_amount: 1, terms: null, next_action: "x".repeat(120) } }),
       gs.submitRequest({ kind: "CUSTOMER_NOTE", customer_id: "cus-1", note: "가".repeat(MAX_NOTE_CHARS) }),
       gs.submitRequest({ kind: "MESSAGE_DRAFT", customer_id: "cus-1", text: "가".repeat(MAX_DRAFT_CHARS) }),
+      // kit 0.10.0: buyers, Telegram contacts, the ERP
+      gs.submitRequest({ kind: "BUYER_LINK", customer_id: "cus-2", buyer_code: "가".repeat(80) }),
+      gs.submitRequest({ kind: "BUYER_LINK", customer_id: "cus-2", buyer_code: UZ, note: "같은 사람 확인" }),
+      gs.submitRequest({ kind: "BUYER_UNLINK", customer_id: "cus-1" }),
+      gs.submitRequest({ kind: "TG_CONTACT_LINK", tg_user_id: "7000000201", buyer_code: KZ }),
+      gs.submitRequest({ kind: "TG_CONTACT_DISMISS", tg_user_id: 7000000202 }),
+      gs.submitRequest({ kind: "BUYER_TG_DRAFT", buyer_code: AE, text: "가".repeat(MAX_DRAFT_CHARS) }),
+      gs.submitRequest({ kind: "ERP_SYNC" }),
+      gs.submitRequest({ kind: "DEAL_ERP_LINK", deal_id: "D-0012", contract_no: "G9_20261005-1" }),
     ];
     expect(gs.MAX_INQUIRY_CHARS).toBe(MAX_INQUIRY_TEXT);
     expect(gs.MAX_DRAFT_CHARS).toBe(MAX_DRAFT_CHARS);
@@ -583,11 +809,61 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     expect(gcs.names("requests/")).toEqual([]);
   });
 
+  it("kit 0.10.0 requests: buyer links, Telegram contacts, the buyer draft, ERP_SYNC and DEAL_ERP_LINK carry only their fields; bad codes, ids and numbers are refused", () => {
+    const base = ["actor", "at", "gs_version", "id", "kind", "schema_version"];
+    const sent: Array<[Record<string, unknown>, string[], Record<string, unknown>]> = [
+      [{ kind: "BUYER_LINK", customer_id: "cus-2", buyer_code: KZ, text: "x", tg_user_id: "1", dispatch_id: "d" }, ["buyer_code", "customer_id"], { customer_id: "cus-2", buyer_code: KZ }],
+      [{ kind: "BUYER_LINK", customer_id: "cus-2", buyer_code: OLD, note: "  같은 사람  " }, ["buyer_code", "customer_id", "note"], { buyer_code: OLD, note: "같은 사람" }],
+      [{ kind: "BUYER_UNLINK", customer_id: "cus-1", buyer_code: KZ }, ["customer_id"], { customer_id: "cus-1" }],
+      // a Telegram user id goes as digits in a string, whether the screen had a string or a number
+      [{ kind: "TG_CONTACT_LINK", tg_user_id: 7000000201, buyer_code: KZ, customer_id: "c" }, ["buyer_code", "tg_user_id"], { tg_user_id: "7000000201", buyer_code: KZ }],
+      [{ kind: "TG_CONTACT_DISMISS", tg_user_id: " 7000000202 ", buyer_code: KZ }, ["tg_user_id"], { tg_user_id: "7000000202" }],
+      [{ kind: "BUYER_TG_DRAFT", buyer_code: AE, text: "  The Camry is ready.\n  ", customer_id: "cus-4" }, ["buyer_code", "text"], { buyer_code: AE, text: "The Camry is ready." }],
+      [{ kind: "ERP_SYNC", buyer_code: KZ, deal_id: "D-0012", text: "x" }, [], {}],
+      // trimmed as the VM trims it (an ERP contract number has no outer spaces)
+      [{ kind: "DEAL_ERP_LINK", deal_id: "D-0012", contract_no: " G9_20261005-1 ", buyer_code: KZ }, ["contract_no", "deal_id"], { deal_id: "D-0012", contract_no: "G9_20261005-1" }],
+    ];
+    for (const [r, keys, values] of sent) {
+      const req = gcs.json(`requests/${gs.submitRequest(r)}.json`)!;
+      expect(Object.keys(req).sort(), String(r.kind)).toEqual([...base, ...keys].sort());
+      expect(req, String(r.kind)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.10.0", ...values });
+    }
+    const n = gcs.names("requests/").length;
+    const bad: Array<[unknown, RegExp]> = [
+      [{ kind: "BUYER_LINK", buyer_code: KZ }, /고객 번호/],
+      [{ kind: "BUYER_LINK", customer_id: "cus-2" }, /바이어 코드가 올바르지 않습니다/],
+      [{ kind: "BUYER_LINK", customer_id: "cus-2", buyer_code: "   " }, /바이어 코드가 올바르지 않습니다/],
+      [{ kind: "BUYER_LINK", customer_id: "cus-2", buyer_code: "가".repeat(81) }, /바이어 코드가 올바르지 않습니다/],
+      [{ kind: "BUYER_LINK", customer_id: "cus-2", buyer_code: "KZ.TEST\nBUYER" }, /바이어 코드가 올바르지 않습니다/],
+      [{ kind: "BUYER_LINK", customer_id: "cus-2", buyer_code: "KZ.TEST\u0085BUYER" }, /바이어 코드가 올바르지 않습니다/],
+      [{ kind: "BUYER_LINK", customer_id: "cus-2", buyer_code: 7 }, /바이어 코드가 올바르지 않습니다/],
+      [{ kind: "BUYER_UNLINK" }, /고객 번호/],
+      [{ kind: "TG_CONTACT_LINK", buyer_code: KZ }, /Telegram 사용자 ID/],
+      [{ kind: "TG_CONTACT_LINK", tg_user_id: "07000000201", buyer_code: KZ }, /Telegram 사용자 ID/],
+      [{ kind: "TG_CONTACT_LINK", tg_user_id: "@tb_almaty_test", buyer_code: KZ }, /Telegram 사용자 ID/],
+      [{ kind: "TG_CONTACT_LINK", tg_user_id: "7000000201" }, /바이어 코드가 올바르지 않습니다/],
+      [{ kind: "TG_CONTACT_DISMISS", tg_user_id: -5 }, /Telegram 사용자 ID/],
+      [{ kind: "TG_CONTACT_DISMISS", tg_user_id: 1.5 }, /Telegram 사용자 ID/],
+      [{ kind: "TG_CONTACT_DISMISS", tg_user_id: "1".repeat(21) }, /Telegram 사용자 ID/],
+      [{ kind: "BUYER_TG_DRAFT", buyer_code: AE, text: "  " }, /보낼 메시지를 입력하세요/],
+      [{ kind: "BUYER_TG_DRAFT", buyer_code: AE, text: "가".repeat(MAX_DRAFT_CHARS + 1) }, /1000자까지/],
+      [{ kind: "BUYER_TG_DRAFT", text: "hi" }, /바이어 코드가 올바르지 않습니다/],
+      [{ kind: "DEAL_ERP_LINK", deal_id: "D-12", contract_no: "G9_20261005-1" }, /거래 번호/],
+      [{ kind: "DEAL_ERP_LINK", deal_id: "D-0012" }, /ERP 계약서 번호/],
+      [{ kind: "DEAL_ERP_LINK", deal_id: "D-0012", contract_no: " " }, /ERP 계약서 번호/],
+      [{ kind: "DEAL_ERP_LINK", deal_id: "D-0012", contract_no: "G".repeat(65) }, /ERP 계약서 번호/],
+      [{ kind: "DEAL_ERP_LINK", deal_id: "D-0012", contract_no: "G9\t1" }, /ERP 계약서 번호/],
+      [{ kind: "ERP_SYNC", note: "가".repeat(MAX_NOTE_CHARS + 1) }, /메모는 200자까지입니다/],
+    ];
+    for (const [req, re] of bad) expect(() => gs.submitRequest(req), JSON.stringify(req)).toThrow(re);
+    expect(gcs.names("requests/")).toHaveLength(n);
+  });
+
   it("submitRequest INQUIRY_TEST writes the text and date only; getTest reads state/tests/<id>.json", () => {
     const id = gs.submitRequest({ kind: "INQUIRY_TEST", text: "  쏘렌토 2021\n디젤  ", date: " 2026-10-06 ", note: "ignored", dispatch_id: "d" });
     const req = gcs.json(`requests/${id}.json`)!;
     expect(Object.keys(req).sort()).toEqual(["actor", "at", "date", "gs_version", "id", "kind", "schema_version", "text"]);
-    expect(req).toMatchObject({ kind: "INQUIRY_TEST", text: "쏘렌토 2021\n디젤", date: "2026-10-06", actor: OWNER, gs_version: "crm-0.7.0" });
+    expect(req).toMatchObject({ kind: "INQUIRY_TEST", text: "쏘렌토 2021\n디젤", date: "2026-10-06", actor: OWNER, gs_version: "crm-0.10.0" });
     const plainId = gs.submitRequest({ kind: "INQUIRY_TEST", text: "아무거나" });
     expect(gcs.json(`requests/${plainId}.json`)).not.toHaveProperty("date");
     const bad: Array<[unknown, RegExp]> = [
@@ -659,6 +935,69 @@ async function loadPlaywright(): Promise<{ pw: PwModule; executablePath?: string
   }
 }
 const PW = await loadPlaywright();
+/**
+ * Chromium's shared memory stays in /dev/shm when that has room: Playwright's default --disable-dev-shm-usage puts it in
+ * /tmp, where a renderer that ends with the browser can leave its files behind.
+ */
+const SHM_ROOMY = (() => {
+  try {
+    const s = statfsSync("/dev/shm");
+    return s.bavail * s.bsize >= 1024 ** 3;
+  } catch {
+    return false;
+  }
+})();
+const LAUNCH = { headless: true, ...(SHM_ROOMY ? { ignoreDefaultArgs: ["--disable-dev-shm-usage"] } : {}), ...(PW?.executablePath ? { executablePath: PW.executablePath } : {}) };
+/* the buyer list's order, a table's cells, no markup run, the 대화 tab in 바이어 mode (kit 0.10.0) */
+const buyerOrder = (page: any): Promise<string[]> => page.locator("#buyerList button.contact[data-buyer]").evaluateAll((els: Element[]) => els.map((e) => e.getAttribute("data-buyer")));
+const cells = (rows: any): Promise<string[][]> => rows.evaluateAll((trs: Element[]) => trs.map((tr) => Array.from(tr.children).map((td) => td.textContent ?? "")));
+const noXss = (page: any) => page.evaluate(() => ({ xss: (window as unknown as Record<string, unknown>).__xss ?? null, tags: document.querySelectorAll("main img, main script, main b").length }));
+async function buyerMode(page: any): Promise<void> {
+  await page.click('nav button[data-tab="chat"]');
+  await page.click('.seg button[data-chat-mode="buyer"]');
+  await page.locator("#buyerList").waitFor();
+}
+/** Click 새로고침 and wait until that refresh is drawn: every refresh that lands rewrites #updated, after its redraw. */
+async function refreshed(page: any): Promise<void> {
+  await page.evaluate(() => {
+    const w = window as unknown as Record<string, any>;
+    w.__drawn = 0;
+    w.__drawObs?.disconnect();
+    w.__drawObs = new MutationObserver(() => w.__drawn++);
+    w.__drawObs.observe(document.querySelector("#updated"), { childList: true, characterData: true, subtree: true });
+  });
+  await page.click("#refresh");
+  await page.waitForFunction(() => (window as unknown as Record<string, number>).__drawn > 0);
+}
+/* where the buyer list and the info pane are scrolled; whether a buyer's row is inside the list's visible part */
+const place = (page: any): Promise<{ list: number; info: number }> =>
+  page.evaluate(() => ({ list: Math.round(document.querySelector("#buyerList")!.scrollTop), info: Math.round(document.querySelector("#tab-chat aside.info")!.scrollTop) }));
+const inView = (page: any, code: string): Promise<boolean> =>
+  page.evaluate((c: string) => {
+    const ul = document.querySelector("#buyerList")!;
+    const b = Array.from(ul.querySelectorAll("button.contact")).find((e) => e.getAttribute("data-buyer") === c);
+    if (!b) return false;
+    const r = b.getBoundingClientRect(), u = ul.getBoundingClientRect();
+    return r.top >= u.top && r.bottom <= u.bottom;
+  }, code);
+/* R5 M2: a buyer list longer than a page of 200 - 450 more buyers "KZ.PAGE BUYER 0000" … (one contract each; DEEP, on the
+   second page, with 40 so the info pane scrolls on 계약 내역) - and 60 more WhatsApp customers, so the 대화 list scrolls.
+   added: buyers "KZ.ADDED BUYER 000" … that come before all of them (a later import) */
+const DEEP = "KZ.PAGE BUYER 0300";
+function longState(added = 0): CloudState {
+  const st = buyerState();
+  const kz = st.buyers.buyers.find((b) => b.code === KZ)!;
+  const extra: CloudBuyer[] = [...Array.from({ length: added }, (_, i) => `KZ.ADDED BUYER ${String(i).padStart(3, "0")}`), ...Array.from({ length: 450 }, (_, i) => `KZ.PAGE BUYER ${String(i).padStart(4, "0")}`)].map((code) => {
+    const contracts = code === DEEP ? Array.from({ length: 40 }, (_, k) => ({ ...kz.contracts[0]!, vid: `vp-${k}`, no: `G9_20261005-${k + 2}` })) : kz.contracts.slice(0, 1);
+    return { ...kz, code, name: code.slice(3), aliases: [], customers: [], telegram: null, contracts, totals: { ...kz.totals, contracts: contracts.length } };
+  });
+  const plain = st.customers.customers.find((c) => c.customer_id === "cus-2")!;
+  const cards = Array.from({ length: 60 }, (_, i) => {
+    const t = new Date(FIXTURE_NOW.getTime() - (600 + i) * 60_000).toISOString();
+    return { ...plain, customer_id: `cus-p${String(i).padStart(2, "0")}`, name: `Page Customer ${i}`, phone_last4: String(1000 + i), last_in_at: t, last_at: t };
+  });
+  return { ...st, buyers: { ...st.buyers, buyers: [...st.buyers.buyers, ...extra] }, customers: { ...st.customers, customers: [...st.customers.customers, ...cards] } };
+}
 
 describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs -> mock GCS)", () => {
   let browser: any;
@@ -666,7 +1005,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
   let gs: Gs;
 
   beforeAll(async () => {
-    browser = await PW!.pw.chromium.launch({ headless: true, ...(PW!.executablePath ? { executablePath: PW!.executablePath } : {}) });
+    browser = await PW!.pw.chromium.launch(LAUNCH);
   });
   afterAll(async () => {
     await browser?.close();
@@ -677,7 +1016,8 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
     gs = loadCode(gcs);
   });
 
-  async function open(width = 390) {
+  /** `before` runs on the page before it loads (an extra init script). */
+  async function open(width = 390, before?: (page: any) => Promise<void>) {
     const page = await browser.newPage({ viewport: { width, height: 844 } });
     const problems: string[] = [];
     page.on("console", (m: any) => {
@@ -716,6 +1056,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
         );
       w.google = { script: { run: runner({}) } };
     });
+    await before?.(page);
     await page.clock.setFixedTime(FIXTURE_NOW); // the 24-hour windows count from the fixture's time
     await page.route("https://crm.test/", (route: any) => route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: INDEX }));
     await page.goto("https://crm.test/");
@@ -768,7 +1109,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       // 요약
       await page.click('nav button[data-tab="summary"]');
       const sum = await page.textContent("#tab-summary");
-      for (const s of ["발송 승인 대기", "오늘 메시지", "미처리", "오늘 문의", "문의 시험 (최근 20건)", "문의·검색", "AAA 검색: 시험 대역 — gs://g9-aaa-data-test/norm/ · 최근 2026-10-06", "crm-0.7.0", "0.5.0", BUCKET, OWNER, "만든 시각 2026-10-11 11:59"]) expect(sum, s).toContain(s);
+      for (const s of ["발송 승인 대기", "오늘 메시지", "미처리", "오늘 문의", "문의 시험 (최근 20건)", "문의·검색", "AAA 검색: 시험 대역 — gs://g9-aaa-data-test/norm/ · 최근 2026-10-06", "crm-0.10.0", "0.5.0", BUCKET, OWNER, "만든 시각 2026-10-11 11:59"]) expect(sum, s).toContain(s);
       expect(await noHorizontalScroll(page)).toBe(true);
       expect(await page.locator("text=내부 매입 검토용 — 외부 공유 금지").count()).toBe(2);
       expect(problems).toEqual([]);
@@ -809,7 +1150,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       const names = gcs.names("requests/");
       expect(names).toHaveLength(1);
       const req = gcs.json(names[0]!)!;
-      expect(req).toMatchObject({ schema_version: 1, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", note: "가격 확인함", actor: OWNER, gs_version: "crm-0.7.0" });
+      expect(req).toMatchObject({ schema_version: 1, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", note: "가격 확인함", actor: OWNER, gs_version: "crm-0.10.0" });
       // the VM processes it: result + the dispatch leaves the pending list
       const st = syntheticState();
       gcs.put(`requests/${String(req.id)}.done.json`, { schema_version: 1, id: req.id, ok: true, at: new Date().toISOString() });
@@ -1162,11 +1503,1111 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await page.close();
     }
   });
+
+  it("Telegram (kit 0.9.0): channel chips, the TG tail, no WhatsApp wording on its thread, the disabled composer, edited / deleted marks, the inquiry source; markup as text", async () => {
+    seed(gcs, telegramState());
+    const { page, problems } = await open(1440);
+    const ids = () => page.locator("button.contact[data-customer]").evaluateAll((els: Element[]) => els.map((e) => e.getAttribute("data-customer")));
+    try {
+      // 발송 승인: both send flags named; the Telegram card has its chip, its pill and says it cannot be approved
+      expect(await page.textContent("#tab-approvals .page-head")).toContain("VM 설정(WA_SEND_ENABLED · TG_SEND_ENABLED)");
+      const tgCard = page.locator('article[data-dispatch="dsp-0003"]');
+      expect(await tgCard.locator("h3").textContent()).toBe(`${TG_NAME} TG …1234`);
+      expect(await tgCard.locator(".pill").first().textContent()).toBe("직접 작성");
+      expect(await tgCard.locator(".chan").textContent()).toBe("Telegram");
+      expect(await tgCard.locator('[data-pill="telegram"]').textContent()).toBe(TG_PILL);
+      expect(await tgCard.locator('[data-note="telegram"]').textContent()).toBe("Telegram 발송이 꺼져 있습니다 — VM 에서 sudo g9crm tg send on 을 한 뒤 승인하세요 (꺼져 있는 동안 승인은 VM 이 거절, 반려는 됩니다)");
+      expect(await tgCard.textContent()).not.toContain("24시간");
+      expect(await page.locator('article[data-dispatch="dsp-0001"] .chan').textContent()).toBe("WhatsApp");
+      expect(await page.locator('article[data-dispatch="dsp-0001"] [data-note="telegram"]').count()).toBe(0);
+
+      // 대화: the contact row - name and the id's last four digits, the chip, the newest line (a staff reply)
+      await page.click('nav button[data-tab="chat"]');
+      const row = page.locator('button.contact[data-customer="cus-4"]');
+      expect(await row.locator("strong").textContent()).toBe(`${TG_NAME} TG …1234`);
+      expect(await row.locator(".chan").textContent()).toBe("Telegram");
+      expect(await row.locator(".last").textContent()).toBe("Telegram (직원): We will check, [NAME].");
+      expect(await row.locator(".meta").textContent()).not.toContain("창");
+      expect(await page.locator('button.contact[data-customer="cus-1"] .chan').textContent()).toBe("WhatsApp");
+      // 창 열림 leaves the Telegram customer out; the search finds it by the id's last four digits
+      await page.click('button.chip[data-filter="window"]');
+      expect(await ids()).toEqual(["cus-1", "cus-2"]);
+      await page.click('button.chip[data-filter="all"]');
+      await page.fill("#chatSearch", "1234");
+      expect(await ids()).toEqual(["cus-4"]);
+      await page.fill("#chatSearch", "");
+
+      // the thread: chip and tail in the header, the Telegram pill, the composer off with the Telegram reason
+      await page.click('button.contact[data-customer="cus-4"]');
+      const thread = page.locator("section.thread");
+      expect(await thread.getAttribute("aria-label")).toBe(`${TG_NAME} 대화`);
+      expect(await thread.locator(".thread-head .chan").textContent()).toBe("Telegram");
+      expect(await thread.locator(".thread-head .who .muted").textContent()).toBe("러시아어 · TG …1234");
+      expect(await thread.locator('.thread-head [data-pill="telegram"]').textContent()).toBe(TG_PILL);
+      expect(await page.locator("#draftText").isDisabled()).toBe(true);
+      expect(await page.locator("#draftSend").isDisabled()).toBe(true);
+      expect(await page.locator("#draftText").getAttribute("placeholder")).toBe(TG_COMPOSER);
+      expect(await thread.locator(".winline").textContent()).toBe(TG_COMPOSER);
+      // the staff reply's label, the marks
+      expect(await thread.locator('.msgrow[data-message="msg-104"] .bmeta').textContent()).toContain("Telegram (직원)");
+      expect(await thread.locator('.msgrow[data-message="msg-101"] .mark').allTextContents()).toEqual(["수정됨"]);
+      expect(await thread.locator('.msgrow[data-message="msg-103"] .mark').allTextContents()).toEqual(["삭제됨"]);
+      expect(await thread.locator('.msgrow[data-message="msg-103"]').getAttribute("class")).toContain("deleted");
+      expect(await thread.locator('.msgrow[data-message="msg-103"] .bubble').textContent()).toBe("wrong chat, sorry"); // kept, marked
+      // the info pane: a Telegram row instead of the number, no window
+      const info = page.locator("aside.info");
+      const kv = await info.locator("dl.kv").textContent();
+      expect(kv).toContain("TelegramTG …1234 · Business 연결");
+      expect(kv).toContain("발송꺼짐 — VM 에서 sudo g9crm tg send on");
+      for (const part of [await thread.textContent(), await info.textContent()]) {
+        for (const x of ["WhatsApp", "휴대폰", "템플릿", "24시간"]) expect(part, x).not.toContain(x);
+      }
+      // a WhatsApp customer's thread is as before
+      await page.click('button.contact[data-customer="cus-1"]');
+      expect(await thread.locator(".winline").textContent()).toContain("24시간 창 열림 · 23시간 남음");
+      expect(await thread.locator(".thread-head .chan").textContent()).toBe("WhatsApp");
+      expect(await page.locator("#draftText").isDisabled()).toBe(false);
+
+      // 메시지 로그: the chip, the staff reply per channel, the marks
+      await page.click('nav button[data-tab="messages"]');
+      const line = (id: string) => page.locator(`li.msg[data-message="${id}"] .line1`);
+      expect(await line("msg-101").locator(".chan").textContent()).toBe("Telegram");
+      expect(await line("msg-101").locator(".mark").allTextContents()).toEqual(["수정됨"]);
+      expect(await line("msg-103").locator(".mark").allTextContents()).toEqual(["삭제됨"]);
+      expect(await line("msg-104").locator(".dir").textContent()).toBe("Telegram (직원)");
+      expect(await line("msg-104").locator(".who").textContent()).toBe(`${TG_NAME} TG …1234`);
+      expect(await line("msg-005").locator(".dir").textContent()).toBe("휴대폰 앱 · 이력");
+      expect(await line("msg-001").locator(".chan").textContent()).toBe("WhatsApp");
+      expect(await line("msg-001").locator(".mark").count()).toBe(0);
+
+      // 고객 로그: the staff reply per channel, the marks
+      await page.click('nav button[data-tab="logs"]');
+      await page.click('#logList button.contact[data-customer="cus-4"]');
+      const detail = page.locator(".log-detail");
+      expect(await detail.locator("h3").first().textContent()).toBe(`${TG_NAME} TG …1234`);
+      expect(await detail.locator('li.tl-item[data-log="msg"] .tl-top > span').allTextContents()).toEqual(["담당자 답장 (Telegram)", "고객 메시지", "고객 메시지"]);
+      expect(await detail.locator('li.tl-item[data-log="msg"] .mark').allTextContents()).toEqual(["삭제됨", "수정됨"]);
+
+      // 문의·검색: the source label and the customer with its tail
+      await page.click('nav button[data-tab="inquiries"]');
+      const head = page.locator('li[data-inquiry="inq-0002"] .head');
+      expect(await head.locator(".dir").textContent()).toBe("Telegram");
+      expect(await head.locator(".who").textContent()).toBe(`${TG_NAME} TG …1234`);
+
+      // no raw channel value anywhere; markup stays text
+      expect(await page.textContent("main")).not.toMatch(/\b(?:telegram|whatsapp)\b/);
+      expect(await page.evaluate(() => ({ xss: (window as unknown as Record<string, unknown>).__xss ?? null, tags: document.querySelectorAll("main img, main script, main b").length }))).toEqual({ xss: null, tags: 0 });
+      expect(await noHorizontalScroll(page)).toBe(true);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("Telegram on a 390 px phone: the thread opens from the list with its chip and the disabled composer, without sideways scroll", async () => {
+    seed(gcs, telegramState());
+    const { page, problems } = await open(390);
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-4"]');
+      expect(await page.locator("section.thread .thread-head .chan").textContent()).toBe("Telegram");
+      expect(await page.locator("#draftSend").isDisabled()).toBe(true);
+      expect(await noHorizontalScroll(page)).toBe(true);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("Telegram senders (TGAPI-5 · SCR-2): the account's automatic message and the bot's are not staff replies; a customer's automatic reply is marked and suggests no deal", async () => {
+    seed(gcs, telegramSendersState());
+    const { page, problems } = await open(1440);
+    const AUTO_TITLE = "고객 계정이 자동으로 보낸 메시지(부재 · 인사 · 예약) — 문의로 만들지 않습니다";
+    try {
+      // 대화: the newest line names the automatic message, not staff
+      await page.click('nav button[data-tab="chat"]');
+      expect(await page.locator('button.contact[data-customer="cus-4"] .last').textContent()).toBe("Telegram (자동 · 예약): Hello! Thanks for writing to G9. We reply within a day.");
+      await page.click('button.contact[data-customer="cus-4"]');
+      const thread = page.locator("section.thread");
+      const bmeta = (id: string) => thread.locator(`.msgrow[data-message="${id}"] .bmeta`).textContent();
+      expect(await bmeta("msg-107")).toContain("Telegram (자동 · 예약)");
+      expect(await bmeta("msg-106")).toContain("Telegram (봇)");
+      expect(await bmeta("msg-104")).toContain("Telegram (직원)");
+      for (const id of ["msg-107", "msg-106"]) expect(await bmeta(id), id).not.toContain("직원");
+      // the customer's account answered by itself: a mark (with what it means), and no deal suggested from it
+      const auto = thread.locator('.msgrow[data-message="msg-105"] .mark');
+      expect(await auto.allTextContents()).toEqual(["자동 응답"]);
+      expect(await auto.getAttribute("title")).toBe(AUTO_TITLE);
+      expect(await thread.locator('.msgrow[data-message="msg-101"] .mark').allTextContents()).toEqual(["수정됨"]);
+      expect(await page.locator('[data-suggest="msg-105"]').count()).toBe(0);
+      expect(await page.locator('[data-suggest="msg-101"]').count()).toBe(1); // the customer's own inquiry still is
+      // 메시지 로그: the sender in the direction column, the mark on the customer's automatic reply
+      await page.click('nav button[data-tab="messages"]');
+      const line = (id: string) => page.locator(`li.msg[data-message="${id}"] .line1`);
+      expect(await line("msg-107").locator(".dir").textContent()).toBe("Telegram (자동 · 예약)");
+      expect(await line("msg-106").locator(".dir").textContent()).toBe("Telegram (봇)");
+      expect(await line("msg-104").locator(".dir").textContent()).toBe("Telegram (직원)");
+      expect(await line("msg-105").locator(".dir").textContent()).toBe("수신");
+      expect(await line("msg-105").locator(".mark").allTextContents()).toEqual(["자동 응답"]);
+      expect(await line("msg-001").locator(".mark").count()).toBe(0);
+      // 고객 로그: titles per sender, newest first; the marks
+      await page.click('nav button[data-tab="logs"]');
+      await page.click('#logList button.contact[data-customer="cus-4"]');
+      const detail = page.locator(".log-detail");
+      expect(await detail.locator('li.tl-item[data-log="msg"] .tl-top > span').allTextContents()).toEqual(["자동 · 예약 메시지 (Telegram)", "봇 메시지 (Telegram)", "담당자 답장 (Telegram)", "고객 메시지", "고객 메시지", "고객 메시지"]);
+      expect(await detail.locator('li.tl-item[data-log="msg"] .mark').allTextContents()).toEqual(["자동 응답", "삭제됨", "수정됨"]);
+      expect(await noHorizontalScroll(page)).toBe(true);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("Telegram: a customer's automatic reply as the newest message - the contact list's last line says '자동 응답: ', a customer's own message has no prefix", async () => {
+    seed(gcs, telegramAutoReplyLastState());
+    const { page, problems } = await open(1440);
+    const last = (id: string) => page.locator(`button.contact[data-customer="${id}"] .last`).textContent();
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      // its first line, after the mark's word (lastLine)
+      expect(await last("cus-4")).toBe("자동 응답: I am away until Monday.");
+      // the customers' own newest messages keep no prefix: a text, an attachment without text
+      expect(await last("cus-2")).toBe("please send engine photos, my number is [전화번호]");
+      expect(await last("cus-3")).toBe("(사진)");
+      // stored done, it adds nothing to 미처리 (the badge counts msg-105 - kept open -, msg-103 and msg-101); its bubble has the mark
+      expect(await page.locator('button.contact[data-customer="cus-4"] .badge').textContent()).toBe("3");
+      await page.click('button.contact[data-customer="cus-4"]');
+      expect(await page.locator('section.thread .msgrow[data-message="msg-108"] .mark').allTextContents()).toEqual(["자동 응답"]);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  /* ── kit 0.10.0: 바이어 (ERP buyers, buyers.json) in the 대화 tab ── */
+  it("바이어 (kit 0.10.0): the [대화 | 바이어] switch lists every ERP buyer - code · country · name, the chips, the six sorts kept in this browser, search; markup as text", async () => {
+    seed(gcs, buyerState());
+    const { page, problems } = await open(1440);
+    const row = (code: string) => page.locator(`#buyerList button.contact[data-buyer="${code}"]`);
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      expect(await page.locator('.seg button[data-chat-mode="chat"]').getAttribute("aria-pressed")).toBe("true");
+      await buyerMode(page);
+      expect(await page.locator('.seg button[data-chat-mode="buyer"]').getAttribute("aria-pressed")).toBe("true");
+      expect(await page.locator("section.inbox h2").textContent()).toBe("바이어5");
+      // 국가별 by default: the Korean names in Korean order, then a code with no country
+      expect(await page.locator("#buyerSort").inputValue()).toBe("country");
+      expect(await page.locator("#buyerSort option").allTextContents()).toEqual(["국가별", "이름 ↑", "이름 ↓", "최근 계약", "계약 금액", "장기 재고"]);
+      expect(await buyerOrder(page)).toEqual([UZ, GE, KZ, AE, OLD]);
+      // a row: the code, country · name, then WA · TG (dashed: a number or contact only, no customer) · 미수 · 진행 · the stock band
+      expect(await row(KZ).locator(".top strong").textContent()).toBe(KZ);
+      expect(await row(KZ).locator(".last").textContent()).toBe("카자흐스탄 · TEST BUYER");
+      expect(await row(KZ).locator(".meta > *").allTextContents()).toEqual(["WA", "TG", "미수 15,000,000원", "진행 1", "장기 45일"]);
+      expect(await row(KZ).locator('[data-chip="wa"]').getAttribute("class")).toBe("chan ch-whatsapp");
+      expect(await row(KZ).locator('[data-chip="tg"]').getAttribute("class")).toBe("chan ch-telegram reach");
+      expect(await row(AE).locator(".meta > *").allTextContents()).toEqual(["WA", "TG", "미수 16,000,000원", "진행 1", "악성 71일"]);
+      expect(await row(AE).locator('[data-chip="wa"]').getAttribute("class")).toBe("chan ch-whatsapp reach");
+      expect(await row(AE).locator('[data-chip="tg"]').getAttribute("class")).toBe("chan ch-telegram");
+      expect(await row(AE).locator('[data-band="bad"]').getAttribute("title")).toBe("재고일(입고부터, 출고 전) — 관심 30일 · 장기 40일 · 악성 60일 이상");
+      expect(await row(GE).locator(".meta > *").allTextContents()).toEqual(["WA", "미수 30,000,000원", "진행 1", "관심 36일"]);
+      expect(await row(UZ).locator(".meta > *").allTextContents()).toEqual(["WA"]);
+      expect(await row(OLD).locator(".last").textContent()).toBe("OLD BUYER 7");
+      expect(await row(OLD).locator(".meta > *").count()).toBe(0);
+      // the six sorts, empty values last
+      for (const [sort, codes] of [
+        ["name_asc", [AE, GE, KZ, OLD, UZ]], ["name_desc", [UZ, OLD, KZ, GE, AE]], ["recent", [GE, KZ, AE, OLD, UZ]],
+        ["amount", [KZ, GE, AE, OLD, UZ]], ["stock", [AE, KZ, GE, OLD, UZ]], ["country", [UZ, GE, KZ, AE, OLD]],
+      ] as const) {
+        await page.selectOption("#buyerSort", sort);
+        expect(await buyerOrder(page), sort).toEqual(codes);
+      }
+      // kept in this browser: after a reload the list comes back in the last order chosen
+      await page.selectOption("#buyerSort", "stock");
+      await page.reload();
+      await page.waitForFunction(() => document.querySelector("#updated")?.textContent?.startsWith("갱신 "));
+      await buyerMode(page);
+      expect(await page.locator("#buyerSort").inputValue()).toBe("stock");
+      expect(await buyerOrder(page)).toEqual([AE, KZ, GE, OLD, UZ]);
+      // 찾기: code, name, country, a number with or without its spaces, messenger, alias
+      for (const [q, codes] of [["uz.", [UZ]], ["demo", [GE]], ["카자흐", [KZ]], ["7700", [KZ]], ["+971 50", [AE]], ["@demo_motors", [GE]], ["almaty", [KZ]], ["old 7", [OLD]]] as const) {
+        await page.fill("#buyerSearch", q);
+        expect(await buyerOrder(page), q).toEqual(codes);
+      }
+      await page.fill("#buyerSearch", "nobody here");
+      expect(await page.textContent("#buyerList")).toBe("조건에 맞는 바이어가 없습니다");
+      await page.fill("#buyerSearch", "");
+      expect(await buyerOrder(page)).toHaveLength(5);
+      // back to 대화: the customers
+      await page.click('.seg button[data-chat-mode="chat"]');
+      expect(await page.locator("button.contact[data-customer]").count()).toBe(4);
+      // 요약: the ERP mirror and the company Telegram account, and the state file
+      await page.click('nav button[data-tab="summary"]');
+      expect(await page.locator('[data-card="buyers"] dl > *').allTextContents()).toEqual([
+        "ERP 원장", "재고관리대장_원장_마감_20261010.json · 마감 2026-10-10 · 불러온 시각 2026-10-10 18:30", "ERP 바이어 · 계약", "5명 · 6건",
+        "Telegram 계정 (MTProto)", "G9 Office @g9_office_test …0001 · 연결됨", "Telegram 연락처", "맞춰 본 시각 2026-10-11 11:00 · 확인할 후보 2건", "Telegram 발송", "꺼짐 — VM 에서 sudo g9crm tg send on"]);
+      expect(await page.textContent("#tab-summary")).toContain("바이어 (ERP)만든 시각 2026-10-11 11:59");
+      expect(await noXss(page)).toEqual({ xss: null, tags: 0 });
+      expect(await noHorizontalScroll(page)).toBe(true);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("바이어: with the browser's storage blocked the list starts 국가별, still sorts, and nothing fails", async () => {
+    seed(gcs, buyerState());
+    const blocked = (p: any) => p.addInitScript(() => {
+      Object.defineProperty(window, "localStorage", { configurable: true, get() { throw new DOMException("storage blocked", "SecurityError"); } });
+    });
+    const { page, problems } = await open(1440, blocked);
+    try {
+      expect(await page.evaluate(() => { try { return typeof window.localStorage; } catch { return "blocked"; } })).toBe("blocked");
+      await buyerMode(page);
+      expect(await page.locator("#buyerSort").inputValue()).toBe("country");
+      await page.selectOption("#buyerSort", "amount");
+      expect(await buyerOrder(page)).toEqual([KZ, GE, AE, OLD, UZ]);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("바이어 selected: its customers' messages merged by time with channel chips, [Telegram 에서 열기] · [WhatsApp 에서 열기] (new tab), '아직 대화가 없습니다', the composer off · no Telegram · on (BUYER_TG_DRAFT)", async () => {
+    // cus-3 (WhatsApp) linked to AE by hand as well: the conversation of two channels
+    const two = (send: boolean): CloudState => {
+      const st = buyerState({ telegramSend: send });
+      for (const b of st.buyers.buyers) if (b.code === AE) b.customers = [...b.customers, { customer_id: "cus-3", channel: "whatsapp", how: "manual" }];
+      return { ...st, customers: { ...st.customers, customers: st.customers.customers.map((c) => (c.customer_id === "cus-3" ? { ...c, buyer_code: AE, buyer_how: "manual" as const, phone_full: "+996000000303", buyer_in_erp: true } : c)) } };
+    };
+    seed(gcs, two(false));
+    const { page, problems } = await open(1440);
+    const thread = page.locator("section.thread");
+    const link = (open: string) => thread.locator(`.thread-head a[data-open="${open}"]`);
+    try {
+      await buyerMode(page);
+      await page.click(`#buyerList button[data-buyer="${AE}"]`);
+      expect(await thread.getAttribute("data-thread-buyer")).toBe(AE);
+      expect(await thread.locator(".thread-head .who").textContent()).toBe(`${AE}EXAMPLE TRADING · UAE · 이어진 고객 2명`);
+      // both customers' messages and the CRM's drafts, oldest first, each with its channel
+      expect(await thread.locator("[data-message], [data-dispatch-bubble]").evaluateAll((els: Element[]) => els.map((e) => e.getAttribute("data-message") ?? e.getAttribute("data-dispatch-bubble")))).toEqual(
+        ["msg-005", "msg-004", "draft-tg-04", "draft-tg-03", "draft-tg-02", "msg-109", "msg-101", "msg-103", "msg-104", "dsp-0003"]); // draft-tg-01: its echo msg-109 stands for it
+      for (const [id, chan] of [["msg-005", "WhatsApp"], ["msg-004", "WhatsApp"], ["msg-109", "Telegram"], ["msg-101", "Telegram"], ["msg-104", "Telegram"]] as const) {
+        expect(await thread.locator(`[data-message="${id}"] .bmeta .chan`).textContent(), id).toBe(chan);
+      }
+      expect(await thread.locator('[data-dispatch-bubble="draft-tg-02"] .bmeta .chan').textContent()).toBe("Telegram");
+      // the links: no username - the contact's number; WhatsApp from the ERP number; a new tab, no opener
+      expect(await link("telegram").getAttribute("href")).toBe("https://t.me/+971500000001");
+      expect(await link("whatsapp").getAttribute("href")).toBe("https://wa.me/971500000001");
+      for (const open of ["telegram", "whatsapp"]) {
+        expect(await link(open).getAttribute("target"), open).toBe("_blank");
+        expect(await link(open).getAttribute("rel"), open).toBe("noopener");
+      }
+      expect([await link("telegram").textContent(), await link("whatsapp").textContent()]).toEqual(["Telegram 에서 열기", "WhatsApp 에서 열기"]);
+      // Telegram sending is off: why, the links again, nothing to type
+      const composer = page.locator('.composer[data-composer="buyer"]');
+      expect(await composer.locator(".winline").getAttribute("data-why")).toBe("off");
+      expect(await composer.locator(".winline").textContent()).toBe("Telegram 발송 꺼짐 — VM 에서 sudo g9crm tg send on");
+      expect(await composer.locator("a[data-open]").count()).toBe(2);
+      expect(await page.locator("#draftText").isDisabled()).toBe(true);
+      expect(await page.locator("#draftSend").isDisabled()).toBe(true);
+      // a username link
+      await page.click(`#buyerList button[data-buyer="${KZ}"]`);
+      expect(await link("telegram").getAttribute("href")).toBe("https://t.me/kz_test_buyer");
+      expect(await link("whatsapp").getAttribute("href")).toBe("https://wa.me/77000000101");
+      // no conversation yet: the same links under '아직 대화가 없습니다' (no contact: the ERP number for Telegram too)
+      await page.click(`#buyerList button[data-buyer="${UZ}"]`);
+      const none = thread.locator('[data-empty="buyer-thread"]');
+      expect(await none.locator("div").first().textContent()).toBe("아직 대화가 없습니다");
+      expect(await none.locator("a[data-open]").evaluateAll((els: Element[]) => els.map((e) => e.getAttribute("href")))).toEqual(["https://t.me/+998900000001", "https://wa.me/998900000001"]);
+      // no number with a country code in the ERP: nothing to open
+      await page.click(`#buyerList button[data-buyer="${OLD}"]`);
+      expect(await thread.locator("a[data-open]").count()).toBe(0);
+      expect(await none.textContent()).toBe("아직 대화가 없습니다열 수 있는 메신저가 없습니다 — ERP 에 국가 번호가 있는 전화 · 메신저가 없음");
+
+      // TG_SEND_ENABLED on (the VM's next files): a buyer with Telegram gets a draft box
+      seed(gcs, two(true));
+      await page.click("#refresh");
+      await page.click(`#buyerList button[data-buyer="${UZ}"]`);
+      await composer.locator('.winline[data-why="none"]').waitFor({ timeout: 5000 });
+      expect(await composer.locator(".winline").textContent()).toBe("Telegram 연결 없음 — 이 바이어와 이어진 Telegram 연락처 · 고객이 없습니다");
+      expect(await page.locator("#draftText").isDisabled()).toBe(true);
+      await page.click(`#buyerList button[data-buyer="${KZ}"]`);
+      expect(await composer.locator(".winline").textContent()).toBe("Telegram — 승인 뒤 회사 Telegram 계정으로 보냅니다 · Telegram 고객은 처음 보낼 때 만듭니다");
+      await page.click(`#buyerList button[data-buyer="${AE}"]`);
+      expect(await composer.locator(".winline").textContent()).toBe(`Telegram — 승인 뒤 회사 Telegram 계정으로 보냅니다 · 받는 고객 ${TG_NAME} TG …1234`);
+      expect(await composer.locator("a[data-open]").count()).toBe(0);
+      expect(await composer.locator(".composer-foot").textContent()).toBe(" CRM 이 쓴 메시지는 발송 승인 뒤에만 나갑니다 (Telegram 발송 켜짐)");
+      // empty is refused on the page; then BUYER_TG_DRAFT, and the box empties once the VM answers
+      const before = gcs.names("requests/").length;
+      await page.click("#draftSend");
+      await composer.locator(".status.fail", { hasText: "보낼 메시지를 입력하세요" }).waitFor();
+      expect(gcs.names("requests/")).toHaveLength(before);
+      await page.fill("#draftText", "  The Camry is booked for Friday's ship.  ");
+      expect(await page.textContent("#draftCount")).toBe("42 / 1000자");
+      await page.click("#draftSend");
+      await composer.locator(".status.wait", { hasText: "VM 처리 대기" }).waitFor();
+      const draft = lastReq();
+      expect(draft).toMatchObject({ kind: "BUYER_TG_DRAFT", buyer_code: AE, text: "The Camry is booked for Friday's ship.", actor: OWNER });
+      expect(Object.keys(draft).sort()).toEqual(["actor", "at", "buyer_code", "gs_version", "id", "kind", "schema_version", "text"]);
+      answer(draft);
+      await composer.locator(".status.ok", { hasText: "승인 요청을 올렸습니다 — 발송 승인에서 승인" }).waitFor({ timeout: 5000 });
+      await expect.poll(() => page.inputValue("#draftText"), { timeout: 5000 }).toBe("");
+      expect(await noXss(page)).toEqual({ xss: null, tags: 0 });
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("the buyer card: 바이어 정보 | 계약 내역 | 대차 내역, read-only; 'ERP 마감 … 기준 · 불러온 시각 …' and [지금 불러오기] (ERP_SYNC); a failed import; no ERP folder", async () => {
+    seed(gcs, buyerState());
+    const { page, problems } = await open(1440);
+    const card = page.locator(`aside.info [data-buyer-card="${KZ}"]`);
+    const buttons = () => card.locator("button").evaluateAll((bs: Element[]) => bs.map((b) => b.getAttribute("data-btab") ?? b.getAttribute("data-act")));
+    try {
+      await buyerMode(page);
+      await page.click(`#buyerList button[data-buyer="${KZ}"]`);
+      expect(await card.locator("[data-erp-line]").textContent()).toBe("ERP 마감 2026-10-10 기준 · 불러온 시각 2026-10-10 18:30");
+      expect(await card.locator("button[data-btab]").allTextContents()).toEqual(["바이어 정보", "계약 내역", "대차 내역"]);
+      expect(await card.locator('button[data-btab="info"]').getAttribute("aria-pressed")).toBe("true");
+      // 바이어 정보
+      expect(await card.locator("dl[data-buyer-info] > *").allTextContents()).toEqual([
+        "바이어 코드", KZ, "국가", "카자흐스탄 (KZ)", "이름", "TEST BUYER", "전화", "+7 700 000 0101", "메신저", "WhatsApp +7 700 000 0101", "이메일", "kz.buyer@example.com",
+        "별칭", "TEST BUYER ALMATY", "Telegram", "ID 7000000101 · +77000000101 · CRM 고객 없음 (처음 보낼 때 만듦)"]);
+      expect(await card.textContent()).toContain("계약 3 · 진행 1 · 완납 1 · 종결 1");
+      expect(await card.locator('ul.linked li[data-linked="cus-1"]').textContent()).toBe(`WhatsApp${XSS_NAME} …0101전화번호로 자동대화`);
+      // read-only: no field at all; the only buttons are [지금 불러오기], the tabs and the linked customer's [대화]
+      expect(await card.locator("input, textarea, select").count()).toBe(0);
+      expect(await buttons()).toEqual(["erp-sync", "info", "contracts", "ledger", "linked-chat"]);
+      // 계약 내역: newest first; the VIN's last six only, KRW (and USD when the ERP has it), the stock days of a car not shipped
+      await card.locator('button[data-btab="contracts"]').click();
+      expect(await card.locator('button[data-btab="contracts"]').getAttribute("aria-pressed")).toBe("true");
+      const table = card.locator('table[data-table="contracts"]');
+      expect(await table.locator("th").allTextContents()).toEqual(["계약서 번호", "계약일", "차량 (모델 · 연식)", "VIN 끝 6", "금액", "받은 금액", "미수", "상태", "재고일 / 구간", "출고일"]);
+      expect(await cells(table.locator("tbody tr"))).toEqual([
+        ["G9_20261005-1정식 01차", "2026-10-05", "Kia Sorento · 2021", "A10001", "25,000,000원", "10,000,000원", "15,000,000원", "진행", "45일 · 장기", "—"],
+        ["G9_20260901-2정식 02차", "2026-09-01", "Hyundai Tucson · 2019", "B20002", "18,000,000원USD 13,500.50", "18,000,000원", "0원", "완납", "—", "2026-09-25"],
+        ["—P/I", "2026-07-15", "Hyundai Porter II · 2018", "C30003", "12,000,000원", "0원", "0원", "종결 · 파기", "—", "—"],
+      ]);
+      expect(await buttons()).toEqual(["erp-sync", "info", "contracts", "ledger"]);
+      // 대차 내역: the totals, then only the contracts with money still owed
+      await card.locator('button[data-btab="ledger"]').click();
+      expect(await card.locator("[data-ledger]").textContent()).toBe("청구 합계43,000,000원입금 합계28,000,000원미수15,000,000원최근 입금일2026-10-08");
+      expect(await cells(card.locator('table[data-table="unpaid"] tbody tr'))).toEqual([["G9_20261005-1", "Kia Sorento · 2021", "25,000,000원", "10,000,000원", "15,000,000원", "2026-10-08"]]);
+      expect(await card.locator("input, textarea, select").count()).toBe(0);
+      // a buyer with nothing owed
+      await page.click(`#buyerList button[data-buyer="${OLD}"]`);
+      expect(await page.textContent(`aside.info [data-buyer-card="${OLD}"] [data-btab-body]`)).toContain("미수가 없습니다");
+      expect(await page.textContent(`aside.info [data-buyer-card="${OLD}"] .person`)).toContain("비표준 코드");
+      await page.click(`#buyerList button[data-buyer="${KZ}"]`);
+
+      // [지금 불러오기] → ERP_SYNC (nothing but the kind)
+      await page.click("#erpSync");
+      await card.locator(".erp-line .status.wait").waitFor();
+      expect(await page.locator("#erpSync").isDisabled()).toBe(true);
+      const req = lastReq();
+      expect(Object.keys(req).sort()).toEqual(["actor", "at", "gs_version", "id", "kind", "schema_version"]);
+      expect(req).toMatchObject({ kind: "ERP_SYNC", actor: OWNER });
+      answer(req);
+      await card.locator(".erp-line .status.ok", { hasText: "ERP 원장 불러오기를 요청했습니다 — 다음 갱신 때 반영됩니다" }).waitFor({ timeout: 5000 });
+      // the VM's next file: the import failed - the reason; the mirror is still shown
+      const st = buyerState();
+      gcs.put("state/buyers.json", { ...st.buyers, erp: { ...st.buyers.erp, status: "failed", error: "폴더를 CRM 서비스 계정에 공유했는지 확인" } });
+      await page.click("#refresh");
+      await card.locator("[data-erp-error]").waitFor({ timeout: 5000 });
+      expect(await card.locator("[data-erp-error]").textContent()).toBe("불러오지 못함 — 폴더를 CRM 서비스 계정에 공유했는지 확인 (이전에 불러온 원장을 보여 줍니다)");
+      expect(await card.locator("[data-erp-line]").textContent()).toBe("ERP 마감 2026-10-10 기준 · 불러온 시각 2026-10-10 18:30"); // the last good mirror
+      expect(await card.locator('table[data-table="unpaid"]').count()).toBe(1);
+      // an import that went through but was cut to size: the VM's note
+      const sizeNote = "화면에는 최근 바이어 2,000명(전체 2,104명)만 보냅니다";
+      gcs.put("state/buyers.json", { ...st.buyers, erp: { ...st.buyers.erp, error: sizeNote } });
+      await page.click("#refresh");
+      await card.locator("[data-erp-error]", { hasText: sizeNote }).waitFor({ timeout: 5000 });
+      expect(await card.locator("[data-erp-error]").textContent()).toBe(sizeNote);
+      expect(await card.locator("[data-erp-error]").getAttribute("class")).toBe("note");
+      // no ERP folder and no buyers: what to do on the VM, no import button
+      gcs.put("state/buyers.json", { ...st.buyers, erp: { ...st.buyers.erp, configured: false, file_name: null, close_date: null, imported_at: null, status: null, buyers: 0, contracts: 0 }, buyers: [], candidates: [] });
+      await page.click("#refresh");
+      await page.locator('#buyerList [data-empty="buyers"]').waitFor({ timeout: 5000 });
+      expect(await page.textContent('#buyerList [data-empty="buyers"]')).toBe("바이어가 없습니다 — VM 에서 sudo g9crm erp drive <폴더>");
+      expect(await page.textContent("section.thread")).toBe("바이어가 없습니다 — VM 에서 sudo g9crm erp drive <폴더>");
+      expect(await page.textContent('aside.info [data-erp="off"]')).toBe("ERP 원장 연결 전 — VM 에서 sudo g9crm erp drive <폴더>");
+      expect(await page.locator("#erpSync").count()).toBe(0);
+      expect(await page.locator("section.inbox h2").textContent()).toBe("바이어0");
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("대화: a customer linked to a buyer shows the buyer card under its card and [연결 해제] (BUYER_UNLINK); an unlinked one [바이어 연결] (BUYER_LINK); the whole number or Telegram id only on a linked card (Q91)", async () => {
+    seed(gcs, buyerState());
+    const { page, problems } = await open(1440);
+    const info = page.locator("aside.info");
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-1"]');
+      expect(await page.locator('button.contact[data-customer="cus-1"] .bcode').textContent()).toBe(KZ);
+      expect(await page.locator('div.chat[data-mode="chat"]').getAttribute("class")).toContain("wide-info");
+      // linked by its number: the whole number on the card, the buyer card under the customer card (before the deals)
+      expect(await info.locator("dd[data-reach]").getAttribute("data-reach")).toBe("full");
+      expect(await info.locator("dd[data-reach]").textContent()).toBe("+77000000101");
+      expect(await info.locator("[data-buyer-link]").textContent()).toBe(`${KZ} · 전화번호로 자동`);
+      expect(await info.locator("h3").allTextContents()).toEqual(["고객 정보", "바이어 (ERP)연결 해제", "이어진 고객1", "거래1새 거래", "관계 한눈에", "고객 메모"]);
+      const card = info.locator(`[data-buyer-card="${KZ}"]`);
+      expect(await card.locator("[data-erp-line]").textContent()).toBe("ERP 마감 2026-10-10 기준 · 불러온 시각 2026-10-10 18:30");
+      expect(await card.locator('a[data-open="telegram"]').getAttribute("href")).toBe("https://t.me/kz_test_buyer");
+      expect(await card.locator('ul.linked li[data-linked="cus-1"] button').count()).toBe(0); // this customer itself
+      await card.locator('button[data-btab="contracts"]').click();
+      expect(await card.locator('table[data-table="contracts"] tbody tr').count()).toBe(3);
+      await card.locator('button[data-btab="info"]').click();
+      // [연결 해제]: asked first, then BUYER_UNLINK
+      await info.locator('[data-act="buyer-unlink"]').click();
+      expect(await page.textContent("#dlg p")).toBe(`${XSS_NAME} …0101 ↔ ${KZ}`);
+      await page.click('[data-act="buyer-unlink-save"]');
+      await info.locator(".status.wait").first().waitFor();
+      expect(lastReq()).toMatchObject({ kind: "BUYER_UNLINK", customer_id: "cus-1", actor: OWNER });
+      expect(Object.keys(lastReq()).sort()).toEqual(["actor", "at", "customer_id", "gs_version", "id", "kind", "schema_version"]);
+      expect(await info.locator('[data-act="buyer-unlink"]').isDisabled()).toBe(true);
+      // not linked: the last four digits only, no buyer card; [바이어 연결] → search → pick → BUYER_LINK
+      await page.click('button.contact[data-customer="cus-2"]');
+      expect(await info.locator("dd[data-reach]").textContent()).toBe("…0202");
+      expect(await info.locator("dd[data-reach]").getAttribute("data-reach")).toBe("tail");
+      expect(await info.locator("[data-buyer-card]").count()).toBe(0);
+      expect(await page.locator('div.chat[data-mode="chat"]').getAttribute("class")).not.toContain("wide-info");
+      await info.locator('[data-act="buyer-link"]').click();
+      expect(await page.locator("#blList button[data-pick-buyer]").count()).toBe(5);
+      expect(await page.locator('[data-act="buyer-link-save"]').isDisabled()).toBe(true);
+      await page.fill("#blSearch", "998");
+      expect(await page.locator("#blList button[data-pick-buyer]").evaluateAll((els: Element[]) => els.map((e) => e.getAttribute("data-pick-buyer")))).toEqual([UZ]);
+      await page.click(`#blList button[data-pick-buyer="${UZ}"]`);
+      expect(await page.locator(`#blList button[data-pick-buyer="${UZ}"]`).getAttribute("aria-pressed")).toBe("true");
+      await page.click('[data-act="buyer-link-save"]');
+      await info.locator(".status.wait").first().waitFor();
+      expect(lastReq()).toMatchObject({ kind: "BUYER_LINK", customer_id: "cus-2", buyer_code: UZ, actor: OWNER });
+      // a Telegram customer linked by the company account's contact: its whole Telegram id
+      await page.click('button.contact[data-customer="cus-4"]');
+      expect(await info.locator("dd[data-reach]").textContent()).toBe("ID 7000001234 · Business 연결");
+      expect(await info.locator("[data-buyer-link]").textContent()).toBe(`${AE} · Telegram 연락처`);
+      expect(await noXss(page)).toEqual({ xss: null, tags: 0 });
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("Telegram contacts to confirm: the banner in 바이어, the dialog (name · masked number · → buyer · score, markup as text, no username, never the whole number or the Telegram id), [연결] TG_CONTACT_LINK and [아님] TG_CONTACT_DISMISS", async () => {
+    seed(gcs, buyerState());
+    const { page, problems } = await open(1440);
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      expect(await page.locator('[data-act="candidates"]').count()).toBe(0);
+      await buyerMode(page);
+      expect(await page.textContent('[data-act="candidates"]')).toBe("Telegram 연락처 확인 2건");
+      await page.click('[data-act="candidates"]');
+      expect(await page.textContent("#dlgTitle")).toBe("Telegram 연락처 확인 2건");
+      const first = page.locator('#dlg li[data-candidate="7000000201"]');
+      const second = page.locator('#dlg li[data-candidate="7000000202"]');
+      // R5 L1: an unconfirmed contact keeps the last-4 rule (Q91) - the VM's masked number, as text
+      expect(await first.locator(".line1").textContent()).toBe("Test Buyer Almaty+7 … 0201");
+      expect(await first.locator("[data-phone-hint]").textContent()).toBe("+7 … 0201");
+      expect(await first.locator(".line2").textContent()).toBe(`→${KZ}TEST BUYER · 카자흐스탄이름 유사도 91%`);
+      expect(await second.locator(".line1").textContent()).toBe(`${CAND_NAME}전화 없음`);
+      expect(await second.locator(".line2").textContent()).toBe(`→${AE}EXAMPLE TRADING · UAE이름 유사도 87%`);
+      for (const s of ["tb_almaty_test", "77000000201", "7000000201", "7000000202"]) expect(await page.textContent("#dlg"), s).not.toContain(s);
+      // [연결] confirms the candidate for its buyer
+      await first.locator('[data-act="cand-link"]').click();
+      await first.locator(".status.wait").waitFor();
+      const linkReq = lastReq();
+      expect(linkReq).toMatchObject({ kind: "TG_CONTACT_LINK", tg_user_id: "7000000201", buyer_code: KZ, actor: OWNER });
+      expect(Object.keys(linkReq).sort()).toEqual(["actor", "at", "buyer_code", "gs_version", "id", "kind", "schema_version", "tg_user_id"]);
+      expect(await first.locator('[data-act="cand-dismiss"]').isDisabled()).toBe(true);
+      // [아님] → TG_CONTACT_DISMISS; the VM's next file lists only the one left
+      await second.locator('[data-act="cand-dismiss"]').click();
+      await second.locator(".status.wait").waitFor();
+      const dismiss = lastReq();
+      expect(dismiss).toMatchObject({ kind: "TG_CONTACT_DISMISS", tg_user_id: "7000000202" });
+      expect(dismiss).not.toHaveProperty("buyer_code");
+      const st = buyerState();
+      gcs.put("state/buyers.json", { ...st.buyers, candidates: st.buyers.candidates.slice(0, 1) });
+      answer(dismiss);
+      await page.locator("#dlgTitle", { hasText: "Telegram 연락처 확인 1건" }).waitFor({ timeout: 5000 });
+      expect(await page.locator("#dlg li[data-candidate]").count()).toBe(1);
+      await page.click('#dlg button[aria-label="닫기"]');
+      expect(await page.textContent('[data-act="candidates"]')).toBe("Telegram 연락처 확인 1건");
+      // a hint that is not masked (whole digits, or markup around them) is cut to its last four on the screen too
+      gcs.put("state/buyers.json", { ...st.buyers, candidates: [{ ...st.buyers.candidates[0]!, phone_hint: "+7 700 000 0201" }, { ...st.buyers.candidates[1]!, phone_hint: "<b>+971</b> 50 000 0202" }] });
+      await page.click("#refresh");
+      await page.locator('[data-act="candidates"]', { hasText: "2건" }).waitFor({ timeout: 5000 });
+      await page.click('[data-act="candidates"]');
+      expect(await page.locator("#dlg [data-phone-hint]").allTextContents()).toEqual(["… 0201", "… 0202"]);
+      expect(await noXss(page)).toEqual({ xss: null, tags: 0 });
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("deals and the ERP (Q94, suggestions only): the badge, [ERP 계약 연결] (DEAL_ERP_LINK), the suggested stage opening the stage dialog filled for a won deal - only dated for a dollar deal", async () => {
+    seed(gcs, buyerState());
+    const { page, problems } = await open(1440);
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-4"]');
+      const d15 = page.locator('aside.info .deal-card[data-deal="D-0015"]');
+      expect(await d15.locator("[data-erp-badge]").textContent()).toBe("ERP G9_20260820-1 · 진행 · 미수 16,000,000원");
+      expect(await d15.locator("[data-stage-hint] p").textContent()).toBe("ERP: 입금 확인 — 단계 7 로?");
+      expect(await d15.locator("[data-hint-facts]").textContent()).toBe("ERP 받은 금액 5,000,000원 · 입금일 2026-08-25");
+      expect(await d15.locator('[data-act="erp-link"]').count()).toBe(0);
+      // the suggestion fills the existing stage dialog: a won deal that recorded nothing yet gets the whole ERP figure (its add_krw) and the payment day
+      await d15.locator('[data-act="hint-stage"]').click();
+      expect(await page.textContent("#dlgTitle")).toBe("거래 단계 반영");
+      expect([await page.inputValue("#stTo"), await page.inputValue("#stAmount"), await page.inputValue("#stPaid")]).toEqual(["7", "5000000", "2026-08-25"]);
+      expect(await page.textContent("#dlg [data-erp-note]")).toBe("ERP 제안 — 입금 확인 · ERP 받은 금액 5,000,000원 · 2026-08-25 · 확인한 뒤 반영하세요");
+      await page.click('[data-act="stage-save"]');
+      await d15.locator(".status.wait").waitFor();
+      expect(await d15.locator('[data-act="hint-stage"]').isDisabled()).toBe(true);
+      const stage = lastReq();
+      expect(stage).toMatchObject({ kind: "DEAL_STAGE", deal_id: "D-0015", stage: 7, amount: 5_000_000, paid_on: "2026-08-25" });
+      answer(stage, false, "7단계(입금 확인)에서 거래가 이미 바뀌었습니다");
+      await d15.locator(".status.fail", { hasText: "실패: 7단계(입금 확인)에서 거래가 이미 바뀌었습니다" }).waitFor({ timeout: 5000 });
+      // a dollar deal: the won amount is shown as text, not put in the dialog (which adds it to what the deal received)
+      await page.click('button.contact[data-customer="cus-3"]');
+      const d09 = page.locator('aside.info .deal-card[data-deal="D-0009"]');
+      expect(await d09.locator("[data-erp-badge]").textContent()).toBe("ERP G9_20260712-1 · 진행 · 미수 9,000,000원");
+      expect(await d09.locator("[data-hint-facts]").textContent()).toBe("ERP 받은 금액 3,000,000원 · 입금일 2026-07-20 — 원화 금액이라 단계 창에는 넣지 않습니다");
+      await d09.locator('[data-act="hint-stage"]').click();
+      expect([await page.inputValue("#stTo"), await page.inputValue("#stAmount"), await page.inputValue("#stPaid")]).toEqual(["7", "", "2026-07-20"]);
+      expect(await page.textContent("#dlg [data-erp-note]")).toBe("ERP 제안 — 입금 확인 · ERP 받은 금액 3,000,000원 · 2026-07-20 — ERP 금액은 원화입니다, 거래 통화(USD)로 적으세요 · 확인한 뒤 반영하세요");
+      await page.click('#dlg button[aria-label="닫기"]');
+      // a deal with no currency yet is not taken for won either
+      await page.click('button.contact[data-customer="cus-2"]');
+      const d07 = page.locator('aside.info .deal-card[data-deal="D-0007"]');
+      expect(await d07.locator("[data-hint-facts]").textContent()).toBe("ERP 받은 금액 1,000,000원 · 입금일 2026-10-01 — 원화 금액이라 단계 창에는 넣지 않습니다");
+      await d07.locator('[data-act="hint-stage"]').click();
+      expect([await page.inputValue("#stTo"), await page.inputValue("#stAmount"), await page.inputValue("#stPaid")]).toEqual(["7", "", "2026-10-01"]);
+      expect(await page.textContent("#dlg [data-erp-note]")).toBe("ERP 제안 — 입금 확인 · ERP 받은 금액 1,000,000원 · 2026-10-01 — ERP 금액은 원화입니다, 거래 통화로 적으세요 · 확인한 뒤 반영하세요");
+      await page.click('#dlg button[aria-label="닫기"]');
+      // contracts of the buyer no deal holds yet: [ERP 계약 연결] → pick one → DEAL_ERP_LINK
+      await page.click('button.contact[data-customer="cus-1"]');
+      const d12 = page.locator('aside.info .deal-card[data-deal="D-0012"]');
+      expect(await d12.locator("[data-erp-badge]").count()).toBe(0);
+      expect(await d12.locator("[data-stage-hint]").count()).toBe(0);
+      await d12.locator('[data-act="erp-link"]').click();
+      expect(await page.locator("#dlg label[data-contract]").allTextContents()).toEqual(["G9_20261005-1 · 2026-10-05 · Kia Sorento · 25,000,000원", "G9_20260901-2 · 2026-09-01 · Hyundai Tucson · 18,000,000원"]);
+      expect(await page.locator('[data-act="erp-link-save"]').isDisabled()).toBe(true);
+      await page.locator('#dlg label[data-contract="G9_20260901-2"]').click();
+      await page.click('[data-act="erp-link-save"]');
+      await d12.locator(".status.wait").waitFor();
+      const link = lastReq();
+      expect(link).toMatchObject({ kind: "DEAL_ERP_LINK", deal_id: "D-0012", contract_no: "G9_20260901-2", actor: OWNER });
+      expect(Object.keys(link).sort()).toEqual(["actor", "at", "contract_no", "deal_id", "gs_version", "id", "kind", "schema_version"]);
+      answer(link);
+      await d12.locator(".status.ok", { hasText: "ERP 계약을 거래에 연결했습니다" }).waitFor({ timeout: 5000 });
+      // 거래 진행: the badge and the suggestion on the tile (text only), the deal dialog with its money line and the suggestion
+      await page.click('nav button[data-tab="deals"]');
+      const tile = page.locator('button.deal-tile[data-deal="D-0015"]');
+      expect(await tile.locator("[data-erp-badge]").textContent()).toBe("ERP G9_20260820-1 · 진행 · 미수 16,000,000원");
+      expect(await tile.locator("[data-tile-hint]").textContent()).toBe("ERP 제안 — 단계 7 입금 확인");
+      expect(await tile.locator("button").count()).toBe(0);
+      await tile.click();
+      expect(await page.textContent("#dlg [data-erp-badge]")).toBe("ERP G9_20260820-1 · 진행 · 미수 16,000,000원받은 금액 5,000,000원 · 출고 전");
+      await page.click('#dlg [data-act="hint-stage"]');
+      expect(await page.inputValue("#stTo")).toBe("7");
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("Telegram sending (kit 0.10.0): the drafts' send states, the CRM's own message (origin crm) shown as the CRM's; with TG_SEND_ENABLED on, the pill, composer (MESSAGE_DRAFT) and approval card allow it", async () => {
+    seed(gcs, buyerState());
+    const { page, problems } = await open(1440);
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-4"]');
+      const thread = page.locator("section.thread");
+      const bubble = (id: string) => thread.locator(`[data-dispatch-bubble="${id}"]`);
+      expect(await bubble("draft-tg-02").getAttribute("data-send-state")).toBe("queued");
+      expect(await bubble("draft-tg-02").locator(".bmeta").textContent()).toBe("직접 작성 · 보낼 차례 · 11:30");
+      expect(await bubble("draft-tg-03").locator(".bmeta").textContent()).toBe("직접 작성 · 보내는 중 · 11:20");
+      // sent and delivered back by the Business bot: the company account's copy (msg-109) stands for it - one bubble, not two
+      expect(await bubble("draft-tg-01").count()).toBe(0);
+      expect(await bubble("draft-tg-04").locator(".bmeta").textContent()).toBe("직접 작성 · 보내지 못함: 상대가 메시지를 받지 않습니다 (개인정보 설정) · 11:10");
+      expect(await bubble("draft-tg-04").getAttribute("class")).toBe("msgrow out approved failed");
+      expect(await bubble("dsp-0003").getAttribute("data-send-state")).toBeNull();
+      // the company account's copy of the sent message: the CRM's, not 'Telegram (직원)'
+      const echo = thread.locator('.msgrow[data-message="msg-109"]');
+      expect(await echo.getAttribute("class")).toBe("msgrow out crm");
+      expect(await echo.locator(".bmeta").textContent()).toBe("CRM · 11:45");
+      await page.click('nav button[data-tab="messages"]');
+      expect(await page.textContent('li.msg[data-message="msg-109"] .dir')).toBe("발신");
+      await page.click('nav button[data-tab="logs"]');
+      await page.click('#logList button.contact[data-customer="cus-4"]');
+      const detail = page.locator(".log-detail");
+      expect(await detail.locator('li.tl-item[data-log="msg"] .tl-top > span').allTextContents()).toEqual(["담당자 답장 (Telegram)", "고객 메시지", "고객 메시지", "CRM 발송"]);
+      expect(await detail.locator('li.tl-item[data-log="disp"] .tl-top > span').allTextContents()).toEqual([
+        "직접 작성 메시지 — 승인 대기", "직접 작성 메시지 — 보냄 · 11:45", "직접 작성 메시지 — 보낼 차례", "직접 작성 메시지 — 보내는 중", "직접 작성 메시지 — 보내지 못함: 상대가 메시지를 받지 않습니다 (개인정보 설정)"]);
+
+      // TG_SEND_ENABLED on - only customers.json changes (channels): the approval card follows too
+      await page.click('nav button[data-tab="approvals"]');
+      const tgCard = page.locator('article[data-dispatch="dsp-0003"]');
+      expect(await tgCard.locator('[data-note="telegram"]').textContent()).toContain("Telegram 발송이 꺼져 있습니다");
+      gcs.put("state/customers.json", buyerState({ telegramSend: true }).customers);
+      await page.click("#refresh");
+      await tgCard.locator('[data-note="telegram"]', { hasText: "Telegram — 승인하면 회사 Telegram 계정으로 이 내용 그대로 보냅니다" }).waitFor({ timeout: 5000 });
+      expect(await page.textContent("#tab-approvals .page-head")).toContain("Telegram 은 켜져 있어 승인한 메시지를 회사 Telegram 계정으로 보냅니다.");
+      expect(await tgCard.locator('[data-pill="telegram"]').textContent()).toBe(TG_PILL_ON);
+      await tgCard.locator('button[data-act="approve"]').click();
+      await tgCard.locator(".status.wait").waitFor();
+      expect(lastReq()).toMatchObject({ kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0003" });
+      // 대화: the pill, the box open with the Telegram line (no window), MESSAGE_DRAFT
+      await page.click('nav button[data-tab="chat"]');
+      expect(await thread.locator('.thread-head [data-pill="telegram"]').textContent()).toBe(TG_PILL_ON);
+      expect(await page.locator("#draftText").isDisabled()).toBe(false);
+      expect(await page.locator("#draftText").getAttribute("placeholder")).toBe(TG_COMPOSER_ON);
+      expect(await thread.locator(".winline").textContent()).toBe(TG_COMPOSER_ON);
+      expect(await thread.locator(".composer-foot").textContent()).toBe(" CRM 이 쓴 메시지는 발송 승인 뒤에만 나갑니다 (Telegram 발송 켜짐)");
+      expect(await page.locator("aside.info > dl.kv").textContent()).toContain("발송승인 뒤 회사 Telegram 계정으로");
+      for (const x of ["WhatsApp", "휴대폰", "템플릿", "24시간"]) expect(await thread.textContent(), x).not.toContain(x);
+      await page.fill("#draftText", "Your Camry ships on Friday.");
+      await page.click("#draftSend");
+      await page.locator(".composer .status.wait").waitFor();
+      expect(lastReq()).toMatchObject({ kind: "MESSAGE_DRAFT", customer_id: "cus-4", text: "Your Camry ships on Friday." });
+      // a WhatsApp customer is as before (its 24-hour window)
+      await page.click('button.contact[data-customer="cus-1"]');
+      expect(await thread.locator(".winline").textContent()).toContain("24시간 창 열림 · 23시간 남음");
+      expect(await thread.locator(".composer-foot").textContent()).toBe(" CRM 이 쓴 메시지는 발송 승인 뒤에만 나갑니다 (지금은 발송 꺼짐)");
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("Telegram sending (kit 0.10.0): a sent draft keeps its bubble ('보냄 · hh:mm') until the company account's copy comes back", async () => {
+    const st = buyerState();
+    st.messages.messages = st.messages.messages.filter((m) => m.message_id !== "msg-109");
+    seed(gcs, st);
+    const { page, problems } = await open(1440);
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-4"]');
+      const bubble = page.locator('section.thread [data-dispatch-bubble="draft-tg-01"]');
+      expect(await bubble.getAttribute("data-send-state")).toBe("sent");
+      expect(await bubble.locator(".bmeta").textContent()).toBe("직접 작성 · 보냄 · 11:45");
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("바이어 on a 390 px phone: the list, the conversation with its links, the buyer card over it - no sideways scroll", async () => {
+    seed(gcs, buyerState());
+    const { page, problems } = await open(390);
+    try {
+      await buyerMode(page);
+      expect(await page.locator("section.thread").isVisible()).toBe(false);
+      expect(await noHorizontalScroll(page)).toBe(true);
+      await page.click(`#buyerList button[data-buyer="${KZ}"]`);
+      expect(await page.locator("section.inbox").isVisible()).toBe(false);
+      for (const open of ["telegram", "whatsapp"]) expect(await page.locator(`section.thread .thread-head a[data-open="${open}"]`).isVisible(), open).toBe(true);
+      expect(await page.locator("#draftText").isVisible()).toBe(true);
+      expect(await noHorizontalScroll(page)).toBe(true);
+      await page.click('section.thread [data-act="info"]');
+      await page.click('aside.info button[data-btab="contracts"]');
+      expect(await page.locator('aside.info table[data-table="contracts"]').isVisible()).toBe(true);
+      expect(await noHorizontalScroll(page)).toBe(true);
+      await page.click('aside.info button[data-btab="ledger"]');
+      expect(await noHorizontalScroll(page)).toBe(true);
+      await page.click('aside.info button[aria-label="바이어 정보 닫기"]');
+      await page.click('section.thread button[aria-label="바이어 목록으로"]');
+      expect(await page.locator("#buyerList").isVisible()).toBe(true);
+      // the candidates dialog fits too
+      await page.click('[data-act="candidates"]');
+      expect(await noHorizontalScroll(page)).toBe(true);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("바이어 links take only checked values: markup or another scheme in a username or number gives no such link; the code and name stay text", async () => {
+    const st = buyerState();
+    const base = st.buyers.buyers.find((b) => b.code === UZ)!;
+    const evil: CloudBuyer = { ...base, code: `ZZ.<img src=x onerror="window.__xss=7">`, name: "<b>EVIL</b>", iso: null, country: null, phone: "javascript:alert(1)", whatsapp: "javascript:alert(1)", telegram: { user_id: "7000000999", username: "x/../../evil", phone: "+1 (555) <b>", customer_id: null } };
+    const odd: CloudBuyer = { ...base, code: "ZZ.ODD NAME", name: "ODD NAME", iso: null, country: null, whatsapp: null, telegram: { user_id: "7000000998", username: "bad name", phone: "+7 700 000 0909", customer_id: null } };
+    seed(gcs, { ...st, buyers: { ...st.buyers, buyers: [...st.buyers.buyers, evil, odd] } });
+    const { page, problems } = await open(1440);
+    try {
+      await buyerMode(page);
+      await page.locator("#buyerList button.contact", { hasText: "ZZ.<img" }).click();
+      expect(await page.locator("section.thread .thread-head .who strong").textContent()).toBe(evil.code);
+      expect(await page.locator("section.thread a[data-open]").count()).toBe(0);
+      await page.locator("#buyerList button.contact", { hasText: "ZZ.ODD NAME" }).click();
+      expect(await page.locator("section.thread .thread-head a[data-open]").evaluateAll((els: Element[]) => els.map((e) => e.getAttribute("href")))).toEqual(["https://t.me/+77000000909"]);
+      const hrefs: string[] = await page.locator("a[href]").evaluateAll((els: Element[]) => els.map((e) => e.getAttribute("href") ?? ""));
+      for (const h of hrefs) expect(h).toMatch(/^https:\/\/(t\.me\/(\+[0-9]{7,15}|[A-Za-z0-9_]{1,64})|wa\.me\/[0-9]{7,15})$/);
+      expect(await noXss(page)).toEqual({ xss: null, tags: 0 });
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("the ERP stage hint fills in only what a won deal has not recorded (add_krw) - never the ERP figure on top of an earlier deposit (R5 M1)", async () => {
+    // D-0015 (won) recorded the 5,000,000 deposit at stage 7; the ERP now says the contract is paid in full: 21,000,000.
+    // add_krw: what is left to add (the VM sends null when nothing is; undefined here = a hint without the field)
+    const paid = (received: number, add: number | null | undefined): CloudState => {
+      const st = buyerState();
+      const hint = { to: 10 as const, why: "완납 확인" as const, amount_krw: 21_000_000, ...(add === undefined ? {} : { add_krw: add }), date: "2026-10-01" };
+      return {
+        ...st,
+        customers: {
+          ...st.customers,
+          deals: st.customers.deals.map((d) => (d.deal_id !== "D-0015" ? d : {
+            ...d, stage: 8, received_amount: received,
+            erp: { contract_no: "G9_20260820-1", status: "완납" as const, received_krw: 21_000_000, unpaid_krw: 0, paid_date: "2026-10-01", shipped: false, out_date: null },
+            stage_hint: hint as CloudCustomers["deals"][number]["stage_hint"],
+          })),
+        },
+      };
+    };
+    seed(gcs, paid(5_000_000, 16_000_000));
+    const { page, problems } = await open(1440);
+    const d15 = page.locator('aside.info .deal-card[data-deal="D-0015"]');
+    const dialog = async () => [await page.inputValue("#stTo"), await page.inputValue("#stAmount"), await page.inputValue("#stPaid")];
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-4"]');
+      expect(await d15.locator("[data-stage-hint] p").textContent()).toBe("ERP: 완납 확인 — 단계 10 로?");
+      expect(await d15.locator("[data-hint-facts]").textContent()).toBe("ERP 받은 금액 21,000,000원 — 거래에 이미 5,000,000원 · 더할 금액 16,000,000원 · 완납일 2026-10-01");
+      await d15.locator('[data-act="hint-stage"]').click();
+      expect(await dialog()).toEqual(["10", "16000000", "2026-10-01"]);
+      expect(await page.textContent("#dlg [data-erp-note]")).toBe("ERP 제안 — 완납 확인 · ERP 받은 금액 21,000,000원 — 거래에 이미 5,000,000원 · 더할 금액 16,000,000원 · 2026-10-01 · 확인한 뒤 반영하세요");
+      await page.click('[data-act="stage-save"]');
+      await d15.locator(".status.wait").waitFor();
+      // the deal ends at the ERP's 21,000,000 (5,000,000 + 16,000,000), not 26,000,000
+      expect(lastReq()).toMatchObject({ kind: "DEAL_STAGE", deal_id: "D-0015", stage: 10, amount: 16_000_000, paid_on: "2026-10-01" });
+      answer(lastReq());
+      await d15.locator(".status.ok").waitFor({ timeout: 5000 });
+      // the deal already holds the whole figure (add_krw null): nothing to add, the amount box stays empty (the VM's next
+      // files; the answer's own refreshes may land first, so wait for the text)
+      const facts = () => d15.locator("[data-hint-facts]").textContent();
+      for (const [received, add, text] of [
+        [21_000_000, null, "ERP 받은 금액 21,000,000원 — 거래에 이미 21,000,000원 · 더할 금액 없음 · 완납일 2026-10-01"],
+        [22_000_000, -1_000_000, "ERP 받은 금액 21,000,000원 — 거래에 이미 22,000,000원 · 더할 금액 없음 · 완납일 2026-10-01"],
+        // a hint without add_krw (another VM version): the ERP figure as text only - still never in the box
+        [5_000_000, undefined, "ERP 받은 금액 21,000,000원 · 완납일 2026-10-01"],
+      ] as const) {
+        seed(gcs, paid(received, add));
+        await page.click("#refresh");
+        await expect.poll(facts, { timeout: 5000 }).toBe(text);
+        await d15.locator('[data-act="hint-stage"]').click();
+        expect(await dialog(), text).toEqual(["10", "", "2026-10-01"]);
+        await page.click('#dlg button[aria-label="닫기"]');
+      }
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("a long buyer list (R5 M2): pages of 200 with [더 보기], search and sort over every buyer, the selected buyer kept in the list; picks, card tabs and refreshes keep the list's and the info pane's place, the minute timer leaves 바이어 alone until the day turns", async () => {
+    seed(gcs, longState());
+    const { page, problems } = await open(1440, (p) => p.clock.install({ time: FIXTURE_NOW }));
+    const rows = () => page.locator("#buyerList button.contact[data-buyer]").count();
+    const more = page.locator('#buyerList [data-act="buyer-more"]');
+    const same = () => page.evaluate(() => (document.querySelector("#buyerList") as unknown as Record<string, unknown>).__same === true);
+    try {
+      await buyerMode(page);
+      expect(await page.locator("section.inbox h2").textContent()).toBe("바이어455");
+      expect(await rows()).toBe(200);
+      expect(await more.textContent()).toBe("더 보기 (255명 남음)");
+      // search and sort are over every buyer, not only the page shown
+      await page.fill("#buyerSearch", "page buyer 0420");
+      expect(await buyerOrder(page)).toEqual(["KZ.PAGE BUYER 0420"]);
+      await page.fill("#buyerSearch", "");
+      await page.selectOption("#buyerSort", "name_desc");
+      expect((await buyerOrder(page)).slice(0, 4)).toEqual([UZ, OLD, KZ, "KZ.PAGE BUYER 0449"]);
+      await page.selectOption("#buyerSort", "country");
+      // [더 보기]: the next page where the list is
+      await more.click();
+      expect(await rows()).toBe(400);
+      expect(await more.textContent()).toBe("더 보기 (55명 남음)");
+      // a buyer of the second page: the list does not jump back to its top - nor is it drawn again (the same rows, one marked)
+      await page.locator(`#buyerList button[data-buyer="${DEEP}"]`).scrollIntoViewIfNeeded();
+      const listTop = (await place(page)).list;
+      expect(listTop).toBeGreaterThan(10_000);
+      await page.evaluate(() => { (document.querySelector("#buyerList") as unknown as Record<string, unknown>).__same = true; });
+      await page.click(`#buyerList button[data-buyer="${DEEP}"]`);
+      expect(await page.locator(`#buyerList button[data-buyer="${DEEP}"]`).getAttribute("aria-pressed")).toBe("true");
+      expect(await page.locator('#buyerList button.contact[aria-pressed="true"]').count()).toBe(1);
+      expect((await place(page)).list).toBe(listTop);
+      // the card's tab, then the pane scrolled: both kept across the VM's next files (the list drawn again for them)
+      await page.click('aside.info button[data-btab="contracts"]');
+      expect(await place(page)).toEqual({ list: listTop, info: 0 });
+      expect(await same()).toBe(true);
+      await page.evaluate(() => { document.querySelector("#tab-chat aside.info")!.scrollTop = 400; });
+      seed(gcs, longState());
+      await refreshed(page);
+      expect(await same()).toBe(false);
+      expect(await place(page)).toEqual({ list: listTop, info: 400 });
+      expect(await rows()).toBe(400);
+      expect(await inView(page, DEEP)).toBe(true);
+      expect(await page.locator('aside.info button[data-btab="contracts"]').getAttribute("aria-pressed")).toBe("true");
+      // the minute timer: nothing counts down in 바이어, so no redraw ...
+      await page.evaluate(() => { (document.querySelector("#buyerList") as unknown as Record<string, unknown>).__same = true; });
+      await page.clock.runFor(61_000);
+      expect(await same()).toBe(true);
+      // ... until the day turns (오늘 · 어제): redrawn, in the same place
+      await page.clock.setFixedTime(new Date(FIXTURE_NOW.getTime() + 86_400_000));
+      await page.clock.runFor(61_000);
+      expect(await same()).toBe(false);
+      expect(await place(page)).toEqual({ list: listTop, info: 400 });
+      // a later import puts 150 buyers before the selected one (row 303 → 453, past the 400 drawn): it stays in the list
+      seed(gcs, longState(150));
+      await refreshed(page);
+      expect(await rows()).toBe(600);
+      expect(await page.locator(`#buyerList button[data-buyer="${DEEP}"]`).getAttribute("aria-pressed")).toBe("true");
+      expect(await more.textContent()).toBe("더 보기 (5명 남음)");
+      // another sort or search starts again at the first page, from the top (the selected buyer, row 453, comes with 더 보기)
+      await page.selectOption("#buyerSort", "name_asc");
+      expect((await place(page)).list).toBe(0);
+      expect(await rows()).toBe(200);
+      expect(await page.locator(`#buyerList button[data-buyer="${DEEP}"]`).count()).toBe(0);
+      expect(await page.locator("section.thread").getAttribute("data-thread-buyer")).toBe(DEEP);
+      await page.evaluate(() => { document.querySelector("#buyerList")!.scrollTop = 5000; });
+      // 대화 keeps its own list's place across a refresh and the minute's redraw (its windows count down); back in 바이어, the same
+      await page.click('.seg button[data-chat-mode="chat"]');
+      await page.evaluate(() => { document.querySelector("#contacts")!.scrollTop = 1500; });
+      const contacts = () => page.evaluate(() => Math.round(document.querySelector("#contacts")!.scrollTop));
+      expect(await contacts()).toBe(1500);
+      seed(gcs, longState());
+      await refreshed(page);
+      expect(await contacts()).toBe(1500);
+      await page.evaluate(() => { (document.querySelector("#contacts") as unknown as Record<string, unknown>).__same = true; });
+      await page.clock.runFor(61_000);
+      expect(await page.evaluate(() => (document.querySelector("#contacts") as unknown as Record<string, unknown>).__same === true)).toBe(false);
+      expect(await contacts()).toBe(1500);
+      await page.click('.seg button[data-chat-mode="buyer"]');
+      expect((await place(page)).list).toBe(5000);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("a long buyer list on a 390 px phone (R5 M2): back from a buyer's conversation - with a refresh there - the list is where it was; no sideways scroll", async () => {
+    seed(gcs, longState());
+    const { page, problems } = await open(390);
+    try {
+      await buyerMode(page);
+      await page.evaluate(() => { document.querySelector("#buyerList")!.scrollTop = 6000; });
+      const top = (await place(page)).list;
+      expect(top).toBe(6000);
+      expect(await noHorizontalScroll(page)).toBe(true);
+      // a tap on the row at the top of the list (as it is: no scrolling it into view first)
+      const code: string = await page.evaluate(() => {
+        const ul = document.querySelector("#buyerList")!, r = ul.getBoundingClientRect();
+        const b = document.elementFromPoint(r.left + 40, r.top + 60)!.closest("button.contact") as HTMLButtonElement;
+        b.click();
+        return b.getAttribute("data-buyer")!;
+      });
+      expect(await page.locator("section.inbox").isVisible()).toBe(false);
+      seed(gcs, longState());
+      await refreshed(page);
+      await page.click('section.thread button[aria-label="바이어 목록으로"]');
+      expect((await place(page)).list).toBe(top);
+      expect(await page.evaluate(() => {
+        const ul = document.querySelector("#buyerList")!, r = ul.getBoundingClientRect();
+        return document.elementFromPoint(r.left + 40, r.top + 60)!.closest("button.contact")!.getAttribute("data-buyer");
+      })).toBe(code);
+      expect(await noHorizontalScroll(page)).toBe(true);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("the ERP line (R5 L3 · L4): [지금 불러오기] only with the Drive folder (erp.folder); a failed first import speaks of no earlier ledger; no buyers.json at all (a VM before 0.10.0) says which kit lists buyers", async () => {
+    const st = buyerState();
+    // the mirror came from a file (sudo g9crm erp import <파일>): no folder for ERP_SYNC to read
+    seed(gcs, { ...st, buyers: { ...st.buyers, erp: { ...st.buyers.erp, folder: false } } });
+    const { page, problems } = await open(1440);
+    const info = page.locator("aside.info");
+    try {
+      await buyerMode(page);
+      await page.click(`#buyerList button[data-buyer="${KZ}"]`);
+      expect(await info.locator("[data-erp-line]").textContent()).toBe("ERP 마감 2026-10-10 기준 · 불러온 시각 2026-10-10 18:30");
+      expect(await page.locator("#erpSync").count()).toBe(0);
+      expect(await info.locator('.erp-line [data-erp-folder="off"]').textContent()).toBe("Drive 폴더가 설정되어 있지 않습니다 — VM 에서 sudo g9crm erp drive <폴더 URL 또는 ID>");
+      expect(await noHorizontalScroll(page)).toBe(true);
+      // the folder set (the VM's next file): [지금 불러오기] and no such line
+      gcs.put("state/buyers.json", st.buyers);
+      await refreshed(page);
+      expect(await page.locator("#erpSync").count()).toBe(1);
+      expect(await info.locator("[data-erp-folder]").count()).toBe(0);
+      // the first import of all failed: there is no earlier ledger to speak of
+      gcs.put("state/buyers.json", { ...st.buyers, erp: { ...st.buyers.erp, file_name: null, close_date: null, imported_at: null, status: "failed", error: "폴더를 CRM 서비스 계정에 공유했는지 확인", buyers: 0, contracts: 0 }, buyers: [], candidates: [] });
+      await refreshed(page);
+      expect(await info.locator("[data-erp-line]").textContent()).toBe("ERP 마감 원장 없음");
+      expect(await info.locator("[data-erp-error]").textContent()).toBe("불러오지 못함 — 폴더를 CRM 서비스 계정에 공유했는지 확인");
+      expect(await page.locator("#erpSync").count()).toBe(1);
+      // a VM before kit 0.10.0 writes no buyers.json: not a missing ERP folder
+      gcs.objects.delete("state/buyers.json");
+      await refreshed(page);
+      expect(await page.textContent('#buyerList [data-empty="buyers"]')).toBe("VM 키트 0.10.0 이상에서 바이어 목록이 나옵니다");
+      expect(await page.textContent("section.thread")).toBe("VM 키트 0.10.0 이상에서 바이어 목록이 나옵니다");
+      expect(await page.textContent("aside.info")).toBe("바이어 (ERP)VM 키트 0.10.0 이상에서 바이어 목록이 나옵니다");
+      expect(await page.textContent("#tab-chat")).not.toContain("erp drive");
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("대화 (R5 L5): a linked buyer buyers.json does not list - gone from the ERP, or past the screen's newest buyers - and a customer unlinked by hand (no automatic link again)", async () => {
+    const st = buyerState();
+    const cards = st.customers.customers.map((c) =>
+      c.customer_id === "cus-1" ? { ...c, buyer_code: "KZ.GONE BUYER", buyer_how: "phone" as const, buyer_in_erp: false, phone_full: null }
+      : c.customer_id === "cus-3" ? { ...c, buyer_code: "KZ.OLDER BUYER", buyer_how: "manual" as const, buyer_in_erp: true, phone_full: "+996000000303" }
+      : c.customer_id === "cus-2" ? { ...c, buyer_unlinked: true }
+      : c);
+    seed(gcs, { ...st, customers: { ...st.customers, customers: cards } });
+    const { page, problems } = await open(1440);
+    const info = page.locator("aside.info");
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      // the code is no longer in the ERP mirror: said so, no whole number, [연결 해제] to clear it
+      await page.click('button.contact[data-customer="cus-1"]');
+      expect(await info.locator("[data-buyer-link]").textContent()).toBe("KZ.GONE BUYER · 전화번호로 자동");
+      expect(await info.locator("[data-buyer-missing]").getAttribute("data-buyer-missing")).toBe("erp");
+      expect(await info.locator("[data-buyer-missing]").textContent()).toBe("ERP 원장에 없는 바이어 코드입니다 — ERP 에서 지웠거나 코드가 바뀌었습니다");
+      expect(await info.locator("dd[data-reach]").textContent()).toBe("…0101");
+      expect(await info.locator('[data-act="buyer-unlink"]').count()).toBe(1);
+      expect(await info.locator("[data-buyer-card]").count()).toBe(0);
+      // in the ERP but not among the buyers the screen gets (buyers.json carries the newest 2,000): not 'deleted'
+      await page.click('button.contact[data-customer="cus-3"]');
+      expect(await info.locator("[data-buyer-missing]").getAttribute("data-buyer-missing")).toBe("cut");
+      expect(await info.locator("[data-buyer-missing]").textContent()).toBe("화면 목록(최근 바이어 5명)에 없는 바이어입니다");
+      expect(await info.locator('[data-act="buyer-unlink"]').count()).toBe(1);
+      // unlinked by hand: the VM will not link it again by itself - said next to [바이어 연결]
+      await page.click('button.contact[data-customer="cus-2"]');
+      expect(await info.locator("[data-buyer-unlinked]").textContent()).toBe("손으로 연결 해제함 — 자동 연결 안 함");
+      expect(await info.locator('[data-act="buyer-link"]').isEnabled()).toBe(true);
+      expect(await info.locator("[data-buyer-missing]").count()).toBe(0);
+      // a customer linked to a listed buyer: its card, none of these lines
+      await page.click('button.contact[data-customer="cus-4"]');
+      expect(await info.locator(`[data-buyer-card="${AE}"]`).count()).toBe(1);
+      expect(await info.locator("[data-buyer-missing], [data-buyer-unlinked]").count()).toBe(0);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("amounts the ERP has only in dollars: a contract in progress owes '—' in won - listed under 계약별 미수 (never '미수가 없습니다'), left out of the total - and a deal's ERP badge says 미수 —", async () => {
+    const st = buyerState();
+    for (const b of st.buyers.buyers) {
+      if (b.code !== GE) continue;
+      b.contracts = [{ ...b.contracts[0]!, amount_krw: null, amount_usd: 21_500, received_krw: 0, unpaid_krw: null }];
+      b.totals = { ...b.totals, billed_krw: 0, received_krw: 0, unpaid_krw: 0 };
+    }
+    const deals = st.customers.deals.map((d) => (d.deal_id === "D-0007" && d.erp ? { ...d, erp: { ...d.erp, unpaid_krw: null } } : d));
+    seed(gcs, { ...st, customers: { ...st.customers, deals } });
+    const { page, problems } = await open(1440);
+    const card = page.locator(`aside.info [data-buyer-card="${GE}"]`);
+    try {
+      await buyerMode(page);
+      expect(await page.locator(`#buyerList button[data-buyer="${GE}"] .meta > *`).allTextContents()).toEqual(["WA", "진행 1", "관심 36일"]);
+      await page.click(`#buyerList button[data-buyer="${GE}"]`);
+      await card.locator('button[data-btab="contracts"]').click();
+      expect(await cells(card.locator('table[data-table="contracts"] tbody tr'))).toEqual([
+        ["G9_20261009-1P/I", "2026-10-09", "Hyundai Avante · 2022", "F60006", "—USD 21,500.00", "0원", "—", "진행", "36일 · 관심", "—"]]);
+      await card.locator('button[data-btab="ledger"]').click();
+      expect(await card.locator("[data-ledger]").textContent()).toBe("청구 합계0원입금 합계0원미수0원원화 금액 없는 계약 1건 빼고최근 입금일—");
+      expect(await cells(card.locator('table[data-table="unpaid"] tbody tr'))).toEqual([["G9_20261009-1", "Hyundai Avante · 2022", "—USD 21,500.00", "0원", "—", "—"]]);
+      expect(await card.textContent()).not.toContain("미수가 없습니다");
+      expect(await card.textContent()).toContain("미수 — 는 원화 금액이 없는 계약(USD)이라 원화 미수를 모름");
+      // a deal whose ERP contract has no won amount: 미수 —
+      await page.click('.seg button[data-chat-mode="chat"]');
+      await page.click('button.contact[data-customer="cus-2"]');
+      expect(await page.textContent('aside.info .deal-card[data-deal="D-0007"] [data-erp-badge]')).toBe("ERP G9_20260930-1 · 진행 · 미수 —");
+      await page.click('nav button[data-tab="deals"]');
+      expect(await page.textContent('button.deal-tile[data-deal="D-0007"] [data-erp-badge]')).toBe("ERP G9_20260930-1 · 진행 · 미수 —");
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("요약: the company Telegram account - a service that stopped writing its status (connected null) or failed says why; '로그인 전' only with no account and no error", async () => {
+    const st = buyerState();
+    const account = st.buyers.telegram.account;
+    seed(gcs, { ...st, buyers: { ...st.buyers, telegram: { ...st.buyers.telegram, connected: null, error: TG_STALE_ERROR } } });
+    const { page, problems } = await open(1440);
+    const line = () => page.locator('[data-card="buyers"] dl > *').allTextContents().then((xs: string[]) => xs[xs.indexOf("Telegram 계정 (MTProto)") + 1]);
+    try {
+      await page.click('nav button[data-tab="summary"]');
+      expect(await line()).toBe(`G9 Office @g9_office_test …0001 — ${TG_STALE_ERROR}`);
+      for (const [telegram, text] of [
+        [{ connected: false, account, error: "세션이 끝났습니다 — sudo g9crm cred set tg-user" }, "G9 Office @g9_office_test …0001 · 연결 안 됨 — 세션이 끝났습니다 — sudo g9crm cred set tg-user"],
+        [{ connected: true, account, error: "Telegram 이 계정의 발송을 제한했습니다 (24시간)" }, "G9 Office @g9_office_test …0001 · 연결됨 — Telegram 이 계정의 발송을 제한했습니다 (24시간)"],
+        [{ connected: null, account: null, error: TG_STALE_ERROR }, TG_STALE_ERROR],
+        [{ connected: null, account: null, error: null }, "로그인 전 — VM 에서 sudo g9crm cred set tg-user"],
+      ] as const) {
+        gcs.put("state/buyers.json", { ...st.buyers, telegram: { ...st.buyers.telegram, ...telegram } });
+        await refreshed(page);
+        expect(await line(), text).toBe(text);
+      }
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
 });
 
 /* ── the screen fed by the VM bridge's real export (PGlite -> CloudBridge -> mock GCS over HTTP -> Code.gs) ── */
 const BRIDGE_NOW = new Date("2026-10-11T03:00:00.000Z");
 const XSS_CUSTOMER = `Aziz <img src=x onerror="window.__xss=3">`;
+
+/* ── kit 0.10.0: an ERP day-close import as the mirror holds it (migration 011's tables), the company Telegram account's
+   stored contacts and session status, then the automatic links (buyers/link.ts): seedCloud's C1 (WhatsApp, SEED_PHONE)
+   is UZ.TEST AZIZ by its number; one contact matches AE.EXAMPLE TRADING by phone, another is a name candidate for UZ.
+   Call seedCloud first. Synthetic data only. ── */
+const ERP_UZ = "UZ.TEST AZIZ";
+const ERP_AE = "AE.EXAMPLE TRADING";
+async function seedErp(db: Db, now = BRIDGE_NOW): Promise<void> {
+  await new MessageRepository(db).linkIdentity("wa_id", SEED_PHONE.slice(1), "C1", "2026-10-11T01:00:00Z");
+  const { rows } = await db.query<{ import_id: string }>(
+    `INSERT INTO crm_erp_imports (source, file_name, close_date, imported_at, status, buyers, contracts)
+     VALUES ('file', '재고관리대장_원장_마감_20261010.json', '2026-10-10', '2026-10-10T09:30:00Z', 'ok', 2, 2) RETURNING import_id::text AS import_id`,
+  );
+  const imp = rows[0]!.import_id;
+  await db.query(
+    `INSERT INTO crm_erp_buyers (code, iso, name, phone, messenger, email, phones, aliases, legacy, import_id) VALUES
+       ($1, 'UZ', 'TEST AZIZ', '+998 00 000 4567', NULL, 'aziz.test@example.com', $2::text[], '["AZIZ T"]'::jsonb, false, $5),
+       ($3, 'AE', 'EXAMPLE TRADING', '+971 50 000 0001', 'Telegram', NULL, $4::text[], '[]'::jsonb, false, $5)`,
+    [ERP_UZ, [SEED_PHONE.slice(1)], ERP_AE, ["971500000001"], imp],
+  );
+  await db.query(
+    `INSERT INTO crm_erp_contracts (erp_vid, buyer_code, contract_no, contract_date, model, year, vin_tail, amount_krw, amount_usd, received_krw, last_paid_date,
+                                    status, close_kind, paid_date, in_date, out_date, shipped, doc, import_id) VALUES
+       ('v-1', $1, 'G9_20261001-1', '2026-10-01', 'Kia Sorento', 2021, 'A10001', 25000000, NULL, 10000000, '2026-10-05', '진행', NULL, NULL, '2026-08-27', NULL, false, '정식 01차', $3),
+       ('v-2', $2, 'G9_20260901-1', '2026-09-01', 'Toyota Camry', 2020, 'B20002', 21000000, 15500.00, 21000000, '2026-09-20', '완납', NULL, '2026-09-20', '2026-08-20', '2026-09-25', true, 'P/I', $3)`,
+    [ERP_UZ, ERP_AE, imp],
+  );
+  await db.query(
+    `INSERT INTO crm_tg_account_contacts (user_id, access_hash, phone_e164, first_name, last_name, username, mutual, seen_at) VALUES
+       ('7000000301', '-1234567890123', '971500000001', 'Example', 'Trading', 'example_trading_test', true, $1),
+       ('7000000302', '-1234567890124', '998000000302', 'Test', 'Aziz', NULL, false, $1)`,
+    [now.toISOString()],
+  );
+  await db.query("INSERT INTO crm_tg_account_status (id, data) VALUES (1, $1::jsonb)", [
+    JSON.stringify({ connected: true, account: { first_name: "G9 Office", username: "g9_office_test", user_id_last4: "0001" }, contacts_synced_at: now.toISOString(), error: null }),
+  ]);
+  await relinkBuyers(db, now);
+}
 
 describe("the bridge's real export", () => {
   let db: Db;
@@ -1178,6 +2619,7 @@ describe("the bridge's real export", () => {
   it("has the same fields as the hand-written fixture the screen tests use", async () => {
     await resetTestDb(db);
     await seedCloud(db);
+    await seedTelegram(db); // a Telegram customer in the same export (kit 0.9.0)
     await new CrmRepository(db).recordDispatch({ dispatch_id: "D0", inquiry_id: "Q1", channel: "whatsapp", created_at: "2026-10-11T00:10:00Z", subject: "s", body: "b", recipient_ids: ["C1"], lot_keys: [], currency: "KRW" });
     await new CrmRepository(db).decideDispatch("D0", "rejected", { by: "kim", at: "2026-10-11T00:20:00Z", note: null });
     const deals = new DealRepository(db);
@@ -1199,6 +2641,14 @@ describe("the bridge's real export", () => {
     }
     expect(keys(fake.customers.customers.map((c) => c.counts))).toEqual(keys(real.customers.customers.map((c) => c.counts)));
     expect(real.approvals.pending.map((p) => p.kind).sort()).toEqual(["draft", "offer"]);
+    // the Telegram fixture has the same fields; the real Telegram customer is shown as the fixture's is
+    const tg = telegramState();
+    expect(shape(tg.messages)).toEqual(shape(real.messages));
+    expect(shape(tg.approvals)).toEqual(shape(real.approvals));
+    expect(keys(tg.customers.customers)).toEqual(keys(real.customers.customers));
+    const realTg = real.messages.messages.find((m) => m.channel === "telegram")!;
+    expect(realTg.customer).toMatchObject({ phone_last4: null, tg_last4: "1234", channel: "telegram" });
+    expect(real.customers.customers.find((c) => c.channel === "telegram")).toMatchObject({ phone_last4: null, tg_last4: "1234" });
   });
 
   it("inquiries.json: the fixture's fields are the real export's (stored search, aaa-norm search, test, none)", async () => {
@@ -1228,6 +2678,43 @@ describe("the bridge's real export", () => {
       await aaaGcs.close();
     }
   });
+
+  it("buyers.json and the 0.10.0 fields of customers.json: the fixture's are the real export's; only a linked card carries the whole number (Q91)", async () => {
+    await resetTestDb(db);
+    await seedCloud(db);
+    await seedTelegram(db);
+    await seedErp(db);
+    await new DealRepository(db).create({ customer_id: "C1", title: "쏘렌토", by: "kim", at: "2026-10-11T00:30:00Z" });
+    const real = await buildCloudState(db, { now: () => BRIDGE_NOW, telegramSend: true });
+    const fake = buyerState({ telegramSend: true });
+    const keys = (xs: readonly unknown[]) => [...new Set(xs.flatMap((x) => (x && typeof x === "object" ? Object.keys(x) : [])))].sort();
+    expect(Object.keys(fake.buyers).sort()).toEqual(Object.keys(real.buyers).sort());
+    for (const k of ["erp", "telegram"] as const) expect(Object.keys(fake.buyers[k]).sort(), k).toEqual(Object.keys(real.buyers[k]).sort());
+    expect(keys([fake.buyers.erp.age_bands])).toEqual(keys([real.buyers.erp.age_bands]));
+    expect(keys([fake.buyers.telegram.account])).toEqual(keys([real.buyers.telegram.account]));
+    for (const [name, f, r] of [
+      ["buyers", fake.buyers.buyers, real.buyers.buyers],
+      ["contracts", fake.buyers.buyers.flatMap((b) => b.contracts), real.buyers.buyers.flatMap((b) => b.contracts)],
+      ["totals", fake.buyers.buyers.map((b) => b.totals), real.buyers.buyers.map((b) => b.totals)],
+      ["linked customers", fake.buyers.buyers.flatMap((b) => b.customers), real.buyers.buyers.flatMap((b) => b.customers)],
+      ["telegram", fake.buyers.buyers.map((b) => b.telegram), real.buyers.buyers.map((b) => b.telegram)],
+      ["candidates", fake.buyers.candidates, real.buyers.candidates],
+      ["cards", fake.customers.customers, real.customers.customers],
+      ["deals", fake.customers.deals, real.customers.deals],
+      ["dispatches", fake.customers.dispatches, real.customers.dispatches],
+    ] as const) {
+      expect(keys(r).length, name).toBeGreaterThan(0);
+      expect(keys(f), name).toEqual(keys(r));
+    }
+    expect(Object.keys(fake.customers).sort()).toEqual(Object.keys(real.customers).sort());
+    expect(real.customers.channels).toEqual({ telegram_send: true, whatsapp_send: false });
+    // what the screen shows from it: C1 linked by its number with its whole number, the Telegram customer not linked (last four only)
+    expect(real.buyers.buyers.map((b) => b.code)).toEqual([ERP_AE, ERP_UZ]);
+    expect(real.customers.customers.find((c) => c.customer_id === "C1")).toMatchObject({ buyer_code: ERP_UZ, buyer_how: "phone", phone_full: SEED_PHONE, tg_user_id: null });
+    expect(real.customers.customers.find((c) => c.customer_id === SEED_TG.customer_id)).toMatchObject({ buyer_code: null, buyer_how: null, phone_full: null, tg_user_id: null, tg_last4: "1234" });
+    expect(real.buyers.candidates.map((c) => [c.tg_user_id, c.buyer_code])).toEqual([["7000000302", ERP_UZ]]);
+    expect(real.buyers.erp).toMatchObject({ configured: true, close_date: "2026-10-10", status: "ok" });
+  });
 });
 
 describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
@@ -1240,7 +2727,7 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
   let crmStore: GcsClient;
 
   beforeAll(async () => {
-    browser = await PW!.pw.chromium.launch({ headless: true, ...(PW!.executablePath ? { executablePath: PW!.executablePath } : {}) });
+    browser = await PW!.pw.chromium.launch(LAUNCH);
     db = await openTestDb();
   });
   afterAll(async () => {
@@ -1302,7 +2789,7 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
 
   it("renders the exported approval card and message log, then approves through the VM", async () => {
     const { inbound } = await seedCloud(db, { name: XSS_CUSTOMER });
-    expect(await bridge.runOnce()).toMatchObject({ uploaded: ["approvals", "messages", "inquiries", "customers", "summary"], pending_approvals: 1, messages: 2 });
+    expect(await bridge.runOnce()).toMatchObject({ uploaded: ["approvals", "messages", "inquiries", "customers", "buyers", "summary"], pending_approvals: 1, messages: 2 });
     const { page, problems } = await openPage();
     try {
       // 발송 승인: the exact body, the customer as text, the internal rows
@@ -1387,7 +2874,7 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
     putAaaDay(aaaGcs, AAA_LIVE_DATE);
     const aaa = new AaaNormBackend({ bucket: aaaGcs.bucket, store: new GcsClient({ bucket: aaaGcs.bucket, apiBase: aaaGcs.base, tokens: { token: async () => aaaGcs.token, invalidate: () => {} }, retryDelaysMs: [1, 1] }) });
     const vmBridge = new CloudBridge(db, { store: crmStore, approvers: [OWNER], now: () => BRIDGE_NOW, heartbeatSeconds: 0, log: () => {}, inquiries: new InquiryExporter({ aaa, log: () => {} }) });
-    expect(await vmBridge.runOnce()).toMatchObject({ uploaded: ["approvals", "messages", "inquiries", "customers", "summary"], inquiries: 2 });
+    expect(await vmBridge.runOnce()).toMatchObject({ uploaded: ["approvals", "messages", "inquiries", "customers", "buyers", "summary"], inquiries: 2 });
     const { page, problems } = await openPage();
     try {
       // 문의·검색: the stored search of Q1 and the 시험 대역 search of Q2
@@ -1507,7 +2994,8 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       await page.click("#refresh");
       await page.locator('.msgrow.pending .bubble', { hasText: "Deposit received, thank you." }).waitFor({ timeout: 5000 });
       await page.locator("aside.info .note-item", { hasText: "계약금 입금 확인 — 계약서 오늘 발송" }).waitFor({ timeout: 5000 });
-      expect(await page.inputValue("#draftText")).toBe("");
+      // the composer empties when the request's upload callback runs (send → onOk), not at a fixed point after the refresh
+      await expect.poll(() => page.inputValue("#draftText"), { timeout: 5000 }).toBe("");
       await page.click('nav button[data-tab="approvals"]');
       const draft = page.locator("article.card[data-dispatch^='draft-']");
       expect(await draft.locator("[data-body]").textContent()).toBe("Deposit received, thank you. The contract follows today.");
@@ -1521,6 +3009,47 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       const main = await page.textContent("main");
       for (const s of [SEED_PHONE, SEED_PHONE.slice(1), SEED_EMAIL]) expect(main, s).not.toContain(s);
       expect(await page.evaluate(() => ({ xss: (window as unknown as Record<string, unknown>).__xss ?? null, tags: document.querySelectorAll("main img, main script, main b").length }))).toEqual({ xss: null, tags: 0 });
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("a Telegram customer from the VM export: chip, TG tail, marks, the senders, the disabled composer, no WhatsApp wording on its thread; the VM refuses its draft", async () => {
+    await seedCloud(db);
+    const tg = await seedTelegram(db);
+    const more = await seedTelegramSenders(db);
+    await bridge.runOnce();
+    const { page, problems } = await openPage(1440);
+    try {
+      const C = SEED_TG.customer_id;
+      expect(await page.locator(`button.contact[data-customer="${C}"] strong`).textContent()).toBe("Rustam Testov TG …1234");
+      await page.click(`button.contact[data-customer="${C}"]`);
+      const thread = page.locator("section.thread");
+      expect(await thread.getAttribute("aria-label")).toBe("Rustam Testov 대화");
+      expect(await thread.locator(".thread-head .chan").textContent()).toBe("Telegram");
+      expect(await thread.locator(".winline").textContent()).toBe(TG_COMPOSER);
+      expect(await page.locator("#draftSend").isDisabled()).toBe(true);
+      expect(await thread.locator(`.msgrow[data-message="${tg.edited}"] .bubble`).textContent()).toBe("Hi, [NAME] [NAME] here ([HANDLE]). Camry 2020 price please?");
+      expect(await thread.locator(`.msgrow[data-message="${tg.edited}"] .mark`).allTextContents()).toEqual(["수정됨"]);
+      expect(await thread.locator(`.msgrow[data-message="${tg.deleted}"] .mark`).allTextContents()).toEqual(["삭제됨"]);
+      expect(await thread.locator(`.msgrow[data-message="${tg.echo}"] .bmeta`).textContent()).toContain("Telegram (직원)");
+      // who sent it, from the worker's flags through messages.json (TGAPI-5 · SCR-2); a moved live location is no edit (SCR-6)
+      for (const id of [more.auto, more.away]) expect(await thread.locator(`.msgrow[data-message="${id}"] .bmeta`).textContent(), id).toContain("Telegram (자동 · 예약)");
+      expect(await thread.locator(`.msgrow[data-message="${more.bot}"] .bmeta`).textContent()).toContain("Telegram (봇)");
+      expect(await thread.locator(`.msgrow[data-message="${more.autoIn}"] .mark`).allTextContents()).toEqual(["자동 응답"]);
+      expect(await thread.locator(`.msgrow[data-message="${more.live}"] .bubble`).textContent()).toBe("(위치)");
+      expect(await thread.locator(`.msgrow[data-message="${more.live}"] .mark`).count()).toBe(0);
+      for (const x of ["WhatsApp", "휴대폰", "템플릿", "24시간"]) expect(await thread.textContent(), x).not.toContain(x);
+      await page.click('nav button[data-tab="inquiries"]');
+      expect(await page.locator('li[data-inquiry="QTG1"] .head .dir').textContent()).toBe("Telegram");
+      // neither the username nor the whole id reaches the screen
+      const main = await page.textContent("main");
+      for (const x of [SEED_TG.username, String(SEED_TG.user_id)]) expect(main, x).not.toContain(x);
+      // a draft written by hand for the Telegram customer is refused by the VM
+      const id = gs.submitRequest({ kind: "MESSAGE_DRAFT", customer_id: C, text: "We have the Camry." });
+      expect(await bridge.runOnce()).toMatchObject({ requests: 1, rejected: 1 });
+      expect(gcs.json(`requests/${id}.done.json`)).toMatchObject({ ok: false, error: TG_REFUSED });
       expect(problems).toEqual([]);
     } finally {
       await page.close();
@@ -1543,6 +3072,98 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       await detail.locator(".status.wait").waitFor();
       expect(await bridge.runOnce()).toMatchObject({ requests: 1, ok: 1 });
       expect((await new MessageRepository(db).getMessage(outbound))!.state).toBe("done");
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("바이어 from the VM export (kit 0.10.0): list, card and conversation; a contact's [연결], [바이어 연결] and the buyer's Telegram draft through the VM, its send state back on the bubble; without an ERP folder no [지금 불러오기] but the command to set one", async () => {
+    await seedCloud(db, { name: XSS_CUSTOMER });
+    await seedTelegram(db);
+    await seedErp(db);
+    const vm = new CloudBridge(db, { store: crmStore, approvers: [OWNER], now: () => BRIDGE_NOW, heartbeatSeconds: 0, log: () => {}, telegramSend: true, relinkMinutes: 0 });
+    expect(await vm.runOnce()).toMatchObject({ buyers: 2 });
+    const { page, problems } = await openPage(1440);
+    const C = SEED_TG.customer_id;
+    const info = page.locator("aside.info");
+    try {
+      // 바이어: the mirror's two buyers, 국가별 (the Korean name first)
+      await page.click('.seg button[data-chat-mode="buyer"]');
+      expect(await buyerOrder(page)).toEqual([ERP_UZ, ERP_AE]);
+      expect(await page.locator(`#buyerList button[data-buyer="${ERP_UZ}"] .meta > *`).allTextContents()).toEqual(["WA", "미수 15,000,000원", "진행 1", "장기 44일"]);
+      expect(await page.locator(`#buyerList button[data-buyer="${ERP_AE}"] .meta > *`).allTextContents()).toEqual(["WA", "TG"]);
+      // UZ.TEST AZIZ: C1's conversation with its channel, the link from its ERP number, its contract as the VM exported it
+      await page.click(`#buyerList button[data-buyer="${ERP_UZ}"]`);
+      const thread = page.locator("section.thread");
+      expect(await thread.locator("[data-message] .bmeta .chan").allTextContents()).toEqual(["WhatsApp", "WhatsApp"]);
+      expect(await thread.locator('.thread-head a[data-open="whatsapp"]').getAttribute("href")).toBe(`https://wa.me/${SEED_PHONE.slice(1)}`);
+      const card = info.locator(`[data-buyer-card="${ERP_UZ}"]`);
+      expect(await card.locator("[data-erp-line]").textContent()).toBe("ERP 마감 2026-10-10 기준 · 불러온 시각 2026-10-10 18:30");
+      await card.locator('button[data-btab="contracts"]').click();
+      expect(await cells(card.locator('table[data-table="contracts"] tbody tr'))).toEqual([["G9_20261001-1정식 01차", "2026-10-01", "Kia Sorento · 2021", "A10001", "25,000,000원", "10,000,000원", "15,000,000원", "진행", "44일 · 장기", "—"]]);
+      // the contact whose name looks like the buyer's: [연결] → the VM confirms it → nothing left to confirm
+      expect(await page.textContent('[data-act="candidates"]')).toBe("Telegram 연락처 확인 1건");
+      await page.click('[data-act="candidates"]');
+      const cand = page.locator('#dlg li[data-candidate="7000000302"]');
+      expect(await cand.locator(".line2").textContent()).toBe(`→${ERP_UZ}TEST AZIZ · 우즈베키스탄이름 유사도 100%`);
+      // the contact is not confirmed yet: its number masked by the VM (calling code · last four), never the whole one
+      expect(await cand.locator("[data-phone-hint]").textContent()).toMatch(/^\+\d{1,3} … 0302$/);
+      expect(await page.textContent("#dlg")).not.toContain("998000000302");
+      await cand.locator('[data-act="cand-link"]').click();
+      await cand.locator(".status.wait").waitFor();
+      expect(await vm.runOnce()).toMatchObject({ requests: 1, ok: 1 });
+      await page.locator("#dlgTitle", { hasText: "Telegram 연락처 확인 0건" }).waitFor({ timeout: 5000 });
+      expect((await db.query<{ match: string; buyer_code: string }>("SELECT match, buyer_code FROM crm_tg_account_contacts WHERE user_id = '7000000302'")).rows).toEqual([{ match: "manual", buyer_code: ERP_UZ }]);
+      await page.click('#dlg button[aria-label="닫기"]');
+      expect(await page.locator('[data-act="candidates"]').count()).toBe(0);
+
+      // 대화: C1 linked by its number shows its whole number (Q91); the Telegram customer, not linked, its last four
+      await page.click('.seg button[data-chat-mode="chat"]');
+      await page.click('button.contact[data-customer="C1"]');
+      expect(await info.locator("dd[data-reach]").textContent()).toBe(SEED_PHONE);
+      expect(await info.locator("[data-buyer-link]").textContent()).toBe(`${ERP_UZ} · 전화번호로 자동`);
+      await page.click(`button.contact[data-customer="${C}"]`);
+      expect(await info.locator("dd[data-reach]").textContent()).toBe("TG …1234 · Business 연결");
+      // [바이어 연결] → AE.EXAMPLE TRADING → the VM links it by hand → the whole Telegram id on the card
+      await info.locator('[data-act="buyer-link"]').click();
+      await page.fill("#blSearch", "trading");
+      await page.click(`#blList button[data-pick-buyer="${ERP_AE}"]`);
+      await page.click('[data-act="buyer-link-save"]');
+      await info.locator(".status.wait").first().waitFor();
+      expect(await vm.runOnce()).toMatchObject({ requests: 1, ok: 1 });
+      await info.locator("[data-buyer-link]", { hasText: `${ERP_AE} · 직접 연결` }).waitFor({ timeout: 5000 });
+      expect(await info.locator("dd[data-reach]").textContent()).toBe(`ID ${SEED_TG.user_id} · Business 연결`);
+      expect((await db.query<{ buyer_code: string; how: string }>("SELECT buyer_code, how FROM crm_buyer_links WHERE customer_id = $1", [C])).rows).toEqual([{ buyer_code: ERP_AE, how: "manual" }]);
+
+      // the buyer's Telegram draft (sending on): BUYER_TG_DRAFT → the VM drafts to the linked Telegram customer → 발송 승인 → approved: 보낼 차례
+      await page.click('.seg button[data-chat-mode="buyer"]');
+      await page.click(`#buyerList button[data-buyer="${ERP_AE}"]`);
+      expect(await page.textContent('.composer[data-composer="buyer"] .winline')).toBe("Telegram — 승인 뒤 회사 Telegram 계정으로 보냅니다 · 받는 고객 Rustam Testov TG …1234");
+      await page.fill("#draftText", "The Camry is ready.");
+      await page.click("#draftSend");
+      await page.locator('.composer[data-composer="buyer"] .status.wait').waitFor();
+      expect(await vm.runOnce()).toMatchObject({ requests: 1, ok: 1, pending_approvals: 2 });
+      await page.click('nav button[data-tab="approvals"]');
+      const draft = page.locator("article.card[data-dispatch^='draft-']");
+      await draft.waitFor({ timeout: 5000 });
+      expect(await draft.locator("[data-body]").textContent()).toBe("The Camry is ready.");
+      expect(await draft.locator(".chan").textContent()).toBe("Telegram");
+      expect(await draft.locator('[data-note="telegram"]').textContent()).toBe("Telegram — 승인하면 회사 Telegram 계정으로 이 내용 그대로 보냅니다");
+      await draft.locator('button[data-act="approve"]').click();
+      await draft.locator(".status.wait").waitFor();
+      expect(await vm.runOnce()).toMatchObject({ requests: 1, ok: 1 });
+      await page.click('nav button[data-tab="chat"]');
+      const queued = page.locator('section.thread [data-dispatch-bubble][data-send-state="queued"]');
+      await queued.waitFor({ timeout: 5000 });
+      expect(await queued.locator(".bmeta").textContent()).toContain("직접 작성 · 보낼 차례");
+      expect((await db.query<{ send_state: string }>("SELECT send_state FROM crm_dispatches WHERE status = 'approved'")).rows).toEqual([{ send_state: "queued" }]);
+
+      // a VM without an ERP folder (the mirror came from a file): no [지금 불러오기] - the VM would refuse ERP_SYNC - but what to set
+      expect(await info.locator(".erp-line [data-erp-line]").textContent()).toBe("ERP 마감 2026-10-10 기준 · 불러온 시각 2026-10-10 18:30");
+      expect(await page.locator("#erpSync").count()).toBe(0);
+      expect(await info.locator('.erp-line [data-erp-folder="off"]').textContent()).toBe("Drive 폴더가 설정되어 있지 않습니다 — VM 에서 sudo g9crm erp drive <폴더 URL 또는 ID>");
+      expect(await noXss(page)).toEqual({ xss: null, tags: 0 });
       expect(problems).toEqual([]);
     } finally {
       await page.close();

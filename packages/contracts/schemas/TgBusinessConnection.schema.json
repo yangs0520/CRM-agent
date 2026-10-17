@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "user": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "is_bot": {
+          "type": "boolean"
+        },
+        "first_name": {
+          "type": "string"
+        },
+        "last_name": {
+          "type": "string"
+        },
+        "username": {
+          "type": "string"
+        },
+        "language_code": {
+          "type": "string"
+        },
+        "is_premium": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "is_bot",
+        "first_name"
+      ]
+    },
+    "user_chat_id": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
+    "date": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9999999999
+    },
+    "rights": {
+      "type": "object",
+      "properties": {
+        "can_reply": {
+          "type": "boolean"
+        },
+        "can_read_messages": {
+          "type": "boolean"
+        },
+        "can_delete_sent_messages": {
+          "type": "boolean"
+        },
+        "can_delete_all_messages": {
+          "type": "boolean"
+        },
+        "can_edit_name": {
+          "type": "boolean"
+        },
+        "can_edit_bio": {
+          "type": "boolean"
+        },
+        "can_edit_profile_photo": {
+          "type": "boolean"
+        },
+        "can_edit_username": {
+          "type": "boolean"
+        },
+        "can_change_gift_settings": {
+          "type": "boolean"
+        },
+        "can_view_gifts_and_stars": {
+          "type": "boolean"
+        },
+        "can_convert_gifts_to_stars": {
+          "type": "boolean"
+        },
+        "can_transfer_and_upgrade_gifts": {
+          "type": "boolean"
+        },
+        "can_transfer_stars": {
+          "type": "boolean"
+        },
+        "can_manage_stories": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": {}
+    },
+    "can_reply": {
+      "type": "boolean"
+    },
+    "is_enabled": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "id",
+    "user",
+    "user_chat_id",
+    "date",
+    "is_enabled"
+  ]
+}

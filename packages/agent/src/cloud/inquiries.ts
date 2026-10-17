@@ -10,9 +10,11 @@
  *             also whenever the MQ search fails (the note says why);
  *   none      no AUTO AUCTION ANALYSIS connection: the inquiry is parsed and the X2 request it would send is shown.
  *
- * Privacy: the inquiry text only redacted (redactForLabeling, the customer's own names masked); the customer as name
- * and the last four digits, as messages.json has them. Hits carry what the approval card shows (VIS, 차종·세대 › 하위군,
- * the 9 details, house · round · entry, the internal price) - no lot key, ext_lot_id, node keys or VIN beyond the VIS.
+ * Privacy: the inquiry text only redacted (redactForLabeling, the customer's own names masked - stored, WhatsApp profile
+ * and Telegram names, messages/aliases.ts); the customer as name, channel and the last four digits of the number or of
+ * the Telegram user id (never the username), as messages.json has them. Hits carry what the approval card shows (VIS,
+ * 차종·세대 › 하위군, the 9 details, house · round · entry, the internal price) - no lot key, ext_lot_id, node keys or VIN
+ * beyond the VIS.
  */
 import { createHash } from "node:crypto";
 import { AAA_BASELINE, Customer as CustomerSchema, Inquiry, VehicleDetails, VIS_RE, type AgentConfig, type AuctionResult, type Customer, type SearchRequest, type Vehicle } from "@crm/contracts";
@@ -20,6 +22,7 @@ import { kstDayStart } from "../admin/messages.js";
 import { listingClockOf, listingStateText, type ListingClock } from "../listing.js";
 import { offerPriceForLot } from "../lot-price.js";
 import { detailsLine, vehicleDetails } from "../message.js";
+import { customerAliases, maskNames } from "../messages/aliases.js";
 import { redactForLabeling } from "../messages/dataset.js";
 import { fmtFixed, fmtInt, fmtMoney } from "../money.js";
 import { RuleBasedInquiryParser } from "../parser/rules.js";
@@ -33,7 +36,6 @@ import { detectLanguage } from "../v6/language.js";
 import { lotKeyHouse, parseLotKey } from "../v6/lots.js";
 import { inquiryConditions } from "../v6/requirements.js";
 import { buildSearchRequest, modelScope, modeText, queryText, searchMode, uncheckedTerms, withSpec, type ExcludedReason, type SalesReason, type TargetingResult } from "../v6/targeting.js";
-import { UNNAMED_CUSTOMER } from "../whatsapp/customers.js";
 import { AaaDataError, runAaaSearch, type AaaNormBackend, type AaaRun, type AaaWorld } from "./aaa-norm.js";
 import type { RoundSummary, RoundTracker } from "../mq/rounds.js";
 import type { MqBackend, MqRun } from "./mq-backend.js";
@@ -130,9 +132,10 @@ export interface CloudSearch {
 export interface CloudInquiry {
   id: string;
   at: string;
-  /** As stored (whatsapp, import, manual …); test = an INQUIRY_TEST from the screen. */
+  /** As stored (whatsapp, telegram, import, manual …); test = an INQUIRY_TEST from the screen. */
   source: string;
-  customer: { customer_id: string; name: string | null; phone_last4: string | null } | null;
+  /** channel: the customer's (whatsapp, telegram …); tg_last4: the last four digits of the Telegram user id. */
+  customer: { customer_id: string; name: string | null; phone_last4: string | null; channel: string | null; tg_last4: string | null } | null;
   text_redacted: string | null;
   input: CloudInquiryInput;
   search: CloudSearch;
@@ -183,7 +186,8 @@ export const last4 = (phone: string | null | undefined): string | null => {
   const d = (phone ?? "").replace(/\D/gu, "");
   return d.length >= 4 ? d.slice(-4) : null;
 };
-export const customerNames = (...xs: Array<string | null | undefined>): string[] => xs.filter((x): x is string => !!x && x !== UNNAMED_CUSTOMER);
+/** Names to mask in a text: the given ones without empty values and placeholders ("WhatsApp user", "Telegram …1234"). */
+export const customerNames = (...xs: Array<string | null | undefined>): string[] => maskNames(...xs);
 
 const BASIS: Partial<Record<AuctionResult, string>> = { upcoming: "예측 낙찰가", passed: "희망가 (유찰)", won: "낙찰가 (자사 낙찰)", purchased: "매입가" };
 
@@ -590,18 +594,20 @@ export class InquiryExporter {
   async build(db: Db, now: Date, cfg: AgentConfig, tests: readonly CloudInquiry[]): Promise<CloudInquiries> {
     const crm = new CrmRepository(db);
     const since = new Date(now.getTime() - INQUIRY_DAYS * 86_400_000).toISOString();
-    const { rows } = await db.query<{ data: unknown; customer: unknown; profile_name: string | null }>(
-      `SELECT i.data, c.data AS customer, w.profile_name
+    const { rows } = await db.query<{ data: unknown; customer: unknown; tg_user_id: string | null }>(
+      `SELECT i.data, c.data AS customer, t.tg_user_id::text AS tg_user_id
          FROM crm_inquiries i JOIN crm_customers c ON c.customer_id = i.customer_id
-         LEFT JOIN crm_wa_contacts w ON w.customer_id = i.customer_id
+         LEFT JOIN crm_tg_contacts t ON t.customer_id = i.customer_id
         WHERE i.created_at >= $1 ORDER BY i.created_at DESC, i.inquiry_id LIMIT $2`,
       [since, INQUIRY_LIMIT],
     );
     const parsed = rows.flatMap((r) => {
       const q = Inquiry.safeParse(r.data);
       const c = CustomerSchema.safeParse(r.customer);
-      return q.success && c.success ? [{ q: q.data, customer: c.data, profile: r.profile_name }] : [];
+      return q.success && c.success ? [{ q: q.data, customer: c.data, tg: r.tg_user_id }] : [];
     });
+    // the names to mask in the texts: stored, WhatsApp profile, Telegram first / last name and username
+    const names = await customerAliases(db, [...new Set(parsed.map((x) => x.customer.customer_id))]);
     const ids = parsed.map((x) => x.q.inquiry_id);
     const stored = new Map<string, Record<string, unknown>>();
     if (ids.length) {
@@ -637,7 +643,7 @@ export class InquiryExporter {
     let runs = 0;
     const keep = new Set<string>();
     const inquiries: CloudInquiry[] = [];
-    for (const { q, customer, profile } of parsed) {
+    for (const { q, customer, tg } of parsed) {
       const s = stored.get(q.inquiry_id);
       let search: CloudSearch;
       let input: CloudInquiryInput;
@@ -692,8 +698,8 @@ export class InquiryExporter {
         id: q.inquiry_id,
         at: new Date(q.created_at).toISOString(),
         source: q.source,
-        customer: { customer_id: customer.customer_id, name: customer.name, phone_last4: last4(customer.phone) },
-        text_redacted: q.text ? redactForLabeling(q.text, customerNames(customer.name, profile)) : null,
+        customer: { customer_id: customer.customer_id, name: customer.name, phone_last4: last4(customer.phone), channel: customer.channel, tg_last4: last4(tg) },
+        text_redacted: q.text ? redactForLabeling(q.text, names.get(customer.customer_id) ?? customerNames(customer.name)) : null,
         input,
         search,
       });

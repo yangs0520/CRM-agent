@@ -6,28 +6,42 @@
  *   state/messages.json    메시지 로그(최근 14일 · 최대 2,000건) — 개인정보를 지운 사본만(원문은 VM DB 밖으로 안 나감)
  *   state/approvals.json   발송 승인 대기(고객에게 그대로 나갈 메시지 + 내부 확인 표) · 최근 결정 20건
  *   state/inquiries.json   문의·검색: 최근 14일 문의(최대 300건) + 문의 시험 20건 — 입력 값(해석한 조건) · AAA 반환 값(검색 결과)
- *   state/customers.json   고객 카드(24시간 창 · 동의 · 메시지 수) · 거래(14단계)와 그 기록 · 고객 메모 · CRM 이 쓴 메시지(초안 · 제시)
+ *   state/customers.json   고객 카드(24시간 창 · 동의 · 메시지 수 · 이어진 ERP 바이어) · 거래(14단계)와 그 기록 · ERP 계약 제안 · 고객 메모
+ *                          · CRM 이 쓴 메시지(초안 · 제시 · 발송 상태) · 채널별 발송 켜짐(channels)
+ *   state/buyers.json      ERP 바이어 전체(키트 0.10.0 — ERP 일 마감 원장의 읽기 전용 거울): 바이어 정보 · 계약 내역 · 대차 합계 · 이어진 고객
+ *                          · Telegram 연락처 후보 · ERP 원장 · 회사 Telegram 계정 상태
  *   state/tests/<id>.json  문의 시험 결과 하나(getTest) — VM 이 마지막 20건만 남김
  * 화면의 [검색]·[승인]·[반려]·[처리 상태]·[분류 저장]·[새 거래]·[단계]·[거래 수정]·[메모]·[승인 요청] → submitRequest 가 requests/<id>.json 에 요청만 올림
+ *   (0.10.0: [바이어 연결]·[연결 해제]·Telegram 연락처 [연결]·[아님]·바이어 [승인 요청]·ERP [지금 불러오기]·[ERP 계약 연결])
  *   → VM(crm cloud-sync)이 관리 화면과 같은 경로로 처리하고 requests/<id>.done.json(결과)을 올림 → 화면은 requestResult 로 읽음
  *   버킷에 쓸 수 있는 계정은 CRM VM 서비스 계정 · 승인자 · 프로젝트 소유자뿐(bootstrap 이 정함) — 이것이 접근 통제
  *   요청의 actor 는 이 화면이 적는 기록. VM 은 그 계정이 CRM_CLOUD_APPROVERS(설치 때 Cloud Shell 계정)에 있을 때만 처리
- * 승인해도 발송은 VM 설정(WA_SEND_ENABLED=false)을 따릅니다 — 처음에는 아무것도 보내지 않습니다.
- * [승인 요청](MESSAGE_DRAFT)도 바로 보내지 않고 발송 승인 대기에 올립니다(24시간 창 밖 · 수신 거부 고객은 VM 이 거절).
+ * 승인해도 발송은 VM 설정(WA_SEND_ENABLED=false · TG_SEND_ENABLED)을 따릅니다 — WhatsApp 은 보내지 않고, Telegram 은 VM 에서
+ *   sudo g9crm tg send on 을 한 뒤에만 회사 Telegram 계정(MTProto)으로 보냅니다(처음에는 꺼짐).
+ * [승인 요청](MESSAGE_DRAFT · BUYER_TG_DRAFT)도 바로 보내지 않고 발송 승인 대기에 올립니다(WhatsApp 24시간 창 밖 · 수신 거부 고객 ·
+ *   Telegram 발송 꺼짐은 VM 이 거절).
+ * ERP 자료(바이어 · 계약 · 대차)는 읽기만 합니다 — 고치는 곳은 ERP. 전체 번호 · Telegram 사용자 ID 는 ERP 바이어와 거기 이어진 고객만(Q91).
+ *   화면은 채널(WhatsApp · Telegram)을 표시하고, 바이어에 이어지지 않은 Telegram 고객은 번호 대신 Telegram ID 끝 4자리(TG …1234)로 보여 줍니다.
  * 화면: 기본 = CRM 화면 · ?diag = 진단(버킷 연결 · 상태 파일 시각 · 버전 · 배포 주소)
  * 배포: 배포 → 새 배포 → 유형 웹 앱 → 실행 사용자 "나" · 액세스 권한 "나만"
  * 내부 매입 검토용 — 외부 공유 금지
  */
 var BUCKET = 'g9-crm-data-PROJECT';  // ← 설치 때 안내된 버킷 이름으로 바꾸세요
-var GS_VERSION = 'crm-0.7.0';        // 이 Code.gs 의 버전 — 화면 '요약'과 ?diag 에서 확인
+var GS_VERSION = 'crm-0.10.0';       // 이 Code.gs 의 버전 — 화면 '요약'과 ?diag 에서 확인
 var API = 'https://storage.googleapis.com/storage/v1/b/';
 var UPLOAD = 'https://storage.googleapis.com/upload/storage/v1/b/';
 var STATE_FILES = { summary: 'state/summary.json', messages: 'state/messages.json', approvals: 'state/approvals.json', inquiries: 'state/inquiries.json',
-  customers: 'state/customers.json' };
+  customers: 'state/customers.json', buyers: 'state/buyers.json' };
 var TESTS_PREFIX = 'state/tests/';
 /** 화면 요청 종류(계약 schema_version 1 — VM packages/agent/src/cloud/bridge.ts 와 같게) */
 var REQUEST_KINDS = ['DISPATCH_APPROVE', 'DISPATCH_REJECT', 'MESSAGE_RELABEL', 'MESSAGE_STATE', 'INQUIRY_TEST',
-  'DEAL_CREATE', 'DEAL_STAGE', 'DEAL_EDIT', 'CUSTOMER_NOTE', 'MESSAGE_DRAFT'];
+  'DEAL_CREATE', 'DEAL_STAGE', 'DEAL_EDIT', 'CUSTOMER_NOTE', 'MESSAGE_DRAFT',
+  'BUYER_LINK', 'BUYER_UNLINK', 'TG_CONTACT_LINK', 'TG_CONTACT_DISMISS', 'BUYER_TG_DRAFT', 'ERP_SYNC', 'DEAL_ERP_LINK'];
+/** 바이어 · ERP 요청(키트 0.10.0) — 필드 검사는 buyerRequest_ */
+var BUYER_KINDS = ['BUYER_LINK', 'BUYER_UNLINK', 'TG_CONTACT_LINK', 'TG_CONTACT_DISMISS', 'BUYER_TG_DRAFT', 'ERP_SYNC', 'DEAL_ERP_LINK'];
+var MAX_BUYER_CODE_CHARS = 80;       // ERP 바이어 코드(crm_erp_buyers.code)
+var MAX_CONTRACT_NO_CHARS = 64;      // ERP 계약서 번호(crm_erp_contracts.contract_no)
+var TG_USER_ID_RE = /^[1-9][0-9]{0,19}$/;  // Telegram 사용자 ID(숫자만)
 /** 메시지 분류 코드(packages/agent/src/messages/taxonomy.ts MESSAGE_LABELS 와 같게) */
 var MESSAGE_LABELS = ['inquiry.stock', 'inquiry.price', 'file.photo', 'file.video', 'doc.contract', 'doc.registration', 'doc.deregistration',
   'doc.export_declaration', 'fund.transfer', 'other.greeting', 'other.thanks', 'other.opt_out', 'other.unknown'];
@@ -113,17 +127,17 @@ function account_() {
 /* ── 화면이 부르는 함수(google.script.run) ───────────────────────────── */
 /**
  * CRM 상태 — 화면이 30초마다 부름. 바뀐 파일만 보냄
- * @param {Object=} have  화면이 가진 파일의 버킷 세대 { summary: '…', messages: '…', approvals: '…', inquiries: '…', customers: '…' }
- * @return {{summary:Object, messages:Object, approvals:Object, inquiries:Object, customers:Object, account:string, gs_version:string,
+ * @param {Object=} have  화면이 가진 파일의 버킷 세대 { summary: '…', messages: '…', approvals: '…', inquiries: '…', customers: '…', buyers: '…' }
+ * @return {{summary:Object, messages:Object, approvals:Object, inquiries:Object, customers:Object, buyers:Object, account:string, gs_version:string,
  *           bucket:string, files:Object, unchanged:string[], errors:Object, now:string}}
- *   summary·messages·approvals·inquiries·customers: 파일 내용(없으면 null) · unchanged 에 든 이름은 null 로 보냄 — 화면은 가진 것을 그대로 둠
+ *   summary·messages·approvals·inquiries·customers·buyers: 파일 내용(없으면 null) · unchanged 에 든 이름은 null 로 보냄 — 화면은 가진 것을 그대로 둠
  *   (화면이 가진 것과 같은 세대이거나, 이번에 내용을 읽지 못함: 읽는 사이에 VM 이 새로 올렸거나 일시 오류 → 다음 갱신 때 다시)
  */
 function getState(have) {
   bucketCheck_();
   have = have || {};
   var keys = Object.keys(STATE_FILES);
-  var out = { summary: null, messages: null, approvals: null, inquiries: null, customers: null, account: account_(), gs_version: GS_VERSION, bucket: BUCKET,
+  var out = { summary: null, messages: null, approvals: null, inquiries: null, customers: null, buyers: null, account: account_(), gs_version: GS_VERSION, bucket: BUCKET,
     files: {}, unchanged: [], errors: {}, now: new Date().toISOString() };
   var metas = UrlFetchApp.fetchAll(keys.map(function (k) { return { url: metaUrl_(STATE_FILES[k]), headers: headers_(), muteHttpExceptions: true }; }));
   var need = [];
@@ -159,7 +173,8 @@ function getState(have) {
  * 요청 올리기 — VM 이 처리(30초 안팎)
  * @param {{kind:string, dispatch_id?:string, message_id?:string, labels?:string[], state?:string, note?:string, text?:string, date?:string,
  *          customer_id?:string, deal_id?:string, title?:string, stage?:number, currency?:string, offer_amount?:number, amount?:number,
- *          paid_on?:string, proposal?:string, doc?:{kind:string, state:string}, fields?:Object}} req
+ *          paid_on?:string, proposal?:string, doc?:{kind:string, state:string}, fields?:Object, buyer_code?:string, tg_user_id?:string,
+ *          contract_no?:string}} req
  *   INQUIRY_TEST: text(문의, 2,000자까지) · date(AAA 날짜 YYYY-MM-DD, 비우면 가장 최근) — 검색만, 발송 없음
  *   DEAL_CREATE: customer_id · title(차량, 120자) · stage(1~14, 기본 1) · currency · offer_amount · message_id(근거 메시지 — 처리 완료로)
  *   DEAL_STAGE: deal_id · stage · amount · paid_on(7 입금 확인 · 10 완납 확인) · proposal(3: stock|price) · doc(14: {kind, state}) · message_id
@@ -167,6 +182,11 @@ function getState(have) {
  *   DEAL_EDIT: deal_id · fields{title, status(open|hold|done|cancelled), currency, offer_amount, pi_no, pi_amount, terms, next_action}
  *   CUSTOMER_NOTE: customer_id · note(200자) — 고객 메모
  *   MESSAGE_DRAFT: customer_id · text(1,000자) — 발송 승인 대기로(바로 보내지 않음)
+ *   BUYER_LINK: customer_id · buyer_code — 고객을 ERP 바이어에 직접 연결(자동 연결보다 우선) · BUYER_UNLINK: customer_id
+ *   TG_CONTACT_LINK: tg_user_id · buyer_code — 회사 Telegram 계정의 연락처를 바이어에 연결 · TG_CONTACT_DISMISS: tg_user_id — 후보에서 뺌
+ *   BUYER_TG_DRAFT: buyer_code · text(1,000자) — 그 바이어의 Telegram 으로 보낼 메시지를 발송 승인 대기로
+ *   ERP_SYNC: (값 없음) — 다음 동기화 때 ERP 원장을 바로 불러옴 · DEAL_ERP_LINK: deal_id · contract_no — 거래에 ERP 계약을 연결
+ *   바이어 코드는 1 ~ 80자(제어 문자 없음), Telegram 사용자 ID 는 숫자만 — VM 이 다시 확인(없는 바이어 · 계약은 VM 이 거절)
  * @return {string} 요청 번호(requestResult 로 결과 확인)
  */
 function submitRequest(req) {
@@ -196,6 +216,8 @@ function submitRequest(req) {
   }
   if (kind === 'DEAL_CREATE' || kind === 'DEAL_STAGE' || kind === 'DEAL_EDIT' || kind === 'CUSTOMER_NOTE' || kind === 'MESSAGE_DRAFT') {
     dealRequest_(kind, req, o);
+  } else if (BUYER_KINDS.indexOf(kind) >= 0) {
+    buyerRequest_(kind, req, o);
   } else if (kind === 'DISPATCH_APPROVE' || kind === 'DISPATCH_REJECT') {
     o.dispatch_id = refId_(req.dispatch_id, '발송');
   } else {
@@ -302,6 +324,42 @@ function dealRequest_(kind, req, o) {
   });
   if (!n) throw new Error('바꿀 항목이 없습니다');
   o.fields = fields;
+}
+
+/** 바이어 · ERP 요청(키트 0.10.0) — VM(cloud/bridge.ts checkRequest)과 같은 검사. 바이어 · 계약이 있는지는 VM 이 봄 */
+function buyerRequest_(kind, req, o) {
+  if (kind === 'ERP_SYNC') return;
+  if (kind === 'BUYER_LINK' || kind === 'BUYER_UNLINK') o.customer_id = refId_(req.customer_id, '고객');
+  if (kind === 'TG_CONTACT_LINK' || kind === 'TG_CONTACT_DISMISS') o.tg_user_id = tgUserId_(req.tg_user_id);
+  if (kind === 'BUYER_LINK' || kind === 'TG_CONTACT_LINK' || kind === 'BUYER_TG_DRAFT') o.buyer_code = buyerCode_(req.buyer_code);
+  if (kind === 'BUYER_TG_DRAFT') {
+    var text = String(req.text == null ? '' : req.text).trim();
+    if (!text) throw new Error('보낼 메시지를 입력하세요');
+    if (Array.from(text).length > MAX_DRAFT_CHARS) throw new Error('메시지는 ' + MAX_DRAFT_CHARS + '자까지입니다');
+    o.text = text;
+  }
+  if (kind === 'DEAL_ERP_LINK') {
+    var id = String(req.deal_id == null ? '' : req.deal_id);
+    if (!DEAL_ID_RE.test(id) || id.length > 40) throw new Error('거래 번호가 없습니다');
+    o.deal_id = id;
+    var no = String(req.contract_no == null ? '' : req.contract_no).trim();
+    if (!no || Array.from(no).length > MAX_CONTRACT_NO_CHARS || /[\x00-\x1f\x7f-\x9f]/.test(no)) throw new Error('ERP 계약서 번호가 올바르지 않습니다');
+    o.contract_no = no;
+  }
+}
+
+/** ERP 바이어 코드: 1 ~ 80자, 제어 문자 없음(코드 그대로 — 공백 · 점이 든 코드도 있음) */
+function buyerCode_(v) {
+  var s = typeof v === 'string' ? v : '';
+  if (!s.trim() || Array.from(s).length > MAX_BUYER_CODE_CHARS || /[\x00-\x1f\x7f-\x9f]/.test(s)) throw new Error('바이어 코드가 올바르지 않습니다');
+  return s;
+}
+
+/** Telegram 사용자 ID: 숫자만(문자열로 보냄 — 자릿수가 커서) */
+function tgUserId_(v) {
+  var s = typeof v === 'number' && isFinite(v) && Math.floor(v) === v && v > 0 && v <= 9007199254740991 ? String(v) : typeof v === 'string' ? v.trim() : '';
+  if (!TG_USER_ID_RE.test(s)) throw new Error('Telegram 사용자 ID 가 올바르지 않습니다');
+  return s;
 }
 
 function refId_(v, what) {

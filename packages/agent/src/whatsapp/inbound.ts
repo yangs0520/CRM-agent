@@ -13,7 +13,19 @@
  *   rank (failed never overrides delivered or read);
  * - echo (coexistence, staff wrote from the phone app): logged as direction "echo"; never the window;
  * - history (coexistence onboarding): logged with the original time, source "history", already
- *   handled; never the window, never an inquiry.
+ *   handled; never the window, never an inquiry;
+ * - smb_app_state_sync (coexistence): the Business app's contacts into crm_wa_address_book by number
+ *   (digits), the newest change by Meta's timestamp wins, so deliveries out of order are harmless; the
+ *   name stands in for a missing profile name when the number's customer is created, and names a
+ *   customer still called "WhatsApp user". Names are never logged;
+ * - account_update: the event name (only when it looks like one, A-Z 0-9 _) into
+ *   crm_wa_onboarding_events, once per body; nothing else of the notice is kept.
+ * With the account (option `account`, WA_WABA_ID + WA_PHONE_NUMBER_ID) entries of another WABA and
+ * changes of another phone number are skipped (counted foreign_entries): bodies the webhook stored in
+ * pending mode - Meta's dashboard samples with entry id "0" among them - are never applied. A partner
+ * account_update that names our WABA in waba_info counts as ours (its entry id can be a business
+ * portfolio id). Without the account nothing is filtered (local runs; the VM starts the worker only
+ * once the ids exist).
  * Events older than 7 days + 1 hour (Meta's retry horizon) when the webhook stored them are recorded as
  * stale and not applied - except a consent withdrawal, which counts however late it comes; events more
  * than 5 minutes in the future are flagged. A message whose timestamp is no time is skipped as malformed.
@@ -24,22 +36,26 @@
  * greetings / unknown texts - whose parse names vehicle constraints becomes an inquiry, written in one
  * transaction with its claim-check outbox message (crm.inquiry, inquiry_id only; PRD X1). Draft texts
  * sent before the customer withdrew all consent ("… Sorento", then STOP) are closed without an inquiry.
+ * The flusher is shared with the Telegram worker (../messages/drafts.ts); this worker closes WhatsApp
+ * drafts only (source, consent channel and routing key inquiry.whatsapp).
  *
  * Logs carry ids and counts only.
  */
-import { WaContact, WaMessage, WaMetadata, WaStatus, WaWebhook, waTime, type Inquiry } from "@crm/contracts";
+import { WaAccountUpdateValue, WaContact, WaMessage, WaMetadata, WaStateSyncItem, WaStatus, WaWebhook, waTime } from "@crm/contracts";
 import type { ClassifyInput } from "../messages/classify.js";
+import { DEBOUNCE_SECONDS, DRAFT_MAX_SECONDS, DraftFlusher, type InquiryParserLike } from "../messages/drafts.js";
 import { attachmentType, logMessage, messageLanguage, MessageClassifier } from "../messages/log.js";
-import type { ParseOptions } from "../parser/rules.js";
 import { InquiryParser } from "../parser/index.js";
 import type { Db } from "../storage/db.js";
-import { MessageRepository, type MediaMeta, type StoredMessage } from "../storage/messages.js";
+import { MessageRepository, type MediaMeta } from "../storage/messages.js";
 import { CrmRepository } from "../storage/repository.js";
-import { linkNewKey, resolveWaCustomer, waDigits, type WaParty } from "./customers.js";
+import { META_ID_RE, WaOnboardingRepository } from "../storage/wa-onboarding.js";
+import type { WaAccount } from "./config.js";
+import { applyAddressBookChange, linkNewKey, resolveWaCustomer, waDigits, type WaParty } from "./customers.js";
+import { accountNoticeFor } from "./ours.js";
 
-export interface InquiryParserLike {
-  parse(text: string, customerId: string, opts?: ParseOptions): Promise<Inquiry>;
-}
+// moved to the shared flusher (../messages/drafts.ts); still exported from here
+export { DEBOUNCE_SECONDS, DRAFT_MAX_SECONDS, groupDrafts, type InquiryParserLike } from "../messages/drafts.js";
 
 export interface InboundOptions {
   /** Clock (tests use a fixed one). */
@@ -54,10 +70,10 @@ export interface InboundOptions {
   batchSize?: number;
   leaseSeconds?: number;
   learnedThreshold?: number;
+  /** The connected account: entries of any other are skipped. Unset or null: nothing is filtered. */
+  account?: WaAccount | null;
 }
 
-export const DEBOUNCE_SECONDS = 90;
-export const DRAFT_MAX_SECONDS = 600;
 export const STALE_SECONDS = (7 * 24 + 1) * 3600;
 export const FUTURE_SECONDS = 300;
 
@@ -74,7 +90,10 @@ export type InboundCounts = Record<
   | "identity_conflicts"
   | "consents"
   | "ignored_fields"
-  | "errors",
+  | "errors"
+  | "foreign_entries"
+  | "account_updates"
+  | "contacts_synced",
   number
 >;
 
@@ -90,7 +109,11 @@ export interface RunReport extends InboundCounts {
 const zero = (): InboundCounts => ({
   messages: 0, statuses: 0, echoes: 0, history: 0, duplicates: 0, stale: 0, future: 0, malformed: 0,
   customers_created: 0, identity_conflicts: 0, consents: 0, ignored_fields: 0, errors: 0,
+  foreign_entries: 0, account_updates: 0, contacts_synced: 0,
 });
+
+/** An account_update event name as Meta writes them (PARTNER_REMOVED, ACCOUNT_DELETED …); anything else is not kept. */
+const EVENT_RE = /^[A-Z0-9_]{1,64}$/u;
 
 interface Content {
   type: string;
@@ -156,20 +179,16 @@ export function consentFromPayload(payload: string | null): { purpose: "marketin
   return null;
 }
 
-const hasVehicleConstraints = (q: Inquiry): boolean =>
-  q.makes.length > 0 || q.models.length > 0 || q.body_types.length > 0 || q.fuels.length > 0 || q.transmissions.length > 0 ||
-  q.year_min !== null || q.year_max !== null || q.budget_min !== null || q.budget_max !== null || q.mileage_max !== null;
-
-const isInquiryLabel = (l: string) => l.startsWith("inquiry.");
-const isPlainOther = (l: string) => l === "other.unknown" || l === "other.greeting" || l === "other.thanks";
-
 export class WhatsAppInbound {
   readonly messages: MessageRepository;
   readonly crm: CrmRepository;
+  readonly onboarding: WaOnboardingRepository;
   readonly classifier: MessageClassifier;
+  readonly account: WaAccount | null;
   private readonly now: () => Date;
   private readonly parser: InquiryParserLike;
   private readonly log: (line: string) => void;
+  private readonly drafts: DraftFlusher;
   private readonly o: Required<Pick<InboundOptions, "debounceSeconds" | "draftMaxSeconds" | "staleSeconds" | "futureSeconds" | "batchSize" | "leaseSeconds">>;
 
   constructor(
@@ -178,6 +197,8 @@ export class WhatsAppInbound {
   ) {
     this.messages = new MessageRepository(db);
     this.crm = new CrmRepository(db);
+    this.onboarding = new WaOnboardingRepository(db);
+    this.account = opts.account ?? null;
     this.classifier = new MessageClassifier(this.messages, opts.learnedThreshold);
     this.now = opts.now ?? (() => new Date());
     this.parser = opts.parser ?? new InquiryParser();
@@ -190,6 +211,18 @@ export class WhatsAppInbound {
       batchSize: opts.batchSize ?? 20,
       leaseSeconds: opts.leaseSeconds ?? 300,
     };
+    this.drafts = new DraftFlusher({
+      db,
+      messages: this.messages,
+      crm: this.crm,
+      parser: this.parser,
+      log: this.log,
+      now: this.now,
+      debounceSeconds: this.o.debounceSeconds,
+      draftMaxSeconds: this.o.draftMaxSeconds,
+      channel: "whatsapp",
+      logPrefix: "wa-worker",
+    });
   }
 
   /** Everything due now: inbox rows until none is left, then the drafts whose quiet period ended. */
@@ -245,8 +278,14 @@ export class WhatsAppInbound {
       return counts;
     }
     for (const entry of env.data.entry) {
-      for (const change of entry.changes ?? []) {
+      const changes = entry.changes ?? [];
+      if (!changes.length && this.account && entry.id !== this.account.wabaId) counts.foreign_entries += 1;
+      for (const change of changes) {
         const v = change.value;
+        if (!this.isOurs(entry.id, change.field, v)) {
+          counts.foreign_entries += 1;
+          continue;
+        }
         const meta = WaMetadata.safeParse(v["metadata"] ?? {});
         const metadata = meta.success ? meta.data : {};
         switch (change.field) {
@@ -273,12 +312,31 @@ export class WhatsAppInbound {
           case "user_id_update":
             await this.userIdUpdate(v, counts);
             break;
+          case "smb_app_state_sync":
+            for (const item of each(v["state_sync"], WaStateSyncItem, counts)) await this.stateSync(item, ref, counts);
+            break;
+          case "account_update":
+            await this.accountUpdate(entry.id, v, ref, counts);
+            break;
           default:
             counts.ignored_fields += 1;
         }
       }
     }
     return counts;
+  }
+
+  /**
+   * Whether a change belongs to the connected account: its entry is our WABA (or, for an account_update,
+   * waba_info names it) and its metadata.phone_number_id, when present, is our number. True without an account.
+   */
+  private isOurs(entryId: string, field: string, v: Record<string, unknown>): boolean {
+    const a = this.account;
+    if (!a) return true;
+    const meta = v["metadata"] as { phone_number_id?: unknown } | undefined;
+    if (meta && typeof meta === "object" && meta.phone_number_id !== undefined && meta.phone_number_id !== a.phoneNumberId) return false;
+    // ours.ts, change by change: a partner account_update under the portfolio's id still counts
+    return entryId === a.wabaId || accountNoticeFor([{ field, value: v }], a.wabaId);
   }
 
   /** Seconds between the event time and `ref` (when the body was received). */
@@ -470,6 +528,61 @@ export class WhatsAppInbound {
   }
 
   /**
+   * One contact of the Business app's address book (field smb_app_state_sync): "add" (also a change) or
+   * "remove" by number, applied when Meta's timestamp is not older than the stored change. A time more
+   * than `futureSeconds` ahead is taken as the receipt time, so a wrong clock cannot block later changes.
+   */
+  private async stateSync(item: WaStateSyncItem, ref: number, counts: InboundCounts): Promise<void> {
+    if (item.type !== "contact" || (item.action !== "add" && item.action !== "remove")) {
+      counts.ignored_fields += 1;
+      return;
+    }
+    const digits = waDigits(item.contact?.phone_number);
+    if (!digits || item.metadata?.timestamp === undefined) {
+      counts.malformed += 1;
+      return;
+    }
+    const at = this.timeOf(item.metadata.timestamp, counts);
+    if (!at) return;
+    const when = -this.ageSeconds(at, ref) > this.o.futureSeconds ? new Date(ref).toISOString() : at;
+    const action = item.action;
+    const r = await this.db.transaction((tx) =>
+      applyAddressBookChange(tx, this.messages, { digits, action, full_name: item.contact?.full_name, first_name: item.contact?.first_name, at: when }),
+    );
+    if (r.applied) counts.contacts_synced += 1;
+  }
+
+  /**
+   * An account notice (field "account_update"): the event name and the WABA (waba_info, else the entry id,
+   * when they are Meta ids) as an onboarding event at the time the webhook stored it - once, however often
+   * the body is processed. Ban, restriction and violation details and the business number are not kept.
+   */
+  private async accountUpdate(entryId: string, v: Record<string, unknown>, ref: number, counts: InboundCounts): Promise<void> {
+    const parsed = WaAccountUpdateValue.safeParse(v);
+    const value = parsed.success ? parsed.data : {};
+    const event = value.event && EVENT_RE.test(value.event) ? value.event : null;
+    // with the account, its own id (isOurs matched one of the two); without, waba_info first
+    const ids = [value.waba_info?.waba_id, entryId].filter((id): id is string => !!id && META_ID_RE.test(id));
+    const wabaId = this.account ? (ids.includes(this.account.wabaId) ? this.account.wabaId : null) : (ids[0] ?? null);
+    const data = event ? { event } : {};
+    const at = new Date(ref).toISOString();
+    await this.db.transaction(async (tx) => {
+      const { rows } = await tx.query(
+        `SELECT 1 FROM crm_wa_onboarding_events
+          WHERE kind = 'account_update' AND at = $1::timestamptz AND waba_id IS NOT DISTINCT FROM $2::text AND data = $3::jsonb LIMIT 1`,
+        [at, wabaId, JSON.stringify(data)],
+      );
+      if (rows.length) {
+        counts.duplicates += 1;
+        return;
+      }
+      await this.onboarding.add({ kind: "account_update", at, waba_id: wabaId, data, actor: "meta:webhook" }, tx);
+      counts.account_updates += 1;
+      this.log(`wa-worker account_update event=${event ?? "unknown"}`);
+    });
+  }
+
+  /**
    * BSUID rotation notice (field "user_id_update"). Meta's field names are not confirmed yet, so the
    * value is read leniently: objects with a previous id (previous_user_id / old_user_id), a new one
    * (new_user_id / user_id) and optionally wa_id; the new id joins the customer of the old one.
@@ -495,78 +608,12 @@ export class WhatsAppInbound {
   }
 
   /**
-   * Close the drafts whose quiet period ended: an inquiry (plus its outbox message, same transaction)
+   * Close the WhatsApp drafts whose quiet period ended: an inquiry (plus its outbox message, same transaction)
    * when the joined text asks for vehicles, otherwise the texts stay conversation items for sales.
    */
   async flushDrafts(): Promise<{ inquiries: number; closed: number }> {
-    const now = this.now().getTime();
-    let inquiries = 0;
-    let closed = 0;
-    for (const customerId of await this.messages.draftCustomers()) {
-      const drafts = await this.db.transaction((tx) => this.messages.draftMessages(customerId, tx));
-      // texts sent up to the customer's newest withdrawal of all consent are no request any more
-      const revoked = await this.messages.revokedAllAt(customerId, "whatsapp");
-      const withdrawn = revoked ? drafts.filter((m) => Date.parse(m.sent_at) <= Date.parse(revoked)).map((m) => m.message_id) : [];
-      if (withdrawn.length) {
-        await this.db.transaction((tx) => this.messages.closeDraft(withdrawn, null, tx));
-        closed += 1;
-        this.log(`wa-worker draft customer=${customerId} closed after opt-out messages=${withdrawn.length}`);
-      }
-      const rows = drafts.filter((m) => !withdrawn.includes(m.message_id));
-      // an older group is always ready: the next group started more than `debounce` after its last text
-      for (const group of groupDrafts(rows, this.o.debounceSeconds, this.o.draftMaxSeconds)) {
-        const first = Date.parse(group[0]!.sent_at);
-        const last = Date.parse(group.at(-1)!.sent_at);
-        const ready = now - last >= this.o.debounceSeconds * 1000 || now - first >= this.o.draftMaxSeconds * 1000;
-        if (!ready) continue;
-        const labels = group.flatMap((m) => m.labels.map((h) => h.label));
-        const asks = labels.some(isInquiryLabel) || labels.every(isPlainOther);
-        // parsed outside the transaction (a Claude parser may be slow); the rows are re-checked inside
-        let inquiry: Inquiry | null = null;
-        if (asks) {
-          let parsed: Inquiry;
-          try {
-            parsed = await this.parser.parse(group.map((m) => m.text ?? "").join("\n"), customerId, { now: group.at(-1)!.sent_at, overrides: { source: "whatsapp" } });
-          } catch (err) {
-            // the draft stays and is tried again on the next pass
-            this.log(`wa-worker draft customer=${customerId} parse failed error=${(err as Error).name}`);
-            continue;
-          }
-          if (hasVehicleConstraints(parsed)) inquiry = { ...parsed, source: "whatsapp", status: "new" };
-        }
-        const ids = group.map((m) => m.message_id);
-        const wrote = await this.db.transaction(async (tx) => {
-          const still = new Set((await this.messages.draftMessages(customerId, tx)).map((m) => m.message_id));
-          if (!ids.every((id) => still.has(id))) return false;
-          if (inquiry) {
-            await this.crm.upsertInquiry(inquiry, tx);
-            await this.crm.enqueue({ message_id: inquiry.inquiry_id, exchange: "crm.inquiry", routing_key: "inquiry.whatsapp", payload: { inquiry_id: inquiry.inquiry_id } }, tx);
-          }
-          await this.messages.closeDraft(ids, inquiry?.inquiry_id ?? null, tx);
-          return true;
-        });
-        if (!wrote) continue;
-        closed += 1;
-        if (inquiry) {
-          inquiries += 1;
-          this.log(`wa-worker inquiry=${inquiry.inquiry_id} customer=${customerId} messages=${ids.length}`);
-        }
-      }
-    }
-    return { inquiries, closed };
+    return this.drafts.flush();
   }
-}
-
-/** Split a customer's draft texts: a new group after a gap longer than `debounce`, or when the group is `max` old. */
-export function groupDrafts(rows: readonly StoredMessage[], debounceSeconds: number, maxSeconds: number): StoredMessage[][] {
-  const groups: StoredMessage[][] = [];
-  for (const m of rows) {
-    const g = groups.at(-1);
-    const t = Date.parse(m.sent_at);
-    if (g && t - Date.parse(g.at(-1)!.sent_at) <= debounceSeconds * 1000 && t - Date.parse(g[0]!.sent_at) <= maxSeconds * 1000) g.push(m);
-    else groups.push([m]);
-  }
-  return groups;
 }
 
 /** Elements of a raw array that parse; the others are counted as malformed. */
@@ -604,11 +651,22 @@ export async function runWorkerLoop(inbound: WhatsAppInbound, opts: { intervalSe
       // parked rows are never processed; past the retention they go too, with a line for a person to follow up
       const expired = await inbound.messages.expireParkedInbox(opts.retentionDays);
       if (expired) log(`wa-worker expired parked inbox rows=${expired} (never processed)`);
+      // removed contacts: the nameless markers that kept late, older "add" deliveries out
+      const markers = await inbound.messages.purgeAddressBookMarkers(opts.retentionDays);
+      if (markers) log(`wa-worker purged removed contacts=${markers}`);
       lastPurge = Date.now();
     }
+    // the wait's abort listener goes when its timer fires (one per pass would pile up on the signal)
     await new Promise<void>((resolve) => {
-      const t = setTimeout(resolve, opts.intervalSeconds * 1000);
-      opts.signal.addEventListener("abort", () => (clearTimeout(t), resolve()), { once: true });
+      const stop = () => {
+        clearTimeout(t);
+        resolve();
+      };
+      const t = setTimeout(() => {
+        opts.signal.removeEventListener("abort", stop);
+        resolve();
+      }, opts.intervalSeconds * 1000);
+      opts.signal.addEventListener("abort", stop, { once: true });
     });
   }
 }

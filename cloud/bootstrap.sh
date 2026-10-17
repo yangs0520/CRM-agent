@@ -1,10 +1,20 @@
 #!/usr/bin/env bash
 # G9 CRM 클라우드 — Cloud Shell에서 한 번 실행: 서비스 계정 · 버킷 · 네트워크 · 가상 머신 2대(CRM · MQ) 만들기 → 설치
-#   tar xzf g9-crm-kit-v0.6.3.tgz && bash g9-crm-kit/cloud/bootstrap.sh
-# 다시 실행하면 있는 것은 그대로 두고 코드만 새로 설치합니다(MQ VM 은 vhost · 계정 · 권한 · 토폴로지를 다시 맞춤 — 0.6.3 부터
+#   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v<버전>.tgz && bash g9-crm-kit/cloud/bootstrap.sh
+# 다시 실행하면 있는 것은 그대로 두고 코드만 새로 설치합니다(MQ VM 은 vhost · 계정 · 권한 · 토폴로지를 다시 맞춤 — 0.11.0 부터
 # 웹 시안용 vhost /studio · 계정 studio 가 더해짐. 기존 vhost · 계정 · 비밀번호 · 큐 · 메시지는 그대로).
 # 기본값 바꾸기(선택): CRM_MACHINE=e2-standard-2 · MQ_MACHINE=e2-small · BUCKET=<이름> · APPROVERS="a@gmail.com b@gmail.com"
-#   WEBHOOK_HOST=<도메인>  WhatsApp 웹훅을 열 때만(고정 외부 IP · HTTPS 443 만). 없으면 외부에 아무것도 열지 않습니다.
+#   웹훅 공개(Meta → /webhooks/whatsapp · Telegram → /webhooks/telegram · 연결 페이지 /connect/<1회용> · /privacy 만,
+#   그 밖은 404 — Telegram 은 같은 주소 · 같은 중계를 씀):
+#     WEBHOOK_MODE=cloudrun  Cloud Run 전달 서비스 g9-crm-wa-relay(서울, 공개 run.app 주소 · 비밀 없음 · 저장 없음)가 요청을
+#                            바꾸지 않고 Direct VPC egress 로 CRM VM 내부 IP:8791(caddy)에 넘김. VM 에 외부 IP · 도메인 없음.
+#                            서비스 계정 g9-crm-relay(권한 없음) · 방화벽 g9-allow-wa-relay(tcp:8791 ← 서울 서브넷만) ·
+#                            그 서비스의 요청 · 출력 로그는 남기지 않음(_Default 싱크 제외 — 주소에 확인 토큰 · 1회용 링크가 실림).
+#                            RELAY_IMAGE=<이미지> 로 caddy 이미지를 바꿀 수 있음(기본 Docker Hub caddy:2.11.2-alpine).
+#     WEBHOOK_HOST=<도메인>  도메인 방식(W1): 고정 외부 IP · HTTPS 443 · caddy 자동 인증서 → DNS A 레코드. cloudrun 과 함께 쓰지 않음.
+#     WEBHOOK_MODE=off       끔(Cloud Run 전달 서비스를 지우고 VM 의 caddy 를 끔).
+#     둘 다 없으면 지금 설정 유지: 전달 서비스가 있으면(또는 지난 실행이 VM 에 cloudrun 으로 적었으면) cloudrun,
+#     VM 에 웹훅 도메인이 있으면 그 도메인, 아니면 끔.
 #   AAA_NORM_BUCKET=<AUTO AUCTION ANALYSIS 버킷, 예: g9-g9auto-data>  문의·검색 화면의 시험 대역 검색을 켤 때만.
 #     CRM 서비스 계정에 그 버킷의 norm/ 아래 파일 읽기 · 목록만 IAM 조건으로 줍니다(다른 경로 · 다른 권한 · 다른 바인딩은 그대로).
 #     다시 실행할 때 이 변수를 빼면 VM 은 'AAA 연결 전'으로 돌아갑니다(APPROVERS 처럼 매번 붙이세요). 준 읽기 권한은 남습니다 —
@@ -17,6 +27,9 @@
 #   프로젝트 편집자 · 뷰어(기본 Compute 서비스 계정을 쓰는 다른 VM 포함)는 버킷을 읽거나 쓰지 못합니다.
 # AUTO AUCTION ANALYSIS 가상 머신(g9-collector)은 AAA_VM 을 줄 때만 태그 g9-aaa 를 더하고, 그 버킷에는 AAA_NORM_BUCKET 을 줄 때만
 # norm/ 읽기 바인딩 하나를 더합니다.
+# ERP 마감 원장(Google Drive): 권한 없는 서비스 계정 g9-crm-drive 를 만들고, CRM VM 계정이 그 계정의 Drive 읽기 토큰만
+#   만들 수 있게 합니다(그 계정 하나에 roles/iam.serviceAccountTokenCreator — 프로젝트 전체 아님). ERP 원장 폴더는 요약의
+#   'ERP 원장 폴더 공유 대상(뷰어)' 주소에 공유합니다.
 set -euo pipefail
 export CLOUDSDK_CORE_DISABLE_PROMPTS=1          # 질문 없이 기본값으로 (휴대폰에서 멈추지 않게)
 KIT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -37,9 +50,13 @@ REGION=asia-northeast3; ZONE=asia-northeast3-a
 CRM_VM=g9-crm; MQ_VM=g9-mq
 CRM_MACHINE="${CRM_MACHINE:-e2-medium}"; MQ_MACHINE="${MQ_MACHINE:-e2-small}"
 BUCKET="${BUCKET:-g9-crm-data-$PROJECT}"; BUCKET="${BUCKET:0:63}"; BUCKET="${BUCKET%%[-_.]}"
-CRM_SA_NAME=g9-crm-vm; MQ_SA_NAME=g9-mq-vm
+CRM_SA_NAME=g9-crm-vm; MQ_SA_NAME=g9-mq-vm; DRIVE_SA_NAME=g9-crm-drive
 CRM_SA="$CRM_SA_NAME@$PROJECT.iam.gserviceaccount.com"; MQ_SA="$MQ_SA_NAME@$PROJECT.iam.gserviceaccount.com"
+DRIVE_SA="$DRIVE_SA_NAME@$PROJECT.iam.gserviceaccount.com"
 WEBHOOK_HOST="$(printf '%s' "${WEBHOOK_HOST:-}" | tr '[:upper:]' '[:lower:]')"
+WEBHOOK_MODE="$(printf '%s' "${WEBHOOK_MODE:-}" | tr '[:upper:]' '[:lower:]')"
+RELAY_SVC=g9-crm-wa-relay; RELAY_SA_NAME=g9-crm-relay; RELAY_SA="$RELAY_SA_NAME@$PROJECT.iam.gserviceaccount.com"
+RELAY_PORT=8791; RELAY_IMAGE_GIVEN="${RELAY_IMAGE:-}"; RELAY_IMAGE="${RELAY_IMAGE:-docker.io/library/caddy:2.11.2-alpine}"
 APPROVERS="${APPROVERS:-$(gcloud config get-value account 2>/dev/null || true)}"
 APPROVERS="$(printf '%s' "$APPROVERS" | tr ',;' '  ' | tr '[:upper:]' '[:lower:]' | xargs)"
 AAA_NORM_BUCKET="$(printf '%s' "${AAA_NORM_BUCKET:-}" | tr '[:upper:]' '[:lower:]' | sed 's#^gs://##; s#/.*$##')"
@@ -47,6 +64,16 @@ AAA_VM="$(printf '%s' "${AAA_VM:-}" | tr '[:upper:]' '[:lower:]')"; X5_PORT="${X
 [[ "$BUCKET" =~ ^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$ ]] || die "버킷 이름이 이상합니다: $BUCKET (BUCKET=<이름> 으로 정하세요)"
 [[ "$APPROVERS" =~ ^[a-z0-9._%+-]+@[a-z0-9.-]+(\ [a-z0-9._%+-]+@[a-z0-9.-]+)*$ ]] || die "승인자 Google 계정을 알 수 없습니다. APPROVERS=\"나@gmail.com\" 을 붙여 다시 실행하세요."
 [[ -z "$WEBHOOK_HOST" || "$WEBHOOK_HOST" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] || die "WEBHOOK_HOST 는 도메인 이름이어야 합니다(예: wa.example.com)"
+case "$WEBHOOK_MODE" in ""|cloudrun|off|domain) ;; *) die "WEBHOOK_MODE 는 cloudrun 또는 off 입니다(도메인 방식은 WEBHOOK_HOST=<도메인>)" ;; esac
+if [ -n "$WEBHOOK_HOST" ]; then
+  case "$WEBHOOK_MODE" in
+    ""|domain) WEBHOOK_MODE=domain ;;
+    *) die "WEBHOOK_HOST(도메인 방식)와 WEBHOOK_MODE=$WEBHOOK_MODE 는 함께 쓰지 않습니다 — 하나만 붙이세요" ;;
+  esac
+elif [ "$WEBHOOK_MODE" = domain ]; then
+  die "도메인 방식은 WEBHOOK_HOST=<도메인> 을 붙여 실행하세요"
+fi
+[[ "$RELAY_IMAGE" =~ ^[a-z0-9.-]+(:[0-9]{1,5})?/[a-z0-9._/-]+(:[A-Za-z0-9._-]{1,128})?(@sha256:[0-9a-f]{64})?$ ]] || die "RELAY_IMAGE 가 컨테이너 이미지 이름이 아닙니다: $RELAY_IMAGE"
 [[ -z "$AAA_NORM_BUCKET" || "$AAA_NORM_BUCKET" =~ ^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$ ]] || die "AAA_NORM_BUCKET 은 버킷 이름이어야 합니다(예: g9-g9auto-data)"
 [ "$AAA_NORM_BUCKET" != "$BUCKET" ] || die "AAA_NORM_BUCKET 은 AUTO AUCTION ANALYSIS 버킷입니다 — CRM 버킷($BUCKET)과 같을 수 없습니다"
 [[ -z "$AAA_VM" || "$AAA_VM" =~ ^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$ ]] || die "AAA_VM 은 가상 머신 이름이어야 합니다(예: g9-collector)"
@@ -58,15 +85,54 @@ G=(--project "$PROJECT")
 GZ=(--project "$PROJECT" --zone "$ZONE")
 GR=(--project "$PROJECT" --region "$REGION")
 
+# WhatsApp webhook mode: nothing given = keep what exists — the relay service (or the mode the last run recorded on the
+# VM, so a failed look-up never turns the webhook off) → cloudrun; the VM's webhook domain → domain; else off
+RELAY_JSON="$(gcloud run services describe "$RELAY_SVC" "${GR[@]}" --format=json 2>/dev/null || true)"
+RELAY_FOUND="$(printf '%s' "$RELAY_JSON" | jq -r '.metadata.name // empty' 2>/dev/null || true)"
+RELAY_URL_NOW="$(printf '%s' "$RELAY_JSON" | jq -r '.status.url // empty' 2>/dev/null || true)"
+[[ "$RELAY_URL_NOW" =~ ^https://[a-z0-9.-]+\.run\.app$ ]] || RELAY_URL_NOW=""
+# "running" = a revision became ready; a service whose revisions all failed (a first deploy that hit the Docker Hub limit)
+# still reports a URL, so the URL alone proves nothing
+RELAY_READY="$(printf '%s' "$RELAY_JSON" | jq -r '.status.latestReadyRevisionName // empty' 2>/dev/null || true)"
+RELAY_CREATED="$(printf '%s' "$RELAY_JSON" | jq -r '.status.latestCreatedRevisionName // empty' 2>/dev/null || true)"
+[ -n "$RELAY_READY" ] || RELAY_URL_NOW=""
+# a kept relay is redeployed with the image it serves (unless RELAY_IMAGE is given), not the kit's default - only when the
+# newest revision is the ready one: after a failed deploy the template holds the image that failed
+if [ -n "$RELAY_FOUND" ] && [ -z "$RELAY_IMAGE_GIVEN" ] && [ -n "$RELAY_READY" ] && [ "$RELAY_READY" = "$RELAY_CREATED" ]; then
+  RELAY_IMAGE_NOW="$(printf '%s' "$RELAY_JSON" | jq -r '.spec.template.spec.containers[0].image // empty' 2>/dev/null || true)"
+  if [[ "$RELAY_IMAGE_NOW" =~ ^[a-z0-9.-]+(:[0-9]{1,5})?/[a-z0-9._/-]+(:[A-Za-z0-9._-]{1,128})?(@sha256:[0-9a-f]{64})?$ ]]; then RELAY_IMAGE="$RELAY_IMAGE_NOW"; fi
+fi
+WEBHOOK_KEPT=""
+if [ -z "$WEBHOOK_MODE" ]; then
+  OLD_META="$(gcloud compute instances describe "$CRM_VM" "${GZ[@]}" --format=json 2>/dev/null || true)"
+  old_meta() { printf '%s' "$OLD_META" | jq -r --arg k "$1" '.metadata.items[]? | select(.key == $k) | .value' 2>/dev/null || true; }
+  OLD_HOST="$(old_meta g9-crm-webhook-host)"
+  if [ -n "$RELAY_FOUND" ] || [ "$(old_meta g9-crm-webhook-mode)" = cloudrun ]; then
+    WEBHOOK_MODE=cloudrun; WEBHOOK_KEPT=1
+  elif [[ "$OLD_HOST" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]]; then
+    WEBHOOK_HOST="$OLD_HOST"; WEBHOOK_MODE=domain; WEBHOOK_KEPT=1
+  else
+    WEBHOOK_MODE=off
+  fi
+fi
+case "$WEBHOOK_MODE" in
+  cloudrun) WEBHOOK_LABEL="Cloud Run 전달(W2′) — $RELAY_SVC → $CRM_VM 내부 IP:$RELAY_PORT, VM 외부 IP 없음" ;;
+  domain) WEBHOOK_LABEL="도메인(W1) — https://$WEBHOOK_HOST (고정 외부 IP · HTTPS 443)" ;;
+  *) WEBHOOK_LABEL="끔 — 외부 공개 없음" ;;
+esac
+[ -z "$WEBHOOK_KEPT" ] || WEBHOOK_LABEL="$WEBHOOK_LABEL · 지금 설정 유지"
+
 say "프로젝트 $PROJECT · 서울 $ZONE · CRM $CRM_VM($CRM_MACHINE) · MQ $MQ_VM($MQ_MACHINE) · 버킷 $BUCKET · 키트 v$KITVER"
 echo "   승인자(Apps Script 화면에서 승인할 수 있는 계정): $APPROVERS"
-echo "   WhatsApp 웹훅: ${WEBHOOK_HOST:-끔 — 외부 IP 없음}"
+echo "   WhatsApp 웹훅: $WEBHOOK_LABEL"
 if [ -n "$AAA_NORM_BUCKET" ]; then echo "   AAA 시험 대역 검색: gs://$AAA_NORM_BUCKET/norm/ 읽기만"; else echo "   AAA 시험 대역 검색: 끔 — AAA 연결 전(문의 해석과 X2 요청만)"; fi
 if [ -n "$AAA_VM" ]; then echo "   X5 출품 조회: $X5_URL (AAA VM 에는 네트워크 태그 g9-aaa 만 더함)"; else echo "   X5 출품 조회: 끔"; fi
 
 say "API 켜기 (처음 1~2분)"
-if ! gcloud services enable compute.googleapis.com storage.googleapis.com iam.googleapis.com logging.googleapis.com \
-     monitoring.googleapis.com iap.googleapis.com "${G[@]}"; then
+# iamcredentials + drive: the VM reads the ERP day-close ledger with a short-lived drive.readonly token of g9-crm-drive
+APIS=(compute.googleapis.com storage.googleapis.com iam.googleapis.com iamcredentials.googleapis.com drive.googleapis.com logging.googleapis.com monitoring.googleapis.com iap.googleapis.com)
+[ "$WEBHOOK_MODE" != cloudrun ] || APIS+=(run.googleapis.com)
+if ! gcloud services enable "${APIS[@]}" "${G[@]}"; then
   die "API를 켜지 못했습니다. 이 프로젝트에 결제 계정이 연결되어 있는지 확인하세요: https://console.cloud.google.com/billing/linkedaccount?project=$PROJECT"
 fi
 
@@ -104,10 +170,23 @@ bind_project() {  # email role  (retries while a new account propagates)
 }
 ensure_sa "$CRM_SA_NAME" "G9 CRM VM"
 ensure_sa "$MQ_SA_NAME" "G9 MQ VM"
+# the relay's identity on Cloud Run: no role at all (it only passes requests on; nothing to read or write)
+[ "$WEBHOOK_MODE" != cloudrun ] || ensure_sa "$RELAY_SA_NAME" "G9 CRM WhatsApp relay (Cloud Run, no roles)"
 for sa in "$CRM_SA" "$MQ_SA"; do
   bind_project "$sa" roles/logging.logWriter
   bind_project "$sa" roles/monitoring.metricWriter
 done
+# The ERP day-close ledger reader: no role at all — the ERP's Google Drive folder is shared with it (Viewer) and the CRM
+# VM mints its short-lived drive.readonly tokens through IAM Credentials (Google refuses a token an account mints for
+# itself, hence an account of its own). The only binding is on this one account: the CRM VM's account as its token
+# creator — never project-wide, never on the VM's own account. add-iam-policy-binding keeps a binding already there.
+ensure_sa "$DRIVE_SA_NAME" "G9 CRM ERP Drive reader"
+for i in $(seq 1 8); do
+  if gcloud iam service-accounts add-iam-policy-binding "$DRIVE_SA" --member "serviceAccount:$CRM_SA" \
+       --role roles/iam.serviceAccountTokenCreator --condition=None "${G[@]}" >/dev/null 2>&1; then break; fi
+  [ "$i" = 8 ] && die "$CRM_SA 에 $DRIVE_SA 의 토큰 만들기 권한을 주지 못했습니다(프로젝트 소유자 계정으로 실행하세요)"; sleep 10
+done
+echo "   ERP 원장 읽기 계정 $DRIVE_SA (권한 없음) — 토큰은 $CRM_SA 만 만듦(그 계정 하나에만 roles/iam.serviceAccountTokenCreator)"
 
 say "버킷 (비공개, 서울 — 경매 데이터 버킷과 따로)"
 if ! gcloud storage buckets describe "gs://$BUCKET" "${G[@]}" >/dev/null 2>&1; then
@@ -176,7 +255,8 @@ gcloud compute routers nats describe g9-nat --router g9-router "${GR[@]}" >/dev/
        --auto-allocate-nat-external-ips --nat-custom-subnet-ip-ranges "$SUBNET" >/dev/null
 # Ingress to the two VMs: the allow rules below at priority 800, then g9-deny-ingress (everything else, priority 900)
 # ahead of the default network's rules (default-allow-ssh 0.0.0.0/0, default-allow-internal 10.128.0.0/9, icmp, rdp
-# at 65534) — so only IAP SSH, AMQPS from the Seoul subnet and, with WEBHOOK_HOST, HTTPS 443 reach them.
+# at 65534) — so only IAP SSH, AMQPS from the Seoul subnet and, by webhook mode, the relay port 8791 from the Seoul
+# subnet (cloudrun: Direct VPC egress takes its addresses from that subnet) or HTTPS 443 (domain) reach them.
 FW_DENY_OK=1
 ensure_fw() {  # name action rules sources tags priority
   local pri
@@ -195,7 +275,8 @@ ensure_fw() {  # name action rules sources tags priority
 }
 ensure_fw g9-allow-iap-ssh allow tcp:22 35.235.240.0/20 g9-crm,g9-mq 800      # SSH 는 IAP 터널로만
 ensure_fw g9-allow-amqps allow tcp:5671 "$SUBNET_RANGE" g9-mq 800             # MQ 는 서울 서브넷 안에서 TLS 로만
-[ -z "$WEBHOOK_HOST" ] || ensure_fw g9-allow-https allow tcp:443 0.0.0.0/0 g9-crm-web 800   # 웹훅(선택)
+[ "$WEBHOOK_MODE" != domain ] || ensure_fw g9-allow-https allow tcp:443 0.0.0.0/0 g9-crm-web 800   # 웹훅(도메인 방식)
+[ "$WEBHOOK_MODE" != cloudrun ] || ensure_fw g9-allow-wa-relay allow "tcp:$RELAY_PORT" "$SUBNET_RANGE" g9-crm 800   # 웹훅(Cloud Run 전달)
 if [ -n "$AAA_VM" ]; then
   # X5: CRM VM (tag g9-crm) → AAA VM (tag g9-aaa) on the X5 port only, inside the VPC; created once, never changed
   if pri="$(gcloud compute firewall-rules describe g9-allow-x5 "${G[@]}" --format='value(priority)' 2>/dev/null)"; then
@@ -210,7 +291,7 @@ if [ "$FW_DENY_OK" = 1 ]; then
   ensure_fw g9-deny-ingress deny all 0.0.0.0/0 g9-crm,g9-mq 900               # 그 밖은 모두 막음(default-allow-* 보다 앞)
 else
   echo "!! 차단 규칙 g9-deny-ingress 를 만들지 않았습니다 — 위 규칙의 우선순위를 고친 뒤 다시 실행하세요"
-  [ -z "$WEBHOOK_HOST" ] || die "웹훅을 열기 전에 차단 규칙이 있어야 합니다(외부 IP 에 SSH 가 열림)"
+  [ "$WEBHOOK_MODE" != domain ] || die "웹훅을 열기 전에 차단 규칙이 있어야 합니다(외부 IP 에 SSH 가 열림)"
 fi
 
 say "가상 머신 (Debian 12 · 외부 IP 없음 · 전용 서비스 계정)"
@@ -228,9 +309,15 @@ ensure_vm() {  # name machine disk tag sa metadata
     "${md[@]}" --shielded-secure-boot --shielded-vtpm --shielded-integrity-monitoring >/dev/null
   echo "   $1 만듦"
 }
-# metadata values go through gcloud's alternate delimiter (^|^) so commas and spaces are kept as they are
+# metadata values go through gcloud's alternate delimiter (^|^) so commas and spaces are kept as they are.
+# g9-crm-public-url: the origin Meta and the connect page use — for cloudrun the run.app URL, set again after the deploy.
+case "$WEBHOOK_MODE" in
+  cloudrun) META_MODE=cloudrun; PUBLIC_URL="$RELAY_URL_NOW" ;;
+  domain) META_MODE=domain; PUBLIC_URL="https://$WEBHOOK_HOST" ;;
+  *) META_MODE=""; PUBLIC_URL="" ;;
+esac
 ensure_vm "$MQ_VM" "$MQ_MACHINE" 10GB g9-mq "$MQ_SA" ""
-ensure_vm "$CRM_VM" "$CRM_MACHINE" 20GB g9-crm "$CRM_SA" "^|^g9-crm-bucket=$BUCKET|g9-crm-approvers=$APPROVERS|g9-crm-webhook-host=$WEBHOOK_HOST|g9-crm-aaa-norm-bucket=$AAA_NORM_BUCKET|g9-crm-x5-url=$X5_URL"
+ensure_vm "$CRM_VM" "$CRM_MACHINE" 20GB g9-crm "$CRM_SA" "^|^g9-crm-bucket=$BUCKET|g9-crm-approvers=$APPROVERS|g9-crm-webhook-host=$WEBHOOK_HOST|g9-crm-webhook-mode=$META_MODE|g9-crm-public-url=$PUBLIC_URL|g9-crm-aaa-norm-bucket=$AAA_NORM_BUCKET|g9-crm-x5-url=$X5_URL"
 if [ -n "$AAA_VM" ]; then
   say "AUTO AUCTION ANALYSIS 가상 머신에 바꾸는 것 하나: 네트워크 태그 g9-aaa ($AAA_VM)"
   case " $AAA_TAGS " in
@@ -240,9 +327,80 @@ if [ -n "$AAA_VM" ]; then
   esac
 fi
 
+# Cloud Run request and container logs carry each request URL: the handshake query holds the verify token and
+# /connect/<link> the one-time link. An exclusion on the _Default sink keeps them out of Cloud Logging (the platform's
+# own system log - start-up failures - stays). Not fatal: the command to do it by hand is printed.
+relay_logs_off() {
+  local name=g9-crm-wa-relay-logs filter n
+  filter="resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"$RELAY_SVC\" AND (log_id(\"run.googleapis.com/requests\") OR log_id(\"run.googleapis.com/stdout\") OR log_id(\"run.googleapis.com/stderr\"))"
+  n="$(gcloud logging sinks describe _Default "${G[@]}" --format=json 2>/dev/null | jq -r --arg n "$name" '[.exclusions[]? | select(.name == $n)] | length' 2>/dev/null || true)"
+  if [ "$n" = 1 ]; then echo "   로그 제외 $name 있음(그대로 둠)"; return 0; fi
+  if [ "$n" = 0 ] && gcloud logging sinks update _Default "${G[@]}" --add-exclusion="name=$name,filter=$filter" >/dev/null 2>&1; then
+    echo "   로그 제외 $name 만듦 — $RELAY_SVC 의 요청 · 출력 로그를 남기지 않음(주소에 확인 토큰 · 1회용 링크)"
+  else
+    echo "!! 로그 제외를 만들지 못했습니다 — Cloud Logging 에 전달 서비스의 요청 주소가 남을 수 있습니다. 직접:"
+    echo "   gcloud logging sinks update _Default --add-exclusion='name=$name,filter=$filter'"
+  fi
+}
+
+if [ "$WEBHOOK_MODE" = cloudrun ]; then
+  say "WhatsApp 웹훅 전달 (Cloud Run $RELAY_SVC → $CRM_VM 내부 IP:$RELAY_PORT · 요청을 바꾸지 않음 · VM 외부 IP 없음)"
+  CRM_IP="$(gcloud compute instances describe "$CRM_VM" "${GZ[@]}" --format='value(networkInterfaces[0].networkIP)')"
+  # private-ranges-only egress sends RFC 1918 destinations into the VPC (everything else would go to the internet)
+  [[ "$CRM_IP" =~ ^(10\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || die "$CRM_VM 의 내부 IP 를 알 수 없습니다: ${CRM_IP:-없음}"
+  echo "   $CRM_VM 내부 IP $CRM_IP · 이미지 $RELAY_IMAGE"
+  # gen2 (Direct VPC egress) needs at least 512 MiB; min 0 instances: no cost while idle
+  if ! gcloud run deploy "$RELAY_SVC" --project "$PROJECT" --region "$REGION" --image "$RELAY_IMAGE" \
+       --command caddy --args "reverse-proxy,--from,:8080,--to,http://$CRM_IP:$RELAY_PORT" --port 8080 \
+       --allow-unauthenticated --ingress all --network default --subnet "$SUBNET" --vpc-egress private-ranges-only \
+       --service-account "$RELAY_SA" --execution-environment gen2 --cpu 1 --memory 512Mi --concurrency 40 \
+       --min-instances 0 --max-instances 3 --timeout 120 --quiet 2>&1 | tee "$TMPD/relay-deploy.log"; then
+    echo "!! Cloud Run 배포 실패 — 흔한 원인:"
+    HINT=""
+    if grep -qiE 'allUsers|allowedPolicyMemberDomains|organization policy|constraints/' "$TMPD/relay-deploy.log"; then
+      HINT=1; echo "   조직 정책이 공개 호출(allUsers)을 막습니다 → 도메인 방식(W1): WEBHOOK_HOST=<도메인> 을 붙여 다시 실행"
+    fi
+    if grep -qiE 'toomanyrequests|rate.?limit|pull|manifest|image.*not found' "$TMPD/relay-deploy.log"; then
+      HINT=1; echo "   Docker Hub 에서 이미지를 받지 못했습니다(내려받기 한도 등) → RELAY_IMAGE=<Artifact Registry 등의 caddy 이미지> 를 붙여 다시 실행"
+    fi
+    if [ -z "$HINT" ]; then
+      echo "   조직 정책이 공개 호출(allUsers)을 막음 → WEBHOOK_HOST=<도메인>(W1)"
+      echo "   Docker Hub 내려받기 한도 → RELAY_IMAGE=<다른 저장소의 caddy 이미지>"
+    fi
+    # the service that already runs keeps serving: go on with it rather than stop the whole upgrade
+    if [ -n "$RELAY_FOUND" ] && [ -n "$RELAY_URL_NOW" ]; then
+      echo "!! 전달 서비스를 다시 배포하지 못했습니다 — 지금 돌고 있는 판($RELAY_URL_NOW)을 그대로 두고 설치를 계속합니다."
+      echo "   $CRM_VM 의 내부 IP 가 바뀌었다면($CRM_IP) 원인을 고친 뒤 이 명령을 다시 실행하세요."
+    else
+      die "WhatsApp 웹훅 전달 서비스를 배포하지 못했습니다 — 위 메시지를 확인하세요(웹훅 없이 쓰려면 WEBHOOK_MODE=off)"
+    fi
+  fi
+  PUBLIC_URL="$(gcloud run services describe "$RELAY_SVC" "${GR[@]}" --format='value(status.url)')"
+  [[ "$PUBLIC_URL" =~ ^https://[a-z0-9.-]+\.run\.app$ ]] || die "Cloud Run 주소가 이상합니다: ${PUBLIC_URL:-없음}"
+  # an organisation policy can drop the allUsers binding with only a warning: Meta would then get Google's 403
+  INV="$(gcloud run services get-iam-policy "$RELAY_SVC" "${GR[@]}" --format=json 2>/dev/null | jq -r '[.bindings[]? | select(.role == "roles/run.invoker") | .members[]?] | index("allUsers") // empty' 2>/dev/null || true)"
+  [ -n "$INV" ] || die "Cloud Run 공개 호출(allUsers → roles/run.invoker)이 없습니다 — 조직 정책이 막는 것으로 보입니다. 도메인 방식(W1): WEBHOOK_HOST=<도메인> 을 붙여 다시 실행"
+  gcloud compute instances add-metadata "$CRM_VM" "${GZ[@]}" --metadata "^|^g9-crm-webhook-mode=cloudrun|g9-crm-public-url=$PUBLIC_URL" >/dev/null
+  echo "   공개 주소 $PUBLIC_URL (Google 관리 인증서)"
+  relay_logs_off
+elif [ -n "$RELAY_FOUND" ]; then
+  say "Cloud Run 전달 서비스 지움 ($RELAY_SVC — 웹훅 방식이 $WEBHOOK_MODE 로 바뀜)"
+  if gcloud run services delete "$RELAY_SVC" "${GR[@]}" --quiet >/dev/null 2>&1; then echo "   지웠습니다(서비스 계정 · 방화벽 규칙 · 로그 제외는 남음 — 해가 없음)"
+  else echo "!! 지우지 못했습니다 — 콘솔 Cloud Run 에서 $RELAY_SVC 를 확인하세요"; fi
+fi
+if [ "$WEBHOOK_MODE" != domain ]; then
+  # an external IP left from the domain mode (W1) is no longer used: say how to take it off (never removed here)
+  OLD_NAT="$(gcloud compute instances describe "$CRM_VM" "${GZ[@]}" --format='value(networkInterfaces[0].accessConfigs[0].natIP)' 2>/dev/null || true)"
+  if [ -n "$OLD_NAT" ]; then
+    echo "!! $CRM_VM 에 도메인 방식(W1)의 외부 IP $OLD_NAT 가 남아 있습니다(쓰지 않음). 빼려면:"
+    echo "   gcloud compute instances delete-access-config $CRM_VM --zone $ZONE --access-config-name external-nat"
+    echo "   gcloud compute instances remove-tags $CRM_VM --zone $ZONE --tags g9-crm-web   (고정 IP 반납: gcloud compute addresses delete g9-crm-ip --region $REGION)"
+  fi
+fi
+
 WEB_IP=""
-if [ -n "$WEBHOOK_HOST" ]; then
-  say "WhatsApp 웹훅 공개 (고정 IP · HTTPS 443 · /webhooks/whatsapp 만)"
+if [ "$WEBHOOK_MODE" = domain ]; then
+  say "WhatsApp 웹훅 공개 (고정 IP · HTTPS 443 · /webhooks/whatsapp · /connect/ · /privacy 만)"
   gcloud compute addresses describe g9-crm-ip "${GR[@]}" >/dev/null 2>&1 || gcloud compute addresses create g9-crm-ip "${GR[@]}" >/dev/null
   WEB_IP="$(gcloud compute addresses describe g9-crm-ip "${GR[@]}" --format='value(address)')"
   CUR_IP="$(gcloud compute instances describe "$CRM_VM" "${GZ[@]}" --format='value(networkInterfaces[0].accessConfigs[0].natIP)')"
@@ -273,9 +431,11 @@ run_setup() {  # vm unit tarball dir script marker
     sudo systemctl reset-failed $unit >/dev/null 2>&1 || true
     sudo install -d -m 700 /var/lib/g9-kit && sudo rm -rf /var/lib/g9-kit/$dir $marker && sudo mkdir -m 700 /var/lib/g9-kit/$dir
     sudo tar xzf ~/g9-kit-$unit.tgz -C /var/lib/g9-kit/$dir --no-same-owner && rm -f ~/g9-kit-$unit.tgz
+    echo @\$(date +%s) | sudo tee /var/lib/g9-kit/$unit.since >/dev/null
     sudo systemd-run --quiet --unit $unit --collect -p TimeoutStartSec=3600 bash /var/lib/g9-kit/$dir/g9-crm-kit/cloud/$script"
+  # only this run's lines (journalctl -u matches every earlier run of the unit name too, e.g. a failed one's '!!' line)
   gcloud compute ssh "$vm" "${GZ[@]}" --tunnel-through-iap --quiet --command \
-    "sudo bash -c 'journalctl -u $unit -f -n 50 -o cat --no-pager & J=\$!; sleep 3; while systemctl is-active --quiet $unit; do sleep 5; done; sleep 2; kill \$J 2>/dev/null; true'" || true
+    "sudo bash -c 'S=\$(cat /var/lib/g9-kit/$unit.since 2>/dev/null || echo -1h); journalctl -u $unit --since \"\$S\" -n all -f -o cat --no-pager & J=\$!; sleep 3; while systemctl is-active --quiet $unit; do sleep 5; done; sleep 2; kill \$J 2>/dev/null; true'" || true
   if ! gcloud compute ssh "$vm" "${GZ[@]}" --tunnel-through-iap --quiet --command "test -f $marker"; then
     echo "!! $vm 설치가 끝나지 않았거나 실패했습니다. 로그:"
     echo "   gcloud compute ssh $vm --zone $ZONE --tunnel-through-iap --command 'sudo journalctl -u $unit -n 80 -o cat'"
@@ -318,6 +478,9 @@ case "$V_CRM" in "$KITVER "*"crm $KITVER"*) OK_CRM=crm-ok ;; *) OK_CRM="crm-버�
 say "완료 — v$KITVER $OK_CRM $OK_MQ"
 [ "$OK_CRM" = crm-ok ] && [ "$OK_MQ" = mq-ok ] || echo "!! 설치된 버전이 키트와 다릅니다. 로그: gcloud compute ssh $CRM_VM --zone $ZONE --tunnel-through-iap --command 'sudo journalctl -u g9-crm-setup -n 80 -o cat'"
 echo "버킷 이름: $BUCKET   (Apps Script 화면 Code.gs 의 BUCKET 에 넣을 값 — cloud/README.md 'Apps Script 배포')"
+echo "ERP 원장 폴더 공유 대상(뷰어): $DRIVE_SA"
+echo "  ERP 마감 원장(재고관리대장_원장_마감_YYYYMMDD.json)이 있는 Google Drive 폴더를 위 주소에 '뷰어'로 공유 → CRM 가상 머신에서 sudo g9crm erp drive <폴더 URL>"
+echo "Telegram 회사 계정(선택 — 연락처를 바이어와 잇기 · 승인한 메시지 발송): CRM 가상 머신에서 sudo g9crm cred set tg-user → sudo g9crm tg send on"
 if [ -n "$AAA_NORM_BUCKET" ]; then echo "문의·검색: AAA 시험 대역 — gs://$AAA_NORM_BUCKET/norm/ 의 최근 날짜로 검색(문장 임베딩 아님 · 발송 없음)"
 else echo "문의·검색: AAA 연결 전 — 문의 해석과 보낼 X2 요청만. 시험 대역을 켜려면 AAA_NORM_BUCKET=g9-g9auto-data 를 붙여 다시 실행"; fi
 if [ -n "$AAA_VM" ]; then echo "X5 출품 조회: $X5_URL — AAA 쪽 X5 서비스(docs/AAA_X5_HTTP.md)가 생긴 뒤 CRM VM 에서 sudo g9crm x5-check"
@@ -327,19 +490,69 @@ echo "웹 시안(MQ /studio): 관리 화면 '웹 시안'에서 요청 · 승인 
 echo "관리 화면(VM 안에서만 열림 — gcloud 가 깔린 PC 에서):"
 echo "  gcloud compute ssh $CRM_VM --zone $ZONE --tunnel-through-iap -- -L 8765:127.0.0.1:8765"
 echo "  → 그 PC 의 브라우저 http://localhost:8765  (Cloud Shell '웹 미리보기'로는 열리지 않음 — 관리 화면이 다른 주소 이름을 거절)"
-if [ -n "$WEBHOOK_HOST" ]; then
-  echo "WhatsApp 웹훅: DNS A 레코드: $WEBHOOK_HOST -> $WEB_IP"
-  echo "  Meta 콜백 URL: https://$WEBHOOK_HOST/webhooks/whatsapp  (확인 토큰 = sudo g9crm cred set wa 에 넣은 값)"
+CRED="$("${SSH_CRM[@]}" 'sudo g9crm cred status' 2>/dev/null || true)"
+has_cred() { printf '%s\n' "$CRED" | awk -v k="$1" '$1 == k && $2 == "있음" {f = 1} END {exit !f}'; }
+if [ "$WEBHOOK_MODE" = off ]; then
+  echo "WhatsApp 웹훅: 꺼짐 — 켜려면 WEBHOOK_MODE=cloudrun 을 붙여 다시 실행(도메인이 있으면 WEBHOOK_HOST=<도메인>)"
+  # the route is gone with caddy: a webhook still registered with Telegram only fails (undelivered updates are dropped
+  # after 24 hours) — deleteWebhook needs only the token, not the public address
+  if has_cred tg-token; then echo "Telegram 웹훅: 꺼짐 — 봇에 웹훅을 등록했었다면 CRM 가상 머신에서 sudo g9crm tg webhook off"
+  else echo "Telegram 웹훅: 꺼짐 — WhatsApp 과 같은 공개 주소를 씀(WEBHOOK_MODE=cloudrun)"; fi
+else
+  echo "WhatsApp 웹훅: $WEBHOOK_LABEL"
+  if [ "$WEBHOOK_MODE" = domain ]; then
+    echo "  DNS A 레코드: $WEBHOOK_HOST -> $WEB_IP  ('DNS only' — 퍼진 뒤 VM 에서 sudo systemctl restart caddy)"
+  elif command -v curl >/dev/null; then
+    # end-to-end: run.app → Direct VPC egress → firewall → VM caddy (/privacy: 404 until `sudo g9crm privacy`, then 200)
+    CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 "$PUBLIC_URL/privacy" 2>/dev/null || true)"
+    case "$CODE" in
+      200|404) echo "  전달 확인: $PUBLIC_URL → $CRM_VM caddy 응답함 (/privacy $CODE)" ;;
+      403) echo "!! $PUBLIC_URL 이 403 — 공개 호출이 막혀 있습니다(조직 정책?). 도메인 방식(W1): WEBHOOK_HOST=<도메인>" ;;
+      502|503|504) echo "!! $PUBLIC_URL 이 $CODE — Cloud Run 이 $CRM_VM:$RELAY_PORT 에 닿지 못합니다(방화벽 g9-allow-wa-relay · VM 의 caddy: sudo g9crm log caddy)" ;;
+      *) echo "!! $PUBLIC_URL/privacy 확인 실패(${CODE:-응답 없음}) — 잠시 뒤 브라우저로 열어 보세요(404 가 정상)" ;;
+    esac
+  fi
+  echo "  Meta 콜백 URL:           $PUBLIC_URL/webhooks/whatsapp  (확인 토큰 = sudo g9crm cred set wa-hook 에 넣은 값)"
+  echo "  개인정보처리방침 URL:    $PUBLIC_URL/privacy  (sudo g9crm privacy 뒤에 열림 — 그 전에는 404)"
+  echo "  앱 도메인:               ${PUBLIC_URL#https://}   (JavaScript SDK 허용 도메인: $PUBLIC_URL · 유효한 OAuth 리디렉션 URI: $PUBLIC_URL/)"
+  echo "  먼저 Meta 개발자 앱(https://developers.facebook.com/apps): 유형 Business · WhatsApp 사용 사례 · 비즈니스 포트폴리오 연결"
+  echo "    → Facebook 로그인(비즈니스) › 설정: 클라이언트 OAuth 로그인 · 웹 OAuth 로그인 · HTTPS 적용 · JavaScript SDK로 로그인 '예',"
+  echo "      유효한 OAuth 리디렉션 URI $PUBLIC_URL/ · JavaScript SDK 허용 도메인 $PUBLIC_URL (둘 다 있어야 연결 결과가 옴)"
+  echo "    → 구성 만들기: WhatsApp Embedded Signup (whatsapp_business_management · whatsapp_business_messaging ·"
+  echo "      business_management) → 앱 ID · 앱 시크릿 · 설정 ID 를 얻음. Facebook 로그인 예시 코드는 만들 필요 없음(연결 페이지가 함)"
+  echo "  다음 순서 — CRM 가상 머신에서 (gcloud compute ssh $CRM_VM --zone $ZONE --tunnel-through-iap):"
+  echo "    1. sudo g9crm cred set wa-hook          앱 시크릿 · 확인 토큰 → 수신기 '확인 전용'$(has_cred wa-hook && echo ' — 등록됨' || true)"
+  echo "    2. sudo g9crm wa app <앱 ID> <설정 ID>   Meta 개발자 앱의 공개 값(앱 ID · Embedded Signup 설정 ID)"
+  echo "    3. sudo g9crm privacy                   회사 이름 · 연락 이메일 → $PUBLIC_URL/privacy"
+  echo "    4. Meta 앱 › WhatsApp › 구성: 콜백 URL · 확인 토큰 → Verify and save → 필드 구독 messages · smb_message_echoes ·"
+  echo "       history · smb_app_state_sync · account_update · user_id_update"
+  echo "    5. sudo g9crm wa connect                1회용 연결 주소 → PC 브라우저에서 Business 앱 연결 (이때부터 24시간)$(has_cred wa-ids && echo ' — 연결됨' || true)"
+  echo "    6. 다른 휴대폰에서 G9 번호로 시험 메시지 → sudo g9crm wa status"
+  echo "    7. sudo g9crm wa sync                   연락처 → 이력 (24시간 안에 한 번)"
+  # Telegram (kit 0.9.0, receive only): the same public address — the relay passes every path on, so nothing to redeploy
+  # for it. The credential files prove only that the token and the secret are there, not that the webhook is registered
+  # at this address: the VM setup registers it again when the address changed; `sudo g9crm status` shows the truth.
+  if [ "$WEBHOOK_MODE" = cloudrun ]; then TG_VIA="같은 중계 — 재배포 없음"; else TG_VIA="같은 도메인"; fi
+  echo "Telegram 웹훅: $PUBLIC_URL/webhooks/telegram ($TG_VIA)"
+  echo "  Telegram 순서(WhatsApp 과 따로 — 받기만, 회사 Telegram 계정의 1:1 대화):"
+  echo "    ① 봇 준비: 경매 분석 알림 봇이 아닌 봇(없으면 @BotFather /newbot) → @BotFather › Bot Settings › Business Mode 켜기"
+  echo "    ② sudo g9crm cred set telegram          봇 토큰(화면에 안 보임) → 그 봇 확인 · yes → 웹훅 비밀 값 · 웹훅 등록까지$(has_cred tg-token && has_cred tg-hook && echo ' — 토큰 · 비밀 값 있음' || true)"
+  echo "    ③ 회사 Telegram 계정 앱 › 설정 › Telegram Business › 챗봇 → @봇 연결, 권한은 모두 끄기(받기만)"
+  echo "    ④ sudo g9crm tg status → sudo g9crm tg allow <사용자 ID>   연결한 회사 계정 허용(그때부터 기록)"
+  echo "    ⑤ 다른 계정에서 시험 메시지 → CRM 화면 확인"
+  echo "  공개 주소가 바뀌면 설치가 웹훅을 다시 등록합니다 — 확인: sudo g9crm status 의 [Telegram 연결]"
 fi
-MISSING="$("${SSH_CRM[@]}" 'sudo g9crm cred status' 2>/dev/null | awk '$2 == "없음" {print $1}' | tr '\n' ' ' || true)"
-if [ -z "${MISSING// /}" ]; then echo "자격 증명: 모두 등록됨 — sudo g9crm status 로 확인"
+# WhatsApp / Telegram credentials come later (steps above, the company account's session too); the two webhook roles'
+# URL files come with the install
+MISSING="$(printf '%s\n' "$CRED" | awk '$2 == "없음" && $1 !~ /^((wa|tg)-(hook|ids|token)|tg-user)$/ {print $1}' | tr '\n' ' ')"
+if [ -z "$CRED" ]; then echo "자격 증명: 확인하지 못했습니다 — CRM 가상 머신에서 sudo g9crm cred status"
+elif [ -z "${MISSING// /}" ]; then echo "자격 증명: (WhatsApp · Telegram 외) 모두 등록됨 — sudo g9crm status 로 확인"
 else
   echo "다음: CRM 가상 머신에 접속해 자격 증명을 등록하세요 — 아직 없는 것: $MISSING"
   echo "  gcloud compute ssh $CRM_VM --zone $ZONE --tunnel-through-iap"
   for s in $MISSING; do case $s in
     anthropic) echo "  sudo g9crm cred set anthropic     회사 Claude API 키(문의 해석)" ;;
-    wa) echo "  sudo g9crm cred set wa            WhatsApp(Meta) 값 5개 — 발송은 꺼진 채" ;;
     mq) echo "  (mq 는 이 명령을 다시 실행하면 옮겨짐)" ;;
-    db) echo "  (db 가 없으면 설치가 잘못된 것 — 이 명령을 다시 실행하세요)" ;;
+    db|ingest-db|tg-ingest-db) echo "  ($s 가 없으면 설치가 잘못된 것 — 이 명령을 다시 실행하세요)" ;;
   esac; done
 fi

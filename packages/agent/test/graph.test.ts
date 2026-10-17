@@ -1,7 +1,7 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { checkSchema, ddlStatements, learnedElements, loadGraph, referenceFiles, SCHEMA, VectorGraph } from "../src/graph/index.js";
 import { importWorkspace, type Db } from "../src/storage/index.js";
 import { CRMAgent } from "../src/v6/index.js";
@@ -58,7 +58,9 @@ describe("VECTOR GRAPH from the agent", () => {
   });
 
   it("refuses vectors of another release", () => {
-    const g = VectorGraph.readJsonl(graph.writeJsonl(mkdtempSync(join(tmpdir(), "crm-graph-"))).nodes.replace(/nodes\.jsonl$/, ""));
+    const dir = mkdtempSync(join(tmpdir(), "crm-graph-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const g = VectorGraph.readJsonl(graph.writeJsonl(dir).nodes.replace(/nodes\.jsonl$/, ""));
     expect(g.validate().errors).toEqual([]);
     g.nodes("Lot")[0]!.properties.release_id = "vr-6.0.0-e2";
     expect(g.validate().errors.join(" ")).toMatch(/another release/);

@@ -4,9 +4,13 @@
  *   GET  /messages          tiles (customer messages not done, per type), the filter form (GET: type, file
  *                           object, state, channel, direction, label source, period, search) and the list,
  *                           newest first: masked number "…1234", language, a redacted preview, label chips, state
- *   GET  /messages/thread   ?customer=..&focus=.. - the customer card extracted from the webhook, the 24 h
- *                           window, the conversation (in / out / echo bubbles) and the labels of the focused
- *                           message with their evidence; the original text is shown only here
+ *   GET  /messages/thread   ?customer=..&focus=.. - the customer card extracted from the webhook (WhatsApp: the
+ *                           masked number and the 24 h window; Telegram: the user id's last four digits and
+ *                           whether approved drafts go out - TG_SEND_ENABLED), the conversation (in / out / echo bubbles; Telegram:
+ *                           who sent an echo - staff, the account by itself (away, greeting, scheduled) or
+ *                           the bot -, a customer's own automatic reply, edits (not a live location's moves)
+ *                           and deletes marked) and the labels of the focused message with their evidence;
+ *                           the original text is shown only here
  *   POST /messages/label    staff relabel: several labels, file objects and parts, state, assignee (required),
  *                           note - source manual, one audit row in crm_message_label_log
  *   POST /messages/state    processing state only (미처리 / 처리 중 / 완료), audited
@@ -15,11 +19,13 @@
  *
  * Same guards as the rest of the admin screen: the caller checks the Host header, every form carries the
  * CSRF token, the CSP allows no script and every value is escaped. Message text is dir="auto" (Arabic,
- * Russian). Lists never show a whole number, and list previews are masked (redactForLabeling).
+ * Russian). Lists never show a whole number or a whole Telegram id, never a Telegram username, and list previews
+ * are masked (redactForLabeling with the customer's names - messages/aliases.ts).
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Customer } from "@crm/contracts";
 import { fmtInt } from "../money.js";
+import { customerAliases, maskNames, telegramIdTails, tgTail } from "../messages/aliases.js";
 import type { ClaudeMessageLabeler } from "../messages/claude.js";
 import type { LabelHit } from "../messages/classify.js";
 import { redactForLabeling } from "../messages/dataset.js";
@@ -59,8 +65,9 @@ import {
   type StoredMessage,
 } from "../storage/messages.js";
 import type { CrmRepository } from "../storage/repository.js";
+import { TelegramRepository, type TgContact } from "../storage/telegram.js";
+import { TG_SEND_REFUSED } from "../v6/approvals.js";
 import { callingCode } from "../whatsapp/calling-codes.js";
-import { UNNAMED_CUSTOMER } from "../whatsapp/customers.js";
 import { readForm, safeEqual, send } from "./http.js";
 import { adminNav, esc, type NavLink } from "./page.js";
 
@@ -83,13 +90,33 @@ export const MESSAGE_PATHS: MessagePaths = { page: "/messages", thread: "/messag
 export const STATE_DISPLAY: Readonly<Record<MessageState, string>> = { open: "미처리", doing: "처리 중", done: "완료" };
 const STATE_BUTTON: Readonly<Record<MessageState, string>> = { open: "미처리로", doing: "처리 중으로", done: "완료로" };
 const DIRECTION_DISPLAY: Readonly<Record<MessageDirection, string>> = { in: "수신", out: "발신", echo: "휴대폰 앱 (echo)" };
+/** Channel names for the screen (the stored value for any other channel). */
+const CHANNEL_DISPLAY: Readonly<Record<string, string>> = { whatsapp: "WhatsApp", telegram: "Telegram" };
+const channelName = (ch: string): string => (Object.hasOwn(CHANNEL_DISPLAY, ch) ? CHANNEL_DISPLAY[ch]! : ch);
+/**
+ * Who on the company side sent a Telegram echo: staff, the account by itself (Telegram's is_from_offline - its away or
+ * greeting message, or one somebody scheduled: data.automatic, data.away in an earlier 0.9.0 build) or the bot itself.
+ */
+const tgSender = (m: Pick<StoredMessage, "data">): string =>
+  m.data?.by_bot === true ? "봇" : m.data?.automatic === true || m.data?.away === true ? "자동 · 예약 메시지" : "직원";
+/** A customer message their own Telegram account sent by itself (away, greeting, scheduled): classified, never an inquiry. */
+const customerAutomatic = (m: Pick<StoredMessage, "direction" | "channel" | "data">): boolean =>
+  m.direction === "in" && m.channel === "telegram" && (m.data?.automatic === true || m.data?.away === true);
+/** The direction as the screen says it: an echo is the WhatsApp phone app or the company Telegram account. */
+const directionText = (m: Pick<StoredMessage, "direction" | "channel" | "data">): string =>
+  m.direction === "echo" && m.channel === "telegram" ? `Telegram (${tgSender(m)})` : DIRECTION_DISPLAY[m.direction];
+/** A Telegram customer: created from Telegram (CTG-…) or with Telegram as its channel. */
+const isTelegramCustomer = (c: Pick<Customer, "customer_id" | "channel">): boolean => c.customer_id.startsWith("CTG-") || c.channel.trim().toLowerCase() === "telegram";
 const ORIGIN_DISPLAY: Readonly<Record<string, string>> = { history: "이력", import: "가져온 대화" };
 const TYPE_DISPLAY: Readonly<Record<string, string>> = {
   text: "텍스트", image: "이미지", video: "동영상", audio: "음성", document: "문서", sticker: "스티커", gif: "GIF", location: "위치",
   contacts: "연락처 카드", reaction: "반응", interactive: "버튼 응답", button: "버튼 응답", system: "시스템 알림", unsupported: "지원하지 않는 형식",
 };
 const DELIVERY_DISPLAY: Readonly<Record<string, string>> = { accepted: "접수", sent: "✓ 보냄", delivered: "✓✓ 전달", read: "✓✓ 읽음", failed: "실패" };
-const IDENTITY_DISPLAY: Readonly<Record<string, string>> = { wa_id: "wa_id", wa_bsuid: "BSUID", wa_parent_bsuid: "상위 BSUID", wa_username: "사용자 이름", phone_e164: "전화", email: "이메일" };
+const IDENTITY_DISPLAY: Readonly<Record<string, string>> = {
+  wa_id: "wa_id", wa_bsuid: "BSUID", wa_parent_bsuid: "상위 BSUID", wa_username: "사용자 이름", phone_e164: "전화", email: "이메일",
+  tg_user_id: "Telegram ID", tg_username: "Telegram 사용자 이름",
+};
 const DONE: Readonly<Record<string, string>> = { label: "분류를 저장했습니다", state: "처리 상태를 바꿨습니다", claude: "Claude 로 다시 분류했습니다 (개인정보를 지운 사본)" };
 const FILE_LABELS = ["file.photo", "file.video"] as const satisfies readonly MessageLabel[];
 type FileLabel = (typeof FILE_LABELS)[number];
@@ -152,6 +179,20 @@ function typeNote(m: Pick<StoredMessage, "type" | "data" | "text" | "media">): s
 
 const customerName = (name: string | null | undefined): string => name || "고객 없음";
 
+/**
+ * A Telegram message's marks: "자동 응답" (the customer's own account sent it by itself), "수정됨 10-10 15:42" ·
+ * "삭제됨 10-10 15:50" (data.edited_at / data.deleted_at; never 수정됨 on a location - a live location's moves arrive as
+ * edits and Telegram does not mark them edited either); empty for other messages.
+ */
+function messageMarks(m: Pick<StoredMessage, "data" | "type" | "direction" | "channel">, now: Date): string[] {
+  const d = m.data ?? {};
+  return [
+    customerAutomatic(m) ? "자동 응답" : null,
+    typeof d.edited_at === "string" && m.type !== "location" ? `수정됨 ${kst(d.edited_at, now)}` : null,
+    typeof d.deleted_at === "string" ? `삭제됨 ${kst(d.deleted_at, now)}` : null,
+  ].filter((x): x is string => x !== null);
+}
+
 /** Bidi embedding, override and isolate controls (U+202A-202E, U+2066-2069): a sender could reorder what staff read. */
 const BIDI_CONTROLS = /[\u202A-\u202E\u2066-\u2069]/gu;
 /**
@@ -172,7 +213,8 @@ const STATE_FILTERS: ReadonlyArray<readonly [string, string, MessageState[] | nu
   ["all", "전체", null],
 ];
 const PERIODS: ReadonlyArray<readonly [string, string]> = [["", "전체"], ["today", "오늘"], ["7", "7일"], ["30", "30일"]];
-const DIRECTIONS: ReadonlyArray<readonly [string, string]> = [["", "수신·발신"], ["in", "수신"], ["out", "발신"], ["echo", "휴대폰 앱 (echo)"]];
+/** The echo filter returns every company-side message: the WhatsApp phone app's and the company Telegram account's. */
+const DIRECTIONS: ReadonlyArray<readonly [string, string]> = [["", "수신·발신"], ["in", "수신"], ["out", "발신"], ["echo", "회사 쪽 답장 (echo)"]];
 
 export interface LogFilters {
   /** A label id or a label group. */
@@ -391,7 +433,7 @@ function filterForm(f: LogFilters, channels: readonly string[], paths: MessagePa
 ${sel("cat", "분류", cat)}
 ${sel("obj", "대상 (파일)", [opt("", "전체", f.obj), ...FILE_OBJECTS.map((o) => opt(o, FILE_OBJECT_DISPLAY[o].ko, f.obj))].join(""))}
 ${sel("state", "처리", STATE_FILTERS.map(([v, l]) => opt(v, l, f.state)).join(""))}
-${sel("ch", "채널", [opt("", "전체", f.ch), ...[...new Set([...channels, ...(f.ch ? [f.ch] : [])])].map((c) => opt(c, c, f.ch))].join(""))}
+${sel("ch", "채널", [opt("", "전체", f.ch), ...[...new Set([...channels, ...(f.ch ? [f.ch] : [])])].map((c) => opt(c, channelName(c), f.ch))].join(""))}
 ${sel("dir", "방향", DIRECTIONS.map(([v, l]) => opt(v, l, f.dir)).join(""))}
 ${sel("src", "분류 출처", [opt("", "전체", f.src), ...LABEL_SOURCES.map((s) => opt(s, LABEL_SOURCE_DISPLAY[s].ko, f.src)), opt("none", "분류 안 함", f.src)].join(""))}
 ${sel("days", "기간", PERIODS.map(([v, l]) => opt(v, l, f.days)).join(""))}
@@ -400,12 +442,14 @@ ${sel("days", "기간", PERIODS.map(([v, l]) => opt(v, l, f.days)).join(""))}
 </form>`;
 }
 
-function listRow(m: LogRow, now: Date, paths: MessagePaths, back: string): string {
+function listRow(m: LogRow, now: Date, paths: MessagePaths, back: string, extra: Pick<ListPageInput, "names" | "tgTails">): string {
   const href = threadHref(paths, m.customer_id, m.message_id, back);
   const name = m.customer_name ?? (m.customer_id ? m.customer_id : null);
-  const who = [m.customer_country, m.customer_phone ? maskPhoneShort(m.customer_phone) : null, m.lang].filter(Boolean).join(" · ");
-  const preview = m.text ? redactForLabeling(m.text, m.customer_name && m.customer_name !== UNNAMED_CUSTOMER ? [m.customer_name] : []).slice(0, 200) : typeNote(m);
-  const origin = [m.direction !== "in" ? DIRECTION_DISPLAY[m.direction] : null, ORIGIN_DISPLAY[m.source] ?? null].filter(Boolean).join(" · ");
+  const tail = m.customer_id ? extra.tgTails?.get(m.customer_id) : undefined;
+  const who = [m.customer_country, m.customer_phone ? maskPhoneShort(m.customer_phone) : tail ? `TG …${tail}` : null, m.lang].filter(Boolean).join(" · ");
+  const names = (m.customer_id ? extra.names?.get(m.customer_id) : undefined) ?? maskNames(m.customer_name);
+  const preview = m.text ? redactForLabeling(m.text, names).slice(0, 200) : typeNote(m);
+  const origin = [m.direction !== "in" ? directionText(m) : null, ORIGIN_DISPLAY[m.source] ?? null, ...messageMarks(m, now)].filter(Boolean).join(" · ");
   return `<tr${m.state === "open" && m.direction === "in" ? ' class="unread"' : ""}>
 <td class="nowrap">${esc(kst(m.sent_at, now))}${origin ? `<div class="muted">${esc(origin)}</div>` : ""}</td>
 <td>${m.customer_id ? `<a href="${esc(href)}">${iso(customerName(name))}</a>` : iso(customerName(name))}${m.data?.new_customer ? ' <span class="chip solid">신규</span>' : ""}${who ? `<div class="muted">${esc(who)}</div>` : ""}</td>
@@ -424,6 +468,10 @@ export interface ListPageInput {
   now: Date;
   paths: MessagePaths;
   nav: NavLink[];
+  /** customer id → the names masked in its previews (messages/aliases.ts); the stored name alone when absent. */
+  names?: ReadonlyMap<string, string[]>;
+  /** customer id → the last four digits of its Telegram user id (Telegram customers have no number). */
+  tgTails?: ReadonlyMap<string, string>;
   message?: string | null;
   error?: string | null;
 }
@@ -431,7 +479,7 @@ export interface ListPageInput {
 export function renderMessageList(p: ListPageInput): string {
   const back = `${p.paths.page}${filterSearch(p.filters)}`;
   const stateText = STATE_FILTERS.find(([k]) => k === p.filters.state)?.[1] ?? "";
-  const body = `<p class="muted">WhatsApp 웹훅 → 고객 정보 추출 → 고객 등록 → 메시지 로그 → 유형 분류. 분류는 규칙(키워드) 분류기와 학습 모델이 먼저 하고, 담당자가 고치면 수동 분류로 남아 분류 품질 측정·학습 자료가 됩니다.</p>
+  const body = `<p class="muted">WhatsApp · Telegram 웹훅 → 고객 정보 추출 → 고객 등록 → 메시지 로그 → 유형 분류. 분류는 규칙(키워드) 분류기와 학습 모델이 먼저 하고, 담당자가 고치면 수동 분류로 남아 분류 품질 측정·학습 자료가 됩니다.</p>
 ${banner(p)}${tiles(p.counts, p.filters, p.paths)}
 ${filterForm(p.filters, p.channels, p.paths)}
 <section class="card" aria-label="메시지 목록">
@@ -439,7 +487,7 @@ ${filterForm(p.filters, p.channels, p.paths)}
 <div class="table-wrap"><table>
 <thead><tr><th>받은 시각 (KST)</th><th>고객</th><th>내용</th><th>분류</th><th>처리</th></tr></thead>
 <tbody>
-${p.rows.map((m) => listRow(m, p.now, p.paths, back)).join("\n") || '<tr><td colspan="5" class="muted">조건에 맞는 메시지가 없습니다</td></tr>'}
+${p.rows.map((m) => listRow(m, p.now, p.paths, back, p)).join("\n") || '<tr><td colspan="5" class="muted">조건에 맞는 메시지가 없습니다</td></tr>'}
 </tbody></table></div>
 <p class="muted">이름이나 내용을 누르면 그 고객의 대화가 열립니다. 목록의 번호는 끝 4자리만, 미리보기는 번호·이메일 등 개인정보를 가린 사본이며 원문은 대화 화면에서만 보입니다.</p>
 </section>`;
@@ -456,6 +504,8 @@ export interface ThreadInput {
   total: number;
   identities: string[];
   contact: { last_inbound_at: string; profile_name: string | null } | null;
+  /** The customer's Telegram profile (crm_tg_contacts), when it has one. */
+  tg?: Pick<TgContact, "tg_user_id" | "first_name" | "last_name" | "last_inbound_at"> | null;
   counts: { in: number; out: number; echo: number; todo: number } | null;
   consents: ConsentRecord[];
   merges: MergeCandidate[];
@@ -469,6 +519,8 @@ export interface ThreadInput {
   paths: MessagePaths;
   nav: NavLink[];
   approvalsHref?: string | null;
+  /** TG_SEND_ENABLED of this VM (the Telegram customer's 발송 row). */
+  telegramSend?: boolean;
   message?: string | null;
   error?: string | null;
   draft?: LabelDraft | null;
@@ -482,13 +534,24 @@ function windowText(contact: ThreadInput["contact"], now: Date): string {
     : `<span class="warn">닫힘 — ${esc(kst(new Date(closes).toISOString(), now))} KST 에 닫힘 (템플릿만 가능)</span>`;
 }
 
+/**
+ * Telegram: approved drafts go out from the company account (the tg-user session) only while TG_SEND_ENABLED is
+ * true, with no 24-hour window; otherwise staff answer on Telegram Web. Plus the customer's newest live message.
+ */
+function tgWindowText(tg: ThreadInput["tg"], now: Date, telegramSend: boolean): string {
+  const last = tg?.last_inbound_at ? ` — 고객의 마지막 메시지 ${esc(kst(tg.last_inbound_at, now))} KST` : "";
+  return telegramSend
+    ? `<span class="ok">켜짐 — 승인한 초안을 회사 Telegram 계정으로 보냄(24시간 제한 없음)${last}</span>`
+    : `<span class="muted">${esc(TG_SEND_REFUSED)} — 그 전에는 Telegram Web 에서 답하세요${last}</span>`;
+}
+
 function consentText(consents: readonly ConsentRecord[], now: Date): string {
   const latest = new Map<string, ConsentRecord>();
   for (const c of consents) if (!latest.has(`${c.channel}|${c.purpose}`)) latest.set(`${c.channel}|${c.purpose}`, c);
   if (!latest.size) return '<span class="muted">기록 없음</span>';
   const purpose: Record<string, string> = { all: "전체", marketing: "광고", service: "서비스" };
   return [...latest.values()]
-    .map((c) => `<span class="${c.status === "revoked" ? "err" : "ok"}">${esc(c.channel)} ${esc(purpose[c.purpose] ?? c.purpose)} — ${c.status === "revoked" ? "수신 거부" : "동의"} (${esc(kst(c.at, now))})</span>`)
+    .map((c) => `<span class="${c.status === "revoked" ? "err" : "ok"}">${esc(channelName(c.channel))} ${esc(purpose[c.purpose] ?? c.purpose)} — ${c.status === "revoked" ? "수신 거부" : "동의"} (${esc(kst(c.at, now))})</span>`)
     .join("<br>");
 }
 
@@ -496,16 +559,27 @@ function customerCard(p: ThreadInput): string {
   const c = p.customer;
   if (!c) return `<section class="card" aria-label="고객"><h2>고객 없음</h2><p class="muted">이 메시지는 고객에 연결되지 않았습니다(시스템 알림 등).</p></section>`;
   const fromWa = c.customer_id.startsWith("CWA-");
+  const fromTg = c.customer_id.startsWith("CTG-");
+  const tg = isTelegramCustomer(c);
   const code = callingCode(c.phone);
+  const linked = p.identities.length ? ` <span class="muted">(연결: ${esc(p.identities.map((k) => IDENTITY_DISPLAY[k] ?? k).join(" · "))})</span>` : "";
+  const tail = tgTail(p.tg?.tg_user_id);
+  const tgName = [p.tg?.first_name, p.tg?.last_name].filter(Boolean).join(" ");
+  // a Telegram customer has no number (a shared phone is only an identity) and no WhatsApp profile: its own rows instead
   const rows: Array<[string, string]> = [
     ["고객 ID", `<span class="mono">${esc(c.customer_id)}</span>`],
-    ["WhatsApp", `<span class="mono">${esc(maskPhone(c.phone))}</span>${p.identities.length ? ` <span class="muted">(연결: ${esc(p.identities.map((k) => IDENTITY_DISPLAY[k] ?? k).join(" · "))})</span>` : ""}`],
-    p.contact?.profile_name ? ["프로필 이름", `${iso(p.contact.profile_name)} <span class="muted">(WhatsApp 프로필에서 추출)</span>`] : ["이름", iso(c.name)],
+    tg ? ["Telegram", `<span class="mono">${tail ? `TG …${esc(tail)}` : "—"}</span> <span class="muted">· Business 연결</span>${linked}`] : ["WhatsApp", `<span class="mono">${esc(maskPhone(c.phone))}</span>${linked}`],
+    tg && tgName
+      ? ["프로필 이름", `${iso(tgName)} <span class="muted">(Telegram 프로필에서 추출)</span>`]
+      : !tg && p.contact?.profile_name
+        ? ["프로필 이름", `${iso(p.contact.profile_name)} <span class="muted">(WhatsApp 프로필에서 추출)</span>`]
+        : ["이름", iso(c.name)],
     ["국가", c.country ? `${esc(c.country)}${code && code !== "1" ? ` <span class="muted">— 국가번호 +${esc(code)}</span>` : ""}` : '<span class="muted">모름</span>'],
     ["언어", esc(c.language)],
     ["견적 통화", c.quote_currency ? esc(c.quote_currency) : '<span class="muted">문의 기준 (기본 KRW)</span>'],
-    ["24시간 창", windowText(p.contact, p.now)],
-    ["메시지", p.counts ? `수신 ${fmtInt(p.counts.in)} · 발신 ${fmtInt(p.counts.out)} · 휴대폰 앱 ${fmtInt(p.counts.echo)} · 미처리 ${fmtInt(p.counts.todo)}` : "—"],
+    tg ? ["발송", tgWindowText(p.tg, p.now, p.telegramSend === true)] : ["24시간 창", windowText(p.contact, p.now)],
+    // a Telegram echo is staff's, the account's automatic message or the bot's: counted under the company account
+    ["메시지", p.counts ? `수신 ${fmtInt(p.counts.in)} · 발신 ${fmtInt(p.counts.out)} · ${tg ? "회사 Telegram 계정" : "휴대폰 앱"} ${fmtInt(p.counts.echo)} · 미처리 ${fmtInt(p.counts.todo)}` : "—"],
     ["수신 동의", consentText(p.consents, p.now)],
   ];
   const links = [
@@ -516,20 +590,26 @@ function customerCard(p: ThreadInput): string {
     }),
   ];
   if (links.length) rows.push(["연결", links.join(" · ")]);
-  if (p.merges.length) {
-    const others = p.merges.map((m) => (m.customer_a === c.customer_id ? m.customer_b : m.customer_a));
-    rows.push(["확인 필요", `<span class="warn">wa_id · BSUID 가 다른 고객(${others.map((o) => `<span class="mono">${esc(o)}</span>`).join(", ")})과 겹칩니다 — 자동으로 합치지 않았습니다</span>`]);
-  }
+  const other = (m: MergeCandidate) => `<span class="mono">${esc(m.customer_a === c.customer_id ? m.customer_b : m.customer_a)}</span>`;
+  const byPhone = p.merges.filter((m) => m.reason === "tg_contact_phone");
+  const byKey = p.merges.filter((m) => m.reason !== "tg_contact_phone");
+  if (byKey.length) rows.push(["확인 필요", `<span class="warn">wa_id · BSUID 가 다른 고객(${byKey.map(other).join(", ")})과 겹칩니다 — 자동으로 합치지 않았습니다</span>`]);
+  // the stored pair has no direction (who shared the card is not kept): one sentence for both customers' cards
+  if (byPhone.length) rows.push(["확인 필요", `<span class="warn">이 고객과 다른 고객(${byPhone.map(other).join(", ")})이 같은 전화번호로 이어집니다(Telegram 에서 공유한 연락처 카드) — 자동으로 합치지 않았습니다</span>`]);
+  const auto = fromWa ? "WhatsApp" : fromTg ? "Telegram" : null;
   return `<section class="card" aria-label="고객">
-<h2>고객 — ${iso(c.name)}${fromWa ? ` <span class="chip solid">WhatsApp 자동 등록 ${esc(kst(c.created_at, p.now))}</span>` : ""}</h2>
+<h2>고객 — ${iso(c.name)}${auto ? ` <span class="chip solid">${auto} 자동 등록 ${esc(kst(c.created_at, p.now))}</span>` : ""}</h2>
 <div class="kv">
 ${rows.map(([k, v]) => `<b>${esc(k)}</b><span>${v}</span>`).join("\n")}
 </div>
 <details><summary>추출·등록 규칙</summary>
-<p class="note">이름 = 웹훅 contacts[].profile.name · 번호 = wa_id (+국가번호) · 국가 = 국가번호, 없으면 BSUID 국가 접두 · 언어 = 첫 문자 메시지에서 판별. wa_id 나 BSUID 가 이미 있으면 같은 고객에 연결하고, 둘이 다른 고객을 가리키면 자동으로 합치지 않고 담당자 확인으로 넘깁니다. 메시지 안의 다른 사람 연락처(contacts 메시지)로는 고객을 만들지 않습니다. 24시간 창은 고객이 보낸 메시지(그리고 Meta 기준으로는 고객의 전화)로 열리며, CRM 은 전화를 보지 못합니다. 휴대폰 앱에서 보낸 메시지(echo)와 가져온 이력은 창을 바꾸지 않습니다.</p>
+${tg ? TG_RULES : WA_RULES}
 </details>
 </section>`;
 }
+
+const WA_RULES = `<p class="note">이름 = 웹훅 contacts[].profile.name · 번호 = wa_id (+국가번호) · 국가 = 국가번호, 없으면 BSUID 국가 접두 · 언어 = 첫 문자 메시지에서 판별. wa_id 나 BSUID 가 이미 있으면 같은 고객에 연결하고, 둘이 다른 고객을 가리키면 자동으로 합치지 않고 담당자 확인으로 넘깁니다. 메시지 안의 다른 사람 연락처(contacts 메시지)로는 고객을 만들지 않습니다. 24시간 창은 고객이 보낸 메시지(그리고 Meta 기준으로는 고객의 전화)로 열리며, CRM 은 전화를 보지 못합니다. 휴대폰 앱에서 보낸 메시지(echo)와 가져온 이력은 창을 바꾸지 않습니다.</p>`;
+const TG_RULES = `<p class="note">회사 Telegram 계정(Telegram Business)에 연결한 봇이 받은 1:1 대화입니다. 이름 = Telegram 프로필의 이름 · 성 · ID = Telegram 사용자 ID(화면에는 끝 4자리만) · 언어 = 고객 앱의 언어 설정이 한국어 · 러시아어 · 아랍어이면 그 언어, 그 밖에는 첫 문자 메시지에서 판별(/start 같은 봇 명령은 빼고) · 국가와 번호는 Telegram 이 알려 주지 않습니다. 같은 고객은 Telegram 사용자 ID 로만 찾습니다 — @사용자 이름은 바뀔 수 있어 고객을 찾는 데 쓰지 않고 화면에도 보이지 않습니다(메시지 속 이름 가리기에만 씀). 고객이 자기 연락처를 공유하면 그 번호를 따로 기록하고, 같은 번호의 다른 고객이 있으면 자동으로 합치지 않고 담당자 확인으로 넘깁니다. 회사 계정에서 보낸 메시지(직원 · 자동 · 예약 메시지 · 봇)는 분류하지 않습니다. 고객 계정이 자동으로 보낸 메시지(부재 · 인사 · 예약 메시지 — '자동 응답' 표시)는 분류하지만 문의로 만들지 않고 언어 판별에도 쓰지 않습니다. 고객이 고치거나 지운 메시지는 표시와 함께 남고, 고친 메시지는 고치기 전 내용도 최근 10개까지 남습니다. 발송: VM 에서 sudo g9crm tg send on 이면 담당자가 승인한 초안을 회사 Telegram 계정(VM 의 로그인 세션)으로 보냅니다 — 꺼져 있으면 Telegram Web 에서 답하세요.</p>`;
 
 /** Customer text without bidi controls, escaped (the evidence spans index the stored text, so this runs per segment). */
 const plainText = (text: string): string => esc(text.replace(BIDI_CONTROLS, ""));
@@ -540,11 +620,29 @@ function marked(text: string, labels: readonly LabelHit[]): string {
     .join("");
 }
 
+/**
+ * The earlier versions of an edited Telegram message (data.edits: {at, text, media?}, the newest 10), oldest first;
+ * media is the attachment the edit replaced.
+ */
+function editHistory(m: StoredMessage, now: Date): string {
+  const edits = Array.isArray(m.data?.edits) ? (m.data.edits as unknown[]).filter((e): e is { at?: unknown; text?: unknown; media?: unknown } => !!e && typeof e === "object") : [];
+  if (!edits.length) return "";
+  const items = edits.map((e) => {
+    // an edit that replaced the attachment keeps the earlier item with that version (the earlier file stays stored)
+    const old = e.media && typeof e.media === "object" && typeof (e.media as { kind?: unknown }).kind === "string" ? (e.media as NonNullable<StoredMessage["media"]>[number]) : null;
+    const was = old ? ` ${attachments({ media: [old], type: m.type })} <span class="muted">(바꾸기 전 첨부)</span>` : "";
+    return `<li><span class="muted">${esc(kst(typeof e.at === "string" ? e.at : null, now))}</span> <span dir="auto">${typeof e.text === "string" && e.text ? plainText(e.text) : '<span class="muted">(글 없음)</span>'}</span>${was}</li>`;
+  });
+  return `<details><summary>고치기 전 내용 ${fmtInt(edits.length)}개</summary><ol class="muted" style="margin:4px 0; padding-left:18px">${items.join("")}</ol></details>`;
+}
+
 function bubble(m: StoredMessage, p: ThreadInput, focus: boolean): string {
   const text = m.text ? (focus ? marked(m.text, m.labels) : plainText(m.text)) : esc(typeNote(m));
+  const echo = m.channel === "telegram" ? `회사 Telegram 계정에서 보냄 (${tgSender(m)}) · 분류 안 함` : "휴대폰 앱에서 보냄 (공존 echo) · 창 영향 없음";
   const meta = [
     esc(kst(m.sent_at, p.now)),
-    m.direction === "echo" ? "휴대폰 앱에서 보냄 (공존 echo) · 창 영향 없음" : esc(DIRECTION_DISPLAY[m.direction]),
+    m.direction === "echo" ? esc(echo) : esc(DIRECTION_DISPLAY[m.direction]),
+    ...messageMarks(m, p.now).map((x) => `<span class="warn">${esc(x)}</span>`),
     esc(TYPE_DISPLAY[m.type] ?? m.type),
     ORIGIN_DISPLAY[m.source] ? esc(ORIGIN_DISPLAY[m.source]!) : null,
     m.direction !== "in" && m.status ? esc(DELIVERY_DISPLAY[m.status] ?? m.status) : null,
@@ -553,7 +651,7 @@ function bubble(m: StoredMessage, p: ThreadInput, focus: boolean): string {
     m.inquiry_id ? `→ 문의 <span title="${esc(m.inquiry_id)}">${esc(shortId(m.inquiry_id))}</span>` : null,
     focus ? null : `<a href="${esc(threadHref(p.paths, m.customer_id, m.message_id, p.back))}">분류 보기</a>`,
   ].filter(Boolean);
-  return `<div class="msg ${esc(m.direction)}${focus ? " focus" : ""}" id="m-${esc(m.message_id)}"><div dir="auto">${text}</div>${attachments(m)}<div class="meta">${meta.join(" · ")}</div></div>`;
+  return `<div class="msg ${esc(m.direction)}${focus ? " focus" : ""}" id="m-${esc(m.message_id)}"><div dir="auto">${text}</div>${attachments(m)}${editHistory(m, p.now)}<div class="meta">${meta.join(" · ")}</div></div>`;
 }
 
 /** What the relabel form shows: the stored labels, or what the person sent when it was refused. */
@@ -657,8 +755,9 @@ function classificationCard(p: ThreadInput): string {
   if (!m) return `<section class="card" aria-label="분류"><h2>분류</h2><p class="muted">이 고객의 메시지가 없습니다.</p></section>`;
   const customerMessage = m.direction === "in";
   return `<section class="card" aria-label="분류">
-<h2>분류 — ${esc(kst(m.sent_at, p.now))} 메시지 <span class="muted">· ${esc(DIRECTION_DISPLAY[m.direction])} · ${stateSpan(m.state)}${m.assignee ? ` · 담당 ${esc(m.assignee)}` : ""}</span></h2>
-${customerMessage ? labelTable(m) : '<p class="muted">발신 메시지(우리가 보낸 메시지, 휴대폰 앱 echo)는 분류하지 않습니다.</p>'}
+<h2>분류 — ${esc(kst(m.sent_at, p.now))} 메시지 <span class="muted">· ${esc(directionText(m))} · ${stateSpan(m.state)}${m.assignee ? ` · 담당 ${esc(m.assignee)}` : ""}</span></h2>
+${customerMessage ? labelTable(m) : m.channel === "telegram" ? '<p class="muted">회사 Telegram 계정에서 보낸 메시지(직원 · 자동 · 예약 메시지 · 봇)는 분류하지 않습니다.</p>' : '<p class="muted">발신 메시지(우리가 보낸 메시지, 휴대폰 앱 echo)는 분류하지 않습니다.</p>'}
+${customerAutomatic(m) ? '<p class="note">고객 계정이 자동으로 보낸 메시지(부재 · 인사 · 예약 메시지)입니다 — 분류는 하지만 문의로 만들지 않고 고객 언어 판별에도 쓰지 않습니다.</p>' : ""}
 ${customerMessage ? '<p class="note">사진·영상은 CRM 승인 뒤에만 보냅니다(PRD Q24). 경매장 사진은 번호판을 가린 사본만 보냅니다.</p>' : ""}
 ${customerMessage ? labelForm(m, p, p.draft ?? draftOf(m)) : ""}
 <h3>처리 상태만 바꾸기 (분류는 그대로)</h3>
@@ -671,7 +770,7 @@ ${historyList(p.log, p.now)}
 
 export function renderThread(p: ThreadInput): string {
   const title = p.customer ? p.customer.name.replace(BIDI_CONTROLS, "") : "메시지";
-  const channels = [...new Set(p.messages.map((m) => m.channel))].join(" · ");
+  const channels = [...new Set(p.messages.map((m) => channelName(m.channel)))].join(" · ");
   const body = `<p><a href="${esc(p.back ?? p.paths.page)}">← 메시지 목록</a></p>
 ${banner(p)}<div class="layout">
 <div class="col">
@@ -742,6 +841,8 @@ export interface MessageRouteOptions {
   nav?: (current: string) => Promise<NavLink[]>;
   /** Link for a dispatch waiting for approval (발송 승인), when the screen has the queue. */
   approvalsHref?: string | null;
+  /** TG_SEND_ENABLED of this VM (default false: the Telegram 발송 row says sending is off). */
+  telegramSend?: boolean;
   /**
    * "Claude 재분류": the labeler factory while use_llm and the pinned key fingerprint are configured, else null
    * (then neither the button nor the route exists). The factory may throw AccountPinError.
@@ -763,7 +864,9 @@ export function messageRoutes(o: MessageRouteOptions): (req: IncomingMessage, re
   const listPage = async (res: ServerResponse, status: number, f: LogFilters, extra: { message?: string | null; error?: string | null } = {}) => {
     const t = now();
     const [counts, found, channels] = await Promise.all([o.repo.openCounts(kstDayStart(t)), o.repo.searchLog(toLogQuery(f, t)), o.repo.channels()]);
-    send(res, status, renderMessageList({ filters: f, counts, rows: found.rows, total: found.total, channels, now: t, paths, nav: await nav(paths.page), ...extra }));
+    const ids = [...new Set(found.rows.map((m) => m.customer_id).filter((x): x is string => !!x))];
+    const [names, tgTails] = await Promise.all([customerAliases(o.repo.db, ids), telegramIdTails(o.repo.db, ids)]);
+    send(res, status, renderMessageList({ filters: f, counts, rows: found.rows, total: found.total, channels, now: t, paths, nav: await nav(paths.page), names, tgTails, ...extra }));
   };
 
   /** The thread of the focused message's customer (or of `customerId`); null when neither exists. */
@@ -777,9 +880,10 @@ export function messageRoutes(o: MessageRouteOptions): (req: IncomingMessage, re
     const at = focus ? newestFirst.findIndex((m) => m.message_id === focus!.message_id) : 0;
     const shown = (at < THREAD_WINDOW ? newestFirst.slice(0, THREAD_WINDOW) : newestFirst.slice(at - THREAD_WINDOW / 2, at + THREAD_WINDOW / 2)).reverse();
     const id = customer?.customer_id ?? null;
-    const [identities, contact, counts, consents, merges, inquiries, dispatches, entries, enabled] = await Promise.all([
+    const [identities, contact, tg, counts, consents, merges, inquiries, dispatches, entries, enabled] = await Promise.all([
       id ? o.repo.listIdentities(id) : [],
       id ? o.repo.waContact(id) : null,
+      id ? new TelegramRepository(o.repo.db).tgContact(id) : null,
       id ? o.repo.customerCounts(id) : null,
       id ? o.repo.listConsents(id) : [],
       id ? o.repo.mergeCandidatesOf(id) : [],
@@ -795,6 +899,7 @@ export function messageRoutes(o: MessageRouteOptions): (req: IncomingMessage, re
       total: counts?.total ?? shown.length,
       identities: [...new Set(identities.map((x) => x.kind))],
       contact,
+      tg,
       counts,
       consents,
       merges,
@@ -808,6 +913,7 @@ export function messageRoutes(o: MessageRouteOptions): (req: IncomingMessage, re
       paths,
       nav: await nav(paths.page),
       approvalsHref: o.approvalsHref ?? null,
+      telegramSend: o.telegramSend === true,
       ...extra,
     });
   };
@@ -889,9 +995,8 @@ export function messageRoutes(o: MessageRouteOptions): (req: IncomingMessage, re
       if (!p.by) return (await p.fail(400, "담당자 이름을 적어 주세요"), true);
       let labels: LabelHit[];
       try {
-        const customer = p.m.customer_id ? await o.crm.getCustomer(p.m.customer_id) : null;
-        const contact = p.m.customer_id ? await o.repo.waContact(p.m.customer_id) : null;
-        const names = [customer?.name, contact?.profile_name].filter((x): x is string => !!x && x !== UNNAMED_CUSTOMER);
+        // the customer's names (stored, WhatsApp profile, Telegram) are masked in the copy Claude gets
+        const names = p.m.customer_id ? ((await customerAliases(o.repo.db, [p.m.customer_id])).get(p.m.customer_id) ?? []) : [];
         labels = await factory().classify(p.m.text, names);
       } catch (err) {
         const name = (err as Error).name || "Error";

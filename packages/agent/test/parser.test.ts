@@ -16,6 +16,8 @@ import {
   RuleBasedInquiryParser,
   type MessagesParseClient,
 } from "../src/parser/index.js";
+import { redactForLabeling } from "../src/messages/dataset.js";
+import { maskNameWords, nameWordsToMask } from "../src/privacy.js";
 
 const KEY = "sk-ant-test-company-key";
 const PIN = keyFingerprint(KEY);
@@ -57,6 +59,78 @@ describe("Claude parser", () => {
     expect(sent).not.toContain("John Smith");
     expect(sent).toContain("[PHONE]");
     expect(q.text).toBe(text);
+  });
+
+  it("masks the customer's own names and username (ParseOptions.names) before sending, keeps years and amounts, and the inquiry keeps the original", async () => {
+    const client = fakeClient({ stop_reason: "end_turn", parsed_output: extraction });
+    const info = vi.fn();
+    const text = "Hi, Rustam Testov here (rustam_test01), need Camry 2018 2019 2020, budget 150 000 000 won. Рустаму позвоните, 김철수입니다";
+    const q = await new ClaudeInquiryParser({ client, logger: { info, warn: () => {} } }).parse(text, "C1", { names: ["Rustam Testov", "rustam_test01", "Рустам", "김철수"] });
+    const sent = (client.calls[0]!.messages as Array<{ content: string }>)[0]!.content;
+    expect(sent).toBe("Hi, [NAME] [NAME] here ([NAME]), need Camry 2018 2019 2020, budget 150 000 000 won. [NAME] позвоните, [NAME]입니다");
+    expect(q.text).toBe(text);
+    // counts only in the log, never a name
+    expect(info).toHaveBeenCalledWith('redacted personal data before Claude parsing: {"customer_name":5}');
+    // without names (as before): only the patterns
+    const bare = fakeClient({ stop_reason: "end_turn", parsed_output: extraction });
+    await new ClaudeInquiryParser({ client: bare, logger: quiet }).parse(text, "C1");
+    expect((bare.calls[0]!.messages as Array<{ content: string }>)[0]!.content).toBe(text);
+    // the rule parser ignores them (it runs in the CRM)
+    expect(new RuleBasedInquiryParser().parse("Kia Ray 2020", "C1", { names: ["Ray"] }).models).toEqual(["ray"]);
+  });
+
+  it("masks names as the screens and exports do (redactForLabeling), only without its long-digit rule - car words in names stay in both", async () => {
+    const names = ["Test Buyer", "test_buyer_77", "Иван", "محمد", "김철수"];
+    // what the parser really sends, against the screens' and the export's copy: one rule, so they cannot drift
+    const sent = async (t: string, n: readonly string[]) => {
+      const client = fakeClient({ stop_reason: "end_turn", parsed_output: extraction });
+      await new ClaudeInquiryParser({ client, logger: quiet }).parse(t, "C1", { names: n });
+      return (client.calls[0]!.messages as Array<{ content: string }>)[0]!.content;
+    };
+    const cases: Array<[string, readonly string[]]> = [
+      ...[
+        "Hello, Test Buyer here, @handle and test_buyer_77, mail test@example.com",
+        "Ивану нужен Sorento, Ивана нет дома",
+        "ومحمد يريد سيارة بمحمد",
+        "김철수입니다. 쏘렌토 2019 있나요? 철수",
+        "Name: John Smith, tel 010-1234-5678",
+      ].map((t): [string, readonly string[]] => [t, names]),
+      ["Ray Kim here: need Kia Ray 2019, kim@example.com", ["Ray Kim", "ray_kim_77"]],
+      ["Kia Motors Tashkent: need 5 Kia Sorento", ["Kia Motors Tashkent"]],
+      ["Land Rover Center wants a Land Rover Discovery", ["Land Rover Center"]],
+      ["Киа Моторс: нужна Киа Соренто", ["Киа Моторс"]],
+      ["Khan wants a Rexton Sports Khan", ["Imran Khan"]],
+    ];
+    for (const [t, n] of cases) expect(await sent(t, n), t).toBe(redactForLabeling(t, n));
+    expect(await sent("Ray Kim here: need Kia Ray 2019", ["Ray Kim"])).toBe("Ray [NAME] here: need Kia Ray 2019");
+    // the one difference: long digit runs are years and amounts here, not phone numbers
+    expect(await sent("Sorento 2018 2019 2020", names)).toBe("Sorento 2018 2019 2020");
+    expect(redactForLabeling("Sorento 2018 2019 2020", names)).toBe("Sorento [PHONE]");
+    expect(maskNameWords("x", [])).toEqual({ text: "x", masked: 0 });
+  });
+
+  it("never masks a word of the customer's name that names a car (make, model or alias the parser knows) - Claude still reads what they ask for", async () => {
+    // "Ray Kim" writing about a Kia Ray, an account named after a make, a two-word make, a Cyrillic make; any case
+    expect(nameWordsToMask(["Ray Kim", "ray_kim_77"])).toEqual(["ray_kim_77", "Kim"]);
+    expect(nameWordsToMask(["Kia Motors Tashkent"])).toEqual(["Tashkent", "Motors"]);
+    expect(nameWordsToMask(["Land Rover Center", "GRACE LEE"])).toEqual(["Center", "LEE"]);
+    expect(nameWordsToMask(["Киа Моторс"])).toEqual(["Моторс"]);
+    // a word that is only part of a longer name stays masked: Khan alone names no car (the Rexton Sports Khan does)
+    expect(nameWordsToMask(["Imran Khan", "Rover"])).toEqual(["Imran", "Rover", "Khan"]);
+    expect(maskNameWords("Need Kia Ray 2019", ["Ray Kim"])).toEqual({ text: "Need Kia Ray 2019", masked: 0 });
+    expect(maskNameWords("need 5 kia sorento, kia motors here", ["Kia Motors Tashkent"])).toEqual({ text: "need 5 kia sorento, kia [NAME] here", masked: 1 });
+    // through the parser: Claude gets the car words, the other name words are masked; the inquiry keeps the original
+    const cases: Array<[string, string[], string]> = [
+      ["Need Kia Ray 2019, budget 9000 USD. Kim", ["Ray Kim"], "Need Kia Ray 2019, budget 9000 USD. [NAME]"],
+      ["Need 5 Kia Sorento and Kia K5 2020", ["Kia Motors Tashkent"], "Need 5 Kia Sorento and Kia K5 2020"],
+      ["Hello from Kia Motors Tashkent: need 5 Kia Sorento", ["Kia Motors Tashkent"], "Hello from Kia [NAME] [NAME]: need 5 Kia Sorento"],
+    ];
+    for (const [text, names, expected] of cases) {
+      const client = fakeClient({ stop_reason: "end_turn", parsed_output: extraction });
+      const q = await new ClaudeInquiryParser({ client, logger: quiet }).parse(text, "C1", { names });
+      expect((client.calls[0]!.messages as Array<{ content: string }>)[0]!.content, text).toBe(expected);
+      expect(q.text).toBe(text);
+    }
   });
 
   it("never sends a stock number (VIS) a customer quotes back (Q34)", async () => {

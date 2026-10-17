@@ -3,14 +3,19 @@
  *
  * Pinned to the company's account: it only runs with the API key whose SHA-256
  * fingerprint is configured (llm_api_key_sha256), refuses other bearer credentials
- * and other endpoints, and sends only the PII-redacted copy of the text.
+ * and other endpoints, and sends only the redacted copy of the text: personal-data
+ * patterns (redactPii) and the customer's own names (ParseOptions.names), masked by
+ * privacy.ts maskNameWords - the rule the screens and the labelling export use, so
+ * the two cannot drift; words of a name that name a car ("Ray" of "Ray Kim") stay.
+ * Long digit runs stay too: they are years and amounts here ("2018 2019 2020",
+ * "150 000 000").
  */
 import { createHash, timingSafeEqual } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { ACCIDENT_POLICIES, ColorGroup, Inquiry, Need } from "@crm/contracts";
 import { z } from "zod";
-import { redactPii } from "../privacy.js";
+import { maskNameWords, redactPii } from "../privacy.js";
 import { OPTION_CODES } from "./aliases.js";
 import { generationReading, matchModels, newId, type ParseOptions } from "./rules.js";
 
@@ -252,7 +257,10 @@ export class ClaudeInquiryParser {
   }
 
   async parse(text: string, customerId: string, opts: ParseOptions = {}): Promise<Inquiry> {
-    const outgoing = redactPii(text); // only the redacted copy leaves the CRM; the Inquiry keeps the original
+    // only the redacted copy leaves the CRM - personal-data patterns, then the customer's own names; the Inquiry keeps the original
+    const pii = redactPii(text);
+    const named = maskNameWords(pii.text, opts.names ?? []);
+    const outgoing = { text: named.text, counts: named.masked ? { ...pii.counts, customer_name: named.masked } : pii.counts };
     const total = Object.values(outgoing.counts).reduce((a, b) => a + b, 0);
     if (total) this.logger.info(`redacted personal data before Claude parsing: ${JSON.stringify(outgoing.counts)}`);
     const response = await this.client.beta.messages.parse({

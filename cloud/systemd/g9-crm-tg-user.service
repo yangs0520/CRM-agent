@@ -1,0 +1,56 @@
+[Unit]
+Description=G9 CRM Telegram company account (MTProto: contacts, approved sends)
+After=network-online.target postgresql.service postgresql@16-main.service
+Wants=network-online.target
+# installed but off until `sudo g9crm cred set tg-user` saves the company account's session (and someone typed yes to
+# the account it showed); `sudo g9crm cred clear tg-user` stops it, logs the session out and deletes the file. It reads
+# the account's contacts (keeps the ones matched to ERP buyers) and, only with TG_SEND_ENABLED=true (`sudo g9crm tg send
+# on`), sends the messages staff approved. One process per session: Telegram drops a session used by two at once.
+ConditionPathExists=/srv/g9-crm/.creds/tg-user.env
+
+[Service]
+Type=simple
+# its own throw-away uid, not g9crm: the session in its environment is the whole company Telegram account, and no g9crm
+# process (admin · sync · workers) or `sudo g9crm …` run may read /proc/<pid>/environ of it. It writes nothing on disk
+# (its status goes to the database); systemd reads the root-only EnvironmentFiles before it drops to that uid.
+DynamicUser=yes
+EnvironmentFile=/etc/g9-crm/crm.env
+EnvironmentFile=/srv/g9-crm/.creds/db.env
+# TG_USER_API_ID · TG_USER_API_HASH · TG_USER_SESSION: this service and the login / logout / whoami runs only
+EnvironmentFile=/srv/g9-crm/.creds/tg-user.env
+# TG_SEND_ENABLED (`sudo g9crm tg send on|off` — kept across setup runs, which rewrite crm.env's false)
+EnvironmentFile=-/etc/g9-crm/tg-send.env
+WorkingDirectory=/srv/g9-crm/app
+ExecStart=/opt/node/bin/node /srv/g9-crm/app/packages/agent/dist/cli.js tg-user --interval 5
+Restart=on-failure
+RestartSec=30
+# exit 2 = a bad setting (ConfigError): no restart loop - `sudo g9crm cred set tg-user` again (an ended session keeps the
+# service running idle, the error in its status)
+RestartPreventExitStatus=2
+# a send in flight ends - sent, or cleanly given up - before SIGKILL: the service caps one send well under 90 s
+TimeoutStopSec=120
+# hardening: read-only system, no home directories, no privilege gain; the database is reached over 127.0.0.1,
+# Telegram's data centres over the internet (outbound TCP 80 - and 443 once GramJS has switched data centre: the port
+# goes into the session with the new address)
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

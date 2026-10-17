@@ -145,6 +145,14 @@ button.small, button.btn.small { min-height: 34px; padding: 4px 10px; font-size:
 .status.fail { background: var(--danger-soft); color: var(--danger); }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
 .w { color: var(--amber); font-weight: 600; }
+/* channel chip (WhatsApp · Telegram) and the automatic-reply / edited / deleted marks of a message */
+.chan { display: inline-block; font-size: 11px; font-weight: 600; border-radius: 6px; padding: 0 6px; line-height: 18px; border: 1px solid var(--line-strong); color: var(--muted); white-space: nowrap; vertical-align: middle; }
+.chan.ch-whatsapp { color: var(--success); border-color: currentColor; }
+.chan.ch-telegram { color: var(--accent-ink); border-color: currentColor; }
+.mark { display: inline-block; font-size: 11px; border-radius: 6px; padding: 0 6px; line-height: 18px; background: var(--surface-hover); color: var(--muted); white-space: nowrap; }
+.mark.del { background: var(--danger-soft); color: var(--danger); }
+.mark.auto { background: var(--amber-soft); color: var(--amber); }
+.msgrow.deleted .bubble { opacity: .7; }
 
 /* ── avatars, stage bar ── */
 .avatar { width: 40px; height: 40px; flex: 0 0 40px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 700; background: var(--surface-hover); color: var(--ink); letter-spacing: .02em; }
@@ -163,6 +171,9 @@ button.small, button.btn.small { min-height: 34px; padding: 4px 10px; font-size:
 .chat { display: grid; grid-template-columns: 310px minmax(0, 1fr) 300px; height: 100%; min-height: 0; position: relative; }
 .chat.info-closed { grid-template-columns: 310px minmax(0, 1fr); }
 .chat.info-closed .info { display: none; }
+/* a buyer card (contracts table) in the right column: wider */
+.chat.wide-info { grid-template-columns: 310px minmax(0, 1fr) 400px; }
+.chat.wide-info.info-closed { grid-template-columns: 310px minmax(0, 1fr); }
 .inbox { display: flex; flex-direction: column; min-height: 0; background: var(--surface); border-right: 1px solid var(--line); }
 .inbox-head { padding: 22px 18px 10px; }
 .inbox-head h2 { margin: 0; font-size: 22px; display: flex; align-items: center; gap: 8px; }
@@ -367,10 +378,67 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
 .be.aaa-norm { background: var(--amber-soft); color: var(--amber); border-color: transparent; }
 .be.mq { background: var(--success-soft); color: var(--success); border-color: transparent; }
 
+/* ── 바이어 (ERP mirror, kit 0.10.0): the 대화 | 바이어 switch, the buyer list, the buyer card, open-in links ── */
+.inbox-top { display: flex; align-items: center; gap: 10px; }
+.inbox-top h2 { flex: 1; min-width: 0; }
+.sortrow { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; }
+.sortrow select { width: auto; flex: 1; min-height: 36px; padding: 4px 8px; }
+.contact .meta.wrap { flex-wrap: wrap; }
+.chan.reach { border-style: dashed; }
+.bcode { display: inline-block; font-size: 11px; font-weight: 600; border-radius: 6px; padding: 0 6px; line-height: 18px; background: var(--surface-hover); color: var(--muted); white-space: nowrap; max-width: 150px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+.cand-banner { display: flex; width: 100%; align-items: center; gap: 8px; min-height: 40px; margin: 2px 0 6px; padding: 6px 12px; border-radius: 10px; background: var(--amber-soft); color: var(--amber); border: 1px solid var(--amber-line); font-size: 12.5px; font-weight: 700; text-align: left; }
+.cand-banner .sp { flex: 1; }
+.thread-head.buyer-head { flex-wrap: wrap; }
+.thread-head.buyer-head .who { min-width: 120px; }
+.thread-head.buyer-head .who strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.open-in { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.empty .open-in { justify-content: center; margin-top: 10px; }
+a.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--accent-ink); border-radius: 9px; padding: 7px 14px; font-weight: 600; font-size: 13px; text-decoration: none; white-space: nowrap; }
+a.btn:hover { background: var(--surface-hover); }
+a.btn.small { min-height: 34px; padding: 4px 10px; font-size: 12.5px; }
+.erp-line { border: 1px solid var(--line); border-radius: 10px; background: var(--surface-soft); padding: 8px 10px; margin: 0 0 12px; font-size: 12px; }
+.erp-line .row { margin-top: 0; flex-wrap: nowrap; }
+.erp-line [data-erp-line] { flex: 1 1 auto; min-width: 0; }
+.erp-line .row .btn { flex: none; }
+.erp-line .note { margin: 6px 0 0; }
+.note.bad { background: var(--danger-soft); color: var(--danger); }
+.buyer-card .tabs-line { margin: 12px 0 10px; gap: 14px; }
+.buyer-card .person strong { font-size: 15px; }
+.info .money { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.money strong.bad { color: var(--danger); }
+.composer .open-in { margin: 0 0 6px; }
+/* the ERP tables keep each value on one line; the box around them scrolls sideways */
+table.erp { border-collapse: collapse; font-size: 12px; width: 100%; }
+table.erp th, table.erp td { border-bottom: 1px solid var(--line); padding: 5px 7px; text-align: left; vertical-align: top; white-space: nowrap; overflow-wrap: normal; }
+table.erp th { background: var(--surface-soft); color: var(--muted); font-weight: 700; }
+table.erp .r { text-align: right; }
+table.erp td.bad { color: var(--danger); font-weight: 700; }
+table.erp .sub { color: var(--muted); font-size: 11px; }
+ul.linked { list-style: none; margin: 0; padding: 0; }
+ul.linked li { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+ul.linked li .nm { flex: 1; min-width: 0; font-weight: 600; }
+.erp-badge { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0 2px; }
+.erp-badge .pill { white-space: normal; }
+.assist.erp { max-width: none; margin: 8px 0 0; }
+.msgrow.failed .bubble { border: 1px solid var(--danger); }
+.pick-list { list-style: none; margin: 0 0 8px; padding: 4px; max-height: 46vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; }
+.pick-list .contact { padding: 9px 10px; }
+.cand-list { list-style: none; margin: 0; padding: 0; }
+.cand-list > li { border-bottom: 1px solid var(--line); padding: 10px 0; }
+.cand-list .line1, .cand-list .line2 { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; font-size: 13px; }
+.cand-list .line2 { margin-top: 3px; align-items: center; }
+.radio-list { display: flex; flex-direction: column; gap: 4px; margin: 0 0 8px; }
+.radio-list label { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; font-size: 13px; cursor: pointer; }
+.radio-list label:hover { background: var(--surface-hover); }
+/* the buyer list comes in pages ([더 보기]); the ERP line without a Drive folder says so instead of [지금 불러오기] */
+.contacts li.more { display: flex; justify-content: center; padding: 8px 0 4px; }
+.erp-line [data-erp-folder] { margin: 4px 0 0; font-size: 12px; }
+
 /* ── narrower screens ── */
 @media (max-width: 1180px) {
-  .chat, .chat.info-closed { grid-template-columns: 290px minmax(0, 1fr); }
+  .chat, .chat.info-closed, .chat.wide-info, .chat.wide-info.info-closed { grid-template-columns: 290px minmax(0, 1fr); }
   .chat .info { position: absolute; top: 0; right: 0; bottom: 0; width: min(340px, 92%); box-shadow: var(--shadow); z-index: 6; }
+  .chat.wide-info .info { width: min(440px, 94%); }
   .chat.info-closed .info { display: none; }
   .split { grid-template-columns: 260px minmax(0, 1fr); }
   .board { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -397,9 +465,10 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
   .icon-btn { width: 38px; height: 38px; }
   main > section { padding: 16px 14px 28px; }
   footer { padding: 0 12px; }
-  .chat, .chat.info-closed { grid-template-columns: minmax(0, 1fr); }
+  .chat, .chat.info-closed, .chat.wide-info, .chat.wide-info.info-closed { grid-template-columns: minmax(0, 1fr); }
   .chat[data-pane="list"] .thread, .chat[data-pane="thread"] .inbox { display: none; }
-  .chat .info { width: 100%; }
+  .chat .info, .chat.wide-info .info { width: 100%; }
+  .thread-head.buyer-head .open-in { order: 5; width: 100%; }
   .scroll { padding: 12px 12px 8px; }
   .msgrow, .assist { max-width: 92%; }
   .composer { padding: 8px 10px 10px; }
@@ -489,19 +558,54 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
   var STATES = [['open', '미처리'], ['doing', '처리 중'], ['done', '완료']];
   var STATE_NAME = { open: '미처리', doing: '처리 중', done: '완료' };
   var DIRECTION = { in: '수신', out: '발신', echo: '휴대폰 앱' };
+  // channels the CRM receives (crm_messages.channel / the customer's channel) and who sends a company-side reply (echo) on each
+  var CHANNEL_NAME = { whatsapp: 'WhatsApp', telegram: 'Telegram' };
+  var ECHO_NAME = { whatsapp: '휴대폰 앱', telegram: 'Telegram (직원)' };
+  // who sent a Telegram company-side message (messages.json sender): staff, the account by itself (its away or greeting
+  // message, or a scheduled one), the connected bot - and the log title of each
+  var TG_SENDER = { staff: 'Telegram (직원)', auto: 'Telegram (자동 · 예약)', bot: 'Telegram (봇)' };
+  var TG_LOG_TITLE = { staff: '담당자 답장 (Telegram)', auto: '자동 · 예약 메시지 (Telegram)', bot: '봇 메시지 (Telegram)' };
+  // a customer message their own Telegram account sent by itself (sender auto on direction in): marked, never an inquiry
+  var AUTO_MARK = '자동 응답';
+  var AUTO_TITLE = '고객 계정이 자동으로 보낸 메시지(부재 · 인사 · 예약) — 문의로 만들지 않습니다';
+  // Telegram is received from kit 0.9.0 (Business bot) and sent from 0.10.0 by the company account (MTProto) once the VM's
+  // TG_SEND_ENABLED is on (customers.json channels.telegram_send): no 24-hour window; while it is off the VM refuses drafts
+  var TG_PILL_ON = 'Telegram · 승인 뒤 발송';
+  var TG_PILL_OFF = 'Telegram · 발송 꺼짐';
+  var TG_COMPOSER_ON = 'Telegram — [승인 요청] 뒤 발송 승인에서 승인하면 회사 Telegram 계정으로 나갑니다';
+  var TG_COMPOSER_OFF = 'Telegram 발송 꺼짐 — VM 에서 sudo g9crm tg send on (그 전에는 Telegram 에서 직접 답하세요)';
   var ORIGIN = { history: '이력', import: '가져온 대화' };
   var SOURCE = { rules: '규칙', learned: '학습 모델', 'claude-session': 'Claude 세션', claude: 'Claude', manual: '직원' };
-  var KIND_NAME = { text: '텍스트', image: '사진', video: '영상', document: '문서', audio: '음성', sticker: '스티커', location: '위치', contacts: '연락처' };
+  var KIND_NAME = { text: '텍스트', image: '사진', video: '영상', document: '문서', audio: '음성', sticker: '스티커', location: '위치', contacts: '연락처', unsupported: '지원하지 않는 형식' };
   // Approval card rows (packages/agent/src/cloud/bridge.ts CloudApprovalItem); keys not listed here are shown under their own name.
   var ITEM_HANDLED = { no: 1, n: 1, group: 1, group_title: 1, sub_label: 1, currency: 1, internal_price_basis: 1 };
   var ITEM_ROWS = [['vis', 'VIS (차량 식별키)'], ['group', '차종·세대 › 하위군'], ['clusters', '클러스터 (내부 이름)'], ['house', '경매장 · 회차 · 출품번호'],
     ['auction_date', '경매일'], ['details', '차량 제원'], ['offer_price', '제시가 (고객 메시지)'], ['internal_price', '내부 가격'],
     ['judgment', '판정'], ['checks', '요청 조건'], ['unknown', '미확인']];
   var REQ_DONE = { DISPATCH_APPROVE: '승인했습니다', DISPATCH_REJECT: '반려했습니다', MESSAGE_RELABEL: '분류를 저장했습니다', MESSAGE_STATE: '처리 상태를 바꿨습니다', INQUIRY_TEST: '검색했습니다',
-    DEAL_CREATE: '거래를 만들었습니다', DEAL_STAGE: '거래 단계를 반영했습니다', DEAL_EDIT: '거래를 수정했습니다', CUSTOMER_NOTE: '메모를 저장했습니다', MESSAGE_DRAFT: '승인 요청을 올렸습니다 — 발송 승인에서 승인' };
+    DEAL_CREATE: '거래를 만들었습니다', DEAL_STAGE: '거래 단계를 반영했습니다', DEAL_EDIT: '거래를 수정했습니다', CUSTOMER_NOTE: '메모를 저장했습니다', MESSAGE_DRAFT: '승인 요청을 올렸습니다 — 발송 승인에서 승인',
+    BUYER_LINK: '바이어를 연결했습니다', BUYER_UNLINK: '바이어 연결을 해제했습니다', TG_CONTACT_LINK: 'Telegram 연락처를 바이어에 연결했습니다', TG_CONTACT_DISMISS: '후보에서 뺐습니다',
+    BUYER_TG_DRAFT: '승인 요청을 올렸습니다 — 발송 승인에서 승인', ERP_SYNC: 'ERP 원장 불러오기를 요청했습니다', DEAL_ERP_LINK: 'ERP 계약을 거래에 연결했습니다' };
+  // 바이어 (kit 0.10.0): state/buyers.json - the ERP day-close ledger's buyers, contracts and balances, read-only (the ERP is the source)
+  var BUYER_SORTS = [['country', '국가별'], ['name_asc', '이름 ↑'], ['name_desc', '이름 ↓'], ['recent', '최근 계약'], ['amount', '계약 금액'], ['stock', '장기 재고']];
+  var BUYER_SORT_KEY = 'g9crm-buyer-sort';
+  var NO_BUYERS = '바이어가 없습니다 — VM 에서 sudo g9crm erp drive <폴더>';
+  // no state/buyers.json in the bucket at all: a VM before kit 0.10.0 (as the customer card says for customers.json)
+  var NO_BUYERS_FILE = 'VM 키트 0.10.0 이상에서 바이어 목록이 나옵니다';
+  // erp.folder false (a ledger imported from a file, or the folder taken off): the VM has no folder for ERP_SYNC to read
+  var ERP_NO_FOLDER = 'Drive 폴더가 설정되어 있지 않습니다 — VM 에서 sudo g9crm erp drive <폴더 URL 또는 ID>';
+  var BAND_NAME = { watch: '관심', long: '장기', bad: '악성' };
+  var HOW_NAME = { phone: '전화번호로 자동', tg_contact: 'Telegram 연락처', manual: '직접 연결' };
+  var CONTRACT_HEAD = ['계약서 번호', '계약일', '차량 (모델 · 연식)', 'VIN 끝 6', '금액', '받은 금액', '미수', '상태', '재고일 / 구간', '출고일'];
+  var CLOSE_KIND = { final: '완결', terminated: '파기' };
+  // a dispatch the Telegram sender took (crm_dispatches.send_state)
+  var SEND_STATE = { queued: '보낼 차례', sending: '보내는 중', sent: '보냄', failed: '보내지 못함' };
+  // values that go into a t.me / wa.me link: a Telegram username, an E.164 number's digits
+  var USERNAME_RE = /^[A-Za-z0-9_]{1,64}$/;
+  var TG_ID_RE = /^[1-9][0-9]{0,19}$/;
   // 문의·검색 (packages/agent/src/cloud/inquiries.ts CloudInquiry); input keys not listed here are shown under their own name.
   var TEXT_MAX = 2000;  // Code.gs MAX_INQUIRY_CHARS = the VM's limit
-  var INQ_SOURCE = { whatsapp: 'WhatsApp', import: '가져온 대화', manual: '직접 입력', test: '문의 시험' };
+  var INQ_SOURCE = { whatsapp: 'WhatsApp', telegram: 'Telegram', import: '가져온 대화', manual: '직접 입력', test: '문의 시험' };
   var BACKEND_NAME = { 'aaa-norm': 'AAA 정규화 파일 — 시험 대역', mq: 'AAA 검색 (X2 → X3)', none: 'AAA 연결 전' };
   var INPUT_ROWS = [['mode', '검색 방식'], ['scope', '차종 범위'], ['keys', '차종·세대 키'], ['makes_models', '제조사 · 차종'], ['year', '연식'], ['budget', '예산'],
     ['mileage', '주행'], ['fuel_body_transmission', '연료 · 차체 · 변속'], ['seats', '승차인원'], ['colors', '색상'], ['options', '옵션'], ['accident', '사고'],
@@ -818,15 +922,20 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     note: 'M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4',
     spark: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z',
     send: 'M4 12l16-8-6 16-2.6-6.4z',
-    lock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3'
+    lock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3',
+    external: 'M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5'
   };
   var SVGNS = 'http://www.w3.org/2000/svg';
 
-  var S = { summary: null, messages: null, approvals: null, inquiries: null, customers: null, files: {}, account: '', gs: '', bucket: '', at: null, have: {} };
+  var S = { summary: null, messages: null, approvals: null, inquiries: null, customers: null, buyers: null, files: {}, account: '', gs: '', bucket: '', at: null, have: {} };
   var UI = { tab: 'chat', cat: '', st: '', open: null, limit: PAGE, notes: {}, picks: {}, req: {}, inqOpen: null, inqLimit: PAGE, test: null, testId: '',
     cust: null, pane: 'list', info: window.innerWidth > 1180, q: '', filter: 'all', drafts: {}, threadKey: '',
-    logCust: null, logPane: 'list', logFilter: 'all', logQ: '', dealMode: 'customer', dealGroup: '', dealStage: 0, dealStatus: 'active', dlg: null };
+    logCust: null, logPane: 'list', logFilter: 'all', logQ: '', dealMode: 'customer', dealGroup: '', dealStage: 0, dealStatus: 'active', dlg: null,
+    chatMode: 'chat', buyer: null, bq: '', bsort: storedSort(), btab: 'info', blimit: PAGE, bshown: false, listKey: '',
+    // where the chat tab's lists and info pane were scrolled (keepPlace · putPlace), the info pane's customer or buyer, the KST day last drawn
+    place: { contacts: 0, buyerList: 0, info: 0, tw: {} }, infoKey: '', drawnDay: '' };
   var M = null;   // the model built from the state files (buildModel)
+  var modelSeq = 0; // numbers each model built (the buyer list is kept while the same model, search, sort and day are drawn)
   var pollTimer = null, loading = false, again = false, toastTimer = null;
 
   /* ── helpers ── */
@@ -880,7 +989,30 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
   function who(c) {
     c = c || {};
     var name = str(c.name).trim() || '이름 없음';
-    return name + (c.phone_last4 ? ' …' + str(c.phone_last4) : '');
+    // a Telegram customer has no number: the last four digits of its Telegram user id (never the username)
+    return name + (c.phone_last4 ? ' …' + str(c.phone_last4) : c.tg_last4 ? ' TG …' + str(c.tg_last4) : '');
+  }
+  function own(map, k) { return Object.prototype.hasOwnProperty.call(map, k); }
+  function chanKey(ch) { return str(ch).trim().toLowerCase(); }
+  function isTg(c) { return chanKey(c && c.channel) === 'telegram'; }
+  function channelName(ch) { var k = chanKey(ch); return own(CHANNEL_NAME, k) ? CHANNEL_NAME[k] : str(ch); }
+  /* the channel as a chip (no raw channel value on the screen for the known ones) */
+  function chanChip(ch) { var n = channelName(ch); return n ? h('span', { class: 'chan ch-' + (own(CHANNEL_NAME, chanKey(ch)) ? chanKey(ch) : 'other'), text: n }) : null; }
+  /* who sent a company-side message (echo): the WhatsApp phone app, or on Telegram staff, the account by itself or the bot */
+  function echoName(x) {
+    var k = chanKey(x && x.channel), s = str(x && x.sender);
+    if (k === 'telegram' && own(TG_SENDER, s)) return TG_SENDER[s];
+    return own(ECHO_NAME, k) ? ECHO_NAME[k] : DIRECTION.echo;
+  }
+  /* the company account's copy of a message the CRM sent on Telegram (the bot delivers it as an echo): the CRM's message */
+  function crmEcho(x) { return !!x && x.direction === 'echo' && x.origin === 'crm'; }
+  function dirName(x) { return crmEcho(x) ? DIRECTION.out : x.direction === 'echo' ? echoName(x) : DIRECTION[x.direction] || str(x.direction); }
+  /* a customer message their own account sent by itself (Telegram: away, greeting or scheduled) */
+  function autoReply(x) { return !!x && x.direction === 'in' && x.sender === 'auto'; }
+  /* 자동 응답 · 수정됨 · 삭제됨 (Telegram: the customer's account answering by itself, edits and deletes; the CRM keeps a deleted message, marked) */
+  function changeMarks(x) {
+    return [autoReply(x) ? h('span', { class: 'mark auto', text: AUTO_MARK, title: AUTO_TITLE }) : null,
+      x && x.edited ? h('span', { class: 'mark', text: '수정됨' }) : null, x && x.deleted ? h('span', { class: 'mark del', text: '삭제됨' }) : null].filter(Boolean);
   }
   function nameOf(c) { return str(c && c.name).trim() || '이름 없음'; }
   function initials(c) {
@@ -947,6 +1079,35 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
   }
   function store(k, v) { try { if (v == null) window.localStorage.removeItem(k); else window.localStorage.setItem(k, v); } catch (e) { /* storage off */ } }
   function stored(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } }
+  /* the buyer list's sort, kept in this browser only (국가별 when none or storage is off) */
+  function storedSort() { var v = stored(BUYER_SORT_KEY); return BUYER_SORTS.some(function (s) { return s[0] === v; }) ? v : 'country'; }
+  // the buyer sorts compare a few thousand codes and countries: one collator each (the same order as localeCompare with that locale)
+  var COLLATE = (function () {
+    function make(l) { try { return new Intl.Collator(l).compare; } catch (e) { return function (a, b) { return a.localeCompare(b, l); }; } }
+    return { en: make('en'), ko: make('ko') };
+  })();
+  /*
+   * Redraws keep the user's place in the chat tab: the list of each mode (대화 · 바이어), and the info pane - and its tables'
+   * sideways scroll - while it shows the same customer or buyer. Read just before a redraw from what is on screen; a part
+   * hidden at the time (a phone shows one pane at a time, the pane closed) keeps the place it had.
+   */
+  function onScreen(el) { return !!el && el.clientHeight > 0; }
+  function keepPlace() {
+    var p = UI.place, a = document.querySelector('#tab-chat aside.info');
+    ['contacts', 'buyerList'].forEach(function (id) { var el = $(id); if (onScreen(el)) p[id] = el.scrollTop; });
+    if (!onScreen(a)) return;
+    p.info = a.scrollTop; p.tw = {};
+    Array.prototype.forEach.call(a.querySelectorAll('.tw > table[data-table]'), function (t) { p.tw[t.getAttribute('data-table')] = t.parentNode.scrollLeft; });
+  }
+  /* key: the mode and the customer or buyer the info pane now shows - another one starts at its top */
+  function putPlace(key) {
+    var p = UI.place, a = document.querySelector('#tab-chat aside.info');
+    ['contacts', 'buyerList'].forEach(function (id) { var el = $(id); if (p[id] && onScreen(el)) el.scrollTop = p[id]; });
+    if (key !== UI.infoKey) { UI.infoKey = key; p.info = 0; p.tw = {}; return; }
+    if (!onScreen(a)) return;
+    if (p.info) a.scrollTop = p.info;
+    Array.prototype.forEach.call(a.querySelectorAll('.tw > table[data-table]'), function (t) { var x = p.tw[t.getAttribute('data-table')]; if (x) t.parentNode.scrollLeft = x; });
+  }
 
   /* ── requests to the VM ── */
   function reqBox(key) {
@@ -1004,9 +1165,9 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
   function arr(v) { return Array.isArray(v) ? v : []; }
   function byAt(a, b) { return str(a.at) < str(b.at) ? -1 : str(a.at) > str(b.at) ? 1 : 0; }
   function buildModel() {
-    var m = { cust: {}, order: [], thread: {}, deals: {}, dealById: {}, events: {}, notes: {}, disp: {}, pending: {}, inq: {}, last: {}, full: !!S.customers };
+    var m = { id: ++modelSeq, cust: {}, order: [], thread: {}, deals: {}, dealById: {}, events: {}, notes: {}, disp: {}, pending: {}, inq: {}, last: {}, full: !!S.customers };
     function seen(id, c, at) {
-      if (!m.cust[id]) { m.cust[id] = { customer_id: id, name: c.name, phone_last4: c.phone_last4, country: c.country || null, lang: c.lang || null, last_in_at: null, consent: null, counts: null, partial: true }; m.order.push(id); }
+      if (!m.cust[id]) { m.cust[id] = { customer_id: id, name: c.name, phone_last4: c.phone_last4, tg_last4: c.tg_last4 || null, country: c.country || null, lang: c.lang || null, channel: c.channel || null, last_in_at: null, consent: null, counts: null, partial: true }; m.order.push(id); }
       if (at && str(at) > str(m.last[id])) m.last[id] = at;
     }
     var C = S.customers || {};
@@ -1023,22 +1184,36 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     });
     Object.keys(m.thread).forEach(function (k) { m.thread[k].sort(byAt); });
     m.order.sort(function (a, b) { var x = str(m.last[a]), y = str(m.last[b]); return x < y ? 1 : x > y ? -1 : a < b ? -1 : 1; });
+    // ERP buyers (buyers.json, in its order) by code, and the cards linked to each (customers.json) - keyed by bucket strings, so no prototype
+    m.buyers = Object.create(null); m.buyerCodes = []; m.cardsOf = Object.create(null);
+    arr(S.buyers && S.buyers.buyers).forEach(function (b) {
+      if (!b || typeof b.code !== 'string' || !b.code || own(m.buyers, b.code)) return;
+      m.buyers[b.code] = b; m.buyerCodes.push(b.code);
+    });
+    arr(C.customers).forEach(function (c) {
+      if (c && c.customer_id && typeof c.buyer_code === 'string' && c.buyer_code) (m.cardsOf[c.buyer_code] = m.cardsOf[c.buyer_code] || []).push(c);
+    });
     return m;
   }
   function model() { if (!M) M = buildModel(); return M; }
   function openCount(id) { return arr(model().thread[id]).filter(function (x) { return x.direction === 'in' && x.state === 'open'; }).length; }
   function windowOf(c) {
+    if (isTg(c)) return { known: false, open: false, tg: true };   // Telegram has no 24-hour window: the company account sends once TG_SEND_ENABLED is on
     var t = Date.parse(str(c && c.last_in_at));
     if (isNaN(t)) return { known: false, open: false };
     var until = t + WINDOW_MS, left = until - Date.now();
     return { known: true, open: left > 0, until: new Date(until).toISOString(), hours: Math.max(0, Math.floor(left / 3600000)), minutes: Math.max(0, Math.floor(left / 60000)) };
   }
+  /* the VM sends approved Telegram messages (TG_SEND_ENABLED, customers.json channels.telegram_send) */
+  function tgSend() { var ch = S.customers && S.customers.channels; return !!ch && typeof ch === 'object' && ch.telegram_send === true; }
   function windowText(w) {
+    if (w.tg) return tgSend() ? TG_PILL_ON : TG_PILL_OFF;
     if (!w.known) return '창 없음 — 고객이 보낸 WhatsApp 메시지가 없음';
     if (!w.open) return '24시간 창 닫힘 — ' + kst(w.until) + ' 에 닫힘';
     return '24시간 창 열림 · ' + (w.hours ? w.hours + '시간' : w.minutes + '분') + ' 남음 (' + kst(w.until) + ' 까지)';
   }
   function windowPill(w) {
+    if (w.tg) return h('span', { class: 'pill' + (tgSend() ? ' ok' : ''), 'data-pill': 'telegram', text: windowText(w) });
     if (!w.known) return h('span', { class: 'pill', text: '창 없음' });
     return h('span', { class: 'pill ' + (w.open ? 'ok' : 'bad'), title: windowText(w) }, [icon('clock'), w.open ? (w.hours ? w.hours + '시간 남음' : w.minutes + '분 남음') : '창 닫힘']);
   }
@@ -1077,7 +1252,8 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
    * · a 문의 with no deal in progress → a new deal.
    */
   function suggestFor(x) {
-    if (x.direction !== 'in' || x.state === 'done' || !x.customer) return null;
+    // nothing from a message the customer's account sent by itself: it is never an inquiry
+    if (x.direction !== 'in' || x.state === 'done' || !x.customer || autoReply(x)) return null;
     var id = x.customer.customer_id, labels = arr(x.labels).map(function (l) { return str(l && l.label); });
     var d = dealsOf(id).filter(function (y) { return y.status === 'open'; })[0];
     if (!d) return model().full && !currentDeal(id) && labels.some(function (l) { return /^inquiry\./.test(l); }) ? { kind: 'new', text: '진행 중인 거래가 없습니다 — 이 문의로 새 거래를 만들까요?' } : null;
@@ -1103,13 +1279,13 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     if (f === 'window' && !windowOf(c).open) return false;
     if (f === 'deal' && !currentDeal(id)) return false;
     if (!q) return true;
-    var hay = [c.name, c.phone_last4, c.country, countryName(c.country)].concat(arr(model().deals[id]).map(function (d) { return d.title + ' ' + d.deal_id; })).join(' ').toLowerCase();
+    var hay = [c.name, c.phone_last4, c.tg_last4, c.country, countryName(c.country), c.buyer_code].concat(arr(model().deals[id]).map(function (d) { return d.title + ' ' + d.deal_id; })).join(' ').toLowerCase();
     return hay.indexOf(q) >= 0;
   }
   function lastLine(id) {
     var t = arr(model().thread[id]), x = t[t.length - 1];
     if (!x) { var p = arr(model().pending[id])[0]; return p ? '승인 대기: ' + str(p.body).split('\n')[0] : '메시지 없음 (최근 14일)'; }
-    var who = x.direction === 'echo' ? '나(휴대폰): ' : x.direction === 'out' ? 'CRM: ' : '';
+    var who = x.direction === 'out' || crmEcho(x) ? 'CRM: ' : x.direction === 'echo' ? (chanKey(x.channel) === 'telegram' ? echoName(x) + ': ' : '나(휴대폰): ') : autoReply(x) ? AUTO_MARK + ': ' : '';
     return who + (str(x.text_redacted).split('\n')[0] || '(' + (KIND_NAME[x.kind] || str(x.kind) || '내용 없음') + ')');
   }
   function contactRow(id, pressed, pick) {
@@ -1121,29 +1297,33 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
       h('span', { class: 'copy' }, [
         h('span', { class: 'top' }, [h('strong', { text: who(c) }), h('time', { class: n ? 'late' : null, text: t ? shortWhen(t) : '' })]),
         h('span', { class: 'last', text: lastLine(id) }),
-        h('span', { class: 'meta' }, [h('span', { text: meta.join(' · ') }), h('span', { class: 'sp' }), h('span', { class: 'badge', text: n ? String(n) : '' })])
+        h('span', { class: 'meta' + (c.buyer_code ? ' wrap' : '') }, [chanChip(c.channel), c.buyer_code ? h('span', { class: 'bcode', title: 'ERP 바이어', text: str(c.buyer_code) }) : null, h('span', { text: meta.join(' · ') }), h('span', { class: 'sp' }),
+          h('span', { class: 'badge', text: n ? String(n) : '' })])
       ])
     ])]);
   }
   function pickChat(id) { UI.cust = id; UI.pane = 'thread'; renderChat(); var ta = $('draftText'); if (ta && window.innerWidth > 760) ta.focus({ preventScroll: true }); }
-  function openChat(id) { UI.cust = id; UI.pane = 'thread'; setTab('chat'); }
+  function openChat(id) { UI.cust = id; UI.chatMode = 'chat'; UI.pane = 'thread'; setTab('chat'); }
   function renderContacts() {
     var ul = $('contacts'); if (!ul) return;
     clear(ul);
     var ids = model().order.filter(matches);
-    if (!ids.length) ul.appendChild(h('li', null, [empty(model().order.length ? '조건에 맞는 고객이 없습니다' : '대화가 없습니다 — WhatsApp 연결 전이거나 최근 14일 메시지가 없음')]));
+    if (!ids.length) ul.appendChild(h('li', null, [empty(model().order.length ? '조건에 맞는 고객이 없습니다' : '대화가 없습니다 — 메신저 연결 전이거나 최근 14일 메시지가 없음')]));
     ids.forEach(function (id) { ul.appendChild(contactRow(id, id === UI.cust, pickChat)); });
   }
   function inboxPane() {
     var ids = model().order, open = ids.filter(function (id) { return openCount(id) > 0; }).length;
     var win = ids.filter(function (id) { return windowOf(model().cust[id]).open; }).length, deal = ids.filter(function (id) { return !!currentDeal(id); }).length;
     function chip(key, text, n) {
-      return h('button', { type: 'button', class: 'chip', 'data-filter': key, 'aria-pressed': UI.filter === key ? 'true' : 'false', onclick: function () { UI.filter = key; keepFocus(renderChat); } }, [text, h('span', { class: 'n', text: String(n) })]);
+      return h('button', { type: 'button', class: 'chip', 'data-filter': key, 'aria-pressed': UI.filter === key ? 'true' : 'false', onclick: function () {
+        var ul = $('contacts'); if (ul) ul.scrollTop = 0;   // another filter: its list from the top
+        UI.filter = key; keepFocus(renderChat);
+      } }, [text, h('span', { class: 'n', text: String(n) })]);
     }
     return h('section', { class: 'inbox', 'aria-label': '고객 대화 목록' }, [
       h('div', { class: 'inbox-head' }, [
-        h('h2', null, ['대화', h('span', { class: 'count', text: String(ids.length) })]),
-        h('div', { class: 'search' }, [h('input', { type: 'search', id: 'chatSearch', placeholder: '이름 · 번호 끝 4자리 · 차량 · 국가', 'aria-label': '고객 찾기', value: UI.q,
+        h('div', { class: 'inbox-top' }, [h('h2', null, ['대화', h('span', { class: 'count', text: String(ids.length) })]), modeSwitch()]),
+        h('div', { class: 'search' }, [h('input', { type: 'search', id: 'chatSearch', placeholder: '이름 · 번호 끝 4자리 · 차량 · 국가 · 바이어', 'aria-label': '고객 찾기', value: UI.q,
           oninput: function (e) { UI.q = e.target.value; renderContacts(); } })]),
         h('div', { class: 'chips' }, [chip('all', '전체', ids.length), chip('open', '미처리', open), chip('window', '창 열림', win), chip('deal', '거래 중', deal)])
       ]),
@@ -1151,21 +1331,27 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     ]);
   }
   function threadItems(id) {
-    var out = [];
-    arr(model().thread[id]).forEach(function (x) { out.push({ at: x.at, t: 'msg', x: x }); });
+    var out = [], echoed = Object.create(null);
+    arr(model().thread[id]).forEach(function (x) {
+      out.push({ at: x.at, t: 'msg', x: x });
+      // the company account's copy of a sent dispatch stands for it: one bubble, not two
+      if (crmEcho(x) && x.dispatch_id) echoed[str(x.dispatch_id)] = true;
+    });
     arr(model().inq[id]).forEach(function (e) { out.push({ at: e.at, t: 'inq', x: e }); });
     var disp = model().full ? arr(model().disp[id]) : arr(model().pending[id]).map(function (p) { return { dispatch_id: p.dispatch_id, kind: p.kind, status: 'pending_approval', created_at: p.created_at, body: p.body, lots: arr(p.items).length }; });
-    disp.forEach(function (d) { out.push({ at: d.created_at, t: 'disp', x: d }); });
+    disp.forEach(function (d) { if (!echoed[str(d.dispatch_id)]) out.push({ at: d.created_at, t: 'disp', x: d }); });
     arr(model().events[id]).forEach(function (e) { out.push({ at: e.at, t: 'ev', x: e }); });
     return out.sort(byAt);
   }
-  function msgBubble(x) {
+  /* a message of the merged buyer thread carries its channel (chan) */
+  function msgBubble(x, chan) {
     var id = str(x.message_id), dir = x.direction, origin = ORIGIN[x.source];
-    var text = str(x.text_redacted);
+    var text = str(x.text_redacted), ch = chan ? chanChip(x.channel) : null;
     var bubble = h('div', { class: 'bubble' }, text ? [text] : [h('span', { class: 'kind', text: '(' + (KIND_NAME[x.kind] || str(x.kind) || '내용 없음') + ')' })]);
     if (dir !== 'in') {
-      return h('div', { class: 'msgrow out ' + (dir === 'echo' ? 'phone' : 'crm'), 'data-message': id }, [bubble,
-        h('div', { class: 'bmeta' }, [dir === 'echo' ? '휴대폰 앱' : 'CRM', origin ? ' · ' + origin : '', ' · ' + hm(x.at)])]);
+      var phone = dir === 'echo' && !crmEcho(x);
+      return h('div', { class: 'msgrow out ' + (phone ? 'phone' : 'crm') + (x.deleted ? ' deleted' : ''), 'data-message': id }, [bubble,
+        h('div', { class: 'bmeta' }, [ch, phone ? echoName(x) : 'CRM', origin ? ' · ' + origin : '', ' · ' + hm(x.at)].concat(changeMarks(x)))]);
     }
     var stKey = 'm:' + id + ':state', lbKey = 'm:' + id + ':labels';
     var acts = [];
@@ -1173,8 +1359,8 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     if (x.state === 'open') acts.push(h('button', { type: 'button', 'data-act': 'doing', disabled: busy(stKey), onclick: function () { send(stKey, { kind: 'MESSAGE_STATE', message_id: id, state: 'doing' }, '처리 중'); }, text: '처리 중' }));
     if (x.state === 'done') acts.push(h('button', { type: 'button', 'data-act': 'reopen', disabled: busy(stKey), onclick: function () { send(stKey, { kind: 'MESSAGE_STATE', message_id: id, state: 'open' }, '미처리'); }, text: '다시 미처리' }));
     acts.push(h('button', { type: 'button', 'data-act': 'relabel', onclick: function () { relabelDialog(x); }, text: '분류 고치기' }));
-    var out = [h('div', { class: 'msgrow in', 'data-message': id }, [bubble,
-      h('div', { class: 'bmeta' }, arr(x.labels).map(labelChip).concat([stateChip(x.state), origin ? origin : null, hm(x.at)])),
+    var out = [h('div', { class: 'msgrow in' + (x.deleted ? ' deleted' : ''), 'data-message': id }, [bubble,
+      h('div', { class: 'bmeta' }, [ch].concat(arr(x.labels).map(labelChip), [stateChip(x.state), origin ? origin : null, hm(x.at)], changeMarks(x))),
       h('div', { class: 'bacts' }, acts), reqBox(stKey), reqBox(lbKey)])];
     var s = suggestFor(x);
     if (s) out.push(assistCard(x, s));
@@ -1193,14 +1379,26 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
         h('button', { type: 'button', class: 'btn ghost small', onclick: function () { relabelDialog(x); }, text: '분류 고치기' })])
     ]);
   }
-  function dispBubble(d) {
+  /* where the Telegram sender is with an approved dispatch (send_state); '' before it took it (WhatsApp: never) */
+  function sendText(d) {
+    var s = str(d && d.send_state);
+    if (s === 'sent') return SEND_STATE.sent + ' · ' + hm(d.sent_at);
+    if (s === 'failed') return SEND_STATE.failed + ': ' + (str(d.send_error) || '알 수 없는 오류');
+    return own(SEND_STATE, s) ? SEND_STATE[s] : '';
+  }
+  function dispStatus(d) {
+    if (d.status === 'pending_approval') return '승인 대기';
+    return sendText(d) || ({ approved: '승인됨 — 발송 꺼짐(아직 보내지 않음)', sent: '보냄', expired: '만료' }[d.status] || str(d.status));
+  }
+  /* chan: the customer's channel, shown in the merged buyer thread */
+  function dispBubble(d, chan) {
     var first = str(d.body).split('\n')[0];
     if (d.status === 'rejected') return h('div', { class: 'sys' }, [h('span', { text: '발송 반려 · ' + (d.kind === 'draft' ? '직접 작성 ' : '차량 제시 ') + '"' + (first.length > 60 ? first.slice(0, 60) + '…' : first) + '" · ' + hm(d.created_at) })]);
-    var pending = d.status === 'pending_approval';
+    var pending = d.status === 'pending_approval', state = pending ? '' : str(d.send_state);
     var tag = d.kind === 'draft' ? '직접 작성' : '차량 제시' + (d.lots ? ' ' + d.lots + '대' : '');
-    return h('div', { class: 'msgrow out ' + (pending ? 'pending' : 'approved'), 'data-dispatch-bubble': str(d.dispatch_id) }, [
+    return h('div', { class: 'msgrow out ' + (pending ? 'pending' : 'approved') + (state === 'failed' ? ' failed' : ''), 'data-dispatch-bubble': str(d.dispatch_id), 'data-send-state': own(SEND_STATE, state) ? state : null }, [
       h('div', { class: 'bubble', text: str(d.body) }),
-      h('div', { class: 'bmeta' }, [tag + ' · ' + (pending ? '승인 대기' : d.status === 'approved' ? '승인됨 — 발송 꺼짐(아직 보내지 않음)' : str(d.status)) + ' · ' + hm(d.created_at),
+      h('div', { class: 'bmeta' }, [chan ? chanChip(chan) : null, [tag, dispStatus(d), state === 'sent' ? '' : hm(d.created_at)].filter(Boolean).join(' · '),
         pending ? h('button', { type: 'button', class: 'btn ghost small', onclick: function () { setTab('approvals'); }, text: '발송 승인 열기' }) : null])
     ]);
   }
@@ -1211,13 +1409,13 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
   }
   function threadPane() {
     var id = UI.cust, c = id && model().cust[id];
-    if (!c) return h('section', { class: 'thread' }, [empty(model().order.length ? '왼쪽에서 고객을 고르세요' : '대화가 없습니다 — WhatsApp 연결 전')]);
+    if (!c) return h('section', { class: 'thread' }, [empty(model().order.length ? '왼쪽에서 고객을 고르세요' : '대화가 없습니다 — 메신저 연결 전')]);
     var w = windowOf(c), d = currentDeal(id);
     var head = h('header', { class: 'thread-head' }, [
       h('button', { type: 'button', class: 'icon-btn mobile-only', 'aria-label': '대화 목록으로', onclick: function () { UI.pane = 'list'; renderChat(); } }, [icon('back')]),
       avatar(c),
-      h('div', { class: 'who' }, [h('strong', { text: nameOf(c) }), ' ', h('span', { class: 'gname', text: str(c.country).toUpperCase() }),
-        h('span', { class: 'muted', text: [countryName(c.country), langName(c.lang), c.phone_last4 ? '…' + c.phone_last4 : ''].filter(Boolean).join(' · ') })]),
+      h('div', { class: 'who' }, [h('strong', { text: nameOf(c) }), ' ', chanChip(c.channel), ' ', h('span', { class: 'gname', text: str(c.country).toUpperCase() }),
+        h('span', { class: 'muted', text: [countryName(c.country), langName(c.lang), c.phone_last4 ? '…' + c.phone_last4 : c.tg_last4 ? 'TG …' + c.tg_last4 : ''].filter(Boolean).join(' · ') })]),
       windowPill(w),
       h('button', { type: 'button', class: 'icon-btn', 'aria-label': '고객 로그', title: '고객 로그', onclick: function () { UI.logCust = id; UI.logPane = 'detail'; setTab('logs'); } }, [icon('log')]),
       h('button', { type: 'button', class: 'icon-btn', 'aria-label': '고객 · 거래 정보', title: '고객 · 거래 정보', 'aria-pressed': UI.info ? 'true' : 'false', 'data-act': 'info', onclick: function () { UI.info = !UI.info; renderChat(); } }, [icon('panel')])
@@ -1238,10 +1436,12 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     return h('section', { class: 'thread', 'aria-label': nameOf(c) + ' 대화' }, [head, strip, scroll, composer(id, c, w)]);
   }
   function composer(id, c, w) {
-    var key = 'c:' + id + ':draft', revoked = c.consent === 'revoked', closed = !w.open;
+    var key = 'c:' + id + ':draft', revoked = c.consent === 'revoked', tg = !!w.tg, tgOn = tg && tgSend();
+    // a Telegram customer: no window - the draft is refused only while Telegram sending is off (or after an opt-out)
+    var closed = tg ? !tgOn : !w.open;
     var count = h('span', { class: 'muted', id: 'draftCount', text: Array.from(UI.drafts[id] || '').length + ' / ' + DRAFT_MAX + '자' });
     var ta = h('textarea', { id: 'draftText', maxlength: String(DRAFT_MAX), rows: '2', 'aria-label': '보낼 메시지', disabled: closed || revoked,
-      placeholder: revoked ? '수신 거부한 고객 — 보낼 수 없습니다' : closed ? '24시간 창이 닫혀 자유 메시지를 쓸 수 없습니다' : '메시지 입력 — [승인 요청] 뒤 발송 승인에서 승인해야 나갑니다',
+      placeholder: revoked ? '수신 거부한 고객 — 보낼 수 없습니다' : tg ? (tgOn ? TG_COMPOSER_ON : TG_COMPOSER_OFF) : closed ? '24시간 창이 닫혀 자유 메시지를 쓸 수 없습니다' : '메시지 입력 — [승인 요청] 뒤 발송 승인에서 승인해야 나갑니다',
       value: UI.drafts[id] || '', oninput: function (e) { UI.drafts[id] = e.target.value; count.textContent = Array.from(e.target.value).length + ' / ' + DRAFT_MAX + '자'; } });
     var go = h('button', { type: 'button', class: 'btn primary', id: 'draftSend', 'data-act': 'draft', disabled: closed || revoked || busy(key) }, ['승인 요청', icon('arrow')]);
     go.addEventListener('click', function () {
@@ -1251,10 +1451,11 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
       send(key, { kind: 'MESSAGE_DRAFT', customer_id: id, text: text }, '승인 요청', function () { delete UI.drafts[id]; });
     });
     return h('div', { class: 'composer' }, [
-      h('div', { class: 'winline' + (closed ? ' closed' : '') }, [icon('clock'), revoked ? '수신 거부한 고객 — 메시지를 보낼 수 없습니다' : windowText(w) + (closed && w.known ? ' — 자유 메시지 불가, 승인된 템플릿만 (템플릿은 다음 판)' : '')]),
+      h('div', { class: 'winline' + (closed || revoked ? ' closed' : '') }, [icon('clock'), revoked ? '수신 거부한 고객 — 메시지를 보낼 수 없습니다' : tg ? (tgOn ? TG_COMPOSER_ON : TG_COMPOSER_OFF)
+        : windowText(w) + (closed && w.known ? ' — 자유 메시지 불가, 승인된 템플릿만 (템플릿은 다음 판)' : '')]),
       h('div', { class: 'composer-box' }, [ta, h('div', { class: 'composer-tools' }, [count, h('span', { class: 'sp' }), go])]),
       reqBox(key),
-      h('div', { class: 'composer-foot' }, [icon('lock'), ' CRM 이 쓴 메시지는 발송 승인 뒤에만 나갑니다 (지금은 발송 꺼짐)'])
+      h('div', { class: 'composer-foot' }, [icon('lock'), ' CRM 이 쓴 메시지는 발송 승인 뒤에만 나갑니다 ' + (tgOn ? '(Telegram 발송 켜짐)' : '(지금은 발송 꺼짐)')])
     ]);
   }
   function infoPane() {
@@ -1264,16 +1465,23 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     var consent = c.consent === 'revoked' ? h('span', { class: 'pill bad', text: '수신 거부' }) : c.consent === 'granted' ? h('span', { class: 'pill ok' }, [icon('check'), '수신 동의']) : h('span', { class: 'pill', text: '동의 기록 없음' });
     var noteTa = h('textarea', { id: 'noteText', maxlength: String(NOTE_MAX), rows: '2', placeholder: '메모 (' + NOTE_MAX + '자까지) — 고객에게 보이지 않음', 'aria-label': '고객 메모', value: UI.notes[noteKey] || '',
       oninput: function (e) { UI.notes[noteKey] = e.target.value; } });
+    // a Telegram customer: the Telegram id's last four digits instead of a number, and no 24-hour window. The whole number or
+    // Telegram id only when the VM put it on the card: a customer linked to an ERP buyer (Q91)
+    var reachRow = w.tg
+      ? [h('dt', { text: 'Telegram' }), h('dd', { 'data-reach': c.tg_user_id ? 'full' : 'tail', text: (c.tg_user_id ? 'ID ' + str(c.tg_user_id) : c.tg_last4 ? 'TG …' + c.tg_last4 : '—') + ' · Business 연결' })]
+      : [h('dt', { text: '번호' }), h('dd', { 'data-reach': c.phone_full ? 'full' : 'tail', text: c.phone_full ? str(c.phone_full) : c.phone_last4 ? '…' + c.phone_last4 : '—' })];
+    var sendRow = w.tg
+      ? [h('dt', { text: '발송' }), h('dd', { text: tgSend() ? '승인 뒤 회사 Telegram 계정으로' : '꺼짐 — VM 에서 sudo g9crm tg send on' })]
+      : [h('dt', { text: '24시간 창' }), h('dd', { text: !w.known ? '없음' : w.open ? kst(w.until) + ' 까지' : '닫힘' })];
     var kids = [
       h('h3', null, ['고객 정보', h('span', { class: 'sp' }), h('button', { type: 'button', class: 'icon-btn', 'aria-label': '고객 정보 닫기', onclick: function () { UI.info = false; renderChat(); } }, [icon('close')])]),
       h('div', { class: 'person' }, [avatar(c, 'lg'), h('div', null, [h('strong', { text: nameOf(c) }), h('span', { class: 'muted', text: [countryName(c.country), langName(c.lang)].filter(Boolean).join(' · ') }), h('div', null, [consent])])]),
-      h('dl', { class: 'kv' }, [h('dt', { text: '번호' }), h('dd', { text: c.phone_last4 ? '…' + c.phone_last4 : '—' }),
-        h('dt', { text: '고객 등록' }), h('dd', { text: c.since ? kst(c.since, true).slice(0, 10) : '—' }),
-        h('dt', { text: '24시간 창' }), h('dd', { text: !w.known ? '없음' : w.open ? kst(w.until) + ' 까지' : '닫힘' }),
-        h('dt', { text: '견적 통화' }), h('dd', { text: c.quote_currency || '문의 기준' })]),
+      h('dl', { class: 'kv' }, reachRow.concat([h('dt', { text: '고객 등록' }), h('dd', { text: c.since ? kst(c.since, true).slice(0, 10) : '—' })], sendRow,
+        [h('dt', { text: '견적 통화' }), h('dd', { text: c.quote_currency || '문의 기준' })]))
+    ].concat(buyerSection(c), [
       h('h3', null, ['거래', h('span', { class: 'count', text: String(deals.length) }), h('span', { class: 'sp' }),
         model().full ? h('button', { type: 'button', class: 'btn ghost small', 'data-act': 'new-deal', onclick: function () { dealCreateDialog(id, {}); } }, [icon('plus'), '새 거래']) : null])
-    ];
+    ]);
     if (!model().full) kids.push(h('div', { class: 'muted', text: 'VM 키트 0.7.0 이상이 customers.json 을 올리면 거래 · 메모가 보입니다.' }));
     if (model().full && !deals.length) kids.push(h('div', { class: 'muted', text: '거래가 없습니다.' }));
     deals.forEach(function (d) { kids.push(dealCard(d)); });
@@ -1301,27 +1509,546 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
       h('div', { class: 'stage-line' }, [h('strong', { text: stageName(d.stage) }), h('span', { class: 'muted', text: d.stage + ' / 14' })]),
       stageBar(d.stage),
       h('div', { class: 'next' }, ['다음 할 일 ', h('strong', { text: nextText(d) })]),
+      erpBadge(d),
       h('div', { class: 'row' }, [
         d.status === 'open' && d.stage < 14 ? h('button', { type: 'button', class: 'btn small', 'data-act': 'next-stage', disabled: busy(key), onclick: function () { stageDialog(d, { to: d.stage + 1 }); } }, ['다음 단계', icon('arrow')]) : null,
-        h('button', { type: 'button', class: 'btn ghost small', 'data-act': 'deal-detail', onclick: function () { openDeal(d.deal_id); }, text: '거래 상세' })]),
+        h('button', { type: 'button', class: 'btn ghost small', 'data-act': 'deal-detail', onclick: function () { openDeal(d.deal_id); }, text: '거래 상세' }),
+        erpLinkButton(d)]),
+      hintCard(d),
       reqBox(key)
     ]);
   }
+  /* ── ERP on a deal (Q94, suggestions only): the linked contract, contracts to link, a stage the ERP's money · release suggest ── */
+  function erpOf(d) { return d && d.erp && typeof d.erp === 'object' ? d.erp : null; }
+  function erpCands(d) { return arr(d && d.erp_candidates).filter(function (x) { return x && typeof x.no === 'string' && x.no.trim(); }); }
+  function erpBadge(d, more) {
+    var e = erpOf(d); if (!e) return null;
+    var st = str(e.status), line = 'ERP ' + (str(e.contract_no) || '—') + ' · ' + (st || '—') + ' · 미수 ' + money(num(e.unpaid_krw));
+    return h('div', { class: 'erp-badge', 'data-erp-badge': str(e.contract_no) }, [h('span', { class: 'pill ' + (st === '완납' ? 'ok' : st === '진행' ? 'warn' : ''), text: line }),
+      more ? h('span', { class: 'muted', text: ['받은 금액 ' + money(num(e.received_krw)), e.paid_date ? '완납일 ' + str(e.paid_date) : null,
+        e.shipped ? '출고' + (e.out_date ? ' ' + str(e.out_date) : '') : '출고 전'].filter(Boolean).join(' · ') }) : null]);
+  }
+  function erpLinkButton(d) {
+    if (erpOf(d) || !erpCands(d).length) return null;
+    return h('button', { type: 'button', class: 'btn ghost small', 'data-act': 'erp-link', disabled: busy('g:' + d.deal_id), onclick: function () { erpLinkDialog(d); } }, [icon('plus'), 'ERP 계약 연결']);
+  }
+  function hintOf(d) {
+    var s = d && d.stage_hint && typeof d.stage_hint === 'object' ? d.stage_hint : null, to = s ? num(s.to) : null;
+    return s && to !== null && Math.floor(to) === to && to >= 1 && to <= 14 && to > d.stage && d.status !== 'done' && d.status !== 'cancelled' ? s : null;
+  }
+  /*
+   * The ERP's money on a stage hint, as text: the ERP figure (amount_krw: what the ERP received, or the contract when paid
+   * in full) and, for a deal in won, what the stage dialog would add - the VM's add_krw, the ERP figure less what the deal
+   * already recorded (null when nothing is left) - unless that is the whole figure. '' without a figure (출고).
+   */
+  function hintMoney(d, s) {
+    var amt = num(s.amount_krw), add = num(s.add_krw), had = num(d.received_amount), t;
+    if (amt === null || amt <= 0) return '';
+    t = 'ERP 받은 금액 ' + money(amt);
+    if (d.currency !== 'KRW' || !own(s, 'add_krw')) return t;
+    if (add !== null && add > 0) return add === amt ? t : t + ' — 거래에 이미 ' + money(amt - add) + ' · 더할 금액 ' + money(add);
+    return t + ' — 거래에 이미 ' + money(had !== null ? had : amt) + ' · 더할 금액 없음';
+  }
+  function hintCard(d) {
+    var s = hintOf(d); if (!s) return null;
+    var amt = num(s.amount_krw), day = /^\d{4}-\d{2}-\d{2}$/.test(str(s.date)) ? str(s.date) : '';
+    // the ERP's money is KRW: a deal in another currency (or none) gets it as text only - the stage dialog adds what it is given
+    var facts = [hintMoney(d, s), day ? (s.to === 13 ? '출고일 ' : s.to === 10 ? '완납일 ' : '입금일 ') + day : ''].filter(Boolean).join(' · ');
+    return h('div', { class: 'assist erp', 'data-stage-hint': String(s.to) }, [
+      h('div', { class: 't' }, [icon('spark'), 'ERP 제안', h('span', { class: 'sp' }), h('span', { class: 'pill warn', text: '확인 필요' })]),
+      h('p', { text: 'ERP: ' + (str(s.why) || '—') + ' — 단계 ' + s.to + ' 로?' }),
+      facts ? h('div', { class: 'muted', 'data-hint-facts': '', text: facts + (amt !== null && amt > 0 && d.currency !== 'KRW' && PAYMENT_STAGES.indexOf(s.to) >= 0 ? ' — 원화 금액이라 단계 창에는 넣지 않습니다' : '') }) : null,
+      h('div', { class: 'row' }, [h('button', { type: 'button', class: 'btn small', 'data-act': 'hint-stage', disabled: busy('g:' + d.deal_id), onclick: function () { stageDialog(d, hintOpt(d, s)); } }, ['단계 반영', icon('arrow')])])]);
+  }
+  /*
+   * The stage dialog filled from the ERP: the day, and for a deal in won the amount the dialog adds to what the deal
+   * received - add_krw (the ERP figure less what the deal already recorded), never the ERP figure itself, which would count
+   * an earlier deposit twice; empty when there is nothing to add (or no add_krw). The ERP's money is KRW: other currencies get none.
+   */
+  function hintOpt(d, s) {
+    var o = { to: s.to, erp: s }, add = num(s.add_krw);
+    if (PAYMENT_STAGES.indexOf(s.to) >= 0) {
+      if (d.currency === 'KRW' && add !== null && add > 0) o.amount = add;
+      if (/^\d{4}-\d{2}-\d{2}$/.test(str(s.date))) o.paid_on = s.date;
+    }
+    return o;
+  }
+  function erpLinkDialog(d) {
+    var cands = erpCands(d), pick = '';
+    if (!cands.length) { toast('연결할 ERP 계약이 없습니다'); return; }
+    var save = h('button', { type: 'button', class: 'btn primary', 'data-act': 'erp-link-save', disabled: true }, ['연결', icon('check')]);
+    var list = h('div', { class: 'radio-list', role: 'radiogroup', 'aria-label': 'ERP 계약' }, cands.map(function (x) {
+      var no = str(x.no);
+      return h('label', { 'data-contract': no }, [h('input', { type: 'radio', name: 'erpPick', value: no, onchange: function () { pick = no; save.disabled = false; } }),
+        h('span', null, [h('strong', { text: no }), h('span', { class: 'muted', text: ' · ' + [x.date ? str(x.date) : '날짜 없음', str(x.model) || '차량 —', money(num(x.amount_krw))].join(' · ') })])]);
+    }));
+    save.addEventListener('click', function () {
+      if (!pick) return dlgFail('계약을 고르세요');
+      closeDialog();
+      send('g:' + d.deal_id, { kind: 'DEAL_ERP_LINK', deal_id: d.deal_id, contract_no: pick }, 'ERP 계약 연결');
+    });
+    openDialog(d.deal_id + ' · ERP 계약 연결', [
+      h('p', { class: 'muted', text: str(d.title) + ' — 이 고객의 바이어 계약 중 다른 거래에 연결되지 않은 것 (최근 순, ERP 마감 원장 기준). 연결하면 입금 · 완납 · 출고가 거래 단계 제안으로 보입니다.' }),
+      list, dlgError()], [h('button', { type: 'button', class: 'btn ghost', onclick: closeDialog, text: '취소' }), save], 'erp-link');
+  }
   function renderChat() {
     var box = $('tab-chat'), prev = $('threadScroll'), top = prev ? prev.scrollTop : 0;
-    clear(box);
-    if (!S.messages && !S.customers && !S.approvals) { box.appendChild(empty(S.files.messages === null ? 'VM 이 아직 메시지 파일을 올리지 않았습니다 (state/messages.json).' : '불러오는 중…')); return; }
-    if (UI.cust && !model().cust[UI.cust]) UI.cust = null;
-    if (!UI.cust && window.innerWidth > 760) UI.cust = model().order[0] || null;
-    var wrap = h('div', { class: 'chat' + (UI.info ? '' : ' info-closed'), 'data-pane': UI.cust ? UI.pane : 'list' }, [inboxPane(), threadPane(), infoPane()]);
-    box.appendChild(wrap);
-    renderContacts();
+    keepPlace();
+    UI.drawnDay = todayKey();
+    if (!S.messages && !S.customers && !S.approvals && !S.buyers) { clear(box); box.appendChild(empty(S.files.messages === null ? 'VM 이 아직 메시지 파일을 올리지 않았습니다 (state/messages.json).' : '불러오는 중…')); return; }
+    var buyerMode = UI.chatMode === 'buyer', sel, chat = box.querySelector('div.chat[data-mode="buyer"]');
+    if (buyerMode) {
+      // 바이어: every ERP buyer (buyers.json) - the merged conversation of its customers and the buyer card
+      if (UI.buyer && !buyerByCode(UI.buyer)) UI.buyer = null;
+      if (!UI.buyer && window.innerWidth > 760) UI.buyer = (shownBuyers()[0] || {}).code || null;
+      sel = UI.buyer;
+      if (chat && $('buyerList') && UI.listKey === listKey()) {
+        // a pick, a card tab, the info pane - no new files, search, sort or day: the list stays as it is (its rows,
+        // however many 더 보기 added, its place and focus); only the conversation and the info pane are drawn again
+        chat.className = 'chat wide-info' + (UI.info ? '' : ' info-closed');
+        chat.setAttribute('data-pane', UI.buyer ? UI.pane : 'list');
+        chat.replaceChild(buyerThread(), chat.querySelector('section.thread'));
+        chat.replaceChild(buyerInfo(), chat.querySelector('aside.info'));
+        markBuyer($('buyerList'));
+      } else {
+        clear(box);
+        box.appendChild(h('div', { class: 'chat wide-info' + (UI.info ? '' : ' info-closed'), 'data-mode': 'buyer', 'data-pane': UI.buyer ? UI.pane : 'list' }, [buyerInbox(), buyerThread(), buyerInfo()]));
+        renderBuyerList();
+      }
+    } else {
+      clear(box);
+      if (UI.cust && !model().cust[UI.cust]) UI.cust = null;
+      if (!UI.cust && window.innerWidth > 760) UI.cust = model().order[0] || null;
+      sel = UI.cust;
+      var c = UI.cust && model().cust[UI.cust], wide = !!(c && c.buyer_code && buyerByCode(str(c.buyer_code)));   // its buyer card (contracts) wants room
+      box.appendChild(h('div', { class: 'chat' + (wide ? ' wide-info' : '') + (UI.info ? '' : ' info-closed'), 'data-mode': 'chat', 'data-pane': UI.cust ? UI.pane : 'list' }, [inboxPane(), threadPane(), infoPane()]));
+      renderContacts();
+    }
     var sc = $('threadScroll');
     if (sc) {
-      var key = str(UI.cust) + ':' + sc.childNodes.length;
+      var key = UI.chatMode + ':' + str(sel) + ':' + sc.childNodes.length;
       sc.scrollTop = key !== UI.threadKey ? sc.scrollHeight : top;
       UI.threadKey = key;
     }
+    putPlace(UI.chatMode + ':' + str(sel));
+  }
+
+  /* ── 바이어 (kit 0.10.0): every ERP buyer from state/buyers.json - read-only; links, drafts and the import are requests ── */
+  function buyerByCode(code) { var m = model().buyers; return code && own(m, code) ? m[code] : null; }
+  function buyerList() { var m = model(); return m.buyerCodes.map(function (k) { return m.buyers[k]; }); }
+  function buyerName(b) { return str(b && b.name).trim() || str(b && b.code); }
+  function buyerCountry(b) { return str(b && b.country).trim() || str(b && b.iso).trim(); }
+  function totalsOf(b) { return b && b.totals && typeof b.totals === 'object' ? b.totals : {}; }
+  function erpState() { var e = S.buyers && S.buyers.erp; return e && typeof e === 'object' ? e : {}; }
+  function howName(v) { v = str(v); return own(HOW_NAME, v) ? HOW_NAME[v] : v || '연결'; }
+  function candidates() { return arr(S.buyers && S.buyers.candidates).filter(function (x) { return x && TG_ID_RE.test(str(x.tg_user_id)) && typeof x.buyer_code === 'string' && x.buyer_code; }); }
+  /* the CRM customers linked to a buyer: buyers.json's list and the cards that name it (customers.json) */
+  function buyerCustomers(b) {
+    var out = [], seen = Object.create(null);
+    function add(id, channel, how) { if (id && !seen[id]) { seen[id] = 1; out.push({ customer_id: str(id), channel: channel, how: how }); } }
+    arr(b && b.customers).forEach(function (x) { if (x) add(x.customer_id, x.channel, x.how); });
+    var cards = model().cardsOf;
+    arr(b && own(cards, b.code) ? cards[b.code] : null).forEach(function (c) { add(c.customer_id, c.channel, c.buyer_how); });
+    return out;
+  }
+  function buyerLast(b) {
+    var best = null;
+    buyerCustomers(b).forEach(function (x) { var t = arr(model().thread[x.customer_id]), m = t[t.length - 1]; if (m && (!best || str(m.at) > str(best.at))) best = m; });
+    return best;
+  }
+  /* 찾기: code, name, aliases, country, phone, messenger - a number also without its spaces, hyphens or + */
+  function matchBuyer(b, q) {
+    q = str(q).trim().toLowerCase();
+    if (!q) return true;
+    if ([b.code, b.name, b.country, b.iso, b.phone, b.messenger].concat(arr(b.aliases)).map(str).join(' ').toLowerCase().indexOf(q) >= 0) return true;
+    var d = q.replace(/[^0-9]/g, '');
+    return /^[+\d\s().-]+$/.test(q) && d.length >= 3 && [b.phone, b.messenger].some(function (v) { return str(v).replace(/[^0-9]/g, '').indexOf(d) >= 0; });
+  }
+  /* 국가별 (country, then code) · 이름 ↑ ↓ (code) · 최근 계약 · 계약 금액 · 장기 재고 (newest / largest first); empty values last */
+  function sortBuyers(list) {
+    var k = UI.bsort, tot = function (b, f) { return totalsOf(b)[f]; };
+    var byCode = function (a, b) { return COLLATE.en(str(a.code), str(b.code)); };
+    var last = function (x, y, cmp) { return x === null || y === null ? (x === null) - (y === null) : cmp(x, y); };
+    var desc = function (x, y) { return x < y ? 1 : x > y ? -1 : 0; };
+    var day = function (b) { var v = str(tot(b, 'last_contract_date')); return /^\d{4}-\d{2}-\d{2}/.test(v) ? v : null; };
+    return list.slice().sort(function (a, b) {
+      if (k === 'name_asc') return byCode(a, b);
+      if (k === 'name_desc') return byCode(b, a);
+      if (k === 'recent') return last(day(a), day(b), desc) || byCode(a, b);
+      if (k === 'amount') return last(num(tot(a, 'billed_krw')), num(tot(b, 'billed_krw')), desc) || byCode(a, b);
+      if (k === 'stock') return last(num(tot(a, 'max_stock_days')), num(tot(b, 'max_stock_days')), desc) || byCode(a, b);
+      return last(buyerCountry(a) || null, buyerCountry(b) || null, COLLATE.ko) || byCode(a, b);
+    });
+  }
+  function shownBuyers() { return sortBuyers(buyerList().filter(function (b) { return matchBuyer(b, UI.bq); })); }
+  /* 관심 · 장기 · 악성: days in stock of the worst contracted vehicle not shipped yet */
+  function bandChip(band, days) {
+    band = str(band);
+    if (!own(BAND_NAME, band)) return null;
+    var ab = erpState().age_bands && typeof erpState().age_bands === 'object' ? erpState().age_bands : {};
+    return h('span', { class: 'pill ' + (band === 'bad' ? 'bad' : 'warn'), 'data-band': band, title: '재고일(입고부터, 출고 전) — 관심 ' + (num(ab.watch) || 30) + '일 · 장기 ' + (num(ab.long) || 40) + '일 · 악성 ' + (num(ab.bad) || 60) + '일 이상',
+      text: BAND_NAME[band] + (num(days) !== null ? ' ' + days + '일' : '') });
+  }
+  /* links to the company account's own messenger (new tab): only checked values go into a t.me / wa.me address */
+  function digitsOf(v) { var m = /^\+?([1-9][0-9]{6,14})$/.exec(str(v).replace(/[\s().-]/g, '')); return m ? m[1] : ''; }
+  function tgLink(b) {
+    var t = b && b.telegram && typeof b.telegram === 'object' ? b.telegram : null, u = str(t && t.username);
+    if (USERNAME_RE.test(u)) return 'https://t.me/' + u;
+    var p = digitsOf(t && t.phone) || digitsOf(b && b.whatsapp);   // t.me/+number opens when the person allows finding by number
+    return p ? 'https://t.me/+' + p : '';
+  }
+  function waLink(b) { var p = digitsOf(b && b.whatsapp); return p ? 'https://wa.me/' + p : ''; }
+  function openIn(b) {
+    var t = tgLink(b), w = waLink(b);
+    return h('div', { class: 'open-in' }, [
+      t ? h('a', { class: 'btn small', href: t, target: '_blank', rel: 'noopener', 'data-open': 'telegram' }, [icon('external'), 'Telegram 에서 열기']) : null,
+      w ? h('a', { class: 'btn small', href: w, target: '_blank', rel: 'noopener', 'data-open': 'whatsapp' }, [icon('external'), 'WhatsApp 에서 열기']) : null,
+      t || w ? null : h('span', { class: 'muted', text: '열 수 있는 메신저가 없습니다 — ERP 에 국가 번호가 있는 전화 · 메신저가 없음' })]);
+  }
+  function modeSwitch() {
+    return h('div', { class: 'seg', role: 'group', 'aria-label': '대화 · 바이어' }, [['chat', '대화'], ['buyer', '바이어']].map(function (o) {
+      return h('button', { type: 'button', 'data-chat-mode': o[0], 'aria-pressed': UI.chatMode === o[0] ? 'true' : 'false', onclick: function () {
+        if (UI.chatMode === o[0]) return;
+        UI.chatMode = o[0]; UI.pane = 'list'; renderChat();
+      } }, [o[1]]);
+    }));
+  }
+  /* a buyer row: code · country · name, the channels (WA · TG: linked customer, dashed = number / contact only), 미수, 진행, the stock band */
+  function buyerRow(b, pressed, pick, attr) {
+    var t = totalsOf(b), unpaid = num(t.unpaid_krw), open = num(t.open), cs = buyerCustomers(b), last = buyerLast(b);
+    var linked = function (ch) { return cs.some(function (x) { return chanKey(x.channel) === ch; }); };
+    var wa = linked('whatsapp') ? 'linked' : waLink(b) ? 'reach' : '', tg = linked('telegram') ? 'linked' : b.telegram ? 'reach' : '';
+    var props = { type: 'button', class: 'contact', 'aria-pressed': pressed ? 'true' : 'false', onclick: function () { pick(b.code); }, 'aria-label': str(b.code) + ' · ' + buyerName(b) };
+    props[attr || 'data-buyer'] = b.code;
+    return h('li', null, [h('button', props, [
+      avatar({ customer_id: b.code, name: buyerName(b) }),
+      h('span', { class: 'copy' }, [
+        h('span', { class: 'top' }, [h('strong', { text: str(b.code) }), h('time', { text: last ? shortWhen(last.at) : '' })]),
+        h('span', { class: 'last', text: [buyerCountry(b), buyerName(b)].filter(Boolean).join(' · ') }),
+        h('span', { class: 'meta wrap' }, [
+          wa ? h('span', { class: 'chan ch-whatsapp' + (wa === 'reach' ? ' reach' : ''), 'data-chip': 'wa', title: wa === 'linked' ? 'WhatsApp — 이어진 고객 있음' : 'WhatsApp — 번호만 (이어진 고객 없음)', text: 'WA' }) : null,
+          tg ? h('span', { class: 'chan ch-telegram' + (tg === 'reach' ? ' reach' : ''), 'data-chip': 'tg', title: tg === 'linked' ? 'Telegram — 이어진 고객 있음' : 'Telegram — 연락처만 (이어진 고객 없음)', text: 'TG' }) : null,
+          unpaid !== null && unpaid > 0 ? h('span', { class: 'pill bad', 'data-chip': 'unpaid', text: '미수 ' + money(unpaid) }) : null,
+          open !== null && open > 0 ? h('span', { class: 'pill', 'data-chip': 'open', text: '진행 ' + open }) : null,
+          bandChip(t.band, t.max_stock_days)])
+      ])
+    ])]);
+  }
+  function noBuyers() {
+    var e = erpState();
+    // no buyers.json in the bucket (S.files.buyers null): a VM before kit 0.10.0 - not a missing ERP folder
+    if (!S.buyers) return h('div', { class: 'empty', 'data-empty': 'buyers' }, [h('div', { text: S.files.buyers === null ? NO_BUYERS_FILE : '불러오는 중…' })]);
+    return h('div', { class: 'empty', 'data-empty': 'buyers' }, [h('div', { text: NO_BUYERS }), e.configured && e.error ? h('div', { class: 'notice', text: 'ERP 원장: ' + str(e.error) }) : null]);
+  }
+  function buyerInbox() {
+    var all = buyerList(), cands = candidates();
+    // another sort or search: the first page again, from the top (both over every buyer)
+    function relist() { UI.blimit = PAGE; renderBuyerList(true); var ul = $('buyerList'); if (ul) ul.scrollTop = 0; }
+    var sort = h('select', { id: 'buyerSort', 'aria-label': '바이어 정렬', onchange: function (e) { UI.bsort = e.target.value; store(BUYER_SORT_KEY, UI.bsort); relist(); } },
+      BUYER_SORTS.map(function (s) { return h('option', { value: s[0], selected: s[0] === UI.bsort, text: s[1] }); }));
+    return h('section', { class: 'inbox', 'aria-label': '바이어 목록' }, [
+      h('div', { class: 'inbox-head' }, [
+        h('div', { class: 'inbox-top' }, [h('h2', null, ['바이어', h('span', { class: 'count', text: String(all.length) })]), modeSwitch()]),
+        h('div', { class: 'search' }, [h('input', { type: 'search', id: 'buyerSearch', placeholder: '코드 · 이름 · 국가 · 전화 · 메신저', 'aria-label': '바이어 찾기', value: UI.bq,
+          oninput: function (e) { UI.bq = e.target.value; relist(); } })]),
+        h('div', { class: 'sortrow' }, [h('label', { class: 'muted', for: 'buyerSort', text: '정렬' }), sort]),
+        cands.length ? h('button', { type: 'button', class: 'cand-banner', 'data-act': 'candidates', onclick: candidatesDialog }, [icon('spark'), 'Telegram 연락처 확인 ' + cands.length + '건', h('span', { class: 'sp' }), icon('arrow')]) : null
+      ]),
+      h('ul', { class: 'contacts', id: 'buyerList' })
+    ]);
+  }
+  /* what the buyer list's rows come out of: the model (new state files), the search, the sort and the day ('오늘' times) */
+  function listKey() { return JSON.stringify([model().id, UI.bq, UI.bsort, todayKey()]); }
+  /* the list kept as it is (renderChat): mark the selected buyer's row */
+  function markBuyer(ul) {
+    UI.bshown = false;
+    Array.prototype.forEach.call(ul.querySelectorAll('button.contact[data-buyer]'), function (el) {
+      var on = el.getAttribute('data-buyer') === UI.buyer;
+      if (on) UI.bshown = true;
+      el.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+  /*
+   * The buyer list in pages of PAGE rows (search and sort are over every buyer). A redraw keeps the selected buyer in the
+   * list: when new files moved it past the rows drawn, its page is drawn too. fresh (a new sort or search): the first page.
+   */
+  function renderBuyerList(fresh) {
+    var ul = $('buyerList'); if (!ul) return;
+    var keep = !fresh && UI.bshown, list, at = -1;
+    clear(ul);
+    UI.listKey = listKey();
+    UI.bshown = false;   // set again by buyerRows when it draws the selected buyer's row
+    if (!buyerList().length) { ul.appendChild(h('li', null, [noBuyers()])); return; }
+    list = shownBuyers();
+    if (!list.length) { ul.appendChild(h('li', null, [empty('조건에 맞는 바이어가 없습니다')])); return; }
+    for (var i = 0; UI.buyer && i < list.length; i++) if (list[i].code === UI.buyer) { at = i; break; }
+    if (keep && at >= UI.blimit) UI.blimit = Math.ceil((at + 1) / PAGE) * PAGE;
+    buyerRows(ul, list, 0, Math.min(list.length, UI.blimit));
+  }
+  /* rows from … to of the shown buyers, then [더 보기] while some are left: it adds the next page in place (the list stays where it is) */
+  function buyerRows(ul, list, from, to) {
+    for (var i = from; i < to; i++) {
+      if (list[i].code === UI.buyer) UI.bshown = true;
+      ul.appendChild(buyerRow(list[i], list[i].code === UI.buyer, pickBuyer));
+    }
+    if (to >= list.length) return;
+    var more = h('li', { class: 'more' }, [h('button', { type: 'button', class: 'btn small', id: 'buyerMore', 'data-act': 'buyer-more', text: '더 보기 (' + (list.length - to) + '명 남음)', onclick: function () {
+      var next = Math.min(list.length, to + PAGE), first;
+      UI.blimit = next;
+      ul.removeChild(more);
+      buyerRows(ul, list, to, next);
+      first = ul.children[to] && ul.children[to].querySelector('button');   // the keyboard goes on from the first new row
+      if (first) first.focus({ preventScroll: true });
+    } })]);
+    ul.appendChild(more);
+  }
+  function pickBuyer(code) { UI.buyer = code; UI.pane = 'thread'; renderChat(); var ta = $('draftText'); if (ta && !ta.disabled && window.innerWidth > 760) ta.focus({ preventScroll: true }); }
+  /* the buyer's conversation: the messages of all its linked customers merged by time, each with its channel */
+  function buyerThread() {
+    var b = UI.buyer && buyerByCode(UI.buyer);
+    if (!b) return h('section', { class: 'thread' }, [buyerList().length ? empty('왼쪽에서 바이어를 고르세요') : noBuyers()]);
+    var cs = buyerCustomers(b), chan = Object.create(null), items = [];
+    cs.forEach(function (x) {
+      var c = model().cust[x.customer_id];
+      chan[x.customer_id] = (c && c.channel) || x.channel;
+      threadItems(x.customer_id).forEach(function (it) { items.push(it); });
+    });
+    items.sort(byAt);
+    var head = h('header', { class: 'thread-head buyer-head' }, [
+      h('button', { type: 'button', class: 'icon-btn mobile-only', 'aria-label': '바이어 목록으로', onclick: function () { UI.pane = 'list'; renderChat(); } }, [icon('back')]),
+      avatar({ customer_id: b.code, name: buyerName(b) }),
+      h('div', { class: 'who' }, [h('strong', { text: str(b.code), title: str(b.code) }), h('span', { class: 'muted', text: [buyerName(b), buyerCountry(b), cs.length ? '이어진 고객 ' + cs.length + '명' : '이어진 고객 없음'].filter(Boolean).join(' · ') })]),
+      openIn(b),
+      h('button', { type: 'button', class: 'icon-btn', 'aria-label': '바이어 정보', title: '바이어 정보', 'aria-pressed': UI.info ? 'true' : 'false', 'data-act': 'info', onclick: function () { UI.info = !UI.info; renderChat(); } }, [icon('panel')])
+    ]);
+    var scroll = h('div', { class: 'scroll', id: 'threadScroll', 'aria-live': 'polite' }), lastDay = '';
+    if (!items.length) scroll.appendChild(h('div', { class: 'empty', 'data-empty': 'buyer-thread' }, [h('div', { text: '아직 대화가 없습니다' }), openIn(b)]));
+    items.forEach(function (it) {
+      var k = dayKey(it.at), x = it.x;
+      if (k && k !== lastDay) { lastDay = k; scroll.appendChild(h('div', { class: 'day', text: dayLabel(it.at) })); }
+      var n = it.t === 'msg' ? msgBubble(x, true) : it.t === 'disp' ? dispBubble(x, chan[str(x.customer_id)]) : it.t === 'inq' ? inqLine(x) : h('div', { class: 'sys' }, [h('span', { text: eventText(x) + ' · ' + actorName(x.actor) + ' · ' + hm(it.at) })]);
+      (Array.isArray(n) ? n : [n]).forEach(function (el) { scroll.appendChild(el); });
+    });
+    return h('section', { class: 'thread', 'aria-label': str(b.code) + ' 대화', 'data-thread-buyer': b.code }, [head, scroll, buyerComposer(b)]);
+  }
+  /* the buyer composer: a Telegram draft (BUYER_TG_DRAFT, then 발송 승인) when Telegram sending is on and the buyer has Telegram; else why, and the open-in links */
+  function buyerComposer(b) {
+    var code = str(b.code), key = 'b:' + code + ':draft', dk = 'b:' + code, t = b.telegram && typeof b.telegram === 'object' ? b.telegram : null;
+    // who gets it (as the VM picks): the contact's customer, else a Telegram customer linked to the buyer, else one made on the first draft
+    var tcId = t && t.customer_id ? str(t.customer_id) : (buyerCustomers(b).filter(function (x) { return chanKey(x.channel) === 'telegram'; })[0] || {}).customer_id;
+    var tc = tcId ? model().cust[tcId] : null;
+    var off = !tgSend(), none = !off && !t, revoked = !off && !none && !!tc && tc.consent === 'revoked';
+    var why = off ? 'Telegram 발송 꺼짐 — VM 에서 sudo g9crm tg send on' : none ? 'Telegram 연결 없음 — 이 바이어와 이어진 Telegram 연락처 · 고객이 없습니다' : revoked ? '수신 거부한 고객 — 메시지를 보낼 수 없습니다' : '';
+    var count = h('span', { class: 'muted', id: 'draftCount', text: Array.from(UI.drafts[dk] || '').length + ' / ' + DRAFT_MAX + '자' });
+    var ta = h('textarea', { id: 'draftText', maxlength: String(DRAFT_MAX), rows: '2', 'aria-label': '보낼 메시지', disabled: !!why, value: UI.drafts[dk] || '',
+      placeholder: why || 'Telegram 으로 보낼 메시지 — [승인 요청] 뒤 발송 승인에서 승인해야 나갑니다',
+      oninput: function (e) { UI.drafts[dk] = e.target.value; count.textContent = Array.from(e.target.value).length + ' / ' + DRAFT_MAX + '자'; } });
+    var go = h('button', { type: 'button', class: 'btn primary', id: 'draftSend', 'data-act': 'buyer-draft', disabled: !!why || busy(key) }, ['승인 요청', icon('arrow')]);
+    go.addEventListener('click', function () {
+      var text = str(UI.drafts[dk]).trim();
+      if (!text) { UI.req[key] = { status: 'fail', error: '보낼 메시지를 입력하세요' }; renderChat(); return; }
+      if (Array.from(text).length > DRAFT_MAX) { UI.req[key] = { status: 'fail', error: '메시지는 ' + DRAFT_MAX + '자까지입니다' }; renderChat(); return; }
+      send(key, { kind: 'BUYER_TG_DRAFT', buyer_code: code, text: text }, '승인 요청', function () { delete UI.drafts[dk]; });
+    });
+    return h('div', { class: 'composer', 'data-composer': 'buyer' }, [
+      h('div', { class: 'winline' + (why ? ' closed' : ''), 'data-why': off ? 'off' : none ? 'none' : revoked ? 'revoked' : null }, [icon(why ? 'lock' : 'send'),
+        why || 'Telegram — 승인 뒤 회사 Telegram 계정으로 보냅니다' + (tc ? ' · 받는 고객 ' + who(tc) : ' · Telegram 고객은 처음 보낼 때 만듭니다')]),
+      why ? openIn(b) : null,
+      h('div', { class: 'composer-box' }, [ta, h('div', { class: 'composer-tools' }, [count, h('span', { class: 'sp' }), go])]),
+      reqBox(key),
+      h('div', { class: 'composer-foot' }, [icon('lock'), ' CRM 이 쓴 메시지는 발송 승인 뒤에만 나갑니다 ' + (off ? '(지금은 발송 꺼짐)' : '(Telegram 발송 켜짐)')])
+    ]);
+  }
+  function buyerInfo() {
+    var b = UI.buyer && buyerByCode(UI.buyer);
+    var head = h('h3', null, ['바이어 (ERP)', h('span', { class: 'sp' }), h('button', { type: 'button', class: 'icon-btn', 'aria-label': '바이어 정보 닫기', onclick: function () { UI.info = false; renderChat(); } }, [icon('close')])]);
+    return h('aside', { class: 'info', 'aria-label': '바이어 정보' }, b ? [head, buyerCard(b, null)] : [head, erpLine(), buyerList().length ? empty('바이어를 고르세요') : noBuyers()]);
+  }
+  /*
+   * 'ERP 마감 <date> 기준 · 불러온 시각 …' and [지금 불러오기] (ERP_SYNC: the VM's next pass imports the newest close file) - only
+   * when the VM has the Drive folder (erp.folder); a mirror from a file import says the folder is not set instead
+   */
+  function erpLine() {
+    if (!S.buyers) return null;
+    var e = erpState(), key = 'e:erp', folder = e.folder === true, had = !!(e.close_date || e.imported_at);
+    if (!e.configured) return h('div', { class: 'erp-line', 'data-erp': 'off' }, [h('span', { class: 'muted', text: 'ERP 원장 연결 전 — VM 에서 sudo g9crm erp drive <폴더>' })]);
+    var line = (e.close_date ? 'ERP 마감 ' + str(e.close_date) + ' 기준' : 'ERP 마감 원장 없음') + (e.imported_at ? ' · 불러온 시각 ' + kst(e.imported_at, true) : '');
+    return h('div', { class: 'erp-line', 'data-erp': str(e.status) || 'none' }, [
+      h('div', { class: 'row' }, [h('span', { class: 'muted', 'data-erp-line': '', text: line }), h('span', { class: 'sp' }),
+        folder ? h('button', { type: 'button', class: 'btn small', id: 'erpSync', 'data-act': 'erp-sync', disabled: busy(key), onclick: function () { send(key, { kind: 'ERP_SYNC' }, 'ERP 원장 불러오기'); } }, [icon('refresh'), '지금 불러오기']) : null]),
+      folder ? null : h('div', { class: 'muted', 'data-erp-folder': 'off', text: ERP_NO_FOLDER }),
+      // a failed import keeps the last good mirror - unless there is none yet (the first import failed)
+      e.status === 'failed' ? h('div', { class: 'note bad', 'data-erp-error': '', text: '불러오지 못함 — ' + (str(e.error) || '알 수 없는 오류') + (had ? ' (이전에 불러온 원장을 보여 줍니다)' : '') })
+        : e.error ? h('div', { class: 'note', 'data-erp-error': '', text: str(e.error) }) : null,
+      reqBox(key)]);
+  }
+  /* the buyer card (바이어 정보 | 계약 내역 | 대차 내역), read-only; cid = the customer whose 대화 shows it */
+  function buyerCard(b, cid) {
+    var tabs = [['info', '바이어 정보'], ['contracts', '계약 내역'], ['ledger', '대차 내역']];
+    return h('div', { class: 'buyer-card', 'data-buyer-card': str(b.code) }, [
+      erpLine(),
+      h('div', { class: 'person' }, [avatar({ customer_id: b.code, name: buyerName(b) }, 'lg'), h('div', null, [h('strong', { text: str(b.code) }),
+        h('span', { class: 'muted', text: [buyerName(b), buyerCountry(b)].filter(Boolean).join(' · ') }),
+        b.legacy === true ? h('div', null, [h('span', { class: 'pill warn', text: '비표준 코드' })]) : null])]),
+      h('div', { class: 'tabs-line', role: 'group', 'aria-label': '바이어 칸' }, tabs.map(function (x) {
+        return h('button', { type: 'button', id: 'btab-' + x[0], 'data-btab': x[0], 'aria-pressed': UI.btab === x[0] ? 'true' : 'false', onclick: function () { UI.btab = x[0]; keepFocus(renderChat); } }, [x[1]]);
+      })),
+      h('div', { 'data-btab-body': UI.btab }, UI.btab === 'contracts' ? contractsTab(b) : UI.btab === 'ledger' ? ledgerTab(b) : infoTab(b, cid)),
+      h('div', { class: 'muted', style: 'margin-top:10px', text: '읽기 전용 — ERP 자료는 ERP 에서 고칩니다' })
+    ]);
+  }
+  function infoTab(b, cid) {
+    var tg = b.telegram && typeof b.telegram === 'object' ? b.telegram : null, cs = buyerCustomers(b), t = totalsOf(b);
+    var tgc = tg && tg.customer_id ? model().cust[tg.customer_id] : null;
+    var rows = [['바이어 코드', b.code], ['국가', buyerCountry(b) + (b.iso && buyerCountry(b) !== b.iso ? ' (' + str(b.iso) + ')' : '')], ['이름', b.name], ['전화', b.phone], ['메신저', b.messenger], ['이메일', b.email],
+      ['별칭', arr(b.aliases).map(str).filter(Boolean).join(' · ')],
+      ['Telegram', tg ? [tg.user_id ? 'ID ' + str(tg.user_id) : '', digitsOf(tg.phone) ? '+' + digitsOf(tg.phone) : ''].filter(Boolean).join(' · ')
+        + (tgc ? ' · 고객 ' + who(tgc) : tg.customer_id ? ' · 고객 ' + str(tg.customer_id) : ' · CRM 고객 없음 (처음 보낼 때 만듦)') : '연결 없음']];
+    var dl = h('dl', { class: 'kv', 'data-buyer-info': '' }, rows.reduce(function (out, r) { out.push(h('dt', { text: r[0] }), h('dd', { text: str(r[1]) || '—' })); return out; }, []));
+    return [dl,
+      h('div', { class: 'muted', style: 'margin-top:8px', text: '계약 ' + (num(t.contracts) || 0) + ' · 진행 ' + (num(t.open) || 0) + ' · 완납 ' + (num(t.paid) || 0) + ' · 종결 ' + (num(t.closed) || 0) }),
+      cid ? openIn(b) : null,
+      h('h3', null, ['이어진 고객', h('span', { class: 'count', text: String(cs.length) })]),
+      cs.length ? h('ul', { class: 'linked' }, cs.map(function (x) {
+        var c = model().cust[x.customer_id];
+        return h('li', { 'data-linked': x.customer_id }, [chanChip(x.channel || (c && c.channel)), h('span', { class: 'nm', text: c ? who(c) : x.customer_id }), h('span', { class: 'muted', text: howName(x.how) }),
+          x.customer_id !== cid && c ? h('button', { type: 'button', class: 'btn ghost small', 'data-act': 'linked-chat', onclick: function () { openChat(x.customer_id); } }, ['대화', icon('chat')]) : null]);
+      })) : h('div', { class: 'muted', text: '이어진 CRM 고객이 없습니다 — WhatsApp 번호 · Telegram 연락처가 맞으면 VM 이 잇고, 아니면 대화의 고객 정보에서 [바이어 연결]' })];
+  }
+  function contractStatus(x) {
+    var s = str(x.status), ck = str(x.close_kind);
+    return h('span', { class: 'st ' + (s === '완납' ? 'done' : s === '진행' ? 'doing' : 'cancelled'), text: (s || '—') + (s === '종결' && own(CLOSE_KIND, ck) ? ' · ' + CLOSE_KIND[ck] : '') });
+  }
+  function carOf(x) { return [str(x.model), x.year != null ? str(x.year) : ''].filter(Boolean).join(' · ') || '—'; }
+  /* a contract's amount: won, and dollars under it when the ERP has them */
+  function amountCell(x) {
+    var usd = num(x.amount_usd);
+    return h('td', { class: 'r' }, [h('div', { text: money(num(x.amount_krw)) }), usd !== null ? h('div', { class: 'sub', text: 'USD ' + usd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }) : null]);
+  }
+  /* a contract in progress without a won amount (USD only): what it owes in won is not known (unpaid_krw null) */
+  function owesUnknown(x) { return str(x.status) === '진행' && num(x.unpaid_krw) === null; }
+  function contractsTab(b) {
+    var cs = arr(b.contracts).filter(function (x) { return x && typeof x === 'object'; });
+    if (!cs.length) return [empty('계약이 없습니다')];
+    var td = function (text, cls) { return h('td', { class: cls || null, text: text }); };
+    return [h('div', { class: 'tw' }, [h('table', { class: 'erp', 'data-table': 'contracts' }, [
+      h('thead', null, [h('tr', null, CONTRACT_HEAD.map(function (t, i) { return h('th', { class: i >= 4 && i <= 6 ? 'r' : null, text: t }); }))]),
+      h('tbody', null, cs.map(function (x) {
+        var unpaid = num(x.unpaid_krw), days = num(x.stock_days), band = own(BAND_NAME, str(x.band)) ? BAND_NAME[x.band] : '';
+        return h('tr', { 'data-contract': str(x.no || x.vid) }, [
+          h('td', null, [h('div', { text: str(x.no) || '—' }), x.doc ? h('div', { class: 'sub', text: str(x.doc) }) : null]),
+          td(str(x.date) || '—'), td(carOf(x)), td(str(x.vin_tail) || '—'),
+          amountCell(x),
+          td(money(num(x.received_krw)), 'r'), td(money(unpaid), 'r' + (unpaid !== null && unpaid > 0 ? ' bad' : '')),
+          h('td', null, [contractStatus(x)]),
+          td(days !== null ? days + '일' + (band ? ' · ' + band : '') : '—', band ? 'w' : null),
+          td(str(x.out_date) || (x.shipped === true ? '출고' : '—'))]);
+      }))])]),
+      h('div', { class: 'muted', text: '최근 계약부터 · 금액은 원화 · VIN 은 끝 6자리만 · 재고일은 출고 전인 계약 차량만 (입고일부터)' })];
+  }
+  function ledgerTab(b) {
+    // the contracts that owe: in won, or an unknown amount (USD only: '—', and the 미수 total leaves them out - so never '미수가 없습니다')
+    var t = totalsOf(b), owe = arr(b.contracts).filter(function (x) { return x && typeof x === 'object' && ((num(x.unpaid_krw) !== null && x.unpaid_krw > 0) || owesUnknown(x)); });
+    var unknown = owe.filter(owesUnknown).length;
+    var box = function (label, value, cls, note) { return h('div', null, [h('span', { text: label }), h('strong', { class: cls || null, text: value }), note ? h('span', { 'data-unpaid-note': '', text: note }) : null]); };
+    return [
+      h('div', { class: 'money', 'data-ledger': '' }, [box('청구 합계', money(num(t.billed_krw))), box('입금 합계', money(num(t.received_krw))),
+        box('미수', money(num(t.unpaid_krw)), num(t.unpaid_krw) > 0 ? 'bad' : null, unknown ? '원화 금액 없는 계약 ' + unknown + '건 빼고' : null), box('최근 입금일', str(t.last_paid_date) || '—')]),
+      h('div', { class: 'label', text: '계약별 미수' }),
+      owe.length ? h('div', { class: 'tw' }, [h('table', { class: 'erp', 'data-table': 'unpaid' }, [
+        h('thead', null, [h('tr', null, ['계약서 번호', '차량', '금액', '받은 금액', '미수', '최근 입금일'].map(function (x, i) { return h('th', { class: i >= 2 && i <= 4 ? 'r' : null, text: x }); }))]),
+        h('tbody', null, owe.map(function (x) {
+          var unpaid = num(x.unpaid_krw);
+          return h('tr', { 'data-contract': str(x.no || x.vid) }, [h('td', { text: str(x.no) || '—' }), h('td', { text: carOf(x) }), amountCell(x),
+            h('td', { class: 'r', text: money(num(x.received_krw)) }), h('td', { class: 'r' + (unpaid !== null ? ' bad' : ''), text: money(unpaid) }), h('td', { text: str(x.last_paid_date) || '—' })]);
+        }))])]) : empty('미수가 없습니다'),
+      h('div', { class: 'muted', text: '대차는 합계와 계약별 미수만 — 입금 일자 · 금액의 행 단위 원장은 ERP 에서 봅니다' + (unknown ? ' · 미수 — 는 원화 금액이 없는 계약(USD)이라 원화 미수를 모름' : '') })];
+  }
+  /* 대화: the customer's ERP buyer under the customer card - [바이어 연결] when none, [연결 해제] when linked */
+  function buyerSection(c) {
+    var id = c.customer_id, code = c.buyer_code ? str(c.buyer_code) : '', b = code ? buyerByCode(code) : null, key = 'c:' + id + ':buyer';
+    if (!code && !S.buyers) return [];   // a VM before kit 0.10.0
+    var act = code
+      ? h('button', { type: 'button', class: 'btn ghost small', 'data-act': 'buyer-unlink', disabled: busy(key), onclick: function () { unlinkDialog(c, code); } }, ['연결 해제'])
+      : h('button', { type: 'button', class: 'btn ghost small', 'data-act': 'buyer-link', disabled: busy(key) || !buyerList().length, onclick: function () { linkDialog(c); } }, [icon('plus'), '바이어 연결']);
+    var out = [h('h3', null, ['바이어 (ERP)', h('span', { class: 'sp' }), act])];
+    if (code) out.push(h('div', { class: 'muted', 'data-buyer-link': code, text: code + ' · ' + howName(c.buyer_how) }));
+    if (b) out.push(buyerCard(b, id));
+    // linked to a code buyers.json does not list: gone from the ERP mirror (buyer_in_erp false), or in it but past the
+    // screen's limit (buyers.json carries the newest 2,000)
+    else if (code) out.push(c.buyer_in_erp === true
+      ? h('div', { class: 'note', 'data-buyer-missing': 'cut', text: '화면 목록(최근 바이어 ' + buyerList().length.toLocaleString('ko-KR') + '명)에 없는 바이어입니다' })
+      : h('div', { class: 'note', 'data-buyer-missing': 'erp', text: 'ERP 원장에 없는 바이어 코드입니다 — ERP 에서 지웠거나 코드가 바뀌었습니다' }));
+    // unlinked by hand ([연결 해제]): the VM does not link this customer again by itself
+    else if (c.buyer_unlinked === true) out.push(h('div', { class: 'muted', 'data-buyer-unlinked': '', text: '손으로 연결 해제함 — 자동 연결 안 함' }));
+    else out.push(h('div', { class: 'muted', text: buyerList().length ? '이어진 ERP 바이어가 없습니다 — 번호 · Telegram 연락처가 맞으면 VM 이 잇고, 아니면 [바이어 연결]' : NO_BUYERS }));
+    out.push(reqBox(key));
+    return out;
+  }
+  function linkDialog(c) {
+    var pick = '', q = h('input', { type: 'search', placeholder: '코드 · 이름 · 국가 · 전화 · 메신저', autocomplete: 'off' });
+    var list = h('ul', { class: 'pick-list', id: 'blList', 'aria-label': '바이어' });
+    var save = h('button', { type: 'button', class: 'btn primary', 'data-act': 'buyer-link-save', disabled: true }, ['연결', icon('check')]);
+    function choose(code) {
+      pick = code; save.disabled = false;
+      Array.prototype.forEach.call(list.querySelectorAll('button[data-pick-buyer]'), function (el) { el.setAttribute('aria-pressed', el.getAttribute('data-pick-buyer') === code ? 'true' : 'false'); });
+    }
+    function draw() {
+      clear(list);
+      var shown = sortBuyers(buyerList().filter(function (b) { return matchBuyer(b, q.value); }));
+      shown.slice(0, 50).forEach(function (b) { list.appendChild(buyerRow(b, b.code === pick, choose, 'data-pick-buyer')); });
+      if (!shown.length) list.appendChild(h('li', null, [empty('조건에 맞는 바이어가 없습니다')]));
+      else if (shown.length > 50) list.appendChild(h('li', { class: 'muted', text: '50명까지 보입니다 — 더 좁혀 찾으세요 (' + shown.length + '명)' }));
+    }
+    q.addEventListener('input', draw);
+    save.addEventListener('click', function () {
+      if (!pick) return dlgFail('바이어를 고르세요');
+      closeDialog();
+      send('c:' + c.customer_id + ':buyer', { kind: 'BUYER_LINK', customer_id: c.customer_id, buyer_code: pick }, '바이어 연결');
+    });
+    draw();
+    openDialog('바이어 연결', [
+      h('p', { class: 'muted', text: who(c) + ' — 어느 ERP 바이어인지 고르세요. 직접 연결은 자동 연결(번호 · Telegram 연락처)보다 앞서고, 해제할 때까지 바뀌지 않습니다.' }),
+      field('바이어 찾기', q, null, 'blSearch'), list, dlgError()],
+      [h('button', { type: 'button', class: 'btn ghost', onclick: closeDialog, text: '취소' }), save], 'buyer-link');
+    q.focus();
+  }
+  function unlinkDialog(c, code) {
+    openDialog('바이어 연결 해제', [
+      h('p', { text: who(c) + ' ↔ ' + code }),
+      h('div', { class: 'muted', text: '해제하면 이 고객은 번호 · Telegram 연락처로도 다시 자동 연결되지 않습니다 — 다시 이으려면 [바이어 연결]. ERP 자료는 그대로입니다.' }),
+      dlgError()], [h('button', { type: 'button', class: 'btn ghost', onclick: closeDialog, text: '취소' }),
+      h('button', { type: 'button', class: 'btn danger', 'data-act': 'buyer-unlink-save', onclick: function () {
+        closeDialog();
+        send('c:' + c.customer_id + ':buyer', { kind: 'BUYER_UNLINK', customer_id: c.customer_id }, '바이어 연결 해제');
+      } }, ['연결 해제'])], 'buyer-unlink');
+  }
+  /*
+   * A name candidate's number as the VM masks it ("+971 … 0099": an unconfirmed contact keeps the last-4 rule, Q91). Never a
+   * whole number: one with more digits than a calling code and four is cut to its last four here too. The contact's
+   * Telegram id is only the request key of [연결] · [아님], never shown.
+   */
+  function phoneHint(v) {
+    var t = str(v).trim(), d = t.replace(/[^0-9]/g, '');
+    return !d ? '' : d.length <= 7 ? t : '… ' + d.slice(-4);
+  }
+  /* the company account's contacts whose name looks like a buyer's (same calling-code country): staff confirm or dismiss */
+  function candidatesDialog() {
+    var cs = candidates();
+    openDialog('Telegram 연락처 확인 ' + cs.length + '건', [
+      h('p', { class: 'muted', text: '회사 Telegram 계정의 연락처 가운데 ERP 바이어와 이름이 비슷한 것(같은 국가 번호)입니다. 같은 사람이면 [연결], 아니면 [아님] — 연결하면 그 연락처의 Telegram 대화가 바이어에 이어집니다.' }),
+      cs.length ? h('ul', { class: 'cand-list' }, cs.map(function (x) {
+        var id = str(x.tg_user_id), code = str(x.buyer_code), key = 'k:' + id, b = buyerByCode(code), r = UI.req[key], done = !!r && r.status === 'ok';
+        return h('li', { 'data-candidate': id }, [
+          h('div', { class: 'line1' }, [h('strong', { text: str(x.name).trim() || '이름 없음' }), h('span', { class: 'muted', 'data-phone-hint': '', text: phoneHint(x.phone_hint) || '전화 없음' })]),
+          h('div', { class: 'line2' }, ['→', h('strong', { text: code }), b ? h('span', { class: 'muted', text: [buyerName(b), buyerCountry(b)].filter(Boolean).join(' · ') }) : h('span', { class: 'w', text: 'ERP 에 없는 코드' }),
+            h('span', { class: 'pill', text: '이름 유사도 ' + (num(x.score) !== null ? Math.round(x.score * 100) + '%' : '—') })]),
+          h('div', { class: 'row' }, [
+            h('button', { type: 'button', class: 'btn primary small', 'data-act': 'cand-link', disabled: busy(key) || done, onclick: function () { send(key, { kind: 'TG_CONTACT_LINK', tg_user_id: id, buyer_code: code }, '연락처 연결'); } }, ['연결']),
+            h('button', { type: 'button', class: 'btn small', 'data-act': 'cand-dismiss', disabled: busy(key) || done, onclick: function () { send(key, { kind: 'TG_CONTACT_DISMISS', tg_user_id: id }, '후보에서 빼기'); } }, ['아님'])]),
+          reqBox(key)]);
+      })) : empty('확인할 연락처가 없습니다')],
+      [h('button', { type: 'button', class: 'btn ghost', onclick: closeDialog, text: '닫기' })], 'cand');
   }
 
   /* ── 고객 로그 ── */
@@ -1339,16 +2066,18 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
   function logEntry(it) {
     var x = it.x, ic = 'chat', title = '', text = '', chips = [];
     if (it.t === 'msg') {
-      title = x.direction === 'in' ? '고객 메시지' : x.direction === 'echo' ? '담당자 답장 (휴대폰 앱)' : 'CRM 발송';
+      title = x.direction === 'in' ? '고객 메시지' : x.direction !== 'echo' || crmEcho(x) ? 'CRM 발송'
+        : chanKey(x.channel) === 'telegram' ? (own(TG_LOG_TITLE, str(x.sender)) ? TG_LOG_TITLE[str(x.sender)] : TG_LOG_TITLE.staff) : '담당자 답장 (휴대폰 앱)';
       text = str(x.text_redacted) || '(' + (KIND_NAME[x.kind] || str(x.kind)) + ')';
       if (x.direction === 'in') chips = arr(x.labels).map(labelChip).concat([stateChip(x.state)]);
+      chips = chips.concat(changeMarks(x));
     } else if (it.t === 'inq') {
       var sr = x.search || {};
       ic = 'search'; title = '문의 · 탐색';
       text = (str(x.text_redacted).split('\n')[0] || '(텍스트 없음)') + '\n' + (str(sr.backend) === 'none' ? 'AAA 검색 전' : '검색 ' + (Number(sr.hits_total) || 0) + '대 · 추천 ' + (Number(sr.picks) || 0) + '대' + (sr.outcome ? ' — ' + str(sr.outcome) : ''));
     } else if (it.t === 'disp') {
       ic = 'approve';
-      title = (x.kind === 'draft' ? '직접 작성 메시지' : '차량 제시' + (x.lots ? ' ' + x.lots + '대' : '')) + ' — ' + ({ pending_approval: '승인 대기', approved: '승인 (발송 꺼짐)', rejected: '반려' }[x.status] || str(x.status));
+      title = (x.kind === 'draft' ? '직접 작성 메시지' : '차량 제시' + (x.lots ? ' ' + x.lots + '대' : '')) + ' — ' + (sendText(x) || { pending_approval: '승인 대기', approved: '승인 (발송 꺼짐)', rejected: '반려' }[x.status] || str(x.status));
       text = str(x.body) + (x.decided_by ? '\n' + actorName(x.decided_by) : '');
     } else if (it.t === 'ev') {
       ic = 'deal'; title = x.kind === 'create' ? '새 거래' : x.kind === 'edit' ? '거래 수정' : '거래 단계';
@@ -1377,7 +2106,7 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     if (!UI.logCust || !m.cust[UI.logCust]) UI.logCust = ids[0];
     var q = UI.logQ.trim().toLowerCase();
     var list = h('ul', { class: 'custlist', id: 'logList' });
-    ids.filter(function (id) { var c = m.cust[id]; return !q || [c.name, c.phone_last4, c.country, countryName(c.country)].join(' ').toLowerCase().indexOf(q) >= 0; })
+    ids.filter(function (id) { var c = m.cust[id]; return !q || [c.name, c.phone_last4, c.tg_last4, c.country, countryName(c.country)].join(' ').toLowerCase().indexOf(q) >= 0; })
       .forEach(function (id) { list.appendChild(contactRow(id, id === UI.logCust, function (x) { UI.logCust = x; UI.logPane = 'detail'; keepFocus(renderLogs); })); });
     var c = m.cust[UI.logCust], items = logItems(UI.logCust);
     var counts = {}; items.forEach(function (it) { counts[it.t] = (counts[it.t] || 0) + 1; });
@@ -1424,6 +2153,8 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
       h('div', { class: 'stage-line' }, [h('strong', { text: stageName(d.stage) + (marks.length ? ' · ' + marks.join(' · ') : '') }), h('span', { class: 'muted', text: d.stage + '/14' })]),
       stageBar(d.stage),
       h('div', { class: 'next' }, ['다음 할 일', h('strong', { text: nextText(d) })]),
+      erpBadge(d),
+      hintOf(d) ? h('div', { class: 'next', 'data-tile-hint': String(hintOf(d).to) }, [h('span', { class: 'w', text: 'ERP 제안 — 단계 ' + hintOf(d).to + ' ' + stageName(hintOf(d).to) })]) : null,
       h('div', { class: 'foot' }, [
         n ? h('span', { class: 'warn', text: '고객 메시지 미처리 ' + n + '건' }) : d.status !== 'open' ? h('span', { class: 'st ' + d.status, text: DEAL_STATUS[d.status] }) : h('span', { text: daysIn(d) }),
         icon('arrow')]),
@@ -1521,6 +2252,9 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
         h('div', null, [h('span', { text: 'PI' + (d.pi_no ? ' ' + d.pi_no : '') }), h('strong', { text: amountText(num(d.pi_amount), cur) })]),
         h('div', null, [h('span', { text: '받은 금액' }), h('strong', { text: amountText(num(d.received_amount), cur) })]),
         h('div', null, [h('span', { text: '남은 금액' }), h('strong', { text: amountText(left, cur) })])]),
+      erpBadge(d, true),
+      erpLinkButton(d) ? h('div', { class: 'row' }, [erpLinkButton(d)]) : null,
+      hintCard(d),
       d.terms ? h('div', { class: 'muted', text: '조건: ' + d.terms }) : null,
       h('div', { class: 'row' }, marks),
       h('div', { class: 'label', text: '14단계' }), steps,
@@ -1545,8 +2279,10 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     var key = 'g:' + d.deal_id, cur = d.currency;
     var sel = h('select', { 'aria-label': '옮길 단계' }, stageOptions(opt.to || d.stage, d.stage));
     var extra = h('div');
-    var amount = h('input', { type: 'text', inputmode: 'decimal', placeholder: '예: 5,520', 'aria-label': '확인한 입금액' });
-    var paid = h('input', { type: 'date', value: kstToday(), 'aria-label': '입금일' });
+    // opt.amount · opt.paid_on: filled from the ERP's suggestion (opt.erp = the deal's stage_hint)
+    var amount = h('input', { type: 'text', inputmode: 'decimal', placeholder: '예: 5,520', 'aria-label': '확인한 입금액', value: num(opt.amount) !== null ? String(opt.amount) : null });
+    var paid = h('input', { type: 'date', value: opt.paid_on || kstToday(), 'aria-label': '입금일' });
+    var erp = opt.erp && typeof opt.erp === 'object' ? opt.erp : null, erpMoney = erp ? hintMoney(d, erp) : '';
     var prop = h('select', { 'aria-label': '제시 종류' }, [h('option', { value: '', text: '— (기록 안 함)' }), h('option', { value: 'stock', text: '재고 제시' }), h('option', { value: 'price', text: '가격 제시' })]);
     var docKind = h('select', { 'aria-label': '서류' }, DOCS.map(function (x) { return h('option', { value: x[0], selected: opt.doc && opt.doc.kind === x[0], text: x[1] }); }));
     var docState = h('select', { 'aria-label': '서류 상태' }, [h('option', { value: 'requested', text: '고객이 요청함', selected: !opt.doc || opt.doc.state === 'requested' }), h('option', { value: 'sent', text: '전송함', selected: !!opt.doc && opt.doc.state === 'sent' })]);
@@ -1566,6 +2302,8 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     sync();
     var body = [
       h('p', { class: 'muted', text: d.deal_id + ' · ' + str(d.title) + ' — 지금 ' + d.stage + ' ' + stageName(d.stage) }),
+      erp ? h('div', { class: 'note', 'data-erp-note': '', text: 'ERP 제안 — ' + (str(erp.why) || '—') + (erpMoney ? ' · ' + erpMoney : '') + (erp.date ? ' · ' + str(erp.date) : '')
+        + (erpMoney && cur !== 'KRW' && PAYMENT_STAGES.indexOf(opt.to) >= 0 ? ' — ERP 금액은 원화입니다, 거래 통화' + (cur ? '(' + str(cur) + ')' : '') + '로 적으세요' : '') + ' · 확인한 뒤 반영하세요' }) : null,
       field('옮길 단계', sel, null, 'stTo'), extra, field('메모', note, null, 'stNote'),
       opt.message_id ? h('div', { class: 'muted', text: '근거 메시지 — 반영하면 그 메시지는 처리 완료로 바뀝니다.' }) : null,
       dlgError()];
@@ -1683,6 +2421,7 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     else if (UI.tab === 'logs') keepFocus(renderLogs);
     else if (UI.tab === 'deals') keepFocus(renderDeals);
     if (UI.dlg && UI.dlg.indexOf('deal:') === 0 && $('dlg').open) openDeal(UI.dlg.slice(5));
+    if (UI.dlg === 'cand' && $('dlg').open) candidatesDialog();
   }
 
   /* ── 문의·검색 ── */
@@ -1893,14 +2632,16 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     return h('article', { class: 'card', 'data-dispatch': id }, [
       h('div', { class: 'row', style: 'margin:0 0 6px' }, [avatar(c), h('h3', { text: who(c) }), h('span', { class: 'sp' }),
         h('span', { class: 'pill' + (draft ? ' warn' : ''), text: draft ? '직접 작성' : '차량 제시' + (Array.isArray(p.items) && p.items.length ? ' ' + p.items.length + '대' : '') }),
-        w ? windowPill(w) : null]),
-      h('div', { class: 'muted', text: [c.lang ? '언어 ' + str(c.lang) : '', c.channel ? str(c.channel) : '', Number(p.recipients) > 1 ? '받는 사람 ' + Number(p.recipients) + '명' : '', '요청 ' + kst(p.created_at)].filter(Boolean).join(' · ') }),
+        chanChip(c.channel), w ? windowPill(w) : null]),
+      h('div', { class: 'muted', text: [c.lang ? '언어 ' + str(c.lang) : '', Number(p.recipients) > 1 ? '받는 사람 ' + Number(p.recipients) + '명' : '', '요청 ' + kst(p.created_at)].filter(Boolean).join(' · ') }),
       p.subject ? h('div', { class: 'muted', text: str(p.subject) }) : null,
       h('div', { class: 'label', text: '고객 문의 (개인정보를 지운 사본)' }),
       h('div', { class: 'box', text: str(p.inquiry_text_redacted) || '—' }),
       h('div', { class: 'label', text: '고객에게 보낼 메시지 — 승인하면 이 내용 그대로' }),
       h('div', { class: 'box send', 'data-body': '', text: str(p.body) }),
-      draft && w && !w.open ? h('div', { class: 'note', text: '24시간 창이 닫혔습니다 — 승인해도 자유 메시지는 보낼 수 없습니다 (템플릿만).' }) : null,
+      isTg(c) ? h('div', { class: 'note' + (tgSend() ? ' none' : ''), 'data-note': 'telegram', text: tgSend() ? 'Telegram — 승인하면 회사 Telegram 계정으로 이 내용 그대로 보냅니다'
+          : 'Telegram 발송이 꺼져 있습니다 — VM 에서 sudo g9crm tg send on 을 한 뒤 승인하세요 (꺼져 있는 동안 승인은 VM 이 거절, 반려는 됩니다)' })
+        : draft && w && !w.open && !w.tg ? h('div', { class: 'note', text: '24시간 창이 닫혔습니다 — 승인해도 자유 메시지는 보낼 수 없습니다 (템플릿만).' }) : null,
       itemsBox(p),
       h('div', { class: 'label', text: '메모' }), note,
       h('div', { class: 'row' }, [
@@ -1914,9 +2655,11 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
   function renderApprovals() {
     var box = clear($('tab-approvals')), a = S.approvals;
     var pending = a && Array.isArray(a.pending) ? a.pending.slice() : [];
+    UI.tgShown = tgSend();
     $('nApprovals').textContent = pending.length ? String(pending.length) : '';
     box.appendChild(h('div', { class: 'page-head' }, [h('div', { class: 'eyebrow', text: 'Approval' }), h('h2', { text: '발송 승인' }),
-      h('p', { text: '승인하면 VM 이 발송 대기열에 넣습니다. 실제 발송은 VM 설정(WA_SEND_ENABLED)을 따릅니다 — 지금은 꺼져 있습니다.' })]));
+      h('p', { text: '승인하면 VM 이 발송 대기열에 넣습니다. 실제 발송은 VM 설정(WA_SEND_ENABLED · TG_SEND_ENABLED)을 따릅니다 — WhatsApp 은 꺼져 있고(공존 연결 전), Telegram 은 '
+        + (tgSend() ? '켜져 있어 승인한 메시지를 회사 Telegram 계정으로 보냅니다.' : '꺼져 있습니다(VM 에서 sudo g9crm tg send on).') })]));
     if (!a) { box.appendChild(empty(S.files.approvals === null ? 'VM 이 아직 승인 파일을 올리지 않았습니다 (state/approvals.json).' : '불러오는 중…')); return; }
     if (!pending.length) box.appendChild(empty('승인을 기다리는 발송이 없습니다.'));
     var grid = h('div', { class: 'cards-2' });
@@ -1943,10 +2686,11 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
       onkeydown: function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); UI.open = open ? null : id; renderMessages(); } } }, [
       h('div', { class: 'line1' }, [
         h('span', { class: 'muted', text: kst(m.at) }),
-        h('span', { class: 'dir', text: (DIRECTION[m.direction] || str(m.direction)) + (ORIGIN[m.source] ? ' · ' + ORIGIN[m.source] : '') }),
+        chanChip(m.channel),
+        h('span', { class: 'dir', text: dirName(m) + (ORIGIN[m.source] ? ' · ' + ORIGIN[m.source] : '') }),
         h('span', { class: 'who', text: who(m.customer) }),
         stateChip(m.state)
-      ]),
+      ].concat(changeMarks(m))),
       h('div', null, (m.labels || []).length ? m.labels.map(labelChip) : [h('span', { class: 'muted', text: '분류 없음' })])
     ]);
     return h('li', { class: 'msg', 'data-message': id }, [head, open ? msgDetail(m) : null]);
@@ -2034,8 +2778,24 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     row('문의 시험 (최근 20건)', c.tests);
     row('진행 · 보류 중 거래', c.deals_active);
     box.appendChild(h('div', { class: 'card' }, [h('h3', { text: '현황' }), s ? h('dl', { class: 'sum' }, rows) : empty('VM 이 아직 요약 파일을 올리지 않았습니다 (state/summary.json).')]));
+    // ERP mirror and the company Telegram account (buyers.json, kit 0.10.0)
+    if (S.buyers) {
+      var e = erpState(), tg = S.buyers.telegram && typeof S.buyers.telegram === 'object' ? S.buyers.telegram : {}, acc = tg.account && typeof tg.account === 'object' ? tg.account : null, brows = [];
+      var brow = function (k, v) { brows.push(h('dt', { text: k }), h('dd', { text: v == null || v === '' ? '—' : String(v) })); };
+      brow('ERP 원장', !e.configured ? '연결 전 — VM 에서 sudo g9crm erp drive <폴더>' : [str(e.file_name) || '마감 원장 없음', e.close_date ? '마감 ' + str(e.close_date) : '', e.imported_at ? '불러온 시각 ' + kst(e.imported_at, true) : '',
+        e.status === 'failed' ? '실패: ' + str(e.error) : e.error ? str(e.error) : ''].filter(Boolean).join(' · '));
+      brow('ERP 바이어 · 계약', e.configured ? (num(e.buyers) || 0) + '명 · ' + (num(e.contracts) || 0) + '건' : '');
+      // the account, its session (connected null: not known - the service stopped writing its status, or never ran) and the
+      // service's error (a stopped service, a session to log in again …); '로그인 전' only with no account and no error
+      var tgWho = acc ? [str(acc.first_name), acc.username ? '@' + str(acc.username) : '', acc.user_id_last4 ? '…' + str(acc.user_id_last4) : ''].filter(Boolean).join(' ') : '';
+      var tgHead = [tgWho, tg.connected === true ? '연결됨' : tg.connected === false ? '연결 안 됨' : ''].filter(Boolean).join(' · '), tgErr = str(tg.error).trim();
+      brow('Telegram 계정 (MTProto)', !tgHead && !tgErr ? '로그인 전 — VM 에서 sudo g9crm cred set tg-user' : tgHead && tgErr ? tgHead + ' — ' + tgErr : tgHead || tgErr);
+      brow('Telegram 연락처', tg.contacts_synced_at ? '맞춰 본 시각 ' + kst(tg.contacts_synced_at, true) + ' · 확인할 후보 ' + candidates().length + '건' : '');
+      brow('Telegram 발송', tgSend() ? '켜짐 — 승인한 메시지를 회사 계정으로' : '꺼짐 — VM 에서 sudo g9crm tg send on');
+      box.appendChild(h('div', { class: 'card', 'data-card': 'buyers' }, [h('h3', { text: 'ERP 바이어 · Telegram 계정' }), h('dl', { class: 'sum' }, brows)]));
+    }
     var frows = [];
-    [['summary', '요약'], ['messages', '메시지 로그'], ['approvals', '발송 승인'], ['inquiries', '문의·검색'], ['customers', '고객 · 거래']].forEach(function (f) {
+    [['summary', '요약'], ['messages', '메시지 로그'], ['approvals', '발송 승인'], ['inquiries', '문의·검색'], ['customers', '고객 · 거래'], ['buyers', '바이어 (ERP)']].forEach(function (f) {
       var doc = S[f[0]], meta = S.files[f[0]];
       frows.push(h('dt', { text: f[1] }), h('dd', { text: doc ? '만든 시각 ' + kst(doc.generated_at, true) + (meta && meta.updated ? ' · 올린 시각 ' + kst(meta.updated, true) : '') : '없음' }));
     });
@@ -2078,7 +2838,7 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
     call('getState', S.have).then(function (st) {
       loading = false; showError('');
       var changed = {};
-      ['summary', 'messages', 'approvals', 'inquiries', 'customers'].forEach(function (k) {
+      ['summary', 'messages', 'approvals', 'inquiries', 'customers', 'buyers'].forEach(function (k) {
         var meta = st.files ? st.files[k] : null;
         if ((st.unchanged || []).indexOf(k) >= 0) return;
         changed[k] = true;
@@ -2088,9 +2848,10 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
       S.files = st.files || {}; S.account = str(st.account); S.gs = str(st.gs_version); S.bucket = str(st.bucket); S.at = new Date();
       var errs = st.errors ? Object.keys(st.errors).map(function (k) { return k + ': ' + st.errors[k]; }) : [];
       if (errs.length) showError('상태 파일 오류 — ' + errs.join(' / '));
-      var rebuilt = changed.messages || changed.approvals || changed.inquiries || changed.customers;
+      var rebuilt = changed.messages || changed.approvals || changed.inquiries || changed.customers || changed.buyers;
       if (rebuilt) M = null;
-      if (changed.approvals) renderApprovals();
+      // the approval cards say whether Telegram is sent (customers.json channels): redrawn when that changed too
+      if (changed.approvals || (changed.customers && tgSend() !== UI.tgShown)) renderApprovals();
       if (changed.messages) renderMessages();
       if (changed.inquiries) { renderInquiryList(); renderTestOut(); }
       renderSummary();
@@ -2137,8 +2898,13 @@ pre.json { white-space: pre-wrap; word-break: break-all; font-size: 11px; backgr
   $('dlg').addEventListener('close', function () { UI.dlg = null; });
   document.addEventListener('visibilitychange', function () { if (!document.hidden) refresh(); });
   setInterval(function () { if (!document.hidden) refresh(); }, REFRESH_MS);
-  // the 24-hour windows count down: the open view is redrawn once a minute (typing and scroll position are kept)
-  setInterval(function () { if (!document.hidden && !$('dlg').open && (UI.tab === 'chat' || UI.tab === 'logs')) renderLive(); }, 60000);
+  // the 24-hour windows count down: the open view is redrawn once a minute (typing and scroll position are kept). 바이어 has
+  // no window to count: new state files redraw it, the minute only when the day turned ('오늘' · '어제')
+  setInterval(function () {
+    if (document.hidden || $('dlg').open || (UI.tab !== 'chat' && UI.tab !== 'logs')) return;
+    if (UI.tab === 'chat' && UI.chatMode === 'buyer' && UI.drawnDay === todayKey()) return;
+    renderLive();
+  }, 60000);
   applyTheme();
   setTab('chat');
   renderAll();
