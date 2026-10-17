@@ -37,7 +37,8 @@
  *
  * Commands: `crm templates seed` (v1 rows when absent), `list [--all] [--brief]`, `approve <T01|all> --by <name>`
  * (proposed → active; the type's older active version → retired; one type taken out of use with nothing proposed: its
- * newest retired version active again), `retire <Txx> --by <name>`. Output is Korean.
+ * newest retired version active again), `retire <Txx> --by <name>` (until `approve <Txx>`; the summary line counts such
+ * types as 사용 중지 and `list` names them, so "none in use" is not read as "none seeded"). Output is Korean.
  */
 import { createHash } from "node:crypto";
 import { CONTRACT_COLUMNS, contractUnpaid, readSeller, type ContractRow, type ErpSellerRow } from "../erp/buyers.js";
@@ -562,6 +563,12 @@ export class TemplateRepository {
     return { active: rows[0]?.active ?? 0, proposed: rows[0]?.proposed ?? 0 };
   }
 
+  /** Types taken out of use (`retire`): every version retired, nothing proposed - `approve <Txx>` brings one back. */
+  async stopped(q: Queryable = this.db): Promise<string[]> {
+    const { rows } = await q.query<{ type_id: string }>("SELECT type_id FROM crm_templates GROUP BY type_id HAVING bool_and(status = 'retired') ORDER BY type_id");
+    return rows.map((r) => r.type_id);
+  }
+
   /**
    * Approve the newest proposed version of a type (or of every type: "all"): it becomes active, the type's active
    * version and older proposed ones retired - one transaction. A version that fails templateProblem is refused. One
@@ -587,7 +594,12 @@ export class TemplateRepository {
         await tx.query("UPDATE crm_templates SET status = 'active', decided_by = $3, decided_at = $4 WHERE type_id = $1 AND version = $2", [target, newest.version, who, at]);
         return [{ type_id: target, version: newest.version, retired: null, restored: true }];
       }
-      if (!types.length) throw new TemplateError(`승인할 정형 문구(승인 대기)가 없습니다${target === "all" ? "" : ` — ${target}`}`);
+      if (!types.length) {
+        // `all` approves waiting versions only: a type taken out of use comes back one at a time, by its number
+        const stopped = target === "all" ? await this.stopped(tx) : [];
+        const hint = stopped.length ? ` — 사용 중지한 유형(${stopped.join(", ")})은 하나씩 다시 씁니다: sudo g9crm templates approve ${stopped[0]}` : "";
+        throw new TemplateError(`승인할 정형 문구(승인 대기)가 없습니다${target === "all" ? hint : ` — ${target}`}`);
+      }
       const done: Array<{ type_id: string; version: number; retired: number | null; restored?: boolean }> = [];
       for (const type of types) {
         const proposed = all.filter((t) => t.type_id === type && t.status === "proposed");
@@ -632,8 +644,15 @@ export interface TemplatesCliDeps {
 const KST_MS = 9 * 3_600_000;
 const kst = (at: string): string => `${new Date(Date.parse(at) + KST_MS).toISOString().slice(0, 16).replace("T", " ")} KST`;
 
-/** The summary line (`g9crm status` [정형 문구]): types in use and types waiting for approval. */
-export const templatesSummary = (c: { active: number; proposed: number }): string => `정형 문구: 사용 중 ${c.active}종 · 승인 대기 ${c.proposed}종`;
+/**
+ * The summary line (`g9crm status` [정형 문구]): types in use and types waiting for approval, and the types taken out of
+ * use when there are any (so "none in use" after `retire` is not read as "none seeded").
+ */
+export const templatesSummary = (c: { active: number; proposed: number; stopped?: number }): string =>
+  `정형 문구: 사용 중 ${c.active}종 · 승인 대기 ${c.proposed}종${c.stopped ? ` · 사용 중지 ${c.stopped}종` : ""}`;
+/** The line under the summary while types are taken out of use: which, and how one comes back. */
+const stoppedLine = (types: readonly string[]): string =>
+  `사용 중지: ${types.join(", ")} — 다시 쓰려면 sudo g9crm templates approve <유형> (예: ${types[0]}, 하나씩 · 지난 판 보기: sudo g9crm templates list --all)`;
 
 /**
  * `crm templates seed | list [--all] [--brief] | approve <T01|all> --by <name> | retire <Txx> --by <name>`. Bad input
@@ -651,19 +670,22 @@ export async function templatesCommand(sub: string | undefined, args: readonly s
   try {
     await migrate(db);
     const repo = new TemplateRepository(db);
+    const summary = async () => templatesSummary({ ...(await repo.counts()), stopped: (await repo.stopped()).length });
     const at = now().toISOString();
     switch (sub) {
       case "seed": {
         const added = await repo.seed(at);
         out(added.length ? `정형 문구 시드: 새로 넣음 ${added.join(", ")} — 승인 대기 (문구를 읽고 sudo g9crm templates approve <T01|all>)` : "정형 문구 시드: 이미 있음 — 새로 넣은 것 없음");
-        out(templatesSummary(await repo.counts()));
+        out(await summary());
         return 0;
       }
       case "list": {
-        out(templatesSummary(await repo.counts()));
+        const stopped = await repo.stopped();
+        out(templatesSummary({ ...(await repo.counts()), stopped: stopped.length }));
         if (values.brief) return 0;
+        if (stopped.length) out(stoppedLine(stopped));
         const rows = await repo.list({ all: values.all === true });
-        if (!rows.length) out("정형 문구가 없습니다 — sudo g9crm templates seed");
+        if (!rows.length && !stopped.length) out("정형 문구가 없습니다 — sudo g9crm templates seed");
         for (const t of rows) {
           const decided = t.decided_by && t.decided_at ? ` (${t.status === "active" ? "승인" : "결정"} ${t.decided_by} · ${kst(t.decided_at)})` : "";
           out(`${t.type_id} v${t.version} · ${t.name_ko} · ${PURPOSE_KO[t.purpose]} · ${STATUS_KO[t.status]}${decided}`);
@@ -679,13 +701,13 @@ export async function templatesCommand(sub: string | undefined, args: readonly s
         for (const d of await repo.approve(args[0]!, by!, at)) {
           out(d.restored ? `다시 씀: ${d.type_id} v${d.version} — 사용 중 (사용 중지했던 판)` : `승인함: ${d.type_id} v${d.version} — 사용 중${d.retired !== null ? ` (v${d.retired} 은 지난 판)` : ""}`);
         }
-        out(templatesSummary(await repo.counts()));
+        out(await summary());
         return 0;
       }
       default: {
         const r = await repo.retire(args[0]!, by!, at);
         out(`사용 중지: ${r.type_id} v${r.version} — 지난 판 (이미 만든 초안의 문구는 그대로 · 다시 쓰려면 sudo g9crm templates approve ${r.type_id})`);
-        out(templatesSummary(await repo.counts()));
+        out(await summary());
         return 0;
       }
     }

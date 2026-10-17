@@ -2,7 +2,8 @@
 Description=G9 CRM web release hand-off (G9 web platform WhatsApp posts -> CRM send gate; sends nothing)
 After=network-online.target postgresql.service postgresql@16-main.service
 Wants=network-online.target
-# installed but off until `sudo g9crm cred set web` stores the web functions address and CRM_WEBHOOK_SECRET
+# installed but off until `sudo g9crm cred set web` stores the web functions address and CRM_WEBHOOK_SECRET and
+# `sudo g9crm web-posts on` turns it on (CRM_WEB_POSTS_HANDOFF=on in web.env - cred set web alone leaves it off)
 ConditionPathExists=/srv/g9-crm/.creds/web.env
 
 [Service]

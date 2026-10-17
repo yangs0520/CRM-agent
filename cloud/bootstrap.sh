@@ -496,7 +496,7 @@ has_cred() { printf '%s\n' "$CRED" | awk -v k="$1" '$1 == k && $2 == "있음" {f
 # the web platform's functions address and CRM_WEBHOOK_SECRET (web.env): optional - the STUDIO page approval on the admin
 # screen (crmApproveDraft) and the web posts hand-off need it; never counted as missing below
 if [ -n "$CRED" ] && ! has_cred web; then
-  echo "웹 함수 연결(선택 — STUDIO 사진 페이지 승인 · 웹 게시 인계): CRM VM 에서 sudo g9crm cred set web (함수 주소 · CRM_WEBHOOK_SECRET — 화면에 안 보임)"
+  echo "웹 함수 연결(선택 — STUDIO 사진 페이지 승인 · 웹 게시 인계): CRM VM 에서 sudo g9crm cred set web (함수 주소 · CRM_WEBHOOK_SECRET — 화면에 안 보임 · 웹 게시 인계는 쓸 때만 그 뒤 sudo g9crm web-posts on)"
 fi
 if [ "$WEBHOOK_MODE" = off ]; then
   echo "WhatsApp 웹훅: 꺼짐 — 켜려면 WEBHOOK_MODE=cloudrun 을 붙여 다시 실행(도메인이 있으면 WEBHOOK_HOST=<도메인>)"

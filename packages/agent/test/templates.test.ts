@@ -379,11 +379,32 @@ describe("the register (crm_templates)", () => {
     expect(out.at(-1)).toBe("정형 문구: 사용 중 11종 · 승인 대기 0종");
     out.length = 0;
     expect(await templatesCommand("retire", ["T09"], { by: "Owner Test" }, deps)).toBe(0);
-    expect(out).toEqual(["사용 중지: T09 v1 — 지난 판 (이미 만든 초안의 문구는 그대로 · 다시 쓰려면 sudo g9crm templates approve T09)", "정형 문구: 사용 중 10종 · 승인 대기 0종"]);
+    expect(out).toEqual(["사용 중지: T09 v1 — 지난 판 (이미 만든 초안의 문구는 그대로 · 다시 쓰려면 sudo g9crm templates approve T09)", "정형 문구: 사용 중 10종 · 승인 대기 0종 · 사용 중지 1종"]);
     out.length = 0;
     await templatesCommand("list", [], { all: true }, deps);
     expect(out).toContain("T09 v1 · 서류 준비 · 발송 안내 · 서비스 · 지난 판 (결정 Owner Test · 2026-10-17 12:00 KST)");
     expect(out).toContain("T01 v1 · 인사 · 답장 · 사용 중 (승인 Owner Test · 2026-10-17 12:00 KST)");
+    // kit 0.11.0 review (OPERATIONS-2): every type retired is told apart from none seeded - the summary counts them, the
+    // list names them and how one comes back, `approve all` points to the one-by-one restore, and approve <Txx> restores
+    for (const t of ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T08", "T10", "T11"]) await templatesCommand("retire", [t], { by: "Owner Test" }, deps);
+    out.length = 0;
+    expect(await templatesCommand("list", [], {}, deps)).toBe(0);
+    expect(out).toEqual([
+      "정형 문구: 사용 중 0종 · 승인 대기 0종 · 사용 중지 11종",
+      "사용 중지: T01, T02, T03, T04, T05, T06, T07, T08, T09, T10, T11 — 다시 쓰려면 sudo g9crm templates approve <유형> (예: T01, 하나씩 · 지난 판 보기: sudo g9crm templates list --all)",
+    ]);
+    out.length = 0;
+    expect(await templatesCommand("seed", [], {}, deps)).toBe(0);
+    expect(out).toEqual(["정형 문구 시드: 이미 있음 — 새로 넣은 것 없음", "정형 문구: 사용 중 0종 · 승인 대기 0종 · 사용 중지 11종"]);
+    await expect(templatesCommand("approve", ["all"], { by: "Owner Test" }, deps)).rejects.toThrow(
+      "승인할 정형 문구(승인 대기)가 없습니다 — 사용 중지한 유형(T01, T02, T03, T04, T05, T06, T07, T08, T09, T10, T11)은 하나씩 다시 씁니다: sudo g9crm templates approve T01",
+    );
+    out.length = 0;
+    expect(await templatesCommand("approve", ["T04"], { by: "Owner Test" }, deps)).toBe(0);
+    expect(out).toEqual(["다시 씀: T04 v1 — 사용 중 (사용 중지했던 판)", "정형 문구: 사용 중 1종 · 승인 대기 0종 · 사용 중지 10종"]);
+    out.length = 0;
+    expect(await templatesCommand("list", [], { brief: true }, deps)).toBe(0);
+    expect(out).toEqual(["정형 문구: 사용 중 1종 · 승인 대기 0종 · 사용 중지 10종"]);
     for (const [sub, args, values, error] of [
       [undefined, [], {}, /templates 다음에 seed · list · approve · retire/u],
       ["approve", [], { by: "x" }, /유형 하나를 적으세요/u],
@@ -411,9 +432,15 @@ describe("the register (crm_templates)", () => {
       expect(await main(["--pglite", db, "templates", "approve", "all", "--by", "Owner Test"], {})).toBe(0);
       expect(await main(["--pglite", db, "templates", "retire", "T11", "--by", "Owner Test"], {})).toBe(0);
       expect(await main(["--pglite", db, "templates", "list", "--brief"], {})).toBe(0);
-      expect(out.at(-1)).toBe("정형 문구: 사용 중 10종 · 승인 대기 0종");
+      expect(out.at(-1)).toBe("정형 문구: 사용 중 10종 · 승인 대기 0종 · 사용 중지 1종");
       expect(await main(["--pglite", db, "templates", "retire", "T11", "--by", "Owner Test"], {})).toBe(2);
       expect(err.at(-1)).toBe("crm: 사용 중인 판이 없습니다 — T11");
+      // kit 0.11.0 review (OPERATIONS-2 · 3): a retired type comes back with approve <Txx>; g9crm hands the typed name on
+      // as --by=<name>, so a name starting with '-' reaches crm (as a separate argument parseArgs refuses it in English)
+      expect(await main(["--pglite", db, "templates", "approve", "T11", "--by", "-Kim"], {})).toBe(2);
+      expect(err.at(-1)).toContain("--by");
+      expect(await main(["--pglite", db, "templates", "approve", "T11", "--by=-Kim"], {})).toBe(0);
+      expect(out.slice(-2)).toEqual(["다시 씀: T11 v1 — 사용 중 (사용 중지했던 판)", "정형 문구: 사용 중 11종 · 승인 대기 0종"]);
       expect(await main(["--pglite", db, "templates"], {})).toBe(2);
     } finally {
       console.log = saved.log;

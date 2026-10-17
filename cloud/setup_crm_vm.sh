@@ -8,7 +8,8 @@
 #         g9-crm-wa-worker 는 sudo g9crm wa connect 가 계정 ID 를 저장한 뒤에 켜짐
 #         g9-crm-tg-webhook(127.0.0.1:8793) · g9-crm-tg-worker 는 sudo g9crm cred set telegram(CRM 에 쓸 봇의 토큰) 뒤에 켜짐 — 받기만
 #         g9-crm-tg-user(회사 Telegram 계정 MTProto — 연락처 · 승인한 메시지 발송)는 sudo g9crm cred set tg-user 뒤에 켜짐
-#         g9-crm-web-posts(웹 게시 인계)는 웹 함수 주소 · CRM_WEBHOOK_SECRET 을 넣을 때(sudo g9crm cred set web) 켜짐
+#         g9-crm-web-posts(웹 게시 인계)는 웹 함수 주소 · CRM_WEBHOOK_SECRET 을 넣은 뒤(sudo g9crm cred set web) sudo g9crm
+#           web-posts on 일 때만 켜짐 — cred set web 만으로는(STUDIO 사진 페이지 승인) 꺼진 채, 다시 실행해도 그 설정 그대로
 #         g9-crm-studio(웹 시안 — MQ /studio)는 MQ 접속 정보가 들어올 때(bootstrap 의 g9crm cred import-mq) 켜짐
 # 설정 파일 중 /etc/g9-crm/erp.env(ERP 마감 원장 Google Drive 폴더 — sudo g9crm erp drive) · tg-send.env(Telegram 발송 —
 #   sudo g9crm tg send on|off)는 다시 실행해도 그대로 둠(crm.env 만 새로 씀)
@@ -21,7 +22,8 @@
 #   0.7.0 의 wa.env(값 5개)는 이 셋으로 나눈 뒤 지움.
 #   tg-ingest-db.env(계정 crm_tg_ingest: Telegram 수신함 INSERT 만 — Telegram 웹훅 전용) · tg-hook.env(웹훅 비밀 값) ·
 #   tg-token.env(봇 토큰) · tg-user.env(회사 Telegram 계정 세션 — g9-crm-tg-user 만 읽음)
-#   mq.env(MQ 접속 — /vector · /crm · /studio) · web.env(웹 함수 주소 · CRM_WEBHOOK_SECRET — 웹 게시 인계 · 웹 시안 승인)
+#   mq.env(MQ 접속 — /vector · /crm · /studio) · web.env(웹 함수 주소 · CRM_WEBHOOK_SECRET — 웹 시안 승인 · 웹 게시 인계,
+#   CRM_WEB_POSTS_HANDOFF=on|off — web-posts 켬 · 끔)
 # 정형 문구(키트 0.11.0): 마이그레이션 뒤 crm templates seed — 없는 유형만 v1 초안(승인 대기)으로 넣음, 있는 것은 그대로
 #   (승인은 사람이: sudo g9crm templates approve <Txx|all>)
 #
@@ -499,8 +501,9 @@ install_units() {
   else
     systemctl disable --now g9-crm-tg-worker >/dev/null 2>&1 || true
   fi
-  # web release hand-off (PRD §3 D23): on once `g9crm cred set web` stored the functions address and the secret
-  if [ -s "$CREDS/web.env" ]; then
+  # web release hand-off (PRD §3 D23): on only after `g9crm web-posts on` (CRM_WEB_POSTS_HANDOFF=on in web.env, kept
+  # by every run); `cred set web` alone - the STUDIO page approval on the admin screen - leaves it off
+  if [ -s "$CREDS/web.env" ] && grep -qx 'CRM_WEB_POSTS_HANDOFF=on' "$CREDS/web.env"; then
     systemctl enable g9-crm-web-posts >/dev/null 2>&1
     systemctl restart g9-crm-web-posts
   else

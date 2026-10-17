@@ -4270,6 +4270,8 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       const sdlg = page.locator('dialog#dlg[data-kind="studio"]');
       expect(await sdlg.locator('[data-studio-note="photos"]').textContent()).toContain("G9 가 직접 찍어 승인한 사진만 들어갑니다");
       expect(await sdlg.locator('[data-studio-note="site"]').textContent()).toContain("공개 홍보 사이트");
+      // one address for every page (the site's own): a release changes the links already sent too (kit 0.11.0 review OPERATIONS-1)
+      expect(await sdlg.locator('[data-studio-note="site"]').textContent()).toContain("앞서 고객에게 보낸 사진 페이지 링크가 모두 이 페이지로 바뀌고");
       expect(await sdlg.locator('label[data-lot="KL123456"] input').isDisabled()).toBe(true);
       expect(await sdlg.locator('label[data-lot="AB123456"] input').isChecked()).toBe(true);
       await sdlg.locator('button[data-act="studio-save"]').click();

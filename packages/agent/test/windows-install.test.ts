@@ -447,7 +447,8 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     ];
     const STEPS_011 = [
       "7. 정형 문구(v1 초안 · 승인 대기): CRM VM 에서 sudo g9crm templates 로 문구를 읽고 → sudo g9crm templates approve all(승인하는 사람 이름을 물음)",
-      "8. (선택) STUDIO 사진 페이지 승인 · 웹 게시 인계: CRM VM 에서 sudo g9crm cred set web(웹 함수 주소 · CRM_WEBHOOK_SECRET) → sudo g9crm status 의 [STUDIO]",
+      // kit 0.11.0 review (OPERATIONS-5): cred set web is the STUDIO approval; the web posts hand-off is its own switch
+      "8. (선택) STUDIO 사진 페이지 승인: CRM VM 에서 sudo g9crm cred set web(웹 함수 주소 · CRM_WEBHOOK_SECRET) → sudo g9crm status 의 [STUDIO] — 웹 게시 인계는 쓸 때만 따로 sudo g9crm web-posts on",
       "   Apps Script 화면은 crm-0.11.0 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포",
     ];
     const has = (steps: string[], out: string) => steps.every((l) => out.split("\n").some((x) => x.trimEnd() === `   ${l}`));

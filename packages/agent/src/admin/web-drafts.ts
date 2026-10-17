@@ -140,12 +140,13 @@ const SILENT_HINT = "STUDIO VM · 수집기 · MQ 를 확인하세요. CRM 쪽 �
 /**
  * A customer's 1:1 page (STUDIO_REQUEST - crm_web_draft_links): g9-studio/1 has one target, the promo site, so its
  * approval replaces the public site's page and posts on every channel the web turned on (Catalogue-STUDIO
- * approveReviewed). The approver checks a box for it (confirm_public); the CRM does not hand its WhatsApp post on as an
- * ad (web/handoff.ts customer-page).
+ * approveReviewed). Every page's address is the site's own (liveUrl), so the links already sent to customers show this
+ * page from then on too - the CRM cannot change a link already sent (a per-request address needs STUDIO). The approver
+ * checks a box for it (confirm_public); the CRM does not hand its WhatsApp post on as an ad (web/handoff.ts customer-page).
  */
 export const CUSTOMER_PAGE_WARN =
-  "고객 1:1 사진 페이지로 요청한 시안입니다 — 웹에는 사이트마다 운영 페이지가 하나뿐이라, 승인하면 공개 홍보 사이트(g9-promo)가 다음 배포까지 이 차량들만 보여 주는 페이지로 바뀌고, 웹 설정에서 켜 둔 채널(Facebook · Instagram)에 바로 자동 게시됩니다(WhatsApp 게시는 CRM 이 광고로 보내지 않음). 앞서 배포한 사진 페이지의 링크는 더 보낼 수 없게 됩니다.";
-export const CONFIRM_PUBLIC_LABEL = "공개 사이트가 이 페이지로 바뀌고 켜 둔 채널에 자동 게시되는 것을 확인했습니다";
+  "고객 1:1 사진 페이지로 요청한 시안입니다 — 웹에는 사이트마다 운영 페이지가 하나뿐이고 사진 페이지의 주소는 모두 사이트 첫 주소 하나라, 승인하면 공개 홍보 사이트(g9-promo)와 앞서 다른 고객에게 보낸 사진 페이지 링크가 모두 다음 배포까지 이 차량들만 보여 주는 페이지로 바뀌고, 웹 설정에서 켜 둔 채널(Facebook · Instagram)에 바로 자동 게시됩니다(WhatsApp 게시는 CRM 이 광고로 보내지 않음). 앞서 배포한 사진 페이지의 링크는 더 보낼 수 없게 됩니다.";
+export const CONFIRM_PUBLIC_LABEL = "공개 사이트와 앞서 보낸 사진 페이지 링크가 이 페이지로 바뀌고 켜 둔 채널에 자동 게시되는 것을 확인했습니다";
 export const CONFIRM_PUBLIC_REQUIRED = "공개 사이트 교체 · 자동 게시 확인 체크가 필요합니다";
 /** A customer's page whose draft holds no photo cannot be sent (messages/gates.ts PAGE_NO_PHOTOS): not approved either. */
 export const NO_PHOTOS_REFUSED =

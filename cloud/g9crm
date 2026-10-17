@@ -20,9 +20,9 @@
 #                              이메일)(· 2단계 비밀번호) → 그 계정을 보여 주고 yes → (있던 세션은 이때 로그아웃) →
 #                              g9-crm-tg-user 켬 (발송은 꺼진 채 — 켜기: tg send on). 한 번에 하나만(cred clear tg-user 도)
 #   cred clear tg-user         g9-crm-tg-user 끔 → 세션 로그아웃(이 VM 의 세션만) → tg-user.env 지움 · Telegram 발송 끔
-#   cred set web               웹 플랫폼 함수 주소 · CRM_WEBHOOK_SECRET 입력(화면에 안 보임) → 웹 게시 인계 서비스 켬
-#                              (웹이 승인키로 공개한 WhatsApp 게시 → CRM 발송 승인 대기열; 발송은 꺼진 채) · 관리 화면
-#                              '웹 시안'의 STUDIO 사진 페이지 승인(crmApproveDraft)도 이 값으로 — 관리 화면 다시 시작
+#   cred set web               웹 플랫폼 함수 주소 · CRM_WEBHOOK_SECRET 입력(화면에 안 보임) → 관리 화면 '웹 시안'의
+#                              STUDIO 사진 페이지 승인(crmApproveDraft)을 이 값으로 — 관리 화면 다시 시작. 웹 게시 인계는
+#                              켜지 않음(web-posts on 으로 따로)
 #   cred import-mq             MQ 접속 정보 JSON 을 표준 입력으로 받아 저장(bootstrap 이 g9mq cred export crm 을 넘길 때만)
 #                              — /vector · /crm · /studio 주소, 저장 뒤 g9-crm-sync · g9-crm-studio · g9-crm-admin 다시 시작
 #   wa app <앱 ID> <설정 ID>    Meta 개발자 앱 ID · Embedded Signup 설정 ID(공개 값) 저장
@@ -50,6 +50,8 @@
 #   erp feed|ack|link|unlink|status …   ERP 접속 포인트 (docs/ERP_INTERFACE.md)
 #   mq-check [--release R]     AAA 검색 MQ 왕복 시험 한 번(TLS · 로그인 · 응답 큐 · 최소 X2) → "worker 가 N ms 에 답함" / "worker 없음"
 #   x5-check ['<lot_key>' …]   X5 출품 조회 한 번(메타데이터 ID 토큰 → POST /x5/lots) — 키 없이는 시험 키(없음이 정상)
+#   web-posts [on|off]         웹 게시 인계(웹이 승인키로 공개한 WhatsApp 게시 → CRM 발송 승인 대기열; 발송은 꺼진 채) 켬 ·
+#                              끔 — 없으면 지금 상태. 기본은 꺼짐(cred set web 만으로는 켜지지 않음), 설치를 다시 해도 그대로
 #   web-approval [crm|web-key] 웹 게시 인계의 승인 방식 보기 · 바꾸기 (crm = 사람이 CRM 에서 승인, 기본 ·
 #                              web-key = 웹 승인키 승인을 발송 승인으로 봄, 수신 동의는 다시 확인)
 #   web-sync                   웹 게시 인계 한 번(게시 받아 오기 → 발송 계획 → 결과 알리기) — 건수만 출력
@@ -60,8 +62,9 @@
 #   templates [list [--all]]   정형 문구(키트 0.11.0): 사용 중 · 승인 대기 유형과 판, ko · en 문구, 변수 — 승인하기 전에 읽음
 #                              (--all: 지난 판도)
 #   templates seed             v1 초안(T01~T11)을 승인 대기로 넣기 — 없는 유형만(설치가 자동으로 함)
-#   templates approve <Txx|all>  승인하는 사람 이름을 묻고 → 승인 대기 → 사용 중(그 유형의 이전 판은 지난 판)
-#   templates retire <Txx>     그 유형을 그만 씀(이름을 물음) — 이미 만든 초안의 문구는 그대로
+#   templates approve <Txx|all>  승인하는 사람 이름을 묻고 → 승인 대기 → 사용 중(그 유형의 이전 판은 지난 판) ·
+#                              사용 중지한 유형은 approve <Txx> 로 다시 씀(all 에는 들지 않음)
+#   templates retire <Txx>     그 유형을 그만 씀(이름을 물음) — approve <Txx> 로 다시 쓸 때까지, 이미 만든 초안의 문구는 그대로
 #   sync                       버킷 동기화 한 번(요청 처리 → 상태 파일 올리기) — 서비스와 겹쳐도 요청은 한 번만 적용
 #   migrate                    DB 마이그레이션
 #   version                    키트 · CRM 버전
@@ -114,7 +117,8 @@ TG_PREV_MARK="$CRM_ROOT/.tg-webhook-prev"
 #                                                                       by the setup while it turns g9-crm-tg-user on or off
 #   mq.env            CRM_AMQP_URL(_CRM) · CRM_STUDIO_AMQP_URL · CA path  sync · studio · admin (web draft requests) · mq-check
 #   web.env           CRM_WEB_FUNCTIONS_URL · CRM_WEBHOOK_SECRET ·        g9-crm-web-posts · admin (crmApproveDraft) ·
-#                     CRM_WEB_POSTS_APPROVAL (crm | web-key)            web-sync · web-approval
+#                     CRM_WEB_POSTS_APPROVAL (crm | web-key) ·          web-sync · web-approval · web-posts
+#                     CRM_WEB_POSTS_HANDOFF (on | off - web-posts)
 # Public, non-secret: $ETC_DIR/crm.env (CRM_WEBHOOK_MODE · CRM_PUBLIC_URL …) and $ETC_DIR/wa-app.env (WA_APP_ID · WA_ES_CONFIG_ID);
 # $ETC_DIR/erp.env (ERP_DRIVE_FOLDER — erp drive) and $ETC_DIR/tg-send.env (TG_SEND_ENABLED — tg send), which the setup
 # keeps (it rewrites crm.env only): the units load them after crm.env.
@@ -258,33 +262,48 @@ studio_status() {
 }
 
 # [정형 문구] (kit 0.11.0): the types in use and those waiting for approval, from the summary line `crm templates list`
-# prints first ("… 사용 중 N종 · 승인 대기 M종" - database only; the texts it lists after it are not shown here)
+# prints first ("… 사용 중 N종 · 승인 대기 M종[ · 사용 중지 K종]" - database only; the texts it lists after it are not
+# shown here). Types taken out of use (retire) are told apart from none seeded: they come back with approve <Txx>.
 templates_status() {
-  local out line on wait
+  local out line on wait stop
   out="$(crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- templates list 2>/dev/null || true)"
   line="$(printf '%s\n' "$out" | sed -n '/사용 중 [0-9]\{1,4\}종 · 승인 대기 [0-9]\{1,4\}종/{p;q}')"
-  if [[ "$line" =~ 사용\ 중\ ([0-9]{1,4})종\ ·\ 승인\ 대기\ ([0-9]{1,4})종 ]]; then
-    on="${BASH_REMATCH[1]}"; wait="${BASH_REMATCH[2]}"
+  if [[ "$line" =~ 사용\ 중\ ([0-9]{1,4})종\ ·\ 승인\ 대기\ ([0-9]{1,4})종(\ ·\ 사용\ 중지\ ([0-9]{1,4})종)? ]]; then
+    on="${BASH_REMATCH[1]}"; wait="${BASH_REMATCH[2]}"; stop="${BASH_REMATCH[4]:-0}"
   else
     echo "[정형 문구] 확인 실패 — sudo g9crm templates"; return 0
   fi
-  echo "[정형 문구] 사용 중 ${on}종 · 승인 대기 ${wait}종"
-  if [ "$on" = 0 ] && [ "$wait" = 0 ]; then echo "  정형 문구가 없습니다 — sudo g9crm templates seed"
+  if [ "$stop" != 0 ]; then echo "[정형 문구] 사용 중 ${on}종 · 승인 대기 ${wait}종 · 사용 중지 ${stop}종"
+  else echo "[정형 문구] 사용 중 ${on}종 · 승인 대기 ${wait}종"; fi
+  if [ "$on" = 0 ] && [ "$wait" = 0 ] && [ "$stop" = 0 ]; then echo "  정형 문구가 없습니다 — sudo g9crm templates seed"
   elif [ "$wait" != 0 ]; then echo "  승인 대기 문구 읽기: sudo g9crm templates → 승인: sudo g9crm templates approve <Txx|all> (화면에는 사용 중인 것만)"; fi
+  if [ "$stop" != 0 ]; then echo "  사용 중지한 유형 다시 쓰기: sudo g9crm templates approve <Txx> (하나씩 — 유형은 sudo g9crm templates 에 나옴)"; fi
 }
 
-# web.env: the functions address, CRM_WEBHOOK_SECRET and the approval mode (crm | web-key) - root 0600; a recipient
-# cap an operator added (CRM_WEB_POSTS_MAX_RECIPIENTS) is kept. The admin screen reads the same file (웹 시안 approval
-# through crmApproveDraft), so it is restarted too.
-write_web_env() {
-  local max; max="$(env_value "$CREDS/web.env" CRM_WEB_POSTS_MAX_RECIPIENTS)"
-  if [[ "$max" =~ ^[0-9]{1,5}$ ]]; then
-    write_secret_env "$CREDS/web.env" "CRM_WEB_FUNCTIONS_URL=$1" "CRM_WEBHOOK_SECRET=$2" "CRM_WEB_POSTS_APPROVAL=$3" "CRM_WEB_POSTS_MAX_RECIPIENTS=$max"
+# The web posts hand-off switch (kit 0.11.0 review): CRM_WEB_POSTS_HANDOFF=on in web.env, set by `web-posts on` only.
+# web.env serves two things - the STUDIO page approval on the admin screen (crmApproveDraft) and the hand-off - and
+# `cred set web` alone is the first: the hand-off (the web's WhatsApp posts as dispatches waiting for approval, sendable
+# by nothing while WhatsApp sending is off) stays off until asked for, and the setup keeps the switch as it is.
+web_posts_on() { [ -s "$CREDS/web.env" ] && [ "$(env_value "$CREDS/web.env" CRM_WEB_POSTS_HANDOFF)" = on ]; }
+
+# web.env: the functions address, CRM_WEBHOOK_SECRET, the approval mode (crm | web-key) and the hand-off switch (the
+# fourth argument, else as it was - off when none) - root 0600; a recipient cap an operator added
+# (CRM_WEB_POSTS_MAX_RECIPIENTS) is kept. g9-crm-web-posts follows the switch. The admin screen reads the same file
+# (웹 시안 approval through crmApproveDraft), so it is restarted too.
+write_web_env() {  # write_web_env <url> <secret> <crm|web-key> [on|off]
+  local max hand kv
+  max="$(env_value "$CREDS/web.env" CRM_WEB_POSTS_MAX_RECIPIENTS)"
+  hand="${4:-$(env_value "$CREDS/web.env" CRM_WEB_POSTS_HANDOFF)}"
+  [ "$hand" = on ] || hand=off
+  kv=("CRM_WEB_FUNCTIONS_URL=$1" "CRM_WEBHOOK_SECRET=$2" "CRM_WEB_POSTS_APPROVAL=$3" "CRM_WEB_POSTS_HANDOFF=$hand")
+  if [[ "$max" =~ ^[0-9]{1,5}$ ]]; then kv+=("CRM_WEB_POSTS_MAX_RECIPIENTS=$max"); fi
+  write_secret_env "$CREDS/web.env" "${kv[@]}"
+  if [ "$hand" = on ]; then
+    systemctl enable g9-crm-web-posts >/dev/null 2>&1
+    systemctl restart g9-crm-web-posts
   else
-    write_secret_env "$CREDS/web.env" "CRM_WEB_FUNCTIONS_URL=$1" "CRM_WEBHOOK_SECRET=$2" "CRM_WEB_POSTS_APPROVAL=$3"
+    systemctl disable --now g9-crm-web-posts >/dev/null 2>&1 || true
   fi
-  systemctl enable g9-crm-web-posts >/dev/null 2>&1
-  systemctl restart g9-crm-web-posts
   if systemctl is-enabled --quiet g9-crm-admin 2>/dev/null; then systemctl restart g9-crm-admin; fi
 }
 
@@ -1029,7 +1048,7 @@ ask_decider() {  # ask_decider <var> <prompt>
 
 # templates [list [--all] | seed | approve <Txx|all> | retire <Txx>] (kit 0.11.0, 정형 문구): `crm templates …` on the
 # database only (crm.env and db.env). The type is checked here first (T and two digits - approve also takes all), then
-# approve and retire ask who decides and pass the name on (--by). Nothing is sent by any of them.
+# approve and retire ask who decides and pass the name on (--by=<name>). Nothing is sent by any of them.
 templates_cmd() {
   local sub="${1:-list}" target by=""
   case "$#:$sub" in
@@ -1054,10 +1073,11 @@ templates_cmd() {
         echo "  문구(ko · en)와 변수는 먼저 sudo g9crm templates 로 읽으세요. 그만두기: 빈 줄 Enter 또는 Ctrl+C"
         ask_decider by "승인하는 사람 이름(승인 기록에 남음)"
       else
-        echo "정형 문구 사용 중지: $target — 화면의 [정형 문구]에서 빠집니다(이미 만든 초안의 문구는 그대로). 그만두기: 빈 줄 Enter 또는 Ctrl+C"
+        echo "정형 문구 사용 중지: $target — 다시 쓸 때까지(sudo g9crm templates approve $target) 화면의 [정형 문구]에서 빠집니다(이미 만든 초안의 문구는 그대로). 그만두기: 빈 줄 Enter 또는 Ctrl+C"
         ask_decider by "결정하는 사람 이름(기록에 남음)"
       fi
-      crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- templates "$sub" "$target" --by "$by" ;;
+      # one argument --by=<name>: a typed name may start with '-' (as a separate argument crm's parser refuses it)
+      crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- templates "$sub" "$target" "--by=$by" ;;
     *) templates_usage; exit 2 ;;
   esac
 }
@@ -1084,10 +1104,11 @@ case "${1:-}" in
       echo "[X5 출품 조회] $X5/x5/lots · 마지막 성공 $(kst "$(jq -r '.x5.last_ok_at // empty' "$STATUS_FILE" 2>/dev/null || true)") (확인: sudo g9crm x5-check)"
       E5="$(jq -r '.x5.last_error // empty' "$STATUS_FILE" 2>/dev/null || true)"; [ -z "$E5" ] || echo "  최근 오류: $E5"
     else echo "[X5 출품 조회] 꺼짐 (켜기: Cloud Shell 에서 AAA_VM=g9-collector 를 붙여 bootstrap)"; fi
-    if [ -s "$CREDS/web.env" ]; then
+    if web_posts_on; then
       WURL="$(env_value "$CREDS/web.env" CRM_WEB_FUNCTIONS_URL)"; WMODE="$(env_value "$CREDS/web.env" CRM_WEB_POSTS_APPROVAL)"
       echo "[웹 게시 인계] 켜짐 — ${WURL#https://} · site g9-promo · 승인 방식 ${WMODE:-crm} (sudo g9crm web-approval) · 결과는 건수만"
-    else echo "[웹 게시 인계] 꺼짐 — 켜기: sudo g9crm cred set web"; fi
+    elif [ -s "$CREDS/web.env" ]; then echo "[웹 게시 인계] 꺼짐 — 켜기: sudo g9crm web-posts on (웹 함수 연결은 있음 — STUDIO 사진 페이지 승인은 그대로)"
+    else echo "[웹 게시 인계] 꺼짐 — 켜기: sudo g9crm cred set web → sudo g9crm web-posts on"; fi
     studio_status
     echo "[발송] WA_SEND_ENABLED=$(setting WA_SEND_ENABLED) · TG_SEND_ENABLED=$(tg_send_value) (false = 아무것도 보내지 않음)"
     webhook_status
@@ -1197,8 +1218,9 @@ case "${1:-}" in
         install -d -m 700 -o root -g root "$CREDS"
         write_web_env "$U" "$S" "$M"
         unset S
-        echo "저장했습니다. 웹 게시 인계 서비스를 켰습니다 — ${U#https://} · 승인 방식 $M · 확인: sudo g9crm web-sync"
-        echo "관리 화면 '웹 시안'의 STUDIO 사진 페이지 승인(승인키)도 이 값으로 합니다 — 확인: sudo g9crm status 의 [STUDIO]"
+        echo "저장했습니다 — ${U#https://} · 관리 화면 '웹 시안'의 STUDIO 사진 페이지 승인(승인키)을 이 값으로 합니다 — 확인: sudo g9crm status 의 [STUDIO]"
+        if web_posts_on; then echo "웹 게시 인계: 켜짐(그대로) — 승인 방식 $M · 확인: sudo g9crm web-sync"
+        else echo "웹 게시 인계(웹이 공개한 WhatsApp 게시 → CRM 발송 승인 대기열)는 꺼진 채입니다 — 쓸 때만 sudo g9crm web-posts on (설치를 다시 해도 그대로)"; fi
         echo "(outbox=HTTP 401 이면 웹 쪽 비밀 값 끝에 줄바꿈이 있는 것 — 웹은 openssl rand -hex 32 | tr -d '\\n' 로 만들어야 합니다, README 웹 게시 인계 장)" ;;
       "import-mq "*)
         J="$(head -c 65536)"
@@ -1318,8 +1340,24 @@ case "${1:-}" in
         echo "승인 방식을 $2 로 바꿨습니다(새로 받는 게시부터). 이미 받은 게시는 받을 때의 방식대로입니다." ;;
       *) echo "sudo g9crm web-approval [crm|web-key]"; exit 2 ;;
     esac ;;
+  web-posts)
+    [ -s "$CREDS/web.env" ] || { echo "웹 함수 연결이 없습니다 — 먼저 sudo g9crm cred set web"; exit 2; }
+    U="$(env_value "$CREDS/web.env" CRM_WEB_FUNCTIONS_URL)"; M="$(env_value "$CREDS/web.env" CRM_WEB_POSTS_APPROVAL)"
+    [[ "$M" =~ ^(crm|web-key)$ ]] || M=crm
+    case "$#:${2:-}" in
+      1:) if web_posts_on; then echo "웹 게시 인계: 켜짐 — 승인 방식 $M (끄기: sudo g9crm web-posts off)"
+          else echo "웹 게시 인계: 꺼짐 (켜기: sudo g9crm web-posts on — 웹이 공개한 WhatsApp 게시를 CRM 발송 승인 대기열로 받음, 발송은 꺼진 채)"; fi ;;
+      2:on|2:off)
+        S="$(env_value "$CREDS/web.env" CRM_WEBHOOK_SECRET)"
+        write_web_env "$U" "$S" "$M" "$2"
+        unset S
+        if [ "$2" = on ]; then echo "웹 게시 인계를 켰습니다 — g9-crm-web-posts · 승인 방식 $M · 확인: sudo g9crm web-sync (WhatsApp 발송은 꺼진 채 — 아무것도 보내지 않음)"
+        else echo "웹 게시 인계를 껐습니다 — g9-crm-web-posts 멈춤(설치를 다시 해도 꺼진 채). 관리 화면 '웹 시안'의 STUDIO 사진 페이지 승인은 그대로입니다"; fi ;;
+      *) echo "sudo g9crm web-posts [on|off]"; exit 2 ;;
+    esac ;;
   web-sync)
     [ -s "$CREDS/web.env" ] || { echo "웹 게시 인계가 꺼져 있습니다 — 먼저 sudo g9crm cred set web"; exit 2; }
+    web_posts_on || { echo "웹 게시 인계가 꺼져 있습니다 — 켜기: sudo g9crm web-posts on"; exit 2; }
     crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" "$CREDS/web.env" -- web-posts --once ;;
   studio)
     crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- studio status ;;

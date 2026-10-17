@@ -930,6 +930,9 @@ describe("admin screen: 웹 시안", () => {
     await db.query("INSERT INTO crm_web_draft_links (request_id, customer_id, created_by) VALUES ($1, 'CTG-s0001', 'test')", [id]);
     let res = await call("GET", `/web-drafts/${id}`);
     for (const t of ["고객 사진 페이지", "Test Buyer (CTG-s0001)", CUSTOMER_PAGE_WARN, 'name="confirm_public" value="1" required', CONFIRM_PUBLIC_LABEL, "승인하고 배포"]) expect(res.text).toContain(t);
+    // every page has the site's one address: the release changes the links already sent too (OPERATIONS-1), and the box says so
+    expect(CUSTOMER_PAGE_WARN).toContain("앞서 다른 고객에게 보낸 사진 페이지 링크가 모두 다음 배포까지 이 차량들만 보여 주는 페이지로 바뀌고");
+    expect(CONFIRM_PUBLIC_LABEL).toContain("앞서 보낸 사진 페이지 링크");
     const token = csrfOf(res.text);
     const calls = web.approvals.length;
     res = await call("POST", `/web-drafts/${id}/approve`, form({ csrf: token, approver_email: APPROVER, approval_key: KEY }));
