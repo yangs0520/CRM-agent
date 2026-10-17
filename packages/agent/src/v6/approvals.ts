@@ -20,9 +20,12 @@
  * the send queue (send_state queued, next_send_at = the approval time) in the same transaction; while it is false the
  * approval is refused (SendUnavailableError) and the dispatch waits, or is rejected.
  *
- * Kit 0.11.0 (messages/gates.ts): a draft also passes the draft gates again at approval - no invisible character, no
- * account number but G9's seller account, a type's ERP values unchanged (fingerprint), a STUDIO page link still valid
- * for the customer - and a proposal (a T11 page link) the marketing rule (proposalWithdrawn, buyer-wide too). A draft
+ * Kit 0.11.0 (messages/gates.ts): a draft also passes the draft gates again at approval - the recipient still linked
+ * to the draft's buyer (data.buyer_code, none counts: a link made, moved or removed since refuses it, so the buyer-wide
+ * opt-out above is that of the buyer linked now), no invisible character, no account number but G9's seller account,
+ * no STUDIO address outside a page link, G9's seller settings and a type's ERP values unchanged (fingerprints), its
+ * ERP rows still the buyer's, a STUDIO page link still valid for the customer - and a proposal (a T11 page link) the
+ * marketing rule (proposalWithdrawn, buyer-wide too). A draft
  * that carries G9's account is approved only with `confirmAccount` (the screen's "입금 계좌 = G9 계좌 확인" and the
  * admin page's checkbox); refusals are DraftGateError.
  */

@@ -71,6 +71,11 @@ export interface CloudBuyerContract {
   band: StockBand | null;
   /** "P/I", "정식 01차" … or null. */
   doc: string | null;
+  /**
+   * Kit 0.11.0: the contract currency of the ERP document (KRW · USD · EUR …) when the mirror has one - T04's amount
+   * is stated in it (messages/templates.ts erpValues); absent otherwise.
+   */
+  currency?: string;
 }
 
 /** Over all of the buyer's contracts (also those the size guard leaves out of `contracts`). */
@@ -246,6 +251,7 @@ export function cloudContract(r: ContractRow, importDay: string, bands: AgeBands
     stock_days,
     band: stock_days === null ? null : ageBand(stock_days, bands),
     doc: r.doc,
+    ...(r.currency ? { currency: r.currency } : {}),
   };
 }
 

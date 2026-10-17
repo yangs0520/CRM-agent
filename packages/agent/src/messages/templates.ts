@@ -15,9 +15,11 @@
  *                   the ERP mirror rows (crm_erp_contracts) of the linked buyer the draft names by erp_vid (1-10 rows;
  *                   never a terminated line). Several rows: the vehicle values (model, year, vin_last6) one per row in
  *                   the order given, the contract values (number, date, document) each distinct value once, all joined
- *                   with ", "; amount = the sum in the rows' common currency (USD when every row has a dollar amount,
- *                   else KRW when every row has a won amount); received and unpaid only in KRW (the mirror keeps won
- *                   only); paid_date = the latest of each row's paid date (완납일), else its last payment day, and
+ *                   with ", "; amount and currency = the sum in the rows' common contract currency (the ERP document's
+ *                   terms.currency; none on record: KRW for a row without a dollar amount) when it is KRW or USD and
+ *                   every row has its amount in it - never the won conversion of a contract in another currency;
+ *                   received and unpaid only in KRW (the mirror keeps won only); paid_date = the latest of each row's
+ *                   paid date (완납일), else its last payment day, and
  *                   release_date the latest out date - each only when every row has one. Dates YYYY-MM-DD; amounts
  *                   with thousands commas (dollars with cents only when there are cents); doc_kind "P/I" · "정식
  *                   계약서(01차)" (ko) or "proforma invoice (P/I)" · "sales contract (revision 01)" (en)
@@ -34,7 +36,8 @@
  * approval and the Telegram sender recompute it (messages/gates.ts) and refuse when it changed.
  *
  * Commands: `crm templates seed` (v1 rows when absent), `list [--all] [--brief]`, `approve <T01|all> --by <name>`
- * (proposed → active; the type's older active version → retired), `retire <Txx> --by <name>`. Output is Korean.
+ * (proposed → active; the type's older active version → retired; one type taken out of use with nothing proposed: its
+ * newest retired version active again), `retire <Txx> --by <name>`. Output is Korean.
  */
 import { createHash } from "node:crypto";
 import { CONTRACT_COLUMNS, contractUnpaid, readSeller, type ContractRow, type ErpSellerRow } from "../erp/buyers.js";
@@ -96,10 +99,18 @@ export const MANUAL_VARIABLES = ["bl_no", "vessel", "eta"] as const;
 export type ManualVariable = (typeof MANUAL_VARIABLES)[number];
 
 /**
- * What a type requires of its ERP rows beyond their values (VM only): T06 완납 확인 only for rows the ERP holds as paid
- * in full (완납, or closed as final), T07 출고 only for rows shipped.
+ * What a type requires of its ERP rows beyond their values (VM only): T04 송금 안내 only for rows still owing (진행, and
+ * not paid up where the won amount tells), T06 완납 확인 only for rows the ERP holds as paid in full (완납, or closed as
+ * final), T07 출고 only for rows shipped. A type with {{amount}} also takes every line of each contract it names
+ * (missingContractLines: a contract of several vehicles is one line per vehicle, each with its share).
  */
-export const ROW_CONDITIONS: Readonly<Record<string, "paid_full" | "shipped">> = { T06: "paid_full", T07: "shipped" };
+export const ROW_CONDITIONS: Readonly<Record<string, "owing" | "paid_full" | "shipped">> = { T04: "owing", T06: "paid_full", T07: "shipped" };
+
+/**
+ * The types whose text answers a message of the customer ("연락 주셔서 감사합니다", "보내 주신 내용을 접수했습니다"): not
+ * for a recipient the company has never been in touch with ([최초 연락], Q111).
+ */
+export const ANSWER_TYPES: ReadonlySet<string> = new Set(["T01", "T02"]);
 
 export interface TemplateRow {
   type_id: string;
@@ -281,12 +292,23 @@ const joined = (xs: ReadonlyArray<string | number | null>, distinct: boolean): s
   return (distinct ? [...new Set(s)] : s).join(", ");
 };
 
-/** The ERP values of rows in one language, and the amounts as written (the account check allows them). */
+/**
+ * A row's contract currency: its ERP document's (ctDoc.terms.currency); none on record - KRW when the row has no dollar
+ * amount (the ERP's default currency; a contract without a document has no other), else not known.
+ */
+const rowCurrency = (r: ContractRow): string | null => r.currency ?? (num(r.amount_usd) === null ? "KRW" : null);
+
+/**
+ * The ERP values of rows in one language, and the amounts as written (the account check allows them). The amount and
+ * its currency only when every row has the same contract currency and an amount in it (KRW: amount_krw, USD:
+ * amount_usd) - never the won conversion of a contract in another currency.
+ */
 export function erpValues(rows: readonly ContractRow[], lang: TemplateLang): { values: Record<string, string | null>; amounts: string[] } {
-  const usd = rows.length > 0 && rows.every((r) => num(r.amount_usd) !== null);
-  const krw = rows.length > 0 && rows.every((r) => num(r.amount_krw) !== null);
-  const currency = usd ? "USD" : krw ? "KRW" : null;
-  const amount = currency ? formatAmount(rows.reduce((s, r) => s + num(currency === "USD" ? r.amount_usd : r.amount_krw)!, 0), currency) : null;
+  const curs = rows.map(rowCurrency);
+  const common = rows.length > 0 && curs.every((c) => c !== null && c === curs[0]) ? curs[0]! : null;
+  const column = common === "KRW" ? "amount_krw" : common === "USD" ? "amount_usd" : null;
+  const currency = column && rows.every((r) => num(r[column]) !== null) ? (common as "KRW" | "USD") : null;
+  const amount = currency ? formatAmount(rows.reduce((s, r) => s + num(r[column!])!, 0), currency) : null;
   const received = currency === "KRW" ? formatAmount(rows.reduce((s, r) => s + (num(r.received_krw) ?? 0), 0), "KRW") : null;
   const unpaidEach = rows.map((r) => contractUnpaid({ status: r.status, amount_krw: num(r.amount_krw), received_krw: num(r.received_krw) ?? 0 }));
   const unpaid = currency === "KRW" && unpaidEach.every((u) => u !== null) ? formatAmount(unpaidEach.reduce<number>((s, u) => s + u!, 0), "KRW") : null;
@@ -309,7 +331,7 @@ export function erpValues(rows: readonly ContractRow[], lang: TemplateLang): { v
 
 /**
  * The ERP rows a draft names, checked: each found (the mirror may have changed since the screen read it), each the
- * linked buyer's, none terminated (파기), and the type's own condition (T06 paid in full, T07 shipped).
+ * linked buyer's, none terminated (파기), and the type's own condition (T04 still owing, T06 paid in full, T07 shipped).
  */
 export function checkContractRows(rows: readonly ContractRow[], wanted: readonly string[], buyerCode: string, typeId: string): void {
   const n = new Set(wanted).size;
@@ -317,10 +339,31 @@ export function checkContractRows(rows: readonly ContractRow[], wanted: readonly
   if (rows.some((r) => r.buyer_code !== buyerCode)) throw new TemplateError("이 고객의 바이어 계약이 아닌 줄이 있습니다 — 그 바이어의 계약 줄만 고르세요");
   if (rows.some((r) => r.close_kind === "terminated")) throw new TemplateError("파기된 계약 줄은 쓸 수 없습니다");
   const cond = ROW_CONDITIONS[typeId];
+  const owing = (r: ContractRow) => r.status === "진행" && contractUnpaid({ status: r.status, amount_krw: num(r.amount_krw), received_krw: num(r.received_krw) ?? 0 }) !== 0;
+  if (cond === "owing" && !rows.every(owing)) throw new TemplateError(`ERP 에서 완납 · 종결된 계약 줄이 있습니다 — ${typeId} 송금 안내는 대금이 남은 계약(진행)에만 씁니다`);
   if (cond === "paid_full" && !rows.every((r) => r.status === "완납" || (r.status === "종결" && r.close_kind === "final"))) {
     throw new TemplateError(`ERP 에서 완납이 아닌 계약 줄이 있습니다 — ${typeId} 완납 확인은 완납한 계약에만 씁니다`);
   }
   if (cond === "shipped" && !rows.every((r) => r.shipped)) throw new TemplateError(`ERP 에서 출고되지 않은 계약 줄이 있습니다 — ${typeId} 는 출고한 차량에만 씁니다`);
+}
+
+/** Why a type with {{amount}} cannot take these rows: the lines of their contracts left out, or the currency. */
+export const CONTRACT_LINES_MISSING = "여러 대 계약은 그 계약의 차량 줄을 모두 고르세요 — 계약 금액은 계약의 모든 차량 줄을 더한 값입니다";
+export const AMOUNT_UNKNOWN = "고른 계약 줄의 계약 통화가 서로 다르거나 ERP 에 그 통화(KRW · USD)의 계약 금액이 없습니다 — 같은 통화의 계약 줄만 고르세요";
+
+/**
+ * How many lines of the contracts these rows belong to (same contract number, the same buyer, not terminated) are not
+ * among them: each vehicle of a contract is its own mirror line with its share of the amount (ERP R-04.4).
+ */
+export async function missingContractLines(q: Queryable, rows: readonly ContractRow[], buyerCode: string): Promise<number> {
+  const nos = [...new Set(rows.map((r) => r.contract_no).filter((x): x is string => !!x))];
+  if (!nos.length) return 0;
+  const have = new Set(rows.map((r) => r.erp_vid));
+  const { rows: lines } = await q.query<{ erp_vid: string }>(
+    "SELECT erp_vid FROM crm_erp_contracts WHERE contract_no = ANY($1::text[]) AND buyer_code = $2 AND close_kind IS DISTINCT FROM 'terminated'",
+    [nos, buyerCode],
+  );
+  return lines.filter((l) => !have.has(l.erp_vid)).length;
 }
 
 /** The buyer a customer is linked to (crm_buyer_links), and whether the ERP mirror has it. */
@@ -376,31 +419,53 @@ export interface FingerprintInput {
 /** The variables of a list that read ERP rows. */
 export const usesErp = (vars: readonly string[]): boolean => vars.some((v) => VARIABLES[v]?.source === "erp");
 
+/** The mirror columns each ERP variable is made of (erpValues). */
+const VAR_COLUMNS: Readonly<Record<string, readonly (keyof ContractRow)[]>> = {
+  contract_no: ["contract_no"],
+  contract_date: ["contract_date"],
+  doc_kind: ["doc"],
+  model: ["model"],
+  year: ["year"],
+  vin_last6: ["vin_tail"],
+  amount: ["currency", "amount_krw", "amount_usd"],
+  currency: ["currency", "amount_krw", "amount_usd"],
+  received: ["currency", "amount_krw", "amount_usd", "received_krw"],
+  unpaid: ["currency", "amount_krw", "amount_usd", "received_krw", "status"],
+  paid_date: ["paid_date", "last_paid_date"],
+  release_date: ["shipped", "out_date"],
+};
+
+/** The fingerprint of G9's seller settings (bank, account, beneficiary, SWIFT) - SHA-256 hex; "none" hashed without a row. */
+export async function sellerFingerprint(q: Queryable): Promise<string> {
+  const s = await readSeller(q);
+  const seller = s ? [s.account_digits, s.bank, s.account, s.beneficiary, s.swift] : "none";
+  return createHash("sha256").update(JSON.stringify({ v: 1, seller })).digest("hex");
+}
+
 /**
- * The fingerprint of the ERP values a draft used: its rows (every column the values come from, a vanished row as
- * absent), the seller settings when g9_bank is used and the ERP buyer's name when buyer_name is - SHA-256 hex. The
- * import id is not part of it (it changes with every import).
+ * The fingerprint of the ERP values a draft used: its rows (the buyer, the close kind and the columns its variables
+ * are made of - a payment recorded on the contract does not change a text without amounts; a vanished row as absent),
+ * the seller settings when g9_bank is used and the ERP buyer's name when buyer_name is - SHA-256 hex. The import id is
+ * not part of it (it changes with every import). The rows' type conditions (T04 · T06 · T07) are checked again on
+ * their own (messages/gates.ts draftGates → checkContractRows).
  */
 export async function templateFingerprint(q: Queryable, t: FingerprintInput): Promise<string> {
   const vids = usesErp(t.vars) ? [...new Set(t.erp_vids)].sort() : [];
   const rows = new Map((await contractRows(q, vids)).map((r) => [r.erp_vid, r]));
+  const columns = [...new Set(t.vars.flatMap((v) => VAR_COLUMNS[v] ?? []))].sort();
+  const value = (r: ContractRow, c: keyof ContractRow): unknown =>
+    c === "shipped" ? r.shipped === true : c === "amount_krw" || c === "amount_usd" || c === "received_krw" || c === "year" ? num(r[c]) : (r[c] ?? null);
   const lines = vids.map((vid) => {
     const r = rows.get(vid);
-    return r
-      ? [r.erp_vid, r.buyer_code, r.contract_no, r.contract_date, r.model, r.year, r.vin_tail, num(r.amount_krw), num(r.amount_usd), num(r.received_krw), r.last_paid_date, r.status, r.close_kind, r.paid_date, r.out_date, r.shipped === true, r.doc]
-      : [vid, null];
+    return r ? [r.erp_vid, r.buyer_code, r.close_kind, ...columns.map((c) => value(r, c))] : [vid, null];
   });
-  let seller: unknown = null;
-  if (t.vars.includes("g9_bank")) {
-    const s = await readSeller(q);
-    seller = s ? [s.account_digits, s.bank, s.account, s.beneficiary, s.swift] : "none";
-  }
+  const seller = t.vars.includes("g9_bank") ? await sellerFingerprint(q) : null;
   let buyer: unknown = null;
   if (t.vars.includes("buyer_name") && t.buyer_code) {
     const { rows: b } = await q.query<{ name: string }>("SELECT name FROM crm_erp_buyers WHERE code = $1", [t.buyer_code]);
     buyer = b[0]?.name ?? "none";
   }
-  return createHash("sha256").update(JSON.stringify({ v: 1, lines, seller, buyer })).digest("hex");
+  return createHash("sha256").update(JSON.stringify({ v: 2, columns, lines, seller, buyer })).digest("hex");
 }
 
 /** The close date of the ledger the mirror holds (YYYY-MM-DD), null before any import. */
@@ -490,20 +555,31 @@ export class TemplateRepository {
 
   /**
    * Approve the newest proposed version of a type (or of every type: "all"): it becomes active, the type's active
-   * version and older proposed ones retired - one transaction. A version that fails templateProblem is refused.
+   * version and older proposed ones retired - one transaction. A version that fails templateProblem is refused. One
+   * type with nothing proposed and nothing active (retired with `retire`): its newest retired version is used again
+   * (`restored`).
    */
-  async approve(target: string, by: string, at: string = new Date().toISOString()): Promise<Array<{ type_id: string; version: number; retired: number | null }>> {
+  async approve(target: string, by: string, at: string = new Date().toISOString()): Promise<Array<{ type_id: string; version: number; retired: number | null; restored?: boolean }>> {
     const who = decider(by);
     if (target !== "all" && !TEMPLATE_ID_RE.test(target)) throw new TemplateError("승인할 유형은 T01 같은 번호 또는 all 입니다");
     return this.db.transaction(async (tx) => {
       const { rows } = await tx.query<RawRow>(
-        `SELECT ${COLUMNS} FROM crm_templates WHERE status IN ('proposed', 'active') AND ($1::text IS NULL OR type_id = $1) ORDER BY type_id, version FOR UPDATE`,
+        `SELECT ${COLUMNS} FROM crm_templates WHERE ($1::text IS NULL AND status IN ('proposed', 'active')) OR type_id = $1 ORDER BY type_id, version FOR UPDATE`,
         [target === "all" ? null : target],
       );
       const all = rows.map(templateRow);
       const types = [...new Set(all.filter((t) => t.status === "proposed").map((t) => t.type_id))];
+      const retired = all.filter((t) => t.status === "retired");
+      if (!types.length && target !== "all" && retired.length && !all.some((t) => t.status === "active")) {
+        // a type taken out of use: its newest retired version again
+        const newest = retired[retired.length - 1]!;
+        const problem = templateProblem(newest);
+        if (problem) throw new TemplateError(`다시 쓸 수 없습니다 — ${problem}`);
+        await tx.query("UPDATE crm_templates SET status = 'active', decided_by = $3, decided_at = $4 WHERE type_id = $1 AND version = $2", [target, newest.version, who, at]);
+        return [{ type_id: target, version: newest.version, retired: null, restored: true }];
+      }
       if (!types.length) throw new TemplateError(`승인할 정형 문구(승인 대기)가 없습니다${target === "all" ? "" : ` — ${target}`}`);
-      const done: Array<{ type_id: string; version: number; retired: number | null }> = [];
+      const done: Array<{ type_id: string; version: number; retired: number | null; restored?: boolean }> = [];
       for (const type of types) {
         const proposed = all.filter((t) => t.type_id === type && t.status === "proposed");
         const newest = proposed[proposed.length - 1]!;
@@ -591,13 +667,15 @@ export async function templatesCommand(sub: string | undefined, args: readonly s
         return 0;
       }
       case "approve": {
-        for (const d of await repo.approve(args[0]!, by!, at)) out(`승인함: ${d.type_id} v${d.version} — 사용 중${d.retired !== null ? ` (v${d.retired} 은 지난 판)` : ""}`);
+        for (const d of await repo.approve(args[0]!, by!, at)) {
+          out(d.restored ? `다시 씀: ${d.type_id} v${d.version} — 사용 중 (사용 중지했던 판)` : `승인함: ${d.type_id} v${d.version} — 사용 중${d.retired !== null ? ` (v${d.retired} 은 지난 판)` : ""}`);
+        }
         out(templatesSummary(await repo.counts()));
         return 0;
       }
       default: {
         const r = await repo.retire(args[0]!, by!, at);
-        out(`사용 중지: ${r.type_id} v${r.version} — 지난 판 (이미 만든 초안의 문구는 그대로)`);
+        out(`사용 중지: ${r.type_id} v${r.version} — 지난 판 (이미 만든 초안의 문구는 그대로 · 다시 쓰려면 sudo g9crm templates approve ${r.type_id})`);
         out(templatesSummary(await repo.counts()));
         return 0;
       }

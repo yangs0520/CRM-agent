@@ -21,9 +21,10 @@
  *             approvals.ts withdrawnCustomers: their newest consent record is a withdrawal and they wrote nothing since
  *             - the rule of the draft and its approval, whatever the dispatch's times), for a draft to an ERP buyer
  *             (data.buyer_code) when any customer linked to that buyer is so (buyerWithdrawn), when a draft fails the
- *             draft gates again (kit 0.11.0, messages/gates.ts: a proposal to someone who withdrew from marketing, an
- *             invisible character, an account number that is not G9's seller account, a type's ERP values changed
- *             since - "ERP 값이 바뀜 — 같은 유형으로 다시 만드세요" - or a STUDIO page link no longer valid), and when
+ *             draft gates again (kit 0.11.0, messages/gates.ts: a proposal to someone who withdrew from marketing, a
+ *             recipient no longer linked to the draft's buyer, an invisible character, an account number that is not
+ *             G9's seller account, a STUDIO address outside a page link, G9's seller account or a type's ERP values
+ *             changed since - "ERP 값이 바뀜 — 같은 유형으로 다시 만드세요" - or a STUDIO page link no longer valid), and when
  *             the approval is older than TG_SEND_MAX_AGE_HOURS (housekeeping, every pass: approve it again).
  * The recipient is the dispatch's only customer → its tg_user_id identity → the access hash stored with the account's
  * contacts, else TgUserApi.resolveUser (the 200 newest dialogs). Only a user is ever sent to (InputPeerUser).

@@ -805,6 +805,10 @@ CREATE TABLE crm_erp_seller (
   previous_last4 text CHECK (previous_last4 ~ '^[0-9]{0,4}$')
 );
 
+-- The contract currency of each mirror line (the ERP document's terms.currency): T04 states the amount in it, never
+-- the won conversion of a contract in another currency. Empty until the next ERP import.
+ALTER TABLE crm_erp_contracts ADD COLUMN currency text CHECK (currency ~ '^[A-Z]{3}$');
+
 -- STUDIO page requests made from a customer's conversation or approval card (Q104): whom the page is for. The page
 -- link itself goes out only as an approved T11 draft (messages/gates.ts checks the link against these rows).
 CREATE TABLE crm_web_draft_links (

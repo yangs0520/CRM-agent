@@ -8,7 +8,9 @@
  *   - no text says a file is attached (sending files is kit 0.12.0); T03 · T09 speak of documents being prepared only
  *   - the bank account appears only in T04 (from the ERP seller settings, never typed), with the warning that G9 never
  *     changes its bank details by message
- *   - T11 (a vehicle proposal with a STUDIO page link) carries the page address once and how to opt out
+ *   - T11 (a vehicle proposal with a STUDIO page link) carries the page address once and how to opt out of offers
+ *     only: '광고 수신거부' / "no more offers", which the classifier reads as a marketing withdrawal (messages/
+ *     classify.ts) - a bare '수신거부' / STOP would withdraw from every message, the buyer's own contract updates too
  *   - ERP values are labelled lines ("계약 번호:", "Contract No.:"), so several contract lines read as lists
  */
 import type { TemplatePurpose } from "./templates.js";
@@ -133,8 +135,8 @@ export const SEED_TEMPLATES: readonly SeedTemplate[] = [
     purpose: "proposal",
     name_ko: "차량 사진 페이지 안내",
     bodies: {
-      ko: `${KO_HEAD}\n소개해 드릴 차량의 사진과 정보를 아래 페이지에 정리했습니다.\n{{page_url}}\n\n관심 있는 차량이 있으면 이 대화로 알려 주세요.\n이런 차량 안내를 더 받지 않으시려면 '수신거부'라고 답장해 주세요.`,
-      en: `${EN_HEAD} We have put together photos and details of vehicles we would like to introduce to you on the page below:\n{{page_url}}\n\nIf any of these vehicles interests you, please let us know in this chat.\nIf you would rather not receive vehicle offers like this, please reply STOP.`,
+      ko: `${KO_HEAD}\n소개해 드릴 차량의 사진과 정보를 아래 페이지에 정리했습니다.\n{{page_url}}\n\n관심 있는 차량이 있으면 이 대화로 알려 주세요.\n이런 차량 안내를 더 받지 않으시려면 '광고 수신거부'라고 답장해 주세요.`,
+      en: `${EN_HEAD} We have put together photos and details of vehicles we would like to introduce to you on the page below:\n{{page_url}}\n\nIf any of these vehicles interests you, please let us know in this chat.\nIf you would rather not receive vehicle offers like this, please reply "no more offers".`,
     },
   },
 ];

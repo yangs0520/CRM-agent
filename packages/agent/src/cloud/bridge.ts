@@ -55,7 +55,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { VIS_RE, type Customer } from "@crm/contracts";
-import { approvalContext, approvalRows, draftNotes, draftTemplate, draftWebPage, type DraftTemplateInfo } from "../admin/approvals.js";
+import { approvalContext, approvalRows, draftNotes, draftTemplate, draftWebPage, type DraftSellerInfo, type DraftTemplateInfo } from "../admin/approvals.js";
 import { readSeller } from "../erp/buyers.js";
 import {
   BUYER_PROPOSAL_WITHDRAWN,
@@ -70,17 +70,22 @@ import {
   type PageLink,
 } from "../messages/gates.js";
 import {
+  AMOUNT_UNKNOWN,
+  ANSWER_TYPES,
   bankBlock,
   buyerNameFor,
   checkContractRows,
   checkManual,
   COMPANY_NAME,
+  CONTRACT_LINES_MISSING,
   contractRows,
   erpCloseDate,
   erpValues,
   linkedBuyer,
   MAX_ERP_ROWS,
+  missingContractLines,
   renderTemplate,
+  sellerFingerprint,
   TEMPLATE_ID_RE,
   TEMPLATE_LANGS,
   TemplateError,
@@ -88,6 +93,7 @@ import {
   templateProblem,
   TemplateRepository,
   usesErp,
+  VARIABLES,
   type ManualValues,
   type TemplateLang,
 } from "../messages/templates.js";
@@ -338,6 +344,12 @@ export interface CloudPendingApproval {
   first_contact: boolean;
   /** Kit 0.11.0: the text carries G9's seller account - approve only with confirm_account ("입금 계좌 = G9 계좌 확인"). */
   account_included: boolean;
+  /**
+   * Kit 0.11.0: on a card with account_included, G9's seller account as the ERP holds it now - bank, last four digits,
+   * when it last changed between two imports and its old last four digits (the screen marks a recent change beside the
+   * checkbox); else null. Never the whole number.
+   */
+  seller: DraftSellerInfo | null;
   /** Kit 0.11.0: the STUDIO page the draft links (T11); else null. */
   web_page: { live_url: string } | null;
 }
@@ -486,7 +498,7 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
   // approvals
   const all = await crm.listDispatches();
   const pendingRows = all.filter((d) => d.status === "pending_approval");
-  const ctx = await approvalContext(crm, pendingRows);
+  const ctx = await approvalContext(crm, pendingRows, now);
   const pending: CloudPendingApproval[] = [];
   for (const d of pendingRows) pending.push(await pendingApproval(crm, db, d, ctx));
   const recent_decided = all
@@ -633,6 +645,7 @@ async function pendingApproval(crm: CrmRepository, db: Db, d: DispatchRow, ctx: 
     template: draft ? draftTemplate(d) : null,
     first_contact: draft && recipients.some((id) => ctx.firstContacts?.has(id) === true),
     account_included: draft && d.account_included === true,
+    seller: draft && d.account_included === true ? (ctx.seller ?? null) : null,
     web_page: draft ? draftWebPage(d) : null,
   };
 }
@@ -1367,10 +1380,13 @@ export class CloudBridge {
    */
   private async recordDraft(p: {
     req: CloudRequest; by: string; customer: Customer; body: string; subject: string; buyerCode: string | null; data: Record<string, unknown>;
-    erpVids?: readonly string[]; manual?: ManualValues | null;
+    erpVids?: readonly string[]; manual?: ManualValues | null; requireAccount?: boolean;
   }): Promise<void> {
     const id = p.customer.customer_id;
-    const { account_included } = await checkDraftText(this.db, p.body, { customerId: id, buyerCode: p.buyerCode, erpVids: p.erpVids ?? [], manual: p.manual ?? null });
+    const page = p.data.web_page && typeof p.data.web_page === "object" ? (p.data.web_page as { live_url: string }) : null;
+    const { account_included } = await checkDraftText(this.db, p.body, {
+      customerId: id, buyerCode: p.buyerCode, erpVids: p.erpVids ?? [], manual: p.manual ?? null, webPage: page, requireAccount: p.requireAccount === true,
+    });
     const first = (await firstContacts(this.db, [id])).has(id);
     await this.crm.recordDispatch({
       dispatch_id: `draft-${p.req.id}`,
@@ -1398,7 +1414,10 @@ export class CloudBridge {
    * the customer, or the buyer's Telegram customer (as BUYER_TG_DRAFT); the type must be the screen's version and
    * active; the VM fills the slots from their sources - the screen sends references only (erp_vids, the STUDIO page,
    * the typed T08 values) - and renders the text. A `body` that differs from that render is the screen's edit
-   * (data.template.edited): the same checks apply to it, and a page link must stand in it once. Consent: the draft rule
+   * (data.template.edited): the same checks apply to it, a page link must stand in it once, every ERP value must stand
+   * in it as the VM reads it now, and a type with {{g9_bank}} (T04) is never edited. Kit 0.11.0 review: an answer type
+   * (T01 · T02) is refused for a first contact; a type with {{amount}} takes every line of each contract named and
+   * only a contract currency the mirror has an amount in (KRW · USD). Consent: the draft rule
    * and the buyer-wide opt-out; a proposal (T11, or any page link) also the marketing rule (Q105). Then the draft gates
    * and the dispatch: subject = the type's Korean name, data.template = {type_id, version, name_ko, lang, purpose, vars,
    * erp_vids, fingerprint, edited, erp_close_date, manual?} (references and the fingerprint - no ERP value copy),
@@ -1426,6 +1445,10 @@ export class CloudBridge {
     const id = customer.customer_id;
     const lang = req.lang!;
     const vars = t.variables.map((v) => v.name);
+    // a type that answers the customer's message, to someone the company has never been in touch with (Q111)
+    if (ANSWER_TYPES.has(t.type_id) && (await firstContacts(this.db, [id])).has(id)) {
+      throw new Refused(`처음 연락하는 고객입니다 — ${t.type_id} ${t.name_ko}은(는) 고객이 보낸 메시지에 답하는 문구라 쓸 수 없습니다 (T10 감사 · 서비스 유형 · 직접 작성을 쓰세요)`);
+    }
     // the values, from their sources only
     const link = await linkedBuyer(this.db, id);
     const buyerCode = link?.code ?? null;
@@ -1439,6 +1462,11 @@ export class CloudBridge {
       const rows = await contractRows(this.db, req.erp_vids);
       checkContractRows(rows, req.erp_vids, erpBuyer, t.type_id);
       Object.assign(values, erpValues(rows, lang).values);
+      if (vars.includes("amount") || vars.includes("currency")) {
+        // the contract amount: every line of each contract, in the contract's own currency
+        if (await missingContractLines(this.db, rows, erpBuyer)) throw new Refused(CONTRACT_LINES_MISSING);
+        if (!values.amount || !values.currency) throw new Refused(AMOUNT_UNKNOWN);
+      }
       erpVids = [...new Set(req.erp_vids)];
     }
     if (vars.includes("g9_bank")) {
@@ -1462,7 +1490,14 @@ export class CloudBridge {
     const rendered = renderTemplate(t, lang, values);
     const edited = req.body !== undefined && req.body !== rendered.trim();
     const body = edited ? req.body! : rendered;
+    // G9's account goes out only as the VM wrote it (the screen does not offer the edit either)
+    if (edited && vars.includes("g9_bank")) throw new Refused("G9 계좌가 든 유형은 고칠 수 없습니다 — VM 이 만든 글 그대로 보냅니다");
     if (edited && body.includes("{{")) throw new Refused("고친 문구에 채우지 않은 자리({{)가 있습니다");
+    // an edit keeps every ERP value as the VM reads it now (a screen opened before the day-close import holds old ones)
+    if (edited) {
+      const lost = vars.filter((v) => VARIABLES[v]?.source === "erp" && typeof values[v] === "string" && values[v] !== "" && !body.includes(values[v]!));
+      if (lost.length) throw new Refused(`고친 문구에 VM 이 ERP 에서 읽은 값이 없습니다(${lost.map((v) => VARIABLES[v]!.label).join(" · ")}) — 화면을 새로 고친 뒤 다시 만드세요 (ERP 값을 빼려면 직접 작성으로 쓰세요)`);
+    }
     if (page && urlCount(body, page.live_url) !== 1) throw new Refused("본문에 사진 페이지 주소가 정확히 한 번 있어야 합니다");
     // consent: the draft rule, the buyer as one person, and for a proposal the marketing rule (Q105)
     if ((await withdrawnCustomers(this.db, [id])).size) throw new Refused("수신을 거부한 고객입니다 — 메시지를 보낼 수 없습니다");
@@ -1480,12 +1515,13 @@ export class CloudBridge {
       vars,
       erp_vids: erpVids,
       fingerprint: await templateFingerprint(this.db, { erp_vids: erpVids, vars, buyer_code: buyerCode }),
+      ...(vars.includes("g9_bank") ? { seller_fingerprint: await sellerFingerprint(this.db) } : {}),
       edited,
       erp_close_date: usesErp(vars) ? await erpCloseDate(this.db) : null,
       ...(Object.keys(manual).length ? { manual } : {}),
     };
     await this.recordDraft({
-      req, by, customer, body, subject: t.name_ko, buyerCode, erpVids, manual,
+      req, by, customer, body, subject: t.name_ko, buyerCode, erpVids, manual, requireAccount: vars.includes("g9_bank"),
       data: { template, ...(page ? { web_page: { request_id: page.request_id, live_url: page.live_url } } : {}) },
     });
   }
@@ -1496,13 +1532,18 @@ export class CloudBridge {
    * normalized values. Refused first: a VIS the CRM's lot data does not know (counted), and a vehicle whose lots are all
    * KOLON (STUDIO and the collector refuse KOLON - terms art. 14; a car with a K Car or 오토벨 lot goes, as the collector
    * reads only those). The STUDIO request id comes from the screen's request id, so a retried request makes no second
-   * page; crm_web_draft_links says whom it is for. Without the MQ /studio settings: refused with what to set up.
+   * page; crm_web_draft_links says whom it is for. Without the MQ /studio settings: refused with what to set up. Only
+   * for a Telegram customer: the page link goes only as T11 to the customer it was requested for.
    */
   private async studioRequest(req: CloudRequest, by: string): Promise<void> {
     const flow = this.opts.studio ?? null;
     if (!flow || !flow.canRequest) throw new Refused(flow?.sendingOffText ?? STUDIO_NOT_CONFIGURED);
     const customer = await this.crm.getCustomer(req.customer_id!);
     if (!customer) throw new Refused("고객이 없습니다");
+    // the page link goes only as T11 to the Telegram customer it was requested for: nothing to release for anyone else
+    if (customer.channel.trim().toLowerCase() !== "telegram") {
+      throw new Refused("사진 페이지 링크는 Telegram 고객에게만 보냅니다 — 이 고객에게는 보낼 수 없어 요청하지 않습니다 (바이어의 Telegram 고객 화면에서 요청하세요)");
+    }
     if (req.dispatch_id) {
       const d = await this.crm.getDispatch(req.dispatch_id);
       const to = Array.isArray(d?.recipient_ids) ? d.recipient_ids.map(String) : [];

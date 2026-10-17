@@ -3,16 +3,36 @@
  * (kind draft - MESSAGE_DRAFT, BUYER_TG_DRAFT, TEMPLATE_DRAFT) must pass when it is written (cloud/bridge.ts), when it
  * is approved (v6/approvals.ts) and once more in the Telegram sender right before it goes (telegram/user/sender.ts):
  *
- *   invisible   no zero-width, direction-control, soft-hyphen or other format character (\p{Cf}) anywhere in the text
+ *   invisible   no zero-width, direction-control, soft-hyphen or other format character (\p{Cf}) anywhere in the text,
+ *               nor a character that shows as nothing or as blank space without being one (combining grapheme joiner,
+ *               Hangul fillers, Khmer inherent vowels, Mongolian variation selectors, the Braille blank); the variation
+ *               selectors FE00-FE0F stay (emoji need them)
  *   account     account-like numbers (bank account check, Q110): after NFKC and with every script's digits read as
- *               ASCII - a valid IBAN; a run of 8+ digits (groups split by up to three of space · "-" · ".") within 40
- *               characters of a bank word (ko · en · ru · ar); any run of 10+ digits outside a web address. Not
- *               counted: a contract number of the ERP mirror, a B/L number typed for the draft, a date, a phone of the
- *               recipient or of its ERP buyer, an amount the draft rendered, a list of years, and - away from bank
- *               words - a number written as a phone (+country code, or a Korean mobile 01x-xxxx-xxxx). Each one left must be
- *               G9's own seller account (crm_erp_seller digits): then data.account_included; any other refuses the
- *               draft. No seller account: any account-like number is refused
- *   freshness   a draft made from a type (data.template): the fingerprint of the ERP values it used, recomputed
+ *               ASCII - a valid IBAN; a run of 8+ digits within 40 characters of a bank word (ko · en · ru · ar); any
+ *               run of 10+ digits outside a web address. A run's groups may be split by spaces and line breaks (any
+ *               number) around up to three other separators: any dash or minus sign, ".", "/", a combining mark or
+ *               blank letter (read as a space), and "_" · "·" ·
+ *               "・" · "," · "'" right between two digits ("1111·222·333333"; "12, 345" lists numbers instead). Not
+ *               counted: a contract number of the ERP mirror or in G9's own shape (G9_YYMMDD-NN · G9_YYYYMMDD-NN, a day
+ *               that exists), a B/L number typed for the draft, a value the VM put in (the recipient's name, the ERP
+ *               rows' texts), a date (with a time after it too), a phone of the recipient or of its ERP buyer, an amount
+ *               the draft rendered, a list of years, an amount in thousands groups with a currency next to it and no
+ *               account word near; and away from bank words: a number written as a phone (+country code, or a Korean
+ *               mobile 01x-xxxx-xxxx), a number right after a shipping label (tracking · waybill · AWB · B/L · container
+ *               · booking · 송장 · 운송장 · 컨테이너 · 부킹) or in B/L shape (four capitals and its digits). G9's own
+ *               seller account (crm_erp_seller digits, or the account as the ERP writes it, whatever its separators)
+ *               sets data.account_included; any other refuses the draft - "계좌번호가 ERP 판매자 계좌와 다릅니다"
+ *               for an IBAN or a run next to a bank word that is not written as an amount or a phone, else the neutral
+ *               "계좌번호로 볼 수 있는 숫자가 있습니다" with what to write instead. No seller account: any account-like
+ *               number is refused. A type with {{g9_bank}} (T04) must still hold G9's account (always account_included)
+ *   studio      a STUDIO page address (the site's hosts, preview channels and every live or preview address on record)
+ *               goes only in a draft with data.web_page (T11 [링크 보내기]) - and there only that page's, once
+ *   buyer       at approval and send: the buyer the recipient is linked to now (crm_buyer_links) must be the draft's
+ *               data.buyer_code (none counts) - a link made, moved or removed since means another person's opt-outs and
+ *               ERP rows; the ERP rows a type used are checked again for that buyer (messages/templates.ts
+ *               checkContractRows) and, for an amount, still all the lines of their contracts
+ *   freshness   a draft made from a type (data.template): G9's seller settings when it used {{g9_bank}} (changed:
+ *               "ERP 판매자 계좌가 바뀌었습니다"), and the fingerprint of the ERP values it used, recomputed
  *               (messages/templates.ts templateFingerprint) - changed: refused
  *   page link   a draft with data.web_page (T11): the STUDIO page released (https live_url) within 14 days, made for
  *               this customer (crm_web_draft_links), still the newest release of its site (each release replaces the
@@ -26,10 +46,10 @@
  *
  * Errors are Korean (DraftGateError) and carry no value of the text: never a number, an account or a body.
  */
-import { isHttpsPage } from "../studio/contract.js";
-import { accountDigits, sellerAccountDigits } from "../erp/buyers.js";
+import { isHttpsPage, STUDIO_SITE } from "../studio/contract.js";
+import { accountDigits, readSeller } from "../erp/buyers.js";
 import type { Queryable } from "../storage/db.js";
-import { contractRows, erpValues, templateFingerprint } from "./templates.js";
+import { buyerNameFor, checkContractRows, contractRows, erpValues, linkedBuyer, missingContractLines, sellerFingerprint, templateFingerprint, TemplateError, usesErp } from "./templates.js";
 
 /** A draft that may not be made, approved or sent (Korean, shown as is). */
 export class DraftGateError extends Error {
@@ -37,8 +57,21 @@ export class DraftGateError extends Error {
 }
 
 export const ACCOUNT_MISMATCH = "계좌번호가 ERP 판매자 계좌와 다릅니다 — 계좌는 정형 문구 T04 로만 넣으세요";
+/** A long number that is not shown to be an account (away from bank words, or written as an amount or a phone). */
+export const NUMBER_REFUSED =
+  "계좌번호로 볼 수 있는 숫자가 있습니다 — 계좌는 정형 문구 T04 로만 넣으세요. 계좌가 아니면 금액에는 통화(KRW · USD)를, 송장 · B/L 번호 앞에는 'tracking no.' · '송장 번호' · 'B/L' 을 붙이고, 전화번호는 입금 · 송금 같은 말과 떨어뜨려 쓰세요";
+/** A type with {{g9_bank}} (T04) whose text no longer holds G9's account. */
+export const ACCOUNT_MISSING = "G9 계좌가 빠졌거나 바뀌었습니다 — 같은 유형으로 다시 만드세요";
 export const ACCOUNT_CONFIRM_REQUIRED = "계좌 확인 체크가 필요합니다";
 export const ERP_CHANGED = "ERP 값이 바뀜 — 같은 유형으로 다시 만드세요";
+/** G9's seller settings (bank, account …) changed since a {{g9_bank}} draft was made. */
+export const SELLER_CHANGED = "ERP 판매자 계좌가 바뀌었습니다 — ERP 의 판매자 정보를 확인한 뒤 같은 유형으로 다시 만드세요";
+/** The recipient's buyer link is not the one the draft was made with. */
+export const BUYER_LINK_CHANGED = "바이어 연결이 바뀌었습니다 — 같은 내용으로 다시 만드세요";
+/** A STUDIO page address in a draft that is not a page link (T11). */
+export const STUDIO_LINK_REFUSED = "사진 페이지 주소는 [링크 보내기](정형 문구 T11)로만 보냅니다 — 직접 쓴 글 · 다른 유형에는 넣을 수 없습니다";
+/** A page link draft with another STUDIO address beside its own. */
+export const STUDIO_LINK_OTHER = "본문에 이 사진 페이지 말고 다른 사진 페이지 주소가 있습니다 — 지우고 다시 쓰세요";
 export const INVISIBLE_REFUSED = "보이지 않는 글자(폭 0 · 방향 제어 · 소프트 하이픈 등)가 있습니다 — 지우고 다시 쓰세요";
 export const PROPOSAL_WITHDRAWN = "받는 사람이 광고(차량 제안) 수신을 거부했습니다 — 차량 사진 페이지 · 차량 제안은 보낼 수 없습니다";
 export const BUYER_PROPOSAL_WITHDRAWN = "이 바이어(다른 채널의 고객)가 광고(차량 제안) 수신을 거부했습니다 — 차량 사진 페이지 · 차량 제안은 보낼 수 없습니다";
@@ -47,8 +80,14 @@ export const WEB_PAGE_DAYS = 14;
 
 // ------------------------------------------------------------------ text checks
 
-/** Any format character (zero-width space · joiner, direction marks and overrides, soft hyphen, BOM, word joiner …). */
-const INVISIBLE = /\p{Cf}/u;
+/**
+ * Characters that show as nothing or as blank space without being format characters: the combining grapheme joiner,
+ * the Hangul fillers (choseong · jungseong · letter · halfwidth), the Khmer inherent vowels, the Mongolian variation
+ * selectors and the Braille blank. The variation selectors FE00-FE0F are not among them (emoji need them).
+ */
+const BLANK_CHARS = String.raw`͏ᅟᅠ឴឵᠋-᠍᠏⠀ㅤﾠ`;
+/** Any format character (zero-width space · joiner, direction marks and overrides, soft hyphen, BOM, word joiner …) or blank character. */
+const INVISIBLE = new RegExp(`[\\p{Cf}${BLANK_CHARS}]`, "u");
 export const hasInvisible = (text: string): boolean => INVISIBLE.test(text);
 
 /** The value (0-9) of a decimal digit of any script: its distance from the start of its run of ten. */
@@ -76,11 +115,40 @@ const BANK_WORDS = [
   "بنك|مصرف|حساب|تحويل|آيبان|ايبان|المستفيد|سويفت|دفع",
 ].join("|");
 const BANK_RE = new RegExp(BANK_WORDS, "giu");
-/** Digits in groups split by up to three of space · "-" · ".". */
-const RUN_RE = /\d+(?:[ .\-]{1,3}\d+)*/gu;
+/** The words that name an account itself (an amount next to one is not read as an amount). */
+const ACCOUNT_RE = /(?<![\p{L}\p{N}])(?:account|acct|a\/c|iban)(?![\p{L}])|계좌|통장|сч[её]т|р\/с|حساب|آيبان|ايبان/giu;
+/** Digits in groups split by spaces (any number) around up to three of "-" · "." (in the glued text, below). */
+const RUN_RE = /\d+(?:(?: *[.\-]{1,3} *| +)\d+)*/gu;
 const IBAN_RE = /(?<![A-Z0-9])[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,30}(?![A-Z0-9])/gu;
 const URL_RE = /https?:\/\/\S+/giu;
 const NEAR = 40;
+/** Every dash, the minus sign and the hyphen bullet: read as "-". */
+const DASH_G = /[\p{Pd}⁃−]/gu;
+/** Any space or line break, combining mark (CGJ, variation selectors …) or blank character: read as " ". */
+const BLANK_G = new RegExp(`[\\s\\p{M}${BLANK_CHARS}]`, "gu");
+/**
+ * "/" anywhere, and "_" · "·" · "・" · "," · apostrophes right between two digits: read as " " ("12, 345" or "1023 · 1045"
+ * with spaces list numbers instead).
+ */
+const GLUE_G = /\/|(?<=\d)[_·・,'’](?=\d)/gu;
+/** G9's contract numbers (ERP R-13.5): G9_ + yymmdd or yyyymmdd + "-" + the number of the day. */
+const CONTRACT_NO_G = /(?<![\p{L}\p{N}_])G9_(\d{6}|\d{8})-\d{1,3}(?!\d)/giu;
+/** An amount in thousands groups, with cents perhaps ("30 000 000", "30.000.000", "30,000,000.50"), as written. */
+const AMOUNT_RE = /^\d{1,3}(?:[ ,.'’  ]\d{3})+(?:[.,]\d{1,2})?$/u;
+/** A currency right after an amount, and before one. */
+const CURRENCY_AFTER_RE = /^\s{0,2}(?:krw|usd|eur|rub|kzt|aed|uzs|kgs|won\b|원|₩|\$|€|руб|тенге|тг|сум|dollars?\b|долл|евро|درهم|دولار)/iu;
+const CURRENCY_BEFORE_RE = /(?:krw|usd|eur|rub|kzt|aed|uzs|kgs|₩|\$|€)\s{0,2}$/iu;
+/** A shipping label right before a number (a waybill, a B/L, a container). */
+const SHIPPING_LABEL_RE =
+  /(?<![\p{L}\p{N}])(?:tracking|track|waybill|awb|b\/l|bl|bill of lading|container|cntr|booking|송장|운송장|선하증권|컨테이너|부킹)(?:\s*(?:no\.?|number|num|nr|#|번호))?\s*[:#.\-]?\s*$/iu;
+
+/**
+ * The text a digit run is read in: the same length as the NFKC text (positions hold), every dash as "-", every space,
+ * line break, mark and blank character as " ", and "/" · "_" · "·" · "・" · "," · "'" between two digits as " ".
+ */
+function glued(t: string): string {
+  return t.replace(DASH_G, (c) => "-".repeat(c.length)).replace(BLANK_G, (c) => " ".repeat(c.length)).replace(GLUE_G, " ");
+}
 
 /** ISO 13616 check: letters as 10-35, the first four characters moved to the end, mod 97 = 1. */
 export function isIban(s: string): boolean {
@@ -110,12 +178,22 @@ function isDateRun(groups: readonly string[], digits: string): boolean {
   return (groups[0]!.length === 4 && isDay(a, b, c)) || (groups[2]!.length === 4 && (isDay(c, b, a) || isDay(c, a, b)));
 }
 
+/** A run that is a date with a time next to it: "2026-10-17 10:30" (the hour is its last group), "10:30 2026-10-17". */
+function isDateTimeRun(groups: readonly string[], before: string, after: string): boolean {
+  if (groups.length < 2) return false;
+  const date = (gs: readonly string[]) => isDateRun(gs, gs.join(""));
+  if (/^:\d{2}/u.test(after) && groups[groups.length - 1]!.length <= 2 && date(groups.slice(0, -1))) return true;
+  return /\d:$/u.test(before) && groups[0]!.length <= 2 && date(groups.slice(1));
+}
+
 /** Values a draft may carry besides G9's account (account check). */
 export interface AllowedValues {
-  /** Literal strings (contract numbers, a B/L number) blanked before the scan. */
+  /** Literal strings (contract numbers, a B/L number, the values the VM put in) blanked before the scan. */
   literals: readonly string[];
   /** Digit strings (phones, rendered amounts) a run may equal. */
   digits: readonly string[];
+  /** G9's seller account as the ERP writes it: found whatever its separators, it is G9's account. */
+  sellerAccount?: string | null;
 }
 
 export interface AccountScan {
@@ -123,6 +201,19 @@ export interface AccountScan {
   included: boolean;
   /** Account-like numbers that are not G9's (count only - never the number). */
   foreign: number;
+  /** Of those, the ones that read as an account: an IBAN, or a run next to a bank word not written as an amount or a phone. */
+  account: number;
+}
+
+/** Where `lit` stands in `t` as a whole: no digit run goes on across its edges (`g`: the glued text, same positions). */
+function wholeAt(t: string, g: string, lit: string): number[] {
+  const at: number[] = [];
+  for (let i = t.indexOf(lit); i >= 0; i = t.indexOf(lit, i + 1)) {
+    const left = /\d/u.test(lit[0]!) && /\d *[.\-]{0,3} *$/u.test(g.slice(0, i));
+    const right = /\d/u.test(lit[lit.length - 1]!) && /^ *[.\-]{0,3} *\d/u.test(g.slice(i + lit.length));
+    if (!left && !right) at.push(i);
+  }
+  return at;
 }
 
 /**
@@ -132,53 +223,90 @@ export interface AccountScan {
 export function scanAccounts(text: string, sellerDigits: string | null, allowed: AllowedValues): AccountScan {
   let t = scanText(text);
   const blank = (s: string) => " ".repeat(s.length);
+  const blankAt = (i: number, n: number) => {
+    t = t.slice(0, i) + " ".repeat(n) + t.slice(i + n);
+  };
   // web addresses: a long run inside one counts only next to a bank word (page and product ids are long numbers)
   const urls = [...t.matchAll(URL_RE)].map((m) => [m.index!, m.index! + m[0].length] as const);
-  // the draft's own literal values (contract numbers, a B/L number) are not account numbers; only a literal of 5+
-  // characters with a letter is blanked (a bare number is compared by its digits instead)
+  // the draft's own literal values (contract numbers, a B/L number, the names and ERP texts the VM put in) are not
+  // account numbers; only a literal of 5+ characters with a letter is blanked, and only where no digit run goes on
+  // across its edges (a bare number is compared by its digits instead)
   const literals = [...allowed.literals].map((l) => scanText(l).trim()).filter((l) => l.length >= 5 && /\p{L}/u.test(l));
-  for (const lit of literals.sort((a, b) => b.length - a.length)) t = t.split(lit).join(blank(lit));
-  const scan: AccountScan = { included: false, foreign: 0 };
+  for (const lit of literals.sort((a, b) => b.length - a.length)) for (const i of wholeAt(t, glued(t), lit)) blankAt(i, lit.length);
+  // G9's contract numbers, in the mirror yet or not (a contract made today is in tomorrow's ledger)
+  for (const m of t.matchAll(CONTRACT_NO_G)) {
+    const d = m[1]!.length === 6 ? `20${m[1]}` : m[1]!;
+    if (isDay(+d.slice(0, 4), +d.slice(4, 6), +d.slice(6))) t = t.slice(0, m.index) + blank(m[0]) + t.slice(m.index! + m[0].length);
+  }
+  const scan: AccountScan = { included: false, foreign: 0, account: 0 };
   const isSeller = (digits: string) => sellerDigits !== null && sellerDigits.length > 0 && digits === sellerDigits;
+  // G9's account as the ERP writes it, whatever its separators ("(000)000-000000")
+  const own = scanText(allowed.sellerAccount ?? "").trim();
+  if (sellerDigits && own.replace(/\D/gu, "") === sellerDigits) {
+    for (const i of wholeAt(t, glued(t), own)) {
+      scan.included = true;
+      blankAt(i, own.length);
+    }
+  }
   // IBANs (ASCII letters folded to upper case - the same length, so the positions hold)
   const upper = t.replace(/[a-z]+/gu, (s) => s.toUpperCase());
   for (const m of upper.matchAll(IBAN_RE)) {
     if (!isIban(m[0])) continue;
     if (isSeller(accountDigits(m[0]))) scan.included = true;
-    else scan.foreign += 1;
+    else {
+      scan.foreign += 1;
+      scan.account += 1;
+    }
     t = t.slice(0, m.index) + blank(m[0]) + t.slice(m.index! + m[0].length);
   }
-  const words = [...t.matchAll(BANK_RE)].map((m) => [m.index!, m.index! + m[0].length] as const);
+  const span = (re: RegExp) => [...t.matchAll(re)].map((m) => [m.index!, m.index! + m[0].length] as const);
+  const words = span(BANK_RE);
+  const accountWords = span(ACCOUNT_RE);
   const allowedDigits = new Set([
     ...allowed.digits.filter((d) => d.length > 0),
     ...allowed.literals.filter((l) => !/\p{L}/u.test(l)).map((l) => scanText(l).replace(/\D/gu, "")).filter((d) => d.length > 0),
   ]);
-  for (const m of t.matchAll(RUN_RE)) {
+  const g = glued(t);
+  for (const m of g.matchAll(RUN_RE)) {
     const groups = m[0].split(/[ .\-]+/u);
     const digits = groups.join("");
     const start = m.index!;
     const end = start + m[0].length;
-    const near = words.some(([ws, we]) => ws - end <= NEAR && start - we <= NEAR);
+    const close = (ws: readonly (readonly [number, number])[]) => ws.some(([s, e]) => s - end <= NEAR && start - e <= NEAR);
+    const near = close(words);
     const inUrl = urls.some(([us, ue]) => start >= us && end <= ue);
     if (!((digits.length >= 10 && !inUrl) || (digits.length >= 8 && near))) continue;
     if (isSeller(digits)) {
       scan.included = true;
       continue;
     }
-    if (allowedDigits.has(digits) || isDateRun(groups, digits)) continue;
+    if (allowedDigits.has(digits) || isDateRun(groups, digits) || isDateTimeRun(groups, g.slice(0, start), g.slice(end))) continue;
     // a list of years ("2019 2020 2021")
-    if (groups.length > 1 && groups.every((g) => /^(19|20)\d{2}$/u.test(g))) continue;
-    // away from bank words: a number written as a phone (+country code, or a Korean mobile)
-    if (!near && (t[start - 1] === "+" || /^01[016789][ .\-]?\d{3,4}[ .\-]?\d{4}$/u.test(m[0]))) continue;
+    if (groups.length > 1 && groups.every((x) => /^(19|20)\d{2}$/u.test(x))) continue;
+    const written = t.slice(start, end);
+    const amount = AMOUNT_RE.test(written);
+    // an amount with its currency ("30 000 000 KRW", "USD 18,000"), no account word near
+    if (amount && (CURRENCY_AFTER_RE.test(g.slice(end)) || CURRENCY_BEFORE_RE.test(g.slice(0, start))) && !close(accountWords)) continue;
+    const phone = t[start - 1] === "+" || /^01[016789][ .\-]?\d{3,4}[ .\-]?\d{4}$/u.test(m[0]);
+    if (!near) {
+      // away from bank words: a number written as a phone (+country code, or a Korean mobile)
+      if (phone) continue;
+      // a shipping number: right after its label, or in B/L shape (four capitals and its digits, BL_NO_RE)
+      if (SHIPPING_LABEL_RE.test(t.slice(Math.max(0, start - 40), start))) continue;
+      if (/(?<![A-Za-z])[A-Z]{4}$/u.test(t.slice(Math.max(0, start - 5), start)) && groups.length === 1 && digits.length <= 12) continue;
+    }
     scan.foreign += 1;
+    // read as an account: next to a bank word and not written as an amount or a phone, or next to the word account itself
+    if ((near && !amount && !phone) || close(accountWords)) scan.account += 1;
   }
   return scan;
 }
 
 /**
  * What a draft for this customer may carry besides G9's account: the ERP mirror's contract numbers, the customer's
- * phone identities and its linked buyer's phones, the amounts of the ERP rows it uses (rendered as the templates do)
- * and its typed B/L number.
+ * phone identities and its linked buyer's phones, the amounts and texts of the ERP rows it uses (rendered as the
+ * templates do), the recipient's name as buyer_name reads it, its typed B/L number, and G9's account as the ERP
+ * writes it.
  */
 export async function allowedValues(q: Queryable, p: { customerId: string; buyerCode?: string | null; erpVids?: readonly string[]; manual?: { bl_no?: string } | null }): Promise<AllowedValues> {
   const { rows: nos } = await q.query<{ no: string }>("SELECT DISTINCT contract_no AS no FROM crm_erp_contracts WHERE contract_no IS NOT NULL");
@@ -188,29 +316,87 @@ export async function allowedValues(q: Queryable, p: { customerId: string; buyer
     [p.customerId, p.buyerCode ?? null],
   );
   const amounts: string[] = [];
+  const texts: string[] = [];
   if (p.erpVids?.length) {
     const rows = await contractRows(q, p.erpVids);
-    for (const lang of ["ko", "en"] as const) amounts.push(...erpValues(rows, lang).amounts);
+    for (const lang of ["ko", "en"] as const) {
+      const v = erpValues(rows, lang);
+      amounts.push(...v.amounts);
+      texts.push(...Object.values(v.values).filter((x): x is string => typeof x === "string"));
+    }
   }
+  // the name the VM puts in as buyer_name (the ERP buyer's, else the customer's own profile name)
+  const link = await linkedBuyer(q, p.customerId);
+  const name = (await buyerNameFor(q, p.customerId, link?.in_erp ? link.code : null)).name;
   return {
-    literals: [...nos.map((r) => r.no), ...(p.manual?.bl_no ? [p.manual.bl_no] : [])],
+    literals: [...nos.map((r) => r.no), ...(p.manual?.bl_no ? [p.manual.bl_no] : []), ...texts, ...(name ? [name] : [])],
     digits: [...phones.map((r) => r.v.replace(/\D/gu, "")), ...amounts.map((a) => a.replace(/\D/gu, ""))],
+    sellerAccount: (await readSeller(q))?.account ?? null,
   };
 }
 
+/** The account digits of the seller row when it has an account (4+ digits); null otherwise (then no account may be sent). */
+async function sellerDigitsOf(q: Queryable): Promise<string | null> {
+  const s = await readSeller(q);
+  return s && s.account_digits.length >= 4 ? s.account_digits : null;
+}
+
+// ------------------------------------------------------------------ STUDIO addresses in a text
+
+/** The hosts STUDIO pages are served from: the site's two Firebase Hosting hosts and every live or preview address on record. */
+export async function studioHosts(q: Queryable): Promise<string[]> {
+  const { rows } = await q.query<{ u: string }>(
+    "SELECT DISTINCT u FROM crm_web_drafts, LATERAL (VALUES (live_url), (preview_url)) AS v(u) WHERE u IS NOT NULL",
+  );
+  const hosts = new Set([`${STUDIO_SITE}.web.app`, `${STUDIO_SITE}.firebaseapp.com`]);
+  for (const r of rows) {
+    try {
+      hosts.add(new URL(r.u).hostname.toLowerCase());
+    } catch {
+      // not an address: nothing to look for
+    }
+  }
+  return [...hosts];
+}
+
+const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+
 /**
- * The text checks of every draft (invisible characters, the account check) against the database as it is now: throws
- * DraftGateError, else says whether G9's seller account is in the text.
+ * How often a STUDIO page address stands in a text (NFKC, any case, with or without https://): one of `hosts`, or a
+ * preview channel of the site (<site>--<channel>.web.app · .firebaseapp.com) - a host that is part of a longer one is
+ * not counted.
+ */
+export function studioLinkCount(text: string, hosts: readonly string[]): number {
+  const t = scanText(text).toLowerCase();
+  const site = escapeRe(STUDIO_SITE);
+  const alts = [...hosts.map(escapeRe), `${site}--[a-z0-9-]+\\.(?:web\\.app|firebaseapp\\.com)`];
+  const re = new RegExp(`(?<![a-z0-9.\\-])(?:${alts.join("|")})(?![a-z0-9\\-]|\\.[a-z0-9])`, "gu");
+  return [...t.matchAll(re)].length;
+}
+
+/**
+ * The text checks of every draft against the database as it is now: invisible characters, a STUDIO page address
+ * outside a page link (or another one beside it), and the account check. `requireAccount` (a type with {{g9_bank}}):
+ * G9's account must be in the text, and the draft always counts as carrying it. Throws DraftGateError, else says
+ * whether G9's seller account is in the text.
  */
 export async function checkDraftText(
   q: Queryable,
   text: string,
-  p: { customerId: string; buyerCode?: string | null; erpVids?: readonly string[]; manual?: { bl_no?: string } | null },
+  p: {
+    customerId: string; buyerCode?: string | null; erpVids?: readonly string[]; manual?: { bl_no?: string } | null;
+    webPage?: { live_url: string } | null; requireAccount?: boolean;
+  },
 ): Promise<{ account_included: boolean }> {
   if (hasInvisible(text)) throw new DraftGateError(INVISIBLE_REFUSED);
-  const scan = scanAccounts(text, await sellerAccountDigits(q), await allowedValues(q, p));
-  if (scan.foreign) throw new DraftGateError(ACCOUNT_MISMATCH);
-  return { account_included: scan.included };
+  const links = studioLinkCount(text, await studioHosts(q));
+  if (links && !p.webPage) throw new DraftGateError(STUDIO_LINK_REFUSED);
+  if (p.webPage && links > 1) throw new DraftGateError(STUDIO_LINK_OTHER);
+  const scan = scanAccounts(text, await sellerDigitsOf(q), await allowedValues(q, p));
+  if (scan.account) throw new DraftGateError(ACCOUNT_MISMATCH);
+  if (scan.foreign) throw new DraftGateError(NUMBER_REFUSED);
+  if (p.requireAccount && !scan.included) throw new DraftGateError(ACCOUNT_MISSING);
+  return { account_included: scan.included || p.requireAccount === true };
 }
 
 // ------------------------------------------------------------------ first contact · proposal consent
@@ -325,20 +511,38 @@ const strings = (x: unknown): string[] => (Array.isArray(x) ? x.filter((v): v is
 
 /**
  * The gates of a stored draft dispatch (kind draft) at approval and right before sending, against the database now:
- * the text checks, the template's ERP fingerprint and the page link. Consent is checked by the callers (the draft rule
- * and, for a proposal, proposalWithdrawn). Throws DraftGateError; returns whether G9's account is in the text (from the
- * scan, or as recorded when the draft was made).
+ * the recipient's buyer link (still data.buyer_code - none counts), the text checks, the seller settings and the ERP
+ * fingerprint of a type, its ERP rows checked again for that buyer (all the lines of their contracts for an amount),
+ * and the page link. Consent is checked by the callers (the draft rule, buyer-wide on data.buyer_code - which this
+ * makes the buyer linked now - and, for a proposal, proposalWithdrawn). Throws DraftGateError; returns whether G9's
+ * account is in the text (from the scan, as recorded when the draft was made, or always for a {{g9_bank}} type).
  */
 export async function draftGates(q: Queryable, d: Record<string, unknown>, opts: { now: Date }): Promise<{ account_included: boolean }> {
   const body = typeof d.body === "string" ? d.body : "";
   const customerId = strings(d.recipient_ids)[0] ?? "";
   const buyerCode = typeof d.buyer_code === "string" ? d.buyer_code : null;
   if (hasInvisible(body)) throw new DraftGateError(INVISIBLE_REFUSED);
+  // a link made, moved (a relink, an ERP rename) or removed since the draft: another person's opt-outs and ERP rows
+  const link = await linkedBuyer(q, customerId);
+  if ((link?.code ?? null) !== buyerCode) throw new DraftGateError(BUYER_LINK_CHANGED);
   const t = rec(d.template);
+  const vars = t ? strings(t.vars) : [];
   const erpVids = t ? strings(t.erp_vids) : [];
   if (t) {
-    const fingerprint = await templateFingerprint(q, { erp_vids: erpVids, vars: strings(t.vars), buyer_code: buyerCode });
+    if (vars.includes("g9_bank") && typeof t.seller_fingerprint === "string" && t.seller_fingerprint !== (await sellerFingerprint(q))) throw new DraftGateError(SELLER_CHANGED);
+    const fingerprint = await templateFingerprint(q, { erp_vids: erpVids, vars, buyer_code: buyerCode });
     if (fingerprint !== t.fingerprint) throw new DraftGateError(ERP_CHANGED);
+    if (usesErp(vars) && erpVids.length) {
+      if (!link?.in_erp) throw new DraftGateError(BUYER_LINK_CHANGED);
+      try {
+        const rows = await contractRows(q, erpVids);
+        checkContractRows(rows, erpVids, link.code, typeof t.type_id === "string" ? t.type_id : "");
+        if (vars.includes("amount") && (await missingContractLines(q, rows, link.code))) throw new DraftGateError(ERP_CHANGED);
+      } catch (err) {
+        if (err instanceof TemplateError) throw new DraftGateError(err.message);
+        throw err;
+      }
+    }
   }
   const page = rec(d.web_page);
   if (page) {
@@ -346,6 +550,10 @@ export async function draftGates(q: Queryable, d: Record<string, unknown>, opts:
     await checkPageLink(q, { request_id: page.request_id, ...(typeof page.live_url === "string" ? { live_url: page.live_url } : {}) }, body, customerId, opts.now);
   }
   const manual = t ? rec(t.manual) : null;
-  const { account_included } = await checkDraftText(q, body, { customerId, buyerCode, erpVids, manual: manual && typeof manual.bl_no === "string" ? { bl_no: manual.bl_no } : null });
+  const { account_included } = await checkDraftText(q, body, {
+    customerId, buyerCode, erpVids, manual: manual && typeof manual.bl_no === "string" ? { bl_no: manual.bl_no } : null,
+    webPage: page ? { live_url: typeof page.live_url === "string" ? page.live_url : "" } : null,
+    requireAccount: vars.includes("g9_bank"),
+  });
   return { account_included: account_included || d.account_included === true };
 }

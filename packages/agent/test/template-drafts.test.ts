@@ -16,8 +16,18 @@ import { ATTACHMENTS_REFUSED, checkRequest, CloudBridge, STATE_FILES, STUDIO_NOT
 import type { CloudCustomers } from "../src/cloud/customers.js";
 import type { CloudTemplates, CloudWebPages } from "../src/cloud/templates.js";
 import { GcsClient, metadataTokenProvider } from "../src/cloud/gcs.js";
-import { ACCOUNT_CONFIRM_REQUIRED, ACCOUNT_MISMATCH, ERP_CHANGED, INVISIBLE_REFUSED, PROPOSAL_WITHDRAWN } from "../src/messages/gates.js";
-import { TemplateRepository } from "../src/messages/templates.js";
+import {
+  ACCOUNT_CONFIRM_REQUIRED,
+  ACCOUNT_MISMATCH,
+  BUYER_LINK_CHANGED,
+  ERP_CHANGED,
+  INVISIBLE_REFUSED,
+  PROPOSAL_WITHDRAWN,
+  SELLER_CHANGED,
+  STUDIO_LINK_OTHER,
+  STUDIO_LINK_REFUSED,
+} from "../src/messages/gates.js";
+import { AMOUNT_UNKNOWN, CONTRACT_LINES_MISSING, TemplateRepository } from "../src/messages/templates.js";
 import { CrmRepository, MessageRepository, SettingsStore, type Db } from "../src/storage/index.js";
 import { TelegramRepository, tgExternalId } from "../src/storage/telegram.js";
 import { STUDIO_OFF_TEXT } from "../src/studio/settings.js";
@@ -296,16 +306,26 @@ describe("TEMPLATE_DRAFT", () => {
     // T04 approved, then the seller account changes before the send
     const t04 = await ask(T("T04", { erp_vids: ["V1"] }));
     expect(await ask({ kind: "DISPATCH_APPROVE", dispatch_id: `draft-${t04.id}`, confirm_account: true })).toMatchObject({ ok: true });
-    // the payment changes again after approval: the sender refuses the T05, and the account change the T04
-    await db.query("UPDATE crm_erp_contracts SET received_krw = 12000000 WHERE erp_vid = 'V1'");
+    // the payment day changes again after approval: the sender refuses the T05; the account change the T04, saying so
+    await db.query("UPDATE crm_erp_contracts SET last_paid_date = '2026-10-17' WHERE erp_vid = 'V1'");
     await seller("1111-222-333333");
     const api = new FakeApi();
     const logs: string[] = [];
     const sender = new TgSender(db, api, { minGapSeconds: 0, dailyMax: 100, now: () => new Date(NOW.getTime() + 60_000), log: (l) => logs.push(l), sleep: async () => {} });
     expect(await sender.run("7000000001")).toMatchObject({ sent: 0, failed: 2 });
     expect(api.sent).toEqual([]);
-    for (const id of [r.id, t04.id]) expect(await dispatchOf(id)).toMatchObject({ send_state: "failed", send_error: ERP_CHANGED });
+    expect(await dispatchOf(r.id)).toMatchObject({ send_state: "failed", send_error: ERP_CHANGED });
+    expect(await dispatchOf(t04.id)).toMatchObject({ send_state: "failed", send_error: SELLER_CHANGED });
     for (const l of logs) expect(l).not.toMatch(/000-000|1111-222|Sorento|TEST BUYER/u);
+  });
+
+  it("kit 0.11.0 review: a payment recorded on the contract does not stale a text without amounts (T03 · T05 fingerprint only their own columns)", async () => {
+    await world();
+    const t03 = await ask(T("T03", { erp_vids: ["V1"] }));
+    expect(t03).toMatchObject({ ok: true });
+    // the day-close import records a deposit: received and the last payment day move, the T03 text does not
+    await db.query("UPDATE crm_erp_contracts SET received_krw = 15000000, last_paid_date = '2026-10-16' WHERE erp_vid = 'V1'");
+    expect(await ask({ kind: "DISPATCH_APPROVE", dispatch_id: `draft-${t03.id}` })).toMatchObject({ ok: true });
   });
 
   it("the sender sends an approved draft whose gates still hold - exactly the approved text", async () => {
@@ -363,8 +383,11 @@ describe("every draft: buyer_code, the buyer as one person, the account check, f
     expect(card(r.id)).toMatchObject({ first_contact: true });
     expect(card(r.id).notes).toContain(FIRST_CONTACT_NOTE);
     expect((gcs.json(STATE_FILES.customers) as CloudCustomers).customers.find((x) => x.customer_id === to)).toMatchObject({ first_contact: true });
+    // a type that answers the customer's message is not for a first contact (kit 0.11.0 review)
+    expect(await ask(T("T01", { customer_id: undefined, buyer_code: OTHER }))).toMatchObject({ ok: false, error: expect.stringMatching(/^처음 연락하는 고객입니다 — T01 인사/u) });
+    expect(await ask(T("T02", { customer_id: undefined, buyer_code: OTHER }))).toMatchObject({ ok: false, error: expect.stringMatching(/^처음 연락하는 고객입니다 — T02/u) });
     // the contact's saved name is never buyer_name: the ERP buyer's name is
-    const t01 = await ask(T("T01", { customer_id: undefined, buyer_code: OTHER }));
+    const t01 = await ask(T("T10", { customer_id: undefined, buyer_code: OTHER }));
     expect((await dispatchOf(t01.id))!.body).toMatch(/^Hello OTHER BUYER,/u);
     expect(await ask({ kind: "DISPATCH_APPROVE", dispatch_id: `draft-${r.id}` })).toMatchObject({ ok: true });
     await db.query("UPDATE crm_dispatches SET send_state = 'sent', sent_at = now() WHERE dispatch_id = $1", [`draft-${r.id}`]);
@@ -440,7 +463,7 @@ describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
     const d = (await dispatchOf(r.id))!;
     expect(d).toMatchObject({ subject: "차량 사진 페이지 안내", web_page: { request_id: rid, live_url: "https://g9-promo.web.app" }, template: { type_id: "T11", purpose: "proposal", erp_vids: [], erp_close_date: null } });
     expect(d.body).toBe(
-      "TEST BUYER님, 안녕하세요. G9 AUTO TRADERS입니다.\n소개해 드릴 차량의 사진과 정보를 아래 페이지에 정리했습니다.\nhttps://g9-promo.web.app\n\n관심 있는 차량이 있으면 이 대화로 알려 주세요.\n이런 차량 안내를 더 받지 않으시려면 '수신거부'라고 답장해 주세요.",
+      "TEST BUYER님, 안녕하세요. G9 AUTO TRADERS입니다.\n소개해 드릴 차량의 사진과 정보를 아래 페이지에 정리했습니다.\nhttps://g9-promo.web.app\n\n관심 있는 차량이 있으면 이 대화로 알려 주세요.\n이런 차량 안내를 더 받지 않으시려면 '광고 수신거부'라고 답장해 주세요.",
     );
     expect(card(r.id)).toMatchObject({ web_page: { live_url: "https://g9-promo.web.app" }, template: { type_id: "T11", purpose: "proposal" } });
     expect(card(r.id).notes).toContain("사진 페이지: https://g9-promo.web.app (STUDIO 에서 배포한 페이지 — 주소만 보냄)");
@@ -478,6 +501,131 @@ describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
   });
 });
 
+describe("kit 0.11.0 review: the buyer link, STUDIO addresses, the seller account, ERP amounts and edits", () => {
+  const approve = (id: string, o: Record<string, unknown> = {}) => ask({ kind: "DISPATCH_APPROVE", dispatch_id: `draft-${id}`, ...o });
+  const sender = () => new TgSender(db, new FakeApi(), { minGapSeconds: 0, dailyMax: 100, now: () => new Date(NOW.getTime() + 60_000), log: () => {}, sleep: async () => {} });
+
+  it("the recipient's buyer link is checked again at approval and send: a link made, moved or removed since refuses the draft", async () => {
+    await world();
+    await tgCustomer("CTG-free0001", "7000000502", "Free");
+    // a late link: drafted while unlinked, linked to KZ before approval
+    const late = await ask({ kind: "MESSAGE_DRAFT", customer_id: "CTG-free0001", text: "Your car is ready." });
+    expect(await dispatchOf(late.id)).not.toHaveProperty("buyer_code");
+    await db.query("INSERT INTO crm_buyer_links (customer_id, buyer_code, how, by) VALUES ('CTG-free0001', $1, 'manual', 'test')", [KZ]);
+    expect(await approve(late.id)).toMatchObject({ ok: false, error: BUYER_LINK_CHANGED });
+    // a relink: a T05 of KZ's row, the customer moved to OTHER
+    const t05 = await ask(T("T05", { erp_vids: ["V2"] }));
+    const typed = await ask({ kind: "MESSAGE_DRAFT", customer_id: C, text: "Your car is ready." });
+    await db.query("UPDATE crm_buyer_links SET buyer_code = $2 WHERE customer_id = $1", [C, OTHER]);
+    expect(await approve(t05.id)).toMatchObject({ ok: false, error: BUYER_LINK_CHANGED });
+    expect(await approve(typed.id)).toMatchObject({ ok: false, error: BUYER_LINK_CHANGED });
+    // back to KZ: approved; then unlinked before the send - the sender refuses it
+    await db.query("UPDATE crm_buyer_links SET buyer_code = $2 WHERE customer_id = $1", [C, KZ]);
+    expect(await approve(t05.id)).toMatchObject({ ok: true });
+    expect(await ask({ kind: "BUYER_UNLINK", customer_id: C })).toMatchObject({ ok: true });
+    expect(await sender().run("7000000001")).toMatchObject({ sent: 0, failed: 1 });
+    expect(await dispatchOf(t05.id)).toMatchObject({ send_state: "failed", send_error: BUYER_LINK_CHANGED });
+  });
+
+  it("a STUDIO page address goes only in a T11 page link (and only its own) - typed drafts, other types and stored drafts are refused at draft, approval and send", async () => {
+    await world();
+    expect(await ask({ kind: "MESSAGE_DRAFT", customer_id: C, text: "Hello, photos of the cars we suggest: https://g9-promo.web.app" })).toMatchObject({ ok: false, error: STUDIO_LINK_REFUSED });
+    expect(await ask({ kind: "BUYER_TG_DRAFT", buyer_code: KZ, text: "see g9-promo.firebaseapp.com" })).toMatchObject({ ok: false, error: STUDIO_LINK_REFUSED });
+    expect(await ask(T("T10", { body: "Hello TEST BUYER, thank you. Our cars: https://g9-promo.web.app" }))).toMatchObject({ ok: false, error: STUDIO_LINK_REFUSED });
+    // a draft stored with an address (an earlier kit): refused at approval as well
+    await crm().recordDispatch({ dispatch_id: "draft-stored-0001", inquiry_id: null, channel: "telegram", created_at: NOW.toISOString(), kind: "draft", body: "Photos: https://g9-promo.web.app", recipient_ids: [C], buyer_code: KZ });
+    expect(await ask({ kind: "DISPATCH_APPROVE", dispatch_id: "draft-stored-0001" })).toMatchObject({ ok: false, error: STUDIO_LINK_REFUSED });
+    // T11: its own address once - no second STUDIO address beside it
+    const rid = "e".repeat(32);
+    await db.query(
+      `INSERT INTO crm_web_drafts (request_id, site_id, reason, ref, requested_by, status, live_url, approved_at, created_at, updated_at)
+       VALUES ($1, 'g9-promo', 'manual', '{"stockIds":["AB123456"]}', 'test', 'released', 'https://g9-promo.web.app', $2, $2, $2)`,
+      [rid, new Date(NOW.getTime() - 3_600_000).toISOString()],
+    );
+    await db.query("INSERT INTO crm_web_draft_links (request_id, customer_id, created_by) VALUES ($1, $2, 'test')", [rid, C]);
+    const ok = await ask(T("T11", { web_draft_id: rid }));
+    expect(ok).toMatchObject({ ok: true });
+    const body = String((await dispatchOf(ok.id))!.body);
+    expect(await ask(T("T11", { web_draft_id: rid, body: `${body}\nOlder page: https://g9-promo--crm-old.web.app` }))).toMatchObject({ ok: false, error: STUDIO_LINK_OTHER });
+  });
+
+  it("T04: the text is the VM's (no edit); G9's account is always flagged; a seller change refuses it with its own message and shows on the card, the state file and the admin page", async () => {
+    await world();
+    await seller();
+    const r = await ask(T("T04", { erp_vids: ["V1"] }));
+    const rendered = String((await dispatchOf(r.id))!.body);
+    // an edit that swaps in another account (split by a non-breaking hyphen) or anything else: refused
+    const swapped = rendered.replace("000-000-000000", "9999‑888‑777777");
+    expect(await ask(T("T04", { erp_vids: ["V1"], body: swapped }))).toMatchObject({ ok: false, error: "G9 계좌가 든 유형은 고칠 수 없습니다 — VM 이 만든 글 그대로 보냅니다" });
+    expect(await ask({ kind: "MESSAGE_DRAFT", customer_id: C, text: swapped })).toMatchObject({ ok: false, error: ACCOUNT_MISMATCH });
+    // the seller account changed by an ERP import: a distinct refusal, and the change on what the approver sees
+    await db.query("UPDATE crm_erp_seller SET account = '1111-222-333333', account_digits = '1111222333333', changed_at = $1, previous_last4 = '0000'", [new Date(NOW.getTime() - 3_600_000).toISOString()]);
+    expect(await approve(r.id, { confirm_account: true })).toMatchObject({ ok: false, error: SELLER_CHANGED });
+    const again = await ask(T("T04", { erp_vids: ["V1"] }));
+    expect(card(again.id)).toMatchObject({ account_included: true, seller: { bank: "TEST BANK", account_last4: "3333", changed_at: new Date(NOW.getTime() - 3_600_000).toISOString(), previous_last4: "0000" } });
+    expect(card(again.id).notes).toContain("ERP 판매자 계좌 TEST BANK …3333 — 최근 바뀜 2026-10-17 11:00 KST (이전 …0000): ERP 판매자 정보를 바꾼 사람에게 확인한 뒤 승인하세요");
+    expect((gcs.json(STATE_FILES.templates) as CloudTemplates).seller).toEqual({ bank: "TEST BANK", account_last4: "3333", changed_at: new Date(NOW.getTime() - 3_600_000).toISOString(), previous_last4: "0000" });
+    expect(card(r.id)).toMatchObject({ seller: { account_last4: "3333" } });
+    // a typed draft never carries the seller block
+    const typed = await ask({ kind: "MESSAGE_DRAFT", customer_id: C, text: "Your car is ready." });
+    expect(card(typed.id)).toMatchObject({ account_included: false, seller: null });
+    // the account itself only in the body the customer gets - never in the card's seller block or templates.json
+    expect(JSON.stringify([card(again.id).seller, card(again.id).notes, gcs.json(STATE_FILES.templates)])).not.toMatch(/1111-222-333333|1111222333333/u);
+  });
+
+  it("T04's amount: still owing, every line of the contract, in the contract's own currency (an EUR contract never as its won conversion)", async () => {
+    await world();
+    await seller();
+    const { rows } = await db.query<{ id: string }>("SELECT import_id::text AS id FROM crm_erp_imports LIMIT 1");
+    const line = (vid: string, no: string, o: Record<string, unknown>) =>
+      db.query(
+        `INSERT INTO crm_erp_contracts (erp_vid, buyer_code, contract_no, contract_date, model, year, vin_tail, amount_krw, amount_usd, received_krw, status, currency, import_id)
+         VALUES ($1, $2, $3, '2026-10-10', 'Kia K5', 2021, $4, $5, $6, 0, '진행', $7, $8)`,
+        [vid, KZ, no, `Z${vid}`, o.krw ?? null, o.usd ?? null, o.currency ?? null, rows[0]!.id],
+      );
+    expect(await ask(T("T04", { erp_vids: ["V2"] }))).toMatchObject({ ok: false, error: "ERP 에서 완납 · 종결된 계약 줄이 있습니다 — T04 송금 안내는 대금이 남은 계약(진행)에만 씁니다" });
+    await line("V6", "G9_20261010-1", { krw: 29_700_000, currency: "EUR" });
+    expect(await ask(T("T04", { erp_vids: ["V6"] }))).toMatchObject({ ok: false, error: AMOUNT_UNKNOWN });
+    await line("V7", "G9_20261010-2", { krw: 25_000_000, usd: 18_000.5, currency: "USD" });
+    const usd = await ask(T("T04", { erp_vids: ["V7"] }));
+    expect((await dispatchOf(usd.id))!.body).toContain("Contract amount: USD 18,000.50");
+    // a T04 of one line; a second vehicle of the same contract appears in the ERP: approval refused
+    const one = await ask(T("T04", { erp_vids: ["V1"] }));
+    expect(one).toMatchObject({ ok: true });
+    await line("V8", "G9_20261001-1", { krw: 20_000_000 });
+    expect(await approve(one.id, { confirm_account: true })).toMatchObject({ ok: false, error: ERP_CHANGED });
+    // now the contract has two lines: one alone is refused, both together give the contract amount
+    expect(await ask(T("T04", { erp_vids: ["V1"] }))).toMatchObject({ ok: false, error: CONTRACT_LINES_MISSING });
+    const both = await ask(T("T04", { erp_vids: ["V1", "V8"] }));
+    expect((await dispatchOf(both.id))!.body).toContain("Contract No.: G9_20261001-1\nContract amount: KRW 50,000,000");
+  });
+
+  it("values the VM put in are not account numbers (a name with digits); an edit keeps the ERP values the VM reads now", async () => {
+    await world();
+    await tgCustomer("CTG-digits01", "7000000504", "Aibek 87000000001");
+    const t10 = await ask(T("T10", { customer_id: "CTG-digits01" }));
+    expect(t10).toMatchObject({ ok: true });
+    expect((await dispatchOf(t10.id))!.body).toMatch(/^Hello Aibek 87000000001,/u);
+    expect(await approve(t10.id)).toMatchObject({ ok: true });
+    // T03 rendered, then an edit with an old contract date (a screen opened before the day-close import)
+    const t03 = await ask(T("T03", { erp_vids: ["V1"] }));
+    const rendered = String((await dispatchOf(t03.id))!.body);
+    const stale = await ask(T("T03", { erp_vids: ["V1"], body: rendered.replace("Contract date: 2026-10-01", "Contract date: 2026-09-30").replace("If you have", "Should you have") }));
+    expect(stale).toMatchObject({ ok: false, error: "고친 문구에 VM 이 ERP 에서 읽은 값이 없습니다(계약일) — 화면을 새로 고친 뒤 다시 만드세요 (ERP 값을 빼려면 직접 작성으로 쓰세요)" });
+    const fine = await ask(T("T03", { erp_vids: ["V1"], body: rendered.replace("If you have", "Should you have") }));
+    expect(await dispatchOf(fine.id)).toMatchObject({ template: { edited: true } });
+  });
+
+  it("STUDIO_REQUEST only for a Telegram customer (the page link can go to no one else)", async () => {
+    await world();
+    await crm().upsertCustomer({ customer_id: "CWA-0001", name: "WhatsApp Test", channel: "whatsapp", phone: "+77000000009", created_at: "2026-10-05T00:00:00Z" });
+    expect(await ask({ kind: "STUDIO_REQUEST", customer_id: "CWA-0001", vis: ["AB123456"] })).toMatchObject({
+      ok: false, error: "사진 페이지 링크는 Telegram 고객에게만 보냅니다 — 이 고객에게는 보낼 수 없어 요청하지 않습니다 (바이어의 Telegram 고객 화면에서 요청하세요)",
+    });
+    expect(published).toEqual([]);
+  });
+});
+
 describe("the VM admin page (발송 승인)", () => {
   let server: Server;
   afterEach(async () => {
@@ -505,6 +653,8 @@ describe("the VM admin page (발송 승인)", () => {
     const r = await ask(T("T04", { erp_vids: ["V1"] }));
     await db.query("DELETE FROM crm_messages");
     await db.query("UPDATE crm_tg_contacts SET last_inbound_at = NULL");
+    // an account change marked on the card (the account itself the same again: the draft still holds)
+    await db.query("UPDATE crm_erp_seller SET changed_at = $1, previous_last4 = '3333'", [new Date(NOW.getTime() - 3_600_000).toISOString()]);
     server = await startAdminServer(new SettingsStore(db, "postgresql://db.internal:5432/crm"), { port: 0, approvals: new DispatchApprovals(crm(), () => NOW.toISOString(), { telegramSend: true }) });
     let page = await call("GET", "/approvals");
     expect(page.status).toBe(200);
@@ -512,6 +662,7 @@ describe("the VM admin page (발송 승인)", () => {
     expect(page.text).toContain('<span class="chip w">[최초 연락]</span>');
     expect(page.text).toContain('name="confirm_account" value="1"');
     expect(page.text).toContain("입금 계좌 포함");
+    expect(page.text).toContain("ERP 판매자 계좌 TEST BANK …0000 — 최근 바뀜 2026-10-17 11:00 KST (이전 …3333)");
     const csrf = /name="csrf" value="([^"]+)"/u.exec(page.text)![1]!;
     const form = (o: Record<string, string>) => new URLSearchParams({ csrf, dispatch_id: `draft-${r.id}`, decision: "approve", by: "Owner Test", ...o }).toString();
     page = await call("POST", "/approvals/decide", form({}));

@@ -11,6 +11,7 @@
  *              "00700 971 …" - is left out too: its 00 may be the carrier's or the country code's)
  *   contracts  one per contracted vehicle: contract number · date · model · year · last 6 of the VIN · amount (KRW, USD)
  *              · received · last payment date · status (진행 · 완납 · 종결) · paid · in · out dates · shipped · document
+ *              · the document's contract currency (terms.currency, kit 0.11.0 - T04 states the amount in it)
  *   seller     kit 0.11.0 (Q110): G9's own seller settings (state.settings.seller) - name · bank · account · beneficiary
  *              · SWIFT, each one line of at most 200 characters - the only bank account the CRM may put in a message
  *              (정형 문구 T04, messages/templates.ts); null when the ledger has none
@@ -101,6 +102,11 @@ export interface ErpContract {
   out_date: string | null;
   shipped: boolean;
   doc: string | null;
+  /**
+   * Kit 0.11.0: the contract currency of its document (ctDoc.terms.currency, that of the ctRef vehicle for an included
+   * one) - three capitals; absent when the document has none (the mirror column stays empty).
+   */
+  currency?: string;
   /** Days in stock up to the import day (KST) for a contract not shipped; null when shipped or without an in date. */
   stock_days: number | null;
   band: ErpAgeBand | null;
@@ -337,6 +343,13 @@ export function contractDoc(d: unknown): string | null {
   if (/^P\/?I$/iu.test(type)) return "P/I";
   const rev = numeric(d.rev);
   return rev !== null && Number.isInteger(rev) && rev >= 1 && rev <= 99 ? `정식 ${String(rev).padStart(2, "0")}차` : "정식";
+}
+
+/** The contract currency of a document (ctDoc.terms.currency: "KRW", "usd" …) as three capitals; null otherwise. */
+export function contractCurrency(d: unknown): string | null {
+  if (!isObject(d) || !isObject(d.terms)) return null;
+  const c = typeof d.terms.currency === "string" ? d.terms.currency.trim().toUpperCase() : "";
+  return /^[A-Z]{3}$/u.test(c) ? c : null;
 }
 
 /** Days from `from` to `to` (both YYYY-MM-DD); null when `to` is earlier. */
@@ -591,6 +604,8 @@ export function parseErpLedger(input: string | Uint8Array, opts: { now?: Date } 
       stock_days: null,
       band: null,
     };
+    const currency = contractCurrency(v.ctDoc) ?? (ref ? contractCurrency(ref.ctDoc) : null);
+    if (currency) c.currency = currency;
     if (!shipped) {
       c.stock_days = stockDays(c, day);
       c.band = c.stock_days === null ? null : ageBand(c.stock_days, bands);

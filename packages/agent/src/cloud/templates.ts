@@ -6,7 +6,7 @@
  *                          variables' sources - the screen's picker and its preview (the VM renders again from the
  *                          sources, and that render is the one sent). Also the ERP close date the ERP values come from
  *                          and the seller account's bank and last four digits (never the whole number; T04's preview
- *                          shows them in place of {{g9_bank}}).
+ *                          shows them in place of {{g9_bank}}), with when it last changed and its old last four digits.
  *   state/web_pages.json   the STUDIO pages requested for customers (crm_web_draft_links) in the last 30 days: status,
  *                          counts (vehicles, photos, photos dropped by STUDIO), the live address once released, the
  *                          customers it is for and those a link was sent to, and whether a link may be sent now
@@ -35,8 +35,12 @@ export interface CloudTemplates {
   templates: CloudTemplate[];
   /** The close date of the ERP ledger the mirror holds ("ERP 마감 <date> 기준"); null before any import. */
   erp_close_date: string | null;
-  /** G9's seller account (crm_erp_seller): the bank and the last four digits only; null without an account. */
-  seller: { bank: string | null; account_last4: string } | null;
+  /**
+   * G9's seller account (crm_erp_seller): the bank and the last four digits only; null without an account. changed_at
+   * and previous_last4: when the account last changed between two ERP imports and its old last four digits (null:
+   * never) - the screen shows a recent change beside the account confirmation (payment diversion).
+   */
+  seller: { bank: string | null; account_last4: string; changed_at: string | null; previous_last4: string | null } | null;
 }
 
 export async function buildTemplates(db: Db, now: Date): Promise<CloudTemplates> {
@@ -55,7 +59,10 @@ export async function buildTemplates(db: Db, now: Date): Promise<CloudTemplates>
       variables: t.variables,
     })),
     erp_close_date: await erpCloseDate(db),
-    seller: seller && seller.account_digits.length >= 4 ? { bank: seller.bank, account_last4: seller.account_digits.slice(-4) } : null,
+    seller:
+      seller && seller.account_digits.length >= 4
+        ? { bank: seller.bank, account_last4: seller.account_digits.slice(-4), changed_at: seller.changed_at, previous_last4: seller.previous_last4 || null }
+        : null,
   };
 }
 

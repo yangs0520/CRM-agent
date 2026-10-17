@@ -814,6 +814,27 @@ describe("review R2: what a real ledger may hold", () => {
   });
 });
 
+describe("kit 0.11.0 review: the contract currency (ctDoc.terms.currency)", () => {
+  it("reads the document's currency (that of the ctRef vehicle for an included one), keeps it in the mirror and gives it to the templates", async () => {
+    const vehicles = [
+      { id: "e1", status: "계약완료", customer: "KZ.TEST BUYER", contractDate: "2026-10-01", contractNo: "G9_20261001-1", salesKrw: 29_700_000, ctDoc: { type: "PI", terms: { currency: "eur", fx: 1485 } } },
+      { id: "e2", status: "계약완료", customer: "KZ.TEST BUYER", contractDate: "2026-10-01", ctRef: "e1", salesKrw: 14_850_000 },
+      { id: "e3", status: "계약완료", customer: "KZ.TEST BUYER", contractDate: "2026-10-02", contractNo: "G9_20261002-1", salesKrw: 30_000_000, ctDoc: { type: "PI", terms: { currency: "KRW " } } },
+      { id: "e4", status: "계약완료", customer: "KZ.TEST BUYER", contractDate: "2026-10-03", contractNo: "G9_20261003-1", salesKrw: 30_000_000, ctDoc: { type: "PI", terms: { currency: "US$" } } },
+      { id: "e5", status: "계약완료", customer: "KZ.TEST BUYER", contractDate: "2026-10-04", contractNo: "G9_20261004-1", salesKrw: 30_000_000 },
+    ];
+    const extract = parseErpLedger(ledgerFile({ ...RULES, vehicles, vouchers: [] }), { now: NOW });
+    // three letters only ("US$" is not a currency code: none)
+    expect(extract.contracts.map((c) => [c.erp_vid, c.currency ?? null])).toEqual([["e1", "EUR"], ["e2", "EUR"], ["e3", "KRW"], ["e4", null], ["e5", null]]);
+    // absent, not null, when the document has none (the extract keeps its shape)
+    expect(extract.contracts.find((c) => c.erp_vid === "e5")).not.toHaveProperty("currency");
+    await new ErpBuyerRepository(db).importExtract(extract, META);
+    const { rows } = await db.query<{ erp_vid: string; currency: string | null }>("SELECT erp_vid, currency FROM crm_erp_contracts ORDER BY erp_vid");
+    expect(rows).toEqual([{ erp_vid: "e1", currency: "EUR" }, { erp_vid: "e2", currency: "EUR" }, { erp_vid: "e3", currency: "KRW" }, { erp_vid: "e4", currency: null }, { erp_vid: "e5", currency: null }]);
+    await expect(db.query("UPDATE crm_erp_contracts SET currency = 'euro' WHERE erp_vid = 'e1'")).rejects.toThrow();
+  });
+});
+
 describe("kit 0.11.0: G9's seller settings (settings.seller, Q110)", () => {
   /** Synthetic seller settings with the fields the CRM must not keep beside them. */
   const SELLER = {

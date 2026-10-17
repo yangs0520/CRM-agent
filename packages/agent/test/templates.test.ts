@@ -14,6 +14,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { main } from "../src/cli.js";
 import { MAX_DRAFT_CHARS } from "../src/cloud/bridge.js";
 import type { ContractRow } from "../src/erp/buyers.js";
+import { classifyMessage } from "../src/messages/classify.js";
 import { SEED_TEMPLATES } from "../src/messages/templates-seed.js";
 import {
   bankBlock,
@@ -50,7 +51,7 @@ const KZ = "KZ.TEST BUYER";
 const row = (o: Partial<ContractRow> = {}): ContractRow => ({
   erp_vid: "V1", buyer_code: KZ, contract_no: "G9_20261001-1", contract_date: "2026-10-01", model: "Kia Sorento", year: 2021, vin_tail: "A12345",
   amount_krw: 30_000_000, amount_usd: null, received_krw: 10_000_000, last_paid_date: "2026-10-03", status: "진행", close_kind: null, paid_date: null,
-  in_date: "2026-08-28", out_date: null, shipped: false, doc: "P/I", ...o,
+  in_date: "2026-08-28", out_date: null, shipped: false, doc: "P/I", currency: null, ...o,
 });
 const SELLER = { bank: "TEST BANK", account: "000-000-000000", beneficiary: "G9 TEST", swift: "TESTKRSE" };
 const seed = (id: string) => SEED_TEMPLATES.find((s) => s.type_id === id)!;
@@ -113,8 +114,15 @@ describe("the v1 texts (templates-seed.ts, Q107 · Q108 · Q109)", () => {
     }
     expect(seed("T04").bodies.en).toContain("never changes its bank details by message");
     expect(seed("T04").bodies.ko).toContain("계좌 변경을 메시지로 안내하지 않습니다");
-    expect(seed("T11").bodies.en).toMatch(/reply STOP\.$/u);
-    expect(seed("T11").bodies.ko).toContain("'수신거부'라고 답장해 주세요");
+    // kit 0.11.0 review: the opt-out line asks for an offers-only reply - the classifier reads it as a marketing
+    // withdrawal; a bare STOP / 수신거부 would withdraw from every message (the buyer's contract updates too)
+    expect(seed("T11").bodies.en).toMatch(/reply "no more offers"\.$/u);
+    expect(seed("T11").bodies.ko).toContain("'광고 수신거부'라고 답장해 주세요");
+    for (const reply of ["no more offers", "광고 수신거부"]) {
+      expect(classifyMessage({ text: reply }).labels.find((h) => h.label === "other.opt_out"), reply).toMatchObject({ opt_out_scope: "marketing" });
+    }
+    expect(seed("T11").bodies.en).not.toMatch(/\bSTOP\b/u);
+    expect(seed("T11").bodies.ko).not.toContain("'수신거부'");
     expect(slots("T08")).toEqual(expect.arrayContaining(["bl_no", "vessel", "eta", "contract_no"]));
   });
 
@@ -197,11 +205,17 @@ describe("values and their sources", () => {
       amount: "50,000,000", currency: "KRW", received: "10,000,000", unpaid: "40,000,000", paid_date: "2026-10-05", release_date: null,
     });
     expect(erpValues(two, "en").amounts).toEqual(["50,000,000", "10,000,000", "40,000,000"]);
-    // USD when every row has dollars: received and unpaid (won only) are missing
-    const usd = erpValues([row({ amount_usd: 18_000.5 }), row({ erp_vid: "V2", amount_usd: 2_000 })], "ko").values;
+    // USD when every row's document is in dollars: received and unpaid (won only) are missing
+    const usd = erpValues([row({ amount_usd: 18_000.5, currency: "USD" }), row({ erp_vid: "V2", amount_usd: 2_000, currency: "USD" })], "ko").values;
     expect([usd.currency, usd.amount, usd.received, usd.unpaid]).toEqual(["USD", "20,000.50", null, null]);
     // mixed: no common currency
-    expect(erpValues([row({ amount_krw: null, amount_usd: 1 }), row({ erp_vid: "V2", amount_usd: null })], "en").values.currency).toBeNull();
+    expect(erpValues([row({ amount_krw: null, amount_usd: 1, currency: "USD" }), row({ erp_vid: "V2", amount_usd: null })], "en").values.currency).toBeNull();
+    // kit 0.11.0 review: the document's currency decides - an EUR contract has no amount (never its won conversion as
+    // KRW); dollars without a document currency are not known; a KRW document uses the won amount even with dollars
+    const eur = erpValues([row({ currency: "EUR", amount_usd: 20_000 })], "en").values;
+    expect([eur.currency, eur.amount]).toEqual([null, null]);
+    expect([erpValues([row({ amount_usd: 20_000 })], "en").values.amount, erpValues([row({ amount_usd: 20_000, currency: "KRW" })], "en").values.amount]).toEqual([null, "30,000,000"]);
+    expect(erpValues([row({ currency: "USD" })], "en").values.amount).toBeNull();
     // a row without a payment, a number or a release: that value is missing
     const lacking = erpValues([row({ last_paid_date: null }), row({ erp_vid: "V2", contract_no: null })], "en").values;
     expect([lacking.paid_date, lacking.contract_no, lacking.release_date]).toEqual([null, null, null]);
@@ -218,6 +232,12 @@ describe("values and their sources", () => {
     expect(() => checkContractRows([row({ status: "완납" }), row({ erp_vid: "V2", status: "종결", close_kind: "final" })], ["V1", "V2"], KZ, "T06")).not.toThrow();
     expect(() => checkContractRows([row({ shipped: true }), row({ erp_vid: "V2" })], ["V1", "V2"], KZ, "T07")).toThrow(/출고되지 않은 계약 줄/u);
     expect(() => checkContractRows([row()], ["V1"], KZ, "T05")).not.toThrow();
+    // kit 0.11.0 review: T04 송금 안내 only for a contract still owing
+    expect(() => checkContractRows([row()], ["V1"], KZ, "T04")).not.toThrow();
+    expect(() => checkContractRows([row({ status: "완납" })], ["V1"], KZ, "T04")).toThrow(/T04 송금 안내는 대금이 남은 계약/u);
+    expect(() => checkContractRows([row({ status: "종결", close_kind: "final" })], ["V1"], KZ, "T04")).toThrow(/완납 · 종결된 계약 줄/u);
+    expect(() => checkContractRows([row({ received_krw: 30_000_000 })], ["V1"], KZ, "T04")).toThrow(/완납 · 종결된 계약 줄/u);
+    expect(() => checkContractRows([row({ amount_krw: null, amount_usd: 20_000 })], ["V1"], KZ, "T04")).not.toThrow();
   });
 
   it("checkManual: B/L ^[A-Z]{4}[0-9]{6,12}$, a vessel of ≤ 60 characters without three digits in a row, an ISO ETA; empty ones left out", () => {
@@ -271,8 +291,12 @@ describe("values and their sources", () => {
     const b = await erpImport();
     await db.query("UPDATE crm_erp_contracts SET import_id = $1", [b]);
     expect(await templateFingerprint(db, input)).toBe(fp);
-    // a payment recorded
+    // a payment recorded: only a text with an amount received, a balance or a payment day changes (kit 0.11.0 review)
+    const received = await templateFingerprint(db, { ...input, vars: ["received"] });
     await db.query("UPDATE crm_erp_contracts SET received_krw = 15000000");
+    expect(await templateFingerprint(db, input)).toBe(fp);
+    expect(await templateFingerprint(db, { ...input, vars: ["received"] })).not.toBe(received);
+    await db.query("UPDATE crm_erp_contracts SET contract_no = 'G9_20261001-2'");
     const paid = await templateFingerprint(db, input);
     expect(paid).not.toBe(fp);
     // the seller account (only when g9_bank is used)
@@ -318,6 +342,12 @@ describe("the register (crm_templates)", () => {
     await expect(db.query("UPDATE crm_templates SET status = 'active' WHERE type_id = 'T03' AND version = 1")).rejects.toThrow();
     expect(await repo.retire("T05", "Owner Test")).toEqual({ type_id: "T05", version: 1 });
     await expect(repo.retire("T05", "Owner Test")).rejects.toThrow("사용 중인 판이 없습니다 — T05");
+    // kit 0.11.0 review: a retired type comes back with approve (its newest retired version), "all" leaves it out
+    await expect(repo.approve("all", "Owner Test")).rejects.toThrow("승인할 정형 문구(승인 대기)가 없습니다");
+    expect(await repo.approve("T05", "Owner Test", "2026-10-17T02:00:00Z")).toEqual([{ type_id: "T05", version: 1, retired: null, restored: true }]);
+    expect(await repo.get("T05", 1)).toMatchObject({ status: "active", decided_by: "Owner Test" });
+    await expect(repo.approve("T05", "Owner Test")).rejects.toThrow("승인할 정형 문구(승인 대기)가 없습니다 — T05");
+    expect(await repo.retire("T05", "Owner Test")).toEqual({ type_id: "T05", version: 1 });
     await expect(repo.approve("T1", "x")).rejects.toThrow(TemplateError);
     await expect(repo.approve("T01", " ")).rejects.toThrow("승인자 이름을 적으세요 (--by, 80자까지)");
     // a broken proposed version is never approved
@@ -343,13 +373,13 @@ describe("the register (crm_templates)", () => {
     out.length = 0;
     expect(await templatesCommand("list", [], {}, deps)).toBe(0);
     expect(out.slice(0, 4)).toEqual(["정형 문구: 사용 중 0종 · 승인 대기 11종", "T01 v1 · 인사 · 답장 · 승인 대기", "  변수: buyer_name(바이어 이름), company(회사 이름)", "  [ko]"]);
-    expect(out).toContain("    If you would rather not receive vehicle offers like this, please reply STOP.");
+    expect(out).toContain('    If you would rather not receive vehicle offers like this, please reply "no more offers".');
     out.length = 0;
     expect(await templatesCommand("approve", ["all"], { by: "Owner Test" }, deps)).toBe(0);
     expect(out.at(-1)).toBe("정형 문구: 사용 중 11종 · 승인 대기 0종");
     out.length = 0;
     expect(await templatesCommand("retire", ["T09"], { by: "Owner Test" }, deps)).toBe(0);
-    expect(out).toEqual(["사용 중지: T09 v1 — 지난 판 (이미 만든 초안의 문구는 그대로)", "정형 문구: 사용 중 10종 · 승인 대기 0종"]);
+    expect(out).toEqual(["사용 중지: T09 v1 — 지난 판 (이미 만든 초안의 문구는 그대로 · 다시 쓰려면 sudo g9crm templates approve T09)", "정형 문구: 사용 중 10종 · 승인 대기 0종"]);
     out.length = 0;
     await templatesCommand("list", [], { all: true }, deps);
     expect(out).toContain("T09 v1 · 서류 준비 · 발송 안내 · 서비스 · 지난 판 (결정 Owner Test · 2026-10-17 12:00 KST)");

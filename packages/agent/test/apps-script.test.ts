@@ -334,7 +334,7 @@ const UNSENT = { send_state: null, sent_at: null, send_error: null };
  * that is no boilerplate, carries no page link and no account number, a dispatch made from no boilerplate type.
  */
 const FIRST_011 = { first_contact: false };
-const CARD_011 = { template: null, first_contact: false, account_included: false, web_page: null };
+const CARD_011 = { template: null, first_contact: false, account_included: false, seller: null, web_page: null };
 const DISPATCH_011 = { template: null, web_page: null };
 
 /* ── state/buyers.json (kit 0.10.0, typed against the bridge's CloudBuyers): five ERP buyers - standard codes of four
@@ -566,8 +566,8 @@ function templatesFile(now = FIXTURE_NOW): CloudTemplates {
         [v("buyer_name"), v("page_url")]),
     ],
     erp_close_date: "2026-10-10",
-    // G9's seller account as the screen gets it: the bank and the last four digits only
-    seller: { bank: "TEST BANK", account_last4: "0000" },
+    // G9's seller account as the screen gets it: the bank and the last four digits only (and its last change, if any)
+    seller: { bank: "TEST BANK", account_last4: "0000", changed_at: null, previous_last4: null },
   };
 }
 function webPagesFile(now = FIXTURE_NOW): CloudWebPages {
@@ -3352,7 +3352,7 @@ describe("the bridge's real export", () => {
     expect(keys(f011.templates!.templates)).toEqual(keys(real.templates.templates));
     expect(keys(f011.templates!.templates.flatMap((t) => t.variables))).toEqual(keys(real.templates.templates.flatMap((t) => t.variables)));
     expect(keys([f011.templates!.templates[0]!.bodies])).toEqual(keys([real.templates.templates[0]!.bodies]));
-    expect(real.templates.seller).toEqual({ bank: "TEST BANK", account_last4: "0000" });
+    expect(real.templates.seller).toEqual({ bank: "TEST BANK", account_last4: "0000", changed_at: null, previous_last4: null });
     expect(Object.keys(f011.templates!.seller!).sort()).toEqual(Object.keys(real.templates.seller!).sort());
     // the screen's preview sorts the variables as the VM's catalogue does: from the ERP rows, typed by hand, filled by the VM only - each with a name
     expect(INDEX).toContain(`var TPL_ERP_VARS = [${ERP_VARIABLES.map((n) => `'${n}'`).join(", ")}];`);
@@ -3986,7 +3986,10 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       expect(await vm.runOnce()).toMatchObject({ requests: 1, ok: 1 });
       expect(await dispatch(`draft-${r03.id}`)).toMatchObject({ status: "approved" });
 
-      // T04 from the buyer composer (buyer_code): the screen never has the account - the VM puts the seller's in
+      // T04 from the buyer composer (buyer_code): the screen never has the account - the VM puts the seller's in. The
+      // VM takes T04 only for a contract still owing, with its amount in the document's currency (kit 0.11.0 review):
+      // the ERP now holds v-2 as a dollar contract with a balance
+      await db.query("UPDATE crm_erp_contracts SET status = '진행', received_krw = 10000000, paid_date = NULL, currency = 'USD' WHERE erp_vid = 'v-2'");
       await page.click('nav button[data-tab="chat"]');
       await page.click('.seg button[data-chat-mode="buyer"]');
       await page.click(`#buyerList button[data-buyer="${ERP_AE}"]`);

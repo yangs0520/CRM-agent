@@ -9,6 +9,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   ACCOUNT_MISMATCH,
+  ACCOUNT_MISSING,
   allowedValues,
   buyerProposalWithdrawn,
   checkDraftText,
@@ -19,10 +20,15 @@ import {
   INVISIBLE_REFUSED,
   isIban,
   isProposalDraft,
+  NUMBER_REFUSED,
   pageLink,
   proposalWithdrawn,
   scanAccounts,
   scanText,
+  STUDIO_LINK_OTHER,
+  STUDIO_LINK_REFUSED,
+  studioHosts,
+  studioLinkCount,
   urlCount,
 } from "../src/messages/gates.js";
 import { CrmRepository, MessageRepository, type Db } from "../src/storage/index.js";
@@ -38,8 +44,11 @@ afterAll(async () => db?.close());
 
 const SELLER = "000000000000"; // 000-000-000000
 const NONE = { literals: [], digits: [] } as const;
-const scan = (text: string, allowed: { literals?: string[]; digits?: string[] } = {}, seller: string | null = SELLER) =>
-  scanAccounts(text, seller, { literals: allowed.literals ?? [], digits: allowed.digits ?? [] });
+/** included and foreign of the scan (`account` - which foreign ones read as an account - is checked on its own). */
+const scan = (text: string, allowed: { literals?: string[]; digits?: string[]; sellerAccount?: string } = {}, seller: string | null = SELLER) => {
+  const { included, foreign } = scanAccounts(text, seller, { literals: allowed.literals ?? [], digits: allowed.digits ?? [], sellerAccount: allowed.sellerAccount ?? null });
+  return { included, foreign };
+};
 
 describe("the bank account check (scanAccounts)", () => {
   it("G9's own account anywhere is included; any other account-like number is foreign; without a seller account every one is", () => {
@@ -78,9 +87,12 @@ describe("the bank account check (scanAccounts)", () => {
   });
 
   it("not accounts: contract and B/L numbers, dates, the recipient's phones, rendered amounts, year lists, web addresses, phone notation away from bank words", () => {
-    // unknown contract numbers near a bank word (입금) read as two account-like runs; as the mirror's numbers they are none
-    expect(scan("계약 번호: G9_20261001-1 · 입금 확인 G9_260904-01")).toEqual({ included: false, foreign: 2 });
+    // G9's contract numbers (G9_ + a day that exists + the number of the day) are none, in the mirror yet or not
+    expect(scan("계약 번호: G9_20261001-1 · 입금 확인 G9_260904-01")).toEqual({ included: false, foreign: 0 });
     expect(scan("계약 번호: G9_20261001-1 · 입금 확인 G9_260904-01", { literals: ["G9_20261001-1", "G9_260904-01"] })).toEqual({ included: false, foreign: 0 });
+    // not a day, or digits going on: read by their digits
+    expect(scan("입금 G9_20261332-01")).toEqual({ included: false, foreign: 1 });
+    expect(scan("입금 G9_20261001-1112223334")).toEqual({ included: false, foreign: 1 });
     expect(scan("B/L No.: ABCD1234567890 deposit", { literals: ["ABCD1234567890"] })).toEqual({ included: false, foreign: 0 });
     // a bare-number literal is compared by its digits, never blanked
     expect(scan("deposit 1234567890", { literals: ["1234567890"] })).toEqual({ included: false, foreign: 0 });
@@ -103,6 +115,67 @@ describe("the bank account check (scanAccounts)", () => {
   it("invisible characters: zero-width, direction marks and overrides, soft hyphen, BOM", () => {
     for (const ch of ["​", "‌", "‍", "‎", "‏", "‪", "‮", "⁦", "⁩", "­", "﻿", "⁠", "؜"]) expect(hasInvisible(`a${ch}b`), ch.codePointAt(0)!.toString(16)).toBe(true);
     expect(hasInvisible("Hello, 안녕하세요 — Привет ❤️ مرحبا")).toBe(false);
+  });
+
+  it("kit 0.11.0 review: blank characters that are not \\p{Cf} are refused too (CGJ, Hangul fillers, Khmer vowels, Mongolian selectors, Braille blank); emoji selectors stay", () => {
+    for (const cp of [0x034f, 0x115f, 0x1160, 0x3164, 0xffa0, 0x2800, 0x17b4, 0x17b5, 0x180b, 0x180f]) {
+      expect(hasInvisible(`1111222${String.fromCodePoint(cp)}333333`), cp.toString(16)).toBe(true);
+    }
+    expect(hasInvisible("Thanks 👍🏻 ✔️ 1️⃣")).toBe(false);
+  });
+
+  it("kit 0.11.0 review: a foreign account split by any dash, minus, slash, middle dot, comma, underscore, line break, 4+ spaces, a mark or a blank character is still found", () => {
+    const seps = ["‐", "‑", "‒", "–", "—", "−", "⁃", "/", "·", "・", ",", "_", "'", "\n", " \n ", "    ", "͏", "️", "ㅤ", "ᅟ", "⠀", " / "];
+    for (const s of seps) {
+      const text = `Please pay to account 1111${s}222${s}333333`;
+      expect(scanAccounts(text, SELLER, NONE), JSON.stringify(s)).toMatchObject({ included: false, foreign: 1, account: 1 });
+    }
+    // with no bank word near, a long run is still found (and read as a number, not an account)
+    expect(scanAccounts("Ref: 1111‑222‑333333 thanks", SELLER, NONE)).toEqual({ included: false, foreign: 1, account: 0 });
+    // G9's own account written with any separator is G9's
+    for (const s of ["‑", "/", "–", " ", "_"]) expect(scanAccounts(`Account No.: 000${s}000${s}000000`, SELLER, NONE), s).toEqual({ included: true, foreign: 0, account: 0 });
+    // a list with a comma and a space stays a list
+    expect(scan("Lots 1023, 1045, 1102 and 1136")).toEqual({ included: false, foreign: 0 });
+  });
+
+  it("kit 0.11.0 review: G9's account as the ERP writes it counts whatever its separators - but not as part of a longer number", () => {
+    const own = { sellerAccount: "(000)000-000000" };
+    expect(scan("Account No.: (000)000-000000\nBeneficiary: G9 TEST", own)).toEqual({ included: true, foreign: 0 });
+    // the ERP's writing without the literal: the "(" splits it, and the rest reads as a foreign account
+    expect(scan("Account No.: (000)000-000000\nBeneficiary: G9 TEST")).toEqual({ included: false, foreign: 1 });
+    // a longer number around it is not G9's
+    expect(scan("Account No.: 9(000)000-0000009", own)).toEqual({ included: false, foreign: 1 });
+    expect(scan("Account No.: 1-000-000-000000", { sellerAccount: "000-000-000000" })).toEqual({ included: false, foreign: 1 });
+  });
+
+  it("kit 0.11.0 review: numbers that are not accounts - a date with a time, an amount with its currency, a shipping number after its label or in B/L shape, G9's contract numbers, the VM's values", () => {
+    const none = { included: false, foreign: 0 };
+    expect(scan("입금 확인했습니다 (2026-10-17 10:30)")).toEqual(none);
+    expect(scan("ETA 2026-11-02, payment due 2026-10-25 18:00 KST")).toEqual(none);
+    expect(scan("payment at 10:30 2026-10-25")).toEqual(none);
+    expect(scan("Сумма к оплате: 30 000 000 KRW")).toEqual(none);
+    expect(scan("Payment: 30.000.000 KRW")).toEqual(none);
+    expect(scan("Please pay USD 18,000.50 and ₩30,000,000")).toEqual(none);
+    expect(scan("tracking number 1234567890")).toEqual(none);
+    expect(scan("DHL 송장 번호: 1234567890")).toEqual(none);
+    expect(scan("Your B/L number is ABCD1234567890")).toEqual(none);
+    expect(scan("P/I G9_20261017-01 is ready. Please pay the deposit.")).toEqual(none);
+    expect(scan("Hello Aibek 87000000001, the payment is received", { literals: ["Aibek 87000000001"] })).toEqual(none);
+    // still refused: an amount shape next to the word account, a labelled number next to a bank word, an amount without currency
+    expect(scanAccounts("account 30 000 000 KRW", SELLER, NONE)).toMatchObject({ foreign: 1, account: 1 });
+    expect(scanAccounts("tracking 1234567890 - pay to it", SELLER, NONE)).toMatchObject({ foreign: 1 });
+    expect(scanAccounts("deposit 30 000 000", SELLER, NONE)).toEqual({ included: false, foreign: 1, account: 0 });
+    // a phone next to a payment word is refused with the neutral message; next to the word account, as an account
+    expect(scanAccounts("송금 후 010-0000-0000 으로 연락 주세요", SELLER, NONE)).toEqual({ included: false, foreign: 1, account: 0 });
+    expect(scanAccounts("계좌 010-0000-0000", SELLER, NONE)).toEqual({ included: false, foreign: 1, account: 1 });
+  });
+
+  it("kit 0.11.0 review: STUDIO addresses in a text - the site's hosts and preview channels, any case, with or without https", () => {
+    const hosts = ["g9-promo.web.app", "g9-promo.firebaseapp.com"];
+    expect(studioLinkCount("Photos: https://g9-promo.web.app", hosts)).toBe(1);
+    expect(studioLinkCount("Photos: G9-PROMO.WEB.APP/x and g9-promo.firebaseapp.com.", hosts)).toBe(2);
+    expect(studioLinkCount("preview https://g9-promo--crm-abc.web.app", hosts)).toBe(1);
+    expect(studioLinkCount("evil-g9-promo.web.app g9-promo.web.app.evil.com https://example.test", hosts)).toBe(0);
   });
 });
 
@@ -133,11 +206,42 @@ describe("with the database", () => {
     expect(await checkDraftText(db, "Contract G9_20261001-1 · call +7 700 000 0001 for the transfer", p)).toEqual({ account_included: false });
     // the amounts of the ERP rows a template uses
     expect(await checkDraftText(db, "deposit 30 000 000", { ...p, erpVids: ["V1"] })).toEqual({ account_included: false });
-    await expect(checkDraftText(db, "deposit 30 000 000", p)).rejects.toThrow(ACCOUNT_MISMATCH);
-    expect((await allowedValues(db, { ...p, erpVids: ["V1"], manual: { bl_no: "ABCD123456" } })).literals).toEqual(["G9_20261001-1", "ABCD123456"]);
+    // written as an amount but without its currency: refused, with the neutral message (not "a different account")
+    await expect(checkDraftText(db, "deposit 30 000 000", p)).rejects.toThrow(NUMBER_REFUSED);
+    expect(await checkDraftText(db, "deposit 30 000 000 KRW", p)).toEqual({ account_included: false });
+    // the literals: the mirror's numbers, the typed B/L number, the ERP rows' texts and the name the VM puts in
+    expect((await allowedValues(db, { ...p, erpVids: ["V1"], manual: { bl_no: "ABCD123456" } })).literals).toEqual(
+      expect.arrayContaining(["G9_20261001-1", "ABCD123456", "Kia Sorento", "TEST BUYER"]),
+    );
+    expect((await allowedValues(db, p)).sellerAccount).toBe("000-000-000000");
     // a seller row without an account: refused again
     await db.query("UPDATE crm_erp_seller SET account = NULL, account_digits = ''");
     await expect(checkDraftText(db, "Account 000-000-000000", p)).rejects.toThrow(ACCOUNT_MISMATCH);
+  });
+
+  it("kit 0.11.0 review: checkDraftText - a STUDIO address only in a page link and only its own; a {{g9_bank}} type must hold G9's account", async () => {
+    await crm().upsertCustomer({ customer_id: "CTG-s0001", name: "S", channel: "telegram", created_at: "2026-10-01T00:00:00Z" });
+    await seller("000-000-000000");
+    const p = { customerId: "CTG-s0001" };
+    // the site's hosts are known before any page is on record
+    expect(await studioHosts(db)).toEqual(["g9-promo.web.app", "g9-promo.firebaseapp.com"]);
+    await expect(checkDraftText(db, "Photos of the cars we suggest: https://g9-promo.web.app", p)).rejects.toThrow(STUDIO_LINK_REFUSED);
+    await expect(checkDraftText(db, "see G9-PROMO.firebaseapp.com", p)).rejects.toThrow(STUDIO_LINK_REFUSED);
+    // a recorded live address on another host counts too
+    await db.query(
+      `INSERT INTO crm_web_drafts (request_id, site_id, reason, ref, requested_by, status, live_url, approved_at, created_at, updated_at)
+       VALUES ($1, 'g9-promo', 'manual', '{"stockIds":["ABC12345"]}', 'test', 'released', 'https://cars.example.test/p', now(), now(), now())`,
+      ["d".repeat(32)],
+    );
+    await expect(checkDraftText(db, "https://cars.example.test/p", p)).rejects.toThrow(STUDIO_LINK_REFUSED);
+    const page = { live_url: "https://g9-promo.web.app" };
+    expect(await checkDraftText(db, "Photos: https://g9-promo.web.app", { ...p, webPage: page })).toEqual({ account_included: false });
+    await expect(checkDraftText(db, "Photos: https://g9-promo.web.app and https://cars.example.test/p", { ...p, webPage: page })).rejects.toThrow(STUDIO_LINK_OTHER);
+    // T04: G9's account must still be there, and the draft always carries it
+    expect(await checkDraftText(db, "Account No.: 000-000-000000", { ...p, requireAccount: true })).toEqual({ account_included: true });
+    await expect(checkDraftText(db, "Account No.: (see below)", { ...p, requireAccount: true })).rejects.toThrow(ACCOUNT_MISSING);
+    await db.query("UPDATE crm_erp_seller SET account = '000/000/000000'");
+    expect(await checkDraftText(db, "Account No.: 000/000/000000", { ...p, requireAccount: true })).toEqual({ account_included: true });
   });
 
   it("firstContacts: never a message (in, out or echo), no Telegram message from them, no dispatch sent", async () => {

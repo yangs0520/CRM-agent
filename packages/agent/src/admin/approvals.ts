@@ -9,14 +9,16 @@
  * purpose, language, edited, "ERP 마감 <date> 기준"), [최초 연락] when the company has never been in
  * touch with the customer, its STUDIO page link, and - when the text carries G9's seller account -
  * an extra checkbox "입금 계좌 = G9 계좌 확인" without which the approval is refused (the draft
- * gates, messages/gates.ts, run again on approval). The STUDIO approval key stays on the 웹 시안
- * page (./web-drafts.ts).
+ * gates, messages/gates.ts, run again on approval), with the ERP seller account's bank and last four
+ * digits and, for 7 days after it changed between two ERP imports, the change in red (when, and the
+ * old last four digits). The STUDIO approval key stays on the 웹 시안 page (./web-drafts.ts).
  * Same guards as the rest of the admin screen (the caller checks the Host header; every
  * form carries the CSRF token).
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { SpecQuery, VehicleDetails, VIS_RE, type SearchMode, type Vehicle } from "@crm/contracts";
 import { detailsLine, vehicleDetails } from "../message.js";
+import { digitsLast4, readSeller } from "../erp/buyers.js";
 import { DraftGateError, firstContacts } from "../messages/gates.js";
 import { PURPOSE_KO, type TemplatePurpose } from "../messages/templates.js";
 import { CrmRepository, DispatchStateError, type DispatchRow } from "../storage/repository.js";
@@ -56,15 +58,51 @@ export interface ApprovalContext {
   lots: ReadonlyMap<string, Vehicle>;
   /** Kit 0.11.0: the recipients the company has never been in touch with ([최초 연락], messages/gates.ts). */
   firstContacts?: ReadonlySet<string>;
+  /** Kit 0.11.0: G9's seller account as the ERP holds it now (last four digits, the last change) - for the account cards. */
+  seller?: DraftSellerInfo | null;
+  /** When the context was read (a recent account change is marked). */
+  now?: Date;
 }
 
-/** The context of the pending dispatches: the searches of their inquiries and their lots (no migration - stored JSON). */
-export async function approvalContext(repo: CrmRepository, pending: readonly DispatchRow[]): Promise<ApprovalContext> {
+/** What an account card shows of G9's seller account: never more than the last four digits. */
+export interface DraftSellerInfo {
+  bank: string | null;
+  account_last4: string | null;
+  /** When the account last changed between two ERP imports (null: never). */
+  changed_at: string | null;
+  previous_last4: string | null;
+}
+
+/** A seller account change is marked on the account cards this long (as erp/drive-cli.ts SELLER_CHANGE_SHOWN_MS). */
+export const SELLER_CHANGE_MARKED_MS = 7 * 86_400_000;
+
+/**
+ * The context of the pending dispatches: the searches of their inquiries and their lots (no migration - stored JSON),
+ * the drafts' first contacts and - when a draft carries G9's account - the seller account as the ERP holds it now.
+ */
+export async function approvalContext(repo: CrmRepository, pending: readonly DispatchRow[], now: Date = new Date()): Promise<ApprovalContext> {
   const inquiries = [...new Set(pending.map((d) => d.inquiry_id).filter((x): x is string => typeof x === "string"))];
   const searches = new Map(await Promise.all(inquiries.map(async (id) => [id, await repo.listSearches(id)] as const)));
   const lots = await repo.getLots([...new Set(pending.flatMap((d) => list(d.lot_keys)))]);
   const first = await firstContacts(repo.db, pending.filter((d) => d.kind === "draft").flatMap((d) => list(d.recipient_ids)));
-  return { searches, lots: new Map(lots.map((v) => [v.vehicle_id, v])), firstContacts: first };
+  const s = pending.some((d) => d.kind === "draft" && d.account_included === true) ? await readSeller(repo.db) : null;
+  const seller = s ? { bank: s.bank, account_last4: s.account_digits ? digitsLast4(s.account_digits) : null, changed_at: s.changed_at, previous_last4: s.previous_last4 || null } : null;
+  return { searches, lots: new Map(lots.map((v) => [v.vehicle_id, v])), firstContacts: first, seller, now };
+}
+
+/**
+ * The account card's line on G9's seller account: "ERP 판매자 계좌 <bank> …1234", and for 7 days after the account
+ * changed between two ERP imports a warning with the time and the old last four digits (a changed account is how a
+ * payment is diverted - Q103). Null without a seller row.
+ */
+export function sellerNote(seller: DraftSellerInfo | null | undefined, now: Date): string | null {
+  if (!seller) return null;
+  if (!seller.account_last4) return "ERP 판매자 계좌 없음 — 계좌가 든 글은 승인할 수 없습니다";
+  const base = `ERP 판매자 계좌 ${seller.bank ?? ""} …${seller.account_last4}`.replace(/\s+/gu, " ");
+  const at = seller.changed_at ? Date.parse(seller.changed_at) : NaN;
+  if (Number.isNaN(at) || now.getTime() - at >= SELLER_CHANGE_MARKED_MS) return base;
+  const kst = new Date(at + 9 * 3_600_000).toISOString().slice(0, 16).replace("T", " ");
+  return `${base} — 최근 바뀜 ${kst} KST${seller.previous_last4 ? ` (이전 …${seller.previous_last4})` : ""}: ERP 판매자 정보를 바꾼 사람에게 확인한 뒤 승인하세요`;
 }
 
 /** What a draft's card shows of its boilerplate type (data.template, kit 0.11.0); null for a typed message. */
@@ -118,11 +156,13 @@ export function draftNotes(d: DispatchRow, ctx?: ApprovalContext | null, opts: {
   const t = draftTemplate(d);
   const page = draftWebPage(d);
   const first = list(d.recipient_ids).some((id) => ctx?.firstContacts?.has(id));
+  const seller = d.account_included === true ? sellerNote(ctx?.seller, ctx?.now ?? new Date()) : null;
   return [
     t ? `${templateLine(t)} — 담당자가 고른 정형 문구${by}` : `담당자가 CRM 화면에서 쓴 메시지 — 차량 · 사진 없음${by}`,
     ...(page ? [`사진 페이지: ${page.live_url} (STUDIO 에서 배포한 페이지 — 주소만 보냄)`] : []),
     ...(first ? [FIRST_CONTACT_NOTE] : []),
     ...(d.account_included === true ? [ACCOUNT_NOTE] : []),
+    ...(seller ? [seller] : []),
   ];
 }
 
@@ -289,6 +329,7 @@ function card(d: DispatchRow, csrf: string, post: string, ctx?: ApprovalContext 
   const page = draft ? draftWebPage(d) : null;
   const first = draft && recipients.some((id) => ctx?.firstContacts?.has(id));
   const account = draft && d.account_included === true;
+  const accountSeller = account ? sellerNote(ctx?.seller, ctx?.now ?? new Date()) : null;
   const marks = draft
     ? `<p class="muted">${[
         esc(t ? templateLine(t) : "직접 작성"),
@@ -301,7 +342,7 @@ function card(d: DispatchRow, csrf: string, post: string, ctx?: ApprovalContext 
   <p class="muted"><code>${esc(d.dispatch_id)}</code> · ${esc(String(d.created_at ?? "").slice(0, 16).replace("T", " "))} UTC · ${facts}</p>
   ${marks}
   ${channelOf(d) === "telegram" ? telegramNote(telegramSend) : ""}
-  ${account ? `<p class="banner err" role="note">${esc(ACCOUNT_NOTE)}</p>` : ""}
+  ${account ? `<p class="banner err" role="note">${esc(ACCOUNT_NOTE)}${accountSeller ? `<br>${esc(accountSeller)}` : ""}</p>` : ""}
   <pre>${esc(String(d.body ?? ""))}</pre>
   ${internalTable(d, ctx)}
   ${web ? '<p class="muted">사진 · 가격 없음: 페이지 제목과 주소만 보냅니다.</p>' : `<p class="muted">사진: 승인한 뒤 채널 어댑터가 경매장 사진을 붙여 보낼 수 있습니다(차량번호 가림 확인). 차량: <code>${esc(lots.join(", "))}</code></p>`}
