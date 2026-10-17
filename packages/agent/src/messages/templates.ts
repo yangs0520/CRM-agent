@@ -1,5 +1,5 @@
 /**
- * Boilerplate types (정형 문구, kit 0.11.0, PRD §3 D28, docs/FILE_PHOTO_DM_REVIEW.md §5): a versioned register of
+ * Boilerplate types (정형 문구, kit 0.12.0, PRD §3 D28, docs/FILE_PHOTO_DM_REVIEW.md §5): a versioned register of
  * message types in Korean and English (Q109) with {{variable}} slots, approved by a person before use (Q108: the v1
  * texts are new, templates-seed.ts). A draft made from a type (the screen's TEMPLATE_DRAFT, cloud/bridge.ts) is an
  * ordinary draft dispatch: the same approval, consent and sending path as a typed message - the VM fills the slots

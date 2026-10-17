@@ -61,7 +61,7 @@ bad="$(cd "$K" && find . \( -name node_modules -o -name .git -o -name test -o -n
 # port and the 256-byte auth key: 1, A|B, A|Q|g|w, A, then 340 or more - starting at a boundary (so not inside a longer
 # base64 run; a bare 32-hex value or a long base64 run of another shape is no alarm). The web platform's webhook
 # secrets: CRM_WEBHOOK_SECRET of the web release hand-off and the web draft approval; INVENTORY_WEBHOOK_SECRET as the
-# collector names it. Kit 0.11.0: an MQ address with its password (mq.env's CRM_AMQP_URL(_CRM) · CRM_STUDIO_AMQP_URL -
+# collector names it. Kit 0.12.0: an MQ address with its password (mq.env's CRM_AMQP_URL(_CRM) · CRM_STUDIO_AMQP_URL -
 # amqps://<account>:<password>@…, g9mq's passwords are 43 characters of base64url) and the password of a saved
 # `g9mq cred export` JSON; a STUDIO approval key - typed on the admin screen and never stored - saved anyway, as the
 # crmApproveDraft body names it ("approvalKey": "…") or assigned to a variable named …APPROVAL_KEY.

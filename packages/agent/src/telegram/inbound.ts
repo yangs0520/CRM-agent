@@ -53,7 +53,7 @@
  * too_large past 20 MB. The file path (its URL holds the token) is used once and kept nowhere.
  * Without the media switch, a bucket or the API, queued attachments become skipped. The attachments of the company
  * account's own messages (echoes - staff on the app or Telegram Web, the account's automatic messages, the CRM's own
- * sends) are recorded metadata-only (status skipped, never downloaded, kit 0.11.0); customers' attachments as above.
+ * sends) are recorded metadata-only (status skipped, never downloaded, kit 0.12.0); customers' attachments as above.
  *
  * Inquiry drafts: the shared flusher (../messages/drafts.ts) on channel telegram - inquiry source telegram, outbox
  * routing key inquiry.telegram, consent channel telegram.

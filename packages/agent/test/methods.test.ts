@@ -203,6 +203,36 @@ describe("METHOD 3 - targeting through X2/X3", () => {
     expect(r.queued_for_sales.every((x) => x.reason === "CHANNEL_NOT_REGISTERED" || x.reason === "OUTSIDE_WINDOW")).toBe(true);
   });
 
+  it("never puts a KOLON lot in a dispatch plan (PRD §3 D27): K Car · 오토벨 picks go out, KOLON only -> sales KOLON_ONLY", async () => {
+    const { w, ctx } = await ctxFor();
+    const q = inquiry({ text: "Kia Sorento 2019", makes: ["kia"], models: ["sorento"] });
+    const base = await target(q, ctx, { search: w.search, embedder: w.embedder }, NOW, cfg);
+    const picks = base.lots.map((l) => l.lot_key);
+    expect(picks.length).toBeGreaterThan(1);
+    expect(base.dispatches.length).toBeGreaterThan(0);
+    // the same search answered with the first pick (or every result) as a KOLON lot
+    const kolonKey = (k: string) => `kolon|1396|ANSEONG|A|${k}`;
+    const asKolon = (which: (k: string) => boolean) => ({
+      search: async (req: Parameters<typeof w.search.search>[0]) => {
+        const res = await w.search.search(req);
+        return { ...res, results: res.results.map((r) => (which(r.lot_key) ? { ...r, lot_key: kolonKey(r.lot_key) } : r)) };
+      },
+    });
+    const mixed = await target(q, ctx, { search: asKolon((k) => k === picks[0]), embedder: w.embedder }, NOW, cfg);
+    // the internal picks keep it (purchase review), the customer plans do not
+    expect(mixed.lots.map((l) => l.lot_key)).toContain(kolonKey(picks[0]!));
+    expect(mixed.dispatches.length).toBeGreaterThan(0);
+    for (const d of mixed.dispatches) {
+      expect(d.lot_keys).toHaveLength(mixed.lots.length - 1);
+      expect(d.lot_keys.some((k) => k.startsWith("kolon|"))).toBe(false);
+      expect(d.items.some((i) => i.lot_key.startsWith("kolon|"))).toBe(false);
+    }
+    const only = await target(q, ctx, { search: asKolon(() => true), embedder: w.embedder }, NOW, cfg);
+    expect(only.lots.length).toBeGreaterThan(0);
+    expect(only.dispatches).toEqual([]);
+    expect(only.queued_for_sales).toEqual([{ customer_id: "C002", reason: "KOLON_ONLY" }]);
+  });
+
   it("plans dispatches waiting for approval, per recipient and quote currency", async () => {
     const { w, ctx } = await ctxFor();
     const usd = await target(inquiry({ text: "Kia Sorento 2019 budget $30000", makes: ["kia"], models: ["sorento"], budget_max: 30_000, currency: "USD" }), ctx, { search: w.search, embedder: w.embedder }, NOW, cfg);

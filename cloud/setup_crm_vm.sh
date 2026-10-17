@@ -10,6 +10,7 @@
 #         g9-crm-tg-user(회사 Telegram 계정 MTProto — 연락처 · 승인한 메시지 발송)는 sudo g9crm cred set tg-user 뒤에 켜짐
 #         g9-crm-web-posts(웹 게시 인계)는 웹 함수 주소 · CRM_WEBHOOK_SECRET 을 넣은 뒤(sudo g9crm cred set web) sudo g9crm
 #           web-posts on 일 때만 켜짐 — cred set web 만으로는(STUDIO 사진 페이지 승인) 꺼진 채, 다시 실행해도 그 설정 그대로
+#           (키트 0.11.0 — PR #2 — 에서 cred set web 으로 켜진 것은 켜진 채: web.env 에 CRM_WEB_POSTS_HANDOFF=on 을 더함)
 #         g9-crm-studio(웹 시안 — MQ /studio)는 MQ 접속 정보가 들어올 때(bootstrap 의 g9crm cred import-mq) 켜짐
 # 설정 파일 중 /etc/g9-crm/erp.env(ERP 마감 원장 Google Drive 폴더 — sudo g9crm erp drive) · tg-send.env(Telegram 발송 —
 #   sudo g9crm tg send on|off) · studio-pages.env(고객 사진 페이지 — sudo g9crm studio pages on|off, 없으면 꺼짐)는 다시
@@ -25,7 +26,7 @@
 #   tg-token.env(봇 토큰) · tg-user.env(회사 Telegram 계정 세션 — g9-crm-tg-user 만 읽음)
 #   mq.env(MQ 접속 — /vector · /crm · /studio) · web.env(웹 함수 주소 · CRM_WEBHOOK_SECRET — 웹 시안 승인 · 웹 게시 인계,
 #   CRM_WEB_POSTS_HANDOFF=on|off — web-posts 켬 · 끔)
-# 정형 문구(키트 0.11.0): 마이그레이션 뒤 crm templates seed — 없는 유형만 v1 초안(승인 대기)으로 넣음, 있는 것은 그대로
+# 정형 문구(키트 0.12.0): 마이그레이션 뒤 crm templates seed — 없는 유형만 v1 초안(승인 대기)으로 넣음, 있는 것은 그대로
 #   (승인은 사람이: sudo g9crm templates approve <Txx|all>)
 #
 # Local testing (not for production): paths can be overridden through the environment (CRM_ROOT, ETC_DIR, BIN_DIR,
@@ -346,7 +347,7 @@ run_crm_with() {  # file… -- args…
 
 run_crm_as_service_user() { run_crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- "$@"; }
 
-# The boilerplate types' v1 texts (정형 문구, kit 0.11.0 - Q108): `crm templates seed` puts in the types that are not
+# The boilerplate types' v1 texts (정형 문구, kit 0.12.0 - Q108): `crm templates seed` puts in the types that are not
 # there yet, waiting for a person's approval (`g9crm templates approve`); types already there - approved, retired or
 # still waiting - are left as they are, so every run may do it. Right after the migrations. Its lines indented; a
 # failure is a "!!" line (the PC installer counts those) and the setup goes on - nothing is sent from a template that
@@ -503,7 +504,14 @@ install_units() {
     systemctl disable --now g9-crm-tg-worker >/dev/null 2>&1 || true
   fi
   # web release hand-off (PRD §3 D26): on only after `g9crm web-posts on` (CRM_WEB_POSTS_HANDOFF=on in web.env, kept
-  # by every run); `cred set web` alone - the STUDIO page approval on the admin screen - leaves it off
+  # by every run); `cred set web` alone - the STUDIO page approval on the admin screen - leaves it off. A web.env of
+  # kit 0.11.0 (PR #2) has no switch line: there `cred set web` turned the hand-off on, so it stays on - the line is
+  # added (the file otherwise as it is, root 0600) and `g9crm web-posts off` turns it off as usual
+  if [ -s "$CREDS/web.env" ] && ! grep -q '^CRM_WEB_POSTS_HANDOFF=' "$CREDS/web.env"; then
+    if [ -n "$(tail -c1 "$CREDS/web.env")" ]; then echo >>"$CREDS/web.env"; fi
+    echo 'CRM_WEB_POSTS_HANDOFF=on' >>"$CREDS/web.env"
+    echo "웹 게시 인계: 키트 0.11.0 에서 켜져 있던 그대로 켜 둡니다 (끄기: sudo g9crm web-posts off)"
+  fi
   if [ -s "$CREDS/web.env" ] && grep -qx 'CRM_WEB_POSTS_HANDOFF=on' "$CREDS/web.env"; then
     systemctl enable g9-crm-web-posts >/dev/null 2>&1
     systemctl restart g9-crm-web-posts

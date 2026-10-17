@@ -690,14 +690,11 @@ ALTER TABLE crm_dispatches
 CREATE INDEX crm_dispatches_send ON crm_dispatches (next_send_at) WHERE send_state IN ('queued', 'sending');
 `,
   },
-  // 007_deals (kit 0.7.0) and 007_web_posts (kit 0.6.2) were released from two branches with the same number. Both
-  // stay as they are: versions are recorded whole, so a database from either kit gets only the ones it lacks (kit 0.7.1).
-  // The same holds for 008_wa_onboarding (kit 0.8.0) and 008_web_drafts: kit 0.11.0 merged the web line (branch commit
-  // 897ff8d) after 011_buyers, taking kits 0.6.2 / 0.7.1 as never installed (PRD Q106's default), so these two run last
-  // and the next migration is 012. The branch's later c5a3a49 (PR #2, its own "kit 0.11.0") names these tables
-  // 012_web_posts / 013_web_drafts instead: a database that ran it stops here at CREATE TABLE crm_web_posts (PRD Q128).
+  // The web line (web posts hand-off, web drafts; kits 0.6.2 / 0.7.1 of branch claude/web-posts-handoff, never installed)
+  // joined the 0.10.0 line in kit 0.11.0 (PR #2, c5a3a49) as 012_web_posts / 013_web_drafts after 011_buyers. Their SQL
+  // stays exactly as 0.11.0 applied it; kit 0.12.0's changes to those tables are in 014_templates.
   {
-    version: "007_web_posts",
+    version: "012_web_posts",
     sql: `
 -- WhatsApp posts the G9 web platform handed to the CRM send gate (web/handoff.ts, PRD §3 D26, transfer X6): one row per
 -- (site, post) as fetched from postOutbox, what the CRM made of it and what it reported back with postResult. The row
@@ -716,9 +713,8 @@ CREATE TABLE crm_web_posts (
   -- DispatchApprovals: consent re-check, outbox in the same transaction)
   approval        text NOT NULL CHECK (approval IN ('crm', 'web-key')),
   -- queued: dispatches wait for a decision · approved: all decided, at least one approved (outbox; no sender yet) ·
-  -- rejected: every dispatch rejected · no-audience: nobody to send to · invalid: no https URL or no title ·
-  -- customer-page: the release of a customer's 1:1 page (a CRM request with crm_web_draft_links, kit 0.11.0): no ad
-  state           text NOT NULL CHECK (state IN ('queued', 'approved', 'rejected', 'no-audience', 'invalid', 'customer-page')),
+  -- rejected: every dispatch rejected · no-audience: nobody to send to · invalid: no https URL or no title
+  state           text NOT NULL CHECK (state IN ('queued', 'approved', 'rejected', 'no-audience', 'invalid')),
   audience_count  integer NOT NULL DEFAULT 0 CHECK (audience_count >= 0),  -- consented WhatsApp customers before the cap
   dispatch_count  integer NOT NULL DEFAULT 0 CHECK (dispatch_count >= 0),  -- dispatches planned (at most the cap)
   report_status   text CHECK (report_status IN ('accepted', 'skipped')),   -- never 'sent': the CRM has no WhatsApp sender
@@ -733,7 +729,7 @@ CREATE INDEX crm_web_posts_open ON crm_web_posts (fetched_at) WHERE NOT final;
 `,
   },
   {
-    version: "008_web_drafts",
+    version: "013_web_drafts",
     sql: `
 -- Web page drafts the CRM asked the STUDIO VM for over MQ /studio (studio/flow.ts, PRD §3 D27, transfer X7): one row per
 -- request id (32 lowercase hex = the message correlation id), what the chain reported (draft.started · data.received ·
@@ -774,9 +770,9 @@ CREATE INDEX crm_web_drafts_unsent ON crm_web_drafts (created_at) WHERE (status 
 `,
   },
   {
-    version: "012_templates",
+    version: "014_templates",
     sql: `
--- Boilerplate types (정형 문구, kit 0.11.0, messages/templates.ts): versioned, proposed until a person approves them
+-- Boilerplate types (정형 문구, kit 0.12.0, messages/templates.ts): versioned, proposed until a person approves them
 -- (Q108); one active version per type. Bodies hold {{variable}} slots, filled on the VM from their sources only.
 CREATE TABLE crm_templates (
   type_id     text NOT NULL CHECK (type_id ~ '^T[0-9]{2}$'),
@@ -823,6 +819,12 @@ CREATE TABLE crm_web_draft_links (
   PRIMARY KEY (request_id, customer_id)
 );
 CREATE INDEX crm_web_draft_links_customer ON crm_web_draft_links (customer_id);
+
+-- The release of a customer's 1:1 page (a CRM request with crm_web_draft_links, kit 0.12.0) is recorded with the state
+-- customer-page: no ad, no dispatches (web/handoff.ts). 012_web_posts created the check without it.
+ALTER TABLE crm_web_posts DROP CONSTRAINT crm_web_posts_state_check;
+ALTER TABLE crm_web_posts ADD CONSTRAINT crm_web_posts_state_check
+  CHECK (state IN ('queued', 'approved', 'rejected', 'no-audience', 'invalid', 'customer-page'));
 `,
   },
 ];

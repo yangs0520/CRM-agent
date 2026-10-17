@@ -1,5 +1,5 @@
 /**
- * The send gates of drafts (kit 0.11.0, docs/FILE_PHOTO_DM_REVIEW.md §4.4 · §5.5, PRD §3 D28): what every draft dispatch
+ * The send gates of drafts (kit 0.12.0, docs/FILE_PHOTO_DM_REVIEW.md §4.4 · §5.5, PRD §3 D28): what every draft dispatch
  * (kind draft - MESSAGE_DRAFT, BUYER_TG_DRAFT, TEMPLATE_DRAFT) must pass when it is written (cloud/bridge.ts), when it
  * is approved (v6/approvals.ts) and once more in the Telegram sender right before it goes (telegram/user/sender.ts):
  *

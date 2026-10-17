@@ -1,11 +1,11 @@
 /**
- * The v1 texts of the boilerplate types (정형 문구, kit 0.11.0, PRD §3 D28 · Q107 · Q108 · Q109 · Q110): written new
+ * The v1 texts of the boilerplate types (정형 문구, kit 0.12.0, PRD §3 D28 · Q107 · Q108 · Q109 · Q110): written new
  * (staff had no fixed texts, Q108), Korean and English (Q109), short and polite, no emoji, no sales talk. They are
  * seeded as `proposed`; nothing is sent with a type until a person approves its text (`crm templates approve`).
  *
  * Rules the texts keep (and the seed test checks):
  *   - every {{slot}} is a variable of the catalogue (templates.ts VARIABLES), and Korean and English use the same set
- *   - no text says a file is attached (sending files is kit 0.12.0); T03 · T09 speak of documents being prepared only
+ *   - no text says a file is attached (sending files is kit 0.13.0); T03 · T09 speak of documents being prepared only
  *   - the bank account appears only in T04 (from the ERP seller settings, never typed), with the warning that G9 never
  *     changes its bank details by message
  *   - T11 (a vehicle proposal with a STUDIO page link) carries the page address once and how to opt out of offers

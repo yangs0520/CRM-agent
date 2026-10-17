@@ -7,7 +7,7 @@
  * Any other dispatch without an inquiry (a web release hand-off, web/handoff.ts) is checked on its own channel: the
  * recipient's newest marketing / all consent record must not be a withdrawal, and for a web release (an ad nobody
  * asked for) it must be a grant with no marketing / all withdrawal on any channel at or after it (PRD §3 D26), and no
- * customer linked to the recipient's ERP buyer may have withdrawn from offers (buyerProposalWithdrawn - kit 0.11.0).
+ * customer linked to the recipient's ERP buyer may have withdrawn from offers (buyerProposalWithdrawn - kit 0.12.0).
  *
  * A message drafted on the Apps Script screen (kind draft, cloud/bridge.ts) follows the opt-out rule of the draft
  * itself (withdrawnCustomers, below) - the same function decides when the draft is written, when it is approved and
@@ -21,7 +21,7 @@
  * the send queue (send_state queued, next_send_at = the approval time) in the same transaction; while it is false the
  * approval is refused (SendUnavailableError) and the dispatch waits, or is rejected.
  *
- * Kit 0.11.0 (messages/gates.ts): a draft also passes the draft gates again at approval - the recipient still linked
+ * Kit 0.12.0 (messages/gates.ts): a draft also passes the draft gates again at approval - the recipient still linked
  * to the draft's buyer (data.buyer_code, none counts: a link made, moved or removed since refuses it, so the buyer-wide
  * opt-out above is that of the buyer linked now), no invisible character, no account number but G9's seller account,
  * no STUDIO address outside a page link, G9's seller settings and a type's ERP values unchanged (fingerprints), its
@@ -29,12 +29,19 @@
  * marketing rule (proposalWithdrawn, buyer-wide too). A draft
  * that carries G9's account is approved only with `confirmAccount` (the screen's "입금 계좌 = G9 계좌 확인" and the
  * admin page's checkbox); refusals are DraftGateError.
+ *
+ * A plan that carries a KOLON lot cannot be approved: KOLON photos and listings never go out (PRD §3 D27; METHOD 3 no
+ * longer puts them in a plan, this stops plans stored before that).
  */
 import { buyerProposalWithdrawn, ACCOUNT_CONFIRM_REQUIRED, BUYER_PROPOSAL_WITHDRAWN, draftGates, DraftGateError, isProposalDraft, PROPOSAL_WITHDRAWN, proposalWithdrawn } from "../messages/gates.js";
 import type { Queryable } from "../storage/db.js";
 import { CrmRepository, DispatchStateError, type DispatchRow, type OutboxMessage } from "../storage/repository.js";
 import { tgSendEnabledFromEnv } from "../telegram/config.js";
+import { isKolonLot } from "./lots.js";
 import { consentBlocks } from "./targeting.js";
+
+/** data.source of the dispatches the web release hand-off plans (web/handoff.ts). */
+export const WEB_RELEASE_SOURCE = "web-release";
 
 /** Why a Telegram draft or approval is refused while TG_SEND_ENABLED is false (the screens show it as is). */
 export const TG_SEND_REFUSED = "Telegram 발송이 꺼져 있습니다 — VM 에서 sudo g9crm tg send on";
@@ -83,12 +90,17 @@ export async function buyerWithdrawn(q: Queryable, buyerCode: string): Promise<b
  */
 export const telegramSendFromEnv: (env: Readonly<Record<string, string | undefined>>) => boolean = tgSendEnabledFromEnv;
 
-/** data.source of the dispatches the web release hand-off plans (web/handoff.ts). */
-export const WEB_RELEASE_SOURCE = "web-release";
-
 /** The recipient withdrew consent since the plan was made: reject it instead. */
 export class ConsentWithdrawnError extends Error {
   override name = "ConsentWithdrawnError";
+}
+
+/**
+ * The plan carries a KOLON lot: reject it instead. A ConsentWithdrawnError for its callers (the admin screen, the
+ * Apps Script bridge and the web hand-off show or act on it the same way: no approval, a reason in Korean).
+ */
+export class KolonLotError extends ConsentWithdrawnError {
+  override name = "KolonLotError";
 }
 
 /** The dispatch's channel cannot send on this VM (Telegram while TG_SEND_ENABLED is false): reject it, or turn sending on. */
@@ -99,7 +111,7 @@ export class SendUnavailableError extends Error {
 export interface Decider {
   by: string;
   note?: string | null;
-  /** The approver confirmed that the account in the draft is G9's (required when it carries one; kit 0.11.0). */
+  /** The approver confirmed that the account in the draft is G9's (required when it carries one; kit 0.12.0). */
   confirmAccount?: boolean;
 }
 
@@ -140,6 +152,11 @@ export class DispatchApprovals {
     // a Telegram dispatch approved while sending is off would wait for a sender that does not run
     if (row?.status === "pending_approval" && isTelegram(row) && !this.telegramSend) throw new SendUnavailableError(TG_SEND_REFUSED);
     const recipients = Array.isArray(row?.recipient_ids) ? row.recipient_ids.map(String) : [];
+    // a plan that carries a KOLON lot never goes out (PRD §3 D27), whatever else is true of it
+    if (row?.status === "pending_approval" && Array.isArray(row.lot_keys) && row.lot_keys.some((k) => isKolonLot(String(k)))) {
+      throw new KolonLotError("KOLON 출품이 든 발송입니다 — KOLON 사진 · 출품 정보는 밖으로 내보내지 않습니다(약관 제14조). 승인할 수 없습니다. 반려하세요");
+    }
+    // the inquiry behind a vehicle proposal (none for a screen draft, a web release or an inquiry id that does not resolve)
     const inquiry = row?.status === "pending_approval" && row.kind !== "draft" && typeof row.inquiry_id === "string" ? await this.repo.getInquiry(row.inquiry_id) : null;
     if (row?.status === "pending_approval" && row.kind === "draft") {
       // a message drafted on the screen: the draft's own opt-out rule, whatever the dispatch's times
@@ -173,7 +190,7 @@ export class DispatchApprovals {
         if (recipients.some((id) => withdrawn.has(id) && Date.parse(withdrawn.get(id)!) >= Date.parse(consents.get(id)!.at))) {
           throw new ConsentWithdrawnError("받는 사람이 다른 채널에서 수신을 거부했습니다 — 승인할 수 없습니다. 반려하세요");
         }
-        // a buyer is one person: an offers withdrawal of any customer linked to the recipient's ERP buyer (kit 0.11.0)
+        // a buyer is one person: an offers withdrawal of any customer linked to the recipient's ERP buyer (kit 0.12.0)
         const { rows: buyers } = await this.repo.db.query<{ buyer_code: string }>("SELECT DISTINCT buyer_code FROM crm_buyer_links WHERE customer_id = ANY($1::text[])", [recipients]);
         for (const b of buyers) if (await buyerProposalWithdrawn(this.repo.db, b.buyer_code)) throw new ConsentWithdrawnError(BUYER_AD_WITHDRAWN);
       }

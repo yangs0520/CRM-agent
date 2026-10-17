@@ -30,7 +30,7 @@ export function studioSendingEnabled(env: Env): boolean {
 export const STUDIO_OFF_TEXT = "웹 시안 보내기가 꺼져 있습니다 (CRM_STUDIO_ENABLED=0) — 요청 · 배포 알림을 MQ 로 보내지 않습니다";
 
 /**
- * STUDIO_CUSTOMER_PAGES (kit 0.11.0): customer photo pages - the screen's STUDIO_REQUEST and the admin screen's approval
+ * STUDIO_CUSTOMER_PAGES (kit 0.12.0): customer photo pages - the screen's STUDIO_REQUEST and the admin screen's approval
  * of a draft requested for a customer (crm_web_draft_links). It lives in /etc/g9-crm/studio-pages.env (0644 root,
  * written by `sudo g9crm studio pages on|off`, kept by the setup), loaded by the bridge (g9-crm-sync) and the admin
  * screen. true or 1 = on; unset or anything else = off, the default: today's STUDIO contract g9-studio/1 has one target,

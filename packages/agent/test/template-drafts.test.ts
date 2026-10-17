@@ -1,5 +1,5 @@
 /**
- * Kit 0.11.0 end to end on the VM (cloud/bridge.ts against a GCS mock and PGlite): TEMPLATE_DRAFT (the VM fills a type
+ * Kit 0.12.0 end to end on the VM (cloud/bridge.ts against a GCS mock and PGlite): TEMPLATE_DRAFT (the VM fills a type
  * from its sources and renders it - the screen sends references only; edits are checked like the render), the gates of
  * every draft (consent, buyer-wide, proposals, the bank account check, first contact), DISPATCH_APPROVE with
  * confirm_account, the ERP freshness check at approval and in the Telegram sender, MESSAGE_DRAFT's buyer_code,
@@ -85,7 +85,7 @@ let seq = 0;
 /** A screen request (unique id) and its answer after one pass. */
 async function ask(body: Record<string, unknown>, o: Partial<CloudBridgeOptions> = {}): Promise<{ id: string; ok: boolean; error?: string }> {
   const id = `req-0011-${String((seq += 1)).padStart(4, "0")}`;
-  gcs.put(`requests/${id}.json`, { schema_version: 1, id, actor: APPROVER, at: NOW.toISOString(), gs_version: "crm-0.11.0", ...body });
+  gcs.put(`requests/${id}.json`, { schema_version: 1, id, actor: APPROVER, at: NOW.toISOString(), gs_version: "crm-0.12.0", ...body });
   await pass(o);
   const done = gcs.json(`requests/${id}.done.json`) as { ok: boolean; error?: string } | null;
   return { id, ...(done ?? { ok: false, error: "(no answer)" }) };
@@ -270,7 +270,7 @@ describe("TEMPLATE_DRAFT", () => {
     expect(card(edited.id).notes[0]).toBe(`정형 문구 T10 v1 · 감사 · 답장 · EN · 고친 문구 — 담당자가 고른 정형 문구 (${BY})`);
     expect(await ask(T("T10", { body: "Hello {{contract_no}}" }))).toMatchObject({ ok: false, error: "고친 문구에 채우지 않은 자리({{)가 있습니다" });
     expect(await ask(T("T10", { body: "Hello {{buyer_name}}, {{company}} here" }))).toMatchObject({ ok: false, error: "고친 문구에 채우지 않은 자리({{)가 있습니다" });
-    // kit 0.11.0 (TEMPLATES-8): the screen leaves {{buyer_name}} to the VM - an edit that keeps the slot gets the VM's name
+    // kit 0.12.0 (TEMPLATES-8): the screen leaves {{buyer_name}} to the VM - an edit that keeps the slot gets the VM's name
     const slot = await ask(T("T10", { body: "Hello {{buyer_name}}, thank you again." }));
     expect(await dispatchOf(slot.id)).toMatchObject({ body: "Hello TEST BUYER, thank you again.", template: { edited: true } });
     // the slot kept and nothing else changed is no edit
@@ -331,7 +331,7 @@ describe("TEMPLATE_DRAFT", () => {
     for (const l of logs) expect(l).not.toMatch(/000-000|1111-222|Sorento|TEST BUYER/u);
   });
 
-  it("kit 0.11.0 review: a payment recorded on the contract does not stale a text without amounts (T03 · T05 fingerprint only their own columns)", async () => {
+  it("kit 0.12.0 review: a payment recorded on the contract does not stale a text without amounts (T03 · T05 fingerprint only their own columns)", async () => {
     await world();
     const t03 = await ask(T("T03", { erp_vids: ["V1"] }));
     expect(t03).toMatchObject({ ok: true });
@@ -395,7 +395,7 @@ describe("every draft: buyer_code, the buyer as one person, the account check, f
     expect(card(r.id)).toMatchObject({ first_contact: true });
     expect(card(r.id).notes).toContain(FIRST_CONTACT_NOTE);
     expect((gcs.json(STATE_FILES.customers) as CloudCustomers).customers.find((x) => x.customer_id === to)).toMatchObject({ first_contact: true });
-    // a type that answers the customer's message is not for a first contact (kit 0.11.0 review)
+    // a type that answers the customer's message is not for a first contact (kit 0.12.0 review)
     expect(await ask(T("T01", { customer_id: undefined, buyer_code: OTHER }))).toMatchObject({ ok: false, error: expect.stringMatching(/^처음 연락하는 고객입니다 — T01 인사/u) });
     expect(await ask(T("T02", { customer_id: undefined, buyer_code: OTHER }))).toMatchObject({ ok: false, error: expect.stringMatching(/^처음 연락하는 고객입니다 — T02/u) });
     // the contact's saved name is never buyer_name: the ERP buyer's name is
@@ -420,7 +420,7 @@ describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
     await lot("kcar|R1005|172|B|2002", "kcar|R1005|172|B|2002", "K Car", "MX123456");
   }
 
-  it("kit 0.11.0: customer pages off (STUDIO_CUSTOMER_PAGES, the default) - STUDIO_REQUEST refused with why, before anything is looked up, recorded or published; web_pages.json customer_pages says so; a page released before keeps its T11 link", async () => {
+  it("kit 0.12.0: customer pages off (STUDIO_CUSTOMER_PAGES, the default) - STUDIO_REQUEST refused with why, before anything is looked up, recorded or published; web_pages.json customer_pages says so; a page released before keeps its T11 link", async () => {
     await world();
     await lots();
     const off = { studio: studio({ pages: false }) };
@@ -545,7 +545,7 @@ describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
     expect((gcs.json(STATE_FILES.web_pages) as CloudWebPages).pages[0]).toMatchObject({ customers: [C, "CTG-kz000002"], sent_to: [C] });
   });
 
-  it("kit 0.11.0 review (STUDIO-1): a released page without a single photo (a VIS request gets G9's own photos only) - not sendable, T11 refused", async () => {
+  it("kit 0.12.0 review (STUDIO-1): a released page without a single photo (a VIS request gets G9's own photos only) - not sendable, T11 refused", async () => {
     await world();
     await lots();
     expect(await ask({ kind: "STUDIO_REQUEST", customer_id: C, vis: ["AB123456", "GL123456"] })).toMatchObject({ ok: true });
@@ -559,7 +559,7 @@ describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
     expect((gcs.json(STATE_FILES.web_pages) as CloudWebPages).pages[0]).toMatchObject({ request_id: rid, status: "released", vehicles: 2, photos: 0, sendable: false, unsendable: "no_photos" });
   });
 
-  it("kit 0.11.0 review (STUDIO-2): one customer's page at a time - another customer's request (or an admin one) waits until the open one is released, failed or expired; the same customer's newer request goes", async () => {
+  it("kit 0.12.0 review (STUDIO-2): one customer's page at a time - another customer's request (or an admin one) waits until the open one is released, failed or expired; the same customer's newer request goes", async () => {
     await world();
     await lots();
     await tgCustomer("CTG-kz000003", "7000000504", "Third");
@@ -589,7 +589,7 @@ describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
   });
 });
 
-describe("kit 0.11.0 review: the buyer link, STUDIO addresses, the seller account, ERP amounts and edits", () => {
+describe("kit 0.12.0 review: the buyer link, STUDIO addresses, the seller account, ERP amounts and edits", () => {
   const approve = (id: string, o: Record<string, unknown> = {}) => ask({ kind: "DISPATCH_APPROVE", dispatch_id: `draft-${id}`, ...o });
   const sender = () => new TgSender(db, new FakeApi(), { minGapSeconds: 0, dailyMax: 100, now: () => new Date(NOW.getTime() + 60_000), log: () => {}, sleep: async () => {} });
 

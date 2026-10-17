@@ -313,7 +313,7 @@ describe("hand-off pass", () => {
     expect((await webDispatches()).flatMap((d) => d.recipient_ids as string[]).sort()).toEqual(["C1", "C2", "C6"]);
   });
 
-  it("kit 0.11.0 review (STUDIO-5): a buyer is one person - a customer linked to a buyer whose other customer withdrew from offers gets no ad, and its web-key approval is refused", async () => {
+  it("kit 0.12.0 review (STUDIO-5): a buyer is one person - a customer linked to a buyer whose other customer withdrew from offers gets no ad, and its web-key approval is refused", async () => {
     await customer("W1", 1);
     await customer("W2", 2);
     await crm().upsertCustomer({ customer_id: "T1", name: "Test Buyer 1", channel: "telegram", created_at: "2026-10-01T00:00:00Z" });
@@ -339,7 +339,7 @@ describe("hand-off pass", () => {
     expect((await new WebPostRepository(db).audience()).map((m) => m.customer_id)).toEqual(["W2"]);
   });
 
-  it("kit 0.11.0 review (STUDIO-3): the release of a customer's 1:1 STUDIO page plans no ad - skipped as customer-page; a later release is planned as usual", async () => {
+  it("kit 0.12.0 review (STUDIO-3): the release of a customer's 1:1 STUDIO page plans no ad - skipped as customer-page; a later release is planned as usual", async () => {
     await customer("C1", 1);
     await consent("C1", "marketing", "granted", "2026-10-01T00:00:00Z");
     await crm().upsertCustomer({ customer_id: "T1", name: "Test Buyer 1", channel: "telegram", created_at: "2026-10-01T00:00:00Z" });
@@ -662,7 +662,7 @@ describe("approval screens", () => {
     expect(p.body).toBe(`[Реклама] G9 AUTO TRADERS\n${post.title}\n${post.url}\nОтветьте STOP, чтобы отписаться.`);
     expect(p.notes).toEqual(webReleaseNotes(d!));
     expect(p.notes[0]).toBe(`웹 게시 인계 — 사이트 ${SITE} · 릴리스 ${RELEASE} · 게시 p1 (웹 승인키로 공개된 페이지, 문의 없음)`);
-    // kit 0.11.0 review (SCREEN-6): marked as a web post notice on the card and the customer's dispatch - the screen
+    // kit 0.12.0 review (SCREEN-6): marked as a web post notice on the card and the customer's dispatch - the screen
     // names it 웹 게시 안내, not 차량 제시 (kind offer, no lots)
     expect(p).toMatchObject({ kind: "offer", web_post: true });
     expect(state.customers.dispatches.find((x) => x.dispatch_id === d!.dispatch_id)).toMatchObject({ kind: "offer", lots: 0, web_post: true });

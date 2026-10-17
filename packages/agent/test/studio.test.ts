@@ -296,7 +296,7 @@ describe("studio settings", () => {
     for (const v of [undefined, "", "1", "true", "yes"]) expect(studioSendingEnabled({ CRM_STUDIO_ENABLED: v }), String(v)).toBe(true);
   });
 
-  it("kit 0.11.0: STUDIO_CUSTOMER_PAGES (studio-pages.env) is on for true or 1 only - unset, false or a typo leave customer pages off; the reasons name what STUDIO does today and the command", () => {
+  it("kit 0.12.0: STUDIO_CUSTOMER_PAGES (studio-pages.env) is on for true or 1 only - unset, false or a typo leave customer pages off; the reasons name what STUDIO does today and the command", () => {
     for (const v of ["true", "1", " TRUE ", "True"]) expect(studioCustomerPagesFromEnv({ STUDIO_CUSTOMER_PAGES: v }), v).toBe(true);
     for (const v of [undefined, "", "false", "0", "yes", "on", "ture"]) expect(studioCustomerPagesFromEnv({ STUDIO_CUSTOMER_PAGES: v }), String(v)).toBe(false);
     for (const t of [CUSTOMER_PAGES_OFF_TEXT, CUSTOMER_PAGES_APPROVE_OFF]) {
@@ -304,7 +304,7 @@ describe("studio settings", () => {
     }
   });
 
-  it("kit 0.11.0: a request for a customer is refused while customer pages are off (nothing recorded, nothing published); an admin / CLI request is not affected", async () => {
+  it("kit 0.12.0: a request for a customer is refused while customer pages are off (nothing recorded, nothing published); an admin / CLI request is not affected", async () => {
     const published: string[] = [];
     const publisher = { publish: async (type: string) => void published.push(type) };
     await db.query(`INSERT INTO crm_customers (customer_id, channel, data) VALUES ('CTG-s0002', 'telegram', '{}')`);
@@ -956,12 +956,12 @@ describe("admin screen: 웹 시안", () => {
     expect(await everything()).not.toContain(KEY);
   });
 
-  it("kit 0.11.0 review (STUDIO-1 · STUDIO-3): a customer's 1:1 page says whom it is for and what its release does, needs the public-site box, and is never approved without a photo", async () => {
+  it("kit 0.12.0 review (STUDIO-1 · STUDIO-3): a customer's 1:1 page says whom it is for and what its release does, needs the public-site box, and is never approved without a photo", async () => {
     const id = await readyDraft(s, "d41");
     web.addApprover(APPROVER, KEY);
     await db.query(`INSERT INTO crm_customers (customer_id, channel, data) VALUES ('CTG-s0001', 'telegram', '{"name": "Test Buyer"}')`);
     await db.query("INSERT INTO crm_web_draft_links (request_id, customer_id, created_by) VALUES ($1, 'CTG-s0001', 'test')", [id]);
-    // kit 0.11.0: customer pages are off by default (STUDIO_CUSTOMER_PAGES): the customer and the reason instead of the
+    // kit 0.12.0: customer pages are off by default (STUDIO_CUSTOMER_PAGES): the customer and the reason instead of the
     // approval form, the approval refused (409) with nothing sent to the web - by the page and by the flow itself
     let res = await call("GET", `/web-drafts/${id}`);
     for (const t of ["Test Buyer (CTG-s0001)", CUSTOMER_PAGES_APPROVE_OFF, "data-customer-pages-off"]) expect(res.text).toContain(t);

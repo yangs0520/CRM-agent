@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, writeFileSync, cpSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,18 +19,75 @@ describe("migrations", () => {
   it("apply once and are recorded", async () => {
     expect(await migrate(db)).toEqual([]);
     const { rows } = await db.query<{ version: string }>("SELECT version FROM crm_schema_migrations");
-    expect(rows.map((r) => r.version)).toEqual(["001_init", "002_methods", "003_dispatch_approval", "004_whatsapp", "005_vis", "006_cloud_requests", "007_deals", "008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "007_web_posts", "008_web_drafts", "012_templates"]);
+    expect(rows.map((r) => r.version)).toEqual(["001_init", "002_methods", "003_dispatch_approval", "004_whatsapp", "005_vis", "006_cloud_requests", "007_deals", "008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "012_web_posts", "013_web_drafts", "014_templates"]);
     const ext = await db.query("SELECT 1 FROM pg_extension WHERE extname = 'vector'");
     expect(ext.rows).toHaveLength(1);
   });
 
-  it("bring a database from either line's kit up to date: 0.6.3 lacks 007_deals … 011_buyers, 0.10.0 lacks 007_web_posts · 008_web_drafts, neither has 012_templates", async () => {
-    for (const lacking of [["007_deals", "008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "012_templates"], ["007_web_posts", "008_web_drafts", "012_templates"]]) {
+  it("bring a database from any earlier kit up to date: 0.11.0 lacks 014_templates, 0.10.0 lacks 012_web_posts · 013_web_drafts too, 0.7.1 lacks 008_wa_onboarding … 011_buyers and 014", async () => {
+    for (const lacking of [["014_templates"], ["012_web_posts", "013_web_drafts", "014_templates"], ["008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "014_templates"]]) {
       const old = await openPglite();
       try {
         await migrate(old, MIGRATIONS.filter((m) => !lacking.includes(m.version)));
         expect(await migrate(old)).toEqual(lacking);
         expect(await migrate(old)).toEqual([]);
+      } finally {
+        await old.close();
+      }
+    }
+  });
+
+  // Kit 0.11.0 (PR #2, branch claude/web-posts-handoff c5a3a49) applied 001 … 011, 012_web_posts and 013_web_drafts with
+  // exactly this SQL. A version is recorded whole, so an edit to one of them would never reach a database that ran it:
+  // kit 0.12.0's changes to those tables are in 014_templates.
+  const KIT_0_11_0 = ["001_init", "002_methods", "003_dispatch_approval", "004_whatsapp", "005_vis", "006_cloud_requests", "007_deals", "008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "012_web_posts", "013_web_drafts"];
+
+  it("keeps the migrations kit 0.11.0 (c5a3a49) applied: the same 13 versions in its order, 012 · 013 with its SQL", () => {
+    const sha = (sql: string) => createHash("sha256").update(sql).digest("hex");
+    expect(MIGRATIONS.slice(0, 13).map((m) => m.version)).toEqual(KIT_0_11_0);
+    expect(MIGRATIONS.slice(13).map((m) => m.version)).toEqual(["014_templates"]);
+    expect(Object.fromEntries(MIGRATIONS.slice(11, 13).map((m) => [m.version, sha(m.sql)]))).toEqual({
+      "012_web_posts": "99d84c665f365692def6b687b010662ff6c091294c6d4f25288da41de41af96e",
+      "013_web_drafts": "2bf6041093eb2bc41a534e467930e01232514c2e62b4139756ee560229cb8191",
+    });
+  });
+
+  it("upgrades a kit 0.11.0 (c5a3a49) database with 014_templates only and a 0.10.0 one with 012 · 013 · 014 - its web posts and drafts kept, customer-page accepted, a page link to a draft made before the upgrade", async () => {
+    const cases = [
+      { kit: "0.11.0", applied: KIT_0_11_0, gets: ["014_templates"] },
+      { kit: "0.10.0", applied: KIT_0_11_0.slice(0, 11), gets: ["012_web_posts", "013_web_drafts", "014_templates"] },
+    ];
+    const REQ = "0123456789abcdef0123456789abcdef";
+    const post = (id: string, state: string) =>
+      old.query("INSERT INTO crm_web_posts (site_id, post_id, url, title, fetched_at, approval, state) VALUES ('g9-web', $1, 'https://g9.example/p', 'Page', now(), 'crm', $2)", [id, state]);
+    const draft = () =>
+      old.query("INSERT INTO crm_web_drafts (request_id, site_id, reason, ref, requested_by, status, created_at, updated_at) VALUES ($1, 'g9-web', 'manual', '{\"stockIds\": [\"NA123456\"]}', 'kim', 'ready', now(), now())", [REQ]);
+    let old!: Db;
+    for (const c of cases) {
+      old = await openPglite();
+      try {
+        expect(await migrate(old, MIGRATIONS.filter((m) => c.applied.includes(m.version)))).toEqual(c.applied);
+        await old.query("INSERT INTO crm_customers (customer_id, channel, data) VALUES ('C1', 'whatsapp', '{}')");
+        // what kit 0.11.0 stored before the upgrade: a web post and a ready draft
+        if (c.kit === "0.11.0") {
+          await post("P1", "queued");
+          await draft();
+          await expect(post("P0", "customer-page")).rejects.toThrow(); // 0.11.0's check has no customer-page
+        }
+        expect([c.kit, await migrate(old)]).toEqual([c.kit, c.gets]);
+        expect(await migrate(old)).toEqual([]);
+        if (c.kit === "0.10.0") await draft();
+        // the 0.11.0 rows are still there; the state check now takes customer-page and still refuses anything else
+        if (c.kit === "0.11.0") expect((await old.query("SELECT post_id, state FROM crm_web_posts")).rows).toEqual([{ post_id: "P1", state: "queued" }]);
+        await post("P2", "customer-page");
+        await expect(post("P3", "sent")).rejects.toThrow();
+        // 014's page links reference crm_web_drafts (013): to the existing draft yes, to an unknown request no
+        await old.query("INSERT INTO crm_web_draft_links (request_id, customer_id, created_by) VALUES ($1, 'C1', 'kim')", [REQ]);
+        await expect(old.query("INSERT INTO crm_web_draft_links (request_id, customer_id, created_by) VALUES ($1, 'C1', 'kim')", ["f".repeat(32)])).rejects.toThrow();
+        expect((await old.query("SELECT count(*)::int AS n FROM crm_templates")).rows).toEqual([{ n: 0 }]);
+        expect((await old.query("SELECT 1 FROM information_schema.columns WHERE table_name = 'crm_erp_contracts' AND column_name = 'currency'")).rows).toHaveLength(1);
+        const { rows } = await old.query<{ version: string }>("SELECT version FROM crm_schema_migrations ORDER BY version");
+        expect(rows.map((r) => r.version)).toEqual([...KIT_0_11_0, "014_templates"].sort());
       } finally {
         await old.close();
       }
@@ -48,7 +106,7 @@ describe("VIS and 재고번호 (PRD §3 D15, Q34)", () => {
       await row("L1", { vehicle_id: "L1", ...lot, auction_result: "won", vis: "NA123456" });
       await row("L2", { vehicle_id: "L2", ...lot, auction_result: "upcoming" });
       await row("L3", { vehicle_id: "L3", ...lot, auction_result: "won", vis: "12가3456" }); // never a plate
-      expect(await migrate(old)).toEqual(["005_vis", "006_cloud_requests", "007_deals", "008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "007_web_posts", "008_web_drafts", "012_templates"]);
+      expect(await migrate(old)).toEqual(["005_vis", "006_cloud_requests", "007_deals", "008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "012_web_posts", "013_web_drafts", "014_templates"]);
       const { rows } = await old.query<{ vehicle_id: string; vis: string | null; stock_no: string | null }>("SELECT vehicle_id, vis, stock_no FROM crm_lots ORDER BY vehicle_id");
       expect(rows).toEqual([
         { vehicle_id: "L1", vis: "NA123456", stock_no: "NA123456" },

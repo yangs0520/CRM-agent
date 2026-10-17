@@ -144,7 +144,7 @@ const SILENT_HINT = "STUDIO VM · 수집기 · MQ 를 확인하세요. CRM 쪽 �
  * approveReviewed). Every page's address is the site's own (liveUrl), so the links already sent to customers show this
  * page from then on too - the CRM cannot change a link already sent (a per-request address needs STUDIO). The approver
  * checks a box for it (confirm_public); the CRM does not hand its WhatsApp post on as an ad (web/handoff.ts customer-page).
- * Kit 0.11.0: customer pages are off by default (STUDIO_CUSTOMER_PAGES - studio/settings.ts); while off, such a draft
+ * Kit 0.12.0: customer pages are off by default (STUDIO_CUSTOMER_PAGES - studio/settings.ts); while off, such a draft
  * shows the reason instead of the approval form and its approval is refused (409).
  */
 export const CUSTOMER_PAGE_WARN =

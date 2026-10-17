@@ -15,7 +15,7 @@
  *
  * The buyer's Telegram (where BUYER_TG_DRAFT writes, buyers/link.ts telegramCustomerForBuyer): its matched contact or
  * a Telegram customer linked to it - never a contact whose CRM customer a person linked to another buyer or unlinked;
- * with that customer's [최초 연락] mark and language (kit 0.11.0), as customers.json lists only recent customers.
+ * with that customer's [최초 연락] mark and language (kit 0.12.0), as customers.json lists only recent customers.
  *
  * Stock days and the stock band are given only for contracted vehicles not shipped - and not for a closed (종결)
  * contract, whose vehicle is no longer contracted - counted as the import counts them (erp/ledger.ts stockDays and
@@ -74,7 +74,7 @@ export interface CloudBuyerContract {
   /** "P/I", "정식 01차" … or null. */
   doc: string | null;
   /**
-   * Kit 0.11.0: the contract currency of the ERP document (KRW · USD · EUR …) when the mirror has one - T04's amount
+   * Kit 0.12.0: the contract currency of the ERP document (KRW · USD · EUR …) when the mirror has one - T04's amount
    * is stated in it (messages/templates.ts erpValues); absent otherwise.
    */
   currency?: string;
@@ -113,7 +113,7 @@ export interface CloudBuyer {
   /** The first ERP phone that parses, "+digits" (wa.me). */
   whatsapp: string | null;
   /**
-   * The buyer's Telegram user: its matched contact, else a linked Telegram customer. Kit 0.11.0: what the screen's
+   * The buyer's Telegram user: its matched contact, else a linked Telegram customer. Kit 0.12.0: what the screen's
    * composer needs of that customer when customers.json does not list it (quiet for more than 14 days) - first_contact
    * (messages/gates.ts firstContacts; true when the draft is to make the customer) and its language (null without one).
    */
@@ -220,7 +220,7 @@ export function ageBands(v: unknown): AgeBands {
   return { watch: pick("watch"), long: pick("long"), bad: pick("bad") };
 }
 
-// contractUnpaid, ContractRow and CONTRACT_COLUMNS live with the mirror (erp/buyers.ts, kit 0.11.0 - the templates read
+// contractUnpaid, ContractRow and CONTRACT_COLUMNS live with the mirror (erp/buyers.ts, kit 0.12.0 - the templates read
 // them too); re-exported here for the screen files
 export { contractUnpaid, CONTRACT_COLUMNS, type ContractRow };
 

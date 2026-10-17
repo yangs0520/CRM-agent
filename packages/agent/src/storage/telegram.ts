@@ -823,7 +823,7 @@ export class TelegramRepository {
 
   /**
    * Queue attachments of a logged message; an (message, idx) already queued is kept. Returns how many were added.
-   * `skip` (kit 0.11.0): recorded metadata-only, never downloaded - the attachments of the company account's own
+   * `skip` (kit 0.12.0): recorded metadata-only, never downloaded - the attachments of the company account's own
    * messages (echoes: staff on the app, the account's automatic messages, the CRM's sends).
    */
   async addMedia(rows: readonly TgMediaInput[], q: Queryable = this.db, opts: { skip?: boolean } = {}): Promise<number> {
@@ -843,7 +843,7 @@ export class TelegramRepository {
    * An edit replaced the message's attachment: the (message, idx) row takes the new file and is due at once (pending,
    * both attempt counts 0, the earlier object name, sha256 and size cleared); a row not queued yet is added. Only when
    * the file_unique_id differs - the same file needs no new copy. The earlier object stays in the bucket. True when queued.
-   * `skip`: the new file is recorded metadata-only (an echo's attachment, kit 0.11.0).
+   * `skip`: the new file is recorded metadata-only (an echo's attachment, kit 0.12.0).
    */
   async replaceMedia(r: TgMediaInput, q: Queryable = this.db, opts: { skip?: boolean } = {}): Promise<boolean> {
     const { rows } = await q.query<{ id: string }>(
@@ -931,7 +931,7 @@ export class TelegramRepository {
 
   /**
    * Pending attachments of the company account's own messages (echoes - queued by an earlier kit) become skipped
-   * without an attempt: echo attachments are metadata-only (kit 0.11.0). Returns the count.
+   * without an attempt: echo attachments are metadata-only (kit 0.12.0). Returns the count.
    */
   async skipEchoMedia(): Promise<number> {
     const { rows } = await this.db.query<{ n: number }>(

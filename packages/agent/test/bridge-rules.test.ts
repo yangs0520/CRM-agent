@@ -134,7 +134,7 @@ describe("a buyer is one person across channels", () => {
     request("buyerAppr001", { kind: "DISPATCH_APPROVE", dispatch_id: "draft-buyerDraft02" });
     await pass();
     expect(answer("buyerAppr001")).toBe("이 바이어(다른 채널의 고객)가 수신을 거부했습니다 — 승인할 수 없습니다. 반려하세요");
-    // kit 0.11.0: a draft straight to the Telegram customer carries its buyer's code too - the buyer-wide opt-out applies
+    // kit 0.12.0: a draft straight to the Telegram customer carries its buyer's code too - the buyer-wide opt-out applies
     request("plainDraft01", { kind: "MESSAGE_DRAFT", customer_id: KZ_TG, text: "Hello" });
     await pass();
     expect(answer("plainDraft01")).toBe(BUYER_WITHDRAWN);

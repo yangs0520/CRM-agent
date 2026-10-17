@@ -7,7 +7,7 @@
  *   crm_erp_buyers     the buyers of the last ok import (code, ISO, name, phone, messenger, e-mail, E.164 phones, aliases)
  *   crm_erp_contracts  its contracts (number, dates, model, year, VIN last 6, amounts, received, status, document)
  *
- *   crm_erp_seller     kit 0.11.0 (Q110): G9's own seller settings of that ledger (name, bank, account, beneficiary,
+ *   crm_erp_seller     kit 0.12.0 (Q110): G9's own seller settings of that ledger (name, bank, account, beneficiary,
  *                      SWIFT) and the account's digits; when the digits differ from the previous import's, the time and
  *                      the previous last four digits - the only account a message may carry (정형 문구 T04)
  *
@@ -90,7 +90,7 @@ export interface ErpMirrorStatus {
   seller?: ErpSellerStatus | null;
 }
 
-/** G9's seller settings as the CRM keeps them (crm_erp_seller, kit 0.11.0). */
+/** G9's seller settings as the CRM keeps them (crm_erp_seller, kit 0.12.0). */
 export interface ErpSellerRow extends ErpSeller {
   /** The account's digits only ("" without an account). */
   account_digits: string;

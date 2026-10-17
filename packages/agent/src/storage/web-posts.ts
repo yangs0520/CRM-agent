@@ -1,5 +1,5 @@
 /**
- * crm_web_posts (migration 007_web_posts): the WhatsApp posts the G9 web platform handed to the CRM send gate and what
+ * crm_web_posts (migration 012_web_posts): the WhatsApp posts the G9 web platform handed to the CRM send gate and what
  * the CRM reported back (web/handoff.ts, PRD §3 D26). The row holds the page's address, title and caption; recipients
  * live in the post's crm_dispatches rows (data.source "web-release") and only their count leaves the CRM.
  */
@@ -121,7 +121,7 @@ export class WebPostRepository {
   }
 
   /**
-   * Whether a post created at `postedAt` belongs to the release of a customer's 1:1 page (kit 0.11.0): a CRM request of
+   * Whether a post created at `postedAt` belongs to the release of a customer's 1:1 page (kit 0.12.0): a CRM request of
    * the site with crm_web_draft_links, requested before the post and released by the post's time (its approval at
    * most two minutes later - the web writes the posts in the release's own transaction, before it answers the CRM), or
    * being approved / refused with an unknown outcome and not expired (a release may have happened). g9-studio/1 has the

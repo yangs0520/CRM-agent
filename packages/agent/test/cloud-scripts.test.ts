@@ -24,7 +24,7 @@
  *   the account shown before the service starts, an old session replaced only after that, one run at a time, a full
  *   disk on a private tmpfs), cred clear tg-user, tg send / contacts / user - each with only the credential files it may
  *   read, the session commands as their own account (a fake runuser records it; once through the real one as nobody),
- *   and never a session, an api hash or a phone number on the terminal; 0.11.0: templates list / seed / approve / retire
+ *   and never a session, an api hash or a phone number on the terminal; 0.12.0: templates list / seed / approve / retire
  *   (the type checked and the decider's name asked before crm runs), the status lines [정형 문구] and [STUDIO] (the
  *   studio service's file), the ledger's four lines, and the merged web line - cred set web, web-approval, web-sync,
  *   studio, studio-sync, log web-posts | studio - each with only the files it needs; setup's seed_templates;
@@ -145,7 +145,7 @@ const TG_USER_FILE = `TG_USER_API_ID=${TG_API_ID}\nTG_USER_API_HASH=${TG_API_HAS
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 // a made-up Google Drive folder ID (the ERP's day-close ledger folder)
 const FOLDER = "1AbCdEfGhIjKlMnOpQrStUvWxYz012345";
-// kit 0.11.0: the [STUDIO] line under status while customer pages are off (studio pages - the default)
+// kit 0.12.0: the [STUDIO] line under status while customer pages are off (studio pages - the default)
 const PAGES_OFF_LINE =
   "  고객 사진 페이지 꺼짐 — 지금 STUDIO 는 공개 홍보 사이트를 덮어쓰고 자동 게시됨 · 경매장 사진 없음: 화면의 [사진 페이지 요청]은 VM 이 거절, 관리 화면에서 고객 시안은 승인 안 함 (STUDIO 쪽 변경 뒤 sudo g9crm studio pages on)";
 
@@ -539,7 +539,7 @@ describe("systemd units", () => {
       "-/srv/g9-crm/.creds/mq.env",
     ]);
     // the admin screen's 웹 시안 page: MQ /studio (requests) and the web functions + secret (crmApproveDraft); the
-    // customer pages switch (kit 0.11.0: a customer's draft is approved only while it is on)
+    // customer pages switch (kit 0.12.0: a customer's draft is approved only while it is on)
     expect(values(unit("g9-crm-admin.service"), "EnvironmentFile")).toEqual([
       "/etc/g9-crm/crm.env",
       "-/etc/g9-crm/tg-send.env",
@@ -598,7 +598,7 @@ describe("systemd units", () => {
       expect([f, /\btg-user\.env\b/u.test(u)]).toEqual([f, f === "g9-crm-tg-user.service"]);
       expect([f, files.includes("erp.env")]).toEqual([f, f === "g9-crm-sync.service"]);
       expect([f, files.includes("tg-send.env")]).toEqual([f, ["g9-crm-sync.service", "g9-crm-admin.service", "g9-crm-tg-user.service"].includes(f)]);
-      // the customer pages switch where requests are taken (bridge) and drafts approved (admin) - kit 0.11.0
+      // the customer pages switch where requests are taken (bridge) and drafts approved (admin) - kit 0.12.0
       expect([f, files.includes("studio-pages.env")]).toEqual([f, ["g9-crm-sync.service", "g9-crm-admin.service"].includes(f)]);
     }
   });
@@ -1009,7 +1009,7 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
     }
   });
 
-  it("install_units installs all nine units and turns each service on only with its credential files (Telegram: secret + ingest role, token; the company account: its session, made root-only 0600 - last; web posts: web.env; web drafts: mq.env)", () => {
+  it("install_units installs all nine units and turns each service on only with its credential files (Telegram: secret + ingest role, token; the company account: its session, made root-only 0600 - last; web posts: web.env with its switch on, or kit 0.12.0's web.env; web drafts: mq.env)", () => {
     const root = tmp("g9-install-units-");
     try {
       const bin = join(root, "bin");
@@ -1058,15 +1058,31 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
       expect(readFileSync(join(creds, "tg-user.env"), "utf8")).toBe(TG_USER_FILE);
       rmSync(join(creds, "tg-user.env"));
       expect(install().slice(-1)).toEqual(off("g9-crm-tg-user"));
-      // the web functions' address and secret alone (cred set web - the STUDIO page approval): the hand-off stays off,
-      // switch missing or off; web-posts on (CRM_WEB_POSTS_HANDOFF=on) turns it on, every run (kit 0.11.0 review
+      // the web functions' address and secret (cred set web - the STUDIO page approval) with the switch off: the
+      // hand-off stays off; web-posts on (CRM_WEB_POSTS_HANDOFF=on) turns it on, every run (kit 0.12.0 review
       // OPERATIONS-5); the MQ credentials (import-mq): the drafts
-      writeFileSync(join(creds, "web.env"), "CRM_WEB_FUNCTIONS_URL=https://asia-northeast3-g9test.cloudfunctions.net\n");
-      expect(install().slice(-3)).toEqual([...webOff, ...off("g9-crm-tg-user")]);
       writeFileSync(join(creds, "web.env"), "CRM_WEB_FUNCTIONS_URL=https://asia-northeast3-g9test.cloudfunctions.net\nCRM_WEB_POSTS_HANDOFF=off\n");
       expect(install().slice(-3)).toEqual([...webOff, ...off("g9-crm-tg-user")]);
       writeFileSync(join(creds, "web.env"), "CRM_WEB_FUNCTIONS_URL=https://asia-northeast3-g9test.cloudfunctions.net\nCRM_WEB_POSTS_HANDOFF=on\n");
       expect(install().slice(-4)).toEqual([...on("g9-crm-web-posts"), ...off("g9-crm-studio"), ...off("g9-crm-tg-user")]);
+      // a web.env of kit 0.11.0 (PR #2, c5a3a49) has no switch line - there cred set web turned the hand-off on: it
+      // stays on and the line is added (the rest of the file as it was, a last line without a newline too, 0600); from
+      // then on the line decides (web-posts off -> off)
+      const v011 = "CRM_WEB_FUNCTIONS_URL=https://asia-northeast3-g9test.cloudfunctions.net\nCRM_WEB_POSTS_APPROVAL=crm";
+      for (const file of [v011, `${v011}\n`]) {
+        writeFileSync(join(creds, "web.env"), file, { mode: 0o600 });
+        rmSync(join(root, "systemctl.log"), { force: true });
+        const r = setupLib("install_units", env);
+        expect([r.code, r.stderr]).toEqual([0, ""]);
+        expect(r.stdout).toContain("웹 게시 인계: 키트 0.11.0 에서 켜져 있던 그대로 켜 둡니다 (끄기: sudo g9crm web-posts off)\n");
+        expect(readFileSync(join(root, "systemctl.log"), "utf8").trim().split("\n").slice(-4)).toEqual([...on("g9-crm-web-posts"), ...off("g9-crm-studio"), ...off("g9-crm-tg-user")]);
+        expect([readFileSync(join(creds, "web.env"), "utf8"), mode(join(creds, "web.env"))]).toEqual([`${v011}\nCRM_WEB_POSTS_HANDOFF=on\n`, 0o600]);
+        expect(install().slice(-4)).toEqual([...on("g9-crm-web-posts"), ...off("g9-crm-studio"), ...off("g9-crm-tg-user")]);
+        expect(readFileSync(join(creds, "web.env"), "utf8")).toBe(`${v011}\nCRM_WEB_POSTS_HANDOFF=on\n`);
+      }
+      writeFileSync(join(creds, "web.env"), `${v011}\nCRM_WEB_POSTS_HANDOFF=off\n`);
+      expect(install().slice(-3)).toEqual([...webOff, ...off("g9-crm-tg-user")]);
+      writeFileSync(join(creds, "web.env"), "CRM_WEB_FUNCTIONS_URL=https://asia-northeast3-g9test.cloudfunctions.net\nCRM_WEB_POSTS_HANDOFF=on\n");
       writeFileSync(join(creds, "mq.env"), "CRM_AMQP_CA=/etc/g9-crm/mq-ca.pem\n");
       expect(install().slice(-5)).toEqual([...on("g9-crm-web-posts"), ...on("g9-crm-studio"), ...off("g9-crm-tg-user")]);
       for (const f of ["web.env", "mq.env"]) expect([f, mode(join(creds, f))]).toEqual([f, 0o600]);
@@ -1412,7 +1428,7 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
     }
   });
 
-  it.skipIf(!isRoot)("seed_templates (kit 0.11.0): crm templates seed as the service account with crm.env and db.env only, right after the migration and its grants - its lines indented, a failure one '!!' line, and the setup goes on", () => {
+  it.skipIf(!isRoot)("seed_templates (kit 0.12.0): crm templates seed as the service account with crm.env and db.env only, right after the migration and its grants - its lines indented, a failure one '!!' line, and the setup goes on", () => {
     const root = tmp("g9-seed-");
     try {
       const etc = join(root, "etc");
@@ -1882,7 +1898,7 @@ case "$1" in
     else echo "[Telegram 계정(MTProto)] 연결됨 · G9 Test @g9_test_co · 사용자 ID …0001"; fi; exit 0 ;;
   tg-contacts-sync) echo "연락처 다시 읽기를 요청했습니다 — 실행 중인 g9-crm-tg-user 가 몇 초 안에 읽습니다(확인: sudo g9crm tg user)"; exit 0 ;;
   templates)
-    # kit 0.11.0 (Part B's crm templates): the exact arguments, one per line; list prints the summary line first
+    # kit 0.12.0 (Part B's crm templates): the exact arguments, one per line; list prints the summary line first
     printf '%s\\n' "$@" > "$D/tpl.argv"
     case "$(act tpl)" in
       ok) case "\${2:-}" in
@@ -1992,7 +2008,7 @@ esac
     lib: (fn: string) => bash(`set -euo pipefail; source "$G9CRM"; ${fn}`, { ...env, G9CRM_LIB: "1", G9CRM }),
     /** kit 0.10.0: how each new crm command answers (see the stub), and what it recorded */
     act: (file: "erpaccount" | "erpcheck" | "erpimport" | "loginmode" | "whoami" | "logout" | "tpl", m: string) => writeFileSync(join(stub, file), m),
-    /** kit 0.11.0: the summary line `crm templates list` prints first (default: 사용 중 0종 · 승인 대기 11종) */
+    /** kit 0.12.0: the summary line `crm templates list` prints first (default: 사용 중 0종 · 승인 대기 11종) */
     setTemplatesSummary: (line: string) => writeFileSync(join(stub, "tplsummary"), `${line}\n`),
     /** the studio service's status file (/run/g9-crm-studio/status.json on the VM) */
     studioStatusFile: join(root, "run-studio/status.json"),
@@ -3443,7 +3459,7 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
     }
   });
 
-  it("kit 0.11.0 studio pages [on|off]: off by default; on shows STUDIO's four limits and takes only a typed yes; studio-pages.env (0644) written next to it, the bridge and the admin screen restarted; off writes false; sync loads the file; anything else refused before anything changes", () => {
+  it("kit 0.12.0 studio pages [on|off]: off by default; on shows STUDIO's four limits and takes only a typed yes; studio-pages.env (0644) written next to it, the bridge and the admin screen restarted; off writes false; sync loads the file; anything else refused before anything changes", () => {
     const vm = fakeVm();
     try {
       const file = join(vm.etc, "studio-pages.env");
@@ -3550,7 +3566,7 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
         "[Telegram 계정(MTProto)] 세션 있음 · 발송 켜짐 (sudo g9crm tg send · tg user)\n" +
           "  연결됨 · G9 Test @g9_test_co · 사용자 ID …0001 · 연락처 저장 3\n  발송 꺼짐(sudo g9crm tg send on) · 보낼 차례 0\n  오류: 없음\n" +
           "[ERP 접속 포인트]\n  line1\n  line2\n  line3\n" +
-          // kit 0.11.0: up to four ledger lines (the seller's account - last four digits - among them), then the templates
+          // kit 0.12.0: up to four ledger lines (the seller's account - last four digits - among them), then the templates
           `[ERP 원장] Google Drive 폴더 ${FOLDER} · 자동 읽기 (공유 대상 · 끄기: sudo g9crm erp drive)\n  erp1\n  erp2\n  erp3\n  erp4\n` +
           "[정형 문구] 사용 중 0종 · 승인 대기 11종\n  승인 대기 문구 읽기: sudo g9crm templates → 승인: sudo g9crm templates approve <Txx|all> (화면에는 사용 중인 것만)\n\n[자격 증명]\n",
       );
@@ -3603,7 +3619,7 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
     }
   });
 
-  // ---------------------------------------------------------------- kit 0.11.0: boilerplate texts, STUDIO, the web line
+  // ---------------------------------------------------------------- kit 0.12.0: boilerplate texts, STUDIO, the web line
 
   const TEMPLATES_USAGE = "sudo g9crm templates [list [--all]] | templates seed | templates approve <Txx|all> | templates retire <Txx>\n";
 
@@ -3630,7 +3646,7 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
           "  문구(ko · en)와 변수는 먼저 sudo g9crm templates 로 읽으세요. 그만두기: 빈 줄 Enter 또는 Ctrl+C\n" +
           "승인함: T03 v1 — 사용 중\n",
       );
-      // one argument --by=<name> (kit 0.11.0 review OPERATIONS-3: a name starting with '-' reaches crm as typed)
+      // one argument --by=<name> (kit 0.12.0 review OPERATIONS-3: a name starting with '-' reaches crm as typed)
       expect(argv()).toEqual(["templates", "approve", "T03", "--by=Kim Test 김"]);
       expect(vm.g9crm("templates approve ALL", "Kim Test\n").stdout).toContain("정형 문구 승인: 승인 대기인 모든 유형 — ");
       expect(argv()).toEqual(["templates", "approve", "all", "--by=Kim Test"]);
@@ -3703,7 +3719,7 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       expect(block().split("\n")[0]).toBe("[정형 문구] 사용 중 3종 · 승인 대기 8종");
       vm.setTemplatesSummary("정형 문구: 사용 중 0종 · 승인 대기 0종");
       expect(block()).toBe("[정형 문구] 사용 중 0종 · 승인 대기 0종\n  정형 문구가 없습니다 — sudo g9crm templates seed\n");
-      // kit 0.11.0 review (OPERATIONS-2): types taken out of use are not "none seeded" - counted, and how one comes back
+      // kit 0.12.0 review (OPERATIONS-2): types taken out of use are not "none seeded" - counted, and how one comes back
       vm.setTemplatesSummary(templatesSummary({ active: 0, proposed: 0, stopped: 11 }));
       expect(block()).toBe("[정형 문구] 사용 중 0종 · 승인 대기 0종 · 사용 중지 11종\n  사용 중지한 유형 다시 쓰기: sudo g9crm templates approve <Txx> (하나씩 — 유형은 sudo g9crm templates 에 나옴)\n");
       vm.setTemplatesSummary(templatesSummary({ active: 9, proposed: 1, stopped: 1 }));
@@ -3734,7 +3750,7 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
         const out = r.stdout;
         return out.slice(out.indexOf("[웹 게시 인계]"), out.indexOf("[발송]"));
       };
-      // kit 0.11.0: the first [STUDIO] line ends with the customer pages switch, off by default with a line saying why
+      // kit 0.12.0: the first [STUDIO] line ends with the customer pages switch, off by default with a line saying why
       expect(lines()).toBe(
         "[웹 게시 인계] 꺼짐 — 켜기: sudo g9crm cred set web → sudo g9crm web-posts on\n" +
           "[STUDIO] 꺼짐 — MQ 접속 정보 없음 (Cloud Shell 에서 bootstrap.sh 다시 실행 — MQ /studio 와 접속 정보를 옮김) · 고객 사진 페이지 꺼짐\n" +
@@ -3827,7 +3843,7 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       const set = vm.g9crm("cred set web", `${url}/\n${secret}\n`);
       expect([set.code, set.stderr]).toEqual([0, ""]);
       expect(set.stdout).not.toContain(secret);
-      // cred set web is the STUDIO page approval: the hand-off stays off until web-posts on (kit 0.11.0 review OPERATIONS-5)
+      // cred set web is the STUDIO page approval: the hand-off stays off until web-posts on (kit 0.12.0 review OPERATIONS-5)
       expect(set.stdout).toContain(`저장했습니다 — ${url.slice(8)} · 관리 화면 '웹 시안'의 STUDIO 사진 페이지 승인(승인키)을 이 값으로 합니다 — 확인: sudo g9crm status 의 [STUDIO]\n`);
       expect(set.stdout).toContain("웹 게시 인계(웹이 공개한 WhatsApp 게시 → CRM 발송 승인 대기열)는 꺼진 채입니다 — 쓸 때만 sudo g9crm web-posts on (설치를 다시 해도 그대로)\n");
       expect(readFileSync(webEnv, "utf8")).toBe(`CRM_WEB_FUNCTIONS_URL=${url}\nCRM_WEBHOOK_SECRET=${secret}\nCRM_WEB_POSTS_APPROVAL=crm\nCRM_WEB_POSTS_HANDOFF=off\n`);
@@ -4064,12 +4080,12 @@ describe.skipIf(!JQ)("bootstrap.sh with a fake gcloud", () => {
       expect(r.stdout).toContain("    ② sudo g9crm cred set telegram          봇 토큰(화면에 안 보임) → 그 봇 확인 · yes → 웹훅 비밀 값 · 웹훅 등록까지 — 토큰 · 비밀 값 있음\n");
       expect(r.stdout).not.toContain("— 등록됨\n    ③");
       expect(r.stdout).toContain("\n  공개 주소가 바뀌면 설치가 웹훅을 다시 등록합니다 — 확인: sudo g9crm status 의 [Telegram 연결]\n");
-      // kit 0.11.0: web.env is optional (the STUDIO page approval, the web posts hand-off) - its own line, never "missing"
+      // kit 0.12.0: web.env is optional (the STUDIO page approval, the web posts hand-off) - its own line, never "missing"
       expect(r.stdout).toContain("자격 증명: (WhatsApp · Telegram · 웹 함수 외) 모두 등록됨 — sudo g9crm status 로 확인");
       expect(r.stdout).not.toContain("아직 없는 것");
       expect(r.stdout).toContain("\n웹 함수 연결(선택 — STUDIO 사진 페이지 승인 · 웹 게시 인계): CRM VM 에서 sudo g9crm cred set web (함수 주소 · CRM_WEBHOOK_SECRET — 화면에 안 보임 · 웹 게시 인계는 쓸 때만 그 뒤 sudo g9crm web-posts on)\n");
       expect(r.stdout).toContain("\nSTUDIO 사진 페이지(웹 시안 — MQ /studio): 화면 발송 승인 카드의 [사진 페이지 요청] · 관리 화면 '웹 시안'에서 요청, 승인은 관리 화면 '웹 시안'에서 승인키로 — 확인: CRM VM 에서 sudo g9crm status 의 [STUDIO] 줄 · sudo g9crm studio-sync\n");
-      expect(r.stdout).toContain("\n정형 문구(키트 0.11.0): v1 초안(ko · en)이 승인 대기로 들어갑니다 — CRM VM 에서 sudo g9crm templates 로 읽고 sudo g9crm templates approve all (승인하는 사람 이름을 물음 — 승인한 것만 화면의 [정형 문구]에 나옴)\n");
+      expect(r.stdout).toContain("\n정형 문구(키트 0.12.0): v1 초안(ko · en)이 승인 대기로 들어갑니다 — CRM VM 에서 sudo g9crm templates 로 읽고 sudo g9crm templates approve all (승인하는 사람 이름을 물음 — 승인한 것만 화면의 [정형 문구]에 나옴)\n");
     } finally {
       done.cleanup();
     }
@@ -4368,7 +4384,7 @@ describe("make_kit.sh secret patterns", () => {
     expect(caught(fine.join("\n") + "\n")).toEqual([]);
   });
 
-  it("catch the web platform's secrets, an MQ address or export with its password and a saved STUDIO approval key (kit 0.11.0)", () => {
+  it("catch the web platform's secrets, an MQ address or export with its password and a saved STUDIO approval key (kit 0.12.0)", () => {
     const pw = "Ab-cd_EF0123456789ghijklmnopqrstuvwxyzABCDE";
     const lines = [
       `CRM_WEBHOOK_SECRET=${"0123456789abcdef".repeat(4)}`,

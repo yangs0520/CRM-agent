@@ -919,8 +919,8 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
         customer_id: "C1", name: "Test Aziz", phone_last4: "4567", tg_last4: null, country: "UZ", lang: "ru", channel: "whatsapp", quote_currency: null, since: "2026-09-01T00:00:00.000Z", // its first message
         last_in_at: "2026-10-11T01:00:00.000Z", consent: null, counts: { in: 2, out: 1, echo: 0, open: 1, inquiries: 1, dispatches: 1 }, last_at: NOW.toISOString(),
         buyer_code: null, buyer_in_erp: false, buyer_how: null, buyer_unlinked: false, phone_full: null, tg_user_id: null, // not linked to an ERP buyer: last four digits only (Q91)
-        first_contact: false, // kit 0.11.0: messages exchanged already
-        profile_name: null, // kit 0.11.0: no WhatsApp profile name recorded ({{buyer_name}} has no name of the customer's own)
+        first_contact: false, // kit 0.12.0: messages exchanged already
+        profile_name: null, // kit 0.12.0: no WhatsApp profile name recorded ({{buyer_name}} has no name of the customer's own)
       },
     ]);
     expect(c.deals.map((x) => [x.deal_id, x.stage, x.status])).toEqual([["D-0001", 1, "open"]]);
@@ -1154,7 +1154,7 @@ describe("Telegram customers (kit 0.9.0 receive; 0.10.0: sending refused while T
       customer_id: C, name: "Rustam Testov", phone_last4: null, tg_last4: "1234", country: null, lang: "ru", channel: "telegram", quote_currency: null, since: "2026-10-11T00:30:00.000Z",
       last_in_at: "2026-10-11T02:40:00.000Z", consent: null, counts: { in: 3, out: 0, echo: 1, open: 3, inquiries: 1, dispatches: 0 }, last_at: "2026-10-11T02:40:00.000Z",
       buyer_code: null, buyer_in_erp: false, buyer_how: null, buyer_unlinked: false, phone_full: null, tg_user_id: null, first_contact: false,
-      profile_name: "Rustam Testov", // kit 0.11.0: the customer's own Telegram first and last name (they have written)
+      profile_name: "Rustam Testov", // kit 0.12.0: the customer's own Telegram first and last name (they have written)
     });
     expect(state.customers.customers.find((c) => c.customer_id === "C1")).toMatchObject({ tg_last4: null, last_in_at: "2026-10-11T01:00:00.000Z" });
     // inquiries.json: source telegram, the customer with channel and tail, the text masked
@@ -1695,7 +1695,7 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     expect(made).toMatch(/^CTG-[0-9a-f]{10}$/);
     expect(customers().channels).toEqual({ telegram_send: true, whatsapp_send: false });
     expect(card(made)).toMatchObject({ name: "Kazakh Contact", channel: "telegram", phone_last4: null, tg_last4: "0001", buyer_code: KZ, buyer_how: "tg_contact", phone_full: null, tg_user_id: "7000000001" });
-    // made by the draft: no message either way yet - a first contact (kit 0.11.0)
+    // made by the draft: no message either way yet - a first contact (kit 0.12.0)
     expect(buyerOf(KZ).telegram).toEqual({ user_id: "7000000001", username: "kz_contact01", phone: "+77000000001", customer_id: made, first_contact: true, lang: "en" });
     const pending = (gcs.json(STATE_FILES.approvals) as CloudApprovals).pending.find((p) => p.dispatch_id === "draft-tgDraft00001")!;
     expect(pending).toMatchObject({ kind: "draft", body: "Hello from G9", customer: { customer_id: made, tg_last4: "0001", channel: "telegram" } });
@@ -1766,7 +1766,7 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     expect(await new MessageRepository(db).findIdentity("tg_user_id", "7000000001")).toBeNull(); // nothing made for the contact
   });
 
-  it("kit 0.11.0 review (SCREEN-1): a customer made from the company account's contact - customers.json profile_name is the customer's own Telegram name once they write ({{buyer_name}} as the VM takes it), never the name staff saved", async () => {
+  it("kit 0.12.0 review (SCREEN-1): a customer made from the company account's contact - customers.json profile_name is the customer's own Telegram name once they write ({{buyer_name}} as the VM takes it), never the name staff saved", async () => {
     await seedTelegram(db);
     await seedErp();
     await tgContacts();
@@ -1790,7 +1790,7 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     expect(await buyerNameFor(db, made, null)).toEqual({ name: "Ivan Petrov", source: "profile" });
   });
 
-  it("kit 0.11.0 review (SCREEN-2): buyers.json carries the [최초 연락] mark and language of the buyer's Telegram customer - also one quiet for more than 14 days that customers.json leaves out", async () => {
+  it("kit 0.12.0 review (SCREEN-2): buyers.json carries the [최초 연락] mark and language of the buyer's Telegram customer - also one quiet for more than 14 days that customers.json leaves out", async () => {
     await seedTelegram(db);
     await seedErp();
     const messages = new MessageRepository(db);

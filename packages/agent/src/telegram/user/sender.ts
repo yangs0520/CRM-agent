@@ -21,7 +21,7 @@
  *             approvals.ts withdrawnCustomers: their newest consent record is a withdrawal and they wrote nothing since
  *             - the rule of the draft and its approval, whatever the dispatch's times), for a draft to an ERP buyer
  *             (data.buyer_code) when any customer linked to that buyer is so (buyerWithdrawn), when a draft fails the
- *             draft gates again (kit 0.11.0, messages/gates.ts: a proposal to someone who withdrew from marketing, a
+ *             draft gates again (kit 0.12.0, messages/gates.ts: a proposal to someone who withdrew from marketing, a
  *             recipient no longer linked to the draft's buyer, an invisible character, an account number that is not
  *             G9's seller account, a STUDIO address outside a page link, G9's seller account or a type's ERP values
  *             changed since - "ERP 값이 바뀜 — 같은 유형으로 다시 만드세요" - or a STUDIO page link no longer valid), and when
@@ -334,7 +334,7 @@ export class TgSender {
     // consent as it stands now (the draft's and the approval's rule), and a buyer is one person across channels
     if ((await withdrawnCustomers(this.db, [customerId])).size) return { state: "failed", error: "받는 사람이 수신을 거부했습니다(승인 뒤) — 보내지 않았습니다" };
     if (typeof row.data.buyer_code === "string" && (await buyerWithdrawn(this.db, row.data.buyer_code))) return { state: "failed", error: TG_SEND_BUYER_WITHDRAWN };
-    // a draft: the draft gates once more (kit 0.11.0) - a proposal's marketing rule, the text, the ERP values, the page link
+    // a draft: the draft gates once more (kit 0.12.0) - a proposal's marketing rule, the text, the ERP values, the page link
     if (row.data.kind === "draft") {
       const refused = await this.#draftRefusal(row, customerId);
       if (refused) return { state: "failed", error: refused };

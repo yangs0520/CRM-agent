@@ -102,11 +102,11 @@ export class WebDraftFlow {
 
   /**
    * Record a request and publish draft.request. Bad input throws DraftInputError (Korean). `requestId` (32 lowercase hex
-   * digits) makes it idempotent - the cloud bridge derives one from the screen's request id (kit 0.11.0 STUDIO_REQUEST):
+   * digits) makes it idempotent - the cloud bridge derives one from the screen's request id (kit 0.12.0 STUDIO_REQUEST):
    * when that row exists already it is returned as it is and nothing is published again here (the events service sends
    * an unconfirmed draft.request again). `link`: the customer the page is for (crm_web_draft_links, written with the row).
    *
-   * One customer's page at a time (kit 0.11.0 review): the web keeps one CRM draft per site in review and supersedes the
+   * One customer's page at a time (kit 0.12.0 review): the web keeps one CRM draft per site in review and supersedes the
    * older ones, so a request is refused while the site has an open request (WebDraftRepository.openRequests) that it
    * would replace for someone else - a customer's page request behind any other open request (another customer's, or
    * an admin / CLI one), an admin / CLI request behind a customer's. Only the same customer's newer request replaces

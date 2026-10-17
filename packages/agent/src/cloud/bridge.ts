@@ -25,7 +25,7 @@
  * contract number as a deal's erp_ref, through ErpFeed.link; not on a cancelled deal). The ERP mirror itself is never
  * changed here (Q89).
  *
- * Kit 0.11.0 (PRD §3 D28, docs/FILE_PHOTO_DM_REVIEW.md): TEMPLATE_DRAFT - a draft made from a boilerplate type (정형
+ * Kit 0.12.0 (PRD §3 D28, docs/FILE_PHOTO_DM_REVIEW.md): TEMPLATE_DRAFT - a draft made from a boilerplate type (정형
  * 문구, messages/templates.ts): the VM picks the recipient as MESSAGE_DRAFT · BUYER_TG_DRAFT do, takes the type's active
  * version, fills its slots from their sources (the ERP rows the screen names by erp_vid, the ERP seller account, the
  * customer's or buyer's name, a released STUDIO page, the typed B/L · vessel · ETA - never values from the screen), and
@@ -34,7 +34,7 @@
  * Every draft-making kind runs the draft gates (messages/gates.ts: invisible characters, the bank account check, a
  * proposal's marketing rule, the page link), sets data.first_contact ([최초 연락], never a refusal) and - when the
  * customer is linked to an ERP buyer - data.buyer_code (MESSAGE_DRAFT too: the buyer-wide opt-out applies); a
- * non-empty `attachments` field is refused (files are kit 0.12.0). DISPATCH_APPROVE takes confirm_account: a draft
+ * non-empty `attachments` field is refused (files are kit 0.13.0). DISPATCH_APPROVE takes confirm_account: a draft
  * carrying G9's seller account is approved only with it. New state files: state/templates.json and
  * state/web_pages.json (cloud/templates.ts); approvals.json cards carry template · first_contact · account_included ·
  * web_page.
@@ -339,19 +339,19 @@ export interface CloudPendingApproval {
   /** Lines above the internal table (search mode, requested spec, no stored search). */
   notes: string[];
   items: CloudApprovalItem[];
-  /** Kit 0.11.0: the boilerplate type a draft was made from (type@version, purpose, language, edited, ERP close date); else null. */
+  /** Kit 0.12.0: the boilerplate type a draft was made from (type@version, purpose, language, edited, ERP close date); else null. */
   template: DraftTemplateInfo | null;
-  /** Kit 0.11.0: the company has never been in touch with the recipient ([최초 연락], Q111) - a mark, never a refusal. */
+  /** Kit 0.12.0: the company has never been in touch with the recipient ([최초 연락], Q111) - a mark, never a refusal. */
   first_contact: boolean;
-  /** Kit 0.11.0: the text carries G9's seller account - approve only with confirm_account ("입금 계좌 = G9 계좌 확인"). */
+  /** Kit 0.12.0: the text carries G9's seller account - approve only with confirm_account ("입금 계좌 = G9 계좌 확인"). */
   account_included: boolean;
   /**
-   * Kit 0.11.0: on a card with account_included, G9's seller account as the ERP holds it now - bank, last four digits,
+   * Kit 0.12.0: on a card with account_included, G9's seller account as the ERP holds it now - bank, last four digits,
    * when it last changed between two imports and its old last four digits (the screen marks a recent change beside the
    * checkbox); else null. Never the whole number.
    */
   seller: DraftSellerInfo | null;
-  /** Kit 0.11.0: the STUDIO page the draft links (T11); else null. */
+  /** Kit 0.12.0: the STUDIO page the draft links (T11); else null. */
   web_page: { live_url: string } | null;
   /** A notice of a website post the web post hand-off planned (data.source web-release; kind offer, no lots); its notes say more. */
   web_post: boolean;
@@ -412,7 +412,7 @@ export interface CloudRequest {
   tg_user_id?: string;
   /** DEAL_ERP_LINK: the ERP contract number to put on the deal. */
   contract_no?: string;
-  /** TEMPLATE_DRAFT (kit 0.11.0): the type (T01 …), its version as the screen read it, the language. */
+  /** TEMPLATE_DRAFT (kit 0.12.0): the type (T01 …), its version as the screen read it, the language. */
   type_id?: string;
   version?: number;
   lang?: TemplateLang;
@@ -424,9 +424,9 @@ export interface CloudRequest {
   manual?: ManualValues;
   /** TEMPLATE_DRAFT: the text as the screen shows it (≤ 1,000); differing from the VM's render = edited. */
   body?: string;
-  /** STUDIO_REQUEST (kit 0.11.0): VIS of the vehicles (1-50), and the dispatch whose card it came from. */
+  /** STUDIO_REQUEST (kit 0.12.0): VIS of the vehicles (1-50), and the dispatch whose card it came from. */
   vis?: string[];
-  /** DISPATCH_APPROVE (kit 0.11.0): the approver confirmed that the account in the draft is G9's. */
+  /** DISPATCH_APPROVE (kit 0.12.0): the approver confirmed that the account in the draft is G9's. */
   confirm_account?: boolean;
   actor: string;
   at?: string;
@@ -534,7 +534,7 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
   const telegramSend = opts.telegramSend === true;
   const customers = await buildCustomers(db, now, { telegramSend });
   const buyers = await buildBuyers(db, now, { telegramSend, erpConfigured: opts.erpConfigured === true });
-  // the boilerplate types in use and the STUDIO pages requested for customers (kit 0.11.0)
+  // the boilerplate types in use and the STUDIO pages requested for customers (kit 0.12.0)
   const templates = await buildTemplates(db, now);
   const web_pages = await buildWebPages(db, now, { customerPages: opts.customerPages === true });
   const active = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM crm_deals WHERE status IN ('open', 'hold')");
@@ -685,7 +685,7 @@ export function checkRequest(raw: unknown, fileId: string, approvers: readonly s
   if (typeof r.note === "string" && r.note.trim()) out.note = r.note.trim();
   if (typeof r.at === "string") out.at = r.at.slice(0, 40);
   if (typeof r.gs_version === "string") out.gs_version = r.gs_version.slice(0, 40);
-  // files and photos travel with a draft from kit 0.12.0 on; an attachment now would be dropped without a word
+  // files and photos travel with a draft from kit 0.13.0 on; an attachment now would be dropped without a word
   if (DRAFT_KINDS.has(kind) && r.attachments !== undefined && r.attachments !== null && !(Array.isArray(r.attachments) && r.attachments.length === 0)) {
     return { ok: false, error: ATTACHMENTS_REFUSED };
   }
@@ -840,9 +840,9 @@ function checkDealRequest(r: Record<string, unknown>, out: CloudRequest): Reques
 
 /** The buyer requests of kit 0.10.0. */
 const BUYER_KINDS: ReadonlySet<RequestKind> = new Set(["BUYER_LINK", "BUYER_UNLINK", "TG_CONTACT_LINK", "TG_CONTACT_DISMISS", "BUYER_TG_DRAFT", "ERP_SYNC", "DEAL_ERP_LINK"]);
-/** The requests that make a draft dispatch (kit 0.11.0: each refuses a non-empty `attachments`). */
+/** The requests that make a draft dispatch (kit 0.12.0: each refuses a non-empty `attachments`). */
 const DRAFT_KINDS: ReadonlySet<RequestKind> = new Set(["MESSAGE_DRAFT", "BUYER_TG_DRAFT", "TEMPLATE_DRAFT"]);
-export const ATTACHMENTS_REFUSED = "첨부(파일 · 사진)는 아직 보낼 수 없습니다 — 키트 0.12.0 부터";
+export const ATTACHMENTS_REFUSED = "첨부(파일 · 사진)는 아직 보낼 수 없습니다 — 키트 0.13.0 부터";
 /** STUDIO_REQUEST on a VM without the MQ /studio settings. */
 export const STUDIO_NOT_CONFIGURED =
   "사진 페이지를 요청할 수 없습니다 — 이 VM 에 MQ(/studio) 접속 정보가 없습니다. Cloud Shell 에서 bootstrap.sh 를 다시 실행해 MQ VM 의 /studio 와 접속 정보를 옮긴 뒤, VM 에서 sudo g9crm status 의 [STUDIO] 줄을 확인하세요";
@@ -1007,7 +1007,7 @@ export interface CloudBridgeOptions {
   /** The buyer relink runs at most this often (default RELINK_MINUTES; 0 = every pass). */
   relinkMinutes?: number;
   /**
-   * STUDIO_REQUEST (kit 0.11.0): the web draft chain's request side (studio/flow.ts with a publish-only /studio client);
+   * STUDIO_REQUEST (kit 0.12.0): the web draft chain's request side (studio/flow.ts with a publish-only /studio client);
    * null/absent or without a publisher = refused with what to set up.
    */
   studio?: StudioRequester | null;
@@ -1351,7 +1351,7 @@ export class CloudBridge {
    * approval enqueues it like any dispatch (a Telegram one also into the tg-user send queue), and WA_SEND_ENABLED stays
    * false.
    *
-   * Kit 0.11.0: a customer linked to an ERP buyer carries data.buyer_code (MESSAGE_DRAFT too - the buyer-wide opt-out
+   * Kit 0.12.0: a customer linked to an ERP buyer carries data.buyer_code (MESSAGE_DRAFT too - the buyer-wide opt-out
    * applies at the draft, its approval and its send), and the draft gates run (recordDraft).
    */
   private async draft(req: CloudRequest, by: string, customerId: string, extra: Record<string, unknown> = {}): Promise<void> {
@@ -1417,12 +1417,12 @@ export class CloudBridge {
   }
 
   /**
-   * TEMPLATE_DRAFT (kit 0.11.0, messages/templates.ts): a draft from a boilerplate type, Telegram only. The recipient is
+   * TEMPLATE_DRAFT (kit 0.12.0, messages/templates.ts): a draft from a boilerplate type, Telegram only. The recipient is
    * the customer, or the buyer's Telegram customer (as BUYER_TG_DRAFT); the type must be the screen's version and
    * active; the VM fills the slots from their sources - the screen sends references only (erp_vids, the STUDIO page,
    * the typed T08 values) - and renders the text. A `body` that differs from that render is the screen's edit
    * (data.template.edited): the same checks apply to it, a page link must stand in it once, every ERP value must stand
-   * in it as the VM reads it now, and a type with {{g9_bank}} (T04) is never edited. Kit 0.11.0 review: an answer type
+   * in it as the VM reads it now, and a type with {{g9_bank}} (T04) is never edited. Kit 0.12.0 review: an answer type
    * (T01 · T02) is refused for a first contact; a type with {{amount}} takes every line of each contract named and
    * only a contract currency the mirror has an amount in (KRW · USD). Consent: the draft rule
    * and the buyer-wide opt-out; a proposal (T11, or any page link) also the marketing rule (Q105). Then the draft gates
@@ -1538,7 +1538,7 @@ export class CloudBridge {
   }
 
   /**
-   * STUDIO_REQUEST (kit 0.11.0, Q104): a STUDIO page of the customer's vehicles - the VIS go to STUDIO as reference
+   * STUDIO_REQUEST (kit 0.12.0, Q104): a STUDIO page of the customer's vehicles - the VIS go to STUDIO as reference
    * values (draft.request {stockIds}, reason manual, studio/flow.ts); the collector fills in the normalized values and,
    * for VIS, G9's own approved photo sets only - never the K Car · 오토벨 auction photos (it reads those for a photo
    * folder request only), so a car the company has not bought comes without photos and a page without any is not sent
@@ -1548,7 +1548,7 @@ export class CloudBridge {
    * request makes no second page; crm_web_draft_links (written with the request row) says whom it is for, and the site
    * takes one customer's page at a time (flow.request - the web keeps one CRM draft per site in review). Without the MQ
    * /studio settings: refused with what to set up. Only for a Telegram customer: the page link goes only as T11 to the
-   * customer it was requested for. Off by default (kit 0.11.0, STUDIO_CUSTOMER_PAGES - studio/settings.ts): today's
+   * customer it was requested for. Off by default (kit 0.12.0, STUDIO_CUSTOMER_PAGES - studio/settings.ts): today's
    * g9-studio/1 releases every page as the public promo site (its stock section replaced, its Facebook / Instagram posts
    * queued, earlier links changed) and a VIS request carries no auction photo - refused with that reason until the owner
    * turns customer pages on after the STUDIO side changes.

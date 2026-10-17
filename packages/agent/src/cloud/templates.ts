@@ -1,5 +1,5 @@
 /**
- * Two state files of kit 0.11.0 for the Apps Script screen (cloud/bridge.ts writes them like the others):
+ * Two state files of kit 0.12.0 for the Apps Script screen (cloud/bridge.ts writes them like the others):
  *
  *   state/templates.json   the boilerplate types in use (정형 문구, messages/templates.ts): each active type's version,
  *                          Korean name, purpose, Korean and English bodies with their {{variable}} slots and the
@@ -103,7 +103,7 @@ export interface CloudWebPages {
   v: 1;
   generated_at: string;
   /**
-   * STUDIO_CUSTOMER_PAGES of the VM (kit 0.11.0, default false): customer photo pages may be requested. Off, the screen
+   * STUDIO_CUSTOMER_PAGES of the VM (kit 0.12.0, default false): customer photo pages may be requested. Off, the screen
    * shows [사진 페이지 요청] disabled with the reason (the VM refuses STUDIO_REQUEST too); the pages listed - and their
    * T11 links - keep their own checks.
    */

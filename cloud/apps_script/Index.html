@@ -434,7 +434,7 @@ ul.linked li .nm { flex: 1; min-width: 0; font-weight: 600; }
 .contacts li.more { display: flex; justify-content: center; padding: 8px 0 4px; }
 .erp-line [data-erp-folder] { margin: 4px 0 0; font-size: 12px; }
 
-/* ── 정형 문구 · 사진 페이지 (kit 0.11.0): the type picker and its preview, [최초 연락], the approval card's template line,
+/* ── 정형 문구 · 사진 페이지 (kit 0.12.0): the type picker and its preview, [최초 연락], the approval card's template line,
    the account check, the customer's STUDIO pages ── */
 .composer-marks { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 0 0 6px; }
 .tpl-preview { white-space: pre-wrap; }
@@ -603,7 +603,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     BUYER_LINK: '바이어를 연결했습니다', BUYER_UNLINK: '바이어 연결을 해제했습니다', TG_CONTACT_LINK: 'Telegram 연락처를 바이어에 연결했습니다', TG_CONTACT_DISMISS: '후보에서 뺐습니다',
     BUYER_TG_DRAFT: '승인 요청을 올렸습니다 — 발송 승인에서 승인', ERP_SYNC: 'ERP 원장 불러오기를 요청했습니다', DEAL_ERP_LINK: 'ERP 계약을 거래에 연결했습니다',
     TEMPLATE_DRAFT: '승인 요청을 올렸습니다 — 발송 승인에서 승인', STUDIO_REQUEST: '사진 페이지를 요청했습니다 — STUDIO 가 만들면 고객 정보의 사진 페이지에 보입니다' };
-  // 정형 문구 (kit 0.11.0): state/templates.json - the active types (Code.gs TEMPLATE_* = the VM's limits). The screen renders a
+  // 정형 문구 (kit 0.12.0): state/templates.json - the active types (Code.gs TEMPLATE_* = the VM's limits). The screen renders a
   // preview by the VM's rules; the VM reads the values again and its text is the one sent (the approval card shows it)
   var TPL_ID_RE = /^T[0-9]{2}$/;
   var TPL_PURPOSE = { reply: '답장', service: '서비스', proposal: '차량 제안' };
@@ -634,7 +634,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   var FORMAT_RE = (function () { try { return new RegExp('\\p{Cf}', 'u'); } catch (e) { return /(?!)/; } })();
   var VESSEL_INVISIBLE = '선명에 보이지 않는 글자(제어 문자 · 폭 0 · 방향 제어 · 소프트 하이픈)가 있습니다 — 지우고 다시 쓰세요';
   var TPL_VM_NOTE = 'VM 이 ERP 값을 다시 읽어 만듭니다 — 보낼 글은 발송 승인 카드에 나온 글입니다';
-  var NO_TEMPLATES_FILE = 'VM 키트 0.11.0 이상에서 정형 문구를 쓸 수 있습니다';
+  var NO_TEMPLATES_FILE = 'VM 키트 0.12.0 이상에서 정형 문구를 쓸 수 있습니다';
   // templates.json seller = null: the ERP ledger has no seller account, so a type with {{g9_bank}} (T04) cannot go (the VM's words)
   var NO_SELLER = 'ERP 판매자 계좌가 없습니다 — ERP 원장의 판매자 설정(settings.seller) 은행 · 계좌를 확인하고 다시 불러오세요';
   var NO_TEMPLATES = '사용 중인 정형 문구가 없습니다 — VM 에서 sudo g9crm templates 로 읽고 sudo g9crm templates approve all';
@@ -652,7 +652,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   // {{buyer_name}} without an ERP buyer name: the VM puts in the customer's own profile name (TEMPLATES-8)
   var TPL_NAME_VM = 'ERP 바이어 이름이 없어 VM 이 고객 본인의 프로필 이름을 넣습니다';
   var TPL_NAME_SLOT = '고칠 때 {{buyer_name}} 은 그대로 두세요 — VM 이 고객 본인의 프로필 이름을 넣습니다';
-  // 사진 페이지 (kit 0.11.0): state/web_pages.json - the STUDIO pages linked to customers (crm_web_drafts statuses, studio/flow.ts)
+  // 사진 페이지 (kit 0.12.0): state/web_pages.json - the STUDIO pages linked to customers (crm_web_drafts statuses, studio/flow.ts)
   var WEB_DRAFT_RE = /^[0-9a-f]{32}$/;
   var PAGE_STATUS = { requested: ['요청됨', 'warn'], started: ['만드는 중', 'warn'], data_received: ['만드는 중', 'warn'],
     ready: ['시안 준비 — VM 관리 화면에서 승인키 승인', 'warn'], approving: ['승인 중', 'warn'], approve_failed: ['승인 실패 — VM 관리 화면에서 다시', 'bad'],
@@ -669,7 +669,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   // web_pages.json customer_pages = the VM's STUDIO_CUSTOMER_PAGES (default off): the VM's words (studio/settings.ts
   // CUSTOMER_PAGES_OFF_TEXT) on the disabled [사진 페이지 요청]; the pages already released keep their [링크 보내기]
   var PAGES_OFF = '고객 사진 페이지 요청이 꺼져 있습니다 — 지금 STUDIO 는 공개 홍보 사이트(g9-promo) 하나에 배포해, 승인하면 공개 홍보 사이트를 덮어쓰고 자동 게시됨(Facebook · Instagram) · 경매장 사진 없음(VIS 요청에는 G9 가 찍은 사진만). STUDIO 쪽 변경 뒤 sudo g9crm studio pages on';
-  var PAGES_NO_FILE = 'VM 키트 0.11.0 이상에서 사진 페이지를 요청할 수 있습니다';
+  var PAGES_NO_FILE = 'VM 키트 0.12.0 이상에서 사진 페이지를 요청할 수 있습니다';
   var NO_PAGES_OFF = '사진 페이지가 없습니다 — 고객 사진 페이지 요청이 꺼져 있습니다(공개 홍보 사이트를 덮어씀 · 경매장 사진 없음)';
   var VIS_RE = /^[A-HJ-NPR-Z0-9]{8}$/;
   // the collector and STUDIO refuse KOLON lots (약관 제14조); the approval card's house reads "KOLON(오토허브) · …회 · …"
@@ -1563,7 +1563,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
       if (Array.from(text).length > DRAFT_MAX) { UI.req[key] = { status: 'fail', error: '메시지는 ' + DRAFT_MAX + '자까지입니다' }; renderChat(); return; }
       send(key, { kind: 'MESSAGE_DRAFT', customer_id: id, text: text }, '승인 요청', function () { delete UI.drafts[id]; });
     });
-    // [정형 문구]: Telegram customers only (kit 0.11.0 - the VM sends nothing on WhatsApp)
+    // [정형 문구]: Telegram customers only (kit 0.12.0 - the VM sends nothing on WhatsApp)
     var tpl = tg ? tplButton(closed || revoked || busy(key), function () { templateDialog({ customer_id: id }); }) : null;
     return h('div', { class: 'composer' }, [
       h('div', { class: 'winline' + (closed || revoked ? ' closed' : '') }, [icon('clock'), revoked ? '수신 거부한 고객 — 메시지를 보낼 수 없습니다' : tg ? (tgOn ? TG_COMPOSER_ON : TG_COMPOSER_OFF)
@@ -2190,7 +2190,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
       [h('button', { type: 'button', class: 'btn ghost', onclick: closeDialog, text: '닫기' })], 'cand');
   }
 
-  /* ── 정형 문구 · 사진 페이지 (kit 0.11.0): state/templates.json (the active types) and state/web_pages.json (the STUDIO pages
+  /* ── 정형 문구 · 사진 페이지 (kit 0.12.0): state/templates.json (the active types) and state/web_pages.json (the STUDIO pages
      linked to customers, 30 days) - read-only here; a draft is TEMPLATE_DRAFT, a page request STUDIO_REQUEST ── */
   function tplList() {
     return arr(S.templates && S.templates.templates).filter(function (t) {
@@ -2291,7 +2291,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   }
   /* 사진 페이지 under the customer card: each page's status and counts; a released one -> its address and [링크 보내기] */
   function pagesSection(c) {
-    if (!S.web_pages) return [];   // a VM before kit 0.11.0
+    if (!S.web_pages) return [];   // a VM before kit 0.12.0
     var ps = pagesOf(c.customer_id);
     var out = [h('h3', null, ['사진 페이지', h('span', { class: 'count', text: String(ps.length) })])];
     if (!ps.length) { out.push(h('div', { class: 'muted', 'data-pages': 'none', text: S.web_pages.customer_pages === true ? NO_PAGES : NO_PAGES_OFF })); return out; }
@@ -3168,7 +3168,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     var note = h('textarea', { maxlength: String(NOTE_MAX), placeholder: '메모 (선택, ' + NOTE_MAX + '자까지)', 'aria-label': '메모', value: UI.notes[id] || '',
       oninput: function (e) { UI.notes[id] = e.target.value; } });
     var dis = busy(key) || (UI.req[key] && UI.req[key].status === 'ok');
-    // kit 0.11.0: the boilerplate type behind a draft, the first-contact mark, the STUDIO page in the text, the G9 account in it
+    // kit 0.12.0: the boilerplate type behind a draft, the first-contact mark, the STUDIO page in the text, the G9 account in it
     var tpl = draft && p.template && typeof p.template === 'object' ? p.template : null, acct = p.account_included === true;
     var page = p.web_page && typeof p.web_page === 'object' ? httpsAddress(p.web_page.live_url) : '';
     function act(kind, label) { return function () { send(key, { kind: kind, dispatch_id: id, note: (UI.notes[id] || '').trim() }, label); }; }
@@ -3223,7 +3223,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     if (!it || typeof it !== 'object' || !VIS_RE.test(str(it.vis))) return 'VIS 없음 — 사진 페이지에 넣을 수 없음';
     return KOLON_RE.test(str(it.house)) ? KOLON_TITLE : '';
   }
-  /* [사진 페이지 요청] on a vehicle proposal with lots (kit 0.11.0) - a Telegram customer's only: the page link goes out
+  /* [사진 페이지 요청] on a vehicle proposal with lots (kit 0.12.0) - a Telegram customer's only: the page link goes out
      only as T11 to the customer it was requested for (the VM refuses the others) */
   /* why customer photo pages cannot be requested on this VM ('' = they can): web_pages.json customer_pages (STUDIO_CUSTOMER_PAGES) */
   function pagesOffWhy() { return !S.web_pages ? PAGES_NO_FILE : S.web_pages.customer_pages === true ? '' : PAGES_OFF; }
@@ -3419,7 +3419,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
       brow('Telegram 발송', tgSend() ? '켜짐 — 승인한 메시지를 회사 계정으로' : '꺼짐 — VM 에서 sudo g9crm tg send on');
       box.appendChild(h('div', { class: 'card', 'data-card': 'buyers' }, [h('h3', { text: 'ERP 바이어 · Telegram 계정' }), h('dl', { class: 'sum' }, brows)]));
     }
-    // the active boilerplate types and the STUDIO pages by status (templates.json · web_pages.json, kit 0.11.0)
+    // the active boilerplate types and the STUDIO pages by status (templates.json · web_pages.json, kit 0.12.0)
     if (S.templates || S.web_pages) {
       var tl = tplList(), by = {}, trows = [];
       pages().forEach(function (p) { var s = own(PAGE_STATUS, str(p.status)) ? PAGE_STATUS[p.status][0] : str(p.status); by[s] = (by[s] || 0) + 1; });
@@ -3475,7 +3475,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
       ['summary', 'messages', 'approvals', 'inquiries', 'customers', 'buyers', 'templates', 'web_pages'].forEach(function (k) {
         var meta = st.files ? st.files[k] : null;
         if ((st.unchanged || []).indexOf(k) >= 0) return;
-        // still no such file (templates.json · web_pages.json on a VM before kit 0.11.0): nothing changed, nothing to redraw
+        // still no such file (templates.json · web_pages.json on a VM before kit 0.12.0): nothing changed, nothing to redraw
         if (!meta && !st[k] && !S[k] && S.files[k] === null) return;
         changed[k] = true;
         S[k] = st[k] || null;
@@ -3484,7 +3484,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
       S.files = st.files || {}; S.account = str(st.account); S.gs = str(st.gs_version); S.bucket = str(st.bucket); S.at = new Date();
       var errs = st.errors ? Object.keys(st.errors).map(function (k) { return k + ': ' + st.errors[k]; }) : [];
       if (errs.length) showError('상태 파일 오류 — ' + errs.join(' / '));
-      // templates.json · web_pages.json (kit 0.11.0): the composers' [정형 문구] and the customers' 사진 페이지
+      // templates.json · web_pages.json (kit 0.12.0): the composers' [정형 문구] and the customers' 사진 페이지
       var rebuilt = changed.messages || changed.approvals || changed.inquiries || changed.customers || changed.buyers || changed.templates || changed.web_pages;
       if (rebuilt) M = null;
       // the approval cards say whether Telegram is sent (customers.json channels) and whether photo pages can be requested

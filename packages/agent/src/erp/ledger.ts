@@ -11,8 +11,8 @@
  *              "00700 971 …" - is left out too: its 00 may be the carrier's or the country code's)
  *   contracts  one per contracted vehicle: contract number · date · model · year · last 6 of the VIN · amount (KRW, USD)
  *              · received · last payment date · status (진행 · 완납 · 종결) · paid · in · out dates · shipped · document
- *              · the document's contract currency (terms.currency, kit 0.11.0 - T04 states the amount in it)
- *   seller     kit 0.11.0 (Q110): G9's own seller settings (state.settings.seller) - name · bank · account · beneficiary
+ *              · the document's contract currency (terms.currency, kit 0.12.0 - T04 states the amount in it)
+ *   seller     kit 0.12.0 (Q110): G9's own seller settings (state.settings.seller) - name · bank · account · beneficiary
  *              · SWIFT, each one line of at most 200 characters - the only bank account the CRM may put in a message
  *              (정형 문구 T04, messages/templates.ts); null when the ledger has none
  *
@@ -103,7 +103,7 @@ export interface ErpContract {
   shipped: boolean;
   doc: string | null;
   /**
-   * Kit 0.11.0: the contract currency of its document (ctDoc.terms.currency, that of the ctRef vehicle for an included
+   * Kit 0.12.0: the contract currency of its document (ctDoc.terms.currency, that of the ctRef vehicle for an included
    * one) - three capitals; absent when the document has none (the mirror column stays empty).
    */
   currency?: string;
@@ -112,7 +112,7 @@ export interface ErpContract {
   band: ErpAgeBand | null;
 }
 
-/** G9's own seller settings (state.settings.seller, kit 0.11.0 - Q110): one line each, at most 200 characters. */
+/** G9's own seller settings (state.settings.seller, kit 0.12.0 - Q110): one line each, at most 200 characters. */
 export interface ErpSeller {
   name: string | null;
   bank: string | null;

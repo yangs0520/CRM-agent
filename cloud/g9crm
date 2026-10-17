@@ -62,7 +62,7 @@
 #   studio-sync                웹 시안 한 번(MQ /studio 연결 · crm.studio 에 쌓인 알림 받기 · 못 보낸 요청 다시 보내기) — 건수만
 #                              (요청: 화면의 [사진 페이지 요청] 또는 관리 화면 '웹 시안' · 승인: 관리 화면 '웹 시안'에서만 —
 #                              승인키는 웹 함수로 한 번만 가고 MQ · 파일 · 로그에 남지 않음)
-#   templates [list [--all]]   정형 문구(키트 0.11.0): 사용 중 · 승인 대기 유형과 판, ko · en 문구, 변수 — 승인하기 전에 읽음
+#   templates [list [--all]]   정형 문구(키트 0.12.0): 사용 중 · 승인 대기 유형과 판, ko · en 문구, 변수 — 승인하기 전에 읽음
 #                              (--all: 지난 판도)
 #   templates seed             v1 초안(T01~T11)을 승인 대기로 넣기 — 없는 유형만(설치가 자동으로 함)
 #   templates approve <Txx|all>  승인하는 사람 이름을 묻고 → 승인 대기 → 사용 중(그 유형의 이전 판은 지난 판) ·
@@ -243,7 +243,7 @@ env_value() { [ -r "$1" ] && sed -n "s/^$2=//p" "$1" | head -1 || true; }
 
 # [STUDIO] from the studio service's status file (MQ /studio state and the web drafts - STUDIO pages - by status, counts
 # only; rewritten every 30 s, so older than 10 minutes = the service stopped writing it). Strings from the file are
-# printed without control characters. The first line ends with the customer pages switch (studio pages - kit 0.11.0);
+# printed without control characters. The first line ends with the customer pages switch (studio pages - kit 0.12.0);
 # while it is off, a line says why and how it comes on.
 studio_status() {
   local p
@@ -295,7 +295,7 @@ studio_pages_write() {
   chmod 644 "$ETC_DIR/studio-pages.env.new"; mv -f "$ETC_DIR/studio-pages.env.new" "$ETC_DIR/studio-pages.env"
 }
 
-# studio pages [on|off] (kit 0.11.0): customer photo pages - the screen's [사진 페이지 요청] (STUDIO_REQUEST) and the admin
+# studio pages [on|off] (kit 0.12.0): customer photo pages - the screen's [사진 페이지 요청] (STUDIO_REQUEST) and the admin
 # screen's approval of a draft requested for a customer. Off by default: today's STUDIO contract g9-studio/1 has one
 # target, the public promo site; on shows its four limits and takes a typed yes. Both restart the bridge and the admin
 # screen (the two that read it). Pages already released keep their link checks either way.
@@ -327,7 +327,7 @@ studio_pages() {
   esac
 }
 
-# [정형 문구] (kit 0.11.0): the types in use and those waiting for approval, from the summary line `crm templates list`
+# [정형 문구] (kit 0.12.0): the types in use and those waiting for approval, from the summary line `crm templates list`
 # prints first ("… 사용 중 N종 · 승인 대기 M종[ · 사용 중지 K종]" - database only; the texts it lists after it are not
 # shown here). Types taken out of use (retire) are told apart from none seeded: they come back with approve <Txx>.
 templates_status() {
@@ -346,7 +346,7 @@ templates_status() {
   if [ "$stop" != 0 ]; then echo "  사용 중지한 유형 다시 쓰기: sudo g9crm templates approve <Txx> (하나씩 — 유형은 sudo g9crm templates 에 나옴)"; fi
 }
 
-# The web posts hand-off switch (kit 0.11.0 review): CRM_WEB_POSTS_HANDOFF=on in web.env, set by `web-posts on` only.
+# The web posts hand-off switch (kit 0.12.0 review): CRM_WEB_POSTS_HANDOFF=on in web.env, set by `web-posts on` only.
 # web.env serves two things - the STUDIO page approval on the admin screen (crmApproveDraft) and the hand-off - and
 # `cred set web` alone is the first: the hand-off (the web's WhatsApp posts as dispatches waiting for approval, sendable
 # by nothing while WhatsApp sending is off) stays off until asked for, and the setup keeps the switch as it is.
@@ -490,7 +490,7 @@ tg_user_status() {
 }
 
 # [ERP 원장]: the Google Drive folder (erp.env) and `crm erp-buyers-status --brief` (the last import, the seller's
-# account - its last four digits only, kit 0.11.0 -, a failed attempt, a warning: at most four lines)
+# account - its last four digits only, kit 0.12.0 -, a failed attempt, a warning: at most four lines)
 erp_ledger_status() {
   local id
   id="$(erp_folder)"
@@ -1112,7 +1112,7 @@ ask_decider() {  # ask_decider <var> <prompt>
   printf -v "$1" '%s' "$__v"
 }
 
-# templates [list [--all] | seed | approve <Txx|all> | retire <Txx>] (kit 0.11.0, 정형 문구): `crm templates …` on the
+# templates [list [--all] | seed | approve <Txx|all> | retire <Txx>] (kit 0.12.0, 정형 문구): `crm templates …` on the
 # database only (crm.env and db.env). The type is checked here first (T and two digits - approve also takes all), then
 # approve and retire ask who decides and pass the name on (--by=<name>). Nothing is sent by any of them.
 templates_cmd() {

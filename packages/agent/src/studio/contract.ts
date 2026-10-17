@@ -72,7 +72,8 @@ export const FULL_VIN_I = new RegExp(FULL_VIN.source, "i");
 /**
  * A KOLON round folder (KOLON · 코오롱 · 오토허브): KOLON photos and listings never go into a web draft - STUDIO and the
  * collector refuse them (terms art. 14 as they read it, 2026-09-27), so the CRM refuses them before the request. CRM
- * 1:1 vehicle proposals (METHOD 3) keep all three houses (PRD §3 D19).
+ * 1:1 vehicle proposals (METHOD 3) leave KOLON lots out too (v6/targeting.ts KOLON_ONLY, v6/approvals.ts KolonLotError -
+ * PRD §3 D27 ⑧, kept in kit 0.12.0 while Q124 asks the owner again).
  */
 export const KOLON_RE = /kolon|코오롱|오토허브|autohub/iu;
 /** The collector's bucket: the owner may name a folder with it in front (g9-g9auto-data/photos/…, gs://…). */

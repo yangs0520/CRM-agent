@@ -644,7 +644,7 @@ describe("crm erp-drive check · erp-import · erp-buyers-status", () => {
     await s.run(later(30), { force: true });
     const brief: string[] = [];
     expect(await erpDriveCommand("erp-buyers-status", [], { brief: true }, {}, deps({ out: (l: string) => void brief.push(l) }))).toBe(0);
-    // kit 0.11.0: the seller line (this ledger has no seller settings: no account, drafts with one are refused)
+    // kit 0.12.0: the seller line (this ledger has no seller settings: no account, drafts with one are refused)
     const noSeller = "판매자 계좌 없음 — ERP 원장 판매자 설정(settings.seller)에 계좌가 없어 계좌가 든 초안은 거절합니다";
     expect(brief).toEqual([
       `바이어 2 · 계약 2 — ${closeName("20261015")} (마감 2026-10-15 · Google Drive) · 불러온 시각 2026-10-15 18:00 KST`,

@@ -814,7 +814,7 @@ describe("review R2: what a real ledger may hold", () => {
   });
 });
 
-describe("kit 0.11.0 review: the contract currency (ctDoc.terms.currency)", () => {
+describe("kit 0.12.0 review: the contract currency (ctDoc.terms.currency)", () => {
   it("reads the document's currency (that of the ctRef vehicle for an included one), keeps it in the mirror and gives it to the templates", async () => {
     const vehicles = [
       { id: "e1", status: "계약완료", customer: "KZ.TEST BUYER", contractDate: "2026-10-01", contractNo: "G9_20261001-1", salesKrw: 29_700_000, ctDoc: { type: "PI", terms: { currency: "eur", fx: 1485 } } },
@@ -835,7 +835,7 @@ describe("kit 0.11.0 review: the contract currency (ctDoc.terms.currency)", () =
   });
 });
 
-describe("kit 0.11.0: G9's seller settings (settings.seller, Q110)", () => {
+describe("kit 0.12.0: G9's seller settings (settings.seller, Q110)", () => {
   /** Synthetic seller settings with the fields the CRM must not keep beside them. */
   const SELLER = {
     name: "G9 TEST TRADERS", nameKo: "지나인 시험", addr: "ADDRESS-SENTINEL", phone: "010-0000-0000", bizNo: "000-00-00000", rep: "REP-SENTINEL",

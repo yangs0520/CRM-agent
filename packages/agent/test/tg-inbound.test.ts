@@ -1048,7 +1048,7 @@ describe("tg-worker: attachments", () => {
         msg({ message_id: 1, at: t(1), caption: "Kia Morning 2018", extra: { photo: tgPhoto("p1", JPEG.length) } }),
         msg({ message_id: 2, at: t(2), extra: { document: tgFile("doc", { mime_type: "application/pdf", file_name: "invoice.pdf", file_size: NOT_PDF.length }) } }),
         msg({ message_id: 3, at: t(3), extra: { voice: tgFile("voice", { mime_type: "audio/ogg", file_size: OGG.length }) } }),
-        // the same photo sent back by the company account (an echo): recorded metadata-only since kit 0.11.0, never fetched
+        // the same photo sent back by the company account (an echo): recorded metadata-only since kit 0.12.0, never fetched
         msg({ message_id: 4, at: t(4), from: OWNER, extra: { photo: tgPhoto("p1", JPEG.length) } }),
       );
       expect(await run({ api, store })).toMatchObject({ messages: 3, echoes: 1, media_stored: 3, media_failed: 0, media_too_large: 0 });
@@ -1350,7 +1350,7 @@ describe("tg-worker: attachments", () => {
     }
   });
 
-  it("kit 0.11.0: the company account's own attachments are metadata only - an echo's document, its replacement by an edit and an echo row an earlier kit queued are never fetched; a customer's file is", async () => {
+  it("kit 0.12.0: the company account's own attachments are metadata only - an echo's document, its replacement by an edit and an echo row an earlier kit queued are never fetched; a customer's file is", async () => {
     const fetched: string[] = [];
     const api: TgBotApiLike = {
       getMe: () => Promise.reject(new Error("unused")),

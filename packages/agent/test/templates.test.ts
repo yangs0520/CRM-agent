@@ -1,5 +1,5 @@
 /**
- * Boilerplate types (정형 문구, kit 0.11.0, messages/templates.ts · templates-seed.ts): the v1 seed texts (both languages,
+ * Boilerplate types (정형 문구, kit 0.12.0, messages/templates.ts · templates-seed.ts): the v1 seed texts (both languages,
  * every slot from the catalogue, nothing that promises a file, the account only in T04, T11's page link and opt-out
  * line), the rendering rules (a missing value named, "{{" never left, 1-1,000 characters, a value never read as a slot),
  * the value formats and sources (ERP rows joined and summed, KRW-only received / unpaid, paid and release dates, the
@@ -114,7 +114,7 @@ describe("the v1 texts (templates-seed.ts, Q107 · Q108 · Q109)", () => {
     }
     expect(seed("T04").bodies.en).toContain("never changes its bank details by message");
     expect(seed("T04").bodies.ko).toContain("계좌 변경을 메시지로 안내하지 않습니다");
-    // kit 0.11.0 review: the opt-out line asks for an offers-only reply - the classifier reads it as a marketing
+    // kit 0.12.0 review: the opt-out line asks for an offers-only reply - the classifier reads it as a marketing
     // withdrawal; a bare STOP / 수신거부 would withdraw from every message (the buyer's contract updates too)
     expect(seed("T11").bodies.en).toMatch(/reply "no more offers"\.$/u);
     expect(seed("T11").bodies.ko).toContain("'광고 수신거부'라고 답장해 주세요");
@@ -210,7 +210,7 @@ describe("values and their sources", () => {
     expect([usd.currency, usd.amount, usd.received, usd.unpaid]).toEqual(["USD", "20,000.50", null, null]);
     // mixed: no common currency
     expect(erpValues([row({ amount_krw: null, amount_usd: 1, currency: "USD" }), row({ erp_vid: "V2", amount_usd: null })], "en").values.currency).toBeNull();
-    // kit 0.11.0 review: the document's currency decides - an EUR contract has no amount (never its won conversion as
+    // kit 0.12.0 review: the document's currency decides - an EUR contract has no amount (never its won conversion as
     // KRW); dollars without a document currency are not known; a KRW document uses the won amount even with dollars
     const eur = erpValues([row({ currency: "EUR", amount_usd: 20_000 })], "en").values;
     expect([eur.currency, eur.amount]).toEqual([null, null]);
@@ -232,7 +232,7 @@ describe("values and their sources", () => {
     expect(() => checkContractRows([row({ status: "완납" }), row({ erp_vid: "V2", status: "종결", close_kind: "final" })], ["V1", "V2"], KZ, "T06")).not.toThrow();
     expect(() => checkContractRows([row({ shipped: true }), row({ erp_vid: "V2" })], ["V1", "V2"], KZ, "T07")).toThrow(/출고되지 않은 계약 줄/u);
     expect(() => checkContractRows([row()], ["V1"], KZ, "T05")).not.toThrow();
-    // kit 0.11.0 review: T04 송금 안내 only for a contract still owing
+    // kit 0.12.0 review: T04 송금 안내 only for a contract still owing
     expect(() => checkContractRows([row()], ["V1"], KZ, "T04")).not.toThrow();
     expect(() => checkContractRows([row({ status: "완납" })], ["V1"], KZ, "T04")).toThrow(/T04 송금 안내는 대금이 남은 계약/u);
     expect(() => checkContractRows([row({ status: "종결", close_kind: "final" })], ["V1"], KZ, "T04")).toThrow(/완납 · 종결된 계약 줄/u);
@@ -291,7 +291,7 @@ describe("values and their sources", () => {
     const b = await erpImport();
     await db.query("UPDATE crm_erp_contracts SET import_id = $1", [b]);
     expect(await templateFingerprint(db, input)).toBe(fp);
-    // a payment recorded: only a text with an amount received, a balance or a payment day changes (kit 0.11.0 review)
+    // a payment recorded: only a text with an amount received, a balance or a payment day changes (kit 0.12.0 review)
     const received = await templateFingerprint(db, { ...input, vars: ["received"] });
     await db.query("UPDATE crm_erp_contracts SET received_krw = 15000000");
     expect(await templateFingerprint(db, input)).toBe(fp);
@@ -342,7 +342,7 @@ describe("the register (crm_templates)", () => {
     await expect(db.query("UPDATE crm_templates SET status = 'active' WHERE type_id = 'T03' AND version = 1")).rejects.toThrow();
     expect(await repo.retire("T05", "Owner Test")).toEqual({ type_id: "T05", version: 1 });
     await expect(repo.retire("T05", "Owner Test")).rejects.toThrow("사용 중인 판이 없습니다 — T05");
-    // kit 0.11.0 review: a retired type comes back with approve (its newest retired version), "all" leaves it out
+    // kit 0.12.0 review: a retired type comes back with approve (its newest retired version), "all" leaves it out
     await expect(repo.approve("all", "Owner Test")).rejects.toThrow("승인할 정형 문구(승인 대기)가 없습니다");
     expect(await repo.approve("T05", "Owner Test", "2026-10-17T02:00:00Z")).toEqual([{ type_id: "T05", version: 1, retired: null, restored: true }]);
     expect(await repo.get("T05", 1)).toMatchObject({ status: "active", decided_by: "Owner Test" });
@@ -384,7 +384,7 @@ describe("the register (crm_templates)", () => {
     await templatesCommand("list", [], { all: true }, deps);
     expect(out).toContain("T09 v1 · 서류 준비 · 발송 안내 · 서비스 · 지난 판 (결정 Owner Test · 2026-10-17 12:00 KST)");
     expect(out).toContain("T01 v1 · 인사 · 답장 · 사용 중 (승인 Owner Test · 2026-10-17 12:00 KST)");
-    // kit 0.11.0 review (OPERATIONS-2): every type retired is told apart from none seeded - the summary counts them, the
+    // kit 0.12.0 review (OPERATIONS-2): every type retired is told apart from none seeded - the summary counts them, the
     // list names them and how one comes back, `approve all` points to the one-by-one restore, and approve <Txx> restores
     for (const t of ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T08", "T10", "T11"]) await templatesCommand("retire", [t], { by: "Owner Test" }, deps);
     out.length = 0;
@@ -435,7 +435,7 @@ describe("the register (crm_templates)", () => {
       expect(out.at(-1)).toBe("정형 문구: 사용 중 10종 · 승인 대기 0종 · 사용 중지 1종");
       expect(await main(["--pglite", db, "templates", "retire", "T11", "--by", "Owner Test"], {})).toBe(2);
       expect(err.at(-1)).toBe("crm: 사용 중인 판이 없습니다 — T11");
-      // kit 0.11.0 review (OPERATIONS-2 · 3): a retired type comes back with approve <Txx>; g9crm hands the typed name on
+      // kit 0.12.0 review (OPERATIONS-2 · 3): a retired type comes back with approve <Txx>; g9crm hands the typed name on
       // as --by=<name>, so a name starting with '-' reaches crm (as a separate argument parseArgs refuses it in English)
       expect(await main(["--pglite", db, "templates", "approve", "T11", "--by", "-Kim"], {})).toBe(2);
       expect(err.at(-1)).toContain("--by");

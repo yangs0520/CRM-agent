@@ -12,7 +12,7 @@
  *                                           (stdout, exit 0) or `ERP 원장 불러오기 실패: …` (stderr, exit 1). --force imports
  *                                           the file even when the mirror already holds it
  *   crm erp-buyers-status [--brief]         the mirror's counts, the import it holds, the seller account's last four digits
- *                                           (kit 0.11.0) and the latest attempts (--brief: at most 4 lines, the [ERP 원장]
+ *                                           (kit 0.12.0) and the latest attempts (--brief: at most 4 lines, the [ERP 원장]
  *                                           block of `g9crm status`); reads ERP_DRIVE_FOLDER
  *                                           and ERP_DRIVE_INTERVAL_MIN only to say whether automatic reading is on
  *
@@ -97,7 +97,7 @@ const attemptText = (r: ErpImportRow): string =>
 export const SELLER_CHANGE_SHOWN_MS = 7 * 86_400_000;
 
 /**
- * The seller line (kit 0.11.0, Q110): `판매자 계좌 …1234`, with `· 바뀜 <KST 시각>` for 7 days after the account changed
+ * The seller line (kit 0.12.0, Q110): `판매자 계좌 …1234`, with `· 바뀜 <KST 시각>` for 7 days after the account changed
  * between two imports; `판매자 계좌 없음 …` when the ledger has none. Never more than the last four digits. Null before
  * any import wrote a seller row.
  */
@@ -111,7 +111,7 @@ export function sellerLine(s: ErpMirrorStatus, now: Date): string | null {
 
 /**
  * The lines of `crm erp-buyers-status`. Brief (the [ERP 원장] block of `g9crm status`, at most 4 lines): the mirror, the
- * seller account (last four digits, kit 0.11.0), the latest attempt when it failed, the mirror's warning.
+ * seller account (last four digits, kit 0.12.0), the latest attempt when it failed, the mirror's warning.
  */
 export function buyersStatusLines(
   s: ErpMirrorStatus,

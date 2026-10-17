@@ -5,7 +5,7 @@
  * A Telegram dispatch (kit 0.10.0) is sent from the company account by the tg-user service once
  * approved - only while TG_SEND_ENABLED is true (v6/approvals.ts): its card says which, and
  * approving it while sending is off answers with the refusal.
- * Kit 0.11.0: a draft's card says which boilerplate type it was made from (정형 문구 type@version,
+ * Kit 0.12.0: a draft's card says which boilerplate type it was made from (정형 문구 type@version,
  * purpose, language, edited, "ERP 마감 <date> 기준"), [최초 연락] when the company has never been in
  * touch with the customer, its STUDIO page link, and - when the text carries G9's seller account -
  * an extra checkbox "입금 계좌 = G9 계좌 확인" without which the approval is refused (the draft
@@ -56,9 +56,9 @@ export interface ApprovalContext {
   searches: ReadonlyMap<string, ReadonlyArray<Record<string, unknown>>>;
   /** vehicle_id (= lot_key) -> the stored lot. */
   lots: ReadonlyMap<string, Vehicle>;
-  /** Kit 0.11.0: the recipients the company has never been in touch with ([최초 연락], messages/gates.ts). */
+  /** Kit 0.12.0: the recipients the company has never been in touch with ([최초 연락], messages/gates.ts). */
   firstContacts?: ReadonlySet<string>;
-  /** Kit 0.11.0: G9's seller account as the ERP holds it now (last four digits, the last change) - for the account cards. */
+  /** Kit 0.12.0: G9's seller account as the ERP holds it now (last four digits, the last change) - for the account cards. */
   seller?: DraftSellerInfo | null;
   /** When the context was read (a recent account change is marked). */
   now?: Date;
@@ -105,7 +105,7 @@ export function sellerNote(seller: DraftSellerInfo | null | undefined, now: Date
   return `${base} — 최근 바뀜 ${kst} KST${seller.previous_last4 ? ` (이전 …${seller.previous_last4})` : ""}: ERP 판매자 정보를 바꾼 사람에게 확인한 뒤 승인하세요`;
 }
 
-/** What a draft's card shows of its boilerplate type (data.template, kit 0.11.0); null for a typed message. */
+/** What a draft's card shows of its boilerplate type (data.template, kit 0.12.0); null for a typed message. */
 export interface DraftTemplateInfo {
   type_id: string;
   version: number;
@@ -323,7 +323,7 @@ function card(d: DispatchRow, csrf: string, post: string, ctx?: ApprovalContext 
   const facts = web
     ? `채널 ${esc(channelText(d))} · 웹 게시 인계 · 언어 ${esc(String(d.language ?? "en"))} · 받는 사람 ${recipients.length}명 (<code>${esc(recipients.join(", "))}</code>)`
     : `채널 ${esc(channelText(d))} · 견적 통화 ${esc(String(d.currency ?? "KRW"))} · 받는 사람 ${recipients.length}명 (<code>${esc(recipients.join(", "))}</code>) · 차량 ${lots.length}대`;
-  // a draft (kit 0.11.0): its type, [최초 연락], its page link; G9's account needs the extra checkbox
+  // a draft (kit 0.12.0): its type, [최초 연락], its page link; G9's account needs the extra checkbox
   const draft = d.kind === "draft";
   const t = draft ? draftTemplate(d) : null;
   const page = draft ? draftWebPage(d) : null;

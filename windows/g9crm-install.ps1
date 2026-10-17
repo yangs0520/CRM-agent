@@ -1,11 +1,11 @@
 ﻿<#
 .SYNOPSIS
-  G9 CRM 키트 0.11.x 를 PC 의 PowerShell 에서 설치 — WhatsApp · Telegram 웹훅 Cloud Run 중계(WEBHOOK_MODE=cloudrun).
+  G9 CRM 키트 0.12.x 를 PC 의 PowerShell 에서 설치 — WhatsApp · Telegram 웹훅 Cloud Run 중계(WEBHOOK_MODE=cloudrun).
 
 .DESCRIPTION
   내부 매입 검토용 — 외부 공유 금지.
 
-  키트(g9-crm-kit-v0.11.*.tgz — 0.10.* · 0.9.* · 0.8.* 도 됨)의 SHA-256 을 확인한 뒤 사용자의 Cloud Shell 에 올리고(gcloud cloud-shell scp),
+  키트(g9-crm-kit-v0.12.*.tgz — 0.11.* · 0.10.* · 0.9.* · 0.8.* 도 됨)의 SHA-256 을 확인한 뒤 사용자의 Cloud Shell 에 올리고(gcloud cloud-shell scp),
   Cloud Shell 에서 cloud/bootstrap.sh 를 WEBHOOK_MODE=cloudrun 으로 실행합니다(gcloud cloud-shell ssh).
   cloud/README.md 3장 · 9장의 Cloud Shell 명령과 같은 일을 합니다:
     rm -rf g9-crm-kit && tar xzf g9-crm-kit-v<버전>.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
@@ -18,8 +18,8 @@
   키트 폴더를 엶 → Cloud Shell 메뉴 ⋮ → 업로드로 키트를 올리고 붙여넣기.
 
 .PARAMETER Kit
-  키트 파일 경로. 없으면 이 스크립트 폴더 · 현재 폴더 · 다운로드 · 다운로드\G9-cloud 에서 가장 높은 판(0.11.x, 없으면 0.10.x · 0.9.x ·
-  0.8.x — 글자가 아니라 판 번호로 비교: 0.10.0 > 0.9.10)을 고릅니다.
+  키트 파일 경로. 없으면 이 스크립트 폴더 · 현재 폴더 · 다운로드 · 다운로드\G9-cloud 에서 가장 높은 판(0.12.x, 없으면 0.11.x · 0.10.x ·
+  0.9.x · 0.8.x — 글자가 아니라 판 번호로 비교: 0.10.0 > 0.9.10)을 고릅니다.
 .PARAMETER ExpectedSha256
   받은 키트의 SHA-256(앞 8자 이상). 다르면 멈춥니다.
 .PARAMETER Project
@@ -70,9 +70,9 @@ foreach ($k in $PSBoundParameters.Keys) { $SelfArgs[$k] = $PSBoundParameters[$k]
 $approverList = @()
 
 $KitNameRe = '^g9-crm-kit-v(0\.\d{1,3}\.\d{1,3})\.tgz$'
-# the kits this script installs: 0.8.0 up to (not including) 0.12.0, compared as versions (0.10.0 > 0.9.10), not as text
+# the kits this script installs: 0.8.0 up to (not including) 0.13.0, compared as versions (0.10.0 > 0.9.10), not as text
 $KitMin = [version]'0.8.0'
-$KitBelow = [version]'0.12.0'
+$KitBelow = [version]'0.13.0'
 $Runner = 'g9crm-install-run.sh'
 $CloudShellUrl = 'https://shell.cloud.google.com/?show=terminal'
 
@@ -151,7 +151,7 @@ function Find-Kit {
   if ($Kit) {
     if (-not (Test-Path -LiteralPath $Kit -PathType Leaf)) { throw "키트 파일이 없습니다: $Kit" }
     $item = Get-Item -LiteralPath $Kit
-    if (-not (Get-KitVersion $item.Name)) { throw "키트 파일 이름이 g9-crm-kit-v0.11.<번호>.tgz(또는 0.10.<번호> · 0.9.<번호> · 0.8.<번호>) 가 아닙니다: $($item.Name) — 브라우저가 '… (1).tgz' 로 저장했으면 이름을 바꾸세요" }
+    if (-not (Get-KitVersion $item.Name)) { throw "키트 파일 이름이 g9-crm-kit-v0.12.<번호>.tgz(또는 0.11.<번호> · 0.10.<번호> · 0.9.<번호> · 0.8.<번호>) 가 아닙니다: $($item.Name) — 브라우저가 '… (1).tgz' 로 저장했으면 이름을 바꾸세요" }
     return $item
   }
   $downloads = Join-Path $HOME 'Downloads'
@@ -159,7 +159,7 @@ function Find-Kit {
     Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) } | Select-Object -Unique
   $found = @(foreach ($d in $dirs) { Get-ChildItem -LiteralPath $d -File -ErrorAction SilentlyContinue | Where-Object { Get-KitVersion $_.Name } })
   if ($found.Count -eq 0) {
-    throw ("키트(g9-crm-kit-v0.11.*.tgz)를 찾지 못했습니다 — 찾은 곳: " + ($dirs -join ', ') + ". -Kit <경로> 로 정하세요")
+    throw ("키트(g9-crm-kit-v0.12.*.tgz)를 찾지 못했습니다 — 찾은 곳: " + ($dirs -join ', ') + ". -Kit <경로> 로 정하세요")
   }
   $sorted = @($found |
       Sort-Object @{ Expression = { Get-KitVersion $_.Name }; Descending = $true }, @{ Expression = { $_.LastWriteTime }; Descending = $true })
@@ -419,8 +419,9 @@ function Show-AfterFailure([string]$Mode, [int]$Code) {
 
 # a step only for a kit of that version or later ('' = the version is not known: shown) — Telegram's commands (cred set
 # telegram, tg …) came with kit 0.9.0, the ERP ledger and the company Telegram account (erp drive, cred set tg-user) with
-# 0.10.0, the boilerplate texts and the STUDIO page approval (templates, cred set web) with 0.11.0; compared as versions
-# (0.10.0 > 0.9.10)
+# 0.10.0, the web release hand-off and the web drafts over MQ /studio (cred set web, studio) with 0.11.0 (PR #2: cred set
+# web turns the hand-off on), the boilerplate texts, the STUDIO page approval and the hand-off's own switch (templates,
+# cred set web, web-posts on) with 0.12.0; compared as versions (0.10.0 > 0.9.10)
 function Test-KitAtLeast([string]$Ver, [string]$Min) {
   if (-not $Ver) { return $true }
   try { return ([version]$Ver -ge [version]$Min) } catch { return $true }
@@ -440,10 +441,12 @@ function Show-Next([int]$Warn, [string]$Ver) {
     Write-Note "5. ERP 마감 원장(Google Drive): 원장 폴더를 위 'ERP 원장 폴더 공유 대상(뷰어)' 주소에 뷰어로 공유 → CRM VM 에서 sudo g9crm erp drive <폴더 URL>"
     Write-Note '6. (선택) Telegram 회사 계정 — 연락처를 바이어와 잇기 · 승인한 메시지 발송: CRM VM 에서 sudo g9crm cred set tg-user → sudo g9crm tg send on'
   }
-  if (Test-KitAtLeast $Ver '0.11.0') {
+  if (Test-KitAtLeast $Ver '0.12.0') {
     Write-Note '7. 정형 문구(v1 초안 · 승인 대기): CRM VM 에서 sudo g9crm templates 로 문구를 읽고 → sudo g9crm templates approve all(승인하는 사람 이름을 물음)'
-    Write-Note '8. (선택) STUDIO 사진 페이지 승인: CRM VM 에서 sudo g9crm cred set web(웹 함수 주소 · CRM_WEBHOOK_SECRET) → sudo g9crm status 의 [STUDIO] — 웹 게시 인계는 쓸 때만 따로 sudo g9crm web-posts on'
-    Write-Note '   Apps Script 화면은 crm-0.11.0 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포'
+    Write-Note '8. (선택) 웹 시안(MQ /studio) · STUDIO 사진 페이지 승인: 위 로그 끝의 한 줄 명령 2개(수집기 aaa · STUDIO VM studio)를 Cloud Shell 에서 각각 실행 → 웹 플랫폼이 배포된 뒤 CRM VM 에서 sudo g9crm cred set web(웹 함수 주소 · CRM_WEBHOOK_SECRET) → sudo g9crm status 의 [STUDIO] — 웹 게시 인계는 쓸 때만 따로 sudo g9crm web-posts on'
+    Write-Note '   Apps Script 화면은 crm-0.12.0 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포'
+  } elseif (Test-KitAtLeast $Ver '0.11.0') {
+    Write-Note '7. 웹 게시 인계 · 웹 시안(MQ /studio): 위 로그 끝의 한 줄 명령 2개(수집기 aaa · STUDIO VM studio)를 Cloud Shell 에서 각각 실행 → 웹 플랫폼이 배포된 뒤 CRM VM 에서 sudo g9crm cred set web → sudo g9crm status 의 [웹 게시 인계] · [웹 시안] → 관리 화면 웹 시안'
   }
   Write-Note "   (CRM VM 접속: gcloud.cmd compute ssh g9-crm --project $Project --zone asia-northeast3-a --tunnel-through-iap)"
   Write-Note '위 로그에 나온 gcloud 명령(관리 화면 터널 등)을 이 PowerShell 에 입력할 때는 gcloud 대신 gcloud.cmd 로 씁니다.'

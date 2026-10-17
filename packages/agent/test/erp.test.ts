@@ -262,7 +262,7 @@ describe("migration 009 on a database that already has deals (kit 0.7.0)", () =>
       await deals.moveStage({ deal_id: "D-0001", stage: 4, by: STAFF, at: at(2) });
       await deals.edit({ deal_id: "D-0001", changes: { pi_no: "PI-7", pi_amount: 12500 }, by: STAFF, at: at(3) });
       await deals.create({ customer_id: "C1", title: "투싼", by: STAFF, at: at(4) }); // D-0002
-      expect(await migrate(old)).toEqual(["009_erp_access", "010_telegram", "011_buyers", "012_templates"]);
+      expect(await migrate(old)).toEqual(["009_erp_access", "010_telegram", "011_buyers", "012_web_posts", "013_web_drafts", "014_templates"]);
       const f = new ErpFeed(old, { now: () => NOW });
       const items = await f.list();
       expect(items.map((i) => [i.deal_id, i.kind, i.event_id, i.at])).toEqual([

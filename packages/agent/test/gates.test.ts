@@ -1,5 +1,5 @@
 /**
- * The draft gates (kit 0.11.0, messages/gates.ts): the bank account check on every draft text (Q110 - NFKC, every
+ * The draft gates (kit 0.12.0, messages/gates.ts): the bank account check on every draft text (Q110 - NFKC, every
  * script's digits, invisible characters refused, IBANs, account-like runs near bank words in ko · en · ru · ar, long
  * runs anywhere, and what is not an account: contract numbers, B/L numbers, dates, the recipient's and its buyer's
  * phones, rendered amounts, years, web addresses, phone notation away from bank words), first contact (Q111), the
@@ -119,14 +119,14 @@ describe("the bank account check (scanAccounts)", () => {
     expect(hasInvisible("Hello, 안녕하세요 — Привет ❤️ مرحبا")).toBe(false);
   });
 
-  it("kit 0.11.0 review: blank characters that are not \\p{Cf} are refused too (CGJ, Hangul fillers, Khmer vowels, Mongolian selectors, Braille blank); emoji selectors stay", () => {
+  it("kit 0.12.0 review: blank characters that are not \\p{Cf} are refused too (CGJ, Hangul fillers, Khmer vowels, Mongolian selectors, Braille blank); emoji selectors stay", () => {
     for (const cp of [0x034f, 0x115f, 0x1160, 0x3164, 0xffa0, 0x2800, 0x17b4, 0x17b5, 0x180b, 0x180f]) {
       expect(hasInvisible(`1111222${String.fromCodePoint(cp)}333333`), cp.toString(16)).toBe(true);
     }
     expect(hasInvisible("Thanks 👍🏻 ✔️ 1️⃣")).toBe(false);
   });
 
-  it("kit 0.11.0 review: a foreign account split by any dash, minus, slash, middle dot, comma, underscore, line break, 4+ spaces, a mark or a blank character is still found", () => {
+  it("kit 0.12.0 review: a foreign account split by any dash, minus, slash, middle dot, comma, underscore, line break, 4+ spaces, a mark or a blank character is still found", () => {
     const seps = ["‐", "‑", "‒", "–", "—", "−", "⁃", "/", "·", "・", ",", "_", "'", "\n", " \n ", "    ", "͏", "️", "ㅤ", "ᅟ", "⠀", " / "];
     for (const s of seps) {
       const text = `Please pay to account 1111${s}222${s}333333`;
@@ -140,7 +140,7 @@ describe("the bank account check (scanAccounts)", () => {
     expect(scan("Lots 1023, 1045, 1102 and 1136")).toEqual({ included: false, foreign: 0 });
   });
 
-  it("kit 0.11.0 review: G9's account as the ERP writes it counts whatever its separators - but not as part of a longer number", () => {
+  it("kit 0.12.0 review: G9's account as the ERP writes it counts whatever its separators - but not as part of a longer number", () => {
     const own = { sellerAccount: "(000)000-000000" };
     expect(scan("Account No.: (000)000-000000\nBeneficiary: G9 TEST", own)).toEqual({ included: true, foreign: 0 });
     // the ERP's writing without the literal: the "(" splits it, and the rest reads as a foreign account
@@ -150,7 +150,7 @@ describe("the bank account check (scanAccounts)", () => {
     expect(scan("Account No.: 1-000-000-000000", { sellerAccount: "000-000-000000" })).toEqual({ included: false, foreign: 1 });
   });
 
-  it("kit 0.11.0 review: numbers that are not accounts - a date with a time, an amount with its currency, a shipping number after its label or in B/L shape, G9's contract numbers, the VM's values", () => {
+  it("kit 0.12.0 review: numbers that are not accounts - a date with a time, an amount with its currency, a shipping number after its label or in B/L shape, G9's contract numbers, the VM's values", () => {
     const none = { included: false, foreign: 0 };
     expect(scan("입금 확인했습니다 (2026-10-17 10:30)")).toEqual(none);
     expect(scan("ETA 2026-11-02, payment due 2026-10-25 18:00 KST")).toEqual(none);
@@ -172,7 +172,7 @@ describe("the bank account check (scanAccounts)", () => {
     expect(scanAccounts("계좌 010-0000-0000", SELLER, NONE)).toEqual({ included: false, foreign: 1, account: 1 });
   });
 
-  it("kit 0.11.0 review: STUDIO addresses in a text - the site's hosts and preview channels, any case, with or without https", () => {
+  it("kit 0.12.0 review: STUDIO addresses in a text - the site's hosts and preview channels, any case, with or without https", () => {
     const hosts = ["g9-promo.web.app", "g9-promo.firebaseapp.com"];
     expect(studioLinkCount("Photos: https://g9-promo.web.app", hosts)).toBe(1);
     expect(studioLinkCount("Photos: G9-PROMO.WEB.APP/x and g9-promo.firebaseapp.com.", hosts)).toBe(2);
@@ -221,7 +221,7 @@ describe("with the database", () => {
     await expect(checkDraftText(db, "Account 000-000-000000", p)).rejects.toThrow(ACCOUNT_MISMATCH);
   });
 
-  it("kit 0.11.0 review: checkDraftText - a STUDIO address only in a page link and only its own; a {{g9_bank}} type must hold G9's account", async () => {
+  it("kit 0.12.0 review: checkDraftText - a STUDIO address only in a page link and only its own; a {{g9_bank}} type must hold G9's account", async () => {
     await crm().upsertCustomer({ customer_id: "CTG-s0001", name: "S", channel: "telegram", created_at: "2026-10-01T00:00:00Z" });
     await seller("000-000-000000");
     const p = { customerId: "CTG-s0001" };
@@ -306,13 +306,13 @@ describe("with the database", () => {
     await expect(pageLink(db, A, "CTG-p1", NOW)).rejects.toThrow(/https 페이지가 아닙니다/u);
     await db.query("UPDATE crm_web_drafts SET live_url = 'https://g9-promo.web.app' WHERE request_id = $1", [A]);
     expect(await pageLink(db, A, "CTG-p1", NOW)).toEqual({ request_id: A, live_url: "https://g9-promo.web.app", site_id: "g9-promo", released_at: "2026-10-15T00:00:00.000Z" });
-    // kit 0.11.0 review (STUDIO-1): a page without a single photo (a VIS request of cars G9 has not shot) is no photo page
+    // kit 0.12.0 review (STUDIO-1): a page without a single photo (a VIS request of cars G9 has not shot) is no photo page
     await db.query(`UPDATE crm_web_drafts SET counts = '{"vehicles": 3, "photos": 0, "photosDropped": {"plateMasking": 0, "missing": 0}}' WHERE request_id = $1`, [A]);
     await expect(pageLink(db, A, "CTG-p1", NOW)).rejects.toThrow(PAGE_NO_PHOTOS);
     await db.query("UPDATE crm_web_drafts SET counts = '{}' WHERE request_id = $1", [A]);
     await expect(pageLink(db, A, "CTG-p1", NOW)).rejects.toThrow(PAGE_NO_PHOTOS);
     await db.query(`UPDATE crm_web_drafts SET counts = '{"vehicles": 1, "photos": 6}' WHERE request_id = $1`, [A]);
-    // kit 0.11.0 review (STUDIO-4): a later release seen through the web's post outbox (a console release) - its own
+    // kit 0.12.0 review (STUDIO-4): a later release seen through the web's post outbox (a console release) - its own
     // release's post (written before the web answered the CRM) does not count
     const post = (id: string, at: string) =>
       db.query(

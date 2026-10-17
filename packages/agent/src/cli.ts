@@ -40,7 +40,7 @@
  *                                                         draft.failed), send unconfirmed draft.request / draft.released again
  *   crm studio status [--limit 20]                        the web drafts the CRM requested (no MQ)
  *   crm templates seed | list [--all] [--brief] | approve <T01|all> --by NAME | retire <Txx> --by NAME
- *                                                         boilerplate types (정형 문구, kit 0.11.0): seed v1, list, approve
+ *                                                         boilerplate types (정형 문구, kit 0.12.0): seed v1, list, approve
  *   crm version
  *
  * Database: CRM_DATABASE_URL (postgresql://...), or --pglite <dir> for a local
@@ -256,7 +256,7 @@ commands:
                                   only (the key goes once to crmApproveDraft over signed HTTPS, never on MQ)
   studio status [--limit N]       the requested web drafts, newest first (status, reason, reference, counts, addresses)
   templates seed | list [--all] [--brief] | approve <T01|all> --by NAME | retire <Txx> --by NAME
-                                  정형 문구 (kit 0.11.0): seed puts the v1 texts in as 승인 대기 (only those absent);
+                                  정형 문구 (kit 0.12.0): seed puts the v1 texts in as 승인 대기 (only those absent);
                                   list prints "정형 문구: 사용 중 N종 · 승인 대기 M종", then every version with its ko / en
                                   texts and variables (--all: retired ones too, --brief: the first line only); approve
                                   makes the newest proposed version active (the older active one retired); retire stops
@@ -762,7 +762,7 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
     await migrate(db);
     // the ERP day-close ledger from Drive (ERP_DRIVE_FOLDER; erp.env): each import relinks the buyers in its transaction
     const erp = cloudSyncErp(env, db);
-    // STUDIO_REQUEST (kit 0.11.0): a publish-only /studio client from mq.env, as the admin screen's (connects in the background)
+    // STUDIO_REQUEST (kit 0.12.0): a publish-only /studio client from mq.env, as the admin screen's (connects in the background)
     const studio = adminDraftFlow(db, env);
     studioClient = studio.client;
     const bridge = new CloudBridge(db, { store, approvers, inquiries: new InquiryExporter({ aaa, mq: live?.backend ?? null }), telegramSend, erp, studio: studio.flow });

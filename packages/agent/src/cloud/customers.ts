@@ -14,7 +14,7 @@
  * staff typed on the screen. Dispatch bodies are the exact messages the customer would get; a Telegram dispatch
  * carries its send state (the tg-user service sends approved ones from the company account).
  *
- * Kit 0.11.0: each card says whether the company has ever been in touch with the customer (first_contact - the
+ * Kit 0.12.0: each card says whether the company has ever been in touch with the customer (first_contact - the
  * [최초 연락] badge, Q111) and carries the customer's own profile name the boilerplate {{buyer_name}} takes without an
  * ERP buyer (profile_name - never the stored name, which may be one staff saved in the address book), each dispatch
  * the boilerplate type it was made from (template), its STUDIO page link (web_page) and whether the web post hand-off
@@ -76,12 +76,12 @@ export interface CloudCustomerCard {
   /** Linked to a buyer of the mirror only (Q91): the whole Telegram user id. */
   tg_user_id: string | null;
   /**
-   * Kit 0.11.0 (Q111): the company has never been in touch with this customer - no message logged with them, no
+   * Kit 0.12.0 (Q111): the company has never been in touch with this customer - no message logged with them, no
    * Telegram message from them, no dispatch sent to them (messages/gates.ts firstContacts): the [최초 연락] badge.
    */
   first_contact: boolean;
   /**
-   * Kit 0.11.0: the customer's own name as a boilerplate's {{buyer_name}} takes it without an ERP buyer
+   * Kit 0.12.0: the customer's own name as a boilerplate's {{buyer_name}} takes it without an ERP buyer
    * (messages/templates.ts ownProfileName): on Telegram the first and last name once the customer has written, on
    * WhatsApp the profile name; null otherwise. Never the stored name (`name` may be the one staff saved for a contact).
    */
@@ -147,9 +147,9 @@ export interface CloudCustomerDispatch {
   sent_at: string | null;
   /** Why it was not sent (Korean, from the sender). */
   send_error: string | null;
-  /** Kit 0.11.0: a draft made from a boilerplate type (정형 문구) - its type, version, name and language; else null. */
+  /** Kit 0.12.0: a draft made from a boilerplate type (정형 문구) - its type, version, name and language; else null. */
   template: { type_id: string; version: number; name_ko: string; lang: string; purpose: string } | null;
-  /** Kit 0.11.0: a draft carrying a STUDIO page link (T11) - its live address; else null. */
+  /** Kit 0.12.0: a draft carrying a STUDIO page link (T11) - its live address; else null. */
   web_page: { live_url: string } | null;
   /** A notice of a website post the web post hand-off planned (data.source web-release; kind offer, no lots). */
   web_post: boolean;
@@ -314,7 +314,7 @@ export async function buildCustomers(db: Db, now: Date, opts: BuildCustomersOpti
 
 const rec = (x: unknown): Record<string, unknown> | null => (x && typeof x === "object" && !Array.isArray(x) ? (x as Record<string, unknown>) : null);
 
-/** The type a draft was made from (data.template, kit 0.11.0): type, version, Korean name, language, purpose; else null. */
+/** The type a draft was made from (data.template, kit 0.12.0): type, version, Korean name, language, purpose; else null. */
 export function dispatchTemplate(data: Record<string, unknown>): CloudCustomerDispatch["template"] {
   const t = rec(data.template);
   if (!t || typeof t.type_id !== "string" || typeof t.version !== "number") return null;
@@ -327,7 +327,7 @@ export function dispatchTemplate(data: Record<string, unknown>): CloudCustomerDi
   };
 }
 
-/** The STUDIO page a draft links (data.web_page, kit 0.11.0): its live address; else null. */
+/** The STUDIO page a draft links (data.web_page, kit 0.12.0): its live address; else null. */
 export function dispatchWebPage(data: Record<string, unknown>): CloudCustomerDispatch["web_page"] {
   const p = rec(data.web_page);
   return p && typeof p.live_url === "string" ? { live_url: p.live_url } : null;
