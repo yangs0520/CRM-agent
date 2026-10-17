@@ -24,12 +24,15 @@
  *   the account shown before the service starts, an old session replaced only after that, one run at a time, a full
  *   disk on a private tmpfs), cred clear tg-user, tg send / contacts / user - each with only the credential files it may
  *   read, the session commands as their own account (a fake runuser records it; once through the real one as nobody),
- *   and never a session, an api hash or a phone number on the terminal;
+ *   and never a session, an api hash or a phone number on the terminal; 0.11.0: templates list / seed / approve / retire
+ *   (the type checked and the decider's name asked before crm runs), the status lines [정형 문구] and [STUDIO] (the
+ *   studio service's file), the ledger's four lines, and the merged web line - cred set web, web-approval, web-sync,
+ *   studio, studio-sync, log web-posts | studio - each with only the files it needs; setup's seed_templates;
  * - bootstrap.sh against a fake gcloud: cloudrun / domain / off / keep, the Cloud Run deploy, the VM metadata, the ERP
- *   Drive reader account (g9-crm-drive) and its one binding, the summary (WhatsApp, Telegram, the ERP share address),
- *   and the refusals;
- * - make_kit.sh's secret patterns: what they catch (MTProto sessions and api hashes too), and no false alarm on what the
- *   kit ships.
+ *   Drive reader account (g9-crm-drive) and its one binding, the summary (WhatsApp, Telegram, the ERP share address,
+ *   the STUDIO and templates lines, web.env optional), and the refusals;
+ * - make_kit.sh's secret patterns: what they catch (MTProto sessions and api hashes, the web secrets, MQ passwords and a
+ *   saved approval key too), and no false alarm on what the kit ships.
  * Each part is skipped when its tool is missing; the root-only parts without root. All values are made up.
  */
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
@@ -1388,6 +1391,45 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
     }
   });
 
+  it.skipIf(!isRoot)("seed_templates (kit 0.11.0): crm templates seed as the service account with crm.env and db.env only, right after the migration and its grants - its lines indented, a failure one '!!' line, and the setup goes on", () => {
+    const root = tmp("g9-seed-");
+    try {
+      const etc = join(root, "etc");
+      const creds = join(root, "srv/.creds");
+      const stub = join(root, "stub");
+      for (const d of [etc, creds, stub, join(root, "opt/node/bin")]) mkdirSync(d, { recursive: true });
+      writeFileSync(join(etc, "crm.env"), "TZ=Asia/Seoul\nTG_SEND_ENABLED=false\n");
+      writeFileSync(join(creds, "db.env"), "CRM_DATABASE_URL=postgresql://crm:made-up@127.0.0.1:5432/crm\n");
+      writeFileSync(join(creds, "tg-token.env"), `TG_BOT_TOKEN=${TG_TOKEN}\n`);
+      writeFileSync(
+        join(root, "opt/node/bin/node"),
+        `#!/bin/bash\nshift\nprintf '%s\\n' "$*" >> ${stub}/args\n{ env | cut -d= -f1 | sort | tr '\\n' ' '; echo; } >> ${stub}/envs\n` +
+          `echo "정형 문구 시드: 새로 넣음 T01, T02 — 승인 대기"\necho "정형 문구: 사용 중 0종 · 승인 대기 11종"\n` +
+          `[ -e ${stub}/fail ] && { echo "crm: connect ECONNREFUSED" >&2; exit 1; }\nexit 0\n`,
+      );
+      chmodSync(join(root, "opt/node/bin/node"), 0o755);
+      const env = { CRM_ROOT: join(root, "srv"), ETC_DIR: etc, NODE_PREFIX: join(root, "opt"), RUN_AS: "root" };
+      const ok = setupLib("seed_templates; echo setup-goes-on", env);
+      expect([ok.code, ok.stderr]).toEqual([0, ""]);
+      expect(ok.stdout).toBe("== 정형 문구 초안 (v1 · ko · en — 없는 유형만, 승인 대기)\n   정형 문구 시드: 새로 넣음 T01, T02 — 승인 대기\n   정형 문구: 사용 중 0종 · 승인 대기 11종\nsetup-goes-on\n");
+      expect(readFileSync(join(stub, "args"), "utf8")).toBe("templates seed\n");
+      const names = readFileSync(join(stub, "envs"), "utf8").trim().split(" ");
+      expect(names).toEqual(expect.arrayContaining(["CRM_DATABASE_URL", "TZ"]));
+      expect(names).not.toContain("TG_BOT_TOKEN");
+      writeFileSync(join(stub, "fail"), "");
+      const failed = setupLib("seed_templates; echo setup-goes-on", env);
+      expect([failed.code, failed.stderr]).toEqual([0, ""]);
+      expect(failed.stdout.split("\n").slice(-4)).toEqual(["   crm: connect ECONNREFUSED", "!! 정형 문구 초안을 넣지 못했습니다 — 설치가 끝난 뒤 sudo g9crm templates seed (위 메시지)", "setup-goes-on", ""]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+    // main(): after the migration and the webhook roles' grants, before the services start
+    const mainBody = readFileSync(SETUP, "utf8").split("\nmain() {\n")[1]!.split("\n}\n")[0]!;
+    const at = ["run_crm_as_service_user migrate", "grant_ingest", "seed_templates", "install_units"].map((s) => mainBody.indexOf(s));
+    expect(at.every((x) => x > 0)).toBe(true);
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+  });
+
   it.skipIf(!isRoot || !CADDY)("setup_caddy writes the relay or the domain Caddyfile, creates the public folder, and turns off only its own caddy", () => {
     const root = tmp("g9-caddy-setup-");
     try {
@@ -1818,6 +1860,22 @@ case "$1" in
     if [ "\${2:-}" = --brief ]; then echo "연결됨 · G9 Test @g9_test_co · 사용자 ID …0001 · 연락처 저장 3"; echo "발송 꺼짐(sudo g9crm tg send on) · 보낼 차례 0"; echo "오류: 없음"; echo "(넷째 줄)"
     else echo "[Telegram 계정(MTProto)] 연결됨 · G9 Test @g9_test_co · 사용자 ID …0001"; fi; exit 0 ;;
   tg-contacts-sync) echo "연락처 다시 읽기를 요청했습니다 — 실행 중인 g9-crm-tg-user 가 몇 초 안에 읽습니다(확인: sudo g9crm tg user)"; exit 0 ;;
+  templates)
+    # kit 0.11.0 (Part B's crm templates): the exact arguments, one per line; list prints the summary line first
+    printf '%s\\n' "$@" > "$D/tpl.argv"
+    case "$(act tpl)" in
+      ok) case "\${2:-}" in
+            list) cat "$D/tplsummary" 2>/dev/null || echo "정형 문구: 사용 중 0종 · 승인 대기 11종"
+                  echo "T01 v1 · 인사 · 답장 · 승인 대기"; echo "  [ko]"; echo "    {{buyer_name}} 님, 안녕하세요."; exit 0 ;;
+            seed) echo "정형 문구 시드: 새로 넣음 T01, T02 — 승인 대기 (문구를 읽고 sudo g9crm templates approve <T01|all>)"; echo "정형 문구: 사용 중 0종 · 승인 대기 11종"; exit 0 ;;
+            approve) echo "승인함: \${3:-?} v1 — 사용 중"; exit 0 ;;
+            retire) echo "사용 중지: \${3:-?} v1 — 지난 판 (이미 만든 초안의 문구는 그대로)"; exit 0 ;;
+            *) echo "stub: unknown templates command" >&2; exit 9 ;;
+          esac ;;
+      refused) echo "crm: 승인할 정형 문구(승인 대기)가 없습니다 — T05" >&2; exit 2 ;;
+      dbdown) echo "crm: connect ECONNREFUSED 127.0.0.1:5432" >&2; exit 1 ;;
+      *) echo "stub: unknown tpl mode" >&2; exit 9 ;;
+    esac ;;
 esac
 if [ "$1" = tg-botinfo ]; then
   printf '%s' "$TG_BOT_TOKEN" | sha256sum | cut -c1-64 >> "$D/botinfo.token"
@@ -1864,7 +1922,17 @@ esac
   const statusFile = join(root, "run/status.json");
   const importDir = join(root, "run-tmpfs");
   mkdirSync(importDir);
-  const env = { CRM_ROOT: crmRoot, ETC_DIR: etc, NODE_PREFIX: join(root, "opt"), RUN_AS: "root", PATH: `${bin}:${process.env.PATH}`, TG_STATUS_FILE: statusFile, IMPORT_DIR: importDir, TG_CONTACTS_WAIT: "0" };
+  const env = {
+    CRM_ROOT: crmRoot,
+    ETC_DIR: etc,
+    NODE_PREFIX: join(root, "opt"),
+    RUN_AS: "root",
+    PATH: `${bin}:${process.env.PATH}`,
+    TG_STATUS_FILE: statusFile,
+    STUDIO_STATUS_FILE: join(root, "run-studio/status.json"),
+    IMPORT_DIR: importDir,
+    TG_CONTACTS_WAIT: "0",
+  };
   const read = (f: string) => (existsSync(join(stub, f)) ? readFileSync(join(stub, f), "utf8") : "");
   return {
     root,
@@ -1902,7 +1970,11 @@ esac
     },
     lib: (fn: string) => bash(`set -euo pipefail; source "$G9CRM"; ${fn}`, { ...env, G9CRM_LIB: "1", G9CRM }),
     /** kit 0.10.0: how each new crm command answers (see the stub), and what it recorded */
-    act: (file: "erpaccount" | "erpcheck" | "erpimport" | "loginmode" | "whoami" | "logout", m: string) => writeFileSync(join(stub, file), m),
+    act: (file: "erpaccount" | "erpcheck" | "erpimport" | "loginmode" | "whoami" | "logout" | "tpl", m: string) => writeFileSync(join(stub, file), m),
+    /** kit 0.11.0: the summary line `crm templates list` prints first (default: 사용 중 0종 · 승인 대기 11종) */
+    setTemplatesSummary: (line: string) => writeFileSync(join(stub, "tplsummary"), `${line}\n`),
+    /** the studio service's status file (/run/g9-crm-studio/status.json on the VM) */
+    studioStatusFile: join(root, "run-studio/status.json"),
     setSession: (s: string) => writeFileSync(join(stub, "session"), s),
     /** what `crm tg-user-status --brief` prints (default: its four stub lines) */
     setBrief: (lines: string[]) => writeFileSync(join(stub, "tgbrief"), lines.map((l) => `${l}\n`).join("")),
@@ -3391,7 +3463,9 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
         "[Telegram 계정(MTProto)] 세션 있음 · 발송 켜짐 (sudo g9crm tg send · tg user)\n" +
           "  연결됨 · G9 Test @g9_test_co · 사용자 ID …0001 · 연락처 저장 3\n  발송 꺼짐(sudo g9crm tg send on) · 보낼 차례 0\n  오류: 없음\n" +
           "[ERP 접속 포인트]\n  line1\n  line2\n  line3\n" +
-          `[ERP 원장] Google Drive 폴더 ${FOLDER} · 자동 읽기 (공유 대상 · 끄기: sudo g9crm erp drive)\n  erp1\n  erp2\n  erp3\n\n[자격 증명]\n`,
+          // kit 0.11.0: up to four ledger lines (the seller's account - last four digits - among them), then the templates
+          `[ERP 원장] Google Drive 폴더 ${FOLDER} · 자동 읽기 (공유 대상 · 끄기: sudo g9crm erp drive)\n  erp1\n  erp2\n  erp3\n  erp4\n` +
+          "[정형 문구] 사용 중 0종 · 승인 대기 11종\n  승인 대기 문구 읽기: sudo g9crm templates → 승인: sudo g9crm templates approve <Txx|all> (화면에는 사용 중인 것만)\n\n[자격 증명]\n",
       );
       expect(r.stdout).toMatch(/\n {2}tg-user {7}있음\n/u);
       for (const s of [TG_SESSION.slice(0, 40), TG_API_HASH]) expect(r.stdout).not.toContain(s);
@@ -3407,7 +3481,7 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       const off = vm.g9crm("status").stdout;
       expect(off).toContain("\n[발송] WA_SEND_ENABLED=false · TG_SEND_ENABLED=false (false = 아무것도 보내지 않음)\n");
       expect(off).toContain("[Telegram 계정(MTProto)] 세션 없음 — sudo g9crm cred set tg-user (연락처를 ERP 바이어와 잇기 · 승인한 메시지 발송)\n[ERP 접속 포인트]\n");
-      expect(off).toContain("[ERP 원장] 자동 읽기 꺼짐 — sudo g9crm erp drive <폴더 URL 또는 ID>\n  erp1\n  erp2\n  erp3\n");
+      expect(off).toContain("[ERP 원장] 자동 읽기 꺼짐 — sudo g9crm erp drive <폴더 URL 또는 ID>\n  erp1\n  erp2\n  erp3\n  erp4\n[정형 문구]");
       expect(off).toMatch(/\n {2}tg-user {7}없음\n/u);
     } finally {
       vm.cleanup();
@@ -3441,6 +3515,228 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       vm.cleanup();
     }
   });
+
+  // ---------------------------------------------------------------- kit 0.11.0: boilerplate texts, STUDIO, the web line
+
+  const TEMPLATES_USAGE = "sudo g9crm templates [list [--all]] | templates seed | templates approve <Txx|all> | templates retire <Txx>\n";
+
+  it("templates: list [--all] and seed go straight to crm (crm.env and db.env only); approve | retire check the type first (t03 is T03, all only for approve), ask who decides and pass the name on as --by; a bad type, no name or extra words stop before crm runs; crm's exit codes pass through", () => {
+    const vm = fakeVm();
+    try {
+      const argv = () => vm.stubFile("tpl.argv").trimEnd().split("\n");
+      const list = vm.g9crm("templates");
+      expect([list.code, list.stderr]).toEqual([0, ""]);
+      expect(list.stdout).toBe("정형 문구: 사용 중 0종 · 승인 대기 11종\nT01 v1 · 인사 · 답장 · 승인 대기\n  [ko]\n    {{buyer_name}} 님, 안녕하세요.\n");
+      expect(argv()).toEqual(["templates", "list"]);
+      expect(vm.g9crm("templates list").code).toBe(0);
+      expect(argv()).toEqual(["templates", "list"]);
+      expect(vm.g9crm("templates list --all").code).toBe(0);
+      expect(argv()).toEqual(["templates", "list", "--all"]);
+      expect(vm.g9crm("templates seed").stdout).toContain("정형 문구 시드: 새로 넣음 T01, T02 — 승인 대기");
+      expect(argv()).toEqual(["templates", "seed"]);
+
+      // approve: the type first, then who decides (typed in plain view; spaces at both ends dropped, inner ones kept)
+      const a = vm.g9crm("templates approve t03", "  Kim Test 김  \n");
+      expect([a.code, a.stderr]).toEqual([0, ""]);
+      expect(a.stdout).toBe(
+        "정형 문구 승인: T03 — 승인하면 화면의 [정형 문구]에서 고를 수 있습니다(보내기는 지금처럼 발송 승인을 거침).\n" +
+          "  문구(ko · en)와 변수는 먼저 sudo g9crm templates 로 읽으세요. 그만두기: 빈 줄 Enter 또는 Ctrl+C\n" +
+          "승인함: T03 v1 — 사용 중\n",
+      );
+      expect(argv()).toEqual(["templates", "approve", "T03", "--by", "Kim Test 김"]);
+      expect(vm.g9crm("templates approve ALL", "Kim Test\n").stdout).toContain("정형 문구 승인: 승인 대기인 모든 유형 — ");
+      expect(argv()).toEqual(["templates", "approve", "all", "--by", "Kim Test"]);
+      // retire: a name too
+      const r = vm.g9crm("templates retire t08", "Kim Test\n");
+      expect([r.code, r.stderr]).toEqual([0, ""]);
+      expect(r.stdout).toContain("정형 문구 사용 중지: T08 — 화면의 [정형 문구]에서 빠집니다");
+      expect(argv()).toEqual(["templates", "retire", "T08", "--by", "Kim Test"]);
+      // database only: crm.env and db.env, never a secret of another channel nor the web or MQ settings
+      for (const names of vm.allEnvNames()) {
+        expect(names).toContain("CRM_DATABASE_URL");
+        for (const k of ["WA_APP_SECRET", "TG_BOT_TOKEN", "TG_USER_SESSION", "CRM_WEBHOOK_SECRET", "CRM_AMQP_URL"]) expect(names).not.toContain(k);
+      }
+
+      // refused before crm runs
+      const runs = vm.args().length;
+      for (const [args, input, out] of [
+        ["templates approve", "Kim\n", TEMPLATES_USAGE],
+        ["templates approve T3", "Kim\n", "유형은 T01 처럼 T 와 숫자 두 자리(또는 all)입니다 — sudo g9crm templates 에 나옴\n"],
+        ["templates approve T100", "Kim\n", "유형은 T01 처럼 T 와 숫자 두 자리(또는 all)입니다 — sudo g9crm templates 에 나옴\n"],
+        ["templates approve 'T03;id'", "Kim\n", "유형은 T01 처럼 T 와 숫자 두 자리(또는 all)입니다 — sudo g9crm templates 에 나옴\n"],
+        ["templates retire all", "Kim\n", "유형은 T01 처럼 T 와 숫자 두 자리입니다 — sudo g9crm templates 에 나옴\n"],
+        ["templates approve T03 T04", "Kim\n", TEMPLATES_USAGE],
+        ["templates list --bogus", "", TEMPLATES_USAGE],
+        ["templates seed now", "", TEMPLATES_USAGE],
+        ["templates bogus", "", TEMPLATES_USAGE],
+      ] as const) {
+        const x = vm.g9crm(args, input);
+        expect([args, x.code, x.stdout]).toEqual([args, 2, out]);
+      }
+      for (const input of ["\n", "", "   \n", "Kim\u0001Test\n", "\u001b[31mKim\n"]) {
+        const x = vm.g9crm("templates approve T03", input);
+        expect([JSON.stringify(input), x.code]).toEqual([JSON.stringify(input), 2]);
+        expect(x.stdout.endsWith("이름이 없어 그만뒀습니다 — 바꾼 것 없음\n")).toBe(true);
+      }
+      expect(vm.args().length).toBe(runs);
+
+      // crm's refusal (exit 2, its message) and a failure pass through
+      vm.act("tpl", "refused");
+      const no = vm.g9crm("templates approve T05", "Kim Test\n");
+      expect([no.code, no.stderr]).toEqual([2, "crm: 승인할 정형 문구(승인 대기)가 없습니다 — T05\n"]);
+      vm.act("tpl", "dbdown");
+      expect(vm.g9crm("templates").code).toBe(1);
+      // the help names them
+      const help = vm.g9crm("--help").stdout;
+      for (const s of ["templates [list [--all]]", "templates seed", "templates approve <Txx|all>", "templates retire <Txx>"]) expect(help).toContain(s);
+    } finally {
+      vm.cleanup();
+    }
+  });
+
+  it("status [정형 문구]: the counts from crm templates list's summary line (database only; nothing else of the list shown), a hint while some wait, a word when there are none, and a failed check said so", () => {
+    const vm = fakeVm();
+    try {
+      vm.setMode("lines");
+      const block = () => {
+        const r = vm.g9crm("status");
+        expect([r.code, r.stderr]).toEqual([0, ""]);
+        expect(r.stdout).not.toContain("{{buyer_name}}");
+        return r.stdout.slice(r.stdout.indexOf("[정형 문구]"), r.stdout.indexOf("\n\n[자격 증명]") + 1);
+      };
+      expect(block()).toBe("[정형 문구] 사용 중 0종 · 승인 대기 11종\n  승인 대기 문구 읽기: sudo g9crm templates → 승인: sudo g9crm templates approve <Txx|all> (화면에는 사용 중인 것만)\n");
+      expect(vm.stubFile("tpl.argv").trimEnd().split("\n")).toEqual(["templates", "list"]);
+      vm.setTemplatesSummary("정형 문구: 사용 중 11종 · 승인 대기 0종");
+      expect(block()).toBe("[정형 문구] 사용 중 11종 · 승인 대기 0종\n");
+      vm.setTemplatesSummary("정형 문구: 사용 중 0종 · 승인 대기 0종");
+      expect(block()).toBe("[정형 문구] 사용 중 0종 · 승인 대기 0종\n  정형 문구가 없습니다 — sudo g9crm templates seed\n");
+      // only the numbers are taken from crm's line
+      vm.setTemplatesSummary("정형 문구: 사용 중 10종 · 승인 대기 1종 \u001b[2J");
+      expect(block().split("\n")[0]).toBe("[정형 문구] 사용 중 10종 · 승인 대기 1종");
+      vm.setTemplatesSummary("something else");
+      expect(block()).toBe("[정형 문구] 확인 실패 — sudo g9crm templates\n");
+      vm.act("tpl", "dbdown");
+      expect(block()).toBe("[정형 문구] 확인 실패 — sudo g9crm templates\n");
+    } finally {
+      vm.cleanup();
+    }
+  });
+
+  it("status [STUDIO]: off without mq.env, the studio service's file (missing · unreadable · older than 10 minutes · fresh: MQ state and the drafts by status, control characters dropped), the approval off without web.env - and [웹 게시 인계] from web.env without its secret; no crm run gets the web secret or the MQ address", () => {
+    const vm = fakeVm();
+    try {
+      vm.setMode("lines");
+      const lines = () => {
+        const r = vm.g9crm("status");
+        expect([r.code, r.stderr]).toEqual([0, ""]);
+        const out = r.stdout;
+        return out.slice(out.indexOf("[웹 게시 인계]"), out.indexOf("[발송]"));
+      };
+      expect(lines()).toBe("[웹 게시 인계] 꺼짐 — 켜기: sudo g9crm cred set web\n[STUDIO] 꺼짐 — MQ 접속 정보 없음 (Cloud Shell 에서 bootstrap.sh 다시 실행 — MQ /studio 와 접속 정보를 옮김)\n");
+      const pw = "crmTESTpassword0123456789abcdefghijklmnopq";
+      writeFileSync(join(vm.creds, "mq.env"), `CRM_AMQP_URL=amqps://crm:${pw}@g9-mq.internal:5671/%2Fvector\nCRM_STUDIO_AMQP_URL=amqps://crm:${pw}@g9-mq.internal:5671/%2Fstudio\n`, { mode: 0o600 });
+      expect(lines()).toContain("[STUDIO] 상태 파일 없음 — g9-crm-studio 가 꺼져 있거나 시작 중 (sudo g9crm restart · sudo g9crm log studio)\n");
+      mkdirSync(join(vm.root, "run-studio"));
+      writeFileSync(vm.studioStatusFile, "not json");
+      expect(lines()).toContain("[STUDIO] 상태 파일을 읽지 못했습니다 — sudo g9crm log studio\n");
+      const status = (at: Date, lastError: string | null) =>
+        writeFileSync(
+          vm.studioStatusFile,
+          JSON.stringify({
+            schema_version: 1,
+            written_at: at.toISOString(),
+            studio: {
+              mq: { state: "connected", target: "amqps://g9-mq.internal:5671/studio (crm)", since: null, consuming: true, last_error: lastError, last_event_at: null, published: 2, returned: 0, received: 3, invalid: 1, handler_errors: 0, reconnects: 0 },
+              drafts: { requested: 1, started: 0, data_received: 1, ready: 1, failed: 0, released: 2, approve_failed: 0, superseded: 1 },
+              resent: { requests: 0, released: 0, errors: 0 },
+            },
+          }),
+        );
+      status(new Date(Date.now() - 11 * 60_000), null);
+      expect(lines()).toMatch(/\[STUDIO\] 상태 파일이 오래됨\(\d\d-\d\d \d\d:\d\d:\d\d\) — g9-crm-studio 가 멈춤\? \(sudo g9crm log studio\)\n/u);
+      status(new Date(), "connect\u001b[2J ECONNREFUSED");
+      expect(lines()).toBe(
+        "[웹 게시 인계] 꺼짐 — 켜기: sudo g9crm cred set web\n" +
+          "[STUDIO] 웹 시안 MQ connected · amqps://g9-mq.internal:5671/studio (crm) · 받음 3 · 형식 오류 1 · 처리 오류 0 · 보냄 2\n" +
+          "  요청 중 2 · 승인 대기 1 · 실패 0 · 배포됨 2 · 승인 안 됨 0 · 대체됨 1\n" +
+          "  (요청: 화면 발송 승인 카드의 [사진 페이지 요청] · 관리 화면 웹 시안 — 승인: 관리 화면 웹 시안에서 승인키로만)\n" +
+          "  최근 오류: connect [2J ECONNREFUSED\n" +
+          "  승인 꺼짐 — 웹 함수 주소 · CRM_WEBHOOK_SECRET 없음 (sudo g9crm cred set web)\n",
+      );
+      // with web.env: the hand-off line names the address and the mode, the approval is on; the secret never shows
+      const secret = "0123456789abcdef".repeat(4);
+      writeFileSync(join(vm.creds, "web.env"), `CRM_WEB_FUNCTIONS_URL=https://asia-northeast3-g9test.cloudfunctions.net\nCRM_WEBHOOK_SECRET=${secret}\nCRM_WEB_POSTS_APPROVAL=web-key\n`, { mode: 0o600 });
+      status(new Date(), null);
+      const on = lines();
+      expect(on.startsWith("[웹 게시 인계] 켜짐 — asia-northeast3-g9test.cloudfunctions.net · site g9-promo · 승인 방식 web-key (sudo g9crm web-approval) · 결과는 건수만\n[STUDIO] 웹 시안 MQ connected")).toBe(true);
+      expect(on).not.toContain("승인 꺼짐");
+      expect(on).not.toContain("최근 오류");
+      const all = vm.g9crm("status").stdout;
+      for (const s of [secret, pw]) expect(all).not.toContain(s);
+      for (const names of vm.allEnvNames()) for (const k of ["CRM_WEBHOOK_SECRET", "CRM_AMQP_URL", "CRM_STUDIO_AMQP_URL"]) expect(names).not.toContain(k);
+      expect(all).toMatch(/\n {2}mq {12}있음\n {2}web {11}있음\n/u);
+    } finally {
+      vm.cleanup();
+    }
+  });
+
+  it("the web line's commands next to 0.10.0's: cred set web (address shown nowhere but the summary, the secret never; web.env root-only 0600 with a cap kept; hand-off on, admin restarted; a bad value writes nothing), web-approval, web-sync, studio, studio-sync and log web-posts | studio - each with only the files it needs", () => {
+    const vm = fakeVm();
+    try {
+      const secret = "fedcba9876543210".repeat(4);
+      const url = "https://asia-northeast3-g9test.cloudfunctions.net";
+      const webEnv = join(vm.creds, "web.env");
+      // refused before anything is written: no web.env yet for web-approval / web-sync, a bad address or a short secret
+      for (const args of ["web-approval", "web-sync"]) {
+        const x = vm.g9crm(args);
+        expect([args, x.code, x.stdout]).toEqual([args, 2, "웹 게시 인계가 꺼져 있습니다 — 먼저 sudo g9crm cred set web\n"]);
+      }
+      for (const input of [`http://example.com\n${secret}\n`, `${url}\nshort\n`, `${url}\n`]) {
+        const x = vm.g9crm("cred set web", input);
+        expect(x.code).toBe(2);
+        expect(x.stdout).toContain("형식이 맞지 않습니다");
+        expect(existsSync(webEnv)).toBe(false);
+      }
+      expect(vm.systemctl().filter((c) => c.includes("web-posts"))).toEqual([]);
+      // a cap an operator added by hand is kept
+      const set = vm.g9crm("cred set web", `${url}/\n${secret}\n`);
+      expect([set.code, set.stderr]).toEqual([0, ""]);
+      expect(set.stdout).not.toContain(secret);
+      expect(set.stdout).toContain(`저장했습니다. 웹 게시 인계 서비스를 켰습니다 — ${url.slice(8)} · 승인 방식 crm · 확인: sudo g9crm web-sync\n`);
+      expect(set.stdout).toContain("관리 화면 '웹 시안'의 STUDIO 사진 페이지 승인(승인키)도 이 값으로 합니다 — 확인: sudo g9crm status 의 [STUDIO]\n");
+      expect(readFileSync(webEnv, "utf8")).toBe(`CRM_WEB_FUNCTIONS_URL=${url}\nCRM_WEBHOOK_SECRET=${secret}\nCRM_WEB_POSTS_APPROVAL=crm\n`);
+      expect([mode(webEnv), statSync(webEnv).uid]).toEqual([0o600, 0]);
+      expect(vm.systemctl()).toEqual(expect.arrayContaining(["enable g9-crm-web-posts", "restart g9-crm-web-posts", "is-enabled --quiet g9-crm-admin", "restart g9-crm-admin"]));
+      writeFileSync(webEnv, `${readFileSync(webEnv, "utf8")}CRM_WEB_POSTS_MAX_RECIPIENTS=200\n`);
+      // web-approval: shows, switches (address and secret kept, the cap too), refuses anything else
+      expect(vm.g9crm("web-approval").stdout).toBe("승인 방식: crm (crm = 사람이 CRM 화면에서 승인 · web-key = 웹 승인키 승인을 발송 승인으로 봄)\n");
+      expect(vm.g9crm("web-approval web-key").code).toBe(0);
+      expect(readFileSync(webEnv, "utf8")).toBe(`CRM_WEB_FUNCTIONS_URL=${url}\nCRM_WEBHOOK_SECRET=${secret}\nCRM_WEB_POSTS_APPROVAL=web-key\nCRM_WEB_POSTS_MAX_RECIPIENTS=200\n`);
+      expect(vm.g9crm("web-approval bogus").code).toBe(2);
+      // web-sync: the hand-off once with the web settings and the database - no MQ, no Telegram
+      writeFileSync(join(vm.creds, "mq.env"), "CRM_AMQP_URL=amqps://crm:crmTESTpassword0123456789abcdefghijklmnopq@g9-mq.internal:5671/%2Fvector\n", { mode: 0o600 });
+      vm.setMode("lines");
+      expect(vm.g9crm("web-sync").code).toBe(0);
+      expect(vm.args().at(-1)).toBe("web-posts --once");
+      expect(vm.envNames()).toEqual(expect.arrayContaining(["CRM_DATABASE_URL", "CRM_WEB_FUNCTIONS_URL", "CRM_WEBHOOK_SECRET"]));
+      expect(vm.envNames()).not.toContain("CRM_AMQP_URL");
+      // studio: the database only; studio-sync: MQ and the database - never the web secret (approving is the admin screen's)
+      expect(vm.g9crm("studio").code).toBe(0);
+      expect(vm.args().at(-1)).toBe("studio status");
+      for (const k of ["CRM_WEBHOOK_SECRET", "CRM_AMQP_URL"]) expect(vm.envNames()).not.toContain(k);
+      expect(vm.g9crm("studio-sync").code).toBe(0);
+      expect(vm.args().at(-1)).toBe("studio events --once");
+      expect(vm.envNames()).toContain("CRM_AMQP_URL");
+      expect(vm.envNames()).not.toContain("CRM_WEBHOOK_SECRET");
+      rmSync(join(vm.creds, "mq.env"));
+      expect(vm.g9crm("studio-sync").code).toBe(1);
+      // the logs of the two services
+      for (const u of ["web-posts", "studio"]) expect(vm.g9crm(`log ${u}`).code).toBe(0);
+      expect(vm.journalctl()).toEqual(["-u g9-crm-web-posts -f -n 50 --no-pager", "-u g9-crm-studio -f -n 50 --no-pager"]);
+    } finally {
+      vm.cleanup();
+    }
+  });
 });
 
 // ------------------------------------------------------------------ bootstrap.sh against a fake gcloud
@@ -3450,7 +3746,7 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
  * the CRM VM's metadata, the firewall rules. Every call is recorded (arguments separated by \x1f).
  */
 // `sudo g9crm cred status` on a VM after setup, before any WhatsApp / Telegram credential (as g9crm prints it)
-const CRED_STATUS: Record<string, "있음" | "없음"> = { db: "있음", "ingest-db": "있음", anthropic: "없음", "wa-hook": "없음", "wa-ids": "없음", "wa-token": "없음", "tg-ingest-db": "있음", "tg-hook": "없음", "tg-token": "없음", "tg-user": "없음", mq: "있음" };
+const CRED_STATUS: Record<string, "있음" | "없음"> = { db: "있음", "ingest-db": "있음", anthropic: "없음", "wa-hook": "없음", "wa-ids": "없음", "wa-token": "없음", "tg-ingest-db": "있음", "tg-hook": "없음", "tg-token": "없음", "tg-user": "없음", mq: "있음", web: "없음" };
 const credStatusText = (over: Record<string, "있음" | "없음"> = {}) =>
   Object.entries({ ...CRED_STATUS, ...over })
     .map(([k, v]) => `${k.padEnd(13)} ${v}\n`)
@@ -3617,10 +3913,23 @@ describe.skipIf(!JQ)("bootstrap.sh with a fake gcloud", () => {
       expect(r.stdout).toContain("    ② sudo g9crm cred set telegram          봇 토큰(화면에 안 보임) → 그 봇 확인 · yes → 웹훅 비밀 값 · 웹훅 등록까지 — 토큰 · 비밀 값 있음\n");
       expect(r.stdout).not.toContain("— 등록됨\n    ③");
       expect(r.stdout).toContain("\n  공개 주소가 바뀌면 설치가 웹훅을 다시 등록합니다 — 확인: sudo g9crm status 의 [Telegram 연결]\n");
-      expect(r.stdout).toContain("자격 증명: (WhatsApp · Telegram 외) 모두 등록됨 — sudo g9crm status 로 확인");
+      // kit 0.11.0: web.env is optional (the STUDIO page approval, the web posts hand-off) - its own line, never "missing"
+      expect(r.stdout).toContain("자격 증명: (WhatsApp · Telegram · 웹 함수 외) 모두 등록됨 — sudo g9crm status 로 확인");
       expect(r.stdout).not.toContain("아직 없는 것");
+      expect(r.stdout).toContain("\n웹 함수 연결(선택 — STUDIO 사진 페이지 승인 · 웹 게시 인계): CRM VM 에서 sudo g9crm cred set web (함수 주소 · CRM_WEBHOOK_SECRET — 화면에 안 보임)\n");
+      expect(r.stdout).toContain("\nSTUDIO 사진 페이지(웹 시안 — MQ /studio): 화면 발송 승인 카드의 [사진 페이지 요청] · 관리 화면 '웹 시안'에서 요청, 승인은 관리 화면 '웹 시안'에서 승인키로 — 확인: CRM VM 에서 sudo g9crm status 의 [STUDIO] 줄 · sudo g9crm studio-sync\n");
+      expect(r.stdout).toContain("\n정형 문구(키트 0.11.0): v1 초안(ko · en)이 승인 대기로 들어갑니다 — CRM VM 에서 sudo g9crm templates 로 읽고 sudo g9crm templates approve all (승인하는 사람 이름을 물음 — 승인한 것만 화면의 [정형 문구]에 나옴)\n");
     } finally {
       done.cleanup();
+    }
+    const web = fakeCloud({ vm: true, relay: true, meta: { "g9-crm-webhook-mode": "cloudrun" }, exclusion: true, cred: { anthropic: "있음", web: "있음" } });
+    try {
+      const r = web.run();
+      expect(r.code, r.stdout).toBe(0);
+      expect(r.stdout).not.toContain("sudo g9crm cred set web");
+      expect(r.stdout).toContain("자격 증명: (WhatsApp · Telegram · 웹 함수 외) 모두 등록됨");
+    } finally {
+      web.cleanup();
     }
     // an install older than 0.9.0 (no tg-ingest-db.env): reported with the hint; the token alone is not "registered"
     const old = fakeCloud({ vm: true, relay: true, meta: { "g9-crm-webhook-mode": "cloudrun" }, exclusion: true, cred: { "tg-ingest-db": "없음", "tg-token": "있음" } });
@@ -3904,6 +4213,37 @@ describe("make_kit.sh secret patterns", () => {
       `data:image/png;base64,${blob}`,
       // a session-like run inside a longer base64 run is no session string of its own
       `${blob}${gramjsSession(2, "149.154.167.51", 1)}`,
+    ];
+    expect(caught(fine.join("\n") + "\n")).toEqual([]);
+  });
+
+  it("catch the web platform's secrets, an MQ address or export with its password and a saved STUDIO approval key (kit 0.11.0)", () => {
+    const pw = "Ab-cd_EF0123456789ghijklmnopqrstuvwxyzABCDE";
+    const lines = [
+      `CRM_WEBHOOK_SECRET=${"0123456789abcdef".repeat(4)}`,
+      `INVENTORY_WEBHOOK_SECRET=${"fedcba9876543210".repeat(4)}`,
+      `CRM_AMQP_URL=amqps://crm:${pw}@g9-mq.asia-northeast3-a.c.g9test.internal:5671/%2Fvector`,
+      `CRM_STUDIO_AMQP_URL=amqps://crm:${pw}@g9-mq.asia-northeast3-a.c.g9test.internal:5671/%2Fstudio`,
+      `  url: "amqp://studio:${pw}@127.0.0.1:5672/%2Fstudio",`,
+      `{"user":"crm","password":"${pw}","vhost":"/vector","vhosts":["/vector","/crm","/studio"]}`,
+      `{"siteId":"g9-promo","approverEmail":"approver@example.com","approvalKey":"made-up key 1234"}`,
+      `STUDIO_APPROVAL_KEY=made-up-key`,
+    ];
+    expect(caught(lines.join("\n") + "\n")).toEqual(lines);
+  });
+
+  it("leave alone how the scripts and the code speak of the MQ addresses, the export and the approval key", () => {
+    const fine = [
+      'write_secret_env "$CREDS/mq.env" "CRM_AMQP_URL=amqps://$U:$P@$H:$N/%2Fvector" "CRM_AMQP_URL_CRM=amqps://$U:$P@$H:$N/%2Fcrm" \\',
+      '"CRM_STUDIO_AMQP_URL=amqps://$U:$P@$H:$N/%2Fstudio" "CRM_AMQP_CA=$ETC_DIR/mq-ca.pem"',
+      " *   MQ   CRM_STUDIO_AMQP_URL  amqps://crm:<pw>@<MQ host>:5671/%2Fstudio (written by `g9crm cred import-mq` into",
+      'throw new MqConfigError("CRM_AMQP_URL 이 주소 형식이 아닙니다 (amqps://계정:비밀번호@호스트:5671/%2Fvector)");',
+      "amqps://g9-mq.asia-northeast3-a.c.g9test.internal:5671/studio (crm)",
+      `'{user: $user, password: ($pw | rtrimstr("\\n")), vhost: $vhost, vhosts: $vhosts, host: $host, port: $port, ca_pem: $ca}'`,
+      "      approvalKey: r.approvalKey,",
+      '  if (!p.approvalKey) return "승인키를 넣으세요";',
+      "CRM_WEBHOOK_SECRET_FILE=/run/credentials/web-secret",
+      'ask S "CRM_WEBHOOK_SECRET (웹 쪽 Secret Manager 와 같은 값)" \'^[A-Za-z0-9._~+/=-]{32,256}$\' "32자 이상"',
     ];
     expect(caught(fine.join("\n") + "\n")).toEqual([]);
   });

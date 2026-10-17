@@ -61,7 +61,10 @@ bad="$(cd "$K" && find . \( -name node_modules -o -name .git -o -name test -o -n
 # port and the 256-byte auth key: 1, A|B, A|Q|g|w, A, then 340 or more - starting at a boundary (so not inside a longer
 # base64 run; a bare 32-hex value or a long base64 run of another shape is no alarm). The web platform's webhook
 # secrets: CRM_WEBHOOK_SECRET of the web release hand-off and the web draft approval; INVENTORY_WEBHOOK_SECRET as the
-# collector names it.
+# collector names it. Kit 0.11.0: an MQ address with its password (mq.env's CRM_AMQP_URL(_CRM) · CRM_STUDIO_AMQP_URL -
+# amqps://<account>:<password>@…, g9mq's passwords are 43 characters of base64url) and the password of a saved
+# `g9mq cred export` JSON; a STUDIO approval key - typed on the admin screen and never stored - saved anyway, as the
+# crmApproveDraft body names it ("approvalKey": "…") or assigned to a variable named …APPROVAL_KEY.
 SECRET_RE=(-e '-----BEGIN ([A-Z]+ )?PRIVATE KEY-----' -e 'sk-ant-[A-Za-z0-9_-]{16,}' -e 'WA_APP_SECRET(_PREVIOUS)?=[A-Za-z0-9]'
   -e 'WA_WEBHOOK_VERIFY_TOKEN=[A-Za-z0-9._~-]' -e 'WA_ACCESS_TOKEN=[A-Za-z0-9]'
   -e 'TG_BOT_TOKEN=[0-9]' -e 'TG_WEBHOOK_SECRET=[A-Za-z0-9_-]' -e '[0-9]{8,10}:AA[A-Za-z0-9_-]{33}'
@@ -69,7 +72,9 @@ SECRET_RE=(-e '-----BEGIN ([A-Z]+ )?PRIVATE KEY-----' -e 'sk-ant-[A-Za-z0-9_-]{1
   -e '[Aa][Pp][Ii]_?[Hh][Aa][Ss][Hh][^0-9A-Za-z]{1,4}[0-9A-Fa-f]{32}([^0-9A-Za-z]|$)'
   -e '(^|[^A-Za-z0-9+/_-])1[AB][AQgw]A[A-Za-z0-9+/_-]{340,}'
   -e '(CRM_DATABASE_URL|CRM_WA_INGEST_DATABASE_URL|CRM_TG_INGEST_DATABASE_URL)=postgres(ql)?://[^:]+:[A-Za-z0-9_-]{8,}@'
-  -e 'CRM_WEBHOOK_SECRET=[A-Za-z0-9._~+/=-]' -e 'INVENTORY_WEBHOOK_SECRET=[A-Za-z0-9._~+/=-]')
+  -e 'CRM_WEBHOOK_SECRET=[A-Za-z0-9._~+/=-]' -e 'INVENTORY_WEBHOOK_SECRET=[A-Za-z0-9._~+/=-]'
+  -e 'amqps?://[A-Za-z0-9._%-]{1,64}:[A-Za-z0-9_%-]{16,}@' -e '"password"[[:space:]]*:[[:space:]]*"[A-Za-z0-9_-]{16,}"'
+  -e '"approvalKey"[[:space:]]*:[[:space:]]*"[^"]{4,}"' -e 'APPROVAL_KEY=[^[:space:]$<"]')
 if grep -rIlE "${SECRET_RE[@]}" "$K" >/dev/null; then
   grep -rIlE "${SECRET_RE[@]}" "$K" | sed 's/^/   /' >&2
   die "비밀 값처럼 보이는 파일이 있습니다 — 중단"
