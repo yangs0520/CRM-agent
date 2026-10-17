@@ -1,0 +1,546 @@
+/**
+ * Kit 0.11.0 end to end on the VM (cloud/bridge.ts against a GCS mock and PGlite): TEMPLATE_DRAFT (the VM fills a type
+ * from its sources and renders it - the screen sends references only; edits are checked like the render), the gates of
+ * every draft (consent, buyer-wide, proposals, the bank account check, first contact), DISPATCH_APPROVE with
+ * confirm_account, the ERP freshness check at approval and in the Telegram sender, MESSAGE_DRAFT's buyer_code,
+ * STUDIO_REQUEST over a stand-in /studio publisher (KOLON and unknown VIS refused, idempotent request ids, the link
+ * row), T11 page links, the new state files (templates.json, web_pages.json) and the card fields, and the VM admin
+ * page's account checkbox. Synthetic data only.
+ */
+import type { AddressInfo } from "node:net";
+import { request as httpRequest, type Server } from "node:http";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { startAdminServer } from "../src/admin/server.js";
+import { ACCOUNT_NOTE, FIRST_CONTACT_NOTE } from "../src/admin/approvals.js";
+import { ATTACHMENTS_REFUSED, checkRequest, CloudBridge, STATE_FILES, STUDIO_NOT_CONFIGURED, type CloudApprovals, type CloudBridgeOptions } from "../src/cloud/bridge.js";
+import type { CloudCustomers } from "../src/cloud/customers.js";
+import type { CloudTemplates, CloudWebPages } from "../src/cloud/templates.js";
+import { GcsClient, metadataTokenProvider } from "../src/cloud/gcs.js";
+import { ACCOUNT_CONFIRM_REQUIRED, ACCOUNT_MISMATCH, ERP_CHANGED, INVISIBLE_REFUSED, PROPOSAL_WITHDRAWN } from "../src/messages/gates.js";
+import { TemplateRepository } from "../src/messages/templates.js";
+import { CrmRepository, MessageRepository, SettingsStore, type Db } from "../src/storage/index.js";
+import { TelegramRepository, tgExternalId } from "../src/storage/telegram.js";
+import { STUDIO_OFF_TEXT } from "../src/studio/settings.js";
+import { WebDraftFlow } from "../src/studio/flow.js";
+import type { TgUserApi, TgUserContact, TgUserMe } from "../src/telegram/user/api.js";
+import { TgSender } from "../src/telegram/user/sender.js";
+import { BUYER_WITHDRAWN, DispatchApprovals } from "../src/v6/approvals.js";
+import { openTestDb, resetTestDb } from "./helpers/db.js";
+import { startGcsMock, type GcsMock } from "./helpers/gcs-mock.js";
+
+const NOW = new Date("2026-10-17T03:00:00.000Z"); // 12:00 KST
+const APPROVER = "owner@example.com";
+const BY = `apps-script:${APPROVER}`;
+const KZ = "KZ.TEST BUYER";
+const OTHER = "KZ.OTHER BUYER";
+/** The Kazakh buyer's Telegram customer (linked, wrote this morning). */
+const C = "CTG-kz000001";
+const C_USER = "7000000501";
+const ACCOUNT = "000-000-000000";
+const TG_SEND_REFUSED = "Telegram 발송이 꺼져 있습니다 — VM 에서 sudo g9crm tg send on";
+
+let db: Db;
+let gcs: GcsMock;
+let published: Array<{ type: string; id: string; body: Record<string, unknown> }>;
+
+beforeAll(async () => {
+  db = await openTestDb();
+});
+beforeEach(async () => {
+  await resetTestDb(db);
+  gcs = await startGcsMock();
+  published = [];
+});
+afterEach(async () => gcs.close());
+afterAll(async () => db?.close());
+
+const crm = () => new CrmRepository(db);
+const client = () => new GcsClient({ bucket: gcs.bucket, apiBase: gcs.base, tokens: metadataTokenProvider({ url: gcs.tokenUrl }), retryDelaysMs: [1, 1] });
+const studio = (o: { publisher?: boolean; off?: string | null } = {}) =>
+  new WebDraftFlow(db, {
+    publisher: o.publisher === false ? null : { publish: async (type, id, body) => void published.push({ type, id, body: JSON.parse(body.toString("utf8")) as Record<string, unknown> }) },
+    publisherOff: o.off ?? null,
+    approver: null,
+    now: () => NOW,
+    log: () => {},
+  });
+const makeBridge = (o: Partial<CloudBridgeOptions> = {}) =>
+  new CloudBridge(db, { store: client(), approvers: [APPROVER], now: () => NOW, heartbeatSeconds: 0, log: () => {}, telegramSend: true, studio: studio(), ...o });
+const pass = (o: Partial<CloudBridgeOptions> = {}) => makeBridge(o).runOnce();
+let seq = 0;
+/** A screen request (unique id) and its answer after one pass. */
+async function ask(body: Record<string, unknown>, o: Partial<CloudBridgeOptions> = {}): Promise<{ id: string; ok: boolean; error?: string }> {
+  const id = `req-0011-${String((seq += 1)).padStart(4, "0")}`;
+  gcs.put(`requests/${id}.json`, { schema_version: 1, id, actor: APPROVER, at: NOW.toISOString(), gs_version: "crm-0.11.0", ...body });
+  await pass(o);
+  const done = gcs.json(`requests/${id}.done.json`) as { ok: boolean; error?: string } | null;
+  return { id, ...(done ?? { ok: false, error: "(no answer)" }) };
+}
+/** The draft dispatch of a request, with its send columns (not part of the stored data). */
+async function dispatchOf(requestId: string): Promise<Record<string, unknown> | null> {
+  const d = await crm().getDispatch(`draft-${requestId}`);
+  if (!d) return null;
+  const { rows } = await db.query<{ send_state: string | null; send_error: string | null }>("SELECT send_state, send_error FROM crm_dispatches WHERE dispatch_id = $1", [d.dispatch_id]);
+  return { ...d, ...rows[0] };
+}
+const approvalsFile = () => gcs.json(STATE_FILES.approvals) as CloudApprovals;
+const card = (requestId: string) => approvalsFile().pending.find((p) => p.dispatch_id === `draft-${requestId}`)!;
+
+/** The ERP mirror: KZ (two lines and a terminated one), OTHER (one line); close date 2026-10-15. */
+async function seedErp(): Promise<string> {
+  const { rows } = await db.query<{ id: string }>(
+    `INSERT INTO crm_erp_imports (source, file_name, close_date, imported_at, status, buyers, contracts)
+     VALUES ('drive', '재고관리대장_원장_마감_20261015.json', '2026-10-15', '2026-10-16T00:30:00Z', 'ok', 2, 4) RETURNING import_id::text AS id`,
+  );
+  const id = rows[0]!.id;
+  await db.query("INSERT INTO crm_erp_buyers (code, iso, name, phone, phones, aliases, import_id) VALUES ($1, 'KZ', 'TEST BUYER', '+7 700 000 0001', ARRAY['77000000001'], '[]', $2)", [KZ, id]);
+  await db.query("INSERT INTO crm_erp_buyers (code, iso, name, phones, aliases, import_id) VALUES ($1, 'KZ', 'OTHER BUYER', ARRAY['77000000003'], '[]', $2)", [OTHER, id]);
+  const line = (vid: string, buyer: string, v: Record<string, unknown>) =>
+    db.query(
+      `INSERT INTO crm_erp_contracts (erp_vid, buyer_code, contract_no, contract_date, model, year, vin_tail, amount_krw, amount_usd, received_krw, last_paid_date,
+         status, close_kind, paid_date, out_date, shipped, doc, import_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+      [vid, buyer, v.no, v.date, v.model, v.year, v.vin, v.krw ?? null, v.usd ?? null, v.received ?? 0, v.lastPaid ?? null, v.status, v.close ?? null, v.paid ?? null, v.out ?? null, v.shipped ?? false, v.doc ?? null, id],
+    );
+  await line("V1", KZ, { no: "G9_20261001-1", date: "2026-10-01", model: "Kia Sorento", year: 2021, vin: "A12345", krw: 30_000_000, received: 10_000_000, lastPaid: "2026-10-03", status: "진행", doc: "P/I" });
+  await line("V2", KZ, { no: "G9_20260915-2", date: "2026-09-15", model: "Hyundai Porter 2", year: 2020, vin: "B23456", krw: 20_000_000, received: 20_000_000, lastPaid: "2026-10-08", status: "완납", paid: "2026-10-08", out: "2026-10-09", shipped: true, doc: "정식 01차" });
+  await line("V3", KZ, { no: "G9_20260801-1", date: "2026-08-01", model: "Kia Morning", year: 2019, vin: "C34567", krw: 15_000_000, received: 1_000_000, status: "종결", close: "terminated" });
+  await line("V5", OTHER, { no: "G9_20261008-1", date: "2026-10-08", model: "Kia K5", year: 2021, vin: "E56789", krw: 18_000_000, received: 18_000_000, status: "완납", paid: "2026-10-09" });
+  return id;
+}
+
+/** A Telegram customer; `wrote`: a message from them this morning (else made from a contact - never in touch). */
+async function tgCustomer(id: string, userId: string, name: string, o: { wrote?: boolean; buyer?: string } = {}): Promise<void> {
+  const messages = new MessageRepository(db);
+  const tg = new TelegramRepository(db);
+  await crm().upsertCustomer({ customer_id: id, name, channel: "telegram", created_at: "2026-10-05T00:00:00Z" });
+  await messages.linkIdentity("tg_user_id", userId, id, "2026-10-05T00:00:00Z");
+  await tg.upsertTgContact({ customer_id: id, tg_user_id: userId, first_name: name });
+  if (o.wrote !== false) {
+    await messages.insertMessage({ channel: "telegram", external_id: tgExternalId(7000000001, userId, 1), direction: "in", source: "live", customer_id: id, type: "text", sent_at: "2026-10-17T01:00:00Z", text: "Hello" });
+    await tg.touchTgInbound(id, "2026-10-17T01:00:00Z");
+  }
+  if (o.buyer) await db.query("INSERT INTO crm_buyer_links (customer_id, buyer_code, how, by) VALUES ($1, $2, 'manual', 'test')", [id, o.buyer]);
+}
+
+const seller = (account = ACCOUNT) =>
+  db.query(
+    `INSERT INTO crm_erp_seller (id, name, bank, account, beneficiary, swift, account_digits) VALUES (true, 'G9 TEST TRADERS', 'TEST BANK', $1, 'G9 TEST', 'TESTKRSE', $2)
+     ON CONFLICT (id) DO UPDATE SET account = EXCLUDED.account, account_digits = EXCLUDED.account_digits`,
+    [account, account.replace(/\D/gu, "")],
+  );
+
+async function world(): Promise<void> {
+  await seedErp();
+  await tgCustomer(C, C_USER, "Aidar", { buyer: KZ });
+  await new TemplateRepository(db).seed("2026-10-16T00:00:00Z");
+  await new TemplateRepository(db).approve("all", "Owner Test", "2026-10-16T01:00:00Z");
+}
+
+const T = (type: string, o: Record<string, unknown> = {}) => ({ kind: "TEMPLATE_DRAFT", customer_id: C, type_id: type, version: 1, lang: "en", ...o });
+
+describe("TEMPLATE_DRAFT", () => {
+  it("T05: the VM renders the active version from the ERP rows the screen names; the dispatch keeps references and a fingerprint; the card and customers.json say which type", async () => {
+    await world();
+    const r = await ask(T("T05", { erp_vids: ["V2"] }));
+    expect(r).toMatchObject({ ok: true });
+    const d = (await dispatchOf(r.id))!;
+    expect(d).toMatchObject({
+      kind: "draft", channel: "telegram", subject: "입금 확인", recipient_ids: [C], lot_keys: [], buyer_code: KZ, first_contact: false, account_included: false, drafted_by: BY,
+      body:
+        "Hello TEST BUYER,\n\nThis is G9 AUTO TRADERS. We confirm that we have received your payment for the contract below (payment date: 2026-10-08). Thank you.\n\n" +
+        "Contract No.: G9_20260915-2\nVehicle: Hyundai Porter 2 (2020)\nVIN (last 6): B23456\n\nWe will keep you updated on the next steps.",
+    });
+    expect(d.template).toEqual({
+      type_id: "T05", version: 1, name_ko: "입금 확인", lang: "en", purpose: "service", vars: ["buyer_name", "company", "paid_date", "contract_no", "model", "year", "vin_last6"],
+      erp_vids: ["V2"], fingerprint: expect.stringMatching(/^[0-9a-f]{64}$/u), edited: false, erp_close_date: "2026-10-15",
+    });
+    // no copy of an ERP value outside the body
+    expect(JSON.stringify(d.template)).not.toMatch(/Porter|B23456|2026-10-08|20,000,000/u);
+    const c = card(r.id);
+    expect(c).toMatchObject({ kind: "draft", template: { type_id: "T05", version: 1, name_ko: "입금 확인", lang: "en", purpose: "service", edited: false, erp_close_date: "2026-10-15" }, first_contact: false, account_included: false, web_page: null });
+    expect(c.notes).toEqual([`정형 문구 T05 v1 · 입금 확인 · 서비스 · EN · ERP 마감 2026-10-15 기준 — 담당자가 고른 정형 문구 (${BY})`]);
+    const customers = gcs.json(STATE_FILES.customers) as CloudCustomers;
+    expect(customers.dispatches.find((x) => x.dispatch_id === `draft-${r.id}`)).toMatchObject({ kind: "draft", template: { type_id: "T05", version: 1, name_ko: "입금 확인", lang: "en", purpose: "service" }, web_page: null });
+    expect(customers.customers.find((x) => x.customer_id === C)).toMatchObject({ first_contact: false });
+    // Korean, several lines: vehicles per line, the contract numbers once each
+    const ko = await ask(T("T07", { lang: "ko", erp_vids: ["V2"] }));
+    expect((await dispatchOf(ko.id))!.body).toContain("출고일: 2026-10-09\n상태: 선적 대기");
+    const t03 = await ask(T("T03", { erp_vids: ["V1", "V2"] }));
+    expect((await dispatchOf(t03.id))!.body).toContain(
+      "We are proceeding with the proforma invoice (P/I), sales contract (revision 01) for the contract below.\n\nContract No.: G9_20261001-1, G9_20260915-2\nContract date: 2026-10-01, 2026-09-15\nVehicle: Kia Sorento, Hyundai Porter 2 (2021, 2020)",
+    );
+    // approved like any draft
+    expect(await ask({ kind: "DISPATCH_APPROVE", dispatch_id: `draft-${r.id}` })).toMatchObject({ ok: true });
+    expect((await dispatchOf(r.id))!).toMatchObject({ status: "approved", send_state: "queued" });
+  });
+
+  it("refusals: sending off, a version not active, a non-Telegram customer, ERP rows not the buyer's · terminated · not paid · not shipped, values missing (named), no buyer link, attachments", async () => {
+    await world();
+    await tgCustomer("CTG-free0001", "7000000502", "Free");
+    await crm().upsertCustomer({ customer_id: "CWA-0001", name: "WhatsApp Test", channel: "whatsapp", phone: "+77000000009", created_at: "2026-10-05T00:00:00Z" });
+    const cases: Array<[Record<string, unknown>, string | RegExp, Partial<CloudBridgeOptions>?]> = [
+      [T("T05", { erp_vids: ["V2"] }), TG_SEND_REFUSED, { telegramSend: false }],
+      [T("T05", { version: 2, erp_vids: ["V2"] }), "정형 문구 T05 v2 은(는) 지금 쓰는 판이 아닙니다 — 화면을 새로 고친 뒤 다시 고르세요"],
+      [T("T01", { customer_id: "CWA-0001" }), "정형 문구는 Telegram 고객에게만 보냅니다 (WhatsApp 발송기 전)"],
+      [T("T05", { erp_vids: ["V5"] }), "이 고객의 바이어 계약이 아닌 줄이 있습니다 — 그 바이어의 계약 줄만 고르세요"],
+      [T("T03", { erp_vids: ["V3"] }), "파기된 계약 줄은 쓸 수 없습니다"],
+      [T("T06", { erp_vids: ["V1"] }), "ERP 에서 완납이 아닌 계약 줄이 있습니다 — T06 완납 확인은 완납한 계약에만 씁니다"],
+      [T("T07", { erp_vids: ["V1"] }), "ERP 에서 출고되지 않은 계약 줄이 있습니다 — T07 는 출고한 차량에만 씁니다"],
+      [T("T05"), "ERP 계약 줄을 하나 이상 고르세요"],
+      [T("T05", { erp_vids: ["V9"] }), /^ERP 계약 줄 1개를 찾지 못했습니다/u],
+      [T("T08", { erp_vids: ["V2"] }), "정형 문구에 넣을 값이 없습니다: {{bl_no}} (B/L 번호), {{vessel}} (선박), {{eta}} (도착 예정일(ETA))"],
+      [T("T05", { customer_id: "CTG-free0001", erp_vids: ["V2"] }), "이 고객은 ERP 바이어에 연결되어 있지 않습니다 — 먼저 [바이어 연결] 후 그 바이어의 계약 줄을 고르세요"],
+      [T("T04", { erp_vids: ["V1"] }), "ERP 판매자 계좌가 없습니다 — ERP 원장의 판매자 설정(settings.seller) 은행 · 계좌를 확인하고 다시 불러오세요"],
+      [T("T11"), "보낼 사진 페이지를 고르세요"],
+      [T("T01", { attachments: [{ kind: "document" }] }), ATTACHMENTS_REFUSED],
+      [{ kind: "MESSAGE_DRAFT", customer_id: C, text: "hi", attachments: ["x"] }, ATTACHMENTS_REFUSED],
+      [{ kind: "BUYER_TG_DRAFT", buyer_code: KZ, text: "hi", attachments: {} }, ATTACHMENTS_REFUSED],
+    ];
+    for (const [body, error, o] of cases) {
+      const r = await ask(body, o);
+      expect(r.ok, JSON.stringify(body)).toBe(false);
+      if (typeof error === "string") expect(r.error, JSON.stringify(body)).toBe(error);
+      else expect(r.error, JSON.stringify(body)).toMatch(error);
+    }
+    expect(await crm().listDispatches()).toEqual([]);
+    // an empty attachments list is no attachment
+    expect(await ask({ kind: "MESSAGE_DRAFT", customer_id: C, text: "hi", attachments: [] })).toMatchObject({ ok: true });
+  });
+
+  it("checks the request before anything touches the database", () => {
+    const base = { schema_version: 1, id: "req-check-0001", actor: APPROVER, kind: "TEMPLATE_DRAFT" };
+    const check = (o: Record<string, unknown>) => checkRequest({ ...base, ...o }, base.id, [APPROVER]);
+    expect(check({ customer_id: C, type_id: "T05", version: 1, lang: "ko", erp_vids: ["V1"], manual: { bl_no: "ABCD123456", eta: "" }, body: " Hi\r\nthere ", web_draft_id: "a".repeat(32) })).toEqual({
+      ok: true,
+      request: { schema_version: 1, id: base.id, kind: "TEMPLATE_DRAFT", actor: APPROVER, customer_id: C, type_id: "T05", version: 1, lang: "ko", erp_vids: ["V1"], manual: { bl_no: "ABCD123456" }, body: "Hi\nthere", web_draft_id: "a".repeat(32) },
+    });
+    expect(check({ buyer_code: KZ, type_id: "T01", version: 1, lang: "en" })).toMatchObject({ ok: true, request: { buyer_code: KZ } });
+    for (const [o, error] of [
+      [{ type_id: "T01", version: 1, lang: "en" }, "받는 사람은 고객 번호 또는 바이어 코드 중 하나입니다"],
+      [{ customer_id: C, buyer_code: KZ, type_id: "T01", version: 1, lang: "en" }, "받는 사람은 고객 번호 또는 바이어 코드 중 하나입니다"],
+      [{ customer_id: C, type_id: "T1", version: 1, lang: "en" }, "정형 문구 유형(T01 …)을 고르세요"],
+      [{ customer_id: C, type_id: "T01", version: 0, lang: "en" }, "정형 문구 판 번호가 잘못되었습니다"],
+      [{ customer_id: C, type_id: "T01", version: 1, lang: "ru" }, "언어는 ko 또는 en 입니다"],
+      [{ customer_id: C, type_id: "T05", version: 1, lang: "en", erp_vids: Array.from({ length: 11 }, (_, i) => `V${i}`) }, "ERP 계약 줄은 10개까지입니다"],
+      [{ customer_id: C, type_id: "T05", version: 1, lang: "en", erp_vids: ["V1", "V1"] }, "같은 ERP 계약 줄이 두 번 있습니다"],
+      [{ customer_id: C, type_id: "T05", version: 1, lang: "en", erp_vids: ["V​1"] }, "ERP 계약 줄 번호가 잘못되었습니다"],
+      [{ customer_id: C, type_id: "T11", version: 1, lang: "en", web_draft_id: "not-hex" }, "사진 페이지 번호가 잘못되었습니다"],
+      [{ customer_id: C, type_id: "T08", version: 1, lang: "en", manual: { vessel: "MSC 1234" } }, "선박 이름은 60자까지, 숫자 3자리가 이어지지 않게 적으세요"],
+      [{ customer_id: C, type_id: "T01", version: 1, lang: "en", body: "x".repeat(1001) }, "메시지는 1000자까지입니다"],
+      [{ customer_id: C, type_id: "T01", version: 1, lang: "en", body: "  " }, "보낼 메시지를 입력하세요"],
+    ] as const) {
+      expect(check(o as Record<string, unknown>), JSON.stringify(o)).toEqual({ ok: false, error });
+    }
+    expect(checkRequest({ ...base, kind: "DISPATCH_APPROVE", dispatch_id: "draft-x", confirm_account: true }, base.id, [APPROVER])).toMatchObject({ ok: true, request: { confirm_account: true } });
+    expect(checkRequest({ ...base, kind: "DISPATCH_APPROVE", dispatch_id: "draft-x", confirm_account: false }, base.id, [APPROVER])).toEqual({ ok: true, request: { schema_version: 1, id: base.id, kind: "DISPATCH_APPROVE", actor: APPROVER, dispatch_id: "draft-x" } });
+    expect(checkRequest({ ...base, kind: "DISPATCH_APPROVE", dispatch_id: "draft-x", confirm_account: "yes" }, base.id, [APPROVER])).toEqual({ ok: false, error: "계좌 확인 값이 잘못되었습니다" });
+    expect(checkRequest({ ...base, kind: "STUDIO_REQUEST", customer_id: C, vis: ["ab123456", "AB123457"], dispatch_id: "D1" }, base.id, [APPROVER])).toMatchObject({ ok: true, request: { vis: ["AB123456", "AB123457"], dispatch_id: "D1" } });
+    for (const [vis, error] of [
+      [[], "사진 페이지에 넣을 차량(VIS)을 하나 이상 고르세요"],
+      [Array.from({ length: 51 }, (_, i) => `AB1234${String(i).padStart(2, "0")}`), "차량은 한 페이지에 50대까지입니다"],
+      [["AB12345O"], "VIS 는 VIN 10 ~ 17번째 8자리입니다 (영문 대문자 · 숫자, I · O · Q 없음)"],
+      [["AB123456", "ab123456"], "같은 VIS 가 두 번 있습니다"],
+    ] as const) {
+      expect(checkRequest({ ...base, kind: "STUDIO_REQUEST", customer_id: C, vis }, base.id, [APPROVER])).toEqual({ ok: false, error });
+    }
+  });
+
+  it("an edited text: data.template.edited, the same checks (no {{, no invisible character, no foreign account); the same text is no edit", async () => {
+    await world();
+    const rendered = "Hello TEST BUYER,\n\nThis is G9 AUTO TRADERS. Thank you for doing business with G9 AUTO TRADERS. If you have any questions, please feel free to contact us here at any time.";
+    const same = await ask(T("T10", { body: rendered.replace("This is G9 AUTO TRADERS. ", "") }));
+    expect((await dispatchOf(same.id))!.template).toMatchObject({ edited: false });
+    const edited = await ask(T("T10", { body: "Hello TEST BUYER, thank you again - see you next season." }));
+    expect(await dispatchOf(edited.id)).toMatchObject({ body: "Hello TEST BUYER, thank you again - see you next season.", subject: "감사", template: { edited: true } });
+    expect(card(edited.id).notes[0]).toBe(`정형 문구 T10 v1 · 감사 · 답장 · EN · 고친 문구 — 담당자가 고른 정형 문구 (${BY})`);
+    expect(await ask(T("T10", { body: "Hello {{buyer_name}}" }))).toMatchObject({ ok: false, error: "고친 문구에 채우지 않은 자리({{)가 있습니다" });
+    expect(await ask(T("T10", { body: "Hello​there" }))).toMatchObject({ ok: false, error: INVISIBLE_REFUSED });
+    expect(await ask(T("T10", { body: "Please pay to account 1111-222-333333" }))).toMatchObject({ ok: false, error: ACCOUNT_MISMATCH });
+  });
+
+  it("T04: G9's seller account (ERP) in the text - account_included; approval only with confirm_account; a typed foreign account is refused", async () => {
+    await world();
+    await seller();
+    const r = await ask(T("T04", { erp_vids: ["V1"] }));
+    expect(r).toMatchObject({ ok: true });
+    const d = (await dispatchOf(r.id))!;
+    expect(d.body).toContain("Contract No.: G9_20261001-1\nContract amount: KRW 30,000,000\n\nBank: TEST BANK\nAccount No.: 000-000-000000\nBeneficiary: G9 TEST\nSWIFT: TESTKRSE");
+    expect(d).toMatchObject({ account_included: true, template: { type_id: "T04", vars: expect.arrayContaining(["g9_bank", "amount", "currency"]) } });
+    expect(card(r.id)).toMatchObject({ account_included: true });
+    expect(card(r.id).notes).toContain(ACCOUNT_NOTE);
+    expect(await ask({ kind: "DISPATCH_APPROVE", dispatch_id: `draft-${r.id}` })).toMatchObject({ ok: false, error: ACCOUNT_CONFIRM_REQUIRED });
+    expect((await dispatchOf(r.id))!.status).toBe("pending_approval");
+    expect(await ask({ kind: "DISPATCH_APPROVE", dispatch_id: `draft-${r.id}`, confirm_account: true })).toMatchObject({ ok: true });
+    expect((await dispatchOf(r.id))!).toMatchObject({ status: "approved", send_state: "queued" });
+    // templates.json shows the seller's bank and last four digits only
+    const templates = gcs.json(STATE_FILES.templates) as CloudTemplates;
+    expect(templates).toMatchObject({ v: 1, erp_close_date: "2026-10-15", seller: { bank: "TEST BANK", account_last4: "0000" } });
+    expect(templates.templates.map((t) => t.type_id)).toEqual(["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T08", "T09", "T10", "T11"]);
+    expect(templates.templates[3]).toMatchObject({ version: 1, name_ko: "송금 안내", purpose: "service", langs: ["ko", "en"], variables: expect.arrayContaining([{ name: "g9_bank", source: "erp_seller", required: true, format: "bank_block" }]) });
+    expect(JSON.stringify(templates)).not.toContain(ACCOUNT);
+  });
+
+  it("ERP freshness: values changed after the draft refuse its approval and its send ('ERP 값이 바뀜'); the same values from a later import do not", async () => {
+    await world();
+    await seller();
+    const r = await ask(T("T05", { erp_vids: ["V1"] }));
+    // a later import with the same values: no change
+    const { rows } = await db.query<{ id: string }>("INSERT INTO crm_erp_imports (source, file_name, close_date, status) VALUES ('drive', 'x.json', '2026-10-16', 'ok') RETURNING import_id::text AS id");
+    await db.query("UPDATE crm_erp_contracts SET import_id = $1", [rows[0]!.id]);
+    // a payment recorded since: the text would be stale
+    await db.query("UPDATE crm_erp_contracts SET last_paid_date = '2026-10-16', received_krw = 15000000 WHERE erp_vid = 'V1'");
+    expect(await ask({ kind: "DISPATCH_APPROVE", dispatch_id: `draft-${r.id}` })).toMatchObject({ ok: false, error: ERP_CHANGED });
+    await db.query("UPDATE crm_erp_contracts SET last_paid_date = '2026-10-03', received_krw = 10000000 WHERE erp_vid = 'V1'");
+    expect(await ask({ kind: "DISPATCH_APPROVE", dispatch_id: `draft-${r.id}` })).toMatchObject({ ok: true });
+    // T04 approved, then the seller account changes before the send
+    const t04 = await ask(T("T04", { erp_vids: ["V1"] }));
+    expect(await ask({ kind: "DISPATCH_APPROVE", dispatch_id: `draft-${t04.id}`, confirm_account: true })).toMatchObject({ ok: true });
+    // the payment changes again after approval: the sender refuses the T05, and the account change the T04
+    await db.query("UPDATE crm_erp_contracts SET received_krw = 12000000 WHERE erp_vid = 'V1'");
+    await seller("1111-222-333333");
+    const api = new FakeApi();
+    const logs: string[] = [];
+    const sender = new TgSender(db, api, { minGapSeconds: 0, dailyMax: 100, now: () => new Date(NOW.getTime() + 60_000), log: (l) => logs.push(l), sleep: async () => {} });
+    expect(await sender.run("7000000001")).toMatchObject({ sent: 0, failed: 2 });
+    expect(api.sent).toEqual([]);
+    for (const id of [r.id, t04.id]) expect(await dispatchOf(id)).toMatchObject({ send_state: "failed", send_error: ERP_CHANGED });
+    for (const l of logs) expect(l).not.toMatch(/000-000|1111-222|Sorento|TEST BUYER/u);
+  });
+
+  it("the sender sends an approved draft whose gates still hold - exactly the approved text", async () => {
+    await world();
+    const r = await ask(T("T05", { erp_vids: ["V2"] }));
+    expect(await ask({ kind: "DISPATCH_APPROVE", dispatch_id: `draft-${r.id}` })).toMatchObject({ ok: true });
+    const api = new FakeApi();
+    const sender = new TgSender(db, api, { minGapSeconds: 0, dailyMax: 100, now: () => new Date(NOW.getTime() + 60_000), log: () => {}, sleep: async () => {} });
+    expect(await sender.run("7000000001")).toMatchObject({ sent: 1, failed: 0 });
+    expect(api.sent).toEqual([{ userId: C_USER, text: (await dispatchOf(r.id))!.body }]);
+    expect(await dispatchOf(r.id)).toMatchObject({ send_state: "sent" });
+  });
+});
+
+describe("every draft: buyer_code, the buyer as one person, the account check, first contact", () => {
+  it("MESSAGE_DRAFT carries the linked buyer's code: a withdrawal of the buyer's other customer stops the draft, its approval and its send", async () => {
+    await world();
+    const r = await ask({ kind: "MESSAGE_DRAFT", customer_id: C, text: "Your car is ready." });
+    expect(await dispatchOf(r.id)).toMatchObject({ subject: "직접 작성", buyer_code: KZ, first_contact: false, account_included: false });
+    expect(card(r.id)).toMatchObject({ template: null, first_contact: false, account_included: false, web_page: null });
+    expect(card(r.id).notes).toEqual([`담당자가 CRM 화면에서 쓴 메시지 — 차량 · 사진 없음 (${BY})`]);
+    // the buyer's WhatsApp customer says STOP
+    const messages = new MessageRepository(db);
+    await crm().upsertCustomer({ customer_id: "CWA-kz0001", name: "KZ WhatsApp", channel: "whatsapp", phone: "+77000000001", created_at: "2026-10-05T00:00:00Z" });
+    // a person's link (the relink of every pass keeps it; an automatic one needs the customer's WhatsApp identity)
+    await db.query("INSERT INTO crm_buyer_links (customer_id, buyer_code, how, by) VALUES ('CWA-kz0001', $1, 'manual', 'test')", [KZ]);
+    await messages.addConsent({ customer_id: "CWA-kz0001", channel: "whatsapp", purpose: "all", status: "revoked", method: "opt_out_keyword", evidence: "wamid.STOP", recorded_by: "test", at: "2026-10-17T02:00:00Z" });
+    expect(await ask({ kind: "MESSAGE_DRAFT", customer_id: C, text: "Another one." })).toMatchObject({ ok: false, error: BUYER_WITHDRAWN });
+    expect(await ask({ kind: "DISPATCH_APPROVE", dispatch_id: `draft-${r.id}` })).toMatchObject({ ok: false, error: "이 바이어(다른 채널의 고객)가 수신을 거부했습니다 — 승인할 수 없습니다. 반려하세요" });
+    expect(await ask(T("T01"))).toMatchObject({ ok: false, error: BUYER_WITHDRAWN });
+  });
+
+  it("the account check on typed drafts: a foreign account or an invisible character refused; G9's account flagged and confirmed at approval", async () => {
+    await world();
+    await seller();
+    expect(await ask({ kind: "MESSAGE_DRAFT", customer_id: C, text: "Please transfer to account 1111-222-333333" })).toMatchObject({ ok: false, error: ACCOUNT_MISMATCH });
+    expect(await ask({ kind: "BUYER_TG_DRAFT", buyer_code: KZ, text: "계좌 1111-222-333333 으로 보내 주세요" })).toMatchObject({ ok: false, error: ACCOUNT_MISMATCH });
+    expect(await ask({ kind: "MESSAGE_DRAFT", customer_id: C, text: "Hi‮there" })).toMatchObject({ ok: false, error: INVISIBLE_REFUSED });
+    const r = await ask({ kind: "MESSAGE_DRAFT", customer_id: C, text: "Our account: 000-000-000000 (TEST BANK). Contract G9_20261001-1, call +7 700 000 0001." });
+    expect(await dispatchOf(r.id)).toMatchObject({ account_included: true });
+    expect(await ask({ kind: "DISPATCH_APPROVE", dispatch_id: `draft-${r.id}` })).toMatchObject({ ok: false, error: ACCOUNT_CONFIRM_REQUIRED });
+    // the seller account changed before approval: the account in the text is no longer G9's
+    await seller("1111-222-333333");
+    expect(await ask({ kind: "DISPATCH_APPROVE", dispatch_id: `draft-${r.id}`, confirm_account: true })).toMatchObject({ ok: false, error: ACCOUNT_MISMATCH });
+  });
+
+  it("[최초 연락]: a buyer's contact never in touch - marked on the dispatch, the card and customers.json, never refused; gone once a message is sent", async () => {
+    await world();
+    await db.query("INSERT INTO crm_tg_account_contacts (user_id, access_hash, phone_e164, first_name, last_name, buyer_code, match, score, seen_at) VALUES ('7000000601', '-1234567890123', '77000000003', 'Other', 'Contact', $1, 'phone', 1, $2)", [OTHER, NOW.toISOString()]);
+    const r = await ask({ kind: "BUYER_TG_DRAFT", buyer_code: OTHER, text: "Hello from G9" });
+    expect(r).toMatchObject({ ok: true });
+    const d = (await dispatchOf(r.id))!;
+    expect(d).toMatchObject({ buyer_code: OTHER, first_contact: true });
+    const to = (d.recipient_ids as string[])[0]!;
+    expect(card(r.id)).toMatchObject({ first_contact: true });
+    expect(card(r.id).notes).toContain(FIRST_CONTACT_NOTE);
+    expect((gcs.json(STATE_FILES.customers) as CloudCustomers).customers.find((x) => x.customer_id === to)).toMatchObject({ first_contact: true });
+    // the contact's saved name is never buyer_name: the ERP buyer's name is
+    const t01 = await ask(T("T01", { customer_id: undefined, buyer_code: OTHER }));
+    expect((await dispatchOf(t01.id))!.body).toMatch(/^Hello OTHER BUYER,/u);
+    expect(await ask({ kind: "DISPATCH_APPROVE", dispatch_id: `draft-${r.id}` })).toMatchObject({ ok: true });
+    await db.query("UPDATE crm_dispatches SET send_state = 'sent', sent_at = now() WHERE dispatch_id = $1", [`draft-${r.id}`]);
+    await pass();
+    expect(card(t01.id)).toMatchObject({ first_contact: false });
+  });
+});
+
+describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
+  async function lots(): Promise<void> {
+    const lot = (id: string, key: string, house: string, vis: string) =>
+      crm().upsertLot({ vehicle_id: id, lot_key: key, make: "kia", model: "sorento", year: 2021, mileage_km: 52_000, price: 30_800_000, auction_result: "upcoming", auction_house: house, lot_no: "2001", auction_date: "2026-10-20", vis });
+    await lot("kcar|R1004|172|B|2001", "kcar|R1004|172|B|2001", "K Car", "AB123456");
+    await lot("glovis|R1135|01|A|0101", "glovis|R1135|01|A|0101", "글로비스", "GL123456");
+    await lot("kolon|R1396|01|A|0001", "kolon|R1396|01|A|0001", "KOLON", "KL123456");
+    // a car relisted from KOLON to K Car: its K Car lot goes (the collector reads only that one)
+    await lot("kolon|R1396|01|A|0002", "kolon|R1396|01|A|0002", "KOLON", "MX123456");
+    await lot("kcar|R1005|172|B|2002", "kcar|R1005|172|B|2002", "K Car", "MX123456");
+  }
+
+  it("refused without MQ /studio or with sending off; unknown VIS and KOLON-only vehicles refused by count; a dispatch of another customer refused", async () => {
+    await world();
+    await lots();
+    const req = { kind: "STUDIO_REQUEST", customer_id: C, vis: ["AB123456"] };
+    expect(await ask(req, { studio: null })).toMatchObject({ ok: false, error: STUDIO_NOT_CONFIGURED });
+    expect(await ask(req, { studio: studio({ publisher: false, off: STUDIO_OFF_TEXT }) })).toMatchObject({ ok: false, error: STUDIO_OFF_TEXT });
+    expect(await ask(req, { studio: studio({ publisher: false }) })).toMatchObject({ ok: false, error: STUDIO_NOT_CONFIGURED });
+    expect(await ask({ ...req, vis: ["AB123456", "ZZ999999", "ZZ999998"] })).toMatchObject({ ok: false, error: "CRM 출품 자료에 없는 VIS 2개 — 검색 · 제시에 나온 차량의 VIS 만 요청할 수 있습니다" });
+    expect(await ask({ ...req, vis: ["AB123456", "KL123456"] })).toMatchObject({ ok: false, error: "KOLON 출품 1대는 사진 페이지에 쓸 수 없습니다 (STUDIO · 수집기가 거절 — 약관 제14조) — K Car · 오토벨 차량만 고르세요" });
+    await crm().recordDispatch({ dispatch_id: "D-other", inquiry_id: null, channel: "telegram", created_at: NOW.toISOString(), kind: "offer", body: "x", recipient_ids: ["CTG-someone"] });
+    expect(await ask({ ...req, dispatch_id: "D-other" })).toMatchObject({ ok: false, error: "그 발송은 이 고객의 발송이 아닙니다" });
+    expect(await ask({ ...req, customer_id: "C-none" })).toMatchObject({ ok: false, error: "고객이 없습니다" });
+    expect(published).toEqual([]);
+    expect((await db.query("SELECT count(*)::int AS n FROM crm_web_drafts")).rows[0]).toEqual({ n: 0 });
+  });
+
+  it("a request of K Car · 오토벨 vehicles: draft.request {stockIds} (reason manual), the row and its link; the request id comes from the screen's, so the same request makes one page", async () => {
+    await world();
+    await lots();
+    await crm().recordDispatch({ dispatch_id: "D-card", inquiry_id: null, channel: "telegram", created_at: NOW.toISOString(), kind: "offer", body: "x", recipient_ids: [C] });
+    const r = await ask({ kind: "STUDIO_REQUEST", customer_id: C, dispatch_id: "D-card", vis: ["AB123456", "GL123456", "MX123456"] });
+    expect(r).toMatchObject({ ok: true });
+    expect(published).toHaveLength(1);
+    expect(published[0]).toMatchObject({ type: "draft.request", body: { kind: "g9-studio/1", type: "draft.request", reason: "manual", ref: { stockIds: ["AB123456", "GL123456", "MX123456"] }, from: "crm" } });
+    const rid = published[0]!.id;
+    expect(rid).toMatch(/^[0-9a-f]{32}$/u);
+    const { rows } = await db.query<{ request_id: string; reason: string; requested_by: string; status: string }>("SELECT request_id, reason, requested_by, status FROM crm_web_drafts");
+    expect(rows).toEqual([{ request_id: rid, reason: "manual", requested_by: BY, status: "requested" }]);
+    expect((await db.query("SELECT request_id, customer_id, dispatch_id, created_by FROM crm_web_draft_links")).rows).toEqual([{ request_id: rid, customer_id: C, dispatch_id: "D-card", created_by: BY }]);
+    // the same request applied again (a pass that died before answering): the same page, nothing published twice
+    const flow = studio();
+    const again = await flow.request({ reason: "manual", ref: { stockIds: ["AB123456"] }, requestedBy: BY, requestId: rid });
+    expect(again).toMatchObject({ row: { request_id: rid }, sent: true });
+    expect(published).toHaveLength(1);
+    // web_pages.json: the page, its customer, no preview address or approver
+    const pages = gcs.json(STATE_FILES.web_pages) as CloudWebPages;
+    expect(pages).toMatchObject({ v: 1, pages: [{ request_id: rid, status: "requested", live_url: null, released_at: null, customers: [C], sent_to: [], sendable: false, failure: null }] });
+  });
+
+  it("T11: a released page made for the customer - the link once in the text; marketing withdrawal, another customer's page, a newer release, an edit without the link refused; sent_to after the send", async () => {
+    await world();
+    await lots();
+    expect(await ask({ kind: "STUDIO_REQUEST", customer_id: C, vis: ["AB123456"] })).toMatchObject({ ok: true });
+    const rid = published[0]!.id;
+    expect(await ask(T("T11", { web_draft_id: rid }))).toMatchObject({ ok: false, error: "사진 페이지가 아직 배포되지 않았습니다 — VM 관리 화면 [웹 시안]에서 승인키로 배포한 뒤 보내세요" });
+    await db.query(
+      `UPDATE crm_web_drafts SET status = 'released', live_url = 'https://g9-promo.web.app', approved_at = $2, approved_by = 'approver@example.test',
+              preview_url = 'https://g9-promo--crm-preview.web.app', counts = '{"vehicles": 1, "photos": 12, "photosDropped": {"plateMasking": 2, "missing": 1}}' WHERE request_id = $1`,
+      [rid, new Date(NOW.getTime() - 3_600_000).toISOString()],
+    );
+    const r = await ask(T("T11", { web_draft_id: rid, lang: "ko" }));
+    expect(r).toMatchObject({ ok: true });
+    const d = (await dispatchOf(r.id))!;
+    expect(d).toMatchObject({ subject: "차량 사진 페이지 안내", web_page: { request_id: rid, live_url: "https://g9-promo.web.app" }, template: { type_id: "T11", purpose: "proposal", erp_vids: [], erp_close_date: null } });
+    expect(d.body).toBe(
+      "TEST BUYER님, 안녕하세요. G9 AUTO TRADERS입니다.\n소개해 드릴 차량의 사진과 정보를 아래 페이지에 정리했습니다.\nhttps://g9-promo.web.app\n\n관심 있는 차량이 있으면 이 대화로 알려 주세요.\n이런 차량 안내를 더 받지 않으시려면 '수신거부'라고 답장해 주세요.",
+    );
+    expect(card(r.id)).toMatchObject({ web_page: { live_url: "https://g9-promo.web.app" }, template: { type_id: "T11", purpose: "proposal" } });
+    expect(card(r.id).notes).toContain("사진 페이지: https://g9-promo.web.app (STUDIO 에서 배포한 페이지 — 주소만 보냄)");
+    // the screen's state: the page, sendable, counts - no preview address, approver or key
+    const pages = gcs.json(STATE_FILES.web_pages) as CloudWebPages;
+    expect(pages.pages[0]).toEqual({
+      request_id: rid, status: "released", created_at: NOW.toISOString(), released_at: new Date(NOW.getTime() - 3_600_000).toISOString(), live_url: "https://g9-promo.web.app",
+      vehicles: 1, photos: 12, dropped: 3, failure: null, customers: [C], sent_to: [], sendable: true,
+    });
+    expect(JSON.stringify(pages)).not.toMatch(/preview|approver@|approved_by/u);
+    // an edit that drops the link; another customer; marketing withdrawn
+    expect(await ask(T("T11", { web_draft_id: rid, body: "Hello, see our cars." }))).toMatchObject({ ok: false, error: "본문에 사진 페이지 주소가 정확히 한 번 있어야 합니다" });
+    await tgCustomer("CTG-kz000002", "7000000503", "Second", { buyer: KZ });
+    expect(await ask(T("T11", { web_draft_id: rid, customer_id: "CTG-kz000002" }))).toMatchObject({ ok: false, error: "이 고객을 위해 요청한 사진 페이지가 아닙니다" });
+    await new MessageRepository(db).addConsent({ customer_id: "CTG-kz000002", channel: "telegram", purpose: "marketing", status: "revoked", method: "opt_out_keyword", evidence: "m-ads", recorded_by: "test", at: "2026-10-17T02:00:00Z" });
+    await db.query("INSERT INTO crm_web_draft_links (request_id, customer_id, created_by) VALUES ($1, 'CTG-kz000002', 'test')", [rid]);
+    // the buyer is one person: the marketing withdrawal of its second customer stops proposals to the first too
+    expect(await ask(T("T11", { web_draft_id: rid, customer_id: "CTG-kz000002" }))).toMatchObject({ ok: false, error: PROPOSAL_WITHDRAWN });
+    expect(await ask(T("T11", { web_draft_id: rid }))).toMatchObject({ ok: false, error: "이 바이어(다른 채널의 고객)가 광고(차량 제안) 수신을 거부했습니다 — 차량 사진 페이지 · 차량 제안은 보낼 수 없습니다" });
+    expect(await ask({ kind: "DISPATCH_APPROVE", dispatch_id: `draft-${r.id}` })).toMatchObject({ ok: false, error: "이 바이어(다른 채널의 고객)가 광고(차량 제안) 수신을 거부했습니다 — 차량 사진 페이지 · 차량 제안은 보낼 수 없습니다" });
+    await new MessageRepository(db).addConsent({ customer_id: "CTG-kz000002", channel: "telegram", purpose: "marketing", status: "granted", method: "verbal_logged", evidence: "m-ok", recorded_by: "test", at: "2026-10-17T02:30:00Z" });
+    // a newer release of the site changes what the address shows: no approval
+    await db.query(
+      `INSERT INTO crm_web_drafts (request_id, site_id, reason, ref, requested_by, status, live_url, approved_at, created_at, updated_at)
+       VALUES ($1, 'g9-promo', 'manual', '{"stockIds":["GL123456"]}', 'test', 'released', 'https://g9-promo.web.app', $2, $2, $2)`,
+      ["f".repeat(32), new Date(NOW.getTime() - 60_000).toISOString()],
+    );
+    expect(await ask({ kind: "DISPATCH_APPROVE", dispatch_id: `draft-${r.id}` })).toMatchObject({ ok: false, error: "이 사이트에 더 새 배포가 있어 이 주소의 내용이 바뀌었습니다 — 새 사진 페이지로 다시 만드세요" });
+    expect((gcs.json(STATE_FILES.web_pages) as CloudWebPages).pages.find((p) => p.request_id === rid)).toMatchObject({ sendable: false });
+    await db.query("DELETE FROM crm_web_drafts WHERE request_id = $1", ["f".repeat(32)]);
+    expect(await ask({ kind: "DISPATCH_APPROVE", dispatch_id: `draft-${r.id}` })).toMatchObject({ ok: true });
+    await db.query("UPDATE crm_dispatches SET send_state = 'sent', sent_at = now() WHERE dispatch_id = $1", [`draft-${r.id}`]);
+    await pass();
+    expect((gcs.json(STATE_FILES.web_pages) as CloudWebPages).pages[0]).toMatchObject({ customers: [C, "CTG-kz000002"], sent_to: [C] });
+  });
+});
+
+describe("the VM admin page (발송 승인)", () => {
+  let server: Server;
+  afterEach(async () => {
+    if (server) await new Promise((r) => server.close(r));
+  });
+
+  function call(method: string, path: string, body?: string): Promise<{ status: number; text: string }> {
+    const { port } = server.address() as AddressInfo;
+    return new Promise((resolve, reject) => {
+      const headers: Record<string, string> = { Host: `127.0.0.1:${port}` };
+      if (body !== undefined) Object.assign(headers, { "Content-Type": "application/x-www-form-urlencoded", "Content-Length": String(Buffer.byteLength(body)) });
+      const req = httpRequest({ host: "127.0.0.1", port, method, path, headers }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") }));
+      });
+      req.on("error", reject);
+      req.end(body);
+    });
+  }
+
+  it("a draft's card: its type, [최초 연락], the account warning and the checkbox without which approval is refused", async () => {
+    await world();
+    await seller();
+    const r = await ask(T("T04", { erp_vids: ["V1"] }));
+    await db.query("DELETE FROM crm_messages");
+    await db.query("UPDATE crm_tg_contacts SET last_inbound_at = NULL");
+    server = await startAdminServer(new SettingsStore(db, "postgresql://db.internal:5432/crm"), { port: 0, approvals: new DispatchApprovals(crm(), () => NOW.toISOString(), { telegramSend: true }) });
+    let page = await call("GET", "/approvals");
+    expect(page.status).toBe(200);
+    expect(page.text).toContain("정형 문구 T04 v1 · 송금 안내 · 서비스 · EN · ERP 마감 2026-10-15 기준");
+    expect(page.text).toContain('<span class="chip w">[최초 연락]</span>');
+    expect(page.text).toContain('name="confirm_account" value="1"');
+    expect(page.text).toContain("입금 계좌 포함");
+    const csrf = /name="csrf" value="([^"]+)"/u.exec(page.text)![1]!;
+    const form = (o: Record<string, string>) => new URLSearchParams({ csrf, dispatch_id: `draft-${r.id}`, decision: "approve", by: "Owner Test", ...o }).toString();
+    page = await call("POST", "/approvals/decide", form({}));
+    expect(page.status).toBe(400);
+    expect(page.text).toContain(ACCOUNT_CONFIRM_REQUIRED);
+    expect((await dispatchOf(r.id))!.status).toBe("pending_approval");
+    page = await call("POST", "/approvals/decide", form({ confirm_account: "1" }));
+    expect(page.status).toBe(303);
+    expect(await dispatchOf(r.id)).toMatchObject({ status: "approved", decided_by: "Owner Test", send_state: "queued" });
+  });
+});
+
+// ------------------------------------------------------------------ a stand-in for the company account
+
+class FakeApi implements TgUserApi {
+  sent: Array<{ userId: string; text: string }> = [];
+  async me(): Promise<TgUserMe> {
+    return { user_id: "7000000001", first_name: "G9 Test", last_name: null, username: null, phone_last4: "0001" };
+  }
+  async contacts(): Promise<TgUserContact[]> {
+    return [];
+  }
+  async resolveUser(): Promise<string | null> {
+    return "-1234567890123";
+  }
+  async sendText(userId: string, _hash: string, text: string): Promise<string | null> {
+    this.sent.push({ userId, text });
+    return String(100 + this.sent.length);
+  }
+  async logout(): Promise<void> {}
+  async close(): Promise<void> {}
+}

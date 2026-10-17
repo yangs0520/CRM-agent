@@ -14,12 +14,17 @@
  * staff typed on the screen. Dispatch bodies are the exact messages the customer would get; a Telegram dispatch
  * carries its send state (the tg-user service sends approved ones from the company account).
  *
+ * Kit 0.11.0: each card says whether the company has ever been in touch with the customer (first_contact - the
+ * [최초 연락] badge, Q111), each dispatch the boilerplate type it was made from (template) and its STUDIO page link
+ * (web_page).
+ *
  * ERP suggestions on deals (Q94, phase 1 - data only, nothing moves by itself): the ERP contract its erp_ref names
  * (status, received, unpaid, paid and release), up to 5 contracts of the customer's buyer no deal holds yet (newest
  * first, one day's numbers as numbers), and the stage the ERP's payments, completion and release point to (입금 확인 7
  * · 완납 확인 10 · 출고 13) with what the stage dialog would add to the deal's received amount.
  */
 import { CONTRACT_COLUMNS, contractUnpaid, plusDigits, type ContractRow } from "./buyers.js";
+import { firstContacts } from "../messages/gates.js";
 import { DealRepository, type CustomerNote, type Deal, type DealEvent } from "../storage/deals.js";
 import type { Db } from "../storage/db.js";
 import { last4 } from "./inquiries.js";
@@ -66,6 +71,11 @@ export interface CloudCustomerCard {
   phone_full: string | null;
   /** Linked to a buyer of the mirror only (Q91): the whole Telegram user id. */
   tg_user_id: string | null;
+  /**
+   * Kit 0.11.0 (Q111): the company has never been in touch with this customer - no message logged with them, no
+   * Telegram message from them, no dispatch sent to them (messages/gates.ts firstContacts): the [최초 연락] badge.
+   */
+  first_contact: boolean;
 }
 
 /**
@@ -127,6 +137,10 @@ export interface CloudCustomerDispatch {
   sent_at: string | null;
   /** Why it was not sent (Korean, from the sender). */
   send_error: string | null;
+  /** Kit 0.11.0: a draft made from a boilerplate type (정형 문구) - its type, version, name and language; else null. */
+  template: { type_id: string; version: number; name_ko: string; lang: string; purpose: string } | null;
+  /** Kit 0.11.0: a draft carrying a STUDIO page link (T11) - its live address; else null. */
+  web_page: { live_url: string } | null;
 }
 
 export interface CloudCustomers {
@@ -209,6 +223,7 @@ export async function buildCustomers(db: Db, now: Date, opts: BuildCustomersOpti
     [ids],
   );
   const byId = new Map(cards.map((r) => [r.customer_id, r]));
+  const first = await firstContacts(db, ids);
   const customers: CloudCustomerCard[] = ids.flatMap((id) => {
     const r = byId.get(id);
     if (!r) return [];
@@ -232,6 +247,7 @@ export async function buildCustomers(db: Db, now: Date, opts: BuildCustomersOpti
       buyer_unlinked: r.buyer_unlinked === true,
       phone_full: r.buyer_in_erp === true ? plusDigits(r.full_wa ?? r.full_phone) : null,
       tg_user_id: r.buyer_in_erp === true && r.full_tg && /^[1-9][0-9]{0,19}$/u.test(r.full_tg) ? r.full_tg : null,
+      first_contact: first.has(r.customer_id),
     }];
   });
   const listedIds = new Set(customers.map((c) => c.customer_id));
@@ -262,6 +278,8 @@ export async function buildCustomers(db: Db, now: Date, opts: BuildCustomersOpti
     send_state: (SEND_STATES as readonly string[]).includes(d.send_state ?? "") ? (d.send_state as CloudCustomerDispatch["send_state"]) : null,
     sent_at: iso(d.sent_at),
     send_error: d.send_error ? d.send_error.slice(0, 300) : null,
+    template: dispatchTemplate(d.data),
+    web_page: dispatchWebPage(d.data),
   }));
 
   return {
@@ -276,6 +294,27 @@ export async function buildCustomers(db: Db, now: Date, opts: BuildCustomersOpti
     notes: await deals.listNotes([...listedIds]),
     dispatches,
   };
+}
+
+const rec = (x: unknown): Record<string, unknown> | null => (x && typeof x === "object" && !Array.isArray(x) ? (x as Record<string, unknown>) : null);
+
+/** The type a draft was made from (data.template, kit 0.11.0): type, version, Korean name, language, purpose; else null. */
+export function dispatchTemplate(data: Record<string, unknown>): CloudCustomerDispatch["template"] {
+  const t = rec(data.template);
+  if (!t || typeof t.type_id !== "string" || typeof t.version !== "number") return null;
+  return {
+    type_id: t.type_id,
+    version: t.version,
+    name_ko: typeof t.name_ko === "string" ? t.name_ko : typeof data.subject === "string" ? data.subject : t.type_id,
+    lang: typeof t.lang === "string" ? t.lang : "",
+    purpose: typeof t.purpose === "string" ? t.purpose : "",
+  };
+}
+
+/** The STUDIO page a draft links (data.web_page, kit 0.11.0): its live address; else null. */
+export function dispatchWebPage(data: Record<string, unknown>): CloudCustomerDispatch["web_page"] {
+  const p = rec(data.web_page);
+  return p && typeof p.live_url === "string" ? { live_url: p.live_url } : null;
 }
 
 /**

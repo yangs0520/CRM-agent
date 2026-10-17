@@ -51,7 +51,9 @@
  * Telegram's 400 "… the file is temporarily unavailable", a broken transfer) is retried with a backoff capped at 1 h
  * and Telegram's retry_after until the row is TG_TRANSIENT_DAYS old (`crm tg-media-retry` puts failed rows back) -
  * too_large past 20 MB. The file path (its URL holds the token) is used once and kept nowhere.
- * Without the media switch, a bucket or the API, queued attachments become skipped.
+ * Without the media switch, a bucket or the API, queued attachments become skipped. The attachments of the company
+ * account's own messages (echoes - staff on the app or Telegram Web, the account's automatic messages, the CRM's own
+ * sends) are recorded metadata-only (status skipped, never downloaded, kit 0.11.0); customers' attachments as above.
  *
  * Inquiry drafts: the shared flusher (../messages/drafts.ts) on channel telegram - inquiry source telegram, outbox
  * routing key inquiry.telegram, consent channel telegram.
@@ -722,7 +724,8 @@ export class TelegramInbound {
     if (deletedAt) counts.deletes += 1;
     if (stale) counts.stale += 1;
     if (customer.created) counts.customers_created += 1;
-    if (c.files.length) await this.tg.addMedia(c.files.map((f) => ({ ...f, message_id: r.id! })), tx);
+    // the company's own attachments (a contract PDF staff sent from the app, the CRM's sends): metadata only, never copied
+    if (c.files.length) await this.tg.addMedia(c.files.map((f) => ({ ...f, message_id: r.id! })), tx, { skip: true });
     return r.id;
   }
 
@@ -763,9 +766,9 @@ export class TelegramInbound {
       return;
     }
     counts.edits += 1;
-    // the new file is fetched like any attachment; the earlier copy stays in the bucket as that version
+    // the new file is fetched like any attachment (an echo's: metadata only); the earlier copy stays in the bucket
     const file = c.files[0];
-    if (r.replaced && file) await this.tg.replaceMedia({ ...file, message_id: row.message_id }, tx);
+    if (r.replaced && file) await this.tg.replaceMedia({ ...file, message_id: row.message_id }, tx, { skip: row.direction === "echo" });
     if (r.outcome !== "edited" || row.direction !== "in" || !row.customer_id) return;
     const classified = c.classify ? this.classifier.classify(c.classify) : null;
     const optOut = classified?.labels.find((h) => h.label === "other.opt_out" && h.source === "rules");
@@ -842,8 +845,14 @@ export class TelegramInbound {
 
   // ------------------------------------------------------------------ attachments
 
-  /** Fetch due attachments into the bucket (at most mediaPerPass); without the switch, a bucket or the API: skipped. */
+  /**
+   * Fetch due attachments into the bucket (at most mediaPerPass); without the switch, a bucket or the API: skipped. An
+   * echo's attachment still pending (queued by an earlier kit) is skipped first: the company's own files are not copied.
+   */
   private async fetchMedia(report: TgRunReport): Promise<void> {
+    const echoes = await this.tg.skipEchoMedia();
+    report.media_skipped += echoes;
+    if (echoes) this.log(`tg-worker media skipped=${echoes} (echo: metadata only)`);
     if (!this.media || !this.store || !this.api) {
       const skipped = await this.tg.skipPendingMedia();
       report.media_skipped += skipped;

@@ -821,14 +821,18 @@ export class TelegramRepository {
 
   // ------------------------------------------------------------------ attachments (getFile → the CRM bucket)
 
-  /** Queue attachments of a logged message; an (message, idx) already queued is kept. Returns how many were added. */
-  async addMedia(rows: readonly TgMediaInput[], q: Queryable = this.db): Promise<number> {
+  /**
+   * Queue attachments of a logged message; an (message, idx) already queued is kept. Returns how many were added.
+   * `skip` (kit 0.11.0): recorded metadata-only, never downloaded - the attachments of the company account's own
+   * messages (echoes: staff on the app, the account's automatic messages, the CRM's sends).
+   */
+  async addMedia(rows: readonly TgMediaInput[], q: Queryable = this.db, opts: { skip?: boolean } = {}): Promise<number> {
     let added = 0;
     for (const r of rows) {
       const { rows: ins } = await q.query<{ id: string }>(
-        `INSERT INTO crm_tg_media (message_id, idx, file_id, file_unique_id, kind, mime_type, size) VALUES ($1, $2, $3, $4, $5, $6, $7)
+        `INSERT INTO crm_tg_media (message_id, idx, file_id, file_unique_id, kind, mime_type, size, status) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
          ON CONFLICT (message_id, idx) DO NOTHING RETURNING id::text AS id`,
-        [r.message_id, r.idx, r.file_id, r.file_unique_id, r.kind, r.mime_type ?? null, r.size ?? null],
+        [r.message_id, r.idx, r.file_id, r.file_unique_id, r.kind, r.mime_type ?? null, r.size ?? null, opts.skip ? "skipped" : "pending"],
       );
       added += ins.length;
     }
@@ -839,16 +843,17 @@ export class TelegramRepository {
    * An edit replaced the message's attachment: the (message, idx) row takes the new file and is due at once (pending,
    * both attempt counts 0, the earlier object name, sha256 and size cleared); a row not queued yet is added. Only when
    * the file_unique_id differs - the same file needs no new copy. The earlier object stays in the bucket. True when queued.
+   * `skip`: the new file is recorded metadata-only (an echo's attachment, kit 0.11.0).
    */
-  async replaceMedia(r: TgMediaInput, q: Queryable = this.db): Promise<boolean> {
+  async replaceMedia(r: TgMediaInput, q: Queryable = this.db, opts: { skip?: boolean } = {}): Promise<boolean> {
     const { rows } = await q.query<{ id: string }>(
-      `INSERT INTO crm_tg_media (message_id, idx, file_id, file_unique_id, kind, mime_type, size) VALUES ($1, $2, $3, $4, $5, $6, $7)
+      `INSERT INTO crm_tg_media (message_id, idx, file_id, file_unique_id, kind, mime_type, size, status) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        ON CONFLICT (message_id, idx) DO UPDATE SET file_id = EXCLUDED.file_id, file_unique_id = EXCLUDED.file_unique_id, kind = EXCLUDED.kind,
-              mime_type = EXCLUDED.mime_type, size = EXCLUDED.size, status = 'pending', attempts = 0, hard_attempts = 0, next_attempt_at = now(),
+              mime_type = EXCLUDED.mime_type, size = EXCLUDED.size, status = EXCLUDED.status, attempts = 0, hard_attempts = 0, next_attempt_at = now(),
               object_name = NULL, sha256 = NULL, stored_size = NULL, last_error = NULL, updated_at = now()
         WHERE crm_tg_media.file_unique_id IS DISTINCT FROM EXCLUDED.file_unique_id
        RETURNING id::text AS id`,
-      [r.message_id, r.idx, r.file_id, r.file_unique_id, r.kind, r.mime_type ?? null, r.size ?? null],
+      [r.message_id, r.idx, r.file_id, r.file_unique_id, r.kind, r.mime_type ?? null, r.size ?? null, opts.skip ? "skipped" : "pending"],
     );
     return rows.length > 0;
   }
@@ -920,6 +925,19 @@ export class TelegramRepository {
       `WITH r AS (UPDATE crm_tg_media SET status = 'pending', attempts = 0, hard_attempts = 0, next_attempt_at = now(), last_error = NULL, updated_at = now()
                    WHERE status = 'failed' RETURNING 1)
        SELECT count(*)::int AS n FROM r`,
+    );
+    return rows[0]?.n ?? 0;
+  }
+
+  /**
+   * Pending attachments of the company account's own messages (echoes - queued by an earlier kit) become skipped
+   * without an attempt: echo attachments are metadata-only (kit 0.11.0). Returns the count.
+   */
+  async skipEchoMedia(): Promise<number> {
+    const { rows } = await this.db.query<{ n: number }>(
+      `WITH s AS (UPDATE crm_tg_media x SET status = 'skipped', updated_at = now()
+                   WHERE x.status = 'pending' AND EXISTS (SELECT 1 FROM crm_messages m WHERE m.message_id = x.message_id AND m.direction = 'echo') RETURNING 1)
+       SELECT count(*)::int AS n FROM s`,
     );
     return rows[0]?.n ?? 0;
   }

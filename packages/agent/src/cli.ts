@@ -39,6 +39,8 @@
  *   crm studio events [--interval 30] [--once]            consume crm.studio (draft.started · data.received · draft.ready ·
  *                                                         draft.failed), send unconfirmed draft.request / draft.released again
  *   crm studio status [--limit 20]                        the web drafts the CRM requested (no MQ)
+ *   crm templates seed | list [--all] [--brief] | approve <T01|all> --by NAME | retire <Txx> --by NAME
+ *                                                         boilerplate types (정형 문구, kit 0.11.0): seed v1, list, approve
  *   crm version
  *
  * Database: CRM_DATABASE_URL (postgresql://...), or --pglite <dir> for a local
@@ -107,6 +109,7 @@ import { eventHandler, runStudioLoop, studioClientFromEnv, studioLine, writeStud
 import { approveConfigFromEnv, STUDIO_OFF_TEXT, studioSendingEnabled } from "./studio/settings.js";
 import type { StudioMqClient } from "./studio/client.js";
 import { STATUS_TEXT } from "./admin/web-drafts.js";
+import { TemplateError, templatesCommand } from "./messages/templates.js";
 
 const USAGE = `usage: crm [--pglite <dir>] <command> [options]
 
@@ -249,6 +252,12 @@ commands:
                                   CRM_STUDIO_STATUS_FILE = JSON status for g9crm status. Approving is on the admin screen
                                   only (the key goes once to crmApproveDraft over signed HTTPS, never on MQ)
   studio status [--limit N]       the requested web drafts, newest first (status, reason, reference, counts, addresses)
+  templates seed | list [--all] [--brief] | approve <T01|all> --by NAME | retire <Txx> --by NAME
+                                  정형 문구 (kit 0.11.0): seed puts the v1 texts in as 승인 대기 (only those absent);
+                                  list prints "정형 문구: 사용 중 N종 · 승인 대기 M종", then every version with its ko / en
+                                  texts and variables (--all: retired ones too, --brief: the first line only); approve
+                                  makes the newest proposed version active (the older active one retired); retire stops
+                                  using a type
   version                         print the kit version
 
 database: CRM_DATABASE_URL=postgresql://..., or --pglite <dir> (local development)`;
@@ -320,6 +329,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         force: { type: "boolean", default: false },
         "previous-url": { type: "string" },
         folder: { type: "string" },
+        all: { type: "boolean", default: false },
         help: { type: "boolean", short: "h", default: false },
       },
     });
@@ -535,6 +545,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         return await tgUserCommand(command as TgUserCommand, values, env, { openDb: async () => (await openDb(values.pglite, env)).db });
       case "studio":
         return await studioCommand(rest[0], values, env);
+      case "templates":
+        return await templatesCommand(rest[0], rest.slice(1), values, { openDb: async () => (await openDb(values.pglite, env)).db });
 
       case "version":
         console.log(KIT_VERSION);
@@ -543,7 +555,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         throw new UsageError(`unknown command ${JSON.stringify(command)}`);
     }
   } catch (err) {
-    if (err instanceof ConfigError || err instanceof ImportError || err instanceof MqConfigError || err instanceof X5ConfigError || err instanceof ErpError || err instanceof DraftInputError) {
+    if (err instanceof ConfigError || err instanceof ImportError || err instanceof MqConfigError || err instanceof X5ConfigError || err instanceof ErpError || err instanceof DraftInputError || err instanceof TemplateError) {
       console.error(`crm: ${err.message}`);
       return 2;
     }
@@ -742,11 +754,15 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
   };
   const { db } = await openDb(values.pglite, env);
   let ticker: NodeJS.Timeout | undefined;
+  let studioClient: StudioMqClient | null = null;
   try {
     await migrate(db);
     // the ERP day-close ledger from Drive (ERP_DRIVE_FOLDER; erp.env): each import relinks the buyers in its transaction
     const erp = cloudSyncErp(env, db);
-    const bridge = new CloudBridge(db, { store, approvers, inquiries: new InquiryExporter({ aaa, mq: live?.backend ?? null }), telegramSend, erp });
+    // STUDIO_REQUEST (kit 0.11.0): a publish-only /studio client from mq.env, as the admin screen's (connects in the background)
+    const studio = adminDraftFlow(db, env);
+    studioClient = studio.client;
+    const bridge = new CloudBridge(db, { store, approvers, inquiries: new InquiryExporter({ aaa, mq: live?.backend ?? null }), telegramSend, erp, studio: studio.flow });
     const passLog = (line: string) => console.log(live ? `${line} mq=${live.client.status().state}` : line);
     if (live) {
       // the first pass waits up to 5 s for the connection; after that it reconnects in the background
@@ -766,12 +782,13 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
     ticker = setInterval(writeStatus, 10_000);
     ticker.unref();
     const searchLine = [live ? `MQ ${live.target}` : null, aaa ? `gs://${aaaBucket}/norm/ (시험 대역${live ? ", 대신" : ""})` : null].filter(Boolean).join(" → ") || "연결 전";
-    console.log(`cloud-sync: gs://${bucket} every ${interval} s, approvers ${approvers.length}, AAA ${searchLine}, X5 ${x5 ? x5.url : "꺼짐"}, ERP 원장 ${erp ? "Drive" : "꺼짐"}, Telegram 발송 ${telegramSend ? "켜짐" : "꺼짐"} (Ctrl+C to stop)`);
+    console.log(`cloud-sync: gs://${bucket} every ${interval} s, approvers ${approvers.length}, AAA ${searchLine}, X5 ${x5 ? x5.url : "꺼짐"}, ERP 원장 ${erp ? "Drive" : "꺼짐"}, Telegram 발송 ${telegramSend ? "켜짐" : "꺼짐"}, 사진 페이지 ${studioClient ? "요청 가능" : "요청 꺼짐"} (Ctrl+C to stop)`);
     await runCloudSyncLoop(bridge, { intervalSeconds: interval, signal: stop.signal, log: passLog });
     return 0;
   } finally {
     clearInterval(ticker);
     await live?.client.close();
+    await studioClient?.close();
     await db.close();
   }
 }

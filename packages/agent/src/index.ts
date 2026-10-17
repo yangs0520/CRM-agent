@@ -51,3 +51,5 @@ export * from "./studio/approve.js";
 export * from "./studio/flow.js";
 export * from "./studio/service.js";
 export * from "./admin/web-drafts.js";
+export * from "./messages/templates.js";
+export * from "./messages/gates.js";

@@ -11,11 +11,15 @@
  *              "00700 971 …" - is left out too: its 00 may be the carrier's or the country code's)
  *   contracts  one per contracted vehicle: contract number · date · model · year · last 6 of the VIN · amount (KRW, USD)
  *              · received · last payment date · status (진행 · 완납 · 종결) · paid · in · out dates · shipped · document
+ *   seller     kit 0.11.0 (Q110): G9's own seller settings (state.settings.seller) - name · bank · account · beneficiary
+ *              · SWIFT, each one line of at most 200 characters - the only bank account the CRM may put in a message
+ *              (정형 문구 T04, messages/templates.ts); null when the ledger has none
  *
  * Allow-list, not deny-list: every value that leaves is copied field by field from the list above. Never: the plate
  * number (carNo), the purchasing staff (vehicle.buyer), memos and notes, costs and margins, vendors, voucher amounts,
- * accounts and methods, contract files, the full VIN (voucher amounts are added up in memory for one consistency count,
- * below, and dropped). Every text that leaves is well-formed - a lone UTF-16 surrogate becomes U+FFFD, which PostgreSQL
+ * voucher accounts and methods, the seller's other settings (address, registration number, representative, stamp,
+ * logo), contract files, the full VIN (voucher amounts are added up in memory for one consistency count, below, and
+ * dropped). Every text that leaves is well-formed - a lone UTF-16 surrogate becomes U+FFFD, which PostgreSQL
  * takes in jsonb - and every amount fits its column (won below 10^16, dollars below 10^12; a larger one is left empty).
  * Errors and warnings are Korean, at most 300 characters, and name fields and counts - never a value from the file.
  *
@@ -102,12 +106,30 @@ export interface ErpContract {
   band: ErpAgeBand | null;
 }
 
+/** G9's own seller settings (state.settings.seller, kit 0.11.0 - Q110): one line each, at most 200 characters. */
+export interface ErpSeller {
+  name: string | null;
+  bank: string | null;
+  /** As written in the ERP ("000-000-000000"); compared by its digits only. */
+  account: string | null;
+  beneficiary: string | null;
+  swift: string | null;
+}
+
+/** Longest seller field kept (crm_erp_seller). */
+export const ERP_SELLER_MAX = 200;
+
 export interface ErpExtract {
   /** The envelope's exportedAt (ISO), null for a bare state or an unreadable time. */
   exported_at: string | null;
   age_bands: AgeBands;
   buyers: ErpBuyer[];
   contracts: ErpContract[];
+  /**
+   * The seller settings (null: the ledger has none, or none of name · bank · account); absent from an extract made by
+   * hand (the import then leaves the stored seller as it is).
+   */
+  seller?: ErpSeller | null;
   /**
    * Korean, at most 300 characters, counts only: another format version, rows left out, dates that could not be read,
    * codes taken as aliases, vouchers above received, amounts too large, buyer codes left out.
@@ -348,6 +370,24 @@ function ageBandsOf(settings: unknown): AgeBands {
     return n !== null && Number.isInteger(n) && n >= 1 && n <= 3650 ? n : DEFAULT_AGE_BANDS[k];
   };
   return { watch: pick("watch"), long: pick("long"), bad: pick("bad") };
+}
+
+/**
+ * state.settings.seller (the ERP's 판매자 정보, D-7.1): name, bank, account, beneficiary and SWIFT as one line each (at
+ * most 200 characters, cleanText); null when the settings have no seller object, or it holds none of name, bank and
+ * account. Nothing else of the seller (address, phone, registration number, representative, stamp, logo) is read.
+ */
+export function sellerOf(settings: unknown): ErpSeller | null {
+  const s = isObject(settings) && isObject(settings.seller) ? settings.seller : null;
+  if (!s) return null;
+  const seller: ErpSeller = {
+    name: cleanText(s.name, ERP_SELLER_MAX),
+    bank: cleanText(s.bank, ERP_SELLER_MAX),
+    account: cleanText(s.account, ERP_SELLER_MAX),
+    beneficiary: cleanText(s.beneficiary, ERP_SELLER_MAX),
+    swift: cleanText(s.swift, ERP_SELLER_MAX),
+  };
+  return seller.name || seller.bank || seller.account ? seller : null;
 }
 
 /** The close kind of a vehicle's contract (ctClose.kind), or null when it is not closed. */
@@ -600,5 +640,5 @@ export function parseErpLedger(input: string | Uint8Array, opts: { now?: Date } 
     badCode ? `코드 없는 바이어 ${badCode}건 제외` : null,
     dupCode ? `중복 바이어 코드 ${dupCode}건 제외(처음 것만)` : null,
   ]);
-  return { exported_at: exportedAt, age_bands: bands, buyers, contracts, warning };
+  return { exported_at: exportedAt, age_bands: bands, buyers, contracts, warning, seller: sellerOf(state.settings) };
 }

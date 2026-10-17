@@ -5,12 +5,20 @@
  * A Telegram dispatch (kit 0.10.0) is sent from the company account by the tg-user service once
  * approved - only while TG_SEND_ENABLED is true (v6/approvals.ts): its card says which, and
  * approving it while sending is off answers with the refusal.
+ * Kit 0.11.0: a draft's card says which boilerplate type it was made from (정형 문구 type@version,
+ * purpose, language, edited, "ERP 마감 <date> 기준"), [최초 연락] when the company has never been in
+ * touch with the customer, its STUDIO page link, and - when the text carries G9's seller account -
+ * an extra checkbox "입금 계좌 = G9 계좌 확인" without which the approval is refused (the draft
+ * gates, messages/gates.ts, run again on approval). The STUDIO approval key stays on the 웹 시안
+ * page (./web-drafts.ts).
  * Same guards as the rest of the admin screen (the caller checks the Host header; every
  * form carries the CSRF token).
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { SpecQuery, VehicleDetails, VIS_RE, type SearchMode, type Vehicle } from "@crm/contracts";
 import { detailsLine, vehicleDetails } from "../message.js";
+import { DraftGateError, firstContacts } from "../messages/gates.js";
+import { PURPOSE_KO, type TemplatePurpose } from "../messages/templates.js";
 import { CrmRepository, DispatchStateError, type DispatchRow } from "../storage/repository.js";
 import { ConsentWithdrawnError, SendUnavailableError, TG_SEND_REFUSED, WEB_RELEASE_SOURCE, type DispatchApprovals } from "../v6/approvals.js";
 import { nodeTitle, storedPickGroup, type PickGroup } from "../v6/groups.js";
@@ -46,6 +54,8 @@ export interface ApprovalContext {
   searches: ReadonlyMap<string, ReadonlyArray<Record<string, unknown>>>;
   /** vehicle_id (= lot_key) -> the stored lot. */
   lots: ReadonlyMap<string, Vehicle>;
+  /** Kit 0.11.0: the recipients the company has never been in touch with ([최초 연락], messages/gates.ts). */
+  firstContacts?: ReadonlySet<string>;
 }
 
 /** The context of the pending dispatches: the searches of their inquiries and their lots (no migration - stored JSON). */
@@ -53,7 +63,67 @@ export async function approvalContext(repo: CrmRepository, pending: readonly Dis
   const inquiries = [...new Set(pending.map((d) => d.inquiry_id).filter((x): x is string => typeof x === "string"))];
   const searches = new Map(await Promise.all(inquiries.map(async (id) => [id, await repo.listSearches(id)] as const)));
   const lots = await repo.getLots([...new Set(pending.flatMap((d) => list(d.lot_keys)))]);
-  return { searches, lots: new Map(lots.map((v) => [v.vehicle_id, v])) };
+  const first = await firstContacts(repo.db, pending.filter((d) => d.kind === "draft").flatMap((d) => list(d.recipient_ids)));
+  return { searches, lots: new Map(lots.map((v) => [v.vehicle_id, v])), firstContacts: first };
+}
+
+/** What a draft's card shows of its boilerplate type (data.template, kit 0.11.0); null for a typed message. */
+export interface DraftTemplateInfo {
+  type_id: string;
+  version: number;
+  name_ko: string;
+  lang: string;
+  purpose: string;
+  edited: boolean;
+  erp_close_date: string | null;
+}
+
+export function draftTemplate(d: Record<string, unknown>): DraftTemplateInfo | null {
+  const t = record(d.template);
+  if (!t || typeof t.type_id !== "string" || typeof t.version !== "number") return null;
+  return {
+    type_id: t.type_id,
+    version: t.version,
+    name_ko: typeof t.name_ko === "string" ? t.name_ko : typeof d.subject === "string" ? d.subject : t.type_id,
+    lang: typeof t.lang === "string" ? t.lang : "",
+    purpose: typeof t.purpose === "string" ? t.purpose : "",
+    edited: t.edited === true,
+    erp_close_date: typeof t.erp_close_date === "string" ? t.erp_close_date : null,
+  };
+}
+
+/** A draft's STUDIO page link (data.web_page): its live address; null otherwise. */
+export function draftWebPage(d: Record<string, unknown>): { live_url: string } | null {
+  const p = record(d.web_page);
+  return p && typeof p.live_url === "string" ? { live_url: p.live_url } : null;
+}
+
+/** "정형 문구 T05 v1 · 입금 확인 · 서비스 · EN · 고친 문구 · ERP 마감 2026-10-15 기준". */
+export function templateLine(t: DraftTemplateInfo): string {
+  const purpose = Object.hasOwn(PURPOSE_KO, t.purpose) ? PURPOSE_KO[t.purpose as TemplatePurpose] : t.purpose;
+  return [`정형 문구 ${t.type_id} v${t.version}`, t.name_ko, purpose, t.lang.toUpperCase(), t.edited ? "고친 문구" : null, t.erp_close_date ? `ERP 마감 ${t.erp_close_date} 기준` : null]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+export const FIRST_CONTACT_NOTE = "[최초 연락] 이 고객과 주고받은 메시지 · 보낸 발송이 없습니다 — 처음 보내는 상대입니다";
+export const ACCOUNT_NOTE = "입금 계좌 포함 — 본문의 계좌가 ERP 판매자 계좌(G9)와 같은지 확인한 뒤 승인하세요 ('입금 계좌 = G9 계좌 확인' 체크 필요)";
+
+/**
+ * The lines above a draft's body (the admin card and the screen's card through the bridge): who wrote it, the type it
+ * was made from, its page link, [최초 연락] and the account warning.
+ */
+export function draftNotes(d: DispatchRow, ctx?: ApprovalContext | null, opts: { by?: boolean } = {}): string[] {
+  const by = opts.by && typeof d.drafted_by === "string" ? ` (${d.drafted_by})` : "";
+  const t = draftTemplate(d);
+  const page = draftWebPage(d);
+  const first = list(d.recipient_ids).some((id) => ctx?.firstContacts?.has(id));
+  return [
+    t ? `${templateLine(t)} — 담당자가 고른 정형 문구${by}` : `담당자가 CRM 화면에서 쓴 메시지 — 차량 · 사진 없음${by}`,
+    ...(page ? [`사진 페이지: ${page.live_url} (STUDIO 에서 배포한 페이지 — 주소만 보냄)`] : []),
+    ...(first ? [FIRST_CONTACT_NOTE] : []),
+    ...(d.account_included === true ? [ACCOUNT_NOTE] : []),
+  ];
 }
 
 /** The search a dispatch came from: the newest stored search of its inquiry whose picks hold all of its lots. */
@@ -170,7 +240,7 @@ export function approvalRows(d: DispatchRow, ctx: ApprovalContext | null | undef
   const head = [
     mode ? `검색 방식: ${modeText({ mode, anything_basis: basis })}` : null,
     mode === "spec" && spec.success ? `요청 제원: ${specText(spec.data)}` : null,
-    d.kind === "draft" ? "담당자가 CRM 화면에서 쓴 메시지 — 차량 · 사진 없음" : search ? null : "이 발송의 검색 기록이 없어 출품 키와 저장된 차량만 보여 줍니다.",
+    ...(d.kind === "draft" ? draftNotes(d, ctx) : [search ? null : "이 발송의 검색 기록이 없어 출품 키와 저장된 차량만 보여 줍니다."]),
   ].filter((x): x is string => x !== null);
   return { mode, head, rows };
 }
@@ -213,10 +283,25 @@ function card(d: DispatchRow, csrf: string, post: string, ctx?: ApprovalContext 
   const facts = web
     ? `채널 ${esc(channelText(d))} · 웹 게시 인계 · 언어 ${esc(String(d.language ?? "en"))} · 받는 사람 ${recipients.length}명 (<code>${esc(recipients.join(", "))}</code>)`
     : `채널 ${esc(channelText(d))} · 견적 통화 ${esc(String(d.currency ?? "KRW"))} · 받는 사람 ${recipients.length}명 (<code>${esc(recipients.join(", "))}</code>) · 차량 ${lots.length}대`;
+  // a draft (kit 0.11.0): its type, [최초 연락], its page link; G9's account needs the extra checkbox
+  const draft = d.kind === "draft";
+  const t = draft ? draftTemplate(d) : null;
+  const page = draft ? draftWebPage(d) : null;
+  const first = draft && recipients.some((id) => ctx?.firstContacts?.has(id));
+  const account = draft && d.account_included === true;
+  const marks = draft
+    ? `<p class="muted">${[
+        esc(t ? templateLine(t) : "직접 작성"),
+        first ? '<span class="chip w">[최초 연락]</span>' : "",
+        page ? `사진 페이지 <a href="${esc(page.live_url)}" target="_blank" rel="noopener noreferrer">${esc(page.live_url)}</a>` : "",
+      ].filter(Boolean).join(" · ")}</p>`
+    : "";
   return `<section class="card">
   <h2>${esc(String(d.subject ?? d.dispatch_id))}</h2>
   <p class="muted"><code>${esc(d.dispatch_id)}</code> · ${esc(String(d.created_at ?? "").slice(0, 16).replace("T", " "))} UTC · ${facts}</p>
+  ${marks}
   ${channelOf(d) === "telegram" ? telegramNote(telegramSend) : ""}
+  ${account ? `<p class="banner err" role="note">${esc(ACCOUNT_NOTE)}</p>` : ""}
   <pre>${esc(String(d.body ?? ""))}</pre>
   ${internalTable(d, ctx)}
   ${web ? '<p class="muted">사진 · 가격 없음: 페이지 제목과 주소만 보냅니다.</p>' : `<p class="muted">사진: 승인한 뒤 채널 어댑터가 경매장 사진을 붙여 보낼 수 있습니다(차량번호 가림 확인). 차량: <code>${esc(lots.join(", "))}</code></p>`}
@@ -231,6 +316,7 @@ function card(d: DispatchRow, csrf: string, post: string, ctx?: ApprovalContext 
         <input name="note" maxlength="200">
       </label>
     </div>
+    ${account ? '<div class="row"><label><input type="checkbox" name="confirm_account" value="1"> 입금 계좌 = G9 계좌 확인 (승인에 필수)</label></div>' : ""}
     <div class="row">
       <button type="submit" name="decision" value="approve">승인 — 보내기</button>
       <button type="submit" name="decision" value="reject" class="sec">반려</button>
@@ -314,14 +400,14 @@ export function approvalRoutes(
         return true;
       }
       const id = form.get("dispatch_id") ?? "";
-      const who = { by: form.get("by") ?? "", note: form.get("note") ?? "" };
+      const who = { by: form.get("by") ?? "", note: form.get("note") ?? "", confirmAccount: form.get("confirm_account") === "1" };
       const decision = form.get("decision");
       try {
         if (decision === "approve") await approvals.approve(id, who);
         else if (decision === "reject") await approvals.reject(id, who);
         else throw new RangeError("승인 또는 반려를 고르세요");
       } catch (err) {
-        if (err instanceof DispatchStateError || err instanceof RangeError || err instanceof ConsentWithdrawnError || err instanceof SendUnavailableError) {
+        if (err instanceof DispatchStateError || err instanceof RangeError || err instanceof ConsentWithdrawnError || err instanceof SendUnavailableError || err instanceof DraftGateError) {
           await page(400, res, { error: err instanceof RangeError && /approver/.test(err.message) ? "승인자 이름을 적어 주세요" : err.message });
           return true;
         }

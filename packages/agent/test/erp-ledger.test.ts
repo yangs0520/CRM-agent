@@ -11,9 +11,11 @@
  * the mirror, contracts covered by another (ctRef) and invisible characters in codes. Synthetic data only.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { ERP_SHRINK_MIN_BUYERS, ErpBuyerRepository, ErpImportError, type ErpImportMeta } from "../src/erp/buyers.js";
+import { accountDigits, ERP_SHRINK_MIN_BUYERS, ErpBuyerRepository, ErpImportError, readSeller, sellerAccountDigits, type ErpImportMeta } from "../src/erp/buyers.js";
+import { buyersStatusLines, sellerLine } from "../src/erp/drive-cli.js";
 import {
   ageBand,
+  sellerOf,
   cleanText,
   contractDoc,
   DEFAULT_AGE_BANDS,
@@ -328,8 +330,9 @@ describe("import into the mirror (migration 011)", () => {
     for (const s of LEDGER_SECRETS) expect(text).not.toContain(s);
     await new ErpBuyerRepository(db).importExtract(extract, META);
     const rows = await everyRow();
-    // only the mirror and the migration list hold rows - and every one of them is searched
-    expect([...new Set(rows.map((r) => r.table))].sort()).toEqual(["crm_erp_buyers", "crm_erp_contracts", "crm_erp_imports", "crm_schema_migrations"]);
+    // only the mirror (with its seller row - empty: this ledger has no seller settings) and the migration list hold rows -
+    // and every one of them is searched
+    expect([...new Set(rows.map((r) => r.table))].sort()).toEqual(["crm_erp_buyers", "crm_erp_contracts", "crm_erp_imports", "crm_erp_seller", "crm_schema_migrations"]);
     expect(rows.filter((r) => r.table === "crm_erp_buyers")).toHaveLength(5);
     expect(rows.filter((r) => r.table === "crm_erp_contracts")).toHaveLength(7);
     for (const r of rows) for (const s of LEDGER_SECRETS) expect(r.json, `${r.table} holds ${s}`).not.toContain(s);
@@ -808,5 +811,65 @@ describe("review R2: what a real ledger may hold", () => {
     expect([...w].length).toBeLessThanOrEqual(300);
     expect(w).toBe(`${parts.slice(0, 6).join(" · ")} · …`);
     expect([...joinWarnings(["x".repeat(400)])!]).toHaveLength(300);
+  });
+});
+
+describe("kit 0.11.0: G9's seller settings (settings.seller, Q110)", () => {
+  /** Synthetic seller settings with the fields the CRM must not keep beside them. */
+  const SELLER = {
+    name: "G9 TEST TRADERS", nameKo: "지나인 시험", addr: "ADDRESS-SENTINEL", phone: "010-0000-0000", bizNo: "000-00-00000", rep: "REP-SENTINEL",
+    bank: "TEST BANK", account: " 000-000-000000 ", beneficiary: "G9 TEST", swift: "TESTKRSE", caution: "CAUTION-SENTINEL", stamp: "data:image/png;base64,STAMP-SENTINEL",
+  };
+  const withSeller = (seller: unknown) => ledgerFile({ ...RULES, settings: { ageBands: { watch: 30, long: 40, bad: 60 }, seller } });
+  const importAt = (seller: unknown, at: string) => new ErpBuyerRepository(db).importExtract(parseErpLedger(withSeller(seller), { now: NOW }), { ...META, at });
+
+  it("reads name · bank · account · beneficiary · SWIFT only (one line, ≤ 200 characters); none of name · bank · account = no seller", () => {
+    const extract = parseErpLedger(withSeller(SELLER), { now: NOW });
+    expect(extract.seller).toEqual({ name: "G9 TEST TRADERS", bank: "TEST BANK", account: "000-000-000000", beneficiary: "G9 TEST", swift: "TESTKRSE" });
+    for (const s of ["ADDRESS-SENTINEL", "REP-SENTINEL", "CAUTION-SENTINEL", "STAMP-SENTINEL", "000-00-00000", "010-0000-0000", "지나인 시험"]) expect(JSON.stringify(extract)).not.toContain(s);
+    expect(sellerOf({ seller: { bank: "B\nANK", account: "1".repeat(300) } })).toEqual({ name: null, bank: "B ANK", account: "1".repeat(200), beneficiary: null, swift: null });
+    expect(sellerOf({ seller: { addr: "x", swift: "TESTKRSE" } })).toBeNull();
+    expect(sellerOf({ seller: "TEST BANK" })).toBeNull();
+    expect(sellerOf(undefined)).toBeNull();
+    expect(parseErpLedger(ledgerFile(RULES), { now: NOW }).seller).toBeNull();
+    expect(accountDigits(" 1111-222-333333 ")).toBe("1111222333333");
+  });
+
+  it("the import writes the seller row in its transaction; an account change between imports is dated with the old last four digits; a ledger without one empties it", async () => {
+    await importAt(SELLER, "2026-10-15T09:00:00Z");
+    expect(await readSeller(db)).toMatchObject({ bank: "TEST BANK", account: "000-000-000000", account_digits: "000000000000", import_id: "1", changed_at: null, previous_last4: null });
+    expect(await sellerAccountDigits(db)).toBe("000000000000");
+    // the same account again (written differently): no change
+    await importAt({ ...SELLER, account: "000 000 000000" }, "2026-10-16T09:00:00Z");
+    expect(await readSeller(db)).toMatchObject({ account: "000 000 000000", import_id: "2", changed_at: null, previous_last4: null });
+    // another account: changed, the old last four kept
+    await importAt({ ...SELLER, account: "1111-222-333333" }, "2026-10-17T09:00:00Z");
+    expect(await readSeller(db)).toMatchObject({ account_digits: "1111222333333", import_id: "3", changed_at: "2026-10-17T09:00:00.000Z", previous_last4: "0000" });
+    const status = await new ErpBuyerRepository(db).status();
+    expect(status.seller).toEqual({ account_last4: "3333", changed_at: "2026-10-17T09:00:00.000Z", previous_last4: "0000" });
+    // the status lines: the last four digits only, "바뀜" for 7 days
+    expect(sellerLine(status, new Date("2026-10-18T00:00:00Z"))).toBe("판매자 계좌 …3333 · 바뀜 2026-10-17 18:00 KST");
+    expect(sellerLine(status, new Date("2026-10-25T00:00:00Z"))).toBe("판매자 계좌 …3333");
+    const brief = buyersStatusLines(status, [], { brief: true, now: new Date("2026-10-18T00:00:00Z") });
+    expect(brief[1]).toBe("판매자 계좌 …3333 · 바뀜 2026-10-17 18:00 KST");
+    const full = buyersStatusLines(status, [], { brief: false, now: new Date("2026-10-18T00:00:00Z") });
+    expect(full[1]).toBe("  판매자 계좌 …3333 · 바뀜 2026-10-17 18:00 KST (이전 …0000)");
+    for (const line of [...brief, ...full]) expect(line).not.toMatch(/1111|222333|000000000000/u);
+    // a ledger without seller settings: the row stays, empty - no account may be sent
+    await importAt(undefined, "2026-10-18T09:00:00Z");
+    expect(await readSeller(db)).toMatchObject({ bank: null, account: null, account_digits: "", changed_at: "2026-10-18T09:00:00.000Z", previous_last4: "3333" });
+    expect(await sellerAccountDigits(db)).toBeNull();
+    expect(sellerLine(await new ErpBuyerRepository(db).status(), new Date("2026-10-18T10:00:00Z"))).toMatch(/^판매자 계좌 없음 — /u);
+  });
+
+  it("a failed import leaves the seller row as it was; an extract made by hand (no seller field) leaves it too", async () => {
+    await importAt(SELLER, "2026-10-15T09:00:00Z");
+    const repo = new ErpBuyerRepository(db, { onImported: async () => { throw new Error("relink failed"); } });
+    await expect(repo.importExtract(parseErpLedger(withSeller({ ...SELLER, account: "1111-222-333333" }), { now: NOW }), META)).rejects.toThrow(ErpImportError);
+    expect(await readSeller(db)).toMatchObject({ account_digits: "000000000000", import_id: "1" });
+    const extract = parseErpLedger(ledgerFile(RULES), { now: NOW });
+    delete extract.seller;
+    await new ErpBuyerRepository(db).importExtract(extract, META);
+    expect(await readSeller(db)).toMatchObject({ account_digits: "000000000000", import_id: "1" });
   });
 });
