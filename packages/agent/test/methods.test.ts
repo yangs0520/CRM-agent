@@ -203,7 +203,7 @@ describe("METHOD 3 - targeting through X2/X3", () => {
     expect(r.queued_for_sales.every((x) => x.reason === "CHANNEL_NOT_REGISTERED" || x.reason === "OUTSIDE_WINDOW")).toBe(true);
   });
 
-  it("never puts a KOLON lot in a dispatch plan (PRD §3 D24): K Car · 오토벨 picks go out, KOLON only -> sales KOLON_ONLY", async () => {
+  it("never puts a KOLON lot in a dispatch plan (PRD §3 D27): K Car · 오토벨 picks go out, KOLON only -> sales KOLON_ONLY", async () => {
     const { w, ctx } = await ctxFor();
     const q = inquiry({ text: "Kia Sorento 2019", makes: ["kia"], models: ["sorento"] });
     const base = await target(q, ctx, { search: w.search, embedder: w.embedder }, NOW, cfg);

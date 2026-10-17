@@ -408,12 +408,12 @@ CREATE TABLE crm_customer_notes (
 CREATE INDEX crm_customer_notes_customer ON crm_customer_notes (customer_id, at DESC);
 `,
   },
-  // 007_deals (kit 0.7.0) and 007_web_posts (kit 0.6.2) were released from two branches with the same number. Both
+  // 007_deals (kit 0.7.0) and 012_web_posts (kit 0.6.2) were released from two branches with the same number. Both
   // stay as they are: versions are recorded whole, so a database from either kit gets only the ones it lacks (kit 0.7.1).
   {
-    version: "007_web_posts",
+    version: "012_web_posts",
     sql: `
--- WhatsApp posts the G9 web platform handed to the CRM send gate (web/handoff.ts, PRD §3 D23, transfer X6): one row per
+-- WhatsApp posts the G9 web platform handed to the CRM send gate (web/handoff.ts, PRD §3 D26, transfer X6): one row per
 -- (site, post) as fetched from postOutbox, what the CRM made of it and what it reported back with postResult. The row
 -- holds the page's address, title and caption only; the recipients are in the post's crm_dispatches rows and only their
 -- count goes back to the web. Claimed with the insert, so two passes at once never plan the same post twice.
@@ -446,9 +446,9 @@ CREATE INDEX crm_web_posts_open ON crm_web_posts (fetched_at) WHERE NOT final;
 `,
   },
   {
-    version: "008_web_drafts",
+    version: "013_web_drafts",
     sql: `
--- Web page drafts the CRM asked the STUDIO VM for over MQ /studio (studio/flow.ts, PRD §3 D24, transfer X7): one row per
+-- Web page drafts the CRM asked the STUDIO VM for over MQ /studio (studio/flow.ts, PRD §3 D27, transfer X7): one row per
 -- request id (32 lowercase hex = the message correlation id), what the chain reported (draft.started · data.received ·
 -- draft.ready · draft.failed) and the CRM approval (crmApproveDraft on the web, then draft.released on MQ). The row holds
 -- reference values only (a photo folder prefix or stock ids), the preview / live addresses and counts - never the

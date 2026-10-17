@@ -338,8 +338,8 @@ node packages/agent/dist/cli.js messages train --apply                          
 | `004_whatsapp` | `crm_customer_identities`(wa_id · BSUID), `crm_customer_merge_candidates`, `crm_wa_inbox`(웹훅 원문), `crm_messages`(채널 공통 메시지 로그: 방향 in·out·echo, 출처 live·history·import, 분류 · 처리 상태), `crm_message_label_log`, `crm_wa_status_events`, `crm_wa_contacts`(24시간 창), `crm_consents`, `crm_classifier_models` |
 | `005_vis` | `crm_lots.vis`(VIS = VIN 10~17자리, 형식 검사 · 색인 — 재출품이 있어 유일하지 않음), 생성 열 `stock_no`(낙찰 · 매입이면 VIS = 재고번호) |
 | `006_cloud_requests` | `crm_cloud_requests`(Apps Script 화면 요청 번호마다 한 줄 — 적용 전에 잡고 답과 함께 끝냄: 두 패스가 동시에 돌아도 · 답 파일을 못 올려도 한 번만 적용) |
-| `008_web_drafts` | `crm_web_drafts`(CRM 이 MQ `/studio` 로 요청한 웹 시안마다 한 줄: 요청 번호(= 메시지 correlation id) · 사유 · 참조 값(사진 폴더 접두어 또는 VIS) · 요청자, 상태 `requested` → `started` → `data_received` → `ready` \| `failed`, 승인 `approving` → `released` \| `approve_failed`, 웹 시안 id · 미리보기 주소 · 버전 · 설정 판 · 만료, 수 · 실패 단계 · 코드 · 웹의 거절 코드 · 승인자 이메일 · 운영 주소 · release, MQ 확인 시각 두 개 · 단계 기록 — 승인키 없음) |
-| `007_web_posts` | `crm_web_posts`(웹 플랫폼이 넘긴 WhatsApp 게시마다 한 줄: 사이트 · 게시 · 릴리스 · 페이지 주소 · 제목 · 게시 문구, 승인 방식, 상태 `queued` · `approved` · `rejected` · `no-audience` · `invalid`, 받을 사람 수 · 발송 수, 웹에 알린 결과 `accepted` · `skipped` · 알린 시각 · 시도 · 오류(HTTP 상태만) · 끝남 — 받는 사람은 `crm_dispatches` 에만) |
+| `013_web_drafts` | `crm_web_drafts`(CRM 이 MQ `/studio` 로 요청한 웹 시안마다 한 줄: 요청 번호(= 메시지 correlation id) · 사유 · 참조 값(사진 폴더 접두어 또는 VIS) · 요청자, 상태 `requested` → `started` → `data_received` → `ready` \| `failed`, 승인 `approving` → `released` \| `approve_failed`, 웹 시안 id · 미리보기 주소 · 버전 · 설정 판 · 만료, 수 · 실패 단계 · 코드 · 웹의 거절 코드 · 승인자 이메일 · 운영 주소 · release, MQ 확인 시각 두 개 · 단계 기록 — 승인키 없음) |
+| `012_web_posts` | `crm_web_posts`(웹 플랫폼이 넘긴 WhatsApp 게시마다 한 줄: 사이트 · 게시 · 릴리스 · 페이지 주소 · 제목 · 게시 문구, 승인 방식, 상태 `queued` · `approved` · `rejected` · `no-audience` · `invalid`, 받을 사람 수 · 발송 수, 웹에 알린 결과 `accepted` · `skipped` · 알린 시각 · 시도 · 오류(HTTP 상태만) · 끝남 — 받는 사람은 `crm_dispatches` 에만) |
 
 고객 벡터는 릴리스별로 저장하고 섞지 않습니다. 인코더 릴리스가 바뀌면 다음 사이클이 새 공간에서 다시 계산합니다.
 
@@ -374,7 +374,7 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.7.1.tgz && AAA_NORM_BUCKET=g9-g9auto-
 - **버킷 다리:** `crm cloud-sync` 가 30초마다 화면의 요청(`requests/<id>.json`)을 관리 화면과 같은 경로로 처리하고(번호를 DB 에 먼저 잡아 한 번만 적용) 상태 파일(`state/summary.json` · `messages.json` · `approvals.json` · `inquiries.json`, 가린 사본만)을 올립니다. 발송은 꺼진 채(`WA_SEND_ENABLED=false`)입니다.
 - **VM 명령:** `sudo g9crm status | log | mq-check | x5-check | cred set anthropic | cred set wa | cred set web | web-approval | web-sync | studio | studio-sync | sync | version`, `sudo g9mq status | cred export aaa | cred export studio`. 관리 화면은 VM 안 127.0.0.1:8765 — gcloud 가 깔린 PC 에서 `gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 8765:127.0.0.1:8765` 뒤 `http://localhost:8765`(Cloud Shell 웹 미리보기로는 열리지 않음).
 
-## 웹 게시 인계 (요청 ⑤ "CRM 작업 진행 요청", PRD §3 D23 · 전송 X6)
+## 웹 게시 인계 (요청 ⑤ "CRM 작업 진행 요청", PRD §3 D26 · 전송 X6)
 
 G9 웹 플랫폼(Catalogue-STUDIO `web/`)이 승인키로 공개한 릴리스의 **WhatsApp 게시**는 웹이 직접 보내지 않고 CRM 발송 게이트로 넘어옵니다(`packages/agent/src/web`).
 
@@ -385,7 +385,7 @@ G9 웹 플랫폼(Catalogue-STUDIO `web/`)이 승인키로 공개한 릴리스의
 - **비밀 값.** `CRM_WEBHOOK_SECRET` 은 웹과 바이트까지 같아야 합니다 — 끝 줄바꿈 없이(웹 쪽은 `openssl rand -hex 32 | tr -d '\n' | … secrets:set CRM_WEBHOOK_SECRET --data-file=-`). `outbox=HTTP 401` 이면 대개 이것입니다.
 - 운영(자격 증명 `sudo g9crm cred set web`, 승인 방식 `web-approval`, 한 번 돌리기 `web-sync`): [cloud/README.md](cloud/README.md) 17장.
 
-## 웹 시안 (2026-10-12 결정 ①~⑧, PRD §3 D24 · 전송 X7)
+## 웹 시안 (2026-10-12 결정 ①~⑧, PRD §3 D27 · 전송 X7)
 
 경매장 사진(K Car · 오토벨)과 경매 출품 정보는 **CRM 승인을 거친 것만** 밖으로 나갑니다 — CRM 1:1 발송과 STUDIO 웹페이지 두 길뿐이고, KOLON 은 어느 길로도 나가지 않습니다(약관 제14조). 웹페이지의 길은 MQ VM 의 vhost `/studio`(계약 `g9-studio/1`, `packages/agent/src/studio`)입니다.
 
@@ -459,8 +459,8 @@ const graph = await agent.graph();           // VECTOR GRAPH
 
 ## 로드맵
 
-- X2/X3(RabbitMQ) · X5(VPC HTTP) 실제 클라이언트는 키트 0.5.0 에 있음 — AAA 쪽 worker · X5 서비스([docs/AAA_MQ_WORKER.md](docs/AAA_MQ_WORKER.md) · [docs/AAA_X5_HTTP.md](docs/AAA_X5_HTTP.md))가 생긴 뒤 AAA 와 확인. 임베더 사이드카(`CRM_EMBEDDER_URL`) · METHOD CLI · 운영 METHOD 3(저장 · 승인 카드)은 그 뒤(PRD §11 P0·P1, Q79~)
-- WhatsApp 발송기(보내는 순간의 창 · 템플릿 · 동의 확인, 번호판 가린 사진 업로드), Meta Business Suite · HTML 웹 폼 어댑터(PRD FR-1.5), outbox 발행 worker — 그 뒤 웹 게시 인계가 `sent` · `failed` 를 보고(PRD Q81). 그 전에 사용자 · Meta: 광고 템플릿 승인 · 결제 수단
+- X2/X3(RabbitMQ) · X5(VPC HTTP) 실제 클라이언트는 키트 0.5.0 에 있음 — AAA 쪽 worker · X5 서비스([docs/AAA_MQ_WORKER.md](docs/AAA_MQ_WORKER.md) · [docs/AAA_X5_HTTP.md](docs/AAA_X5_HTTP.md))가 생긴 뒤 AAA 와 확인. 임베더 사이드카(`CRM_EMBEDDER_URL`) · METHOD CLI · 운영 METHOD 3(저장 · 승인 카드)은 그 뒤(PRD §11 P0·P1, Q113~)
+- WhatsApp 발송기(보내는 순간의 창 · 템플릿 · 동의 확인, 번호판 가린 사진 업로드), Meta Business Suite · HTML 웹 폼 어댑터(PRD FR-1.5), outbox 발행 worker — 그 뒤 웹 게시 인계가 `sent` · `failed` 를 보고(PRD Q115). 그 전에 사용자 · Meta: 광고 템플릿 승인 · 결제 수단
 - AUTO AUCTION ANALYSIS 쪽 탐색 계약([docs/AAA_SEARCH_CONTRACT.md](docs/AAA_SEARCH_CONTRACT.md) — X2 소비자 · 처리 4.1 · 그룹 정보 · 9종 · 판정, PRD Q25), 공개 세대 코드 `gen_code`(Q30), 수집기 상세 자료(색상 · 옵션 · 외판 · 깨끗한 상세 기록, Q26), 운영 지문의 검색 점수 기준 보정(Q27), 열린 기본값 Q30 · Q33 · Q35~Q42, X3 `vis`(Q34 결정)
 - 사용자 대기: 대화 내보내기 파일 업로드(요청 1 — `crm messages import-export` 로 가져옴), WhatsApp Business 계정(요청 2 — PRD §3 D12 경로)
 - 수집기의 자사 낙찰 여부·실거래가 종류 칸(PRD Q22 ④)이 생기면 자사 낙찰·자사 매입 제시 자동 적용

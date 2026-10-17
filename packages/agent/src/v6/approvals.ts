@@ -7,8 +7,8 @@
  * holds for a message drafted on the Apps Script screen (kind draft, cloud/bridge.ts).
  * Any other dispatch without an inquiry (a web release hand-off, web/handoff.ts) is checked on its own channel: the
  * recipient's newest marketing / all consent record must not be a withdrawal, and for a web release (an ad nobody
- * asked for) it must be a grant with no marketing / all withdrawal on any channel at or after it (PRD §3 D23).
- * A plan that carries a KOLON lot cannot be approved: KOLON photos and listings never go out (PRD §3 D24; METHOD 3 no
+ * asked for) it must be a grant with no marketing / all withdrawal on any channel at or after it (PRD §3 D26).
+ * A plan that carries a KOLON lot cannot be approved: KOLON photos and listings never go out (PRD §3 D27; METHOD 3 no
  * longer puts them in a plan, this stops plans stored before that).
  */
 import { CrmRepository, type DispatchRow } from "../storage/repository.js";
