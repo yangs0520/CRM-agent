@@ -22,6 +22,8 @@
 #   tg-ingest-db.env(계정 crm_tg_ingest: Telegram 수신함 INSERT 만 — Telegram 웹훅 전용) · tg-hook.env(웹훅 비밀 값) ·
 #   tg-token.env(봇 토큰) · tg-user.env(회사 Telegram 계정 세션 — g9-crm-tg-user 만 읽음)
 #   mq.env(MQ 접속 — /vector · /crm · /studio) · web.env(웹 함수 주소 · CRM_WEBHOOK_SECRET — 웹 게시 인계 · 웹 시안 승인)
+# 정형 문구(키트 0.11.0): 마이그레이션 뒤 crm templates seed — 없는 유형만 v1 초안(승인 대기)으로 넣음, 있는 것은 그대로
+#   (승인은 사람이: sudo g9crm templates approve <Txx|all>)
 #
 # Local testing (not for production): paths can be overridden through the environment (CRM_ROOT, ETC_DIR, BIN_DIR,
 # UNIT_DIR, NODE_PREFIX, CADDY_DIR), G9_SKIP_APT=1 skips packages, PSQL_ADMIN replaces `runuser -u postgres -- psql` and
@@ -341,6 +343,18 @@ run_crm_with() {  # file… -- args…
 
 run_crm_as_service_user() { run_crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- "$@"; }
 
+# The boilerplate types' v1 texts (정형 문구, kit 0.11.0 - Q108): `crm templates seed` puts in the types that are not
+# there yet, waiting for a person's approval (`g9crm templates approve`); types already there - approved, retired or
+# still waiting - are left as they are, so every run may do it. Right after the migrations. Its lines indented; a
+# failure is a "!!" line (the PC installer counts those) and the setup goes on - nothing is sent from a template that
+# is not approved, and `g9crm templates seed` does the same later.
+seed_templates() {
+  say "정형 문구 초안 (v1 · ko · en — 없는 유형만, 승인 대기)"
+  if ! run_crm_as_service_user templates seed 2>&1 | sed 's/^/   /'; then
+    echo "!! 정형 문구 초안을 넣지 못했습니다 — 설치가 끝난 뒤 sudo g9crm templates seed (위 메시지)"
+  fi
+}
+
 # CRM_PUBLIC_URL as the last run wrote it into crm.env (empty: none yet, or the webhook was off), read after
 # read_settings and before write_env replaces it. When it differs from this run's address while Telegram is set up
 # (token and secret), the change is kept as pending in $TG_PREV_MARK (the address before it) until retarget_tg_webhook
@@ -570,6 +584,7 @@ main() {
   say "DB 마이그레이션"
   run_crm_as_service_user migrate
   grant_ingest
+  seed_templates
   migrate_wa_creds
   install_units
   setup_caddy
