@@ -25,7 +25,15 @@ import { ApproveClient, approveResultText } from "../src/studio/approve.js";
 import { StudioMqClient } from "../src/studio/client.js";
 import { checkRef, CRM_CONSUMES, draftReleasedBody, draftRequestBody, houseOfRound, newRequestId, parseCrmInbound, photoPrefixInput, splitStockIds, STUDIO_TYPES, FROM_OF } from "../src/studio/contract.js";
 import { WebDraftFlow } from "../src/studio/flow.js";
-import { approveConfigFromEnv, STUDIO_OFF_TEXT, studioAmqpSettingsFromEnv, studioSendingEnabled } from "../src/studio/settings.js";
+import {
+  approveConfigFromEnv,
+  CUSTOMER_PAGES_APPROVE_OFF,
+  CUSTOMER_PAGES_OFF_TEXT,
+  STUDIO_OFF_TEXT,
+  studioAmqpSettingsFromEnv,
+  studioCustomerPagesFromEnv,
+  studioSendingEnabled,
+} from "../src/studio/settings.js";
 import { signWebRequest } from "../src/web/signature.js";
 import { ConfigError, Secret } from "../src/whatsapp/config.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
@@ -286,6 +294,31 @@ describe("studio settings", () => {
   it("CRM_STUDIO_ENABLED=0 switches the CRM's sending on /studio off; unset or anything else is on", () => {
     for (const v of ["0", "false", "OFF", " no "]) expect(studioSendingEnabled({ CRM_STUDIO_ENABLED: v }), v).toBe(false);
     for (const v of [undefined, "", "1", "true", "yes"]) expect(studioSendingEnabled({ CRM_STUDIO_ENABLED: v }), String(v)).toBe(true);
+  });
+
+  it("kit 0.11.0: STUDIO_CUSTOMER_PAGES (studio-pages.env) is on for true or 1 only - unset, false or a typo leave customer pages off; the reasons name what STUDIO does today and the command", () => {
+    for (const v of ["true", "1", " TRUE ", "True"]) expect(studioCustomerPagesFromEnv({ STUDIO_CUSTOMER_PAGES: v }), v).toBe(true);
+    for (const v of [undefined, "", "false", "0", "yes", "on", "ture"]) expect(studioCustomerPagesFromEnv({ STUDIO_CUSTOMER_PAGES: v }), String(v)).toBe(false);
+    for (const t of [CUSTOMER_PAGES_OFF_TEXT, CUSTOMER_PAGES_APPROVE_OFF]) {
+      for (const s of ["공개 홍보 사이트", "덮어쓰고 자동 게시됨", "경매장 사진 없음", "STUDIO 쪽 변경 뒤 sudo g9crm studio pages on"]) expect(t).toContain(s);
+    }
+  });
+
+  it("kit 0.11.0: a request for a customer is refused while customer pages are off (nothing recorded, nothing published); an admin / CLI request is not affected", async () => {
+    const published: string[] = [];
+    const publisher = { publish: async (type: string) => void published.push(type) };
+    await db.query(`INSERT INTO crm_customers (customer_id, channel, data) VALUES ('CTG-s0002', 'telegram', '{}')`);
+    const link = { customer_id: "CTG-s0002", dispatch_id: null, created_by: "kim" };
+    const off = new WebDraftFlow(db, { publisher, approver: null, log: () => {} });
+    expect(off.customerPages).toBe(false);
+    await expect(off.request({ reason: "manual", ref: { stockIds: ["AB123456"] }, requestedBy: "kim", link })).rejects.toThrow(CUSTOMER_PAGES_OFF_TEXT);
+    expect((await db.query("SELECT 1 FROM crm_web_drafts")).rows).toHaveLength(0);
+    expect(published).toEqual([]);
+    expect((await off.request({ reason: "manual", ref: { stockIds: ["AB123456"] }, requestedBy: "kim" })).sent).toBe(true);
+    await db.query("DELETE FROM crm_web_drafts");
+    const on = new WebDraftFlow(db, { publisher, approver: null, customerPages: true, log: () => {} });
+    expect((await on.request({ reason: "manual", ref: { stockIds: ["AB123456"] }, requestedBy: "kim", link })).sent).toBe(true);
+    expect((await db.query("SELECT customer_id FROM crm_web_draft_links")).rows).toEqual([{ customer_id: "CTG-s0002" }]);
   });
 
   it("the approval call needs the functions address and a 32+ character secret (trimmed); off without them", () => {
@@ -928,7 +961,28 @@ describe("admin screen: 웹 시안", () => {
     web.addApprover(APPROVER, KEY);
     await db.query(`INSERT INTO crm_customers (customer_id, channel, data) VALUES ('CTG-s0001', 'telegram', '{"name": "Test Buyer"}')`);
     await db.query("INSERT INTO crm_web_draft_links (request_id, customer_id, created_by) VALUES ($1, 'CTG-s0001', 'test')", [id]);
+    // kit 0.11.0: customer pages are off by default (STUDIO_CUSTOMER_PAGES): the customer and the reason instead of the
+    // approval form, the approval refused (409) with nothing sent to the web - by the page and by the flow itself
     let res = await call("GET", `/web-drafts/${id}`);
+    for (const t of ["Test Buyer (CTG-s0001)", CUSTOMER_PAGES_APPROVE_OFF, "data-customer-pages-off"]) expect(res.text).toContain(t);
+    for (const t of ["승인하고 배포", 'name="confirm_public"', 'name="approval_key"']) expect(res.text).not.toContain(t);
+    const offCalls = web.approvals.length;
+    // (the detail page has no form now: the token from the list page's request form)
+    res = await call("POST", `/web-drafts/${id}/approve`, form({ csrf: csrfOf((await call("GET", "/web-drafts")).text), approver_email: APPROVER, approval_key: KEY, confirm_public: "1" }));
+    expect(res.status).toBe(409);
+    expect(res.text).toContain(CUSTOMER_PAGES_APPROVE_OFF);
+    expect(res.text).not.toContain(KEY);
+    expect(await s.flow.approve(id, { approverEmail: APPROVER, approvalKey: KEY })).toMatchObject({ ok: false, refusal: "input", message: CUSTOMER_PAGES_APPROVE_OFF });
+    expect(web.approvals).toHaveLength(offCalls);
+    expect(await statusOf(id)).toBe("ready");
+    expect((await call("GET", "/web-drafts")).text).toContain(`data-customer-pages="off">고객 사진 페이지: 꺼짐(기본) — ${CUSTOMER_PAGES_APPROVE_OFF}`);
+    // `sudo g9crm studio pages on` restarts the admin screen with it on
+    await new Promise((r) => server.close(r));
+    const on = new WebDraftFlow(db, { publisher: s.consumer, approver: new ApproveClient({ baseUrl: web.base, secret: new Secret(SECRET), timeoutMs: 2_000 }), customerPages: true, log: () => {} });
+    server = await startAdminServer(new SettingsStore(db, "postgresql://db.internal:5432/crm"), { port: 0, webDrafts: on });
+    expect((await call("GET", "/web-drafts")).text).toContain('data-customer-pages="on">고객 사진 페이지: 켜짐');
+    res = await call("GET", `/web-drafts/${id}`);
+    expect(res.text).not.toContain(CUSTOMER_PAGES_APPROVE_OFF);
     for (const t of ["고객 사진 페이지", "Test Buyer (CTG-s0001)", CUSTOMER_PAGE_WARN, 'name="confirm_public" value="1" required', CONFIRM_PUBLIC_LABEL, "승인하고 배포"]) expect(res.text).toContain(t);
     // every page has the site's one address: the release changes the links already sent too (OPERATIONS-1), and the box says so
     expect(CUSTOMER_PAGE_WARN).toContain("앞서 다른 고객에게 보낸 사진 페이지 링크가 모두 다음 배포까지 이 차량들만 보여 주는 페이지로 바뀌고");

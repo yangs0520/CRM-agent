@@ -12,7 +12,8 @@
 #           web-posts on 일 때만 켜짐 — cred set web 만으로는(STUDIO 사진 페이지 승인) 꺼진 채, 다시 실행해도 그 설정 그대로
 #         g9-crm-studio(웹 시안 — MQ /studio)는 MQ 접속 정보가 들어올 때(bootstrap 의 g9crm cred import-mq) 켜짐
 # 설정 파일 중 /etc/g9-crm/erp.env(ERP 마감 원장 Google Drive 폴더 — sudo g9crm erp drive) · tg-send.env(Telegram 발송 —
-#   sudo g9crm tg send on|off)는 다시 실행해도 그대로 둠(crm.env 만 새로 씀)
+#   sudo g9crm tg send on|off) · studio-pages.env(고객 사진 페이지 — sudo g9crm studio pages on|off, 없으면 꺼짐)는 다시
+#   실행해도 그대로 둠(crm.env 만 새로 씀)
 # 웹훅 공개(bootstrap 의 WEBHOOK_MODE — WhatsApp · Telegram 같은 주소): cloudrun = Cloud Run 전달 → caddy 내부 포트 8791 ·
 #   domain = caddy HTTPS 443. 경로는 /webhooks/whatsapp · /webhooks/telegram · /connect/<1회용> · /privacy 만(그 밖은 404).
 #   꺼짐이면 caddy 를 끔. 공개 주소가 바뀌면(domain ↔ cloudrun · 중계를 새로 만듦) Telegram 웹훅을 새 주소로 다시 등록 —
@@ -465,7 +466,7 @@ install_units() {
   install -d -m 755 "$CRM_ROOT/cloud"
   cp "$KIT/cloud/VERSION" "$CRM_ROOT/cloud/VERSION"
   # every credential file stays root-only 0600, whatever wrote it (the Telegram account's session above all: systemd
-  # loads it as root). The non-secret erp.env / tg-send.env in $ETC_DIR are neither read nor changed here.
+  # loads it as root). The non-secret erp.env / tg-send.env / studio-pages.env in $ETC_DIR are neither read nor changed here.
   local f
   for f in "$CREDS"/*.env; do
     [ -f "$f" ] || continue

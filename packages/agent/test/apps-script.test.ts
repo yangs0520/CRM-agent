@@ -28,8 +28,9 @@ import {
   type CloudSummary,
 } from "../src/cloud/bridge.js";
 import { BL_NO_RE, ERP_VARIABLES, MANUAL_VARIABLES, MAX_ERP_ROWS, ROW_CONDITIONS, TEMPLATE_ID_RE, TEMPLATE_LANGS, TemplateRepository, VARIABLES } from "../src/messages/templates.js";
-import { WEB_PAGE_DAYS } from "../src/messages/gates.js";
+import { hasInvisible, WEB_PAGE_DAYS } from "../src/messages/gates.js";
 import { STUDIO_REQUEST_ID_RE } from "../src/studio/contract.js";
+import { CUSTOMER_PAGES_OFF_TEXT } from "../src/studio/settings.js";
 import type { CloudTemplate, CloudTemplates, CloudWebPage, CloudWebPages } from "../src/cloud/templates.js";
 import { AgentConfig, VIS_RE } from "@crm/contracts";
 import { linkCustomer, relinkBuyers } from "../src/buyers/link.js";
@@ -580,6 +581,8 @@ function webPagesFile(now = FIXTURE_NOW): CloudWebPages {
   return {
     v: 1,
     generated_at: at(1),
+    // a VM with customer pages on (sudo g9crm studio pages on); the kit's default (off) has its own test
+    customer_pages: true,
     pages: [
       page(PAGE_LIVE, "released", 1500, { released_at: at(1440), live_url: PAGE_URL, vehicles: 3, photos: 24, dropped: 2, sent_to: [], sendable: true }),
       page(PAGE_READY, "ready", 60, { vehicles: 2, photos: 16, dropped: 0 }),
@@ -685,6 +688,19 @@ describe("Apps Script manifest and files", () => {
     expect(plain(ctx.STATE_FILES)).toMatchObject({ buyers: "state/buyers.json", templates: "state/templates.json", web_pages: "state/web_pages.json" });
     // the screen's rules are Code.gs's: the characters never sent, the VIS shape, the B/L shape, the vessel's length
     for (const name of ["INVISIBLE_RE", "VIS_RE", "BL_NO_RE"]) expect(INDEX, name).toContain(`var ${name} = ${String(ctx[name])};`);
+    // kit 0.11.0 (SECURITY-1 · SENDING-4): the characters never sent are the VM's set, code point for code point - every
+    // format character and the blank ones (CGJ, Hangul fillers, Khmer vowels, Mongolian selectors, Braille blank)
+    const invisible = ctx.INVISIBLE_RE as RegExp;
+    const differ: string[] = [];
+    for (let cp = 0; cp <= 0x10ffff; cp += 1) {
+      const ch = String.fromCodePoint(cp);
+      if (invisible.test(ch) !== hasInvisible(ch)) differ.push(cp.toString(16));
+    }
+    expect(differ).toEqual([]);
+    for (const cp of [0x34f, 0x115f, 0x1160, 0x17b4, 0x17b5, 0x180b, 0x180c, 0x180d, 0x180f, 0x2800, 0x3164, 0xffa0, 0xad, 0x200b, 0x202e, 0xfeff]) expect(invisible.test(String.fromCodePoint(cp)), cp.toString(16)).toBe(true);
+    for (const s of ["Thanks 👍🏻 ✔️ 1️⃣", "안녕하세요 — Привет مرحبا", "000-000-000000"]) expect(invisible.test(s), s).toBe(false);
+    // the disabled [사진 페이지 요청] says what the VM says when customer pages are off (STUDIO_CUSTOMER_PAGES)
+    expect(INDEX).toContain(`var PAGES_OFF = '${CUSTOMER_PAGES_OFF_TEXT}';`);
     expect(INDEX).toContain(`var VESSEL_MAX = ${String(ctx.MAX_VESSEL_CHARS)};`);
     expect(INDEX).toContain(`var MAX_ERP_ROWS = ${String(ctx.MAX_ERP_VIDS)};`);
     expect(INDEX).toContain(`var WEB_DRAFT_RE = ${String(ctx.WEB_DRAFT_ID_RE)};`);
@@ -1099,7 +1115,9 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
       [{ kind: "TEMPLATE_DRAFT", customer_id: "cus-4", type_id: "T08", version: 1, lang: "en", manual: { eta: 20261102 } }, /ETA 는 YYYY-MM-DD/],
       [{ kind: "TEMPLATE_DRAFT", customer_id: "cus-4", type_id: "T01", version: 1, lang: "en", body: "  " }, /고친 글이 비어 있습니다/],
       [{ kind: "TEMPLATE_DRAFT", customer_id: "cus-4", type_id: "T01", version: 1, lang: "en", body: "가".repeat(MAX_DRAFT_CHARS + 1) }, /1000자까지/],
-      [{ kind: "TEMPLATE_DRAFT", customer_id: "cus-4", type_id: "T01", version: 1, lang: "en", body: "Hello {{buyer_name}}" }, /채우지 않은 칸/],
+      [{ kind: "TEMPLATE_DRAFT", customer_id: "cus-4", type_id: "T01", version: 1, lang: "en", body: "Hello {{company}}" }, /채우지 않은 칸/],
+      // {{buyer_name}} may stay for the VM (TEMPLATES-8) - any other slot beside it may not
+      [{ kind: "TEMPLATE_DRAFT", customer_id: "cus-4", type_id: "T01", version: 1, lang: "en", body: "Hello {{buyer_name}}, {{eta}}" }, /채우지 않은 칸/],
       [{ kind: "TEMPLATE_DRAFT", customer_id: "cus-4", type_id: "T01", version: 1, lang: "en", body: `pay to ${zw}` }, /보이지 않는 글자/],
       [{ kind: "TEMPLATE_DRAFT", customer_id: "cus-4", type_id: "T01", version: 1, lang: "en", attachments: [{ object: "outbound/x.pdf" }] }, /첨부 파일은 아직 보낼 수 없습니다/],
       // every draft-making kind: no attachments before kit 0.12.0, no invisible characters (soft hyphen, direction controls, BOM …)
@@ -1109,6 +1127,8 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
       [{ kind: "MESSAGE_DRAFT", customer_id: "cus-4", text: "account \u202e000-000" }, /보이지 않는 글자/],
       [{ kind: "BUYER_TG_DRAFT", buyer_code: AE, text: "hel\ufefflo" }, /보이지 않는 글자/],
       [{ kind: "BUYER_TG_DRAFT", buyer_code: AE, text: "hello\u2066x\u2069" }, /보이지 않는 글자/],
+      // kit 0.11.0 (SECURITY-1): the VM's blank characters too - Hangul fillers, the Braille blank, CGJ, a Mongolian selector, an Arabic number sign (Cf)
+      ...["\u3164", "\u115f", "\uffa0", "\u2800", "\u034f", "\u180b", "\u0600"].map((ch): [unknown, RegExp] => [{ kind: "MESSAGE_DRAFT", customer_id: "cus-4", text: `account 1111222${ch}333333` }, /^보이지 않는 글자\(폭 0 · 방향 제어 · 소프트 하이픈 · 한글 채움 문자 등\)가 있습니다/]),
       [{ kind: "STUDIO_REQUEST", vis: ["LA123456"] }, /고객 번호/],
       [{ kind: "STUDIO_REQUEST", customer_id: "cus-1" }, /차량\(VIS\)을 하나 이상/],
       [{ kind: "STUDIO_REQUEST", customer_id: "cus-1", vis: [] }, /차량\(VIS\)을 하나 이상/],
@@ -1122,6 +1142,9 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     ];
     for (const [req, re] of bad) expect(() => gs.submitRequest(req), JSON.stringify(req)).toThrow(re);
     expect(gcs.names("requests/")).toHaveLength(n);
+    // an edit that keeps the VM's {{buyer_name}} slot goes as it is; emoji (variation selectors) stay allowed
+    const slot = gs.submitRequest({ kind: "TEMPLATE_DRAFT", customer_id: "cus-4", type_id: "T01", version: 1, lang: "en", body: "Hello {{buyer_name}}, see you soon 👍🏻 ✔️" });
+    expect(gcs.json(`requests/${slot}.json`)).toMatchObject({ body: "Hello {{buyer_name}}, see you soon 👍🏻 ✔️" });
   });
 
   it("submitRequest INQUIRY_TEST writes the text and date only; getTest reads state/tests/<id>.json", () => {
@@ -2906,7 +2929,13 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await dlg.locator("#dlgErr").textContent()).toBe("채우지 않은 칸({{ … }})이 남아 있습니다");
       await page.fill("#tplText", `${T03_EN} Account 000\u200b-000-000000`);
       await dlg.locator('button[data-act="tpl-send"]').click();
-      expect(await dlg.locator("#dlgErr").textContent()).toBe("보이지 않는 글자(폭 0 · 방향 제어 · 소프트 하이픈)가 있습니다 — 지우고 다시 쓰세요");
+      expect(await dlg.locator("#dlgErr").textContent()).toBe("보이지 않는 글자(폭 0 · 방향 제어 · 소프트 하이픈 · 한글 채움 문자 등)가 있습니다 — 지우고 다시 쓰세요");
+      // kit 0.11.0 (SECURITY-1): the VM's blank characters too - a Hangul filler, the Braille blank, a combining grapheme joiner
+      for (const ch of ["ㅤ", "⠀", "͏"]) {
+        await page.fill("#tplText", `${T03_EN} Account 000${ch}000000000`);
+        await dlg.locator('button[data-act="tpl-send"]').click();
+        expect(await dlg.locator("#dlgErr").textContent()).toBe("보이지 않는 글자(폭 0 · 방향 제어 · 소프트 하이픈 · 한글 채움 문자 등)가 있습니다 — 지우고 다시 쓰세요");
+      }
       await page.fill("#tplText", `  ${T03_EN}\nThank you.  `);
       await dlg.locator('button[data-act="tpl-send"]').click();
       await composer.locator(".status.wait").waitFor();
@@ -2996,13 +3025,16 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await thread.locator('button[data-act="template"]').click();
       const dlg = tplDialog(page);
       expect(await dlg.locator("[data-tpl-to]").textContent()).toBe("받는 고객 Nodir TG …5555 최초 연락");
-      await dlg.locator('[data-tpl="T01"] input').click();
-      expect(await dlg.locator('[data-tpl-lang="ko"]').getAttribute("aria-pressed")).toBe("true");
-      // no ERP buyer and the customer never wrote: no name of their own yet (the VM never takes a saved contact name) - in red
-      expect(await dlg.locator("[data-tpl-preview]").textContent()).toBe("안녕하세요 ‹바이어 이름 없음› 님, G9 AUTO TRADERS 입니다.");
-      expect(await dlg.locator("[data-tpl-preview] .miss").allTextContents()).toEqual(["‹바이어 이름 없음›"]);
-      // T11 for a customer with no page: said, and nothing to send
+      // kit 0.11.0 (TEMPLATES-9): T01 · T02 answer the customer's message - off for a first contact, with why (the VM refuses them too)
+      const answerWhy = "처음 연락하는 고객 — 고객이 보낸 메시지에 답하는 문구라 쓸 수 없습니다 (T10 감사 · 서비스 유형 · 직접 작성)";
+      expect(await dlg.locator('[data-tpl="T01"] input').isDisabled()).toBe(true);
+      expect(await dlg.locator('[data-tpl="T01"]').getAttribute("title")).toBe(answerWhy);
+      expect(await dlg.locator('[data-tpl="T01"] .w').textContent()).toBe(answerWhy);
+      expect(await dlg.locator('[data-tpl="T03"] input').isDisabled()).toBe(false);
+      // T11 for a customer with no page: said, and nothing to send; no ERP buyer and the customer never wrote: no name of
+      // their own yet (the VM never takes a saved contact name) - in red
       await dlg.locator('[data-tpl="T11"] input').click();
+      expect(await dlg.locator('[data-tpl-lang="ko"]').getAttribute("aria-pressed")).toBe("true");
       expect(await dlg.locator('[data-tpl-page="none"]').count()).toBe(1);
       expect(await dlg.locator("[data-tpl-preview] .miss").allTextContents()).toEqual(["‹바이어 이름 없음›", "‹사진 페이지 주소 없음›"]);
       await dlg.locator(".dlg-foot button", { hasText: "취소" }).click();
@@ -3017,14 +3049,18 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await composer.locator(".composer-marks [data-first-contact]").count()).toBe(1);
       await composer.locator('button[data-act="template"]').click();
       expect(await dlg.locator("[data-tpl-to]").textContent()).toBe(`받는 고객 ${KZ} — Telegram 고객 (처음 보낼 때 만듦) 최초 연락`);
-      await dlg.locator('[data-tpl="T01"] input').click();
+      expect(await dlg.locator('[data-tpl="T01"] input').isDisabled()).toBe(true);
+      await dlg.locator('[data-tpl="T03"] input').click();
       expect(await dlg.locator('[data-tpl-lang="en"]').getAttribute("aria-pressed")).toBe("true");
-      expect(await dlg.locator("[data-tpl-preview]").textContent()).toBe("Hello TEST BUYER, this is G9 AUTO TRADERS.");
+      await dlg.locator('[data-tpl-erp] label[data-vid="v-103"] input').click();
+      expect(await dlg.locator("[data-tpl-preview]").textContent()).toBe(
+        "Dear TEST BUYER, contract G9_20261005-1 (sales contract (revision 01), 2026-10-05) for Kia Sorento 2021 (VIN …A10001) is in progress. G9 AUTO TRADERS",
+      );
       await dlg.locator('button[data-act="tpl-send"]').click();
       await composer.locator(".status.wait").waitFor();
       const req = lastReq();
-      expect(reqKeys(req)).toEqual(["buyer_code", "kind", "lang", "type_id", "version"]);
-      expect(req).toMatchObject({ kind: "TEMPLATE_DRAFT", buyer_code: KZ, type_id: "T01", version: 1, lang: "en" });
+      expect(reqKeys(req)).toEqual(["buyer_code", "erp_vids", "kind", "lang", "type_id", "version"]);
+      expect(req).toMatchObject({ kind: "TEMPLATE_DRAFT", buyer_code: KZ, type_id: "T03", version: 1, lang: "en", erp_vids: ["v-103"] });
       // AE.EXAMPLE TRADING: its Telegram customer cus-4 has written - no mark
       await page.click(`#buyerList button.contact[data-buyer="${AE}"]`);
       expect(await composer.locator("[data-first-contact]").count()).toBe(0);
@@ -3241,7 +3277,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
     }
   });
 
-  it("kit 0.11.0 review (SCREEN-1): {{buyer_name}} without an ERP buyer is the customer's own profile name (customers.json profile_name) - never the stored name, which for a customer made from a contact is the one staff saved; an edited text carries the same", async () => {
+  it("kit 0.11.0 review (SCREEN-1 · TEMPLATES-8): {{buyer_name}} on the screen is the ERP buyer's name only - without one the slot is the VM's (it puts in the customer's own profile name), never the stored name, which for a customer made from a contact is the one staff saved; an edited text keeps the slot for the VM", async () => {
     const st = kit011State();
     const at = (minAgo: number) => new Date(FIXTURE_NOW.getTime() - minAgo * 60_000).toISOString();
     const tgCard = (customer_id: string, name: string, tg_last4: string, minAgo: number, profile_name: string | null) => ({
@@ -3258,13 +3294,22 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await page.locator('section.thread button[data-act="template"]').click();
       const dlg = tplDialog(page);
       await dlg.locator('[data-tpl="T01"] input').click();
-      expect(await dlg.locator("[data-tpl-preview]").textContent()).toBe("Hello Ivan Petrov, this is G9 AUTO TRADERS.");
-      await page.fill("#tplText", "Hello Ivan Petrov, this is G9 AUTO TRADERS. We are glad to help.");
+      // no ERP buyer: the slot is the VM's - neither the saved name nor the profile name the screen holds goes in
+      expect(await dlg.locator("[data-tpl-preview]").textContent()).toBe("Hello ‹바이어 이름 — VM 이 넣음›, this is G9 AUTO TRADERS.");
+      expect(await dlg.locator('[data-tpl-preview] .vm[data-slot="buyer_name"]').getAttribute("title")).toBe("ERP 바이어 이름이 없어 VM 이 고객 본인의 프로필 이름을 넣습니다");
+      expect(await dlg.locator("[data-tpl-name-slot]").textContent()).toBe("고칠 때 {{buyer_name}} 은 그대로 두세요 — VM 이 고객 본인의 프로필 이름을 넣습니다");
+      expect(await page.inputValue("#tplText")).toBe("Hello {{buyer_name}}, this is G9 AUTO TRADERS.");
+      // edited with the slot kept: the slot goes as it is (the VM fills it in); another '{{' is still refused here
+      await page.fill("#tplText", "Hello {{buyer_name}}, this is G9 AUTO TRADERS. {{eta}}");
+      await dlg.locator('button[data-act="tpl-send"]').click();
+      expect(await dlg.locator("#dlgErr").textContent()).toBe("채우지 않은 칸({{ … }})이 남아 있습니다");
+      await page.fill("#tplText", "Hello {{buyer_name}}, this is G9 AUTO TRADERS. We are glad to help.");
       await dlg.locator('button[data-act="tpl-send"]').click();
       await page.locator("section.thread .status.wait").waitFor();
       const req = lastReq();
-      expect(req).toMatchObject({ kind: "TEMPLATE_DRAFT", customer_id: "cus-6", type_id: "T01", body: "Hello Ivan Petrov, this is G9 AUTO TRADERS. We are glad to help." });
+      expect(req).toMatchObject({ kind: "TEMPLATE_DRAFT", customer_id: "cus-6", type_id: "T01", body: "Hello {{buyer_name}}, this is G9 AUTO TRADERS. We are glad to help." });
       expect(JSON.stringify(req)).not.toContain("SAVED BY STAFF");
+      expect(JSON.stringify(req)).not.toContain("Ivan");
       // written, but no name of their own the VM would take: missing - in red - never the stored name
       await page.click('button.contact[data-customer="cus-7"]');
       await page.locator('section.thread button[data-act="template"]').click();
@@ -3273,6 +3318,136 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(problems).toEqual([]);
     } finally {
       await page.close();
+    }
+  });
+
+  it("kit 0.11.0 (SECURITY-3): G9's seller account beside '입금 계좌 = G9 계좌 확인' - a change within 7 days in red with when and the old last four digits (card and T04 dialog), an older change or none in plain words", async () => {
+    const st = kit011State();
+    // (the page runs at the fixture's time - page.clock)
+    const recent = new Date(FIXTURE_NOW.getTime() - 2 * 86_400_000).toISOString();
+    const t04 = st.approvals.pending.find((p) => p.dispatch_id === "draft-tpl-04")!;
+    t04.seller = { bank: "TEST BANK", account_last4: "0000", changed_at: recent, previous_last4: "3333" };
+    st.templates!.seller = { bank: "TEST BANK", account_last4: "0000", changed_at: recent, previous_last4: "3333" };
+    seed(gcs, st);
+    const { page, problems } = await open(390);
+    try {
+      const card = page.locator('article[data-dispatch="draft-tpl-04"]');
+      const mark = card.locator("[data-account] [data-seller-change]");
+      const text = (await mark.textContent()) as string;
+      expect(text).toBe("ERP 판매자 계좌 TEST BANK …0000 — 최근 바뀜 2026-10-09 12:00 KST (이전 …3333): ERP 판매자 정보를 바꾼 사람에게 확인한 뒤 승인하세요");
+      expect(text).not.toContain("000-000-000000");
+      // red, right above the box
+      expect(await mark.evaluate((e: Element) => getComputedStyle(e).color)).toBe(await card.locator("[data-account]").evaluate((e: Element) => getComputedStyle(e).color));
+      expect(await mark.evaluate((e: Element) => getComputedStyle(e).fontWeight)).toBe("700");
+      expect(await card.locator("[data-account] > *").evaluateAll((els: Element[]) => els.map((e) => (e.hasAttribute("data-seller-change") ? "change" : e.tagName.toLowerCase())))).toEqual(["div", "change", "label"]);
+      // the T04 dialog says it too
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-4"]');
+      await page.locator('section.thread button[data-act="template"]').click();
+      const dlg = tplDialog(page);
+      await dlg.locator('[data-tpl="T04"] input').click();
+      expect(await dlg.locator("[data-tpl-bank] [data-seller-change]").textContent()).toBe(text);
+      await dlg.locator(".dlg-foot button", { hasText: "취소" }).click();
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+    // a change older than 7 days, or none: the account in plain words, nothing in red
+    const old = kit011State();
+    old.approvals.pending.find((p) => p.dispatch_id === "draft-tpl-04")!.seller = { bank: "TEST BANK", account_last4: "0000", changed_at: new Date(FIXTURE_NOW.getTime() - 8 * 86_400_000).toISOString(), previous_last4: "3333" };
+    seed(gcs, old);
+    const again = await open(1440);
+    try {
+      const card = again.page.locator('article[data-dispatch="draft-tpl-04"]');
+      expect(await card.locator("[data-seller-change]").count()).toBe(0);
+      expect(await card.locator("[data-account] [data-seller]").textContent()).toBe("ERP 판매자 계좌 TEST BANK …0000");
+      expect(again.problems).toEqual([]);
+    } finally {
+      await again.page.close();
+    }
+  });
+
+  it("kit 0.11.0 (TEMPLATES-3 · TEMPLATES-4): the preview's amount in the contract's own currency (buyers.json currency) - an EUR contract has none, never its won conversion; a type with the contract amount takes every line of a contract together", async () => {
+    const st = kit011State();
+    const ae = st.buyers.buyers.find((b) => b.code === AE)!;
+    const base = ae.contracts[0]!;
+    // G9_20260820-1 is two vehicles: v-201 and v-202, both still owing; G9_20260901-2 (v-210) a dollar contract; v-211 euros
+    ae.contracts = [
+      { ...base, amount_usd: null },
+      { ...base, vid: "v-202", vin_tail: "D40005", amount_krw: 19_000_000, received_krw: 0, unpaid_krw: 19_000_000 },
+      { ...ae.contracts[1]!, vid: "v-210", status: "진행", amount_krw: 20_000_000, amount_usd: 15_000, unpaid_krw: 20_000_000, currency: "USD" },
+      { ...ae.contracts[2]!, vid: "v-211", status: "진행", amount_krw: 29_700_000, amount_usd: null, unpaid_krw: 29_700_000, currency: "EUR" },
+    ];
+    seed(gcs, st);
+    const { page, problems } = await open(1440);
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-4"]');
+      await page.locator('section.thread button[data-act="template"]').click();
+      const dlg = tplDialog(page);
+      await dlg.locator('[data-tpl="T04"] input').click();
+      expect(await dlg.locator("[data-tpl-whole]").textContent()).toBe("계약 금액이 든 유형 — 한 계약의 차량 줄을 모두 함께 고릅니다");
+      // one line of a two-vehicle contract: both lines go together (the VM refuses a part) - the amount is the two summed
+      await dlg.locator('[data-tpl-erp] label[data-vid="v-201"] input').click();
+      expect(await dlg.locator('[data-tpl-erp] label[data-vid="v-202"] input').isChecked()).toBe(true);
+      expect(await dlg.locator("[data-tpl-preview]").textContent()).toContain("please transfer KRW 40,000,000 for contract G9_20260820-1 to:");
+      await dlg.locator('[data-tpl-erp] label[data-vid="v-202"] input').click();
+      expect(await dlg.locator('[data-tpl-erp] label[data-vid="v-201"] input').isChecked()).toBe(false);
+      // the dollar contract (its document says USD): USD; the euro contract: no amount and no currency - in red
+      await dlg.locator('[data-tpl-erp] label[data-vid="v-210"] input').click();
+      expect(await dlg.locator("[data-tpl-preview]").textContent()).toContain("please transfer USD 15,000 for contract G9_20260901-2 to:");
+      await dlg.locator('[data-tpl-erp] label[data-vid="v-210"] input').click();
+      await dlg.locator('[data-tpl-erp] label[data-vid="v-211"] input').click();
+      expect(await dlg.locator("[data-tpl-preview] .miss").allTextContents()).toEqual(["‹통화 없음›", "‹금액 없음›"]);
+      // a won and a dollar contract together: no common currency - nothing summed across them
+      await dlg.locator('[data-tpl-erp] label[data-vid="v-211"] input').click();
+      await dlg.locator('[data-tpl-erp] label[data-vid="v-201"] input').click();
+      await dlg.locator('[data-tpl-erp] label[data-vid="v-210"] input').click();
+      expect(await dlg.locator("[data-tpl-preview] .miss").allTextContents()).toEqual(["‹통화 없음›", "‹금액 없음›"]);
+      // a type without the amount (T03) takes lines one by one
+      await dlg.locator('[data-tpl="T03"] input').click();
+      expect(await dlg.locator("[data-tpl-whole]").count()).toBe(0);
+      for (const v of ["v-201", "v-202", "v-210"]) if (await dlg.locator(`[data-tpl-erp] label[data-vid="${v}"] input`).isChecked()) await dlg.locator(`[data-tpl-erp] label[data-vid="${v}"] input`).click();
+      await dlg.locator('[data-tpl-erp] label[data-vid="v-201"] input').click();
+      expect(await dlg.locator('[data-tpl-erp] label[data-vid="v-202"] input').isChecked()).toBe(false);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.11.0: customer pages off (web_pages.json customer_pages false - the VM's default): [사진 페이지 요청] off with the VM's reason, the 사진 페이지 panel says so, released pages keep [링크 보내기]; no web_pages.json (a VM before 0.11.0): off too", async () => {
+    const st = kit011State();
+    st.web_pages!.customer_pages = false;
+    seed(gcs, st);
+    const { page, problems } = await open(1440);
+    try {
+      const btn = page.locator('article[data-dispatch="dsp-0001"] button[data-act="studio"]');
+      expect(await btn.isDisabled()).toBe(true);
+      expect(await btn.getAttribute("title")).toBe(CUSTOMER_PAGES_OFF_TEXT);
+      await page.click('nav button[data-tab="chat"]');
+      // a customer without pages: why there are none; a customer with a released page: its [링크 보내기] as before
+      await page.click('button.contact[data-customer="cus-5"]');
+      expect(await page.locator('aside.info [data-pages="none"]').textContent()).toBe("사진 페이지가 없습니다 — 고객 사진 페이지 요청이 꺼져 있습니다(공개 홍보 사이트를 덮어씀 · 경매장 사진 없음)");
+      await page.click('button.contact[data-customer="cus-4"]');
+      expect(await page.locator(`aside.info li[data-page="${PAGE_LIVE}"] [data-act="page-send"]`).isDisabled()).toBe(false);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+    const before = kit011State();
+    delete before.web_pages;
+    gcs = new MockGcs();
+    seed(gcs, before);
+    gs = loadCode(gcs);
+    const old = await open(1440);
+    try {
+      const btn = old.page.locator('article[data-dispatch="dsp-0001"] button[data-act="studio"]');
+      expect(await btn.isDisabled()).toBe(true);
+      expect(await btn.getAttribute("title")).toBe("VM 키트 0.11.0 이상에서 사진 페이지를 요청할 수 있습니다");
+      expect(old.problems).toEqual([]);
+    } finally {
+      await old.page.close();
     }
   });
 
@@ -4147,11 +4322,16 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
     // the same K Car lot proposed to a WhatsApp customer: no page request there (the link goes only as T11 on Telegram)
     await crm.recordDispatch({ dispatch_id: "D-wa-offer", inquiry_id: "Q1", channel: "whatsapp", created_at: "2026-10-11T02:51:00Z", subject: "[문의 Q1] 1대", currency: "USD", body: "Dear Test Buyer,\n1. Toyota Camry 2020", recipient_ids: ["C1"], lot_keys: [KCAR] });
     const published: Array<{ type: string; id: string; body: Record<string, unknown> }> = [];
-    const studio = new WebDraftFlow(db, {
-      publisher: { publish: async (type, id, body) => void published.push({ type, id, body: JSON.parse(body.toString("utf8")) as Record<string, unknown> }) },
-      approver: null, now: () => BRIDGE_NOW, log: () => {},
-    });
-    const vm = new CloudBridge(db, { store: crmStore, approvers: [OWNER], now: () => BRIDGE_NOW, heartbeatSeconds: 0, log: () => {}, telegramSend: true, studio });
+    // customer pages (STUDIO_CUSTOMER_PAGES) off first - the kit's default -, turned on below as `sudo g9crm studio pages on` does
+    const bridge = (customerPages: boolean) =>
+      new CloudBridge(db, {
+        store: crmStore, approvers: [OWNER], now: () => BRIDGE_NOW, heartbeatSeconds: 0, log: () => {}, telegramSend: true,
+        studio: new WebDraftFlow(db, {
+          publisher: { publish: async (type, id, body) => void published.push({ type, id, body: JSON.parse(body.toString("utf8")) as Record<string, unknown> }) },
+          approver: null, customerPages, now: () => BRIDGE_NOW, log: () => {},
+        }),
+      });
+    let vm = bridge(false);
     expect((await vm.runOnce()).uploaded).toEqual(["approvals", "messages", "inquiries", "customers", "buyers", "templates", "web_pages", "summary"]);
     /** The requests in the bucket the VM has not answered yet (no <id>.done.json next to them). */
     const unanswered = (): string[] => {
@@ -4262,6 +4442,23 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       // [사진 페이지 요청] on the vehicle proposal: the KOLON lot stays off; the VM sends the VIS to /studio and links the page
       // (kit 0.11.0 review: off on a WhatsApp customer's card; the dialog says a VIS gets G9's own photos only and what
       // a release does to the public site)
+      // kit 0.11.0: customer pages off (the default): the button is off with the VM's own words; a STUDIO_REQUEST written
+      // anyway (Code.gs cannot know the switch) is refused by the VM, nothing goes to /studio and no link is made
+      const offStudio = page.locator('article.card[data-dispatch="D-tg-offer"] button[data-act="studio"]');
+      expect(await offStudio.isDisabled()).toBe(true);
+      expect(await offStudio.getAttribute("title")).toBe(CUSTOMER_PAGES_OFF_TEXT);
+      expect(await offStudio.getAttribute("data-pages-off")).toBe("");
+      const offReq = gs.submitRequest({ kind: "STUDIO_REQUEST", customer_id: C, dispatch_id: "D-tg-offer", vis: ["AB123456"] });
+      expect(await vm.runOnce()).toMatchObject({ requests: 1, rejected: 1 });
+      expect(answer(offReq)).toMatchObject({ ok: false, error: CUSTOMER_PAGES_OFF_TEXT });
+      expect(published).toEqual([]);
+      expect((await db.query("SELECT count(*)::int AS n FROM crm_web_draft_links")).rows[0]).toEqual({ n: 0 });
+      // `sudo g9crm studio pages on`: the bridge starts again with it, and the screen's next refresh turns the button on
+      vm = bridge(true);
+      await vm.runOnce();
+      await refreshed(page);
+      expect(await offStudio.isDisabled()).toBe(false);
+      expect(await offStudio.getAttribute("data-pages-off")).toBeNull();
       const waStudio = page.locator('article.card[data-dispatch="D-wa-offer"] button[data-act="studio"]');
       expect(await waStudio.isDisabled()).toBe(true);
       expect(await waStudio.getAttribute("title")).toContain("Telegram 고객에게만 보냅니다");

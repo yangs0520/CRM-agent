@@ -31,7 +31,7 @@ import {
 import { AMOUNT_UNKNOWN, CONTRACT_LINES_MISSING, TemplateRepository } from "../src/messages/templates.js";
 import { CrmRepository, MessageRepository, SettingsStore, type Db } from "../src/storage/index.js";
 import { TelegramRepository, tgExternalId } from "../src/storage/telegram.js";
-import { STUDIO_OFF_TEXT } from "../src/studio/settings.js";
+import { CUSTOMER_PAGES_OFF_TEXT, STUDIO_OFF_TEXT } from "../src/studio/settings.js";
 import { WebDraftFlow } from "../src/studio/flow.js";
 import type { TgUserApi, TgUserContact, TgUserMe } from "../src/telegram/user/api.js";
 import { TgSender } from "../src/telegram/user/sender.js";
@@ -67,10 +67,13 @@ afterAll(async () => db?.close());
 
 const crm = () => new CrmRepository(db);
 const client = () => new GcsClient({ bucket: gcs.bucket, apiBase: gcs.base, tokens: metadataTokenProvider({ url: gcs.tokenUrl }), retryDelaysMs: [1, 1] });
-const studio = (o: { publisher?: boolean; off?: string | null } = {}) =>
+// customer pages on here (STUDIO_CUSTOMER_PAGES=true) unless a test turns them off: the page tests below need them; the
+// kit's default (off) has its own test
+const studio = (o: { publisher?: boolean; off?: string | null; pages?: boolean } = {}) =>
   new WebDraftFlow(db, {
     publisher: o.publisher === false ? null : { publish: async (type, id, body) => void published.push({ type, id, body: JSON.parse(body.toString("utf8")) as Record<string, unknown> }) },
     publisherOff: o.off ?? null,
+    customerPages: o.pages !== false,
     approver: null,
     now: () => NOW,
     log: () => {},
@@ -265,7 +268,15 @@ describe("TEMPLATE_DRAFT", () => {
     const edited = await ask(T("T10", { body: "Hello TEST BUYER, thank you again - see you next season." }));
     expect(await dispatchOf(edited.id)).toMatchObject({ body: "Hello TEST BUYER, thank you again - see you next season.", subject: "감사", template: { edited: true } });
     expect(card(edited.id).notes[0]).toBe(`정형 문구 T10 v1 · 감사 · 답장 · EN · 고친 문구 — 담당자가 고른 정형 문구 (${BY})`);
-    expect(await ask(T("T10", { body: "Hello {{buyer_name}}" }))).toMatchObject({ ok: false, error: "고친 문구에 채우지 않은 자리({{)가 있습니다" });
+    expect(await ask(T("T10", { body: "Hello {{contract_no}}" }))).toMatchObject({ ok: false, error: "고친 문구에 채우지 않은 자리({{)가 있습니다" });
+    expect(await ask(T("T10", { body: "Hello {{buyer_name}}, {{company}} here" }))).toMatchObject({ ok: false, error: "고친 문구에 채우지 않은 자리({{)가 있습니다" });
+    // kit 0.11.0 (TEMPLATES-8): the screen leaves {{buyer_name}} to the VM - an edit that keeps the slot gets the VM's name
+    const slot = await ask(T("T10", { body: "Hello {{buyer_name}}, thank you again." }));
+    expect(await dispatchOf(slot.id)).toMatchObject({ body: "Hello TEST BUYER, thank you again.", template: { edited: true } });
+    // the slot kept and nothing else changed is no edit
+    const vmText = rendered.replace("This is G9 AUTO TRADERS. ", "");
+    const kept = await ask(T("T10", { body: vmText.replace("TEST BUYER", "{{buyer_name}}") }));
+    expect(await dispatchOf(kept.id)).toMatchObject({ body: vmText, template: { edited: false } });
     expect(await ask(T("T10", { body: "Hello​there" }))).toMatchObject({ ok: false, error: INVISIBLE_REFUSED });
     expect(await ask(T("T10", { body: "Please pay to account 1111-222-333333" }))).toMatchObject({ ok: false, error: ACCOUNT_MISMATCH });
   });
@@ -408,6 +419,39 @@ describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
     await lot("kolon|R1396|01|A|0002", "kolon|R1396|01|A|0002", "KOLON", "MX123456");
     await lot("kcar|R1005|172|B|2002", "kcar|R1005|172|B|2002", "K Car", "MX123456");
   }
+
+  it("kit 0.11.0: customer pages off (STUDIO_CUSTOMER_PAGES, the default) - STUDIO_REQUEST refused with why, before anything is looked up, recorded or published; web_pages.json customer_pages says so; a page released before keeps its T11 link", async () => {
+    await world();
+    await lots();
+    const off = { studio: studio({ pages: false }) };
+    const req = { kind: "STUDIO_REQUEST", customer_id: C, vis: ["AB123456"] };
+    const r = await ask(req, off);
+    expect(r).toMatchObject({ ok: false, error: CUSTOMER_PAGES_OFF_TEXT });
+    for (const s of ["공개 홍보 사이트를 덮어쓰고 자동 게시됨", "경매장 사진 없음", "STUDIO 쪽 변경 뒤 sudo g9crm studio pages on"]) expect(r.error).toContain(s);
+    // the switch is read before anything else (an unknown VIS or another customer's dispatch is not even looked at)
+    expect(await ask({ ...req, vis: ["ZZ999999"], dispatch_id: "D-none" }, off)).toMatchObject({ ok: false, error: CUSTOMER_PAGES_OFF_TEXT });
+    // the switch off with MQ missing too: the switch is what the screen says first
+    expect(await ask(req, { studio: studio({ pages: false, publisher: false }) })).toMatchObject({ ok: false, error: CUSTOMER_PAGES_OFF_TEXT });
+    expect(published).toEqual([]);
+    expect((await db.query("SELECT count(*)::int AS n FROM crm_web_drafts")).rows[0]).toEqual({ n: 0 });
+    expect((await db.query("SELECT count(*)::int AS n FROM crm_web_draft_links")).rows[0]).toEqual({ n: 0 });
+    // the screen gets the switch with the pages: off here, on with the switch on; a bridge without the studio chain says off
+    await pass(off);
+    expect((gcs.json("state/web_pages.json") as CloudWebPages).customer_pages).toBe(false);
+    await pass();
+    expect((gcs.json("state/web_pages.json") as CloudWebPages).customer_pages).toBe(true);
+    await pass({ studio: null });
+    expect((gcs.json("state/web_pages.json") as CloudWebPages).customer_pages).toBe(false);
+    // a page requested and released while it was on: its T11 link keeps its own checks (pageLink) with the switch off
+    expect(await ask(req)).toMatchObject({ ok: true });
+    const rid = published[0]!.id;
+    await db.query(
+      `UPDATE crm_web_drafts SET status = 'released', live_url = 'https://g9-promo.web.app', approved_at = $2, approved_by = 'approver@example.test', counts = '{"vehicles": 1, "photos": 4}' WHERE request_id = $1`,
+      [rid, new Date(NOW.getTime() - 3_600_000).toISOString()],
+    );
+    expect(await ask(T("T11", { web_draft_id: rid }), off)).toMatchObject({ ok: true });
+    expect((gcs.json("state/web_pages.json") as CloudWebPages).pages[0]).toMatchObject({ request_id: rid, sendable: true });
+  });
 
   it("refused without MQ /studio or with sending off; unknown VIS and KOLON-only vehicles refused by count; a dispatch of another customer refused", async () => {
     await world();

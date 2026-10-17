@@ -11,7 +11,8 @@
  *                          counts (vehicles, photos, photos dropped by STUDIO), the live address once released, the
  *                          customers it is for and those a link was sent to, and whether a link may be sent now
  *                          (released with a photo, within 14 days and still the site's newest release on record -
- *                          messages/gates.ts) or why not. No approval key, approver e-mail or preview address.
+ *                          messages/gates.ts) or why not. No approval key, approver e-mail or preview address. And
+ *                          whether customer pages may be requested at all (customer_pages - STUDIO_CUSTOMER_PAGES).
  */
 import { readSeller } from "../erp/buyers.js";
 import { NEWER_RELEASE_SQL, pagePhotos, WEB_PAGE_DAYS } from "../messages/gates.js";
@@ -101,13 +102,19 @@ export interface CloudWebPage {
 export interface CloudWebPages {
   v: 1;
   generated_at: string;
+  /**
+   * STUDIO_CUSTOMER_PAGES of the VM (kit 0.11.0, default false): customer photo pages may be requested. Off, the screen
+   * shows [사진 페이지 요청] disabled with the reason (the VM refuses STUDIO_REQUEST too); the pages listed - and their
+   * T11 links - keep their own checks.
+   */
+  customer_pages: boolean;
   pages: CloudWebPage[];
 }
 
 const iso = (v: Date | string | null): string | null => (v === null ? null : new Date(v).toISOString());
 const count = (v: unknown): number | null => (Number.isInteger(v) && (v as number) >= 0 ? (v as number) : null);
 
-export async function buildWebPages(db: Db, now: Date): Promise<CloudWebPages> {
+export async function buildWebPages(db: Db, now: Date, opts: { customerPages?: boolean } = {}): Promise<CloudWebPages> {
   const since = new Date(now.getTime() - WEB_PAGES_DAYS * 86_400_000).toISOString();
   const { rows } = await db.query<{
     request_id: string; status: DraftStatus; created_at: Date | string; approved_at: Date | string | null; live_url: string | null; counts: Record<string, unknown> | null;
@@ -135,6 +142,7 @@ export async function buildWebPages(db: Db, now: Date): Promise<CloudWebPages> {
   return {
     v: 1,
     generated_at: now.toISOString(),
+    customer_pages: opts.customerPages === true,
     pages: rows.map((r) => {
       const c = r.counts ?? {};
       const received = c.received && typeof c.received === "object" ? (c.received as Record<string, unknown>) : {};

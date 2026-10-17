@@ -57,13 +57,19 @@ var WEB_DRAFT_ID_RE = /^[0-9a-f]{32}$/;   // STUDIO 요청 번호(crm_web_drafts
 var MANUAL_FIELDS = ['bl_no', 'vessel', 'eta'];   // 직접 입력(T08 B/L · 선명 · ETA — CRM · ERP 거울에 없는 값)
 var BL_NO_RE = /^[A-Z]{4}[0-9]{6,12}$/;
 var MAX_VESSEL_CHARS = 60;
-/** 직접 입력 값에서 VM 이 거절하는 서식 문자(유니코드 Cf 전부 — INVISIBLE_RE 보다 넓음) */
+/** 직접 입력 값에서 VM 이 거절하는 서식 문자(유니코드 Cf 전부 — 키트 0.11.0 부터 INVISIBLE_RE 에도 들어 있음) */
 var FORMAT_RE = new RegExp('\\p{Cf}', 'u');
 var VIS_RE = /^[A-HJ-NPR-Z0-9]{8}$/;  // VIN 10~17번째(@crm/contracts VIS_RE)
 var MAX_STUDIO_VIS = 50;             // STUDIO draft.request 의 재고번호 한도
 var CONTROL_RE = /[\x00-\x1f\x7f-\x9f]/;
-/** 고객에게 갈 글에서 거절하는 보이지 않는 글자(VM 의 계좌 검사와 같게): 소프트 하이픈 · 폭 0 · 방향 제어 · 단어 잇기 · BOM */
-var INVISIBLE_RE = /[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/;
+/**
+ * 고객에게 갈 글에서 거절하는 보이지 않는 글자 — VM(packages/agent/src/messages/gates.ts hasInvisible)과 같은 집합: 유니코드
+ * 서식 문자 Cf 전부(소프트 하이픈 · 폭 0 · 방향 제어 · 단어 잇기 · BOM …)와 빈칸처럼 보이는 글자(결합 자소 잇기 U+034F ·
+ * 한글 채움 문자 U+115F · U+1160 · U+3164 · U+FFA0 · 크메르 U+17B4 · U+17B5 · 몽골 변이 선택자 U+180B~U+180D · U+180F ·
+ * 점자 빈칸 U+2800) — 계좌번호를 끊어 숨기는 데 쓰일 수 있음. 이모지의 변이 선택자 U+FE00~U+FE0F 는 허용
+ */
+var INVISIBLE_TEXT = '보이지 않는 글자(폭 0 · 방향 제어 · 소프트 하이픈 · 한글 채움 문자 등)가 있습니다 — 지우고 다시 쓰세요';
+var INVISIBLE_RE = /[\p{Cf}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u180f\u2800\u3164\uffa0]/u;
 /** 메시지 분류 코드(packages/agent/src/messages/taxonomy.ts MESSAGE_LABELS 와 같게) */
 var MESSAGE_LABELS = ['inquiry.stock', 'inquiry.price', 'file.photo', 'file.video', 'doc.contract', 'doc.registration', 'doc.deregistration',
   'doc.export_declaration', 'fund.transfer', 'other.greeting', 'other.thanks', 'other.opt_out', 'other.unknown'];
@@ -439,7 +445,8 @@ function templateRequest_(req, o) {
     var body = typeof req.body === 'string' ? req.body.trim() : '';
     if (!body) throw new Error('고친 글이 비어 있습니다');
     if (Array.from(body).length > MAX_DRAFT_CHARS) throw new Error('메시지는 ' + MAX_DRAFT_CHARS + '자까지입니다');
-    if (body.indexOf('{{') >= 0) throw new Error('채우지 않은 칸({{ … }})이 남아 있습니다');
+    // {{buyer_name}} may stay: the screen leaves it to the VM without an ERP buyer name, and the VM puts the name in (TEMPLATES-8)
+    if (body.split('{{buyer_name}}').join('').indexOf('{{') >= 0) throw new Error('채우지 않은 칸({{ … }})이 남아 있습니다');
     o.body = draftText_(body);
   }
 }
@@ -469,9 +476,9 @@ function vessel_(s) {
   if (Array.from(s).length > MAX_VESSEL_CHARS || /[0-9]{3}/.test(s)) throw new Error('선명은 ' + MAX_VESSEL_CHARS + '자까지, 숫자 3자리 연속 없이 적으세요');
 }
 
-/** 고객에게 갈 글: 보이지 않는 글자(폭 0 · 방향 제어 · 소프트 하이픈)는 거절 — 계좌번호를 숨기는 데 쓰일 수 있음(VM 도 거절) */
+/** 고객에게 갈 글: 보이지 않는 글자(INVISIBLE_RE — 폭 0 · 방향 제어 · 소프트 하이픈 · 한글 채움 문자 등)는 거절 — 계좌번호를 숨기는 데 쓰일 수 있음(VM 도 거절) */
 function draftText_(text) {
-  if (INVISIBLE_RE.test(text)) throw new Error('보이지 않는 글자(폭 0 · 방향 제어 · 소프트 하이픈)가 있습니다 — 지우고 다시 쓰세요');
+  if (INVISIBLE_RE.test(text)) throw new Error(INVISIBLE_TEXT);
   return text;
 }
 

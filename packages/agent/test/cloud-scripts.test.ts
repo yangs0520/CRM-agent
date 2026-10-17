@@ -145,6 +145,9 @@ const TG_USER_FILE = `TG_USER_API_ID=${TG_API_ID}\nTG_USER_API_HASH=${TG_API_HAS
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 // a made-up Google Drive folder ID (the ERP's day-close ledger folder)
 const FOLDER = "1AbCdEfGhIjKlMnOpQrStUvWxYz012345";
+// kit 0.11.0: the [STUDIO] line under status while customer pages are off (studio pages - the default)
+const PAGES_OFF_LINE =
+  "  고객 사진 페이지 꺼짐 — 지금 STUDIO 는 공개 홍보 사이트를 덮어쓰고 자동 게시됨 · 경매장 사진 없음: 화면의 [사진 페이지 요청]은 VM 이 거절, 관리 화면에서 고객 시안은 승인 안 함 (STUDIO 쪽 변경 뒤 sudo g9crm studio pages on)";
 
 // ------------------------------------------------------------------ syntax
 
@@ -526,12 +529,21 @@ describe("systemd units", () => {
     expect(u).toContain("(outbound TCP 80 - and 443 once GramJS has switched data centre");
   });
 
-  it("the settings the setup keeps: the bridge loads erp.env and tg-send.env, the admin screen tg-send.env - optional, right after crm.env", () => {
-    expect(values(unit("g9-crm-sync.service"), "EnvironmentFile")).toEqual(["/etc/g9-crm/crm.env", "-/etc/g9-crm/erp.env", "-/etc/g9-crm/tg-send.env", "-/srv/g9-crm/.creds/db.env", "-/srv/g9-crm/.creds/mq.env"]);
-    // the admin screen's 웹 시안 page: MQ /studio (requests) and the web functions + secret (crmApproveDraft)
+  it("the settings the setup keeps: the bridge loads erp.env, tg-send.env and studio-pages.env, the admin screen tg-send.env and studio-pages.env - optional, right after crm.env", () => {
+    expect(values(unit("g9-crm-sync.service"), "EnvironmentFile")).toEqual([
+      "/etc/g9-crm/crm.env",
+      "-/etc/g9-crm/erp.env",
+      "-/etc/g9-crm/tg-send.env",
+      "-/etc/g9-crm/studio-pages.env",
+      "-/srv/g9-crm/.creds/db.env",
+      "-/srv/g9-crm/.creds/mq.env",
+    ]);
+    // the admin screen's 웹 시안 page: MQ /studio (requests) and the web functions + secret (crmApproveDraft); the
+    // customer pages switch (kit 0.11.0: a customer's draft is approved only while it is on)
     expect(values(unit("g9-crm-admin.service"), "EnvironmentFile")).toEqual([
       "/etc/g9-crm/crm.env",
       "-/etc/g9-crm/tg-send.env",
+      "-/etc/g9-crm/studio-pages.env",
       "-/srv/g9-crm/.creds/db.env",
       "-/srv/g9-crm/.creds/anthropic.env",
       "-/srv/g9-crm/.creds/mq.env",
@@ -586,6 +598,8 @@ describe("systemd units", () => {
       expect([f, /\btg-user\.env\b/u.test(u)]).toEqual([f, f === "g9-crm-tg-user.service"]);
       expect([f, files.includes("erp.env")]).toEqual([f, f === "g9-crm-sync.service"]);
       expect([f, files.includes("tg-send.env")]).toEqual([f, ["g9-crm-sync.service", "g9-crm-admin.service", "g9-crm-tg-user.service"].includes(f)]);
+      // the customer pages switch where requests are taken (bridge) and drafts approved (admin) - kit 0.11.0
+      expect([f, files.includes("studio-pages.env")]).toEqual([f, ["g9-crm-sync.service", "g9-crm-admin.service"].includes(f)]);
     }
   });
 
@@ -3429,6 +3443,72 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
     }
   });
 
+  it("kit 0.11.0 studio pages [on|off]: off by default; on shows STUDIO's four limits and takes only a typed yes; studio-pages.env (0644) written next to it, the bridge and the admin screen restarted; off writes false; sync loads the file; anything else refused before anything changes", () => {
+    const vm = fakeVm();
+    try {
+      const file = join(vm.etc, "studio-pages.env");
+      const body = () => readFileSync(file, "utf8").split("\n").filter((l) => !l.startsWith("#"));
+      const restarted = "다시 시작: g9-crm-sync\n다시 시작: g9-crm-admin\n";
+      const restarts = ["g9-crm-sync", "g9-crm-admin"].flatMap((u) => [`is-enabled --quiet ${u}`, `restart ${u}`]);
+      // no file: off, and what that means
+      const shown = vm.g9crm("studio pages");
+      expect([shown.code, shown.stderr]).toEqual([0, ""]);
+      expect(shown.stdout).toBe(
+        `고객 사진 페이지: 꺼짐 (STUDIO_CUSTOMER_PAGES=false — ${file})\n` +
+          "꺼져 있으면 화면의 [사진 페이지 요청]을 VM 이 거절하고 관리 화면 '웹 시안'에서 고객에게 요청된 시안은 승인하지 않습니다 — 켜기: sudo g9crm studio pages on (STUDIO 쪽 변경 뒤)\n",
+      );
+      // on: the four limits first; anything but yes changes nothing
+      for (const input of ["\n", "y\n", "YES\n", ""]) {
+        const r = vm.g9crm("studio pages on", input);
+        expect([JSON.stringify(input), r.code]).toEqual([JSON.stringify(input), 2]);
+        for (const s of [
+          "지금 STUDIO(계약 g9-studio/1)의 한계 네 가지:",
+          "1. 배포 대상이 공개 홍보 사이트(g9-promo) 하나뿐입니다 — 고객 페이지를 승인하면 공개 홍보 사이트의 재고 부분이 그 고객의 차량으로 바뀝니다",
+          "2. 승인하면 웹 설정에서 켜 둔 채널(Facebook · Instagram)에 바로 자동 게시됩니다",
+          "3. 사진 페이지 주소는 모두 사이트 첫 주소 하나입니다 — 새 배포가 앞서 고객에게 보낸 링크의 내용을 바꾸고",
+          "4. VIS 로 요청한 페이지에는 경매장 사진(K Car · 오토벨)이 없습니다",
+          "그만뒀습니다 — 바꾼 것 없음 (고객 사진 페이지 꺼짐)",
+        ]) expect(r.stdout).toContain(s);
+        expect(existsSync(file)).toBe(false);
+      }
+      expect(vm.systemctl()).toEqual([]);
+      const on = vm.g9crm("studio pages on", "yes\n");
+      expect([on.code, on.stderr]).toEqual([0, ""]);
+      expect(on.stdout).toContain(`고객 사진 페이지를 켰습니다(STUDIO_CUSTOMER_PAGES=true) — 화면의 [사진 페이지 요청] · 관리 화면 '웹 시안'의 고객 시안 승인(공개 사이트 교체 · 자동 게시 확인 체크)\n${restarted}`);
+      expect(body()).toEqual(["STUDIO_CUSTOMER_PAGES=true", ""]);
+      expect([mode(file), statSync(file).uid]).toEqual([0o644, 0]);
+      expect(readdirSync(vm.etc).filter((f) => f.startsWith("studio-pages"))).toEqual(["studio-pages.env"]);
+      expect(vm.systemctl()).toEqual(restarts);
+      expect(vm.g9crm("studio pages").stdout).toBe(`고객 사진 페이지: 켜짐 (STUDIO_CUSTOMER_PAGES=true — ${file})\n끄기: sudo g9crm studio pages off\n`);
+      // sync (one bridge pass) loads it as the service does
+      vm.setMode("lines");
+      expect(vm.g9crm("sync").code).toBe(0);
+      expect(vm.envNames()).toContain("STUDIO_CUSTOMER_PAGES");
+      // off: no question, false written, the two restarted
+      const off = vm.g9crm("studio pages off");
+      expect([off.code, off.stderr]).toEqual([0, ""]);
+      expect(off.stdout).toBe(
+        "고객 사진 페이지를 껐습니다(STUDIO_CUSTOMER_PAGES=false) — 화면의 [사진 페이지 요청]은 VM 이 거절하고, 관리 화면 '웹 시안'에서 고객에게 요청된 시안은 승인하지 않습니다. 이미 배포한 페이지의 링크(T11)는 지금처럼 검사를 거쳐 보낼 수 있습니다\n" +
+          restarted,
+      );
+      expect(body()).toEqual(["STUDIO_CUSTOMER_PAGES=false", ""]);
+      expect(vm.systemctl()).toEqual([...restarts, ...restarts]);
+      // nothing else: usage, nothing changed; `studio` alone is still the list, anything else after it refused
+      for (const bad of ["studio pages yes", "studio pages on now", "studio pages true"]) {
+        const r = vm.g9crm(bad);
+        expect([bad, r.code, r.stdout]).toEqual([bad, 2, "sudo g9crm studio pages [on|off]   (없으면 지금 상태)\n"]);
+      }
+      expect(vm.g9crm("studio bogus")).toMatchObject({ code: 2, stdout: "sudo g9crm studio · sudo g9crm studio pages [on|off]\n" });
+      expect(body()).toEqual(["STUDIO_CUSTOMER_PAGES=false", ""]);
+      expect(vm.systemctl()).toHaveLength(restarts.length * 2);
+      // crm.env is not where it lives (the setup rewrites crm.env)
+      expect(readFileSync(join(vm.etc, "crm.env"), "utf8")).not.toContain("STUDIO_CUSTOMER_PAGES");
+      expect(vm.g9crm("--help").stdout).toContain("studio pages [on|off]");
+    } finally {
+      vm.cleanup();
+    }
+  });
+
   it("tg contacts / tg user: database only, never the session; contacts needs a session, asks for a sync, then shows the status (and says when the service is off)", () => {
     const vm = fakeVm();
     try {
@@ -3654,13 +3734,18 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
         const out = r.stdout;
         return out.slice(out.indexOf("[웹 게시 인계]"), out.indexOf("[발송]"));
       };
-      expect(lines()).toBe("[웹 게시 인계] 꺼짐 — 켜기: sudo g9crm cred set web → sudo g9crm web-posts on\n[STUDIO] 꺼짐 — MQ 접속 정보 없음 (Cloud Shell 에서 bootstrap.sh 다시 실행 — MQ /studio 와 접속 정보를 옮김)\n");
+      // kit 0.11.0: the first [STUDIO] line ends with the customer pages switch, off by default with a line saying why
+      expect(lines()).toBe(
+        "[웹 게시 인계] 꺼짐 — 켜기: sudo g9crm cred set web → sudo g9crm web-posts on\n" +
+          "[STUDIO] 꺼짐 — MQ 접속 정보 없음 (Cloud Shell 에서 bootstrap.sh 다시 실행 — MQ /studio 와 접속 정보를 옮김) · 고객 사진 페이지 꺼짐\n" +
+          `${PAGES_OFF_LINE}\n`,
+      );
       const pw = "crmTESTpassword0123456789abcdefghijklmnopq";
       writeFileSync(join(vm.creds, "mq.env"), `CRM_AMQP_URL=amqps://crm:${pw}@g9-mq.internal:5671/%2Fvector\nCRM_STUDIO_AMQP_URL=amqps://crm:${pw}@g9-mq.internal:5671/%2Fstudio\n`, { mode: 0o600 });
-      expect(lines()).toContain("[STUDIO] 상태 파일 없음 — g9-crm-studio 가 꺼져 있거나 시작 중 (sudo g9crm restart · sudo g9crm log studio)\n");
+      expect(lines()).toContain("[STUDIO] 상태 파일 없음 — g9-crm-studio 가 꺼져 있거나 시작 중 (sudo g9crm restart · sudo g9crm log studio) · 고객 사진 페이지 꺼짐\n");
       mkdirSync(join(vm.root, "run-studio"));
       writeFileSync(vm.studioStatusFile, "not json");
-      expect(lines()).toContain("[STUDIO] 상태 파일을 읽지 못했습니다 — sudo g9crm log studio\n");
+      expect(lines()).toContain("[STUDIO] 상태 파일을 읽지 못했습니다 — sudo g9crm log studio · 고객 사진 페이지 꺼짐\n");
       const status = (at: Date, lastError: string | null) =>
         writeFileSync(
           vm.studioStatusFile,
@@ -3675,16 +3760,25 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
           }),
         );
       status(new Date(Date.now() - 11 * 60_000), null);
-      expect(lines()).toMatch(/\[STUDIO\] 상태 파일이 오래됨\(\d\d-\d\d \d\d:\d\d:\d\d\) — g9-crm-studio 가 멈춤\? \(sudo g9crm log studio\)\n/u);
+      expect(lines()).toMatch(/\[STUDIO\] 상태 파일이 오래됨\(\d\d-\d\d \d\d:\d\d:\d\d\) — g9-crm-studio 가 멈춤\? \(sudo g9crm log studio\) · 고객 사진 페이지 꺼짐\n/u);
       status(new Date(), "connect\u001b[2J ECONNREFUSED");
       expect(lines()).toBe(
         "[웹 게시 인계] 꺼짐 — 켜기: sudo g9crm cred set web → sudo g9crm web-posts on\n" +
-          "[STUDIO] 웹 시안 MQ connected · amqps://g9-mq.internal:5671/studio (crm) · 받음 3 · 형식 오류 1 · 처리 오류 0 · 보냄 2\n" +
+          "[STUDIO] 웹 시안 MQ connected · amqps://g9-mq.internal:5671/studio (crm) · 받음 3 · 형식 오류 1 · 처리 오류 0 · 보냄 2 · 고객 사진 페이지 꺼짐\n" +
           "  요청 중 2 · 승인 대기 1 · 실패 0 · 배포됨 2 · 승인 안 됨 0 · 대체됨 1\n" +
           "  (요청: 화면 발송 승인 카드의 [사진 페이지 요청] · 관리 화면 웹 시안 — 승인: 관리 화면 웹 시안에서 승인키로만)\n" +
           "  최근 오류: connect [2J ECONNREFUSED\n" +
-          "  승인 꺼짐 — 웹 함수 주소 · CRM_WEBHOOK_SECRET 없음 (sudo g9crm cred set web)\n",
+          "  승인 꺼짐 — 웹 함수 주소 · CRM_WEBHOOK_SECRET 없음 (sudo g9crm cred set web)\n" +
+          `${PAGES_OFF_LINE}\n`,
       );
+      // studio pages on (studio-pages.env): the line says so and the reason line goes; a value it does not know is off
+      writeFileSync(join(vm.etc, "studio-pages.env"), "STUDIO_CUSTOMER_PAGES=true\n");
+      const pagesOn = lines();
+      expect(pagesOn).toContain("· 보냄 2 · 고객 사진 페이지 켜짐\n");
+      expect(pagesOn).not.toContain(PAGES_OFF_LINE);
+      writeFileSync(join(vm.etc, "studio-pages.env"), "STUDIO_CUSTOMER_PAGES=maybe\n");
+      expect(lines()).toContain("· 보냄 2 · 고객 사진 페이지 꺼짐(값이 이상함 — sudo g9crm studio pages off)\n");
+      rmSync(join(vm.etc, "studio-pages.env"));
       // with web.env: the approval is on; the hand-off only with its switch on (OPERATIONS-5), then its line names the
       // address and the mode; the secret never shows
       const secret = "0123456789abcdef".repeat(4);

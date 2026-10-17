@@ -10,6 +10,9 @@ Group=g9crm
 EnvironmentFile=/etc/g9-crm/crm.env
 # TG_SEND_ENABLED (`sudo g9crm tg send on|off` — kept across setup runs, which rewrite crm.env's false): Telegram approvals
 EnvironmentFile=-/etc/g9-crm/tg-send.env
+# STUDIO_CUSTOMER_PAGES (`sudo g9crm studio pages on|off`, kept across setup runs): the 웹 시안 page approves a draft
+# requested for a customer only while it is true (default off)
+EnvironmentFile=-/etc/g9-crm/studio-pages.env
 EnvironmentFile=-/srv/g9-crm/.creds/db.env
 EnvironmentFile=-/srv/g9-crm/.creds/anthropic.env
 # 웹 시안 page (PRD §3 D24): MQ /studio to send draft.request / draft.released (CRM_STUDIO_AMQP_URL · CRM_AMQP_CA) and

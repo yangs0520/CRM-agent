@@ -17,6 +17,7 @@ import { WebDraftRepository, type ClaimRefusal, type DraftLink, type EventOutcom
 import { approveErrorCode, approveInputError, type ApproveClient, type ApproveResult } from "./approve.js";
 import { checkRef, draftReleasedBody, draftRequestBody, newRequestId, STUDIO_REQUEST_ID_RE, STUDIO_SITE, type CrmInbound, type DraftReason, REASONS, type StudioType } from "./contract.js";
 import { shortRequestId } from "./client.js";
+import { CUSTOMER_PAGES_APPROVE_OFF, CUSTOMER_PAGES_OFF_TEXT } from "./settings.js";
 
 /** The publishing half of the /studio client (StudioMqClient; tests may pass a stand-in). */
 export interface StudioPublisher {
@@ -48,6 +49,11 @@ export interface WebDraftFlowOptions {
   publisherOff?: string | null;
   /** null = CRM_WEB_FUNCTIONS_URL / CRM_WEBHOOK_SECRET missing: drafts cannot be approved. */
   approver: ApproveClient | null;
+  /**
+   * STUDIO_CUSTOMER_PAGES (settings.ts studioCustomerPagesFromEnv): customer photo pages may be requested (a request
+   * with a link) and approved (a draft with crm_web_draft_links rows). Default false - refused with the reason.
+   */
+  customerPages?: boolean;
   now?: () => Date;
   log?: (line: string) => void;
 }
@@ -89,6 +95,11 @@ export class WebDraftFlow {
     return !!this.opts.approver;
   }
 
+  /** Customer photo pages are on (STUDIO_CUSTOMER_PAGES=true): requests for a customer and their approval. */
+  get customerPages(): boolean {
+    return this.opts.customerPages === true;
+  }
+
   /**
    * Record a request and publish draft.request. Bad input throws DraftInputError (Korean). `requestId` (32 lowercase hex
    * digits) makes it idempotent - the cloud bridge derives one from the screen's request id (kit 0.11.0 STUDIO_REQUEST):
@@ -99,9 +110,10 @@ export class WebDraftFlow {
    * older ones, so a request is refused while the site has an open request (WebDraftRepository.openRequests) that it
    * would replace for someone else - a customer's page request behind any other open request (another customer's, or
    * an admin / CLI one), an admin / CLI request behind a customer's. Only the same customer's newer request replaces
-   * that customer's own.
+   * that customer's own. A request for a customer is refused while customer pages are off (STUDIO_CUSTOMER_PAGES).
    */
   async request(p: { reason: string; ref: unknown; requestedBy: string; requestId?: string; link?: DraftLink | null }): Promise<RequestResult> {
+    if (p.link && !this.customerPages) throw new DraftInputError(CUSTOMER_PAGES_OFF_TEXT);
     if (!this.opts.publisher) throw new DraftInputError(this.requestOffText!);
     if (!(REASONS as readonly string[]).includes(p.reason)) throw new DraftInputError(`사유는 ${REASONS.join(" · ")} 중 하나입니다`);
     const c = checkRef(p.ref);
@@ -176,11 +188,15 @@ export class WebDraftFlow {
 
   /**
    * Approve a ready draft with the approver's e-mail and key (sent once to the web, kept nowhere). On 200 the row is
-   * released and draft.released is published; a refusal or an error is recorded by its code.
+   * released and draft.released is published; a refusal or an error is recorded by its code. A draft requested for a
+   * customer is not approved while customer pages are off (nothing goes to the web).
    */
   async approve(requestId: string, input: { approverEmail: string; approvalKey: string }): Promise<ApproveOutcome> {
     const bad = approveInputError(input);
     if (bad) return { ok: false, refusal: "input", message: bad, row: await this.drafts.get(requestId) };
+    if (!this.customerPages && (await this.drafts.linksOf(requestId)).length) {
+      return { ok: false, refusal: "input", message: CUSTOMER_PAGES_APPROVE_OFF, row: await this.drafts.get(requestId) };
+    }
     if (!this.opts.approver) {
       return { ok: false, refusal: "input", message: "웹 함수 주소 · CRM_WEBHOOK_SECRET 이 없어 승인할 수 없습니다 (sudo g9crm cred set web)", row: await this.drafts.get(requestId) };
     }

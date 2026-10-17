@@ -56,6 +56,9 @@
 #                              web-key = 웹 승인키 승인을 발송 승인으로 봄, 수신 동의는 다시 확인)
 #   web-sync                   웹 게시 인계 한 번(게시 받아 오기 → 발송 계획 → 결과 알리기) — 건수만 출력
 #   studio                     웹 시안 목록(요청 번호 · 상태 · 사유 · 사진 폴더/재고번호 · 미리보기/운영 주소) — DB 만 읽음
+#   studio pages [on|off]      고객 사진 페이지(화면의 [사진 페이지 요청] · 관리 화면의 고객 시안 승인) 켬 · 끔
+#                              (studio-pages.env) — 없으면 지금 상태. 기본은 꺼짐: 지금 STUDIO 는 공개 홍보 사이트 하나에
+#                              배포(덮어쓰기 · 자동 게시) · 경매장 사진 없음 — on 은 그 한계 네 가지를 보여 주고 yes 를 받음
 #   studio-sync                웹 시안 한 번(MQ /studio 연결 · crm.studio 에 쌓인 알림 받기 · 못 보낸 요청 다시 보내기) — 건수만
 #                              (요청: 화면의 [사진 페이지 요청] 또는 관리 화면 '웹 시안' · 승인: 관리 화면 '웹 시안'에서만 —
 #                              승인키는 웹 함수로 한 번만 가고 MQ · 파일 · 로그에 남지 않음)
@@ -120,8 +123,9 @@ TG_PREV_MARK="$CRM_ROOT/.tg-webhook-prev"
 #                     CRM_WEB_POSTS_APPROVAL (crm | web-key) ·          web-sync · web-approval · web-posts
 #                     CRM_WEB_POSTS_HANDOFF (on | off - web-posts)
 # Public, non-secret: $ETC_DIR/crm.env (CRM_WEBHOOK_MODE · CRM_PUBLIC_URL …) and $ETC_DIR/wa-app.env (WA_APP_ID · WA_ES_CONFIG_ID);
-# $ETC_DIR/erp.env (ERP_DRIVE_FOLDER — erp drive) and $ETC_DIR/tg-send.env (TG_SEND_ENABLED — tg send), which the setup
-# keeps (it rewrites crm.env only): the units load them after crm.env.
+# $ETC_DIR/erp.env (ERP_DRIVE_FOLDER — erp drive), $ETC_DIR/tg-send.env (TG_SEND_ENABLED — tg send) and
+# $ETC_DIR/studio-pages.env (STUDIO_CUSTOMER_PAGES — studio pages; sync and admin only), which the setup keeps (it
+# rewrites crm.env only): the units load them after crm.env.
 
 # KEY=VALUE lines into the environment, without shell expansion (the same files systemd reads).
 load_env() {
@@ -239,26 +243,88 @@ env_value() { [ -r "$1" ] && sed -n "s/^$2=//p" "$1" | head -1 || true; }
 
 # [STUDIO] from the studio service's status file (MQ /studio state and the web drafts - STUDIO pages - by status, counts
 # only; rewritten every 30 s, so older than 10 minutes = the service stopped writing it). Strings from the file are
-# printed without control characters.
+# printed without control characters. The first line ends with the customer pages switch (studio pages - kit 0.11.0);
+# while it is off, a line says why and how it comes on.
 studio_status() {
+  local p
+  p=" · 고객 사진 페이지 $(studio_pages_label)"
+  studio_mq_status "$p"
+  if ! studio_pages_on; then
+    echo "  고객 사진 페이지 꺼짐 — 지금 STUDIO 는 공개 홍보 사이트를 덮어쓰고 자동 게시됨 · 경매장 사진 없음: 화면의 [사진 페이지 요청]은 VM 이 거절, 관리 화면에서 고객 시안은 승인 안 함 (STUDIO 쪽 변경 뒤 sudo g9crm studio pages on)"
+  fi
+}
+studio_mq_status() {  # studio_mq_status <suffix of the [STUDIO] line>
   local at t
-  if [ ! -s "$CREDS/mq.env" ]; then echo "[STUDIO] 꺼짐 — MQ 접속 정보 없음 (Cloud Shell 에서 bootstrap.sh 다시 실행 — MQ /studio 와 접속 정보를 옮김)"; return 0; fi
-  if [ ! -s "$STUDIO_STATUS_FILE" ]; then echo "[STUDIO] 상태 파일 없음 — g9-crm-studio 가 꺼져 있거나 시작 중 (sudo g9crm restart · sudo g9crm log studio)"; return 0; fi
+  if [ ! -s "$CREDS/mq.env" ]; then echo "[STUDIO] 꺼짐 — MQ 접속 정보 없음 (Cloud Shell 에서 bootstrap.sh 다시 실행 — MQ /studio 와 접속 정보를 옮김)$1"; return 0; fi
+  if [ ! -s "$STUDIO_STATUS_FILE" ]; then echo "[STUDIO] 상태 파일 없음 — g9-crm-studio 가 꺼져 있거나 시작 중 (sudo g9crm restart · sudo g9crm log studio)$1"; return 0; fi
   at="$(jq -r '.written_at // empty' "$STUDIO_STATUS_FILE" 2>/dev/null || true)"
   t="$(date -d "$at" +%s 2>/dev/null || true)"
-  if [ -z "$at" ] || ! [[ "$t" =~ ^[0-9]+$ ]]; then echo "[STUDIO] 상태 파일을 읽지 못했습니다 — sudo g9crm log studio"; return 0; fi
-  if [ "$(( $(date +%s) - t ))" -gt 600 ]; then echo "[STUDIO] 상태 파일이 오래됨($(kst "$at")) — g9-crm-studio 가 멈춤? (sudo g9crm log studio)"; return 0; fi
-  jq -r '
+  if [ -z "$at" ] || ! [[ "$t" =~ ^[0-9]+$ ]]; then echo "[STUDIO] 상태 파일을 읽지 못했습니다 — sudo g9crm log studio$1"; return 0; fi
+  if [ "$(( $(date +%s) - t ))" -gt 600 ]; then echo "[STUDIO] 상태 파일이 오래됨($(kst "$at")) — g9-crm-studio 가 멈춤? (sudo g9crm log studio)$1"; return 0; fi
+  jq -r --arg pages "$1" '
     def n: if type == "number" and . >= 0 then floor else 0 end;
     def text($max): tostring | gsub("[[:cntrl:]]"; " ") | .[0:$max];
     (.studio.mq // {}) as $m | (.studio.drafts // {}) as $d
-    | "[STUDIO] 웹 시안 MQ \($m.state // "?" | text(24)) · \($m.target // "?" | text(160)) · 받음 \($m.received | n) · 형식 오류 \($m.invalid | n) · 처리 오류 \($m.handler_errors | n) · 보냄 \($m.published | n)",
+    | "[STUDIO] 웹 시안 MQ \($m.state // "?" | text(24)) · \($m.target // "?" | text(160)) · 받음 \($m.received | n) · 형식 오류 \($m.invalid | n) · 처리 오류 \($m.handler_errors | n) · 보냄 \($m.published | n)\($pages)",
       "  요청 중 \(($d.requested | n) + ($d.started | n) + ($d.data_received | n)) · 승인 대기 \($d.ready | n) · 실패 \($d.failed | n) · 배포됨 \($d.released | n) · 승인 안 됨 \($d.approve_failed | n) · 대체됨 \($d.superseded | n)",
       "  (요청: 화면 발송 승인 카드의 [사진 페이지 요청] · 관리 화면 웹 시안 — 승인: 관리 화면 웹 시안에서 승인키로만)",
       (if ($m.last_error // null) != null then "  최근 오류: \($m.last_error | text(160))" else empty end)
-  ' "$STUDIO_STATUS_FILE" 2>/dev/null || echo "[STUDIO] 상태 파일을 읽지 못했습니다 — sudo g9crm log studio"
+  ' "$STUDIO_STATUS_FILE" 2>/dev/null || echo "[STUDIO] 상태 파일을 읽지 못했습니다 — sudo g9crm log studio$1"
   local w; w="$(env_value "$CREDS/web.env" CRM_WEB_FUNCTIONS_URL)"
   [ -n "$w" ] || echo "  승인 꺼짐 — 웹 함수 주소 · CRM_WEBHOOK_SECRET 없음 (sudo g9crm cred set web)"
+}
+
+# STUDIO_CUSTOMER_PAGES as the bridge and the admin screen see it: $ETC_DIR/studio-pages.env (`studio pages on|off`,
+# kept by the setup); no file = false. The CRM reads only true or 1 as on (studio/settings.ts studioCustomerPagesFromEnv).
+studio_pages_value() {
+  local v=""
+  if [ -r "$ETC_DIR/studio-pages.env" ]; then v="$(sed -n 's/^STUDIO_CUSTOMER_PAGES=//p' "$ETC_DIR/studio-pages.env" | tail -n 1)"; fi
+  printf '%s' "${v:-false}"
+}
+studio_pages_on() { case "$(studio_pages_value | tr 'A-Z' 'a-z')" in true|1) return 0 ;; *) return 1 ;; esac; }
+studio_pages_label() {
+  if studio_pages_on; then echo 켜짐; return 0; fi
+  case "$(studio_pages_value | tr 'A-Z' 'a-z')" in false|0) echo 꺼짐 ;; *) echo "꺼짐(값이 이상함 — sudo g9crm studio pages off)" ;; esac
+}
+
+# $ETC_DIR/studio-pages.env (0644 root, kept across setup runs): STUDIO_CUSTOMER_PAGES=true|false, written next to it and
+# renamed
+studio_pages_write() {
+  install -d -m 755 "$ETC_DIR"
+  printf '# G9 CRM — 고객 사진 페이지(STUDIO 요청 · 고객 시안 승인), written by sudo g9crm studio pages (setup keeps it)\nSTUDIO_CUSTOMER_PAGES=%s\n' "$1" > "$ETC_DIR/studio-pages.env.new"
+  chmod 644 "$ETC_DIR/studio-pages.env.new"; mv -f "$ETC_DIR/studio-pages.env.new" "$ETC_DIR/studio-pages.env"
+}
+
+# studio pages [on|off] (kit 0.11.0): customer photo pages - the screen's [사진 페이지 요청] (STUDIO_REQUEST) and the admin
+# screen's approval of a draft requested for a customer. Off by default: today's STUDIO contract g9-studio/1 has one
+# target, the public promo site; on shows its four limits and takes a typed yes. Both restart the bridge and the admin
+# screen (the two that read it). Pages already released keep their link checks either way.
+studio_pages() {
+  local v yes
+  case "$#:${1:-}" in
+    0:)
+      v="$(studio_pages_value)"
+      echo "고객 사진 페이지: $(studio_pages_label) (STUDIO_CUSTOMER_PAGES=${v//[[:cntrl:]]/?} — $ETC_DIR/studio-pages.env)"
+      if studio_pages_on; then echo "끄기: sudo g9crm studio pages off"
+      else echo "꺼져 있으면 화면의 [사진 페이지 요청]을 VM 이 거절하고 관리 화면 '웹 시안'에서 고객에게 요청된 시안은 승인하지 않습니다 — 켜기: sudo g9crm studio pages on (STUDIO 쪽 변경 뒤)"; fi ;;
+    1:on)
+      echo "고객 사진 페이지를 켜기 전에 — 지금 STUDIO(계약 g9-studio/1)의 한계 네 가지:"
+      echo "  1. 배포 대상이 공개 홍보 사이트(g9-promo) 하나뿐입니다 — 고객 페이지를 승인하면 공개 홍보 사이트의 재고 부분이 그 고객의 차량으로 바뀝니다"
+      echo "  2. 승인하면 웹 설정에서 켜 둔 채널(Facebook · Instagram)에 바로 자동 게시됩니다 (WhatsApp 게시는 CRM 이 광고로 보내지 않음)"
+      echo "  3. 사진 페이지 주소는 모두 사이트 첫 주소 하나입니다 — 새 배포가 앞서 고객에게 보낸 링크의 내용을 바꾸고, 앞서 배포한 페이지의 링크는 더 보낼 수 없습니다(한 번에 한 고객)"
+      echo "  4. VIS 로 요청한 페이지에는 경매장 사진(K Car · 오토벨)이 없습니다 — G9 가 직접 찍어 승인한 사진만 들어가고, 사진이 없는 페이지는 보낼 수 없습니다"
+      echo "STUDIO 쪽이 바뀌었거나 위 한계를 알고 쓰려면 yes 를 입력하세요"
+      yes=""; read -r -p "> " yes || true
+      if [ "$yes" != yes ]; then echo "그만뒀습니다 — 바꾼 것 없음 (고객 사진 페이지 $(studio_pages_label))"; exit 2; fi
+      studio_pages_write true
+      echo "고객 사진 페이지를 켰습니다(STUDIO_CUSTOMER_PAGES=true) — 화면의 [사진 페이지 요청] · 관리 화면 '웹 시안'의 고객 시안 승인(공개 사이트 교체 · 자동 게시 확인 체크)"
+      restart_enabled g9-crm-sync g9-crm-admin ;;
+    1:off)
+      studio_pages_write false
+      echo "고객 사진 페이지를 껐습니다(STUDIO_CUSTOMER_PAGES=false) — 화면의 [사진 페이지 요청]은 VM 이 거절하고, 관리 화면 '웹 시안'에서 고객에게 요청된 시안은 승인하지 않습니다. 이미 배포한 페이지의 링크(T11)는 지금처럼 검사를 거쳐 보낼 수 있습니다"
+      restart_enabled g9-crm-sync g9-crm-admin ;;
+    *) echo "sudo g9crm studio pages [on|off]   (없으면 지금 상태)"; exit 2 ;;
+  esac
 }
 
 # [정형 문구] (kit 0.11.0): the types in use and those waiting for approval, from the summary line `crm templates list`
@@ -1360,12 +1426,14 @@ case "${1:-}" in
     web_posts_on || { echo "웹 게시 인계가 꺼져 있습니다 — 켜기: sudo g9crm web-posts on"; exit 2; }
     crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" "$CREDS/web.env" -- web-posts --once ;;
   studio)
-    crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- studio status ;;
+    if [ "${2:-}" = pages ]; then shift 2; studio_pages "$@"
+    elif [ "$#" -gt 1 ]; then echo "sudo g9crm studio · sudo g9crm studio pages [on|off]"; exit 2
+    else crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- studio status; fi ;;
   studio-sync)
     [ -s "$CREDS/mq.env" ] || { echo "MQ 접속 정보가 없습니다 — Cloud Shell 에서 bootstrap.sh 를 다시 실행하세요"; exit 1; }
     crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" "$CREDS/mq.env" -- studio events --once ;;
   templates) shift; templates_cmd "$@" ;;
-  sync) crm_with "$ETC_DIR/crm.env" "$ETC_DIR/erp.env" "$ETC_DIR/tg-send.env" "$CREDS/db.env" "$CREDS/mq.env" -- cloud-sync --once ;;
+  sync) crm_with "$ETC_DIR/crm.env" "$ETC_DIR/erp.env" "$ETC_DIR/tg-send.env" "$ETC_DIR/studio-pages.env" "$CREDS/db.env" "$CREDS/mq.env" -- cloud-sync --once ;;
   migrate) crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- migrate ;;
   version) echo "키트 $(cat "$CRM_ROOT/.kit_version" 2>/dev/null || echo 기록 없음) · crm $(crm_with "$ETC_DIR/crm.env" -- version 2>/dev/null || echo ?)" ;;
   ""|-h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d' ;;

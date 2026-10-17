@@ -99,6 +99,7 @@ import {
 } from "../messages/templates.js";
 import { KOLON_RE, STUDIO_REQUEST_ID_RE } from "../studio/contract.js";
 import { DraftInputError, type WebDraftFlow } from "../studio/flow.js";
+import { CUSTOMER_PAGES_OFF_TEXT } from "../studio/settings.js";
 import { buildTemplates, buildWebPages, type CloudTemplates, type CloudWebPages } from "./templates.js";
 import { kstDayStart, manualLabels, type LabelDraft } from "../admin/messages.js";
 import { BuyerLinkError, confirmTgContact, dismissTgContact, isBuyerCode, linkCustomer, relinkBuyers, relinkChanged, relinkLine, telegramCustomerForBuyer, tgUserIdText, unlinkCustomer } from "../buyers/link.js";
@@ -460,6 +461,8 @@ export interface BuildStateOptions {
   telegramSend?: boolean;
   /** ERP_DRIVE_FOLDER is set (buyers.json erp.configured). */
   erpConfigured?: boolean;
+  /** STUDIO_CUSTOMER_PAGES of this VM (web_pages.json customer_pages - the screen's [사진 페이지 요청]). */
+  customerPages?: boolean;
 }
 
 /** The state files as objects, without uploading anything (the bridge and the Apps Script test use it). */
@@ -533,7 +536,7 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
   const buyers = await buildBuyers(db, now, { telegramSend, erpConfigured: opts.erpConfigured === true });
   // the boilerplate types in use and the STUDIO pages requested for customers (kit 0.11.0)
   const templates = await buildTemplates(db, now);
-  const web_pages = await buildWebPages(db, now);
+  const web_pages = await buildWebPages(db, now, { customerPages: opts.customerPages === true });
   const active = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM crm_deals WHERE status IN ('open', 'hold')");
   return {
     summary: {
@@ -1011,7 +1014,7 @@ export interface CloudBridgeOptions {
 }
 
 /** What the bridge needs of studio/flow.ts WebDraftFlow. */
-export type StudioRequester = Pick<WebDraftFlow, "canRequest" | "requestOffText" | "sendingOffText" | "request">;
+export type StudioRequester = Pick<WebDraftFlow, "canRequest" | "requestOffText" | "sendingOffText" | "customerPages" | "request">;
 
 export class CloudBridge {
   readonly crm: CrmRepository;
@@ -1063,7 +1066,8 @@ export class CloudBridge {
     }
     const tests = await this.loadTests();
     const state = await buildCloudState(this.db, {
-      now: this.now, inquiries: this.inquiries, tests, telegramSend: this.telegramSend, erpConfigured: !!this.opts.erp, ...(this.opts.kitVersion ? { kitVersion: this.opts.kitVersion } : {}),
+      now: this.now, inquiries: this.inquiries, tests, telegramSend: this.telegramSend, erpConfigured: !!this.opts.erp, customerPages: this.opts.studio?.customerPages === true,
+      ...(this.opts.kitVersion ? { kitVersion: this.opts.kitVersion } : {}),
     });
     report.pending_approvals = state.summary.counts.pending_approvals;
     report.messages = state.messages.messages.length;
@@ -1489,10 +1493,14 @@ export class CloudBridge {
       page = await pageLink(this.db, req.web_draft_id, id, now);
       values.page_url = page.live_url;
     }
-    // the VM's render counts; a different text from the screen is an edit, checked the same way
+    // the VM's render counts; a different text from the screen is an edit, checked the same way. The screen fills
+    // {{buyer_name}} only with the ERP buyer's name and otherwise leaves the slot to the VM (TEMPLATES-8): an edit may
+    // keep that slot, which gets the name the VM put in its own render
     const rendered = renderTemplate(t, lang, values);
-    const edited = req.body !== undefined && req.body !== rendered.trim();
-    const body = edited ? req.body! : rendered;
+    const screen = req.body !== undefined && vars.includes("buyer_name") && values.buyer_name ? req.body.replaceAll("{{buyer_name}}", values.buyer_name) : req.body;
+    const edited = screen !== undefined && screen !== rendered.trim();
+    const body = edited ? screen! : rendered;
+    if (edited && textLen(body) > MAX_DRAFT_CHARS) throw new Refused(`메시지는 ${MAX_DRAFT_CHARS}자까지입니다 (VM 이 넣은 이름까지)`);
     // G9's account goes out only as the VM wrote it (the screen does not offer the edit either)
     if (edited && vars.includes("g9_bank")) throw new Refused("G9 계좌가 든 유형은 고칠 수 없습니다 — VM 이 만든 글 그대로 보냅니다");
     if (edited && body.includes("{{")) throw new Refused("고친 문구에 채우지 않은 자리({{)가 있습니다");
@@ -1540,11 +1548,16 @@ export class CloudBridge {
    * request makes no second page; crm_web_draft_links (written with the request row) says whom it is for, and the site
    * takes one customer's page at a time (flow.request - the web keeps one CRM draft per site in review). Without the MQ
    * /studio settings: refused with what to set up. Only for a Telegram customer: the page link goes only as T11 to the
-   * customer it was requested for.
+   * customer it was requested for. Off by default (kit 0.11.0, STUDIO_CUSTOMER_PAGES - studio/settings.ts): today's
+   * g9-studio/1 releases every page as the public promo site (its stock section replaced, its Facebook / Instagram posts
+   * queued, earlier links changed) and a VIS request carries no auction photo - refused with that reason until the owner
+   * turns customer pages on after the STUDIO side changes.
    */
   private async studioRequest(req: CloudRequest, by: string): Promise<void> {
     const flow = this.opts.studio ?? null;
-    if (!flow || !flow.canRequest) throw new Refused(flow?.sendingOffText ?? STUDIO_NOT_CONFIGURED);
+    if (!flow) throw new Refused(STUDIO_NOT_CONFIGURED);
+    if (!flow.customerPages) throw new Refused(CUSTOMER_PAGES_OFF_TEXT);
+    if (!flow.canRequest) throw new Refused(flow.sendingOffText ?? STUDIO_NOT_CONFIGURED);
     const customer = await this.crm.getCustomer(req.customer_id!);
     if (!customer) throw new Refused("고객이 없습니다");
     // the page link goes only as T11 to the Telegram customer it was requested for: nothing to release for anyone else

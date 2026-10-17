@@ -17,6 +17,7 @@ import { APPROVING_STALE_MS, type DraftStatus, type WebDraftRow } from "../stora
 import { approveResultText } from "../studio/approve.js";
 import { MAX_STOCK_IDS, REASONS, draftRefText, photoPrefixInput, splitStockIds, type DraftReason } from "../studio/contract.js";
 import { DraftInputError, type WebDraftFlow } from "../studio/flow.js";
+import { CUSTOMER_PAGES_APPROVE_OFF } from "../studio/settings.js";
 import { readForm, safeEqual, send } from "./http.js";
 import { kst } from "./messages.js";
 import { ADMIN_CSS, adminNav, esc, type NavLink } from "./page.js";
@@ -143,6 +144,8 @@ const SILENT_HINT = "STUDIO VM · 수집기 · MQ 를 확인하세요. CRM 쪽 �
  * approveReviewed). Every page's address is the site's own (liveUrl), so the links already sent to customers show this
  * page from then on too - the CRM cannot change a link already sent (a per-request address needs STUDIO). The approver
  * checks a box for it (confirm_public); the CRM does not hand its WhatsApp post on as an ad (web/handoff.ts customer-page).
+ * Kit 0.11.0: customer pages are off by default (STUDIO_CUSTOMER_PAGES - studio/settings.ts); while off, such a draft
+ * shows the reason instead of the approval form and its approval is refused (409).
  */
 export const CUSTOMER_PAGE_WARN =
   "고객 1:1 사진 페이지로 요청한 시안입니다 — 웹에는 사이트마다 운영 페이지가 하나뿐이고 사진 페이지의 주소는 모두 사이트 첫 주소 하나라, 승인하면 공개 홍보 사이트(g9-promo)와 앞서 다른 고객에게 보낸 사진 페이지 링크가 모두 다음 배포까지 이 차량들만 보여 주는 페이지로 바뀌고, 웹 설정에서 켜 둔 채널(Facebook · Instagram)에 바로 자동 게시됩니다(WhatsApp 게시는 CRM 이 광고로 보내지 않음). 앞서 배포한 사진 페이지의 링크는 더 보낼 수 없게 됩니다.";
@@ -161,6 +164,8 @@ export interface WebDraftsPageInput {
   /** Sending switched off on purpose (WebDraftFlow.sendingOffText), shown instead of the form. */
   requestOff?: string | null;
   canApprove: boolean;
+  /** STUDIO_CUSTOMER_PAGES (default off): customer photo pages - the screen's requests and their approval here. */
+  customerPages?: boolean;
   now: Date;
   nav?: readonly NavLink[] | null;
   message?: string | null;
@@ -216,6 +221,7 @@ ${rows}
     </tbody>
   </table></div>
   ${p.canApprove ? "" : '<p class="muted">웹 함수 주소 · CRM_WEBHOOK_SECRET 이 없어 이 화면에서 승인할 수 없습니다 (sudo g9crm cred set web).</p>'}
+  <p class="muted" data-customer-pages="${p.customerPages === true ? "on" : "off"}">${esc(p.customerPages === true ? "고객 사진 페이지: 켜짐 — 화면의 [사진 페이지 요청] 시안도 여기서 승인합니다(공개 사이트 교체 · 자동 게시 확인 체크). 끄기: sudo g9crm studio pages off" : `고객 사진 페이지: 꺼짐(기본) — ${CUSTOMER_PAGES_APPROVE_OFF}`)}</p>
 </section>
 ${FOOT}`;
 }
@@ -234,6 +240,8 @@ export interface WebDraftDetailInput {
   othersInProgress?: number;
   /** The customers the draft is a 1:1 page for (crm_web_draft_links); empty for an admin / CLI request. */
   customers?: ReadonlyArray<{ customer_id: string; name: string | null }>;
+  /** STUDIO_CUSTOMER_PAGES (default off): a customer's draft is approved only while it is on. */
+  customerPages?: boolean;
 }
 
 export function renderWebDraft(p: WebDraftDetailInput): string {
@@ -241,6 +249,7 @@ export function renderWebDraft(p: WebDraftDetailInput): string {
   const c = d.counts;
   const customers = p.customers ?? [];
   const noPhotos = customers.length > 0 && typeof c.photos === "number" && c.photos === 0;
+  const pagesOff = customers.length > 0 && p.customerPages !== true;
   const expired = d.expire_time !== null && Date.parse(d.expire_time) < p.now.getTime();
   const stuck = stuckApproving(d, p.now);
   const others = p.othersInProgress ?? 0;
@@ -283,7 +292,9 @@ export function renderWebDraft(p: WebDraftDetailInput): string {
   const steps = d.events.map((e) => `<li>${esc(EVENT_TEXT[e.type] ?? e.type)} — ${esc(kst(e.at, p.now))} KST</li>`).join("");
   // an "approving" row left for 5 minutes may be approved again (WebDraftRepository.claimApproval allows it)
   const canTry = d.status === "ready" || d.status === "approve_failed" || stuck;
-  const approve = canTry && noPhotos
+  const approve = canTry && pagesOff
+    ? `<section class="card"><p class="banner err" data-customer-pages-off>${esc(CUSTOMER_PAGES_APPROVE_OFF)}</p></section>`
+    : canTry && noPhotos
     ? `<section class="card"><p class="banner err">${esc(NO_PHOTOS_REFUSED)}</p></section>`
     : canTry
     ? p.canApprove
@@ -333,14 +344,14 @@ export function webDraftRoutes(
   now: () => Date = () => new Date(),
 ): (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean> {
   const list = async (res: ServerResponse, status: number, extra: Partial<WebDraftsPageInput> = {}) =>
-    send(res, status, renderWebDrafts({ drafts: await flow.drafts.list(50), csrf, canRequest: flow.canRequest, requestOff: flow.sendingOffText, canApprove: flow.canApprove, now: now(), nav: await nav(WEB_DRAFT_PATHS.page), ...extra }));
+    send(res, status, renderWebDrafts({ drafts: await flow.drafts.list(50), csrf, canRequest: flow.canRequest, requestOff: flow.sendingOffText, canApprove: flow.canApprove, customerPages: flow.customerPages, now: now(), nav: await nav(WEB_DRAFT_PATHS.page), ...extra }));
   const detail = async (res: ServerResponse, status: number, draft: WebDraftRow, extra: Partial<WebDraftDetailInput> = {}) =>
     send(
       res,
       status,
       renderWebDraft({
         draft, csrf, canApprove: flow.canApprove, now: now(), nav: await nav(WEB_DRAFT_PATHS.page), othersInProgress: othersInProgress(await flow.drafts.list(50), draft.request_id),
-        customers: await flow.drafts.linksOf(draft.request_id), ...extra,
+        customers: await flow.drafts.linksOf(draft.request_id), customerPages: flow.customerPages, ...extra,
       }),
     );
 
@@ -399,8 +410,13 @@ export function webDraftRoutes(
         await detail(res, 403, draft, { error: "화면을 새로 고친 뒤 다시 시도해 주세요", approverEmail });
         return true;
       }
-      // a customer's 1:1 page: never without a photo (it could not be sent), and only with the public-site box checked
+      // a customer's 1:1 page: only while customer pages are on (STUDIO_CUSTOMER_PAGES), never without a photo (it could
+      // not be sent), and only with the public-site box checked
       if ((await flow.drafts.linksOf(id)).length) {
+        if (!flow.customerPages) {
+          await detail(res, 409, draft, { error: CUSTOMER_PAGES_APPROVE_OFF, approverEmail });
+          return true;
+        }
         if (typeof draft.counts.photos === "number" && draft.counts.photos === 0) {
           await detail(res, 409, draft, { error: NO_PHOTOS_REFUSED, approverEmail });
           return true;

@@ -106,7 +106,7 @@ import { ApproveClient } from "./studio/approve.js";
 import { REASONS, draftRefText, photoPrefixInput, splitStockIds } from "./studio/contract.js";
 import { DraftInputError, WebDraftFlow } from "./studio/flow.js";
 import { eventHandler, runStudioLoop, studioClientFromEnv, studioLine, writeStudioStatus } from "./studio/service.js";
-import { approveConfigFromEnv, STUDIO_OFF_TEXT, studioSendingEnabled } from "./studio/settings.js";
+import { approveConfigFromEnv, STUDIO_OFF_TEXT, studioCustomerPagesFromEnv, studioSendingEnabled } from "./studio/settings.js";
 import type { StudioMqClient } from "./studio/client.js";
 import { STATUS_TEXT } from "./admin/web-drafts.js";
 import { TemplateError, templatesCommand } from "./messages/templates.js";
@@ -194,7 +194,9 @@ commands:
                                   CRM_X5_URL = X5 lot lookup (POST /x5/lots, Google ID token); CRM_MQ_STATUS_FILE =
                                   JSON status for g9crm status. Buyers (0.10.0): ERP_DRIVE_FOLDER = the ERP day-close
                                   ledger folder (imported when due or on ERP_SYNC; state/buyers.json), buyer links
-                                  re-applied every 5 min; TG_SEND_ENABLED=true allows Telegram drafts and approvals
+                                  re-applied every 5 min; TG_SEND_ENABLED=true allows Telegram drafts and approvals;
+                                  STUDIO_CUSTOMER_PAGES=true allows customer photo page requests (default off - the
+                                  admin screen then approves no customer's draft either)
   mq-check [--release R] [--lane interactive|batch] [--timeout S]
                                   one X2 -> X3 round trip over CRM_AMQP_URL: TLS + login, crm.search.reply (passive),
                                   a minimal X2 (random draw, k 1, no customer) -> "worker answered in N ms" / AAA
@@ -782,7 +784,7 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
     ticker = setInterval(writeStatus, 10_000);
     ticker.unref();
     const searchLine = [live ? `MQ ${live.target}` : null, aaa ? `gs://${aaaBucket}/norm/ (시험 대역${live ? ", 대신" : ""})` : null].filter(Boolean).join(" → ") || "연결 전";
-    console.log(`cloud-sync: gs://${bucket} every ${interval} s, approvers ${approvers.length}, AAA ${searchLine}, X5 ${x5 ? x5.url : "꺼짐"}, ERP 원장 ${erp ? "Drive" : "꺼짐"}, Telegram 발송 ${telegramSend ? "켜짐" : "꺼짐"}, 사진 페이지 ${studioClient ? "요청 가능" : "요청 꺼짐"} (Ctrl+C to stop)`);
+    console.log(`cloud-sync: gs://${bucket} every ${interval} s, approvers ${approvers.length}, AAA ${searchLine}, X5 ${x5 ? x5.url : "꺼짐"}, ERP 원장 ${erp ? "Drive" : "꺼짐"}, Telegram 발송 ${telegramSend ? "켜짐" : "꺼짐"}, 고객 사진 페이지 ${!studio.flow.customerPages ? "꺼짐" : studioClient ? "요청 가능" : "켜짐 · MQ 없음"} (Ctrl+C to stop)`);
     await runCloudSyncLoop(bridge, { intervalSeconds: interval, signal: stop.signal, log: passLog });
     return 0;
   } finally {
@@ -894,7 +896,10 @@ function adminDraftFlow(db: Db, env: NodeJS.ProcessEnv): { flow: WebDraftFlow; c
   } catch (err) {
     notes.push(`승인 꺼짐(${(err as Error).message})`);
   }
-  return { flow: new WebDraftFlow(db, { publisher: client, publisherOff: sending ? null : STUDIO_OFF_TEXT, approver }), client, note: notes.join(" · ") };
+  // customer photo pages (STUDIO_REQUEST and the approval of a customer's draft): off unless studio-pages.env says true
+  const customerPages = studioCustomerPagesFromEnv(env);
+  notes.push(`고객 사진 페이지 ${customerPages ? "켜짐" : "꺼짐(sudo g9crm studio pages on)"}`);
+  return { flow: new WebDraftFlow(db, { publisher: client, publisherOff: sending ? null : STUDIO_OFF_TEXT, approver, customerPages }), client, note: notes.join(" · ") };
 }
 
 interface StudioArgs {
