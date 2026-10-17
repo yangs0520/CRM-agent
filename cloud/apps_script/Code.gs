@@ -10,16 +10,20 @@
  *                          · CRM 이 쓴 메시지(초안 · 제시 · 발송 상태) · 채널별 발송 켜짐(channels)
  *   state/buyers.json      ERP 바이어 전체(키트 0.10.0 — ERP 일 마감 원장의 읽기 전용 거울): 바이어 정보 · 계약 내역 · 대차 합계 · 이어진 고객
  *                          · Telegram 연락처 후보 · ERP 원장 · 회사 Telegram 계정 상태
+ *   state/templates.json   사용 중인 정형 문구(키트 0.11.0): 유형 · 판 · 목적 · 언어(ko · en) · 본문 · 변수 사양 — 개인정보 없음
+ *   state/web_pages.json   고객에게 이어진 STUDIO 사진 페이지(키트 0.11.0, 최근 30일): 상태 · 주소 · 차량 · 사진 수 — 승인키 · 승인자 · 미리보기 주소 없음
  *   state/tests/<id>.json  문의 시험 결과 하나(getTest) — VM 이 마지막 20건만 남김
  * 화면의 [검색]·[승인]·[반려]·[처리 상태]·[분류 저장]·[새 거래]·[단계]·[거래 수정]·[메모]·[승인 요청] → submitRequest 가 requests/<id>.json 에 요청만 올림
  *   (0.10.0: [바이어 연결]·[연결 해제]·Telegram 연락처 [연결]·[아님]·바이어 [승인 요청]·ERP [지금 불러오기]·[ERP 계약 연결])
+ *   (0.11.0: [정형 문구] → [승인 요청] · [사진 페이지 요청] · 사진 페이지 [링크 보내기] · 계좌가 든 글의 '입금 계좌 = G9 계좌 확인')
  *   → VM(crm cloud-sync)이 관리 화면과 같은 경로로 처리하고 requests/<id>.done.json(결과)을 올림 → 화면은 requestResult 로 읽음
  *   버킷에 쓸 수 있는 계정은 CRM VM 서비스 계정 · 승인자 · 프로젝트 소유자뿐(bootstrap 이 정함) — 이것이 접근 통제
  *   요청의 actor 는 이 화면이 적는 기록. VM 은 그 계정이 CRM_CLOUD_APPROVERS(설치 때 Cloud Shell 계정)에 있을 때만 처리
  * 승인해도 발송은 VM 설정(WA_SEND_ENABLED=false · TG_SEND_ENABLED)을 따릅니다 — WhatsApp 은 보내지 않고, Telegram 은 VM 에서
  *   sudo g9crm tg send on 을 한 뒤에만 회사 Telegram 계정(MTProto)으로 보냅니다(처음에는 꺼짐).
- * [승인 요청](MESSAGE_DRAFT · BUYER_TG_DRAFT)도 바로 보내지 않고 발송 승인 대기에 올립니다(WhatsApp 24시간 창 밖 · 수신 거부 고객 ·
- *   Telegram 발송 꺼짐은 VM 이 거절).
+ * [승인 요청](MESSAGE_DRAFT · BUYER_TG_DRAFT · TEMPLATE_DRAFT)도 바로 보내지 않고 발송 승인 대기에 올립니다(WhatsApp 24시간 창 밖 ·
+ *   수신 거부 고객 · Telegram 발송 꺼짐은 VM 이 거절). 정형 문구는 VM 이 ERP 값을 다시 읽어 만든 글이 보낼 글이고(화면 미리 보기는 참고),
+ *   첨부 파일(계약서 · 사진)은 키트 0.12.0 부터 — 그 전에는 attachments 가 있는 요청을 거절합니다.
  * ERP 자료(바이어 · 계약 · 대차)는 읽기만 합니다 — 고치는 곳은 ERP. 전체 번호 · Telegram 사용자 ID 는 ERP 바이어와 거기 이어진 고객만(Q91).
  *   화면은 채널(WhatsApp · Telegram)을 표시하고, 바이어에 이어지지 않은 Telegram 고객은 번호 대신 Telegram ID 끝 4자리(TG …1234)로 보여 줍니다.
  * 화면: 기본 = CRM 화면 · ?diag = 진단(버킷 연결 · 상태 파일 시각 · 버전 · 배포 주소)
@@ -27,21 +31,37 @@
  * 내부 매입 검토용 — 외부 공유 금지
  */
 var BUCKET = 'g9-crm-data-PROJECT';  // ← 설치 때 안내된 버킷 이름으로 바꾸세요
-var GS_VERSION = 'crm-0.10.0';       // 이 Code.gs 의 버전 — 화면 '요약'과 ?diag 에서 확인
+var GS_VERSION = 'crm-0.11.0';       // 이 Code.gs 의 버전 — 화면 '요약'과 ?diag 에서 확인
 var API = 'https://storage.googleapis.com/storage/v1/b/';
 var UPLOAD = 'https://storage.googleapis.com/upload/storage/v1/b/';
 var STATE_FILES = { summary: 'state/summary.json', messages: 'state/messages.json', approvals: 'state/approvals.json', inquiries: 'state/inquiries.json',
-  customers: 'state/customers.json', buyers: 'state/buyers.json' };
+  customers: 'state/customers.json', buyers: 'state/buyers.json', templates: 'state/templates.json', web_pages: 'state/web_pages.json' };
 var TESTS_PREFIX = 'state/tests/';
 /** 화면 요청 종류(계약 schema_version 1 — VM packages/agent/src/cloud/bridge.ts 와 같게) */
 var REQUEST_KINDS = ['DISPATCH_APPROVE', 'DISPATCH_REJECT', 'MESSAGE_RELABEL', 'MESSAGE_STATE', 'INQUIRY_TEST',
   'DEAL_CREATE', 'DEAL_STAGE', 'DEAL_EDIT', 'CUSTOMER_NOTE', 'MESSAGE_DRAFT',
-  'BUYER_LINK', 'BUYER_UNLINK', 'TG_CONTACT_LINK', 'TG_CONTACT_DISMISS', 'BUYER_TG_DRAFT', 'ERP_SYNC', 'DEAL_ERP_LINK'];
+  'BUYER_LINK', 'BUYER_UNLINK', 'TG_CONTACT_LINK', 'TG_CONTACT_DISMISS', 'BUYER_TG_DRAFT', 'ERP_SYNC', 'DEAL_ERP_LINK',
+  'TEMPLATE_DRAFT', 'STUDIO_REQUEST'];
 /** 바이어 · ERP 요청(키트 0.10.0) — 필드 검사는 buyerRequest_ */
 var BUYER_KINDS = ['BUYER_LINK', 'BUYER_UNLINK', 'TG_CONTACT_LINK', 'TG_CONTACT_DISMISS', 'BUYER_TG_DRAFT', 'ERP_SYNC', 'DEAL_ERP_LINK'];
 var MAX_BUYER_CODE_CHARS = 80;       // ERP 바이어 코드(crm_erp_buyers.code)
 var MAX_CONTRACT_NO_CHARS = 64;      // ERP 계약서 번호(crm_erp_contracts.contract_no)
 var TG_USER_ID_RE = /^[1-9][0-9]{0,19}$/;  // Telegram 사용자 ID(숫자만)
+/** 정형 문구(TEMPLATE_DRAFT) · STUDIO 사진 페이지(STUDIO_REQUEST) 요청(키트 0.11.0) — 필드 검사는 templateRequest_ · studioRequest_ */
+var TEMPLATE_ID_RE = /^T[0-9]{2}$/;  // 유형(crm_templates.type_id: T01 …)
+var TEMPLATE_LANGS = ['ko', 'en'];
+var MAX_TEMPLATE_VERSION = 9999;
+var MAX_ERP_VIDS = 10;               // 한 정형 문구가 참조하는 ERP 줄(crm_erp_contracts.erp_vid)
+var MAX_ERP_VID_CHARS = 80;
+var WEB_DRAFT_ID_RE = /^[0-9a-f]{32}$/;   // STUDIO 요청 번호(crm_web_drafts.request_id)
+var MANUAL_FIELDS = ['bl_no', 'vessel', 'eta'];   // 직접 입력(T08 B/L · 선명 · ETA — CRM · ERP 거울에 없는 값)
+var BL_NO_RE = /^[A-Z]{4}[0-9]{6,12}$/;
+var MAX_VESSEL_CHARS = 60;
+var VIS_RE = /^[A-HJ-NPR-Z0-9]{8}$/;  // VIN 10~17번째(@crm/contracts VIS_RE)
+var MAX_STUDIO_VIS = 50;             // STUDIO draft.request 의 재고번호 한도
+var CONTROL_RE = /[\x00-\x1f\x7f-\x9f]/;
+/** 고객에게 갈 글에서 거절하는 보이지 않는 글자(VM 의 계좌 검사와 같게): 소프트 하이픈 · 폭 0 · 방향 제어 · 단어 잇기 · BOM */
+var INVISIBLE_RE = /[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/;
 /** 메시지 분류 코드(packages/agent/src/messages/taxonomy.ts MESSAGE_LABELS 와 같게) */
 var MESSAGE_LABELS = ['inquiry.stock', 'inquiry.price', 'file.photo', 'file.video', 'doc.contract', 'doc.registration', 'doc.deregistration',
   'doc.export_declaration', 'fund.transfer', 'other.greeting', 'other.thanks', 'other.opt_out', 'other.unknown'];
@@ -127,18 +147,20 @@ function account_() {
 /* ── 화면이 부르는 함수(google.script.run) ───────────────────────────── */
 /**
  * CRM 상태 — 화면이 30초마다 부름. 바뀐 파일만 보냄
- * @param {Object=} have  화면이 가진 파일의 버킷 세대 { summary: '…', messages: '…', approvals: '…', inquiries: '…', customers: '…', buyers: '…' }
- * @return {{summary:Object, messages:Object, approvals:Object, inquiries:Object, customers:Object, buyers:Object, account:string, gs_version:string,
- *           bucket:string, files:Object, unchanged:string[], errors:Object, now:string}}
- *   summary·messages·approvals·inquiries·customers·buyers: 파일 내용(없으면 null) · unchanged 에 든 이름은 null 로 보냄 — 화면은 가진 것을 그대로 둠
+ * @param {Object=} have  화면이 가진 파일의 버킷 세대 { summary: '…', messages: '…', approvals: '…', inquiries: '…', customers: '…', buyers: '…',
+ *                        templates: '…', web_pages: '…' }
+ * @return {{summary:Object, messages:Object, approvals:Object, inquiries:Object, customers:Object, buyers:Object, templates:Object, web_pages:Object,
+ *           account:string, gs_version:string, bucket:string, files:Object, unchanged:string[], errors:Object, now:string}}
+ *   summary·messages·approvals·inquiries·customers·buyers·templates·web_pages: 파일 내용(없으면 null — templates · web_pages 는 VM 키트 0.11.0 부터)
+ *   · unchanged 에 든 이름은 null 로 보냄 — 화면은 가진 것을 그대로 둠
  *   (화면이 가진 것과 같은 세대이거나, 이번에 내용을 읽지 못함: 읽는 사이에 VM 이 새로 올렸거나 일시 오류 → 다음 갱신 때 다시)
  */
 function getState(have) {
   bucketCheck_();
   have = have || {};
   var keys = Object.keys(STATE_FILES);
-  var out = { summary: null, messages: null, approvals: null, inquiries: null, customers: null, buyers: null, account: account_(), gs_version: GS_VERSION, bucket: BUCKET,
-    files: {}, unchanged: [], errors: {}, now: new Date().toISOString() };
+  var out = { summary: null, messages: null, approvals: null, inquiries: null, customers: null, buyers: null, templates: null, web_pages: null,
+    account: account_(), gs_version: GS_VERSION, bucket: BUCKET, files: {}, unchanged: [], errors: {}, now: new Date().toISOString() };
   var metas = UrlFetchApp.fetchAll(keys.map(function (k) { return { url: metaUrl_(STATE_FILES[k]), headers: headers_(), muteHttpExceptions: true }; }));
   var need = [];
   keys.forEach(function (k, i) {
@@ -174,7 +196,9 @@ function getState(have) {
  * @param {{kind:string, dispatch_id?:string, message_id?:string, labels?:string[], state?:string, note?:string, text?:string, date?:string,
  *          customer_id?:string, deal_id?:string, title?:string, stage?:number, currency?:string, offer_amount?:number, amount?:number,
  *          paid_on?:string, proposal?:string, doc?:{kind:string, state:string}, fields?:Object, buyer_code?:string, tg_user_id?:string,
- *          contract_no?:string}} req
+ *          contract_no?:string, confirm_account?:boolean, type_id?:string, version?:number, lang?:string, erp_vids?:string[],
+ *          web_draft_id?:string, manual?:{bl_no?:string, vessel?:string, eta?:string}, body?:string, vis?:string[]}} req
+ *   DISPATCH_APPROVE: dispatch_id · confirm_account(true — 입금 계좌가 든 글을 '입금 계좌 = G9 계좌'로 확인함; 없으면 VM 이 그 글의 승인을 거절)
  *   INQUIRY_TEST: text(문의, 2,000자까지) · date(AAA 날짜 YYYY-MM-DD, 비우면 가장 최근) — 검색만, 발송 없음
  *   DEAL_CREATE: customer_id · title(차량, 120자) · stage(1~14, 기본 1) · currency · offer_amount · message_id(근거 메시지 — 처리 완료로)
  *   DEAL_STAGE: deal_id · stage · amount · paid_on(7 입금 확인 · 10 완납 확인) · proposal(3: stock|price) · doc(14: {kind, state}) · message_id
@@ -187,6 +211,11 @@ function getState(have) {
  *   BUYER_TG_DRAFT: buyer_code · text(1,000자) — 그 바이어의 Telegram 으로 보낼 메시지를 발송 승인 대기로
  *   ERP_SYNC: (값 없음) — 다음 동기화 때 ERP 원장을 바로 불러옴 · DEAL_ERP_LINK: deal_id · contract_no — 거래에 ERP 계약을 연결
  *   바이어 코드는 1 ~ 80자(제어 문자 없음), Telegram 사용자 ID 는 숫자만 — VM 이 다시 확인(없는 바이어 · 계약은 VM 이 거절)
+ *   TEMPLATE_DRAFT(키트 0.11.0): customer_id 또는 buyer_code(하나만) · type_id(T01 …) · version · lang(ko|en) · erp_vids(ERP 줄 10개까지)
+ *     · web_draft_id(사진 페이지 — STUDIO 요청 번호) · manual{bl_no, vessel, eta} · body(고친 글, 1,000자 — 안 고쳤으면 없음)
+ *     — VM 이 유형(사용 중 · 최신 판)과 값을 다시 읽어 글을 만들고 관문을 지난 것만 발송 승인 대기로
+ *   STUDIO_REQUEST(키트 0.11.0): customer_id · dispatch_id(차량 제시) · vis(VIS 1 ~ 50) — STUDIO 사진 페이지 요청(KOLON 출품은 VM 이 거절)
+ *   고객에게 갈 글(MESSAGE_DRAFT · BUYER_TG_DRAFT · TEMPLATE_DRAFT)은 보이지 않는 글자를 거절하고, attachments(첨부)는 키트 0.12.0 까지 거절
  * @return {string} 요청 번호(requestResult 로 결과 확인)
  */
 function submitRequest(req) {
@@ -214,12 +243,22 @@ function submitRequest(req) {
     gcsCreateJson_('requests/' + o.id + '.json', o);
     return o.id;
   }
+  if (kind === 'MESSAGE_DRAFT' || kind === 'BUYER_TG_DRAFT' || kind === 'TEMPLATE_DRAFT') noAttachments_(req);
   if (kind === 'DEAL_CREATE' || kind === 'DEAL_STAGE' || kind === 'DEAL_EDIT' || kind === 'CUSTOMER_NOTE' || kind === 'MESSAGE_DRAFT') {
     dealRequest_(kind, req, o);
   } else if (BUYER_KINDS.indexOf(kind) >= 0) {
     buyerRequest_(kind, req, o);
+  } else if (kind === 'TEMPLATE_DRAFT') {
+    templateRequest_(req, o);
+  } else if (kind === 'STUDIO_REQUEST') {
+    studioRequest_(req, o);
   } else if (kind === 'DISPATCH_APPROVE' || kind === 'DISPATCH_REJECT') {
     o.dispatch_id = refId_(req.dispatch_id, '발송');
+    if (kind === 'DISPATCH_APPROVE' && req.confirm_account != null) {
+      // a draft with the G9 bank account in it (approvals.json account_included): the screen's '입금 계좌 = G9 계좌 확인' tick
+      if (typeof req.confirm_account !== 'boolean') throw new Error('계좌 확인 값이 올바르지 않습니다');
+      if (req.confirm_account) o.confirm_account = true;
+    }
   } else {
     o.message_id = refId_(req.message_id, '메시지');
     if (kind === 'MESSAGE_RELABEL') {
@@ -264,7 +303,7 @@ function dealRequest_(kind, req, o) {
     var text = String(req.text == null ? '' : req.text).trim();
     if (!text) throw new Error('보낼 메시지를 입력하세요');
     if (len(text) > MAX_DRAFT_CHARS) throw new Error('메시지는 ' + MAX_DRAFT_CHARS + '자까지입니다');
-    o.text = text;
+    o.text = draftText_(text);
     return;
   }
   if (kind === 'DEAL_CREATE') {
@@ -336,7 +375,7 @@ function buyerRequest_(kind, req, o) {
     var text = String(req.text == null ? '' : req.text).trim();
     if (!text) throw new Error('보낼 메시지를 입력하세요');
     if (Array.from(text).length > MAX_DRAFT_CHARS) throw new Error('메시지는 ' + MAX_DRAFT_CHARS + '자까지입니다');
-    o.text = text;
+    o.text = draftText_(text);
   }
   if (kind === 'DEAL_ERP_LINK') {
     var id = String(req.deal_id == null ? '' : req.deal_id);
@@ -346,6 +385,94 @@ function buyerRequest_(kind, req, o) {
     if (!no || Array.from(no).length > MAX_CONTRACT_NO_CHARS || /[\x00-\x1f\x7f-\x9f]/.test(no)) throw new Error('ERP 계약서 번호가 올바르지 않습니다');
     o.contract_no = no;
   }
+}
+
+/**
+ * 정형 문구(키트 0.11.0) — VM(cloud/bridge.ts checkRequest)과 같은 검사. 화면은 참조 값만 보냄: 유형 · 판 · 언어 · ERP 줄 번호 ·
+ * 사진 페이지 번호 · 직접 입력 값. 글은 VM 이 유형과 ERP 값을 다시 읽어 만들고(화면 값은 믿지 않음), body 는 담당자가 고친 글일 때만
+ */
+function templateRequest_(req, o) {
+  var cid = req.customer_id == null || req.customer_id === '' ? '' : refId_(req.customer_id, '고객');
+  var code = req.buyer_code == null || req.buyer_code === '' ? '' : buyerCode_(req.buyer_code);
+  if (!cid === !code) throw new Error('받는 고객 또는 바이어 하나를 고르세요');
+  if (cid) o.customer_id = cid; else o.buyer_code = code;
+  var type = typeof req.type_id === 'string' ? req.type_id : '';
+  if (!TEMPLATE_ID_RE.test(type)) throw new Error('정형 문구 유형(T01 …)을 고르세요');
+  o.type_id = type;
+  var v = req.version;
+  if (typeof v !== 'number' || Math.floor(v) !== v || v < 1 || v > MAX_TEMPLATE_VERSION) throw new Error('정형 문구 판이 올바르지 않습니다');
+  o.version = v;
+  if (TEMPLATE_LANGS.indexOf(req.lang) < 0) throw new Error('언어는 ko · en 입니다');
+  o.lang = req.lang;
+  if (req.erp_vids != null) {
+    if (!Array.isArray(req.erp_vids)) throw new Error('ERP 줄이 올바르지 않습니다');
+    var vids = [];
+    req.erp_vids.forEach(function (x) {
+      if (typeof x !== 'string' || !x.trim() || Array.from(x).length > MAX_ERP_VID_CHARS || CONTROL_RE.test(x)) throw new Error('ERP 줄 번호가 올바르지 않습니다');
+      if (vids.indexOf(x) < 0) vids.push(x);
+    });
+    if (vids.length > MAX_ERP_VIDS) throw new Error('ERP 줄은 ' + MAX_ERP_VIDS + '개까지 고릅니다');
+    if (vids.length) o.erp_vids = vids;
+  }
+  if (req.web_draft_id != null && req.web_draft_id !== '') {
+    if (typeof req.web_draft_id !== 'string' || !WEB_DRAFT_ID_RE.test(req.web_draft_id)) throw new Error('사진 페이지 번호가 올바르지 않습니다');
+    o.web_draft_id = req.web_draft_id;
+  }
+  if (req.manual != null) {
+    var m = req.manual, manual = {}, n = 0;
+    if (typeof m !== 'object' || Array.isArray(m)) throw new Error('직접 입력 값이 올바르지 않습니다');
+    Object.keys(m).forEach(function (k) {
+      if (MANUAL_FIELDS.indexOf(k) < 0) throw new Error('직접 입력할 수 없는 값입니다: ' + k.slice(0, 40));
+      if (m[k] == null || m[k] === '') return;
+      var s = typeof m[k] === 'string' ? m[k].trim() : '';
+      if (k === 'bl_no' && !BL_NO_RE.test(s)) throw new Error('B/L 번호는 영문 대문자 4자 + 숫자 6 ~ 12자입니다 (예: ABCD123456)');
+      if (k === 'vessel' && (!s || Array.from(s).length > MAX_VESSEL_CHARS || /[0-9]{3}/.test(s) || CONTROL_RE.test(s))) throw new Error('선명은 ' + MAX_VESSEL_CHARS + '자까지, 숫자 3자리 연속 없이 적으세요');
+      if (k === 'eta' && !isDay_(s)) throw new Error('ETA 는 YYYY-MM-DD 로 적으세요');
+      manual[k] = s;
+      n++;
+    });
+    if (n) o.manual = manual;
+  }
+  if (req.body != null && req.body !== '') {
+    var body = typeof req.body === 'string' ? req.body.trim() : '';
+    if (!body) throw new Error('고친 글이 비어 있습니다');
+    if (Array.from(body).length > MAX_DRAFT_CHARS) throw new Error('메시지는 ' + MAX_DRAFT_CHARS + '자까지입니다');
+    if (body.indexOf('{{') >= 0) throw new Error('채우지 않은 칸({{ … }})이 남아 있습니다');
+    o.body = draftText_(body);
+  }
+}
+
+/** STUDIO 사진 페이지 요청(키트 0.11.0): 고객 · 차량 제시 · VIS 만(사진 · 출품 정보는 수집기 → STUDIO). KOLON 출품인지는 VM 이 봄 */
+function studioRequest_(req, o) {
+  o.customer_id = refId_(req.customer_id, '고객');
+  if (req.dispatch_id != null && req.dispatch_id !== '') o.dispatch_id = refId_(req.dispatch_id, '발송');
+  if (!Array.isArray(req.vis) || !req.vis.length) throw new Error('사진 페이지에 넣을 차량(VIS)을 하나 이상 고르세요');
+  if (req.vis.length > MAX_STUDIO_VIS) throw new Error('VIS 는 한 번에 ' + MAX_STUDIO_VIS + '개까지입니다');
+  var vis = [];
+  req.vis.forEach(function (x) {
+    var s = typeof x === 'string' ? x.trim().toUpperCase() : '';
+    if (!VIS_RE.test(s)) throw new Error('VIS 는 8자리입니다 (VIN 10~17번째 — 영문 대문자 · 숫자, I · O · Q 없음)');
+    if (vis.indexOf(s) < 0) vis.push(s);
+  });
+  o.vis = vis;
+}
+
+/** 고객에게 갈 글: 보이지 않는 글자(폭 0 · 방향 제어 · 소프트 하이픈)는 거절 — 계좌번호를 숨기는 데 쓰일 수 있음(VM 도 거절) */
+function draftText_(text) {
+  if (INVISIBLE_RE.test(text)) throw new Error('보이지 않는 글자(폭 0 · 방향 제어 · 소프트 하이픈)가 있습니다 — 지우고 다시 쓰세요');
+  return text;
+}
+
+/** 첨부 파일(계약서 PDF · 사진)은 키트 0.12.0 부터 — 그 전에는 비어 있지 않은 attachments 를 거절 */
+function noAttachments_(req) {
+  var a = req.attachments;
+  if (a == null || (Array.isArray(a) && !a.length)) return;
+  throw new Error('첨부 파일은 아직 보낼 수 없습니다 — 계약서 · 사진 파일은 키트 0.12.0 부터');
+}
+
+/** 달력에 있는 날 YYYY-MM-DD */
+function isDay_(d) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(Date.parse(d + 'T00:00:00Z')) && new Date(d + 'T00:00:00Z').toISOString().slice(0, 10) === d;
 }
 
 /** ERP 바이어 코드: 1 ~ 80자, 제어 문자 없음(코드 그대로 — 공백 · 점이 든 코드도 있음) */
