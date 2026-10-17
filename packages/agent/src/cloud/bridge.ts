@@ -25,6 +25,20 @@
  * contract number as a deal's erp_ref, through ErpFeed.link; not on a cancelled deal). The ERP mirror itself is never
  * changed here (Q89).
  *
+ * Kit 0.11.0 (PRD §3 D28, docs/FILE_PHOTO_DM_REVIEW.md): TEMPLATE_DRAFT - a draft made from a boilerplate type (정형
+ * 문구, messages/templates.ts): the VM picks the recipient as MESSAGE_DRAFT · BUYER_TG_DRAFT do, takes the type's active
+ * version, fills its slots from their sources (the ERP rows the screen names by erp_vid, the ERP seller account, the
+ * customer's or buyer's name, a released STUDIO page, the typed B/L · vessel · ETA - never values from the screen), and
+ * takes the screen's edited text instead when it differs (data.template.edited); STUDIO_REQUEST - a STUDIO page of the
+ * customer's vehicles by VIS over MQ /studio (studio/flow.ts; KOLON refused first) and the crm_web_draft_links row.
+ * Every draft-making kind runs the draft gates (messages/gates.ts: invisible characters, the bank account check, a
+ * proposal's marketing rule, the page link), sets data.first_contact ([최초 연락], never a refusal) and - when the
+ * customer is linked to an ERP buyer - data.buyer_code (MESSAGE_DRAFT too: the buyer-wide opt-out applies); a
+ * non-empty `attachments` field is refused (files are kit 0.12.0). DISPATCH_APPROVE takes confirm_account: a draft
+ * carrying G9's seller account is approved only with it. New state files: state/templates.json and
+ * state/web_pages.json (cloud/templates.ts); approvals.json cards carry template · first_contact · account_included ·
+ * web_page.
+ *
  * Privacy: message texts leave the database only redacted (redactForLabeling: e-mail, phone, card, id, plate, handle
  * and the customer's own names masked - stored, WhatsApp profile and Telegram names and the linked buyer's names,
  * messages/aliases.ts; an approval card's inquiry text with its inquirer's names and its recipient's); numbers and
@@ -40,8 +54,46 @@
  * answered and its result keeps the text only redacted. Log lines carry counts and error classes only.
  */
 import { createHash, randomBytes } from "node:crypto";
-import type { Customer } from "@crm/contracts";
-import { approvalContext, approvalRows } from "../admin/approvals.js";
+import { VIS_RE, type Customer } from "@crm/contracts";
+import { approvalContext, approvalRows, draftNotes, draftTemplate, draftWebPage, type DraftTemplateInfo } from "../admin/approvals.js";
+import { readSeller } from "../erp/buyers.js";
+import {
+  BUYER_PROPOSAL_WITHDRAWN,
+  buyerProposalWithdrawn,
+  checkDraftText,
+  DraftGateError,
+  firstContacts,
+  pageLink,
+  PROPOSAL_WITHDRAWN,
+  proposalWithdrawn,
+  urlCount,
+  type PageLink,
+} from "../messages/gates.js";
+import {
+  bankBlock,
+  buyerNameFor,
+  checkContractRows,
+  checkManual,
+  COMPANY_NAME,
+  contractRows,
+  erpCloseDate,
+  erpValues,
+  linkedBuyer,
+  MAX_ERP_ROWS,
+  renderTemplate,
+  TEMPLATE_ID_RE,
+  TEMPLATE_LANGS,
+  TemplateError,
+  templateFingerprint,
+  templateProblem,
+  TemplateRepository,
+  usesErp,
+  type ManualValues,
+  type TemplateLang,
+} from "../messages/templates.js";
+import { KOLON_RE, STUDIO_REQUEST_ID_RE } from "../studio/contract.js";
+import { DraftInputError, type WebDraftFlow } from "../studio/flow.js";
+import { buildTemplates, buildWebPages, type CloudTemplates, type CloudWebPages } from "./templates.js";
 import { kstDayStart, manualLabels, type LabelDraft } from "../admin/messages.js";
 import { BuyerLinkError, confirmTgContact, dismissTgContact, isBuyerCode, linkCustomer, relinkBuyers, relinkChanged, relinkLine, telegramCustomerForBuyer, tgUserIdText, unlinkCustomer } from "../buyers/link.js";
 import type { ErpSyncReport } from "../erp/sync.js";
@@ -101,6 +153,8 @@ export const STATE_FILES = {
   inquiries: "state/inquiries.json",
   customers: "state/customers.json",
   buyers: "state/buyers.json",
+  templates: "state/templates.json",
+  web_pages: "state/web_pages.json",
 } as const;
 export const REQUESTS_PREFIX = "requests/";
 /** INQUIRY_TEST results: state/tests/<request id>.json (the last MAX_TESTS kept). */
@@ -123,6 +177,8 @@ export const REQUEST_KINDS = [
   "BUYER_TG_DRAFT",
   "ERP_SYNC",
   "DEAL_ERP_LINK",
+  "TEMPLATE_DRAFT",
+  "STUDIO_REQUEST",
 ] as const;
 export type RequestKind = (typeof REQUEST_KINDS)[number];
 export const REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
@@ -276,6 +332,14 @@ export interface CloudPendingApproval {
   /** Lines above the internal table (search mode, requested spec, no stored search). */
   notes: string[];
   items: CloudApprovalItem[];
+  /** Kit 0.11.0: the boilerplate type a draft was made from (type@version, purpose, language, edited, ERP close date); else null. */
+  template: DraftTemplateInfo | null;
+  /** Kit 0.11.0: the company has never been in touch with the recipient ([최초 연락], Q111) - a mark, never a refusal. */
+  first_contact: boolean;
+  /** Kit 0.11.0: the text carries G9's seller account - approve only with confirm_account ("입금 계좌 = G9 계좌 확인"). */
+  account_included: boolean;
+  /** Kit 0.11.0: the STUDIO page the draft links (T11); else null. */
+  web_page: { live_url: string } | null;
 }
 
 export interface CloudApprovals {
@@ -292,6 +356,8 @@ export interface CloudState {
   inquiries: CloudInquiries;
   customers: CloudCustomers;
   buyers: CloudBuyers;
+  templates: CloudTemplates;
+  web_pages: CloudWebPages;
 }
 
 export interface CloudRequest {
@@ -331,6 +397,22 @@ export interface CloudRequest {
   tg_user_id?: string;
   /** DEAL_ERP_LINK: the ERP contract number to put on the deal. */
   contract_no?: string;
+  /** TEMPLATE_DRAFT (kit 0.11.0): the type (T01 …), its version as the screen read it, the language. */
+  type_id?: string;
+  version?: number;
+  lang?: TemplateLang;
+  /** TEMPLATE_DRAFT: the ERP contract lines (erp_vid, ≤ 10) whose values fill the slots. */
+  erp_vids?: string[];
+  /** TEMPLATE_DRAFT: the released STUDIO page (crm_web_drafts.request_id) for {{page_url}}. */
+  web_draft_id?: string;
+  /** TEMPLATE_DRAFT: B/L number, vessel and ETA typed for T08 (checked). */
+  manual?: ManualValues;
+  /** TEMPLATE_DRAFT: the text as the screen shows it (≤ 1,000); differing from the VM's render = edited. */
+  body?: string;
+  /** STUDIO_REQUEST (kit 0.11.0): VIS of the vehicles (1-50), and the dispatch whose card it came from. */
+  vis?: string[];
+  /** DISPATCH_APPROVE (kit 0.11.0): the approver confirmed that the account in the draft is G9's. */
+  confirm_account?: boolean;
   actor: string;
   at?: string;
   gs_version?: string;
@@ -435,6 +517,9 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
   const telegramSend = opts.telegramSend === true;
   const customers = await buildCustomers(db, now, { telegramSend });
   const buyers = await buildBuyers(db, now, { telegramSend, erpConfigured: opts.erpConfigured === true });
+  // the boilerplate types in use and the STUDIO pages requested for customers (kit 0.11.0)
+  const templates = await buildTemplates(db, now);
+  const web_pages = await buildWebPages(db, now);
   const active = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM crm_deals WHERE status IN ('open', 'hold')");
   return {
     summary: {
@@ -456,6 +541,8 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
     inquiries,
     customers,
     buyers,
+    templates,
+    web_pages,
   };
 }
 
@@ -502,7 +589,7 @@ async function pendingApproval(crm: CrmRepository, db: Db, d: DispatchRow, ctx: 
   const asker = inquiry && inquiry.customer_id !== customer?.customer_id ? ((await customerAliases(db, [inquiry.customer_id])).get(inquiry.customer_id) ?? []) : [];
   const inquiryNames = [...new Set([...asker, ...(extra?.names ?? customerNames(customer?.name))])];
   const draft = d.kind === "draft";
-  const { head, rows } = draft ? { head: ["담당자가 CRM 화면에서 쓴 메시지 — 차량 · 사진 없음" + (typeof d.drafted_by === "string" ? ` (${d.drafted_by})` : "")], rows: [] } : approvalRows(d, ctx);
+  const { head, rows } = draft ? { head: draftNotes(d, ctx, { by: true }), rows: [] } : approvalRows(d, ctx);
   const xs = Array.isArray(d.items) ? (d.items as Array<Record<string, unknown>>) : [];
   const items = rows.map((r, i): CloudApprovalItem => {
     const x = xs[i] && xs[i].lot_key === r.lot_key ? xs[i] : xs.find((it) => it?.lot_key === r.lot_key);
@@ -543,6 +630,10 @@ async function pendingApproval(crm: CrmRepository, db: Db, d: DispatchRow, ctx: 
     body: String(d.body ?? ""),
     notes: head,
     items,
+    template: draft ? draftTemplate(d) : null,
+    first_contact: draft && recipients.some((id) => ctx.firstContacts?.has(id) === true),
+    account_included: draft && d.account_included === true,
+    web_page: draft ? draftWebPage(d) : null,
   };
 }
 
@@ -575,6 +666,12 @@ export function checkRequest(raw: unknown, fileId: string, approvers: readonly s
   if (typeof r.note === "string" && r.note.trim()) out.note = r.note.trim();
   if (typeof r.at === "string") out.at = r.at.slice(0, 40);
   if (typeof r.gs_version === "string") out.gs_version = r.gs_version.slice(0, 40);
+  // files and photos travel with a draft from kit 0.12.0 on; an attachment now would be dropped without a word
+  if (DRAFT_KINDS.has(kind) && r.attachments !== undefined && r.attachments !== null && !(Array.isArray(r.attachments) && r.attachments.length === 0)) {
+    return { ok: false, error: ATTACHMENTS_REFUSED };
+  }
+  if (kind === "TEMPLATE_DRAFT") return checkTemplateRequest(r, out);
+  if (kind === "STUDIO_REQUEST") return checkStudioRequest(r, out);
   if (kind === "INQUIRY_TEST") {
     const text = typeof r.text === "string" ? r.text.trim() : "";
     if (!text) return { ok: false, error: "문의 내용을 입력하세요" };
@@ -592,6 +689,10 @@ export function checkRequest(raw: unknown, fileId: string, approvers: readonly s
     const id = str(r.dispatch_id, 200);
     if (!id) return { ok: false, error: "발송 번호가 없습니다" };
     out.dispatch_id = id;
+    if (kind === "DISPATCH_APPROVE" && r.confirm_account !== undefined && r.confirm_account !== null) {
+      if (typeof r.confirm_account !== "boolean") return { ok: false, error: "계좌 확인 값이 잘못되었습니다" };
+      if (r.confirm_account) out.confirm_account = true;
+    }
     return { ok: true, request: out };
   }
   const mid = str(r.message_id, 200);
@@ -720,6 +821,80 @@ function checkDealRequest(r: Record<string, unknown>, out: CloudRequest): Reques
 
 /** The buyer requests of kit 0.10.0. */
 const BUYER_KINDS: ReadonlySet<RequestKind> = new Set(["BUYER_LINK", "BUYER_UNLINK", "TG_CONTACT_LINK", "TG_CONTACT_DISMISS", "BUYER_TG_DRAFT", "ERP_SYNC", "DEAL_ERP_LINK"]);
+/** The requests that make a draft dispatch (kit 0.11.0: each refuses a non-empty `attachments`). */
+const DRAFT_KINDS: ReadonlySet<RequestKind> = new Set(["MESSAGE_DRAFT", "BUYER_TG_DRAFT", "TEMPLATE_DRAFT"]);
+export const ATTACHMENTS_REFUSED = "첨부(파일 · 사진)는 아직 보낼 수 없습니다 — 키트 0.12.0 부터";
+/** STUDIO_REQUEST on a VM without the MQ /studio settings. */
+export const STUDIO_NOT_CONFIGURED =
+  "사진 페이지를 요청할 수 없습니다 — 이 VM 에 MQ(/studio) 접속 정보가 없습니다. Cloud Shell 에서 bootstrap.sh 를 다시 실행해 MQ VM 의 /studio 와 접속 정보를 옮긴 뒤, VM 에서 sudo g9crm status 의 [웹 시안] 줄을 확인하세요";
+/** STUDIO_REQUEST takes 1-50 VIS (= the contract's MAX_STOCK_IDS). */
+export const MAX_PAGE_VIS = 50;
+
+/** A present, non-empty request field. */
+const given = (v: unknown): boolean => v !== undefined && v !== null && v !== "";
+
+/**
+ * TEMPLATE_DRAFT: exactly one recipient (customer_id, or buyer_code as BUYER_TG_DRAFT), the type (T01 …) and the version
+ * the screen read, the language (ko · en), up to 10 ERP rows (erp_vid), a STUDIO page id, the typed B/L · vessel · ETA
+ * (checked) and the text as the screen shows it (1-1,000 characters).
+ */
+function checkTemplateRequest(r: Record<string, unknown>, out: CloudRequest): RequestCheck {
+  if (given(r.customer_id) === given(r.buyer_code)) return { ok: false, error: "받는 사람은 고객 번호 또는 바이어 코드 중 하나입니다" };
+  if (given(r.customer_id)) {
+    const cid = str(r.customer_id, 200);
+    if (!cid) return { ok: false, error: "고객 번호가 없습니다" };
+    out.customer_id = cid;
+  } else {
+    if (!isBuyerCode(r.buyer_code)) return { ok: false, error: "바이어 코드는 1 ~ 80자입니다 (제어 문자 없이)" };
+    out.buyer_code = r.buyer_code;
+  }
+  if (typeof r.type_id !== "string" || !TEMPLATE_ID_RE.test(r.type_id)) return { ok: false, error: "정형 문구 유형(T01 …)을 고르세요" };
+  out.type_id = r.type_id;
+  if (typeof r.version !== "number" || !Number.isInteger(r.version) || r.version < 1 || r.version > 9999) return { ok: false, error: "정형 문구 판 번호가 잘못되었습니다" };
+  out.version = r.version;
+  if (!(TEMPLATE_LANGS as readonly unknown[]).includes(r.lang)) return { ok: false, error: "언어는 ko 또는 en 입니다" };
+  out.lang = r.lang as TemplateLang;
+  if (given(r.erp_vids)) {
+    const v = r.erp_vids;
+    if (!Array.isArray(v) || v.length > MAX_ERP_ROWS) return { ok: false, error: `ERP 계약 줄은 ${MAX_ERP_ROWS}개까지입니다` };
+    if (!v.every((x) => typeof x === "string" && x.trim() && [...x].length <= 80 && !/[\p{Cc}\p{Cf}]/u.test(x))) return { ok: false, error: "ERP 계약 줄 번호가 잘못되었습니다" };
+    if (new Set(v).size !== v.length) return { ok: false, error: "같은 ERP 계약 줄이 두 번 있습니다" };
+    if (v.length) out.erp_vids = [...(v as string[])];
+  }
+  if (given(r.web_draft_id)) {
+    if (typeof r.web_draft_id !== "string" || !STUDIO_REQUEST_ID_RE.test(r.web_draft_id)) return { ok: false, error: "사진 페이지 번호가 잘못되었습니다" };
+    out.web_draft_id = r.web_draft_id;
+  }
+  const m = checkManual(r.manual);
+  if (!m.ok) return { ok: false, error: m.error };
+  if (Object.keys(m.manual).length) out.manual = m.manual;
+  if (r.body !== undefined && r.body !== null) {
+    const body = typeof r.body === "string" ? r.body.replace(/\r\n?/gu, "\n").trim() : "";
+    if (!body) return { ok: false, error: "보낼 메시지를 입력하세요" };
+    if (textLen(body) > MAX_DRAFT_CHARS) return { ok: false, error: `메시지는 ${MAX_DRAFT_CHARS}자까지입니다` };
+    out.body = body;
+  }
+  return { ok: true, request: out };
+}
+
+/** STUDIO_REQUEST: the customer, the dispatch whose card it came from (optional) and 1-50 VIS (upper case, no repeats). */
+function checkStudioRequest(r: Record<string, unknown>, out: CloudRequest): RequestCheck {
+  const cid = str(r.customer_id, 200);
+  if (!cid) return { ok: false, error: "고객 번호가 없습니다" };
+  out.customer_id = cid;
+  if (given(r.dispatch_id)) {
+    const id = str(r.dispatch_id, 200);
+    if (!id) return { ok: false, error: "발송 번호가 잘못되었습니다" };
+    out.dispatch_id = id;
+  }
+  if (!Array.isArray(r.vis) || r.vis.length < 1) return { ok: false, error: "사진 페이지에 넣을 차량(VIS)을 하나 이상 고르세요" };
+  if (r.vis.length > MAX_PAGE_VIS) return { ok: false, error: `차량은 한 페이지에 ${MAX_PAGE_VIS}대까지입니다` };
+  const vis = r.vis.map((x) => (typeof x === "string" ? x.trim().toUpperCase() : ""));
+  if (!vis.every((x) => VIS_RE.test(x))) return { ok: false, error: "VIS 는 VIN 10 ~ 17번째 8자리입니다 (영문 대문자 · 숫자, I · O · Q 없음)" };
+  if (new Set(vis).size !== vis.length) return { ok: false, error: "같은 VIS 가 두 번 있습니다" };
+  out.vis = vis;
+  return { ok: true, request: out };
+}
 
 /** BUYER_LINK · BUYER_UNLINK · TG_CONTACT_LINK · TG_CONTACT_DISMISS · BUYER_TG_DRAFT · ERP_SYNC · DEAL_ERP_LINK. */
 function checkBuyerRequest(r: Record<string, unknown>, out: CloudRequest): RequestCheck {
@@ -812,7 +987,15 @@ export interface CloudBridgeOptions {
   erp?: ErpSyncLike | null;
   /** The buyer relink runs at most this often (default RELINK_MINUTES; 0 = every pass). */
   relinkMinutes?: number;
+  /**
+   * STUDIO_REQUEST (kit 0.11.0): the web draft chain's request side (studio/flow.ts with a publish-only /studio client);
+   * null/absent or without a publisher = refused with what to set up.
+   */
+  studio?: StudioRequester | null;
 }
+
+/** What the bridge needs of studio/flow.ts WebDraftFlow. */
+export type StudioRequester = Pick<WebDraftFlow, "canRequest" | "requestOffText" | "sendingOffText" | "request">;
 
 export class CloudBridge {
   readonly crm: CrmRepository;
@@ -872,7 +1055,7 @@ export class CloudBridge {
     report.customers = state.customers.customers.length;
     report.deals = state.customers.deals.length;
     report.buyers = state.buyers.buyers.length;
-    for (const key of ["approvals", "messages", "inquiries", "customers", "buyers", "summary"] as const) {
+    for (const key of ["approvals", "messages", "inquiries", "customers", "buyers", "templates", "web_pages", "summary"] as const) {
       if (await this.upload(STATE_FILES[key], state[key], key === "summary")) report.uploaded.push(key);
     }
     return report;
@@ -1028,6 +1211,17 @@ export class CloudBridge {
       return;
     }
     if (req.kind === "MESSAGE_DRAFT") return this.draft(req, by, req.customer_id!);
+    if (req.kind === "TEMPLATE_DRAFT" || req.kind === "STUDIO_REQUEST") {
+      if (by.length > 80) throw new Refused("담당자 계정 이름이 너무 깁니다 (80자까지)");
+      try {
+        if (req.kind === "TEMPLATE_DRAFT") await this.templateDraft(req, by);
+        else await this.studioRequest(req, by);
+      } catch (err) {
+        if (err instanceof TemplateError || err instanceof DraftGateError || err instanceof BuyerLinkError || err instanceof DraftInputError) throw new Refused(err.message);
+        throw err;
+      }
+      return;
+    }
     if (BUYER_KINDS.has(req.kind)) {
       if (by.length > 80) throw new Refused("담당자 계정 이름이 너무 깁니다 (80자까지)");
       try {
@@ -1043,10 +1237,10 @@ export class CloudBridge {
       const want = req.kind === "DISPATCH_APPROVE" ? "approved" : "rejected";
       if (by.length > 80) throw new Refused("승인자 계정 이름이 너무 깁니다 (80자까지)");
       try {
-        if (want === "approved") await this.approvals.approve(id, { by, note: req.note ?? null });
+        if (want === "approved") await this.approvals.approve(id, { by, note: req.note ?? null, confirmAccount: req.confirm_account === true });
         else await this.approvals.reject(id, { by, note: req.note ?? null });
       } catch (err) {
-        if (err instanceof ConsentWithdrawnError || err instanceof SendUnavailableError) throw new Refused(err.message);
+        if (err instanceof ConsentWithdrawnError || err instanceof SendUnavailableError || err instanceof DraftGateError) throw new Refused(err.message);
         if (err instanceof DispatchStateError) {
           const row = (await this.crm.listDispatches()).find((d) => d.dispatch_id === id);
           if (!row) throw new Refused("발송이 없습니다");
@@ -1136,6 +1330,9 @@ export class CloudBridge {
    * rule approval and the tg-user sender check again (v6/approvals.ts withdrawnCustomers). Nothing is sent here:
    * approval enqueues it like any dispatch (a Telegram one also into the tg-user send queue), and WA_SEND_ENABLED stays
    * false.
+   *
+   * Kit 0.11.0: a customer linked to an ERP buyer carries data.buyer_code (MESSAGE_DRAFT too - the buyer-wide opt-out
+   * applies at the draft, its approval and its send), and the draft gates run (recordDraft).
    */
   private async draft(req: CloudRequest, by: string, customerId: string, extra: Record<string, unknown> = {}): Promise<void> {
     if (by.length > 80) throw new Refused("담당자 계정 이름이 너무 깁니다 (80자까지)");
@@ -1152,22 +1349,183 @@ export class CloudBridge {
       }
     }
     if ((await withdrawnCustomers(this.db, [customer.customer_id])).size) throw new Refused("수신을 거부한 고객입니다 — 메시지를 보낼 수 없습니다");
+    const buyerCode = typeof extra.buyer_code === "string" ? extra.buyer_code : ((await linkedBuyer(this.db, customer.customer_id))?.code ?? null);
+    if (buyerCode && (await buyerWithdrawn(this.db, buyerCode))) throw new Refused(BUYER_WITHDRAWN);
+    try {
+      await this.recordDraft({ req, by, customer, body: req.text!, subject: "직접 작성", buyerCode, data: extra });
+    } catch (err) {
+      if (err instanceof DraftGateError) throw new Refused(err.message);
+      throw err;
+    }
+  }
+
+  /**
+   * The draft dispatch draft-<request id> (kind draft, one recipient, no lots) after the text checks of every draft
+   * (messages/gates.ts checkDraftText: invisible characters, account-like numbers - G9's seller account sets
+   * data.account_included), with data.first_contact ([최초 연락]) and data.buyer_code when the customer is linked to a
+   * buyer. A retried request records nothing new.
+   */
+  private async recordDraft(p: {
+    req: CloudRequest; by: string; customer: Customer; body: string; subject: string; buyerCode: string | null; data: Record<string, unknown>;
+    erpVids?: readonly string[]; manual?: ManualValues | null;
+  }): Promise<void> {
+    const id = p.customer.customer_id;
+    const { account_included } = await checkDraftText(this.db, p.body, { customerId: id, buyerCode: p.buyerCode, erpVids: p.erpVids ?? [], manual: p.manual ?? null });
+    const first = (await firstContacts(this.db, [id])).has(id);
     await this.crm.recordDispatch({
-      dispatch_id: `draft-${req.id}`,
+      dispatch_id: `draft-${p.req.id}`,
       inquiry_id: null,
-      channel: customer.channel,
-      created_at: now.toISOString(),
+      channel: p.customer.channel,
+      created_at: this.now().toISOString(),
       kind: "draft",
-      subject: "직접 작성",
-      body: req.text!,
-      recipient_ids: [customer.customer_id],
+      subject: p.subject,
+      body: p.body,
+      recipient_ids: [id],
       lot_keys: [],
       items: [],
       currency: null,
-      drafted_by: by,
-      ...extra,
-      ...(req.note ? { note: req.note } : {}),
+      drafted_by: p.by,
+      ...p.data,
+      ...(p.buyerCode ? { buyer_code: p.buyerCode } : {}),
+      first_contact: first,
+      account_included,
+      ...(p.req.note ? { note: p.req.note } : {}),
     });
+  }
+
+  /**
+   * TEMPLATE_DRAFT (kit 0.11.0, messages/templates.ts): a draft from a boilerplate type, Telegram only. The recipient is
+   * the customer, or the buyer's Telegram customer (as BUYER_TG_DRAFT); the type must be the screen's version and
+   * active; the VM fills the slots from their sources - the screen sends references only (erp_vids, the STUDIO page,
+   * the typed T08 values) - and renders the text. A `body` that differs from that render is the screen's edit
+   * (data.template.edited): the same checks apply to it, and a page link must stand in it once. Consent: the draft rule
+   * and the buyer-wide opt-out; a proposal (T11, or any page link) also the marketing rule (Q105). Then the draft gates
+   * and the dispatch: subject = the type's Korean name, data.template = {type_id, version, name_ko, lang, purpose, vars,
+   * erp_vids, fingerprint, edited, erp_close_date, manual?} (references and the fingerprint - no ERP value copy),
+   * data.web_page = {request_id, live_url} for a page link.
+   */
+  private async templateDraft(req: CloudRequest, by: string): Promise<void> {
+    // sending off: refused before anything is created (Telegram is the only sending channel)
+    if (!this.telegramSend) throw new Refused(TG_SEND_REFUSED);
+    // a retried request whose dispatch is there already: done
+    if ((await this.db.query("SELECT 1 FROM crm_dispatches WHERE dispatch_id = $1", [`draft-${req.id}`])).rows.length) return;
+    const now = this.now();
+    // the type first (nothing is created for a request that cannot go): the version the screen showed, still active
+    const t = await new TemplateRepository(this.db).get(req.type_id!, req.version!);
+    if (!t || t.status !== "active") throw new Refused(`정형 문구 ${req.type_id} v${req.version} 은(는) 지금 쓰는 판이 아닙니다 — 화면을 새로 고친 뒤 다시 고르세요`);
+    const problem = templateProblem(t);
+    if (problem) throw new Refused(`정형 문구를 쓸 수 없습니다 — ${problem}`);
+    let customerId = req.customer_id ?? null;
+    if (req.buyer_code) {
+      if (await buyerWithdrawn(this.db, req.buyer_code)) throw new Refused(BUYER_WITHDRAWN);
+      customerId = (await telegramCustomerForBuyer(this.db, req.buyer_code, { by, now })).customer_id;
+    }
+    const customer = customerId ? await this.crm.getCustomer(customerId) : null;
+    if (!customer) throw new Refused("고객이 없습니다");
+    if (customer.channel.trim().toLowerCase() !== "telegram") throw new Refused("정형 문구는 Telegram 고객에게만 보냅니다 (WhatsApp 발송기 전)");
+    const id = customer.customer_id;
+    const lang = req.lang!;
+    const vars = t.variables.map((v) => v.name);
+    // the values, from their sources only
+    const link = await linkedBuyer(this.db, id);
+    const buyerCode = link?.code ?? null;
+    const erpBuyer = link?.in_erp ? link.code : null;
+    const values: Record<string, string | null> = { company: COMPANY_NAME };
+    if (vars.includes("buyer_name")) values.buyer_name = (await buyerNameFor(this.db, id, erpBuyer)).name;
+    let erpVids: string[] = [];
+    if (usesErp(vars)) {
+      if (!erpBuyer) throw new Refused("이 고객은 ERP 바이어에 연결되어 있지 않습니다 — 먼저 [바이어 연결] 후 그 바이어의 계약 줄을 고르세요");
+      if (!req.erp_vids?.length) throw new Refused("ERP 계약 줄을 하나 이상 고르세요");
+      const rows = await contractRows(this.db, req.erp_vids);
+      checkContractRows(rows, req.erp_vids, erpBuyer, t.type_id);
+      Object.assign(values, erpValues(rows, lang).values);
+      erpVids = [...new Set(req.erp_vids)];
+    }
+    if (vars.includes("g9_bank")) {
+      const block = bankBlock(await readSeller(this.db), lang);
+      if (!block) throw new Refused("ERP 판매자 계좌가 없습니다 — ERP 원장의 판매자 설정(settings.seller) 은행 · 계좌를 확인하고 다시 불러오세요");
+      values.g9_bank = block;
+    }
+    const manual: ManualValues = {};
+    for (const k of ["bl_no", "vessel", "eta"] as const) {
+      if (!vars.includes(k)) continue;
+      values[k] = req.manual?.[k] ?? null;
+      if (req.manual?.[k]) manual[k] = req.manual[k];
+    }
+    let page: PageLink | null = null;
+    if (vars.includes("page_url")) {
+      if (!req.web_draft_id) throw new Refused("보낼 사진 페이지를 고르세요");
+      page = await pageLink(this.db, req.web_draft_id, id, now);
+      values.page_url = page.live_url;
+    }
+    // the VM's render counts; a different text from the screen is an edit, checked the same way
+    const rendered = renderTemplate(t, lang, values);
+    const edited = req.body !== undefined && req.body !== rendered.trim();
+    const body = edited ? req.body! : rendered;
+    if (edited && body.includes("{{")) throw new Refused("고친 문구에 채우지 않은 자리({{)가 있습니다");
+    if (page && urlCount(body, page.live_url) !== 1) throw new Refused("본문에 사진 페이지 주소가 정확히 한 번 있어야 합니다");
+    // consent: the draft rule, the buyer as one person, and for a proposal the marketing rule (Q105)
+    if ((await withdrawnCustomers(this.db, [id])).size) throw new Refused("수신을 거부한 고객입니다 — 메시지를 보낼 수 없습니다");
+    if (buyerCode && (await buyerWithdrawn(this.db, buyerCode))) throw new Refused(BUYER_WITHDRAWN);
+    if (t.purpose === "proposal" || page) {
+      if ((await proposalWithdrawn(this.db, [id])).size) throw new Refused(PROPOSAL_WITHDRAWN);
+      if (buyerCode && (await buyerProposalWithdrawn(this.db, buyerCode))) throw new Refused(BUYER_PROPOSAL_WITHDRAWN);
+    }
+    const template = {
+      type_id: t.type_id,
+      version: t.version,
+      name_ko: t.name_ko,
+      lang,
+      purpose: t.purpose,
+      vars,
+      erp_vids: erpVids,
+      fingerprint: await templateFingerprint(this.db, { erp_vids: erpVids, vars, buyer_code: buyerCode }),
+      edited,
+      erp_close_date: usesErp(vars) ? await erpCloseDate(this.db) : null,
+      ...(Object.keys(manual).length ? { manual } : {}),
+    };
+    await this.recordDraft({
+      req, by, customer, body, subject: t.name_ko, buyerCode, erpVids, manual,
+      data: { template, ...(page ? { web_page: { request_id: page.request_id, live_url: page.live_url } } : {}) },
+    });
+  }
+
+  /**
+   * STUDIO_REQUEST (kit 0.11.0, Q104): a STUDIO page of the customer's vehicles - the VIS go to STUDIO as reference
+   * values (draft.request {stockIds}, reason manual, studio/flow.ts); STUDIO and the collector fill in the photos and the
+   * normalized values. Refused first: a VIS the CRM's lot data does not know (counted), and a vehicle whose lots are all
+   * KOLON (STUDIO and the collector refuse KOLON - terms art. 14; a car with a K Car or 오토벨 lot goes, as the collector
+   * reads only those). The STUDIO request id comes from the screen's request id, so a retried request makes no second
+   * page; crm_web_draft_links says whom it is for. Without the MQ /studio settings: refused with what to set up.
+   */
+  private async studioRequest(req: CloudRequest, by: string): Promise<void> {
+    const flow = this.opts.studio ?? null;
+    if (!flow || !flow.canRequest) throw new Refused(flow?.sendingOffText ?? STUDIO_NOT_CONFIGURED);
+    const customer = await this.crm.getCustomer(req.customer_id!);
+    if (!customer) throw new Refused("고객이 없습니다");
+    if (req.dispatch_id) {
+      const d = await this.crm.getDispatch(req.dispatch_id);
+      const to = Array.isArray(d?.recipient_ids) ? d.recipient_ids.map(String) : [];
+      if (!d || !to.includes(customer.customer_id)) throw new Refused("그 발송은 이 고객의 발송이 아닙니다");
+    }
+    const vis = req.vis!;
+    const { rows } = await this.db.query<{ vis: string; lot_key: string | null; house: string | null }>(
+      `SELECT coalesce(vis, stock_no) AS vis, lot_key, data->>'auction_house' AS house FROM crm_lots WHERE vis = ANY($1::text[]) OR stock_no = ANY($1::text[])`,
+      [vis],
+    );
+    const kolonOf = new Map<string, boolean[]>();
+    for (const r of rows) kolonOf.set(r.vis, [...(kolonOf.get(r.vis) ?? []), (r.lot_key ?? "").split("|")[0] === "kolon" || KOLON_RE.test(r.house ?? "")]);
+    const unknown = vis.filter((v) => !kolonOf.has(v)).length;
+    if (unknown) throw new Refused(`CRM 출품 자료에 없는 VIS ${unknown}개 — 검색 · 제시에 나온 차량의 VIS 만 요청할 수 있습니다`);
+    const kolon = vis.filter((v) => kolonOf.get(v)!.every(Boolean)).length;
+    if (kolon) throw new Refused(`KOLON 출품 ${kolon}대는 사진 페이지에 쓸 수 없습니다 (STUDIO · 수집기가 거절 — 약관 제14조) — K Car · 오토벨 차량만 고르세요`);
+    const requestId = createHash("sha256").update(`crm-cloud-request:${req.id}`).digest("hex").slice(0, 32);
+    const r = await flow.request({ reason: "manual", ref: { stockIds: vis }, requestedBy: by, requestId });
+    await this.db.query(
+      "INSERT INTO crm_web_draft_links (request_id, customer_id, dispatch_id, created_by, created_at) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (request_id, customer_id) DO NOTHING",
+      [r.row.request_id, customer.customer_id, req.dispatch_id ?? null, by, this.now().toISOString()],
+    );
+    if (!r.sent) this.log(`cloud-sync studio request=${r.row.request_id.slice(0, 12)} recorded, not confirmed by MQ (g9-crm-studio sends it again)`);
   }
 
   /**

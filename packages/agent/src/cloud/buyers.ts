@@ -30,6 +30,7 @@
  * a status older than the service's own staleness limit (telegram/user/status.ts TG_STATUS_STALE_MS) means the service
  * stopped - connected null and an error that says so.
  */
+import { contractUnpaid, CONTRACT_COLUMNS, type ContractRow } from "../erp/buyers.js";
 import { ageBand, DEFAULT_AGE_BANDS, kstDay, stockDays, type AgeBands, type ErpAgeBand } from "../erp/ledger.js";
 import { phoneHint } from "../buyers/link.js";
 import type { Db } from "../storage/db.js";
@@ -208,42 +209,9 @@ export function ageBands(v: unknown): AgeBands {
   return { watch: pick("watch"), long: pick("long"), bad: pick("bad") };
 }
 
-/**
- * What a contract still owes: amount − received for a contract in progress (never below 0); 완납 · 종결 owe nothing;
- * null for a contract in progress without a KRW amount (USD only: what it owes in won is not known).
- */
-export function contractUnpaid(c: { status: string; amount_krw: number | null; received_krw: number }): number | null {
-  if (c.status !== "진행") return 0;
-  if (c.amount_krw === null) return null;
-  return Math.max(0, c.amount_krw - c.received_krw);
-}
-
-export interface ContractRow {
-  erp_vid: string;
-  buyer_code: string;
-  contract_no: string | null;
-  contract_date: string | null;
-  model: string | null;
-  year: number | null;
-  vin_tail: string | null;
-  amount_krw: number | null;
-  amount_usd: number | null;
-  received_krw: number | null;
-  last_paid_date: string | null;
-  status: ContractStatus;
-  close_kind: "final" | "terminated" | null;
-  paid_date: string | null;
-  in_date: string | null;
-  out_date: string | null;
-  shipped: boolean;
-  doc: string | null;
-}
-
-/** The contract columns as the screen files read them (dates as YYYY-MM-DD, amounts as numbers). */
-export const CONTRACT_COLUMNS = `erp_vid, buyer_code, contract_no, to_char(contract_date, 'YYYY-MM-DD') AS contract_date, model, year,
-  vin_tail, amount_krw::float8 AS amount_krw, amount_usd::float8 AS amount_usd, received_krw::float8 AS received_krw,
-  to_char(last_paid_date, 'YYYY-MM-DD') AS last_paid_date, status, close_kind, to_char(paid_date, 'YYYY-MM-DD') AS paid_date,
-  to_char(in_date, 'YYYY-MM-DD') AS in_date, to_char(out_date, 'YYYY-MM-DD') AS out_date, shipped, doc`;
+// contractUnpaid, ContractRow and CONTRACT_COLUMNS live with the mirror (erp/buyers.ts, kit 0.11.0 - the templates read
+// them too); re-exported here for the screen files
+export { contractUnpaid, CONTRACT_COLUMNS, type ContractRow };
 
 /**
  * Contract lines newest first: by date, then - one day's numbers "G9_20261001-9", "G9_20261001-10" - the longer number

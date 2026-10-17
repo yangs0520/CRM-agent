@@ -632,7 +632,7 @@ describe("crm erp-drive check · erp-import · erp-buyers-status", () => {
     expect(await repo.counts()).toEqual({ buyers: 5, contracts: 0 });
   });
 
-  it("erp-buyers-status: the mirror, the latest failure and the automatic reading; --brief is at most 3 lines", async () => {
+  it("erp-buyers-status: the mirror, the seller account, the latest failure and the automatic reading; --brief is at most 4 lines", async () => {
     const empty: string[] = [];
     await erpDriveCommand("erp-buyers-status", [], { brief: true }, {}, deps({ out: (l: string) => void empty.push(l) }));
     expect(empty).toEqual(["아직 불러온 ERP 원장이 없습니다"]);
@@ -644,8 +644,11 @@ describe("crm erp-drive check · erp-import · erp-buyers-status", () => {
     await s.run(later(30), { force: true });
     const brief: string[] = [];
     expect(await erpDriveCommand("erp-buyers-status", [], { brief: true }, {}, deps({ out: (l: string) => void brief.push(l) }))).toBe(0);
+    // kit 0.11.0: the seller line (this ledger has no seller settings: no account, drafts with one are refused)
+    const noSeller = "판매자 계좌 없음 — ERP 원장 판매자 설정(settings.seller)에 계좌가 없어 계좌가 든 초안은 거절합니다";
     expect(brief).toEqual([
       `바이어 2 · 계약 2 — ${closeName("20261015")} (마감 2026-10-15 · Google Drive) · 불러온 시각 2026-10-15 18:00 KST`,
+      noSeller,
       "마지막 시도 실패 (2026-10-15 18:30 KST): VM 서비스 계정이 g9-crm-drive 의 토큰을 만들 권한이 없습니다 — Cloud Shell 에서 bootstrap 을 다시 실행하세요 (HTTP 403 PERMISSION_DENIED)",
       "경고: 원장 형식 버전 3 — 버전 2 로 읽었습니다",
     ]);
@@ -653,6 +656,7 @@ describe("crm erp-drive check · erp-import · erp-buyers-status", () => {
     await erpDriveCommand("erp-buyers-status", [], {}, { ERP_DRIVE_FOLDER: FOLDER, ERP_DRIVE_INTERVAL_MIN: "60" }, deps({ out: (l: string) => void full.push(l) }));
     expect(full).toEqual([
       `ERP 원장 거울 (읽기 전용 — 원본은 ERP): 바이어 2 · 계약 2 — ${closeName("20261015")} (마감 2026-10-15 · Google Drive) · 불러온 시각 2026-10-15 18:00 KST`,
+      `  ${noSeller}`,
       "  경고: 원장 형식 버전 3 — 버전 2 로 읽었습니다",
       `  자동 읽기: 60분마다 · Drive 폴더 ${FOLDER}`,
       "  최근 시도:",
@@ -670,8 +674,9 @@ describe("crm erp-drive check · erp-import · erp-buyers-status", () => {
     expect(out).toEqual([`ERP 원장 불러옴: ${closeName("20261015")} · 바이어 2 · 계약 2`]);
     out.length = 0;
     expect(await main(["--pglite", dir, "erp-buyers-status", "--brief"], env)).toBe(0);
-    expect(out).toHaveLength(1);
+    expect(out).toHaveLength(2);
     expect(out[0]).toMatch(new RegExp(`^바이어 2 · 계약 2 — ${closeName("20261015")} \\(마감 2026-10-15 · Google Drive\\) · 불러온 시각 \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d KST$`, "u"));
+    expect(out[1]).toMatch(/^판매자 계좌 없음 — /u);
     assertTokensKept();
   }, 90_000);
 });

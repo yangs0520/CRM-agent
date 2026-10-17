@@ -20,8 +20,11 @@
  *             (≤ 300 characters); next_send_at keeps the time. Also when the recipient may not be written to (v6/
  *             approvals.ts withdrawnCustomers: their newest consent record is a withdrawal and they wrote nothing since
  *             - the rule of the draft and its approval, whatever the dispatch's times), for a draft to an ERP buyer
- *             (data.buyer_code) when any customer linked to that buyer is so (buyerWithdrawn), and when the approval
- *             is older than TG_SEND_MAX_AGE_HOURS (housekeeping, every pass: approve it again).
+ *             (data.buyer_code) when any customer linked to that buyer is so (buyerWithdrawn), when a draft fails the
+ *             draft gates again (kit 0.11.0, messages/gates.ts: a proposal to someone who withdrew from marketing, an
+ *             invisible character, an account number that is not G9's seller account, a type's ERP values changed
+ *             since - "ERP 값이 바뀜 — 같은 유형으로 다시 만드세요" - or a STUDIO page link no longer valid), and when
+ *             the approval is older than TG_SEND_MAX_AGE_HOURS (housekeeping, every pass: approve it again).
  * The recipient is the dispatch's only customer → its tg_user_id identity → the access hash stored with the account's
  * contacts, else TgUserApi.resolveUser (the 200 newest dialogs). Only a user is ever sent to (InputPeerUser).
  *
@@ -37,6 +40,7 @@
  * writes its status row: a long queue never looks like a stopped service). Log lines carry dispatch ids, attempts and
  * error tags - never a body, a phone number, a name, a username or a Telegram id.
  */
+import { BUYER_PROPOSAL_WITHDRAWN, buyerProposalWithdrawn, draftGates, DraftGateError, isProposalDraft, PROPOSAL_WITHDRAWN, proposalWithdrawn } from "../../messages/gates.js";
 import type { Db, Queryable } from "../../storage/db.js";
 import { tgExternalId } from "../../storage/telegram.js";
 import { buyerWithdrawn, withdrawnCustomers } from "../../v6/approvals.js";
@@ -329,6 +333,11 @@ export class TgSender {
     // consent as it stands now (the draft's and the approval's rule), and a buyer is one person across channels
     if ((await withdrawnCustomers(this.db, [customerId])).size) return { state: "failed", error: "받는 사람이 수신을 거부했습니다(승인 뒤) — 보내지 않았습니다" };
     if (typeof row.data.buyer_code === "string" && (await buyerWithdrawn(this.db, row.data.buyer_code))) return { state: "failed", error: TG_SEND_BUYER_WITHDRAWN };
+    // a draft: the draft gates once more (kit 0.11.0) - a proposal's marketing rule, the text, the ERP values, the page link
+    if (row.data.kind === "draft") {
+      const refused = await this.#draftRefusal(row, customerId);
+      if (refused) return { state: "failed", error: refused };
+    }
     const userId = await this.#tgUserId(customerId);
     if (!userId) return { state: "failed", error: "이 고객에게는 Telegram 사용자 ID 가 없습니다" };
     // one delivery - the dialogs and the send, each with any wait for a connection - within its limit (wall clock)
@@ -346,6 +355,25 @@ export class TgSender {
     } finally {
       // the gap counts from every send Telegram saw, refused ones too
       if (tried) this.#lastSendAt = this.#now().getTime();
+    }
+  }
+
+  /**
+   * Why a draft may not go now (Korean - the dispatch's send_error), or null: a proposal to a customer (or a buyer) who
+   * withdrew from marketing, and the draft gates (messages/gates.ts: invisible characters, an account that is not G9's,
+   * a type's ERP values changed - "ERP 값이 바뀜 — 같은 유형으로 다시 만드세요" - and the STUDIO page link).
+   */
+  async #draftRefusal(row: Claimed, customerId: string): Promise<string | null> {
+    if (isProposalDraft(row.data)) {
+      if ((await proposalWithdrawn(this.db, [customerId])).size) return PROPOSAL_WITHDRAWN;
+      if (typeof row.data.buyer_code === "string" && (await buyerProposalWithdrawn(this.db, row.data.buyer_code))) return BUYER_PROPOSAL_WITHDRAWN;
+    }
+    try {
+      await draftGates(this.db, row.data, { now: this.#now() });
+      return null;
+    } catch (err) {
+      if (err instanceof DraftGateError) return err.message;
+      throw err;
     }
   }
 

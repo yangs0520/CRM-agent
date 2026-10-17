@@ -15,7 +15,7 @@
 import type { Db } from "../storage/db.js";
 import { WebDraftRepository, type ClaimRefusal, type EventOutcome, type WebDraftRow } from "../storage/web-drafts.js";
 import { approveErrorCode, approveInputError, type ApproveClient, type ApproveResult } from "./approve.js";
-import { checkRef, draftReleasedBody, draftRequestBody, newRequestId, STUDIO_SITE, type CrmInbound, type DraftReason, REASONS, type StudioType } from "./contract.js";
+import { checkRef, draftReleasedBody, draftRequestBody, newRequestId, STUDIO_REQUEST_ID_RE, STUDIO_SITE, type CrmInbound, type DraftReason, REASONS, type StudioType } from "./contract.js";
 import { shortRequestId } from "./client.js";
 
 /** The publishing half of the /studio client (StudioMqClient; tests may pass a stand-in). */
@@ -87,16 +87,26 @@ export class WebDraftFlow {
     return !!this.opts.approver;
   }
 
-  /** Record a request and publish draft.request. Bad input throws DraftInputError (Korean). */
-  async request(p: { reason: string; ref: unknown; requestedBy: string }): Promise<RequestResult> {
+  /**
+   * Record a request and publish draft.request. Bad input throws DraftInputError (Korean). `requestId` (32 lowercase hex
+   * digits) makes it idempotent - the cloud bridge derives one from the screen's request id (kit 0.11.0 STUDIO_REQUEST):
+   * when that row exists already it is returned as it is and nothing is published again here (the events service sends
+   * an unconfirmed draft.request again).
+   */
+  async request(p: { reason: string; ref: unknown; requestedBy: string; requestId?: string }): Promise<RequestResult> {
     if (!this.opts.publisher) throw new DraftInputError(this.requestOffText!);
     if (!(REASONS as readonly string[]).includes(p.reason)) throw new DraftInputError(`사유는 ${REASONS.join(" · ")} 중 하나입니다`);
     const c = checkRef(p.ref);
     if (!c.ok) throw new DraftInputError(c.error);
     const by = p.requestedBy.trim();
     if (!by || [...by].length > 80) throw new DraftInputError("요청자 이름을 넣으세요 (80자까지)");
+    if (p.requestId !== undefined && !STUDIO_REQUEST_ID_RE.test(p.requestId)) throw new RangeError("requestId must be 32 lowercase hex digits");
+    if (p.requestId !== undefined) {
+      const known = await this.drafts.get(p.requestId);
+      if (known) return { row: known, sent: known.request_sent_at !== null || known.status !== "requested", error: known.last_error };
+    }
     const at = this.now().toISOString();
-    const requestId = newRequestId();
+    const requestId = p.requestId ?? newRequestId();
     const row = await this.drafts.create({ request_id: requestId, site_id: STUDIO_SITE, reason: p.reason as DraftReason, ref: c.ref, requested_by: by, at });
     const sent = await this.sendRequest(row);
     return { row: (await this.drafts.get(requestId)) ?? row, sent: sent === null, error: sent };

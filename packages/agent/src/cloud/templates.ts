@@ -1,0 +1,148 @@
+/**
+ * Two state files of kit 0.11.0 for the Apps Script screen (cloud/bridge.ts writes them like the others):
+ *
+ *   state/templates.json   the boilerplate types in use (정형 문구, messages/templates.ts): each active type's version,
+ *                          Korean name, purpose, Korean and English bodies with their {{variable}} slots and the
+ *                          variables' sources - the screen's picker and its preview (the VM renders again from the
+ *                          sources, and that render is the one sent). Also the ERP close date the ERP values come from
+ *                          and the seller account's bank and last four digits (never the whole number; T04's preview
+ *                          shows them in place of {{g9_bank}}).
+ *   state/web_pages.json   the STUDIO pages requested for customers (crm_web_draft_links) in the last 30 days: status,
+ *                          counts (vehicles, photos, photos dropped by STUDIO), the live address once released, the
+ *                          customers it is for and those a link was sent to, and whether a link may be sent now
+ *                          (released within 14 days and still the site's newest release - messages/gates.ts). No
+ *                          approval key, approver e-mail or preview address.
+ */
+import { readSeller } from "../erp/buyers.js";
+import { WEB_PAGE_DAYS } from "../messages/gates.js";
+import { erpCloseDate, TEMPLATE_LANGS, TemplateRepository, type TemplatePurpose, type TemplateVariable } from "../messages/templates.js";
+import type { Db } from "../storage/db.js";
+import type { DraftStatus } from "../storage/web-drafts.js";
+
+export interface CloudTemplate {
+  type_id: string;
+  version: number;
+  name_ko: string;
+  purpose: TemplatePurpose;
+  langs: Array<(typeof TEMPLATE_LANGS)[number]>;
+  bodies: { ko: string; en: string };
+  variables: TemplateVariable[];
+}
+
+export interface CloudTemplates {
+  v: 1;
+  generated_at: string;
+  templates: CloudTemplate[];
+  /** The close date of the ERP ledger the mirror holds ("ERP 마감 <date> 기준"); null before any import. */
+  erp_close_date: string | null;
+  /** G9's seller account (crm_erp_seller): the bank and the last four digits only; null without an account. */
+  seller: { bank: string | null; account_last4: string } | null;
+}
+
+export async function buildTemplates(db: Db, now: Date): Promise<CloudTemplates> {
+  const active = await new TemplateRepository(db).active();
+  const seller = await readSeller(db);
+  return {
+    v: 1,
+    generated_at: now.toISOString(),
+    templates: active.map((t) => ({
+      type_id: t.type_id,
+      version: t.version,
+      name_ko: t.name_ko,
+      purpose: t.purpose,
+      langs: [...TEMPLATE_LANGS],
+      bodies: { ko: t.bodies.ko, en: t.bodies.en },
+      variables: t.variables,
+    })),
+    erp_close_date: await erpCloseDate(db),
+    seller: seller && seller.account_digits.length >= 4 ? { bank: seller.bank, account_last4: seller.account_digits.slice(-4) } : null,
+  };
+}
+
+/** web_pages.json lists the pages of this many days. */
+export const WEB_PAGES_DAYS = 30;
+export const MAX_WEB_PAGES = 200;
+
+export interface CloudWebPage {
+  request_id: string;
+  /** crm_web_drafts.status: requested · started · data_received · ready · failed · approving · released · approve_failed · superseded. */
+  status: DraftStatus;
+  created_at: string;
+  released_at: string | null;
+  /** The live address once released; null before. */
+  live_url: string | null;
+  vehicles: number | null;
+  photos: number | null;
+  /** Photos STUDIO left out (plate masking, missing). */
+  dropped: number | null;
+  /** STUDIO's failure (stage and code only). */
+  failure: { stage: string; code: string } | null;
+  /** The customers it was requested for. */
+  customers: string[];
+  /** Customers a link to it was sent to (a sent T11 draft). */
+  sent_to: string[];
+  /** A link may be sent now: released within 14 days and still the site's newest release. */
+  sendable: boolean;
+}
+
+export interface CloudWebPages {
+  v: 1;
+  generated_at: string;
+  pages: CloudWebPage[];
+}
+
+const iso = (v: Date | string | null): string | null => (v === null ? null : new Date(v).toISOString());
+const count = (v: unknown): number | null => (Number.isInteger(v) && (v as number) >= 0 ? (v as number) : null);
+
+export async function buildWebPages(db: Db, now: Date): Promise<CloudWebPages> {
+  const since = new Date(now.getTime() - WEB_PAGES_DAYS * 86_400_000).toISOString();
+  const { rows } = await db.query<{
+    request_id: string; status: DraftStatus; created_at: Date | string; approved_at: Date | string | null; live_url: string | null; counts: Record<string, unknown> | null;
+    failure_stage: string | null; failure_code: string | null; customers: string[]; newest: boolean;
+  }>(
+    `SELECT d.request_id, d.status, d.created_at, d.approved_at, d.live_url, d.counts, d.failure_stage, d.failure_code,
+            array_agg(l.customer_id ORDER BY l.created_at, l.customer_id) AS customers,
+            NOT EXISTS (SELECT 1 FROM crm_web_drafts x WHERE x.site_id = d.site_id AND x.status = 'released' AND x.request_id <> d.request_id
+                         AND (x.approved_at > d.approved_at OR (x.approved_at = d.approved_at AND x.request_id > d.request_id))) AS newest
+       FROM crm_web_drafts d JOIN crm_web_draft_links l ON l.request_id = d.request_id
+      WHERE d.created_at >= $1
+      GROUP BY d.request_id
+      ORDER BY d.created_at DESC, d.request_id LIMIT $2`,
+    [since, MAX_WEB_PAGES],
+  );
+  const ids = rows.map((r) => r.request_id);
+  const { rows: sent } = ids.length
+    ? await db.query<{ request_id: string; customer_id: string }>(
+        `SELECT DISTINCT data->'web_page'->>'request_id' AS request_id, data->'recipient_ids'->>0 AS customer_id FROM crm_dispatches
+          WHERE send_state = 'sent' AND data->'web_page'->>'request_id' = ANY($1::text[]) ORDER BY 1, 2`,
+        [ids],
+      )
+    : { rows: [] };
+  const sentTo = new Map<string, string[]>();
+  for (const s of sent) sentTo.set(s.request_id, [...(sentTo.get(s.request_id) ?? []), s.customer_id]);
+  return {
+    v: 1,
+    generated_at: now.toISOString(),
+    pages: rows.map((r) => {
+      const c = r.counts ?? {};
+      const received = c.received && typeof c.received === "object" ? (c.received as Record<string, unknown>) : {};
+      const dropped = c.photosDropped && typeof c.photosDropped === "object" ? (c.photosDropped as Record<string, unknown>) : null;
+      const released = r.status === "released" && !!r.live_url;
+      const approvedAt = iso(r.approved_at);
+      return {
+        request_id: r.request_id,
+        status: r.status,
+        created_at: iso(r.created_at)!,
+        released_at: released ? approvedAt : null,
+        live_url: released ? r.live_url : null,
+        vehicles: count(c.vehicles) ?? count(received.vehicles),
+        photos: count(c.photos) ?? count(received.photos),
+        dropped: dropped ? (count(dropped.plateMasking) ?? 0) + (count(dropped.missing) ?? 0) : null,
+        failure: r.status === "failed" && r.failure_stage && r.failure_code ? { stage: r.failure_stage, code: r.failure_code } : null,
+        customers: [...new Set(r.customers)],
+        sent_to: sentTo.get(r.request_id) ?? [],
+        sendable: released && r.newest && approvedAt !== null && now.getTime() - Date.parse(approvedAt) <= WEB_PAGE_DAYS * 86_400_000,
+      };
+    }),
+  };
+}

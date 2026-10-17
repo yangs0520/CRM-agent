@@ -19,7 +19,14 @@
  * service (MTProto) - only while TG_SEND_ENABLED is true on the VM. Then approving a Telegram dispatch also puts it in
  * the send queue (send_state queued, next_send_at = the approval time) in the same transaction; while it is false the
  * approval is refused (SendUnavailableError) and the dispatch waits, or is rejected.
+ *
+ * Kit 0.11.0 (messages/gates.ts): a draft also passes the draft gates again at approval - no invisible character, no
+ * account number but G9's seller account, a type's ERP values unchanged (fingerprint), a STUDIO page link still valid
+ * for the customer - and a proposal (a T11 page link) the marketing rule (proposalWithdrawn, buyer-wide too). A draft
+ * that carries G9's account is approved only with `confirmAccount` (the screen's "입금 계좌 = G9 계좌 확인" and the
+ * admin page's checkbox); refusals are DraftGateError.
  */
+import { buyerProposalWithdrawn, ACCOUNT_CONFIRM_REQUIRED, BUYER_PROPOSAL_WITHDRAWN, draftGates, DraftGateError, isProposalDraft, PROPOSAL_WITHDRAWN, proposalWithdrawn } from "../messages/gates.js";
 import type { Queryable } from "../storage/db.js";
 import { CrmRepository, DispatchStateError, type DispatchRow, type OutboxMessage } from "../storage/repository.js";
 import { tgSendEnabledFromEnv } from "../telegram/config.js";
@@ -86,6 +93,8 @@ export class SendUnavailableError extends Error {
 export interface Decider {
   by: string;
   note?: string | null;
+  /** The approver confirmed that the account in the draft is G9's (required when it carries one; kit 0.11.0). */
+  confirmAccount?: boolean;
 }
 
 export interface DispatchApprovalOptions {
@@ -131,6 +140,14 @@ export class DispatchApprovals {
       if ((await withdrawnCustomers(this.repo.db, recipients)).size) throw new ConsentWithdrawnError(RECIPIENT_WITHDRAWN);
       // to an ERP buyer: an opt-out of any customer linked to that buyer (another channel too) stops it
       if (typeof row.buyer_code === "string" && (await buyerWithdrawn(this.repo.db, row.buyer_code))) throw new ConsentWithdrawnError(BUYER_WITHDRAWN_APPROVAL);
+      // a proposal (a STUDIO page link): a marketing withdrawal stops it too (Q105)
+      if (isProposalDraft(row)) {
+        if ((await proposalWithdrawn(this.repo.db, recipients)).size) throw new ConsentWithdrawnError(PROPOSAL_WITHDRAWN);
+        if (typeof row.buyer_code === "string" && (await buyerProposalWithdrawn(this.repo.db, row.buyer_code))) throw new ConsentWithdrawnError(BUYER_PROPOSAL_WITHDRAWN);
+      }
+      // the draft gates as the database stands now: text, ERP values, page link; G9's account needs the approver's check
+      const gates = await draftGates(this.repo.db, row, { now: new Date(this.now()) });
+      if (gates.account_included && who.confirmAccount !== true) throw new DraftGateError(ACCOUNT_CONFIRM_REQUIRED);
     } else if (row?.status === "pending_approval" && inquiry) {
       // a vehicle proposal: the inquirer by an "all" withdrawal after the inquiry, any other recipient by any withdrawal
       const withdrawals = await this.repo.consentWithdrawals();

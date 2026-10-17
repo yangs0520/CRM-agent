@@ -134,10 +134,16 @@ describe("a buyer is one person across channels", () => {
     request("buyerAppr001", { kind: "DISPATCH_APPROVE", dispatch_id: "draft-buyerDraft02" });
     await pass();
     expect(answer("buyerAppr001")).toBe("이 바이어(다른 채널의 고객)가 수신을 거부했습니다 — 승인할 수 없습니다. 반려하세요");
-    // a draft straight to the Telegram customer (no buyer on it) follows that customer's own consent
+    // kit 0.11.0: a draft straight to the Telegram customer carries its buyer's code too - the buyer-wide opt-out applies
     request("plainDraft01", { kind: "MESSAGE_DRAFT", customer_id: KZ_TG, text: "Hello" });
     await pass();
-    expect(answer("plainDraft01")).toBe("ok");
+    expect(answer("plainDraft01")).toBe(BUYER_WITHDRAWN);
+    // they write on WhatsApp again: the draft goes, with the buyer's code on it
+    await messages.touchWindow(KZ_WA, "2026-10-11T02:58:00Z", null);
+    request("plainDraft02", { kind: "MESSAGE_DRAFT", customer_id: KZ_TG, text: "Hello" });
+    await pass();
+    expect(answer("plainDraft02")).toBe("ok");
+    expect((await crm.listDispatches()).find((d) => d.dispatch_id === "draft-plainDraft02")).toMatchObject({ buyer_code: KZ, recipient_ids: [KZ_TG] });
     expect((gcs.json(STATE_FILES.buyers) as CloudBuyers).buyers.map((b) => b.code)).toEqual([KZ]);
   });
 });

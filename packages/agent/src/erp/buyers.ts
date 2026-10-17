@@ -7,10 +7,17 @@
  *   crm_erp_buyers     the buyers of the last ok import (code, ISO, name, phone, messenger, e-mail, E.164 phones, aliases)
  *   crm_erp_contracts  its contracts (number, dates, model, year, VIN last 6, amounts, received, status, document)
  *
+ *   crm_erp_seller     kit 0.11.0 (Q110): G9's own seller settings of that ledger (name, bank, account, beneficiary,
+ *                      SWIFT) and the account's digits; when the digits differ from the previous import's, the time and
+ *                      the previous last four digits - the only account a message may carry (정형 문구 T04)
+ *
  * An import replaces both tables in one transaction (buyers and contracts no longer in the file disappear) and then
  * runs the `onImported` hook in the same transaction (Part C: relinkBuyers), so the screen never sees half an import and
  * a failed import - the file, the parser or the hook - leaves the previous mirror as it was. Imports run one at a time:
  * each takes SHARE ROW EXCLUSIVE on the three tables, which waits for another import but not for the screen's reads.
+ * The seller row is written in the same transaction; a ledger without seller settings leaves the row empty (no
+ * account: every account-like number in a draft is refused). The full account number is never logged or shown in a
+ * status line - its last four digits only.
  *
  * An extract that would empty or gut the mirror - and with it every buyer link - is refused (ErpImportError, the mirror
  * stays): one without any buyer, and one with fewer than half the buyers of the last ok import when that had at least
@@ -21,7 +28,7 @@
  * the mirror points at.
  */
 import type { Db, Queryable } from "../storage/db.js";
-import { DEFAULT_AGE_BANDS, ERP_MESSAGE_MAX, ERP_NO_BUYERS_TEXT, type AgeBands, type ErpExtract } from "./ledger.js";
+import { DEFAULT_AGE_BANDS, ERP_MESSAGE_MAX, ERP_NO_BUYERS_TEXT, type AgeBands, type ErpContractStatus, type ErpExtract, type ErpSeller } from "./ledger.js";
 
 export type ErpImportSource = "drive" | "file";
 export type ErpImportStatus = "ok" | "failed";
@@ -79,6 +86,85 @@ export interface ErpMirrorStatus {
   current: ErpImportRow | null;
   /** The latest attempt, ok or failed. */
   last: ErpImportRow | null;
+  /** The seller account as a status line may show it (last four digits only); null before any import wrote one. */
+  seller?: ErpSellerStatus | null;
+}
+
+/** G9's seller settings as the CRM keeps them (crm_erp_seller, kit 0.11.0). */
+export interface ErpSellerRow extends ErpSeller {
+  /** The account's digits only ("" without an account). */
+  account_digits: string;
+  import_id: string | null;
+  /** When the account's digits last changed between two imports (null: never). */
+  changed_at: string | null;
+  previous_last4: string | null;
+}
+
+/** What a status line shows of the seller account: never more than the last four digits. */
+export interface ErpSellerStatus {
+  account_last4: string | null;
+  changed_at: string | null;
+  previous_last4: string | null;
+}
+
+/**
+ * What a contract still owes: amount − received for a contract in progress (never below 0); 완납 · 종결 owe nothing;
+ * null for a contract in progress without a KRW amount (USD only: what it owes in won is not known).
+ */
+export function contractUnpaid(c: { status: string; amount_krw: number | null; received_krw: number }): number | null {
+  if (c.status !== "진행") return 0;
+  if (c.amount_krw === null) return null;
+  return Math.max(0, c.amount_krw - c.received_krw);
+}
+
+/** One mirror contract line as the screen files and the templates read it (CONTRACT_COLUMNS). */
+export interface ContractRow {
+  erp_vid: string;
+  buyer_code: string;
+  contract_no: string | null;
+  contract_date: string | null;
+  model: string | null;
+  year: number | null;
+  vin_tail: string | null;
+  amount_krw: number | null;
+  amount_usd: number | null;
+  received_krw: number | null;
+  last_paid_date: string | null;
+  status: ErpContractStatus;
+  close_kind: "final" | "terminated" | null;
+  paid_date: string | null;
+  in_date: string | null;
+  out_date: string | null;
+  shipped: boolean;
+  doc: string | null;
+}
+
+/** The contract columns as the screen files read them (dates as YYYY-MM-DD, amounts as numbers). */
+export const CONTRACT_COLUMNS = `erp_vid, buyer_code, contract_no, to_char(contract_date, 'YYYY-MM-DD') AS contract_date, model, year,
+  vin_tail, amount_krw::float8 AS amount_krw, amount_usd::float8 AS amount_usd, received_krw::float8 AS received_krw,
+  to_char(last_paid_date, 'YYYY-MM-DD') AS last_paid_date, status, close_kind, to_char(paid_date, 'YYYY-MM-DD') AS paid_date,
+  to_char(in_date, 'YYYY-MM-DD') AS in_date, to_char(out_date, 'YYYY-MM-DD') AS out_date, shipped, doc`;
+
+/** The digits of an account number ("000-000-000000" → "000000000000"), at most 64. */
+export const accountDigits = (account: string | null | undefined): string => (account ?? "").replace(/\D/gu, "").slice(0, 64);
+/** The last four digits ("" when there are none). */
+export const digitsLast4 = (digits: string): string => digits.slice(-4);
+
+/** The seller row (null before any import wrote one). */
+export async function readSeller(q: Queryable): Promise<ErpSellerRow | null> {
+  const { rows } = await q.query<{
+    name: string | null; bank: string | null; account: string | null; beneficiary: string | null; swift: string | null; account_digits: string | null;
+    import_id: string | null; changed_at: Date | string | null; previous_last4: string | null;
+  }>("SELECT name, bank, account, beneficiary, swift, account_digits, import_id::text AS import_id, changed_at, previous_last4 FROM crm_erp_seller WHERE id");
+  const r = rows[0];
+  if (!r) return null;
+  return { ...r, account_digits: r.account_digits ?? "", changed_at: iso(r.changed_at) };
+}
+
+/** The seller account's digits when the seller row has an account; null otherwise (then no account may be sent). */
+export async function sellerAccountDigits(q: Queryable): Promise<string | null> {
+  const s = await readSeller(q);
+  return s && s.account_digits.length >= 4 ? s.account_digits : null;
 }
 
 /** An import that could not be stored (the message is Korean, for crm_erp_imports.error, and carries no data). */
@@ -266,6 +352,7 @@ export class ErpBuyerRepository {
     }));
     for (let i = 0; i < buyers.length; i += CHUNK) await q.query(BUYERS_SQL, [JSON.stringify(buyers.slice(i, i + CHUNK)), importId]);
     for (let i = 0; i < contracts.length; i += CHUNK) await q.query(CONTRACTS_SQL, [JSON.stringify(contracts.slice(i, i + CHUNK)), importId]);
+    if (extract.seller !== undefined) await this.replaceSeller(q, extract.seller, importId, meta.at ?? new Date().toISOString());
     if (this.opts.onImported) {
       try {
         await this.opts.onImported(q);
@@ -275,6 +362,43 @@ export class ErpBuyerRepository {
     }
     await this.prune(q);
     return { import_id: importId, buyers: buyers.length, contracts: contracts.length };
+  }
+
+  /**
+   * The seller row of this import (in its transaction): the ledger's seller settings, or an empty row when it has none.
+   * When the account's digits differ from the row before (an account that appears, changes or disappears), changed_at
+   * becomes the import time and previous_last4 the old last four digits; otherwise both stay as they were. The first
+   * import that writes a row is no change.
+   */
+  async replaceSeller(q: Queryable, seller: ErpSeller | null, importId: string, at: string): Promise<void> {
+    const before = await readSeller(q);
+    const digits = accountDigits(seller?.account);
+    const changed = before !== null && before.account_digits !== digits;
+    await q.query(
+      `INSERT INTO crm_erp_seller (id, name, bank, account, beneficiary, swift, account_digits, import_id, changed_at, previous_last4)
+       VALUES (true, $1, $2, $3, $4, $5, $6, $7::bigint, $8, $9)
+       ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, bank = EXCLUDED.bank, account = EXCLUDED.account, beneficiary = EXCLUDED.beneficiary,
+              swift = EXCLUDED.swift, account_digits = EXCLUDED.account_digits, import_id = EXCLUDED.import_id, changed_at = EXCLUDED.changed_at,
+              previous_last4 = EXCLUDED.previous_last4`,
+      [
+        seller?.name ?? null,
+        seller?.bank ?? null,
+        seller?.account ?? null,
+        seller?.beneficiary ?? null,
+        seller?.swift ?? null,
+        digits,
+        importId,
+        changed ? at : (before?.changed_at ?? null),
+        changed ? digitsLast4(before!.account_digits) : (before?.previous_last4 ?? null),
+      ],
+    );
+  }
+
+  /** The seller account as a status line shows it (last four digits); null before any import wrote a seller row. */
+  async sellerStatus(q: Queryable = this.db): Promise<ErpSellerStatus | null> {
+    const s = await readSeller(q);
+    if (!s) return null;
+    return { account_last4: s.account_digits ? digitsLast4(s.account_digits) : null, changed_at: s.changed_at, previous_last4: s.previous_last4 || null };
   }
 
   /**
@@ -339,6 +463,6 @@ export class ErpBuyerRepository {
   /** The mirror's counts, the import it holds and the latest attempt (for `crm erp-buyers-status` and the screen). */
   async status(q: Queryable = this.db): Promise<ErpMirrorStatus> {
     const [counts, current, last] = [await this.counts(q), await this.lastOk(q), (await this.lastImports(1, q))[0] ?? null];
-    return { ...counts, current, last };
+    return { ...counts, current, last, seller: await this.sellerStatus(q) };
   }
 }

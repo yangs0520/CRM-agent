@@ -11,8 +11,9 @@
  *                                           JSON; one line - `ERP 원장 불러옴: <파일> · 바이어 n · 계약 n` / `바뀐 것 없음 — …`
  *                                           (stdout, exit 0) or `ERP 원장 불러오기 실패: …` (stderr, exit 1). --force imports
  *                                           the file even when the mirror already holds it
- *   crm erp-buyers-status [--brief]         the mirror's counts, the import it holds and the latest attempts (--brief: at
- *                                           most 3 lines, the [ERP 원장] block of `g9crm status`); reads ERP_DRIVE_FOLDER
+ *   crm erp-buyers-status [--brief]         the mirror's counts, the import it holds, the seller account's last four digits
+ *                                           (kit 0.11.0) and the latest attempts (--brief: at most 4 lines, the [ERP 원장]
+ *                                           block of `g9crm status`); reads ERP_DRIVE_FOLDER
  *                                           and ERP_DRIVE_INTERVAL_MIN only to say whether automatic reading is on
  *
  * Bad input is an ErpError (exit 2 with its Korean message), checked before anything is opened. Output carries file
@@ -92,22 +93,45 @@ const fileText = (r: ErpImportRow): string => `${r.file_name} (${[r.close_date ?
 const attemptText = (r: ErpImportRow): string =>
   r.status === "ok" ? `${kst(r.imported_at)} 성공 · ${r.file_name} · 바이어 ${r.buyers} · 계약 ${r.contracts}` : `${kst(r.imported_at)} 실패 · ${r.file_name} — ${r.error ?? "알 수 없는 오류"}`;
 
+/** A seller account change is shown this long (`· 바뀜 <KST 시각>`). */
+export const SELLER_CHANGE_SHOWN_MS = 7 * 86_400_000;
+
 /**
- * The lines of `crm erp-buyers-status`. Brief (the [ERP 원장] block of `g9crm status`, at most 3 lines): the mirror, the
- * latest attempt when it failed, the mirror's warning.
+ * The seller line (kit 0.11.0, Q110): `판매자 계좌 …1234`, with `· 바뀜 <KST 시각>` for 7 days after the account changed
+ * between two imports; `판매자 계좌 없음 …` when the ledger has none. Never more than the last four digits. Null before
+ * any import wrote a seller row.
  */
-export function buyersStatusLines(s: ErpMirrorStatus, recent: readonly ErpImportRow[], opts: { brief: boolean; folder?: string | null; intervalMin?: number | null }): string[] {
+export function sellerLine(s: ErpMirrorStatus, now: Date): string | null {
+  const seller = s.seller;
+  if (!seller) return null;
+  if (!seller.account_last4) return "판매자 계좌 없음 — ERP 원장 판매자 설정(settings.seller)에 계좌가 없어 계좌가 든 초안은 거절합니다";
+  const changed = seller.changed_at && now.getTime() - Date.parse(seller.changed_at) < SELLER_CHANGE_SHOWN_MS ? ` · 바뀜 ${kst(seller.changed_at)}` : "";
+  return `판매자 계좌 …${seller.account_last4}${changed}`;
+}
+
+/**
+ * The lines of `crm erp-buyers-status`. Brief (the [ERP 원장] block of `g9crm status`, at most 4 lines): the mirror, the
+ * seller account (last four digits, kit 0.11.0), the latest attempt when it failed, the mirror's warning.
+ */
+export function buyersStatusLines(
+  s: ErpMirrorStatus,
+  recent: readonly ErpImportRow[],
+  opts: { brief: boolean; folder?: string | null; intervalMin?: number | null; now?: Date },
+): string[] {
   const held = s.current
     ? `바이어 ${s.buyers} · 계약 ${s.contracts} — ${fileText(s.current)} · 불러온 시각 ${kst(s.current.imported_at)}`
     : "아직 불러온 ERP 원장이 없습니다";
   const lastFailed = s.last && s.last.status === "failed" ? s.last : null;
+  const seller = sellerLine(s, opts.now ?? new Date());
   if (opts.brief) {
     const lines = [held];
+    if (seller) lines.push(seller);
     if (lastFailed) lines.push(`마지막 시도 실패 (${kst(lastFailed.imported_at)}): ${lastFailed.error ?? "알 수 없는 오류"}`);
     if (s.current?.warning) lines.push(`경고: ${s.current.warning}`);
-    return lines.slice(0, 3);
+    return lines.slice(0, 4);
   }
   const lines = [`ERP 원장 거울 (읽기 전용 — 원본은 ERP): ${held}`];
+  if (seller) lines.push(`  ${seller}${s.seller?.previous_last4 && s.seller.changed_at ? ` (이전 …${s.seller.previous_last4})` : ""}`);
   if (s.current?.warning) lines.push(`  경고: ${s.current.warning}`);
   if (opts.folder) lines.push(`  자동 읽기: ${opts.intervalMin ?? ERP_DRIVE_DEFAULT_INTERVAL_MIN}분마다 · Drive 폴더 ${opts.folder}`);
   if (recent.length) {
@@ -237,7 +261,7 @@ async function statusCommand(args: readonly string[], values: Values, env: Env, 
     const repo = new ErpBuyerRepository(db);
     const s = await repo.status();
     const recent = brief ? [] : await repo.lastImports(5);
-    for (const line of buyersStatusLines(s, recent, { brief, folder, intervalMin: Number.isInteger(interval) ? interval : null })) out(line);
+    for (const line of buyersStatusLines(s, recent, { brief, folder, intervalMin: Number.isInteger(interval) ? interval : null, now: (deps.now ?? (() => new Date()))() })) out(line);
     return 0;
   } finally {
     await db.close();

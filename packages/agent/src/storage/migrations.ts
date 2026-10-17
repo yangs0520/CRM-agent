@@ -770,6 +770,54 @@ CREATE INDEX crm_web_drafts_created ON crm_web_drafts (created_at DESC);
 CREATE INDEX crm_web_drafts_unsent ON crm_web_drafts (created_at) WHERE (status = 'requested' AND request_sent_at IS NULL) OR (status = 'released' AND released_sent_at IS NULL);
 `,
   },
+  {
+    version: "012_templates",
+    sql: `
+-- Boilerplate types (정형 문구, kit 0.11.0, messages/templates.ts): versioned, proposed until a person approves them
+-- (Q108); one active version per type. Bodies hold {{variable}} slots, filled on the VM from their sources only.
+CREATE TABLE crm_templates (
+  type_id     text NOT NULL CHECK (type_id ~ '^T[0-9]{2}$'),
+  version     integer NOT NULL CHECK (version >= 1),
+  status      text NOT NULL CHECK (status IN ('proposed', 'active', 'retired')),
+  purpose     text NOT NULL CHECK (purpose IN ('reply', 'service', 'proposal')),
+  name_ko     text NOT NULL CHECK (char_length(name_ko) BETWEEN 1 AND 40),
+  bodies      jsonb NOT NULL,          -- {"ko": "...", "en": "..."} with {{variable}} slots
+  variables   jsonb NOT NULL,          -- [{name, source, required, format}]
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  decided_by  text CHECK (char_length(decided_by) <= 80),
+  decided_at  timestamptz,
+  PRIMARY KEY (type_id, version)
+);
+CREATE UNIQUE INDEX crm_templates_one_active ON crm_templates (type_id) WHERE status = 'active';
+
+-- G9's own seller settings from the ERP day-close ledger (settings.seller - Q110): one row, replaced with each import
+-- (erp/buyers.ts). The account goes into a message only through T04; logs and status show its last four digits.
+CREATE TABLE crm_erp_seller (
+  id             boolean PRIMARY KEY DEFAULT true CHECK (id),
+  name           text CHECK (char_length(name) <= 200),
+  bank           text CHECK (char_length(bank) <= 200),
+  account        text CHECK (char_length(account) <= 200),
+  beneficiary    text CHECK (char_length(beneficiary) <= 200),
+  swift          text CHECK (char_length(swift) <= 200),
+  account_digits text CHECK (account_digits ~ '^[0-9]{0,64}$'),  -- the account reduced to digits (for comparison)
+  import_id      bigint,                                          -- crm_erp_imports row it came from
+  changed_at     timestamptz,                                     -- when the account last changed between imports
+  previous_last4 text CHECK (previous_last4 ~ '^[0-9]{0,4}$')
+);
+
+-- STUDIO page requests made from a customer's conversation or approval card (Q104): whom the page is for. The page
+-- link itself goes out only as an approved T11 draft (messages/gates.ts checks the link against these rows).
+CREATE TABLE crm_web_draft_links (
+  request_id   text NOT NULL REFERENCES crm_web_drafts (request_id) ON DELETE CASCADE,
+  customer_id  text NOT NULL REFERENCES crm_customers (customer_id) ON DELETE CASCADE,
+  dispatch_id  text CHECK (char_length(dispatch_id) <= 200),
+  created_by   text NOT NULL CHECK (char_length(created_by) BETWEEN 1 AND 80),
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (request_id, customer_id)
+);
+CREATE INDEX crm_web_draft_links_customer ON crm_web_draft_links (customer_id);
+`,
+  },
 ];
 
 /** Apply pending migrations; returns the versions applied now. */

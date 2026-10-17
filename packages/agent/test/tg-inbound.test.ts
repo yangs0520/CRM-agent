@@ -1048,10 +1048,10 @@ describe("tg-worker: attachments", () => {
         msg({ message_id: 1, at: t(1), caption: "Kia Morning 2018", extra: { photo: tgPhoto("p1", JPEG.length) } }),
         msg({ message_id: 2, at: t(2), extra: { document: tgFile("doc", { mime_type: "application/pdf", file_name: "invoice.pdf", file_size: NOT_PDF.length }) } }),
         msg({ message_id: 3, at: t(3), extra: { voice: tgFile("voice", { mime_type: "audio/ogg", file_size: OGG.length }) } }),
-        // the same photo sent again: one object
+        // the same photo sent back by the company account (an echo): recorded metadata-only since kit 0.11.0, never fetched
         msg({ message_id: 4, at: t(4), from: OWNER, extra: { photo: tgPhoto("p1", JPEG.length) } }),
       );
-      expect(await run({ api, store })).toMatchObject({ messages: 3, echoes: 1, media_stored: 4, media_failed: 0, media_too_large: 0 });
+      expect(await run({ api, store })).toMatchObject({ messages: 3, echoes: 1, media_stored: 3, media_failed: 0, media_too_large: 0 });
       const { rows } = await db.query<{ status: string; object_name: string; sha256: string; stored_size: string; created_at: Date | string }>(
         "SELECT status, object_name, sha256, stored_size::text AS stored_size, created_at FROM crm_tg_media ORDER BY id",
       );
@@ -1062,7 +1062,7 @@ describe("tg-worker: attachments", () => {
         ["stored", `media/telegram/${month}/test-uniq-p1.jpg`, sha(JPEG), String(JPEG.length)],
         ["stored", `media/telegram/${month}/test-uniq-doc.bin`, sha(NOT_PDF), String(NOT_PDF.length)],
         ["stored", `media/telegram/${month}/test-uniq-voice.ogg`, sha(OGG), String(OGG.length)],
-        ["stored", `media/telegram/${month}/test-uniq-p1.jpg`, sha(JPEG), String(JPEG.length)],
+        ["skipped", null, null, null],
       ]);
       expect([...gcs.objects.entries()].map(([name, o]) => [name, o.contentType, o.body.equals(files[Object.keys(files).find((k) => name.includes(files[k]!.unique))!]!.bytes)]).sort()).toEqual([
         [`media/telegram/${month}/test-uniq-doc.bin`, "application/octet-stream", true],
@@ -1072,7 +1072,7 @@ describe("tg-worker: attachments", () => {
       expect((await logged(1)).media).toEqual([{ kind: "image", mime_type: "image/jpeg", size: JPEG.length, file_unique_id: "test-uniq-p1", stored: true, sha256: sha(JPEG) }]);
       // getFile with the file id, the download by its path; the token only in the path, recorded apart
       expect(mock.requests.filter((r) => r.route === "getFile").map((r) => (r.json as { file_id: string }).file_id)).toEqual([
-        "test-file-id-p1-not-real", "test-file-id-doc-not-real", "test-file-id-voice-not-real", "test-file-id-p1-not-real",
+        "test-file-id-p1-not-real", "test-file-id-doc-not-real", "test-file-id-voice-not-real",
       ]);
       expect(mock.requests.filter((r) => r.route.startsWith("file:")).map((r) => [r.http, r.route])).toContainEqual(["GET", "file:photos/file_1.jpg"]);
       for (const r of mock.requests) expect(JSON.stringify([r.route, r.body, r.headers])).not.toContain(TG_TOKEN);
@@ -1345,6 +1345,55 @@ describe("tg-worker: attachments", () => {
       expect(await run({ api, store })).toMatchObject({ edits: 0, duplicates: 1, media_stored: 0 });
       expect((await rows()).map((r) => r.file_unique_id)).toEqual(["test-uniq-third"]);
       expect(JSON.stringify((await db.query("SELECT media, data FROM crm_messages")).rows)).not.toMatch(/file_id|not-real|documents\//u);
+    } finally {
+      await gcs.close();
+    }
+  });
+
+  it("kit 0.11.0: the company account's own attachments are metadata only - an echo's document, its replacement by an edit and an echo row an earlier kit queued are never fetched; a customer's file is", async () => {
+    const fetched: string[] = [];
+    const api: TgBotApiLike = {
+      getMe: () => Promise.reject(new Error("unused")),
+      getWebhookInfo: () => Promise.reject(new Error("unused")),
+      getBusinessConnection: () => Promise.reject(new Error("unused")),
+      getFile: async (id) => {
+        fetched.push(id);
+        const unique = id.replace(/^test-file-id-/u, "test-uniq-").replace(/-not-real$/u, "");
+        return { file_id: id, file_unique_id: unique, file_size: JPEG.length, file_path: `documents/${unique}.bin` };
+      },
+      downloadFile: async () => new Uint8Array(JPEG),
+    };
+    const gcs = await startGcsMock();
+    const store = new GcsClient({ bucket: gcs.bucket, apiBase: gcs.base, tokens: { token: async () => gcs.token, invalidate: () => {} }, retryDelaysMs: [1, 1] });
+    try {
+      await connected();
+      await ingest(
+        // staff sent a contract PDF from the app: an echo
+        msg({ message_id: 1, at: t(1), from: OWNER, caption: "contract", extra: { document: tgFile("pdf", { mime_type: "application/pdf", file_name: "contract.pdf", file_size: 2048 }) } }),
+        // the customer's photo
+        msg({ message_id: 2, at: t(2), extra: { photo: tgPhoto("cust", JPEG.length) } }),
+      );
+      expect(await run({ api, store })).toMatchObject({ messages: 1, echoes: 1, media_stored: 1, media_skipped: 0 });
+      const rows = async () => (await db.query<{ message_id: string; file_unique_id: string; status: string; attempts: number; object_name: string | null }>(
+        "SELECT message_id, file_unique_id, status, attempts, object_name FROM crm_tg_media ORDER BY id",
+      )).rows;
+      const echoId = (await logged(1)).message_id;
+      expect((await rows()).map((r) => [r.message_id === echoId ? "echo" : "customer", r.file_unique_id, r.status, r.attempts, r.object_name === null])).toEqual([
+        ["echo", "test-uniq-pdf", "skipped", 0, true],
+        ["customer", "test-uniq-cust", "stored", 1, false],
+      ]);
+      expect(fetched).toEqual(["test-file-id-cust-not-real"]);
+      // the echo's file replaced by an edit: still metadata only
+      await ingest(editedBusinessMessage(nextId(), { message_id: 1, at: t(1), edited_at: t(30), from: OWNER, caption: "contract rev 2", extra: { document: tgFile("pdf2", { mime_type: "application/pdf", file_name: "contract2.pdf", file_size: 2048 }) } }));
+      expect(await run({ api, store })).toMatchObject({ edits: 1, media_stored: 0 });
+      expect((await rows())[0]).toMatchObject({ file_unique_id: "test-uniq-pdf2", status: "skipped", attempts: 0 });
+      // a pending echo row queued by an earlier kit: skipped at the next pass, never fetched
+      await db.query("UPDATE crm_tg_media SET status = 'pending' WHERE message_id = $1", [echoId]);
+      expect(await run({ api, store })).toMatchObject({ media_skipped: 1, media_stored: 0 });
+      expect((await rows())[0]).toMatchObject({ status: "skipped" });
+      expect(fetched).toEqual(["test-file-id-cust-not-real"]);
+      expect([...gcs.objects.keys()].map((k) => k.replace(/^media\/telegram\/\d{4}\/\d{2}\//u, ""))).toEqual(["test-uniq-cust.jpg"]);
+      expect(lines.join("\n")).toContain("media skipped=1 (echo: metadata only)");
     } finally {
       await gcs.close();
     }
