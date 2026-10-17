@@ -692,12 +692,14 @@ CREATE INDEX crm_dispatches_send ON crm_dispatches (next_send_at) WHERE send_sta
   },
   // 007_deals (kit 0.7.0) and 007_web_posts (kit 0.6.2) were released from two branches with the same number. Both
   // stay as they are: versions are recorded whole, so a database from either kit gets only the ones it lacks (kit 0.7.1).
-  // The same holds for 008_wa_onboarding (kit 0.8.0) and 008_web_drafts: kit 0.11.0 merged the web line after 011_buyers
-  // (kit 0.7.1 never ran anywhere), so these two run last and the next migration is 012.
+  // The same holds for 008_wa_onboarding (kit 0.8.0) and 008_web_drafts: kit 0.11.0 merged the web line (branch commit
+  // 897ff8d) after 011_buyers, taking kits 0.6.2 / 0.7.1 as never installed (PRD Q106's default), so these two run last
+  // and the next migration is 012. The branch's later c5a3a49 (PR #2, its own "kit 0.11.0") names these tables
+  // 012_web_posts / 013_web_drafts instead: a database that ran it stops here at CREATE TABLE crm_web_posts (PRD Q128).
   {
     version: "007_web_posts",
     sql: `
--- WhatsApp posts the G9 web platform handed to the CRM send gate (web/handoff.ts, PRD §3 D23, transfer X6): one row per
+-- WhatsApp posts the G9 web platform handed to the CRM send gate (web/handoff.ts, PRD §3 D26, transfer X6): one row per
 -- (site, post) as fetched from postOutbox, what the CRM made of it and what it reported back with postResult. The row
 -- holds the page's address, title and caption only; the recipients are in the post's crm_dispatches rows and only their
 -- count goes back to the web. Claimed with the insert, so two passes at once never plan the same post twice.
@@ -733,7 +735,7 @@ CREATE INDEX crm_web_posts_open ON crm_web_posts (fetched_at) WHERE NOT final;
   {
     version: "008_web_drafts",
     sql: `
--- Web page drafts the CRM asked the STUDIO VM for over MQ /studio (studio/flow.ts, PRD §3 D24, transfer X7): one row per
+-- Web page drafts the CRM asked the STUDIO VM for over MQ /studio (studio/flow.ts, PRD §3 D27, transfer X7): one row per
 -- request id (32 lowercase hex = the message correlation id), what the chain reported (draft.started · data.received ·
 -- draft.ready · draft.failed) and the CRM approval (crmApproveDraft on the web, then draft.released on MQ). The row holds
 -- reference values only (a photo folder prefix or stock ids), the preview / live addresses and counts - never the

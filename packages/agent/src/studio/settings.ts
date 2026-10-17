@@ -1,5 +1,5 @@
 /**
- * Settings of the web draft chain on the CRM VM (PRD §3 D24):
+ * Settings of the web draft chain on the CRM VM (PRD §3 D27):
  *
  *   MQ   CRM_STUDIO_AMQP_URL  amqps://crm:<pw>@<MQ host>:5671/%2Fstudio (written by `g9crm cred import-mq` into
  *                             /srv/g9-crm/.creds/mq.env); without it the URL is derived from CRM_AMQP_URL (same account,
@@ -18,9 +18,11 @@ import { STUDIO_VHOST } from "./contract.js";
 type Env = Readonly<Record<string, string | undefined>>;
 
 /**
- * CRM_STUDIO_ENABLED=0 (or false · off · no) switches the CRM's sending on /studio off: the admin screen and
- * `crm studio request` then make no draft requests and publish nothing (turning g9-crm-studio off alone only stops the
- * status updates and the resends). Unset or anything else = on.
+ * CRM_STUDIO_ENABLED=0 (or false · off · no) switches the CRM's sending on /studio off in the process that reads it:
+ * the admin screen (requests, draft.released), the cloud sync (the screen's STUDIO_REQUEST) and `crm studio request`
+ * then make no draft requests and publish nothing. Each reads its own environment - a systemd Environment= line reaches
+ * only its own unit, so switching sending off takes g9-crm-admin and g9-crm-sync both (turning g9-crm-studio off alone
+ * only stops the status updates and the resends). Unset or anything else = on.
  */
 export function studioSendingEnabled(env: Env): boolean {
   return !/^(0|false|off|no)$/i.test((env.CRM_STUDIO_ENABLED ?? "").trim());

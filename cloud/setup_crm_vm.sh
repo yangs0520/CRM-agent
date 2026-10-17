@@ -502,7 +502,7 @@ install_units() {
   else
     systemctl disable --now g9-crm-tg-worker >/dev/null 2>&1 || true
   fi
-  # web release hand-off (PRD §3 D23): on only after `g9crm web-posts on` (CRM_WEB_POSTS_HANDOFF=on in web.env, kept
+  # web release hand-off (PRD §3 D26): on only after `g9crm web-posts on` (CRM_WEB_POSTS_HANDOFF=on in web.env, kept
   # by every run); `cred set web` alone - the STUDIO page approval on the admin screen - leaves it off
   if [ -s "$CREDS/web.env" ] && grep -qx 'CRM_WEB_POSTS_HANDOFF=on' "$CREDS/web.env"; then
     systemctl enable g9-crm-web-posts >/dev/null 2>&1
@@ -510,7 +510,7 @@ install_units() {
   else
     systemctl disable --now g9-crm-web-posts >/dev/null 2>&1 || true
   fi
-  # web drafts over MQ /studio (PRD §3 D24): on once the MQ credentials are there (import-mq also turns it on)
+  # web drafts over MQ /studio (PRD §3 D27): on once the MQ credentials are there (import-mq also turns it on)
   if [ -s "$CREDS/mq.env" ]; then
     systemctl enable g9-crm-studio >/dev/null 2>&1
     systemctl restart g9-crm-studio

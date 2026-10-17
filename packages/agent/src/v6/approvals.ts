@@ -6,7 +6,7 @@
  * recipient withdrew consent after it was made (crm_consents, targeting.ts consentBlocks) cannot be approved.
  * Any other dispatch without an inquiry (a web release hand-off, web/handoff.ts) is checked on its own channel: the
  * recipient's newest marketing / all consent record must not be a withdrawal, and for a web release (an ad nobody
- * asked for) it must be a grant with no marketing / all withdrawal on any channel at or after it (PRD §3 D23), and no
+ * asked for) it must be a grant with no marketing / all withdrawal on any channel at or after it (PRD §3 D26), and no
  * customer linked to the recipient's ERP buyer may have withdrawn from offers (buyerProposalWithdrawn - kit 0.11.0).
  *
  * A message drafted on the Apps Script screen (kind draft, cloud/bridge.ts) follows the opt-out rule of the draft
