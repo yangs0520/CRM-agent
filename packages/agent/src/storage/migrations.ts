@@ -714,8 +714,9 @@ CREATE TABLE crm_web_posts (
   -- DispatchApprovals: consent re-check, outbox in the same transaction)
   approval        text NOT NULL CHECK (approval IN ('crm', 'web-key')),
   -- queued: dispatches wait for a decision · approved: all decided, at least one approved (outbox; no sender yet) ·
-  -- rejected: every dispatch rejected · no-audience: nobody to send to · invalid: no https URL or no title
-  state           text NOT NULL CHECK (state IN ('queued', 'approved', 'rejected', 'no-audience', 'invalid')),
+  -- rejected: every dispatch rejected · no-audience: nobody to send to · invalid: no https URL or no title ·
+  -- customer-page: the release of a customer's 1:1 page (a CRM request with crm_web_draft_links, kit 0.11.0): no ad
+  state           text NOT NULL CHECK (state IN ('queued', 'approved', 'rejected', 'no-audience', 'invalid', 'customer-page')),
   audience_count  integer NOT NULL DEFAULT 0 CHECK (audience_count >= 0),  -- consented WhatsApp customers before the cap
   dispatch_count  integer NOT NULL DEFAULT 0 CHECK (dispatch_count >= 0),  -- dispatches planned (at most the cap)
   report_status   text CHECK (report_status IN ('accepted', 'skipped')),   -- never 'sent': the CRM has no WhatsApp sender

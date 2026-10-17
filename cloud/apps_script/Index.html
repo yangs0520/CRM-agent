@@ -634,10 +634,15 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   var WEB_DRAFT_RE = /^[0-9a-f]{32}$/;
   var PAGE_STATUS = { requested: ['요청됨', 'warn'], started: ['만드는 중', 'warn'], data_received: ['만드는 중', 'warn'],
     ready: ['시안 준비 — VM 관리 화면에서 승인키 승인', 'warn'], approving: ['승인 중', 'warn'], approve_failed: ['승인 실패 — VM 관리 화면에서 다시', 'bad'],
-    released: ['배포됨', 'ok'], failed: ['실패', 'bad'], superseded: ['새 시안으로 바뀜', ''] };
+    released: ['배포됨', 'ok'], failed: ['실패', 'bad'], superseded: ['대체됨 — 더 새 요청의 시안이 대신함 · 다시 요청', ''] };
   var PAGE_DAYS = 14;   // a link goes out for a page released within 14 days (the VM checks it again)
-  // web_pages.json sendable false within 14 days: the site was released again since, so the address shows another page (messages/gates.ts)
+  // web_pages.json unsendable (messages/gates.ts): newer - the site was released again since, so the address shows another
+  // page; no_photos - not a single photo (a VIS request gets G9's own approved photos only, never the auction photos)
   var PAGE_NEWER = '이 사이트에 더 새 배포가 있어 이 주소의 내용이 바뀌었습니다 — 새 사진 페이지로 다시 만드세요';
+  var PAGE_NO_PHOTOS = '사진이 한 장도 없는 페이지라 보낼 수 없습니다 — VIS 요청에는 G9 가 직접 찍어 승인한 사진만 들어갑니다(경매장 사진은 들어가지 않음)';
+  // [사진 페이지 요청]: what the page holds and what its release does (g9-studio/1 has one target: the promo site)
+  var STUDIO_NOTE = '페이지에는 정규화한 차량 정보와 G9 가 직접 찍어 승인한 사진만 들어갑니다 — 경매장(K Car · 오토벨) 사진은 들어가지 않아, 사지 않은 차량은 사진 없이 만들어지고 사진이 한 장도 없으면 링크를 보낼 수 없습니다.';
+  var STUDIO_SITE_NOTE = '사진 페이지는 공개 홍보 사이트 하나에 배포됩니다 — 승인하면 사이트가 이 페이지로 바뀌고 켜 둔 채널(Facebook · Instagram)에 자동 게시되며, 앞서 배포한 사진 페이지의 링크는 더 보낼 수 없습니다. 다른 요청이 진행 중이면 VM 이 거절합니다.';
   var NO_PAGES = '사진 페이지가 없습니다 — 발송 승인의 차량 제시에서 [사진 페이지 요청]';
   var VIS_RE = /^[A-HJ-NPR-Z0-9]{8}$/;
   // the collector and STUDIO refuse KOLON lots (약관 제14조); the approval card's house reads "KOLON(오토허브) · …회 · …"
@@ -2212,7 +2217,11 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     if (!isTg(c)) return 'Telegram 고객에게만 보냅니다';
     if (!tgSend()) return 'Telegram 발송 꺼짐 — VM 에서 sudo g9crm tg send on';
     if (c.consent === 'revoked') return '수신 거부한 고객 — 보낼 수 없습니다';
-    if (!pageSendable(p)) return !httpsAddress(p.live_url) ? 'https 주소가 없습니다' : pageRecent(p) ? PAGE_NEWER : '배포된 지 ' + PAGE_DAYS + '일이 지났습니다 — 차량 제시에서 다시 요청하세요';
+    if (!pageSendable(p)) {
+      if (!httpsAddress(p.live_url)) return 'https 주소가 없습니다';
+      if (p.unsendable === 'no_photos') return PAGE_NO_PHOTOS;
+      return p.unsendable === 'newer' || (p.unsendable !== 'old' && pageRecent(p)) ? PAGE_NEWER : '배포된 지 ' + PAGE_DAYS + '일이 지났습니다 — 차량 제시에서 다시 요청하세요';
+    }
     if (!linkTemplate()) return 'T11 차량 사진 페이지 안내가 사용 중이 아닙니다 — VM 에서 sudo g9crm templates approve T11';
     return '';
   }
@@ -3083,13 +3092,15 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     if (!it || typeof it !== 'object' || !VIS_RE.test(str(it.vis))) return 'VIS 없음 — 사진 페이지에 넣을 수 없음';
     return KOLON_RE.test(str(it.house)) ? KOLON_TITLE : '';
   }
-  /* [사진 페이지 요청] on a vehicle proposal with lots (kit 0.11.0) */
+  /* [사진 페이지 요청] on a vehicle proposal with lots (kit 0.11.0) - a Telegram customer's only: the page link goes out
+     only as T11 to the customer it was requested for (the VM refuses the others) */
   function studioButton(p) {
     var items = arr(p.items), id = str(p.dispatch_id), c = p.customer || {};
     if (p.kind === 'draft' || !items.length) return null;
-    var ok = items.filter(function (it) { return !lotBlock(it); }).length;
-    return h('button', { type: 'button', class: 'btn small', 'data-act': 'studio', disabled: busy('d:' + id + ':studio') || !c.customer_id || !ok,
-      title: ok ? null : '사진 페이지에 넣을 수 있는 차량이 없습니다 (VIS 없음 · KOLON)', onclick: function () { studioDialog(p); } }, [icon('plus'), '사진 페이지 요청']);
+    var ok = items.filter(function (it) { return !lotBlock(it); }).length, tg = isTg(c);
+    return h('button', { type: 'button', class: 'btn small', 'data-act': 'studio', disabled: busy('d:' + id + ':studio') || !c.customer_id || !ok || !tg,
+      title: !tg ? '사진 페이지 링크는 Telegram 고객에게만 보냅니다 — 바이어의 Telegram 고객 화면에서 요청하세요' : ok ? null : '사진 페이지에 넣을 수 있는 차량이 없습니다 (VIS 없음 · KOLON)',
+      onclick: function () { studioDialog(p); } }, [icon('plus'), '사진 페이지 요청']);
   }
   /*
    * [사진 페이지 요청]: the proposal's lots with a VIS - KOLON lots stay off (the collector and STUDIO refuse them, 약관 제14조;
@@ -3116,7 +3127,9 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
       send('d:' + id + ':studio', { kind: 'STUDIO_REQUEST', customer_id: c.customer_id, dispatch_id: id, vis: picks.slice() }, '사진 페이지 요청');
     });
     openDialog('사진 페이지 요청', [
-      h('p', { class: 'muted', text: who(c) + ' — 고른 차량으로 STUDIO 가 사진 페이지 시안을 만듭니다 (K Car · 오토벨 사진만). 시안은 VM 관리 화면에서 승인키로 배포하고, 배포되면 고객 정보의 사진 페이지에서 [링크 보내기].' }),
+      h('p', { class: 'muted', text: who(c) + ' — 고른 차량으로 STUDIO 가 사진 페이지 시안을 만듭니다. 시안은 VM 관리 화면에서 승인키로 배포하고, 배포되면 고객 정보의 사진 페이지에서 [링크 보내기].' }),
+      h('div', { class: 'note', 'data-studio-note': 'photos', text: STUDIO_NOTE }),
+      h('div', { class: 'note', 'data-studio-note': 'site', text: STUDIO_SITE_NOTE }),
       list, dlgError()], [h('button', { type: 'button', class: 'btn ghost', onclick: closeDialog, text: '취소' }), save], 'studio');
   }
   function renderApprovals() {

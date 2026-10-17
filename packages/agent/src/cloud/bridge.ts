@@ -1528,12 +1528,16 @@ export class CloudBridge {
 
   /**
    * STUDIO_REQUEST (kit 0.11.0, Q104): a STUDIO page of the customer's vehicles - the VIS go to STUDIO as reference
-   * values (draft.request {stockIds}, reason manual, studio/flow.ts); STUDIO and the collector fill in the photos and the
-   * normalized values. Refused first: a VIS the CRM's lot data does not know (counted), and a vehicle whose lots are all
-   * KOLON (STUDIO and the collector refuse KOLON - terms art. 14; a car with a K Car or 오토벨 lot goes, as the collector
-   * reads only those). The STUDIO request id comes from the screen's request id, so a retried request makes no second
-   * page; crm_web_draft_links says whom it is for. Without the MQ /studio settings: refused with what to set up. Only
-   * for a Telegram customer: the page link goes only as T11 to the customer it was requested for.
+   * values (draft.request {stockIds}, reason manual, studio/flow.ts); the collector fills in the normalized values and,
+   * for VIS, G9's own approved photo sets only - never the K Car · 오토벨 auction photos (it reads those for a photo
+   * folder request only), so a car the company has not bought comes without photos and a page without any is not sent
+   * (messages/gates.ts PAGE_NO_PHOTOS). Refused first: a VIS the CRM's lot data does not know (counted), and a vehicle
+   * whose lots are all KOLON (STUDIO and the collector refuse KOLON - terms art. 14; a car with a K Car or 오토벨 lot
+   * goes, as the collector reads only those). The STUDIO request id comes from the screen's request id, so a retried
+   * request makes no second page; crm_web_draft_links (written with the request row) says whom it is for, and the site
+   * takes one customer's page at a time (flow.request - the web keeps one CRM draft per site in review). Without the MQ
+   * /studio settings: refused with what to set up. Only for a Telegram customer: the page link goes only as T11 to the
+   * customer it was requested for.
    */
   private async studioRequest(req: CloudRequest, by: string): Promise<void> {
     const flow = this.opts.studio ?? null;
@@ -1561,11 +1565,8 @@ export class CloudBridge {
     const kolon = vis.filter((v) => kolonOf.get(v)!.every(Boolean)).length;
     if (kolon) throw new Refused(`KOLON 출품 ${kolon}대는 사진 페이지에 쓸 수 없습니다 (STUDIO · 수집기가 거절 — 약관 제14조) — K Car · 오토벨 차량만 고르세요`);
     const requestId = createHash("sha256").update(`crm-cloud-request:${req.id}`).digest("hex").slice(0, 32);
-    const r = await flow.request({ reason: "manual", ref: { stockIds: vis }, requestedBy: by, requestId });
-    await this.db.query(
-      "INSERT INTO crm_web_draft_links (request_id, customer_id, dispatch_id, created_by, created_at) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (request_id, customer_id) DO NOTHING",
-      [r.row.request_id, customer.customer_id, req.dispatch_id ?? null, by, this.now().toISOString()],
-    );
+    // the link row goes in with the request row; the site takes one customer's page at a time (flow.request)
+    const r = await flow.request({ reason: "manual", ref: { stockIds: vis }, requestedBy: by, requestId, link: { customer_id: customer.customer_id, dispatch_id: req.dispatch_id ?? null, created_by: by } });
     if (!r.sent) this.log(`cloud-sync studio request=${r.row.request_id.slice(0, 12)} recorded, not confirmed by MQ (g9-crm-studio sends it again)`);
   }
 

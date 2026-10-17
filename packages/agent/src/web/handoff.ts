@@ -5,8 +5,10 @@
  *   1. reads the site's outbox (GET postOutbox, signed) and, for each post the CRM has not seen, records it in
  *      crm_web_posts and - in the same transaction - plans one dispatch per recipient: the customers reachable on
  *      WhatsApp whose newest marketing / all consent record on WhatsApp is a grant, at most CRM_WEB_POSTS_MAX_RECIPIENTS
- *      (default 200) - and no marketing / all withdrawal on any channel at or after that grant. Each dispatch id is
- *      derived from (site, post, customer), so a repeated pass plans nothing twice.
+ *      (default 200) - and no marketing / all withdrawal on any channel at or after that grant, nor an offers withdrawal
+ *      of another customer linked to the same ERP buyer (kit 0.11.0). Each dispatch id is derived from (site, post,
+ *      customer), so a repeated pass plans nothing twice. The release of a customer's 1:1 STUDIO page (kit 0.11.0 -
+ *      g9-studio/1 has the promo site as its one target) plans nothing: customer-page, reported skipped.
  *      The customer text is short: an ad label, the sender G9 AUTO TRADERS, the page title, the page address and the
  *      opt-out line, in the customer's language when the CRM knows it (en · fr · es · ru), else English - no price,
  *      nothing internal. Every dispatch waits as pending_approval, like a METHOD 3 plan (FR-6.11);
@@ -234,6 +236,12 @@ export class WebPostHandoff {
       if (!validUrl || !title) {
         const note = `rejected in CRM: the post has no ${validUrl ? "title" : "https page address"}`;
         await this.posts.planned(site, post.id, { state: "invalid", audience_count: 0, dispatch_count: 0, report_status: "skipped", report_note: note }, tx);
+        return { dispatches: 0 };
+      }
+      // the release of a customer's 1:1 page (kit 0.11.0): the web posts it like any release, the CRM plans no ad
+      if (await this.posts.customerPageRelease(site, postedAt, tx)) {
+        const note = "not broadcast by the CRM: the release of a customer's 1:1 page (CRM request)";
+        await this.posts.planned(site, post.id, { state: "customer-page", audience_count: 0, dispatch_count: 0, report_status: "skipped", report_note: note }, tx);
         return { dispatches: 0 };
       }
       const audience = await this.posts.audience(tx);

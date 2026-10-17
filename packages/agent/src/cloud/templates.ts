@@ -10,11 +10,11 @@
  *   state/web_pages.json   the STUDIO pages requested for customers (crm_web_draft_links) in the last 30 days: status,
  *                          counts (vehicles, photos, photos dropped by STUDIO), the live address once released, the
  *                          customers it is for and those a link was sent to, and whether a link may be sent now
- *                          (released within 14 days and still the site's newest release - messages/gates.ts). No
- *                          approval key, approver e-mail or preview address.
+ *                          (released with a photo, within 14 days and still the site's newest release on record -
+ *                          messages/gates.ts) or why not. No approval key, approver e-mail or preview address.
  */
 import { readSeller } from "../erp/buyers.js";
-import { WEB_PAGE_DAYS } from "../messages/gates.js";
+import { NEWER_RELEASE_SQL, pagePhotos, WEB_PAGE_DAYS } from "../messages/gates.js";
 import { erpCloseDate, TEMPLATE_LANGS, TemplateRepository, type TemplatePurpose, type TemplateVariable } from "../messages/templates.js";
 import type { Db } from "../storage/db.js";
 import type { DraftStatus } from "../storage/web-drafts.js";
@@ -88,8 +88,14 @@ export interface CloudWebPage {
   customers: string[];
   /** Customers a link to it was sent to (a sent T11 draft). */
   sent_to: string[];
-  /** A link may be sent now: released within 14 days and still the site's newest release. */
+  /** A link may be sent now: released with at least one photo, within 14 days and still the site's newest release. */
   sendable: boolean;
+  /**
+   * Why a released page's link may not go (null: it may, or not released): no_photos - not a single photo (a VIS request
+   * gets G9's own approved photos only, never auction photos); newer - the site was released again since; old - released
+   * more than 14 days ago.
+   */
+  unsendable: "no_photos" | "newer" | "old" | null;
 }
 
 export interface CloudWebPages {
@@ -109,8 +115,7 @@ export async function buildWebPages(db: Db, now: Date): Promise<CloudWebPages> {
   }>(
     `SELECT d.request_id, d.status, d.created_at, d.approved_at, d.live_url, d.counts, d.failure_stage, d.failure_code,
             array_agg(l.customer_id ORDER BY l.created_at, l.customer_id) AS customers,
-            NOT EXISTS (SELECT 1 FROM crm_web_drafts x WHERE x.site_id = d.site_id AND x.status = 'released' AND x.request_id <> d.request_id
-                         AND (x.approved_at > d.approved_at OR (x.approved_at = d.approved_at AND x.request_id > d.request_id))) AS newest
+            NOT ${NEWER_RELEASE_SQL} AS newest
        FROM crm_web_drafts d JOIN crm_web_draft_links l ON l.request_id = d.request_id
       WHERE d.created_at >= $1
       GROUP BY d.request_id
@@ -136,6 +141,15 @@ export async function buildWebPages(db: Db, now: Date): Promise<CloudWebPages> {
       const dropped = c.photosDropped && typeof c.photosDropped === "object" ? (c.photosDropped as Record<string, unknown>) : null;
       const released = r.status === "released" && !!r.live_url;
       const approvedAt = iso(r.approved_at);
+      const unsendable = !released
+        ? null
+        : !pagePhotos(c)
+          ? ("no_photos" as const)
+          : !r.newest
+            ? ("newer" as const)
+            : approvedAt === null || now.getTime() - Date.parse(approvedAt) > WEB_PAGE_DAYS * 86_400_000
+              ? ("old" as const)
+              : null;
       return {
         request_id: r.request_id,
         status: r.status,
@@ -148,7 +162,8 @@ export async function buildWebPages(db: Db, now: Date): Promise<CloudWebPages> {
         failure: r.status === "failed" && r.failure_stage && r.failure_code ? { stage: r.failure_stage, code: r.failure_code } : null,
         customers: [...new Set(r.customers)],
         sent_to: sentTo.get(r.request_id) ?? [],
-        sendable: released && r.newest && approvedAt !== null && now.getTime() - Date.parse(approvedAt) <= WEB_PAGE_DAYS * 86_400_000,
+        sendable: released && unsendable === null,
+        unsendable,
       };
     }),
   };

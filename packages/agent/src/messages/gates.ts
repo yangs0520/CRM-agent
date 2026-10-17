@@ -77,6 +77,29 @@ export const PROPOSAL_WITHDRAWN = "받는 사람이 광고(차량 제안) 수신
 export const BUYER_PROPOSAL_WITHDRAWN = "이 바이어(다른 채널의 고객)가 광고(차량 제안) 수신을 거부했습니다 — 차량 사진 페이지 · 차량 제안은 보낼 수 없습니다";
 /** A STUDIO page link may be sent this long after its release. */
 export const WEB_PAGE_DAYS = 14;
+/**
+ * A released page without a single photo (draft.ready photos 0): a VIS request (stockIds) gets G9's own approved photo
+ * sets only (the collector's crm.render_asset) - never the K Car · 오토벨 auction photos, which it reads for a photo
+ * folder only - so a car the company has not bought comes without photos. Such a page is not sent as a photo page.
+ */
+export const PAGE_NO_PHOTOS =
+  "사진이 한 장도 없는 페이지입니다 — 보낼 수 없습니다. VIS 로 요청한 페이지에는 G9 가 직접 찍어 승인한 사진만 들어갑니다(경매장 K Car · 오토벨 사진은 들어가지 않음)";
+/** The site was released again after the page: its address shows something else now. */
+export const PAGE_NEWER = "이 사이트에 더 새 배포가 있어 이 주소의 내용이 바뀌었습니다 — 새 사진 페이지로 다시 만드세요";
+/**
+ * SQL, with `d` the page's crm_web_drafts row: a later release of its site is on record - a later CRM release, or a web
+ * post (crm_web_posts: every release with the WhatsApp channel on hands its post to the CRM, console releases too)
+ * created more than two minutes after the page's approval. A release from the STUDIO console or a rollback with the
+ * WhatsApp channel off leaves no trace in the CRM (the web has no live-version read for the CRM yet).
+ */
+export const NEWER_RELEASE_SQL = `(EXISTS (SELECT 1 FROM crm_web_drafts x WHERE x.site_id = d.site_id AND x.status = 'released' AND x.request_id <> d.request_id
+                AND (x.approved_at > d.approved_at OR (x.approved_at = d.approved_at AND x.request_id > d.request_id)))
+        OR EXISTS (SELECT 1 FROM crm_web_posts p WHERE p.site_id = d.site_id AND p.posted_at > d.approved_at + interval '2 minutes'))`;
+/** The photos a page holds (draft.ready), 0 when unknown. */
+export const pagePhotos = (counts: unknown): number => {
+  const n = counts && typeof counts === "object" ? (counts as Record<string, unknown>).photos : undefined;
+  return Number.isInteger(n) && (n as number) > 0 ? (n as number) : 0;
+};
 
 // ------------------------------------------------------------------ text checks
 
@@ -463,15 +486,17 @@ export interface PageLink {
 
 /**
  * The released STUDIO page a draft may link for this customer, or why not (DraftGateError): released, an https live
- * address, released within WEB_PAGE_DAYS of `now`, requested for this customer (crm_web_draft_links) and still the
- * newest release of its site - the site has one live page, so a later release changes what an earlier link shows.
+ * address, at least one photo (PAGE_NO_PHOTOS), released within WEB_PAGE_DAYS of `now`, requested for this customer
+ * (crm_web_draft_links) and still the newest release of its site on record (NEWER_RELEASE_SQL) - the site has one live
+ * page, so a later release changes what an earlier link shows.
  */
 export async function pageLink(q: Queryable, requestId: string, customerId: string, now: Date): Promise<PageLink> {
-  const { rows } = await q.query<{ request_id: string; status: string; live_url: string | null; site_id: string; approved_at: Date | string | null; linked: boolean; newer: boolean }>(
-    `SELECT d.request_id, d.status, d.live_url, d.site_id, d.approved_at,
+  const { rows } = await q.query<{
+    request_id: string; status: string; live_url: string | null; site_id: string; approved_at: Date | string | null; counts: unknown; linked: boolean; newer: boolean;
+  }>(
+    `SELECT d.request_id, d.status, d.live_url, d.site_id, d.approved_at, d.counts,
             EXISTS (SELECT 1 FROM crm_web_draft_links l WHERE l.request_id = d.request_id AND l.customer_id = $2) AS linked,
-            EXISTS (SELECT 1 FROM crm_web_drafts x WHERE x.site_id = d.site_id AND x.status = 'released' AND x.request_id <> d.request_id
-                     AND (x.approved_at > d.approved_at OR (x.approved_at = d.approved_at AND x.request_id > d.request_id))) AS newer
+            ${NEWER_RELEASE_SQL} AS newer
        FROM crm_web_drafts d WHERE d.request_id = $1`,
     [requestId, customerId],
   );
@@ -479,10 +504,11 @@ export async function pageLink(q: Queryable, requestId: string, customerId: stri
   if (!r) throw new DraftGateError("사진 페이지가 없습니다 — 화면을 새로 고치세요");
   if (r.status !== "released") throw new DraftGateError("사진 페이지가 아직 배포되지 않았습니다 — VM 관리 화면 [웹 시안]에서 승인키로 배포한 뒤 보내세요");
   if (!isHttpsPage(r.live_url)) throw new DraftGateError("사진 페이지의 배포 주소가 https 페이지가 아닙니다");
+  if (!pagePhotos(r.counts)) throw new DraftGateError(PAGE_NO_PHOTOS);
   const at = r.approved_at === null ? NaN : new Date(r.approved_at).getTime();
   if (Number.isNaN(at) || now.getTime() - at > WEB_PAGE_DAYS * 86_400_000) throw new DraftGateError(`배포한 지 ${WEB_PAGE_DAYS}일이 지난 사진 페이지입니다 — 새로 요청하세요`);
   if (!r.linked) throw new DraftGateError("이 고객을 위해 요청한 사진 페이지가 아닙니다");
-  if (r.newer) throw new DraftGateError("이 사이트에 더 새 배포가 있어 이 주소의 내용이 바뀌었습니다 — 새 사진 페이지로 다시 만드세요");
+  if (r.newer) throw new DraftGateError(PAGE_NEWER);
   return { request_id: r.request_id, live_url: r.live_url!, site_id: r.site_id, released_at: new Date(at).toISOString() };
 }
 

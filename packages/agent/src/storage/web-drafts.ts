@@ -35,6 +35,12 @@ const SUPERSEDABLE_SQL = SUPERSEDABLE_REFUSALS.map((c) => `'${c}'`).join(", ");
 
 /** An "approving" row older than this is taken to be left by a stopped process and may be approved again. */
 export const APPROVING_STALE_MS = 5 * 60_000;
+/**
+ * A request STUDIO is still building (requested · started · data_received) holds its site this long after its last step:
+ * past it STUDIO has gone quiet (its own limits: data 10 minutes, each build 30 minutes, one at a time) and the admin
+ * page says so long before.
+ */
+export const OPEN_BUILD_MS = 3 * 3_600_000;
 const MAX_EVENTS = 30;
 
 export interface WebDraftCounts {
@@ -118,11 +124,26 @@ function withEvent(events: WebDraftRow["events"], e: { type: string; at: string 
 /** Why an approval could not start. */
 export type ClaimRefusal = "unknown" | "not-ready" | "busy";
 
+/** A request that still holds its site (openRequests): the customers it was requested for (none: an admin / CLI request). */
+export interface OpenRequest {
+  request_id: string;
+  status: DraftStatus;
+  created_at: string;
+  customers: string[];
+}
+
+/** A customer's page the request is for (crm_web_draft_links), written with the request row. */
+export interface DraftLink {
+  customer_id: string;
+  dispatch_id: string | null;
+  created_by: string;
+}
+
 export class WebDraftRepository {
   constructor(readonly db: Db) {}
 
-  async create(p: { request_id: string; site_id: string; reason: DraftReason; ref: StudioRef; requested_by: string; at: string }): Promise<WebDraftRow> {
-    const { rows } = await this.db.query<Raw>(
+  async create(p: { request_id: string; site_id: string; reason: DraftReason; ref: StudioRef; requested_by: string; at: string }, q: Queryable = this.db): Promise<WebDraftRow> {
+    const { rows } = await q.query<Raw>(
       `INSERT INTO crm_web_drafts (request_id, site_id, reason, ref, requested_by, status, events, created_at, updated_at)
        VALUES ($1, $2, $3, $4::jsonb, $5, 'requested', $6::jsonb, $7, $7) RETURNING ${COLUMNS}`,
       [p.request_id, p.site_id, p.reason, JSON.stringify(p.ref), p.requested_by, JSON.stringify([{ type: "draft.request", at: p.at }]), p.at],
@@ -130,9 +151,65 @@ export class WebDraftRepository {
     return toRow(rows[0]!);
   }
 
+  /**
+   * The site's CRM requests whose draft would be superseded by a newer CRM draft (the web keeps one CRM draft per site
+   * in review - registerDraft): still building (OPEN_BUILD_MS after the last step), ready or being approved and not
+   * expired, or refused at approval and not expired (it may be approved again). Oldest first, with their customers.
+   */
+  async openRequests(siteId: string, at: string, q: Queryable = this.db): Promise<OpenRequest[]> {
+    const { rows } = await q.query<{ request_id: string; status: DraftStatus; created_at: Date | string; customers: string[] | null }>(
+      `SELECT d.request_id, d.status, d.created_at, array_remove(array_agg(l.customer_id ORDER BY l.customer_id), NULL) AS customers
+         FROM crm_web_drafts d LEFT JOIN crm_web_draft_links l ON l.request_id = d.request_id
+        WHERE d.site_id = $1
+          AND ((d.status IN ('requested', 'started', 'data_received') AND d.updated_at > $2::timestamptz - make_interval(secs => $3))
+               OR (d.status IN ('ready', 'approving', 'approve_failed') AND (d.expire_time IS NULL OR d.expire_time > $2::timestamptz)))
+        GROUP BY d.request_id ORDER BY d.created_at, d.request_id`,
+      [siteId, at, OPEN_BUILD_MS / 1000],
+    );
+    return rows.map((r) => ({ request_id: r.request_id, status: r.status, created_at: iso(r.created_at)!, customers: r.customers ?? [] }));
+  }
+
+  /**
+   * A new request row and, for a customer's page, its link - in one transaction that holds the table against other
+   * requests, so two requests never both find the site free. `refuse` sees the site's open requests (openRequests) and
+   * returns why this one may not be made (nothing is written then).
+   */
+  async createChecked(
+    p: { request_id: string; site_id: string; reason: DraftReason; ref: StudioRef; requested_by: string; at: string },
+    link: DraftLink | null,
+    refuse: (open: OpenRequest[]) => string | null,
+  ): Promise<{ ok: true; row: WebDraftRow } | { ok: false; why: string }> {
+    return this.db.transaction(async (tx) => {
+      await tx.query("LOCK TABLE crm_web_drafts IN SHARE ROW EXCLUSIVE MODE");
+      const why = refuse(await this.openRequests(p.site_id, p.at, tx));
+      if (why) return { ok: false, why };
+      const row = await this.create(p, tx);
+      if (link) {
+        await tx.query("INSERT INTO crm_web_draft_links (request_id, customer_id, dispatch_id, created_by, created_at) VALUES ($1, $2, $3, $4, $5)", [
+          p.request_id,
+          link.customer_id,
+          link.dispatch_id,
+          link.created_by,
+          p.at,
+        ]);
+      }
+      return { ok: true, row };
+    });
+  }
+
   async get(requestId: string, q: Queryable = this.db): Promise<WebDraftRow | null> {
     const { rows } = await q.query<Raw>(`SELECT ${COLUMNS} FROM crm_web_drafts WHERE request_id = $1`, [requestId]);
     return rows[0] ? toRow(rows[0]) : null;
+  }
+
+  /** The customers a request is for (crm_web_draft_links), with their names: an admin / CLI request has none. */
+  async linksOf(requestId: string): Promise<Array<{ customer_id: string; name: string | null }>> {
+    const { rows } = await this.db.query<{ customer_id: string; name: string | null }>(
+      `SELECT l.customer_id, c.data->>'name' AS name FROM crm_web_draft_links l LEFT JOIN crm_customers c ON c.customer_id = l.customer_id
+        WHERE l.request_id = $1 ORDER BY l.created_at, l.customer_id`,
+      [requestId],
+    );
+    return rows;
   }
 
   /** Newest first. */

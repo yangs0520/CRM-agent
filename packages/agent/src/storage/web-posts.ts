@@ -3,11 +3,12 @@
  * the CRM reported back (web/handoff.ts, PRD §3 D23). The row holds the page's address, title and caption; recipients
  * live in the post's crm_dispatches rows (data.source "web-release") and only their count leaves the CRM.
  */
+import { proposalWithdrawn } from "../messages/gates.js";
 import type { Db, Queryable } from "./db.js";
 import { CrmRepository } from "./repository.js";
 
 export type WebApprovalMode = "crm" | "web-key";
-export type WebPostState = "queued" | "approved" | "rejected" | "no-audience" | "invalid";
+export type WebPostState = "queued" | "approved" | "rejected" | "no-audience" | "invalid" | "customer-page";
 export type WebReportStatus = "accepted" | "skipped";
 
 export interface WebPostRow {
@@ -100,9 +101,50 @@ export class WebPostRepository {
    * record on channel whatsapp is a grant (CrmRepository.newestMarketingConsents: the two purposes read together, a
    * withdrawal wins a tie) and who withdrew nothing on another channel at or after that grant
    * (CrmRepository.latestWithdrawals - a STOP on Messenger or e-mail stops this ad too, a newer WhatsApp opt-in restores
-   * it). Newest grant first, then customer id.
+   * it). A buyer is one person (kit 0.10.0 buyer links): a customer linked to an ERP buyer is left out when any customer
+   * linked to that buyer, on any channel, may not get an offer (messages/gates.ts proposalWithdrawn - a marketing
+   * withdrawal, or an all withdrawal without a message since). Newest grant first, then customer id.
    */
   async audience(q: Queryable = this.db): Promise<WebAudienceMember[]> {
+    const members = await this.consented(q);
+    const ids = members.map((m) => m.customer_id);
+    const { rows: links } = ids.length
+      ? await q.query<{ customer_id: string; other: string }>(
+          "SELECT l.customer_id, o.customer_id AS other FROM crm_buyer_links l JOIN crm_buyer_links o ON o.buyer_code = l.buyer_code WHERE l.customer_id = ANY($1::text[])",
+          [ids],
+        )
+      : { rows: [] };
+    if (!links.length) return members;
+    const off = await proposalWithdrawn(q, [...new Set(links.map((l) => l.other))]);
+    const blocked = new Set(links.filter((l) => off.has(l.other)).map((l) => l.customer_id));
+    return members.filter((m) => !blocked.has(m.customer_id));
+  }
+
+  /**
+   * Whether a post created at `postedAt` belongs to the release of a customer's 1:1 page (kit 0.11.0): a CRM request of
+   * the site with crm_web_draft_links, requested before the post and released by the post's time (its approval at
+   * most two minutes later - the web writes the posts in the release's own transaction, before it answers the CRM), or
+   * being approved / refused with an unknown outcome and not expired (a release may have happened). g9-studio/1 has the
+   * promo site as its one target, so such a release posts on the web's channels too; the CRM does not turn it into an
+   * ad. A console release in the same window counts as well (fewer ads, never more).
+   */
+  async customerPageRelease(siteId: string, postedAt: string | null, q: Queryable = this.db): Promise<boolean> {
+    if (postedAt === null) return false;
+    const { rows } = await q.query<{ hit: boolean }>(
+      `SELECT EXISTS (
+         SELECT 1 FROM crm_web_drafts d
+          WHERE d.site_id = $1 AND d.created_at <= $2::timestamptz
+            AND EXISTS (SELECT 1 FROM crm_web_draft_links l WHERE l.request_id = d.request_id)
+            AND ((d.status = 'released' AND $2::timestamptz <= d.approved_at + interval '2 minutes')
+                 OR (d.status IN ('approving', 'approve_failed') AND (d.expire_time IS NULL OR d.expire_time > $2::timestamptz)))
+       ) AS hit`,
+      [siteId, postedAt],
+    );
+    return rows[0]?.hit === true;
+  }
+
+  /** The audience by each customer's own consent records (audience, before the buyer-wide rule). */
+  private async consented(q: Queryable): Promise<WebAudienceMember[]> {
     const { rows } = await q.query<{ customer_id: string; language: string | null; at: Date | string }>(
       `WITH newest AS (
          SELECT DISTINCT ON (customer_id) customer_id, status, at FROM crm_consents

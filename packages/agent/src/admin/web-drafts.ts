@@ -137,6 +137,21 @@ const STUCK_TEXT = "이전 승인 시도가 끝나지 않았습니다 — 웹 �
 /** A superseded draft: the web keeps only the site's newest CRM draft for review and has deleted this one's preview. */
 const SUPERSEDED_TEXT = "같은 사이트의 더 새 CRM 요청 시안이 이 시안을 대체했습니다 — 웹은 사이트마다 가장 나중에 등록된 CRM 시안만 승인받고, 대체된 시안의 미리보기는 지웠습니다. 목록에서 최신 시안을 승인하세요";
 const SILENT_HINT = "STUDIO VM · 수집기 · MQ 를 확인하세요. CRM 쪽 처리 오류면 sudo g9crm status 의 handler_errors 가 늘고 알림은 MQ VM 의 crm.studio.dlq 에 있습니다(sudo g9mq status)";
+/**
+ * A customer's 1:1 page (STUDIO_REQUEST - crm_web_draft_links): g9-studio/1 has one target, the promo site, so its
+ * approval replaces the public site's page and posts on every channel the web turned on (Catalogue-STUDIO
+ * approveReviewed). The approver checks a box for it (confirm_public); the CRM does not hand its WhatsApp post on as an
+ * ad (web/handoff.ts customer-page).
+ */
+export const CUSTOMER_PAGE_WARN =
+  "고객 1:1 사진 페이지로 요청한 시안입니다 — 웹에는 사이트마다 운영 페이지가 하나뿐이라, 승인하면 공개 홍보 사이트(g9-promo)가 다음 배포까지 이 차량들만 보여 주는 페이지로 바뀌고, 웹 설정에서 켜 둔 채널(Facebook · Instagram)에 바로 자동 게시됩니다(WhatsApp 게시는 CRM 이 광고로 보내지 않음). 앞서 배포한 사진 페이지의 링크는 더 보낼 수 없게 됩니다.";
+export const CONFIRM_PUBLIC_LABEL = "공개 사이트가 이 페이지로 바뀌고 켜 둔 채널에 자동 게시되는 것을 확인했습니다";
+export const CONFIRM_PUBLIC_REQUIRED = "공개 사이트 교체 · 자동 게시 확인 체크가 필요합니다";
+/** A customer's page whose draft holds no photo cannot be sent (messages/gates.ts PAGE_NO_PHOTOS): not approved either. */
+export const NO_PHOTOS_REFUSED =
+  "사진이 한 장도 없는 고객 사진 페이지는 승인하지 않습니다 — 고객에게 보낼 수 없습니다(VIS 로 요청한 페이지에는 G9 가 직접 찍어 승인한 사진만 들어가고, 경매장 K Car · 오토벨 사진은 들어가지 않음). 사진이 있는 차량으로 다시 요청하세요";
+/** The customers a draft is for, in one line. */
+const customersText = (cs: ReadonlyArray<{ customer_id: string; name: string | null }>): string => cs.map((c) => (c.name ? `${c.name} (${c.customer_id})` : c.customer_id)).join(" · ");
 
 export interface WebDraftsPageInput {
   drafts: WebDraftRow[];
@@ -216,11 +231,15 @@ export interface WebDraftDetailInput {
   approverEmail?: string;
   /** Other drafts STUDIO is working on (othersInProgress): a draft waits for its turn behind them. */
   othersInProgress?: number;
+  /** The customers the draft is a 1:1 page for (crm_web_draft_links); empty for an admin / CLI request. */
+  customers?: ReadonlyArray<{ customer_id: string; name: string | null }>;
 }
 
 export function renderWebDraft(p: WebDraftDetailInput): string {
   const d = p.draft;
   const c = d.counts;
+  const customers = p.customers ?? [];
+  const noPhotos = customers.length > 0 && typeof c.photos === "number" && c.photos === 0;
   const expired = d.expire_time !== null && Date.parse(d.expire_time) < p.now.getTime();
   const stuck = stuckApproving(d, p.now);
   const others = p.othersInProgress ?? 0;
@@ -231,6 +250,7 @@ export function renderWebDraft(p: WebDraftDetailInput): string {
     ["요청 번호", `<code>${esc(d.request_id)}</code>`],
     ["사유", esc(REASON_TEXT[d.reason])],
     ["참조 값", esc(draftRefText(d.ref))],
+    ...(customers.length ? [["고객 사진 페이지", `${esc(customersText(customers))} <span class="warn">— 고객 1:1 페이지</span>`] as [string, string]] : []),
     ["요청자", esc(d.requested_by)],
     ["요청 시각", `${esc(kst(d.created_at, p.now))} KST`],
     [
@@ -262,11 +282,14 @@ export function renderWebDraft(p: WebDraftDetailInput): string {
   const steps = d.events.map((e) => `<li>${esc(EVENT_TEXT[e.type] ?? e.type)} — ${esc(kst(e.at, p.now))} KST</li>`).join("");
   // an "approving" row left for 5 minutes may be approved again (WebDraftRepository.claimApproval allows it)
   const canTry = d.status === "ready" || d.status === "approve_failed" || stuck;
-  const approve = canTry
+  const approve = canTry && noPhotos
+    ? `<section class="card"><p class="banner err">${esc(NO_PHOTOS_REFUSED)}</p></section>`
+    : canTry
     ? p.canApprove
       ? `<section class="card" aria-labelledby="ap-h">
   <h2 id="ap-h">승인 · 배포</h2>
   <p class="muted">미리보기를 열어 확인한 뒤 승인하세요. 승인하면 웹이 이 버전을 그대로 운영 페이지로 배포하고, 켜 둔 채널(Facebook · Instagram, WhatsApp 은 CRM 발송 게이트로)에 자동 게시합니다.${expired ? " 미리보기 기간이 지나 웹이 거절할 것입니다 — 새 시안을 요청하세요." : ""}</p>
+  ${customers.length ? `<p class="banner err" data-customer-page>${esc(`${customersText(customers)}: ${CUSTOMER_PAGE_WARN}`)}</p>` : ""}
   ${stuck ? `<p class="banner err">${esc(STUCK_TEXT)} — 이미 배포되었으면 웹이 409 not-review 로 거절합니다.</p>` : ""}
   <p class="muted">승인키는 웹(crmApproveDraft)에서만 확인됩니다 — CRM 은 이 한 번의 요청에만 쓰고 저장 · 기록하지 않습니다. 다섯 번 연속 틀리면 웹에서 잠깁니다.</p>
   <form method="post" action="${esc(`${draftHref(d.request_id)}/approve`)}" autocomplete="off">
@@ -279,6 +302,7 @@ export function renderWebDraft(p: WebDraftDetailInput): string {
         <input name="approval_key" type="password" maxlength="200" required autocomplete="off">
       </label>
     </div>
+    ${customers.length ? `<label><input type="checkbox" name="confirm_public" value="1" required> ${esc(CONFIRM_PUBLIC_LABEL)}</label>` : ""}
     <button type="submit">승인하고 배포</button>
   </form>
 </section>`
@@ -313,7 +337,10 @@ export function webDraftRoutes(
     send(
       res,
       status,
-      renderWebDraft({ draft, csrf, canApprove: flow.canApprove, now: now(), nav: await nav(WEB_DRAFT_PATHS.page), othersInProgress: othersInProgress(await flow.drafts.list(50), draft.request_id), ...extra }),
+      renderWebDraft({
+        draft, csrf, canApprove: flow.canApprove, now: now(), nav: await nav(WEB_DRAFT_PATHS.page), othersInProgress: othersInProgress(await flow.drafts.list(50), draft.request_id),
+        customers: await flow.drafts.linksOf(draft.request_id), ...extra,
+      }),
     );
 
   return async (req, res, url) => {
@@ -370,6 +397,17 @@ export function webDraftRoutes(
       if (!safeEqual(form.get("csrf") ?? "", csrf)) {
         await detail(res, 403, draft, { error: "화면을 새로 고친 뒤 다시 시도해 주세요", approverEmail });
         return true;
+      }
+      // a customer's 1:1 page: never without a photo (it could not be sent), and only with the public-site box checked
+      if ((await flow.drafts.linksOf(id)).length) {
+        if (typeof draft.counts.photos === "number" && draft.counts.photos === 0) {
+          await detail(res, 409, draft, { error: NO_PHOTOS_REFUSED, approverEmail });
+          return true;
+        }
+        if (form.get("confirm_public") !== "1") {
+          await detail(res, 400, draft, { error: CONFIRM_PUBLIC_REQUIRED, approverEmail });
+          return true;
+        }
       }
       const out = await flow.approve(id, { approverEmail, approvalKey: form.get("approval_key") ?? "" });
       if (out.ok) {

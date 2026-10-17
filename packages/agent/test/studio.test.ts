@@ -15,6 +15,7 @@ import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startAdminServer } from "../src/admin/server.js";
+import { CONFIRM_PUBLIC_LABEL, CONFIRM_PUBLIC_REQUIRED, CUSTOMER_PAGE_WARN, NO_PHOTOS_REFUSED } from "../src/admin/web-drafts.js";
 import { main } from "../src/cli.js";
 import { checkRequest } from "../src/cloud/bridge.js";
 import { MqError } from "../src/mq/client.js";
@@ -920,6 +921,42 @@ describe("admin screen: 웹 시안", () => {
     expect(res.status).toBe(409);
     expect(res.text).toContain("승인할 수 있는 상태가 아닙니다 (배포됨)");
     expect(await everything()).not.toContain(KEY);
+  });
+
+  it("kit 0.11.0 review (STUDIO-1 · STUDIO-3): a customer's 1:1 page says whom it is for and what its release does, needs the public-site box, and is never approved without a photo", async () => {
+    const id = await readyDraft(s, "d41");
+    web.addApprover(APPROVER, KEY);
+    await db.query(`INSERT INTO crm_customers (customer_id, channel, data) VALUES ('CTG-s0001', 'telegram', '{"name": "Test Buyer"}')`);
+    await db.query("INSERT INTO crm_web_draft_links (request_id, customer_id, created_by) VALUES ($1, 'CTG-s0001', 'test')", [id]);
+    let res = await call("GET", `/web-drafts/${id}`);
+    for (const t of ["고객 사진 페이지", "Test Buyer (CTG-s0001)", CUSTOMER_PAGE_WARN, 'name="confirm_public" value="1" required', CONFIRM_PUBLIC_LABEL, "승인하고 배포"]) expect(res.text).toContain(t);
+    const token = csrfOf(res.text);
+    const calls = web.approvals.length;
+    res = await call("POST", `/web-drafts/${id}/approve`, form({ csrf: token, approver_email: APPROVER, approval_key: KEY }));
+    expect(res.status).toBe(400);
+    expect(res.text).toContain(CONFIRM_PUBLIC_REQUIRED);
+    expect(res.text).not.toContain(KEY);
+    expect(web.approvals).toHaveLength(calls);
+    res = await call("POST", `/web-drafts/${id}/approve`, form({ csrf: token, approver_email: APPROVER, approval_key: KEY, confirm_public: "1" }));
+    expect([res.status, res.headers.location]).toEqual([303, `/web-drafts/${id}?done=released`]);
+    // an admin / CLI request (no customer) shows neither
+    const promo = await readyDraft(s, "d43");
+    res = await call("GET", `/web-drafts/${promo}`);
+    expect(res.text).toContain("승인하고 배포");
+    expect(res.text).not.toContain("고객 사진 페이지");
+    expect(res.text).not.toContain('name="confirm_public"');
+    // a page whose draft holds no photo (a VIS request of cars G9 has not shot) could not be sent: no approval form, refused
+    const bare = await readyDraft(s, "d42");
+    await db.query(`UPDATE crm_web_drafts SET counts = jsonb_set(counts, '{photos}', '0') WHERE request_id = $1`, [bare]);
+    await db.query("INSERT INTO crm_web_draft_links (request_id, customer_id, created_by) VALUES ($1, 'CTG-s0001', 'test')", [bare]);
+    res = await call("GET", `/web-drafts/${bare}`);
+    expect(res.text).toContain(NO_PHOTOS_REFUSED);
+    expect(res.text).not.toContain("승인하고 배포");
+    const before = web.approvals.length;
+    res = await call("POST", `/web-drafts/${bare}/approve`, form({ csrf: token, approver_email: APPROVER, approval_key: KEY, confirm_public: "1" }));
+    expect(res.status).toBe(409);
+    expect(res.text).toContain(NO_PHOTOS_REFUSED);
+    expect(web.approvals).toHaveLength(before);
   });
 
   it("says STUDIO is not answering only past STUDIO's own limits (data 10 min, one build at a time, 30 min a build)", async () => {

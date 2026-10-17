@@ -22,6 +22,7 @@ import {
   BUYER_LINK_CHANGED,
   ERP_CHANGED,
   INVISIBLE_REFUSED,
+  PAGE_NO_PHOTOS,
   PROPOSAL_WITHDRAWN,
   SELLER_CHANGED,
   STUDIO_LINK_OTHER,
@@ -471,7 +472,7 @@ describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
     const pages = gcs.json(STATE_FILES.web_pages) as CloudWebPages;
     expect(pages.pages[0]).toEqual({
       request_id: rid, status: "released", created_at: NOW.toISOString(), released_at: new Date(NOW.getTime() - 3_600_000).toISOString(), live_url: "https://g9-promo.web.app",
-      vehicles: 1, photos: 12, dropped: 3, failure: null, customers: [C], sent_to: [], sendable: true,
+      vehicles: 1, photos: 12, dropped: 3, failure: null, customers: [C], sent_to: [], sendable: true, unsendable: null,
     });
     expect(JSON.stringify(pages)).not.toMatch(/preview|approver@|approved_by/u);
     // an edit that drops the link; another customer; marketing withdrawn
@@ -492,12 +493,55 @@ describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
       ["f".repeat(32), new Date(NOW.getTime() - 60_000).toISOString()],
     );
     expect(await ask({ kind: "DISPATCH_APPROVE", dispatch_id: `draft-${r.id}` })).toMatchObject({ ok: false, error: "이 사이트에 더 새 배포가 있어 이 주소의 내용이 바뀌었습니다 — 새 사진 페이지로 다시 만드세요" });
-    expect((gcs.json(STATE_FILES.web_pages) as CloudWebPages).pages.find((p) => p.request_id === rid)).toMatchObject({ sendable: false });
+    expect((gcs.json(STATE_FILES.web_pages) as CloudWebPages).pages.find((p) => p.request_id === rid)).toMatchObject({ sendable: false, unsendable: "newer" });
     await db.query("DELETE FROM crm_web_drafts WHERE request_id = $1", ["f".repeat(32)]);
     expect(await ask({ kind: "DISPATCH_APPROVE", dispatch_id: `draft-${r.id}` })).toMatchObject({ ok: true });
     await db.query("UPDATE crm_dispatches SET send_state = 'sent', sent_at = now() WHERE dispatch_id = $1", [`draft-${r.id}`]);
     await pass();
     expect((gcs.json(STATE_FILES.web_pages) as CloudWebPages).pages[0]).toMatchObject({ customers: [C, "CTG-kz000002"], sent_to: [C] });
+  });
+
+  it("kit 0.11.0 review (STUDIO-1): a released page without a single photo (a VIS request gets G9's own photos only) - not sendable, T11 refused", async () => {
+    await world();
+    await lots();
+    expect(await ask({ kind: "STUDIO_REQUEST", customer_id: C, vis: ["AB123456", "GL123456"] })).toMatchObject({ ok: true });
+    const rid = published[0]!.id;
+    await db.query(
+      `UPDATE crm_web_drafts SET status = 'released', live_url = 'https://g9-promo.web.app', approved_at = $2, approved_by = 'approver@example.test',
+              counts = '{"vehicles": 2, "photos": 0, "photosDropped": {"plateMasking": 0, "missing": 0}}' WHERE request_id = $1`,
+      [rid, new Date(NOW.getTime() - 3_600_000).toISOString()],
+    );
+    expect(await ask(T("T11", { web_draft_id: rid }))).toMatchObject({ ok: false, error: PAGE_NO_PHOTOS });
+    expect((gcs.json(STATE_FILES.web_pages) as CloudWebPages).pages[0]).toMatchObject({ request_id: rid, status: "released", vehicles: 2, photos: 0, sendable: false, unsendable: "no_photos" });
+  });
+
+  it("kit 0.11.0 review (STUDIO-2): one customer's page at a time - another customer's request (or an admin one) waits until the open one is released, failed or expired; the same customer's newer request goes", async () => {
+    await world();
+    await lots();
+    await tgCustomer("CTG-kz000003", "7000000504", "Third");
+    const first = await ask({ kind: "STUDIO_REQUEST", customer_id: C, vis: ["AB123456"] });
+    expect(first).toMatchObject({ ok: true });
+    const a = published[0]!.id;
+    // another customer while it is still building, then ready for approval: refused, nothing written or published
+    const busy = "다른 고객의 사진 페이지 요청이 아직 끝나지 않았습니다(10-17 12:00 KST 요청) — 웹은 사이트마다 CRM 시안을 하나만 승인받아, 지금 요청하면 그 시안이 대체됩니다. 그 요청이 배포 · 실패되거나 미리보기 기간이 지난 뒤 다시 요청하세요 (VM 관리 화면 [웹 시안])";
+    expect(await ask({ kind: "STUDIO_REQUEST", customer_id: "CTG-kz000003", vis: ["GL123456"] })).toMatchObject({ ok: false, error: busy });
+    await db.query("UPDATE crm_web_drafts SET status = 'ready', expire_time = $2 WHERE request_id = $1", [a, new Date(NOW.getTime() + 86_400_000).toISOString()]);
+    expect(await ask({ kind: "STUDIO_REQUEST", customer_id: "CTG-kz000003", vis: ["GL123456"] })).toMatchObject({ ok: false, error: busy });
+    // an admin / CLI request would supersede the customer's draft too
+    await expect(studio().request({ reason: "manual", ref: { stockIds: ["GL123456"] }, requestedBy: "Owner Test" })).rejects.toThrow(/^고객 사진 페이지 요청이 아직 끝나지 않았습니다/u);
+    expect(published).toHaveLength(1);
+    expect((await db.query("SELECT count(*)::int AS n FROM crm_web_drafts")).rows[0]).toEqual({ n: 1 });
+    // the same customer's newer request replaces only that customer's own draft
+    expect(await ask({ kind: "STUDIO_REQUEST", customer_id: C, vis: ["AB123456", "GL123456"] })).toMatchObject({ ok: true });
+    expect(published).toHaveLength(2);
+    // once the open ones are released, failed or past their preview, the next customer goes
+    await db.query("UPDATE crm_web_drafts SET status = 'failed' WHERE request_id = $1", [published[1]!.id]);
+    await db.query("UPDATE crm_web_drafts SET expire_time = $2 WHERE request_id = $1", [a, new Date(NOW.getTime() - 60_000).toISOString()]);
+    expect(await ask({ kind: "STUDIO_REQUEST", customer_id: "CTG-kz000003", vis: ["GL123456"] })).toMatchObject({ ok: true });
+    expect((await db.query("SELECT customer_id FROM crm_web_draft_links WHERE request_id = $1", [published[2]!.id])).rows).toEqual([{ customer_id: "CTG-kz000003" }]);
+    // a request STUDIO went quiet on (3 hours since its last step) no longer holds the site
+    await db.query("UPDATE crm_web_drafts SET updated_at = $2 WHERE request_id = $1", [published[2]!.id, new Date(NOW.getTime() - 3 * 3_600_000 - 1000).toISOString()]);
+    expect(await ask({ kind: "STUDIO_REQUEST", customer_id: C, vis: ["AB123456"] })).toMatchObject({ ok: true });
   });
 });
 
@@ -538,8 +582,8 @@ describe("kit 0.11.0 review: the buyer link, STUDIO addresses, the seller accoun
     // T11: its own address once - no second STUDIO address beside it
     const rid = "e".repeat(32);
     await db.query(
-      `INSERT INTO crm_web_drafts (request_id, site_id, reason, ref, requested_by, status, live_url, approved_at, created_at, updated_at)
-       VALUES ($1, 'g9-promo', 'manual', '{"stockIds":["AB123456"]}', 'test', 'released', 'https://g9-promo.web.app', $2, $2, $2)`,
+      `INSERT INTO crm_web_drafts (request_id, site_id, reason, ref, requested_by, status, live_url, approved_at, counts, created_at, updated_at)
+       VALUES ($1, 'g9-promo', 'manual', '{"stockIds":["AB123456"]}', 'test', 'released', 'https://g9-promo.web.app', $2, '{"vehicles": 1, "photos": 8}', $2, $2)`,
       [rid, new Date(NOW.getTime() - 3_600_000).toISOString()],
     );
     await db.query("INSERT INTO crm_web_draft_links (request_id, customer_id, created_by) VALUES ($1, $2, 'test')", [rid, C]);

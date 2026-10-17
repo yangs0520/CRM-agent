@@ -13,7 +13,7 @@
  * Nothing here logs a key, a body or customer data; log lines carry the request id's first 12 digits and codes.
  */
 import type { Db } from "../storage/db.js";
-import { WebDraftRepository, type ClaimRefusal, type EventOutcome, type WebDraftRow } from "../storage/web-drafts.js";
+import { WebDraftRepository, type ClaimRefusal, type DraftLink, type EventOutcome, type WebDraftRow } from "../storage/web-drafts.js";
 import { approveErrorCode, approveInputError, type ApproveClient, type ApproveResult } from "./approve.js";
 import { checkRef, draftReleasedBody, draftRequestBody, newRequestId, STUDIO_REQUEST_ID_RE, STUDIO_SITE, type CrmInbound, type DraftReason, REASONS, type StudioType } from "./contract.js";
 import { shortRequestId } from "./client.js";
@@ -53,6 +53,8 @@ export interface WebDraftFlowOptions {
 }
 
 const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err)).slice(0, 200);
+/** "10-17 12:00 KST" */
+const kstMinute = (iso: string): string => `${new Date(Date.parse(iso) + 9 * 3_600_000).toISOString().slice(5, 16).replace("T", " ")} KST`;
 
 export class WebDraftFlow {
   readonly drafts: WebDraftRepository;
@@ -91,9 +93,15 @@ export class WebDraftFlow {
    * Record a request and publish draft.request. Bad input throws DraftInputError (Korean). `requestId` (32 lowercase hex
    * digits) makes it idempotent - the cloud bridge derives one from the screen's request id (kit 0.11.0 STUDIO_REQUEST):
    * when that row exists already it is returned as it is and nothing is published again here (the events service sends
-   * an unconfirmed draft.request again).
+   * an unconfirmed draft.request again). `link`: the customer the page is for (crm_web_draft_links, written with the row).
+   *
+   * One customer's page at a time (kit 0.11.0 review): the web keeps one CRM draft per site in review and supersedes the
+   * older ones, so a request is refused while the site has an open request (WebDraftRepository.openRequests) that it
+   * would replace for someone else - a customer's page request behind any other open request (another customer's, or
+   * an admin / CLI one), an admin / CLI request behind a customer's. Only the same customer's newer request replaces
+   * that customer's own.
    */
-  async request(p: { reason: string; ref: unknown; requestedBy: string; requestId?: string }): Promise<RequestResult> {
+  async request(p: { reason: string; ref: unknown; requestedBy: string; requestId?: string; link?: DraftLink | null }): Promise<RequestResult> {
     if (!this.opts.publisher) throw new DraftInputError(this.requestOffText!);
     if (!(REASONS as readonly string[]).includes(p.reason)) throw new DraftInputError(`사유는 ${REASONS.join(" · ")} 중 하나입니다`);
     const c = checkRef(p.ref);
@@ -107,7 +115,17 @@ export class WebDraftFlow {
     }
     const at = this.now().toISOString();
     const requestId = p.requestId ?? newRequestId();
-    const row = await this.drafts.create({ request_id: requestId, site_id: STUDIO_SITE, reason: p.reason as DraftReason, ref: c.ref, requested_by: by, at });
+    const link = p.link ?? null;
+    const made = await this.drafts.createChecked({ request_id: requestId, site_id: STUDIO_SITE, reason: p.reason as DraftReason, ref: c.ref, requested_by: by, at }, link, (open) => {
+      const other = open.find((o) => (link ? !(o.customers.length === 1 && o.customers[0] === link.customer_id) : o.customers.length > 0));
+      if (!other) return null;
+      const what = other.customers.length ? "다른 고객의 사진 페이지" : "관리 화면 · CLI 의 웹 시안";
+      return link
+        ? `${what} 요청이 아직 끝나지 않았습니다(${kstMinute(other.created_at)} 요청) — 웹은 사이트마다 CRM 시안을 하나만 승인받아, 지금 요청하면 그 시안이 대체됩니다. 그 요청이 배포 · 실패되거나 미리보기 기간이 지난 뒤 다시 요청하세요 (VM 관리 화면 [웹 시안])`
+        : `고객 사진 페이지 요청이 아직 끝나지 않았습니다(${kstMinute(other.created_at)} 요청) — 지금 시안을 요청하면 그 고객의 시안이 대체됩니다. 그 요청이 배포 · 실패되거나 미리보기 기간이 지난 뒤 다시 요청하세요`;
+    });
+    if (!made.ok) throw new DraftInputError(made.why);
+    const row = made.row;
     const sent = await this.sendRequest(row);
     return { row: (await this.drafts.get(requestId)) ?? row, sent: sent === null, error: sent };
   }

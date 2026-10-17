@@ -21,6 +21,8 @@ import {
   isIban,
   isProposalDraft,
   NUMBER_REFUSED,
+  PAGE_NEWER,
+  PAGE_NO_PHOTOS,
   pageLink,
   proposalWithdrawn,
   scanAccounts,
@@ -289,8 +291,8 @@ describe("with the database", () => {
     await crm().upsertCustomer({ customer_id: "CTG-p2", name: "P2", channel: "telegram", created_at: "2026-10-01T00:00:00Z" });
     const draft = (id: string, status: string, o: { live?: string | null; approved?: string | null } = {}) =>
       db.query(
-        `INSERT INTO crm_web_drafts (request_id, site_id, reason, ref, requested_by, status, live_url, approved_at, created_at, updated_at)
-         VALUES ($1, 'g9-promo', 'manual', '{"stockIds":["ABC12345"]}', 'test', $2, $3, $4, '2026-10-10T00:00:00Z', '2026-10-10T00:00:00Z')`,
+        `INSERT INTO crm_web_drafts (request_id, site_id, reason, ref, requested_by, status, live_url, approved_at, counts, created_at, updated_at)
+         VALUES ($1, 'g9-promo', 'manual', '{"stockIds":["ABC12345"]}', 'test', $2, $3, $4, '{"vehicles": 1, "photos": 6}', '2026-10-10T00:00:00Z', '2026-10-10T00:00:00Z')`,
         [id, status, o.live ?? null, o.approved ?? null],
       );
     const link = (id: string, customer: string) => db.query("INSERT INTO crm_web_draft_links (request_id, customer_id, created_by) VALUES ($1, $2, 'test')", [id, customer]);
@@ -304,6 +306,27 @@ describe("with the database", () => {
     await expect(pageLink(db, A, "CTG-p1", NOW)).rejects.toThrow(/https 페이지가 아닙니다/u);
     await db.query("UPDATE crm_web_drafts SET live_url = 'https://g9-promo.web.app' WHERE request_id = $1", [A]);
     expect(await pageLink(db, A, "CTG-p1", NOW)).toEqual({ request_id: A, live_url: "https://g9-promo.web.app", site_id: "g9-promo", released_at: "2026-10-15T00:00:00.000Z" });
+    // kit 0.11.0 review (STUDIO-1): a page without a single photo (a VIS request of cars G9 has not shot) is no photo page
+    await db.query(`UPDATE crm_web_drafts SET counts = '{"vehicles": 3, "photos": 0, "photosDropped": {"plateMasking": 0, "missing": 0}}' WHERE request_id = $1`, [A]);
+    await expect(pageLink(db, A, "CTG-p1", NOW)).rejects.toThrow(PAGE_NO_PHOTOS);
+    await db.query("UPDATE crm_web_drafts SET counts = '{}' WHERE request_id = $1", [A]);
+    await expect(pageLink(db, A, "CTG-p1", NOW)).rejects.toThrow(PAGE_NO_PHOTOS);
+    await db.query(`UPDATE crm_web_drafts SET counts = '{"vehicles": 1, "photos": 6}' WHERE request_id = $1`, [A]);
+    // kit 0.11.0 review (STUDIO-4): a later release seen through the web's post outbox (a console release) - its own
+    // release's post (written before the web answered the CRM) does not count
+    const post = (id: string, at: string) =>
+      db.query(
+        `INSERT INTO crm_web_posts (site_id, post_id, release_id, url, title, posted_at, fetched_at, approval, state)
+         VALUES ('g9-promo', $1, 'rel', 'https://g9-promo.web.app/en/', 'G9', $2, $2, 'crm', 'no-audience')`,
+        [id, at],
+      );
+    await post("own", "2026-10-14T23:59:58Z");
+    await post("other-site", "2026-10-16T00:00:00Z");
+    await db.query("UPDATE crm_web_posts SET site_id = 'g9-other' WHERE post_id = 'other-site'");
+    expect(await pageLink(db, A, "CTG-p1", NOW)).toMatchObject({ request_id: A });
+    await post("console", "2026-10-15T06:00:00Z");
+    await expect(pageLink(db, A, "CTG-p1", NOW)).rejects.toThrow(PAGE_NEWER);
+    await db.query("DELETE FROM crm_web_posts");
     await expect(pageLink(db, A, "CTG-p2", NOW)).rejects.toThrow("이 고객을 위해 요청한 사진 페이지가 아닙니다");
     await expect(pageLink(db, A, "CTG-p1", new Date("2026-10-29T01:00:00Z"))).rejects.toThrow(/14일이 지난/u);
     await expect(pageLink(db, B, "CTG-p1", NOW)).rejects.toThrow("사진 페이지가 없습니다 — 화면을 새로 고치세요");

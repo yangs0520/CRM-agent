@@ -13,7 +13,7 @@ import { approvalContext, renderApprovals, webReleaseNotes, APPROVAL_PATHS } fro
 import { main } from "../src/cli.js";
 import { buildCloudState } from "../src/cloud/bridge.js";
 import { CrmRepository, MessageRepository, migrate, openPglite, WebPostRepository, type Db, type DispatchRow } from "../src/storage/index.js";
-import { ConsentWithdrawnError, DispatchApprovals, type Decider } from "../src/v6/approvals.js";
+import { BUYER_AD_WITHDRAWN, ConsentWithdrawnError, DispatchApprovals, type Decider } from "../src/v6/approvals.js";
 import { WebClientError, webFunctionsBase, WebFunctionsClient } from "../src/web/client.js";
 import { handoffLine, runWebPostsLoop, webDispatchId, webKeyApprover, WebPostHandoff, webPostLanguage, webPostText, type HandoffOptions } from "../src/web/handoff.js";
 import { signWebRequest, verifyWebRequest } from "../src/web/signature.js";
@@ -311,6 +311,63 @@ describe("hand-off pass", () => {
     web.addPost({ id: "p1" });
     expect(await handoff().runOnce()).toMatchObject({ dispatches: 3, reported: 1 });
     expect((await webDispatches()).flatMap((d) => d.recipient_ids as string[]).sort()).toEqual(["C1", "C2", "C6"]);
+  });
+
+  it("kit 0.11.0 review (STUDIO-5): a buyer is one person - a customer linked to a buyer whose other customer withdrew from offers gets no ad, and its web-key approval is refused", async () => {
+    await customer("W1", 1);
+    await customer("W2", 2);
+    await crm().upsertCustomer({ customer_id: "T1", name: "Test Buyer 1", channel: "telegram", created_at: "2026-10-01T00:00:00Z" });
+    await consent("W1", "marketing", "granted", "2026-10-01T00:00:00Z");
+    await consent("W2", "marketing", "granted", "2026-10-01T00:00:00Z");
+    await db.query("INSERT INTO crm_buyer_links (customer_id, buyer_code, how, by) VALUES ('W1', 'KZ.TEST BUYER', 'manual', 'test'), ('T1', 'KZ.TEST BUYER', 'manual', 'test')");
+    expect((await new WebPostRepository(db).audience()).map((m) => m.customer_id).sort()).toEqual(["W1", "W2"]);
+    // the buyer's Telegram customer withdrew from everything (and wrote nothing since): no ad on its WhatsApp customer either
+    await consent("T1", "all", "revoked", "2026-10-05T00:00:00Z", "telegram");
+    expect((await new WebPostRepository(db).audience()).map((m) => m.customer_id)).toEqual(["W2"]);
+    // a dispatch planned before the withdrawal: the web-key approval refuses it (and the pass rejects it)
+    await crm().recordDispatch({ dispatch_id: "WP-old", inquiry_id: null, channel: "whatsapp", created_at: NOW.toISOString(), subject: "s", body: "b", recipient_ids: ["W1"], lot_keys: [], source: "web-release" });
+    const approvals = new DispatchApprovals(crm(), () => NOW.toISOString());
+    await expect(approvals.approve("WP-old", { by: webKeyApprover(SITE, RELEASE) })).rejects.toThrow(BUYER_AD_WITHDRAWN);
+    expect((await crm().getDispatch("WP-old"))!.status).toBe("pending_approval");
+    web.addPost({ id: "p1" });
+    expect(await handoff({ approval: "web-key" }).runOnce()).toMatchObject({ dispatches: 1, approved: 1 });
+    expect((await webDispatches()).filter((d) => d.dispatch_id !== "WP-old").map((d) => d.recipient_ids)).toEqual([["W2"]]);
+    // offers only (marketing) count the same; a newer grant lifts it
+    await consent("T1", "all", "granted", "2026-10-06T00:00:00Z", "telegram");
+    expect((await new WebPostRepository(db).audience()).map((m) => m.customer_id).sort()).toEqual(["W1", "W2"]);
+    await consent("T1", "marketing", "revoked", "2026-10-07T00:00:00Z", "telegram");
+    expect((await new WebPostRepository(db).audience()).map((m) => m.customer_id)).toEqual(["W2"]);
+  });
+
+  it("kit 0.11.0 review (STUDIO-3): the release of a customer's 1:1 STUDIO page plans no ad - skipped as customer-page; a later release is planned as usual", async () => {
+    await customer("C1", 1);
+    await consent("C1", "marketing", "granted", "2026-10-01T00:00:00Z");
+    await crm().upsertCustomer({ customer_id: "T1", name: "Test Buyer 1", channel: "telegram", created_at: "2026-10-01T00:00:00Z" });
+    const page = (id: string, status: string, approved: string | null, expire: string | null = null) =>
+      db.query(
+        `INSERT INTO crm_web_drafts (request_id, site_id, reason, ref, requested_by, status, live_url, approved_at, expire_time, counts, created_at, updated_at)
+         VALUES ($1, 'g9-promo', 'manual', '{"stockIds":["AB123456"]}', 'test', $2, 'https://g9-promo.web.app', $3, $4, '{"vehicles": 1, "photos": 4}', '2026-10-11T01:00:00Z', '2026-10-11T01:00:00Z')`,
+        [id, status, approved, expire],
+      );
+    await page("a".repeat(32), "released", "2026-10-11T02:01:05Z");
+    await db.query("INSERT INTO crm_web_draft_links (request_id, customer_id, created_by) VALUES ($1, 'T1', 'test')", ["a".repeat(32)]);
+    // an admin / CLI release (no customer link) right after it is the promo site's own
+    await page("b".repeat(32), "released", "2026-10-11T02:40:05Z");
+    web.addPost({ id: "p1", createdAt: "2026-10-11T02:01:00Z" }); // the customer's page release
+    web.addPost({ id: "p2", createdAt: "2026-10-11T02:40:00Z" }); // the promo release
+    const h = handoff();
+    expect(await h.runOnce()).toMatchObject({ new_posts: 2, dispatches: 1, skipped: 1, reported: 2 });
+    expect((await h.posts.list(SITE)).map((p) => [p.post_id, p.state, p.dispatch_count])).toEqual([
+      ["p1", "customer-page", 0],
+      ["p2", "queued", 1],
+    ]);
+    expect(web.posts.get("p1")).toMatchObject({ status: "skipped", recipients: 0, note: "not broadcast by the CRM: the release of a customer's 1:1 page (CRM request)" });
+    // a customer's page being approved (the web may have released it before the CRM heard back): no ad either
+    await page("c".repeat(32), "approving", null, "2026-10-12T00:00:00Z");
+    await db.query("INSERT INTO crm_web_draft_links (request_id, customer_id, created_by) VALUES ($1, 'T1', 'test')", ["c".repeat(32)]);
+    web.addPost({ id: "p3", createdAt: "2026-10-11T02:50:00Z" });
+    expect(await h.runOnce()).toMatchObject({ new_posts: 1, dispatches: 0, skipped: 1 });
+    expect((await h.posts.get(SITE, "p3"))!.state).toBe("customer-page");
   });
 
   it("no audience or an unusable post: skipped with recipients 0 and the reason, then nothing more", async () => {

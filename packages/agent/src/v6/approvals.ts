@@ -6,7 +6,8 @@
  * recipient withdrew consent after it was made (crm_consents, targeting.ts consentBlocks) cannot be approved.
  * Any other dispatch without an inquiry (a web release hand-off, web/handoff.ts) is checked on its own channel: the
  * recipient's newest marketing / all consent record must not be a withdrawal, and for a web release (an ad nobody
- * asked for) it must be a grant with no marketing / all withdrawal on any channel at or after it (PRD §3 D23).
+ * asked for) it must be a grant with no marketing / all withdrawal on any channel at or after it (PRD §3 D23), and no
+ * customer linked to the recipient's ERP buyer may have withdrawn from offers (buyerProposalWithdrawn - kit 0.11.0).
  *
  * A message drafted on the Apps Script screen (kind draft, cloud/bridge.ts) follows the opt-out rule of the draft
  * itself (withdrawnCustomers, below) - the same function decides when the draft is written, when it is approved and
@@ -42,6 +43,8 @@ export const BUYER_WITHDRAWN = "이 바이어(다른 채널의 고객)가 수신
 /** Why an approval is refused: the recipient withdrew consent; and the same for a draft to an ERP buyer. */
 const RECIPIENT_WITHDRAWN = "받는 사람이 수신을 거부했습니다 — 승인할 수 없습니다. 반려하세요";
 const BUYER_WITHDRAWN_APPROVAL = "이 바이어(다른 채널의 고객)가 수신을 거부했습니다 — 승인할 수 없습니다. 반려하세요";
+/** Why a web release ad is refused: a customer linked to the recipient's ERP buyer withdrew from offers (any channel). */
+export const BUYER_AD_WITHDRAWN = "이 바이어(다른 채널의 고객)가 광고 수신을 거부했습니다 — 승인할 수 없습니다. 반려하세요";
 
 /**
  * The customers among `ids` who may not be written to now: their newest consent record of purpose all or service
@@ -170,6 +173,9 @@ export class DispatchApprovals {
         if (recipients.some((id) => withdrawn.has(id) && Date.parse(withdrawn.get(id)!) >= Date.parse(consents.get(id)!.at))) {
           throw new ConsentWithdrawnError("받는 사람이 다른 채널에서 수신을 거부했습니다 — 승인할 수 없습니다. 반려하세요");
         }
+        // a buyer is one person: an offers withdrawal of any customer linked to the recipient's ERP buyer (kit 0.11.0)
+        const { rows: buyers } = await this.repo.db.query<{ buyer_code: string }>("SELECT DISTINCT buyer_code FROM crm_buyer_links WHERE customer_id = ANY($1::text[])", [recipients]);
+        for (const b of buyers) if (await buyerProposalWithdrawn(this.repo.db, b.buyer_code)) throw new ConsentWithdrawnError(BUYER_AD_WITHDRAWN);
       }
     }
     const decision = { ...decider(who), at: this.now() };

@@ -573,7 +573,8 @@ function templatesFile(now = FIXTURE_NOW): CloudTemplates {
 function webPagesFile(now = FIXTURE_NOW): CloudWebPages {
   const at = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
   const page = (request_id: string, status: CloudWebPage["status"], minAgo: number, over: Partial<CloudWebPage> = {}): CloudWebPage => ({
-    request_id, status, created_at: at(minAgo), released_at: null, live_url: null, vehicles: null, photos: null, dropped: null, failure: null, customers: ["cus-4"], sent_to: [], sendable: false, ...over,
+    request_id, status, created_at: at(minAgo), released_at: null, live_url: null, vehicles: null, photos: null, dropped: null, failure: null, customers: ["cus-4"], sent_to: [], sendable: false,
+    unsendable: null, ...over,
   });
   return {
     v: 1,
@@ -582,7 +583,7 @@ function webPagesFile(now = FIXTURE_NOW): CloudWebPages {
       page(PAGE_LIVE, "released", 1500, { released_at: at(1440), live_url: PAGE_URL, vehicles: 3, photos: 24, dropped: 2, sent_to: [], sendable: true }),
       page(PAGE_READY, "ready", 60, { vehicles: 2, photos: 16, dropped: 0 }),
       page(PAGE_FAILED, "failed", 120, { failure: { stage: "data", code: "NO_PHOTOS" } }),
-      page(PAGE_OLD, "released", 30_000, { released_at: at(29_000), live_url: PAGE_URL, vehicles: 1, photos: 8, dropped: 0, sent_to: ["cus-4"] }),
+      page(PAGE_OLD, "released", 30_000, { released_at: at(29_000), live_url: PAGE_URL, vehicles: 1, photos: 8, dropped: 0, sent_to: ["cus-4"], unsendable: "old" }),
       // an address the VM would never write: the screen's own check keeps it from becoming a link
       page(PAGE_BAD_URL, "released", 200, { released_at: at(190), live_url: `javascript:window.__xss=7//<img src=x onerror="window.__xss=8">`, vehicles: 1, photos: 4, dropped: 0, sendable: true }),
       page(PAGE_WA, "released", 300, { released_at: at(290), live_url: PAGE_URL, vehicles: 1, photos: 6, dropped: 0, customers: ["cus-1"], sendable: true }),
@@ -618,9 +619,10 @@ function kit011State(now = FIXTURE_NOW): ScreenState {
       pending: [
         tplCard("draft-tpl-04", 3, cus4, T04_BODY, { subject: "송금 안내", account_included: true, template: { type_id: "T04", version: 2, name_ko: "송금 안내", lang: "en", purpose: "service", edited: false, erp_close_date: "2026-10-10" } }),
         tplCard("draft-tpl-11", 2, cus5, T11_BODY, { subject: "차량 사진 페이지 안내", first_contact: true, web_page: { live_url: PAGE_URL }, template: { type_id: "T11", version: 1, name_ko: "차량 사진 페이지 안내", lang: "en", purpose: "proposal", edited: true, erp_close_date: null } }),
+        // the two vehicle proposals go to Telegram customers here: [사진 페이지 요청] is a Telegram customer's only
         ...st.approvals.pending.map((p) =>
-          p === offer1 ? { ...p, items: [...p.items, lot(3, "KB000003", "KOLON(오토허브) · 1395회 · 1001"), lot(4, "GL000004", "글로비스(오토벨) · 1135회 · 2001")] }
-          : p === offer2 ? { ...p, items: p.items.map((it) => ({ ...it, house: "KOLON(오토허브) · 1396회 · 1002" })) }
+          p === offer1 ? { ...p, customer: { ...p.customer!, channel: "telegram" }, items: [...p.items, lot(3, "KB000003", "KOLON(오토허브) · 1395회 · 1001"), lot(4, "GL000004", "글로비스(오토벨) · 1135회 · 2001")] }
+          : p === offer2 ? { ...p, customer: { ...p.customer!, channel: "telegram" }, items: p.items.map((it) => ({ ...it, house: "KOLON(오토허브) · 1396회 · 1002" })) }
           : p),
       ],
     } as CloudApprovals,
@@ -3143,10 +3145,15 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await noXss(page)).toEqual({ xss: null, tags: 0 });
       // the VM's sendable: false within 14 days - the site was released again since, so the address shows another page
       const st = kit011State();
-      gcs.put("state/web_pages.json", { ...st.web_pages!, pages: st.web_pages!.pages.map((p) => (p.request_id === PAGE_LIVE ? { ...p, sendable: false } : p)) });
+      gcs.put("state/web_pages.json", { ...st.web_pages!, pages: st.web_pages!.pages.map((p) => (p.request_id === PAGE_LIVE ? { ...p, sendable: false, unsendable: "newer" } : p)) });
       await refreshed(page);
       expect(await row(PAGE_LIVE).locator('[data-act="page-send"]').isDisabled()).toBe(true);
       expect(await row(PAGE_LIVE).locator('[data-act="page-send"]').getAttribute("title")).toBe("이 사이트에 더 새 배포가 있어 이 주소의 내용이 바뀌었습니다 — 새 사진 페이지로 다시 만드세요");
+      // kit 0.11.0 review: a page without a single photo (a VIS request gets G9's own photos only) says so
+      gcs.put("state/web_pages.json", { ...st.web_pages!, pages: st.web_pages!.pages.map((p) => (p.request_id === PAGE_LIVE ? { ...p, photos: 0, sendable: false, unsendable: "no_photos" } : p)) });
+      await refreshed(page);
+      expect(await row(PAGE_LIVE).locator('[data-act="page-send"]').isDisabled()).toBe(true);
+      expect(await row(PAGE_LIVE).locator('[data-act="page-send"]').getAttribute("title")).toBe("사진이 한 장도 없는 페이지라 보낼 수 없습니다 — VIS 요청에는 G9 가 직접 찍어 승인한 사진만 들어갑니다(경매장 사진은 들어가지 않음)");
       gcs.put("state/web_pages.json", st.web_pages!);
       await refreshed(page);
 
@@ -3920,6 +3927,8 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       await crm.upsertLot({ vehicle_id: key, lot_key: key, make: "toyota", model: "camry", year: 2020, mileage_km: 61_000, price: 21_000_000, auction_result: "upcoming", auction_house: house, lot_no: "2002", auction_date: "2026-10-13", vis });
     }
     await crm.recordDispatch({ dispatch_id: "D-tg-offer", inquiry_id: "QTG1", channel: "telegram", created_at: "2026-10-11T02:50:00Z", subject: "[문의 QTG1] 2대", currency: "USD", body: "Dear Rustam,\n1. Toyota Camry 2020\n2. Toyota Camry 2020", recipient_ids: [C], lot_keys: [KCAR, KOLON] });
+    // the same K Car lot proposed to a WhatsApp customer: no page request there (the link goes only as T11 on Telegram)
+    await crm.recordDispatch({ dispatch_id: "D-wa-offer", inquiry_id: "Q1", channel: "whatsapp", created_at: "2026-10-11T02:51:00Z", subject: "[문의 Q1] 1대", currency: "USD", body: "Dear Test Buyer,\n1. Toyota Camry 2020", recipient_ids: ["C1"], lot_keys: [KCAR] });
     const published: Array<{ type: string; id: string; body: Record<string, unknown> }> = [];
     const studio = new WebDraftFlow(db, {
       publisher: { publish: async (type, id, body) => void published.push({ type, id, body: JSON.parse(body.toString("utf8")) as Record<string, unknown> }) },
@@ -4031,9 +4040,16 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       expect(await dispatch(`draft-${r04.id}`)).toMatchObject({ status: "approved", send_state: "queued" });
 
       // [사진 페이지 요청] on the vehicle proposal: the KOLON lot stays off; the VM sends the VIS to /studio and links the page
+      // (kit 0.11.0 review: off on a WhatsApp customer's card; the dialog says a VIS gets G9's own photos only and what
+      // a release does to the public site)
+      const waStudio = page.locator('article.card[data-dispatch="D-wa-offer"] button[data-act="studio"]');
+      expect(await waStudio.isDisabled()).toBe(true);
+      expect(await waStudio.getAttribute("title")).toContain("Telegram 고객에게만 보냅니다");
       const offer = page.locator('article.card[data-dispatch="D-tg-offer"]');
       await offer.locator('button[data-act="studio"]').click();
       const sdlg = page.locator('dialog#dlg[data-kind="studio"]');
+      expect(await sdlg.locator('[data-studio-note="photos"]').textContent()).toContain("G9 가 직접 찍어 승인한 사진만 들어갑니다");
+      expect(await sdlg.locator('[data-studio-note="site"]').textContent()).toContain("공개 홍보 사이트");
       expect(await sdlg.locator('label[data-lot="KL123456"] input').isDisabled()).toBe(true);
       expect(await sdlg.locator('label[data-lot="AB123456"] input').isChecked()).toBe(true);
       await sdlg.locator('button[data-act="studio-save"]').click();
@@ -4050,15 +4066,25 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       expect(answer(kolon)).toMatchObject({ ok: false, error: expect.stringContaining("KOLON 출품 1대는 사진 페이지에 쓸 수 없습니다") });
       expect(published).toHaveLength(1);
 
-      // released on the VM admin page (approval key - not on this screen): the customer's 사진 페이지 → [링크 보내기] → T11
+      // released on the VM admin page (approval key - not on this screen) - first without a single photo (the car was not
+      // shot by G9): [링크 보내기] stays off and says why
       await db.query(
         `UPDATE crm_web_drafts SET status = 'released', live_url = 'https://g9-promo.web.app', approved_at = $2, approved_by = 'approver@example.test',
-                counts = '{"vehicles": 1, "photos": 12, "photosDropped": {"plateMasking": 1, "missing": 0}}' WHERE request_id = $1`,
+                counts = '{"vehicles": 1, "photos": 0, "photosDropped": {"plateMasking": 0, "missing": 0}}' WHERE request_id = $1`,
         [rid, new Date(BRIDGE_NOW.getTime() - 3_600_000).toISOString()],
       );
       await vm.runOnce();
       await page.click('nav button[data-tab="chat"]');
       await page.click('.seg button[data-chat-mode="chat"]');
+      await refreshed(page);
+      await page.click(`button.contact[data-customer="${C}"]`);
+      const nophoto = page.locator(`aside.info li[data-page="${rid}"] [data-act="page-send"]`);
+      await nophoto.waitFor({ timeout: 5000 });
+      expect(await nophoto.isDisabled()).toBe(true);
+      expect(await nophoto.getAttribute("title")).toContain("사진이 한 장도 없는 페이지라 보낼 수 없습니다");
+      // with its photos: the customer's 사진 페이지 → [링크 보내기] → T11
+      await db.query(`UPDATE crm_web_drafts SET counts = '{"vehicles": 1, "photos": 12, "photosDropped": {"plateMasking": 1, "missing": 0}}' WHERE request_id = $1`, [rid]);
+      await vm.runOnce();
       await refreshed(page);
       await page.click(`button.contact[data-customer="${C}"]`);
       const prow = page.locator(`aside.info li[data-page="${rid}"]`);
