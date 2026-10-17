@@ -662,6 +662,11 @@ describe("approval screens", () => {
     expect(p.body).toBe(`[Реклама] G9 AUTO TRADERS\n${post.title}\n${post.url}\nОтветьте STOP, чтобы отписаться.`);
     expect(p.notes).toEqual(webReleaseNotes(d!));
     expect(p.notes[0]).toBe(`웹 게시 인계 — 사이트 ${SITE} · 릴리스 ${RELEASE} · 게시 p1 (웹 승인키로 공개된 페이지, 문의 없음)`);
+    // kit 0.11.0 review (SCREEN-6): marked as a web post notice on the card and the customer's dispatch - the screen
+    // names it 웹 게시 안내, not 차량 제시 (kind offer, no lots)
+    expect(p).toMatchObject({ kind: "offer", web_post: true });
+    expect(state.customers.dispatches.find((x) => x.dispatch_id === d!.dispatch_id)).toMatchObject({ kind: "offer", lots: 0, web_post: true });
+    expect(state.approvals.pending.filter((x) => x.dispatch_id !== d!.dispatch_id).every((x) => x.web_post === false)).toBe(true);
     expect(JSON.stringify(state)).not.toContain("+15550101001");
   });
 });

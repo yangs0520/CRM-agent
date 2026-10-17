@@ -55,7 +55,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { VIS_RE, type Customer } from "@crm/contracts";
-import { approvalContext, approvalRows, draftNotes, draftTemplate, draftWebPage, type DraftSellerInfo, type DraftTemplateInfo } from "../admin/approvals.js";
+import { approvalContext, approvalRows, draftNotes, draftTemplate, draftWebPage, isWebRelease, type DraftSellerInfo, type DraftTemplateInfo } from "../admin/approvals.js";
 import { readSeller } from "../erp/buyers.js";
 import {
   BUYER_PROPOSAL_WITHDRAWN,
@@ -352,6 +352,8 @@ export interface CloudPendingApproval {
   seller: DraftSellerInfo | null;
   /** Kit 0.11.0: the STUDIO page the draft links (T11); else null. */
   web_page: { live_url: string } | null;
+  /** A notice of a website post the web post hand-off planned (data.source web-release; kind offer, no lots); its notes say more. */
+  web_post: boolean;
 }
 
 export interface CloudApprovals {
@@ -647,6 +649,7 @@ async function pendingApproval(crm: CrmRepository, db: Db, d: DispatchRow, ctx: 
     account_included: draft && d.account_included === true,
     seller: draft && d.account_included === true ? (ctx.seller ?? null) : null,
     web_page: draft ? draftWebPage(d) : null,
+    web_post: isWebRelease(d),
   };
 }
 

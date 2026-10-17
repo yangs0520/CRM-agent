@@ -403,8 +403,17 @@ export async function buyerNameFor(q: Queryable, customerId: string, erpBuyerCod
   );
   const r = rows[0];
   if (!r) return { name: null, source: null };
-  const name = r.channel.trim().toLowerCase() === "telegram" ? (r.tg_in ? nameText([r.first_name, r.last_name].filter(Boolean).join(" ")) : null) : nameText(r.profile_name);
+  const name = ownProfileName(r);
   return { name, source: name ? "profile" : null };
+}
+
+/**
+ * The customer's own profile name as {{buyer_name}} takes it without an ERP buyer (buyerNameFor; customers.json
+ * profile_name, the screen's preview): on Telegram the first and last name once the customer has written (tg_in set),
+ * on WhatsApp the profile name; null otherwise.
+ */
+export function ownProfileName(r: { channel: string | null; first_name: string | null; last_name: string | null; tg_in: Date | string | null; profile_name: string | null }): string | null {
+  return (r.channel ?? "").trim().toLowerCase() === "telegram" ? (r.tg_in ? nameText([r.first_name, r.last_name].filter(Boolean).join(" ")) : null) : nameText(r.profile_name);
 }
 
 // ------------------------------------------------------------------ fingerprint

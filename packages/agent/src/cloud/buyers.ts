@@ -14,7 +14,8 @@
  * request; a customer card keeps the last-4 rule unless it is linked (cloud/customers.ts).
  *
  * The buyer's Telegram (where BUYER_TG_DRAFT writes, buyers/link.ts telegramCustomerForBuyer): its matched contact or
- * a Telegram customer linked to it - never a contact whose CRM customer a person linked to another buyer or unlinked.
+ * a Telegram customer linked to it - never a contact whose CRM customer a person linked to another buyer or unlinked;
+ * with that customer's [최초 연락] mark and language (kit 0.11.0), as customers.json lists only recent customers.
  *
  * Stock days and the stock band are given only for contracted vehicles not shipped - and not for a closed (종결)
  * contract, whose vehicle is no longer contracted - counted as the import counts them (erp/ledger.ts stockDays and
@@ -33,6 +34,7 @@
 import { contractUnpaid, CONTRACT_COLUMNS, type ContractRow } from "../erp/buyers.js";
 import { ageBand, DEFAULT_AGE_BANDS, kstDay, stockDays, type AgeBands, type ErpAgeBand } from "../erp/ledger.js";
 import { phoneHint } from "../buyers/link.js";
+import { firstContacts } from "../messages/gates.js";
 import type { Db } from "../storage/db.js";
 import { TG_STATUS_STALE_MS } from "../telegram/user/status.js";
 
@@ -110,8 +112,12 @@ export interface CloudBuyer {
   customers: Array<{ customer_id: string; channel: string; how: string }>;
   /** The first ERP phone that parses, "+digits" (wa.me). */
   whatsapp: string | null;
-  /** The buyer's Telegram user: its matched contact, else a linked Telegram customer. */
-  telegram: { user_id: string; username: string | null; phone: string | null; customer_id: string | null } | null;
+  /**
+   * The buyer's Telegram user: its matched contact, else a linked Telegram customer. Kit 0.11.0: what the screen's
+   * composer needs of that customer when customers.json does not list it (quiet for more than 14 days) - first_contact
+   * (messages/gates.ts firstContacts; true when the draft is to make the customer) and its language (null without one).
+   */
+  telegram: { user_id: string; username: string | null; phone: string | null; customer_id: string | null; first_contact: boolean; lang: string | null } | null;
   /** Newest first. */
   contracts: CloudBuyerContract[];
   totals: CloudBuyerTotals;
@@ -415,7 +421,8 @@ export async function buildBuyers(db: Db, now: Date, opts: BuildBuyersOptions = 
    * then a linked Telegram customer - the contact's own first, else the newest - is the one a draft goes to; with none,
    * the draft creates the contact's customer (customer_id null here).
    */
-  const telegramOf = (code: string): CloudBuyer["telegram"] => {
+  type TgBase = Omit<NonNullable<CloudBuyer["telegram"]>, "first_contact" | "lang">;
+  const telegramOf = (code: string): TgBase | null => {
     const mine = linksOf.get(code) ?? [];
     const best = (contactsOf.get(code) ?? [])
       .filter((c) => !decidedElsewhere(c.user_id, code))
@@ -433,6 +440,16 @@ export async function buildBuyers(db: Db, now: Date, opts: BuildBuyersOptions = 
     if (!best) return null;
     return { user_id: best.user_id, username: best.username ?? null, phone: plusDigits(best.phone_e164), customer_id: customerOfTg.get(best.user_id) ?? null };
   };
+  // that customer's first-contact mark and language, for the composer when customers.json leaves it out (Q111)
+  const tgBase = new Map(buyerRows.map((b) => [b.code, telegramOf(b.code)]));
+  const tgCustomers = [...new Set([...tgBase.values()].flatMap((t) => (t?.customer_id ? [t.customer_id] : [])))];
+  const firstTg = await firstContacts(db, tgCustomers);
+  const { rows: langRows } = tgCustomers.length
+    ? await db.query<{ customer_id: string; lang: string | null }>("SELECT customer_id, data->>'language' AS lang FROM crm_customers WHERE customer_id = ANY($1::text[])", [tgCustomers])
+    : { rows: [] as Array<{ customer_id: string; lang: string | null }> };
+  const langOf = new Map(langRows.map((r) => [r.customer_id, r.lang]));
+  const tgFull = (t: TgBase | null | undefined): CloudBuyer["telegram"] =>
+    t ? { ...t, first_contact: t.customer_id ? firstTg.has(t.customer_id) : true, lang: t.customer_id ? (langOf.get(t.customer_id) ?? null) : null } : null;
 
   const buyers: CloudBuyer[] = buyerRows
     .map((b) => ({
@@ -447,7 +464,7 @@ export async function buildBuyers(db: Db, now: Date, opts: BuildBuyersOptions = 
       legacy: b.legacy === true,
       customers: (linksOf.get(b.code) ?? []).map((l) => ({ customer_id: l.customer_id, channel: l.channel, how: l.how })),
       whatsapp: textList(b.phones).map(plusDigits).find((p) => p !== null) ?? null,
-      telegram: telegramOf(b.code),
+      telegram: tgFull(tgBase.get(b.code)),
       contracts: contractsOf.get(b.code) ?? [],
       totals: buyerTotals(b, bands),
     }))

@@ -57,6 +57,8 @@ var WEB_DRAFT_ID_RE = /^[0-9a-f]{32}$/;   // STUDIO 요청 번호(crm_web_drafts
 var MANUAL_FIELDS = ['bl_no', 'vessel', 'eta'];   // 직접 입력(T08 B/L · 선명 · ETA — CRM · ERP 거울에 없는 값)
 var BL_NO_RE = /^[A-Z]{4}[0-9]{6,12}$/;
 var MAX_VESSEL_CHARS = 60;
+/** 직접 입력 값에서 VM 이 거절하는 서식 문자(유니코드 Cf 전부 — INVISIBLE_RE 보다 넓음) */
+var FORMAT_RE = new RegExp('\\p{Cf}', 'u');
 var VIS_RE = /^[A-HJ-NPR-Z0-9]{8}$/;  // VIN 10~17번째(@crm/contracts VIS_RE)
 var MAX_STUDIO_VIS = 50;             // STUDIO draft.request 의 재고번호 한도
 var CONTROL_RE = /[\x00-\x1f\x7f-\x9f]/;
@@ -426,7 +428,7 @@ function templateRequest_(req, o) {
       if (m[k] == null || m[k] === '') return;
       var s = typeof m[k] === 'string' ? m[k].trim() : '';
       if (k === 'bl_no' && !BL_NO_RE.test(s)) throw new Error('B/L 번호는 영문 대문자 4자 + 숫자 6 ~ 12자입니다 (예: ABCD123456)');
-      if (k === 'vessel' && (!s || Array.from(s).length > MAX_VESSEL_CHARS || /[0-9]{3}/.test(s) || CONTROL_RE.test(s) || INVISIBLE_RE.test(s) || s.indexOf('{{') >= 0)) throw new Error('선명은 ' + MAX_VESSEL_CHARS + '자까지, 숫자 3자리 연속 없이 적으세요');
+      if (k === 'vessel') vessel_(s);
       if (k === 'eta' && !isDay_(s)) throw new Error('ETA 는 YYYY-MM-DD 로 적으세요');
       manual[k] = s;
       n++;
@@ -455,6 +457,16 @@ function studioRequest_(req, o) {
     if (vis.indexOf(s) < 0) vis.push(s);
   });
   o.vis = vis;
+}
+
+/** T08 선명(직접 입력): VM(messages/templates.ts checkManual)처럼 — 이유마다 따로 알림(붙여 넣은 소프트 하이픈은 화면에 안 보임) */
+function vessel_(s) {
+  if (!s) throw new Error('선명이 비어 있습니다');
+  if (CONTROL_RE.test(s) || INVISIBLE_RE.test(s) || FORMAT_RE.test(s)) {
+    throw new Error('선명에 보이지 않는 글자(제어 문자 · 폭 0 · 방향 제어 · 소프트 하이픈)가 있습니다 — 지우고 다시 쓰세요');
+  }
+  if (s.indexOf('{{') >= 0) throw new Error('선명에 {{ 를 쓸 수 없습니다');
+  if (Array.from(s).length > MAX_VESSEL_CHARS || /[0-9]{3}/.test(s)) throw new Error('선명은 ' + MAX_VESSEL_CHARS + '자까지, 숫자 3자리 연속 없이 적으세요');
 }
 
 /** 고객에게 갈 글: 보이지 않는 글자(폭 0 · 방향 제어 · 소프트 하이픈)는 거절 — 계좌번호를 숨기는 데 쓰일 수 있음(VM 도 거절) */

@@ -15,8 +15,10 @@
  * carries its send state (the tg-user service sends approved ones from the company account).
  *
  * Kit 0.11.0: each card says whether the company has ever been in touch with the customer (first_contact - the
- * [최초 연락] badge, Q111), each dispatch the boilerplate type it was made from (template) and its STUDIO page link
- * (web_page).
+ * [최초 연락] badge, Q111) and carries the customer's own profile name the boilerplate {{buyer_name}} takes without an
+ * ERP buyer (profile_name - never the stored name, which may be one staff saved in the address book), each dispatch
+ * the boilerplate type it was made from (template), its STUDIO page link (web_page) and whether the web post hand-off
+ * made it (web_post).
  *
  * ERP suggestions on deals (Q94, phase 1 - data only, nothing moves by itself): the ERP contract its erp_ref names
  * (status, received, unpaid, paid and release), up to 5 contracts of the customer's buyer no deal holds yet (newest
@@ -25,6 +27,8 @@
  */
 import { CONTRACT_COLUMNS, contractUnpaid, plusDigits, type ContractRow } from "./buyers.js";
 import { firstContacts } from "../messages/gates.js";
+import { ownProfileName } from "../messages/templates.js";
+import { WEB_RELEASE_SOURCE } from "../v6/approvals.js";
 import { DealRepository, type CustomerNote, type Deal, type DealEvent } from "../storage/deals.js";
 import type { Db } from "../storage/db.js";
 import { last4 } from "./inquiries.js";
@@ -76,6 +80,12 @@ export interface CloudCustomerCard {
    * Telegram message from them, no dispatch sent to them (messages/gates.ts firstContacts): the [최초 연락] badge.
    */
   first_contact: boolean;
+  /**
+   * Kit 0.11.0: the customer's own name as a boilerplate's {{buyer_name}} takes it without an ERP buyer
+   * (messages/templates.ts ownProfileName): on Telegram the first and last name once the customer has written, on
+   * WhatsApp the profile name; null otherwise. Never the stored name (`name` may be the one staff saved for a contact).
+   */
+  profile_name: string | null;
 }
 
 /**
@@ -141,6 +151,8 @@ export interface CloudCustomerDispatch {
   template: { type_id: string; version: number; name_ko: string; lang: string; purpose: string } | null;
   /** Kit 0.11.0: a draft carrying a STUDIO page link (T11) - its live address; else null. */
   web_page: { live_url: string } | null;
+  /** A notice of a website post the web post hand-off planned (data.source web-release; kind offer, no lots). */
+  web_post: boolean;
 }
 
 export interface CloudCustomers {
@@ -198,9 +210,11 @@ export async function buildCustomers(db: Db, now: Date, opts: BuildCustomersOpti
     n_in: number; n_out: number; n_echo: number; n_open: number; n_inq: number; n_disp: number;
     buyer_code: string | null; buyer_in_erp: boolean; buyer_how: CloudCustomerCard["buyer_how"]; buyer_unlinked: boolean;
     full_wa: string | null; full_phone: string | null; full_tg: string | null;
+    tg_first: string | null; tg_last: string | null; tg_in: Date | string | null; wa_profile: string | null;
   }>(
     `SELECT c.customer_id, c.data->>'name' AS name, c.data->>'phone' AS phone, c.country, c.data->>'language' AS language, c.channel,
             c.data->>'quote_currency' AS quote_currency,
+            t.first_name AS tg_first, t.last_name AS tg_last, t.last_inbound_at AS tg_in, w.profile_name AS wa_profile,
             coalesce(c.created_at, (SELECT min(m.sent_at) FROM crm_messages m WHERE m.customer_id = c.customer_id)) AS created_at,
             CASE WHEN lower(c.channel) = 'telegram' THEN t.last_inbound_at ELSE w.last_inbound_at END AS last_inbound_at, t.tg_user_id::text AS tg_user_id,
             (SELECT status FROM crm_consents k WHERE k.customer_id = c.customer_id AND k.purpose IN ('all', 'service') ORDER BY k.at DESC, k.id DESC LIMIT 1) AS consent,
@@ -248,6 +262,7 @@ export async function buildCustomers(db: Db, now: Date, opts: BuildCustomersOpti
       phone_full: r.buyer_in_erp === true ? plusDigits(r.full_wa ?? r.full_phone) : null,
       tg_user_id: r.buyer_in_erp === true && r.full_tg && /^[1-9][0-9]{0,19}$/u.test(r.full_tg) ? r.full_tg : null,
       first_contact: first.has(r.customer_id),
+      profile_name: ownProfileName({ channel: r.channel, first_name: r.tg_first, last_name: r.tg_last, tg_in: r.tg_in, profile_name: r.wa_profile }),
     }];
   });
   const listedIds = new Set(customers.map((c) => c.customer_id));
@@ -280,6 +295,7 @@ export async function buildCustomers(db: Db, now: Date, opts: BuildCustomersOpti
     send_error: d.send_error ? d.send_error.slice(0, 300) : null,
     template: dispatchTemplate(d.data),
     web_page: dispatchWebPage(d.data),
+    web_post: d.data.source === WEB_RELEASE_SOURCE,
   }));
 
   return {

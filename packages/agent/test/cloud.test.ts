@@ -33,6 +33,7 @@ import { AgentConfig, Customer, SearchRequest, SearchResponse, type LotPrice } f
 import { FakeBroker } from "./helpers/fake-amqp.js";
 import { startAdminServer } from "../src/admin/server.js";
 import { customerAliases } from "../src/messages/aliases.js";
+import { buyerNameFor } from "../src/messages/templates.js";
 import { hitsFromExtraction, type ClaudeMessageLabeler } from "../src/messages/claude.js";
 import { CrmRepository, DealRepository, MessageRepository, SettingsStore, type Db } from "../src/storage/index.js";
 import { DispatchApprovals, telegramSendFromEnv } from "../src/v6/approvals.js";
@@ -919,6 +920,7 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
         last_in_at: "2026-10-11T01:00:00.000Z", consent: null, counts: { in: 2, out: 1, echo: 0, open: 1, inquiries: 1, dispatches: 1 }, last_at: NOW.toISOString(),
         buyer_code: null, buyer_in_erp: false, buyer_how: null, buyer_unlinked: false, phone_full: null, tg_user_id: null, // not linked to an ERP buyer: last four digits only (Q91)
         first_contact: false, // kit 0.11.0: messages exchanged already
+        profile_name: null, // kit 0.11.0: no WhatsApp profile name recorded ({{buyer_name}} has no name of the customer's own)
       },
     ]);
     expect(c.deals.map((x) => [x.deal_id, x.stage, x.status])).toEqual([["D-0001", 1, "open"]]);
@@ -1152,6 +1154,7 @@ describe("Telegram customers (kit 0.9.0 receive; 0.10.0: sending refused while T
       customer_id: C, name: "Rustam Testov", phone_last4: null, tg_last4: "1234", country: null, lang: "ru", channel: "telegram", quote_currency: null, since: "2026-10-11T00:30:00.000Z",
       last_in_at: "2026-10-11T02:40:00.000Z", consent: null, counts: { in: 3, out: 0, echo: 1, open: 3, inquiries: 1, dispatches: 0 }, last_at: "2026-10-11T02:40:00.000Z",
       buyer_code: null, buyer_in_erp: false, buyer_how: null, buyer_unlinked: false, phone_full: null, tg_user_id: null, first_contact: false,
+      profile_name: "Rustam Testov", // kit 0.11.0: the customer's own Telegram first and last name (they have written)
     });
     expect(state.customers.customers.find((c) => c.customer_id === "C1")).toMatchObject({ tg_last4: null, last_in_at: "2026-10-11T01:00:00.000Z" });
     // inquiries.json: source telegram, the customer with channel and tail, the text masked
@@ -1537,7 +1540,7 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
       aliases: ["KZ.TEST BUYR"], legacy: false,
       customers: [{ customer_id: KZC, channel: "whatsapp", how: "phone" }],
       whatsapp: "+77000000001",
-      telegram: { user_id: "7000000001", username: "kz_contact01", phone: "+77000000001", customer_id: null },
+      telegram: { user_id: "7000000001", username: "kz_contact01", phone: "+77000000001", customer_id: null, first_contact: true, lang: null },
       contracts: [
         { vid: "V4", no: null, date: "2026-10-05", model: "Hyundai Avante", year: 2022, vin_tail: "D45678", amount_krw: 12_000_000, amount_usd: null, received_krw: 0, unpaid_krw: 12_000_000, status: "진행", close_kind: null, paid_date: null, last_paid_date: null, in_date: "2026-08-01", out_date: null, shipped: false, stock_days: 71, band: "bad", doc: null },
         { vid: "V1", no: "G9_20261001-1", date: "2026-10-01", model: "Kia Sorento", year: 2021, vin_tail: "A12345", amount_krw: 30_000_000, amount_usd: null, received_krw: 10_000_000, unpaid_krw: 20_000_000, status: "진행", close_kind: null, paid_date: null, last_paid_date: "2026-10-03", in_date: "2026-08-28", out_date: null, shipped: false, stock_days: 44, band: "long", doc: "P/I" },
@@ -1692,7 +1695,8 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     expect(made).toMatch(/^CTG-[0-9a-f]{10}$/);
     expect(customers().channels).toEqual({ telegram_send: true, whatsapp_send: false });
     expect(card(made)).toMatchObject({ name: "Kazakh Contact", channel: "telegram", phone_last4: null, tg_last4: "0001", buyer_code: KZ, buyer_how: "tg_contact", phone_full: null, tg_user_id: "7000000001" });
-    expect(buyerOf(KZ).telegram).toEqual({ user_id: "7000000001", username: "kz_contact01", phone: "+77000000001", customer_id: made });
+    // made by the draft: no message either way yet - a first contact (kit 0.11.0)
+    expect(buyerOf(KZ).telegram).toEqual({ user_id: "7000000001", username: "kz_contact01", phone: "+77000000001", customer_id: made, first_contact: true, lang: "en" });
     const pending = (gcs.json(STATE_FILES.approvals) as CloudApprovals).pending.find((p) => p.dispatch_id === "draft-tgDraft00001")!;
     expect(pending).toMatchObject({ kind: "draft", body: "Hello from G9", customer: { customer_id: made, tg_last4: "0001", channel: "telegram" } });
     expect((await new CrmRepository(db).listDispatches()).find((d) => d.dispatch_id === "draft-tgDraft00001")).toMatchObject({ channel: "telegram", kind: "draft", status: "pending_approval", buyer_code: KZ, recipient_ids: [made], note: "첫 연락" });
@@ -1754,12 +1758,54 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     request("bLinkKz00001", { kind: "BUYER_LINK", customer_id: "CTG-test0009", buyer_code: KZ });
     await pass(on);
     expect(done("bLinkKz00001")?.ok).toBe(true);
-    expect(buyerOf(KZ).telegram).toEqual({ user_id: "7000000009", username: null, phone: null, customer_id: "CTG-test0009" });
+    expect(buyerOf(KZ).telegram).toEqual({ user_id: "7000000009", username: null, phone: null, customer_id: "CTG-test0009", first_contact: false, lang: "en" });
     request("tgDraftKz001", { kind: "BUYER_TG_DRAFT", buyer_code: KZ, text: "Hello again" });
     await pass(on);
     expect(done("tgDraftKz001")?.ok).toBe(true);
     expect((await new CrmRepository(db).listDispatches()).find((d) => d.dispatch_id === "draft-tgDraftKz001")!.recipient_ids).toEqual(["CTG-test0009"]);
     expect(await new MessageRepository(db).findIdentity("tg_user_id", "7000000001")).toBeNull(); // nothing made for the contact
+  });
+
+  it("kit 0.11.0 review (SCREEN-1): a customer made from the company account's contact - customers.json profile_name is the customer's own Telegram name once they write ({{buyer_name}} as the VM takes it), never the name staff saved", async () => {
+    await seedTelegram(db);
+    await seedErp();
+    await tgContacts();
+    // the contact as staff saved it in the address book: the customer made from it is stored under that name
+    await db.query("UPDATE crm_tg_account_contacts SET first_name = 'Ivan', last_name = 'SAVED BY STAFF' WHERE user_id = '7000000001'");
+    await pass(on); // matches the contact to the buyer by its number
+    request("tgSaved00001", { kind: "BUYER_TG_DRAFT", buyer_code: KZ, text: "Hello from G9" });
+    await pass(on);
+    expect(done("tgSaved00001")).toMatchObject({ ok: true });
+    const made = (await new MessageRepository(db).findIdentity("tg_user_id", "7000000001"))!;
+    expect(card(made)).toMatchObject({ name: "Ivan SAVED BY STAFF", profile_name: null, first_contact: true });
+    // the customer writes from their own profile (the worker stores the name they set)
+    const tg = new TelegramRepository(db);
+    await tg.upsertTgContact({ customer_id: made, tg_user_id: "7000000001", username: "kz_contact01", first_name: "Ivan", last_name: "Petrov" });
+    await new MessageRepository(db).insertMessage({ channel: "telegram", external_id: tgExternalId(SEED_TG.owner_user_id, "7000000001", 7), direction: "in", source: "live", customer_id: made, type: "text", sent_at: "2026-10-11T02:40:00Z", text: "Hi" });
+    await tg.touchTgInbound(made, "2026-10-11T02:40:00Z");
+    // unlinked by a person: no ERP buyer name - {{buyer_name}} is the customer's own name, and the screen's preview gets the same
+    request("tgSaved00002", { kind: "BUYER_UNLINK", customer_id: made });
+    await pass(on);
+    expect(card(made)).toMatchObject({ name: "Ivan SAVED BY STAFF", buyer_code: null, profile_name: "Ivan Petrov", first_contact: false });
+    expect(await buyerNameFor(db, made, null)).toEqual({ name: "Ivan Petrov", source: "profile" });
+  });
+
+  it("kit 0.11.0 review (SCREEN-2): buyers.json carries the [최초 연락] mark and language of the buyer's Telegram customer - also one quiet for more than 14 days that customers.json leaves out", async () => {
+    await seedTelegram(db);
+    await seedErp();
+    const messages = new MessageRepository(db);
+    const tg = new TelegramRepository(db);
+    // a Telegram customer who last wrote 20 days ago, in Korean, linked to the buyer by a person
+    await new CrmRepository(db).upsertCustomer({ customer_id: "CTG-quiet001", name: "Quiet Contact", channel: "telegram", language: "ko", created_at: "2026-09-01T00:00:00Z" });
+    await messages.linkIdentity("tg_user_id", "7000000008", "CTG-quiet001", "2026-09-01T00:00:00Z");
+    await tg.upsertTgContact({ customer_id: "CTG-quiet001", tg_user_id: "7000000008", first_name: "Quiet", last_name: "Contact" });
+    await messages.insertMessage({ channel: "telegram", external_id: tgExternalId(SEED_TG.owner_user_id, "7000000008", 1), direction: "in", source: "live", customer_id: "CTG-quiet001", type: "text", sent_at: "2026-09-21T02:00:00Z", text: "Hello" });
+    await tg.touchTgInbound("CTG-quiet001", "2026-09-21T02:00:00Z");
+    request("bLinkQuiet01", { kind: "BUYER_LINK", customer_id: "CTG-quiet001", buyer_code: KZ });
+    await pass(on);
+    expect(done("bLinkQuiet01")?.ok).toBe(true);
+    expect(card("CTG-quiet001")).toBeUndefined(); // quiet: not in customers.json
+    expect(buyerOf(KZ).telegram).toEqual({ user_id: "7000000008", username: null, phone: null, customer_id: "CTG-quiet001", first_contact: false, lang: "ko" });
   });
 
   it("admin screen with TG_SEND_ENABLED: the Telegram card says it goes from the company account, and approving queues it; WhatsApp approvals get no send state", async () => {
@@ -1937,7 +1983,7 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     await tgContacts(); // 7000000001 has the Kazakh buyer's number
     await tgCustomer("CTG-cust0001", "7000000001", "Kazakh Contact");
     await pass(on);
-    expect(buyerOf(KZ).telegram).toEqual({ user_id: "7000000001", username: "kz_contact01", phone: "+77000000001", customer_id: "CTG-cust0001" });
+    expect(buyerOf(KZ).telegram).toEqual({ user_id: "7000000001", username: "kz_contact01", phone: "+77000000001", customer_id: "CTG-cust0001", first_contact: false, lang: "en" });
     expect(card("CTG-cust0001")).toMatchObject({ buyer_code: KZ, buyer_how: "tg_contact", tg_user_id: "7000000001" });
     // staff: this person is the other Kazakh buyer's - the contact matched by number no longer reaches the first buyer
     request("decide000001", { kind: "BUYER_LINK", customer_id: "CTG-cust0001", buyer_code: OTHER });
@@ -1946,7 +1992,7 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     await pass(on);
     expect(answers(["decide000001", "decide000002"])).toEqual({ decide000001: "ok", decide000002: TG_CONTACT_DECIDED_ELSEWHERE });
     expect(buyerOf(KZ).telegram).toBeNull();
-    expect(buyerOf(OTHER).telegram).toEqual({ user_id: "7000000001", username: null, phone: null, customer_id: "CTG-cust0001" });
+    expect(buyerOf(OTHER).telegram).toEqual({ user_id: "7000000001", username: null, phone: null, customer_id: "CTG-cust0001", first_contact: false, lang: "en" });
     // unlinked by a person: nobody's Telegram
     request("decide000003", { kind: "BUYER_UNLINK", customer_id: "CTG-cust0001" });
     await pass(on);

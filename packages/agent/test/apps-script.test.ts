@@ -27,7 +27,7 @@ import {
   type CloudState as BridgeState,
   type CloudSummary,
 } from "../src/cloud/bridge.js";
-import { BL_NO_RE, ERP_VARIABLES, MANUAL_VARIABLES, MAX_ERP_ROWS, TEMPLATE_ID_RE, TEMPLATE_LANGS, TemplateRepository, VARIABLES } from "../src/messages/templates.js";
+import { BL_NO_RE, ERP_VARIABLES, MANUAL_VARIABLES, MAX_ERP_ROWS, ROW_CONDITIONS, TEMPLATE_ID_RE, TEMPLATE_LANGS, TemplateRepository, VARIABLES } from "../src/messages/templates.js";
 import { WEB_PAGE_DAYS } from "../src/messages/gates.js";
 import { STUDIO_REQUEST_ID_RE } from "../src/studio/contract.js";
 import type { CloudTemplate, CloudTemplates, CloudWebPage, CloudWebPages } from "../src/cloud/templates.js";
@@ -330,12 +330,13 @@ function syntheticState(now = FIXTURE_NOW): CloudState {
 const UNLINKED = { buyer_code: null, buyer_how: null, phone_full: null, tg_user_id: null, buyer_in_erp: false, buyer_unlinked: false };
 const UNSENT = { send_state: null, sent_at: null, send_error: null };
 /**
- * kit 0.11.0 (build spec §3.7): a customer who has written or been written to (first_contact false), an approval card
- * that is no boilerplate, carries no page link and no account number, a dispatch made from no boilerplate type.
+ * kit 0.11.0 (build spec §3.7): a customer who has written or been written to (first_contact false) with no profile name
+ * of their own the VM would put in {{buyer_name}} (profile_name null), an approval card that is no boilerplate, carries
+ * no page link and no account number and is no web post notice, a dispatch made from no boilerplate type.
  */
-const FIRST_011 = { first_contact: false };
-const CARD_011 = { template: null, first_contact: false, account_included: false, seller: null, web_page: null };
-const DISPATCH_011 = { template: null, web_page: null };
+const FIRST_011 = { first_contact: false, profile_name: null };
+const CARD_011 = { template: null, first_contact: false, account_included: false, seller: null, web_page: null, web_post: false };
+const DISPATCH_011 = { template: null, web_page: null, web_post: false };
 
 /* ── state/buyers.json (kit 0.10.0, typed against the bridge's CloudBuyers): five ERP buyers - standard codes of four
    countries and a legacy code with no country - with contracts in progress, paid, terminated and shipped, the three
@@ -364,7 +365,7 @@ function syntheticBuyers(now = FIXTURE_NOW): CloudBuyers {
     buyers: [
       buyer(KZ, {
         iso: "KZ", country: "카자흐스탄", name: "TEST BUYER", phone: "+7 700 000 0101", messenger: "WhatsApp +7 700 000 0101", email: "kz.buyer@example.com", aliases: ["TEST BUYER ALMATY"],
-        whatsapp: "+77000000101", telegram: { user_id: "7000000101", username: "kz_test_buyer", phone: "+77000000101", customer_id: null },
+        whatsapp: "+77000000101", telegram: { user_id: "7000000101", username: "kz_test_buyer", phone: "+77000000101", customer_id: null, first_contact: true, lang: null },
         contracts: [
           contract("v-103", { no: "G9_20261005-1", date: "2026-10-05", model: "Kia Sorento", year: 2021, vin_tail: "A10001", amount_krw: 25_000_000, received_krw: 10_000_000, unpaid_krw: 15_000_000, last_paid_date: "2026-10-08", in_date: "2026-08-27", stock_days: 45, band: "long", doc: "정식 01차" }),
           contract("v-102", { no: "G9_20260901-2", date: "2026-09-01", model: "Hyundai Tucson", year: 2019, vin_tail: "B20002", amount_krw: 18_000_000, amount_usd: 13_500.5, received_krw: 18_000_000, status: "완납", paid_date: "2026-09-20", last_paid_date: "2026-09-20", in_date: "2026-08-20", out_date: "2026-09-25", shipped: true, doc: "정식 02차" }),
@@ -374,7 +375,7 @@ function syntheticBuyers(now = FIXTURE_NOW): CloudBuyers {
       }),
       buyer(AE, {
         iso: "AE", country: "UAE", name: "EXAMPLE TRADING", phone: "+971 50 000 0001", messenger: "Telegram",
-        whatsapp: "+971500000001", telegram: { user_id: "7000001234", username: null, phone: "+971500000001", customer_id: null },
+        whatsapp: "+971500000001", telegram: { user_id: "7000001234", username: null, phone: "+971500000001", customer_id: null, first_contact: true, lang: null },
         contracts: [contract("v-201", { no: "G9_20260820-1", date: "2026-08-20", model: "Toyota Camry", year: 2020, vin_tail: "D40004", amount_krw: 21_000_000, received_krw: 5_000_000, unpaid_krw: 16_000_000, last_paid_date: "2026-08-25", in_date: "2026-08-01", stock_days: 71, band: "bad", doc: "P/I" })],
         totals: { contracts: 1, open: 1, paid: 0, closed: 0, billed_krw: 21_000_000, received_krw: 5_000_000, unpaid_krw: 16_000_000, last_contract_date: "2026-08-20", last_paid_date: "2026-08-25", max_stock_days: 71, band: "bad" },
       }),
@@ -507,7 +508,7 @@ function buyerState(opts: { telegramSend?: boolean } = {}, now = FIXTURE_NOW): C
     if (b.code === KZ) b.customers = [{ customer_id: "cus-1", channel: "whatsapp", how: "phone" }];
     if (b.code === AE) {
       b.customers = [{ customer_id: "cus-4", channel: "telegram", how: "tg_contact" }];
-      b.telegram = { ...b.telegram!, customer_id: "cus-4" };
+      b.telegram = { ...b.telegram!, customer_id: "cus-4", first_contact: false, lang: "ru" };
     }
   }
   return {
@@ -628,11 +629,11 @@ function kit011State(now = FIXTURE_NOW): ScreenState {
     } as CloudApprovals,
     customers: {
       ...st.customers,
-      customers: [...st.customers.customers, { ...cus5, country: "UZ", quote_currency: null, since: "2026-10-10T00:00:00.000Z", last_in_at: null, consent: null, counts: { in: 0, out: 0, echo: 0, open: 0, inquiries: 0, dispatches: 1 }, last_at: at(2), ...UNLINKED, first_contact: true }],
+      customers: [...st.customers.customers, { ...cus5, country: "UZ", quote_currency: null, since: "2026-10-10T00:00:00.000Z", last_in_at: null, consent: null, counts: { in: 0, out: 0, echo: 0, open: 0, inquiries: 0, dispatches: 1 }, last_at: at(2), ...UNLINKED, first_contact: true, profile_name: null }],
       dispatches: [
         { dispatch_id: "draft-tpl-04", customer_id: "cus-4", kind: "draft", status: "pending_approval", created_at: at(3), decided_at: null, decided_by: null, body: T04_BODY, lots: 0, ...UNSENT, ...DISPATCH_011 },
         { dispatch_id: "draft-tpl-03", customer_id: "cus-4", kind: "draft", status: "approved", created_at: at(25), decided_at: at(24), decided_by: `apps-script:${OWNER}`, body: "Dear EXAMPLE TRADING, contract G9_20260820-1 is in progress.", lots: 0,
-          ...UNSENT, send_state: "sent", sent_at: SENT_AT, template: { type_id: "T03", version: 1, name_ko: "P/I · 계약 진행 안내", lang: "en", purpose: "service" }, web_page: null },
+          ...UNSENT, send_state: "sent", sent_at: SENT_AT, template: { type_id: "T03", version: 1, name_ko: "P/I · 계약 진행 안내", lang: "en", purpose: "service" }, web_page: null, web_post: false },
         { dispatch_id: "draft-tpl-11", customer_id: "cus-5", kind: "draft", status: "pending_approval", created_at: at(2), decided_at: null, decided_by: null, body: T11_BODY, lots: 0, ...UNSENT, ...DISPATCH_011 },
         ...st.customers.dispatches,
       ],
@@ -1088,6 +1089,12 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
       [{ kind: "TEMPLATE_DRAFT", customer_id: "cus-4", type_id: "T08", version: 1, lang: "en", manual: { bl_no: "ABCD12345" } }, /B\/L 번호는/],
       [{ kind: "TEMPLATE_DRAFT", customer_id: "cus-4", type_id: "T08", version: 1, lang: "en", manual: { vessel: "TEST 123 CARRIER" } }, /선명은 60자까지/],
       [{ kind: "TEMPLATE_DRAFT", customer_id: "cus-4", type_id: "T08", version: 1, lang: "en", manual: { vessel: "V".repeat(61) } }, /선명은 60자까지/],
+      // kit 0.11.0 review (SCREEN-5): each cause in its own words - a pasted soft hyphen or another format character, a control character, '{{'
+      [{ kind: "TEMPLATE_DRAFT", customer_id: "cus-4", type_id: "T08", version: 1, lang: "en", manual: { vessel: "EVER\u00adGIVEN" } }, /^선명에 보이지 않는 글자\(제어 문자 · 폭 0 · 방향 제어 · 소프트 하이픈\)가 있습니다 — 지우고 다시 쓰세요$/],
+      [{ kind: "TEMPLATE_DRAFT", customer_id: "cus-4", type_id: "T08", version: 1, lang: "en", manual: { vessel: "EVER\u0600GIVEN" } }, /^선명에 보이지 않는 글자/],
+      [{ kind: "TEMPLATE_DRAFT", customer_id: "cus-4", type_id: "T08", version: 1, lang: "en", manual: { vessel: "EVER\u0007GIVEN" } }, /^선명에 보이지 않는 글자/],
+      [{ kind: "TEMPLATE_DRAFT", customer_id: "cus-4", type_id: "T08", version: 1, lang: "en", manual: { vessel: "EVER {{GIVEN" } }, /^선명에 \{\{ 를 쓸 수 없습니다$/],
+      [{ kind: "TEMPLATE_DRAFT", customer_id: "cus-4", type_id: "T08", version: 1, lang: "en", manual: { vessel: "  " } }, /^선명이 비어 있습니다$/],
       [{ kind: "TEMPLATE_DRAFT", customer_id: "cus-4", type_id: "T08", version: 1, lang: "en", manual: { eta: "2026-02-30" } }, /ETA 는 YYYY-MM-DD/],
       [{ kind: "TEMPLATE_DRAFT", customer_id: "cus-4", type_id: "T08", version: 1, lang: "en", manual: { eta: 20261102 } }, /ETA 는 YYYY-MM-DD/],
       [{ kind: "TEMPLATE_DRAFT", customer_id: "cus-4", type_id: "T01", version: 1, lang: "en", body: "  " }, /고친 글이 비어 있습니다/],
@@ -2492,8 +2499,8 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
   it("바이어 links take only checked values: markup or another scheme in a username or number gives no such link; the code and name stay text", async () => {
     const st = buyerState();
     const base = st.buyers.buyers.find((b) => b.code === UZ)!;
-    const evil: CloudBuyer = { ...base, code: `ZZ.<img src=x onerror="window.__xss=7">`, name: "<b>EVIL</b>", iso: null, country: null, phone: "javascript:alert(1)", whatsapp: "javascript:alert(1)", telegram: { user_id: "7000000999", username: "x/../../evil", phone: "+1 (555) <b>", customer_id: null } };
-    const odd: CloudBuyer = { ...base, code: "ZZ.ODD NAME", name: "ODD NAME", iso: null, country: null, whatsapp: null, telegram: { user_id: "7000000998", username: "bad name", phone: "+7 700 000 0909", customer_id: null } };
+    const evil: CloudBuyer = { ...base, code: `ZZ.<img src=x onerror="window.__xss=7">`, name: "<b>EVIL</b>", iso: null, country: null, phone: "javascript:alert(1)", whatsapp: "javascript:alert(1)", telegram: { user_id: "7000000999", username: "x/../../evil", phone: "+1 (555) <b>", customer_id: null, first_contact: true, lang: null } };
+    const odd: CloudBuyer = { ...base, code: "ZZ.ODD NAME", name: "ODD NAME", iso: null, country: null, whatsapp: null, telegram: { user_id: "7000000998", username: "bad name", phone: "+7 700 000 0909", customer_id: null, first_contact: true, lang: null } };
     seed(gcs, { ...st, buyers: { ...st.buyers, buyers: [...st.buyers.buyers, evil, odd] } });
     const { page, problems } = await open(1440);
     try {
@@ -3228,6 +3235,216 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await card.locator('[data-sum="pages"]').textContent()).toBe("배포됨 4 · 시안 준비 — VM 관리 화면에서 승인키 승인 1 · 실패 1");
       const sum = await page.textContent("#tab-summary");
       for (const s of ["정형 문구만든 시각 2026-10-11 11:59", "사진 페이지만든 시각 2026-10-11 11:59"]) expect(sum, s).toContain(s);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.11.0 review (SCREEN-1): {{buyer_name}} without an ERP buyer is the customer's own profile name (customers.json profile_name) - never the stored name, which for a customer made from a contact is the one staff saved; an edited text carries the same", async () => {
+    const st = kit011State();
+    const at = (minAgo: number) => new Date(FIXTURE_NOW.getTime() - minAgo * 60_000).toISOString();
+    const tgCard = (customer_id: string, name: string, tg_last4: string, minAgo: number, profile_name: string | null) => ({
+      customer_id, name, phone_last4: null, tg_last4, country: "KZ", lang: "en", channel: "telegram", quote_currency: null, since: "2026-10-01T00:00:00.000Z", last_in_at: at(minAgo), consent: null,
+      counts: { in: 2, out: 0, echo: 0, open: 1, inquiries: 0, dispatches: 0 }, last_at: at(minAgo), ...UNLINKED, buyer_unlinked: true, first_contact: false, profile_name,
+    });
+    // made from the company account's contacts (stored under the name staff saved), unlinked later; both have written
+    st.customers.customers.push(tgCard("cus-6", "Ivan SAVED BY STAFF", "6666", 30, "Ivan Petrov"), tgCard("cus-7", "Olga SAVED BY STAFF", "7777", 40, null));
+    seed(gcs, st);
+    const { page, problems } = await open(1440);
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-6"]');
+      await page.locator('section.thread button[data-act="template"]').click();
+      const dlg = tplDialog(page);
+      await dlg.locator('[data-tpl="T01"] input').click();
+      expect(await dlg.locator("[data-tpl-preview]").textContent()).toBe("Hello Ivan Petrov, this is G9 AUTO TRADERS.");
+      await page.fill("#tplText", "Hello Ivan Petrov, this is G9 AUTO TRADERS. We are glad to help.");
+      await dlg.locator('button[data-act="tpl-send"]').click();
+      await page.locator("section.thread .status.wait").waitFor();
+      const req = lastReq();
+      expect(req).toMatchObject({ kind: "TEMPLATE_DRAFT", customer_id: "cus-6", type_id: "T01", body: "Hello Ivan Petrov, this is G9 AUTO TRADERS. We are glad to help." });
+      expect(JSON.stringify(req)).not.toContain("SAVED BY STAFF");
+      // written, but no name of their own the VM would take: missing - in red - never the stored name
+      await page.click('button.contact[data-customer="cus-7"]');
+      await page.locator('section.thread button[data-act="template"]').click();
+      await dlg.locator('[data-tpl="T01"] input').click();
+      expect(await dlg.locator("[data-tpl-preview]").textContent()).toBe("Hello ‹바이어 이름 없음›, this is G9 AUTO TRADERS.");
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.11.0 review (SCREEN-2): the buyer's Telegram customer quiet for more than 14 days (not in customers.json) - its [최초 연락] mark and language from buyers.json, its pages offered for T11, never '처음 보낼 때 만듦'", async () => {
+    const st = kit011State();
+    const kz = st.buyers.buyers.find((b) => b.code === KZ)!;
+    kz.telegram = { ...kz.telegram!, customer_id: "cus-q", first_contact: false, lang: "ko" };
+    kz.customers = [...kz.customers, { customer_id: "cus-q", channel: "telegram", how: "tg_contact" }];
+    const quietPage = "6123456789abcdef0123456789abcdef";
+    st.web_pages!.pages.push({ ...st.web_pages!.pages[0]!, request_id: quietPage, customers: ["cus-q"], sent_to: [] });
+    seed(gcs, st);
+    const { page, problems } = await open(1440);
+    try {
+      await buyerMode(page);
+      await page.click(`#buyerList button.contact[data-buyer="${KZ}"]`);
+      const composer = page.locator('.composer[data-composer="buyer"]');
+      const to = `${KZ} — Telegram 고객 TG …0101 (최근 14일 대화 없음)`;
+      expect(await composer.locator(".winline").textContent()).toBe(`Telegram — 승인 뒤 회사 Telegram 계정으로 보냅니다 · 받는 고객 ${to}`);
+      expect(await composer.locator("[data-first-contact]").count()).toBe(0);
+      await composer.locator('button[data-act="template"]').click();
+      const dlg = tplDialog(page);
+      expect(await dlg.locator("[data-tpl-to]").textContent()).toBe(`받는 고객 ${to}`);
+      await dlg.locator('[data-tpl="T01"] input').click();
+      expect(await dlg.locator('[data-tpl-lang="ko"]').getAttribute("aria-pressed")).toBe("true");
+      await dlg.locator('[data-tpl="T11"] input').click();
+      expect(await dlg.locator("#tplPage option").evaluateAll((els: Element[]) => els.map((e) => (e as HTMLOptionElement).value))).toEqual([quietPage]);
+      expect(await dlg.locator("[data-tpl-preview]").textContent()).toBe(`TEST BUYER 님, 차량 사진은 이 페이지에서 보실 수 있습니다: ${PAGE_URL}`);
+      await dlg.locator('button[data-act="tpl-send"]').click();
+      await composer.locator(".status.wait").waitFor();
+      expect(lastReq()).toMatchObject({ kind: "TEMPLATE_DRAFT", buyer_code: KZ, type_id: "T11", lang: "ko", web_draft_id: quietPage });
+      // the same quiet customer that nobody has heard from or written to: marked
+      kz.telegram = { ...kz.telegram, first_contact: true };
+      gcs.put("state/buyers.json", st.buyers);
+      await refreshed(page);
+      expect(await composer.locator(".composer-marks [data-first-contact]").count()).toBe(1);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.11.0 review (SCREEN-3): the ERP row picker as the VM takes rows - a terminated line reads 파기 and stays off; T04 only lines still owing, T06 only paid ones (rows picked for another type let go)", async () => {
+    // the screen's conditions are the VM's (messages/templates.ts ROW_CONDITIONS)
+    expect(INDEX).toContain(`var TPL_ROW_COND = { ${Object.entries(ROW_CONDITIONS).map(([k, v]) => `${k}: '${v}'`).join(", ")} };`);
+    const st = kit011State();
+    const t03 = st.templates!.templates.find((t) => t.type_id === "T03")!;
+    const pick = (...names: string[]) => names.map((n) => t03.variables.find((x) => x.name === n) ?? { name: n, source: VARIABLES[n]!.source, required: true, format: VARIABLES[n]!.format });
+    st.templates!.templates.push({ type_id: "T06", version: 1, name_ko: "완납 확인", purpose: "service", langs: ["ko", "en"], bodies: { ko: "{{buyer_name}} 님, 계약 {{contract_no}} 완납({{paid_date}}). {{company}}", en: "Dear {{buyer_name}}, contract {{contract_no}} is paid in full ({{paid_date}}). {{company}}" },
+      variables: pick("buyer_name", "contract_no", "paid_date", "company") });
+    seed(gcs, st);
+    const { page, problems } = await open(1440);
+    try {
+      await buyerMode(page);
+      await page.click(`#buyerList button.contact[data-buyer="${KZ}"]`);
+      await page.locator('.composer[data-composer="buyer"] button[data-act="template"]').click();
+      const dlg = tplDialog(page);
+      const row = (vid: string) => dlg.locator(`[data-tpl-erp] label[data-vid="${vid}"]`);
+      await dlg.locator('[data-tpl="T03"] input').click();
+      expect(await row("v-101").locator("input").isDisabled()).toBe(true);
+      expect(await row("v-101").getAttribute("title")).toBe("파기된 계약 — 쓸 수 없음");
+      expect(await row("v-101").textContent()).toBe("번호 없음 · P/I · Hyundai Porter II · 2018 · VIN …C30003 · 파기파기된 계약 — 쓸 수 없음");
+      expect(await row("v-102").textContent()).toBe("G9_20260901-2 · 정식 02차 · Hyundai Tucson · 2019 · VIN …B20002 · 완납");
+      await row("v-103").locator("input").click();
+      await row("v-102").locator("input").click();
+      // T04: the paid line is let go and off; the owing one stays
+      await dlg.locator('[data-tpl="T04"] input').click();
+      expect(await row("v-102").locator("input").isDisabled()).toBe(true);
+      expect(await row("v-102").locator("input").isChecked()).toBe(false);
+      expect(await row("v-102").getAttribute("title")).toBe("대금이 남은 계약(진행)이 아님 — 송금 안내는 진행 중 계약에만");
+      expect(await row("v-103").locator("input").isChecked()).toBe(true);
+      // T06: the line in progress is let go and off; the paid one can be picked
+      await dlg.locator('[data-tpl="T06"] input').click();
+      expect(await row("v-103").locator("input").isDisabled()).toBe(true);
+      expect(await row("v-103").locator("input").isChecked()).toBe(false);
+      expect(await row("v-103").getAttribute("title")).toBe("완납한 계약이 아님 — 완납 확인은 완납 계약에만");
+      await row("v-102").locator("input").click();
+      expect(await dlg.locator("[data-tpl-preview]").textContent()).toBe("Dear TEST BUYER, contract G9_20260901-2 is paid in full (2026-09-20). G9 AUTO TRADERS");
+      await dlg.locator('button[data-act="tpl-send"]').click();
+      await page.locator('.composer[data-composer="buyer"] .status.wait').waitFor();
+      expect(lastReq()).toMatchObject({ kind: "TEMPLATE_DRAFT", buyer_code: KZ, type_id: "T06", erp_vids: ["v-102"] });
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.11.0 review (SCREEN-4): [사진 페이지 요청] has one box per vehicle - the same VIS in two rounds or houses is one choice, unticking it leaves it out; a vehicle with a KOLON lot and another house's lot can go", async () => {
+    const st = kit011State();
+    const offer = st.approvals.pending.find((p) => p.dispatch_id === "dsp-0001")!;
+    const first = offer.items[0]!;
+    offer.items = [...offer.items, { ...first, no: 9, house: "글로비스(오토벨) · 1136회 · 3001" }, { ...first, no: 10, vis: "KB000003", house: "K Car · 1004회 · 1009" }];
+    seed(gcs, st);
+    const { page, problems } = await open(1440);
+    try {
+      const card = page.locator('article[data-dispatch="dsp-0001"]');
+      await card.locator('button[data-act="studio"]').click();
+      const dlg = page.locator('dialog#dlg[data-kind="studio"]');
+      expect(await dlg.locator("[data-studio-lots] label").count()).toBe(4);
+      expect(await dlg.locator('label[data-lot="LA123456"]').count()).toBe(1);
+      expect(await dlg.locator('label[data-lot="LA123456"] strong').textContent()).toBe("#1 #9 LA123456");
+      expect(await dlg.locator('label[data-lot="LA123456"] .muted').textContent()).toContain("글로비스(오토벨) · 1136회 · 3001");
+      // KOLON and K Car lots of one car: it can go (the VM refuses a car whose lots are all KOLON)
+      expect(await dlg.locator('label[data-lot="KB000003"] input').isDisabled()).toBe(false);
+      expect(await dlg.locator('label[data-lot="KB000003"] input').isChecked()).toBe(true);
+      await dlg.locator('label[data-lot="LA123456"] input').uncheck();
+      await dlg.locator('button[data-act="studio-save"]').click();
+      await card.locator(".status.wait").waitFor();
+      expect(lastReq()).toMatchObject({ kind: "STUDIO_REQUEST", dispatch_id: "dsp-0001", vis: ["KB000003", "GL000004"] });
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.11.0 review (SCREEN-5): a vessel name with a pasted soft hyphen or '{{' is caught in the dialog with its own words - the dialog stays open, nothing is sent", async () => {
+    seed(gcs, kit011State());
+    const { page, problems } = await open(1440);
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-4"]');
+      await page.locator('section.thread button[data-act="template"]').click();
+      const dlg = tplDialog(page);
+      await dlg.locator('[data-tpl="T08"] input').click();
+      await dlg.locator('[data-tpl-erp] label[data-vid="v-201"] input').click();
+      await page.fill("#tplM-bl_no", "ABCD123456");
+      await page.fill("#tplM-eta", "2026-11-02");
+      await page.fill("#tplM-vessel", `EVER${String.fromCharCode(0xad)}GIVEN`);
+      const invisible = "선명에 보이지 않는 글자(제어 문자 · 폭 0 · 방향 제어 · 소프트 하이픈)가 있습니다 — 지우고 다시 쓰세요";
+      expect(await dlg.locator('[data-help="vessel"]').textContent()).toBe(invisible);
+      expect(await dlg.locator('[data-help="vessel"]').getAttribute("class")).toBe("help bad");
+      expect(await dlg.locator("[data-tpl-preview] .miss").allTextContents()).toEqual(["‹선명 없음›"]);
+      const sent = gcs.names("requests/").length;
+      await dlg.locator('button[data-act="tpl-send"]').click();
+      expect(await dlg.locator("#dlgErr").textContent()).toBe(invisible);
+      expect(await page.locator("dialog#dlg").evaluate((d: HTMLDialogElement) => d.open)).toBe(true);
+      await page.fill("#tplM-vessel", "EVER {{GIVEN");
+      expect(await dlg.locator('[data-help="vessel"]').textContent()).toBe("선명에 {{ 를 쓸 수 없습니다");
+      await page.fill("#tplM-vessel", "EVER GIVEN");
+      expect(await dlg.locator('[data-help="vessel"]').getAttribute("class")).toBe("help");
+      expect(gcs.names("requests/")).toHaveLength(sent);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.11.0 review (SCREEN-6): a web post notice (web_post) is named 웹 게시 안내 on its approval card, its bubble, a rejected one's line and the log - never 차량 제시", async () => {
+    const st = kit011State();
+    const at = (minAgo: number) => new Date(FIXTURE_NOW.getTime() - minAgo * 60_000).toISOString();
+    const body = "[Ad] G9 AUTO TRADERS\nNew arrivals\nhttps://g9-promo.web.app/\nReply STOP to unsubscribe.";
+    const customer = { customer_id: "cus-2", name: "Test Buyer", phone_last4: "0202", tg_last4: null, lang: "en", channel: "whatsapp" };
+    st.approvals.pending.push({ dispatch_id: "web-0001", kind: "offer", created_at: at(4), subject: "[Ad] New arrivals", currency: null, recipients: 1, customer, inquiry_text_redacted: null, body,
+      notes: ["웹 게시 인계 — 사이트 g9-promo · 릴리스 r1 · 게시 p1 (웹 승인키로 공개된 페이지, 문의 없음)"], items: [], ...CARD_011, web_post: true });
+    const disp = (dispatch_id: string, status: string, minAgo: number) => ({ dispatch_id, customer_id: "cus-2", kind: "offer" as const, status, created_at: at(minAgo), decided_at: status === "rejected" ? at(minAgo - 1) : null,
+      decided_by: status === "rejected" ? `apps-script:${OWNER}` : null, body, lots: 0, ...UNSENT, ...DISPATCH_011, web_post: true });
+    st.customers.dispatches.push(disp("web-0001", "pending_approval", 4), disp("web-0002", "rejected", 300));
+    seed(gcs, st);
+    const { page, problems } = await open(1440);
+    try {
+      const card = page.locator('article[data-dispatch="web-0001"]');
+      expect(await card.locator("[data-kind-tag]").textContent()).toBe("웹 게시 안내");
+      expect(await card.locator('button[data-act="studio"]').count()).toBe(0);
+      expect(await page.locator('article[data-dispatch="dsp-0002"] [data-kind-tag]').textContent()).toBe("차량 제시 1대");
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-2"]');
+      expect(await page.locator('section.thread [data-dispatch-bubble="web-0001"] .bmeta').textContent()).toContain("웹 게시 안내 · 승인 대기");
+      expect(await page.locator("section.thread .sys", { hasText: "발송 반려 · 웹 게시 안내" }).count()).toBe(1);
+      expect(await page.textContent("section.thread")).not.toContain("차량 제시 · 승인 대기");
+      await page.click('nav button[data-tab="logs"]');
+      await page.click('#logList button.contact[data-customer="cus-2"]');
+      const titles = await page.locator('.log-detail li.tl-item[data-log="disp"] .tl-top > span').allTextContents();
+      for (const t of ["웹 게시 안내 — 승인 대기", "웹 게시 안내 — 반려"]) expect(titles, t).toContain(t);
       expect(problems).toEqual([]);
     } finally {
       await page.close();
@@ -3999,6 +4216,9 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       // VM takes T04 only for a contract still owing, with its amount in the document's currency (kit 0.11.0 review):
       // the ERP now holds v-2 as a dollar contract with a balance
       await db.query("UPDATE crm_erp_contracts SET status = '진행', received_krw = 10000000, paid_date = NULL, currency = 'USD' WHERE erp_vid = 'v-2'");
+      // the screen gets the new mirror (buyers.json) - its picker, like the VM, offers T04 only lines still owing (SCREEN-3)
+      expect(await vm.runOnce()).toMatchObject({ requests: 0 });
+      await refreshed(page);
       await page.click('nav button[data-tab="chat"]');
       await page.click('.seg button[data-chat-mode="buyer"]');
       await page.click(`#buyerList button[data-buyer="${ERP_AE}"]`);
