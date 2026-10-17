@@ -434,6 +434,21 @@ ul.linked li .nm { flex: 1; min-width: 0; font-weight: 600; }
 .contacts li.more { display: flex; justify-content: center; padding: 8px 0 4px; }
 .erp-line [data-erp-folder] { margin: 4px 0 0; font-size: 12px; }
 
+/* ── 정형 문구 · 사진 페이지 (kit 0.11.0): the type picker and its preview, [최초 연락], the approval card's template line,
+   the account check, the customer's STUDIO pages ── */
+.composer-marks { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 0 0 6px; }
+.tpl-preview { white-space: pre-wrap; }
+.tpl-preview .miss { color: var(--danger); background: var(--danger-soft); border-radius: 4px; padding: 0 3px; font-weight: 700; }
+.tpl-preview .vm { color: var(--accent-ink); background: var(--accent-soft); border-radius: 4px; padding: 0 3px; }
+.help.bad { color: var(--danger); font-weight: 600; }
+.radio-list label.off { opacity: .55; cursor: default; }
+.radio-list label .pill { margin-left: 4px; }
+.tpl-line { margin-top: 4px; }
+.acct-check { display: flex; gap: 8px; align-items: center; margin-top: 6px; font-weight: 700; min-height: 32px; cursor: pointer; }
+ul.linked.pages li { align-items: center; }
+ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
+.url-text { font-size: 11.5px; color: var(--muted); word-break: break-all; }
+
 /* ── narrower screens ── */
 @media (max-width: 1180px) {
   .chat, .chat.info-closed, .chat.wide-info, .chat.wide-info.info-closed { grid-template-columns: 290px minmax(0, 1fr); }
@@ -585,7 +600,45 @@ ul.linked li .nm { flex: 1; min-width: 0; font-weight: 600; }
   var REQ_DONE = { DISPATCH_APPROVE: '승인했습니다', DISPATCH_REJECT: '반려했습니다', MESSAGE_RELABEL: '분류를 저장했습니다', MESSAGE_STATE: '처리 상태를 바꿨습니다', INQUIRY_TEST: '검색했습니다',
     DEAL_CREATE: '거래를 만들었습니다', DEAL_STAGE: '거래 단계를 반영했습니다', DEAL_EDIT: '거래를 수정했습니다', CUSTOMER_NOTE: '메모를 저장했습니다', MESSAGE_DRAFT: '승인 요청을 올렸습니다 — 발송 승인에서 승인',
     BUYER_LINK: '바이어를 연결했습니다', BUYER_UNLINK: '바이어 연결을 해제했습니다', TG_CONTACT_LINK: 'Telegram 연락처를 바이어에 연결했습니다', TG_CONTACT_DISMISS: '후보에서 뺐습니다',
-    BUYER_TG_DRAFT: '승인 요청을 올렸습니다 — 발송 승인에서 승인', ERP_SYNC: 'ERP 원장 불러오기를 요청했습니다', DEAL_ERP_LINK: 'ERP 계약을 거래에 연결했습니다' };
+    BUYER_TG_DRAFT: '승인 요청을 올렸습니다 — 발송 승인에서 승인', ERP_SYNC: 'ERP 원장 불러오기를 요청했습니다', DEAL_ERP_LINK: 'ERP 계약을 거래에 연결했습니다',
+    TEMPLATE_DRAFT: '승인 요청을 올렸습니다 — 발송 승인에서 승인', STUDIO_REQUEST: '사진 페이지를 요청했습니다 — STUDIO 가 만들면 고객 정보의 사진 페이지에 보입니다' };
+  // 정형 문구 (kit 0.11.0): state/templates.json - the active types (Code.gs TEMPLATE_* = the VM's limits). The screen renders a
+  // preview by the VM's rules; the VM reads the values again and its text is the one sent (the approval card shows it)
+  var TPL_ID_RE = /^T[0-9]{2}$/;
+  var TPL_PURPOSE = { reply: '답장', service: '서비스', proposal: '차량 제안' };
+  var TPL_LANGS = [['ko', '한국어'], ['en', 'English']];
+  var TPL_COMPANY = 'G9 AUTO TRADERS';
+  // the values from the linked buyer's ERP rows (erp_vids, 10 at most), typed by hand (T08), and the one only the VM puts in
+  var TPL_ERP_VARS = ['contract_no', 'contract_date', 'doc_kind', 'model', 'year', 'vin_last6', 'amount', 'currency', 'received', 'unpaid', 'paid_date', 'release_date'];
+  var TPL_VM_VARS = ['g9_bank'];
+  var TPL_MANUAL = [['bl_no', 'B/L 번호', '영문 대문자 4자 + 숫자 6 ~ 12자 — 예: ABCD123456'], ['vessel', '선명', '60자까지 · 숫자 3자리 연속 없이'], ['eta', 'ETA', 'YYYY-MM-DD']];
+  var TPL_VAR_NAME = { buyer_name: '바이어 이름', company: '회사', contract_no: '계약서 번호', contract_date: '계약일', doc_kind: '문서', model: '차종', year: '연식',
+    vin_last6: 'VIN 끝 6', amount: '금액', currency: '통화', received: '받은 금액', unpaid: '미수', paid_date: '완납일', release_date: '출고일', g9_bank: 'G9 계좌',
+    bl_no: 'B/L 번호', vessel: '선명', eta: 'ETA', page_url: '사진 페이지 주소' };
+  var MAX_ERP_ROWS = 10;
+  var BL_NO_RE = /^[A-Z]{4}[0-9]{6,12}$/;
+  var VESSEL_MAX = 60;
+  // Code.gs INVISIBLE_RE: characters never sent to a customer (zero width, direction controls, soft hyphen)
+  var INVISIBLE_RE = /[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/;
+  var TPL_VM_NOTE = 'VM 이 ERP 값을 다시 읽어 만듭니다 — 보낼 글은 발송 승인 카드에 나온 글입니다';
+  var NO_TEMPLATES_FILE = 'VM 키트 0.11.0 이상에서 정형 문구를 쓸 수 있습니다';
+  var NO_TEMPLATES = '사용 중인 정형 문구가 없습니다 — VM 에서 sudo g9crm templates approve';
+  // a recipient with no message from them and none sent to them (customers.json first_contact, Q111): marked, never refused
+  var FIRST_CONTACT = '최초 연락';
+  var FIRST_TITLE = '받은 메시지도 보낸 메시지도 없는 상대 — 처음 연락합니다 (횟수 제한 없음)';
+  var ACCOUNT_WARN = '입금 계좌번호가 든 글입니다 — 승인하기 전에 계좌번호가 G9 계좌(ERP 판매자 설정)와 같은지 확인하세요';
+  var ACCOUNT_REFUSED = '계좌 확인 체크가 필요합니다 — 입금 계좌 = G9 계좌 확인';
+  // 사진 페이지 (kit 0.11.0): state/web_pages.json - the STUDIO pages linked to customers (crm_web_drafts statuses, studio/flow.ts)
+  var WEB_DRAFT_RE = /^[0-9a-f]{32}$/;
+  var PAGE_STATUS = { requested: ['요청됨', 'warn'], started: ['만드는 중', 'warn'], data_received: ['만드는 중', 'warn'],
+    ready: ['시안 준비 — VM 관리 화면에서 승인키 승인', 'warn'], approving: ['승인 중', 'warn'], approve_failed: ['승인 실패 — VM 관리 화면에서 다시', 'bad'],
+    released: ['배포됨', 'ok'], failed: ['실패', 'bad'], superseded: ['새 시안으로 바뀜', ''] };
+  var PAGE_DAYS = 14;   // a link goes out for a page released within 14 days (the VM checks it again)
+  var NO_PAGES = '사진 페이지가 없습니다 — 발송 승인의 차량 제시에서 [사진 페이지 요청]';
+  var VIS_RE = /^[A-HJ-NPR-Z0-9]{8}$/;
+  // the collector and STUDIO refuse KOLON lots (약관 제14조); the approval card's house reads "KOLON(오토허브) · …회 · …"
+  var KOLON_RE = /kolon|코오롱|오토허브|autohub/i;
+  var KOLON_TITLE = 'KOLON 사진은 STUDIO 페이지에 쓸 수 없음';
   // 바이어 (kit 0.10.0): state/buyers.json - the ERP day-close ledger's buyers, contracts and balances, read-only (the ERP is the source)
   var BUYER_SORTS = [['country', '국가별'], ['name_asc', '이름 ↑'], ['name_desc', '이름 ↓'], ['recent', '최근 계약'], ['amount', '계약 금액'], ['stock', '장기 재고']];
   var BUYER_SORT_KEY = 'g9crm-buyer-sort';
@@ -927,8 +980,9 @@ ul.linked li .nm { flex: 1; min-width: 0; font-weight: 600; }
   };
   var SVGNS = 'http://www.w3.org/2000/svg';
 
-  var S = { summary: null, messages: null, approvals: null, inquiries: null, customers: null, buyers: null, files: {}, account: '', gs: '', bucket: '', at: null, have: {} };
-  var UI = { tab: 'chat', cat: '', st: '', open: null, limit: PAGE, notes: {}, picks: {}, req: {}, inqOpen: null, inqLimit: PAGE, test: null, testId: '',
+  var S = { summary: null, messages: null, approvals: null, inquiries: null, customers: null, buyers: null, templates: null, web_pages: null, files: {}, account: '', gs: '', bucket: '', at: null, have: {} };
+  // acct: the approval cards whose '입금 계좌 = G9 계좌 확인' is ticked (by dispatch id)
+  var UI = { tab: 'chat', cat: '', st: '', open: null, limit: PAGE, notes: {}, picks: {}, req: {}, acct: {}, inqOpen: null, inqLimit: PAGE, test: null, testId: '',
     cust: null, pane: 'list', info: window.innerWidth > 1180, q: '', filter: 'all', drafts: {}, threadKey: '',
     logCust: null, logPane: 'list', logFilter: 'all', logQ: '', dealMode: 'customer', dealGroup: '', dealStage: 0, dealStatus: 'active', dlg: null,
     chatMode: 'chat', buyer: null, bq: '', bsort: storedSort(), btab: 'info', blimit: PAGE, bshown: false, listKey: '',
@@ -1165,7 +1219,7 @@ ul.linked li .nm { flex: 1; min-width: 0; font-weight: 600; }
   function arr(v) { return Array.isArray(v) ? v : []; }
   function byAt(a, b) { return str(a.at) < str(b.at) ? -1 : str(a.at) > str(b.at) ? 1 : 0; }
   function buildModel() {
-    var m = { id: ++modelSeq, cust: {}, order: [], thread: {}, deals: {}, dealById: {}, events: {}, notes: {}, disp: {}, pending: {}, inq: {}, last: {}, full: !!S.customers };
+    var m = { id: ++modelSeq, cust: {}, order: [], thread: {}, deals: {}, dealById: {}, events: {}, notes: {}, disp: {}, pending: {}, pendingById: Object.create(null), inq: {}, last: {}, full: !!S.customers };
     function seen(id, c, at) {
       if (!m.cust[id]) { m.cust[id] = { customer_id: id, name: c.name, phone_last4: c.phone_last4, tg_last4: c.tg_last4 || null, country: c.country || null, lang: c.lang || null, channel: c.channel || null, last_in_at: null, consent: null, counts: null, partial: true }; m.order.push(id); }
       if (at && str(at) > str(m.last[id])) m.last[id] = at;
@@ -1173,7 +1227,10 @@ ul.linked li .nm { flex: 1; min-width: 0; font-weight: 600; }
     var C = S.customers || {};
     arr(C.customers).forEach(function (c) { if (!c || !c.customer_id) return; m.cust[c.customer_id] = c; m.order.push(c.customer_id); m.last[c.customer_id] = c.last_at; });
     msgList().forEach(function (x) { var c = x.customer; if (!c || !c.customer_id) return; seen(c.customer_id, c, x.at); (m.thread[c.customer_id] = m.thread[c.customer_id] || []).push(x); });
-    arr(S.approvals && S.approvals.pending).forEach(function (p) { var c = p.customer; if (!c || !c.customer_id) return; seen(c.customer_id, c, p.created_at); (m.pending[c.customer_id] = m.pending[c.customer_id] || []).push(p); });
+    arr(S.approvals && S.approvals.pending).forEach(function (p) {
+      if (p && p.dispatch_id) m.pendingById[str(p.dispatch_id)] = p;
+      var c = p.customer; if (!c || !c.customer_id) return; seen(c.customer_id, c, p.created_at); (m.pending[c.customer_id] = m.pending[c.customer_id] || []).push(p);
+    });
     arr(C.deals).forEach(function (d) { if (!d || !d.deal_id) return; m.dealById[d.deal_id] = d; (m.deals[d.customer_id] = m.deals[d.customer_id] || []).push(d); });
     arr(C.events).forEach(function (e) { (m.events[e.customer_id] = m.events[e.customer_id] || []).push(e); });
     arr(C.notes).forEach(function (n) { (m.notes[n.customer_id] = m.notes[n.customer_id] || []).push(n); });
@@ -1338,7 +1395,7 @@ ul.linked li .nm { flex: 1; min-width: 0; font-weight: 600; }
       if (crmEcho(x) && x.dispatch_id) echoed[str(x.dispatch_id)] = true;
     });
     arr(model().inq[id]).forEach(function (e) { out.push({ at: e.at, t: 'inq', x: e }); });
-    var disp = model().full ? arr(model().disp[id]) : arr(model().pending[id]).map(function (p) { return { dispatch_id: p.dispatch_id, kind: p.kind, status: 'pending_approval', created_at: p.created_at, body: p.body, lots: arr(p.items).length }; });
+    var disp = model().full ? arr(model().disp[id]) : arr(model().pending[id]).map(function (p) { return { dispatch_id: p.dispatch_id, kind: p.kind, status: 'pending_approval', created_at: p.created_at, body: p.body, lots: arr(p.items).length, template: p.template || null }; });
     disp.forEach(function (d) { if (!echoed[str(d.dispatch_id)]) out.push({ at: d.created_at, t: 'disp', x: d }); });
     arr(model().events[id]).forEach(function (e) { out.push({ at: e.at, t: 'ev', x: e }); });
     return out.sort(byAt);
@@ -1390,12 +1447,28 @@ ul.linked li .nm { flex: 1; min-width: 0; font-weight: 600; }
     if (d.status === 'pending_approval') return '승인 대기';
     return sendText(d) || ({ approved: '승인됨 — 발송 꺼짐(아직 보내지 않음)', sent: '보냄', expired: '만료' }[d.status] || str(d.status));
   }
+  /*
+   * What a dispatch is, on its bubble, in the log and on the approval card: a boilerplate type by name and language
+   * ('송금 안내 · EN' - its template, from customers.json or the pending card), a message typed by staff (직접 작성), or a
+   * vehicle proposal (차량 제시)
+   */
+  function tplTag(t) { var n = str(t && t.name_ko).trim(); return (n || '정형 문구') + (t && t.lang ? ' · ' + str(t.lang).toUpperCase() : ''); }
+  function dispTemplate(d) {
+    var t = d && d.template && typeof d.template === 'object' ? d.template : null;
+    if (!t && d) { var p = model().pendingById[str(d.dispatch_id)]; t = p && p.template && typeof p.template === 'object' ? p.template : null; }
+    return t;
+  }
+  function dispTag(d) {
+    if (d.kind !== 'draft') return '차량 제시' + (d.lots ? ' ' + d.lots + '대' : '');
+    var t = dispTemplate(d);
+    return t ? tplTag(t) : '직접 작성';
+  }
   /* chan: the customer's channel, shown in the merged buyer thread */
   function dispBubble(d, chan) {
     var first = str(d.body).split('\n')[0];
-    if (d.status === 'rejected') return h('div', { class: 'sys' }, [h('span', { text: '발송 반려 · ' + (d.kind === 'draft' ? '직접 작성 ' : '차량 제시 ') + '"' + (first.length > 60 ? first.slice(0, 60) + '…' : first) + '" · ' + hm(d.created_at) })]);
+    if (d.status === 'rejected') return h('div', { class: 'sys' }, [h('span', { text: '발송 반려 · ' + (d.kind === 'draft' ? dispTag(d) : '차량 제시') + ' "' + (first.length > 60 ? first.slice(0, 60) + '…' : first) + '" · ' + hm(d.created_at) })]);
     var pending = d.status === 'pending_approval', state = pending ? '' : str(d.send_state);
-    var tag = d.kind === 'draft' ? '직접 작성' : '차량 제시' + (d.lots ? ' ' + d.lots + '대' : '');
+    var tag = dispTag(d);
     return h('div', { class: 'msgrow out ' + (pending ? 'pending' : 'approved') + (state === 'failed' ? ' failed' : ''), 'data-dispatch-bubble': str(d.dispatch_id), 'data-send-state': own(SEND_STATE, state) ? state : null }, [
       h('div', { class: 'bubble', text: str(d.body) }),
       h('div', { class: 'bmeta' }, [chan ? chanChip(chan) : null, [tag, dispStatus(d), state === 'sent' ? '' : hm(d.created_at)].filter(Boolean).join(' · '),
@@ -1414,7 +1487,8 @@ ul.linked li .nm { flex: 1; min-width: 0; font-weight: 600; }
     var head = h('header', { class: 'thread-head' }, [
       h('button', { type: 'button', class: 'icon-btn mobile-only', 'aria-label': '대화 목록으로', onclick: function () { UI.pane = 'list'; renderChat(); } }, [icon('back')]),
       avatar(c),
-      h('div', { class: 'who' }, [h('strong', { text: nameOf(c) }), ' ', chanChip(c.channel), ' ', h('span', { class: 'gname', text: str(c.country).toUpperCase() }),
+      h('div', { class: 'who' }, [h('strong', { text: nameOf(c) }), ' ', chanChip(c.channel), c.first_contact === true ? ' ' : null, c.first_contact === true ? firstBadge() : null,
+        ' ', h('span', { class: 'gname', text: str(c.country).toUpperCase() }),
         h('span', { class: 'muted', text: [countryName(c.country), langName(c.lang), c.phone_last4 ? '…' + c.phone_last4 : c.tg_last4 ? 'TG …' + c.tg_last4 : ''].filter(Boolean).join(' · ') })]),
       windowPill(w),
       h('button', { type: 'button', class: 'icon-btn', 'aria-label': '고객 로그', title: '고객 로그', onclick: function () { UI.logCust = id; UI.logPane = 'detail'; setTab('logs'); } }, [icon('log')]),
@@ -1450,10 +1524,13 @@ ul.linked li .nm { flex: 1; min-width: 0; font-weight: 600; }
       if (Array.from(text).length > DRAFT_MAX) { UI.req[key] = { status: 'fail', error: '메시지는 ' + DRAFT_MAX + '자까지입니다' }; renderChat(); return; }
       send(key, { kind: 'MESSAGE_DRAFT', customer_id: id, text: text }, '승인 요청', function () { delete UI.drafts[id]; });
     });
+    // [정형 문구]: Telegram customers only (kit 0.11.0 - the VM sends nothing on WhatsApp)
+    var tpl = tg ? tplButton(closed || revoked || busy(key), function () { templateDialog({ customer_id: id }); }) : null;
     return h('div', { class: 'composer' }, [
       h('div', { class: 'winline' + (closed || revoked ? ' closed' : '') }, [icon('clock'), revoked ? '수신 거부한 고객 — 메시지를 보낼 수 없습니다' : tg ? (tgOn ? TG_COMPOSER_ON : TG_COMPOSER_OFF)
         : windowText(w) + (closed && w.known ? ' — 자유 메시지 불가, 승인된 템플릿만 (템플릿은 다음 판)' : '')]),
-      h('div', { class: 'composer-box' }, [ta, h('div', { class: 'composer-tools' }, [count, h('span', { class: 'sp' }), go])]),
+      c.first_contact === true ? h('div', { class: 'composer-marks' }, [firstBadge()]) : null,
+      h('div', { class: 'composer-box' }, [ta, h('div', { class: 'composer-tools' }, [count, h('span', { class: 'sp' }), tpl, go])]),
       reqBox(key),
       h('div', { class: 'composer-foot' }, [icon('lock'), ' CRM 이 쓴 메시지는 발송 승인 뒤에만 나갑니다 ' + (tgOn ? '(Telegram 발송 켜짐)' : '(지금은 발송 꺼짐)')])
     ]);
@@ -1478,7 +1555,7 @@ ul.linked li .nm { flex: 1; min-width: 0; font-weight: 600; }
       h('div', { class: 'person' }, [avatar(c, 'lg'), h('div', null, [h('strong', { text: nameOf(c) }), h('span', { class: 'muted', text: [countryName(c.country), langName(c.lang)].filter(Boolean).join(' · ') }), h('div', null, [consent])])]),
       h('dl', { class: 'kv' }, reachRow.concat([h('dt', { text: '고객 등록' }), h('dd', { text: c.since ? kst(c.since, true).slice(0, 10) : '—' })], sendRow,
         [h('dt', { text: '견적 통화' }), h('dd', { text: c.quote_currency || '문의 기준' })]))
-    ].concat(buyerSection(c), [
+    ].concat(buyerSection(c), pagesSection(c), [
       h('h3', null, ['거래', h('span', { class: 'count', text: String(deals.length) }), h('span', { class: 'sp' }),
         model().full ? h('button', { type: 'button', class: 'btn ghost small', 'data-act': 'new-deal', onclick: function () { dealCreateDialog(id, {}); } }, [icon('plus'), '새 거래']) : null])
     ]);
@@ -1831,12 +1908,16 @@ ul.linked li .nm { flex: 1; min-width: 0; font-weight: 600; }
     });
     return h('section', { class: 'thread', 'aria-label': str(b.code) + ' 대화', 'data-thread-buyer': b.code }, [head, scroll, buyerComposer(b)]);
   }
+  /* who gets a buyer's Telegram draft (as the VM picks): the contact's customer, else a Telegram customer linked to the buyer, else one made on the first draft (null) */
+  function buyerTgCustomer(b) {
+    var t = b && b.telegram && typeof b.telegram === 'object' ? b.telegram : null;
+    var tcId = t && t.customer_id ? str(t.customer_id) : (buyerCustomers(b).filter(function (x) { return chanKey(x.channel) === 'telegram'; })[0] || {}).customer_id;
+    return tcId ? model().cust[tcId] || null : null;
+  }
   /* the buyer composer: a Telegram draft (BUYER_TG_DRAFT, then 발송 승인) when Telegram sending is on and the buyer has Telegram; else why, and the open-in links */
   function buyerComposer(b) {
     var code = str(b.code), key = 'b:' + code + ':draft', dk = 'b:' + code, t = b.telegram && typeof b.telegram === 'object' ? b.telegram : null;
-    // who gets it (as the VM picks): the contact's customer, else a Telegram customer linked to the buyer, else one made on the first draft
-    var tcId = t && t.customer_id ? str(t.customer_id) : (buyerCustomers(b).filter(function (x) { return chanKey(x.channel) === 'telegram'; })[0] || {}).customer_id;
-    var tc = tcId ? model().cust[tcId] : null;
+    var tc = buyerTgCustomer(b);
     var off = !tgSend(), none = !off && !t, revoked = !off && !none && !!tc && tc.consent === 'revoked';
     var why = off ? 'Telegram 발송 꺼짐 — VM 에서 sudo g9crm tg send on' : none ? 'Telegram 연결 없음 — 이 바이어와 이어진 Telegram 연락처 · 고객이 없습니다' : revoked ? '수신 거부한 고객 — 메시지를 보낼 수 없습니다' : '';
     var count = h('span', { class: 'muted', id: 'draftCount', text: Array.from(UI.drafts[dk] || '').length + ' / ' + DRAFT_MAX + '자' });
@@ -1850,11 +1931,15 @@ ul.linked li .nm { flex: 1; min-width: 0; font-weight: 600; }
       if (Array.from(text).length > DRAFT_MAX) { UI.req[key] = { status: 'fail', error: '메시지는 ' + DRAFT_MAX + '자까지입니다' }; renderChat(); return; }
       send(key, { kind: 'BUYER_TG_DRAFT', buyer_code: code, text: text }, '승인 요청', function () { delete UI.drafts[dk]; });
     });
+    // [정형 문구] to the same recipient (TEMPLATE_DRAFT with the buyer code); a customer made on the first draft has had no message yet
+    var first = !why && (tc ? tc.first_contact === true : true);
     return h('div', { class: 'composer', 'data-composer': 'buyer' }, [
       h('div', { class: 'winline' + (why ? ' closed' : ''), 'data-why': off ? 'off' : none ? 'none' : revoked ? 'revoked' : null }, [icon(why ? 'lock' : 'send'),
         why || 'Telegram — 승인 뒤 회사 Telegram 계정으로 보냅니다' + (tc ? ' · 받는 고객 ' + who(tc) : ' · Telegram 고객은 처음 보낼 때 만듭니다')]),
       why ? openIn(b) : null,
-      h('div', { class: 'composer-box' }, [ta, h('div', { class: 'composer-tools' }, [count, h('span', { class: 'sp' }), go])]),
+      first ? h('div', { class: 'composer-marks' }, [firstBadge()]) : null,
+      h('div', { class: 'composer-box' }, [ta, h('div', { class: 'composer-tools' }, [count, h('span', { class: 'sp' }),
+        tplButton(!!why || busy(key), function () { templateDialog({ buyer_code: code }); }), go])]),
       reqBox(key),
       h('div', { class: 'composer-foot' }, [icon('lock'), ' CRM 이 쓴 메시지는 발송 승인 뒤에만 나갑니다 ' + (off ? '(지금은 발송 꺼짐)' : '(Telegram 발송 켜짐)')])
     ]);
@@ -2051,13 +2136,289 @@ ul.linked li .nm { flex: 1; min-width: 0; font-weight: 600; }
       [h('button', { type: 'button', class: 'btn ghost', onclick: closeDialog, text: '닫기' })], 'cand');
   }
 
+  /* ── 정형 문구 · 사진 페이지 (kit 0.11.0): state/templates.json (the active types) and state/web_pages.json (the STUDIO pages
+     linked to customers, 30 days) - read-only here; a draft is TEMPLATE_DRAFT, a page request STUDIO_REQUEST ── */
+  function tplList() {
+    return arr(S.templates && S.templates.templates).filter(function (t) {
+      return t && TPL_ID_RE.test(str(t.type_id)) && num(t.version) !== null && t.version >= 1 && t.bodies && typeof t.bodies === 'object' && tplLangs(t).length > 0;
+    });
+  }
+  function tplVars(t) { return arr(t && t.variables).filter(function (v) { return v && typeof v.name === 'string' && v.name; }); }
+  function tplVar(t, name) { return tplVars(t).filter(function (v) { return v.name === name; })[0] || null; }
+  function tplUses(t, names) { return tplVars(t).some(function (v) { return names.indexOf(v.name) >= 0; }); }
+  /* the languages a type has a text in (of ko · en) */
+  function tplLangs(t) { return TPL_LANGS.filter(function (l) { var b = t && t.bodies ? t.bodies[l[0]] : null; return typeof b === 'string' && b.trim() !== ''; }); }
+  function purposeChip(p) {
+    p = str(p);
+    return h('span', { class: 'pill' + (p === 'proposal' ? ' warn' : p === 'service' ? ' ok' : ''), 'data-purpose': p || null, text: own(TPL_PURPOSE, p) ? TPL_PURPOSE[p] : p || '—' });
+  }
+  function firstBadge() { return h('span', { class: 'pill warn', 'data-first-contact': '', title: FIRST_TITLE, text: FIRST_CONTACT }); }
+  /* why there is nothing to pick: '' when there are active types */
+  function tplWhy() { return !S.templates ? NO_TEMPLATES_FILE : tplList().length ? '' : NO_TEMPLATES; }
+  /* [정형 문구] in a composer: off with the composer (Telegram sending off, an opt-out …) or without active types */
+  function tplButton(off, onclick) {
+    var why = tplWhy();
+    return h('button', { type: 'button', class: 'btn small', 'data-act': 'template', disabled: off || !!why, title: why || '정형 문구 고르기 — 미리 보기 · 고치기 · 승인 요청', onclick: onclick }, [icon('note'), '정형 문구']);
+  }
+  /* an https address - a host name, no user or password - as given ('' otherwise): what a page link may carry */
+  function httpsAddress(v) {
+    var s = str(v);
+    return s.length <= 300 && /^https:\/\/[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+(:[0-9]{1,5})?(\/[^\s<>"'`\\]*)?$/.test(s) ? s : '';
+  }
+  function pages() { return arr(S.web_pages && S.web_pages.pages).filter(function (p) { return p && WEB_DRAFT_RE.test(str(p.request_id)); }); }
+  /* a customer's pages, newest first */
+  function pagesOf(cid) {
+    return pages().filter(function (p) { return arr(p.customers).indexOf(cid) >= 0; })
+      .sort(function (a, b) { var x = str(a.released_at || a.created_at), y = str(b.released_at || b.created_at); return x < y ? 1 : x > y ? -1 : 0; });
+  }
+  /* a page a link may go out for: released with an https address, within PAGE_DAYS (the VM checks it again, with the customer link) */
+  function pageSendable(p) {
+    var t = Date.parse(str(p && p.released_at));
+    return !!p && p.status === 'released' && !!httpsAddress(p.live_url) && !isNaN(t) && Date.now() - t <= PAGE_DAYS * 86400000;
+  }
+  /* photos left out of a page: a count, or counts by cause ({plateMasking, missing}) */
+  function droppedOf(v) {
+    if (num(v) !== null) return v;
+    if (!v || typeof v !== 'object') return 0;
+    return Object.keys(v).reduce(function (s, k) { return s + (num(v[k]) !== null ? v[k] : 0); }, 0);
+  }
+  function pageCounts(p) {
+    var d = droppedOf(p.dropped), k = num(p.kolon_refused);
+    return ['차량 ' + (num(p.vehicles) !== null ? p.vehicles : '—'), '사진 ' + (num(p.photos) !== null ? p.photos : '—'), d ? '뺀 사진 ' + d : '', k ? 'KOLON 제외 ' + k : ''].filter(Boolean).join(' · ');
+  }
+  function pageChip(p) {
+    var s = own(PAGE_STATUS, str(p.status)) ? PAGE_STATUS[p.status] : [str(p.status) || '—', ''];
+    return h('span', { class: 'pill' + (s[1] ? ' ' + s[1] : ''), 'data-page-status': str(p.status), text: s[0] });
+  }
+  /* the type a page link goes out with: T11 (차량 사진 페이지 안내), else an active type with a page_url slot */
+  function linkTemplate() {
+    var l = tplList();
+    return l.filter(function (t) { return t.type_id === 'T11'; })[0] || l.filter(function (t) { return tplUses(t, ['page_url']); })[0] || null;
+  }
+  /* why [링크 보내기] is off for this page and customer ('' = on) */
+  function pageLinkWhy(p, c) {
+    if (!isTg(c)) return 'Telegram 고객에게만 보냅니다';
+    if (!tgSend()) return 'Telegram 발송 꺼짐 — VM 에서 sudo g9crm tg send on';
+    if (c.consent === 'revoked') return '수신 거부한 고객 — 보낼 수 없습니다';
+    if (!pageSendable(p)) return httpsAddress(p.live_url) ? '배포된 지 ' + PAGE_DAYS + '일이 지났습니다 — 차량 제시에서 다시 요청하세요' : 'https 주소가 없습니다';
+    if (!linkTemplate()) return 'T11 차량 사진 페이지 안내가 사용 중이 아닙니다 — VM 에서 sudo g9crm templates approve T11';
+    return '';
+  }
+  /* 사진 페이지 under the customer card: each page's status and counts; a released one -> its address and [링크 보내기] */
+  function pagesSection(c) {
+    if (!S.web_pages) return [];   // a VM before kit 0.11.0
+    var ps = pagesOf(c.customer_id);
+    var out = [h('h3', null, ['사진 페이지', h('span', { class: 'count', text: String(ps.length) })])];
+    if (!ps.length) { out.push(h('div', { class: 'muted', 'data-pages': 'none', text: NO_PAGES })); return out; }
+    out.push(h('ul', { class: 'linked pages', 'data-pages': '' }, ps.map(function (p) {
+      var url = p.status === 'released' ? httpsAddress(p.live_url) : '', why = p.status === 'released' ? pageLinkWhy(p, c) : '', sent = arr(p.sent_to).indexOf(c.customer_id) >= 0;
+      return h('li', { 'data-page': str(p.request_id) }, [
+        pageChip(p),
+        h('span', { class: 'muted', text: [kst(p.status === 'released' && p.released_at ? p.released_at : p.created_at), pageCounts(p)].join(' · ') }),
+        sent ? h('span', { class: 'mark', 'data-page-sent': '', text: '보냄' }) : null,
+        url ? h('a', { class: 'btn small', href: url, target: '_blank', rel: 'noopener noreferrer', 'data-page-link': '' }, [icon('external'), '열기']) : null,
+        p.status === 'released' ? h('button', { type: 'button', class: 'btn small', 'data-act': 'page-send', disabled: !!why || busy('c:' + c.customer_id + ':draft'), title: why || null,
+          onclick: function () { templateDialog({ customer_id: c.customer_id }, { type_id: linkTemplate().type_id, web_draft_id: str(p.request_id) }); } }, [icon('send'), '링크 보내기']) : null]);
+    })));
+    return out;
+  }
+  /*
+   * What a template dialog is for: the recipient customer (대화: the customer; 바이어: the buyer's Telegram customer, null when
+   * the VM makes it on the first draft), the linked ERP buyer and its rows, the default language (the customer's if ko, else
+   * en), the sendable pages linked to that customer.
+   */
+  function tplContext(to) {
+    var b, c;
+    if (to.customer_id) { c = model().cust[to.customer_id] || null; b = c && c.buyer_code ? buyerByCode(str(c.buyer_code)) : null; }
+    else { b = buyerByCode(to.buyer_code); c = b ? buyerTgCustomer(b) : null; }
+    return {
+      to: to, cust: c, buyer: b, lang: c && str(c.lang).toLowerCase() === 'ko' ? 'ko' : 'en', first: c ? c.first_contact === true : true,
+      who: c ? who(c) : str(to.buyer_code) + ' — Telegram 고객 (처음 보낼 때 만듦)',
+      rows: arr(b && b.contracts).filter(function (x) { return x && typeof x === 'object' && rowVid(x); }),
+      pages: c ? pagesOf(c.customer_id).filter(pageSendable) : []
+    };
+  }
+  /* an ERP row's id in the mirror (crm_erp_contracts.erp_vid; buyers.json vid) */
+  function rowVid(x) { var v = str(x.erp_vid || x.vid); return v && v.length <= 80 ? v : ''; }
+  function manualBad(k, v) {
+    if (!v) return '';
+    if (k === 'bl_no') return BL_NO_RE.test(v) ? '' : 'B/L 번호는 영문 대문자 4자 + 숫자 6 ~ 12자입니다';
+    if (k === 'vessel') return Array.from(v).length > VESSEL_MAX || /[0-9]{3}/.test(v) ? '선명은 ' + VESSEL_MAX + '자까지, 숫자 3자리 연속 없이 적으세요' : '';
+    return /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v + 'T00:00:00Z')) && new Date(v + 'T00:00:00Z').toISOString().slice(0, 10) === v ? '' : 'ETA 는 YYYY-MM-DD 로 적으세요';
+  }
+  /*
+   * The values the screen can fill for its preview: the ERP buyer's name (else the customer's), the company, the picked ERP
+   * rows (several rows: their values joined, money summed in one currency), B/L · vessel · ETA as typed and the picked page's
+   * address. g9_bank - the G9 account from the ERP seller settings - is never on the screen: only the VM puts it in.
+   */
+  function tplValues(ctx, st) {
+    var rows = ctx.rows.filter(function (x) { return st.vids.indexOf(rowVid(x)) >= 0; }), v = { company: TPL_COMPANY };
+    function list(f) { var out = []; rows.forEach(function (x) { var s = f(x); s = s == null ? '' : String(s).trim(); if (s && out.indexOf(s) < 0) out.push(s); }); return out.join(', '); }
+    function sum(f, digits) {
+      if (!rows.length || !rows.every(function (x) { return num(f(x)) !== null; })) return '';
+      return rows.reduce(function (s, x) { return s + f(x); }, 0).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+    }
+    v.buyer_name = str(ctx.buyer && ctx.buyer.name).trim() || str(ctx.cust && ctx.cust.name).trim();
+    v.contract_no = list(function (x) { return x.no; }); v.contract_date = list(function (x) { return x.date; }); v.doc_kind = list(function (x) { return x.doc; });
+    v.model = list(function (x) { return x.model; }); v.year = list(function (x) { return x.year; }); v.vin_last6 = list(function (x) { return x.vin_tail; });
+    v.currency = sum(function (x) { return x.amount_usd; }, 2) ? 'USD' : sum(function (x) { return x.amount_krw; }, 0) ? 'KRW' : '';
+    v.amount = v.currency === 'USD' ? sum(function (x) { return x.amount_usd; }, 2) : v.currency === 'KRW' ? sum(function (x) { return x.amount_krw; }, 0) : '';
+    v.received = sum(function (x) { return x.received_krw; }, 0); v.unpaid = sum(function (x) { return x.unpaid_krw; }, 0);
+    v.paid_date = list(function (x) { return x.paid_date; }); v.release_date = list(function (x) { return x.out_date; });
+    TPL_MANUAL.forEach(function (f) { var s = str(st.manual[f[0]]).trim(); if (s && !manualBad(f[0], s)) v[f[0]] = s; });
+    var pg = ctx.pages.filter(function (p) { return p.request_id === st.page; })[0];
+    if (pg) v.page_url = str(pg.live_url);
+    return v;
+  }
+  /*
+   * A type's text in a language with the values in, by the VM's rules (packages/agent/src/messages/templates.ts
+   * renderTemplate): a {{slot}} with a value gets it; a missing required one is listed (red); an optional one is left
+   * empty; g9_bank stays the VM's. left: a '{{' no slot accounted for - never sent.
+   */
+  function tplRender(t, lang, values) {
+    var body = str(t.bodies && t.bodies[lang]), parts = [], miss = [], vm = [], last = 0, re = /\{\{([a-z0-9_]+)\}\}/g, m;
+    while ((m = re.exec(body))) {
+      if (m.index > last) parts.push({ t: body.slice(last, m.index) });
+      var name = m[1], spec = tplVar(t, name), val = own(values, name) ? str(values[name]) : '';
+      if (spec && TPL_VM_VARS.indexOf(name) >= 0) { parts.push({ vm: name }); if (vm.indexOf(name) < 0) vm.push(name); }
+      else if (spec && val) parts.push({ t: val });
+      else if (spec && spec.required === false) parts.push({ t: '' });
+      else { parts.push({ miss: name }); if (miss.indexOf(name) < 0) miss.push(name); }
+      last = re.lastIndex;
+    }
+    if (last < body.length) parts.push({ t: body.slice(last) });
+    var text = parts.map(function (p) { return p.t != null ? p.t : '{{' + (p.miss || p.vm) + '}}'; }).join('');
+    return { parts: parts, text: text, miss: miss, vm: vm, left: parts.some(function (p) { return p.t != null && p.t.indexOf('{{') >= 0; }) };
+  }
+  function varName(n) { return own(TPL_VAR_NAME, n) ? TPL_VAR_NAME[n] : n; }
+  /*
+   * [정형 문구] (Telegram only): an active type -> its language -> the linked buyer's ERP rows when the type uses ERP values
+   * -> B/L · vessel · ETA when it asks -> the page when it carries a page link -> the preview (rendered here, missing values in
+   * red) -> the text, which may be edited (고친 문구) -> [승인 요청] = TEMPLATE_DRAFT with references only: type, version,
+   * language, ERP row ids, the page's id, the typed values - and body only when the text was edited. The VM reads the values
+   * again and makes the text; the approval card shows the one that goes out. Changing a choice redraws the text from the type.
+   * to: {customer_id} (대화) or {buyer_code} (바이어); opt: {type_id, web_draft_id} (사진 페이지 [링크 보내기])
+   */
+  function templateDialog(to, opt) {
+    opt = opt || {};
+    var ctx = tplContext(to), list = tplList(), key = to.customer_id ? 'c:' + to.customer_id + ':draft' : 'b:' + to.buyer_code + ':draft';
+    if (!list.length) { toast(tplWhy()); return; }
+    var st = { t: null, lang: '', vids: [], manual: { bl_no: '', vessel: '', eta: '' }, page: str(opt.web_draft_id), text: null };
+    function pick(t) {
+      var ls = tplLangs(t).map(function (l) { return l[0]; });
+      st.t = t; st.text = null;
+      st.lang = ls.indexOf(ctx.lang) >= 0 ? ctx.lang : ls.indexOf('en') >= 0 ? 'en' : ls[0];
+      if (tplUses(t, ['page_url']) && !ctx.pages.some(function (p) { return p.request_id === st.page; })) st.page = ctx.pages.length ? str(ctx.pages[0].request_id) : '';
+    }
+    if (opt.type_id) list.forEach(function (t) { if (t.type_id === opt.type_id && !st.t) pick(t); });
+    function redraw() { st.text = null; keepFocus(draw); }
+    function typeList() {
+      return h('div', { class: 'radio-list', role: 'radiogroup', 'aria-label': '정형 문구 유형', 'data-tpl-list': '' }, list.map(function (t) {
+        return h('label', { 'data-tpl': str(t.type_id) }, [h('input', { type: 'radio', name: 'tplPick', value: str(t.type_id), checked: st.t === t, onchange: function () { pick(t); keepFocus(draw); } }),
+          h('span', null, [h('strong', { text: str(t.name_ko) || str(t.type_id) }), h('span', { class: 'muted', text: ' ' + str(t.type_id) + '@' + str(t.version) }), purposeChip(t.purpose)])]);
+      }));
+    }
+    function erpPart(t) {
+      if (!tplUses(t, TPL_ERP_VARS)) return null;
+      if (!ctx.buyer) return h('div', { class: 'note bad', 'data-tpl-erp': 'none', text: 'ERP 바이어가 이어지지 않아 ERP 값을 넣을 수 없습니다 — 고객 정보에서 [바이어 연결]' });
+      if (!ctx.rows.length) return h('div', { class: 'note bad', 'data-tpl-erp': 'empty', text: '이 바이어의 ERP 계약이 없습니다' });
+      var e = erpState(), full = st.vids.length >= MAX_ERP_ROWS;
+      return h('div', { class: 'field' }, [h('div', { class: 'lbl', text: 'ERP 계약 (' + MAX_ERP_ROWS + '개까지) — ' + (e.close_date ? 'ERP 마감 ' + str(e.close_date) + ' 기준' : 'ERP 마감 원장') }),
+        h('div', { class: 'radio-list', 'data-tpl-erp': '' }, ctx.rows.map(function (x) {
+          var vid = rowVid(x), on = st.vids.indexOf(vid) >= 0;
+          return h('label', { 'data-vid': vid, class: !on && full ? 'off' : null }, [h('input', { type: 'checkbox', value: vid, checked: on, disabled: !on && full, onchange: function (ev) {
+            var k = st.vids.indexOf(vid); if (ev.target.checked && k < 0) st.vids.push(vid); if (!ev.target.checked && k >= 0) st.vids.splice(k, 1);
+            redraw();
+          } }), h('span', null, [h('strong', { text: str(x.no) || '번호 없음' }),
+            h('span', { class: 'muted', text: ' · ' + [str(x.doc), carOf(x), x.vin_tail ? 'VIN …' + str(x.vin_tail) : '', str(x.status)].filter(Boolean).join(' · ') })])]);
+        }))]);
+    }
+    function manualPart(t) {
+      var fs = TPL_MANUAL.filter(function (f) { return tplUses(t, [f[0]]); });
+      if (!fs.length) return null;
+      return h('div', { class: 'grid2', 'data-tpl-manual': '' }, fs.map(function (f) {
+        var v = st.manual[f[0]], bad = manualBad(f[0], v.trim());
+        var input = h('input', { type: 'text', id: 'tplM-' + f[0], value: v, maxlength: f[0] === 'vessel' ? String(VESSEL_MAX) : '40', autocomplete: 'off', placeholder: f[2],
+          autocapitalize: f[0] === 'bl_no' ? 'characters' : null, oninput: function (ev) { st.manual[f[0]] = ev.target.value; redraw(); } });
+        return h('div', { class: 'field' }, [h('label', { for: 'tplM-' + f[0], text: f[1] + ' (직접 입력)' }), input,
+          h('div', { class: 'help' + (bad ? ' bad' : ''), 'data-help': f[0], text: bad || f[2] })]);
+      }));
+    }
+    function pagePart(t) {
+      if (!tplUses(t, ['page_url'])) return null;
+      if (!ctx.pages.length) return h('div', { class: 'note bad', 'data-tpl-page': 'none', text: '보낼 수 있는 사진 페이지가 없습니다 — 이 고객에게 이어지고 배포된 지 ' + PAGE_DAYS + '일 안의 페이지만 (차량 제시에서 [사진 페이지 요청])' });
+      var sel = h('select', { id: 'tplPage', 'aria-label': '사진 페이지', onchange: function (ev) { st.page = ev.target.value; redraw(); } }, ctx.pages.map(function (p) {
+        return h('option', { value: str(p.request_id), selected: p.request_id === st.page, text: kst(p.released_at) + ' 배포 · ' + pageCounts(p) + ' · ' + str(p.live_url) });
+      }));
+      return h('div', { class: 'field', 'data-tpl-page': '' }, [h('label', { for: 'tplPage', text: '사진 페이지 (배포됨)' }), sel]);
+    }
+    function preview(r) {
+      return h('div', { class: 'box tpl-preview', 'data-tpl-preview': '' }, r.parts.map(function (p) {
+        if (p.t != null) return p.t;
+        if (p.vm) return h('span', { class: 'vm', 'data-slot': p.vm, title: 'VM 이 ERP 판매자 설정에서 넣습니다', text: '‹' + varName(p.vm) + ' — VM 이 넣음›' });
+        return h('span', { class: 'miss', 'data-slot': p.miss, title: '값이 없습니다 — 채워야 보낼 수 있습니다', text: '‹' + varName(p.miss) + ' 없음›' });
+      }));
+    }
+    function draw() {
+      var t = st.t, body = [h('p', { class: 'muted', 'data-tpl-to': '' }, ['받는 고객 ' + ctx.who, ctx.first ? ' ' : null, ctx.first ? firstBadge() : null]),
+        h('div', { class: 'field' }, [h('div', { class: 'lbl', text: '유형' }), typeList()])];
+      if (t) {
+        var r = tplRender(t, st.lang, tplValues(ctx, st)), text = st.text == null ? r.text : st.text, edited = st.text != null && st.text.trim() !== r.text.trim();
+        // .pill sets display, so the mark is hidden by class (the hidden attribute would not hide it)
+        var mark = h('span', { class: 'pill warn' + (edited ? '' : ' hidden'), 'data-edited': '', text: '고친 문구' });
+        var count = h('span', { class: 'muted', text: Array.from(text).length + ' / ' + DRAFT_MAX + '자' });
+        body.push(h('div', { class: 'field' }, [h('div', { class: 'lbl', text: '언어' }), h('div', { class: 'seg', role: 'group', 'aria-label': '언어' }, tplLangs(t).map(function (l) {
+          return h('button', { type: 'button', 'data-tpl-lang': l[0], 'aria-pressed': st.lang === l[0] ? 'true' : 'false', onclick: function () { st.lang = l[0]; redraw(); } }, [l[1]]);
+        }))]), erpPart(t), manualPart(t), pagePart(t),
+        tplUses(t, TPL_VM_VARS) ? h('div', { class: 'note', 'data-tpl-bank': '', text: 'G9 계좌는 VM 이 ERP 판매자 설정(settings.seller)에서 넣습니다 — 승인할 때 "입금 계좌 = G9 계좌 확인"을 체크합니다' }) : null,
+        h('div', { class: 'label', text: '미리 보기 — 이 화면의 값' }), preview(r));
+        if (r.vm.length) body.push(h('div', { class: 'muted', 'data-tpl-fixed': '', text: 'G9 계좌가 든 유형은 고칠 수 없습니다 — VM 이 만든 글 그대로 승인 카드에 나옵니다' }));
+        else body.push(h('div', { class: 'row', style: 'margin-top:10px' }, [h('label', { class: 'lbl', for: 'tplText', text: '보낼 글 — 고치면 "고친 문구"로 올라갑니다' }), h('span', { class: 'sp' }), mark]),
+          h('textarea', { id: 'tplText', rows: '6', maxlength: String(DRAFT_MAX), value: text, 'aria-label': '보낼 글', oninput: function (ev) {
+            st.text = ev.target.value;
+            mark.classList.toggle('hidden', st.text.trim() === r.text.trim());
+            count.textContent = Array.from(st.text).length + ' / ' + DRAFT_MAX + '자';
+          } }), h('div', { class: 'row' }, [count]));
+        body.push(h('div', { class: 'note none', 'data-vm-note': '', text: TPL_VM_NOTE }));
+      }
+      body.push(dlgError());
+      openDialog('정형 문구', body, [h('button', { type: 'button', class: 'btn ghost', onclick: closeDialog, text: '취소' }),
+        h('button', { type: 'button', class: 'btn primary', 'data-act': 'tpl-send', disabled: !t || busy(key), onclick: submit }, ['승인 요청', icon('arrow')])], 'template');
+    }
+    function submit() {
+      var t = st.t;
+      if (!t) return dlgFail('유형을 고르세요');
+      var bad = TPL_MANUAL.map(function (f) { return tplUses(t, [f[0]]) ? manualBad(f[0], st.manual[f[0]].trim()) : ''; }).filter(Boolean)[0];
+      if (bad) return dlgFail(bad);
+      var r = tplRender(t, st.lang, tplValues(ctx, st));
+      if (r.miss.length) return dlgFail('빈 값이 있습니다: ' + r.miss.map(varName).join(' · ') + ' — ERP 계약 · 직접 입력 · 사진 페이지를 채우세요');
+      if (r.left) return dlgFail('채우지 않은 칸({{ … }})이 남아 있습니다');
+      var req = { kind: 'TEMPLATE_DRAFT', type_id: t.type_id, version: t.version, lang: st.lang };
+      if (to.customer_id) req.customer_id = to.customer_id; else req.buyer_code = to.buyer_code;
+      if (tplUses(t, TPL_ERP_VARS) && st.vids.length) req.erp_vids = st.vids.slice();
+      TPL_MANUAL.forEach(function (f) { var s = st.manual[f[0]].trim(); if (s && tplUses(t, [f[0]])) { req.manual = req.manual || {}; req.manual[f[0]] = s; } });
+      if (tplUses(t, ['page_url'])) req.web_draft_id = st.page;
+      var text = (st.text == null ? r.text : st.text).trim();
+      if (!r.vm.length && text !== r.text.trim()) {
+        if (!text) return dlgFail('보낼 글이 비어 있습니다');
+        if (Array.from(text).length > DRAFT_MAX) return dlgFail('메시지는 ' + DRAFT_MAX + '자까지입니다');
+        if (text.indexOf('{{') >= 0) return dlgFail('채우지 않은 칸({{ … }})이 남아 있습니다');
+        if (INVISIBLE_RE.test(text)) return dlgFail('보이지 않는 글자(폭 0 · 방향 제어 · 소프트 하이픈)가 있습니다 — 지우고 다시 쓰세요');
+        req.body = text;
+      } else if (Array.from(r.text.trim()).length > DRAFT_MAX) return dlgFail('글이 ' + DRAFT_MAX + '자를 넘습니다 — ERP 계약을 줄이세요');
+      closeDialog();
+      send(key, req, '정형 문구 승인 요청');
+    }
+    draw();
+  }
+
   /* ── 고객 로그 ── */
   var LOG_FILTERS = [['all', '전체 기록'], ['msg', '메시지'], ['inq', '문의·검색'], ['disp', '제시·승인'], ['ev', '거래 단계'], ['note', '메모']];
   function logItems(id) {
     var out = [];
     arr(model().thread[id]).forEach(function (x) { out.push({ at: x.at, t: 'msg', x: x }); });
     arr(model().inq[id]).forEach(function (e) { out.push({ at: e.at, t: 'inq', x: e }); });
-    var disp = model().full ? arr(model().disp[id]) : arr(model().pending[id]).map(function (p) { return { dispatch_id: p.dispatch_id, kind: p.kind, status: 'pending_approval', created_at: p.created_at, body: p.body, lots: arr(p.items).length }; });
+    var disp = model().full ? arr(model().disp[id]) : arr(model().pending[id]).map(function (p) { return { dispatch_id: p.dispatch_id, kind: p.kind, status: 'pending_approval', created_at: p.created_at, body: p.body, lots: arr(p.items).length, template: p.template || null }; });
     disp.forEach(function (d) { out.push({ at: d.decided_at || d.created_at, t: 'disp', x: d }); });
     arr(model().events[id]).forEach(function (e) { out.push({ at: e.at, t: 'ev', x: e }); });
     arr(model().notes[id]).forEach(function (n) { out.push({ at: n.at, t: 'note', x: n }); });
@@ -2077,7 +2438,7 @@ ul.linked li .nm { flex: 1; min-width: 0; font-weight: 600; }
       text = (str(x.text_redacted).split('\n')[0] || '(텍스트 없음)') + '\n' + (str(sr.backend) === 'none' ? 'AAA 검색 전' : '검색 ' + (Number(sr.hits_total) || 0) + '대 · 추천 ' + (Number(sr.picks) || 0) + '대' + (sr.outcome ? ' — ' + str(sr.outcome) : ''));
     } else if (it.t === 'disp') {
       ic = 'approve';
-      title = (x.kind === 'draft' ? '직접 작성 메시지' : '차량 제시' + (x.lots ? ' ' + x.lots + '대' : '')) + ' — ' + (sendText(x) || { pending_approval: '승인 대기', approved: '승인 (발송 꺼짐)', rejected: '반려' }[x.status] || str(x.status));
+      title = (x.kind !== 'draft' ? dispTag(x) : dispTemplate(x) ? '정형 문구 · ' + dispTag(x) : '직접 작성 메시지') + ' — ' + (sendText(x) || { pending_approval: '승인 대기', approved: '승인 (발송 꺼짐)', rejected: '반려' }[x.status] || str(x.status));
       text = str(x.body) + (x.decided_by ? '\n' + actorName(x.decided_by) : '');
     } else if (it.t === 'ev') {
       ic = 'deal'; title = x.kind === 'create' ? '새 거래' : x.kind === 'edit' ? '거래 수정' : '거래 단계';
@@ -2628,29 +2989,93 @@ ul.linked li .nm { flex: 1; min-width: 0; font-weight: 600; }
     var note = h('textarea', { maxlength: String(NOTE_MAX), placeholder: '메모 (선택, ' + NOTE_MAX + '자까지)', 'aria-label': '메모', value: UI.notes[id] || '',
       oninput: function (e) { UI.notes[id] = e.target.value; } });
     var dis = busy(key) || (UI.req[key] && UI.req[key].status === 'ok');
+    // kit 0.11.0: the boilerplate type behind a draft, the first-contact mark, the STUDIO page in the text, the G9 account in it
+    var tpl = draft && p.template && typeof p.template === 'object' ? p.template : null, acct = p.account_included === true;
+    var page = p.web_page && typeof p.web_page === 'object' ? httpsAddress(p.web_page.live_url) : '';
     function act(kind, label) { return function () { send(key, { kind: kind, dispatch_id: id, note: (UI.notes[id] || '').trim() }, label); }; }
+    // a text with an account number: approved only with '입금 계좌 = G9 계좌 확인' ticked (DISPATCH_APPROVE confirm_account; the VM refuses it otherwise)
+    function approve() {
+      if (acct && !UI.acct[id]) { UI.req[key] = { status: 'fail', kind: 'DISPATCH_APPROVE', error: ACCOUNT_REFUSED }; renderApprovals(); return; }
+      var req = { kind: 'DISPATCH_APPROVE', dispatch_id: id, note: (UI.notes[id] || '').trim() };
+      if (acct) req.confirm_account = true;
+      send(key, req, '승인');
+    }
     return h('article', { class: 'card', 'data-dispatch': id }, [
       h('div', { class: 'row', style: 'margin:0 0 6px' }, [avatar(c), h('h3', { text: who(c) }), h('span', { class: 'sp' }),
-        h('span', { class: 'pill' + (draft ? ' warn' : ''), text: draft ? '직접 작성' : '차량 제시' + (Array.isArray(p.items) && p.items.length ? ' ' + p.items.length + '대' : '') }),
+        h('span', { class: 'pill' + (draft ? ' warn' : ''), 'data-kind-tag': '', text: draft ? (tpl ? tplTag(tpl) : '직접 작성') : '차량 제시' + (Array.isArray(p.items) && p.items.length ? ' ' + p.items.length + '대' : '') }),
+        p.first_contact === true ? firstBadge() : null,
         chanChip(c.channel), w ? windowPill(w) : null]),
       h('div', { class: 'muted', text: [c.lang ? '언어 ' + str(c.lang) : '', Number(p.recipients) > 1 ? '받는 사람 ' + Number(p.recipients) + '명' : '', '요청 ' + kst(p.created_at)].filter(Boolean).join(' · ') }),
+      tpl ? h('div', { class: 'row tpl-line', 'data-template': str(tpl.type_id) }, [
+        h('span', { class: 'muted', 'data-template-ref': '', text: '정형 문구 ' + str(tpl.type_id) + '@' + str(tpl.version) + ' · ' + (own(TPL_PURPOSE, str(tpl.purpose)) ? TPL_PURPOSE[tpl.purpose] : str(tpl.purpose) || '—')
+          + ' · ' + (langName(tpl.lang) || '—') }),
+        tpl.edited === true ? h('span', { class: 'pill warn', 'data-edited': '', title: '담당자가 VM 이 만든 글을 고쳤습니다 — 고친 글도 같은 검사를 거쳤습니다', text: '고친 문구' }) : null,
+        tpl.erp_close_date ? h('span', { class: 'pill', 'data-erp-close': '', text: 'ERP 마감 ' + str(tpl.erp_close_date) + ' 기준' }) : null]) : null,
       p.subject ? h('div', { class: 'muted', text: str(p.subject) }) : null,
       h('div', { class: 'label', text: '고객 문의 (개인정보를 지운 사본)' }),
       h('div', { class: 'box', text: str(p.inquiry_text_redacted) || '—' }),
       h('div', { class: 'label', text: '고객에게 보낼 메시지 — 승인하면 이 내용 그대로' }),
       h('div', { class: 'box send', 'data-body': '', text: str(p.body) }),
+      page ? h('div', { class: 'row', 'data-web-page': '' }, [h('a', { class: 'btn small', href: page, target: '_blank', rel: 'noopener noreferrer', 'data-page-link': '' }, [icon('external'), '사진 페이지']),
+        h('span', { class: 'url-text', text: page })]) : null,
       isTg(c) ? h('div', { class: 'note' + (tgSend() ? ' none' : ''), 'data-note': 'telegram', text: tgSend() ? 'Telegram — 승인하면 회사 Telegram 계정으로 이 내용 그대로 보냅니다'
           : 'Telegram 발송이 꺼져 있습니다 — VM 에서 sudo g9crm tg send on 을 한 뒤 승인하세요 (꺼져 있는 동안 승인은 VM 이 거절, 반려는 됩니다)' })
         : draft && w && !w.open && !w.tg ? h('div', { class: 'note', text: '24시간 창이 닫혔습니다 — 승인해도 자유 메시지는 보낼 수 없습니다 (템플릿만).' }) : null,
+      acct ? h('div', { class: 'note bad', 'data-account': '' }, [h('div', { text: ACCOUNT_WARN }),
+        h('label', { class: 'acct-check' }, [h('input', { type: 'checkbox', 'data-confirm-account': '', checked: !!UI.acct[id], disabled: dis, onchange: function (e) { UI.acct[id] = e.target.checked; } }),
+          '입금 계좌 = G9 계좌 확인'])]) : null,
       itemsBox(p),
       h('div', { class: 'label', text: '메모' }), note,
       h('div', { class: 'row' }, [
-        h('button', { type: 'button', class: 'btn primary', 'data-act': 'approve', disabled: dis, onclick: act('DISPATCH_APPROVE', '승인'), text: '승인' }),
+        h('button', { type: 'button', class: 'btn primary', 'data-act': 'approve', disabled: dis, onclick: approve, text: '승인' }),
         h('button', { type: 'button', class: 'btn danger', 'data-act': 'reject', disabled: dis, onclick: act('DISPATCH_REJECT', '반려'), text: '반려' }),
-        c.customer_id ? h('button', { type: 'button', class: 'btn ghost', onclick: function () { openChat(c.customer_id); } }, ['대화', icon('chat')]) : null
+        c.customer_id ? h('button', { type: 'button', class: 'btn ghost', onclick: function () { openChat(c.customer_id); } }, ['대화', icon('chat')]) : null,
+        studioButton(p)
       ]),
-      reqBox(key)
+      reqBox(key),
+      reqBox(key + ':studio')
     ]);
+  }
+  /* the lots of a vehicle proposal that can go on a STUDIO page: with a VIS and not KOLON ('' = it can; else why not) */
+  function lotBlock(it) {
+    if (!it || typeof it !== 'object' || !VIS_RE.test(str(it.vis))) return 'VIS 없음 — 사진 페이지에 넣을 수 없음';
+    return KOLON_RE.test(str(it.house)) ? KOLON_TITLE : '';
+  }
+  /* [사진 페이지 요청] on a vehicle proposal with lots (kit 0.11.0) */
+  function studioButton(p) {
+    var items = arr(p.items), id = str(p.dispatch_id), c = p.customer || {};
+    if (p.kind === 'draft' || !items.length) return null;
+    var ok = items.filter(function (it) { return !lotBlock(it); }).length;
+    return h('button', { type: 'button', class: 'btn small', 'data-act': 'studio', disabled: busy('d:' + id + ':studio') || !c.customer_id || !ok,
+      title: ok ? null : '사진 페이지에 넣을 수 있는 차량이 없습니다 (VIS 없음 · KOLON)', onclick: function () { studioDialog(p); } }, [icon('plus'), '사진 페이지 요청']);
+  }
+  /*
+   * [사진 페이지 요청]: the proposal's lots with a VIS - KOLON lots stay off (the collector and STUDIO refuse them, 약관 제14조;
+   * the VM refuses them again) -> STUDIO_REQUEST {customer_id, dispatch_id, vis}. STUDIO builds a page from the collector's
+   * photos, a key holder approves it on the VM admin page (web drafts), then the customer's 사진 페이지 [링크 보내기].
+   */
+  function studioDialog(p) {
+    var id = str(p.dispatch_id), c = p.customer || {}, picks = [];
+    var save = h('button', { type: 'button', class: 'btn primary', 'data-act': 'studio-save' }, ['요청', icon('check')]);
+    var list = h('div', { class: 'radio-list', 'data-studio-lots': '' }, arr(p.items).map(function (it, i) {
+      var why = lotBlock(it), vis = why ? '' : str(it.vis), no = it && it.no != null ? it.no : i + 1;
+      if (vis && picks.indexOf(vis) < 0) picks.push(vis);
+      return h('label', { class: why ? 'off' : null, title: why || null, 'data-lot': it && it.vis ? str(it.vis) : null }, [
+        h('input', { type: 'checkbox', value: vis, checked: !why, disabled: !!why, onchange: function (e) {
+          var k = picks.indexOf(vis); if (e.target.checked && k < 0) picks.push(vis); if (!e.target.checked && k >= 0) picks.splice(k, 1);
+        } }),
+        h('span', null, [h('strong', { text: '#' + str(no) + ' ' + (it && it.vis ? str(it.vis) : 'VIS 없음') }),
+          h('span', { class: 'muted', text: ' · ' + [itemValue(it || {}, 'group'), str(it && it.house) || '—'].join(' · ') }),
+          why ? h('div', { class: 'w', text: why }) : null])]);
+    }));
+    save.addEventListener('click', function () {
+      if (!picks.length) return dlgFail('차량을 하나 이상 고르세요');
+      closeDialog();
+      send('d:' + id + ':studio', { kind: 'STUDIO_REQUEST', customer_id: c.customer_id, dispatch_id: id, vis: picks.slice() }, '사진 페이지 요청');
+    });
+    openDialog('사진 페이지 요청', [
+      h('p', { class: 'muted', text: who(c) + ' — 고른 차량으로 STUDIO 가 사진 페이지 시안을 만듭니다 (K Car · 오토벨 사진만). 시안은 VM 관리 화면에서 승인키로 배포하고, 배포되면 고객 정보의 사진 페이지에서 [링크 보내기].' }),
+      list, dlgError()], [h('button', { type: 'button', class: 'btn ghost', onclick: closeDialog, text: '취소' }), save], 'studio');
   }
   function renderApprovals() {
     var box = clear($('tab-approvals')), a = S.approvals;
@@ -2794,8 +3219,17 @@ ul.linked li .nm { flex: 1; min-width: 0; font-weight: 600; }
       brow('Telegram 발송', tgSend() ? '켜짐 — 승인한 메시지를 회사 계정으로' : '꺼짐 — VM 에서 sudo g9crm tg send on');
       box.appendChild(h('div', { class: 'card', 'data-card': 'buyers' }, [h('h3', { text: 'ERP 바이어 · Telegram 계정' }), h('dl', { class: 'sum' }, brows)]));
     }
+    // the active boilerplate types and the STUDIO pages by status (templates.json · web_pages.json, kit 0.11.0)
+    if (S.templates || S.web_pages) {
+      var tl = tplList(), by = {}, trows = [];
+      pages().forEach(function (p) { var s = own(PAGE_STATUS, str(p.status)) ? PAGE_STATUS[p.status][0] : str(p.status); by[s] = (by[s] || 0) + 1; });
+      trows.push(h('dt', { text: '정형 문구 (사용 중)' }), h('dd', { 'data-sum': 'templates', text: !S.templates ? '—' : tl.length ? tl.length + '종 — ' + tl.map(function (t) { return str(t.type_id) + ' ' + str(t.name_ko); }).join(' · ') : NO_TEMPLATES }));
+      trows.push(h('dt', { text: '사진 페이지 (최근 30일)' }), h('dd', { 'data-sum': 'pages', text: !S.web_pages ? '—' : Object.keys(by).length ? Object.keys(by).map(function (k) { return k + ' ' + by[k]; }).join(' · ') : '없음' }));
+      box.appendChild(h('div', { class: 'card', 'data-card': 'templates' }, [h('h3', { text: '정형 문구 · 사진 페이지' }), h('dl', { class: 'sum' }, trows)]));
+    }
     var frows = [];
-    [['summary', '요약'], ['messages', '메시지 로그'], ['approvals', '발송 승인'], ['inquiries', '문의·검색'], ['customers', '고객 · 거래'], ['buyers', '바이어 (ERP)']].forEach(function (f) {
+    [['summary', '요약'], ['messages', '메시지 로그'], ['approvals', '발송 승인'], ['inquiries', '문의·검색'], ['customers', '고객 · 거래'], ['buyers', '바이어 (ERP)'],
+      ['templates', '정형 문구'], ['web_pages', '사진 페이지']].forEach(function (f) {
       var doc = S[f[0]], meta = S.files[f[0]];
       frows.push(h('dt', { text: f[1] }), h('dd', { text: doc ? '만든 시각 ' + kst(doc.generated_at, true) + (meta && meta.updated ? ' · 올린 시각 ' + kst(meta.updated, true) : '') : '없음' }));
     });
@@ -2838,9 +3272,11 @@ ul.linked li .nm { flex: 1; min-width: 0; font-weight: 600; }
     call('getState', S.have).then(function (st) {
       loading = false; showError('');
       var changed = {};
-      ['summary', 'messages', 'approvals', 'inquiries', 'customers', 'buyers'].forEach(function (k) {
+      ['summary', 'messages', 'approvals', 'inquiries', 'customers', 'buyers', 'templates', 'web_pages'].forEach(function (k) {
         var meta = st.files ? st.files[k] : null;
         if ((st.unchanged || []).indexOf(k) >= 0) return;
+        // still no such file (templates.json · web_pages.json on a VM before kit 0.11.0): nothing changed, nothing to redraw
+        if (!meta && !st[k] && !S[k] && S.files[k] === null) return;
         changed[k] = true;
         S[k] = st[k] || null;
         S.have[k] = meta && st[k] ? meta.generation : '';
@@ -2848,7 +3284,8 @@ ul.linked li .nm { flex: 1; min-width: 0; font-weight: 600; }
       S.files = st.files || {}; S.account = str(st.account); S.gs = str(st.gs_version); S.bucket = str(st.bucket); S.at = new Date();
       var errs = st.errors ? Object.keys(st.errors).map(function (k) { return k + ': ' + st.errors[k]; }) : [];
       if (errs.length) showError('상태 파일 오류 — ' + errs.join(' / '));
-      var rebuilt = changed.messages || changed.approvals || changed.inquiries || changed.customers || changed.buyers;
+      // templates.json · web_pages.json (kit 0.11.0): the composers' [정형 문구] and the customers' 사진 페이지
+      var rebuilt = changed.messages || changed.approvals || changed.inquiries || changed.customers || changed.buyers || changed.templates || changed.web_pages;
       if (rebuilt) M = null;
       // the approval cards say whether Telegram is sent (customers.json channels): redrawn when that changed too
       if (changed.approvals || (changed.customers && tgSend() !== UI.tgShown)) renderApprovals();
