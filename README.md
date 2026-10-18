@@ -361,13 +361,13 @@ npm run trial-page     # 시험 웹 페이지 packages/agent/dist/crm-trial.html
 GCP 에 CRM VM(`g9-crm`) · MQ VM(`g9-mq`)을 만들고, 휴대폰 · PC 용 CRM 화면(Apps Script 웹 앱)을 붙입니다. 설치는 사용자가 Cloud Shell 에서 키트로 합니다. 자세한 절차 · 비용 · 보안 · 지우기는 [cloud/README.md](cloud/README.md) 에 있습니다.
 
 ```bash
-bash cloud/make_kit.sh                                  # 개발 환경: g9-crm-kit-v0.11.0.tgz 만들기
+bash cloud/make_kit.sh                                  # 개발 환경: g9-crm-kit-v0.11.1.tgz 만들기
 # Cloud Shell (키트 업로드 뒤):
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.11.0.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
-# → 끝 줄 "v0.11.0 crm-ok mq-ok" · MQ /studio 한 줄 명령 2개(aaa → 수집기, studio → STUDIO VM) · ERP 원장 폴더 공유 대상(g9-crm-drive@…) · 버킷 이름 · 문의·검색(AAA 시험 대역) · X5 주소 · WhatsApp 웹훅(Cloud Run 중계 주소 · 다음 순서) · Telegram 웹훅(같은 중계 · 순서 ①~⑤) · 관리 화면 터널 명령 · 빠진 자격 증명
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.11.1.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+# → 끝 줄 "v0.11.1 crm-ok mq-ok" · MQ /studio 한 줄 명령 2개(aaa → 수집기, studio → STUDIO VM) · ERP 원장 폴더 공유 대상(g9-crm-drive@…) · 버킷 이름 · 문의·검색(AAA 시험 대역) · X5 주소 · WhatsApp 웹훅(Cloud Run 중계 주소 · 다음 순서) · Telegram 웹훅(같은 중계 · 순서 ①~⑤) · 관리 화면 터널 명령 · 빠진 자격 증명
 ```
 
-PC 의 PowerShell 에서(폴더에서 버전이 가장 높은 키트 — 0.11.0, `windows/g9crm-install.ps1` — Cloud Shell 에 올리고 같은 명령을 실행, gcloud 가 없으면 붙여넣을 한 줄을 클립보드로, 끝의 다음 할 일에 Telegram 은 0.9 키트일 때만):
+PC 의 PowerShell 에서(폴더에서 버전이 가장 높은 키트 — 0.11.1, `windows/g9crm-install.ps1` — Cloud Shell 에 올리고 같은 명령을 실행, gcloud 가 없으면 붙여넣을 한 줄을 클립보드로, 끝의 다음 할 일에 Telegram 은 0.9 키트일 때만):
 ```powershell
 cd $HOME\Downloads      # 키트와 g9crm-install.ps1 을 둔 폴더
 powershell -NoProfile -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -ExpectedSha256 <키트 SHA-256 앞 8자>   # 이어 보기: -Watch · 수동: -Manual
@@ -384,7 +384,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -Expecte
 - **바이어 연동 검토 (PRD v1.27 §3 R13 — v1.28 에서 결정 · 0.10.0 으로 만듦):** 사용자의 ERP(재고 관리 대장 — 브라우저 단일 HTML 앱)의 바이어 정보 · 계약 · 대차를 CRM 에 읽기 전용으로 들이는 길(원장 JSON 에서 바이어 · 계약 · 대차만), Telegram 연락처(친구 목록)와 바이어 잇기(챗봇은 연락처를 못 읽음 → Telegram Desktop 연락처 내보내기 · 손 연결), 대화 탭 '바이어' 목록과 [Telegram · WhatsApp 에서 열기]. 확인 사항 Q88~Q95 — [docs/BUYER_LINK_REVIEW.md](docs/BUYER_LINK_REVIEW.md).
 - **바이어 연동 (v0.10.0, PRD §3 D25):** ① ERP 일 마감 원장(`재고관리대장_원장_마감_YYYYMMDD.json`, Google Drive 폴더 — 권한 없는 전용 서비스 계정 `g9-crm-drive` 에 뷰어 공유, VM 이 IAM Credentials 로 15분 읽기 토큰)을 30분마다 읽어 바이어 · 계약 · 대차만 읽기 전용 거울로(`src/erp/` — 원장 파일은 메모리에서 뽑고 버림, 실패하면 이전 거울 그대로) ② 회사 Telegram 계정의 사용자 세션(MTProto, GramJS 2.26.22 고정 — `src/telegram/user/`): 연락처를 바이어와 맞춰 맞은 것만 저장 · 담당자가 승인한 메시지를 회사 계정으로 발송(`TG_SEND_ENABLED` — 간격 · 하루 상한 · FLOOD/PEER_FLOOD 멈춤) ③ 바이어 ↔ 고객 연결(전화 · Telegram 연락처 · 손 — `src/buyers/link.ts`), `state/buyers.json`, 전체 번호는 바이어에 연결된 고객만(Q91) ④ 화면: 대화 탭 [대화 | 바이어] · 정렬 6가지 · 바이어 칸(바이어 정보 · 계약 내역 · 대차 내역) · 대화 시작 링크 · 계약 후보 · 단계 7 · 10 · 13 제안. VM 에서 `erp drive <폴더 URL>` · `erp import` · `cred set tg-user` · `tg send on` · `tg user`. 문서: [cloud/README.md](cloud/README.md) 19장 · [docs/BUYER_LINK_REVIEW.md](docs/BUYER_LINK_REVIEW.md) 1.1.
 - **파일 · 사진 · DM 전송 검토 (PRD v1.29 §3 R14 — 검토만, 만든 것 없음):** ① ERP 계약서 PDF(ERP Drive 에서 그 번호의 파일을 찾아 고정 사본 → 미리 보기 뒤 승인 → 회사 Telegram 계정 발송, 세션 호출 5 → 7 은 사용자 결정) ② AAA \| STUDIO 사진 · 템플릿(2026-10-12 STUDIO 결정과 그 CRM 구현이 합치지 않은 브랜치 `claude/web-posts-handoff` 에 있음 — 합친 뒤 배포된 STUDIO 페이지 링크를 1:1 승인 발송, 대화 안 사진 앨범은 선택, KOLON 은 Q104) ③ 정형 문구(VM 문구 등록부 · 유형 선택 → ERP 값으로 채움 → 지금 승인 관문 그대로). 확인 사항 Q99~Q112 — [docs/FILE_PHOTO_DM_REVIEW.md](docs/FILE_PHOTO_DM_REVIEW.md).
-- **웹 게시 인계 · 웹 시안 (v0.11.0 = v0.10.0 + v0.6.2 · v0.6.3 · v0.7.1 합침, PRD §3 D26 · D27 — 아래 두 절):** 웹 플랫폼이 승인키로 공개한 WhatsApp 게시 → CRM 발송 승인 대기(`g9-crm-web-posts`, 전송 X6), 웹 시안 요청 · 상태 · CRM 승인(MQ VM vhost `/studio`, `g9-crm-studio`, 관리 화면 **웹 시안**, 전송 X7). 마이그레이션 `012_web_posts` · `013_web_drafts`. Apps Script 는 그대로(`crm-0.10.0`).
+- **웹 게시 인계 · 웹 시안 (v0.11.0 = v0.10.0 + v0.6.2 · v0.6.3 · v0.7.1 합침, PRD §3 D26 · D27 — 아래 두 절; v0.11.1 은 0.7.1 을 거친 DB 의 옛 마이그레이션 이름 `007_web_posts` · `008_web_drafts` 를 `012` · `013` 으로 알아보는 설치 고침):** 웹 플랫폼이 승인키로 공개한 WhatsApp 게시 → CRM 발송 승인 대기(`g9-crm-web-posts`, 전송 X6), 웹 시안 요청 · 상태 · CRM 승인(MQ VM vhost `/studio`, `g9-crm-studio`, 관리 화면 **웹 시안**, 전송 X7). 마이그레이션 `012_web_posts` · `013_web_drafts`. Apps Script 는 그대로(`crm-0.10.0`).
 - **VM 명령:** `sudo g9crm status | log | mq-check | x5-check | cred set anthropic | cred set wa-hook | cred set telegram | wa app|connect|status|subscribe|sync | tg webhook|status|allow <사용자 ID>|deny <사용자 ID>|media-retry | privacy | erp … | erp drive <폴더> | erp import | cred set tg-user | cred clear tg-user | tg send on|off | tg contacts | tg user | cred set web | web-approval | web-sync | studio | studio-sync | sync | version`, `sudo g9mq status | cred export aaa | cred export studio`. 관리 화면은 VM 안 127.0.0.1:8765 — gcloud 가 깔린 PC 에서 `gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 8765:127.0.0.1:8765` 뒤 `http://localhost:8765`(Cloud Shell 웹 미리보기로는 열리지 않음).
 
 ## 웹 게시 인계 (요청 ⑤ "CRM 작업 진행 요청", PRD §3 D26 · 전송 X6)

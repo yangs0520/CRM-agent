@@ -53,7 +53,7 @@ import { keyFingerprint } from "./parser/claude.js";
 import { preferIpv4Connections } from "./net-defaults.js";
 import { describeDatabase, openPglite, pgDb, type Db } from "./storage/db.js";
 import { importWorkspace } from "./storage/import-workspace.js";
-import { migrate } from "./storage/migrations.js";
+import { migrate, renameLegacyMigrations } from "./storage/migrations.js";
 import { SettingsStore } from "./storage/settings.js";
 import { TrialConsole } from "./trial/console.js";
 import { startTrialServer, TRIAL_PORT } from "./trial/server.js";
@@ -338,6 +338,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       case "migrate": {
         const { db } = await openDb(values.pglite, env);
         try {
+          const renamed = await renameLegacyMigrations(db);
+          if (renamed.length) console.log(`renamed: ${renamed.map(([old, current]) => `${old} → ${current}`).join(", ")} (kits 0.6.2–0.7.1 recorded the same tables under the old names)`);
           const applied = await migrate(db);
           console.log(applied.length ? `applied: ${applied.join(", ")}` : "schema is up to date");
         } finally {

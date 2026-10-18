@@ -1,4 +1,4 @@
-# VM 별 명령어 집합 (CRM 키트 v0.11.0 · 경매 분석 키트 v7.12.9 기준)
+# VM 별 명령어 집합 (CRM 키트 v0.11.1 · 경매 분석 키트 v7.12.9 기준)
 
 내부 매입 검토용 — 외부 공유 금지. 프로젝트 `g9auto`, 영역 `asia-northeast3-a`(서울).
 
@@ -31,7 +31,7 @@ gcloud compute ssh g9-collector --zone asia-northeast3-a                        
 ### 0.2 CRM 키트 설치 · 업데이트 (g9-crm + g9-mq 함께)
 
 ```bash
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.11.0.tgz && \
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.11.1.tgz && \
   WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
 ```
 

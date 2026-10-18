@@ -1,7 +1,8 @@
 /**
  * CRM schema (PRD §3 D5: PostgreSQL dedicated to the CRM). Applied in order, each
  * in one transaction under an advisory lock; applied versions are recorded in
- * crm_schema_migrations. Never edit a released migration - add the next one.
+ * crm_schema_migrations. Never edit a released migration - add the next one. A migration released under another
+ * name is renamed in the record (LEGACY_VERSIONS), never applied twice.
  */
 import type { Db } from "./db.js";
 
@@ -768,16 +769,54 @@ CREATE INDEX crm_web_drafts_unsent ON crm_web_drafts (created_at) WHERE (status 
   },
 ];
 
-/** Apply pending migrations; returns the versions applied now. */
+/**
+ * The names an earlier kit recorded for the same migrations. Kits 0.6.2 · 0.6.3 · 0.7.1 (the web drafts branch) applied
+ * the web posts and web drafts tables as 007_web_posts and 008_web_drafts; kit 0.11.0 renamed them to 012 · 013 (the
+ * base's 007_deals … 011_buyers took the numbers in between). The SQL never changed, so a database that carries the old
+ * names already has the tables: migrate() renames the rows instead of creating the tables again (the owner's 0.11.0
+ * install stopped with `relation "crm_web_posts" already exists` on a VM that had run 0.7.1 before 0.8.0).
+ */
+export const LEGACY_VERSIONS: Readonly<Record<string, string>> = { "007_web_posts": "012_web_posts", "008_web_drafts": "013_web_drafts" };
+
+const SCHEMA_TABLE = "CREATE TABLE IF NOT EXISTS crm_schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())";
+
+/**
+ * Rename the recorded LEGACY_VERSIONS to their current names (an old row whose current name is recorded as well is
+ * dropped); returns the [old, current] pairs changed. migrate() runs it first; `crm migrate` runs it to say what it did.
+ */
+export async function renameLegacyMigrations(db: Db): Promise<Array<[string, string]>> {
+  await db.exec(SCHEMA_TABLE);
+  return db.transaction(async (tx) => {
+    await tx.query("SELECT pg_advisory_xact_lock(hashtext('crm_schema_migrations'))");
+    const renamed: Array<[string, string]> = [];
+    for (const [old, current] of Object.entries(LEGACY_VERSIONS)) {
+      const has = await tx.query("SELECT 1 FROM crm_schema_migrations WHERE version = $1", [old]);
+      if (!has.rows.length) continue;
+      const dup = await tx.query("SELECT 1 FROM crm_schema_migrations WHERE version = $1", [current]);
+      if (dup.rows.length) await tx.query("DELETE FROM crm_schema_migrations WHERE version = $1", [old]);
+      else await tx.query("UPDATE crm_schema_migrations SET version = $2 WHERE version = $1", [old, current]);
+      renamed.push([old, current]);
+    }
+    return renamed;
+  });
+}
+
+/** Apply pending migrations (after renaming legacy version names); returns the versions applied now. */
 export async function migrate(db: Db, migrations: readonly Migration[] = MIGRATIONS): Promise<string[]> {
-  await db.exec("CREATE TABLE IF NOT EXISTS crm_schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())");
+  await db.exec(SCHEMA_TABLE);
+  await renameLegacyMigrations(db);
   const applied: string[] = [];
   for (const m of migrations) {
     const done = await db.transaction(async (tx) => {
       await tx.query("SELECT pg_advisory_xact_lock(hashtext('crm_schema_migrations'))");
       const seen = await tx.query("SELECT 1 FROM crm_schema_migrations WHERE version = $1", [m.version]);
       if (seen.rows.length) return false;
-      await tx.exec(m.sql);
+      try {
+        await tx.exec(m.sql);
+      } catch (e) {
+        // which migration failed, and the database's own reason (the usual one: a table made under another name)
+        throw new Error(`마이그레이션 ${m.version} 적용 실패: ${(e as Error).message}`, { cause: e });
+      }
       await tx.query("INSERT INTO crm_schema_migrations (version) VALUES ($1)", [m.version]);
       return true;
     });
