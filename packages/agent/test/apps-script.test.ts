@@ -30,7 +30,7 @@ import {
 import { BL_NO_RE, ERP_VARIABLES, MANUAL_VARIABLES, MAX_ERP_ROWS, ROW_CONDITIONS, TEMPLATE_ID_RE, TEMPLATE_LANGS, TemplateRepository, VARIABLES } from "../src/messages/templates.js";
 import { hasInvisible, WEB_PAGE_DAYS } from "../src/messages/gates.js";
 import { FAILURE_STAGES, STUDIO_REQUEST_ID_RE } from "../src/studio/contract.js";
-import { CUSTOMER_PAGES_OFF_TEXT } from "../src/studio/settings.js";
+import { CUSTOMER_PAGES_APPROVE_OFF, CUSTOMER_PAGES_OFF_TEXT } from "../src/studio/settings.js";
 import { WEB_PAGE_STEPS, type CloudTemplate, type CloudTemplates, type CloudWebPage, type CloudWebPages } from "../src/cloud/templates.js";
 import { EVENT_TEXT, STAGE_TEXT, STATUS_TEXT } from "../src/admin/web-drafts.js";
 import { AgentConfig, VIS_RE } from "@crm/contracts";
@@ -706,6 +706,7 @@ describe("Apps Script manifest and files", () => {
     for (const s of ["Thanks 👍🏻 ✔️ 1️⃣", "안녕하세요 — Привет مرحبا", "000-000-000000"]) expect(invisible.test(s), s).toBe(false);
     // the disabled [사진 페이지 요청] says what the VM says when customer pages are off (STUDIO_CUSTOMER_PAGES)
     expect(INDEX).toContain(`var PAGES_OFF = '${CUSTOMER_PAGES_OFF_TEXT}';`);
+    expect(INDEX).toContain(`var PAGES_APPROVE_OFF = '${CUSTOMER_PAGES_APPROVE_OFF}';`);
     expect(INDEX).toContain(`var VESSEL_MAX = ${String(ctx.MAX_VESSEL_CHARS)};`);
     expect(INDEX).toContain(`var MAX_ERP_ROWS = ${String(ctx.MAX_ERP_VIDS)};`);
     expect(INDEX).toContain(`var WEB_DRAFT_RE = ${String(ctx.WEB_DRAFT_ID_RE)};`);
@@ -3290,6 +3291,11 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await mine(PAGE_READY).locator("[data-page-next]").textContent()).toBe("VM 관리 화면(웹 시안)에서 승인키로 승인하면 배포됩니다");
       expect(await mine(PAGE_READY).locator("[data-page-steps] li").last().textContent()).toBe("10-11 11:29STUDIO 시안 생성 완료");
       expect(await mine(PAGE_READY).locator("[data-page-quiet]").count()).toBe(0);
+      // customer pages off on the VM (the kit's default): the admin page will not approve a customer's draft - the next step says so
+      gcs.put("state/web_pages.json", { ...st.web_pages!, customer_pages: false });
+      await refreshed(page);
+      expect(await mine(PAGE_READY).locator("[data-page-next]").textContent()).toBe(CUSTOMER_PAGES_APPROVE_OFF);
+      expect(await mine(PAGE_FAILED).locator("[data-page-next]").textContent()).toBe("차량 제시에서 다시 요청하세요");
       expect(await noXss(page)).toEqual({ xss: null, tags: 0 });
       expect(problems).toEqual([]);
     } finally {

@@ -33,6 +33,8 @@ import { CrmRepository, MessageRepository, SettingsStore, type Db } from "../src
 import { TelegramRepository, tgExternalId } from "../src/storage/telegram.js";
 import { CUSTOMER_PAGES_OFF_TEXT, STUDIO_OFF_TEXT } from "../src/studio/settings.js";
 import { WebDraftFlow } from "../src/studio/flow.js";
+import { othersInProgress } from "../src/admin/web-drafts.js";
+import { studioQuietLimitMs, WebDraftRepository } from "../src/storage/web-drafts.js";
 import type { TgUserApi, TgUserContact, TgUserMe } from "../src/telegram/user/api.js";
 import { TgSender } from "../src/telegram/user/sender.js";
 import { BUYER_WITHDRAWN, DispatchApprovals } from "../src/v6/approvals.js";
@@ -516,6 +518,10 @@ describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
     const started = [{ type: "draft.request", at: NOW.toISOString() }, { type: "draft.started", at: at(2) }];
     await move("started", [...started, { type: "x.unknown", at: at(3) }, { type: "data.received", at: "not a time" }], at(2));
     expect(page()).toMatchObject({ status: "started", updated_at: at(2), steps: started, quiet_after: at(2 + 10 + 30 + 5) });
+    // the VM admin page (/web-drafts) counts the others by the same rule, so it gives this draft the same limit (kit 0.12.2 review)
+    const others = othersInProgress(await new WebDraftRepository(db).list(50), rid, NOW);
+    expect(others).toBe(1);
+    expect(studioQuietLimitMs("started", others)).toBe(Date.parse(page().quiet_after!) - Date.parse(page().updated_at));
     await move("data_received", [...started, { type: "data.received", at: at(9) }], at(9));
     expect(page()).toMatchObject({ status: "data_received", steps: [...started, { type: "data.received", at: at(9) }], quiet_after: at(9 + 35) });
     const built = [...started, { type: "data.received", at: at(9) }, { type: "draft.ready", at: at(30) }];

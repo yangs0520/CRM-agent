@@ -13,7 +13,7 @@
  * database, the bucket or a state file. The Apps Script screen cannot approve drafts (no request kind for it).
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { APPROVING_STALE_MS, studioQuietLimitMs, type DraftStatus, type WebDraftRow } from "../storage/web-drafts.js";
+import { APPROVING_STALE_MS, inProgressAt, studioQuietLimitMs, type DraftStatus, type WebDraftRow } from "../storage/web-drafts.js";
 import { approveResultText } from "../studio/approve.js";
 import { MAX_STOCK_IDS, REASONS, draftRefText, photoPrefixInput, splitStockIds, type DraftReason } from "../studio/contract.js";
 import { DraftInputError, type WebDraftFlow } from "../studio/flow.js";
@@ -23,9 +23,9 @@ import { kst } from "./messages.js";
 import { ADMIN_CSS, adminNav, esc, type NavLink } from "./page.js";
 
 const MAX_FORM_BYTES = 4096;
-/** Drafts STUDIO is working on (waiting for data, queued or building) besides this one. */
-const inProgress = (d: Pick<WebDraftRow, "status">): boolean => d.status === "started" || d.status === "data_received";
-export const othersInProgress = (drafts: readonly WebDraftRow[], requestId: string): number => drafts.filter((x) => x.request_id !== requestId && inProgress(x)).length;
+/** Drafts STUDIO is working on (waiting for data, queued or building - inProgressAt, as web_pages.json counts them) besides this one. */
+export const othersInProgress = (drafts: readonly WebDraftRow[], requestId: string, now: Date): number =>
+  drafts.filter((x) => x.request_id !== requestId && inProgressAt(x, now)).length;
 
 export const WEB_DRAFT_PATHS = { page: "/web-drafts", request: "/web-drafts/request" } as const;
 const DETAIL_RE = /^\/web-drafts\/([0-9a-f]{32})$/;
@@ -158,7 +158,7 @@ export function renderWebDrafts(p: WebDraftsPageInput): string {
     p.drafts
       .map(
         (d) =>
-          `<tr><td class="nowrap">${esc(kst(d.created_at, p.now))}</td><td>${statusChip(d.status)}${silentLimit(d, p.now, othersInProgress(p.drafts, d.request_id)) !== null ? ' <span class="warn">STUDIO 응답 없음</span>' : ""}${stuckApproving(d, p.now) ? ' <span class="warn">승인 끝나지 않음 — 확인 필요</span>' : ""}</td><td class="nowrap">${esc(REASON_TEXT[d.reason])}</td><td>${esc(draftRefText(d.ref))}</td><td class="nowrap">${esc(countsText(d))}</td><td class="nowrap"><a href="${esc(draftHref(d.request_id))}">보기</a></td></tr>`,
+          `<tr><td class="nowrap">${esc(kst(d.created_at, p.now))}</td><td>${statusChip(d.status)}${silentLimit(d, p.now, othersInProgress(p.drafts, d.request_id, p.now)) !== null ? ' <span class="warn">STUDIO 응답 없음</span>' : ""}${stuckApproving(d, p.now) ? ' <span class="warn">승인 끝나지 않음 — 확인 필요</span>' : ""}</td><td class="nowrap">${esc(REASON_TEXT[d.reason])}</td><td>${esc(draftRefText(d.ref))}</td><td class="nowrap">${esc(countsText(d))}</td><td class="nowrap"><a href="${esc(draftHref(d.request_id))}">보기</a></td></tr>`,
       )
       .join("\n") || '<tr><td colspan="6" class="muted">아직 요청한 시안이 없습니다</td></tr>';
   const form = p.canRequest
@@ -323,15 +323,17 @@ export function webDraftRoutes(
 ): (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean> {
   const list = async (res: ServerResponse, status: number, extra: Partial<WebDraftsPageInput> = {}) =>
     send(res, status, renderWebDrafts({ drafts: await flow.drafts.list(50), csrf, canRequest: flow.canRequest, requestOff: flow.sendingOffText, canApprove: flow.canApprove, customerPages: flow.customerPages, now: now(), nav: await nav(WEB_DRAFT_PATHS.page), ...extra }));
-  const detail = async (res: ServerResponse, status: number, draft: WebDraftRow, extra: Partial<WebDraftDetailInput> = {}) =>
+  const detail = async (res: ServerResponse, status: number, draft: WebDraftRow, extra: Partial<WebDraftDetailInput> = {}) => {
+    const at = now();
     send(
       res,
       status,
       renderWebDraft({
-        draft, csrf, canApprove: flow.canApprove, now: now(), nav: await nav(WEB_DRAFT_PATHS.page), othersInProgress: othersInProgress(await flow.drafts.list(50), draft.request_id),
+        draft, csrf, canApprove: flow.canApprove, now: at, nav: await nav(WEB_DRAFT_PATHS.page), othersInProgress: othersInProgress(await flow.drafts.list(50), draft.request_id, at),
         customers: await flow.drafts.linksOf(draft.request_id), customerPages: flow.customerPages, ...extra,
       }),
     );
+  };
 
   return async (req, res, url) => {
     const path = url.pathname;

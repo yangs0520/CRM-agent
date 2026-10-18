@@ -60,6 +60,15 @@ const STUDIO_START_MS = 15 * 60_000;
  *                  build queue comes - every other draft in progress may be a build ahead of it (30 minutes each)
  *   data_received  this draft's build, at most 30 minutes
  */
+/**
+ * A draft STUDIO is on (waiting for the data, queued or building) that has moved within OPEN_BUILD_MS: it may be a build
+ * ahead of a started one in STUDIO's one-at-a-time queue. A quieter one has dropped out of that queue (STUDIO's answer
+ * never came). The admin page and web_pages.json count the other drafts in progress by this one rule (kit 0.12.2 review),
+ * so the approval card and /web-drafts give a draft the same limit.
+ */
+export const inProgressAt = (d: Pick<WebDraftRow, "status" | "updated_at">, now: Date): boolean =>
+  (d.status === "started" || d.status === "data_received") && now.getTime() - Date.parse(d.updated_at) < OPEN_BUILD_MS;
+
 export function studioQuietLimitMs(status: DraftStatus, othersInProgress = 0): number | null {
   if (status === "requested") return STUDIO_START_MS;
   if (status === "started") return STUDIO_DATA_WAIT_MS + Math.max(0, othersInProgress) * STUDIO_BUILD_LIMIT_MS + STUDIO_SLACK_MS;

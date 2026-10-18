@@ -18,7 +18,7 @@
 | 반영 | 내용 |
 | --- | --- |
 | 승인 카드 | 차량 제시 카드 아래 '사진 페이지 — 이 차량 제시에서 요청': 그 카드의 [사진 페이지 요청]으로 만든 페이지마다(최근 것 위) 상태 — VM 관리 화면 '웹 시안'과 같은 말(`요청함 — STUDIO 시작 전` · `STUDIO 시작 — 수집기 자료 요청 중` · `자료 받음 — 시안 만드는 중` · `시안 준비 — 승인 대기` · `승인 · 배포 중` · `배포됨` · `시안 실패` · `승인 안 됨 — 다시 할 수 있음` · `대체됨 — 더 새 시안을 승인하세요`), 단계와 시각(`CRM 요청` · `STUDIO 시안 생성 시작` · `STUDIO 자료 수령 확인` · `STUDIO 시안 생성 완료` / `STUDIO 시안 실패` · `CRM 승인 · 배포`), 실패 단계 · 코드, 다음에 할 일, 배포된 페이지 [열기] |
-| 소식 없음 n분 | STUDIO 차례(요청함 · STUDIO 시작 · 자료 받음)인 동안 `마지막 소식 n분 전 · STUDIO 한계 m분`, 한계를 넘으면 빨갛게 `소식 없음 n분 — STUDIO 한계 m분 넘음 · STUDIO VM · 수집기 · MQ 를 확인하세요 …`. 한계는 관리 화면과 같음: 시작 전 15분 · 자료 10분 + 진행 중인 다른 시안마다 30분 + 5분 · 빌드 35분. 화면이 30초마다 다시 셉니다(새 파일 없이도, 어느 탭에서나) |
+| 소식 없음 n분 | STUDIO 차례(요청함 · STUDIO 시작 · 자료 받음)인 동안 `마지막 소식 n분 전 · STUDIO 한계 m분`, 한계를 넘으면 빨갛게 `소식 없음 n분 — STUDIO 한계 m분 넘음 · STUDIO VM · 수집기 · MQ 를 확인하세요 …`. 한계는 관리 화면과 같음: 시작 전 15분 · 자료 10분 + 진행 중인 다른 시안마다 30분 + 5분 · 빌드 35분. '진행 중인 다른 시안'은 두 화면 모두 STUDIO 시작 · 자료 받음 상태로 3시간 안에 움직인 것만 셈(그보다 오래 멈춘 시안은 STUDIO 의 차례 줄에서 빠진 것으로 봄 — 0.12.2 에서 관리 화면도 이렇게 바꿈). 화면이 30초마다 다시 셉니다(새 파일 없이도, 어느 탭에서나) |
 | 고객 정보 › 사진 페이지 | 같은 진행 표시(단계 · 소식 없음 · 실패 · 다음 할 일) — 차량 제시를 승인 · 반려해 카드가 사라진 뒤에도 여기서 봄 |
 | VM | `state/web_pages.json` 의 페이지마다 `updated_at`(마지막 변화) · `steps`(단계와 시각 — 최근 12개) · `quiet_after`(소식 없음 기준 시각, STUDIO 차례가 아니면 없음) · `dispatches`(요청한 차량 제시). DB · MQ 계약(g9-studio/1) 변경 없음 — 마이그레이션 없음 |
 | Apps Script | `Code.gs`(`GS_VERSION = 'crm-0.12.2'` — 바뀐 것은 이 줄뿐) · `Index.html` 을 다시 붙여넣고 새 버전으로 배포 |
@@ -48,7 +48,7 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.2.tgz && WEBHOOK_MODE=cloudrun AAA
 | 그 밖 (출시 전 검토) | 빈 DB 에 여러 프로세스가 한꺼번에 처음 돌 때 적용 기록 표(`crm_schema_migrations`)도 잠금 안에서 만듦(0.10.0 부터 있던 것 — 사용자 VM 과는 무관) · PC 의 `g9crm-install.ps1` 은 0.11.0 · 0.12.0 을 고르지도 `-Kit` 로 받지도 않음(대신 0.11.1 · 0.12.1) · DB 올리기 길(웹 갈래 0.7.1 · 0.6.3 · 0.6.2 → 0.8.0 ~ 0.10.0 → 멈춘 0.11.0 → 0.12.1, 0.11.1 을 먼저 거친 길도)을 PGlite · PostgreSQL 16 에서 돌려 표 · 열 · 제약 · 색인이 새로 설치한 DB 와 같음을 확인 |
 | Apps Script | 바뀐 것 없음 — `GS_VERSION` 은 `crm-0.12.0` 그대로 |
 
-**설치** (사용자 VM — 0.10.0 · 멈춘 0.11.0 · 0.11.1 · 멈춘 0.12.0 어느 상태에서든; **0.12.0 키트는 쓰지 않습니다**; 지금은 0.12.2 키트로 — 같은 명령, 끝 줄만 `v0.12.2`): 같은 명령을 0.12.1 키트로 한 번(처음에 붙인 `APPROVERS=` 도 같이). 그 뒤는 아래 v0.12.0 절의 2~6(정형 문구 승인 · Apps Script `crm-0.12.0` 붙여넣기 · …).
+**설치** (사용자 VM — 0.10.0 · 멈춘 0.11.0 · 0.11.1 · 멈춘 0.12.0 어느 상태에서든; **0.12.0 키트는 쓰지 않습니다**; 지금은 0.12.2 키트로 — 아래 명령의 키트 이름 · 끝 줄이 `v0.12.2`, Apps Script 는 `crm-0.12.2`): 같은 명령을 0.12.1 키트로 한 번(처음에 붙인 `APPROVERS=` 도 같이). 그 뒤는 아래 v0.12.0 절의 2~6(정형 문구 승인 · Apps Script `crm-0.12.0` — 지금은 `crm-0.12.2` — 붙여넣기 · …).
 
 ```bash
 rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.1.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
@@ -101,7 +101,7 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.1.tgz && WEBHOOK_MODE=cloudrun AAA
    ```
    PC 에서는 `g9crm-install.ps1`(버전이 가장 높은 키트 — 0.12.2). 끝에 `== 완료 — v0.12.2 crm-ok mq-ok` 와 `STUDIO 사진 페이지(웹 시안 — MQ /studio): …` · `정형 문구(키트 0.12.0): v1 초안(ko · en)이 승인 대기로 들어갑니다 — …` 줄(web.env 가 없으면 `웹 함수 연결(선택 — …)` 줄도). DB 에 `014_templates` 가 더해집니다(0.10.x 에서 올라오면 `012_web_posts` · `013_web_drafts` 도 — 기존 자료는 그대로; 웹 표가 옛 이름으로 적힌 DB 는 이름만 바꿈 — 위 v0.12.1 절). 0.11.x 에서 웹 게시 인계를 켜 둔 VM(0.11.x 는 `web.env` 가 있으면 늘 켬)이면 설치 로그에 `웹 게시 인계: 키트 0.11.1 에서 켜져 있던 그대로 켜 둡니다 (끄기: sudo g9crm web-posts off)`(판 번호는 지난 설치) 가 나옵니다. **`web.env` 가 있는 0.11.x VM 은 인계 서비스를 `systemctl` 로 꺼 두었어도 켜집니다**(0.11.x 도 설치를 다시 하면 켰음) — 쓰지 않으면 설치 뒤 `sudo g9crm web-posts off`. 0.10.x 에서 올라오는데 `web.env` 가 있으면(웹 갈래 키트 0.6.2~0.7.1 의 것) 꺼 두고 그렇게 알립니다(위 v0.12.1 절).
 2. CRM VM: `sudo g9crm templates` → v1 문구(ko · en)와 변수를 읽음 → `sudo g9crm templates approve all`(또는 `sudo g9crm templates approve T03` 처럼 유형마다) — 승인하는 사람 이름을 물음. 승인한 유형만 화면 [정형 문구]에 나옵니다. 고칠 문구가 있으면 승인하지 말고 알려 주세요(다음 판 v2).
-3. Apps Script: `Code.gs`(`GS_VERSION = 'crm-0.12.0'`) · `Index.html` 을 새 판으로 바꿔 붙여넣기 — **`Code.gs` 맨 위 `BUCKET` 줄은 지금 값 그대로**(`g9-crm-data-g9auto`) → 저장 → **배포 관리 → 연필 → 버전: 새 버전 → 배포**(주소 그대로). 확인: `…/exec?diag` 에 `crm-0.12.0` · `templates.json` · `web_pages.json`.
+3. Apps Script: `Code.gs`(`GS_VERSION = 'crm-0.12.2'` — 키트 0.12.2 부터; 0.12.0 · 0.12.1 은 `crm-0.12.0`) · `Index.html` 을 새 판으로 바꿔 붙여넣기 — **`Code.gs` 맨 위 `BUCKET` 줄은 지금 값 그대로**(`g9-crm-data-g9auto`) → 저장 → **배포 관리 → 연필 → 버전: 새 버전 → 배포**(주소 그대로). 확인: `…/exec?diag` 에 `crm-0.12.2` · `templates.json` · `web_pages.json`.
 4. (STUDIO 를 쓸 때만) `sudo g9crm cred set web` — 웹 함수 주소 · `CRM_WEBHOOK_SECRET`(관리 화면 '웹 시안'의 승인키 승인에 씀). MQ `/studio` 접속 정보는 1번의 bootstrap 이 CRM VM 에 옮김(`cred import-mq` — 손으로 하지 않음), 수집기 · STUDIO VM 에는 21장의 Cloud Shell 한 줄씩(0.11.0 에서 이미 했으면 그대로). 웹 게시 인계까지 쓸 때만 그 뒤 `sudo g9crm web-posts on`(20장).
 5. `sudo g9crm studio pages on` 은 **STUDIO · AAA 쪽 변경(PRD Q125) 뒤에만** — 그때까지 화면의 [사진 페이지 요청]은 까닭과 함께 꺼져 있는 것이 정상입니다.
 6. 첫 ERP 불러오기 뒤 `sudo g9crm status` 의 `[ERP 원장]` 아래 `바이어 N · 계약 M — …` 다음 줄이 `판매자 계좌 …NNNN` 인지 확인 — `판매자 계좌 없음` 이면 ERP 기초 정보 › 판매자 정보를 한 번 저장하고 다음 마감 저장(PRD Q127). 그때까지 T04 송금 안내는 거절됩니다.
@@ -935,7 +935,7 @@ DB · 자격 증명 · MQ 비밀번호 · 인증서는 그대로이고, 새 코�
 4. (STUDIO 를 쓸 때만) `sudo g9crm cred set web`, 수집기 · STUDIO VM 의 `/studio` 접속 정보는 21장의 한 줄씩(0.11.0 에서 이미 했으면 그대로). 웹 게시 인계는 쓸 때만 `sudo g9crm web-posts on`. `sudo g9crm studio pages on` 은 STUDIO · AAA 쪽 변경(PRD Q125) 뒤에만.
 5. 확인: `sudo g9crm status` 의 `[정형 문구] 사용 중 11종 · 승인 대기 0종`(2번 뒤) · `[STUDIO] 웹 시안 MQ …` · `[웹 게시 인계] 꺼짐 — …`(켜기 전이면 정상) · `[ERP 원장]` 아래 `바이어 N · 계약 M — …` 다음 줄 `판매자 계좌 …NNNN`(없으면 PRD Q127).
 
-**v0.10.0 → v0.11.1** (웹 게시 인계 · 웹 시안 · MQ `/studio` 더하기 — STUDIO 시안 브랜치 합침; 0.11.0 은 0.7.1 을 거친 DB 에서 멈추므로 0.11.1 로. **지금은 0.12.1** — 위 'v0.10.x · v0.11.x → v0.12.1'; 0.11.1 이 이미 설치 중일 때만 이 절):
+**v0.10.0 → v0.11.1** (웹 게시 인계 · 웹 시안 · MQ `/studio` 더하기 — STUDIO 시안 브랜치 합침; 0.11.0 은 0.7.1 을 거친 DB 에서 멈추므로 0.11.1 로. **지금은 0.12.2** — 위 'v0.10.x · v0.11.x → v0.12.2'; 0.11.1 이 이미 설치 중일 때만 이 절):
 1. Cloud Shell: 키트 올리기 → 지금과 같은 명령(처음에 붙인 `APPROVERS=` 도 같이)
    ```bash
    rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.11.1.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh

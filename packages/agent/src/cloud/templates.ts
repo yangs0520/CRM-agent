@@ -21,7 +21,7 @@ import { readSeller } from "../erp/buyers.js";
 import { NEWER_RELEASE_SQL, pagePhotos, WEB_PAGE_DAYS } from "../messages/gates.js";
 import { erpCloseDate, TEMPLATE_LANGS, TemplateRepository, type TemplatePurpose, type TemplateVariable } from "../messages/templates.js";
 import type { Db } from "../storage/db.js";
-import { OPEN_BUILD_MS, studioQuietLimitMs, type DraftStatus } from "../storage/web-drafts.js";
+import { inProgressAt, OPEN_BUILD_MS, studioQuietLimitMs, type DraftStatus } from "../storage/web-drafts.js";
 
 export interface CloudTemplate {
   type_id: string;
@@ -170,13 +170,13 @@ export async function buildWebPages(db: Db, now: Date, opts: { customerPages?: b
     : { rows: [] };
   const sentTo = new Map<string, string[]>();
   for (const s of sent) sentTo.set(s.request_id, [...(sentTo.get(s.request_id) ?? []), s.customer_id]);
-  // the drafts STUDIO is on (waiting for data, queued or building) - any request, an admin one too - that have moved within
-  // OPEN_BUILD_MS: each may be a build ahead of a started one in STUDIO's one-at-a-time queue (studioQuietLimitMs)
-  const { rows: busy } = await db.query<{ request_id: string }>(
-    `SELECT request_id FROM crm_web_drafts WHERE status IN ('started', 'data_received') AND updated_at > $1::timestamptz - make_interval(secs => $2)`,
+  // the drafts STUDIO is on - any request, an admin one too - by the admin page's rule (inProgressAt): each may be a build
+  // ahead of a started one in STUDIO's one-at-a-time queue (studioQuietLimitMs)
+  const { rows: busy } = await db.query<{ request_id: string; status: DraftStatus; updated_at: Date | string }>(
+    `SELECT request_id, status, updated_at FROM crm_web_drafts WHERE status IN ('started', 'data_received') AND updated_at > $1::timestamptz - make_interval(secs => $2)`,
     [now.toISOString(), OPEN_BUILD_MS / 1000],
   );
-  const building = new Set(busy.map((b) => b.request_id));
+  const building = new Set(busy.filter((b) => inProgressAt({ status: b.status, updated_at: iso(b.updated_at)! }, now)).map((b) => b.request_id));
   return {
     v: 1,
     generated_at: now.toISOString(),
