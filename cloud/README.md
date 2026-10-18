@@ -57,6 +57,23 @@
 5. `sudo g9crm studio pages on` 은 **STUDIO · AAA 쪽 변경(PRD Q125) 뒤에만** — 그때까지 화면의 [사진 페이지 요청]은 까닭과 함께 꺼져 있는 것이 정상입니다.
 6. 첫 ERP 불러오기 뒤 `sudo g9crm status` 의 `[ERP 원장]` 아래 `바이어 N · 계약 M — …` 다음 줄이 `판매자 계좌 …NNNN` 인지 확인 — `판매자 계좌 없음` 이면 ERP 기초 정보 › 판매자 정보를 한 번 저장하고 다음 마감 저장(PRD Q127). 그때까지 T04 송금 안내는 거절됩니다.
 
+### v0.11.1 — 0.11.0 설치 고침: 0.7.1 을 거친 VM 의 DB 에서 `relation "crm_web_posts" already exists` (2026-10-18)
+
+보고(설치 로그 그대로): 0.9.1 → 0.10.0 은 정상, 0.11.0 은 `== DB 마이그레이션` 에서 `crm: relation "crm_web_posts" already exists` 로 멈춤.
+
+| 원인 | 반영 |
+| --- | --- |
+| 이 VM 의 DB 는 0.8.0 전에 웹 시안 브랜치 키트(0.6.3 또는 0.7.1)를 거쳤고, 같은 표(`crm_web_posts` · `crm_web_drafts`)가 **옛 이름** `007_web_posts` · `008_web_drafts` 로 적용 기록(`crm_schema_migrations`)에 남아 있습니다. 0.11.0 은 그 이름을 모른 채 `012_web_posts` 를 새로 만들려다 멈췄습니다(v0.11.0 절의 "그 브랜치 키트는 설치된 VM 없음" 은 틀린 가정) | `crm migrate` 가 먼저 옛 이름 두 개를 지금 이름(`012_web_posts` · `013_web_drafts`)으로 바꿔 적습니다 — 표 정의(SQL)는 0.6.2 · 0.6.3 부터 지금까지 같아 다시 만들 것이 없습니다. 둘 다 적혀 있으면 옛 줄만 지웁니다. `renamed: 007_web_posts → 012_web_posts, …` 로 알리고, 적용에 실패하면 어느 마이그레이션인지(`마이그레이션 013_web_drafts 적용 실패: …`) 함께 보입니다 |
+| 0.11.0 설치가 멈춘 VM 의 상태 | 코드(`/srv/g9-crm/app`)는 0.11.0 으로 바뀌었지만 서비스 등록 · `.kit_version` 전에 멈춰 서비스는 0.10.0 프로세스 그대로이고, bootstrap 끝 줄은 `crm-버전다름(0.10.0 …)` 입니다. MQ VM 은 CRM 보다 먼저 설치되므로 `/studio` 는 이미 더해졌을 수 있습니다(`sudo g9mq status` 의 `[vhost]` 줄) |
+
+**설치 순서** (0.10.0 에서, 또는 멈춘 0.11.0 에서 — 0.11.0 키트는 쓰지 않습니다): 같은 명령으로 0.11.1 을 한 번. 그 뒤는 v0.11.0 절의 2~4(Apps Script 그대로 · `/studio` 한 줄 명령 2개 · `cred set web`).
+
+```bash
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.11.1.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+```
+
+끝에 `== 완료 — v0.11.1 crm-ok mq-ok`. 설치 로그(`sudo journalctl -u g9-crm-setup -n 40 -o cat`)의 `DB 마이그레이션` 아래에 `renamed: 007_web_posts → 012_web_posts, 008_web_drafts → 013_web_drafts` 와 `schema is up to date` 가 나오면 맞습니다(0.6.2 만 거친 DB 면 `applied: 013_web_drafts` 도).
+
 ### v0.11.0 — v0.10.0(바이어 연동 · Telegram · WhatsApp 연결)과 v0.6.2 · v0.6.3 · v0.7.1(웹 게시 인계 · 웹 시안 — STUDIO 시안 브랜치)을 합침 (2026-10-17)
 
 요청(그대로): "현재 CRM 0.10.0>CRM 0.7.1 설치 가능여부 확인". 답: **0.7.1 은 0.10.0 위에 설치하지 않습니다** — 0.7.1 에는 0.8.0 ~ 0.10.0 의 WhatsApp 번호 연결 · Telegram · 바이어 연동이 없어 그 기능 · 서비스 · 설정이 빠지고, 설치 기록(`.kit_version`)만 뒤로 갑니다. 두 갈래를 합친 **이 판 하나**로 올립니다. 기능은 아래 v0.10.0 ~ v0.8.0 절과 v0.7.1 · v0.6.3 · v0.6.2 절 그대로이고 새 기능은 없습니다. 근거: `PRD.md` v1.31(§3 D25 · R14 + D26 · D27).
@@ -65,20 +82,20 @@
 | --- | --- |
 | v0.10.0 (CRM VM · MQ VM — 지금) | 이 키트로 `bootstrap.sh` 다시 실행(지금과 같은 변수) → 마이그레이션 `012_web_posts` · `013_web_drafts`, MQ VM 에 vhost `/studio` · 계정 `studio`, 서비스 `g9-crm-studio`(MQ 접속 정보가 있으니 바로 켜짐) · `g9-crm-web-posts`(`sudo g9crm cred set web` 뒤)가 더해짐. Apps Script 는 그대로(`crm-0.10.0`) |
 | v0.9.x 이하 | 이 키트로 `bootstrap.sh` → 빠진 마이그레이션을 차례로 모두 적용. Apps Script 는 `crm-0.10.0` 으로 다시 붙여넣기(9장 'v0.9.x → v0.10.0' 의 2~4 도) |
-| v0.7.1 · v0.6.x (STUDIO 시안 브랜치 키트 — 설치된 VM 없음) | 올라가지 않음 — 그 DB 의 웹 표 마이그레이션은 그때 이름(`007_web_posts` · `008_web_drafts`)이라 이 판의 `012_web_posts` 가 같은 표를 다시 만들다 멈춤. 설치된 VM 이 없어 받아들이지 않음(PRD Q106). 키트 0.12.0 은 이런 DB 에서 아무것도 바꾸기 전에 그 이름을 적은 오류로 멈춤 |
+| v0.7.1 · v0.6.x (STUDIO 시안 브랜치 키트 — 이 VM 이 0.8.0 전에 거친 판, v0.11.1 절) | 이 키트로 `bootstrap.sh` → `008_wa_onboarding` ~ `011_buyers` 가 더해짐(`012` · `013` · `/studio` 는 그대로). Apps Script 는 `crm-0.10.0` 으로 |
 
-- **마이그레이션 번호:** STUDIO 시안 브랜치의 `007_web_posts` · `008_web_drafts` 는 0.10.0 줄의 `007_deals` · `008_wa_onboarding` 과 번호가 겹쳐 **`012_web_posts` · `013_web_drafts`** 로 바꿨습니다(그 브랜치의 키트 0.6.2 · 0.6.3 · 0.7.1 은 어느 VM 에도 설치된 적이 없어 바꿀 수 있는 번호). 적용 기록은 이름 전체로 남으므로 어느 판에서 올리든 없는 것만 더해집니다.
+- **마이그레이션 번호:** STUDIO 시안 브랜치의 `007_web_posts` · `008_web_drafts` 는 0.10.0 줄의 `007_deals` · `008_wa_onboarding` 과 번호가 겹쳐 **`012_web_posts` · `013_web_drafts`** 로 바꿨습니다(그 브랜치의 키트가 설치된 VM 이 없다고 보았으나 틀렸음 — v0.11.1 이 옛 이름을 알아봅니다). 적용 기록은 이름 전체로 남으므로 어느 판에서 올리든 없는 것만 더해집니다.
 - **PRD 번호:** 그 브랜치의 D23 · D24 → **D26 · D27**, Q79~Q88 → **Q113~Q122**, v1.20 · v1.21 → **v1.30 · v1.31**. 0.10.0 줄의 D23 ~ D25 · R11 ~ R14 · Q79 ~ Q112 · v1.20 ~ v1.29 는 그대로.
 - **STUDIO · 수집기의 MQ 접속 정보:** STUDIO VM 의 `g9mq cred export studio | … g9studio cred import-mq` 와 수집기의 `g9mq cred export aaa | … g9 cred import-mq` 는 **이 판을 MQ VM 에 설치한 뒤**에만 됩니다(0.10.0 의 `g9-mq` 에는 `/studio` 가 없어 "MQ 접속 정보 형식이 아닙니다" 로 끝남 — Catalogue-STUDIO `docs/INSTALL_2026-10-12.html` §4.7). bootstrap 끝에 그 한 줄 명령 2개가 나옵니다.
-- 끝 줄: `== 완료 — v0.11.0 crm-ok mq-ok`.
+- 끝 줄: `== 완료 — v0.11.1 crm-ok mq-ok`.
 
-**설치 · 업데이트 순서** (0.10.0 에서 — 9장 'v0.10.0 → v0.11.0' · 20장 · 21장):
+**설치 · 업데이트 순서** (0.10.0 에서 — 9장 'v0.10.0 → v0.11.1' · 20장 · 21장):
 
-1. Cloud Shell: 지금과 같은 명령으로 0.11.0(처음에 붙인 `APPROVERS=` 도 같이)
+1. Cloud Shell: 지금과 같은 명령으로 0.11.1(처음에 붙인 `APPROVERS=` 도 같이)
    ```bash
-   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.11.0.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.11.1.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
    ```
-   PC 에서는 `g9crm-install.ps1`(버전이 가장 높은 키트 — 0.11.0). 끝에 `== 완료 — v0.11.0 crm-ok mq-ok` 와 `MQ /studio` 의 한 줄 명령 2개.
+   PC 에서는 `g9crm-install.ps1`(버전이 가장 높은 키트 — 0.11.1). 끝에 `== 완료 — v0.11.1 crm-ok mq-ok` 와 `MQ /studio` 의 한 줄 명령 2개.
 2. Apps Script: 바꿀 것 없음(`crm-0.10.0` 그대로).
 3. Cloud Shell: 끝에 나온 한 줄 명령 2개를 각각 실행 — 수집기 VM(`aaa`) · STUDIO VM(`studio`)에 `/studio` 접속 정보를 넣음(STUDIO VM 은 그 뒤 `sudo g9studio check`).
 4. CRM VM: `sudo g9crm status` 의 `[웹 시안]` 줄(MQ `/studio` 연결) → 웹 플랫폼이 배포되어 있으면 `sudo g9crm cred set web`(웹 함수 주소 · `CRM_WEBHOOK_SECRET` — 20장) → `sudo g9crm web-sync` → 관리 화면 **웹 시안**(21장)에서 첫 요청.
@@ -865,12 +882,12 @@ DB · 자격 증명 · MQ 비밀번호 · 인증서는 그대로이고, 코드�
 4. (STUDIO 를 쓸 때만) `sudo g9crm cred set web`, 수집기 · STUDIO VM 의 `/studio` 접속 정보는 21장의 한 줄씩(0.11.0 에서 이미 했으면 그대로). 웹 게시 인계는 쓸 때만 `sudo g9crm web-posts on`. `sudo g9crm studio pages on` 은 STUDIO · AAA 쪽 변경(PRD Q125) 뒤에만.
 5. 확인: `sudo g9crm status` 의 `[정형 문구] 사용 중 11종 · 승인 대기 0종`(2번 뒤) · `[STUDIO] 웹 시안 MQ …` · `[웹 게시 인계] 꺼짐 — …`(켜기 전이면 정상) · `[ERP 원장]` 아래 `바이어 N · 계약 M — …` 다음 줄 `판매자 계좌 …NNNN`(없으면 PRD Q127).
 
-**v0.10.0 → v0.11.0** (웹 게시 인계 · 웹 시안 · MQ `/studio` 더하기 — STUDIO 시안 브랜치 합침):
+**v0.10.0 → v0.11.1** (웹 게시 인계 · 웹 시안 · MQ `/studio` 더하기 — STUDIO 시안 브랜치 합침; 0.11.0 은 0.7.1 을 거친 DB 에서 멈추므로 0.11.1 로):
 1. Cloud Shell: 키트 올리기 → 지금과 같은 명령(처음에 붙인 `APPROVERS=` 도 같이)
    ```bash
-   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.11.0.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.11.1.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
    ```
-   PC 에서는 `g9crm-install.ps1`(버전이 가장 높은 키트 — 0.11.0). 끝에 `== 완료 — v0.11.0 crm-ok mq-ok`. 마이그레이션 `012_web_posts` · `013_web_drafts` 가 더해지고, 있는 `g9-mq` 에 vhost `/studio` · 계정 `studio`(기존 vhost · 계정 · 비밀번호 · 큐 · 메시지는 그대로)가 더해지며, CRM 의 `mq.env` 에 `/studio` 주소가 들어가 `g9-crm-studio` 가 켜집니다.
+   PC 에서는 `g9crm-install.ps1`(버전이 가장 높은 키트 — 0.11.1). 끝에 `== 완료 — v0.11.1 crm-ok mq-ok`. 마이그레이션 `012_web_posts` · `013_web_drafts` 가 더해지고, 있는 `g9-mq` 에 vhost `/studio` · 계정 `studio`(기존 vhost · 계정 · 비밀번호 · 큐 · 메시지는 그대로)가 더해지며, CRM 의 `mq.env` 에 `/studio` 주소가 들어가 `g9-crm-studio` 가 켜집니다.
 2. Apps Script: 바꿀 것 없음(`crm-0.10.0` 그대로).
 3. 끝에 나온 한 줄 명령 2개(수집기 `aaa` · STUDIO VM `studio` 의 `/studio` 접속 정보)를 Cloud Shell 에서 각각 실행 → STUDIO VM 에서 `sudo g9studio check`.
 4. 웹 플랫폼이 배포되어 있으면 `sudo g9crm cred set web`(20장) → `sudo g9crm web-sync` · `sudo g9crm status`(`[웹 게시 인계]` · `[웹 시안]`) → 관리 화면 **웹 시안**(21장).

@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync, cpSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";
-import { AdminInputError, CrmRepository, importWorkspace, migrate, MigrationLineError, MIGRATIONS, openPglite, parseOfferMarkup, SettingsStore, type Db } from "../src/storage/index.js";
+import { AdminInputError, CrmRepository, importWorkspace, LEGACY_VERSIONS, migrate, MigrationLineError, MIGRATIONS, openPglite, parseOfferMarkup, renameLegacyMigrations, SettingsStore, type Db } from "../src/storage/index.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 
 let db: Db;
@@ -37,32 +37,30 @@ describe("migrations", () => {
     }
   });
 
-  it("stop before any change on a database of the web line's own kits (007_web_posts · 008_web_drafts) or the unreleased kit011-i build (+ 012_templates), with a clear error", async () => {
-    const base = MIGRATIONS.slice(0, 7); // 001_init … 007_deals
-    const webLine = [{ version: "007_web_posts", sql: MIGRATIONS[11]!.sql }, { version: "008_web_drafts", sql: MIGRATIONS[12]!.sql }];
-    const cases = [
-      { db: "web line 0.7.1", applied: [...base, ...webLine], extra: [] as string[], names: "007_web_posts, 008_web_drafts" },
-      { db: "kit011-i", applied: [...base, ...MIGRATIONS.slice(7, 11), ...webLine], extra: ["012_templates"], names: "007_web_posts, 008_web_drafts, 012_templates" },
-    ];
+  it("stop before any change (no rename either) on a database of the unreleased kit011-i build (012_templates), with a clear error", async () => {
+    // kit011-i: 001 … 011, the web line's 007_web_posts · 008_web_drafts after them, and its own 012_templates
+    const kit011i = [...MIGRATIONS.slice(0, 11), { version: "007_web_posts", sql: MIGRATIONS[11]!.sql }, { version: "008_web_drafts", sql: MIGRATIONS[12]!.sql }];
     const versions = async (d: Db) => (await d.query<{ version: string }>("SELECT version FROM crm_schema_migrations ORDER BY version")).rows.map((r) => r.version);
     const tables = async (d: Db) => (await d.query<{ t: string }>("SELECT table_name AS t FROM information_schema.tables WHERE table_schema = 'public' ORDER BY 1")).rows.map((r) => r.t);
-    for (const c of cases) {
-      const old = await openPglite();
-      try {
-        await migrate(old, c.applied);
-        for (const v of c.extra) await old.query("INSERT INTO crm_schema_migrations (version) VALUES ($1)", [v]);
-        const before = { versions: await versions(old), tables: await tables(old) };
-        const err = await migrate(old).then(() => null, (e: unknown) => e);
-        expect([c.db, err]).toEqual([c.db, expect.any(MigrationLineError)]);
-        expect((err as MigrationLineError).versions.join(", ")).toBe(c.names);
-        expect((err as Error).message).toContain(`적용되어 있습니다: ${c.names} — `);
+    const old = await openPglite();
+    try {
+      await migrate(old, kit011i);
+      await old.query("INSERT INTO crm_schema_migrations (version) VALUES ('012_templates')");
+      const before = { versions: await versions(old), tables: await tables(old) };
+      expect(before.versions).toEqual(expect.arrayContaining(["007_web_posts", "008_web_drafts", "012_templates"]));
+      // migrate() and `crm migrate`'s renameLegacyMigrations() both stop before the rename
+      for (const run of [() => migrate(old), () => renameLegacyMigrations(old)]) {
+        const err = await run().then(() => null, (e: unknown) => e);
+        expect(err).toEqual(expect.any(MigrationLineError));
+        expect((err as MigrationLineError).versions).toEqual(["012_templates"]);
+        expect((err as Error).message).toContain("적용되어 있습니다: 012_templates — 배포하지 않은 개발판(kit011-i");
         expect((err as Error).message).toContain("아무것도 바꾸지 않고 멈췄습니다");
-        // nothing applied: no 008 … 011 on the 0.7.1 database, no crm_templates, the same tables
+        // nothing applied or renamed: 007_web_posts · 008_web_drafts still recorded, no crm_templates, the same tables
         expect({ versions: await versions(old), tables: await tables(old) }).toEqual(before);
-        expect(before.tables).not.toContain("crm_templates");
-      } finally {
-        await old.close();
       }
+      expect(before.tables).not.toContain("crm_templates");
+    } finally {
+      await old.close();
     }
   });
 
@@ -120,6 +118,58 @@ describe("migrations", () => {
       } finally {
         await old.close();
       }
+    }
+  });
+
+  it("recognises the names kits 0.6.2–0.7.1 recorded (007_web_posts · 008_web_drafts): the rows are renamed to 012 · 013 and the tables are not created again", async () => {
+    expect(LEGACY_VERSIONS).toEqual({ "007_web_posts": "012_web_posts", "008_web_drafts": "013_web_drafts" });
+    const versions = async (d: Db) => (await d.query<{ version: string }>("SELECT version FROM crm_schema_migrations ORDER BY version")).rows.map((r) => r.version);
+    const all = MIGRATIONS.map((m) => m.version).sort();
+    // the owner's VM: 0.7.1 (001 … 007_deals + 007_web_posts + 008_web_drafts), then 0.8.0 … 0.10.0 (008 … 011) - the
+    // tables exist, the record holds the old names; 0.11.0 stopped here with `relation "crm_web_posts" already exists`
+    const vm = await openPglite();
+    try {
+      await migrate(vm);
+      await vm.exec("UPDATE crm_schema_migrations SET version = '007_web_posts' WHERE version = '012_web_posts'; UPDATE crm_schema_migrations SET version = '008_web_drafts' WHERE version = '013_web_drafts'");
+      expect(await migrate(vm)).toEqual([]);
+      expect(await versions(vm)).toEqual(all);
+      expect(await renameLegacyMigrations(vm)).toEqual([]);
+      // the rename is reported once, by whoever asks first
+      await vm.exec("UPDATE crm_schema_migrations SET version = '007_web_posts' WHERE version = '012_web_posts'");
+      expect(await renameLegacyMigrations(vm)).toEqual([["007_web_posts", "012_web_posts"]]);
+      expect(await versions(vm)).toEqual(all);
+    } finally {
+      await vm.close();
+    }
+    // a 0.6.2 database (web posts only): the old row is renamed and the web drafts migration is the one applied
+    const posts = await openPglite();
+    try {
+      await migrate(posts, MIGRATIONS.filter((m) => !["013_web_drafts", "014_templates"].includes(m.version)));
+      await posts.exec("UPDATE crm_schema_migrations SET version = '007_web_posts' WHERE version = '012_web_posts'");
+      expect(await migrate(posts)).toEqual(["013_web_drafts", "014_templates"]);
+      expect(await versions(posts)).toEqual(all);
+    } finally {
+      await posts.close();
+    }
+    // both names recorded (a record edited by hand): the old row goes, nothing is applied
+    const both = await openPglite();
+    try {
+      await migrate(both);
+      await both.exec("INSERT INTO crm_schema_migrations (version) VALUES ('008_web_drafts')");
+      expect(await renameLegacyMigrations(both)).toEqual([["008_web_drafts", "013_web_drafts"]]);
+      expect(await migrate(both)).toEqual([]);
+      expect(await versions(both)).toEqual(all);
+    } finally {
+      await both.close();
+    }
+    // a table that exists without any record (neither name) still stops the install, naming the migration
+    const stray = await openPglite();
+    try {
+      await migrate(stray, MIGRATIONS.filter((m) => !["013_web_drafts", "014_templates"].includes(m.version)));
+      await stray.exec("CREATE TABLE crm_web_drafts (request_id text PRIMARY KEY)");
+      await expect(migrate(stray)).rejects.toThrow(/^마이그레이션 013_web_drafts 적용 실패: .*crm_web_drafts.* already exists/u);
+    } finally {
+      await stray.close();
     }
   });
 });

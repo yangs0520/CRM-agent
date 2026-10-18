@@ -1,7 +1,8 @@
 /**
  * CRM schema (PRD §3 D5: PostgreSQL dedicated to the CRM). Applied in order, each
  * in one transaction under an advisory lock; applied versions are recorded in
- * crm_schema_migrations. Never edit a released migration - add the next one.
+ * crm_schema_migrations. Never edit a released migration - add the next one. A migration released under another
+ * name is renamed in the record (LEGACY_VERSIONS), never applied twice.
  */
 import type { Db } from "./db.js";
 
@@ -690,7 +691,8 @@ ALTER TABLE crm_dispatches
 CREATE INDEX crm_dispatches_send ON crm_dispatches (next_send_at) WHERE send_state IN ('queued', 'sending');
 `,
   },
-  // The web line (web posts hand-off, web drafts; kits 0.6.2 / 0.7.1 of branch claude/web-posts-handoff, never installed)
+  // The web line (web posts hand-off, web drafts; kits 0.6.2 · 0.6.3 · 0.7.1 of branch claude/web-posts-handoff, which
+  // recorded them as 007_web_posts / 008_web_drafts - the owner's g9-crm ran one before 0.8.0, see LEGACY_VERSIONS)
   // joined the 0.10.0 line in kit 0.11.0 (PR #2, c5a3a49) as 012_web_posts / 013_web_drafts after 011_buyers. Their SQL
   // stays exactly as 0.11.0 applied it; kit 0.12.0's changes to those tables are in 014_templates.
   {
@@ -830,36 +832,78 @@ ALTER TABLE crm_web_posts ADD CONSTRAINT crm_web_posts_state_check
 ];
 
 /**
- * Versions this line never applies, recorded by databases it cannot bring up to date: the web line's own kits 0.6.2 ·
- * 0.6.3 · 0.7.1 (branch claude/web-posts-handoff before PR #2, never installed - PRD Q106) named the web tables
- * 007_web_posts · 008_web_drafts, and the unreleased kit011-i build added 012_templates on top. Such a database has
- * crm_web_posts already, so 012_web_posts would stop at CREATE TABLE after 008 … 011 were applied.
+ * The names an earlier kit recorded for the same migrations. Kits 0.6.2 · 0.6.3 · 0.7.1 (the web drafts branch) applied
+ * the web posts and web drafts tables as 007_web_posts and 008_web_drafts; kit 0.11.0 renamed them to 012 · 013 (the
+ * base's 007_deals … 011_buyers took the numbers in between). The SQL never changed, so a database that carries the old
+ * names already has the tables: migrate() renames the rows instead of creating the tables again (the owner's 0.11.0
+ * install stopped with `relation "crm_web_posts" already exists` on a VM that had run 0.7.1 before 0.8.0).
  */
-export const FOREIGN_MIGRATIONS: readonly string[] = ["007_web_posts", "008_web_drafts", "012_templates"];
+export const LEGACY_VERSIONS: Readonly<Record<string, string>> = { "007_web_posts": "012_web_posts", "008_web_drafts": "013_web_drafts" };
 
-/** The database carries FOREIGN_MIGRATIONS: nothing was applied. */
+/**
+ * Versions no released kit applied and this line cannot bring up to date: 012_templates is the name the unreleased
+ * kit011-i build (this branch's first 0.11.0, before PR #2's 0.11.0 took 012 · 013) recorded for an earlier form of
+ * what kit 0.12.0 applies as 014_templates - its SQL differs, so 014_templates would stop at CREATE TABLE crm_templates.
+ * The web line's own names 007_web_posts · 008_web_drafts are not here: kits 0.6.2 · 0.6.3 · 0.7.1 were installed (the
+ * owner's g9-crm), their tables are the same as 012 · 013, and renameLegacyMigrations() renames those rows.
+ */
+export const FOREIGN_MIGRATIONS: readonly string[] = ["012_templates"];
+
+/** The database carries FOREIGN_MIGRATIONS: nothing was applied or renamed. */
 export class MigrationLineError extends Error {
   constructor(readonly versions: readonly string[]) {
     super(
-      `이 DB 에는 이 키트가 올릴 수 없는 마이그레이션이 적용되어 있습니다: ${versions.join(", ")} — STUDIO 시안 브랜치의 키트 0.6.2 · 0.6.3 · 0.7.1(설치하지 않은 판, PRD Q106) 또는 배포하지 않은 개발판이 만든 DB 입니다. ` +
+      `이 DB 에는 이 키트가 올릴 수 없는 마이그레이션이 적용되어 있습니다: ${versions.join(", ")} — 배포하지 않은 개발판(kit011-i, 정형 문구 표를 012_templates 로 적은 판)이 만든 DB 입니다. ` +
         "아무것도 바꾸지 않고 멈췄습니다. 그 판을 설치하기 전의 백업으로 DB 를 되돌린 뒤 다시 실행하거나, 이 DB 를 그대로 둔 채 개발 쪽에 알려 주세요.",
     );
     this.name = "MigrationLineError";
   }
 }
 
-/** Apply pending migrations; returns the versions applied now. Throws MigrationLineError, before any change, on a database of another line. */
+const SCHEMA_TABLE = "CREATE TABLE IF NOT EXISTS crm_schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())";
+
+/**
+ * Rename the recorded LEGACY_VERSIONS to their current names (an old row whose current name is recorded as well is
+ * dropped); returns the [old, current] pairs changed. migrate() runs it first; `crm migrate` runs it to say what it did.
+ * Throws MigrationLineError, before any change, on a database that carries FOREIGN_MIGRATIONS.
+ */
+export async function renameLegacyMigrations(db: Db): Promise<Array<[string, string]>> {
+  await db.exec(SCHEMA_TABLE);
+  return db.transaction(async (tx) => {
+    await tx.query("SELECT pg_advisory_xact_lock(hashtext('crm_schema_migrations'))");
+    const foreign = await tx.query<{ version: string }>("SELECT version FROM crm_schema_migrations WHERE version = ANY($1::text[]) ORDER BY version", [[...FOREIGN_MIGRATIONS]]);
+    if (foreign.rows.length) throw new MigrationLineError(foreign.rows.map((r) => r.version));
+    const renamed: Array<[string, string]> = [];
+    for (const [old, current] of Object.entries(LEGACY_VERSIONS)) {
+      const has = await tx.query("SELECT 1 FROM crm_schema_migrations WHERE version = $1", [old]);
+      if (!has.rows.length) continue;
+      const dup = await tx.query("SELECT 1 FROM crm_schema_migrations WHERE version = $1", [current]);
+      if (dup.rows.length) await tx.query("DELETE FROM crm_schema_migrations WHERE version = $1", [old]);
+      else await tx.query("UPDATE crm_schema_migrations SET version = $2 WHERE version = $1", [old, current]);
+      renamed.push([old, current]);
+    }
+    return renamed;
+  });
+}
+
+/**
+ * Apply pending migrations (after renaming legacy version names); returns the versions applied now. Throws
+ * MigrationLineError, before any change, on a database of another line.
+ */
 export async function migrate(db: Db, migrations: readonly Migration[] = MIGRATIONS): Promise<string[]> {
-  await db.exec("CREATE TABLE IF NOT EXISTS crm_schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())");
-  const foreign = await db.query<{ version: string }>("SELECT version FROM crm_schema_migrations WHERE version = ANY($1::text[]) ORDER BY version", [[...FOREIGN_MIGRATIONS]]);
-  if (foreign.rows.length) throw new MigrationLineError(foreign.rows.map((r) => r.version));
+  await renameLegacyMigrations(db);
   const applied: string[] = [];
   for (const m of migrations) {
     const done = await db.transaction(async (tx) => {
       await tx.query("SELECT pg_advisory_xact_lock(hashtext('crm_schema_migrations'))");
       const seen = await tx.query("SELECT 1 FROM crm_schema_migrations WHERE version = $1", [m.version]);
       if (seen.rows.length) return false;
-      await tx.exec(m.sql);
+      try {
+        await tx.exec(m.sql);
+      } catch (e) {
+        // which migration failed, and the database's own reason (the usual one: a table made under another name)
+        throw new Error(`마이그레이션 ${m.version} 적용 실패: ${(e as Error).message}`, { cause: e });
+      }
       await tx.query("INSERT INTO crm_schema_migrations (version) VALUES ($1)", [m.version]);
       return true;
     });
