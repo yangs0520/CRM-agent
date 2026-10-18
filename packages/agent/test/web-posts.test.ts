@@ -5,7 +5,7 @@
  * approval mode), the consent re-check of a dispatch without an inquiry, the approval screens and `crm web-posts`.
  * Synthetic customers (+1555010xxxx numbers) and invented posts only; test secrets only.
  */
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -688,7 +688,8 @@ describe("crm web-posts", () => {
       await new MessageRepository(pg).addConsent({ customer_id: "C1", channel: "whatsapp", purpose: "marketing", status: "granted", method: "test", evidence: "wamid.cli-1", recorded_by: "test", at: "2026-10-01T00:00:00Z" });
       await pg.close();
       web.addPost({ id: "p1" });
-      const env = { CRM_WEB_FUNCTIONS_URL: web.base, CRM_WEBHOOK_SECRET: SECRET };
+      const on = { CRM_WEB_POSTS_HANDOFF: "on" };
+      const env = { ...on, CRM_WEB_FUNCTIONS_URL: web.base, CRM_WEBHOOK_SECRET: SECRET };
       expect(await main(["--pglite", join(dir, "db"), "web-posts", "--once"], env)).toBe(0);
       expect(out.at(-1)).toBe("web-posts site=g9-promo fetched=1 invalid=0 new=1 dispatches=1 approved=0 auto_rejected=0 skipped=0 reported=1 report_errors=0 final=0 waiting=1 outbox=ok");
       expect(web.results()).toEqual([{ siteId: SITE, postId: "p1", status: "accepted", recipients: 1, note: "queued 1 WhatsApp dispatches (waiting for approval in the CRM)" }]);
@@ -696,15 +697,15 @@ describe("crm web-posts", () => {
       const file = join(dir, "crm-webhook-secret");
       writeFileSync(file, ` ${SECRET} \r\n`, { mode: 0o600 });
       web.failNext = [503, 503, 503];
-      expect(await main(["--pglite", join(dir, "db"), "web-posts", "--once", "--site", SITE], { CRM_WEB_FUNCTIONS_URL: web.base, CRM_WEBHOOK_SECRET_FILE: file })).toBe(1);
+      expect(await main(["--pglite", join(dir, "db"), "web-posts", "--once", "--site", SITE], { ...on, CRM_WEB_FUNCTIONS_URL: web.base, CRM_WEBHOOK_SECRET_FILE: file })).toBe(1);
       expect(out.at(-1)).toContain("outbox=HTTP 503");
       // signed with the value trimmed on every side, as the web verifies (crmSecret() trims its Secret Manager value)
-      expect(await main(["--pglite", join(dir, "db"), "web-posts", "--once", "--site", SITE], { CRM_WEB_FUNCTIONS_URL: web.base, CRM_WEBHOOK_SECRET_FILE: file })).toBe(0);
+      expect(await main(["--pglite", join(dir, "db"), "web-posts", "--once", "--site", SITE], { ...on, CRM_WEB_FUNCTIONS_URL: web.base, CRM_WEBHOOK_SECRET_FILE: file })).toBe(0);
       expect(out.at(-1)).toContain("outbox=ok");
       // settings are refused by name
       const refused: Array<[Record<string, string>, string[], string]> = [
-        [{}, [], "CRM_WEB_FUNCTIONS_URL is not set"],
-        [{ CRM_WEB_FUNCTIONS_URL: web.base }, [], "CRM_WEBHOOK_SECRET is not set"],
+        [on, [], "CRM_WEB_FUNCTIONS_URL is not set"],
+        [{ ...on, CRM_WEB_FUNCTIONS_URL: web.base }, [], "CRM_WEBHOOK_SECRET is not set"],
         [{ ...env, CRM_WEBHOOK_SECRET: "short-test-secret" }, [], "CRM_WEBHOOK_SECRET is shorter than 32 characters"],
         [{ ...env, CRM_WEB_FUNCTIONS_URL: "http://203.0.113.1/" }, [], "CRM_WEB_FUNCTIONS_URL must be https"],
         [{ ...env, CRM_WEB_POSTS_APPROVAL: "auto" }, [], "CRM_WEB_POSTS_APPROVAL must be crm or web-key"],
@@ -717,6 +718,19 @@ describe("crm web-posts", () => {
         expect(await main(["--pglite", join(dir, "db"), "web-posts", "--once", ...args], e), message).toBe(2);
         expect(err.join("\n"), message).toContain(message);
       }
+      // the switch (kit 0.12.1 review): without CRM_WEB_POSTS_HANDOFF=on - a web.env of the web line's kits (0.6.2-0.7.1)
+      // has no such line - nothing runs: no database opened (no migration), no call to the web
+      const calls = web.calls.length;
+      const { CRM_WEB_POSTS_HANDOFF: _switch, ...noSwitch } = env;
+      for (const [e, what] of [[noSwitch, "no switch"], [{ ...env, CRM_WEB_POSTS_HANDOFF: "off" }, "off"], [{ ...env, CRM_WEB_POSTS_HANDOFF: "yes" }, "yes"]] as const) {
+        err.length = 0;
+        const fresh = join(dir, `db-${what.replace(/ /gu, "-")}`);
+        expect(await main(["--pglite", fresh, "web-posts", "--once"], e), what).toBe(2);
+        expect(await main(["--pglite", fresh, "web-posts", "--interval", "60"], e), what).toBe(2);
+        expect(err, what).toEqual(Array(2).fill("crm: 웹 게시 인계가 꺼져 있습니다 — CRM_WEB_POSTS_HANDOFF=on 이 아님(켜기: sudo g9crm web-posts on). 아무것도 하지 않았습니다"));
+        expect(existsSync(fresh), what).toBe(false);
+      }
+      expect(web.calls).toHaveLength(calls);
       for (const line of [...out, ...err]) expect(line).not.toContain(SECRET);
       expect(web.calls.every((c) => c.signature === "ok" || c.signature === "-")).toBe(true);
     } finally {

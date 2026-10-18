@@ -10,7 +10,8 @@
 #         g9-crm-tg-user(회사 Telegram 계정 MTProto — 연락처 · 승인한 메시지 발송)는 sudo g9crm cred set tg-user 뒤에 켜짐
 #         g9-crm-web-posts(웹 게시 인계)는 웹 함수 주소 · CRM_WEBHOOK_SECRET 을 넣은 뒤(sudo g9crm cred set web) sudo g9crm
 #           web-posts on 일 때만 켜짐 — cred set web 만으로는(STUDIO 사진 페이지 승인) 꺼진 채, 다시 실행해도 그 설정 그대로
-#           (키트 0.11.0 — PR #2 — 에서 cred set web 으로 켜진 것은 켜진 채: web.env 에 CRM_WEB_POSTS_HANDOFF=on 을 더함)
+#           (스위치 줄이 없는 web.env: 지난 설치가 0.11.x — PR #2 — 면 켜진 그대로 CRM_WEB_POSTS_HANDOFF=on, 그 밖 —
+#           웹 갈래 0.6.2~0.7.1 의 cred set web — 은 off 를 더함; crm web-posts 는 스위치가 on 이 아니면 돌지 않음)
 #         g9-crm-studio(웹 시안 — MQ /studio)는 MQ 접속 정보가 들어올 때(bootstrap 의 g9crm cred import-mq) 켜짐
 # 설정 파일 중 /etc/g9-crm/erp.env(ERP 마감 원장 Google Drive 폴더 — sudo g9crm erp drive) · tg-send.env(Telegram 발송 —
 #   sudo g9crm tg send on|off) · studio-pages.env(고객 사진 페이지 — sudo g9crm studio pages on|off, 없으면 꺼짐)는 다시
@@ -284,8 +285,9 @@ drop_native_prebuilds() {  # dir
 }
 
 # Code: prebuilt dist + package-lock from the kit, production dependencies only; root-owned so the services cannot change
-# it, and readable by every account that runs it (the services, g9crm and the Telegram session commands).
-install_app() {
+# it, and readable by every account that runs it (the services, g9crm and the Telegram session commands). Built next to
+# the running code ($APP.new): the database migration runs from there (migrate_staged) before swap_app puts it in place.
+stage_app() {
   say "코드 설치 (npm ci --omit=dev)"
   local new="$APP.new" p
   rm -rf "$new"; mkdir -p "$new"
@@ -299,9 +301,23 @@ install_app() {
       npm ci --omit=dev --ignore-scripts --no-audit --no-fund --update-notifier=false --loglevel=error >/dev/null )
   drop_native_prebuilds "$new"
   chown -R root:root "$new"; chmod -R go-w,a+rX "$new"
+}
+
+# `crm migrate` from the staged code (kit 0.12.1 review). Until it has succeeded the code in $APP stays the one that
+# matches the database: a migration that stops (as 0.11.0's and 0.12.0's did on a VM that had run the web line's kits)
+# leaves the services, their restarts and every g9crm command on the old code - not on new code that stops at its own
+# migrate() - and no service restarting meanwhile (Restart=on-failure) runs the new migrations before this, so the setup
+# log shows its `renamed:` / `applied:` lines.
+migrate_staged() {
+  local APP="$APP.new"
+  run_crm_as_service_user migrate
+}
+
+# The staged code in place of the running one; the services keep their processes until install_units restarts them.
+swap_app() {
   rm -rf "$APP.old"
   [ -d "$APP" ] && mv "$APP" "$APP.old"
-  mv "$new" "$APP"
+  mv "$APP.new" "$APP"
   rm -rf "$APP.old"
 }
 
@@ -504,13 +520,24 @@ install_units() {
     systemctl disable --now g9-crm-tg-worker >/dev/null 2>&1 || true
   fi
   # web release hand-off (PRD §3 D26): on only after `g9crm web-posts on` (CRM_WEB_POSTS_HANDOFF=on in web.env, kept
-  # by every run); `cred set web` alone - the STUDIO page approval on the admin screen - leaves it off. A web.env of
-  # kit 0.11.0 (PR #2) has no switch line: there `cred set web` turned the hand-off on, so it stays on - the line is
-  # added (the file otherwise as it is, root 0600) and `g9crm web-posts off` turns it off as usual
+  # by every run); `cred set web` alone - the STUDIO page approval on the admin screen - leaves it off. A web.env with no
+  # switch line is older than kit 0.12.0, and the line is added (the file otherwise as it is, root 0600): when the last
+  # install was a 0.11.x (PR #2 - .kit_version), the hand-off ran there (`cred set web` and every 0.11.x install turned
+  # it on whenever web.env existed), so it stays on; any other - the web line's kits 0.6.2-0.7.1 wrote it before 0.8.0,
+  # and 0.8.0-0.10.0 never ran the hand-off (a stopped 0.11.0 or 0.12.0 left .kit_version as it was) - waits for a
+  # person's `g9crm web-posts on` (kit 0.12.1 review). `crm web-posts` itself refuses without the switch on.
   if [ -s "$CREDS/web.env" ] && ! grep -q '^CRM_WEB_POSTS_HANDOFF=' "$CREDS/web.env"; then
+    local before
+    before="$(head -n 1 "$CRM_ROOT/.kit_version" 2>/dev/null | tr -cd '0-9.' || true)"
     if [ -n "$(tail -c1 "$CREDS/web.env")" ]; then echo >>"$CREDS/web.env"; fi
-    echo 'CRM_WEB_POSTS_HANDOFF=on' >>"$CREDS/web.env"
-    echo "웹 게시 인계: 키트 0.11.0 에서 켜져 있던 그대로 켜 둡니다 (끄기: sudo g9crm web-posts off)"
+    case "$before" in
+      0.11.*)
+        echo 'CRM_WEB_POSTS_HANDOFF=on' >>"$CREDS/web.env"
+        echo "웹 게시 인계: 키트 $before 에서 켜져 있던 그대로 켜 둡니다 (끄기: sudo g9crm web-posts off)" ;;
+      *)
+        echo 'CRM_WEB_POSTS_HANDOFF=off' >>"$CREDS/web.env"
+        echo "웹 게시 인계: web.env 가 키트 0.11 전(웹 갈래 0.6.2~0.7.1 의 cred set web — 지난 설치 ${before:-기록 없음})의 것이라 꺼 둡니다 (켜기: sudo g9crm web-posts on)" ;;
+    esac
   fi
   if [ -s "$CREDS/web.env" ] && grep -qx 'CRM_WEB_POSTS_HANDOFF=on' "$CREDS/web.env"; then
     systemctl enable g9-crm-web-posts >/dev/null 2>&1
@@ -590,11 +617,12 @@ main() {
   ensure_service_user
   ensure_database
   install_node
-  install_app
+  stage_app
   remember_public_url
   write_env
   say "DB 마이그레이션"
-  run_crm_as_service_user migrate
+  migrate_staged
+  swap_app
   grant_ingest
   seed_templates
   migrate_wa_creds

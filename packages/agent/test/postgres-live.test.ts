@@ -80,6 +80,7 @@ describe.skipIf(why !== null)(`live PostgreSQL (${why ?? BIN})`, () => {
   let dir = "";
   let data = "";
   let db: Db | null = null;
+  let base = "";
   let started = false;
 
   beforeAll(async () => {
@@ -98,10 +99,11 @@ describe.skipIf(why !== null)(`live PostgreSQL (${why ?? BIN})`, () => {
     const port = await freePort();
     run("pg_ctl", ["-D", data, "-l", join(dir, "server.log"), "-w", "-t", "60", "-o", `-p ${port} -k ${dir} -c listen_addresses=127.0.0.1 -c fsync=off`, "start"]);
     started = true;
-    const admin = pgDb(`postgresql://crm_test@127.0.0.1:${port}/postgres`, { max: 1 });
+    base = `postgresql://crm_test@127.0.0.1:${port}`;
+    const admin = pgDb(`${base}/postgres`, { max: 1 });
     await admin.query("CREATE DATABASE crm");
     await admin.close();
-    db = pgDb(`postgresql://crm_test@127.0.0.1:${port}/crm`, { max: 4 });
+    db = pgDb(`${base}/crm`, { max: 4 });
   }, 120_000);
 
   afterAll(async () => {
@@ -118,6 +120,34 @@ describe.skipIf(why !== null)(`live PostgreSQL (${why ?? BIN})`, () => {
     const ext = await db!.query<{ extname: string }>("SELECT extname FROM pg_extension WHERE extname = 'vector'");
     expect(ext.rows).toHaveLength(1);
   });
+
+  it("several processes migrating an empty database at once (the services right after a fresh install): no error, each migration applied once - the record table is created under the advisory lock", async () => {
+    // kit 0.12.1 review (F3): CREATE TABLE IF NOT EXISTS crm_schema_migrations ran before the lock, and concurrent first
+    // runs failed with `duplicate key value violates unique constraint "pg_type_typname_nsp_index"` or `relation
+    // "crm_schema_migrations" already exists` (6 at once: 11 of 15 rounds). PGlite runs one query at a time - only a
+    // real server shows it.
+    const admin = pgDb(`${base}/postgres`, { max: 1 });
+    try {
+      for (let round = 1; round <= 4; round++) {
+        const name = `crm_race_${round}`;
+        await admin.query(`CREATE DATABASE ${name}`);
+        const pools = Array.from({ length: 8 }, () => pgDb(`${base}/${name}`, { max: 1 }));
+        try {
+          const results = await Promise.allSettled(pools.map((p) => migrate(p)));
+          expect(results.flatMap((r) => (r.status === "rejected" ? [`round ${round}: ${(r.reason as Error).message}`] : []))).toEqual([]);
+          const applied = results.flatMap((r) => (r.status === "fulfilled" ? r.value : []));
+          expect(applied.sort()).toEqual(MIGRATIONS.map((m) => m.version).sort());
+          const recorded = await pools[0]!.query<{ version: string }>("SELECT version FROM crm_schema_migrations ORDER BY version");
+          expect(recorded.rows.map((r) => r.version)).toEqual(MIGRATIONS.map((m) => m.version).sort());
+        } finally {
+          await Promise.all(pools.map((p) => p.close()));
+        }
+        await admin.query(`DROP DATABASE ${name}`);
+      }
+    } finally {
+      await admin.close();
+    }
+  }, 120_000);
 
   it("stores and reads customers, vectors, dispatches, the outbox and messages through node-postgres", async () => {
     const crm = new CrmRepository(db!);

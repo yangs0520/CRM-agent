@@ -17,10 +17,13 @@
 
 | 바뀐 것 | 반영 |
 | --- | --- |
-| 옛 이름 받아들이기 (0.11.1 그대로) | `crm migrate` 가 먼저 적용 기록의 `007_web_posts` → `012_web_posts`, `008_web_drafts` → `013_web_drafts` 로 고쳐 적고(새 이름이 이미 있으면 옛 줄만 지움) 설치 로그에 `renamed: …` 한 줄, 그 뒤 빠진 것만 적용 — 표는 다시 만들지 않음(0.5.0 · 0.5.2 · 0.6.3 · 0.7.1 의 표 정의는 `012` · `013` 과 주석만 다름 — 대조함). 그래도 실패하는 마이그레이션은 이름과 함께(`마이그레이션 <판> 적용 실패: …`) |
+| 옛 이름 받아들이기 (0.11.1 그대로) | `crm migrate` 가 먼저 적용 기록의 `007_web_posts` → `012_web_posts`, `008_web_drafts` → `013_web_drafts` 로 고쳐 적고(새 이름이 이미 있으면 옛 줄만 지움) 설치 로그에 `renamed: …` 한 줄, 그 뒤 빠진 것만 적용 — 표는 다시 만들지 않음(0.6.2 · 0.6.3 · 0.7.1 — 웹 갈래의 그때 번호 0.5.0~0.5.2 포함 — 의 표 정의는 `012` · `013` 과 주석만 다름 — 대조함). 그래도 실패하는 마이그레이션은 이름과 함께(`마이그레이션 <판> 적용 실패: …`) |
 | 0.12.0 의 멈춤 검사 | 이제 `012_templates`(배포하지 않은 개발판 kit011-i 의 이름 — 그 표 정의는 `014_templates` 와 다름)만 거절. 이름 바꾸기보다 먼저 봐서 그런 DB 는 아무것도 바뀌지 않음 |
 | `014_templates` | 옛 키트가 만든 `crm_web_posts` 에서도 상태 검사(`crm_web_posts_state_check` — 이름이 같음)를 바꿔 `customer-page` 를 받음 — 0.6.3 · 0.7.1 의 실제 SQL 로 만든 표에서 확인 |
 | 시험 (`storage.test.ts`) | 사용자 VM 모양(0.7.1 · 0.6.3 → 0.10.0, 웹 게시 · 준비된 시안이 든 DB) → 두 이름 바꿈 · `014_templates` 만 · 줄 그대로 · `customer-page` 받음 / 0.11.1 이 이미 바꾼 DB → `014_templates` 만 / `012_templates` 가 적힌 DB → 멈춤 · 아무것도 안 바뀜 / 옛 이름과 새 이름이 둘 다 → 옛 줄 지움 |
+| 마이그레이션은 새 코드로, 바꿔 놓기 전에 (출시 전 검토) | 설치가 새 코드를 `/srv/g9-crm/app.new` 에 만들고 **그 코드로** `crm migrate` 를 돌린 뒤에만 `app` 과 바꿉니다. 마이그레이션이 멈추면 코드 · 서비스 · `g9crm` 은 DB 와 맞는 옛 코드 그대로입니다(0.11.0 · 0.12.0 은 새 코드를 먼저 놓고 멈춰, 다시 시작하는 서비스가 모두 그 오류로 멈췄음). 0.7.1 이 켜 둔 채 30초마다 다시 시작하던 서비스(`g9-crm-studio` · `g9-crm-web-posts`)가 설치보다 먼저 새 마이그레이션을 돌리는 일도 없어 설치 로그에 `renamed:` · `applied:` 가 나옵니다 |
+| 웹 게시 인계 스위치 (출시 전 검토) | `crm web-posts` 는 `web.env` 의 `CRM_WEB_POSTS_HANDOFF=on` 이 아니면 DB · 웹에 닿기 전에 멈춤(exit 2). 스위치 줄이 없는 `web.env` 는 지난 설치(`.kit_version`)가 0.11.x 면 켜진 그대로 `on`, 그 밖 — 웹 갈래 0.6.2~0.7.1 의 `cred set web` 이 쓴 것(0.8.0~0.10.0 은 인계를 돌리지 않았고, 멈춘 0.11.0 · 0.12.0 은 `.kit_version` 을 0.10.0 으로 둠) — 은 `off` 를 더해 꺼 둠. 둘 다 설치 로그에 한 줄(아래) |
+| 그 밖 (출시 전 검토) | 빈 DB 에 여러 프로세스가 한꺼번에 처음 돌 때 적용 기록 표(`crm_schema_migrations`)도 잠금 안에서 만듦(0.10.0 부터 있던 것 — 사용자 VM 과는 무관) · PC 의 `g9crm-install.ps1` 은 0.11.0 · 0.12.0 을 고르지도 `-Kit` 로 받지도 않음(대신 0.11.1 · 0.12.1) · DB 올리기 길(웹 갈래 0.7.1 · 0.6.3 · 0.6.2 → 0.8.0 ~ 0.10.0 → 멈춘 0.11.0 → 0.12.1, 0.11.1 을 먼저 거친 길도)을 PGlite · PostgreSQL 16 에서 돌려 표 · 열 · 제약 · 색인이 새로 설치한 DB 와 같음을 확인 |
 | Apps Script | 바뀐 것 없음 — `GS_VERSION` 은 `crm-0.12.0` 그대로 |
 
 **설치** (사용자 VM — 0.10.0 · 멈춘 0.11.0 · 0.11.1 · 멈춘 0.12.0 어느 상태에서든; **0.12.0 키트는 쓰지 않습니다**): 같은 명령을 0.12.1 키트로 한 번(처음에 붙인 `APPROVERS=` 도 같이). 그 뒤는 아래 v0.12.0 절의 2~6(정형 문구 승인 · Apps Script `crm-0.12.0` 붙여넣기 · …).
@@ -29,7 +32,11 @@
 rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.1.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
 ```
 
-끝에 `== 완료 — v0.12.1 crm-ok mq-ok`. 설치 로그(`sudo journalctl -u g9-crm-setup -n 40 -o cat`)의 `DB 마이그레이션` 아래: 0.11.1 을 거치지 않았으면 `renamed: 007_web_posts → 012_web_posts, 008_web_drafts → 013_web_drafts …` 다음 `applied: 014_templates`, 0.11.1 을 설치했으면 `applied: 014_templates` 만. PC 의 `g9crm-install.ps1` 은 폴더에 0.12.0 이 같이 있어도 0.12.1 을 고릅니다. 0.12.0 을 이미 실행해 위 오류로 멈췄어도 DB 는 바뀌지 않았으니 0.12.1 을 같은 명령으로 실행하면 됩니다.
+끝에 `== 완료 — v0.12.1 crm-ok mq-ok`. 설치 로그(`sudo journalctl -u g9-crm-setup -n 40 -o cat`)의 `DB 마이그레이션` 아래: 0.11.1 을 거치지 않았으면 `renamed: 007_web_posts → 012_web_posts, 008_web_drafts → 013_web_drafts …` 다음 `applied: 014_templates`, 0.11.1 을 설치했으면 `applied: 014_templates` 만. `applied:` 대신 `schema is up to date` 여도 맞습니다(멈춘 0.12.0 이 남긴 서비스가 그 사이 `014_templates` 를 먼저 적용한 경우) — 확인: `sudo -u postgres psql -d crm -Atc "select version from crm_schema_migrations order by 1"` 에 `012_web_posts` · `013_web_drafts` · `014_templates` 가 있고 `007_web_posts` · `008_web_drafts` 가 없으면 됩니다. PC 의 `g9crm-install.ps1` 은 0.11.0 · 0.12.0 을 고르지도 받지도 않습니다(폴더에 같이 있으면 '쓰지 않는 키트' 로 알림).
+
+**웹 게시 인계(설치 전에 볼 것).** 사용자 VM 은 0.8.0 전에 웹 갈래 키트(0.6.2 ~ 0.7.1)의 `sudo g9crm cred set web` 으로 `/srv/g9-crm/.creds/web.env` 를 썼을 수 있습니다(있는지: `sudo ls -l /srv/g9-crm/.creds/web.env`). 그 파일이 있으면 설치 로그에 한 줄이 나옵니다 — `웹 게시 인계: web.env 가 키트 0.11 전(…)의 것이라 꺼 둡니다 (켜기: sudo g9crm web-posts on)` 는 0.10.0 · 멈춘 0.11.0 에서 바로 올린 경우(꺼 둠), `웹 게시 인계: 키트 0.11.1 에서 켜져 있던 그대로 켜 둡니다 (끄기: sudo g9crm web-posts off)` 는 0.11.1 을 거친 경우입니다 — 0.11.1 은 `web.env` 가 있으면 인계를 늘 켜므로, 그 파일이 웹 갈래 키트의 것이어도 0.11.1 동안 웹이 공개한 WhatsApp 게시를 발송 승인 대기열로 받았고(보낸 것은 없음 — 발송 꺼짐) 0.12.1 도 켜진 채 둡니다. 설치 뒤 `sudo g9crm status` 의 `[웹 게시 인계]` 를 보고, 쓰지 않으면 `sudo g9crm web-posts off`(쓰려면 `on`).
+
+**0.12.0 을 실행해 멈춘 VM.** DB 는 바뀌지 않았으니 0.12.1 을 같은 명령으로 실행하면 됩니다. 그때까지의 상태는 0.11.0 이 멈춘 VM 과 같습니다(아래 v0.11.1 절): 코드(`/srv/g9-crm/app`)는 0.12.0 으로 바뀌었지만 서비스 등록 · `.kit_version` 전에 멈춰 서비스는 옛 프로세스 그대로이고, bootstrap 끝 줄은 `crm-버전다름(…)` 이며, 0.12.1 을 설치할 때까지 새로 시작하는 crm 프로세스(다시 시작한 서비스 · DB 를 여는 `sudo g9crm` 명령)는 `이 DB 에는 이 키트가 올릴 수 없는 마이그레이션이 적용되어 있습니다: 007_web_posts, 008_web_drafts` 로 멈춥니다. 0.12.1 부터는 마이그레이션이 멈추면 코드를 바꾸지 않습니다(위 표).
 
 ### v0.12.0 — 정형 문구 · STUDIO 사진 페이지 링크 (2026-10-17 결정 — 아래 v0.11.0 위에; 설치는 0.12.1 키트로 — 위 절)
 
@@ -70,7 +77,7 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.1.tgz && WEBHOOK_MODE=cloudrun AAA
    ```bash
    rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.1.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
    ```
-   PC 에서는 `g9crm-install.ps1`(버전이 가장 높은 키트 — 0.12.1). 끝에 `== 완료 — v0.12.1 crm-ok mq-ok` 와 `STUDIO 사진 페이지(웹 시안 — MQ /studio): …` · `정형 문구(키트 0.12.0): v1 초안(ko · en)이 승인 대기로 들어갑니다 — …` 줄(web.env 가 없으면 `웹 함수 연결(선택 — …)` 줄도). DB 에 `014_templates` 가 더해집니다(0.10.x 에서 올라오면 `012_web_posts` · `013_web_drafts` 도 — 기존 자료는 그대로; 웹 표가 옛 이름으로 적힌 DB 는 이름만 바꿈 — 위 v0.12.1 절). 0.11.0 에서 `sudo g9crm cred set web` 으로 웹 게시 인계를 켜 둔 VM 이면 설치 로그에 `웹 게시 인계: 키트 0.11.0 에서 켜져 있던 그대로 켜 둡니다 (끄기: sudo g9crm web-posts off)` 가 나옵니다. **`web.env` 가 있는 0.11.0 VM 은 인계 서비스를 `systemctl` 로 꺼 두었어도 켜집니다**(0.11.0 도 설치를 다시 하면 켰음) — 쓰지 않으면 설치 뒤 `sudo g9crm web-posts off`.
+   PC 에서는 `g9crm-install.ps1`(버전이 가장 높은 키트 — 0.12.1). 끝에 `== 완료 — v0.12.1 crm-ok mq-ok` 와 `STUDIO 사진 페이지(웹 시안 — MQ /studio): …` · `정형 문구(키트 0.12.0): v1 초안(ko · en)이 승인 대기로 들어갑니다 — …` 줄(web.env 가 없으면 `웹 함수 연결(선택 — …)` 줄도). DB 에 `014_templates` 가 더해집니다(0.10.x 에서 올라오면 `012_web_posts` · `013_web_drafts` 도 — 기존 자료는 그대로; 웹 표가 옛 이름으로 적힌 DB 는 이름만 바꿈 — 위 v0.12.1 절). 0.11.x 에서 웹 게시 인계를 켜 둔 VM(0.11.x 는 `web.env` 가 있으면 늘 켬)이면 설치 로그에 `웹 게시 인계: 키트 0.11.1 에서 켜져 있던 그대로 켜 둡니다 (끄기: sudo g9crm web-posts off)`(판 번호는 지난 설치) 가 나옵니다. **`web.env` 가 있는 0.11.x VM 은 인계 서비스를 `systemctl` 로 꺼 두었어도 켜집니다**(0.11.x 도 설치를 다시 하면 켰음) — 쓰지 않으면 설치 뒤 `sudo g9crm web-posts off`. 0.10.x 에서 올라오는데 `web.env` 가 있으면(웹 갈래 키트 0.6.2~0.7.1 의 것) 꺼 두고 그렇게 알립니다(위 v0.12.1 절).
 2. CRM VM: `sudo g9crm templates` → v1 문구(ko · en)와 변수를 읽음 → `sudo g9crm templates approve all`(또는 `sudo g9crm templates approve T03` 처럼 유형마다) — 승인하는 사람 이름을 물음. 승인한 유형만 화면 [정형 문구]에 나옵니다. 고칠 문구가 있으면 승인하지 말고 알려 주세요(다음 판 v2).
 3. Apps Script: `Code.gs`(`GS_VERSION = 'crm-0.12.0'`) · `Index.html` 을 새 판으로 바꿔 붙여넣기 — **`Code.gs` 맨 위 `BUCKET` 줄은 지금 값 그대로**(`g9-crm-data-g9auto`) → 저장 → **배포 관리 → 연필 → 버전: 새 버전 → 배포**(주소 그대로). 확인: `…/exec?diag` 에 `crm-0.12.0` · `templates.json` · `web_pages.json`.
 4. (STUDIO 를 쓸 때만) `sudo g9crm cred set web` — 웹 함수 주소 · `CRM_WEBHOOK_SECRET`(관리 화면 '웹 시안'의 승인키 승인에 씀). MQ `/studio` 접속 정보는 1번의 bootstrap 이 CRM VM 에 옮김(`cred import-mq` — 손으로 하지 않음), 수집기 · STUDIO VM 에는 21장의 Cloud Shell 한 줄씩(0.11.0 에서 이미 했으면 그대로). 웹 게시 인계까지 쓸 때만 그 뒤 `sudo g9crm web-posts on`(20장).
@@ -86,7 +93,7 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.1.tgz && WEBHOOK_MODE=cloudrun AAA
 | 이 VM 의 DB 는 0.8.0 전에 웹 시안 브랜치 키트(0.6.3 또는 0.7.1)를 거쳤고, 같은 표(`crm_web_posts` · `crm_web_drafts`)가 **옛 이름** `007_web_posts` · `008_web_drafts` 로 적용 기록(`crm_schema_migrations`)에 남아 있습니다. 0.11.0 은 그 이름을 모른 채 `012_web_posts` 를 새로 만들려다 멈췄습니다(v0.11.0 절의 "그 브랜치 키트는 설치된 VM 없음" 은 틀린 가정) | `crm migrate` 가 먼저 옛 이름 두 개를 지금 이름(`012_web_posts` · `013_web_drafts`)으로 바꿔 적습니다 — 표 정의(SQL)는 0.6.2 · 0.6.3 부터 지금까지 같아 다시 만들 것이 없습니다. 둘 다 적혀 있으면 옛 줄만 지웁니다. `renamed: 007_web_posts → 012_web_posts, …` 로 알리고, 적용에 실패하면 어느 마이그레이션인지(`마이그레이션 013_web_drafts 적용 실패: …`) 함께 보입니다 |
 | 0.11.0 설치가 멈춘 VM 의 상태 | 코드(`/srv/g9-crm/app`)는 0.11.0 으로 바뀌었지만 서비스 등록 · `.kit_version` 전에 멈춰 서비스는 0.10.0 프로세스 그대로이고, bootstrap 끝 줄은 `crm-버전다름(0.10.0 …)` 입니다. MQ VM 은 CRM 보다 먼저 설치되므로 `/studio` 는 이미 더해졌을 수 있습니다(`sudo g9mq status` 의 `[vhost]` 줄) |
 
-**설치 순서** (0.10.0 에서, 또는 멈춘 0.11.0 에서 — 0.11.0 키트는 쓰지 않습니다): 같은 명령으로 0.11.1 을 한 번. 그 뒤는 v0.11.0 절의 2~4(Apps Script 그대로 · `/studio` 한 줄 명령 2개 · `cred set web`).
+**설치 순서** (0.10.0 에서, 또는 멈춘 0.11.0 에서 — 0.11.0 키트는 쓰지 않습니다; **지금은 0.12.1** — 맨 위 v0.12.1 절, 0.11.1 이 이미 설치 중일 때만 이 절): 같은 명령으로 0.11.1 을 한 번. 그 뒤는 v0.11.0 절의 2~4(Apps Script 그대로 · `/studio` 한 줄 명령 2개 · `cred set web`).
 
 ```bash
 rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.11.1.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
@@ -109,7 +116,7 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.11.1.tgz && WEBHOOK_MODE=cloudrun AAA
 - **STUDIO · 수집기의 MQ 접속 정보:** STUDIO VM 의 `g9mq cred export studio | … g9studio cred import-mq` 와 수집기의 `g9mq cred export aaa | … g9 cred import-mq` 는 **이 판을 MQ VM 에 설치한 뒤**에만 됩니다(0.10.0 의 `g9-mq` 에는 `/studio` 가 없어 "MQ 접속 정보 형식이 아닙니다" 로 끝남 — Catalogue-STUDIO `docs/INSTALL_2026-10-12.html` §4.7). bootstrap 끝에 그 한 줄 명령 2개가 나옵니다.
 - 끝 줄: `== 완료 — v0.11.1 crm-ok mq-ok`.
 
-**설치 · 업데이트 순서** (0.10.0 에서 — 9장 'v0.10.0 → v0.11.1' · 20장 · 21장):
+**설치 · 업데이트 순서** (0.10.0 에서 — 9장 'v0.10.0 → v0.11.1' · 20장 · 21장; **지금은 0.12.1** — 맨 위 v0.12.1 · v0.12.0 절과 9장 'v0.10.x · v0.11.x → v0.12.1', 0.11.1 이 이미 설치 중일 때만 이 순서):
 
 1. Cloud Shell: 지금과 같은 명령으로 0.11.1(처음에 붙인 `APPROVERS=` 도 같이)
    ```bash
@@ -294,7 +301,7 @@ Apps Script 는 그대로(`crm-0.7.0`).
 | v0.6.3 · v0.6.2 | 이 키트로 `bootstrap.sh` 다시 실행 → 마이그레이션 `007_deals` 가 더해짐. Apps Script 는 새 판(`crm-0.7.0`)으로 다시 붙여넣기 |
 | v0.6.1 이하 · 처음 | 이 키트로 `bootstrap.sh`(2장) |
 
-- **마이그레이션 번호(그때):** `007_deals`(v0.7.0)와 `007_web_posts`(v0.6.2 — 이 브랜치의 그때 이름)는 두 갈래에서 같은 번호 007 로 나왔고, 이 판은 둘 다 이름 그대로 두었습니다(시험: v0.6.3 DB → `007_deals`, v0.7.0 DB → `007_web_posts` · `008_web_drafts`). 이 판은 어느 VM 에도 설치되지 않았고, 키트 0.11.0 이 브랜치의 두 마이그레이션을 `012_web_posts` · `013_web_drafts` 로 바꿔 0.10.0 에 합쳤습니다(위 v0.11.0 절의 '마이그레이션 번호').
+- **마이그레이션 번호(그때):** `007_deals`(v0.7.0)와 `007_web_posts`(v0.6.2 — 이 브랜치의 그때 이름)는 두 갈래에서 같은 번호 007 로 나왔고, 이 판은 둘 다 이름 그대로 두었습니다(시험: v0.6.3 DB → `007_deals`, v0.7.0 DB → `007_web_posts` · `008_web_drafts`). 사용자 VM 은 0.8.0 전에 이 판(또는 0.6.3)을 거쳤고 — 키트 0.11.0 이 두 마이그레이션을 `012_web_posts` · `013_web_drafts` 로 바꿔 0.10.0 에 합쳤으며(위 v0.11.0 절의 '마이그레이션 번호'), 0.11.1 · 0.12.1 이 옛 이름 줄을 새 이름으로 바꿔 적습니다(v0.11.1 · v0.12.1 절).
 - **v0.6.3 위에 v0.7.0 을 설치하지 않습니다** — v0.7.0 에는 웹 게시 인계 · 웹 시안 코드가 없어 그 기능이 빠집니다. 둘 다 필요하면 이 v0.7.1.
 - 끝 줄: `== 완료 — v0.7.1 crm-ok mq-ok`.
 
@@ -475,7 +482,7 @@ MQ 는 평문 5672 를 닫고 TLS 5671 만 엽니다(TLS 1.2 · 1.3). RabbitMQ �
 | `g9-crm-tg-webhook` | Telegram 웹훅 `crm tg-webhook --host 127.0.0.1 --port 8793` — **자기만의 uid**(`DynamicUser`), DB 계정 `crm_tg_ingest`(수신함에 넣기만), 봇 토큰 없음 | `sudo g9crm cred set telegram` 뒤(v0.9.0) |
 | `g9-crm-tg-worker` | 수신함 → 회사 계정 허용 확인 → 고객 · 메시지 로그 · 문의 · 첨부 `crm tg-worker --interval 5` — 허용한 회사 계정 것만 | `sudo g9crm cred set telegram` 뒤(기록은 `tg allow <사용자 ID>` 뒤) |
 | `g9-crm-tg-user` | 회사 Telegram 계정 세션(MTProto) `crm tg-user --interval 5` — **자기만의 uid**(`DynamicUser`), 연락처를 바이어와 맞춤(맞은 것만 저장) · `TG_SEND_ENABLED=true` 면 승인한 Telegram 발송을 보냄(v0.10.0, 19장) | `sudo g9crm cred set tg-user` 의 `yes` 뒤(세션 파일이 있을 때만) |
-| `g9-crm-web-posts` | (v0.11.0) 웹 게시 인계 `crm web-posts --interval 60` — 웹이 공개한 WhatsApp 게시 → 발송 승인 대기열 → 결과 알림(건수만), 아무것도 보내지 않음(20장) | `sudo g9crm web-posts on` 뒤만(v0.12.0 — `web.env` 의 `CRM_WEB_POSTS_HANDOFF=on`, `cred set web` 만으로는 꺼진 채; 0.11.0 에서 `cred set web` 으로 켜 둔 VM 은 켜진 채) |
+| `g9-crm-web-posts` | (v0.11.0) 웹 게시 인계 `crm web-posts --interval 60` — 웹이 공개한 WhatsApp 게시 → 발송 승인 대기열 → 결과 알림(건수만), 아무것도 보내지 않음(20장) | `sudo g9crm web-posts on` 뒤만(v0.12.0 — `web.env` 의 `CRM_WEB_POSTS_HANDOFF=on`, `cred set web` 만으로는 꺼진 채; 스위치 줄이 없는 `web.env` 는 지난 설치가 0.11.x 면 켜진 채, 그 밖은 꺼 둠 — v0.12.1. 명령도 스위치가 `on` 이 아니면 멈춤) |
 | `g9-crm-studio` | (v0.11.0) 웹 시안 `crm studio events --interval 30` — MQ `/studio` 의 STUDIO 알림 → 시안 상태, 못 보낸 요청 · 배포 알림 다시 보내기(21장). 웹 비밀 값 없음 | MQ 접속 정보(`mq.env`)가 있을 때 — bootstrap 이 옮김 |
 
 웹 게시 인계 · 웹 시안(v0.11.0, 합친 브랜치)은 20장 · 21장, 정형 문구 · 사진 페이지(v0.12.0)는 22장에 흐름이 있습니다. 관리 화면(`g9-crm-admin`)은 v0.11.0 부터 `mq.env` · `web.env` 도 읽습니다(웹 시안 요청 · 승인키 승인).
@@ -889,7 +896,7 @@ Cloud Shell 에 새 키트를 올리고 같은 명령을 실행합니다(승인�
 rm -rf g9-crm-kit && tar xzf g9-crm-kit-v<버전>.tgz && bash g9-crm-kit/cloud/bootstrap.sh
 ```
 
-DB · 자격 증명 · MQ 비밀번호 · 인증서는 그대로이고, 코드를 바꾼 뒤 `crm migrate` 와 서비스 재시작을 합니다. Apps Script 는 `GS_VERSION` 이 바뀐 판에서만 다시 붙여넣습니다(4장 갱신).
+DB · 자격 증명 · MQ 비밀번호 · 인증서는 그대로이고, 새 코드로 `crm migrate` 를 돌린 뒤 코드를 바꾸고 서비스를 다시 시작합니다(0.12.1 부터 — 마이그레이션이 멈추면 코드는 그대로; 0.12.0 까지는 코드를 먼저 바꿈). Apps Script 는 `GS_VERSION` 이 바뀐 판에서만 다시 붙여넣습니다(4장 갱신).
 
 **v0.12.0 → v0.12.1** (마이그레이션 이름 받아들이기 — 맨 위 v0.12.1 절): 같은 명령을 `g9-crm-kit-v0.12.1.tgz` 로. 0.12.0 이 끝까지 설치된 VM(웹 표가 새 이름으로 적힌 DB)에서는 DB 가 바뀌지 않습니다(`schema is up to date`). Apps Script 그대로(`crm-0.12.0`).
 
@@ -898,13 +905,13 @@ DB · 자격 증명 · MQ 비밀번호 · 인증서는 그대로이고, 코드�
    ```bash
    rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.1.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
    ```
-   PC 에서는 `g9crm-install.ps1`(0.8.0 이상 0.13.0 미만 키트 중 가장 높은 판). 0.10.x 에서 올라오면 bootstrap 이 MQ VM 에 vhost `/studio` · 계정 `studio` · 큐를 더하고(있던 vhost · 계정 · 비밀번호 · 큐 · 메시지는 그대로) CRM VM 의 MQ 접속 정보에 `/studio` 를 넣어 `g9-crm-studio` 를 켭니다 — STUDIO 를 아직 쓰지 않아도 이 실행이 필요합니다. 설치가 DB 에 `014_templates`(0.10.x 에서 올라오면 `012_web_posts` · `013_web_drafts` 도)를 더하고 정형 문구 v1 을 승인 대기로 넣습니다. 0.11.0 에서 `cred set web` 으로 켜 둔 웹 게시 인계는 켜진 채(설치가 `web.env` 에 `CRM_WEB_POSTS_HANDOFF=on` 을 더함 — 서비스를 `systemctl` 로 꺼 두었어도 `web.env` 가 있으면 켜짐, 쓰지 않으면 설치 뒤 `sudo g9crm web-posts off`). 웹 표가 옛 이름(`007_web_posts` · `008_web_drafts`)으로 적힌 DB 면 그 앞에 `renamed: …` 한 줄(맨 위 v0.12.1 절). 끝에 `== 완료 — v0.12.1 crm-ok mq-ok` · `STUDIO 사진 페이지(웹 시안 — MQ /studio): …` · `정형 문구(키트 0.12.0): …`.
+   PC 에서는 `g9crm-install.ps1`(0.8.0 이상 0.13.0 미만 키트 중 가장 높은 판). 0.10.x 에서 올라오면 bootstrap 이 MQ VM 에 vhost `/studio` · 계정 `studio` · 큐를 더하고(있던 vhost · 계정 · 비밀번호 · 큐 · 메시지는 그대로) CRM VM 의 MQ 접속 정보에 `/studio` 를 넣어 `g9-crm-studio` 를 켭니다 — STUDIO 를 아직 쓰지 않아도 이 실행이 필요합니다. 설치가 DB 에 `014_templates`(0.10.x 에서 올라오면 `012_web_posts` · `013_web_drafts` 도)를 더하고 정형 문구 v1 을 승인 대기로 넣습니다. 0.11.x 에서 켜져 있던 웹 게시 인계는 켜진 채(지난 설치가 0.11.x 면 설치가 `web.env` 에 `CRM_WEB_POSTS_HANDOFF=on` 을 더함 — 서비스를 `systemctl` 로 꺼 두었어도 `web.env` 가 있으면 켜짐, 쓰지 않으면 설치 뒤 `sudo g9crm web-posts off`); 0.10.x 에서 올라오는데 `web.env` 가 있으면(웹 갈래 0.6.2~0.7.1 의 것) `off` 를 더해 꺼 둠 — 맨 위 v0.12.1 절의 '웹 게시 인계'. 웹 표가 옛 이름(`007_web_posts` · `008_web_drafts`)으로 적힌 DB 면 그 앞에 `renamed: …` 한 줄(맨 위 v0.12.1 절). 끝에 `== 완료 — v0.12.1 crm-ok mq-ok` · `STUDIO 사진 페이지(웹 시안 — MQ /studio): …` · `정형 문구(키트 0.12.0): …`.
 2. CRM VM: `sudo g9crm templates` 로 읽고 `sudo g9crm templates approve all`(또는 유형마다 — 승인하는 사람 이름을 물음).
 3. Apps Script: `Index.html` 과 `Code.gs`(`GS_VERSION = 'crm-0.12.0'`)를 새 판으로 바꿔 붙여넣기 → `BUCKET` 줄은 지금 값(`g9-crm-data-g9auto`) 그대로 → 저장 → **배포 관리 → 연필 → 버전: 새 버전 → 배포**(주소 그대로). 확인: `…/exec?diag` 에 `crm-0.12.0` · `templates.json` · `web_pages.json`.
 4. (STUDIO 를 쓸 때만) `sudo g9crm cred set web`, 수집기 · STUDIO VM 의 `/studio` 접속 정보는 21장의 한 줄씩(0.11.0 에서 이미 했으면 그대로). 웹 게시 인계는 쓸 때만 `sudo g9crm web-posts on`. `sudo g9crm studio pages on` 은 STUDIO · AAA 쪽 변경(PRD Q125) 뒤에만.
 5. 확인: `sudo g9crm status` 의 `[정형 문구] 사용 중 11종 · 승인 대기 0종`(2번 뒤) · `[STUDIO] 웹 시안 MQ …` · `[웹 게시 인계] 꺼짐 — …`(켜기 전이면 정상) · `[ERP 원장]` 아래 `바이어 N · 계약 M — …` 다음 줄 `판매자 계좌 …NNNN`(없으면 PRD Q127).
 
-**v0.10.0 → v0.11.1** (웹 게시 인계 · 웹 시안 · MQ `/studio` 더하기 — STUDIO 시안 브랜치 합침; 0.11.0 은 0.7.1 을 거친 DB 에서 멈추므로 0.11.1 로):
+**v0.10.0 → v0.11.1** (웹 게시 인계 · 웹 시안 · MQ `/studio` 더하기 — STUDIO 시안 브랜치 합침; 0.11.0 은 0.7.1 을 거친 DB 에서 멈추므로 0.11.1 로. **지금은 0.12.1** — 위 'v0.10.x · v0.11.x → v0.12.1'; 0.11.1 이 이미 설치 중일 때만 이 절):
 1. Cloud Shell: 키트 올리기 → 지금과 같은 명령(처음에 붙인 `APPROVERS=` 도 같이)
    ```bash
    rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.11.1.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
@@ -1458,7 +1465,7 @@ g9-crm-tg-user(자기 uid · 5초마다 · 연락처는 6시간마다): 회사 T
 
 웹 플랫폼(Catalogue-STUDIO `web/`, Firebase)은 승인키로 공개한 릴리스를 Facebook · Instagram 에는 직접 올리지만, **WhatsApp 은 고객에게 가는 메시지라 직접 보내지 않고 CRM 에 넘깁니다**(상태 "CRM 으로 넘김"). CRM VM 의 `g9-crm-web-posts` 가 그것을 받아 CRM 의 발송 승인 · 수신 동의 관문을 거치게 합니다. 근거: `PRD.md` §3 D26 · 전송 X6.
 
-**v0.12.0 부터 기본 꺼짐입니다.** `sudo g9crm cred set web`(웹 함수 주소 · 비밀 값)만으로는 켜지지 않고 — 그 값은 21장 STUDIO 사진 페이지의 승인키 승인에도 씀 — 이 장의 인계는 `sudo g9crm web-posts on` 을 해야 켜집니다(`web.env` 의 `CRM_WEB_POSTS_HANDOFF=on`, 설치를 다시 해도 그대로). 0.11.0 에서 `cred set web` 으로 켜 둔 VM 은 0.12.0 설치가 그 줄을 더해 켜진 채 둡니다 — `web.env` 가 있으면 서비스를 `systemctl` 로 꺼 두었어도 켜지므로, 쓰지 않으면 설치 뒤 `sudo g9crm web-posts off`. WhatsApp 발송이 꺼져 있는 동안(`WA_SEND_ENABLED=false`) 켜도 승인 대기열까지만 갑니다.
+**v0.12.0 부터 기본 꺼짐입니다.** `sudo g9crm cred set web`(웹 함수 주소 · 비밀 값)만으로는 켜지지 않고 — 그 값은 21장 STUDIO 사진 페이지의 승인키 승인에도 씀 — 이 장의 인계는 `sudo g9crm web-posts on` 을 해야 켜집니다(`web.env` 의 `CRM_WEB_POSTS_HANDOFF=on`, 설치를 다시 해도 그대로). 스위치 줄이 없는 `web.env` 는 지난 설치가 0.11.x 일 때만 설치가 `on` 을 더해 켜진 채 둡니다(0.11.x 는 `web.env` 가 있으면 늘 켰음) — 서비스를 `systemctl` 로 꺼 두었어도 켜지므로, 쓰지 않으면 설치 뒤 `sudo g9crm web-posts off`. 그 밖(웹 갈래 0.6.2~0.7.1 의 `cred set web` 이 쓴 것)은 `off` 를 더해 꺼 둡니다(v0.12.1). `crm web-posts` 는 이 줄이 `on` 이 아니면 DB · 웹에 닿기 전에 멈춥니다(v0.12.1). WhatsApp 발송이 꺼져 있는 동안(`WA_SEND_ENABLED=false`) 켜도 승인 대기열까지만 갑니다.
 
 ```
 웹 플랫폼 (승인키 승인 → release → WhatsApp 게시 "CRM 으로 넘김")

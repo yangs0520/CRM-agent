@@ -1009,7 +1009,7 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
     }
   });
 
-  it("install_units installs all nine units and turns each service on only with its credential files (Telegram: secret + ingest role, token; the company account: its session, made root-only 0600 - last; web posts: web.env with its switch on, or kit 0.12.0's web.env; web drafts: mq.env)", () => {
+  it("install_units installs all nine units and turns each service on only with its credential files (Telegram: secret + ingest role, token; the company account: its session, made root-only 0600 - last; web posts: web.env with its switch on - a web.env without it stays on after a 0.11.x install only; web drafts: mq.env)", () => {
     const root = tmp("g9-install-units-");
     try {
       const bin = join(root, "bin");
@@ -1065,20 +1065,44 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
       expect(install().slice(-3)).toEqual([...webOff, ...off("g9-crm-tg-user")]);
       writeFileSync(join(creds, "web.env"), "CRM_WEB_FUNCTIONS_URL=https://asia-northeast3-g9test.cloudfunctions.net\nCRM_WEB_POSTS_HANDOFF=on\n");
       expect(install().slice(-4)).toEqual([...on("g9-crm-web-posts"), ...off("g9-crm-studio"), ...off("g9-crm-tg-user")]);
-      // a web.env of kit 0.11.0 (PR #2, c5a3a49) has no switch line - there cred set web turned the hand-off on: it
-      // stays on and the line is added (the rest of the file as it was, a last line without a newline too, 0600); from
-      // then on the line decides (web-posts off -> off)
+      // a web.env without the switch line is older than kit 0.12.0. After a 0.11.x install (.kit_version - PR #2,
+      // c5a3a49, and 0.11.1 turned the hand-off on whenever web.env existed) it stays on and the line is added (the rest
+      // of the file as it was, a last line without a newline too, 0600); from then on the line decides (web-posts off ->
+      // off)
       const v011 = "CRM_WEB_FUNCTIONS_URL=https://asia-northeast3-g9test.cloudfunctions.net\nCRM_WEB_POSTS_APPROVAL=crm";
-      for (const file of [v011, `${v011}\n`]) {
+      const kitVersion = join(root, "srv/.kit_version");
+      for (const [file, before] of [[v011, "0.11.0"], [`${v011}\n`, "0.11.1"]] as const) {
+        writeFileSync(kitVersion, `${before}\n`);
         writeFileSync(join(creds, "web.env"), file, { mode: 0o600 });
         rmSync(join(root, "systemctl.log"), { force: true });
         const r = setupLib("install_units", env);
         expect([r.code, r.stderr]).toEqual([0, ""]);
-        expect(r.stdout).toContain("웹 게시 인계: 키트 0.11.0 에서 켜져 있던 그대로 켜 둡니다 (끄기: sudo g9crm web-posts off)\n");
+        expect(r.stdout).toContain(`웹 게시 인계: 키트 ${before} 에서 켜져 있던 그대로 켜 둡니다 (끄기: sudo g9crm web-posts off)\n`);
         expect(readFileSync(join(root, "systemctl.log"), "utf8").trim().split("\n").slice(-4)).toEqual([...on("g9-crm-web-posts"), ...off("g9-crm-studio"), ...off("g9-crm-tg-user")]);
         expect([readFileSync(join(creds, "web.env"), "utf8"), mode(join(creds, "web.env"))]).toEqual([`${v011}\nCRM_WEB_POSTS_HANDOFF=on\n`, 0o600]);
         expect(install().slice(-4)).toEqual([...on("g9-crm-web-posts"), ...off("g9-crm-studio"), ...off("g9-crm-tg-user")]);
         expect(readFileSync(join(creds, "web.env"), "utf8")).toBe(`${v011}\nCRM_WEB_POSTS_HANDOFF=on\n`);
+      }
+      // kit 0.12.1 review: the owner's VM ran the web line's kit 0.7.1 (or 0.6.2 / 0.6.3) before 0.8.0, whose `cred set
+      // web` wrote web.env (address, secret, CRM_WEB_POSTS_APPROVAL) and whose setup enabled g9-crm-web-posts; 0.8.0 -
+      // 0.10.0 never ran the hand-off, and a stopped 0.11.0 / 0.12.0 left .kit_version at 0.10.0. Such a web.env - or one
+      // with no install record, or any other version - gets the switch off: nothing comes back on without a person's
+      // `g9crm web-posts on`; the unit left enabled by 0.7.1 is turned off
+      const v071 = `CRM_WEB_FUNCTIONS_URL=https://asia-northeast3-g9test.cloudfunctions.net\nCRM_WEBHOOK_SECRET=${"s".repeat(40)}\nCRM_WEB_POSTS_APPROVAL=web-key\n`;
+      for (const before of ["0.10.0", "0.9.1", "0.7.1", "0.12.0", "", null]) {
+        if (before === null) rmSync(kitVersion, { force: true });
+        else writeFileSync(kitVersion, before ? `${before}\n` : "");
+        writeFileSync(join(creds, "web.env"), v071, { mode: 0o600 });
+        rmSync(join(root, "systemctl.log"), { force: true });
+        const r = setupLib("install_units", env);
+        expect([before, r.code, r.stderr]).toEqual([before, 0, ""]);
+        expect(r.stdout).toContain(`웹 게시 인계: web.env 가 키트 0.11 전(웹 갈래 0.6.2~0.7.1 의 cred set web — 지난 설치 ${before || "기록 없음"})의 것이라 꺼 둡니다 (켜기: sudo g9crm web-posts on)\n`);
+        expect(r.stdout).not.toContain("켜져 있던 그대로");
+        expect(readFileSync(join(root, "systemctl.log"), "utf8").trim().split("\n").slice(-3)).toEqual([...webOff, ...off("g9-crm-tg-user")]);
+        expect([readFileSync(join(creds, "web.env"), "utf8"), mode(join(creds, "web.env"))]).toEqual([`${v071}CRM_WEB_POSTS_HANDOFF=off\n`, 0o600]);
+        // the next run: the line decides, nothing is said
+        expect(install().slice(-3)).toEqual([...webOff, ...off("g9-crm-tg-user")]);
+        expect(readFileSync(join(creds, "web.env"), "utf8")).toBe(`${v071}CRM_WEB_POSTS_HANDOFF=off\n`);
       }
       writeFileSync(join(creds, "web.env"), `${v011}\nCRM_WEB_POSTS_HANDOFF=off\n`);
       expect(install().slice(-3)).toEqual([...webOff, ...off("g9-crm-tg-user")]);
@@ -1207,11 +1231,13 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
       const left = execFileSync("find", [root, "-type", "f"], { encoding: "utf8" }).trim().split("\n").map((f) => f.slice(root.length + 1)).sort();
       expect(left).toEqual(kept.slice().sort());
       for (const p of ["node_modules/bufferutil", "node_modules/utf-8-validate", "node_modules/websocket/node_modules/bufferutil"]) expect([p, existsSync(join(root, p, "prebuilds"))]).toEqual([p, false]);
-      // install_app: npm ci, then this, then root-owned and readable by every account (the Telegram session commands' too)
-      const body = readFileSync(SETUP, "utf8").split("\ninstall_app() {\n")[1]!.split("\n}\n")[0]!;
-      const at = ["npm ci --omit=dev --ignore-scripts", 'drop_native_prebuilds "$new"', 'chown -R root:root "$new"; chmod -R go-w,a+rX "$new"', 'mv "$new" "$APP"'].map((s) => body.indexOf(s));
+      // stage_app: npm ci, then this, then root-owned and readable by every account (the Telegram session commands' too);
+      // the code goes in place only in swap_app, after the migration (kit 0.12.1 review)
+      const body = readFileSync(SETUP, "utf8").split("\nstage_app() {\n")[1]!.split("\n}\n")[0]!;
+      const at = ['local new="$APP.new"', "npm ci --omit=dev --ignore-scripts", 'drop_native_prebuilds "$new"', 'chown -R root:root "$new"; chmod -R go-w,a+rX "$new"'].map((s) => body.indexOf(s));
       expect(at.every((x) => x > 0)).toBe(true);
       expect(at).toEqual([...at].sort((a, b) => a - b));
+      expect(body).not.toContain('"$APP"');
       expect(readFileSync(SETUP, "utf8")).toContain('  chmod -R go-w,a+rX "$dir.new"\n');
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -1460,11 +1486,71 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-    // main(): after the migration and the webhook roles' grants, before the services start
+    // main(): after the migration (from the staged code, then the swap) and the webhook roles' grants, before the
+    // services start
     const mainBody = readFileSync(SETUP, "utf8").split("\nmain() {\n")[1]!.split("\n}\n")[0]!;
-    const at = ["run_crm_as_service_user migrate", "grant_ingest", "seed_templates", "install_units"].map((s) => mainBody.indexOf(s));
+    const at = ["migrate_staged", "swap_app", "grant_ingest", "seed_templates", "install_units"].map((s) => mainBody.indexOf(s));
     expect(at.every((x) => x > 0)).toBe(true);
     expect(at).toEqual([...at].sort((a, b) => a - b));
+  });
+
+  it.skipIf(!isRoot)("the migration runs from the staged code before it replaces the running one (kit 0.12.1 review): crm migrate from app.new as the service account with crm.env and db.env only; a migration that stops leaves the running code in place, so the services' restarts and g9crm stay on the code that matches the database", () => {
+    const root = tmp("g9-staged-");
+    try {
+      const etc = join(root, "etc");
+      const srv = join(root, "srv");
+      const creds = join(srv, ".creds");
+      const stub = join(root, "stub");
+      for (const d of [etc, creds, stub, join(root, "opt/node/bin")]) mkdirSync(d, { recursive: true });
+      writeFileSync(join(etc, "crm.env"), "TZ=Asia/Seoul\nTG_SEND_ENABLED=false\n");
+      writeFileSync(join(creds, "db.env"), "CRM_DATABASE_URL=postgresql://crm:made-up@127.0.0.1:5432/crm\n");
+      writeFileSync(join(creds, "tg-token.env"), `TG_BOT_TOKEN=${TG_TOKEN}\n`);
+      // node: the script it runs (which tree), its arguments and the names in its environment; fails while stub/fail exists
+      writeFileSync(
+        join(root, "opt/node/bin/node"),
+        `#!/bin/bash\nprintf '%s\\n' "$*" >> ${stub}/args\n{ env | cut -d= -f1 | sort | tr '\\n' ' '; echo; } >> ${stub}/envs\n` +
+          `[ -e ${stub}/fail ] && { echo 'crm: 마이그레이션 014_templates 적용 실패: relation "crm_templates" already exists' >&2; exit 1; }\necho "applied: 014_templates"\n`,
+      );
+      chmodSync(join(root, "opt/node/bin/node"), 0o755);
+      const tree = (dir: string, version: string) => {
+        mkdirSync(join(dir, "packages/agent/dist"), { recursive: true });
+        writeFileSync(join(dir, "VERSION"), version);
+      };
+      const env = { CRM_ROOT: srv, ETC_DIR: etc, NODE_PREFIX: join(root, "opt"), RUN_AS: "root" };
+      // a stopped migration: the old code stays where the services run it, the staged one stays aside (the next run
+      // builds it again); the setup stops there
+      tree(join(srv, "app"), "old");
+      tree(join(srv, "app.new"), "new");
+      writeFileSync(join(stub, "fail"), "");
+      const failed = setupLib("migrate_staged; swap_app; echo swapped", env);
+      expect([failed.code, failed.stdout]).toEqual([1, ""]);
+      expect(failed.stderr).toContain("마이그레이션 014_templates 적용 실패");
+      expect(readFileSync(join(srv, "app/VERSION"), "utf8")).toBe("old");
+      expect(readFileSync(join(srv, "app.new/VERSION"), "utf8")).toBe("new");
+      expect(readFileSync(join(stub, "args"), "utf8")).toBe(`${join(srv, "app.new/packages/agent/dist/cli.js")} migrate\n`);
+      // it succeeds: then the swap, the staged code in place, nothing left aside
+      rmSync(join(stub, "fail"));
+      rmSync(join(stub, "args"));
+      const ok = setupLib("migrate_staged; swap_app; echo swapped", env);
+      expect([ok.code, ok.stdout, ok.stderr]).toEqual([0, "applied: 014_templates\nswapped\n", ""]);
+      expect(readFileSync(join(stub, "args"), "utf8")).toBe(`${join(srv, "app.new/packages/agent/dist/cli.js")} migrate\n`);
+      expect(readFileSync(join(srv, "app/VERSION"), "utf8")).toBe("new");
+      expect(readdirSync(srv).sort()).toEqual([".creds", "app"]);
+      // the same account and files as every other crm run of the setup (no Telegram token); afterwards crm runs from app
+      const names = readFileSync(join(stub, "envs"), "utf8").trim().split("\n").at(-1)!.trim().split(" ");
+      expect(names).toEqual(expect.arrayContaining(["CRM_DATABASE_URL", "TZ"]));
+      expect(names).not.toContain("TG_BOT_TOKEN");
+      expect(setupLib("run_crm_as_service_user version", env).code).toBe(0);
+      expect(readFileSync(join(stub, "args"), "utf8").trim().split("\n").at(-1)).toBe(`${join(srv, "app/packages/agent/dist/cli.js")} version`);
+      // a first install: no running code yet
+      rmSync(join(srv, "app"), { recursive: true });
+      tree(join(srv, "app.new"), "first");
+      expect(setupLib("migrate_staged; swap_app", env).code).toBe(0);
+      expect(readFileSync(join(srv, "app/VERSION"), "utf8")).toBe("first");
+      expect(readdirSync(srv).sort()).toEqual([".creds", "app"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it.skipIf(!isRoot || !CADDY)("setup_caddy writes the relay or the domain Caddyfile, creates the public folder, and turns off only its own caddy", () => {

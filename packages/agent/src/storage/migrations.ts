@@ -866,11 +866,14 @@ const SCHEMA_TABLE = "CREATE TABLE IF NOT EXISTS crm_schema_migrations (version 
  * Rename the recorded LEGACY_VERSIONS to their current names (an old row whose current name is recorded as well is
  * dropped); returns the [old, current] pairs changed. migrate() runs it first; `crm migrate` runs it to say what it did.
  * Throws MigrationLineError, before any change, on a database that carries FOREIGN_MIGRATIONS.
+ * The record table itself is created under the same advisory lock: several processes starting on an empty database at
+ * once (the services after a fresh install) would otherwise race on CREATE TABLE IF NOT EXISTS (`duplicate key value
+ * violates unique constraint "pg_type_typname_nsp_index"`).
  */
 export async function renameLegacyMigrations(db: Db): Promise<Array<[string, string]>> {
-  await db.exec(SCHEMA_TABLE);
   return db.transaction(async (tx) => {
     await tx.query("SELECT pg_advisory_xact_lock(hashtext('crm_schema_migrations'))");
+    await tx.exec(SCHEMA_TABLE);
     const foreign = await tx.query<{ version: string }>("SELECT version FROM crm_schema_migrations WHERE version = ANY($1::text[]) ORDER BY version", [[...FOREIGN_MIGRATIONS]]);
     if (foreign.rows.length) throw new MigrationLineError(foreign.rows.map((r) => r.version));
     const renamed: Array<[string, string]> = [];

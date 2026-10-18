@@ -19,7 +19,8 @@
 
 .PARAMETER Kit
   키트 파일 경로. 없으면 이 스크립트 폴더 · 현재 폴더 · 다운로드 · 다운로드\G9-cloud 에서 가장 높은 판(0.12.x, 없으면 0.11.x · 0.10.x ·
-  0.9.x · 0.8.x — 글자가 아니라 판 번호로 비교: 0.10.0 > 0.9.10)을 고릅니다.
+  0.9.x · 0.8.x — 글자가 아니라 판 번호로 비교: 0.10.0 > 0.9.10)을 고릅니다. 0.11.0 · 0.12.0 은 고르지도 받지도 않습니다(사용자 VM 의
+  DB 마이그레이션에서 멈추는 판 — 0.11.1 · 0.12.1 로).
 .PARAMETER ExpectedSha256
   받은 키트의 SHA-256(앞 8자 이상). 다르면 멈춥니다.
 .PARAMETER Project
@@ -73,6 +74,9 @@ $KitNameRe = '^g9-crm-kit-v(0\.\d{1,3}\.\d{1,3})\.tgz$'
 # the kits this script installs: 0.8.0 up to (not including) 0.13.0, compared as versions (0.10.0 > 0.9.10), not as text
 $KitMin = [version]'0.8.0'
 $KitBelow = [version]'0.13.0'
+# kits that stop at the DB migration on the owner's VM (its DB recorded the web tables as 007_web_posts · 008_web_drafts
+# before 0.8.0 - cloud/README.md v0.11.1 · v0.12.1): never picked, refused with -Kit, each with the kit that replaces it
+$KitWithdrawn = @{ '0.11.0' = '0.11.1'; '0.12.0' = '0.12.1' }
 $Runner = 'g9crm-install-run.sh'
 $CloudShellUrl = 'https://shell.cloud.google.com/?show=terminal'
 
@@ -147,18 +151,33 @@ function Get-KitVersion([string]$Name) {
   return $v
 }
 
+# the kit that replaces a withdrawn one ($KitWithdrawn), or $null
+function Get-KitReplacement([version]$Version) { return $KitWithdrawn[$Version.ToString()] }
+
+function Get-WithdrawnText([version]$Version) {
+  return "키트 $Version 은 쓰지 않습니다 — 사용자 VM 의 DB(웹 표가 0.8.0 전의 이름 007_web_posts · 008_web_drafts 로 적힘)에서 DB 마이그레이션이 멈춥니다. 키트 $(Get-KitReplacement $Version) 이상으로 하세요(cloud/README.md v0.12.1)"
+}
+
 function Find-Kit {
   if ($Kit) {
     if (-not (Test-Path -LiteralPath $Kit -PathType Leaf)) { throw "키트 파일이 없습니다: $Kit" }
     $item = Get-Item -LiteralPath $Kit
-    if (-not (Get-KitVersion $item.Name)) { throw "키트 파일 이름이 g9-crm-kit-v0.12.<번호>.tgz(또는 0.11.<번호> · 0.10.<번호> · 0.9.<번호> · 0.8.<번호>) 가 아닙니다: $($item.Name) — 브라우저가 '… (1).tgz' 로 저장했으면 이름을 바꾸세요" }
+    $v = Get-KitVersion $item.Name
+    if (-not $v) { throw "키트 파일 이름이 g9-crm-kit-v0.12.<번호>.tgz(또는 0.11.<번호> · 0.10.<번호> · 0.9.<번호> · 0.8.<번호>) 가 아닙니다: $($item.Name) — 브라우저가 '… (1).tgz' 로 저장했으면 이름을 바꾸세요" }
+    if (Get-KitReplacement $v) { throw (Get-WithdrawnText $v) }
     return $item
   }
   $downloads = Join-Path $HOME 'Downloads'
   $dirs = @($PSScriptRoot, (Get-Location).Path, $downloads, (Join-Path $downloads 'G9-cloud')) |
     Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) } | Select-Object -Unique
-  $found = @(foreach ($d in $dirs) { Get-ChildItem -LiteralPath $d -File -ErrorAction SilentlyContinue | Where-Object { Get-KitVersion $_.Name } })
+  $all = @(foreach ($d in $dirs) { Get-ChildItem -LiteralPath $d -File -ErrorAction SilentlyContinue | Where-Object { Get-KitVersion $_.Name } })
+  $withdrawn = @($all | Where-Object { Get-KitReplacement (Get-KitVersion $_.Name) })
+  $found = @($all | Where-Object { -not (Get-KitReplacement (Get-KitVersion $_.Name)) })
+  if ($withdrawn.Count -gt 0) {
+    Write-Note ('쓰지 않는 키트(사용자 VM 에서 DB 마이그레이션이 멈추는 판 — 0.11.0 은 0.11.1, 0.12.0 은 0.12.1 로): ' + (($withdrawn | ForEach-Object { $_.FullName }) -join ', '))
+  }
   if ($found.Count -eq 0) {
+    if ($withdrawn.Count -gt 0) { throw ((Get-WithdrawnText (Get-KitVersion $withdrawn[0].Name)) + ' — 그 키트를 받아 이 폴더에 두거나 -Kit <경로> 로 정하세요') }
     throw ("키트(g9-crm-kit-v0.12.*.tgz)를 찾지 못했습니다 — 찾은 곳: " + ($dirs -join ', ') + ". -Kit <경로> 로 정하세요")
   }
   $sorted = @($found |

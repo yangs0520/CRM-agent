@@ -493,11 +493,11 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     // 0.10.x has no web step, no boilerplate texts nor STUDIO approval
     for (const x of ["7. ", "sudo g9crm templates", "cred set web"]) expect(next(tw.out)).not.toContain(x);
 
-    // 0.11.0 (PR #2): its web step after the 0.10 steps - no boilerplate texts
-    const eleven = stubKit(s.pc, "0.11.0");
+    // 0.11.x (PR #2 - 0.11.1; 0.11.0 itself is withdrawn): its web step after the 0.10 steps - no boilerplate texts
+    const eleven = stubKit(s.pc, "0.11.1");
     const e = s.run(["-Kit", eleven, "-Yes"]);
     expect(e.status).toBe(0);
-    expect(e.out).toContain("== 설치 결과: 성공 (v0.11.0)");
+    expect(e.out).toContain("== 설치 결과: 성공 (v0.11.1)");
     expect(hasStep(e.out) && has(NEW_STEPS, e.out) && has(WEB_STEP_011, e.out)).toBe(true);
     expect(next(e.out).indexOf("7. 웹 게시 인계")).toBeGreaterThan(next(e.out).indexOf("6. (선택) Telegram 회사 계정"));
     for (const x of ["정형 문구", "sudo g9crm templates", "web-posts on", "crm-0.12.0"]) expect(next(e.out)).not.toContain(x);
@@ -505,11 +505,12 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     expect(ew.status).toBe(0);
     expect(has(WEB_STEP_011, ew.out) && !has(STEPS_012, ew.out)).toBe(true);
 
-    // 0.12.0: the boilerplate texts' approval and the web functions (STUDIO page approval) after the 0.10 steps
-    const twelve = stubKit(s.pc, "0.12.0");
+    // 0.12.x (0.12.1; 0.12.0 itself is withdrawn): the boilerplate texts' approval and the web functions (STUDIO page
+    // approval) after the 0.10 steps
+    const twelve = stubKit(s.pc, "0.12.1");
     const z = s.run(["-Kit", twelve, "-Yes"]);
     expect(z.status).toBe(0);
-    expect(z.out).toContain("== 설치 결과: 성공 (v0.12.0)");
+    expect(z.out).toContain("== 설치 결과: 성공 (v0.12.1)");
     expect(hasStep(z.out) && has(NEW_STEPS, z.out) && has(STEPS_012, z.out) && !has(WEB_STEP_011, z.out)).toBe(true);
     expect(next(z.out).indexOf("7. 정형 문구")).toBeGreaterThan(next(z.out).indexOf("6. (선택) Telegram 회사 계정"));
     const zw = s.run(["-Watch"]);
@@ -534,7 +535,7 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     expect(has(WEB_STEP_011, manual10.out) || has(STEPS_012, manual10.out)).toBe(false);
     expect(manual10.out).not.toContain("7. ");
     expect(has(WEB_STEP_011, t.out)).toBe(false);
-    const manual11 = m.run(["-Kit", stubKit(m.pc, "0.11.0")]);
+    const manual11 = m.run(["-Kit", stubKit(m.pc, "0.11.1")]);
     expect(manual11.status).toBe(0);
     expect(hasStep(manual11.out) && has(NEW_STEPS, manual11.out) && has(WEB_STEP_011, manual11.out) && !has(STEPS_012, manual11.out)).toBe(true);
     expect(manual11.out.indexOf("7. 웹 게시 인계")).toBeGreaterThan(manual11.out.indexOf("6. (선택) Telegram 회사 계정"));
@@ -668,7 +669,7 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     expect(b.status).toBe(0);
   });
 
-  it("picks the highest kit next to the script as a version, not as text (0.12.1 over 0.12.0 over 0.11.0 over 0.10.10 over 0.10.0 over 0.9.10 over 0.9.0 over 0.8.10), lists the others, ignores other names and versions (0.13.0 and later too)", () => {
+  it("picks the highest kit next to the script as a version, not as text (0.12.1 over 0.11.1 over 0.10.10 over 0.10.0 over 0.9.10 over 0.9.0 over 0.8.10), lists the others, never picks the withdrawn 0.11.0 · 0.12.0 (listed apart; alone they stop it), ignores other names and versions (0.13.0 and later too)", () => {
     const s = setup({ gcloud: false });
     const here = join(s.d, "here");
     mkdirSync(here);
@@ -701,29 +702,45 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     stubKit(here, "0.10.9");
     stubKit(here, "0.10.10");
     expect(run().stdout).toContain(`== 키트: ${join(here, "g9-crm-kit-v0.10.10.tgz")}`);
+    // the withdrawn kits (they stop at the DB migration on the owner's VM - kit 0.12.1 review): never picked, said apart
+    const WITHDRAWN = "쓰지 않는 키트(사용자 VM 에서 DB 마이그레이션이 멈추는 판 — 0.11.0 은 0.11.1, 0.12.0 은 0.12.1 로): ";
     stubKit(here, "0.11.0");
+    const eleven0 = run().stdout;
+    expect(eleven0).toContain(`== 키트: ${join(here, "g9-crm-kit-v0.10.10.tgz")}`);
+    expect(eleven0).toContain(`${WITHDRAWN}${join(here, "g9-crm-kit-v0.11.0.tgz")}\n`);
+    stubKit(here, "0.11.1");
     const eleven = run().stdout;
-    expect(eleven).toContain(`== 키트: ${join(here, "g9-crm-kit-v0.11.0.tgz")}`);
-    expect(eleven).toContain("프로젝트 g9auto · 키트 v0.11.0");
+    expect(eleven).toContain(`== 키트: ${join(here, "g9-crm-kit-v0.11.1.tgz")}`);
+    expect(eleven).toContain("프로젝트 g9auto · 키트 v0.11.1");
     stubKit(here, "0.12.0");
-    const twelve = run().stdout;
-    expect(twelve).toContain(`== 키트: ${join(here, "g9-crm-kit-v0.12.0.tgz")}`);
-    expect(twelve).toContain("프로젝트 g9auto · 키트 v0.12.0");
-    // kit 0.12.1 (the owner's VM: 0.12.0 must not be installed there) over 0.12.0, which is listed as not used
+    const twelve0 = run().stdout;
+    expect(twelve0).toContain(`== 키트: ${join(here, "g9-crm-kit-v0.11.1.tgz")}`);
+    expect(twelve0).toContain(`${WITHDRAWN}${["0.11.0", "0.12.0"].map((v) => join(here, `g9-crm-kit-v${v}.tgz`)).join(", ")}\n`);
+    // kit 0.12.1 (the owner's VM: 0.12.0 must not be installed there); the withdrawn ones are not among the others
     stubKit(here, "0.12.1");
     const patch = run().stdout;
     expect(patch).toContain(`== 키트: ${join(here, "g9-crm-kit-v0.12.1.tgz")}`);
     expect(patch).toContain("프로젝트 g9auto · 키트 v0.12.1");
-    expect(patch).toContain(`다른 키트(쓰지 않음): ${join(here, "g9-crm-kit-v0.12.0.tgz")}, `);
-    for (const v of ["0.12.1", "0.12.0", "0.11.0", "0.10.0", "0.10.9", "0.10.10"]) rmSync(join(here, `g9-crm-kit-v${v}.tgz`));
+    expect(patch).toContain(`다른 키트(쓰지 않음): ${join(here, "g9-crm-kit-v0.11.1.tgz")}, ${join(here, "g9-crm-kit-v0.10.10.tgz")}, `);
+    expect(patch).toContain(`${WITHDRAWN}${["0.11.0", "0.12.0"].map((v) => join(here, `g9-crm-kit-v${v}.tgz`)).join(", ")}\n`);
+    // only withdrawn kits there: it stops, naming the kit to get instead
+    const alone = join(s.d, "alone");
+    mkdirSync(alone);
+    copyFileSync(SCRIPT, join(alone, "g9crm-install.ps1"));
+    stubKit(alone, "0.12.0");
+    const stopped = spawnSync(PWSH!, ["-NoProfile", "-NonInteractive", "-File", join(alone, "g9crm-install.ps1"), "-Manual"], { cwd: s.home, env: { PATH: join(s.d, "empty"), HOME: join(s.d, "user") }, encoding: "utf8", timeout: 60_000 });
+    expect(stopped.status).toBe(1);
+    expect(stopped.stdout + stopped.stderr).toContain("키트 0.12.0 은 쓰지 않습니다 — 사용자 VM 의 DB(웹 표가 0.8.0 전의 이름 007_web_posts · 008_web_drafts 로 적힘)에서 DB 마이그레이션이 멈춥니다. 키트 0.12.1 이상으로 하세요(cloud/README.md v0.12.1) — 그 키트를 받아 이 폴더에 두거나 -Kit <경로> 로 정하세요");
+    expect(stopped.stdout).not.toContain("== 키트:");
+    for (const v of ["0.12.1", "0.12.0", "0.11.1", "0.11.0", "0.10.0", "0.10.9", "0.10.10"]) rmSync(join(here, `g9-crm-kit-v${v}.tgz`));
     expect(run().stdout).toContain(`== 키트: ${join(here, "g9-crm-kit-v0.9.10.tgz")}`);
     for (const v of ["0.9.0", "0.9.10"]) rmSync(join(here, `g9-crm-kit-v${v}.tgz`));
     expect(run().stdout).toContain(`== 키트: ${join(here, "g9-crm-kit-v0.8.10.tgz")}`);
   });
 
-  it("-Kit takes a 0.12.x, 0.11.x, 0.10.x, 0.9.x or 0.8.x kit name and refuses any other version, before any gcloud call", () => {
+  it("-Kit takes a 0.12.x, 0.11.x, 0.10.x, 0.9.x or 0.8.x kit name and refuses any other version and the withdrawn 0.11.0 · 0.12.0, before any gcloud call", () => {
     const s = setup();
-    for (const v of ["0.9.0", "0.10.0", "0.11.0", "0.12.0", "0.12.1"]) {
+    for (const v of ["0.9.0", "0.10.0", "0.11.1", "0.12.1", "0.12.2"]) {
       const r = s.run(["-Kit", stubKit(s.pc, v), "-Yes"]);
       expect([v, r.status]).toEqual([v, 0]);
       expect(r.out).toContain(`== 설치 결과: 성공 (v${v})`);
@@ -736,6 +753,12 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
       expect([v, bad.status]).toEqual([v, 1]);
       expect(bad.out).toContain(`키트 파일 이름이 g9-crm-kit-v0.12.<번호>.tgz(또는 0.11.<번호> · 0.10.<번호> · 0.9.<번호> · 0.8.<번호>) 가 아닙니다: g9-crm-kit-v${v}.tgz`);
     }
-    expect(s.calls().filter((c) => c.startsWith("cloud-shell"))).toHaveLength(15); // the 0.9.0, 0.10.0, 0.11.0, 0.12.0 and 0.12.1 runs only
+    // kit 0.12.1 review: the kits that stop at the DB migration on the owner's VM, each with the one that replaces it
+    for (const [v, instead] of [["0.11.0", "0.11.1"], ["0.12.0", "0.12.1"]]) {
+      const bad = s.run(["-Kit", stubKit(s.pc, v), "-Yes"]);
+      expect([v, bad.status]).toEqual([v, 1]);
+      expect(bad.out).toContain(`키트 ${v} 은 쓰지 않습니다 — 사용자 VM 의 DB(웹 표가 0.8.0 전의 이름 007_web_posts · 008_web_drafts 로 적힘)에서 DB 마이그레이션이 멈춥니다. 키트 ${instead} 이상으로 하세요(cloud/README.md v0.12.1)`);
+    }
+    expect(s.calls().filter((c) => c.startsWith("cloud-shell"))).toHaveLength(15); // the 0.9.0, 0.10.0, 0.11.1, 0.12.1 and 0.12.2 runs only
   });
 });

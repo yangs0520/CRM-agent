@@ -176,7 +176,8 @@ describe("migrations", () => {
 
   // The owner's g9-crm (kit 0.12.1): it ran the web line's kit 0.6.3 or 0.7.1 before 0.8.0, so its record holds the web
   // tables as 007_web_posts · 008_web_drafts (their DDL is that of 012 · 013 - only the comments differ, compared against
-  // kits 0.5.0 · 0.5.2 · 0.6.3 · 0.7.1), then 008_wa_onboarding … 011_buyers from 0.8.0 … 0.10.0. Kit 0.11.0 stopped there
+  // kits 0.6.2 · 0.6.3 · 0.7.1, the web line's 0.5.0 … 0.5.2 of the time included), then 008_wa_onboarding … 011_buyers
+  // from 0.8.0 … 0.10.0. Kit 0.11.0 stopped there
   // with `relation "crm_web_posts" already exists`; 0.12.0's guard would have stopped it too.
   const LEGACY_WEB = [{ version: "007_web_posts", sql: MIGRATIONS[11]!.sql }, { version: "008_web_drafts", sql: MIGRATIONS[12]!.sql }];
   const OWNER_SHAPES = {

@@ -240,7 +240,8 @@ commands:
                                   (signed POST postResult: accepted / skipped - never sent, there is no sender). Env
                                   CRM_WEB_FUNCTIONS_URL, CRM_WEBHOOK_SECRET(_FILE), CRM_WEB_POSTS_APPROVAL = crm (a person
                                   approves, default) | web-key (the web approval key approves, consent re-checked);
-                                  every 60 s, --once for one pass
+                                  every 60 s, --once for one pass. Only with CRM_WEB_POSTS_HANDOFF=on (web.env - sudo
+                                  g9crm web-posts on); otherwise exit 2 before the database or the web is touched
   studio request (--photo-prefix P | --stock-ids A,B) [--reason manual|stock|price|schedule] [--by NAME]
                                   웹 시안 요청 (PRD §3 D27): a crm_web_drafts row and draft.request on MQ /studio
                                   (CRM_STUDIO_AMQP_URL, else CRM_AMQP_URL with vhost /studio; CRM_AMQP_CA) - reference
@@ -802,12 +803,20 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
  * `crm web-posts`: the web release hand-off loop (or one pass with --once). Settings from the environment
  * (webPostsConfigFromEnv - a missing one stops with its name); the secret is never printed. --once exits 1 when the
  * outbox could not be read or a result did not reach the web (both are tried again on the next pass).
+ * Runs only with the switch CRM_WEB_POSTS_HANDOFF=on (`g9crm web-posts on` writes it into web.env): otherwise exit 2
+ * before the database or the web is touched. The unit the web line's kits (0.6.2-0.7.1) enabled whenever web.env
+ * existed may still be restarting on a VM, and any restart between the setup's code swap and its own decision on the
+ * unit runs the new code - neither works through the web's outbox without that decision (kit 0.12.1 review).
  */
 async function webPostsCommand(values: { pglite?: string; site?: string; interval?: string; once?: boolean }, env: NodeJS.ProcessEnv): Promise<number> {
   const site = values.site ?? DEFAULT_WEB_SITE;
   if (!WEB_SITE_RE.test(site)) throw new UsageError(`invalid --site ${JSON.stringify(site)}`);
   const interval = Number(values.interval ?? 60);
   if (!Number.isFinite(interval) || interval < 5 || interval > 3600) throw new UsageError(`invalid --interval ${values.interval} (5-3600 s)`);
+  if ((env.CRM_WEB_POSTS_HANDOFF ?? "").trim() !== "on") {
+    console.error("crm: 웹 게시 인계가 꺼져 있습니다 — CRM_WEB_POSTS_HANDOFF=on 이 아님(켜기: sudo g9crm web-posts on). 아무것도 하지 않았습니다");
+    return 2;
+  }
   const cfg = webPostsConfigFromEnv(env);
   const client = new WebFunctionsClient({ baseUrl: cfg.baseUrl, secret: cfg.secret });
   const { db } = await openDb(values.pglite, env);
