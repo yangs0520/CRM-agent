@@ -127,6 +127,7 @@ describe("migrations", () => {
     const all = MIGRATIONS.map((m) => m.version).sort();
     // the owner's VM: 0.7.1 (001 … 007_deals + 007_web_posts + 008_web_drafts), then 0.8.0 … 0.10.0 (008 … 011) - the
     // tables exist, the record holds the old names; 0.11.0 stopped here with `relation "crm_web_posts" already exists`
+    // (here on a database that has 014_templates too; the shape without it, with its rows, is in the next tests)
     const vm = await openPglite();
     try {
       await migrate(vm);
@@ -170,6 +171,93 @@ describe("migrations", () => {
       await expect(migrate(stray)).rejects.toThrow(/^마이그레이션 013_web_drafts 적용 실패: .*crm_web_drafts.* already exists/u);
     } finally {
       await stray.close();
+    }
+  });
+
+  // The owner's g9-crm (kit 0.12.1): it ran the web line's kit 0.6.3 or 0.7.1 before 0.8.0, so its record holds the web
+  // tables as 007_web_posts · 008_web_drafts (their DDL is that of 012 · 013 - only the comments differ, compared against
+  // kits 0.5.0 · 0.5.2 · 0.6.3 · 0.7.1), then 008_wa_onboarding … 011_buyers from 0.8.0 … 0.10.0. Kit 0.11.0 stopped there
+  // with `relation "crm_web_posts" already exists`; 0.12.0's guard would have stopped it too.
+  const LEGACY_WEB = [{ version: "007_web_posts", sql: MIGRATIONS[11]!.sql }, { version: "008_web_drafts", sql: MIGRATIONS[12]!.sql }];
+  const OWNER_SHAPES = {
+    // 0.7.1: 001 … 007_deals, 007_web_posts, 008_web_drafts; then 0.8.0 … 0.10.0
+    "0.7.1 → 0.10.0": [...MIGRATIONS.slice(0, 7), ...LEGACY_WEB, ...MIGRATIONS.slice(7, 11)],
+    // 0.6.3: 001 … 006, 007_web_posts, 008_web_drafts; then 0.8.0 … 0.10.0 (007_deals with them)
+    "0.6.3 → 0.10.0": [...MIGRATIONS.slice(0, 6), ...LEGACY_WEB, ...MIGRATIONS.slice(6, 11)],
+  };
+  const REQ = "0123456789abcdef0123456789abcdef";
+  /** An owner-shaped database with a web post and a ready web draft in it, the record as the old kits left it. */
+  const ownerDb = async (shape: readonly { version: string; sql: string }[]) => {
+    const d = await openPglite();
+    // one call: renameLegacyMigrations() runs first and finds nothing, then the list is applied in its order
+    await migrate(d, shape);
+    await d.query("INSERT INTO crm_customers (customer_id, channel, data) VALUES ('C1', 'telegram', '{}')");
+    await d.query("INSERT INTO crm_web_posts (site_id, post_id, url, title, fetched_at, approval, state, dispatch_count) VALUES ('g9-web', 'P1', 'https://g9.example/p', 'Page', now(), 'crm', 'approved', 3)");
+    await d.query("INSERT INTO crm_web_drafts (request_id, site_id, reason, ref, requested_by, status, created_at, updated_at) VALUES ($1, 'g9-web', 'manual', '{\"stockIds\": [\"NA123456\"]}', 'kim', 'ready', now(), now())", [REQ]);
+    return d;
+  };
+  const recorded = async (d: Db) => (await d.query<{ version: string }>("SELECT version FROM crm_schema_migrations ORDER BY version")).rows.map((r) => r.version);
+  /** The rows the old kits stored are still there; the state check takes customer-page and still refuses anything else. */
+  const expectUpgraded = async (d: Db) => {
+    expect(await recorded(d)).toEqual(MIGRATIONS.map((m) => m.version).sort());
+    expect((await d.query("SELECT post_id, state, dispatch_count FROM crm_web_posts")).rows).toEqual([{ post_id: "P1", state: "approved", dispatch_count: 3 }]);
+    expect((await d.query("SELECT request_id, status FROM crm_web_drafts")).rows).toEqual([{ request_id: REQ, status: "ready" }]);
+    await d.query("INSERT INTO crm_web_posts (site_id, post_id, url, title, fetched_at, approval, state) VALUES ('g9-web', 'P2', 'https://g9.example/c', 'Customer page', now(), 'crm', 'customer-page')");
+    await expect(d.query("INSERT INTO crm_web_posts (site_id, post_id, url, title, fetched_at, approval, state) VALUES ('g9-web', 'P3', 'https://g9.example/x', 'X', now(), 'crm', 'sent')")).rejects.toThrow(/crm_web_posts_state_check/u);
+    await d.query("INSERT INTO crm_web_draft_links (request_id, customer_id, created_by) VALUES ($1, 'C1', 'kim')", [REQ]);
+    expect((await d.query("SELECT count(*)::int AS n FROM crm_templates")).rows).toEqual([{ n: 0 }]);
+  };
+
+  it("kit 0.12.1 on the owner's VM (web tables recorded as 007_web_posts · 008_web_drafts, then 008 … 011): renames both, applies 014_templates only, keeps the rows, takes customer-page", async () => {
+    for (const [shape, applied] of Object.entries(OWNER_SHAPES)) {
+      // `crm migrate` (the install: renameLegacyMigrations() to print the renames, then migrate()) and migrate() alone
+      // (what every other crm command runs first)
+      for (const path of ["crm migrate", "migrate()"]) {
+        const d = await ownerDb(applied);
+        try {
+          expect(await recorded(d)).toEqual(expect.arrayContaining(["007_web_posts", "008_web_drafts", "011_buyers"]));
+          // the check those kits made has no customer-page (and is the one 014_templates drops by name)
+          await expect(d.query("INSERT INTO crm_web_posts (site_id, post_id, url, title, fetched_at, approval, state) VALUES ('g9-web', 'P0', 'https://g9.example/c', 'C', now(), 'crm', 'customer-page')")).rejects.toThrow(/crm_web_posts_state_check/u);
+          if (path === "crm migrate") expect([shape, await renameLegacyMigrations(d)]).toEqual([shape, [["007_web_posts", "012_web_posts"], ["008_web_drafts", "013_web_drafts"]]]);
+          expect([shape, path, await migrate(d)]).toEqual([shape, path, ["014_templates"]]);
+          expect(await migrate(d)).toEqual([]);
+          expect(await renameLegacyMigrations(d)).toEqual([]);
+          await expectUpgraded(d);
+        } finally {
+          await d.close();
+        }
+      }
+    }
+  });
+
+  it("kit 0.12.1 on the owner's VM after kit 0.11.1 already renamed the rows (012 · 013 recorded): applies 014_templates only", async () => {
+    const d = await ownerDb(OWNER_SHAPES["0.7.1 → 0.10.0"]);
+    try {
+      // kit 0.11.1: the same rename, then nothing to apply (its list ends at 013_web_drafts)
+      expect(await migrate(d, MIGRATIONS.slice(0, 13))).toEqual([]);
+      expect(await recorded(d)).toEqual(MIGRATIONS.slice(0, 13).map((m) => m.version).sort());
+      expect(await renameLegacyMigrations(d)).toEqual([]);
+      expect(await migrate(d)).toEqual(["014_templates"]);
+      await expectUpgraded(d);
+    } finally {
+      await d.close();
+    }
+  });
+
+  it("drops an old row whose current name is recorded too (007_web_posts next to 012_web_posts), changing nothing else", async () => {
+    const d = await openPglite();
+    try {
+      await migrate(d);
+      const all = await recorded(d);
+      await d.query("INSERT INTO crm_schema_migrations (version) VALUES ('007_web_posts')");
+      expect(await renameLegacyMigrations(d)).toEqual([["007_web_posts", "012_web_posts"]]);
+      expect(await recorded(d)).toEqual(all);
+      // through migrate() as well: the row goes, nothing is applied
+      await d.query("INSERT INTO crm_schema_migrations (version) VALUES ('007_web_posts'), ('008_web_drafts')");
+      expect(await migrate(d)).toEqual([]);
+      expect(await recorded(d)).toEqual(all);
+    } finally {
+      await d.close();
     }
   });
 });

@@ -668,7 +668,7 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     expect(b.status).toBe(0);
   });
 
-  it("picks the highest kit next to the script as a version, not as text (0.12.0 over 0.11.0 over 0.10.10 over 0.10.0 over 0.9.10 over 0.9.0 over 0.8.10), lists the others, ignores other names and versions (0.13.0 and later too)", () => {
+  it("picks the highest kit next to the script as a version, not as text (0.12.1 over 0.12.0 over 0.11.0 over 0.10.10 over 0.10.0 over 0.9.10 over 0.9.0 over 0.8.10), lists the others, ignores other names and versions (0.13.0 and later too)", () => {
     const s = setup({ gcloud: false });
     const here = join(s.d, "here");
     mkdirSync(here);
@@ -709,7 +709,13 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     const twelve = run().stdout;
     expect(twelve).toContain(`== 키트: ${join(here, "g9-crm-kit-v0.12.0.tgz")}`);
     expect(twelve).toContain("프로젝트 g9auto · 키트 v0.12.0");
-    for (const v of ["0.12.0", "0.11.0", "0.10.0", "0.10.9", "0.10.10"]) rmSync(join(here, `g9-crm-kit-v${v}.tgz`));
+    // kit 0.12.1 (the owner's VM: 0.12.0 must not be installed there) over 0.12.0, which is listed as not used
+    stubKit(here, "0.12.1");
+    const patch = run().stdout;
+    expect(patch).toContain(`== 키트: ${join(here, "g9-crm-kit-v0.12.1.tgz")}`);
+    expect(patch).toContain("프로젝트 g9auto · 키트 v0.12.1");
+    expect(patch).toContain(`다른 키트(쓰지 않음): ${join(here, "g9-crm-kit-v0.12.0.tgz")}, `);
+    for (const v of ["0.12.1", "0.12.0", "0.11.0", "0.10.0", "0.10.9", "0.10.10"]) rmSync(join(here, `g9-crm-kit-v${v}.tgz`));
     expect(run().stdout).toContain(`== 키트: ${join(here, "g9-crm-kit-v0.9.10.tgz")}`);
     for (const v of ["0.9.0", "0.9.10"]) rmSync(join(here, `g9-crm-kit-v${v}.tgz`));
     expect(run().stdout).toContain(`== 키트: ${join(here, "g9-crm-kit-v0.8.10.tgz")}`);
@@ -717,10 +723,12 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
 
   it("-Kit takes a 0.12.x, 0.11.x, 0.10.x, 0.9.x or 0.8.x kit name and refuses any other version, before any gcloud call", () => {
     const s = setup();
-    for (const v of ["0.9.0", "0.10.0", "0.11.0", "0.12.0"]) {
+    for (const v of ["0.9.0", "0.10.0", "0.11.0", "0.12.0", "0.12.1"]) {
       const r = s.run(["-Kit", stubKit(s.pc, v), "-Yes"]);
       expect([v, r.status]).toEqual([v, 0]);
       expect(r.out).toContain(`== 설치 결과: 성공 (v${v})`);
+      // 0.12.1 changed no Apps Script file: its screen is still crm-0.12.0
+      if (v.startsWith("0.12.")) expect(r.out).toContain("   Apps Script 화면은 crm-0.12.0 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포");
     }
     for (const v of ["0.13.0", "1.0.0", "0.7.9"]) {
       const kit = stubKit(s.pc, v);
@@ -728,6 +736,6 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
       expect([v, bad.status]).toEqual([v, 1]);
       expect(bad.out).toContain(`키트 파일 이름이 g9-crm-kit-v0.12.<번호>.tgz(또는 0.11.<번호> · 0.10.<번호> · 0.9.<번호> · 0.8.<번호>) 가 아닙니다: g9-crm-kit-v${v}.tgz`);
     }
-    expect(s.calls().filter((c) => c.startsWith("cloud-shell"))).toHaveLength(12); // the 0.9.0, 0.10.0, 0.11.0 and 0.12.0 runs only
+    expect(s.calls().filter((c) => c.startsWith("cloud-shell"))).toHaveLength(15); // the 0.9.0, 0.10.0, 0.11.0, 0.12.0 and 0.12.1 runs only
   });
 });

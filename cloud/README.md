@@ -1,4 +1,4 @@
-# G9 CRM 클라우드 — 설치 · 운영 안내 (키트 v0.12.0)
+# G9 CRM 클라우드 — 설치 · 운영 안내 (키트 v0.12.1)
 
 내부 매입 검토용 — 외부 공유 금지.
 
@@ -11,7 +11,27 @@
 | ① VM 인스턴스 | `bootstrap.sh` 한 번으로 서비스 계정 2개 · 버킷 · Cloud NAT · 방화벽 · VM 2대(`g9-crm` · `g9-mq`)를 만들고 설치까지 합니다 |
 | ② Apps Script URL | `cloud/apps_script/` 의 파일 3개를 script.google.com 에 붙여넣고 웹 앱으로 배포 → `…/exec` 주소 |
 
-### v0.12.0 — 정형 문구 · STUDIO 사진 페이지 링크 (2026-10-17 결정 — 아래 v0.11.0 위에)
+### v0.12.1 — 0.11.1 의 옛 마이그레이션 이름 받아들이기를 0.12.0 위에 (2026-10-18 — **0.12.0 은 설치하지 않음**)
+
+무슨 일: 사용자 VM(`g9-crm`)의 DB 는 0.8.0 전에 STUDIO 시안 브랜치 키트(0.6.3 또는 0.7.1)를 거쳐, 웹 표 두 개(`crm_web_posts` · `crm_web_drafts`)가 옛 이름 `007_web_posts` · `008_web_drafts` 로 적용 기록(`crm_schema_migrations`)에 있습니다. 0.11.0 은 그 표를 다시 만들다 `relation "crm_web_posts" already exists` 로 멈췄고, 다른 세션이 0.11.1(`00b139c` — 아래 v0.11.1 절)로 고쳤습니다. 0.12.0 은 "그 브랜치 키트는 설치된 VM 없음"(PRD Q106 의 기본값)을 믿고 이런 DB 를 아무것도 바꾸기 전에 멈추게 했으므로(`MigrationLineError`), 사용자 VM 에서는 `DB 마이그레이션` 에서 `이 DB 에는 이 키트가 올릴 수 없는 마이그레이션이 적용되어 있습니다: 007_web_posts, 008_web_drafts` 로 멈춥니다. 0.12.1 = 0.12.0 + 0.11.1 의 고침.
+
+| 바뀐 것 | 반영 |
+| --- | --- |
+| 옛 이름 받아들이기 (0.11.1 그대로) | `crm migrate` 가 먼저 적용 기록의 `007_web_posts` → `012_web_posts`, `008_web_drafts` → `013_web_drafts` 로 고쳐 적고(새 이름이 이미 있으면 옛 줄만 지움) 설치 로그에 `renamed: …` 한 줄, 그 뒤 빠진 것만 적용 — 표는 다시 만들지 않음(0.5.0 · 0.5.2 · 0.6.3 · 0.7.1 의 표 정의는 `012` · `013` 과 주석만 다름 — 대조함). 그래도 실패하는 마이그레이션은 이름과 함께(`마이그레이션 <판> 적용 실패: …`) |
+| 0.12.0 의 멈춤 검사 | 이제 `012_templates`(배포하지 않은 개발판 kit011-i 의 이름 — 그 표 정의는 `014_templates` 와 다름)만 거절. 이름 바꾸기보다 먼저 봐서 그런 DB 는 아무것도 바뀌지 않음 |
+| `014_templates` | 옛 키트가 만든 `crm_web_posts` 에서도 상태 검사(`crm_web_posts_state_check` — 이름이 같음)를 바꿔 `customer-page` 를 받음 — 0.6.3 · 0.7.1 의 실제 SQL 로 만든 표에서 확인 |
+| 시험 (`storage.test.ts`) | 사용자 VM 모양(0.7.1 · 0.6.3 → 0.10.0, 웹 게시 · 준비된 시안이 든 DB) → 두 이름 바꿈 · `014_templates` 만 · 줄 그대로 · `customer-page` 받음 / 0.11.1 이 이미 바꾼 DB → `014_templates` 만 / `012_templates` 가 적힌 DB → 멈춤 · 아무것도 안 바뀜 / 옛 이름과 새 이름이 둘 다 → 옛 줄 지움 |
+| Apps Script | 바뀐 것 없음 — `GS_VERSION` 은 `crm-0.12.0` 그대로 |
+
+**설치** (사용자 VM — 0.10.0 · 멈춘 0.11.0 · 0.11.1 · 멈춘 0.12.0 어느 상태에서든; **0.12.0 키트는 쓰지 않습니다**): 같은 명령을 0.12.1 키트로 한 번(처음에 붙인 `APPROVERS=` 도 같이). 그 뒤는 아래 v0.12.0 절의 2~6(정형 문구 승인 · Apps Script `crm-0.12.0` 붙여넣기 · …).
+
+```bash
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.1.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+```
+
+끝에 `== 완료 — v0.12.1 crm-ok mq-ok`. 설치 로그(`sudo journalctl -u g9-crm-setup -n 40 -o cat`)의 `DB 마이그레이션` 아래: 0.11.1 을 거치지 않았으면 `renamed: 007_web_posts → 012_web_posts, 008_web_drafts → 013_web_drafts …` 다음 `applied: 014_templates`, 0.11.1 을 설치했으면 `applied: 014_templates` 만. PC 의 `g9crm-install.ps1` 은 폴더에 0.12.0 이 같이 있어도 0.12.1 을 고릅니다. 0.12.0 을 이미 실행해 위 오류로 멈췄어도 DB 는 바뀌지 않았으니 0.12.1 을 같은 명령으로 실행하면 됩니다.
+
+### v0.12.0 — 정형 문구 · STUDIO 사진 페이지 링크 (2026-10-17 결정 — 아래 v0.11.0 위에; 설치는 0.12.1 키트로 — 위 절)
 
 답(그대로, Q99~Q112 — Q107 · Q108 은 따로 쓴 답이 없어 기본값대로): Q99 "답을 받은 뒤 파일 찾기 규칙을 정함>Automotive-ERP | 재고관리대장 g9 참조>계약서 명 생성 규칙, 저장 위치 설명(현재 별도 Google cloud 특정 경로 폴더 저장)" · Q100 "PI 발송 가능" · Q101 "계약서 사본=현재 별도 Google Cloud 특정 경로 폴더 저장>향후 GCP전용 버킷 저장 예정" · Q102 "현재 Telegram Business 이용 중, 계약서 PDF | 사진 STUDIO 링크" · Q103 "현재 승인 담당1인 한정" · Q104 "인쿼리 입력 탐색 차량>사진전송 입력>AAA GCP버킷 저장>CRM 사진 저장 주소 참조>CRM 전송 승인>고객 정보 전송(사진+차량 정보-정규화 값)" · Q105 "한정 필요 없음, 허용 가능 범위 모든 대상" · Q106 "읽기 전용 연결 추천" · Q109 "ko·en" · Q110 "선택>넣을 수 있음." · Q111 "CRM고객 명단은 1회 이상 계약 거래 고객, 처음 연락 상대 아님. 처음 연락 상대 표식[최초 연락]>연락 회수 제한 없음" · Q112 "0.11.0 정형 문구·STUDIO 링크 → 0.12.0 계약서 → 0.13.0 사진 앨범". 근거와 결정 표: `PRD.md` v1.32 §3 D28(웹 게시 인계 · 웹 시안은 §3 D26 · D27 — 아래 v0.11.0), 검토: `docs/FILE_PHOTO_DM_REVIEW.md` 1.1. **판 번호:** Q112 의 세 판은 번호가 하나씩 밀립니다 — 0.11.0 은 웹 게시 인계 · 웹 시안을 0.10.0 에 합친 판(아래 v0.11.0 절)이 써서, 정형 문구 · STUDIO 링크가 이 0.12.0, 계약서가 0.13.0, 사진 앨범이 0.14.0 입니다.
 
@@ -44,13 +64,13 @@
 
 **출시 전 검토(6관점 — 보안 · 발송 관문 · 정형 문구와 ERP 값 · STUDIO 합치기 · 화면 · 운영).** 보고 38건 가운데 31건을 고침. 큰 것: ① 대시 · 빗금 · 보이지 않는 글자로 나눠 쓴 다른 계좌가 검사를 빠져나가던 것, T04 를 고쳐 계좌를 바꿔치기할 수 있던 것(T04 는 고칠 수 없게) ② 승인 · 발송 때 바이어 연결이 바뀐 것을 보지 않던 것 ③ 사진 페이지 주소를 직접 쓴 글로 보내 광고 거부를 건너뛰던 것 ④ ERP 판매자 계좌가 바뀐 것이 승인자에게 보이지 않던 것 ⑤ T11 의 '수신거부' 안내가 모든 메시지 거부로 읽히던 것('광고 수신거부'로) ⑥ EUR 계약을 원화 환산으로, 완납 계약 · 계약의 한 줄만으로 T04 를 안내하던 것 ⑦ 사용 중지한 유형을 되살릴 수 없던 것 ⑧ `cred set web` 만으로 웹 게시 인계가 켜지던 것. 나머지 7건은 STUDIO 계약이 대상 하나인 데서 오는 것 — 경고 · 확인 체크 · 한 번에 한 요청 · 사진 없는 페이지 거절로 줄이고, 고객 사진 페이지를 끈 채로 둠(위).
 
-**설치 · 업데이트 순서** (0.11.0 · 0.10.x 에서 — 9장 'v0.10.x · v0.11.0 → v0.12.0' 과 22장):
+**설치 · 업데이트 순서** (0.11.x · 0.10.x 에서 — 9장 'v0.10.x · v0.11.x → v0.12.1' 과 22장; 키트는 0.12.1):
 
-1. Cloud Shell: 지금과 같은 명령으로 0.12.0(처음에 붙인 `APPROVERS=` 도 같이) — 0.10.x 에서 올라오면 **MQ VM 의 vhost `/studio` 도 이 실행이 더하므로** STUDIO 를 아직 쓰지 않아도 다시 실행합니다.
+1. Cloud Shell: 지금과 같은 명령으로 0.12.1(처음에 붙인 `APPROVERS=` 도 같이) — 0.10.x 에서 올라오면 **MQ VM 의 vhost `/studio` 도 이 실행이 더하므로** STUDIO 를 아직 쓰지 않아도 다시 실행합니다.
    ```bash
-   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.0.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.1.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
    ```
-   PC 에서는 `g9crm-install.ps1`(버전이 가장 높은 키트 — 0.12.0). 끝에 `== 완료 — v0.12.0 crm-ok mq-ok` 와 `STUDIO 사진 페이지(웹 시안 — MQ /studio): …` · `정형 문구(키트 0.12.0): v1 초안(ko · en)이 승인 대기로 들어갑니다 — …` 줄(web.env 가 없으면 `웹 함수 연결(선택 — …)` 줄도). DB 에 `014_templates` 가 더해집니다(0.10.x 에서 올라오면 `012_web_posts` · `013_web_drafts` 도 — 기존 자료는 그대로). 0.11.0 에서 `sudo g9crm cred set web` 으로 웹 게시 인계를 켜 둔 VM 이면 설치 로그에 `웹 게시 인계: 키트 0.11.0 에서 켜져 있던 그대로 켜 둡니다 (끄기: sudo g9crm web-posts off)` 가 나옵니다. **`web.env` 가 있는 0.11.0 VM 은 인계 서비스를 `systemctl` 로 꺼 두었어도 켜집니다**(0.11.0 도 설치를 다시 하면 켰음) — 쓰지 않으면 설치 뒤 `sudo g9crm web-posts off`.
+   PC 에서는 `g9crm-install.ps1`(버전이 가장 높은 키트 — 0.12.1). 끝에 `== 완료 — v0.12.1 crm-ok mq-ok` 와 `STUDIO 사진 페이지(웹 시안 — MQ /studio): …` · `정형 문구(키트 0.12.0): v1 초안(ko · en)이 승인 대기로 들어갑니다 — …` 줄(web.env 가 없으면 `웹 함수 연결(선택 — …)` 줄도). DB 에 `014_templates` 가 더해집니다(0.10.x 에서 올라오면 `012_web_posts` · `013_web_drafts` 도 — 기존 자료는 그대로; 웹 표가 옛 이름으로 적힌 DB 는 이름만 바꿈 — 위 v0.12.1 절). 0.11.0 에서 `sudo g9crm cred set web` 으로 웹 게시 인계를 켜 둔 VM 이면 설치 로그에 `웹 게시 인계: 키트 0.11.0 에서 켜져 있던 그대로 켜 둡니다 (끄기: sudo g9crm web-posts off)` 가 나옵니다. **`web.env` 가 있는 0.11.0 VM 은 인계 서비스를 `systemctl` 로 꺼 두었어도 켜집니다**(0.11.0 도 설치를 다시 하면 켰음) — 쓰지 않으면 설치 뒤 `sudo g9crm web-posts off`.
 2. CRM VM: `sudo g9crm templates` → v1 문구(ko · en)와 변수를 읽음 → `sudo g9crm templates approve all`(또는 `sudo g9crm templates approve T03` 처럼 유형마다) — 승인하는 사람 이름을 물음. 승인한 유형만 화면 [정형 문구]에 나옵니다. 고칠 문구가 있으면 승인하지 말고 알려 주세요(다음 판 v2).
 3. Apps Script: `Code.gs`(`GS_VERSION = 'crm-0.12.0'`) · `Index.html` 을 새 판으로 바꿔 붙여넣기 — **`Code.gs` 맨 위 `BUCKET` 줄은 지금 값 그대로**(`g9-crm-data-g9auto`) → 저장 → **배포 관리 → 연필 → 버전: 새 버전 → 배포**(주소 그대로). 확인: `…/exec?diag` 에 `crm-0.12.0` · `templates.json` · `web_pages.json`.
 4. (STUDIO 를 쓸 때만) `sudo g9crm cred set web` — 웹 함수 주소 · `CRM_WEBHOOK_SECRET`(관리 화면 '웹 시안'의 승인키 승인에 씀). MQ `/studio` 접속 정보는 1번의 bootstrap 이 CRM VM 에 옮김(`cred import-mq` — 손으로 하지 않음), 수집기 · STUDIO VM 에는 21장의 Cloud Shell 한 줄씩(0.11.0 에서 이미 했으면 그대로). 웹 게시 인계까지 쓸 때만 그 뒤 `sudo g9crm web-posts on`(20장).
@@ -264,7 +284,7 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.11.1.tgz && WEBHOOK_MODE=cloudrun AAA
 | 로그 | Cloud Run 중계의 요청 · 출력 로그는 남기지 않음(`_Default` 싱크 제외 `g9-crm-wa-relay-logs` — 주소에 확인 토큰 · 1회용 링크가 실림). VM 쪽 로그는 그대로 |
 
 Apps Script 는 그대로(`crm-0.7.0`).
-### v0.7.1 — v0.7.0(새 디자인 · 거래 진행)과 v0.6.2 · v0.6.3(웹 게시 인계 · 웹 시안)을 합침 (2026-10-12 — STUDIO 시안 브랜치, 설치된 VM 없음 · v0.11.0 에 합침)
+### v0.7.1 — v0.7.0(새 디자인 · 거래 진행)과 v0.6.2 · v0.6.3(웹 게시 인계 · 웹 시안)을 합침 (2026-10-12 — STUDIO 시안 브랜치, v0.11.0 에 합침; 사용자 VM 이 0.8.0 전에 거친 판 — v0.11.1 · v0.12.1 절)
 
 두 갈래에서 따로 나온 키트를 하나로 합친 판입니다. 기능은 아래 v0.7.0 · v0.6.3 · v0.6.2 절 그대로이고 새 기능은 없습니다. 근거: `PRD.md` §3 D22(v1.19) · D26(v1.30) · D27(v1.31).
 
@@ -507,15 +527,15 @@ Apps Script 는 Google 계정 무료 한도 안에서 돌아갑니다. 화면이
    ```bash
    gcloud config set project g9auto
    ```
-2. Cloud Shell 메뉴 **⋮ → 업로드** 로 `g9-crm-kit-v0.12.0.tgz` 를 올립니다.
+2. Cloud Shell 메뉴 **⋮ → 업로드** 로 `g9-crm-kit-v0.12.1.tgz` 를 올립니다.
 3. 풀고 실행
    ```bash
-   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.0.tgz && bash g9-crm-kit/cloud/bootstrap.sh
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.1.tgz && bash g9-crm-kit/cloud/bootstrap.sh
    ```
 4. 10~20분 걸립니다(MQ 3~5분, CRM 5~10분). 설치는 VM 안의 systemd 작업(`g9-mq-setup` · `g9-crm-setup`)으로 돌아서, Cloud Shell 이 끊겨도 계속됩니다. 같은 명령을 다시 실행하면 이어서 봅니다.
 5. 끝에 이렇게 나오면 성공입니다(줄 순서는 bootstrap 그대로, 긴 줄은 `…` 로 줄임 — 그 위의 `== MQ /studio …` 한 줄 명령 2개는 21장).
    ```
-   == 완료 — v0.12.0 crm-ok mq-ok
+   == 완료 — v0.12.1 crm-ok mq-ok
    버킷 이름: g9-crm-data-g9auto   (Apps Script 화면 Code.gs 의 BUCKET 에 넣을 값 …)
    ERP 원장 폴더 공유 대상(뷰어): g9-crm-drive@g9auto.iam.gserviceaccount.com
      ERP 마감 원장(재고관리대장_원장_마감_YYYYMMDD.json)이 있는 Google Drive 폴더를 위 주소에 '뷰어'로 공유 → CRM 가상 머신에서 sudo g9crm erp drive <폴더 URL>
@@ -540,7 +560,7 @@ Apps Script 는 Google 계정 무료 한도 안에서 돌아갑니다. 화면이
 
 **문의·검색 시험 대역 · X5 를 켜려면** (권장 — 14장 · 16장): 3번 명령 앞에 `AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector` 를 붙입니다.
 ```bash
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.0.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.1.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
 ```
 
 ### PC 의 PowerShell 에서 (선택, v0.8.2)
@@ -571,7 +591,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -Expecte
 | `-Project` · `-Kit` · `-Yes` | 프로젝트(기본 `g9auto`) · 키트 경로 · 확인 질문 없이 |
 
 - 스크립트를 더블클릭하거나 `.\g9crm-install.ps1` 로 바로 실행하면 실행 정책 · '인터넷에서 받은 파일' 표시 때문에 막힐 수 있습니다 — 위처럼 `powershell -NoProfile -ExecutionPolicy Bypass -File …` 로 실행하세요(그 실행에만 적용, PC 설정은 그대로). 명령은 키트와 스크립트를 둔 폴더에서 실행합니다(스크립트가 알려 주는 다시 실행 명령은 전체 경로라 어느 폴더에서나 됨).
-- 키트를 다시 받았는데 브라우저가 `g9-crm-kit-v0.12.0 (1).tgz` 로 저장했으면, 옛 파일을 지우고 새 파일 이름을 `g9-crm-kit-v0.12.0.tgz` 로 바꾸세요(스크립트는 그 이름만 찾음). 스크립트는 폴더에서 버전이 가장 높은 키트를 고릅니다(0.10.0 > 0.9.10 — 글자가 아니라 버전으로 비교).
+- 키트를 다시 받았는데 브라우저가 `g9-crm-kit-v0.12.1 (1).tgz` 로 저장했으면, 옛 파일을 지우고 새 파일 이름을 `g9-crm-kit-v0.12.1.tgz` 로 바꾸세요(스크립트는 그 이름만 찾음). 스크립트는 폴더에서 버전이 가장 높은 키트를 고릅니다(0.10.0 > 0.9.10 — 글자가 아니라 버전으로 비교).
 - 설치 뒤 CRM VM 접속(10장): PowerShell 에서 `gcloud.cmd compute ssh g9-crm --project g9auto --zone asia-northeast3-a --tunnel-through-iap`.
 - 자동 연결(`gcloud cloud-shell`)이 안 되면 `-Manual` 로 같은 설치를 브라우저 Cloud Shell 에서 합니다.
 - 비밀번호 · 토큰은 묻지도 저장하지도 않습니다. Cloud Shell 에 남는 것은 키트 · `g9crm-install-run.sh` · 로그 · 결과 코드뿐입니다.
@@ -649,7 +669,7 @@ gcloud compute ssh g9-mq  --zone asia-northeast3-a --tunnel-through-iap --comman
 
 - **배포하는 Google 계정 = 승인자 계정이어야 합니다.** "실행 사용자 나 · 액세스 나만" 이라 요청의 `actor` 는 늘 배포한 계정입니다. Cloud Shell 과 다른 계정으로 배포했다면 `APPROVERS="그 계정"` 을 붙여 bootstrap 을 다시 실행하세요. 아니면 VM 이 모든 요청을 "승인 권한이 없는 계정입니다" 로 거절합니다.
 - 버킷 권한은 `APPROVERS` 의 계정마다 bootstrap 이 줍니다(`roles/storage.objectUser`). 손으로 더한 버킷 권한은 bootstrap 을 다시 실행하면 지워지니, 계정을 바꿀 때는 `APPROVERS=` 로 다시 실행하세요.
-- **갱신:** 새 `Code.gs` · `Index.html` 을 붙여넣고(`Code.gs` 맨 위 `BUCKET` 은 내 버킷 이름으로 다시) 저장 → **배포 관리 → 연필 → 버전: 새 버전 → 배포**. 새 배포를 만들면 주소가 바뀝니다. 지금 판은 `GS_VERSION = 'crm-0.12.0'`(키트 0.12.0 — 정형 문구 · 사진 페이지)이라 0.11.x 이하에서 올 때 두 파일을 다시 붙여넣어야 합니다(v0.11.0 은 Apps Script 를 바꾸지 않아 `crm-0.10.0` 그대로였음). `appsscript.json` 은 0.12.0 까지 바뀌지 않았습니다.
+- **갱신:** 새 `Code.gs` · `Index.html` 을 붙여넣고(`Code.gs` 맨 위 `BUCKET` 은 내 버킷 이름으로 다시) 저장 → **배포 관리 → 연필 → 버전: 새 버전 → 배포**. 새 배포를 만들면 주소가 바뀝니다. 지금 판은 `GS_VERSION = 'crm-0.12.0'`(키트 0.12.0 — 정형 문구 · 사진 페이지; 키트 0.12.1 은 Apps Script 를 바꾸지 않아 그대로)이라 0.11.x 이하에서 올 때 두 파일을 다시 붙여넣어야 합니다(v0.11.0 은 Apps Script 를 바꾸지 않아 `crm-0.10.0` 그대로였음). `appsscript.json` 은 0.12.0 까지 바뀌지 않았습니다.
 - 상태 파일이 아직 없으면 VM 에서 `sudo g9crm sync` 로 한 번 올립니다.
 
 ### 화면
@@ -871,12 +891,14 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v<버전>.tgz && bash g9-crm-kit/cloud/b
 
 DB · 자격 증명 · MQ 비밀번호 · 인증서는 그대로이고, 코드를 바꾼 뒤 `crm migrate` 와 서비스 재시작을 합니다. Apps Script 는 `GS_VERSION` 이 바뀐 판에서만 다시 붙여넣습니다(4장 갱신).
 
-**v0.10.x · v0.11.0 → v0.12.0** (정형 문구 · STUDIO 사진 페이지 링크 — 맨 위 v0.12.0 절의 순서와 같음):
+**v0.12.0 → v0.12.1** (마이그레이션 이름 받아들이기 — 맨 위 v0.12.1 절): 같은 명령을 `g9-crm-kit-v0.12.1.tgz` 로. 0.12.0 이 끝까지 설치된 VM(웹 표가 새 이름으로 적힌 DB)에서는 DB 가 바뀌지 않습니다(`schema is up to date`). Apps Script 그대로(`crm-0.12.0`).
+
+**v0.10.x · v0.11.x → v0.12.1** (정형 문구 · STUDIO 사진 페이지 링크 — 맨 위 v0.12.0 절의 순서와 같음; 0.12.0 키트는 쓰지 않음):
 1. Cloud Shell: 키트 올리기 → 지금과 같은 명령(처음에 붙인 `APPROVERS=` 도 같이)
    ```bash
-   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.0.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.1.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
    ```
-   PC 에서는 `g9crm-install.ps1`(0.8.0 이상 0.13.0 미만 키트 중 가장 높은 판). 0.10.x 에서 올라오면 bootstrap 이 MQ VM 에 vhost `/studio` · 계정 `studio` · 큐를 더하고(있던 vhost · 계정 · 비밀번호 · 큐 · 메시지는 그대로) CRM VM 의 MQ 접속 정보에 `/studio` 를 넣어 `g9-crm-studio` 를 켭니다 — STUDIO 를 아직 쓰지 않아도 이 실행이 필요합니다. 설치가 DB 에 `014_templates`(0.10.x 에서 올라오면 `012_web_posts` · `013_web_drafts` 도)를 더하고 정형 문구 v1 을 승인 대기로 넣습니다. 0.11.0 에서 `cred set web` 으로 켜 둔 웹 게시 인계는 켜진 채(설치가 `web.env` 에 `CRM_WEB_POSTS_HANDOFF=on` 을 더함 — 서비스를 `systemctl` 로 꺼 두었어도 `web.env` 가 있으면 켜짐, 쓰지 않으면 설치 뒤 `sudo g9crm web-posts off`). 끝에 `== 완료 — v0.12.0 crm-ok mq-ok` · `STUDIO 사진 페이지(웹 시안 — MQ /studio): …` · `정형 문구(키트 0.12.0): …`.
+   PC 에서는 `g9crm-install.ps1`(0.8.0 이상 0.13.0 미만 키트 중 가장 높은 판). 0.10.x 에서 올라오면 bootstrap 이 MQ VM 에 vhost `/studio` · 계정 `studio` · 큐를 더하고(있던 vhost · 계정 · 비밀번호 · 큐 · 메시지는 그대로) CRM VM 의 MQ 접속 정보에 `/studio` 를 넣어 `g9-crm-studio` 를 켭니다 — STUDIO 를 아직 쓰지 않아도 이 실행이 필요합니다. 설치가 DB 에 `014_templates`(0.10.x 에서 올라오면 `012_web_posts` · `013_web_drafts` 도)를 더하고 정형 문구 v1 을 승인 대기로 넣습니다. 0.11.0 에서 `cred set web` 으로 켜 둔 웹 게시 인계는 켜진 채(설치가 `web.env` 에 `CRM_WEB_POSTS_HANDOFF=on` 을 더함 — 서비스를 `systemctl` 로 꺼 두었어도 `web.env` 가 있으면 켜짐, 쓰지 않으면 설치 뒤 `sudo g9crm web-posts off`). 웹 표가 옛 이름(`007_web_posts` · `008_web_drafts`)으로 적힌 DB 면 그 앞에 `renamed: …` 한 줄(맨 위 v0.12.1 절). 끝에 `== 완료 — v0.12.1 crm-ok mq-ok` · `STUDIO 사진 페이지(웹 시안 — MQ /studio): …` · `정형 문구(키트 0.12.0): …`.
 2. CRM VM: `sudo g9crm templates` 로 읽고 `sudo g9crm templates approve all`(또는 유형마다 — 승인하는 사람 이름을 물음).
 3. Apps Script: `Index.html` 과 `Code.gs`(`GS_VERSION = 'crm-0.12.0'`)를 새 판으로 바꿔 붙여넣기 → `BUCKET` 줄은 지금 값(`g9-crm-data-g9auto`) 그대로 → 저장 → **배포 관리 → 연필 → 버전: 새 버전 → 배포**(주소 그대로). 확인: `…/exec?diag` 에 `crm-0.12.0` · `templates.json` · `web_pages.json`.
 4. (STUDIO 를 쓸 때만) `sudo g9crm cred set web`, 수집기 · STUDIO VM 의 `/studio` 접속 정보는 21장의 한 줄씩(0.11.0 에서 이미 했으면 그대로). 웹 게시 인계는 쓸 때만 `sudo g9crm web-posts on`. `sudo g9crm studio pages on` 은 STUDIO · AAA 쪽 변경(PRD Q125) 뒤에만.
@@ -912,7 +934,7 @@ DB · 자격 증명 · MQ 비밀번호 · 인증서는 그대로이고, 코드�
 3. 확인: `…/exec?diag` 에 `crm-0.9.0`. VM 에서 `sudo g9crm status` 의 `[발송] WA_SEND_ENABLED=false · TG_SEND_ENABLED=false` · `[Telegram 웹훅] … · 수신기 꺼짐 — sudo g9crm cred set telegram …` · `[Telegram 연결] 작업 꺼짐 — sudo g9crm cred set telegram`(등록 전이면 정상), `sudo g9crm cred status` 에 `tg-ingest-db 있음`.
 4. 그다음 18장 순서(봇 Business Mode → `cred set telegram`(저장 전에 봇 확인 → `yes`) → 회사 계정에 챗봇 연결 → `tg status` → `tg allow <사용자 ID>` → 시험 메시지 → `privacy` 다시).
 
-그보다 앞선 판에서 올 때는 아래 해당 절의 변수 · 확인을 보되 키트는 0.12.0 하나로 실행합니다(빠진 마이그레이션은 차례로 모두 적용). Apps Script 는 마지막 판(`crm-0.12.0`)만 붙여넣으면 됩니다.
+그보다 앞선 판에서 올 때는 아래 해당 절의 변수 · 확인을 보되 키트는 0.12.1 하나로 실행합니다(빠진 마이그레이션은 차례로 모두 적용). Apps Script 는 마지막 판(`crm-0.12.0`)만 붙여넣으면 됩니다.
 
 **v0.8.0 · v0.8.1 → v0.8.2** (안내 문구 · README · 설치 로그 표시만 — 다시 설치하지 않아도 됨): 하려면 `rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.8.2.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh`(Cloud Run 중계는 그대로 둠) 또는 PC 에서 `g9crm-install.ps1`(3장). 끝에 `== 완료 — v0.8.2 crm-ok mq-ok`. DB · Apps Script 바뀜 없음.
 
@@ -924,7 +946,7 @@ DB · 자격 증명 · MQ 비밀번호 · 인증서는 그대로이고, 코드�
    (처음에 붙인 `APPROVERS=` 도 같이.) 끝에 `== 완료 — v0.8.2 crm-ok mq-ok` 와 `WhatsApp 웹훅: Cloud Run 전달(W2′) — …`, `Meta 콜백 URL: https://g9-crm-wa-relay-….run.app/webhooks/whatsapp`, 다음 순서 7줄. DB 에 연결 기록 · 연락처 · ERP 피드 표가 생깁니다(`008_wa_onboarding` · `009_erp_access` — 이미 있는 거래는 피드에 한 줄씩).
 2. Apps Script: 바꿀 것 없음(`crm-0.7.0` 그대로).
 3. 그다음 10장 순서(2번 Meta 개발자 앱부터). 확인: `sudo g9crm status` 의 `[WhatsApp 웹훅]` · `[WhatsApp 연결] 연결 전 …` · `[ERP 접속 포인트] …`.
-**v0.7.0 → v0.7.1 · v0.6.3 → v0.7.1** (STUDIO 시안 브랜치 안의 합침, 2026-10-12 — 설치된 VM 없음): 그 키트들은 v0.11.0 으로 다시 합쳤으므로 쓰지 않습니다. 그 판이 깔린 VM 이 있다면 위 **v0.10.0 → v0.11.0** 과 같은 명령 — `008_wa_onboarding` ~ `011_buyers` 가 더해지고 Apps Script 는 `crm-0.10.0` 으로.
+**v0.7.0 → v0.7.1 · v0.6.3 → v0.7.1** (STUDIO 시안 브랜치 안의 합침, 2026-10-12): 그 키트들은 v0.11.0 으로 다시 합쳤으므로 쓰지 않습니다. 그 판이 깔린 VM(사용자 VM 은 0.8.0 전에 거침)은 위 **v0.10.x · v0.11.x → v0.12.1** 과 같은 명령 — 옛 이름 `007_web_posts` · `008_web_drafts` 를 `012` · `013` 으로 바꿔 적고 빠진 마이그레이션(`008_wa_onboarding` ~ `011_buyers` · `014_templates`)을 더하며 Apps Script 는 `crm-0.12.0` 으로.
 
 
 **v0.6.1 → v0.7.0** (새 디자인 · 대화 · 고객 로그 · 거래 진행):
@@ -1047,7 +1069,7 @@ Apps Script 웹 앱 URL 은 웹훅으로 쓰지 않습니다(요청 헤더를 �
 
 1번 명령(처음에 붙인 다른 변수도 같이):
 ```bash
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.0.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.1.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
 ```
 한 번 켠 뒤에는 `WEBHOOK_MODE` 없이 다시 실행해도 Cloud Run 중계를 그대로 둡니다(끄기는 `WEBHOOK_MODE=off`).
 
@@ -1555,7 +1577,7 @@ g9-crm-tg-user: 보내기 직전에 관문 다시 → 회사 Telegram 계정으�
 
 | # | 할 일 | 어디서 | 확인 |
 | --- | --- | --- | --- |
-| 1 | 0.12.0 키트로 bootstrap(9장 'v0.10.x · v0.11.0 → v0.12.0') — 0.10.x 에서 올라오면 MQ VM `/studio` 도 이때 | Cloud Shell(또는 PC 의 `g9crm-install.ps1`) | 끝에 `정형 문구(키트 0.12.0): v1 초안(ko · en)이 승인 대기로 들어갑니다 — …` · `sudo g9crm status` 의 `[정형 문구] 사용 중 0종 · 승인 대기 11종` |
+| 1 | 0.12.1 키트로 bootstrap(9장 'v0.10.x · v0.11.x → v0.12.1') — 0.10.x 에서 올라오면 MQ VM `/studio` 도 이때 | Cloud Shell(또는 PC 의 `g9crm-install.ps1`) | 끝에 `정형 문구(키트 0.12.0): v1 초안(ko · en)이 승인 대기로 들어갑니다 — …` · `sudo g9crm status` 의 `[정형 문구] 사용 중 0종 · 승인 대기 11종` |
 | 2 | `sudo g9crm templates` — 유형마다 판 · 목적 · 상태 · ko / en 문구 · 변수(출처)를 읽음(`--all` 은 지난 판도) | CRM VM | 고칠 문구가 있으면 그 유형은 승인하지 말고 알려 주세요 — 다음 판에 v2 |
 | 3 | `sudo g9crm templates approve all`(또는 `approve T03` 처럼 하나씩) → 승인하는 사람 이름 | CRM VM | `[정형 문구] 사용 중 11종 · 승인 대기 0종` · 화면 보내기 칸의 [정형 문구]에 승인한 유형이 보임 |
 | 4 | Apps Script `Code.gs` · `Index.html`(`crm-0.12.0`) 다시 붙여넣기 — `BUCKET` 줄은 그대로 → 새 버전 배포 | script.google.com | `…/exec?diag` 에 `crm-0.12.0` · `templates.json` · `web_pages.json` |
