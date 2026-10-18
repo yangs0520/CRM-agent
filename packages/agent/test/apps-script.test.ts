@@ -29,9 +29,10 @@ import {
 } from "../src/cloud/bridge.js";
 import { BL_NO_RE, ERP_VARIABLES, MANUAL_VARIABLES, MAX_ERP_ROWS, ROW_CONDITIONS, TEMPLATE_ID_RE, TEMPLATE_LANGS, TemplateRepository, VARIABLES } from "../src/messages/templates.js";
 import { hasInvisible, WEB_PAGE_DAYS } from "../src/messages/gates.js";
-import { STUDIO_REQUEST_ID_RE } from "../src/studio/contract.js";
+import { FAILURE_STAGES, STUDIO_REQUEST_ID_RE } from "../src/studio/contract.js";
 import { CUSTOMER_PAGES_OFF_TEXT } from "../src/studio/settings.js";
-import type { CloudTemplate, CloudTemplates, CloudWebPage, CloudWebPages } from "../src/cloud/templates.js";
+import { WEB_PAGE_STEPS, type CloudTemplate, type CloudTemplates, type CloudWebPage, type CloudWebPages } from "../src/cloud/templates.js";
+import { EVENT_TEXT, STAGE_TEXT, STATUS_TEXT } from "../src/admin/web-drafts.js";
 import { AgentConfig, VIS_RE } from "@crm/contracts";
 import { linkCustomer, relinkBuyers } from "../src/buyers/link.js";
 import { WebDraftFlow } from "../src/studio/flow.js";
@@ -542,6 +543,8 @@ const PAGE_FAILED = "2123456789abcdef0123456789abcdef";
 const PAGE_OLD = "3123456789abcdef0123456789abcdef";
 const PAGE_BAD_URL = "4123456789abcdef0123456789abcdef";
 const PAGE_WA = "5123456789abcdef0123456789abcdef";
+const PAGE_BUILD = "6123456789abcdef0123456789abcdef";
+const PAGE_QUEUED = "7123456789abcdef0123456789abcdef";
 const TPL_VM_NOTE = "VM 이 ERP 값을 다시 읽어 만듭니다 — 보낼 글은 발송 승인 카드에 나온 글입니다";
 function templatesFile(now = FIXTURE_NOW): CloudTemplates {
   // a variable as the register keeps it: its source and format from the catalogue (messages/templates.ts VARIABLES)
@@ -575,9 +578,11 @@ function templatesFile(now = FIXTURE_NOW): CloudTemplates {
 function webPagesFile(now = FIXTURE_NOW): CloudWebPages {
   const at = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
   const page = (request_id: string, status: CloudWebPage["status"], minAgo: number, over: Partial<CloudWebPage> = {}): CloudWebPage => ({
-    request_id, status, created_at: at(minAgo), released_at: null, live_url: null, vehicles: null, photos: null, dropped: null, failure: null, customers: ["cus-4"], sent_to: [], sendable: false,
-    unsendable: null, ...over,
+    request_id, status, created_at: at(minAgo), updated_at: at(minAgo), steps: [{ type: "draft.request", at: at(minAgo) }], quiet_after: null, dispatches: [],
+    released_at: null, live_url: null, vehicles: null, photos: null, dropped: null, failure: null, customers: ["cus-4"], sent_to: [], sendable: false, unsendable: null, ...over,
   });
+  // the chain as the VM's history holds it (kit 0.12.2): CRM's request, then STUDIO's answers
+  const chain = (...steps: Array<[CloudWebPage["steps"][number]["type"], number]>) => steps.map(([type, minAgo]) => ({ type, at: at(minAgo) }));
   return {
     v: 1,
     generated_at: at(1),
@@ -585,8 +590,8 @@ function webPagesFile(now = FIXTURE_NOW): CloudWebPages {
     customer_pages: true,
     pages: [
       page(PAGE_LIVE, "released", 1500, { released_at: at(1440), live_url: PAGE_URL, vehicles: 3, photos: 24, dropped: 2, sent_to: [], sendable: true }),
-      page(PAGE_READY, "ready", 60, { vehicles: 2, photos: 16, dropped: 0 }),
-      page(PAGE_FAILED, "failed", 120, { failure: { stage: "data", code: "NO_PHOTOS" } }),
+      page(PAGE_READY, "ready", 60, { vehicles: 2, photos: 16, dropped: 0, updated_at: at(31), steps: chain(["draft.request", 60], ["draft.started", 59], ["data.received", 52], ["draft.ready", 31]) }),
+      page(PAGE_FAILED, "failed", 120, { failure: { stage: "data", code: "NO_PHOTOS" }, updated_at: at(100), steps: chain(["draft.request", 120], ["draft.started", 119], ["draft.failed", 100]) }),
       page(PAGE_OLD, "released", 30_000, { released_at: at(29_000), live_url: PAGE_URL, vehicles: 1, photos: 8, dropped: 0, sent_to: ["cus-4"], unsendable: "old" }),
       // an address the VM would never write: the screen's own check keeps it from becoming a link
       page(PAGE_BAD_URL, "released", 200, { released_at: at(190), live_url: `javascript:window.__xss=7//<img src=x onerror="window.__xss=8">`, vehicles: 1, photos: 4, dropped: 0, sendable: true }),
@@ -680,7 +685,7 @@ describe("Apps Script manifest and files", () => {
 
   it("keeps the placeholder bucket, the version and the label codes in step with the CRM", () => {
     expect(CODE).toContain("var BUCKET = 'g9-crm-data-PROJECT';  // ← 설치 때 안내된 버킷 이름으로 바꾸세요");
-    expect(CODE).toContain("var GS_VERSION = 'crm-0.12.0';");
+    expect(CODE).toContain("var GS_VERSION = 'crm-0.12.2';");
     const ctx = loadCode(new MockGcs());
     expect(plain(ctx.MESSAGE_LABELS)).toEqual([...MESSAGE_LABELS]);
     expect(plain(ctx.REQUEST_KINDS)).toEqual(["DISPATCH_APPROVE", "DISPATCH_REJECT", "MESSAGE_RELABEL", "MESSAGE_STATE", "INQUIRY_TEST", "DEAL_CREATE", "DEAL_STAGE", "DEAL_EDIT", "CUSTOMER_NOTE", "MESSAGE_DRAFT",
@@ -742,7 +747,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     gcs.put("requests/bbbbbbbb22222222.done.json", { ok: true });
     const diag = gs.doGet({ parameter: { diag: "" } });
     expect(diag.title).toBe("G9 CRM 진단");
-    for (const s of ["crm-0.12.0", EXEC_URL, BUCKET, "연결됨", "state/summary.json", "state/messages.json", "state/approvals.json", "state/inquiries.json", "state/customers.json", "state/buyers.json",
+    for (const s of ["crm-0.12.2", EXEC_URL, BUCKET, "연결됨", "state/summary.json", "state/messages.json", "state/approvals.json", "state/inquiries.json", "state/customers.json", "state/buyers.json",
       "state/templates.json", "state/web_pages.json", "0.5.0", "처리 대기 요청: <b>1</b>건", "내부 매입 검토용 — 외부 공유 금지"]) expect(diag.content, s).toContain(s);
     expect(diag.content).not.toContain("BUCKET 을 설치 때"); // bucket was set
   });
@@ -778,7 +783,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     expect(first.templates).toEqual(st.templates);
     expect(first.web_pages).toEqual(st.web_pages);
     expect(first.account).toBe(OWNER);
-    expect(first.gs_version).toBe("crm-0.12.0");
+    expect(first.gs_version).toBe("crm-0.12.2");
     expect(first.bucket).toBe(BUCKET);
     expect(first.unchanged).toEqual([]);
     const files = first.files as Record<string, { generation: string; updated: string; size: number }>;
@@ -874,7 +879,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     expect(id).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
     const req = gcs.json(`requests/${id}.json`)!;
     expect(Object.keys(req).sort()).toEqual(["actor", "at", "dispatch_id", "gs_version", "id", "kind", "note", "schema_version"]);
-    expect(req).toMatchObject({ schema_version: 1, id, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", actor: OWNER, gs_version: "crm-0.12.0" });
+    expect(req).toMatchObject({ schema_version: 1, id, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", actor: OWNER, gs_version: "crm-0.12.2" });
     expect(req.note).toBe("가".repeat(200));
     // a longer note is refused, not cut (the VM keeps 200 characters and refuses more)
     expect(() => gs.submitRequest({ kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", note: "가".repeat(201) })).toThrow(/메모는 200자까지입니다/);
@@ -1015,7 +1020,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     for (const [r, keys, values] of sent) {
       const req = gcs.json(`requests/${gs.submitRequest(r)}.json`)!;
       expect(Object.keys(req).sort(), String(r.kind)).toEqual([...base, ...keys].sort());
-      expect(req, String(r.kind)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.0", ...values });
+      expect(req, String(r.kind)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.2", ...values });
     }
     const n = gcs.names("requests/").length;
     const bad: Array<[unknown, RegExp]> = [
@@ -1074,7 +1079,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     for (const [r, keys, values] of sent) {
       const req = gcs.json(`requests/${gs.submitRequest(r)}.json`)!;
       expect(Object.keys(req).sort(), JSON.stringify(r)).toEqual([...base, ...keys].sort());
-      expect(req, JSON.stringify(r)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.0", ...values });
+      expect(req, JSON.stringify(r)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.2", ...values });
     }
     const n = gcs.names("requests/").length;
     const zw = "000\u200b-000-000000";
@@ -1151,7 +1156,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     const id = gs.submitRequest({ kind: "INQUIRY_TEST", text: "  쏘렌토 2021\n디젤  ", date: " 2026-10-06 ", note: "ignored", dispatch_id: "d" });
     const req = gcs.json(`requests/${id}.json`)!;
     expect(Object.keys(req).sort()).toEqual(["actor", "at", "date", "gs_version", "id", "kind", "schema_version", "text"]);
-    expect(req).toMatchObject({ kind: "INQUIRY_TEST", text: "쏘렌토 2021\n디젤", date: "2026-10-06", actor: OWNER, gs_version: "crm-0.12.0" });
+    expect(req).toMatchObject({ kind: "INQUIRY_TEST", text: "쏘렌토 2021\n디젤", date: "2026-10-06", actor: OWNER, gs_version: "crm-0.12.2" });
     const plainId = gs.submitRequest({ kind: "INQUIRY_TEST", text: "아무거나" });
     expect(gcs.json(`requests/${plainId}.json`)).not.toHaveProperty("date");
     const bad: Array<[unknown, RegExp]> = [
@@ -1397,7 +1402,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       // 요약
       await page.click('nav button[data-tab="summary"]');
       const sum = await page.textContent("#tab-summary");
-      for (const s of ["발송 승인 대기", "오늘 메시지", "미처리", "오늘 문의", "문의 시험 (최근 20건)", "문의·검색", "AAA 검색: 시험 대역 — gs://g9-aaa-data-test/norm/ · 최근 2026-10-06", "crm-0.12.0", "0.5.0", BUCKET, OWNER, "만든 시각 2026-10-11 11:59"]) expect(sum, s).toContain(s);
+      for (const s of ["발송 승인 대기", "오늘 메시지", "미처리", "오늘 문의", "문의 시험 (최근 20건)", "문의·검색", "AAA 검색: 시험 대역 — gs://g9-aaa-data-test/norm/ · 최근 2026-10-06", "crm-0.12.2", "0.5.0", BUCKET, OWNER, "만든 시각 2026-10-11 11:59"]) expect(sum, s).toContain(s);
       expect(await noHorizontalScroll(page)).toBe(true);
       expect(await page.locator("text=내부 매입 검토용 — 외부 공유 금지").count()).toBe(2);
       expect(problems).toEqual([]);
@@ -1438,7 +1443,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       const names = gcs.names("requests/");
       expect(names).toHaveLength(1);
       const req = gcs.json(names[0]!)!;
-      expect(req).toMatchObject({ schema_version: 1, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", note: "가격 확인함", actor: OWNER, gs_version: "crm-0.12.0" });
+      expect(req).toMatchObject({ schema_version: 1, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", note: "가격 확인함", actor: OWNER, gs_version: "crm-0.12.2" });
       // the VM processes it: result + the dispatch leaves the pending list
       const st = syntheticState();
       gcs.put(`requests/${String(req.id)}.done.json`, { schema_version: 1, id: req.id, ok: true, at: new Date().toISOString() });
@@ -3172,9 +3177,9 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await info.locator("h3", { hasText: "사진 페이지" }).textContent()).toBe("사진 페이지5");
       expect(await info.locator("li[data-page]").evaluateAll((els: Element[]) => els.map((e) => e.getAttribute("data-page")))).toEqual([PAGE_READY, PAGE_FAILED, PAGE_BAD_URL, PAGE_LIVE, PAGE_OLD]);
       const row = (id: string) => info.locator(`li[data-page="${id}"]`);
-      expect(await row(PAGE_READY).locator("[data-page-status]").textContent()).toBe("시안 준비 — VM 관리 화면에서 승인키 승인");
+      expect(await row(PAGE_READY).locator("[data-page-status]").textContent()).toBe("시안 준비 — 승인 대기");
       expect(await row(PAGE_READY).locator('[data-act="page-send"], a').count()).toBe(0);
-      expect(await row(PAGE_FAILED).locator("[data-page-status]").textContent()).toBe("실패");
+      expect(await row(PAGE_FAILED).locator("[data-page-status]").textContent()).toBe("시안 실패");
       expect(await row(PAGE_LIVE).locator("[data-page-status]").textContent()).toBe("배포됨");
       expect(await row(PAGE_LIVE).locator(".muted").textContent()).toBe("10-10 12:00 · 차량 3 · 사진 24 · 뺀 사진 2");
       const open1 = row(PAGE_LIVE).locator("a[data-page-link]");
@@ -3226,6 +3231,72 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
     }
   });
 
+  it("kit 0.12.2: a vehicle proposal's approval card lists the STUDIO pages requested from it, newest first - the admin page's words, the chain's steps with their times, '마지막 소식 n분 전' and past STUDIO's limit '소식 없음 n분' (a timer counts on without a redraw), a released one's address; the customer card's 사진 페이지 shows the same with a failure's stage and code and what to do next", async () => {
+    const st = kit012State();
+    const at = (minAgo: number) => new Date(FIXTURE_NOW.getTime() - minAgo * 60_000).toISOString();
+    const base = st.web_pages!.pages.find((p) => p.request_id === PAGE_READY)!;
+    const forCard = { customers: ["cus-1"], dispatches: ["dsp-0001"], vehicles: null, photos: null, dropped: null };
+    st.web_pages!.pages = [
+      ...st.web_pages!.pages.map((p) => (p.request_id === PAGE_WA ? { ...p, dispatches: ["dsp-0001"] } : p.request_id === PAGE_FAILED ? { ...p, failure: { stage: "data", code: `<img src=x onerror="window.__xss=9">` } } : p)),
+      // STUDIO building, past its 35 minutes; a request STUDIO has not started yet, within its 15 minutes
+      { ...base, ...forCard, request_id: PAGE_BUILD, status: "data_received", created_at: at(50), updated_at: at(45), quiet_after: at(10),
+        steps: [{ type: "draft.request", at: at(50) }, { type: "draft.started", at: at(49) }, { type: "data.received", at: at(45) }] },
+      { ...base, ...forCard, request_id: PAGE_QUEUED, status: "requested", created_at: at(5), updated_at: at(5), quiet_after: at(-10), steps: [{ type: "draft.request", at: at(5) }] },
+    ];
+    seed(gcs, st);
+    const { page, problems } = await open(1440, (p) => p.clock.install({ time: FIXTURE_NOW }));
+    try {
+      const card = page.locator('article.card[data-dispatch="dsp-0001"] [data-card-pages]');
+      expect(await card.locator(".label").textContent()).toBe("사진 페이지 — 이 차량 제시에서 요청");
+      expect(await card.locator("li[data-page]").evaluateAll((els: Element[]) => els.map((e) => e.getAttribute("data-page")))).toEqual([PAGE_QUEUED, PAGE_BUILD, PAGE_WA]);
+      const row = (id: string) => card.locator(`li[data-page="${id}"]`);
+      expect(await row(PAGE_QUEUED).locator("[data-page-status]").textContent()).toBe("요청함 — STUDIO 시작 전");
+      expect(await row(PAGE_BUILD).locator("[data-page-status]").textContent()).toBe("자료 받음 — 시안 만드는 중");
+      expect(await row(PAGE_BUILD).locator("[data-page-steps] li").allTextContents()).toEqual(["10-11 11:10CRM 요청", "10-11 11:11STUDIO 시안 생성 시작", "10-11 11:15STUDIO 자료 수령 확인"]);
+      const quiet = (id: string) => row(id).locator("[data-page-quiet]");
+      expect(await quiet(PAGE_BUILD).textContent()).toBe("소식 없음 45분 — STUDIO 한계 35분 넘음 · STUDIO VM · 수집기 · MQ 를 확인하세요 (VM 관리 화면 웹 시안에 자세히)");
+      expect(await quiet(PAGE_BUILD).getAttribute("class")).toBe("page-quiet over");
+      expect(await quiet(PAGE_QUEUED).textContent()).toBe("마지막 소식 5분 전 · STUDIO 한계 15분");
+      expect(await quiet(PAGE_QUEUED).getAttribute("class")).toBe("page-quiet");
+      // a released page: its address, and where its link goes out from; no silence to count
+      expect(await row(PAGE_WA).locator("a[data-page-link]").getAttribute("href")).toBe(PAGE_URL);
+      expect(await row(PAGE_WA).locator("[data-page-next]").textContent()).toBe("고객 정보의 사진 페이지에서 [링크 보내기]");
+      expect(await quiet(PAGE_WA).count()).toBe(0);
+      // the other proposal (and the drafts) requested none
+      expect(await page.locator('article.card[data-dispatch="dsp-0002"] [data-card-pages]').count()).toBe(0);
+      expect(await page.locator("[data-card-pages]").count()).toBe(1);
+      // eleven minutes on, no new files: the timer counts on - the request STUDIO has not started is now past its 15 minutes
+      await page.clock.setFixedTime(new Date(FIXTURE_NOW.getTime() + 11 * 60_000));
+      await page.clock.runFor(31_000);
+      expect(await quiet(PAGE_QUEUED).textContent()).toBe("소식 없음 16분 — STUDIO 한계 15분 넘음 · STUDIO VM · 수집기 · MQ 를 확인하세요 (VM 관리 화면 웹 시안에 자세히)");
+      expect(await quiet(PAGE_QUEUED).getAttribute("class")).toBe("page-quiet over");
+      expect(await quiet(PAGE_BUILD).textContent()).toContain("소식 없음 56분 — ");
+      await page.setViewportSize({ width: 390, height: 844 });
+      expect(await noHorizontalScroll(page)).toBe(true);
+      await page.setViewportSize({ width: 1440, height: 844 });
+
+      // the customer cards: the same progress, a failure's stage and code (as text), what to do next
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-1"]');
+      const info = page.locator("aside.info");
+      const mine = (id: string) => info.locator(`li[data-page="${id}"]`);
+      expect(await mine(PAGE_BUILD).locator("[data-page-steps] li").count()).toBe(3);
+      expect(await mine(PAGE_BUILD).locator("[data-page-quiet]").textContent()).toContain("소식 없음 56분 — ");
+      expect(await mine(PAGE_WA).locator("[data-page-next]").count()).toBe(0);
+      await page.click('button.contact[data-customer="cus-4"]');
+      expect(await mine(PAGE_FAILED).locator("[data-page-failure]").textContent()).toBe(`실패 단계 수집기 자료 · 코드 <img src=x onerror="window.__xss=9">`);
+      expect(await mine(PAGE_FAILED).locator("[data-page-next]").textContent()).toBe("차량 제시에서 다시 요청하세요");
+      expect(await mine(PAGE_FAILED).locator("[data-page-steps] li").allTextContents()).toEqual(["10-11 10:00CRM 요청", "10-11 10:01STUDIO 시안 생성 시작", "10-11 10:20STUDIO 시안 실패"]);
+      expect(await mine(PAGE_READY).locator("[data-page-next]").textContent()).toBe("VM 관리 화면(웹 시안)에서 승인키로 승인하면 배포됩니다");
+      expect(await mine(PAGE_READY).locator("[data-page-steps] li").last().textContent()).toBe("10-11 11:29STUDIO 시안 생성 완료");
+      expect(await mine(PAGE_READY).locator("[data-page-quiet]").count()).toBe(0);
+      expect(await noXss(page)).toEqual({ xss: null, tags: 0 });
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
   it("정형 문구 on a 390 px phone: the composer's [정형 문구], the dialog with its preview and the 사진 페이지 rows fit without sideways scroll", async () => {
     seed(gcs, kit012State());
     const { page, problems } = await open(390);
@@ -3268,7 +3339,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await page.click('nav button[data-tab="summary"]');
       const card = page.locator('[data-card="templates"]');
       expect(await card.locator('[data-sum="templates"]').textContent()).toBe("5종 — T01 인사 · T03 P/I · 계약 진행 안내 · T04 송금 안내 · T08 B/L · 선명 · ETA · T11 차량 사진 페이지 안내");
-      expect(await card.locator('[data-sum="pages"]').textContent()).toBe("배포됨 4 · 시안 준비 — VM 관리 화면에서 승인키 승인 1 · 실패 1");
+      expect(await card.locator('[data-sum="pages"]').textContent()).toBe("배포됨 4 · 시안 준비 — 승인 대기 1 · 시안 실패 1");
       const sum = await page.textContent("#tab-summary");
       for (const s of ["정형 문구만든 시각 2026-10-11 11:59", "사진 페이지만든 시각 2026-10-11 11:59"]) expect(sum, s).toContain(s);
       expect(problems).toEqual([]);
@@ -3718,8 +3789,9 @@ describe("the bridge's real export", () => {
     await db.query("INSERT INTO crm_erp_seller (id, name, bank, account, beneficiary, account_digits) VALUES (true, 'G9 TEST', 'TEST BANK', '000-000-000000', 'G9 TEST', '000000000000')");
     for (const [rid, status, extra] of [[PAGE_LIVE, "released", { live_url: "https://g9-promo.web.app", approved_at: "2026-10-11T02:00:00Z" }], [PAGE_FAILED, "failed", { failure_stage: "data", failure_code: "NO_PHOTOS" }]] as const) {
       await db.query(
-        `INSERT INTO crm_web_drafts (request_id, site_id, reason, ref, requested_by, status, live_url, approved_at, failure_stage, failure_code, counts, created_at, updated_at)
-         VALUES ($1, 'g9-promo', 'manual', '{"stockIds":["NA123456"]}', 'test', $2, $3, $4, $5, $6, '{"vehicles": 1, "photos": 8, "photosDropped": {"plateMasking": 1, "missing": 0}}', '2026-10-11T01:00:00Z', '2026-10-11T02:00:00Z')`,
+        `INSERT INTO crm_web_drafts (request_id, site_id, reason, ref, requested_by, status, live_url, approved_at, failure_stage, failure_code, counts, events, created_at, updated_at)
+         VALUES ($1, 'g9-promo', 'manual', '{"stockIds":["NA123456"]}', 'test', $2, $3, $4, $5, $6, '{"vehicles": 1, "photos": 8, "photosDropped": {"plateMasking": 1, "missing": 0}}',
+                 '[{"type": "draft.request", "at": "2026-10-11T01:00:00Z"}, {"type": "draft.started", "at": "2026-10-11T01:01:00Z"}]', '2026-10-11T01:00:00Z', '2026-10-11T02:00:00Z')`,
         [rid, status, "live_url" in extra ? extra.live_url : null, "approved_at" in extra ? extra.approved_at : null, "failure_stage" in extra ? extra.failure_stage : null, "failure_code" in extra ? extra.failure_code : null],
       );
       await db.query("INSERT INTO crm_web_draft_links (request_id, customer_id, created_by) VALUES ($1, 'C1', 'test')", [rid]);
@@ -3764,6 +3836,13 @@ describe("the bridge's real export", () => {
     expect(real.web_pages.pages.map((p) => [p.request_id, p.status, p.sendable])).toEqual([[PAGE_LIVE, "released", true], [PAGE_FAILED, "failed", false]]);
     expect(keys(f011.web_pages!.pages)).toEqual(keys(real.web_pages.pages));
     expect(keys(f011.web_pages!.pages.flatMap((p) => (p.failure ? [p.failure] : [])))).toEqual(keys(real.web_pages.pages.flatMap((p) => (p.failure ? [p.failure] : []))));
+    // kit 0.12.2: a page's steps as the VM writes them, and the screen's words for a status, a step and a failure's stage are
+    // the VM admin page's (web drafts)
+    expect(keys(f011.web_pages!.pages.flatMap((p) => p.steps))).toEqual(keys(real.web_pages.pages.flatMap((p) => p.steps)));
+    expect(real.web_pages.pages.every((p) => p.steps[0]?.type === "draft.request")).toBe(true);
+    for (const st of DRAFT_STATUSES) expect(INDEX, st).toMatch(new RegExp(`[{ ]${st}: \\['${STATUS_TEXT[st]}', `, "u"));
+    for (const t of WEB_PAGE_STEPS) expect(INDEX, t).toMatch(new RegExp(`[{ ]'?${t.replace(".", "\\.")}'?: '${EVENT_TEXT[t]}'`, "u"));
+    for (const st of FAILURE_STAGES) expect(INDEX, st).toMatch(new RegExp(`[{ ]${st}: '${STAGE_TEXT[st]}'`, "u"));
     expect(JSON.stringify(real.templates)).not.toContain("000-000-000000");
     const realTg = real.messages.messages.find((m) => m.channel === "telegram")!;
     expect(realTg.customer).toMatchObject({ phone_last4: null, tg_last4: "1234", channel: "telegram" });

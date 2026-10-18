@@ -463,7 +463,9 @@ function Show-Next([int]$Warn, [string]$Ver) {
   if (Test-KitAtLeast $Ver '0.12.0') {
     Write-Note '7. 정형 문구(v1 초안 · 승인 대기): CRM VM 에서 sudo g9crm templates 로 문구를 읽고 → sudo g9crm templates approve all(승인하는 사람 이름을 물음)'
     Write-Note '8. (선택) 웹 시안(MQ /studio) · STUDIO 사진 페이지 승인: 위 로그 끝의 한 줄 명령 2개(수집기 aaa · STUDIO VM studio)를 Cloud Shell 에서 각각 실행 → 웹 플랫폼이 배포된 뒤 CRM VM 에서 sudo g9crm cred set web(웹 함수 주소 · CRM_WEBHOOK_SECRET) → sudo g9crm status 의 [STUDIO] — 웹 게시 인계는 쓸 때만 따로 sudo g9crm web-posts on'
-    Write-Note '   Apps Script 화면은 crm-0.12.0 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포'
+    # 0.12.1 changed no Apps Script file; 0.12.2 did (the STUDIO page progress on the approval and customer cards)
+    if (Test-KitAtLeast $Ver '0.12.2') { Write-Note '   Apps Script 화면은 crm-0.12.2 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포' }
+    else { Write-Note '   Apps Script 화면은 crm-0.12.0 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포' }
   } elseif (Test-KitAtLeast $Ver '0.11.0') {
     Write-Note '7. 웹 게시 인계 · 웹 시안(MQ /studio): 위 로그 끝의 한 줄 명령 2개(수집기 aaa · STUDIO VM studio)를 Cloud Shell 에서 각각 실행 → 웹 플랫폼이 배포된 뒤 CRM VM 에서 sudo g9crm cred set web → sudo g9crm status 의 [웹 게시 인계] · [웹 시안] → 관리 화면 웹 시안'
   }

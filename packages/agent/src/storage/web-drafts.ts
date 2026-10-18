@@ -43,6 +43,30 @@ export const APPROVING_STALE_MS = 5 * 60_000;
 export const OPEN_BUILD_MS = 3 * 3_600_000;
 const MAX_EVENTS = 30;
 
+/** STUDIO's own limits (Catalogue-STUDIO web/studio): it waits at most 10 minutes for the collector's data.ready, then
+ *  builds one draft at a time, each build at most 30 minutes (preview deploy and web registration included). */
+export const STUDIO_DATA_WAIT_MS = 10 * 60_000;
+export const STUDIO_BUILD_LIMIT_MS = 30 * 60_000;
+/** Room on top of those limits for the messages, the photo downloads and a busy VM. */
+const STUDIO_SLACK_MS = 5 * 60_000;
+/** STUDIO reads a request as it comes and answers draft.started at once; this covers a STUDIO restart. */
+const STUDIO_START_MS = 15 * 60_000;
+
+/**
+ * How long a request may stay in its status before the admin page and the screen (web_pages.json quiet_after) say
+ * STUDIO is not answering (null: not STUDIO's turn).
+ *   requested      STUDIO answers draft.started as soon as it reads the request
+ *   started        data.ready within 10 minutes; data.received comes when the draft's turn in STUDIO's one-at-a-time
+ *                  build queue comes - every other draft in progress may be a build ahead of it (30 minutes each)
+ *   data_received  this draft's build, at most 30 minutes
+ */
+export function studioQuietLimitMs(status: DraftStatus, othersInProgress = 0): number | null {
+  if (status === "requested") return STUDIO_START_MS;
+  if (status === "started") return STUDIO_DATA_WAIT_MS + Math.max(0, othersInProgress) * STUDIO_BUILD_LIMIT_MS + STUDIO_SLACK_MS;
+  if (status === "data_received") return STUDIO_BUILD_LIMIT_MS + STUDIO_SLACK_MS;
+  return null;
+}
+
 export interface WebDraftCounts {
   /** data.received: what STUDIO got from the collector. */
   received?: { ok: boolean; vehicles: number; photos: number; missing: number };

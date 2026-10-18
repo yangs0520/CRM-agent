@@ -454,8 +454,10 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
       "7. 정형 문구(v1 초안 · 승인 대기): CRM VM 에서 sudo g9crm templates 로 문구를 읽고 → sudo g9crm templates approve all(승인하는 사람 이름을 물음)",
       // kit 0.12.0 (OPERATIONS-5 of its review): cred set web is the STUDIO approval; the web posts hand-off is its own switch
       "8. (선택) 웹 시안(MQ /studio) · STUDIO 사진 페이지 승인: 위 로그 끝의 한 줄 명령 2개(수집기 aaa · STUDIO VM studio)를 Cloud Shell 에서 각각 실행 → 웹 플랫폼이 배포된 뒤 CRM VM 에서 sudo g9crm cred set web(웹 함수 주소 · CRM_WEBHOOK_SECRET) → sudo g9crm status 의 [STUDIO] — 웹 게시 인계는 쓸 때만 따로 sudo g9crm web-posts on",
-      "   Apps Script 화면은 crm-0.12.0 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포",
     ];
+    // the Apps Script screen of the kit: 0.12.0 · 0.12.1 crm-0.12.0, 0.12.2 and later crm-0.12.2 (the STUDIO page progress)
+    const SCREEN_0120 = ["   Apps Script 화면은 crm-0.12.0 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포"];
+    const SCREEN_0122 = ["   Apps Script 화면은 crm-0.12.2 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포"];
     const has = (steps: string[], out: string) => steps.every((l) => out.split("\n").some((x) => x.trimEnd() === `   ${l}`));
     const hasStep = (out: string) => has(TG_STEP, out);
     const s = setup();
@@ -500,7 +502,7 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     expect(e.out).toContain("== 설치 결과: 성공 (v0.11.1)");
     expect(hasStep(e.out) && has(NEW_STEPS, e.out) && has(WEB_STEP_011, e.out)).toBe(true);
     expect(next(e.out).indexOf("7. 웹 게시 인계")).toBeGreaterThan(next(e.out).indexOf("6. (선택) Telegram 회사 계정"));
-    for (const x of ["정형 문구", "sudo g9crm templates", "web-posts on", "crm-0.12.0"]) expect(next(e.out)).not.toContain(x);
+    for (const x of ["정형 문구", "sudo g9crm templates", "web-posts on", "crm-0.12."]) expect(next(e.out)).not.toContain(x);
     const ew = s.run(["-Watch"]);
     expect(ew.status).toBe(0);
     expect(has(WEB_STEP_011, ew.out) && !has(STEPS_012, ew.out)).toBe(true);
@@ -511,11 +513,11 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     const z = s.run(["-Kit", twelve, "-Yes"]);
     expect(z.status).toBe(0);
     expect(z.out).toContain("== 설치 결과: 성공 (v0.12.1)");
-    expect(hasStep(z.out) && has(NEW_STEPS, z.out) && has(STEPS_012, z.out) && !has(WEB_STEP_011, z.out)).toBe(true);
+    expect(hasStep(z.out) && has(NEW_STEPS, z.out) && has(STEPS_012, z.out) && has(SCREEN_0120, z.out) && !has(SCREEN_0122, z.out) && !has(WEB_STEP_011, z.out)).toBe(true);
     expect(next(z.out).indexOf("7. 정형 문구")).toBeGreaterThan(next(z.out).indexOf("6. (선택) Telegram 회사 계정"));
     const zw = s.run(["-Watch"]);
     expect(zw.status).toBe(0);
-    expect(has(STEPS_012, zw.out) && !has(WEB_STEP_011, zw.out)).toBe(true);
+    expect(has(STEPS_012, zw.out) && has(SCREEN_0120, zw.out) && !has(WEB_STEP_011, zw.out)).toBe(true);
 
     // -Manual: the version of the kit it hands over
     const m = setup({ gcloud: false });
@@ -541,7 +543,7 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     expect(manual11.out.indexOf("7. 웹 게시 인계")).toBeGreaterThan(manual11.out.indexOf("6. (선택) Telegram 회사 계정"));
     const manual12 = m.run(["-Kit", stubKit(m.pc, "0.12.3")]);
     expect(manual12.status).toBe(0);
-    expect(hasStep(manual12.out) && has(NEW_STEPS, manual12.out) && has(STEPS_012, manual12.out) && !has(WEB_STEP_011, manual12.out)).toBe(true);
+    expect(hasStep(manual12.out) && has(NEW_STEPS, manual12.out) && has(STEPS_012, manual12.out) && has(SCREEN_0122, manual12.out) && !has(SCREEN_0120, manual12.out) && !has(WEB_STEP_011, manual12.out)).toBe(true);
   });
 
   it("Cloud Shell-side failures that gcloud reports as exit 0 are failures here: a damaged upload, -Watch with nothing there", () => {
@@ -744,8 +746,10 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
       const r = s.run(["-Kit", stubKit(s.pc, v), "-Yes"]);
       expect([v, r.status]).toEqual([v, 0]);
       expect(r.out).toContain(`== 설치 결과: 성공 (v${v})`);
-      // 0.12.1 changed no Apps Script file: its screen is still crm-0.12.0
-      if (v.startsWith("0.12.")) expect(r.out).toContain("   Apps Script 화면은 crm-0.12.0 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포");
+      // 0.12.1 changed no Apps Script file: its screen is still crm-0.12.0; 0.12.2's is crm-0.12.2 (the STUDIO page progress)
+      if (v === "0.12.1") expect(r.out).toContain("   Apps Script 화면은 crm-0.12.0 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포");
+      if (v === "0.12.2") expect(r.out).toContain("   Apps Script 화면은 crm-0.12.2 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포");
+      if (v.startsWith("0.12.")) expect(r.out.match(/Apps Script 화면은 crm-/gu)).toHaveLength(1);
     }
     for (const v of ["0.13.0", "1.0.0", "0.7.9"]) {
       const kit = stubKit(s.pc, v);

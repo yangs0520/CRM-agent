@@ -449,6 +449,15 @@ ul.linked li .nm { flex: 1; min-width: 0; font-weight: 600; }
 ul.linked.pages li { align-items: center; }
 ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
 .url-text { font-size: 11.5px; color: var(--muted); word-break: break-all; }
+.page-progress { flex: 1 1 100%; min-width: 0; font-size: 12px; }
+.page-steps { margin: 2px 0 0; padding-left: 18px; color: var(--muted); }
+.page-steps .t { font-variant-numeric: tabular-nums; margin-right: 6px; }
+/* the steps sit inside ul.linked li (customer card · approval card): plain numbered lines, not the list's rows */
+.page-progress .page-steps li { display: list-item; padding: 0; border: 0; font-size: 12px; }
+.page-fail { color: var(--danger); font-weight: 600; margin-top: 2px; }
+.page-quiet { color: var(--muted); margin-top: 2px; }
+.page-quiet.over { color: var(--danger); font-weight: 700; }
+.card-pages { margin-top: 8px; }
 
 /* ── narrower screens ── */
 @media (max-width: 1180px) {
@@ -654,9 +663,18 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   var TPL_NAME_SLOT = '고칠 때 {{buyer_name}} 은 그대로 두세요 — VM 이 고객 본인의 프로필 이름을 넣습니다';
   // 사진 페이지 (kit 0.12.0): state/web_pages.json - the STUDIO pages linked to customers (crm_web_drafts statuses, studio/flow.ts)
   var WEB_DRAFT_RE = /^[0-9a-f]{32}$/;
-  var PAGE_STATUS = { requested: ['요청됨', 'warn'], started: ['만드는 중', 'warn'], data_received: ['만드는 중', 'warn'],
-    ready: ['시안 준비 — VM 관리 화면에서 승인키 승인', 'warn'], approving: ['승인 중', 'warn'], approve_failed: ['승인 실패 — VM 관리 화면에서 다시', 'bad'],
-    released: ['배포됨', 'ok'], failed: ['실패', 'bad'], superseded: ['대체됨 — 더 새 요청의 시안이 대신함 · 다시 요청', ''] };
+  // kit 0.12.2: the VM admin page's words for each status (admin/web-drafts.ts STATUS_TEXT), the chain's steps (EVENT_TEXT) and
+  // a failure's stage (STAGE_TEXT), with what to do next - the approval card and the customer card show what the admin page shows
+  var PAGE_STATUS = { requested: ['요청함 — STUDIO 시작 전', 'warn'], started: ['STUDIO 시작 — 수집기 자료 요청 중', 'warn'], data_received: ['자료 받음 — 시안 만드는 중', 'warn'],
+    ready: ['시안 준비 — 승인 대기', 'warn'], failed: ['시안 실패', 'bad'], approving: ['승인 · 배포 중', 'warn'], released: ['배포됨', 'ok'],
+    approve_failed: ['승인 안 됨 — 다시 할 수 있음', 'bad'], superseded: ['대체됨 — 더 새 시안을 승인하세요', ''] };
+  var PAGE_STEP = { 'draft.request': 'CRM 요청', 'draft.started': 'STUDIO 시안 생성 시작', 'data.received': 'STUDIO 자료 수령 확인', 'draft.ready': 'STUDIO 시안 생성 완료',
+    'draft.failed': 'STUDIO 시안 실패', crmApproveDraft: 'CRM 승인 · 배포', superseded: '같은 사이트의 더 새 CRM 시안으로 대체됨' };
+  var PAGE_STAGE = { data: '수집기 자료', photos: '사진 받기', build: '빌드', check: '점검', deploy: '미리보기 배포', register: '웹 등록' };
+  var PAGE_NEXT = { ready: 'VM 관리 화면(웹 시안)에서 승인키로 승인하면 배포됩니다', approve_failed: 'VM 관리 화면(웹 시안)에서 다시 승인하세요',
+    superseded: '더 새 요청의 시안이 이 시안을 대신합니다 — 그 시안을 승인하거나 다시 요청하세요', failed: '차량 제시에서 다시 요청하세요' };
+  // web_pages.json quiet_after: STUDIO has said nothing for longer than its limit in this status (the admin page's warning)
+  var PAGE_QUIET_HINT = 'STUDIO VM · 수집기 · MQ 를 확인하세요 (VM 관리 화면 웹 시안에 자세히)';
   var PAGE_DAYS = 14;   // a link goes out for a page released within 14 days (the VM checks it again)
   // web_pages.json unsendable (messages/gates.ts): newer - the site was released again since, so the address shows another
   // page; no_photos - not a single photo (a VIS request gets G9's own approved photos only, never the auction photos)
@@ -2271,6 +2289,39 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     var s = own(PAGE_STATUS, str(p.status)) ? PAGE_STATUS[p.status] : [str(p.status) || '—', ''];
     return h('span', { class: 'pill' + (s[1] ? ' ' + s[1] : ''), 'data-page-status': str(p.status), text: s[0] });
   }
+  /*
+   * A page's progress (web_pages.json, kit 0.12.2): the chain's steps with their times (CRM 요청 → STUDIO 시작 → 자료 수령 →
+   * 시안 완료 / 실패 → 승인 · 배포), a failure's stage and code, and while it is STUDIO's turn the minutes since the last
+   * news - '소식 없음 n분' past the limit (quiet_after). STUDIO's own steps in between (photos, build, check, upload)
+   * show on the STUDIO web admin page.
+   */
+  function pageProgress(p, inCard) {
+    var steps = arr(p.steps).filter(function (x) { return x && own(PAGE_STEP, str(x.type)) && !isNaN(Date.parse(str(x.at))); });
+    var f = p.status === 'failed' && p.failure && typeof p.failure === 'object' ? p.failure : null;
+    var next = own(PAGE_NEXT, str(p.status)) ? PAGE_NEXT[p.status] : inCard && pageSendable(p) ? '고객 정보의 사진 페이지에서 [링크 보내기]' : '';
+    var out = [
+      steps.length ? h('ol', { class: 'page-steps', 'data-page-steps': '' }, steps.map(function (x) {
+        return h('li', { 'data-step': str(x.type) }, [h('span', { class: 't', text: kst(x.at) }), PAGE_STEP[x.type]]);
+      })) : null,
+      f ? h('div', { class: 'page-fail', 'data-page-failure': '', text: '실패 단계 ' + (own(PAGE_STAGE, str(f.stage)) ? PAGE_STAGE[f.stage] : str(f.stage) || '—') + ' · 코드 ' + (str(f.code) || '—') }) : null,
+      pageQuiet(p),
+      next ? h('div', { class: 'muted', 'data-page-next': '', text: next }) : null];
+    return out.some(Boolean) ? h('div', { class: 'page-progress', 'data-page-progress': '' }, out) : null;
+  }
+  function pageQuiet(p) {
+    var since = Date.parse(str(p.updated_at)), after = Date.parse(str(p.quiet_after));
+    if (isNaN(since) || isNaN(after) || after < since) return null;
+    var el = h('div', { 'data-page-quiet': '', 'data-since': String(since), 'data-after': String(after) });
+    quietPaint(el);
+    return el;
+  }
+  /* the minutes, now (a timer repaints them every 30 s on any tab, without a redraw) */
+  function quietPaint(el) {
+    var since = Number(el.getAttribute('data-since')), after = Number(el.getAttribute('data-after')), now = Date.now();
+    var min = Math.max(0, Math.floor((now - since) / 60000)), limit = Math.round((after - since) / 60000), over = now > after;
+    el.className = 'page-quiet' + (over ? ' over' : '');
+    el.textContent = over ? '소식 없음 ' + min + '분 — STUDIO 한계 ' + limit + '분 넘음 · ' + PAGE_QUIET_HINT : '마지막 소식 ' + min + '분 전 · STUDIO 한계 ' + limit + '분';
+  }
   /* the type a page link goes out with: T11 (차량 사진 페이지 안내), else an active type with a page_url slot */
   function linkTemplate() {
     var l = tplList();
@@ -2303,7 +2354,8 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
         sent ? h('span', { class: 'mark', 'data-page-sent': '', text: '보냄' }) : null,
         url ? h('a', { class: 'btn small', href: url, target: '_blank', rel: 'noopener noreferrer', 'data-page-link': '' }, [icon('external'), '열기']) : null,
         p.status === 'released' ? h('button', { type: 'button', class: 'btn small', 'data-act': 'page-send', disabled: !!why || busy('c:' + c.customer_id + ':draft'), title: why || null,
-          onclick: function () { templateDialog({ customer_id: c.customer_id }, { type_id: linkTemplate().type_id, web_draft_id: str(p.request_id) }); } }, [icon('send'), '링크 보내기']) : null]);
+          onclick: function () { templateDialog({ customer_id: c.customer_id }, { type_id: linkTemplate().type_id, web_draft_id: str(p.request_id) }); } }, [icon('send'), '링크 보내기']) : null,
+        pageProgress(p, false)]);
     })));
     return out;
   }
@@ -3215,8 +3267,26 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
         studioButton(p)
       ]),
       reqBox(key),
-      reqBox(key + ':studio')
+      reqBox(key + ':studio'),
+      cardPages(p)
     ]);
+  }
+  /* the STUDIO pages requested from this vehicle proposal ([사진 페이지 요청] - web_pages.json dispatches, kit 0.12.2), newest first */
+  function cardPages(p) {
+    var id = str(p.dispatch_id);
+    if (!id || p.kind === 'draft') return null;
+    var ps = pages().filter(function (x) { return arr(x.dispatches).indexOf(id) >= 0; })
+      .sort(function (a, b) { var x = str(a.created_at), y = str(b.created_at); return x < y ? 1 : x > y ? -1 : 0; });
+    if (!ps.length) return null;
+    return h('div', { class: 'card-pages', 'data-card-pages': '' }, [h('div', { class: 'label', text: '사진 페이지 — 이 차량 제시에서 요청' }),
+      h('ul', { class: 'linked pages' }, ps.map(function (x) {
+        var url = x.status === 'released' ? httpsAddress(x.live_url) : '';
+        return h('li', { 'data-page': str(x.request_id) }, [
+          pageChip(x),
+          h('span', { class: 'muted', text: [kst(x.created_at), pageCounts(x)].join(' · ') }),
+          url ? h('a', { class: 'btn small', href: url, target: '_blank', rel: 'noopener noreferrer', 'data-page-link': '' }, [icon('external'), '열기']) : null,
+          pageProgress(x, true)]);
+      }))]);
   }
   /* the lots of a vehicle proposal that can go on a STUDIO page: with a VIS and not KOLON ('' = it can; else why not) */
   function lotBlock(it) {
@@ -3543,6 +3613,8 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     if (UI.tab === 'chat' && UI.chatMode === 'buyer' && UI.drawnDay === todayKey()) return;
     renderLive();
   }, 60000);
+  // '소식 없음 n분' (kit 0.12.2) counts on whichever tab shows it, without a redraw
+  setInterval(function () { if (!document.hidden) Array.prototype.forEach.call(document.querySelectorAll('[data-page-quiet]'), quietPaint); }, 30000);
   applyTheme();
   setTab('chat');
   renderAll();

@@ -13,7 +13,7 @@
  * database, the bucket or a state file. The Apps Script screen cannot approve drafts (no request kind for it).
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { APPROVING_STALE_MS, type DraftStatus, type WebDraftRow } from "../storage/web-drafts.js";
+import { APPROVING_STALE_MS, studioQuietLimitMs, type DraftStatus, type WebDraftRow } from "../storage/web-drafts.js";
 import { approveResultText } from "../studio/approve.js";
 import { MAX_STOCK_IDS, REASONS, draftRefText, photoPrefixInput, splitStockIds, type DraftReason } from "../studio/contract.js";
 import { DraftInputError, type WebDraftFlow } from "../studio/flow.js";
@@ -23,28 +23,6 @@ import { kst } from "./messages.js";
 import { ADMIN_CSS, adminNav, esc, type NavLink } from "./page.js";
 
 const MAX_FORM_BYTES = 4096;
-/** STUDIO's own limits (Catalogue-STUDIO web/studio): it waits at most 10 minutes for the collector's data.ready, then
- *  builds one draft at a time, each build at most 30 minutes (preview deploy and web registration included). */
-export const STUDIO_DATA_WAIT_MS = 10 * 60_000;
-export const STUDIO_BUILD_LIMIT_MS = 30 * 60_000;
-/** Room on top of those limits for the messages, the photo downloads and a busy VM. */
-const STUDIO_SLACK_MS = 5 * 60_000;
-/** STUDIO reads a request as it comes and answers draft.started at once; this covers a STUDIO restart. */
-const STUDIO_START_MS = 15 * 60_000;
-
-/**
- * How long a request may stay in its status before the page says STUDIO is not answering (null: not STUDIO's turn).
- *   requested      STUDIO answers draft.started as soon as it reads the request
- *   started        data.ready within 10 minutes; data.received comes when the draft's turn in STUDIO's one-at-a-time
- *                  build queue comes - every other draft in progress may be a build ahead of it (30 minutes each)
- *   data_received  this draft's build, at most 30 minutes
- */
-export function studioQuietLimitMs(status: DraftStatus, othersInProgress = 0): number | null {
-  if (status === "requested") return STUDIO_START_MS;
-  if (status === "started") return STUDIO_DATA_WAIT_MS + Math.max(0, othersInProgress) * STUDIO_BUILD_LIMIT_MS + STUDIO_SLACK_MS;
-  if (status === "data_received") return STUDIO_BUILD_LIMIT_MS + STUDIO_SLACK_MS;
-  return null;
-}
 /** Drafts STUDIO is working on (waiting for data, queued or building) besides this one. */
 const inProgress = (d: Pick<WebDraftRow, "status">): boolean => d.status === "started" || d.status === "data_received";
 export const othersInProgress = (drafts: readonly WebDraftRow[], requestId: string): number => drafts.filter((x) => x.request_id !== requestId && inProgress(x)).length;
@@ -66,8 +44,8 @@ export const STATUS_TEXT: Readonly<Record<DraftStatus, string>> = {
   superseded: "대체됨 — 더 새 시안을 승인하세요",
 };
 export const REASON_TEXT: Readonly<Record<DraftReason, string>> = { manual: "수동", stock: "재고 바뀜", price: "가격 바뀜", schedule: "일정" };
-const STAGE_TEXT: Readonly<Record<string, string>> = { data: "수집기 자료", photos: "사진 받기", build: "빌드", check: "점검", deploy: "미리보기 배포", register: "웹 등록" };
-const EVENT_TEXT: Readonly<Record<string, string>> = {
+export const STAGE_TEXT: Readonly<Record<string, string>> = { data: "수집기 자료", photos: "사진 받기", build: "빌드", check: "점검", deploy: "미리보기 배포", register: "웹 등록" };
+export const EVENT_TEXT: Readonly<Record<string, string>> = {
   "draft.request": "CRM 요청",
   "draft.started": "STUDIO 시안 생성 시작",
   "data.received": "STUDIO 자료 수령 확인",

@@ -13,12 +13,15 @@
  *                          (released with a photo, within 14 days and still the site's newest release on record -
  *                          messages/gates.ts) or why not. No approval key, approver e-mail or preview address. And
  *                          whether customer pages may be requested at all (customer_pages - STUDIO_CUSTOMER_PAGES).
+ *                          Kit 0.12.2: each page's progress as the admin page's web drafts show it - the chain's steps
+ *                          with their times, the last change, when STUDIO's silence passes its limit (the screen says
+ *                          '소식 없음 n분' after it) and the vehicle proposals it was requested from (the approval card).
  */
 import { readSeller } from "../erp/buyers.js";
 import { NEWER_RELEASE_SQL, pagePhotos, WEB_PAGE_DAYS } from "../messages/gates.js";
 import { erpCloseDate, TEMPLATE_LANGS, TemplateRepository, type TemplatePurpose, type TemplateVariable } from "../messages/templates.js";
 import type { Db } from "../storage/db.js";
-import type { DraftStatus } from "../storage/web-drafts.js";
+import { OPEN_BUILD_MS, studioQuietLimitMs, type DraftStatus } from "../storage/web-drafts.js";
 
 export interface CloudTemplate {
   type_id: string;
@@ -71,11 +74,28 @@ export async function buildTemplates(db: Db, now: Date): Promise<CloudTemplates>
 export const WEB_PAGES_DAYS = 30;
 export const MAX_WEB_PAGES = 200;
 
+/** The chain's steps a page lists (crm_web_drafts.events; the admin page's EVENT_TEXT words them). */
+export const WEB_PAGE_STEPS = ["draft.request", "draft.started", "data.received", "draft.ready", "draft.failed", "crmApproveDraft", "superseded"] as const;
+export type WebPageStep = (typeof WEB_PAGE_STEPS)[number];
+const MAX_STEPS = 12;
+
 export interface CloudWebPage {
   request_id: string;
   /** crm_web_drafts.status: requested · started · data_received · ready · failed · approving · released · approve_failed · superseded. */
   status: DraftStatus;
   created_at: string;
+  /** The last change of status (crm_web_drafts.updated_at). */
+  updated_at: string;
+  /** The chain so far, oldest first: CRM's request, STUDIO's answers, the approval (at most 12, the newest kept). */
+  steps: Array<{ type: WebPageStep; at: string }>;
+  /**
+   * When STUDIO has been quiet too long in this status (updated_at + its limit - studioQuietLimitMs: 15 minutes before
+   * draft.started, 10 minutes for the data plus 30 for every other draft in progress before data.received, 30 for the
+   * build, 5 minutes' room on the last two); null when it is not STUDIO's turn. The screen says '소식 없음 n분' past it.
+   */
+  quiet_after: string | null;
+  /** The vehicle proposals ([사진 페이지 요청] on their approval cards) it was requested from. */
+  dispatches: string[];
   released_at: string | null;
   /** The live address once released; null before. */
   live_url: string | null;
@@ -113,15 +133,26 @@ export interface CloudWebPages {
 
 const iso = (v: Date | string | null): string | null => (v === null ? null : new Date(v).toISOString());
 const count = (v: unknown): number | null => (Number.isInteger(v) && (v as number) >= 0 ? (v as number) : null);
+/** The history's known steps with a valid time, oldest first, the newest MAX_STEPS. */
+function steps(events: Array<{ type?: unknown; at?: unknown }> | null): CloudWebPage["steps"] {
+  const out: CloudWebPage["steps"] = [];
+  for (const e of Array.isArray(events) ? events : []) {
+    const t = e && typeof e.at === "string" ? Date.parse(e.at) : NaN;
+    if (e && (WEB_PAGE_STEPS as readonly unknown[]).includes(e.type) && !Number.isNaN(t)) out.push({ type: e.type as WebPageStep, at: new Date(t).toISOString() });
+  }
+  return out.slice(-MAX_STEPS);
+}
 
 export async function buildWebPages(db: Db, now: Date, opts: { customerPages?: boolean } = {}): Promise<CloudWebPages> {
   const since = new Date(now.getTime() - WEB_PAGES_DAYS * 86_400_000).toISOString();
   const { rows } = await db.query<{
-    request_id: string; status: DraftStatus; created_at: Date | string; approved_at: Date | string | null; live_url: string | null; counts: Record<string, unknown> | null;
-    failure_stage: string | null; failure_code: string | null; customers: string[]; newest: boolean;
+    request_id: string; status: DraftStatus; created_at: Date | string; updated_at: Date | string; approved_at: Date | string | null; live_url: string | null;
+    counts: Record<string, unknown> | null; events: Array<{ type?: unknown; at?: unknown }> | null; failure_stage: string | null; failure_code: string | null;
+    customers: string[]; dispatches: string[] | null; newest: boolean;
   }>(
-    `SELECT d.request_id, d.status, d.created_at, d.approved_at, d.live_url, d.counts, d.failure_stage, d.failure_code,
+    `SELECT d.request_id, d.status, d.created_at, d.updated_at, d.approved_at, d.live_url, d.counts, d.events, d.failure_stage, d.failure_code,
             array_agg(l.customer_id ORDER BY l.created_at, l.customer_id) AS customers,
+            array_remove(array_agg(DISTINCT l.dispatch_id), NULL) AS dispatches,
             NOT ${NEWER_RELEASE_SQL} AS newest
        FROM crm_web_drafts d JOIN crm_web_draft_links l ON l.request_id = d.request_id
       WHERE d.created_at >= $1
@@ -139,6 +170,13 @@ export async function buildWebPages(db: Db, now: Date, opts: { customerPages?: b
     : { rows: [] };
   const sentTo = new Map<string, string[]>();
   for (const s of sent) sentTo.set(s.request_id, [...(sentTo.get(s.request_id) ?? []), s.customer_id]);
+  // the drafts STUDIO is on (waiting for data, queued or building) - any request, an admin one too - that have moved within
+  // OPEN_BUILD_MS: each may be a build ahead of a started one in STUDIO's one-at-a-time queue (studioQuietLimitMs)
+  const { rows: busy } = await db.query<{ request_id: string }>(
+    `SELECT request_id FROM crm_web_drafts WHERE status IN ('started', 'data_received') AND updated_at > $1::timestamptz - make_interval(secs => $2)`,
+    [now.toISOString(), OPEN_BUILD_MS / 1000],
+  );
+  const building = new Set(busy.map((b) => b.request_id));
   return {
     v: 1,
     generated_at: now.toISOString(),
@@ -158,10 +196,16 @@ export async function buildWebPages(db: Db, now: Date, opts: { customerPages?: b
             : approvedAt === null || now.getTime() - Date.parse(approvedAt) > WEB_PAGE_DAYS * 86_400_000
               ? ("old" as const)
               : null;
+      const updatedAt = iso(r.updated_at)!;
+      const limit = studioQuietLimitMs(r.status, building.size - (building.has(r.request_id) ? 1 : 0));
       return {
         request_id: r.request_id,
         status: r.status,
         created_at: iso(r.created_at)!,
+        updated_at: updatedAt,
+        steps: steps(r.events),
+        quiet_after: limit === null ? null : new Date(Date.parse(updatedAt) + limit).toISOString(),
+        dispatches: [...(r.dispatches ?? [])].sort(),
         released_at: released ? approvedAt : null,
         live_url: released ? r.live_url : null,
         vehicles: count(c.vehicles) ?? count(received.vehicles),

@@ -492,6 +492,46 @@ describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
     expect(pages).toMatchObject({ v: 1, pages: [{ request_id: rid, status: "requested", live_url: null, released_at: null, customers: [C], sent_to: [], sendable: false, failure: null }] });
   });
 
+  it("kit 0.12.2: web_pages.json carries each page's progress - the chain's steps with their times (unknown or undated ones left out, the newest 12), the last change, when STUDIO's silence passes its limit (15 minutes · 10 + 30 for each other draft in progress + 5 · 35; none when it is not STUDIO's turn) and the proposal it was requested from", async () => {
+    await world();
+    await lots();
+    await crm().recordDispatch({ dispatch_id: "D-card", inquiry_id: null, channel: "telegram", created_at: NOW.toISOString(), kind: "offer", body: "x", recipient_ids: [C] });
+    expect(await ask({ kind: "STUDIO_REQUEST", customer_id: C, dispatch_id: "D-card", vis: ["AB123456"] })).toMatchObject({ ok: true });
+    const rid = published[0]!.id;
+    const at = (min: number) => new Date(NOW.getTime() + min * 60_000).toISOString();
+    const page = () => (gcs.json(STATE_FILES.web_pages) as CloudWebPages).pages.find((p) => p.request_id === rid)!;
+    expect(page()).toMatchObject({ status: "requested", updated_at: NOW.toISOString(), steps: [{ type: "draft.request", at: NOW.toISOString() }], quiet_after: at(15), dispatches: ["D-card"] });
+    const move = async (status: string, events: Array<{ type: string; at: string }>, updated: string, more = "") => {
+      await db.query(`UPDATE crm_web_drafts SET status = $2, events = $3::jsonb, updated_at = $4${more} WHERE request_id = $1`, [rid, status, JSON.stringify(events), updated]);
+      await pass();
+    };
+    // two other drafts: one STUDIO is on (an admin request, no customer) - a build that may go before this one - and one
+    // quiet for 4 hours (past OPEN_BUILD_MS: not in STUDIO's queue any more)
+    for (const [id, status, updated] of [["a".repeat(32), "data_received", at(-10)], ["b".repeat(32), "started", at(-240)]] as const) {
+      await db.query(
+        `INSERT INTO crm_web_drafts (request_id, site_id, reason, ref, requested_by, status, created_at, updated_at) VALUES ($1, 'g9-promo', 'manual', '{"stockIds":["GL123456"]}', 'test', $2, $3, $3)`,
+        [id, status, updated],
+      );
+    }
+    const started = [{ type: "draft.request", at: NOW.toISOString() }, { type: "draft.started", at: at(2) }];
+    await move("started", [...started, { type: "x.unknown", at: at(3) }, { type: "data.received", at: "not a time" }], at(2));
+    expect(page()).toMatchObject({ status: "started", updated_at: at(2), steps: started, quiet_after: at(2 + 10 + 30 + 5) });
+    await move("data_received", [...started, { type: "data.received", at: at(9) }], at(9));
+    expect(page()).toMatchObject({ status: "data_received", steps: [...started, { type: "data.received", at: at(9) }], quiet_after: at(9 + 35) });
+    const built = [...started, { type: "data.received", at: at(9) }, { type: "draft.ready", at: at(30) }];
+    await move("ready", built, at(30));
+    expect(page()).toMatchObject({ status: "ready", steps: built, quiet_after: null, failure: null });
+    await move("failed", [...built.slice(0, 3), { type: "draft.failed", at: at(31) }], at(31), ", failure_stage = 'build', failure_code = 'BUILD_TIMEOUT'");
+    expect(page()).toMatchObject({ status: "failed", quiet_after: null, failure: { stage: "build", code: "BUILD_TIMEOUT" } });
+    expect(page().steps.map((x) => x.type)).toEqual(["draft.request", "draft.started", "data.received", "draft.failed"]);
+    // a long history: the newest 12
+    const many = Array.from({ length: 14 }, (_, i) => ({ type: i % 2 ? "draft.started" : "draft.request", at: at(i) }));
+    await move("requested", many, at(14));
+    expect(page().steps).toEqual(many.slice(-12));
+    // the admin requests (no customer) are not listed
+    expect((gcs.json(STATE_FILES.web_pages) as CloudWebPages).pages.map((p) => p.request_id)).toEqual([rid]);
+  });
+
   it("T11: a released page made for the customer - the link once in the text; marketing withdrawal, another customer's page, a newer release, an edit without the link refused; sent_to after the send", async () => {
     await world();
     await lots();
@@ -515,7 +555,8 @@ describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
     // the screen's state: the page, sendable, counts - no preview address, approver or key
     const pages = gcs.json(STATE_FILES.web_pages) as CloudWebPages;
     expect(pages.pages[0]).toEqual({
-      request_id: rid, status: "released", created_at: NOW.toISOString(), released_at: new Date(NOW.getTime() - 3_600_000).toISOString(), live_url: "https://g9-promo.web.app",
+      request_id: rid, status: "released", created_at: NOW.toISOString(), updated_at: NOW.toISOString(), steps: [{ type: "draft.request", at: NOW.toISOString() }], quiet_after: null,
+      dispatches: [], released_at: new Date(NOW.getTime() - 3_600_000).toISOString(), live_url: "https://g9-promo.web.app",
       vehicles: 1, photos: 12, dropped: 3, failure: null, customers: [C], sent_to: [], sendable: true, unsendable: null,
     });
     expect(JSON.stringify(pages)).not.toMatch(/preview|approver@|approved_by/u);
