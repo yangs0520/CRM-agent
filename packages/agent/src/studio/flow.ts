@@ -309,11 +309,11 @@ export class WebDraftFlow {
    * The photo info row once photos.ready is in, or as it is after `ms` (looked up every `everyMs`, about 300 ms); null
    * when there is no such request. The bridge waits so the same pass exports the answer.
    */
-  async waitPhotoInfo(requestId: string, ms: number, everyMs = 300): Promise<PhotoInfoRow | null> {
+  async waitPhotoInfo(requestId: string, ms: number, everyMs = 300, signal?: AbortSignal): Promise<PhotoInfoRow | null> {
     const end = Date.now() + ms;
     for (;;) {
       const row = await this.photoInfo.get(requestId);
-      if (!row || row.answered_at || Date.now() >= end) return row;
+      if (!row || row.answered_at || Date.now() >= end || signal?.aborted) return row;
       await sleep(Math.max(1, Math.min(everyMs, end - Date.now())));
     }
   }

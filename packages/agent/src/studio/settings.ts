@@ -33,10 +33,11 @@ export const STUDIO_OFF_TEXT = "웹 시안 보내기가 꺼져 있습니다 (CRM
  * STUDIO_CUSTOMER_PAGES (kit 0.12.0): customer photo pages - the screen's STUDIO_REQUEST and the admin screen's approval
  * of a draft requested for a customer (crm_web_draft_links). It lives in /etc/g9-crm/studio-pages.env (0644 root,
  * written by `sudo g9crm studio pages on|off`, kept by the setup), loaded by the bridge (g9-crm-sync) and the admin
- * screen. true or 1 = on; unset or anything else = off, the default until STUDIO 0.3.0, the web install kit 0.1.10 and
- * the collector's new release are installed (owner 2026-10-19 - those put K Car · 오토벨 · KOLON auction photos and G9's
- * photos into a customer's page, the approver checking plate · VIN label, masking optional): before them a customer's
- * page goes to the public promo site g9-promo, so approving it replaces the site's stock section, queues the site's
+ * screen. true or 1 = on; unset or anything else = off, the default until STUDIO 0.3.0, the web install kit 0.1.10, the
+ * collector's new release and the next CRM kit are installed (owner 2026-10-19 - those put K Car · 오토벨 · KOLON auction
+ * photos and G9's photos into a customer's page, the approver checking plate · VIN label, masking optional, the page
+ * removed after the deal; STUDIO 0.3.0 refuses a customer's draft approved without the plate check, which this kit's
+ * approval does not have yet): before them a customer's page goes to the public promo site g9-promo, so approving it replaces the site's stock section, queues the site's
  * Facebook / Instagram posts and changes what every page link sent before shows (one live version at one address).
  * Admin / CLI drafts (no customer) are not affected; the links of pages already released keep their own checks
  * (messages/gates.ts pageLink); the photo info step (STUDIO_PHOTOS, kit 0.12.3) works with the switch off.
@@ -47,10 +48,10 @@ export function studioCustomerPagesFromEnv(env: Env): boolean {
 }
 /** STUDIO_REQUEST while customer pages are off (the screen shows the same words on its disabled button - Index.html PAGES_OFF). */
 export const CUSTOMER_PAGES_OFF_TEXT =
-  "고객 사진 페이지 요청이 꺼져 있습니다 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판이 설치되기 전에 켜면 공개 홍보 사이트(g9-promo)에 배포돼 홍보 사이트를 덮어쓰고 자동 게시됩니다(Facebook · Instagram). 설치 뒤 sudo g9crm studio pages on — 사진 정보 확인은 꺼져 있어도 됩니다";
+  "고객 사진 페이지 요청이 꺼져 있습니다 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 · CRM 다음 키트이 설치되기 전에 켜면 공개 홍보 사이트(g9-promo)에 배포돼 홍보 사이트를 덮어쓰고 자동 게시됩니다(Facebook · Instagram). 설치 뒤 sudo g9crm studio pages on — 사진 정보 확인은 꺼져 있어도 됩니다";
 /** The admin approval of a customer's draft while customer pages are off (Index.html PAGES_APPROVE_OFF). */
 export const CUSTOMER_PAGES_APPROVE_OFF =
-  "고객 사진 페이지가 꺼져 있어 고객에게 요청된 시안은 승인하지 않습니다 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판이 설치되기 전에 승인하면 공개 홍보 사이트(g9-promo)를 덮어쓰고 자동 게시됩니다(Facebook · Instagram). 설치 뒤 sudo g9crm studio pages on";
+  "고객 사진 페이지가 꺼져 있어 고객에게 요청된 시안은 승인하지 않습니다 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 · CRM 다음 키트이 설치되기 전에 승인하면 공개 홍보 사이트(g9-promo)를 덮어쓰고 자동 게시됩니다(Facebook · Instagram). 설치 뒤 sudo g9crm studio pages on";
 
 /** The /studio URL: CRM_STUDIO_AMQP_URL, else CRM_AMQP_URL with its vhost replaced; "" when neither is set. */
 export function studioAmqpUrl(env: Env): { url: string; derived: boolean } {

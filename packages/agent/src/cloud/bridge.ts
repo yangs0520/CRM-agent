@@ -475,6 +475,8 @@ export interface BuildStateOptions {
   customerPages?: boolean;
   /** Kit 0.12.3: the bridge can send photos.info (photo_info.json available). */
   photoInfoAvailable?: boolean;
+  /** Why it cannot (photo_info.json off - the refusal STUDIO_PHOTOS would get). */
+  photoInfoOff?: string | null;
 }
 
 /** The state files as objects, without uploading anything (the bridge and the Apps Script test use it). */
@@ -550,7 +552,7 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
   const templates = await buildTemplates(db, now);
   const web_pages = await buildWebPages(db, now, { customerPages: opts.customerPages === true });
   // the photo info step's requests of the last hour and the collector's answers (kit 0.12.3)
-  const photo_info = await buildPhotoInfo(db, now, { available: opts.photoInfoAvailable === true });
+  const photo_info = await buildPhotoInfo(db, now, { available: opts.photoInfoAvailable === true, off: opts.photoInfoOff ?? null });
   const active = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM crm_deals WHERE status IN ('open', 'hold')");
   return {
     summary: {
@@ -1028,8 +1030,13 @@ export interface CloudBridgeOptions {
    * null/absent or without a publisher = refused with what to set up.
    */
   studio?: StudioRequester | null;
-  /** STUDIO_PHOTOS waits at most this long for photos.ready (default PHOTO_WAIT_MS). */
+  /**
+   * The STUDIO_PHOTOS of a pass wait at most this long together for their photos.ready, after the pass's requests and
+   * before its state files (default PHOTO_WAIT_MS).
+   */
   photoWaitMs?: number;
+  /** The loop's stop signal (SIGTERM): a pass waiting for photos.ready stops waiting. */
+  signal?: AbortSignal;
 }
 
 /** What the bridge needs of studio/flow.ts WebDraftFlow. */
@@ -1056,6 +1063,8 @@ export class CloudBridge {
   private erpForce = false;
   /** When this process last ran the buyer relink (ms; 0 = not yet). */
   private lastRelink = 0;
+  /** This pass's photos.info request ids: waited for together after the requests (waitPhotos). */
+  private photoWaits: string[] = [];
 
   constructor(
     readonly db: Db,
@@ -1075,6 +1084,7 @@ export class CloudBridge {
   async runOnce(): Promise<PassReport> {
     const report: PassReport = { requests: 0, ok: 0, rejected: 0, deferred: 0, uploaded: [], pending_approvals: 0, messages: 0, inquiries: 0, customers: 0, deals: 0, auto_moves: 0, buyers: 0 };
     await this.processRequests(report);
+    await this.waitPhotos();
     await this.erpTick();
     await this.relink();
     // 탐색 · 제시 move on by themselves (PRD Q73); a failure here never stops the pass
@@ -1087,6 +1097,7 @@ export class CloudBridge {
     const state = await buildCloudState(this.db, {
       now: this.now, inquiries: this.inquiries, tests, telegramSend: this.telegramSend, erpConfigured: !!this.opts.erp, customerPages: this.opts.studio?.customerPages === true,
       photoInfoAvailable: this.opts.studio?.canRequest === true,
+      photoInfoOff: !this.opts.studio ? STUDIO_NOT_CONFIGURED : this.opts.studio.canRequest ? null : this.opts.studio.sendingOffText ?? STUDIO_NOT_CONFIGURED,
       ...(this.opts.kitVersion ? { kitVersion: this.opts.kitVersion } : {}),
     });
     report.pending_approvals = state.summary.counts.pending_approvals;
@@ -1099,6 +1110,23 @@ export class CloudBridge {
       if (await this.upload(STATE_FILES[key], state[key], key === "summary")) report.uploaded.push(key);
     }
     return report;
+  }
+
+  /**
+   * The pass's STUDIO_PHOTOS wait for their photos.ready together: one photoWaitMs from now for all of them (not one each -
+   * the requests behind them and the state files are not held up per dialog), cut short by the stop signal. An answer in
+   * that time is in this pass's photo_info.json; a later one in a later pass's.
+   */
+  private async waitPhotos(): Promise<void> {
+    const ids = this.photoWaits;
+    this.photoWaits = [];
+    const flow = this.opts.studio;
+    if (!ids.length || !flow) return;
+    const end = Date.now() + (this.opts.photoWaitMs ?? PHOTO_WAIT_MS);
+    for (const id of ids) {
+      const row = await flow.waitPhotoInfo(id, Math.max(0, end - Date.now()), undefined, this.opts.signal);
+      if (!row?.answered_at) this.log(`cloud-sync studio photos.info request=${id.slice(0, 12)} sent, no answer yet`);
+    }
   }
 
   /** The ERP ledger sync's tick (forced after an ERP_SYNC request); counts and the error class are logged, nothing else. */
@@ -1597,8 +1625,9 @@ export class CloudBridge {
 
   /**
    * STUDIO_PHOTOS (kit 0.12.3): the photo info step of [사진 페이지 요청] - photos.info {stockIds} to the collector
-   * (studio/flow.ts photosInfo), then up to photoWaitMs for its photos.ready (the studio service applies it), so this
-   * pass's photo_info.json carries the answer; a later pass exports a later one. Information only: any channel, KOLON
+   * (studio/flow.ts photosInfo); after the pass's requests it waits up to photoWaitMs for its photos.ready with the pass's
+   * other ones (waitPhotos - the studio service applies it), so this pass's photo_info.json carries the answer; a later
+   * pass exports a later one. Information only: any channel, KOLON
    * too, customer pages on or off. The same field checks and refusals as STUDIO_REQUEST otherwise (MQ settings, the
    * customer, a dispatch of another customer, VIS the CRM's lot data does not know). The request id comes from the
    * screen's ("crm-photos-info:" + id), so a retried request sends no second photos.info once one was confirmed. A
@@ -1616,8 +1645,7 @@ export class CloudBridge {
     const requestId = createHash("sha256").update(`crm-photos-info:${req.id}`).digest("hex").slice(0, 32);
     const r = await flow.photosInfo({ requestId, screenRequest: req.id, customerId: customer.customer_id, dispatchId: req.dispatch_id ?? null, vis, requestedBy: by });
     if (!r.sent) throw new Refused(r.error ?? "사진 정보 요청을 MQ 로 보내지 못했습니다");
-    const row = await flow.waitPhotoInfo(requestId, this.opts.photoWaitMs ?? PHOTO_WAIT_MS);
-    if (!row?.answered_at) this.log(`cloud-sync studio photos.info request=${requestId.slice(0, 12)} sent, no answer yet`);
+    if (!r.row.answered_at && !this.photoWaits.includes(requestId)) this.photoWaits.push(requestId);
   }
 
   /** The dispatch a page or photo request came from must be one of the customer's (STUDIO_REQUEST · STUDIO_PHOTOS). */

@@ -770,7 +770,9 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
     // STUDIO_REQUEST (kit 0.12.0): a publish-only /studio client from mq.env, as the admin screen's (connects in the background)
     const studio = adminDraftFlow(db, env);
     studioClient = studio.client;
-    const bridge = new CloudBridge(db, { store, approvers, inquiries: new InquiryExporter({ aaa, mq: live?.backend ?? null }), telegramSend, erp, studio: studio.flow });
+    // SIGTERM also ends a pass's wait for photos.ready (STUDIO_PHOTOS)
+    const stop = new AbortController();
+    const bridge = new CloudBridge(db, { store, approvers, inquiries: new InquiryExporter({ aaa, mq: live?.backend ?? null }), telegramSend, erp, studio: studio.flow, signal: stop.signal });
     const passLog = (line: string) => console.log(live ? `${line} mq=${live.client.status().state}` : line);
     if (live) {
       // the first pass waits up to 5 s for the connection; after that it reconnects in the background
@@ -784,7 +786,6 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
       writeStatus();
       return report.deferred ? 1 : 0;
     }
-    const stop = new AbortController();
     process.once("SIGINT", () => stop.abort());
     process.once("SIGTERM", () => stop.abort());
     ticker = setInterval(writeStatus, 10_000);

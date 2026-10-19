@@ -226,6 +226,8 @@ interface PhotoInfoFile {
   v: 1;
   generated_at: string;
   available: boolean;
+  /** Why it cannot ask (the VM's words, kit 0.12.3 review); null while available or when the VM gives none. */
+  off: string | null;
   requests: PhotoInfoRequest[];
 }
 /**
@@ -238,7 +240,7 @@ type CloudState = Omit<BridgeState, "templates" | "web_pages" | "photo_info"> & 
  * CUSTOMER_PAGES_OFF_TEXT, which the VM side changes in the same kit (the manifest test checks the two are the same)
  */
 const PAGES_OFF =
-  "고객 사진 페이지 요청이 꺼져 있습니다 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판이 설치되기 전에 켜면 공개 홍보 사이트(g9-promo)에 배포돼 홍보 사이트를 덮어쓰고 자동 게시됩니다(Facebook · Instagram). 설치 뒤 sudo g9crm studio pages on — 사진 정보 확인은 꺼져 있어도 됩니다";
+  "고객 사진 페이지 요청이 꺼져 있습니다 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 · CRM 다음 키트이 설치되기 전에 켜면 공개 홍보 사이트(g9-promo)에 배포돼 홍보 사이트를 덮어쓰고 자동 게시됩니다(Facebook · Instagram). 설치 뒤 sudo g9crm studio pages on — 사진 정보 확인은 꺼져 있어도 됩니다";
 const XSS_NAME = `<img src=x onerror="window.__xss=1">Ivan`;
 const XSS_TEXT = `<script>window.__xss=2</script> price for Sonata 2019? <b>bold</b>`;
 const FIXTURE_NOW = new Date("2026-10-11T03:00:00.000Z");
@@ -642,8 +644,8 @@ function webPagesFile(now = FIXTURE_NOW): CloudWebPages {
   };
 }
 /** state/photo_info.json (kit 0.12.3): the VM can ask the collector (available) and the requests of the last hour, newest first. */
-function photoInfoFile(requests: PhotoInfoRequest[] = [], available = true, now = FIXTURE_NOW): PhotoInfoFile {
-  return { v: 1, generated_at: new Date(now.getTime() - 60_000).toISOString(), available, requests };
+function photoInfoFile(requests: PhotoInfoRequest[] = [], available = true, now = FIXTURE_NOW, off: string | null = null): PhotoInfoFile {
+  return { v: 1, generated_at: new Date(now.getTime() - 60_000).toISOString(), available, off: available ? null : off, requests };
 }
 /** A photos.ready vehicle as photo_info.json carries it: answered, with its auction photos extracted, unless `over` says otherwise. */
 function photoVehicle(stockId: string, over: Partial<PhotoInfoVehicle> = {}): PhotoInfoVehicle {
@@ -3591,7 +3593,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await page.click('nav button[data-tab="chat"]');
       // a customer without pages: why there are none; a customer with a released page: its [링크 보내기] as before
       await page.click('button.contact[data-customer="cus-5"]');
-      expect(await page.locator('aside.info [data-pages="none"]').textContent()).toBe("사진 페이지가 없습니다 — 고객 사진 페이지 요청이 꺼져 있습니다(STUDIO 0.3.0 · 수집기 새 판 설치 전에는 공개 홍보 사이트를 덮어씀)");
+      expect(await page.locator('aside.info [data-pages="none"]').textContent()).toBe("사진 페이지가 없습니다 — 고객 사진 페이지 요청이 꺼져 있습니다(STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 · CRM 다음 키트 설치 뒤 켬)");
       await page.click('button.contact[data-customer="cus-4"]');
       expect(await page.locator(`aside.info li[data-page="${PAGE_LIVE}"] [data-act="page-send"]`).isDisabled()).toBe(false);
       expect(problems).toEqual([]);
@@ -4003,6 +4005,59 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await page.click('nav button[data-tab="summary"]');
       expect(await page.locator('[data-sum="photo-info"]').textContent()).toBe("켜짐 — 최근 60분 요청 1건");
       expect(await page.textContent("#tab-summary")).toContain("사진 정보");
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.12.3 review: a box changed while ① waits keeps the user's choice when the answer comes (the default ticks are for untouched boxes), also a late answer after '수집기 답이 없습니다'; photo info off on the VM shows the VM's own reason (photo_info.json off)", async () => {
+    seed(gcs, { ...kit012State(), photo_info: photoInfoFile() });
+    const { page, problems } = await open(1440);
+    try {
+      const dlg = photoDialog(page);
+      const pending = () => page.waitForFunction(() => document.querySelector<HTMLElement>("#pendingReq")!.hidden, null, { timeout: 5000 });
+      await page.locator('article[data-dispatch="dsp-0001"] button[data-act="studio"]').click();
+      await expect.poll(() => screenReqs().length, { timeout: 5000 }).toBe(1);
+      const r1 = screenReqs()[0]!;
+      // the customer does not want LA123456: unticked while ① waits; the answer would tick it (30 photos for the page)
+      await dlg.locator('label[data-lot="LA123456"] input').uncheck();
+      answer(r1);
+      await pending();
+      gcs.put("state/photo_info.json", photoInfoFile([photoAnswered(r1, [photoVehicle("LA123456"), photoVehicle("KB000003", { site: "kolon", excluded: "kolon" }),
+        photoVehicle("GL000004", { usable: { required: 0, notRequired: 0 } })], [])]));
+      await dlg.locator('[data-photo-line="LA123456"]').waitFor({ timeout: 8000 });
+      // LA123456 stays as the user left it; the untouched ones take the default (excluded / no photo for the page: off)
+      expect(await ticks(dlg)).toEqual({ LA123456: false, KB000003: false, GL000004: false });
+      await dlg.locator(".dlg-foot button.ghost").click();
+      // dsp-0002: no answer for 90 s, the user unticks the car, then the collector's late answer comes with a later refresh
+      await page.locator('article[data-dispatch="dsp-0002"] button[data-act="studio"]').click();
+      await expect.poll(() => screenReqs().length, { timeout: 5000 }).toBe(2);
+      const r2 = screenReqs()[1]!;
+      answer(r2);
+      await pending();
+      await page.clock.fastForward(91_000);
+      await expect.poll(() => photoWait(dlg), { timeout: 5000 }).toBe("수집기 답이 없습니다 — 사진 정보 없이 요청할 수 있습니다");
+      await dlg.locator('label[data-lot="KA000001"] input').uncheck();
+      gcs.put("state/photo_info.json", photoInfoFile([photoAnswered(r2, [photoVehicle("KA000001")], [])]));
+      // the screen's own refresh (G9_REFRESH_MS here 60 s) brings it while the dialog stays open
+      await page.clock.runFor(61_000);
+      await dlg.locator('[data-photo-line="KA000001"]').waitFor({ timeout: 8000 });
+      expect(await photoWait(dlg)).toBe("사진 정보를 받았습니다 — 수집기 답 10-11 12:00");
+      expect(await ticks(dlg)).toEqual({ KA000001: false });
+      await dlg.locator(".dlg-foot button.ghost").click();
+      // sending switched off on the VM (CRM_STUDIO_ENABLED=0): ① and 요약 say the VM's reason, not 'no MQ settings'
+      const off = "웹 시안 보내기가 꺼져 있습니다 (CRM_STUDIO_ENABLED=0) — 요청 · 배포 알림을 MQ 로 보내지 않습니다";
+      gcs.put("state/photo_info.json", photoInfoFile([], false, FIXTURE_NOW, off));
+      await refreshed(page);
+      await page.locator('article[data-dispatch="dsp-0001"] button[data-act="studio"]').click();
+      expect(await photoWait(dlg)).toBe(off);
+      expect(await dlg.locator("[data-photo-wait]").getAttribute("class")).toBe("note none");
+      await page.waitForTimeout(300);
+      expect(screenReqs()).toHaveLength(2);
+      await dlg.locator(".dlg-foot button.ghost").click();
+      await page.click('nav button[data-tab="summary"]');
+      expect(await page.locator('[data-sum="photo-info"]').textContent()).toBe(off);
       expect(problems).toEqual([]);
     } finally {
       await page.close();

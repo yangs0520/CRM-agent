@@ -3,7 +3,8 @@
  * requests of the last hour (newest first, at most 50) and what the collector answered (photos.ready, studio/contract.ts
  * PhotoVehicle): per vehicle the auction house, its lots, the auction photos (listed · extracted and when), G9's own
  * photos, how many a page could take (masking required or not) and why it cannot go (a short token). `available` says
- * whether this VM can ask at all (a /studio flow with a publisher). VIS, counts, flags, days and tokens only - no photo
+ * whether this VM can ask at all (a /studio flow with a publisher), `off` why not (the VM's own words, e.g. sending
+ * switched off with CRM_STUDIO_ENABLED=0 or no MQ settings). VIS, counts, flags, days and tokens only - no photo
  * address, object name, plate number or full VIN (the answer carries none: parseCrmInbound keeps nothing else).
  */
 import type { PhotoVehicle } from "../studio/contract.js";
@@ -38,16 +39,19 @@ export interface CloudPhotoInfo {
   generated_at: string;
   /** The bridge has a /studio flow with a publisher: STUDIO_PHOTOS can be asked. */
   available: boolean;
+  /** Why it cannot (short Korean, the refusal STUDIO_PHOTOS would get); null while available. */
+  off: string | null;
   requests: CloudPhotoRequest[];
 }
 
-export async function buildPhotoInfo(db: Db, now: Date, opts: { available: boolean }): Promise<CloudPhotoInfo> {
+export async function buildPhotoInfo(db: Db, now: Date, opts: { available: boolean; off?: string | null }): Promise<CloudPhotoInfo> {
   const since = new Date(now.getTime() - PHOTO_INFO_MINUTES * 60_000).toISOString();
   const rows = await new PhotoInfoRepository(db).recent(since, PHOTO_INFO_LIMIT);
   return {
     v: 1,
     generated_at: now.toISOString(),
     available: opts.available,
+    off: opts.available ? null : opts.off ?? null,
     requests: rows.map((r) => ({
       request: r.screen_request,
       customer_id: r.customer_id,

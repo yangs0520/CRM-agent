@@ -439,7 +439,7 @@ describe("studio settings", () => {
     for (const v of [undefined, "", "false", "0", "yes", "on", "ture"]) expect(studioCustomerPagesFromEnv({ STUDIO_CUSTOMER_PAGES: v }), String(v)).toBe(false);
     for (const t of [CUSTOMER_PAGES_OFF_TEXT, CUSTOMER_PAGES_APPROVE_OFF]) {
       // kit 0.12.3: the installs it waits for, what turning it on before them does, and the command - no "no auction photos" any more
-      for (const s of ["STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판", "공개 홍보 사이트(g9-promo)", "덮어쓰고 자동 게시됩니다(Facebook · Instagram)", "설치 뒤 sudo g9crm studio pages on"]) expect(t).toContain(s);
+      for (const s of ["STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 · CRM 다음 키트", "공개 홍보 사이트(g9-promo)", "덮어쓰고 자동 게시됩니다(Facebook · Instagram)", "설치 뒤 sudo g9crm studio pages on"]) expect(t).toContain(s);
       expect(t).not.toContain("경매장 사진 없음");
     }
   });

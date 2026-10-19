@@ -148,7 +148,7 @@ const FOLDER = "1AbCdEfGhIjKlMnOpQrStUvWxYz012345";
 // kit 0.12.0: the [STUDIO] line under status while customer pages are off (studio pages - the default); kit 0.12.3: the
 // installs it waits for, and the photo info step that works meanwhile
 const PAGES_OFF_LINE =
-  "  고객 사진 페이지 꺼짐 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 설치 전에는 공개 홍보 사이트를 덮어쓰고 자동 게시됨: 화면의 [사진 페이지 요청]은 사진 정보 확인까지만(요청은 VM 이 거절), 관리 화면에서 고객 시안은 승인 안 함 (설치 뒤 sudo g9crm studio pages on)";
+  "  고객 사진 페이지 꺼짐 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 · CRM 다음 키트 설치 전에는 공개 홍보 사이트를 덮어쓰고 자동 게시됨: 화면의 [사진 페이지 요청]은 사진 정보 확인까지만(요청은 VM 이 거절), 관리 화면에서 고객 시안은 승인 안 함 (설치 뒤 sudo g9crm studio pages on)";
 
 // ------------------------------------------------------------------ syntax
 
@@ -3558,18 +3558,20 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       expect([shown.code, shown.stderr]).toEqual([0, ""]);
       expect(shown.stdout).toBe(
         `고객 사진 페이지: 꺼짐 (STUDIO_CUSTOMER_PAGES=false — ${file})\n` +
-          "꺼져 있으면 화면의 [사진 페이지 요청]은 사진 정보 확인까지만 되고 요청은 VM 이 거절하며, 관리 화면 '웹 시안'에서 고객에게 요청된 시안은 승인하지 않습니다 — 켜기: sudo g9crm studio pages on (STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 설치 뒤)\n",
+          "꺼져 있으면 화면의 [사진 페이지 요청]은 사진 정보 확인까지만 되고 요청은 VM 이 거절하며, 관리 화면 '웹 시안'에서 고객에게 요청된 시안은 승인하지 않습니다 — 켜기: sudo g9crm studio pages on (STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 · CRM 다음 키트 설치 뒤)\n",
       );
       // on: what must be installed first and what turning it on before that does; anything but yes changes nothing
       for (const input of ["\n", "y\n", "YES\n", ""]) {
         const r = vm.g9crm("studio pages on", input);
         expect([JSON.stringify(input), r.code]).toEqual([JSON.stringify(input), 2]);
         for (const s of [
-          "먼저 설치되어 있어야 하는 것: STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판(2026-10-19 결정)",
+          "먼저 설치되어 있어야 하는 것: STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 · CRM 다음 키트(2026-10-19 결정)",
           "1. 그 전에 켜면 고객 페이지가 공개 홍보 사이트(g9-promo)에 배포됩니다 — 승인하면 공개 홍보 사이트의 재고 부분이 그 고객의 차량으로 바뀝니다",
           "2. 그 전에는 승인하면 웹 설정에서 켜 둔 채널(Facebook · Instagram)에 바로 자동 게시됩니다",
           "3. 그 전에는 사진 페이지 주소가 모두 사이트 첫 주소 하나입니다 — 새 배포가 앞서 고객에게 보낸 링크의 내용을 바꾸고",
-          "4. 사진: 설치 뒤에는 경매장 사진(K Car · 오토벨 · KOLON — 수집기에서 [사진 추출]한 차량)과 G9 가 찍은 사진이 들어가고 승인자가 번호판 · VIN 라벨을 확인합니다(가림은 선택)",
+          "4. 사진: 설치 뒤에는 경매장 사진(K Car · 오토벨 · KOLON — 수집기에서 [사진 추출]한 차량)과 G9 가 찍은 사진이 들어갑니다",
+          "5. CRM 다음 키트: 승인할 때 번호판 · VIN 라벨 확인(가림은 선택 — 2026-10-19 결정) · 거래 종료 뒤 페이지 삭제(+15일) — 이 키트(0.12.3)에는 아직 없고, STUDIO 0.3.0 은 번호판 확인이 없는 고객 시안 승인을 거절합니다",
+          "넷이 설치되었거나 그 전의 한계를 알고 쓰려면 yes 를 입력하세요",
           "그만뒀습니다 — 바꾼 것 없음 (고객 사진 페이지 꺼짐)",
         ]) expect(r.stdout).toContain(s);
         expect(r.stdout).not.toContain("경매장 사진(K Car · 오토벨)이 없습니다");

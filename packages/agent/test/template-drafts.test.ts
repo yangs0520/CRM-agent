@@ -447,7 +447,7 @@ describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
     const req = { kind: "STUDIO_REQUEST", customer_id: C, vis: ["AB123456"] };
     const r = await ask(req, off);
     expect(r).toMatchObject({ ok: false, error: CUSTOMER_PAGES_OFF_TEXT });
-    for (const s of ["STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판이 설치되기 전에", "홍보 사이트를 덮어쓰고 자동 게시됩니다", "설치 뒤 sudo g9crm studio pages on", "사진 정보 확인은 꺼져 있어도 됩니다"]) expect(r.error).toContain(s);
+    for (const s of ["STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 · CRM 다음 키트이 설치되기 전에", "홍보 사이트를 덮어쓰고 자동 게시됩니다", "설치 뒤 sudo g9crm studio pages on", "사진 정보 확인은 꺼져 있어도 됩니다"]) expect(r.error).toContain(s);
     // the switch is read before anything else (an unknown VIS or another customer's dispatch is not even looked at)
     expect(await ask({ ...req, vis: ["ZZ999999"], dispatch_id: "D-none" }, off)).toMatchObject({ ok: false, error: CUSTOMER_PAGES_OFF_TEXT });
     // the switch off with MQ missing too: the switch is what the screen says first
@@ -724,6 +724,7 @@ describe("STUDIO_PHOTOS - the photo info step (kit 0.12.3)", () => {
       v: 1,
       generated_at: NOW.toISOString(),
       available: true,
+      off: null,
       requests: [
         {
           request: r.id,
@@ -786,16 +787,56 @@ describe("STUDIO_PHOTOS - the photo info step (kit 0.12.3)", () => {
     expect(listed).not.toContain("req-old-0001");
   });
 
+  it("the pass's photo requests wait together (one photoWaitMs for all, after the other requests), and the stop signal ends the wait", async () => {
+    await world();
+    await lots();
+    const logs: string[] = [];
+    const studio = collector(() => null);
+    // four dialogs opened in one pass, the collector silent (the installed one does not answer photos.info), a message
+    // draft filed behind them: the pass waits about one photoWaitMs, not four
+    const ids: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const id = `req-0011-w${String(i).padStart(3, "0")}`;
+      gcs.put(`requests/${id}.json`, { schema_version: 1, id, actor: APPROVER, at: NOW.toISOString(), gs_version: "crm-0.12.3", kind: "STUDIO_PHOTOS", customer_id: C, vis: ["AB123456"] });
+      ids.push(id);
+    }
+    const draft = "req-0011-w999";
+    gcs.put(`requests/${draft}.json`, { schema_version: 1, id: draft, actor: APPROVER, at: NOW.toISOString(), gs_version: "crm-0.12.3", kind: "MESSAGE_DRAFT", customer_id: C, text: "Your car is ready." });
+    const t0 = Date.now();
+    await pass({ studio, photoWaitMs: 400, log: (l) => logs.push(l) });
+    const spent = Date.now() - t0;
+    expect(spent).toBeGreaterThanOrEqual(350);
+    expect(spent).toBeLessThan(1_400);
+    for (const id of [...ids, draft]) expect(gcs.json(`requests/${id}.done.json`)).toMatchObject({ ok: true });
+    expect(published.filter((x) => x.type === "photos.info")).toHaveLength(4);
+    expect(photoInfo().requests).toHaveLength(4);
+    expect(logs.filter((l) => l.includes("sent, no answer yet"))).toHaveLength(4);
+    expect(logs.join("\n")).not.toMatch(/AB123456|CTG-/u);
+    // SIGTERM (the loop's stop signal) during the wait: the pass goes on to its state files at once
+    const stop = new AbortController();
+    const id = "req-0011-w100";
+    gcs.put(`requests/${id}.json`, { schema_version: 1, id, actor: APPROVER, at: NOW.toISOString(), gs_version: "crm-0.12.3", kind: "STUDIO_PHOTOS", customer_id: C, vis: ["AB123456"] });
+    setTimeout(() => stop.abort(), 50);
+    const t1 = Date.now();
+    await pass({ studio, photoWaitMs: 5_000, signal: stop.signal });
+    expect(Date.now() - t1).toBeLessThan(2_000);
+    expect(gcs.json(`requests/${id}.done.json`)).toMatchObject({ ok: true });
+    expect(photoInfo().requests.map((q) => q.request)).toContain(id);
+    expect(errors).toEqual([]);
+  });
+
   it("refusals: no MQ /studio, sending off, an unknown customer, another customer's dispatch, VIS the lot data does not know, a publish the MQ VM refuses (named when it predates 0.12.3); available says whether it can ask", async () => {
     await world();
     await lots();
     const req = { kind: "STUDIO_PHOTOS", customer_id: C, vis: ["AB123456"] };
     expect(await ask(req, { studio: null })).toMatchObject({ ok: false, error: STUDIO_NOT_CONFIGURED });
-    expect(photoInfo()).toMatchObject({ available: false, requests: [] });
+    // off: the refusal the screen's request would get, so the screen shows the VM's own reason
+    expect(photoInfo()).toMatchObject({ available: false, off: STUDIO_NOT_CONFIGURED, requests: [] });
     const noMq = new WebDraftFlow(db, { publisher: null, publisherOff: STUDIO_OFF_TEXT, approver: null, now: () => NOW, log: () => {} });
     expect(await ask(req, { studio: noMq })).toMatchObject({ ok: false, error: STUDIO_OFF_TEXT });
-    expect(photoInfo().available).toBe(false);
+    expect(photoInfo()).toMatchObject({ available: false, off: STUDIO_OFF_TEXT });
     expect(await ask(req, { studio: new WebDraftFlow(db, { publisher: null, approver: null, now: () => NOW, log: () => {} }) })).toMatchObject({ ok: false, error: STUDIO_NOT_CONFIGURED });
+    expect(photoInfo()).toMatchObject({ available: false, off: STUDIO_NOT_CONFIGURED });
     const studio = collector(() => ({ vehicles: [], missing: [] }));
     expect(await ask({ ...req, customer_id: "C-none" }, { studio })).toMatchObject({ ok: false, error: "고객이 없습니다" });
     await crm().recordDispatch({ dispatch_id: "D-other", inquiry_id: null, channel: "telegram", created_at: NOW.toISOString(), kind: "offer", body: "x", recipient_ids: ["CTG-someone"] });
@@ -804,7 +845,7 @@ describe("STUDIO_PHOTOS - the photo info step (kit 0.12.3)", () => {
     expect(await ask({ ...req, vis: ["AB123456", "ZZ999999"] }, { studio })).toMatchObject({ ok: false, error: "CRM 출품 자료에 없는 VIS 1개 — 검색 · 제시에 나온 차량의 VIS 만 요청할 수 있습니다" });
     expect(published).toEqual([]);
     expect((await db.query("SELECT count(*)::int AS n FROM crm_photo_info")).rows[0]).toEqual({ n: 0 });
-    expect(photoInfo().available).toBe(true);
+    expect(photoInfo()).toMatchObject({ available: true, off: null });
     // an MQ VM set up before 0.12.3 refuses photos.info: the screen gets why, the file lists the request unsent
     const old = collector(() => null, { fail: new MqError("ACCESS_REFUSED", `${MQ_VM_OLD} (photos.info 쓰기 권한 없음)`) });
     const r = await ask(req, { studio: old });

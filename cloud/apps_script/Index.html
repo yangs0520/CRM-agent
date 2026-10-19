@@ -687,19 +687,19 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   var PAGE_NEWER = '이 사이트에 더 새 배포가 있어 이 주소의 내용이 바뀌었습니다 — 새 사진 페이지로 다시 만드세요';
   var PAGE_NO_PHOTOS = '사진이 한 장도 없는 페이지라 보낼 수 없습니다 — [사진 페이지 요청]의 사진 정보에서 사진이 있는 차를 고르세요';
   // [사진 페이지 요청]: what the page holds and what its release does (g9-studio/1 has one target: the promo site). Owner
-  // 2026-10-19: the auction photos of K Car · 오토벨 · KOLON go in too from STUDIO 0.3.0 and the collector's new release; the
-  // approver checks plate · sticker · VIN label, masking is a choice
-  var STUDIO_NOTE = '페이지에는 정규화한 차량 정보와 사진이 들어갑니다 — STUDIO 0.3.0 · 수집기 새 판부터 경매장 사진(K Car · 오토벨 · KOLON)과 G9 가 찍은 사진, 그 전에는 G9 가 직접 찍어 승인한 사진만 들어갑니다. 승인자가 번호판 · 스티커 · VIN 라벨지를 확인하고 가림은 고를 수 있습니다(가림을 고르면 승인자가 확인한 뒤 진행). 사진이 한 장도 없으면 링크를 보낼 수 없습니다.';
+  // 2026-10-19: the auction photos of K Car · 오토벨 · KOLON go in too from STUDIO 0.3.0 and the collector's new release; from
+  // the next CRM kit the approver checks plate · sticker · VIN label, masking is a choice
+  var STUDIO_NOTE = '페이지에는 정규화한 차량 정보와 사진이 들어갑니다 — STUDIO 0.3.0 · 수집기 새 판부터 경매장 사진(K Car · 오토벨 · KOLON)과 G9 가 찍은 사진, 그 전에는 G9 가 직접 찍어 승인한 사진만 들어갑니다. CRM 다음 키트부터 승인자가 번호판 · 스티커 · VIN 라벨지를 확인하고 가림은 고를 수 있습니다(가림을 고르면 승인자가 확인한 뒤 진행). 사진이 한 장도 없으면 링크를 보낼 수 없습니다.';
   var STUDIO_SITE_NOTE = '사진 페이지는 공개 홍보 사이트 하나에 같은 주소(사이트 첫 주소)로 배포됩니다 — 승인하면 사이트와 앞서 고객에게 보낸 사진 페이지 링크가 모두 이 페이지로 바뀌고 켜 둔 채널(Facebook · Instagram)에 자동 게시되며, 앞서 배포한 사진 페이지의 링크는 더 보낼 수 없습니다. 다른 요청이 진행 중이면 VM 이 거절합니다.';
   var NO_PAGES = '사진 페이지가 없습니다 — 발송 승인의 차량 제시에서 [사진 페이지 요청]';
   // web_pages.json customer_pages = the VM's STUDIO_CUSTOMER_PAGES (default off): the VM's words (studio/settings.ts
   // CUSTOMER_PAGES_OFF_TEXT) on the disabled [사진 페이지 요청]; the pages already released keep their [링크 보내기]
-  var PAGES_OFF = '고객 사진 페이지 요청이 꺼져 있습니다 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판이 설치되기 전에 켜면 공개 홍보 사이트(g9-promo)에 배포돼 홍보 사이트를 덮어쓰고 자동 게시됩니다(Facebook · Instagram). 설치 뒤 sudo g9crm studio pages on — 사진 정보 확인은 꺼져 있어도 됩니다';
+  var PAGES_OFF = '고객 사진 페이지 요청이 꺼져 있습니다 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 · CRM 다음 키트이 설치되기 전에 켜면 공개 홍보 사이트(g9-promo)에 배포돼 홍보 사이트를 덮어쓰고 자동 게시됩니다(Facebook · Instagram). 설치 뒤 sudo g9crm studio pages on — 사진 정보 확인은 꺼져 있어도 됩니다';
   // ... and the VM admin page's words for a customer's draft it will not approve while they are off (studio/settings.ts
   // CUSTOMER_PAGES_APPROVE_OFF): a ready page's next step then (kit 0.12.2 review)
-  var PAGES_APPROVE_OFF = '고객 사진 페이지가 꺼져 있어 고객에게 요청된 시안은 승인하지 않습니다 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판이 설치되기 전에 승인하면 공개 홍보 사이트(g9-promo)를 덮어쓰고 자동 게시됩니다(Facebook · Instagram). 설치 뒤 sudo g9crm studio pages on';
+  var PAGES_APPROVE_OFF = '고객 사진 페이지가 꺼져 있어 고객에게 요청된 시안은 승인하지 않습니다 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 · CRM 다음 키트이 설치되기 전에 승인하면 공개 홍보 사이트(g9-promo)를 덮어쓰고 자동 게시됩니다(Facebook · Instagram). 설치 뒤 sudo g9crm studio pages on';
   var PAGES_NO_FILE = 'VM 키트 0.12.0 이상에서 사진 페이지를 요청할 수 있습니다';
-  var NO_PAGES_OFF = '사진 페이지가 없습니다 — 고객 사진 페이지 요청이 꺼져 있습니다(STUDIO 0.3.0 · 수집기 새 판 설치 전에는 공개 홍보 사이트를 덮어씀)';
+  var NO_PAGES_OFF = '사진 페이지가 없습니다 — 고객 사진 페이지 요청이 꺼져 있습니다(STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 · CRM 다음 키트 설치 뒤 켬)';
   var VIS_RE = /^[A-HJ-NPR-Z0-9]{8}$/;
   var STUDIO_VIS_MAX = 50;   // Code.gs MAX_STUDIO_VIS = the VM's limit (a request's VIS)
   // a photo page goes to a Telegram customer only (T11); kit 0.12.3: KOLON lots go too (owner 2026-10-19) - only a lot without VIS cannot
@@ -3338,7 +3338,8 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   /* 사진 정보 (kit 0.12.3): photo_info.json, and whether STUDIO_PHOTOS can go (available - the VM has a /studio publisher) */
   function photoInfo() { var p = S.photo_info; return p && typeof p === 'object' && !Array.isArray(p) ? p : null; }
   function photoOn() { var p = photoInfo(); return !!p && p.available === true; }
-  function photoWhy() { return !photoInfo() ? PHOTO_NO_FILE : photoOn() ? '' : PHOTO_OFF; }
+  /* why ① cannot ask: no file yet, else the VM's own reason (photo_info.json off - e.g. CRM_STUDIO_ENABLED=0), else PHOTO_OFF */
+  function photoWhy() { var p = photoInfo(); return !p ? PHOTO_NO_FILE : photoOn() ? '' : str(p.off) || PHOTO_OFF; }
   /* the photo_info.json request a screen request made (its request id) */
   function photoEntry(id) {
     var p = photoInfo();
@@ -3388,7 +3389,8 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
       var box = h('input', { type: 'checkbox', value: vis, checked: !why, disabled: !!why });
       var line = vis ? h('div', { class: 'photo-line', 'data-photo-line': vis, hidden: true }) : null;
       var note = vis ? h('div', { class: 'photo-note', 'data-photo-note': vis, hidden: true }) : null;
-      if (vis) boxes.push({ vis: vis, box: box, line: line, note: note });
+      // a box the user changed keeps its tick when the answer comes (the default ticks are for untouched boxes only)
+      if (vis) { var b = { vis: vis, box: box, line: line, note: note, touched: false }; boxes.push(b); box.addEventListener('change', function () { b.touched = true; }); }
       return h('label', { class: why ? 'off' : null, title: why || null, 'data-lot': vis || (row.lots[0].it.vis ? str(row.lots[0].it.vis) : null) }, [
         box,
         h('span', null, [h('strong', { text: row.lots.map(function (l) { return '#' + str(l.no); }).join(' ') + ' ' + (vis || (row.lots[0].it.vis ? str(row.lots[0].it.vis) : 'VIS 없음')) }),
@@ -3482,7 +3484,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
       row.line.textContent = x.line;
       row.note.hidden = !x.note;
       row.note.textContent = x.note ? PHOTO_EXTRACT_NOTE : '';
-      if (!st.applied) row.box.checked = x.pick;
+      if (!st.applied && !row.touched) row.box.checked = x.pick;
     });
     st.applied = true;
   }
@@ -3635,7 +3637,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
       pages().forEach(function (p) { var s = own(PAGE_STATUS, str(p.status)) ? PAGE_STATUS[p.status][0] : str(p.status); by[s] = (by[s] || 0) + 1; });
       trows.push(h('dt', { text: '정형 문구 (사용 중)' }), h('dd', { 'data-sum': 'templates', text: !S.templates ? '—' : tl.length ? tl.length + '종 — ' + tl.map(function (t) { return str(t.type_id) + ' ' + str(t.name_ko); }).join(' · ') : NO_TEMPLATES }));
       trows.push(h('dt', { text: '사진 페이지 (최근 30일)' }), h('dd', { 'data-sum': 'pages', text: !S.web_pages ? '—' : Object.keys(by).length ? Object.keys(by).map(function (k) { return k + ' ' + by[k]; }).join(' · ') : '없음' }));
-      trows.push(h('dt', { text: '사진 정보 확인' }), h('dd', { 'data-sum': 'photo-info', text: !S.photo_info ? '—' : photoOn() ? '켜짐 — 최근 60분 요청 ' + arr(S.photo_info.requests).length + '건' : PHOTO_OFF }));
+      trows.push(h('dt', { text: '사진 정보 확인' }), h('dd', { 'data-sum': 'photo-info', text: !S.photo_info ? '—' : photoOn() ? '켜짐 — 최근 60분 요청 ' + arr(S.photo_info.requests).length + '건' : photoWhy() }));
       box.appendChild(h('div', { class: 'card', 'data-card': 'templates' }, [h('h3', { text: '정형 문구 · 사진 페이지' }), h('dl', { class: 'sum' }, trows)]));
     }
     var frows = [];
