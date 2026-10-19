@@ -458,6 +458,11 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
 .page-quiet { color: var(--muted); margin-top: 2px; }
 .page-quiet.over { color: var(--danger); font-weight: 700; }
 .card-pages { margin-top: 8px; }
+/* [사진 페이지 요청] (kit 0.12.3): ① 사진 정보 - the collector's answer under each vehicle; ② the page request */
+.photo-line { font-size: 12px; margin-top: 3px; color: var(--ink); }
+.photo-line.miss { color: var(--muted); }
+.photo-line.bad { color: var(--danger); font-weight: 600; }
+.photo-note { font-size: 12px; margin-top: 2px; color: var(--amber); }
 
 /* ── narrower screens ── */
 @media (max-width: 1180px) {
@@ -611,7 +616,8 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     DEAL_CREATE: '거래를 만들었습니다', DEAL_STAGE: '거래 단계를 반영했습니다', DEAL_EDIT: '거래를 수정했습니다', CUSTOMER_NOTE: '메모를 저장했습니다', MESSAGE_DRAFT: '승인 요청을 올렸습니다 — 발송 승인에서 승인',
     BUYER_LINK: '바이어를 연결했습니다', BUYER_UNLINK: '바이어 연결을 해제했습니다', TG_CONTACT_LINK: 'Telegram 연락처를 바이어에 연결했습니다', TG_CONTACT_DISMISS: '후보에서 뺐습니다',
     BUYER_TG_DRAFT: '승인 요청을 올렸습니다 — 발송 승인에서 승인', ERP_SYNC: 'ERP 원장 불러오기를 요청했습니다', DEAL_ERP_LINK: 'ERP 계약을 거래에 연결했습니다',
-    TEMPLATE_DRAFT: '승인 요청을 올렸습니다 — 발송 승인에서 승인', STUDIO_REQUEST: '사진 페이지를 요청했습니다 — STUDIO 가 만들면 고객 정보의 사진 페이지에 보입니다' };
+    TEMPLATE_DRAFT: '승인 요청을 올렸습니다 — 발송 승인에서 승인', STUDIO_REQUEST: '사진 페이지를 요청했습니다 — STUDIO 가 만들면 고객 정보의 사진 페이지에 보입니다',
+    STUDIO_PHOTOS: 'VM 이 수집기에 사진 정보를 물었습니다' };
   // 정형 문구 (kit 0.12.0): state/templates.json - the active types (Code.gs TEMPLATE_* = the VM's limits). The screen renders a
   // preview by the VM's rules; the VM reads the values again and its text is the one sent (the approval card shows it)
   var TPL_ID_RE = /^T[0-9]{2}$/;
@@ -677,25 +683,45 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   var PAGE_QUIET_HINT = 'STUDIO VM · 수집기 · MQ 를 확인하세요 (VM 관리 화면 웹 시안에 자세히)';
   var PAGE_DAYS = 14;   // a link goes out for a page released within 14 days (the VM checks it again)
   // web_pages.json unsendable (messages/gates.ts): newer - the site was released again since, so the address shows another
-  // page; no_photos - not a single photo (a VIS request gets G9's own approved photos only, never the auction photos)
+  // page; no_photos - not a single photo (kit 0.12.3: [사진 페이지 요청]'s photo info says which cars have photos)
   var PAGE_NEWER = '이 사이트에 더 새 배포가 있어 이 주소의 내용이 바뀌었습니다 — 새 사진 페이지로 다시 만드세요';
-  var PAGE_NO_PHOTOS = '사진이 한 장도 없는 페이지라 보낼 수 없습니다 — VIS 요청에는 G9 가 직접 찍어 승인한 사진만 들어갑니다(경매장 사진은 들어가지 않음)';
-  // [사진 페이지 요청]: what the page holds and what its release does (g9-studio/1 has one target: the promo site)
-  var STUDIO_NOTE = '페이지에는 정규화한 차량 정보와 G9 가 직접 찍어 승인한 사진만 들어갑니다 — 경매장(K Car · 오토벨) 사진은 들어가지 않아, 사지 않은 차량은 사진 없이 만들어지고 사진이 한 장도 없으면 링크를 보낼 수 없습니다.';
+  var PAGE_NO_PHOTOS = '사진이 한 장도 없는 페이지라 보낼 수 없습니다 — [사진 페이지 요청]의 사진 정보에서 사진이 있는 차를 고르세요';
+  // [사진 페이지 요청]: what the page holds and what its release does (g9-studio/1 has one target: the promo site). Owner
+  // 2026-10-19: the auction photos of K Car · 오토벨 · KOLON go in too from STUDIO 0.3.0 and the collector's new release; the
+  // approver checks plate · sticker · VIN label, masking is a choice
+  var STUDIO_NOTE = '페이지에는 정규화한 차량 정보와 사진이 들어갑니다 — STUDIO 0.3.0 · 수집기 새 판부터 경매장 사진(K Car · 오토벨 · KOLON)과 G9 가 찍은 사진, 그 전에는 G9 가 직접 찍어 승인한 사진만 들어갑니다. 승인자가 번호판 · 스티커 · VIN 라벨지를 확인하고 가림은 고를 수 있습니다(가림을 고르면 승인자가 확인한 뒤 진행). 사진이 한 장도 없으면 링크를 보낼 수 없습니다.';
   var STUDIO_SITE_NOTE = '사진 페이지는 공개 홍보 사이트 하나에 같은 주소(사이트 첫 주소)로 배포됩니다 — 승인하면 사이트와 앞서 고객에게 보낸 사진 페이지 링크가 모두 이 페이지로 바뀌고 켜 둔 채널(Facebook · Instagram)에 자동 게시되며, 앞서 배포한 사진 페이지의 링크는 더 보낼 수 없습니다. 다른 요청이 진행 중이면 VM 이 거절합니다.';
   var NO_PAGES = '사진 페이지가 없습니다 — 발송 승인의 차량 제시에서 [사진 페이지 요청]';
   // web_pages.json customer_pages = the VM's STUDIO_CUSTOMER_PAGES (default off): the VM's words (studio/settings.ts
   // CUSTOMER_PAGES_OFF_TEXT) on the disabled [사진 페이지 요청]; the pages already released keep their [링크 보내기]
-  var PAGES_OFF = '고객 사진 페이지 요청이 꺼져 있습니다 — 지금 STUDIO 는 공개 홍보 사이트(g9-promo) 하나에 배포해, 승인하면 공개 홍보 사이트를 덮어쓰고 자동 게시됨(Facebook · Instagram) · 경매장 사진 없음(VIS 요청에는 G9 가 찍은 사진만). STUDIO 쪽 변경 뒤 sudo g9crm studio pages on';
+  var PAGES_OFF = '고객 사진 페이지 요청이 꺼져 있습니다 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판이 설치되기 전에 켜면 공개 홍보 사이트(g9-promo)에 배포돼 홍보 사이트를 덮어쓰고 자동 게시됩니다(Facebook · Instagram). 설치 뒤 sudo g9crm studio pages on — 사진 정보 확인은 꺼져 있어도 됩니다';
   // ... and the VM admin page's words for a customer's draft it will not approve while they are off (studio/settings.ts
   // CUSTOMER_PAGES_APPROVE_OFF): a ready page's next step then (kit 0.12.2 review)
   var PAGES_APPROVE_OFF = '고객 사진 페이지가 꺼져 있어 고객에게 요청된 시안은 승인하지 않습니다 — 승인하면 공개 홍보 사이트(g9-promo)를 덮어쓰고 자동 게시됨(Facebook · Instagram) · 경매장 사진 없음. STUDIO 쪽 변경 뒤 sudo g9crm studio pages on';
   var PAGES_NO_FILE = 'VM 키트 0.12.0 이상에서 사진 페이지를 요청할 수 있습니다';
-  var NO_PAGES_OFF = '사진 페이지가 없습니다 — 고객 사진 페이지 요청이 꺼져 있습니다(공개 홍보 사이트를 덮어씀 · 경매장 사진 없음)';
+  var NO_PAGES_OFF = '사진 페이지가 없습니다 — 고객 사진 페이지 요청이 꺼져 있습니다(STUDIO 0.3.0 · 수집기 새 판 설치 전에는 공개 홍보 사이트를 덮어씀)';
   var VIS_RE = /^[A-HJ-NPR-Z0-9]{8}$/;
-  // the collector and STUDIO refuse KOLON lots (약관 제14조); the approval card's house reads "KOLON(오토허브) · …회 · …"
-  var KOLON_RE = /kolon|코오롱|오토허브|autohub/i;
-  var KOLON_TITLE = 'KOLON 사진은 STUDIO 페이지에 쓸 수 없음';
+  var STUDIO_VIS_MAX = 50;   // Code.gs MAX_STUDIO_VIS = the VM's limit (a request's VIS)
+  // a photo page goes to a Telegram customer only (T11); kit 0.12.3: KOLON lots go too (owner 2026-10-19) - only a lot without VIS cannot
+  var STUDIO_TG_ONLY = '사진 페이지 링크는 Telegram 고객에게만 보냅니다 — 바이어의 Telegram 고객 화면에서 요청하세요';
+  var STUDIO_NO_LOTS = '사진 페이지에 넣을 수 있는 차량이 없습니다 (VIS 없음)';
+  /*
+   * 사진 정보 (kit 0.12.3): state/photo_info.json - the collector's answers (photos.ready) to the CRM's photos.info, the last 60
+   * minutes; available = the VM has a /studio publisher, so STUDIO_PHOTOS can go (any channel, customer pages on or off). The
+   * dialog asks on open, then refreshes every 3 s for up to 90 s while the answer is not there.
+   */
+  var PHOTO_WAIT_MS = 90000;
+  var PHOTO_REFRESH_MS = 3000;
+  var PHOTO_WAIT = '사진 정보 확인 중';
+  var PHOTO_TIMEOUT = '수집기 답이 없습니다 — 사진 정보 없이 요청할 수 있습니다';
+  var PHOTO_MISSING = '수집기 자료에 없음';
+  var PHOTO_EXTRACT_NOTE = '추출 안 됨 — 수집기 출품 리스트에서 [사진 추출] 뒤 다시 확인 (CRM 에서 사진 고르기는 다음 키트)';
+  var PHOTO_NO_FILE = 'VM 키트 0.12.3 이상에서 사진 정보를 확인할 수 있습니다';
+  var PHOTO_OFF = '사진 정보를 확인할 수 없습니다 — 이 VM 에 MQ(/studio) 접속 정보가 없습니다 (VM 에서 sudo g9crm status 의 [STUDIO] 줄 확인)';
+  // photos.ready excluded: the collector's short token (as data.ready's excluded counts: kolon · noVis · noData · unmapped · other);
+  // another token is shown as it is
+  var PHOTO_EXCLUDED = { kolon: 'KOLON 출품 (지금 수집기는 KOLON 사진을 내주지 않음 · 수집기 새 판부터)', noVis: '수집기에 VIS 없음', noData: '수집기 자료 없음',
+    unmapped: '수집기 차종 사전에 없음', other: '기타 사유' };
   // 바이어 (kit 0.10.0): state/buyers.json - the ERP day-close ledger's buyers, contracts and balances, read-only (the ERP is the source)
   var BUYER_SORTS = [['country', '국가별'], ['name_asc', '이름 ↑'], ['name_desc', '이름 ↓'], ['recent', '최근 계약'], ['amount', '계약 금액'], ['stock', '장기 재고']];
   var BUYER_SORT_KEY = 'g9crm-buyer-sort';
@@ -1037,14 +1063,17 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   };
   var SVGNS = 'http://www.w3.org/2000/svg';
 
-  var S = { summary: null, messages: null, approvals: null, inquiries: null, customers: null, buyers: null, templates: null, web_pages: null, files: {}, account: '', gs: '', bucket: '', at: null, have: {} };
+  var S = { summary: null, messages: null, approvals: null, inquiries: null, customers: null, buyers: null, templates: null, web_pages: null, photo_info: null,
+    files: {}, account: '', gs: '', bucket: '', at: null, have: {} };
   // acct: the approval cards whose '입금 계좌 = G9 계좌 확인' is ticked (by dispatch id)
   var UI = { tab: 'chat', cat: '', st: '', open: null, limit: PAGE, notes: {}, picks: {}, req: {}, acct: {}, inqOpen: null, inqLimit: PAGE, test: null, testId: '',
     cust: null, pane: 'list', info: window.innerWidth > 1180, q: '', filter: 'all', drafts: {}, threadKey: '',
     logCust: null, logPane: 'list', logFilter: 'all', logQ: '', dealMode: 'customer', dealGroup: '', dealStage: 0, dealStatus: 'active', dlg: null,
     chatMode: 'chat', buyer: null, bq: '', bsort: storedSort(), btab: 'info', blimit: PAGE, bshown: false, listKey: '',
     // where the chat tab's lists and info pane were scrolled (keepPlace · putPlace), the info pane's customer or buyer, the KST day last drawn
-    place: { contacts: 0, buyerList: 0, info: 0, tw: {} }, infoKey: '', drawnDay: '' };
+    place: { contacts: 0, buyerList: 0, info: 0, tw: {} }, infoKey: '', drawnDay: '',
+    // the open [사진 페이지 요청] dialog's step 1 (kit 0.12.3, photoPaint)
+    photo: null };
   var M = null;   // the model built from the state files (buildModel)
   var modelSeq = 0; // numbers each model built (the buyer list is kept while the same model, search, sort and day are drawn)
   var pollTimer = null, loading = false, again = false, toastTimer = null;
@@ -1246,6 +1275,8 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     var c = key.charAt(0);
     if (c === 'd') renderApprovals(); else if (c === 't') renderTestOut(); else if (c === 'm') renderMessages();
     renderLive(); pendingLine();
+    // the [사진 페이지 요청] dialog's step 1 follows its STUDIO_PHOTOS request (kit 0.12.3)
+    if (UI.photo && UI.photo.key === key) photoPaint();
   }
   function pendingLine() {
     var n = Object.keys(UI.req).filter(function (k) { return busy(k); }).length, el = $('pendingReq');
@@ -1259,7 +1290,8 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
       var r = UI.req[k];
       call('requestResult', r.id).then(function (res) {
         if (!res || UI.req[k] !== r) return;
-        UI.req[k] = res.ok ? { status: 'ok', kind: r.kind } : { status: 'fail', kind: r.kind, error: str(res.error) || 'VM 이 처리하지 못했습니다' };
+        // the id stays with the result: the dialog's photo info is the photo_info.json request of that id (kit 0.12.3)
+        UI.req[k] = res.ok ? { status: 'ok', kind: r.kind, id: r.id } : { status: 'fail', kind: r.kind, id: r.id, error: str(res.error) || 'VM 이 처리하지 못했습니다' };
         if (res.ok && r.kind === 'INQUIRY_TEST') loadTest(r.id);
         if (res.ok && r.onOk) r.onOk();
         toast(res.ok ? REQ_DONE[r.kind] || '처리했습니다' : '실패: ' + (str(res.error) || 'VM 이 처리하지 못했습니다'));
@@ -2284,7 +2316,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     return Object.keys(v).reduce(function (s, k) { return s + (num(v[k]) !== null ? v[k] : 0); }, 0);
   }
   function pageCounts(p) {
-    // (no KOLON count: the VM refuses a request with a KOLON-only vehicle as a whole - it never builds a page without them)
+    // (no KOLON count: KOLON lots go too from kit 0.12.3 - a car the collector leaves out shows in [사진 페이지 요청]'s photo info)
     var d = droppedOf(p.dropped);
     return ['차량 ' + (num(p.vehicles) !== null ? p.vehicles : '—'), '사진 ' + (num(p.photos) !== null ? p.photos : '—'), d ? '뺀 사진 ' + d : ''].filter(Boolean).join(' · ');
   }
@@ -2804,6 +2836,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   /* ── dialogs ── */
   function openDialog(title, body, actions, kind) {
     var d = $('dlg'); clear(d);
+    photoEnd();   // another dialog (or a new one) in its place: the photo dialog's ① stops
     d.appendChild(h('div', { class: 'dlg-head' }, [h('h2', { id: 'dlgTitle', text: title }), h('button', { type: 'button', class: 'icon-btn', 'aria-label': '닫기', onclick: closeDialog }, [icon('close')])]));
     d.appendChild(h('div', { class: 'dlg-body' }, body));
     if (actions && actions.length) d.appendChild(h('div', { class: 'dlg-foot' }, actions));
@@ -3293,34 +3326,55 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
           pageProgress(x, true)]);
       }))]);
   }
-  /* the lots of a vehicle proposal that can go on a STUDIO page: with a VIS and not KOLON ('' = it can; else why not) */
+  /* the lots of a vehicle proposal that can go on a STUDIO page: with a VIS ('' = it can; else why not) - KOLON lots go too from kit 0.12.3 */
   function lotBlock(it) {
-    if (!it || typeof it !== 'object' || !VIS_RE.test(str(it.vis))) return 'VIS 없음 — 사진 페이지에 넣을 수 없음';
-    return KOLON_RE.test(str(it.house)) ? KOLON_TITLE : '';
+    return !it || typeof it !== 'object' || !VIS_RE.test(str(it.vis)) ? 'VIS 없음 — 사진 페이지에 넣을 수 없음' : '';
   }
-  /* [사진 페이지 요청] on a vehicle proposal with lots (kit 0.12.0) - a Telegram customer's only: the page link goes out
-     only as T11 to the customer it was requested for (the VM refuses the others) */
   /* why customer photo pages cannot be requested on this VM ('' = they can): web_pages.json customer_pages (STUDIO_CUSTOMER_PAGES) */
   function pagesOffWhy() { return !S.web_pages ? PAGES_NO_FILE : S.web_pages.customer_pages === true ? '' : PAGES_OFF; }
+  /* why step ② (STUDIO_REQUEST) cannot go for this customer ('' = it can): customer pages off, or not a Telegram customer - the page
+     link goes out only as T11 on Telegram to the customer it was requested for (the VM refuses the others) */
+  function studioWhy(c) { return pagesOffWhy() || (isTg(c) ? '' : STUDIO_TG_ONLY); }
+  /* 사진 정보 (kit 0.12.3): photo_info.json, and whether STUDIO_PHOTOS can go (available - the VM has a /studio publisher) */
+  function photoInfo() { var p = S.photo_info; return p && typeof p === 'object' && !Array.isArray(p) ? p : null; }
+  function photoOn() { var p = photoInfo(); return !!p && p.available === true; }
+  function photoWhy() { return !photoInfo() ? PHOTO_NO_FILE : photoOn() ? '' : PHOTO_OFF; }
+  /* the photo_info.json request a screen request made (its request id) */
+  function photoEntry(id) {
+    var p = photoInfo();
+    return !id || !p ? null : arr(p.requests).filter(function (x) { return x && typeof x === 'object' && str(x.request) === id; })[0] || null;
+  }
+  /* a clock for the wait that a changed system time cannot move */
+  function mono() { return window.performance && typeof window.performance.now === 'function' ? window.performance.now() : Date.now(); }
+  /*
+   * [사진 페이지 요청] on a vehicle proposal with lots: opens the dialog when it can do something - ① 사진 정보 (photo_info.json
+   * available: any channel, customer pages on or off) or ② the page request (customer pages on, a Telegram customer); the
+   * title says why ② is off while ① still opens it
+   */
   function studioButton(p) {
     var items = arr(p.items), id = str(p.dispatch_id), c = p.customer || {};
     if (p.kind === 'draft' || !items.length) return null;
-    var ok = items.filter(function (it) { return !lotBlock(it); }).length, tg = isTg(c), off = pagesOffWhy();
-    return h('button', { type: 'button', class: 'btn small', 'data-act': 'studio', 'data-pages-off': off ? '' : null, disabled: !!off || busy('d:' + id + ':studio') || !c.customer_id || !ok || !tg,
-      title: off || (!tg ? '사진 페이지 링크는 Telegram 고객에게만 보냅니다 — 바이어의 Telegram 고객 화면에서 요청하세요' : ok ? null : '사진 페이지에 넣을 수 있는 차량이 없습니다 (VIS 없음 · KOLON)'),
+    var ok = items.some(function (it) { return !lotBlock(it); }), step2 = studioWhy(c);
+    return h('button', { type: 'button', class: 'btn small', 'data-act': 'studio', 'data-pages-off': pagesOffWhy() ? '' : null,
+      disabled: (!photoOn() && !!step2) || busy('d:' + id + ':studio') || !c.customer_id || !ok,
+      title: !ok ? STUDIO_NO_LOTS : step2 || null,
       onclick: function () { studioDialog(p); } }, [icon('plus'), '사진 페이지 요청']);
   }
   /*
-   * [사진 페이지 요청]: the proposal's lots with a VIS - KOLON lots stay off (the collector and STUDIO refuse them, 약관 제14조;
-   * the VM refuses them again) -> STUDIO_REQUEST {customer_id, dispatch_id, vis}. STUDIO builds a page from the collector's
-   * photos, a key holder approves it on the VM admin page (web drafts), then the customer's 사진 페이지 [링크 보내기].
+   * [사진 페이지 요청] (kit 0.12.0 · 0.12.3 two steps): the proposal's lots with a VIS, one box per vehicle.
+   * ① on open STUDIO_PHOTOS {customer_id, dispatch_id, vis: every VIS} - the VM asks the collector (photos.info) and puts its
+   *   answer in photo_info.json; each vehicle gets its photo line and, once answered, the default ticks (not excluded, a photo
+   *   for the page). Nothing goes to the customer.
+   * ② [요청] -> STUDIO_REQUEST {customer_id, dispatch_id, vis} as before: STUDIO builds a page from the collector's photos, a key
+   *   holder approves it on the VM admin page (web drafts), then the customer's 사진 페이지 [링크 보내기].
+   * State refreshes update the dialog in place (photoPaint) - it is never rebuilt while open.
    */
   function studioDialog(p) {
-    var id = str(p.dispatch_id), c = p.customer || {}, picks = [];
+    var id = str(p.dispatch_id), c = p.customer || {};
     var save = h('button', { type: 'button', class: 'btn primary', 'data-act': 'studio-save' }, ['요청', icon('check')]);
-    // one box per vehicle (VIS): the same car listed in two rounds or houses is one choice - its lots listed under it; it
-    // can go when any of its lots can (the VM refuses a vehicle whose lots are all KOLON); a lot without VIS has its own row
-    var rows = [], byVis = {};
+    // one box per vehicle (VIS): the same car listed in two rounds or houses is one choice - its lots listed under it; a lot
+    // without VIS has its own row, off
+    var rows = [], byVis = {}, boxes = [];
     arr(p.items).forEach(function (it, i) {
       it = it && typeof it === 'object' ? it : {};
       var v = VIS_RE.test(str(it.vis)) ? str(it.vis) : '', lot = { it: it, no: it.no != null ? it.no : i + 1, why: lotBlock(it) };
@@ -3330,32 +3384,113 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
       rows.push(row);
     });
     var list = h('div', { class: 'radio-list', 'data-studio-lots': '' }, rows.map(function (row) {
-      var ok = row.vis && row.lots.some(function (l) { return !l.why; }), why = ok ? '' : row.lots[0].why, vis = ok ? row.vis : '';
-      if (vis) picks.push(vis);
-      return h('label', { class: why ? 'off' : null, title: why || null, 'data-lot': row.vis || (row.lots[0].it.vis ? str(row.lots[0].it.vis) : null) }, [
-        h('input', { type: 'checkbox', value: vis, checked: !why, disabled: !!why, onchange: function (e) {
-          var k = picks.indexOf(vis); if (e.target.checked && k < 0) picks.push(vis); if (!e.target.checked && k >= 0) picks.splice(k, 1);
-        } }),
-        h('span', null, [h('strong', { text: row.lots.map(function (l) { return '#' + str(l.no); }).join(' ') + ' ' + (row.vis || (row.lots[0].it.vis ? str(row.lots[0].it.vis) : 'VIS 없음')) }),
+      var vis = row.vis, why = vis ? '' : row.lots[0].why;
+      var box = h('input', { type: 'checkbox', value: vis, checked: !why, disabled: !!why });
+      var line = vis ? h('div', { class: 'photo-line', 'data-photo-line': vis, hidden: true }) : null;
+      var note = vis ? h('div', { class: 'photo-note', 'data-photo-note': vis, hidden: true }) : null;
+      if (vis) boxes.push({ vis: vis, box: box, line: line, note: note });
+      return h('label', { class: why ? 'off' : null, title: why || null, 'data-lot': vis || (row.lots[0].it.vis ? str(row.lots[0].it.vis) : null) }, [
+        box,
+        h('span', null, [h('strong', { text: row.lots.map(function (l) { return '#' + str(l.no); }).join(' ') + ' ' + (vis || (row.lots[0].it.vis ? str(row.lots[0].it.vis) : 'VIS 없음')) }),
           h('span', { class: 'muted', text: ' · ' + [itemValue(row.lots[0].it, 'group')].concat(row.lots.map(function (l) { return str(l.it.house) || '—'; })).join(' · ') }),
-          why ? h('div', { class: 'w', text: why }) : null])]);
+          why ? h('div', { class: 'w', text: why }) : null, line, note])]);
     }));
+    var wait = h('div', { 'data-photo-wait': '' }), off = h('div', { class: 'note bad', 'data-studio-off': '', hidden: true });
     save.addEventListener('click', function () {
-      if (pagesOffWhy()) return dlgFail(pagesOffWhy());
+      var why = studioWhy(c);
+      if (why) return dlgFail(why);
+      var picks = boxes.filter(function (b) { return b.box.checked; }).map(function (b) { return b.vis; });
       if (!picks.length) return dlgFail('차량을 하나 이상 고르세요');
       closeDialog();
-      send('d:' + id + ':studio', { kind: 'STUDIO_REQUEST', customer_id: c.customer_id, dispatch_id: id, vis: picks.slice() }, '사진 페이지 요청');
+      send('d:' + id + ':studio', { kind: 'STUDIO_REQUEST', customer_id: c.customer_id, dispatch_id: id, vis: picks }, '사진 페이지 요청');
     });
     openDialog('사진 페이지 요청', [
-      h('p', { class: 'muted', text: who(c) + ' — 고른 차량으로 STUDIO 가 사진 페이지 시안을 만듭니다. 시안은 VM 관리 화면에서 승인키로 배포하고, 배포되면 고객 정보의 사진 페이지에서 [링크 보내기].' }),
+      h('p', { class: 'muted', text: who(c) + ' — ① 차량마다 경매장 · G9 사진이 몇 장인지 수집기에 물어봅니다(고객에게 보내지 않음). ② 고른 차량으로 STUDIO 가 사진 페이지 시안을 만듭니다. 시안은 VM 관리 화면에서 승인키로 배포하고, 배포되면 고객 정보의 사진 페이지에서 [링크 보내기].' }),
       h('div', { class: 'note', 'data-studio-note': 'photos', text: STUDIO_NOTE }),
       h('div', { class: 'note', 'data-studio-note': 'site', text: STUDIO_SITE_NOTE }),
-      list, dlgError()], [h('button', { type: 'button', class: 'btn ghost', onclick: closeDialog, text: '취소' }), save], 'studio');
+      h('div', { class: 'label', text: '① 사진 정보 (수집기)' }), wait,
+      h('div', { class: 'label', text: '② 사진 페이지에 넣을 차량' }), off, list,
+      dlgError()], [h('button', { type: 'button', class: 'btn ghost', onclick: closeDialog, text: '취소' }), save], 'studio');
+    var vis = boxes.map(function (b) { return b.vis; }).slice(0, STUDIO_VIS_MAX), key = 'd:' + id + ':photos';
+    var st = { key: key, customer: c, rows: boxes, wait: wait, off: off, save: save, why: photoWhy(), asked: false, at: mono(), last: mono(), applied: false, timer: null };
+    UI.photo = st;
+    // ① ask on open (a request still on its way from an earlier open is followed, not sent again)
+    if (!st.why && vis.length && c.customer_id) {
+      st.asked = true;
+      if (!busy(key)) send(key, { kind: 'STUDIO_PHOTOS', customer_id: c.customer_id, dispatch_id: id, vis: vis }, '사진 정보 확인');
+      st.timer = setInterval(photoTick, 1000);
+    }
+    photoPaint();
+  }
+  /* the dialog's step 1 is over: no more ticks (closed, another dialog, answered, refused or timed out) */
+  function photoStop(st) { if (st && st.timer) { clearInterval(st.timer); st.timer = null; } }
+  function photoEnd() { photoStop(UI.photo); UI.photo = null; }
+  /* every second while ① waits: the seconds, and once the VM has taken the request a state refresh every 3 s (up to 90 s) */
+  function photoTick() {
+    var st = UI.photo;
+    if (!st || UI.dlg !== 'studio' || !$('dlg').open) { photoEnd(); return; }
+    photoPaint();
+    if (!st.timer) return;
+    var r = UI.req[st.key], now = mono();
+    // before the VM's answer to the request (requests/<id>.done.json) the state cannot have the photo info yet
+    if (r && r.status === 'ok' && now - st.last >= PHOTO_REFRESH_MS) { st.last = now; refresh(); }
+  }
+  /*
+   * Paints ① in place: the waiting line (data-photo-wait) - '사진 정보 확인 중 (n초)', the answer's time, the request's
+   * error, or past 90 s '수집기 답이 없습니다' - and each vehicle's photo line from the answer; ② [요청] follows the VM's switch
+   */
+  function photoPaint() {
+    var st = UI.photo; if (!st) return;
+    var r = UI.req[st.key] || null, e = st.asked && r && r.id ? photoEntry(r.id) : null, answered = !!e && !!str(e.answered_at);
+    var err = !st.asked || answered ? '' : r && r.status === 'fail' ? str(r.error) || '알 수 없는 오류' : e && e.error ? str(e.error) : '';
+    var spent = mono() - st.at, late = st.asked && !answered && !err && spent >= PHOTO_WAIT_MS, w = st.wait;
+    if (!st.asked) { w.className = 'note none'; w.textContent = st.why || '사진 정보를 물을 차량(VIS)이 없습니다'; }
+    else if (answered) { w.className = 'status ok'; w.textContent = '사진 정보를 받았습니다 — 수집기 답 ' + kst(e.answered_at); }
+    else if (err) { w.className = 'status fail'; w.textContent = '실패: ' + err; }
+    else if (late) { w.className = 'status fail'; w.textContent = PHOTO_TIMEOUT; }
+    else { w.className = 'status wait'; w.textContent = PHOTO_WAIT + ' (' + Math.floor(Math.max(0, spent) / 1000) + '초)'; }
+    if (answered) photoLines(st, e);
+    if (!st.asked || answered || err || late) photoStop(st);
+    var why = studioWhy(st.customer);
+    st.save.disabled = !!why;
+    if (why) st.save.setAttribute('title', why); else st.save.removeAttribute('title');
+    if (pagesOffWhy()) st.save.setAttribute('data-pages-off', ''); else st.save.removeAttribute('data-pages-off');
+    st.off.hidden = !why; st.off.textContent = why;
+  }
+  function photoCount(v) { return num(v) !== null && v >= 0 ? v + '장' : '—'; }
+  /* one vehicle of the answer (photos.ready vehicles[]): its line, the not-extracted note, and whether it is ticked by default */
+  function photoVehicle(v) {
+    var ex = v.excluded != null && v.excluded !== '' ? str(v.excluded) : '';
+    if (ex) return { line: '넣을 수 없음 — ' + (own(PHOTO_EXCLUDED, ex) ? PHOTO_EXCLUDED[ex] : ex), bad: true, note: false, pick: false };
+    var a = v.auction && typeof v.auction === 'object' ? v.auction : {}, g = v.g9 && typeof v.g9 === 'object' ? v.g9 : {}, u = v.usable && typeof v.usable === 'object' ? v.usable : {};
+    var day = /^\d{4}-\d{2}-\d{2}$/.test(str(a.extractedOn)) ? str(a.extractedOn).slice(5) : '';
+    var use = num(u.notRequired), must = num(u.required);
+    var parts = ['경매장 사진 ' + photoCount(a.sourcePhotos),
+      a.extracted === true ? '추출됨 ' + photoCount(a.extractedPhotos) + (day ? ' (' + day + ')' : '') : a.extracted === false ? '추출 안 됨' : null,
+      'G9 촬영 ' + photoCount(g.photos),
+      '페이지에 들어갈 사진 ' + photoCount(use) + (use !== null && must !== null && must !== use ? ' (가림 필수면 ' + photoCount(must) + ')' : '')];
+    return { line: parts.filter(Boolean).join(' · '), bad: false, note: a.extracted === false, pick: use !== null && use >= 1 };
+  }
+  function photoLines(st, e) {
+    var vs = {};
+    arr(e.vehicles).forEach(function (v) { if (v && typeof v === 'object' && VIS_RE.test(str(v.stockId))) vs[str(v.stockId)] = v; });
+    st.rows.forEach(function (row) {
+      // in missing, or not in the answer at all: the collector has nothing for it
+      var x = own(vs, row.vis) ? photoVehicle(vs[row.vis]) : { line: PHOTO_MISSING, miss: true, note: false, pick: false };
+      row.line.hidden = false;
+      row.line.className = 'photo-line' + (x.bad ? ' bad' : x.miss ? ' miss' : '');
+      row.line.textContent = x.line;
+      row.note.hidden = !x.note;
+      row.note.textContent = x.note ? PHOTO_EXTRACT_NOTE : '';
+      if (!st.applied) row.box.checked = x.pick;
+    });
+    st.applied = true;
   }
   function renderApprovals() {
     var box = clear($('tab-approvals')), a = S.approvals;
     var pending = a && Array.isArray(a.pending) ? a.pending.slice() : [];
     UI.tgShown = tgSend();
+    UI.photoShown = photoOn();
     $('nApprovals').textContent = pending.length ? String(pending.length) : '';
     box.appendChild(h('div', { class: 'page-head' }, [h('div', { class: 'eyebrow', text: 'Approval' }), h('h2', { text: '발송 승인' }),
       h('p', { text: '승인하면 VM 이 발송 대기열에 넣습니다. 실제 발송은 VM 설정(WA_SEND_ENABLED · TG_SEND_ENABLED)을 따릅니다 — WhatsApp 은 꺼져 있고(공존 연결 전), Telegram 은 '
@@ -3494,17 +3629,18 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
       brow('Telegram 발송', tgSend() ? '켜짐 — 승인한 메시지를 회사 계정으로' : '꺼짐 — VM 에서 sudo g9crm tg send on');
       box.appendChild(h('div', { class: 'card', 'data-card': 'buyers' }, [h('h3', { text: 'ERP 바이어 · Telegram 계정' }), h('dl', { class: 'sum' }, brows)]));
     }
-    // the active boilerplate types and the STUDIO pages by status (templates.json · web_pages.json, kit 0.12.0)
-    if (S.templates || S.web_pages) {
+    // the active boilerplate types and the STUDIO pages by status (templates.json · web_pages.json, kit 0.12.0), photo info (kit 0.12.3)
+    if (S.templates || S.web_pages || S.photo_info) {
       var tl = tplList(), by = {}, trows = [];
       pages().forEach(function (p) { var s = own(PAGE_STATUS, str(p.status)) ? PAGE_STATUS[p.status][0] : str(p.status); by[s] = (by[s] || 0) + 1; });
       trows.push(h('dt', { text: '정형 문구 (사용 중)' }), h('dd', { 'data-sum': 'templates', text: !S.templates ? '—' : tl.length ? tl.length + '종 — ' + tl.map(function (t) { return str(t.type_id) + ' ' + str(t.name_ko); }).join(' · ') : NO_TEMPLATES }));
       trows.push(h('dt', { text: '사진 페이지 (최근 30일)' }), h('dd', { 'data-sum': 'pages', text: !S.web_pages ? '—' : Object.keys(by).length ? Object.keys(by).map(function (k) { return k + ' ' + by[k]; }).join(' · ') : '없음' }));
+      trows.push(h('dt', { text: '사진 정보 확인' }), h('dd', { 'data-sum': 'photo-info', text: !S.photo_info ? '—' : photoOn() ? '켜짐 — 최근 60분 요청 ' + arr(S.photo_info.requests).length + '건' : PHOTO_OFF }));
       box.appendChild(h('div', { class: 'card', 'data-card': 'templates' }, [h('h3', { text: '정형 문구 · 사진 페이지' }), h('dl', { class: 'sum' }, trows)]));
     }
     var frows = [];
     [['summary', '요약'], ['messages', '메시지 로그'], ['approvals', '발송 승인'], ['inquiries', '문의·검색'], ['customers', '고객 · 거래'], ['buyers', '바이어 (ERP)'],
-      ['templates', '정형 문구'], ['web_pages', '사진 페이지']].forEach(function (f) {
+      ['templates', '정형 문구'], ['web_pages', '사진 페이지'], ['photo_info', '사진 정보']].forEach(function (f) {
       var doc = S[f[0]], meta = S.files[f[0]];
       frows.push(h('dt', { text: f[1] }), h('dd', { text: doc ? '만든 시각 ' + kst(doc.generated_at, true) + (meta && meta.updated ? ' · 올린 시각 ' + kst(meta.updated, true) : '') : '없음' }));
     });
@@ -3547,10 +3683,11 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     call('getState', S.have).then(function (st) {
       loading = false; showError('');
       var changed = {};
-      ['summary', 'messages', 'approvals', 'inquiries', 'customers', 'buyers', 'templates', 'web_pages'].forEach(function (k) {
+      ['summary', 'messages', 'approvals', 'inquiries', 'customers', 'buyers', 'templates', 'web_pages', 'photo_info'].forEach(function (k) {
         var meta = st.files ? st.files[k] : null;
         if ((st.unchanged || []).indexOf(k) >= 0) return;
-        // still no such file (templates.json · web_pages.json on a VM before kit 0.12.0): nothing changed, nothing to redraw
+        // still no such file (templates.json · web_pages.json on a VM before kit 0.12.0, photo_info.json before 0.12.3): nothing
+        // changed, nothing to redraw
         if (!meta && !st[k] && !S[k] && S.files[k] === null) return;
         changed[k] = true;
         S[k] = st[k] || null;
@@ -3562,15 +3699,17 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
       // templates.json · web_pages.json (kit 0.12.0): the composers' [정형 문구] and the customers' 사진 페이지
       var rebuilt = changed.messages || changed.approvals || changed.inquiries || changed.customers || changed.buyers || changed.templates || changed.web_pages;
       if (rebuilt) M = null;
-      // the approval cards say whether Telegram is sent (customers.json channels) and whether photo pages can be requested
-      // (web_pages.json customer_pages): redrawn when those changed too
-      if (changed.approvals || changed.web_pages || (changed.customers && tgSend() !== UI.tgShown)) renderApprovals();
+      // the approval cards say whether Telegram is sent (customers.json channels), whether photo pages can be requested
+      // (web_pages.json customer_pages) and whether photo info can be asked (photo_info.json available): redrawn when those changed too
+      if (changed.approvals || changed.web_pages || (changed.customers && tgSend() !== UI.tgShown) || (changed.photo_info && photoOn() !== UI.photoShown)) renderApprovals();
       if (changed.messages) renderMessages();
       if (changed.inquiries) { renderInquiryList(); renderTestOut(); }
       renderSummary();
       if (rebuilt) { renderLive(); badges(); }
       if (changed.summary) $('ver').textContent = '앱 ' + (S.gs || '—') + (S.summary && S.summary.kit_version ? ' · 키트 ' + S.summary.kit_version : '');
       $('updated').textContent = '갱신 ' + kst(S.at.toISOString()) + (S.account ? ' · ' + S.account : '');
+      // the open [사진 페이지 요청] dialog: the answer in photo_info.json, the customer pages switch - updated in place
+      if (UI.photo) photoPaint();
       if (again) refresh();
     }, function (e) {
       loading = false;
@@ -3608,7 +3747,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     var t = stored('g9crm-theme'), next = t === 'light' ? 'dark' : t === 'dark' ? null : 'light';
     store('g9crm-theme', next); applyTheme(); renderSummary();
   });
-  $('dlg').addEventListener('close', function () { UI.dlg = null; });
+  $('dlg').addEventListener('close', function () { UI.dlg = null; if (!$('dlg').open) photoEnd(); });
   document.addEventListener('visibilitychange', function () { if (!document.hidden) refresh(); });
   setInterval(function () { if (!document.hidden) refresh(); }, REFRESH_MS);
   // the 24-hour windows count down: the open view is redrawn once a minute (typing and scroll position are kept). 바이어 has

@@ -12,10 +12,14 @@
  *                          · Telegram 연락처 후보 · ERP 원장 · 회사 Telegram 계정 상태
  *   state/templates.json   사용 중인 정형 문구(키트 0.12.0): 유형 · 판 · 목적 · 언어(ko · en) · 본문 · 변수 사양 — 개인정보 없음
  *   state/web_pages.json   고객에게 이어진 STUDIO 사진 페이지(키트 0.12.0, 최근 30일): 상태 · 주소 · 차량 · 사진 수 — 승인키 · 승인자 · 미리보기 주소 없음
+ *   state/photo_info.json  사진 정보(키트 0.12.3, 최근 60분 · 50건): 화면이 물은 차량(VIS)마다 수집기의 답(photos.ready) — 경매장 사진 수 ·
+ *                          추출 여부 · G9 촬영 수 · 페이지에 들어갈 사진 수 · 넣을 수 없는 이유. available = VM 이 수집기에 물을 수 있음(MQ /studio)
+ *                          — 사진 주소 · 파일 이름 · 번호판 · VIN 없음
  *   state/tests/<id>.json  문의 시험 결과 하나(getTest) — VM 이 마지막 20건만 남김
  * 화면의 [검색]·[승인]·[반려]·[처리 상태]·[분류 저장]·[새 거래]·[단계]·[거래 수정]·[메모]·[승인 요청] → submitRequest 가 requests/<id>.json 에 요청만 올림
  *   (0.10.0: [바이어 연결]·[연결 해제]·Telegram 연락처 [연결]·[아님]·바이어 [승인 요청]·ERP [지금 불러오기]·[ERP 계약 연결])
  *   (0.12.0: [정형 문구] → [승인 요청] · [사진 페이지 요청] · 사진 페이지 [링크 보내기] · 계좌가 든 글의 '입금 계좌 = G9 계좌 확인')
+ *   (0.12.3: [사진 페이지 요청] 창을 열면 ① 사진 정보 확인(STUDIO_PHOTOS — 수집기에 묻기만, 고객에게 가지 않음) → ② [요청](STUDIO_REQUEST))
  *   → VM(crm cloud-sync)이 관리 화면과 같은 경로로 처리하고 requests/<id>.done.json(결과)을 올림 → 화면은 requestResult 로 읽음
  *   버킷에 쓸 수 있는 계정은 CRM VM 서비스 계정 · 승인자 · 프로젝트 소유자뿐(bootstrap 이 정함) — 이것이 접근 통제
  *   요청의 actor 는 이 화면이 적는 기록. VM 은 그 계정이 CRM_CLOUD_APPROVERS(설치 때 Cloud Shell 계정)에 있을 때만 처리
@@ -31,23 +35,27 @@
  * 내부 매입 검토용 — 외부 공유 금지
  */
 var BUCKET = 'g9-crm-data-PROJECT';  // ← 설치 때 안내된 버킷 이름으로 바꾸세요
-var GS_VERSION = 'crm-0.12.2';       // 이 Code.gs 의 버전 — 화면 '요약'과 ?diag 에서 확인
+var GS_VERSION = 'crm-0.12.3';       // 이 Code.gs 의 버전 — 화면 '요약'과 ?diag 에서 확인
 var API = 'https://storage.googleapis.com/storage/v1/b/';
 var UPLOAD = 'https://storage.googleapis.com/upload/storage/v1/b/';
 var STATE_FILES = { summary: 'state/summary.json', messages: 'state/messages.json', approvals: 'state/approvals.json', inquiries: 'state/inquiries.json',
-  customers: 'state/customers.json', buyers: 'state/buyers.json', templates: 'state/templates.json', web_pages: 'state/web_pages.json' };
+  customers: 'state/customers.json', buyers: 'state/buyers.json', templates: 'state/templates.json', web_pages: 'state/web_pages.json',
+  photo_info: 'state/photo_info.json' };
 var TESTS_PREFIX = 'state/tests/';
 /** 화면 요청 종류(계약 schema_version 1 — VM packages/agent/src/cloud/bridge.ts 와 같게) */
 var REQUEST_KINDS = ['DISPATCH_APPROVE', 'DISPATCH_REJECT', 'MESSAGE_RELABEL', 'MESSAGE_STATE', 'INQUIRY_TEST',
   'DEAL_CREATE', 'DEAL_STAGE', 'DEAL_EDIT', 'CUSTOMER_NOTE', 'MESSAGE_DRAFT',
   'BUYER_LINK', 'BUYER_UNLINK', 'TG_CONTACT_LINK', 'TG_CONTACT_DISMISS', 'BUYER_TG_DRAFT', 'ERP_SYNC', 'DEAL_ERP_LINK',
-  'TEMPLATE_DRAFT', 'STUDIO_REQUEST'];
+  'TEMPLATE_DRAFT', 'STUDIO_REQUEST', 'STUDIO_PHOTOS'];
 /** 바이어 · ERP 요청(키트 0.10.0) — 필드 검사는 buyerRequest_ */
 var BUYER_KINDS = ['BUYER_LINK', 'BUYER_UNLINK', 'TG_CONTACT_LINK', 'TG_CONTACT_DISMISS', 'BUYER_TG_DRAFT', 'ERP_SYNC', 'DEAL_ERP_LINK'];
 var MAX_BUYER_CODE_CHARS = 80;       // ERP 바이어 코드(crm_erp_buyers.code)
 var MAX_CONTRACT_NO_CHARS = 64;      // ERP 계약서 번호(crm_erp_contracts.contract_no)
 var TG_USER_ID_RE = /^[1-9][0-9]{0,19}$/;  // Telegram 사용자 ID(숫자만)
-/** 정형 문구(TEMPLATE_DRAFT) · STUDIO 사진 페이지(STUDIO_REQUEST) 요청(키트 0.12.0) — 필드 검사는 templateRequest_ · studioRequest_ */
+/**
+ * 정형 문구(TEMPLATE_DRAFT) · STUDIO 사진 페이지(STUDIO_REQUEST) 요청(키트 0.12.0) — 필드 검사는 templateRequest_ · studioRequest_
+ * (사진 정보 STUDIO_PHOTOS(키트 0.12.3)도 STUDIO_REQUEST 와 같은 검사)
+ */
 var TEMPLATE_ID_RE = /^T[0-9]{2}$/;  // 유형(crm_templates.type_id: T01 …)
 var TEMPLATE_LANGS = ['ko', 'en'];
 var MAX_TEMPLATE_VERSION = 9999;
@@ -60,7 +68,7 @@ var MAX_VESSEL_CHARS = 60;
 /** 직접 입력 값에서 VM 이 거절하는 서식 문자(유니코드 Cf 전부 — 키트 0.12.0 부터 INVISIBLE_RE 에도 들어 있음) */
 var FORMAT_RE = new RegExp('\\p{Cf}', 'u');
 var VIS_RE = /^[A-HJ-NPR-Z0-9]{8}$/;  // VIN 10~17번째(@crm/contracts VIS_RE)
-var MAX_STUDIO_VIS = 50;             // STUDIO draft.request 의 재고번호 한도
+var MAX_STUDIO_VIS = 50;             // STUDIO draft.request · photos.info 의 재고번호 한도
 var CONTROL_RE = /[\x00-\x1f\x7f-\x9f]/;
 /**
  * 고객에게 갈 글에서 거절하는 보이지 않는 글자 — VM(packages/agent/src/messages/gates.ts hasInvisible)과 같은 집합: 유니코드
@@ -156,10 +164,11 @@ function account_() {
 /**
  * CRM 상태 — 화면이 30초마다 부름. 바뀐 파일만 보냄
  * @param {Object=} have  화면이 가진 파일의 버킷 세대 { summary: '…', messages: '…', approvals: '…', inquiries: '…', customers: '…', buyers: '…',
- *                        templates: '…', web_pages: '…' }
+ *                        templates: '…', web_pages: '…', photo_info: '…' }
  * @return {{summary:Object, messages:Object, approvals:Object, inquiries:Object, customers:Object, buyers:Object, templates:Object, web_pages:Object,
- *           account:string, gs_version:string, bucket:string, files:Object, unchanged:string[], errors:Object, now:string}}
- *   summary·messages·approvals·inquiries·customers·buyers·templates·web_pages: 파일 내용(없으면 null — templates · web_pages 는 VM 키트 0.12.0 부터)
+ *           photo_info:Object, account:string, gs_version:string, bucket:string, files:Object, unchanged:string[], errors:Object, now:string}}
+ *   summary·messages·approvals·inquiries·customers·buyers·templates·web_pages·photo_info: 파일 내용(없으면 null — templates · web_pages 는
+ *   VM 키트 0.12.0 부터, photo_info 는 0.12.3 부터)
  *   · unchanged 에 든 이름은 null 로 보냄 — 화면은 가진 것을 그대로 둠
  *   (화면이 가진 것과 같은 세대이거나, 이번에 내용을 읽지 못함: 읽는 사이에 VM 이 새로 올렸거나 일시 오류 → 다음 갱신 때 다시)
  */
@@ -168,7 +177,7 @@ function getState(have) {
   have = have || {};
   var keys = Object.keys(STATE_FILES);
   var out = { summary: null, messages: null, approvals: null, inquiries: null, customers: null, buyers: null, templates: null, web_pages: null,
-    account: account_(), gs_version: GS_VERSION, bucket: BUCKET, files: {}, unchanged: [], errors: {}, now: new Date().toISOString() };
+    photo_info: null, account: account_(), gs_version: GS_VERSION, bucket: BUCKET, files: {}, unchanged: [], errors: {}, now: new Date().toISOString() };
   var metas = UrlFetchApp.fetchAll(keys.map(function (k) { return { url: metaUrl_(STATE_FILES[k]), headers: headers_(), muteHttpExceptions: true }; }));
   var need = [];
   keys.forEach(function (k, i) {
@@ -222,7 +231,10 @@ function getState(have) {
  *   TEMPLATE_DRAFT(키트 0.12.0): customer_id 또는 buyer_code(하나만) · type_id(T01 …) · version · lang(ko|en) · erp_vids(ERP 줄 10개까지)
  *     · web_draft_id(사진 페이지 — STUDIO 요청 번호) · manual{bl_no, vessel, eta} · body(고친 글, 1,000자 — 안 고쳤으면 없음)
  *     — VM 이 유형(사용 중 · 최신 판)과 값을 다시 읽어 글을 만들고 관문을 지난 것만 발송 승인 대기로
- *   STUDIO_REQUEST(키트 0.12.0): customer_id · dispatch_id(차량 제시) · vis(VIS 1 ~ 50) — STUDIO 사진 페이지 요청(KOLON 출품은 VM 이 거절)
+ *   STUDIO_REQUEST(키트 0.12.0): customer_id · dispatch_id(차량 제시) · vis(VIS 1 ~ 50) — STUDIO 사진 페이지 요청(Telegram 고객만 ·
+ *     고객 사진 페이지가 켜진 VM 만 — VM 이 확인). 키트 0.12.3 부터 KOLON 출품도 됨(경매장 사진은 STUDIO 0.3.0 · 수집기 새 판부터)
+ *   STUDIO_PHOTOS(키트 0.12.3): STUDIO_REQUEST 와 같은 값 — 사진 정보 확인: VM 이 수집기에 photos.info 로 묻고 답을 state/photo_info.json 에
+ *     올림(고객에게 가지 않음 · 채널 무관 · 고객 사진 페이지가 꺼져 있어도 됨)
  *   고객에게 갈 글(MESSAGE_DRAFT · BUYER_TG_DRAFT · TEMPLATE_DRAFT)은 보이지 않는 글자를 거절하고, attachments(첨부)는 키트 0.12.0 까지 거절(파일은 0.13.0 부터)
  * @return {string} 요청 번호(requestResult 로 결과 확인)
  */
@@ -258,7 +270,7 @@ function submitRequest(req) {
     buyerRequest_(kind, req, o);
   } else if (kind === 'TEMPLATE_DRAFT') {
     templateRequest_(req, o);
-  } else if (kind === 'STUDIO_REQUEST') {
+  } else if (kind === 'STUDIO_REQUEST' || kind === 'STUDIO_PHOTOS') {
     studioRequest_(req, o);
   } else if (kind === 'DISPATCH_APPROVE' || kind === 'DISPATCH_REJECT') {
     o.dispatch_id = refId_(req.dispatch_id, '발송');
@@ -451,7 +463,10 @@ function templateRequest_(req, o) {
   }
 }
 
-/** STUDIO 사진 페이지 요청(키트 0.12.0): 고객 · 차량 제시 · VIS 만(사진 · 출품 정보는 수집기 → STUDIO). KOLON 출품인지는 VM 이 봄 */
+/**
+ * STUDIO 사진 페이지 요청(키트 0.12.0) · 사진 정보 확인(STUDIO_PHOTOS, 키트 0.12.3): 고객 · 차량 제시 · VIS 만(사진 · 출품 정보는 수집기 →
+ * STUDIO). 고객 · 차량 제시 · VIS 가 CRM 에 있는지는 VM 이 봄
+ */
 function studioRequest_(req, o) {
   o.customer_id = refId_(req.customer_id, '고객');
   if (req.dispatch_id != null && req.dispatch_id !== '') o.dispatch_id = refId_(req.dispatch_id, '발송');

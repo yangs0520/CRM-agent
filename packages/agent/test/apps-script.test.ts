@@ -195,8 +195,50 @@ const plain = <T>(v: T): T => (v === undefined ? v : (JSON.parse(JSON.stringify(
 
 /* ── synthetic state in the bucket layout (schema_version 1; typed against the bridge's CloudState and compared with
    the shape of its real export below, so a renamed field fails here too) ── */
-/** The bridge's state; templates.json and web_pages.json (kit 0.12.0) only where a fixture has them (a VM before 0.12.0 writes neither). */
-type CloudState = Omit<BridgeState, "templates" | "web_pages"> & Partial<Pick<BridgeState, "templates" | "web_pages">>;
+/*
+ * state/photo_info.json (kit 0.12.3, build spec §6): typed here from the spec for now - the VM side builds the real file in
+ * packages/agent/src/cloud/photo-info.ts (in the same kit); once both are in, its type can stand in for this one and the
+ * fixture be compared with the real export the way templates.json and web_pages.json are. Sub-objects of a vehicle may be
+ * null (photos.ready without them), the counts too.
+ */
+interface PhotoInfoVehicle {
+  stockId: string;
+  site: "kcar" | "glovis" | "kolon" | null;
+  lots: number | null;
+  auction: { sourcePhotos: number | null; extracted: boolean | null; extractedPhotos: number | null; extractedOn: string | null } | null;
+  g9: { photos: number | null; masked: number | null; cover: boolean | null } | null;
+  usable: { required: number | null; notRequired: number | null } | null;
+  excluded: string | null;
+}
+interface PhotoInfoRequest {
+  request: string;
+  customer_id: string;
+  dispatch_id: string | null;
+  vis: string[];
+  requested_at: string;
+  sent: boolean;
+  error: string | null;
+  answered_at: string | null;
+  vehicles: PhotoInfoVehicle[];
+  missing: string[];
+}
+interface PhotoInfoFile {
+  v: 1;
+  generated_at: string;
+  available: boolean;
+  requests: PhotoInfoRequest[];
+}
+/**
+ * The bridge's state; templates.json and web_pages.json (kit 0.12.0) and photo_info.json (kit 0.12.3) only where a fixture
+ * has them (a VM before 0.12.0 writes none of them, one before 0.12.3 no photo_info.json).
+ */
+type CloudState = Omit<BridgeState, "templates" | "web_pages" | "photo_info"> & Partial<Pick<BridgeState, "templates" | "web_pages">> & { photo_info?: PhotoInfoFile };
+/**
+ * kit 0.12.3: the screen's words while customer pages are off (Index.html PAGES_OFF) - the VM's studio/settings.ts
+ * CUSTOMER_PAGES_OFF_TEXT, which the VM side changes in the same kit (the manifest test checks the two are the same)
+ */
+const PAGES_OFF =
+  "고객 사진 페이지 요청이 꺼져 있습니다 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판이 설치되기 전에 켜면 공개 홍보 사이트(g9-promo)에 배포돼 홍보 사이트를 덮어쓰고 자동 게시됩니다(Facebook · Instagram). 설치 뒤 sudo g9crm studio pages on — 사진 정보 확인은 꺼져 있어도 됩니다";
 const XSS_NAME = `<img src=x onerror="window.__xss=1">Ivan`;
 const XSS_TEXT = `<script>window.__xss=2</script> price for Sonata 2019? <b>bold</b>`;
 const FIXTURE_NOW = new Date("2026-10-11T03:00:00.000Z");
@@ -599,6 +641,17 @@ function webPagesFile(now = FIXTURE_NOW): CloudWebPages {
     ],
   };
 }
+/** state/photo_info.json (kit 0.12.3): the VM can ask the collector (available) and the requests of the last hour, newest first. */
+function photoInfoFile(requests: PhotoInfoRequest[] = [], available = true, now = FIXTURE_NOW): PhotoInfoFile {
+  return { v: 1, generated_at: new Date(now.getTime() - 60_000).toISOString(), available, requests };
+}
+/** A photos.ready vehicle as photo_info.json carries it: answered, with its auction photos extracted, unless `over` says otherwise. */
+function photoVehicle(stockId: string, over: Partial<PhotoInfoVehicle> = {}): PhotoInfoVehicle {
+  return {
+    stockId, site: "kcar", lots: 1, auction: { sourcePhotos: 30, extracted: true, extractedPhotos: 24, extractedOn: "2026-10-10" }, g9: { photos: 6, masked: 2, cover: true },
+    usable: { required: 20, notRequired: 30 }, excluded: null, ...over,
+  };
+}
 /*
  * kit 0.12.0 on the screen: buyerState with Telegram sending on and the two new files; cus-5, a Telegram customer nobody
  * has written to or heard from (first_contact, language ko); AE.EXAMPLE TRADING (cus-4's buyer) with eleven contracts
@@ -669,6 +722,8 @@ function seed(gcs: MockGcs, st: ScreenState = syntheticState()): void {
   // kit 0.12.0: only when the state has them (a VM before 0.12.0 writes neither)
   if (st.templates) gcs.put("state/templates.json", st.templates);
   if (st.web_pages) gcs.put("state/web_pages.json", st.web_pages);
+  // kit 0.12.3: likewise photo_info.json
+  if (st.photo_info) gcs.put("state/photo_info.json", st.photo_info);
 }
 
 describe("Apps Script manifest and files", () => {
@@ -685,12 +740,12 @@ describe("Apps Script manifest and files", () => {
 
   it("keeps the placeholder bucket, the version and the label codes in step with the CRM", () => {
     expect(CODE).toContain("var BUCKET = 'g9-crm-data-PROJECT';  // ← 설치 때 안내된 버킷 이름으로 바꾸세요");
-    expect(CODE).toContain("var GS_VERSION = 'crm-0.12.2';");
+    expect(CODE).toContain("var GS_VERSION = 'crm-0.12.3';");
     const ctx = loadCode(new MockGcs());
     expect(plain(ctx.MESSAGE_LABELS)).toEqual([...MESSAGE_LABELS]);
     expect(plain(ctx.REQUEST_KINDS)).toEqual(["DISPATCH_APPROVE", "DISPATCH_REJECT", "MESSAGE_RELABEL", "MESSAGE_STATE", "INQUIRY_TEST", "DEAL_CREATE", "DEAL_STAGE", "DEAL_EDIT", "CUSTOMER_NOTE", "MESSAGE_DRAFT",
-      "BUYER_LINK", "BUYER_UNLINK", "TG_CONTACT_LINK", "TG_CONTACT_DISMISS", "BUYER_TG_DRAFT", "ERP_SYNC", "DEAL_ERP_LINK", "TEMPLATE_DRAFT", "STUDIO_REQUEST"]);
-    expect(plain(ctx.STATE_FILES)).toMatchObject({ buyers: "state/buyers.json", templates: "state/templates.json", web_pages: "state/web_pages.json" });
+      "BUYER_LINK", "BUYER_UNLINK", "TG_CONTACT_LINK", "TG_CONTACT_DISMISS", "BUYER_TG_DRAFT", "ERP_SYNC", "DEAL_ERP_LINK", "TEMPLATE_DRAFT", "STUDIO_REQUEST", "STUDIO_PHOTOS"]);
+    expect(plain(ctx.STATE_FILES)).toMatchObject({ buyers: "state/buyers.json", templates: "state/templates.json", web_pages: "state/web_pages.json", photo_info: "state/photo_info.json" });
     // the screen's rules are Code.gs's: the characters never sent, the VIS shape, the B/L shape, the vessel's length
     for (const name of ["INVISIBLE_RE", "VIS_RE", "BL_NO_RE"]) expect(INDEX, name).toContain(`var ${name} = ${String(ctx[name])};`);
     // kit 0.12.0 (SECURITY-1 · SENDING-4): the characters never sent are the VM's set, code point for code point - every
@@ -704,8 +759,11 @@ describe("Apps Script manifest and files", () => {
     expect(differ).toEqual([]);
     for (const cp of [0x34f, 0x115f, 0x1160, 0x17b4, 0x17b5, 0x180b, 0x180c, 0x180d, 0x180f, 0x2800, 0x3164, 0xffa0, 0xad, 0x200b, 0x202e, 0xfeff]) expect(invisible.test(String.fromCodePoint(cp)), cp.toString(16)).toBe(true);
     for (const s of ["Thanks 👍🏻 ✔️ 1️⃣", "안녕하세요 — Привет مرحبا", "000-000-000000"]) expect(invisible.test(s), s).toBe(false);
-    // the disabled [사진 페이지 요청] says what the VM says when customer pages are off (STUDIO_CUSTOMER_PAGES)
-    expect(INDEX).toContain(`var PAGES_OFF = '${CUSTOMER_PAGES_OFF_TEXT}';`);
+    // the disabled [사진 페이지 요청] says what the VM says when customer pages are off (STUDIO_CUSTOMER_PAGES) - kit 0.12.3's
+    // words: KOLON · auction photos come with STUDIO 0.3.0 and the collector's new release, photo info works while off
+    expect(INDEX).toContain(`var PAGES_OFF = '${PAGES_OFF}';`);
+    expect(CUSTOMER_PAGES_OFF_TEXT).toBe(PAGES_OFF);
+    expect(INDEX).toContain(`var STUDIO_VIS_MAX = ${String(ctx.MAX_STUDIO_VIS)};`);
     expect(INDEX).toContain(`var PAGES_APPROVE_OFF = '${CUSTOMER_PAGES_APPROVE_OFF}';`);
     expect(INDEX).toContain(`var VESSEL_MAX = ${String(ctx.MAX_VESSEL_CHARS)};`);
     expect(INDEX).toContain(`var MAX_ERP_ROWS = ${String(ctx.MAX_ERP_VIDS)};`);
@@ -748,8 +806,8 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     gcs.put("requests/bbbbbbbb22222222.done.json", { ok: true });
     const diag = gs.doGet({ parameter: { diag: "" } });
     expect(diag.title).toBe("G9 CRM 진단");
-    for (const s of ["crm-0.12.2", EXEC_URL, BUCKET, "연결됨", "state/summary.json", "state/messages.json", "state/approvals.json", "state/inquiries.json", "state/customers.json", "state/buyers.json",
-      "state/templates.json", "state/web_pages.json", "0.5.0", "처리 대기 요청: <b>1</b>건", "내부 매입 검토용 — 외부 공유 금지"]) expect(diag.content, s).toContain(s);
+    for (const s of ["crm-0.12.3", EXEC_URL, BUCKET, "연결됨", "state/summary.json", "state/messages.json", "state/approvals.json", "state/inquiries.json", "state/customers.json", "state/buyers.json",
+      "state/templates.json", "state/web_pages.json", "state/photo_info.json", "0.5.0", "처리 대기 요청: <b>1</b>건", "내부 매입 검토용 — 외부 공유 금지"]) expect(diag.content, s).toContain(s);
     expect(diag.content).not.toContain("BUCKET 을 설치 때"); // bucket was set
   });
 
@@ -772,7 +830,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
   });
 
   it("getState reads the three state files with the OAuth token and sends only what changed", () => {
-    const st = { ...syntheticState(), templates: templatesFile(), web_pages: webPagesFile() };
+    const st = { ...syntheticState(), templates: templatesFile(), web_pages: webPagesFile(), photo_info: photoInfoFile() };
     seed(gcs, st);
     const first = plain(gs.getState());
     expect(first.summary).toEqual(st.summary);
@@ -783,34 +841,35 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     expect(first.buyers).toEqual(st.buyers);
     expect(first.templates).toEqual(st.templates);
     expect(first.web_pages).toEqual(st.web_pages);
+    expect(first.photo_info).toEqual(st.photo_info);
     expect(first.account).toBe(OWNER);
-    expect(first.gs_version).toBe("crm-0.12.2");
+    expect(first.gs_version).toBe("crm-0.12.3");
     expect(first.bucket).toBe(BUCKET);
     expect(first.unchanged).toEqual([]);
     const files = first.files as Record<string, { generation: string; updated: string; size: number }>;
-    expect(Object.keys(files).sort()).toEqual(["approvals", "buyers", "customers", "inquiries", "messages", "summary", "templates", "web_pages"]);
+    expect(Object.keys(files).sort()).toEqual(["approvals", "buyers", "customers", "inquiries", "messages", "photo_info", "summary", "templates", "web_pages"]);
     // the screen sends back the generations it holds: nothing is downloaded again
     const have = { summary: files.summary!.generation, messages: files.messages!.generation, approvals: files.approvals!.generation, inquiries: files.inquiries!.generation, customers: files.customers!.generation,
-      buyers: files.buyers!.generation, templates: files.templates!.generation, web_pages: files.web_pages!.generation };
+      buyers: files.buyers!.generation, templates: files.templates!.generation, web_pages: files.web_pages!.generation, photo_info: files.photo_info!.generation };
     const before = gcs.log.length;
     const second = plain(gs.getState(have));
-    expect(second.unchanged).toEqual(["summary", "messages", "approvals", "inquiries", "customers", "buyers", "templates", "web_pages"]);
-    expect([second.summary, second.messages, second.approvals, second.inquiries, second.customers, second.buyers, second.templates, second.web_pages]).toEqual([null, null, null, null, null, null, null, null]);
+    expect(second.unchanged).toEqual(["summary", "messages", "approvals", "inquiries", "customers", "buyers", "templates", "web_pages", "photo_info"]);
+    expect([second.summary, second.messages, second.approvals, second.inquiries, second.customers, second.buyers, second.templates, second.web_pages, second.photo_info]).toEqual([null, null, null, null, null, null, null, null, null]);
     expect(gcs.log.slice(before).filter((l) => l.path.includes("alt=media"))).toHaveLength(0);
     // one file changes on the VM: only that one comes back
     gcs.put("state/approvals.json", { ...st.approvals, pending: [] });
     const third = plain(gs.getState(have));
-    expect(third.unchanged).toEqual(["summary", "messages", "inquiries", "customers", "buyers", "templates", "web_pages"]);
+    expect(third.unchanged).toEqual(["summary", "messages", "inquiries", "customers", "buyers", "templates", "web_pages", "photo_info"]);
     expect((third.approvals as { pending: unknown[] }).pending).toEqual([]);
     // a new inquiries.json (a test answered on the VM) comes back alone
     gcs.put("state/inquiries.json", { ...st.inquiries, inquiries: st.inquiries.inquiries.slice(1) });
     const fourth = plain(gs.getState({ ...have, approvals: (third.files as Record<string, { generation: string }>).approvals!.generation }));
-    expect(fourth.unchanged).toEqual(["summary", "messages", "approvals", "customers", "buyers", "templates", "web_pages"]);
+    expect(fourth.unchanged).toEqual(["summary", "messages", "approvals", "customers", "buyers", "templates", "web_pages", "photo_info"]);
     expect((fourth.inquiries as CloudInquiries).inquiries.map((e) => e.id)).toEqual(["inq-0001"]);
     // buyers.json (kit 0.10.0) changes alone after an ERP import; a VM before 0.10.0 has none: null, nothing to keep
     gcs.put("state/buyers.json", { ...st.buyers, buyers: st.buyers.buyers.slice(0, 1) });
     const fifth = plain(gs.getState(have));
-    expect(fifth.unchanged).toEqual(["summary", "messages", "customers", "templates", "web_pages"]);
+    expect(fifth.unchanged).toEqual(["summary", "messages", "customers", "templates", "web_pages", "photo_info"]);
     expect((fifth.buyers as CloudBuyers).buyers.map((b) => b.code)).toEqual([KZ]);
     gcs.objects.delete("state/buyers.json");
     const sixth = plain(gs.getState(have));
@@ -819,12 +878,20 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     // templates.json and web_pages.json (kit 0.12.0) the same way: a new type approved comes back alone; a VM before 0.12.0 has neither
     gcs.put("state/templates.json", { ...st.templates, templates: st.templates.templates.slice(0, 1) });
     const seventh = plain(gs.getState(have));
-    expect(seventh.unchanged).toEqual(["summary", "messages", "customers", "web_pages"]);
+    expect(seventh.unchanged).toEqual(["summary", "messages", "customers", "web_pages", "photo_info"]);
     expect((seventh.templates as { templates: Array<{ type_id: string }> }).templates.map((t) => t.type_id)).toEqual(["T01"]);
     gcs.objects.delete("state/templates.json");
     gcs.objects.delete("state/web_pages.json");
     const eighth = plain(gs.getState(have));
     expect([eighth.templates, eighth.web_pages, (eighth.files as Record<string, unknown>).templates, (eighth.files as Record<string, unknown>).web_pages]).toEqual([null, null, null, null]);
+    // photo_info.json (kit 0.12.3): the collector's answer comes back alone; a VM before 0.12.3 has none
+    gcs.put("state/photo_info.json", photoInfoFile([], false));
+    const ninth = plain(gs.getState(have));
+    expect(ninth.unchanged).toEqual(["summary", "messages", "customers"]);
+    expect(ninth.photo_info).toMatchObject({ v: 1, available: false, requests: [] });
+    gcs.objects.delete("state/photo_info.json");
+    const tenth = plain(gs.getState(have));
+    expect([tenth.photo_info, (tenth.files as Record<string, unknown>).photo_info]).toEqual([null, null]);
   });
 
   it("getState reports missing files as null and a broken bucket as an error", () => {
@@ -880,7 +947,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     expect(id).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
     const req = gcs.json(`requests/${id}.json`)!;
     expect(Object.keys(req).sort()).toEqual(["actor", "at", "dispatch_id", "gs_version", "id", "kind", "note", "schema_version"]);
-    expect(req).toMatchObject({ schema_version: 1, id, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", actor: OWNER, gs_version: "crm-0.12.2" });
+    expect(req).toMatchObject({ schema_version: 1, id, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", actor: OWNER, gs_version: "crm-0.12.3" });
     expect(req.note).toBe("가".repeat(200));
     // a longer note is refused, not cut (the VM keeps 200 characters and refuses more)
     expect(() => gs.submitRequest({ kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", note: "가".repeat(201) })).toThrow(/메모는 200자까지입니다/);
@@ -900,7 +967,8 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
   });
 
   it("writes requests the VM bridge accepts (same kinds, id pattern, note limit and state file names)", () => {
-    // the same kinds in the same order (kit 0.12.0: TEMPLATE_DRAFT and STUDIO_REQUEST), the same state files (templates.json, web_pages.json)
+    // the same kinds in the same order (kit 0.12.0: TEMPLATE_DRAFT and STUDIO_REQUEST, kit 0.12.3: STUDIO_PHOTOS), the same state
+    // files (templates.json, web_pages.json, kit 0.12.3: photo_info.json)
     expect(plain(gs.REQUEST_KINDS)).toEqual([...REQUEST_KINDS]);
     expect(gs.MAX_NOTE_CHARS).toBe(MAX_NOTE_CHARS);
     expect(INDEX).toContain(`var NOTE_MAX = ${MAX_NOTE_CHARS};`);
@@ -948,6 +1016,9 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
       gs.submitRequest({ kind: "TEMPLATE_DRAFT", customer_id: "cus-5", type_id: "T11", version: 1, lang: "ko", web_draft_id: PAGE_LIVE, note: "첫 연락" }),
       gs.submitRequest({ kind: "STUDIO_REQUEST", customer_id: "cus-1", dispatch_id: "dsp-0001", vis: Array.from({ length: 50 }, (_, i) => `LA${String(100000 + i)}`) }),
       gs.submitRequest({ kind: "STUDIO_REQUEST", customer_id: "cus-4", vis: ["GL000004"] }),
+      // kit 0.12.3: photo info for a proposal's VIS (KOLON ones too), with or without the proposal
+      gs.submitRequest({ kind: "STUDIO_PHOTOS", customer_id: "cus-1", dispatch_id: "dsp-0001", vis: Array.from({ length: 50 }, (_, i) => `LA${String(100000 + i)}`) }),
+      gs.submitRequest({ kind: "STUDIO_PHOTOS", customer_id: "cus-4", vis: ["KB000003", "GL000004"] }),
     ];
     expect(gs.MAX_INQUIRY_CHARS).toBe(MAX_INQUIRY_TEXT);
     expect(gs.MAX_DRAFT_CHARS).toBe(MAX_DRAFT_CHARS);
@@ -1021,7 +1092,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     for (const [r, keys, values] of sent) {
       const req = gcs.json(`requests/${gs.submitRequest(r)}.json`)!;
       expect(Object.keys(req).sort(), String(r.kind)).toEqual([...base, ...keys].sort());
-      expect(req, String(r.kind)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.2", ...values });
+      expect(req, String(r.kind)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.3", ...values });
     }
     const n = gcs.names("requests/").length;
     const bad: Array<[unknown, RegExp]> = [
@@ -1054,7 +1125,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     expect(gcs.names("requests/")).toHaveLength(n);
   });
 
-  it("kit 0.12.0 requests: TEMPLATE_DRAFT and STUDIO_REQUEST carry only their fields, DISPATCH_APPROVE its confirm_account; bad types, sizes and values, attachments and invisible characters are refused", () => {
+  it("kit 0.12.0 requests: TEMPLATE_DRAFT and STUDIO_REQUEST (kit 0.12.3: STUDIO_PHOTOS the same way) carry only their fields, DISPATCH_APPROVE its confirm_account; bad types, sizes and values, attachments and invisible characters are refused", () => {
     const base = ["actor", "at", "gs_version", "id", "kind", "schema_version"];
     const vids = Array.from({ length: 10 }, (_, i) => `v-21${i}`);
     const sent: Array<[Record<string, unknown>, string[], Record<string, unknown>]> = [
@@ -1071,6 +1142,10 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
       [{ kind: "STUDIO_REQUEST", customer_id: "cus-1", dispatch_id: "dsp-0001", vis: [" la123456 ", "LA123456", "GL000004"], text: "x", stockIds: ["X"] },
         ["customer_id", "dispatch_id", "vis"], { customer_id: "cus-1", dispatch_id: "dsp-0001", vis: ["LA123456", "GL000004"] }],
       [{ kind: "STUDIO_REQUEST", customer_id: "cus-4", vis: ["GL000004"], dispatch_id: "" }, ["customer_id", "vis"], { vis: ["GL000004"] }],
+      // kit 0.12.3: photo info takes the same values, checked the same way (studioRequest_)
+      [{ kind: "STUDIO_PHOTOS", customer_id: "cus-1", dispatch_id: "dsp-0001", vis: [" kb000003 ", "LA123456", "KB000003"], text: "x", requestId: "f".repeat(32) },
+        ["customer_id", "dispatch_id", "vis"], { customer_id: "cus-1", dispatch_id: "dsp-0001", vis: ["KB000003", "LA123456"] }],
+      [{ kind: "STUDIO_PHOTOS", customer_id: "cus-4", vis: ["GL000004"], dispatch_id: null }, ["customer_id", "vis"], { vis: ["GL000004"] }],
       [{ kind: "DISPATCH_APPROVE", dispatch_id: "draft-tpl-04", confirm_account: true }, ["confirm_account", "dispatch_id"], { confirm_account: true }],
       [{ kind: "DISPATCH_APPROVE", dispatch_id: "draft-tpl-04", confirm_account: false }, ["dispatch_id"], {}],
       // a reject never carries the check
@@ -1080,7 +1155,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     for (const [r, keys, values] of sent) {
       const req = gcs.json(`requests/${gs.submitRequest(r)}.json`)!;
       expect(Object.keys(req).sort(), JSON.stringify(r)).toEqual([...base, ...keys].sort());
-      expect(req, JSON.stringify(r)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.2", ...values });
+      expect(req, JSON.stringify(r)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.3", ...values });
     }
     const n = gcs.names("requests/").length;
     const zw = "000\u200b-000-000000";
@@ -1144,6 +1219,11 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
       [{ kind: "STUDIO_REQUEST", customer_id: "cus-1", vis: ["LA12345O"] }, /VIS 는 8자리/],
       [{ kind: "STUDIO_REQUEST", customer_id: "cus-1", vis: ["KMHxx41DBLA123456"] }, /VIS 는 8자리/],
       [{ kind: "STUDIO_REQUEST", customer_id: "cus-1", dispatch_id: "d\n1", vis: ["LA123456"] }, /발송 번호/],
+      [{ kind: "STUDIO_PHOTOS", vis: ["LA123456"] }, /고객 번호/],
+      [{ kind: "STUDIO_PHOTOS", customer_id: "cus-1", vis: [] }, /차량\(VIS\)을 하나 이상/],
+      [{ kind: "STUDIO_PHOTOS", customer_id: "cus-1", vis: Array.from({ length: 51 }, (_, i) => `LA${String(100000 + i)}`) }, /50개까지/],
+      [{ kind: "STUDIO_PHOTOS", customer_id: "cus-1", vis: ["<img src=x>"] }, /VIS 는 8자리/],
+      [{ kind: "STUDIO_PHOTOS", customer_id: "cus-1", dispatch_id: "d\n1", vis: ["LA123456"] }, /발송 번호/],
       [{ kind: "DISPATCH_APPROVE", dispatch_id: "draft-tpl-04", confirm_account: "true" }, /계좌 확인 값이 올바르지 않습니다/],
     ];
     for (const [req, re] of bad) expect(() => gs.submitRequest(req), JSON.stringify(req)).toThrow(re);
@@ -1157,7 +1237,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     const id = gs.submitRequest({ kind: "INQUIRY_TEST", text: "  쏘렌토 2021\n디젤  ", date: " 2026-10-06 ", note: "ignored", dispatch_id: "d" });
     const req = gcs.json(`requests/${id}.json`)!;
     expect(Object.keys(req).sort()).toEqual(["actor", "at", "date", "gs_version", "id", "kind", "schema_version", "text"]);
-    expect(req).toMatchObject({ kind: "INQUIRY_TEST", text: "쏘렌토 2021\n디젤", date: "2026-10-06", actor: OWNER, gs_version: "crm-0.12.2" });
+    expect(req).toMatchObject({ kind: "INQUIRY_TEST", text: "쏘렌토 2021\n디젤", date: "2026-10-06", actor: OWNER, gs_version: "crm-0.12.3" });
     const plainId = gs.submitRequest({ kind: "INQUIRY_TEST", text: "아무거나" });
     expect(gcs.json(`requests/${plainId}.json`)).not.toHaveProperty("date");
     const bad: Array<[unknown, RegExp]> = [
@@ -1403,7 +1483,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       // 요약
       await page.click('nav button[data-tab="summary"]');
       const sum = await page.textContent("#tab-summary");
-      for (const s of ["발송 승인 대기", "오늘 메시지", "미처리", "오늘 문의", "문의 시험 (최근 20건)", "문의·검색", "AAA 검색: 시험 대역 — gs://g9-aaa-data-test/norm/ · 최근 2026-10-06", "crm-0.12.2", "0.5.0", BUCKET, OWNER, "만든 시각 2026-10-11 11:59"]) expect(sum, s).toContain(s);
+      for (const s of ["발송 승인 대기", "오늘 메시지", "미처리", "오늘 문의", "문의 시험 (최근 20건)", "문의·검색", "AAA 검색: 시험 대역 — gs://g9-aaa-data-test/norm/ · 최근 2026-10-06", "crm-0.12.3", "0.5.0", BUCKET, OWNER, "만든 시각 2026-10-11 11:59"]) expect(sum, s).toContain(s);
       expect(await noHorizontalScroll(page)).toBe(true);
       expect(await page.locator("text=내부 매입 검토용 — 외부 공유 금지").count()).toBe(2);
       expect(problems).toEqual([]);
@@ -1444,7 +1524,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       const names = gcs.names("requests/");
       expect(names).toHaveLength(1);
       const req = gcs.json(names[0]!)!;
-      expect(req).toMatchObject({ schema_version: 1, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", note: "가격 확인함", actor: OWNER, gs_version: "crm-0.12.2" });
+      expect(req).toMatchObject({ schema_version: 1, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", note: "가격 확인함", actor: OWNER, gs_version: "crm-0.12.3" });
       // the VM processes it: result + the dispatch leaves the pending list
       const st = syntheticState();
       gcs.put(`requests/${String(req.id)}.done.json`, { schema_version: 1, id: req.id, ok: true, at: new Date().toISOString() });
@@ -3126,28 +3206,34 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
     }
   });
 
-  it("[사진 페이지 요청] (kit 0.12.0): a vehicle proposal's lots with a VIS - KOLON lots off with their tooltip, a lot without VIS off - go as STUDIO_REQUEST {customer_id, dispatch_id, vis}; a proposal of KOLON lots only has the button off; drafts have none", async () => {
+  it("[사진 페이지 요청] (kit 0.12.0 · 0.12.3): a vehicle proposal's lots with a VIS - KOLON lots too (owner 2026-10-19), a lot without VIS off - go as STUDIO_REQUEST {customer_id, dispatch_id, vis}; a proposal of KOLON lots only can go; drafts have none; a VM before 0.12.3 (no photo_info.json) asks no photo info", async () => {
     seed(gcs, kit012State());
     const { page, problems } = await open(390);
     try {
       expect(await page.locator('article[data-dispatch="draft-tpl-04"] [data-act="studio"]').count()).toBe(0);
       const kolonOnly = page.locator('article[data-dispatch="dsp-0002"] button[data-act="studio"]');
-      expect(await kolonOnly.isDisabled()).toBe(true);
-      expect(await kolonOnly.getAttribute("title")).toBe("사진 페이지에 넣을 수 있는 차량이 없습니다 (VIS 없음 · KOLON)");
+      expect(await kolonOnly.isDisabled()).toBe(false);
+      expect(await kolonOnly.getAttribute("title")).toBeNull();
       const card = page.locator('article[data-dispatch="dsp-0001"]');
       await card.locator('button[data-act="studio"]').click();
       const dlg = page.locator('dialog#dlg[data-kind="studio"]');
       const lots = dlg.locator("[data-studio-lots] label");
       expect(await lots.count()).toBe(4);
-      expect(await dlg.locator('label[data-lot="KB000003"]').getAttribute("title")).toBe("KOLON 사진은 STUDIO 페이지에 쓸 수 없음");
-      expect(await dlg.locator('label[data-lot="KB000003"] input').isDisabled()).toBe(true);
+      expect(await dlg.locator('label[data-lot="KB000003"]').getAttribute("title")).toBeNull();
+      expect(await dlg.locator('label[data-lot="KB000003"] input').isDisabled()).toBe(false);
+      expect(await dlg.locator('label[data-lot="KB000003"] input').isChecked()).toBe(true);
       expect(await lots.nth(1).getAttribute("title")).toBe("VIS 없음 — 사진 페이지에 넣을 수 없음");
       expect(await lots.nth(1).locator("input").isDisabled()).toBe(true);
       expect(await dlg.locator('label[data-lot="LA123456"] input').isChecked()).toBe(true);
       expect(await dlg.locator('label[data-lot="GL000004"] input').isChecked()).toBe(true);
+      // no photo_info.json (a VM before kit 0.12.3): ① says so and nothing is asked; ② goes as before
+      expect(await dlg.locator("[data-photo-wait]").textContent()).toBe("VM 키트 0.12.3 이상에서 사진 정보를 확인할 수 있습니다");
+      expect(await dlg.locator("[data-photo-line]:not([hidden])").count()).toBe(0);
+      expect(gcs.names("requests/")).toEqual([]);
       expect(await noHorizontalScroll(page)).toBe(true);
       // none picked: refused here
       await dlg.locator('label[data-lot="LA123456"] input').uncheck();
+      await dlg.locator('label[data-lot="KB000003"] input').uncheck();
       await dlg.locator('label[data-lot="GL000004"] input').uncheck();
       await dlg.locator('button[data-act="studio-save"]').click();
       expect(await dlg.locator("#dlgErr").textContent()).toBe("차량을 하나 이상 고르세요");
@@ -3202,7 +3288,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       gcs.put("state/web_pages.json", { ...st.web_pages!, pages: st.web_pages!.pages.map((p) => (p.request_id === PAGE_LIVE ? { ...p, photos: 0, sendable: false, unsendable: "no_photos" } : p)) });
       await refreshed(page);
       expect(await row(PAGE_LIVE).locator('[data-act="page-send"]').isDisabled()).toBe(true);
-      expect(await row(PAGE_LIVE).locator('[data-act="page-send"]').getAttribute("title")).toBe("사진이 한 장도 없는 페이지라 보낼 수 없습니다 — VIS 요청에는 G9 가 직접 찍어 승인한 사진만 들어갑니다(경매장 사진은 들어가지 않음)");
+      expect(await row(PAGE_LIVE).locator('[data-act="page-send"]').getAttribute("title")).toBe("사진이 한 장도 없는 페이지라 보낼 수 없습니다 — [사진 페이지 요청]의 사진 정보에서 사진이 있는 차를 고르세요");
       gcs.put("state/web_pages.json", st.web_pages!);
       await refreshed(page);
 
@@ -3493,7 +3579,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
     }
   });
 
-  it("kit 0.12.0: customer pages off (web_pages.json customer_pages false - the VM's default): [사진 페이지 요청] off with the VM's reason, the 사진 페이지 panel says so, released pages keep [링크 보내기]; no web_pages.json (a VM before 0.12.0): off too", async () => {
+  it("kit 0.12.0: customer pages off (web_pages.json customer_pages false - the VM's default) and no photo info (a VM before 0.12.3): [사진 페이지 요청] off with the VM's reason, the 사진 페이지 panel says so, released pages keep [링크 보내기]; no web_pages.json (a VM before 0.12.0): off too", async () => {
     const st = kit012State();
     st.web_pages!.customer_pages = false;
     seed(gcs, st);
@@ -3501,11 +3587,11 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
     try {
       const btn = page.locator('article[data-dispatch="dsp-0001"] button[data-act="studio"]');
       expect(await btn.isDisabled()).toBe(true);
-      expect(await btn.getAttribute("title")).toBe(CUSTOMER_PAGES_OFF_TEXT);
+      expect(await btn.getAttribute("title")).toBe(PAGES_OFF);
       await page.click('nav button[data-tab="chat"]');
       // a customer without pages: why there are none; a customer with a released page: its [링크 보내기] as before
       await page.click('button.contact[data-customer="cus-5"]');
-      expect(await page.locator('aside.info [data-pages="none"]').textContent()).toBe("사진 페이지가 없습니다 — 고객 사진 페이지 요청이 꺼져 있습니다(공개 홍보 사이트를 덮어씀 · 경매장 사진 없음)");
+      expect(await page.locator('aside.info [data-pages="none"]').textContent()).toBe("사진 페이지가 없습니다 — 고객 사진 페이지 요청이 꺼져 있습니다(STUDIO 0.3.0 · 수집기 새 판 설치 전에는 공개 홍보 사이트를 덮어씀)");
       await page.click('button.contact[data-customer="cus-4"]');
       expect(await page.locator(`aside.info li[data-page="${PAGE_LIVE}"] [data-act="page-send"]`).isDisabled()).toBe(false);
       expect(problems).toEqual([]);
@@ -3626,7 +3712,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await dlg.locator('label[data-lot="LA123456"]').count()).toBe(1);
       expect(await dlg.locator('label[data-lot="LA123456"] strong').textContent()).toBe("#1 #9 LA123456");
       expect(await dlg.locator('label[data-lot="LA123456"] .muted').textContent()).toContain("글로비스(오토벨) · 1136회 · 3001");
-      // KOLON and K Car lots of one car: it can go (the VM refuses a car whose lots are all KOLON)
+      // KOLON and K Car lots of one car: it can go (kit 0.12.3: a KOLON-only car too)
       expect(await dlg.locator('label[data-lot="KB000003"] input').isDisabled()).toBe(false);
       expect(await dlg.locator('label[data-lot="KB000003"] input').isChecked()).toBe(true);
       await dlg.locator('label[data-lot="LA123456"] input').uncheck();
@@ -3697,6 +3783,226 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await page.click('#logList button.contact[data-customer="cus-2"]');
       const titles = await page.locator('.log-detail li.tl-item[data-log="disp"] .tl-top > span').allTextContents();
       for (const t of ["웹 게시 안내 — 승인 대기", "웹 게시 안내 — 반려"]) expect(titles, t).toContain(t);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  /* ── kit 0.12.3: [사진 페이지 요청] in two steps - ① 사진 정보 (STUDIO_PHOTOS → photo_info.json), ② the page request ── */
+  const photoDialog = (page: any) => page.locator('dialog#dlg[data-kind="studio"]');
+  const photoWait = (dlg: any): Promise<string | null> => dlg.locator("[data-photo-wait]").textContent();
+  /** The screen's requests that are not answers, oldest first. */
+  const screenReqs = () => gcs.names("requests/").filter((n) => !n.endsWith(".done.json")).map((n) => gcs.json(n)!).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  /** photo_info.json's entry for a STUDIO_PHOTOS the VM took: answered by the collector unless `over` says otherwise. */
+  const photoAnswered = (req: Record<string, unknown>, vehicles: PhotoInfoVehicle[], missing: string[], over: Partial<PhotoInfoRequest> = {}): PhotoInfoRequest => ({
+    request: String(req.id), customer_id: String(req.customer_id), dispatch_id: typeof req.dispatch_id === "string" ? req.dispatch_id : null, vis: req.vis as string[],
+    requested_at: FIXTURE_NOW.toISOString(), sent: true, error: null, answered_at: new Date(FIXTURE_NOW.getTime() + 5_000).toISOString(), vehicles, missing, ...over,
+  });
+  const ticks = (dlg: any): Promise<Record<string, boolean>> =>
+    dlg.locator("[data-studio-lots] label[data-lot] input").evaluateAll((els: HTMLInputElement[]) => Object.fromEntries(els.filter((e) => e.value).map((e) => [e.value, e.checked])));
+  const PHOTO_NOTE = "추출 안 됨 — 수집기 출품 리스트에서 [사진 추출] 뒤 다시 확인 (CRM 에서 사진 고르기는 다음 키트)";
+  const TG_ONLY = "사진 페이지 링크는 Telegram 고객에게만 보냅니다 — 바이어의 Telegram 고객 화면에서 요청하세요";
+
+  it("kit 0.12.3 [사진 페이지 요청] ①: on open STUDIO_PHOTOS with every VIS of the card (KOLON too), '사진 정보 확인 중 (n초)', then the collector's answer from photo_info.json in place - an answered car, a car not extracted with its note, an excluded KOLON car, a missing car, markup as text - and the default ticks; ② [요청] sends the ticked cars; 390 px without sideways scroll", async () => {
+    const st = kit012State();
+    const offer = st.approvals.pending.find((p) => p.dispatch_id === "dsp-0001")!;
+    const first = offer.items[0]!;
+    offer.items = [...offer.items, { ...first, no: 5, vis: "HA000005", house: "K Car · 1004회 · 1005" }, { ...first, no: 6, vis: "MS000006", house: "K Car · 1004회 · 1006" },
+      { ...first, no: 7, vis: "XS000007", house: XSS_NAME }];
+    seed(gcs, { ...st, photo_info: photoInfoFile() });
+    const { page, problems } = await open(390);
+    try {
+      const card = page.locator('article[data-dispatch="dsp-0001"]');
+      await card.locator('button[data-act="studio"]').click();
+      const dlg = photoDialog(page);
+      // ① asked on open: every VIS of the card in its order (the lot without VIS has none), nothing for the customer
+      await expect.poll(() => screenReqs().length, { timeout: 5000 }).toBe(1);
+      const req = screenReqs()[0]!;
+      expect(reqKeys(req)).toEqual(["customer_id", "dispatch_id", "kind", "vis"]);
+      expect(req).toMatchObject({ kind: "STUDIO_PHOTOS", customer_id: "cus-1", dispatch_id: "dsp-0001", vis: ["LA123456", "KB000003", "GL000004", "HA000005", "MS000006", "XS000007"] });
+      expect(await photoWait(dlg)).toMatch(/^사진 정보 확인 중 \(\d+초\)$/);
+      expect(await dlg.locator("[data-photo-wait]").getAttribute("class")).toBe("status wait");
+      expect(await dlg.locator("[data-photo-line]:not([hidden])").count()).toBe(0);
+      // before the answer every car with a VIS is ticked; ② is on (customer pages on, a Telegram customer)
+      expect(await ticks(dlg)).toEqual({ LA123456: true, KB000003: true, GL000004: true, HA000005: true, MS000006: true, XS000007: true });
+      expect(await dlg.locator('button[data-act="studio-save"]').isDisabled()).toBe(false);
+      expect(await dlg.locator("[data-studio-off]").isHidden()).toBe(true);
+      await page.evaluate(() => ((document.querySelector("[data-studio-lots]") as unknown as Record<string, number>).__kept = 1));
+      // the VM took it, asked the collector and got its answer (photos.ready) in the same pass
+      const xss = `<img src=x onerror="window.__xss=11">`;
+      gcs.put("state/photo_info.json", photoInfoFile([photoAnswered(req, [
+        photoVehicle("LA123456"),
+        photoVehicle("KB000003", { site: "kolon", auction: null, g9: null, usable: null, excluded: "kolon" }),
+        photoVehicle("GL000004", { site: "glovis", auction: { sourcePhotos: 18, extracted: false, extractedPhotos: 0, extractedOn: null }, g9: { photos: 0, masked: 0, cover: false }, usable: { required: 0, notRequired: 0 } }),
+        photoVehicle("HA000005", { auction: { sourcePhotos: 25, extracted: false, extractedPhotos: null, extractedOn: null }, g9: { photos: 4, masked: 0, cover: true }, usable: { required: 4, notRequired: 4 } }),
+        photoVehicle("XS000007", { site: null, excluded: xss }),
+        // a car the screen did not ask for is not shown
+        photoVehicle("ZZ000009"),
+      ], ["MS000006"])]));
+      answer(req);
+      const line = (vis: string) => dlg.locator(`[data-photo-line="${vis}"]`);
+      await line("LA123456").waitFor({ timeout: 5000 });
+      expect(await photoWait(dlg)).toBe("사진 정보를 받았습니다 — 수집기 답 10-11 12:00");
+      expect(await dlg.locator("[data-photo-wait]").getAttribute("class")).toBe("status ok");
+      expect(await line("LA123456").textContent()).toBe("경매장 사진 30장 · 추출됨 24장 (10-10) · G9 촬영 6장 · 페이지에 들어갈 사진 30장 (가림 필수면 20장)");
+      expect(await line("KB000003").textContent()).toBe("넣을 수 없음 — KOLON 출품 (지금 수집기는 KOLON 사진을 내주지 않음 · 수집기 새 판부터)");
+      expect(await line("KB000003").getAttribute("class")).toBe("photo-line bad");
+      expect(await line("GL000004").textContent()).toBe("경매장 사진 18장 · 추출 안 됨 · G9 촬영 0장 · 페이지에 들어갈 사진 0장");
+      expect(await line("HA000005").textContent()).toBe("경매장 사진 25장 · 추출 안 됨 · G9 촬영 4장 · 페이지에 들어갈 사진 4장");
+      expect(await line("MS000006").textContent()).toBe("수집기 자료에 없음");
+      expect(await line("XS000007").textContent()).toBe(`넣을 수 없음 — ${xss}`);
+      expect(await dlg.locator("[data-photo-line]").count()).toBe(6);
+      // the not-extracted cars say what to do; the others have no note
+      expect(await dlg.locator("[data-photo-note]:not([hidden])").evaluateAll((els: Element[]) => els.map((e) => [e.getAttribute("data-photo-note"), e.textContent])))
+        .toEqual([["GL000004", PHOTO_NOTE], ["HA000005", PHOTO_NOTE]]);
+      // default ticks once answered: not excluded and at least one photo for the page
+      expect(await ticks(dlg)).toEqual({ LA123456: true, KB000003: false, GL000004: false, HA000005: true, MS000006: false, XS000007: false });
+      // painted in place: the list is the one drawn on open, no markup ran
+      expect(await page.evaluate(() => (document.querySelector("[data-studio-lots]") as unknown as Record<string, number>).__kept)).toBe(1);
+      expect(await page.evaluate(() => ({ xss: (window as unknown as Record<string, unknown>).__xss ?? null, tags: document.querySelectorAll("dialog img, dialog script, dialog b").length }))).toEqual({ xss: null, tags: 0 });
+      expect(await noHorizontalScroll(page)).toBe(true);
+      expect(await page.evaluate(() => { const d = document.querySelector("dialog#dlg")!; return d.scrollWidth <= d.clientWidth; })).toBe(true);
+      // ② the ticks are the user's: a car without photos added by hand goes too
+      await dlg.locator('label[data-lot="GL000004"] input').check();
+      await dlg.locator('button[data-act="studio-save"]').click();
+      await card.locator(".status.wait", { hasText: "사진 페이지 요청" }).waitFor();
+      const page2 = lastReq();
+      expect(reqKeys(page2)).toEqual(["customer_id", "dispatch_id", "kind", "vis"]);
+      expect(page2).toMatchObject({ kind: "STUDIO_REQUEST", customer_id: "cus-1", dispatch_id: "dsp-0001", vis: ["LA123456", "GL000004", "HA000005"] });
+      expect(await page.locator("dialog#dlg").evaluate((d: HTMLDialogElement) => d.open)).toBe(false);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.12.3: customer pages off - the dialog still opens for photo info, ② [요청] off with the VM's words; a refused STUDIO_PHOTOS (or one the VM could not send) shows its error; pages on → ② on; a WhatsApp customer gets photo info, ② off; photo info off on the VM (available false) says so and asks nothing", async () => {
+    const st = kit012State();
+    st.web_pages!.customer_pages = false;
+    // dsp-0002 (its KOLON car) goes to a WhatsApp customer here
+    const offer2 = st.approvals.pending.find((p) => p.dispatch_id === "dsp-0002")!;
+    offer2.customer = { ...offer2.customer!, channel: "whatsapp" };
+    seed(gcs, { ...st, photo_info: photoInfoFile() });
+    const { page, problems } = await open(1440);
+    try {
+      const btn = page.locator('article[data-dispatch="dsp-0001"] button[data-act="studio"]');
+      expect(await btn.isDisabled()).toBe(false);
+      expect(await btn.getAttribute("title")).toBe(PAGES_OFF);
+      expect(await btn.getAttribute("data-pages-off")).toBe("");
+      await btn.click();
+      const dlg = photoDialog(page);
+      const save = dlg.locator('button[data-act="studio-save"]');
+      const cancel = dlg.locator(".dlg-foot button.ghost");
+      expect(await save.isDisabled()).toBe(true);
+      expect(await save.getAttribute("title")).toBe(PAGES_OFF);
+      expect(await save.getAttribute("data-pages-off")).toBe("");
+      expect(await dlg.locator("[data-studio-off]").textContent()).toBe(PAGES_OFF);
+      expect(await dlg.locator("[data-studio-off]").isVisible()).toBe(true);
+      await expect.poll(() => screenReqs().length, { timeout: 5000 }).toBe(1);
+      const r1 = screenReqs()[0]!;
+      expect(r1).toMatchObject({ kind: "STUDIO_PHOTOS", customer_id: "cus-1", dispatch_id: "dsp-0001" });
+      // the VM refuses it - an MQ VM without the photos.* bindings returns the message: its words in ①, no photo lines
+      const oldMq = "MQ VM 설정이 옛 판입니다 — Cloud Shell 에서 0.12.3 키트로 bootstrap.sh 를 다시 실행하세요";
+      answer(r1, false, oldMq);
+      await expect.poll(() => photoWait(dlg), { timeout: 5000 }).toBe(`실패: ${oldMq}`);
+      expect(await dlg.locator("[data-photo-wait]").getAttribute("class")).toBe("status fail");
+      expect(await dlg.locator("[data-photo-line]:not([hidden])").count()).toBe(0);
+      await cancel.click();
+      // `sudo g9crm studio pages on`: ② turns on; opened again, ① asks again - this time the VM took it but could not send it
+      gcs.put("state/web_pages.json", { ...st.web_pages!, customer_pages: true });
+      await refreshed(page);
+      expect(await btn.getAttribute("title")).toBeNull();
+      expect(await btn.getAttribute("data-pages-off")).toBeNull();
+      await btn.click();
+      expect(await save.isDisabled()).toBe(false);
+      expect(await save.getAttribute("title")).toBeNull();
+      expect(await dlg.locator("[data-studio-off]").isHidden()).toBe(true);
+      await expect.poll(() => screenReqs().length, { timeout: 5000 }).toBe(2);
+      const r2 = screenReqs()[1]!;
+      gcs.put("state/photo_info.json", photoInfoFile([photoAnswered(r2, [], [], { sent: false, error: "MQ 에 보내지 못했습니다 — 잠시 뒤 다시 확인하세요", answered_at: null })]));
+      answer(r2);
+      await expect.poll(() => photoWait(dlg), { timeout: 8000 }).toBe("실패: MQ 에 보내지 못했습니다 — 잠시 뒤 다시 확인하세요");
+      await cancel.click();
+      // a WhatsApp customer: photo info (any channel), ② off - the page link goes to Telegram customers only
+      const wa = page.locator('article[data-dispatch="dsp-0002"] button[data-act="studio"]');
+      expect(await wa.isDisabled()).toBe(false);
+      expect(await wa.getAttribute("title")).toBe(TG_ONLY);
+      await wa.click();
+      expect(await save.isDisabled()).toBe(true);
+      expect(await dlg.locator("[data-studio-off]").textContent()).toBe(TG_ONLY);
+      await expect.poll(() => screenReqs().length, { timeout: 5000 }).toBe(3);
+      expect(screenReqs()[2]).toMatchObject({ kind: "STUDIO_PHOTOS", customer_id: "cus-2", dispatch_id: "dsp-0002", vis: ["KA000001"] });
+      expect(await save.getAttribute("title")).toBe(TG_ONLY);
+      expect(screenReqs()).toHaveLength(3);
+      await cancel.click();
+      // no /studio publisher on the VM (available false): ① says so and asks nothing; ② as before
+      gcs.put("state/photo_info.json", photoInfoFile([], false));
+      await refreshed(page);
+      expect(await wa.isDisabled()).toBe(true);
+      await btn.click();
+      expect(await photoWait(dlg)).toBe("사진 정보를 확인할 수 없습니다 — 이 VM 에 MQ(/studio) 접속 정보가 없습니다 (VM 에서 sudo g9crm status 의 [STUDIO] 줄 확인)");
+      expect(await dlg.locator("[data-photo-wait]").getAttribute("class")).toBe("note none");
+      expect(await save.isDisabled()).toBe(false);
+      await page.waitForTimeout(300);
+      expect(screenReqs()).toHaveLength(3);
+      await cancel.click();
+      // pages off again without photo info: nothing the dialog could do - the button is off with the VM's words
+      gcs.put("state/web_pages.json", { ...st.web_pages!, customer_pages: false });
+      await refreshed(page);
+      expect(await btn.isDisabled()).toBe(true);
+      expect(await btn.getAttribute("title")).toBe(PAGES_OFF);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.12.3: while ① waits the screen reads the state every 3 s by itself until the answer is there; with no answer for 90 s it says '수집기 답이 없습니다' and stops - ② still goes without photo info; 요약 shows photo info and its file", async () => {
+    seed(gcs, { ...kit012State(), photo_info: photoInfoFile() });
+    const { page, problems } = await open(1440);
+    try {
+      const dlg = photoDialog(page);
+      const pending = () => page.waitForFunction(() => document.querySelector<HTMLElement>("#pendingReq")!.hidden, null, { timeout: 5000 });
+      await page.locator('article[data-dispatch="dsp-0001"] button[data-act="studio"]').click();
+      await expect.poll(() => screenReqs().length, { timeout: 5000 }).toBe(1);
+      const r1 = screenReqs()[0]!;
+      // the VM took it and asked the collector; the answer is not there yet
+      answer(r1);
+      await pending();
+      // past the result's own two reads (now and 4 s later): from here only ①'s 3-second refresh reads the state
+      await page.clock.runFor(5_000);
+      const [, secs] = /^사진 정보 확인 중 \((\d+)초\)$/.exec((await photoWait(dlg)) ?? "") ?? [];
+      expect(Number(secs)).toBeGreaterThanOrEqual(5);
+      gcs.put("state/photo_info.json", photoInfoFile([photoAnswered(r1, [photoVehicle("LA123456")], ["KB000003", "GL000004"])]));
+      await dlg.locator('[data-photo-line="LA123456"]').waitFor({ timeout: 8000 });
+      expect(await photoWait(dlg)).toBe("사진 정보를 받았습니다 — 수집기 답 10-11 12:00");
+      expect(await dlg.locator('[data-photo-line="KB000003"]').textContent()).toBe("수집기 자료에 없음");
+      await dlg.locator(".dlg-foot button.ghost").click();
+      // dsp-0002: no answer at all - 90 s later ① gives up and stops reading; the cars stay ticked
+      await page.locator('article[data-dispatch="dsp-0002"] button[data-act="studio"]').click();
+      await expect.poll(() => screenReqs().length, { timeout: 5000 }).toBe(2);
+      const r2 = screenReqs()[1]!;
+      expect(r2).toMatchObject({ kind: "STUDIO_PHOTOS", dispatch_id: "dsp-0002", vis: ["KA000001"] });
+      answer(r2);
+      await pending();
+      await page.clock.fastForward(91_000);
+      await expect.poll(() => photoWait(dlg), { timeout: 5000 }).toBe("수집기 답이 없습니다 — 사진 정보 없이 요청할 수 있습니다");
+      expect(await dlg.locator("[data-photo-wait]").getAttribute("class")).toBe("status fail");
+      await page.waitForTimeout(500);
+      const reads = () => gcs.log.filter((l) => l.path.includes("photo_info.json") && l.path.includes("fields=")).length;
+      const before = reads();
+      await page.clock.runFor(9_000);
+      await page.waitForTimeout(500);
+      expect(reads()).toBe(before);
+      expect(await ticks(dlg)).toEqual({ KA000001: true });
+      await dlg.locator('button[data-act="studio-save"]').click();
+      await page.locator('article[data-dispatch="dsp-0002"] .status.wait', { hasText: "사진 페이지 요청" }).waitFor();
+      expect(lastReq()).toMatchObject({ kind: "STUDIO_REQUEST", customer_id: "cus-2", dispatch_id: "dsp-0002", vis: ["KA000001"] });
+      // 요약: photo info on, the requests of the last hour, and the file among the state files
+      await page.click('nav button[data-tab="summary"]');
+      expect(await page.locator('[data-sum="photo-info"]').textContent()).toBe("켜짐 — 최근 60분 요청 1건");
+      expect(await page.textContent("#tab-summary")).toContain("사진 정보");
       expect(problems).toEqual([]);
     } finally {
       await page.close();
@@ -4524,14 +4830,14 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       expect(await vm.runOnce()).toMatchObject({ requests: 1, ok: 1 });
       expect(await dispatch(`draft-${r04.id}`)).toMatchObject({ status: "approved", send_state: "queued" });
 
-      // [사진 페이지 요청] on the vehicle proposal: the KOLON lot stays off; the VM sends the VIS to /studio and links the page
-      // (kit 0.12.0 review: off on a WhatsApp customer's card; the dialog says a VIS gets G9's own photos only and what
-      // a release does to the public site)
+      // [사진 페이지 요청] on the vehicle proposal: the VM sends the VIS to /studio and links the page (kit 0.12.0 review: off on
+      // a WhatsApp customer's card; the dialog says which photos go in and what a release does to the public site; kit 0.12.3:
+      // the KOLON lot can be picked too)
       // kit 0.12.0: customer pages off (the default): the button is off with the VM's own words; a STUDIO_REQUEST written
       // anyway (Code.gs cannot know the switch) is refused by the VM, nothing goes to /studio and no link is made
       const offStudio = page.locator('article.card[data-dispatch="D-tg-offer"] button[data-act="studio"]');
       expect(await offStudio.isDisabled()).toBe(true);
-      expect(await offStudio.getAttribute("title")).toBe(CUSTOMER_PAGES_OFF_TEXT);
+      expect(await offStudio.getAttribute("title")).toBe(PAGES_OFF);
       expect(await offStudio.getAttribute("data-pages-off")).toBe("");
       const offReq = gs.submitRequest({ kind: "STUDIO_REQUEST", customer_id: C, dispatch_id: "D-tg-offer", vis: ["AB123456"] });
       expect(await vm.runOnce()).toMatchObject({ requests: 1, rejected: 1 });
@@ -4550,12 +4856,16 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       const offer = page.locator('article.card[data-dispatch="D-tg-offer"]');
       await offer.locator('button[data-act="studio"]').click();
       const sdlg = page.locator('dialog#dlg[data-kind="studio"]');
-      expect(await sdlg.locator('[data-studio-note="photos"]').textContent()).toContain("G9 가 직접 찍어 승인한 사진만 들어갑니다");
+      expect(await sdlg.locator('[data-studio-note="photos"]').textContent()).toContain("경매장 사진(K Car · 오토벨 · KOLON)과 G9 가 찍은 사진");
+      expect(await sdlg.locator('[data-studio-note="photos"]').textContent()).toContain("그 전에는 G9 가 직접 찍어 승인한 사진만 들어갑니다");
       expect(await sdlg.locator('[data-studio-note="site"]').textContent()).toContain("공개 홍보 사이트");
       // one address for every page (the site's own): a release changes the links already sent too (kit 0.12.0 review OPERATIONS-1)
       expect(await sdlg.locator('[data-studio-note="site"]').textContent()).toContain("앞서 고객에게 보낸 사진 페이지 링크가 모두 이 페이지로 바뀌고");
-      expect(await sdlg.locator('label[data-lot="KL123456"] input').isDisabled()).toBe(true);
+      expect(await sdlg.locator('label[data-lot="KL123456"] input').isDisabled()).toBe(false);
+      expect(await sdlg.locator('label[data-lot="KL123456"] input').isChecked()).toBe(true);
       expect(await sdlg.locator('label[data-lot="AB123456"] input').isChecked()).toBe(true);
+      // the K Car car alone here (the KOLON car is asked for on its own below)
+      await sdlg.locator('label[data-lot="KL123456"] input').uncheck();
       await sdlg.locator('button[data-act="studio-save"]').click();
       await offer.locator(".status.wait").waitFor();
       expect(waiting()).toMatchObject({ kind: "STUDIO_REQUEST", customer_id: C, dispatch_id: "D-tg-offer", vis: ["AB123456"] });
