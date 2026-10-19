@@ -29,7 +29,7 @@ import {
 } from "../src/cloud/bridge.js";
 import { BL_NO_RE, ERP_VARIABLES, MANUAL_VARIABLES, MAX_ERP_ROWS, ROW_CONDITIONS, TEMPLATE_ID_RE, TEMPLATE_LANGS, TemplateRepository, VARIABLES } from "../src/messages/templates.js";
 import { hasInvisible, WEB_PAGE_DAYS } from "../src/messages/gates.js";
-import { FAILURE_STAGES, STUDIO_REQUEST_ID_RE } from "../src/studio/contract.js";
+import { FAILURE_STAGES, parseCrmInbound, STUDIO_REQUEST_ID_RE } from "../src/studio/contract.js";
 import { CUSTOMER_PAGES_APPROVE_OFF, CUSTOMER_PAGES_OFF_TEXT } from "../src/studio/settings.js";
 import { WEB_PAGE_STEPS, type CloudTemplate, type CloudTemplates, type CloudWebPage, type CloudWebPages } from "../src/cloud/templates.js";
 import { EVENT_TEXT, STAGE_TEXT, STATUS_TEXT } from "../src/admin/web-drafts.js";
@@ -4301,7 +4301,7 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
     const { inbound } = await seedCloud(db, { name: XSS_CUSTOMER });
     const pass = await bridge.runOnce();
     expect(pass).toMatchObject({ pending_approvals: 1, messages: 2 });
-    expect(pass.uploaded).toEqual(["approvals", "messages", "inquiries", "customers", "buyers", "templates", "web_pages", "summary"]);
+    expect(pass.uploaded).toEqual(["approvals", "messages", "inquiries", "customers", "buyers", "templates", "web_pages", "photo_info", "summary"]);
     const { page, problems } = await openPage();
     try {
       // 발송 승인: the exact body, the customer as text, the internal rows
@@ -4390,7 +4390,7 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
     const vmBridge = new CloudBridge(db, { store: crmStore, approvers: [OWNER], now: () => BRIDGE_NOW, heartbeatSeconds: 0, log: () => {}, inquiries: new InquiryExporter({ aaa, log: () => {} }) });
     const pass = await vmBridge.runOnce();
     expect(pass).toMatchObject({ inquiries: 2 });
-    expect(pass.uploaded).toEqual(["approvals", "messages", "inquiries", "customers", "buyers", "templates", "web_pages", "summary"]);
+    expect(pass.uploaded).toEqual(["approvals", "messages", "inquiries", "customers", "buyers", "templates", "web_pages", "photo_info", "summary"]);
     const { page, problems } = await openPage();
     try {
       // 문의·검색: the stored search of Q1 and the 시험 대역 search of Q2
@@ -4713,17 +4713,31 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
     // the same K Car lot proposed to a WhatsApp customer: no page request there (the link goes only as T11 on Telegram)
     await crm.recordDispatch({ dispatch_id: "D-wa-offer", inquiry_id: "Q1", channel: "whatsapp", created_at: "2026-10-11T02:51:00Z", subject: "[문의 Q1] 1대", currency: "USD", body: "Dear Test Buyer,\n1. Toyota Camry 2020", recipient_ids: ["C1"], lot_keys: [KCAR] });
     const published: Array<{ type: string; id: string; body: Record<string, unknown> }> = [];
+    // kit 0.12.3: the stand-in collector answers photos.info as the studio service would apply it (photos.ready parsed by
+    // the contract and handed to the flow) - the K Car car has photos for a page, the KOLON car too (owner 2026-10-19)
+    const photoReady = (stockId: string, site: string, usable: number) => ({
+      stockId, site, lots: 1, auction: { sourcePhotos: usable + 2, extracted: true, extractedPhotos: usable, extractedOn: "2026-10-12" },
+      g9: { photos: 0, masked: 0, cover: false }, usable: { required: 0, notRequired: usable }, excluded: null,
+    });
     // customer pages (STUDIO_CUSTOMER_PAGES) off first - the kit's default -, turned on below as `sudo g9crm studio pages on` does
-    const bridge = (customerPages: boolean) =>
-      new CloudBridge(db, {
-        store: crmStore, approvers: [OWNER], now: () => BRIDGE_NOW, heartbeatSeconds: 0, log: () => {}, telegramSend: true,
-        studio: new WebDraftFlow(db, {
-          publisher: { publish: async (type, id, body) => void published.push({ type, id, body: JSON.parse(body.toString("utf8")) as Record<string, unknown> }) },
-          approver: null, customerPages, now: () => BRIDGE_NOW, log: () => {},
-        }),
+    const bridge = (customerPages: boolean) => {
+      const flow: WebDraftFlow = new WebDraftFlow(db, {
+        publisher: {
+          publish: async (type, id, body) => {
+            published.push({ type, id, body: JSON.parse(body.toString("utf8")) as Record<string, unknown> });
+            if (type !== "photos.info") return;
+            const msg = { kind: "g9-studio/1", type: "photos.ready", requestId: id, siteId: "g9-promo", from: "aaa", at: BRIDGE_NOW.toISOString(), vehicles: [photoReady("AB123456", "kcar", 12), photoReady("KL123456", "kolon", 8)], missing: [] };
+            const parsed = parseCrmInbound({ content: Buffer.from(JSON.stringify(msg)), fields: { routingKey: "photos.ready" }, properties: { correlationId: id, appId: "aaa", contentType: "application/json", type: "photos.ready" } });
+            if (!parsed.ok) throw new Error(`photos.ready refused: ${parsed.why}`);
+            setTimeout(() => void flow.handle(parsed), 5);
+          },
+        },
+        approver: null, customerPages, now: () => BRIDGE_NOW, log: () => {},
       });
+      return new CloudBridge(db, { store: crmStore, approvers: [OWNER], now: () => BRIDGE_NOW, heartbeatSeconds: 0, log: () => {}, telegramSend: true, photoWaitMs: 2000, studio: flow });
+    };
     let vm = bridge(false);
-    expect((await vm.runOnce()).uploaded).toEqual(["approvals", "messages", "inquiries", "customers", "buyers", "templates", "web_pages", "summary"]);
+    expect((await vm.runOnce()).uploaded).toEqual(["approvals", "messages", "inquiries", "customers", "buyers", "templates", "web_pages", "photo_info", "summary"]);
     /** The requests in the bucket the VM has not answered yet (no <id>.done.json next to them). */
     const unanswered = (): string[] => {
       const names = gcs.names("requests/");
@@ -4830,13 +4844,12 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       expect(await vm.runOnce()).toMatchObject({ requests: 1, ok: 1 });
       expect(await dispatch(`draft-${r04.id}`)).toMatchObject({ status: "approved", send_state: "queued" });
 
-      // [사진 페이지 요청] on the vehicle proposal: the VM sends the VIS to /studio and links the page (kit 0.12.0 review: off on
-      // a WhatsApp customer's card; the dialog says which photos go in and what a release does to the public site; kit 0.12.3:
-      // the KOLON lot can be picked too)
-      // kit 0.12.0: customer pages off (the default): the button is off with the VM's own words; a STUDIO_REQUEST written
-      // anyway (Code.gs cannot know the switch) is refused by the VM, nothing goes to /studio and no link is made
+      // [사진 페이지 요청] on the vehicle proposal (kit 0.12.3: two steps). Customer pages off (the default): the button opens
+      // the dialog for ① the photo info only - STUDIO_PHOTOS with every VIS of the card (the KOLON car too, owner 2026-10-19)
+      // -> photos.info on /studio -> the collector's answer in photo_info.json -> a photo line per car; ② [요청] stays off
+      // with the VM's own words, and a STUDIO_REQUEST written anyway (Code.gs cannot know the switch) is refused by the VM
       const offStudio = page.locator('article.card[data-dispatch="D-tg-offer"] button[data-act="studio"]');
-      expect(await offStudio.isDisabled()).toBe(true);
+      expect(await offStudio.isDisabled()).toBe(false);
       expect(await offStudio.getAttribute("title")).toBe(PAGES_OFF);
       expect(await offStudio.getAttribute("data-pages-off")).toBe("");
       const offReq = gs.submitRequest({ kind: "STUDIO_REQUEST", customer_id: C, dispatch_id: "D-tg-offer", vis: ["AB123456"] });
@@ -4844,41 +4857,65 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       expect(answer(offReq)).toMatchObject({ ok: false, error: CUSTOMER_PAGES_OFF_TEXT });
       expect(published).toEqual([]);
       expect((await db.query("SELECT count(*)::int AS n FROM crm_web_draft_links")).rows[0]).toEqual({ n: 0 });
-      // `sudo g9crm studio pages on`: the bridge starts again with it, and the screen's next refresh turns the button on
-      vm = bridge(true);
-      await vm.runOnce();
-      await refreshed(page);
-      expect(await offStudio.isDisabled()).toBe(false);
-      expect(await offStudio.getAttribute("data-pages-off")).toBeNull();
-      const waStudio = page.locator('article.card[data-dispatch="D-wa-offer"] button[data-act="studio"]');
-      expect(await waStudio.isDisabled()).toBe(true);
-      expect(await waStudio.getAttribute("title")).toContain("Telegram 고객에게만 보냅니다");
       const offer = page.locator('article.card[data-dispatch="D-tg-offer"]');
-      await offer.locator('button[data-act="studio"]').click();
       const sdlg = page.locator('dialog#dlg[data-kind="studio"]');
+      const askPhotos = async () => {
+        await offer.locator('button[data-act="studio"]').click();
+        await sdlg.locator('[data-photo-wait].status').waitFor();
+        await page.waitForFunction(() => /사진 정보 확인 중/u.test(document.querySelector("dialog#dlg [data-photo-wait]")?.textContent ?? "") && !!document.querySelector("dialog#dlg [data-photo-wait].wait"));
+        // the VM takes the request once Code.gs wrote it (the screen's request id in photo_info.json)
+        await expect.poll(() => unanswered().length, { timeout: 5000 }).toBe(1);
+        const req = waiting();
+        expect(req).toMatchObject({ kind: "STUDIO_PHOTOS", customer_id: C, dispatch_id: "D-tg-offer", vis: ["AB123456", "KL123456"] });
+        expect(await vm.runOnce()).toMatchObject({ requests: 1, ok: 1 });
+        // the dialog refreshes the state itself while ① waits (every 3 s) and fills the lines in place
+        await sdlg.locator('[data-photo-wait].ok').waitFor({ timeout: 15_000 });
+        return req;
+      };
+      const r1 = await askPhotos();
+      expect(published.map((p) => [p.type, p.body.ref])).toEqual([["photos.info", { stockIds: ["AB123456", "KL123456"] }]]);
+      expect((gcs.json("state/photo_info.json") as { requests: Array<{ request: string }> }).requests.map((x) => x.request)).toEqual([r1.id]);
+      expect(await sdlg.locator('[data-photo-line="AB123456"]').textContent()).toContain("페이지에 들어갈 사진 12장");
+      expect(await sdlg.locator('[data-photo-line="KL123456"]').textContent()).toContain("페이지에 들어갈 사진 8장");
+      expect(await sdlg.locator('button[data-act="studio-save"]').isDisabled()).toBe(true);
+      expect(await sdlg.locator('button[data-act="studio-save"]').getAttribute("title")).toBe(PAGES_OFF);
       expect(await sdlg.locator('[data-studio-note="photos"]').textContent()).toContain("경매장 사진(K Car · 오토벨 · KOLON)과 G9 가 찍은 사진");
       expect(await sdlg.locator('[data-studio-note="photos"]').textContent()).toContain("그 전에는 G9 가 직접 찍어 승인한 사진만 들어갑니다");
       expect(await sdlg.locator('[data-studio-note="site"]').textContent()).toContain("공개 홍보 사이트");
       // one address for every page (the site's own): a release changes the links already sent too (kit 0.12.0 review OPERATIONS-1)
       expect(await sdlg.locator('[data-studio-note="site"]').textContent()).toContain("앞서 고객에게 보낸 사진 페이지 링크가 모두 이 페이지로 바뀌고");
+      await sdlg.locator("button", { hasText: "취소" }).click();
+      // `sudo g9crm studio pages on`: the bridge starts again with it, and the screen's next refresh turns ② on
+      vm = bridge(true);
+      await vm.runOnce();
+      await refreshed(page);
+      expect(await offStudio.isDisabled()).toBe(false);
+      expect(await offStudio.getAttribute("data-pages-off")).toBeNull();
+      expect(await offStudio.getAttribute("title")).toBeNull();
+      // a WhatsApp customer's card: ① works (it is information), ② does not (the page link goes only as T11 on Telegram)
+      const waStudio = page.locator('article.card[data-dispatch="D-wa-offer"] button[data-act="studio"]');
+      expect(await waStudio.isDisabled()).toBe(false);
+      expect(await waStudio.getAttribute("title")).toContain("Telegram 고객에게만 보냅니다");
+      published.length = 0;
+      await askPhotos();
+      // the default ticks after the answer: both cars have photos for the page - the KOLON car can go too (owner 2026-10-19)
       expect(await sdlg.locator('label[data-lot="KL123456"] input').isDisabled()).toBe(false);
       expect(await sdlg.locator('label[data-lot="KL123456"] input').isChecked()).toBe(true);
       expect(await sdlg.locator('label[data-lot="AB123456"] input').isChecked()).toBe(true);
-      // the K Car car alone here (the KOLON car is asked for on its own below)
+      expect(await sdlg.locator('button[data-act="studio-save"]').isDisabled()).toBe(false);
+      // the K Car car alone here
       await sdlg.locator('label[data-lot="KL123456"] input').uncheck();
+      published.length = 0;
       await sdlg.locator('button[data-act="studio-save"]').click();
-      await offer.locator(".status.wait").waitFor();
+      await offer.locator(".status.wait", { hasText: "사진 페이지 요청" }).waitFor();
       expect(waiting()).toMatchObject({ kind: "STUDIO_REQUEST", customer_id: C, dispatch_id: "D-tg-offer", vis: ["AB123456"] });
       expect(await vm.runOnce()).toMatchObject({ requests: 1, ok: 1 });
       await offer.locator(".status.ok", { hasText: "사진 페이지를 요청했습니다" }).waitFor({ timeout: 5000 });
-      expect(published.map((p) => [p.type, p.body.reason, p.body.ref])).toEqual([["draft.request", "manual", { stockIds: ["AB123456"] }]]);
+      // a customer's request: audience "customer" (kit 0.12.3 - STUDIO 0.2.x ignores it)
+      expect(published.map((p) => [p.type, p.body.reason, p.body.ref, p.body.audience])).toEqual([["draft.request", "manual", { stockIds: ["AB123456"] }, "customer"]]);
       const rid = published[0]!.id;
       expect((await db.query("SELECT request_id, customer_id, dispatch_id, created_by FROM crm_web_draft_links")).rows).toEqual([{ request_id: rid, customer_id: C, dispatch_id: "D-tg-offer", created_by: `apps-script:${OWNER}` }]);
-      // the KOLON vehicle asked for anyway (Code.gs cannot know the house): the VM refuses it, nothing is published
-      const kolon = gs.submitRequest({ kind: "STUDIO_REQUEST", customer_id: C, dispatch_id: "D-tg-offer", vis: ["KL123456"] });
-      expect(await vm.runOnce()).toMatchObject({ requests: 1, rejected: 1 });
-      expect(answer(kolon)).toMatchObject({ ok: false, error: expect.stringContaining("KOLON 출품 1대는 사진 페이지에 쓸 수 없습니다") });
-      expect(published).toHaveLength(1);
+      // (a KOLON car is no longer refused - owner 2026-10-19; template-drafts.test.ts sends one through the VM)
 
       // released on the VM admin page (approval key - not on this screen) - first without a single photo (the car was not
       // shot by G9): [링크 보내기] stays off and says why
