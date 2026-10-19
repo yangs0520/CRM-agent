@@ -48,7 +48,7 @@
  * Kit 0.12.4 (owner Q4 "X5 연동 > 썸네일(중간 화질) CRM 확인 > CRM 사진 선택·생성 > 버킷 저장 > 고화질 참조 페이지",
  * collector v7.12.18): STUDIO_THUMBS - a thumbnail job of 1-10 cars (storage/photo-thumbs.ts) that the fetcher beside
  * this loop fills from X5 (cloud/thumbs.ts); answered at once with its state file state/thumbs/<job>.json, a job of the
- * same cars of the last hour reused (unless it failed or a photo of it did not come), 10 jobs a customer / dispatch and
+ * same cars of the last hour reused (unless a newest-lot photo of it is not ok or a car got no row), 10 jobs a customer / dispatch and
  * 60 in all a day; an answered STUDIO_THUMBS whose done file was lost is run again for its state file. STUDIO_PICKS -
  * the photos a person ticked (job and idx only, of the car's newest lot; the VM turns them into lot keys and photo
  * numbers from the job's rows), or `all` for a car (every photo of its newest lot - [원본 받기]), go to the collector as
@@ -1827,7 +1827,8 @@ export class CloudBridge {
    * thumbnails off on this VM (no X5 connection or CRM_THUMBS=off), the customer, a dispatch of another customer, VIS
    * the CRM's lot data does not know, no photo info of the last hour for the cars (or the collector answered it with an
    * error, or does not serve thumbnails). A job of the same customer, dispatch and cars of the last hour that is queued,
-   * being fetched or done with every photo ok is reused (ThumbJobRepository.findReusable); otherwise a new one (its id
+   * being fetched or done with nothing a retry can change in the newest lots (every lot-1 photo ok, a row for every car
+   * whose answer listed lots) is reused (ThumbJobRepository.findReusable); otherwise a new one (its id
    * from the screen's: "crm-photos-thumbs:" + id) unless the day's limits are reached (10 jobs a customer / dispatch, 60
    * in all). Idempotent: the same request again gets the same job (by its id, or the one it reused).
    */
