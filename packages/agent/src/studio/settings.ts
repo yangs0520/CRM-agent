@@ -48,10 +48,10 @@ export function studioCustomerPagesFromEnv(env: Env): boolean {
 }
 /** STUDIO_REQUEST while customer pages are off (the screen shows the same words on its disabled button - Index.html PAGES_OFF). */
 export const CUSTOMER_PAGES_OFF_TEXT =
-  "고객 사진 페이지 요청이 꺼져 있습니다 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 · CRM 다음 키트이 설치되기 전에 켜면 공개 홍보 사이트(g9-promo)에 배포돼 홍보 사이트를 덮어쓰고 자동 게시됩니다(Facebook · Instagram). 설치 뒤 sudo g9crm studio pages on — 사진 정보 확인은 꺼져 있어도 됩니다";
+  "고객 사진 페이지 요청이 꺼져 있습니다 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 · CRM 다음 키트가 설치되기 전에 켜면 공개 홍보 사이트(g9-promo)에 배포돼 홍보 사이트를 덮어쓰고 자동 게시됩니다(Facebook · Instagram). 설치 뒤 sudo g9crm studio pages on — 사진 정보 확인은 꺼져 있어도 됩니다";
 /** The admin approval of a customer's draft while customer pages are off (Index.html PAGES_APPROVE_OFF). */
 export const CUSTOMER_PAGES_APPROVE_OFF =
-  "고객 사진 페이지가 꺼져 있어 고객에게 요청된 시안은 승인하지 않습니다 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 · CRM 다음 키트이 설치되기 전에 승인하면 공개 홍보 사이트(g9-promo)를 덮어쓰고 자동 게시됩니다(Facebook · Instagram). 설치 뒤 sudo g9crm studio pages on";
+  "고객 사진 페이지가 꺼져 있어 고객에게 요청된 시안은 승인하지 않습니다 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 · CRM 다음 키트가 설치되기 전에 승인하면 공개 홍보 사이트(g9-promo)를 덮어쓰고 자동 게시됩니다(Facebook · Instagram). 설치 뒤 sudo g9crm studio pages on";
 
 /** The /studio URL: CRM_STUDIO_AMQP_URL, else CRM_AMQP_URL with its vhost replaced; "" when neither is set. */
 export function studioAmqpUrl(env: Env): { url: string; derived: boolean } {

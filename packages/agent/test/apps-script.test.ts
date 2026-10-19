@@ -240,7 +240,7 @@ type CloudState = Omit<BridgeState, "templates" | "web_pages" | "photo_info"> & 
  * CUSTOMER_PAGES_OFF_TEXT, which the VM side changes in the same kit (the manifest test checks the two are the same)
  */
 const PAGES_OFF =
-  "고객 사진 페이지 요청이 꺼져 있습니다 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 · CRM 다음 키트이 설치되기 전에 켜면 공개 홍보 사이트(g9-promo)에 배포돼 홍보 사이트를 덮어쓰고 자동 게시됩니다(Facebook · Instagram). 설치 뒤 sudo g9crm studio pages on — 사진 정보 확인은 꺼져 있어도 됩니다";
+  "고객 사진 페이지 요청이 꺼져 있습니다 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 · CRM 다음 키트가 설치되기 전에 켜면 공개 홍보 사이트(g9-promo)에 배포돼 홍보 사이트를 덮어쓰고 자동 게시됩니다(Facebook · Instagram). 설치 뒤 sudo g9crm studio pages on — 사진 정보 확인은 꺼져 있어도 됩니다";
 const XSS_NAME = `<img src=x onerror="window.__xss=1">Ivan`;
 const XSS_TEXT = `<script>window.__xss=2</script> price for Sonata 2019? <b>bold</b>`;
 const FIXTURE_NOW = new Date("2026-10-11T03:00:00.000Z");

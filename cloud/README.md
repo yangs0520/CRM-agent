@@ -512,13 +512,13 @@ MQ 는 평문 5672 를 닫고 TLS 5671 만 엽니다(TLS 1.2 · 1.3). RabbitMQ �
 | `/vector` (CRM + AUTO AUCTION ANALYSIS) | `crm` | `^crm\..*` · `^(aaa\.search\|crm\..*)$` · `^(crm\..*\|vector\.control)$` |
 | `/vector` | `aaa` | `^(aaa\..*\|dlx\.vector\|vector\.control)$` · `^(aaa\..*\|dlx\.vector\|vector\.control\|amq\.default)$` · `^(aaa\..*\|dlx\.vector)$` |
 | `/crm` (CRM 전용) | `crm` | 전부. `aaa` 는 접근 못 함 |
-| `/studio` (웹 시안, v0.11.0) | `crm` | `^$` · `^studio\.flow$` · `^crm\.studio$` — topic 쓰기 `^(draft\.request\|draft\.released)$` |
-| `/studio` | `aaa` | `^$` · `^studio\.flow$` · `^aaa\.studio$` — topic 쓰기 `^data\.ready$` |
+| `/studio` (웹 시안, v0.11.0 · v0.12.3) | `crm` | `^$` · `^studio\.flow$` · `^crm\.studio$` — topic 쓰기 `^(draft\.request\|draft\.released\|photos\.info\|photos\.extract)$`(v0.12.3 에 `photos.*` 더함) |
+| `/studio` | `aaa` | `^$` · `^studio\.flow$` · `^aaa\.studio$` — topic 쓰기 `^(data\.ready\|photos\.ready\|photos\.extracted)$`(v0.12.3 에 `photos.*` 더함) |
 | `/studio` | `studio`(STUDIO VM) | `^$` · `^studio\.flow$` · `^studio\.in$` — topic 쓰기 `^(draft\.started\|data\.request\|data\.received\|draft\.ready\|draft\.failed)$`. `/vector` · `/crm` 권한 없음 |
 
 미리 만드는 것(`/vector`): 교환기 `aaa.search`(direct) · `vector.control`(topic) · `dlx.vector`(direct), 큐 `crm.search.reply`(죽은 편지 → `dlx.vector`) · `crm.search.reply.dlq` · `aaa.search.dlq`. 출시본별 큐 `aaa.search.<release_id>.*` 는 AUTO AUCTION ANALYSIS 탐색 worker 가 나중에 만듭니다.
 
-미리 만드는 것(`/studio`, v0.11.0 — 계약 `g9-studio/1`): 교환기 `studio.flow`(topic) · `dlx.studio`(direct), 큐 `studio.in`(`draft.request` · `data.ready` · `draft.released`) · `aaa.studio`(`data.request` · `data.received`) · `crm.studio`(`draft.started` · `data.received` · `draft.ready` · `draft.failed`) — 셋 다 죽은 편지 → `dlx.studio` → `<큐>.dlq`(정책 `studio-dlq` — 7일 · 1000건). 세 계정 모두 선언 권한이 없어(`configure '^$'`) 클라이언트는 passive 로 확인만 하고, topic 권한 때문에 자기 몫이 아닌 종류를 보내면 브로커가 채널을 닫습니다(403).
+미리 만드는 것(`/studio`, v0.11.0 — 계약 `g9-studio/1`): 교환기 `studio.flow`(topic) · `dlx.studio`(direct), 큐 `studio.in`(`draft.request` · `data.ready` · `draft.released`) · `aaa.studio`(`data.request` · `data.received` · v0.12.3 `photos.info` · `photos.extract`) · `crm.studio`(`draft.started` · `data.received` · `draft.ready` · `draft.failed` · v0.12.3 `photos.ready` · `photos.extracted`) — 셋 다 죽은 편지 → `dlx.studio` → `<큐>.dlq`(정책 `studio-dlq` — 7일 · 1000건). 세 계정 모두 선언 권한이 없어(`configure '^$'`) 클라이언트는 passive 로 확인만 하고, topic 권한 때문에 자기 몫이 아닌 종류를 보내면 브로커가 채널을 닫습니다(403).
 
 | CRM 서비스 | 하는 일 | 켜짐 |
 | --- | --- | --- |
@@ -959,7 +959,7 @@ DB · 자격 증명 · MQ 비밀번호 · 인증서는 그대로이고, 새 코�
    PC 에서는 `g9crm-install.ps1`(0.8.0 이상 0.13.0 미만 키트 중 가장 높은 판). 0.10.x 에서 올라오면 bootstrap 이 MQ VM 에 vhost `/studio` · 계정 `studio` · 큐를 더하고(있던 vhost · 계정 · 비밀번호 · 큐 · 메시지는 그대로) CRM VM 의 MQ 접속 정보에 `/studio` 를 넣어 `g9-crm-studio` 를 켭니다 — STUDIO 를 아직 쓰지 않아도 이 실행이 필요합니다. 설치가 DB 에 `014_templates`(0.10.x 에서 올라오면 `012_web_posts` · `013_web_drafts` 도)를 더하고 정형 문구 v1 을 승인 대기로 넣습니다. 0.11.x 에서 켜져 있던 웹 게시 인계는 켜진 채(지난 설치가 0.11.x 면 설치가 `web.env` 에 `CRM_WEB_POSTS_HANDOFF=on` 을 더함 — 서비스를 `systemctl` 로 꺼 두었어도 `web.env` 가 있으면 켜짐, 쓰지 않으면 설치 뒤 `sudo g9crm web-posts off`); 0.10.x 에서 올라오는데 `web.env` 가 있으면(웹 갈래 0.6.2~0.7.1 의 것) `off` 를 더해 꺼 둠 — 맨 위 v0.12.1 절의 '웹 게시 인계'. 웹 표가 옛 이름(`007_web_posts` · `008_web_drafts`)으로 적힌 DB 면 그 앞에 `renamed: …` 한 줄(맨 위 v0.12.1 절). 끝에 `== 완료 — v0.12.3 crm-ok mq-ok` · `STUDIO 사진 페이지(웹 시안 — MQ /studio): …` · `정형 문구(키트 0.12.0): …`.
 2. CRM VM: `sudo g9crm templates` 로 읽고 `sudo g9crm templates approve all`(또는 유형마다 — 승인하는 사람 이름을 물음).
 3. Apps Script: `Index.html` 과 `Code.gs`(`GS_VERSION = 'crm-0.12.3'`)를 새 판으로 바꿔 붙여넣기 → `BUCKET` 줄은 지금 값(`g9-crm-data-g9auto`) 그대로 → 저장 → **배포 관리 → 연필 → 버전: 새 버전 → 배포**(주소 그대로). 확인: `…/exec?diag` 에 `crm-0.12.3` · `templates.json` · `web_pages.json`.
-4. (STUDIO 를 쓸 때만) `sudo g9crm cred set web`, 수집기 · STUDIO VM 의 `/studio` 접속 정보는 21장의 한 줄씩(0.11.0 에서 이미 했으면 그대로). 웹 게시 인계는 쓸 때만 `sudo g9crm web-posts on`. `sudo g9crm studio pages on` 은 STUDIO · AAA 쪽 변경(PRD Q125) 뒤에만.
+4. (STUDIO 를 쓸 때만) `sudo g9crm cred set web`, 수집기 · STUDIO VM 의 `/studio` 접속 정보는 21장의 한 줄씩(0.11.0 에서 이미 했으면 그대로). 웹 게시 인계는 쓸 때만 `sudo g9crm web-posts on`. `sudo g9crm studio pages on` 은 STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 · CRM 다음 키트(번호판 · VIN 라벨 확인 · 거래 종료 삭제) 설치 뒤에만(PRD Q125 · §3 D29).
 5. 확인: `sudo g9crm status` 의 `[정형 문구] 사용 중 11종 · 승인 대기 0종`(2번 뒤) · `[STUDIO] 웹 시안 MQ …` · `[웹 게시 인계] 꺼짐 — …`(켜기 전이면 정상) · `[ERP 원장]` 아래 `바이어 N · 계약 M — …` 다음 줄 `판매자 계좌 …NNNN`(없으면 PRD Q127).
 
 **v0.10.0 → v0.11.1** (웹 게시 인계 · 웹 시안 · MQ `/studio` 더하기 — STUDIO 시안 브랜치 합침; 0.11.0 은 0.7.1 을 거친 DB 에서 멈추므로 0.11.1 로. **지금은 0.12.3** — 위 'v0.10.x · v0.11.x → v0.12.3'; 0.11.1 이 이미 설치 중일 때만 이 절):
@@ -1557,7 +1557,7 @@ crm_outbox (발송기 없음 — WA_SEND_ENABLED=false, 아무것도 나가지 �
 
 ## 21. 웹 시안 (MQ `/studio` · CRM 승인) (v0.6.3 → v0.11.0)
 
-2026-10-12 결정 ①~⑧(위 v0.6.3 표, 근거 `PRD.md` §3 D27 · 계약 `g9-studio/1`). 경매장 사진(K Car · 오토벨)과 출품 정보가 웹으로 나가는 길은 이것 하나이고, 승인은 CRM 이 합니다. KOLON 은 이 길에서도 1:1 발송에서도 빠집니다(약관 제14조 — PRD §3 D27 ⑧, 다시 묻기 PRD Q124).
+2026-10-12 결정 ①~⑧(위 v0.6.3 표, 근거 `PRD.md` §3 D27 · 계약 `g9-studio/1`). 경매장 사진(K Car · 오토벨)과 출품 정보가 웹으로 나가는 길은 이것 하나이고, 승인은 CRM 이 합니다. KOLON 은 회차 폴더 요청과 1:1 발송에서 빠집니다(약관 제14조 — PRD §3 D27 ⑧, 다시 묻기 PRD Q124). 화면 [사진 페이지 요청](VIS)은 v0.12.3 부터 KOLON 차량도 보냅니다(2026-10-19 결정 — PRD §3 D29; 2026-09-27 KOLON 수집 승인 조건 '외부 배포 안 함'과의 충돌은 Q124 에서 소유자 확인 중이고, 지금 수집기 · STUDIO 는 KOLON 사진을 거절).
 
 요청은 두 곳에서 합니다: 관리 화면 '웹 시안'(사진 폴더 · VIS — 홍보 사이트 시안)과 v0.12.0 의 화면 [사진 페이지 요청](고객 사진 페이지 — **기본 꺼짐**, 22장). 승인은 어느 쪽이든 관리 화면에서 승인키로만.
 

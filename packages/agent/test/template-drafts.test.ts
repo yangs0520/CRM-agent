@@ -447,7 +447,7 @@ describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
     const req = { kind: "STUDIO_REQUEST", customer_id: C, vis: ["AB123456"] };
     const r = await ask(req, off);
     expect(r).toMatchObject({ ok: false, error: CUSTOMER_PAGES_OFF_TEXT });
-    for (const s of ["STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 · CRM 다음 키트이 설치되기 전에", "홍보 사이트를 덮어쓰고 자동 게시됩니다", "설치 뒤 sudo g9crm studio pages on", "사진 정보 확인은 꺼져 있어도 됩니다"]) expect(r.error).toContain(s);
+    for (const s of ["STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 · CRM 다음 키트가 설치되기 전에", "홍보 사이트를 덮어쓰고 자동 게시됩니다", "설치 뒤 sudo g9crm studio pages on", "사진 정보 확인은 꺼져 있어도 됩니다"]) expect(r.error).toContain(s);
     // the switch is read before anything else (an unknown VIS or another customer's dispatch is not even looked at)
     expect(await ask({ ...req, vis: ["ZZ999999"], dispatch_id: "D-none" }, off)).toMatchObject({ ok: false, error: CUSTOMER_PAGES_OFF_TEXT });
     // the switch off with MQ missing too: the switch is what the screen says first
