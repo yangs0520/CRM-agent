@@ -52,9 +52,9 @@ import type { CloudPhotoInfo, CloudPhotoPicks } from "../src/cloud/photo-info.js
 import { ThumbFetcher, THUMBS_OFF, type CloudThumbState } from "../src/cloud/thumbs.js";
 import { PhotoPickRepository } from "../src/storage/photo-picks.js";
 import { ThumbJobRepository } from "../src/storage/photo-thumbs.js";
-import type { ThumbSource } from "../src/x5/thumbs.js";
+import type { ThumbList, ThumbSource } from "../src/x5/thumbs.js";
 import type { CloudCustomers } from "../src/cloud/customers.js";
-import type { CloudTemplates, CloudWebPages } from "../src/cloud/templates.js";
+import { MAX_WEB_PAGES, type CloudTemplates, type CloudWebPages } from "../src/cloud/templates.js";
 import { GcsClient, metadataTokenProvider } from "../src/cloud/gcs.js";
 import {
   ACCOUNT_CONFIRM_REQUIRED,
@@ -769,6 +769,51 @@ describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
     expect(pages().map((p) => [p.request_id, p.sendable])).toEqual([[rid, true]]);
   });
 
+  it("kit 0.12.4 second review: web_pages.json never cuts a released customer page still kept by its 200 (MAX_WEB_PAGES) - those count the 30 days' newest requests only; a kept page within the 30 days is listed once", async () => {
+    await world();
+    await lots();
+    expect(await ask({ kind: "STUDIO_REQUEST", customer_id: C, vis: ["AB123456"] })).toMatchObject({ ok: true });
+    const rid = published[0]!.id;
+    const PAGE = `https://g9-pages-test.web.app/p/${rid.slice(0, 12)}/`;
+    const days = (n: number) => new Date(NOW.getTime() + n * 86_400_000).toISOString();
+    const pages = () => (gcs.json(STATE_FILES.web_pages) as CloudWebPages).pages;
+    // requested 40 days ago, approved 33 days ago, still on the web (STUDIO's retention 60 days, the deal open)
+    await db.query(
+      `UPDATE crm_web_drafts SET status = 'released', audience = 'customer', page_id = $2, page_url = $3, live_url = $3, approved_at = $4, approved_by = 'approver@example.test',
+              page_expires_at = $5, created_at = $6, updated_at = $4, counts = '{"vehicles": 1, "photos": 9}' WHERE request_id = $1`,
+      [rid, rid.slice(0, 12), PAGE, days(-33), days(27), days(-40)],
+    );
+    // a busy month: MAX_WEB_PAGES + 1 customer requests of the last 30 days (failed ones count too), each linked to the customer
+    await db.query(
+      `INSERT INTO crm_web_drafts (request_id, site_id, reason, ref, requested_by, status, failure_stage, failure_code, created_at, updated_at)
+       SELECT md5('busy-' || i), 'g9-promo', 'manual', '{"stockIds":["GL123456"]}', 'test', 'failed', 'build', 'timeout',
+              $1::timestamptz - make_interval(mins => i), $1::timestamptz - make_interval(mins => i)
+         FROM generate_series(1, $2::int) AS i`,
+      [days(-1), MAX_WEB_PAGES + 1],
+    );
+    await db.query(
+      `INSERT INTO crm_web_draft_links (request_id, customer_id, created_by, created_at)
+       SELECT md5('busy-' || i), $1, 'test', $2::timestamptz FROM generate_series(1, $3::int) AS i`,
+      [C, days(-1), MAX_WEB_PAGES + 1],
+    );
+    await pass();
+    const listed = pages();
+    // the newest 200 of the 30 days and the kept page besides them; the oldest busy request is the one cut
+    expect(listed).toHaveLength(MAX_WEB_PAGES + 1);
+    expect(listed.at(-1)).toMatchObject({ request_id: rid, status: "released", audience: "customer", page_url: PAGE, sendable: true, unsendable: null });
+    expect(listed.filter((p) => p.request_id !== rid).every((p) => p.status === "failed")).toBe(true);
+    const { rows: oldest } = await db.query<{ id: string }>("SELECT md5('busy-' || $1::text) AS id", [MAX_WEB_PAGES + 1]);
+    expect(listed.map((p) => p.request_id)).not.toContain(oldest[0]!.id);
+    // the link still goes, as the screen offers it
+    expect(await ask(T("T11", { web_draft_id: rid }))).toMatchObject({ ok: true });
+    // within the 30 days a kept page is one of the newest 200 - listed once
+    await db.query("UPDATE crm_web_drafts SET created_at = $2 WHERE request_id = $1", [rid, days(0)]);
+    await pass();
+    expect(pages()).toHaveLength(MAX_WEB_PAGES);
+    expect(pages().filter((p) => p.request_id === rid)).toHaveLength(1);
+    expect(pages()[0]!.request_id).toBe(rid);
+  });
+
   /** An admin / CLI request behind a customer's draft the web holds as a public one (kit 0.12.4 review). */
   const PUBLIC_BEHIND_BUILT =
     "고객 사진 페이지 시안이 아직 끝나지 않았습니다(10-17 12:00 KST 요청) — 고객 전용 주소가 아닌 공개 시안으로 만든 시안이라(STUDIO 0.3.0 전 방식) 지금 시안을 요청하면 그 고객의 시안이 대체됩니다(웹은 사이트마다 공개 CRM 시안을 하나만 승인받음). 그 시안이 배포 · 실패되거나 미리보기 기간이 지난 뒤 다시 요청하세요 (VM 관리 화면 [웹 시안])";
@@ -1046,9 +1091,11 @@ describe("STUDIO_THUMBS · STUDIO_PICKS · STUDIO_REQUEST picks_request - thumbn
   const errors: unknown[] = [];
   /** A synthetic JPEG whose filler is the photo number. */
   const jpeg = (seq: number) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(40, seq), Buffer.from([0xff, 0xd9])]);
+  /** GET /x5/thumbs answers a test sets per lot key; any other lot is not listed (the answer's list is kept). */
+  const LISTS: Record<string, ThumbList> = {};
   /** The collector's X5 thumbnails: every photo there except K1's 5 (its thumbnail expired). */
   const source: ThumbSource = {
-    list: async () => ({ ok: false, kind: "not_supported" }),
+    list: async (lot) => LISTS[lot] ?? { ok: false, kind: "not_supported" },
     photo: async (lot, seq) => (lot === K1 && seq === 5 ? { ok: false, kind: "expired" } : { ok: true, bytes: jpeg(seq) }),
   };
   const fetch = () => new ThumbFetcher(db, { store: client(), source, now: () => NOW, log: () => {}, ratePerSecond: 10_000 }).tick();
@@ -1365,6 +1412,8 @@ describe("STUDIO_THUMBS · STUDIO_PICKS · STUDIO_REQUEST picks_request - thumbn
     // GL123456: an 오토벨 lot without a lane, nothing kept or listed (no photo row of it) - its key from the photo info
     const GL = "glovis|1136|1100||0101";
     THUMBS.GL123456 = [{ lot_key: GL, seqs: [] }];
+    // X5 lists none of it and counts none (a lot X5 cannot list gets a row marked failed - kit 0.12.4 second review)
+    LISTS[GL] = { ok: true, seqs: [], photos: 0, where: null };
     try {
       const studio = collector({
         pages: true,
@@ -1410,6 +1459,7 @@ describe("STUDIO_THUMBS · STUDIO_PICKS · STUDIO_REQUEST picks_request - thumbn
       expect(check([{ vis: "AB123456", job }])).toEqual({ ok: false, error: "한 차량에 사진을 1 ~ 24장 고르세요" });
     } finally {
       THUMBS.GL123456 = [];
+      delete LISTS[GL];
     }
   });
 

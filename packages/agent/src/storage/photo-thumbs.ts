@@ -67,6 +67,12 @@ export interface ThumbPhotoRow {
   pack: number | null;
 }
 
+/**
+ * A photo row as the fetcher plans it; `state` "failed" marks a row of a lot X5 could not list (never fetched - kit
+ * 0.12.4 second review), else it starts queued.
+ */
+export type ThumbPlanRow = Pick<ThumbPhotoRow, "vis" | "lot_no" | "idx" | "lot_key" | "seq"> & { state?: "failed" };
+
 /** The VIS of a job as one key: sorted, joined by ",". */
 export const visKey = (vis: readonly string[]): string => [...vis].sort().join(",");
 
@@ -98,14 +104,21 @@ export class ThumbJobRepository {
 
   /**
    * The newest job of the same customer, dispatch and cars made at or after `since` that is queued, being fetched, or
-   * done with every photo ok (reused). A failed job, and a done one with a photo not ok (expired · pending · missing ·
-   * failed · cap - `failed` counts them), are not: asking again fetches again.
+   * done (reused). Not reused - asking again fetches again: a failed job, and a done one with a photo of a car's newest
+   * lot (lot_no 1) not ok (pending · failed · missing · cap - and expired, which [원본 받기] can change) or with a car
+   * whose answer named lots but that got no row at all. Rows of older lots never keep a job from being reused: they are
+   * shown only, and their expiry does not change (kit 0.12.4 second review).
    */
   async findReusable(customerId: string, dispatchId: string | null, key: string, since: string): Promise<ThumbJobRow | null> {
     const { rows } = await this.db.query<Raw>(
-      `SELECT ${COLUMNS} FROM crm_thumb_jobs
+      `SELECT ${COLUMNS} FROM crm_thumb_jobs j
         WHERE customer_id = $1 AND dispatch_id IS NOT DISTINCT FROM $2 AND vis_key = $3 AND created_at >= $4
-          AND (state IN ('queued', 'fetch') OR (state = 'done' AND failed = 0))
+          AND (state IN ('queued', 'fetch')
+               OR (state = 'done'
+                   AND NOT EXISTS (SELECT 1 FROM crm_thumb_photos p WHERE p.job_id = j.job_id AND p.lot_no = 1 AND p.state <> 'ok')
+                   AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(j.cars) c
+                                    WHERE jsonb_array_length(c->'lots') > 0
+                                      AND NOT EXISTS (SELECT 1 FROM crm_thumb_photos p WHERE p.job_id = j.job_id AND p.vis = c->>'vis'))))
         ORDER BY created_at DESC, job_id LIMIT 1`,
       [customerId, dispatchId, key, since],
     );
@@ -129,10 +142,10 @@ export class ThumbJobRepository {
   }
 
   /**
-   * The fetcher starts a queued job: its cars as shown and its photo rows (queued), state fetch - in one transaction,
-   * only while it is still queued (false otherwise: nothing written).
+   * The fetcher starts a queued job: its cars as shown and its photo rows (queued, or failed when the plan says so),
+   * state fetch - in one transaction, only while it is still queued (false otherwise: nothing written).
    */
-  async start(jobId: string, cars: readonly ThumbCar[], photos: ReadonlyArray<Pick<ThumbPhotoRow, "vis" | "lot_no" | "idx" | "lot_key" | "seq">>): Promise<boolean> {
+  async start(jobId: string, cars: readonly ThumbCar[], photos: readonly ThumbPlanRow[]): Promise<boolean> {
     return this.db.transaction(async (tx) => {
       const { rows } = await tx.query("UPDATE crm_thumb_jobs SET state = 'fetch', cars = $2::jsonb, photos = $3 WHERE job_id = $1 AND state = 'queued' RETURNING job_id", [
         jobId,
@@ -141,7 +154,15 @@ export class ThumbJobRepository {
       ]);
       if (!rows.length) return false;
       for (const p of photos) {
-        await tx.query("INSERT INTO crm_thumb_photos (job_id, vis, lot_no, idx, lot_key, seq) VALUES ($1, $2, $3, $4, $5, $6)", [jobId, p.vis, p.lot_no, p.idx, p.lot_key, p.seq]);
+        await tx.query("INSERT INTO crm_thumb_photos (job_id, vis, lot_no, idx, lot_key, seq, state) VALUES ($1, $2, $3, $4, $5, $6, $7)", [
+          jobId,
+          p.vis,
+          p.lot_no,
+          p.idx,
+          p.lot_key,
+          p.seq,
+          p.state ?? "queued",
+        ]);
       }
       return true;
     });

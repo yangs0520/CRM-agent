@@ -77,6 +77,7 @@ export async function buildTemplates(db: Db, now: Date): Promise<CloudTemplates>
 
 /** web_pages.json lists the pages of this many days. */
 export const WEB_PAGES_DAYS = 30;
+/** The newest pages of those days listed; a released customer page still kept is listed besides them (never cut). */
 export const MAX_WEB_PAGES = 200;
 
 /** The chain's steps a page lists (crm_web_drafts.events; the admin page's EVENT_TEXT words them). */
@@ -179,13 +180,17 @@ export async function buildWebPages(db: Db, now: Date, opts: { customerPages?: b
             array_remove(array_agg(DISTINCT l.dispatch_id), NULL) AS dispatches,
             NOT ${NEWER_RELEASE_SQL} AS newest
        FROM crm_web_drafts d JOIN crm_web_draft_links l ON l.request_id = d.request_id
-      WHERE d.created_at >= $1
-         OR (d.audience = 'customer' AND d.status = 'released' AND d.removed_at IS NULL
+      WHERE (d.audience = 'customer' AND d.status = 'released' AND d.removed_at IS NULL
              AND coalesce(d.page_expires_at, d.approved_at + make_interval(days => $3)) > $4::timestamptz)
+         OR d.request_id IN (SELECT n.request_id FROM crm_web_drafts n
+                              WHERE n.created_at >= $1 AND EXISTS (SELECT 1 FROM crm_web_draft_links k WHERE k.request_id = n.request_id)
+                              ORDER BY n.created_at DESC, n.request_id LIMIT $2)
       GROUP BY d.request_id
-      ORDER BY d.created_at DESC, d.request_id LIMIT $2`,
+      ORDER BY d.created_at DESC, d.request_id`,
     // a released customer page still on the web (not taken down, not past STUDIO's expiry - customerPageGone's rule)
-    // stays listed after the 30 days: it lives until the deal's end + keep days or STUDIO's retention (kit 0.12.4 review)
+    // stays listed after the 30 days: it lives until the deal's end + keep days or STUDIO's retention (kit 0.12.4 review);
+    // and it is never cut by MAX_WEB_PAGES, which counts the 30 days' newest only (kit 0.12.4 second review) - a busy
+    // month of requests would otherwise drop the older pages the VM still takes T11 links for
     [since, MAX_WEB_PAGES, WEB_PAGE_DAYS, now.toISOString()],
   );
   const ids = rows.map((r) => r.request_id);

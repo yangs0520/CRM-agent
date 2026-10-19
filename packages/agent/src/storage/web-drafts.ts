@@ -19,7 +19,7 @@
  * (page_url = the web's liveUrl) and STUDIO's expiry, and is taken down at the customer's deal end + keep days
  * (remove_at · removed_at - studio/remove-page.ts); the status stays "released".
  */
-import type { CrmInbound, DraftReason, FailureStage, PageAudience, StudioRef } from "../studio/contract.js";
+import { MAX_PAGE_URL, type CrmInbound, type DraftReason, type FailureStage, type PageAudience, type StudioRef } from "../studio/contract.js";
 import type { Db, Queryable } from "./db.js";
 
 export const DRAFT_STATUSES = ["requested", "started", "data_received", "ready", "failed", "approving", "released", "approve_failed", "superseded"] as const;
@@ -455,11 +455,18 @@ export class WebDraftRepository {
    * review): the web holds the draft as a customer page (STUDIO 0.3.0), so the row becomes one (audience "customer") and
    * the next approval shows the plate · VIN label box and sends plateChecked - a row whose draft.ready the CRM before
    * 0.12.4 read without its audience (migration 017 made it "public") would otherwise be refused the same way each time.
+   * Such a row has no page fields either: they are made as STUDIO makes them (kit 0.12.4 second review - pageIdOf = the
+   * request id's first 12 hex digits, previewPageUrl = previewUrl + /p/<page id>/), so the approver opens the
+   * customer's page on the preview channel - the plates and the VIN label to check - not the channel's bare root.
    */
   async approveFailed(requestId: string, code: string, at: string): Promise<void> {
     const status: DraftStatus = code === "superseded" ? "superseded" : "approve_failed";
     await this.db.query(
-      `UPDATE crm_web_drafts SET status = $4, approve_error = left($2, 80), updated_at = $3, audience = CASE WHEN $2 = 'plate-check' THEN 'customer' ELSE audience END
+      `UPDATE crm_web_drafts SET status = $4, approve_error = left($2, 80), updated_at = $3, audience = CASE WHEN $2 = 'plate-check' THEN 'customer' ELSE audience END,
+              page_id = CASE WHEN $2 = 'plate-check' THEN coalesce(page_id, left(request_id, 12)) ELSE page_id END,
+              preview_page_url = CASE WHEN $2 = 'plate-check' AND preview_page_url IS NULL AND preview_url IS NOT NULL
+                                        AND char_length(rtrim(preview_url, '/')) <= ${MAX_PAGE_URL - 16}
+                                      THEN rtrim(preview_url, '/') || '/p/' || coalesce(page_id, left(request_id, 12)) || '/' ELSE preview_page_url END
         WHERE request_id = $1 AND status = 'approving'`,
       [requestId, code, at, status],
     );

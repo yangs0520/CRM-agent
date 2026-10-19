@@ -1676,6 +1676,44 @@ describe("admin screen: 웹 시안", () => {
     await c.consumer.close();
   });
 
+  it("kit 0.12.4 second review: the web's 409 plate-check gives such a row its page id and its page on the preview channel as STUDIO makes them (the request id's first 12 hex · previewUrl + /p/<id>/) - the approver opens the customer's page, not the channel's root; page fields STUDIO gave are kept, other refusals add none", async () => {
+    await new Promise((r) => server.close(r));
+    const c = setup({ customerPages: true });
+    server = await startAdminServer(new SettingsStore(db, "postgresql://db.internal:5432/crm"), { port: 0, webDrafts: c.flow });
+    const id = await customerDraft(c, "p7");
+    const ready = READY_PAGE("p7", id);
+    const repo = new WebDraftRepository(db);
+    // what 0.12.3 left: no audience, no page fields - the detail links the preview channel's root
+    await db.query("UPDATE crm_web_drafts SET audience = 'public', page_id = NULL, page_url = NULL, preview_page_url = NULL WHERE request_id = $1", [id]);
+    web.addApprover(APPROVER, KEY);
+    let res = await call("GET", `/web-drafts/${id}`);
+    expect(res.text).toContain(`href="${ready.previewUrl}"`);
+    // a refusal before the web looks at the draft: no page fields made
+    res = await call("POST", `/web-drafts/${id}/approve`, form({ csrf: csrfOf(res.text), approver_email: "nobody@g9.test", approval_key: KEY, confirm_public: "1" }));
+    expect(await repo.get(id)).toMatchObject({ approve_error: "not-approver", audience: "public", page_id: null, preview_page_url: null });
+    // 409 plate-check: the page id and the preview page as STUDIO makes them; the answer and the detail link that page
+    res = await call("POST", `/web-drafts/${id}/approve`, form({ csrf: csrfOf(res.text), approver_email: APPROVER, approval_key: KEY, confirm_public: "1" }));
+    expect(res.status).toBe(409);
+    expect(await repo.get(id)).toMatchObject({ status: "approve_failed", approve_error: "plate-check", audience: "customer", page_id: ready.pageId, preview_page_url: ready.previewPageUrl, page_url: null });
+    for (const page of [res.text, (await call("GET", `/web-drafts/${id}`)).text]) {
+      expect(page).toContain(`href="${ready.previewPageUrl}"`);
+      expect(page).not.toContain(`href="${ready.previewUrl}"`);
+      expect(page).toContain("미리보기 (고객 페이지)");
+    }
+    // the repository's rule: a preview address with a trailing slash; a page id and preview page STUDIO gave are kept
+    const approving = (sql: string, params: unknown[]) => db.query(`UPDATE crm_web_drafts SET status = 'approving', audience = 'public', ${sql} WHERE request_id = $1`, [id, ...params]);
+    await approving("page_id = NULL, preview_page_url = NULL, preview_url = $2", [`${ready.previewUrl}/`]);
+    await repo.approveFailed(id, "plate-check", new Date().toISOString());
+    expect(await repo.get(id)).toMatchObject({ page_id: ready.pageId, preview_page_url: ready.previewPageUrl });
+    await approving("page_id = $2, preview_page_url = $3", ["0123456789ab", `${ready.previewUrl}/p/0123456789ab/x/`]);
+    await repo.approveFailed(id, "plate-check", new Date().toISOString());
+    expect(await repo.get(id)).toMatchObject({ audience: "customer", page_id: "0123456789ab", preview_page_url: `${ready.previewUrl}/p/0123456789ab/x/` });
+    await approving("page_id = NULL, preview_page_url = NULL", []);
+    await repo.approveFailed(id, "stale", new Date().toISOString());
+    expect(await repo.get(id)).toMatchObject({ audience: "public", page_id: null, preview_page_url: null });
+    await c.consumer.close();
+  });
+
   it("says STUDIO is not answering only past STUDIO's own limits (data 10 min, one build at a time, 30 min a build)", async () => {
     const a = (await s.flow.request({ reason: "manual", ref: { photoPrefix: GLOVIS }, requestedBy: "kim" })).row.request_id;
     const b = (await s.flow.request({ reason: "manual", ref: { photoPrefix: KCAR }, requestedBy: "kim" })).row.request_id;

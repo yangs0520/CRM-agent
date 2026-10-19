@@ -706,4 +706,44 @@ describe("thumbnail jobs and picks (kit 0.12.4, 016_photo_thumbs)", () => {
     await run("c".repeat(32), ["expired"]);
     expect((await jobs.findReusable("CTG-t1", "D-1", key, at(-60)))?.job_id).toBe("b".repeat(32));
   });
+
+  it("kit 0.12.4 second review: only a car's newest lot keeps a done job from being reused - photos of its older lots not ok (shown only: expired past D+2, failed) never do; a car whose answer named lots but that got no row does, a car whose answer named none does not; a row the plan marks failed starts so", async () => {
+    await customers();
+    const jobs = new ThumbJobRepository(db);
+    const vis = ["AB123456", "KL123456"];
+    const key = visKey(vis);
+    type State = "ok" | "expired" | "pending" | "missing" | "failed" | "cap";
+    /** A done job: AB123456 with lot 1 and lot 2 photos in these states; KL123456 with lots named but no row, or none. */
+    const run = async (id: string, minute: number, lot1: State[], lot2: State[], klLots: boolean) => {
+      await jobs.create({ job_id: id, screen_request: `req-${id.slice(0, 4)}`, customer_id: "CTG-t1", dispatch_id: "D-1", vis, requested_by: "kim", at: at(minute) });
+      const rows = [...lot1.map((_, i) => ({ lot_no: 1, lot_key: L1, seq: i + 1 })), ...lot2.map((_, i) => ({ lot_no: 2, lot_key: L2, seq: i + 1 }))].map((r, i) => ({ vis: "AB123456", idx: i + 1, ...r }));
+      const cars = [
+        { vis: "AB123456", lots: [{ lot_no: 1, site: "kcar" as const, photos: lot1.length }, { lot_no: 2, site: "glovis" as const, photos: lot2.length }], total: rows.length },
+        { vis: "KL123456", lots: klLots ? [{ lot_no: 1, site: "kolon" as const, photos: 0 }] : [], total: 0 },
+      ];
+      expect(await jobs.start(id, cars, rows)).toBe(true);
+      await jobs.markPack(id, "AB123456", 1, [...lot1, ...lot2].map((state, i) => ({ idx: i + 1, state, bytes: state === "ok" ? 100 : 0 })));
+      await jobs.finish(id, "done", at(minute + 1));
+    };
+    // lot 1 all ok, lot 2 past D+2 (expired) and one failed: reused although `failed` counts them
+    await run("a".repeat(32), 0, ["ok", "ok"], ["expired", "expired", "failed"], false);
+    expect(await jobs.get("a".repeat(32))).toMatchObject({ state: "done", fetched: 2, failed: 3 });
+    expect((await jobs.findReusable("CTG-t1", "D-1", key, at(-60)))?.job_id).toBe("a".repeat(32));
+    // a newer one whose newest lot has a photo a retry or [원본 받기] can change: not reused - the older one is
+    for (const bad of ["expired", "pending", "missing", "failed", "cap"] as const) {
+      await db.query("DELETE FROM crm_thumb_jobs WHERE job_id = $1", ["b".repeat(32)]);
+      await run("b".repeat(32), 5, ["ok", bad], ["ok"], false);
+      expect((await jobs.findReusable("CTG-t1", "D-1", key, at(-60)))?.job_id, bad).toBe("a".repeat(32));
+    }
+    // a newer one with KL123456's answer naming a lot but no row of it (X5 counted none, or knew no such lot): not reused
+    await run("c".repeat(32), 10, ["ok"], [], true);
+    expect((await jobs.findReusable("CTG-t1", "D-1", key, at(-60)))?.job_id).toBe("a".repeat(32));
+    // a newer one like the first: reused
+    await run("d".repeat(32), 15, ["ok"], ["expired"], false);
+    expect((await jobs.findReusable("CTG-t1", "D-1", key, at(-60)))?.job_id).toBe("d".repeat(32));
+    // the plan marks a row failed (a lot X5 could not list): it starts failed, not queued
+    await jobs.create({ job_id: "e".repeat(32), screen_request: "req-eeee", customer_id: "CTG-t1", dispatch_id: "D-1", vis, requested_by: "kim", at: at(20) });
+    await jobs.start("e".repeat(32), [], [{ vis: "AB123456", lot_no: 1, idx: 1, lot_key: L1, seq: 1, state: "failed" }, { vis: "AB123456", lot_no: 1, idx: 2, lot_key: L1, seq: 2 }]);
+    expect((await jobs.photos("e".repeat(32))).map((p) => [p.idx, p.state, p.pack])).toEqual([[1, "failed", null], [2, "queued", null]]);
+  });
 });

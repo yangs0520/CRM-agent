@@ -5,10 +5,14 @@
  *
  *   start   for each car the lots of the newest answered photos.ready of that customer / dispatch (storage/photo-info.ts
  *           latestThumbs - lot keys stay in the database), each lot's photo numbers asked again of X5 (GET /x5/thumbs:
- *           the kept copies and the extracted originals; the answer's list when X5 has none or is older; when both are
- *           empty but X5 counts the lot's photos - its thumbs store dropped them at D+2 and nothing is extracted - the
- *           numbers 1 … that count, so X5 says per photo why there is none: expired · pending · unreadable), lots in the
- *           answer's order, numbers ascending, 48 photos a car at most - the photo rows (idx 1-48)
+ *           the kept copies and the extracted originals; the answer's list when X5 lists none or is older; when X5 counts
+ *           more photos than it lists - its thumbs store dropped them at D+2 and none, or only an earlier pick's, were
+ *           extracted, or the store is still filling - the numbers 1 … that count with the listed ones, the lot showing
+ *           that count, so X5 serves the listed ones and says per photo why not for the rest: expired · pending ·
+ *           unreadable; when X5 cannot list a lot the answer names no photo of - out of reach, a 5xx, refused, not a lot
+ *           it does not know - one row of it marked failed and never fetched, so the screen says the thumbnails could
+ *           not be read and the job is not reused), lots in the answer's order, numbers ascending, 48 photos a car at
+ *           most - the photo rows (idx 1-48)
  *   fetch   GET /x5/thumb for each photo (3 at a time, 20 a second at most), written in packs of up to 12 photos and
  *           2.5 MiB of base64 to thumbs/<job>/<VIS>/<k>.json of the CRM bucket (created only when absent): {"v":1, "job",
  *           "vis", "k", "photos": [{"idx", "lot_no", "data": <base64 JPEG>} | {"idx", "lot_no", "error": expired | pending
@@ -27,7 +31,7 @@
  */
 import type { Db } from "../storage/db.js";
 import { PhotoInfoRepository } from "../storage/photo-info.js";
-import { THUMB_JOB_KEEP_MS, ThumbJobRepository, type ThumbCar, type ThumbJobRow, type ThumbPhotoRow, type ThumbPhotoState } from "../storage/photo-thumbs.js";
+import { THUMB_JOB_KEEP_MS, ThumbJobRepository, type ThumbCar, type ThumbJobRow, type ThumbPhotoRow, type ThumbPhotoState, type ThumbPlanRow } from "../storage/photo-thumbs.js";
 import { siteOfLotKey, type PhotoSite } from "../studio/contract.js";
 import type { ThumbFailure, ThumbSource } from "../x5/thumbs.js";
 import type { ObjectStore } from "./gcs.js";
@@ -302,11 +306,12 @@ export class ThumbFetcher {
         if (signal?.aborted) return;
         if (this.now().getTime() >= deadline) return this.fail(job, THUMB_TIMEOUT_TEXT, t0);
         const group = todo.slice(i, i + concurrency);
-        const results = await Promise.all(group.map((row) => (bytes >= maxBytes ? Promise.resolve(this.capped(row)) : this.fetchOne(row))));
+        // a row the plan marked already (a lot X5 could not list) goes into its pack as it is, never fetched
+        const results = await Promise.all(group.map((row) => (row.state !== "queued" ? Promise.resolve(this.marked(row)) : bytes >= maxBytes ? Promise.resolve(this.capped(row)) : this.fetchOne(row))));
         // X5 refusing this VM fails every photo after it too: the job stops with why
         if (results.some((r) => r.failure === "auth" || r.failure === "forbidden")) return this.fail(job, THUMB_X5_REFUSED, t0);
         for (const f of results) {
-          networkRun = f.failure === "network" ? networkRun + 1 : 0;
+          if (f.row.state === "queued") networkRun = f.failure === "network" ? networkRun + 1 : 0;
           const size = f.data !== null ? f.data.length : 64;
           if (pack.length && (pack.length >= PACK_PHOTOS || packSize + size > packMax)) await flush();
           pack.push(f);
@@ -326,11 +331,11 @@ export class ThumbFetcher {
   }
 
   /** The photo rows of a queued job (null when stopped meanwhile); see the module comment. */
-  private async plan(job: ThumbJobRow, signal?: AbortSignal): Promise<{ cars: ThumbCar[]; photos: Array<Pick<ThumbPhotoRow, "vis" | "lot_no" | "idx" | "lot_key" | "seq">> } | null> {
+  private async plan(job: ThumbJobRow, signal?: AbortSignal): Promise<{ cars: ThumbCar[]; photos: ThumbPlanRow[] } | null> {
     const since = new Date(Date.parse(job.created_at) - THUMB_INFO_WINDOW_MS).toISOString();
     const info = await this.info.latestThumbs(job.customer_id, job.dispatch_id, job.vis, since);
     const cars: ThumbCar[] = [];
-    const photos: Array<Pick<ThumbPhotoRow, "vis" | "lot_no" | "idx" | "lot_key" | "seq">> = [];
+    const photos: ThumbPlanRow[] = [];
     for (const vis of job.vis) {
       const t = info.get(vis);
       const lots = t?.kind === "lots" ? t.lots : [];
@@ -340,22 +345,28 @@ export class ThumbFetcher {
         if (signal?.aborted) return null;
         let seqs = lot.seqs;
         let count = -1;
+        let unlisted = false;
         if (this.opts.refresh !== false) {
-          // what X5 can serve now (the thumbs store's copies and the extracted originals); a collector without
-          // /x5/thumbs (or none listed) keeps the answer's list
+          // what X5 can serve now (the thumbs store's copies and the extracted originals); none listed, or a collector
+          // without /x5/thumbs: the answer's list
           const now = await this.opts.source.list(lot.lot_key);
-          if (now.ok && now.seqs.length) seqs = now.seqs;
-          // nothing listed anywhere but the lot has photos (its thumbs store dropped them at D+2, none extracted): ask
-          // for 1 … the count, so that X5 answers per photo why (expired · pending · unreadable) and the screen says it
-          else if (now.ok && !seqs.length && now.photos !== null && now.photos > 0) {
-            seqs = Array.from({ length: Math.min(now.photos, MAX_CAR_PHOTOS) }, (_, j) => j + 1);
+          // X5 counts more photos than it lists (kit 0.12.4 second review - an earlier pick extracted a few, or none):
+          // 1 … the count with the listed ones; X5 serves those and says why not for the rest, the lot shows its count
+          if (now.ok && now.photos !== null && now.photos > now.seqs.length) {
+            seqs = [...new Set([...Array.from({ length: Math.min(now.photos, MAX_CAR_PHOTOS) }, (_, j) => j + 1), ...now.seqs])];
             count = now.photos;
-          }
+          } else if (now.ok && now.seqs.length) seqs = now.seqs;
+          // X5 could not list a lot the answer names no photo of (not one it does not know): a row marked failed
+          else if (!now.ok && now.kind !== "unknown_lot" && !seqs.length) unlisted = true;
         }
         seqs = [...seqs].sort((a, b) => a - b);
         const listed = Math.max(count, seqs.length);
         car.lots.push({ lot_no: i + 1, site: siteOfLotKey(lot.lot_key), photos: listed });
         car.total += listed;
+        if (unlisted && idx < MAX_CAR_PHOTOS && photos.length < MAX_JOB_PHOTOS) {
+          idx += 1;
+          photos.push({ vis, lot_no: i + 1, idx, lot_key: lot.lot_key, seq: 1, state: "failed" });
+        }
         for (const seq of seqs) {
           if (idx >= MAX_CAR_PHOTOS || photos.length >= MAX_JOB_PHOTOS) break;
           idx += 1;
@@ -386,6 +397,11 @@ export class ThumbFetcher {
 
   private capped(row: ThumbPhotoRow): Fetched {
     return { row, state: "cap", data: null, bytes: 0, failure: null };
+  }
+
+  /** A row the plan marked (not queued): its state as it is, nothing fetched. */
+  private marked(row: ThumbPhotoRow): Fetched {
+    return { row, state: row.state === "queued" ? "failed" : row.state, data: null, bytes: 0, failure: null };
   }
 
   /** Packs of a resumed job past the last one its rows record are deleted (a stop between the write and the record). */
