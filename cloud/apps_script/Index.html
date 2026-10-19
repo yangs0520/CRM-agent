@@ -4113,7 +4113,8 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     if (!v) return { text: '' };
     var ps = arr(v.photos), ok = 0, left = 0;
     ps.forEach(function (x) { if (x && x.state === 'ok') ok++; else if (x && x.state === 'queued') left++; });
-    var cap = v.capped === true && num(v.total) !== null ? ' — 전체 ' + v.total + '장 중 ' + ps.length + '장만 보여 줍니다' : '';
+    // the VM's shown: a placeholder row of a lot of unknown size (photos null - review F5) is in no lot's count
+    var cap = v.capped === true && num(v.total) !== null ? ' — 전체 ' + v.total + '장 중 ' + (num(v.shown) !== null ? v.shown : ps.length) + '장만 보여 줍니다' : '';
     // none to show: the reason line (thumbWhy) says why
     if (f.state === 'done' || !left) return { text: ok ? '썸네일 ' + ok + '장' + cap : '' };
     return J.end === 'late' ? { text: THUMB_LATE, bad: true } : { text: '썸네일 받는 중 ' + (ps.length - left) + '/' + ps.length + '장' + cap };

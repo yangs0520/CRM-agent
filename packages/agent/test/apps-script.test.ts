@@ -5054,7 +5054,8 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       const rh = jobVehicle("RH000003", [{ site: "kcar", idx: [1, 2, 3] }], { states: { 1: "cap", 2: "cap", 3: "cap" } });
       // review F5: X5 could not list RJ's newest lot - one placeholder row, its count not known (photos null, out of total)
       const rj0 = jobVehicle("RJ000004", [{ site: "kcar", idx: [1] }, { site: "kcar", idx: [2, 3] }], { states: { 1: "failed" } });
-      const rj: ThumbJobVehicle = { ...rj0, lots: rj0.lots.map((l) => (l.lot_no === 1 ? { ...l, photos: null } : l)), total: 2, capped: false };
+      // as the VM writes it: the older lot counts 3 and shows 2 - shown and total leave the placeholder out, capped
+      const rj: ThumbJobVehicle = { ...rj0, lots: rj0.lots.map((l) => (l.lot_no === 1 ? { ...l, photos: null } : { ...l, photos: 3 })), shown: 2, total: 3, capped: true };
       const rk = jobVehicle("RK000005", [{ site: "kcar", idx: [1, 2] }], { states: { 1: "failed", 2: "failed" } });
       // RL's newest lot still pending at the collector, an older lot shown
       const rl = jobVehicle("RL000006", [{ site: "kcar", idx: [1, 2] }, { site: "kcar", idx: [3] }], { states: { 1: "pending", 2: "pending" } });
@@ -5069,7 +5070,9 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await why("RJ000004").textContent()).toBe(THUMB_FAILED);
       expect(await why("RL000006").textContent()).toBe(THUMB_PENDING);
       // F5: the lot X5 could not list - its count not known, never '0장' nor the one placeholder tile
-      expect(await grid(dlg, "RJ000004").locator(".thumb-lot-head").allTextContents()).toEqual(["출품 1 · K Car · 장수 모름", "출품 2 · K Car · 2장 · 이전 회차 — 보기만"]);
+      expect(await grid(dlg, "RJ000004").locator(".thumb-lot-head").allTextContents()).toEqual(["출품 1 · K Car · 장수 모름", "출품 2 · K Car · 3장 (2장 표시) · 이전 회차 — 보기만"]);
+      // the cap note counts what the VM shows (2), not the rows with the placeholder (3)
+      expect(await status("RJ000004").textContent()).toBe("썸네일 2장 — 전체 3장 중 2장만 보여 줍니다");
 
       // F1: a newest lot with ok photos beside pending or failed ones just opens - RG (RF closes), RF again, RF closed and opened
       await thumbBtn(dlg, "RG000002").click();
