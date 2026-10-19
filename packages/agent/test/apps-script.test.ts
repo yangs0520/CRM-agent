@@ -1584,6 +1584,8 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
       [gs.submitRequest({ kind: "STUDIO_THUMBS", customer_id: "cus-4", vis: ["KB000003"] }), { customer_id: "cus-4" }],
       [gs.submitRequest({ kind: "STUDIO_PICKS", customer_id: "cus-1", dispatch_id: "dsp-0001", picks: fifty }), { picks: fifty }],
       [gs.submitRequest({ kind: "STUDIO_PICKS", customer_id: "cus-4", picks: [{ vis: "KB000003", job, idx: Array.from({ length: 24 }, (_, i) => 48 - i) }] }), { customer_id: "cus-4" }],
+      // review D3: [원본 받기] - a car with all photos of its newest lot, beside one with picks
+      [gs.submitRequest({ kind: "STUDIO_PICKS", customer_id: "cus-1", dispatch_id: "dsp-0001", picks: [{ vis: "LA123456", job, all: true }, { vis: "KB000003", job, idx: [2, 1] }] }), { picks: [{ vis: "LA123456", job, idx: [], all: true }, { vis: "KB000003", job, idx: [2, 1] }] }],
       [gs.submitRequest({ kind: "STUDIO_REQUEST", customer_id: "cus-1", dispatch_id: "dsp-0001", vis: ["LA123456"], picks_request: "f".repeat(32) }), { picks_request: "f".repeat(32) }],
     ];
     for (const [id, values] of reqs) {
