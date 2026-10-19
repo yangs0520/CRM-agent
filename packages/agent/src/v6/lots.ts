@@ -27,8 +27,9 @@ export function parseLotKey(key: string): { round: string | null; venue_code: st
 }
 
 /**
- * A KOLON lot (lot key source "kolon"): its photos and listing never go out, by either path (terms art. 14 read as
- * internal management data, 2026-09-27; PRD §3 D27). Internal search and review may still show it.
+ * A KOLON lot (lot key source "kolon"). Until kit 0.12.3 its photos and listing never went out (terms art. 14 read as
+ * internal management data, 2026-09-27; PRD §3 D27 ⑧); since kit 0.12.4 KOLON lots go into 1:1 vehicle proposals and
+ * photo pages like the others (owner 2026-10-19: the clause forbids commercial reuse, not distribution to sell the car).
  */
 export function isKolonLot(key: string): boolean {
   return key.split("|", 1)[0]!.trim().toLowerCase() === "kolon";

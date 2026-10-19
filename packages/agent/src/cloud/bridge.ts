@@ -1711,7 +1711,7 @@ export class CloudBridge {
    * auction photos it extracted and G9's own sets, the approver checking plate · VIN label, masking optional; before
    * them G9's own sets only) - a page without any is not sent (messages/gates.ts PAGE_NO_PHOTOS); STUDIO_PHOTOS shows
    * what each car has before the request. Refused first: a VIS the CRM's lot data does not know (counted). KOLON vehicles
-   * go since kit 0.12.3 (the owner's answer covers photo pages; 1:1 vehicle proposals still leave KOLON out). The STUDIO
+   * go since kit 0.12.3 (and 1:1 vehicle proposals take KOLON lots since kit 0.12.4 - owner 2026-10-19). The STUDIO
    * request id comes from the screen's request id, so a retried request makes no second page; crm_web_draft_links
    * (written with the request row) says whom it is for, and the site takes one customer's page at a time (flow.request -
    * the web keeps one CRM draft per site in review). Without the MQ /studio settings: refused with what to set up. Only

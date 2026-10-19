@@ -76,7 +76,7 @@ const DONE_PAGE: Readonly<Record<string, string>> = {
   "released-unsent": "승인했습니다 — 웹이 고객 페이지 사이트의 이 고객 전용 주소로 배포했습니다(자동 게시 없음). draft.released 는 아직 MQ 로 보내지 못해 g9-crm-studio 서비스가 다시 보냅니다",
 };
 
-const KOLON_NOTE = "경매장 사진과 출품 정보는 이 화면의 승인을 거친 웹페이지와 CRM 1:1 발송으로만 밖으로 나갑니다(2026-10-12 결정). 사진 폴더 요청은 K Car · 오토벨 회차만 — KOLON 폴더는 요청할 수 없습니다(STUDIO · 수집기가 거절, 약관 제14조). 화면의 [사진 페이지 요청](VIS)에는 KOLON 차량도 들어갑니다(2026-10-19 결정). 번호판 가림이 '필수'(웹 설정 기본)면 가림이 확인되지 않은 사진은 시안에서 빠집니다. 낙찰가 · 시작가 원값 · 평가점은 시안에 들어가지 않습니다.";
+const KOLON_NOTE = "경매장 사진과 출품 정보는 이 화면의 승인을 거친 웹페이지와 CRM 1:1 발송으로만 밖으로 나갑니다(2026-10-12 결정). KOLON 도 들어갑니다 — 사진 폴더 요청(KOLON 회차 폴더) · 화면의 [사진 페이지 요청](VIS) · CRM 1:1 차량 제시 모두(2026-10-19 결정: KOLON 사진 포함이 기본, 약관 제14조는 상업적 재사용 금지 — 차량 판매 목적 배포와는 무관). 번호판 가림이 '필수'(웹 설정 기본)면 가림이 확인되지 않은 사진은 시안에서 빠집니다. 낙찰가 · 시작가 원값 · 평가점은 시안에 들어가지 않습니다.";
 
 const CSS = `${ADMIN_CSS}
 .status { display:inline-block; padding:1px 8px; border-radius:9px; border:1px solid var(--line); font-size:13px; white-space:nowrap; }
@@ -183,7 +183,7 @@ export function renderWebDrafts(p: WebDraftsPageInput): string {
   const form = p.canRequest
     ? `<form method="post" action="${esc(WEB_DRAFT_PATHS.request)}">
     <input type="hidden" name="csrf" value="${esc(p.csrf)}">
-    <label>사진 폴더 (수집기 버킷 경로, K Car · 오토벨 회차 폴더 — 예: photos/2026-10-06/글로비스_1135/ · 앞의 g9-g9auto-data/ 는 붙여도 됨)
+    <label>사진 폴더 (수집기 버킷 경로, K Car · 오토벨 · KOLON 회차 폴더 — 예: photos/2026-10-06/글로비스_1135/ · 앞의 g9-g9auto-data/ 는 붙여도 됨)
       <input name="photo_prefix" maxlength="120" value="${esc(f.photo_prefix)}" placeholder="photos/2026-10-06/글로비스_1135/" autocomplete="off">
     </label>
     <label>또는 재고번호 (VIS 8자리, 쉼표 · 띄어쓰기로 ${MAX_STOCK_IDS}개까지)

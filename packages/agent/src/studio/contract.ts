@@ -106,12 +106,12 @@ export const FULL_VIN = /(?<![A-Z0-9])[A-HJ-NPR-Z0-9]{17}(?![A-Z0-9])/;
 /** FULL_VIN in either case (a lower-case VIN in a folder name or a failure code is still a VIN). */
 export const FULL_VIN_I = new RegExp(FULL_VIN.source, "i");
 /**
- * A KOLON round folder (KOLON · 코오롱 · 오토허브). A photo folder request (the admin screen · `crm studio request`, the
- * promo site's drafts) stays K Car · 오토벨 only - STUDIO and the collector read a folder of those two houses (terms art.
- * 14 as they read it, 2026-09-27), so the CRM refuses a KOLON folder before the request. Customer photo pages (VIS
- * requests from the screen) take KOLON vehicles too since kit 0.12.3 (owner 2026-10-19: "K Car · 오토벨 · KOLON 모두
- * 포함"). CRM 1:1 vehicle proposals (METHOD 3) still leave KOLON lots out (v6/targeting.ts KOLON_ONLY, v6/approvals.ts
- * KolonLotError - PRD §3 D27 ⑧: the owner's answer covers photo pages only).
+ * A KOLON round folder (KOLON · 코오롱 · 오토허브). KOLON photos are the default since kit 0.12.4 (owner 2026-10-19:
+ * "KOLON 사진 포함=기본 값" - the KOLON clause forbids commercial reuse, not distribution to sell the car): a photo
+ * folder request (the admin screen · `crm studio request`, the promo site's drafts) takes a KOLON round folder like a
+ * K Car · 오토벨 one - STUDIO and the collector decide on their side (until 0.12.3 the CRM refused it, terms art. 14 as
+ * read 2026-09-27). Customer photo pages (VIS requests from the screen) take KOLON vehicles since kit 0.12.3, and CRM
+ * 1:1 vehicle proposals (METHOD 3) since kit 0.12.4 ("1:1 제시도 KOLON 포함" - v6/targeting.ts, v6/approvals.ts).
  */
 export const KOLON_RE = /kolon|코오롱|오토허브|autohub/iu;
 /** The collector's bucket: the owner may name a folder with it in front (g9-g9auto-data/photos/…, gs://…). */
@@ -138,7 +138,7 @@ export const MAX_EXTRACT_PHOTOS = 300;
 
 /**
  * The auction house of a round folder as the collector reads it (AUTO AUCTION ANALYSIS collector/src/crm/studio_feed.ts
- * siteOfRound): KOLON anywhere in the name first, then the company part before the last "_". Null = not K Car / 오토벨.
+ * siteOfRound): KOLON anywhere in the name first, then the company part before the last "_". Null = not K Car / 오토벨 / KOLON.
  */
 export function houseOfRound(round: string): "kcar" | "glovis" | "kolon" | null {
   const t = round.normalize("NFC").trim();
@@ -177,8 +177,8 @@ const isDay = (s: string): boolean => {
 
 /**
  * A reference value as the contract allows it (exactly one of photoPrefix · stockIds), with the reason in Korean when
- * it is not. Stricter than the collector's check: a KOLON round folder, and a folder whose house the collector would
- * not map to K Car or 오토벨 (it would come back excluded as "unmapped"), are refused here already.
+ * it is not. Stricter than the collector's check: a folder whose house the collector would not map to K Car, 오토벨 or
+ * KOLON (it would come back excluded as "unmapped") is refused here already. A KOLON round folder goes (kit 0.12.4).
  */
 export function checkRef(raw: unknown): RefCheck {
   const r = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
@@ -196,10 +196,8 @@ export function checkRef(raw: unknown): RefCheck {
       return { ok: false, error: "사진 폴더 이름에 쓸 수 없는 글자가 있습니다" };
     }
     if (PLATE_LIKE.test(round) || FULL_VIN_I.test(round)) return { ok: false, error: "사진 폴더 이름에 차량번호 · 차대번호 모양이 있습니다" };
-    const house = houseOfRound(round);
-    // a folder request only: KOLON vehicles go into a customer's page by VIS (kit 0.12.3)
-    if (house === "kolon") return { ok: false, error: "KOLON 회차 폴더는 요청할 수 없습니다 — 사진 폴더 요청은 K Car · 오토벨 회차만 (STUDIO · 수집기가 KOLON 폴더를 거절 — 약관 제14조 · 2026-09-27). KOLON 차량은 화면의 [사진 페이지 요청](VIS)으로" };
-    if (!house) return { ok: false, error: "K Car · 오토벨 회차 폴더만 요청할 수 있습니다 (예: 글로비스_1135 · 케이카_1004 — 수집기가 경매장을 알아보는 이름)" };
+    // K Car · 오토벨 · KOLON round folders (KOLON photos = the default since kit 0.12.4, owner 2026-10-19)
+    if (!houseOfRound(round)) return { ok: false, error: "K Car · 오토벨 · KOLON 회차 폴더만 요청할 수 있습니다 (예: 글로비스_1135 · 케이카_1004 · KOLON_1396 — 수집기가 경매장을 알아보는 이름)" };
     return { ok: true, ref: { photoPrefix: p } };
   }
   const s = r.stockIds;

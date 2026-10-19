@@ -42,7 +42,8 @@ export const QUEUE_LABELS: Readonly<Record<SalesReason, string>> = {
   BELOW_THRESHOLD: "검색 점수 기준을 넘는 차량 없음 → 영업 담당자 (FR-6.4)",
   NO_MATCH: "조건에 맞는 차량 없음 → 영업 담당자 (FR-6.4)",
   OPTED_OUT: "문의 뒤 수신 거부 → 보내지 않음, 영업 담당자 확인",
-  KOLON_ONLY: "추천이 KOLON 출품뿐 → 보내지 않음 (KOLON 사진 · 출품 정보는 밖으로 안 나감, 약관 제14조), 영업 담당자 확인",
+  // given until kit 0.12.3 only; since 0.12.4 KOLON lots go out like the others (owner 2026-10-19) - kept for the searches stored before
+  KOLON_ONLY: "추천이 KOLON 출품뿐이라 보내지 않았던 검색 (키트 0.12.3 까지 — 0.12.4 부터 KOLON 도 1:1 제시에 들어감, 2026-10-19 결정) → 다시 검색하면 발송 계획이 만들어짐, 영업 담당자 확인",
 };
 
 export interface SearchHitRow {

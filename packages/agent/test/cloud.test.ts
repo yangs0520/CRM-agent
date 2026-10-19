@@ -538,23 +538,33 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     expect(gcs.objects.has("requests/reqLost00001.json")).toBe(false);
   });
 
-  it("a stored search whose picks are all KOLON lots says nothing goes out (KOLON_ONLY, PRD §3 D27 ⑧) - the picks stay listed for the internal screen", async () => {
+  it("KOLON picks read like any other since kit 0.12.4 (추천 N대); a search stored by 0.12.3 with KOLON_ONLY still reads - what it was and that a new search sends", async () => {
     await seed();
     const crm = new CrmRepository(db);
     const KOLON = "kolon|1396|ANSEONG|A|1004";
-    await crm.upsertInquiry({ inquiry_id: "QK", customer_id: "C1", created_at: "2026-10-11T03:00:00Z", text: "Carnival 2021", source: "whatsapp" });
-    // METHOD 3 as targeting stores it: the KOLON pick in lots, the customer to sales with KOLON_ONLY, no dispatch
+    for (const id of ["QK", "QK2"]) await crm.upsertInquiry({ inquiry_id: id, customer_id: "C1", created_at: "2026-10-11T03:00:00Z", text: "Carnival 2021", source: "whatsapp" });
+    // METHOD 3 as kit 0.12.3 stored it: the KOLON pick in lots, the customer to sales with KOLON_ONLY, no dispatch
     await crm.saveSearch({
       search_id: "SK", inquiry_id: "QK", customer_id: "C1", release_id: "r1", created_at: "2026-10-11T03:01:00Z", mode: "model", anything_basis: null, request: {},
       lots: [{ lot_key: KOLON, vis: null, reasons: [] }], excluded: [], relaxed: false, queued_for_sales: [{ customer_id: "C1", reason: "KOLON_ONLY" }],
+    } as never);
+    // and as 0.12.4 stores it: the KOLON pick goes out (a dispatch plan), nobody to sales
+    await crm.saveSearch({
+      search_id: "SK2", inquiry_id: "QK2", customer_id: "C1", release_id: "r1", created_at: "2026-10-11T03:02:00Z", mode: "model", anything_basis: null, request: {},
+      lots: [{ lot_key: KOLON, vis: null, reasons: [] }], excluded: [], relaxed: false, queued_for_sales: [],
     } as never);
     await withAaa(null).runOnce();
     const list = inquiries();
     const qk = list.inquiries.find((e) => e.id === "QK")!;
     expect(qk.search).toMatchObject({ backend: "mq", picks: 1, outcome: `${QUEUE_LABELS.KOLON_ONLY} — 추천 1대는 내부 확인용` });
-    expect(qk.search.outcome).toContain("보내지 않음");
+    expect(qk.search.outcome).toContain("키트 0.12.3 까지");
+    expect(qk.search.outcome).toContain("0.12.4 부터 KOLON 도 1:1 제시에 들어감");
+    expect(qk.search.outcome).not.toContain("약관");
     expect(qk.search.hits).toMatchObject([{ house: expect.stringMatching(/^KOLON/), picked: true }]);
-    // a K Car pick still reads 추천 N대
+    const qk2 = list.inquiries.find((e) => e.id === "QK2")!;
+    expect(qk2.search).toMatchObject({ picks: 1, outcome: "추천 1대" });
+    expect(qk2.search.hits).toMatchObject([{ house: expect.stringMatching(/^KOLON/), picked: true }]);
+    // a K Car pick reads 추천 N대 as before
     expect(list.inquiries.find((e) => e.id === "Q1")!.search.outcome).toBe("추천 1대");
   });
 

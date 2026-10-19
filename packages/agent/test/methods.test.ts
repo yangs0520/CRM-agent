@@ -203,7 +203,7 @@ describe("METHOD 3 - targeting through X2/X3", () => {
     expect(r.queued_for_sales.every((x) => x.reason === "CHANNEL_NOT_REGISTERED" || x.reason === "OUTSIDE_WINDOW")).toBe(true);
   });
 
-  it("never puts a KOLON lot in a dispatch plan (PRD §3 D27): K Car · 오토벨 picks go out, KOLON only -> sales KOLON_ONLY", async () => {
+  it("puts KOLON lots in dispatch plans like the others (kit 0.12.4, owner 2026-10-19 '1:1 제시도 KOLON 포함'): mixed and KOLON-only picks go out at the same offer price, KOLON_ONLY is no longer given", async () => {
     const { w, ctx } = await ctxFor();
     const q = inquiry({ text: "Kia Sorento 2019", makes: ["kia"], models: ["sorento"] });
     const base = await target(q, ctx, { search: w.search, embedder: w.embedder }, NOW, cfg);
@@ -219,18 +219,66 @@ describe("METHOD 3 - targeting through X2/X3", () => {
       },
     });
     const mixed = await target(q, ctx, { search: asKolon((k) => k === picks[0]), embedder: w.embedder }, NOW, cfg);
-    // the internal picks keep it (purchase review), the customer plans do not
-    expect(mixed.lots.map((l) => l.lot_key)).toContain(kolonKey(picks[0]!));
-    expect(mixed.dispatches.length).toBeGreaterThan(0);
-    for (const d of mixed.dispatches) {
-      expect(d.lot_keys).toHaveLength(mixed.lots.length - 1);
-      expect(d.lot_keys.some((k) => k.startsWith("kolon|"))).toBe(false);
-      expect(d.items.some((i) => i.lot_key.startsWith("kolon|"))).toBe(false);
+    const kolon = kolonKey(picks[0]!);
+    expect(mixed.lots.map((l) => l.lot_key)).toContain(kolon);
+    // the KOLON pick is priced by the same rule as before it was KOLON (its X3 price is unchanged)
+    expect(mixed.lots.find((l) => l.lot_key === kolon)!.offer_price).toBe(base.lots[0]!.offer_price);
+    expect(mixed.dispatches.length).toBe(base.dispatches.length);
+    for (const [i, d] of mixed.dispatches.entries()) {
+      expect(d.lot_keys).toHaveLength(mixed.lots.length);
+      expect(d.lot_keys).toContain(kolon);
+      const item = d.items.find((it) => it.lot_key === kolon)!;
+      const before = base.dispatches[i]!.items.find((it) => it.lot_key === picks[0])!;
+      expect(item.offer_price).not.toBeNull();
+      expect([item.offer_price, item.currency]).toEqual([before.offer_price, before.currency]);
     }
+    expect(mixed.queued_for_sales.map((x) => x.reason)).not.toContain("KOLON_ONLY");
     const only = await target(q, ctx, { search: asKolon(() => true), embedder: w.embedder }, NOW, cfg);
-    expect(only.lots.length).toBeGreaterThan(0);
-    expect(only.dispatches).toEqual([]);
-    expect(only.queued_for_sales).toEqual([{ customer_id: "C002", reason: "KOLON_ONLY" }]);
+    expect(only.lots.length).toBe(base.lots.length);
+    expect(only.dispatches.length).toBe(base.dispatches.length);
+    for (const d of only.dispatches) {
+      expect(d.lot_keys.length).toBeGreaterThan(0);
+      expect(d.lot_keys.every((k) => k.startsWith("kolon|"))).toBe(true);
+      expect(d.items.every((it) => typeof it.offer_price === "number" && it.offer_price > 0)).toBe(true);
+    }
+    expect(only.queued_for_sales.map((x) => x.reason)).not.toContain("KOLON_ONLY");
+  });
+
+  it("KOLON keeps hammer prices undisclosed (낙찰 여부만): a hammered KOLON lot without one is not offered (NO_APPLIED_PRICE) - no crash, no made-up price; won by others never", async () => {
+    const { w, ctx } = await ctxFor();
+    const q = inquiry({ text: "Kia Sorento 2019", makes: ["kia"], models: ["sorento"] });
+    const base = await target(q, ctx, { search: w.search, embedder: w.embedder }, NOW, cfg);
+    const picks = base.lots.map((l) => l.lot_key);
+    expect(picks.length).toBeGreaterThan(1);
+    const kolonKey = (k: string) => `kolon|1396|ANSEONG|A|${k}`;
+    const undisclosed = { result: "낙찰", hammer_manwon: null, hope_manwon: null, transaction_manwon: null, transaction_kind: null, estimate_manwon: null } as const;
+    // the first pick as a KOLON lot hammered with no price: G9's own win, nobody's yet, or someone else's
+    const cases = [
+      [{ ...undisclosed, status: "낙찰가", won_by_us: true }, "NO_APPLIED_PRICE"],
+      [{ ...undisclosed, status: "거래 가격 없음", won_by_us: true }, "NO_APPLIED_PRICE"],
+      [{ ...undisclosed, status: "거래 가격 없음", won_by_us: null }, "WON_BY_US_UNKNOWN"],
+      [{ ...undisclosed, status: "거래 가격 없음", won_by_us: false }, "NEVER_OFFERED"],
+    ] as const;
+    for (const [price, reason] of cases) {
+      const search = {
+        search: async (req: Parameters<typeof w.search.search>[0]) => {
+          const res = await w.search.search(req);
+          return { ...res, results: res.results.map((r) => (r.lot_key === picks[0] ? { ...r, lot_key: kolonKey(r.lot_key), price: { ...r.price!, ...price } } : r)) };
+        },
+      };
+      const r = await target(q, ctx, { search, embedder: w.embedder }, NOW, cfg);
+      const kolon = kolonKey(picks[0]!);
+      expect(r.excluded, reason).toContainEqual({ lot_key: kolon, reason });
+      expect(r.lots.map((l) => l.lot_key)).not.toContain(kolon);
+      expect(r.vehicles.map((v) => v.vehicle_id)).not.toContain(kolon);
+      // the other picks still go out
+      expect(r.lots.map((l) => l.lot_key)).toEqual(expect.arrayContaining(picks.slice(1)));
+      expect(r.dispatches.length).toBeGreaterThan(0);
+      for (const d of r.dispatches) {
+        expect(d.lot_keys).not.toContain(kolon);
+        expect(d.items.every((it) => typeof it.offer_price === "number" && it.offer_price > 0)).toBe(true);
+      }
+    }
   });
 
   it("plans dispatches waiting for approval, per recipient and quote currency", async () => {

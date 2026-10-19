@@ -254,7 +254,8 @@ const outcomeOf = (r: Pick<TargetingResult, "queued_for_sales" | "lots" | "relax
   const q = r.queued_for_sales.find((x) => searchReasons.includes(x.reason));
   if (q) return QUEUE_LABELS[q.reason] ?? q.reason;
   const relaxed = r.relaxed ? " (조건을 모두 만족하는 차가 없어 완화 — 내부 확인용)" : "";
-  // every pick is a KOLON lot: they stay in lots for the internal screens, nothing goes to the customer (PRD §3 D27 ⑧)
+  // a search stored by kit 0.12.3 or before whose picks were all KOLON lots: nothing went to the customer then (PRD §3
+  // D27 ⑧); since 0.12.4 KOLON lots go out like the others (owner 2026-10-19), so a new search makes the plans
   if (r.lots.length && r.queued_for_sales.some((x) => x.reason === "KOLON_ONLY")) return `${QUEUE_LABELS.KOLON_ONLY} — 추천 ${r.lots.length}대는 내부 확인용${relaxed}`;
   return r.lots.length ? `추천 ${r.lots.length}대${relaxed}` : null;
 };

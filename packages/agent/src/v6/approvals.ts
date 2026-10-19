@@ -30,14 +30,13 @@
  * that carries G9's account is approved only with `confirmAccount` (the screen's "입금 계좌 = G9 계좌 확인" and the
  * admin page's checkbox); refusals are DraftGateError.
  *
- * A plan that carries a KOLON lot cannot be approved: KOLON photos and listings never go out (PRD §3 D27; METHOD 3 no
- * longer puts them in a plan, this stops plans stored before that).
+ * A plan that carries a KOLON lot is approved like any other since kit 0.12.4 (owner 2026-10-19: "1:1 제시도 KOLON
+ * 포함"); until 0.12.3 it was refused (KolonLotError, PRD §3 D27 ⑧).
  */
 import { buyerProposalWithdrawn, ACCOUNT_CONFIRM_REQUIRED, BUYER_PROPOSAL_WITHDRAWN, draftGates, DraftGateError, isProposalDraft, PROPOSAL_WITHDRAWN, proposalWithdrawn } from "../messages/gates.js";
 import type { Queryable } from "../storage/db.js";
 import { CrmRepository, DispatchStateError, type DispatchRow, type OutboxMessage } from "../storage/repository.js";
 import { tgSendEnabledFromEnv } from "../telegram/config.js";
-import { isKolonLot } from "./lots.js";
 import { consentBlocks } from "./targeting.js";
 
 /** data.source of the dispatches the web release hand-off plans (web/handoff.ts). */
@@ -95,14 +94,6 @@ export class ConsentWithdrawnError extends Error {
   override name = "ConsentWithdrawnError";
 }
 
-/**
- * The plan carries a KOLON lot: reject it instead. A ConsentWithdrawnError for its callers (the admin screen, the
- * Apps Script bridge and the web hand-off show or act on it the same way: no approval, a reason in Korean).
- */
-export class KolonLotError extends ConsentWithdrawnError {
-  override name = "KolonLotError";
-}
-
 /** The dispatch's channel cannot send on this VM (Telegram while TG_SEND_ENABLED is false): reject it, or turn sending on. */
 export class SendUnavailableError extends Error {
   override name = "SendUnavailableError";
@@ -152,10 +143,6 @@ export class DispatchApprovals {
     // a Telegram dispatch approved while sending is off would wait for a sender that does not run
     if (row?.status === "pending_approval" && isTelegram(row) && !this.telegramSend) throw new SendUnavailableError(TG_SEND_REFUSED);
     const recipients = Array.isArray(row?.recipient_ids) ? row.recipient_ids.map(String) : [];
-    // a plan that carries a KOLON lot never goes out (PRD §3 D27), whatever else is true of it
-    if (row?.status === "pending_approval" && Array.isArray(row.lot_keys) && row.lot_keys.some((k) => isKolonLot(String(k)))) {
-      throw new KolonLotError("KOLON 출품이 든 발송입니다 — KOLON 사진 · 출품 정보는 밖으로 내보내지 않습니다(약관 제14조). 승인할 수 없습니다. 반려하세요");
-    }
     // the inquiry behind a vehicle proposal (none for a screen draft, a web release or an inquiry id that does not resolve)
     const inquiry = row?.status === "pending_approval" && row.kind !== "draft" && typeof row.inquiry_id === "string" ? await this.repo.getInquiry(row.inquiry_id) : null;
     if (row?.status === "pending_approval" && row.kind === "draft") {

@@ -251,7 +251,7 @@ commands:
                                   웹 시안 요청 (PRD §3 D27): a crm_web_drafts row and draft.request on MQ /studio
                                   (CRM_STUDIO_AMQP_URL, else CRM_AMQP_URL with vhost /studio; CRM_AMQP_CA) - reference
                                   values only (photos/<day>/<house_round>/ or VIS; a leading gs:// or g9-g9auto-data/
-                                  is dropped, a missing final / added); K Car · 오토벨 folders only, KOLON refused; exit 1
+                                  is dropped, a missing final / added); K Car · 오토벨 · KOLON folders only; exit 1
                                   when the broker did not confirm (g9-crm-studio sends it again); CRM_STUDIO_ENABLED=0
                                   switches the CRM's sending on /studio off in each process that reads it (here, the
                                   admin screen, cloud-sync)

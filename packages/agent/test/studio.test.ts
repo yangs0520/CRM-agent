@@ -111,9 +111,13 @@ const msg = (type: string, body: unknown, props: Record<string, unknown> = {}) =
 // ------------------------------------------------------------------ contract
 
 describe("contract g9-studio/1", () => {
-  it("reference values: a K Car / 오토벨 photo folder or 1-50 unique VIS - KOLON, plate and VIN shapes, bad days and paths refused", () => {
+  it("reference values: a K Car / 오토벨 / KOLON photo folder (KOLON since kit 0.12.4) or 1-50 unique VIS - plate and VIN shapes, unknown houses, bad days and paths refused", () => {
     expect(checkRef({ photoPrefix: GLOVIS })).toEqual({ ok: true, ref: { photoPrefix: GLOVIS } });
     expect(checkRef({ photoPrefix: KCAR.normalize("NFD") })).toEqual({ ok: true, ref: { photoPrefix: KCAR } });
+    // KOLON round folders go like the others (owner 2026-10-19: "KOLON 사진 포함=기본 값") - STUDIO and the collector decide
+    for (const p of ["photos/2026-10-06/KOLON_1396/", "photos/2026-10-06/코오롱_1395/", "photos/2026-10-06/오토허브_1/"]) {
+      expect(checkRef({ photoPrefix: p }), p).toEqual({ ok: true, ref: { photoPrefix: p } });
+    }
     expect(checkRef({ stockIds: VIS })).toEqual({ ok: true, ref: { stockIds: VIS } });
     expect(splitStockIds(" pa000001, PA000002;mu123456 ")).toEqual(VIS);
     const refused: Array<[unknown, string]> = [
@@ -130,11 +134,8 @@ describe("contract g9-studio/1", () => {
       [{ photoPrefix: `photos/2026-10-06/${PLATE}/` }, "차량번호"],
       [{ photoPrefix: `photos/2026-10-06/${FULL_VIN}/` }, "차대번호"],
       [{ photoPrefix: `photos/2026-10-06/${FULL_VIN.toLowerCase()}/` }, "차대번호"],
-      [{ photoPrefix: "photos/2026-10-06/x_1/" }, "K Car · 오토벨 회차 폴더만"],
-      [{ photoPrefix: "photos/2026-10-06/삼성_7/" }, "K Car · 오토벨 회차 폴더만"],
-      [{ photoPrefix: "photos/2026-10-06/KOLON_1396/" }, "KOLON"],
-      [{ photoPrefix: "photos/2026-10-06/코오롱_1395/" }, "KOLON"],
-      [{ photoPrefix: "photos/2026-10-06/오토허브_1/" }, "KOLON"],
+      [{ photoPrefix: "photos/2026-10-06/x_1/" }, "K Car · 오토벨 · KOLON 회차 폴더만"],
+      [{ photoPrefix: "photos/2026-10-06/삼성_7/" }, "K Car · 오토벨 · KOLON 회차 폴더만"],
       [{ stockIds: [] }, "하나 이상"],
       [{ stockIds: Array.from({ length: 51 }, (_, i) => `PA${String(i).padStart(6, "0")}`) }, "50개까지"],
       [{ stockIds: ["PA00000I"] }, "VIS 8자리"],
@@ -202,7 +203,8 @@ describe("contract g9-studio/1", () => {
     });
     expect(() => draftRequestBody("ABC", "manual", { photoPrefix: GLOVIS }, at)).toThrow(RangeError);
     expect(() => draftRequestBody(id, "whim" as "manual", { photoPrefix: GLOVIS }, at)).toThrow(RangeError);
-    expect(() => draftRequestBody(id, "manual", { photoPrefix: "photos/2026-10-06/KOLON_1/" }, at)).toThrow(/KOLON/);
+    expect(JSON.parse(draftRequestBody(id, "manual", { photoPrefix: "photos/2026-10-06/KOLON_1/" }, at).toString("utf8")).ref).toEqual({ photoPrefix: "photos/2026-10-06/KOLON_1/" });
+    expect(() => draftRequestBody(id, "manual", { photoPrefix: "photos/2026-10-06/x_1/" }, at)).toThrow(/K Car · 오토벨 · KOLON 회차 폴더만/);
     // who publishes what: the routing keys of the CRM's topic permission and of crm.studio's bindings (kit 0.12.3: the
     // photo types too; kit 0.12.4 sends photos.extract and reads photos.extracted - nothing is reserved any more)
     expect(STUDIO_TYPES.filter((t) => FROM_OF[t] === "crm")).toEqual(["draft.request", "draft.released", "photos.info", "photos.extract"]);
@@ -671,7 +673,7 @@ describe("the /studio client and the draft rows", () => {
     expect(broker.waiting("studio.in")).toHaveLength(1);
     expect(broker.waiting("aaa.studio")).toHaveLength(0);
     // bad input never reaches the broker
-    await expect(flow.request({ reason: "manual", ref: { photoPrefix: "photos/2026-10-06/KOLON_1396/" }, requestedBy: "kim" })).rejects.toThrow(/KOLON/);
+    await expect(flow.request({ reason: "manual", ref: { photoPrefix: "photos/2026-10-06/x_1/" }, requestedBy: "kim" })).rejects.toThrow(/회차 폴더만/);
     await expect(flow.request({ reason: "later", ref: { stockIds: VIS }, requestedBy: "kim" })).rejects.toThrow(/사유/);
     await expect(flow.request({ reason: "stock", ref: { stockIds: VIS }, requestedBy: " " })).rejects.toThrow(/요청자/);
     expect(broker.published.filter((x) => x.routingKey === "draft.request")).toHaveLength(1);
@@ -1410,20 +1412,17 @@ describe("admin screen: 웹 시안", () => {
   const csrfOf = (page: string) => /name="csrf" value="([^"]+)"/.exec(page)![1]!;
   const form = (o: Record<string, string>) => new URLSearchParams(o).toString();
 
-  it("requests a draft from the form (CSRF), refuses KOLON with the reason, lists and shows it", async () => {
+  it("requests a draft from the form (CSRF) - a KOLON round folder too since kit 0.12.4 - lists and shows it", async () => {
     let res = await call("GET", "/web-drafts");
     expect(res.status).toBe(200);
     expect(res.text).toContain("시안 만들기 요청");
-    // kit 0.12.3: a KOLON photo folder is still refused here; the screen's VIS photo pages take KOLON cars
-    expect(res.text).toContain("KOLON 폴더는 요청할 수 없습니다");
-    expect(res.text).toContain("[사진 페이지 요청](VIS)에는 KOLON 차량도 들어갑니다");
+    // kit 0.12.4 (owner 2026-10-19 "KOLON 사진 포함=기본 값"): KOLON folders, VIS photo pages and 1:1 proposals all take KOLON
+    expect(res.text).not.toContain("KOLON 폴더는 요청할 수 없습니다");
+    expect(res.text).toContain("사진 폴더 요청(KOLON 회차 폴더) · 화면의 [사진 페이지 요청](VIS) · CRM 1:1 차량 제시 모두");
+    expect(res.text).toContain("K Car · 오토벨 · KOLON 회차 폴더 — 예:");
     expect(res.text).toContain('href="/web-drafts" class="on" aria-current="page">웹 시안');
     const token = csrfOf(res.text);
     expect((await call("POST", "/web-drafts/request", form({ photo_prefix: GLOVIS, reason: "manual", by: "kim" }))).status).toBe(403);
-    res = await call("POST", "/web-drafts/request", form({ csrf: token, photo_prefix: "photos/2026-10-06/KOLON_1396/", reason: "manual", by: "kim" }));
-    expect(res.status).toBe(400);
-    expect(res.text).toContain("KOLON 회차 폴더는 요청할 수 없습니다 — 사진 폴더 요청은 K Car · 오토벨 회차만");
-    expect(res.text).toContain('value="photos/2026-10-06/KOLON_1396/"');
     res = await call("POST", "/web-drafts/request", form({ csrf: token, photo_prefix: GLOVIS, stock_ids: "PA000001", reason: "manual", by: "kim" }));
     expect(res.status).toBe(400);
     res = await call("POST", "/web-drafts/request", form({ csrf: token, stock_ids: "pa000001 PA000002", reason: "stock", by: "kim" }));
@@ -1438,14 +1437,18 @@ describe("admin screen: 웹 시안", () => {
     res = await call("GET", "/web-drafts");
     expect(res.text).toContain(`/web-drafts/${id}`);
     expect((await call("GET", `/web-drafts/${newRequestId()}`)).status).toBe(404);
-    // the folder as the owner wrote it in answer ③ (bucket name in front, no final /) is taken; a house the collector
-    // would not map to K Car / 오토벨 is not
+    // the folder as the owner wrote it in answer ③ (bucket name in front, no final /) is taken, a KOLON round folder too;
+    // a house the collector would not map to K Car / 오토벨 / KOLON is not
     res = await call("POST", "/web-drafts/request", form({ csrf: token, photo_prefix: "g9-g9auto-data/photos/2026-10-06/글로비스_1135", reason: "manual", by: "kim" }));
     expect(res.status).toBe(303);
     expect(s.broker.waiting("studio.in").at(-1)).toMatchObject({ type: "draft.request", ref: { photoPrefix: GLOVIS } });
+    res = await call("POST", "/web-drafts/request", form({ csrf: token, photo_prefix: "photos/2026-10-06/KOLON_1396", reason: "manual", by: "kim" }));
+    expect(res.status).toBe(303);
+    expect(s.broker.waiting("studio.in").at(-1)).toMatchObject({ type: "draft.request", ref: { photoPrefix: "photos/2026-10-06/KOLON_1396/" } });
     res = await call("POST", "/web-drafts/request", form({ csrf: token, photo_prefix: "photos/2026-10-06/x_1/", reason: "manual", by: "kim" }));
     expect(res.status).toBe(400);
-    expect(res.text).toContain("K Car · 오토벨 회차 폴더만 요청할 수 있습니다");
+    expect(res.text).toContain("K Car · 오토벨 · KOLON 회차 폴더만 요청할 수 있습니다");
+    expect(res.text).toContain('value="photos/2026-10-06/x_1/"');
   });
 
   it("shows a ready draft with its preview and counts, approves it with the e-mail and key, and never shows the key", async () => {
@@ -2056,8 +2059,9 @@ describe("crm studio and the Apps Script path", () => {
       expect(err.at(-1)).toContain("MQ CA 인증서를 읽지 못했습니다");
       writeFileSync(join(dir, "ca.pem"), "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n");
       const env2 = { ...env, CRM_AMQP_CA: join(dir, "ca.pem") };
-      expect(await main(["--pglite", join(dir, "db"), "studio", "request", "--photo-prefix", "photos/2026-10-06/KOLON_1396/"], env2)).toBe(2);
-      expect(err.at(-1)).toContain("KOLON 회차 폴더는 요청할 수 없습니다");
+      // a house the collector does not know (K Car · 오토벨 · KOLON - KOLON folders go since kit 0.12.4) is refused before MQ
+      expect(await main(["--pglite", join(dir, "db"), "studio", "request", "--photo-prefix", "photos/2026-10-06/x_1/"], env2)).toBe(2);
+      expect(err.at(-1)).toContain("K Car · 오토벨 · KOLON 회차 폴더만 요청할 수 있습니다");
       expect(await main(["--pglite", join(dir, "db"), "studio", "request", "--photo-prefix", GLOVIS], { ...env2, CRM_STUDIO_ENABLED: "0" })).toBe(2);
       expect(err.at(-1)).toContain("웹 시안 보내기가 꺼져 있습니다 (CRM_STUDIO_ENABLED=0)");
       expect(await main(["--pglite", join(dir, "db"), "studio", "request"], env2)).toBe(2);
