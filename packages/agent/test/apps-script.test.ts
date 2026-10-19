@@ -257,7 +257,8 @@ type ThumbSite = "kcar" | "glovis" | "kolon" | null;
 type ThumbPhotoState = "queued" | "ok" | "expired" | "pending" | "missing" | "failed" | "cap";
 interface ThumbJobVehicle {
   vis: string;
-  lots: Array<{ lot_no: number; site: ThumbSite; photos: number }>;
+  /** review F5: photos null - a lot X5 could not list (its count not known, a placeholder row for it). */
+  lots: Array<{ lot_no: number; site: ThumbSite; photos: number | null }>;
   shown: number;
   total: number;
   capped: boolean;
@@ -4391,7 +4392,11 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
   // review D2: no [사진 추출] advice where it cannot help (a car with no lot or no photo at all)
   const THUMB_NONE = "썸네일 없음 — 수집기에 이 차의 출품 사진이 없습니다";
   const THUMB_EXPIRED = "썸네일 보관 기간이 지났습니다 — [원본 받기]를 누르면 수집기가 최근 출품(출품 1)의 사진을 모두 추출합니다";
-  const THUMB_PENDING = "썸네일 준비 중 — 잠시 뒤 [썸네일 ▾]를 다시 누르세요";
+  // review F1b: the open car's [썸네일 ▴] only closes it (E7) - the advice to ask again says to close it first
+  const THUMB_PENDING = "썸네일 준비 중 — 잠시 뒤 닫고 [썸네일 ▾]를 다시 누르세요";
+  const THUMB_FAILED = "썸네일을 읽지 못했습니다 — 닫고 [썸네일 ▾]를 다시 누르세요";
+  const THUMB_CAP = "한 번에 받을 수 있는 양을 넘었습니다 — 닫고 [썸네일 ▾]를 다시 누르세요";
+  const THUMB_REQ_LIMIT = "썸네일 요청은 대화 상자를 한 번 열 때 5번까지입니다 — 대화 상자를 다시 여세요";
   const PICKS_UNSAVED = "고른 사진을 아직 저장하지 않았습니다 — [고른 사진 저장]이 끝난 뒤 요청하세요. 고른 사진 없이 요청하려면 [요청]을 한 번 더 누르세요";
   // review D14: ③ after a save that failed or was never answered
   const PICKS_SAVE_FAILED = "고른 사진 저장이 실패했습니다 — 다시 저장하거나, 고른 사진 없이 요청하려면 [요청]을 한 번 더 누르세요";
@@ -4939,7 +4944,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await dlg.locator('[data-thumb-status="RA000001"]').textContent()).toBe("썸네일 5장");
       // the reason for [원본 받기] only where it is: older lots only, a newest lot not read, no photo row
       expect(await why("RB000002").textContent()).toBe("최근 출품 사진 없음 — 이전 회차는 보기만");
-      expect(await why("RC000003").textContent()).toBe("썸네일을 읽지 못했습니다 — [썸네일 ▾]를 다시 누르세요");
+      expect(await why("RC000003").textContent()).toBe(THUMB_FAILED);
       expect(await why("RE000005").textContent()).toBe(THUMB_NONE);
       for (const vis of ["RB000002", "RC000003", "RE000005"]) expect(await allBtn(vis).isHidden()).toBe(true);
       for (const vis of cars) if (await allBtn(vis).isHidden()) expect(await why(vis).textContent()).not.toContain("[원본 받기]");
@@ -4975,7 +4980,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       gcs.put(`state/thumbs/${JOB_B}.json`, thumbJobFile(JOB_B, [qc]));
       putPacks(gcs, JOB_B, qc);
       doneWith(t2, `state/thumbs/${JOB_B}.json`);
-      await expect.poll(() => why("RC000003").textContent(), { timeout: 10_000 }).toBe("썸네일을 읽지 못했습니다 — [썸네일 ▾]를 다시 누르세요");
+      await expect.poll(() => why("RC000003").textContent(), { timeout: 10_000 }).toBe(THUMB_FAILED);
       expect(await thumbBtn(dlg, "RC000003").textContent()).toBe("썸네일 ▴");
       await thumbBtn(dlg, "RC000003").click();
       expect(await thumbBtn(dlg, "RC000003").textContent()).toBe("썸네일 ▾");
@@ -5013,6 +5018,126 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await why("RA000001").isHidden()).toBe(true);
       // the other car past its keeping still offers it, with its advice
       expect(await why("RD000004").textContent()).toBe(THUMB_EXPIRED);
+      expect(await dialogSafe(page)).toEqual({ xss: null, tags: 0, imgs: true });
+      expect(await noHorizontalScroll(page)).toBe(true);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.12.4 review F1 · F1b · F5: a closed car asks again only when it has no picks and its job failed, or its newest lot has nothing to show and is pending, failed or over the job's limit (said why), or it has no photo row - a newest lot with ok photos beside pending or failed ones just opens, a car with picks opens even from a failed job; the 5 requests are counted only when asking - past them a car with photo rows still opens, the limit said on it; the advice says to close first; a lot X5 could not list: '장수 모름'", async () => {
+    const st = kit012State();
+    const offer = st.approvals.pending.find((p) => p.dispatch_id === "dsp-0001")!;
+    const first = offer.items[0]!;
+    const cars = ["RF000001", "RG000002", "RH000003", "RJ000004", "RK000005", "RL000006"];
+    offer.items = cars.map((vis, i) => ({ ...first, no: i + 1, vis, house: `K Car · 1004회 · ${5001 + i}` }));
+    seed(gcs, { ...st, photo_info: photoInfoFile([], true, FIXTURE_NOW, null, THUMBS_ON), photo_picks: photoPicksFile() });
+    const { page, problems } = await open(390);
+    try {
+      await page.locator('article[data-dispatch="dsp-0001"] button[data-act="studio"]').click();
+      const dlg = photoDialog(page);
+      await expect.poll(() => kindReqs("STUDIO_PHOTOS").length, { timeout: 5000 }).toBe(1);
+      const r1 = kindReqs("STUDIO_PHOTOS")[0]!;
+      const twoLots = { lots: [{ site: "kcar" as const, photos: 0 }, { site: "kcar" as const, photos: 2 }] };
+      gcs.put("state/photo_info.json", photoInfoFile([photoAnswered(r1, cars.map((vis) => photoVehicle(vis, vis === "RJ000004" || vis === "RL000006" ? twoLots : { lots: [{ site: "kcar", photos: 6 }] })), [],
+        { thumbs_supported: true })], true, FIXTURE_NOW, null, THUMBS_ON));
+      answer(r1);
+      await thumbBtn(dlg, "RF000001").waitFor({ timeout: 8000 });
+      await thumbBtn(dlg, "RF000001").click();
+      await expect.poll(() => kindReqs("STUDIO_THUMBS").length, { timeout: 5000 }).toBe(1);
+      const t1 = kindReqs("STUDIO_THUMBS")[0]!;
+      // the VM (review E1): X5 counts 6 of RF's newest lot and keeps 4 so far - the other two pending; one of RG's not read
+      const rf = jobVehicle("RF000001", [{ site: "kcar", idx: range(1, 6) }], { states: { 5: "pending", 6: "pending" } });
+      const rg = jobVehicle("RG000002", [{ site: "kcar", idx: [1, 2, 3] }], { states: { 3: "failed" } });
+      // the request's other cars used up what one job takes: all of RH's newest lot 'cap'
+      const rh = jobVehicle("RH000003", [{ site: "kcar", idx: [1, 2, 3] }], { states: { 1: "cap", 2: "cap", 3: "cap" } });
+      // review F5: X5 could not list RJ's newest lot - one placeholder row, its count not known (photos null, out of total)
+      const rj0 = jobVehicle("RJ000004", [{ site: "kcar", idx: [1] }, { site: "kcar", idx: [2, 3] }], { states: { 1: "failed" } });
+      const rj: ThumbJobVehicle = { ...rj0, lots: rj0.lots.map((l) => (l.lot_no === 1 ? { ...l, photos: null } : l)), total: 2, capped: false };
+      const rk = jobVehicle("RK000005", [{ site: "kcar", idx: [1, 2] }], { states: { 1: "failed", 2: "failed" } });
+      // RL's newest lot still pending at the collector, an older lot shown
+      const rl = jobVehicle("RL000006", [{ site: "kcar", idx: [1, 2] }, { site: "kcar", idx: [3] }], { states: { 1: "pending", 2: "pending" } });
+      gcs.put(`state/thumbs/${JOB_A}.json`, thumbJobFile(JOB_A, [rf, rg, rh, rj, rk, rl]));
+      for (const v of [rf, rg, rh, rj, rk, rl]) putPacks(gcs, JOB_A, v);
+      doneWith(t1, `state/thumbs/${JOB_A}.json`);
+      await expect.poll(() => imgs(dlg, "RF000001"), { timeout: 10_000 }).toBe(4);
+      const why = (vis: string) => dlg.locator(`[data-thumb-why="${vis}"]`);
+      const status = (vis: string) => dlg.locator(`[data-thumb-status="${vis}"]`);
+      // F1b: why a newest lot has nothing to show - over the job's limit, not read, pending - each says to close first
+      expect(await why("RH000003").textContent()).toBe(THUMB_CAP);
+      expect(await why("RJ000004").textContent()).toBe(THUMB_FAILED);
+      expect(await why("RL000006").textContent()).toBe(THUMB_PENDING);
+      // F5: the lot X5 could not list - its count not known, never '0장' nor the one placeholder tile
+      expect(await grid(dlg, "RJ000004").locator(".thumb-lot-head").allTextContents()).toEqual(["출품 1 · K Car · 장수 모름", "출품 2 · K Car · 2장 · 이전 회차 — 보기만"]);
+
+      // F1: a newest lot with ok photos beside pending or failed ones just opens - RG (RF closes), RF again, RF closed and opened
+      await thumbBtn(dlg, "RG000002").click();
+      await expect.poll(() => imgs(dlg, "RG000002"), { timeout: 10_000 }).toBe(2);
+      expect(await tile(dlg, "RG000002", 3).textContent()).toBe("실패");
+      await thumbBtn(dlg, "RF000001").click();
+      await expect.poll(() => imgs(dlg, "RF000001"), { timeout: 10_000 }).toBe(4);
+      await thumbBtn(dlg, "RF000001").click();
+      await thumbBtn(dlg, "RF000001").click();
+      await expect.poll(() => imgs(dlg, "RF000001"), { timeout: 10_000 }).toBe(4);
+      expect(await tile(dlg, "RF000001", 5).textContent()).toBe("준비 중");
+      await page.waitForTimeout(300);
+      expect(kindReqs("STUDIO_THUMBS")).toHaveLength(1);
+
+      // RK's newest lot not read: asked again, alone; that job fails part way - RK's photos shown, one picked
+      await thumbBtn(dlg, "RK000005").click();
+      await expect.poll(() => kindReqs("STUDIO_THUMBS").length, { timeout: 5000 }).toBe(2);
+      const t2 = kindReqs("STUDIO_THUMBS")[1]!;
+      expect(t2.vis).toEqual(["RK000005"]);
+      const rk2 = jobVehicle("RK000005", [{ site: "kcar", idx: [1, 2] }]);
+      const X5_DOWN = "X5 에 연결하지 못했습니다 — 잠시 뒤 대화 상자를 다시 여세요";
+      gcs.put(`state/thumbs/${JOB_B}.json`, thumbJobFile(JOB_B, [rk2], { state: "failed", error: X5_DOWN }));
+      putPacks(gcs, JOB_B, rk2);
+      doneWith(t2, `state/thumbs/${JOB_B}.json`);
+      await expect.poll(() => imgs(dlg, "RK000005"), { timeout: 10_000 }).toBe(2);
+      await tile(dlg, "RK000005", 2).click();
+      // F1 (review E7-2): closed (RF opens) and opened again - a car with picks never asks again, even from a failed job
+      await thumbBtn(dlg, "RF000001").click();
+      await thumbBtn(dlg, "RK000005").click();
+      await expect.poll(() => imgs(dlg, "RK000005"), { timeout: 10_000 }).toBe(2);
+      await page.waitForTimeout(300);
+      expect(kindReqs("STUDIO_THUMBS")).toHaveLength(2);
+      expect(await picked(dlg, "RK000005")).toEqual({ order: [2], cover: [2] });
+      expect(await dlg.locator('[data-pick-count="RK000005"]').textContent()).toBe("고른 사진 1/24장");
+
+      // F1 (review E7-3): a newest lot all over the job's limit asks again, alone - fetched within what one job takes
+      await thumbBtn(dlg, "RH000003").click();
+      await expect.poll(() => kindReqs("STUDIO_THUMBS").length, { timeout: 5000 }).toBe(3);
+      const t3 = kindReqs("STUDIO_THUMBS")[2]!;
+      expect(t3.vis).toEqual(["RH000003"]);
+      const rh2 = jobVehicle("RH000003", [{ site: "kcar", idx: [1, 2, 3] }]);
+      gcs.put(`state/thumbs/${JOB_C}.json`, thumbJobFile(JOB_C, [rh2]));
+      putPacks(gcs, JOB_C, rh2);
+      doneWith(t3, `state/thumbs/${JOB_C}.json`);
+      await expect.poll(() => imgs(dlg, "RH000003"), { timeout: 10_000 }).toBe(3);
+      expect(await why("RH000003").isHidden()).toBe(true);
+
+      // two more, refused (RJ from its own button), then the 5 requests are used
+      for (const n of [4, 5]) {
+        if (n > 4) await thumbBtn(dlg, "RJ000004").click();
+        await thumbBtn(dlg, "RJ000004").click();
+        await expect.poll(() => kindReqs("STUDIO_THUMBS").length, { timeout: 5000 }).toBe(n);
+        answer(kindReqs("STUDIO_THUMBS")[n - 1]!, false, `거절 ${n}`);
+        await expect.poll(() => status("RJ000004").textContent(), { timeout: 5000 }).toBe(`실패: 거절 ${n}`);
+      }
+      // F1 (review E1 · X1): past the 5 requests a car that needs no new job opens as ever; one that would be asked again
+      // still opens its grid - its older lot's photo, its pending tiles - with the limit said on it
+      await thumbBtn(dlg, "RF000001").click();
+      await expect.poll(() => imgs(dlg, "RF000001"), { timeout: 10_000 }).toBe(4);
+      expect(await status("RF000001").textContent()).toBe("썸네일 4장");
+      await thumbBtn(dlg, "RL000006").click();
+      expect(await thumbBtn(dlg, "RL000006").textContent()).toBe("썸네일 ▴");
+      expect(await grid(dlg, "RL000006").isVisible()).toBe(true);
+      await expect.poll(() => imgs(dlg, "RL000006"), { timeout: 10_000 }).toBe(1);
+      expect(await grid(dlg, "RL000006").locator("button.thumb").allTextContents()).toEqual(["준비 중", "준비 중", ""]);
+      expect(await status("RL000006").textContent()).toBe(THUMB_REQ_LIMIT);
+      await page.waitForTimeout(300);
+      expect(kindReqs("STUDIO_THUMBS")).toHaveLength(5);
       expect(await dialogSafe(page)).toEqual({ xss: null, tags: 0, imgs: true });
       expect(await noHorizontalScroll(page)).toBe(true);
       expect(problems).toEqual([]);

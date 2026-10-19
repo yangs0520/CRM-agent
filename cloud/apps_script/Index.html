@@ -808,16 +808,21 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   var THUMBS_UNKNOWN = '썸네일 정보를 받지 못했습니다';
   var THUMBS_UNKNOWN_WHY = { 'too-large': '요청이 너무 큽니다', 'bad-ref': '수집기가 출품 · 사진을 찾지 못했습니다', internal: '수집기 내부 오류' };
   var THUMBS_UNKNOWN_NONE = '수집기 자료에 있는 차량이 없습니다';
-  // a closed car whose newest lot has photos still pending or failed (or that has none): its own [썸네일 ▾] asks again
-  // (review D2 · E7 - the open car's button only closes it); thumbnails past their keeping: [원본 받기] (D3), never asked
-  // again; never [사진 추출] advice for a car that has a lot
-  var THUMB_PENDING = '썸네일 준비 중 — 잠시 뒤 [썸네일 ▾]를 다시 누르세요';
+  // a closed car whose newest lot has nothing to show and is still pending, failed or over the job's limit (or that has no
+  // photo row): its own [썸네일 ▾] asks again (review D2 · E7 · F1 - the open car's [썸네일 ▴] only closes it, so the advice
+  // says to close it first); thumbnails past their keeping: [원본 받기] (D3), never asked again; never [사진 추출] advice
+  // for a car that has a lot
+  var THUMB_PENDING = '썸네일 준비 중 — 잠시 뒤 닫고 [썸네일 ▾]를 다시 누르세요';
   var THUMB_EXPIRED = '썸네일 보관 기간이 지났습니다 — [원본 받기]를 누르면 수집기가 최근 출품(출품 1)의 사진을 모두 추출합니다';
-  var THUMB_FAILED = '썸네일을 읽지 못했습니다 — [썸네일 ▾]를 다시 누르세요';
+  var THUMB_FAILED = '썸네일을 읽지 못했습니다 — 닫고 [썸네일 ▾]를 다시 누르세요';
+  // review F1b: the newest lot all 'cap' (the request's other cars used up what one job takes) - asked again, alone
+  var THUMB_CAP = '한 번에 받을 수 있는 양을 넘었습니다 — 닫고 [썸네일 ▾]를 다시 누르세요';
   var THUMB_NONE = '썸네일 없음 — 수집기에 이 차의 출품 사진이 없습니다';
   // review E6: photos of older lots only (shown only, review D4) - nothing of the newest lot to pick or to take whole
   var THUMB_OLD_ONLY = '최근 출품 사진 없음 — 이전 회차는 보기만';
   var THUMB_TILE = { queued: '받는 중', expired: '만료', pending: '준비 중', missing: '없음', failed: '실패', cap: '한도 넘음' };
+  // review F5: a lot X5 could not list (photos null in the job's file) - its count is not known, not 0
+  var THUMB_LOT_UNKNOWN = '장수 모름';
   // [원본 받기] (review D3): STUDIO_PICKS {vis, job, all: true} - the collector extracts every photo of the car's newest lot
   var PICK_ALL = '원본 받기';
   var PICK_ALL_HINT = '수집기가 이 차의 최근 출품(출품 1) 사진을 모두 추출합니다 — 저장되면 [요청]에 그 사진이 들어갑니다';
@@ -3780,30 +3785,39 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   /* a car's photos of its newest lot (출품 1) - the only lot that can be picked or taken whole (review D4) */
   function lotOne(b) { return arr(b.v && b.v.photos).filter(function (x) { return x && typeof x === 'object' && x.lot_no === 1; }); }
   /*
-   * a closed car its own [썸네일 ▾] asks again: its job can be (thumbRetry), or the job is done and a new one can show more -
-   * the car has no photo row at all, or some of its newest lot is still pending or failed (review D2 · E7: the VM fetches
-   * such a job again, never reuses it). Never for photos past their keeping or not there - that is [원본 받기] - nor for a
-   * done job's car with picks (asking again would let them go)
+   * a closed car its own [썸네일 ▾] asks again (review F1): never a car with picks (asking again would let them go - it
+   * opens, even from a failed job); its job can be (thumbRetry); or the job is done and a new one can show more - its
+   * newest lot has nothing to show (no photo ok or coming) and some of it is pending, failed or over the job's limit (cap),
+   * or the car has no photo row at all (review D2 · E7: the VM fetches such a job again, never reuses it). Never for a
+   * newest lot with photos to show (its pending · failed tiles stay as they are), nor for photos past their keeping or
+   * not there - that is [원본 받기]
    */
   function carRetry(b) {
     var J = b.job;
-    if (!J) return false;
+    if (!J || b.pick.idx.length) return false;
     if (thumbRetry(J)) return true;
-    if (!J.file || J.file.state !== 'done' || b.pick.idx.length) return false;
-    return !arr(b.v && b.v.photos).length || lotOne(b).some(function (x) { return x.state === 'pending' || x.state === 'failed'; });
+    if (!J.file || J.file.state !== 'done') return false;
+    if (!arr(b.v && b.v.photos).length) return true;
+    var s = lotOne(b).map(function (x) { return x.state; });
+    return s.indexOf('ok') < 0 && s.indexOf('queued') < 0 && s.some(function (x) { return x === 'pending' || x === 'failed' || x === 'cap'; });
   }
   /*
    * [썸네일 ▾]: the open car's [썸네일 ▴] only closes it (review E7); a closed car in a job opens (one car open at a time) -
    * one a new job can show more of (carRetry) is asked again; else STUDIO_THUMBS for it and up to 9 other ticked cars
    * with thumbnails, no job yet and no picks (review D15: a failed car is asked again only from its own button, its picks
-   * kept) - 5 requests per dialog
+   * kept) - 5 requests per dialog, counted only when asking: a car past them that has photo rows still opens, the limit
+   * said on it (review F1)
    */
   function thumbPress(b) {
     var st = UI.photo;
     if (!st || st.rows.indexOf(b) < 0) return;
     if (st.open === b.vis) { thumbOpen(st, null); return; }
     if (b.job && !carRetry(b)) { thumbOpen(st, b); return; }
-    if (st.jobs.length >= THUMB_REQ_MAX) { b.msg = THUMB_REQ_LIMIT; thumbRowPaint(st, b); return; }
+    if (st.jobs.length >= THUMB_REQ_MAX) {
+      b.msg = THUMB_REQ_LIMIT;
+      if (b.job && arr(b.v && b.v.photos).length) thumbOpen(st, b); else thumbRowPaint(st, b);
+      return;
+    }
     b.msg = '';
     var cars = [b].concat(st.rows.filter(function (x) { return x !== b && x.box.checked && x.thumbable && !x.job && !x.pick.idx.length && !x.pick.all; })).slice(0, THUMB_VIS_MAX);
     var m = UI.thumbSeq[st.dispatch] = (UI.thumbSeq[st.dispatch] || 0) + 1;
@@ -3867,11 +3881,12 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     });
   }
   function isIdx(n) { return num(n) !== null && Math.floor(n) === n && n >= 1 && n <= THUMB_IDX_MAX; }
-  /* '출품 1 · K Car · 24장' (and how many of them are shown, when the car's 48 cut the lot) */
+  /* '출품 1 · K Car · 24장' (and how many of them are shown, when the car's 48 cut the lot; '장수 모름' for a lot X5 could not list - review F5) */
   /* ... and an older lot (출품 2 …) is shown only (review D4: the collector's page takes the newest lot's photos) */
   function lotHead(l, no, shown) {
     var n = l ? num(l.photos) : null;
-    return '출품 ' + no + ' · ' + siteName(l && l.site) + ' · ' + (n !== null ? n : shown) + '장' + (n !== null && shown < n ? ' (' + shown + '장 표시)' : '') + (no > 1 ? ' · 이전 회차 — 보기만' : '');
+    var count = l && l.photos === null ? THUMB_LOT_UNKNOWN : (n !== null ? n : shown) + '장' + (n !== null && shown < n ? ' (' + shown + '장 표시)' : '');
+    return '출품 ' + no + ' · ' + siteName(l && l.site) + ' · ' + count + (no > 1 ? ' · 이전 회차 — 보기만' : '');
   }
   function thumbGroup(b, no) {
     var g = { head: h('div', { class: 'thumb-lot-head', 'data-thumb-lot-head': String(no) }), tiles: h('div', { class: 'thumb-tiles', 'data-thumb-tiles': String(no) }) };
@@ -4106,7 +4121,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   /*
    * why a car in a job shows no photo of its newest lot (출품 1 - review E6: older lots are shown only): past its keeping -
    * the whole lot or how many of it - said only where [원본 받기] is offered (once pressed, the car's save line says how it
-   * goes); still pending at the collector · failed · not there; only older lots; none at all
+   * goes); still pending at the collector · failed · over the job's limit (review F1b) · not there; only older lots; none at all
    */
   function thumbWhy(st, b) {
     var f = b.job.file, v = b.v;
@@ -4123,7 +4138,8 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     if (!s.length) return f.state === 'done' ? THUMB_OLD_ONLY : '';
     if (s.indexOf('ok') >= 0 || s.indexOf('queued') >= 0) return '';
     if (s.indexOf('pending') >= 0) return THUMB_PENDING;
-    return s.indexOf('failed') >= 0 ? THUMB_FAILED : '';
+    if (s.indexOf('failed') >= 0) return THUMB_FAILED;
+    return s.indexOf('cap') >= 0 ? THUMB_CAP : '';
   }
   /* ② the picks of the ticked cars, in the list's order: [{vis, job, idx (the order picked)}] - [원본 받기]: {vis, job, all: true} */
   function picksList(st) {
