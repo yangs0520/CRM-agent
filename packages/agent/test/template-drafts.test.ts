@@ -7,7 +7,10 @@
  * request ids, the link row, audience customer), T11 page links, the new state files (templates.json, web_pages.json)
  * and the card fields, and the VM admin page's account checkbox. Kit 0.12.3: STUDIO_PHOTOS through the bridge with a
  * stand-in publisher that answers photos.info as the collector would (a parsed photos.ready handed to the flow, as the
- * studio service does) and state/photo_info.json. Synthetic data only.
+ * studio service does) and state/photo_info.json. Kit 0.12.4: STUDIO_THUMBS · STUDIO_PICKS · STUDIO_REQUEST
+ * picks_request end to end - a stand-in collector answering photos.info with thumbs and photos.extract with
+ * photos.extracted, the thumbnail fetcher with a stand-in X5 source, state/thumbs/<job>.json and state/photo_picks.json.
+ * Synthetic data only.
  */
 import { createHash } from "node:crypto";
 import type { AddressInfo } from "node:net";
@@ -15,8 +18,38 @@ import { request as httpRequest, type Server } from "node:http";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startAdminServer } from "../src/admin/server.js";
 import { ACCOUNT_NOTE, FIRST_CONTACT_NOTE } from "../src/admin/approvals.js";
-import { ATTACHMENTS_REFUSED, checkRequest, CloudBridge, PHOTO_WAIT_MS, STATE_FILES, STUDIO_NOT_CONFIGURED, type CloudApprovals, type CloudBridgeOptions } from "../src/cloud/bridge.js";
-import type { CloudPhotoInfo } from "../src/cloud/photo-info.js";
+import {
+  ATTACHMENTS_REFUSED,
+  checkRequest,
+  CloudBridge,
+  PHOTO_WAIT_MS,
+  PICK_JOB_EXPIRED,
+  PICK_JOB_MISSING,
+  PICK_JOB_OTHER,
+  PICK_VIS_NOT_IN_JOB,
+  pickNotSeen,
+  PICKS_FAILED,
+  PICKS_NONE,
+  PICKS_OLD,
+  PICKS_OTHER,
+  PICKS_PENDING,
+  PICKS_USED,
+  PICKS_VIS_MISMATCH,
+  pickTwoLots,
+  STATE_FILES,
+  STUDIO_NOT_CONFIGURED,
+  THUMBS_COLLECTOR_OLD,
+  THUMBS_NEED_INFO,
+  THUMBS_TOO_MANY,
+  THUMBS_TOO_OFTEN,
+  type CloudApprovals,
+  type CloudBridgeOptions,
+} from "../src/cloud/bridge.js";
+import type { CloudPhotoInfo, CloudPhotoPicks } from "../src/cloud/photo-info.js";
+import { ThumbFetcher, THUMBS_OFF, type CloudThumbState } from "../src/cloud/thumbs.js";
+import { PhotoPickRepository } from "../src/storage/photo-picks.js";
+import { ThumbJobRepository } from "../src/storage/photo-thumbs.js";
+import type { ThumbSource } from "../src/x5/thumbs.js";
 import type { CloudCustomers } from "../src/cloud/customers.js";
 import type { CloudTemplates, CloudWebPages } from "../src/cloud/templates.js";
 import { GcsClient, metadataTokenProvider } from "../src/cloud/gcs.js";
@@ -725,6 +758,8 @@ describe("STUDIO_PHOTOS - the photo info step (kit 0.12.3)", () => {
       generated_at: NOW.toISOString(),
       available: true,
       off: null,
+      // kit 0.12.4: thumbnails off on this bridge (no fetcher), and a collector before v7.12.18 (no thumbs key)
+      thumbs: { available: false, off: THUMBS_OFF },
       requests: [
         {
           request: r.id,
@@ -735,7 +770,8 @@ describe("STUDIO_PHOTOS - the photo info step (kit 0.12.3)", () => {
           sent: true,
           error: null,
           answered_at: NOW.toISOString(),
-          vehicles: [KCAR("AB123456"), { ...KOLON("KL123456"), g9: null }],
+          thumbs_supported: false,
+          vehicles: [{ ...KCAR("AB123456"), lots: [] }, { ...KOLON("KL123456"), g9: null, lots: [] }],
           missing: ["MX123456"],
         },
       ],
@@ -773,7 +809,7 @@ describe("STUDIO_PHOTOS - the photo info step (kit 0.12.3)", () => {
     if (!late.ok) throw new Error(late.why);
     expect(await studio.handle(late)).toBe("applied");
     await pass({ studio });
-    expect(photoInfo().requests).toEqual([expect.objectContaining({ request: r.id, answered_at: NOW.toISOString(), vehicles: [KCAR("AB123456")] })]);
+    expect(photoInfo().requests).toEqual([expect.objectContaining({ request: r.id, answered_at: NOW.toISOString(), vehicles: [{ ...KCAR("AB123456"), lots: [] }] })]);
     // older than an hour: not listed (the studio service deletes it after 24 h); 50 at most, newest first
     const repo = new PhotoInfoRepository(db);
     const at = (min: number) => new Date(NOW.getTime() + min * 60_000).toISOString();
@@ -851,6 +887,329 @@ describe("STUDIO_PHOTOS - the photo info step (kit 0.12.3)", () => {
     const r = await ask(req, { studio: old });
     expect(r).toMatchObject({ ok: false, error: `${MQ_VM_OLD} (photos.info 쓰기 권한 없음)` });
     expect(photoInfo().requests).toEqual([expect.objectContaining({ request: r.id, sent: false, error: `${MQ_VM_OLD} (photos.info 쓰기 권한 없음)`, answered_at: null })]);
+    expect(errors).toEqual([]);
+  });
+});
+
+describe("STUDIO_THUMBS · STUDIO_PICKS · STUDIO_REQUEST picks_request - thumbnails and picks (kit 0.12.4)", () => {
+  // the lots of the cars as the collector keys them (synthetic): AB123456 a K Car lot and an 오토벨 one, KL123456 KOLON
+  const K1 = "kcar|R1004|172|B|2001";
+  const G1 = "glovis|R1135|01|A|0101";
+  const KO = "kolon|R1396|01|A|0001";
+  const THUMBS: Record<string, Array<{ lot_key: string; seqs: number[] }>> = {
+    AB123456: [{ lot_key: K1, seqs: [6, 5, 4, 3, 2, 1] }, { lot_key: G1, seqs: [2] }],
+    KL123456: [{ lot_key: KO, seqs: [1, 2, 3] }],
+    GL123456: [],
+  };
+  const on = { thumbs: { available: true } } as const;
+  const errors: unknown[] = [];
+  /** A synthetic JPEG whose filler is the photo number. */
+  const jpeg = (seq: number) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(40, seq), Buffer.from([0xff, 0xd9])]);
+  /** The collector's X5 thumbnails: every photo there except K1's 5 (its thumbnail expired). */
+  const source: ThumbSource = {
+    list: async () => ({ ok: false, kind: "not_supported" }),
+    photo: async (lot, seq) => (lot === K1 && seq === 5 ? { ok: false, kind: "expired" } : { ok: true, bytes: jpeg(seq) }),
+  };
+  const fetch = () => new ThumbFetcher(db, { store: client(), source, now: () => NOW, log: () => {}, ratePerSecond: 10_000 }).tick();
+  const sha = (prefix: string, id: string) => createHash("sha256").update(`${prefix}:${id}`).digest("hex").slice(0, 32);
+  /**
+   * A /studio flow whose stand-in publisher answers as the collector v7.12.18 would: photos.info with photos.ready (with
+   * thumbs, unless `old`), photos.extract with photos.extracted (`extracted` decides the answer; null = silent) - each
+   * parsed by the contract and handed to the flow a moment after the broker's confirm, as the studio service does.
+   */
+  const collector = (o: { old?: boolean; pages?: boolean; extracted?: ((v: Array<{ stockId: string; lot_key: string; seqs: number[] }>) => Record<string, unknown> | null) | null; fail?: Error } = {}) => {
+    const answer = (type: "photos.ready" | "photos.extracted", id: string, payload: Record<string, unknown>) => {
+      const msg = { kind: "g9-studio/1", type, requestId: id, siteId: "g9-promo", from: "aaa", at: "2026-10-17T03:00:01.000Z", ...payload };
+      const parsed = parseCrmInbound({ content: Buffer.from(JSON.stringify(msg)), fields: { routingKey: type }, properties: { correlationId: id, appId: "aaa", contentType: "application/json", type } });
+      if (!parsed.ok) throw new Error(`stand-in answer refused: ${parsed.why}`);
+      setTimeout(() => void flow.handle(parsed).catch((e: unknown) => errors.push(e)), 20);
+    };
+    const flow: WebDraftFlow = new WebDraftFlow(db, {
+      publisher: {
+        publish: async (type: StudioType, id: string, body: Buffer) => {
+          if (o.fail) throw o.fail;
+          const b = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
+          published.push({ type, id, body: b });
+          if (type === "photos.info") {
+            const vis = (b.ref as { stockIds: string[] }).stockIds;
+            const vehicles = vis.filter((v) => v in THUMBS).map((v) => ({ stockId: v, site: v === "KL123456" ? "kolon" : "kcar", lots: THUMBS[v]!.length, ...(o.old ? {} : { thumbs: THUMBS[v] }) }));
+            answer("photos.ready", id, { vehicles, missing: vis.filter((v) => !(v in THUMBS)) });
+          }
+          if (type === "photos.extract") {
+            const vs = b.vehicles as Array<{ stockId: string; lot_key: string; seqs: number[] }>;
+            const payload = o.extracted === undefined ? { vehicles: vs.map((v) => ({ ...v, total: v.seqs.length, extracted: v.seqs.length, failed: 0 })), missing: [] } : o.extracted?.(vs) ?? null;
+            if (payload) answer("photos.extracted", id, payload);
+          }
+        },
+      },
+      customerPages: o.pages === true,
+      approver: null,
+      now: () => NOW,
+      log: () => {},
+    });
+    return flow;
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 80));
+  const photoInfo = () => gcs.json(STATE_FILES.photo_info) as CloudPhotoInfo;
+  const photoPicks = () => gcs.json(STATE_FILES.photo_picks) as CloudPhotoPicks;
+  const thumbState = (job: string) => gcs.json(`state/thumbs/${job}.json`) as CloudThumbState;
+  async function card(): Promise<void> {
+    await world();
+    await lots();
+    await crm().recordDispatch({ dispatch_id: "D-card", inquiry_id: null, channel: "telegram", created_at: NOW.toISOString(), kind: "offer", body: "x", recipient_ids: [C] });
+  }
+  /** The dialog's ① photo info and the thumbnails of its cars, fetched: the job id. */
+  async function thumbnails(studio: WebDraftFlow, vis = ["AB123456", "KL123456"]): Promise<string> {
+    expect(await ask({ kind: "STUDIO_PHOTOS", customer_id: C, dispatch_id: "D-card", vis }, { studio, ...on })).toMatchObject({ ok: true });
+    const t = await ask({ kind: "STUDIO_THUMBS", customer_id: C, dispatch_id: "D-card", vis }, { studio, ...on });
+    expect(t).toMatchObject({ ok: true });
+    const job = sha("crm-photos-thumbs", t.id);
+    expect((gcs.json(`requests/${t.id}.done.json`) as { result?: string }).result).toBe(`state/thumbs/${job}.json`);
+    await fetch();
+    return job;
+  }
+
+  it("end to end: photo info with the collector's lots, a thumbnail job answered with its state file, the fetched packs, the picks as photos.extract, photos.extracted in photo_picks.json, the page asked with the picks' draft id - no lot key or photo number in any state file", async () => {
+    await card();
+    const studio = collector({ pages: true });
+    // ① photo info: each car's lots by house and count (thumbnails shown on this VM, the collector serves them)
+    expect(await ask({ kind: "STUDIO_PHOTOS", customer_id: C, dispatch_id: "D-card", vis: ["AB123456", "KL123456"] }, { studio, ...on })).toMatchObject({ ok: true });
+    expect(photoInfo()).toMatchObject({ available: true, off: null, thumbs: { available: true, off: null } });
+    expect(photoInfo().requests[0]).toMatchObject({
+      thumbs_supported: true,
+      vehicles: [
+        { stockId: "AB123456", lots: [{ site: "kcar", photos: 6 }, { site: "glovis", photos: 1 }] },
+        { stockId: "KL123456", lots: [{ site: "kolon", photos: 3 }] },
+      ],
+    });
+    expect(Object.keys(photoInfo().requests[0]!.vehicles[0]!)).toEqual(["stockId", "site", "lots", "auction", "g9", "usable", "excluded"]);
+    // the thumbnails: a job of the two cars, answered at once with its state file (queued), no MQ
+    const before = published.length;
+    const t = await ask({ kind: "STUDIO_THUMBS", customer_id: C, dispatch_id: "D-card", vis: ["AB123456", "KL123456"] }, { studio, ...on });
+    const job = sha("crm-photos-thumbs", t.id);
+    expect(gcs.json(`requests/${t.id}.done.json`)).toMatchObject({ ok: true, result: `state/thumbs/${job}.json` });
+    expect(published.length).toBe(before);
+    expect(thumbState(job)).toMatchObject({ job, customer_id: C, dispatch_id: "D-card", state: "queued", progress: { photos: 0 } });
+    // the fetcher beside the loop fills it: lots in the answer's order, numbers ascending; K1's 5 expired
+    await fetch();
+    const st = thumbState(job);
+    expect(st).toMatchObject({ state: "done", progress: { photos: 10, done: 10, failed: 1, packs: 2, packs_ready: 2 } });
+    expect(st.vehicles.map((v) => [v.vis, v.lots, v.photos.map((p) => `${p.idx}:${p.lot_no}:${p.state}`)])).toEqual([
+      ["AB123456", [{ lot_no: 1, site: "kcar", photos: 6 }, { lot_no: 2, site: "glovis", photos: 1 }], ["1:1:ok", "2:1:ok", "3:1:ok", "4:1:ok", "5:1:expired", "6:1:ok", "7:2:ok"]],
+      ["KL123456", [{ lot_no: 1, site: "kolon", photos: 3 }], ["1:1:ok", "2:1:ok", "3:1:ok"]],
+    ]);
+    expect((gcs.json(`thumbs/${job}/AB123456/1.json`) as { photos: Array<{ idx: number; data?: string }> }).photos[2]).toEqual({ idx: 3, lot_no: 1, data: jpeg(3).toString("base64") });
+    // the same cars again within the hour (the dialog opened again): the same job
+    const again = await ask({ kind: "STUDIO_THUMBS", customer_id: C, dispatch_id: "D-card", vis: ["KL123456", "AB123456"] }, { studio, ...on });
+    expect(gcs.json(`requests/${again.id}.done.json`)).toMatchObject({ ok: true, result: `state/thumbs/${job}.json` });
+    expect((await db.query("SELECT count(*)::int AS n FROM crm_thumb_jobs")).rows[0]).toEqual({ n: 1 });
+    // ② the picks (job and idx only): photos.extract with the lot and photo numbers from the job's rows, in page order
+    const p = await ask({ kind: "STUDIO_PICKS", customer_id: C, dispatch_id: "D-card", picks: [{ vis: "AB123456", job, idx: [3, 1] }, { vis: "KL123456", job, idx: [2] }] }, { studio, ...on });
+    expect(p).toMatchObject({ ok: true });
+    const pickId = sha("crm-photos-extract", p.id);
+    const draftId = sha("crm-photos-page", p.id);
+    const sent = published.filter((x) => x.type === "photos.extract");
+    expect(sent).toEqual([
+      {
+        type: "photos.extract",
+        id: pickId,
+        body: {
+          kind: "g9-studio/1", type: "photos.extract", requestId: pickId, siteId: "g9-promo", from: "crm", at: NOW.toISOString(),
+          vehicles: [{ stockId: "AB123456", lot_key: K1, seqs: [3, 1] }, { stockId: "KL123456", lot_key: KO, seqs: [2] }],
+          draftRequestId: draftId,
+        },
+      },
+    ]);
+    await settle();
+    await pass({ studio, ...on });
+    expect(errors).toEqual([]);
+    expect(photoPicks()).toEqual({
+      v: 1,
+      generated_at: NOW.toISOString(),
+      available: true,
+      off: null,
+      picks: [
+        {
+          request: p.id, customer_id: C, dispatch_id: "D-card", requested_at: NOW.toISOString(), sent: true, error: null, answered_at: NOW.toISOString(), collector_error: null, used_at: null,
+          vehicles: [{ vis: "AB123456", job, idx: [3, 1], total: 2, extracted: 2, failed: 0 }, { vis: "KL123456", job, idx: [2], total: 1, extracted: 1, failed: 0 }],
+          missing: [],
+        },
+      ],
+    });
+    // ③ the page: draft.request with the picks' draft id (the collector keys the saved photos by it), the pick used
+    const page = await ask({ kind: "STUDIO_REQUEST", customer_id: C, dispatch_id: "D-card", vis: ["AB123456", "KL123456"], picks_request: p.id }, { studio, ...on });
+    expect(page).toMatchObject({ ok: true });
+    expect(published.filter((x) => x.type === "draft.request")).toEqual([expect.objectContaining({ id: draftId, body: expect.objectContaining({ requestId: draftId, ref: { stockIds: ["AB123456", "KL123456"] }, audience: "customer" }) })]);
+    expect(await new PhotoPickRepository(db).get(pickId)).toMatchObject({ used_by_request: page.id, used_at: NOW.toISOString() });
+    expect(photoPicks().picks[0]).toMatchObject({ used_at: NOW.toISOString() });
+    // another page request with the same picks: refused (one page per pick); without picks: as 0.12.3
+    expect(await ask({ kind: "STUDIO_REQUEST", customer_id: C, dispatch_id: "D-card", vis: ["AB123456", "KL123456"], picks_request: p.id }, { studio, ...on })).toMatchObject({ ok: false, error: PICKS_USED });
+    // no lot key, photo number list, address or object name in any state file
+    for (const [name, o] of gcs.objects) {
+      if (!name.startsWith("state/")) continue;
+      const text = o.body.toString("utf8");
+      for (const s of [K1, G1, KO, "lot_key", "seqs", "thumbs/", "https://"]) expect(text, `${name} ${s}`).not.toContain(s);
+    }
+  });
+
+  it("STUDIO_THUMBS refusals in order: thumbnails off on this VM, the customer, another customer's dispatch, VIS the lot data does not know, no photo info of the last hour, a collector without thumbnails; 10 cars at most; 10 jobs a dialog and 60 a day (a reused job is no new one)", async () => {
+    await card();
+    const studio = collector();
+    const req = { kind: "STUDIO_THUMBS", customer_id: C, dispatch_id: "D-card", vis: ["AB123456"] };
+    expect(await ask(req, { studio })).toMatchObject({ ok: false, error: THUMBS_OFF });
+    expect(photoInfo().thumbs).toEqual({ available: false, off: THUMBS_OFF });
+    expect(await ask(req, { studio, thumbs: { available: false, off: "썸네일 꺼짐 (시험)" } })).toMatchObject({ ok: false, error: "썸네일 꺼짐 (시험)" });
+    expect(await ask({ ...req, customer_id: "C-none" }, { studio, ...on })).toMatchObject({ ok: false, error: "고객이 없습니다" });
+    await crm().recordDispatch({ dispatch_id: "D-other", inquiry_id: null, channel: "telegram", created_at: NOW.toISOString(), kind: "offer", body: "x", recipient_ids: ["CTG-someone"] });
+    expect(await ask({ ...req, dispatch_id: "D-other" }, { studio, ...on })).toMatchObject({ ok: false, error: "그 발송은 이 고객의 발송이 아닙니다" });
+    expect(await ask({ ...req, vis: ["AB123456", "ZZ999999"] }, { studio, ...on })).toMatchObject({ ok: false, error: "CRM 출품 자료에 없는 VIS 1개 — 검색 · 제시에 나온 차량의 VIS 만 요청할 수 있습니다" });
+    expect(await ask(req, { studio, ...on })).toMatchObject({ ok: false, error: THUMBS_NEED_INFO });
+    // photo info of another dispatch (the dialog of another card) does not count
+    await ask({ kind: "STUDIO_PHOTOS", customer_id: C, vis: ["AB123456"] }, { studio, ...on });
+    expect(await ask(req, { studio, ...on })).toMatchObject({ ok: false, error: THUMBS_NEED_INFO });
+    // a collector before v7.12.18 (photos.ready without thumbs)
+    const old = collector({ old: true });
+    const asked = await ask({ kind: "STUDIO_PHOTOS", customer_id: C, dispatch_id: "D-card", vis: ["AB123456"] }, { studio: old, ...on });
+    expect(photoInfo().requests.find((q) => q.request === asked.id)).toMatchObject({ thumbs_supported: false, vehicles: [{ stockId: "AB123456", lots: [] }] });
+    expect(await ask(req, { studio: old, ...on })).toMatchObject({ ok: false, error: THUMBS_COLLECTOR_OLD });
+    expect((await db.query("SELECT count(*)::int AS n FROM crm_thumb_jobs")).rows[0]).toEqual({ n: 0 });
+    // the shape: 1-10 cars
+    const eleven = Array.from({ length: 11 }, (_, i) => `PA${String(i).padStart(6, "0")}`);
+    expect(checkRequest({ schema_version: 1, id: "req-0124-0001", actor: APPROVER, kind: "STUDIO_THUMBS", customer_id: C, vis: eleven }, "req-0124-0001", [APPROVER])).toEqual({ ok: false, error: THUMBS_TOO_MANY });
+    expect(checkRequest({ schema_version: 1, id: "req-0124-0001", actor: APPROVER, kind: "STUDIO_THUMBS", customer_id: C, vis: eleven.slice(0, 10).map((v) => v.toLowerCase()) }, "req-0124-0001", [APPROVER])).toMatchObject({ ok: true, request: { vis: eleven.slice(0, 10) } });
+    // the day's limits: 10 jobs of this customer / dispatch (a job of the same cars is reused, not counted); the photo
+    // info of the new collector only (the clock stands still here: one answer per card)
+    await db.query("DELETE FROM crm_photo_info");
+    await ask({ kind: "STUDIO_PHOTOS", customer_id: C, dispatch_id: "D-card", vis: ["AB123456", "KL123456", "GL123456"] }, { studio, ...on });
+    const jobs = new ThumbJobRepository(db);
+    for (let i = 0; i < 9; i++) await jobs.create({ job_id: String(i).repeat(32), screen_request: `req-x-${i}`, customer_id: C, dispatch_id: "D-card", vis: [`PA00000${i}`], requested_by: BY, at: NOW.toISOString() });
+    const tenth = await ask({ ...req, vis: ["KL123456"] }, { studio, ...on });
+    expect(tenth).toMatchObject({ ok: true });
+    expect(await ask(req, { studio, ...on })).toMatchObject({ ok: false, error: THUMBS_TOO_OFTEN });
+    const reused = await ask({ ...req, vis: ["KL123456"] }, { studio, ...on });
+    expect(reused).toMatchObject({ ok: true });
+    const file = `state/thumbs/${sha("crm-photos-thumbs", tenth.id)}.json`;
+    expect([gcs.json(`requests/${tenth.id}.done.json`), gcs.json(`requests/${reused.id}.done.json`)]).toEqual([expect.objectContaining({ result: file }), expect.objectContaining({ result: file })]);
+    // ... and 60 in all
+    await db.query("DELETE FROM crm_thumb_jobs");
+    await crm().upsertCustomer({ customer_id: "CTG-other", name: "Other", channel: "telegram", created_at: "2026-10-05T00:00:00Z" });
+    for (let i = 0; i < 60; i++) await jobs.create({ job_id: i.toString(16).padStart(32, "c"), screen_request: `req-y-${i}`, customer_id: "CTG-other", dispatch_id: null, vis: ["PA000001"], requested_by: BY, at: NOW.toISOString() });
+    expect(await ask(req, { studio, ...on })).toMatchObject({ ok: false, error: THUMBS_TOO_OFTEN });
+    // a day later the limits are clear (and the photo info must be new)
+    await db.query("UPDATE crm_thumb_jobs SET created_at = created_at - interval '25 hours'");
+    expect(await ask(req, { studio, ...on })).toMatchObject({ ok: true });
+  });
+
+  it("STUDIO_PICKS refusals: no MQ, sending off, the customer, another customer's dispatch, a job missing · of another dispatch · over 24 hours old, a car not in the job, a photo not seen (expired, not fetched), two lots of a car, the publish refused; the request's shape checked first", async () => {
+    await card();
+    const studio = collector();
+    const job = await thumbnails(studio, ["AB123456", "KL123456"]);
+    const req = (picks: unknown, o: Record<string, unknown> = {}) => ({ kind: "STUDIO_PICKS", customer_id: C, dispatch_id: "D-card", picks, ...o });
+    const ok = [{ vis: "AB123456", job, idx: [1] }];
+    expect(await ask(req(ok), { studio: null, ...on })).toMatchObject({ ok: false, error: STUDIO_NOT_CONFIGURED });
+    const noMq = new WebDraftFlow(db, { publisher: null, publisherOff: STUDIO_OFF_TEXT, approver: null, now: () => NOW, log: () => {} });
+    expect(await ask(req(ok), { studio: noMq, ...on })).toMatchObject({ ok: false, error: STUDIO_OFF_TEXT });
+    expect(photoPicks()).toMatchObject({ available: false, off: STUDIO_OFF_TEXT, picks: [] });
+    expect(await ask(req(ok, { customer_id: "C-none" }), { studio, ...on })).toMatchObject({ ok: false, error: "고객이 없습니다" });
+    await crm().recordDispatch({ dispatch_id: "D-other", inquiry_id: null, channel: "telegram", created_at: NOW.toISOString(), kind: "offer", body: "x", recipient_ids: ["CTG-someone"] });
+    expect(await ask(req(ok, { dispatch_id: "D-other" }), { studio, ...on })).toMatchObject({ ok: false, error: "그 발송은 이 고객의 발송이 아닙니다" });
+    expect(await ask(req([{ vis: "AB123456", job: "e".repeat(32), idx: [1] }]), { studio, ...on })).toMatchObject({ ok: false, error: PICK_JOB_MISSING });
+    // the same customer's job of another card (dispatch)
+    await crm().recordDispatch({ dispatch_id: "D-card2", inquiry_id: null, channel: "telegram", created_at: NOW.toISOString(), kind: "offer", body: "x", recipient_ids: [C] });
+    expect(await ask(req(ok, { dispatch_id: "D-card2" }), { studio, ...on })).toMatchObject({ ok: false, error: PICK_JOB_OTHER });
+    expect(await ask(req(ok, { dispatch_id: null }), { studio, ...on })).toMatchObject({ ok: false, error: PICK_JOB_OTHER });
+    expect(await ask(req([{ vis: "GL123456", job, idx: [1] }]), { studio, ...on })).toMatchObject({ ok: false, error: PICK_VIS_NOT_IN_JOB });
+    expect(await ask(req([{ vis: "AB123456", job, idx: [1, 5] }]), { studio, ...on })).toMatchObject({ ok: false, error: pickNotSeen("AB123456") });
+    expect(await ask(req([{ vis: "KL123456", job, idx: [4] }]), { studio, ...on })).toMatchObject({ ok: false, error: pickNotSeen("KL123456") });
+    expect(await ask(req([{ vis: "AB123456", job, idx: [1, 7] }]), { studio, ...on })).toMatchObject({ ok: false, error: pickTwoLots("AB123456") });
+    expect(published.filter((x) => x.type === "photos.extract")).toEqual([]);
+    // a job over 24 hours old
+    await db.query("UPDATE crm_thumb_jobs SET created_at = created_at - interval '25 hours'");
+    expect(await ask(req(ok), { studio, ...on })).toMatchObject({ ok: false, error: PICK_JOB_EXPIRED });
+    await db.query("UPDATE crm_thumb_jobs SET created_at = created_at + interval '25 hours'");
+    // the MQ VM refuses the publish: refused with its reason, the pick listed unsent
+    const refusing = collector({ fail: new MqError("ACCESS_REFUSED", `${MQ_VM_OLD} (photos.extract 쓰기 권한 없음)`) });
+    const r = await ask(req(ok), { studio: refusing, ...on });
+    expect(r).toMatchObject({ ok: false, error: `${MQ_VM_OLD} (photos.extract 쓰기 권한 없음)` });
+    expect(photoPicks().picks).toEqual([expect.objectContaining({ request: r.id, sent: false, error: `${MQ_VM_OLD} (photos.extract 쓰기 권한 없음)`, answered_at: null, vehicles: [{ vis: "AB123456", job, idx: [1], total: null, extracted: null, failed: null }] })]);
+    // the shape: job and idx only - 1-50 cars, 1-24 photos (idx 1-48, no repeat) each, 300 in all, one entry per car
+    const check = (picks: unknown) => checkRequest({ schema_version: 1, id: "req-0124-0002", actor: APPROVER, kind: "STUDIO_PICKS", customer_id: C, picks }, "req-0124-0002", [APPROVER]);
+    expect(check([{ vis: " ab123456 ", job, idx: [2, 1], lot_key: K1, seqs: [9] }])).toEqual({ ok: true, request: { schema_version: 1, id: "req-0124-0002", kind: "STUDIO_PICKS", actor: APPROVER, customer_id: C, picks: [{ vis: "AB123456", job, idx: [2, 1] }] } });
+    const car = (i: number, n: number) => ({ vis: `PA${String(i).padStart(6, "0")}`, job, idx: Array.from({ length: n }, (_, j) => j + 1) });
+    expect(check(Array.from({ length: 13 }, (_, i) => car(i, i === 12 ? 12 : 24)))).toMatchObject({ ok: true });
+    for (const [picks, error] of [
+      [[], "고른 사진이 없습니다 — 썸네일에서 사진을 고르세요"],
+      ["AB123456", "고른 사진이 없습니다 — 썸네일에서 사진을 고르세요"],
+      [Array.from({ length: 51 }, (_, i) => car(i, 1)), "사진은 50대까지 고를 수 있습니다"],
+      [[{ vis: "AB12345O", job, idx: [1] }], "VIS 는 VIN 10 ~ 17번째 8자리입니다 (영문 대문자 · 숫자, I · O · Q 없음)"],
+      [[{ vis: "AB123456", job: "J1", idx: [1] }], "썸네일 작업 번호가 잘못되었습니다"],
+      [[{ vis: "AB123456", job, idx: [] }], "한 차량에 사진을 1 ~ 24장 고르세요"],
+      [[car(1, 25)], "한 차량에 사진을 1 ~ 24장 고르세요"],
+      [[{ vis: "AB123456", job, idx: [0] }], "고른 사진 번호가 잘못되었습니다"],
+      [[{ vis: "AB123456", job, idx: [49] }], "고른 사진 번호가 잘못되었습니다"],
+      [[{ vis: "AB123456", job, idx: [2, 2] }], "고른 사진 번호가 잘못되었습니다"],
+      [[{ vis: "AB123456", job, idx: [1.5] }], "고른 사진 번호가 잘못되었습니다"],
+      [[{ vis: "AB123456", job, idx: [1] }, { vis: "ab123456", job, idx: [2] }], "같은 VIS 가 두 번 있습니다"],
+      [Array.from({ length: 13 }, (_, i) => car(i, i === 12 ? 13 : 24)), "고른 사진은 모두 300장까지입니다"],
+    ] as const) {
+      expect(check(picks), JSON.stringify(picks).slice(0, 80)).toEqual({ ok: false, error });
+    }
+    expect(errors).toEqual([]);
+  });
+
+  it("STUDIO_REQUEST picks_request refusals in order: no such pick, another dispatch's, cars not in the request, not answered yet (or never sent), nothing saved (or bad-ref · internal), answered over 7 days ago, used by another page request; a retry of the same request goes; a timeout with photos saved goes", async () => {
+    await card();
+    // the collector saves nothing, then everything (with a timeout), then answers bad-ref
+    let mode: "none" | "silent" | "all" | "bad-ref" = "none";
+    const studio = collector({
+      pages: true,
+      extracted: (vs) =>
+        mode === "silent" ? null : { vehicles: vs.map((v) => ({ ...v, total: v.seqs.length, extracted: mode === "none" ? 0 : v.seqs.length, failed: mode === "none" ? v.seqs.length : 0 })), missing: [], ...(mode === "all" ? { error: "timeout" } : mode === "bad-ref" ? { error: "bad-ref" } : {}) },
+    });
+    const job = await thumbnails(studio, ["AB123456", "KL123456"]);
+    const pick = async (m: typeof mode, picks = [{ vis: "AB123456", job, idx: [2, 1] }]) => {
+      mode = m;
+      const r = await ask({ kind: "STUDIO_PICKS", customer_id: C, dispatch_id: "D-card", picks }, { studio, ...on });
+      expect(r).toMatchObject({ ok: true });
+      await settle();
+      return r.id;
+    };
+    const page = (picks_request: string, o: Record<string, unknown> = {}) => ask({ kind: "STUDIO_REQUEST", customer_id: C, dispatch_id: "D-card", vis: ["AB123456"], picks_request, ...o }, { studio, ...on });
+    expect(checkRequest({ schema_version: 1, id: "req-0124-0003", actor: APPROVER, kind: "STUDIO_REQUEST", customer_id: C, vis: ["AB123456"], picks_request: "bad id!" }, "req-0124-0003", [APPROVER])).toEqual({ ok: false, error: "사진 묶음 번호가 잘못되었습니다" });
+    expect(await page("req-none-0001")).toMatchObject({ ok: false, error: PICKS_NONE });
+    const saved0 = await pick("none");
+    await crm().recordDispatch({ dispatch_id: "D-card2", inquiry_id: null, channel: "telegram", created_at: NOW.toISOString(), kind: "offer", body: "x", recipient_ids: [C] });
+    expect(await page(saved0, { dispatch_id: "D-card2" })).toMatchObject({ ok: false, error: PICKS_OTHER });
+    expect(await page(saved0, { vis: ["KL123456"] })).toMatchObject({ ok: false, error: PICKS_VIS_MISMATCH });
+    expect(await page(saved0)).toMatchObject({ ok: false, error: PICKS_FAILED });
+    const silent = await pick("silent", [{ vis: "AB123456", job, idx: [3] }]);
+    expect(await page(silent)).toMatchObject({ ok: false, error: PICKS_PENDING });
+    const badRef = await pick("bad-ref", [{ vis: "AB123456", job, idx: [4] }]);
+    expect(await page(badRef)).toMatchObject({ ok: false, error: PICKS_FAILED });
+    // a pick whose photos.extract never went (the MQ VM refused it) is a failed one, not one in progress
+    const refusing = collector({ fail: new MqError("ACCESS_REFUSED", "MQ 거절 (시험)") });
+    const unsent = await ask({ kind: "STUDIO_PICKS", customer_id: C, dispatch_id: "D-card", picks: [{ vis: "AB123456", job, idx: [6] }] }, { studio: refusing, ...on });
+    expect(unsent).toMatchObject({ ok: false });
+    expect(await page(unsent.id)).toMatchObject({ ok: false, error: PICKS_FAILED });
+    // saved (with a timeout - what was saved counts): the page goes with the pick's draft id, and the pick is used
+    const good = await pick("all", [{ vis: "AB123456", job, idx: [2, 1] }, { vis: "KL123456", job, idx: [1] }]);
+    expect(await page(good)).toMatchObject({ ok: false, error: PICKS_VIS_MISMATCH });
+    const first = await page(good, { vis: ["KL123456", "AB123456", "GL123456"] });
+    expect(first).toMatchObject({ ok: true });
+    expect(published.filter((x) => x.type === "draft.request").map((x) => x.id)).toEqual([sha("crm-photos-page", good)]);
+    expect(await page(good, { vis: ["KL123456", "AB123456"] })).toMatchObject({ ok: false, error: PICKS_USED });
+    // the same screen request again (its claim lost before the answer): taken as a retry, no second page
+    const pickRow = (await new PhotoPickRepository(db).getByScreen(good))!;
+    expect(await new PhotoPickRepository(db).markUsed(pickRow.pick_id, first.id, NOW.toISOString())).toBe(true);
+    expect(published.filter((x) => x.type === "draft.request")).toHaveLength(1);
+    // answered over 7 days ago
+    const late = await pick("all", [{ vis: "AB123456", job, idx: [6] }]);
+    await db.query("UPDATE crm_photo_picks SET answered_at = answered_at - interval '8 days' WHERE screen_request = $1", [late]);
+    expect(await page(late)).toMatchObject({ ok: false, error: PICKS_OLD });
+    // without picks_request: exactly 0.12.3 (the request id from the screen's; the customer's newer page replaces theirs)
+    const plain = await ask({ kind: "STUDIO_REQUEST", customer_id: C, dispatch_id: "D-card", vis: ["GL123456"] }, { studio, ...on });
+    expect(plain).toMatchObject({ ok: true });
+    expect(published.filter((x) => x.type === "draft.request").map((x) => x.id)).toEqual([sha("crm-photos-page", good), sha("crm-cloud-request", plain.id)]);
     expect(errors).toEqual([]);
   });
 });

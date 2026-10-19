@@ -9,17 +9,28 @@
  * applied once; a later one is a duplicate (the row keeps the answer with the newer envelope time), an answer to a
  * request the CRM does not hold is unknown (acked, nothing written). An answer keeps only the VIS the request asked for.
  * The row holds VIS, counts, flags and short tokens only - no photo address, object name, plate number or full VIN.
+ * Kit 0.12.4: the answer also keeps each vehicle's thumbs (lot keys and photo numbers - database only, never in a state
+ * file) and thumbsSupported; latestThumbs() gives the thumbnail step (STUDIO_THUMBS, cloud/thumbs.ts) what to show.
  */
-import type { PhotosReady, PhotoVehicle } from "../studio/contract.js";
+import type { PhotosReady, PhotoVehicle, ThumbLot } from "../studio/contract.js";
 import type { Db, Queryable } from "./db.js";
 
 /** Rows are kept this long (the studio service prunes older ones). */
 export const PHOTO_INFO_KEEP_MS = 24 * 3_600_000;
 
-export interface PhotoInfoAnswer extends PhotosReady {
+export interface PhotoInfoAnswer extends Omit<PhotosReady, "thumbsSupported"> {
   /** photos.ready's envelope time. */
   at: string;
+  /** Kit 0.12.4 (absent in rows answered before it): the collector serves thumbnails. */
+  thumbsSupported?: boolean;
 }
+
+/**
+ * What the newest answered request of a customer / dispatch says of one VIS for the thumbnail step: no answer covers it
+ * (none), the collector does not serve thumbnails (unsupported), or its lots (empty when the car has none, or the
+ * collector had no data for it).
+ */
+export type VisThumbs = { kind: "none" } | { kind: "unsupported" } | { kind: "lots"; lots: ThumbLot[]; request_id: string };
 
 export interface PhotoInfoRow {
   request_id: string;
@@ -90,6 +101,7 @@ export class PhotoInfoRepository {
         at,
         vehicles: ready.vehicles.filter((v: PhotoVehicle) => asked.has(v.stockId)).map((v) => ({ ...v })),
         missing: ready.missing.filter((v) => asked.has(v)),
+        thumbsSupported: ready.thumbsSupported === true,
       };
       if (row.answer && Date.parse(row.answer.at) >= Date.parse(at)) return "duplicate";
       await tx.query("UPDATE crm_photo_info SET answer = $2::jsonb, answered_at = coalesce(answered_at, $3), sent_at = coalesce(sent_at, $3), send_error = NULL WHERE request_id = $1", [
@@ -105,6 +117,30 @@ export class PhotoInfoRepository {
   async recent(since: string, limit = 50): Promise<PhotoInfoRow[]> {
     const { rows } = await this.db.query<Raw>(`SELECT ${COLUMNS} FROM crm_photo_info WHERE requested_at >= $1 ORDER BY requested_at DESC, request_id LIMIT $2`, [since, limit]);
     return rows.map(toRow);
+  }
+
+  /**
+   * Kit 0.12.4: per VIS, what the newest answered request of the customer and dispatch (null = none) made at or after
+   * `since` that asked for it says of its thumbnails (VisThumbs). The thumbnail step reads lot keys from here only.
+   */
+  async latestThumbs(customerId: string, dispatchId: string | null, vis: readonly string[], since: string): Promise<Map<string, VisThumbs>> {
+    const { rows } = await this.db.query<Raw>(
+      `SELECT ${COLUMNS} FROM crm_photo_info
+        WHERE customer_id = $1 AND dispatch_id IS NOT DISTINCT FROM $2 AND answered_at IS NOT NULL AND requested_at >= $3 AND vis && $4::text[]
+        ORDER BY requested_at DESC, request_id LIMIT 50`,
+      [customerId, dispatchId, since, [...vis]],
+    );
+    const out = new Map<string, VisThumbs>();
+    for (const v of vis) {
+      const row = rows.map(toRow).find((r) => r.vis.includes(v));
+      if (!row?.answer) out.set(v, { kind: "none" });
+      else if (row.answer.thumbsSupported !== true) out.set(v, { kind: "unsupported" });
+      else {
+        const car = row.answer.vehicles.find((x) => x.stockId === v);
+        out.set(v, { kind: "lots", lots: (car?.thumbs ?? []).map((t) => ({ lot_key: t.lot_key, seqs: [...t.seqs] })), request_id: row.request_id });
+      }
+    }
+    return out;
   }
 
   /** Delete the rows requested before `before` (24 hours ago in the studio service); returns how many went. */

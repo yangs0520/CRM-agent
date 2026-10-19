@@ -5,6 +5,9 @@ import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { AdminInputError, CrmRepository, importWorkspace, LEGACY_VERSIONS, migrate, MigrationLineError, MIGRATIONS, openPglite, parseOfferMarkup, renameLegacyMigrations, SettingsStore, type Db } from "../src/storage/index.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
+import { PhotoInfoRepository } from "../src/storage/photo-info.js";
+import { PhotoPickRepository } from "../src/storage/photo-picks.js";
+import { ThumbJobRepository, visKey } from "../src/storage/photo-thumbs.js";
 
 let db: Db;
 beforeAll(async () => {
@@ -19,17 +22,18 @@ describe("migrations", () => {
   it("apply once and are recorded", async () => {
     expect(await migrate(db)).toEqual([]);
     const { rows } = await db.query<{ version: string }>("SELECT version FROM crm_schema_migrations");
-    expect(rows.map((r) => r.version)).toEqual(["001_init", "002_methods", "003_dispatch_approval", "004_whatsapp", "005_vis", "006_cloud_requests", "007_deals", "008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "012_web_posts", "013_web_drafts", "014_templates", "015_photo_info"]);
+    expect(rows.map((r) => r.version)).toEqual(["001_init", "002_methods", "003_dispatch_approval", "004_whatsapp", "005_vis", "006_cloud_requests", "007_deals", "008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs"]);
     const ext = await db.query("SELECT 1 FROM pg_extension WHERE extname = 'vector'");
     expect(ext.rows).toHaveLength(1);
   });
 
-  it("bring a database up to date with whatever it lacks: 0.12.0 … 0.12.2 lack 015_photo_info, 0.11.0 014_templates too, 0.10.0 012_web_posts · 013_web_drafts too, and a synthetic order with 012 · 013 recorded before 008_wa_onboarding … 011_buyers", async () => {
+  it("bring a database up to date with whatever it lacks: 0.12.3 lacks 016_photo_thumbs, 0.12.0 … 0.12.2 015_photo_info too, 0.11.0 014_templates too, 0.10.0 012_web_posts · 013_web_drafts too, and a synthetic order with 012 · 013 recorded before 008_wa_onboarding … 011_buyers", async () => {
     for (const lacking of [
-      ["015_photo_info"],
-      ["014_templates", "015_photo_info"],
-      ["012_web_posts", "013_web_drafts", "014_templates", "015_photo_info"],
-      ["008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "014_templates", "015_photo_info"],
+      ["016_photo_thumbs"],
+      ["015_photo_info", "016_photo_thumbs"],
+      ["014_templates", "015_photo_info", "016_photo_thumbs"],
+      ["012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs"],
+      ["008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "014_templates", "015_photo_info", "016_photo_thumbs"],
     ]) {
       const old = await openPglite();
       try {
@@ -40,7 +44,8 @@ describe("migrations", () => {
         await old.close();
       }
     }
-  });
+    // five scratch databases: more than the default 20 s when the whole suite runs at once
+  }, 90_000);
 
   it("stop before any change (no rename either) on a database of the unreleased kit011-i build (012_templates), with a clear error", async () => {
     // kit011-i: 001 … 011, the web line's 007_web_posts · 008_web_drafts after them, and its own 012_templates
@@ -77,17 +82,17 @@ describe("migrations", () => {
   it("keeps the migrations kit 0.11.0 (c5a3a49) applied: the same 13 versions in its order, 012 · 013 with its SQL", () => {
     const sha = (sql: string) => createHash("sha256").update(sql).digest("hex");
     expect(MIGRATIONS.slice(0, 13).map((m) => m.version)).toEqual(KIT_0_11_0);
-    expect(MIGRATIONS.slice(13).map((m) => m.version)).toEqual(["014_templates", "015_photo_info"]);
+    expect(MIGRATIONS.slice(13).map((m) => m.version)).toEqual(["014_templates", "015_photo_info", "016_photo_thumbs"]);
     expect(Object.fromEntries(MIGRATIONS.slice(11, 13).map((m) => [m.version, sha(m.sql)]))).toEqual({
       "012_web_posts": "99d84c665f365692def6b687b010662ff6c091294c6d4f25288da41de41af96e",
       "013_web_drafts": "2bf6041093eb2bc41a534e467930e01232514c2e62b4139756ee560229cb8191",
     });
   });
 
-  it("upgrades a kit 0.11.0 (c5a3a49) database with 014_templates · 015_photo_info and a 0.10.0 one with 012 … 015 - its web posts and drafts kept, customer-page accepted, a page link to a draft made before the upgrade", async () => {
+  it("upgrades a kit 0.11.0 (c5a3a49) database with 014_templates … 016_photo_thumbs and a 0.10.0 one with 012 … 016 - its web posts and drafts kept, customer-page accepted, a page link to a draft made before the upgrade", async () => {
     const cases = [
-      { kit: "0.11.0", applied: KIT_0_11_0, gets: ["014_templates", "015_photo_info"] },
-      { kit: "0.10.0", applied: KIT_0_11_0.slice(0, 11), gets: ["012_web_posts", "013_web_drafts", "014_templates", "015_photo_info"] },
+      { kit: "0.11.0", applied: KIT_0_11_0, gets: ["014_templates", "015_photo_info", "016_photo_thumbs"] },
+      { kit: "0.10.0", applied: KIT_0_11_0.slice(0, 11), gets: ["012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs"] },
     ];
     const REQ = "0123456789abcdef0123456789abcdef";
     const post = (id: string, state: string) =>
@@ -119,7 +124,7 @@ describe("migrations", () => {
         expect((await old.query("SELECT count(*)::int AS n FROM crm_templates")).rows).toEqual([{ n: 0 }]);
         expect((await old.query("SELECT 1 FROM information_schema.columns WHERE table_name = 'crm_erp_contracts' AND column_name = 'currency'")).rows).toHaveLength(1);
         const { rows } = await old.query<{ version: string }>("SELECT version FROM crm_schema_migrations ORDER BY version");
-        expect(rows.map((r) => r.version)).toEqual([...KIT_0_11_0, "014_templates", "015_photo_info"].sort());
+        expect(rows.map((r) => r.version)).toEqual([...KIT_0_11_0, "014_templates", "015_photo_info", "016_photo_thumbs"].sort());
       } finally {
         await old.close();
       }
@@ -214,7 +219,7 @@ describe("migrations", () => {
     expect((await d.query("SELECT count(*)::int AS n FROM crm_templates")).rows).toEqual([{ n: 0 }]);
   };
 
-  it("kit 0.12.1 on the owner's VM (web tables recorded as 007_web_posts · 008_web_drafts, then 008 … 011): renames both, applies 014_templates (and 015_photo_info) only, keeps the rows, takes customer-page", async () => {
+  it("kit 0.12.1 on the owner's VM (web tables recorded as 007_web_posts · 008_web_drafts, then 008 … 011): renames both, applies 014_templates (and 015_photo_info · 016_photo_thumbs) only, keeps the rows, takes customer-page", async () => {
     for (const [shape, applied] of Object.entries(OWNER_SHAPES)) {
       // `crm migrate` (the install: renameLegacyMigrations() to print the renames, then migrate()) and migrate() alone
       // (what every other crm command runs first)
@@ -225,7 +230,7 @@ describe("migrations", () => {
           // the check those kits made has no customer-page (and is the one 014_templates drops by name)
           await expect(d.query("INSERT INTO crm_web_posts (site_id, post_id, url, title, fetched_at, approval, state) VALUES ('g9-web', 'P0', 'https://g9.example/c', 'C', now(), 'crm', 'customer-page')")).rejects.toThrow(/crm_web_posts_state_check/u);
           if (path === "crm migrate") expect([shape, await renameLegacyMigrations(d)]).toEqual([shape, [["007_web_posts", "012_web_posts"], ["008_web_drafts", "013_web_drafts"]]]);
-          expect([shape, path, await migrate(d)]).toEqual([shape, path, ["014_templates", "015_photo_info"]]);
+          expect([shape, path, await migrate(d)]).toEqual([shape, path, ["014_templates", "015_photo_info", "016_photo_thumbs"]]);
           expect(await migrate(d)).toEqual([]);
           expect(await renameLegacyMigrations(d)).toEqual([]);
           await expectUpgraded(d);
@@ -236,26 +241,26 @@ describe("migrations", () => {
     }
   });
 
-  it("kit 0.12.1 on the owner's VM after kit 0.11.1 already renamed the rows (012 · 013 recorded): applies 014_templates (and 015_photo_info) only", async () => {
+  it("kit 0.12.1 on the owner's VM after kit 0.11.1 already renamed the rows (012 · 013 recorded): applies 014_templates (and 015_photo_info · 016_photo_thumbs) only", async () => {
     const d = await ownerDb(OWNER_SHAPES["0.7.1 → 0.10.0"]);
     try {
       // kit 0.11.1: the same rename, then nothing to apply (its list ends at 013_web_drafts)
       expect(await migrate(d, MIGRATIONS.slice(0, 13))).toEqual([]);
       expect(await recorded(d)).toEqual(MIGRATIONS.slice(0, 13).map((m) => m.version).sort());
       expect(await renameLegacyMigrations(d)).toEqual([]);
-      expect(await migrate(d)).toEqual(["014_templates", "015_photo_info"]);
+      expect(await migrate(d)).toEqual(["014_templates", "015_photo_info", "016_photo_thumbs"]);
       await expectUpgraded(d);
     } finally {
       await d.close();
     }
   });
 
-  it("kit 0.12.3 on a kit 0.12.2 database: applies 015_photo_info only (crm_photo_info: request ids of 32 hex, 1-50 VIS, the customer's rows go with the customer)", async () => {
+  it("kit 0.12.3 on a kit 0.12.2 database: applies 015_photo_info (and 0.12.4's 016_photo_thumbs) only (crm_photo_info: request ids of 32 hex, 1-50 VIS, the customer's rows go with the customer)", async () => {
     const d = await openPglite();
     try {
-      await migrate(d, MIGRATIONS.filter((m) => m.version !== "015_photo_info"));
+      await migrate(d, MIGRATIONS.filter((m) => m.version < "015"));
       await d.query("INSERT INTO crm_customers (customer_id, channel, data) VALUES ('C1', 'telegram', '{}')");
-      expect(await migrate(d)).toEqual(["015_photo_info"]);
+      expect(await migrate(d)).toEqual(["015_photo_info", "016_photo_thumbs"]);
       expect(await migrate(d)).toEqual([]);
       const row = (id: string, vis: string[], screen = "req-0001") =>
         d.query("INSERT INTO crm_photo_info (request_id, screen_request, customer_id, vis, requested_by, requested_at) VALUES ($1, $2, 'C1', $3::text[], 'kim', now())", [id, screen, vis]);
@@ -301,7 +306,7 @@ describe("VIS and 재고번호 (PRD §3 D15, Q34)", () => {
       await row("L1", { vehicle_id: "L1", ...lot, auction_result: "won", vis: "NA123456" });
       await row("L2", { vehicle_id: "L2", ...lot, auction_result: "upcoming" });
       await row("L3", { vehicle_id: "L3", ...lot, auction_result: "won", vis: "12가3456" }); // never a plate
-      expect(await migrate(old)).toEqual(["005_vis", "006_cloud_requests", "007_deals", "008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "012_web_posts", "013_web_drafts", "014_templates", "015_photo_info"]);
+      expect(await migrate(old)).toEqual(["005_vis", "006_cloud_requests", "007_deals", "008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs"]);
       const { rows } = await old.query<{ vehicle_id: string; vis: string | null; stock_no: string | null }>("SELECT vehicle_id, vis, stock_no FROM crm_lots ORDER BY vehicle_id");
       expect(rows).toEqual([
         { vehicle_id: "L1", vis: "NA123456", stock_no: "NA123456" },
@@ -460,5 +465,180 @@ describe("workspace import", () => {
     expect(counts.rows[0]!.n).toBe(first.customers);
     const store = new SettingsStore(db, "pglite:memory");
     expect((await store.readAdminLog()).map((e) => [e.old, e.new, e.actor])).toEqual([[1.25, 1.3, "kim"]]);
+  });
+});
+
+// ------------------------------------------------------------------ kit 0.12.4: thumbnails and picks
+
+describe("thumbnail jobs and picks (kit 0.12.4, 016_photo_thumbs)", () => {
+  const L1 = "kcar|E1001|V1|1|0001";
+  const L2 = "glovis|E1135|01|A|0101";
+  const at = (min: number) => new Date(Date.parse("2026-10-19T05:00:00.000Z") + min * 60_000).toISOString();
+  const customers = async () => {
+    for (const id of ["CTG-t1", "CTG-t2"]) await db.query("INSERT INTO crm_customers (customer_id, channel, data) VALUES ($1, 'telegram', '{}')", [id]);
+  };
+
+  it("kit 0.12.4 on a kit 0.12.3 database: applies 016_photo_thumbs only - ids of 32 hex, 1-10 cars, the states, lot 1-5 · idx 1-48 · photo 1-999, one pick per screen request and draft id; the customer's rows go with the customer", async () => {
+    const d = await openPglite();
+    try {
+      await migrate(d, MIGRATIONS.filter((m) => m.version !== "016_photo_thumbs"));
+      await d.query("INSERT INTO crm_customers (customer_id, channel, data) VALUES ('C1', 'telegram', '{}')");
+      expect(await migrate(d)).toEqual(["016_photo_thumbs"]);
+      expect(await migrate(d)).toEqual([]);
+      const job = (id: string, vis: string[], o: { state?: string; screen?: string } = {}) =>
+        d.query("INSERT INTO crm_thumb_jobs (job_id, screen_request, customer_id, vis, vis_key, requested_by, created_at, state) VALUES ($1, $2, 'C1', $3::text[], 'k', 'kim', now(), $4)", [id, o.screen ?? "req-t-0001", vis, o.state ?? "queued"]);
+      await job("a".repeat(32), ["AB123456"]);
+      for (const [id, vis, o] of [["NOT-HEX", ["AB123456"], {}], ["b".repeat(32), [], {}], ["c".repeat(32), Array.from({ length: 11 }, () => "AB123456"), {}], ["d".repeat(32), ["AB123456"], { state: "sent" }], ["e".repeat(32), ["AB123456"], { screen: "" }]] as const) {
+        await expect(job(id, [...vis], o), id).rejects.toThrow();
+      }
+      const photo = (lot: number, idx: number, seq: number, state = "queued") =>
+        d.query("INSERT INTO crm_thumb_photos (job_id, vis, lot_no, idx, lot_key, seq, state) VALUES ($1, 'AB123456', $2, $3, $4, $5, $6)", ["a".repeat(32), lot, idx, L1, seq, state]);
+      await photo(1, 1, 1);
+      for (const [lot, idx, seq, state] of [[6, 2, 1, "queued"], [1, 49, 1, "queued"], [1, 3, 0, "queued"], [1, 4, 1000, "queued"], [1, 5, 1, "gone"], [1, 1, 2, "queued"]] as const) {
+        await expect(photo(lot, idx, seq, state), `${lot}/${idx}/${seq}/${state}`).rejects.toThrow();
+      }
+      const pick = (id: string, draft: string, screen: string) =>
+        d.query("INSERT INTO crm_photo_picks (pick_id, draft_request_id, screen_request, customer_id, vehicles, requested_by, requested_at) VALUES ($1, $2, $3, 'C1', '[]', 'kim', now())", [id, draft, screen]);
+      await pick("1".repeat(32), "2".repeat(32), "req-p-0001");
+      await expect(pick("3".repeat(32), "2".repeat(32), "req-p-0002")).rejects.toThrow();
+      await expect(pick("3".repeat(32), "4".repeat(32), "req-p-0001")).rejects.toThrow();
+      await expect(pick("bad", "4".repeat(32), "req-p-0003")).rejects.toThrow();
+      await d.query("DELETE FROM crm_customers WHERE customer_id = 'C1'");
+      for (const t of ["crm_thumb_jobs", "crm_thumb_photos", "crm_photo_picks"]) expect((await d.query(`SELECT count(*)::int AS n FROM ${t}`)).rows, t).toEqual([{ n: 0 }]);
+      expect((await d.query<{ indexname: string }>("SELECT indexname FROM pg_indexes WHERE tablename IN ('crm_thumb_jobs', 'crm_photo_picks') ORDER BY 1")).rows.map((r) => r.indexname)).toEqual([
+        "crm_photo_picks_draft_request_id_key",
+        "crm_photo_picks_pkey",
+        "crm_photo_picks_requested",
+        "crm_photo_picks_screen_request_key",
+        "crm_thumb_jobs_created",
+        "crm_thumb_jobs_customer",
+        "crm_thumb_jobs_pkey",
+      ]);
+    } finally {
+      await d.close();
+    }
+  });
+
+  it("thumbnail jobs: create once, reuse (same customer · dispatch · cars, not failed, recent), counts, the next open job, start once, packs and counts, finish, prune", async () => {
+    await customers();
+    const jobs = new ThumbJobRepository(db);
+    const J = (n: number) => String(n).repeat(32).slice(0, 32);
+    const make = (id: string, o: { customer?: string; dispatch?: string | null; vis?: string[]; at?: string; screen?: string } = {}) =>
+      jobs.create({ job_id: id, screen_request: o.screen ?? `req-${id.slice(0, 4)}`, customer_id: o.customer ?? "CTG-t1", dispatch_id: o.dispatch === undefined ? "D-1" : o.dispatch, vis: o.vis ?? ["KL123456", "AB123456"], requested_by: "apps-script:owner@example.com", at: o.at ?? at(0) });
+    const first = await make(J(1));
+    expect(first).toMatchObject({ created: true, row: { job_id: J(1), vis: ["KL123456", "AB123456"], vis_key: "AB123456,KL123456", state: "queued", error: null, cars: [], photos: 0, bytes: 0, created_at: at(0) } });
+    expect(visKey(["KL123456", "AB123456"])).toBe("AB123456,KL123456");
+    expect(await make(J(1), { vis: ["ZZ999999"] })).toEqual({ created: false, row: first.row });
+    await make(J(2), { at: at(10), vis: ["AB123456", "KL123456"] });
+    await make(J(3), { at: at(20), dispatch: null });
+    await make(J(4), { at: at(30), customer: "CTG-t2" });
+    // the newest of the same customer, dispatch and cars since the time given; a failed one is not reused
+    expect((await jobs.findReusable("CTG-t1", "D-1", "AB123456,KL123456", at(-60)))?.job_id).toBe(J(2));
+    expect(await jobs.finish(J(2), "failed", at(11), "시간 초과")).toBe(true);
+    expect(await jobs.finish(J(2), "done", at(12))).toBe(false);
+    expect((await jobs.findReusable("CTG-t1", "D-1", "AB123456,KL123456", at(-60)))?.job_id).toBe(J(1));
+    expect(await jobs.findReusable("CTG-t1", "D-1", "AB123456,KL123456", at(1))).toBeNull();
+    expect((await jobs.findReusable("CTG-t1", null, "AB123456,KL123456", at(-60)))?.job_id).toBe(J(3));
+    expect(await jobs.counts("CTG-t1", "D-1", at(-60))).toEqual({ mine: 2, all: 4 });
+    expect(await jobs.counts("CTG-t1", null, at(15))).toEqual({ mine: 1, all: 2 });
+    // the oldest open job; started once, with its cars and rows
+    expect((await jobs.next())?.job_id).toBe(J(1));
+    const cars = [{ vis: "KL123456", lots: [{ lot_no: 1, site: "kolon" as const, photos: 2 }], total: 2 }, { vis: "AB123456", lots: [], total: 0 }];
+    const rows = [
+      { vis: "KL123456", lot_no: 1, idx: 1, lot_key: "kolon|R1396|01|A|0001", seq: 3 },
+      { vis: "KL123456", lot_no: 1, idx: 2, lot_key: "kolon|R1396|01|A|0001", seq: 7 },
+    ];
+    expect(await jobs.start(J(1), cars, rows)).toBe(true);
+    expect(await jobs.start(J(1), cars, rows)).toBe(false);
+    expect(await jobs.get(J(1))).toMatchObject({ state: "fetch", cars, photos: 2, fetched: 0 });
+    expect((await jobs.photos(J(1))).map((p) => [p.vis, p.idx, p.seq, p.state, p.pack])).toEqual([["KL123456", 1, 3, "queued", null], ["KL123456", 2, 7, "queued", null]]);
+    await jobs.markPack(J(1), "KL123456", 1, [{ idx: 1, state: "ok", bytes: 1500 }, { idx: 2, state: "expired", bytes: 0 }]);
+    expect(await jobs.get(J(1))).toMatchObject({ fetched: 1, failed: 1, bytes: 1500 });
+    expect((await jobs.photos(J(1))).map((p) => [p.idx, p.state, p.bytes, p.pack])).toEqual([[1, "ok", 1500, 1], [2, "expired", 0, 1]]);
+    expect(await jobs.finish(J(1), "done", at(5))).toBe(true);
+    expect(await jobs.get(J(1))).toMatchObject({ state: "done", done_at: at(5), error: null });
+    expect((await jobs.next())?.job_id).toBe(J(3));
+    // jobs made before the time given go, with their rows
+    expect(await jobs.prune(at(15))).toEqual([J(1), J(2)]);
+    expect((await db.query("SELECT count(*)::int AS n FROM crm_thumb_photos")).rows).toEqual([{ n: 0 }]);
+    expect((await jobs.next())?.job_id).toBe(J(3));
+  });
+
+  it("picks: create once, the screen request's, sent · error · resent, answers (applied once, newer kept, only the cars sent, unknown), used by one page request, recent, unanswered, prune", async () => {
+    await customers();
+    const picks = new PhotoPickRepository(db);
+    const vehicles = [{ stockId: "AB123456", lot_key: L1, seqs: [3, 1], job: "f".repeat(32), idx: [2, 1] }];
+    const make = (id: string, screen: string, when = at(0)) =>
+      picks.create({ pick_id: id, draft_request_id: id.replace(/./u, "9"), screen_request: screen, customer_id: "CTG-t1", dispatch_id: "D-1", vehicles, requested_by: "kim", at: when });
+    const P = "a".repeat(32);
+    const made = await make(P, "req-pick-0001");
+    expect(made).toMatchObject({ pick_id: P, draft_request_id: `9${"a".repeat(31)}`, vehicles, sent_at: null, answer: null, used_at: null });
+    expect(await make(P, "req-other")).toEqual(made);
+    expect((await picks.getByScreen("req-pick-0001"))?.pick_id).toBe(P);
+    expect(await picks.getByScreen("req-none")).toBeNull();
+    await picks.markError(P, "x".repeat(300));
+    expect((await picks.get(P))!.send_error).toHaveLength(200);
+    await picks.markSent(P, at(1));
+    expect(await picks.get(P)).toMatchObject({ sent_at: at(1), send_error: null });
+    // no answer for 30 minutes: listed for the resend, once
+    expect((await picks.unanswered(at(31))).map((r) => r.pick_id)).toEqual([P]);
+    expect(await picks.unanswered(at(1))).toEqual([]);
+    await picks.markResent(P, at(32));
+    expect(await picks.unanswered(at(60))).toEqual([]);
+    const answer = (extracted: number, o: { error?: string | null } = {}) => ({
+      vehicles: [{ stockId: "AB123456", lotKey: L1, total: 2, extracted, failed: 2 - extracted, seqs: [3, 1].slice(0, extracted) }, { stockId: "ZZ999999", lotKey: L2, total: 1, extracted: 1, failed: 0, seqs: [1] }],
+      missing: ["ZZ999998"],
+      error: o.error ?? null,
+    });
+    expect(await picks.answer("b".repeat(32), answer(2), at(33), at(33))).toBe("unknown");
+    expect(await picks.answer(P, answer(1), at(33), at(34))).toBe("applied");
+    expect(await picks.answer(P, answer(0), at(32), at(35))).toBe("duplicate");
+    expect(await picks.answer(P, answer(2, { error: "timeout" }), at(36), at(36))).toBe("duplicate");
+    expect(await picks.get(P)).toMatchObject({
+      answered_at: at(34),
+      answer: { at: at(36), vehicles: [{ stockId: "AB123456", lotKey: L1, total: 2, extracted: 2, failed: 0, seqs: [3, 1] }], missing: [], error: "timeout" },
+    });
+    // one page request per pick: the same request again yes, another no
+    expect(await picks.markUsed(P, "req-page-0001", at(40))).toBe(true);
+    expect(await picks.markUsed(P, "req-page-0001", at(41))).toBe(true);
+    expect(await picks.markUsed(P, "req-page-0002", at(42))).toBe(false);
+    expect(await picks.get(P)).toMatchObject({ used_at: at(40), used_by_request: "req-page-0001" });
+    await make("c".repeat(32), "req-pick-0002", at(-60 * 24 * 31));
+    expect((await picks.recent(at(-60))).map((r) => r.pick_id)).toEqual([P]);
+    expect(await picks.prune(at(-60 * 24 * 30))).toBe(1);
+    expect((await picks.recent(at(-60 * 24 * 40))).map((r) => r.pick_id)).toEqual([P]);
+  });
+
+  it("photo info for the thumbnails: per VIS the newest answer of the customer and dispatch that asked for it - lots (lot keys kept), unsupported (a collector before v7.12.18) or none", async () => {
+    await customers();
+    const info = new PhotoInfoRepository(db);
+    const ask = async (id: string, vis: string[], when: string, o: { dispatch?: string | null; customer?: string } = {}) =>
+      info.create({ request_id: id, screen_request: `req-${id.slice(0, 6)}`, customer_id: o.customer ?? "CTG-t1", dispatch_id: o.dispatch === undefined ? "D-1" : o.dispatch, vis, requested_by: "kim", at: when });
+    const V = (stockId: string, thumbs: Array<{ lot_key: string; seqs: number[] }> | null) => ({ stockId, site: "kcar" as const, lots: 1, auction: null, g9: null, usable: null, excluded: null, thumbs });
+    await ask("1".repeat(32), ["AB123456", "KL123456"], at(0));
+    await info.answer("1".repeat(32), { vehicles: [V("AB123456", [{ lot_key: L1, seqs: [1, 2] }]), V("KL123456", [])], missing: [], thumbsSupported: true }, at(0), at(0));
+    await ask("2".repeat(32), ["AB123456"], at(5));
+    await info.answer("2".repeat(32), { vehicles: [V("AB123456", [{ lot_key: L2, seqs: [4] }])], missing: [], thumbsSupported: true }, at(5), at(5));
+    // an answer of an older collector, of another dispatch, and an unanswered newer request
+    await ask("3".repeat(32), ["GL123456"], at(6));
+    await info.answer("3".repeat(32), { vehicles: [V("GL123456", null)], missing: [], thumbsSupported: false }, at(6), at(6));
+    await ask("4".repeat(32), ["MX123456"], at(7), { dispatch: null });
+    await info.answer("4".repeat(32), { vehicles: [], missing: ["MX123456"], thumbsSupported: true }, at(7), at(7));
+    await ask("5".repeat(32), ["AB123456"], at(8));
+    const got = await info.latestThumbs("CTG-t1", "D-1", ["AB123456", "KL123456", "GL123456", "MX123456"], at(-60));
+    expect(Object.fromEntries(got)).toEqual({
+      AB123456: { kind: "lots", lots: [{ lot_key: L2, seqs: [4] }], request_id: "2".repeat(32) },
+      KL123456: { kind: "lots", lots: [], request_id: "1".repeat(32) },
+      GL123456: { kind: "unsupported" },
+      MX123456: { kind: "none" },
+    });
+    // the other dispatch's answer: the car is in missing - no lots, not refused
+    expect(Object.fromEntries(await info.latestThumbs("CTG-t1", null, ["MX123456"], at(-60)))).toEqual({ MX123456: { kind: "lots", lots: [], request_id: "4".repeat(32) } });
+    // too old, or another customer's
+    expect(Object.fromEntries(await info.latestThumbs("CTG-t1", "D-1", ["KL123456"], at(1)))).toEqual({ KL123456: { kind: "none" } });
+    expect(Object.fromEntries(await info.latestThumbs("CTG-t2", "D-1", ["AB123456"], at(-60)))).toEqual({ AB123456: { kind: "none" } });
+    // the answer keeps thumbsSupported; an answer of 0.12.3 (no such field) reads as unsupported
+    await db.query("UPDATE crm_photo_info SET answer = answer - 'thumbsSupported' WHERE request_id = $1", ["2".repeat(32)]);
+    expect(Object.fromEntries(await info.latestThumbs("CTG-t1", "D-1", ["AB123456"], at(-60)))).toEqual({ AB123456: { kind: "unsupported" } });
   });
 });

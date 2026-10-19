@@ -853,6 +853,67 @@ CREATE TABLE crm_photo_info (
 CREATE INDEX crm_photo_info_requested ON crm_photo_info (requested_at);
 `,
   },
+  {
+    version: "016_photo_thumbs",
+    sql: `
+-- Thumbnails and picks (kit 0.12.4, collector v7.12.18): the screen's STUDIO_THUMBS makes a thumbnail job of 1-10 cars
+-- (storage/photo-thumbs.ts) that the fetcher in g9-crm-sync (cloud/thumbs.ts) fills from the collector's X5 thumbs
+-- (GET /x5/thumb) into thumbs/<job>/<VIS>/<k>.json of the CRM bucket; STUDIO_PICKS sends the photos a person ticked as
+-- photos.extract over MQ /studio (storage/photo-picks.ts) and the collector answers photos.extracted. Lot keys and photo
+-- numbers are kept here only (requests to the collector) - never in a state file, on a screen or in a log. Jobs go after
+-- 24 hours (the fetcher prunes them with their objects), picks after 30 days (the studio service).
+CREATE TABLE crm_thumb_jobs (
+  job_id         text PRIMARY KEY CHECK (job_id ~ '^[0-9a-f]{32}$'),
+  screen_request text NOT NULL CHECK (char_length(screen_request) BETWEEN 1 AND 200),  -- the Apps Script request id
+  customer_id    text NOT NULL REFERENCES crm_customers (customer_id) ON DELETE CASCADE,
+  dispatch_id    text CHECK (char_length(dispatch_id) <= 200),
+  vis            text[] NOT NULL CHECK (cardinality(vis) BETWEEN 1 AND 10),
+  vis_key        text NOT NULL CHECK (char_length(vis_key) BETWEEN 1 AND 200),  -- the VIS sorted, joined by ","
+  requested_by   text NOT NULL CHECK (char_length(requested_by) BETWEEN 1 AND 80),
+  created_at     timestamptz NOT NULL,
+  state          text NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'fetch', 'done', 'failed')),
+  error          text CHECK (char_length(error) <= 200),  -- why it failed (Korean)
+  done_at        timestamptz,
+  cars           jsonb NOT NULL DEFAULT '[]',  -- per VIS its lots as shown: [{vis, lots: [{lot_no, site, photos}], total}] (no lot key)
+  photos         int NOT NULL DEFAULT 0,
+  fetched        int NOT NULL DEFAULT 0,
+  failed         int NOT NULL DEFAULT 0,
+  bytes          bigint NOT NULL DEFAULT 0
+);
+CREATE INDEX crm_thumb_jobs_customer ON crm_thumb_jobs (customer_id, dispatch_id, created_at);
+CREATE INDEX crm_thumb_jobs_created ON crm_thumb_jobs (created_at);
+CREATE TABLE crm_thumb_photos (
+  job_id   text NOT NULL REFERENCES crm_thumb_jobs (job_id) ON DELETE CASCADE,
+  vis      text NOT NULL,
+  lot_no   int NOT NULL CHECK (lot_no BETWEEN 1 AND 5),  -- the order of the car's lots in the collector's answer
+  idx      int NOT NULL CHECK (idx BETWEEN 1 AND 48),    -- the order within the car's shown photos
+  lot_key  text NOT NULL CHECK (char_length(lot_key) BETWEEN 1 AND 160),
+  seq      int NOT NULL CHECK (seq BETWEEN 1 AND 999),
+  state    text NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'ok', 'expired', 'pending', 'missing', 'failed', 'cap')),
+  bytes    int NOT NULL DEFAULT 0,
+  pack     int CHECK (pack BETWEEN 1 AND 48),  -- thumbs/<job>/<VIS>/<pack>.json once written
+  PRIMARY KEY (job_id, vis, idx)
+);
+CREATE TABLE crm_photo_picks (
+  pick_id          text PRIMARY KEY CHECK (pick_id ~ '^[0-9a-f]{32}$'),  -- = photos.extract requestId
+  draft_request_id text NOT NULL UNIQUE CHECK (draft_request_id ~ '^[0-9a-f]{32}$'),  -- the draft.request that uses them
+  screen_request   text NOT NULL UNIQUE CHECK (char_length(screen_request) BETWEEN 1 AND 200),
+  customer_id      text NOT NULL REFERENCES crm_customers (customer_id) ON DELETE CASCADE,
+  dispatch_id      text CHECK (char_length(dispatch_id) <= 200),
+  vehicles         jsonb NOT NULL,  -- what was sent: [{stockId, lot_key, seqs, job, idx}]
+  requested_by     text NOT NULL CHECK (char_length(requested_by) BETWEEN 1 AND 80),
+  requested_at     timestamptz NOT NULL,
+  sent_at          timestamptz,  -- photos.extract confirmed by the broker
+  send_error       text CHECK (char_length(send_error) <= 200),
+  resent_at        timestamptz,  -- sent once more after 30 minutes without an answer (the studio service)
+  answered_at      timestamptz,  -- photos.extracted received
+  answer           jsonb,        -- {at, vehicles, missing, error} as parsed (the newest envelope time kept)
+  used_at          timestamptz,  -- a STUDIO_REQUEST (picks_request) made its page with them
+  used_by_request  text CHECK (char_length(used_by_request) <= 200)
+);
+CREATE INDEX crm_photo_picks_requested ON crm_photo_picks (requested_at);
+`,
+  },
 ];
 
 /**

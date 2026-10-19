@@ -17,6 +17,8 @@ import { buildCloudState, CloudBridge } from "../src/cloud/bridge.js";
 import type { ObjectStore } from "../src/cloud/gcs.js";
 import { CrmRepository, MessageRepository, MIGRATIONS, migrate, pgDb, PhotoInfoRepository, WebDraftRepository, type Db } from "../src/storage/index.js";
 import { newRequestId, parseCrmInbound } from "../src/studio/contract.js";
+import { PhotoPickRepository } from "../src/storage/photo-picks.js";
+import { ThumbJobRepository } from "../src/storage/photo-thumbs.js";
 import { DispatchApprovals } from "../src/v6/approvals.js";
 import { WebFunctionsClient } from "../src/web/client.js";
 import { WebPostHandoff } from "../src/web/handoff.js";
@@ -116,7 +118,7 @@ describe.skipIf(why !== null)(`live PostgreSQL (${why ?? BIN})`, () => {
     const version = await db!.query<{ v: string }>("SELECT current_setting('server_version') AS v");
     expect(version.rows[0]!.v).toMatch(/^16\./);
     expect(await migrate(db!)).toEqual(MIGRATIONS.map((m) => m.version));
-    expect(MIGRATIONS.at(-1)!.version).toBe("015_photo_info");
+    expect(MIGRATIONS.at(-1)!.version).toBe("016_photo_thumbs");
     expect(await migrate(db!)).toEqual([]);
     const ext = await db!.query<{ extname: string }>("SELECT extname FROM pg_extension WHERE extname = 'vector'");
     expect(ext.rows).toHaveLength(1);
@@ -260,5 +262,46 @@ describe.skipIf(why !== null)(`live PostgreSQL (${why ?? BIN})`, () => {
     expect((await repo.recent("2026-10-19T04:00:00.000Z")).map((r) => r.request_id)).toEqual([id]);
     expect(await repo.prune("2026-10-20T05:00:00.000Z")).toBe(1);
     expect(await repo.get(id)).toBeNull();
+  });
+
+  it("kit 0.12.4 thumbnail jobs and picks over pooled connections: bytes past 2^31 as a number, jsonb cars and vehicles, one start, the same photos.extracted twice at once applies once, two page requests at once use a pick once, photo info by text[] overlap", async () => {
+    const jobs = new ThumbJobRepository(db!);
+    const picks = new PhotoPickRepository(db!);
+    const info = new PhotoInfoRepository(db!);
+    await db!.query("INSERT INTO crm_customers (customer_id, channel, data) VALUES ('CTG-live-t1', 'telegram', '{}') ON CONFLICT DO NOTHING");
+    const KO = "kolon|R1396|01|A|0001";
+    // the photo info a job reads its lots from
+    const rid = newRequestId();
+    await info.create({ request_id: rid, screen_request: "req-live-t0", customer_id: "CTG-live-t1", dispatch_id: "D-1", vis: ["AB123456", "KL123456"], requested_by: "live", at: "2026-10-19T05:00:00.000Z" });
+    const V = (stockId: string, thumbs: Array<{ lot_key: string; seqs: number[] }>) => ({ stockId, site: null, lots: null, auction: null, g9: null, usable: null, excluded: null, thumbs });
+    await info.answer(rid, { vehicles: [V("KL123456", [{ lot_key: KO, seqs: [3, 7] }])], missing: ["AB123456"], thumbsSupported: true }, "2026-10-19T05:00:01.000Z", "2026-10-19T05:00:01.000Z");
+    expect(Object.fromEntries(await info.latestThumbs("CTG-live-t1", "D-1", ["KL123456", "AB123456", "ZZ999999"], "2026-10-19T04:00:00.000Z"))).toEqual({
+      KL123456: { kind: "lots", lots: [{ lot_key: KO, seqs: [3, 7] }], request_id: rid },
+      AB123456: { kind: "lots", lots: [], request_id: rid },
+      ZZ999999: { kind: "none" },
+    });
+    const J = newRequestId();
+    expect(await jobs.create({ job_id: J, screen_request: "req-live-t1", customer_id: "CTG-live-t1", dispatch_id: "D-1", vis: ["KL123456", "AB123456"], requested_by: "live", at: "2026-10-19T05:00:00.000Z" })).toMatchObject({
+      created: true,
+      row: { vis: ["KL123456", "AB123456"], vis_key: "AB123456,KL123456", state: "queued", cars: [], bytes: 0, created_at: "2026-10-19T05:00:00.000Z" },
+    });
+    const cars = [{ vis: "KL123456", lots: [{ lot_no: 1, site: "kolon" as const, photos: 2 }], total: 2 }, { vis: "AB123456", lots: [], total: 0 }];
+    const rows = [3, 7].map((seq, i) => ({ vis: "KL123456", lot_no: 1, idx: i + 1, lot_key: KO, seq }));
+    expect((await Promise.all([jobs.start(J, cars, rows), jobs.start(J, cars, rows)])).sort()).toEqual([false, true]);
+    await jobs.markPack(J, "KL123456", 1, [{ idx: 1, state: "ok", bytes: 2_000_000_000 }, { idx: 2, state: "ok", bytes: 2_000_000_000 }]);
+    expect(await jobs.get(J)).toMatchObject({ state: "fetch", cars, photos: 2, fetched: 2, failed: 0, bytes: 4_000_000_000 });
+    expect((await jobs.photos(J)).map((p) => [p.idx, p.seq, p.state, p.pack])).toEqual([[1, 3, "ok", 1], [2, 7, "ok", 1]]);
+    expect(await jobs.counts("CTG-live-t1", "D-1", "2026-10-19T00:00:00.000Z")).toEqual({ mine: 1, all: 1 });
+    // a pick of those photos
+    const P = newRequestId();
+    const vehicles = [{ stockId: "KL123456", lot_key: KO, seqs: [7, 3], job: J, idx: [2, 1] }];
+    await picks.create({ pick_id: P, draft_request_id: newRequestId(), screen_request: "req-live-p1", customer_id: "CTG-live-t1", dispatch_id: "D-1", vehicles, requested_by: "live", at: "2026-10-19T05:01:00.000Z" });
+    await picks.markSent(P, "2026-10-19T05:01:01.000Z");
+    const extracted = { vehicles: [{ stockId: "KL123456", lotKey: KO, total: 2, extracted: 2, failed: 0, seqs: [7, 3] }], missing: [], error: null };
+    expect((await Promise.all([picks.answer(P, extracted, "2026-10-19T05:02:00.000Z", "2026-10-19T05:02:01.000Z"), picks.answer(P, extracted, "2026-10-19T05:02:00.000Z", "2026-10-19T05:02:01.000Z")])).sort()).toEqual(["applied", "duplicate"]);
+    expect(await picks.get(P)).toMatchObject({ vehicles, answered_at: "2026-10-19T05:02:01.000Z", answer: { at: "2026-10-19T05:02:00.000Z", vehicles: extracted.vehicles } });
+    expect((await Promise.all([picks.markUsed(P, "req-live-page-1", "2026-10-19T05:03:00.000Z"), picks.markUsed(P, "req-live-page-2", "2026-10-19T05:03:00.000Z")])).sort()).toEqual([false, true]);
+    expect(await jobs.prune("2026-10-20T05:00:01.000Z")).toEqual([J]);
+    expect(await picks.prune("2026-11-19T05:01:01.000Z")).toBe(1);
   });
 });

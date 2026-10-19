@@ -45,6 +45,16 @@
  * few seconds' wait for its photos.ready (applied by the studio service), and state/photo_info.json
  * (cloud/photo-info.ts) with the requests of the last hour and their answers.
  *
+ * Kit 0.12.4 (owner Q4 "X5 연동 > 썸네일(중간 화질) CRM 확인 > CRM 사진 선택·생성 > 버킷 저장 > 고화질 참조 페이지",
+ * collector v7.12.18): STUDIO_THUMBS - a thumbnail job of 1-10 cars (storage/photo-thumbs.ts) that the fetcher beside
+ * this loop fills from X5 (cloud/thumbs.ts); answered at once with its state file state/thumbs/<job>.json, a job of the
+ * same cars of the last hour reused, 10 jobs a customer / dispatch and 60 in all a day. STUDIO_PICKS - the photos a
+ * person ticked (job and idx only; the VM turns them into lot keys and photo numbers from the job's rows) go to the
+ * collector as photos.extract over MQ /studio (studio/flow.ts photosExtract); state/photo_picks.json shows them and the
+ * collector's photos.extracted. STUDIO_REQUEST's picks_request names such a pick: the page is requested with the pick's
+ * draft request id (the collector keys the saved photos by it), once per pick. photo_info.json says whether thumbnails
+ * can be shown (thumbs) and each request whether the collector serves them; it never carries a lot key or photo number.
+ *
  * Privacy: message texts leave the database only redacted (redactForLabeling: e-mail, phone, card, id, plate, handle
  * and the customer's own names masked - stored, WhatsApp profile and Telegram names and the linked buyer's names,
  * messages/aliases.ts; an approval card's inquiry text with its inquirer's names and its recipient's); numbers and
@@ -107,7 +117,11 @@ import { STUDIO_REQUEST_ID_RE } from "../studio/contract.js";
 import { DraftInputError, type WebDraftFlow } from "../studio/flow.js";
 import { CUSTOMER_PAGES_OFF_TEXT } from "../studio/settings.js";
 import { buildTemplates, buildWebPages, type CloudTemplates, type CloudWebPages } from "./templates.js";
-import { buildPhotoInfo, type CloudPhotoInfo } from "./photo-info.js";
+import { buildPhotoInfo, buildPhotoPicks, type CloudPhotoInfo, type CloudPhotoPicks, type CloudThumbsSwitch } from "./photo-info.js";
+import { THUMBS_OFF, thumbStateName, writeThumbState } from "./thumbs.js";
+import { PhotoInfoRepository } from "../storage/photo-info.js";
+import { PhotoPickRepository, type PickVehicle } from "../storage/photo-picks.js";
+import { THUMB_JOB_KEEP_MS, ThumbJobRepository, visKey, type ThumbJobRow, type ThumbPhotoRow } from "../storage/photo-thumbs.js";
 import { kstDayStart, manualLabels, type LabelDraft } from "../admin/messages.js";
 import { BuyerLinkError, confirmTgContact, dismissTgContact, isBuyerCode, linkCustomer, relinkBuyers, relinkChanged, relinkLine, telegramCustomerForBuyer, tgUserIdText, unlinkCustomer } from "../buyers/link.js";
 import type { ErpSyncReport } from "../erp/sync.js";
@@ -170,6 +184,7 @@ export const STATE_FILES = {
   templates: "state/templates.json",
   web_pages: "state/web_pages.json",
   photo_info: "state/photo_info.json",
+  photo_picks: "state/photo_picks.json",
 } as const;
 export const REQUESTS_PREFIX = "requests/";
 /** INQUIRY_TEST results: state/tests/<request id>.json (the last MAX_TESTS kept). */
@@ -195,6 +210,8 @@ export const REQUEST_KINDS = [
   "TEMPLATE_DRAFT",
   "STUDIO_REQUEST",
   "STUDIO_PHOTOS",
+  "STUDIO_THUMBS",
+  "STUDIO_PICKS",
 ] as const;
 export type RequestKind = (typeof REQUEST_KINDS)[number];
 export const REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
@@ -383,6 +400,7 @@ export interface CloudState {
   templates: CloudTemplates;
   web_pages: CloudWebPages;
   photo_info: CloudPhotoInfo;
+  photo_picks: CloudPhotoPicks;
 }
 
 export interface CloudRequest {
@@ -434,8 +452,12 @@ export interface CloudRequest {
   manual?: ManualValues;
   /** TEMPLATE_DRAFT: the text as the screen shows it (≤ 1,000); differing from the VM's render = edited. */
   body?: string;
-  /** STUDIO_REQUEST (kit 0.12.0) · STUDIO_PHOTOS (kit 0.12.3): VIS of the vehicles (1-50), and the dispatch whose card it came from. */
+  /** STUDIO_REQUEST (kit 0.12.0) · STUDIO_PHOTOS (kit 0.12.3): VIS of the vehicles (1-50), and the dispatch whose card it came from; STUDIO_THUMBS (kit 0.12.4): 1-10. */
   vis?: string[];
+  /** STUDIO_PICKS (kit 0.12.4): per car the thumbnail job and the idx ticked, in page order (the first = cover). */
+  picks?: Array<{ vis: string; job: string; idx: number[] }>;
+  /** STUDIO_REQUEST (kit 0.12.4): the STUDIO_PICKS screen request whose saved photos the page takes. */
+  picks_request?: string;
   /** DISPATCH_APPROVE (kit 0.12.0): the approver confirmed that the account in the draft is G9's. */
   confirm_account?: boolean;
   actor: string;
@@ -477,6 +499,8 @@ export interface BuildStateOptions {
   photoInfoAvailable?: boolean;
   /** Why it cannot (photo_info.json off - the refusal STUDIO_PHOTOS would get). */
   photoInfoOff?: string | null;
+  /** Kit 0.12.4: thumbnails can be shown (photo_info.json thumbs - the fetcher runs), else why not. */
+  thumbs?: CloudThumbsSwitch;
 }
 
 /** The state files as objects, without uploading anything (the bridge and the Apps Script test use it). */
@@ -552,7 +576,9 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
   const templates = await buildTemplates(db, now);
   const web_pages = await buildWebPages(db, now, { customerPages: opts.customerPages === true });
   // the photo info step's requests of the last hour and the collector's answers (kit 0.12.3)
-  const photo_info = await buildPhotoInfo(db, now, { available: opts.photoInfoAvailable === true, off: opts.photoInfoOff ?? null });
+  const photo_info = await buildPhotoInfo(db, now, { available: opts.photoInfoAvailable === true, off: opts.photoInfoOff ?? null, thumbs: opts.thumbs ?? { available: false, off: THUMBS_OFF } });
+  // the picks of the last 7 days and the collector's photos.extracted (kit 0.12.4)
+  const photo_picks = await buildPhotoPicks(db, now, { available: opts.photoInfoAvailable === true, off: opts.photoInfoOff ?? null });
   const active = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM crm_deals WHERE status IN ('open', 'hold')");
   return {
     summary: {
@@ -577,6 +603,7 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
     templates,
     web_pages,
     photo_info,
+    photo_picks,
   };
 }
 
@@ -708,6 +735,8 @@ export function checkRequest(raw: unknown, fileId: string, approvers: readonly s
   }
   if (kind === "TEMPLATE_DRAFT") return checkTemplateRequest(r, out);
   if (kind === "STUDIO_REQUEST" || kind === "STUDIO_PHOTOS") return checkStudioRequest(r, out);
+  if (kind === "STUDIO_THUMBS") return checkStudioRequest(r, out, THUMBS_MAX_VIS, THUMBS_TOO_MANY);
+  if (kind === "STUDIO_PICKS") return checkPicksRequest(r, out);
   if (kind === "INQUIRY_TEST") {
     const text = typeof r.text === "string" ? r.text.trim() : "";
     if (!text) return { ok: false, error: "문의 내용을 입력하세요" };
@@ -868,6 +897,39 @@ export const MAX_PAGE_VIS = 50;
 /** STUDIO_PHOTOS waits this long for the collector's photos.ready, so the same pass exports it (kit 0.12.3). */
 export const PHOTO_WAIT_MS = 8_000;
 
+// kit 0.12.4: thumbnails and picks
+/** STUDIO_THUMBS takes 1-10 cars. */
+export const THUMBS_MAX_VIS = 10;
+export const THUMBS_TOO_MANY = "썸네일은 한 번에 10대까지입니다";
+export const THUMBS_NEED_INFO = "사진 정보를 먼저 받으세요 — 대화 상자를 다시 여세요";
+export const THUMBS_COLLECTOR_OLD = "수집기가 아직 썸네일을 내주지 않습니다 — 수집기 v7.12.18 설치 뒤";
+export const THUMBS_TOO_OFTEN = "썸네일 요청이 너무 많습니다 — 잠시 뒤 다시";
+/** A job of the same customer, dispatch and cars of this many minutes is reused; the photo info it needs is as recent. */
+export const THUMBS_REUSE_MINUTES = 60;
+/** Jobs a day: of one customer / dispatch, and in all. */
+export const THUMBS_PER_DIALOG_DAY = 10;
+export const THUMBS_PER_DAY = 60;
+/** STUDIO_PICKS: 1-50 cars, 1-24 photos each (idx 1-48 of the car's thumbnails), 300 in all. */
+export const PICKS_MAX_VIS = 50;
+export const PICKS_MAX_PER_CAR = 24;
+export const PICKS_MAX_PHOTOS = 300;
+export const PICK_JOB_MISSING = "썸네일 작업을 찾을 수 없습니다 — 대화 상자를 다시 열어 주세요";
+export const PICK_JOB_OTHER = "그 썸네일은 이 고객 · 이 차량 제시의 것이 아닙니다";
+export const PICK_JOB_EXPIRED = "썸네일이 만료되었습니다 — 대화 상자를 다시 열어 주세요";
+export const PICK_VIS_NOT_IN_JOB = "썸네일을 받지 않은 차량이 있습니다";
+export const pickNotSeen = (vis: string): string => `화면에서 보지 못한 사진은 고를 수 없습니다 — ${vis}`;
+export const pickTwoLots = (vis: string): string => `한 차량은 한 출품(회차)의 사진만 고를 수 있습니다 — ${vis}`;
+/** STUDIO_REQUEST picks_request refusals. */
+export const PICKS_NONE = "저장한 사진 묶음을 찾을 수 없습니다 — [고른 사진 저장]을 다시 하세요";
+export const PICKS_OTHER = "그 사진 묶음은 이 고객 · 이 차량 제시의 것이 아닙니다";
+export const PICKS_VIS_MISMATCH = "사진 묶음과 차량 목록이 맞지 않습니다";
+export const PICKS_PENDING = "고른 사진을 저장하는 중입니다 — 저장이 끝난 뒤 요청하세요";
+export const PICKS_FAILED = "고른 사진 저장이 실패했습니다 — 다시 고르고 저장하세요";
+export const PICKS_OLD = "저장한 지 7일이 지난 사진 묶음입니다 — 다시 고르고 저장하세요";
+export const PICKS_USED = "이 사진 묶음으로 이미 페이지를 요청했습니다 — 새 페이지는 다시 고르고 저장하세요";
+/** A saved pick makes a page within this many days of its answer. */
+export const PICKS_VALID_DAYS = 7;
+
 /** A present, non-empty request field. */
 const given = (v: unknown): boolean => v !== undefined && v !== null && v !== "";
 
@@ -915,8 +977,11 @@ function checkTemplateRequest(r: Record<string, unknown>, out: CloudRequest): Re
   return { ok: true, request: out };
 }
 
-/** STUDIO_REQUEST · STUDIO_PHOTOS: the customer, the dispatch whose card it came from (optional) and 1-50 VIS (upper case, no repeats). */
-function checkStudioRequest(r: Record<string, unknown>, out: CloudRequest): RequestCheck {
+/**
+ * STUDIO_REQUEST · STUDIO_PHOTOS · STUDIO_THUMBS: the customer, the dispatch whose card it came from (optional) and 1-50
+ * VIS (STUDIO_THUMBS 1-10; upper case, no repeats); STUDIO_REQUEST may name the STUDIO_PICKS whose photos it takes.
+ */
+function checkStudioRequest(r: Record<string, unknown>, out: CloudRequest, max = MAX_PAGE_VIS, tooMany = `차량은 한 페이지에 ${MAX_PAGE_VIS}대까지입니다`): RequestCheck {
   const cid = str(r.customer_id, 200);
   if (!cid) return { ok: false, error: "고객 번호가 없습니다" };
   out.customer_id = cid;
@@ -926,11 +991,50 @@ function checkStudioRequest(r: Record<string, unknown>, out: CloudRequest): Requ
     out.dispatch_id = id;
   }
   if (!Array.isArray(r.vis) || r.vis.length < 1) return { ok: false, error: "사진 페이지에 넣을 차량(VIS)을 하나 이상 고르세요" };
-  if (r.vis.length > MAX_PAGE_VIS) return { ok: false, error: `차량은 한 페이지에 ${MAX_PAGE_VIS}대까지입니다` };
+  if (r.vis.length > max) return { ok: false, error: tooMany };
   const vis = r.vis.map((x) => (typeof x === "string" ? x.trim().toUpperCase() : ""));
   if (!vis.every((x) => VIS_RE.test(x))) return { ok: false, error: "VIS 는 VIN 10 ~ 17번째 8자리입니다 (영문 대문자 · 숫자, I · O · Q 없음)" };
   if (new Set(vis).size !== vis.length) return { ok: false, error: "같은 VIS 가 두 번 있습니다" };
   out.vis = vis;
+  if (out.kind === "STUDIO_REQUEST" && given(r.picks_request)) {
+    if (typeof r.picks_request !== "string" || !REQUEST_ID_RE.test(r.picks_request)) return { ok: false, error: "사진 묶음 번호가 잘못되었습니다" };
+    out.picks_request = r.picks_request;
+  }
+  return { ok: true, request: out };
+}
+
+/**
+ * STUDIO_PICKS (kit 0.12.4): the customer, the dispatch (optional) and 1-50 cars, each with its thumbnail job (32 hex)
+ * and the idx ticked (1-24 distinct integers 1-48, page order - the first is the cover), 300 photos in all. The screen
+ * names photos by job and idx only; the VM looks up the lot and photo numbers.
+ */
+function checkPicksRequest(r: Record<string, unknown>, out: CloudRequest): RequestCheck {
+  const cid = str(r.customer_id, 200);
+  if (!cid) return { ok: false, error: "고객 번호가 없습니다" };
+  out.customer_id = cid;
+  if (given(r.dispatch_id)) {
+    const id = str(r.dispatch_id, 200);
+    if (!id) return { ok: false, error: "발송 번호가 잘못되었습니다" };
+    out.dispatch_id = id;
+  }
+  if (!Array.isArray(r.picks) || r.picks.length < 1) return { ok: false, error: "고른 사진이 없습니다 — 썸네일에서 사진을 고르세요" };
+  if (r.picks.length > PICKS_MAX_VIS) return { ok: false, error: `사진은 ${PICKS_MAX_VIS}대까지 고를 수 있습니다` };
+  const picks: Array<{ vis: string; job: string; idx: number[] }> = [];
+  let total = 0;
+  for (const p of r.picks as unknown[]) {
+    const o = p && typeof p === "object" && !Array.isArray(p) ? (p as Record<string, unknown>) : null;
+    const vis = typeof o?.vis === "string" ? o.vis.trim().toUpperCase() : "";
+    if (!VIS_RE.test(vis)) return { ok: false, error: "VIS 는 VIN 10 ~ 17번째 8자리입니다 (영문 대문자 · 숫자, I · O · Q 없음)" };
+    if (typeof o?.job !== "string" || !STUDIO_REQUEST_ID_RE.test(o.job)) return { ok: false, error: "썸네일 작업 번호가 잘못되었습니다" };
+    const idx = o.idx;
+    if (!Array.isArray(idx) || idx.length < 1 || idx.length > PICKS_MAX_PER_CAR) return { ok: false, error: `한 차량에 사진을 1 ~ ${PICKS_MAX_PER_CAR}장 고르세요` };
+    if (!idx.every((i) => Number.isInteger(i) && i >= 1 && i <= 48) || new Set(idx).size !== idx.length) return { ok: false, error: "고른 사진 번호가 잘못되었습니다" };
+    if (picks.some((x) => x.vis === vis)) return { ok: false, error: "같은 VIS 가 두 번 있습니다" };
+    total += idx.length;
+    picks.push({ vis, job: o.job, idx: [...(idx as number[])] });
+  }
+  if (total > PICKS_MAX_PHOTOS) return { ok: false, error: `고른 사진은 모두 ${PICKS_MAX_PHOTOS}장까지입니다` };
+  out.picks = picks;
   return { ok: true, request: out };
 }
 
@@ -1037,10 +1141,15 @@ export interface CloudBridgeOptions {
   photoWaitMs?: number;
   /** The loop's stop signal (SIGTERM): a pass waiting for photos.ready stops waiting. */
   signal?: AbortSignal;
+  /**
+   * Kit 0.12.4: the thumbnail fetcher runs beside the loop (an X5 connection, CRM_THUMBS not off) - STUDIO_THUMBS can be
+   * asked; else refused with `off` (default THUMBS_OFF).
+   */
+  thumbs?: { available: boolean; off?: string | null } | null;
 }
 
 /** What the bridge needs of studio/flow.ts WebDraftFlow. */
-export type StudioRequester = Pick<WebDraftFlow, "canRequest" | "requestOffText" | "sendingOffText" | "customerPages" | "request" | "photosInfo" | "waitPhotoInfo">;
+export type StudioRequester = Pick<WebDraftFlow, "canRequest" | "requestOffText" | "sendingOffText" | "customerPages" | "request" | "photosInfo" | "waitPhotoInfo" | "photosExtract">;
 
 export class CloudBridge {
   readonly crm: CrmRepository;
@@ -1098,6 +1207,7 @@ export class CloudBridge {
       now: this.now, inquiries: this.inquiries, tests, telegramSend: this.telegramSend, erpConfigured: !!this.opts.erp, customerPages: this.opts.studio?.customerPages === true,
       photoInfoAvailable: this.opts.studio?.canRequest === true,
       photoInfoOff: !this.opts.studio ? STUDIO_NOT_CONFIGURED : this.opts.studio.canRequest ? null : this.opts.studio.sendingOffText ?? STUDIO_NOT_CONFIGURED,
+      thumbs: this.thumbsSwitch(),
       ...(this.opts.kitVersion ? { kitVersion: this.opts.kitVersion } : {}),
     });
     report.pending_approvals = state.summary.counts.pending_approvals;
@@ -1106,10 +1216,16 @@ export class CloudBridge {
     report.customers = state.customers.customers.length;
     report.deals = state.customers.deals.length;
     report.buyers = state.buyers.buyers.length;
-    for (const key of ["approvals", "messages", "inquiries", "customers", "buyers", "templates", "web_pages", "photo_info", "summary"] as const) {
+    for (const key of ["approvals", "messages", "inquiries", "customers", "buyers", "templates", "web_pages", "photo_info", "photo_picks", "summary"] as const) {
       if (await this.upload(STATE_FILES[key], state[key], key === "summary")) report.uploaded.push(key);
     }
     return report;
+  }
+
+  /** Whether STUDIO_THUMBS can be asked (kit 0.12.4) and, when not, why. */
+  private thumbsSwitch(): CloudThumbsSwitch {
+    const t = this.opts.thumbs;
+    return t?.available ? { available: true, off: null } : { available: false, off: t?.off ?? THUMBS_OFF };
   }
 
   /**
@@ -1279,11 +1395,13 @@ export class CloudBridge {
       return;
     }
     if (req.kind === "MESSAGE_DRAFT") return this.draft(req, by, req.customer_id!);
-    if (req.kind === "TEMPLATE_DRAFT" || req.kind === "STUDIO_REQUEST" || req.kind === "STUDIO_PHOTOS") {
+    if (req.kind === "TEMPLATE_DRAFT" || req.kind === "STUDIO_REQUEST" || req.kind === "STUDIO_PHOTOS" || req.kind === "STUDIO_THUMBS" || req.kind === "STUDIO_PICKS") {
       if (by.length > 80) throw new Refused("담당자 계정 이름이 너무 깁니다 (80자까지)");
       try {
         if (req.kind === "TEMPLATE_DRAFT") await this.templateDraft(req, by);
         else if (req.kind === "STUDIO_PHOTOS") await this.studioPhotos(req, by);
+        else if (req.kind === "STUDIO_THUMBS") return await this.studioThumbs(req, by);
+        else if (req.kind === "STUDIO_PICKS") await this.studioPicks(req, by);
         else await this.studioRequest(req, by);
       } catch (err) {
         if (err instanceof TemplateError || err instanceof DraftGateError || err instanceof BuyerLinkError || err instanceof DraftInputError) throw new Refused(err.message);
@@ -1617,10 +1735,111 @@ export class CloudBridge {
     await this.checkDispatchOf(req, customer.customer_id);
     const vis = req.vis!;
     await this.checkKnownVis(vis);
-    const requestId = createHash("sha256").update(`crm-cloud-request:${req.id}`).digest("hex").slice(0, 32);
+    // kit 0.12.4: the photos picked on the thumbnails and saved by the collector (STUDIO_PICKS) - the page is requested
+    // with the pick's draft request id, which the collector keys them by
+    const pick = req.picks_request ? await this.pickFor(req, customer.customer_id, vis) : null;
+    const requestId = pick ? pick.draft_request_id : createHash("sha256").update(`crm-cloud-request:${req.id}`).digest("hex").slice(0, 32);
     // the link row goes in with the request row; the site takes one customer's page at a time (flow.request)
     const r = await flow.request({ reason: "manual", ref: { stockIds: vis }, requestedBy: by, requestId, link: { customer_id: customer.customer_id, dispatch_id: req.dispatch_id ?? null, created_by: by } });
+    // one page per pick: a second screen request with it (two at once included) is refused
+    if (pick && !(await new PhotoPickRepository(this.db).markUsed(pick.pick_id, req.id, this.now().toISOString()))) throw new Refused(PICKS_USED);
     if (!r.sent) this.log(`cloud-sync studio request=${r.row.request_id.slice(0, 12)} recorded, not confirmed by MQ (g9-crm-studio sends it again)`);
+  }
+
+  /**
+   * STUDIO_REQUEST picks_request (kit 0.12.4): the pick a STUDIO_PICKS screen request saved - this customer's and
+   * dispatch's, of cars all in the request, answered by the collector with photos saved (not bad-ref · internal, not
+   * all failed) within 7 days, not used by another page request; refused in Korean otherwise.
+   */
+  private async pickFor(req: CloudRequest, customerId: string, vis: readonly string[]) {
+    const pick = await new PhotoPickRepository(this.db).getByScreen(req.picks_request!);
+    if (!pick) throw new Refused(PICKS_NONE);
+    if (pick.customer_id !== customerId || pick.dispatch_id !== (req.dispatch_id ?? null)) throw new Refused(PICKS_OTHER);
+    if (!pick.vehicles.every((v) => vis.includes(v.stockId))) throw new Refused(PICKS_VIS_MISMATCH);
+    if (!pick.answered_at || !pick.answer) throw new Refused(pick.sent_at === null && pick.send_error ? PICKS_FAILED : PICKS_PENDING);
+    const saved = pick.answer.vehicles.reduce((n, v) => n + v.extracted, 0);
+    if (saved === 0 || pick.answer.error === "bad-ref" || pick.answer.error === "internal") throw new Refused(PICKS_FAILED);
+    if (this.now().getTime() - Date.parse(pick.answered_at) > PICKS_VALID_DAYS * 86_400_000) throw new Refused(PICKS_OLD);
+    if (pick.used_at && pick.used_by_request !== req.id) throw new Refused(PICKS_USED);
+    return pick;
+  }
+
+  /**
+   * STUDIO_THUMBS (kit 0.12.4): a thumbnail job of 1-10 cars for the screen's [사진 페이지 요청] - the fetcher beside the
+   * loop fills it (cloud/thumbs.ts); the answer is its state file, at once (no MQ, no wait). Refused, in this order:
+   * thumbnails off on this VM (no X5 connection or CRM_THUMBS=off), the customer, a dispatch of another customer, VIS
+   * the CRM's lot data does not know, no photo info of the last hour for the cars (or the collector does not serve
+   * thumbnails). A job of the same customer, dispatch and cars of the last hour that did not fail is reused; otherwise
+   * a new one (its id from the screen's: "crm-photos-thumbs:" + id) unless the day's limits are reached (10 jobs a
+   * customer / dispatch, 60 in all).
+   */
+  private async studioThumbs(req: CloudRequest, by: string): Promise<string> {
+    const sw = this.thumbsSwitch();
+    if (!sw.available) throw new Refused(sw.off ?? THUMBS_OFF);
+    const customer = await this.crm.getCustomer(req.customer_id!);
+    if (!customer) throw new Refused("고객이 없습니다");
+    await this.checkDispatchOf(req, customer.customer_id);
+    const vis = req.vis!;
+    await this.checkKnownVis(vis);
+    const now = this.now();
+    const dispatch = req.dispatch_id ?? null;
+    const recent = new Date(now.getTime() - THUMBS_REUSE_MINUTES * 60_000).toISOString();
+    const info = [...(await new PhotoInfoRepository(this.db).latestThumbs(customer.customer_id, dispatch, vis, recent)).values()];
+    if (info.some((x) => x.kind === "none")) throw new Refused(THUMBS_NEED_INFO);
+    if (info.some((x) => x.kind === "unsupported")) throw new Refused(THUMBS_COLLECTOR_OLD);
+    const jobs = new ThumbJobRepository(this.db);
+    const jobId = createHash("sha256").update(`crm-photos-thumbs:${req.id}`).digest("hex").slice(0, 32);
+    let job = (await jobs.get(jobId)) ?? (await jobs.findReusable(customer.customer_id, dispatch, visKey(vis), recent));
+    if (!job) {
+      const n = await jobs.counts(customer.customer_id, dispatch, new Date(now.getTime() - 86_400_000).toISOString());
+      if (n.mine >= THUMBS_PER_DIALOG_DAY || n.all >= THUMBS_PER_DAY) throw new Refused(THUMBS_TOO_OFTEN);
+      job = (await jobs.create({ job_id: jobId, screen_request: req.id, customer_id: customer.customer_id, dispatch_id: dispatch, vis, requested_by: by, at: now.toISOString() })).row;
+      // the screen polls this file from now on; the fetcher rewrites it as it goes
+      await writeThumbState(this.opts.store, this.db, job.job_id, now);
+      this.log(`cloud-sync studio thumbs job=${job.job_id.slice(0, 12)} vis=${vis.length}`);
+    }
+    return thumbStateName(job.job_id);
+  }
+
+  /**
+   * STUDIO_PICKS (kit 0.12.4): the photos a person ticked on the thumbnails - per car its job and idx - as photos.extract
+   * to the collector (studio/flow.ts photosExtract), which saves them into its bucket and answers photos.extracted. Each
+   * pick must be of this customer's and dispatch's job of the last 24 hours, of a car in it, of photos fetched ok (seen on
+   * the screen) and of one lot; the lot keys and photo numbers come from the job's rows. The pick id ("crm-photos-
+   * extract:" + id) and the page's draft request id ("crm-photos-page:" + id) come from the screen's request id, so a
+   * retried request sends nothing twice. Never waits for the answer (photo_picks.json shows it).
+   */
+  private async studioPicks(req: CloudRequest, by: string): Promise<void> {
+    const flow = this.opts.studio ?? null;
+    if (!flow) throw new Refused(STUDIO_NOT_CONFIGURED);
+    if (!flow.canRequest) throw new Refused(flow.sendingOffText ?? STUDIO_NOT_CONFIGURED);
+    const customer = await this.crm.getCustomer(req.customer_id!);
+    if (!customer) throw new Refused("고객이 없습니다");
+    await this.checkDispatchOf(req, customer.customer_id);
+    const jobs = new ThumbJobRepository(this.db);
+    const seen = new Map<string, { job: ThumbJobRow; rows: ThumbPhotoRow[] } | null>();
+    const vehicles: PickVehicle[] = [];
+    for (const p of req.picks!) {
+      if (!seen.has(p.job)) {
+        const job = await jobs.get(p.job);
+        seen.set(p.job, job ? { job, rows: await jobs.photos(p.job) } : null);
+      }
+      const j = seen.get(p.job);
+      if (!j) throw new Refused(PICK_JOB_MISSING);
+      if (j.job.customer_id !== customer.customer_id || j.job.dispatch_id !== (req.dispatch_id ?? null)) throw new Refused(PICK_JOB_OTHER);
+      if (this.now().getTime() - Date.parse(j.job.created_at) > THUMB_JOB_KEEP_MS) throw new Refused(PICK_JOB_EXPIRED);
+      if (!j.job.vis.includes(p.vis)) throw new Refused(PICK_VIS_NOT_IN_JOB);
+      const rows = p.idx.map((i) => j.rows.find((r) => r.vis === p.vis && r.idx === i));
+      if (rows.some((r) => !r || r.state !== "ok")) throw new Refused(pickNotSeen(p.vis));
+      const picked = rows as ThumbPhotoRow[];
+      if (new Set(picked.map((r) => r.lot_key)).size > 1) throw new Refused(pickTwoLots(p.vis));
+      vehicles.push({ stockId: p.vis, lot_key: picked[0]!.lot_key, seqs: picked.map((r) => r.seq), job: p.job, idx: [...p.idx] });
+    }
+    const pickId = createHash("sha256").update(`crm-photos-extract:${req.id}`).digest("hex").slice(0, 32);
+    const draftRequestId = createHash("sha256").update(`crm-photos-page:${req.id}`).digest("hex").slice(0, 32);
+    const r = await flow.photosExtract({ pickId, draftRequestId, screenRequest: req.id, customerId: customer.customer_id, dispatchId: req.dispatch_id ?? null, vehicles, requestedBy: by });
+    if (!r.sent) throw new Refused(r.error ?? "고른 사진을 MQ 로 보내지 못했습니다");
+    this.log(`cloud-sync studio photos.extract request=${pickId.slice(0, 12)} vis=${vehicles.length} photos=${vehicles.reduce((n, v) => n + v.seqs.length, 0)}`);
   }
 
   /**

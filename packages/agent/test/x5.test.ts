@@ -17,6 +17,7 @@ import { ReleaseAwareEmbedder, ReleaseTracker } from "../src/mq/release.js";
 import { RuleBasedInquiryParser } from "../src/parser/rules.js";
 import { HttpLotSource, jwtExpiry, metadataIdTokenProvider, runX5Check, X5_PROBE_KEY, x5BaseUrl, X5ConfigError, X5Error, x5FromEnv } from "../src/x5/client.js";
 import { FakeBroker } from "./helpers/fake-amqp.js";
+import { HttpThumbSource } from "../src/x5/thumbs.js";
 import { FIXTURE_RELEASE, fixtureWorld } from "./helpers/v6-fixtures.js";
 import { Customer } from "@crm/contracts";
 
@@ -272,5 +273,171 @@ describe("X5 over HTTP", () => {
     expect(logs).toContain("x5 lookup failed error=X5Error");
     expect(backend.status()).toMatchObject({ x5: true, consecutive_failures: 0 });
     await client.close();
+  });
+});
+
+// ------------------------------------------------------------------ kit 0.12.4: the collector's thumbnails
+
+/** A tiny synthetic JPEG (SOI, an APP0 marker, filler, EOI) - no real photo. */
+const jpeg = (n = 64, fill = 7) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(n, fill), Buffer.from([0xff, 0xd9])]);
+
+describe("X5 thumbnails (kit 0.12.4, GET /x5/thumbs · /x5/thumb)", () => {
+  const LOT = "kcar|E1001|V1|1|0001";
+  const KOLON = "kolon|R1396|01|A|0001";
+  let ts: Server;
+  let tsUrl = "";
+  /** Each call: path, the lot key and photo number the stand-in received, the bearer header. */
+  let calls: Array<{ path: string; lot: string | null; seq: string | null; auth: string | undefined }>;
+  /** Forced answers for the next calls: a status ("401" …), "drop", "slow", or a raw answer. */
+  let next: Array<string | { status: number; type?: string; body: Buffer | string; length?: boolean }>;
+  /** Photos by lot: the numbers in the thumbs store, and why the others are missing. */
+  const store = new Map<string, { seqs: number[]; reasons: Record<number, string> }>();
+
+  beforeEach(async () => {
+    calls = [];
+    next = [];
+    store.clear();
+    store.set(LOT, { seqs: [1, 2, 3], reasons: { 4: "expired", 5: "pending", 6: "no_such_photo" } });
+    store.set(KOLON, { seqs: [7], reasons: {} });
+    ts = createServer((req, res) => {
+      const u = new URL(req.url!, "http://x");
+      const lot = u.searchParams.get("lot_key");
+      calls.push({ path: u.pathname, lot, seq: u.searchParams.get("seq"), auth: req.headers.authorization });
+      const forced = next.shift();
+      if (forced === "drop") return void req.socket.destroy();
+      if (forced === "slow") return void setTimeout(() => res.writeHead(200, { "content-type": "image/jpeg" }).end(jpeg()), 400);
+      if (typeof forced === "string") return void res.writeHead(Number(forced)).end();
+      if (forced) {
+        res.writeHead(forced.status, { "content-type": forced.type ?? "application/json", ...(forced.length === false ? {} : { "content-length": Buffer.byteLength(forced.body) }) });
+        return void res.end(forced.body);
+      }
+      if (req.method !== "GET" || req.headers.authorization !== `Bearer ${m.issued.at(-1)}`) return void res.writeHead(401).end();
+      const json = (status: number, body: unknown) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+      const known = lot ? store.get(lot) : undefined;
+      if (u.pathname === "/x5/thumbs") return json(200, { lot_key: lot, seqs: known?.seqs ?? [], photos: known ? 24 : 0, where: known ? "thumbs" : null });
+      if (u.pathname === "/x5/thumb") {
+        const seq = Number(u.searchParams.get("seq"));
+        if (!Number.isInteger(seq) || seq < 1 || seq > 999) return json(400, { error: "bad_request" });
+        if (!known) return json(404, { error: "not_found", reason: "unknown_lot" });
+        if (known.seqs.includes(seq)) return void res.writeHead(200, { "content-type": "image/jpeg", "cache-control": "no-store" }).end(jpeg(64, seq));
+        const reason = known.reasons[seq] ?? "no_such_photo";
+        return json(404, { error: "not_found", reason, ...(reason === "expired" || reason === "pending" ? { reextract: { type: "photos.extract", lot_key: lot, seqs: [seq] } } : {}) });
+      }
+      json(404, { error: "no such route" });
+    });
+    tsUrl = `http://127.0.0.1:${await listen(ts)}`;
+  });
+  afterEach(async () => {
+    await new Promise((r) => ts.close(r));
+  });
+
+  const thumbs = (o: { timeoutMs?: number } = {}) =>
+    new HttpThumbSource({ baseUrl: tsUrl, tokens: metadataIdTokenProvider({ url: m.metaUrl }), timeoutMs: o.timeoutMs ?? 1_000, retryDelayMs: 5, busyDelayMs: 5 });
+
+  it("lists a lot's photo numbers and fetches a thumbnail with the VM's ID token; the lot key goes in the query only", async () => {
+    const s = thumbs();
+    expect(await s.list(LOT)).toEqual({ ok: true, seqs: [1, 2, 3], photos: 24, where: "thumbs" });
+    expect(await s.list("glovis|E1135|01|A|0101")).toEqual({ ok: true, seqs: [], photos: 0, where: null });
+    const one = await s.photo(LOT, 2);
+    expect(one).toEqual({ ok: true, bytes: jpeg(64, 2) });
+    expect(await s.photo(KOLON, 7)).toEqual({ ok: true, bytes: jpeg(64, 7) });
+    expect(calls.map((c) => [c.path, c.lot, c.seq])).toEqual([
+      ["/x5/thumbs", LOT, null],
+      ["/x5/thumbs", "glovis|E1135|01|A|0101", null],
+      ["/x5/thumb", LOT, "2"],
+      ["/x5/thumb", KOLON, "7"],
+    ]);
+    expect(new Set(calls.map((c) => c.auth))).toEqual(new Set([`Bearer ${m.issued[0]}`]));
+    expect(m.metaCalls).toEqual([{ url: "/identity?audience=g9-aaa-x5&format=full", flavor: "Google" }]);
+  });
+
+  it("404 says why (expired · pending · no_such_photo · unknown_lot); a 404 of another shape and any 404 of /x5/thumbs is a collector without thumbnails; 400 is bad", async () => {
+    const s = thumbs();
+    expect(await s.photo(LOT, 4)).toEqual({ ok: false, kind: "expired" });
+    expect(await s.photo(LOT, 5)).toEqual({ ok: false, kind: "pending" });
+    expect(await s.photo(LOT, 6)).toEqual({ ok: false, kind: "no_such_photo" });
+    expect(await s.photo("glovis|E1135|01|A|0101", 1)).toEqual({ ok: false, kind: "unknown_lot" });
+    // an older collector: no such route (or a page that is not JSON)
+    next = [{ status: 404, body: JSON.stringify({ error: "no such route" }) }, { status: 404, type: "text/html", body: "<h1>Not Found</h1>" }, { status: 404, body: "{}" }];
+    expect([await s.photo(LOT, 1), await s.list(LOT)]).toEqual([{ ok: false, kind: "not_supported" }, { ok: false, kind: "not_supported" }]);
+    expect(await s.list(LOT)).toEqual({ ok: false, kind: "not_supported" });
+    next = [{ status: 400, body: JSON.stringify({ error: "bad_request" }) }];
+    expect(await s.photo(LOT, 1)).toEqual({ ok: false, kind: "bad" });
+    // a lot key or a number the contract does not allow is never sent
+    const before = calls.length;
+    expect(await s.photo("kcar|E1|V1|1", 1)).toEqual({ ok: false, kind: "bad" });
+    expect(await s.photo(LOT, 0)).toEqual({ ok: false, kind: "bad" });
+    expect(await s.photo(LOT, 1000)).toEqual({ ok: false, kind: "bad" });
+    expect(await s.list("kcar E1 V1 1 1")).toEqual({ ok: false, kind: "bad" });
+    expect(calls.length).toBe(before);
+  });
+
+  it("takes only image/jpeg starting FF D8 FF and at most 600 KB (counted as it streams); a list answer of the wrong lot or shape is bad", async () => {
+    const s = thumbs();
+    next = [
+      { status: 200, type: "image/png", body: jpeg() },
+      { status: 200, type: "image/jpeg", body: Buffer.from("GIF89a-not-a-jpeg") },
+      { status: 200, type: "image/jpeg", body: jpeg(700 * 1024) },
+      { status: 200, type: "image/jpeg", body: jpeg(700 * 1024), length: false },
+      { status: 200, type: "image/jpeg; charset=binary", body: jpeg(590 * 1024), length: false },
+    ];
+    expect(await s.photo(LOT, 1)).toEqual({ ok: false, kind: "bad" });
+    expect(await s.photo(LOT, 1)).toEqual({ ok: false, kind: "bad" });
+    expect(await s.photo(LOT, 1)).toEqual({ ok: false, kind: "bad" });
+    expect(await s.photo(LOT, 1)).toEqual({ ok: false, kind: "bad" });
+    const big = await s.photo(LOT, 1);
+    expect(big.ok && big.bytes.length).toBe(590 * 1024 + 6);
+    next = [
+      { status: 200, body: JSON.stringify({ lot_key: KOLON, seqs: [1], photos: 1, where: "thumbs" }) },
+      { status: 200, body: JSON.stringify({ lot_key: LOT, seqs: [1, 1] }) },
+      { status: 200, body: JSON.stringify({ lot_key: LOT, seqs: [0] }) },
+      { status: 200, body: "not json" },
+      { status: 200, body: JSON.stringify({ lot_key: LOT, seqs: [2, 1], photos: -1, where: "elsewhere" }) },
+    ];
+    for (let i = 0; i < 4; i++) expect(await s.list(LOT), String(i)).toEqual({ ok: false, kind: "bad" });
+    expect(await s.list(LOT)).toEqual({ ok: true, seqs: [2, 1], photos: null, where: null });
+  });
+
+  it("401: one fresh token and one retry (then auth); 403 forbidden at once; 429 waited for up to three times (then busy); a 5xx or a dropped connection once more (then network); a timeout is network", async () => {
+    const s = thumbs({ timeoutMs: 200 });
+    next = ["401"];
+    expect((await s.photo(LOT, 1)).ok).toBe(true);
+    expect(m.issued).toHaveLength(2);
+    next = ["401", "401"];
+    expect(await s.photo(LOT, 1)).toEqual({ ok: false, kind: "auth" });
+    let n = calls.length;
+    next = ["403"];
+    expect(await s.photo(LOT, 1)).toEqual({ ok: false, kind: "forbidden" });
+    expect(calls.length - n).toBe(1);
+    n = calls.length;
+    next = ["429", "429", "429"];
+    expect((await s.photo(LOT, 1)).ok).toBe(true);
+    expect(calls.length - n).toBe(4);
+    next = ["429", "429", "429", "429"];
+    expect(await s.list(LOT)).toEqual({ ok: false, kind: "busy" });
+    next = ["503"];
+    expect((await s.photo(LOT, 1)).ok).toBe(true);
+    next = ["500", "502"];
+    expect(await s.photo(LOT, 1)).toEqual({ ok: false, kind: "network" });
+    next = ["drop"];
+    expect((await s.photo(LOT, 1)).ok).toBe(true);
+    next = ["drop", "drop"];
+    expect(await s.list(LOT)).toEqual({ ok: false, kind: "network" });
+    next = ["slow"];
+    expect(await s.photo(LOT, 1)).toEqual({ ok: false, kind: "network" });
+    // no ID token from the metadata server: auth, nothing sent
+    n = calls.length;
+    const noToken = new HttpThumbSource({ baseUrl: tsUrl, tokens: metadataIdTokenProvider({ url: `${m.metaUrl}-missing` }), timeoutMs: 500, retryDelayMs: 5 });
+    expect(await noToken.photo(LOT, 1)).toEqual({ ok: false, kind: "auth" });
+    expect(calls.length).toBe(n);
+  });
+
+  it("CRM_X5_URL gives the thumbnails too: the same address, timeout and ID tokens as the lot lookup", async () => {
+    const x5 = x5FromEnv({ CRM_X5_URL: tsUrl, CRM_GCE_IDENTITY_URL: m.metaUrl, CRM_X5_TIMEOUT_SECONDS: "2" })!;
+    expect(x5.thumbs).toBeInstanceOf(HttpThumbSource);
+    expect(await x5.thumbs.list(LOT)).toMatchObject({ ok: true, seqs: [1, 2, 3] });
+    expect((await x5.thumbs.photo(LOT, 3)).ok).toBe(true);
+    expect(m.issued).toHaveLength(1);
+    expect(x5FromEnv({})).toBeNull();
   });
 });

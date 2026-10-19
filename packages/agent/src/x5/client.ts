@@ -1,6 +1,8 @@
 /**
  * X5 - read-only lot / node lookup from AUTO AUCTION ANALYSIS over the VPC (PRD §3 R6 · D18, docs/AAA_X5_HTTP.md):
- * `POST <CRM_X5_URL>/x5/lots` with a `LotLookupRequest`, answered with a `LotLookupResponse`.
+ * `POST <CRM_X5_URL>/x5/lots` with a `LotLookupRequest`, answered with a `LotLookupResponse`. Kit 0.12.4: the same
+ * service, port and authentication serve the collector's thumbnails (GET /x5/thumbs · /x5/thumb - x5/thumbs.ts, which
+ * shares x5Request below).
  *
  * Authentication: a Google-signed ID token of the CRM VM's service account from the metadata server
  * (audience "g9-aaa-x5", format=full - the token carries email and email_verified), sent as a bearer token and checked
@@ -16,6 +18,7 @@ import { decodeF32 } from "@crm/encoding";
 import { isIP } from "node:net";
 import type { TokenProvider } from "../cloud/gcs.js";
 import type { LotRecord, LotSource } from "../v6/ports.js";
+import { HttpThumbSource } from "./thumbs.js";
 
 export const X5_AUDIENCE = "g9-aaa-x5";
 export const X5_PATH = "/x5/lots";
@@ -113,6 +116,74 @@ export function metadataIdTokenProvider(opts: IdTokenOptions = {}): TokenProvide
   };
 }
 
+// ------------------------------------------------------------------ one request
+
+export interface X5RequestOptions {
+  tokens: TokenProvider;
+  fetch?: typeof fetch;
+  /** Per request (default 5 s). */
+  timeoutMs?: number;
+  /** Wait before the one retry of a network error or a 5xx (default 300 ms). */
+  retryDelayMs?: number;
+  /** 429: wait this long (default 1 s) and try again, at most `busyRetries` times (default 0 - the 429 is the answer). */
+  busyDelayMs?: number;
+  busyRetries?: number;
+}
+
+/**
+ * One X5 request with the CRM VM's ID token, as every X5 call makes it: a timeout per attempt; a network error or a 5xx
+ * tried once more; a 401 once more with a fresh token; a 429 waited for when the caller allows it. Returns the last
+ * answer (the caller reads or cancels its body - a 401, 5xx or 429 that stayed included); throws X5Error TOKEN (no ID
+ * token), TIMEOUT or NETWORK (no answer after the retry). Never puts the token, the address or a body into an error.
+ */
+export async function x5Request(o: X5RequestOptions, url: string, init: { method: "GET" | "POST"; headers?: Record<string, string>; body?: string }): Promise<Response> {
+  const doFetch = o.fetch ?? fetch;
+  const timeoutMs = o.timeoutMs ?? 5_000;
+  let refreshed = false;
+  let retried = false;
+  let busy = 0;
+  for (;;) {
+    let token: string;
+    try {
+      token = await o.tokens.token();
+    } catch (err) {
+      throw err instanceof X5Error ? err : new X5Error("TOKEN", "ID 토큰을 받지 못했습니다");
+    }
+    let res: Response;
+    try {
+      res = await doFetch(url, { method: init.method, headers: { ...init.headers, authorization: `Bearer ${token}` }, ...(init.body !== undefined ? { body: init.body } : {}), signal: AbortSignal.timeout(timeoutMs) });
+    } catch (err) {
+      const name = (err as Error).name;
+      if (name === "TimeoutError" || name === "AbortError") throw new X5Error("TIMEOUT", `X5 가 ${Math.round(timeoutMs / 100) / 10}초 안에 답하지 않았습니다`);
+      if (!retried) {
+        retried = true;
+        await new Promise((r) => setTimeout(r, o.retryDelayMs ?? 300));
+        continue;
+      }
+      throw new X5Error("NETWORK", `X5 에 연결하지 못했습니다 (${(err as { cause?: { code?: string } }).cause?.code ?? name}) — AAA VM 의 X5 서비스 · 방화벽 g9-allow-x5 를 확인하세요`);
+    }
+    if (res.status === 401 && !refreshed) {
+      await res.body?.cancel().catch(() => {});
+      refreshed = true;
+      o.tokens.invalidate();
+      continue;
+    }
+    if (res.status >= 500 && !retried) {
+      await res.body?.cancel().catch(() => {});
+      retried = true;
+      await new Promise((r) => setTimeout(r, o.retryDelayMs ?? 300));
+      continue;
+    }
+    if (res.status === 429 && busy < (o.busyRetries ?? 0)) {
+      await res.body?.cancel().catch(() => {});
+      busy += 1;
+      await new Promise((r) => setTimeout(r, o.busyDelayMs ?? 1_000));
+      continue;
+    }
+    return res;
+  }
+}
+
 // ------------------------------------------------------------------ lookup
 
 export interface HttpLotSourceOptions {
@@ -179,54 +250,14 @@ export class HttpLotSource implements LotSource {
   }
 
   private async post(body: string): Promise<LotLookupResponse> {
-    const doFetch = this.opts.fetch ?? fetch;
-    let refreshed = false;
-    let retried = false;
-    for (;;) {
-      let token: string;
-      try {
-        token = await this.opts.tokens.token();
-      } catch (err) {
-        throw err instanceof X5Error ? err : new X5Error("TOKEN", "ID 토큰을 받지 못했습니다");
-      }
-      let res: Response;
-      try {
-        res = await doFetch(this.url, {
-          method: "POST",
-          headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json" },
-          body,
-          signal: AbortSignal.timeout(this.opts.timeoutMs ?? 5_000),
-        });
-      } catch (err) {
-        const name = (err as Error).name;
-        if (name === "TimeoutError" || name === "AbortError") throw new X5Error("TIMEOUT", `X5 가 ${Math.round((this.opts.timeoutMs ?? 5_000) / 100) / 10}초 안에 답하지 않았습니다`);
-        if (!retried) {
-          retried = true;
-          await new Promise((r) => setTimeout(r, this.opts.retryDelayMs ?? 300));
-          continue;
-        }
-        throw new X5Error("NETWORK", `X5 에 연결하지 못했습니다 (${(err as { cause?: { code?: string } }).cause?.code ?? name}) — AAA VM 의 X5 서비스 · 방화벽 g9-allow-x5 를 확인하세요`);
-      }
-      if (res.status === 401 && !refreshed) {
-        await res.body?.cancel().catch(() => {});
-        refreshed = true;
-        this.opts.tokens.invalidate();
-        continue;
-      }
-      if (res.status >= 500 && !retried) {
-        await res.body?.cancel().catch(() => {});
-        retried = true;
-        await new Promise((r) => setTimeout(r, this.opts.retryDelayMs ?? 300));
-        continue;
-      }
-      if (!res.ok) {
-        await res.body?.cancel().catch(() => {});
-        if (res.status === 401) throw new X5Error("AUTH", "X5 가 ID 토큰을 받지 않았습니다 (HTTP 401) — 대상(audience) · 만료 · AAA 쪽 검증 설정을 확인하세요", 401);
-        if (res.status === 403) throw new X5Error("FORBIDDEN", "X5 가 이 VM 의 서비스 계정을 허용하지 않습니다 (HTTP 403) — AAA 쪽 허용 계정(g9-crm-vm@…)을 확인하세요", 403);
-        throw new X5Error("HTTP", `X5 오류 (HTTP ${res.status})`, res.status);
-      }
-      return this.read(res);
+    const res = await x5Request(this.opts, this.url, { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body });
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      if (res.status === 401) throw new X5Error("AUTH", "X5 가 ID 토큰을 받지 않았습니다 (HTTP 401) — 대상(audience) · 만료 · AAA 쪽 검증 설정을 확인하세요", 401);
+      if (res.status === 403) throw new X5Error("FORBIDDEN", "X5 가 이 VM 의 서비스 계정을 허용하지 않습니다 (HTTP 403) — AAA 쪽 허용 계정(g9-crm-vm@…)을 확인하세요", 403);
+      throw new X5Error("HTTP", `X5 오류 (HTTP ${res.status})`, res.status);
     }
+    return this.read(res);
   }
 
   private async read(res: Response): Promise<LotLookupResponse> {
@@ -281,8 +312,11 @@ export function x5BaseUrl(value: string): string {
   return `${u.protocol}//${u.host}`;
 }
 
-/** The X5 source of `crm cloud-sync` / `crm x5-check` from CRM_X5_URL (null when not set). */
-export function x5FromEnv(env: NodeJS.ProcessEnv, opts: { fetch?: typeof fetch } = {}): { url: string; source: HttpLotSource } | null {
+/**
+ * The X5 source of `crm cloud-sync` / `crm x5-check` from CRM_X5_URL (null when not set), and (kit 0.12.4) the
+ * collector's thumbnails on the same service with the same ID tokens and timeout.
+ */
+export function x5FromEnv(env: NodeJS.ProcessEnv, opts: { fetch?: typeof fetch } = {}): { url: string; source: HttpLotSource; thumbs: HttpThumbSource } | null {
   const raw = (env.CRM_X5_URL ?? "").trim();
   if (!raw) return null;
   const url = x5BaseUrl(raw);
@@ -295,7 +329,11 @@ export function x5FromEnv(env: NodeJS.ProcessEnv, opts: { fetch?: typeof fetch }
   const timeout = env.CRM_X5_TIMEOUT_SECONDS ? Number(env.CRM_X5_TIMEOUT_SECONDS) : 5;
   if (!Number.isFinite(timeout) || timeout < 1 || timeout > 60) throw new X5ConfigError(`CRM_X5_TIMEOUT_SECONDS 는 1~60 초입니다: ${env.CRM_X5_TIMEOUT_SECONDS}`);
   const tokens = metadataIdTokenProvider({ ...(identity ? { url: identity } : {}), ...(opts.fetch ? { fetch: opts.fetch } : {}) });
-  return { url, source: new HttpLotSource({ baseUrl: url, tokens, timeoutMs: timeout * 1000, ...(opts.fetch ? { fetch: opts.fetch } : {}) }) };
+  return {
+    url,
+    source: new HttpLotSource({ baseUrl: url, tokens, timeoutMs: timeout * 1000, ...(opts.fetch ? { fetch: opts.fetch } : {}) }),
+    thumbs: new HttpThumbSource({ baseUrl: url, tokens, timeoutMs: timeout * 1000, ...(opts.fetch ? { fetch: opts.fetch } : {}) }),
+  };
 }
 
 /** The probe key of `crm x5-check` without keys: not a lot key, so AAA answers it as missing. */

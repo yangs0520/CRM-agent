@@ -100,6 +100,7 @@ import { runMqCheck } from "./mq/check.js";
 import { RELEASE_ID_RE } from "./mq/release.js";
 import { amqpSettingsFromEnv, describeAmqp, MqConfigError, mqTimeoutMs } from "./mq/settings.js";
 import { runX5Check, X5_AUDIENCE, X5ConfigError, x5FromEnv } from "./x5/client.js";
+import { runThumbLoop, ThumbFetcher, THUMBS_OFF } from "./cloud/thumbs.js";
 import { waCommand, type WaCommand } from "./whatsapp/cli.js";
 import { erpCommand, ErpError } from "./erp/cli.js";
 import { erpDriveCommand, type ErpDriveCommand } from "./erp/drive-cli.js";
@@ -197,7 +198,9 @@ commands:
                                   ledger folder (imported when due or on ERP_SYNC; state/buyers.json), buyer links
                                   re-applied every 5 min; TG_SEND_ENABLED=true allows Telegram drafts and approvals;
                                   STUDIO_CUSTOMER_PAGES=true allows customer photo page requests (default off - the
-                                  admin screen then approves no customer's draft either)
+                                  admin screen then approves no customer's draft either). Thumbnails (0.12.4): with
+                                  CRM_X5_URL the collector's thumbnails of STUDIO_THUMBS jobs are fetched beside the
+                                  loop (GET /x5/thumb -> thumbs/<job>/<VIS>/<k>.json); CRM_THUMBS=off switches that off
   mq-check [--release R] [--lane interactive|batch] [--timeout S]
                                   one X2 -> X3 round trip over CRM_AMQP_URL: TLS + login, crm.search.reply (passive),
                                   a minimal X2 (random draw, k 1, no customer) -> "worker answered in N ms" / AAA
@@ -754,6 +757,8 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
   const store = new GcsClient({ bucket, apiBase, tokens });
   const aaa = aaaBucket ? new AaaNormBackend({ bucket: aaaBucket, store: new GcsClient({ bucket: aaaBucket, apiBase, tokens }) }) : null;
   const x5 = x5FromEnv(env);
+  // kit 0.12.4: the collector's thumbnails come over the same X5 connection unless CRM_THUMBS=off
+  const thumbSource = x5 && (env.CRM_THUMBS ?? "").trim().toLowerCase() !== "off" ? x5.thumbs : null;
   // a one-off pass must not share crm.search.reply with the running g9-crm-sync (each would take the other's replies)
   const live = mqBackendFromEnv(env, { lots: x5?.source ?? null, privateReply: !!values.once });
   const statusFile = (env.CRM_MQ_STATUS_FILE ?? "").trim();
@@ -770,9 +775,14 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
     // STUDIO_REQUEST (kit 0.12.0): a publish-only /studio client from mq.env, as the admin screen's (connects in the background)
     const studio = adminDraftFlow(db, env);
     studioClient = studio.client;
-    // SIGTERM also ends a pass's wait for photos.ready (STUDIO_PHOTOS)
+    // SIGTERM also ends a pass's wait for photos.ready (STUDIO_PHOTOS) and the thumbnail fetcher between photos
     const stop = new AbortController();
-    const bridge = new CloudBridge(db, { store, approvers, inquiries: new InquiryExporter({ aaa, mq: live?.backend ?? null }), telegramSend, erp, studio: studio.flow, signal: stop.signal });
+    // kit 0.12.4: the thumbnail fetcher (STUDIO_THUMBS jobs) beside the bridge loop, on its own tick
+    const fetcher = thumbSource ? new ThumbFetcher(db, { store, source: thumbSource }) : null;
+    const bridge = new CloudBridge(db, {
+      store, approvers, inquiries: new InquiryExporter({ aaa, mq: live?.backend ?? null }), telegramSend, erp, studio: studio.flow, signal: stop.signal,
+      thumbs: { available: !!fetcher, off: fetcher ? null : THUMBS_OFF },
+    });
     const passLog = (line: string) => console.log(live ? `${line} mq=${live.client.status().state}` : line);
     if (live) {
       // the first pass waits up to 5 s for the connection; after that it reconnects in the background
@@ -791,8 +801,10 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
     ticker = setInterval(writeStatus, 10_000);
     ticker.unref();
     const searchLine = [live ? `MQ ${live.target}` : null, aaa ? `gs://${aaaBucket}/norm/ (시험 대역${live ? ", 대신" : ""})` : null].filter(Boolean).join(" → ") || "연결 전";
-    console.log(`cloud-sync: gs://${bucket} every ${interval} s, approvers ${approvers.length}, AAA ${searchLine}, X5 ${x5 ? x5.url : "꺼짐"}, ERP 원장 ${erp ? "Drive" : "꺼짐"}, Telegram 발송 ${telegramSend ? "켜짐" : "꺼짐"}, 고객 사진 페이지 ${!studio.flow.customerPages ? "꺼짐" : studioClient ? "요청 가능" : "켜짐 · MQ 없음"} (Ctrl+C to stop)`);
+    console.log(`cloud-sync: gs://${bucket} every ${interval} s, approvers ${approvers.length}, AAA ${searchLine}, X5 ${x5 ? x5.url : "꺼짐"}, ERP 원장 ${erp ? "Drive" : "꺼짐"}, Telegram 발송 ${telegramSend ? "켜짐" : "꺼짐"}, 고객 사진 페이지 ${!studio.flow.customerPages ? "꺼짐" : studioClient ? "요청 가능" : "켜짐 · MQ 없음"}, 썸네일 ${fetcher ? "켜짐" : x5 ? "꺼짐(CRM_THUMBS=off)" : "꺼짐(X5 없음)"} (Ctrl+C to stop)`);
+    const thumbLoop = fetcher ? runThumbLoop(fetcher, { signal: stop.signal }) : Promise.resolve();
     await runCloudSyncLoop(bridge, { intervalSeconds: interval, signal: stop.signal, log: passLog });
+    await thumbLoop;
     return 0;
   } finally {
     clearInterval(ticker);

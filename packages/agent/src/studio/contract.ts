@@ -13,10 +13,16 @@
  * Kit 0.12.3 (owner 2026-10-19, Catalogue-STUDIO review 805e0cc §2.3): optional types, the envelope kind unchanged -
  *   photos.info (crm -> aaa) {ref: {stockIds}} > photos.ready (aaa -> crm) {vehicles, missing}: what the collector holds
  *   of each vehicle's photos (auction photos, extracted or not, G9's own sets, how many a page could take), asked before a
- *   customer's photo page is requested (the screen's [사진 페이지 요청] step 1). photos.extract (crm -> aaa) and
- *   photos.extracted (aaa -> crm) are reserved for the next kit: bound and permitted on the MQ VM, never sent or read here
- *   (a photos.extracted reaching crm.studio is refused "type"). draft.request may carry audience "customer" (a request
- *   with a customer link); STUDIO 0.2.x ignores it.
+ *   customer's photo page is requested (the screen's [사진 페이지 요청] step 1). draft.request may carry audience
+ *   "customer" (a request with a customer link); STUDIO 0.2.x ignores it.
+ *
+ * Kit 0.12.4 (collector v7.12.18, owner Q4 "X5 연동 > 썸네일(중간 화질) CRM 확인 > CRM 사진 선택·생성 > 버킷 저장 > 고화질
+ *   참조 페이지"): photos.ready vehicles may carry `thumbs` [{lot_key, seqs}] - per lot of the car (its last 5 rounds) the
+ *   photo numbers the collector's thumbs store holds now; the key on any vehicle says the collector serves thumbnails
+ *   (X5 GET /x5/thumbs · /x5/thumb, x5/thumbs.ts) and takes photos.extract. photos.extract (crm -> aaa) {vehicles:
+ *   [{stockId, lot_key, seqs}], draftRequestId} saves the photos a person picked on the screen into the collector's bucket;
+ *   photos.extracted (aaa -> crm) says what it saved. lot_key is an opaque auction key: the CRM keeps it in its database and
+ *   in requests to the collector only - never in a state file, on a screen or in a log.
  *
  * Body: UTF-8 JSON, at most 262,144 bytes - the envelope {kind, type, requestId, siteId, from, at} and the type's
  * payload on the same level (a consumer also reads the payload from a "payload" object; unknown fields are ignored).
@@ -70,14 +76,14 @@ export const FROM_OF: Readonly<Record<StudioType, StudioParty>> = {
   "photos.extract": "crm",
   "photos.extracted": "aaa",
 };
-/** Kit 0.12.3: reserved for the next kit (the CRM's photo picks) - MQ bindings and topic permissions only. */
-export const RESERVED_TYPES = ["photos.extract", "photos.extracted"] as const satisfies readonly StudioType[];
-/** What the CRM may publish (its topic write permission; photos.extract reserved, never sent in 0.12.3). */
+/** Types bound and permitted but not yet used (kit 0.12.3 reserved photos.extract · photos.extracted; kit 0.12.4 uses both). */
+export const RESERVED_TYPES = [] as const satisfies readonly StudioType[];
+/** What the CRM may publish (its topic write permission). */
 export const CRM_PUBLISHES = ["draft.request", "draft.released", "photos.info", "photos.extract"] as const satisfies readonly StudioType[];
 /** What reaches crm.studio (its bindings). */
 export const CRM_QUEUE_TYPES = ["draft.started", "data.received", "draft.ready", "draft.failed", "photos.ready", "photos.extracted"] as const satisfies readonly StudioType[];
-/** What the CRM reads of crm.studio (parseCrmInbound): the reserved photos.extracted is refused "type" (-> crm.studio.dlq). */
-export const CRM_CONSUMES = ["draft.started", "data.received", "draft.ready", "draft.failed", "photos.ready"] as const satisfies readonly StudioType[];
+/** What the CRM reads of crm.studio (parseCrmInbound) - kit 0.12.4: photos.extracted too. */
+export const CRM_CONSUMES = ["draft.started", "data.received", "draft.ready", "draft.failed", "photos.ready", "photos.extracted"] as const satisfies readonly StudioType[];
 export type CrmInboundType = (typeof CRM_CONSUMES)[number];
 
 export const STUDIO_REQUEST_ID_RE = /^[0-9a-f]{32}$/;
@@ -112,6 +118,23 @@ export const KOLON_RE = /kolon|코오롱|오토허브|autohub/iu;
 export const COLLECTOR_BUCKET = "g9-g9auto-data";
 /** draft.ready's versionName as Firebase Hosting names a version (STUDIO's draft-build checks the same shape). */
 export const VERSION_NAME_RE = /^sites\/([a-z0-9-]{1,63})\/versions\/[A-Za-z0-9_-]{1,80}$/;
+
+/**
+ * A lot key as the collector sends it (kit 0.12.4: photos.ready thumbs, photos.extracted, and back in photos.extract):
+ * five ASCII parts joined by "|" (source|event|venue|lane|entry, e.g. kcar|E1001|V1|1|0001), at most 160 characters,
+ * without a 17-character VIN-like run. Opaque to the CRM: kept in its database and in requests to the collector only.
+ */
+export const LOT_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,59}(\|[A-Za-z0-9._:-]{1,60}){4}$/;
+export const isLotKey = (v: unknown): v is string => typeof v === "string" && v.length <= 160 && LOT_KEY_RE.test(v) && !FULL_VIN_I.test(v);
+/** A stored photo number (NN of the collector's <VIS>_NN.jpg, detail list order from 1). */
+export const isPhotoSeq = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 999;
+/** photos.ready thumbs: at most this many lots and photo numbers per vehicle (more are cut off in order). */
+export const MAX_THUMB_LOTS = 5;
+export const MAX_THUMB_SEQS = 200;
+/** photos.extract: 1-50 vehicles, 1-24 photos each (page order, the first is the cover), 300 in all. */
+export const MAX_EXTRACT_VEHICLES = 50;
+export const MAX_EXTRACT_SEQS = 24;
+export const MAX_EXTRACT_PHOTOS = 300;
 
 /**
  * The auction house of a round folder as the collector reads it (AUTO AUCTION ANALYSIS collector/src/crm/studio_feed.ts
@@ -257,6 +280,42 @@ export function photosInfoBody(requestId: string, stockIds: readonly string[], a
   return bytes({ ...envelope("photos.info", requestId, at), ref: { stockIds: c.ref.stockIds } });
 }
 
+/** One vehicle of photos.extract: the lot its photos come from and the photo numbers in page order (the first = cover). */
+export interface ExtractVehicle {
+  stockId: string;
+  lot_key: string;
+  seqs: readonly number[];
+}
+
+/**
+ * photos.extract (crm -> aaa, kit 0.12.4): the photos a person picked on the screen (STUDIO_PICKS), for the collector to
+ * save into its bucket - 1-50 vehicles (unique VIS), each with its lot key and 1-24 photo numbers (unique, 1-999), 300 at
+ * most in all; `draftRequestId` (32 hex, not the request id) is the draft.request that will use them (the collector keys
+ * its page photos by it). The CRM always names the lot and the photos (the contract lets both out: the latest lot, all
+ * photos).
+ */
+export function photosExtractBody(requestId: string, draftRequestId: string, vehicles: readonly ExtractVehicle[], at: Date): Buffer {
+  if (!STUDIO_REQUEST_ID_RE.test(draftRequestId)) throw new RangeError("draftRequestId must be 32 lowercase hex digits");
+  if (draftRequestId === requestId) throw new RangeError("draftRequestId must differ from requestId");
+  if (!Array.isArray(vehicles) || vehicles.length < 1 || vehicles.length > MAX_EXTRACT_VEHICLES) throw new RangeError(`photos.extract takes 1-${MAX_EXTRACT_VEHICLES} vehicles`);
+  const seen = new Set<string>();
+  let total = 0;
+  const out = vehicles.map((v) => {
+    if (typeof v.stockId !== "string" || !VIS_RE.test(v.stockId)) throw new RangeError("photos.extract: a stockId is not a VIS");
+    if (seen.has(v.stockId)) throw new RangeError("photos.extract: a VIS twice");
+    seen.add(v.stockId);
+    if (!isLotKey(v.lot_key)) throw new RangeError("photos.extract: a lot key is not the contract's shape");
+    const seqs = Array.isArray(v.seqs) ? [...v.seqs] : [];
+    if (seqs.length < 1 || seqs.length > MAX_EXTRACT_SEQS || !seqs.every(isPhotoSeq) || new Set(seqs).size !== seqs.length) {
+      throw new RangeError(`photos.extract: 1-${MAX_EXTRACT_SEQS} unique photo numbers (1-999) per vehicle`);
+    }
+    total += seqs.length;
+    return { stockId: v.stockId, lot_key: v.lot_key, seqs };
+  });
+  if (total > MAX_EXTRACT_PHOTOS) throw new RangeError(`photos.extract: at most ${MAX_EXTRACT_PHOTOS} photos`);
+  return bytes({ ...envelope("photos.extract", requestId, at), vehicles: out, draftRequestId });
+}
+
 export interface ReleasedPayload {
   draftId: string;
   versionName: string;
@@ -305,6 +364,11 @@ export interface DraftFailed {
 /** The auction houses a photos.ready vehicle names; any other value is kept as null. */
 export const PHOTO_SITES = ["kcar", "glovis", "kolon"] as const;
 export type PhotoSite = (typeof PHOTO_SITES)[number];
+/** The auction house a lot key names in its first part (kcar · glovis · kolon), else null - the only part ever shown. */
+export function siteOfLotKey(lotKey: string): PhotoSite | null {
+  const first = lotKey.split("|", 1)[0]!.toLowerCase();
+  return (PHOTO_SITES as readonly string[]).includes(first) ? (first as PhotoSite) : null;
+}
 /** photos.ready carries at most this many vehicles and this many missing VIS (twice a request's 50). */
 export const MAX_PHOTO_VEHICLES = 100;
 
@@ -328,12 +392,43 @@ export interface PhotoVehicle {
   usable: { required: number; notRequired: number } | null;
   /** Why the vehicle cannot go into a page (a short token, "other" for anything else); null = it can. */
   excluded: string | null;
+  /**
+   * Kit 0.12.4: per lot of the car (its last 5 rounds, K Car · 오토벨 · KOLON) the photo numbers the collector's thumbs
+   * store holds now; null = the key was not there (a collector before v7.12.18). Lot keys stay in the database.
+   */
+  thumbs: ThumbLot[] | null;
+}
+
+/** One lot of a photos.ready vehicle's thumbs: its key (opaque, never shown) and the photo numbers there now. */
+export interface ThumbLot {
+  lot_key: string;
+  seqs: number[];
 }
 
 export interface PhotosReady {
   vehicles: PhotoVehicle[];
   /** VIS the collector has no data for. */
   missing: string[];
+  /** Kit 0.12.4: some vehicle carries a thumbs key - the collector serves thumbnails and takes photos.extract. */
+  thumbsSupported: boolean;
+}
+
+/** One vehicle of photos.extracted: the lot, the photos asked for (total), saved and failed, and the numbers saved. */
+export interface ExtractedVehicle {
+  stockId: string;
+  lotKey: string;
+  total: number;
+  extracted: number;
+  failed: number;
+  seqs: number[];
+}
+
+export interface PhotosExtracted {
+  vehicles: ExtractedVehicle[];
+  /** VIS the collector has no data for. */
+  missing: string[];
+  /** The collector's error token (bad-ref · timeout · internal, "other" for anything else); null = none. */
+  error: string | null;
 }
 
 export type CrmInbound =
@@ -341,7 +436,8 @@ export type CrmInbound =
   | { ok: true; type: "data.received"; env: StudioEnvelope; received: DataReceived }
   | { ok: true; type: "draft.ready"; env: StudioEnvelope; ready: DraftReady }
   | { ok: true; type: "draft.failed"; env: StudioEnvelope; failed: DraftFailed }
-  | { ok: true; type: "photos.ready"; env: StudioEnvelope; photos: PhotosReady };
+  | { ok: true; type: "photos.ready"; env: StudioEnvelope; photos: PhotosReady }
+  | { ok: true; type: "photos.extracted"; env: StudioEnvelope; extracted: PhotosExtracted };
 
 /** Why a message was refused (logged as this word, then dead-lettered). */
 export type InboundRefusal = { ok: false; why: string };
@@ -357,6 +453,28 @@ const count = (v: unknown): v is number => Number.isInteger(v) && (v as number) 
 const AT_Z = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
 /** A short token as the CRM keeps it (failure codes, photos.ready excluded): FAILURE_CODE_RE without a VIN, else "other". */
 const token = (v: string): string => (FAILURE_CODE_RE.test(v) && !FULL_VIN_I.test(v) ? v : "other");
+
+/**
+ * A photos.ready vehicle's thumbs (kit 0.12.4): null when the key is not there (or null); otherwise its lots - an entry
+ * with a bad lot key or bad photo numbers (not integers 1-999, repeated) is dropped, not the message; the first 5 lots
+ * and 200 photo numbers of the car are kept, in the collector's order. A value that is no list keeps nothing.
+ */
+function thumbLots(raw: unknown): ThumbLot[] | null {
+  if (raw === undefined || raw === null) return null;
+  if (!Array.isArray(raw)) return [];
+  const out: ThumbLot[] = [];
+  let room = MAX_THUMB_SEQS;
+  for (const t of raw) {
+    if (out.length >= MAX_THUMB_LOTS) break;
+    if (!isObj(t) || !isLotKey(t.lot_key) || out.some((x) => x.lot_key === t.lot_key)) continue;
+    const seqs = t.seqs;
+    if (!Array.isArray(seqs) || !seqs.every(isPhotoSeq) || new Set(seqs).size !== seqs.length) continue;
+    const kept = (seqs as number[]).slice(0, room);
+    room -= kept.length;
+    out.push({ lot_key: t.lot_key, seqs: kept });
+  }
+  return out;
+}
 
 /** One photos.ready vehicle as the CRM keeps it; null when it is not the contract's shape. */
 function photoVehicle(v: unknown): PhotoVehicle | null {
@@ -387,7 +505,20 @@ function photoVehicle(v: unknown): PhotoVehicle | null {
     usable: u ? { required: u.required as number, notRequired: u.notRequired as number } : null,
     // a short token; free text (a folder, a name) or a token with a VIN in it is kept as "other"
     excluded: ex === undefined || ex === null ? null : typeof ex === "string" && ex.length <= 80 ? token(ex) : "other",
+    thumbs: thumbLots(v.thumbs),
   };
+}
+
+/** A count of photos.extracted (0-10,000). */
+const small = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 10_000;
+
+/** One photos.extracted vehicle; null when it is not the contract's shape. */
+function extractedVehicle(v: unknown): ExtractedVehicle | null {
+  if (!isObj(v) || typeof v.stockId !== "string" || !VIS_RE.test(v.stockId) || !isLotKey(v.lot_key)) return null;
+  if (!small(v.total) || !small(v.extracted) || !small(v.failed)) return null;
+  const seqs = v.seqs;
+  if (!Array.isArray(seqs) || !seqs.every(isPhotoSeq) || new Set(seqs).size !== seqs.length) return null;
+  return { stockId: v.stockId, lotKey: v.lot_key, total: v.total, extracted: v.extracted, failed: v.failed, seqs: [...(seqs as number[])] };
 }
 
 /** An https address without credentials, white space or control characters (preview and live pages). */
@@ -509,7 +640,26 @@ export function parseCrmInbound(msg: InboundMessage): CrmInbound | InboundRefusa
         if (!v) return { ok: false, why: "photos-vehicle" };
         if (!vehicles.some((x) => x.stockId === v.stockId)) vehicles.push(v);
       }
-      return { ok: true, type, env, photos: { vehicles, missing: [...new Set(miss as string[])] } };
+      // kit 0.12.4: a thumbs key on any vehicle (even []) = a collector that serves thumbnails and takes photos.extract
+      const thumbsSupported = vs.some((x) => isObj(x) && x.thumbs !== undefined && x.thumbs !== null);
+      return { ok: true, type, env, photos: { vehicles, missing: [...new Set(miss as string[])], thumbsSupported } };
+    }
+    case "photos.extracted": {
+      // kit 0.12.4: at most 50 vehicles of the contract's shape (a later repeat of a VIS is dropped) and 100 missing VIS
+      const vs = pl("vehicles");
+      const miss = pl("missing") ?? [];
+      const err = pl("error");
+      if (!Array.isArray(vs) || vs.length > MAX_EXTRACT_VEHICLES) return { ok: false, why: "extracted-vehicles" };
+      if (!Array.isArray(miss) || miss.length > MAX_PHOTO_VEHICLES || !miss.every((x) => typeof x === "string" && VIS_RE.test(x))) return { ok: false, why: "extracted-missing" };
+      const vehicles: ExtractedVehicle[] = [];
+      for (const raw of vs) {
+        const v = extractedVehicle(raw);
+        if (!v) return { ok: false, why: "extracted-vehicle" };
+        if (!vehicles.some((x) => x.stockId === v.stockId)) vehicles.push(v);
+      }
+      // a short token (bad-ref · timeout · internal); free text or anything else is kept as "other"
+      const error = err === undefined || err === null ? null : typeof err === "string" && err.length > 0 && err.length <= 80 ? token(err) : "other";
+      return { ok: true, type, env, extracted: { vehicles, missing: [...new Set(miss as string[])], error } };
     }
   }
   return { ok: false, why: "type" };

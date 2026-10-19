@@ -408,6 +408,11 @@ describe.skipIf(!!why)(`X2 → X3 on a real RabbitMQ${why ? ` (skipped: ${why})`
           const vehicles = [{ stockId: first, site: "kolon", lots: 1, auction: { sourcePhotos: 15, extracted: true, extractedPhotos: 12, extractedOn: "2026-10-18" }, g9: null, usable: { required: 6, notRequired: 12 }, excluded: null }];
           await publishAs(aaa, "photos.ready", env("photos.ready", b.requestId, "aaa", { vehicles, missing: rest }), "aaa");
         }
+        // kit 0.12.4: the picks - what it saved, by lot and photo number
+        if (b.type === "photos.extract") {
+          const vehicles = (b.vehicles as Array<{ stockId: string; lot_key: string; seqs: number[] }>).map((v) => ({ ...v, total: v.seqs.length, extracted: v.seqs.length, failed: 0 }));
+          await publishAs(aaa, "photos.extracted", env("photos.extracted", b.requestId, "aaa", { vehicles, missing: [] }), "aaa");
+        }
         ac.ack(m);
       });
       // the stand-in STUDIO worker
@@ -465,6 +470,14 @@ describe.skipIf(!!why)(`X2 → X3 on a real RabbitMQ${why ? ` (skipped: ${why})`
       expect(answered).toMatchObject({ answer: { vehicles: [{ stockId: "KL123456", site: "kolon", auction: { extracted: true, extractedPhotos: 12 }, usable: { notRequired: 12 } }], missing: ["ZZ999999"] } });
       expect(answered!.answered_at).not.toBeNull();
       expect(logs.some((l) => /^studio photos\.ready request=c{12} applied vehicles=1 missing=1$/u.test(l))).toBe(true);
+      // kit 0.12.4: photos.extract to the collector (aaa.studio), its photos.extracted back through crm.studio into crm_photo_picks
+      const pickId = "d".repeat(32);
+      const KO = "kolon|R1396|01|A|0001";
+      const pick = await flow.photosExtract({ pickId, draftRequestId: "e".repeat(32), screenRequest: "req-live-0002", customerId: "CTG-live1", dispatchId: null, vehicles: [{ stockId: "KL123456", lot_key: KO, seqs: [3, 1], job: "f".repeat(32), idx: [2, 1] }], requestedBy: "live-test" });
+      expect(pick).toMatchObject({ sent: true, error: null });
+      for (let i = 0; i < 100 && !(await flow.picks.get(pickId))?.answered_at; i++) await tick(50);
+      expect(await flow.picks.get(pickId)).toMatchObject({ answer: { vehicles: [{ stockId: "KL123456", lotKey: KO, total: 2, extracted: 2, failed: 0, seqs: [3, 1] }], missing: [], error: null } });
+      expect(logs.some((l) => /^studio photos\.extracted request=d{12} applied vehicles=1 extracted=2 failed=0$/u.test(l))).toBe(true);
       await client.close();
 
       // the CLI: crm studio request (exit 0, confirmed) and crm studio events --once (takes what STUDIO answered)

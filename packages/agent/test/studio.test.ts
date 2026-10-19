@@ -31,11 +31,14 @@ import {
   draftReleasedBody,
   draftRequestBody,
   houseOfRound,
+  isLotKey,
   newRequestId,
   parseCrmInbound,
   photoPrefixInput,
+  photosExtractBody,
   photosInfoBody,
   RESERVED_TYPES,
+  siteOfLotKey,
   splitStockIds,
   STUDIO_TYPES,
   FROM_OF,
@@ -195,13 +198,14 @@ describe("contract g9-studio/1", () => {
     expect(() => draftRequestBody(id, "whim" as "manual", { photoPrefix: GLOVIS }, at)).toThrow(RangeError);
     expect(() => draftRequestBody(id, "manual", { photoPrefix: "photos/2026-10-06/KOLON_1/" }, at)).toThrow(/KOLON/);
     // who publishes what: the routing keys of the CRM's topic permission and of crm.studio's bindings (kit 0.12.3: the
-    // photo types too - photos.extract · photos.extracted reserved: bound and permitted, never sent or read)
+    // photo types too; kit 0.12.4 sends photos.extract and reads photos.extracted - nothing is reserved any more)
     expect(STUDIO_TYPES.filter((t) => FROM_OF[t] === "crm")).toEqual(["draft.request", "draft.released", "photos.info", "photos.extract"]);
     expect([...CRM_PUBLISHES]).toEqual(STUDIO_TYPES.filter((t) => FROM_OF[t] === "crm"));
     expect(STUDIO_BINDINGS.filter(([, q]) => q === "crm.studio").map(([k]) => k)).toEqual([...CRM_QUEUE_TYPES]);
     expect(STUDIO_BINDINGS.filter(([, q]) => q === "aaa.studio").map(([k]) => k)).toEqual(["data.request", "data.received", "photos.info", "photos.extract"]);
     expect([...CRM_CONSUMES]).toEqual(CRM_QUEUE_TYPES.filter((t) => !(RESERVED_TYPES as readonly string[]).includes(t)));
-    expect([...RESERVED_TYPES]).toEqual(["photos.extract", "photos.extracted"]);
+    expect([...RESERVED_TYPES]).toEqual([]);
+    expect([...CRM_CONSUMES]).toEqual(["draft.started", "data.received", "draft.ready", "draft.failed", "photos.ready", "photos.extracted"]);
   });
 
   it("kit 0.12.3: draft.request carries audience customer only when asked; photos.info carries 1-50 checked VIS and nothing else", () => {
@@ -243,7 +247,7 @@ describe("contract g9-studio/1", () => {
       ok: true,
       type: "photos.ready",
       env: { kind: "g9-studio/1", type: "photos.ready", requestId: id, siteId: "g9-promo", from: "aaa", at: expect.any(String) },
-      photos: { vehicles: [V()], missing: ["ZZ999999"] },
+      photos: { vehicles: [{ ...V(), thumbs: null }], missing: ["ZZ999999"], thumbsSupported: false },
     });
     // a KOLON car, a car with no lot data of its own (site unknown, no auction, only G9's photos) and the payload object
     const kolon = V({ stockId: "KL123456", site: "kolon", auction: { sourcePhotos: 10, extracted: false, extractedPhotos: 0, extractedOn: null } });
@@ -252,8 +256,8 @@ describe("contract g9-studio/1", () => {
     expect(r).toMatchObject({ ok: true, photos: { missing: [] } });
     if (!r.ok || r.type !== "photos.ready") throw new Error("not parsed");
     expect(r.photos.vehicles).toEqual([
-      { ...kolon, excluded: null },
-      { stockId: "GL123456", site: null, lots: null, auction: null, g9: { photos: 8, masked: 8, cover: true }, usable: null, excluded: "other" },
+      { ...kolon, excluded: null, thumbs: null },
+      { stockId: "GL123456", site: null, lots: null, auction: null, g9: { photos: 8, masked: 8, cover: true }, usable: null, excluded: "other", thumbs: null },
     ]);
     // missing defaults to []; a later repeat of a VIS and of a missing VIS is dropped
     const dup = parse({ vehicles: [V(), V({ lots: 9 })], missing: ["ZZ999999", "ZZ999999"] });
@@ -312,11 +316,134 @@ describe("contract g9-studio/1", () => {
     expect(why({ vehicles: [] }, {}, { from: "studio" })).toBe("from");
     expect(why({ vehicles: [] }, { appId: "studio" })).toBe("from");
     expect(why({ vehicles: [] }, {}, { siteId: "other" })).toBe("site");
-    // the reserved photos.extracted, and photos.info / photos.extract (the collector's), are not the CRM's to read
-    for (const type of ["photos.extracted", "photos.info", "photos.extract"]) {
+    // photos.info / photos.extract (the collector's) are not the CRM's to read
+    for (const type of ["photos.info", "photos.extract"]) {
       const m = parseCrmInbound(msg(type, { ...event(type, id, { ref: { stockIds: ["AB123456"] } }) }, { correlationId: id }));
       expect(m, type).toEqual({ ok: false, why: "type" });
     }
+  });
+
+  it("kit 0.12.4: photos.ready thumbs - per lot its key and photo numbers (5 lots and 200 numbers a car, in order); a bad entry dropped, not the message; any thumbs key says the collector serves thumbnails", () => {
+    const id = newRequestId();
+    const V = (o: Record<string, unknown> = {}) => ({ stockId: "AB123456", site: "kcar", lots: 2, auction: null, g9: null, usable: null, excluded: null, ...o });
+    const parse = (vehicles: unknown[]) => {
+      const r = parseCrmInbound(msg("photos.ready", event("photos.ready", id, { vehicles, missing: [] }), { correlationId: id, appId: "aaa" }));
+      if (!r.ok || r.type !== "photos.ready") throw new Error(r.ok ? r.type : r.why);
+      return r.photos;
+    };
+    const K = (n: number) => `kcar|E1001|V1|1|${String(n).padStart(4, "0")}`;
+    // a K Car, an 오토벨 and a KOLON lot (KOLON included since the collector's v7.12.18)
+    const lots = [{ lot_key: K(1), seqs: [1, 2, 3] }, { lot_key: "glovis|E1135|01|A|0101", seqs: [5] }, { lot_key: "kolon|R1396|01|A|0001", seqs: [] }];
+    expect(parse([V({ thumbs: lots })])).toEqual({ vehicles: [{ ...V(), thumbs: lots }], missing: [], thumbsSupported: true });
+    // no thumbs key (or null): null, and the collector does not serve them; one car with [] is enough to say it does
+    expect(parse([V()])).toMatchObject({ vehicles: [{ thumbs: null }], thumbsSupported: false });
+    expect(parse([V({ thumbs: null })])).toMatchObject({ vehicles: [{ thumbs: null }], thumbsSupported: false });
+    expect(parse([V(), V({ stockId: "KL123456", thumbs: [] })])).toMatchObject({ vehicles: [{ thumbs: null }, { thumbs: [] }], thumbsSupported: true });
+    expect(parse([V({ thumbs: "kcar|E1001|V1|1|0001" })])).toMatchObject({ vehicles: [{ thumbs: [] }], thumbsSupported: true });
+    // bad entries are dropped: the lot key's shape (4 parts, white space, non-ASCII, a part over 60, a VIN-like run in
+    // either case), the numbers (0, 1000, not integers, repeated, not a list), a repeated lot, not an object
+    const bad = [
+      { lot_key: "kcar|E1|V1|1", seqs: [1] },
+      { lot_key: "kcar|E1|V1|1|0 1", seqs: [1] },
+      { lot_key: "kcar|E1|V1|1|가", seqs: [1] },
+      { lot_key: `kcar|${"E".repeat(61)}|V1|1|1`, seqs: [1] },
+      { lot_key: `kcar|E1|${FULL_VIN}|1|1`, seqs: [1] },
+      { lot_key: `kcar|E1|${FULL_VIN.toLowerCase()}|1|1`, seqs: [1] },
+      { lot_key: K(2), seqs: [0] },
+      { lot_key: K(3), seqs: [1000] },
+      { lot_key: K(4), seqs: [1.5] },
+      { lot_key: K(5), seqs: [2, 2] },
+      { lot_key: K(6), seqs: "1,2" },
+      { lot_key: K(1), seqs: [9] },
+      "kcar|E1|V1|1|1",
+      null,
+    ];
+    expect(parse([V({ thumbs: [lots[0], ...bad] })]).vehicles[0]!.thumbs).toEqual([lots[0]]);
+    // 5 lots and 200 numbers a car: the rest cut off in order
+    const many = Array.from({ length: 7 }, (_, i) => ({ lot_key: K(10 + i), seqs: Array.from({ length: 60 }, (_, j) => j + 1) }));
+    const cut = parse([V({ thumbs: many })]).vehicles[0]!.thumbs!;
+    expect(cut.map((t) => [t.lot_key, t.seqs.length])).toEqual([[K(10), 60], [K(11), 60], [K(12), 60], [K(13), 20], [K(14), 0]]);
+    expect(cut[3]!.seqs).toEqual(Array.from({ length: 20 }, (_, j) => j + 1));
+    // the house of a lot key - the only part of it ever shown
+    expect([K(1), "glovis|E|V|L|1", "kolon|R|0|A|1", "KCAR|E|V|L|1", "lotte|E|V|L|1"].map(siteOfLotKey)).toEqual(["kcar", "glovis", "kolon", "kcar", null]);
+    expect([K(1), "kcar|E1|V1|1", `${"k".repeat(60)}|E|V|L|1`, `${"k".repeat(61)}|E|V|L|1`].map(isLotKey)).toEqual([true, false, true, false]);
+  });
+
+  it("kit 0.12.4: photos.extract - 1-50 cars, each with its lot and 1-24 photo numbers in page order (300 in all), and the page's draft request id; nothing else", () => {
+    const id = newRequestId();
+    const draft = newRequestId();
+    const at = new Date("2026-10-19T05:00:00Z");
+    const v = (stockId = "AB123456", seqs: number[] = [3, 1, 2], lot_key = "kcar|E1001|V1|1|0001") => ({ stockId, lot_key, seqs });
+    expect(JSON.parse(photosExtractBody(id, draft, [v(), v("KL123456", [7], "kolon|R1396|01|A|0001")], at).toString("utf8"))).toEqual({
+      kind: "g9-studio/1",
+      type: "photos.extract",
+      requestId: id,
+      siteId: "g9-promo",
+      from: "crm",
+      at: "2026-10-19T05:00:00.000Z",
+      vehicles: [v(), v("KL123456", [7], "kolon|R1396|01|A|0001")],
+      draftRequestId: draft,
+    });
+    // what else the caller's objects hold (the thumbnail job and idx) does not travel
+    expect(JSON.parse(photosExtractBody(id, draft, [{ ...v(), job: "f".repeat(32), idx: [1, 2, 3] } as ReturnType<typeof v>], at).toString("utf8")).vehicles).toEqual([v()]);
+    const car = (i: number, n: number) => v(`PA${String(i).padStart(6, "0")}`, Array.from({ length: n }, (_, j) => j + 1));
+    expect(() => photosExtractBody(id, draft, Array.from({ length: 13 }, (_, i) => car(i, i === 12 ? 12 : 24)), at)).not.toThrow();
+    const bad: Array<[string, () => Buffer]> = [
+      ["draft id", () => photosExtractBody(id, "ABC", [v()], at)],
+      ["the same ids", () => photosExtractBody(id, id, [v()], at)],
+      ["request id", () => photosExtractBody("ABC", draft, [v()], at)],
+      ["no car", () => photosExtractBody(id, draft, [], at)],
+      ["51 cars", () => photosExtractBody(id, draft, Array.from({ length: 51 }, (_, i) => car(i, 1)), at)],
+      ["a full VIN", () => photosExtractBody(id, draft, [v(FULL_VIN)], at)],
+      ["a car twice", () => photosExtractBody(id, draft, [v(), v()], at)],
+      ["a lot key", () => photosExtractBody(id, draft, [v("AB123456", [1], "kcar|E1|V1|1")], at)],
+      ["no photo", () => photosExtractBody(id, draft, [v("AB123456", [])], at)],
+      ["25 photos", () => photosExtractBody(id, draft, [car(1, 25)], at)],
+      ["photo 0", () => photosExtractBody(id, draft, [v("AB123456", [0])], at)],
+      ["a photo twice", () => photosExtractBody(id, draft, [v("AB123456", [4, 4])], at)],
+      ["301 in all", () => photosExtractBody(id, draft, Array.from({ length: 13 }, (_, i) => car(i, i === 12 ? 13 : 24)), at)],
+    ];
+    for (const [what, f] of bad) expect(f, what).toThrow(RangeError);
+  });
+
+  it("kit 0.12.4: photos.extracted from the collector - per car its lot, the counts and the numbers saved, missing VIS, an error token; unknown fields dropped; anything else refused", () => {
+    const id = newRequestId();
+    const V = (o: Record<string, unknown> = {}) => ({ stockId: "AB123456", lot_key: "kcar|E1001|V1|1|0001", total: 3, extracted: 2, failed: 1, seqs: [3, 1], ...o });
+    const parse = (payload: Record<string, unknown>, props: Record<string, unknown> = {}, over: Record<string, unknown> = {}) =>
+      parseCrmInbound(msg("photos.extracted", { ...event("photos.extracted", id, payload), ...over }, { correlationId: id, appId: "aaa", ...props }));
+    const why = (payload: Record<string, unknown>, props: Record<string, unknown> = {}, over: Record<string, unknown> = {}) => {
+      const r = parse(payload, props, over);
+      return r.ok ? "ok" : r.why;
+    };
+    expect(parse({ vehicles: [V()], missing: ["ZZ999999"] })).toEqual({
+      ok: true,
+      type: "photos.extracted",
+      env: { kind: "g9-studio/1", type: "photos.extracted", requestId: id, siteId: "g9-promo", from: "aaa", at: expect.any(String) },
+      extracted: { vehicles: [{ stockId: "AB123456", lotKey: "kcar|E1001|V1|1|0001", total: 3, extracted: 2, failed: 1, seqs: [3, 1] }], missing: ["ZZ999999"], error: null },
+    });
+    // the error: a short token, else "other"; missing defaults to []; a later repeat of a car dropped; the payload object
+    const err = (e: unknown) => {
+      const r = parse({ vehicles: [], error: e });
+      return r.ok && r.type === "photos.extracted" ? r.extracted.error : `refused:${(r as { why: string }).why}`;
+    };
+    expect([err("timeout"), err("bad-ref"), err("internal"), err(null), err("could not read photos/x"), err(`vin-${FULL_VIN}`), err(3), err("")]).toEqual(["timeout", "bad-ref", "internal", null, "other", "other", "other", "other"]);
+    expect(parse({ payload: { vehicles: [V(), V({ extracted: 0 })] } })).toMatchObject({ ok: true, extracted: { vehicles: [{ extracted: 2 }], missing: [] } });
+    // unknown fields (an object name, an address, the bucket) never get through
+    const leaky = JSON.stringify(parse({ vehicles: [V({ url: "https://storage.example/x.jpg", object: "photos/2026-10-19/x.jpg" })], missing: [], bucket: "g9-g9auto-data" }));
+    for (const s of ["storage.example", "photos/2026", "g9-g9auto-data", "url", "object"]) expect(leaky, s).not.toContain(s);
+    // not the shape: dead-lettered with the reason
+    expect(why({})).toBe("extracted-vehicles");
+    expect(why({ vehicles: Array.from({ length: 51 }, (_, i) => V({ stockId: `PA${String(i).padStart(6, "0")}` })) })).toBe("extracted-vehicles");
+    expect(why({ vehicles: Array.from({ length: 50 }, (_, i) => V({ stockId: `PA${String(i).padStart(6, "0")}` })) })).toBe("ok");
+    for (const bad of [V({ stockId: FULL_VIN }), V({ lot_key: "kcar|1" }), V({ lot_key: undefined }), V({ total: -1 }), V({ extracted: 10_001 }), V({ failed: "1" }), V({ seqs: [0] }), V({ seqs: [2, 2] }), V({ seqs: undefined }), "AB123456", null]) {
+      expect(why({ vehicles: [bad] }), JSON.stringify(bad)).toBe("extracted-vehicle");
+    }
+    expect(why({ vehicles: [], missing: [FULL_VIN] })).toBe("extracted-missing");
+    expect(why({ vehicles: [], missing: Array.from({ length: 101 }, (_, i) => `PA${String(i).padStart(6, "0")}`) })).toBe("extracted-missing");
+    // the envelope: the collector's type (from aaa, app_id aaa)
+    expect(why({ vehicles: [] }, {}, { from: "studio" })).toBe("from");
+    expect(why({ vehicles: [] }, { appId: "crm" })).toBe("from");
+    expect(why({ vehicles: [] }, { correlationId: newRequestId() })).toBe("correlation-id");
   });
 
   it("checks what arrives in crm.studio: envelope, properties and each type's payload; unknown fields ignored", () => {
@@ -735,7 +862,7 @@ describe("the /studio client and the draft rows", () => {
     await consumer.close();
   });
 
-  it("kit 0.12.3: photos.info goes to the collector's queue, photos.ready comes back into crm_photo_info (once; newer kept, unknown acked), photos.extracted is dead-lettered; rows go after 24 h", async () => {
+  it("kit 0.12.3: photos.info goes to the collector's queue, photos.ready comes back into crm_photo_info (once; newer kept, unknown acked), a photos.extracted of no pick is acked (kit 0.12.4); rows go after 24 h", async () => {
     let clock = Date.parse("2026-10-19T05:00:00Z");
     const { broker, consumer, flow, logs } = setup({ now: () => new Date(clock) });
     await db.query(`INSERT INTO crm_customers (customer_id, channel, data) VALUES ('CWA-p0001', 'whatsapp', '{}')`);
@@ -766,7 +893,7 @@ describe("the /studio client and the draft rows", () => {
     answer("2026-10-19T05:00:02.000Z", [vehicle("AB123456", { lots: 5 })], []);
     answer("2026-10-19T05:00:01.000Z", [vehicle("AB123456", { lots: 6 })], []);
     answer("2026-10-19T05:00:03.000Z", [vehicle("AB123456", { lots: 7 })], []);
-    // an answer to a request the CRM never made, and the reserved photos.extracted
+    // an answer to a request the CRM never made, and a photos.extracted of a pick the CRM does not hold (kit 0.12.4)
     broker.publishAs("studio.flow", "photos.ready", event("photos.ready", newRequestId(), { vehicles: [], missing: [] }), { appId: "aaa" });
     broker.publishAs("studio.flow", "photos.extracted", event("photos.extracted", id, { vehicles: [] }), { correlationId: id, appId: "aaa" });
     await until(() => consumer.status().received === 6);
@@ -781,8 +908,8 @@ describe("the /studio client and the draft rows", () => {
     const row = (await new PhotoInfoRepository(db).get(id))!;
     expect(row.answer).toMatchObject({ at: "2026-10-19T05:00:03.000Z", vehicles: [{ stockId: "AB123456", lots: 7 }], missing: [] });
     expect(row.answered_at).toBe("2026-10-19T05:00:00.000Z");
-    expect(broker.deadLettered.map((d) => d.queue)).toEqual(["crm.studio"]);
-    expect(logs.some((l) => /^studio mq invalid type=photos\.extracted request=[0-9a-f]{12} why=type → crm\.studio\.dlq$/u.test(l))).toBe(true);
+    expect(broker.deadLettered).toEqual([]);
+    expect(logs.some((l) => /^studio photos\.extracted request=[0-9a-f]{12} unknown vehicles=0 extracted=0 failed=0$/u.test(l))).toBe(true);
     // nothing of a body in the logs: request ids by their first 12 digits, counts only
     expect(logs.join("\n")).not.toMatch(new RegExp(`${id}|AB123456|KL123456|CWA-p0001`, "u"));
     // no answer within the wait: the row as it is
@@ -841,6 +968,110 @@ describe("the /studio client and the draft rows", () => {
     expect(await flow.photosInfo(ask)).toMatchObject({ sent: true, error: null, row: { send_error: null } });
     expect(broker.waiting("aaa.studio")).toHaveLength(1);
     // a draft.request is still a draft.request: an older VM's routing for it is untouched
+    await consumer.close();
+  });
+
+  it("kit 0.12.4: photos.extract goes to the collector's queue (once per pick), photos.extracted comes back into crm_photo_picks (once; newer kept, unknown acked); an unanswered pick goes once more after 30 minutes; picks go after 30 days", async () => {
+    const t0 = Date.parse("2026-10-19T05:00:00Z");
+    let clock = t0;
+    const { broker, consumer, flow, logs } = setup({ now: () => new Date(clock) });
+    await db.query(`INSERT INTO crm_customers (customer_id, channel, data) VALUES ('CTG-x0001', 'telegram', '{}')`);
+    await consumer.connect();
+    const pickId = newRequestId();
+    const draft = newRequestId();
+    const L1 = "kcar|E1001|V1|1|0001";
+    const vehicles = [
+      { stockId: "AB123456", lot_key: L1, seqs: [3, 1], job: "f".repeat(32), idx: [2, 1] },
+      { stockId: "KL123456", lot_key: "kolon|R1396|01|A|0001", seqs: [7], job: "f".repeat(32), idx: [1] },
+    ];
+    const ask = { pickId, draftRequestId: draft, screenRequest: "req-0124-0001", customerId: "CTG-x0001", dispatchId: "D-1", vehicles, requestedBy: "apps-script:owner@example.com" };
+    const r = await flow.photosExtract(ask);
+    expect(r).toMatchObject({ sent: true, error: null, row: { pick_id: pickId, draft_request_id: draft, screen_request: "req-0124-0001", customer_id: "CTG-x0001", dispatch_id: "D-1", vehicles, answer: null, requested_at: "2026-10-19T05:00:00.000Z" } });
+    const p = broker.published.find((x) => x.routingKey === "photos.extract")!;
+    expect(p.options).toMatchObject({ persistent: true, mandatory: true, contentType: "application/json", correlationId: pickId, type: "photos.extract", appId: "crm" });
+    expect(p.body).toEqual({
+      kind: "g9-studio/1",
+      type: "photos.extract",
+      requestId: pickId,
+      siteId: "g9-promo",
+      from: "crm",
+      at: "2026-10-19T05:00:00.000Z",
+      vehicles: vehicles.map(({ stockId, lot_key, seqs }) => ({ stockId, lot_key, seqs })),
+      draftRequestId: draft,
+    });
+    // the collector's queue, not STUDIO's
+    expect(broker.waiting("aaa.studio")).toHaveLength(1);
+    expect(broker.waiting("studio.in")).toHaveLength(0);
+    // the same pick again (a bridge retry): nothing published twice
+    expect(await flow.photosExtract(ask)).toMatchObject({ sent: true, error: null });
+    expect(broker.published.filter((x) => x.routingKey === "photos.extract")).toHaveLength(1);
+    // no answer: after 29 minutes nothing, after 31 once more with the same request id, then never again
+    clock = t0 + 29 * 60_000;
+    expect(await flow.resendPicks()).toEqual({ resent: 0, errors: 0 });
+    clock = t0 + 31 * 60_000;
+    expect(await flow.resendPicks()).toEqual({ resent: 1, errors: 0 });
+    expect(await flow.resendPicks()).toEqual({ resent: 0, errors: 0 });
+    expect(broker.published.filter((x) => x.routingKey === "photos.extract").map((x) => (x.body as { requestId: string; draftRequestId: string }) ).map((b) => [b.requestId, b.draftRequestId])).toEqual([[pickId, draft], [pickId, draft]]);
+    expect((await flow.picks.get(pickId))!.resent_at).toBe("2026-10-19T05:31:00.000Z");
+    // the collector answers (a car the pick did not send is not kept), an older answer changes nothing, a newer one is kept
+    const V = (stockId: string, extracted: number, seqs: number[], lot_key = L1) => ({ stockId, lot_key, total: 2, extracted, failed: 2 - extracted, seqs });
+    const answer = (at: string, vs: unknown[], missing: string[], error?: string) =>
+      broker.publishAs("studio.flow", "photos.extracted", event("photos.extracted", pickId, { vehicles: vs, missing, ...(error ? { error } : {}) }, { at }), { correlationId: pickId, appId: "aaa" });
+    answer("2026-10-19T05:31:00.000Z", [V("AB123456", 2, [3, 1]), V("ZZ999999", 1, [1])], ["KL123456"]);
+    answer("2026-10-19T05:30:00.000Z", [V("AB123456", 0, [])], []);
+    answer("2026-10-19T05:32:00.000Z", [V("AB123456", 1, [3])], ["KL123456"], "timeout");
+    broker.publishAs("studio.flow", "photos.extracted", event("photos.extracted", newRequestId(), { vehicles: [] }), { appId: "aaa" });
+    await until(() => logs.filter((l) => l.startsWith("studio photos.extracted")).length === 4);
+    expect(logs.filter((l) => l.startsWith("studio photos.extracted")).map((l) => l.replace(/request=[0-9a-f]{12}/u, "request=X"))).toEqual([
+      "studio photos.extracted request=X applied vehicles=2 extracted=3 failed=1",
+      "studio photos.extracted request=X duplicate vehicles=1 extracted=0 failed=2",
+      "studio photos.extracted request=X duplicate vehicles=1 extracted=1 failed=1",
+      "studio photos.extracted request=X unknown vehicles=0 extracted=0 failed=0",
+    ]);
+    expect(await flow.picks.get(pickId)).toMatchObject({
+      answered_at: "2026-10-19T05:31:00.000Z",
+      answer: { at: "2026-10-19T05:32:00.000Z", vehicles: [{ stockId: "AB123456", lotKey: L1, total: 2, extracted: 1, failed: 1, seqs: [3] }], missing: ["KL123456"], error: "timeout" },
+    });
+    expect(broker.deadLettered).toEqual([]);
+    // nothing of a body in the logs: request ids by their first 12 digits, counts only
+    expect(logs.join("\n")).not.toMatch(new RegExp(`${pickId}|${draft}|kcar\\|E1001|AB123456|KL123456|CTG-x0001`, "u"));
+    // answered: never sent again; the pick goes after 30 days
+    clock = t0 + 120 * 60_000;
+    expect(await flow.resendPicks()).toEqual({ resent: 0, errors: 0 });
+    clock = t0 + 30 * 86_400_000 - 1_000;
+    expect(await flow.prunePicks()).toBe(0);
+    clock += 2_000;
+    expect(await flow.prunePicks()).toBe(1);
+    expect(await flow.picks.get(pickId)).toBeNull();
+    await consumer.close();
+  });
+
+  it("kit 0.12.4: photos.extract needs MQ; bad input refused before anything is written; a publish the MQ VM refuses is kept on the pick (named when it predates 0.12.3) and goes once allowed", async () => {
+    await db.query(`INSERT INTO crm_customers (customer_id, channel, data) VALUES ('CTG-x0002', 'telegram', '{}')`);
+    const car = { stockId: "AB123456", lot_key: "kcar|E1001|V1|1|0001", seqs: [1, 2], job: "f".repeat(32), idx: [1, 2] };
+    const ask = { pickId: newRequestId(), draftRequestId: newRequestId(), screenRequest: "req-0124-0002", customerId: "CTG-x0002", dispatchId: null, vehicles: [car], requestedBy: "kim" };
+    const none = new WebDraftFlow(db, { publisher: null, approver: null, log: () => {} });
+    await expect(none.photosExtract(ask)).rejects.toThrow(/MQ\(\/studio\) 접속 정보가 없어/u);
+    const off = new WebDraftFlow(db, { publisher: null, publisherOff: STUDIO_OFF_TEXT, approver: null, log: () => {} });
+    await expect(off.photosExtract(ask)).rejects.toThrow(STUDIO_OFF_TEXT);
+    const { broker, consumer, flow } = setup();
+    await consumer.connect();
+    for (const o of [{ vehicles: [] }, { vehicles: [{ ...car, seqs: [] }] }, { vehicles: [{ ...car, lot_key: "kcar|1" }] }, { vehicles: [{ ...car, stockId: FULL_VIN }] }, { draftRequestId: ask.pickId }]) {
+      await expect(flow.photosExtract({ ...ask, ...o }), JSON.stringify(o)).rejects.toThrow(DraftInputError);
+    }
+    await expect(flow.photosExtract({ ...ask, requestedBy: " " })).rejects.toThrow("요청자");
+    await expect(flow.photosExtract({ ...ask, pickId: "nothex" })).rejects.toThrow(RangeError);
+    expect((await db.query("SELECT count(*)::int AS n FROM crm_photo_picks")).rows[0]).toEqual({ n: 0 });
+    // an MQ VM whose setup_mq_vm.sh predates 0.12.3: crm may not write photos.extract (403) - said so, the pick keeps it
+    broker.topicWrite.set("studio.flow", /^(draft\.request|draft\.released|photos\.info)$/);
+    const refused = await flow.photosExtract(ask);
+    expect(refused).toMatchObject({ sent: false, row: { sent_at: null } });
+    expect(refused.error).toBe(`${MQ_VM_OLD} (photos.extract 쓰기 권한 없음)`);
+    expect(refused.row.send_error).toBe(refused.error);
+    await until(() => consumer.status().state === "connected");
+    broker.topicWrite.set("studio.flow", /^(draft\.request|draft\.released|photos\.info|photos\.extract)$/);
+    expect(await flow.photosExtract(ask)).toMatchObject({ sent: true, error: null, row: { send_error: null } });
+    expect(broker.waiting("aaa.studio")).toHaveLength(1);
     await consumer.close();
   });
 });

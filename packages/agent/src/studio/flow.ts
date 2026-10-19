@@ -12,11 +12,16 @@
  *   photos    kit 0.12.3: the photo info step before a customer's page - photos.info {stockIds} to the collector (the
  *             screen's STUDIO_PHOTOS through the bridge), its photos.ready into crm_photo_info (storage/photo-info.ts);
  *             the bridge waits a few seconds for the answer (waitPhotoInfo), the studio service prunes the rows after 24 h
+ *   picks     kit 0.12.4: the photos a person ticked on the screen's thumbnails (STUDIO_PICKS through the bridge) go to
+ *             the collector as photos.extract {vehicles: [{stockId, lot_key, seqs}], draftRequestId}; its photos.extracted
+ *             goes into crm_photo_picks (storage/photo-picks.ts); the studio service sends an unanswered pick once more
+ *             after 30 minutes (the same request id) and drops picks after 30 days
  *
  * Nothing here logs a key, a body or customer data; log lines carry the request id's first 12 digits, codes and counts.
  */
 import type { Db } from "../storage/db.js";
 import { PHOTO_INFO_KEEP_MS, PhotoInfoRepository, type PhotoInfoRow } from "../storage/photo-info.js";
+import { PICKS_KEEP_MS, PhotoPickRepository, type PhotoPickRow, type PickVehicle } from "../storage/photo-picks.js";
 import { WebDraftRepository, type ClaimRefusal, type DraftLink, type EventOutcome, type WebDraftRow } from "../storage/web-drafts.js";
 import { approveErrorCode, approveInputError, type ApproveClient, type ApproveResult } from "./approve.js";
 import {
@@ -24,6 +29,7 @@ import {
   draftReleasedBody,
   draftRequestBody,
   newRequestId,
+  photosExtractBody,
   photosInfoBody,
   STUDIO_REQUEST_ID_RE,
   STUDIO_SITE,
@@ -60,6 +66,17 @@ export interface PhotosInfoResult {
   error: string | null;
 }
 
+export interface PhotosExtractResult {
+  row: PhotoPickRow;
+  /** photos.extract was confirmed by the broker (now or before). */
+  sent: boolean;
+  /** Why not (Korean, no secret). */
+  error: string | null;
+}
+
+/** An unanswered pick is sent once more after this long (the collector restarted mid-way: it keeps no answer then). */
+export const PICK_RESEND_MS = 30 * 60_000;
+
 export type ApproveOutcome =
   | { ok: true; row: WebDraftRow; result: Extract<ApproveResult, { kind: "released" }>; releasedSent: boolean; releasedError: string | null }
   | { ok: false; refusal: ClaimRefusal; row: WebDraftRow | null }
@@ -90,6 +107,7 @@ const kstMinute = (iso: string): string => `${new Date(Date.parse(iso) + 9 * 3_6
 export class WebDraftFlow {
   readonly drafts: WebDraftRepository;
   readonly photoInfo: PhotoInfoRepository;
+  readonly picks: PhotoPickRepository;
   private readonly now: () => Date;
   private readonly log: (line: string) => void;
 
@@ -99,6 +117,7 @@ export class WebDraftFlow {
   ) {
     this.drafts = new WebDraftRepository(db);
     this.photoInfo = new PhotoInfoRepository(db);
+    this.picks = new PhotoPickRepository(db);
     this.now = opts.now ?? (() => new Date());
     this.log = opts.log ?? ((line) => console.log(line));
   }
@@ -217,6 +236,13 @@ export class WebDraftFlow {
       this.log(`studio photos.ready request=${shortRequestId(event.env.requestId)} ${outcome} vehicles=${event.photos.vehicles.length} missing=${event.photos.missing.length}`);
       return outcome;
     }
+    if (event.type === "photos.extracted") {
+      // the picks (kit 0.12.4): counts only in the log line
+      const outcome = await this.picks.answer(event.env.requestId, event.extracted, event.env.at, this.now().toISOString());
+      const sum = (k: "extracted" | "failed") => event.extracted.vehicles.reduce((n, v) => n + v[k], 0);
+      this.log(`studio photos.extracted request=${shortRequestId(event.env.requestId)} ${outcome} vehicles=${event.extracted.vehicles.length} extracted=${sum("extracted")} failed=${sum("failed")}`);
+      return outcome;
+    }
     const { outcome, superseded } = await this.drafts.apply(event, this.now().toISOString());
     this.log(`studio ${event.type} request=${shortRequestId(event.env.requestId)} ${outcome}`);
     for (const id of superseded) this.log(`studio superseded request=${shortRequestId(id)} by=${shortRequestId(event.env.requestId)}`);
@@ -321,6 +347,89 @@ export class WebDraftFlow {
   /** The studio service's pass: photo info rows older than 24 hours go; returns how many. */
   async prunePhotoInfo(): Promise<number> {
     return this.photoInfo.prune(new Date(this.now().getTime() - PHOTO_INFO_KEEP_MS).toISOString());
+  }
+
+  /**
+   * The picks (kit 0.12.4, the screen's STUDIO_PICKS): record the pick and publish photos.extract - the vehicles with
+   * their lot keys and photo numbers in page order (the bridge builds them from the thumbnail rows; the screen sends
+   * neither) and the draft.request id a page made with them will use. Needs the publisher, like photosInfo; idempotent by
+   * `pickId` (derived from the screen's request id): a pick confirmed before is returned as it is, one the broker did not
+   * confirm is sent again. Bad input throws DraftInputError (Korean).
+   */
+  async photosExtract(p: {
+    pickId: string;
+    draftRequestId: string;
+    screenRequest: string;
+    customerId: string;
+    dispatchId: string | null;
+    vehicles: readonly PickVehicle[];
+    requestedBy: string;
+  }): Promise<PhotosExtractResult> {
+    if (!this.opts.publisher) throw new DraftInputError(this.requestOffText!);
+    if (!STUDIO_REQUEST_ID_RE.test(p.pickId) || !STUDIO_REQUEST_ID_RE.test(p.draftRequestId)) throw new RangeError("pickId and draftRequestId must be 32 lowercase hex digits");
+    const by = p.requestedBy.trim();
+    if (!by || [...by].length > 80) throw new DraftInputError("요청자 이름을 넣으세요 (80자까지)");
+    if (!p.screenRequest || p.screenRequest.length > 200 || (p.dispatchId !== null && p.dispatchId.length > 200) || !p.customerId) throw new DraftInputError("요청 값이 잘못되었습니다");
+    try {
+      // the body's own checks before anything is written (1-50 cars, 1-24 photos each, 300 in all, the lot keys)
+      photosExtractBody(p.pickId, p.draftRequestId, p.vehicles, this.now());
+    } catch {
+      throw new DraftInputError("고른 사진 값이 잘못되었습니다 — 대화 상자를 다시 열어 고르세요");
+    }
+    let row = await this.picks.get(p.pickId);
+    if (row?.sent_at) return { row, sent: true, error: null };
+    row ??= await this.picks.create({
+      pick_id: p.pickId,
+      draft_request_id: p.draftRequestId,
+      screen_request: p.screenRequest,
+      customer_id: p.customerId,
+      dispatch_id: p.dispatchId,
+      vehicles: p.vehicles.map((v) => ({ stockId: v.stockId, lot_key: v.lot_key, seqs: [...v.seqs], job: v.job, idx: [...v.idx] })),
+      requested_by: by,
+      at: this.now().toISOString(),
+    });
+    const error = await this.sendExtract(row, false);
+    return { row: (await this.picks.get(row.pick_id)) ?? row, sent: error === null, error };
+  }
+
+  /** photos.extract of a pick (again with `resend`); null when the broker confirmed it, else the error (kept on the row). */
+  private async sendExtract(row: PhotoPickRow, resend: boolean): Promise<string | null> {
+    try {
+      const vehicles = row.vehicles.map((v) => ({ stockId: v.stockId, lot_key: v.lot_key, seqs: v.seqs }));
+      await this.opts.publisher!.publish("photos.extract", row.pick_id, photosExtractBody(row.pick_id, row.draft_request_id, vehicles, this.now()));
+      if (resend) await this.picks.markResent(row.pick_id, this.now().toISOString());
+      else await this.picks.markSent(row.pick_id, this.now().toISOString());
+      const photos = vehicles.reduce((n, v) => n + v.seqs.length, 0);
+      this.log(`studio photos.extract ${resend ? "resent" : "sent"} request=${shortRequestId(row.pick_id)} vis=${vehicles.length} photos=${photos}`);
+      return null;
+    } catch (err) {
+      const e = errText(err);
+      if (!resend) await this.picks.markError(row.pick_id, e);
+      return e;
+    }
+  }
+
+  /**
+   * The studio service's pass (kit 0.12.4): a pick the broker confirmed that has had no answer for 30 minutes is sent
+   * once more with the same request id (a collector that restarted mid-way keeps no answer; one that did answer gives the
+   * same answer again). A failed resend is tried on the next pass.
+   */
+  async resendPicks(olderThanMs = PICK_RESEND_MS): Promise<{ resent: number; errors: number }> {
+    const out = { resent: 0, errors: 0 };
+    if (!this.opts.publisher) return out;
+    for (const row of await this.picks.unanswered(new Date(this.now().getTime() - olderThanMs).toISOString())) {
+      if (await this.sendExtract(row, true)) {
+        out.errors += 1;
+        break;
+      }
+      out.resent += 1;
+    }
+    return out;
+  }
+
+  /** The studio service's pass: picks older than 30 days go; returns how many. */
+  async prunePicks(): Promise<number> {
+    return this.picks.prune(new Date(this.now().getTime() - PICKS_KEEP_MS).toISOString());
   }
 
   /**
