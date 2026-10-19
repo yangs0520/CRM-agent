@@ -11,13 +11,16 @@
  *   state/buyers.json      ERP 바이어 전체(키트 0.10.0 — ERP 일 마감 원장의 읽기 전용 거울): 바이어 정보 · 계약 내역 · 대차 합계 · 이어진 고객
  *                          · Telegram 연락처 후보 · ERP 원장 · 회사 Telegram 계정 상태
  *   state/templates.json   사용 중인 정형 문구(키트 0.12.0): 유형 · 판 · 목적 · 언어(ko · en) · 본문 · 변수 사양 — 개인정보 없음
- *   state/web_pages.json   고객에게 이어진 STUDIO 사진 페이지(키트 0.12.0, 최근 30일): 상태 · 주소 · 차량 · 사진 수 — 승인키 · 승인자 · 미리보기 주소 없음
+ *   state/web_pages.json   고객에게 이어진 STUDIO 사진 페이지(키트 0.12.0, 최근 30일 · 아직 보관 중인 고객 페이지는 그 뒤에도): 상태 · 주소 · 차량 ·
+ *                          사진 수 · 보낼 수 없는 이유(unsendable — remove_due 는 지울 차례지만 아직 열림) — 승인키 · 승인자 · 미리보기 주소 없음
  *   state/photo_info.json  사진 정보(키트 0.12.3, 최근 60분 · 50건): 화면이 물은 차량(VIS)마다 수집기의 답(photos.ready) — 경매장 사진 수 ·
  *                          추출 여부 · G9 촬영 수 · 페이지에 들어갈 사진 수 · 넣을 수 없는 이유. available = VM 이 수집기에 물을 수 있음(MQ /studio)
  *                          — 사진 주소 · 파일 이름 · 번호판 · VIN 없음. 키트 0.12.4: thumbs{available, off}(이 VM 이 썸네일을 받을 수 있는지) ·
- *                          요청마다 thumbs_supported(수집기가 썸네일 · 고른 사진 저장을 받음) · 차량마다 lots[{site, photos}](출품별 썸네일 수)
+ *                          요청마다 thumbs_supported(true = 수집기가 썸네일 · 고른 사진 저장을 받음 · false = 받지 않는 판 · null = 차량 없는 답
+ *                          또는 수집기 오류라 알 수 없음) · 차량마다 lots[{site, photos}](출품별 지금 보관된 썸네일 수 — 0 이어도 출품은 있음)
  *   state/photo_picks.json 고른 사진 저장(키트 0.12.4, 최근 7일 · 50건): [고른 사진 저장](STUDIO_PICKS)마다 수집기의 추출 결과(photos.extracted)
- *                          — 차량 · 썸네일 작업 · 고른 순서(idx) · 추출 수 · 실패 수. 출품 키 · 사진 번호 · 주소 없음
+ *                          — 차량 · 썸네일 작업 · 고른 순서(idx) · 고른 수(picked — [원본 받기]는 all: true · null) · 추출 수 · 실패 수 ·
+ *                          출품 사진 수(total). 출품 키 · 사진 번호 · 주소 없음
  *   state/thumbs/<job>.json 썸네일 작업 하나(getThumbs, 키트 0.12.4): 차량마다 출품(회차) · 사진 상태 · 묶음 준비 — VM 이 24시간 뒤 지움
  *   thumbs/<job>/<VIS>/<k>.json 썸네일 묶음 하나(getThumbPack): 12장까지의 중간 화질 JPEG(base64) — 화면에서 보기만(내려받기 · 공유 없음)
  *   state/tests/<id>.json  문의 시험 결과 하나(getTest) — VM 이 마지막 20건만 남김
@@ -236,7 +239,7 @@ function getState(have) {
  *          paid_on?:string, proposal?:string, doc?:{kind:string, state:string}, fields?:Object, buyer_code?:string, tg_user_id?:string,
  *          contract_no?:string, confirm_account?:boolean, type_id?:string, version?:number, lang?:string, erp_vids?:string[],
  *          web_draft_id?:string, manual?:{bl_no?:string, vessel?:string, eta?:string}, body?:string, vis?:string[],
- *          picks?:Array<{vis:string, job:string, idx:number[]}>, picks_request?:string}} req
+ *          picks?:Array<{vis:string, job:string, idx?:number[], all?:boolean}>, picks_request?:string}} req
  *   DISPATCH_APPROVE: dispatch_id · confirm_account(true — 입금 계좌가 든 글을 '입금 계좌 = G9 계좌'로 확인함; 없으면 VM 이 그 글의 승인을 거절)
  *   INQUIRY_TEST: text(문의, 2,000자까지) · date(AAA 날짜 YYYY-MM-DD, 비우면 가장 최근) — 검색만, 발송 없음
  *   DEAL_CREATE: customer_id · title(차량, 120자) · stage(1~14, 기본 1) · currency · offer_amount · message_id(근거 메시지 — 처리 완료로)
@@ -254,13 +257,15 @@ function getState(have) {
  *     · web_draft_id(사진 페이지 — STUDIO 요청 번호) · manual{bl_no, vessel, eta} · body(고친 글, 1,000자 — 안 고쳤으면 없음)
  *     — VM 이 유형(사용 중 · 최신 판)과 값을 다시 읽어 글을 만들고 관문을 지난 것만 발송 승인 대기로
  *   STUDIO_REQUEST(키트 0.12.0): customer_id · dispatch_id(차량 제시) · vis(VIS 1 ~ 50) — STUDIO 사진 페이지 요청(Telegram 고객만 ·
- *     고객 사진 페이지가 켜진 VM 만 — VM 이 확인). 키트 0.12.3 부터 KOLON 출품도 됨(경매장 사진은 STUDIO 0.3.0 · 수집기 새 판부터)
+ *     고객 사진 페이지가 켜진 VM 만 — VM 이 확인). 키트 0.12.3 부터 KOLON 출품도 됨(KOLON 은 STUDIO 0.3.1 부터 — 그 전 STUDIO 는 KOLON 폴더
+ *     요청을 거절하고 VIS 요청의 KOLON 차량은 빠짐)
  *   STUDIO_PHOTOS(키트 0.12.3): STUDIO_REQUEST 와 같은 값 — 사진 정보 확인: VM 이 수집기에 photos.info 로 묻고 답을 state/photo_info.json 에
  *     올림(고객에게 가지 않음 · 채널 무관 · 고객 사진 페이지가 꺼져 있어도 됨)
  *   STUDIO_THUMBS(키트 0.12.4): customer_id · dispatch_id · vis(1 ~ 10) — 썸네일 작업: VM 이 수집기(X5)에서 썸네일을 받아 묶음으로 올림.
  *     결과(result)는 'state/thumbs/<job>.json' → getThumbs(job) · getThumbPack(job, vis, k)
  *   STUDIO_PICKS(키트 0.12.4): customer_id · dispatch_id · picks[{vis, job, idx[1 ~ 24]}](50대 · 300장까지) — 고른 사진 저장: VM 이 수집기에
- *     photos.extract 로 그 사진만 추출을 맡김(출품 키 · 사진 번호는 VM 이 자기 DB 에서 찾음 — 화면은 썸네일 작업 번호와 순서만 보냄)
+ *     photos.extract 로 그 사진만 추출을 맡김(출품 키 · 사진 번호는 VM 이 자기 DB 에서 찾음 — 화면은 썸네일 작업 번호와 순서만 보냄).
+ *     차량 하나는 idx 대신 all: true([원본 받기] — 썸네일 보관 기간이 지난 차: 수집기가 그 차의 최근 출품 사진을 모두 추출)
  *   STUDIO_REQUEST 의 picks_request(키트 0.12.4): 저장이 끝난 STUDIO_PICKS 의 요청 번호 — 그 사진으로 페이지를 만듦(VM 이 확인)
  *   고객에게 갈 글(MESSAGE_DRAFT · BUYER_TG_DRAFT · TEMPLATE_DRAFT)은 보이지 않는 글자를 거절하고, attachments(첨부)는 키트 0.12.0 까지 거절(파일은 0.13.0 부터)
  * @return {string} 요청 번호(requestResult 로 결과 확인)
@@ -524,7 +529,8 @@ function visList_(list) {
 /**
  * 고른 사진 저장(STUDIO_PICKS, 키트 0.12.4) — VM(cloud/bridge.ts)과 같은 검사: 차량(VIS)마다 썸네일 작업 번호(32자리 16진수)와 고른
  * 사진 번호(idx 1 ~ 48, 차마다 1 ~ 24장, 같은 번호 없이, 고른 순서 그대로 — 첫 장이 대표), 50대 · 모두 300장까지. 그 작업이 이 고객 ·
- * 차량 제시의 것인지 · 화면에서 본 사진인지 · 한 출품(회차)의 사진인지는 VM 이 봄
+ * 차량 제시의 것인지 · 화면에서 본 사진인지 · 최근 출품(출품 1)의 사진인지는 VM 이 봄.
+ * [원본 받기](검토 D3): idx 대신 all: true — {vis, job, all: true} 만 보냄(수집기가 그 차의 최근 출품 사진을 모두 추출, 300장에 안 셈)
  */
 function picksRequest_(req, o) {
   o.customer_id = refId_(req.customer_id, '고객');
@@ -539,6 +545,12 @@ function picksRequest_(req, o) {
     if (seen.indexOf(vis) >= 0) throw new Error('같은 차량(VIS)이 두 번 있습니다: ' + vis);
     seen.push(vis);
     if (typeof p.job !== 'string' || !THUMB_JOB_RE.test(p.job)) throw new Error('썸네일 작업 번호가 올바르지 않습니다 — 대화 상자를 다시 열어 주세요');
+    if (p.all != null && p.all !== true) throw new Error('원본 받기 값이 올바르지 않습니다 — ' + vis);
+    if (p.all === true) {
+      // the whole newest lot: no photo numbers with it (an empty idx is the same)
+      if (p.idx != null && !(Array.isArray(p.idx) && !p.idx.length)) throw new Error('원본 받기는 사진 번호 없이 보냅니다 — ' + vis);
+      return { vis: vis, job: p.job, all: true };
+    }
     if (!Array.isArray(p.idx) || !p.idx.length) throw new Error('차량마다 사진을 하나 이상 고르세요 — ' + vis);
     if (p.idx.length > MAX_PICKS_PER_CAR) throw new Error('한 차량은 ' + MAX_PICKS_PER_CAR + '장까지 고릅니다 — ' + vis);
     var idx = [];

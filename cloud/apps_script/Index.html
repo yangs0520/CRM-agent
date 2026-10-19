@@ -479,6 +479,8 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
 .pick-ask span { flex: 1 1 100%; }
 .thumb-grid { margin-top: 6px; min-width: 0; }
 .thumb-lot-head { font-size: 12px; font-weight: 700; margin: 6px 0 4px; }
+/* review D4: an older lot (출품 2 …) is shown only */
+.thumb-lot.old .thumb-lot-head { color: var(--muted); }
 .thumb-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 6px; min-width: 0; }
 .thumb { position: relative; aspect-ratio: 4 / 3; padding: 2px; border: 2px solid transparent; border-radius: 8px; background: var(--surface-soft); overflow: hidden; cursor: pointer; font: inherit; font-size: 11px; color: var(--muted); display: grid; place-items: center; min-width: 0; text-align: center; -webkit-touch-callout: none; user-select: none; }
 .thumb.ph { background: var(--line); }
@@ -721,9 +723,11 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   // [사진 페이지 요청]: what the page holds and where it goes. Owner 2026-10-19: the auction photos of K Car · 오토벨 · KOLON
   // and G9's own go in - the ones picked from the thumbnails (kit 0.12.4); the approver checks plate · VIN label (a required
   // tick on the VM admin page), masking only when chosen. STUDIO 0.3.0 puts a customer page at its own address on the pages
-  // site (…/p/<id>/), never posted to the channels, and removes it after the deal ends (+ n days)
-  var STUDIO_NOTE = '페이지에는 정규화한 차량 정보와, 경매장 사진(K Car · 오토벨 · KOLON)과 G9 가 찍은 사진 중 고른 사진이 들어갑니다(썸네일에서 고르지 않은 차는 수집기가 정한 사진). 승인자가 번호판 · VIN 라벨을 확인하고(확인 체크) 승인하며, 가림은 고를 때만 합니다(2026-10-19 결정). 사진이 한 장도 없으면 링크를 보낼 수 없습니다.';
-  var STUDIO_SITE_NOTE = '고객 사진 페이지는 사진 페이지 사이트의 고객 전용 주소(…/p/<번호>/)에 배포되고 Facebook · Instagram 에 게시되지 않습니다 — 공개 홍보 사이트와 앞서 보낸 다른 고객의 페이지는 바뀌지 않습니다. 배포되면 고객 정보의 사진 페이지에 주소가 나오고 [링크 보내기]로 보냅니다. 페이지는 거래가 끝나고 정한 날 수(기본 15일)가 지나면 지워집니다. 다른 요청이 진행 중이면 VM 이 거절합니다.';
+  // site (…/p/<id>/), never posted to the channels, and removes it after the deal ends (+ n days). KOLON needs STUDIO 0.3.1
+  // (0.3.0 refuses a KOLON folder and leaves a VIS request's KOLON cars out). STUDIO 0.3.0 makes each customer page its own
+  // draft, so several customers' requests can be under way at once; the public site's drafts stay one at a time (D10)
+  var STUDIO_NOTE = '페이지에는 정규화한 차량 정보와, 경매장 사진(K Car · 오토벨 · KOLON)과 G9 가 찍은 사진 중 고른 사진이 들어갑니다(썸네일에서 고르지 않은 차는 수집기가 정한 사진 · KOLON 은 STUDIO 0.3.1 부터 — 그 전 STUDIO 는 KOLON 폴더 요청을 거절하고 VIS 요청의 KOLON 차량은 빠짐). 승인자가 번호판 · VIN 라벨을 확인하고(확인 체크) 승인하며, 가림은 고를 때만 합니다(2026-10-19 결정). 사진이 한 장도 없으면 링크를 보낼 수 없습니다.';
+  var STUDIO_SITE_NOTE = '고객 사진 페이지는 사진 페이지 사이트의 고객 전용 주소(…/p/<번호>/)에 배포되고 Facebook · Instagram 에 게시되지 않습니다 — 공개 홍보 사이트와 앞서 보낸 다른 고객의 페이지는 바뀌지 않습니다. 배포되면 고객 정보의 사진 페이지에 주소가 나오고 [링크 보내기]로 보냅니다. 페이지는 거래가 끝나고 정한 날 수(기본 15일)가 지나면 지워집니다. 고객 페이지는 고객마다 따로 만들어져 여러 고객의 요청이 함께 진행될 수 있습니다(공개 홍보 사이트 시안만 사이트 하나에 한 번에 하나).';
   var NO_PAGES = '사진 페이지가 없습니다 — 발송 승인의 차량 제시에서 [사진 페이지 요청]';
   // web_pages.json customer_pages = the VM's STUDIO_CUSTOMER_PAGES (default off): the VM's words (studio/settings.ts
   // CUSTOMER_PAGES_OFF_TEXT) on the disabled [사진 페이지 요청]; the pages already released keep their [링크 보내기]
@@ -739,6 +743,9 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
    * 15) or already removed_at. T11 takes page_url; a removed or expired page's link does not go (the VM checks it again)
    */
   var PAGE_REMOVED = '삭제된 사진 페이지입니다 — 차량 제시에서 다시 요청하세요';
+  // web_pages.json unsendable 'remove_due' (kit 0.12.4 review D12): the deal's end + keep days passed, the page not taken
+  // down yet (still live) - the VM's own words for it (messages/gates.ts PAGE_REMOVE_DUE)
+  var PAGE_REMOVE_DUE = '거래가 끝나 지울 사진 페이지입니다 — 링크를 보내지 않습니다. 새 페이지는 차량 제시에서 다시 요청하세요';
   var PAGE_EXPIRED = '보관 기간이 지난 사진 페이지입니다 — 차량 제시에서 다시 요청하세요';
   var PAGE_CUSTOMER_OFF = '지금은 이 사진 페이지의 링크를 보낼 수 없습니다 — VM 관리 화면(웹 시안)에서 확인하세요';
   var VIS_RE = /^[A-HJ-NPR-Z0-9]{8}$/;
@@ -757,8 +764,9 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   var PHOTO_TIMEOUT = '수집기 답이 없습니다 — 사진 정보 없이 요청할 수 있습니다';
   var PHOTO_MISSING = '수집기 자료에 없음';
   var PHOTO_EXTRACT_NOTE = '추출 안 됨 — 수집기 출품 리스트에서 [사진 추출] 뒤 다시 확인';
-  // ... and with thumbnails (kit 0.12.4): the photos picked and saved are extracted by the collector (photos.extract)
-  var PHOTO_EXTRACT_PICK = '추출 안 됨 — 썸네일에서 골라 [고른 사진 저장]을 하면 수집기가 고른 사진을 추출합니다';
+  // ... and with thumbnails for that car (kit 0.12.4): the photos picked and saved are extracted by the collector
+  // (photos.extract); with the thumbnails past their keeping, [원본 받기] has it extract the newest lot's photos (D2 · D3)
+  var PHOTO_EXTRACT_PICK = '추출 안 됨 — 썸네일에서 골라 [고른 사진 저장]을 하면 수집기가 고른 사진을 추출합니다 (썸네일 보관 기간이 지났으면 [원본 받기])';
   var PHOTO_NO_FILE = 'VM 키트 0.12.3 이상에서 사진 정보를 확인할 수 있습니다';
   var PHOTO_OFF = '사진 정보를 확인할 수 없습니다 — 이 VM 에 MQ(/studio) 접속 정보가 없습니다 (VM 에서 sudo g9crm status 의 [STUDIO] 줄 확인)';
   // photos.ready excluded: the collector's short token (as data.ready's excluded counts: kolon · noVis · noData · unmapped · other);
@@ -768,11 +776,12 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   /*
    * 썸네일 · 고른 사진 (kit 0.12.4): photo_info.json thumbs {available, off} - this VM fetches thumbnails from the collector
    * (X5); a request's thumbs_supported - the collector gives thumbnails and takes photos.extract (v7.12.18+); a car's lots
-   * [{site, photos}]. [썸네일 ▾] sends STUDIO_THUMBS (this car and up to 9 other ticked cars not in a job yet, 5 requests per
-   * dialog), then reads state/thumbs/<job>.json (getThumbs) every 3 s for up to 5 minutes and the open car's packs one at a
-   * time (getThumbPack). Picks: 24 per car from one lot (round), the tick order is the page's order, the first = 대표;
-   * ② [고른 사진 저장] = STUDIO_PICKS (job and idx only - the VM finds the lot and photo numbers), its progress in
-   * state/photo_picks.json; ③ [요청] carries picks_request once the save is answered
+   * [{site, photos}]. [썸네일 ▾] sends STUDIO_THUMBS (this car and up to 9 other ticked cars with no job and no picks yet,
+   * 5 requests per dialog), then reads state/thumbs/<job>.json (getThumbs) every 3 s for up to 5 minutes and the open car's
+   * packs one at a time (getThumbPack). Picks: 24 per car from the newest lot (출품 1 - older lots are shown only), the tick
+   * order is the page's order, the first = 대표; [원본 받기] for a car whose newest lot's thumbnails are gone (all photos of
+   * that lot); ② [고른 사진 저장] = STUDIO_PICKS (job and idx, or all - the VM finds the lot and photo numbers), its progress
+   * in state/photo_picks.json; ③ [요청] carries picks_request once the save is answered
    */
   var THUMB_VIS_MAX = 10;         // Code.gs MAX_THUMB_VIS
   var THUMB_REQ_MAX = 5;
@@ -793,19 +802,34 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   var THUMBS_OFF = '썸네일을 볼 수 없습니다 — 이 VM 에 X5 연결(CRM_X5_URL)이 없거나 CRM_THUMBS=off 입니다. Cloud Shell 에서 AAA_VM=g9-collector 를 붙여 bootstrap.sh 를 다시 실행하세요';
   var PICKS_UNSUPPORTED = '수집기가 아직 썸네일 · 고른 사진 저장을 받지 않습니다 — 수집기 v7.12.18 설치 뒤 다시';
   var THUMBS_NO_KIT = 'VM 키트 0.12.4 이상에서 썸네일을 보고 사진을 고를 수 있습니다';
-  var THUMB_PENDING = '썸네일 준비 중 — 잠시 뒤 다시';
-  var THUMB_EXPIRED = '보관 기간이 지났습니다 — 수집기 출품 리스트에서 [사진 추출] 뒤 다시';
-  var THUMB_NONE = '썸네일 없음 — 수집기에 이 차의 썸네일이 없습니다 (보관 기간이 지났으면 수집기 출품 리스트에서 [사진 추출] 뒤 다시)';
+  // a photos.ready answer with no vehicles or a collector error (thumbs_supported null - review D5): not the collector's
+  // version, the answer's own reason
+  var THUMBS_UNKNOWN = '썸네일 정보를 받지 못했습니다';
+  var THUMBS_UNKNOWN_WHY = { 'too-large': '요청이 너무 큽니다', 'bad-ref': '수집기가 출품 · 사진을 찾지 못했습니다', internal: '수집기 내부 오류' };
+  var THUMBS_UNKNOWN_NONE = '수집기 자료에 있는 차량이 없습니다';
+  // a car's job with nothing to show: the car's own [썸네일 ▾] asks again (a done job with photos not ok is fetched
+  // again - review D2); thumbnails past their keeping: [원본 받기] (D3), never [사진 추출] advice for a car that has a lot
+  var THUMB_PENDING = '썸네일 준비 중 — 잠시 뒤 [썸네일 ▾]를 다시 누르세요';
+  var THUMB_EXPIRED = '썸네일 보관 기간이 지났습니다 — [원본 받기]를 누르면 수집기가 최근 출품(출품 1)의 사진을 모두 추출합니다';
+  var THUMB_FAILED = '썸네일을 읽지 못했습니다 — [썸네일 ▾]를 다시 누르세요';
+  var THUMB_NONE = '썸네일 없음 — 수집기에 이 차의 출품 사진이 없습니다';
   var THUMB_TILE = { queued: '받는 중', expired: '만료', pending: '준비 중', missing: '없음', failed: '실패', cap: '한도 넘음' };
+  // [원본 받기] (review D3): STUDIO_PICKS {vis, job, all: true} - the collector extracts every photo of the car's newest lot
+  var PICK_ALL = '원본 받기';
+  var PICK_ALL_HINT = '수집기가 이 차의 최근 출품(출품 1) 사진을 모두 추출합니다 — 저장되면 [요청]에 그 사진이 들어갑니다';
+  var PICK_ALL_COUNT = '원본 전부 (출품 1)';
   var THUMB_REQ_LIMIT = '썸네일 요청은 대화 상자를 한 번 열 때 ' + THUMB_REQ_MAX + '번까지입니다 — 대화 상자를 다시 여세요';
   var THUMB_LATE = '썸네일 답이 없습니다 — 대화 상자를 다시 여세요';
   var PACK_FAIL = '불러오지 못함 — 다시';
-  var PICK_LOT_ONE = '한 차량은 한 출품(회차)의 사진만 고를 수 있습니다';
+  // review D4: the collector's page takes the car's newest extracted lot, so only 출품 1 (the newest) can be picked
+  var PICK_OLD_LOT = '이전 회차 — 보기만: 최근 출품(출품 1)의 사진만 고를 수 있습니다';
   var PICK_FULL = '한 차량은 ' + PICK_MAX + '장까지 고릅니다';
   var PICKS_LATE = '저장 답 없음 — 수집기 출품 리스트 확인';
   var PICKS_FAILED = '고른 사진 저장이 실패했습니다 — 다시 고르고 저장하세요';
   var PICKS_MISMATCH = '사진 묶음과 차량 목록이 맞지 않습니다 — 고른 사진의 차량을 고르거나 [고른 사진 저장]을 다시 하세요';
   var PICKS_UNSAVED = '고른 사진을 아직 저장하지 않았습니다 — [고른 사진 저장]이 끝난 뒤 요청하세요. 고른 사진 없이 요청하려면 [요청]을 한 번 더 누르세요';
+  // ③ after a save that failed or was never answered (review D14): not 'not saved yet'
+  var PICKS_SAVE_FAILED = '고른 사진 저장이 실패했습니다 — 다시 저장하거나, 고른 사진 없이 요청하려면 [요청]을 한 번 더 누르세요';
   // photos.extracted error (the collector's token): its words; another token is shown as it is
   var PICKS_COLLECTOR = { 'bad-ref': '수집기가 출품 · 사진을 찾지 못했습니다', timeout: '수집기 추출 시간 초과 — 추출된 사진만', internal: '수집기 내부 오류' };
   // 바이어 (kit 0.10.0): state/buyers.json - the ERP day-close ledger's buyers, contracts and balances, read-only (the ERP is the source)
@@ -2397,6 +2421,8 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   function pageAddress(p) { return !p ? '' : httpsAddress(customerPage(p) ? p.page_url : p.live_url); }
   function pageRemoved(p) { return !!p && !isNaN(Date.parse(str(p.removed_at))); }
   function pageExpired(p) { var t = Date.parse(str(p && p.expires_at)); return !isNaN(t) && t <= Date.now(); }
+  /* a customer page whose removal is due (remove_at passed) but not done yet - still live (review D12) */
+  function pageRemoveDue(p) { var t = Date.parse(str(p && p.remove_at)); return !pageRemoved(p) && !isNaN(t) && t <= Date.now(); }
   /*
    * a page a link may go out for: released with an https address and not marked unsendable by the VM (web_pages.json
    * sendable: false); a public page within PAGE_DAYS (a newer release of the site shows something else at its address), a
@@ -2404,7 +2430,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
    */
   function pageSendable(p) {
     if (!p || p.status !== 'released' || p.sendable === false || !pageAddress(p)) return false;
-    return customerPage(p) ? !pageRemoved(p) && !pageExpired(p) : pageRecent(p);
+    return customerPage(p) ? !pageRemoved(p) && !pageRemoveDue(p) && !pageExpired(p) : pageRecent(p);
   }
   /* MM-DD (KST) */
   function mmdd(iso) { var p = parts(iso); return p ? p.month + '-' + p.day : '—'; }
@@ -2420,7 +2446,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     if (pageRemoved(p)) out.push(h('span', { class: 'gone', 'data-page-removed': '', text: '삭제됨 ' + mmdd(p.removed_at) }));
     else {
       if (!isNaN(Date.parse(str(p.expires_at)))) out.push(h('span', { 'data-page-expires': '', text: '보관 ' + mmdd(p.expires_at) + '까지' + (pageExpired(p) ? ' (지남)' : '') }));
-      if (!isNaN(Date.parse(str(p.remove_at)))) out.push(h('span', { 'data-page-remove': '', text: '삭제 예정 ' + mmdd(p.remove_at) + ' (거래 종료 ' + (keep !== null && keep >= 1 ? '+ ' + keep + '일' : '뒤') + ')' }));
+      if (!isNaN(Date.parse(str(p.remove_at)))) out.push(h('span', { 'data-page-remove': '', text: '삭제 예정 ' + mmdd(p.remove_at) + ' (거래 종료 ' + (keep !== null && keep >= 1 ? '+ ' + keep + '일' : '뒤') + ')' + (pageRemoveDue(p) || p.unsendable === 'remove_due' ? ' — 지울 차례' : '') }));
     }
     if (!out.length) return null;
     var line = h('div', { class: 'page-life', 'data-page-life': '' });
@@ -2491,6 +2517,8 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
       if (customerPage(p)) {
         // kit 0.12.4: a customer page goes while it is kept and not removed (the deal's end + n days, or STUDIO's own expiry)
         if (pageRemoved(p) || p.unsendable === 'removed') return PAGE_REMOVED;
+        // review D12: removal due but the page still live - the VM's words, never '삭제된'
+        if (p.unsendable === 'remove_due' || pageRemoveDue(p)) return PAGE_REMOVE_DUE;
         if (pageExpired(p) || p.unsendable === 'expired') return PAGE_EXPIRED;
         if (!pageAddress(p)) return 'https 주소가 없습니다';
         return p.unsendable === 'no_photos' ? PAGE_NO_PHOTOS : PAGE_CUSTOMER_OFF;
@@ -3493,10 +3521,11 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
    * ① on open STUDIO_PHOTOS {customer_id, dispatch_id, vis: every VIS} - the VM asks the collector (photos.info) and puts its
    *   answer in photo_info.json; each vehicle gets its photo line and, once answered, the default ticks (not excluded, a photo
    *   for the page). Nothing goes to the customer. Kit 0.12.4: under each car with thumbnails [썸네일 ▾] (STUDIO_THUMBS) -
-   *   one car open at a time, its tiles by lot; a tick picks a photo (24 per car from one lot, the order = the page's order,
-   *   the first = 대표).
-   * ② [고른 사진 저장] -> STUDIO_PICKS {customer_id, dispatch_id, picks[{vis, job, idx}]} - the collector extracts the picked
-   *   photos (photos.extract); its progress from photo_picks.json.
+   *   one car open at a time, its tiles by lot; a tick picks a photo (24 per car from the newest lot, 출품 1 - older lots are
+   *   shown only; the order = the page's order, the first = 대표). A car whose newest lot's thumbnails are past their
+   *   keeping gets [원본 받기] (all its photos, sent at once through ②).
+   * ② [고른 사진 저장] -> STUDIO_PICKS {customer_id, dispatch_id, picks[{vis, job, idx} | {vis, job, all: true}]} - the
+   *   collector extracts the picked photos (photos.extract); its progress from photo_picks.json.
    * ③ [요청] -> STUDIO_REQUEST {customer_id, dispatch_id, vis} as before, with picks_request once ② is answered: STUDIO builds
    *   a page from the collector's photos (the picked ones), a key holder approves it on the VM admin page (web drafts), then
    *   the customer's 사진 페이지 [링크 보내기].
@@ -3541,8 +3570,8 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     save.addEventListener('click', function () { if (st) studioSave(st); });
     picksBtn.addEventListener('click', function () { if (st) picksSave(st); });
     openDialog('사진 페이지 요청', [
-      h('p', { class: 'muted', text: who(c) + ' — ① 차량마다 경매장 · G9 사진이 몇 장인지 수집기에 물어봅니다(고객에게 보내지 않음). [썸네일 ▾]로 수집기 사진(중간 화질)을 보고 차마다 ' + PICK_MAX
-        + '장까지 고릅니다 — 누른 순서가 페이지 순서, 첫 장이 대표. ② [고른 사진 저장] — 수집기가 고른 사진을 추출해 둡니다. ③ [요청] — 고른 차량(과 저장한 사진)으로 STUDIO 가 사진 페이지 시안을 만듭니다. 시안은 VM 관리 화면에서 승인키로 배포하고(번호판 · VIN 라벨 확인), 배포되면 고객 정보의 사진 페이지에서 [링크 보내기].' }),
+      h('p', { class: 'muted', text: who(c) + ' — ① 차량마다 경매장 · G9 사진이 몇 장인지 수집기에 물어봅니다(고객에게 보내지 않음). [썸네일 ▾]로 수집기 사진(중간 화질)을 보고 차마다 최근 출품(출품 1)에서 ' + PICK_MAX
+        + '장까지 고릅니다 — 누른 순서가 페이지 순서, 첫 장이 대표(썸네일 보관 기간이 지났으면 [원본 받기]). ② [고른 사진 저장] — 수집기가 고른 사진을 추출해 둡니다. ③ [요청] — 고른 차량(과 저장한 사진)으로 STUDIO 가 사진 페이지 시안을 만듭니다. 시안은 VM 관리 화면에서 승인키로 배포하고(번호판 · VIN 라벨 확인), 배포되면 고객 정보의 사진 페이지에서 [링크 보내기].' }),
       h('div', { class: 'note', 'data-studio-note': 'photos', text: STUDIO_NOTE }),
       h('div', { class: 'note', 'data-studio-note': 'site', text: STUDIO_SITE_NOTE }),
       h('div', { class: 'label', text: '① 사진 정보 (수집기)' }), wait,
@@ -3572,9 +3601,11 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
       if (ready.list.some(function (x) { return vis.indexOf(x.vis) < 0; })) return dlgFail(PICKS_MISMATCH);
       req.picks_request = UI.req[st.pickKey].id;
     } else if (picksList(st).length && !st.noPicksOk) {
-      // picks on the screen that are not saved (or not yet, or changed since): said once - a second press goes without them
+      // picks on the screen that are not saved (or not yet, or changed since): said once - a second press goes without them;
+      // a save that failed or was never answered says so (review D14)
       st.noPicksOk = true;
-      return dlgFail(ready && ready.saving ? '고른 사진을 저장하는 중입니다 — 저장이 끝난 뒤 요청하세요. 고른 사진 없이 요청하려면 [요청]을 한 번 더 누르세요' : PICKS_UNSAVED);
+      return dlgFail(ready && ready.saving ? '고른 사진을 저장하는 중입니다 — 저장이 끝난 뒤 요청하세요. 고른 사진 없이 요청하려면 [요청]을 한 번 더 누르세요'
+        : ready && ready.cls === 'fail' ? PICKS_SAVE_FAILED : PICKS_UNSAVED);
     }
     closeDialog();
     send('d:' + st.dispatch + ':studio', req, '사진 페이지 요청');
@@ -3651,38 +3682,64 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
       row.line.hidden = false;
       row.line.className = 'photo-line' + (x.bad ? ' bad' : x.miss ? ' miss' : '');
       row.line.textContent = x.line;
-      row.note.hidden = !x.note;
-      row.note.textContent = x.note ? (st.mode === 'on' ? PHOTO_EXTRACT_PICK : PHOTO_EXTRACT_NOTE) : '';
-      // kit 0.12.4: the car's lots with thumbnails (photo_info.json lots [{site, photos}]) - none for an excluded or missing car
+      // kit 0.12.4: the car's lots (photo_info.json lots [{site, photos}]) - none for an excluded or missing car; whether its
+      // photos can be seen (review D2: a lot listed, and thumbnails, extracted originals or auction photos)
       row.excluded = !!(x.bad || x.miss);
       row.lots = row.excluded ? [] : thumbLots(vs[row.vis]);
+      row.view = !row.excluded && thumbView(vs[row.vis], row.lots);
+      row.note.hidden = !x.note;
+      // picking only where the car's thumbnails can be opened; else the collector's [사진 추출]
+      row.note.textContent = x.note ? (st.mode === 'on' && row.view ? PHOTO_EXTRACT_PICK : PHOTO_EXTRACT_NOTE) : '';
       if (!st.applied && !row.touched) row.box.checked = x.pick;
     });
     st.applied = true;
   }
 
   /* ── 썸네일 · 고른 사진 (kit 0.12.4) ── */
-  /* what the dialog can do with thumbnails, from the answer: on · off (this VM: no X5 or CRM_THUMBS=off) · unsupported (the collector) · nokit (a VM before 0.12.4) */
+  /*
+   * what the dialog can do with thumbnails, from the answer: on · off (this VM: no X5 or CRM_THUMBS=off) · unsupported (the
+   * collector: an answer with vehicles, none with thumbs) · unknown (thumbs_supported null - an answer with no vehicles or a
+   * collector error, review D5) · nokit (a VM before 0.12.4)
+   */
   function thumbMode(e) {
     var p = photoInfo(), t = p && p.thumbs;
     if (!e) return '';
     if (!t || typeof t !== 'object') return 'nokit';
     if (t.available !== true) return 'off';
-    return e.thumbs_supported === true ? 'on' : 'unsupported';
+    return e.thumbs_supported === true ? 'on' : e.thumbs_supported === false ? 'unsupported' : 'unknown';
+  }
+  /*
+   * why an 'unknown' answer has no thumbnails: the collector's error token when photo_info.json gives one (collector_error,
+   * shown as it is when unknown), else that the collector has none of the cars - never the version text
+   */
+  function thumbsUnknownWhy(e) {
+    var ce = str(e && e.collector_error);
+    if (ce) return THUMBS_UNKNOWN + ' — ' + (own(THUMBS_UNKNOWN_WHY, ce) ? THUMBS_UNKNOWN_WHY[ce] : ce);
+    return THUMBS_UNKNOWN + (e && !arr(e.vehicles).length ? ' — ' + THUMBS_UNKNOWN_NONE : '');
   }
   /* why thumbnails cannot be seen on this VM ('' = they can) - 요약 */
   function thumbsWhy() { var p = photoInfo(), t = p && p.thumbs; return !p ? PHOTO_NO_FILE : !t || typeof t !== 'object' ? THUMBS_NO_KIT : t.available === true ? '' : str(t.off) || THUMBS_OFF; }
-  /* a car's lots with thumbnails: [{site, photos}] (a VM before 0.12.4 has a number there - none) */
+  /*
+   * a car's lots: [{site, photos}] - photos = the thumbnails in the collector's store now (0 past D+2: X5 still serves the
+   * extracted originals and says per photo why not); a VM before 0.12.4 has a number there - none
+   */
   function thumbLots(v) {
-    return arr(v && v.lots).filter(function (l) { return l && typeof l === 'object' && num(l.photos) !== null && l.photos > 0; })
+    return arr(v && v.lots).filter(function (l) { return l && typeof l === 'object' && num(l.photos) !== null && l.photos >= 0; })
       .map(function (l) { return { site: str(l.site), photos: l.photos }; });
+  }
+  /* review D2: a car's photos can be seen when a lot is listed and it has thumbnails, extracted originals or auction photos */
+  function thumbView(v, lots) {
+    var a = v && v.auction && typeof v.auction === 'object' ? v.auction : {};
+    return lots.length > 0 && (lots.some(function (l) { return l.photos > 0; }) || a.extracted === true || (num(a.sourcePhotos) || 0) > 0);
   }
   function siteName(s) { return own(THUMB_SITE, str(s)) ? THUMB_SITE[s] : '경매장'; }
   /* a car's thumbnail part: [썸네일 ▾] with its lots, the picks' count, the reason, the job's progress, the grid, the saved line */
   function thumbRow(vis, box, line, note) {
-    var b = { vis: vis, box: box, line: line, note: note, touched: false, lots: [], excluded: false, thumbable: false, job: null, v: null, msg: '',
+    var b = { vis: vis, box: box, line: line, note: note, touched: false, lots: [], excluded: false, view: false, thumbable: false, job: null, v: null, msg: '',
       tiles: {}, groups: {}, packs: {}, packOf: {}, gen: 0, pick: { lot: null, idx: [], job: null } };
     b.btn = h('button', { type: 'button', class: 'btn small', 'data-act': 'thumbs', 'aria-expanded': 'false', hidden: true, text: '썸네일 ▾' });
+    // review D3: the newest lot's thumbnails gone (expired · not there) - ask the collector for all its photos
+    b.allBtn = h('button', { type: 'button', class: 'btn small', 'data-act': 'pick-all', hidden: true, title: PICK_ALL_HINT, text: PICK_ALL });
     b.lotsLine = h('span', { class: 'muted', 'data-thumb-lots': vis });
     b.count = h('span', { class: 'pick-count', 'data-pick-count': vis, hidden: true });
     b.why = h('div', { class: 'thumb-why', 'data-thumb-why': vis, hidden: true });
@@ -3691,37 +3748,51 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     // shown only: no long-press menu (save · share) on the photos
     b.grid = h('div', { class: 'thumb-grid', 'data-thumb-grid': vis, hidden: true, oncontextmenu: function (ev) { ev.preventDefault(); } });
     b.pickLine = h('div', { class: 'pick-line', 'data-pick-line': vis, hidden: true });
-    b.tb = h('div', { class: 'thumbs', 'data-thumbs': vis, hidden: true }, [h('div', { class: 'thumb-bar' }, [b.btn, b.lotsLine, b.count]), b.why, b.status, b.ask, b.grid, b.pickLine]);
+    b.tb = h('div', { class: 'thumbs', 'data-thumbs': vis, hidden: true }, [h('div', { class: 'thumb-bar' }, [b.btn, b.allBtn, b.lotsLine, b.count]), b.why, b.status, b.ask, b.grid, b.pickLine]);
     b.btn.addEventListener('click', function () { thumbPress(b); });
+    b.allBtn.addEventListener('click', function () { pickAll(b); });
     return b;
   }
   function thumbsPaint(st) {
     var mode = st.mode, t = photoInfo() && photoInfo().thumbs;
-    var text = mode === 'off' ? str(t && t.off) || THUMBS_OFF : mode === 'unsupported' ? PICKS_UNSUPPORTED : mode === 'nokit' ? THUMBS_NO_KIT : '';
+    var text = mode === 'off' ? str(t && t.off) || THUMBS_OFF : mode === 'unsupported' ? PICKS_UNSUPPORTED : mode === 'unknown' ? thumbsUnknownWhy(st.answer)
+      : mode === 'nokit' ? THUMBS_NO_KIT : '';
     st.thumbsNote.hidden = !text; st.thumbsNote.textContent = text;
     st.rows.forEach(function (b) {
       var on = mode === 'on' && !b.excluded;
-      b.thumbable = on && b.lots.length > 0;
+      // review D2: a lot listed (even with no thumbnail kept) and photos the collector can show
+      b.thumbable = on && b.view;
       // a car with a job keeps its thumbnails whatever the next refresh says
       b.tb.hidden = !on && !b.job;
       b.btn.hidden = !b.thumbable && !b.job;
-      b.lotsLine.textContent = b.lots.map(function (l) { return siteName(l.site) + ' ' + l.photos + '장'; }).join(' · ');
+      b.lotsLine.textContent = b.lots.map(function (l) { return siteName(l.site) + ' ' + (l.photos > 0 ? l.photos + '장' : '보관 썸네일 없음'); }).join(' · ');
       thumbRowPaint(st, b);
     });
   }
   /* a job that can be asked again: refused, never answered, or failed on the VM */
   function thumbRetry(J) { return !!J.fail || (J.end === 'late' && !J.file) || (!!J.file && J.file.state === 'failed'); }
   /*
-   * [썸네일 ▾]: a car in a job opens or closes (one car open at a time); else STUDIO_THUMBS for it and up to 9 other ticked
-   * cars with thumbnails not in a job yet - 5 requests per dialog
+   * a car its own [썸네일 ▾] asks again: its job can be (thumbRetry), or the job is done with nothing of the car to show -
+   * pending, expired, missing or failed photos, or none (review D2: the VM fetches such a job again, never reuses it)
+   */
+  function carRetry(b) {
+    var J = b.job;
+    if (!J) return false;
+    if (thumbRetry(J)) return true;
+    return !!J.file && J.file.state === 'done' && !arr(b.v && b.v.photos).some(function (x) { return x && (x.state === 'ok' || x.state === 'queued'); });
+  }
+  /*
+   * [썸네일 ▾]: a car in a job opens or closes (one car open at a time) - one with nothing to show is asked again; else
+   * STUDIO_THUMBS for it and up to 9 other ticked cars with thumbnails, no job yet and no picks (review D15: a failed car is
+   * asked again only from its own button, its picks kept) - 5 requests per dialog
    */
   function thumbPress(b) {
     var st = UI.photo;
     if (!st || st.rows.indexOf(b) < 0) return;
-    if (b.job && !thumbRetry(b.job)) { thumbOpen(st, st.open === b.vis ? null : b); return; }
+    if (b.job && !carRetry(b)) { thumbOpen(st, st.open === b.vis ? null : b); return; }
     if (st.jobs.length >= THUMB_REQ_MAX) { b.msg = THUMB_REQ_LIMIT; thumbRowPaint(st, b); return; }
     b.msg = '';
-    var cars = [b].concat(st.rows.filter(function (x) { return x !== b && x.box.checked && x.thumbable && (!x.job || thumbRetry(x.job)); })).slice(0, THUMB_VIS_MAX);
+    var cars = [b].concat(st.rows.filter(function (x) { return x !== b && x.box.checked && x.thumbable && !x.job && !x.pick.idx.length && !x.pick.all; })).slice(0, THUMB_VIS_MAX);
     var m = UI.thumbSeq[st.dispatch] = (UI.thumbSeq[st.dispatch] || 0) + 1;
     var J = { key: 'd:' + st.dispatch + ':thumbs:' + m, vis: cars.map(function (x) { return x.vis; }), at: mono(), job: null, file: null, fail: '', err: '', end: '', last: 0, loading: false };
     st.jobs.push(J);
@@ -3784,13 +3855,14 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   }
   function isIdx(n) { return num(n) !== null && Math.floor(n) === n && n >= 1 && n <= THUMB_IDX_MAX; }
   /* '출품 1 · K Car · 24장' (and how many of them are shown, when the car's 48 cut the lot) */
+  /* ... and an older lot (출품 2 …) is shown only (review D4: the collector's page takes the newest lot's photos) */
   function lotHead(l, no, shown) {
     var n = l ? num(l.photos) : null;
-    return '출품 ' + no + ' · ' + siteName(l && l.site) + ' · ' + (n !== null ? n : shown) + '장' + (n !== null && shown < n ? ' (' + shown + '장 표시)' : '');
+    return '출품 ' + no + ' · ' + siteName(l && l.site) + ' · ' + (n !== null ? n : shown) + '장' + (n !== null && shown < n ? ' (' + shown + '장 표시)' : '') + (no > 1 ? ' · 이전 회차 — 보기만' : '');
   }
   function thumbGroup(b, no) {
     var g = { head: h('div', { class: 'thumb-lot-head', 'data-thumb-lot-head': String(no) }), tiles: h('div', { class: 'thumb-tiles', 'data-thumb-tiles': String(no) }) };
-    g.el = h('div', { class: 'thumb-lot', 'data-thumb-lot': String(no) }, [g.head, g.tiles]);
+    g.el = h('div', { class: 'thumb-lot' + (no > 1 ? ' old' : ''), 'data-thumb-lot': String(no) }, [g.head, g.tiles]);
     var after = Object.keys(b.groups).map(Number).filter(function (n) { return n > no; }).sort(function (x, y) { return x - y; })[0];
     b.grid.insertBefore(g.el, after !== undefined ? b.groups[after].el : null);
     b.groups[no] = g;
@@ -3855,11 +3927,12 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     Object.keys(b.packs).forEach(function (k) { b.packs[k] = 'idle'; });
     st.packQ = st.packQ.filter(function (q) { return q.b !== b; });
   }
-  /* a car asked again (after a refused or failed job): its old tiles and picks go */
+  /* a car asked again (after a refused or failed job, or one with nothing to show): its old tiles and picks go - [원본 받기] stays (it names no photo) */
   function thumbReset(st, b) {
+    var all = b.pick.all ? b.pick : null;
     thumbRelease(st, b);
     clear(b.grid); clear(b.ask); b.ask.hidden = true;
-    b.tiles = {}; b.groups = {}; b.packs = {}; b.packOf = {}; b.v = null; b.pick = { lot: null, idx: [], job: null };
+    b.tiles = {}; b.groups = {}; b.packs = {}; b.packOf = {}; b.v = null; b.pick = all || { lot: null, idx: [], job: null };
   }
   /* the open car's packs that are ready, read one at a time (getThumbPack) */
   function thumbPacks(st, b) {
@@ -3928,8 +4001,9 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     return whole;
   }
   /*
-   * A tile pressed: a photo not shown (its pack did not load) reads its pack again; a shown one is picked or let go - one lot
-   * per car (another lot asks first), 24 per car, 300 in all. Picking a photo ticks its car
+   * A tile pressed: a photo not shown (its pack did not load) reads its pack again; a shown one is picked or let go - from the
+   * newest lot only (출품 1; an older lot is shown only - review D4), 24 per car, 300 in all. Picking a photo ticks its car
+   * (and replaces its [원본 받기])
    */
   function tileClick(b, t) {
     var st = UI.photo;
@@ -3946,25 +4020,39 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     b.ask.hidden = true;
     var i = b.pick.idx.indexOf(t.idx);
     if (i >= 0) { b.pick.idx.splice(i, 1); if (!b.pick.idx.length) b.pick.lot = null; }
-    else if (b.pick.idx.length && b.pick.lot !== t.lot) { pickAsk(st, b, t); return; }
+    else if (t.lot !== 1) { pickSay(b, PICK_OLD_LOT); return; }
     else if (b.pick.idx.length >= PICK_MAX) { pickSay(b, PICK_FULL); return; }
     else if (st.rows.reduce(function (s, x) { return s + x.pick.idx.length; }, 0) >= PICK_TOTAL_MAX) { pickSay(b, '고른 사진은 모두 ' + PICK_TOTAL_MAX + '장까지입니다'); return; }
-    else { b.pick.idx.push(t.idx); b.pick.lot = t.lot; b.pick.job = b.job.job; b.box.checked = true; b.touched = true; }
+    else {
+      if (b.pick.all) b.pick = { lot: null, idx: [], job: null };
+      b.pick.idx.push(t.idx); b.pick.lot = t.lot; b.pick.job = b.job.job; b.box.checked = true; b.touched = true;
+    }
     pickPaint(st, b);
   }
   function pickSay(b, text) { clear(b.ask); b.ask.appendChild(h('span', { text: text })); b.ask.hidden = false; }
-  /* a photo of another lot of the same car: let the picks go and start there, or keep them */
-  function pickAsk(st, b, t) {
-    clear(b.ask);
-    b.ask.appendChild(h('span', { text: PICK_LOT_ONE + ' — 출품 ' + b.pick.lot + '에서 고른 ' + b.pick.idx.length + '장을 지우고 출품 ' + t.lot + '에서 고를까요?' }));
-    b.ask.appendChild(h('button', { type: 'button', class: 'btn small', 'data-act': 'pick-switch', text: '지우고 고르기', onclick: function () {
-      b.ask.hidden = true;
-      b.pick = t.img ? { lot: t.lot, idx: [t.idx], job: b.job.job } : { lot: null, idx: [], job: null };
-      if (t.img) { b.box.checked = true; b.touched = true; }
-      pickPaint(st, b);
-    } }));
-    b.ask.appendChild(h('button', { type: 'button', class: 'btn small ghost', 'data-act': 'pick-keep', text: '그대로 두기', onclick: function () { b.ask.hidden = true; } }));
-    b.ask.hidden = false;
+  /*
+   * [원본 받기] (review D3) - shown when the collector takes photos.extract and the car's newest lot (출품 1) has nothing to
+   * show: past its keeping (expired) or not there (missing), not merely pending or still being fetched
+   */
+  function pickAllOk(st, b) {
+    var f = b.job && b.job.job ? b.job.file : null;
+    if (st.mode !== 'on' || !f || f.state === 'failed' || !b.v) return false;
+    var s = arr(b.v.photos).filter(function (x) { return x && x.lot_no === 1; }).map(function (x) { return str(x.state); });
+    return s.length > 0 && s.indexOf('ok') < 0 && s.indexOf('queued') < 0 && (s.indexOf('expired') >= 0 || s.indexOf('missing') >= 0);
+  }
+  /*
+   * [원본 받기]: the car goes as {vis, job, all: true} - STUDIO_PICKS at once, with the other ticked cars' picks (② sends them
+   * all: ③ names one save). The collector extracts every photo of the car's newest lot; the saved line says how many
+   */
+  function pickAll(b) {
+    var st = UI.photo;
+    if (!st || st.rows.indexOf(b) < 0 || !pickAllOk(st, b)) return;
+    if (busy(st.pickKey)) { pickSay(b, '고른 사진을 저장하는 중입니다 — 저장이 끝난 뒤 다시 누르세요'); return; }
+    b.ask.hidden = true;
+    b.pick = { lot: 1, idx: [], job: b.job.job, all: true };
+    b.box.checked = true; b.touched = true;
+    pickPaint(st, b);
+    picksSave(st);
   }
   function pickPaint(st, b) {
     Object.keys(b.tiles).forEach(function (i) { tileState(b, b.tiles[i]); });
@@ -3979,8 +4067,10 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     b.btn.textContent = open ? '썸네일 ▴' : '썸네일 ▾';
     b.btn.setAttribute('aria-expanded', open ? 'true' : 'false');
     b.grid.hidden = !open;
-    b.count.hidden = !b.pick.idx.length;
-    b.count.textContent = b.pick.idx.length ? '고른 사진 ' + b.pick.idx.length + '/' + PICK_MAX + '장' : '';
+    b.count.hidden = !b.pick.idx.length && !b.pick.all;
+    b.count.textContent = b.pick.all ? PICK_ALL_COUNT : b.pick.idx.length ? '고른 사진 ' + b.pick.idx.length + '/' + PICK_MAX + '장' : '';
+    b.allBtn.hidden = !!b.pick.all || !pickAllOk(st, b);
+    b.allBtn.disabled = busy(st.pickKey);
   }
   function thumbStatus(b) {
     var J = b.job;
@@ -4011,12 +4101,13 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     if (s.every(function (x) { return x === 'expired'; })) return THUMB_EXPIRED;
     if (s.indexOf('pending') >= 0) return THUMB_PENDING;
     if (s.indexOf('expired') >= 0) return THUMB_EXPIRED;
-    return s.every(function (x) { return x === 'missing'; }) ? PHOTO_MISSING : '';
+    if (s.every(function (x) { return x === 'missing'; })) return PHOTO_MISSING;
+    return s.indexOf('failed') >= 0 ? THUMB_FAILED : '';
   }
-  /* ② the picks of the ticked cars, in the list's order: [{vis, job, idx (the order picked)}] */
+  /* ② the picks of the ticked cars, in the list's order: [{vis, job, idx (the order picked)}] - [원본 받기]: {vis, job, all: true} */
   function picksList(st) {
-    return st.rows.filter(function (b) { return b.box.checked && b.pick.idx.length && b.pick.job; })
-      .map(function (b) { return { vis: b.vis, job: b.pick.job, idx: b.pick.idx.slice() }; });
+    return st.rows.filter(function (b) { return b.box.checked && b.pick.job && (b.pick.all || b.pick.idx.length); })
+      .map(function (b) { return b.pick.all ? { vis: b.vis, job: b.pick.job, all: true } : { vis: b.vis, job: b.pick.job, idx: b.pick.idx.slice() }; });
   }
   /* photo_picks.json's entry of a STUDIO_PICKS (its request id) */
   function picksEntry(id) {
@@ -4027,10 +4118,10 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   function picksAvail() { var p = S.photo_picks; return p && typeof p === 'object' && typeof p.available === 'boolean' ? p.available : photoOn(); }
   function picksSaveWhy(st, list) {
     if (busy(st.pickKey)) return '고른 사진을 저장하는 중입니다';
-    if (st.mode !== 'on') return PICKS_UNSUPPORTED;
+    if (st.mode !== 'on') return st.mode === 'unknown' ? thumbsUnknownWhy(st.answer) : PICKS_UNSUPPORTED;
     if (!list.length) return '썸네일에서 사진을 고르세요 (고른 차량의 사진만 저장합니다)';
     if (list.length > PICK_VIS_MAX) return '고른 사진은 한 번에 ' + PICK_VIS_MAX + '대까지 저장합니다';
-    if (list.reduce(function (s, x) { return s + x.idx.length; }, 0) > PICK_TOTAL_MAX) return '고른 사진은 모두 ' + PICK_TOTAL_MAX + '장까지입니다';
+    if (list.reduce(function (s, x) { return s + (x.idx ? x.idx.length : 0); }, 0) > PICK_TOTAL_MAX) return '고른 사진은 모두 ' + PICK_TOTAL_MAX + '장까지입니다';
     if (!picksAvail()) { var p = S.photo_picks; return p && typeof p === 'object' && str(p.off) ? str(p.off) : photoWhy() || PHOTO_OFF; }
     return '';
   }
@@ -4061,9 +4152,12 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     var cars = {}, got = 0;
     arr(e.vehicles).forEach(function (v) {
       if (!v || typeof v !== 'object' || !VIS_RE.test(str(v.vis))) return;
-      var n = num(v.extracted), t = num(v.total), f = num(v.failed);
+      var n = num(v.extracted), t = num(v.total), f = num(v.failed), all = v.all === true;
+      // review D6: out of the photos picked (photo_picks.json picked, else the idx sent) - total is the lot's whole count,
+      // the denominator only for [원본 받기] (all: every photo of the lot)
+      var d = all ? t : num(v.picked) !== null ? v.picked : arr(v.idx).length || t;
       got += n || 0;
-      cars[v.vis] = { text: (n ? '저장됨' : '저장 안 됨') + ' — 추출 ' + (n !== null ? n : '—') + '/' + (t !== null ? t : '—') + '장' + (f ? ' · 실패 ' + f + '장' : ''), bad: !n };
+      cars[v.vis] = { text: (n ? '저장됨' : '저장 안 됨') + ' — ' + (all ? '원본 ' : '') + '추출 ' + (n !== null ? n : '—') + '/' + (d !== null ? d : '—') + '장' + (f ? ' · 실패 ' + f + '장' : ''), bad: !n };
     });
     arr(e.missing).forEach(function (x) { if (VIS_RE.test(str(x))) cars[x] = { text: '저장 안 됨 — ' + PHOTO_MISSING, bad: true }; });
     var ce = str(e.collector_error), ceText = ce ? (own(PICKS_COLLECTOR, ce) ? PICKS_COLLECTOR[ce] : ce) : '';

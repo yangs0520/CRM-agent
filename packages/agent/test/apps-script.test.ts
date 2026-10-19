@@ -230,8 +230,13 @@ interface PhotoInfoRequest {
   answered_at: string | null;
   vehicles: PhotoInfoVehicle[];
   missing: string[];
-  /** kit 0.12.4: the collector gives thumbnails and takes photos.extract (its answer had `thumbs`); absent on a VM before 0.12.4. */
-  thumbs_supported?: boolean;
+  /**
+   * kit 0.12.4: the collector gives thumbnails and takes photos.extract (its answer had `thumbs`); absent on a VM before 0.12.4.
+   * Review D5: null = not known (an answer with no vehicles or a collector error) - never the version text
+   */
+  thumbs_supported?: boolean | null;
+  /** review D5: the collector's error token for such an answer, when the VM gives one (shown with THUMBS_UNKNOWN). */
+  collector_error?: string | null;
 }
 interface PhotoInfoFile {
   v: 1;
@@ -291,7 +296,11 @@ interface PhotoPick {
   /** photos.extracted error token (bad-ref · timeout · internal · other), else null. */
   collector_error: string | null;
   used_at: string | null;
-  vehicles: Array<{ vis: string; job: string; idx: number[]; total: number | null; extracted: number | null; failed: number | null }>;
+  /**
+   * review D3 · D6: `all` - [원본 받기] (every photo of the car's newest lot, idx []); `picked` - the photos asked for (idx.length,
+   * null for all); `total` - the lot's whole photo count on the collector (the denominator only for all)
+   */
+  vehicles: Array<{ vis: string; job: string; idx: number[]; all?: boolean; picked?: number | null; total: number | null; extracted: number | null; failed: number | null }>;
   missing: string[];
 }
 interface PhotoPicksFile {
@@ -306,7 +315,11 @@ interface PhotoPicksFile {
  * STUDIO's expiry, the CRM's removal (remove_at = the deal's end + keep days) and when it was removed. Typed here from the
  * spec; cloud/templates.ts writes them in the same kit.
  */
-type ScreenWebPage = CloudWebPage & { audience: "public" | "customer"; page_url: string | null; expires_at: string | null; remove_at: string | null; removed_at: string | null; keep_days: number | null };
+type ScreenWebPage = Omit<CloudWebPage, "unsendable"> & {
+  audience: "public" | "customer"; page_url: string | null; expires_at: string | null; remove_at: string | null; removed_at: string | null; keep_days: number | null;
+  /** review D12: remove_due - the deal's end + keep days passed, the page not taken down yet (still live) */
+  unsendable: CloudWebPage["unsendable"] | "remove_due";
+};
 type ScreenWebPages = Omit<CloudWebPages, "pages"> & { pages: ScreenWebPage[]; keep_days?: number };
 /**
  * The bridge's state; templates.json and web_pages.json (kit 0.12.0) and photo_info.json (kit 0.12.3) only where a fixture
@@ -1495,6 +1508,27 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
       [{ kind: "STUDIO_REQUEST", customer_id: "cus-1", vis: ["LA123456"], picks_request: 5 }, /저장한 사진 묶음 번호가 올바르지 않습니다/],
     ];
     for (const [req, re] of bad) expect(() => gs.submitRequest(req), JSON.stringify(req)).toThrow(re);
+    expect(gcs.names("requests/")).toHaveLength(n);
+  });
+
+  it("kit 0.12.4 review D3: STUDIO_PICKS takes a car as {vis, job, all: true} ([원본 받기] - every photo of its newest lot) beside picked cars - only those three fields, none of it counted in the 300; all with photo numbers, or anything but true, is refused", () => {
+    const job = "0a".repeat(16);
+    const id = gs.submitRequest({ kind: "STUDIO_PICKS", customer_id: "cus-1", dispatch_id: "dsp-0001", picks: [
+      { vis: "LA123456", job, idx: [2, 1] }, { vis: " kb000003 ", job, all: true, lot_key: "kcar|E1001|V1||1", seq: 3 }, { vis: "GL000004", job, all: true, idx: [] }] });
+    expect(gcs.json(`requests/${id}.json`)!.picks).toEqual([{ vis: "LA123456", job, idx: [2, 1] }, { vis: "KB000003", job, all: true }, { vis: "GL000004", job, all: true }]);
+    // 12 cars of 24 photos (288) and 38 cars of all: within the 300
+    const many = [...Array.from({ length: 12 }, (_, i) => ({ vis: `TA${String(100000 + i)}`, job, idx: range(1, 24) })), ...Array.from({ length: 38 }, (_, i) => ({ vis: `TB${String(100000 + i)}`, job, all: true }))];
+    expect(gcs.json(`requests/${gs.submitRequest({ kind: "STUDIO_PICKS", customer_id: "cus-1", picks: many })}.json`)!.picks).toEqual(many);
+    const n = gcs.names("requests/").length;
+    const bad: Array<[Record<string, unknown>, RegExp]> = [
+      [{ vis: "LA123456", job, all: true, idx: [1] }, /^원본 받기는 사진 번호 없이 보냅니다 — LA123456$/],
+      [{ vis: "LA123456", job, all: true, idx: 1 }, /^원본 받기는 사진 번호 없이 보냅니다 — LA123456$/],
+      [{ vis: "LA123456", job, all: "yes" }, /^원본 받기 값이 올바르지 않습니다 — LA123456$/],
+      [{ vis: "LA123456", job, all: false, idx: [1] }, /^원본 받기 값이 올바르지 않습니다 — LA123456$/],
+      [{ vis: "LA123456", job: "../state/summary", all: true }, /썸네일 작업 번호가 올바르지 않습니다/],
+      [{ vis: "LA12345O", job, all: true }, /VIS 는 8자리/],
+    ];
+    for (const [pick, re] of bad) expect(() => gs.submitRequest({ kind: "STUDIO_PICKS", customer_id: "cus-1", picks: [pick] }), JSON.stringify(pick)).toThrow(re);
     expect(gcs.names("requests/")).toHaveLength(n);
   });
 
@@ -4086,7 +4120,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
     dlg.locator("[data-studio-lots] label[data-lot] input").evaluateAll((els: HTMLInputElement[]) => Object.fromEntries(els.filter((e) => e.value).map((e) => [e.value, e.checked])));
   // kit 0.12.4: without thumbnails (a VM before 0.12.4 here) the note says how to extract; with them, to pick and save
   const PHOTO_NOTE = "추출 안 됨 — 수집기 출품 리스트에서 [사진 추출] 뒤 다시 확인";
-  const PHOTO_NOTE_PICK = "추출 안 됨 — 썸네일에서 골라 [고른 사진 저장]을 하면 수집기가 고른 사진을 추출합니다";
+  const PHOTO_NOTE_PICK = "추출 안 됨 — 썸네일에서 골라 [고른 사진 저장]을 하면 수집기가 고른 사진을 추출합니다 (썸네일 보관 기간이 지났으면 [원본 받기])";
   const TG_ONLY = "사진 페이지 링크는 Telegram 고객에게만 보냅니다 — 바이어의 Telegram 고객 화면에서 요청하세요";
 
   it("kit 0.12.3 [사진 페이지 요청] ①: on open STUDIO_PHOTOS with every VIS of the card (KOLON too), '사진 정보 확인 중 (n초)', then the collector's answer from photo_info.json in place - an answered car, a car not extracted with its note, an excluded KOLON car, a missing car, markup as text - and the default ticks; ② [요청] sends the ticked cars; 390 px without sideways scroll", async () => {
@@ -4352,8 +4386,13 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
   const JOB_A = "0a".repeat(16);
   const JOB_B = "0b".repeat(16);
   const JOB_C = "0c".repeat(16);
-  const THUMB_NONE = "썸네일 없음 — 수집기에 이 차의 썸네일이 없습니다 (보관 기간이 지났으면 수집기 출품 리스트에서 [사진 추출] 뒤 다시)";
+  // review D2: no [사진 추출] advice where it cannot help (a car with no lot or no photo at all)
+  const THUMB_NONE = "썸네일 없음 — 수집기에 이 차의 출품 사진이 없습니다";
+  const THUMB_EXPIRED = "썸네일 보관 기간이 지났습니다 — [원본 받기]를 누르면 수집기가 최근 출품(출품 1)의 사진을 모두 추출합니다";
+  const THUMB_PENDING = "썸네일 준비 중 — 잠시 뒤 [썸네일 ▾]를 다시 누르세요";
   const PICKS_UNSAVED = "고른 사진을 아직 저장하지 않았습니다 — [고른 사진 저장]이 끝난 뒤 요청하세요. 고른 사진 없이 요청하려면 [요청]을 한 번 더 누르세요";
+  // review D14: ③ after a save that failed or was never answered
+  const PICKS_SAVE_FAILED = "고른 사진 저장이 실패했습니다 — 다시 저장하거나, 고른 사진 없이 요청하려면 [요청]을 한 번 더 누르세요";
   /** The VM's answer to STUDIO_THUMBS: the job's state file. */
   const doneWith = (req: Record<string, unknown>, result: string) => gcs.put(`requests/${String(req.id)}.done.json`, { schema_version: 1, id: req.id, ok: true, result, at: new Date().toISOString() });
   const thumbBtn = (dlg: any, vis: string) => dlg.locator(`[data-thumbs="${vis}"] button[data-act="thumbs"]`);
@@ -4376,7 +4415,8 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
   const pickEntry = (req: Record<string, unknown>, over: Partial<PhotoPick> = {}): PhotoPick => ({
     request: String(req.id), customer_id: String(req.customer_id), dispatch_id: typeof req.dispatch_id === "string" ? req.dispatch_id : null, requested_at: FIXTURE_NOW.toISOString(),
     sent: true, error: null, answered_at: new Date(FIXTURE_NOW.getTime() + 5_000).toISOString(), collector_error: null, used_at: null,
-    vehicles: (req.picks as Array<{ vis: string; job: string; idx: number[] }>).map((p) => ({ ...p, total: p.idx.length, extracted: p.idx.length, failed: 0 })), missing: [], ...over,
+    vehicles: (req.picks as Array<{ vis: string; job: string; idx?: number[]; all?: boolean }>).map((p) => ({ ...p, idx: p.idx ?? [], total: p.idx?.length ?? 0, extracted: p.idx?.length ?? 0, failed: 0 })),
+    missing: [], ...over,
   });
   /** No markup ran in the dialog, and every image in it is a data:image/jpeg of a JPEG. */
   const dialogSafe = (page: any) =>
@@ -4396,6 +4436,11 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
     try {
       await page.locator('article[data-dispatch="dsp-0001"] button[data-act="studio"]').click();
       const dlg = photoDialog(page);
+      // review D13: KOLON needs STUDIO 0.3.1; D10: customer pages of several customers go side by side (no refusal promised)
+      expect(await dlg.locator('[data-studio-note="photos"]').textContent()).toContain("KOLON 은 STUDIO 0.3.1 부터 — 그 전 STUDIO 는 KOLON 폴더 요청을 거절하고 VIS 요청의 KOLON 차량은 빠짐");
+      const siteNote = await dlg.locator('[data-studio-note="site"]').textContent();
+      expect(siteNote).toContain("고객 페이지는 고객마다 따로 만들어져 여러 고객의 요청이 함께 진행될 수 있습니다(공개 홍보 사이트 시안만 사이트 하나에 한 번에 하나)");
+      expect(siteNote).not.toContain("거절");
       await expect.poll(() => screenReqs().length, { timeout: 5000 }).toBe(1);
       const r1 = screenReqs()[0]!;
       // nothing to show before ① is answered
@@ -4412,12 +4457,13 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await dlg.locator('[data-thumb-lots="LA123456"]').textContent()).toBe("K Car 26장 · K Car 2장");
       expect(await dlg.locator('[data-thumb-lots="KB000003"]').textContent()).toBe("KOLON 3장");
       expect(await thumbBtn(dlg, "LA123456").textContent()).toBe("썸네일 ▾");
-      // no thumbnails for a car: said, no button; a car the collector does not know has no thumbnail part; nothing is off
+      // no lot for a car: said, no button; a car the collector does not know has no thumbnail part; nothing is off
       expect(await thumbBtn(dlg, "GL000004").isHidden()).toBe(true);
       expect(await dlg.locator('[data-thumb-why="GL000004"]').textContent()).toBe(THUMB_NONE);
       expect(await dlg.locator('[data-thumbs="MS000006"]').isHidden()).toBe(true);
       expect(await dlg.locator("[data-thumbs-off]").isHidden()).toBe(true);
-      expect(await dlg.locator('[data-photo-note="GL000004"]').textContent()).toBe(PHOTO_NOTE_PICK);
+      // review D2: nothing to pick from for that car - the note says to extract on the collector, not to pick
+      expect(await dlg.locator('[data-photo-note="GL000004"]').textContent()).toBe(PHOTO_NOTE);
       // ② is there, off until a photo is picked
       const savePicks = dlg.locator('button[data-act="picks-save"]');
       expect(await savePicks.isVisible()).toBe(true);
@@ -4445,7 +4491,8 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       putPacks(gcs, JOB_A, ha);
       doneWith(r2, `state/thumbs/${JOB_A}.json`);
       await expect.poll(() => imgs(dlg, "LA123456"), { timeout: 10_000 }).toBe(24);
-      expect(await grid(dlg, "LA123456").locator(".thumb-lot-head").allTextContents()).toEqual(["출품 1 · K Car · 26장", "출품 2 · K Car · 2장"]);
+      // review D4: the older lot is shown only
+      expect(await grid(dlg, "LA123456").locator(".thumb-lot-head").allTextContents()).toEqual(["출품 1 · K Car · 26장", "출품 2 · K Car · 2장 · 이전 회차 — 보기만"]);
       expect(await tile(dlg, "LA123456", 1).getAttribute("data-shown")).toBe("");
       expect(await tile(dlg, "LA123456", 25).getAttribute("class")).toBe("thumb ph");
       expect(await tile(dlg, "LA123456", 25).textContent()).toBe("받는 중");
@@ -4474,20 +4521,19 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       // an expired photo cannot be picked
       await tile(dlg, "LA123456", 28).click();
       expect(await picked(dlg, "LA123456")).toEqual({ order: [2], cover: [2] });
-      // another lot of the same car: asked first - kept, then switched
+      // review D4: a photo of an older lot (출품 2) is shown only - never picked, never a switch of lots
       const ask = dlg.locator('[data-pick-ask="LA123456"]');
       await tile(dlg, "LA123456", 27).click();
-      expect(await ask.locator("span").textContent()).toBe("한 차량은 한 출품(회차)의 사진만 고를 수 있습니다 — 출품 1에서 고른 1장을 지우고 출품 2에서 고를까요?");
-      await ask.locator('button[data-act="pick-keep"]').click();
-      expect(await ask.isHidden()).toBe(true);
+      expect(await ask.textContent()).toBe("이전 회차 — 보기만: 최근 출품(출품 1)의 사진만 고를 수 있습니다");
+      expect(await ask.locator("button").count()).toBe(0);
       expect(await picked(dlg, "LA123456")).toEqual({ order: [2], cover: [2] });
-      await tile(dlg, "LA123456", 27).click();
-      await ask.locator('button[data-act="pick-switch"]').click();
-      expect(await picked(dlg, "LA123456")).toEqual({ order: [27], cover: [27] });
-      await tile(dlg, "LA123456", 1).click();
-      await ask.locator('button[data-act="pick-switch"]').click();
+      expect(await tile(dlg, "LA123456", 27).getAttribute("aria-pressed")).toBe("false");
+      // a photo of 출품 1 again: the message goes
+      await tile(dlg, "LA123456", 2).click();
+      expect(await ask.isHidden()).toBe(true);
+      expect(await picked(dlg, "LA123456")).toEqual({ order: [], cover: [] });
       // 24 a car
-      for (let i = 2; i <= 24; i += 1) await tile(dlg, "LA123456", i).click();
+      for (let i = 1; i <= 24; i += 1) await tile(dlg, "LA123456", i).click();
       expect(await picked(dlg, "LA123456")).toEqual({ order: range(1, 24), cover: [1] });
       await tile(dlg, "LA123456", 25).click();
       expect(await ask.textContent()).toBe("한 차량은 24장까지 고릅니다");
@@ -4501,15 +4547,16 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await thumbBtn(dlg, "LA123456").textContent()).toBe("썸네일 ▾");
       await expect.poll(() => imgs(dlg, "HA000005"), { timeout: 5000 }).toBe(4);
       for (const i of [2, 1]) await tile(dlg, "HA000005", i).click();
-      // KOLON's photos are still pending at the collector: the car says so, its tiles too
-      await thumbBtn(dlg, "KB000003").click();
-      expect(await imgs(dlg, "HA000005")).toBe(0);
-      expect(await dlg.locator('[data-thumb-why="KB000003"]').textContent()).toBe("썸네일 준비 중 — 잠시 뒤 다시");
-      await expect.poll(() => grid(dlg, "KB000003").locator("button.thumb").allTextContents(), { timeout: 5000 }).toEqual(["준비 중", "준비 중", "준비 중"]);
+      // KOLON's photos are still pending at the collector: the car says so without opening, its tiles too - its own
+      // [썸네일 ▾] would ask again (review D2); pending only: no [원본 받기] (D3 is for thumbnails past their keeping)
+      expect(await dlg.locator('[data-thumb-why="KB000003"]').textContent()).toBe(THUMB_PENDING);
+      expect(await grid(dlg, "KB000003").locator("button.thumb").allTextContents()).toEqual(["준비 중", "준비 중", "준비 중"]);
       expect(await grid(dlg, "KB000003").locator(".thumb-lot-head").allTextContents()).toEqual(["출품 1 · KOLON · 3장"]);
-      // LA123456 again: its packs read again, its 24 picks as they were
+      expect(await dlg.locator('[data-thumbs="KB000003"] button[data-act="pick-all"]').isHidden()).toBe(true);
+      // LA123456 again: HA000005 closes and lets its images go; LA123456's packs read again, its 24 picks as they were
       const before = packReads();
       await thumbBtn(dlg, "LA123456").click();
+      expect(await imgs(dlg, "HA000005")).toBe(0);
       await expect.poll(() => imgs(dlg, "LA123456"), { timeout: 10_000 }).toBe(27);
       expect(packReads() - before).toBe(3);
       expect(await picked(dlg, "LA123456")).toEqual({ order: range(1, 24), cover: [1] });
@@ -4531,8 +4578,9 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       gcs.put("state/photo_picks.json", photoPicksFile([pickEntry(r3, { answered_at: null })]));
       await expect.poll(() => ps.textContent(), { timeout: 10_000 }).toMatch(/^저장 중 \(\d+초\)$/u);
       expect(await ps.getAttribute("class")).toBe("status wait");
+      // review D6: the collector's total is the lot's whole photo list (26 · 4), the screen counts out of the photos picked
       gcs.put("state/photo_picks.json", photoPicksFile([pickEntry(r3, {
-        vehicles: [{ vis: "LA123456", job: JOB_A, idx: range(1, 24), total: 24, extracted: 24, failed: 0 }, { vis: "HA000005", job: JOB_A, idx: [2, 1], total: 2, extracted: 1, failed: 1 }],
+        vehicles: [{ vis: "LA123456", job: JOB_A, idx: range(1, 24), picked: 24, total: 26, extracted: 24, failed: 0 }, { vis: "HA000005", job: JOB_A, idx: [2, 1], picked: 2, total: 4, extracted: 1, failed: 1 }],
       })]));
       await expect.poll(() => ps.textContent(), { timeout: 10_000 }).toBe("저장됨 — 수집기 답 10-11 12:00");
       expect(await ps.getAttribute("class")).toBe("status ok");
@@ -4589,19 +4637,22 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await expect.poll(() => status(cars[3]!).textContent(), { timeout: 5000 }).toBe(`실패: 썸네일 요청이 너무 많습니다 — 잠시 뒤 다시 ${xss}`);
       expect(await status(cars[3]!).getAttribute("class")).toBe("thumb-status bad");
       expect(await status(cars[11]!).isHidden()).toBe(true);
-      // asked again: the car pressed first, then the ticked ones with no job or a failed one
+      // another car: the car pressed first, then only the ticked ones with no job yet - a refused car is asked again from its
+      // own button only (review D15)
       await thumbBtn(dlg, cars[11]!).click();
       await expect.poll(() => kindReqs("STUDIO_THUMBS").length, { timeout: 5000 }).toBe(2);
       const t2 = kindReqs("STUDIO_THUMBS")[1]!;
-      expect(t2.vis).toEqual([cars[11], ...cars.slice(0, 9)]);
+      expect(t2.vis).toEqual([cars[11], cars[10]]);
+      expect(await status(cars[3]!).textContent()).toBe(`실패: 썸네일 요청이 너무 많습니다 — 잠시 뒤 다시 ${xss}`);
       // the job failed on the VM: its error as text
       gcs.put(`state/thumbs/${JOB_B}.json`, thumbJobFile(JOB_B, [], { state: "failed", error: `시간 초과 — 대화 상자를 다시 여세요 ${xss}` }));
       doneWith(t2, `state/thumbs/${JOB_B}.json`);
       await expect.poll(() => status(cars[11]!).textContent(), { timeout: 10_000 }).toBe(`썸네일을 받지 못했습니다 — 시간 초과 — 대화 상자를 다시 여세요 ${xss}`);
-      // three more, refused: then a sixth in the same dialog is not sent
+      // three more, refused (the refused car alone, from its own button): then a sixth in the same dialog is not sent
       for (let i = 3; i <= 5; i += 1) {
         await thumbBtn(dlg, cars[0]!).click();
         await expect.poll(() => kindReqs("STUDIO_THUMBS").length, { timeout: 5000 }).toBe(i);
+        expect(kindReqs("STUDIO_THUMBS")[i - 1]!.vis).toEqual([cars[0]]);
         answer(kindReqs("STUDIO_THUMBS")[i - 1]!, false, `거절 ${i}`);
         await expect.poll(() => status(cars[0]!).textContent(), { timeout: 5000 }).toBe(`실패: 거절 ${i}`);
       }
@@ -4664,11 +4715,17 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await expect.poll(() => ps.textContent(), { timeout: 10_000 }).toBe(`실패: MQ 에 보내지 못했습니다 ${xss}`);
       // the collector found nothing (bad-ref)
       const p3 = await save(3);
-      gcs.put("state/photo_picks.json", photoPicksFile([pickEntry(p3, { collector_error: "bad-ref", vehicles: [{ vis: cars[0]!, job: JOB_C, idx: [2], total: 1, extracted: 0, failed: 1 }] })]));
+      // (a VM without `picked`: out of the idx sent - total is the lot's whole count, review D6)
+      gcs.put("state/photo_picks.json", photoPicksFile([pickEntry(p3, { collector_error: "bad-ref", vehicles: [{ vis: cars[0]!, job: JOB_C, idx: [2], total: 2, extracted: 0, failed: 1 }] })]));
       answer(p3);
       await expect.poll(() => ps.textContent(), { timeout: 10_000 }).toBe("고른 사진 저장이 실패했습니다 — 다시 고르고 저장하세요 (수집기가 출품 · 사진을 찾지 못했습니다)");
       expect(await dlg.locator(`[data-pick-line="${cars[0]}"]`).textContent()).toBe("저장 안 됨 — 추출 0/1장 · 실패 1장");
       expect(await dlg.locator(`[data-pick-line="${cars[0]}"]`).getAttribute("class")).toBe("pick-line bad");
+      // ③ after the failed save: says it failed (review D14), not 'not saved yet'
+      const studioSave = dlg.locator('button[data-act="studio-save"]');
+      await studioSave.click();
+      expect(await dlg.locator("#dlgErr").textContent()).toBe(PICKS_SAVE_FAILED);
+      expect(await page.locator("dialog#dlg").evaluate((d: HTMLDialogElement) => d.open)).toBe(true);
       // saved, with a token the screen does not know (shown as it is) and a car the collector has nothing for
       const p4 = await save(4);
       gcs.put("state/photo_picks.json", photoPicksFile([pickEntry(p4, { collector_error: xss, missing: [cars[9]!] })]));
@@ -4679,7 +4736,6 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       // changed after the save: said; ③ asks first
       await tile(dlg, cars[0]!, 1).click();
       expect(await ps.textContent()).toBe(`저장됨 — 수집기 답 10-11 12:00 · ${xss} · 그 뒤 고른 사진이 바뀌었습니다 — 다시 저장하세요`);
-      const studioSave = dlg.locator('button[data-act="studio-save"]');
       await studioSave.click();
       expect(await dlg.locator("#dlgErr").textContent()).toBe(PICKS_UNSAVED);
       expect(await page.locator("dialog#dlg").evaluate((d: HTMLDialogElement) => d.open)).toBe(true);
@@ -4690,15 +4746,130 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await expect.poll(() => ps.textContent(), { timeout: 10_000 }).toMatch(/^저장 중 \(\d+초\)$/u);
       await page.clock.fastForward(1_801_000);
       await expect.poll(() => ps.textContent(), { timeout: 5000 }).toBe("저장 답 없음 — 수집기 출품 리스트 확인");
-      // ③: said once more, then it goes without the picks
+      // ③: the save timed out - said once more (D14), then it goes without the picks
       await studioSave.click();
-      expect(await dlg.locator("#dlgErr").textContent()).toBe(PICKS_UNSAVED);
+      expect(await dlg.locator("#dlgErr").textContent()).toBe(PICKS_SAVE_FAILED);
       await studioSave.click();
       await page.locator('article[data-dispatch="dsp-0001"] .status.wait', { hasText: "사진 페이지 요청" }).waitFor();
       const req = lastReq();
       expect(reqKeys(req)).toEqual(["customer_id", "dispatch_id", "kind", "vis"]);
       expect(req).toMatchObject({ kind: "STUDIO_REQUEST", customer_id: "cus-1", dispatch_id: "dsp-0001", vis: cars });
       expect(await noXss(page)).toEqual({ xss: null, tags: 0 });
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.12.4 review D2 · D3 · D15: a car past D+2 (its lot listed, no thumbnail kept) gets [썸네일 ▾] when it has extracted originals or auction photos - a car with no lot does not and is told to extract; the newest lot's thumbnails past their keeping → [원본 받기] = STUDIO_PICKS {vis, job, all: true} at once with the other picks, saved '원본 추출 n/t장', ③ carries it; a car with nothing to show asks again from its own button; another car's [썸네일 ▾] leaves a failed car and its picks alone", async () => {
+    const st = kit012State();
+    const offer = st.approvals.pending.find((p) => p.dispatch_id === "dsp-0001")!;
+    const first = offer.items[0]!;
+    const cars = ["PA000001", "PB000002", "PC000003", "PD000004", "PE000005"];
+    offer.items = cars.map((vis, i) => ({ ...first, no: i + 1, vis, house: `K Car · 1004회 · ${3001 + i}` }));
+    seed(gcs, { ...st, photo_info: photoInfoFile([], true, FIXTURE_NOW, null, THUMBS_ON), photo_picks: photoPicksFile() });
+    const { page, problems } = await open(390);
+    try {
+      await page.locator('article[data-dispatch="dsp-0001"] button[data-act="studio"]').click();
+      const dlg = photoDialog(page);
+      await expect.poll(() => kindReqs("STUDIO_PHOTOS").length, { timeout: 5000 }).toBe(1);
+      const r1 = kindReqs("STUDIO_PHOTOS")[0]!;
+      const notExtracted = { sourcePhotos: 18, extracted: false, extractedPhotos: 0, extractedOn: null };
+      gcs.put("state/photo_info.json", photoInfoFile([photoAnswered(r1, [
+        // past D+2: nothing in the thumbs store for its lot, the originals extracted
+        photoVehicle("PA000001", { lots: [{ site: "kcar", photos: 0 }] }),
+        // past D+2, not extracted: the auction house's photos are listed
+        photoVehicle("PB000002", { site: "glovis", lots: [{ site: "glovis", photos: 0 }], auction: notExtracted }),
+        // no lot of the car on the collector
+        photoVehicle("PC000003", { lots: [], auction: notExtracted }),
+        photoVehicle("PD000004", { lots: [{ site: "kcar", photos: 2 }] }),
+        // not ticked by default (no photo for a page yet)
+        photoVehicle("PE000005", { lots: [{ site: "kcar", photos: 2 }], usable: { required: 0, notRequired: 0 } }),
+      ], [], { thumbs_supported: true })], true, FIXTURE_NOW, null, THUMBS_ON));
+      answer(r1);
+      await thumbBtn(dlg, "PA000001").waitFor({ timeout: 8000 });
+      expect(await thumbBtn(dlg, "PB000002").isVisible()).toBe(true);
+      expect(await dlg.locator('[data-thumb-lots="PA000001"]').textContent()).toBe("K Car 보관 썸네일 없음");
+      expect(await dlg.locator('[data-thumb-lots="PB000002"]').textContent()).toBe("오토벨 보관 썸네일 없음");
+      expect(await dlg.locator('[data-photo-note="PA000001"]').isHidden()).toBe(true);
+      expect(await dlg.locator('[data-photo-note="PB000002"]').textContent()).toBe(PHOTO_NOTE_PICK);
+      expect(await thumbBtn(dlg, "PC000003").isHidden()).toBe(true);
+      expect(await dlg.locator('[data-thumb-why="PC000003"]').textContent()).toBe(THUMB_NONE);
+      expect(await dlg.locator('[data-photo-note="PC000003"]').textContent()).toBe(PHOTO_NOTE);
+      expect(await ticks(dlg)).toEqual({ PA000001: true, PB000002: true, PC000003: true, PD000004: true, PE000005: false });
+
+      // [썸네일 ▾] on PA000001: with the other ticked cars that can show photos (not PC000003; PE000005 is not ticked)
+      await thumbBtn(dlg, "PA000001").click();
+      await expect.poll(() => kindReqs("STUDIO_THUMBS").length, { timeout: 5000 }).toBe(1);
+      const t1 = kindReqs("STUDIO_THUMBS")[0]!;
+      expect(t1.vis).toEqual(["PA000001", "PB000002", "PD000004"]);
+      // X5 serves PA000001's extracted originals and answers per photo for the others: PB000002 expired, PD000004 pending
+      const pa = jobVehicle("PA000001", [{ site: "kcar", idx: [1, 2, 3] }]);
+      const pb = jobVehicle("PB000002", [{ site: "glovis", idx: [1, 2, 3] }], { states: { 1: "expired", 2: "expired", 3: "expired" } });
+      const pd = jobVehicle("PD000004", [{ site: "kcar", idx: [1, 2] }], { states: { 1: "pending", 2: "pending" } });
+      gcs.put(`state/thumbs/${JOB_A}.json`, thumbJobFile(JOB_A, [pa, pb, pd]));
+      for (const v of [pa, pb, pd]) putPacks(gcs, JOB_A, v);
+      doneWith(t1, `state/thumbs/${JOB_A}.json`);
+      await expect.poll(() => imgs(dlg, "PA000001"), { timeout: 10_000 }).toBe(3);
+      const allBtn = (vis: string) => dlg.locator(`[data-thumbs="${vis}"] button[data-act="pick-all"]`);
+      await expect.poll(() => dlg.locator('[data-thumb-why="PB000002"]').textContent(), { timeout: 5000 }).toBe(THUMB_EXPIRED);
+      expect(await allBtn("PB000002").isVisible()).toBe(true);
+      expect(await allBtn("PB000002").textContent()).toBe("원본 받기");
+      // pending only: wait and ask again - no [원본 받기]; nor for a car with photos shown
+      expect(await dlg.locator('[data-thumb-why="PD000004"]').textContent()).toBe(THUMB_PENDING);
+      expect(await allBtn("PD000004").isHidden()).toBe(true);
+      expect(await allBtn("PA000001").isHidden()).toBe(true);
+      // never [사진 추출] advice under a car's thumbnails
+      for (const t of await dlg.locator("[data-thumb-why]:not([hidden])").allTextContents()) expect(t).not.toContain("[사진 추출]");
+
+      // D2: a car with nothing to show asks again from its own button - alone (the other ticked cars are in a job)
+      await thumbBtn(dlg, "PD000004").click();
+      await expect.poll(() => kindReqs("STUDIO_THUMBS").length, { timeout: 5000 }).toBe(2);
+      const t2 = kindReqs("STUDIO_THUMBS")[1]!;
+      expect(t2.vis).toEqual(["PD000004"]);
+      // that job fails part way: the photos it got are shown and can be picked
+      const pd2 = jobVehicle("PD000004", [{ site: "kcar", idx: [1, 2] }]);
+      const X5_DOWN = "X5 에 연결하지 못했습니다 — 잠시 뒤 대화 상자를 다시 여세요";
+      gcs.put(`state/thumbs/${JOB_B}.json`, thumbJobFile(JOB_B, [pd2], { state: "failed", error: X5_DOWN }));
+      putPacks(gcs, JOB_B, pd2);
+      doneWith(t2, `state/thumbs/${JOB_B}.json`);
+      await expect.poll(() => imgs(dlg, "PD000004"), { timeout: 10_000 }).toBe(2);
+      expect(await dlg.locator('[data-thumb-status="PD000004"]').textContent()).toBe(`썸네일을 받지 못했습니다 — ${X5_DOWN}`);
+      await tile(dlg, "PD000004", 2).click();
+      expect(await dlg.locator('[data-pick-count="PD000004"]').textContent()).toBe("고른 사진 1/24장");
+      // D15: another car's [썸네일 ▾] asks for that car only - the failed car keeps its job, photos and pick
+      await thumbBtn(dlg, "PE000005").click();
+      await expect.poll(() => kindReqs("STUDIO_THUMBS").length, { timeout: 5000 }).toBe(3);
+      expect(kindReqs("STUDIO_THUMBS")[2]!.vis).toEqual(["PE000005"]);
+      expect(await dlg.locator('[data-pick-count="PD000004"]').textContent()).toBe("고른 사진 1/24장");
+      expect(await dlg.locator('[data-thumb-status="PD000004"]').textContent()).toBe(`썸네일을 받지 못했습니다 — ${X5_DOWN}`);
+
+      // D3: a photo of PA000001 picked, then [원본 받기] on PB000002 - STUDIO_PICKS at once with every pick (③ names one save)
+      await thumbBtn(dlg, "PA000001").click();
+      await expect.poll(() => imgs(dlg, "PA000001"), { timeout: 10_000 }).toBe(3);
+      await tile(dlg, "PA000001", 2).click();
+      await allBtn("PB000002").click();
+      await expect.poll(() => kindReqs("STUDIO_PICKS").length, { timeout: 5000 }).toBe(1);
+      const p1 = kindReqs("STUDIO_PICKS")[0]!;
+      expect(reqKeys(p1)).toEqual(["customer_id", "dispatch_id", "kind", "picks"]);
+      expect(p1.picks).toEqual([{ vis: "PA000001", job: JOB_A, idx: [2] }, { vis: "PB000002", job: JOB_A, all: true }, { vis: "PD000004", job: JOB_B, idx: [2] }]);
+      expect(await allBtn("PB000002").isHidden()).toBe(true);
+      expect(await dlg.locator('[data-pick-count="PB000002"]').textContent()).toBe("원본 전부 (출품 1)");
+      answer(p1);
+      gcs.put("state/photo_picks.json", photoPicksFile([pickEntry(p1, { vehicles: [
+        { vis: "PA000001", job: JOB_A, idx: [2], picked: 1, total: 30, extracted: 1, failed: 0 },
+        { vis: "PB000002", job: JOB_A, idx: [], all: true, picked: null, total: 18, extracted: 17, failed: 1 },
+        { vis: "PD000004", job: JOB_B, idx: [2], picked: 1, total: 30, extracted: 1, failed: 0 }] })]));
+      const ps = dlg.locator("[data-picks-status]");
+      await expect.poll(() => ps.textContent(), { timeout: 10_000 }).toBe("저장됨 — 수집기 답 10-11 12:00");
+      expect(await dlg.locator('[data-pick-line="PB000002"]').textContent()).toBe("저장됨 — 원본 추출 17/18장 · 실패 1장");
+      expect(await dlg.locator('[data-pick-line="PA000001"]').textContent()).toBe("저장됨 — 추출 1/1장");
+      expect(await dialogSafe(page)).toEqual({ xss: null, tags: 0, imgs: true });
+      expect(await noHorizontalScroll(page)).toBe(true);
+      // ③ with that save
+      await dlg.locator('button[data-act="studio-save"]').click();
+      await page.locator('article[data-dispatch="dsp-0001"] .status.wait', { hasText: "사진 페이지 요청" }).waitFor();
+      expect(lastReq()).toMatchObject({ kind: "STUDIO_REQUEST", customer_id: "cus-1", dispatch_id: "dsp-0001", vis: ["PA000001", "PB000002", "PC000003", "PD000004"], picks_request: p1.id });
       expect(problems).toEqual([]);
     } finally {
       await page.close();
@@ -4712,13 +4883,13 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       const dlg = photoDialog(page);
       const note = dlg.locator("[data-thumbs-off]");
       let n = 0;
-      const askPhotos = async (supported: boolean | undefined, thumbs: PhotoInfoFile["thumbs"]) => {
+      const askPhotos = async (supported: boolean | null | undefined, thumbs: PhotoInfoFile["thumbs"], over: Partial<PhotoInfoRequest> = {}) => {
         await page.locator('article[data-dispatch="dsp-0001"] button[data-act="studio"]').click();
         await expect.poll(() => screenReqs().length, { timeout: 5000 }).toBe(++n);
         const r = screenReqs()[n - 1]!;
         const vs = [photoVehicle("LA123456"), photoVehicle("KB000003", { site: "kolon", lots: [{ site: "kolon", photos: 3 }] }),
           photoVehicle("GL000004", { auction: { sourcePhotos: 18, extracted: false, extractedPhotos: 0, extractedOn: null } })];
-        gcs.put("state/photo_info.json", photoInfoFile([photoAnswered(r, vs, [], supported === undefined ? {} : { thumbs_supported: supported })], true, FIXTURE_NOW, null, thumbs));
+        gcs.put("state/photo_info.json", photoInfoFile([photoAnswered(r, vs, [], { ...(supported === undefined ? {} : { thumbs_supported: supported }), ...over })], true, FIXTURE_NOW, null, thumbs));
         answer(r);
         await dlg.locator("[data-photo-wait].ok").waitFor({ timeout: 8000 });
       };
@@ -4738,6 +4909,20 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       // the collector does not give thumbnails yet
       await askPhotos(false, THUMBS_ON);
       expect(await note.textContent()).toBe(PICKS_UNSUPPORTED);
+      await none();
+      await cancel();
+      // review D5: not known (thumbs_supported null) - an answer with no vehicles, or a collector error: its reason, never the
+      // version text
+      await askPhotos(null, THUMBS_ON, { vehicles: [], missing: ["LA123456", "KB000003", "GL000004", "TA100001"] });
+      expect(await note.textContent()).toBe("썸네일 정보를 받지 못했습니다 — 수집기 자료에 있는 차량이 없습니다");
+      await none();
+      await cancel();
+      await askPhotos(null, THUMBS_ON, { vehicles: [], missing: [], collector_error: "too-large" });
+      expect(await note.textContent()).toBe("썸네일 정보를 받지 못했습니다 — 요청이 너무 큽니다");
+      await none();
+      await cancel();
+      await askPhotos(null, THUMBS_ON);
+      expect(await note.textContent()).toBe("썸네일 정보를 받지 못했습니다");
       await none();
       await cancel();
       // a VM before kit 0.12.4: no thumbs in photo_info.json
@@ -4793,7 +4978,10 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
     const PAGE_GONE = "9123456789abcdef0123456789abcdef";
     const PAGE_EXP = "a123456789abcdef0123456789abcdef";
     const PAGE_NO_KEEP = "b123456789abcdef0123456789abcdef";
+    const PAGE_DUE = "c123456789abcdef0123456789abcdef";
     st.web_pages = { ...st.web_pages!, keep_days: 15, pages: [
+      // review D12: removal due (the deal's end + 15 days passed), not taken down yet - still live
+      cust(PAGE_DUE, { page_url: "https://g9-pages.web.app/p/0123456789ae/", released_at: at(-20_000), expires_at: at(7 * 1440), remove_at: at(-60), removed_at: null, sendable: false, unsendable: "remove_due" }),
       cust(PAGE_CUST, { expires_at: at(7 * 1440), remove_at: at(12 * 1440) }),
       cust(PAGE_GONE, { page_url: "https://g9-pages.web.app/p/0123456789ac/", released_at: at(-3000), expires_at: at(5 * 1440), removed_at: at(-120), sendable: false }),
       cust(PAGE_EXP, { page_url: "https://g9-pages.web.app/p/0123456789ad/", released_at: at(-30_000), expires_at: at(-1440), sendable: false }),
@@ -4817,6 +5005,11 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await row(PAGE_GONE).locator("a[data-page-link]").count()).toBe(0);
       expect(await row(PAGE_GONE).locator('[data-act="page-send"]').isDisabled()).toBe(true);
       expect(await row(PAGE_GONE).locator('[data-act="page-send"]').getAttribute("title")).toBe("삭제된 사진 페이지입니다 — 차량 제시에서 다시 요청하세요");
+      // removal due, the page still live: [열기] stays, the VM's own words on the link - never '삭제된'
+      expect(await row(PAGE_DUE).locator("[data-page-life]").textContent()).toBe("주소 …/p/0123456789ae/ · 보관 10-18까지 · 삭제 예정 10-11 (거래 종료 + 15일) — 지울 차례");
+      expect(await row(PAGE_DUE).locator("a[data-page-link]").getAttribute("href")).toBe("https://g9-pages.web.app/p/0123456789ae/");
+      expect(await row(PAGE_DUE).locator('[data-act="page-send"]').isDisabled()).toBe(true);
+      expect(await row(PAGE_DUE).locator('[data-act="page-send"]').getAttribute("title")).toBe("거래가 끝나 지울 사진 페이지입니다 — 링크를 보내지 않습니다. 새 페이지는 차량 제시에서 다시 요청하세요");
       // past STUDIO's own keeping: '(지남)', the link refused
       expect(await row(PAGE_EXP).locator("[data-page-life]").textContent()).toBe("주소 …/p/0123456789ad/ · 보관 10-10까지 (지남)");
       expect(await row(PAGE_EXP).locator('[data-act="page-send"]').getAttribute("title")).toBe("보관 기간이 지난 사진 페이지입니다 — 차량 제시에서 다시 요청하세요");
