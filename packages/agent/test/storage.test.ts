@@ -661,4 +661,49 @@ describe("thumbnail jobs and picks (kit 0.12.4, 016_photo_thumbs)", () => {
     await db.query("UPDATE crm_photo_info SET answer = answer - 'thumbsSupported' WHERE request_id = $1", ["2".repeat(32)]);
     expect(Object.fromEntries(await info.latestThumbs("CTG-t1", "D-1", ["AB123456"], at(-60)))).toEqual({ AB123456: { kind: "unsupported" } });
   });
+
+  it("kit 0.12.4 review: an answer that cannot tell whether the collector serves thumbnails (thumbsSupported null - every VIS missing) is not 'unsupported'; an error answer is 'failed' with its token; both kept on the row", async () => {
+    await customers();
+    const info = new PhotoInfoRepository(db);
+    const ask = (id: string, vis: string[], when: string) => info.create({ request_id: id, screen_request: `req-${id.slice(0, 6)}`, customer_id: "CTG-t1", dispatch_id: "D-1", vis, requested_by: "kim", at: when });
+    // G9 stock with no auction record: the collector (v7.12.18) answers vehicles [] and every VIS missing
+    await ask("6".repeat(32), ["AB123456", "KL123456"], at(0));
+    expect(await info.answer("6".repeat(32), { vehicles: [], missing: ["AB123456", "KL123456"], thumbsSupported: null, error: null }, at(0), at(0))).toBe("applied");
+    expect((await info.get("6".repeat(32)))!.answer).toMatchObject({ thumbsSupported: null, error: null, missing: ["AB123456", "KL123456"] });
+    expect(Object.fromEntries(await info.latestThumbs("CTG-t1", "D-1", ["AB123456"], at(-60)))).toEqual({ AB123456: { kind: "lots", lots: [], request_id: "6".repeat(32) } });
+    // the collector failed to build the answer (internal · bad-ref · too-large): failed, with its token
+    await ask("7".repeat(32), ["GL123456"], at(1));
+    await info.answer("7".repeat(32), { vehicles: [], missing: [], thumbsSupported: null, error: "internal" }, at(1), at(1));
+    expect((await info.get("7".repeat(32)))!.answer).toMatchObject({ thumbsSupported: null, error: "internal" });
+    expect(Object.fromEntries(await info.latestThumbs("CTG-t1", "D-1", ["GL123456"], at(-60)))).toEqual({ GL123456: { kind: "failed", error: "internal" } });
+  });
+
+  it("kit 0.12.4 review: a done job is reused only when every photo of it came (ok) - one expired, pending, missing, failed or capped is asked again; a queued or fetching job is reused", async () => {
+    await customers();
+    const jobs = new ThumbJobRepository(db);
+    const key = "AB123456";
+    const make = (id: string, when: string) => jobs.create({ job_id: id, screen_request: `req-${id.slice(0, 4)}`, customer_id: "CTG-t1", dispatch_id: "D-1", vis: [key], requested_by: "kim", at: when });
+    const run = async (id: string, states: Array<"ok" | "expired" | "pending" | "missing" | "failed" | "cap">) => {
+      await jobs.start(id, [{ vis: key, lots: [{ lot_no: 1, site: "kcar", photos: states.length }], total: states.length }], states.map((_, i) => ({ vis: key, lot_no: 1, idx: i + 1, lot_key: L1, seq: i + 1 })));
+      await jobs.markPack(id, key, 1, states.map((state, i) => ({ idx: i + 1, state, bytes: state === "ok" ? 100 : 0 })));
+      await jobs.finish(id, "done", at(1));
+    };
+    await make("a".repeat(32), at(0));
+    // queued, then being fetched: reused
+    expect((await jobs.findReusable("CTG-t1", "D-1", key, at(-60)))?.job_id).toBe("a".repeat(32));
+    for (const bad of ["expired", "pending", "missing", "failed", "cap"] as const) {
+      await db.query("DELETE FROM crm_thumb_jobs");
+      await make("a".repeat(32), at(0));
+      await run("a".repeat(32), ["ok", bad, "ok"]);
+      expect(await jobs.get("a".repeat(32)), bad).toMatchObject({ state: "done", failed: 1 });
+      expect(await jobs.findReusable("CTG-t1", "D-1", key, at(-60)), bad).toBeNull();
+    }
+    // every photo ok: reused; an older one with a photo not ok stays out even beside it
+    await make("b".repeat(32), at(2));
+    await run("b".repeat(32), ["ok", "ok"]);
+    expect((await jobs.findReusable("CTG-t1", "D-1", key, at(-60)))?.job_id).toBe("b".repeat(32));
+    await make("c".repeat(32), at(3));
+    await run("c".repeat(32), ["expired"]);
+    expect((await jobs.findReusable("CTG-t1", "D-1", key, at(-60)))?.job_id).toBe("b".repeat(32));
+  });
 });

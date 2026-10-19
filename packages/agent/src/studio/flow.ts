@@ -361,7 +361,8 @@ export class WebDraftFlow {
    * their lot keys and photo numbers in page order (the bridge builds them from the thumbnail rows; the screen sends
    * neither) and the draft.request id a page made with them will use. Needs the publisher, like photosInfo; idempotent by
    * `pickId` (derived from the screen's request id): a pick confirmed before is returned as it is, one the broker did not
-   * confirm is sent again. Bad input throws DraftInputError (Korean).
+   * confirm is sent again. A vehicle with `all` (seqs and idx []) goes without seqs: every photo of its lot. Bad input
+   * throws DraftInputError (Korean).
    */
   async photosExtract(p: {
     pickId: string;
@@ -378,8 +379,8 @@ export class WebDraftFlow {
     if (!by || [...by].length > 80) throw new DraftInputError("요청자 이름을 넣으세요 (80자까지)");
     if (!p.screenRequest || p.screenRequest.length > 200 || (p.dispatchId !== null && p.dispatchId.length > 200) || !p.customerId) throw new DraftInputError("요청 값이 잘못되었습니다");
     try {
-      // the body's own checks before anything is written (1-50 cars, 1-24 photos each, 300 in all, the lot keys)
-      photosExtractBody(p.pickId, p.draftRequestId, p.vehicles, this.now());
+      // the body's own checks before anything is written (1-50 cars, 1-24 photos each or all, 300 in all, the lot keys)
+      photosExtractBody(p.pickId, p.draftRequestId, this.extractOf(p.vehicles), this.now());
     } catch {
       throw new DraftInputError("고른 사진 값이 잘못되었습니다 — 대화 상자를 다시 열어 고르세요");
     }
@@ -391,7 +392,7 @@ export class WebDraftFlow {
       screen_request: p.screenRequest,
       customer_id: p.customerId,
       dispatch_id: p.dispatchId,
-      vehicles: p.vehicles.map((v) => ({ stockId: v.stockId, lot_key: v.lot_key, seqs: [...v.seqs], job: v.job, idx: [...v.idx] })),
+      vehicles: p.vehicles.map((v) => ({ stockId: v.stockId, lot_key: v.lot_key, seqs: v.all ? [] : [...v.seqs], job: v.job, idx: v.all ? [] : [...v.idx], ...(v.all ? { all: true } : {}) })),
       requested_by: by,
       at: this.now().toISOString(),
     });
@@ -402,18 +403,24 @@ export class WebDraftFlow {
   /** photos.extract of a pick (again with `resend`); null when the broker confirmed it, else the error (kept on the row). */
   private async sendExtract(row: PhotoPickRow, resend: boolean): Promise<string | null> {
     try {
-      const vehicles = row.vehicles.map((v) => ({ stockId: v.stockId, lot_key: v.lot_key, seqs: v.seqs }));
+      const vehicles = this.extractOf(row.vehicles);
       await this.opts.publisher!.publish("photos.extract", row.pick_id, photosExtractBody(row.pick_id, row.draft_request_id, vehicles, this.now()));
       if (resend) await this.picks.markResent(row.pick_id, this.now().toISOString());
       else await this.picks.markSent(row.pick_id, this.now().toISOString());
-      const photos = vehicles.reduce((n, v) => n + v.seqs.length, 0);
-      this.log(`studio photos.extract ${resend ? "resent" : "sent"} request=${shortRequestId(row.pick_id)} vis=${vehicles.length} photos=${photos}`);
+      const photos = vehicles.reduce((n, v) => n + (v.seqs?.length ?? 0), 0);
+      const all = vehicles.filter((v) => v.seqs === null).length;
+      this.log(`studio photos.extract ${resend ? "resent" : "sent"} request=${shortRequestId(row.pick_id)} vis=${vehicles.length} photos=${photos}${all ? ` all=${all}` : ""}`);
       return null;
     } catch (err) {
       const e = errText(err);
       if (!resend) await this.picks.markError(row.pick_id, e);
       return e;
     }
+  }
+
+  /** A pick's vehicles as photos.extract takes them: the lot and the photo numbers, or (all) none - every photo of it. */
+  private extractOf(vs: readonly PickVehicle[]): Array<{ stockId: string; lot_key: string; seqs: number[] | null }> {
+    return vs.map((v) => ({ stockId: v.stockId, lot_key: v.lot_key, seqs: v.all ? null : v.seqs }));
   }
 
   /**

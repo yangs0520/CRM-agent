@@ -8,12 +8,16 @@
  * address, object name, plate number or full VIN (the answer carries none: parseCrmInbound keeps nothing else).
  *
  * Kit 0.12.4: `thumbs` {available, off} says whether this VM shows thumbnails (the fetcher in g9-crm-sync with an X5
- * connection - cloud/thumbs.ts); per request `thumbs_supported` (the collector serves them), per vehicle `lots` - its
- * lots with thumbnails, each as its house and photo count (never the lot key or the photo numbers).
+ * connection - cloud/thumbs.ts); per request `thumbs_supported` (true: the collector serves them; false: it does not -
+ * a collector before v7.12.18; null: not known - no answer yet, an answer without vehicles (every VIS missing) or an
+ * error answer, `collector_error` its token), per vehicle `lots` - each lot the collector names for the car (its last 5
+ * rounds, newest first) as its house and the photo count of the collector's thumbs store (0 once that store dropped
+ * them at D+2 - the thumbnail fetcher then asks X5 for the extracted originals); never the lot key or photo numbers.
  *
  * state/photo_picks.json (kit 0.12.4): the STUDIO_PICKS of the last 7 days (newest first, at most 50) - whether
  * photos.extract went, the collector's photos.extracted per vehicle (how many of the picked photos it saved) and whether
- * a page request used the pick. The thumbnail job and idx of each picked photo, never a lot key or a photo number.
+ * a page request used the pick. The thumbnail job and idx of each picked photo (or `all`: every photo of the car's
+ * newest lot), never a lot key or a photo number.
  */
 import { siteOfLotKey, type PhotoSite, type PhotoVehicle } from "../studio/contract.js";
 import type { Db } from "../storage/db.js";
@@ -43,8 +47,14 @@ export interface CloudPhotoRequest {
   error: string | null;
   /** When photos.ready came in; null = no answer yet. */
   answered_at: string | null;
-  /** Kit 0.12.4: the answer says the collector serves thumbnails and takes photos.extract (v7.12.18+). */
-  thumbs_supported: boolean;
+  /**
+   * Kit 0.12.4: true = the collector serves thumbnails and takes photos.extract (v7.12.18+); false = the answer's
+   * vehicles say it does not (a collector before v7.12.18); null = not known (no answer yet, no vehicle in the answer -
+   * see missing - or an error answer - see collector_error).
+   */
+  thumbs_supported: boolean | null;
+  /** Kit 0.12.4: the collector's error token (bad-ref · internal · too-large · other); null = none. */
+  collector_error: string | null;
   /** The answer's vehicles (only the VIS asked for); [] before the answer. */
   vehicles: CloudPhotoVehicle[];
   /** VIS the collector has no data for; [] before the answer. */
@@ -88,7 +98,9 @@ export async function buildPhotoInfo(db: Db, now: Date, opts: { available: boole
       sent: r.sent_at !== null,
       error: r.sent_at !== null ? null : r.send_error,
       answered_at: r.answered_at,
-      thumbs_supported: r.answer?.thumbsSupported === true,
+      // an answer stored before kit 0.12.4 has no thumbsSupported: a collector without thumbnails (as latestThumbs)
+      thumbs_supported: !r.answer ? null : r.answer.thumbsSupported === undefined ? false : r.answer.thumbsSupported,
+      collector_error: r.answer?.error ?? null,
       // field by field, in the contract's order (jsonb keeps its own key order); the lots by house and count only
       vehicles: (r.answer?.vehicles ?? []).map((v) => ({
         stockId: v.stockId,
@@ -108,8 +120,16 @@ export async function buildPhotoInfo(db: Db, now: Date, opts: { available: boole
 export interface CloudPickVehicle {
   vis: string;
   job: string;
+  /** The idx picked in page order; [] when `all`. */
   idx: number[];
-  /** The photos the collector was asked for, saved and failed; null before the answer (or when it left the car out). */
+  /** Every photo of the car's newest lot was asked for (the screen's [원본 받기]), not picked ones. */
+  all: boolean;
+  /** How many photos were picked (idx.length); null when `all` (then the denominator is total). */
+  picked: number | null;
+  /**
+   * The collector's photos.extracted: total = the lot's whole photo list on its side (not the photos asked for), saved
+   * and failed (of the photos asked for); null before the answer (or when it left the car out).
+   */
   total: number | null;
   extracted: number | null;
   failed: number | null;
@@ -165,7 +185,8 @@ export async function buildPhotoPicks(db: Db, now: Date, opts: { available: bool
       used_at: r.used_at,
       vehicles: r.vehicles.map((v) => {
         const a = r.answer?.vehicles.find((x) => x.stockId === v.stockId);
-        return { vis: v.stockId, job: v.job, idx: [...v.idx], total: a ? a.total : null, extracted: a ? a.extracted : null, failed: a ? a.failed : null };
+        const all = v.all === true;
+        return { vis: v.stockId, job: v.job, idx: all ? [] : [...v.idx], all, picked: all ? null : v.idx.length, total: a ? a.total : null, extracted: a ? a.extracted : null, failed: a ? a.failed : null };
       }),
       missing: r.answer?.missing ?? [],
     })),

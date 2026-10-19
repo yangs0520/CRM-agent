@@ -17,13 +17,18 @@ import type { Db, Queryable } from "./db.js";
 /** Picks are kept this long (the studio service prunes older ones). */
 export const PICKS_KEEP_MS = 30 * 86_400_000;
 
-/** One vehicle of a pick as sent: the lot and photo numbers (photos.extract), and the thumbnail job and idx it was picked from. */
+/**
+ * One vehicle of a pick as sent: the lot and photo numbers (photos.extract), and the thumbnail job and idx it was picked
+ * from; `all` (seqs and idx []) = every photo of the car's newest lot, asked without numbers (the screen's [원본 받기] for
+ * a car whose thumbnails are gone - absent in rows before it = false).
+ */
 export interface PickVehicle {
   stockId: string;
   lot_key: string;
   seqs: number[];
   job: string;
   idx: number[];
+  all?: boolean;
 }
 
 export interface PickAnswer extends PhotosExtracted {

@@ -48,10 +48,12 @@
  * Kit 0.12.4 (owner Q4 "X5 연동 > 썸네일(중간 화질) CRM 확인 > CRM 사진 선택·생성 > 버킷 저장 > 고화질 참조 페이지",
  * collector v7.12.18): STUDIO_THUMBS - a thumbnail job of 1-10 cars (storage/photo-thumbs.ts) that the fetcher beside
  * this loop fills from X5 (cloud/thumbs.ts); answered at once with its state file state/thumbs/<job>.json, a job of the
- * same cars of the last hour reused, 10 jobs a customer / dispatch and 60 in all a day. STUDIO_PICKS - the photos a
- * person ticked (job and idx only; the VM turns them into lot keys and photo numbers from the job's rows) go to the
- * collector as photos.extract over MQ /studio (studio/flow.ts photosExtract); state/photo_picks.json shows them and the
- * collector's photos.extracted. STUDIO_REQUEST's picks_request names such a pick: the page is requested with the pick's
+ * same cars of the last hour reused (unless it failed or a photo of it did not come), 10 jobs a customer / dispatch and
+ * 60 in all a day; an answered STUDIO_THUMBS whose done file was lost is run again for its state file. STUDIO_PICKS -
+ * the photos a person ticked (job and idx only, of the car's newest lot; the VM turns them into lot keys and photo
+ * numbers from the job's rows), or `all` for a car (every photo of its newest lot - [원본 받기]), go to the collector as
+ * photos.extract over MQ /studio (studio/flow.ts photosExtract); state/photo_picks.json shows them and the collector's
+ * photos.extracted. STUDIO_REQUEST's picks_request names such a pick: the page is requested with the pick's
  * draft request id (the collector keys the saved photos by it), once per pick. photo_info.json says whether thumbnails
  * can be shown (thumbs) and each request whether the collector serves them; it never carries a lot key or photo number.
  *
@@ -118,7 +120,7 @@ import { DraftInputError, type WebDraftFlow } from "../studio/flow.js";
 import { CUSTOMER_PAGES_OFF_TEXT } from "../studio/settings.js";
 import { buildTemplates, buildWebPages, type CloudTemplates, type CloudWebPages } from "./templates.js";
 import { buildPhotoInfo, buildPhotoPicks, type CloudPhotoInfo, type CloudPhotoPicks, type CloudThumbsSwitch } from "./photo-info.js";
-import { THUMBS_OFF, thumbStateName, writeThumbState } from "./thumbs.js";
+import { THUMB_INFO_WINDOW_MS, THUMBS_OFF, thumbStateName, writeThumbState } from "./thumbs.js";
 import { PhotoInfoRepository } from "../storage/photo-info.js";
 import { PhotoPickRepository, type PickVehicle } from "../storage/photo-picks.js";
 import { THUMB_JOB_KEEP_MS, ThumbJobRepository, visKey, type ThumbJobRow, type ThumbPhotoRow } from "../storage/photo-thumbs.js";
@@ -454,8 +456,11 @@ export interface CloudRequest {
   body?: string;
   /** STUDIO_REQUEST (kit 0.12.0) · STUDIO_PHOTOS (kit 0.12.3): VIS of the vehicles (1-50), and the dispatch whose card it came from; STUDIO_THUMBS (kit 0.12.4): 1-10. */
   vis?: string[];
-  /** STUDIO_PICKS (kit 0.12.4): per car the thumbnail job and the idx ticked, in page order (the first = cover). */
-  picks?: Array<{ vis: string; job: string; idx: number[] }>;
+  /**
+   * STUDIO_PICKS (kit 0.12.4): per car the thumbnail job and the idx ticked, in page order (the first = cover); or `all`
+   * (idx []) - every photo of the car's newest lot (the screen's [원본 받기] for a car whose thumbnails are gone).
+   */
+  picks?: Array<{ vis: string; job: string; idx: number[]; all?: true }>;
   /** STUDIO_REQUEST (kit 0.12.4): the STUDIO_PICKS screen request whose saved photos the page takes. */
   picks_request?: string;
   /** DISPATCH_APPROVE (kit 0.12.0): the approver confirmed that the account in the draft is G9's. */
@@ -898,11 +903,15 @@ export const MAX_PAGE_VIS = 50;
 export const PHOTO_WAIT_MS = 8_000;
 
 // kit 0.12.4: thumbnails and picks
+/** The thumbnail job a STUDIO_THUMBS screen request makes: "crm-photos-thumbs:" + its id, hashed (32 hex). */
+const thumbJobId = (screenRequest: string): string => createHash("sha256").update(`crm-photos-thumbs:${screenRequest}`).digest("hex").slice(0, 32);
 /** STUDIO_THUMBS takes 1-10 cars. */
 export const THUMBS_MAX_VIS = 10;
 export const THUMBS_TOO_MANY = "썸네일은 한 번에 10대까지입니다";
 export const THUMBS_NEED_INFO = "사진 정보를 먼저 받으세요 — 대화 상자를 다시 여세요";
 export const THUMBS_COLLECTOR_OLD = "수집기가 아직 썸네일을 내주지 않습니다 — 수집기 v7.12.18 설치 뒤";
+/** The collector answered the photo info with an error (bad-ref · internal · too-large): its token. */
+export const thumbsInfoFailed = (error: string): string => `수집기가 사진 정보를 만들지 못했습니다 (${error}) — 대화 상자를 다시 여세요`;
 export const THUMBS_TOO_OFTEN = "썸네일 요청이 너무 많습니다 — 잠시 뒤 다시";
 /** A job of the same customer, dispatch and cars of this many minutes is reused; the photo info it needs is as recent. */
 export const THUMBS_REUSE_MINUTES = 60;
@@ -919,6 +928,13 @@ export const PICK_JOB_EXPIRED = "썸네일이 만료되었습니다 — 대화 �
 export const PICK_VIS_NOT_IN_JOB = "썸네일을 받지 않은 차량이 있습니다";
 export const pickNotSeen = (vis: string): string => `화면에서 보지 못한 사진은 고를 수 없습니다 — ${vis}`;
 export const pickTwoLots = (vis: string): string => `한 차량은 한 출품(회차)의 사진만 고를 수 있습니다 — ${vis}`;
+/**
+ * Picks come from the car's newest lot only (출품 1): the collector's page (data.ready) takes the newest extracted folder
+ * of a car and the pick of that folder's lot - a pick of an older round would be left out while it shows as saved.
+ */
+export const pickNewestOnly = (vis: string): string => `최근 출품(출품 1)의 사진만 고를 수 있습니다 — ${vis}`;
+/** `all` for a car whose newest lot the VM cannot name (no photo row of it, no photo info naming it). */
+export const pickNoLot = (vis: string): string => `이 차량의 최근 출품을 찾을 수 없습니다 — 대화 상자를 다시 열어 주세요 (${vis})`;
 /** STUDIO_REQUEST picks_request refusals. */
 export const PICKS_NONE = "저장한 사진 묶음을 찾을 수 없습니다 — [고른 사진 저장]을 다시 하세요";
 export const PICKS_OTHER = "그 사진 묶음은 이 고객 · 이 차량 제시의 것이 아닙니다";
@@ -1005,8 +1021,9 @@ function checkStudioRequest(r: Record<string, unknown>, out: CloudRequest, max =
 
 /**
  * STUDIO_PICKS (kit 0.12.4): the customer, the dispatch (optional) and 1-50 cars, each with its thumbnail job (32 hex)
- * and the idx ticked (1-24 distinct integers 1-48, page order - the first is the cover), 300 photos in all. The screen
- * names photos by job and idx only; the VM looks up the lot and photo numbers.
+ * and the idx ticked (1-24 distinct integers 1-48, page order - the first is the cover), 300 photos in all - or `all`:
+ * true with no idx (every photo of the car's newest lot, not counted in the 300). The screen names photos by job and idx
+ * only; the VM looks up the lot and photo numbers.
  */
 function checkPicksRequest(r: Record<string, unknown>, out: CloudRequest): RequestCheck {
   const cid = str(r.customer_id, 200);
@@ -1019,13 +1036,21 @@ function checkPicksRequest(r: Record<string, unknown>, out: CloudRequest): Reque
   }
   if (!Array.isArray(r.picks) || r.picks.length < 1) return { ok: false, error: "고른 사진이 없습니다 — 썸네일에서 사진을 고르세요" };
   if (r.picks.length > PICKS_MAX_VIS) return { ok: false, error: `사진은 ${PICKS_MAX_VIS}대까지 고를 수 있습니다` };
-  const picks: Array<{ vis: string; job: string; idx: number[] }> = [];
+  const picks: Array<{ vis: string; job: string; idx: number[]; all?: true }> = [];
   let total = 0;
   for (const p of r.picks as unknown[]) {
     const o = p && typeof p === "object" && !Array.isArray(p) ? (p as Record<string, unknown>) : null;
     const vis = typeof o?.vis === "string" ? o.vis.trim().toUpperCase() : "";
     if (!VIS_RE.test(vis)) return { ok: false, error: "VIS 는 VIN 10 ~ 17번째 8자리입니다 (영문 대문자 · 숫자, I · O · Q 없음)" };
     if (typeof o?.job !== "string" || !STUDIO_REQUEST_ID_RE.test(o.job)) return { ok: false, error: "썸네일 작업 번호가 잘못되었습니다" };
+    if (o.all !== undefined && o.all !== null && o.all !== false && o.all !== true) return { ok: false, error: "사진 전부(all) 값이 잘못되었습니다" };
+    if (o.all === true) {
+      // every photo of the car's newest lot: no idx (an empty list is taken as none)
+      if (o.idx !== undefined && o.idx !== null && !(Array.isArray(o.idx) && o.idx.length === 0)) return { ok: false, error: "사진 전부(all)를 고른 차량에는 고른 사진 번호를 함께 보내지 않습니다" };
+      if (picks.some((x) => x.vis === vis)) return { ok: false, error: "같은 VIS 가 두 번 있습니다" };
+      picks.push({ vis, job: o.job, idx: [], all: true });
+      continue;
+    }
     const idx = o.idx;
     if (!Array.isArray(idx) || idx.length < 1 || idx.length > PICKS_MAX_PER_CAR) return { ok: false, error: `한 차량에 사진을 1 ~ ${PICKS_MAX_PER_CAR}장 고르세요` };
     if (!idx.every((i) => Number.isInteger(i) && i >= 1 && i <= 48) || new Set(idx).size !== idx.length) return { ok: false, error: "고른 사진 번호가 잘못되었습니다" };
@@ -1297,6 +1322,25 @@ export class CloudBridge {
         result = claim.result;
         // an answered INQUIRY_TEST: its result file is there (written before the claim was finished)
         if (result.ok && (await this.opts.store.list(testFileName(o.id))).some((x) => x.name === testFileName(o.id))) result = { ok: true, result: testFileName(o.id), purge: true };
+        // an answered STUDIO_THUMBS whose done file was lost (the bucket failing, a stop before it was written): the
+        // screen reads the job from the answer - its own job (the id from the request's), else the request is run again
+        // (the job it reused comes back, or the reason it cannot now)
+        else if (result.ok && (await this.requestKind(o.id, o.size)) === "STUDIO_THUMBS") {
+          try {
+            const own = thumbJobId(o.id);
+            const again: RequestResult = (await new ThumbJobRepository(this.db).get(own)) ? { ok: true, result: thumbStateName(own) } : await this.handle(o.id, o.size);
+            if (!again.ok || again.result) result = again;
+          } catch (err) {
+            const n = (this.attempts.get(o.id) ?? 0) + 1;
+            this.attempts.set(o.id, n);
+            this.log(`cloud-sync request ${o.id} error=${(err as Error).name || "Error"} attempt=${n}`);
+            if (n < MAX_ATTEMPTS) {
+              report.deferred += 1;
+              continue;
+            }
+          }
+          this.attempts.delete(o.id);
+        }
       } else {
         try {
           result = await this.handle(o.id, o.size);
@@ -1321,6 +1365,19 @@ export class CloudBridge {
       report.requests += 1;
       if (result.ok) report.ok += 1;
       else report.rejected += 1;
+    }
+  }
+
+  /** The kind a request file names (null when it cannot be read or is not JSON) - an answered request's, read again. */
+  private async requestKind(fileId: string, size: number): Promise<string | null> {
+    if (size > MAX_REQUEST_BYTES) return null;
+    const text = await this.opts.store.getText(`${REQUESTS_PREFIX}${fileId}.json`);
+    if (text === null) return null;
+    try {
+      const kind = (JSON.parse(text) as { kind?: unknown } | null)?.kind;
+      return typeof kind === "string" ? kind : null;
+    } catch {
+      return null;
     }
   }
 
@@ -1768,10 +1825,11 @@ export class CloudBridge {
    * STUDIO_THUMBS (kit 0.12.4): a thumbnail job of 1-10 cars for the screen's [사진 페이지 요청] - the fetcher beside the
    * loop fills it (cloud/thumbs.ts); the answer is its state file, at once (no MQ, no wait). Refused, in this order:
    * thumbnails off on this VM (no X5 connection or CRM_THUMBS=off), the customer, a dispatch of another customer, VIS
-   * the CRM's lot data does not know, no photo info of the last hour for the cars (or the collector does not serve
-   * thumbnails). A job of the same customer, dispatch and cars of the last hour that did not fail is reused; otherwise
-   * a new one (its id from the screen's: "crm-photos-thumbs:" + id) unless the day's limits are reached (10 jobs a
-   * customer / dispatch, 60 in all).
+   * the CRM's lot data does not know, no photo info of the last hour for the cars (or the collector answered it with an
+   * error, or does not serve thumbnails). A job of the same customer, dispatch and cars of the last hour that is queued,
+   * being fetched or done with every photo ok is reused (ThumbJobRepository.findReusable); otherwise a new one (its id
+   * from the screen's: "crm-photos-thumbs:" + id) unless the day's limits are reached (10 jobs a customer / dispatch, 60
+   * in all). Idempotent: the same request again gets the same job (by its id, or the one it reused).
    */
   private async studioThumbs(req: CloudRequest, by: string): Promise<string> {
     const sw = this.thumbsSwitch();
@@ -1786,9 +1844,13 @@ export class CloudBridge {
     const recent = new Date(now.getTime() - THUMBS_REUSE_MINUTES * 60_000).toISOString();
     const info = [...(await new PhotoInfoRepository(this.db).latestThumbs(customer.customer_id, dispatch, vis, recent)).values()];
     if (info.some((x) => x.kind === "none")) throw new Refused(THUMBS_NEED_INFO);
+    // the collector answered with an error: its reason, not the version text (an answer that cannot tell - no vehicle
+    // in it - is no reason to name a version either: its cars go on as lots, none for a missing VIS)
+    const failed = info.find((x) => x.kind === "failed");
+    if (failed) throw new Refused(thumbsInfoFailed(failed.error));
     if (info.some((x) => x.kind === "unsupported")) throw new Refused(THUMBS_COLLECTOR_OLD);
     const jobs = new ThumbJobRepository(this.db);
-    const jobId = createHash("sha256").update(`crm-photos-thumbs:${req.id}`).digest("hex").slice(0, 32);
+    const jobId = thumbJobId(req.id);
     let job = (await jobs.get(jobId)) ?? (await jobs.findReusable(customer.customer_id, dispatch, visKey(vis), recent));
     if (!job) {
       const n = await jobs.counts(customer.customer_id, dispatch, new Date(now.getTime() - 86_400_000).toISOString());
@@ -1805,9 +1867,12 @@ export class CloudBridge {
    * STUDIO_PICKS (kit 0.12.4): the photos a person ticked on the thumbnails - per car its job and idx - as photos.extract
    * to the collector (studio/flow.ts photosExtract), which saves them into its bucket and answers photos.extracted. Each
    * pick must be of this customer's and dispatch's job of the last 24 hours, of a car in it, of photos fetched ok (seen on
-   * the screen) and of one lot; the lot keys and photo numbers come from the job's rows. The pick id ("crm-photos-
-   * extract:" + id) and the page's draft request id ("crm-photos-page:" + id) come from the screen's request id, so a
-   * retried request sends nothing twice. Never waits for the answer (photo_picks.json shows it).
+   * the screen) and of the car's newest lot (lot_no 1 - the collector's page takes the newest extracted folder of a car
+   * and only that lot's pick); the lot keys and photo numbers come from the job's rows. A car sent with `all` asks for
+   * every photo of its newest lot (photos.extract without seqs): its lot key from the job's rows of lot 1, else from the
+   * photo info the job was made from. The pick id ("crm-photos-extract:" + id) and the page's draft request id
+   * ("crm-photos-page:" + id) come from the screen's request id (cars all `all` included), so a retried request sends
+   * nothing twice. Never waits for the answer (photo_picks.json shows it).
    */
   private async studioPicks(req: CloudRequest, by: string): Promise<void> {
     const flow = this.opts.studio ?? null;
@@ -1829,9 +1894,16 @@ export class CloudBridge {
       if (j.job.customer_id !== customer.customer_id || j.job.dispatch_id !== (req.dispatch_id ?? null)) throw new Refused(PICK_JOB_OTHER);
       if (this.now().getTime() - Date.parse(j.job.created_at) > THUMB_JOB_KEEP_MS) throw new Refused(PICK_JOB_EXPIRED);
       if (!j.job.vis.includes(p.vis)) throw new Refused(PICK_VIS_NOT_IN_JOB);
+      if (p.all) {
+        const lot = await this.newestLot(j.job, j.rows, p.vis);
+        if (!lot) throw new Refused(pickNoLot(p.vis));
+        vehicles.push({ stockId: p.vis, lot_key: lot, seqs: [], job: p.job, idx: [], all: true });
+        continue;
+      }
       const rows = p.idx.map((i) => j.rows.find((r) => r.vis === p.vis && r.idx === i));
       if (rows.some((r) => !r || r.state !== "ok")) throw new Refused(pickNotSeen(p.vis));
       const picked = rows as ThumbPhotoRow[];
+      if (picked.some((r) => r.lot_no !== 1)) throw new Refused(pickNewestOnly(p.vis));
       if (new Set(picked.map((r) => r.lot_key)).size > 1) throw new Refused(pickTwoLots(p.vis));
       vehicles.push({ stockId: p.vis, lot_key: picked[0]!.lot_key, seqs: picked.map((r) => r.seq), job: p.job, idx: [...p.idx] });
     }
@@ -1839,7 +1911,20 @@ export class CloudBridge {
     const draftRequestId = createHash("sha256").update(`crm-photos-page:${req.id}`).digest("hex").slice(0, 32);
     const r = await flow.photosExtract({ pickId, draftRequestId, screenRequest: req.id, customerId: customer.customer_id, dispatchId: req.dispatch_id ?? null, vehicles, requestedBy: by });
     if (!r.sent) throw new Refused(r.error ?? "고른 사진을 MQ 로 보내지 못했습니다");
-    this.log(`cloud-sync studio photos.extract request=${pickId.slice(0, 12)} vis=${vehicles.length} photos=${vehicles.reduce((n, v) => n + v.seqs.length, 0)}`);
+    this.log(`cloud-sync studio photos.extract request=${pickId.slice(0, 12)} vis=${vehicles.length} photos=${vehicles.reduce((n, v) => n + v.seqs.length, 0)}${vehicles.some((v) => v.all) ? ` all=${vehicles.filter((v) => v.all).length}` : ""}`);
+  }
+
+  /**
+   * The lot key of a car's newest lot (lot_no 1) in a thumbnail job: from its photo rows, else (no row of lot 1 - nothing
+   * listed, or its photos past the car's 48) from the newest photo info of the job's customer and dispatch that names
+   * the car's lots (the job's lots come from it, in its order); null when neither names one.
+   */
+  private async newestLot(job: ThumbJobRow, rows: readonly ThumbPhotoRow[], vis: string): Promise<string | null> {
+    const row = rows.find((r) => r.vis === vis && r.lot_no === 1);
+    if (row) return row.lot_key;
+    const since = new Date(Date.parse(job.created_at) - THUMB_INFO_WINDOW_MS).toISOString();
+    const info = (await new PhotoInfoRepository(this.db).latestThumbs(job.customer_id, job.dispatch_id, [vis], since)).get(vis);
+    return info?.kind === "lots" ? (info.lots[0]?.lot_key ?? null) : null;
   }
 
   /**

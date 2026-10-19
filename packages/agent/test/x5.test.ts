@@ -360,6 +360,28 @@ describe("X5 thumbnails (kit 0.12.4, GET /x5/thumbs · /x5/thumb)", () => {
     expect(m.metaCalls).toEqual([{ url: "/identity?audience=g9-aaa-x5&format=full", flavor: "Google" }]);
   });
 
+  it("kit 0.12.4 review: a lot key with an empty venue or lane (glovis|1136|1100||0101 - an 오토벨 lot without a lane badge) goes to X5 like any other, in the query only", async () => {
+    const GL = "glovis|1136|1100||0101";
+    const KC = "kcar|X5T1136|ANSEONG||7";
+    store.set(GL, { seqs: [1, 2], reasons: {} });
+    store.set(KC, { seqs: [], extracted: [5], reasons: {} });
+    const s = thumbs();
+    expect(await s.list(GL)).toEqual({ ok: true, seqs: [1, 2], photos: 24, where: "thumbs" });
+    expect(await s.photo(GL, 2)).toEqual({ ok: true, bytes: jpeg(64, 2) });
+    expect(await s.list(KC)).toEqual({ ok: true, seqs: [5], photos: 24, where: "photos" });
+    expect(await s.photo(KC, 5)).toEqual({ ok: true, bytes: jpeg(64, 5) });
+    expect(calls.map((c) => [c.path, c.lot, c.seq])).toEqual([
+      ["/x5/thumbs", GL, null],
+      ["/x5/thumb", GL, "2"],
+      ["/x5/thumbs", KC, null],
+      ["/x5/thumb", KC, "5"],
+    ]);
+    // an empty source, event or entry is still not a lot key: refused before anything is sent
+    expect(await s.list("glovis||1100||0101")).toEqual({ ok: false, kind: "bad" });
+    expect(await s.photo("glovis|1136|1100||", 1)).toEqual({ ok: false, kind: "bad" });
+    expect(calls).toHaveLength(4);
+  });
+
   it("404 says why (expired · pending · no_such_photo · unknown_lot); a 404 of another shape and any 404 of /x5/thumbs is a collector without thumbnails; 400 is bad", async () => {
     const s = thumbs();
     expect(await s.photo(LOT, 4)).toEqual({ ok: false, kind: "expired" });
@@ -417,7 +439,7 @@ describe("X5 thumbnails (kit 0.12.4, GET /x5/thumbs · /x5/thumb)", () => {
     expect(await s.list(LOT)).toEqual({ ok: true, seqs: [], photos: null, where: null });
   });
 
-  it("401: one fresh token and one retry (then auth); 403 forbidden at once; 429 waited for up to three times (then busy); a 5xx or a dropped connection once more (then network); a timeout is network", async () => {
+  it("401: one fresh token and one retry (then auth); 403 forbidden at once; 429 waited for up to three times (then busy); a 5xx or a dropped connection once more (then network); a timeout is network; no ID token from the metadata server is network, not auth", async () => {
     const s = thumbs({ timeoutMs: 200 });
     next = ["401"];
     expect((await s.photo(LOT, 1)).ok).toBe(true);
@@ -444,10 +466,12 @@ describe("X5 thumbnails (kit 0.12.4, GET /x5/thumbs · /x5/thumb)", () => {
     expect(await s.list(LOT)).toEqual({ ok: false, kind: "network" });
     next = ["slow"];
     expect(await s.photo(LOT, 1)).toEqual({ ok: false, kind: "network" });
-    // no ID token from the metadata server: auth, nothing sent
+    // no ID token from the metadata server (kit 0.12.4 review): out of reach for now - "network", counted toward the
+    // fetcher's run of network failures - not "auth", which fails the job as X5 refusing this VM; nothing sent
     n = calls.length;
     const noToken = new HttpThumbSource({ baseUrl: tsUrl, tokens: metadataIdTokenProvider({ url: `${m.metaUrl}-missing` }), timeoutMs: 500, retryDelayMs: 5 });
-    expect(await noToken.photo(LOT, 1)).toEqual({ ok: false, kind: "auth" });
+    expect(await noToken.photo(LOT, 1)).toEqual({ ok: false, kind: "network" });
+    expect(await noToken.list(LOT)).toEqual({ ok: false, kind: "network" });
     expect(calls.length).toBe(n);
   });
 

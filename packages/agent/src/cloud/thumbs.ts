@@ -4,9 +4,11 @@
  * screen's STUDIO_THUMBS made (cloud/bridge.ts, storage/photo-thumbs.ts) - one job at a time:
  *
  *   start   for each car the lots of the newest answered photos.ready of that customer / dispatch (storage/photo-info.ts
- *           latestThumbs - lot keys stay in the database), each lot's photo numbers asked again of X5 (GET /x5/thumbs;
- *           the answer's list when X5 has none or is older), lots in the answer's order, numbers ascending, 48 photos a
- *           car at most - the photo rows (idx 1-48)
+ *           latestThumbs - lot keys stay in the database), each lot's photo numbers asked again of X5 (GET /x5/thumbs:
+ *           the kept copies and the extracted originals; the answer's list when X5 has none or is older; when both are
+ *           empty but X5 counts the lot's photos - its thumbs store dropped them at D+2 and nothing is extracted - the
+ *           numbers 1 … that count, so X5 says per photo why there is none: expired · pending · unreadable), lots in the
+ *           answer's order, numbers ascending, 48 photos a car at most - the photo rows (idx 1-48)
  *   fetch   GET /x5/thumb for each photo (3 at a time, 20 a second at most), written in packs of up to 12 photos and
  *           2.5 MiB of base64 to thumbs/<job>/<VIS>/<k>.json of the CRM bucket (created only when absent): {"v":1, "job",
  *           "vis", "k", "photos": [{"idx", "lot_no", "data": <base64 JPEG>} | {"idx", "lot_no", "error": expired | pending
@@ -15,7 +17,8 @@
  *           photos not in a pack yet (packs written past the last marked one are deleted first)
  *   state   state/thumbs/<job>.json (CloudThumbState) when the job starts, after a pack (3 s apart at most) and at its end
  *   end     done, or failed with why: 30 minutes after the request ("시간 초과 — 대화 상자를 다시 여세요"), X5 refusing
- *           this VM, X5 out of reach
+ *           this VM, X5 out of reach - the final state file is written before the job is marked in the database, so a
+ *           write that fails leaves the job open and the next tick writes it again
  *   prune   hourly: jobs older than 24 hours with their packs, state files and rows; packs and state files of jobs the
  *           database does not hold
  *
@@ -88,8 +91,14 @@ export interface CloudThumbState {
   vehicles: CloudThumbVehicle[];
 }
 
-/** The job's state file as the screen reads it (null = no such job). */
-export async function buildThumbState(db: Db, jobId: string, now: Date): Promise<CloudThumbState | null> {
+/** How a job ends, for the state file written just before the database says so (the fetcher's last write). */
+export interface ThumbJobEnd {
+  state: "done" | "failed";
+  error: string | null;
+}
+
+/** The job's state file as the screen reads it (null = no such job); `end` = as it will be once finished. */
+export async function buildThumbState(db: Db, jobId: string, now: Date, end?: ThumbJobEnd): Promise<CloudThumbState | null> {
   const jobs = new ThumbJobRepository(db);
   const job = await jobs.get(jobId);
   if (!job) return null;
@@ -120,8 +129,8 @@ export async function buildThumbState(db: Db, jobId: string, now: Date): Promise
     job: job.job_id,
     customer_id: job.customer_id,
     dispatch_id: job.dispatch_id,
-    state: job.state,
-    error: job.error,
+    state: end ? end.state : job.state,
+    error: end ? end.error : job.error,
     created_at: job.created_at,
     expires_at: new Date(Date.parse(job.created_at) + THUMB_JOB_KEEP_MS).toISOString(),
     progress: {
@@ -135,9 +144,9 @@ export async function buildThumbState(db: Db, jobId: string, now: Date): Promise
   };
 }
 
-/** Write state/thumbs/<job>.json (the bridge when it makes a job, the fetcher as it goes). */
-export async function writeThumbState(store: ObjectStore, db: Db, jobId: string, now: Date): Promise<void> {
-  const state = await buildThumbState(db, jobId, now);
+/** Write state/thumbs/<job>.json (the bridge when it makes a job, the fetcher as it goes and, with `end`, last). */
+export async function writeThumbState(store: ObjectStore, db: Db, jobId: string, now: Date, end?: ThumbJobEnd): Promise<void> {
+  const state = await buildThumbState(db, jobId, now, end);
   if (state) await store.putJson(thumbStateName(jobId), state);
 }
 
@@ -308,8 +317,10 @@ export class ThumbFetcher {
       }
       await flush();
     }
+    // the final state file first: a write that fails leaves the job open (fetch), and the next tick - every photo in a
+    // pack by now - writes it again before the job is marked done
+    await writeThumbState(this.opts.store, this.db, job.job_id, this.now(), { state: "done", error: null });
     if (!(await this.jobs.finish(job.job_id, "done", this.now().toISOString()))) return;
-    await writeThumbState(this.opts.store, this.db, job.job_id, this.now());
     rows = await this.jobs.photos(job.job_id);
     this.log(this.line(job, rows, t0));
   }
@@ -328,14 +339,23 @@ export class ThumbFetcher {
       for (const [i, lot] of lots.entries()) {
         if (signal?.aborted) return null;
         let seqs = lot.seqs;
+        let count = -1;
         if (this.opts.refresh !== false) {
-          // what the thumbs store holds now; a collector without /x5/thumbs (or none listed) keeps the answer's list
+          // what X5 can serve now (the thumbs store's copies and the extracted originals); a collector without
+          // /x5/thumbs (or none listed) keeps the answer's list
           const now = await this.opts.source.list(lot.lot_key);
           if (now.ok && now.seqs.length) seqs = now.seqs;
+          // nothing listed anywhere but the lot has photos (its thumbs store dropped them at D+2, none extracted): ask
+          // for 1 … the count, so that X5 answers per photo why (expired · pending · unreadable) and the screen says it
+          else if (now.ok && !seqs.length && now.photos !== null && now.photos > 0) {
+            seqs = Array.from({ length: Math.min(now.photos, MAX_CAR_PHOTOS) }, (_, j) => j + 1);
+            count = now.photos;
+          }
         }
         seqs = [...seqs].sort((a, b) => a - b);
-        car.lots.push({ lot_no: i + 1, site: siteOfLotKey(lot.lot_key), photos: seqs.length });
-        car.total += seqs.length;
+        const listed = Math.max(count, seqs.length);
+        car.lots.push({ lot_no: i + 1, site: siteOfLotKey(lot.lot_key), photos: listed });
+        car.total += listed;
         for (const seq of seqs) {
           if (idx >= MAX_CAR_PHOTOS || photos.length >= MAX_JOB_PHOTOS) break;
           idx += 1;
@@ -380,8 +400,9 @@ export class ThumbFetcher {
   }
 
   private async fail(job: ThumbJobRow, why: string, t0: number): Promise<void> {
+    // the final state file first (as for done): a write that fails leaves the job open, and the next tick fails it again
+    await writeThumbState(this.opts.store, this.db, job.job_id, this.now(), { state: "failed", error: why });
     if (!(await this.jobs.finish(job.job_id, "failed", this.now().toISOString(), why))) return;
-    await writeThumbState(this.opts.store, this.db, job.job_id, this.now());
     this.log(this.line(job, await this.jobs.photos(job.job_id), t0, true));
   }
 

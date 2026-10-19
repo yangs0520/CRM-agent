@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { main } from "../src/cli.js";
 import { buildThumbState, MAX_CAR_PHOTOS, runThumbLoop, THUMB_TIMEOUT_TEXT, THUMB_X5_DOWN, THUMB_X5_REFUSED, ThumbFetcher, thumbPackName, THUMBS_OFF, thumbStateName, type CloudThumbState } from "../src/cloud/thumbs.js";
-import { GcsClient, metadataTokenProvider } from "../src/cloud/gcs.js";
+import { GcsClient, metadataTokenProvider, type ObjectStore } from "../src/cloud/gcs.js";
 import { PhotoInfoRepository } from "../src/storage/photo-info.js";
 import { ThumbJobRepository } from "../src/storage/photo-thumbs.js";
 import type { Db } from "../src/storage/index.js";
@@ -230,6 +230,76 @@ describe("the thumbnail fetcher (kit 0.12.4)", () => {
     const n = src.fetched.length;
     await fetcher().tick();
     expect(src.fetched).toHaveLength(n);
+  });
+
+  it("kit 0.12.4 review: a lot X5 lists nothing for (its thumbs store dropped at D+2, nothing extracted) but counts photos of gets rows 1 … that count (48 a car) - X5 says per photo why (expired); a lot counted 0 gets none; without the refresh the answer's list only", async () => {
+    // AB123456: lot 1 dropped (5 photos listed by the auction house), lot 2 counted 0; MX123456: 60 photos, none kept
+    const id = await job(["AB123456", "MX123456"], { AB123456: [{ lot_key: K1, seqs: [] }, { lot_key: G1, seqs: [] }], MX123456: [{ lot_key: MX, seqs: [] }] });
+    src.lists.set(K1, { ok: true, seqs: [], photos: 5, where: null });
+    src.lists.set(G1, { ok: true, seqs: [], photos: 0, where: null });
+    src.lists.set(MX, { ok: true, seqs: [], photos: 60, where: null });
+    src.failures.set(K1, "expired");
+    src.failures.set(MX, "expired");
+    src.failures.set(`${MX}#2`, "pending");
+    src.failures.set(`${MX}#3`, "unreadable");
+    await fetcher().tick();
+    const jobs = new ThumbJobRepository(db);
+    expect((await jobs.get(id))!.cars).toEqual([
+      { vis: "AB123456", lots: [{ lot_no: 1, site: "kcar", photos: 5 }, { lot_no: 2, site: "glovis", photos: 0 }], total: 5 },
+      { vis: "MX123456", lots: [{ lot_no: 1, site: "kcar", photos: 60 }], total: 60 },
+    ]);
+    const photos = await jobs.photos(id);
+    expect(photos.filter((p) => p.vis === "AB123456").map((p) => [p.idx, p.lot_no, p.seq, p.state])).toEqual(range(1, 5).map((n) => [n, 1, n, "expired"]));
+    expect(photos.filter((p) => p.vis === "MX123456").map((p) => p.seq)).toEqual(range(1, MAX_CAR_PHOTOS));
+    const st = stateOf(id);
+    expect(st).toMatchObject({ state: "done", progress: { photos: 53, done: 53, failed: 53 } });
+    expect(st.vehicles.map((v) => [v.vis, v.shown, v.total, v.capped])).toEqual([["AB123456", 5, 5, false], ["MX123456", 48, 60, true]]);
+    expect(st.vehicles[1]!.photos.slice(0, 3).map((p) => p.state)).toEqual(["expired", "pending", "failed"]);
+    // without the refresh (or X5 not listing the lot) nothing is guessed: the answer's list only
+    const quiet = await job(["KL123456"], { KL123456: [{ lot_key: KO, seqs: [] }] }, { id: "b".repeat(32) });
+    src.lists.set(KO, { ok: true, seqs: [], photos: 7, where: null });
+    await fetcher({ refresh: false }).tick();
+    expect(await jobs.get(quiet)).toMatchObject({ state: "done", photos: 0, cars: [{ vis: "KL123456", lots: [{ lot_no: 1, site: "kolon", photos: 0 }], total: 0 }] });
+    const unlisted = await job(["KL123456"], { KL123456: [{ lot_key: KO, seqs: [] }] }, { id: "c".repeat(32) });
+    src.lists.set(KO, { ok: false, kind: "not_supported" });
+    await fetcher().tick();
+    expect(await jobs.get(unlisted)).toMatchObject({ state: "done", photos: 0 });
+  });
+
+  it("kit 0.12.4 review: the final state file is written before the job is marked done or failed - a write that fails leaves the job open, and the next tick writes it (no photo fetched again)", async () => {
+    const id = await job(["AB123456"], { AB123456: [{ lot_key: K1, seqs: [1, 2, 3] }] });
+    // the bucket refuses the job's state file once the job is done (after the client's own retries)
+    let refuse = true;
+    const real = store();
+    const failing: ObjectStore = {
+      list: (prefix) => real.list(prefix),
+      getText: (name) => real.getText(name),
+      delete: (name) => real.delete(name),
+      putJson: async (name, value, opts) => {
+        if (refuse && name === thumbStateName(id) && (value as { state?: string }).state !== "fetch") throw Object.assign(new Error("bucket down"), { name: "GcsError", status: 503 });
+        return real.putJson(name, value, opts);
+      },
+    };
+    await expect(fetcher({ store: failing, refresh: false, stateEveryMs: 3_600_000 }).tick()).rejects.toThrow("bucket down");
+    const jobs = new ThumbJobRepository(db);
+    // still open in the database: the screen's file says fetch, and the job is taken again
+    expect(await jobs.get(id)).toMatchObject({ state: "fetch", fetched: 3 });
+    expect(stateOf(id)).toMatchObject({ state: "fetch" });
+    expect((await jobs.next())?.job_id).toBe(id);
+    refuse = false;
+    const fetched = src.fetched.length;
+    await fetcher({ store: failing, refresh: false }).tick();
+    expect(src.fetched).toHaveLength(fetched);
+    expect(await jobs.get(id)).toMatchObject({ state: "done" });
+    expect(stateOf(id)).toMatchObject({ state: "done", error: null, progress: { photos: 3, done: 3, failed: 0 } });
+    // the same for a failed job (here its 30 minutes are over): the file first, then the database
+    const late = await job(["KL123456"], { KL123456: [{ lot_key: KO, seqs: [1] }] }, { id: "b".repeat(32), made: -31 });
+    const lateFailing: ObjectStore = { ...failing, putJson: async (name, value, opts) => (name === thumbStateName(late) ? Promise.reject(new Error("bucket down")) : real.putJson(name, value, opts)) };
+    await expect(fetcher({ store: lateFailing }).tick()).rejects.toThrow("bucket down");
+    expect(await jobs.get(late)).toMatchObject({ state: "queued" });
+    await fetcher().tick();
+    expect(await jobs.get(late)).toMatchObject({ state: "failed", error: THUMB_TIMEOUT_TEXT });
+    expect(stateOf(late)).toMatchObject({ state: "failed", error: THUMB_TIMEOUT_TEXT });
   });
 
   it("fetches at most ratePerSecond photos a second (20 by default)", async () => {

@@ -16,12 +16,13 @@
  * A photo is taken only as 200 image/jpeg starting FF D8 FF, at most 600 KB (counted while it streams in). A 404 that is
  * not the not_found shape - and any 404 of /x5/thumbs - is "not_supported": a collector before v7.12.18. Requests share
  * x5Request (client.ts): a network error or 5xx once more, a 401 once more with a fresh token, a 429 waited for 1 s up
- * to three times, CRM_X5_TIMEOUT_SECONDS per attempt. Lot keys, addresses and tokens are never logged or put into a
- * result; there is nothing to log here.
+ * to three times, CRM_X5_TIMEOUT_SECONDS per attempt. "auth" is X5's own 401 only: the VM failing to get its ID token
+ * from the metadata server (X5Error TOKEN - a local hiccup the next photo's request gets past) is "network". Lot keys,
+ * addresses and tokens are never logged or put into a result; there is nothing to log here.
  */
 import type { TokenProvider } from "../cloud/gcs.js";
 import { isLotKey, isPhotoSeq } from "../studio/contract.js";
-import { x5Request, X5Error } from "./client.js";
+import { x5Request } from "./client.js";
 
 export const X5_THUMBS_PATH = "/x5/thumbs";
 export const X5_THUMB_PATH = "/x5/thumb";
@@ -119,8 +120,10 @@ export class HttpThumbSource implements ThumbSource {
         method: "GET",
         headers: { accept },
       });
-    } catch (err) {
-      return err instanceof X5Error && err.kind === "TOKEN" ? "auth" : "network";
+    } catch {
+      // no answer from X5 - a dropped connection, a timeout, or the metadata server not giving the ID token (X5Error
+      // TOKEN): out of reach for now, not X5 refusing this VM (that is its 401, statusKind "auth")
+      return "network";
     }
   }
 

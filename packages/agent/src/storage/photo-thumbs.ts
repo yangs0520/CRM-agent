@@ -96,11 +96,16 @@ export class ThumbJobRepository {
     return rows[0] ? toRow(rows[0]) : null;
   }
 
-  /** The newest job of the same customer, dispatch and cars made at or after `since` that did not fail (reused). */
+  /**
+   * The newest job of the same customer, dispatch and cars made at or after `since` that is queued, being fetched, or
+   * done with every photo ok (reused). A failed job, and a done one with a photo not ok (expired · pending · missing ·
+   * failed · cap - `failed` counts them), are not: asking again fetches again.
+   */
   async findReusable(customerId: string, dispatchId: string | null, key: string, since: string): Promise<ThumbJobRow | null> {
     const { rows } = await this.db.query<Raw>(
       `SELECT ${COLUMNS} FROM crm_thumb_jobs
-        WHERE customer_id = $1 AND dispatch_id IS NOT DISTINCT FROM $2 AND vis_key = $3 AND created_at >= $4 AND state <> 'failed'
+        WHERE customer_id = $1 AND dispatch_id IS NOT DISTINCT FROM $2 AND vis_key = $3 AND created_at >= $4
+          AND (state IN ('queued', 'fetch') OR (state = 'done' AND failed = 0))
         ORDER BY created_at DESC, job_id LIMIT 1`,
       [customerId, dispatchId, key, since],
     );

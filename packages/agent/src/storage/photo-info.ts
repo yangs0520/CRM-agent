@@ -10,7 +10,8 @@
  * request the CRM does not hold is unknown (acked, nothing written). An answer keeps only the VIS the request asked for.
  * The row holds VIS, counts, flags and short tokens only - no photo address, object name, plate number or full VIN.
  * Kit 0.12.4: the answer also keeps each vehicle's thumbs (lot keys and photo numbers - database only, never in a state
- * file) and thumbsSupported; latestThumbs() gives the thumbnail step (STUDIO_THUMBS, cloud/thumbs.ts) what to show.
+ * file), thumbsSupported (true · false · null = unknown) and the collector's error token; latestThumbs() gives the
+ * thumbnail step (STUDIO_THUMBS, cloud/thumbs.ts) what to show.
  */
 import type { PhotosReady, PhotoVehicle, ThumbLot } from "../studio/contract.js";
 import type { Db, Queryable } from "./db.js";
@@ -18,19 +19,24 @@ import type { Db, Queryable } from "./db.js";
 /** Rows are kept this long (the studio service prunes older ones). */
 export const PHOTO_INFO_KEEP_MS = 24 * 3_600_000;
 
-export interface PhotoInfoAnswer extends Omit<PhotosReady, "thumbsSupported"> {
+export interface PhotoInfoAnswer extends Omit<PhotosReady, "thumbsSupported" | "error"> {
   /** photos.ready's envelope time. */
   at: string;
-  /** Kit 0.12.4 (absent in rows answered before it): the collector serves thumbnails. */
-  thumbsSupported?: boolean;
+  /**
+   * Kit 0.12.4 (absent in rows answered before it - read as false): the collector serves thumbnails (true), does not
+   * (false), or the answer cannot tell (null: no vehicle in it, or an error answer).
+   */
+  thumbsSupported?: boolean | null;
+  /** Kit 0.12.4 (absent before it): the collector's error token; null = none. */
+  error?: string | null;
 }
 
 /**
  * What the newest answered request of a customer / dispatch says of one VIS for the thumbnail step: no answer covers it
- * (none), the collector does not serve thumbnails (unsupported), or its lots (empty when the car has none, or the
- * collector had no data for it).
+ * (none), the collector does not serve thumbnails (unsupported), the collector answered with an error (failed, its
+ * token), or its lots (empty when the car has none, or the collector had no data for it).
  */
-export type VisThumbs = { kind: "none" } | { kind: "unsupported" } | { kind: "lots"; lots: ThumbLot[]; request_id: string };
+export type VisThumbs = { kind: "none" } | { kind: "unsupported" } | { kind: "failed"; error: string } | { kind: "lots"; lots: ThumbLot[]; request_id: string };
 
 export interface PhotoInfoRow {
   request_id: string;
@@ -101,7 +107,8 @@ export class PhotoInfoRepository {
         at,
         vehicles: ready.vehicles.filter((v: PhotoVehicle) => asked.has(v.stockId)).map((v) => ({ ...v })),
         missing: ready.missing.filter((v) => asked.has(v)),
-        thumbsSupported: ready.thumbsSupported === true,
+        thumbsSupported: ready.thumbsSupported === true ? true : ready.thumbsSupported === false ? false : null,
+        error: ready.error ?? null,
       };
       if (row.answer && Date.parse(row.answer.at) >= Date.parse(at)) return "duplicate";
       await tx.query("UPDATE crm_photo_info SET answer = $2::jsonb, answered_at = coalesce(answered_at, $3), sent_at = coalesce(sent_at, $3), send_error = NULL WHERE request_id = $1", [
@@ -134,7 +141,9 @@ export class PhotoInfoRepository {
     for (const v of vis) {
       const row = rows.map(toRow).find((r) => r.vis.includes(v));
       if (!row?.answer) out.set(v, { kind: "none" });
-      else if (row.answer.thumbsSupported !== true) out.set(v, { kind: "unsupported" });
+      else if (row.answer.error) out.set(v, { kind: "failed", error: row.answer.error });
+      // false, or absent (an answer stored before kit 0.12.4); null (no vehicle came - the VIS missing) goes on as lots
+      else if (row.answer.thumbsSupported === false || row.answer.thumbsSupported === undefined) out.set(v, { kind: "unsupported" });
       else {
         const car = row.answer.vehicles.find((x) => x.stockId === v);
         out.set(v, { kind: "lots", lots: (car?.thumbs ?? []).map((t) => ({ lot_key: t.lot_key, seqs: [...t.seqs] })), request_id: row.request_id });

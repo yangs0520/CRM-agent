@@ -255,7 +255,7 @@ describe("contract g9-studio/1", () => {
       ok: true,
       type: "photos.ready",
       env: { kind: "g9-studio/1", type: "photos.ready", requestId: id, siteId: "g9-promo", from: "aaa", at: expect.any(String) },
-      photos: { vehicles: [{ ...V(), thumbs: null }], missing: ["ZZ999999"], thumbsSupported: false },
+      photos: { vehicles: [{ ...V(), thumbs: null }], missing: ["ZZ999999"], thumbsSupported: false, error: null },
     });
     // a KOLON car, a car with no lot data of its own (site unknown, no auction, only G9's photos) and the payload object
     const kolon = V({ stockId: "KL123456", site: "kolon", auction: { sourcePhotos: 10, extracted: false, extractedPhotos: 0, extractedOn: null } });
@@ -342,7 +342,7 @@ describe("contract g9-studio/1", () => {
     const K = (n: number) => `kcar|E1001|V1|1|${String(n).padStart(4, "0")}`;
     // a K Car, an 오토벨 and a KOLON lot (KOLON included since the collector's v7.12.18)
     const lots = [{ lot_key: K(1), seqs: [1, 2, 3] }, { lot_key: "glovis|E1135|01|A|0101", seqs: [5] }, { lot_key: "kolon|R1396|01|A|0001", seqs: [] }];
-    expect(parse([V({ thumbs: lots })])).toEqual({ vehicles: [{ ...V(), thumbs: lots }], missing: [], thumbsSupported: true });
+    expect(parse([V({ thumbs: lots })])).toEqual({ vehicles: [{ ...V(), thumbs: lots }], missing: [], thumbsSupported: true, error: null });
     // no thumbs key (or null): null, and the collector does not serve them; one car with [] is enough to say it does
     expect(parse([V()])).toMatchObject({ vehicles: [{ thumbs: null }], thumbsSupported: false });
     expect(parse([V({ thumbs: null })])).toMatchObject({ vehicles: [{ thumbs: null }], thumbsSupported: false });
@@ -380,6 +380,61 @@ describe("contract g9-studio/1", () => {
     expect([K(1), "glovis|E|V|L|1", "kolon|R|0|A|1", "KCAR|E|V|L|1", "lotte|E|V|L|1"].map(siteOfLotKey)).toEqual(["kcar", "glovis", "kolon", "kcar", null]);
     expect([K(1), "kcar|E1|V1|1", `${"k".repeat(80)}|E|V|L|1`, `${"k".repeat(81)}|E|V|L|1`, "glovis|E1130|분당|B|0042", "kcar|E 1|V|L|1", `kcar|${"E".repeat(80)}|${"V".repeat(80)}|1|1`].map(isLotKey)).toEqual([true, false, true, false, true, false, true]);
     expect(isLotKey(`${"a".repeat(80)}|${"b".repeat(80)}|${"c".repeat(40)}|1|1`)).toBe(false); // over 200 in all
+  });
+
+  it("kit 0.12.4 review: a lot key with an empty venue or lane (the collector's auc.auction_lot DEFAULT '' - an 오토벨 lot without a lane badge) is the contract's shape: kept in photos.ready, sent in photos.extract, read in photos.extracted; the source, event and entry stay 1-80", () => {
+    const id = newRequestId();
+    // real shapes: 오토벨 without a '레인 X' badge, the collector's own X5 test key, KOLON without venue and lane
+    const GL = "glovis|1136|1100||0101";
+    const KC = "kcar|X5T1136|ANSEONG||7";
+    const KO = "kolon|E1|||3";
+    expect([GL, KC, KO].map(isLotKey)).toEqual([true, true, true]);
+    // still refused: an empty source, event or entry, four or six parts, a space, "/", a VIN-like run, over 200
+    for (const bad of ["|1136|1100||0101", "glovis||1100||0101", "glovis|1136|1100||", "glovis|1136||0101", "glovis|1136|1100|||0101", "glovis|1136|1 00||0101", "glovis|1136|11/0||0101", `glovis|1136|${FULL_VIN}||0101`, `${"g".repeat(80)}|${"e".repeat(80)}|${"v".repeat(38)}||1`]) {
+      expect(isLotKey(bad), bad).toBe(false);
+    }
+    const ready = parseCrmInbound(msg("photos.ready", event("photos.ready", id, { vehicles: [{ stockId: "AB123456", site: "glovis", lots: 3, thumbs: [{ lot_key: GL, seqs: [1, 2] }, { lot_key: KC, seqs: [] }, { lot_key: KO, seqs: [4] }] }], missing: [] }), { correlationId: id, appId: "aaa" }));
+    expect(ready).toMatchObject({ ok: true, photos: { vehicles: [{ thumbs: [{ lot_key: GL, seqs: [1, 2] }, { lot_key: KC, seqs: [] }, { lot_key: KO, seqs: [4] }] }], thumbsSupported: true } });
+    const draft = newRequestId();
+    expect(JSON.parse(photosExtractBody(id, draft, [{ stockId: "AB123456", lot_key: GL, seqs: [2, 1] }], new Date("2026-10-19T05:00:00Z")).toString("utf8")).vehicles).toEqual([{ stockId: "AB123456", lot_key: GL, seqs: [2, 1] }]);
+    const done = parseCrmInbound(msg("photos.extracted", event("photos.extracted", id, { vehicles: [{ stockId: "AB123456", lot_key: GL, total: 30, extracted: 2, failed: 0, seqs: [2, 1] }], missing: [] }), { correlationId: id, appId: "aaa" }));
+    expect(done).toMatchObject({ ok: true, extracted: { vehicles: [{ stockId: "AB123456", lotKey: GL, total: 30, extracted: 2, failed: 0, seqs: [2, 1] }] } });
+  });
+
+  it("kit 0.12.4 review: photos.ready says the collector serves thumbnails only when some vehicle carries thumbs; vehicles none of which carry it = a collector before v7.12.18; no vehicle at all or an error answer = not known (null) - its error token kept", () => {
+    const id = newRequestId();
+    const V = (o: Record<string, unknown> = {}) => ({ stockId: "AB123456", site: "kcar", lots: 2, auction: null, g9: null, usable: null, excluded: null, ...o });
+    const parse = (payload: Record<string, unknown>) => {
+      const r = parseCrmInbound(msg("photos.ready", event("photos.ready", id, payload), { correlationId: id, appId: "aaa" }));
+      if (!r.ok || r.type !== "photos.ready") throw new Error(r.ok ? r.type : r.why);
+      return r.photos;
+    };
+    expect(parse({ vehicles: [V({ thumbs: [] })], missing: [] })).toMatchObject({ thumbsSupported: true, error: null });
+    expect(parse({ vehicles: [V()], missing: [] })).toMatchObject({ thumbsSupported: false, error: null });
+    // every VIS missing (G9 stock with no auction record): nothing says the collector is old
+    expect(parse({ vehicles: [], missing: ["AB123456", "KL123456"] })).toEqual({ vehicles: [], missing: ["AB123456", "KL123456"], thumbsSupported: null, error: null });
+    // the collector's error answers (bad-ref · internal · too-large - vehicles left out): null, with the token
+    for (const e of ["bad-ref", "internal", "too-large"]) expect(parse({ vehicles: [], missing: [], error: e })).toEqual({ vehicles: [], missing: [], thumbsSupported: null, error: e });
+    // an error token is a short token; anything else is kept as "other"
+    expect(parse({ vehicles: [], error: "could not list photos/2026-10-19/" })).toMatchObject({ thumbsSupported: null, error: "other" });
+    expect(parse({ vehicles: [], error: `vin-${FULL_VIN}` })).toMatchObject({ error: "other" });
+    expect(parse({ vehicles: [], error: 3 })).toMatchObject({ error: "other" });
+  });
+
+  it("kit 0.12.4 review: photos.extract takes a car without photo numbers (seqs null) - every photo of its lot, seqs left out of the body and not counted in the 300", () => {
+    const id = newRequestId();
+    const draft = newRequestId();
+    const at = new Date("2026-10-19T05:00:00Z");
+    const body = JSON.parse(photosExtractBody(id, draft, [{ stockId: "AB123456", lot_key: "kcar|E1001|V1|1|0001", seqs: [3, 1] }, { stockId: "KL123456", lot_key: "glovis|1136|1100||0101", seqs: null }], at).toString("utf8"));
+    expect(body.vehicles).toEqual([{ stockId: "AB123456", lot_key: "kcar|E1001|V1|1|0001", seqs: [3, 1] }, { stockId: "KL123456", lot_key: "glovis|1136|1100||0101" }]);
+    expect(body.draftRequestId).toBe(draft);
+    // a pick of cars all without numbers is a pick too; 12 cars of 24 + 12 whole lots stay under 300
+    expect(() => photosExtractBody(id, draft, [{ stockId: "AB123456", lot_key: "kcar|E1001|V1|1|0001", seqs: null }], at)).not.toThrow();
+    const cars = Array.from({ length: 24 }, (_, i) => ({ stockId: `PA${String(i).padStart(6, "0")}`, lot_key: "kcar|E1001|V1|1|0001", seqs: i < 12 ? Array.from({ length: 24 }, (_, j) => j + 1) : null }));
+    expect(() => photosExtractBody(id, draft, cars, at)).not.toThrow();
+    // still checked: the lot key of a whole-lot car, and an empty list is not "all"
+    expect(() => photosExtractBody(id, draft, [{ stockId: "AB123456", lot_key: "kcar|E1", seqs: null }], at)).toThrow(RangeError);
+    expect(() => photosExtractBody(id, draft, [{ stockId: "AB123456", lot_key: "kcar|E1001|V1|1|0001", seqs: [] }], at)).toThrow(RangeError);
   });
 
   it("kit 0.12.4: photos.extract - 1-50 cars, each with its lot and 1-24 photo numbers in page order (300 in all), and the page's draft request id; nothing else", () => {
