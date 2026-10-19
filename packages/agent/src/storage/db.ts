@@ -43,8 +43,31 @@ export function pgDb(connectionString: string, opts: { max?: number } = {}): Db 
         client.release();
       }
     },
-    close: () => pool.end(),
+    close: () => endPool(pool),
   };
+}
+
+/**
+ * pool.end() resolves once every client was handed to end(), not once its socket closed. An idle client the server
+ * drops in between (its stop, a restart) still carries the pool's idle listener, which re-emits the error as the
+ * pool's 'error' - with no listener that throws out of the socket. While closing, that error is expected and dropped,
+ * and close waits (5 s at most) until each client's end came back.
+ */
+async function endPool(pool: pg.Pool): Promise<void> {
+  pool.on("error", () => {});
+  let left = pool.totalCount;
+  let done = (): void => {};
+  const ended = new Promise<void>((resolve) => {
+    done = resolve;
+    if (left <= 0) resolve();
+  });
+  pool.on("remove", () => {
+    if (--left <= 0) done();
+  });
+  await pool.end();
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([ended, new Promise<void>((resolve) => (timer = setTimeout(resolve, 5_000).unref()))]);
+  clearTimeout(timer);
 }
 
 /** The slice of PGlite this adapter uses (PGlite stays a dev dependency). */
