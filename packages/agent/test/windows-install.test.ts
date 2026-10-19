@@ -543,7 +543,7 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     expect(manual11.status).toBe(0);
     expect(hasStep(manual11.out) && has(NEW_STEPS, manual11.out) && has(WEB_STEP_011, manual11.out) && !has(STEPS_012, manual11.out)).toBe(true);
     expect(manual11.out.indexOf("7. 웹 게시 인계")).toBeGreaterThan(manual11.out.indexOf("6. (선택) Telegram 회사 계정"));
-    const manual12 = m.run(["-Kit", stubKit(m.pc, "0.12.3")]);
+    const manual12 = m.run(["-Kit", stubKit(m.pc, "0.12.4")]);
     expect(manual12.status).toBe(0);
     expect(hasStep(manual12.out) && has(NEW_STEPS, manual12.out) && has(STEPS_012, manual12.out) && has(SCREEN_0124, manual12.out) && !has(SCREEN_0123, manual12.out) && !has(SCREEN_0122, manual12.out) && !has(SCREEN_0120, manual12.out) && !has(WEB_STEP_011, manual12.out)).toBe(true);
   });
