@@ -4650,14 +4650,23 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       gcs.put(`state/thumbs/${JOB_B}.json`, thumbJobFile(JOB_B, [], { state: "failed", error: `시간 초과 — 대화 상자를 다시 여세요 ${xss}` }));
       doneWith(t2, `state/thumbs/${JOB_B}.json`);
       await expect.poll(() => status(cars[11]!).textContent(), { timeout: 10_000 }).toBe(`썸네일을 받지 못했습니다 — 시간 초과 — 대화 상자를 다시 여세요 ${xss}`);
-      // three more, refused (the refused car alone, from its own button): then a sixth in the same dialog is not sent
+      // three more, refused (the refused car alone, from its own button): then a sixth in the same dialog is not sent - the
+      // car asked again is open, so its [썸네일 ▴] closes it first and asks nothing (review E7)
       for (let i = 3; i <= 5; i += 1) {
+        if (i > 3) {
+          expect(await thumbBtn(dlg, cars[0]!).textContent()).toBe("썸네일 ▴");
+          await thumbBtn(dlg, cars[0]!).click();
+          expect(await thumbBtn(dlg, cars[0]!).textContent()).toBe("썸네일 ▾");
+          expect(kindReqs("STUDIO_THUMBS")).toHaveLength(i - 1);
+        }
         await thumbBtn(dlg, cars[0]!).click();
         await expect.poll(() => kindReqs("STUDIO_THUMBS").length, { timeout: 5000 }).toBe(i);
         expect(kindReqs("STUDIO_THUMBS")[i - 1]!.vis).toEqual([cars[0]]);
         answer(kindReqs("STUDIO_THUMBS")[i - 1]!, false, `거절 ${i}`);
         await expect.poll(() => status(cars[0]!).textContent(), { timeout: 5000 }).toBe(`실패: 거절 ${i}`);
       }
+      await thumbBtn(dlg, cars[0]!).click();
+      expect(await thumbBtn(dlg, cars[0]!).textContent()).toBe("썸네일 ▾");
       await thumbBtn(dlg, cars[0]!).click();
       expect(await status(cars[0]!).textContent()).toBe("썸네일 요청은 대화 상자를 한 번 열 때 5번까지입니다 — 대화 상자를 다시 여세요");
       await page.waitForTimeout(300);
@@ -4872,6 +4881,140 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await dlg.locator('button[data-act="studio-save"]').click();
       await page.locator('article[data-dispatch="dsp-0001"] .status.wait', { hasText: "사진 페이지 요청" }).waitFor();
       expect(lastReq()).toMatchObject({ kind: "STUDIO_REQUEST", customer_id: "cus-1", dispatch_id: "dsp-0001", vis: ["PA000001", "PB000002", "PC000003", "PD000004"], picks_request: p1.id });
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.12.4 review E6 · E7: past D+2 a newest lot an earlier pick extracted only some of shows all its photos - the extracted ones, the rest 만료 - with how many are gone and [원본 받기]; the reason for that button only where it is (older lots only: '최근 출품 사진 없음', a failed newest lot: ask again); once pressed the car's save line says how the save goes; the open car's [썸네일 ▴] only closes it - a closed car asks again only when its newest lot is pending or failed or it has no photo row, never for photos past their keeping or with picks", async () => {
+    const st = kit012State();
+    const offer = st.approvals.pending.find((p) => p.dispatch_id === "dsp-0001")!;
+    const first = offer.items[0]!;
+    const cars = ["RA000001", "RB000002", "RC000003", "RD000004", "RE000005"];
+    offer.items = cars.map((vis, i) => ({ ...first, no: i + 1, vis, house: `K Car · 1004회 · ${4001 + i}` }));
+    seed(gcs, { ...st, photo_info: photoInfoFile([], true, FIXTURE_NOW, null, THUMBS_ON), photo_picks: photoPicksFile() });
+    const { page, problems } = await open(390);
+    try {
+      await page.locator('article[data-dispatch="dsp-0001"] button[data-act="studio"]').click();
+      const dlg = photoDialog(page);
+      await expect.poll(() => kindReqs("STUDIO_PHOTOS").length, { timeout: 5000 }).toBe(1);
+      const r1 = kindReqs("STUDIO_PHOTOS")[0]!;
+      const pastKeeping = { lots: [{ site: "kcar" as const, photos: 0 }] };
+      gcs.put("state/photo_info.json", photoInfoFile([photoAnswered(r1, [
+        // an earlier customer's page extracted 5 of the newest lot's 30 photos
+        photoVehicle("RA000001", { ...pastKeeping, auction: { sourcePhotos: 30, extracted: true, extractedPhotos: 5, extractedOn: "2026-10-11" } }),
+        photoVehicle("RB000002", { lots: [{ site: "kcar", photos: 0 }, { site: "kcar", photos: 0 }] }),
+        photoVehicle("RC000003", { lots: [{ site: "kcar", photos: 0 }, { site: "kcar", photos: 0 }] }),
+        photoVehicle("RD000004", { site: "glovis", lots: [{ site: "glovis", photos: 0 }], auction: { sourcePhotos: 18, extracted: false, extractedPhotos: 0, extractedOn: null } }),
+        photoVehicle("RE000005", pastKeeping),
+      ], [], { thumbs_supported: true })], true, FIXTURE_NOW, null, THUMBS_ON));
+      answer(r1);
+      await thumbBtn(dlg, "RD000004").waitFor({ timeout: 8000 });
+      await thumbBtn(dlg, "RD000004").click();
+      await expect.poll(() => kindReqs("STUDIO_THUMBS").length, { timeout: 5000 }).toBe(1);
+      const t1 = kindReqs("STUDIO_THUMBS")[0]!;
+      expect(t1.vis).toEqual(["RD000004", "RA000001", "RB000002", "RC000003", "RE000005"]);
+      const extracted = [3, 7, 11, 15, 19];
+      const gone = (idx: number[], state: ThumbPhotoState = "expired"): Record<number, ThumbPhotoState> => Object.fromEntries(idx.map((i) => [i, state]));
+      // the VM (review E1): all of QA's newest lot - X5 serves the extracted five, the rest past their keeping
+      const qa = jobVehicle("RA000001", [{ site: "kcar", idx: range(1, 30) }], { states: gone(range(1, 30).filter((i) => !extracted.includes(i))) });
+      // none of the newest lot at the collector, the older lot past its keeping
+      const qb = jobVehicle("RB000002", [{ site: "kcar", idx: [] }, { site: "kcar", idx: [1, 2] }], { states: gone([1, 2]) });
+      // the newest lot could not be read, the older one past its keeping
+      const qc = jobVehicle("RC000003", [{ site: "kcar", idx: [1, 2] }, { site: "kcar", idx: [3, 4] }], { states: { ...gone([1, 2], "failed"), ...gone([3, 4]) } });
+      const qd = jobVehicle("RD000004", [{ site: "glovis", idx: [1, 2, 3] }], { states: gone([1, 2, 3]) });
+      // no photo row planned for the car
+      const qe = jobVehicle("RE000005", []);
+      gcs.put(`state/thumbs/${JOB_A}.json`, thumbJobFile(JOB_A, [qa, qb, qc, qd, qe]));
+      for (const v of [qa, qb, qc, qd]) putPacks(gcs, JOB_A, v);
+      doneWith(t1, `state/thumbs/${JOB_A}.json`);
+      const why = (vis: string) => dlg.locator(`[data-thumb-why="${vis}"]`);
+      const allBtn = (vis: string) => dlg.locator(`[data-thumbs="${vis}"] button[data-act="pick-all"]`);
+      await expect.poll(() => why("RD000004").textContent(), { timeout: 10_000 }).toBe(THUMB_EXPIRED);
+      expect(await allBtn("RD000004").isVisible()).toBe(true);
+      // E6: a newest lot partly past its keeping - [원본 받기] with how many are gone, the lot's whole count
+      expect(await why("RA000001").textContent()).toBe("보관 기간이 지난 사진 25장 — [원본 받기]로 받을 수 있습니다");
+      expect(await allBtn("RA000001").isVisible()).toBe(true);
+      expect(await dlg.locator('[data-thumb-status="RA000001"]').textContent()).toBe("썸네일 5장");
+      // the reason for [원본 받기] only where it is: older lots only, a newest lot not read, no photo row
+      expect(await why("RB000002").textContent()).toBe("최근 출품 사진 없음 — 이전 회차는 보기만");
+      expect(await why("RC000003").textContent()).toBe("썸네일을 읽지 못했습니다 — [썸네일 ▾]를 다시 누르세요");
+      expect(await why("RE000005").textContent()).toBe(THUMB_NONE);
+      for (const vis of ["RB000002", "RC000003", "RE000005"]) expect(await allBtn(vis).isHidden()).toBe(true);
+      for (const vis of cars) if (await allBtn(vis).isHidden()) expect(await why(vis).textContent()).not.toContain("[원본 받기]");
+
+      // E7: the open car's [썸네일 ▴] only closes it - its photos are all past their keeping: opened again, never asked again
+      expect(await thumbBtn(dlg, "RD000004").textContent()).toBe("썸네일 ▴");
+      await thumbBtn(dlg, "RD000004").click();
+      expect(await thumbBtn(dlg, "RD000004").textContent()).toBe("썸네일 ▾");
+      expect(await grid(dlg, "RD000004").isHidden()).toBe(true);
+      await thumbBtn(dlg, "RD000004").click();
+      expect(await thumbBtn(dlg, "RD000004").textContent()).toBe("썸네일 ▴");
+      expect(await grid(dlg, "RD000004").isVisible()).toBe(true);
+      await page.waitForTimeout(300);
+      expect(kindReqs("STUDIO_THUMBS")).toHaveLength(1);
+      // QA opens (QD closes): every photo of the newest lot, the extracted five shown and picked, the others 만료
+      await thumbBtn(dlg, "RA000001").click();
+      await expect.poll(() => imgs(dlg, "RA000001"), { timeout: 10_000 }).toBe(5);
+      expect(await grid(dlg, "RA000001").locator(".thumb-lot-head").allTextContents()).toEqual(["출품 1 · K Car · 30장"]);
+      expect(await tile(dlg, "RA000001", 1).textContent()).toBe("만료");
+      for (const i of [7, 3, 1]) await tile(dlg, "RA000001", i).click();
+      expect(await picked(dlg, "RA000001")).toEqual({ order: [7, 3], cover: [7] });
+      // closed and opened again: no new job, the picks kept
+      await thumbBtn(dlg, "RA000001").click();
+      expect(await grid(dlg, "RA000001").isHidden()).toBe(true);
+      await thumbBtn(dlg, "RA000001").click();
+      await expect.poll(() => imgs(dlg, "RA000001"), { timeout: 10_000 }).toBe(5);
+      expect(await picked(dlg, "RA000001")).toEqual({ order: [7, 3], cover: [7] });
+      // a closed car whose newest lot failed asks again (alone); once that job is done the open car's ▴ closes it, ▾ asks again
+      await thumbBtn(dlg, "RC000003").click();
+      await expect.poll(() => kindReqs("STUDIO_THUMBS").length, { timeout: 5000 }).toBe(2);
+      const t2 = kindReqs("STUDIO_THUMBS")[1]!;
+      expect(t2.vis).toEqual(["RC000003"]);
+      gcs.put(`state/thumbs/${JOB_B}.json`, thumbJobFile(JOB_B, [qc]));
+      putPacks(gcs, JOB_B, qc);
+      doneWith(t2, `state/thumbs/${JOB_B}.json`);
+      await expect.poll(() => why("RC000003").textContent(), { timeout: 10_000 }).toBe("썸네일을 읽지 못했습니다 — [썸네일 ▾]를 다시 누르세요");
+      expect(await thumbBtn(dlg, "RC000003").textContent()).toBe("썸네일 ▴");
+      await thumbBtn(dlg, "RC000003").click();
+      expect(await thumbBtn(dlg, "RC000003").textContent()).toBe("썸네일 ▾");
+      await page.waitForTimeout(300);
+      expect(kindReqs("STUDIO_THUMBS")).toHaveLength(2);
+      await thumbBtn(dlg, "RC000003").click();
+      await expect.poll(() => kindReqs("STUDIO_THUMBS").length, { timeout: 5000 }).toBe(3);
+      expect(kindReqs("STUDIO_THUMBS")[2]!.vis).toEqual(["RC000003"]);
+      // a car with no photo row asks again; one with older lots only opens and asks nothing
+      await thumbBtn(dlg, "RE000005").click();
+      await expect.poll(() => kindReqs("STUDIO_THUMBS").length, { timeout: 5000 }).toBe(4);
+      expect(kindReqs("STUDIO_THUMBS")[3]!.vis).toEqual(["RE000005"]);
+      await thumbBtn(dlg, "RB000002").click();
+      expect(await thumbBtn(dlg, "RB000002").textContent()).toBe("썸네일 ▴");
+      expect(await grid(dlg, "RB000002").locator(".thumb-lot-head").allTextContents()).toEqual(["출품 2 · K Car · 2장 · 이전 회차 — 보기만"]);
+      await page.waitForTimeout(300);
+      expect(kindReqs("STUDIO_THUMBS")).toHaveLength(4);
+
+      // E6: [원본 받기] on QA (its picks give way) - the advice goes, the car's save line says how the save goes
+      await allBtn("RA000001").click();
+      await expect.poll(() => kindReqs("STUDIO_PICKS").length, { timeout: 5000 }).toBe(1);
+      const p1 = kindReqs("STUDIO_PICKS")[0]!;
+      expect(p1.picks).toEqual([{ vis: "RA000001", job: JOB_A, all: true }]);
+      expect(await allBtn("RA000001").isHidden()).toBe(true);
+      expect(await why("RA000001").isHidden()).toBe(true);
+      expect(await dlg.locator('[data-pick-count="RA000001"]').textContent()).toBe("원본 전부 (출품 1)");
+      const line = dlg.locator('[data-pick-line="RA000001"]');
+      expect(await line.textContent()).toMatch(/^원본 받기 — (저장 요청 보내는 중…|VM 처리 대기 — 고른 사진 저장)$/u);
+      answer(p1);
+      gcs.put("state/photo_picks.json", photoPicksFile([pickEntry(p1, { answered_at: null })]));
+      await expect.poll(() => line.textContent(), { timeout: 10_000 }).toMatch(/^원본 받기 — 저장 중 \(\d+초\)$/u);
+      expect(await line.getAttribute("class")).toBe("pick-line");
+      gcs.put("state/photo_picks.json", photoPicksFile([pickEntry(p1, { vehicles: [{ vis: "RA000001", job: JOB_A, idx: [], all: true, picked: null, total: 30, extracted: 30, failed: 0 }] })]));
+      await expect.poll(() => line.textContent(), { timeout: 10_000 }).toBe("저장됨 — 원본 추출 30/30장");
+      expect(await why("RA000001").isHidden()).toBe(true);
+      // the other car past its keeping still offers it, with its advice
+      expect(await why("RD000004").textContent()).toBe(THUMB_EXPIRED);
+      expect(await dialogSafe(page)).toEqual({ xss: null, tags: 0, imgs: true });
+      expect(await noHorizontalScroll(page)).toBe(true);
       expect(problems).toEqual([]);
     } finally {
       await page.close();
