@@ -57,8 +57,9 @@
 #   web-sync                   웹 게시 인계 한 번(게시 받아 오기 → 발송 계획 → 결과 알리기) — 건수만 출력
 #   studio                     웹 시안 목록(요청 번호 · 상태 · 사유 · 사진 폴더/재고번호 · 미리보기/운영 주소) — DB 만 읽음
 #   studio pages [on|off]      고객 사진 페이지(화면의 [사진 페이지 요청] · 관리 화면의 고객 시안 승인) 켬 · 끔
-#                              (studio-pages.env) — 없으면 지금 상태. 기본은 꺼짐: 지금 STUDIO 는 공개 홍보 사이트 하나에
-#                              배포(덮어쓰기 · 자동 게시) · 경매장 사진 없음 — on 은 그 한계 네 가지를 보여 주고 yes 를 받음
+#                              (studio-pages.env) — 없으면 지금 상태. 기본은 꺼짐: STUDIO 0.3.0 · 웹 설치 키트 0.1.10 ·
+#                              수집기 새 판 설치 전에는 공개 홍보 사이트에 배포(덮어쓰기 · 자동 게시) — on 은 확인할 것을
+#                              보여 주고 yes 를 받음. 사진 정보 확인(키트 0.12.3)은 꺼져 있어도 됨
 #   studio-sync                웹 시안 한 번(MQ /studio 연결 · crm.studio 에 쌓인 알림 받기 · 못 보낸 요청 다시 보내기) — 건수만
 #                              (요청: 화면의 [사진 페이지 요청] 또는 관리 화면 '웹 시안' · 승인: 관리 화면 '웹 시안'에서만 —
 #                              승인키는 웹 함수로 한 번만 가고 MQ · 파일 · 로그에 남지 않음)
@@ -244,13 +245,13 @@ env_value() { [ -r "$1" ] && sed -n "s/^$2=//p" "$1" | head -1 || true; }
 # [STUDIO] from the studio service's status file (MQ /studio state and the web drafts - STUDIO pages - by status, counts
 # only; rewritten every 30 s, so older than 10 minutes = the service stopped writing it). Strings from the file are
 # printed without control characters. The first line ends with the customer pages switch (studio pages - kit 0.12.0);
-# while it is off, a line says why and how it comes on.
+# while it is off, a line says why and how it comes on (kit 0.12.3: the installs it waits for).
 studio_status() {
   local p
   p=" · 고객 사진 페이지 $(studio_pages_label)"
   studio_mq_status "$p"
   if ! studio_pages_on; then
-    echo "  고객 사진 페이지 꺼짐 — 지금 STUDIO 는 공개 홍보 사이트를 덮어쓰고 자동 게시됨 · 경매장 사진 없음: 화면의 [사진 페이지 요청]은 VM 이 거절, 관리 화면에서 고객 시안은 승인 안 함 (STUDIO 쪽 변경 뒤 sudo g9crm studio pages on)"
+    echo "  고객 사진 페이지 꺼짐 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 설치 전에는 공개 홍보 사이트를 덮어쓰고 자동 게시됨: 화면의 [사진 페이지 요청]은 사진 정보 확인까지만(요청은 VM 이 거절), 관리 화면에서 고객 시안은 승인 안 함 (설치 뒤 sudo g9crm studio pages on)"
   fi
 }
 studio_mq_status() {  # studio_mq_status <suffix of the [STUDIO] line>
@@ -296,9 +297,10 @@ studio_pages_write() {
 }
 
 # studio pages [on|off] (kit 0.12.0): customer photo pages - the screen's [사진 페이지 요청] (STUDIO_REQUEST) and the admin
-# screen's approval of a draft requested for a customer. Off by default: today's STUDIO contract g9-studio/1 has one
-# target, the public promo site; on shows its four limits and takes a typed yes. Both restart the bridge and the admin
-# screen (the two that read it). Pages already released keep their link checks either way.
+# screen's approval of a draft requested for a customer. Off by default (kit 0.12.3, owner 2026-10-19): until STUDIO
+# 0.3.0, the web install kit 0.1.10 and the collector's new release are installed a customer's page goes to the public
+# promo site; on shows what to check and takes a typed yes. Both restart the bridge and the admin screen (the two that
+# read it). Pages already released keep their link checks either way; the photo info step (STUDIO_PHOTOS) works off.
 studio_pages() {
   local v yes
   case "$#:${1:-}" in
@@ -306,14 +308,14 @@ studio_pages() {
       v="$(studio_pages_value)"
       echo "고객 사진 페이지: $(studio_pages_label) (STUDIO_CUSTOMER_PAGES=${v//[[:cntrl:]]/?} — $ETC_DIR/studio-pages.env)"
       if studio_pages_on; then echo "끄기: sudo g9crm studio pages off"
-      else echo "꺼져 있으면 화면의 [사진 페이지 요청]을 VM 이 거절하고 관리 화면 '웹 시안'에서 고객에게 요청된 시안은 승인하지 않습니다 — 켜기: sudo g9crm studio pages on (STUDIO 쪽 변경 뒤)"; fi ;;
+      else echo "꺼져 있으면 화면의 [사진 페이지 요청]은 사진 정보 확인까지만 되고 요청은 VM 이 거절하며, 관리 화면 '웹 시안'에서 고객에게 요청된 시안은 승인하지 않습니다 — 켜기: sudo g9crm studio pages on (STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 설치 뒤)"; fi ;;
     1:on)
-      echo "고객 사진 페이지를 켜기 전에 — 지금 STUDIO(계약 g9-studio/1)의 한계 네 가지:"
-      echo "  1. 배포 대상이 공개 홍보 사이트(g9-promo) 하나뿐입니다 — 고객 페이지를 승인하면 공개 홍보 사이트의 재고 부분이 그 고객의 차량으로 바뀝니다"
-      echo "  2. 승인하면 웹 설정에서 켜 둔 채널(Facebook · Instagram)에 바로 자동 게시됩니다 (WhatsApp 게시는 CRM 이 광고로 보내지 않음)"
-      echo "  3. 사진 페이지 주소는 모두 사이트 첫 주소 하나입니다 — 새 배포가 앞서 고객에게 보낸 링크의 내용을 바꾸고, 앞서 배포한 페이지의 링크는 더 보낼 수 없습니다(한 번에 한 고객)"
-      echo "  4. VIS 로 요청한 페이지에는 경매장 사진(K Car · 오토벨)이 없습니다 — G9 가 직접 찍어 승인한 사진만 들어가고, 사진이 없는 페이지는 보낼 수 없습니다"
-      echo "STUDIO 쪽이 바뀌었거나 위 한계를 알고 쓰려면 yes 를 입력하세요"
+      echo "고객 사진 페이지를 켜기 전에 — 먼저 설치되어 있어야 하는 것: STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판(2026-10-19 결정)"
+      echo "  1. 그 전에 켜면 고객 페이지가 공개 홍보 사이트(g9-promo)에 배포됩니다 — 승인하면 공개 홍보 사이트의 재고 부분이 그 고객의 차량으로 바뀝니다"
+      echo "  2. 그 전에는 승인하면 웹 설정에서 켜 둔 채널(Facebook · Instagram)에 바로 자동 게시됩니다 (WhatsApp 게시는 CRM 이 광고로 보내지 않음)"
+      echo "  3. 그 전에는 사진 페이지 주소가 모두 사이트 첫 주소 하나입니다 — 새 배포가 앞서 고객에게 보낸 링크의 내용을 바꾸고, 앞서 배포한 페이지의 링크는 더 보낼 수 없습니다(한 번에 한 고객)"
+      echo "  4. 사진: 설치 뒤에는 경매장 사진(K Car · 오토벨 · KOLON — 수집기에서 [사진 추출]한 차량)과 G9 가 찍은 사진이 들어가고 승인자가 번호판 · VIN 라벨을 확인합니다(가림은 선택). 그 전에는 G9 가 직접 찍은 사진만 — 사진이 없는 페이지는 보낼 수 없습니다"
+      echo "셋이 설치되었거나 그 전의 한계를 알고 쓰려면 yes 를 입력하세요"
       yes=""; read -r -p "> " yes || true
       if [ "$yes" != yes ]; then echo "그만뒀습니다 — 바꾼 것 없음 (고객 사진 페이지 $(studio_pages_label))"; exit 2; fi
       studio_pages_write true
@@ -321,7 +323,7 @@ studio_pages() {
       restart_enabled g9-crm-sync g9-crm-admin ;;
     1:off)
       studio_pages_write false
-      echo "고객 사진 페이지를 껐습니다(STUDIO_CUSTOMER_PAGES=false) — 화면의 [사진 페이지 요청]은 VM 이 거절하고, 관리 화면 '웹 시안'에서 고객에게 요청된 시안은 승인하지 않습니다. 이미 배포한 페이지의 링크(T11)는 지금처럼 검사를 거쳐 보낼 수 있습니다"
+      echo "고객 사진 페이지를 껐습니다(STUDIO_CUSTOMER_PAGES=false) — 화면의 [사진 페이지 요청]은 사진 정보 확인까지만 되고 요청은 VM 이 거절하며, 관리 화면 '웹 시안'에서 고객에게 요청된 시안은 승인하지 않습니다. 이미 배포한 페이지의 링크(T11)는 지금처럼 검사를 거쳐 보낼 수 있습니다"
       restart_enabled g9-crm-sync g9-crm-admin ;;
     *) echo "sudo g9crm studio pages [on|off]   (없으면 지금 상태)"; exit 2 ;;
   esac

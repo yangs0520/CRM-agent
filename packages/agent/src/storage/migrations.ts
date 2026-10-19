@@ -829,6 +829,30 @@ ALTER TABLE crm_web_posts ADD CONSTRAINT crm_web_posts_state_check
   CHECK (state IN ('queued', 'approved', 'rejected', 'no-audience', 'invalid', 'customer-page'));
 `,
   },
+  {
+    version: "015_photo_info",
+    sql: `
+-- The photo info step before a customer's photo page (kit 0.12.3, storage/photo-info.ts): the screen's STUDIO_PHOTOS
+-- sends photos.info {stockIds} over MQ /studio, the collector answers photos.ready (counts, flags, a day and a short
+-- token per vehicle - studio/contract.ts parseCrmInbound). One row per request id (32 lowercase hex = the message
+-- correlation id, derived from the screen's request id); kept 24 hours (the studio service prunes). VIS only - no
+-- photo address, object name, plate number or full VIN.
+CREATE TABLE crm_photo_info (
+  request_id     text PRIMARY KEY CHECK (request_id ~ '^[0-9a-f]{32}$'),
+  screen_request text NOT NULL CHECK (char_length(screen_request) BETWEEN 1 AND 200),  -- the Apps Script request id
+  customer_id    text NOT NULL REFERENCES crm_customers (customer_id) ON DELETE CASCADE,
+  dispatch_id    text CHECK (char_length(dispatch_id) <= 200),
+  vis            text[] NOT NULL CHECK (cardinality(vis) BETWEEN 1 AND 50),
+  requested_by   text NOT NULL CHECK (char_length(requested_by) BETWEEN 1 AND 80),
+  requested_at   timestamptz NOT NULL,
+  sent_at        timestamptz,  -- photos.info confirmed by the broker
+  send_error     text CHECK (char_length(send_error) <= 200),  -- why it was not (Korean, no secret)
+  answered_at    timestamptz,  -- photos.ready received
+  answer         jsonb         -- {at, vehicles, missing} as parsed (the newest envelope time kept)
+);
+CREATE INDEX crm_photo_info_requested ON crm_photo_info (requested_at);
+`,
+  },
 ];
 
 /**

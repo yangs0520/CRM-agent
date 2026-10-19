@@ -9,13 +9,29 @@
  *   approve   the approver's e-mail and key go once to crmApproveDraft over signed HTTPS (never on MQ); on 200 the row is
  *             released and draft.released goes to studio.flow ("MQ VM 전송"); a refusal keeps the web's code (409
  *             superseded makes the row superseded: a newer CRM draft of the site replaced it on the web)
+ *   photos    kit 0.12.3: the photo info step before a customer's page - photos.info {stockIds} to the collector (the
+ *             screen's STUDIO_PHOTOS through the bridge), its photos.ready into crm_photo_info (storage/photo-info.ts);
+ *             the bridge waits a few seconds for the answer (waitPhotoInfo), the studio service prunes the rows after 24 h
  *
- * Nothing here logs a key, a body or customer data; log lines carry the request id's first 12 digits and codes.
+ * Nothing here logs a key, a body or customer data; log lines carry the request id's first 12 digits, codes and counts.
  */
 import type { Db } from "../storage/db.js";
+import { PHOTO_INFO_KEEP_MS, PhotoInfoRepository, type PhotoInfoRow } from "../storage/photo-info.js";
 import { WebDraftRepository, type ClaimRefusal, type DraftLink, type EventOutcome, type WebDraftRow } from "../storage/web-drafts.js";
 import { approveErrorCode, approveInputError, type ApproveClient, type ApproveResult } from "./approve.js";
-import { checkRef, draftReleasedBody, draftRequestBody, newRequestId, STUDIO_REQUEST_ID_RE, STUDIO_SITE, type CrmInbound, type DraftReason, REASONS, type StudioType } from "./contract.js";
+import {
+  checkRef,
+  draftReleasedBody,
+  draftRequestBody,
+  newRequestId,
+  photosInfoBody,
+  STUDIO_REQUEST_ID_RE,
+  STUDIO_SITE,
+  type CrmInbound,
+  type DraftReason,
+  REASONS,
+  type StudioType,
+} from "./contract.js";
 import { shortRequestId } from "./client.js";
 import { CUSTOMER_PAGES_APPROVE_OFF, CUSTOMER_PAGES_OFF_TEXT } from "./settings.js";
 
@@ -31,6 +47,14 @@ export class DraftInputError extends Error {
 export interface RequestResult {
   row: WebDraftRow;
   /** draft.request was confirmed by the broker. */
+  sent: boolean;
+  /** Why not (Korean, no secret). */
+  error: string | null;
+}
+
+export interface PhotosInfoResult {
+  row: PhotoInfoRow;
+  /** photos.info was confirmed by the broker (now or before). */
   sent: boolean;
   /** Why not (Korean, no secret). */
   error: string | null;
@@ -59,11 +83,13 @@ export interface WebDraftFlowOptions {
 }
 
 const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err)).slice(0, 200);
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 /** "10-17 12:00 KST" */
 const kstMinute = (iso: string): string => `${new Date(Date.parse(iso) + 9 * 3_600_000).toISOString().slice(5, 16).replace("T", " ")} KST`;
 
 export class WebDraftFlow {
   readonly drafts: WebDraftRepository;
+  readonly photoInfo: PhotoInfoRepository;
   private readonly now: () => Date;
   private readonly log: (line: string) => void;
 
@@ -72,6 +98,7 @@ export class WebDraftFlow {
     private readonly opts: WebDraftFlowOptions,
   ) {
     this.drafts = new WebDraftRepository(db);
+    this.photoInfo = new PhotoInfoRepository(db);
     this.now = opts.now ?? (() => new Date());
     this.log = opts.log ?? ((line) => console.log(line));
   }
@@ -138,16 +165,20 @@ export class WebDraftFlow {
     });
     if (!made.ok) throw new DraftInputError(made.why);
     const row = made.row;
-    const sent = await this.sendRequest(row);
+    const sent = await this.sendRequest(row, link !== null);
     return { row: (await this.drafts.get(requestId)) ?? row, sent: sent === null, error: sent };
   }
 
-  /** draft.request of a row; null when the broker confirmed it, else the error (kept on the row). */
-  private async sendRequest(row: WebDraftRow): Promise<string | null> {
+  /**
+   * draft.request of a row; null when the broker confirmed it, else the error (kept on the row). A request with a
+   * customer link carries audience "customer" (kit 0.12.3) - a resend looks the link up.
+   */
+  private async sendRequest(row: WebDraftRow, customer?: boolean): Promise<string | null> {
     try {
-      await this.opts.publisher!.publish("draft.request", row.request_id, draftRequestBody(row.request_id, row.reason, row.ref, this.now()));
+      const forCustomer = customer ?? (await this.drafts.linksOf(row.request_id)).length > 0;
+      await this.opts.publisher!.publish("draft.request", row.request_id, draftRequestBody(row.request_id, row.reason, row.ref, this.now(), forCustomer ? "customer" : null));
       await this.drafts.markSent(row.request_id, "request", this.now().toISOString());
-      this.log(`studio draft.request sent request=${shortRequestId(row.request_id)} reason=${row.reason}`);
+      this.log(`studio draft.request sent request=${shortRequestId(row.request_id)} reason=${row.reason}${forCustomer ? " audience=customer" : ""}`);
       return null;
     } catch (err) {
       const e = errText(err);
@@ -180,6 +211,12 @@ export class WebDraftFlow {
    * draft.ready of the site also marks the older rows the web superseded (WebDraftRepository.supersedeOlder).
    */
   async handle(event: CrmInbound): Promise<EventOutcome> {
+    if (event.type === "photos.ready") {
+      // the photo info step (kit 0.12.3): counts only in the log line
+      const outcome = await this.photoInfo.answer(event.env.requestId, event.photos, event.env.at, this.now().toISOString());
+      this.log(`studio photos.ready request=${shortRequestId(event.env.requestId)} ${outcome} vehicles=${event.photos.vehicles.length} missing=${event.photos.missing.length}`);
+      return outcome;
+    }
     const { outcome, superseded } = await this.drafts.apply(event, this.now().toISOString());
     this.log(`studio ${event.type} request=${shortRequestId(event.env.requestId)} ${outcome}`);
     for (const id of superseded) this.log(`studio superseded request=${shortRequestId(id)} by=${shortRequestId(event.env.requestId)}`);
@@ -228,6 +265,62 @@ export class WebDraftFlow {
     const row = (await this.drafts.get(requestId))!;
     const sent = await this.sendReleased(row);
     return { ok: true, row: (await this.drafts.get(requestId))!, result, releasedSent: sent === null, releasedError: sent };
+  }
+
+  /**
+   * The photo info step (kit 0.12.3, the screen's STUDIO_PHOTOS): record the request and publish photos.info {stockIds}
+   * to the collector, which answers photos.ready (handle). Needs the publisher - not customer pages (it is information:
+   * nothing goes to the web). Idempotent by `requestId` (the bridge derives it from the screen's request id): a request
+   * confirmed before is returned as it is; one the broker did not confirm is sent again. Bad input throws
+   * DraftInputError (Korean).
+   */
+  async photosInfo(p: { requestId: string; screenRequest: string; customerId: string; dispatchId: string | null; vis: readonly string[]; requestedBy: string }): Promise<PhotosInfoResult> {
+    if (!this.opts.publisher) throw new DraftInputError(this.requestOffText!);
+    if (!STUDIO_REQUEST_ID_RE.test(p.requestId)) throw new RangeError("requestId must be 32 lowercase hex digits");
+    const c = checkRef({ stockIds: [...p.vis] });
+    if (!c.ok || !("stockIds" in c.ref)) throw new DraftInputError(c.ok ? "재고번호(VIS)를 넣으세요" : c.error);
+    const by = p.requestedBy.trim();
+    if (!by || [...by].length > 80) throw new DraftInputError("요청자 이름을 넣으세요 (80자까지)");
+    if (!p.screenRequest || p.screenRequest.length > 200 || (p.dispatchId !== null && p.dispatchId.length > 200) || !p.customerId) throw new DraftInputError("요청 값이 잘못되었습니다");
+    let row = await this.photoInfo.get(p.requestId);
+    if (row?.sent_at) return { row, sent: true, error: null };
+    row ??= await this.photoInfo.create({
+      request_id: p.requestId,
+      screen_request: p.screenRequest,
+      customer_id: p.customerId,
+      dispatch_id: p.dispatchId,
+      vis: c.ref.stockIds,
+      requested_by: by,
+      at: this.now().toISOString(),
+    });
+    try {
+      await this.opts.publisher.publish("photos.info", row.request_id, photosInfoBody(row.request_id, row.vis, this.now()));
+      await this.photoInfo.markSent(row.request_id, this.now().toISOString());
+      this.log(`studio photos.info sent request=${shortRequestId(row.request_id)} vis=${row.vis.length}`);
+      return { row: (await this.photoInfo.get(row.request_id)) ?? row, sent: true, error: null };
+    } catch (err) {
+      const e = errText(err);
+      await this.photoInfo.markError(row.request_id, e);
+      return { row: (await this.photoInfo.get(row.request_id)) ?? row, sent: false, error: e };
+    }
+  }
+
+  /**
+   * The photo info row once photos.ready is in, or as it is after `ms` (looked up every `everyMs`, about 300 ms); null
+   * when there is no such request. The bridge waits so the same pass exports the answer.
+   */
+  async waitPhotoInfo(requestId: string, ms: number, everyMs = 300): Promise<PhotoInfoRow | null> {
+    const end = Date.now() + ms;
+    for (;;) {
+      const row = await this.photoInfo.get(requestId);
+      if (!row || row.answered_at || Date.now() >= end) return row;
+      await sleep(Math.max(1, Math.min(everyMs, end - Date.now())));
+    }
+  }
+
+  /** The studio service's pass: photo info rows older than 24 hours go; returns how many. */
+  async prunePhotoInfo(): Promise<number> {
+    return this.photoInfo.prune(new Date(this.now().getTime() - PHOTO_INFO_KEEP_MS).toISOString());
   }
 
   /**

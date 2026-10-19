@@ -315,10 +315,20 @@ describe.skipIf(!!why)(`X2 → X3 on a real RabbitMQ${why ? ` (skipped: ${why})`
     ]);
     const topics = ctl("-s", "list_topic_permissions", "-p", "/studio").trim().split("\n").map((l) => l.trim().split(/\s+/)).sort();
     expect(topics).toEqual([
-      ["aaa", "studio.flow", "^data\\.ready$", ".*"],
-      ["crm", "studio.flow", "^(draft\\.request|draft\\.released)$", ".*"],
+      ["aaa", "studio.flow", "^(data\\.ready|photos\\.ready|photos\\.extracted)$", ".*"],
+      ["crm", "studio.flow", "^(draft\\.request|draft\\.released|photos\\.info|photos\\.extract)$", ".*"],
       ["studio", "studio.flow", "^(draft\\.started|data\\.request|data\\.received|draft\\.ready|draft\\.failed)$", ".*"],
     ]);
+    // kit 0.12.3: the photo types' bindings - photos.info · photos.extract to the collector, photos.ready ·
+    // photos.extracted to the CRM, none of them to STUDIO
+    const bound = ctl("-s", "list_bindings", "-p", "/studio", "source_name", "destination_name", "routing_key")
+      .trim()
+      .split("\n")
+      .map((l) => l.trim().split(/\s+/))
+      .filter(([src]) => src === "studio.flow");
+    const to = (key: string) => bound.filter(([, , k]) => k === key).map(([, q]) => q).sort();
+    expect([to("photos.info"), to("photos.extract"), to("photos.ready"), to("photos.extracted")]).toEqual([["aaa.studio"], ["aaa.studio"], ["crm.studio"], ["crm.studio"]]);
+    expect(bound.filter(([, q, k]) => q === "studio.in" && k!.startsWith("photos."))).toEqual([]);
     // the three dead-letter queues (and only they) are bounded by the policy studio-dlq: 7 days, 1000 messages, oldest dropped
     const policyOf = Object.fromEntries(ctl("-s", "list_queues", "-p", "/studio", "name", "policy").trim().split("\n").map((l) => l.trim().split(/\s+/)));
     for (const q of ["studio.in", "aaa.studio", "crm.studio"]) {
@@ -347,6 +357,10 @@ describe.skipIf(!!why)(`X2 → X3 on a real RabbitMQ${why ? ` (skipped: ${why})`
     const studio = await open("studio");
     expect(await publishAs(studio, "draft.request", env("draft.request", "0".repeat(32), "crm", {}), "studio")).toBe(false);
     expect(await publishAs(aaa, "draft.ready", env("draft.ready", "0".repeat(32), "studio", {}), "aaa")).toBe(false);
+    // kit 0.12.3: the collector may publish photos.ready, the CRM may not (it publishes photos.info)
+    expect(await publishAs(aaa, "photos.ready", env("photos.ready", "0".repeat(32), "aaa", { vehicles: [], missing: [] }), "aaa")).toBe(true);
+    expect(await publishAs(studio, "photos.ready", env("photos.ready", "0".repeat(32), "aaa", { vehicles: [], missing: [] }), "studio")).toBe(false);
+    expect(await publishAs(aaa, "photos.info", env("photos.info", "0".repeat(32), "crm", { ref: { stockIds: ["AB123456"] } }), "aaa")).toBe(false);
     const crmClient = new StudioMqClient({ connector: amqpConnector(studioAmqpSettingsFromEnv({ CRM_AMQP_URL: crmEnv.CRM_AMQP_URL, CRM_AMQP_CA: crmEnv.CRM_AMQP_CA })!), reconnect: false, log: () => {} });
     await crmClient.connect();
     const refused = await crmClient.publish("data.ready", "0".repeat(32), Buffer.from("{}")).catch((e) => e);
@@ -354,6 +368,21 @@ describe.skipIf(!!why)(`X2 → X3 on a real RabbitMQ${why ? ` (skipped: ${why})`
     expect(refused.code).toBe("ACCESS_REFUSED");
     expect(refused.message).toContain("write access to topic 'data.ready' in exchange 'studio.flow' in vhost '/studio' refused for user 'crm'");
     await crmClient.close();
+    const crmPhotos = new StudioMqClient({ connector: amqpConnector(studioAmqpSettingsFromEnv({ CRM_AMQP_URL: crmEnv.CRM_AMQP_URL, CRM_AMQP_CA: crmEnv.CRM_AMQP_CA })!), reconnect: false, log: () => {} });
+    await crmPhotos.connect();
+    const notCrms = await crmPhotos.publish("photos.ready", "0".repeat(32), Buffer.from("{}")).catch((e) => e);
+    expect(notCrms).toMatchObject({ code: "ACCESS_REFUSED" });
+    expect(notCrms.message).toContain("write access to topic 'photos.ready' in exchange 'studio.flow' in vhost '/studio' refused for user 'crm'");
+    await crmPhotos.close();
+    const crmInfo = new StudioMqClient({ connector: amqpConnector(studioAmqpSettingsFromEnv({ CRM_AMQP_URL: crmEnv.CRM_AMQP_URL, CRM_AMQP_CA: crmEnv.CRM_AMQP_CA })!), reconnect: false, log: () => {} });
+    await crmInfo.connect();
+    const before = studioDepth("aaa.studio");
+    await crmInfo.publish("photos.info", "0".repeat(32), Buffer.from("{}"));
+    expect(studioDepth("aaa.studio")).toBe(before + 1);
+    await crmInfo.close();
+    // drain what this test put in the collector's and the CRM's queues (the next test starts from empty queues)
+    ctl("purge_queue", "-p", "/studio", "aaa.studio");
+    ctl("purge_queue", "-p", "/studio", "crm.studio");
     for (const c of [crm, aaa, studio]) await c.close().catch(() => {});
   }, 60_000);
 
@@ -373,6 +402,12 @@ describe.skipIf(!!why)(`X2 → X3 on a real RabbitMQ${why ? ` (skipped: ${why})`
         if (!m) return;
         const b = JSON.parse(m.content.toString("utf8"));
         if (b.type === "data.request") await publishAs(aaa, "data.ready", env("data.ready", b.requestId, "aaa", { feed: null, excluded: { kolon: 0, noVis: 0, noData: 0, unmapped: 0, other: 0 } }), "aaa");
+        // kit 0.12.3: the photo info step - counts per vehicle, the VIS it does not know as missing
+        if (b.type === "photos.info") {
+          const [first, ...rest] = b.ref.stockIds as string[];
+          const vehicles = [{ stockId: first, site: "kolon", lots: 1, auction: { sourcePhotos: 15, extracted: true, extractedPhotos: 12, extractedOn: "2026-10-18" }, g9: null, usable: { required: 6, notRequired: 12 }, excluded: null }];
+          await publishAs(aaa, "photos.ready", env("photos.ready", b.requestId, "aaa", { vehicles, missing: rest }), "aaa");
+        }
         ac.ack(m);
       });
       // the stand-in STUDIO worker
@@ -421,6 +456,15 @@ describe.skipIf(!!why)(`X2 → X3 on a real RabbitMQ${why ? ` (skipped: ${why})`
       expect(studioDepth("crm.studio.dlq")).toBe(before + 1);
       expect(studioDepth("crm.studio")).toBe(0);
       expect(logs.some((l) => /^studio mq invalid type=draft\.ready request=[0-9a-f]{12} why=preview-url → crm\.studio\.dlq$/.test(l))).toBe(true);
+      // kit 0.12.3: photos.info to the collector (aaa.studio), its photos.ready back through crm.studio into crm_photo_info
+      await pg.query("INSERT INTO crm_customers (customer_id, channel, data) VALUES ('CTG-live1', 'telegram', '{}')");
+      const pid = "c".repeat(32);
+      const info = await flow.photosInfo({ requestId: pid, screenRequest: "req-live-0001", customerId: "CTG-live1", dispatchId: null, vis: ["KL123456", "ZZ999999"], requestedBy: "live-test" });
+      expect(info).toMatchObject({ sent: true, error: null });
+      const answered = await flow.waitPhotoInfo(pid, 5_000, 50);
+      expect(answered).toMatchObject({ answer: { vehicles: [{ stockId: "KL123456", site: "kolon", auction: { extracted: true, extractedPhotos: 12 }, usable: { notRequired: 12 } }], missing: ["ZZ999999"] } });
+      expect(answered!.answered_at).not.toBeNull();
+      expect(logs.some((l) => /^studio photos\.ready request=c{12} applied vehicles=1 missing=1$/u.test(l))).toBe(true);
       await client.close();
 
       // the CLI: crm studio request (exit 0, confirmed) and crm studio events --once (takes what STUDIO answered)

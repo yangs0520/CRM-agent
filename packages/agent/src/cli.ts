@@ -37,7 +37,8 @@
  *                                                         -> CRM send gate (CRM_WEB_FUNCTIONS_URL, CRM_WEBHOOK_SECRET(_FILE))
  *   crm studio request (--photo-prefix P | --stock-ids a,b) [--reason manual] [--by NAME]   web draft request over MQ /studio
  *   crm studio events [--interval 30] [--once]            consume crm.studio (draft.started · data.received · draft.ready ·
- *                                                         draft.failed), send unconfirmed draft.request / draft.released again
+ *                                                         draft.failed · photos.ready), send unconfirmed draft.request /
+ *                                                         draft.released again, drop photo info rows after 24 h
  *   crm studio status [--limit 20]                        the web drafts the CRM requested (no MQ)
  *   crm templates seed | list [--all] [--brief] | approve <T01|all> --by NAME | retire <Txx> --by NAME
  *                                                         boilerplate types (정형 문구, kit 0.12.0): seed v1, list, approve
@@ -252,7 +253,8 @@ commands:
                                   admin screen, cloud-sync)
   studio events [--interval S] [--once]
                                   consume crm.studio (draft.started · data.received · draft.ready · draft.failed) into
-                                  crm_web_drafts, send unconfirmed draft.request / draft.released again every 30 s;
+                                  crm_web_drafts and photos.ready (kit 0.12.3) into crm_photo_info, send unconfirmed
+                                  draft.request / draft.released again and drop photo info rows after 24 h every 30 s;
                                   CRM_STUDIO_STATUS_FILE = JSON status for g9crm status. Approving is on the admin screen
                                   only (the key goes once to crmApproveDraft over signed HTTPS, never on MQ)
   studio status [--limit N]       the requested web drafts, newest first (status, reason, reference, counts, addresses)

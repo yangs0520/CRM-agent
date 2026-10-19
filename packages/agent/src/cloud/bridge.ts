@@ -30,7 +30,8 @@
  * version, fills its slots from their sources (the ERP rows the screen names by erp_vid, the ERP seller account, the
  * customer's or buyer's name, a released STUDIO page, the typed B/L · vessel · ETA - never values from the screen), and
  * takes the screen's edited text instead when it differs (data.template.edited); STUDIO_REQUEST - a STUDIO page of the
- * customer's vehicles by VIS over MQ /studio (studio/flow.ts; KOLON refused first) and the crm_web_draft_links row.
+ * customer's vehicles by VIS over MQ /studio (studio/flow.ts; KOLON vehicles too since kit 0.12.3) and the
+ * crm_web_draft_links row.
  * Every draft-making kind runs the draft gates (messages/gates.ts: invisible characters, the bank account check, a
  * proposal's marketing rule, the page link), sets data.first_contact ([최초 연락], never a refusal) and - when the
  * customer is linked to an ERP buyer - data.buyer_code (MESSAGE_DRAFT too: the buyer-wide opt-out applies); a
@@ -38,6 +39,11 @@
  * carrying G9's seller account is approved only with it. New state files: state/templates.json and
  * state/web_pages.json (cloud/templates.ts); approvals.json cards carry template · first_contact · account_included ·
  * web_page.
+ *
+ * Kit 0.12.3 (owner 2026-10-19): STUDIO_PHOTOS - the photo info step of [사진 페이지 요청] (any channel, customer pages on
+ * or off: it is information): photos.info {stockIds} to the collector over MQ /studio (studio/flow.ts photosInfo), a
+ * few seconds' wait for its photos.ready (applied by the studio service), and state/photo_info.json
+ * (cloud/photo-info.ts) with the requests of the last hour and their answers.
  *
  * Privacy: message texts leave the database only redacted (redactForLabeling: e-mail, phone, card, id, plate, handle
  * and the customer's own names masked - stored, WhatsApp profile and Telegram names and the linked buyer's names,
@@ -97,10 +103,11 @@ import {
   type ManualValues,
   type TemplateLang,
 } from "../messages/templates.js";
-import { KOLON_RE, STUDIO_REQUEST_ID_RE } from "../studio/contract.js";
+import { STUDIO_REQUEST_ID_RE } from "../studio/contract.js";
 import { DraftInputError, type WebDraftFlow } from "../studio/flow.js";
 import { CUSTOMER_PAGES_OFF_TEXT } from "../studio/settings.js";
 import { buildTemplates, buildWebPages, type CloudTemplates, type CloudWebPages } from "./templates.js";
+import { buildPhotoInfo, type CloudPhotoInfo } from "./photo-info.js";
 import { kstDayStart, manualLabels, type LabelDraft } from "../admin/messages.js";
 import { BuyerLinkError, confirmTgContact, dismissTgContact, isBuyerCode, linkCustomer, relinkBuyers, relinkChanged, relinkLine, telegramCustomerForBuyer, tgUserIdText, unlinkCustomer } from "../buyers/link.js";
 import type { ErpSyncReport } from "../erp/sync.js";
@@ -162,6 +169,7 @@ export const STATE_FILES = {
   buyers: "state/buyers.json",
   templates: "state/templates.json",
   web_pages: "state/web_pages.json",
+  photo_info: "state/photo_info.json",
 } as const;
 export const REQUESTS_PREFIX = "requests/";
 /** INQUIRY_TEST results: state/tests/<request id>.json (the last MAX_TESTS kept). */
@@ -186,6 +194,7 @@ export const REQUEST_KINDS = [
   "DEAL_ERP_LINK",
   "TEMPLATE_DRAFT",
   "STUDIO_REQUEST",
+  "STUDIO_PHOTOS",
 ] as const;
 export type RequestKind = (typeof REQUEST_KINDS)[number];
 export const REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
@@ -373,6 +382,7 @@ export interface CloudState {
   buyers: CloudBuyers;
   templates: CloudTemplates;
   web_pages: CloudWebPages;
+  photo_info: CloudPhotoInfo;
 }
 
 export interface CloudRequest {
@@ -424,7 +434,7 @@ export interface CloudRequest {
   manual?: ManualValues;
   /** TEMPLATE_DRAFT: the text as the screen shows it (≤ 1,000); differing from the VM's render = edited. */
   body?: string;
-  /** STUDIO_REQUEST (kit 0.12.0): VIS of the vehicles (1-50), and the dispatch whose card it came from. */
+  /** STUDIO_REQUEST (kit 0.12.0) · STUDIO_PHOTOS (kit 0.12.3): VIS of the vehicles (1-50), and the dispatch whose card it came from. */
   vis?: string[];
   /** DISPATCH_APPROVE (kit 0.12.0): the approver confirmed that the account in the draft is G9's. */
   confirm_account?: boolean;
@@ -463,6 +473,8 @@ export interface BuildStateOptions {
   erpConfigured?: boolean;
   /** STUDIO_CUSTOMER_PAGES of this VM (web_pages.json customer_pages - the screen's [사진 페이지 요청]). */
   customerPages?: boolean;
+  /** Kit 0.12.3: the bridge can send photos.info (photo_info.json available). */
+  photoInfoAvailable?: boolean;
 }
 
 /** The state files as objects, without uploading anything (the bridge and the Apps Script test use it). */
@@ -537,6 +549,8 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
   // the boilerplate types in use and the STUDIO pages requested for customers (kit 0.12.0)
   const templates = await buildTemplates(db, now);
   const web_pages = await buildWebPages(db, now, { customerPages: opts.customerPages === true });
+  // the photo info step's requests of the last hour and the collector's answers (kit 0.12.3)
+  const photo_info = await buildPhotoInfo(db, now, { available: opts.photoInfoAvailable === true });
   const active = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM crm_deals WHERE status IN ('open', 'hold')");
   return {
     summary: {
@@ -560,6 +574,7 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
     buyers,
     templates,
     web_pages,
+    photo_info,
   };
 }
 
@@ -690,7 +705,7 @@ export function checkRequest(raw: unknown, fileId: string, approvers: readonly s
     return { ok: false, error: ATTACHMENTS_REFUSED };
   }
   if (kind === "TEMPLATE_DRAFT") return checkTemplateRequest(r, out);
-  if (kind === "STUDIO_REQUEST") return checkStudioRequest(r, out);
+  if (kind === "STUDIO_REQUEST" || kind === "STUDIO_PHOTOS") return checkStudioRequest(r, out);
   if (kind === "INQUIRY_TEST") {
     const text = typeof r.text === "string" ? r.text.trim() : "";
     if (!text) return { ok: false, error: "문의 내용을 입력하세요" };
@@ -846,8 +861,10 @@ export const ATTACHMENTS_REFUSED = "첨부(파일 · 사진)는 아직 보낼 �
 /** STUDIO_REQUEST on a VM without the MQ /studio settings. */
 export const STUDIO_NOT_CONFIGURED =
   "사진 페이지를 요청할 수 없습니다 — 이 VM 에 MQ(/studio) 접속 정보가 없습니다. Cloud Shell 에서 bootstrap.sh 를 다시 실행해 MQ VM 의 /studio 와 접속 정보를 옮긴 뒤, VM 에서 sudo g9crm status 의 [STUDIO] 줄을 확인하세요";
-/** STUDIO_REQUEST takes 1-50 VIS (= the contract's MAX_STOCK_IDS). */
+/** STUDIO_REQUEST and STUDIO_PHOTOS take 1-50 VIS (= the contract's MAX_STOCK_IDS). */
 export const MAX_PAGE_VIS = 50;
+/** STUDIO_PHOTOS waits this long for the collector's photos.ready, so the same pass exports it (kit 0.12.3). */
+export const PHOTO_WAIT_MS = 8_000;
 
 /** A present, non-empty request field. */
 const given = (v: unknown): boolean => v !== undefined && v !== null && v !== "";
@@ -896,7 +913,7 @@ function checkTemplateRequest(r: Record<string, unknown>, out: CloudRequest): Re
   return { ok: true, request: out };
 }
 
-/** STUDIO_REQUEST: the customer, the dispatch whose card it came from (optional) and 1-50 VIS (upper case, no repeats). */
+/** STUDIO_REQUEST · STUDIO_PHOTOS: the customer, the dispatch whose card it came from (optional) and 1-50 VIS (upper case, no repeats). */
 function checkStudioRequest(r: Record<string, unknown>, out: CloudRequest): RequestCheck {
   const cid = str(r.customer_id, 200);
   if (!cid) return { ok: false, error: "고객 번호가 없습니다" };
@@ -1011,10 +1028,12 @@ export interface CloudBridgeOptions {
    * null/absent or without a publisher = refused with what to set up.
    */
   studio?: StudioRequester | null;
+  /** STUDIO_PHOTOS waits at most this long for photos.ready (default PHOTO_WAIT_MS). */
+  photoWaitMs?: number;
 }
 
 /** What the bridge needs of studio/flow.ts WebDraftFlow. */
-export type StudioRequester = Pick<WebDraftFlow, "canRequest" | "requestOffText" | "sendingOffText" | "customerPages" | "request">;
+export type StudioRequester = Pick<WebDraftFlow, "canRequest" | "requestOffText" | "sendingOffText" | "customerPages" | "request" | "photosInfo" | "waitPhotoInfo">;
 
 export class CloudBridge {
   readonly crm: CrmRepository;
@@ -1067,6 +1086,7 @@ export class CloudBridge {
     const tests = await this.loadTests();
     const state = await buildCloudState(this.db, {
       now: this.now, inquiries: this.inquiries, tests, telegramSend: this.telegramSend, erpConfigured: !!this.opts.erp, customerPages: this.opts.studio?.customerPages === true,
+      photoInfoAvailable: this.opts.studio?.canRequest === true,
       ...(this.opts.kitVersion ? { kitVersion: this.opts.kitVersion } : {}),
     });
     report.pending_approvals = state.summary.counts.pending_approvals;
@@ -1075,7 +1095,7 @@ export class CloudBridge {
     report.customers = state.customers.customers.length;
     report.deals = state.customers.deals.length;
     report.buyers = state.buyers.buyers.length;
-    for (const key of ["approvals", "messages", "inquiries", "customers", "buyers", "templates", "web_pages", "summary"] as const) {
+    for (const key of ["approvals", "messages", "inquiries", "customers", "buyers", "templates", "web_pages", "photo_info", "summary"] as const) {
       if (await this.upload(STATE_FILES[key], state[key], key === "summary")) report.uploaded.push(key);
     }
     return report;
@@ -1231,10 +1251,11 @@ export class CloudBridge {
       return;
     }
     if (req.kind === "MESSAGE_DRAFT") return this.draft(req, by, req.customer_id!);
-    if (req.kind === "TEMPLATE_DRAFT" || req.kind === "STUDIO_REQUEST") {
+    if (req.kind === "TEMPLATE_DRAFT" || req.kind === "STUDIO_REQUEST" || req.kind === "STUDIO_PHOTOS") {
       if (by.length > 80) throw new Refused("담당자 계정 이름이 너무 깁니다 (80자까지)");
       try {
         if (req.kind === "TEMPLATE_DRAFT") await this.templateDraft(req, by);
+        else if (req.kind === "STUDIO_PHOTOS") await this.studioPhotos(req, by);
         else await this.studioRequest(req, by);
       } catch (err) {
         if (err instanceof TemplateError || err instanceof DraftGateError || err instanceof BuyerLinkError || err instanceof DraftInputError) throw new Refused(err.message);
@@ -1539,19 +1560,20 @@ export class CloudBridge {
 
   /**
    * STUDIO_REQUEST (kit 0.12.0, Q104): a STUDIO page of the customer's vehicles - the VIS go to STUDIO as reference
-   * values (draft.request {stockIds}, reason manual, studio/flow.ts); the collector fills in the normalized values and,
-   * for VIS, G9's own approved photo sets only - never the K Car · 오토벨 auction photos (it reads those for a photo
-   * folder request only), so a car the company has not bought comes without photos and a page without any is not sent
-   * (messages/gates.ts PAGE_NO_PHOTOS). Refused first: a VIS the CRM's lot data does not know (counted), and a vehicle
-   * whose lots are all KOLON (STUDIO and the collector refuse KOLON - terms art. 14; a car with a K Car or 오토벨 lot
-   * goes, as the collector reads only those). The STUDIO request id comes from the screen's request id, so a retried
-   * request makes no second page; crm_web_draft_links (written with the request row) says whom it is for, and the site
-   * takes one customer's page at a time (flow.request - the web keeps one CRM draft per site in review). Without the MQ
-   * /studio settings: refused with what to set up. Only for a Telegram customer: the page link goes only as T11 to the
-   * customer it was requested for. Off by default (kit 0.12.0, STUDIO_CUSTOMER_PAGES - studio/settings.ts): today's
-   * g9-studio/1 releases every page as the public promo site (its stock section replaced, its Facebook / Instagram posts
-   * queued, earlier links changed) and a VIS request carries no auction photo - refused with that reason until the owner
-   * turns customer pages on after the STUDIO side changes.
+   * values (draft.request {stockIds}, reason manual, audience customer - studio/flow.ts); the collector fills in the
+   * normalized values and the photos (owner 2026-10-19: from STUDIO 0.3.0 and its new release the K Car · 오토벨 · KOLON
+   * auction photos it extracted and G9's own sets, the approver checking plate · VIN label, masking optional; before
+   * them G9's own sets only) - a page without any is not sent (messages/gates.ts PAGE_NO_PHOTOS); STUDIO_PHOTOS shows
+   * what each car has before the request. Refused first: a VIS the CRM's lot data does not know (counted). KOLON vehicles
+   * go since kit 0.12.3 (the owner's answer covers photo pages; 1:1 vehicle proposals still leave KOLON out). The STUDIO
+   * request id comes from the screen's request id, so a retried request makes no second page; crm_web_draft_links
+   * (written with the request row) says whom it is for, and the site takes one customer's page at a time (flow.request -
+   * the web keeps one CRM draft per site in review). Without the MQ /studio settings: refused with what to set up. Only
+   * for a Telegram customer: the page link goes only as T11 to the customer it was requested for. Off by default (kit
+   * 0.12.0, STUDIO_CUSTOMER_PAGES - studio/settings.ts): until STUDIO 0.3.0, the web install kit 0.1.10 and the
+   * collector's new release are installed a customer's page goes to the public promo site (its stock section replaced,
+   * its Facebook / Instagram posts queued, earlier links changed) - refused with that reason until the owner turns
+   * customer pages on.
    */
   private async studioRequest(req: CloudRequest, by: string): Promise<void> {
     const flow = this.opts.studio ?? null;
@@ -1564,26 +1586,57 @@ export class CloudBridge {
     if (customer.channel.trim().toLowerCase() !== "telegram") {
       throw new Refused("사진 페이지 링크는 Telegram 고객에게만 보냅니다 — 이 고객에게는 보낼 수 없어 요청하지 않습니다 (바이어의 Telegram 고객 화면에서 요청하세요)");
     }
-    if (req.dispatch_id) {
-      const d = await this.crm.getDispatch(req.dispatch_id);
-      const to = Array.isArray(d?.recipient_ids) ? d.recipient_ids.map(String) : [];
-      if (!d || !to.includes(customer.customer_id)) throw new Refused("그 발송은 이 고객의 발송이 아닙니다");
-    }
+    await this.checkDispatchOf(req, customer.customer_id);
     const vis = req.vis!;
-    const { rows } = await this.db.query<{ vis: string; lot_key: string | null; house: string | null }>(
-      `SELECT coalesce(vis, stock_no) AS vis, lot_key, data->>'auction_house' AS house FROM crm_lots WHERE vis = ANY($1::text[]) OR stock_no = ANY($1::text[])`,
-      [vis],
-    );
-    const kolonOf = new Map<string, boolean[]>();
-    for (const r of rows) kolonOf.set(r.vis, [...(kolonOf.get(r.vis) ?? []), (r.lot_key ?? "").split("|")[0] === "kolon" || KOLON_RE.test(r.house ?? "")]);
-    const unknown = vis.filter((v) => !kolonOf.has(v)).length;
-    if (unknown) throw new Refused(`CRM 출품 자료에 없는 VIS ${unknown}개 — 검색 · 제시에 나온 차량의 VIS 만 요청할 수 있습니다`);
-    const kolon = vis.filter((v) => kolonOf.get(v)!.every(Boolean)).length;
-    if (kolon) throw new Refused(`KOLON 출품 ${kolon}대는 사진 페이지에 쓸 수 없습니다 (STUDIO · 수집기가 거절 — 약관 제14조) — K Car · 오토벨 차량만 고르세요`);
+    await this.checkKnownVis(vis);
     const requestId = createHash("sha256").update(`crm-cloud-request:${req.id}`).digest("hex").slice(0, 32);
     // the link row goes in with the request row; the site takes one customer's page at a time (flow.request)
     const r = await flow.request({ reason: "manual", ref: { stockIds: vis }, requestedBy: by, requestId, link: { customer_id: customer.customer_id, dispatch_id: req.dispatch_id ?? null, created_by: by } });
     if (!r.sent) this.log(`cloud-sync studio request=${r.row.request_id.slice(0, 12)} recorded, not confirmed by MQ (g9-crm-studio sends it again)`);
+  }
+
+  /**
+   * STUDIO_PHOTOS (kit 0.12.3): the photo info step of [사진 페이지 요청] - photos.info {stockIds} to the collector
+   * (studio/flow.ts photosInfo), then up to photoWaitMs for its photos.ready (the studio service applies it), so this
+   * pass's photo_info.json carries the answer; a later pass exports a later one. Information only: any channel, KOLON
+   * too, customer pages on or off. The same field checks and refusals as STUDIO_REQUEST otherwise (MQ settings, the
+   * customer, a dispatch of another customer, VIS the CRM's lot data does not know). The request id comes from the
+   * screen's ("crm-photos-info:" + id), so a retried request sends no second photos.info once one was confirmed. A
+   * publish that fails is refused with its reason (an MQ VM set up before 0.12.3 is named - studio/client.ts MQ_VM_OLD).
+   */
+  private async studioPhotos(req: CloudRequest, by: string): Promise<void> {
+    const flow = this.opts.studio ?? null;
+    if (!flow) throw new Refused(STUDIO_NOT_CONFIGURED);
+    if (!flow.canRequest) throw new Refused(flow.sendingOffText ?? STUDIO_NOT_CONFIGURED);
+    const customer = await this.crm.getCustomer(req.customer_id!);
+    if (!customer) throw new Refused("고객이 없습니다");
+    await this.checkDispatchOf(req, customer.customer_id);
+    const vis = req.vis!;
+    await this.checkKnownVis(vis);
+    const requestId = createHash("sha256").update(`crm-photos-info:${req.id}`).digest("hex").slice(0, 32);
+    const r = await flow.photosInfo({ requestId, screenRequest: req.id, customerId: customer.customer_id, dispatchId: req.dispatch_id ?? null, vis, requestedBy: by });
+    if (!r.sent) throw new Refused(r.error ?? "사진 정보 요청을 MQ 로 보내지 못했습니다");
+    const row = await flow.waitPhotoInfo(requestId, this.opts.photoWaitMs ?? PHOTO_WAIT_MS);
+    if (!row?.answered_at) this.log(`cloud-sync studio photos.info request=${requestId.slice(0, 12)} sent, no answer yet`);
+  }
+
+  /** The dispatch a page or photo request came from must be one of the customer's (STUDIO_REQUEST · STUDIO_PHOTOS). */
+  private async checkDispatchOf(req: CloudRequest, customerId: string): Promise<void> {
+    if (!req.dispatch_id) return;
+    const d = await this.crm.getDispatch(req.dispatch_id);
+    const to = Array.isArray(d?.recipient_ids) ? d.recipient_ids.map(String) : [];
+    if (!d || !to.includes(customerId)) throw new Refused("그 발송은 이 고객의 발송이 아닙니다");
+  }
+
+  /** Every VIS must be in the CRM's lot data (crm_lots vis or stock number); refused with how many are not. */
+  private async checkKnownVis(vis: readonly string[]): Promise<void> {
+    const { rows } = await this.db.query<{ vis: string }>(
+      "SELECT DISTINCT coalesce(vis, stock_no) AS vis FROM crm_lots WHERE vis = ANY($1::text[]) OR stock_no = ANY($1::text[])",
+      [[...vis]],
+    );
+    const known = new Set(rows.map((r) => r.vis));
+    const unknown = vis.filter((v) => !known.has(v)).length;
+    if (unknown) throw new Refused(`CRM 출품 자료에 없는 VIS ${unknown}개 — 검색 · 제시에 나온 차량의 VIS 만 요청할 수 있습니다`);
   }
 
   /**

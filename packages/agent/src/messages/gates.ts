@@ -78,12 +78,14 @@ export const BUYER_PROPOSAL_WITHDRAWN = "이 바이어(다른 채널의 고객)�
 /** A STUDIO page link may be sent this long after its release. */
 export const WEB_PAGE_DAYS = 14;
 /**
- * A released page without a single photo (draft.ready photos 0): a VIS request (stockIds) gets G9's own approved photo
- * sets only (the collector's crm.render_asset) - never the K Car · 오토벨 auction photos, which it reads for a photo
- * folder only - so a car the company has not bought comes without photos. Such a page is not sent as a photo page.
+ * A released page without a single photo (draft.ready photos 0) is not sent as a photo page. What a VIS request gets
+ * depends on the installs (owner 2026-10-19): from STUDIO 0.3.0 and the collector's new release the auction photos
+ * (K Car · 오토벨 · KOLON - extracted on the collector) and G9's own approved sets; before them G9's own sets only, so a
+ * car the company has not bought came without photos. The photo info step (kit 0.12.3, [사진 페이지 요청]) shows each
+ * vehicle's count before the request.
  */
 export const PAGE_NO_PHOTOS =
-  "사진이 한 장도 없는 페이지입니다 — 보낼 수 없습니다. VIS 로 요청한 페이지에는 G9 가 직접 찍어 승인한 사진만 들어갑니다(경매장 K Car · 오토벨 사진은 들어가지 않음)";
+  "사진이 한 장도 없는 페이지입니다 — 보낼 수 없습니다. [사진 페이지 요청]의 사진 정보에서 페이지에 들어갈 사진이 있는 차량을 골라 다시 요청하세요";
 /** The site was released again after the page: its address shows something else now. */
 export const PAGE_NEWER = "이 사이트에 더 새 배포가 있어 이 주소의 내용이 바뀌었습니다 — 새 사진 페이지로 다시 만드세요";
 /**

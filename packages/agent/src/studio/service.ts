@@ -1,8 +1,9 @@
 /**
  * The long-running side of the web draft chain on the CRM VM (`crm studio events`, systemd g9-crm-studio, PRD §3 D27):
- * consume crm.studio into crm_web_drafts, and every pass send again what the broker has not confirmed (draft.request
- * of rows still "requested", draft.released of released rows). Writes a small status file for `sudo g9crm status`
- * (MQ state and counts - no addresses with credentials, no request contents).
+ * consume crm.studio into crm_web_drafts (and, kit 0.12.3, photos.ready into crm_photo_info), and every pass send again
+ * what the broker has not confirmed (draft.request of rows still "requested", draft.released of released rows) and drop
+ * the photo info rows older than 24 hours. Writes a small status file for `sudo g9crm status` (MQ state and counts - no
+ * addresses with credentials, no request contents).
  */
 import { writeServiceStatus } from "../cloud/status-file.js";
 import { amqpConnector } from "../mq/client.js";
@@ -59,6 +60,8 @@ export async function runStudioLoop(
   while (!opts.signal.aborted) {
     try {
       const resent = client.status().state === "connected" ? await flow.resendUnsent() : { requests: 0, released: 0, errors: 0 };
+      // the photo info step's rows are kept a day (kit 0.12.3)
+      await flow.prunePhotoInfo();
       const counts = await flow.drafts.statusCounts();
       const line = studioLine(client.status(), counts, resent);
       if (line !== last) log(line);

@@ -64,7 +64,7 @@ const DONE: Readonly<Record<string, string>> = {
   "released-already-unsent": "앞서 보낸 승인으로 웹이 이미 배포해 두었습니다(그때 답을 받지 못함) — 배포됨으로 기록했습니다. draft.released 는 아직 MQ 로 보내지 못해 g9-crm-studio 서비스가 다시 보냅니다",
 };
 
-const KOLON_NOTE = "경매장 사진(K Car · 오토벨)과 출품 정보는 이 화면의 승인을 거친 웹페이지와 CRM 1:1 발송으로만 밖으로 나갑니다(2026-10-12 결정). KOLON 사진 · 출품 정보는 요청할 수 없습니다(웹 시안 — STUDIO · 수집기가 거절, 약관 제14조). 번호판 가림이 '필수'(웹 설정 기본)면 가림이 확인되지 않은 사진은 시안에서 빠집니다. 낙찰가 · 시작가 원값 · 평가점은 시안에 들어가지 않습니다.";
+const KOLON_NOTE = "경매장 사진과 출품 정보는 이 화면의 승인을 거친 웹페이지와 CRM 1:1 발송으로만 밖으로 나갑니다(2026-10-12 결정). 사진 폴더 요청은 K Car · 오토벨 회차만 — KOLON 폴더는 요청할 수 없습니다(STUDIO · 수집기가 거절, 약관 제14조). 화면의 [사진 페이지 요청](VIS)에는 KOLON 차량도 들어갑니다(2026-10-19 결정). 번호판 가림이 '필수'(웹 설정 기본)면 가림이 확인되지 않은 사진은 시안에서 빠집니다. 낙찰가 · 시작가 원값 · 평가점은 시안에 들어가지 않습니다.";
 
 const CSS = `${ADMIN_CSS}
 .status { display:inline-block; padding:1px 8px; border-radius:9px; border:1px solid var(--line); font-size:13px; white-space:nowrap; }
@@ -131,7 +131,7 @@ export const CONFIRM_PUBLIC_LABEL = "공개 사이트와 앞서 보낸 사진 �
 export const CONFIRM_PUBLIC_REQUIRED = "공개 사이트 교체 · 자동 게시 확인 체크가 필요합니다";
 /** A customer's page whose draft holds no photo cannot be sent (messages/gates.ts PAGE_NO_PHOTOS): not approved either. */
 export const NO_PHOTOS_REFUSED =
-  "사진이 한 장도 없는 고객 사진 페이지는 승인하지 않습니다 — 고객에게 보낼 수 없습니다(VIS 로 요청한 페이지에는 G9 가 직접 찍어 승인한 사진만 들어가고, 경매장 K Car · 오토벨 사진은 들어가지 않음). 사진이 있는 차량으로 다시 요청하세요";
+  "사진이 한 장도 없는 고객 사진 페이지는 승인하지 않습니다 — 고객에게 보낼 수 없습니다. 화면의 [사진 페이지 요청] 사진 정보에서 페이지에 들어갈 사진이 있는 차량으로 다시 요청하세요";
 /** The customers a draft is for, in one line. */
 const customersText = (cs: ReadonlyArray<{ customer_id: string; name: string | null }>): string => cs.map((c) => (c.name ? `${c.name} (${c.customer_id})` : c.customer_id)).join(" · ");
 

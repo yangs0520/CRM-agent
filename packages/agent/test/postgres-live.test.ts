@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildCloudState, CloudBridge } from "../src/cloud/bridge.js";
 import type { ObjectStore } from "../src/cloud/gcs.js";
-import { CrmRepository, MessageRepository, MIGRATIONS, migrate, pgDb, WebDraftRepository, type Db } from "../src/storage/index.js";
+import { CrmRepository, MessageRepository, MIGRATIONS, migrate, pgDb, PhotoInfoRepository, WebDraftRepository, type Db } from "../src/storage/index.js";
 import { newRequestId, parseCrmInbound } from "../src/studio/contract.js";
 import { DispatchApprovals } from "../src/v6/approvals.js";
 import { WebFunctionsClient } from "../src/web/client.js";
@@ -116,6 +116,7 @@ describe.skipIf(why !== null)(`live PostgreSQL (${why ?? BIN})`, () => {
     const version = await db!.query<{ v: string }>("SELECT current_setting('server_version') AS v");
     expect(version.rows[0]!.v).toMatch(/^16\./);
     expect(await migrate(db!)).toEqual(MIGRATIONS.map((m) => m.version));
+    expect(MIGRATIONS.at(-1)!.version).toBe("015_photo_info");
     expect(await migrate(db!)).toEqual([]);
     const ext = await db!.query<{ extname: string }>("SELECT extname FROM pg_extension WHERE extname = 'vector'");
     expect(ext.rows).toHaveLength(1);
@@ -238,5 +239,26 @@ describe.skipIf(why !== null)(`live PostgreSQL (${why ?? BIN})`, () => {
     const claims = await Promise.all([repo.claimApproval(id, "2026-10-12T05:02:00.000Z"), repo.claimApproval(id, "2026-10-12T05:02:00.000Z")]);
     expect(claims.map((c) => (c.ok ? "ok" : c.why)).sort()).toEqual(["busy", "ok"]);
     expect((await repo.get(id))!.status).toBe("approving");
+  });
+
+  it("kit 0.12.3 photo info over pooled connections: the same photos.ready twice at once applies once; VIS as text[]; pruned after a day", async () => {
+    const repo = new PhotoInfoRepository(db!);
+    await db!.query("INSERT INTO crm_customers (customer_id, channel, data) VALUES ('CTG-live-p1', 'telegram', '{}') ON CONFLICT DO NOTHING");
+    const id = newRequestId();
+    const made = await repo.create({ request_id: id, screen_request: "req-live-p1", customer_id: "CTG-live-p1", dispatch_id: null, vis: ["AB123456", "KL123456"], requested_by: "live", at: "2026-10-19T05:00:00.000Z" });
+    expect(made).toMatchObject({ request_id: id, vis: ["AB123456", "KL123456"], requested_at: "2026-10-19T05:00:00.000Z", sent_at: null, answer: null });
+    expect(await repo.create({ request_id: id, screen_request: "other", customer_id: "CTG-live-p1", dispatch_id: null, vis: ["ZZ999999"], requested_by: "x", at: "2026-10-19T06:00:00.000Z" })).toEqual(made);
+    const ready = parseCrmInbound({
+      content: Buffer.from(JSON.stringify({ kind: "g9-studio/1", type: "photos.ready", requestId: id, siteId: "g9-promo", from: "aaa", at: "2026-10-19T05:00:02.000Z", vehicles: [{ stockId: "KL123456", site: "kolon", lots: 1, auction: { sourcePhotos: 9, extracted: false, extractedPhotos: 0, extractedOn: null }, g9: null, usable: null, excluded: null }], missing: ["AB123456"] })),
+      fields: { routingKey: "photos.ready" },
+      properties: {},
+    });
+    if (!ready.ok || ready.type !== "photos.ready") throw new Error(ready.ok ? ready.type : ready.why);
+    const outcomes = await Promise.all([repo.answer(id, ready.photos, ready.env.at, "2026-10-19T05:00:03.000Z"), repo.answer(id, ready.photos, ready.env.at, "2026-10-19T05:00:03.000Z")]);
+    expect(outcomes.sort()).toEqual(["applied", "duplicate"]);
+    expect(await repo.get(id)).toMatchObject({ answered_at: "2026-10-19T05:00:03.000Z", sent_at: "2026-10-19T05:00:03.000Z", answer: { at: "2026-10-19T05:00:02.000Z", vehicles: [{ stockId: "KL123456", site: "kolon", g9: null }], missing: ["AB123456"] } });
+    expect((await repo.recent("2026-10-19T04:00:00.000Z")).map((r) => r.request_id)).toEqual([id]);
+    expect(await repo.prune("2026-10-20T05:00:00.000Z")).toBe(1);
+    expect(await repo.get(id)).toBeNull();
   });
 });

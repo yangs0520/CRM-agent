@@ -22,9 +22,27 @@ import { MqError } from "../src/mq/client.js";
 import { MqConfigError } from "../src/mq/settings.js";
 import { migrate, openPglite, SettingsStore, WebDraftRepository, type Db } from "../src/storage/index.js";
 import { ApproveClient, approveResultText } from "../src/studio/approve.js";
-import { StudioMqClient } from "../src/studio/client.js";
-import { checkRef, CRM_CONSUMES, draftReleasedBody, draftRequestBody, houseOfRound, newRequestId, parseCrmInbound, photoPrefixInput, splitStockIds, STUDIO_TYPES, FROM_OF } from "../src/studio/contract.js";
-import { WebDraftFlow } from "../src/studio/flow.js";
+import { MQ_VM_OLD, StudioMqClient } from "../src/studio/client.js";
+import {
+  checkRef,
+  CRM_CONSUMES,
+  CRM_PUBLISHES,
+  CRM_QUEUE_TYPES,
+  draftReleasedBody,
+  draftRequestBody,
+  houseOfRound,
+  newRequestId,
+  parseCrmInbound,
+  photoPrefixInput,
+  photosInfoBody,
+  RESERVED_TYPES,
+  splitStockIds,
+  STUDIO_TYPES,
+  FROM_OF,
+  type StudioType,
+} from "../src/studio/contract.js";
+import { DraftInputError, WebDraftFlow } from "../src/studio/flow.js";
+import { PhotoInfoRepository } from "../src/storage/photo-info.js";
 import {
   approveConfigFromEnv,
   CUSTOMER_PAGES_APPROVE_OFF,
@@ -176,9 +194,129 @@ describe("contract g9-studio/1", () => {
     expect(() => draftRequestBody("ABC", "manual", { photoPrefix: GLOVIS }, at)).toThrow(RangeError);
     expect(() => draftRequestBody(id, "whim" as "manual", { photoPrefix: GLOVIS }, at)).toThrow(RangeError);
     expect(() => draftRequestBody(id, "manual", { photoPrefix: "photos/2026-10-06/KOLON_1/" }, at)).toThrow(/KOLON/);
-    // who publishes what: the routing keys of the CRM's topic permission and of crm.studio's bindings
-    expect(STUDIO_TYPES.filter((t) => FROM_OF[t] === "crm")).toEqual(["draft.request", "draft.released"]);
-    expect(STUDIO_BINDINGS.filter(([, q]) => q === "crm.studio").map(([k]) => k)).toEqual([...CRM_CONSUMES]);
+    // who publishes what: the routing keys of the CRM's topic permission and of crm.studio's bindings (kit 0.12.3: the
+    // photo types too - photos.extract · photos.extracted reserved: bound and permitted, never sent or read)
+    expect(STUDIO_TYPES.filter((t) => FROM_OF[t] === "crm")).toEqual(["draft.request", "draft.released", "photos.info", "photos.extract"]);
+    expect([...CRM_PUBLISHES]).toEqual(STUDIO_TYPES.filter((t) => FROM_OF[t] === "crm"));
+    expect(STUDIO_BINDINGS.filter(([, q]) => q === "crm.studio").map(([k]) => k)).toEqual([...CRM_QUEUE_TYPES]);
+    expect(STUDIO_BINDINGS.filter(([, q]) => q === "aaa.studio").map(([k]) => k)).toEqual(["data.request", "data.received", "photos.info", "photos.extract"]);
+    expect([...CRM_CONSUMES]).toEqual(CRM_QUEUE_TYPES.filter((t) => !(RESERVED_TYPES as readonly string[]).includes(t)));
+    expect([...RESERVED_TYPES]).toEqual(["photos.extract", "photos.extracted"]);
+  });
+
+  it("kit 0.12.3: draft.request carries audience customer only when asked; photos.info carries 1-50 checked VIS and nothing else", () => {
+    const id = newRequestId();
+    const at = new Date("2026-10-19T05:00:00Z");
+    const env = { kind: "g9-studio/1", requestId: id, siteId: "g9-promo", from: "crm", at: "2026-10-19T05:00:00.000Z" };
+    expect(JSON.parse(draftRequestBody(id, "manual", { stockIds: ["AB123456"] }, at, "customer").toString("utf8"))).toEqual({ ...env, type: "draft.request", reason: "manual", ref: { stockIds: ["AB123456"] }, audience: "customer" });
+    expect(JSON.parse(draftRequestBody(id, "manual", { stockIds: ["AB123456"] }, at).toString("utf8"))).not.toHaveProperty("audience");
+    expect(JSON.parse(draftRequestBody(id, "manual", { stockIds: ["AB123456"] }, at, null).toString("utf8"))).not.toHaveProperty("audience");
+    expect(() => draftRequestBody(id, "manual", { stockIds: ["AB123456"] }, at, "public" as "customer")).toThrow(RangeError);
+    expect(JSON.parse(photosInfoBody(id, ["AB123456", "KL123456"], at).toString("utf8"))).toEqual({ ...env, type: "photos.info", ref: { stockIds: ["AB123456", "KL123456"] } });
+    // the same reference checks as a VIS draft.request: 1-50 unique VIS, never a full VIN or a plate
+    for (const bad of [[], ["AB12345O"], [FULL_VIN], [PLATE], ["AB123456", "AB123456"], Array.from({ length: 51 }, (_, i) => `PA${String(i).padStart(6, "0")}`)]) {
+      expect(() => photosInfoBody(id, bad, at), JSON.stringify(bad)).toThrow(RangeError);
+    }
+    expect(() => photosInfoBody("ABC", ["AB123456"], at)).toThrow(RangeError);
+  });
+
+  it("kit 0.12.3: photos.ready from the collector - counts, flags, a day and a token per vehicle; missing sub-objects null, unknown fields dropped, free text cleaned; anything else refused", () => {
+    const id = newRequestId();
+    const V = (o: Record<string, unknown> = {}) => ({
+      stockId: "AB123456",
+      site: "kcar",
+      lots: 2,
+      auction: { sourcePhotos: 24, extracted: true, extractedPhotos: 20, extractedOn: "2026-10-18" },
+      g9: { photos: 0, masked: 0, cover: false },
+      usable: { required: 12, notRequired: 20 },
+      excluded: null,
+      ...o,
+    });
+    const body = (payload: Record<string, unknown>, over: Record<string, unknown> = {}) => ({ ...event("photos.ready", id, payload), ...over });
+    const parse = (payload: Record<string, unknown>, props: Record<string, unknown> = {}, over: Record<string, unknown> = {}) =>
+      parseCrmInbound(msg("photos.ready", body(payload, over), { correlationId: id, appId: "aaa", ...props }));
+    const why = (payload: Record<string, unknown>, props: Record<string, unknown> = {}, over: Record<string, unknown> = {}) => {
+      const r = parse(payload, props, over);
+      return r.ok ? "ok" : r.why;
+    };
+    expect(parse({ vehicles: [V()], missing: ["ZZ999999"] })).toEqual({
+      ok: true,
+      type: "photos.ready",
+      env: { kind: "g9-studio/1", type: "photos.ready", requestId: id, siteId: "g9-promo", from: "aaa", at: expect.any(String) },
+      photos: { vehicles: [V()], missing: ["ZZ999999"] },
+    });
+    // a KOLON car, a car with no lot data of its own (site unknown, no auction, only G9's photos) and the payload object
+    const kolon = V({ stockId: "KL123456", site: "kolon", auction: { sourcePhotos: 10, extracted: false, extractedPhotos: 0, extractedOn: null } });
+    const own = { stockId: "GL123456", site: "lotte", g9: { photos: 8, masked: 8, cover: true }, excluded: "" };
+    const r = parse({ payload: { vehicles: [kolon, own], missing: [] } });
+    expect(r).toMatchObject({ ok: true, photos: { missing: [] } });
+    if (!r.ok || r.type !== "photos.ready") throw new Error("not parsed");
+    expect(r.photos.vehicles).toEqual([
+      { ...kolon, excluded: null },
+      { stockId: "GL123456", site: null, lots: null, auction: null, g9: { photos: 8, masked: 8, cover: true }, usable: null, excluded: "other" },
+    ]);
+    // missing defaults to []; a later repeat of a VIS and of a missing VIS is dropped
+    const dup = parse({ vehicles: [V(), V({ lots: 9 })], missing: ["ZZ999999", "ZZ999999"] });
+    expect(dup).toMatchObject({ ok: true, photos: { vehicles: [{ stockId: "AB123456", lots: 2 }], missing: ["ZZ999999"] } });
+    expect(parse({ vehicles: [] })).toMatchObject({ ok: true, photos: { vehicles: [], missing: [] } });
+    // unknown fields (a photo address, an object name, a plate) never get through, at any level
+    const leaky = parse({
+      vehicles: [V({ url: "https://storage.example/x.jpg", plate: PLATE, auction: { sourcePhotos: 1, extracted: true, extractedPhotos: 1, extractedOn: "2026-10-18", objects: ["photos/2026-10-18/x.jpg"] }, g9: { photos: 1, masked: 1, cover: true, folder: "g9/2026/x" } })],
+      missing: [],
+      vin: FULL_VIN,
+    });
+    expect(leaky.ok).toBe(true);
+    const text = JSON.stringify(leaky);
+    for (const s of ["storage.example", PLATE, FULL_VIN, "photos/2026-10-18", "g9/2026", "url", "plate", "objects", "folder"]) expect(text, s).not.toContain(s);
+    // excluded: a short token is kept; free text, a token with a VIN in either case, a number are "other"
+    const ex = (v: unknown) => {
+      const p = parse({ vehicles: [V({ excluded: v })] });
+      return p.ok && p.type === "photos.ready" ? p.photos.vehicles[0]!.excluded : `refused:${(p as { why: string }).why}`;
+    };
+    expect(ex("no-photos")).toBe("no-photos");
+    expect(ex("unmapped")).toBe("unmapped");
+    expect(ex("kolon:terms")).toBe("kolon:terms");
+    expect(ex("not extracted yet, see folder photos/x")).toBe("other");
+    expect(ex(`vin-${FULL_VIN}`)).toBe("other");
+    expect(ex(`vin-${FULL_VIN.toLowerCase()}`)).toBe("other");
+    expect(ex(3)).toBe("other");
+    expect(ex("x".repeat(81))).toBe("other");
+    // not the shape: dead-lettered with the reason
+    expect(why({})).toBe("photos-vehicles");
+    expect(why({ vehicles: "AB123456" })).toBe("photos-vehicles");
+    expect(why({ vehicles: Array.from({ length: 101 }, (_, i) => V({ stockId: `PA${String(i).padStart(6, "0")}` })) })).toBe("photos-vehicles");
+    expect(why({ vehicles: Array.from({ length: 100 }, (_, i) => V({ stockId: `PA${String(i).padStart(6, "0")}` })) })).toBe("ok");
+    for (const bad of [
+      "AB123456",
+      null,
+      V({ stockId: FULL_VIN }),
+      V({ stockId: "ab123456" }),
+      V({ stockId: undefined }),
+      V({ lots: -1 }),
+      V({ lots: "2" }),
+      V({ auction: "yes" }),
+      V({ auction: { sourcePhotos: 3, extracted: true } }),
+      V({ auction: { sourcePhotos: 3, extracted: "yes", extractedPhotos: 3 } }),
+      V({ auction: { sourcePhotos: 3, extracted: true, extractedPhotos: 3, extractedOn: "2026-02-30" } }),
+      V({ auction: { sourcePhotos: 3, extracted: true, extractedPhotos: 3, extractedOn: "2026-10-18T00:00:00Z" } }),
+      V({ g9: { photos: 1, masked: 1 } }),
+      V({ g9: [] }),
+      V({ usable: { required: 1.5, notRequired: 2 } }),
+    ]) {
+      expect(why({ vehicles: [bad] }), JSON.stringify(bad)).toBe("photos-vehicle");
+    }
+    expect(why({ vehicles: [], missing: "ZZ999999" })).toBe("photos-missing");
+    expect(why({ vehicles: [], missing: [FULL_VIN] })).toBe("photos-missing");
+    expect(why({ vehicles: [], missing: Array.from({ length: 101 }, (_, i) => `PA${String(i).padStart(6, "0")}`) })).toBe("photos-missing");
+    // the envelope as for every type: photos.ready is the collector's (from aaa, app_id aaa)
+    expect(why({ vehicles: [] }, {}, { from: "studio" })).toBe("from");
+    expect(why({ vehicles: [] }, { appId: "studio" })).toBe("from");
+    expect(why({ vehicles: [] }, {}, { siteId: "other" })).toBe("site");
+    // the reserved photos.extracted, and photos.info / photos.extract (the collector's), are not the CRM's to read
+    for (const type of ["photos.extracted", "photos.info", "photos.extract"]) {
+      const m = parseCrmInbound(msg(type, { ...event(type, id, { ref: { stockIds: ["AB123456"] } }) }, { correlationId: id }));
+      expect(m, type).toEqual({ ok: false, why: "type" });
+    }
   });
 
   it("checks what arrives in crm.studio: envelope, properties and each type's payload; unknown fields ignored", () => {
@@ -300,7 +438,9 @@ describe("studio settings", () => {
     for (const v of ["true", "1", " TRUE ", "True"]) expect(studioCustomerPagesFromEnv({ STUDIO_CUSTOMER_PAGES: v }), v).toBe(true);
     for (const v of [undefined, "", "false", "0", "yes", "on", "ture"]) expect(studioCustomerPagesFromEnv({ STUDIO_CUSTOMER_PAGES: v }), String(v)).toBe(false);
     for (const t of [CUSTOMER_PAGES_OFF_TEXT, CUSTOMER_PAGES_APPROVE_OFF]) {
-      for (const s of ["공개 홍보 사이트", "덮어쓰고 자동 게시됨", "경매장 사진 없음", "STUDIO 쪽 변경 뒤 sudo g9crm studio pages on"]) expect(t).toContain(s);
+      // kit 0.12.3: the installs it waits for, what turning it on before them does, and the command - no "no auction photos" any more
+      for (const s of ["STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판", "공개 홍보 사이트(g9-promo)", "덮어쓰고 자동 게시됩니다(Facebook · Instagram)", "설치 뒤 sudo g9crm studio pages on"]) expect(t).toContain(s);
+      expect(t).not.toContain("경매장 사진 없음");
     }
   });
 
@@ -571,6 +711,137 @@ describe("the /studio client and the draft rows", () => {
     expect(await later.resendUnsent()).toEqual({ requests: 0, released: 0, errors: 0 });
     expect(broker.published.filter((x) => x.routingKey === "draft.request" && (x.body as { requestId: string }).requestId === r.row.request_id)).toHaveLength(1);
     await offline.close();
+  });
+
+  it("kit 0.12.3: draft.request of a customer's page carries audience customer - on the resend too; an admin request does not", async () => {
+    const { broker, consumer } = setup();
+    await db.query(`INSERT INTO crm_customers (customer_id, channel, data) VALUES ('CTG-s0003', 'telegram', '{}')`);
+    let clock = Date.parse("2026-10-19T05:00:00Z");
+    let fail = true;
+    const publisher = { publish: async (type: StudioType, id: string, body: Buffer) => (fail ? Promise.reject(new MqError("NOT_CONNECTED", "MQ(/studio)에 연결되어 있지 않습니다")) : consumer.publish(type, id, body)) };
+    const flow = new WebDraftFlow(db, { publisher, approver: null, customerPages: true, now: () => new Date(clock), log: () => {} });
+    await consumer.connect();
+    const r = await flow.request({ reason: "manual", ref: { stockIds: ["AB123456"] }, requestedBy: "kim", link: { customer_id: "CTG-s0003", dispatch_id: null, created_by: "kim" } });
+    expect(r).toMatchObject({ sent: false });
+    fail = false;
+    clock += 61_000;
+    expect(await flow.resendUnsent()).toEqual({ requests: 1, released: 0, errors: 0 });
+    expect(broker.waiting("studio.in")).toEqual([expect.objectContaining({ type: "draft.request", requestId: r.row.request_id, audience: "customer" })]);
+    await db.query("UPDATE crm_web_drafts SET status = 'failed' WHERE request_id = $1", [r.row.request_id]);
+    const admin = await flow.request({ reason: "stock", ref: { stockIds: ["AB123456"] }, requestedBy: "kim" });
+    expect(admin.sent).toBe(true);
+    expect(broker.waiting("studio.in").at(-1)).toMatchObject({ type: "draft.request", requestId: admin.row.request_id });
+    expect(broker.waiting("studio.in").at(-1)).not.toHaveProperty("audience");
+    await consumer.close();
+  });
+
+  it("kit 0.12.3: photos.info goes to the collector's queue, photos.ready comes back into crm_photo_info (once; newer kept, unknown acked), photos.extracted is dead-lettered; rows go after 24 h", async () => {
+    let clock = Date.parse("2026-10-19T05:00:00Z");
+    const { broker, consumer, flow, logs } = setup({ now: () => new Date(clock) });
+    await db.query(`INSERT INTO crm_customers (customer_id, channel, data) VALUES ('CWA-p0001', 'whatsapp', '{}')`);
+    await consumer.connect();
+    const id = newRequestId();
+    const ask = { requestId: id, screenRequest: "req-0123-0001", customerId: "CWA-p0001", dispatchId: "D-1", vis: ["AB123456", "KL123456", "ZZ999999"], requestedBy: "apps-script:owner@example.com" };
+    const r = await flow.photosInfo(ask);
+    expect(r).toMatchObject({ sent: true, error: null, row: { request_id: id, screen_request: "req-0123-0001", customer_id: "CWA-p0001", dispatch_id: "D-1", vis: ask.vis, requested_at: "2026-10-19T05:00:00.000Z", answered_at: null, answer: null } });
+    expect(r.row.sent_at).not.toBeNull();
+    const p = broker.published.find((x) => x.routingKey === "photos.info")!;
+    expect(p.options).toMatchObject({ persistent: true, mandatory: true, contentType: "application/json", correlationId: id, type: "photos.info", appId: "crm" });
+    expect(p.body).toEqual({ kind: "g9-studio/1", type: "photos.info", requestId: id, siteId: "g9-promo", from: "crm", at: "2026-10-19T05:00:00.000Z", ref: { stockIds: ask.vis } });
+    // the collector's queue, not STUDIO's
+    expect(broker.waiting("aaa.studio")).toHaveLength(1);
+    expect(broker.waiting("studio.in")).toHaveLength(0);
+    // the same request again (a bridge retry): nothing published twice
+    expect(await flow.photosInfo(ask)).toMatchObject({ sent: true, row: { request_id: id } });
+    expect(broker.published.filter((x) => x.routingKey === "photos.info")).toHaveLength(1);
+    // the collector answers: only the VIS asked for are kept
+    const vehicle = (stockId: string, o: Record<string, unknown> = {}) => ({ stockId, site: "kcar", lots: 1, auction: { sourcePhotos: 20, extracted: true, extractedPhotos: 18, extractedOn: "2026-10-18" }, g9: null, usable: { required: 10, notRequired: 18 }, excluded: null, ...o });
+    const answer = (at: string, vs: unknown[], missing: string[]) => broker.publishAs("studio.flow", "photos.ready", event("photos.ready", id, { vehicles: vs, missing }, { at }), { correlationId: id, appId: "aaa" });
+    answer("2026-10-19T05:00:02.000Z", [vehicle("AB123456"), vehicle("KL123456", { site: "kolon", auction: { sourcePhotos: 12, extracted: false, extractedPhotos: 0, extractedOn: null }, usable: { required: 0, notRequired: 0 } }), vehicle("PA000009")], ["ZZ999999"]);
+    const waited = await flow.waitPhotoInfo(id, 2_000, 20);
+    expect(waited).toMatchObject({ request_id: id, answer: { at: "2026-10-19T05:00:02.000Z", missing: ["ZZ999999"] } });
+    expect(waited!.answered_at).toBe("2026-10-19T05:00:00.000Z");
+    expect(waited!.answer!.vehicles.map((v) => [v.stockId, v.site, v.auction?.extracted])).toEqual([["AB123456", "kcar", true], ["KL123456", "kolon", false]]);
+    // a redelivery (the same time) and an older answer change nothing; a newer one replaces the answer (duplicate both ways)
+    answer("2026-10-19T05:00:02.000Z", [vehicle("AB123456", { lots: 5 })], []);
+    answer("2026-10-19T05:00:01.000Z", [vehicle("AB123456", { lots: 6 })], []);
+    answer("2026-10-19T05:00:03.000Z", [vehicle("AB123456", { lots: 7 })], []);
+    // an answer to a request the CRM never made, and the reserved photos.extracted
+    broker.publishAs("studio.flow", "photos.ready", event("photos.ready", newRequestId(), { vehicles: [], missing: [] }), { appId: "aaa" });
+    broker.publishAs("studio.flow", "photos.extracted", event("photos.extracted", id, { vehicles: [] }), { correlationId: id, appId: "aaa" });
+    await until(() => consumer.status().received === 6);
+    await until(() => logs.filter((l) => l.startsWith("studio photos.ready")).length === 5);
+    expect(logs.filter((l) => l.startsWith("studio photos.ready")).map((l) => l.replace(/request=[0-9a-f]{12}/u, "request=X"))).toEqual([
+      "studio photos.ready request=X applied vehicles=3 missing=1",
+      "studio photos.ready request=X duplicate vehicles=1 missing=0",
+      "studio photos.ready request=X duplicate vehicles=1 missing=0",
+      "studio photos.ready request=X duplicate vehicles=1 missing=0",
+      "studio photos.ready request=X unknown vehicles=0 missing=0",
+    ]);
+    const row = (await new PhotoInfoRepository(db).get(id))!;
+    expect(row.answer).toMatchObject({ at: "2026-10-19T05:00:03.000Z", vehicles: [{ stockId: "AB123456", lots: 7 }], missing: [] });
+    expect(row.answered_at).toBe("2026-10-19T05:00:00.000Z");
+    expect(broker.deadLettered.map((d) => d.queue)).toEqual(["crm.studio"]);
+    expect(logs.some((l) => /^studio mq invalid type=photos\.extracted request=[0-9a-f]{12} why=type → crm\.studio\.dlq$/u.test(l))).toBe(true);
+    // nothing of a body in the logs: request ids by their first 12 digits, counts only
+    expect(logs.join("\n")).not.toMatch(new RegExp(`${id}|AB123456|KL123456|CWA-p0001`, "u"));
+    // no answer within the wait: the row as it is
+    const quiet = newRequestId();
+    await flow.photosInfo({ ...ask, requestId: quiet, screenRequest: "req-0123-0002" });
+    const t0 = Date.now();
+    expect(await flow.waitPhotoInfo(quiet, 200, 20)).toMatchObject({ request_id: quiet, answered_at: null });
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(150);
+    expect(await flow.waitPhotoInfo(newRequestId(), 200, 20)).toBeNull();
+    // the studio service's pass drops rows older than 24 hours
+    clock += 24 * 3_600_000 - 1_000;
+    expect(await flow.prunePhotoInfo()).toBe(0);
+    clock += 2_000;
+    expect(await flow.prunePhotoInfo()).toBe(2);
+    expect((await db.query("SELECT count(*)::int AS n FROM crm_photo_info")).rows[0]).toEqual({ n: 0 });
+    await consumer.close();
+  });
+
+  it("kit 0.12.3: photos.info needs MQ (not customer pages); bad input refused; an MQ VM set up before 0.12.3 (no topic permission, no binding) is named", async () => {
+    await db.query(`INSERT INTO crm_customers (customer_id, channel, data) VALUES ('CTG-p0002', 'telegram', '{}')`);
+    const ask = { requestId: newRequestId(), screenRequest: "req-0123-0003", customerId: "CTG-p0002", dispatchId: null, vis: ["AB123456"], requestedBy: "kim" };
+    const none = new WebDraftFlow(db, { publisher: null, approver: null, log: () => {} });
+    await expect(none.photosInfo(ask)).rejects.toThrow(DraftInputError);
+    await expect(none.photosInfo(ask)).rejects.toThrow(/MQ\(\/studio\) 접속 정보가 없어/u);
+    const off = new WebDraftFlow(db, { publisher: null, publisherOff: STUDIO_OFF_TEXT, approver: null, log: () => {} });
+    await expect(off.photosInfo(ask)).rejects.toThrow(STUDIO_OFF_TEXT);
+    // customer pages off (the default) does not stop it: it is information
+    const { broker, consumer, flow } = setup();
+    expect(flow.customerPages).toBe(false);
+    await consumer.connect();
+    for (const [o, error] of [
+      [{ vis: [] }, "하나 이상"],
+      [{ vis: [FULL_VIN] }, "VIS 8자리"],
+      [{ vis: ["AB123456", "AB123456"] }, "두 번"],
+      [{ requestedBy: " " }, "요청자"],
+    ] as const) {
+      await expect(flow.photosInfo({ ...ask, ...o })).rejects.toThrow(error);
+    }
+    await expect(flow.photosInfo({ ...ask, requestId: "nothex" })).rejects.toThrow(RangeError);
+    expect((await db.query("SELECT count(*)::int AS n FROM crm_photo_info")).rows[0]).toEqual({ n: 0 });
+    // an MQ VM whose setup_mq_vm.sh predates 0.12.3: crm may not write photos.info (403) - said so, the row keeps it
+    broker.topicWrite.set("studio.flow", /^(draft\.request|draft\.released)$/);
+    const refused = await flow.photosInfo(ask);
+    expect(refused).toMatchObject({ sent: false, row: { sent_at: null } });
+    expect(refused.error).toBe(`${MQ_VM_OLD} (photos.info 쓰기 권한 없음)`);
+    expect(refused.row.send_error).toBe(refused.error);
+    await until(() => consumer.status().state === "connected");
+    // ... or it may, but nothing is bound to photos.info (definitions.json of an older kit): returned, said so; a retry of
+    // the same request sends it again, and once the VM is set up it goes
+    broker.topicWrite.set("studio.flow", /^(draft\.request|draft\.released|photos\.info|photos\.extract)$/);
+    broker.bindings.set("studio.flow", STUDIO_BINDINGS.filter(([k]) => !k.startsWith("photos.")).map(([k, q]) => [k, q]));
+    const returned = await flow.photosInfo(ask);
+    expect(returned).toMatchObject({ sent: false, error: `${MQ_VM_OLD} (photos.info 를 받을 큐 없음)` });
+    expect(MQ_VM_OLD).toBe("MQ VM 설정이 옛 판입니다 — Cloud Shell 에서 0.12.3 키트로 bootstrap.sh 를 다시 실행하세요");
+    broker.bindings.set("studio.flow", STUDIO_BINDINGS.map(([k, q]) => [k, q]));
+    expect(await flow.photosInfo(ask)).toMatchObject({ sent: true, error: null, row: { send_error: null } });
+    expect(broker.waiting("aaa.studio")).toHaveLength(1);
+    // a draft.request is still a draft.request: an older VM's routing for it is untouched
+    await consumer.close();
   });
 });
 
@@ -891,13 +1162,15 @@ describe("admin screen: 웹 시안", () => {
     let res = await call("GET", "/web-drafts");
     expect(res.status).toBe(200);
     expect(res.text).toContain("시안 만들기 요청");
-    expect(res.text).toContain("KOLON 사진 · 출품 정보는 요청할 수 없습니다");
+    // kit 0.12.3: a KOLON photo folder is still refused here; the screen's VIS photo pages take KOLON cars
+    expect(res.text).toContain("KOLON 폴더는 요청할 수 없습니다");
+    expect(res.text).toContain("[사진 페이지 요청](VIS)에는 KOLON 차량도 들어갑니다");
     expect(res.text).toContain('href="/web-drafts" class="on" aria-current="page">웹 시안');
     const token = csrfOf(res.text);
     expect((await call("POST", "/web-drafts/request", form({ photo_prefix: GLOVIS, reason: "manual", by: "kim" }))).status).toBe(403);
     res = await call("POST", "/web-drafts/request", form({ csrf: token, photo_prefix: "photos/2026-10-06/KOLON_1396/", reason: "manual", by: "kim" }));
     expect(res.status).toBe(400);
-    expect(res.text).toContain("KOLON 사진 · 출품 정보는 웹 시안에 쓰지 않습니다");
+    expect(res.text).toContain("KOLON 회차 폴더는 요청할 수 없습니다 — 사진 폴더 요청은 K Car · 오토벨 회차만");
     expect(res.text).toContain('value="photos/2026-10-06/KOLON_1396/"');
     res = await call("POST", "/web-drafts/request", form({ csrf: token, photo_prefix: GLOVIS, stock_ids: "PA000001", reason: "manual", by: "kim" }));
     expect(res.status).toBe(400);
@@ -1140,7 +1413,7 @@ describe("crm studio and the Apps Script path", () => {
       writeFileSync(join(dir, "ca.pem"), "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n");
       const env2 = { ...env, CRM_AMQP_CA: join(dir, "ca.pem") };
       expect(await main(["--pglite", join(dir, "db"), "studio", "request", "--photo-prefix", "photos/2026-10-06/KOLON_1396/"], env2)).toBe(2);
-      expect(err.at(-1)).toContain("KOLON 사진 · 출품 정보는 웹 시안에 쓰지 않습니다");
+      expect(err.at(-1)).toContain("KOLON 회차 폴더는 요청할 수 없습니다");
       expect(await main(["--pglite", join(dir, "db"), "studio", "request", "--photo-prefix", GLOVIS], { ...env2, CRM_STUDIO_ENABLED: "0" })).toBe(2);
       expect(err.at(-1)).toContain("웹 시안 보내기가 꺼져 있습니다 (CRM_STUDIO_ENABLED=0)");
       expect(await main(["--pglite", join(dir, "db"), "studio", "request"], env2)).toBe(2);
@@ -1198,8 +1471,8 @@ describe("MQ VM kit: /studio topology, permissions, exports, CRM units", () => {
     expect(s).toContain("rabbitmqctl -q set_permissions -p /studio crm '^$' '^studio\\.flow$' '^crm\\.studio$'");
     expect(s).toContain("rabbitmqctl -q set_permissions -p /studio aaa '^$' '^studio\\.flow$' '^aaa\\.studio$'");
     expect(s).toContain("rabbitmqctl -q set_permissions -p /studio studio '^$' '^studio\\.flow$' '^studio\\.in$'");
-    expect(s).toContain("STUDIO_TOPIC_WRITE_crm='^(draft\\.request|draft\\.released)$'");
-    expect(s).toContain("STUDIO_TOPIC_WRITE_aaa='^data\\.ready$'");
+    expect(s).toContain("STUDIO_TOPIC_WRITE_crm='^(draft\\.request|draft\\.released|photos\\.info|photos\\.extract)$'");
+    expect(s).toContain("STUDIO_TOPIC_WRITE_aaa='^(data\\.ready|photos\\.ready|photos\\.extracted)$'");
     expect(s).toContain("STUDIO_TOPIC_WRITE_studio='^(draft\\.started|data\\.request|data\\.received|draft\\.ready|draft\\.failed)$'");
     for (const u of ["crm", "aaa", "studio"]) expect(s).toContain(`rabbitmqctl -q set_topic_permissions -p /studio ${u} studio.flow "$STUDIO_TOPIC_WRITE_${u}" '.*'`);
     expect(s).toContain("clear_permissions -p /vector studio");

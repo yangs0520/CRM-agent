@@ -299,6 +299,8 @@ export class WebDraftRepository {
 
   /** applyEvent, with the rows a draft.ready superseded. */
   async apply(e: CrmInbound, at: string): Promise<EventResult> {
+    // photos.ready (kit 0.12.3) belongs to crm_photo_info (studio/flow.ts handle), never to a draft row
+    if (e.type === "photos.ready") return { outcome: "unknown", superseded: [] };
     return this.db.transaction(async (tx): Promise<EventResult> => {
       const { rows } = await tx.query<Raw>(`SELECT ${COLUMNS} FROM crm_web_drafts WHERE request_id = $1 FOR UPDATE`, [e.env.requestId]);
       const row = rows[0] ? toRow(rows[0]) : null;

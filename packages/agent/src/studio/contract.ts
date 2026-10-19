@@ -7,8 +7,16 @@
  *
  *   exchange studio.flow (topic) - routing key = message type; dead letters dlx.studio (direct)
  *   queues   studio.in (draft.request · data.ready · draft.released)   STUDIO reads
- *            aaa.studio (data.request · data.received)                 collector reads
- *            crm.studio (draft.started · data.received · draft.ready · draft.failed)   CRM reads
+ *            aaa.studio (data.request · data.received · photos.info · photos.extract)   collector reads
+ *            crm.studio (draft.started · data.received · draft.ready · draft.failed · photos.ready · photos.extracted)   CRM reads
+ *
+ * Kit 0.12.3 (owner 2026-10-19, Catalogue-STUDIO review 805e0cc §2.3): optional types, the envelope kind unchanged -
+ *   photos.info (crm -> aaa) {ref: {stockIds}} > photos.ready (aaa -> crm) {vehicles, missing}: what the collector holds
+ *   of each vehicle's photos (auction photos, extracted or not, G9's own sets, how many a page could take), asked before a
+ *   customer's photo page is requested (the screen's [사진 페이지 요청] step 1). photos.extract (crm -> aaa) and
+ *   photos.extracted (aaa -> crm) are reserved for the next kit: bound and permitted on the MQ VM, never sent or read here
+ *   (a photos.extracted reaching crm.studio is refused "type"). draft.request may carry audience "customer" (a request
+ *   with a customer link); STUDIO 0.2.x ignores it.
  *
  * Body: UTF-8 JSON, at most 262,144 bytes - the envelope {kind, type, requestId, siteId, from, at} and the type's
  * payload on the same level (a consumer also reads the payload from a "payload" object; unknown fields are ignored).
@@ -31,7 +39,20 @@ export const STUDIO_PREFETCH = 4;
 /** STUDIO waits this long for data.ready before it reports draft.failed {stage: "data", code: "timeout"}. */
 export const DATA_TIMEOUT_MS = 10 * 60_000;
 
-export const STUDIO_TYPES = ["draft.request", "draft.started", "data.request", "data.ready", "data.received", "draft.ready", "draft.failed", "draft.released"] as const;
+export const STUDIO_TYPES = [
+  "draft.request",
+  "draft.started",
+  "data.request",
+  "data.ready",
+  "data.received",
+  "draft.ready",
+  "draft.failed",
+  "draft.released",
+  "photos.info",
+  "photos.ready",
+  "photos.extract",
+  "photos.extracted",
+] as const;
 export type StudioType = (typeof STUDIO_TYPES)[number];
 export type StudioParty = "crm" | "aaa" | "studio";
 /** Who publishes each type (= the envelope's `from` and the message's app_id). */
@@ -44,10 +65,19 @@ export const FROM_OF: Readonly<Record<StudioType, StudioParty>> = {
   "draft.ready": "studio",
   "draft.failed": "studio",
   "draft.released": "crm",
+  "photos.info": "crm",
+  "photos.ready": "aaa",
+  "photos.extract": "crm",
+  "photos.extracted": "aaa",
 };
-/** What the CRM publishes (its topic write permission) and what reaches crm.studio (its bindings). */
-export const CRM_PUBLISHES = ["draft.request", "draft.released"] as const satisfies readonly StudioType[];
-export const CRM_CONSUMES = ["draft.started", "data.received", "draft.ready", "draft.failed"] as const satisfies readonly StudioType[];
+/** Kit 0.12.3: reserved for the next kit (the CRM's photo picks) - MQ bindings and topic permissions only. */
+export const RESERVED_TYPES = ["photos.extract", "photos.extracted"] as const satisfies readonly StudioType[];
+/** What the CRM may publish (its topic write permission; photos.extract reserved, never sent in 0.12.3). */
+export const CRM_PUBLISHES = ["draft.request", "draft.released", "photos.info", "photos.extract"] as const satisfies readonly StudioType[];
+/** What reaches crm.studio (its bindings). */
+export const CRM_QUEUE_TYPES = ["draft.started", "data.received", "draft.ready", "draft.failed", "photos.ready", "photos.extracted"] as const satisfies readonly StudioType[];
+/** What the CRM reads of crm.studio (parseCrmInbound): the reserved photos.extracted is refused "type" (-> crm.studio.dlq). */
+export const CRM_CONSUMES = ["draft.started", "data.received", "draft.ready", "draft.failed", "photos.ready"] as const satisfies readonly StudioType[];
 export type CrmInboundType = (typeof CRM_CONSUMES)[number];
 
 export const STUDIO_REQUEST_ID_RE = /^[0-9a-f]{32}$/;
@@ -70,10 +100,12 @@ export const FULL_VIN = /(?<![A-Z0-9])[A-HJ-NPR-Z0-9]{17}(?![A-Z0-9])/;
 /** FULL_VIN in either case (a lower-case VIN in a folder name or a failure code is still a VIN). */
 export const FULL_VIN_I = new RegExp(FULL_VIN.source, "i");
 /**
- * A KOLON round folder (KOLON · 코오롱 · 오토허브): KOLON photos and listings never go into a web draft - STUDIO and the
- * collector refuse them (terms art. 14 as they read it, 2026-09-27), so the CRM refuses them before the request. CRM
- * 1:1 vehicle proposals (METHOD 3) leave KOLON lots out too (v6/targeting.ts KOLON_ONLY, v6/approvals.ts KolonLotError -
- * PRD §3 D27 ⑧, kept in kit 0.12.0 while Q124 asks the owner again).
+ * A KOLON round folder (KOLON · 코오롱 · 오토허브). A photo folder request (the admin screen · `crm studio request`, the
+ * promo site's drafts) stays K Car · 오토벨 only - STUDIO and the collector read a folder of those two houses (terms art.
+ * 14 as they read it, 2026-09-27), so the CRM refuses a KOLON folder before the request. Customer photo pages (VIS
+ * requests from the screen) take KOLON vehicles too since kit 0.12.3 (owner 2026-10-19: "K Car · 오토벨 · KOLON 모두
+ * 포함"). CRM 1:1 vehicle proposals (METHOD 3) still leave KOLON lots out (v6/targeting.ts KOLON_ONLY, v6/approvals.ts
+ * KolonLotError - PRD §3 D27 ⑧: the owner's answer covers photo pages only).
  */
 export const KOLON_RE = /kolon|코오롱|오토허브|autohub/iu;
 /** The collector's bucket: the owner may name a folder with it in front (g9-g9auto-data/photos/…, gs://…). */
@@ -142,7 +174,8 @@ export function checkRef(raw: unknown): RefCheck {
     }
     if (PLATE_LIKE.test(round) || FULL_VIN_I.test(round)) return { ok: false, error: "사진 폴더 이름에 차량번호 · 차대번호 모양이 있습니다" };
     const house = houseOfRound(round);
-    if (house === "kolon") return { ok: false, error: "KOLON 사진 · 출품 정보는 웹 시안에 쓰지 않습니다 (STUDIO · 수집기가 거절 — 약관 제14조 · 2026-09-27) — K Car · 오토벨 폴더만" };
+    // a folder request only: KOLON vehicles go into a customer's page by VIS (kit 0.12.3)
+    if (house === "kolon") return { ok: false, error: "KOLON 회차 폴더는 요청할 수 없습니다 — 사진 폴더 요청은 K Car · 오토벨 회차만 (STUDIO · 수집기가 KOLON 폴더를 거절 — 약관 제14조 · 2026-09-27). KOLON 차량은 화면의 [사진 페이지 요청](VIS)으로" };
     if (!house) return { ok: false, error: "K Car · 오토벨 회차 폴더만 요청할 수 있습니다 (예: 글로비스_1135 · 케이카_1004 — 수집기가 경매장을 알아보는 이름)" };
     return { ok: true, ref: { photoPrefix: p } };
   }
@@ -198,12 +231,30 @@ const bytes = (o: unknown): Buffer => {
   return b;
 };
 
-/** draft.request (crm -> studio): the reason and a checked reference value. */
-export function draftRequestBody(requestId: string, reason: DraftReason, ref: StudioRef, at: Date): Buffer {
+/** Who a draft is for: "customer" = a customer's photo page (a request with a crm_web_draft_links row). */
+export type DraftAudience = "customer";
+
+/**
+ * draft.request (crm -> studio): the reason and a checked reference value; with `audience` "customer" (kit 0.12.3) for
+ * a request made for a customer - on a resend too. STUDIO 0.2.x ignores the field.
+ */
+export function draftRequestBody(requestId: string, reason: DraftReason, ref: StudioRef, at: Date, audience: DraftAudience | null = null): Buffer {
   if (!(REASONS as readonly string[]).includes(reason)) throw new RangeError("unknown reason");
   const c = checkRef(ref);
   if (!c.ok) throw new RangeError(c.error);
-  return bytes({ ...envelope("draft.request", requestId, at), reason, ref: c.ref });
+  if (audience !== null && audience !== "customer") throw new RangeError("unknown audience");
+  return bytes({ ...envelope("draft.request", requestId, at), reason, ref: c.ref, ...(audience ? { audience } : {}) });
+}
+
+/**
+ * photos.info (crm -> aaa, kit 0.12.3): the VIS (1-50, as checkRef takes them) whose photos the collector should
+ * describe in photos.ready - reference values only.
+ */
+export function photosInfoBody(requestId: string, stockIds: readonly string[], at: Date): Buffer {
+  const c = checkRef({ stockIds: [...stockIds] });
+  if (!c.ok) throw new RangeError(c.error);
+  if (!("stockIds" in c.ref)) throw new RangeError("photos.info takes stock ids only");
+  return bytes({ ...envelope("photos.info", requestId, at), ref: { stockIds: c.ref.stockIds } });
 }
 
 export interface ReleasedPayload {
@@ -251,11 +302,46 @@ export interface DraftFailed {
   code: string;
 }
 
+/** The auction houses a photos.ready vehicle names; any other value is kept as null. */
+export const PHOTO_SITES = ["kcar", "glovis", "kolon"] as const;
+export type PhotoSite = (typeof PHOTO_SITES)[number];
+/** photos.ready carries at most this many vehicles and this many missing VIS (twice a request's 50). */
+export const MAX_PHOTO_VEHICLES = 100;
+
+/**
+ * One vehicle of photos.ready (Catalogue-STUDIO review 805e0cc §2.3) as the CRM keeps it: counts, flags, a day and a
+ * short token - nothing else gets through (no object names, addresses, plates or VINs). A sub-object the collector left
+ * out is null; a sub-object that is there has all its fields.
+ */
+export interface PhotoVehicle {
+  /** The VIS asked for. */
+  stockId: string;
+  /** The auction house of its lot(s); null for anything else. */
+  site: PhotoSite | null;
+  /** How many lots of the collector carry it; null when not given. */
+  lots: number | null;
+  /** The auction house's photos: as listed, and the collector's extraction ([사진 추출]) - how many, and on which day. */
+  auction: { sourcePhotos: number; extracted: boolean; extractedPhotos: number; extractedOn: string | null } | null;
+  /** G9's own approved photo sets: photos, how many are masked, whether one is marked as the cover. */
+  g9: { photos: number; masked: number; cover: boolean } | null;
+  /** How many photos a page could take: when plate masking is required, and when it is not. */
+  usable: { required: number; notRequired: number } | null;
+  /** Why the vehicle cannot go into a page (a short token, "other" for anything else); null = it can. */
+  excluded: string | null;
+}
+
+export interface PhotosReady {
+  vehicles: PhotoVehicle[];
+  /** VIS the collector has no data for. */
+  missing: string[];
+}
+
 export type CrmInbound =
   | { ok: true; type: "draft.started"; env: StudioEnvelope }
   | { ok: true; type: "data.received"; env: StudioEnvelope; received: DataReceived }
   | { ok: true; type: "draft.ready"; env: StudioEnvelope; ready: DraftReady }
-  | { ok: true; type: "draft.failed"; env: StudioEnvelope; failed: DraftFailed };
+  | { ok: true; type: "draft.failed"; env: StudioEnvelope; failed: DraftFailed }
+  | { ok: true; type: "photos.ready"; env: StudioEnvelope; photos: PhotosReady };
 
 /** Why a message was refused (logged as this word, then dead-lettered). */
 export type InboundRefusal = { ok: false; why: string };
@@ -269,6 +355,40 @@ export interface InboundMessage {
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const count = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 1_000_000;
 const AT_Z = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
+/** A short token as the CRM keeps it (failure codes, photos.ready excluded): FAILURE_CODE_RE without a VIN, else "other". */
+const token = (v: string): string => (FAILURE_CODE_RE.test(v) && !FULL_VIN_I.test(v) ? v : "other");
+
+/** One photos.ready vehicle as the CRM keeps it; null when it is not the contract's shape. */
+function photoVehicle(v: unknown): PhotoVehicle | null {
+  if (!isObj(v)) return null;
+  if (typeof v.stockId !== "string" || !VIS_RE.test(v.stockId)) return null;
+  if (v.lots !== undefined && v.lots !== null && !count(v.lots)) return null;
+  const sub = (k: string): Record<string, unknown> | null | false => (v[k] === undefined || v[k] === null ? null : isObj(v[k]) ? v[k] : false);
+  const a = sub("auction");
+  const g = sub("g9");
+  const u = sub("usable");
+  if (a === false || g === false || u === false) return null;
+  let auction: PhotoVehicle["auction"] = null;
+  if (a) {
+    const on = a.extractedOn;
+    if (!count(a.sourcePhotos) || typeof a.extracted !== "boolean" || !count(a.extractedPhotos)) return null;
+    if (on !== undefined && on !== null && (typeof on !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(on) || !isDay(on))) return null;
+    auction = { sourcePhotos: a.sourcePhotos, extracted: a.extracted, extractedPhotos: a.extractedPhotos, extractedOn: typeof on === "string" ? on : null };
+  }
+  if (g && (!count(g.photos) || !count(g.masked) || typeof g.cover !== "boolean")) return null;
+  if (u && (!count(u.required) || !count(u.notRequired))) return null;
+  const ex = v.excluded;
+  return {
+    stockId: v.stockId,
+    site: (PHOTO_SITES as readonly unknown[]).includes(v.site) ? (v.site as PhotoSite) : null,
+    lots: count(v.lots) ? v.lots : null,
+    auction,
+    g9: g ? { photos: g.photos as number, masked: g.masked as number, cover: g.cover as boolean } : null,
+    usable: u ? { required: u.required as number, notRequired: u.notRequired as number } : null,
+    // a short token; free text (a folder, a name) or a token with a VIN in it is kept as "other"
+    excluded: ex === undefined || ex === null ? null : typeof ex === "string" && ex.length <= 80 ? token(ex) : "other",
+  };
+}
 
 /** An https address without credentials, white space or control characters (preview and live pages). */
 export function isHttpsPage(url: unknown, max = 2000): url is string {
@@ -375,8 +495,21 @@ export function parseCrmInbound(msg: InboundMessage): CrmInbound | InboundRefusa
       if (typeof code !== "string" || !code || code.length > 80) return { ok: false, why: "code" };
       // a code is a short token; anything else (free text that could carry a folder or a name, a token with a VIN in
       // it in either case) is kept as "other" - the code is stored, shown on the admin screen and printed by the CLI
-      const clean = FAILURE_CODE_RE.test(code) && !FULL_VIN_I.test(code);
-      return { ok: true, type, env, failed: { stage: stage as FailureStage, code: clean ? code : "other" } };
+      return { ok: true, type, env, failed: { stage: stage as FailureStage, code: token(code) } };
+    }
+    case "photos.ready": {
+      // kit 0.12.3: at most 100 vehicles of the contract's shape (a later repeat of a VIS is dropped) and 100 missing VIS
+      const vs = pl("vehicles");
+      const miss = pl("missing") ?? [];
+      if (!Array.isArray(vs) || vs.length > MAX_PHOTO_VEHICLES) return { ok: false, why: "photos-vehicles" };
+      if (!Array.isArray(miss) || miss.length > MAX_PHOTO_VEHICLES || !miss.every((x) => typeof x === "string" && VIS_RE.test(x))) return { ok: false, why: "photos-missing" };
+      const vehicles: PhotoVehicle[] = [];
+      for (const raw of vs) {
+        const v = photoVehicle(raw);
+        if (!v) return { ok: false, why: "photos-vehicle" };
+        if (!vehicles.some((x) => x.stockId === v.stockId)) vehicles.push(v);
+      }
+      return { ok: true, type, env, photos: { vehicles, missing: [...new Set(miss as string[])] } };
     }
   }
   return { ok: false, why: "type" };

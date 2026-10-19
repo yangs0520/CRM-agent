@@ -145,9 +145,10 @@ const TG_USER_FILE = `TG_USER_API_ID=${TG_API_ID}\nTG_USER_API_HASH=${TG_API_HAS
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 // a made-up Google Drive folder ID (the ERP's day-close ledger folder)
 const FOLDER = "1AbCdEfGhIjKlMnOpQrStUvWxYz012345";
-// kit 0.12.0: the [STUDIO] line under status while customer pages are off (studio pages - the default)
+// kit 0.12.0: the [STUDIO] line under status while customer pages are off (studio pages - the default); kit 0.12.3: the
+// installs it waits for, and the photo info step that works meanwhile
 const PAGES_OFF_LINE =
-  "  고객 사진 페이지 꺼짐 — 지금 STUDIO 는 공개 홍보 사이트를 덮어쓰고 자동 게시됨 · 경매장 사진 없음: 화면의 [사진 페이지 요청]은 VM 이 거절, 관리 화면에서 고객 시안은 승인 안 함 (STUDIO 쪽 변경 뒤 sudo g9crm studio pages on)";
+  "  고객 사진 페이지 꺼짐 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 설치 전에는 공개 홍보 사이트를 덮어쓰고 자동 게시됨: 화면의 [사진 페이지 요청]은 사진 정보 확인까지만(요청은 VM 이 거절), 관리 화면에서 고객 시안은 승인 안 함 (설치 뒤 sudo g9crm studio pages on)";
 
 // ------------------------------------------------------------------ syntax
 
@@ -3545,7 +3546,7 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
     }
   });
 
-  it("kit 0.12.0 studio pages [on|off]: off by default; on shows STUDIO's four limits and takes only a typed yes; studio-pages.env (0644) written next to it, the bridge and the admin screen restarted; off writes false; sync loads the file; anything else refused before anything changes", () => {
+  it("kit 0.12.0 studio pages [on|off]: off by default; on shows what to check (kit 0.12.3: the installs it waits for) and takes only a typed yes; studio-pages.env (0644) written next to it, the bridge and the admin screen restarted; off writes false; sync loads the file; anything else refused before anything changes", () => {
     const vm = fakeVm();
     try {
       const file = join(vm.etc, "studio-pages.env");
@@ -3557,20 +3558,21 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       expect([shown.code, shown.stderr]).toEqual([0, ""]);
       expect(shown.stdout).toBe(
         `고객 사진 페이지: 꺼짐 (STUDIO_CUSTOMER_PAGES=false — ${file})\n` +
-          "꺼져 있으면 화면의 [사진 페이지 요청]을 VM 이 거절하고 관리 화면 '웹 시안'에서 고객에게 요청된 시안은 승인하지 않습니다 — 켜기: sudo g9crm studio pages on (STUDIO 쪽 변경 뒤)\n",
+          "꺼져 있으면 화면의 [사진 페이지 요청]은 사진 정보 확인까지만 되고 요청은 VM 이 거절하며, 관리 화면 '웹 시안'에서 고객에게 요청된 시안은 승인하지 않습니다 — 켜기: sudo g9crm studio pages on (STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 설치 뒤)\n",
       );
-      // on: the four limits first; anything but yes changes nothing
+      // on: what must be installed first and what turning it on before that does; anything but yes changes nothing
       for (const input of ["\n", "y\n", "YES\n", ""]) {
         const r = vm.g9crm("studio pages on", input);
         expect([JSON.stringify(input), r.code]).toEqual([JSON.stringify(input), 2]);
         for (const s of [
-          "지금 STUDIO(계약 g9-studio/1)의 한계 네 가지:",
-          "1. 배포 대상이 공개 홍보 사이트(g9-promo) 하나뿐입니다 — 고객 페이지를 승인하면 공개 홍보 사이트의 재고 부분이 그 고객의 차량으로 바뀝니다",
-          "2. 승인하면 웹 설정에서 켜 둔 채널(Facebook · Instagram)에 바로 자동 게시됩니다",
-          "3. 사진 페이지 주소는 모두 사이트 첫 주소 하나입니다 — 새 배포가 앞서 고객에게 보낸 링크의 내용을 바꾸고",
-          "4. VIS 로 요청한 페이지에는 경매장 사진(K Car · 오토벨)이 없습니다",
+          "먼저 설치되어 있어야 하는 것: STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판(2026-10-19 결정)",
+          "1. 그 전에 켜면 고객 페이지가 공개 홍보 사이트(g9-promo)에 배포됩니다 — 승인하면 공개 홍보 사이트의 재고 부분이 그 고객의 차량으로 바뀝니다",
+          "2. 그 전에는 승인하면 웹 설정에서 켜 둔 채널(Facebook · Instagram)에 바로 자동 게시됩니다",
+          "3. 그 전에는 사진 페이지 주소가 모두 사이트 첫 주소 하나입니다 — 새 배포가 앞서 고객에게 보낸 링크의 내용을 바꾸고",
+          "4. 사진: 설치 뒤에는 경매장 사진(K Car · 오토벨 · KOLON — 수집기에서 [사진 추출]한 차량)과 G9 가 찍은 사진이 들어가고 승인자가 번호판 · VIN 라벨을 확인합니다(가림은 선택)",
           "그만뒀습니다 — 바꾼 것 없음 (고객 사진 페이지 꺼짐)",
         ]) expect(r.stdout).toContain(s);
+        expect(r.stdout).not.toContain("경매장 사진(K Car · 오토벨)이 없습니다");
         expect(existsSync(file)).toBe(false);
       }
       expect(vm.systemctl()).toEqual([]);
@@ -3590,7 +3592,7 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       const off = vm.g9crm("studio pages off");
       expect([off.code, off.stderr]).toEqual([0, ""]);
       expect(off.stdout).toBe(
-        "고객 사진 페이지를 껐습니다(STUDIO_CUSTOMER_PAGES=false) — 화면의 [사진 페이지 요청]은 VM 이 거절하고, 관리 화면 '웹 시안'에서 고객에게 요청된 시안은 승인하지 않습니다. 이미 배포한 페이지의 링크(T11)는 지금처럼 검사를 거쳐 보낼 수 있습니다\n" +
+        "고객 사진 페이지를 껐습니다(STUDIO_CUSTOMER_PAGES=false) — 화면의 [사진 페이지 요청]은 사진 정보 확인까지만 되고 요청은 VM 이 거절하며, 관리 화면 '웹 시안'에서 고객에게 요청된 시안은 승인하지 않습니다. 이미 배포한 페이지의 링크(T11)는 지금처럼 검사를 거쳐 보낼 수 있습니다\n" +
           restarted,
       );
       expect(body()).toEqual(["STUDIO_CUSTOMER_PAGES=false", ""]);

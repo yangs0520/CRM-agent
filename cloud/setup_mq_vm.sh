@@ -6,7 +6,9 @@
 #   vhost /crm     CRM 전용(AAA 계정은 접근 못 함)
 #   vhost /studio  웹 시안 주고받기(계약 g9-studio/1, 키트 0.11.0): CRM(crm) · 수집기(aaa) · STUDIO VM(studio) —
 #                  교환기 studio.flow(topic) · 큐 studio.in · aaa.studio · crm.studio(+ .dlq, dlx.studio). 셋 다 선언 권한 없음,
-#                  자기 큐만 읽고 studio.flow 에 자기 몫의 routing key 만 씀(topic 권한)
+#                  자기 큐만 읽고 studio.flow 에 자기 몫의 routing key 만 씀(topic 권한). 키트 0.12.3: 사진 정보
+#                  photos.info(crm → aaa.studio) · photos.ready(aaa → crm.studio), 다음 키트용 photos.extract ·
+#                  photos.extracted 도 묶음과 권한만 미리 둠
 # 계정 비밀번호는 /srv/g9-mq/creds/<계정>.pass (root 만 읽음). CRM 으로는 bootstrap 이 g9mq cred export → g9crm cred import-mq 로 옮김.
 # aaa · studio 는 Cloud Shell 한 줄로(g9mq cred export aaa → 수집기 g9 cred import-mq · studio → STUDIO VM, cloud/README.md 웹 시안 장).
 #
@@ -189,9 +191,11 @@ apply_accounts() {
 
 # /studio (contract g9-studio/1 A): nobody declares anything (configure '^$' - the topology comes from definitions.json,
 # clients check it passively), each account reads its own queue and writes only to studio.flow, and the topic
-# permission limits the routing keys each may publish (read '.*': the accounts bind nothing).
-STUDIO_TOPIC_WRITE_crm='^(draft\.request|draft\.released)$'
-STUDIO_TOPIC_WRITE_aaa='^data\.ready$'
+# permission limits the routing keys each may publish (read '.*': the accounts bind nothing). Kit 0.12.3: crm also
+# photos.info (and the reserved photos.extract), aaa also photos.ready (and the reserved photos.extracted) - an MQ VM
+# set up before 0.12.3 refuses the CRM's photos.info (the screen says to run bootstrap.sh with the 0.12.3 kit).
+STUDIO_TOPIC_WRITE_crm='^(draft\.request|draft\.released|photos\.info|photos\.extract)$'
+STUDIO_TOPIC_WRITE_aaa='^(data\.ready|photos\.ready|photos\.extracted)$'
 STUDIO_TOPIC_WRITE_studio='^(draft\.started|data\.request|data\.received|draft\.ready|draft\.failed)$'
 apply_studio_permissions() {
   rabbitmqctl -q set_permissions -p /studio crm '^$' '^studio\.flow$' '^crm\.studio$' >/dev/null

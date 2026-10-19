@@ -3,16 +3,20 @@
  * from its sources and renders it - the screen sends references only; edits are checked like the render), the gates of
  * every draft (consent, buyer-wide, proposals, the bank account check, first contact), DISPATCH_APPROVE with
  * confirm_account, the ERP freshness check at approval and in the Telegram sender, MESSAGE_DRAFT's buyer_code,
- * STUDIO_REQUEST over a stand-in /studio publisher (KOLON and unknown VIS refused, idempotent request ids, the link
- * row), T11 page links, the new state files (templates.json, web_pages.json) and the card fields, and the VM admin
- * page's account checkbox. Synthetic data only.
+ * STUDIO_REQUEST over a stand-in /studio publisher (unknown VIS refused, KOLON taken since kit 0.12.3, idempotent
+ * request ids, the link row, audience customer), T11 page links, the new state files (templates.json, web_pages.json)
+ * and the card fields, and the VM admin page's account checkbox. Kit 0.12.3: STUDIO_PHOTOS through the bridge with a
+ * stand-in publisher that answers photos.info as the collector would (a parsed photos.ready handed to the flow, as the
+ * studio service does) and state/photo_info.json. Synthetic data only.
  */
+import { createHash } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { request as httpRequest, type Server } from "node:http";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startAdminServer } from "../src/admin/server.js";
 import { ACCOUNT_NOTE, FIRST_CONTACT_NOTE } from "../src/admin/approvals.js";
-import { ATTACHMENTS_REFUSED, checkRequest, CloudBridge, STATE_FILES, STUDIO_NOT_CONFIGURED, type CloudApprovals, type CloudBridgeOptions } from "../src/cloud/bridge.js";
+import { ATTACHMENTS_REFUSED, checkRequest, CloudBridge, PHOTO_WAIT_MS, STATE_FILES, STUDIO_NOT_CONFIGURED, type CloudApprovals, type CloudBridgeOptions } from "../src/cloud/bridge.js";
+import type { CloudPhotoInfo } from "../src/cloud/photo-info.js";
 import type { CloudCustomers } from "../src/cloud/customers.js";
 import type { CloudTemplates, CloudWebPages } from "../src/cloud/templates.js";
 import { GcsClient, metadataTokenProvider } from "../src/cloud/gcs.js";
@@ -32,7 +36,11 @@ import { AMOUNT_UNKNOWN, CONTRACT_LINES_MISSING, TemplateRepository } from "../s
 import { CrmRepository, MessageRepository, SettingsStore, type Db } from "../src/storage/index.js";
 import { TelegramRepository, tgExternalId } from "../src/storage/telegram.js";
 import { CUSTOMER_PAGES_OFF_TEXT, STUDIO_OFF_TEXT } from "../src/studio/settings.js";
+import { MqError } from "../src/mq/client.js";
+import { MQ_VM_OLD } from "../src/studio/client.js";
+import { parseCrmInbound, type StudioType } from "../src/studio/contract.js";
 import { WebDraftFlow } from "../src/studio/flow.js";
+import { PhotoInfoRepository } from "../src/storage/photo-info.js";
 import { othersInProgress } from "../src/admin/web-drafts.js";
 import { studioQuietLimitMs, WebDraftRepository } from "../src/storage/web-drafts.js";
 import type { TgUserApi, TgUserContact, TgUserMe } from "../src/telegram/user/api.js";
@@ -252,13 +260,23 @@ describe("TEMPLATE_DRAFT", () => {
     expect(checkRequest({ ...base, kind: "DISPATCH_APPROVE", dispatch_id: "draft-x", confirm_account: false }, base.id, [APPROVER])).toEqual({ ok: true, request: { schema_version: 1, id: base.id, kind: "DISPATCH_APPROVE", actor: APPROVER, dispatch_id: "draft-x" } });
     expect(checkRequest({ ...base, kind: "DISPATCH_APPROVE", dispatch_id: "draft-x", confirm_account: "yes" }, base.id, [APPROVER])).toEqual({ ok: false, error: "계좌 확인 값이 잘못되었습니다" });
     expect(checkRequest({ ...base, kind: "STUDIO_REQUEST", customer_id: C, vis: ["ab123456", "AB123457"], dispatch_id: "D1" }, base.id, [APPROVER])).toMatchObject({ ok: true, request: { vis: ["AB123456", "AB123457"], dispatch_id: "D1" } });
-    for (const [vis, error] of [
-      [[], "사진 페이지에 넣을 차량(VIS)을 하나 이상 고르세요"],
-      [Array.from({ length: 51 }, (_, i) => `AB1234${String(i).padStart(2, "0")}`), "차량은 한 페이지에 50대까지입니다"],
-      [["AB12345O"], "VIS 는 VIN 10 ~ 17번째 8자리입니다 (영문 대문자 · 숫자, I · O · Q 없음)"],
-      [["AB123456", "ab123456"], "같은 VIS 가 두 번 있습니다"],
-    ] as const) {
-      expect(checkRequest({ ...base, kind: "STUDIO_REQUEST", customer_id: C, vis }, base.id, [APPROVER])).toEqual({ ok: false, error });
+    // kit 0.12.3: STUDIO_PHOTOS takes the same fields with the same checks
+    expect(checkRequest({ ...base, kind: "STUDIO_PHOTOS", customer_id: C, vis: ["ab123456", "AB123457"], dispatch_id: "D1" }, base.id, [APPROVER])).toEqual({
+      ok: true,
+      request: { schema_version: 1, id: base.id, kind: "STUDIO_PHOTOS", actor: APPROVER, customer_id: C, dispatch_id: "D1", vis: ["AB123456", "AB123457"] },
+    });
+    for (const kind of ["STUDIO_REQUEST", "STUDIO_PHOTOS"]) {
+      for (const [vis, error] of [
+        [[], "사진 페이지에 넣을 차량(VIS)을 하나 이상 고르세요"],
+        [Array.from({ length: 51 }, (_, i) => `AB1234${String(i).padStart(2, "0")}`), "차량은 한 페이지에 50대까지입니다"],
+        [["AB12345O"], "VIS 는 VIN 10 ~ 17번째 8자리입니다 (영문 대문자 · 숫자, I · O · Q 없음)"],
+        [["AB123456", "ab123456"], "같은 VIS 가 두 번 있습니다"],
+        ["AB123456", "사진 페이지에 넣을 차량(VIS)을 하나 이상 고르세요"],
+      ] as const) {
+        expect(checkRequest({ ...base, kind, customer_id: C, vis }, base.id, [APPROVER]), `${kind} ${JSON.stringify(vis)}`).toEqual({ ok: false, error });
+      }
+      expect(checkRequest({ ...base, kind, vis: ["AB123456"] }, base.id, [APPROVER])).toEqual({ ok: false, error: "고객 번호가 없습니다" });
+      expect(checkRequest({ ...base, kind, customer_id: C, vis: ["AB123456"], dispatch_id: "x".repeat(201) }, base.id, [APPROVER])).toEqual({ ok: false, error: "발송 번호가 잘못되었습니다" });
     }
   });
 
@@ -410,18 +428,18 @@ describe("every draft: buyer_code, the buyer as one person, the account check, f
   });
 });
 
-describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
-  async function lots(): Promise<void> {
-    const lot = (id: string, key: string, house: string, vis: string) =>
-      crm().upsertLot({ vehicle_id: id, lot_key: key, make: "kia", model: "sorento", year: 2021, mileage_km: 52_000, price: 30_800_000, auction_result: "upcoming", auction_house: house, lot_no: "2001", auction_date: "2026-10-20", vis });
-    await lot("kcar|R1004|172|B|2001", "kcar|R1004|172|B|2001", "K Car", "AB123456");
-    await lot("glovis|R1135|01|A|0101", "glovis|R1135|01|A|0101", "글로비스", "GL123456");
-    await lot("kolon|R1396|01|A|0001", "kolon|R1396|01|A|0001", "KOLON", "KL123456");
-    // a car relisted from KOLON to K Car: its K Car lot goes (the collector reads only that one)
-    await lot("kolon|R1396|01|A|0002", "kolon|R1396|01|A|0002", "KOLON", "MX123456");
-    await lot("kcar|R1005|172|B|2002", "kcar|R1005|172|B|2002", "K Car", "MX123456");
-  }
+/** Lots of K Car, 오토벨 and KOLON (KL123456 KOLON only; MX123456 relisted from KOLON to K Car). */
+async function lots(): Promise<void> {
+  const lot = (id: string, key: string, house: string, vis: string) =>
+    crm().upsertLot({ vehicle_id: id, lot_key: key, make: "kia", model: "sorento", year: 2021, mileage_km: 52_000, price: 30_800_000, auction_result: "upcoming", auction_house: house, lot_no: "2001", auction_date: "2026-10-20", vis });
+  await lot("kcar|R1004|172|B|2001", "kcar|R1004|172|B|2001", "K Car", "AB123456");
+  await lot("glovis|R1135|01|A|0101", "glovis|R1135|01|A|0101", "글로비스", "GL123456");
+  await lot("kolon|R1396|01|A|0001", "kolon|R1396|01|A|0001", "KOLON", "KL123456");
+  await lot("kolon|R1396|01|A|0002", "kolon|R1396|01|A|0002", "KOLON", "MX123456");
+  await lot("kcar|R1005|172|B|2002", "kcar|R1005|172|B|2002", "K Car", "MX123456");
+}
 
+describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
   it("kit 0.12.0: customer pages off (STUDIO_CUSTOMER_PAGES, the default) - STUDIO_REQUEST refused with why, before anything is looked up, recorded or published; web_pages.json customer_pages says so; a page released before keeps its T11 link", async () => {
     await world();
     await lots();
@@ -429,7 +447,7 @@ describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
     const req = { kind: "STUDIO_REQUEST", customer_id: C, vis: ["AB123456"] };
     const r = await ask(req, off);
     expect(r).toMatchObject({ ok: false, error: CUSTOMER_PAGES_OFF_TEXT });
-    for (const s of ["공개 홍보 사이트를 덮어쓰고 자동 게시됨", "경매장 사진 없음", "STUDIO 쪽 변경 뒤 sudo g9crm studio pages on"]) expect(r.error).toContain(s);
+    for (const s of ["STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판이 설치되기 전에", "홍보 사이트를 덮어쓰고 자동 게시됩니다", "설치 뒤 sudo g9crm studio pages on", "사진 정보 확인은 꺼져 있어도 됩니다"]) expect(r.error).toContain(s);
     // the switch is read before anything else (an unknown VIS or another customer's dispatch is not even looked at)
     expect(await ask({ ...req, vis: ["ZZ999999"], dispatch_id: "D-none" }, off)).toMatchObject({ ok: false, error: CUSTOMER_PAGES_OFF_TEXT });
     // the switch off with MQ missing too: the switch is what the screen says first
@@ -455,7 +473,7 @@ describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
     expect((gcs.json("state/web_pages.json") as CloudWebPages).pages[0]).toMatchObject({ request_id: rid, sendable: true });
   });
 
-  it("refused without MQ /studio or with sending off; unknown VIS and KOLON-only vehicles refused by count; a dispatch of another customer refused", async () => {
+  it("refused without MQ /studio or with sending off; unknown VIS refused by count (KOLON vehicles taken since kit 0.12.3); a dispatch of another customer refused", async () => {
     await world();
     await lots();
     const req = { kind: "STUDIO_REQUEST", customer_id: C, vis: ["AB123456"] };
@@ -463,7 +481,6 @@ describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
     expect(await ask(req, { studio: studio({ publisher: false, off: STUDIO_OFF_TEXT }) })).toMatchObject({ ok: false, error: STUDIO_OFF_TEXT });
     expect(await ask(req, { studio: studio({ publisher: false }) })).toMatchObject({ ok: false, error: STUDIO_NOT_CONFIGURED });
     expect(await ask({ ...req, vis: ["AB123456", "ZZ999999", "ZZ999998"] })).toMatchObject({ ok: false, error: "CRM 출품 자료에 없는 VIS 2개 — 검색 · 제시에 나온 차량의 VIS 만 요청할 수 있습니다" });
-    expect(await ask({ ...req, vis: ["AB123456", "KL123456"] })).toMatchObject({ ok: false, error: "KOLON 출품 1대는 사진 페이지에 쓸 수 없습니다 (STUDIO · 수집기가 거절 — 약관 제14조) — K Car · 오토벨 차량만 고르세요" });
     await crm().recordDispatch({ dispatch_id: "D-other", inquiry_id: null, channel: "telegram", created_at: NOW.toISOString(), kind: "offer", body: "x", recipient_ids: ["CTG-someone"] });
     expect(await ask({ ...req, dispatch_id: "D-other" })).toMatchObject({ ok: false, error: "그 발송은 이 고객의 발송이 아닙니다" });
     expect(await ask({ ...req, customer_id: "C-none" })).toMatchObject({ ok: false, error: "고객이 없습니다" });
@@ -471,14 +488,14 @@ describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
     expect((await db.query("SELECT count(*)::int AS n FROM crm_web_drafts")).rows[0]).toEqual({ n: 0 });
   });
 
-  it("a request of K Car · 오토벨 vehicles: draft.request {stockIds} (reason manual), the row and its link; the request id comes from the screen's, so the same request makes one page", async () => {
+  it("a request of K Car · 오토벨 · KOLON vehicles (kit 0.12.3): draft.request {stockIds} (reason manual, audience customer), the row and its link; the request id comes from the screen's, so the same request makes one page", async () => {
     await world();
     await lots();
     await crm().recordDispatch({ dispatch_id: "D-card", inquiry_id: null, channel: "telegram", created_at: NOW.toISOString(), kind: "offer", body: "x", recipient_ids: [C] });
-    const r = await ask({ kind: "STUDIO_REQUEST", customer_id: C, dispatch_id: "D-card", vis: ["AB123456", "GL123456", "MX123456"] });
+    const r = await ask({ kind: "STUDIO_REQUEST", customer_id: C, dispatch_id: "D-card", vis: ["AB123456", "GL123456", "MX123456", "KL123456"] });
     expect(r).toMatchObject({ ok: true });
     expect(published).toHaveLength(1);
-    expect(published[0]).toMatchObject({ type: "draft.request", body: { kind: "g9-studio/1", type: "draft.request", reason: "manual", ref: { stockIds: ["AB123456", "GL123456", "MX123456"] }, from: "crm" } });
+    expect(published[0]).toMatchObject({ type: "draft.request", body: { kind: "g9-studio/1", type: "draft.request", reason: "manual", ref: { stockIds: ["AB123456", "GL123456", "MX123456", "KL123456"] }, from: "crm", audience: "customer" } });
     const rid = published[0]!.id;
     expect(rid).toMatch(/^[0-9a-f]{32}$/u);
     const { rows } = await db.query<{ request_id: string; reason: string; requested_by: string; status: string }>("SELECT request_id, reason, requested_by, status FROM crm_web_drafts");
@@ -633,6 +650,167 @@ describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
     // a request STUDIO went quiet on (3 hours since its last step) no longer holds the site
     await db.query("UPDATE crm_web_drafts SET updated_at = $2 WHERE request_id = $1", [published[2]!.id, new Date(NOW.getTime() - 3 * 3_600_000 - 1000).toISOString()]);
     expect(await ask({ kind: "STUDIO_REQUEST", customer_id: C, vis: ["AB123456"] })).toMatchObject({ ok: true });
+  });
+});
+
+describe("STUDIO_PHOTOS - the photo info step (kit 0.12.3)", () => {
+  /** What the stand-in collector answers to a photos.info (its VIS in, the photos.ready payload out); null = silent. */
+  type Answer = (vis: string[]) => Record<string, unknown> | null;
+  const KCAR = (stockId: string) => ({
+    stockId,
+    site: "kcar",
+    lots: 1,
+    auction: { sourcePhotos: 24, extracted: true, extractedPhotos: 20, extractedOn: "2026-10-16" },
+    g9: { photos: 0, masked: 0, cover: false },
+    usable: { required: 12, notRequired: 20 },
+    excluded: null,
+  });
+  const KOLON = (stockId: string) => ({ stockId, site: "kolon", lots: 1, auction: { sourcePhotos: 15, extracted: false, extractedPhotos: 0, extractedOn: null }, usable: { required: 0, notRequired: 0 }, excluded: "not-extracted" });
+  const errors: unknown[] = [];
+  /**
+   * A /studio flow whose stand-in publisher records what goes out and answers photos.info as the collector would: a
+   * photos.ready message, parsed by the contract (parseCrmInbound) and handed to the flow as the studio service does - a
+   * moment after the broker's confirm, so the bridge's wait is what picks it up. `fail` refuses every publish.
+   */
+  const collector = (answer: Answer, o: { pages?: boolean; fail?: Error } = {}) => {
+    const flow: WebDraftFlow = new WebDraftFlow(db, {
+      publisher: {
+        publish: async (type: StudioType, id: string, body: Buffer) => {
+          if (o.fail) throw o.fail;
+          const b = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
+          published.push({ type, id, body: b });
+          if (type !== "photos.info") return;
+          const payload = answer((b.ref as { stockIds: string[] }).stockIds);
+          if (!payload) return;
+          const msg = { kind: "g9-studio/1", type: "photos.ready", requestId: id, siteId: "g9-promo", from: "aaa", at: "2026-10-17T03:00:01.000Z", ...payload };
+          const parsed = parseCrmInbound({ content: Buffer.from(JSON.stringify(msg)), fields: { routingKey: "photos.ready" }, properties: { correlationId: id, appId: "aaa", contentType: "application/json", type: "photos.ready" } });
+          if (!parsed.ok) throw new Error(`stand-in answer refused: ${parsed.why}`);
+          setTimeout(() => void flow.handle(parsed).catch((e: unknown) => errors.push(e)), 30);
+        },
+      },
+      customerPages: o.pages === true,
+      approver: null,
+      now: () => NOW,
+      log: () => {},
+    });
+    return flow;
+  };
+  const photoInfo = () => gcs.json(STATE_FILES.photo_info) as CloudPhotoInfo;
+  const photoId = (screen: string) => createHash("sha256").update(`crm-photos-info:${screen}`).digest("hex").slice(0, 32);
+
+  it("photos.info for the card's vehicles (KOLON too, customer pages off, any channel) - the collector's answer is in the same pass's photo_info.json; no draft, no page", async () => {
+    await world();
+    await lots();
+    await crm().recordDispatch({ dispatch_id: "D-card", inquiry_id: null, channel: "telegram", created_at: NOW.toISOString(), kind: "offer", body: "x", recipient_ids: [C] });
+    // the first car K Car (extracted), the second KOLON (not extracted), the rest unknown to the collector - and a car
+    // nobody asked for, and a field the contract does not have
+    const studio = collector((vis) => ({ vehicles: [...vis.slice(0, 2).map((v, i) => (i ? KOLON(v) : KCAR(v))), KCAR("ZZ000001")], missing: vis.slice(2), extra: { note: "ignored" } }));
+    expect(studio.customerPages).toBe(false);
+    const t0 = Date.now();
+    const r = await ask({ kind: "STUDIO_PHOTOS", customer_id: C, dispatch_id: "D-card", vis: ["AB123456", "KL123456", "MX123456"] }, { studio });
+    expect(Date.now() - t0).toBeLessThan(PHOTO_WAIT_MS);
+    expect(r).toMatchObject({ ok: true });
+    expect(errors).toEqual([]);
+    // photos.info only (the collector's), its request id from the screen's
+    expect(published.map((x) => x.type)).toEqual(["photos.info"]);
+    expect(published[0]).toEqual({
+      type: "photos.info",
+      id: photoId(r.id),
+      body: { kind: "g9-studio/1", type: "photos.info", requestId: photoId(r.id), siteId: "g9-promo", from: "crm", at: NOW.toISOString(), ref: { stockIds: ["AB123456", "KL123456", "MX123456"] } },
+    });
+    expect((await db.query("SELECT count(*)::int AS n FROM crm_web_drafts")).rows[0]).toEqual({ n: 0 });
+    // the state file: the screen's request id, the answer (only the VIS asked for), field by field in the contract's order
+    expect(photoInfo()).toEqual({
+      v: 1,
+      generated_at: NOW.toISOString(),
+      available: true,
+      requests: [
+        {
+          request: r.id,
+          customer_id: C,
+          dispatch_id: "D-card",
+          vis: ["AB123456", "KL123456", "MX123456"],
+          requested_at: NOW.toISOString(),
+          sent: true,
+          error: null,
+          answered_at: NOW.toISOString(),
+          vehicles: [KCAR("AB123456"), { ...KOLON("KL123456"), g9: null }],
+          missing: ["MX123456"],
+        },
+      ],
+    });
+    expect(Object.keys(photoInfo().requests[0]!.vehicles[1]!)).toEqual(["stockId", "site", "lots", "auction", "g9", "usable", "excluded"]);
+    // a WhatsApp customer may ask too (it is information, not a page link)
+    await crm().upsertCustomer({ customer_id: "CWA-0002", name: "WhatsApp Test", channel: "whatsapp", phone: "+77000000008", created_at: "2026-10-05T00:00:00Z" });
+    const wa = await ask({ kind: "STUDIO_PHOTOS", customer_id: "CWA-0002", vis: ["GL123456"] }, { studio });
+    expect(wa.error).toBeUndefined();
+    expect(wa).toMatchObject({ ok: true });
+    // (both made at the same fixed time here: compared without their order)
+    expect(photoInfo().requests.map((q) => [q.customer_id, q.vis, q.answered_at !== null]).sort()).toEqual([
+      [C, ["AB123456", "KL123456", "MX123456"], true],
+      ["CWA-0002", ["GL123456"], true],
+    ]);
+    expect(JSON.stringify(photoInfo())).not.toMatch(/https?:|gs:\/\/|photos\/|note|ignored|ZZ000001/u);
+  });
+
+  it("no answer within the wait: answered ok, listed as sent and unanswered; a later answer reaches the next pass's file; only the last hour (newest first, 50 at most) is listed", async () => {
+    await world();
+    await lots();
+    let silent = true;
+    const studio = collector((vis) => (silent ? null : { vehicles: [KCAR(vis[0]!)], missing: [] }));
+    const r = await ask({ kind: "STUDIO_PHOTOS", customer_id: C, vis: ["AB123456"] }, { studio, photoWaitMs: 150 });
+    expect(r).toMatchObject({ ok: true });
+    expect(photoInfo().requests).toEqual([expect.objectContaining({ request: r.id, sent: true, error: null, answered_at: null, vehicles: [], missing: [] })]);
+    // the collector answers late (the studio service applies it whenever it comes)
+    silent = false;
+    const id = photoId(r.id);
+    const late = parseCrmInbound({
+      content: Buffer.from(JSON.stringify({ kind: "g9-studio/1", type: "photos.ready", requestId: id, siteId: "g9-promo", from: "aaa", at: "2026-10-17T03:00:30.000Z", vehicles: [KCAR("AB123456")], missing: [] })),
+      fields: { routingKey: "photos.ready" },
+      properties: {},
+    });
+    if (!late.ok) throw new Error(late.why);
+    expect(await studio.handle(late)).toBe("applied");
+    await pass({ studio });
+    expect(photoInfo().requests).toEqual([expect.objectContaining({ request: r.id, answered_at: NOW.toISOString(), vehicles: [KCAR("AB123456")] })]);
+    // older than an hour: not listed (the studio service deletes it after 24 h); 50 at most, newest first
+    const repo = new PhotoInfoRepository(db);
+    const at = (min: number) => new Date(NOW.getTime() + min * 60_000).toISOString();
+    await repo.create({ request_id: "a".repeat(32), screen_request: "req-old-0001", customer_id: C, dispatch_id: null, vis: ["AB123456"], requested_by: BY, at: at(-61) });
+    for (let i = 0; i < 52; i++) await repo.create({ request_id: i.toString(16).padStart(32, "b"), screen_request: `req-many-${String(i).padStart(4, "0")}`, customer_id: C, dispatch_id: null, vis: ["AB123456"], requested_by: BY, at: at(-59 + i) });
+    await pass({ studio });
+    const listed = photoInfo().requests.map((q) => q.request);
+    expect(listed).toHaveLength(50);
+    expect(listed.slice(0, 3)).toEqual([r.id, "req-many-0051", "req-many-0050"]);
+    expect(listed.at(-1)).toBe("req-many-0003");
+    expect(listed).not.toContain("req-old-0001");
+  });
+
+  it("refusals: no MQ /studio, sending off, an unknown customer, another customer's dispatch, VIS the lot data does not know, a publish the MQ VM refuses (named when it predates 0.12.3); available says whether it can ask", async () => {
+    await world();
+    await lots();
+    const req = { kind: "STUDIO_PHOTOS", customer_id: C, vis: ["AB123456"] };
+    expect(await ask(req, { studio: null })).toMatchObject({ ok: false, error: STUDIO_NOT_CONFIGURED });
+    expect(photoInfo()).toMatchObject({ available: false, requests: [] });
+    const noMq = new WebDraftFlow(db, { publisher: null, publisherOff: STUDIO_OFF_TEXT, approver: null, now: () => NOW, log: () => {} });
+    expect(await ask(req, { studio: noMq })).toMatchObject({ ok: false, error: STUDIO_OFF_TEXT });
+    expect(photoInfo().available).toBe(false);
+    expect(await ask(req, { studio: new WebDraftFlow(db, { publisher: null, approver: null, now: () => NOW, log: () => {} }) })).toMatchObject({ ok: false, error: STUDIO_NOT_CONFIGURED });
+    const studio = collector(() => ({ vehicles: [], missing: [] }));
+    expect(await ask({ ...req, customer_id: "C-none" }, { studio })).toMatchObject({ ok: false, error: "고객이 없습니다" });
+    await crm().recordDispatch({ dispatch_id: "D-other", inquiry_id: null, channel: "telegram", created_at: NOW.toISOString(), kind: "offer", body: "x", recipient_ids: ["CTG-someone"] });
+    expect(await ask({ ...req, dispatch_id: "D-other" }, { studio })).toMatchObject({ ok: false, error: "그 발송은 이 고객의 발송이 아닙니다" });
+    expect(await ask({ ...req, dispatch_id: "D-none" }, { studio })).toMatchObject({ ok: false, error: "그 발송은 이 고객의 발송이 아닙니다" });
+    expect(await ask({ ...req, vis: ["AB123456", "ZZ999999"] }, { studio })).toMatchObject({ ok: false, error: "CRM 출품 자료에 없는 VIS 1개 — 검색 · 제시에 나온 차량의 VIS 만 요청할 수 있습니다" });
+    expect(published).toEqual([]);
+    expect((await db.query("SELECT count(*)::int AS n FROM crm_photo_info")).rows[0]).toEqual({ n: 0 });
+    expect(photoInfo().available).toBe(true);
+    // an MQ VM set up before 0.12.3 refuses photos.info: the screen gets why, the file lists the request unsent
+    const old = collector(() => null, { fail: new MqError("ACCESS_REFUSED", `${MQ_VM_OLD} (photos.info 쓰기 권한 없음)`) });
+    const r = await ask(req, { studio: old });
+    expect(r).toMatchObject({ ok: false, error: `${MQ_VM_OLD} (photos.info 쓰기 권한 없음)` });
+    expect(photoInfo().requests).toEqual([expect.objectContaining({ request: r.id, sent: false, error: `${MQ_VM_OLD} (photos.info 쓰기 권한 없음)`, answered_at: null })]);
+    expect(errors).toEqual([]);
   });
 });
 
