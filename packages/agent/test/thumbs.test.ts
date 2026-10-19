@@ -261,12 +261,13 @@ describe("the thumbnail fetcher (kit 0.12.4)", () => {
     await fetcher({ refresh: false }).tick();
     expect(await jobs.get(quiet)).toMatchObject({ state: "done", photos: 0, cars: [{ vis: "KL123456", lots: [{ lot_no: 1, site: "kolon", photos: 0 }], total: 0 }] });
     // X5 not listing the lot (here a collector without /x5/thumbs): nothing guessed - one row of it failed, never fetched
-    // (kit 0.12.4 second review: the screen says the thumbnails could not be read, not that the collector has none)
+    // (kit 0.12.4 second review: the screen says the thumbnails could not be read, not that the collector has none), its
+    // count unknown (third review)
     const unlisted = await job(["KL123456"], { KL123456: [{ lot_key: KO, seqs: [] }] }, { id: "c".repeat(32) });
     src.lists.set(KO, { ok: false, kind: "not_supported" });
     const n = src.fetched.length;
     await fetcher().tick();
-    expect(await jobs.get(unlisted)).toMatchObject({ state: "done", photos: 1, fetched: 0, failed: 1, cars: [{ vis: "KL123456", lots: [{ lot_no: 1, site: "kolon", photos: 0 }], total: 0 }] });
+    expect(await jobs.get(unlisted)).toMatchObject({ state: "done", photos: 1, fetched: 0, failed: 1, cars: [{ vis: "KL123456", lots: [{ lot_no: 1, site: "kolon", photos: null }], total: 0 }] });
     expect(src.fetched).toHaveLength(n);
   });
 
@@ -299,8 +300,9 @@ describe("the thumbnail fetcher (kit 0.12.4)", () => {
     expect(ab.filter((p) => p.lot_no === 1 && p.state === "expired")).toHaveLength(25);
     expect(ab.filter((p) => p.lot_no === 2).every((p) => p.state === "expired")).toBe(true);
     expect(photos.filter((p) => p.vis === "KL123456").map((p) => [p.seq, p.state])).toEqual(range(1, 12).map((s) => [s, s > 10 ? "pending" : "ok"]));
-    // numbers ascending, capped as before: the two extracted past 48 are not shown
-    expect(photos.filter((p) => p.vis === "MX123456").map((p) => p.seq)).toEqual(range(1, MAX_CAR_PHOTOS));
+    // the lot does not fit the car's 48: the two extracted past 48 (X5 serves them) first, then 1 … 46 - numbers
+    // ascending (kit 0.12.4 third review; before, 1 … 48 all expired)
+    expect(photos.filter((p) => p.vis === "MX123456").map((p) => [p.seq, p.state])).toEqual([...range(1, 46).map((s) => [s, "expired"]), [50, "ok"], [55, "ok"]]);
     const st = stateOf(id);
     expect(st.vehicles.map((v) => [v.vis, v.shown, v.total, v.capped, v.lots.map((l) => l.photos)])).toEqual([
       ["AB123456", 48, 55, true, [30, 25]],
@@ -311,7 +313,7 @@ describe("the thumbnail fetcher (kit 0.12.4)", () => {
     expect(await jobs.findReusable(C, "D-1", visKey(["AB123456", "KL123456", "MX123456"]), at(-60))).toBeNull();
   });
 
-  it("kit 0.12.4 second review: X5 failing to list a lot the answer names no photo of (out of reach, busy) gives one row of it failed - never fetched, counted in failed, the job not reused; a lot X5 does not know gets none; a lot the answer names photos of is fetched from the answer's list", async () => {
+  it("kit 0.12.4 second review: X5 failing to list a lot the answer names no photo of (out of reach, busy) gives one row of it failed - never fetched, counted in failed, the job not reused, its count unknown (third review); a lot X5 does not know gets none; a lot the answer names photos of is fetched from the answer's list", async () => {
     // AB123456: lot 1 unlisted (X5 out of reach), lot 2 named [1, 2] by the answer; KL123456: a lot X5 does not know;
     // MX123456: X5 busy
     const id = await job(["AB123456", "KL123456", "MX123456"], { AB123456: [{ lot_key: K1, seqs: [] }, { lot_key: G1, seqs: [2, 1] }], KL123456: [{ lot_key: KO, seqs: [] }], MX123456: [{ lot_key: MX, seqs: [] }] });
@@ -323,9 +325,9 @@ describe("the thumbnail fetcher (kit 0.12.4)", () => {
     const jobs = new ThumbJobRepository(db);
     expect(await jobs.get(id)).toMatchObject({ state: "done", photos: 4, fetched: 2, failed: 2 });
     expect((await jobs.get(id))!.cars).toEqual([
-      { vis: "AB123456", lots: [{ lot_no: 1, site: "kcar", photos: 0 }, { lot_no: 2, site: "glovis", photos: 2 }], total: 2 },
+      { vis: "AB123456", lots: [{ lot_no: 1, site: "kcar", photos: null }, { lot_no: 2, site: "glovis", photos: 2 }], total: 2 },
       { vis: "KL123456", lots: [{ lot_no: 1, site: "kolon", photos: 0 }], total: 0 },
-      { vis: "MX123456", lots: [{ lot_no: 1, site: "kcar", photos: 0 }], total: 0 },
+      { vis: "MX123456", lots: [{ lot_no: 1, site: "kcar", photos: null }], total: 0 },
     ]);
     expect((await jobs.photos(id)).map((p) => [p.vis, p.idx, p.lot_no, p.state])).toEqual([
       ["AB123456", 1, 1, "failed"],
@@ -341,8 +343,104 @@ describe("the thumbnail fetcher (kit 0.12.4)", () => {
     const st = stateOf(id);
     expect(st).toMatchObject({ state: "done", progress: { photos: 4, done: 4, failed: 2 } });
     expect(st.vehicles.map((v) => [v.vis, v.photos.map((p) => p.state)])).toEqual([["AB123456", ["failed", "ok", "ok"]], ["KL123456", []], ["MX123456", ["failed"]]]);
+    // the failed row is no photo of its lot: not in shown, as the lot is not in total
+    expect(st.vehicles.map((v) => [v.vis, v.lots.map((l) => l.photos), v.shown, v.total, v.capped])).toEqual([["AB123456", [null, 2], 2, 2, false], ["KL123456", [0], 0, 0, false], ["MX123456", [null], 0, 0, false]]);
     // asking again fetches again
     expect(await jobs.findReusable(C, "D-1", visKey(["AB123456", "KL123456", "MX123456"]), at(-60))).toBeNull();
+  });
+
+  it("kit 0.12.4 third review: a lot that does not fit the car's 48 keeps the numbers X5 lists (it serves them) first, then the lowest of the rest, numbers ascending - the lot showing its count", async () => {
+    // AB123456 listed again: lot 1 this week's (40 photos kept), lot 2 last week's past D+2 (30 photos; an earlier pick
+    // extracted 10, 14, 22 and 27) - 8 places left; KL123456: lot 1 46 photos kept, lot 2 past D+2 (12 photos; 5, 6 and
+    // 9 extracted) - 2 places left, both of the extracted
+    const G2 = "glovis|E1128|01|A|0102";
+    const id = await job(["AB123456", "KL123456"], { AB123456: [{ lot_key: K1, seqs: range(1, 40) }, { lot_key: G1, seqs: [] }], KL123456: [{ lot_key: KO, seqs: range(1, 46) }, { lot_key: G2, seqs: [] }] });
+    src.lists.set(K1, { ok: true, seqs: range(1, 40), photos: 40, where: "thumbs" });
+    src.lists.set(G1, { ok: true, seqs: [27, 10, 22, 14], photos: 30, where: "photos" });
+    src.lists.set(KO, { ok: true, seqs: range(1, 46), photos: 46, where: "thumbs" });
+    src.lists.set(G2, { ok: true, seqs: [9, 5, 6], photos: 12, where: "photos" });
+    for (const s of range(1, 30)) if (![10, 14, 22, 27].includes(s)) src.failures.set(`${G1}#${s}`, "expired");
+    for (const s of range(1, 12)) if (![5, 6, 9].includes(s)) src.failures.set(`${G2}#${s}`, "expired");
+    await fetcher().tick();
+    const jobs = new ThumbJobRepository(db);
+    const photos = await jobs.photos(id);
+    expect(photos.filter((p) => p.vis === "AB123456" && p.lot_no === 2).map((p) => [p.idx, p.seq, p.state])).toEqual([
+      [41, 1, "expired"],
+      [42, 2, "expired"],
+      [43, 3, "expired"],
+      [44, 4, "expired"],
+      [45, 10, "ok"],
+      [46, 14, "ok"],
+      [47, 22, "ok"],
+      [48, 27, "ok"],
+    ]);
+    expect(photos.filter((p) => p.vis === "KL123456" && p.lot_no === 2).map((p) => [p.idx, p.seq, p.state])).toEqual([[47, 5, "ok"], [48, 6, "ok"]]);
+    // the photos the car's 48 left out are not fetched
+    expect(src.fetched.filter((f) => f.startsWith(G2)).sort()).toEqual([`${G2}#5`, `${G2}#6`]);
+    const st = stateOf(id);
+    expect(st.vehicles.map((v) => [v.vis, v.shown, v.total, v.capped, v.lots.map((l) => l.photos)])).toEqual([
+      ["AB123456", 48, 70, true, [40, 30]],
+      ["KL123456", 48, 58, true, [46, 12]],
+    ]);
+  });
+
+  it("kit 0.12.4 third review: X5 refusing this VM's list (403, or 401 after a fresh token) fails the job at once with THUMB_X5_REFUSED, as a refused photo does - not a row marked failed; X5 out of reach for every lot with no photo to fetch fails it with THUMB_X5_DOWN, beside a photo to fetch it does not", async () => {
+    // the cars past D+2 (the answer names no photo): X5's allow list lacks this VM's account
+    const refused = await job(["AB123456", "KL123456"], { AB123456: [{ lot_key: K1, seqs: [] }, { lot_key: G1, seqs: [] }], KL123456: [{ lot_key: KO, seqs: [] }] });
+    src.lists.set(K1, { ok: false, kind: "forbidden" });
+    await fetcher().tick();
+    const jobs = new ThumbJobRepository(db);
+    expect(await jobs.get(refused)).toMatchObject({ state: "failed", error: THUMB_X5_REFUSED, photos: 0, cars: [] });
+    expect(stateOf(refused)).toMatchObject({
+      state: "failed",
+      error: THUMB_X5_REFUSED,
+      progress: { photos: 0, done: 0, failed: 0 },
+      vehicles: [{ vis: "AB123456", lots: [], shown: 0, total: 0, capped: false, photos: [] }, { vis: "KL123456", lots: [], photos: [] }],
+    });
+    // the first refusal ends the plan: nothing more asked, nothing fetched
+    expect(src.listed).toBe(1);
+    expect(src.fetched).toEqual([]);
+    expect(logs).toEqual([expect.stringMatching(new RegExp(`^cloud-sync thumbs job=${refused.slice(0, 12)} state=failed vis=2 photos=0 packs=0 failed=0 bytes=0\\.0MB \\d+s$`, "u"))]);
+    // 401 after a fresh token: the same, for a lot the answer names photos of too
+    const auth = await job(["GL123456"], { GL123456: [{ lot_key: MX, seqs: [1, 2] }] }, { id: "b".repeat(32) });
+    src.lists.set(MX, { ok: false, kind: "auth" });
+    await fetcher().tick();
+    expect(stateOf(auth)).toMatchObject({ state: "failed", error: THUMB_X5_REFUSED });
+    expect(src.fetched).toEqual([]);
+    // X5 out of reach for every lot it is asked about, the answer naming no photo: THUMB_X5_DOWN, not rows marked failed
+    const down = await job(["MX123456", "ZZ999999"], { MX123456: [{ lot_key: K1, seqs: [] }, { lot_key: G1, seqs: [] }], ZZ999999: [{ lot_key: KO, seqs: [] }] }, { id: "c".repeat(32) });
+    for (const k of [K1, G1, KO]) src.lists.set(k, { ok: false, kind: "network" });
+    await fetcher().tick();
+    expect(await jobs.get(down)).toMatchObject({ state: "failed", error: THUMB_X5_DOWN, photos: 0 });
+    expect(stateOf(down)).toMatchObject({ state: "failed", error: THUMB_X5_DOWN });
+    // ... beside a lot the answer names photos of: those are fetched, the unlisted lot's row failed, the job done
+    const partly = await job(["PT123456"], { PT123456: [{ lot_key: K1, seqs: [] }, { lot_key: G1, seqs: [1] }] }, { id: "d".repeat(32) });
+    await fetcher().tick();
+    expect(await jobs.get(partly)).toMatchObject({ state: "done", photos: 2, fetched: 1, failed: 1 });
+    expect(src.fetched).toEqual([`${G1}#1`]);
+  });
+
+  it("kit 0.12.4 third review: a lot X5 could not list has an unknown count (null) - left out of total and, its row marked failed, of shown; capped = a lot of a known count shows fewer photos than it has", async () => {
+    // AB123456: lot 1 past D+2 (the answer names no photo) X5 out of reach, lot 2 48 photos listed - 47 of them shown
+    // after lot 1's row; KL123456: lot 1 X5 busy, lot 2 3 photos (all shown)
+    const id = await job(["AB123456", "KL123456"], { AB123456: [{ lot_key: K1, seqs: [] }, { lot_key: G1, seqs: [] }], KL123456: [{ lot_key: KO, seqs: [] }, { lot_key: MX, seqs: [] }] });
+    src.lists.set(K1, { ok: false, kind: "network" });
+    src.lists.set(G1, { ok: true, seqs: range(1, 48), photos: 48, where: "thumbs" });
+    src.lists.set(KO, { ok: false, kind: "busy" });
+    src.lists.set(MX, { ok: true, seqs: [1, 2, 3], photos: 3, where: "thumbs" });
+    await fetcher().tick();
+    const jobs = new ThumbJobRepository(db);
+    expect(await jobs.get(id)).toMatchObject({ state: "done", photos: 52, fetched: 50, failed: 2 });
+    expect((await jobs.get(id))!.cars).toEqual([
+      { vis: "AB123456", lots: [{ lot_no: 1, site: "kcar", photos: null }, { lot_no: 2, site: "glovis", photos: 48 }], total: 48 },
+      { vis: "KL123456", lots: [{ lot_no: 1, site: "kolon", photos: null }, { lot_no: 2, site: "kcar", photos: 3 }], total: 3 },
+    ]);
+    const st = stateOf(id);
+    expect(st.vehicles.map((v) => [v.vis, v.lots, v.shown, v.total, v.capped, v.photos.length])).toEqual([
+      ["AB123456", [{ lot_no: 1, site: "kcar", photos: null }, { lot_no: 2, site: "glovis", photos: 48 }], 47, 48, true, 48],
+      ["KL123456", [{ lot_no: 1, site: "kolon", photos: null }, { lot_no: 2, site: "kcar", photos: 3 }], 3, 3, false, 4],
+    ]);
+    expect(st.vehicles.map((v) => v.photos[0])).toEqual([{ idx: 1, lot_no: 1, state: "failed" }, { idx: 1, lot_no: 1, state: "failed" }]);
   });
 
   it("kit 0.12.4 review: the final state file is written before the job is marked done or failed - a write that fails leaves the job open, and the next tick writes it (no photo fetched again)", async () => {

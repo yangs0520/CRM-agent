@@ -9,10 +9,12 @@
  *           more photos than it lists - its thumbs store dropped them at D+2 and none, or only an earlier pick's, were
  *           extracted, or the store is still filling - the numbers 1 … that count with the listed ones, the lot showing
  *           that count, so X5 serves the listed ones and says per photo why not for the rest: expired · pending ·
- *           unreadable; when X5 cannot list a lot the answer names no photo of - out of reach, a 5xx, refused, not a lot
- *           it does not know - one row of it marked failed and never fetched, so the screen says the thumbnails could
- *           not be read and the job is not reused), lots in the answer's order, numbers ascending, 48 photos a car at
- *           most - the photo rows (idx 1-48)
+ *           unreadable; when X5 cannot list a lot the answer names no photo of - out of reach, a 5xx, busy, not a lot it
+ *           does not know - one row of it marked failed and never fetched, so the screen says the thumbnails could not
+ *           be read and the job is not reused, the lot's count unknown (null); X5 refusing this VM's list (401 · 403)
+ *           fails the job at once, as a refused photo does, and so does X5 out of reach for every lot with no photo
+ *           left to fetch), lots in the answer's order, numbers ascending, 48 photos a car at most (a lot that does not
+ *           fit keeps the numbers X5 lists first, then the lowest of the rest) - the photo rows (idx 1-48)
  *   fetch   GET /x5/thumb for each photo (3 at a time, 20 a second at most), written in packs of up to 12 photos and
  *           2.5 MiB of base64 to thumbs/<job>/<VIS>/<k>.json of the CRM bucket (created only when absent): {"v":1, "job",
  *           "vis", "k", "photos": [{"idx", "lot_no", "data": <base64 JPEG>} | {"idx", "lot_no", "error": expired | pending
@@ -68,9 +70,15 @@ export const thumbPackName = (job: string, vis: string, k: number): string => `t
 
 export interface CloudThumbVehicle {
   vis: string;
-  /** Its lots: the order of the collector's answer, the house, the photo count (not all shown past 48). */
-  lots: Array<{ lot_no: number; site: PhotoSite | null; photos: number }>;
-  /** Photos shown (rows, ≤ 48) and in all; capped = some are not shown. */
+  /**
+   * Its lots: the order of the collector's answer, the house, the photo count (not all shown past 48; null = unknown -
+   * a lot X5 could not list, shown by one row marked failed: kit 0.12.4 third review).
+   */
+  lots: Array<{ lot_no: number; site: PhotoSite | null; photos: number | null }>;
+  /**
+   * Photos shown (rows, ≤ 48) and in all, both of the lots of a known count (the failed row of a lot of unknown count is
+   * no photo of it); capped = a lot of a known count shows fewer photos than it has.
+   */
   shown: number;
   total: number;
   capped: boolean;
@@ -117,12 +125,17 @@ export async function buildThumbState(db: Db, jobId: string, now: Date, end?: Th
     packsReady += packs.size;
     packsLeft += Math.ceil(mine.filter((r) => r.pack === null).length / PACK_PHOTOS);
     const total = car?.total ?? mine.length;
+    // the rows of the lots of a known count: a lot X5 could not list (count null) shows one row marked failed, no photo
+    // of it - left out of shown as the lot is of total (kit 0.12.4 third review)
+    const lots = car?.lots ?? [];
+    const unknown = new Set(lots.filter((l) => l.photos === null).map((l) => l.lot_no));
+    const real = mine.filter((r) => !unknown.has(r.lot_no));
     return {
       vis,
-      lots: (car?.lots ?? []).map((l) => ({ lot_no: l.lot_no, site: l.site, photos: l.photos })),
-      shown: mine.length,
+      lots: lots.map((l) => ({ lot_no: l.lot_no, site: l.site, photos: l.photos })),
+      shown: real.length,
       total,
-      capped: total > mine.length,
+      capped: lots.some((l) => l.photos !== null && real.filter((r) => r.lot_no === l.lot_no).length < l.photos),
       photos: mine.map((r) => ({ idx: r.idx, lot_no: r.lot_no, state: r.state })),
       packs: [...packs.entries()].sort(([a], [b]) => a - b).map(([k, idx]) => ({ k, idx: idx.sort((a, b) => a - b), ready: true })),
     };
@@ -261,6 +274,7 @@ export class ThumbFetcher {
     if (job.state === "queued") {
       const plan = await this.plan(job, signal);
       if (!plan) return;
+      if ("error" in plan) return this.fail(job, plan.error, t0);
       if (!(await this.jobs.start(job.job_id, plan.cars, plan.photos))) return;
       job = (await this.jobs.get(job.job_id))!;
       await writeThumbState(this.opts.store, this.db, job.job_id, this.now());
@@ -330,12 +344,17 @@ export class ThumbFetcher {
     this.log(this.line(job, rows, t0));
   }
 
-  /** The photo rows of a queued job (null when stopped meanwhile); see the module comment. */
-  private async plan(job: ThumbJobRow, signal?: AbortSignal): Promise<{ cars: ThumbCar[]; photos: ThumbPlanRow[] } | null> {
+  /**
+   * The photo rows of a queued job (null when stopped meanwhile), or why it fails at once - X5 refusing this VM's list, or
+   * out of reach for every lot it was asked about with no photo left to fetch; see the module comment.
+   */
+  private async plan(job: ThumbJobRow, signal?: AbortSignal): Promise<{ cars: ThumbCar[]; photos: ThumbPlanRow[] } | { error: string } | null> {
     const since = new Date(Date.parse(job.created_at) - THUMB_INFO_WINDOW_MS).toISOString();
     const info = await this.info.latestThumbs(job.customer_id, job.dispatch_id, job.vis, since);
     const cars: ThumbCar[] = [];
     const photos: ThumbPlanRow[] = [];
+    let asked = 0;
+    let down = 0;
     for (const vis of job.vis) {
       const t = info.get(vis);
       const lots = t?.kind === "lots" ? t.lots : [];
@@ -346,26 +365,42 @@ export class ThumbFetcher {
         let seqs = lot.seqs;
         let count = -1;
         let unlisted = false;
+        // the numbers X5 lists of a lot it counts more photos of: served, so kept first when the lot does not fit
+        let served: ReadonlySet<number> | null = null;
         if (this.opts.refresh !== false) {
           // what X5 can serve now (the thumbs store's copies and the extracted originals); none listed, or a collector
           // without /x5/thumbs: the answer's list
           const now = await this.opts.source.list(lot.lot_key);
+          asked += 1;
+          // X5 refusing this VM (401 after a fresh token, 403): it refuses every photo too - the job fails with why, as
+          // a refused photo fails it (kit 0.12.4 third review)
+          if (!now.ok && (now.kind === "auth" || now.kind === "forbidden")) return { error: THUMB_X5_REFUSED };
+          if (!now.ok && now.kind === "network") down += 1;
           // X5 counts more photos than it lists (kit 0.12.4 second review - an earlier pick extracted a few, or none):
           // 1 … the count with the listed ones; X5 serves those and says why not for the rest, the lot shows its count
           if (now.ok && now.photos !== null && now.photos > now.seqs.length) {
             seqs = [...new Set([...Array.from({ length: Math.min(now.photos, MAX_CAR_PHOTOS) }, (_, j) => j + 1), ...now.seqs])];
             count = now.photos;
+            served = new Set(now.seqs);
           } else if (now.ok && now.seqs.length) seqs = now.seqs;
-          // X5 could not list a lot the answer names no photo of (not one it does not know): a row marked failed
+          // X5 could not list a lot the answer names no photo of (not one it does not know): a row marked failed, its
+          // count unknown
           else if (!now.ok && now.kind !== "unknown_lot" && !seqs.length) unlisted = true;
         }
         seqs = [...seqs].sort((a, b) => a - b);
         const listed = Math.max(count, seqs.length);
-        car.lots.push({ lot_no: i + 1, site: siteOfLotKey(lot.lot_key), photos: listed });
-        car.total += listed;
+        car.lots.push({ lot_no: i + 1, site: siteOfLotKey(lot.lot_key), photos: unlisted ? null : listed });
+        if (!unlisted) car.total += listed;
         if (unlisted && idx < MAX_CAR_PHOTOS && photos.length < MAX_JOB_PHOTOS) {
           idx += 1;
           photos.push({ vis, lot_no: i + 1, idx, lot_key: lot.lot_key, seq: 1, state: "failed" });
+        }
+        // the car's 48 (or the job's 480) cut the lot: the numbers X5 lists first (it serves them), then the lowest of
+        // the rest - numbers ascending again (kit 0.12.4 third review)
+        const room = Math.max(0, Math.min(MAX_CAR_PHOTOS - idx, MAX_JOB_PHOTOS - photos.length));
+        if (served && seqs.length > room) {
+          const first = seqs.filter((s) => served.has(s)).slice(0, room);
+          seqs = [...first, ...seqs.filter((s) => !served.has(s)).slice(0, room - first.length)].sort((a, b) => a - b);
         }
         for (const seq of seqs) {
           if (idx >= MAX_CAR_PHOTOS || photos.length >= MAX_JOB_PHOTOS) break;
@@ -375,6 +410,9 @@ export class ThumbFetcher {
       }
       cars.push(car);
     }
+    // X5 out of reach for every lot it was asked about and no photo to fetch: the job fails with why, as a run of photos
+    // out of reach does (kit 0.12.4 third review)
+    if (asked && down === asked && !photos.some((p) => p.state !== "failed")) return { error: THUMB_X5_DOWN };
     return { cars, photos };
   }
 

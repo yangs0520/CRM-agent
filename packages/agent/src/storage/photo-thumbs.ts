@@ -22,11 +22,14 @@ export type ThumbJobState = (typeof THUMB_JOB_STATES)[number];
 export const THUMB_PHOTO_STATES = ["queued", "ok", "expired", "pending", "missing", "failed", "cap"] as const;
 export type ThumbPhotoState = (typeof THUMB_PHOTO_STATES)[number];
 
-/** One car of a job as shown: its lots (the order of the collector's answer, the house, how many photos) and the total. */
+/**
+ * One car of a job as shown: its lots (the order of the collector's answer, the house, how many photos - null when X5
+ * could not list the lot: kit 0.12.4 third review) and the total.
+ */
 export interface ThumbCar {
   vis: string;
-  lots: Array<{ lot_no: number; site: PhotoSite | null; photos: number }>;
-  /** Photos of all its lots; at most 48 are shown (rows). */
+  lots: Array<{ lot_no: number; site: PhotoSite | null; photos: number | null }>;
+  /** Photos of all its lots of a known count; at most 48 are shown (rows). */
   total: number;
 }
 
@@ -105,9 +108,11 @@ export class ThumbJobRepository {
   /**
    * The newest job of the same customer, dispatch and cars made at or after `since` that is queued, being fetched, or
    * done (reused). Not reused - asking again fetches again: a failed job, and a done one with a photo of a car's newest
-   * lot (lot_no 1) not ok (pending · failed · missing · cap - and expired, which [원본 받기] can change) or with a car
-   * whose answer named lots but that got no row at all. Rows of older lots never keep a job from being reused: they are
-   * shown only, and their expiry does not change (kit 0.12.4 second review).
+   * lot (lot_no 1) not ok (pending · failed · missing · cap - and expired, which [원본 받기] can change), with a photo of
+   * any lot failed or capped (a lot X5 could not list, a photo that did not come: asking again can bring it - kit 0.12.4
+   * third review) or with a car whose answer named lots but that got no row at all. The other rows of older lots
+   * (expired · missing · pending) never keep a job from being reused: they are shown only, and their expiry does not
+   * change (kit 0.12.4 second review).
    */
   async findReusable(customerId: string, dispatchId: string | null, key: string, since: string): Promise<ThumbJobRow | null> {
     const { rows } = await this.db.query<Raw>(
@@ -115,7 +120,8 @@ export class ThumbJobRepository {
         WHERE customer_id = $1 AND dispatch_id IS NOT DISTINCT FROM $2 AND vis_key = $3 AND created_at >= $4
           AND (state IN ('queued', 'fetch')
                OR (state = 'done'
-                   AND NOT EXISTS (SELECT 1 FROM crm_thumb_photos p WHERE p.job_id = j.job_id AND p.lot_no = 1 AND p.state <> 'ok')
+                   AND NOT EXISTS (SELECT 1 FROM crm_thumb_photos p
+                                    WHERE p.job_id = j.job_id AND ((p.lot_no = 1 AND p.state <> 'ok') OR p.state IN ('failed', 'cap')))
                    AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(j.cars) c
                                     WHERE jsonb_array_length(c->'lots') > 0
                                       AND NOT EXISTS (SELECT 1 FROM crm_thumb_photos p WHERE p.job_id = j.job_id AND p.vis = c->>'vis'))))

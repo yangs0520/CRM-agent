@@ -707,7 +707,7 @@ describe("thumbnail jobs and picks (kit 0.12.4, 016_photo_thumbs)", () => {
     expect((await jobs.findReusable("CTG-t1", "D-1", key, at(-60)))?.job_id).toBe("b".repeat(32));
   });
 
-  it("kit 0.12.4 second review: only a car's newest lot keeps a done job from being reused - photos of its older lots not ok (shown only: expired past D+2, failed) never do; a car whose answer named lots but that got no row does, a car whose answer named none does not; a row the plan marks failed starts so", async () => {
+  it("kit 0.12.4 second review: a car's newest lot keeps a done job from being reused by any photo not ok - photos of its older lots expired past D+2, missing or pending (shown only) never do, failed or capped ones do (third review); a car whose answer named lots but that got no row does, a car whose answer named none does not; a row the plan marks failed starts so", async () => {
     await customers();
     const jobs = new ThumbJobRepository(db);
     const vis = ["AB123456", "KL123456"];
@@ -725,8 +725,8 @@ describe("thumbnail jobs and picks (kit 0.12.4, 016_photo_thumbs)", () => {
       await jobs.markPack(id, "AB123456", 1, [...lot1, ...lot2].map((state, i) => ({ idx: i + 1, state, bytes: state === "ok" ? 100 : 0 })));
       await jobs.finish(id, "done", at(minute + 1));
     };
-    // lot 1 all ok, lot 2 past D+2 (expired) and one failed: reused although `failed` counts them
-    await run("a".repeat(32), 0, ["ok", "ok"], ["expired", "expired", "failed"], false);
+    // lot 1 all ok, lot 2 past D+2 (expired), one missing and one pending: reused although `failed` counts them
+    await run("a".repeat(32), 0, ["ok", "ok"], ["expired", "missing", "pending"], false);
     expect(await jobs.get("a".repeat(32))).toMatchObject({ state: "done", fetched: 2, failed: 3 });
     expect((await jobs.findReusable("CTG-t1", "D-1", key, at(-60)))?.job_id).toBe("a".repeat(32));
     // a newer one whose newest lot has a photo a retry or [원본 받기] can change: not reused - the older one is
@@ -734,6 +734,13 @@ describe("thumbnail jobs and picks (kit 0.12.4, 016_photo_thumbs)", () => {
       await db.query("DELETE FROM crm_thumb_jobs WHERE job_id = $1", ["b".repeat(32)]);
       await run("b".repeat(32), 5, ["ok", bad], ["ok"], false);
       expect((await jobs.findReusable("CTG-t1", "D-1", key, at(-60)))?.job_id, bad).toBe("a".repeat(32));
+    }
+    // kit 0.12.4 third review: a newer one with a photo of an older lot failed (X5 could not list the lot, or the photo
+    // did not come) or capped - asking again can bring it: not reused either
+    for (const bad of ["failed", "cap"] as const) {
+      await db.query("DELETE FROM crm_thumb_jobs WHERE job_id = $1", ["b".repeat(32)]);
+      await run("b".repeat(32), 5, ["ok"], ["expired", bad], false);
+      expect((await jobs.findReusable("CTG-t1", "D-1", key, at(-60)))?.job_id, `lot 2 ${bad}`).toBe("a".repeat(32));
     }
     // a newer one with KL123456's answer naming a lot but no row of it (X5 counted none, or knew no such lot): not reused
     await run("c".repeat(32), 10, ["ok"], [], true);
