@@ -284,21 +284,24 @@ const jpeg = (n = 64, fill = 7) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff,
 describe("X5 thumbnails (kit 0.12.4, GET /x5/thumbs · /x5/thumb)", () => {
   const LOT = "kcar|E1001|V1|1|0001";
   const KOLON = "kolon|R1396|01|A|0001";
+  const OLD = "glovis|E1130|분당|B|0042";
   let ts: Server;
   let tsUrl = "";
   /** Each call: path, the lot key and photo number the stand-in received, the bearer header. */
   let calls: Array<{ path: string; lot: string | null; seq: string | null; auth: string | undefined }>;
   /** Forced answers for the next calls: a status ("401" …), "drop", "slow", or a raw answer. */
   let next: Array<string | { status: number; type?: string; body: Buffer | string; length?: boolean }>;
-  /** Photos by lot: the numbers in the thumbs store, and why the others are missing. */
-  const store = new Map<string, { seqs: number[]; reasons: Record<number, string> }>();
+  /** Photos by lot: the numbers in the thumbs store (and of extracted originals), and why the others are missing. */
+  const store = new Map<string, { seqs: number[]; extracted?: number[]; reasons: Record<number, string> }>();
 
   beforeEach(async () => {
     calls = [];
     next = [];
     store.clear();
-    store.set(LOT, { seqs: [1, 2, 3], reasons: { 4: "expired", 5: "pending", 6: "no_such_photo" } });
+    store.set(LOT, { seqs: [1, 2, 3], reasons: { 4: "expired", 5: "pending", 6: "no_such_photo", 8: "unreadable" } });
     store.set(KOLON, { seqs: [7], reasons: {} });
+    // a lot whose kept copies are gone (D+2) but two photos were extracted; its venue code is not ASCII
+    store.set(OLD, { seqs: [], extracted: [9, 3], reasons: {} });
     ts = createServer((req, res) => {
       const u = new URL(req.url!, "http://x");
       const lot = u.searchParams.get("lot_key");
@@ -314,14 +317,15 @@ describe("X5 thumbnails (kit 0.12.4, GET /x5/thumbs · /x5/thumb)", () => {
       if (req.method !== "GET" || req.headers.authorization !== `Bearer ${m.issued.at(-1)}`) return void res.writeHead(401).end();
       const json = (status: number, body: unknown) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
       const known = lot ? store.get(lot) : undefined;
-      if (u.pathname === "/x5/thumbs") return json(200, { lot_key: lot, seqs: known?.seqs ?? [], photos: known ? 24 : 0, where: known ? "thumbs" : null });
+      // the collector's v7.12.18 shapes (docs/AAA_X5_THUMB.md)
+      if (u.pathname === "/x5/thumbs") return known ? json(200, { lot_key: lot, photos: 24, thumbs: known.seqs, extracted: known.extracted ?? [] }) : json(404, { error: "not_found", reason: "unknown_lot" });
       if (u.pathname === "/x5/thumb") {
         const seq = Number(u.searchParams.get("seq"));
         if (!Number.isInteger(seq) || seq < 1 || seq > 999) return json(400, { error: "bad_request" });
         if (!known) return json(404, { error: "not_found", reason: "unknown_lot" });
-        if (known.seqs.includes(seq)) return void res.writeHead(200, { "content-type": "image/jpeg", "cache-control": "no-store" }).end(jpeg(64, seq));
+        if (known.seqs.includes(seq) || known.extracted?.includes(seq)) return void res.writeHead(200, { "content-type": "image/jpeg", "cache-control": "no-store" }).end(jpeg(64, seq));
         const reason = known.reasons[seq] ?? "no_such_photo";
-        return json(404, { error: "not_found", reason, ...(reason === "expired" || reason === "pending" ? { reextract: { type: "photos.extract", lot_key: lot, seqs: [seq] } } : {}) });
+        return json(404, { error: "not_found", reason, photos: 24, ...(reason === "expired" || reason === "pending" || reason === "unreadable" ? { reextract: { type: "photos.extract", lot_key: lot, seqs: [seq] } } : {}) });
       }
       json(404, { error: "no such route" });
     });
@@ -337,15 +341,20 @@ describe("X5 thumbnails (kit 0.12.4, GET /x5/thumbs · /x5/thumb)", () => {
   it("lists a lot's photo numbers and fetches a thumbnail with the VM's ID token; the lot key goes in the query only", async () => {
     const s = thumbs();
     expect(await s.list(LOT)).toEqual({ ok: true, seqs: [1, 2, 3], photos: 24, where: "thumbs" });
-    expect(await s.list("glovis|E1135|01|A|0101")).toEqual({ ok: true, seqs: [], photos: 0, where: null });
+    // the kept copies gone: the extracted originals are what /x5/thumb serves (in number order)
+    expect(await s.list(OLD)).toEqual({ ok: true, seqs: [3, 9], photos: 24, where: "photos" });
+    expect(await s.list("glovis|E1135|01|A|0101")).toEqual({ ok: false, kind: "unknown_lot" });
     const one = await s.photo(LOT, 2);
     expect(one).toEqual({ ok: true, bytes: jpeg(64, 2) });
     expect(await s.photo(KOLON, 7)).toEqual({ ok: true, bytes: jpeg(64, 7) });
+    expect(await s.photo(OLD, 9)).toEqual({ ok: true, bytes: jpeg(64, 9) });
     expect(calls.map((c) => [c.path, c.lot, c.seq])).toEqual([
       ["/x5/thumbs", LOT, null],
+      ["/x5/thumbs", OLD, null],
       ["/x5/thumbs", "glovis|E1135|01|A|0101", null],
       ["/x5/thumb", LOT, "2"],
       ["/x5/thumb", KOLON, "7"],
+      ["/x5/thumb", OLD, "9"],
     ]);
     expect(new Set(calls.map((c) => c.auth))).toEqual(new Set([`Bearer ${m.issued[0]}`]));
     expect(m.metaCalls).toEqual([{ url: "/identity?audience=g9-aaa-x5&format=full", flavor: "Google" }]);
@@ -357,10 +366,17 @@ describe("X5 thumbnails (kit 0.12.4, GET /x5/thumbs · /x5/thumb)", () => {
     expect(await s.photo(LOT, 5)).toEqual({ ok: false, kind: "pending" });
     expect(await s.photo(LOT, 6)).toEqual({ ok: false, kind: "no_such_photo" });
     expect(await s.photo("glovis|E1135|01|A|0101", 1)).toEqual({ ok: false, kind: "unknown_lot" });
-    // an older collector: no such route (or a page that is not JSON)
-    next = [{ status: 404, body: JSON.stringify({ error: "no such route" }) }, { status: 404, type: "text/html", body: "<h1>Not Found</h1>" }, { status: 404, body: "{}" }];
+    expect(await s.photo(LOT, 8)).toEqual({ ok: false, kind: "unreadable" });
+    // an older collector: no such route (or a page that is not JSON); v7.12.17 answers /x5/thumb with a plain not_found
+    next = [
+      { status: 404, body: JSON.stringify({ error: "no such route" }) },
+      { status: 404, type: "text/html", body: "<h1>Not Found</h1>" },
+      { status: 404, body: "{}" },
+      { status: 404, body: JSON.stringify({ error: "not_found" }) },
+    ];
     expect([await s.photo(LOT, 1), await s.list(LOT)]).toEqual([{ ok: false, kind: "not_supported" }, { ok: false, kind: "not_supported" }]);
     expect(await s.list(LOT)).toEqual({ ok: false, kind: "not_supported" });
+    expect(await s.photo(LOT, 1)).toEqual({ ok: false, kind: "not_supported" });
     next = [{ status: 400, body: JSON.stringify({ error: "bad_request" }) }];
     expect(await s.photo(LOT, 1)).toEqual({ ok: false, kind: "bad" });
     // a lot key or a number the contract does not allow is never sent
@@ -388,14 +404,17 @@ describe("X5 thumbnails (kit 0.12.4, GET /x5/thumbs · /x5/thumb)", () => {
     const big = await s.photo(LOT, 1);
     expect(big.ok && big.bytes.length).toBe(590 * 1024 + 6);
     next = [
-      { status: 200, body: JSON.stringify({ lot_key: KOLON, seqs: [1], photos: 1, where: "thumbs" }) },
-      { status: 200, body: JSON.stringify({ lot_key: LOT, seqs: [1, 1] }) },
-      { status: 200, body: JSON.stringify({ lot_key: LOT, seqs: [0] }) },
+      { status: 200, body: JSON.stringify({ lot_key: KOLON, photos: 1, thumbs: [1], extracted: [] }) },
+      { status: 200, body: JSON.stringify({ lot_key: LOT, thumbs: "1" }) },
+      { status: 200, body: JSON.stringify({ lot_key: LOT, thumbs: [0] }) },
       { status: 200, body: "not json" },
-      { status: 200, body: JSON.stringify({ lot_key: LOT, seqs: [2, 1], photos: -1, where: "elsewhere" }) },
+      { status: 200, body: JSON.stringify({ lot_key: LOT, thumbs: [], extracted: [1, 1000] }) },
+      { status: 200, body: JSON.stringify({ lot_key: LOT, thumbs: [2, 1, 2], extracted: [3, 2], photos: -1, where: "elsewhere" }) },
+      { status: 200, body: JSON.stringify({ lot_key: LOT }) },
     ];
-    for (let i = 0; i < 4; i++) expect(await s.list(LOT), String(i)).toEqual({ ok: false, kind: "bad" });
-    expect(await s.list(LOT)).toEqual({ ok: true, seqs: [2, 1], photos: null, where: null });
+    for (let i = 0; i < 5; i++) expect(await s.list(LOT), String(i)).toEqual({ ok: false, kind: "bad" });
+    expect(await s.list(LOT)).toEqual({ ok: true, seqs: [1, 2, 3], photos: null, where: "thumbs" });
+    expect(await s.list(LOT)).toEqual({ ok: true, seqs: [], photos: null, where: null });
   });
 
   it("401: one fresh token and one retry (then auth); 403 forbidden at once; 429 waited for up to three times (then busy); a 5xx or a dropped connection once more (then network); a timeout is network", async () => {

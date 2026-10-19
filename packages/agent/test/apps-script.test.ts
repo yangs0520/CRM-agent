@@ -306,7 +306,7 @@ interface PhotoPicksFile {
  * STUDIO's expiry, the CRM's removal (remove_at = the deal's end + keep days) and when it was removed. Typed here from the
  * spec; cloud/templates.ts writes them in the same kit.
  */
-type ScreenWebPage = CloudWebPage & { audience: "public" | "customer"; page_url: string | null; expires_at: string | null; remove_at: string | null; removed_at: string | null };
+type ScreenWebPage = CloudWebPage & { audience: "public" | "customer"; page_url: string | null; expires_at: string | null; remove_at: string | null; removed_at: string | null; keep_days: number | null };
 type ScreenWebPages = Omit<CloudWebPages, "pages"> & { pages: ScreenWebPage[]; keep_days?: number };
 /**
  * The bridge's state; templates.json and web_pages.json (kit 0.12.0) and photo_info.json (kit 0.12.3) only where a fixture
@@ -712,7 +712,7 @@ function webPagesFile(now = FIXTURE_NOW): ScreenWebPages {
   const page = (request_id: string, status: CloudWebPage["status"], minAgo: number, over: Partial<ScreenWebPage> = {}): ScreenWebPage => ({
     request_id, status, created_at: at(minAgo), updated_at: at(minAgo), steps: [{ type: "draft.request", at: at(minAgo) }], quiet_after: null, dispatches: [],
     released_at: null, live_url: null, vehicles: null, photos: null, dropped: null, failure: null, customers: ["cus-4"], sent_to: [], sendable: false, unsendable: null,
-    audience: "public", page_url: null, expires_at: null, remove_at: null, removed_at: null, ...over,
+    audience: "public", page_url: null, expires_at: null, remove_at: null, removed_at: null, keep_days: null, ...over,
   });
   // the chain as the VM's history holds it (kit 0.12.2): CRM's request, then STUDIO's answers
   const chain = (...steps: Array<[CloudWebPage["steps"][number]["type"], number]>) => steps.map(([type, minAgo]) => ({ type, at: at(minAgo) }));
@@ -5001,7 +5001,7 @@ describe("the bridge's real export", () => {
     const realTg = real.messages.messages.find((m) => m.channel === "telegram")!;
     expect(realTg.customer).toMatchObject({ phone_last4: null, tg_last4: "1234", channel: "telegram" });
     expect(real.customers.customers.find((c) => c.channel === "telegram")).toMatchObject({ phone_last4: null, tg_last4: "1234" });
-    // a page's fields - kit 0.12.4 (build spec Part C): audience, page_url, expires_at, remove_at, removed_at as the fixture has them
+    // a page's fields - kit 0.12.4 (build spec Part C): audience, page_url, expires_at, remove_at, removed_at, keep_days as the fixture has them
     expect(keys(f011.web_pages!.pages)).toEqual(keys(real.web_pages.pages));
   });
 
@@ -5235,7 +5235,7 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
     const vmBridge = new CloudBridge(db, { store: crmStore, approvers: [OWNER], now: () => BRIDGE_NOW, heartbeatSeconds: 0, log: () => {}, inquiries: new InquiryExporter({ aaa, log: () => {} }) });
     const pass = await vmBridge.runOnce();
     expect(pass).toMatchObject({ inquiries: 2 });
-    expect(pass.uploaded).toEqual(["approvals", "messages", "inquiries", "customers", "buyers", "templates", "web_pages", "photo_info", "summary"]);
+    expect(pass.uploaded).toEqual(["approvals", "messages", "inquiries", "customers", "buyers", "templates", "web_pages", "photo_info", "photo_picks", "summary"]);
     const { page, problems } = await openPage();
     try {
       // 문의·검색: the stored search of Q1 and the 시험 대역 search of Q2
@@ -5582,7 +5582,7 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       return new CloudBridge(db, { store: crmStore, approvers: [OWNER], now: () => BRIDGE_NOW, heartbeatSeconds: 0, log: () => {}, telegramSend: true, photoWaitMs: 2000, studio: flow });
     };
     let vm = bridge(false);
-    expect((await vm.runOnce()).uploaded).toEqual(["approvals", "messages", "inquiries", "customers", "buyers", "templates", "web_pages", "photo_info", "summary"]);
+    expect((await vm.runOnce()).uploaded).toEqual(["approvals", "messages", "inquiries", "customers", "buyers", "templates", "web_pages", "photo_info", "photo_picks", "summary"]);
     /** The requests in the bucket the VM has not answered yet (no <id>.done.json next to them). */
     const unanswered = (): string[] => {
       const names = gcs.names("requests/");

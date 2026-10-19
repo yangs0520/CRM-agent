@@ -124,8 +124,10 @@ export const VERSION_NAME_RE = /^sites\/([a-z0-9-]{1,63})\/versions\/[A-Za-z0-9_
  * five ASCII parts joined by "|" (source|event|venue|lane|entry, e.g. kcar|E1001|V1|1|0001), at most 160 characters,
  * without a 17-character VIN-like run. Opaque to the CRM: kept in its database and in requests to the collector only.
  */
-export const LOT_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,59}(\|[A-Za-z0-9._:-]{1,60}){4}$/;
-export const isLotKey = (v: unknown): v is string => typeof v === "string" && v.length <= 160 && LOT_KEY_RE.test(v) && !FULL_VIN_I.test(v);
+// <source_id>|<external_event_id>|<venue_code>|<lane>|<entry_no> (collector docs/AAA_X5_THUMB.md): five parts without
+// spaces, control characters, "|" or "/" - not limited to ASCII (a venue code may not be)
+export const LOT_KEY_RE = /^[^\s|/\p{Cc}]{1,80}(\|[^\s|/\p{Cc}]{1,80}){4}$/u;
+export const isLotKey = (v: unknown): v is string => typeof v === "string" && v.length <= 200 && LOT_KEY_RE.test(v) && !FULL_VIN_I.test(v);
 /** A stored photo number (NN of the collector's <VIS>_NN.jpg, detail list order from 1). */
 export const isPhotoSeq = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 999;
 /** photos.ready thumbs: at most this many lots and photo numbers per vehicle (more are cut off in order). */

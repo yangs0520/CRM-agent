@@ -887,7 +887,7 @@ CREATE TABLE crm_thumb_photos (
   vis      text NOT NULL,
   lot_no   int NOT NULL CHECK (lot_no BETWEEN 1 AND 5),  -- the order of the car's lots in the collector's answer
   idx      int NOT NULL CHECK (idx BETWEEN 1 AND 48),    -- the order within the car's shown photos
-  lot_key  text NOT NULL CHECK (char_length(lot_key) BETWEEN 1 AND 160),
+  lot_key  text NOT NULL CHECK (char_length(lot_key) BETWEEN 1 AND 200),
   seq      int NOT NULL CHECK (seq BETWEEN 1 AND 999),
   state    text NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'ok', 'expired', 'pending', 'missing', 'failed', 'cap')),
   bytes    int NOT NULL DEFAULT 0,

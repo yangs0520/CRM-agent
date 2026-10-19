@@ -353,8 +353,9 @@ describe("contract g9-studio/1", () => {
     const bad = [
       { lot_key: "kcar|E1|V1|1", seqs: [1] },
       { lot_key: "kcar|E1|V1|1|0 1", seqs: [1] },
-      { lot_key: "kcar|E1|V1|1|가", seqs: [1] },
-      { lot_key: `kcar|${"E".repeat(61)}|V1|1|1`, seqs: [1] },
+      { lot_key: "kcar|E1|V1|1|0/1", seqs: [1] },
+      { lot_key: `kcar|${"E".repeat(81)}|V1|1|1`, seqs: [1] },
+      { lot_key: "kcar|E1|V1|1|0\u00071", seqs: [1] },
       { lot_key: `kcar|E1|${FULL_VIN}|1|1`, seqs: [1] },
       { lot_key: `kcar|E1|${FULL_VIN.toLowerCase()}|1|1`, seqs: [1] },
       { lot_key: K(2), seqs: [0] },
@@ -367,6 +368,9 @@ describe("contract g9-studio/1", () => {
       null,
     ];
     expect(parse([V({ thumbs: [lots[0], ...bad] })]).vehicles[0]!.thumbs).toEqual([lots[0]]);
+    // the collector's lot key is not limited to ASCII (a venue code may not be): five parts without spaces, "|" or "/"
+    const venue = { lot_key: "glovis|E1130|분당|B|0042", seqs: [3, 9] };
+    expect(parse([V({ thumbs: [venue] })]).vehicles[0]!.thumbs).toEqual([venue]);
     // 5 lots and 200 numbers a car: the rest cut off in order
     const many = Array.from({ length: 7 }, (_, i) => ({ lot_key: K(10 + i), seqs: Array.from({ length: 60 }, (_, j) => j + 1) }));
     const cut = parse([V({ thumbs: many })]).vehicles[0]!.thumbs!;
@@ -374,7 +378,8 @@ describe("contract g9-studio/1", () => {
     expect(cut[3]!.seqs).toEqual(Array.from({ length: 20 }, (_, j) => j + 1));
     // the house of a lot key - the only part of it ever shown
     expect([K(1), "glovis|E|V|L|1", "kolon|R|0|A|1", "KCAR|E|V|L|1", "lotte|E|V|L|1"].map(siteOfLotKey)).toEqual(["kcar", "glovis", "kolon", "kcar", null]);
-    expect([K(1), "kcar|E1|V1|1", `${"k".repeat(60)}|E|V|L|1`, `${"k".repeat(61)}|E|V|L|1`].map(isLotKey)).toEqual([true, false, true, false]);
+    expect([K(1), "kcar|E1|V1|1", `${"k".repeat(80)}|E|V|L|1`, `${"k".repeat(81)}|E|V|L|1`, "glovis|E1130|분당|B|0042", "kcar|E 1|V|L|1", `kcar|${"E".repeat(80)}|${"V".repeat(80)}|1|1`].map(isLotKey)).toEqual([true, false, true, false, true, false, true]);
+    expect(isLotKey(`${"a".repeat(80)}|${"b".repeat(80)}|${"c".repeat(40)}|1|1`)).toBe(false); // over 200 in all
   });
 
   it("kit 0.12.4: photos.extract - 1-50 cars, each with its lot and 1-24 photo numbers in page order (300 in all), and the page's draft request id; nothing else", () => {

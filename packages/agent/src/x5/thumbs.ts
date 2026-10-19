@@ -2,10 +2,15 @@
  * The collector's thumbnails over X5 (kit 0.12.4, collector v7.12.18 - the same service, port and ID token as POST
  * /x5/lots, docs/AAA_X5_HTTP.md), for the thumbnail step of the screen's [사진 페이지 요청] (cloud/thumbs.ts):
  *
- *   GET /x5/thumbs?lot_key=…        200 {lot_key, seqs: [NN…], photos: <list count>, where: "thumbs" | "photos" | null}
- *   GET /x5/thumb?lot_key=…&seq=NN  200 image/jpeg (≤ 512 KB, longest side ≤ 1280 px, cache-control no-store)
- *                                   404 {error: "not_found", reason: expired | pending | no_such_photo | unknown_lot}
- *                                   400 {error: "bad_request"} · 401 · 403 · 429 · 5xx as /x5/lots
+ *   GET /x5/thumbs?lot_key=…        200 {lot_key, photos: <list count>, thumbs: [NN…] (kept copies), extracted: [NN…]
+ *                                       (extracted originals)} · 404 {error: "not_found", reason: "unknown_lot"}
+ *   GET /x5/thumb?lot_key=…&seq=NN  200 image/jpeg (≤ 512 KB, longest side ≤ 1280 px, cache-control no-store) - from
+ *                                   the kept copy, else the extracted original made smaller
+ *                                   404 {error: "not_found", reason: expired | pending | no_such_photo | unknown_lot |
+ *                                   unreadable, photos?, reextract?}
+ *                                   400 {error: "bad_request"} · 401 · 403 · 429 · 502 bucket_unavailable · 503 as /x5/lots
+ * (collector docs/AAA_X5_THUMB.md, v7.12.18 4ad48a2). A collector before v7.12.18 answers /x5/thumb with a plain 404
+ * {error: "not_found"} (no reason): that is "not_supported", never a missing photo.
  *
  * Each answer is a result, never an exception: ok with the photo numbers or the JPEG bytes, or the kind of failure.
  * A photo is taken only as 200 image/jpeg starting FF D8 FF, at most 600 KB (counted while it streams in). A 404 that is
@@ -28,7 +33,7 @@ const MAX_LIST_BYTES = 64 * 1024;
 const BUSY_RETRIES = 3;
 
 /** Why a thumbnail or a list did not come. */
-export const THUMB_FAILURES = ["expired", "pending", "no_such_photo", "unknown_lot", "not_supported", "bad", "auth", "forbidden", "busy", "network"] as const;
+export const THUMB_FAILURES = ["expired", "pending", "no_such_photo", "unknown_lot", "unreadable", "not_supported", "bad", "auth", "forbidden", "busy", "network"] as const;
 export type ThumbFailure = (typeof THUMB_FAILURES)[number];
 
 export type ThumbList = { ok: true; seqs: number[]; photos: number | null; where: "thumbs" | "photos" | null } | { ok: false; kind: ThumbFailure };
@@ -55,7 +60,7 @@ export interface HttpThumbSourceOptions {
   busyDelayMs?: number;
 }
 
-const NOT_FOUND_REASONS = ["expired", "pending", "no_such_photo", "unknown_lot"] as const;
+const NOT_FOUND_REASONS = ["expired", "pending", "no_such_photo", "unknown_lot", "unreadable"] as const;
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** The body as bytes, or null when it is larger than `max` (stops reading as soon as it is). */
@@ -124,9 +129,9 @@ export class HttpThumbSource implements ThumbSource {
     const res = await this.get(X5_THUMBS_PATH, { lot_key: lotKey }, "application/json");
     if (typeof res === "string") return { ok: false, kind: res };
     if (res.status === 404) {
-      // a collector before v7.12.18 has no /x5/thumbs at all
-      await res.body?.cancel().catch(() => {});
-      return { ok: false, kind: "not_supported" };
+      // v7.12.18 answers a lot it does not know with not_found unknown_lot; a collector before it has no /x5/thumbs at all
+      const json = await readJson(res, MAX_LIST_BYTES);
+      return { ok: false, kind: isObj(json) && json.error === "not_found" && json.reason === "unknown_lot" ? "unknown_lot" : "not_supported" };
     }
     if (!res.ok) {
       await res.body?.cancel().catch(() => {});
@@ -134,11 +139,15 @@ export class HttpThumbSource implements ThumbSource {
     }
     const json = await readJson(res, MAX_LIST_BYTES);
     if (!isObj(json) || json.lot_key !== lotKey) return { ok: false, kind: "bad" };
-    const seqs = json.seqs;
-    if (!Array.isArray(seqs) || !seqs.every(isPhotoSeq) || new Set(seqs).size !== seqs.length) return { ok: false, kind: "bad" };
+    // the numbers /x5/thumb can serve: the kept copies, else the extracted originals (made smaller)
+    const nums = (v: unknown): number[] | null => (v === undefined ? [] : Array.isArray(v) && v.every(isPhotoSeq) ? (v as number[]) : null);
+    const thumbs = nums(json.thumbs);
+    const extracted = nums(json.extracted);
+    if (!thumbs || !extracted) return { ok: false, kind: "bad" };
+    const seqs = [...new Set([...thumbs, ...extracted])].sort((a, b) => a - b);
     const photos = Number.isInteger(json.photos) && (json.photos as number) >= 0 ? (json.photos as number) : null;
-    const where = json.where === "thumbs" || json.where === "photos" ? json.where : null;
-    return { ok: true, seqs: [...(seqs as number[])], photos, where };
+    const where = thumbs.length ? "thumbs" : extracted.length ? "photos" : null;
+    return { ok: true, seqs, photos, where };
   }
 
   async photo(lotKey: string, seq: number): Promise<ThumbPhoto> {

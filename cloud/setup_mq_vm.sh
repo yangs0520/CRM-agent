@@ -192,7 +192,7 @@ apply_accounts() {
 # /studio (contract g9-studio/1 A): nobody declares anything (configure '^$' - the topology comes from definitions.json,
 # clients check it passively), each account reads its own queue and writes only to studio.flow, and the topic
 # permission limits the routing keys each may publish (read '.*': the accounts bind nothing). Kit 0.12.3: crm also
-# photos.info (and the reserved photos.extract), aaa also photos.ready (and the reserved photos.extracted) - an MQ VM
+# photos.info and photos.extract (kit 0.12.4 sends it), aaa also photos.ready and photos.extracted - an MQ VM
 # set up before 0.12.3 refuses the CRM's photos.info (the screen says to run bootstrap.sh with the 0.12.3 kit).
 STUDIO_TOPIC_WRITE_crm='^(draft\.request|draft\.released|photos\.info|photos\.extract)$'
 STUDIO_TOPIC_WRITE_aaa='^(data\.ready|photos\.ready|photos\.extracted)$'

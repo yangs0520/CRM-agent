@@ -169,6 +169,7 @@ const PHOTO_STATE: Readonly<Record<ThumbFailure, Exclude<ThumbPhotoState, "queue
   pending: "pending",
   no_such_photo: "missing",
   unknown_lot: "missing",
+  unreadable: "failed",
   not_supported: "failed",
   bad: "failed",
   auth: "failed",
