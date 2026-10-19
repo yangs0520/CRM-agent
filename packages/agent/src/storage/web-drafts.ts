@@ -191,7 +191,10 @@ function withEvent(events: WebDraftRow["events"], e: { type: string; at: string 
 /** Why an approval could not start. */
 export type ClaimRefusal = "unknown" | "not-ready" | "busy";
 
-/** A request that still holds its site (openRequests): the customers it was requested for (none: an admin / CLI request). */
+/**
+ * A request whose draft a newer public CRM draft of its site would supersede (openRequests): the customers it was
+ * requested for (none: an admin / CLI request).
+ */
 export interface OpenRequest {
   request_id: string;
   status: DraftStatus;
@@ -219,15 +222,18 @@ export class WebDraftRepository {
   }
 
   /**
-   * The site's CRM requests whose draft would be superseded by a newer CRM draft (the web keeps one CRM draft per site
-   * in review - registerDraft): still building (OPEN_BUILD_MS after the last step), ready or being approved and not
-   * expired, or refused at approval and not expired (it may be approved again). Oldest first, with their customers.
+   * The site's CRM requests whose draft would be superseded by a newer public CRM draft (the web keeps one public CRM
+   * draft per site in review - registerDraft): still building (OPEN_BUILD_MS after the last step), ready or being
+   * approved and not expired, or refused at approval and not expired (it may be approved again). Public rows only (kit
+   * 0.12.4 review): a customer page of STUDIO 0.3.0 (audience "customer") is a draft of its own page that no other draft
+   * supersedes - a row still building is public here until its draft.ready says otherwise. Oldest first, with their
+   * customers.
    */
   async openRequests(siteId: string, at: string, q: Queryable = this.db): Promise<OpenRequest[]> {
     const { rows } = await q.query<{ request_id: string; status: DraftStatus; created_at: Date | string; customers: string[] | null }>(
       `SELECT d.request_id, d.status, d.created_at, array_remove(array_agg(l.customer_id ORDER BY l.customer_id), NULL) AS customers
          FROM crm_web_drafts d LEFT JOIN crm_web_draft_links l ON l.request_id = d.request_id
-        WHERE d.site_id = $1
+        WHERE d.site_id = $1 AND d.audience = 'public'
           AND ((d.status IN ('requested', 'started', 'data_received') AND d.updated_at > $2::timestamptz - make_interval(secs => $3))
                OR (d.status IN ('ready', 'approving', 'approve_failed') AND (d.expire_time IS NULL OR d.expire_time > $2::timestamptz)))
         GROUP BY d.request_id ORDER BY d.created_at, d.request_id`,
@@ -445,11 +451,18 @@ export class WebDraftRepository {
 
   /**
    * The web refused (or did not answer): the code only - never the key, never the body. 409 superseded is final: the row
-   * becomes superseded (no approval form), anything else approve_failed (can be tried again).
+   * becomes superseded (no approval form), anything else approve_failed (can be tried again). 409 plate-check (kit 0.12.4
+   * review): the web holds the draft as a customer page (STUDIO 0.3.0), so the row becomes one (audience "customer") and
+   * the next approval shows the plate · VIN label box and sends plateChecked - a row whose draft.ready the CRM before
+   * 0.12.4 read without its audience (migration 017 made it "public") would otherwise be refused the same way each time.
    */
   async approveFailed(requestId: string, code: string, at: string): Promise<void> {
     const status: DraftStatus = code === "superseded" ? "superseded" : "approve_failed";
-    await this.db.query("UPDATE crm_web_drafts SET status = $4, approve_error = left($2, 80), updated_at = $3 WHERE request_id = $1 AND status = 'approving'", [requestId, code, at, status]);
+    await this.db.query(
+      `UPDATE crm_web_drafts SET status = $4, approve_error = left($2, 80), updated_at = $3, audience = CASE WHEN $2 = 'plate-check' THEN 'customer' ELSE audience END
+        WHERE request_id = $1 AND status = 'approving'`,
+      [requestId, code, at, status],
+    );
   }
 
   // ---------------------------------------------------------------- customer pages: removal at the deal's end (kit 0.12.4)

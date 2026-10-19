@@ -184,7 +184,10 @@ const isDay = (s: string): boolean => {
 /**
  * A reference value as the contract allows it (exactly one of photoPrefix · stockIds), with the reason in Korean when
  * it is not. Stricter than the collector's check: a folder whose house the collector would not map to K Car, 오토벨 or
- * KOLON (it would come back excluded as "unmapped") is refused here already. A KOLON round folder goes (kit 0.12.4).
+ * KOLON (it would come back excluded as "unmapped") is refused here already. A KOLON round folder goes (kit 0.12.4) -
+ * STUDIO decides on its side (KOLON 은 STUDIO 0.3.1 부터 — 그 전 STUDIO 는 KOLON 폴더 요청을 거절하고 VIS 요청의 KOLON
+ * 차량은 빠짐: STUDIO 0.3.0 answers a KOLON folder's draft.request with draft.failed data/bad-request, and its
+ * data.request asks the collector without accept.kolon, so the collector leaves KOLON-only cars out).
  */
 export function checkRef(raw: unknown): RefCheck {
   const r = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;

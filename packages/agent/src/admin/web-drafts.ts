@@ -76,7 +76,7 @@ const DONE_PAGE: Readonly<Record<string, string>> = {
   "released-unsent": "승인했습니다 — 웹이 고객 페이지 사이트의 이 고객 전용 주소로 배포했습니다(자동 게시 없음). draft.released 는 아직 MQ 로 보내지 못해 g9-crm-studio 서비스가 다시 보냅니다",
 };
 
-const KOLON_NOTE = "경매장 사진과 출품 정보는 이 화면의 승인을 거친 웹페이지와 CRM 1:1 발송으로만 밖으로 나갑니다(2026-10-12 결정). KOLON 도 들어갑니다 — 사진 폴더 요청(KOLON 회차 폴더) · 화면의 [사진 페이지 요청](VIS) · CRM 1:1 차량 제시 모두(2026-10-19 결정: KOLON 사진 포함이 기본, 약관 제14조는 상업적 재사용 금지 — 차량 판매 목적 배포와는 무관). 번호판 가림이 '필수'(웹 설정 기본)면 가림이 확인되지 않은 사진은 시안에서 빠집니다. 낙찰가 · 시작가 원값 · 평가점은 시안에 들어가지 않습니다.";
+const KOLON_NOTE = "경매장 사진과 출품 정보는 이 화면의 승인을 거친 웹페이지와 CRM 1:1 발송으로만 밖으로 나갑니다(2026-10-12 결정). KOLON 도 들어갑니다 — 사진 폴더 요청(KOLON 회차 폴더) · 화면의 [사진 페이지 요청](VIS)(KOLON 은 STUDIO 0.3.1 부터 — 그 전 STUDIO 는 KOLON 폴더 요청을 거절하고 VIS 요청의 KOLON 차량은 빠짐) · CRM 1:1 차량 제시 모두(2026-10-19 결정: KOLON 사진 포함이 기본, 약관 제14조는 상업적 재사용 금지 — 차량 판매 목적 배포와는 무관). 번호판 가림이 '필수'(웹 설정 기본)면 가림이 확인되지 않은 사진은 시안에서 빠집니다. 낙찰가 · 시작가 원값 · 평가점은 시안에 들어가지 않습니다.";
 
 const CSS = `${ADMIN_CSS}
 .status { display:inline-block; padding:1px 8px; border-radius:9px; border:1px solid var(--line); font-size:13px; white-space:nowrap; }

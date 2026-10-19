@@ -101,6 +101,8 @@ export interface WebDraftFlowOptions {
 
 const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err)).slice(0, 200);
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+/** A request whose draft STUDIO has built (draft.ready came): what it is on the web is known (audience). */
+const BUILT: ReadonlySet<string> = new Set(["ready", "approving", "approve_failed"]);
 /** "10-17 12:00 KST" */
 const kstMinute = (iso: string): string => `${new Date(Date.parse(iso) + 9 * 3_600_000).toISOString().slice(5, 16).replace("T", " ")} KST`;
 
@@ -152,11 +154,15 @@ export class WebDraftFlow {
    * when that row exists already it is returned as it is and nothing is published again here (the events service sends
    * an unconfirmed draft.request again). `link`: the customer the page is for (crm_web_draft_links, written with the row).
    *
-   * One customer's page at a time (kit 0.12.0 review): the web keeps one CRM draft per site in review and supersedes the
-   * older ones, so a request is refused while the site has an open request (WebDraftRepository.openRequests) that it
-   * would replace for someone else - a customer's page request behind any other open request (another customer's, or
-   * an admin / CLI one), an admin / CLI request behind a customer's. Only the same customer's newer request replaces
-   * that customer's own. A request for a customer is refused while customer pages are off (STUDIO_CUSTOMER_PAGES).
+   * Customer pages side by side (kit 0.12.4 review, STUDIO 0.3.0): each customer page is a draft of its own page
+   * (`customer:<page id>` on the web) that supersedes no other draft and that no other draft supersedes, so a request
+   * for a customer is never refused because another request is open - several customers' pages may wait for approval
+   * at once. The web keeps one public CRM draft per site in review and supersedes the older ones: an admin / CLI request
+   * replaces the site's older admin / CLI drafts (as before), and is refused only while a customer's request the web
+   * holds as a public draft is open (WebDraftRepository.openRequests - public rows only): one STUDIO built as a public
+   * draft (draft.ready without audience "customer" - before STUDIO 0.3.0), or one still building while customer pages
+   * are off (the switch on says STUDIO 0.3.0 is installed). A request for a customer is refused while customer pages
+   * are off (STUDIO_CUSTOMER_PAGES).
    */
   async request(p: { reason: string; ref: unknown; requestedBy: string; requestId?: string; link?: DraftLink | null }): Promise<RequestResult> {
     if (p.link && !this.customerPages) throw new DraftInputError(CUSTOMER_PAGES_OFF_TEXT);
@@ -175,12 +181,14 @@ export class WebDraftFlow {
     const requestId = p.requestId ?? newRequestId();
     const link = p.link ?? null;
     const made = await this.drafts.createChecked({ request_id: requestId, site_id: STUDIO_SITE, reason: p.reason as DraftReason, ref: c.ref, requested_by: by, at }, link, (open) => {
-      const other = open.find((o) => (link ? !(o.customers.length === 1 && o.customers[0] === link.customer_id) : o.customers.length > 0));
+      // a customer page (STUDIO 0.3.0): its own draft kind on the web - it replaces no other request's draft
+      if (link) return null;
+      // an admin / CLI draft replaces the site's public drafts in review: refused behind a customer's one only
+      const other = open.find((o) => o.customers.length > 0 && (BUILT.has(o.status) || !this.customerPages));
       if (!other) return null;
-      const what = other.customers.length ? "다른 고객의 사진 페이지" : "관리 화면 · CLI 의 웹 시안";
-      return link
-        ? `${what} 요청이 아직 끝나지 않았습니다(${kstMinute(other.created_at)} 요청) — 웹은 사이트마다 CRM 시안을 하나만 승인받아, 지금 요청하면 그 시안이 대체됩니다. 그 요청이 배포 · 실패되거나 미리보기 기간이 지난 뒤 다시 요청하세요 (VM 관리 화면 [웹 시안])`
-        : `고객 사진 페이지 요청이 아직 끝나지 않았습니다(${kstMinute(other.created_at)} 요청) — 지금 시안을 요청하면 그 고객의 시안이 대체됩니다. 그 요청이 배포 · 실패되거나 미리보기 기간이 지난 뒤 다시 요청하세요`;
+      return BUILT.has(other.status)
+        ? `고객 사진 페이지 시안이 아직 끝나지 않았습니다(${kstMinute(other.created_at)} 요청) — 고객 전용 주소가 아닌 공개 시안으로 만든 시안이라(STUDIO 0.3.0 전 방식) 지금 시안을 요청하면 그 고객의 시안이 대체됩니다(웹은 사이트마다 공개 CRM 시안을 하나만 승인받음). 그 시안이 배포 · 실패되거나 미리보기 기간이 지난 뒤 다시 요청하세요 (VM 관리 화면 [웹 시안])`
+        : `고객 사진 페이지 요청이 아직 만들어지는 중입니다(${kstMinute(other.created_at)} 요청) — 고객 사진 페이지가 꺼져 있어 그 시안이 공개 시안이 될 수 있고, 그러면 지금 요청한 시안과 서로 대체됩니다(웹은 사이트마다 공개 CRM 시안을 하나만 승인받음). 그 요청이 고객 페이지 시안으로 준비되거나 배포 · 실패된 뒤 다시 요청하세요 (VM 관리 화면 [웹 시안])`;
     });
     if (!made.ok) throw new DraftInputError(made.why);
     const row = made.row;

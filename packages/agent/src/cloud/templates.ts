@@ -18,7 +18,9 @@
  *                          '소식 없음 n분' after it) and the vehicle proposals it was requested from (the approval card).
  *                          Kit 0.12.4 (STUDIO 0.3.0): each page's audience; a customer page's own address (page_url,
  *                          …/p/<id>/), STUDIO's expiry (expires_at), the CRM's removal at the deal's end + keep_days
- *                          (remove_at) and when it was taken down (removed_at); unsendable removed · expired.
+ *                          (remove_at) and when it was taken down (removed_at); unsendable removed · remove_due ·
+ *                          expired. Kit 0.12.4 review: a released customer page still on the web is listed past the
+ *                          30 days too (it lives until the deal's end + keep days or STUDIO's retention, 1-365 days).
  */
 import { readSeller } from "../erp/buyers.js";
 import { customerPageGone, NEWER_RELEASE_SQL, pagePhotos, WEB_PAGE_DAYS } from "../messages/gates.js";
@@ -117,10 +119,11 @@ export interface CloudWebPage {
   /**
    * Why a released page's link may not go (null: it may, or not released): no_photos - not a single photo (a VIS request
    * gets G9's own approved photos only, never auction photos); newer - the site was released again since; old - released
-   * more than 14 days ago. A customer page (kit 0.12.4): removed - taken down, or its removal at the deal's end is due;
-   * expired - past STUDIO's expiry (expires_at).
+   * more than 14 days ago. A customer page (kit 0.12.4): removed - taken down (removed_at); remove_due - its removal at
+   * the deal's end is due but the page is not taken down yet (still on the web - the VM's PAGE_REMOVE_DUE, kit 0.12.4
+   * review); expired - past STUDIO's expiry (expires_at).
    */
-  unsendable: "no_photos" | "newer" | "old" | "removed" | "expired" | null;
+  unsendable: "no_photos" | "newer" | "old" | "removed" | "remove_due" | "expired" | null;
   /** Kit 0.12.4: "customer" = a customer page of STUDIO 0.3.0 (its own address); "public" = the promo site's page. */
   audience: "public" | "customer";
   /** A customer page's own address (…/p/<id>/ on the customer-pages site); null for a public page. */
@@ -177,9 +180,13 @@ export async function buildWebPages(db: Db, now: Date, opts: { customerPages?: b
             NOT ${NEWER_RELEASE_SQL} AS newest
        FROM crm_web_drafts d JOIN crm_web_draft_links l ON l.request_id = d.request_id
       WHERE d.created_at >= $1
+         OR (d.audience = 'customer' AND d.status = 'released' AND d.removed_at IS NULL
+             AND coalesce(d.page_expires_at, d.approved_at + make_interval(days => $3)) > $4::timestamptz)
       GROUP BY d.request_id
       ORDER BY d.created_at DESC, d.request_id LIMIT $2`,
-    [since, MAX_WEB_PAGES],
+    // a released customer page still on the web (not taken down, not past STUDIO's expiry - customerPageGone's rule)
+    // stays listed after the 30 days: it lives until the deal's end + keep days or STUDIO's retention (kit 0.12.4 review)
+    [since, MAX_WEB_PAGES, WEB_PAGE_DAYS, now.toISOString()],
   );
   const ids = rows.map((r) => r.request_id);
   const { rows: sent } = ids.length
@@ -215,7 +222,7 @@ export async function buildWebPages(db: Db, now: Date, opts: { customerPages?: b
       const unsendable: CloudWebPage["unsendable"] = !released
         ? null
         : gone === "removed" || gone === "remove_due"
-          ? "removed"
+          ? gone
           : !pagePhotos(c)
             ? "no_photos"
             : gone === "expired"

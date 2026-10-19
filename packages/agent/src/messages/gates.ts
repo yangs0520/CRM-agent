@@ -111,7 +111,8 @@ export const NEWER_RELEASE_SQL = `(d.audience = 'public' AND (EXISTS (SELECT 1 F
 /**
  * Why a released customer page may not be linked now (kit 0.12.4), or null: taken down (removed_at), its removal due
  * (remove_at passed), or past STUDIO's expiry (page_expires_at; without one, WEB_PAGE_DAYS after the release). The same
- * rule for pageLink and web_pages.json (cloud/templates.ts unsendable removed · expired).
+ * rule for pageLink and web_pages.json (cloud/templates.ts unsendable removed · remove_due · expired, and which customer
+ * pages it lists past its 30 days).
  */
 export function customerPageGone(r: { removed_at: string | null; remove_at: string | null; page_expires_at: string | null; approved_at: string | null }, now: Date): "removed" | "remove_due" | "expired" | null {
   if (r.removed_at) return "removed";

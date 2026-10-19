@@ -722,33 +722,106 @@ describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
     expect((gcs.json(STATE_FILES.web_pages) as CloudWebPages).pages[0]).toMatchObject({ request_id: rid, status: "released", vehicles: 2, photos: 0, sendable: false, unsendable: "no_photos" });
   });
 
-  it("kit 0.12.0 review (STUDIO-2): one customer's page at a time - another customer's request (or an admin one) waits until the open one is released, failed or expired; the same customer's newer request goes", async () => {
+  it("kit 0.12.4 review: web_pages.json - a customer page whose removal is due but not done is 'remove_due' (still on the web: the VM's PAGE_REMOVE_DUE), not 'removed'; a released customer page still kept stays listed past the 30 days, one taken down or past STUDIO's expiry and an old public page do not", async () => {
+    await world();
+    await lots();
+    expect(await ask({ kind: "STUDIO_REQUEST", customer_id: C, vis: ["AB123456"] })).toMatchObject({ ok: true });
+    const rid = published[0]!.id;
+    const PAGE = `https://g9-pages-test.web.app/p/${rid.slice(0, 12)}/`;
+    const days = (n: number) => new Date(NOW.getTime() + n * 86_400_000).toISOString();
+    const pages = () => (gcs.json(STATE_FILES.web_pages) as CloudWebPages).pages;
+    // requested 40 days ago and approved 33 days ago (STUDIO's retention 60 days), the deal still open
+    await db.query(
+      `UPDATE crm_web_drafts SET status = 'released', audience = 'customer', page_id = $2, page_url = $3, live_url = $3, approved_at = $4, approved_by = 'approver@example.test',
+              page_expires_at = $5, created_at = $6, updated_at = $4, counts = '{"vehicles": 1, "photos": 9}' WHERE request_id = $1`,
+      [rid, rid.slice(0, 12), PAGE, days(-33), days(27), days(-40)],
+    );
+    // a public page of the same age (its link went for 14 days only): not listed
+    await db.query(
+      `INSERT INTO crm_web_drafts (request_id, site_id, reason, ref, requested_by, status, live_url, approved_at, created_at, updated_at, counts)
+       VALUES ($1, 'g9-promo', 'manual', '{"stockIds":["GL123456"]}', 'test', 'released', 'https://g9-promo.web.app', $2, $3, $2, '{"vehicles": 1, "photos": 4}')`,
+      ["e".repeat(32), days(-33), days(-40)],
+    );
+    await db.query("INSERT INTO crm_web_draft_links (request_id, customer_id, created_by, created_at) VALUES ($1, $2, 'test', $3)", ["e".repeat(32), C, days(-40)]);
+    await pass();
+    expect(pages().map((p) => p.request_id)).toEqual([rid]);
+    expect(pages()[0]).toMatchObject({ status: "released", audience: "customer", page_url: PAGE, expires_at: days(27), removed_at: null, sendable: true, unsendable: null });
+    expect(await ask(T("T11", { web_draft_id: rid }))).toMatchObject({ ok: true });
+    // the removal at the deal's end is due but not done (no web.env, or the web busy): the page is still on the web
+    await db.query("UPDATE crm_web_drafts SET remove_at = $2, remove_keep_days = 15, remove_error = 'busy' WHERE request_id = $1", [rid, days(-1)]);
+    expect(await ask(T("T11", { web_draft_id: rid }))).toMatchObject({ ok: false, error: PAGE_REMOVE_DUE });
+    expect(pages()).toHaveLength(1);
+    expect(pages()[0]).toMatchObject({ remove_at: days(-1), keep_days: 15, removed_at: null, sendable: false, unsendable: "remove_due" });
+    // taken down: no longer listed past the 30 days (within them it is listed as removed)
+    await db.query("UPDATE crm_web_drafts SET removed_at = $2 WHERE request_id = $1", [rid, days(0)]);
+    await pass();
+    expect(pages()).toEqual([]);
+    await db.query("UPDATE crm_web_drafts SET created_at = $2 WHERE request_id = $1", [rid, days(-20)]);
+    await pass();
+    expect(pages()[0]).toMatchObject({ request_id: rid, removed_at: days(0), sendable: false, unsendable: "removed" });
+    // past STUDIO's expiry (STUDIO took it down): not listed past the 30 days either
+    await db.query("UPDATE crm_web_drafts SET removed_at = NULL, remove_at = NULL, remove_keep_days = NULL, page_expires_at = $2, created_at = $3 WHERE request_id = $1", [rid, days(-1), days(-40)]);
+    await pass();
+    expect(pages()).toEqual([]);
+    // no expiry from STUDIO: kept 14 days after the approval (customerPageGone's rule)
+    await db.query("UPDATE crm_web_drafts SET page_expires_at = NULL, approved_at = $2 WHERE request_id = $1", [rid, days(-10)]);
+    await pass();
+    expect(pages().map((p) => [p.request_id, p.sendable])).toEqual([[rid, true]]);
+  });
+
+  /** An admin / CLI request behind a customer's draft the web holds as a public one (kit 0.12.4 review). */
+  const PUBLIC_BEHIND_BUILT =
+    "고객 사진 페이지 시안이 아직 끝나지 않았습니다(10-17 12:00 KST 요청) — 고객 전용 주소가 아닌 공개 시안으로 만든 시안이라(STUDIO 0.3.0 전 방식) 지금 시안을 요청하면 그 고객의 시안이 대체됩니다(웹은 사이트마다 공개 CRM 시안을 하나만 승인받음). 그 시안이 배포 · 실패되거나 미리보기 기간이 지난 뒤 다시 요청하세요 (VM 관리 화면 [웹 시안])";
+  const PUBLIC_BEHIND_BUILDING =
+    "고객 사진 페이지 요청이 아직 만들어지는 중입니다(10-17 12:00 KST 요청) — 고객 사진 페이지가 꺼져 있어 그 시안이 공개 시안이 될 수 있고, 그러면 지금 요청한 시안과 서로 대체됩니다(웹은 사이트마다 공개 CRM 시안을 하나만 승인받음). 그 요청이 고객 페이지 시안으로 준비되거나 배포 · 실패된 뒤 다시 요청하세요 (VM 관리 화면 [웹 시안])";
+  const admin = (o: { pages?: boolean } = {}) => studio(o).request({ reason: "manual", ref: { stockIds: ["GL123456"] }, requestedBy: "Owner Test" });
+
+  it("kit 0.12.4 review (STUDIO 0.3.0): customer pages side by side - another customer's request goes while one is building or waiting for approval, and an admin / CLI request goes behind them; each customer page is a draft of its own page", async () => {
     await world();
     await lots();
     await tgCustomer("CTG-kz000003", "7000000504", "Third");
-    const first = await ask({ kind: "STUDIO_REQUEST", customer_id: C, vis: ["AB123456"] });
-    expect(first).toMatchObject({ ok: true });
-    const a = published[0]!.id;
-    // another customer while it is still building, then ready for approval: refused, nothing written or published
-    const busy = "다른 고객의 사진 페이지 요청이 아직 끝나지 않았습니다(10-17 12:00 KST 요청) — 웹은 사이트마다 CRM 시안을 하나만 승인받아, 지금 요청하면 그 시안이 대체됩니다. 그 요청이 배포 · 실패되거나 미리보기 기간이 지난 뒤 다시 요청하세요 (VM 관리 화면 [웹 시안])";
-    expect(await ask({ kind: "STUDIO_REQUEST", customer_id: "CTG-kz000003", vis: ["GL123456"] })).toMatchObject({ ok: false, error: busy });
-    await db.query("UPDATE crm_web_drafts SET status = 'ready', expire_time = $2 WHERE request_id = $1", [a, new Date(NOW.getTime() + 86_400_000).toISOString()]);
-    expect(await ask({ kind: "STUDIO_REQUEST", customer_id: "CTG-kz000003", vis: ["GL123456"] })).toMatchObject({ ok: false, error: busy });
-    // an admin / CLI request would supersede the customer's draft too
-    await expect(studio().request({ reason: "manual", ref: { stockIds: ["GL123456"] }, requestedBy: "Owner Test" })).rejects.toThrow(/^고객 사진 페이지 요청이 아직 끝나지 않았습니다/u);
-    expect(published).toHaveLength(1);
-    expect((await db.query("SELECT count(*)::int AS n FROM crm_web_drafts")).rows[0]).toEqual({ n: 1 });
-    // the same customer's newer request replaces only that customer's own draft
-    expect(await ask({ kind: "STUDIO_REQUEST", customer_id: C, vis: ["AB123456", "GL123456"] })).toMatchObject({ ok: true });
-    expect(published).toHaveLength(2);
-    // once the open ones are released, failed or past their preview, the next customer goes
-    await db.query("UPDATE crm_web_drafts SET status = 'failed' WHERE request_id = $1", [published[1]!.id]);
-    await db.query("UPDATE crm_web_drafts SET expire_time = $2 WHERE request_id = $1", [a, new Date(NOW.getTime() - 60_000).toISOString()]);
-    expect(await ask({ kind: "STUDIO_REQUEST", customer_id: "CTG-kz000003", vis: ["GL123456"] })).toMatchObject({ ok: true });
-    expect((await db.query("SELECT customer_id FROM crm_web_draft_links WHERE request_id = $1", [published[2]!.id])).rows).toEqual([{ customer_id: "CTG-kz000003" }]);
-    // a request STUDIO went quiet on (3 hours since its last step) no longer holds the site
-    await db.query("UPDATE crm_web_drafts SET updated_at = $2 WHERE request_id = $1", [published[2]!.id, new Date(NOW.getTime() - 3 * 3_600_000 - 1000).toISOString()]);
     expect(await ask({ kind: "STUDIO_REQUEST", customer_id: C, vis: ["AB123456"] })).toMatchObject({ ok: true });
+    const a = published[0]!.id;
+    // another customer while the first is still building, then while it waits for approval as a customer page: goes
+    expect(await ask({ kind: "STUDIO_REQUEST", customer_id: "CTG-kz000003", vis: ["GL123456"] })).toMatchObject({ ok: true });
+    await db.query("UPDATE crm_web_drafts SET status = 'ready', audience = 'customer', expire_time = $2 WHERE request_id = $1", [a, new Date(NOW.getTime() + 7 * 86_400_000).toISOString()]);
+    expect(await ask({ kind: "STUDIO_REQUEST", customer_id: "CTG-kz000003", vis: ["AB123456"] })).toMatchObject({ ok: true });
+    expect(published.map((p) => p.type)).toEqual(["draft.request", "draft.request", "draft.request"]);
+    expect((await db.query("SELECT customer_id FROM crm_web_draft_links ORDER BY created_at, customer_id")).rows).toEqual([{ customer_id: C }, { customer_id: "CTG-kz000003" }, { customer_id: "CTG-kz000003" }]);
+    // an admin / CLI draft supersedes no customer page (building or ready): goes; and a customer request goes behind it
+    expect((await admin()).sent).toBe(true);
+    expect(await ask({ kind: "STUDIO_REQUEST", customer_id: C, vis: ["GL123456"] })).toMatchObject({ ok: true });
+    // an admin / CLI request behind another admin / CLI one: the newer replaces the older on the web, as before
+    expect((await admin()).sent).toBe(true);
+    expect(published).toHaveLength(6);
+    expect((await db.query("SELECT count(*)::int AS n FROM crm_web_drafts")).rows[0]).toEqual({ n: 6 });
+  });
+
+  it("kit 0.12.4 review: an admin / CLI request is refused behind a customer's draft the web holds as a public one (built before STUDIO 0.3.0), or one still building while customer pages are off - customer requests are never refused for it", async () => {
+    await world();
+    await lots();
+    await tgCustomer("CTG-kz000003", "7000000504", "Third");
+    expect(await ask({ kind: "STUDIO_REQUEST", customer_id: C, vis: ["AB123456"] })).toMatchObject({ ok: true });
+    const a = published[0]!.id;
+    // still building: customer pages on (STUDIO 0.3.0 installed) - it becomes a customer page, the admin request goes
+    expect((await admin()).sent).toBe(true);
+    await db.query("DELETE FROM crm_web_drafts WHERE request_id <> $1", [a]);
+    // customer pages off: it may come back a public draft - refused, nothing written or published
+    published.length = 0;
+    await expect(admin({ pages: false })).rejects.toThrow(PUBLIC_BEHIND_BUILDING);
+    // built as a public draft (draft.ready without audience "customer"): refused whatever the switch says
+    await db.query("UPDATE crm_web_drafts SET status = 'ready', expire_time = $2 WHERE request_id = $1", [a, new Date(NOW.getTime() + 86_400_000).toISOString()]);
+    for (const pages of [true, false]) await expect(admin({ pages })).rejects.toThrow(PUBLIC_BEHIND_BUILT);
+    await db.query("UPDATE crm_web_drafts SET status = 'approve_failed', approve_error = 'bad-key' WHERE request_id = $1", [a]);
+    await expect(admin()).rejects.toThrow(PUBLIC_BEHIND_BUILT);
+    expect(published).toHaveLength(0);
+    expect((await db.query("SELECT count(*)::int AS n FROM crm_web_drafts")).rows[0]).toEqual({ n: 1 });
+    // another customer's request is its own page on STUDIO 0.3.0: goes
+    expect(await ask({ kind: "STUDIO_REQUEST", customer_id: "CTG-kz000003", vis: ["GL123456"] })).toMatchObject({ ok: true });
+    await db.query("DELETE FROM crm_web_drafts WHERE request_id <> $1", [a]);
+    // once it is released, failed or past its preview, the admin request goes
+    await db.query("UPDATE crm_web_drafts SET expire_time = $2 WHERE request_id = $1", [a, new Date(NOW.getTime() - 60_000).toISOString()]);
+    expect((await admin()).sent).toBe(true);
   });
 });
 

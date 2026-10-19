@@ -1478,7 +1478,10 @@ describe("admin screen: 웹 시안", () => {
     expect(res.text).toContain("시안 만들기 요청");
     // kit 0.12.4 (owner 2026-10-19 "KOLON 사진 포함=기본 값"): KOLON folders, VIS photo pages and 1:1 proposals all take KOLON
     expect(res.text).not.toContain("KOLON 폴더는 요청할 수 없습니다");
-    expect(res.text).toContain("사진 폴더 요청(KOLON 회차 폴더) · 화면의 [사진 페이지 요청](VIS) · CRM 1:1 차량 제시 모두");
+    // kit 0.12.4 review: KOLON in a web page needs STUDIO 0.3.1 (0.3.0 refuses a KOLON folder, leaves KOLON cars out of a VIS request)
+    expect(res.text).toContain(
+      "사진 폴더 요청(KOLON 회차 폴더) · 화면의 [사진 페이지 요청](VIS)(KOLON 은 STUDIO 0.3.1 부터 — 그 전 STUDIO 는 KOLON 폴더 요청을 거절하고 VIS 요청의 KOLON 차량은 빠짐) · CRM 1:1 차량 제시 모두",
+    );
     expect(res.text).toContain("K Car · 오토벨 · KOLON 회차 폴더 — 예:");
     expect(res.text).toContain('href="/web-drafts" class="on" aria-current="page">웹 시안');
     const token = csrfOf(res.text);
@@ -1641,6 +1644,35 @@ describe("admin screen: 웹 시안", () => {
     expect(res.text).toContain("삭제됨 ");
     expect(res.text).not.toContain("삭제 예정");
     expect((await call("GET", "/web-drafts")).text).toContain("— 페이지 삭제됨");
+    await c.consumer.close();
+  });
+
+  it("kit 0.12.4 review: a customer page whose row is public (the CRM before 0.12.4 dropped draft.ready's audience, migration 017's default) - the web's 409 plate-check makes the row a customer page, so the approver gets the plate · VIN label box and the next approval goes; other refusals leave the audience alone", async () => {
+    await new Promise((r) => server.close(r));
+    const c = setup({ customerPages: true });
+    server = await startAdminServer(new SettingsStore(db, "postgresql://db.internal:5432/crm"), { port: 0, webDrafts: c.flow });
+    const id = await customerDraft(c, "p8");
+    // what 0.12.3 left: no audience, no page fields (the web holds the draft as a customer page all the same)
+    await db.query("UPDATE crm_web_drafts SET audience = 'public', page_id = NULL, page_url = NULL, preview_page_url = NULL WHERE request_id = $1", [id]);
+    web.addApprover(APPROVER, KEY);
+    let res = await call("GET", `/web-drafts/${id}`);
+    expect(res.text).toContain('name="confirm_public" value="1" required');
+    expect(res.text).not.toContain("data-plate-check");
+    // not an approver: refused before the web looks at the draft - still public
+    res = await call("POST", `/web-drafts/${id}/approve`, form({ csrf: csrfOf(res.text), approver_email: "nobody@g9.test", approval_key: KEY, confirm_public: "1" }));
+    expect(res.status).toBe(403);
+    expect(await new WebDraftRepository(db).get(id)).toMatchObject({ status: "approve_failed", approve_error: "not-approver", audience: "public" });
+    // the public-site box: the web answers 409 plate-check - the answer's page already has the plate box, not the public one
+    res = await call("POST", `/web-drafts/${id}/approve`, form({ csrf: csrfOf(res.text), approver_email: APPROVER, approval_key: KEY, confirm_public: "1" }));
+    expect(res.status).toBe(409);
+    expect(res.text).toContain("(409 plate-check)");
+    for (const t of ['name="plate_checked" value="1" required', PLATE_CHECK_LABEL, "data-customer-page-note"]) expect(res.text).toContain(t);
+    for (const t of ['name="confirm_public"', CUSTOMER_PAGE_WARN, KEY]) expect(res.text).not.toContain(t);
+    expect(await new WebDraftRepository(db).get(id)).toMatchObject({ status: "approve_failed", approve_error: "plate-check", audience: "customer" });
+    res = await call("POST", `/web-drafts/${id}/approve`, form({ csrf: csrfOf(res.text), approver_email: APPROVER, approval_key: KEY, plate_checked: "1" }));
+    expect([res.status, res.headers.location]).toEqual([303, `/web-drafts/${id}?done=released`]);
+    expect(web.approvals.at(-1)).toMatchObject({ status: 200, fields: { plateChecked: true, requestId: id } });
+    expect(await new WebDraftRepository(db).get(id)).toMatchObject({ status: "released", audience: "customer", page_url: READY_PAGE("p8", id).pageUrl });
     await c.consumer.close();
   });
 
