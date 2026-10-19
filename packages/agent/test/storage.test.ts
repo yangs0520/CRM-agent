@@ -255,12 +255,12 @@ describe("migrations", () => {
     }
   });
 
-  it("kit 0.12.3 on a kit 0.12.2 database: applies 015_photo_info (and 0.12.4's 016_photo_thumbs) only (crm_photo_info: request ids of 32 hex, 1-50 VIS, the customer's rows go with the customer)", async () => {
+  it("kit 0.12.3 on a kit 0.12.2 database: applies 015_photo_info (and 0.12.4's 016_photo_thumbs · 017_customer_pages) only (crm_photo_info: request ids of 32 hex, 1-50 VIS, the customer's rows go with the customer)", async () => {
     const d = await openPglite();
     try {
       await migrate(d, MIGRATIONS.filter((m) => m.version < "015"));
       await d.query("INSERT INTO crm_customers (customer_id, channel, data) VALUES ('C1', 'telegram', '{}')");
-      expect(await migrate(d)).toEqual(["015_photo_info", "016_photo_thumbs"]);
+      expect(await migrate(d)).toEqual(["015_photo_info", "016_photo_thumbs", "017_customer_pages"]);
       expect(await migrate(d)).toEqual([]);
       const row = (id: string, vis: string[], screen = "req-0001") =>
         d.query("INSERT INTO crm_photo_info (request_id, screen_request, customer_id, vis, requested_by, requested_at) VALUES ($1, $2, 'C1', $3::text[], 'kim', now())", [id, screen, vis]);
