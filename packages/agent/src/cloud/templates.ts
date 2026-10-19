@@ -16,9 +16,12 @@
  *                          Kit 0.12.2: each page's progress as the admin page's web drafts show it - the chain's steps
  *                          with their times, the last change, when STUDIO's silence passes its limit (the screen says
  *                          '소식 없음 n분' after it) and the vehicle proposals it was requested from (the approval card).
+ *                          Kit 0.12.4 (STUDIO 0.3.0): each page's audience; a customer page's own address (page_url,
+ *                          …/p/<id>/), STUDIO's expiry (expires_at), the CRM's removal at the deal's end + keep_days
+ *                          (remove_at) and when it was taken down (removed_at); unsendable removed · expired.
  */
 import { readSeller } from "../erp/buyers.js";
-import { NEWER_RELEASE_SQL, pagePhotos, WEB_PAGE_DAYS } from "../messages/gates.js";
+import { customerPageGone, NEWER_RELEASE_SQL, pagePhotos, WEB_PAGE_DAYS } from "../messages/gates.js";
 import { erpCloseDate, TEMPLATE_LANGS, TemplateRepository, type TemplatePurpose, type TemplateVariable } from "../messages/templates.js";
 import type { Db } from "../storage/db.js";
 import { inProgressAt, OPEN_BUILD_MS, studioQuietLimitMs, type DraftStatus } from "../storage/web-drafts.js";
@@ -114,9 +117,22 @@ export interface CloudWebPage {
   /**
    * Why a released page's link may not go (null: it may, or not released): no_photos - not a single photo (a VIS request
    * gets G9's own approved photos only, never auction photos); newer - the site was released again since; old - released
-   * more than 14 days ago.
+   * more than 14 days ago. A customer page (kit 0.12.4): removed - taken down, or its removal at the deal's end is due;
+   * expired - past STUDIO's expiry (expires_at).
    */
-  unsendable: "no_photos" | "newer" | "old" | null;
+  unsendable: "no_photos" | "newer" | "old" | "removed" | "expired" | null;
+  /** Kit 0.12.4: "customer" = a customer page of STUDIO 0.3.0 (its own address); "public" = the promo site's page. */
+  audience: "public" | "customer";
+  /** A customer page's own address (…/p/<id>/ on the customer-pages site); null for a public page. */
+  page_url: string | null;
+  /** STUDIO's expiry of a released customer page (it takes the page down then); null otherwise. */
+  expires_at: string | null;
+  /** When the CRM takes the customer page down: the customer's deal end + keep_days; null while no deal has ended. */
+  remove_at: string | null;
+  /** The keep days remove_at was set with (STUDIO_PAGE_KEEP_DAYS then); null without remove_at. */
+  keep_days: number | null;
+  /** When the customer page was taken down (the deal's end, or the web had nothing left - STUDIO's expiry). */
+  removed_at: string | null;
 }
 
 export interface CloudWebPages {
@@ -128,6 +144,8 @@ export interface CloudWebPages {
    * T11 links - keep their own checks.
    */
   customer_pages: boolean;
+  /** STUDIO_PAGE_KEEP_DAYS of the VM (kit 0.12.4) when the bridge knows it: a customer page goes this many days after the deal ends. */
+  keep_days?: number;
   pages: CloudWebPage[];
 }
 
@@ -143,14 +161,17 @@ function steps(events: Array<{ type?: unknown; at?: unknown }> | null): CloudWeb
   return out.slice(-MAX_STEPS);
 }
 
-export async function buildWebPages(db: Db, now: Date, opts: { customerPages?: boolean } = {}): Promise<CloudWebPages> {
+export async function buildWebPages(db: Db, now: Date, opts: { customerPages?: boolean; keepDays?: number } = {}): Promise<CloudWebPages> {
   const since = new Date(now.getTime() - WEB_PAGES_DAYS * 86_400_000).toISOString();
   const { rows } = await db.query<{
     request_id: string; status: DraftStatus; created_at: Date | string; updated_at: Date | string; approved_at: Date | string | null; live_url: string | null;
     counts: Record<string, unknown> | null; events: Array<{ type?: unknown; at?: unknown }> | null; failure_stage: string | null; failure_code: string | null;
     customers: string[]; dispatches: string[] | null; newest: boolean;
+    audience: "public" | "customer"; page_url: string | null; page_expires_at: Date | string | null; remove_at: Date | string | null; remove_keep_days: number | null;
+    removed_at: Date | string | null;
   }>(
     `SELECT d.request_id, d.status, d.created_at, d.updated_at, d.approved_at, d.live_url, d.counts, d.events, d.failure_stage, d.failure_code,
+            d.audience, d.page_url, d.page_expires_at, d.remove_at, d.remove_keep_days, d.removed_at,
             array_agg(l.customer_id ORDER BY l.created_at, l.customer_id) AS customers,
             array_remove(array_agg(DISTINCT l.dispatch_id), NULL) AS dispatches,
             NOT ${NEWER_RELEASE_SQL} AS newest
@@ -181,21 +202,31 @@ export async function buildWebPages(db: Db, now: Date, opts: { customerPages?: b
     v: 1,
     generated_at: now.toISOString(),
     customer_pages: opts.customerPages === true,
+    ...(opts.keepDays !== undefined ? { keep_days: opts.keepDays } : {}),
     pages: rows.map((r) => {
       const c = r.counts ?? {};
       const received = c.received && typeof c.received === "object" ? (c.received as Record<string, unknown>) : {};
       const dropped = c.photosDropped && typeof c.photosDropped === "object" ? (c.photosDropped as Record<string, unknown>) : null;
       const released = r.status === "released" && !!r.live_url;
       const approvedAt = iso(r.approved_at);
-      const unsendable = !released
+      const customer = r.audience === "customer";
+      // a customer page (kit 0.12.4) by its own rule (messages/gates.ts pageLink): taken down or due, then STUDIO's expiry
+      const gone = customer && released ? customerPageGone({ removed_at: iso(r.removed_at), remove_at: iso(r.remove_at), page_expires_at: iso(r.page_expires_at), approved_at: approvedAt }, now) : null;
+      const unsendable: CloudWebPage["unsendable"] = !released
         ? null
-        : !pagePhotos(c)
-          ? ("no_photos" as const)
-          : !r.newest
-            ? ("newer" as const)
-            : approvedAt === null || now.getTime() - Date.parse(approvedAt) > WEB_PAGE_DAYS * 86_400_000
-              ? ("old" as const)
-              : null;
+        : gone === "removed" || gone === "remove_due"
+          ? "removed"
+          : !pagePhotos(c)
+            ? "no_photos"
+            : gone === "expired"
+              ? "expired"
+              : customer
+                ? null
+                : !r.newest
+                  ? "newer"
+                  : approvedAt === null || now.getTime() - Date.parse(approvedAt) > WEB_PAGE_DAYS * 86_400_000
+                    ? "old"
+                    : null;
       const updatedAt = iso(r.updated_at)!;
       const limit = studioQuietLimitMs(r.status, building.size - (building.has(r.request_id) ? 1 : 0));
       return {
@@ -216,6 +247,13 @@ export async function buildWebPages(db: Db, now: Date, opts: { customerPages?: b
         sent_to: sentTo.get(r.request_id) ?? [],
         sendable: released && unsendable === null,
         unsendable,
+        audience: customer ? "customer" : "public",
+        // a customer page's own address: the web's answer once released, draft.ready's pageUrl before
+        page_url: customer ? (released ? r.live_url : r.page_url) : null,
+        expires_at: customer ? iso(r.page_expires_at) : null,
+        remove_at: customer ? iso(r.remove_at) : null,
+        keep_days: customer && r.remove_at !== null && r.remove_keep_days !== null ? Number(r.remove_keep_days) : null,
+        removed_at: customer ? iso(r.removed_at) : null,
       };
     }),
   };

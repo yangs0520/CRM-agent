@@ -914,6 +914,31 @@ CREATE TABLE crm_photo_picks (
 CREATE INDEX crm_photo_picks_requested ON crm_photo_picks (requested_at);
 `,
   },
+  {
+    version: "017_customer_pages",
+    sql: `
+-- STUDIO 0.3.0 customer pages (kit 0.12.4, Catalogue-STUDIO web/README §1.2, owner 2026-10-19): draft.ready says who the
+-- page is for (audience - "public" when STUDIO does not say, as before) and, for one customer's page, its id, the address
+-- it has once released (…/p/<id>/ on the customer-pages site) and its address on the preview channel (what the approver
+-- opens). crmApproveDraft (with the approver's plateChecked) answers the page's address and STUDIO's expiry; the studio
+-- service takes the page down with crmRemovePage at the customer's deal end + STUDIO_PAGE_KEEP_DAYS (remove_at, the days
+-- it was set with), tries at most 5 times a day (remove_fails since remove_fail_since) and records removed_at - also when
+-- the web had nothing left to take down (STUDIO's own expiry). Addresses and codes only - no plate, VIN or customer data.
+ALTER TABLE crm_web_drafts
+  ADD COLUMN audience          text NOT NULL DEFAULT 'public' CHECK (audience IN ('public', 'customer')),
+  ADD COLUMN page_id           text CHECK (page_id ~ '^[0-9a-f]{12}$'),
+  ADD COLUMN page_url          text CHECK (char_length(page_url) <= 500),
+  ADD COLUMN preview_page_url  text CHECK (char_length(preview_page_url) <= 500),
+  ADD COLUMN page_expires_at   timestamptz,  -- STUDIO's own expiry of a released customer page (crmApproveDraft expiresAt)
+  ADD COLUMN remove_at         timestamptz,  -- the deal's end + keep days (null: no deal end yet)
+  ADD COLUMN remove_keep_days  smallint CHECK (remove_keep_days BETWEEN 1 AND 365),
+  ADD COLUMN removed_at        timestamptz,  -- taken down (crmRemovePage, or nothing left to take down on the web)
+  ADD COLUMN remove_error      text CHECK (char_length(remove_error) <= 80),  -- the last try's code (busy, release-failed, http-…)
+  ADD COLUMN remove_fails      smallint NOT NULL DEFAULT 0 CHECK (remove_fails >= 0),
+  ADD COLUMN remove_fail_since timestamptz;
+CREATE INDEX crm_web_drafts_customer_pages ON crm_web_drafts (approved_at) WHERE audience = 'customer' AND status = 'released' AND removed_at IS NULL;
+`,
+  },
 ];
 
 /**

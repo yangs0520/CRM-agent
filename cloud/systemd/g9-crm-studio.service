@@ -10,10 +10,14 @@ Type=simple
 User=g9crm
 Group=g9crm
 EnvironmentFile=/etc/g9-crm/crm.env
+# kit 0.12.4: STUDIO_PAGE_KEEP_DAYS (sudo g9crm studio pages keep) - customer pages taken down at the deal's end + n days
+EnvironmentFile=-/etc/g9-crm/studio-pages.env
 EnvironmentFile=-/srv/g9-crm/.creds/db.env
-# MQ (CRM_STUDIO_AMQP_URL - else CRM_AMQP_URL with vhost /studio - and CRM_AMQP_CA); no web secret here: approving is
-# the admin screen's (the approval key goes once to crmApproveDraft, never on MQ)
+# MQ (CRM_STUDIO_AMQP_URL - else CRM_AMQP_URL with vhost /studio - and CRM_AMQP_CA)
 EnvironmentFile=-/srv/g9-crm/.creds/mq.env
+# kit 0.12.4: the web functions address and CRM_WEBHOOK_SECRET for crmRemovePage (the deal-end removal of customer
+# pages); approving stays the admin screen's (the approval key goes once to crmApproveDraft, never on MQ)
+EnvironmentFile=-/srv/g9-crm/.creds/web.env
 # status for `sudo g9crm status` (MQ state · counts), rewritten every 30 s
 RuntimeDirectory=g9-crm-studio
 RuntimeDirectoryMode=0755

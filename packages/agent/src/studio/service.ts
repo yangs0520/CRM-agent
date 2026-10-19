@@ -5,6 +5,8 @@
  * "requested", draft.released of released rows), send a pick unanswered for 30 minutes once more, drop the photo info
  * rows older than 24 hours and the picks older than 30 days. Writes a small status file for `sudo g9crm status` (MQ
  * state and counts - no addresses with credentials, no request contents).
+ * Kit 0.12.4: with web.env, customer pages are taken down at the deal's end + STUDIO_PAGE_KEEP_DAYS (studio/remove-page.ts
+ * PageRemoval, opts.pages).
  */
 import { writeServiceStatus } from "../cloud/status-file.js";
 import { amqpConnector } from "../mq/client.js";
@@ -13,6 +15,7 @@ import type { DraftStatus } from "../storage/web-drafts.js";
 import { StudioMqClient, type StudioMqClientOptions, type StudioMqStatus } from "./client.js";
 import type { CrmInbound } from "./contract.js";
 import type { WebDraftFlow } from "./flow.js";
+import type { PageRemoval } from "./remove-page.js";
 import { studioAmqpSettingsFromEnv } from "./settings.js";
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -54,7 +57,7 @@ export const eventHandler =
 export async function runStudioLoop(
   flow: WebDraftFlow,
   client: StudioMqClient,
-  opts: { intervalSeconds: number; signal: AbortSignal; statusFile?: string; log?: (line: string) => void },
+  opts: { intervalSeconds: number; signal: AbortSignal; statusFile?: string; log?: (line: string) => void; pages?: Pick<PageRemoval, "tick"> | null },
 ): Promise<void> {
   const log = opts.log ?? ((line: string) => console.log(line));
   let last = "";
@@ -66,6 +69,8 @@ export async function runStudioLoop(
       // the photo info step's rows are kept a day (kit 0.12.3), the picks 30 days (kit 0.12.4)
       await flow.prunePhotoInfo();
       await flow.prunePicks();
+      // kit 0.12.4: customer pages taken down at the deal's end + keep days (studio/remove-page.ts, every 5 minutes)
+      await opts.pages?.tick();
       const counts = await flow.drafts.statusCounts();
       const line = studioLine(client.status(), counts, resent);
       if (line !== last) log(line);

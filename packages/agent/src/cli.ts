@@ -107,6 +107,7 @@ import { erpDriveCommand, type ErpDriveCommand } from "./erp/drive-cli.js";
 import { ApproveClient } from "./studio/approve.js";
 import { REASONS, draftRefText, photoPrefixInput, splitStockIds } from "./studio/contract.js";
 import { DraftInputError, WebDraftFlow } from "./studio/flow.js";
+import { pageRemovalFromEnv } from "./studio/remove-page.js";
 import { eventHandler, runStudioLoop, studioClientFromEnv, studioLine, writeStudioStatus } from "./studio/service.js";
 import { approveConfigFromEnv, STUDIO_OFF_TEXT, studioCustomerPagesFromEnv, studioSendingEnabled } from "./studio/settings.js";
 import type { StudioMqClient } from "./studio/client.js";
@@ -954,7 +955,9 @@ async function studioCommand(sub: string | undefined, values: StudioArgs, env: N
       const counts = await flow.drafts.statusCounts();
       console.log(`웹 시안: ${Object.entries(counts).filter(([, n]) => n).map(([k, n]) => `${k} ${n}`).join(" · ") || "없음"}`);
       for (const d of await flow.drafts.list(limit)) {
-        const where = d.status === "released" ? ` · 운영 ${d.live_url}` : d.preview_url ? ` · 미리보기 ${d.preview_url}` : "";
+        // kit 0.12.4: a customer page (STUDIO 0.3.0) - its own address, and when it goes (the deal's end) or went
+        const page = d.audience === "customer" && d.status === "released" ? (d.removed_at ? ` · 고객 페이지 삭제됨 ${d.removed_at.slice(0, 16)}Z` : d.remove_at ? ` · 고객 페이지 삭제 예정 ${d.remove_at.slice(0, 16)}Z` : " · 고객 페이지") : "";
+        const where = d.status === "released" ? ` · 운영 ${d.live_url}${page}` : d.preview_url ? ` · 미리보기 ${d.preview_url}` : "";
         const why = d.status === "failed" ? ` · ${d.failure_stage}/${d.failure_code}` : d.approve_error ? ` · 승인 ${d.approve_error}` : "";
         // a row STUDIO has answered was received, confirmed or not
         const sent = d.request_sent_at || d.status !== "requested" ? "" : " · MQ 아직 안 보냄";
@@ -1009,6 +1012,8 @@ async function studioCommand(sub: string | undefined, values: StudioArgs, env: N
     client = s.client;
     flow = new WebDraftFlow(db, { publisher: client, approver: null });
     const statusFile = (env.CRM_STUDIO_STATUS_FILE ?? "").trim();
+    // kit 0.12.4: customer pages taken down at the deal's end (web.env · studio-pages.env STUDIO_PAGE_KEEP_DAYS)
+    const pages = pageRemovalFromEnv(db, env);
     if (values.once) {
       try {
         await client.connect();
@@ -1024,17 +1029,18 @@ async function studioCommand(sub: string | undefined, values: StudioArgs, env: N
         seen = client.status().received;
         await new Promise((r) => setTimeout(r, 500));
       }
+      const removed = await pages.removal.pass();
       const counts = await flow.drafts.statusCounts();
       console.log(studioLine(client.status(), counts, resent));
       writeStudioStatus(statusFile, client.status(), counts, resent);
-      return resent.errors ? 1 : 0;
+      return resent.errors || removed.errors ? 1 : 0;
     }
     const stop = new AbortController();
     process.once("SIGINT", () => stop.abort());
     process.once("SIGTERM", () => stop.abort());
     client.start();
-    console.log(`studio events: ${s.target} · crm.studio → crm_web_drafts · resend every ${interval} s (Ctrl+C to stop)`);
-    await runStudioLoop(flow, client, { intervalSeconds: interval, signal: stop.signal, statusFile });
+    console.log(`studio events: ${s.target} · crm.studio → crm_web_drafts · resend every ${interval} s · ${pages.note} (Ctrl+C to stop)`);
+    await runStudioLoop(flow, client, { intervalSeconds: interval, signal: stop.signal, statusFile, pages: pages.removal });
     return 0;
   } finally {
     await client?.close();

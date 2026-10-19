@@ -57,9 +57,13 @@ import {
   ACCOUNT_CONFIRM_REQUIRED,
   ACCOUNT_MISMATCH,
   BUYER_LINK_CHANGED,
+  draftGates,
   ERP_CHANGED,
   INVISIBLE_REFUSED,
+  PAGE_EXPIRED,
   PAGE_NO_PHOTOS,
+  PAGE_REMOVE_DUE,
+  PAGE_REMOVED,
   PROPOSAL_WITHDRAWN,
   SELLER_CHANGED,
   STUDIO_LINK_OTHER,
@@ -480,7 +484,7 @@ describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
     const req = { kind: "STUDIO_REQUEST", customer_id: C, vis: ["AB123456"] };
     const r = await ask(req, off);
     expect(r).toMatchObject({ ok: false, error: CUSTOMER_PAGES_OFF_TEXT });
-    for (const s of ["STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 · CRM 다음 키트가 설치되기 전에", "홍보 사이트를 덮어쓰고 자동 게시됩니다", "설치 뒤 sudo g9crm studio pages on", "사진 정보 확인은 꺼져 있어도 됩니다"]) expect(r.error).toContain(s);
+    for (const s of ["STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 v7.12.18 이 설치되기 전에", "홍보 사이트를 덮어쓰고 자동 게시됩니다", "설치 뒤 sudo g9crm studio pages on", "사진 정보 · 썸네일은 꺼져 있어도 됩니다"]) expect(r.error).toContain(s);
     // the switch is read before anything else (an unknown VIS or another customer's dispatch is not even looked at)
     expect(await ask({ ...req, vis: ["ZZ999999"], dispatch_id: "D-none" }, off)).toMatchObject({ ok: false, error: CUSTOMER_PAGES_OFF_TEXT });
     // the switch off with MQ missing too: the switch is what the screen says first
@@ -614,6 +618,8 @@ describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
       request_id: rid, status: "released", created_at: NOW.toISOString(), updated_at: NOW.toISOString(), steps: [{ type: "draft.request", at: NOW.toISOString() }], quiet_after: null,
       dispatches: [], released_at: new Date(NOW.getTime() - 3_600_000).toISOString(), live_url: "https://g9-promo.web.app",
       vehicles: 1, photos: 12, dropped: 3, failure: null, customers: [C], sent_to: [], sendable: true, unsendable: null,
+      // kit 0.12.4: a public page (STUDIO before 0.3.0 put a customer's page on the promo site) - none of the page fields
+      audience: "public", page_url: null, expires_at: null, remove_at: null, keep_days: null, removed_at: null,
     });
     expect(JSON.stringify(pages)).not.toMatch(/preview|approver@|approved_by/u);
     // an edit that drops the link; another customer; marketing withdrawn
@@ -640,6 +646,63 @@ describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
     await db.query("UPDATE crm_dispatches SET send_state = 'sent', sent_at = now() WHERE dispatch_id = $1", [`draft-${r.id}`]);
     await pass();
     expect((gcs.json(STATE_FILES.web_pages) as CloudWebPages).pages[0]).toMatchObject({ customers: [C, "CTG-kz000002"], sent_to: [C] });
+  });
+
+  it("kit 0.12.4 (STUDIO 0.3.0): a customer page - web_pages.json gives its own address, STUDIO's expiry and the removal at the deal's end (with its keep days); T11 links page_url, no newer-release rule; removed, due or expired: not sendable, T11 refused", async () => {
+    await world();
+    await lots();
+    expect(await ask({ kind: "STUDIO_REQUEST", customer_id: C, vis: ["AB123456"] })).toMatchObject({ ok: true });
+    const rid = published[0]!.id;
+    const PAGE = `https://g9-pages-test.web.app/p/${rid.slice(0, 12)}/`;
+    // draft.ready of STUDIO 0.3.0: a customer page with its address (before the release the screen may show it)
+    await db.query("UPDATE crm_web_drafts SET status = 'ready', audience = 'customer', page_id = $2, page_url = $3, preview_page_url = $4, counts = '{\"vehicles\": 1, \"photos\": 9}' WHERE request_id = $1", [
+      rid,
+      rid.slice(0, 12),
+      PAGE,
+      `https://g9-pages-test--c-x.web.app/p/${rid.slice(0, 12)}/`,
+    ]);
+    await pass();
+    expect((gcs.json(STATE_FILES.web_pages) as CloudWebPages).pages[0]).toMatchObject({ status: "ready", audience: "customer", page_url: PAGE, live_url: null, expires_at: null, remove_at: null, removed_at: null, sendable: false, unsendable: null });
+    // released 20 days ago (past the public 14 days), kept by STUDIO for 2 more days
+    const released = new Date(NOW.getTime() - 20 * 86_400_000).toISOString();
+    const expires = new Date(NOW.getTime() + 2 * 86_400_000).toISOString();
+    await db.query("UPDATE crm_web_drafts SET status = 'released', live_url = $2, approved_at = $3, approved_by = 'approver@example.test', page_expires_at = $4 WHERE request_id = $1", [rid, PAGE, released, expires]);
+    // a newer public release of the site does not change what the page's own address shows
+    await db.query(
+      `INSERT INTO crm_web_drafts (request_id, site_id, reason, ref, requested_by, status, live_url, approved_at, created_at, updated_at)
+       VALUES ($1, 'g9-promo', 'manual', '{"stockIds":["GL123456"]}', 'test', 'released', 'https://g9-promo.web.app', $2, $2, $2)`,
+      ["f".repeat(32), new Date(NOW.getTime() - 60_000).toISOString()],
+    );
+    const r = await ask(T("T11", { web_draft_id: rid }));
+    expect(r).toMatchObject({ ok: true });
+    const d = (await dispatchOf(r.id))!;
+    expect(d).toMatchObject({ web_page: { request_id: rid, live_url: PAGE } });
+    expect(String(d.body)).toContain(`\n${PAGE}\n`);
+    let page = (gcs.json(STATE_FILES.web_pages) as CloudWebPages).pages.find((p) => p.request_id === rid)!;
+    expect(page).toMatchObject({ status: "released", audience: "customer", page_url: PAGE, live_url: PAGE, expires_at: expires, remove_at: null, keep_days: null, removed_at: null, sendable: true, unsendable: null });
+    expect(await ask({ kind: "DISPATCH_APPROVE", dispatch_id: `draft-${r.id}` })).toMatchObject({ ok: true });
+    // the deal ended: removal due in 15 days (keep_days with it) - still sendable until then
+    const removeAt = new Date(NOW.getTime() + 13 * 86_400_000).toISOString();
+    await db.query("UPDATE crm_web_drafts SET remove_at = $2, remove_keep_days = 15 WHERE request_id = $1", [rid, removeAt]);
+    await pass();
+    page = (gcs.json(STATE_FILES.web_pages) as CloudWebPages).pages.find((p) => p.request_id === rid)!;
+    expect(page).toMatchObject({ remove_at: removeAt, keep_days: 15, sendable: true });
+    // STUDIO's expiry passed: not sendable (expired), T11 refused
+    await db.query("UPDATE crm_web_drafts SET page_expires_at = $2 WHERE request_id = $1", [rid, new Date(NOW.getTime() - 60_000).toISOString()]);
+    expect(await ask(T("T11", { web_draft_id: rid }))).toMatchObject({ ok: false, error: PAGE_EXPIRED });
+    expect((gcs.json(STATE_FILES.web_pages) as CloudWebPages).pages.find((p) => p.request_id === rid)).toMatchObject({ sendable: false, unsendable: "expired" });
+    // the removal due, then done: not sendable (removed), T11 refused with why
+    await db.query("UPDATE crm_web_drafts SET page_expires_at = $2, remove_at = $3 WHERE request_id = $1", [rid, expires, new Date(NOW.getTime() - 60_000).toISOString()]);
+    expect(await ask(T("T11", { web_draft_id: rid }))).toMatchObject({ ok: false, error: PAGE_REMOVE_DUE });
+    const removedAt = new Date(NOW.getTime() - 30_000).toISOString();
+    await db.query("UPDATE crm_web_drafts SET removed_at = $2 WHERE request_id = $1", [rid, removedAt]);
+    expect(await ask(T("T11", { web_draft_id: rid }))).toMatchObject({ ok: false, error: PAGE_REMOVED });
+    page = (gcs.json(STATE_FILES.web_pages) as CloudWebPages).pages.find((p) => p.request_id === rid)!;
+    expect(page).toMatchObject({ removed_at: removedAt, sendable: false, unsendable: "removed" });
+    // the approved draft is not sent any more either (the sender's gates, against the database now)
+    const sent = await db.query<{ data: Record<string, unknown> }>("SELECT data FROM crm_dispatches WHERE dispatch_id = $1", [`draft-${r.id}`]);
+    await expect(draftGates(db, sent.rows[0]!.data, { now: NOW })).rejects.toThrow(PAGE_REMOVED);
+    expect(JSON.stringify(gcs.json(STATE_FILES.web_pages))).not.toMatch(/preview|approver@|approved_by/u);
   });
 
   it("kit 0.12.0 review (STUDIO-1): a released page without a single photo (a VIS request gets G9's own photos only) - not sendable, T11 refused", async () => {

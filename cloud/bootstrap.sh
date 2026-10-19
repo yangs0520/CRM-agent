@@ -487,7 +487,7 @@ if [ -n "$AAA_VM" ]; then echo "X5 출품 조회: $X5_URL — AAA 쪽 X5 서비�
 else echo "X5 출품 조회: 끔 — 켜려면 AAA_VM=g9-collector 를 붙여 다시 실행"; fi
 echo "AAA 검색(MQ): AAA 탐색 worker(docs/AAA_MQ_WORKER.md)가 생긴 뒤 CRM VM 에서 sudo g9crm mq-check — 그 전에는 위의 시험 대역(또는 연결 전)으로 답함"
 echo "STUDIO 사진 페이지(웹 시안 — MQ /studio): 화면 발송 승인 카드의 [사진 페이지 요청] · 관리 화면 '웹 시안'에서 요청, 승인은 관리 화면 '웹 시안'에서 승인키로 — 확인: CRM VM 에서 sudo g9crm status 의 [STUDIO] 줄 · sudo g9crm studio-sync"
-echo "   고객 사진 페이지 요청([사진 페이지 요청]의 [요청])은 꺼진 채입니다 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 · CRM 다음 키트가 설치되기 전에는 공개 홍보 사이트를 덮어쓰고 자동 게시. 설치 뒤 CRM VM 에서 sudo g9crm studio pages on (사진 정보 확인은 꺼져 있어도 됨)"
+echo "   고객 사진 페이지 요청([사진 페이지 요청]의 [요청])은 꺼진 채입니다 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 v7.12.18 이 설치되기 전에는 공개 홍보 사이트를 덮어쓰고 자동 게시. 설치 뒤 CRM VM 에서 sudo g9crm studio pages on — 고객 전용 주소 · 승인 때 번호판 · VIN 라벨 확인 · 거래 종료 + 15일 뒤 삭제(sudo g9crm studio pages keep <일수>) (사진 정보 · 썸네일은 꺼져 있어도 됨)"
 echo "정형 문구(키트 0.12.0): v1 초안(ko · en)이 승인 대기로 들어갑니다 — CRM VM 에서 sudo g9crm templates 로 읽고 sudo g9crm templates approve all (승인하는 사람 이름을 물음 — 승인한 것만 화면의 [정형 문구]에 나옴)"
 echo "관리 화면(VM 안에서만 열림 — gcloud 가 깔린 PC 에서):"
 echo "  gcloud compute ssh $CRM_VM --zone $ZONE --tunnel-through-iap -- -L 8765:127.0.0.1:8765"

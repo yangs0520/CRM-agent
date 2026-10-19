@@ -22,18 +22,18 @@ describe("migrations", () => {
   it("apply once and are recorded", async () => {
     expect(await migrate(db)).toEqual([]);
     const { rows } = await db.query<{ version: string }>("SELECT version FROM crm_schema_migrations");
-    expect(rows.map((r) => r.version)).toEqual(["001_init", "002_methods", "003_dispatch_approval", "004_whatsapp", "005_vis", "006_cloud_requests", "007_deals", "008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs"]);
+    expect(rows.map((r) => r.version)).toEqual(["001_init", "002_methods", "003_dispatch_approval", "004_whatsapp", "005_vis", "006_cloud_requests", "007_deals", "008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages"]);
     const ext = await db.query("SELECT 1 FROM pg_extension WHERE extname = 'vector'");
     expect(ext.rows).toHaveLength(1);
   });
 
-  it("bring a database up to date with whatever it lacks: 0.12.3 lacks 016_photo_thumbs, 0.12.0 … 0.12.2 015_photo_info too, 0.11.0 014_templates too, 0.10.0 012_web_posts · 013_web_drafts too, and a synthetic order with 012 · 013 recorded before 008_wa_onboarding … 011_buyers", async () => {
+  it("bring a database up to date with whatever it lacks: 0.12.3 lacks 016_photo_thumbs · 017_customer_pages, 0.12.0 … 0.12.2 015_photo_info too, 0.11.0 014_templates too, 0.10.0 012_web_posts · 013_web_drafts too, and a synthetic order with 012 · 013 recorded before 008_wa_onboarding … 011_buyers", async () => {
     for (const lacking of [
-      ["016_photo_thumbs"],
-      ["015_photo_info", "016_photo_thumbs"],
-      ["014_templates", "015_photo_info", "016_photo_thumbs"],
-      ["012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs"],
-      ["008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "014_templates", "015_photo_info", "016_photo_thumbs"],
+      ["016_photo_thumbs", "017_customer_pages"],
+      ["015_photo_info", "016_photo_thumbs", "017_customer_pages"],
+      ["014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages"],
+      ["012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages"],
+      ["008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages"],
     ]) {
       const old = await openPglite();
       try {
@@ -82,7 +82,7 @@ describe("migrations", () => {
   it("keeps the migrations kit 0.11.0 (c5a3a49) applied: the same 13 versions in its order, 012 · 013 with its SQL", () => {
     const sha = (sql: string) => createHash("sha256").update(sql).digest("hex");
     expect(MIGRATIONS.slice(0, 13).map((m) => m.version)).toEqual(KIT_0_11_0);
-    expect(MIGRATIONS.slice(13).map((m) => m.version)).toEqual(["014_templates", "015_photo_info", "016_photo_thumbs"]);
+    expect(MIGRATIONS.slice(13).map((m) => m.version)).toEqual(["014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages"]);
     expect(Object.fromEntries(MIGRATIONS.slice(11, 13).map((m) => [m.version, sha(m.sql)]))).toEqual({
       "012_web_posts": "99d84c665f365692def6b687b010662ff6c091294c6d4f25288da41de41af96e",
       "013_web_drafts": "2bf6041093eb2bc41a534e467930e01232514c2e62b4139756ee560229cb8191",
@@ -91,8 +91,8 @@ describe("migrations", () => {
 
   it("upgrades a kit 0.11.0 (c5a3a49) database with 014_templates … 016_photo_thumbs and a 0.10.0 one with 012 … 016 - its web posts and drafts kept, customer-page accepted, a page link to a draft made before the upgrade", async () => {
     const cases = [
-      { kit: "0.11.0", applied: KIT_0_11_0, gets: ["014_templates", "015_photo_info", "016_photo_thumbs"] },
-      { kit: "0.10.0", applied: KIT_0_11_0.slice(0, 11), gets: ["012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs"] },
+      { kit: "0.11.0", applied: KIT_0_11_0, gets: ["014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages"] },
+      { kit: "0.10.0", applied: KIT_0_11_0.slice(0, 11), gets: ["012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages"] },
     ];
     const REQ = "0123456789abcdef0123456789abcdef";
     const post = (id: string, state: string) =>
@@ -124,7 +124,7 @@ describe("migrations", () => {
         expect((await old.query("SELECT count(*)::int AS n FROM crm_templates")).rows).toEqual([{ n: 0 }]);
         expect((await old.query("SELECT 1 FROM information_schema.columns WHERE table_name = 'crm_erp_contracts' AND column_name = 'currency'")).rows).toHaveLength(1);
         const { rows } = await old.query<{ version: string }>("SELECT version FROM crm_schema_migrations ORDER BY version");
-        expect(rows.map((r) => r.version)).toEqual([...KIT_0_11_0, "014_templates", "015_photo_info", "016_photo_thumbs"].sort());
+        expect(rows.map((r) => r.version)).toEqual([...KIT_0_11_0, "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages"].sort());
       } finally {
         await old.close();
       }
@@ -155,9 +155,9 @@ describe("migrations", () => {
     // a 0.6.2 database (web posts only): the old row is renamed and the web drafts migration is the one applied
     const posts = await openPglite();
     try {
-      await migrate(posts, MIGRATIONS.filter((m) => !["013_web_drafts", "014_templates"].includes(m.version)));
+      await migrate(posts, MIGRATIONS.filter((m) => !["013_web_drafts", "014_templates", "017_customer_pages"].includes(m.version)));
       await posts.exec("UPDATE crm_schema_migrations SET version = '007_web_posts' WHERE version = '012_web_posts'");
-      expect(await migrate(posts)).toEqual(["013_web_drafts", "014_templates"]);
+      expect(await migrate(posts)).toEqual(["013_web_drafts", "014_templates", "017_customer_pages"]);
       expect(await versions(posts)).toEqual(all);
     } finally {
       await posts.close();
@@ -176,7 +176,7 @@ describe("migrations", () => {
     // a table that exists without any record (neither name) still stops the install, naming the migration
     const stray = await openPglite();
     try {
-      await migrate(stray, MIGRATIONS.filter((m) => !["013_web_drafts", "014_templates"].includes(m.version)));
+      await migrate(stray, MIGRATIONS.filter((m) => !["013_web_drafts", "014_templates", "017_customer_pages"].includes(m.version)));
       await stray.exec("CREATE TABLE crm_web_drafts (request_id text PRIMARY KEY)");
       await expect(migrate(stray)).rejects.toThrow(/^마이그레이션 013_web_drafts 적용 실패: .*crm_web_drafts.* already exists/u);
     } finally {
@@ -230,7 +230,7 @@ describe("migrations", () => {
           // the check those kits made has no customer-page (and is the one 014_templates drops by name)
           await expect(d.query("INSERT INTO crm_web_posts (site_id, post_id, url, title, fetched_at, approval, state) VALUES ('g9-web', 'P0', 'https://g9.example/c', 'C', now(), 'crm', 'customer-page')")).rejects.toThrow(/crm_web_posts_state_check/u);
           if (path === "crm migrate") expect([shape, await renameLegacyMigrations(d)]).toEqual([shape, [["007_web_posts", "012_web_posts"], ["008_web_drafts", "013_web_drafts"]]]);
-          expect([shape, path, await migrate(d)]).toEqual([shape, path, ["014_templates", "015_photo_info", "016_photo_thumbs"]]);
+          expect([shape, path, await migrate(d)]).toEqual([shape, path, ["014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages"]]);
           expect(await migrate(d)).toEqual([]);
           expect(await renameLegacyMigrations(d)).toEqual([]);
           await expectUpgraded(d);
@@ -248,7 +248,7 @@ describe("migrations", () => {
       expect(await migrate(d, MIGRATIONS.slice(0, 13))).toEqual([]);
       expect(await recorded(d)).toEqual(MIGRATIONS.slice(0, 13).map((m) => m.version).sort());
       expect(await renameLegacyMigrations(d)).toEqual([]);
-      expect(await migrate(d)).toEqual(["014_templates", "015_photo_info", "016_photo_thumbs"]);
+      expect(await migrate(d)).toEqual(["014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages"]);
       await expectUpgraded(d);
     } finally {
       await d.close();
@@ -272,6 +272,26 @@ describe("migrations", () => {
       await d.query("DELETE FROM crm_customers WHERE customer_id = 'C1'");
       expect((await d.query("SELECT count(*)::int AS n FROM crm_photo_info")).rows).toEqual([{ n: 0 }]);
       expect((await d.query("SELECT indexname FROM pg_indexes WHERE tablename = 'crm_photo_info' ORDER BY 1")).rows).toEqual([{ indexname: "crm_photo_info_pkey" }, { indexname: "crm_photo_info_requested" }]);
+    } finally {
+      await d.close();
+    }
+  });
+
+  it("kit 0.12.4 on a kit 0.12.3 database: applies 017_customer_pages only - the drafts there become public pages, a customer page's fields are checked (page id 12 hex, addresses ≤ 500, keep days 1-365)", async () => {
+    const d = await openPglite();
+    try {
+      await migrate(d, MIGRATIONS.filter((m) => m.version !== "017_customer_pages"));
+      const REQ = "0123456789abcdef0123456789abcdef";
+      await d.query("INSERT INTO crm_web_drafts (request_id, site_id, reason, ref, requested_by, status, created_at, updated_at) VALUES ($1, 'g9-promo', 'manual', '{\"stockIds\": [\"NA123456\"]}', 'kim', 'released', now(), now())", [REQ]);
+      expect(await migrate(d)).toEqual(["017_customer_pages"]);
+      expect(await migrate(d)).toEqual([]);
+      expect((await d.query("SELECT audience, page_id, page_url, removed_at, remove_fails FROM crm_web_drafts")).rows).toEqual([{ audience: "public", page_id: null, page_url: null, removed_at: null, remove_fails: 0 }]);
+      const set = (sql: string, ...v: unknown[]) => d.query(`UPDATE crm_web_drafts SET ${sql} WHERE request_id = $1`, [REQ, ...v]);
+      await set("audience = 'customer', page_id = $2, page_url = $3, remove_keep_days = 15", REQ.slice(0, 12), `https://g9-pages.web.app/p/${REQ.slice(0, 12)}/`);
+      for (const [sql, v] of [["audience = $2", "private"], ["page_id = $2", "0123"], ["page_id = $2", "0123456789AB"], ["page_url = $2", `https://x.web.app/${"a".repeat(500)}`], ["remove_keep_days = $2", 0], ["remove_keep_days = $2", 366], ["remove_error = $2", "x".repeat(81)]] as const) {
+        await expect(set(sql, v), `${sql} ${String(v).slice(0, 20)}`).rejects.toThrow();
+      }
+      expect((await d.query("SELECT indexname FROM pg_indexes WHERE tablename = 'crm_web_drafts' AND indexname = 'crm_web_drafts_customer_pages'")).rows).toHaveLength(1);
     } finally {
       await d.close();
     }
@@ -306,7 +326,7 @@ describe("VIS and 재고번호 (PRD §3 D15, Q34)", () => {
       await row("L1", { vehicle_id: "L1", ...lot, auction_result: "won", vis: "NA123456" });
       await row("L2", { vehicle_id: "L2", ...lot, auction_result: "upcoming" });
       await row("L3", { vehicle_id: "L3", ...lot, auction_result: "won", vis: "12가3456" }); // never a plate
-      expect(await migrate(old)).toEqual(["005_vis", "006_cloud_requests", "007_deals", "008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs"]);
+      expect(await migrate(old)).toEqual(["005_vis", "006_cloud_requests", "007_deals", "008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages"]);
       const { rows } = await old.query<{ vehicle_id: string; vis: string | null; stock_no: string | null }>("SELECT vehicle_id, vis, stock_no FROM crm_lots ORDER BY vehicle_id");
       expect(rows).toEqual([
         { vehicle_id: "L1", vis: "NA123456", stock_no: "NA123456" },

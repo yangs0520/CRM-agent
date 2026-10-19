@@ -15,12 +15,14 @@ import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startAdminServer } from "../src/admin/server.js";
-import { CONFIRM_PUBLIC_LABEL, CONFIRM_PUBLIC_REQUIRED, CUSTOMER_PAGE_WARN, NO_PHOTOS_REFUSED } from "../src/admin/web-drafts.js";
+import { CONFIRM_PUBLIC_LABEL, CONFIRM_PUBLIC_REQUIRED, CUSTOMER_PAGE_NOTE, CUSTOMER_PAGE_WARN, NO_PHOTOS_REFUSED } from "../src/admin/web-drafts.js";
 import { main } from "../src/cli.js";
 import { checkRequest } from "../src/cloud/bridge.js";
 import { MqError } from "../src/mq/client.js";
 import { MqConfigError } from "../src/mq/settings.js";
 import { migrate, openPglite, SettingsStore, WebDraftRepository, type Db } from "../src/storage/index.js";
+import { DealRepository } from "../src/storage/deals.js";
+import { PageRemoval, pageRemovalFromEnv, RemovePageClient } from "../src/studio/remove-page.js";
 import { ApproveClient, approveResultText } from "../src/studio/approve.js";
 import { MQ_VM_OLD, StudioMqClient } from "../src/studio/client.js";
 import {
@@ -50,9 +52,13 @@ import {
   approveConfigFromEnv,
   CUSTOMER_PAGES_APPROVE_OFF,
   CUSTOMER_PAGES_OFF_TEXT,
+  PAGES_BUSY_TEXT,
+  PLATE_CHECK_LABEL,
+  PLATE_CHECK_REQUIRED,
   STUDIO_OFF_TEXT,
   studioAmqpSettingsFromEnv,
   studioCustomerPagesFromEnv,
+  studioPageKeepDaysFromEnv,
   studioSendingEnabled,
 } from "../src/studio/settings.js";
 import { signWebRequest } from "../src/web/signature.js";
@@ -565,10 +571,25 @@ describe("studio settings", () => {
     for (const v of ["true", "1", " TRUE ", "True"]) expect(studioCustomerPagesFromEnv({ STUDIO_CUSTOMER_PAGES: v }), v).toBe(true);
     for (const v of [undefined, "", "false", "0", "yes", "on", "ture"]) expect(studioCustomerPagesFromEnv({ STUDIO_CUSTOMER_PAGES: v }), String(v)).toBe(false);
     for (const t of [CUSTOMER_PAGES_OFF_TEXT, CUSTOMER_PAGES_APPROVE_OFF]) {
-      // kit 0.12.3: the installs it waits for, what turning it on before them does, and the command - no "no auction photos" any more
-      for (const s of ["STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 · CRM 다음 키트", "공개 홍보 사이트(g9-promo)", "덮어쓰고 자동 게시됩니다(Facebook · Instagram)", "설치 뒤 sudo g9crm studio pages on"]) expect(t).toContain(s);
-      expect(t).not.toContain("경매장 사진 없음");
+      // kit 0.12.4: the installs it waits for (this kit is the CRM's part), what turning it on before them does, and the command
+      for (const s of ["STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 v7.12.18 이 설치되기 전에", "공개 홍보 사이트(g9-promo)", "덮어쓰고 자동 게시됩니다(Facebook · Instagram)", "설치 뒤 sudo g9crm studio pages on"]) expect(t).toContain(s);
+      for (const s of ["경매장 사진 없음", "CRM 다음 키트", "수집기 새 판"]) expect(t).not.toContain(s);
     }
+    // the fixed texts of the build spec (Index.html PAGES_OFF · PAGES_APPROVE_OFF say the same - apps-script.test.ts)
+    expect(CUSTOMER_PAGES_OFF_TEXT).toBe(
+      "고객 사진 페이지 요청이 꺼져 있습니다 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 v7.12.18 이 설치되기 전에 켜면 공개 홍보 사이트(g9-promo)에 배포돼 홍보 사이트를 덮어쓰고 자동 게시됩니다(Facebook · Instagram). 설치 뒤 sudo g9crm studio pages on — 사진 정보 · 썸네일은 꺼져 있어도 됩니다",
+    );
+    expect(CUSTOMER_PAGES_APPROVE_OFF).toBe(
+      "고객 사진 페이지가 꺼져 있어 고객에게 요청된 시안은 승인하지 않습니다 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 v7.12.18 이 설치되기 전에 승인하면 공개 홍보 사이트(g9-promo)를 덮어쓰고 자동 게시됩니다(Facebook · Instagram). 설치 뒤 sudo g9crm studio pages on",
+    );
+    expect(PLATE_CHECK_LABEL).toBe("번호판 · VIN 라벨을 확인했습니다 (가림은 선택 — 2026-10-19 결정)");
+    expect(PLATE_CHECK_REQUIRED).toBe("번호판 · VIN 라벨 확인 체크가 필요합니다");
+  });
+
+  it("kit 0.12.4: STUDIO_PAGE_KEEP_DAYS (studio-pages.env, sudo g9crm studio pages keep) is 1-365 days, anything else the default 15", () => {
+    expect(studioPageKeepDaysFromEnv({})).toBe(15);
+    for (const [v, n] of [["1", 1], ["15", 15], [" 30 ", 30], ["365", 365], ["007", 7]] as const) expect(studioPageKeepDaysFromEnv({ STUDIO_PAGE_KEEP_DAYS: v }), v).toBe(n);
+    for (const v of ["", "0", "366", "-3", "1.5", "15d", "1000", "abc"]) expect(studioPageKeepDaysFromEnv({ STUDIO_PAGE_KEEP_DAYS: v }), v).toBe(15);
   });
 
   it("kit 0.12.0: a request for a customer is refused while customer pages are off (nothing recorded, nothing published); an admin / CLI request is not affected", async () => {
@@ -614,13 +635,13 @@ beforeEach(async () => {
 afterEach(async () => web.close());
 afterAll(async () => db?.close());
 
-function setup(o: { now?: () => Date; approver?: boolean } = {}) {
+function setup(o: { now?: () => Date; approver?: boolean; customerPages?: boolean; busyWaitMs?: number } = {}) {
   const broker = new FakeBroker({ topology: "studio" });
   const logs: string[] = [];
   let flow: WebDraftFlow;
   const consumer = new StudioMqClient({ connector: broker.connector, target: "amqps://g9-mq.test:5671/studio (crm)", onEvent: (e) => flow.handle(e).then(() => {}), connectWaitMs: 100, reconnectDelaysMs: [5, 10], log: (l) => logs.push(l) });
-  const approver = o.approver === false ? null : new ApproveClient({ baseUrl: web.base, secret: new Secret(SECRET), timeoutMs: 2_000 });
-  flow = new WebDraftFlow(db, { publisher: consumer, approver, now: o.now, log: (l) => logs.push(l) });
+  const approver = o.approver === false ? null : new ApproveClient({ baseUrl: web.base, secret: new Secret(SECRET), timeoutMs: 2_000, ...(o.busyWaitMs !== undefined ? { busyWaitMs: o.busyWaitMs } : {}) });
+  flow = new WebDraftFlow(db, { publisher: consumer, approver, now: o.now, log: (l) => logs.push(l), ...(o.customerPages ? { customerPages: true } : {}) });
   return { broker, consumer, flow, logs };
 }
 
@@ -1520,6 +1541,46 @@ describe("admin screen: 웹 시안", () => {
     expect(web.approvals).toHaveLength(before);
   });
 
+  it("kit 0.12.4 (STUDIO 0.3.0): a customer page - the approver opens its preview page and ticks the plate · VIN label box (required) instead of the public-site box, the web gets plateChecked: true; released, the page shows its address, STUDIO's expiry and the removal at the deal's end", async () => {
+    await new Promise((r) => server.close(r));
+    const c = setup({ customerPages: true });
+    server = await startAdminServer(new SettingsStore(db, "postgresql://db.internal:5432/crm"), { port: 0, webDrafts: c.flow });
+    const id = await customerDraft(c, "p9");
+    web.addApprover(APPROVER, KEY);
+    const ready = READY_PAGE("p9", id);
+    let res = await call("GET", `/web-drafts/${id}`);
+    for (const t of [`href="${ready.previewPageUrl}"`, "미리보기 (고객 페이지)", PLATE_CHECK_LABEL, 'name="plate_checked" value="1" required', "data-customer-page-note", "고객 페이지 사이트의 이 고객 주소로 배포합니다(자동 게시 없음)", `<code>${ready.pageUrl}</code>`, "Page Buyer (CTG-p0001)"]) expect(res.text).toContain(t);
+    for (const t of ['name="confirm_public"', CUSTOMER_PAGE_WARN]) expect(res.text).not.toContain(t);
+    expect(CUSTOMER_PAGE_NOTE).toContain("가림은 선택 — 2026-10-19 결정");
+    expect(CUSTOMER_PAGE_NOTE).toContain("Facebook · Instagram 에 게시되지 않습니다");
+    const token = csrfOf(res.text);
+    // the public-site box is not the plate check: refused, nothing sent
+    res = await call("POST", `/web-drafts/${id}/approve`, form({ csrf: token, approver_email: APPROVER, approval_key: KEY, confirm_public: "1" }));
+    expect(res.status).toBe(400);
+    expect(res.text).toContain(PLATE_CHECK_REQUIRED);
+    expect(res.text).not.toContain(KEY);
+    expect(web.approvals).toHaveLength(0);
+    res = await call("POST", `/web-drafts/${id}/approve`, form({ csrf: token, approver_email: APPROVER, approval_key: KEY, plate_checked: "1" }));
+    expect([res.status, res.headers.location]).toEqual([303, `/web-drafts/${id}?done=released`]);
+    expect(web.approvals.at(-1)).toMatchObject({ status: 200, fields: { plateChecked: true } });
+    res = await call("GET", `/web-drafts/${id}?done=released`);
+    for (const t of ["고객 페이지 사이트의 이 고객 전용 주소로 배포했고(자동 게시 없음)", `href="${ready.pageUrl}"`, "STUDIO 보관", "삭제 예정", "거래가 끝나면(완료 · 취소, 진행 중인 거래 없음) 정한 날 수 뒤"]) expect(res.text).toContain(t);
+    // the released page's preview channel is gone (one address): no link to it, no approval form
+    expect(res.text).not.toContain(`href="${ready.previewPageUrl}"`);
+    expect(res.text).not.toContain("승인하고 배포");
+    // the deal ended: when it goes, the last try; then gone
+    await db.query("UPDATE crm_web_drafts SET remove_at = '2026-11-05T00:00:00Z', remove_keep_days = 15, remove_error = 'busy' WHERE request_id = $1", [id]);
+    res = await call("GET", `/web-drafts/${id}`);
+    expect(res.text).toContain("(거래 종료 + 15일)");
+    expect(res.text).toContain("STUDIO 가 다른 고객 페이지를 올리는 중 — 다음에 다시");
+    await db.query("UPDATE crm_web_drafts SET removed_at = '2026-11-05T00:05:00Z', remove_error = NULL WHERE request_id = $1", [id]);
+    res = await call("GET", `/web-drafts/${id}`);
+    expect(res.text).toContain("삭제됨 ");
+    expect(res.text).not.toContain("삭제 예정");
+    expect((await call("GET", "/web-drafts")).text).toContain("— 페이지 삭제됨");
+    await c.consumer.close();
+  });
+
   it("says STUDIO is not answering only past STUDIO's own limits (data 10 min, one build at a time, 30 min a build)", async () => {
     const a = (await s.flow.request({ reason: "manual", ref: { photoPrefix: GLOVIS }, requestedBy: "kim" })).row.request_id;
     const b = (await s.flow.request({ reason: "manual", ref: { photoPrefix: KCAR }, requestedBy: "kim" })).row.request_id;
@@ -1616,6 +1677,358 @@ describe("admin screen: 웹 시안", () => {
 });
 
 // ------------------------------------------------------------------ CLI, Apps Script path
+
+// ------------------------------------------------------------------ kit 0.12.4: STUDIO 0.3.0 customer pages
+
+/** draft.ready of STUDIO 0.3.0 for a customer page: the customer-pages site's preview channel, the page's id and addresses. */
+const READY_PAGE = (id: string, requestId: string) => {
+  const pid = requestId.slice(0, 12);
+  const preview = `https://g9-pages-test--c-${id}.web.app`;
+  return { ...READY(id), previewUrl: preview, versionName: `sites/g9-pages-test/versions/${id}`, audience: "customer", pageId: pid, pageUrl: `https://g9-pages-test.web.app/p/${pid}/`, previewPageUrl: `${preview}/p/${pid}/` };
+};
+
+/** A customer's page request (customer pages on) taken to ready as STUDIO 0.3.0 builds it, the web holding the draft. */
+async function customerDraft(s: ReturnType<typeof setup>, draftId: string, customerId = "CTG-p0001"): Promise<string> {
+  await s.consumer.connect();
+  await db.query(`INSERT INTO crm_customers (customer_id, channel, data) VALUES ($1, 'telegram', '{"name": "Page Buyer"}') ON CONFLICT DO NOTHING`, [customerId]);
+  const { row } = await s.flow.request({ reason: "manual", ref: { stockIds: ["AB123456"] }, requestedBy: "kim", link: { customer_id: customerId, dispatch_id: null, created_by: "kim" } });
+  const ready = READY_PAGE(draftId, row.request_id);
+  studioSays(s.broker, "draft.started", row.request_id, { stage: "started" });
+  studioSays(s.broker, "draft.ready", row.request_id, ready);
+  await until(async () => (await statusOf(row.request_id)) === "ready");
+  web.addDraft({ draftId, versionName: ready.versionName, configVersion: 3, expireTime: ready.expireTime, requestId: row.request_id, audience: "customer", pageId: ready.pageId, pageUrl: ready.pageUrl });
+  return row.request_id;
+}
+
+describe("kit 0.12.4: STUDIO 0.3.0 customer pages", () => {
+  it("draft.ready's customer page: audience, page id, its address and its preview page; absent = public; a value not of their shape is kept as null, never a refusal", () => {
+    const id = newRequestId();
+    const parse = (payload: Record<string, unknown>) => parseCrmInbound(msg("draft.ready", event("draft.ready", id, payload), { correlationId: id, appId: "studio" }));
+    const page = READY_PAGE("d1", id);
+    const pid = id.slice(0, 12);
+    expect(parse(page)).toMatchObject({ ok: true, ready: { audience: "customer", pageId: pid, pageUrl: page.pageUrl, previewPageUrl: page.previewPageUrl, previewUrl: page.previewUrl } });
+    // STUDIO 0.2.x (or an admin draft): a public draft, no page fields
+    expect(parse(READY())).toMatchObject({ ok: true, ready: { audience: "public", pageId: null, pageUrl: null, previewPageUrl: null } });
+    expect(parse({ ...page, audience: "vip" })).toMatchObject({ ok: true, ready: { audience: "public" } });
+    // the page id is 12 hex digits; without it neither address is kept (they are checked against it)
+    for (const pageId of ["0123", pid.toUpperCase(), 12, `${pid}0`]) expect(parse({ ...page, pageId }), String(pageId)).toMatchObject({ ok: true, ready: { pageId: null, pageUrl: null, previewPageUrl: null } });
+    for (const pageUrl of [
+      `http://g9-pages-test.web.app/p/${pid}/`,
+      `https://g9-pages-test.web.app/p/${pid}/?x=1`,
+      `https://g9-pages-test.web.app/p/${pid}/#x`,
+      `https://g9-pages-test.web.app:8443/p/${pid}/`,
+      `https://u:p@g9-pages-test.web.app/p/${pid}/`,
+      `https://g9-pages-test.web.app/p/000000000000/`,
+      `https://g9-pages-test.web.app/${"a".repeat(480)}/p/${pid}/`,
+      "javascript:alert(1)",
+      7,
+    ]) {
+      expect(parse({ ...page, pageUrl }), String(pageUrl).slice(0, 60)).toMatchObject({ ok: true, ready: { audience: "customer", pageId: pid, pageUrl: null, previewPageUrl: page.previewPageUrl } });
+    }
+    // the preview page lives on the draft's own preview channel host (the approver opens it next to the form)
+    for (const previewPageUrl of [`https://evil.example/p/${pid}/`, `https://g9-pages-test--c-other.web.app/p/${pid}/`, `${page.previewUrl}/p/000000000000/`, `${page.previewUrl}/`, `${page.previewUrl}/p/${pid}/?next=x`]) {
+      expect(parse({ ...page, previewPageUrl }), previewPageUrl).toMatchObject({ ok: true, ready: { previewPageUrl: null, pageUrl: page.pageUrl } });
+    }
+    expect(parse({ ...page, previewPageUrl: `${page.previewUrl}/p/${pid}/en/` })).toMatchObject({ ok: true, ready: { previewPageUrl: `${page.previewUrl}/p/${pid}/en/` } });
+  });
+
+  it("a customer page is approved with the plate check: refused without it (nothing sent), plateChecked: true to the web, its address and STUDIO's expiry kept, nothing posted; the web's own 409 plate-check is said in Korean", async () => {
+    const s = setup({ customerPages: true });
+    const id = await customerDraft(s, "p1");
+    const row = (await new WebDraftRepository(db).get(id))!;
+    expect(row).toMatchObject({ audience: "customer", page_id: id.slice(0, 12), page_url: READY_PAGE("p1", id).pageUrl, preview_page_url: READY_PAGE("p1", id).previewPageUrl });
+    web.addApprover(APPROVER, KEY);
+    // no box: refused before the web is called
+    for (const plateChecked of [undefined, false]) {
+      expect(await s.flow.approve(id, { approverEmail: APPROVER, approvalKey: KEY, ...(plateChecked === undefined ? {} : { plateChecked }) })).toMatchObject({ ok: false, refusal: "input", message: PLATE_CHECK_REQUIRED });
+    }
+    expect(web.approvals).toHaveLength(0);
+    expect(await statusOf(id)).toBe("ready");
+    // the web refuses a customer draft without plateChecked (its plateMasking "human-check")
+    const client = new ApproveClient({ baseUrl: web.base, secret: new Secret(SECRET), timeoutMs: 2_000 });
+    const bare = await client.approve({ siteId: "g9-promo", draftId: "p1", versionName: row.version_name!, configVersion: 3, approverEmail: APPROVER, approvalKey: KEY, requestId: id });
+    expect(bare).toEqual({ kind: "refused", status: 409, error: "plate-check", lockedUntil: null });
+    if (bare.kind === "refused") expect(approveResultText(bare)).toBe(`${PLATE_CHECK_REQUIRED} — 미리보기에서 번호판 · VIN 라벨이 보이지 않거나 가려 있는지 확인한 뒤 체크하고 다시 승인하세요 (409 plate-check)`);
+    // with the box: released at the page's own address, STUDIO's expiry kept, no posts
+    const out = await s.flow.approve(id, { approverEmail: APPROVER, approvalKey: KEY, plateChecked: true });
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    const pageUrl = READY_PAGE("p1", id).pageUrl;
+    expect(out.result).toMatchObject({ kind: "released", liveUrl: pageUrl, posts: [], audience: "customer", already: false });
+    expect(Date.parse(out.result.expiresAt!) - Date.now()).toBeGreaterThan(14 * 86_400_000);
+    expect(out.row).toMatchObject({ status: "released", audience: "customer", live_url: pageUrl, page_url: pageUrl, page_expires_at: out.result.expiresAt, removed_at: null });
+    expect(web.approvals.at(-1)).toMatchObject({ status: 200, fields: { plateChecked: true, requestId: id }, keyMatched: true });
+    expect(s.logs).toContain(`studio approve released request=${id.slice(0, 12)} posts=0 audience=customer`);
+    // draft.released names the page's address
+    const rel = s.broker.published.find((p) => p.routingKey === "draft.released")!;
+    expect(rel.body).toMatchObject({ requestId: id, draftId: "p1", liveUrl: pageUrl });
+    expect(await everything()).not.toContain(KEY);
+    await s.consumer.close();
+  });
+
+  it("a lost answer of a customer page: approving again gets the release (already) with the page's address and expiry", async () => {
+    const s = setup({ customerPages: true });
+    const id = await customerDraft(s, "p2");
+    web.addApprover(APPROVER, KEY);
+    web.dropAnswerNext = true;
+    expect(await s.flow.approve(id, { approverEmail: APPROVER, approvalKey: KEY, plateChecked: true })).toMatchObject({ ok: false, row: { status: "approve_failed", approve_error: "http-0" } });
+    const again = await s.flow.approve(id, { approverEmail: APPROVER, approvalKey: KEY, plateChecked: true });
+    expect(again).toMatchObject({ ok: true, result: { already: true, audience: "customer", liveUrl: READY_PAGE("p2", id).pageUrl }, row: { status: "released", page_url: READY_PAGE("p2", id).pageUrl } });
+    if (again.ok) expect(again.row.page_expires_at).toBe(web.drafts.get("p2")!.pageExpiresAt);
+    await s.consumer.close();
+  });
+
+  it("409 busy (another page of the site being released) is sent again up to 3 times, 3 s apart (shortened here), then said in Korean; a public draft never carries plateChecked", async () => {
+    const s = setup({ customerPages: true, busyWaitMs: 5 });
+    const id = await customerDraft(s, "p3");
+    web.addApprover(APPROVER, KEY);
+    web.busyNext = 4;
+    const out = await s.flow.approve(id, { approverEmail: APPROVER, approvalKey: KEY, plateChecked: true });
+    expect(out).toMatchObject({ ok: false, refusal: "web", result: { kind: "refused", status: 409, error: "busy" }, row: { status: "approve_failed", approve_error: "busy" } });
+    if (!out.ok && out.refusal === "web") expect(approveResultText(out.result)).toBe(`${PAGES_BUSY_TEXT} (409 busy)`);
+    expect(web.approvals.map((a) => a.error)).toEqual(["busy", "busy", "busy", "busy"]);
+    // busy twice, then released: one approval, recorded once
+    web.busyNext = 2;
+    expect(await s.flow.approve(id, { approverEmail: APPROVER, approvalKey: KEY, plateChecked: true })).toMatchObject({ ok: true, row: { status: "released" } });
+    expect(web.approvals.slice(4).map((a) => a.status)).toEqual([409, 409, 200]);
+    expect((await new WebDraftRepository(db).get(id))!.events.filter((e) => e.type === "crmApproveDraft")).toHaveLength(1);
+    // the body of a public draft: no plateChecked even when the caller passes one
+    let body = "";
+    const stub = (async (_u: string, init: RequestInit) => {
+      body = String(init.body);
+      return new Response(JSON.stringify({ ok: false, error: "not-review" }), { status: 409 });
+    }) as unknown as typeof fetch;
+    const req = { siteId: "g9-promo", draftId: "d1", versionName: READY("d1").versionName, configVersion: 3, approverEmail: APPROVER, approvalKey: KEY, requestId: newRequestId() };
+    await new ApproveClient({ baseUrl: "https://fn.example", secret: new Secret(SECRET), fetch: stub }).approve(req);
+    expect(JSON.parse(body)).not.toHaveProperty("plateChecked");
+    await new ApproveClient({ baseUrl: "https://fn.example", secret: new Secret(SECRET), fetch: stub }).approve({ ...req, plateChecked: true });
+    expect(JSON.parse(body)).toMatchObject({ plateChecked: true });
+    await s.consumer.close();
+  });
+
+  it("a customer page's draft.ready supersedes nothing, and a newer public draft supersedes no customer page (the web supersedes by kind)", async () => {
+    const s = setup({ customerPages: true });
+    const repo = new WebDraftRepository(db);
+    const page = await customerDraft(s, "p4");
+    // an older public draft still waiting: not replaced by the customer page's draft.ready
+    const pub = newRequestId();
+    await repo.create({ request_id: pub, site_id: "g9-promo", reason: "manual", ref: { photoPrefix: KCAR }, requested_by: "kim", at: new Date().toISOString() });
+    studioSays(s.broker, "draft.ready", pub, READY("q1"), { at: atMin(1) });
+    await until(async () => (await statusOf(pub)) === "ready");
+    const page2 = newRequestId();
+    await repo.create({ request_id: page2, site_id: "g9-promo", reason: "manual", ref: { stockIds: ["AB123456"] }, requested_by: "kim", at: new Date().toISOString() });
+    studioSays(s.broker, "draft.ready", page2, READY_PAGE("p5", page2), { at: atMin(2) });
+    await until(async () => (await statusOf(page2)) === "ready");
+    // a newer public draft replaces the older public one only
+    const pub2 = newRequestId();
+    await repo.create({ request_id: pub2, site_id: "g9-promo", reason: "manual", ref: { photoPrefix: GLOVIS }, requested_by: "kim", at: new Date().toISOString() });
+    studioSays(s.broker, "draft.ready", pub2, { ...READY("q2"), expireTime: expireMin(5) }, { at: atMin(3) });
+    await until(async () => (await statusOf(pub2)) === "ready");
+    await until(async () => (await statusOf(pub)) === "superseded");
+    expect({ page: await statusOf(page), page2: await statusOf(page2), pub: await statusOf(pub), pub2: await statusOf(pub2) }).toEqual({ page: "ready", page2: "ready", pub: "superseded", pub2: "ready" });
+    await s.consumer.close();
+  });
+});
+
+describe("kit 0.12.4: customer pages taken down at the deal's end (crmRemovePage)", () => {
+  const T0 = Date.parse("2026-10-01T00:00:00.000Z");
+  const day = (n: number) => new Date(T0 + n * 86_400_000).toISOString();
+  /** A released customer page (STUDIO 0.3.0) for these customers, approved on `released` (a day number). */
+  async function releasedPage(customers: string[], released: number, o: { removed?: number } = {}): Promise<string> {
+    const id = newRequestId();
+    const repo = new WebDraftRepository(db);
+    await repo.create({ request_id: id, site_id: "g9-promo", reason: "manual", ref: { stockIds: ["AB123456"] }, requested_by: "kim", at: day(released - 1) });
+    await db.query(
+      `UPDATE crm_web_drafts SET status = 'released', audience = 'customer', page_id = $2, page_url = $3, live_url = $3, approved_at = $4, approved_by = 'approver@g9.test',
+              page_expires_at = $5, removed_at = $6, counts = '{"vehicles": 1, "photos": 5}' WHERE request_id = $1`,
+      [id, id.slice(0, 12), `https://g9-pages-test.web.app/p/${id.slice(0, 12)}/`, day(released), day(released + 60), o.removed === undefined ? null : day(o.removed)],
+    );
+    for (const c of customers) {
+      await db.query(`INSERT INTO crm_customers (customer_id, channel, data) VALUES ($1, 'telegram', '{}') ON CONFLICT DO NOTHING`, [c]);
+      await db.query("INSERT INTO crm_web_draft_links (request_id, customer_id, created_by) VALUES ($1, $2, 'kim')", [id, c]);
+    }
+    web.addDraft({ draftId: `w${id.slice(0, 8)}`, requestId: id, status: o.removed === undefined ? "released" : "removed", audience: "customer", pageId: id.slice(0, 12), pageUrl: `https://g9-pages-test.web.app/p/${id.slice(0, 12)}/` });
+    return id;
+  }
+  const deals = () => new DealRepository(db);
+  /** A deal of the customer created on day `created`, moved to `status` on day `ended` (left open without it). */
+  async function deal(customer: string, created: number, status?: "done" | "cancelled" | "hold" | "open", ended?: number): Promise<string> {
+    const d = await deals().create({ customer_id: customer, title: "Kia Sorento", by: "kim", at: day(created) });
+    if (status && status !== "open") await deals().edit({ deal_id: d.deal_id, changes: { status }, by: "kim", at: day(ended ?? created) });
+    return d.deal_id;
+  }
+  const row = async (id: string) => (await new WebDraftRepository(db).get(id))!;
+  const removal = (now: number, o: { client?: boolean; keepDays?: number } = {}) => {
+    const logs: string[] = [];
+    const r = new PageRemoval(db, { client: o.client === false ? null : new RemovePageClient({ baseUrl: web.base, secret: new Secret(SECRET), timeoutMs: 2_000 }), keepDays: o.keepDays ?? 15, now: () => new Date(T0 + now * 86_400_000), log: (l) => logs.push(l) });
+    return { r, logs };
+  };
+
+  it("crmRemovePage is signed as the web checks it ('crmRemovePage' over the raw body); 200 · already · 404 no-draft · 409 not-released take the page as down, 409 busy and 500 release-failed do not", async () => {
+    let seen: { url: string; headers: Record<string, string>; body: string } | null = null;
+    const stub = (async (url: string, init: RequestInit) => {
+      seen = { url, headers: init.headers as Record<string, string>, body: String(init.body) };
+      return new Response(JSON.stringify({ ok: true, removedAt: "2026-10-30T00:00:00.000Z" }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const rid = "0123456789abcdef0123456789abcdef";
+    const c = new RemovePageClient({ baseUrl: "https://fn.example", secret: new Secret("test-crm-secret"), fetch: stub, now: () => 1_700_000_000 });
+    expect(await c.remove({ siteId: "g9-promo", requestId: rid, reason: "deal ended 2026-10-15 + 15 days (CRM)" })).toEqual({ kind: "removed", removedAt: "2026-10-30T00:00:00.000Z", note: null });
+    expect(seen!.url).toBe("https://fn.example/crmRemovePage");
+    expect(seen!.body).toBe(`{"siteId":"g9-promo","requestId":"${rid}","reason":"deal ended 2026-10-15 + 15 days (CRM)"}`);
+    expect(seen!.headers["x-g9-signature"]).toBe(signWebRequest("test-crm-secret", "POST", "crmRemovePage", seen!.body, 1_700_000_000));
+    await expect(c.remove({ siteId: "g9-promo", requestId: "nope" })).rejects.toThrow(RangeError);
+    // against the web's stand-in
+    const live = new RemovePageClient({ baseUrl: web.base, secret: new Secret(SECRET), timeoutMs: 2_000 });
+    const id = await releasedPage(["CTG-r0001"], 1);
+    web.busyNext = 1;
+    expect(await live.remove({ siteId: "g9-promo", requestId: id })).toEqual({ kind: "busy" });
+    web.removeFailNext = 1;
+    expect(await live.remove({ siteId: "g9-promo", requestId: id })).toEqual({ kind: "error", status: 500, error: "release-failed" });
+    expect(await live.remove({ siteId: "g9-promo", requestId: id })).toMatchObject({ kind: "removed", note: null });
+    expect(await live.remove({ siteId: "g9-promo", requestId: id })).toMatchObject({ kind: "removed", note: "already" });
+    expect(await live.remove({ siteId: "g9-promo", requestId: newRequestId() })).toEqual({ kind: "removed", removedAt: null, note: "no-draft" });
+    web.addDraft({ draftId: "rv1", requestId: "9".repeat(32), audience: "customer", pageId: "999999999999", pageUrl: "https://g9-pages-test.web.app/p/999999999999/" });
+    expect(await live.remove({ siteId: "g9-promo", requestId: "9".repeat(32) })).toEqual({ kind: "removed", removedAt: null, note: "not-released" });
+    expect(web.removals.map((r) => [r.status, r.signature, r.error])).toEqual([
+      [409, "ok", "busy"],
+      [500, "ok", "release-failed"],
+      [200, "ok", null],
+      [200, "ok", null],
+      [404, "ok", "no-draft"],
+      [409, "ok", "not-released"],
+    ]);
+    // a wrong secret: an error, never taken as down
+    const wrong = new RemovePageClient({ baseUrl: web.base, secret: new Secret("x".repeat(40)), timeoutMs: 2_000 });
+    expect(await wrong.remove({ siteId: "g9-promo", requestId: id })).toMatchObject({ kind: "error", status: 401 });
+  });
+
+  it("remove_at = the customer's last deal end + keep days, with no open or held deal left and the end after the release; reopened or new deals clear it; a page for two customers waits for both (fixed clocks)", async () => {
+    const A = "CTG-r0001";
+    const B = "CTG-r0002";
+    const page = await releasedPage([A], 10);
+    const both = await releasedPage([A, B], 12);
+    const { r } = removal(20, { client: false });
+    // no deal at all: nothing to remove at
+    expect(await r.pass()).toEqual({ scheduled: 0, removed: 0, busy: 0, errors: 0 });
+    // a deal that ended before the page was released does not end the page's deal
+    await deal(A, 1, "done", 5);
+    await r.pass();
+    expect((await row(page)).remove_at).toBeNull();
+    // a deal open at the release and done on day 18: removal on day 33 (18 + 15) for the page made for A alone
+    const d2 = await deal(A, 8, "done", 18);
+    expect((await r.pass()).scheduled).toBe(1);
+    expect(await row(page)).toMatchObject({ remove_at: day(33), remove_keep_days: 15 });
+    // the page made for A and B waits for B's deal too
+    expect((await row(both)).remove_at).toBeNull();
+    const b1 = await deal(B, 11, "hold");
+    await r.pass();
+    expect((await row(both)).remove_at).toBeNull();
+    await deals().edit({ deal_id: b1, changes: { status: "cancelled" }, by: "kim", at: day(21) });
+    await r.pass();
+    expect(await row(both)).toMatchObject({ remove_at: day(36), remove_keep_days: 15 });
+    // a new deal of A (created after the release) keeps the pages; when it ends, its end counts
+    const d3 = await deal(A, 22);
+    await r.pass();
+    expect([(await row(page)).remove_at, (await row(both)).remove_at]).toEqual([null, null]);
+    await deals().edit({ deal_id: d3, changes: { status: "done" }, by: "kim", at: day(25) });
+    // a deal reopened and closed again: its last close counts
+    await deals().edit({ deal_id: d2, changes: { status: "open" }, by: "kim", at: day(26) });
+    await r.pass();
+    expect((await row(page)).remove_at).toBeNull();
+    await deals().edit({ deal_id: d2, changes: { status: "done" }, by: "kim", at: day(27) });
+    await r.pass();
+    expect([(await row(page)).remove_at, (await row(both)).remove_at]).toEqual([day(42), day(42)]);
+    // the keep days as set now (sudo g9crm studio pages keep 30)
+    const { r: r30 } = removal(20, { client: false, keepDays: 30 });
+    expect((await r30.pass()).scheduled).toBe(2);
+    expect(await row(page)).toMatchObject({ remove_at: day(57), remove_keep_days: 30 });
+    // a page taken down already, or a public page, is never scheduled
+    const gone = await releasedPage([A], 10, { removed: 15 });
+    await r30.pass();
+    expect((await row(gone)).remove_at).toBeNull();
+    // without the web settings nothing is taken down, even when due
+    const late = removal(60, { client: false });
+    expect(await late.r.pass()).toMatchObject({ removed: 0 });
+    expect((await row(page)).removed_at).toBeNull();
+    await expect(new WebDraftRepository(db).schedulePageRemovals(0)).rejects.toThrow(RangeError);
+  });
+
+  it("due pages are taken down once (200, already, no-draft); 409 busy waits for the next pass uncounted; failures are kept and tried at most 5 times a day; the log has ids and codes only", async () => {
+    const A = "CTG-r0003";
+    const p1 = await releasedPage([A], 2);
+    const p2 = await releasedPage([A], 3);
+    await deal(A, 1, "done", 5); // due on day 20
+    // not yet due
+    const early = removal(19);
+    expect(await early.r.pass()).toEqual({ scheduled: 2, removed: 0, busy: 0, errors: 0 });
+    expect(web.removals).toHaveLength(0);
+    // due: busy first (nothing counted, the rest waits), then both go - the same day, in request id order
+    const [first, second] = [p1, p2].sort();
+    web.busyNext = 1;
+    const due = removal(20);
+    expect(await due.r.pass()).toEqual({ scheduled: 0, removed: 0, busy: 1, errors: 0 });
+    expect(await row(first!)).toMatchObject({ removed_at: null, remove_error: "busy", remove_fails: 0 });
+    expect(await row(second!)).toMatchObject({ removed_at: null, remove_error: null, remove_fails: 0 });
+    expect(await due.r.pass()).toEqual({ scheduled: 0, removed: 2, busy: 0, errors: 0 });
+    expect(await row(first!)).toMatchObject({ remove_error: null, remove_fails: 0 });
+    expect((await row(p1)).removed_at).toBe(web.drafts.get(`w${p1.slice(0, 8)}`)!.removedAt);
+    expect((await row(p1)).events.at(-1)).toMatchObject({ type: "crmRemovePage" });
+    expect(due.logs).toContain(`studio page remove busy request=${first!.slice(0, 12)} code=busy`);
+    expect(due.logs).toContain(`studio page removed request=${second!.slice(0, 12)}`);
+    expect(due.logs.at(-1)).toBe("studio pages scheduled=0 removed=2 busy=0 errors=0 keep_days=15");
+    // nothing more to do: no call
+    const calls = web.removals.length;
+    expect(await due.r.pass()).toEqual({ scheduled: 0, removed: 0, busy: 0, errors: 0 });
+    expect(web.removals).toHaveLength(calls);
+    // taken down by STUDIO's expiry before: the web answers already (or no draft) - down here too
+    const B = "CTG-r0004";
+    const p3 = await releasedPage([B], 2);
+    web.drafts.get(`w${p3.slice(0, 8)}`)!.status = "removed";
+    const p4 = await releasedPage([B], 2);
+    web.drafts.delete(`w${p4.slice(0, 8)}`);
+    await deal(B, 1, "cancelled", 4);
+    const late = removal(25);
+    expect(await late.r.pass()).toMatchObject({ removed: 2 });
+    expect(await row(p3)).toMatchObject({ remove_error: "already" });
+    expect(await row(p4)).toMatchObject({ remove_error: "no-draft" });
+    expect(late.logs).toEqual(expect.arrayContaining([`studio page removed request=${p3.slice(0, 12)} already`, `studio page removed request=${p4.slice(0, 12)} no-draft`]));
+    // the web fails: kept, counted, tried at most 5 times in a day, then again a day after the first failure
+    const C = "CTG-r0005";
+    const p5 = await releasedPage([C], 2);
+    await deal(C, 1, "done", 3);
+    web.removeFailNext = 99;
+    for (let i = 1; i <= 5; i++) expect(await removal(30 + i * 0.01).r.pass(), `try ${i}`).toMatchObject({ errors: 1 });
+    expect(await row(p5)).toMatchObject({ removed_at: null, remove_error: "http-500-release-failed", remove_fails: 5 });
+    const before = web.removals.length;
+    expect(await removal(30.5).r.pass()).toMatchObject({ errors: 0, removed: 0 });
+    expect(web.removals).toHaveLength(before);
+    web.removeFailNext = 0;
+    expect(await removal(31.02).r.pass()).toMatchObject({ removed: 1 });
+    expect(await row(p5)).toMatchObject({ remove_error: null, remove_fails: 0 });
+    // no address, body or customer id in the log lines
+    const all = [...early.logs, ...due.logs, ...late.logs].join("\n");
+    expect(all).not.toMatch(/https?:|CTG-|g9-pages/u);
+  });
+
+  it("tick runs a pass every 5 minutes at most (the studio loop calls it every 30 s); pageRemovalFromEnv reads web.env and the keep days", async () => {
+    let now = T0;
+    const r = new PageRemoval(db, { client: null, keepDays: 15, now: () => new Date(now), log: () => {} });
+    expect(await r.tick()).not.toBeNull();
+    now += 4 * 60_000;
+    expect(await r.tick()).toBeNull();
+    now += 60_000;
+    expect(await r.tick()).not.toBeNull();
+    const off = pageRemovalFromEnv(db, {});
+    expect(off.removal.keepDays).toBe(15);
+    expect(off.note).toContain("고객 페이지 삭제 꺼짐(웹 함수 주소 · CRM_WEBHOOK_SECRET 없음 — sudo g9crm cred set web)");
+    const on = pageRemovalFromEnv(db, { CRM_WEB_FUNCTIONS_URL: "https://asia-northeast3-p.cloudfunctions.net", CRM_WEBHOOK_SECRET: SECRET, STUDIO_PAGE_KEEP_DAYS: "20" });
+    expect(on.removal.keepDays).toBe(20);
+    expect(on.note).toBe("고객 페이지 삭제: 거래 종료 + 20일 (asia-northeast3-p.cloudfunctions.net)");
+    expect(on.note).not.toContain(SECRET);
+    const bad = pageRemovalFromEnv(db, { CRM_WEB_FUNCTIONS_URL: "https://x.example", CRM_WEBHOOK_SECRET: "short" });
+    expect(bad.note).toMatch(/^고객 페이지 삭제 꺼짐\(/u);
+  });
+});
 
 describe("crm studio and the Apps Script path", () => {
   it("crm studio status lists the drafts; request refuses bad input and a missing MQ by name; nothing secret printed", async () => {
@@ -1727,7 +2140,9 @@ describe("MQ VM kit: /studio topology, permissions, exports, CRM units", () => {
     expect(unit).toContain("ConditionPathExists=/srv/g9-crm/.creds/mq.env");
     expect(unit).toContain("ExecStart=/opt/node/bin/node /srv/g9-crm/app/packages/agent/dist/cli.js studio events --interval 30");
     expect(unit).toContain("Environment=CRM_STUDIO_STATUS_FILE=/run/g9-crm-studio/status.json");
-    expect(unit).not.toContain("web.env"); // approving is the admin screen's
+    // kit 0.12.4: the web functions address and secret for crmRemovePage, and the keep days (approving stays the admin screen's)
+    expect(unit).toContain("EnvironmentFile=-/srv/g9-crm/.creds/web.env");
+    expect(unit).toContain("EnvironmentFile=-/etc/g9-crm/studio-pages.env");
     const admin = read("cloud/systemd/g9-crm-admin.service");
     expect(admin).toContain("EnvironmentFile=-/srv/g9-crm/.creds/mq.env");
     expect(admin).toContain("EnvironmentFile=-/srv/g9-crm/.creds/web.env");

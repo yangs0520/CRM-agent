@@ -36,7 +36,9 @@
  *               (messages/templates.ts templateFingerprint) - changed: refused
  *   page link   a draft with data.web_page (T11): the STUDIO page released (https live_url) within 14 days, made for
  *               this customer (crm_web_draft_links), still the newest release of its site (each release replaces the
- *               site's one live page), its address exactly once in the body
+ *               site's one live page), its address exactly once in the body. Kit 0.12.4 (STUDIO 0.3.0): a customer
+ *               page (audience customer) has its own address (page_url) - no newer release changes it -, goes while
+ *               it is kept (STUDIO's expiry) and not taken down (removed_at, or its deal-end removal due)
  *   consent     a proposal (purpose proposal, or any draft with a page link - Q105): also refused when the customer's
  *               newest marketing-or-all record (any channel) is a withdrawal - a marketing one always, an all one
  *               unless the customer wrote since (the draft rule, v6/approvals.ts withdrawnCustomers, applies too)
@@ -88,15 +90,36 @@ export const PAGE_NO_PHOTOS =
   "사진이 한 장도 없는 페이지입니다 — 보낼 수 없습니다. [사진 페이지 요청]의 사진 정보에서 페이지에 들어갈 사진이 있는 차량을 골라 다시 요청하세요";
 /** The site was released again after the page: its address shows something else now. */
 export const PAGE_NEWER = "이 사이트에 더 새 배포가 있어 이 주소의 내용이 바뀌었습니다 — 새 사진 페이지로 다시 만드세요";
+/** A customer page taken down (kit 0.12.4): the deal's end + keep days (crmRemovePage), or STUDIO's own expiry before it. */
+export const PAGE_REMOVED = "삭제된 사진 페이지입니다 — 거래가 끝나 지웠습니다(또는 STUDIO 보관 기간이 지남). 새 페이지는 차량 제시에서 다시 요청하세요";
+/** A customer page whose removal is due (the deal's end + keep days passed) but not done yet. */
+export const PAGE_REMOVE_DUE = "거래가 끝나 지울 사진 페이지입니다 — 링크를 보내지 않습니다. 새 페이지는 차량 제시에서 다시 요청하세요";
+/** A customer page past STUDIO's expiry (crmApproveDraft expiresAt): STUDIO takes it down. */
+export const PAGE_EXPIRED = "보관 기간이 지난 사진 페이지입니다(STUDIO 가 지움) — 새 페이지는 차량 제시에서 다시 요청하세요";
 /**
  * SQL, with `d` the page's crm_web_drafts row: a later release of its site is on record - a later CRM release, or a web
  * post (crm_web_posts: every release with the WhatsApp channel on hands its post to the CRM, console releases too)
  * created more than two minutes after the page's approval. A release from the STUDIO console or a rollback with the
- * WhatsApp channel off leaves no trace in the CRM (the web has no live-version read for the CRM yet).
+ * WhatsApp channel off leaves no trace in the CRM (the web has no live-version read for the CRM yet). Kit 0.12.4: public
+ * pages only - a customer page (STUDIO 0.3.0) lives at its own address on the customer-pages site, so it is never
+ * newer-released and its release changes no public page.
  */
-export const NEWER_RELEASE_SQL = `(EXISTS (SELECT 1 FROM crm_web_drafts x WHERE x.site_id = d.site_id AND x.status = 'released' AND x.request_id <> d.request_id
-                AND (x.approved_at > d.approved_at OR (x.approved_at = d.approved_at AND x.request_id > d.request_id)))
-        OR EXISTS (SELECT 1 FROM crm_web_posts p WHERE p.site_id = d.site_id AND p.posted_at > d.approved_at + interval '2 minutes'))`;
+export const NEWER_RELEASE_SQL = `(d.audience = 'public' AND (EXISTS (SELECT 1 FROM crm_web_drafts x WHERE x.site_id = d.site_id AND x.status = 'released' AND x.request_id <> d.request_id
+                AND x.audience = 'public' AND (x.approved_at > d.approved_at OR (x.approved_at = d.approved_at AND x.request_id > d.request_id)))
+        OR EXISTS (SELECT 1 FROM crm_web_posts p WHERE p.site_id = d.site_id AND p.posted_at > d.approved_at + interval '2 minutes')))`;
+
+/**
+ * Why a released customer page may not be linked now (kit 0.12.4), or null: taken down (removed_at), its removal due
+ * (remove_at passed), or past STUDIO's expiry (page_expires_at; without one, WEB_PAGE_DAYS after the release). The same
+ * rule for pageLink and web_pages.json (cloud/templates.ts unsendable removed · expired).
+ */
+export function customerPageGone(r: { removed_at: string | null; remove_at: string | null; page_expires_at: string | null; approved_at: string | null }, now: Date): "removed" | "remove_due" | "expired" | null {
+  if (r.removed_at) return "removed";
+  if (r.remove_at && Date.parse(r.remove_at) <= now.getTime()) return "remove_due";
+  const until = r.page_expires_at ? Date.parse(r.page_expires_at) : r.approved_at ? Date.parse(r.approved_at) + WEB_PAGE_DAYS * 86_400_000 : NaN;
+  if (Number.isNaN(until) || until <= now.getTime()) return "expired";
+  return null;
+}
 /** The photos a page holds (draft.ready), 0 when unknown. */
 export const pagePhotos = (counts: unknown): number => {
   const n = counts && typeof counts === "object" ? (counts as Record<string, unknown>).photos : undefined;
@@ -370,8 +393,9 @@ async function sellerDigitsOf(q: Queryable): Promise<string | null> {
 
 /** The hosts STUDIO pages are served from: the site's two Firebase Hosting hosts and every live or preview address on record. */
 export async function studioHosts(q: Queryable): Promise<string[]> {
+  // kit 0.12.4: a customer page's own address and its preview page too (the customer-pages site's host)
   const { rows } = await q.query<{ u: string }>(
-    "SELECT DISTINCT u FROM crm_web_drafts, LATERAL (VALUES (live_url), (preview_url)) AS v(u) WHERE u IS NOT NULL",
+    "SELECT DISTINCT u FROM crm_web_drafts, LATERAL (VALUES (live_url), (preview_url), (page_url), (preview_page_url)) AS v(u) WHERE u IS NOT NULL",
   );
   const hosts = new Set([`${STUDIO_SITE}.web.app`, `${STUDIO_SITE}.firebaseapp.com`]);
   for (const r of rows) {
@@ -481,22 +505,30 @@ export function isProposalDraft(d: Record<string, unknown>): boolean {
 
 export interface PageLink {
   request_id: string;
+  /** The address the link carries: a customer page's own address (page_url), else the site's live address. */
   live_url: string;
   site_id: string;
   released_at: string;
+  /** Kit 0.12.4: "customer" = a customer page of STUDIO 0.3.0 (its own address on the customer-pages site). */
+  audience: "public" | "customer";
 }
+
+const isoOf = (v: Date | string | null): string | null => (v === null ? null : new Date(v).toISOString());
 
 /**
  * The released STUDIO page a draft may link for this customer, or why not (DraftGateError): released, an https live
  * address, at least one photo (PAGE_NO_PHOTOS), released within WEB_PAGE_DAYS of `now`, requested for this customer
  * (crm_web_draft_links) and still the newest release of its site on record (NEWER_RELEASE_SQL) - the site has one live
- * page, so a later release changes what an earlier link shows.
+ * page, so a later release changes what an earlier link shows. A customer page (kit 0.12.4, STUDIO 0.3.0 - audience
+ * customer) links its own address (page_url): not taken down (PAGE_REMOVED - removed_at; PAGE_REMOVE_DUE - the deal's
+ * end + keep days passed) and still kept by STUDIO (PAGE_EXPIRED - page_expires_at); no newer-release rule, no 14 days.
  */
 export async function pageLink(q: Queryable, requestId: string, customerId: string, now: Date): Promise<PageLink> {
   const { rows } = await q.query<{
     request_id: string; status: string; live_url: string | null; site_id: string; approved_at: Date | string | null; counts: unknown; linked: boolean; newer: boolean;
+    audience: "public" | "customer"; page_url: string | null; page_expires_at: Date | string | null; remove_at: Date | string | null; removed_at: Date | string | null;
   }>(
-    `SELECT d.request_id, d.status, d.live_url, d.site_id, d.approved_at, d.counts,
+    `SELECT d.request_id, d.status, d.live_url, d.site_id, d.approved_at, d.counts, d.audience, d.page_url, d.page_expires_at, d.remove_at, d.removed_at,
             EXISTS (SELECT 1 FROM crm_web_draft_links l WHERE l.request_id = d.request_id AND l.customer_id = $2) AS linked,
             ${NEWER_RELEASE_SQL} AS newer
        FROM crm_web_drafts d WHERE d.request_id = $1`,
@@ -505,13 +537,24 @@ export async function pageLink(q: Queryable, requestId: string, customerId: stri
   const r = rows[0];
   if (!r) throw new DraftGateError("사진 페이지가 없습니다 — 화면을 새로 고치세요");
   if (r.status !== "released") throw new DraftGateError("사진 페이지가 아직 배포되지 않았습니다 — VM 관리 화면 [웹 시안]에서 승인키로 배포한 뒤 보내세요");
+  const at = r.approved_at === null ? NaN : new Date(r.approved_at).getTime();
+  if (r.audience === "customer") {
+    const gone = customerPageGone({ removed_at: isoOf(r.removed_at), remove_at: isoOf(r.remove_at), page_expires_at: isoOf(r.page_expires_at), approved_at: isoOf(r.approved_at) }, now);
+    if (gone === "removed") throw new DraftGateError(PAGE_REMOVED);
+    if (gone === "remove_due") throw new DraftGateError(PAGE_REMOVE_DUE);
+    const url = r.page_url ?? r.live_url;
+    if (!isHttpsPage(url)) throw new DraftGateError("사진 페이지의 배포 주소가 https 페이지가 아닙니다");
+    if (!pagePhotos(r.counts)) throw new DraftGateError(PAGE_NO_PHOTOS);
+    if (gone === "expired") throw new DraftGateError(PAGE_EXPIRED);
+    if (!r.linked) throw new DraftGateError("이 고객을 위해 요청한 사진 페이지가 아닙니다");
+    return { request_id: r.request_id, live_url: url, site_id: r.site_id, released_at: new Date(at).toISOString(), audience: "customer" };
+  }
   if (!isHttpsPage(r.live_url)) throw new DraftGateError("사진 페이지의 배포 주소가 https 페이지가 아닙니다");
   if (!pagePhotos(r.counts)) throw new DraftGateError(PAGE_NO_PHOTOS);
-  const at = r.approved_at === null ? NaN : new Date(r.approved_at).getTime();
   if (Number.isNaN(at) || now.getTime() - at > WEB_PAGE_DAYS * 86_400_000) throw new DraftGateError(`배포한 지 ${WEB_PAGE_DAYS}일이 지난 사진 페이지입니다 — 새로 요청하세요`);
   if (!r.linked) throw new DraftGateError("이 고객을 위해 요청한 사진 페이지가 아닙니다");
   if (r.newer) throw new DraftGateError(PAGE_NEWER);
-  return { request_id: r.request_id, live_url: r.live_url!, site_id: r.site_id, released_at: new Date(at).toISOString() };
+  return { request_id: r.request_id, live_url: r.live_url!, site_id: r.site_id, released_at: new Date(at).toISOString(), audience: "public" };
 }
 
 /** How often the address stands in the text as a whole address (not the start of a longer one). */

@@ -21,8 +21,11 @@ import {
   isIban,
   isProposalDraft,
   NUMBER_REFUSED,
+  PAGE_EXPIRED,
   PAGE_NEWER,
   PAGE_NO_PHOTOS,
+  PAGE_REMOVE_DUE,
+  PAGE_REMOVED,
   pageLink,
   proposalWithdrawn,
   scanAccounts,
@@ -305,7 +308,7 @@ describe("with the database", () => {
     await db.query("UPDATE crm_web_drafts SET status = 'released', live_url = 'http://g9-promo.web.app', approved_at = '2026-10-15T00:00:00Z' WHERE request_id = $1", [A]);
     await expect(pageLink(db, A, "CTG-p1", NOW)).rejects.toThrow(/https 페이지가 아닙니다/u);
     await db.query("UPDATE crm_web_drafts SET live_url = 'https://g9-promo.web.app' WHERE request_id = $1", [A]);
-    expect(await pageLink(db, A, "CTG-p1", NOW)).toEqual({ request_id: A, live_url: "https://g9-promo.web.app", site_id: "g9-promo", released_at: "2026-10-15T00:00:00.000Z" });
+    expect(await pageLink(db, A, "CTG-p1", NOW)).toEqual({ request_id: A, live_url: "https://g9-promo.web.app", site_id: "g9-promo", released_at: "2026-10-15T00:00:00.000Z", audience: "public" });
     // kit 0.12.0 review (STUDIO-1): a page without a single photo (a VIS request of cars G9 has not shot) is no photo page
     await db.query(`UPDATE crm_web_drafts SET counts = '{"vehicles": 3, "photos": 0, "photosDropped": {"plateMasking": 0, "missing": 0}}' WHERE request_id = $1`, [A]);
     await expect(pageLink(db, A, "CTG-p1", NOW)).rejects.toThrow(PAGE_NO_PHOTOS);
@@ -341,5 +344,59 @@ describe("with the database", () => {
     expect(urlCount("a https://x.web.app b https://x.web.app.", "https://x.web.app")).toBe(2);
     expect(urlCount("https://x.web.app/evil https://x.web.app.evil.com xhttps://x.web.app", "https://x.web.app")).toBe(0);
     expect(urlCount("(https://x.web.app), next", "https://x.web.app")).toBe(1);
+  });
+
+  it("kit 0.12.4 (STUDIO 0.3.0): a customer page links its own address while kept and not taken down - no newer-release rule, no 14 days; its release changes no public page; its addresses count as STUDIO addresses", async () => {
+    const NOW = new Date("2026-10-17T03:00:00Z");
+    await crm().upsertCustomer({ customer_id: "CTG-q1", name: "Q1", channel: "telegram", created_at: "2026-10-01T00:00:00Z" });
+    await crm().upsertCustomer({ customer_id: "CTG-q2", name: "Q2", channel: "telegram", created_at: "2026-10-01T00:00:00Z" });
+    const P = "d".repeat(32);
+    const Q = "e".repeat(32);
+    const PUB = "f".repeat(32);
+    const PAGE = `https://g9-pages-test.web.app/p/${P.slice(0, 12)}/`;
+    const draft = (id: string, o: { audience?: string; live?: string; page?: string | null; approved: string; expires?: string | null }) =>
+      db.query(
+        `INSERT INTO crm_web_drafts (request_id, site_id, reason, ref, requested_by, status, live_url, approved_at, counts, created_at, updated_at, audience, page_id, page_url, page_expires_at)
+         VALUES ($1, 'g9-promo', 'manual', '{"stockIds":["ABC12345"]}', 'test', 'released', $2, $3, '{"vehicles": 1, "photos": 6}', '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z', $4, $5, $6, $7)`,
+        [id, o.live ?? PAGE, o.approved, o.audience ?? "customer", (o.audience ?? "customer") === "customer" ? id.slice(0, 12) : null, o.page === undefined ? PAGE : o.page, o.expires ?? null],
+      );
+    const link = (id: string, customer: string) => db.query("INSERT INTO crm_web_draft_links (request_id, customer_id, created_by) VALUES ($1, $2, 'test')", [id, customer]);
+    // released 20 days ago (past the public 14 days), kept by STUDIO until the 20th
+    await draft(P, { approved: "2026-09-27T00:00:00Z", expires: "2026-10-20T00:00:00Z" });
+    await link(P, "CTG-q1");
+    expect(await pageLink(db, P, "CTG-q1", NOW)).toEqual({ request_id: P, live_url: PAGE, site_id: "g9-promo", released_at: "2026-09-27T00:00:00.000Z", audience: "customer" });
+    // a later public release, a later customer page, a web post: none changes what this page's own address shows
+    await draft(PUB, { audience: "public", live: "https://g9-promo.web.app", page: null, approved: "2026-10-16T00:00:00Z" });
+    await draft(Q, { approved: "2026-10-16T00:00:00Z", page: `https://g9-pages-test.web.app/p/${Q.slice(0, 12)}/`, live: `https://g9-pages-test.web.app/p/${Q.slice(0, 12)}/`, expires: "2026-10-31T00:00:00Z" });
+    await db.query("INSERT INTO crm_web_posts (site_id, post_id, release_id, url, title, posted_at, fetched_at, approval, state) VALUES ('g9-promo', 'later', 'rel', 'https://g9-promo.web.app/en/', 'G9', '2026-10-16T06:00:00Z', '2026-10-16T06:00:00Z', 'crm', 'no-audience')");
+    expect(await pageLink(db, P, "CTG-q1", NOW)).toMatchObject({ live_url: PAGE, audience: "customer" });
+    // ... and a customer page's release is no newer release of the public site (the public page keeps its link)
+    await link(PUB, "CTG-q1");
+    await db.query("DELETE FROM crm_web_posts");
+    expect(await pageLink(db, PUB, "CTG-q1", NOW)).toMatchObject({ live_url: "https://g9-promo.web.app", audience: "public" });
+    // the body carries the page's own address once; the customer-pages host is a STUDIO host (no free-text link)
+    expect(await checkPageLink(db, { request_id: P, live_url: PAGE }, `Photos: ${PAGE}`, "CTG-q1", NOW)).toMatchObject({ request_id: P });
+    expect(await studioHosts(db)).toContain("g9-pages-test.web.app");
+    await expect(checkDraftText(db, `see ${PAGE}`, { customerId: "CTG-q1" })).rejects.toThrow(STUDIO_LINK_REFUSED);
+    // another customer: not theirs
+    await expect(pageLink(db, P, "CTG-q2", NOW)).rejects.toThrow("이 고객을 위해 요청한 사진 페이지가 아닙니다");
+    // no photo: not sent
+    await db.query(`UPDATE crm_web_drafts SET counts = '{"vehicles": 1, "photos": 0}' WHERE request_id = $1`, [P]);
+    await expect(pageLink(db, P, "CTG-q1", NOW)).rejects.toThrow(PAGE_NO_PHOTOS);
+    await db.query(`UPDATE crm_web_drafts SET counts = '{"vehicles": 1, "photos": 6}' WHERE request_id = $1`, [P]);
+    // past STUDIO's expiry; without one (none in the web's answer), 14 days after the release
+    await expect(pageLink(db, P, "CTG-q1", new Date("2026-10-20T00:00:00Z"))).rejects.toThrow(PAGE_EXPIRED);
+    await db.query("UPDATE crm_web_drafts SET page_expires_at = NULL WHERE request_id = $1", [P]);
+    await expect(pageLink(db, P, "CTG-q1", NOW)).rejects.toThrow(PAGE_EXPIRED);
+    expect(await pageLink(db, P, "CTG-q1", new Date("2026-10-10T00:00:00Z"))).toMatchObject({ request_id: P });
+    await db.query("UPDATE crm_web_drafts SET page_expires_at = '2026-10-20T00:00:00Z' WHERE request_id = $1", [P]);
+    // the removal at the deal's end: due, then done
+    await db.query("UPDATE crm_web_drafts SET remove_at = '2026-10-17T02:00:00Z', remove_keep_days = 15 WHERE request_id = $1", [P]);
+    await expect(pageLink(db, P, "CTG-q1", NOW)).rejects.toThrow(PAGE_REMOVE_DUE);
+    expect(await pageLink(db, P, "CTG-q1", new Date("2026-10-17T01:00:00Z"))).toMatchObject({ request_id: P });
+    await db.query("UPDATE crm_web_drafts SET removed_at = '2026-10-17T02:05:00Z' WHERE request_id = $1", [P]);
+    await expect(pageLink(db, P, "CTG-q1", new Date("2026-10-17T01:00:00Z"))).rejects.toThrow(PAGE_REMOVED);
+    // the texts say why and what to do, no value of the page
+    for (const t of [PAGE_REMOVED, PAGE_REMOVE_DUE, PAGE_EXPIRED]) expect(t).toMatch(/다시 요청하세요$/u);
   });
 });

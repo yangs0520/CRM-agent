@@ -12,8 +12,14 @@
  * it two ways: crmApproveDraft answers 409 superseded (approving -> superseded), and a newer draft.ready of the site
  * marks the rows it must have replaced at once (supersedeOlder) so the screen stops offering them for approval.
  * The row holds reference values (a photo folder prefix or VIS stock ids), addresses and counts - never the approval key.
+ *
+ * Kit 0.12.4 (STUDIO 0.3.0, migration 017_customer_pages): draft.ready's audience - a customer's page ("customer") is
+ * its own page on the customer-pages site (…/p/<page id>/): it supersedes no other draft and is superseded by none
+ * (the web keeps one review draft per page), and its release replaces no other page. Released, it keeps its address
+ * (page_url = the web's liveUrl) and STUDIO's expiry, and is taken down at the customer's deal end + keep days
+ * (remove_at · removed_at - studio/remove-page.ts); the status stays "released".
  */
-import type { CrmInbound, DraftReason, FailureStage, StudioRef } from "../studio/contract.js";
+import type { CrmInbound, DraftReason, FailureStage, PageAudience, StudioRef } from "../studio/contract.js";
 import type { Db, Queryable } from "./db.js";
 
 export const DRAFT_STATUSES = ["requested", "started", "data_received", "ready", "failed", "approving", "released", "approve_failed", "superseded"] as const;
@@ -111,21 +117,32 @@ export interface WebDraftRow {
   events: Array<{ type: string; at: string }>;
   created_at: string;
   updated_at: string;
+  /** Kit 0.12.4: who the page is for, as draft.ready said ("public" when it did not - STUDIO 0.2.x, admin / CLI). */
+  audience: PageAudience;
+  /** A customer page: its id, its address (draft.ready pageUrl, then the web's liveUrl) and its preview page. */
+  page_id: string | null;
+  page_url: string | null;
+  preview_page_url: string | null;
+  /** STUDIO's own expiry of the released customer page (crmApproveDraft expiresAt). */
+  page_expires_at: string | null;
+  /** When the CRM takes it down: the customer's deal end + remove_keep_days (null: no deal end yet). */
+  remove_at: string | null;
+  remove_keep_days: number | null;
+  /** Taken down (crmRemovePage, or nothing left to take down on the web). */
+  removed_at: string | null;
+  /** The last removal try's code (busy, release-failed, http-…) and how many failed in the current day. */
+  remove_error: string | null;
+  remove_fails: number;
 }
 
 const COLUMNS = `request_id, site_id, reason, ref, requested_by, status, draft_id, preview_url, version_name, config_version, expire_time,
   counts, failure_stage, failure_code, approve_error, approved_by, approved_at, live_url, release_name, request_sent_at, released_sent_at,
-  last_error, events, created_at, updated_at`;
+  last_error, events, created_at, updated_at, audience, page_id, page_url, preview_page_url, page_expires_at, remove_at, remove_keep_days,
+  removed_at, remove_error, remove_fails`;
 
 type Ts = Date | string | null;
-type Raw = Omit<WebDraftRow, "expire_time" | "approved_at" | "request_sent_at" | "released_sent_at" | "created_at" | "updated_at"> & {
-  expire_time: Ts;
-  approved_at: Ts;
-  request_sent_at: Ts;
-  released_sent_at: Ts;
-  created_at: Ts;
-  updated_at: Ts;
-};
+type TsColumn = "expire_time" | "approved_at" | "request_sent_at" | "released_sent_at" | "created_at" | "updated_at" | "page_expires_at" | "remove_at" | "removed_at";
+type Raw = Omit<WebDraftRow, TsColumn> & Record<TsColumn, Ts>;
 const iso = (v: Ts): string | null => (v === null ? null : new Date(v).toISOString());
 const toRow = (r: Raw): WebDraftRow => ({
   ...r,
@@ -135,7 +152,24 @@ const toRow = (r: Raw): WebDraftRow => ({
   released_sent_at: iso(r.released_sent_at),
   created_at: iso(r.created_at)!,
   updated_at: iso(r.updated_at)!,
+  page_expires_at: iso(r.page_expires_at),
+  remove_at: iso(r.remove_at),
+  removed_at: iso(r.removed_at),
+  remove_keep_days: r.remove_keep_days === null ? null : Number(r.remove_keep_days),
+  remove_fails: Number(r.remove_fails ?? 0),
 });
+
+/** A released customer page as the removal job sees it (dueRemovals). */
+export interface PageRemovalRow {
+  request_id: string;
+  site_id: string;
+  remove_at: string;
+  remove_keep_days: number | null;
+  remove_fails: number;
+}
+
+/** Failed removal tries a page gets in a day (then it waits until a day after the first of them). */
+export const MAX_REMOVE_FAILS_PER_DAY = 5;
 
 /** What an event did to its row. */
 export type EventOutcome = "applied" | "duplicate" | "stale" | "unknown";
@@ -333,6 +367,8 @@ export class WebDraftRepository {
         const r = e.ready;
         Object.assign(counts, { vehicles: r.vehicles, photos: r.photos, photosDropped: { ...r.photosDropped } });
         Object.assign(set, { draft_id: r.draftId, preview_url: r.previewUrl, version_name: r.versionName, config_version: r.configVersion, expire_time: r.expireTime });
+        // kit 0.12.4 (STUDIO 0.3.0): who the page is for and, for a customer's page, its id and addresses
+        Object.assign(set, { audience: r.audience, page_id: r.pageId, page_url: r.pageUrl, preview_page_url: r.previewPageUrl });
       }
       if (e.type === "draft.failed") Object.assign(set, { failure_stage: e.failed.stage, failure_code: e.failed.code });
       const keys = Object.keys(set);
@@ -341,7 +377,9 @@ export class WebDraftRepository {
           WHERE request_id = $1`,
         [e.env.requestId, ...keys.map((k) => set[k]), JSON.stringify(counts), JSON.stringify(events), at],
       );
-      const superseded = e.type === "draft.ready" ? await this.supersedeOlder(tx, { requestId: e.env.requestId, siteId: row.site_id, readyAt: e.env.at, expireTime: e.ready.expireTime, at }) : [];
+      // a customer's page (STUDIO 0.3.0) is a draft of its own page: it supersedes nothing
+      const superseded =
+        e.type === "draft.ready" && e.ready.audience === "public" ? await this.supersedeOlder(tx, { requestId: e.env.requestId, siteId: row.site_id, readyAt: e.env.at, expireTime: e.ready.expireTime, at }) : [];
       return { outcome: "applied", superseded };
     });
   }
@@ -354,12 +392,13 @@ export class WebDraftRepository {
    * draft.ready came earlier (STUDIO builds and registers one draft at a time, then says so) and its preview expires
    * earlier (deployed earlier with the same channel TTL) - a draft.ready that STUDIO could only send late, after a
    * newer one, supersedes nothing (the web's 409 superseded still says so when someone tries to approve the other).
+   * Public drafts only (kit 0.12.4): the web supersedes by kind, and a customer page (STUDIO 0.3.0) is a kind of its own.
    */
   private async supersedeOlder(tx: Queryable, p: { requestId: string; siteId: string; readyAt: string; expireTime: string; at: string }): Promise<string[]> {
     const { rows } = await tx.query<{ request_id: string }>(
       `UPDATE crm_web_drafts x
           SET status = 'superseded', events = (x.events || jsonb_build_array(jsonb_build_object('type', 'superseded', 'at', $6::text))), updated_at = $5
-        WHERE x.site_id = $2 AND x.request_id <> $1
+        WHERE x.site_id = $2 AND x.request_id <> $1 AND x.audience = 'public'
           AND (x.status = 'ready' OR (x.status = 'approve_failed' AND x.approve_error IN (${SUPERSEDABLE_SQL})))
           AND x.expire_time < $4::timestamptz
           AND EXISTS (SELECT 1 FROM jsonb_array_elements(x.events) ev WHERE ev->>'type' = 'draft.ready' AND (ev->>'at')::timestamptz < $3::timestamptz)
@@ -388,13 +427,19 @@ export class WebDraftRepository {
     });
   }
 
-  /** The web released the approved version. */
-  async released(requestId: string, p: { approvedBy: string; liveUrl: string; releaseName: string; at: string }): Promise<void> {
+  /**
+   * The web released the approved version. A customer page (kit 0.12.4 - the web answered audience "customer"): its
+   * address is the web's liveUrl (page_url) and STUDIO's expiry is kept (page_expires_at).
+   */
+  async released(requestId: string, p: { approvedBy: string; liveUrl: string; releaseName: string; at: string; page?: { expiresAt: string | null } | null }): Promise<void> {
     await this.db.query(
       `UPDATE crm_web_drafts SET status = 'released', approved_by = left($2, 200), approved_at = $5, live_url = $3, release_name = left($4, 300),
-              approve_error = NULL, events = (events || jsonb_build_array(jsonb_build_object('type', 'crmApproveDraft', 'at', $6::text))), updated_at = $5
+              approve_error = NULL, events = (events || jsonb_build_array(jsonb_build_object('type', 'crmApproveDraft', 'at', $6::text))), updated_at = $5,
+              audience = CASE WHEN $7 THEN 'customer' ELSE audience END,
+              page_url = CASE WHEN $7 AND char_length($3) <= 500 THEN $3 ELSE page_url END,
+              page_expires_at = CASE WHEN $7 THEN $8::timestamptz ELSE page_expires_at END
         WHERE request_id = $1 AND status = 'approving'`,
-      [requestId, p.approvedBy, p.liveUrl, p.releaseName, p.at, p.at],
+      [requestId, p.approvedBy, p.liveUrl, p.releaseName, p.at, p.at, !!p.page, p.page?.expiresAt ?? null],
     );
   }
 
@@ -405,5 +450,90 @@ export class WebDraftRepository {
   async approveFailed(requestId: string, code: string, at: string): Promise<void> {
     const status: DraftStatus = code === "superseded" ? "superseded" : "approve_failed";
     await this.db.query("UPDATE crm_web_drafts SET status = $4, approve_error = left($2, 80), updated_at = $3 WHERE request_id = $1 AND status = 'approving'", [requestId, code, at, status]);
+  }
+
+  // ---------------------------------------------------------------- customer pages: removal at the deal's end (kit 0.12.4)
+
+  /**
+   * Sets remove_at of every released customer page not yet taken down (owner 2026-10-19 "페이지는 거래 종료시 삭제 (기본
+   * 값=+15일 | 설정 가능)"): T + keepDays, where T is when the last deal of the customer it is for became done or cancelled
+   * (its status change, else its last update) with no open or held deal left, and that end came after the page's
+   * release (a deal ended before the page was made did not end the deal the page is for; a deal created after the
+   * release counts). A page made for several customers waits for all of them (the latest T). Otherwise remove_at goes
+   * back to null - a customer whose deal reopened or who started a new one keeps the page. Returns how many rows changed.
+   */
+  async schedulePageRemovals(keepDays: number): Promise<number> {
+    if (!Number.isInteger(keepDays) || keepDays < 1 || keepDays > 365) throw new RangeError("keep days are 1-365");
+    const { rows } = await this.db.query<{ request_id: string }>(
+      `WITH pages AS (
+         SELECT d.request_id, d.approved_at FROM crm_web_drafts d
+          WHERE d.audience = 'customer' AND d.status = 'released' AND d.removed_at IS NULL AND d.approved_at IS NOT NULL
+       ), deals AS (
+         SELECT c.customer_id, c.status IN ('open', 'hold') AS open,
+                CASE WHEN c.status IN ('done', 'cancelled') THEN coalesce((SELECT max(e.at) FROM crm_deal_events e
+                  WHERE e.deal_id = c.deal_id AND e.kind = 'edit' AND e.data->'changed'->'status'->>'to' IN ('done', 'cancelled')), c.updated_at) END AS ended
+           FROM crm_deals c WHERE c.customer_id IN (SELECT l.customer_id FROM crm_web_draft_links l JOIN pages p ON p.request_id = l.request_id)
+       ), per_customer AS (
+         SELECT p.request_id, p.approved_at, l.customer_id, bool_or(c.open) AS open, max(c.ended) AS ended
+           FROM pages p JOIN crm_web_draft_links l ON l.request_id = p.request_id
+           LEFT JOIN deals c ON c.customer_id = l.customer_id
+          GROUP BY p.request_id, p.approved_at, l.customer_id
+       ), due AS (
+         SELECT request_id,
+                CASE WHEN bool_and(coalesce(NOT open, true) AND ended IS NOT NULL AND ended > approved_at)
+                     THEN max(ended) + make_interval(days => $1) END AS remove_at
+           FROM per_customer GROUP BY request_id
+       )
+       UPDATE crm_web_drafts d SET remove_at = due.remove_at, remove_keep_days = CASE WHEN due.remove_at IS NULL THEN NULL ELSE $1 END
+         FROM due
+        WHERE d.request_id = due.request_id
+          AND (d.remove_at IS DISTINCT FROM due.remove_at OR d.remove_keep_days IS DISTINCT FROM (CASE WHEN due.remove_at IS NULL THEN NULL ELSE $1 END))
+       RETURNING d.request_id`,
+      [keepDays],
+    );
+    return rows.length;
+  }
+
+  /**
+   * Customer pages due to be taken down at `now`, oldest first: remove_at passed, not taken down, and fewer than
+   * MAX_REMOVE_FAILS_PER_DAY failed tries since the first failure of the day (a day after it they may be tried again).
+   */
+  async dueRemovals(now: string, limit = 10): Promise<PageRemovalRow[]> {
+    const { rows } = await this.db.query<{ request_id: string; site_id: string; remove_at: Date | string; remove_keep_days: number | null; remove_fails: number }>(
+      `SELECT request_id, site_id, remove_at, remove_keep_days, remove_fails FROM crm_web_drafts
+        WHERE audience = 'customer' AND status = 'released' AND removed_at IS NULL AND remove_at IS NOT NULL AND remove_at <= $1::timestamptz
+          AND (remove_fails < $2 OR remove_fail_since IS NULL OR remove_fail_since <= $1::timestamptz - interval '1 day')
+        ORDER BY remove_at, request_id LIMIT $3`,
+      [now, MAX_REMOVE_FAILS_PER_DAY, limit],
+    );
+    return rows.map((r) => ({ request_id: r.request_id, site_id: r.site_id, remove_at: iso(r.remove_at)!, remove_keep_days: r.remove_keep_days === null ? null : Number(r.remove_keep_days), remove_fails: Number(r.remove_fails) }));
+  }
+
+  /**
+   * The page is down (crmRemovePage 200, already, or the web had nothing to take down - `note` says which: "already",
+   * "no-draft", "not-released"). The history gets a crmRemovePage step.
+   */
+  async pageRemoved(requestId: string, removedAt: string, at: string, note: string | null = null): Promise<boolean> {
+    const { rows } = await this.db.query(
+      `UPDATE crm_web_drafts SET removed_at = $2, remove_error = left($4, 80), remove_fails = 0, remove_fail_since = NULL,
+              events = (events || jsonb_build_array(jsonb_build_object('type', 'crmRemovePage', 'at', $3::text)))
+        WHERE request_id = $1 AND audience = 'customer' AND status = 'released' AND removed_at IS NULL RETURNING request_id`,
+      [requestId, removedAt, at, note],
+    );
+    return rows.length > 0;
+  }
+
+  /**
+   * A removal try that did not take the page down: its code is kept; `counts` (an error, not 409 busy) adds a failed try
+   * to the day's count, the day starting again a day after its first failure.
+   */
+  async pageRemoveFailed(requestId: string, code: string, at: string, counts: boolean): Promise<void> {
+    await this.db.query(
+      `UPDATE crm_web_drafts SET remove_error = left($2, 80),
+              remove_fails = CASE WHEN NOT $4 THEN remove_fails WHEN remove_fail_since IS NULL OR remove_fail_since <= $3::timestamptz - interval '1 day' THEN 1 ELSE remove_fails + 1 END,
+              remove_fail_since = CASE WHEN NOT $4 THEN remove_fail_since WHEN remove_fail_since IS NULL OR remove_fail_since <= $3::timestamptz - interval '1 day' THEN $3::timestamptz ELSE remove_fail_since END
+        WHERE request_id = $1 AND removed_at IS NULL`,
+      [requestId, code, at, counts],
+    );
   }
 }

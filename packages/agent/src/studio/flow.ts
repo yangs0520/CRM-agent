@@ -39,7 +39,7 @@ import {
   type StudioType,
 } from "./contract.js";
 import { shortRequestId } from "./client.js";
-import { CUSTOMER_PAGES_APPROVE_OFF, CUSTOMER_PAGES_OFF_TEXT } from "./settings.js";
+import { CUSTOMER_PAGES_APPROVE_OFF, CUSTOMER_PAGES_OFF_TEXT, PLATE_CHECK_REQUIRED } from "./settings.js";
 
 /** The publishing half of the /studio client (StudioMqClient; tests may pass a stand-in). */
 export interface StudioPublisher {
@@ -252,14 +252,18 @@ export class WebDraftFlow {
   /**
    * Approve a ready draft with the approver's e-mail and key (sent once to the web, kept nowhere). On 200 the row is
    * released and draft.released is published; a refusal or an error is recorded by its code. A draft requested for a
-   * customer is not approved while customer pages are off (nothing goes to the web).
+   * customer is not approved while customer pages are off (nothing goes to the web). A customer page's draft (kit 0.12.4,
+   * STUDIO 0.3.0 - draft.ready audience "customer") needs the approver's plate · VIN label check (plateChecked, sent to
+   * the web as plateChecked: true); released, it keeps the page's address and STUDIO's expiry.
    */
-  async approve(requestId: string, input: { approverEmail: string; approvalKey: string }): Promise<ApproveOutcome> {
+  async approve(requestId: string, input: { approverEmail: string; approvalKey: string; plateChecked?: boolean }): Promise<ApproveOutcome> {
     const bad = approveInputError(input);
     if (bad) return { ok: false, refusal: "input", message: bad, row: await this.drafts.get(requestId) };
     if (!this.customerPages && (await this.drafts.linksOf(requestId)).length) {
       return { ok: false, refusal: "input", message: CUSTOMER_PAGES_APPROVE_OFF, row: await this.drafts.get(requestId) };
     }
+    const before = await this.drafts.get(requestId);
+    if (before?.audience === "customer" && input.plateChecked !== true) return { ok: false, refusal: "input", message: PLATE_CHECK_REQUIRED, row: before };
     if (!this.opts.approver) {
       return { ok: false, refusal: "input", message: "웹 함수 주소 · CRM_WEBHOOK_SECRET 이 없어 승인할 수 없습니다 (sudo g9crm cred set web)", row: await this.drafts.get(requestId) };
     }
@@ -276,6 +280,8 @@ export class WebDraftFlow {
         approverEmail: input.approverEmail,
         approvalKey: input.approvalKey,
         requestId: d.request_id,
+        // a customer page's draft only (the claim read the row again; a public draft carries no plateChecked)
+        ...(d.audience === "customer" ? { plateChecked: input.plateChecked === true } : {}),
       });
     } catch {
       result = { kind: "error", status: 0, error: null };
@@ -286,8 +292,9 @@ export class WebDraftFlow {
       this.log(`studio approve refused request=${shortRequestId(requestId)} code=${approveErrorCode(result)}`);
       return { ok: false, refusal: "web", result, row: (await this.drafts.get(requestId))! };
     }
-    await this.drafts.released(requestId, { approvedBy: input.approverEmail.trim().toLowerCase(), liveUrl: result.liveUrl, releaseName: result.releaseName, at });
-    this.log(`studio approve released request=${shortRequestId(requestId)} posts=${result.posts.length}${result.already ? " already=1" : ""}`);
+    const page = result.audience === "customer" || d.audience === "customer" ? { expiresAt: result.expiresAt } : null;
+    await this.drafts.released(requestId, { approvedBy: input.approverEmail.trim().toLowerCase(), liveUrl: result.liveUrl, releaseName: result.releaseName, at, page });
+    this.log(`studio approve released request=${shortRequestId(requestId)} posts=${result.posts.length}${page ? " audience=customer" : ""}${result.already ? " already=1" : ""}`);
     const row = (await this.drafts.get(requestId))!;
     const sent = await this.sendReleased(row);
     return { ok: true, row: (await this.drafts.get(requestId))!, result, releasedSent: sent === null, releasedError: sent };

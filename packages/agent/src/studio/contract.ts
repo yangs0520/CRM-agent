@@ -354,6 +354,53 @@ export interface DraftReady {
   vehicles: number;
   photos: number;
   photosDropped: { plateMasking: number; missing: number };
+  /**
+   * STUDIO 0.3.0 (Catalogue-STUDIO web/README §1.2, contract 9abdd7a): who the page is for - "customer" = one customer's
+   * page on the customer-pages Hosting site at /p/<pageId>/ (released by the CRM's approval with the plate check, never
+   * posted); "public" = the promo site's draft (the field absent - STUDIO 0.2.x, or an admin / CLI request).
+   */
+  audience: PageAudience;
+  /** A customer page's id (the request id's first 12 hex digits); null when absent or not that shape. */
+  pageId: string | null;
+  /** The address a customer page has once released (https, at most 500 characters); null when absent or not that shape. */
+  pageUrl: string | null;
+  /** The page on the draft's preview channel - what the approver opens (the preview's own host, under /p/<pageId>/). */
+  previewPageUrl: string | null;
+}
+
+/** The audiences draft.ready names (STUDIO 0.3.0); anything else is kept as "public". */
+export const PAGE_AUDIENCES = ["public", "customer"] as const;
+export type PageAudience = (typeof PAGE_AUDIENCES)[number];
+/** A customer page's id as STUDIO makes it: the first 12 hex digits of the request id. */
+export const PAGE_ID_RE = /^[0-9a-f]{12}$/;
+/** The longest customer page address the CRM keeps (pageUrl, previewPageUrl). */
+export const MAX_PAGE_URL = 500;
+
+/** An https page address without credentials, port, query or fragment, at most MAX_PAGE_URL characters. */
+export function plainPageUrl(url: unknown): url is string {
+  if (!isHttpsPage(url, MAX_PAGE_URL)) return false;
+  const u = new URL(url);
+  return !u.port && !u.search && !u.hash && !url.includes("?") && !url.includes("#");
+}
+
+/**
+ * draft.ready's customer-page fields as the CRM keeps them (never a refusal): the audience ("customer" only when said
+ * so), the page id when it is 12 hex digits, pageUrl when it is a plain https address ending in /p/<pageId>/, and
+ * previewPageUrl only on the draft's own preview host under /p/<pageId>/ (the approver opens it next to the approval
+ * form, so it may not point anywhere else) - else null. STUDIO checks the same shape before it sends
+ * (Catalogue-STUDIO web/studio/src/contract.ts readyPageProblem).
+ */
+export function readyPage(p: { audience: unknown; pageId: unknown; pageUrl: unknown; previewPageUrl: unknown }, previewUrl: string): Pick<DraftReady, "audience" | "pageId" | "pageUrl" | "previewPageUrl"> {
+  const audience: PageAudience = p.audience === "customer" ? "customer" : "public";
+  const pageId = typeof p.pageId === "string" && PAGE_ID_RE.test(p.pageId) ? p.pageId : null;
+  const path = pageId ? `/p/${pageId}/` : null;
+  const pageUrl = plainPageUrl(p.pageUrl) && path !== null && new URL(p.pageUrl).pathname === path ? p.pageUrl : null;
+  let previewPageUrl: string | null = null;
+  if (plainPageUrl(p.previewPageUrl) && path !== null) {
+    const u = new URL(p.previewPageUrl);
+    if (u.host === new URL(previewUrl).host && u.pathname.startsWith(path)) previewPageUrl = p.previewPageUrl;
+  }
+  return { audience, pageId, pageUrl, previewPageUrl };
 }
 
 export interface DraftFailed {
@@ -616,6 +663,8 @@ export function parseCrmInbound(msg: InboundMessage): CrmInbound | InboundRefusa
           vehicles: r.vehicles,
           photos: r.photos,
           photosDropped: { plateMasking: dropped.plateMasking, missing: dropped.missing },
+          // STUDIO 0.3.0: a customer page's fields (absent = a public draft; a value not of their shape is kept as null)
+          ...readyPage({ audience: pl("audience"), pageId: pl("pageId"), pageUrl: pl("pageUrl"), previewPageUrl: pl("previewPageUrl") }, r.previewUrl),
         },
       };
     }

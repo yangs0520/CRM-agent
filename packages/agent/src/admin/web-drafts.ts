@@ -11,13 +11,20 @@
  * Same guards as the rest of the admin screen (loopback only, Host header, CSRF token on every form). The approval key
  * is a password field without autocomplete; it is used for the one web call and never written to a page, a log, the
  * database, the bucket or a state file. The Apps Script screen cannot approve drafts (no request kind for it).
+ *
+ * Kit 0.12.4 (STUDIO 0.3.0): a draft STUDIO built as a customer page (draft.ready audience "customer") is reviewed on its
+ * preview page (previewPageUrl) and approved with a required plate · VIN label box (PLATE_CHECK_LABEL -> plateChecked:
+ * true); it goes to the customer-pages site at its own address (…/p/<id>/), is not posted, and the detail shows the
+ * address, STUDIO's expiry and the CRM's removal at the deal's end. A customer's draft STUDIO built before 0.3.0
+ * (audience public) keeps the public-site warning and its box.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { APPROVING_STALE_MS, inProgressAt, studioQuietLimitMs, type DraftStatus, type WebDraftRow } from "../storage/web-drafts.js";
 import { approveResultText } from "../studio/approve.js";
 import { MAX_STOCK_IDS, REASONS, draftRefText, photoPrefixInput, splitStockIds, type DraftReason } from "../studio/contract.js";
 import { DraftInputError, type WebDraftFlow } from "../studio/flow.js";
-import { CUSTOMER_PAGES_APPROVE_OFF } from "../studio/settings.js";
+import { removalNote } from "../studio/remove-page.js";
+import { CUSTOMER_PAGES_APPROVE_OFF, PLATE_CHECK_LABEL, PLATE_CHECK_REQUIRED } from "../studio/settings.js";
 import { readForm, safeEqual, send } from "./http.js";
 import { kst } from "./messages.js";
 import { ADMIN_CSS, adminNav, esc, type NavLink } from "./page.js";
@@ -62,6 +69,11 @@ const DONE: Readonly<Record<string, string>> = {
   // the web had released it on the earlier try whose answer never came back (approve_failed http-0)
   "released-already": "앞서 보낸 승인으로 웹이 이미 배포해 두었습니다(그때 답을 받지 못함) — 배포됨으로 기록하고 draft.released 를 MQ 로 보냈습니다",
   "released-already-unsent": "앞서 보낸 승인으로 웹이 이미 배포해 두었습니다(그때 답을 받지 못함) — 배포됨으로 기록했습니다. draft.released 는 아직 MQ 로 보내지 못해 g9-crm-studio 서비스가 다시 보냅니다",
+};
+/** Kit 0.12.4: a customer page went to its own address (STUDIO 0.3.0) - the same steps, said for the page. */
+const DONE_PAGE: Readonly<Record<string, string>> = {
+  released: "승인했습니다 — 웹이 고객 페이지 사이트의 이 고객 전용 주소로 배포했고(자동 게시 없음) draft.released 를 MQ 로 보냈습니다",
+  "released-unsent": "승인했습니다 — 웹이 고객 페이지 사이트의 이 고객 전용 주소로 배포했습니다(자동 게시 없음). draft.released 는 아직 MQ 로 보내지 못해 g9-crm-studio 서비스가 다시 보냅니다",
 };
 
 const KOLON_NOTE = "경매장 사진과 출품 정보는 이 화면의 승인을 거친 웹페이지와 CRM 1:1 발송으로만 밖으로 나갑니다(2026-10-12 결정). 사진 폴더 요청은 K Car · 오토벨 회차만 — KOLON 폴더는 요청할 수 없습니다(STUDIO · 수집기가 거절, 약관 제14조). 화면의 [사진 페이지 요청](VIS)에는 KOLON 차량도 들어갑니다(2026-10-19 결정). 번호판 가림이 '필수'(웹 설정 기본)면 가림이 확인되지 않은 사진은 시안에서 빠집니다. 낙찰가 · 시작가 원값 · 평가점은 시안에 들어가지 않습니다.";
@@ -132,6 +144,13 @@ export const CONFIRM_PUBLIC_REQUIRED = "공개 사이트 교체 · 자동 게시
 /** A customer's page whose draft holds no photo cannot be sent (messages/gates.ts PAGE_NO_PHOTOS): not approved either. */
 export const NO_PHOTOS_REFUSED =
   "사진이 한 장도 없는 고객 사진 페이지는 승인하지 않습니다 — 고객에게 보낼 수 없습니다. 화면의 [사진 페이지 요청] 사진 정보에서 페이지에 들어갈 사진이 있는 차량으로 다시 요청하세요";
+/**
+ * A customer page of STUDIO 0.3.0 (draft.ready audience "customer", kit 0.12.4): its own address on the customer-pages
+ * site, nothing posted, the public site untouched; the approver checks plates and VIN labels on the preview (masking
+ * optional, owner 2026-10-19), and the page goes at the deal's end + keep days (or at STUDIO's own expiry before that).
+ */
+export const CUSTOMER_PAGE_NOTE =
+  "고객 1:1 사진 페이지입니다(STUDIO 0.3.0) — 승인하면 고객 페이지 사이트의 이 고객 전용 주소(…/p/<번호>/) 하나에 배포되고, 공개 홍보 사이트와 다른 고객의 페이지는 바뀌지 않으며 Facebook · Instagram 에 게시되지 않습니다. 미리보기 페이지에서 번호판 · VIN 라벨이 보이지 않거나 가려 있는지 확인한 뒤 체크하세요(가림은 선택 — 2026-10-19 결정). 페이지는 거래가 끝나고 정한 날 수(sudo g9crm studio pages keep)가 지나면 CRM 이 지우고, 그 전에 STUDIO 의 보관 기간이 지나면 STUDIO 가 지웁니다.";
 /** The customers a draft is for, in one line. */
 const customersText = (cs: ReadonlyArray<{ customer_id: string; name: string | null }>): string => cs.map((c) => (c.name ? `${c.name} (${c.customer_id})` : c.customer_id)).join(" · ");
 
@@ -158,7 +177,7 @@ export function renderWebDrafts(p: WebDraftsPageInput): string {
     p.drafts
       .map(
         (d) =>
-          `<tr><td class="nowrap">${esc(kst(d.created_at, p.now))}</td><td>${statusChip(d.status)}${silentLimit(d, p.now, othersInProgress(p.drafts, d.request_id, p.now)) !== null ? ' <span class="warn">STUDIO 응답 없음</span>' : ""}${stuckApproving(d, p.now) ? ' <span class="warn">승인 끝나지 않음 — 확인 필요</span>' : ""}</td><td class="nowrap">${esc(REASON_TEXT[d.reason])}</td><td>${esc(draftRefText(d.ref))}</td><td class="nowrap">${esc(countsText(d))}</td><td class="nowrap"><a href="${esc(draftHref(d.request_id))}">보기</a></td></tr>`,
+          `<tr><td class="nowrap">${esc(kst(d.created_at, p.now))}</td><td>${statusChip(d.status)}${d.removed_at ? ` <span class="muted">— 페이지 삭제됨 ${esc(kst(d.removed_at, p.now))}</span>` : ""}${silentLimit(d, p.now, othersInProgress(p.drafts, d.request_id, p.now)) !== null ? ' <span class="warn">STUDIO 응답 없음</span>' : ""}${stuckApproving(d, p.now) ? ' <span class="warn">승인 끝나지 않음 — 확인 필요</span>' : ""}</td><td class="nowrap">${esc(REASON_TEXT[d.reason])}</td><td>${esc(draftRefText(d.ref))}</td><td class="nowrap">${esc(countsText(d))}</td><td class="nowrap"><a href="${esc(draftHref(d.request_id))}">보기</a></td></tr>`,
       )
       .join("\n") || '<tr><td colspan="6" class="muted">아직 요청한 시안이 없습니다</td></tr>';
   const form = p.canRequest
@@ -199,7 +218,7 @@ ${rows}
     </tbody>
   </table></div>
   ${p.canApprove ? "" : '<p class="muted">웹 함수 주소 · CRM_WEBHOOK_SECRET 이 없어 이 화면에서 승인할 수 없습니다 (sudo g9crm cred set web).</p>'}
-  <p class="muted" data-customer-pages="${p.customerPages === true ? "on" : "off"}">${esc(p.customerPages === true ? "고객 사진 페이지: 켜짐 — 화면의 [사진 페이지 요청] 시안도 여기서 승인합니다(공개 사이트 교체 · 자동 게시 확인 체크). 끄기: sudo g9crm studio pages off" : `고객 사진 페이지: 꺼짐(기본) — ${CUSTOMER_PAGES_APPROVE_OFF}`)}</p>
+  <p class="muted" data-customer-pages="${p.customerPages === true ? "on" : "off"}">${esc(p.customerPages === true ? "고객 사진 페이지: 켜짐 — 화면의 [사진 페이지 요청] 시안도 여기서 승인합니다(STUDIO 0.3.0 의 고객 페이지: 번호판 · VIN 라벨 확인 체크, 고객 전용 주소 · 거래 종료 뒤 삭제 / 그 전 STUDIO 의 시안: 공개 사이트 교체 · 자동 게시 확인 체크). 끄기: sudo g9crm studio pages off" : `고객 사진 페이지: 꺼짐(기본) — ${CUSTOMER_PAGES_APPROVE_OFF}`)}</p>
 </section>
 ${FOOT}`;
 }
@@ -226,6 +245,8 @@ export function renderWebDraft(p: WebDraftDetailInput): string {
   const d = p.draft;
   const c = d.counts;
   const customers = p.customers ?? [];
+  // a customer page of STUDIO 0.3.0 (kit 0.12.4): its own address, the plate check instead of the public-site box
+  const page = d.audience === "customer";
   const noPhotos = customers.length > 0 && typeof c.photos === "number" && c.photos === 0;
   const pagesOff = customers.length > 0 && p.customerPages !== true;
   const expired = d.expire_time !== null && Date.parse(d.expire_time) < p.now.getTime();
@@ -254,16 +275,38 @@ export function renderWebDraft(p: WebDraftDetailInput): string {
   if (d.status === "failed") facts.push(["실패", `<span class="warn">${esc(STAGE_TEXT[d.failure_stage ?? ""] ?? d.failure_stage ?? "?")} 단계 — <code>${esc(d.failure_code ?? "?")}</code></span>`]);
   if (d.status === "superseded") facts.push(["대체됨", `<span class="warn">${esc(SUPERSEDED_TEXT)}</span>`]);
   if (d.preview_url) {
-    // a superseded draft's preview channel is gone (the web deleted it): the address without a link
-    const preview = d.status === "superseded" ? `${esc(d.preview_url)} <span class="muted">(웹이 지움)</span>` : `<a href="${esc(d.preview_url)}" target="_blank" rel="noopener noreferrer">${esc(d.preview_url)}</a>`;
-    facts.push(["미리보기", `${preview}${expired && d.status !== "superseded" ? ' <span class="warn">(기간 지남)</span>' : ""}`]);
+    // a customer page (STUDIO 0.3.0): the approver reviews the page itself on the preview channel (previewPageUrl)
+    const previewUrl = page && d.preview_page_url ? d.preview_page_url : d.preview_url;
+    // a superseded draft's preview channel is gone (the web deleted it), and so is a released customer page's (one
+    // address): the address without a link
+    const gone = d.status === "superseded" || (page && d.status === "released");
+    const preview = gone ? `${esc(previewUrl)} <span class="muted">(웹이 지움)</span>` : `<a href="${esc(previewUrl)}" target="_blank" rel="noopener noreferrer">${esc(previewUrl)}</a>`;
+    facts.push([page ? "미리보기 (고객 페이지)" : "미리보기", `${preview}${expired && !gone ? ' <span class="warn">(기간 지남)</span>' : ""}`]);
     facts.push(["미리보기 만료", `${esc(kst(d.expire_time, p.now))} KST`]);
     facts.push(["시안", `차량 ${c.vehicles ?? 0} · 사진 ${c.photos ?? 0} · 뺀 사진: 번호판 가림 미확인 ${c.photosDropped?.plateMasking ?? 0} · 없음 ${c.photosDropped?.missing ?? 0}`]);
     facts.push(["웹 시안 · 버전", `<code>${esc(d.draft_id ?? "")}</code> · <code>${esc(d.version_name ?? "")}</code> · 설정 판 ${esc(d.config_version ?? "")}`]);
   }
   if (d.approve_error) facts.push(["마지막 승인 시도", `<span class="warn"><code>${esc(d.approve_error)}</code></span>`]);
+  if (page && d.status !== "released" && d.page_url) facts.push(["고객 페이지 주소 (배포 뒤)", `<code>${esc(d.page_url)}</code>`]);
+  if (d.status === "released" && page) {
+    // kit 0.12.4: the customer page's own address, STUDIO's expiry and the CRM's removal at the deal's end
+    const addr = d.page_url ?? d.live_url ?? "";
+    facts.push([
+      "고객 페이지",
+      d.removed_at ? `${esc(addr)} <span class="warn">삭제됨 ${esc(kst(d.removed_at, p.now))} KST</span>` : `<a href="${esc(addr)}" target="_blank" rel="noopener noreferrer">${esc(addr)}</a>`,
+    ]);
+    if (d.page_expires_at) facts.push(["STUDIO 보관", `${esc(kst(d.page_expires_at, p.now))} KST 까지${Date.parse(d.page_expires_at) <= p.now.getTime() ? ' <span class="warn">(지남 — STUDIO 가 지움)</span>' : ""}`]);
+    if (!d.removed_at) {
+      facts.push([
+        "삭제 예정",
+        d.remove_at ? `${esc(kst(d.remove_at, p.now))} KST (거래 종료 + ${esc(d.remove_keep_days ?? "?")}일)` : '<span class="muted">거래가 끝나면(완료 · 취소, 진행 중인 거래 없음) 정한 날 수 뒤</span>',
+      ]);
+    }
+    const note = removalNote(d.remove_error);
+    if (note) facts.push([d.removed_at ? "삭제" : "마지막 삭제 시도", d.removed_at ? esc(note) : `<span class="warn">${esc(note)}</span>`]);
+  }
   if (d.status === "released") {
-    facts.push(["운영 페이지", `<a href="${esc(d.live_url ?? "")}" target="_blank" rel="noopener noreferrer">${esc(d.live_url ?? "")}</a>`]);
+    facts.push([page ? "배포 주소 (웹 답)" : "운영 페이지", `<a href="${esc(d.live_url ?? "")}" target="_blank" rel="noopener noreferrer">${esc(d.live_url ?? "")}</a>`]);
     facts.push(["승인", `${esc(d.approved_by ?? "")} · ${esc(kst(d.approved_at, p.now))} KST · <code>${esc(d.release_name ?? "")}</code>`]);
     facts.push(["MQ 배포 알림", d.released_sent_at ? `보냄 (${esc(kst(d.released_sent_at, p.now))} KST)` : `<span class="warn">아직 보내지 못함 — g9-crm-studio 가 다시 보냄${d.last_error ? ` · ${esc(d.last_error)}` : ""}</span>`]);
   }
@@ -278,8 +321,12 @@ export function renderWebDraft(p: WebDraftDetailInput): string {
     ? p.canApprove
       ? `<section class="card" aria-labelledby="ap-h">
   <h2 id="ap-h">승인 · 배포</h2>
-  <p class="muted">미리보기를 열어 확인한 뒤 승인하세요. 승인하면 웹이 이 버전을 그대로 운영 페이지로 배포하고, 켜 둔 채널(Facebook · Instagram, WhatsApp 은 CRM 발송 게이트로)에 자동 게시합니다.${expired ? " 미리보기 기간이 지나 웹이 거절할 것입니다 — 새 시안을 요청하세요." : ""}</p>
-  ${customers.length ? `<p class="banner err" data-customer-page>${esc(`${customersText(customers)}: ${CUSTOMER_PAGE_WARN}`)}</p>` : ""}
+  <p class="muted">${
+    page
+      ? "미리보기 페이지를 열어 확인한 뒤 승인하세요. 승인하면 웹이 이 버전을 그대로 고객 페이지 사이트의 이 고객 주소로 배포합니다(자동 게시 없음)."
+      : "미리보기를 열어 확인한 뒤 승인하세요. 승인하면 웹이 이 버전을 그대로 운영 페이지로 배포하고, 켜 둔 채널(Facebook · Instagram, WhatsApp 은 CRM 발송 게이트로)에 자동 게시합니다."
+  }${expired ? " 미리보기 기간이 지나 웹이 거절할 것입니다 — 새 시안을 요청하세요." : ""}</p>
+  ${page ? `<p class="banner ok" data-customer-page-note>${esc(customers.length ? `${customersText(customers)}: ${CUSTOMER_PAGE_NOTE}` : CUSTOMER_PAGE_NOTE)}</p>` : customers.length ? `<p class="banner err" data-customer-page>${esc(`${customersText(customers)}: ${CUSTOMER_PAGE_WARN}`)}</p>` : ""}
   ${stuck ? `<p class="banner err">${esc(STUCK_TEXT)} — 이미 배포되었으면 웹이 409 not-review 로 거절합니다.</p>` : ""}
   <p class="muted">승인키는 웹(crmApproveDraft)에서만 확인됩니다 — CRM 은 이 한 번의 요청에만 쓰고 저장 · 기록하지 않습니다. 다섯 번 연속 틀리면 웹에서 잠깁니다.</p>
   <form method="post" action="${esc(`${draftHref(d.request_id)}/approve`)}" autocomplete="off">
@@ -292,7 +339,7 @@ export function renderWebDraft(p: WebDraftDetailInput): string {
         <input name="approval_key" type="password" maxlength="200" required autocomplete="off">
       </label>
     </div>
-    ${customers.length ? `<label><input type="checkbox" name="confirm_public" value="1" required> ${esc(CONFIRM_PUBLIC_LABEL)}</label>` : ""}
+    ${page ? `<label><input type="checkbox" name="plate_checked" value="1" required data-plate-check> ${esc(PLATE_CHECK_LABEL)}</label>` : customers.length ? `<label><input type="checkbox" name="confirm_public" value="1" required> ${esc(CONFIRM_PUBLIC_LABEL)}</label>` : ""}
     <button type="submit">승인하고 배포</button>
   </form>
 </section>`
@@ -369,7 +416,8 @@ export function webDraftRoutes(
         await list(res, 404, { error: "그런 시안 요청이 없습니다" });
         return true;
       }
-      await detail(res, 200, draft, { message: DONE[url.searchParams.get("done") ?? ""] ?? null });
+      const done = url.searchParams.get("done") ?? "";
+      await detail(res, 200, draft, { message: (draft.audience === "customer" ? DONE_PAGE[done] : undefined) ?? DONE[done] ?? null });
       return true;
     }
     const a = req.method === "POST" ? APPROVE_RE.exec(path) : null;
@@ -391,7 +439,10 @@ export function webDraftRoutes(
         return true;
       }
       // a customer's 1:1 page: only while customer pages are on (STUDIO_CUSTOMER_PAGES), never without a photo (it could
-      // not be sent), and only with the public-site box checked
+      // not be sent), and only with its box checked - the plate · VIN label check for a customer page of STUDIO 0.3.0
+      // (kit 0.12.4), the public-site box for a customer's draft STUDIO built before 0.3.0 (it goes to the promo site)
+      const page = draft.audience === "customer";
+      const plateChecked = form.get("plate_checked") === "1";
       if ((await flow.drafts.linksOf(id)).length) {
         if (!flow.customerPages) {
           await detail(res, 409, draft, { error: CUSTOMER_PAGES_APPROVE_OFF, approverEmail });
@@ -401,12 +452,16 @@ export function webDraftRoutes(
           await detail(res, 409, draft, { error: NO_PHOTOS_REFUSED, approverEmail });
           return true;
         }
-        if (form.get("confirm_public") !== "1") {
+        if (!page && form.get("confirm_public") !== "1") {
           await detail(res, 400, draft, { error: CONFIRM_PUBLIC_REQUIRED, approverEmail });
           return true;
         }
       }
-      const out = await flow.approve(id, { approverEmail, approvalKey: form.get("approval_key") ?? "" });
+      if (page && !plateChecked) {
+        await detail(res, 400, draft, { error: PLATE_CHECK_REQUIRED, approverEmail });
+        return true;
+      }
+      const out = await flow.approve(id, { approverEmail, approvalKey: form.get("approval_key") ?? "", ...(page ? { plateChecked } : {}) });
       if (out.ok) {
         const done = `released${out.result.already ? "-already" : ""}${out.releasedSent ? "" : "-unsent"}`;
         send(res, 303, "", "text/plain; charset=utf-8", { Location: `${draftHref(id)}?done=${done}` });

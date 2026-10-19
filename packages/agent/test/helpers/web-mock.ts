@@ -22,6 +22,16 @@
  *                                          approver who released it: the key checked again, then 200 {..., already: true}
  *                                          with the same release, as the web answers a call whose answer was lost
  *
+ *   Kit 0.12.4 (STUDIO 0.3.0, Catalogue-STUDIO web/functions/src/drafts.ts · pages.ts): a customer draft (audience
+ *   "customer", pageId, pageUrl) - crmApproveDraft takes plateChecked (a boolean when given, else 400) and, with the
+ *   site's plateMasking "human-check" (the default), answers 409 plate-check without it; after the key, 409 busy while
+ *   busyNext > 0 (another composite release), else 200 {ok, liveUrl: pageUrl, releaseName, posts: [], audience:
+ *   "customer", expiresAt: now + retentionDays} (already: the same with already: true).
+ *   POST <prefix>/crmRemovePage           {siteId, requestId, approverEmail?, reason?}: 405, 401, 400, 404 no-draft (no
+ *                                          customer draft of the request), 200 already (removed before), 409
+ *                                          not-released, 409 busy (busyNext), 500 release-failed (removeFailNext), 200
+ *                                          {ok, removedAt} - the draft becomes removed
+ *
  * Every request must carry x-g9-signature, checked here with the contract algorithm written out independently of the
  * CRM's own code: HMAC-SHA256(secret, "<t>.<METHOD> <pathWithQuery>.<body>"), 300 s window, timingSafeEqual. Posts and
  * calls live in memory; a call is recorded without its headers - and an approval without its key (only whether it
@@ -64,7 +74,7 @@ export interface MockCall {
 export interface MockDraft {
   siteId: string;
   draftId: string;
-  status: "review" | "released" | "rejected" | "superseded";
+  status: "review" | "released" | "rejected" | "superseded" | "removed";
   /** The CRM request id the draft was registered with (checked only for superseded, as the web does). */
   requestId?: string;
   versionName: string;
@@ -74,6 +84,20 @@ export interface MockDraft {
   stale?: boolean;
   /** Who released it (the web's release record). */
   releasedBy?: string;
+  /** STUDIO 0.3.0: a customer page - its id and address, its expiry once released, when it was taken down. */
+  audience?: "customer";
+  pageId?: string;
+  pageUrl?: string;
+  pageExpiresAt?: string;
+  removedAt?: string;
+}
+
+/** One crmRemovePage call as the mock saw it. */
+export interface MockRemoval {
+  status: number;
+  signature: string;
+  fields: { siteId?: unknown; requestId?: unknown; approverEmail?: unknown; reason?: unknown };
+  error: string | null;
 }
 
 export interface MockApprover {
@@ -88,7 +112,7 @@ export interface MockApprover {
 export interface MockApproval {
   status: number;
   signature: string;
-  fields: { siteId?: unknown; draftId?: unknown; versionName?: unknown; configVersion?: unknown; approverEmail?: unknown; requestId?: unknown };
+  fields: { siteId?: unknown; draftId?: unknown; versionName?: unknown; configVersion?: unknown; approverEmail?: unknown; requestId?: unknown; plateChecked?: unknown };
   keyMatched: boolean | null;
   error: string | null;
 }
@@ -116,6 +140,14 @@ export interface WebMock {
   approvals: MockApproval[];
   addDraft(d: Partial<MockDraft> & { draftId: string }): MockDraft;
   addApprover(email: string, key: string, o?: Partial<Omit<MockApprover, "key">>): MockApprover;
+  /** Kit 0.12.4: the site's customerPages.plateMasking (default human-check) and retention days (default 15). */
+  plateMasking: "human-check" | "required" | "not-required";
+  retentionDays: number;
+  /** crmApproveDraft (a customer draft, after the key) and crmRemovePage answer 409 busy while this is above 0 (each answer counts down). */
+  busyNext: number;
+  /** crmRemovePage answers 500 release-failed while this is above 0. */
+  removeFailNext: number;
+  removals: MockRemoval[];
   results(): Array<NonNullable<MockCall["result"]>>;
   close(): Promise<void>;
 }
@@ -164,6 +196,11 @@ export async function startWebMock(opts: { secret: string; site?: string; prefix
     drafts: new Map<string, MockDraft>(),
     approvers: new Map<string, MockApprover>(),
     approvals: [] as MockApproval[],
+    plateMasking: "human-check",
+    retentionDays: 15,
+    busyNext: 0,
+    removeFailNext: 0,
+    removals: [] as MockRemoval[],
   } as WebMock;
   mock.addDraft = (d) => {
     const draft: MockDraft = { siteId: site, status: "review", versionName: `sites/g9-web-test/versions/${d.draftId}`, configVersion: 3, expireTime: "2099-01-01T00:00:00.000Z", ...d };
@@ -276,7 +313,7 @@ export async function startWebMock(opts: { secret: string; site?: string; prefix
       } catch {
         return answer(400, { ok: false, error: "bad json" });
       }
-      seen.fields = { siteId: data.siteId, draftId: data.draftId, versionName: data.versionName, configVersion: data.configVersion, approverEmail: data.approverEmail, requestId: data.requestId };
+      seen.fields = { siteId: data.siteId, draftId: data.draftId, versionName: data.versionName, configVersion: data.configVersion, approverEmail: data.approverEmail, requestId: data.requestId, plateChecked: data.plateChecked };
       const isStr = (v: unknown, max: number): v is string => typeof v === "string" && v.length > 0 && v.length <= max;
       const email = isStr(data.approverEmail, 200) ? data.approverEmail.trim().toLowerCase() : "";
       const bad = [
@@ -287,6 +324,7 @@ export async function startWebMock(opts: { secret: string; site?: string; prefix
         !/^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/.test(email) && "approverEmail",
         !isStr(data.approvalKey, 200) && "approvalKey",
         !(typeof data.requestId === "string" && /^[0-9a-f]{32}$/.test(data.requestId)) && "requestId",
+        data.plateChecked !== undefined && typeof data.plateChecked !== "boolean" && "plateChecked",
       ].filter(Boolean);
       if (bad.length) return answer(400, { ok: false, error: "bad input", fields: bad });
       const member = mock.approvers.get(email);
@@ -310,7 +348,10 @@ export async function startWebMock(opts: { secret: string; site?: string; prefix
         answer(403, { ok: false, error: "bad-key", ...(member.lockedUntil ? { lockedUntil: member.lockedUntil } : {}) });
         return true;
       };
-      const released = (d: MockDraft) => ({ ok: true, liveUrl: "https://g9-web-test.web.app", releaseName: `sites/g9-web-test/channels/live/releases/r-${d.draftId}`, posts: [{ channel: "facebook", status: "queued" }, { channel: "whatsapp", status: "handoff" }] });
+      const released = (d: MockDraft) =>
+        d.audience === "customer"
+          ? { ok: true, liveUrl: d.pageUrl, releaseName: `sites/g9-pages-test/channels/live/releases/p-${d.draftId}`, posts: [], audience: "customer", expiresAt: d.pageExpiresAt ?? "" }
+          : { ok: true, liveUrl: "https://g9-web-test.web.app", releaseName: `sites/g9-web-test/channels/live/releases/r-${d.draftId}`, posts: [{ channel: "facebook", status: "queued" }, { channel: "whatsapp", status: "handoff" }] };
       // released already for this very request by this approver: the same answer again (a call whose answer was lost)
       if (draft?.status === "released" && draft.requestId === data.requestId && draft.versionName === data.versionName && draft.configVersion === data.configVersion && draft.releasedBy === email) {
         if (lockedOrWrong()) return;
@@ -321,9 +362,17 @@ export async function startWebMock(opts: { secret: string; site?: string; prefix
       if (draft.versionName !== data.versionName || draft.configVersion !== data.configVersion) return answer(409, { ok: false, error: "version-mismatch" });
       if (draft.expireTime < new Date().toISOString()) return answer(409, { ok: false, error: "expired" });
       if (draft.stale) return answer(409, { ok: false, error: "stale" });
+      // a customer page with plates checked by a person (STUDIO 0.3.0): the approver says so, every time
+      if (draft.audience === "customer" && mock.plateMasking === "human-check" && data.plateChecked !== true) return answer(409, { ok: false, error: "plate-check" });
       if (lockedOrWrong()) return;
+      // the composite release of the customer-pages site takes one page at a time
+      if (draft.audience === "customer" && mock.busyNext > 0) {
+        mock.busyNext -= 1;
+        return answer(409, { ok: false, error: "busy" });
+      }
       draft.status = "released";
       draft.releasedBy = email;
+      if (draft.audience === "customer") draft.pageExpiresAt = new Date(Date.now() + mock.retentionDays * 86_400_000).toISOString();
       if (mock.dropAnswerNext) {
         // released, but the answer never reaches the CRM
         mock.dropAnswerNext = false;
@@ -334,6 +383,49 @@ export async function startWebMock(opts: { secret: string; site?: string; prefix
         return;
       }
       return answer(200, released(draft));
+    }
+    if (fn === "crmRemovePage") {
+      const seen: MockRemoval = { status: 0, signature: "-", fields: {}, error: null };
+      const answer = (status: number, value: Record<string, unknown>) => {
+        seen.status = status;
+        seen.error = typeof value.error === "string" ? value.error : null;
+        mock.removals.push(seen);
+        return send(status, value, { signature: seen.signature });
+      };
+      if (req.method !== "POST") return answer(405, { ok: false, error: "POST only" });
+      seen.signature = check(opts.secret, req.headers["x-g9-signature"], "POST", "crmRemovePage", body);
+      if (seen.signature !== "ok") return answer(401, { ok: false, error: seen.signature });
+      let data: Record<string, unknown>;
+      try {
+        const parsed: unknown = JSON.parse(body);
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error("not an object");
+        data = parsed as Record<string, unknown>;
+      } catch {
+        return answer(400, { ok: false, error: "bad json" });
+      }
+      seen.fields = { siteId: data.siteId, requestId: data.requestId, approverEmail: data.approverEmail, reason: data.reason };
+      const bad = [
+        data.siteId !== mock.site && "siteId",
+        !(typeof data.requestId === "string" && /^[0-9a-f]{32}$/.test(data.requestId)) && "requestId",
+        data.approverEmail !== undefined && !(typeof data.approverEmail === "string" && /^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/.test(data.approverEmail.trim())) && "approverEmail",
+        data.reason !== undefined && !(typeof data.reason === "string" && data.reason.length <= 300) && "reason",
+      ].filter(Boolean);
+      if (bad.length) return answer(400, { ok: false, error: "bad input", fields: bad });
+      const draft = [...mock.drafts.values()].find((d) => d.requestId === data.requestId);
+      if (!draft || draft.audience !== "customer") return answer(404, { ok: false, error: "no-draft" });
+      if (draft.status === "removed") return answer(200, { ok: true, removedAt: draft.removedAt ?? "", already: true });
+      if (draft.status !== "released") return answer(409, { ok: false, error: "not-released" });
+      if (mock.busyNext > 0) {
+        mock.busyNext -= 1;
+        return answer(409, { ok: false, error: "busy" });
+      }
+      if (mock.removeFailNext > 0) {
+        mock.removeFailNext -= 1;
+        return answer(500, { ok: false, error: "release-failed" });
+      }
+      draft.status = "removed";
+      draft.removedAt = new Date().toISOString();
+      return answer(200, { ok: true, removedAt: draft.removedAt });
     }
     return send(404, { ok: false, error: "no such function" }, { signature: "-" });
   });

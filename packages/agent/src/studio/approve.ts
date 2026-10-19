@@ -16,10 +16,19 @@
  * One attempt, no retry (a lost answer must not become a second key attempt or a second release), 30 s. The key is
  * verified on the web only (scrypt + lockout), never on MQ; here it lives in this call's memory only - it is not
  * stored, logged, echoed or put in an error. Errors carry the HTTP status and the web's refusal code only.
+ *
+ * Kit 0.12.4 (STUDIO 0.3.0, Catalogue-STUDIO web/README §1.2): a customer page's draft (draft.ready audience "customer")
+ * is approved with plateChecked: true - the approver ticked that the plates and VIN labels on the preview are not
+ * readable or are masked (masking optional, owner 2026-10-19); the web answers 409 plate-check without it (its
+ * customerPages.plateMasking "human-check", the default). 200 {ok, liveUrl: <the page's address>, releaseName, posts: [],
+ * audience: "customer", expiresAt} - the page goes to the customer-pages site at /p/<id>/, nothing is posted. 409 busy:
+ * another page of that site is being released (the web's composite release takes one at a time, before anything of this
+ * draft changed) - the one case sent again here: up to 3 more times, 3 s apart, then the refusal.
  */
 import { signWebRequest, WEB_SIGNATURE_HEADER } from "../web/signature.js";
 import type { Secret } from "../whatsapp/config.js";
 import { isHttpsPage, plainText, STUDIO_REQUEST_ID_RE, DRAFT_ID_RE } from "./contract.js";
+import { PAGES_BUSY_TEXT, PLATE_CHECK_REQUIRED } from "./settings.js";
 
 export const APPROVE_FUNCTION = "crmApproveDraft";
 export const APPROVE_TIMEOUT_MS = 30_000;
@@ -28,7 +37,10 @@ const MAX_RESPONSE_BYTES = 64 * 1024;
 export const APPROVER_EMAIL_RE = /^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/u;
 export const MAX_KEY_CHARS = 200;
 
-export const REFUSALS = ["not-approver", "bad-key", "locked", "not-review", "superseded", "stale", "expired", "version-mismatch"] as const;
+export const REFUSALS = ["not-approver", "bad-key", "locked", "not-review", "superseded", "stale", "expired", "version-mismatch", "plate-check", "busy"] as const;
+/** 409 busy is sent again this many times, this far apart (the web refused before anything changed). */
+export const BUSY_RETRIES = 3;
+export const BUSY_WAIT_MS = 3_000;
 export type Refusal = (typeof REFUSALS)[number];
 
 export interface ApproveRequest {
@@ -40,11 +52,17 @@ export interface ApproveRequest {
   /** The approver's key as typed - used for this one call only. */
   approvalKey: string;
   requestId: string;
+  /** A customer page's draft only (kit 0.12.4): the approver ticked the plate · VIN label check. */
+  plateChecked?: boolean;
 }
 
 export type ApproveResult =
-  /** already: released by an earlier call of this request whose answer was lost (the web answered it again). */
-  | { kind: "released"; liveUrl: string; releaseName: string; posts: Array<{ channel: string; status: string }>; already: boolean }
+  /**
+   * already: released by an earlier call of this request whose answer was lost (the web answered it again). audience
+   * "customer" (STUDIO 0.3.0): liveUrl is the customer page's own address, expiresAt STUDIO's expiry of it (null when the
+   * web gave none).
+   */
+  | { kind: "released"; liveUrl: string; releaseName: string; posts: Array<{ channel: string; status: string }>; already: boolean; audience: "customer" | null; expiresAt: string | null }
   /** 403 / 409: the web refused, with its code (and when a locked key opens again). */
   | { kind: "refused"; status: 403 | 409; error: Refusal; lockedUntil: string | null }
   /** Anything else: 0 = no answer, 400 / 401 / 405 / 500 / ... - the code when the web gave one. */
@@ -57,6 +75,9 @@ export interface ApproveClientOptions {
   timeoutMs?: number;
   /** Unix seconds for the signature (tests). */
   now?: () => number;
+  /** 409 busy: tries after the first (default BUSY_RETRIES) and the wait between them (default BUSY_WAIT_MS). */
+  busyRetries?: number;
+  busyWaitMs?: number;
 }
 
 /** Checks the screen's input before anything leaves the VM; a Korean reason or null. */
@@ -68,14 +89,45 @@ export function approveInputError(p: Pick<ApproveRequest, "approverEmail" | "app
   return null;
 }
 
-const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
+export const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
+
+/**
+ * One signed POST to a web function (`fn` is both the path and the signed resource) and its JSON answer: the status
+ * (0 = no answer) and the body when it is a JSON object of at most 64 KiB (else null). The secret signs only.
+ */
+export async function postSigned(
+  opts: { baseUrl: string; secret: Secret; fetch?: typeof fetch; timeoutMs?: number; now?: () => number },
+  fn: string,
+  body: string,
+): Promise<{ status: number; data: Record<string, unknown> | null }> {
+  const t = opts.now ? opts.now() : Math.floor(Date.now() / 1000);
+  const headers = { [WEB_SIGNATURE_HEADER]: signWebRequest(opts.secret.reveal(), "POST", fn, body, t), "Content-Type": "application/json; charset=utf-8", Accept: "application/json" };
+  let res: Response;
+  try {
+    res = await (opts.fetch ?? fetch)(`${opts.baseUrl}/${fn}`, { method: "POST", headers, body, redirect: "error", signal: AbortSignal.timeout(opts.timeoutMs ?? APPROVE_TIMEOUT_MS) });
+  } catch {
+    return { status: 0, data: null };
+  }
+  let data: Record<string, unknown> | null = null;
+  const declared = Number(res.headers.get("content-length") ?? 0);
+  if (declared > MAX_RESPONSE_BYTES) await res.body?.cancel().catch(() => {});
+  else {
+    const text = await res.text().catch(() => "");
+    if (Buffer.byteLength(text, "utf8") <= MAX_RESPONSE_BYTES) {
+      try {
+        data = obj(JSON.parse(text));
+      } catch {
+        data = null;
+      }
+    }
+  }
+  return { status: res.status, data };
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export class ApproveClient {
-  private readonly doFetch: typeof fetch;
-
-  constructor(private readonly opts: ApproveClientOptions) {
-    this.doFetch = opts.fetch ?? fetch;
-  }
+  constructor(private readonly opts: ApproveClientOptions) {}
 
   async approve(r: ApproveRequest): Promise<ApproveResult> {
     if (!STUDIO_REQUEST_ID_RE.test(r.requestId) || !DRAFT_ID_RE.test(r.draftId)) throw new RangeError("invalid request or draft id");
@@ -88,30 +140,23 @@ export class ApproveClient {
       approverEmail: r.approverEmail.trim().toLowerCase(),
       approvalKey: r.approvalKey,
       requestId: r.requestId,
+      // a customer page's draft only (kit 0.12.4); public drafts carry no plateChecked
+      ...(r.plateChecked === true ? { plateChecked: true } : {}),
     });
-    const t = this.opts.now ? this.opts.now() : Math.floor(Date.now() / 1000);
-    const headers = { [WEB_SIGNATURE_HEADER]: signWebRequest(this.opts.secret.reveal(), "POST", APPROVE_FUNCTION, body, t), "Content-Type": "application/json; charset=utf-8", Accept: "application/json" };
-    let res: Response;
-    try {
-      res = await this.doFetch(`${this.opts.baseUrl}/${APPROVE_FUNCTION}`, { method: "POST", headers, body, redirect: "error", signal: AbortSignal.timeout(this.opts.timeoutMs ?? APPROVE_TIMEOUT_MS) });
-    } catch {
-      return { kind: "error", status: 0, error: null };
+    // 409 busy (another customer page of the site being released) is the one answer sent again: nothing changed on the web
+    const retries = Math.max(0, this.opts.busyRetries ?? BUSY_RETRIES);
+    for (let attempt = 0; ; attempt++) {
+      const out = await this.once(body);
+      if (!(out.kind === "refused" && out.error === "busy") || attempt >= retries) return out;
+      await sleep(this.opts.busyWaitMs ?? BUSY_WAIT_MS);
     }
-    let data: Record<string, unknown> | null = null;
-    const declared = Number(res.headers.get("content-length") ?? 0);
-    if (declared > MAX_RESPONSE_BYTES) await res.body?.cancel().catch(() => {});
-    else {
-      const text = await res.text().catch(() => "");
-      if (Buffer.byteLength(text, "utf8") <= MAX_RESPONSE_BYTES) {
-        try {
-          data = obj(JSON.parse(text));
-        } catch {
-          data = null;
-        }
-      }
-    }
+  }
+
+  private async once(body: string): Promise<ApproveResult> {
+    const { status, data } = await postSigned(this.opts, APPROVE_FUNCTION, body);
+    if (status === 0) return { kind: "error", status: 0, error: null };
     const code = typeof data?.error === "string" ? data.error.slice(0, 40) : null;
-    if (res.status === 200) {
+    if (status === 200) {
       const liveUrl = data?.liveUrl;
       const releaseName = data?.releaseName;
       // the same shape STUDIO accepts in draft.released (an https liveUrl, a releaseName of ≤ 200 characters without white
@@ -122,13 +167,16 @@ export class ApproveClient {
         .filter((p): p is Record<string, unknown> => !!p && typeof p.channel === "string" && typeof p.status === "string")
         .slice(0, 10)
         .map((p) => ({ channel: String(p.channel).slice(0, 20), status: String(p.status).slice(0, 20) }));
-      return { kind: "released", liveUrl, releaseName, posts, already: data.already === true };
+      // STUDIO 0.3.0: a customer page - its own address (liveUrl) and STUDIO's expiry of it
+      const customer = data.audience === "customer";
+      const exp = typeof data.expiresAt === "string" && data.expiresAt.length <= 40 && !Number.isNaN(Date.parse(data.expiresAt)) ? new Date(data.expiresAt).toISOString() : null;
+      return { kind: "released", liveUrl, releaseName, posts, already: data.already === true, audience: customer ? "customer" : null, expiresAt: customer ? exp : null };
     }
-    if ((res.status === 403 || res.status === 409) && code && (REFUSALS as readonly string[]).includes(code)) {
+    if ((status === 403 || status === 409) && code && (REFUSALS as readonly string[]).includes(code)) {
       const until = typeof data?.lockedUntil === "string" && !Number.isNaN(Date.parse(data.lockedUntil)) ? new Date(data.lockedUntil).toISOString() : null;
-      return { kind: "refused", status: res.status, error: code as Refusal, lockedUntil: until };
+      return { kind: "refused", status, error: code as Refusal, lockedUntil: until };
     }
-    return { kind: "error", status: res.status, error: code && /^[a-z][a-z-]{0,39}$/u.test(code) ? code : null };
+    return { kind: "error", status, error: code && /^[a-z][a-z-]{0,39}$/u.test(code) ? code : null };
   }
 }
 
@@ -157,6 +205,10 @@ export function approveResultText(r: Exclude<ApproveResult, { kind: "released" }
         return "미리보기 기간이 지난 시안입니다 — 새 시안을 요청하세요 (409 expired)";
       case "version-mismatch":
         return "웹의 시안 버전이 CRM 에 보인 버전과 다릅니다 — 새 시안을 요청하세요 (409 version-mismatch)";
+      case "plate-check":
+        return `${PLATE_CHECK_REQUIRED} — 미리보기에서 번호판 · VIN 라벨이 보이지 않거나 가려 있는지 확인한 뒤 체크하고 다시 승인하세요 (409 plate-check)`;
+      case "busy":
+        return `${PAGES_BUSY_TEXT} (409 busy)`;
     }
   }
   if (r.status === 0) return "웹 함수에서 답이 없습니다 (시간 초과 · 연결 실패) — 배포되었을 수도 있습니다. 같은 승인자가 다시 승인하면 웹이 이미 배포했는지 알려 주고, 두 번 배포하지 않습니다";

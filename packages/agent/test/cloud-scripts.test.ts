@@ -145,10 +145,13 @@ const TG_USER_FILE = `TG_USER_API_ID=${TG_API_ID}\nTG_USER_API_HASH=${TG_API_HAS
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 // a made-up Google Drive folder ID (the ERP's day-close ledger folder)
 const FOLDER = "1AbCdEfGhIjKlMnOpQrStUvWxYz012345";
-// kit 0.12.0: the [STUDIO] line under status while customer pages are off (studio pages - the default); kit 0.12.3: the
-// installs it waits for, and the photo info step that works meanwhile
+// kit 0.12.0: the [STUDIO] line under status while customer pages are off (studio pages - the default); kit 0.12.4: the
+// installs it waits for (this kit is the CRM's part), and the photo info step and thumbnails that work meanwhile
 const PAGES_OFF_LINE =
-  "  고객 사진 페이지 꺼짐 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 · CRM 다음 키트 설치 전에는 공개 홍보 사이트를 덮어쓰고 자동 게시됨: 화면의 [사진 페이지 요청]은 사진 정보 확인까지만(요청은 VM 이 거절), 관리 화면에서 고객 시안은 승인 안 함 (설치 뒤 sudo g9crm studio pages on)";
+  "  고객 사진 페이지 꺼짐 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 v7.12.18 설치 전에는 공개 홍보 사이트를 덮어쓰고 자동 게시됨: 화면의 [사진 페이지 요청]은 사진 정보 · 썸네일까지만(요청은 VM 이 거절), 관리 화면에서 고객 시안은 승인 안 함 (설치 뒤 sudo g9crm studio pages on)";
+// kit 0.12.4: and while they are on, what a customer page is now (its own address, the plate check, the deal-end removal)
+const PAGES_ON_LINE = (days: number) =>
+  `  고객 페이지: 고객 전용 주소(…/p/<번호>/) · 승인 때 번호판 · VIN 라벨 확인 · 거래 종료 + ${days}일 뒤 삭제 (sudo g9crm studio pages keep <일수>)`;
 
 // ------------------------------------------------------------------ syntax
 
@@ -551,7 +554,9 @@ describe("systemd units", () => {
       "-/srv/g9-crm/.creds/web.env",
     ]);
     expect(values(unit("g9-crm-web-posts.service"), "EnvironmentFile")).toEqual(["/etc/g9-crm/crm.env", "-/srv/g9-crm/.creds/db.env", "-/srv/g9-crm/.creds/web.env"]);
-    expect(values(unit("g9-crm-studio.service"), "EnvironmentFile")).toEqual(["/etc/g9-crm/crm.env", "-/srv/g9-crm/.creds/db.env", "-/srv/g9-crm/.creds/mq.env"]);
+    // kit 0.12.4: the studio service takes customer pages down at the deal's end (crmRemovePage: web.env) after the keep
+    // days (studio-pages.env STUDIO_PAGE_KEEP_DAYS)
+    expect(values(unit("g9-crm-studio.service"), "EnvironmentFile")).toEqual(["/etc/g9-crm/crm.env", "-/etc/g9-crm/studio-pages.env", "-/srv/g9-crm/.creds/db.env", "-/srv/g9-crm/.creds/mq.env", "-/srv/g9-crm/.creds/web.env"]);
   });
 
   it("every unit has the hardening block and reads neither the old wa.env nor a token file it does not need; each webhook and the company account have their own uid", () => {
@@ -599,8 +604,11 @@ describe("systemd units", () => {
       expect([f, /\btg-user\.env\b/u.test(u)]).toEqual([f, f === "g9-crm-tg-user.service"]);
       expect([f, files.includes("erp.env")]).toEqual([f, f === "g9-crm-sync.service"]);
       expect([f, files.includes("tg-send.env")]).toEqual([f, ["g9-crm-sync.service", "g9-crm-admin.service", "g9-crm-tg-user.service"].includes(f)]);
-      // the customer pages switch where requests are taken (bridge) and drafts approved (admin) - kit 0.12.0
-      expect([f, files.includes("studio-pages.env")]).toEqual([f, ["g9-crm-sync.service", "g9-crm-admin.service"].includes(f)]);
+      // the customer pages switch where requests are taken (bridge) and drafts approved (admin) - kit 0.12.0; the keep
+      // days where pages are taken down (studio) - kit 0.12.4
+      expect([f, files.includes("studio-pages.env")]).toEqual([f, ["g9-crm-sync.service", "g9-crm-admin.service", "g9-crm-studio.service"].includes(f)]);
+      // the web functions secret where drafts are approved (admin), posts handed on (web-posts) and pages taken down (studio)
+      expect([f, files.includes("web.env")]).toEqual([f, ["g9-crm-admin.service", "g9-crm-web-posts.service", "g9-crm-studio.service"].includes(f)]);
     }
   });
 
@@ -3546,70 +3554,117 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
     }
   });
 
-  it("kit 0.12.0 studio pages [on|off]: off by default; on shows what to check (kit 0.12.3: the installs it waits for) and takes only a typed yes; studio-pages.env (0644) written next to it, the bridge and the admin screen restarted; off writes false; sync loads the file; anything else refused before anything changes", () => {
+  it("kit 0.12.0 studio pages [on|off]: off by default; on shows what it does and what to check (kit 0.12.4: the installs it waits for, the plate check, the page address, the deal-end removal) and takes only a typed yes; studio-pages.env (0644) written next to it, the bridge, the admin screen and the studio service restarted; off writes false; sync loads the file; anything else refused before anything changes", () => {
     const vm = fakeVm();
     try {
       const file = join(vm.etc, "studio-pages.env");
       const body = () => readFileSync(file, "utf8").split("\n").filter((l) => !l.startsWith("#"));
-      const restarted = "다시 시작: g9-crm-sync\n다시 시작: g9-crm-admin\n";
-      const restarts = ["g9-crm-sync", "g9-crm-admin"].flatMap((u) => [`is-enabled --quiet ${u}`, `restart ${u}`]);
+      const restarted = "다시 시작: g9-crm-sync\n다시 시작: g9-crm-admin\n다시 시작: g9-crm-studio\n";
+      const restarts = ["g9-crm-sync", "g9-crm-admin", "g9-crm-studio"].flatMap((u) => [`is-enabled --quiet ${u}`, `restart ${u}`]);
       // no file: off, and what that means
       const shown = vm.g9crm("studio pages");
       expect([shown.code, shown.stderr]).toEqual([0, ""]);
       expect(shown.stdout).toBe(
         `고객 사진 페이지: 꺼짐 (STUDIO_CUSTOMER_PAGES=false — ${file})\n` +
-          "꺼져 있으면 화면의 [사진 페이지 요청]은 사진 정보 확인까지만 되고 요청은 VM 이 거절하며, 관리 화면 '웹 시안'에서 고객에게 요청된 시안은 승인하지 않습니다 — 켜기: sudo g9crm studio pages on (STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 · CRM 다음 키트 설치 뒤)\n",
+          "고객 페이지 삭제: 거래 종료 + 15일 — 바꾸기: sudo g9crm studio pages keep <1~365>\n" +
+          "꺼져 있으면 화면의 [사진 페이지 요청]은 사진 정보 · 썸네일까지만 되고 요청은 VM 이 거절하며, 관리 화면 '웹 시안'에서 고객에게 요청된 시안은 승인하지 않습니다 — 켜기: sudo g9crm studio pages on (STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 v7.12.18 설치 뒤)\n",
       );
-      // on: what must be installed first and what turning it on before that does; anything but yes changes nothing
+      // on: what must be installed first, what turning it on before that does, and what a customer page is from then on
       for (const input of ["\n", "y\n", "YES\n", ""]) {
         const r = vm.g9crm("studio pages on", input);
         expect([JSON.stringify(input), r.code]).toEqual([JSON.stringify(input), 2]);
         for (const s of [
-          "먼저 설치되어 있어야 하는 것: STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 새 판 · CRM 다음 키트(2026-10-19 결정)",
-          "1. 그 전에 켜면 고객 페이지가 공개 홍보 사이트(g9-promo)에 배포됩니다 — 승인하면 공개 홍보 사이트의 재고 부분이 그 고객의 차량으로 바뀝니다",
-          "2. 그 전에는 승인하면 웹 설정에서 켜 둔 채널(Facebook · Instagram)에 바로 자동 게시됩니다",
-          "3. 그 전에는 사진 페이지 주소가 모두 사이트 첫 주소 하나입니다 — 새 배포가 앞서 고객에게 보낸 링크의 내용을 바꾸고",
-          "4. 사진: 설치 뒤에는 경매장 사진(K Car · 오토벨 · KOLON — 수집기에서 [사진 추출]한 차량)과 G9 가 찍은 사진이 들어갑니다",
-          "5. CRM 다음 키트: 승인할 때 번호판 · VIN 라벨 확인(가림은 선택 — 2026-10-19 결정) · 거래 종료 뒤 페이지 삭제(+15일) — 이 키트(0.12.3)에는 아직 없고, STUDIO 0.3.0 은 번호판 확인이 없는 고객 시안 승인을 거절합니다",
-          "넷이 설치되었거나 그 전의 한계를 알고 쓰려면 yes 를 입력하세요",
+          "먼저 설치되어 있어야 하는 것: STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 v7.12.18 (2026-10-19 결정 — 이 키트 0.12.4 가 CRM 몫)",
+          "1. 그 전에 켜면 고객 페이지가 공개 홍보 사이트(g9-promo)에 배포됩니다 — 승인하면 공개 홍보 사이트의 재고 부분이 그 고객의 차량으로 바뀌고, 웹 설정에서 켜 둔 채널(Facebook · Instagram)에 바로 자동 게시됩니다",
+          "2. 주소: 설치 뒤에는 고객마다 고객 페이지 사이트의 전용 주소(…/p/<번호>/) 하나에 배포되고 자동 게시되지 않습니다",
+          "3. 사진: 경매장 사진(K Car · 오토벨 · KOLON)과 G9 가 찍은 사진 — 화면의 썸네일에서 고른 사진",
+          "4. 승인: 관리 화면 '웹 시안'에서 미리보기 페이지의 번호판 · VIN 라벨을 확인하고 체크해야 배포됩니다(가림은 선택 — 2026-10-19 결정)",
+          "5. 삭제: 그 고객의 마지막 거래가 완료 · 취소되고 진행 중인 거래가 없으면 15일 뒤 CRM 이 페이지를 지웁니다(sudo g9crm studio pages keep <일수>)",
+          "셋이 설치되었으면 yes 를 입력하세요 (그 전에 켜면 1 처럼 됩니다)",
           "그만뒀습니다 — 바꾼 것 없음 (고객 사진 페이지 꺼짐)",
         ]) expect(r.stdout).toContain(s);
-        expect(r.stdout).not.toContain("경매장 사진(K Car · 오토벨)이 없습니다");
+        for (const s of ["CRM 다음 키트", "수집기 새 판", "경매장 사진(K Car · 오토벨)이 없습니다"]) expect(r.stdout).not.toContain(s);
         expect(existsSync(file)).toBe(false);
       }
       expect(vm.systemctl()).toEqual([]);
       const on = vm.g9crm("studio pages on", "yes\n");
       expect([on.code, on.stderr]).toEqual([0, ""]);
-      expect(on.stdout).toContain(`고객 사진 페이지를 켰습니다(STUDIO_CUSTOMER_PAGES=true) — 화면의 [사진 페이지 요청] · 관리 화면 '웹 시안'의 고객 시안 승인(공개 사이트 교체 · 자동 게시 확인 체크)\n${restarted}`);
+      expect(on.stdout).toContain(`고객 사진 페이지를 켰습니다(STUDIO_CUSTOMER_PAGES=true) — 화면의 [사진 페이지 요청] · 관리 화면 '웹 시안'의 고객 시안 승인(번호판 · VIN 라벨 확인 체크) · 거래 종료 + 15일 뒤 삭제\n${restarted}`);
       expect(body()).toEqual(["STUDIO_CUSTOMER_PAGES=true", ""]);
       expect([mode(file), statSync(file).uid]).toEqual([0o644, 0]);
       expect(readdirSync(vm.etc).filter((f) => f.startsWith("studio-pages"))).toEqual(["studio-pages.env"]);
       expect(vm.systemctl()).toEqual(restarts);
-      expect(vm.g9crm("studio pages").stdout).toBe(`고객 사진 페이지: 켜짐 (STUDIO_CUSTOMER_PAGES=true — ${file})\n끄기: sudo g9crm studio pages off\n`);
+      expect(vm.g9crm("studio pages").stdout).toBe(`고객 사진 페이지: 켜짐 (STUDIO_CUSTOMER_PAGES=true — ${file})\n고객 페이지 삭제: 거래 종료 + 15일 — 바꾸기: sudo g9crm studio pages keep <1~365>\n끄기: sudo g9crm studio pages off\n`);
       // sync (one bridge pass) loads it as the service does
       vm.setMode("lines");
       expect(vm.g9crm("sync").code).toBe(0);
       expect(vm.envNames()).toContain("STUDIO_CUSTOMER_PAGES");
-      // off: no question, false written, the two restarted
+      // off: no question, false written, the three restarted
       const off = vm.g9crm("studio pages off");
       expect([off.code, off.stderr]).toEqual([0, ""]);
       expect(off.stdout).toBe(
-        "고객 사진 페이지를 껐습니다(STUDIO_CUSTOMER_PAGES=false) — 화면의 [사진 페이지 요청]은 사진 정보 확인까지만 되고 요청은 VM 이 거절하며, 관리 화면 '웹 시안'에서 고객에게 요청된 시안은 승인하지 않습니다. 이미 배포한 페이지의 링크(T11)는 지금처럼 검사를 거쳐 보낼 수 있습니다\n" +
+        "고객 사진 페이지를 껐습니다(STUDIO_CUSTOMER_PAGES=false) — 화면의 [사진 페이지 요청]은 사진 정보 · 썸네일까지만 되고 요청은 VM 이 거절하며, 관리 화면 '웹 시안'에서 고객에게 요청된 시안은 승인하지 않습니다. 이미 배포한 페이지의 링크(T11)는 지금처럼 검사를 거쳐 보낼 수 있고, 거래가 끝난 페이지는 그대로 지웁니다\n" +
           restarted,
       );
       expect(body()).toEqual(["STUDIO_CUSTOMER_PAGES=false", ""]);
       expect(vm.systemctl()).toEqual([...restarts, ...restarts]);
       // nothing else: usage, nothing changed; `studio` alone is still the list, anything else after it refused
-      for (const bad of ["studio pages yes", "studio pages on now", "studio pages true"]) {
+      for (const bad of ["studio pages yes", "studio pages on now", "studio pages true", "studio pages keep 15 30"]) {
         const r = vm.g9crm(bad);
-        expect([bad, r.code, r.stdout]).toEqual([bad, 2, "sudo g9crm studio pages [on|off]   (없으면 지금 상태)\n"]);
+        expect([bad, r.code, r.stdout]).toEqual([bad, 2, "sudo g9crm studio pages [on|off] · sudo g9crm studio pages keep [<일수 1~365>]   (없으면 지금 상태)\n"]);
       }
-      expect(vm.g9crm("studio bogus")).toMatchObject({ code: 2, stdout: "sudo g9crm studio · sudo g9crm studio pages [on|off]\n" });
+      expect(vm.g9crm("studio bogus")).toMatchObject({ code: 2, stdout: "sudo g9crm studio · sudo g9crm studio pages [on|off] · sudo g9crm studio pages keep [<일수>]\n" });
       expect(body()).toEqual(["STUDIO_CUSTOMER_PAGES=false", ""]);
       expect(vm.systemctl()).toHaveLength(restarts.length * 2);
       // crm.env is not where it lives (the setup rewrites crm.env)
       expect(readFileSync(join(vm.etc, "crm.env"), "utf8")).not.toContain("STUDIO_CUSTOMER_PAGES");
       expect(vm.g9crm("--help").stdout).toContain("studio pages [on|off]");
+    } finally {
+      vm.cleanup();
+    }
+  });
+
+  it("kit 0.12.4 studio pages keep [<days>]: the days a customer page stays after the deal ends (1-365, default 15) - shown, written next to the switch (each keeps the other), the studio service and the admin screen restarted; anything else refused before anything changes", () => {
+    const vm = fakeVm();
+    try {
+      const file = join(vm.etc, "studio-pages.env");
+      const body = () => readFileSync(file, "utf8").split("\n").filter((l) => !l.startsWith("#"));
+      const restarts = ["g9-crm-studio", "g9-crm-admin"].flatMap((u) => [`is-enabled --quiet ${u}`, `restart ${u}`]);
+      const shown = vm.g9crm("studio pages keep");
+      expect([shown.code, shown.stderr]).toEqual([0, ""]);
+      expect(shown.stdout).toBe(
+        `고객 페이지 삭제: 거래 종료 + 15일 (STUDIO_PAGE_KEEP_DAYS=없음 — 기본 15 — ${file})\n` +
+          "바꾸기: sudo g9crm studio pages keep <1~365> — 그 고객의 마지막 거래가 완료 · 취소되고 진행 중인 거래가 없을 때부터 셈 (STUDIO 의 보관 기간이 먼저 지나면 STUDIO 가 지움)\n",
+      );
+      for (const bad of ["0", "366", "-1", "abc", "1.5", "15d", "1000", ""]) {
+        const r = vm.g9crm(`studio pages keep ${bad}`.trim() + (bad === "" ? " ''" : ""));
+        expect([bad, r.code]).toEqual([bad, 2]);
+        expect(existsSync(file)).toBe(false);
+      }
+      expect(vm.g9crm("studio pages keep 0").stdout).toBe("보관 일수는 1~365 사이의 숫자입니다 — 예: sudo g9crm studio pages keep 15\n");
+      expect(vm.systemctl()).toEqual([]);
+      // set: the switch stays as it is (off when there is no file)
+      const set = vm.g9crm("studio pages keep 030");
+      expect([set.code, set.stderr]).toEqual([0, ""]);
+      expect(set.stdout).toBe("고객 페이지 삭제를 거래 종료 + 30일로 했습니다(STUDIO_PAGE_KEEP_DAYS=30) — 이미 정해진 삭제 예정일도 g9-crm-studio 가 다음 확인 때(5분 안) 다시 셈\n다시 시작: g9-crm-studio\n다시 시작: g9-crm-admin\n");
+      expect(body()).toEqual(["STUDIO_CUSTOMER_PAGES=false", "STUDIO_PAGE_KEEP_DAYS=30", ""]);
+      expect([mode(file), statSync(file).uid]).toEqual([0o644, 0]);
+      expect(vm.systemctl()).toEqual(restarts);
+      expect(vm.g9crm("studio pages keep").stdout).toContain("고객 페이지 삭제: 거래 종료 + 30일 (STUDIO_PAGE_KEEP_DAYS=30 — ");
+      expect(vm.g9crm("studio pages").stdout).toContain("고객 페이지 삭제: 거래 종료 + 30일 — 바꾸기: sudo g9crm studio pages keep <1~365>\n");
+      // on and off keep the days; keep keeps the switch
+      expect(vm.g9crm("studio pages on", "yes\n").stdout).toContain("· 거래 종료 + 30일 뒤 삭제\n");
+      expect(body()).toEqual(["STUDIO_CUSTOMER_PAGES=true", "STUDIO_PAGE_KEEP_DAYS=30", ""]);
+      expect(vm.g9crm("studio pages keep 7").code).toBe(0);
+      expect(body()).toEqual(["STUDIO_CUSTOMER_PAGES=true", "STUDIO_PAGE_KEEP_DAYS=7", ""]);
+      expect(vm.g9crm("studio pages off").code).toBe(0);
+      expect(body()).toEqual(["STUDIO_CUSTOMER_PAGES=false", "STUDIO_PAGE_KEEP_DAYS=7", ""]);
+      // a value written by hand that the CRM would not take: shown as such, 15 used, dropped by the next write
+      writeFileSync(file, "STUDIO_CUSTOMER_PAGES=true\nSTUDIO_PAGE_KEEP_DAYS=999\n");
+      expect(vm.g9crm("studio pages keep").stdout).toContain("고객 페이지 삭제: 거래 종료 + 15일 (STUDIO_PAGE_KEEP_DAYS=999 — ");
+      expect(vm.g9crm("studio pages off").code).toBe(0);
+      expect(body()).toEqual(["STUDIO_CUSTOMER_PAGES=false", "STUDIO_PAGE_KEEP_DAYS=999", ""]);
+      expect(vm.g9crm("--help").stdout).toContain("studio pages keep [<일수>]");
     } finally {
       vm.cleanup();
     }
@@ -3882,6 +3937,9 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       const pagesOn = lines();
       expect(pagesOn).toContain("· 보냄 2 · 고객 사진 페이지 켜짐\n");
       expect(pagesOn).not.toContain(PAGES_OFF_LINE);
+      expect(pagesOn).toContain(`${PAGES_ON_LINE(15)}\n`);
+      writeFileSync(join(vm.etc, "studio-pages.env"), "STUDIO_CUSTOMER_PAGES=true\nSTUDIO_PAGE_KEEP_DAYS=30\n");
+      expect(lines()).toContain(`${PAGES_ON_LINE(30)}\n`);
       writeFileSync(join(vm.etc, "studio-pages.env"), "STUDIO_CUSTOMER_PAGES=maybe\n");
       expect(lines()).toContain("· 보냄 2 · 고객 사진 페이지 꺼짐(값이 이상함 — sudo g9crm studio pages off)\n");
       rmSync(join(vm.etc, "studio-pages.env"));
@@ -3938,7 +3996,8 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       expect(set.stdout).toContain("웹 게시 인계(웹이 공개한 WhatsApp 게시 → CRM 발송 승인 대기열)는 꺼진 채입니다 — 쓸 때만 sudo g9crm web-posts on (설치를 다시 해도 그대로)\n");
       expect(readFileSync(webEnv, "utf8")).toBe(`CRM_WEB_FUNCTIONS_URL=${url}\nCRM_WEBHOOK_SECRET=${secret}\nCRM_WEB_POSTS_APPROVAL=crm\nCRM_WEB_POSTS_HANDOFF=off\n`);
       expect([mode(webEnv), statSync(webEnv).uid]).toEqual([0o600, 0]);
-      expect(vm.systemctl()).toEqual(["disable --now g9-crm-web-posts", "is-enabled --quiet g9-crm-admin", "restart g9-crm-admin"]);
+      // kit 0.12.4: and the studio service (crmRemovePage with the same address and secret)
+      expect(vm.systemctl()).toEqual(["disable --now g9-crm-web-posts", "is-enabled --quiet g9-crm-admin", "restart g9-crm-admin", "is-enabled --quiet g9-crm-studio", "restart g9-crm-studio"]);
       writeFileSync(webEnv, `${readFileSync(webEnv, "utf8")}CRM_WEB_POSTS_MAX_RECIPIENTS=200\n`);
       // web-sync refuses while the hand-off is off; web-posts shows the switch, turns it on and off, refuses anything else
       const offSync = vm.g9crm("web-sync");
@@ -3950,7 +4009,7 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       expect([onRun.code, onRun.stderr]).toEqual([0, ""]);
       expect(onRun.stdout).toBe("웹 게시 인계를 켰습니다 — g9-crm-web-posts · 승인 방식 crm · 확인: sudo g9crm web-sync (WhatsApp 발송은 꺼진 채 — 아무것도 보내지 않음)\n");
       expect(onRun.stdout).not.toContain(secret);
-      expect(vm.systemctl().slice(n)).toEqual(["enable g9-crm-web-posts", "restart g9-crm-web-posts", "is-enabled --quiet g9-crm-admin", "restart g9-crm-admin"]);
+      expect(vm.systemctl().slice(n)).toEqual(["enable g9-crm-web-posts", "restart g9-crm-web-posts", "is-enabled --quiet g9-crm-admin", "restart g9-crm-admin", "is-enabled --quiet g9-crm-studio", "restart g9-crm-studio"]);
       expect(readFileSync(webEnv, "utf8")).toBe(`CRM_WEB_FUNCTIONS_URL=${url}\nCRM_WEBHOOK_SECRET=${secret}\nCRM_WEB_POSTS_APPROVAL=crm\nCRM_WEB_POSTS_HANDOFF=on\nCRM_WEB_POSTS_MAX_RECIPIENTS=200\n`);
       expect([mode(webEnv), statSync(webEnv).uid]).toEqual([0o600, 0]);
       expect(vm.g9crm("web-posts").stdout).toBe("웹 게시 인계: 켜짐 — 승인 방식 crm (끄기: sudo g9crm web-posts off)\n");
@@ -3970,14 +4029,16 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       expect(vm.args().at(-1)).toBe("web-posts --once");
       expect(vm.envNames()).toEqual(expect.arrayContaining(["CRM_DATABASE_URL", "CRM_WEB_FUNCTIONS_URL", "CRM_WEBHOOK_SECRET"]));
       expect(vm.envNames()).not.toContain("CRM_AMQP_URL");
-      // studio: the database only; studio-sync: MQ and the database - never the web secret (approving is the admin screen's)
+      // studio: the database only; studio-sync: MQ and the database, and (kit 0.12.4) the web functions and the keep days
+      // for the deal-end removal of customer pages (crmRemovePage) - approving stays the admin screen's
       expect(vm.g9crm("studio").code).toBe(0);
       expect(vm.args().at(-1)).toBe("studio status");
       for (const k of ["CRM_WEBHOOK_SECRET", "CRM_AMQP_URL"]) expect(vm.envNames()).not.toContain(k);
+      writeFileSync(join(vm.etc, "studio-pages.env"), "STUDIO_CUSTOMER_PAGES=true\nSTUDIO_PAGE_KEEP_DAYS=20\n");
       expect(vm.g9crm("studio-sync").code).toBe(0);
       expect(vm.args().at(-1)).toBe("studio events --once");
-      expect(vm.envNames()).toContain("CRM_AMQP_URL");
-      expect(vm.envNames()).not.toContain("CRM_WEBHOOK_SECRET");
+      expect(vm.envNames()).toEqual(expect.arrayContaining(["CRM_AMQP_URL", "CRM_WEB_FUNCTIONS_URL", "CRM_WEBHOOK_SECRET", "STUDIO_PAGE_KEEP_DAYS"]));
+      rmSync(join(vm.etc, "studio-pages.env"));
       rmSync(join(vm.creds, "mq.env"));
       expect(vm.g9crm("studio-sync").code).toBe(1);
       // the logs of the two services
@@ -3986,7 +4047,7 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       // web-posts off: the service stops, the switch is written (the setup keeps it off), the approval stays
       const offRun = vm.g9crm("web-posts off");
       expect([offRun.code, offRun.stdout]).toEqual([0, "웹 게시 인계를 껐습니다 — g9-crm-web-posts 멈춤(설치를 다시 해도 꺼진 채). 관리 화면 '웹 시안'의 STUDIO 사진 페이지 승인은 그대로입니다\n"]);
-      expect(vm.systemctl().slice(-3)).toEqual(["disable --now g9-crm-web-posts", "is-enabled --quiet g9-crm-admin", "restart g9-crm-admin"]);
+      expect(vm.systemctl().slice(-5)).toEqual(["disable --now g9-crm-web-posts", "is-enabled --quiet g9-crm-admin", "restart g9-crm-admin", "is-enabled --quiet g9-crm-studio", "restart g9-crm-studio"]);
       expect(readFileSync(webEnv, "utf8")).toContain("\nCRM_WEB_POSTS_HANDOFF=off\n");
       expect(vm.g9crm("web-sync").code).toBe(2);
       expect(vm.g9crm("--help").stdout).toContain("web-posts [on|off]");
