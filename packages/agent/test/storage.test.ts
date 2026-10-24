@@ -966,6 +966,18 @@ describe("AAA marks (kit 0.12.5, 018_marks)", () => {
       [L2, false, at(74), "expired"],
       ["kcar|E1002|ANSEONG||8", false, at(74), "expired"],
     ]);
+    // a car asked for again (requested - waiting for a newer set's answer) still holding an old mark: an old, ended mark
+    // in mark.state leaves it as it is (an active one would mark it)
+    await make(R(45), "set", at(75), [{ lot_key: "kcar|E1003|ANSEONG||9", vis: null }]);
+    await db.query("UPDATE crm_marks SET mark_id = 9 WHERE inquiry_id = $1 AND lot_key = 'kcar|E1003|ANSEONG||9'", [Q2]);
+    await make(R(46), "list", at(76));
+    expect(await repo.answerState(R(46), { inquiryId: Q2, customerRef: null, error: null, vehicles: [{ lotKey: "kcar|E1003|ANSEONG||9", vis: null, markId: 9, active: false, since: at(1), until: at(5), inquiryId: Q2, customerRef: "CTG-r1" }] }, at(76), at(76))).toEqual({ outcome: "applied", updated: 0 });
+    expect((await repo.marksOf([Q2])).find((m) => m.lot_key === "kcar|E1003|ANSEONG||9")).toMatchObject({ status: "requested", active: false, ended: null, until: null });
+    // a set a newer clear superseded, a clear after which a newer set went (checked again just before a send)
+    expect(await repo.superseded({ request_id: R(45), kind: "set", inquiry_id: Q2, created_at: at(75) })).toBe(false);
+    expect(await repo.superseded({ request_id: R(32), kind: "clear", inquiry_id: Q2, created_at: at(10) })).toBe(true);
+    expect(await repo.superseded({ request_id: R(31), kind: "set", inquiry_id: Q2, created_at: at(0) })).toBe(true);
+    expect(await repo.superseded({ request_id: R(46), kind: "list", inquiry_id: Q2, created_at: at(76) })).toBe(false);
     // the newest clear the collector did: the answer's own time; an error answer or none does not count
     expect(await repo.lastClears([Q2])).toEqual(new Map());
     await make(R(40), "clear", at(80));

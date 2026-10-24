@@ -221,18 +221,33 @@ export class MarkRepository {
   }
 
   /** The broker confirmed the request. */
-  async markSent(requestId: string, at: string): Promise<void> {
-    await this.db.query("UPDATE crm_mark_requests SET sent_at = coalesce(sent_at, $2), send_error = NULL WHERE request_id = $1", [requestId, at]);
+  async markSent(requestId: string, at: string, q: Queryable = this.db): Promise<void> {
+    await q.query("UPDATE crm_mark_requests SET sent_at = coalesce(sent_at, $2), send_error = NULL WHERE request_id = $1", [requestId, at]);
   }
 
   /** The request was not confirmed: why (Korean, no secret). */
-  async markSendError(requestId: string, error: string): Promise<void> {
-    await this.db.query("UPDATE crm_mark_requests SET send_error = left($2, 200) WHERE request_id = $1", [requestId, error]);
+  async markSendError(requestId: string, error: string, q: Queryable = this.db): Promise<void> {
+    await q.query("UPDATE crm_mark_requests SET send_error = left($2, 200) WHERE request_id = $1", [requestId, error]);
   }
 
   /** The request went again (no answer, or an internal one): the time of the latest. */
-  async markResent(requestId: string, at: string): Promise<void> {
-    await this.db.query("UPDATE crm_mark_requests SET resent_at = $2 WHERE request_id = $1", [requestId, at]);
+  async markResent(requestId: string, at: string, q: Queryable = this.db): Promise<void> {
+    await q.query("UPDATE crm_mark_requests SET resent_at = $2 WHERE request_id = $1", [requestId, at]);
+  }
+
+  /**
+   * A newer request of the inquiry came first (checked under the inquiry's lock, just before a send): for a set, a clear
+   * made after it; for a clear, a set made after it that went. A list never.
+   */
+  async superseded(row: Pick<MarkRequestRow, "request_id" | "kind" | "inquiry_id" | "created_at">, q: Queryable = this.db): Promise<boolean> {
+    if (row.kind === "list") return false;
+    const { rows } = await q.query(
+      row.kind === "set"
+        ? "SELECT 1 FROM crm_mark_requests WHERE inquiry_id = $1 AND kind = 'clear' AND created_at > $2 LIMIT 1"
+        : "SELECT 1 FROM crm_mark_requests WHERE inquiry_id = $1 AND kind = 'set' AND created_at > $2 AND sent_at IS NOT NULL LIMIT 1",
+      [row.inquiry_id, row.created_at],
+    );
+    return rows.length > 0;
   }
 
   /**
@@ -290,8 +305,8 @@ export class MarkRepository {
    * mark.state of a list request, under a row lock: each mark of the inquiry goes to the car row of its lot and every
    * row holding its mark id (a car asked for on two lots the collector marked once) - each row once, the newest mark
    * first (the collector lists active first and newest first): active, mark id, since, until; a car the collector
-   * tracks is marked, one it stopped tracking without a reason the CRM knows is expired. Cars the CRM does not hold are
-   * left out. The first answer and any newer one are applied (a list is always current); an older or the same one is a
+   * tracks is marked, one it stopped tracking without a reason the CRM knows is expired - but a car asked for again
+   * (requested, waiting for a newer set's answer) is not ended by an old mark. Cars the CRM does not hold are left out. The first answer and any newer one are applied (a list is always current); an older or the same one is a
    * duplicate. Returns how many cars it updated.
    */
   async answerState(requestId: string, state: MarkState, at: string, receivedAt: string): Promise<{ outcome: MarkAnswerOutcome; updated: number }> {
@@ -313,15 +328,15 @@ export class MarkRepository {
           for (const { lot_key: key } of hit.rows) {
             if (done.has(key)) continue;
             done.add(key);
-            await tx.query(
+            const r = await tx.query(
               `UPDATE crm_marks SET active = $3, mark_id = $4, since = $5, until = $6,
                       status = CASE WHEN $3 AND status NOT IN ('marked', 'already') THEN 'marked' ELSE status END,
                       ended = CASE WHEN $3 THEN NULL WHEN ended IS NULL AND $6::timestamptz IS NOT NULL THEN 'expired' ELSE ended END,
                       updated_at = $7
-                WHERE inquiry_id = $1 AND lot_key = $2`,
+                WHERE inquiry_id = $1 AND lot_key = $2 AND ($3 OR NOT (status = 'requested' AND ended IS NULL AND NOT active)) RETURNING lot_key`,
               [row.inquiry_id, key, v.active, v.markId, v.since, v.until, receivedAt],
             );
-            updated += 1;
+            updated += r.rows.length;
           }
         }
       }
@@ -373,11 +388,11 @@ export class MarkRepository {
     return rows.map(toRequest);
   }
 
-  /** The inquiry's clears not confirmed by the broker, made before `before`, oldest first (a set sends them first). */
+  /** The inquiry's clears not confirmed by the broker, made before `before`, oldest first (a set sends them first) - not one after which a newer set went. */
   async unsentClears(inquiryId: string, before: string): Promise<MarkRequestRow[]> {
     const { rows } = await this.db.query<RawRequest>(
       `SELECT ${REQUEST_COLUMNS} FROM crm_mark_requests r
-        WHERE r.inquiry_id = $1 AND r.kind = 'clear' AND r.sent_at IS NULL AND r.error IS NULL AND r.created_at < $2
+        WHERE r.inquiry_id = $1 AND r.kind = 'clear' AND r.sent_at IS NULL AND r.error IS NULL AND r.created_at < $2 AND ${NOT_SET_SINCE}
         ORDER BY r.created_at, r.request_id`,
       [inquiryId, before],
     );

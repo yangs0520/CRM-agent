@@ -24,11 +24,12 @@ import { CRM_STUDIO_DLQ, CRM_STUDIO_QUEUE, newStudioMessageId, parseCrmInbound, 
 
 export const PUBLISH_TIMEOUT_MS = 10_000;
 /**
- * A handler that throws is tried again after these waits before its message is dead-lettered (about 9 minutes in all -
+ * A handler that throws is tried again after these waits before its message is dead-lettered (about 7 minutes in all -
  * a database restart outlasts 21 s, and the collector sends a track.event once: crm.studio.dlq is never read again).
- * The message keeps its prefetch slot meanwhile; the others go on.
+ * Deliveries are handled one by one, so the others wait meanwhile: the prefetched four failing in a row (about 27
+ * minutes) stay under RabbitMQ's 30-minute consumer timeout.
  */
-export const HANDLER_RETRY_DELAYS_MS: readonly number[] = [1_000, 5_000, 15_000, 30_000, 60_000, 120_000, 300_000];
+export const HANDLER_RETRY_DELAYS_MS: readonly number[] = [1_000, 5_000, 15_000, 30_000, 60_000, 120_000, 180_000];
 
 export interface StudioMqStatus {
   state: MqState;

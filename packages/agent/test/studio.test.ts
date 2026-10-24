@@ -52,7 +52,7 @@ import {
   type StudioType,
 } from "../src/studio/contract.js";
 import { DraftInputError, WebDraftFlow } from "../src/studio/flow.js";
-import { MARK_NO_LOTS, MarkInputError, markRequestId, MARKS_OFF_TEXT } from "../src/studio/marks.js";
+import { MARK_NO_LOTS, MARK_SUPERSEDED, MarkInputError, markRequestId, MARKS_OFF_TEXT } from "../src/studio/marks.js";
 import { runStudioLoop, studioLine } from "../src/studio/service.js";
 import { MarkRepository } from "../src/storage/marks.js";
 import { PhotoInfoRepository } from "../src/storage/photo-info.js";
@@ -1681,6 +1681,55 @@ describe("kit 0.12.5: AAA inquiry marking and per-customer tracking (mark.* · t
       ["mark.set", markRequestId("crm-mark-set:req-0125-0033")],
     ]);
     expect(await flow.marks.resend()).toEqual({ resent: 0, errors: 0 });
+  });
+
+  it("two processes: a request listed for sending is checked again under its inquiry's lock - a clear after which another process sent a newer set, or a set a newer clear superseded, is not sent (MARK_SUPERSEDED, the pass goes on)", async () => {
+    let clock = T0;
+    const { flow, sent, logs } = standIn(() => new Date(clock));
+    const repo = flow.marks.marks;
+    const INQ4 = "Q-20261024130000-d4e5f6";
+    const INQ5 = "Q-20261024140000-e5f6a7";
+    const X = markRequestId("crm-mark-list:req-0125-0040");
+    const C1 = markRequestId("crm-mark-clear:req-0125-0041");
+    const S0 = markRequestId("crm-mark-set:req-0125-0042");
+    const S9 = markRequestId("crm-mark-set:req-0125-0043");
+    // X (a list), C1 (INQ4's clear) and S0 (INQ5's set): sent, unanswered - listed for the 30-minute resend
+    expect(await flow.marks.list({ requestId: X, screenRequest: "req-0125-0040", inquiryId: INQ5, customerId: CUST, by: "kim" })).toMatchObject({ sent: true });
+    clock += 1_000;
+    expect(await flow.marks.clear({ requestId: C1, source: "screen", screenRequest: "req-0125-0041", inquiryId: INQ4, customerId: CUST, by: "kim" })).toMatchObject({ sent: true });
+    clock += 1_000;
+    expect(await flow.marks.set(setInput({ requestId: S0, screenRequest: "req-0125-0042", inquiryId: INQ5 }))).toMatchObject({ sent: true });
+    clock += 31 * 60_000;
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const listed = await repo.unanswered(iso(clock - 30 * 60_000), iso(clock - 6 * 3_600_000), iso(clock - 2 * 86_400_000));
+    expect(listed.map((r) => r.request_id)).toEqual([X, C1, S0]);
+    // ... then, before the studio service sends them, the bridge (another process) sends a newer set of INQ4 and makes a
+    // newer clear of INQ5: what the pass listed is stale - the check under the lock keeps C1 and S0 back
+    const at = iso(clock);
+    await repo.createRequest({ request_id: S9, kind: "set", source: "screen", screen_request: "req-0125-0043", dispatch_id: null, inquiry_id: INQ4, customer_id: CUST, country: null, vehicles: [{ lot_key: K1, vis: "AB123456" }], requested_by: "kim", at });
+    await repo.markSent(S9, at);
+    await repo.createRequest({ request_id: markRequestId("crm-mark-clear:req-0125-0044"), kind: "clear", source: "screen", screen_request: "req-0125-0044", dispatch_id: null, inquiry_id: INQ5, customer_id: CUST, country: null, vehicles: [], requested_by: "kim", at });
+    const real = { unsent: repo.unsent.bind(repo), unanswered: repo.unanswered.bind(repo) };
+    repo.unsent = async () => [];
+    repo.unanswered = async () => listed;
+    const before = sent.length;
+    try {
+      expect(await flow.marks.resend()).toEqual({ resent: 1, errors: 0 });
+    } finally {
+      Object.assign(repo, real);
+    }
+    expect(sent.slice(before).map((x) => [x.type, x.id])).toEqual([["mark.list", X]]);
+    expect(logs.filter((l) => l.includes(" superseded "))).toEqual([
+      `studio mark.clear superseded request=${C1.slice(0, 12)} source=screen`,
+      `studio mark.set superseded request=${S0.slice(0, 12)} source=screen`,
+    ]);
+    // a request made now whose inquiry got a newer one first is refused with why (kept unsent): a set made, then a clear
+    // made by another process before the set's send
+    const S8 = markRequestId("crm-mark-set:req-0125-0045");
+    await repo.createRequest({ request_id: S8, kind: "set", source: "screen", screen_request: "req-0125-0045", dispatch_id: null, inquiry_id: INQ4, customer_id: CUST, country: null, vehicles: [{ lot_key: K1, vis: "AB123456" }], requested_by: "kim", at: iso(clock) });
+    clock += 1_000;
+    await repo.createRequest({ request_id: markRequestId("crm-mark-clear:req-0125-0046"), kind: "clear", source: "screen", screen_request: "req-0125-0046", dispatch_id: null, inquiry_id: INQ4, customer_id: CUST, country: null, vehicles: [], requested_by: "kim", at: iso(clock) });
+    expect(await flow.marks.set(setInput({ requestId: S8, screenRequest: "req-0125-0045", inquiryId: INQ4 }))).toMatchObject({ sent: false, error: MARK_SUPERSEDED, row: { sent_at: null, send_error: MARK_SUPERSEDED } });
   });
 
   it("autoMarkApproved: vehicle proposals approved after 018_marks, to the inquiry's own customer, with lots (not a screen draft, not a broadcast to another customer) are marked once - by dispatch-approval, the customer's country, VIS from crm_lots; no lot the collector takes = a request row never sent. clearEndedDeals: the inquiry is cleared once the customer's deals have all ended after its marks, again after a later deal ends, not when it was marked after the end", async () => {

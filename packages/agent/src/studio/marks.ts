@@ -16,9 +16,11 @@
  *           a collector installed late answers then (the same request id - the collector answers a set or a clear it
  *           has done with the same answer, and does one it answered internal again). A clear never goes after a
  *           newer set of its inquiry went (it would end that set's cars too): a set sends its inquiry's unsent clears
- *           first. A publish the broker refuses (an MQ VM before kit 0.12.5 - no topic permission or binding) holds
- *           the passes' sending for 10 minutes: a refused publish closes the channel, and so the connection the
- *           other flows use
+ *           first, and every send is checked again under the inquiry's lock (pg_advisory_xact_lock - the bridge in
+ *           g9-crm-sync and the studio service both send): a set a newer clear superseded or a clear after which a
+ *           newer set went is not sent (MARK_SUPERSEDED). A publish the broker refuses (an MQ VM before kit 0.12.5 -
+ *           no topic permission or binding) holds the passes' sending for 10 minutes: a refused publish closes the
+ *           channel, and so the connection the other flows use
  *
  * customerRef is the CRM customer id and inquiryId the CRM inquiry id (never names or contacts); no note goes; `by` is
  * the actor cut to 40 characters. Log lines carry the request id's first 12 hex digits, counts and codes - never an
@@ -52,6 +54,8 @@ export const MARK_ANSWER_AGAIN_MS = 6 * 60 * 60_000;
 export const MARK_RESEND_FOR_MS = 2 * 24 * 60 * 60_000;
 /** After a publish the broker refused (MQ VM before 0.12.5), the passes send nothing for this long. */
 export const MARK_HOLD_MS = 10 * 60_000;
+/** A request not sent because a newer one of its inquiry came first (a clear after a newer set, a set before a newer clear). */
+export const MARK_SUPERSEDED = "더 나중의 요청이 먼저 가서 보내지 않았습니다 (추적 끝 · 추적 시작의 차례)";
 /** The automatic passes (proposals approved, deals ended) take this many each time. */
 export const MARK_PASS_LIMIT = 20;
 /** `by` of the automatic requests. */
@@ -198,7 +202,7 @@ export class MarkFlow {
     if (row.kind === "set") {
       for (const c of await this.marks.unsentClears(row.inquiry_id, row.created_at)) {
         const e = await this.send(c, false);
-        if (e !== null) {
+        if (e !== null && e !== MARK_SUPERSEDED) {
           await this.marks.markSendError(row.request_id, e);
           return { row: (await this.marks.getRequest(row.request_id)) ?? row, sent: false, error: e };
         }
@@ -208,33 +212,45 @@ export class MarkFlow {
     return { row: (await this.marks.getRequest(row.request_id)) ?? row, sent: error === null, error };
   }
 
-  /** The request's message (again with `resend`); null when the broker confirmed it, else the error (kept on the row the first time). */
+  /**
+   * The request's message (again with `resend`), under the inquiry's lock - checked again there: a newer request of the
+   * inquiry that came first (another process may have sent it since this one was listed) keeps it back (MARK_SUPERSEDED).
+   * Null when the broker confirmed it, else why not (kept on the row the first time).
+   */
   private async send(row: MarkRequestRow, resend: boolean): Promise<string | null> {
-    try {
-      const at = this.now();
-      const body =
-        row.kind === "set"
-          ? markSetBody(row.request_id, { inquiryId: row.inquiry_id, customerRef: row.customer_id, country: row.country, by: by40(row.requested_by), vehicles: row.vehicles }, at)
-          : row.kind === "clear"
-            ? markClearBody(row.request_id, { inquiryId: row.inquiry_id }, at)
-            : markListBody(row.request_id, { inquiryId: row.inquiry_id }, at);
-      await this.opts.publisher!.publish(TYPE_OF[row.kind], row.request_id, body);
-      this.holdReason = null;
-      if (resend) await this.marks.markResent(row.request_id, this.now().toISOString());
-      else await this.marks.markSent(row.request_id, this.now().toISOString());
-      this.log(`studio ${TYPE_OF[row.kind]} ${resend ? "resent" : "sent"} request=${shortRequestId(row.request_id)} source=${row.source}${row.kind === "set" ? ` vehicles=${row.vehicles.length}` : ""}`);
-      return null;
-    } catch (err) {
-      const e = errText(err);
-      // the broker refused it (no topic permission or no binding - an MQ VM before 0.12.5): the passes wait 10 minutes
-      if (err instanceof MqError && (err.code === "ACCESS_REFUSED" || err.code === "NO_ROUTE")) {
-        if (this.hold === null) this.log(`studio ${TYPE_OF[row.kind]} refused request=${shortRequestId(row.request_id)} code=${err.code} hold=${MARK_HOLD_MS / 60_000}m`);
-        this.holdUntil = this.now().getTime() + MARK_HOLD_MS;
-        this.holdReason = e;
+    return this.db.transaction(async (tx) => {
+      await tx.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`crm-mark:${row.inquiry_id}`]);
+      if (await this.marks.superseded(row, tx)) {
+        if (!resend) await this.marks.markSendError(row.request_id, MARK_SUPERSEDED, tx);
+        this.log(`studio ${TYPE_OF[row.kind]} superseded request=${shortRequestId(row.request_id)} source=${row.source}`);
+        return MARK_SUPERSEDED;
       }
-      if (!resend) await this.marks.markSendError(row.request_id, e);
-      return e;
-    }
+      try {
+        const at = this.now();
+        const body =
+          row.kind === "set"
+            ? markSetBody(row.request_id, { inquiryId: row.inquiry_id, customerRef: row.customer_id, country: row.country, by: by40(row.requested_by), vehicles: row.vehicles }, at)
+            : row.kind === "clear"
+              ? markClearBody(row.request_id, { inquiryId: row.inquiry_id }, at)
+              : markListBody(row.request_id, { inquiryId: row.inquiry_id }, at);
+        await this.opts.publisher!.publish(TYPE_OF[row.kind], row.request_id, body);
+        this.holdReason = null;
+        if (resend) await this.marks.markResent(row.request_id, this.now().toISOString(), tx);
+        else await this.marks.markSent(row.request_id, this.now().toISOString(), tx);
+        this.log(`studio ${TYPE_OF[row.kind]} ${resend ? "resent" : "sent"} request=${shortRequestId(row.request_id)} source=${row.source}${row.kind === "set" ? ` vehicles=${row.vehicles.length}` : ""}`);
+        return null;
+      } catch (err) {
+        const e = errText(err);
+        // the broker refused it (no topic permission or no binding - an MQ VM before 0.12.5): the passes wait 10 minutes
+        if (err instanceof MqError && (err.code === "ACCESS_REFUSED" || err.code === "NO_ROUTE")) {
+          if (this.hold === null) this.log(`studio ${TYPE_OF[row.kind]} refused request=${shortRequestId(row.request_id)} code=${err.code} hold=${MARK_HOLD_MS / 60_000}m`);
+          this.holdUntil = this.now().getTime() + MARK_HOLD_MS;
+          this.holdReason = e;
+        }
+        if (!resend) await this.marks.markSendError(row.request_id, e, tx);
+        return e;
+      }
+    });
   }
 
   /**
@@ -276,12 +292,16 @@ export class MarkFlow {
     if (!this.opts.publisher || this.hold) return out;
     const now = this.now().getTime();
     for (const row of await this.marks.unsent(new Date(now - MARK_RESEND_MS).toISOString())) {
-      if (await this.send(row, false)) return { ...out, errors: 1 };
+      const e = await this.send(row, false);
+      if (e === MARK_SUPERSEDED) continue;
+      if (e) return { ...out, errors: 1 };
       out.resent += 1;
     }
     const iso = (ms: number) => new Date(ms).toISOString();
     for (const row of await this.marks.unanswered(iso(now - MARK_ANSWER_WAIT_MS), iso(now - MARK_ANSWER_AGAIN_MS), iso(now - MARK_RESEND_FOR_MS))) {
-      if (await this.send(row, true)) return { ...out, errors: 1 };
+      const e = await this.send(row, true);
+      if (e === MARK_SUPERSEDED) continue;
+      if (e) return { ...out, errors: 1 };
       out.resent += 1;
     }
     return out;

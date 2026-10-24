@@ -5805,6 +5805,11 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await bar.locator("[data-mark-why]").textContent()).toBe(MARK_LIVE);
       // [추적 끝] and [추적 새로 고침] of the inquiry's cars stay
       expect(await bar.locator('button[data-act="mark-clear"]').isDisabled()).toBe(false);
+      // a stored search whose cars have no VIS: nothing to tick - not a preview
+      inq.search = { ...inq.search, hits: inq.search.hits.map((x) => ({ ...x, rank: null, vis: null })) };
+      gcs.put("state/inquiries.json", st.inquiries);
+      await refreshed(page);
+      expect(await bar.locator('button[data-act="mark-set"]').getAttribute("title")).toBe(MARK_NONE);
       expect(problems).toEqual([]);
     } finally {
       await page.close();
@@ -5953,6 +5958,47 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await page.locator("aside.info h3", { hasText: "AAA 추적" }).textContent()).toBe("AAA 추적2");
       await page.click('nav button[data-tab="inquiries"]');
       expect(await page.locator('li[data-inquiry="tst-0001"] [data-mark-bar="test"]').count()).toBe(1);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.12.5 older rounds only, none to pick: a car with no row of its newest lot says why its older photos cannot be picked - not at the collector (수집기 자료에 없음), or still pending: its [썸네일 ▾] asks again (STUDIO_THUMBS of that car)", async () => {
+    const st = kit012State();
+    const offer = st.approvals.pending.find((p) => p.dispatch_id === "dsp-0001")!;
+    const first = offer.items[0]!;
+    const cars = ["SD000004", "SE000005"];
+    offer.items = cars.map((vis, i) => ({ ...first, no: i + 1, vis, house: `K Car · 1004회 · ${5101 + i}` }));
+    seed(gcs, { ...st, photo_info: photoInfoFile([], true, FIXTURE_NOW, null, THUMBS_ON), photo_picks: photoPicksFile() });
+    const { page, problems } = await open(390);
+    try {
+      await page.locator('article[data-dispatch="dsp-0001"] button[data-act="studio"]').click();
+      const dlg = photoDialog(page);
+      await expect.poll(() => kindReqs("STUDIO_PHOTOS").length, { timeout: 5000 }).toBe(1);
+      const r1 = kindReqs("STUDIO_PHOTOS")[0]!;
+      gcs.put("state/photo_info.json", photoInfoFile([photoAnswered(r1, [
+        photoVehicle("SD000004", { lots: [{ site: "kcar", photos: 0 }, { site: "kcar", photos: 2 }] }),
+        photoVehicle("SE000005", { lots: [{ site: "kcar", photos: 0 }, { site: "kcar", photos: 2 }] }),
+      ], [], { thumbs_supported: true })], true, FIXTURE_NOW, null, THUMBS_ON));
+      answer(r1);
+      await thumbBtn(dlg, "SD000004").waitFor({ timeout: 8000 });
+      await thumbBtn(dlg, "SD000004").click();
+      await expect.poll(() => kindReqs("STUDIO_THUMBS").length, { timeout: 5000 }).toBe(1);
+      const t1 = kindReqs("STUDIO_THUMBS")[0]!;
+      expect(t1.vis).toEqual(cars);
+      const sd = jobVehicle("SD000004", [{ site: "kcar", idx: [] }, { site: "kcar", idx: [1, 2] }], { states: { 1: "missing", 2: "missing" } });
+      const se = jobVehicle("SE000005", [{ site: "kcar", idx: [] }, { site: "kcar", idx: [3, 4] }], { states: { 3: "pending", 4: "pending" } });
+      gcs.put(`state/thumbs/${JOB_A}.json`, thumbJobFile(JOB_A, [sd, se]));
+      doneWith(t1, `state/thumbs/${JOB_A}.json`);
+      const why = (vis: string) => dlg.locator(`[data-thumb-why="${vis}"]`);
+      await expect.poll(() => why("SD000004").textContent(), { timeout: 10_000 }).toBe("수집기 자료에 없음");
+      // SE: still pending at the collector - its line says to ask again, and its [썸네일 ▾] does: the car alone (SD's
+      // photos are not there - nothing more to show)
+      expect(await why("SE000005").textContent()).toBe("썸네일 준비 중 — 잠시 뒤 닫고 [썸네일 ▾]를 다시 누르세요");
+      await thumbBtn(dlg, "SE000005").click();
+      await expect.poll(() => kindReqs("STUDIO_THUMBS").length, { timeout: 5000 }).toBe(2);
+      expect(kindReqs("STUDIO_THUMBS")[1]!.vis).toEqual(["SE000005"]);
       expect(problems).toEqual([]);
     } finally {
       await page.close();

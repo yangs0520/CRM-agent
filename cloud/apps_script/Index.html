@@ -909,8 +909,8 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
   var MARK_CHIP = { active: ['추적 중', 'ok'], requested: ['추적 요청 중', 'warn'], expired: ['추적 끝 — 14일 재출품 없음', ''], cleared: ['추적 끝', ''],
     unmarked: ['추적 해제', ''], unknown_lot: ['수집기에 없는 출품', 'bad'], no_identity: ['식별 불가 — VIN · 차량번호 없음', 'bad'], refused: ['거절됨', 'bad'] };
   var MARK_NONE = '추적할 차량을 고르세요 — VIS 가 있는 차만';
-  // hits of a search the VM did not store (a live MQ or norm/ dry run - they carry a rank): the VM finds a car's lot only
-  // in the inquiry's stored search, so only those get a tick
+  // hits of a search the VM did not store (a live MQ or norm/ dry run - they carry a rank): the VM finds a car's lot in the
+  // inquiry's stored search (else the car's newest stored lot - not the one shown), so only the stored hits get a tick
   var MARK_LIVE = '추적은 저장된 검색 결과에서만 — 이 결과는 미리 보기입니다 (문의가 검색되면 그 결과로)';
   var MARK_TEST = '문의 시험은 추적할 수 없습니다';
   // marks.json available false without the VM's own words (off)
@@ -3456,7 +3456,8 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
     var off = marksWhy(), start = h('button', { type: 'button', class: 'btn small primary', 'data-act': 'mark-set' });
     var why = h('div', { class: 'mark-why', 'data-mark-why': '' });
     function paint() {
-      var t = mk.test ? [] : markTicked(mk, hits), no = mk.test ? MARK_TEST : off || (t.length ? '' : hits.some(markable) ? MARK_NONE : MARK_LIVE);
+      var live = !hits.some(markable) && hits.some(function (x) { return x && typeof x === 'object' && x.rank != null; });
+      var t = mk.test ? [] : markTicked(mk, hits), no = mk.test ? MARK_TEST : off || (t.length ? '' : live ? MARK_LIVE : MARK_NONE);
       start.textContent = 'AAA 추적 시작 (' + t.length + '대)';
       start.disabled = !!no || (!mk.test && busy(mk.key));
       if (no) start.setAttribute('title', no); else start.removeAttribute('title');
@@ -4062,17 +4063,19 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
   function carRetry(b) {
     var J = b.job;
     if (!J || b.pick.idx.length) return false;
+    // the newest lot's photos - none of it at all: the older lots' (kit 0.12.5 - their photos can be picked)
+    var lot = lotOne(b).length ? lotOne(b) : arr(b.v && b.v.photos);
     // of a job that never ended, only a car with no row or with nothing of its newest lot to show and some of it still to
     // come (queued) or pending · failed · cap - a newest lot past its keeping, not there or empty just opens (review G1)
     if (lateOpen(J)) {
       if (!arr(b.v && b.v.photos).length) return true;
-      var t = lotOne(b).map(function (x) { return x.state; });
+      var t = lot.map(function (x) { return x.state; });
       return t.indexOf('ok') < 0 && t.some(function (x) { return x === 'queued' || x === 'pending' || x === 'failed' || x === 'cap'; });
     }
     if (thumbRetry(J)) return true;
     if (!J.file || J.file.state !== 'done') return false;
     if (!arr(b.v && b.v.photos).length) return true;
-    var s = lotOne(b).map(function (x) { return x.state; });
+    var s = lot.map(function (x) { return x.state; });
     return s.indexOf('ok') < 0 && s.indexOf('queued') < 0 && s.some(function (x) { return x === 'pending' || x === 'failed' || x === 'cap'; });
   }
   /*
@@ -4436,7 +4439,8 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
       if (f.state !== 'done') return '';
       var o = arr(v.photos).filter(function (x) { return x && typeof x === 'object' && x.lot_no !== 1; }).map(function (x) { return str(x.state); });
       if (o.indexOf('ok') >= 0 || o.indexOf('queued') >= 0) return THUMB_OLD_ONLY;
-      why = o.indexOf('pending') >= 0 ? THUMB_PENDING : o.indexOf('failed') >= 0 ? THUMB_FAILED : o.indexOf('cap') >= 0 ? THUMB_CAP : THUMB_OLD_GONE;
+      why = o.indexOf('pending') >= 0 ? THUMB_PENDING : o.indexOf('failed') >= 0 ? THUMB_FAILED : o.indexOf('cap') >= 0 ? THUMB_CAP
+        : o.every(function (x) { return x === 'missing'; }) ? PHOTO_MISSING : THUMB_OLD_GONE;
     } else {
       if (s.indexOf('ok') >= 0 || s.indexOf('queued') >= 0) return '';
       why = s.indexOf('pending') >= 0 ? THUMB_PENDING : s.indexOf('failed') >= 0 ? THUMB_FAILED : s.indexOf('cap') >= 0 ? THUMB_CAP : '';
