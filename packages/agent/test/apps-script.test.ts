@@ -5150,11 +5150,11 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
     }
   });
 
-  it("kit 0.12.4 review G1: a job the VM holds but has not planned a car of says '썸네일 준비 중 (n초)'; one the screen stops reading after 5 minutes before it ended says '썸네일 답이 없습니다' - whatever its rows - and its car is asked again from its own button (closed first)", async () => {
+  it("kit 0.12.4 review G1: a job the VM holds but has not planned a car of says '썸네일 준비 중 (n초)'; the screen reads a job the VM holds past 5 minutes (every 15 s) up to the VM's own 30 - then '썸네일 답이 없습니다' on a car with nothing to show, asked again from its own button with the cars of that job that would be too; a car of it with photos just opens", async () => {
     const st = kit012State();
     const offer = st.approvals.pending.find((p) => p.dispatch_id === "dsp-0001")!;
     const first = offer.items[0]!;
-    const cars = ["RM000007", "RN000008"];
+    const cars = ["RM000007", "RN000008", "RP000009"];
     offer.items = cars.map((vis, i) => ({ ...first, no: i + 1, vis, house: `K Car · 1004회 · ${6001 + i}` }));
     seed(gcs, { ...st, photo_info: photoInfoFile([], true, FIXTURE_NOW, null, THUMBS_ON), photo_picks: photoPicksFile() });
     const { page, problems } = await open(390);
@@ -5169,25 +5169,41 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await thumbBtn(dlg, "RM000007").click();
       await expect.poll(() => kindReqs("STUDIO_THUMBS").length, { timeout: 5000 }).toBe(1);
       const t1 = kindReqs("STUDIO_THUMBS")[0]!;
+      expect(t1.vis).toEqual(cars);
       const status = (vis: string) => dlg.locator(`[data-thumb-status="${vis}"]`);
-      // the bridge's first file: the job queued, no row of either car yet; then the fetcher has RN's rows, all pending
+      // the bridge's first file: the job queued, no row of any car yet
       const none = (vis: string): ThumbJobVehicle => ({ vis, lots: [], shown: 0, total: 0, capped: false, photos: [], packs: [] });
-      gcs.put(`state/thumbs/${JOB_A}.json`, thumbJobFile(JOB_A, [none("RM000007"), none("RN000008")], { state: "queued" }));
+      gcs.put(`state/thumbs/${JOB_A}.json`, thumbJobFile(JOB_A, cars.map(none), { state: "queued" }));
       doneWith(t1, `state/thumbs/${JOB_A}.json`);
       await expect.poll(() => status("RM000007").textContent(), { timeout: 10_000 }).toMatch(/^썸네일 준비 중 \(\d+초\)$/u);
+      // the fetcher has planned: RM nothing yet, RN's newest lot pending at the collector, RP's two photos in
       const rn = jobVehicle("RN000008", [{ site: "kcar", idx: [1, 2] }], { states: { 1: "pending", 2: "pending" } });
-      gcs.put(`state/thumbs/${JOB_A}.json`, thumbJobFile(JOB_A, [none("RM000007"), rn], { state: "fetch" }));
-      await expect.poll(() => status("RN000008").textContent(), { timeout: 10_000 }).toBe("");
-      // 5 minutes: the screen stops reading the job, still queued · fetching on the VM
+      const rp = jobVehicle("RP000009", [{ site: "kcar", idx: [1, 2] }]);
+      putPacks(gcs, JOB_A, rp);
+      gcs.put(`state/thumbs/${JOB_A}.json`, thumbJobFile(JOB_A, [none("RM000007"), rn, rp], { state: "fetch" }));
+      await expect.poll(() => status("RP000009").textContent(), { timeout: 10_000 }).toBe("썸네일 2장");
+      // past 5 minutes the VM still holds it: not '답이 없습니다' - read on, every 15 s
       await page.clock.fastForward(301_000);
+      await page.clock.runFor(2_000);
+      expect(await status("RM000007").textContent()).toMatch(/^썸네일 준비 중 \(\d+초\)$/u);
+      const reads = jobReads();
+      await page.clock.runFor(16_000);
+      await expect.poll(() => jobReads(), { timeout: 5000 }).toBeGreaterThan(reads);
+      expect(kindReqs("STUDIO_THUMBS").length).toBe(1);
+      // past the VM's own 30 minutes and still not ended (the VM down): said where there is nothing to show
+      await page.clock.fastForward(1_560_000);
       await expect.poll(() => status("RM000007").textContent(), { timeout: 5000 }).toBe(THUMB_LATE);
       await expect.poll(() => status("RN000008").textContent(), { timeout: 5000 }).toBe(THUMB_LATE);
-      // RM is open: its ▴ only closes it; then ▾ asks again (RN, of the same late job and no picks, goes with it)
-      await thumbBtn(dlg, "RM000007").click();
-      expect(await kindReqs("STUDIO_THUMBS").length).toBe(1);
+      expect(await status("RP000009").textContent()).toBe("썸네일 2장");
+      // RP (its photos in) just opens - RM closes, nothing asked
+      await thumbBtn(dlg, "RP000009").click();
+      await expect.poll(() => imgs(dlg, "RP000009"), { timeout: 10_000 }).toBe(2);
+      expect(kindReqs("STUDIO_THUMBS").length).toBe(1);
+      // RM (closed, nothing to show) asks again - with RN of the same job; not RP
       await thumbBtn(dlg, "RM000007").click();
       await expect.poll(() => kindReqs("STUDIO_THUMBS").length, { timeout: 5000 }).toBe(2);
-      expect(kindReqs("STUDIO_THUMBS")[1]).toMatchObject({ vis: expect.arrayContaining(["RM000007"]) });
+      expect(kindReqs("STUDIO_THUMBS")[1]!.vis).toEqual(["RM000007", "RN000008"]);
+      expect(await status("RP000009").textContent()).toBe("썸네일 2장");
       expect(problems).toEqual([]);
     } finally {
       await page.close();

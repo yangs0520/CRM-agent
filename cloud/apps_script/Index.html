@@ -788,6 +788,10 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   var THUMB_REQ_MAX = 5;
   var THUMB_POLL_MS = 3000;
   var THUMB_WAIT_MS = 300000;
+  // a job the VM holds (its file queued · fetch) is read on, every 15 s after the first 5 minutes, until the VM's own
+  // 30 minutes end it (THUMB_JOB_TIMEOUT_MS) - asking again meanwhile would only queue a copy behind it (review G1)
+  var THUMB_JOB_WAIT_MS = 1860000;
+  var THUMB_SLOW_POLL_MS = 15000;
   var PICK_MAX = 24;              // Code.gs MAX_PICKS_PER_CAR
   var PICK_TOTAL_MAX = 300;       // Code.gs MAX_PICK_PHOTOS
   var PICK_VIS_MAX = 50;          // Code.gs MAX_PICK_VIS
@@ -3781,8 +3785,9 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     });
   }
   /* a job that can be asked again: refused, never answered, or failed on the VM */
-  // a job the screen stopped reading (late) before it ended can be asked again too - its file may stay queued · fetch (review G1)
-  function thumbRetry(J) { return !!J.fail || (J.end === 'late' && (!J.file || (J.file.state !== 'done' && J.file.state !== 'failed'))) || (!!J.file && J.file.state === 'failed'); }
+  function thumbRetry(J) { return !!J.fail || (J.end === 'late' && !J.file) || lateOpen(J) || (!!J.file && J.file.state === 'failed'); }
+  /* a job past the VM's own 30 minutes still not ended on its file (the VM down - review G1) */
+  function lateOpen(J) { return J.end === 'late' && !!J.file && J.file.state !== 'done' && J.file.state !== 'failed'; }
   /* a car's photos of its newest lot (출품 1) - the only lot that can be picked or taken whole (review D4) */
   function lotOne(b) { return arr(b.v && b.v.photos).filter(function (x) { return x && typeof x === 'object' && x.lot_no === 1; }); }
   /*
@@ -3796,6 +3801,8 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   function carRetry(b) {
     var J = b.job;
     if (!J || b.pick.idx.length) return false;
+    // of a job that never ended, only a car with nothing of its newest lot to show (review G1)
+    if (lateOpen(J)) return !lotOne(b).some(function (x) { return x.state === 'ok'; });
     if (thumbRetry(J)) return true;
     if (!J.file || J.file.state !== 'done') return false;
     if (!arr(b.v && b.v.photos).length) return true;
@@ -3820,7 +3827,8 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
       return;
     }
     b.msg = '';
-    var cars = [b].concat(st.rows.filter(function (x) { return x !== b && x.box.checked && x.thumbable && !x.job && !x.pick.idx.length && !x.pick.all; })).slice(0, THUMB_VIS_MAX);
+    // with it: ticked cars with no job, and the cars of its own never-ended job that would ask again too (review G1)
+    var cars = [b].concat(st.rows.filter(function (x) { return x !== b && x.box.checked && x.thumbable && (!x.job || (x.job === b.job && lateOpen(x.job) && carRetry(x))) && !x.pick.idx.length && !x.pick.all; })).slice(0, THUMB_VIS_MAX);
     var m = UI.thumbSeq[st.dispatch] = (UI.thumbSeq[st.dispatch] || 0) + 1;
     var J = { key: 'd:' + st.dispatch + ':thumbs:' + m, vis: cars.map(function (x) { return x.vis; }), at: mono(), job: null, file: null, fail: '', err: '', end: '', last: 0, loading: false };
     st.jobs.push(J);
@@ -3847,12 +3855,13 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     picksPaint(st);
     if (!more) thumbStop(st);
   }
-  /* a job's next step: its request's answer (the job id from 'state/thumbs/<job>.json'), then getThumbs every 3 s up to 5 minutes */
+  /* a job's next step: its request's answer (the job id from 'state/thumbs/<job>.json'), then getThumbs every 3 s up to 5 minutes - every 15 s up to 31 while the VM holds the job */
   function thumbJob(st, J, now) {
     if (J.end) return;
     var r = UI.req[J.key];
     if (r && r.status === 'fail') { J.fail = str(r.error) || '알 수 없는 오류'; J.end = 'fail'; return; }
-    if (now - J.at >= THUMB_WAIT_MS) { J.end = 'late'; return; }
+    var held = !!J.file && (J.file.state === 'queued' || J.file.state === 'fetch');
+    if (now - J.at >= (held ? THUMB_JOB_WAIT_MS : THUMB_WAIT_MS)) { J.end = 'late'; return; }
     if (!r || r.status !== 'ok') return;
     if (!J.job) {
       var m = /^state\/thumbs\/([0-9a-f]{32})\.json$/.exec(str(r.result));
@@ -3860,7 +3869,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
       J.job = m[1];
       J.last = now - THUMB_POLL_MS;
     }
-    if (J.loading || now - J.last < THUMB_POLL_MS) return;
+    if (J.loading || now - J.last < (now - J.at >= THUMB_WAIT_MS ? THUMB_SLOW_POLL_MS : THUMB_POLL_MS)) return;
     J.loading = true; J.last = now;
     call('getThumbs', J.job).then(function (f) {
       J.loading = false; J.err = '';
@@ -4112,12 +4121,12 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     if (f.state === 'failed') return { text: '썸네일을 받지 못했습니다 — ' + (str(f.error) || '알 수 없는 오류'), bad: true };
     var v = b.v;
     if (!v) return { text: '' };
-    // late before the job ended: the screen no longer reads it, whatever its rows say (review G1)
-    if (f.state !== 'done' && J.end === 'late') return { text: THUMB_LATE, bad: true };
     var ps = arr(v.photos), ok = 0, left = 0;
+    ps.forEach(function (x) { if (x && x.state === 'ok') ok++; else if (x && x.state === 'queued') left++; });
+    // a job that never ended (review G1): said on a car still waiting for something or with nothing to show
+    if (lateOpen(J) && (left || !ok)) return { text: THUMB_LATE, bad: true };
     // the VM holds the job but has planned no row of this car yet
     if (!ps.length && f.state !== 'done') return { text: '썸네일 준비 중 (' + secs + '초)' };
-    ps.forEach(function (x) { if (x && x.state === 'ok') ok++; else if (x && x.state === 'queued') left++; });
     // the VM's shown: a placeholder row of a lot of unknown size (photos null - review F5) is in no lot's count
     var cap = v.capped === true && num(v.total) !== null ? ' — 전체 ' + v.total + '장 중 ' + (num(v.shown) !== null ? v.shown : ps.length) + '장만 보여 줍니다' : '';
     // none to show: the reason line (thumbWhy) says why
