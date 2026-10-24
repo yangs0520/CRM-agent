@@ -422,7 +422,7 @@ export function approvalRoutes(
     const all = await approvals.repo.listDispatches();
     const decided = all.filter((d) => d.status !== "pending_approval").sort((a, b) => String(b.decided_at).localeCompare(String(a.decided_at))).slice(0, 20);
     const pending = all.filter((d) => d.status === "pending_approval");
-    send(res, status, renderApprovals({ pending, decided, csrf, paths, nav: await nav(paths.page), context: await approvalContext(approvals.repo, pending), telegramSend: approvals.telegramSend, ...extra }));
+    send(res, status, renderApprovals({ pending, decided, csrf, paths, nav: await nav(paths.page), context: await approvalContext(approvals.repo, pending, new Date(approvals.now())), telegramSend: approvals.telegramSend, ...extra }));
   };
   return async (req, res, url) => {
     if (req.method === "GET" && url.pathname === paths.page) {

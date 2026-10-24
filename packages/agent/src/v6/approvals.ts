@@ -126,7 +126,8 @@ export class DispatchApprovals {
 
   constructor(
     readonly repo: CrmRepository,
-    private readonly now: () => string = () => new Date().toISOString(),
+    /** The clock (ISO) - the admin page's account card counts the seller account's recent change by it too. */
+    readonly now: () => string = () => new Date().toISOString(),
     opts: DispatchApprovalOptions = {},
   ) {
     this.telegramSend = opts.telegramSend === true;
