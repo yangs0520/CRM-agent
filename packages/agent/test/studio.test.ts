@@ -8,6 +8,7 @@
  * Synthetic values only: VIS / VIN / plate-like strings are built at run time, test secrets and keys are invented.
  */
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -24,7 +25,7 @@ import { migrate, openPglite, SettingsStore, WebDraftRepository, type Db } from 
 import { DealRepository } from "../src/storage/deals.js";
 import { PageRemoval, pageRemovalFromEnv, RemovePageClient } from "../src/studio/remove-page.js";
 import { ApproveClient, approveResultText } from "../src/studio/approve.js";
-import { MQ_VM_OLD, StudioMqClient } from "../src/studio/client.js";
+import { MQ_VM_OLD, MQ_VM_OLD_0125, StudioMqClient } from "../src/studio/client.js";
 import {
   checkRef,
   CRM_CONSUMES,
@@ -34,6 +35,10 @@ import {
   draftRequestBody,
   houseOfRound,
   isLotKey,
+  isMarkLotKey,
+  markClearBody,
+  markListBody,
+  markSetBody,
   newRequestId,
   parseCrmInbound,
   photoPrefixInput,
@@ -47,6 +52,9 @@ import {
   type StudioType,
 } from "../src/studio/contract.js";
 import { DraftInputError, WebDraftFlow } from "../src/studio/flow.js";
+import { MARK_NO_LOTS, MarkInputError, markRequestId, MARKS_OFF_TEXT } from "../src/studio/marks.js";
+import { runStudioLoop, studioLine } from "../src/studio/service.js";
+import { MarkRepository } from "../src/storage/marks.js";
 import { PhotoInfoRepository } from "../src/storage/photo-info.js";
 import {
   approveConfigFromEnv,
@@ -206,14 +214,17 @@ describe("contract g9-studio/1", () => {
     expect(JSON.parse(draftRequestBody(id, "manual", { photoPrefix: "photos/2026-10-06/KOLON_1/" }, at).toString("utf8")).ref).toEqual({ photoPrefix: "photos/2026-10-06/KOLON_1/" });
     expect(() => draftRequestBody(id, "manual", { photoPrefix: "photos/2026-10-06/x_1/" }, at)).toThrow(/K Car · 오토벨 · KOLON 회차 폴더만/);
     // who publishes what: the routing keys of the CRM's topic permission and of crm.studio's bindings (kit 0.12.3: the
-    // photo types too; kit 0.12.4 sends photos.extract and reads photos.extracted - nothing is reserved any more)
-    expect(STUDIO_TYPES.filter((t) => FROM_OF[t] === "crm")).toEqual(["draft.request", "draft.released", "photos.info", "photos.extract"]);
+    // photo types too; kit 0.12.4 sends photos.extract and reads photos.extracted - nothing is reserved any more; kit
+    // 0.12.5: the marks - mark.set · mark.clear · mark.list out, mark.result · mark.state · track.event in)
+    expect(STUDIO_TYPES.filter((t) => FROM_OF[t] === "crm")).toEqual(["draft.request", "draft.released", "photos.info", "photos.extract", "mark.set", "mark.clear", "mark.list"]);
     expect([...CRM_PUBLISHES]).toEqual(STUDIO_TYPES.filter((t) => FROM_OF[t] === "crm"));
     expect(STUDIO_BINDINGS.filter(([, q]) => q === "crm.studio").map(([k]) => k)).toEqual([...CRM_QUEUE_TYPES]);
-    expect(STUDIO_BINDINGS.filter(([, q]) => q === "aaa.studio").map(([k]) => k)).toEqual(["data.request", "data.received", "photos.info", "photos.extract"]);
+    expect(STUDIO_BINDINGS.filter(([, q]) => q === "aaa.studio").map(([k]) => k)).toEqual(["data.request", "data.received", "photos.info", "photos.extract", "mark.set", "mark.clear", "mark.list"]);
     expect([...CRM_CONSUMES]).toEqual(CRM_QUEUE_TYPES.filter((t) => !(RESERVED_TYPES as readonly string[]).includes(t)));
     expect([...RESERVED_TYPES]).toEqual([]);
-    expect([...CRM_CONSUMES]).toEqual(["draft.started", "data.received", "draft.ready", "draft.failed", "photos.ready", "photos.extracted"]);
+    expect([...CRM_CONSUMES]).toEqual(["draft.started", "data.received", "draft.ready", "draft.failed", "photos.ready", "photos.extracted", "mark.result", "mark.state", "track.event"]);
+    // every type the collector sends reaches crm.studio and nothing else; every type the CRM sends reaches aaa.studio or STUDIO
+    expect(STUDIO_TYPES.filter((t) => FROM_OF[t] === "aaa" && t !== "data.ready")).toEqual(STUDIO_BINDINGS.filter(([, q]) => q === "crm.studio").map(([k]) => k).filter((k) => FROM_OF[k as StudioType] === "aaa"));
   });
 
   it("kit 0.12.3: draft.request carries audience customer only when asked; photos.info carries 1-50 checked VIS and nothing else", () => {
@@ -1156,6 +1167,605 @@ describe("the /studio client and the draft rows", () => {
     expect(await flow.photosExtract(ask)).toMatchObject({ sent: true, error: null, row: { send_error: null } });
     expect(broker.waiting("aaa.studio")).toHaveLength(1);
     await consumer.close();
+  });
+});
+
+// ------------------------------------------------------------------ kit 0.12.5: AAA inquiry marking and tracking
+
+describe("kit 0.12.5: AAA inquiry marking and per-customer tracking (mark.* · track.event)", () => {
+  // synthetic ids, VIS and lot keys (the collector's shape: venue / lane may be empty)
+  const INQ = "Q-20261024093000-a1b2c3";
+  const CUST = "CTG-m0001";
+  const K1 = "kcar|E1001|ANSEONG||7";
+  const K2 = "kcar|E1001|ANSEONG||8";
+  const G1 = "glovis|1136|1100||0101";
+  const KO = "kolon|R1396|01||0001";
+  const T0 = Date.parse("2026-10-24T00:00:00.000Z");
+  const iso = (sec: number) => new Date(T0 + sec * 1000).toISOString();
+  const env = (type: string, id: string, at: string) => ({ kind: "g9-studio/1", type, requestId: id, siteId: "g9-promo", from: "crm", at });
+  /** A message of the collector as the consumer hands it over (parsed by the contract). */
+  const answer = (type: string, id: string, payload: Record<string, unknown>, at: string) => {
+    const x = parseCrmInbound(msg(type, event(type, id, payload, { at }), { correlationId: id, appId: "aaa" }));
+    if (!x.ok) throw new Error(`refused: ${x.why}`);
+    return x;
+  };
+  /** A /studio flow whose publisher is a stand-in (`s.fail` makes it throw), on its own clock. */
+  function standIn(clock: () => Date) {
+    const sent: Array<{ type: string; id: string; body: Record<string, unknown> }> = [];
+    const logs: string[] = [];
+    const s = { fail: null as Error | null };
+    const flow = new WebDraftFlow(db, {
+      publisher: {
+        publish: async (type, id, body) => {
+          if (s.fail) throw s.fail;
+          sent.push({ type, id, body: JSON.parse(body.toString("utf8")) as Record<string, unknown> });
+        },
+      },
+      approver: null,
+      now: clock,
+      log: (l) => logs.push(l),
+    });
+    return { flow, sent, logs, s };
+  }
+  const cars = async (inquiry = INQ) =>
+    (await new MarkRepository(db).marksOf([inquiry])).map((m) => ({ lot: m.lot_key, status: m.status, active: m.active, mark: m.mark_id, since: m.since, until: m.until, ended: m.ended })).sort((a, b) => a.lot.localeCompare(b.lot));
+  const setInput = (o: Record<string, unknown> = {}) => ({
+    requestId: markRequestId("crm-mark-set:req-0125-0001"),
+    source: "screen" as const,
+    screenRequest: "req-0125-0001",
+    inquiryId: INQ,
+    customerId: CUST,
+    country: null as string | null,
+    vehicles: [{ lot_key: K1, vis: "AB123456" as string | null }],
+    by: "apps-script:owner@example.com",
+    ...o,
+  });
+
+  /** AUTO AUCTION ANALYSIS collector/src/crm/demand.ts parseMarkSet (v7.12.21), the rules copied: false = it answers bad-ref. */
+  const collectorTakes = (v: Record<string, unknown>): boolean => {
+    const REF = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
+    const LOT = /^(kcar|glovis|kolon)\|[^|\s]{1,40}\|[^|\s]{0,20}\|[^|\s]{0,20}\|[^|\s]{1,40}$/;
+    const inquiryId = typeof v.inquiryId === "string" ? v.inquiryId.trim() : "";
+    const customerRef = typeof v.customerRef === "string" ? v.customerRef.trim() : "";
+    if (!REF.test(inquiryId) || !REF.test(customerRef)) return false;
+    if (v.country !== undefined && v.country !== null && v.country !== "" && (typeof v.country !== "string" || !/^[A-Z]{2}$/.test(v.country.trim().toUpperCase()))) return false;
+    if (!Array.isArray(v.vehicles) || v.vehicles.length < 1 || v.vehicles.length > 200) return false;
+    for (const x of v.vehicles as Array<Record<string, unknown>>) {
+      if (!x || typeof x !== "object" || typeof x.lot_key !== "string" || !LOT.test(x.lot_key)) return false;
+      if (x.on !== undefined && x.on !== null && typeof x.on !== "boolean") return false;
+      if (x.vis !== undefined && x.vis !== null && x.vis !== "" && (typeof x.vis !== "string" || !/^[A-HJ-NPR-Z0-9]{8}$/.test(x.vis.trim().toUpperCase()))) return false;
+    }
+    return true;
+  };
+
+  it("contract: mark.set · mark.clear · mark.list - the envelope and the values on one level, as the collector takes them (no note, `by` trimmed or crm, country only when given, on only when false); a body it would answer bad-ref is never built", () => {
+    const id = newRequestId();
+    const at = new Date(T0);
+    const set = (p: Record<string, unknown> = {}) =>
+      JSON.parse(markSetBody(id, { inquiryId: INQ, customerRef: CUST, country: "KZ", by: "  apps-script:owner@example.com ", vehicles: [{ lot_key: K1, vis: "AB123456" }, { lot_key: G1, vis: null, on: false }], ...p } as Parameters<typeof markSetBody>[1], at).toString("utf8")) as Record<string, unknown>;
+    expect(set()).toEqual({ ...env("mark.set", id, iso(0)), inquiryId: INQ, customerRef: CUST, country: "KZ", by: "apps-script:owner@example.com", vehicles: [{ lot_key: K1, vis: "AB123456" }, { lot_key: G1, on: false }] });
+    expect(collectorTakes(set())).toBe(true);
+    expect(set({ country: null, by: " ", vehicles: [{ lot_key: KO, vis: null, on: true }] })).toEqual({ ...env("mark.set", id, iso(0)), inquiryId: INQ, customerRef: CUST, by: "crm", vehicles: [{ lot_key: KO }] });
+    const many = (n: number) => Array.from({ length: n }, (_, i) => ({ lot_key: `kcar|E1001|ANSEONG||${i + 1}`, vis: null }));
+    expect(collectorTakes(set({ vehicles: many(200) }))).toBe(true);
+    for (const bad of [
+      { inquiryId: "" },
+      { inquiryId: "-Q1" },
+      { inquiryId: "Q 1" },
+      { inquiryId: `Q${"1".repeat(64)}` },
+      { customerRef: "고객1" },
+      { country: "kz" },
+      { country: "KAZ" },
+      { by: "x".repeat(41) },
+      { by: "a\u0007b" },
+      { vehicles: [] },
+      { vehicles: many(201) },
+      { vehicles: [{ lot_key: K1, vis: null }, { lot_key: K1, vis: "AB123456" }] },
+      { vehicles: [{ lot_key: "kcar|E1001", vis: null }] },
+      { vehicles: [{ lot_key: "dashboard|R1|V|1|2", vis: null }] },
+      { vehicles: [{ lot_key: `kcar|E1001|ANSEONG||${"1".repeat(41)}`, vis: null }] },
+      { vehicles: [{ lot_key: `kcar|E1001|${"V".repeat(21)}||7`, vis: null }] },
+      { vehicles: [{ lot_key: `kcar|${FULL_VIN}|V||1`, vis: null }] },
+      { vehicles: [{ lot_key: "kcar|E1001|V||7\u0001", vis: null }] },
+      { vehicles: [{ lot_key: K1, vis: "AB12345O" }] },
+      { vehicles: [{ lot_key: K1, vis: null, on: "no" }] },
+    ]) {
+      expect(() => set(bad), JSON.stringify(bad).slice(0, 80)).toThrow(RangeError);
+    }
+    // the CRM's own check is the collector's: a lot key it takes, the CRM sends (empty venue and lane included)
+    for (const k of [K1, G1, KO, "kcar|AC20261030|ANSEONG||7"]) expect([k, isMarkLotKey(k), collectorTakes(set({ vehicles: [{ lot_key: k, vis: null }] }))]).toEqual([k, true, true]);
+    expect(() => markSetBody("ABC", { inquiryId: INQ, customerRef: CUST, country: null, by: "", vehicles: [{ lot_key: K1, vis: null }] }, at)).toThrow(RangeError);
+    // clear and list: exactly one of inquiryId · customerRef
+    expect(JSON.parse(markClearBody(id, { inquiryId: INQ }, at).toString("utf8"))).toEqual({ ...env("mark.clear", id, iso(0)), inquiryId: INQ });
+    expect(JSON.parse(markListBody(id, { inquiryId: INQ }, at).toString("utf8"))).toEqual({ ...env("mark.list", id, iso(0)), inquiryId: INQ });
+    expect(JSON.parse(markClearBody(id, { customerRef: CUST }, at).toString("utf8"))).toEqual({ ...env("mark.clear", id, iso(0)), customerRef: CUST });
+    for (const bad of [{}, { inquiryId: INQ, customerRef: CUST }, { inquiryId: "a b" }, { customerRef: "" }, { inquiryId: 7 }]) {
+      expect(() => markClearBody(id, bad as never, at), JSON.stringify(bad)).toThrow(RangeError);
+      expect(() => markListBody(id, bad as never, at), JSON.stringify(bad)).toThrow(RangeError);
+    }
+  });
+
+  it("contract: mark.result · mark.state · track.event from the collector - what the CRM keeps of each; a bad car, mark or event is dropped, not the message; texts cleaned; refused only for a bad envelope, a track.event without its refs or with over 100 events", () => {
+    const id = newRequestId();
+    const parse = (type: string, payload: Record<string, unknown>, over: Record<string, unknown> = {}) => parseCrmInbound(msg(type, event(type, id, payload, over), { correlationId: id, appId: "aaa" }));
+    // mark.result of a mark.set (the collector's markResultBody: its fields on the envelope's level)
+    const r = parse("mark.result", {
+      inquiryId: INQ,
+      customerRef: CUST,
+      country: "ae",
+      vehicles: [
+        { lot_key: K1, vis: "AB123456", status: "marked", markId: 4121 },
+        { lot_key: G1, vis: "lower123", status: "already", markId: 4100 },
+        { lot_key: KO, vis: null, status: "unknown_lot" },
+        { lot_key: "kcar|E1001", vis: "AB123456", status: "marked", markId: 1 },
+        { lot_key: K2, status: "deleted", markId: 2 },
+        { lot_key: K1, status: "already", markId: 4121 },
+        "car",
+        null,
+        { lot_key: "kcar|E1001|ANSEONG||9", status: "no_identity", markId: 0 },
+      ],
+    });
+    expect(r).toEqual({
+      ok: true,
+      type: "mark.result",
+      env: { kind: "g9-studio/1", type: "mark.result", requestId: id, siteId: "g9-promo", from: "aaa", at: expect.any(String) },
+      result: {
+        inquiryId: INQ,
+        customerRef: CUST,
+        country: "AE",
+        cleared: null,
+        vehicles: [
+          { lotKey: K1, vis: "AB123456", status: "marked", markId: 4121 },
+          { lotKey: G1, vis: null, status: "already", markId: 4100 },
+          { lotKey: KO, vis: null, status: "unknown_lot", markId: null },
+          { lotKey: "kcar|E1001|ANSEONG||9", vis: null, status: "no_identity", markId: null },
+        ],
+        error: null,
+      },
+    });
+    // a mark.clear's answer, error answers (bad-ref · internal kept, anything else other), 200 cars at most
+    expect(parse("mark.result", { cleared: 3 })).toMatchObject({ ok: true, result: { inquiryId: null, customerRef: null, country: null, cleared: 3, vehicles: [], error: null } });
+    expect(parse("mark.result", { error: "bad-ref" })).toMatchObject({ ok: true, result: { vehicles: [], cleared: null, error: "bad-ref" } });
+    expect(parse("mark.result", { error: "internal" })).toMatchObject({ result: { error: "internal" } });
+    expect(parse("mark.result", { error: `trace ${FULL_VIN}` })).toMatchObject({ result: { error: "other" } });
+    expect(parse("mark.result", { inquiryId: "Q 1", customerRef: 7, vehicles: "none" })).toMatchObject({ ok: true, result: { inquiryId: null, customerRef: null, vehicles: [] } });
+    const lots201 = Array.from({ length: 201 }, (_, i) => ({ lot_key: `kcar|E1001|ANSEONG||${i + 1}`, status: "marked", markId: i + 1 }));
+    const big = parse("mark.result", { inquiryId: INQ, customerRef: CUST, vehicles: lots201 });
+    expect(big.ok && big.type === "mark.result" ? big.result.vehicles.length : -1).toBe(200);
+
+    // mark.state: note · country · lastEvent not kept; a mark without its id, flag, times or refs dropped; a lot key not of the shape null
+    const mark = { lot_key: K1, vis: "AB123456", markId: 4121, active: true, since: "2026-10-24T00:00:05Z", until: null, country: "AE", note: "1순위", inquiryId: INQ, customerRef: CUST, lastEvent: { kind: "RELIST", at: "2026-10-25T00:00:00Z" } };
+    const st = parse("mark.state", {
+      inquiryId: INQ,
+      vehicles: [
+        mark,
+        { ...mark, lot_key: "not a key", vis: null, markId: 4100, active: false, since: "2026-10-01T00:00:00Z", until: "2026-10-20T00:00:00+09:00" },
+        { ...mark, markId: 0 },
+        { ...mark, markId: 7, active: "yes" },
+        { ...mark, markId: 8, since: "yesterday" },
+        { ...mark, markId: 9, until: "soon" },
+        { ...mark, markId: 10, inquiryId: "" },
+        { ...mark, markId: 4121, active: false },
+      ],
+    });
+    expect(st).toEqual({
+      ok: true,
+      type: "mark.state",
+      env: expect.objectContaining({ type: "mark.state", from: "aaa" }),
+      state: {
+        inquiryId: INQ,
+        customerRef: null,
+        vehicles: [
+          { lotKey: K1, vis: "AB123456", markId: 4121, active: true, since: "2026-10-24T00:00:05.000Z", until: null, inquiryId: INQ, customerRef: CUST },
+          { lotKey: null, vis: null, markId: 4100, active: false, since: "2026-10-01T00:00:00.000Z", until: "2026-10-19T15:00:00.000Z", inquiryId: INQ, customerRef: CUST },
+        ],
+        error: null,
+      },
+    });
+
+    // track.event: each kind's values; times normalised to UTC
+    const lot = { date: "2026-11-05", site: "kcar", venue: "안성", lane: "", no: "12", maker: "현대", name: "그랜저 IG 2.5", year: 2021, km: 61000, start_manwon: 2350 };
+    const L2 = "kcar|AC20261105|ANSEONG||12";
+    const base = { lot_key: L2, vis: "AB123456", markId: 4121, lot };
+    const t = parse("track.event", {
+      inquiryId: INQ,
+      customerRef: CUST,
+      events: [
+        { ...base, kind: "RELIST", at: "2026-11-03T02:10:00Z", history: "10/27 KOLON 안성 유찰 2,950 · 10/13 오토벨 1134 유찰 3,050" },
+        { ...base, kind: "PRICE_CHANGE", at: "2026-11-04T00:00:00Z", price: { old_manwon: 2350, new_manwon: 2250 } },
+        { ...base, kind: "RESULT", at: "2026-11-05T05:00:00Z", result: { status: "낙찰", hammer_manwon: 2410 } },
+        { ...base, kind: "RESULT", at: "2026-11-05T06:00:00Z", lot: null, result: { status: "유찰", hammer_manwon: 0, reason: "" } },
+        { ...base, kind: "CROSS_LIST", at: "2026-11-03T03:00:00Z", other: "11/3 글로비스 분당 A-3001" },
+        { kind: "EXPIRED", at: "2026-11-20T09:00:00+09:00", lot_key: null, vis: "AB123456", markId: 4121, lot: null, expired: { days: 14, last_date: "2026-11-05" } },
+        // cleaned: control characters out, cut to length, a plate- or VIN-like text "" in the lot and null elsewhere, 0 prices null
+        { ...base, kind: "RELIST", at: "2026-11-06T00:00:00Z", lot_key: "kcar|E1|V||1\u0002", lot: { ...lot, site: "lotte", venue: "안\u0007성", lane: "  A ", name: `그랜저 ${PLATE}`, maker: "가".repeat(50), no: FULL_VIN, year: 0, km: -1, start_manwon: 0 }, history: `이전 ${FULL_VIN.toLowerCase()}` },
+        { ...base, kind: "CROSS_LIST", at: "2026-11-06T01:00:00Z", other: `다른 곳 ${PLATE}`, price: { old_manwon: -1, new_manwon: 3 }, expired: { days: 14, last_date: "2026-02-30" } },
+        { ...base, kind: "RESULT", at: "2026-11-06T02:00:00Z", lot: { ...lot, date: "11/05" }, result: { status: `낙찰 ${PLATE}`, hammer_manwon: 1.5, reason: "x".repeat(90) } },
+        // dropped: MATCH (not the CRM's), no mark id, no time or one that is not ISO, not an object
+        { ...base, kind: "MATCH", at: "2026-11-06T00:00:00Z" },
+        { ...base, kind: "RELIST", at: "2026-11-06T00:00:00Z", markId: null },
+        { ...base, kind: "RELIST" },
+        { ...base, kind: "RELIST", at: "11/3" },
+        "RELIST",
+      ],
+    });
+    const none = { history: null, price: null, result: null, other: null, expired: null };
+    const kept = { date: "2026-11-05", site: "kcar", venue: "안성", lane: "", no: "12", maker: "현대", name: "그랜저 IG 2.5", year: 2021, km: 61000, start_manwon: 2350 };
+    expect(t).toEqual({
+      ok: true,
+      type: "track.event",
+      env: expect.objectContaining({ type: "track.event", from: "aaa" }),
+      track: {
+        inquiryId: INQ,
+        customerRef: CUST,
+        events: [
+          { kind: "RELIST", at: "2026-11-03T02:10:00.000Z", lotKey: L2, vis: "AB123456", markId: 4121, lot: kept, ...none, history: "10/27 KOLON 안성 유찰 2,950 · 10/13 오토벨 1134 유찰 3,050" },
+          { kind: "PRICE_CHANGE", at: "2026-11-04T00:00:00.000Z", lotKey: L2, vis: "AB123456", markId: 4121, lot: kept, ...none, price: { old_manwon: 2350, new_manwon: 2250 } },
+          { kind: "RESULT", at: "2026-11-05T05:00:00.000Z", lotKey: L2, vis: "AB123456", markId: 4121, lot: kept, ...none, result: { status: "낙찰", hammer_manwon: 2410, reason: null } },
+          { kind: "RESULT", at: "2026-11-05T06:00:00.000Z", lotKey: L2, vis: "AB123456", markId: 4121, lot: null, ...none, result: { status: "유찰", hammer_manwon: null, reason: null } },
+          { kind: "CROSS_LIST", at: "2026-11-03T03:00:00.000Z", lotKey: L2, vis: "AB123456", markId: 4121, lot: kept, ...none, other: "11/3 글로비스 분당 A-3001" },
+          { kind: "EXPIRED", at: "2026-11-20T00:00:00.000Z", lotKey: null, vis: "AB123456", markId: 4121, lot: null, ...none, expired: { days: 14, last_date: "2026-11-05" } },
+          { kind: "RELIST", at: "2026-11-06T00:00:00.000Z", lotKey: null, vis: "AB123456", markId: 4121, lot: { date: "2026-11-05", site: null, venue: "안성", lane: "A", no: "", maker: "가".repeat(40), name: "", year: null, km: null, start_manwon: null }, ...none },
+          { kind: "CROSS_LIST", at: "2026-11-06T01:00:00.000Z", lotKey: L2, vis: "AB123456", markId: 4121, lot: kept, ...none },
+          { kind: "RESULT", at: "2026-11-06T02:00:00.000Z", lotKey: L2, vis: "AB123456", markId: 4121, lot: null, ...none, result: { status: "", hammer_manwon: null, reason: "x".repeat(80) } },
+        ],
+      },
+    });
+    const why = (payload: Record<string, unknown>, over: Record<string, unknown> = {}) => {
+      const x = parse("track.event", payload, over);
+      return x.ok ? "ok" : x.why;
+    };
+    expect(why({ inquiryId: "", customerRef: CUST, events: [] })).toBe("track-ref");
+    expect(why({ inquiryId: INQ, customerRef: "고객", events: [] })).toBe("track-ref");
+    expect(why({ inquiryId: INQ, customerRef: CUST })).toBe("track-events");
+    expect(why({ inquiryId: INQ, customerRef: CUST, events: Array.from({ length: 101 }, () => ({})) })).toBe("track-events");
+    expect(why({ inquiryId: INQ, customerRef: CUST, events: Array.from({ length: 100 }, () => ({})) })).toBe("ok");
+    // the envelope as for every type: the collector's (from aaa), the CRM's own mark types are not read from crm.studio
+    expect(why({ inquiryId: INQ, customerRef: CUST, events: [] }, { from: "crm" })).toBe("from");
+    expect(parseCrmInbound(msg("mark.state", event("mark.state", id, { vehicles: [] }), { correlationId: id, appId: "studio" }))).toEqual({ ok: false, why: "from" });
+    for (const own of ["mark.set", "mark.clear", "mark.list"]) expect(parseCrmInbound(msg(own, event(own, id, { inquiryId: INQ }), { correlationId: id, appId: "crm" })), own).toEqual({ ok: false, why: "type" });
+  });
+
+  it("set: the request row and its cars (requested), then mark.set (customerRef = the customer id, `by` = the actor cut to 40, no note) - lots not of the collector's shape left out, none left refused; idempotent; mark.result moves the cars once; an error answer refuses the cars waiting; clear ends the inquiry; logs carry counts only", async () => {
+    let clock = T0;
+    const { flow, sent, logs } = standIn(() => new Date(clock));
+    const id = markRequestId("crm-mark-set:req-0125-0001");
+    expect(id).toBe(createHash("sha256").update("crm-mark-set:req-0125-0001").digest("hex").slice(0, 32));
+    const actor = "apps-script:a-rather-long-owner-address@example-company.test";
+    const input = setInput({ country: " kz ", by: actor, vehicles: [{ lot_key: K1, vis: "AB123456" }, { lot_key: G1, vis: "lower" }, { lot_key: "dashboard|R1|V|1|2", vis: "MU123456" }, { lot_key: K1, vis: "AB123456" }, { lot_key: KO, vis: null }] });
+    const r = await flow.marks.set(input);
+    expect(r).toMatchObject({
+      sent: true,
+      error: null,
+      skipped: 1,
+      row: { request_id: id, kind: "set", source: "screen", screen_request: "req-0125-0001", dispatch_id: null, inquiry_id: INQ, customer_id: CUST, country: "KZ", requested_by: actor, created_at: iso(0), sent_at: iso(0), answered_at: null, error: null },
+    });
+    expect(r.row.vehicles).toEqual([{ lot_key: K1, vis: "AB123456" }, { lot_key: G1, vis: null }, { lot_key: KO, vis: null }]);
+    expect(sent).toEqual([{ type: "mark.set", id, body: { ...env("mark.set", id, iso(0)), inquiryId: INQ, customerRef: CUST, country: "KZ", by: actor.slice(0, 40), vehicles: [{ lot_key: K1, vis: "AB123456" }, { lot_key: G1 }, { lot_key: KO }] } }]);
+    expect(collectorTakes(sent[0]!.body)).toBe(true);
+    const waiting = { status: "requested", active: false, mark: null, since: null, until: null, ended: null };
+    expect(await cars()).toEqual([{ lot: G1, ...waiting }, { lot: K1, ...waiting }, { lot: KO, ...waiting }]);
+    // the same request again (a retried screen request): nothing sent twice
+    expect(await flow.marks.set(input)).toMatchObject({ sent: true, error: null, row: { request_id: id } });
+    expect(sent).toHaveLength(1);
+    // refused before anything is written
+    await expect(flow.marks.set(setInput({ requestId: newRequestId(), vehicles: [{ lot_key: "dashboard|R1|V|1|2", vis: null }] }))).rejects.toThrow(new MarkInputError(MARK_NO_LOTS));
+    await expect(flow.marks.set(setInput({ requestId: "nothex" }))).rejects.toThrow(RangeError);
+    for (const bad of [{ inquiryId: "Q 1" }, { customerId: "" }, { by: " " }, { by: "x".repeat(81) }, { country: "KAZ" }]) {
+      await expect(flow.marks.set(setInput({ requestId: newRequestId(), ...bad })), JSON.stringify(bad)).rejects.toThrow(MarkInputError);
+    }
+    expect((await db.query("SELECT count(*)::int AS n FROM crm_mark_requests")).rows[0]).toEqual({ n: 1 });
+    // without a publisher: the off text (MQ settings missing, or CRM_STUDIO_ENABLED=0)
+    const none = new WebDraftFlow(db, { publisher: null, approver: null, log: () => {} });
+    expect([none.marks.canRequest, none.marks.requestOffText]).toEqual([false, MARKS_OFF_TEXT]);
+    await expect(none.marks.set(setInput({ requestId: newRequestId() }))).rejects.toThrow(MARKS_OFF_TEXT);
+    const off = new WebDraftFlow(db, { publisher: null, publisherOff: STUDIO_OFF_TEXT, approver: null, log: () => {} });
+    await expect(off.marks.clear({ requestId: newRequestId(), source: "screen", inquiryId: INQ, customerId: CUST, by: "kim" })).rejects.toThrow(STUDIO_OFF_TEXT);
+
+    // the collector's answer (routed by WebDraftFlow.handle): marked · already active with the mark id and the answer's time,
+    // no_identity not; a lot the request did not send is left alone
+    clock = T0 + 5_000;
+    const result = (vs: unknown[], at: string, o: Record<string, unknown> = {}) => answer("mark.result", id, { inquiryId: INQ, customerRef: CUST, country: "KZ", vehicles: vs, ...o }, at);
+    expect(await flow.handle(result([
+      { lot_key: K1, vis: "AB123456", status: "marked", markId: 4121 },
+      { lot_key: G1, vis: "KL123456", status: "already", markId: 4100 },
+      { lot_key: KO, vis: null, status: "no_identity" },
+      { lot_key: K2, vis: null, status: "marked", markId: 9 },
+    ], iso(3)))).toBe("applied");
+    const marked = (mark: number, since: string) => ({ active: true, mark, since, until: null, ended: null });
+    const afterSet = [{ lot: G1, status: "already", ...marked(4100, iso(3)) }, { lot: K1, status: "marked", ...marked(4121, iso(3)) }, { lot: KO, ...waiting, status: "no_identity" }];
+    expect(await cars()).toEqual(afterSet);
+    expect((await flow.marks.marks.marksOf([INQ])).find((m) => m.lot_key === G1)!.vis).toBe("KL123456");
+    expect(await flow.marks.marks.getRequest(id)).toMatchObject({ answered_at: iso(5), error: null, answer: { at: iso(3), vehicles: [{ lotKey: K1 }, { lotKey: G1 }, { lotKey: KO }, { lotKey: K2 }] } });
+    // a redelivery or a later answer is a duplicate: the cars stay (the stored answer is the newer one)
+    clock = T0 + 10_000;
+    expect(await flow.handle(result([{ lot_key: K1, status: "unknown_lot" }], iso(9)))).toBe("duplicate");
+    expect(await flow.handle(result([{ lot_key: K1, status: "unknown_lot" }], iso(1)))).toBe("duplicate");
+    expect(await cars()).toEqual(afterSet);
+    expect((await flow.marks.marks.getRequest(id))!.answer).toMatchObject({ at: iso(9) });
+
+    // another set with a new car and an active one: the active car stays as it is; an error answer refuses the new one
+    const id2 = markRequestId("crm-mark-set:req-0125-0002");
+    expect(await flow.marks.set(setInput({ requestId: id2, screenRequest: "req-0125-0002", vehicles: [{ lot_key: K2, vis: "MU123456" }, { lot_key: K1, vis: "AB123456" }] }))).toMatchObject({ sent: true });
+    expect((await cars()).find((c) => c.lot === K1)).toEqual({ lot: K1, status: "marked", ...marked(4121, iso(3)) });
+    expect((await flow.marks.marks.marksOf([INQ])).find((m) => m.lot_key === K1)!.request_id).toBe(id);
+    expect(await flow.handle(answer("mark.result", id2, { error: "internal" }, iso(11)))).toBe("applied");
+    expect((await cars()).find((c) => c.lot === K2)).toEqual({ lot: K2, ...waiting, status: "refused" });
+    expect(await flow.marks.marks.getRequest(id2)).toMatchObject({ error: "internal", answered_at: iso(10) });
+
+    // clear: every active car of the inquiry ends at the answer's time (cleared); the others stay as they are
+    expect(await flow.marks.marks.hasOpen(INQ)).toBe(true);
+    const c = await flow.marks.clear({ requestId: markRequestId("crm-mark-clear:req-0125-0003"), source: "screen", screenRequest: "req-0125-0003", inquiryId: INQ, customerId: CUST, by: actor });
+    expect(c).toMatchObject({ sent: true, row: { kind: "clear", source: "screen", vehicles: [], requested_by: actor } });
+    expect(sent.at(-1)).toEqual({ type: "mark.clear", id: c.row.request_id, body: { ...env("mark.clear", c.row.request_id, iso(10)), inquiryId: INQ } });
+    expect(await flow.handle(answer("mark.result", c.row.request_id, { cleared: 2 }, iso(20)))).toBe("applied");
+    const cleared = { active: false, until: iso(20), ended: "cleared" };
+    expect(await cars()).toEqual([
+      { lot: G1, status: "already", mark: 4100, since: iso(3), ...cleared },
+      { lot: K1, status: "marked", mark: 4121, since: iso(3), ...cleared },
+      { lot: K2, ...waiting, status: "refused" },
+      { lot: KO, ...waiting, status: "no_identity" },
+    ]);
+    expect(await flow.marks.marks.hasOpen(INQ)).toBe(false);
+    // an answer of no request the CRM holds: unknown (acked)
+    expect(await flow.handle(answer("mark.result", newRequestId(), { cleared: 0 }, iso(21)))).toBe("unknown");
+    // the logs: request ids by their first 12 digits, counts and codes - no inquiry or customer id, VIS or lot key
+    expect(logs).toContain(`studio mark.set sent request=${id.slice(0, 12)} source=screen vehicles=3`);
+    expect(logs).toContain(`studio mark.result request=${id.slice(0, 12)} applied kind=set vehicles=4 marked=2 already=1 unknown_lot=0 no_identity=1`);
+    expect(logs).toContain(`studio mark.result request=${id2.slice(0, 12)} applied kind=set vehicles=0 marked=0 already=0 unknown_lot=0 no_identity=0 error=internal`);
+    expect(logs).toContain(`studio mark.result request=${c.row.request_id.slice(0, 12)} applied kind=clear cleared=2`);
+    expect(logs.some((l) => /^studio mark\.result request=[0-9a-f]{12} unknown$/u.test(l))).toBe(true);
+    expect(logs.join("\n")).not.toMatch(new RegExp(`${INQ}|${CUST}|AB123456|KL123456|MU123456|kcar\\||glovis\\||kolon\\||${id}`, "u"));
+  });
+
+  it("list: mark.list, and mark.state moves the cars by their lot, else by their mark (active · mark · since · until; a car it stopped tracking without a reason the CRM knows is expired, one waiting it tracks is marked; cars the CRM does not hold left out; a newer state applied again); track.event stores each event once, EXPIRED ends the car, an unknown inquiry's events are kept", async () => {
+    let clock = T0;
+    const { flow, sent, logs } = standIn(() => new Date(clock));
+    const id = markRequestId("crm-mark-set:req-0125-0010");
+    await flow.marks.set(setInput({ requestId: id, vehicles: [{ lot_key: K1, vis: "AB123456" }, { lot_key: G1, vis: "KL123456" }, { lot_key: KO, vis: null }] }));
+    await flow.handle(answer("mark.result", id, { vehicles: [{ lot_key: K1, status: "marked", markId: 4121 }, { lot_key: G1, status: "marked", markId: 4100 }] }, iso(2)));
+    clock = T0 + 60_000;
+    const l = await flow.marks.list({ requestId: markRequestId("crm-mark-list:req-0125-0011"), screenRequest: "req-0125-0011", inquiryId: INQ, customerId: CUST, by: "kim" });
+    expect(l).toMatchObject({ sent: true, row: { kind: "list", source: "screen", vehicles: [] } });
+    expect(sent.at(-1)).toEqual({ type: "mark.list", id: l.row.request_id, body: { ...env("mark.list", l.row.request_id, iso(60)), inquiryId: INQ } });
+    const m = (o: Record<string, unknown>) => ({ vis: "AB123456", active: true, since: iso(1), until: null, inquiryId: INQ, customerRef: CUST, note: null, country: null, lastEvent: null, ...o });
+    const state = (vs: unknown[], at: string) => answer("mark.state", l.row.request_id, { inquiryId: INQ, vehicles: vs }, at);
+    expect(await flow.handle(state([
+      // K1: stopped without a reason the CRM knows (14 days without a relisting, the EXPIRED event lost) - expired
+      m({ lot_key: K1, markId: 4121, active: false, until: iso(50) }),
+      // an older mark of the same lot (listed after the newest): left out
+      m({ lot_key: K1, markId: 4000, active: true }),
+      // G1's mark listed on the lot it was relisted on: found by its mark
+      m({ lot_key: "glovis|1137|1100||0202", vis: "KL123456", markId: 4100 }),
+      // KO waited (its answer lost): the collector tracks it - marked
+      m({ lot_key: KO, vis: null, markId: 5000, since: iso(4) }),
+      // a car the CRM never asked for, and a mark of another inquiry: left out
+      m({ lot_key: K2, markId: 77 }),
+      m({ lot_key: K1, markId: 78, inquiryId: "Q-other-0001" }),
+    ], iso(61)))).toBe("applied");
+    expect(await cars()).toEqual([
+      { lot: G1, status: "marked", active: true, mark: 4100, since: iso(1), until: null, ended: null },
+      { lot: K1, status: "marked", active: false, mark: 4121, since: iso(1), until: iso(50), ended: "expired" },
+      { lot: KO, status: "marked", active: true, mark: 5000, since: iso(4), until: null, ended: null },
+    ]);
+    expect(logs).toContain(`studio mark.state request=${l.row.request_id.slice(0, 12)} applied vehicles=6 active=5 updated=3`);
+    // the same state again (or an older one) changes nothing; a newer one is applied again (a list is always current)
+    expect(await flow.handle(state([m({ lot_key: G1, markId: 4100, active: false, until: iso(70) })], iso(61)))).toBe("duplicate");
+    expect((await cars()).find((c) => c.lot === G1)!.active).toBe(true);
+    expect(await flow.handle(state([m({ lot_key: G1, markId: 4100, active: false, until: iso(70) })], iso(71)))).toBe("applied");
+    expect((await cars()).find((c) => c.lot === G1)).toMatchObject({ active: false, until: iso(70), ended: "expired" });
+    // a mark.state of no list request (or a mark.result of a list): unknown
+    expect(await flow.handle(answer("mark.state", id, { vehicles: [] }, iso(72)))).toBe("unknown");
+    expect(await flow.handle(answer("mark.result", l.row.request_id, { cleared: 0 }, iso(72)))).toBe("unknown");
+
+    // track.event: each event once (a repeat in a later message is dropped), EXPIRED ends the active car of its mark
+    const lot = { date: "2026-11-05", site: "kcar", venue: "안성", lane: "", no: "12", maker: "현대", name: "그랜저 IG 2.5", year: 2021, km: 61000, start_manwon: 2350 };
+    const ev = (o: Record<string, unknown>) => ({ kind: "RELIST", at: iso(100), lot_key: "kcar|E2001|ANSEONG||12", vis: null, markId: 5000, lot, history: "10/27 KOLON 안성 유찰 2,950", ...o });
+    const batch = [ev({}), ev({ kind: "PRICE_CHANGE", at: iso(101), price: { old_manwon: 2350, new_manwon: 2250 }, history: null }), ev({ kind: "EXPIRED", at: iso(150), lot_key: null, lot: null, history: null, expired: { days: 14, last_date: "2026-11-05" } })];
+    const track = (events: unknown[], o: Record<string, unknown> = {}) => answer("track.event", newRequestId(), { inquiryId: INQ, customerRef: CUST, events, ...o }, iso(151));
+    clock = T0 + 152_000;
+    expect(await flow.handle(track(batch))).toBe("applied");
+    expect((await cars()).find((c) => c.lot === KO)).toEqual({ lot: KO, status: "marked", active: false, mark: 5000, since: iso(4), until: iso(150), ended: "expired" });
+    expect(await flow.handle(track(batch))).toBe("duplicate");
+    // the same mark, kind and time on another lot is another event; an inquiry the CRM does not hold keeps its events too
+    expect(await flow.handle(track([ev({ lot_key: "kcar|E2001|ANSEONG||13" })]))).toBe("applied");
+    expect(await flow.handle(track([ev({ markId: 9001 })], { inquiryId: "Q-unknown-0001", customerRef: "CTG-x9999" }))).toBe("applied");
+    const { rows } = await db.query<{ inquiry_id: string; customer_id: string; kind: string; data: Record<string, unknown> }>("SELECT inquiry_id, customer_id, kind, data FROM crm_track_events ORDER BY id");
+    expect(rows.map((x) => [x.inquiry_id, x.customer_id, x.kind])).toEqual([[INQ, CUST, "RELIST"], [INQ, CUST, "PRICE_CHANGE"], [INQ, CUST, "EXPIRED"], [INQ, CUST, "RELIST"], ["Q-unknown-0001", "CTG-x9999", "RELIST"]]);
+    expect(rows[1]!.data).toEqual({ lot, history: null, price: { old_manwon: 2350, new_manwon: 2250 }, result: null, other: null, expired: null });
+    expect(logs.filter((x) => x.startsWith("studio track.event")).map((x) => x.replace(/request=[0-9a-f]{12}/u, "request=X"))).toEqual([
+      "studio track.event request=X events=3 new=3 expired=1",
+      "studio track.event request=X events=3 new=0 expired=0",
+      "studio track.event request=X events=1 new=1 expired=0",
+      "studio track.event request=X events=1 new=1 expired=0",
+    ]);
+    expect(await flow.marks.statusCounts()).toEqual({ marks: { requested: 0, active: 0 }, track_events: 5 });
+    expect(logs.join("\n")).not.toMatch(new RegExp(`${INQ}|${CUST}|Q-unknown|AB123456|KL123456|kcar\\||glovis\\||kolon\\||2350|2250`, "u"));
+  });
+
+  it("resend: a request the broker did not confirm goes after a minute (oldest first, stopping at the first failure), one confirmed without an answer once more after 30 minutes with the same id; a set its inquiry was cleared after is never sent - the clear's answer ends its cars", async () => {
+    let clock = T0;
+    const { flow, sent, s } = standIn(() => new Date(clock));
+    const A = markRequestId("crm-mark-set:req-0125-0020");
+    s.fail = new MqError("ACCESS_REFUSED", `${MQ_VM_OLD_0125} (mark.set 쓰기 권한 없음)`);
+    const a = await flow.marks.set(setInput({ requestId: A, screenRequest: "req-0125-0020" }));
+    expect(a).toMatchObject({ sent: false, error: `${MQ_VM_OLD_0125} (mark.set 쓰기 권한 없음)`, row: { sent_at: null, send_error: `${MQ_VM_OLD_0125} (mark.set 쓰기 권한 없음)` } });
+    clock = T0 + 30_000;
+    expect(await flow.marks.resend()).toEqual({ resent: 0, errors: 0 });
+    clock = T0 + 61_000;
+    expect(await flow.marks.resend()).toEqual({ resent: 0, errors: 1 });
+    s.fail = null;
+    expect(await flow.marks.resend()).toEqual({ resent: 1, errors: 0 });
+    expect(await flow.marks.resend()).toEqual({ resent: 0, errors: 0 });
+    expect(await flow.marks.marks.getRequest(A)).toMatchObject({ sent_at: iso(61), send_error: null, resent_at: null });
+    // confirmed, no answer: once more after 30 minutes (the same id), then never
+    clock = T0 + 61_000 + 29 * 60_000;
+    expect(await flow.marks.resend()).toEqual({ resent: 0, errors: 0 });
+    clock = T0 + 61_000 + 31 * 60_000;
+    expect(await flow.marks.resend()).toEqual({ resent: 1, errors: 0 });
+    expect(await flow.marks.resend()).toEqual({ resent: 0, errors: 0 });
+    expect(sent.map((x) => [x.type, x.id])).toEqual([["mark.set", A], ["mark.set", A]]);
+    expect((await flow.marks.marks.getRequest(A))!.resent_at).toBe(new Date(clock).toISOString());
+    // B: a set never confirmed, then the inquiry cleared - only the clear goes; its answer ends B's car
+    const INQ2 = "Q-20261024100000-b2c3d4";
+    s.fail = new MqError("DISCONNECTED", "MQ(/studio) 연결이 끊겼습니다");
+    const B = markRequestId("crm-mark-set:req-0125-0021");
+    await flow.marks.set(setInput({ requestId: B, screenRequest: "req-0125-0021", inquiryId: INQ2, vehicles: [{ lot_key: K2, vis: "MU123456" }] }));
+    clock += 1_000;
+    const C = markRequestId("crm-mark-clear:req-0125-0022");
+    expect(await flow.marks.clear({ requestId: C, source: "screen", screenRequest: "req-0125-0022", inquiryId: INQ2, customerId: CUST, by: "kim" })).toMatchObject({ sent: false });
+    s.fail = null;
+    clock += 61_000;
+    expect(await flow.marks.resend()).toEqual({ resent: 1, errors: 0 });
+    expect(sent.at(-1)).toMatchObject({ type: "mark.clear", id: C });
+    expect(await flow.marks.marks.unsent(new Date(clock + 3_600_000).toISOString())).toEqual([]);
+    expect(await flow.handle(answer("mark.result", C, { cleared: 0 }, new Date(clock).toISOString()))).toBe("applied");
+    expect(await cars(INQ2)).toEqual([{ lot: K2, status: "requested", active: false, mark: null, since: null, until: new Date(clock).toISOString(), ended: "cleared" }]);
+    clock += 31 * 60_000;
+    expect(await flow.marks.resend()).toEqual({ resent: 0, errors: 0 });
+    expect(sent.filter((x) => x.id === B)).toEqual([]);
+  });
+
+  it("autoMarkApproved: vehicle proposals approved after 018_marks, to the inquiry's own customer, with lots (not a screen draft, not a broadcast to another customer) are marked once - by dispatch-approval, the customer's country, VIS from crm_lots; no lot the collector takes = a request row never sent. clearEndedDeals: the inquiry is cleared once the customer's deals have all ended after its marks, again after a later deal ends, not when it was marked after the end", async () => {
+    let clock = T0 + 3_600_000;
+    const { flow, sent } = standIn(() => new Date(clock));
+    const saved = (await db.query<{ applied_at: Date }>("SELECT applied_at FROM crm_schema_migrations WHERE version = '018_marks'")).rows[0]!.applied_at;
+    await db.query("UPDATE crm_schema_migrations SET applied_at = $1 WHERE version = '018_marks'", [iso(0)]);
+    try {
+      await db.query(`INSERT INTO crm_customers (customer_id, country, channel, data) VALUES ($1, 'kz', 'telegram', '{}'), ('CTG-m0002', 'KAZ', 'telegram', '{}')`, [CUST]);
+      await db.query(`INSERT INTO crm_inquiries (inquiry_id, customer_id, created_at, status, source, data) VALUES ($1, $2, $3, 'open', 'telegram', '{}'), ('Q-20261024000000-c0c0c0', 'CTG-m0002', $3, 'open', 'telegram', '{}')`, [INQ, CUST, iso(0)]);
+      await db.query(`INSERT INTO crm_lots (vehicle_id, lot_key, auction_result, status, data, vis) VALUES ($1, $1, 'upcoming', 'available', '{}', 'AB123456')`, [K1]);
+      const dispatch = (id: string, o: { inquiry?: string | null; to?: string; lots?: string[]; status?: string; decided?: number; kind?: string }) =>
+        db.query(
+          `INSERT INTO crm_dispatches (dispatch_id, inquiry_id, channel, created_at, data, status, decided_by, decided_at) VALUES ($1, $2, 'telegram', $3, $4, $5, $6, $7)`,
+          [id, o.inquiry === undefined ? INQ : o.inquiry, iso(0), JSON.stringify({ dispatch_id: id, recipient_ids: [o.to ?? CUST], lot_keys: o.lots ?? [K1, G1, "dashboard|R1|V|1|2"], ...(o.kind ? { kind: o.kind } : {}) }), o.status ?? "approved", o.status === "pending_approval" ? null : "owner", o.status === "pending_approval" ? null : iso(o.decided ?? 10)],
+        );
+      await dispatch("D-own", {});
+      await dispatch("D-before", { decided: -10 });
+      await dispatch("D-pending", { status: "pending_approval" });
+      await dispatch("D-broadcast", { to: "CTG-m0002" });
+      await dispatch("D-draft", { kind: "draft", lots: [] });
+      await dispatch("D-draft-lots", { kind: "draft" });
+      await dispatch("D-noinquiry", { inquiry: null });
+      await dispatch("D-unknown", { inquiry: "Q-not-held-0001" });
+      await dispatch("D-nolots", { lots: ["dashboard|R1|V|1|2"], decided: 11 });
+      await dispatch("D-other-own", { inquiry: "Q-20261024000000-c0c0c0", to: "CTG-m0002", lots: [KO], decided: 12 });
+      expect(await flow.marks.autoMarkApproved()).toEqual({ requested: 2, empty: 1, errors: 0 });
+      const own = markRequestId("crm-mark-dispatch:D-own");
+      const other = markRequestId("crm-mark-dispatch:D-other-own");
+      expect(sent).toEqual([
+        { type: "mark.set", id: own, body: { ...env("mark.set", own, new Date(clock).toISOString()), inquiryId: INQ, customerRef: CUST, country: "KZ", by: "dispatch-approval", vehicles: [{ lot_key: K1, vis: "AB123456" }, { lot_key: G1 }] } },
+        { type: "mark.set", id: other, body: { ...env("mark.set", other, new Date(clock).toISOString()), inquiryId: "Q-20261024000000-c0c0c0", customerRef: "CTG-m0002", by: "dispatch-approval", vehicles: [{ lot_key: KO }] } },
+      ]);
+      expect(await flow.marks.marks.getRequest(own)).toMatchObject({ kind: "set", source: "dispatch", dispatch_id: "D-own", screen_request: null, requested_by: "dispatch-approval", country: "KZ" });
+      const nolots = markRequestId("crm-mark-dispatch:D-nolots");
+      expect(await flow.marks.marks.getRequest(nolots)).toMatchObject({ kind: "set", source: "dispatch", dispatch_id: "D-nolots", vehicles: [], error: "no-lots", sent_at: null, send_error: null });
+      // once: the next pass finds nothing; the row without cars is never sent
+      expect(await flow.marks.autoMarkApproved()).toEqual({ requested: 0, empty: 0, errors: 0 });
+      clock += 31 * 60_000;
+      expect(await flow.marks.resend()).toEqual({ resent: 2, errors: 0 });
+      expect(sent.map((x) => x.id)).toEqual([own, other, own, other]);
+      expect(sent.some((x) => x.id === nolots)).toBe(false);
+
+      // the deal end: K1 marked by the proposal's answer
+      await flow.handle(answer("mark.result", own, { vehicles: [{ lot_key: K1, status: "marked", markId: 4121 }, { lot_key: G1, status: "marked", markId: 4100 }] }, iso(20)));
+      const deals = new DealRepository(db);
+      const d1 = await deals.create({ customer_id: CUST, title: "Kia Sorento", by: "kim", at: iso(100_000) });
+      expect(await flow.marks.clearEndedDeals()).toEqual({ cleared: 0, errors: 0 });
+      // ended (done) after the marks: cleared - the request id from the inquiry and the end
+      await deals.edit({ deal_id: d1.deal_id, changes: { status: "done" }, by: "kim", at: iso(200_000) });
+      clock = T0 + 300_000_000;
+      expect(await flow.marks.clearEndedDeals()).toEqual({ cleared: 1, errors: 0 });
+      const end1 = markRequestId(`crm-mark-dealend:${INQ}:${iso(200_000)}`);
+      expect(sent.at(-1)).toEqual({ type: "mark.clear", id: end1, body: { ...env("mark.clear", end1, new Date(clock).toISOString()), inquiryId: INQ } });
+      expect(await flow.marks.marks.getRequest(end1)).toMatchObject({ kind: "clear", source: "deal_end", requested_by: "deal-end", customer_id: CUST });
+      // once (a clear made after the end), answered or not
+      expect(await flow.marks.clearEndedDeals()).toEqual({ cleared: 0, errors: 0 });
+      await flow.handle(answer("mark.result", end1, { cleared: 2 }, new Date(clock).toISOString()));
+      expect((await cars()).map((c) => [c.lot, c.active, c.ended])).toEqual([[G1, false, "cleared"], [K1, false, "cleared"]]);
+      // marked again after the end (a new interest): kept
+      clock += 60_000;
+      const again = markRequestId("crm-mark-set:req-0125-0030");
+      await flow.marks.set(setInput({ requestId: again, screenRequest: "req-0125-0030" }));
+      await flow.handle(answer("mark.result", again, { vehicles: [{ lot_key: K1, status: "marked", markId: 4200 }] }, new Date(clock).toISOString()));
+      expect(await flow.marks.clearEndedDeals()).toEqual({ cleared: 0, errors: 0 });
+      // a new deal opened (nothing while it is open) and cancelled later: cleared again
+      const d2 = await deals.create({ customer_id: CUST, title: "Kia K5", by: "kim", at: new Date(clock + 1_000).toISOString() });
+      expect(await flow.marks.clearEndedDeals()).toEqual({ cleared: 0, errors: 0 });
+      const end2 = new Date(clock + 2_000).toISOString();
+      await deals.edit({ deal_id: d2.deal_id, changes: { status: "cancelled" }, by: "kim", at: end2 });
+      expect(await flow.marks.clearEndedDeals()).toEqual({ cleared: 1, errors: 0 });
+      expect(sent.at(-1)).toMatchObject({ type: "mark.clear", id: markRequestId(`crm-mark-dealend:${INQ}:${end2}`) });
+      // another customer's inquiry with no deal is never cleared
+      expect((await db.query("SELECT count(*)::int AS n FROM crm_mark_requests WHERE kind = 'clear' AND inquiry_id <> $1", [INQ])).rows[0]).toEqual({ n: 0 });
+    } finally {
+      await db.query("UPDATE crm_schema_migrations SET applied_at = $1 WHERE version = '018_marks'", [saved]);
+    }
+  });
+
+  it("over the /studio client: an MQ VM set up before 0.12.5 (no topic permission, no binding for the marks) is named, the request kept for the resend; the answers come back through crm.studio into the cars", async () => {
+    const { broker, consumer, flow } = setup();
+    await consumer.connect();
+    expect(MQ_VM_OLD_0125).toBe("MQ VM 설정이 옛 판입니다 — Cloud Shell 에서 0.12.5 키트로 bootstrap.sh 를 다시 실행하세요");
+    const input = setInput({ requestId: markRequestId("crm-mark-set:req-0125-0040"), screenRequest: "req-0125-0040" });
+    broker.topicWrite.set("studio.flow", /^(draft\.request|draft\.released|photos\.info|photos\.extract)$/);
+    const refused = await flow.marks.set(input);
+    expect(refused).toMatchObject({ sent: false, error: `${MQ_VM_OLD_0125} (mark.set 쓰기 권한 없음)`, row: { sent_at: null, send_error: `${MQ_VM_OLD_0125} (mark.set 쓰기 권한 없음)` } });
+    await until(() => consumer.status().state === "connected");
+    broker.topicWrite.set("studio.flow", /^(draft\.request|draft\.released|photos\.info|photos\.extract|mark\.set|mark\.clear|mark\.list)$/);
+    broker.bindings.set("studio.flow", STUDIO_BINDINGS.filter(([k]) => !k.startsWith("mark.")).map(([k, q]) => [k, q]));
+    expect(await flow.marks.set(input)).toMatchObject({ sent: false, error: `${MQ_VM_OLD_0125} (mark.set 를 받을 큐 없음)` });
+    const list = await flow.marks.list({ requestId: markRequestId("crm-mark-list:req-0125-0041"), inquiryId: INQ, customerId: CUST, by: "kim" });
+    expect(list).toMatchObject({ sent: false, error: `${MQ_VM_OLD_0125} (mark.list 를 받을 큐 없음)` });
+    // set up with 0.12.5: the request goes (to the collector's queue), and its answer comes back through crm.studio
+    broker.bindings.set("studio.flow", STUDIO_BINDINGS.map(([k, q]) => [k, q]));
+    expect(await flow.marks.set(input)).toMatchObject({ sent: true, error: null, row: { send_error: null } });
+    expect(broker.waiting("aaa.studio")).toEqual([expect.objectContaining({ type: "mark.set", requestId: input.requestId, inquiryId: INQ })]);
+    expect(broker.waiting("studio.in")).toEqual([]);
+    const p = broker.published.find((x) => x.routingKey === "mark.set" && (x.body as { requestId: string }).requestId === input.requestId)!;
+    expect(p.options).toMatchObject({ persistent: true, mandatory: true, contentType: "application/json", correlationId: input.requestId, type: "mark.set", appId: "crm" });
+    broker.publishAs("studio.flow", "mark.result", event("mark.result", input.requestId, { inquiryId: INQ, customerRef: CUST, vehicles: [{ lot_key: K1, vis: "AB123456", status: "marked", markId: 4121 }] }), { correlationId: input.requestId, appId: "aaa" });
+    broker.publishAs("studio.flow", "track.event", event("track.event", newRequestId(), { inquiryId: INQ, customerRef: CUST, events: [{ kind: "RESULT", at: "2026-11-05T05:00:00Z", lot_key: K1, vis: "AB123456", markId: 4121, lot: null, result: { status: "낙찰", hammer_manwon: 2410 } }] }), { appId: "aaa" });
+    await until(async () => (await db.query("SELECT 1 FROM crm_track_events")).rows.length === 1);
+    expect((await cars()).map((c) => [c.lot, c.status, c.active, c.mark])).toEqual([[K1, "marked", true, 4121]]);
+    expect(broker.deadLettered).toEqual([]);
+    await consumer.close();
+  });
+
+  it("the studio service's pass marks approved proposals and sends again while connected; its line and status file carry the cars requested · active and the events", async () => {
+    const saved = (await db.query<{ applied_at: Date }>("SELECT applied_at FROM crm_schema_migrations WHERE version = '018_marks'")).rows[0]!.applied_at;
+    await db.query("UPDATE crm_schema_migrations SET applied_at = $1 WHERE version = '018_marks'", [iso(0)]);
+    const dir = mkdtempSync(join(tmpdir(), "crm-studio-marks-"));
+    try {
+      const { broker, consumer, flow } = setup();
+      await consumer.connect();
+      await db.query(`INSERT INTO crm_customers (customer_id, channel, data) VALUES ($1, 'telegram', '{}')`, [CUST]);
+      await db.query(`INSERT INTO crm_inquiries (inquiry_id, customer_id, created_at, status, source, data) VALUES ($1, $2, $3, 'open', 'telegram', '{}')`, [INQ, CUST, iso(0)]);
+      await db.query(
+        `INSERT INTO crm_dispatches (dispatch_id, inquiry_id, channel, created_at, data, status, decided_by, decided_at) VALUES ('D-loop', $1, 'telegram', $2, $3, 'approved', 'owner', $2)`,
+        [INQ, iso(10), JSON.stringify({ recipient_ids: [CUST], lot_keys: [K1, G1] })],
+      );
+      expect(studioLine(consumer.status(), await flow.drafts.statusCounts(), { requests: 0, released: 0, errors: 0 })).not.toContain("marks_");
+      const stop = new AbortController();
+      const lines: string[] = [];
+      const file = join(dir, "status.json");
+      await runStudioLoop(flow, consumer, {
+        intervalSeconds: 3600,
+        signal: stop.signal,
+        statusFile: file,
+        log: (l) => {
+          lines.push(l);
+          if (l.startsWith("studio mq=")) stop.abort();
+        },
+      });
+      expect(broker.waiting("aaa.studio")).toEqual([expect.objectContaining({ type: "mark.set", requestId: markRequestId("crm-mark-dispatch:D-loop"), by: "dispatch-approval" })]);
+      expect(lines.at(-1)).toMatch(/ superseded=0 marks_requested=2 marks_active=0 track_events=0$/u);
+      expect((JSON.parse(readFileSync(file, "utf8")) as { studio: Record<string, unknown> }).studio).toMatchObject({ marks: { requested: 2, active: 0 }, track_events: 0 });
+      await consumer.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      await db.query("UPDATE crm_schema_migrations SET applied_at = $1 WHERE version = '018_marks'", [saved]);
+    }
   });
 });
 
@@ -2249,8 +2859,8 @@ describe("MQ VM kit: /studio topology, permissions, exports, CRM units", () => {
     expect(s).toContain("rabbitmqctl -q set_permissions -p /studio crm '^$' '^studio\\.flow$' '^crm\\.studio$'");
     expect(s).toContain("rabbitmqctl -q set_permissions -p /studio aaa '^$' '^studio\\.flow$' '^aaa\\.studio$'");
     expect(s).toContain("rabbitmqctl -q set_permissions -p /studio studio '^$' '^studio\\.flow$' '^studio\\.in$'");
-    expect(s).toContain("STUDIO_TOPIC_WRITE_crm='^(draft\\.request|draft\\.released|photos\\.info|photos\\.extract)$'");
-    expect(s).toContain("STUDIO_TOPIC_WRITE_aaa='^(data\\.ready|photos\\.ready|photos\\.extracted)$'");
+    expect(s).toContain("STUDIO_TOPIC_WRITE_crm='^(draft\\.request|draft\\.released|photos\\.info|photos\\.extract|mark\\.set|mark\\.clear|mark\\.list)$'");
+    expect(s).toContain("STUDIO_TOPIC_WRITE_aaa='^(data\\.ready|photos\\.ready|photos\\.extracted|mark\\.result|mark\\.state|track\\.event)$'");
     expect(s).toContain("STUDIO_TOPIC_WRITE_studio='^(draft\\.started|data\\.request|data\\.received|draft\\.ready|draft\\.failed)$'");
     for (const u of ["crm", "aaa", "studio"]) expect(s).toContain(`rabbitmqctl -q set_topic_permissions -p /studio ${u} studio.flow "$STUDIO_TOPIC_WRITE_${u}" '.*'`);
     expect(s).toContain("clear_permissions -p /vector studio");

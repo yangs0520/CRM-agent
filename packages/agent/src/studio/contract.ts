@@ -7,8 +7,9 @@
  *
  *   exchange studio.flow (topic) - routing key = message type; dead letters dlx.studio (direct)
  *   queues   studio.in (draft.request · data.ready · draft.released)   STUDIO reads
- *            aaa.studio (data.request · data.received · photos.info · photos.extract)   collector reads
- *            crm.studio (draft.started · data.received · draft.ready · draft.failed · photos.ready · photos.extracted)   CRM reads
+ *            aaa.studio (data.request · data.received · photos.info · photos.extract · mark.set · mark.clear · mark.list)   collector reads
+ *            crm.studio (draft.started · data.received · draft.ready · draft.failed · photos.ready · photos.extracted ·
+ *                        mark.result · mark.state · track.event)   CRM reads
  *
  * Kit 0.12.3 (owner 2026-10-19, Catalogue-STUDIO review 805e0cc §2.3): optional types, the envelope kind unchanged -
  *   photos.info (crm -> aaa) {ref: {stockIds}} > photos.ready (aaa -> crm) {vehicles, missing}: what the collector holds
@@ -25,10 +26,23 @@
  *   photos.extracted (aaa -> crm) says what it saved. lot_key is an opaque auction key: the CRM keeps it in its database and
  *   in requests to the collector only - never in a state file, on a screen or in a log.
  *
+ * Kit 0.12.5 (collector v7.12.21, AAA_MARK_TRACK.md - owner 2026-10-24 "차량 제시 승인 때 자동 + 검색 결과에서 직접",
+ *   "거래 종료 때 자동 + [추적 끝] 단추"): the CRM marks an inquiry's cars at the collector and gets their auction events
+ *   back per customer. mark.set (crm -> aaa) {inquiryId, customerRef, country?, by, vehicles: [{lot_key, vis?, on?}]} >
+ *   mark.result (aaa -> crm) {inquiryId, customerRef, country, vehicles: [{lot_key, vis, status, markId}]};
+ *   mark.clear (crm -> aaa) {inquiryId} | {customerRef} > mark.result {cleared}; mark.list > mark.state {vehicles: [{lot_key,
+ *   vis, markId, active, since, until, …}]}; track.event (aaa -> crm, unasked, one per inquiry and customer, 100 events
+ *   at most) {inquiryId, customerRef, events: [{kind, at, lot_key, vis, markId, lot, history | price | result | other |
+ *   expired}]}. inquiryId = the CRM inquiry id as is, customerRef = the CRM customer id (both MARK_REF_RE), never names or
+ *   contacts; the CRM sends no note. A RESULT event's hammer price is for the owner's screen only (marks.json), never
+ *   for a customer.
+ *
  * Body: UTF-8 JSON, at most 262,144 bytes - the envelope {kind, type, requestId, siteId, from, at} and the type's
  * payload on the same level (a consumer also reads the payload from a "payload" object; unknown fields are ignored).
  * Messages never carry approval keys, secrets, plate numbers, full VINs, ext_lot_id, raw start / hammer prices, grades
- * or customer data. The CRM sends reference values only: a photo folder prefix or VIS stock ids.
+ * or customer data. The CRM sends reference values only: a photo folder prefix or VIS stock ids (kit 0.12.5's marks: lot
+ * keys, the CRM's inquiry and customer ids, the buyer's country and who asked). Kit 0.12.5's track.event is the one
+ * message with prices - start and hammer prices in 만원 of the cars a customer's inquiry follows, for the owner's screen.
  */
 import { randomBytes } from "node:crypto";
 import { VIS_RE } from "@crm/contracts";
@@ -59,6 +73,12 @@ export const STUDIO_TYPES = [
   "photos.ready",
   "photos.extract",
   "photos.extracted",
+  "mark.set",
+  "mark.result",
+  "mark.clear",
+  "mark.list",
+  "mark.state",
+  "track.event",
 ] as const;
 export type StudioType = (typeof STUDIO_TYPES)[number];
 export type StudioParty = "crm" | "aaa" | "studio";
@@ -76,15 +96,41 @@ export const FROM_OF: Readonly<Record<StudioType, StudioParty>> = {
   "photos.ready": "aaa",
   "photos.extract": "crm",
   "photos.extracted": "aaa",
+  "mark.set": "crm",
+  "mark.result": "aaa",
+  "mark.clear": "crm",
+  "mark.list": "crm",
+  "mark.state": "aaa",
+  "track.event": "aaa",
 };
 /** Types bound and permitted but not yet used (kit 0.12.3 reserved photos.extract · photos.extracted; kit 0.12.4 uses both). */
 export const RESERVED_TYPES = [] as const satisfies readonly StudioType[];
-/** What the CRM may publish (its topic write permission). */
-export const CRM_PUBLISHES = ["draft.request", "draft.released", "photos.info", "photos.extract"] as const satisfies readonly StudioType[];
+/** What the CRM may publish (its topic write permission) - kit 0.12.5: the marks too. */
+export const CRM_PUBLISHES = ["draft.request", "draft.released", "photos.info", "photos.extract", "mark.set", "mark.clear", "mark.list"] as const satisfies readonly StudioType[];
 /** What reaches crm.studio (its bindings). */
-export const CRM_QUEUE_TYPES = ["draft.started", "data.received", "draft.ready", "draft.failed", "photos.ready", "photos.extracted"] as const satisfies readonly StudioType[];
-/** What the CRM reads of crm.studio (parseCrmInbound) - kit 0.12.4: photos.extracted too. */
-export const CRM_CONSUMES = ["draft.started", "data.received", "draft.ready", "draft.failed", "photos.ready", "photos.extracted"] as const satisfies readonly StudioType[];
+export const CRM_QUEUE_TYPES = [
+  "draft.started",
+  "data.received",
+  "draft.ready",
+  "draft.failed",
+  "photos.ready",
+  "photos.extracted",
+  "mark.result",
+  "mark.state",
+  "track.event",
+] as const satisfies readonly StudioType[];
+/** What the CRM reads of crm.studio (parseCrmInbound) - kit 0.12.4: photos.extracted too; kit 0.12.5: the marks' answers and track.event. */
+export const CRM_CONSUMES = [
+  "draft.started",
+  "data.received",
+  "draft.ready",
+  "draft.failed",
+  "photos.ready",
+  "photos.extracted",
+  "mark.result",
+  "mark.state",
+  "track.event",
+] as const satisfies readonly StudioType[];
 export type CrmInboundType = (typeof CRM_CONSUMES)[number];
 
 export const STUDIO_REQUEST_ID_RE = /^[0-9a-f]{32}$/;
@@ -141,6 +187,30 @@ export const MAX_THUMB_SEQS = 200;
 export const MAX_EXTRACT_VEHICLES = 50;
 export const MAX_EXTRACT_SEQS = 24;
 export const MAX_EXTRACT_PHOTOS = 300;
+
+// kit 0.12.5: the marks (collector v7.12.21 demand.ts - the same checks, so a body the CRM sends is never bad-ref)
+/** An inquiry id or a customer ref as the collector takes them (the CRM's ids as they are, case kept). */
+export const MARK_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
+/** A buyer country: ISO 3166-1 alpha-2, upper case. */
+export const COUNTRY_RE = /^[A-Z]{2}$/;
+/**
+ * A lot key as the collector's mark.set takes it (demand.ts LOT_KEY_RE): K Car · 오토벨 · KOLON, the round and the entry
+ * 1-40 characters, the venue and the lane 0-20. Stricter than LOT_KEY_RE - one key the collector refuses makes the
+ * whole mark.set bad-ref, so the CRM leaves such lots out before it sends.
+ */
+export const MARK_LOT_KEY_RE = /^(kcar|glovis|kolon)\|[^|\s]{1,40}\|[^|\s]{0,20}\|[^|\s]{0,20}\|[^|\s]{1,40}$/;
+/** MARK_LOT_KEY_RE without a 17-character VIN-like run or a control character. */
+export const isMarkLotKey = (v: unknown): v is string => typeof v === "string" && MARK_LOT_KEY_RE.test(v) && !FULL_VIN_I.test(v) && !/\p{Cc}/u.test(v);
+/** mark.set: 1-200 cars; mark.state: 500 at most; track.event: 100 events a message. */
+export const MARK_SET_MAX = 200;
+export const MARK_LIST_MAX = 500;
+export const TRACK_BATCH_MAX = 100;
+/** What the collector's tracking reports of a marked car (engine.ts kinds without MATCH, and its own expiry). */
+export const TRACK_KINDS = ["RELIST", "PRICE_CHANGE", "RESULT", "CROSS_LIST", "EXPIRED"] as const;
+export type TrackKind = (typeof TRACK_KINDS)[number];
+/** What mark.set did to each car. */
+export const MARK_STATUSES = ["marked", "already", "unmarked", "not_marked", "unknown_lot", "no_identity"] as const;
+export type MarkStatus = (typeof MARK_STATUSES)[number];
 
 /**
  * The auction house of a round folder as the collector reads it (AUTO AUCTION ANALYSIS collector/src/crm/studio_feed.ts
@@ -328,6 +398,80 @@ export function photosExtractBody(requestId: string, draftRequestId: string, veh
   return bytes({ ...envelope("photos.extract", requestId, at), vehicles: out, draftRequestId });
 }
 
+/** One car of mark.set: its lot, its VIS when known (the collector's check), and on false to unmark it (default on). */
+export interface MarkSetVehicle {
+  lot_key: string;
+  vis: string | null;
+  on?: boolean;
+}
+
+export interface MarkSetPayload {
+  /** The CRM inquiry id as is (X2 origin.inquiry_id). */
+  inquiryId: string;
+  /** The CRM customer id - never a name or a contact. */
+  customerRef: string;
+  /** ISO 3166-1 alpha-2 (upper case); null = left out. */
+  country: string | null;
+  /** Who asked (the actor, ≤ 40 characters - the caller cuts it); empty = "crm". */
+  by: string;
+  vehicles: readonly MarkSetVehicle[];
+}
+
+/** {inquiryId} (one inquiry) or {customerRef} (all of one customer's) - mark.clear and mark.list. */
+export type MarkSelector = { inquiryId: string; customerRef?: undefined } | { customerRef: string; inquiryId?: undefined };
+
+/** The selector as the body carries it; RangeError when it is not exactly one id of MARK_REF_RE. */
+function markSelector(sel: MarkSelector): { inquiryId: string } | { customerRef: string } {
+  const s = sel as { inquiryId?: unknown; customerRef?: unknown };
+  if ((s.inquiryId === undefined) === (s.customerRef === undefined)) throw new RangeError("a mark selector is one of inquiryId · customerRef");
+  if (s.inquiryId !== undefined) {
+    if (typeof s.inquiryId !== "string" || !MARK_REF_RE.test(s.inquiryId)) throw new RangeError("inquiryId is not the contract's shape");
+    return { inquiryId: s.inquiryId };
+  }
+  if (typeof s.customerRef !== "string" || !MARK_REF_RE.test(s.customerRef)) throw new RangeError("customerRef is not the contract's shape");
+  return { customerRef: s.customerRef };
+}
+
+/**
+ * mark.set (crm -> aaa, kit 0.12.5): mark (or, with on false, unmark) 1-200 cars of one inquiry at the collector -
+ * checked as the collector checks it (demand.ts parseMarkSet: a body it would answer bad-ref is never built). No note.
+ */
+export function markSetBody(requestId: string, p: MarkSetPayload, at: Date): Buffer {
+  if (typeof p.inquiryId !== "string" || !MARK_REF_RE.test(p.inquiryId)) throw new RangeError("mark.set: inquiryId is not the contract's shape");
+  if (typeof p.customerRef !== "string" || !MARK_REF_RE.test(p.customerRef)) throw new RangeError("mark.set: customerRef is not the contract's shape");
+  if (p.country !== null && (typeof p.country !== "string" || !COUNTRY_RE.test(p.country))) throw new RangeError("mark.set: country is ISO 3166-1 alpha-2 in upper case");
+  const by = typeof p.by === "string" ? p.by.trim() : "";
+  if ([...by].length > 40 || /\p{Cc}/u.test(by)) throw new RangeError("mark.set: by is at most 40 characters, no control characters");
+  if (!Array.isArray(p.vehicles) || p.vehicles.length < 1 || p.vehicles.length > MARK_SET_MAX) throw new RangeError(`mark.set takes 1-${MARK_SET_MAX} vehicles`);
+  const seen = new Set<string>();
+  const vehicles = p.vehicles.map((v) => {
+    if (!isMarkLotKey(v.lot_key)) throw new RangeError("mark.set: a lot key is not the collector's shape");
+    if (seen.has(v.lot_key)) throw new RangeError("mark.set: a lot key twice");
+    seen.add(v.lot_key);
+    if (v.vis !== null && (typeof v.vis !== "string" || !VIS_RE.test(v.vis))) throw new RangeError("mark.set: a vis is not a VIS");
+    if (v.on !== undefined && typeof v.on !== "boolean") throw new RangeError("mark.set: on is true or false");
+    return { lot_key: v.lot_key, ...(v.vis ? { vis: v.vis } : {}), ...(v.on === false ? { on: false } : {}) };
+  });
+  return bytes({
+    ...envelope("mark.set", requestId, at),
+    inquiryId: p.inquiryId,
+    customerRef: p.customerRef,
+    ...(p.country ? { country: p.country } : {}),
+    by: by || "crm",
+    vehicles,
+  });
+}
+
+/** mark.clear (crm -> aaa, kit 0.12.5): end the tracking of an inquiry (or of all of a customer's); answered by mark.result {cleared}. */
+export function markClearBody(requestId: string, sel: MarkSelector, at: Date): Buffer {
+  return bytes({ ...envelope("mark.clear", requestId, at), ...markSelector(sel) });
+}
+
+/** mark.list (crm -> aaa, kit 0.12.5): the collector's marks of an inquiry (or a customer) now; answered by mark.state. */
+export function markListBody(requestId: string, sel: MarkSelector, at: Date): Buffer {
+  return bytes({ ...envelope("mark.list", requestId, at), ...markSelector(sel) });
+}
+
 export interface ReleasedPayload {
   draftId: string;
   versionName: string;
@@ -499,13 +643,110 @@ export interface PhotosExtracted {
   error: string | null;
 }
 
+/** One car of mark.result (kit 0.12.5): its lot (opaque, database only), its VIS, what mark.set did, the collector's mark id. */
+export interface MarkResultVehicle {
+  lotKey: string;
+  vis: string | null;
+  status: MarkStatus;
+  /** The collector's mark (a positive integer); null when it named none (unknown_lot · no_identity · not_marked). */
+  markId: number | null;
+}
+
+/**
+ * mark.result (kit 0.12.5): the answer to mark.set (inquiryId, customerRef, country, vehicles) or to mark.clear (cleared);
+ * a field the answer does not carry is null ([] for vehicles).
+ */
+export interface MarkResult {
+  inquiryId: string | null;
+  customerRef: string | null;
+  country: string | null;
+  /** mark.clear: how many marks the collector ended. */
+  cleared: number | null;
+  vehicles: MarkResultVehicle[];
+  /** The collector's error token (bad-ref · internal, "other" for anything else); null = none. */
+  error: string | null;
+}
+
+/** One mark of mark.state (kit 0.12.5) - its note, country and last event are not kept. */
+export interface MarkStateVehicle {
+  /** The lot the car was marked on (null when the collector has none, or not the collector's shape). */
+  lotKey: string | null;
+  vis: string | null;
+  markId: number;
+  active: boolean;
+  since: string;
+  until: string | null;
+  inquiryId: string;
+  customerRef: string;
+}
+
+/** mark.state: the answer to mark.list - the marks of an inquiry (or a customer), active first, 500 at most. */
+export interface MarkState {
+  inquiryId: string | null;
+  customerRef: string | null;
+  vehicles: MarkStateVehicle[];
+  /** The collector's error token (bad-ref · internal, "other" for anything else); null = none. */
+  error: string | null;
+}
+
+/** The lot an event is about, as the collector describes it (no plate, no VIN, no grade; 만원). */
+export interface TrackLot {
+  /** The auction day. */
+  date: string;
+  /** K Car · 오토벨 · KOLON (PHOTO_SITES); null for anything else. */
+  site: PhotoSite | null;
+  venue: string;
+  lane: string;
+  no: string;
+  maker: string;
+  name: string;
+  year: number | null;
+  km: number | null;
+  start_manwon: number | null;
+}
+
+/** One event of track.event (kit 0.12.5), as the CRM keeps it. */
+export interface TrackEvent {
+  kind: TrackKind;
+  /** When it happened (ISO, UTC). */
+  at: string;
+  /** The lot of the event (database only); null for EXPIRED or a key not of the collector's shape. */
+  lotKey: string | null;
+  vis: string | null;
+  /** The collector's mark - the same car across relists (a new lot key). */
+  markId: number;
+  lot: TrackLot | null;
+  /** RELIST: the car's earlier listings in one line. */
+  history: string | null;
+  /** PRICE_CHANGE: the start price before and after (만원). */
+  price: { old_manwon: number; new_manwon: number } | null;
+  /** RESULT: the house's word for it, the hammer price (만원 - the owner's screen only, never sent to a customer), why. */
+  result: { status: string; hammer_manwon: number | null; reason: string | null } | null;
+  /** CROSS_LIST: where else the car is listed. */
+  other: string | null;
+  /** EXPIRED: no relisting for `days` days after `last_date`. */
+  expired: { days: number; last_date: string } | null;
+}
+
+/** track.event: one inquiry's (and customer's) events. */
+export interface TrackEvents {
+  inquiryId: string;
+  customerRef: string;
+  events: TrackEvent[];
+}
+
 export type CrmInbound =
   | { ok: true; type: "draft.started"; env: StudioEnvelope }
   | { ok: true; type: "data.received"; env: StudioEnvelope; received: DataReceived }
   | { ok: true; type: "draft.ready"; env: StudioEnvelope; ready: DraftReady }
   | { ok: true; type: "draft.failed"; env: StudioEnvelope; failed: DraftFailed }
   | { ok: true; type: "photos.ready"; env: StudioEnvelope; photos: PhotosReady }
-  | { ok: true; type: "photos.extracted"; env: StudioEnvelope; extracted: PhotosExtracted };
+  | { ok: true; type: "photos.extracted"; env: StudioEnvelope; extracted: PhotosExtracted }
+  | { ok: true; type: "mark.result"; env: StudioEnvelope; result: MarkResult }
+  | { ok: true; type: "mark.state"; env: StudioEnvelope; state: MarkState }
+  | { ok: true; type: "track.event"; env: StudioEnvelope; track: TrackEvents };
+/** The marks' messages from the collector (kit 0.12.5) - studio/marks.ts MarkFlow handles them. */
+export type MarkInbound = Extract<CrmInbound, { type: "mark.result" | "mark.state" | "track.event" }>;
 
 /** Why a message was refused (logged as this word, then dead-lettered). */
 export type InboundRefusal = { ok: false; why: string };
@@ -587,6 +828,99 @@ function extractedVehicle(v: unknown): ExtractedVehicle | null {
   const seqs = v.seqs;
   if (!Array.isArray(seqs) || !seqs.every(isPhotoSeq) || new Set(seqs).size !== seqs.length) return null;
   return { stockId: v.stockId, lotKey: v.lot_key, total: v.total, extracted: v.extracted, failed: v.failed, seqs: [...(seqs as number[])] };
+}
+
+// ------------------------------------------------------------------ kit 0.12.5: the marks' answers and track.event
+
+/** A mark id: a positive integer; else null. */
+const markIdOf = (v: unknown): number | null => (Number.isSafeInteger(v) && (v as number) >= 1 ? (v as number) : null);
+/** An inquiry id or a customer ref (MARK_REF_RE); else null. */
+const refOf = (v: unknown): string | null => (typeof v === "string" && MARK_REF_RE.test(v) ? v : null);
+const visOf = (v: unknown): string | null => (typeof v === "string" && VIS_RE.test(v) ? v : null);
+/** The collector's error of a mark answer: bad-ref · internal as they are, anything else "other"; null = none. */
+const markError = (v: unknown): string | null => (v === undefined || v === null ? null : v === "bad-ref" || v === "internal" ? v : "other");
+/** An integer in [min, max]; else null. */
+const intIn = (v: unknown, min: number, max: number): number | null => (Number.isSafeInteger(v) && (v as number) >= min && (v as number) <= max ? (v as number) : null);
+/** The largest 만원 amount kept (1,000억 원). */
+const MAX_MANWON = 10_000_000;
+const ISO_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:?\d{2})$/;
+/** An ISO date-time with its zone, as toISOString() gives it; null when it is not one. */
+const isoAt = (v: unknown): string | null => {
+  if (typeof v !== "string" || v.length > 40 || !ISO_AT.test(v)) return null;
+  const t = Date.parse(v);
+  return Number.isNaN(t) ? null : new Date(t).toISOString();
+};
+const dayOf = (v: unknown): string | null => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && isDay(v) ? v : null);
+/**
+ * A text of the collector's event: control characters removed, trimmed, cut to `max` characters; null when it is no
+ * text or has a plate- or VIN-like run (the callers keep "" for a lot field, null for history · other · reason).
+ */
+function eventText(v: unknown, max: number): string | null {
+  if (typeof v !== "string") return null;
+  const t = v.replace(/\p{Cc}/gu, "").trim();
+  if (PLATE_LIKE.test(t) || FULL_VIN_I.test(t)) return null;
+  return [...t].slice(0, max).join("").trimEnd();
+}
+
+/** The lot of an event; null when it is not there or has no auction day. A start price of 0 (none) is null. */
+function trackLot(v: unknown): TrackLot | null {
+  if (!isObj(v)) return null;
+  const date = dayOf(v.date);
+  if (!date) return null;
+  const text = (k: string, max: number) => eventText(v[k], max) ?? "";
+  return {
+    date,
+    site: (PHOTO_SITES as readonly unknown[]).includes(v.site) ? (v.site as PhotoSite) : null,
+    venue: text("venue", 40),
+    lane: text("lane", 20),
+    no: text("no", 20),
+    maker: text("maker", 40),
+    name: text("name", 80),
+    year: intIn(v.year, 1950, 2100),
+    km: intIn(v.km, 0, 10_000_000),
+    start_manwon: intIn(v.start_manwon, 1, MAX_MANWON),
+  };
+}
+
+/** One event of track.event; null (dropped) without a known kind, a time or a mark id. */
+function trackEvent(v: unknown): TrackEvent | null {
+  if (!isObj(v) || !(TRACK_KINDS as readonly unknown[]).includes(v.kind)) return null;
+  const at = isoAt(v.at);
+  const markId = markIdOf(v.markId);
+  if (!at || markId === null) return null;
+  const p = isObj(v.price) ? v.price : null;
+  const oldPrice = p ? intIn(p.old_manwon, 0, MAX_MANWON) : null;
+  const newPrice = p ? intIn(p.new_manwon, 0, MAX_MANWON) : null;
+  const r = isObj(v.result) ? v.result : null;
+  const e = isObj(v.expired) ? v.expired : null;
+  const days = e ? intIn(e.days, 0, 3650) : null;
+  const last = e ? dayOf(e.last_date) : null;
+  return {
+    kind: v.kind as TrackKind,
+    at,
+    lotKey: isMarkLotKey(v.lot_key) ? v.lot_key : null,
+    vis: visOf(v.vis),
+    markId,
+    lot: trackLot(v.lot),
+    history: eventText(v.history, 300) || null,
+    price: oldPrice !== null && newPrice !== null ? { old_manwon: oldPrice, new_manwon: newPrice } : null,
+    // the collector sends 0 when there is no hammer price
+    result: r ? { status: eventText(r.status, 20) ?? "", hammer_manwon: intIn(r.hammer_manwon, 1, MAX_MANWON), reason: eventText(r.reason, 80) || null } : null,
+    other: eventText(v.other, 120) || null,
+    expired: days !== null && last ? { days, last_date: last } : null,
+  };
+}
+
+/** One mark of mark.state; null (dropped) when it is not the contract's shape. */
+function markStateVehicle(v: unknown): MarkStateVehicle | null {
+  if (!isObj(v)) return null;
+  const markId = markIdOf(v.markId);
+  const since = isoAt(v.since);
+  const until = v.until === undefined || v.until === null ? null : isoAt(v.until);
+  const inquiryId = refOf(v.inquiryId);
+  const customerRef = refOf(v.customerRef);
+  if (markId === null || typeof v.active !== "boolean" || !since || (v.until !== undefined && v.until !== null && !until) || !inquiryId || !customerRef) return null;
+  return { lotKey: isMarkLotKey(v.lot_key) ? v.lot_key : null, vis: visOf(v.vis), markId, active: v.active, since, until, inquiryId, customerRef };
 }
 
 /** An https address without credentials, white space or control characters (preview and live pages). */
@@ -736,6 +1070,47 @@ export function parseCrmInbound(msg: InboundMessage): CrmInbound | InboundRefusa
       // a short token (bad-ref · timeout · internal); free text or anything else is kept as "other"
       const error = err === undefined || err === null ? null : typeof err === "string" && err.length > 0 && err.length <= 80 ? token(err) : "other";
       return { ok: true, type, env, extracted: { vehicles, missing: [...new Set(miss as string[])], error } };
+    }
+    case "mark.result": {
+      // kit 0.12.5: the envelope decides (an answer the CRM can file); a car of a bad lot key or an unknown status is
+      // dropped, not the message - 200 cars at most, a later repeat of a lot dropped
+      const vs = pl("vehicles");
+      const vehicles: MarkResultVehicle[] = [];
+      for (const raw of Array.isArray(vs) ? vs : []) {
+        if (vehicles.length >= MARK_SET_MAX) break;
+        if (!isObj(raw) || !isMarkLotKey(raw.lot_key) || !(MARK_STATUSES as readonly unknown[]).includes(raw.status)) continue;
+        if (vehicles.some((x) => x.lotKey === raw.lot_key)) continue;
+        vehicles.push({ lotKey: raw.lot_key, vis: visOf(raw.vis), status: raw.status as MarkStatus, markId: markIdOf(raw.markId) });
+      }
+      const c = pl("country");
+      const country = typeof c === "string" ? c.trim().toUpperCase() : "";
+      const cleared = pl("cleared");
+      return {
+        ok: true,
+        type,
+        env,
+        result: { inquiryId: refOf(pl("inquiryId")), customerRef: refOf(pl("customerRef")), country: COUNTRY_RE.test(country) ? country : null, cleared: count(cleared) ? cleared : null, vehicles, error: markError(pl("error")) },
+      };
+    }
+    case "mark.state": {
+      // kit 0.12.5: 500 marks at most (a later repeat of a mark dropped); a mark not of the contract's shape is dropped
+      const vs = pl("vehicles");
+      const vehicles: MarkStateVehicle[] = [];
+      for (const raw of Array.isArray(vs) ? vs : []) {
+        if (vehicles.length >= MARK_LIST_MAX) break;
+        const v = markStateVehicle(raw);
+        if (v && !vehicles.some((x) => x.markId === v.markId)) vehicles.push(v);
+      }
+      return { ok: true, type, env, state: { inquiryId: refOf(pl("inquiryId")), customerRef: refOf(pl("customerRef")), vehicles, error: markError(pl("error")) } };
+    }
+    case "track.event": {
+      // kit 0.12.5: one inquiry's and customer's events, 100 at most; a bad event is dropped, not the message
+      const inquiryId = refOf(pl("inquiryId"));
+      const customerRef = refOf(pl("customerRef"));
+      if (!inquiryId || !customerRef) return { ok: false, why: "track-ref" };
+      const es = pl("events");
+      if (!Array.isArray(es) || es.length > TRACK_BATCH_MAX) return { ok: false, why: "track-events" };
+      return { ok: true, type, env, track: { inquiryId, customerRef, events: es.map(trackEvent).filter((e): e is TrackEvent => e !== null) } };
     }
   }
   return { ok: false, why: "type" };

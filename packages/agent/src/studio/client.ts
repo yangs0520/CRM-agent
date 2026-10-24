@@ -9,7 +9,8 @@
  *            requestId, type = routing key, app_id crm, timestamp. A returned (unroutable) message, a broker nack, a
  *            closed channel or no confirm within 10 s is an error for the caller (the row stays "to be sent again").
  *            A type kit 0.12.3 added (photos.info) that an MQ VM set up by an older kit neither lets crm write nor binds
- *            to a queue says so: MQ_VM_OLD (bootstrap.sh with the 0.12.3 kit)
+ *            to a queue says so: MQ_VM_OLD (bootstrap.sh with the 0.12.3 kit); kit 0.12.5's marks (mark.set · mark.clear ·
+ *            mark.list) likewise: MQ_VM_OLD_0125 (bootstrap.sh with the 0.12.5 kit)
  *   consume  manual ack, prefetch 4, one message at a time in arrival order. A message that is not the contract, or
  *            whose handler still throws after three more tries (1, 5, 15 s - a database restart), is logged in one line
  *            (type and reason or error class - never the body) and nacked without requeue -> dlx.studio ->
@@ -80,6 +81,10 @@ const isNotFound = (err: unknown): boolean => {
 const NEW_IN_0123: ReadonlySet<StudioType> = new Set<StudioType>(["photos.info", "photos.extract"]);
 /** A publish of one of them refused (403) or returned (no queue): the MQ VM still has an older kit's settings. */
 export const MQ_VM_OLD = "MQ VM 설정이 옛 판입니다 — Cloud Shell 에서 0.12.3 키트로 bootstrap.sh 를 다시 실행하세요";
+/** The types kit 0.12.5 added (the marks - mark.set · mark.clear · mark.list to the collector's aaa.studio). */
+const NEW_IN_0125: ReadonlySet<StudioType> = new Set<StudioType>(["mark.set", "mark.clear", "mark.list"]);
+/** A publish of one of them refused (403) or returned (no queue): the MQ VM was set up by a kit before 0.12.5. */
+export const MQ_VM_OLD_0125 = "MQ VM 설정이 옛 판입니다 — Cloud Shell 에서 0.12.5 키트로 bootstrap.sh 를 다시 실행하세요";
 
 /** The first 12 hex digits of a request id for logs ("-" for anything else). */
 export const shortRequestId = (id: unknown): string => (typeof id === "string" && STUDIO_REQUEST_ID_RE.test(id) ? id.slice(0, 12) : "-");
@@ -367,9 +372,10 @@ export class StudioMqClient {
     if (!p) return;
     this.pending.delete(messageId);
     clearTimeout(p.timer);
-    // a 0.12.3 type refused by the topic permission or returned for want of a binding: the MQ VM's settings are older
-    if (err instanceof MqError && NEW_IN_0123.has(p.type) && (err.code === "ACCESS_REFUSED" || err.code === "NO_ROUTE")) {
-      err = new MqError(err.code, `${MQ_VM_OLD} (${p.type} ${err.code === "NO_ROUTE" ? "를 받을 큐 없음" : "쓰기 권한 없음"})`);
+    // a 0.12.3 (0.12.5) type refused by the topic permission or returned for want of a binding: the MQ VM's settings are older
+    const old = NEW_IN_0123.has(p.type) ? MQ_VM_OLD : NEW_IN_0125.has(p.type) ? MQ_VM_OLD_0125 : null;
+    if (err instanceof MqError && old && (err.code === "ACCESS_REFUSED" || err.code === "NO_ROUTE")) {
+      err = new MqError(err.code, `${old} (${p.type} ${err.code === "NO_ROUTE" ? "를 받을 큐 없음" : "쓰기 권한 없음"})`);
     }
     if (err) {
       this.log(`studio mq publish failed type=${p.type} code=${err instanceof MqError ? err.code : err.name}`);

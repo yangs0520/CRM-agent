@@ -8,7 +8,8 @@
 #                  교환기 studio.flow(topic) · 큐 studio.in · aaa.studio · crm.studio(+ .dlq, dlx.studio). 셋 다 선언 권한 없음,
 #                  자기 큐만 읽고 studio.flow 에 자기 몫의 routing key 만 씀(topic 권한). 키트 0.12.3: 사진 정보
 #                  photos.info(crm → aaa.studio) · photos.ready(aaa → crm.studio), 다음 키트용 photos.extract ·
-#                  photos.extracted 도 묶음과 권한만 미리 둠
+#                  photos.extracted 도 묶음과 권한만 미리 둠. 키트 0.12.5: AAA 인쿼리 마킹 · 고객별 추적
+#                  mark.set · mark.clear · mark.list(crm → aaa.studio) · mark.result · mark.state · track.event(aaa → crm.studio)
 # 계정 비밀번호는 /srv/g9-mq/creds/<계정>.pass (root 만 읽음). CRM 으로는 bootstrap 이 g9mq cred export → g9crm cred import-mq 로 옮김.
 # aaa · studio 는 Cloud Shell 한 줄로(g9mq cred export aaa → 수집기 g9 cred import-mq · studio → STUDIO VM, cloud/README.md 웹 시안 장).
 #
@@ -194,8 +195,10 @@ apply_accounts() {
 # permission limits the routing keys each may publish (read '.*': the accounts bind nothing). Kit 0.12.3: crm also
 # photos.info and photos.extract (kit 0.12.4 sends it), aaa also photos.ready and photos.extracted - an MQ VM
 # set up before 0.12.3 refuses the CRM's photos.info (the screen says to run bootstrap.sh with the 0.12.3 kit).
-STUDIO_TOPIC_WRITE_crm='^(draft\.request|draft\.released|photos\.info|photos\.extract)$'
-STUDIO_TOPIC_WRITE_aaa='^(data\.ready|photos\.ready|photos\.extracted)$'
+# Kit 0.12.5 (collector v7.12.21): crm also mark.set · mark.clear · mark.list, aaa also mark.result · mark.state ·
+# track.event - an MQ VM set up before 0.12.5 refuses the CRM's marks (the screen says to run bootstrap.sh with 0.12.5).
+STUDIO_TOPIC_WRITE_crm='^(draft\.request|draft\.released|photos\.info|photos\.extract|mark\.set|mark\.clear|mark\.list)$'
+STUDIO_TOPIC_WRITE_aaa='^(data\.ready|photos\.ready|photos\.extracted|mark\.result|mark\.state|track\.event)$'
 STUDIO_TOPIC_WRITE_studio='^(draft\.started|data\.request|data\.received|draft\.ready|draft\.failed)$'
 apply_studio_permissions() {
   rabbitmqctl -q set_permissions -p /studio crm '^$' '^studio\.flow$' '^crm\.studio$' >/dev/null

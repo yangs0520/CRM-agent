@@ -939,6 +939,73 @@ ALTER TABLE crm_web_drafts
 CREATE INDEX crm_web_drafts_customer_pages ON crm_web_drafts (approved_at) WHERE audience = 'customer' AND status = 'released' AND removed_at IS NULL;
 `,
   },
+  {
+    version: "018_marks",
+    sql: `
+-- AAA inquiry marking and per-customer tracking (kit 0.12.5, collector v7.12.21 - storage/marks.ts, studio/marks.ts): the
+-- CRM marks an inquiry's cars at the collector over MQ /studio (mark.set - automatically when a vehicle proposal is
+-- approved after this migration, or ticked on the screen's search results), ends it (mark.clear - the customer's deals
+-- ended, or [추적 끝]) and lists it (mark.list); the collector answers mark.result · mark.state and sends each inquiry's
+-- auction events as track.event. One request row per request id (32 lowercase hex = the message correlation id), one
+-- car row per (inquiry, lot) as the CRM asked for it, the events as received (the collector's lot description and
+-- 만원 prices - a hammer price for the owner's screen only). Lot keys stay here and in requests to the collector - never
+-- in a state file, on a screen or in a log; no plate number or full VIN anywhere.
+CREATE TABLE crm_mark_requests (
+  request_id     text PRIMARY KEY CHECK (request_id ~ '^[0-9a-f]{32}$'),
+  kind           text NOT NULL CHECK (kind IN ('set', 'clear', 'list')),
+  source         text NOT NULL CHECK (source IN ('dispatch', 'screen', 'deal_end')),
+  screen_request text UNIQUE,                 -- MARK_SET / MARK_CLEAR / MARK_LIST screen request id
+  dispatch_id    text UNIQUE,                 -- source dispatch: the approved vehicle proposal
+  inquiry_id     text NOT NULL,
+  customer_id    text NOT NULL,
+  country        text CHECK (country ~ '^[A-Z]{2}$'),
+  vehicles       jsonb NOT NULL DEFAULT '[]', -- set: [{lot_key, vis}]
+  requested_by   text NOT NULL CHECK (char_length(requested_by) BETWEEN 1 AND 80),
+  created_at     timestamptz NOT NULL,
+  sent_at        timestamptz,
+  send_error     text,
+  resent_at      timestamptz,
+  answered_at    timestamptz,
+  answer         jsonb,
+  error          text                         -- the collector's error token
+);
+CREATE INDEX crm_mark_requests_inquiry ON crm_mark_requests (inquiry_id, created_at DESC);
+CREATE TABLE crm_marks (
+  inquiry_id  text NOT NULL,
+  lot_key     text NOT NULL,
+  customer_id text NOT NULL,
+  vis         text,
+  mark_id     bigint,
+  status      text NOT NULL CHECK (status IN ('requested','marked','already','unmarked','not_marked','unknown_lot','no_identity','refused')),
+  active      boolean NOT NULL DEFAULT false,
+  source      text NOT NULL CHECK (source IN ('dispatch', 'screen')),
+  request_id  text NOT NULL,
+  since       timestamptz,
+  until       timestamptz,
+  ended       text CHECK (ended IN ('cleared', 'expired', 'unmarked')),
+  created_at  timestamptz NOT NULL,
+  updated_at  timestamptz NOT NULL,
+  PRIMARY KEY (inquiry_id, lot_key)
+);
+CREATE INDEX crm_marks_customer ON crm_marks (customer_id);
+CREATE INDEX crm_marks_mark ON crm_marks (mark_id);
+CREATE TABLE crm_track_events (
+  id          bigserial PRIMARY KEY,
+  inquiry_id  text NOT NULL,
+  customer_id text NOT NULL,
+  mark_id     bigint NOT NULL,
+  kind        text NOT NULL CHECK (kind IN ('RELIST','PRICE_CHANGE','RESULT','CROSS_LIST','EXPIRED')),
+  at          timestamptz NOT NULL,
+  lot_key     text,
+  vis         text,
+  data        jsonb NOT NULL,                 -- {lot, history, price, result, other, expired} as parsed
+  request_id  text NOT NULL,
+  received_at timestamptz NOT NULL
+);
+CREATE UNIQUE INDEX crm_track_events_once ON crm_track_events (inquiry_id, mark_id, kind, at, coalesce(lot_key, ''));
+CREATE INDEX crm_track_events_customer ON crm_track_events (customer_id, at DESC);
+`,
+  },
 ];
 
 /**

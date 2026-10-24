@@ -51,12 +51,21 @@
  * same cars of the last hour reused (unless a newest-lot photo of it is not ok, a photo of any lot failed or was over the
  * job's limit, or a car got no row), 10 jobs a customer / dispatch and
  * 60 in all a day; an answered STUDIO_THUMBS whose done file was lost is run again for its state file. STUDIO_PICKS -
- * the photos a person ticked (job and idx only, of the car's newest lot; the VM turns them into lot keys and photo
- * numbers from the job's rows), or `all` for a car (every photo of its newest lot - [원본 받기]), go to the collector as
- * photos.extract over MQ /studio (studio/flow.ts photosExtract); state/photo_picks.json shows them and the collector's
- * photos.extracted. STUDIO_REQUEST's picks_request names such a pick: the page is requested with the pick's
- * draft request id (the collector keys the saved photos by it), once per pick. photo_info.json says whether thumbnails
- * can be shown (thumbs) and each request whether the collector serves them; it never carries a lot key or photo number.
+ * the photos a person ticked (job and idx only, of one lot of the car - since kit 0.12.5 an older round too, collector
+ * v7.12.20; the VM turns them into lot keys and photo numbers from the job's rows), or `all` for a car (every photo of
+ * its newest lot - [원본 받기]), go to the collector as photos.extract over MQ /studio (studio/flow.ts photosExtract);
+ * state/photo_picks.json shows them and the collector's photos.extracted. STUDIO_REQUEST's picks_request names such a
+ * pick: the page is requested with the pick's draft request id (the collector keys the saved photos by it), once per
+ * pick. photo_info.json says whether thumbnails can be shown (thumbs) and each request whether the collector serves
+ * them; it never carries a lot key or photo number.
+ *
+ * Kit 0.12.5 (collector v7.12.21, owner 2026-10-24 "검색 결과에서 직접 · [추적 끝]"): MARK_SET - the cars a person ticked
+ * in an inquiry's 문의·검색 results (by VIS; the VM finds their lots in the inquiry's newest stored search, else the
+ * newest stored lot of the VIS) are marked at the collector over MQ /studio (studio/marks.ts MarkFlow - mark.set);
+ * MARK_CLEAR ends the inquiry's tracking ([추적 끝] - mark.clear), MARK_LIST asks for the collector's marks of it
+ * ([추적 새로 고침] - mark.list). state/marks.json (cloud/marks.ts) shows each inquiry's cars, their auction events and
+ * requests - never a lot key. The studio service marks approved vehicle proposals and clears at the customer's deal end
+ * by itself.
  *
  * Privacy: message texts leave the database only redacted (redactForLabeling: e-mail, phone, card, id, plate, handle
  * and the customer's own names masked - stored, WhatsApp profile and Telegram names and the linked buyer's names,
@@ -116,8 +125,10 @@ import {
   type ManualValues,
   type TemplateLang,
 } from "../messages/templates.js";
-import { STUDIO_REQUEST_ID_RE } from "../studio/contract.js";
+import { MARK_REF_RE, MARK_SET_MAX, STUDIO_REQUEST_ID_RE } from "../studio/contract.js";
 import { DraftInputError, type WebDraftFlow } from "../studio/flow.js";
+import { MarkInputError, markRequestId, MARKS_OFF_TEXT } from "../studio/marks.js";
+import { buildMarks, type CloudMarks } from "./marks.js";
 import { CUSTOMER_PAGES_OFF_TEXT } from "../studio/settings.js";
 import { buildTemplates, buildWebPages, type CloudTemplates, type CloudWebPages } from "./templates.js";
 import { buildPhotoInfo, buildPhotoPicks, type CloudPhotoInfo, type CloudPhotoPicks, type CloudThumbsSwitch } from "./photo-info.js";
@@ -188,6 +199,7 @@ export const STATE_FILES = {
   web_pages: "state/web_pages.json",
   photo_info: "state/photo_info.json",
   photo_picks: "state/photo_picks.json",
+  marks: "state/marks.json",
 } as const;
 export const REQUESTS_PREFIX = "requests/";
 /** INQUIRY_TEST results: state/tests/<request id>.json (the last MAX_TESTS kept). */
@@ -215,6 +227,9 @@ export const REQUEST_KINDS = [
   "STUDIO_PHOTOS",
   "STUDIO_THUMBS",
   "STUDIO_PICKS",
+  "MARK_SET",
+  "MARK_CLEAR",
+  "MARK_LIST",
 ] as const;
 export type RequestKind = (typeof REQUEST_KINDS)[number];
 export const REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
@@ -404,6 +419,7 @@ export interface CloudState {
   web_pages: CloudWebPages;
   photo_info: CloudPhotoInfo;
   photo_picks: CloudPhotoPicks;
+  marks: CloudMarks;
 }
 
 export interface CloudRequest {
@@ -458,12 +474,15 @@ export interface CloudRequest {
   /** STUDIO_REQUEST (kit 0.12.0) · STUDIO_PHOTOS (kit 0.12.3): VIS of the vehicles (1-50), and the dispatch whose card it came from; STUDIO_THUMBS (kit 0.12.4): 1-10. */
   vis?: string[];
   /**
-   * STUDIO_PICKS (kit 0.12.4): per car the thumbnail job and the idx ticked, in page order (the first = cover); or `all`
-   * (idx []) - every photo of the car's newest lot (the screen's [원본 받기] for a car whose thumbnails are gone).
+   * STUDIO_PICKS (kit 0.12.4): per car the thumbnail job and the idx ticked, in page order (the first = cover) - all of
+   * one lot of the car (kit 0.12.5: an older round too); or `all` (idx []) - every photo of the car's newest lot (the
+   * screen's [원본 받기] for a car whose thumbnails are gone).
    */
   picks?: Array<{ vis: string; job: string; idx: number[]; all?: true }>;
   /** STUDIO_REQUEST (kit 0.12.4): the STUDIO_PICKS screen request whose saved photos the page takes. */
   picks_request?: string;
+  /** MARK_SET · MARK_CLEAR · MARK_LIST (kit 0.12.5): the customer's inquiry (MARK_REF_RE); MARK_SET's cars are in vis (1-200). */
+  inquiry_id?: string;
   /** DISPATCH_APPROVE (kit 0.12.0): the approver confirmed that the account in the draft is G9's. */
   confirm_account?: boolean;
   actor: string;
@@ -476,7 +495,10 @@ export interface CloudDone {
   id: string;
   ok: boolean;
   error?: string;
-  /** INQUIRY_TEST: the result file (state/tests/<id>.json). */
+  /**
+   * INQUIRY_TEST: the result file (state/tests/<id>.json); STUDIO_THUMBS: the job's state file; MARK_SET (kit 0.12.5):
+   * what was left out (Korean), when any car was.
+   */
   result?: string;
   at: string;
 }
@@ -507,6 +529,9 @@ export interface BuildStateOptions {
   photoInfoOff?: string | null;
   /** Kit 0.12.4: thumbnails can be shown (photo_info.json thumbs - the fetcher runs), else why not. */
   thumbs?: CloudThumbsSwitch;
+  /** Kit 0.12.5: the bridge can send mark requests (marks.json available), else why not (marks.json off). */
+  marksAvailable?: boolean;
+  marksOff?: string | null;
 }
 
 /** The state files as objects, without uploading anything (the bridge and the Apps Script test use it). */
@@ -585,6 +610,8 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
   const photo_info = await buildPhotoInfo(db, now, { available: opts.photoInfoAvailable === true, off: opts.photoInfoOff ?? null, thumbs: opts.thumbs ?? { available: false, off: THUMBS_OFF } });
   // the picks of the last 7 days and the collector's photos.extracted (kit 0.12.4)
   const photo_picks = await buildPhotoPicks(db, now, { available: opts.photoInfoAvailable === true, off: opts.photoInfoOff ?? null });
+  // the AAA tracking of the inquiries: cars, events, requests (kit 0.12.5)
+  const marks = await buildMarks(db, now, { available: opts.marksAvailable === true, off: opts.marksOff ?? MARKS_OFF_TEXT });
   const active = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM crm_deals WHERE status IN ('open', 'hold')");
   return {
     summary: {
@@ -610,6 +637,7 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
     web_pages,
     photo_info,
     photo_picks,
+    marks,
   };
 }
 
@@ -743,6 +771,7 @@ export function checkRequest(raw: unknown, fileId: string, approvers: readonly s
   if (kind === "STUDIO_REQUEST" || kind === "STUDIO_PHOTOS") return checkStudioRequest(r, out);
   if (kind === "STUDIO_THUMBS") return checkStudioRequest(r, out, THUMBS_MAX_VIS, THUMBS_TOO_MANY);
   if (kind === "STUDIO_PICKS") return checkPicksRequest(r, out);
+  if (kind === "MARK_SET" || kind === "MARK_CLEAR" || kind === "MARK_LIST") return checkMarkRequest(r, out);
   if (kind === "INQUIRY_TEST") {
     const text = typeof r.text === "string" ? r.text.trim() : "";
     if (!text) return { ok: false, error: "문의 내용을 입력하세요" };
@@ -928,12 +957,11 @@ export const PICK_JOB_OTHER = "그 썸네일은 이 고객 · 이 차량 제시�
 export const PICK_JOB_EXPIRED = "썸네일이 만료되었습니다 — 대화 상자를 다시 열어 주세요";
 export const PICK_VIS_NOT_IN_JOB = "썸네일을 받지 않은 차량이 있습니다";
 export const pickNotSeen = (vis: string): string => `화면에서 보지 못한 사진은 고를 수 없습니다 — ${vis}`;
-export const pickTwoLots = (vis: string): string => `한 차량은 한 출품(회차)의 사진만 고를 수 있습니다 — ${vis}`;
 /**
- * Picks come from the car's newest lot only (출품 1): the collector's page (data.ready) takes the newest extracted folder
- * of a car and the pick of that folder's lot - a pick of an older round would be left out while it shows as saved.
+ * A car's picks come from one lot of it - its newest or (kit 0.12.5, collector v7.12.20) an older round: the collector
+ * saves the photos of the lot the pick names, and the page takes them.
  */
-export const pickNewestOnly = (vis: string): string => `최근 출품(출품 1)의 사진만 고를 수 있습니다 — ${vis}`;
+export const pickTwoLots = (vis: string): string => `한 차량은 한 출품(회차)의 사진만 고를 수 있습니다 — ${vis}`;
 /** `all` for a car whose newest lot the VM cannot name (no photo row of it, no photo info naming it). */
 export const pickNoLot = (vis: string): string => `이 차량의 최근 출품을 찾을 수 없습니다 — 대화 상자를 다시 열어 주세요 (${vis})`;
 /** STUDIO_REQUEST picks_request refusals. */
@@ -946,6 +974,21 @@ export const PICKS_OLD = "저장한 지 7일이 지난 사진 묶음입니다 �
 export const PICKS_USED = "이 사진 묶음으로 이미 페이지를 요청했습니다 — 새 페이지는 다시 고르고 저장하세요";
 /** A saved pick makes a page within this many days of its answer. */
 export const PICKS_VALID_DAYS = 7;
+
+// kit 0.12.5: the AAA marks (MARK_SET · MARK_CLEAR · MARK_LIST)
+export const MARK_INQUIRY_MISSING = "문의가 없습니다";
+export const MARK_INQUIRY_OTHER = "다른 고객의 문의입니다";
+export const MARK_NOTHING_OPEN = "이 문의에 추적 중인 차량이 없습니다";
+/** MARK_SET: none of the VIS has a lot in the inquiry's search results (or a stored lot) - the first five named. */
+export const markNotFound = (vis: readonly string[]): string => `검색 결과에서 찾지 못한 차량입니다 (VIS ${vis.slice(0, 5).join(" ")}${vis.length > 5 ? ` 외 ${vis.length - 5}대` : ""})`;
+/** MARK_SET's answer when cars were left out: how many went, how many were left out and why (VIS of the first five not found). */
+export function markLeftOut(sent: number, notFound: readonly string[], skipped: number): string {
+  const why = [
+    ...(notFound.length ? [`검색 결과에서 찾지 못한 차량 ${notFound.length}대 (VIS ${notFound.slice(0, 5).join(" ")}${notFound.length > 5 ? " …" : ""})`] : []),
+    ...(skipped ? [`수집기 출품 키가 없는 차량 ${skipped}대`] : []),
+  ];
+  return `AAA 추적 요청 ${sent}대 · 뺀 차량 ${notFound.length + skipped}대 — ${why.join(" · ")}`;
+}
 
 /** A present, non-empty request field. */
 const given = (v: unknown): boolean => v !== undefined && v !== null && v !== "";
@@ -1064,6 +1107,28 @@ function checkPicksRequest(r: Record<string, unknown>, out: CloudRequest): Reque
   return { ok: true, request: out };
 }
 
+/**
+ * MARK_SET · MARK_CLEAR · MARK_LIST (kit 0.12.5): the customer, the inquiry (the CRM inquiry id - MARK_REF_RE, as the
+ * collector takes it) and, for MARK_SET, 1-200 VIS (upper case, no repeats) - the cars ticked in the inquiry's results.
+ */
+function checkMarkRequest(r: Record<string, unknown>, out: CloudRequest): RequestCheck {
+  const cid = str(r.customer_id, 200);
+  if (!cid) return { ok: false, error: "고객 번호가 없습니다" };
+  out.customer_id = cid;
+  const inquiry = typeof r.inquiry_id === "string" ? r.inquiry_id.trim() : "";
+  if (!inquiry) return { ok: false, error: "문의 번호가 없습니다" };
+  if (!MARK_REF_RE.test(inquiry)) return { ok: false, error: "문의 번호가 잘못되었습니다" };
+  out.inquiry_id = inquiry;
+  if (out.kind !== "MARK_SET") return { ok: true, request: out };
+  if (!Array.isArray(r.vis) || r.vis.length < 1) return { ok: false, error: "추적할 차량(VIS)을 하나 이상 고르세요" };
+  if (r.vis.length > MARK_SET_MAX) return { ok: false, error: `추적은 한 번에 ${MARK_SET_MAX}대까지입니다` };
+  const vis = r.vis.map((x) => (typeof x === "string" ? x.trim().toUpperCase() : ""));
+  if (!vis.every((x) => VIS_RE.test(x))) return { ok: false, error: "VIS 는 VIN 10 ~ 17번째 8자리입니다 (영문 대문자 · 숫자, I · O · Q 없음)" };
+  if (new Set(vis).size !== vis.length) return { ok: false, error: "같은 VIS 가 두 번 있습니다" };
+  out.vis = vis;
+  return { ok: true, request: out };
+}
+
 /** BUYER_LINK · BUYER_UNLINK · TG_CONTACT_LINK · TG_CONTACT_DISMISS · BUYER_TG_DRAFT · ERP_SYNC · DEAL_ERP_LINK. */
 function checkBuyerRequest(r: Record<string, unknown>, out: CloudRequest): RequestCheck {
   const kind = out.kind;
@@ -1174,8 +1239,8 @@ export interface CloudBridgeOptions {
   thumbs?: { available: boolean; off?: string | null } | null;
 }
 
-/** What the bridge needs of studio/flow.ts WebDraftFlow. */
-export type StudioRequester = Pick<WebDraftFlow, "canRequest" | "requestOffText" | "sendingOffText" | "customerPages" | "request" | "photosInfo" | "waitPhotoInfo" | "photosExtract">;
+/** What the bridge needs of studio/flow.ts WebDraftFlow (kit 0.12.5: its marks too). */
+export type StudioRequester = Pick<WebDraftFlow, "canRequest" | "requestOffText" | "sendingOffText" | "customerPages" | "request" | "photosInfo" | "waitPhotoInfo" | "photosExtract" | "marks">;
 
 export class CloudBridge {
   readonly crm: CrmRepository;
@@ -1234,6 +1299,8 @@ export class CloudBridge {
       photoInfoAvailable: this.opts.studio?.canRequest === true,
       photoInfoOff: !this.opts.studio ? STUDIO_NOT_CONFIGURED : this.opts.studio.canRequest ? null : this.opts.studio.sendingOffText ?? STUDIO_NOT_CONFIGURED,
       thumbs: this.thumbsSwitch(),
+      marksAvailable: this.opts.studio?.marks.canRequest === true,
+      marksOff: this.opts.studio ? this.opts.studio.marks.requestOffText : MARKS_OFF_TEXT,
       ...(this.opts.kitVersion ? { kitVersion: this.opts.kitVersion } : {}),
     });
     report.pending_approvals = state.summary.counts.pending_approvals;
@@ -1242,7 +1309,7 @@ export class CloudBridge {
     report.customers = state.customers.customers.length;
     report.deals = state.customers.deals.length;
     report.buyers = state.buyers.buyers.length;
-    for (const key of ["approvals", "messages", "inquiries", "customers", "buyers", "templates", "web_pages", "photo_info", "photo_picks", "summary"] as const) {
+    for (const key of ["approvals", "messages", "inquiries", "customers", "buyers", "templates", "web_pages", "photo_info", "photo_picks", "marks", "summary"] as const) {
       if (await this.upload(STATE_FILES[key], state[key], key === "summary")) report.uploaded.push(key);
     }
     return report;
@@ -1466,6 +1533,15 @@ export class CloudBridge {
         throw err;
       }
       return;
+    }
+    if (req.kind === "MARK_SET" || req.kind === "MARK_CLEAR" || req.kind === "MARK_LIST") {
+      if (by.length > 80) throw new Refused("담당자 계정 이름이 너무 깁니다 (80자까지)");
+      try {
+        return await this.marks(req, by);
+      } catch (err) {
+        if (err instanceof MarkInputError) throw new Refused(err.message);
+        throw err;
+      }
     }
     if (BUYER_KINDS.has(req.kind)) {
       if (by.length > 80) throw new Refused("담당자 계정 이름이 너무 깁니다 (80자까지)");
@@ -1869,12 +1945,12 @@ export class CloudBridge {
    * STUDIO_PICKS (kit 0.12.4): the photos a person ticked on the thumbnails - per car its job and idx - as photos.extract
    * to the collector (studio/flow.ts photosExtract), which saves them into its bucket and answers photos.extracted. Each
    * pick must be of this customer's and dispatch's job of the last 24 hours, of a car in it, of photos fetched ok (seen on
-   * the screen) and of the car's newest lot (lot_no 1 - the collector's page takes the newest extracted folder of a car
-   * and only that lot's pick); the lot keys and photo numbers come from the job's rows. A car sent with `all` asks for
-   * every photo of its newest lot (photos.extract without seqs): its lot key from the job's rows of lot 1, else from the
-   * photo info the job was made from. The pick id ("crm-photos-extract:" + id) and the page's draft request id
-   * ("crm-photos-page:" + id) come from the screen's request id (cars all `all` included), so a retried request sends
-   * nothing twice. Never waits for the answer (photo_picks.json shows it).
+   * the screen) and of one lot of the car - its newest or, since kit 0.12.5 (collector v7.12.20), an older round (all idx
+   * of one lot_no; two lots of a car are refused); the lot key (that lot's) and photo numbers come from the job's rows. A
+   * car sent with `all` asks for every photo of its newest lot (photos.extract without seqs): its lot key from the job's
+   * rows of lot 1, else from the photo info the job was made from. The pick id ("crm-photos-extract:" + id) and the
+   * page's draft request id ("crm-photos-page:" + id) come from the screen's request id (cars all `all` included), so a
+   * retried request sends nothing twice. Never waits for the answer (photo_picks.json shows it).
    */
   private async studioPicks(req: CloudRequest, by: string): Promise<void> {
     const flow = this.opts.studio ?? null;
@@ -1905,8 +1981,8 @@ export class CloudBridge {
       const rows = p.idx.map((i) => j.rows.find((r) => r.vis === p.vis && r.idx === i));
       if (rows.some((r) => !r || r.state !== "ok")) throw new Refused(pickNotSeen(p.vis));
       const picked = rows as ThumbPhotoRow[];
-      if (picked.some((r) => r.lot_no !== 1)) throw new Refused(pickNewestOnly(p.vis));
-      if (new Set(picked.map((r) => r.lot_key)).size > 1) throw new Refused(pickTwoLots(p.vis));
+      // one lot of the car - its newest or an older round (kit 0.12.5): the pick names that lot
+      if (new Set(picked.map((r) => r.lot_no)).size > 1 || new Set(picked.map((r) => r.lot_key)).size > 1) throw new Refused(pickTwoLots(p.vis));
       vehicles.push({ stockId: p.vis, lot_key: picked[0]!.lot_key, seqs: picked.map((r) => r.seq), job: p.job, idx: [...p.idx] });
     }
     const pickId = createHash("sha256").update(`crm-photos-extract:${req.id}`).digest("hex").slice(0, 32);
@@ -1952,6 +2028,90 @@ export class CloudBridge {
     const r = await flow.photosInfo({ requestId, screenRequest: req.id, customerId: customer.customer_id, dispatchId: req.dispatch_id ?? null, vis, requestedBy: by });
     if (!r.sent) throw new Refused(r.error ?? "사진 정보 요청을 MQ 로 보내지 못했습니다");
     if (!r.row.answered_at && !this.photoWaits.includes(requestId)) this.photoWaits.push(requestId);
+  }
+
+  /**
+   * MARK_SET · MARK_CLEAR · MARK_LIST (kit 0.12.5): the AAA marks of a customer's inquiry over MQ /studio (studio/marks.ts
+   * MarkFlow). Refused, in this order: no /studio flow or it cannot send (its reason), an inquiry the CRM does not hold,
+   * an inquiry of another customer. MARK_SET: each VIS goes with its lot in the inquiry's newest stored search (the
+   * stored lot's VIS, else the result's own), else with the newest stored lot of that VIS; none found is refused (the
+   * first five VIS named), some not found - the others go and the answer says how many were left out (with the lots the
+   * collector cannot take). MARK_CLEAR needs a car active or waiting. The request id comes from the kind and the screen's
+   * request id ("crm-mark-" + set | clear | list + ":" + id): a retried request sends nothing twice. A publish that fails
+   * is refused with its reason (an MQ VM before 0.12.5 is named) - the studio service sends the request again.
+   */
+  private async marks(req: CloudRequest, by: string): Promise<string | void> {
+    const flow = this.opts.studio?.marks ?? null;
+    if (!flow) throw new Refused(MARKS_OFF_TEXT);
+    if (!flow.canRequest) throw new Refused(flow.requestOffText ?? MARKS_OFF_TEXT);
+    const inquiryId = req.inquiry_id!;
+    const { rows } = await this.db.query<{ customer_id: string; country: string | null }>(
+      "SELECT i.customer_id, c.country FROM crm_inquiries i LEFT JOIN crm_customers c ON c.customer_id = i.customer_id WHERE i.inquiry_id = $1",
+      [inquiryId],
+    );
+    const inquiry = rows[0];
+    if (!inquiry) throw new Refused(MARK_INQUIRY_MISSING);
+    if (inquiry.customer_id !== req.customer_id) throw new Refused(MARK_INQUIRY_OTHER);
+    const base = { screenRequest: req.id, inquiryId, customerId: inquiry.customer_id, by };
+    if (req.kind === "MARK_CLEAR") {
+      if (!(await flow.marks.hasOpen(inquiryId))) throw new Refused(MARK_NOTHING_OPEN);
+      const r = await flow.clear({ ...base, requestId: markRequestId(`crm-mark-clear:${req.id}`), source: "screen" });
+      if (!r.sent) throw new Refused(r.error ?? "추적 끝 요청을 MQ 로 보내지 못했습니다");
+      return;
+    }
+    if (req.kind === "MARK_LIST") {
+      const r = await flow.list({ ...base, requestId: markRequestId(`crm-mark-list:${req.id}`) });
+      if (!r.sent) throw new Refused(r.error ?? "추적 새로 고침 요청을 MQ 로 보내지 못했습니다");
+      return;
+    }
+    const vis = req.vis!;
+    const lots = await this.markLots(inquiryId, vis);
+    const notFound = vis.filter((v) => !lots.has(v));
+    if (notFound.length === vis.length) throw new Refused(markNotFound(notFound));
+    const country = (inquiry.country ?? "").trim().toUpperCase();
+    const r = await flow.set({
+      ...base,
+      requestId: markRequestId(`crm-mark-set:${req.id}`),
+      source: "screen",
+      country: /^[A-Z]{2}$/u.test(country) ? country : null,
+      vehicles: vis.filter((v) => lots.has(v)).map((v) => ({ lot_key: lots.get(v)!, vis: v })),
+    });
+    if (!r.sent) throw new Refused(r.error ?? "추적 요청을 MQ 로 보내지 못했습니다");
+    this.log(`cloud-sync studio mark.set request=${r.row.request_id.slice(0, 12)} vehicles=${r.row.vehicles.length} not_found=${notFound.length} skipped=${r.skipped}`);
+    if (notFound.length || r.skipped) return markLeftOut(r.row.vehicles.length, notFound, r.skipped);
+  }
+
+  /**
+   * VIS -> lot key for MARK_SET: from the inquiry's newest stored search (its picks, then its excluded hits - the order
+   * the screen shows; a result's VIS is the stored lot's, else its own), else the newest stored lot of the VIS with a
+   * lot key. A VIS neither names is left out of the map.
+   */
+  private async markLots(inquiryId: string, vis: readonly string[]): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    const { rows } = await this.db.query<{ data: Record<string, unknown> }>("SELECT data FROM crm_searches WHERE inquiry_id = $1 ORDER BY created_at DESC, search_id DESC LIMIT 1", [inquiryId]);
+    const s = rows[0]?.data;
+    const results = s ? [...(Array.isArray(s.lots) ? s.lots : []), ...(Array.isArray(s.excluded) ? s.excluded : [])] : [];
+    const hits = results.flatMap((x) => {
+      const o = x && typeof x === "object" && !Array.isArray(x) ? (x as Record<string, unknown>) : null;
+      return o && typeof o.lot_key === "string" ? [{ lot_key: o.lot_key, vis: typeof o.vis === "string" && VIS_RE.test(o.vis) ? o.vis : null }] : [];
+    });
+    if (hits.length) {
+      const { rows: stored } = await this.db.query<{ lot_key: string; vis: string | null }>("SELECT lot_key, vis FROM crm_lots WHERE lot_key = ANY($1::text[])", [[...new Set(hits.map((h) => h.lot_key))]]);
+      const visOf = new Map(stored.map((l) => [l.lot_key, l.vis]));
+      for (const h of hits) {
+        const v = visOf.get(h.lot_key) ?? h.vis ?? null;
+        if (v && vis.includes(v) && !out.has(v)) out.set(v, h.lot_key);
+      }
+    }
+    const rest = vis.filter((v) => !out.has(v));
+    if (rest.length) {
+      const { rows: newest } = await this.db.query<{ vis: string; lot_key: string }>(
+        "SELECT DISTINCT ON (vis) vis, lot_key FROM crm_lots WHERE vis = ANY($1::text[]) AND lot_key IS NOT NULL ORDER BY vis, updated_at DESC, vehicle_id",
+        [rest],
+      );
+      for (const l of newest) out.set(l.vis, l.lot_key);
+    }
+    return out;
   }
 
   /** The dispatch a page or photo request came from must be one of the customer's (STUDIO_REQUEST · STUDIO_PHOTOS). */

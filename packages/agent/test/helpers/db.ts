@@ -16,7 +16,8 @@ export async function resetTestDb(db: Db): Promise<void> {
        crm_customer_notes, crm_wa_onboarding_events, crm_wa_address_book, crm_erp_outbox,
        crm_tg_inbox, crm_tg_connections, crm_tg_owners, crm_tg_contacts, crm_tg_media, crm_tg_deleted,
        crm_erp_imports, crm_erp_buyers, crm_erp_contracts, crm_buyer_links, crm_tg_account_contacts, crm_tg_account_status,
-       crm_web_posts, crm_web_drafts, crm_templates, crm_erp_seller, crm_web_draft_links, crm_photo_info
+       crm_web_posts, crm_web_drafts, crm_templates, crm_erp_seller, crm_web_draft_links, crm_photo_info,
+       crm_mark_requests, crm_marks, crm_track_events
        RESTART IDENTITY CASCADE;
      ALTER SEQUENCE crm_deal_no RESTART WITH 1`,
   );

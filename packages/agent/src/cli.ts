@@ -108,7 +108,7 @@ import { ApproveClient } from "./studio/approve.js";
 import { REASONS, draftRefText, photoPrefixInput, splitStockIds } from "./studio/contract.js";
 import { DraftInputError, WebDraftFlow } from "./studio/flow.js";
 import { pageRemovalFromEnv } from "./studio/remove-page.js";
-import { eventHandler, runStudioLoop, studioClientFromEnv, studioLine, writeStudioStatus } from "./studio/service.js";
+import { eventHandler, marksPass, runStudioLoop, studioClientFromEnv, studioLine, writeStudioStatus } from "./studio/service.js";
 import { approveConfigFromEnv, STUDIO_OFF_TEXT, studioCustomerPagesFromEnv, studioSendingEnabled } from "./studio/settings.js";
 import type { StudioMqClient } from "./studio/client.js";
 import { STATUS_TEXT } from "./admin/web-drafts.js";
@@ -1030,9 +1030,12 @@ async function studioCommand(sub: string | undefined, values: StudioArgs, env: N
         await new Promise((r) => setTimeout(r, 500));
       }
       const removed = await pages.removal.pass();
+      // kit 0.12.5: the marks as the service's pass does them (resend, approved proposals, deals ended)
+      await marksPass(flow, (line) => console.error(`crm: ${line}`));
       const counts = await flow.drafts.statusCounts();
-      console.log(studioLine(client.status(), counts, resent));
-      writeStudioStatus(statusFile, client.status(), counts, resent);
+      const marks = await flow.marks.statusCounts();
+      console.log(studioLine(client.status(), counts, resent, marks));
+      writeStudioStatus(statusFile, client.status(), counts, resent, marks);
       return resent.errors || removed.errors ? 1 : 0;
     }
     const stop = new AbortController();

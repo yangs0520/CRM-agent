@@ -7,8 +7,8 @@
  * `new FakeBroker({ topology: "studio" })` is the MQ VM's vhost /studio instead (contract g9-studio/1 A, as
  * cloud/rabbitmq/definitions.json declares it): topic exchange studio.flow with the three consumer queues, dead letters
  * through dlx.studio to <queue>.dlq, the crm account's read permission (crm.studio only) and topic write permission
- * (draft.request · draft.released · photos.info · photos.extract - any other routing key closes the channel with 403,
- * as RabbitMQ does).
+ * (draft.request · draft.released · photos.info · photos.extract · kit 0.12.5's mark.set · mark.clear · mark.list - any
+ * other routing key closes the channel with 403, as RabbitMQ does).
  */
 import type { AmqpChannel, AmqpConnection, AmqpConnector, AmqpMessage } from "../../src/mq/client.js";
 
@@ -41,12 +41,18 @@ export const STUDIO_BINDINGS: ReadonlyArray<[string, string]> = [
   ["data.received", "aaa.studio"],
   ["photos.info", "aaa.studio"],
   ["photos.extract", "aaa.studio"],
+  ["mark.set", "aaa.studio"],
+  ["mark.clear", "aaa.studio"],
+  ["mark.list", "aaa.studio"],
   ["draft.started", "crm.studio"],
   ["data.received", "crm.studio"],
   ["draft.ready", "crm.studio"],
   ["draft.failed", "crm.studio"],
   ["photos.ready", "crm.studio"],
   ["photos.extracted", "crm.studio"],
+  ["mark.result", "crm.studio"],
+  ["mark.state", "crm.studio"],
+  ["track.event", "crm.studio"],
 ];
 
 export class FakeBroker {
@@ -90,10 +96,11 @@ export class FakeBroker {
         this.bind(`${q}.dlq`, "dlx.studio", `${q}.dlq`);
         this.deadLetter.set(q, ["dlx.studio", `${q}.dlq`]);
       }
-      // the crm account: reads crm.studio only, publishes draft.request · draft.released · photos.info · photos.extract only
+      // the crm account: reads crm.studio only, publishes draft.request · draft.released · photos.info · photos.extract ·
+      // mark.set · mark.clear · mark.list only
       this.refused.add("studio.in");
       this.refused.add("aaa.studio");
-      this.topicWrite.set("studio.flow", /^(draft\.request|draft\.released|photos\.info|photos\.extract)$/);
+      this.topicWrite.set("studio.flow", /^(draft\.request|draft\.released|photos\.info|photos\.extract|mark\.set|mark\.clear|mark\.list)$/);
       return;
     }
     this.declare("crm.search.reply");

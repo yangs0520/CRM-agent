@@ -8,6 +8,7 @@ import { openTestDb, resetTestDb } from "./helpers/db.js";
 import { PhotoInfoRepository } from "../src/storage/photo-info.js";
 import { PhotoPickRepository } from "../src/storage/photo-picks.js";
 import { ThumbJobRepository, visKey } from "../src/storage/photo-thumbs.js";
+import { MarkRepository } from "../src/storage/marks.js";
 
 let db: Db;
 beforeAll(async () => {
@@ -22,18 +23,19 @@ describe("migrations", () => {
   it("apply once and are recorded", async () => {
     expect(await migrate(db)).toEqual([]);
     const { rows } = await db.query<{ version: string }>("SELECT version FROM crm_schema_migrations");
-    expect(rows.map((r) => r.version)).toEqual(["001_init", "002_methods", "003_dispatch_approval", "004_whatsapp", "005_vis", "006_cloud_requests", "007_deals", "008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages"]);
+    expect(rows.map((r) => r.version)).toEqual(["001_init", "002_methods", "003_dispatch_approval", "004_whatsapp", "005_vis", "006_cloud_requests", "007_deals", "008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks"]);
     const ext = await db.query("SELECT 1 FROM pg_extension WHERE extname = 'vector'");
     expect(ext.rows).toHaveLength(1);
   });
 
-  it("bring a database up to date with whatever it lacks: 0.12.3 lacks 016_photo_thumbs · 017_customer_pages, 0.12.0 … 0.12.2 015_photo_info too, 0.11.0 014_templates too, 0.10.0 012_web_posts · 013_web_drafts too, and a synthetic order with 012 · 013 recorded before 008_wa_onboarding … 011_buyers", async () => {
+  it("bring a database up to date with whatever it lacks: 0.12.4 lacks 018_marks, 0.12.3 016_photo_thumbs · 017_customer_pages too, 0.12.0 … 0.12.2 015_photo_info too, 0.11.0 014_templates too, 0.10.0 012_web_posts · 013_web_drafts too, and a synthetic order with 012 · 013 recorded before 008_wa_onboarding … 011_buyers", async () => {
     for (const lacking of [
-      ["016_photo_thumbs", "017_customer_pages"],
-      ["015_photo_info", "016_photo_thumbs", "017_customer_pages"],
-      ["014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages"],
-      ["012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages"],
-      ["008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages"],
+      ["018_marks"],
+      ["016_photo_thumbs", "017_customer_pages", "018_marks"],
+      ["015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks"],
+      ["014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks"],
+      ["012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks"],
+      ["008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks"],
     ]) {
       const old = await openPglite();
       try {
@@ -44,8 +46,8 @@ describe("migrations", () => {
         await old.close();
       }
     }
-    // five scratch databases: more than the default 20 s when the whole suite runs at once
-  }, 90_000);
+    // six scratch databases: more than the default 20 s when the whole suite runs at once
+  }, 120_000);
 
   it("stop before any change (no rename either) on a database of the unreleased kit011-i build (012_templates), with a clear error", async () => {
     // kit011-i: 001 … 011, the web line's 007_web_posts · 008_web_drafts after them, and its own 012_templates
@@ -82,7 +84,7 @@ describe("migrations", () => {
   it("keeps the migrations kit 0.11.0 (c5a3a49) applied: the same 13 versions in its order, 012 · 013 with its SQL", () => {
     const sha = (sql: string) => createHash("sha256").update(sql).digest("hex");
     expect(MIGRATIONS.slice(0, 13).map((m) => m.version)).toEqual(KIT_0_11_0);
-    expect(MIGRATIONS.slice(13).map((m) => m.version)).toEqual(["014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages"]);
+    expect(MIGRATIONS.slice(13).map((m) => m.version)).toEqual(["014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks"]);
     expect(Object.fromEntries(MIGRATIONS.slice(11, 13).map((m) => [m.version, sha(m.sql)]))).toEqual({
       "012_web_posts": "99d84c665f365692def6b687b010662ff6c091294c6d4f25288da41de41af96e",
       "013_web_drafts": "2bf6041093eb2bc41a534e467930e01232514c2e62b4139756ee560229cb8191",
@@ -91,8 +93,8 @@ describe("migrations", () => {
 
   it("upgrades a kit 0.11.0 (c5a3a49) database with 014_templates … 016_photo_thumbs and a 0.10.0 one with 012 … 016 - its web posts and drafts kept, customer-page accepted, a page link to a draft made before the upgrade", async () => {
     const cases = [
-      { kit: "0.11.0", applied: KIT_0_11_0, gets: ["014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages"] },
-      { kit: "0.10.0", applied: KIT_0_11_0.slice(0, 11), gets: ["012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages"] },
+      { kit: "0.11.0", applied: KIT_0_11_0, gets: ["014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks"] },
+      { kit: "0.10.0", applied: KIT_0_11_0.slice(0, 11), gets: ["012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks"] },
     ];
     const REQ = "0123456789abcdef0123456789abcdef";
     const post = (id: string, state: string) =>
@@ -124,7 +126,7 @@ describe("migrations", () => {
         expect((await old.query("SELECT count(*)::int AS n FROM crm_templates")).rows).toEqual([{ n: 0 }]);
         expect((await old.query("SELECT 1 FROM information_schema.columns WHERE table_name = 'crm_erp_contracts' AND column_name = 'currency'")).rows).toHaveLength(1);
         const { rows } = await old.query<{ version: string }>("SELECT version FROM crm_schema_migrations ORDER BY version");
-        expect(rows.map((r) => r.version)).toEqual([...KIT_0_11_0, "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages"].sort());
+        expect(rows.map((r) => r.version)).toEqual([...KIT_0_11_0, "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks"].sort());
       } finally {
         await old.close();
       }
@@ -230,7 +232,7 @@ describe("migrations", () => {
           // the check those kits made has no customer-page (and is the one 014_templates drops by name)
           await expect(d.query("INSERT INTO crm_web_posts (site_id, post_id, url, title, fetched_at, approval, state) VALUES ('g9-web', 'P0', 'https://g9.example/c', 'C', now(), 'crm', 'customer-page')")).rejects.toThrow(/crm_web_posts_state_check/u);
           if (path === "crm migrate") expect([shape, await renameLegacyMigrations(d)]).toEqual([shape, [["007_web_posts", "012_web_posts"], ["008_web_drafts", "013_web_drafts"]]]);
-          expect([shape, path, await migrate(d)]).toEqual([shape, path, ["014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages"]]);
+          expect([shape, path, await migrate(d)]).toEqual([shape, path, ["014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks"]]);
           expect(await migrate(d)).toEqual([]);
           expect(await renameLegacyMigrations(d)).toEqual([]);
           await expectUpgraded(d);
@@ -248,19 +250,19 @@ describe("migrations", () => {
       expect(await migrate(d, MIGRATIONS.slice(0, 13))).toEqual([]);
       expect(await recorded(d)).toEqual(MIGRATIONS.slice(0, 13).map((m) => m.version).sort());
       expect(await renameLegacyMigrations(d)).toEqual([]);
-      expect(await migrate(d)).toEqual(["014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages"]);
+      expect(await migrate(d)).toEqual(["014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks"]);
       await expectUpgraded(d);
     } finally {
       await d.close();
     }
   });
 
-  it("kit 0.12.3 on a kit 0.12.2 database: applies 015_photo_info (and 0.12.4's 016_photo_thumbs · 017_customer_pages) only (crm_photo_info: request ids of 32 hex, 1-50 VIS, the customer's rows go with the customer)", async () => {
+  it("kit 0.12.3 on a kit 0.12.2 database: applies 015_photo_info (and 0.12.4's 016_photo_thumbs · 017_customer_pages, 0.12.5's 018_marks) only (crm_photo_info: request ids of 32 hex, 1-50 VIS, the customer's rows go with the customer)", async () => {
     const d = await openPglite();
     try {
       await migrate(d, MIGRATIONS.filter((m) => m.version < "015"));
       await d.query("INSERT INTO crm_customers (customer_id, channel, data) VALUES ('C1', 'telegram', '{}')");
-      expect(await migrate(d)).toEqual(["015_photo_info", "016_photo_thumbs", "017_customer_pages"]);
+      expect(await migrate(d)).toEqual(["015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks"]);
       expect(await migrate(d)).toEqual([]);
       const row = (id: string, vis: string[], screen = "req-0001") =>
         d.query("INSERT INTO crm_photo_info (request_id, screen_request, customer_id, vis, requested_by, requested_at) VALUES ($1, $2, 'C1', $3::text[], 'kim', now())", [id, screen, vis]);
@@ -326,7 +328,7 @@ describe("VIS and 재고번호 (PRD §3 D15, Q34)", () => {
       await row("L1", { vehicle_id: "L1", ...lot, auction_result: "won", vis: "NA123456" });
       await row("L2", { vehicle_id: "L2", ...lot, auction_result: "upcoming" });
       await row("L3", { vehicle_id: "L3", ...lot, auction_result: "won", vis: "12가3456" }); // never a plate
-      expect(await migrate(old)).toEqual(["005_vis", "006_cloud_requests", "007_deals", "008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages"]);
+      expect(await migrate(old)).toEqual(["005_vis", "006_cloud_requests", "007_deals", "008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks"]);
       const { rows } = await old.query<{ vehicle_id: string; vis: string | null; stock_no: string | null }>("SELECT vehicle_id, vis, stock_no FROM crm_lots ORDER BY vehicle_id");
       expect(rows).toEqual([
         { vehicle_id: "L1", vis: "NA123456", stock_no: "NA123456" },
@@ -752,5 +754,144 @@ describe("thumbnail jobs and picks (kit 0.12.4, 016_photo_thumbs)", () => {
     await jobs.create({ job_id: "e".repeat(32), screen_request: "req-eeee", customer_id: "CTG-t1", dispatch_id: "D-1", vis, requested_by: "kim", at: at(20) });
     await jobs.start("e".repeat(32), [], [{ vis: "AB123456", lot_no: 1, idx: 1, lot_key: L1, seq: 1, state: "failed" }, { vis: "AB123456", lot_no: 1, idx: 2, lot_key: L1, seq: 2 }]);
     expect((await jobs.photos("e".repeat(32))).map((p) => [p.idx, p.state, p.pack])).toEqual([[1, "failed", null], [2, "queued", null]]);
+  });
+});
+
+describe("AAA marks (kit 0.12.5, 018_marks)", () => {
+  const INQ = "Q-20261024093000-a1b2c3";
+  const L1 = "kcar|E1001|ANSEONG||7";
+  const L2 = "glovis|1136|1100||0101";
+  const at = (min: number) => new Date(Date.parse("2026-10-24T00:00:00.000Z") + min * 60_000).toISOString();
+  const R = (n: number) => n.toString(16).padStart(32, "0");
+
+  it("kit 0.12.5 on a kit 0.12.4 database: applies 018_marks only - request ids of 32 hex, the kinds, sources and statuses as listed, the actor 1-80, a country of two capitals, one request per screen request and per proposal; a car once per inquiry and lot; an event once per inquiry, mark, kind, time and lot (no lot counts as one)", async () => {
+    const d = await openPglite();
+    try {
+      await migrate(d, MIGRATIONS.filter((m) => m.version !== "018_marks"));
+      expect(await migrate(d)).toEqual(["018_marks"]);
+      expect(await migrate(d)).toEqual([]);
+      const req = (o: Record<string, unknown>) => {
+        const r = { request_id: R(1), kind: "set", source: "screen", screen_request: null, dispatch_id: null, country: null, requested_by: "kim", ...o };
+        return d.query(
+          "INSERT INTO crm_mark_requests (request_id, kind, source, screen_request, dispatch_id, inquiry_id, customer_id, country, requested_by, created_at) VALUES ($1, $2, $3, $4, $5, $6, 'C1', $7, $8, now())",
+          [r.request_id, r.kind, r.source, r.screen_request, r.dispatch_id, INQ, r.country, r.requested_by],
+        );
+      };
+      await req({ screen_request: "req-0125-0001", dispatch_id: "D-1", country: "KZ" });
+      await req({ request_id: R(2), kind: "clear", source: "deal_end" });
+      for (const bad of [
+        { request_id: "NOT-HEX" },
+        { request_id: R(3), kind: "unset" },
+        { request_id: R(3), source: "cli" },
+        { request_id: R(3), requested_by: "" },
+        { request_id: R(3), requested_by: "x".repeat(81) },
+        { request_id: R(3), country: "kz" },
+        { request_id: R(3), screen_request: "req-0125-0001" },
+        { request_id: R(3), dispatch_id: "D-1" },
+        { request_id: R(1) },
+      ]) {
+        await expect(req(bad), JSON.stringify(bad)).rejects.toThrow();
+      }
+      const mark = (lot: string, o: Record<string, unknown> = {}) =>
+        d.query("INSERT INTO crm_marks (inquiry_id, lot_key, customer_id, status, source, request_id, ended, created_at, updated_at) VALUES ($1, $2, 'C1', $3, $4, $5, $6, now(), now())", [
+          INQ, lot, o.status ?? "requested", o.source ?? "screen", R(1), o.ended ?? null,
+        ]);
+      await mark(L1);
+      await mark(L2, { status: "refused", source: "dispatch", ended: "expired" });
+      for (const bad of [[L1, {}], ["kcar|E1|V||9", { status: "deleted" }], ["kcar|E1|V||9", { source: "deal_end" }], ["kcar|E1|V||9", { ended: "gone" }]] as const) {
+        await expect(mark(bad[0], bad[1]), JSON.stringify(bad)).rejects.toThrow();
+      }
+      const ev = (o: { kind?: string; lot?: string | null } = {}) =>
+        d.query(
+          "INSERT INTO crm_track_events (inquiry_id, customer_id, mark_id, kind, at, lot_key, data, request_id, received_at) VALUES ($1, 'C1', 7, $2, $3, $4, '{}', $5, now()) ON CONFLICT DO NOTHING RETURNING id",
+          [INQ, o.kind ?? "RELIST", at(0), o.lot === undefined ? L1 : o.lot, R(9)],
+        );
+      expect((await ev()).rows).toHaveLength(1);
+      expect((await ev()).rows).toHaveLength(0);
+      expect((await ev({ lot: L2 })).rows).toHaveLength(1);
+      expect((await ev({ lot: null })).rows).toHaveLength(1);
+      expect((await ev({ lot: null })).rows).toHaveLength(0);
+      expect((await ev({ kind: "EXPIRED", lot: null })).rows).toHaveLength(1);
+      await expect(ev({ kind: "MATCH" })).rejects.toThrow();
+      expect((await d.query<{ indexname: string }>("SELECT indexname FROM pg_indexes WHERE tablename IN ('crm_mark_requests', 'crm_marks', 'crm_track_events') ORDER BY 1")).rows.map((r) => r.indexname)).toEqual([
+        "crm_mark_requests_dispatch_id_key",
+        "crm_mark_requests_inquiry",
+        "crm_mark_requests_pkey",
+        "crm_mark_requests_screen_request_key",
+        "crm_marks_customer",
+        "crm_marks_mark",
+        "crm_marks_pkey",
+        "crm_track_events_customer",
+        "crm_track_events_once",
+        "crm_track_events_pkey",
+      ]);
+    } finally {
+      await d.close();
+    }
+  });
+
+  it("MarkRepository: a request once, with a set's cars (an active car kept as it is, another asked for again starting over); sent · error · resent; unsent and unanswered leave out a row without cars, one with the CRM's own error and a set cleared after; the counts; the inquiries by their newest activity, their cars (active first), newest requests and events", async () => {
+    const repo = new MarkRepository(db);
+    const set = (id: string, vehicles: Array<{ lot_key: string; vis: string | null }>, when: string, o: Record<string, unknown> = {}) =>
+      repo.createRequest({ request_id: id, kind: "set", source: "screen", screen_request: null, dispatch_id: null, inquiry_id: INQ, customer_id: "CTG-m1", country: null, vehicles, requested_by: "kim", at: when, ...o });
+    const first = await set(R(1), [{ lot_key: L1, vis: "AB123456" }, { lot_key: L2, vis: null }], at(0));
+    expect(first).toMatchObject({ created: true, row: { request_id: R(1), kind: "set", vehicles: [{ lot_key: L1, vis: "AB123456" }, { lot_key: L2, vis: null }], created_at: at(0), sent_at: null, answer: null, error: null } });
+    expect(await set(R(1), [{ lot_key: "kcar|E9|V||9", vis: null }], at(1))).toEqual({ created: false, row: first.row });
+    const row = async (lot: string) => (await repo.marksOf([INQ])).find((m) => m.lot_key === lot)!;
+    expect(await repo.marksOf([INQ])).toHaveLength(2);
+    // the collector marked L1 (mark 7); L2 was not found there
+    const result = (vehicles: Array<{ lotKey: string; status: "marked" | "unknown_lot"; markId: number | null }>) => ({ inquiryId: INQ, customerRef: "CTG-m1", country: null, cleared: null, vehicles: vehicles.map((v) => ({ ...v, vis: null })), error: null });
+    expect(await repo.answerResult(R(1), result([{ lotKey: L1, status: "marked", markId: 7 }, { lotKey: L2, status: "unknown_lot", markId: null }]), at(2), at(2))).toEqual({ outcome: "applied", kind: "set" });
+    expect(await row(L1)).toMatchObject({ status: "marked", active: true, mark_id: 7, since: at(2), vis: "AB123456", request_id: R(1), created_at: at(0) });
+    // asked for again: the active L1 as it is (its VIS kept), L2 starts over (requested, this request, created now)
+    await set(R(2), [{ lot_key: L1, vis: null }, { lot_key: L2, vis: "MU123456" }], at(10));
+    expect(await row(L1)).toMatchObject({ status: "marked", active: true, mark_id: 7, since: at(2), vis: "AB123456", request_id: R(1), created_at: at(0), updated_at: at(10) });
+    expect(await row(L2)).toMatchObject({ status: "requested", active: false, vis: "MU123456", request_id: R(2), created_at: at(10), since: null, until: null, ended: null });
+    // sent · error · resent
+    await repo.markSendError(R(2), "x".repeat(300));
+    expect((await repo.getRequest(R(2)))!.send_error).toHaveLength(200);
+    await repo.markSent(R(2), at(11));
+    await repo.markSent(R(2), at(12));
+    expect(await repo.getRequest(R(2))).toMatchObject({ sent_at: at(11), send_error: null });
+    // the resend's lists: R(1) answered (an answer proves it arrived), R(2) confirmed without an answer
+    expect((await repo.getRequest(R(1)))!.sent_at).toBe(at(2));
+    expect(await repo.unsent(at(100))).toEqual([]);
+    expect((await repo.unanswered(at(100))).map((r) => r.request_id)).toEqual([R(2)]);
+    expect(await repo.unanswered(at(11))).toEqual([]);
+    await repo.markResent(R(2), at(50));
+    expect(await repo.unanswered(at(100))).toEqual([]);
+    // a set without cars (the CRM's no-lots) is never sent; a list and a set not confirmed are, once a minute old
+    await repo.createRequest({ request_id: R(3), kind: "set", source: "dispatch", screen_request: null, dispatch_id: "D-1", inquiry_id: INQ, customer_id: "CTG-m1", country: null, vehicles: [], requested_by: "dispatch-approval", at: at(20), error: "no-lots" });
+    await repo.createRequest({ request_id: R(4), kind: "list", source: "screen", screen_request: "req-0125-0050", dispatch_id: null, inquiry_id: INQ, customer_id: "CTG-m1", country: null, vehicles: [], requested_by: "kim", at: at(21) });
+    await set(R(8), [{ lot_key: L1, vis: null }], at(25));
+    expect((await repo.unsent(at(100))).map((r) => r.request_id)).toEqual([R(4), R(8)]);
+    expect((await repo.unsent(at(22))).map((r) => r.request_id)).toEqual([R(4)]);
+    // a clear made after a set: the set is not sent any more (unsent or unanswered)
+    await repo.createRequest({ request_id: R(5), kind: "clear", source: "screen", screen_request: "req-0125-0051", dispatch_id: null, inquiry_id: INQ, customer_id: "CTG-m1", country: null, vehicles: [], requested_by: "kim", at: at(30) });
+    expect((await repo.unsent(at(100))).map((r) => r.request_id)).toEqual([R(4), R(5)]);
+    await db.query("UPDATE crm_mark_requests SET resent_at = NULL WHERE request_id = $1", [R(2)]);
+    expect(await repo.unanswered(at(100))).toEqual([]);
+    expect(await repo.statusCounts()).toEqual({ marks: { requested: 1, active: 1 }, track_events: 0 });
+    expect(await repo.hasOpen(INQ)).toBe(true);
+    expect(await repo.hasOpen("Q-none-0001")).toBe(false);
+
+    // the inquiries for marks.json: by their newest activity (a car's change, an event, a request) since the time given
+    const OTHER = "Q-20261020000000-d4e5f6";
+    const OLD = "Q-20260801000000-a0a0a0";
+    await repo.addEvents({ inquiryId: OTHER, customerRef: "CTG-m2", events: Array.from({ length: 12 }, (_, i) => ({ kind: "RELIST" as const, at: at(40 + i), lotKey: L1, vis: null, markId: 9, lot: null, history: null, price: null, result: null, other: null, expired: null })) }, R(6), at(60));
+    await db.query("INSERT INTO crm_marks (inquiry_id, lot_key, customer_id, status, source, request_id, created_at, updated_at) VALUES ($1, $2, 'CTG-m3', 'marked', 'screen', $3, $4, $4)", [OLD, L1, R(7), at(-90 * 24 * 60)]);
+    for (let i = 0; i < 6; i++) await repo.createRequest({ request_id: R(20 + i), kind: "list", source: "screen", screen_request: `req-0125-01${i}`, dispatch_id: null, inquiry_id: INQ, customer_id: "CTG-m1", country: null, vehicles: [], requested_by: "kim", at: at(70 + i) });
+    expect(await repo.recentInquiries(at(-60 * 24 * 60), 200)).toEqual([
+      { inquiry_id: INQ, customer_id: "CTG-m1", at: at(75) },
+      { inquiry_id: OTHER, customer_id: "CTG-m2", at: at(51) },
+    ]);
+    expect((await repo.recentInquiries(at(-100 * 24 * 60), 200)).map((r) => r.inquiry_id)).toEqual([INQ, OTHER, OLD]);
+    expect((await repo.recentInquiries(at(-100 * 24 * 60), 1)).map((r) => r.inquiry_id)).toEqual([INQ]);
+    expect((await repo.marksOf([INQ])).map((m) => [m.lot_key, m.active])).toEqual([[L1, true], [L2, false]]);
+    expect((await repo.requestsOf([INQ, OTHER], 5)).map((r) => r.request_id)).toEqual([R(25), R(24), R(23), R(22), R(21)]);
+    const events = await repo.eventsOf([INQ, OTHER], 10);
+    expect(events.map((e) => e.at)).toEqual(Array.from({ length: 10 }, (_, i) => at(51 - i)));
+    expect(events[0]).toMatchObject({ inquiry_id: OTHER, customer_id: "CTG-m2", mark_id: 9, kind: "RELIST", lot_key: L1, vis: null, request_id: R(6), received_at: at(60), data: { lot: null, history: null, price: null, result: null, other: null, expired: null } });
+    expect(await repo.marksOf([])).toEqual([]);
   });
 });

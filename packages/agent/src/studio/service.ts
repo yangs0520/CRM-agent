@@ -7,6 +7,9 @@
  * state and counts - no addresses with credentials, no request contents).
  * Kit 0.12.4: with web.env, customer pages are taken down at the deal's end + STUDIO_PAGE_KEEP_DAYS (studio/remove-page.ts
  * PageRemoval, opts.pages).
+ * Kit 0.12.5: the AAA marks (studio/marks.ts) - every pass while connected, mark requests not confirmed or not answered
+ * are sent again, approved vehicle proposals are marked and the inquiries of customers whose deals ended are cleared;
+ * the line and the status file carry the cars requested · active and the events received (counts only).
  */
 import { writeServiceStatus } from "../cloud/status-file.js";
 import { amqpConnector } from "../mq/client.js";
@@ -34,13 +37,39 @@ export interface StudioPassReport {
   errors: number;
 }
 
-/** One log line: MQ state, what came in and went out, the drafts by status (counts only). */
-export function studioLine(mq: StudioMqStatus, drafts: Record<DraftStatus, number>, resent: StudioPassReport): string {
-  return `studio mq=${mq.state} received=${mq.received} invalid=${mq.invalid} handler_errors=${mq.handler_errors} published=${mq.published} resent=${resent.requests + resent.released} resend_errors=${resent.errors} requested=${drafts.requested + drafts.started + drafts.data_received} ready=${drafts.ready} failed=${drafts.failed} released=${drafts.released} approve_failed=${drafts.approve_failed} superseded=${drafts.superseded}`;
+/** Kit 0.12.5: the marks' counts - cars waiting for the collector's answer, cars it tracks, events received. */
+export interface StudioMarkCounts {
+  marks: { requested: number; active: number };
+  track_events: number;
 }
 
-export function writeStudioStatus(file: string, mq: StudioMqStatus, drafts: Record<DraftStatus, number>, resent: StudioPassReport | null): void {
-  if (file) writeServiceStatus(file, { studio: { mq, drafts, resent } as unknown as Record<string, unknown> });
+/** One log line: MQ state, what came in and went out, the drafts by status, the marks (counts only). */
+export function studioLine(mq: StudioMqStatus, drafts: Record<DraftStatus, number>, resent: StudioPassReport, marks: StudioMarkCounts | null = null): string {
+  const m = marks ? ` marks_requested=${marks.marks.requested} marks_active=${marks.marks.active} track_events=${marks.track_events}` : "";
+  return `studio mq=${mq.state} received=${mq.received} invalid=${mq.invalid} handler_errors=${mq.handler_errors} published=${mq.published} resent=${resent.requests + resent.released} resend_errors=${resent.errors} requested=${drafts.requested + drafts.started + drafts.data_received} ready=${drafts.ready} failed=${drafts.failed} released=${drafts.released} approve_failed=${drafts.approve_failed} superseded=${drafts.superseded}${m}`;
+}
+
+export function writeStudioStatus(file: string, mq: StudioMqStatus, drafts: Record<DraftStatus, number>, resent: StudioPassReport | null, marks: StudioMarkCounts | null = null): void {
+  if (file) writeServiceStatus(file, { studio: { mq, drafts, resent, ...(marks ? { marks: marks.marks, track_events: marks.track_events } : {}) } as unknown as Record<string, unknown> });
+}
+
+/**
+ * Kit 0.12.5: the marks' part of a pass while connected (studio/marks.ts) - requests not confirmed or not answered again,
+ * approved vehicle proposals marked, the inquiries of customers whose deals ended cleared. Each step on its own: a
+ * failing one is logged (error class) and the others still run.
+ */
+export async function marksPass(flow: Pick<WebDraftFlow, "marks">, log: (line: string) => void): Promise<void> {
+  for (const [step, run] of [
+    ["resend", () => flow.marks.resend()],
+    ["auto", () => flow.marks.autoMarkApproved()],
+    ["deal_end", () => flow.marks.clearEndedDeals()],
+  ] as const) {
+    try {
+      await run();
+    } catch (err) {
+      log(`studio marks ${step} error=${(err as Error).name || "Error"}`);
+    }
+  }
 }
 
 /** The consumer's handler: the flow applies each event (an exception dead-letters the message). */
@@ -66,16 +95,19 @@ export async function runStudioLoop(
       const resent = client.status().state === "connected" ? await flow.resendUnsent() : { requests: 0, released: 0, errors: 0 };
       // kit 0.12.4: a pick without photos.extracted for 30 minutes goes once more (the flow logs it)
       if (client.status().state === "connected") await flow.resendPicks();
+      // kit 0.12.5: the marks - resend, approved proposals, deals ended (the flow logs what it sends)
+      if (client.status().state === "connected") await marksPass(flow, log);
       // the photo info step's rows are kept a day (kit 0.12.3), the picks 30 days (kit 0.12.4)
       await flow.prunePhotoInfo();
       await flow.prunePicks();
       // kit 0.12.4: customer pages taken down at the deal's end + keep days (studio/remove-page.ts, every 5 minutes)
       await opts.pages?.tick();
       const counts = await flow.drafts.statusCounts();
-      const line = studioLine(client.status(), counts, resent);
+      const marks = await flow.marks.statusCounts();
+      const line = studioLine(client.status(), counts, resent, marks);
       if (line !== last) log(line);
       last = line;
-      writeStudioStatus(opts.statusFile ?? "", client.status(), counts, resent);
+      writeStudioStatus(opts.statusFile ?? "", client.status(), counts, resent, marks);
     } catch (err) {
       log(`studio error=${(err as Error).name || "Error"}`);
     }

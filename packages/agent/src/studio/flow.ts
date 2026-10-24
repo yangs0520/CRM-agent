@@ -16,6 +16,9 @@
  *             the collector as photos.extract {vehicles: [{stockId, lot_key, seqs}], draftRequestId}; its photos.extracted
  *             goes into crm_photo_picks (storage/photo-picks.ts); the studio service sends an unanswered pick once more
  *             after 30 minutes (the same request id) and drops picks after 30 days
+ *   marks     kit 0.12.5: AAA inquiry marking and per-customer tracking - `marks` (studio/marks.ts MarkFlow, the same
+ *             publisher): mark.set · mark.clear · mark.list to the collector; its mark.result · mark.state · track.event
+ *             are routed there from handle()
  *
  * Nothing here logs a key, a body or customer data; log lines carry the request id's first 12 digits, codes and counts.
  */
@@ -39,6 +42,7 @@ import {
   type StudioType,
 } from "./contract.js";
 import { shortRequestId } from "./client.js";
+import { MarkFlow } from "./marks.js";
 import { CUSTOMER_PAGES_APPROVE_OFF, CUSTOMER_PAGES_OFF_TEXT, PLATE_CHECK_REQUIRED } from "./settings.js";
 
 /** The publishing half of the /studio client (StudioMqClient; tests may pass a stand-in). */
@@ -110,6 +114,8 @@ export class WebDraftFlow {
   readonly drafts: WebDraftRepository;
   readonly photoInfo: PhotoInfoRepository;
   readonly picks: PhotoPickRepository;
+  /** Kit 0.12.5: the AAA marks (the same publisher, off text, clock and log). */
+  readonly marks: MarkFlow;
   private readonly now: () => Date;
   private readonly log: (line: string) => void;
 
@@ -122,6 +128,7 @@ export class WebDraftFlow {
     this.picks = new PhotoPickRepository(db);
     this.now = opts.now ?? (() => new Date());
     this.log = opts.log ?? ((line) => console.log(line));
+    this.marks = new MarkFlow(db, { publisher: opts.publisher, publisherOff: opts.publisherOff ?? null, now: this.now, log: this.log });
   }
 
   get canRequest(): boolean {
@@ -238,6 +245,8 @@ export class WebDraftFlow {
    * draft.ready of the site also marks the older rows the web superseded (WebDraftRepository.supersedeOlder).
    */
   async handle(event: CrmInbound): Promise<EventOutcome> {
+    // kit 0.12.5: the marks' answers and the tracking events (the flow logs them, counts only)
+    if (event.type === "mark.result" || event.type === "mark.state" || event.type === "track.event") return this.marks.handle(event);
     if (event.type === "photos.ready") {
       // the photo info step (kit 0.12.3): counts only in the log line
       const outcome = await this.photoInfo.answer(event.env.requestId, event.photos, event.env.at, this.now().toISOString());

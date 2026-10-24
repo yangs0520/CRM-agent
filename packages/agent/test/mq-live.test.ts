@@ -315,8 +315,8 @@ describe.skipIf(!!why)(`X2 → X3 on a real RabbitMQ${why ? ` (skipped: ${why})`
     ]);
     const topics = ctl("-s", "list_topic_permissions", "-p", "/studio").trim().split("\n").map((l) => l.trim().split(/\s+/)).sort();
     expect(topics).toEqual([
-      ["aaa", "studio.flow", "^(data\\.ready|photos\\.ready|photos\\.extracted)$", ".*"],
-      ["crm", "studio.flow", "^(draft\\.request|draft\\.released|photos\\.info|photos\\.extract)$", ".*"],
+      ["aaa", "studio.flow", "^(data\\.ready|photos\\.ready|photos\\.extracted|mark\\.result|mark\\.state|track\\.event)$", ".*"],
+      ["crm", "studio.flow", "^(draft\\.request|draft\\.released|photos\\.info|photos\\.extract|mark\\.set|mark\\.clear|mark\\.list)$", ".*"],
       ["studio", "studio.flow", "^(draft\\.started|data\\.request|data\\.received|draft\\.ready|draft\\.failed)$", ".*"],
     ]);
     // kit 0.12.3: the photo types' bindings - photos.info · photos.extract to the collector, photos.ready ·
@@ -329,6 +329,8 @@ describe.skipIf(!!why)(`X2 → X3 on a real RabbitMQ${why ? ` (skipped: ${why})`
     const to = (key: string) => bound.filter(([, , k]) => k === key).map(([, q]) => q).sort();
     expect([to("photos.info"), to("photos.extract"), to("photos.ready"), to("photos.extracted")]).toEqual([["aaa.studio"], ["aaa.studio"], ["crm.studio"], ["crm.studio"]]);
     expect(bound.filter(([, q, k]) => q === "studio.in" && k!.startsWith("photos."))).toEqual([]);
+    // kit 0.12.5: the marks - mark.set · mark.clear · mark.list to the collector, mark.result · mark.state · track.event to the CRM
+    expect(["mark.set", "mark.clear", "mark.list", "mark.result", "mark.state", "track.event"].map(to)).toEqual([["aaa.studio"], ["aaa.studio"], ["aaa.studio"], ["crm.studio"], ["crm.studio"], ["crm.studio"]]);
     // the three dead-letter queues (and only they) are bounded by the policy studio-dlq: 7 days, 1000 messages, oldest dropped
     const policyOf = Object.fromEntries(ctl("-s", "list_queues", "-p", "/studio", "name", "policy").trim().split("\n").map((l) => l.trim().split(/\s+/)));
     for (const q of ["studio.in", "aaa.studio", "crm.studio"]) {
@@ -361,6 +363,11 @@ describe.skipIf(!!why)(`X2 → X3 on a real RabbitMQ${why ? ` (skipped: ${why})`
     expect(await publishAs(aaa, "photos.ready", env("photos.ready", "0".repeat(32), "aaa", { vehicles: [], missing: [] }), "aaa")).toBe(true);
     expect(await publishAs(studio, "photos.ready", env("photos.ready", "0".repeat(32), "aaa", { vehicles: [], missing: [] }), "studio")).toBe(false);
     expect(await publishAs(aaa, "photos.info", env("photos.info", "0".repeat(32), "crm", { ref: { stockIds: ["AB123456"] } }), "aaa")).toBe(false);
+    // kit 0.12.5: the collector may publish mark.result and track.event, not mark.set; STUDIO neither
+    expect(await publishAs(aaa, "mark.result", env("mark.result", "0".repeat(32), "aaa", { cleared: 0 }), "aaa")).toBe(true);
+    expect(await publishAs(aaa, "track.event", env("track.event", "0".repeat(32), "aaa", { inquiryId: "Q-1", customerRef: "C-1", events: [] }), "aaa")).toBe(true);
+    expect(await publishAs(aaa, "mark.set", env("mark.set", "0".repeat(32), "crm", { inquiryId: "Q-1" }), "aaa")).toBe(false);
+    expect(await publishAs(studio, "mark.state", env("mark.state", "0".repeat(32), "aaa", { vehicles: [] }), "studio")).toBe(false);
     const crmClient = new StudioMqClient({ connector: amqpConnector(studioAmqpSettingsFromEnv({ CRM_AMQP_URL: crmEnv.CRM_AMQP_URL, CRM_AMQP_CA: crmEnv.CRM_AMQP_CA })!), reconnect: false, log: () => {} });
     await crmClient.connect();
     const refused = await crmClient.publish("data.ready", "0".repeat(32), Buffer.from("{}")).catch((e) => e);
@@ -379,6 +386,9 @@ describe.skipIf(!!why)(`X2 → X3 on a real RabbitMQ${why ? ` (skipped: ${why})`
     const before = studioDepth("aaa.studio");
     await crmInfo.publish("photos.info", "0".repeat(32), Buffer.from("{}"));
     expect(studioDepth("aaa.studio")).toBe(before + 1);
+    // kit 0.12.5: the CRM's marks reach the collector's queue
+    for (const t of ["mark.set", "mark.clear", "mark.list"] as const) await crmInfo.publish(t, "0".repeat(32), Buffer.from("{}"));
+    expect(studioDepth("aaa.studio")).toBe(before + 4);
     await crmInfo.close();
     // drain what this test put in the collector's and the CRM's queues (the next test starts from empty queues)
     ctl("purge_queue", "-p", "/studio", "aaa.studio");

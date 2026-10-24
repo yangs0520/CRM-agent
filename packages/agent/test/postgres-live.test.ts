@@ -19,6 +19,8 @@ import { CrmRepository, MessageRepository, MIGRATIONS, migrate, pgDb, PhotoInfoR
 import { newRequestId, parseCrmInbound } from "../src/studio/contract.js";
 import { PhotoPickRepository } from "../src/storage/photo-picks.js";
 import { ThumbJobRepository } from "../src/storage/photo-thumbs.js";
+import { MarkRepository } from "../src/storage/marks.js";
+import { buildMarks } from "../src/cloud/marks.js";
 import { DispatchApprovals } from "../src/v6/approvals.js";
 import { WebFunctionsClient } from "../src/web/client.js";
 import { WebPostHandoff } from "../src/web/handoff.js";
@@ -118,7 +120,7 @@ describe.skipIf(why !== null)(`live PostgreSQL (${why ?? BIN})`, () => {
     const version = await db!.query<{ v: string }>("SELECT current_setting('server_version') AS v");
     expect(version.rows[0]!.v).toMatch(/^16\./);
     expect(await migrate(db!)).toEqual(MIGRATIONS.map((m) => m.version));
-    expect(MIGRATIONS.at(-1)!.version).toBe("017_customer_pages");
+    expect(MIGRATIONS.at(-1)!.version).toBe("018_marks");
     expect(await migrate(db!)).toEqual([]);
     const ext = await db!.query<{ extname: string }>("SELECT extname FROM pg_extension WHERE extname = 'vector'");
     expect(ext.rows).toHaveLength(1);
@@ -303,5 +305,41 @@ describe.skipIf(why !== null)(`live PostgreSQL (${why ?? BIN})`, () => {
     expect((await Promise.all([picks.markUsed(P, "req-live-page-1", "2026-10-19T05:03:00.000Z"), picks.markUsed(P, "req-live-page-2", "2026-10-19T05:03:00.000Z")])).sort()).toEqual([false, true]);
     expect(await jobs.prune("2026-10-20T05:00:01.000Z")).toEqual([J]);
     expect(await picks.prune("2026-11-19T05:01:01.000Z")).toBe(1);
+  });
+
+  it("kit 0.12.5 marks over pooled connections: a set's cars from jsonb, mark ids past 2^31 as numbers, the same mark.result twice at once applies once, the same events twice at once stored once, the deal-end and proposal queries, marks.json", async () => {
+    const marks = new MarkRepository(db!);
+    const INQ = "Q-20261024093000-live01";
+    const K1 = "kcar|E1001|ANSEONG||7";
+    const K2 = "glovis|1136|1100||0101";
+    await db!.query("INSERT INTO crm_customers (customer_id, country, channel, data) VALUES ('CTG-live-m1', 'kz', 'telegram', '{}') ON CONFLICT DO NOTHING");
+    await db!.query("INSERT INTO crm_inquiries (inquiry_id, customer_id, created_at, status, source, data) VALUES ($1, 'CTG-live-m1', '2026-10-24T00:00:00Z', 'open', 'telegram', '{}')", [INQ]);
+    const R = newRequestId();
+    const made = await marks.createRequest({ request_id: R, kind: "set", source: "screen", screen_request: "req-live-m1", dispatch_id: null, inquiry_id: INQ, customer_id: "CTG-live-m1", country: "KZ", vehicles: [{ lot_key: K1, vis: "AB123456" }, { lot_key: K2, vis: null }], requested_by: "live", at: "2026-10-24T00:00:00.000Z" });
+    expect(made).toMatchObject({ created: true, row: { created_at: "2026-10-24T00:00:00.000Z", vehicles: [{ lot_key: K1, vis: "AB123456" }, { lot_key: K2, vis: null }] } });
+    await marks.markSent(R, "2026-10-24T00:00:01.000Z");
+    const result = { inquiryId: INQ, customerRef: "CTG-live-m1", country: "KZ", cleared: null, vehicles: [{ lotKey: K1, vis: "AB123456", status: "marked" as const, markId: 3_000_000_001 }, { lotKey: K2, vis: null, status: "already" as const, markId: 3_000_000_002 }], error: null };
+    const twice = await Promise.all([marks.answerResult(R, result, "2026-10-24T00:00:02.000Z", "2026-10-24T00:00:03.000Z"), marks.answerResult(R, result, "2026-10-24T00:00:02.000Z", "2026-10-24T00:00:03.000Z")]);
+    expect(twice.map((x) => x.outcome).sort()).toEqual(["applied", "duplicate"]);
+    expect((await marks.marksOf([INQ])).map((m) => [m.lot_key, m.status, m.active, m.mark_id, m.since])).toEqual([
+      [K2, "already", true, 3_000_000_002, "2026-10-24T00:00:02.000Z"],
+      [K1, "marked", true, 3_000_000_001, "2026-10-24T00:00:02.000Z"],
+    ]);
+    const ev = { kind: "EXPIRED" as const, at: "2026-11-08T00:00:00.000Z", lotKey: null, vis: "AB123456", markId: 3_000_000_001, lot: null, history: null, price: null, result: null, other: null, expired: { days: 14, last_date: "2026-10-24" } };
+    const stored = await Promise.all([marks.addEvents({ inquiryId: INQ, customerRef: "CTG-live-m1", events: [ev] }, newRequestId(), "2026-11-08T00:00:01.000Z"), marks.addEvents({ inquiryId: INQ, customerRef: "CTG-live-m1", events: [ev] }, newRequestId(), "2026-11-08T00:00:01.000Z")]);
+    expect(stored.map((x) => x.added).sort()).toEqual([0, 1]);
+    expect((await marks.eventsOf([INQ], 10)).map((e) => [e.id > 0, e.mark_id, e.kind, e.at])).toEqual([[true, 3_000_000_001, "EXPIRED", "2026-11-08T00:00:00.000Z"]]);
+    expect((await marks.marksOf([INQ])).find((m) => m.lot_key === K1)).toMatchObject({ active: false, until: "2026-11-08T00:00:00.000Z", ended: "expired" });
+    // the deal end (the deal's edit to done after the marks) and an approved proposal to the inquirer
+    await db!.query("INSERT INTO crm_deals (deal_id, customer_id, title, stage, status, created_at, created_by, updated_at, stage_at) VALUES ('D-9901', 'CTG-live-m1', 'Kia', 1, 'done', '2026-11-09T00:00:00Z', 'live', '2026-11-10T00:00:00Z', '2026-11-09T00:00:00Z')");
+    expect(await marks.endedInquiries()).toEqual([{ inquiry_id: INQ, customer_id: "CTG-live-m1", ended: "2026-11-10T00:00:00.000Z" }]);
+    await db!.query(
+      "INSERT INTO crm_dispatches (dispatch_id, inquiry_id, channel, created_at, data, status, decided_by, decided_at) VALUES ('D-live-m1', $1, 'telegram', now(), $2, 'approved', 'live', now() + interval '1 minute')",
+      [INQ, JSON.stringify({ recipient_ids: ["CTG-live-m1"], lot_keys: [K1] })],
+    );
+    expect(await marks.dispatchesToMark((await marks.cutoff())!)).toEqual([{ dispatch_id: "D-live-m1", inquiry_id: INQ, customer_id: "CTG-live-m1", country: "KZ", vehicles: [{ lot_key: K1, vis: null }] }]);
+    expect(await marks.statusCounts()).toMatchObject({ marks: { requested: 0, active: 1 } });
+    const file = await buildMarks(db!, new Date("2026-11-10T01:00:00.000Z"), { available: true });
+    expect(file.inquiries.find((q) => q.inquiry_id === INQ)).toMatchObject({ customer_id: "CTG-live-m1", active: 1, requests: [{ kind: "set", sent: true, answered_at: "2026-10-24T00:00:03.000Z" }], cars: [{ vis: null, house: "오토벨", active: true }, { vis: "AB123456", house: "K Car", active: false, ended: "expired", events: [{ kind: "EXPIRED", expired: { days: 14, last_date: "2026-10-24" } }] }] });
   });
 });
