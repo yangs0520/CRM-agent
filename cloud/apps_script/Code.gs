@@ -21,6 +21,10 @@
  *   state/photo_picks.json 고른 사진 저장(키트 0.12.4, 최근 7일 · 50건): [고른 사진 저장](STUDIO_PICKS)마다 수집기의 추출 결과(photos.extracted)
  *                          — 차량 · 썸네일 작업 · 고른 순서(idx) · 고른 수(picked — [원본 받기]는 all: true · null) · 추출 수 · 실패 수 ·
  *                          출품 사진 수(total). 출품 키 · 사진 번호 · 주소 없음
+ *   state/marks.json       AAA 추적(키트 0.12.5): 마킹 · 추적 사건이 있는 문의(최근 60일 · 최대 200건) — 문의마다 고객 · 추적 중 대수 · 최근 요청
+ *                          5건(보냄 · 수집기 답 · 오류) · 차량(VIS · 경매장 · 상태 · 시작 · 끝)과 수집기가 보낸 사건(재출품 · 시작가 변경 · 결과 ·
+ *                          다른 경매장 동시 출품 · 14일 재출품 없음 — 차마다 10건). available = VM 이 수집기(AAA)에 마킹 요청을 보낼 수 있음
+ *                          (MQ /studio). 출품 키 · 차량번호 · VIN 전체 없음 — 낙찰가는 소유자 화면에만(고객에게 보내지 않음)
  *   state/thumbs/<job>.json 썸네일 작업 하나(getThumbs, 키트 0.12.4): 차량마다 출품(회차) · 사진 상태 · 묶음 준비 — VM 이 24시간 뒤 지움
  *   thumbs/<job>/<VIS>/<k>.json 썸네일 묶음 하나(getThumbPack): 12장까지의 중간 화질 JPEG(base64) — 화면에서 보기만(내려받기 · 공유 없음)
  *   state/tests/<id>.json  문의 시험 결과 하나(getTest) — VM 이 마지막 20건만 남김
@@ -30,6 +34,8 @@
  *   (0.12.3: [사진 페이지 요청] 창을 열면 ① 사진 정보 확인(STUDIO_PHOTOS — 수집기에 묻기만, 고객에게 가지 않음) → ② [요청](STUDIO_REQUEST))
  *   (0.12.4: ① 아래 차량마다 [썸네일 ▾](STUDIO_THUMBS) → 차마다 24장까지 고름 → ② [고른 사진 저장](STUDIO_PICKS — 수집기가 그 사진만 추출)
  *    → ③ [요청](STUDIO_REQUEST + picks_request))
+ *   (0.12.5: 문의·검색 검색 결과에서 고른 차의 [AAA 추적 시작](MARK_SET) · [추적 끝](MARK_CLEAR — 고객 정보의 AAA 추적에도) · [추적 새로 고침](MARK_LIST);
+ *    [사진 페이지 요청]의 썸네일은 이전 회차(출품 2 …)에서도 고름 — 차마다 한 출품)
  *   → VM(crm cloud-sync)이 관리 화면과 같은 경로로 처리하고 requests/<id>.done.json(결과)을 올림 → 화면은 requestResult 로 읽음
  *   버킷에 쓸 수 있는 계정은 CRM VM 서비스 계정 · 승인자 · 프로젝트 소유자뿐(bootstrap 이 정함) — 이것이 접근 통제
  *   요청의 actor 는 이 화면이 적는 기록. VM 은 그 계정이 CRM_CLOUD_APPROVERS(설치 때 Cloud Shell 계정)에 있을 때만 처리
@@ -45,12 +51,12 @@
  * 내부 매입 검토용 — 외부 공유 금지
  */
 var BUCKET = 'g9-crm-data-PROJECT';  // ← 설치 때 안내된 버킷 이름으로 바꾸세요
-var GS_VERSION = 'crm-0.12.4';       // 이 Code.gs 의 버전 — 화면 '요약'과 ?diag 에서 확인
+var GS_VERSION = 'crm-0.12.5';       // 이 Code.gs 의 버전 — 화면 '요약'과 ?diag 에서 확인
 var API = 'https://storage.googleapis.com/storage/v1/b/';
 var UPLOAD = 'https://storage.googleapis.com/upload/storage/v1/b/';
 var STATE_FILES = { summary: 'state/summary.json', messages: 'state/messages.json', approvals: 'state/approvals.json', inquiries: 'state/inquiries.json',
   customers: 'state/customers.json', buyers: 'state/buyers.json', templates: 'state/templates.json', web_pages: 'state/web_pages.json',
-  photo_info: 'state/photo_info.json', photo_picks: 'state/photo_picks.json' };
+  photo_info: 'state/photo_info.json', photo_picks: 'state/photo_picks.json', marks: 'state/marks.json' };
 var TESTS_PREFIX = 'state/tests/';
 /** 썸네일(키트 0.12.4): 작업 상태 파일 state/thumbs/<job>.json · 묶음 thumbs/<job>/<VIS>/<k>.json — 이름은 검사한 값으로만 만듦 */
 var THUMBS_STATE_PREFIX = 'state/thumbs/';
@@ -60,7 +66,7 @@ var THUMB_JOB_RE = /^[0-9a-f]{32}$/;   // 썸네일 작업 번호(crm_thumb_jobs
 var REQUEST_KINDS = ['DISPATCH_APPROVE', 'DISPATCH_REJECT', 'MESSAGE_RELABEL', 'MESSAGE_STATE', 'INQUIRY_TEST',
   'DEAL_CREATE', 'DEAL_STAGE', 'DEAL_EDIT', 'CUSTOMER_NOTE', 'MESSAGE_DRAFT',
   'BUYER_LINK', 'BUYER_UNLINK', 'TG_CONTACT_LINK', 'TG_CONTACT_DISMISS', 'BUYER_TG_DRAFT', 'ERP_SYNC', 'DEAL_ERP_LINK',
-  'TEMPLATE_DRAFT', 'STUDIO_REQUEST', 'STUDIO_PHOTOS', 'STUDIO_THUMBS', 'STUDIO_PICKS'];
+  'TEMPLATE_DRAFT', 'STUDIO_REQUEST', 'STUDIO_PHOTOS', 'STUDIO_THUMBS', 'STUDIO_PICKS', 'MARK_SET', 'MARK_CLEAR', 'MARK_LIST'];
 /** 바이어 · ERP 요청(키트 0.10.0) — 필드 검사는 buyerRequest_ */
 var BUYER_KINDS = ['BUYER_LINK', 'BUYER_UNLINK', 'TG_CONTACT_LINK', 'TG_CONTACT_DISMISS', 'BUYER_TG_DRAFT', 'ERP_SYNC', 'DEAL_ERP_LINK'];
 var MAX_BUYER_CODE_CHARS = 80;       // ERP 바이어 코드(crm_erp_buyers.code)
@@ -93,6 +99,15 @@ var MAX_PICKS_PER_CAR = 24;
 var MAX_PICK_PHOTOS = 300;
 var MAX_THUMB_IDX = 48;
 var MAX_THUMB_PACK = 48;             // 묶음 번호 k(차마다 48장 · 묶음 하나에 1장 이상)
+/**
+ * AAA 추적(키트 0.12.5 — VM cloud/bridge.ts 와 같은 검사): 문의 번호는 CRM 문의 id 그대로(대소문자 유지 — 수집기 inquiryId 와 같은 규칙),
+ * MARK_SET 의 VIS 는 1 ~ 200대(같은 VIS 두 번은 거절). 이 세 요청은 정한 값만 받음 — 그 밖의 값(메모 · 출품 키 …)이 있으면 거절.
+ * 출품 키는 VM 이 그 문의의 검색 결과에서 VIS 로 찾음(화면은 모름)
+ */
+var MARK_KINDS = ['MARK_SET', 'MARK_CLEAR', 'MARK_LIST'];
+var MARK_FIELDS = { MARK_SET: ['customer_id', 'inquiry_id', 'vis'], MARK_CLEAR: ['customer_id', 'inquiry_id'], MARK_LIST: ['customer_id', 'inquiry_id'] };
+var MARK_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;   // studio/contract.ts MARK_REF_RE (inquiryId · customerRef)
+var MAX_MARK_VIS = 200;                                    // studio/contract.ts MARK_SET_MAX
 var CONTROL_RE = /[\x00-\x1f\x7f-\x9f]/;
 /**
  * 고객에게 갈 글에서 거절하는 보이지 않는 글자 — VM(packages/agent/src/messages/gates.ts hasInvisible)과 같은 집합: 유니코드
@@ -188,11 +203,11 @@ function account_() {
 /**
  * CRM 상태 — 화면이 30초마다 부름. 바뀐 파일만 보냄
  * @param {Object=} have  화면이 가진 파일의 버킷 세대 { summary: '…', messages: '…', approvals: '…', inquiries: '…', customers: '…', buyers: '…',
- *                        templates: '…', web_pages: '…', photo_info: '…', photo_picks: '…' }
+ *                        templates: '…', web_pages: '…', photo_info: '…', photo_picks: '…', marks: '…' }
  * @return {{summary:Object, messages:Object, approvals:Object, inquiries:Object, customers:Object, buyers:Object, templates:Object, web_pages:Object,
- *           photo_info:Object, photo_picks:Object, account:string, gs_version:string, bucket:string, files:Object, unchanged:string[], errors:Object, now:string}}
- *   summary·messages·approvals·inquiries·customers·buyers·templates·web_pages·photo_info·photo_picks: 파일 내용(없으면 null — templates ·
- *   web_pages 는 VM 키트 0.12.0 부터, photo_info 는 0.12.3 부터, photo_picks 는 0.12.4 부터)
+ *           photo_info:Object, photo_picks:Object, marks:Object, account:string, gs_version:string, bucket:string, files:Object, unchanged:string[], errors:Object, now:string}}
+ *   summary·messages·approvals·inquiries·customers·buyers·templates·web_pages·photo_info·photo_picks·marks: 파일 내용(없으면 null — templates ·
+ *   web_pages 는 VM 키트 0.12.0 부터, photo_info 는 0.12.3 부터, photo_picks 는 0.12.4 부터, marks 는 0.12.5 부터)
  *   · unchanged 에 든 이름은 null 로 보냄 — 화면은 가진 것을 그대로 둠
  *   (화면이 가진 것과 같은 세대이거나, 이번에 내용을 읽지 못함: 읽는 사이에 VM 이 새로 올렸거나 일시 오류 → 다음 갱신 때 다시)
  */
@@ -201,7 +216,7 @@ function getState(have) {
   have = have || {};
   var keys = Object.keys(STATE_FILES);
   var out = { summary: null, messages: null, approvals: null, inquiries: null, customers: null, buyers: null, templates: null, web_pages: null,
-    photo_info: null, photo_picks: null, account: account_(), gs_version: GS_VERSION, bucket: BUCKET, files: {}, unchanged: [], errors: {}, now: new Date().toISOString() };
+    photo_info: null, photo_picks: null, marks: null, account: account_(), gs_version: GS_VERSION, bucket: BUCKET, files: {}, unchanged: [], errors: {}, now: new Date().toISOString() };
   var metas = UrlFetchApp.fetchAll(keys.map(function (k) { return { url: metaUrl_(STATE_FILES[k]), headers: headers_(), muteHttpExceptions: true }; }));
   var need = [];
   keys.forEach(function (k, i) {
@@ -239,7 +254,7 @@ function getState(have) {
  *          paid_on?:string, proposal?:string, doc?:{kind:string, state:string}, fields?:Object, buyer_code?:string, tg_user_id?:string,
  *          contract_no?:string, confirm_account?:boolean, type_id?:string, version?:number, lang?:string, erp_vids?:string[],
  *          web_draft_id?:string, manual?:{bl_no?:string, vessel?:string, eta?:string}, body?:string, vis?:string[],
- *          picks?:Array<{vis:string, job:string, idx?:number[], all?:boolean}>, picks_request?:string}} req
+ *          picks?:Array<{vis:string, job:string, idx?:number[], all?:boolean}>, picks_request?:string, inquiry_id?:string}} req
  *   DISPATCH_APPROVE: dispatch_id · confirm_account(true — 입금 계좌가 든 글을 '입금 계좌 = G9 계좌'로 확인함; 없으면 VM 이 그 글의 승인을 거절)
  *   INQUIRY_TEST: text(문의, 2,000자까지) · date(AAA 날짜 YYYY-MM-DD, 비우면 가장 최근) — 검색만, 발송 없음
  *   DEAL_CREATE: customer_id · title(차량, 120자) · stage(1~14, 기본 1) · currency · offer_amount · message_id(근거 메시지 — 처리 완료로)
@@ -266,7 +281,12 @@ function getState(have) {
  *   STUDIO_PICKS(키트 0.12.4): customer_id · dispatch_id · picks[{vis, job, idx[1 ~ 24]}](50대 · 300장까지) — 고른 사진 저장: VM 이 수집기에
  *     photos.extract 로 그 사진만 추출을 맡김(출품 키 · 사진 번호는 VM 이 자기 DB 에서 찾음 — 화면은 썸네일 작업 번호와 순서만 보냄).
  *     차량 하나는 idx 대신 all: true([원본 받기] — 썸네일 보관 기간이 지난 차: 수집기가 그 차의 최근 출품 사진을 모두 추출)
+ *     키트 0.12.5: 차마다 썸네일 작업의 한 출품(최근 출품 또는 이전 회차)의 사진 — 두 출품을 섞으면 VM 이 거절(all 은 최근 출품)
  *   STUDIO_REQUEST 의 picks_request(키트 0.12.4): 저장이 끝난 STUDIO_PICKS 의 요청 번호 — 그 사진으로 페이지를 만듦(VM 이 확인)
+ *   MARK_SET(키트 0.12.5): customer_id · inquiry_id(CRM 문의 번호) · vis(VIS 1 ~ 200, 같은 VIS 없이) — 그 문의의 검색 결과에서 고른 차를
+ *     수집기(AAA)에 마킹해 고객(문의)별로 추적: VM 이 검색 결과에서 VIS 로 출품을 찾아 MQ /studio mark.set 으로 보냄(출품 키는 VM 만 앎)
+ *   MARK_CLEAR · MARK_LIST(키트 0.12.5): customer_id · inquiry_id — 그 문의의 추적을 모두 끝냄(mark.clear) · 수집기에 지금 상태를 물음(mark.list).
+ *     세 요청은 이 값만 받습니다(그 밖의 값은 거절) — 결과는 state/marks.json
  *   고객에게 갈 글(MESSAGE_DRAFT · BUYER_TG_DRAFT · TEMPLATE_DRAFT)은 보이지 않는 글자를 거절하고, attachments(첨부)는 키트 0.12.0 까지 거절(파일은 0.13.0 부터)
  * @return {string} 요청 번호(requestResult 로 결과 확인)
  */
@@ -312,6 +332,8 @@ function submitRequest(req) {
     studioRequest_(req, o, MAX_THUMB_VIS);
   } else if (kind === 'STUDIO_PICKS') {
     picksRequest_(req, o);
+  } else if (MARK_KINDS.indexOf(kind) >= 0) {
+    markRequest_(kind, req, o);
   } else if (kind === 'DISPATCH_APPROVE' || kind === 'DISPATCH_REJECT') {
     o.dispatch_id = refId_(req.dispatch_id, '발송');
     if (kind === 'DISPATCH_APPROVE' && req.confirm_account != null) {
@@ -529,7 +551,7 @@ function visList_(list) {
 /**
  * 고른 사진 저장(STUDIO_PICKS, 키트 0.12.4) — VM(cloud/bridge.ts)과 같은 검사: 차량(VIS)마다 썸네일 작업 번호(32자리 16진수)와 고른
  * 사진 번호(idx 1 ~ 48, 차마다 1 ~ 24장, 같은 번호 없이, 고른 순서 그대로 — 첫 장이 대표), 50대 · 모두 300장까지. 그 작업이 이 고객 ·
- * 차량 제시의 것인지 · 화면에서 본 사진인지 · 최근 출품(출품 1)의 사진인지는 VM 이 봄.
+ * 차량 제시의 것인지 · 화면에서 본 사진인지 · 한 출품(키트 0.12.5 부터 이전 회차도)의 사진인지는 VM 이 봄.
  * [원본 받기](검토 D3): idx 대신 all: true — {vis, job, all: true} 만 보냄(수집기가 그 차의 최근 출품 사진을 모두 추출, 300장에 안 셈)
  */
 function picksRequest_(req, o) {
@@ -563,6 +585,32 @@ function picksRequest_(req, o) {
     return { vis: vis, job: p.job, idx: idx };
   });
   if (total > MAX_PICK_PHOTOS) throw new Error('고른 사진은 모두 ' + MAX_PICK_PHOTOS + '장까지입니다');
+}
+
+/**
+ * AAA 추적(MARK_SET · MARK_CLEAR · MARK_LIST, 키트 0.12.5) — VM(cloud/bridge.ts)과 같은 검사: 정한 값만(MARK_FIELDS — 그 밖의 값은 거절),
+ * 고객 번호는 다른 요청처럼, 문의 번호는 MARK_REF_RE 그대로(앞뒤 빈칸 · 대소문자 바꾸지 않음), MARK_SET 의 VIS 는 1 ~ 200대 —
+ * 앞뒤 빈칸을 지우고 대문자로, 같은 VIS 가 두 번이면 거절. 문의가 그 고객의 것인지 · VIS 가 그 문의의 검색 결과에 있는지는 VM 이 봄
+ */
+function markRequest_(kind, req, o) {
+  var allowed = ['kind'].concat(MARK_FIELDS[kind]);
+  Object.keys(req).forEach(function (k) {
+    if (allowed.indexOf(k) < 0) throw new Error('AAA 추적 요청에 넣을 수 없는 값입니다: ' + k.slice(0, 40));
+  });
+  o.customer_id = refId_(req.customer_id, '고객');
+  if (typeof req.inquiry_id !== 'string' || !MARK_REF_RE.test(req.inquiry_id)) throw new Error('문의 번호가 올바르지 않습니다');
+  o.inquiry_id = req.inquiry_id;
+  if (kind !== 'MARK_SET') return;
+  if (!Array.isArray(req.vis) || !req.vis.length) throw new Error('추적할 차량(VIS)을 하나 이상 고르세요');
+  if (req.vis.length > MAX_MARK_VIS) throw new Error('추적은 한 번에 ' + MAX_MARK_VIS + '대까지입니다');
+  var vis = [];
+  req.vis.forEach(function (x) {
+    var s = typeof x === 'string' ? x.trim().toUpperCase() : '';
+    if (!VIS_RE.test(s)) throw new Error('VIS 는 8자리입니다 (VIN 10~17번째 — 영문 대문자 · 숫자, I · O · Q 없음)');
+    if (vis.indexOf(s) >= 0) throw new Error('같은 차량(VIS)이 두 번 있습니다: ' + s);
+    vis.push(s);
+  });
+  o.vis = vis;
 }
 
 /** T08 선명(직접 입력): VM(messages/templates.ts checkManual)처럼 — 이유마다 따로 알림(붙여 넣은 소프트 하이픈은 화면에 안 보임) */

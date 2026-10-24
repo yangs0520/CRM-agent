@@ -41,7 +41,7 @@ import { AaaNormBackend } from "../src/cloud/aaa-norm.js";
 import { TG_STALE_ERROR, type CloudBuyer, type CloudBuyerContract, type CloudBuyers } from "../src/cloud/buyers.js";
 import { GcsClient } from "../src/cloud/gcs.js";
 import type { CloudCustomers } from "../src/cloud/customers.js";
-import { InquiryExporter, MAX_INQUIRY_TEXT, type CloudInquiries, type CloudInquiryInput, type CloudSearch } from "../src/cloud/inquiries.js";
+import { InquiryExporter, MAX_INQUIRY_TEXT, type CloudHit, type CloudInquiries, type CloudInquiryInput, type CloudSearch } from "../src/cloud/inquiries.js";
 import { LABEL_DISPLAY, MESSAGE_LABELS } from "../src/messages/taxonomy.js";
 import { CrmRepository, DEAL_DOCS, DEAL_EDIT_FIELDS, DEAL_ID_RE, DEAL_STAGES, DEAL_STATUSES, DealRepository, DOC_STATES, MessageRepository, PROPOSAL_KINDS, type Db } from "../src/storage/index.js";
 import { AAA_LIVE_DATE, putAaaDay, seedCloud, seedTelegram, seedTelegramSenders, SEED_EMAIL, SEED_PHONE, SEED_TG } from "./helpers/cloud-seed.js";
@@ -330,7 +330,57 @@ type CloudState = Omit<BridgeState, "templates" | "web_pages" | "photo_info" | "
   web_pages?: ScreenWebPages;
   photo_info?: PhotoInfoFile;
   photo_picks?: PhotoPicksFile;
+  /** kit 0.12.5: state/marks.json (a VM before 0.12.5 writes none) */
+  marks?: CloudMarks;
 };
+/*
+ * kit 0.12.5 (build spec §4): state/marks.json - the inquiries whose cars the collector tracks for the customer. Typed here
+ * from the spec until the VM part's export is in (packages/agent/src/cloud/bridge.ts CloudMarks - the integrator switches
+ * this to the import and compares the fixture with the real export). No lot key, plate or full VIN in it.
+ */
+interface CloudTrackEvent {
+  kind: "RELIST" | "PRICE_CHANGE" | "RESULT" | "CROSS_LIST" | "EXPIRED";
+  at: string;
+  lot: { date: string; site: "kcar" | "glovis" | "kolon" | null; venue: string; lane: string; no: string; maker: string; name: string; year: number | null; km: number | null; start_manwon: number | null } | null;
+  history: string | null;
+  price: { old_manwon: number; new_manwon: number } | null;
+  result: { status: string; hammer_manwon: number | null; reason: string | null } | null;
+  other: string | null;
+  expired: { days: number; last_date: string } | null;
+}
+interface CloudMarkCar {
+  vis: string | null;
+  /** lotKeyHouse-style "K Car" · "오토벨" · "KOLON" from the lot key's first part only */
+  house: string | null;
+  status: "requested" | "marked" | "already" | "unmarked" | "not_marked" | "unknown_lot" | "no_identity" | "refused";
+  active: boolean;
+  source: "dispatch" | "screen";
+  since: string | null;
+  until: string | null;
+  ended: "cleared" | "expired" | "unmarked" | null;
+  /** newest first, at most 10 */
+  events: CloudTrackEvent[];
+}
+interface CloudMarkInquiry {
+  inquiry_id: string;
+  customer_id: string;
+  /** cars active now */
+  active: number;
+  /** newest first, at most 5; error in Korean */
+  requests: Array<{ kind: "set" | "clear" | "list"; source: "dispatch" | "screen" | "deal_end"; dispatch_id: string | null; screen_request: string | null; at: string; sent: boolean; answered_at: string | null; error: string | null }>;
+  /** active first, then newest; at most 50 */
+  cars: CloudMarkCar[];
+}
+interface CloudMarks {
+  v: 1;
+  generated_at: string;
+  /** mark requests can be sent (studio flow with a publisher) */
+  available: boolean;
+  /** why not (Korean) */
+  off: string | null;
+  /** marks or events in the last 60 days, newest activity first, at most 200 */
+  inquiries: CloudMarkInquiry[];
+}
 /**
  * kit 0.12.4 (build spec "Fixed texts"): the screen's words while customer pages are off (Index.html PAGES_OFF · PAGES_APPROVE_OFF
  * · NO_PAGES_OFF) - the VM's studio/settings.ts CUSTOMER_PAGES_OFF_TEXT · CUSTOMER_PAGES_APPROVE_OFF say the same (a test checks)
@@ -833,6 +883,8 @@ function seed(gcs: MockGcs, st: ScreenState = syntheticState()): void {
   // kit 0.12.3: likewise photo_info.json; kit 0.12.4: photo_picks.json
   if (st.photo_info) gcs.put("state/photo_info.json", st.photo_info);
   if (st.photo_picks) gcs.put("state/photo_picks.json", st.photo_picks);
+  // kit 0.12.5: marks.json
+  if (st.marks) gcs.put("state/marks.json", st.marks);
 }
 /* ── kit 0.12.4 fixtures: thumbnail jobs, their packs, saved picks (synthetic: VIS like AB123456, tiny JPEG bytes FF D8 FF … FF D9) ── */
 /** A tiny synthetic JPEG (FF D8 FF … FF D9 - not a real picture) as base64; n makes each one different. */
@@ -876,6 +928,90 @@ function putPacks(gcs: MockGcs, job: string, v: ThumbJobVehicle, only?: number[]
 function photoPicksFile(picks: PhotoPick[] = [], available = true, off: string | null = null): PhotoPicksFile {
   return { v: 1, generated_at: FIXTURE_NOW.toISOString(), available, off: available ? null : off, picks };
 }
+/* ── kit 0.12.5 fixtures: AAA 추적 (synthetic VIS only - letters A-H J-N P R-Z and digits) ── */
+/** The VIS of inq-0001's hits that have one, in the hits' order (a tenth hit has none). */
+const MARK_VIS = ["KA123456", "KB200001", "KC300002", "KD400003", "KE500004", "KF600005", "KG700006", "KH800007", "KJ900008"];
+/** cus-1's inquiries no longer in inquiries.json (older than its 14 days): one with a car tracked, one whose deal ended. */
+const Q_OLD = "Q-20261001093000-a1b2c3";
+const Q_DONE = "Q-20260915080000-d4e5f6";
+const MQ_VM_OLD = "MQ VM 설정이 옛 판입니다 — Cloud Shell 에서 0.12.5 키트로 bootstrap.sh 를 다시 실행하세요";
+/**
+ * state/marks.json (build spec §4): the VM can send mark requests; inq-0001 (cus-1) with a car in every state - KA123456
+ * tracked since a vehicle proposal was approved, with the collector's four kinds of events (given oldest first: the
+ * screen puts the newest first) and a hammer price - its last two requests answered; Q_OLD with a car tracked and a result
+ * without a hammer price; Q_DONE cleared when the customer's deal ended; another customer's inquiry.
+ */
+function marksFile(over: Partial<CloudMarks> = {}, now = FIXTURE_NOW): CloudMarks {
+  const at = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
+  const car = (vis: string | null, status: CloudMarkCar["status"], o: Partial<CloudMarkCar> = {}): CloudMarkCar => ({
+    vis, house: "K Car", status, active: false, source: "screen", since: null, until: null, ended: null, events: [], ...o,
+  });
+  const ev = (kind: CloudTrackEvent["kind"], minAgo: number, o: Partial<CloudTrackEvent> = {}): CloudTrackEvent => ({
+    kind, at: at(minAgo), lot: null, history: null, price: null, result: null, other: null, expired: null, ...o,
+  });
+  const req = (kind: "set" | "clear" | "list", minAgo: number, o: Partial<CloudMarkInquiry["requests"][number]> = {}): CloudMarkInquiry["requests"][number] => ({
+    kind, source: "screen", dispatch_id: null, screen_request: null, at: at(minAgo), sent: true, answered_at: at(minAgo - 1), error: null, ...o,
+  });
+  const relistLot = { date: "2026-10-14", site: "kcar" as const, venue: "안성", lane: "", no: "12", maker: "현대", name: "쏘나타 DN8", year: 2019, km: 64000, start_manwon: 2350 };
+  return {
+    v: 1,
+    generated_at: at(1),
+    available: true,
+    off: null,
+    inquiries: [
+      {
+        inquiry_id: "inq-0001", customer_id: "cus-1", active: 1,
+        requests: [req("list", 3), req("set", 30, { screen_request: "a".repeat(32) }), req("set", 120, { source: "dispatch", dispatch_id: "dsp-0000" })],
+        cars: [
+          car("KA123456", "marked", { active: true, source: "dispatch", since: at(119), events: [
+            ev("RELIST", 25, { lot: relistLot, history: `10/06 K Car 안성 유찰 2,450 · 09/29 오토벨 1134 유찰 2,550 ${XSS_NAME}` }),
+            ev("PRICE_CHANGE", 20, { lot: relistLot, price: { old_manwon: 2350, new_manwon: 2250 } }),
+            ev("RESULT", 10, { lot: relistLot, result: { status: "낙찰", hammer_manwon: 2410, reason: null } }),
+            ev("CROSS_LIST", 5, { other: `10/14 오토벨 분당 A-3001 ${XSS_NAME}` }),
+          ] }),
+          car("KB200001", "requested"),
+          car("KC300002", "marked", { since: at(30_000), until: at(100), ended: "expired", events: [ev("EXPIRED", 100, { expired: { days: 14, last_date: "2026-09-27" } })] }),
+          car("KD400003", "marked", { since: at(3000), until: at(200), ended: "cleared" }),
+          car("KE500004", "unmarked", { since: at(3000), until: at(300), ended: "unmarked" }),
+          car("KF600005", "unknown_lot"),
+          car("KG700006", "no_identity", { house: "KOLON" }),
+          car("KH800007", "refused"),
+        ],
+      },
+      {
+        inquiry_id: Q_OLD, customer_id: "cus-1", active: 1,
+        requests: [req("set", 14_000, { source: "dispatch", dispatch_id: "dsp-0009" })],
+        cars: [car("LA123456", "already", { active: true, house: "오토벨", source: "dispatch", since: at(14_000), events: [ev("RESULT", 3000, { result: { status: "유찰", hammer_manwon: null, reason: "희망가 미달" } })] })],
+      },
+      {
+        inquiry_id: Q_DONE, customer_id: "cus-1", active: 0,
+        requests: [req("clear", 20_000, { source: "deal_end" }), req("set", 36_000, { source: "dispatch", dispatch_id: "dsp-0005" })],
+        cars: [car("MA000001", "marked", { source: "dispatch", since: at(36_000), until: at(20_000), ended: "cleared" })],
+      },
+      { inquiry_id: "inq-0002", customer_id: "cus-4", active: 1, requests: [req("set", 50)], cars: [car("NA000001", "marked", { active: true, since: at(49) })] },
+    ],
+    ...over,
+  };
+}
+/** One hit of inq-0001's MQ search (the CRM's decision on it as the screen shows it). */
+function markHit(rank: number, vis: string | null): CloudHit {
+  return {
+    rank, group: "현대 쏘나타 › DN8 · LPG A/T", clusters: [], details: "현대 쏘나타 DN8 · 2019년식 · 64,000 km · LPG · 자동", vis, house: `K Car · 1004회 · ${1000 + rank}`, auction_date: "2026-10-14",
+    state: "예정 D-3 · 13:00 개시", score: "0.700", checks: [], judgment: null, decision: rank === 1 ? "추천 1" : "추천 순위 밖", picked: rank === 1, offer_price: null, currency: null, internal_price: null, internal_price_basis: null,
+  };
+}
+/**
+ * The synthetic state with inq-0001 (cus-1, WhatsApp) searched over MQ - ten hits, the last without a VIS - an inquiry with no
+ * customer and the same hits (nothing to mark), and marks.json unless `marks` is null (a VM before kit 0.12.5).
+ */
+function markState(marks: CloudMarks | null = marksFile(), now = FIXTURE_NOW): ScreenState {
+  const st = syntheticState(now);
+  const hits = [...MARK_VIS.map((v, i) => markHit(i + 1, v)), markHit(10, null)];
+  const inq = st.inquiries.inquiries.find((e) => e.id === "inq-0001")!;
+  inq.search = { ...inq.search, at: new Date(now.getTime() - 35 * 60_000).toISOString(), backend: "mq", note: "AAA 검색 (X2 → X3)", aaa_date: "2026-10-11", x2_request: null, outcome: null, hits_total: 10, picks: 1, excluded: 0, hits };
+  st.inquiries.inquiries.push({ ...inq, id: "inq-0003", at: new Date(now.getTime() - 50 * 60_000).toISOString(), source: "import", customer: null });
+  return { ...st, ...(marks ? { marks } : {}) };
+}
 
 describe("Apps Script manifest and files", () => {
   it("deploys as an owner-only web app with the bucket, fetch and e-mail scopes", () => {
@@ -891,14 +1027,14 @@ describe("Apps Script manifest and files", () => {
 
   it("keeps the placeholder bucket, the version and the label codes in step with the CRM", () => {
     expect(CODE).toContain("var BUCKET = 'g9-crm-data-PROJECT';  // ← 설치 때 안내된 버킷 이름으로 바꾸세요");
-    expect(CODE).toContain("var GS_VERSION = 'crm-0.12.4';");
+    expect(CODE).toContain("var GS_VERSION = 'crm-0.12.5';");
     const ctx = loadCode(new MockGcs());
     expect(plain(ctx.MESSAGE_LABELS)).toEqual([...MESSAGE_LABELS]);
     expect(plain(ctx.REQUEST_KINDS)).toEqual(["DISPATCH_APPROVE", "DISPATCH_REJECT", "MESSAGE_RELABEL", "MESSAGE_STATE", "INQUIRY_TEST", "DEAL_CREATE", "DEAL_STAGE", "DEAL_EDIT", "CUSTOMER_NOTE", "MESSAGE_DRAFT",
       "BUYER_LINK", "BUYER_UNLINK", "TG_CONTACT_LINK", "TG_CONTACT_DISMISS", "BUYER_TG_DRAFT", "ERP_SYNC", "DEAL_ERP_LINK", "TEMPLATE_DRAFT", "STUDIO_REQUEST", "STUDIO_PHOTOS",
-      "STUDIO_THUMBS", "STUDIO_PICKS"]);
+      "STUDIO_THUMBS", "STUDIO_PICKS", "MARK_SET", "MARK_CLEAR", "MARK_LIST"]);
     expect(plain(ctx.STATE_FILES)).toMatchObject({ buyers: "state/buyers.json", templates: "state/templates.json", web_pages: "state/web_pages.json", photo_info: "state/photo_info.json",
-      photo_picks: "state/photo_picks.json" });
+      photo_picks: "state/photo_picks.json", marks: "state/marks.json" });
     // the screen's rules are Code.gs's: the characters never sent, the VIS shape, the B/L shape, the vessel's length
     for (const name of ["INVISIBLE_RE", "VIS_RE", "BL_NO_RE"]) expect(INDEX, name).toContain(`var ${name} = ${String(ctx[name])};`);
     // kit 0.12.0 (SECURITY-1 · SENDING-4): the characters never sent are the VM's set, code point for code point - every
@@ -969,10 +1105,14 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     gcs.put("requests/bbbbbbbb22222222.done.json", { ok: true });
     const diag = gs.doGet({ parameter: { diag: "" } });
     expect(diag.title).toBe("G9 CRM 진단");
-    for (const s of ["crm-0.12.4", EXEC_URL, BUCKET, "연결됨", "state/summary.json", "state/messages.json", "state/approvals.json", "state/inquiries.json", "state/customers.json", "state/buyers.json",
-      "state/templates.json", "state/web_pages.json", "state/photo_info.json", "state/photo_picks.json", "0.5.0", "처리 대기 요청: <b>1</b>건", "내부 매입 검토용 — 외부 공유 금지",
+    for (const s of ["crm-0.12.5", EXEC_URL, BUCKET, "연결됨", "state/summary.json", "state/messages.json", "state/approvals.json", "state/inquiries.json", "state/customers.json", "state/buyers.json",
+      "state/templates.json", "state/web_pages.json", "state/photo_info.json", "state/photo_picks.json", "state/marks.json", "0.5.0", "처리 대기 요청: <b>1</b>건", "내부 매입 검토용 — 외부 공유 금지",
       "썸네일 읽기: 썸네일 작업 없음"]) expect(diag.content, s).toContain(s);
     expect(diag.content).not.toContain("BUCKET 을 설치 때"); // bucket was set
+    // kit 0.12.5: marks.json is listed - '없음' on a VM before 0.12.5, its time once there
+    expect(diag.content).toMatch(/<td>state\/marks\.json<\/td><td>없음<\/td>/u);
+    gcs.put("state/marks.json", marksFile());
+    expect(gs.doGet({ parameter: { diag: "" } }).content).toMatch(/<td>state\/marks\.json<\/td><td>\d{4}-\d{2}-\d{2}T[^<]+<\/td><td>2026-10-11T02:59:00\.000Z<\/td>/u);
     // kit 0.12.4: the thumbnail jobs the VM uploaded (state/thumbs/) - the place getThumbs reads
     gcs.put(`state/thumbs/${"0a".repeat(16)}.json`, { v: 1 });
     gcs.put(`state/thumbs/${"0b".repeat(16)}.json`, { v: 1 });
@@ -1012,12 +1152,13 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     expect(first.web_pages).toEqual(st.web_pages);
     expect(first.photo_info).toEqual(st.photo_info);
     expect(first.account).toBe(OWNER);
-    expect(first.gs_version).toBe("crm-0.12.4");
+    expect(first.gs_version).toBe("crm-0.12.5");
     expect(first.bucket).toBe(BUCKET);
     expect(first.unchanged).toEqual([]);
     const files = first.files as Record<string, { generation: string; updated: string; size: number }>;
-    expect(Object.keys(files).sort()).toEqual(["approvals", "buyers", "customers", "inquiries", "messages", "photo_info", "photo_picks", "summary", "templates", "web_pages"]);
+    expect(Object.keys(files).sort()).toEqual(["approvals", "buyers", "customers", "inquiries", "marks", "messages", "photo_info", "photo_picks", "summary", "templates", "web_pages"]);
     expect([first.photo_picks, files.photo_picks]).toEqual([null, null]); // a VM before kit 0.12.4
+    expect([first.marks, files.marks]).toEqual([null, null]); // a VM before kit 0.12.5
     // the screen sends back the generations it holds: nothing is downloaded again
     const have = { summary: files.summary!.generation, messages: files.messages!.generation, approvals: files.approvals!.generation, inquiries: files.inquiries!.generation, customers: files.customers!.generation,
       buyers: files.buyers!.generation, templates: files.templates!.generation, web_pages: files.web_pages!.generation, photo_info: files.photo_info!.generation };
@@ -1070,6 +1211,19 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     const twelfth = plain(gs.getState({ ...have, photo_picks: picksGen }));
     expect(twelfth.unchanged).toEqual(["summary", "messages", "customers", "photo_picks"]);
     expect(twelfth.photo_picks).toBeNull();
+    // marks.json (kit 0.12.5) the same way: it comes back, then alone stays as it is; gone again (a VM rolled back): null
+    gcs.put("state/marks.json", marksFile());
+    const thirteenth = plain(gs.getState({ ...have, photo_picks: picksGen }));
+    expect(thirteenth.unchanged).toEqual(["summary", "messages", "customers", "photo_picks"]);
+    expect(thirteenth.marks).toEqual(marksFile());
+    const marksGen = (thirteenth.files as Record<string, { generation: string }>).marks!.generation;
+    const fourteenth = plain(gs.getState({ ...have, photo_picks: picksGen, marks: marksGen }));
+    expect(fourteenth.unchanged).toEqual(["summary", "messages", "customers", "photo_picks", "marks"]);
+    expect(fourteenth.marks).toBeNull();
+    gcs.objects.delete("state/marks.json");
+    const fifteenth = plain(gs.getState({ ...have, photo_picks: picksGen, marks: marksGen }));
+    expect([fifteenth.marks, (fifteenth.files as Record<string, unknown>).marks]).toEqual([null, null]);
+    expect(fifteenth.unchanged).not.toContain("marks");
   });
 
   it("getState reports missing files as null and a broken bucket as an error", () => {
@@ -1125,7 +1279,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     expect(id).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
     const req = gcs.json(`requests/${id}.json`)!;
     expect(Object.keys(req).sort()).toEqual(["actor", "at", "dispatch_id", "gs_version", "id", "kind", "note", "schema_version"]);
-    expect(req).toMatchObject({ schema_version: 1, id, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", actor: OWNER, gs_version: "crm-0.12.4" });
+    expect(req).toMatchObject({ schema_version: 1, id, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", actor: OWNER, gs_version: "crm-0.12.5" });
     expect(req.note).toBe("가".repeat(200));
     // a longer note is refused, not cut (the VM keeps 200 characters and refuses more)
     expect(() => gs.submitRequest({ kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", note: "가".repeat(201) })).toThrow(/메모는 200자까지입니다/);
@@ -1267,7 +1421,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     for (const [r, keys, values] of sent) {
       const req = gcs.json(`requests/${gs.submitRequest(r)}.json`)!;
       expect(Object.keys(req).sort(), String(r.kind)).toEqual([...base, ...keys].sort());
-      expect(req, String(r.kind)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.4", ...values });
+      expect(req, String(r.kind)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.5", ...values });
     }
     const n = gcs.names("requests/").length;
     const bad: Array<[unknown, RegExp]> = [
@@ -1330,7 +1484,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     for (const [r, keys, values] of sent) {
       const req = gcs.json(`requests/${gs.submitRequest(r)}.json`)!;
       expect(Object.keys(req).sort(), JSON.stringify(r)).toEqual([...base, ...keys].sort());
-      expect(req, JSON.stringify(r)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.4", ...values });
+      expect(req, JSON.stringify(r)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.5", ...values });
     }
     const n = gcs.names("requests/").length;
     const zw = "000\u200b-000-000000";
@@ -1412,7 +1566,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     const id = gs.submitRequest({ kind: "INQUIRY_TEST", text: "  쏘렌토 2021\n디젤  ", date: " 2026-10-06 ", note: "ignored", dispatch_id: "d" });
     const req = gcs.json(`requests/${id}.json`)!;
     expect(Object.keys(req).sort()).toEqual(["actor", "at", "date", "gs_version", "id", "kind", "schema_version", "text"]);
-    expect(req).toMatchObject({ kind: "INQUIRY_TEST", text: "쏘렌토 2021\n디젤", date: "2026-10-06", actor: OWNER, gs_version: "crm-0.12.4" });
+    expect(req).toMatchObject({ kind: "INQUIRY_TEST", text: "쏘렌토 2021\n디젤", date: "2026-10-06", actor: OWNER, gs_version: "crm-0.12.5" });
     const plainId = gs.submitRequest({ kind: "INQUIRY_TEST", text: "아무거나" });
     expect(gcs.json(`requests/${plainId}.json`)).not.toHaveProperty("date");
     const bad: Array<[unknown, RegExp]> = [
@@ -1473,7 +1627,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
       const req = gcs.json(`requests/${gs.submitRequest(r)}.json`)!;
       expect(Object.keys(req).sort(), JSON.stringify(r)).toEqual([...base, ...keys].sort());
       expect(Object.keys((req.picks as Array<Record<string, unknown>> | undefined)?.[0] ?? { vis: 1, job: 1, idx: 1 }).sort(), JSON.stringify(r)).toEqual(["idx", "job", "vis"]);
-      expect(req, JSON.stringify(r)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.4", ...values });
+      expect(req, JSON.stringify(r)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.5", ...values });
     }
     // 50 cars of 6 photos (300 in all) is the most one save takes
     const fifty = Array.from({ length: 50 }, (_, i) => ({ vis: `TA${String(100000 + i)}`, job, idx: [6, 5, 4, 3, 2, 1] }));
@@ -1573,9 +1727,12 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
   });
 
   it("kit 0.12.4: Code.gs is in step with the VM bridge - the kinds in the same order, the state files (photo_picks.json); the screen's fixed texts are studio/settings.ts's; STUDIO_THUMBS · STUDIO_PICKS · picks_request pass the bridge's checks", () => {
-    // the VM side (build spec Part A · Part C) adds STUDIO_THUMBS · STUDIO_PICKS, photo_picks.json and the texts in the same kit
-    expect(plain(gs.REQUEST_KINDS)).toEqual([...REQUEST_KINDS]);
-    expect(plain(gs.STATE_FILES)).toEqual({ ...STATE_FILES });
+    // the VM side (build spec Part A · Part C) adds STUDIO_THUMBS · STUDIO_PICKS, photo_picks.json and the texts in the same kit;
+    // kit 0.12.5 appends MARK_SET · MARK_CLEAR · MARK_LIST and marks.json on both sides - built in parallel, so until the VM
+    // part is in, the bridge's lists are completed with them here (the same lists once it is; the integrator drops this)
+    const markKinds = ["MARK_SET", "MARK_CLEAR", "MARK_LIST"];
+    expect(plain(gs.REQUEST_KINDS)).toEqual([...REQUEST_KINDS.filter((k) => !markKinds.includes(k)), ...markKinds]);
+    expect(plain(gs.STATE_FILES)).toEqual({ ...STATE_FILES, marks: "state/marks.json" });
     expect(CUSTOMER_PAGES_OFF_TEXT).toBe(PAGES_OFF);
     expect(CUSTOMER_PAGES_APPROVE_OFF).toBe(PAGES_APPROVE_OFF);
     const job = "0a".repeat(16);
@@ -1593,6 +1750,56 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
       const raw = gcs.json(`requests/${id}.json`);
       expect(checkRequest(raw, id, [OWNER]), JSON.stringify(raw)).toMatchObject({ ok: true, request: values });
     }
+  });
+
+  it("kit 0.12.5 requests: MARK_SET {customer_id, inquiry_id, vis} · MARK_CLEAR · MARK_LIST {customer_id, inquiry_id} carry exactly those fields - VIS trimmed and upper-cased (1 ~ 200), the inquiry id as it is; a bad inquiry id, a bad, doubled or missing VIS, 0 or 201 cars and any other field are refused", () => {
+    const base = ["actor", "at", "gs_version", "id", "kind", "schema_version"];
+    const two = Array.from({ length: 200 }, (_, i) => `TA${String(100000 + i)}`);
+    const sent: Array<[Record<string, unknown>, string[], Record<string, unknown>]> = [
+      [{ kind: "MARK_SET", customer_id: "cus-1", inquiry_id: "Q-20261024093000-a1b2c3", vis: [" ka123456 ", "KB200001"] },
+        ["customer_id", "inquiry_id", "vis"], { customer_id: "cus-1", inquiry_id: "Q-20261024093000-a1b2c3", vis: ["KA123456", "KB200001"] }],
+      // 200 cars is the most one request marks; the id's case and its . _ : - are kept
+      [{ kind: "MARK_SET", customer_id: "cus-4", inquiry_id: "inq-0001", vis: two }, ["customer_id", "inquiry_id", "vis"], { vis: two }],
+      [{ kind: "MARK_SET", customer_id: "cus-4", inquiry_id: `Q${"a.B_c:D-".repeat(7)}e9`, vis: ["KA123456"] }, ["customer_id", "inquiry_id", "vis"], { inquiry_id: `Q${"a.B_c:D-".repeat(7)}e9` }],
+      [{ kind: "MARK_CLEAR", customer_id: "cus-1", inquiry_id: "inq-0001" }, ["customer_id", "inquiry_id"], { customer_id: "cus-1", inquiry_id: "inq-0001" }],
+      [{ kind: "MARK_LIST", customer_id: "cus-1", inquiry_id: "7" }, ["customer_id", "inquiry_id"], { inquiry_id: "7" }],
+    ];
+    for (const [r, keys, values] of sent) {
+      const id = gs.submitRequest(r);
+      const req = gcs.json(`requests/${id}.json`)!;
+      expect(Object.keys(req).sort(), JSON.stringify(r)).toEqual([...base, ...keys].sort());
+      expect(req, JSON.stringify(r)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.5", ...values });
+      // the VM part (cloud/bridge.ts) takes them too - checked here once its kinds are in (built in parallel in kit 0.12.5)
+      if ((REQUEST_KINDS as readonly string[]).includes(String(r.kind))) expect(checkRequest(req, id, [OWNER]), JSON.stringify(req)).toMatchObject({ ok: true, request: values });
+    }
+    const n = gcs.names("requests/").length;
+    const set = (over: Record<string, unknown>) => ({ kind: "MARK_SET", customer_id: "cus-1", inquiry_id: "inq-0001", vis: ["KA123456"], ...over });
+    const bad: Array<[unknown, RegExp]> = [
+      [set({ customer_id: undefined }), /고객 번호가 올바르지 않습니다/],
+      [set({ customer_id: "cus\n1" }), /고객 번호가 올바르지 않습니다/],
+      [{ kind: "MARK_CLEAR", inquiry_id: "inq-0001" }, /고객 번호가 올바르지 않습니다/],
+      ...["", " inq-0001", "inq-0001 ", "-inq", ".inq", "inq 0001", "inq/0001", "inq|0001", "문의-1", "Q".repeat(65), 5, null, undefined].map((x): [unknown, RegExp] => [set({ inquiry_id: x }), /^문의 번호가 올바르지 않습니다$/]),
+      [{ kind: "MARK_LIST", customer_id: "cus-1", inquiry_id: "inq\n0001" }, /^문의 번호가 올바르지 않습니다$/],
+      [set({ vis: [] }), /^추적할 차량\(VIS\)을 하나 이상 고르세요$/],
+      [set({ vis: "KA123456" }), /^추적할 차량\(VIS\)을 하나 이상 고르세요$/],
+      [set({ vis: undefined }), /^추적할 차량\(VIS\)을 하나 이상 고르세요$/],
+      [set({ vis: [...two, "TB100000"] }), /^추적은 한 번에 200대까지입니다$/],
+      ...[["KA12345"], ["KA12345O"], ["KA1234567"], ["KI123456"], ["<b>x</b>"], [12345678], [null]].map((v): [unknown, RegExp] => [set({ vis: v }), /^VIS 는 8자리입니다/]),
+      [set({ vis: ["KA123456", " ka123456"] }), /^같은 차량\(VIS\)이 두 번 있습니다: KA123456$/],
+      // exactly the contract's fields: anything else - a note, a lot key, the collector's names - is refused, not dropped
+      [set({ note: "1순위" }), /^AAA 추적 요청에 넣을 수 없는 값입니다: note$/],
+      [set({ lot_key: "kcar|E1001|V1||1" }), /^AAA 추적 요청에 넣을 수 없는 값입니다: lot_key$/],
+      [set({ inquiryId: "inq-0001" }), /^AAA 추적 요청에 넣을 수 없는 값입니다: inquiryId$/],
+      [set({ dispatch_id: "dsp-0001" }), /^AAA 추적 요청에 넣을 수 없는 값입니다: dispatch_id$/],
+      [{ kind: "MARK_CLEAR", customer_id: "cus-1", inquiry_id: "inq-0001", vis: ["KA123456"] }, /^AAA 추적 요청에 넣을 수 없는 값입니다: vis$/],
+      [{ kind: "MARK_LIST", customer_id: "cus-1", inquiry_id: "inq-0001", customerRef: "cus-1" }, /^AAA 추적 요청에 넣을 수 없는 값입니다: customerRef$/],
+      [{ kind: "mark_set", customer_id: "cus-1", inquiry_id: "inq-0001", vis: ["KA123456"] }, /알 수 없는 요청/],
+    ];
+    for (const [req, re] of bad) expect(() => gs.submitRequest(req), JSON.stringify(req)).toThrow(re);
+    expect(gcs.names("requests/")).toHaveLength(n);
+    // Code.gs's limits are the contract's (build spec §1: MARK_SET_MAX · MARK_REF_RE in studio/contract.ts - compared with the
+    // import once the VM part is in)
+    expect([gs.MAX_MARK_VIS, String(gs.MARK_REF_RE)]).toEqual([200, String(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/)]);
   });
 });
 
@@ -1803,7 +2010,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       // 요약
       await page.click('nav button[data-tab="summary"]');
       const sum = await page.textContent("#tab-summary");
-      for (const s of ["발송 승인 대기", "오늘 메시지", "미처리", "오늘 문의", "문의 시험 (최근 20건)", "문의·검색", "AAA 검색: 시험 대역 — gs://g9-aaa-data-test/norm/ · 최근 2026-10-06", "crm-0.12.4", "0.5.0", BUCKET, OWNER, "만든 시각 2026-10-11 11:59"]) expect(sum, s).toContain(s);
+      for (const s of ["발송 승인 대기", "오늘 메시지", "미처리", "오늘 문의", "문의 시험 (최근 20건)", "문의·검색", "AAA 검색: 시험 대역 — gs://g9-aaa-data-test/norm/ · 최근 2026-10-06", "crm-0.12.5", "0.5.0", BUCKET, OWNER, "만든 시각 2026-10-11 11:59"]) expect(sum, s).toContain(s);
       expect(await noHorizontalScroll(page)).toBe(true);
       expect(await page.locator("text=내부 매입 검토용 — 외부 공유 금지").count()).toBe(2);
       expect(problems).toEqual([]);
@@ -1844,7 +2051,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       const names = gcs.names("requests/");
       expect(names).toHaveLength(1);
       const req = gcs.json(names[0]!)!;
-      expect(req).toMatchObject({ schema_version: 1, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", note: "가격 확인함", actor: OWNER, gs_version: "crm-0.12.4" });
+      expect(req).toMatchObject({ schema_version: 1, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", note: "가격 확인함", actor: OWNER, gs_version: "crm-0.12.5" });
       // the VM processes it: result + the dispatch leaves the pending list
       const st = syntheticState();
       gcs.put(`requests/${String(req.id)}.done.json`, { schema_version: 1, id: req.id, ok: true, at: new Date().toISOString() });
@@ -4499,8 +4706,8 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       putPacks(gcs, JOB_A, ha);
       doneWith(r2, `state/thumbs/${JOB_A}.json`);
       await expect.poll(() => imgs(dlg, "LA123456"), { timeout: 10_000 }).toBe(24);
-      // review D4: the older lot is shown only
-      expect(await grid(dlg, "LA123456").locator(".thumb-lot-head").allTextContents()).toEqual(["출품 1 · K Car · 26장", "출품 2 · K Car · 2장 · 이전 회차 — 보기만"]);
+      // kit 0.12.5: the older lot says it is an older round - its photos can be picked too (one lot per car)
+      expect(await grid(dlg, "LA123456").locator(".thumb-lot-head").allTextContents()).toEqual(["출품 1 · K Car · 26장", "출품 2 · K Car · 2장 · 이전 회차"]);
       expect(await tile(dlg, "LA123456", 1).getAttribute("data-shown")).toBe("");
       expect(await tile(dlg, "LA123456", 25).getAttribute("class")).toBe("thumb ph");
       expect(await tile(dlg, "LA123456", 25).textContent()).toBe("받는 중");
@@ -4529,19 +4736,28 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       // an expired photo cannot be picked
       await tile(dlg, "LA123456", 28).click();
       expect(await picked(dlg, "LA123456")).toEqual({ order: [2], cover: [2] });
-      // review D4: a photo of an older lot (출품 2) is shown only - never picked, never a switch of lots
+      // kit 0.12.5: another lot of the same car (출품 2, an older round) - asked first: kept, then switched, then back
       const ask = dlg.locator('[data-pick-ask="LA123456"]');
       await tile(dlg, "LA123456", 27).click();
-      expect(await ask.textContent()).toBe("이전 회차 — 보기만: 최근 출품(출품 1)의 사진만 고를 수 있습니다");
-      expect(await ask.locator("button").count()).toBe(0);
+      expect(await ask.locator("span").textContent()).toBe("한 차량은 한 출품(회차)의 사진만 고를 수 있습니다 — 출품 1에서 고른 1장을 지우고 출품 2에서 고를까요?");
+      expect(await ask.locator("button").allTextContents()).toEqual(["지우고 고르기", "그대로 두기"]);
+      expect(await picked(dlg, "LA123456")).toEqual({ order: [2], cover: [2] });
+      await ask.locator('button[data-act="pick-keep"]').click();
+      expect(await ask.isHidden()).toBe(true);
       expect(await picked(dlg, "LA123456")).toEqual({ order: [2], cover: [2] });
       expect(await tile(dlg, "LA123456", 27).getAttribute("aria-pressed")).toBe("false");
-      // a photo of 출품 1 again: the message goes
-      await tile(dlg, "LA123456", 2).click();
+      await tile(dlg, "LA123456", 27).click();
+      await ask.locator('button[data-act="pick-switch"]').click();
       expect(await ask.isHidden()).toBe(true);
-      expect(await picked(dlg, "LA123456")).toEqual({ order: [], cover: [] });
+      expect(await picked(dlg, "LA123456")).toEqual({ order: [27], cover: [27] });
+      expect(await dlg.locator('[data-pick-count="LA123456"]').textContent()).toBe("고른 사진 1/24장");
+      // back to 출품 1: asked again (출품 2 → 출품 1)
+      await tile(dlg, "LA123456", 1).click();
+      expect(await ask.locator("span").textContent()).toBe("한 차량은 한 출품(회차)의 사진만 고를 수 있습니다 — 출품 2에서 고른 1장을 지우고 출품 1에서 고를까요?");
+      await ask.locator('button[data-act="pick-switch"]').click();
+      expect(await picked(dlg, "LA123456")).toEqual({ order: [1], cover: [1] });
       // 24 a car
-      for (let i = 1; i <= 24; i += 1) await tile(dlg, "LA123456", i).click();
+      for (let i = 2; i <= 24; i += 1) await tile(dlg, "LA123456", i).click();
       expect(await picked(dlg, "LA123456")).toEqual({ order: range(1, 24), cover: [1] });
       await tile(dlg, "LA123456", 25).click();
       expect(await ask.textContent()).toBe("한 차량은 24장까지 고릅니다");
@@ -4943,8 +5159,8 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await why("RA000001").textContent()).toBe("보관 기간이 지난 사진 25장 — [원본 받기]로 받을 수 있습니다");
       expect(await allBtn("RA000001").isVisible()).toBe(true);
       expect(await dlg.locator('[data-thumb-status="RA000001"]').textContent()).toBe("썸네일 5장");
-      // the reason for [원본 받기] only where it is: older lots only, a newest lot not read, no photo row
-      expect(await why("RB000002").textContent()).toBe("최근 출품 사진 없음 — 이전 회차는 보기만");
+      // the reason for [원본 받기] only where it is: older lots only (kit 0.12.5: their photos can be picked), a newest lot not read, no photo row
+      expect(await why("RB000002").textContent()).toBe("최근 출품 사진 없음 — 이전 회차 사진을 고를 수 있습니다");
       expect(await why("RC000003").textContent()).toBe(THUMB_FAILED);
       expect(await why("RE000005").textContent()).toBe(THUMB_NONE);
       for (const vis of ["RB000002", "RC000003", "RE000005"]) expect(await allBtn(vis).isHidden()).toBe(true);
@@ -4996,7 +5212,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(kindReqs("STUDIO_THUMBS")[3]!.vis).toEqual(["RE000005"]);
       await thumbBtn(dlg, "RB000002").click();
       expect(await thumbBtn(dlg, "RB000002").textContent()).toBe("썸네일 ▴");
-      expect(await grid(dlg, "RB000002").locator(".thumb-lot-head").allTextContents()).toEqual(["출품 2 · K Car · 2장 · 이전 회차 — 보기만"]);
+      expect(await grid(dlg, "RB000002").locator(".thumb-lot-head").allTextContents()).toEqual(["출품 2 · K Car · 2장 · 이전 회차"]);
       await page.waitForTimeout(300);
       expect(kindReqs("STUDIO_THUMBS")).toHaveLength(4);
 
@@ -5071,7 +5287,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await why("RJ000004").textContent()).toBe(THUMB_FAILED);
       expect(await why("RL000006").textContent()).toBe(THUMB_PENDING);
       // F5: the lot X5 could not list - its count not known, never '0장' nor the one placeholder tile
-      expect(await grid(dlg, "RJ000004").locator(".thumb-lot-head").allTextContents()).toEqual(["출품 1 · K Car · 장수 모름", "출품 2 · K Car · 3장 (2장 표시) · 이전 회차 — 보기만"]);
+      expect(await grid(dlg, "RJ000004").locator(".thumb-lot-head").allTextContents()).toEqual(["출품 1 · K Car · 장수 모름", "출품 2 · K Car · 3장 (2장 표시) · 이전 회차"]);
       // the cap note counts what the VM shows (2), not the rows with the placeholder (3)
       expect(await status("RJ000004").textContent()).toBe("썸네일 2장 — 전체 3장 중 2장만 보여 줍니다");
 
@@ -5422,6 +5638,408 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       gcs.put("state/web_pages.json", { ...st.web_pages, customer_pages: false, pages: [] });
       await refreshed(page);
       expect(await info.locator('[data-pages="none"]').textContent()).toBe(NO_PAGES_OFF);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  /* ── kit 0.12.5: AAA 추적 (state/marks.json · MARK_SET · MARK_CLEAR · MARK_LIST) and picks from an older round ── */
+  const HIT_HEAD = ["순위", "차종·세대 › 하위군", "차량 (9종)", "점수/기준", "확인", "CRM 판단", "제시 가격"];
+  const MARK_NONE = "추적할 차량을 고르세요 — VIS 가 있는 차만";
+  const MARK_TEST = "문의 시험은 추적할 수 없습니다";
+  const MARK_OFF = "AAA 추적 요청을 보낼 수 없습니다 — 이 VM 에 MQ(/studio) 접속 정보가 없습니다 (VM 에서 sudo g9crm status 의 [STUDIO] 줄 확인)";
+  const MARK_LATE = "수집기 답이 없습니다 — 수집기 v7.12.21 이상인지 확인하세요 (수집기 VM: sudo g9 status)";
+  const MARK_HAMMER = "낙찰가는 내부 확인용 — 고객에게 보내지 않음";
+  const TRACK_NONE = "AAA 추적 없음 — 차량 제시를 승인하면 그 차들이, 문의·검색에서는 검색 결과에서 고른 차가 추적됩니다";
+  const ago = (min: number) => new Date(FIXTURE_NOW.getTime() - min * 60_000).toISOString();
+  /** A marks.json request entry (a set the screen asked for, sent and answered unless `over` says otherwise). */
+  const markReq = (minAgo: number, over: Partial<CloudMarkInquiry["requests"][number]> = {}): CloudMarkInquiry["requests"][number] => ({
+    kind: "set", source: "screen", dispatch_id: null, screen_request: "b".repeat(32), at: ago(minAgo), sent: true, answered_at: ago(minAgo - 1), error: null, ...over,
+  });
+  /** Each hit row of an open inquiry: its tick's VIS, its chip's state and words (null: none). */
+  const markRows = (d: any): Promise<Array<[string | null, string | null, string | null]>> =>
+    d.locator("table.hits tbody tr").evaluateAll((trs: Element[]) => trs.map((tr) => {
+      const td = tr.querySelector("td.mk");
+      const chip = td?.querySelector("[data-mark-state]");
+      return [td?.querySelector("input")?.getAttribute("data-mark-vis") ?? null, chip?.getAttribute("data-mark-state") ?? null, chip?.textContent ?? null];
+    }));
+  const ticked = (d: any): Promise<string[]> => d.locator("input[data-mark-vis]:checked").evaluateAll((els: Element[]) => els.map((e) => e.getAttribute("data-mark-vis")));
+  /** inq-0001's first words as the customer card and the [추적 끝] question name it. */
+  const INQ1 = `문의 10-11 11:20 — ${XSS_TEXT.slice(0, 60)}…`;
+
+  it("kit 0.12.5 AAA 추적 in 문의·검색 at 390 px: a real inquiry's hits with a VIS get a tick and their car's chip from marks.json (every state); [AAA 추적 시작 (n대)] sends MARK_SET with exactly {kind, customer_id, inquiry_id, vis} - off with its reason when nothing is ticked, marks.json is off or for a 문의 시험 (no ticks there, none for an inquiry with no customer); the ticks outlive a refresh and go once the VM took them; [추적 끝] asks, then MARK_CLEAR; [추적 새로 고침] = MARK_LIST; a set unanswered for 10 minutes, a request's error", async () => {
+    seed(gcs, markState());
+    const { page, problems } = await open(390);
+    try {
+      await page.click('nav button[data-tab="inquiries"]');
+      await page.click('li[data-inquiry="inq-0001"] .head');
+      const d = page.locator('li[data-inquiry="inq-0001"] .detail');
+      // a tick column first; a tick per hit with a VIS, the chip of its car in marks.json - none for a car not marked, nothing for a hit without a VIS
+      expect(await d.locator("table.hits th").allTextContents()).toEqual(["추적", ...HIT_HEAD]);
+      expect(await markRows(d)).toEqual([
+        ["KA123456", "active", "추적 중"],
+        ["KB200001", "requested", "추적 요청 중"],
+        ["KC300002", "expired", "추적 끝 — 14일 재출품 없음"],
+        ["KD400003", "cleared", "추적 끝"],
+        ["KE500004", "unmarked", "추적 해제"],
+        ["KF600005", "unknown_lot", "수집기에 없는 출품"],
+        ["KG700006", "no_identity", "식별 불가 — VIN · 차량번호 없음"],
+        ["KH800007", "refused", "거절됨"],
+        ["KJ900008", null, null],
+        [null, null, null],
+      ]);
+      expect(await d.locator("table.hits tbody tr").last().locator("td.mk").textContent()).toBe("—");
+      expect(await d.locator('[data-mark-state="active"]').getAttribute("class")).toBe("pill ok");
+      expect(await d.locator('[data-mark-state="refused"]').getAttribute("class")).toBe("pill bad");
+      // nothing ticked: [AAA 추적 시작 (0대)] off and why; [추적 끝] (a car tracked) and [추적 새로 고침] on
+      const bar = d.locator('[data-mark-bar="inq-0001"]');
+      const start = bar.locator('button[data-act="mark-set"]');
+      expect(await bar.locator("button").allTextContents()).toEqual(["AAA 추적 시작 (0대)", "추적 끝", "추적 새로 고침"]);
+      expect(await start.isDisabled()).toBe(true);
+      expect(await start.getAttribute("title")).toBe(MARK_NONE);
+      expect(await bar.locator("[data-mark-why]").textContent()).toBe(MARK_NONE);
+      expect(await bar.locator('button[data-act="mark-clear"]').isDisabled()).toBe(false);
+      expect(await bar.locator('button[data-act="mark-list"]').isDisabled()).toBe(false);
+      expect(await bar.locator("[data-mark-news], .status").count()).toBe(0);
+      // two ticked: on, the count on it; a new marks.json redraws the list - the ticks stay
+      await d.locator('[data-mark-vis="KJ900008"]').check();
+      await d.locator('[data-mark-vis="KC300002"]').check();
+      expect(await start.textContent()).toBe("AAA 추적 시작 (2대)");
+      expect(await start.isDisabled()).toBe(false);
+      expect(await start.getAttribute("title")).toBeNull();
+      expect(await bar.locator("[data-mark-why]").isHidden()).toBe(true);
+      await d.locator('[data-mark-vis="KA123456"]').check();
+      await d.locator('[data-mark-vis="KA123456"]').uncheck();
+      gcs.put("state/marks.json", marksFile());
+      await refreshed(page);
+      expect(await ticked(d)).toEqual(["KC300002", "KJ900008"]);
+      expect(await start.textContent()).toBe("AAA 추적 시작 (2대)");
+
+      // MARK_SET: the customer, the inquiry and the ticked VIS in the hits' order - nothing else (no lot key)
+      await start.click();
+      await expect.poll(() => kindReqs("MARK_SET").length, { timeout: 5000 }).toBe(1);
+      const r1 = kindReqs("MARK_SET")[0]!;
+      expect(reqKeys(r1)).toEqual(["customer_id", "inquiry_id", "kind", "vis"]);
+      expect(r1).toMatchObject({ kind: "MARK_SET", customer_id: "cus-1", inquiry_id: "inq-0001", vis: ["KC300002", "KJ900008"] });
+      expect(JSON.stringify(r1)).not.toContain("|");
+      // waiting for the VM: the request's state under the buttons, all three off
+      await bar.locator(".status.wait", { hasText: "VM 처리 대기 — AAA 추적 시작" }).waitFor();
+      for (const act of ["mark-set", "mark-clear", "mark-list"]) expect(await bar.locator(`button[data-act="${act}"]`).isDisabled(), act).toBe(true);
+      // the VM took it (its own words on what it left out): the cars sent are let go
+      gcs.put(`requests/${String(r1.id)}.done.json`, { schema_version: 1, id: r1.id, ok: true, result: "1대는 검색 결과에서 찾지 못해 뺐습니다", at: new Date().toISOString() });
+      await bar.locator(".status.ok").waitFor({ timeout: 5000 });
+      expect(await bar.locator(".status.ok").textContent()).toBe("VM 이 수집기에 AAA 추적을 요청했습니다 — 1대는 검색 결과에서 찾지 못해 뺐습니다 — 다음 갱신 때 반영됩니다");
+      expect(await ticked(d)).toEqual([]);
+      expect(await start.textContent()).toBe("AAA 추적 시작 (0대)");
+
+      // the VM sent mark.set and the collector has not answered for 11 minutes; the car asked for shows it
+      const m = marksFile();
+      const q = m.inquiries[0]!;
+      q.requests = [markReq(11, { screen_request: String(r1.id), answered_at: null }), ...q.requests];
+      q.cars = [...q.cars, { vis: "KJ900008", house: "K Car", status: "requested", active: false, source: "screen", since: null, until: null, ended: null, events: [] }];
+      gcs.put("state/marks.json", m);
+      await refreshed(page);
+      expect(await bar.locator('[data-mark-news="late"]').textContent()).toBe(MARK_LATE);
+      expect(await bar.locator('[data-mark-news="late"]').getAttribute("class")).toBe("status fail");
+      expect((await markRows(d))[8]).toEqual(["KJ900008", "requested", "추적 요청 중"]);
+      // 9 minutes: not yet; answered: nothing; a request that failed: the VM's words
+      q.requests[0] = markReq(9, { answered_at: null });
+      gcs.put("state/marks.json", m);
+      await refreshed(page);
+      expect(await bar.locator("[data-mark-news]").count()).toBe(0);
+      q.requests[0] = markReq(11);
+      gcs.put("state/marks.json", m);
+      await refreshed(page);
+      expect(await bar.locator("[data-mark-news]").count()).toBe(0);
+      q.requests[0] = markReq(11, { sent: false, answered_at: null, error: MQ_VM_OLD });
+      gcs.put("state/marks.json", m);
+      await refreshed(page);
+      expect(await bar.locator('[data-mark-news="error"]').textContent()).toBe(`실패: ${MQ_VM_OLD}`);
+
+      // [추적 새로 고침] = MARK_LIST {customer_id, inquiry_id}
+      await bar.locator('button[data-act="mark-list"]').click();
+      await expect.poll(() => kindReqs("MARK_LIST").length, { timeout: 5000 }).toBe(1);
+      const r2 = kindReqs("MARK_LIST")[0]!;
+      expect(reqKeys(r2)).toEqual(["customer_id", "inquiry_id", "kind"]);
+      expect(r2).toMatchObject({ kind: "MARK_LIST", customer_id: "cus-1", inquiry_id: "inq-0001" });
+      answer(r2);
+      await bar.locator(".status.ok", { hasText: "VM 이 수집기에 추적 상태를 물었습니다 — 다음 갱신 때 반영됩니다" }).waitFor({ timeout: 5000 });
+      // [추적 끝]: asked first - 취소 sends nothing; 추적 끝 = MARK_CLEAR {customer_id, inquiry_id}
+      await bar.locator('button[data-act="mark-clear"]').click();
+      const ask = page.locator('dialog#dlg[data-kind="mark-clear"]');
+      expect(await ask.locator("#dlgTitle").textContent()).toBe("AAA 추적 끝");
+      expect(await ask.locator("[data-mark-ask]").textContent()).toBe("이 문의의 AAA 추적을 모두 끝냅니다");
+      expect(await ask.locator("p.muted").textContent()).toBe(`${XSS_NAME} …0101 · ${INQ1} · 추적 중 1대 · 추적 요청 중 2대`);
+      await ask.locator(".dlg-foot button.ghost").click();
+      await page.waitForTimeout(300);
+      expect(kindReqs("MARK_CLEAR")).toHaveLength(0);
+      await bar.locator('button[data-act="mark-clear"]').click();
+      await ask.locator('button[data-act="mark-clear-ok"]').click();
+      await expect.poll(() => kindReqs("MARK_CLEAR").length, { timeout: 5000 }).toBe(1);
+      const r3 = kindReqs("MARK_CLEAR")[0]!;
+      expect(reqKeys(r3)).toEqual(["customer_id", "inquiry_id", "kind"]);
+      expect(r3).toMatchObject({ kind: "MARK_CLEAR", customer_id: "cus-1", inquiry_id: "inq-0001" });
+      expect(await page.locator("dialog#dlg").evaluate((dl: HTMLDialogElement) => dl.open)).toBe(false);
+      await bar.locator(".status.wait", { hasText: "VM 처리 대기 — 추적 끝" }).waitFor();
+      answer(r3);
+      await bar.locator(".status.ok", { hasText: "VM 이 수집기에 AAA 추적 끝을 요청했습니다" }).waitFor({ timeout: 5000 });
+
+      // marks.json off: the VM's words on the three buttons (ticks or not); none given: the screen's
+      gcs.put("state/marks.json", { ...marksFile(), available: false, off: "AAA 추적 꺼짐 — 시험용 이유" });
+      await refreshed(page);
+      await d.locator('[data-mark-vis="KJ900008"]').check();
+      expect(await start.textContent()).toBe("AAA 추적 시작 (1대)");
+      for (const act of ["mark-set", "mark-clear", "mark-list"]) {
+        expect(await bar.locator(`button[data-act="${act}"]`).isDisabled(), act).toBe(true);
+        expect(await bar.locator(`button[data-act="${act}"]`).getAttribute("title"), act).toBe("AAA 추적 꺼짐 — 시험용 이유");
+      }
+      expect(await bar.locator("[data-mark-why]").textContent()).toBe("AAA 추적 꺼짐 — 시험용 이유");
+      gcs.put("state/marks.json", { ...marksFile(), available: false, off: null });
+      await refreshed(page);
+      expect(await start.getAttribute("title")).toBe(MARK_OFF);
+      expect(await noHorizontalScroll(page)).toBe(true);
+      expect(await noXss(page)).toEqual({ xss: null, tags: 0 });
+
+      // a 문의 시험: no ticks, the bar off with its reason only
+      await page.click('li[data-inquiry="tst-0001"] .head');
+      const t = page.locator('li[data-inquiry="tst-0001"] .detail');
+      expect(await t.locator("table.hits th").allTextContents()).toEqual(HIT_HEAD);
+      expect(await t.locator("[data-mark-vis], [data-mark-state]").count()).toBe(0);
+      const tb = t.locator('[data-mark-bar="test"]');
+      expect(await tb.locator("button").allTextContents()).toEqual(["AAA 추적 시작 (0대)"]);
+      expect(await tb.locator("button").isDisabled()).toBe(true);
+      expect(await tb.locator("button").getAttribute("title")).toBe(MARK_TEST);
+      expect(await tb.locator("[data-mark-why]").textContent()).toBe(MARK_TEST);
+      // an inquiry with no customer: nothing to mark
+      await page.click('li[data-inquiry="inq-0003"] .head');
+      const n = page.locator('li[data-inquiry="inq-0003"] .detail');
+      expect(await n.locator("table.hits tbody tr").count()).toBe(10);
+      expect(await n.locator("[data-mark-vis], [data-mark-bar], [data-mark-state]").count()).toBe(0);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.12.5 고객 정보 AAA 추적: the cars tracked now in the head; per inquiry of the customer (newest activity first, named by its time and words, else its number) its cars - VIS · house · chip · since - with the collector's events newest first in their words and a relisting's earlier lots; the hammer price said to be internal; [추적 끝] only where a car is tracked or asked for - asked, then MARK_CLEAR, the VM's refusal on it; another customer's inquiries not there; none · off; markup as text", async () => {
+    seed(gcs, markState());
+    const { page, problems } = await open(1440);
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-1"]');
+      const info = page.locator("aside.info");
+      // after the customer's details (사진 페이지 when there are any), before 거래: the cars tracked now in all its inquiries
+      const heads: string[] = await info.locator("h3").allTextContents();
+      expect(heads.indexOf("AAA 추적2")).toBeGreaterThan(0);
+      expect(heads.indexOf("AAA 추적2")).toBeLessThan(heads.findIndex((x) => x.startsWith("거래")));
+      expect(await info.locator("[data-track-inquiry]").evaluateAll((els: Element[]) => els.map((e) => e.getAttribute("data-track-inquiry")))).toEqual(["inq-0001", Q_OLD, Q_DONE]);
+      const q1 = info.locator('[data-track-inquiry="inq-0001"]');
+      expect(await q1.locator(".track-q-head .muted").textContent()).toBe(INQ1);
+      expect(await info.locator(`[data-track-inquiry="${Q_OLD}"] .track-q-head .muted`).textContent()).toBe(`문의 ${Q_OLD}`);
+      // the cars as the file lists them, each with its chip
+      expect(await q1.locator("li[data-track-car]").evaluateAll((els: Element[]) => els.map((e) => e.getAttribute("data-track-car")))).toEqual(MARK_VIS.slice(0, 8));
+      expect(await q1.locator("li[data-track-car] [data-mark-state]").allTextContents()).toEqual(["추적 중", "추적 요청 중", "추적 끝 — 14일 재출품 없음", "추적 끝", "추적 해제", "수집기에 없는 출품", "식별 불가 — VIN · 차량번호 없음", "거절됨"]);
+      const car = (vis: string) => q1.locator(`li[data-track-car="${vis}"]`);
+      expect(await car("KA123456").locator(".track-car").textContent()).toBe("KA123456K Car추적 중10-11 10:01 부터");
+      expect(await car("KB200001").locator("[data-track-since]").count()).toBe(0);
+      expect(await car("KG700006").locator(".track-car").textContent()).toBe("KG700006KOLON식별 불가 — VIN · 차량번호 없음");
+      // the collector's events, newest first (the file gave them oldest first), in their words - times in KST
+      const kinds = (vis: string) => car(vis).locator("[data-track-event]").evaluateAll((els: Element[]) => els.map((e) => e.getAttribute("data-track-event")));
+      expect(await kinds("KA123456")).toEqual(["CROSS_LIST", "RESULT", "PRICE_CHANGE", "RELIST"]);
+      expect(await car("KA123456").locator("[data-event-text]").allTextContents()).toEqual([
+        `다른 경매장 동시 출품 — 10/14 오토벨 분당 A-3001 ${XSS_NAME}`,
+        "결과 — 낙찰 · 낙찰 2,410만원",
+        "시작가 변경 — 2,350 → 2,250만원",
+        "재출품 — 2026-10-14 K Car 안성 12번 · 시작 2,350만원",
+      ]);
+      expect(await car("KA123456").locator("[data-track-event] .t").allTextContents()).toEqual(["10-11 11:55", "10-11 11:50", "10-11 11:40", "10-11 11:35"]);
+      expect(await car("KA123456").locator('[data-track-event="RELIST"] [data-event-history]').textContent()).toBe(`10/06 K Car 안성 유찰 2,450 · 09/29 오토벨 1134 유찰 2,550 ${XSS_NAME}`);
+      expect(await car("KA123456").locator("[data-event-history]").count()).toBe(1);
+      expect(await car("KC300002").locator("[data-event-text]").textContent()).toBe("추적 끝 — 14일 동안 재출품 없음 (마지막 경매 2026-09-27)");
+      expect(await car("KD400003").locator("[data-track-event]").count()).toBe(0);
+      // a result without a hammer price, with its reason
+      expect(await info.locator(`[data-track-inquiry="${Q_OLD}"] [data-event-text]`).textContent()).toBe("결과 — 유찰 (희망가 미달)");
+      expect(await info.locator(`[data-track-inquiry="${Q_OLD}"] .track-car`).textContent()).toBe("LA123456오토벨추적 중10-01 18:40 부터");
+      // a hammer price on the card: said once, under the section
+      expect(await info.locator("[data-track-hammer]").textContent()).toBe(MARK_HAMMER);
+      // [추적 끝] where a car is tracked or asked for (Q_DONE's ended with the deal); another customer's inquiry is not here
+      expect(await info.locator('[data-track-inquiry] button[data-act="track-clear"]').count()).toBe(2);
+      expect(await info.locator(`[data-track-inquiry="${Q_DONE}"] button`).count()).toBe(0);
+      expect(await info.locator('[data-track-inquiry="inq-0002"]').count()).toBe(0);
+      expect(await noXss(page)).toEqual({ xss: null, tags: 0 });
+
+      // [추적 끝] on Q_OLD: asked, then MARK_CLEAR for that inquiry; the VM's refusal shows on it
+      const old = info.locator(`[data-track-inquiry="${Q_OLD}"]`);
+      await old.locator('button[data-act="track-clear"]').click();
+      const dlg = page.locator('dialog#dlg[data-kind="mark-clear"]');
+      expect(await dlg.locator("[data-mark-ask]").textContent()).toBe("이 문의의 AAA 추적을 모두 끝냅니다");
+      expect(await dlg.locator("p.muted").textContent()).toBe(`${XSS_NAME} …0101 · 문의 ${Q_OLD} · 추적 중 1대`);
+      await dlg.locator('button[data-act="mark-clear-ok"]').click();
+      await expect.poll(() => kindReqs("MARK_CLEAR").length, { timeout: 5000 }).toBe(1);
+      const r = kindReqs("MARK_CLEAR")[0]!;
+      expect(reqKeys(r)).toEqual(["customer_id", "inquiry_id", "kind"]);
+      expect(r).toMatchObject({ kind: "MARK_CLEAR", customer_id: "cus-1", inquiry_id: Q_OLD });
+      await old.locator(".status.wait", { hasText: "VM 처리 대기 — 추적 끝" }).waitFor();
+      expect(await old.locator('button[data-act="track-clear"]').isDisabled()).toBe(true);
+      expect(await q1.locator('button[data-act="track-clear"]').isDisabled()).toBe(false);
+      answer(r, false, "이 문의에 추적 중인 차량이 없습니다");
+      await old.locator(".status.fail").waitFor({ timeout: 5000 });
+      expect(await old.locator(".status.fail").textContent()).toBe("실패: 이 문의에 추적 중인 차량이 없습니다");
+      // what marks.json says of an inquiry's requests shows on the card too
+      const m = marksFile();
+      m.inquiries[0]!.requests.unshift(markReq(12, { answered_at: null }));
+      gcs.put("state/marks.json", m);
+      await refreshed(page);
+      expect(await q1.locator('[data-mark-news="late"]').textContent()).toBe(MARK_LATE);
+      // marks.json off: the VM's words, [추적 끝] off
+      gcs.put("state/marks.json", { ...marksFile(), available: false, off: "AAA 추적 꺼짐 — 시험용 이유" });
+      await refreshed(page);
+      expect(await info.locator("[data-track-off]").textContent()).toBe("AAA 추적 꺼짐 — 시험용 이유");
+      expect(await q1.locator('button[data-act="track-clear"]').isDisabled()).toBe(true);
+      expect(await q1.locator('button[data-act="track-clear"]').getAttribute("title")).toBe("AAA 추적 꺼짐 — 시험용 이유");
+      // a customer with no marked car: none, 0
+      await page.click('button.contact[data-customer="cus-2"]');
+      expect(await info.locator("h3", { hasText: "AAA 추적" }).textContent()).toBe("AAA 추적0");
+      expect(await info.locator('[data-track="none"]').textContent()).toBe(TRACK_NONE);
+      expect(await info.locator("[data-track-hammer]").count()).toBe(0);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.12.5: a set the collector has not answered says so once its 10 minutes are up, without a new state file - the inquiry list and the customer card are drawn again then", async () => {
+    const m = marksFile();
+    m.inquiries[0]!.requests.unshift(markReq(9, { answered_at: null }));
+    seed(gcs, markState(m));
+    const { page, problems } = await open(1440, (p) => p.clock.install({ time: FIXTURE_NOW }));
+    try {
+      await page.click('nav button[data-tab="inquiries"]');
+      await page.click('li[data-inquiry="inq-0001"] .head');
+      const bar = page.locator('[data-mark-bar="inq-0001"]');
+      await bar.waitFor();
+      expect(await bar.locator("[data-mark-news]").count()).toBe(0);
+      await page.clock.setFixedTime(new Date(FIXTURE_NOW.getTime() + 2 * 60_000));
+      await page.clock.runFor(61_000);
+      await expect.poll(() => bar.locator('[data-mark-news="late"]').count(), { timeout: 5000 }).toBe(1);
+      expect(await bar.locator('[data-mark-news="late"]').textContent()).toBe(MARK_LATE);
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-1"]');
+      expect(await page.locator('aside.info [data-track-inquiry="inq-0001"] [data-mark-news="late"]').textContent()).toBe(MARK_LATE);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.12.5: no marks.json (a VM before 0.12.5) - the hits as before (no tick column, no bar - a 문의 시험 neither), no AAA 추적 on the customer card, 요약 lists the file as 없음, no console errors; marks.json appearing turns them on", async () => {
+    seed(gcs, markState(null));
+    const { page, problems } = await open(1440);
+    try {
+      await page.click('nav button[data-tab="inquiries"]');
+      await page.click('li[data-inquiry="inq-0001"] .head');
+      const d = page.locator('li[data-inquiry="inq-0001"] .detail');
+      expect(await d.locator("table.hits th").allTextContents()).toEqual(HIT_HEAD);
+      expect(await d.locator("table.hits tbody tr").first().locator("td").count()).toBe(7);
+      expect(await page.locator("[data-mark-vis], [data-mark-bar], [data-mark-state], [data-mark-news]").count()).toBe(0);
+      await page.click('li[data-inquiry="tst-0001"] .head');
+      expect(await page.locator('li[data-inquiry="tst-0001"] table.hits').count()).toBe(1);
+      expect(await page.locator("[data-mark-bar]").count()).toBe(0);
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-1"]');
+      expect(await page.locator("aside.info h3", { hasText: "AAA 추적" }).count()).toBe(0);
+      expect(await page.locator("[data-track-inquiry], [data-track], [data-track-count]").count()).toBe(0);
+      await page.click('nav button[data-tab="summary"]');
+      const files = () => page.locator("#tab-summary .card", { hasText: "상태 파일" }).locator("dt, dd").allTextContents();
+      expect((await files()).slice(-2)).toEqual(["AAA 추적", "없음"]);
+      // the VM is updated to 0.12.5: its marks.json turns it all on
+      gcs.put("state/marks.json", marksFile());
+      await refreshed(page);
+      const last = (await files()).slice(-2);
+      expect(last[0]).toBe("AAA 추적");
+      expect(last[1]).toMatch(/^만든 시각 2026-10-11 11:59 · 올린 시각 \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/u);
+      await page.click('nav button[data-tab="chat"]');
+      expect(await page.locator("aside.info h3", { hasText: "AAA 추적" }).textContent()).toBe("AAA 추적2");
+      await page.click('nav button[data-tab="inquiries"]');
+      expect(await page.locator('li[data-inquiry="tst-0001"] [data-mark-bar="test"]').count()).toBe(1);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.12.5 picks from an older round (collector v7.12.20): a car whose newest lot has nothing to show says '최근 출품 사진 없음 — 이전 회차 사진을 고를 수 있습니다' and its 출품 2 ('· 이전 회차') is picked like 출품 1 - no question while the car has no other lot's picks; another car's 출품 2 asks before its 출품 1 picks give way; [원본 받기] stays the newest lot's; ② STUDIO_PICKS carries the job and the idx of each car's lot", async () => {
+    const st = kit012State();
+    const offer = st.approvals.pending.find((p) => p.dispatch_id === "dsp-0001")!;
+    const first = offer.items[0]!;
+    const cars = ["SA000001", "SB000002", "SC000003"];
+    offer.items = cars.map((vis, i) => ({ ...first, no: i + 1, vis, house: `K Car · 1004회 · ${5001 + i}` }));
+    seed(gcs, { ...st, photo_info: photoInfoFile([], true, FIXTURE_NOW, null, THUMBS_ON), photo_picks: photoPicksFile() });
+    const { page, problems } = await open(390);
+    try {
+      await page.locator('article[data-dispatch="dsp-0001"] button[data-act="studio"]').click();
+      const dlg = photoDialog(page);
+      expect(await dlg.locator("p.muted").first().textContent()).toContain("차마다 한 출품(최근 출품 또는 이전 회차)에서 24장까지 고릅니다");
+      await expect.poll(() => kindReqs("STUDIO_PHOTOS").length, { timeout: 5000 }).toBe(1);
+      const r1 = kindReqs("STUDIO_PHOTOS")[0]!;
+      gcs.put("state/photo_info.json", photoInfoFile([photoAnswered(r1, [
+        photoVehicle("SA000001", { lots: [{ site: "kcar", photos: 0 }, { site: "kcar", photos: 3 }] }),
+        photoVehicle("SB000002", { lots: [{ site: "kcar", photos: 3 }, { site: "kcar", photos: 2 }] }),
+        photoVehicle("SC000003", { lots: [{ site: "kcar", photos: 0 }, { site: "kcar", photos: 2 }] }),
+      ], [], { thumbs_supported: true })], true, FIXTURE_NOW, null, THUMBS_ON));
+      answer(r1);
+      await thumbBtn(dlg, "SA000001").waitFor({ timeout: 8000 });
+      await thumbBtn(dlg, "SA000001").click();
+      await expect.poll(() => kindReqs("STUDIO_THUMBS").length, { timeout: 5000 }).toBe(1);
+      const t1 = kindReqs("STUDIO_THUMBS")[0]!;
+      expect(t1.vis).toEqual(cars);
+      // SA: no row of its newest lot, its 출품 2 ok; SB: both lots ok; SC: its newest lot past its keeping, its 출품 2 ok
+      const sa = jobVehicle("SA000001", [{ site: "kcar", idx: [] }, { site: "kcar", idx: [1, 2, 3] }]);
+      const sb = jobVehicle("SB000002", [{ site: "kcar", idx: [1, 2, 3] }, { site: "kcar", idx: [4, 5] }]);
+      const sc = jobVehicle("SC000003", [{ site: "kcar", idx: [1, 2] }, { site: "kcar", idx: [3, 4] }], { states: { 1: "expired", 2: "expired" } });
+      gcs.put(`state/thumbs/${JOB_A}.json`, thumbJobFile(JOB_A, [sa, sb, sc]));
+      for (const v of [sa, sb, sc]) putPacks(gcs, JOB_A, v);
+      doneWith(t1, `state/thumbs/${JOB_A}.json`);
+      const why = (vis: string) => dlg.locator(`[data-thumb-why="${vis}"]`);
+      await expect.poll(() => imgs(dlg, "SA000001"), { timeout: 10_000 }).toBe(3);
+      expect(await grid(dlg, "SA000001").locator(".thumb-lot-head").allTextContents()).toEqual(["출품 2 · K Car · 3장 · 이전 회차"]);
+      expect(await why("SA000001").textContent()).toBe("최근 출품 사진 없음 — 이전 회차 사진을 고를 수 있습니다");
+      // its 출품 2 picked as 출품 1 would be: in the order pressed, the first 대표, no question
+      for (const i of [3, 1]) await tile(dlg, "SA000001", i).click();
+      expect(await picked(dlg, "SA000001")).toEqual({ order: [3, 1], cover: [3] });
+      expect(await dlg.locator('[data-pick-ask="SA000001"]').isHidden()).toBe(true);
+      expect(await dlg.locator('[data-pick-count="SA000001"]').textContent()).toBe("고른 사진 2/24장");
+      // SB: a photo of 출품 1, then one of its 출품 2 - asked; switched, the 출품 2 photo alone, then another of 출품 2 with no question
+      await thumbBtn(dlg, "SB000002").click();
+      await expect.poll(() => imgs(dlg, "SB000002"), { timeout: 10_000 }).toBe(5);
+      expect(await grid(dlg, "SB000002").locator(".thumb-lot-head").allTextContents()).toEqual(["출품 1 · K Car · 3장", "출품 2 · K Car · 2장 · 이전 회차"]);
+      const ask = dlg.locator('[data-pick-ask="SB000002"]');
+      await tile(dlg, "SB000002", 2).click();
+      await tile(dlg, "SB000002", 5).click();
+      expect(await ask.locator("span").textContent()).toBe("한 차량은 한 출품(회차)의 사진만 고를 수 있습니다 — 출품 1에서 고른 1장을 지우고 출품 2에서 고를까요?");
+      expect(await picked(dlg, "SB000002")).toEqual({ order: [2], cover: [2] });
+      await ask.locator('button[data-act="pick-switch"]').click();
+      await tile(dlg, "SB000002", 4).click();
+      expect(await ask.isHidden()).toBe(true);
+      expect(await picked(dlg, "SB000002")).toEqual({ order: [5, 4], cover: [5] });
+      // SC: [원본 받기] stays the newest lot's; its 출품 2 can be picked instead
+      await thumbBtn(dlg, "SC000003").click();
+      await expect.poll(() => imgs(dlg, "SC000003"), { timeout: 10_000 }).toBe(2);
+      expect(await why("SC000003").textContent()).toBe(THUMB_EXPIRED);
+      const allBtn = dlg.locator('[data-thumbs="SC000003"] button[data-act="pick-all"]');
+      expect(await allBtn.isVisible()).toBe(true);
+      expect(await allBtn.getAttribute("title")).toBe("수집기가 이 차의 최근 출품(출품 1) 사진을 모두 추출합니다 — 저장되면 [요청]에 그 사진이 들어갑니다");
+      await tile(dlg, "SC000003", 3).click();
+      expect(await picked(dlg, "SC000003")).toEqual({ order: [3], cover: [3] });
+      // ② the job and each car's idx - the VM finds the lot of them (one lot per car)
+      await dlg.locator('button[data-act="picks-save"]').click();
+      await expect.poll(() => kindReqs("STUDIO_PICKS").length, { timeout: 5000 }).toBe(1);
+      const p1 = kindReqs("STUDIO_PICKS")[0]!;
+      expect(reqKeys(p1)).toEqual(["customer_id", "dispatch_id", "kind", "picks"]);
+      expect(p1.picks).toEqual([{ vis: "SA000001", job: JOB_A, idx: [3, 1] }, { vis: "SB000002", job: JOB_A, idx: [5, 4] }, { vis: "SC000003", job: JOB_A, idx: [3] }]);
+      expect(await dialogSafe(page)).toEqual({ xss: null, tags: 0, imgs: true });
+      expect(await noHorizontalScroll(page)).toBe(true);
       expect(problems).toEqual([]);
     } finally {
       await page.close();

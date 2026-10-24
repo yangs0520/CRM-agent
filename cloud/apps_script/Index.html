@@ -479,7 +479,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
 .pick-ask span { flex: 1 1 100%; }
 .thumb-grid { margin-top: 6px; min-width: 0; }
 .thumb-lot-head { font-size: 12px; font-weight: 700; margin: 6px 0 4px; }
-/* review D4: an older lot (출품 2 …) is shown only */
+/* an older lot (출품 2 … - '이전 회차'): its head muted; its photos can be picked too (kit 0.12.5 - one lot per car) */
 .thumb-lot.old .thumb-lot-head { color: var(--muted); }
 .thumb-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 6px; min-width: 0; }
 .thumb { position: relative; aspect-ratio: 4 / 3; padding: 2px; border: 2px solid transparent; border-radius: 8px; background: var(--surface-soft); overflow: hidden; cursor: pointer; font: inherit; font-size: 11px; color: var(--muted); display: grid; place-items: center; min-width: 0; text-align: center; -webkit-touch-callout: none; user-select: none; }
@@ -496,6 +496,27 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
 .page-life { flex: 1 1 100%; min-width: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .page-life .gone { color: var(--danger); font-weight: 700; }
 @media (max-width: 760px) { .thumb-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+/* AAA 추적 (kit 0.12.5): a tick and a chip per hit with a VIS, the bar under the hits; the customer card's inquiries with their
+   cars and the collector's events (재출품 · 시작가 변경 · 결과 · 동시 출품 · 14일 재출품 없음) */
+table.hits.marks { min-width: 780px; }
+table.hits td.mk { width: 112px; }
+table.hits td.mk input { width: 18px; height: 18px; margin: 1px 0 3px; display: block; }
+table.hits td.mk .pill { display: inline-block; white-space: normal; word-break: keep-all; line-height: 1.35; padding: 1px 7px; }
+.mark-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 0; min-width: 0; }
+.mark-why { flex: 1 1 100%; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.mark-bar .status { flex: 1 1 100%; margin: 0; overflow-wrap: anywhere; }
+.track-q { border: 1px solid var(--line); border-radius: 10px; background: var(--surface-soft); padding: 8px 10px; margin: 0 0 10px; min-width: 0; }
+.track-q-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; }
+.track-q-head .muted { flex: 1 1 140px; min-width: 0; }
+.track-q .status { overflow-wrap: anywhere; }
+ul.track-cars { list-style: none; margin: 4px 0 0; padding: 0; }
+ul.track-cars > li { border-top: 1px solid var(--line); padding: 6px 0 2px; font-size: 12.5px; min-width: 0; }
+ul.track-cars > li:first-child { border-top: 0; }
+.track-car { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+ol.track-events { margin: 4px 0 2px; padding-left: 18px; font-size: 12px; }
+ol.track-events li { padding: 1px 0; overflow-wrap: anywhere; }
+ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 6px; }
+.track-hist { color: var(--muted); }
 
 /* ── narrower screens ── */
 @media (max-width: 1180px) {
@@ -651,7 +672,8 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     BUYER_TG_DRAFT: '승인 요청을 올렸습니다 — 발송 승인에서 승인', ERP_SYNC: 'ERP 원장 불러오기를 요청했습니다', DEAL_ERP_LINK: 'ERP 계약을 거래에 연결했습니다',
     TEMPLATE_DRAFT: '승인 요청을 올렸습니다 — 발송 승인에서 승인', STUDIO_REQUEST: '사진 페이지를 요청했습니다 — STUDIO 가 만들면 고객 정보의 사진 페이지에 보입니다',
     STUDIO_PHOTOS: 'VM 이 수집기에 사진 정보를 물었습니다', STUDIO_THUMBS: 'VM 이 썸네일 작업을 만들었습니다',
-    STUDIO_PICKS: 'VM 이 고른 사진 저장을 수집기에 맡겼습니다' };
+    STUDIO_PICKS: 'VM 이 고른 사진 저장을 수집기에 맡겼습니다',
+    MARK_SET: 'VM 이 수집기에 AAA 추적을 요청했습니다', MARK_CLEAR: 'VM 이 수집기에 AAA 추적 끝을 요청했습니다', MARK_LIST: 'VM 이 수집기에 추적 상태를 물었습니다' };
   // 정형 문구 (kit 0.12.0): state/templates.json - the active types (Code.gs TEMPLATE_* = the VM's limits). The screen renders a
   // preview by the VM's rules; the VM reads the values again and its text is the one sent (the approval card shows it)
   var TPL_ID_RE = /^T[0-9]{2}$/;
@@ -779,11 +801,11 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
    * [{site, photos}]. [썸네일 ▾] sends STUDIO_THUMBS (this car and up to 9 other ticked cars with no job and no picks yet -
    * or of its own job that never ended and would ask again too, 5 requests per dialog), then reads state/thumbs/<job>.json
    * (getThumbs) every 3 s for up to 5 minutes - every 15 s up to 35 while the VM holds the job - and the open car's packs
-   * one at a time (getThumbPack). Picks: 24 per car from the newest lot (출품 1 - older lots are shown only), the tick
-   * order is the page's order, the first = 대표; [원본 받기] for a car whose newest lot has thumbnails gone - all or some of
-   * them, e.g. past D+2 after an earlier pick extracted only a few (all photos of that lot, review E6); ② [고른 사진 저장] =
-   * STUDIO_PICKS (job and idx, or all - the VM finds the lot and photo numbers), its progress in state/photo_picks.json;
-   * ③ [요청] carries picks_request once the save is answered
+   * one at a time (getThumbPack). Picks: 24 per car from one lot - the newest (출품 1) or, from kit 0.12.5, an older round
+   * (출품 2 …; another lot of the same car is asked first) - the tick order is the page's order, the first = 대표; [원본 받기]
+   * for a car whose newest lot has thumbnails gone - all or some of them, e.g. past D+2 after an earlier pick extracted only a
+   * few (all photos of that lot, review E6); ② [고른 사진 저장] = STUDIO_PICKS (job and idx, or all - the VM finds the lot and
+   * photo numbers), its progress in state/photo_picks.json; ③ [요청] carries picks_request once the save is answered
    */
   var THUMB_VIS_MAX = 10;         // Code.gs MAX_THUMB_VIS
   var THUMB_REQ_MAX = 5;
@@ -824,8 +846,8 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   // review F1b: the newest lot all 'cap' (the request's other cars used up what one job takes) - asked again, alone
   var THUMB_CAP = '한 번에 받을 수 있는 양을 넘었습니다 — 닫고 [썸네일 ▾]를 다시 누르세요';
   var THUMB_NONE = '썸네일 없음 — 수집기에 이 차의 출품 사진이 없습니다';
-  // review E6: photos of older lots only (shown only, review D4) - nothing of the newest lot to pick or to take whole
-  var THUMB_OLD_ONLY = '최근 출품 사진 없음 — 이전 회차는 보기만';
+  // review E6: photos of older lots only - nothing of the newest lot to take whole; kit 0.12.5: an older round's photos can be picked
+  var THUMB_OLD_ONLY = '최근 출품 사진 없음 — 이전 회차 사진을 고를 수 있습니다';
   var THUMB_TILE = { queued: '받는 중', expired: '만료', pending: '준비 중', missing: '없음', failed: '실패', cap: '한도 넘음' };
   // review F5: a lot X5 could not list (photos null in the job's file) - its count is not known, not 0
   var THUMB_LOT_UNKNOWN = '장수 모름';
@@ -838,8 +860,9 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   var THUMB_REQ_LIMIT = '썸네일 요청은 대화 상자를 한 번 열 때 ' + THUMB_REQ_MAX + '번까지입니다 — 대화 상자를 다시 여세요';
   var THUMB_LATE = '썸네일 답이 없습니다 — 대화 상자를 다시 여세요';
   var PACK_FAIL = '불러오지 못함 — 다시';
-  // review D4: the collector's page takes the car's newest extracted lot, so only 출품 1 (the newest) can be picked
-  var PICK_OLD_LOT = '이전 회차 — 보기만: 최근 출품(출품 1)의 사진만 고를 수 있습니다';
+  // kit 0.12.5 (collector v7.12.20): the picks of a car may come from any one lot of its job - an older round too - never two
+  // (the VM refuses two lots for a car); a photo of another lot asks before the car's picks give way
+  var PICK_LOT_ONE = '한 차량은 한 출품(회차)의 사진만 고를 수 있습니다';
   var PICK_FULL = '한 차량은 ' + PICK_MAX + '장까지 고릅니다';
   var PICKS_LATE = '저장 답 없음 — 수집기 출품 리스트 확인';
   var PICKS_FAILED = '고른 사진 저장이 실패했습니다 — 다시 고르고 저장하세요';
@@ -874,6 +897,26 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     ['mileage', '주행'], ['fuel_body_transmission', '연료 · 차체 · 변속'], ['seats', '승차인원'], ['colors', '색상'], ['options', '옵션'], ['accident', '사고'],
     ['conditions', '색상 · 옵션 · 인승 · 사고 (검색 조건)'], ['unresolved', '확인 안 된 이름 → 영업 담당자'], ['unchecked', 'CRM 이 확인할 수 없는 조건'], ['language', '언어']];
   var HIT_HEAD = ['순위', '차종·세대 › 하위군', '차량 (9종)', '점수/기준', '확인', 'CRM 판단', '제시 가격'];
+  /*
+   * AAA 추적 (kit 0.12.5): state/marks.json - the inquiries whose cars the collector (AAA) tracks for the customer: the cars
+   * of an approved vehicle proposal are marked by themselves; in 문의·검색 a real inquiry's hits with a VIS are ticked and
+   * [AAA 추적 시작 (n대)] sends MARK_SET {customer_id, inquiry_id, vis} (the VM finds each car's lot in the inquiry's search -
+   * no lot key on the screen); [추적 끝] MARK_CLEAR {customer_id, inquiry_id} (also on the customer card), [추적 새로 고침]
+   * MARK_LIST. The collector's events per car (재출품 · 시작가 변경 · 결과 · 다른 경매장 동시 출품 · 14일 재출품 없음) show on
+   * the customer card - a hammer price for the owner only, never sent to a customer. No marks.json (a VM before 0.12.5): none of it
+   */
+  var MARK_CHIP = { active: ['추적 중', 'ok'], requested: ['추적 요청 중', 'warn'], expired: ['추적 끝 — 14일 재출품 없음', ''], cleared: ['추적 끝', ''],
+    unmarked: ['추적 해제', ''], unknown_lot: ['수집기에 없는 출품', 'bad'], no_identity: ['식별 불가 — VIN · 차량번호 없음', 'bad'], refused: ['거절됨', 'bad'] };
+  var MARK_NONE = '추적할 차량을 고르세요 — VIS 가 있는 차만';
+  var MARK_TEST = '문의 시험은 추적할 수 없습니다';
+  // marks.json available false without the VM's own words (off)
+  var MARK_OFF = 'AAA 추적 요청을 보낼 수 없습니다 — 이 VM 에 MQ(/studio) 접속 정보가 없습니다 (VM 에서 sudo g9crm status 의 [STUDIO] 줄 확인)';
+  // a set request sent and not answered by the collector in 10 minutes (an older collector drops mark.* - no answer)
+  var MARK_LATE_MS = 600000;
+  var MARK_LATE = '수집기 답이 없습니다 — 수집기 v7.12.21 이상인지 확인하세요 (수집기 VM: sudo g9 status)';
+  var MARK_CLEAR_ASK = '이 문의의 AAA 추적을 모두 끝냅니다';
+  var MARK_HAMMER = '낙찰가는 내부 확인용 — 고객에게 보내지 않음';
+  var TRACK_NONE = 'AAA 추적 없음 — 차량 제시를 승인하면 그 차들이, 문의·검색에서는 검색 결과에서 고른 차가 추적됩니다';
   // 거래 14단계 (packages/agent/src/storage/deals.ts DEAL_STAGES: no, Korean, English, group)
   var STAGES = [[1, '인쿼리', 'Inquiry', 'sales'], [2, '탐색', 'Searching', 'sales'], [3, '제시', 'Proposal [stock | price]', 'sales'],
     [4, '계약 요청', 'Contract Request', 'contract'], [5, '견적 전송', 'PI (Proforma Invoice)', 'contract'], [6, '송금', 'Fund Transfer', 'contract'],
@@ -1191,7 +1234,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   var SVGNS = 'http://www.w3.org/2000/svg';
 
   var S = { summary: null, messages: null, approvals: null, inquiries: null, customers: null, buyers: null, templates: null, web_pages: null, photo_info: null,
-    photo_picks: null, files: {}, account: '', gs: '', bucket: '', at: null, have: {} };
+    photo_picks: null, marks: null, files: {}, account: '', gs: '', bucket: '', at: null, have: {} };
   // acct: the approval cards whose '입금 계좌 = G9 계좌 확인' is ticked (by dispatch id)
   var UI = { tab: 'chat', cat: '', st: '', open: null, limit: PAGE, notes: {}, picks: {}, req: {}, acct: {}, inqOpen: null, inqLimit: PAGE, test: null, testId: '',
     cust: null, pane: 'list', info: window.innerWidth > 1180, q: '', filter: 'all', drafts: {}, threadKey: '',
@@ -1200,7 +1243,9 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     // where the chat tab's lists and info pane were scrolled (keepPlace · putPlace), the info pane's customer or buyer, the KST day last drawn
     place: { contacts: 0, buyerList: 0, info: 0, tw: {} }, infoKey: '', drawnDay: '',
     // the open [사진 페이지 요청] dialog (kit 0.12.3 · 0.12.4, photoPaint); the STUDIO_THUMBS requests made per dispatch (their keys)
-    photo: null, thumbSeq: {} };
+    photo: null, thumbSeq: {},
+    // AAA 추적 (kit 0.12.5): the hits ticked per inquiry (their VIS) - kept over redraws until MARK_SET is answered
+    markPick: {} };
   var M = null;   // the model built from the state files (buildModel)
   var modelSeq = 0; // numbers each model built (the buyer list is kept while the same model, search, sort and day are drawn)
   var pollTimer = null, loading = false, again = false, toastTimer = null;
@@ -1381,7 +1426,9 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     var r = UI.req[key]; if (!r) return null;
     if (r.status === 'send') return h('div', { class: 'status wait', text: '요청 보내는 중…' });
     if (r.status === 'wait') return h('div', { class: 'status wait', text: 'VM 처리 대기 — ' + (r.label || '') + ' (5초마다 확인)' });
-    if (r.status === 'ok') return h('div', { class: 'status ok', text: (REQ_DONE[r.kind] || '처리했습니다') + (r.kind === 'INQUIRY_TEST' ? ' — 결과는 아래, 목록에는 다음 갱신 때 들어갑니다' : ' — 다음 갱신 때 반영됩니다') });
+    // AAA 추적 (kit 0.12.5): the VM's own words on what it did (e.g. how many cars it left out) come with the answer
+    var said = /^MARK_/.test(str(r.kind)) && str(r.result) ? ' — ' + str(r.result) : '';
+    if (r.status === 'ok') return h('div', { class: 'status ok', text: (REQ_DONE[r.kind] || '처리했습니다') + said + (r.kind === 'INQUIRY_TEST' ? ' — 결과는 아래, 목록에는 다음 갱신 때 들어갑니다' : ' — 다음 갱신 때 반영됩니다') });
     return h('div', { class: 'status fail', text: '실패: ' + (r.error || '알 수 없는 오류') });
   }
   function busy(key) { var r = UI.req[key]; return !!r && (r.status === 'send' || r.status === 'wait'); }
@@ -1401,6 +1448,8 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   function renderFor(key) {
     var c = key.charAt(0);
     if (c === 'd') renderApprovals(); else if (c === 't') renderTestOut(); else if (c === 'm') renderMessages();
+    // AAA 추적 (kit 0.12.5): an inquiry's MARK_* request shows under its hits and on the customer card (renderLive)
+    else if (c === 'q') renderInquiryList();
     renderLive(); pendingLine();
     // the [사진 페이지 요청] dialog follows its STUDIO_PHOTOS (kit 0.12.3), STUDIO_THUMBS and STUDIO_PICKS (kit 0.12.4) requests
     if (UI.photo && photoOwns(UI.photo, key)) photoPaint();
@@ -1776,7 +1825,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
       h('div', { class: 'person' }, [avatar(c, 'lg'), h('div', null, [h('strong', { text: nameOf(c) }), h('span', { class: 'muted', text: [countryName(c.country), langName(c.lang)].filter(Boolean).join(' · ') }), h('div', null, [consent])])]),
       h('dl', { class: 'kv' }, reachRow.concat([h('dt', { text: '고객 등록' }), h('dd', { text: c.since ? kst(c.since, true).slice(0, 10) : '—' })], sendRow,
         [h('dt', { text: '견적 통화' }), h('dd', { text: c.quote_currency || '문의 기준' })]))
-    ].concat(buyerSection(c), pagesSection(c), [
+    ].concat(buyerSection(c), pagesSection(c), trackSection(c), [
       h('h3', null, ['거래', h('span', { class: 'count', text: String(deals.length) }), h('span', { class: 'sp' }),
         model().full ? h('button', { type: 'button', class: 'btn ghost small', 'data-act': 'new-deal', onclick: function () { dealCreateDialog(id, {}); } }, [icon('plus'), '새 거래']) : null])
     ]);
@@ -2568,6 +2617,69 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     return out;
   }
   /*
+   * AAA 추적 under the customer card (kit 0.12.5, marks.json): the cars tracked now in the head; per inquiry of the customer
+   * (newest activity first) its cars - VIS · house · chip · since - with the collector's events (newest first, 10 a car) and
+   * [추적 끝] for an inquiry with a car tracked or asked for; a hammer price is said to be internal. No marks.json: nothing
+   */
+  function trackSection(c) {
+    if (!marksFile()) return [];   // a VM before kit 0.12.5
+    var qs = markInqs().filter(function (q) { return str(q.customer_id) === str(c.customer_id); }), off = marksWhy(), hammer = false;
+    var out = [h('h3', null, ['AAA 추적', h('span', { class: 'count', 'data-track-count': '', text: String(qs.reduce(function (s, q) { return s + markActive(q); }, 0)) })])];
+    if (off) out.push(h('div', { class: 'note bad', 'data-track-off': '', text: off }));
+    if (!qs.length) { out.push(h('div', { class: 'muted', 'data-track': 'none', text: TRACK_NONE })); return out; }
+    qs.forEach(function (q) {
+      var id = str(q.inquiry_id), key = 'q:' + id;
+      var cars = markCars(q).map(function (car) {
+        var evs = arr(car.events).filter(function (ev) { return ev && typeof ev === 'object' && !isNaN(Date.parse(str(ev.at))); })
+          .sort(function (a, b) { var x = Date.parse(str(a.at)), y = Date.parse(str(b.at)); return y - x; }).slice(0, 10);
+        if (evs.some(function (ev) { return ev.kind === 'RESULT' && trackHammer(ev) !== null; })) hammer = true;
+        var vis = VIS_RE.test(str(car.vis)) ? str(car.vis) : '';
+        return h('li', { 'data-track-car': vis }, [
+          h('div', { class: 'track-car' }, [h('strong', { text: vis || 'VIS 없음' }), str(car.house) ? h('span', { class: 'muted', text: str(car.house) }) : null, markChip(car),
+            isNaN(Date.parse(str(car.since))) ? null : h('span', { class: 'muted', 'data-track-since': '', text: kst(car.since) + ' 부터' })]),
+          evs.length ? h('ol', { class: 'track-events' }, evs.map(trackEvent)) : null]);
+      });
+      out.push(h('div', { class: 'track-q', 'data-track-inquiry': id }, [
+        h('div', { class: 'track-q-head' }, [h('span', { class: 'muted', text: markInqLabel(id) }),
+          markLive(q) ? h('button', { type: 'button', class: 'btn small danger', 'data-act': 'track-clear', disabled: !!off || busy(key), title: off || null,
+            onclick: function () { markClearDialog(id, str(q.customer_id)); } }, ['추적 끝']) : null]),
+        markNews(q),
+        reqBox(key),
+        cars.length ? h('ul', { class: 'track-cars' }, cars) : null]));
+    });
+    if (hammer) out.push(h('div', { class: 'note', 'data-track-hammer': '', text: MARK_HAMMER }));
+    return out;
+  }
+  /* a RESULT's hammer price in 만원 (0 or none: null) */
+  function trackHammer(ev) { var r = ev.result && typeof ev.result === 'object' ? ev.result : null, n = r ? num(r.hammer_manwon) : null; return n !== null && n > 0 ? n : null; }
+  function manwon(n) { return num(n) !== null ? n.toLocaleString('ko-KR') : '—'; }
+  /* one event of a car (track.event) in the collector's terms: its time, the line and - for a relisting - the earlier lots */
+  function trackEvent(ev) {
+    return h('li', { 'data-track-event': str(ev.kind) }, [h('span', { class: 't', text: kst(ev.at) }), h('span', { 'data-event-text': '', text: trackText(ev) }),
+      ev.kind === 'RELIST' && str(ev.history) ? h('div', { class: 'track-hist', 'data-event-history': '', text: str(ev.history) }) : null]);
+  }
+  function trackText(ev) {
+    var k = str(ev.kind), lot = ev.lot && typeof ev.lot === 'object' ? ev.lot : null;
+    if (k === 'RELIST') {
+      var where = lot ? [str(lot.date), own(HOUSE, str(lot.site)) ? HOUSE[lot.site] : '', str(lot.venue), str(lot.no) ? str(lot.no) + '번' : ''].filter(Boolean).join(' ') : '';
+      return '재출품' + (where ? ' — ' + where : '') + (lot && num(lot.start_manwon) !== null ? ' · 시작 ' + manwon(lot.start_manwon) + '만원' : '');
+    }
+    if (k === 'PRICE_CHANGE') {
+      var p = ev.price && typeof ev.price === 'object' ? ev.price : null;
+      return '시작가 변경' + (p ? ' — ' + manwon(p.old_manwon) + ' → ' + manwon(p.new_manwon) + '만원' : '');
+    }
+    if (k === 'RESULT') {
+      var r = ev.result && typeof ev.result === 'object' ? ev.result : null, hm = trackHammer(ev);
+      return '결과 — ' + (r && str(r.status) ? str(r.status) : '—') + (hm !== null ? ' · 낙찰 ' + manwon(hm) + '만원' : '') + (r && str(r.reason) ? ' (' + str(r.reason) + ')' : '');
+    }
+    if (k === 'CROSS_LIST') return '다른 경매장 동시 출품' + (str(ev.other) ? ' — ' + str(ev.other) : '');
+    if (k === 'EXPIRED') {
+      var x = ev.expired && typeof ev.expired === 'object' ? ev.expired : null;
+      return x ? '추적 끝 — ' + manwon(x.days) + '일 동안 재출품 없음' + (str(x.last_date) ? ' (마지막 경매 ' + str(x.last_date) + ')' : '') : '추적 끝 — 재출품 없음';
+    }
+    return k || '—';
+  }
+  /*
    * What a template dialog is for: the recipient customer (대화: the customer; 바이어: the buyer's Telegram customer, null when
    * the VM makes it on the first draft), the linked ERP buyer and its rows, the default language (the customer's if ko, else
    * en), the sendable pages linked to that customer.
@@ -3244,11 +3356,143 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     });
     return kv(rows);
   }
-  function hitRow(x) {
+  /* ── AAA 추적 (kit 0.12.5): state/marks.json ── */
+  function marksFile() { var m = S.marks; return m && typeof m === 'object' && !Array.isArray(m) ? m : null; }
+  /* why mark requests cannot go ('' = they can): the VM's own words (marks.json off), else MARK_OFF */
+  function marksWhy() { var m = marksFile(); return !m || m.available === true ? '' : str(m.off) || MARK_OFF; }
+  function markInqs() { var m = marksFile(); return arr(m && m.inquiries).filter(function (q) { return q && typeof q === 'object' && str(q.inquiry_id); }); }
+  function markInq(id) { return markInqs().filter(function (q) { return str(q.inquiry_id) === id; })[0] || null; }
+  function markCars(q) { return arr(q && q.cars).filter(function (x) { return x && typeof x === 'object'; }); }
+  /* the inquiry's car with this VIS (the file lists the cars tracked now first, then the newest) */
+  function markCarOf(q, vis) { return markCars(q).filter(function (x) { return str(x.vis) === vis; })[0] || null; }
+  /* a car tracked now or asked for: [추적 끝] is offered for its inquiry */
+  function markLive(q) { return markCars(q).some(function (x) { return x.active === true || x.status === 'requested'; }); }
+  /* the cars tracked now: the VM's count, else the cars' own */
+  function markActive(q) { var n = num(q && q.active); return n !== null && n >= 0 ? n : markCars(q).filter(function (x) { return x.active === true; }).length; }
+  /* a marked car's state: tracked · asked for · how its tracking ended (expired · cleared · unmarked) · why it could not be (unknown_lot · no_identity · refused) */
+  function markState(car) {
+    var s = str(car.status), e = str(car.ended);
+    if (car.active === true) return 'active';
+    if (s === 'requested') return 'requested';
+    if (e === 'expired' || e === 'cleared' || e === 'unmarked') return e;
+    if (s === 'unmarked' || s === 'unknown_lot' || s === 'no_identity' || s === 'refused') return s;
+    return 'cleared';
+  }
+  function markChip(car) { var k = markState(car), c = MARK_CHIP[k]; return h('span', { class: 'pill' + (c[1] ? ' ' + c[1] : ''), 'data-mark-state': k, text: c[0] }); }
+  /*
+   * what marks.json says of an inquiry's requests (newest first): a set the collector has not answered in 10 minutes
+   * (MARK_LATE - a set still waiting wakes the screen when its 10 minutes are up), else the newest request's error (the VM's
+   * words, or the collector's token as the VM put it); null = nothing to say
+   */
+  function markNews(q) {
+    var rs = arr(q && q.requests).filter(function (r) { return r && typeof r === 'object'; });
+    var set = rs.filter(function (r) { return r.kind === 'set'; })[0], t = set ? Date.parse(str(set.at)) : NaN;
+    if (set && set.sent === true && !str(set.answered_at) && !str(set.error) && !isNaN(t)) {
+      if (Date.now() - t >= MARK_LATE_MS) return h('div', { class: 'status fail', 'data-mark-news': 'late', text: MARK_LATE });
+      markWake(t + MARK_LATE_MS);
+    }
+    return rs.length && str(rs[0].error) ? h('div', { class: 'status fail', 'data-mark-news': 'error', text: '실패: ' + str(rs[0].error) }) : null;
+  }
+  /* one timer for the earliest set that turns late: the inquiry list and the customer card are drawn again then */
+  var markTimer = null, markDue = 0;
+  function markWake(at) {
+    if (markTimer && markDue <= at) return;
+    if (markTimer) clearTimeout(markTimer);
+    markDue = at;
+    markTimer = setTimeout(function () { markTimer = null; markDue = 0; renderInquiryList(); renderLive(); }, Math.max(1000, at - Date.now() + 500));
+  }
+  /* an inquiry as the customer card and the [추적 끝] question name it: when it came and its first words (inquiries.json), else its number */
+  function markInqLabel(id) {
+    var e = arr(S.inquiries && S.inquiries.inquiries).filter(function (x) { return x && typeof x === 'object' && str(x.id) === id; })[0];
+    if (!e) return '문의 ' + id;
+    var t = firstLine(e.text_redacted);
+    return '문의 ' + kst(e.at) + (t ? ' — ' + (t.length > 60 ? t.slice(0, 60) + '…' : t) : '');
+  }
+  /*
+   * the marking of an inquiry's hits: null without marks.json (a VM before 0.12.5) or for an inquiry with no customer; a
+   * 문의 시험 gets the bar, off (MARK_TEST), and no ticks
+   */
+  function markCtx(e) {
+    if (!marksFile() || !e || typeof e !== 'object') return null;
+    var id = str(e.id), cid = e.customer && typeof e.customer === 'object' ? str(e.customer.customer_id) : '';
+    if (e.source === 'test') return { test: true, id: id, boxes: [] };
+    if (!id || !cid) return null;
+    return { test: false, id: id, customer: cid, key: 'q:' + id, q: markInq(id), boxes: [] };
+  }
+  /* the VIS ticked of an inquiry, in the order of its hits (a VIS no longer among them is not sent) */
+  function markTicked(mk, hits) {
+    var p = arr(UI.markPick[mk.id]), out = [];
+    hits.forEach(function (x) { var v = x && typeof x === 'object' ? str(x.vis) : ''; if (VIS_RE.test(v) && p.indexOf(v) >= 0 && out.indexOf(v) < 0) out.push(v); });
+    return out;
+  }
+  /* a hit's tick (with a VIS) and its car's chip from marks.json */
+  function markCell(x, mk, paint) {
+    var vis = VIS_RE.test(str(x.vis)) ? str(x.vis) : '', car = vis ? markCarOf(mk.q, vis) : null;
+    if (!vis) return h('td', { class: 'mk', text: '—' });
+    var box = h('input', { type: 'checkbox', 'data-mark-vis': vis, 'aria-label': 'AAA 추적 — VIS ' + vis, checked: arr(UI.markPick[mk.id]).indexOf(vis) >= 0,
+      onchange: function (ev) {
+        var p = arr(UI.markPick[mk.id]).filter(function (v) { return v !== vis; });
+        if (ev.target.checked) p.push(vis);
+        UI.markPick[mk.id] = p;
+        paint();
+      } });
+    mk.boxes.push(box);
+    return h('td', { class: 'mk' }, [box, car ? markChip(car) : null]);
+  }
+  /*
+   * under an inquiry's hits: [AAA 추적 시작 (n대)] = MARK_SET with the ticked VIS; [추적 끝] while a car is tracked or asked
+   * for = MARK_CLEAR (asked first); [추적 새로 고침] = MARK_LIST - off with the reason (a 문의 시험, marks.json off, nothing
+   * ticked); then the request's state and what marks.json says of the inquiry's requests
+   */
+  function markBar(mk, hits) {
+    var off = marksWhy(), start = h('button', { type: 'button', class: 'btn small primary', 'data-act': 'mark-set' });
+    var why = h('div', { class: 'mark-why', 'data-mark-why': '' });
+    function paint() {
+      var t = mk.test ? [] : markTicked(mk, hits), no = mk.test ? MARK_TEST : off || (t.length ? '' : MARK_NONE);
+      start.textContent = 'AAA 추적 시작 (' + t.length + '대)';
+      start.disabled = !!no || (!mk.test && busy(mk.key));
+      if (no) start.setAttribute('title', no); else start.removeAttribute('title');
+      why.hidden = !no; why.textContent = no;
+      mk.boxes.forEach(function (b) { b.checked = t.indexOf(b.getAttribute('data-mark-vis')) >= 0; });
+    }
+    start.addEventListener('click', function () {
+      var t = mk.test ? [] : markTicked(mk, hits);
+      if (mk.test || marksWhy() || !t.length || busy(mk.key)) return;
+      // the cars sent are let go once the VM took them; their chips come with marks.json
+      send(mk.key, { kind: 'MARK_SET', customer_id: mk.customer, inquiry_id: mk.id, vis: t }, 'AAA 추적 시작', function () {
+        UI.markPick[mk.id] = arr(UI.markPick[mk.id]).filter(function (v) { return t.indexOf(v) < 0; });
+      });
+    });
+    var kids = [start];
+    if (!mk.test) {
+      if (markLive(mk.q)) kids.push(h('button', { type: 'button', class: 'btn small danger', 'data-act': 'mark-clear', disabled: !!off || busy(mk.key), title: off || null,
+        onclick: function () { markClearDialog(mk.id, mk.customer); } }, ['추적 끝']));
+      kids.push(h('button', { type: 'button', class: 'btn small', 'data-act': 'mark-list', disabled: !!off || busy(mk.key), title: off || null,
+        onclick: function () { send(mk.key, { kind: 'MARK_LIST', customer_id: mk.customer, inquiry_id: mk.id }, '추적 새로 고침'); } }, [icon('refresh'), '추적 새로 고침']));
+    }
+    kids.push(why);
+    if (!mk.test) kids.push(markNews(mk.q), reqBox(mk.key));
+    return { el: h('div', { class: 'mark-bar', 'data-mark-bar': mk.test ? 'test' : mk.id }, kids), paint: paint };
+  }
+  /* [추적 끝]: asked first - MARK_CLEAR ends the tracking of every car of the inquiry (the collector sends no more events for it) */
+  function markClearDialog(id, cid) {
+    var cars = markCars(markInq(id)), c = model().cust[cid];
+    var on = cars.filter(function (x) { return x.active === true; }).length, asked = cars.filter(function (x) { return x.active !== true && x.status === 'requested'; }).length;
+    openDialog('AAA 추적 끝', [
+      h('p', { 'data-mark-ask': '', text: MARK_CLEAR_ASK }),
+      h('p', { class: 'muted', text: [c ? who(c) : '', markInqLabel(id), '추적 중 ' + on + '대', asked ? '추적 요청 중 ' + asked + '대' : ''].filter(Boolean).join(' · ') })], [
+      h('button', { type: 'button', class: 'btn ghost', onclick: closeDialog, text: '취소' }),
+      h('button', { type: 'button', class: 'btn danger', 'data-act': 'mark-clear-ok', onclick: function () {
+        closeDialog();
+        send('q:' + id, { kind: 'MARK_CLEAR', customer_id: cid, inquiry_id: id }, '추적 끝');
+      } }, ['추적 끝'])], 'mark-clear');
+  }
+  function hitRow(x, mk, paint) {
     x = x && typeof x === 'object' ? x : {};
     var place = [x.vis ? 'VIS ' + str(x.vis) : '', str(x.house), str(x.auction_date), str(x.state)].filter(Boolean).join(' · ');
     var checks = [x.judgment ? '판정 ' + str(x.judgment) : ''].concat(Array.isArray(x.checks) ? x.checks.map(str) : []).filter(Boolean);
     return h('tr', { class: x.picked ? 'pick' : null }, [
+      mk ? markCell(x, mk, paint) : null,
       h('td', { class: 'r', text: x.rank == null ? '—' : String(x.rank) }),
       h('td', null, [h('div', { text: str(x.group) || '—' }), Array.isArray(x.clusters) && x.clusters.length ? h('div', { class: 'sub', text: '클러스터(내부) ' + x.clusters.map(str).join(', ') }) : null]),
       h('td', null, [h('div', { text: str(x.details) || '—' }), place ? h('div', { class: 'sub', text: place }) : null]),
@@ -3259,9 +3503,12 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
         typeof x.internal_price === 'number' ? h('div', { class: 'sub', text: '내부 ' + money(x.internal_price, 'KRW') + (x.internal_price_basis ? ' (' + str(x.internal_price_basis) + ')' : '') }) : null])
     ]);
   }
-  function searchBox(sr) {
+  /* e: the inquiry the search is of (kit 0.12.5: its hits can be marked for AAA 추적) */
+  function searchBox(sr, e) {
     sr = sr && typeof sr === 'object' ? sr : {};
     var be = str(sr.backend), hits = Array.isArray(sr.hits) ? sr.hits : [];
+    // AAA 추적 (kit 0.12.5): a real inquiry's hits get a tick column; a 문의 시험 the bar only (off) - nothing without marks.json
+    var mk = hits.length ? markCtx(e) : null, ticks = mk && !mk.test ? mk : null, bar = mk ? markBar(mk, hits) : null;
     var rows = [['검색 대역', BACKEND_NAME[be] || be || '—']];
     if (sr.aaa_date) rows.push(['AAA 날짜', sr.aaa_date]);
     if (sr.release || sr.codebook) rows.push(['릴리스 · 코드북', [sr.release, sr.codebook].filter(Boolean).join(' · ')]);
@@ -3272,16 +3519,18 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     if (sr.x2_filters) rows.push([be === 'none' ? 'X2 필터 (보낼 값)' : 'X2 필터', sr.x2_filters]);
     if (be !== 'none') rows.push(['결과', '검색 ' + (Number(sr.hits_total) || 0) + '대 · 추천 ' + (Number(sr.picks) || 0) + '대 · 제외 ' + (Number(sr.excluded) || 0) + '대' + (sr.outcome ? ' — ' + str(sr.outcome) : '')]);
     if (sr.error) rows.push(['오류', sr.error, 'w']);
-    var table = hits.length ? h('div', { class: 'tw' }, [h('table', { class: 'hits' }, [
-      h('thead', null, [h('tr', null, HIT_HEAD.map(function (t, i) { return h('th', { class: i === 0 || i === 3 || i === 6 ? 'r' : null, text: t }); }))]),
-      h('tbody', null, hits.map(hitRow))
+    var table = hits.length ? h('div', { class: 'tw' }, [h('table', { class: 'hits' + (ticks ? ' marks' : '') }, [
+      h('thead', null, [h('tr', null, (ticks ? [h('th', { text: '추적' })] : []).concat(HIT_HEAD.map(function (t, i) { return h('th', { class: i === 0 || i === 3 || i === 6 ? 'r' : null, text: t }); })))]),
+      h('tbody', null, hits.map(function (x) { return hitRow(x, ticks, bar && bar.paint); }))
     ])]) : null;
+    if (bar) bar.paint();
     return h('div', { class: 'aaa' }, [
       h('div', { class: 'note' + (be === 'none' ? ' none' : ''), text: str(sr.note) || (be === 'none' ? 'AAA 연결 전 — 반환 값 없음' : '') }),
       kv(rows),
       sr.x2_request ? h('details', { class: 'internal' }, [h('summary', { text: 'X2 요청 — AAA 에 보낼 내용 (T 값 · 고객 번호 뺌)' }), h('pre', { class: 'json', text: JSON.stringify(sr.x2_request, null, 1) })]) : null,
       table,
       table && Number(sr.hits_total) > hits.length ? h('div', { class: 'muted', text: '검색 결과 ' + Number(sr.hits_total) + '대 중 ' + hits.length + '대만 표시 (X3 순서)' }) : null,
+      bar ? bar.el : null,
       be !== 'none' && !hits.length ? h('div', { class: 'muted', text: sr.error ? '' : '검색 결과가 없습니다.' }) : null,
       h('div', { class: 'muted', text: '내부 확인용 — 고객에게 보내지 않습니다. 제시 가격 = 승인 카드와 같은 계산(원), 내부 = 적용 가격.' })
     ]);
@@ -3293,7 +3542,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
       h('h4', { class: 'sec', text: '입력 값' }),
       inputBox(e.input),
       h('h4', { class: 'sec', text: 'AAA 반환 값' }),
-      searchBox(e.search)
+      searchBox(e.search, e)
     ]);
   }
   function firstLine(t) { t = str(t).split('\n')[0]; return t.length > 120 ? t.slice(0, 120) + '…' : t; }
@@ -3538,9 +3787,9 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
    * ① on open STUDIO_PHOTOS {customer_id, dispatch_id, vis: every VIS} - the VM asks the collector (photos.info) and puts its
    *   answer in photo_info.json; each vehicle gets its photo line and, once answered, the default ticks (not excluded, a photo
    *   for the page). Nothing goes to the customer. Kit 0.12.4: under each car with thumbnails [썸네일 ▾] (STUDIO_THUMBS) -
-   *   one car open at a time, its tiles by lot; a tick picks a photo (24 per car from the newest lot, 출품 1 - older lots are
-   *   shown only; the order = the page's order, the first = 대표). A car whose newest lot has thumbnails past their
-   *   keeping (all or some - review E6) gets [원본 받기] (all its photos, sent at once through ②).
+   *   one car open at a time, its tiles by lot; a tick picks a photo (24 per car from one lot - kit 0.12.5: an older round
+   *   too, another lot asked first; the order = the page's order, the first = 대표). A car whose newest lot has thumbnails
+   *   past their keeping (all or some - review E6) gets [원본 받기] (all its photos, sent at once through ②).
    * ② [고른 사진 저장] -> STUDIO_PICKS {customer_id, dispatch_id, picks[{vis, job, idx} | {vis, job, all: true}]} - the
    *   collector extracts the picked photos (photos.extract); its progress from photo_picks.json.
    * ③ [요청] -> STUDIO_REQUEST {customer_id, dispatch_id, vis} as before, with picks_request once ② is answered: STUDIO builds
@@ -3587,7 +3836,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     save.addEventListener('click', function () { if (st) studioSave(st); });
     picksBtn.addEventListener('click', function () { if (st) picksSave(st); });
     openDialog('사진 페이지 요청', [
-      h('p', { class: 'muted', text: who(c) + ' — ① 차량마다 경매장 · G9 사진이 몇 장인지 수집기에 물어봅니다(고객에게 보내지 않음). [썸네일 ▾]로 수집기 사진(중간 화질)을 보고 차마다 최근 출품(출품 1)에서 ' + PICK_MAX
+      h('p', { class: 'muted', text: who(c) + ' — ① 차량마다 경매장 · G9 사진이 몇 장인지 수집기에 물어봅니다(고객에게 보내지 않음). [썸네일 ▾]로 수집기 사진(중간 화질)을 보고 차마다 한 출품(최근 출품 또는 이전 회차)에서 ' + PICK_MAX
         + '장까지 고릅니다 — 누른 순서가 페이지 순서, 첫 장이 대표(썸네일 보관 기간이 지났으면 [원본 받기]). ② [고른 사진 저장] — 수집기가 고른 사진을 추출해 둡니다. ③ [요청] — 고른 차량(과 저장한 사진)으로 STUDIO 가 사진 페이지 시안을 만듭니다. 시안은 VM 관리 화면에서 승인키로 배포하고(번호판 · VIN 라벨 확인), 배포되면 고객 정보의 사진 페이지에서 [링크 보내기].' }),
       h('div', { class: 'note', 'data-studio-note': 'photos', text: STUDIO_NOTE }),
       h('div', { class: 'note', 'data-studio-note': 'site', text: STUDIO_SITE_NOTE }),
@@ -3792,7 +4041,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   function lateOpen(J) { return J.end === 'late' && !!J.file && J.file.state !== 'done' && J.file.state !== 'failed'; }
   /* a job the VM holds, still read: its file queued · fetch */
   function heldJob(J) { return !J.end && !!J.file && (J.file.state === 'queued' || J.file.state === 'fetch'); }
-  /* a car's photos of its newest lot (출품 1) - the only lot that can be picked or taken whole (review D4) */
+  /* a car's photos of its newest lot (출품 1) - the lot [원본 받기] takes whole and a closed car's asking again looks at */
   function lotOne(b) { return arr(b.v && b.v.photos).filter(function (x) { return x && typeof x === 'object' && x.lot_no === 1; }); }
   /*
    * a closed car its own [썸네일 ▾] asks again (review F1): never a car with picks (asking again would let them go - it
@@ -3902,11 +4151,11 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   }
   function isIdx(n) { return num(n) !== null && Math.floor(n) === n && n >= 1 && n <= THUMB_IDX_MAX; }
   /* '출품 1 · K Car · 24장' (and how many of them are shown, when the car's 48 cut the lot; '장수 모름' for a lot X5 could not list - review F5) */
-  /* ... and an older lot (출품 2 …) is shown only (review D4: the collector's page takes the newest lot's photos) */
+  /* ... and an older lot (출품 2 …) says it is an older round - its photos can be picked too (kit 0.12.5, one lot per car) */
   function lotHead(l, no, shown) {
     var n = l ? num(l.photos) : null;
     var count = l && l.photos === null ? THUMB_LOT_UNKNOWN : (n !== null ? n : shown) + '장' + (n !== null && shown < n ? ' (' + shown + '장 표시)' : '');
-    return '출품 ' + no + ' · ' + siteName(l && l.site) + ' · ' + count + (no > 1 ? ' · 이전 회차 — 보기만' : '');
+    return '출품 ' + no + ' · ' + siteName(l && l.site) + ' · ' + count + (no > 1 ? ' · 이전 회차' : '');
   }
   function thumbGroup(b, no) {
     var g = { head: h('div', { class: 'thumb-lot-head', 'data-thumb-lot-head': String(no) }), tiles: h('div', { class: 'thumb-tiles', 'data-thumb-tiles': String(no) }) };
@@ -4049,9 +4298,9 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     return whole;
   }
   /*
-   * A tile pressed: a photo not shown (its pack did not load) reads its pack again; a shown one is picked or let go - from the
-   * newest lot only (출품 1; an older lot is shown only - review D4), 24 per car, 300 in all. Picking a photo ticks its car
-   * (and replaces its [원본 받기])
+   * A tile pressed: a photo not shown (its pack did not load) reads its pack again; a shown one is picked or let go - from one
+   * lot of the car (any round, kit 0.12.5: a photo of another lot asks before the car's picks give way), 24 per car, 300 in
+   * all. Picking a photo ticks its car (and replaces its [원본 받기])
    */
   function tileClick(b, t) {
     var st = UI.photo;
@@ -4068,7 +4317,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     b.ask.hidden = true;
     var i = b.pick.idx.indexOf(t.idx);
     if (i >= 0) { b.pick.idx.splice(i, 1); if (!b.pick.idx.length) b.pick.lot = null; }
-    else if (t.lot !== 1) { pickSay(b, PICK_OLD_LOT); return; }
+    else if (b.pick.idx.length && b.pick.lot !== t.lot) { pickAsk(st, b, t); return; }
     else if (b.pick.idx.length >= PICK_MAX) { pickSay(b, PICK_FULL); return; }
     else if (st.rows.reduce(function (s, x) { return s + x.pick.idx.length; }, 0) >= PICK_TOTAL_MAX) { pickSay(b, '고른 사진은 모두 ' + PICK_TOTAL_MAX + '장까지입니다'); return; }
     else {
@@ -4078,6 +4327,19 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     pickPaint(st, b);
   }
   function pickSay(b, text) { clear(b.ask); b.ask.appendChild(h('span', { text: text })); b.ask.hidden = false; }
+  /* a photo of another lot of the same car: let the picks go and start there, or keep them (one lot per car - the VM refuses two) */
+  function pickAsk(st, b, t) {
+    clear(b.ask);
+    b.ask.appendChild(h('span', { text: PICK_LOT_ONE + ' — 출품 ' + b.pick.lot + '에서 고른 ' + b.pick.idx.length + '장을 지우고 출품 ' + t.lot + '에서 고를까요?' }));
+    b.ask.appendChild(h('button', { type: 'button', class: 'btn small', 'data-act': 'pick-switch', text: '지우고 고르기', onclick: function () {
+      b.ask.hidden = true;
+      b.pick = t.img && b.job && b.job.job ? { lot: t.lot, idx: [t.idx], job: b.job.job } : { lot: null, idx: [], job: null };
+      if (b.pick.idx.length) { b.box.checked = true; b.touched = true; }
+      pickPaint(st, b);
+    } }));
+    b.ask.appendChild(h('button', { type: 'button', class: 'btn small ghost', 'data-act': 'pick-keep', text: '그대로 두기', onclick: function () { b.ask.hidden = true; } }));
+    b.ask.hidden = false;
+  }
   /*
    * [원본 받기] (review D3 · E6) - shown when the collector takes photos.extract and any photo of the car's newest lot
    * (출품 1) is past its keeping (expired) or not there (missing) - the whole lot, or the rest of a lot an earlier pick
@@ -4144,9 +4406,10 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     return J.end === 'late' ? { text: THUMB_LATE, bad: true } : { text: '썸네일 받는 중 ' + (ps.length - left) + '/' + ps.length + '장' + cap };
   }
   /*
-   * why a car in a job shows no photo of its newest lot (출품 1 - review E6: older lots are shown only): past its keeping -
-   * the whole lot or how many of it - said only where [원본 받기] is offered (once pressed, the car's save line says how it
-   * goes); still pending at the collector · failed · over the job's limit (review F1b) · not there; only older lots; none at all
+   * why a car in a job shows no photo of its newest lot (출품 1 - review E6): past its keeping - the whole lot or how many of
+   * it - said only where [원본 받기] is offered (once pressed, the car's save line says how it goes); still pending at the
+   * collector · failed · over the job's limit (review F1b) · not there; only older lots (their photos can be picked - kit
+   * 0.12.5); none at all
    */
   function thumbWhy(st, b) {
     var f = b.job.file, v = b.v;
@@ -4399,7 +4662,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     }
     var frows = [];
     [['summary', '요약'], ['messages', '메시지 로그'], ['approvals', '발송 승인'], ['inquiries', '문의·검색'], ['customers', '고객 · 거래'], ['buyers', '바이어 (ERP)'],
-      ['templates', '정형 문구'], ['web_pages', '사진 페이지'], ['photo_info', '사진 정보'], ['photo_picks', '고른 사진 저장']].forEach(function (f) {
+      ['templates', '정형 문구'], ['web_pages', '사진 페이지'], ['photo_info', '사진 정보'], ['photo_picks', '고른 사진 저장'], ['marks', 'AAA 추적']].forEach(function (f) {
       var doc = S[f[0]], meta = S.files[f[0]];
       frows.push(h('dt', { text: f[1] }), h('dd', { text: doc ? '만든 시각 ' + kst(doc.generated_at, true) + (meta && meta.updated ? ' · 올린 시각 ' + kst(meta.updated, true) : '') : '없음' }));
     });
@@ -4442,12 +4705,11 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     call('getState', S.have).then(function (st) {
       loading = false; showError('');
       var changed = {};
-      ['summary', 'messages', 'approvals', 'inquiries', 'customers', 'buyers', 'templates', 'web_pages', 'photo_info', 'photo_picks'].forEach(function (k) {
+      ['summary', 'messages', 'approvals', 'inquiries', 'customers', 'buyers', 'templates', 'web_pages', 'photo_info', 'photo_picks', 'marks'].forEach(function (k) {
         var meta = st.files ? st.files[k] : null;
         if ((st.unchanged || []).indexOf(k) >= 0) return;
         // still no such file (templates.json · web_pages.json on a VM before kit 0.12.0, photo_info.json before 0.12.3,
-        // photo_picks.json before 0.12.4): nothing
-        // changed, nothing to redraw
+        // photo_picks.json before 0.12.4, marks.json before 0.12.5): nothing changed, nothing to redraw
         if (!meta && !st[k] && !S[k] && S.files[k] === null) return;
         changed[k] = true;
         S[k] = st[k] || null;
@@ -4463,9 +4725,11 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
       // (web_pages.json customer_pages) and whether photo info can be asked (photo_info.json available): redrawn when those changed too
       if (changed.approvals || changed.web_pages || (changed.customers && tgSend() !== UI.tgShown) || (changed.photo_info && photoOn() !== UI.photoShown)) renderApprovals();
       if (changed.messages) renderMessages();
-      if (changed.inquiries) { renderInquiryList(); renderTestOut(); }
+      // marks.json (kit 0.12.5): the hits' ticks and chips, the customer card's AAA 추적
+      if (changed.inquiries || changed.marks) { renderInquiryList(); renderTestOut(); }
       renderSummary();
-      if (rebuilt) { renderLive(); badges(); }
+      if (rebuilt || changed.marks) renderLive();
+      if (rebuilt) badges();
       if (changed.summary) $('ver').textContent = '앱 ' + (S.gs || '—') + (S.summary && S.summary.kit_version ? ' · 키트 ' + S.summary.kit_version : '');
       $('updated').textContent = '갱신 ' + kst(S.at.toISOString()) + (S.account ? ' · ' + S.account : '');
       // the open [사진 페이지 요청] dialog: the answer in photo_info.json, the customer pages switch, the saves of picked photos
