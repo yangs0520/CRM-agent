@@ -4397,6 +4397,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
   const THUMB_FAILED = "썸네일을 읽지 못했습니다 — 닫고 [썸네일 ▾]를 다시 누르세요";
   const THUMB_CAP = "한 번에 받을 수 있는 양을 넘었습니다 — 닫고 [썸네일 ▾]를 다시 누르세요";
   const THUMB_REQ_LIMIT = "썸네일 요청은 대화 상자를 한 번 열 때 5번까지입니다 — 대화 상자를 다시 여세요";
+  const THUMB_LATE = "썸네일 답이 없습니다 — 대화 상자를 다시 여세요";
   const PICKS_UNSAVED = "고른 사진을 아직 저장하지 않았습니다 — [고른 사진 저장]이 끝난 뒤 요청하세요. 고른 사진 없이 요청하려면 [요청]을 한 번 더 누르세요";
   // review D14: ③ after a save that failed or was never answered
   const PICKS_SAVE_FAILED = "고른 사진 저장이 실패했습니다 — 다시 저장하거나, 고른 사진 없이 요청하려면 [요청]을 한 번 더 누르세요";
@@ -5143,6 +5144,50 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(kindReqs("STUDIO_THUMBS")).toHaveLength(5);
       expect(await dialogSafe(page)).toEqual({ xss: null, tags: 0, imgs: true });
       expect(await noHorizontalScroll(page)).toBe(true);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.12.4 review G1: a job the VM holds but has not planned a car of says '썸네일 준비 중 (n초)'; one the screen stops reading after 5 minutes before it ended says '썸네일 답이 없습니다' - whatever its rows - and its car is asked again from its own button (closed first)", async () => {
+    const st = kit012State();
+    const offer = st.approvals.pending.find((p) => p.dispatch_id === "dsp-0001")!;
+    const first = offer.items[0]!;
+    const cars = ["RM000007", "RN000008"];
+    offer.items = cars.map((vis, i) => ({ ...first, no: i + 1, vis, house: `K Car · 1004회 · ${6001 + i}` }));
+    seed(gcs, { ...st, photo_info: photoInfoFile([], true, FIXTURE_NOW, null, THUMBS_ON), photo_picks: photoPicksFile() });
+    const { page, problems } = await open(390);
+    try {
+      await page.locator('article[data-dispatch="dsp-0001"] button[data-act="studio"]').click();
+      const dlg = photoDialog(page);
+      await expect.poll(() => kindReqs("STUDIO_PHOTOS").length, { timeout: 5000 }).toBe(1);
+      const r1 = kindReqs("STUDIO_PHOTOS")[0]!;
+      gcs.put("state/photo_info.json", photoInfoFile([photoAnswered(r1, cars.map((vis) => photoVehicle(vis, { lots: [{ site: "kcar", photos: 6 }] })), [], { thumbs_supported: true })], true, FIXTURE_NOW, null, THUMBS_ON));
+      answer(r1);
+      await thumbBtn(dlg, "RM000007").waitFor({ timeout: 8000 });
+      await thumbBtn(dlg, "RM000007").click();
+      await expect.poll(() => kindReqs("STUDIO_THUMBS").length, { timeout: 5000 }).toBe(1);
+      const t1 = kindReqs("STUDIO_THUMBS")[0]!;
+      const status = (vis: string) => dlg.locator(`[data-thumb-status="${vis}"]`);
+      // the bridge's first file: the job queued, no row of either car yet; then the fetcher has RN's rows, all pending
+      const none = (vis: string): ThumbJobVehicle => ({ vis, lots: [], shown: 0, total: 0, capped: false, photos: [], packs: [] });
+      gcs.put(`state/thumbs/${JOB_A}.json`, thumbJobFile(JOB_A, [none("RM000007"), none("RN000008")], { state: "queued" }));
+      doneWith(t1, `state/thumbs/${JOB_A}.json`);
+      await expect.poll(() => status("RM000007").textContent(), { timeout: 10_000 }).toMatch(/^썸네일 준비 중 \(\d+초\)$/u);
+      const rn = jobVehicle("RN000008", [{ site: "kcar", idx: [1, 2] }], { states: { 1: "pending", 2: "pending" } });
+      gcs.put(`state/thumbs/${JOB_A}.json`, thumbJobFile(JOB_A, [none("RM000007"), rn], { state: "fetch" }));
+      await expect.poll(() => status("RN000008").textContent(), { timeout: 10_000 }).toBe("");
+      // 5 minutes: the screen stops reading the job, still queued · fetching on the VM
+      await page.clock.fastForward(301_000);
+      await expect.poll(() => status("RM000007").textContent(), { timeout: 5000 }).toBe(THUMB_LATE);
+      await expect.poll(() => status("RN000008").textContent(), { timeout: 5000 }).toBe(THUMB_LATE);
+      // RM is open: its ▴ only closes it; then ▾ asks again (RN, of the same late job and no picks, goes with it)
+      await thumbBtn(dlg, "RM000007").click();
+      expect(await kindReqs("STUDIO_THUMBS").length).toBe(1);
+      await thumbBtn(dlg, "RM000007").click();
+      await expect.poll(() => kindReqs("STUDIO_THUMBS").length, { timeout: 5000 }).toBe(2);
+      expect(kindReqs("STUDIO_THUMBS")[1]).toMatchObject({ vis: expect.arrayContaining(["RM000007"]) });
       expect(problems).toEqual([]);
     } finally {
       await page.close();

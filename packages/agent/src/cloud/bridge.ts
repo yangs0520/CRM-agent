@@ -1858,8 +1858,8 @@ export class CloudBridge {
       const n = await jobs.counts(customer.customer_id, dispatch, new Date(now.getTime() - 86_400_000).toISOString());
       if (n.mine >= THUMBS_PER_DIALOG_DAY || n.all >= THUMBS_PER_DAY) throw new Refused(THUMBS_TOO_OFTEN);
       job = (await jobs.create({ job_id: jobId, screen_request: req.id, customer_id: customer.customer_id, dispatch_id: dispatch, vis, requested_by: by, at: now.toISOString() })).row;
-      // the screen polls this file from now on; the fetcher rewrites it as it goes
-      await writeThumbState(this.opts.store, this.db, job.job_id, now);
+      // the screen polls this file from now on; the fetcher rewrites it as it goes (and may have already - create only)
+      await writeThumbState(this.opts.store, this.db, job.job_id, now, undefined, { create: true });
       this.log(`cloud-sync studio thumbs job=${job.job_id.slice(0, 12)} vis=${vis.length}`);
     }
     return thumbStateName(job.job_id);

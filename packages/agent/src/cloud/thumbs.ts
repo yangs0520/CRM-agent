@@ -161,10 +161,14 @@ export async function buildThumbState(db: Db, jobId: string, now: Date, end?: Th
   };
 }
 
-/** Write state/thumbs/<job>.json (the bridge when it makes a job, the fetcher as it goes and, with `end`, last). */
-export async function writeThumbState(store: ObjectStore, db: Db, jobId: string, now: Date, end?: ThumbJobEnd): Promise<void> {
+/**
+ * Write state/thumbs/<job>.json (the bridge when it makes a job, the fetcher as it goes and, with `end`, last). The
+ * bridge's first write only creates it (`create`): the fetcher beside it may already have ended the job - a refused
+ * list fails it at once (review F4) - and a later 'queued' write must not cover that end.
+ */
+export async function writeThumbState(store: ObjectStore, db: Db, jobId: string, now: Date, end?: ThumbJobEnd, opts: { create?: boolean } = {}): Promise<void> {
   const state = await buildThumbState(db, jobId, now, end);
-  if (state) await store.putJson(thumbStateName(jobId), state);
+  if (state) await store.putJson(thumbStateName(jobId), state, opts.create ? { ifGenerationMatch: 0 } : undefined);
 }
 
 // ------------------------------------------------------------------ the fetcher

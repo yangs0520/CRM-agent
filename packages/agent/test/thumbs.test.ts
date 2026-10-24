@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { main } from "../src/cli.js";
-import { buildThumbState, MAX_CAR_PHOTOS, runThumbLoop, THUMB_TIMEOUT_TEXT, THUMB_X5_DOWN, THUMB_X5_REFUSED, ThumbFetcher, thumbPackName, THUMBS_OFF, thumbStateName, type CloudThumbState } from "../src/cloud/thumbs.js";
+import { buildThumbState, MAX_CAR_PHOTOS, runThumbLoop, THUMB_TIMEOUT_TEXT, THUMB_X5_DOWN, THUMB_X5_REFUSED, ThumbFetcher, thumbPackName, THUMBS_OFF, thumbStateName, writeThumbState, type CloudThumbState } from "../src/cloud/thumbs.js";
 import { GcsClient, metadataTokenProvider, type ObjectStore } from "../src/cloud/gcs.js";
 import { PhotoInfoRepository } from "../src/storage/photo-info.js";
 import { ThumbJobRepository, visKey } from "../src/storage/photo-thumbs.js";
@@ -397,6 +397,15 @@ describe("the thumbnail fetcher (kit 0.12.4)", () => {
       progress: { photos: 0, done: 0, failed: 0 },
       vehicles: [{ vis: "AB123456", lots: [], shown: 0, total: 0, capped: false, photos: [] }, { vis: "KL123456", lots: [], photos: [] }],
     });
+    // the bridge's first write only creates the file: one landing after the fetcher's end (built from the job before it
+    // ended - here a job still queued) leaves that end; a plain write replaces it
+    const raced = await job(["ZZ999999"], { ZZ999999: [{ lot_key: KO, seqs: [] }] }, { id: "e".repeat(32) });
+    gcs.put(thumbStateName(raced), { v: 1, job: raced, state: "failed", error: THUMB_X5_REFUSED });
+    await writeThumbState(store(), db, raced, NOW, undefined, { create: true });
+    expect(stateOf(raced)).toMatchObject({ state: "failed", error: THUMB_X5_REFUSED });
+    await writeThumbState(store(), db, raced, NOW);
+    expect(stateOf(raced)).toMatchObject({ state: "queued", error: null });
+    expect(await new ThumbJobRepository(db).finish(raced, "failed", NOW.toISOString(), THUMB_X5_REFUSED)).toBe(true);
     // the first refusal ends the plan: nothing more asked, nothing fetched
     expect(src.listed).toBe(1);
     expect(src.fetched).toEqual([]);
