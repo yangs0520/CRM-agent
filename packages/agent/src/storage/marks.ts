@@ -287,11 +287,12 @@ export class MarkRepository {
   }
 
   /**
-   * mark.state of a list request, under a row lock: each mark of the inquiry goes to the car row of its lot, else of
-   * its mark id (each row once - the newest mark, the collector lists active first and newest first): active, mark id,
-   * since, until; a car the collector tracks is marked, one it stopped tracking without a reason the CRM knows is
-   * expired. Cars the CRM does not hold are left out. The first answer and any newer one are applied (a list is always
-   * current); an older or the same one is a duplicate. Returns how many cars it updated.
+   * mark.state of a list request, under a row lock: each mark of the inquiry goes to the car row of its lot and every
+   * row holding its mark id (a car asked for on two lots the collector marked once) - each row once, the newest mark
+   * first (the collector lists active first and newest first): active, mark id, since, until; a car the collector
+   * tracks is marked, one it stopped tracking without a reason the CRM knows is expired. Cars the CRM does not hold are
+   * left out. The first answer and any newer one are applied (a list is always current); an older or the same one is a
+   * duplicate. Returns how many cars it updated.
    */
   async answerState(requestId: string, state: MarkState, at: string, receivedAt: string): Promise<{ outcome: MarkAnswerOutcome; updated: number }> {
     return this.db.transaction(async (tx) => {
@@ -304,23 +305,24 @@ export class MarkRepository {
         const done = new Set<string>();
         for (const v of state.vehicles) {
           if (v.inquiryId !== row.inquiry_id) continue;
-          // the car of the lot it was marked on, else the car that holds the mark
-          const byLot = v.lotKey ? await tx.query<{ lot_key: string }>("SELECT lot_key FROM crm_marks WHERE inquiry_id = $1 AND lot_key = $2", [row.inquiry_id, v.lotKey]) : { rows: [] };
-          const hit = byLot.rows.length
-            ? byLot.rows
-            : (await tx.query<{ lot_key: string }>("SELECT lot_key FROM crm_marks WHERE inquiry_id = $1 AND mark_id = $2 ORDER BY created_at DESC, lot_key LIMIT 1", [row.inquiry_id, v.markId])).rows;
-          const key = hit[0]?.lot_key;
-          if (!key || done.has(key)) continue;
-          done.add(key);
-          await tx.query(
-            `UPDATE crm_marks SET active = $3, mark_id = $4, since = $5, until = $6,
-                    status = CASE WHEN $3 AND status NOT IN ('marked', 'already') THEN 'marked' ELSE status END,
-                    ended = CASE WHEN $3 THEN NULL WHEN ended IS NULL AND $6::timestamptz IS NOT NULL THEN 'expired' ELSE ended END,
-                    updated_at = $7
-              WHERE inquiry_id = $1 AND lot_key = $2`,
-            [row.inquiry_id, key, v.active, v.markId, v.since, v.until, receivedAt],
+          // the car of the lot it was marked on and every car that holds the mark
+          const hit = await tx.query<{ lot_key: string }>(
+            "SELECT lot_key FROM crm_marks WHERE inquiry_id = $1 AND (lot_key = $2 OR mark_id = $3) ORDER BY lot_key",
+            [row.inquiry_id, v.lotKey, v.markId],
           );
-          updated += 1;
+          for (const { lot_key: key } of hit.rows) {
+            if (done.has(key)) continue;
+            done.add(key);
+            await tx.query(
+              `UPDATE crm_marks SET active = $3, mark_id = $4, since = $5, until = $6,
+                      status = CASE WHEN $3 AND status NOT IN ('marked', 'already') THEN 'marked' ELSE status END,
+                      ended = CASE WHEN $3 THEN NULL WHEN ended IS NULL AND $6::timestamptz IS NOT NULL THEN 'expired' ELSE ended END,
+                      updated_at = $7
+                WHERE inquiry_id = $1 AND lot_key = $2`,
+              [row.inquiry_id, key, v.active, v.markId, v.since, v.until, receivedAt],
+            );
+            updated += 1;
+          }
         }
       }
       await tx.query(

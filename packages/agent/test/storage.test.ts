@@ -955,6 +955,17 @@ describe("AAA marks (kit 0.12.5, 018_marks)", () => {
       await repo.answerResult(R(36 + i), { ...ok, vehicles: [{ lotKey: L1, status, markId: null, vis: null }] }, at(70 + i), at(70 + i));
       expect((await repo.marksOf([Q2])).find((m) => m.lot_key === L1), status).toMatchObject({ status: "marked", active: true, mark_id: 7, since: at(1), ended: null });
     }
+    // a car asked for on two lots the collector marked once (L2 answered already, mark 8): mark.state ends every row of it
+    await make(R(39), "set", at(73), [{ lot_key: "kcar|E1002|ANSEONG||8", vis: null }]);
+    await repo.answerResult(R(39), { ...ok, vehicles: [{ lotKey: "kcar|E1002|ANSEONG||8", status: "already", markId: 8, vis: null }] }, at(73), at(73));
+    const mark8 = async () => (await repo.marksOf([Q2])).filter((m) => m.mark_id === 8).sort((a, b) => a.lot_key.localeCompare(b.lot_key));
+    expect((await mark8()).map((m) => [m.lot_key, m.active])).toEqual([[L2, true], ["kcar|E1002|ANSEONG||8", true]]);
+    await make(R(44), "list", at(74));
+    expect(await repo.answerState(R(44), { inquiryId: Q2, customerRef: null, error: null, vehicles: [{ lotKey: L2, vis: null, markId: 8, active: false, since: at(50), until: at(74), inquiryId: Q2, customerRef: "CTG-r1" }] }, at(74), at(74))).toEqual({ outcome: "applied", updated: 2 });
+    expect((await mark8()).map((m) => [m.lot_key, m.active, m.until, m.ended])).toEqual([
+      [L2, false, at(74), "expired"],
+      ["kcar|E1002|ANSEONG||8", false, at(74), "expired"],
+    ]);
     // the newest clear the collector did: the answer's own time; an error answer or none does not count
     expect(await repo.lastClears([Q2])).toEqual(new Map());
     await make(R(40), "clear", at(80));
