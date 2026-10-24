@@ -3366,15 +3366,16 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
   /* the inquiry's car with this VIS (the file lists the cars tracked now first, then the newest) */
   function markCarOf(q, vis) { return markCars(q).filter(function (x) { return str(x.vis) === vis; })[0] || null; }
   /* a car tracked now or asked for: [추적 끝] is offered for its inquiry */
-  function markLive(q) { return markCars(q).some(function (x) { return x.active === true || x.status === 'requested'; }); }
+  function markLive(q) { return markCars(q).some(function (x) { return markState(x) === 'active' || markState(x) === 'requested'; }); }
   /* the cars tracked now: the VM's count, else the cars' own */
   function markActive(q) { var n = num(q && q.active); return n !== null && n >= 0 ? n : markCars(q).filter(function (x) { return x.active === true; }).length; }
   /* a marked car's state: tracked · asked for · how its tracking ended (expired · cleared · unmarked) · why it could not be (unknown_lot · no_identity · refused) */
   function markState(car) {
     var s = str(car.status), e = str(car.ended);
     if (car.active === true) return 'active';
-    if (s === 'requested') return 'requested';
+    // an end first: a car still asked for when its inquiry's tracking ended stays 'requested' with ended cleared (the VM's marks)
     if (e === 'expired' || e === 'cleared' || e === 'unmarked') return e;
+    if (s === 'requested') return 'requested';
     if (s === 'unmarked' || s === 'unknown_lot' || s === 'no_identity' || s === 'refused') return s;
     return 'cleared';
   }
@@ -3477,7 +3478,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
   /* [추적 끝]: asked first - MARK_CLEAR ends the tracking of every car of the inquiry (the collector sends no more events for it) */
   function markClearDialog(id, cid) {
     var cars = markCars(markInq(id)), c = model().cust[cid];
-    var on = cars.filter(function (x) { return x.active === true; }).length, asked = cars.filter(function (x) { return x.active !== true && x.status === 'requested'; }).length;
+    var on = cars.filter(function (x) { return x.active === true; }).length, asked = cars.filter(function (x) { return markState(x) === 'requested'; }).length;
     openDialog('AAA 추적 끝', [
       h('p', { 'data-mark-ask': '', text: MARK_CLEAR_ASK }),
       h('p', { class: 'muted', text: [c ? who(c) : '', markInqLabel(id), '추적 중 ' + on + '대', asked ? '추적 요청 중 ' + asked + '대' : ''].filter(Boolean).join(' · ') })], [

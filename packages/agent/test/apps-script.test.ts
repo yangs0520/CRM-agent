@@ -29,9 +29,12 @@ import {
 } from "../src/cloud/bridge.js";
 import { BL_NO_RE, ERP_VARIABLES, MANUAL_VARIABLES, MAX_ERP_ROWS, ROW_CONDITIONS, TEMPLATE_ID_RE, TEMPLATE_LANGS, TemplateRepository, VARIABLES } from "../src/messages/templates.js";
 import { hasInvisible, WEB_PAGE_DAYS } from "../src/messages/gates.js";
-import { FAILURE_STAGES, parseCrmInbound, STUDIO_REQUEST_ID_RE } from "../src/studio/contract.js";
+import { FAILURE_STAGES, MARK_REF_RE, MARK_SET_MAX, parseCrmInbound, STUDIO_REQUEST_ID_RE } from "../src/studio/contract.js";
 import { CUSTOMER_PAGES_APPROVE_OFF, CUSTOMER_PAGES_OFF_TEXT } from "../src/studio/settings.js";
 import { WEB_PAGE_STEPS, type CloudTemplate, type CloudTemplates, type CloudWebPage, type CloudWebPages } from "../src/cloud/templates.js";
+// kit 0.12.5: state/marks.json (AAA 추적) as the VM writes it
+import type { CloudMarkCar, CloudMarkInquiry, CloudMarks, CloudTrackEvent } from "../src/cloud/marks.js";
+import { MarkFlow } from "../src/studio/marks.js";
 import { EVENT_TEXT, STAGE_TEXT, STATUS_TEXT } from "../src/admin/web-drafts.js";
 import { AgentConfig, VIS_RE } from "@crm/contracts";
 import { linkCustomer, relinkBuyers } from "../src/buyers/link.js";
@@ -333,54 +336,6 @@ type CloudState = Omit<BridgeState, "templates" | "web_pages" | "photo_info" | "
   /** kit 0.12.5: state/marks.json (a VM before 0.12.5 writes none) */
   marks?: CloudMarks;
 };
-/*
- * kit 0.12.5 (build spec §4): state/marks.json - the inquiries whose cars the collector tracks for the customer. Typed here
- * from the spec until the VM part's export is in (packages/agent/src/cloud/bridge.ts CloudMarks - the integrator switches
- * this to the import and compares the fixture with the real export). No lot key, plate or full VIN in it.
- */
-interface CloudTrackEvent {
-  kind: "RELIST" | "PRICE_CHANGE" | "RESULT" | "CROSS_LIST" | "EXPIRED";
-  at: string;
-  lot: { date: string; site: "kcar" | "glovis" | "kolon" | null; venue: string; lane: string; no: string; maker: string; name: string; year: number | null; km: number | null; start_manwon: number | null } | null;
-  history: string | null;
-  price: { old_manwon: number; new_manwon: number } | null;
-  result: { status: string; hammer_manwon: number | null; reason: string | null } | null;
-  other: string | null;
-  expired: { days: number; last_date: string } | null;
-}
-interface CloudMarkCar {
-  vis: string | null;
-  /** lotKeyHouse-style "K Car" · "오토벨" · "KOLON" from the lot key's first part only */
-  house: string | null;
-  status: "requested" | "marked" | "already" | "unmarked" | "not_marked" | "unknown_lot" | "no_identity" | "refused";
-  active: boolean;
-  source: "dispatch" | "screen";
-  since: string | null;
-  until: string | null;
-  ended: "cleared" | "expired" | "unmarked" | null;
-  /** newest first, at most 10 */
-  events: CloudTrackEvent[];
-}
-interface CloudMarkInquiry {
-  inquiry_id: string;
-  customer_id: string;
-  /** cars active now */
-  active: number;
-  /** newest first, at most 5; error in Korean */
-  requests: Array<{ kind: "set" | "clear" | "list"; source: "dispatch" | "screen" | "deal_end"; dispatch_id: string | null; screen_request: string | null; at: string; sent: boolean; answered_at: string | null; error: string | null }>;
-  /** active first, then newest; at most 50 */
-  cars: CloudMarkCar[];
-}
-interface CloudMarks {
-  v: 1;
-  generated_at: string;
-  /** mark requests can be sent (studio flow with a publisher) */
-  available: boolean;
-  /** why not (Korean) */
-  off: string | null;
-  /** marks or events in the last 60 days, newest activity first, at most 200 */
-  inquiries: CloudMarkInquiry[];
-}
 /**
  * kit 0.12.4 (build spec "Fixed texts"): the screen's words while customer pages are off (Index.html PAGES_OFF · PAGES_APPROVE_OFF
  * · NO_PAGES_OFF) - the VM's studio/settings.ts CUSTOMER_PAGES_OFF_TEXT · CUSTOMER_PAGES_APPROVE_OFF say the same (a test checks)
@@ -986,7 +941,8 @@ function marksFile(over: Partial<CloudMarks> = {}, now = FIXTURE_NOW): CloudMark
       {
         inquiry_id: Q_DONE, customer_id: "cus-1", active: 0,
         requests: [req("clear", 20_000, { source: "deal_end" }), req("set", 36_000, { source: "dispatch", dispatch_id: "dsp-0005" })],
-        cars: [car("MA000001", "marked", { source: "dispatch", since: at(36_000), until: at(20_000), ended: "cleared" })],
+        // MB000002: still asked for when the deal's end cleared the inquiry - the VM keeps its status, ended cleared
+        cars: [car("MA000001", "marked", { source: "dispatch", since: at(36_000), until: at(20_000), ended: "cleared" }), car("MB000002", "requested", { source: "dispatch", until: at(20_000), ended: "cleared" })],
       },
       { inquiry_id: "inq-0002", customer_id: "cus-4", active: 1, requests: [req("set", 50)], cars: [car("NA000001", "marked", { active: true, since: at(49) })] },
     ],
@@ -1728,11 +1684,11 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
 
   it("kit 0.12.4: Code.gs is in step with the VM bridge - the kinds in the same order, the state files (photo_picks.json); the screen's fixed texts are studio/settings.ts's; STUDIO_THUMBS · STUDIO_PICKS · picks_request pass the bridge's checks", () => {
     // the VM side (build spec Part A · Part C) adds STUDIO_THUMBS · STUDIO_PICKS, photo_picks.json and the texts in the same kit;
-    // kit 0.12.5 appends MARK_SET · MARK_CLEAR · MARK_LIST and marks.json on both sides - built in parallel, so until the VM
-    // part is in, the bridge's lists are completed with them here (the same lists once it is; the integrator drops this)
-    const markKinds = ["MARK_SET", "MARK_CLEAR", "MARK_LIST"];
-    expect(plain(gs.REQUEST_KINDS)).toEqual([...REQUEST_KINDS.filter((k) => !markKinds.includes(k)), ...markKinds]);
-    expect(plain(gs.STATE_FILES)).toEqual({ ...STATE_FILES, marks: "state/marks.json" });
+    // kit 0.12.5 appends MARK_SET · MARK_CLEAR · MARK_LIST and marks.json on both sides
+    expect(plain(gs.REQUEST_KINDS)).toEqual([...REQUEST_KINDS]);
+    expect(plain(gs.REQUEST_KINDS).slice(-3)).toEqual(["MARK_SET", "MARK_CLEAR", "MARK_LIST"]);
+    expect(plain(gs.STATE_FILES)).toEqual({ ...STATE_FILES });
+    expect(STATE_FILES.marks).toBe("state/marks.json");
     expect(CUSTOMER_PAGES_OFF_TEXT).toBe(PAGES_OFF);
     expect(CUSTOMER_PAGES_APPROVE_OFF).toBe(PAGES_APPROVE_OFF);
     const job = "0a".repeat(16);
@@ -1770,7 +1726,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
       expect(Object.keys(req).sort(), JSON.stringify(r)).toEqual([...base, ...keys].sort());
       expect(req, JSON.stringify(r)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.5", ...values });
       // the VM part (cloud/bridge.ts) takes them too - checked here once its kinds are in (built in parallel in kit 0.12.5)
-      if ((REQUEST_KINDS as readonly string[]).includes(String(r.kind))) expect(checkRequest(req, id, [OWNER]), JSON.stringify(req)).toMatchObject({ ok: true, request: values });
+      expect(checkRequest(req, id, [OWNER]), JSON.stringify(req)).toMatchObject({ ok: true, request: values });
     }
     const n = gcs.names("requests/").length;
     const set = (over: Record<string, unknown>) => ({ kind: "MARK_SET", customer_id: "cus-1", inquiry_id: "inq-0001", vis: ["KA123456"], ...over });
@@ -1797,9 +1753,8 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     ];
     for (const [req, re] of bad) expect(() => gs.submitRequest(req), JSON.stringify(req)).toThrow(re);
     expect(gcs.names("requests/")).toHaveLength(n);
-    // Code.gs's limits are the contract's (build spec §1: MARK_SET_MAX · MARK_REF_RE in studio/contract.ts - compared with the
-    // import once the VM part is in)
-    expect([gs.MAX_MARK_VIS, String(gs.MARK_REF_RE)]).toEqual([200, String(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/)]);
+    // Code.gs's limits are the contract's (build spec §1: MARK_SET_MAX · MARK_REF_RE in studio/contract.ts)
+    expect([gs.MAX_MARK_VIS, String(gs.MARK_REF_RE)]).toEqual([MARK_SET_MAX, String(MARK_REF_RE)]);
   });
 });
 
@@ -5866,6 +5821,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       // [추적 끝] where a car is tracked or asked for (Q_DONE's ended with the deal); another customer's inquiry is not here
       expect(await info.locator('[data-track-inquiry] button[data-act="track-clear"]').count()).toBe(2);
       expect(await info.locator(`[data-track-inquiry="${Q_DONE}"] button`).count()).toBe(0);
+      expect(await info.locator(`[data-track-inquiry="${Q_DONE}"] [data-mark-state]`).allTextContents()).toEqual(["추적 끝", "추적 끝"]);
       expect(await info.locator('[data-track-inquiry="inq-0002"]').count()).toBe(0);
       expect(await noXss(page)).toEqual({ xss: null, tags: 0 });
 
@@ -6145,6 +6101,19 @@ describe("the bridge's real export", () => {
       );
       await db.query("INSERT INTO crm_web_draft_links (request_id, customer_id, created_by) VALUES ($1, 'C1', 'test')", [rid]);
     }
+    // kit 0.12.5: marks.json - a car of C1's inquiry Q1 marked from the screen, the collector's answer and a RESULT of it
+    const markFlow = new MarkFlow(db, { publisher: { publish: async () => {} }, now: () => new Date("2026-10-11T02:30:00Z"), log: () => {} });
+    const markSet = "ab".repeat(16);
+    await markFlow.set({ requestId: markSet, source: "screen", screenRequest: "mark-req-0001", inquiryId: "Q1", customerId: "C1", country: null, vehicles: [{ lot_key: "kcar|E1001|ANSEONG||7", vis: "NA123456" }], by: "kim" });
+    const fromAaa = (type: string, body: Record<string, unknown>) => {
+      const parsed = parseCrmInbound({ content: Buffer.from(JSON.stringify({ kind: "g9-studio/1", type, siteId: "g9-promo", from: "aaa", ...body })), fields: { routingKey: type }, properties: {} });
+      if (!parsed.ok) throw new Error(parsed.why);
+      return parsed as Parameters<MarkFlow["handle"]>[0];
+    };
+    await markFlow.handle(fromAaa("mark.result", { requestId: markSet, at: "2026-10-11T02:30:05Z", inquiryId: "Q1", customerRef: "C1", vehicles: [{ lot_key: "kcar|E1001|ANSEONG||7", vis: "NA123456", status: "marked", markId: 4121 }] }));
+    await markFlow.handle(fromAaa("track.event", { requestId: "cd".repeat(16), at: "2026-10-11T02:50:00Z", inquiryId: "Q1", customerRef: "C1", events: [
+      { kind: "RESULT", at: "2026-10-11T02:49:00Z", lot_key: "kcar|E1001|ANSEONG||7", vis: "NA123456", markId: 4121, lot: { date: "2026-10-11", site: "kcar", venue: "안성", lane: "", no: "7", maker: "현대", name: "쏘나타 DN8", year: 2019, km: 64000, start_manwon: 2350 }, result: { status: "낙찰", hammer_manwon: 2410 } },
+    ] }));
     const real = await buildCloudState(db, { now: () => BRIDGE_NOW });
     const fake = syntheticState();
     expect(shape(fake.summary)).toEqual(shape(real.summary));
@@ -6197,6 +6166,22 @@ describe("the bridge's real export", () => {
     expect(real.customers.customers.find((c) => c.channel === "telegram")).toMatchObject({ phone_last4: null, tg_last4: "1234" });
     // a page's fields - kit 0.12.4 (build spec Part C): audience, page_url, expires_at, remove_at, removed_at, keep_days as the fixture has them
     expect(keys(f011.web_pages!.pages)).toEqual(keys(real.web_pages.pages));
+    // kit 0.12.5: marks.json - the fixture's fields are the real export's at every level; no lot key in it
+    const fm = marksFile();
+    expect(Object.keys(fm).sort()).toEqual(Object.keys(real.marks).sort());
+    expect(real.marks.inquiries.map((q) => [q.inquiry_id, q.customer_id, q.active])).toEqual([["Q1", "C1", 1]]);
+    const realCars = real.marks.inquiries.flatMap((q) => q.cars);
+    expect(realCars.map((c) => [c.vis, c.house, c.status, c.active, c.source])).toEqual([["NA123456", "K Car", "marked", true, "screen"]]);
+    expect(keys(fm.inquiries)).toEqual(keys(real.marks.inquiries));
+    expect(keys(fm.inquiries.flatMap((q) => q.requests))).toEqual(keys(real.marks.inquiries.flatMap((q) => q.requests)));
+    expect(keys(fm.inquiries.flatMap((q) => q.cars))).toEqual(keys(realCars));
+    const fakeEvents = fm.inquiries.flatMap((q) => q.cars.flatMap((c) => c.events));
+    const realEvents = realCars.flatMap((c) => c.events);
+    expect(realEvents.map((e) => [e.kind, e.result])).toEqual([["RESULT", { status: "낙찰", hammer_manwon: 2410, reason: null }]]);
+    expect(keys(fakeEvents)).toEqual(keys(realEvents));
+    expect(keys(fakeEvents.flatMap((e) => (e.lot ? [e.lot] : [])))).toEqual(keys(realEvents.flatMap((e) => (e.lot ? [e.lot] : []))));
+    expect(keys(fakeEvents.flatMap((e) => (e.result ? [e.result] : [])))).toEqual(keys(realEvents.flatMap((e) => (e.result ? [e.result] : []))));
+    expect(JSON.stringify(real.marks)).not.toContain("kcar|E1001");
   });
 
   it("inquiries.json: the fixture's fields are the real export's (stored search, aaa-norm search, test, none)", async () => {
@@ -6370,8 +6355,8 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       const d = (await new CrmRepository(db).listDispatches())[0]!;
       expect([d.status, d.decided_by, d.decision_note]).toEqual(["approved", `apps-script:${OWNER}`, "확인"]);
       expect(problems).toEqual([]);
-      // the state files the pass uploaded, in order - kit 0.12.4: photo_picks.json before the summary (build spec Part A §7)
-      expect(pass.uploaded).toEqual(["approvals", "messages", "inquiries", "customers", "buyers", "templates", "web_pages", "photo_info", "photo_picks", "summary"]);
+      // the state files the pass uploaded, in order - kit 0.12.4: photo_picks.json before the summary (build spec Part A §7); kit 0.12.5: marks.json after it
+      expect(pass.uploaded).toEqual(["approvals", "messages", "inquiries", "customers", "buyers", "templates", "web_pages", "photo_info", "photo_picks", "marks", "summary"]);
     } finally {
       await page.close();
     }
@@ -6429,7 +6414,7 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
     const vmBridge = new CloudBridge(db, { store: crmStore, approvers: [OWNER], now: () => BRIDGE_NOW, heartbeatSeconds: 0, log: () => {}, inquiries: new InquiryExporter({ aaa, log: () => {} }) });
     const pass = await vmBridge.runOnce();
     expect(pass).toMatchObject({ inquiries: 2 });
-    expect(pass.uploaded).toEqual(["approvals", "messages", "inquiries", "customers", "buyers", "templates", "web_pages", "photo_info", "photo_picks", "summary"]);
+    expect(pass.uploaded).toEqual(["approvals", "messages", "inquiries", "customers", "buyers", "templates", "web_pages", "photo_info", "photo_picks", "marks", "summary"]);
     const { page, problems } = await openPage();
     try {
       // 문의·검색: the stored search of Q1 and the 시험 대역 search of Q2
@@ -6776,7 +6761,7 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       return new CloudBridge(db, { store: crmStore, approvers: [OWNER], now: () => BRIDGE_NOW, heartbeatSeconds: 0, log: () => {}, telegramSend: true, photoWaitMs: 2000, studio: flow });
     };
     let vm = bridge(false);
-    expect((await vm.runOnce()).uploaded).toEqual(["approvals", "messages", "inquiries", "customers", "buyers", "templates", "web_pages", "photo_info", "photo_picks", "summary"]);
+    expect((await vm.runOnce()).uploaded).toEqual(["approvals", "messages", "inquiries", "customers", "buyers", "templates", "web_pages", "photo_info", "photo_picks", "marks", "summary"]);
     /** The requests in the bucket the VM has not answered yet (no <id>.done.json next to them). */
     const unanswered = (): string[] => {
       const names = gcs.names("requests/");
