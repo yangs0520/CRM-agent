@@ -949,11 +949,14 @@ function marksFile(over: Partial<CloudMarks> = {}, now = FIXTURE_NOW): CloudMark
     ...over,
   };
 }
-/** One hit of inq-0001's MQ search (the CRM's decision on it as the screen shows it). */
-function markHit(rank: number, vis: string | null): CloudHit {
+/**
+ * The n-th hit of inq-0001's stored MQ search (the CRM's decision on it as the screen shows it): no rank - a stored search
+ * keeps no order; a live dry run's hit has one (`rank`).
+ */
+function markHit(n: number, vis: string | null, rank: number | null = null): CloudHit {
   return {
-    rank, group: "현대 쏘나타 › DN8 · LPG A/T", clusters: [], details: "현대 쏘나타 DN8 · 2019년식 · 64,000 km · LPG · 자동", vis, house: `K Car · 1004회 · ${1000 + rank}`, auction_date: "2026-10-14",
-    state: "예정 D-3 · 13:00 개시", score: "0.700", checks: [], judgment: null, decision: rank === 1 ? "추천 1" : "추천 순위 밖", picked: rank === 1, offer_price: null, currency: null, internal_price: null, internal_price_basis: null,
+    rank, group: "현대 쏘나타 › DN8 · LPG A/T", clusters: [], details: "현대 쏘나타 DN8 · 2019년식 · 64,000 km · LPG · 자동", vis, house: `K Car · 1004회 · ${1000 + n}`, auction_date: "2026-10-14",
+    state: "예정 D-3 · 13:00 개시", score: "0.700", checks: [], judgment: null, decision: n === 1 ? "추천 1" : "추천 순위 밖", picked: n === 1, offer_price: null, currency: null, internal_price: null, internal_price_basis: null,
   };
 }
 /**
@@ -5114,8 +5117,9 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await why("RA000001").textContent()).toBe("보관 기간이 지난 사진 25장 — [원본 받기]로 받을 수 있습니다");
       expect(await allBtn("RA000001").isVisible()).toBe(true);
       expect(await dlg.locator('[data-thumb-status="RA000001"]').textContent()).toBe("썸네일 5장");
-      // the reason for [원본 받기] only where it is: older lots only (kit 0.12.5: their photos can be picked), a newest lot not read, no photo row
-      expect(await why("RB000002").textContent()).toBe("최근 출품 사진 없음 — 이전 회차 사진을 고를 수 있습니다");
+      // the reason for [원본 받기] only where it is: older lots only (kit 0.12.5: their photos can be picked - here past their
+      // keeping, so it says they cannot), a newest lot not read, no photo row
+      expect(await why("RB000002").textContent()).toBe("최근 출품 사진 없음 — 이전 회차 사진은 보관 기간이 지나 고를 수 없습니다");
       expect(await why("RC000003").textContent()).toBe(THUMB_FAILED);
       expect(await why("RE000005").textContent()).toBe(THUMB_NONE);
       for (const vis of ["RB000002", "RC000003", "RE000005"]) expect(await allBtn(vis).isHidden()).toBe(true);
@@ -5602,6 +5606,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
   /* ── kit 0.12.5: AAA 추적 (state/marks.json · MARK_SET · MARK_CLEAR · MARK_LIST) and picks from an older round ── */
   const HIT_HEAD = ["순위", "차종·세대 › 하위군", "차량 (9종)", "점수/기준", "확인", "CRM 판단", "제시 가격"];
   const MARK_NONE = "추적할 차량을 고르세요 — VIS 가 있는 차만";
+  const MARK_LIVE = "추적은 저장된 검색 결과에서만 — 이 결과는 미리 보기입니다 (문의가 검색되면 그 결과로)";
   const MARK_TEST = "문의 시험은 추적할 수 없습니다";
   const MARK_OFF = "AAA 추적 요청을 보낼 수 없습니다 — 이 VM 에 MQ(/studio) 접속 정보가 없습니다 (VM 에서 sudo g9crm status 의 [STUDIO] 줄 확인)";
   const MARK_LATE = "수집기 답이 없습니다 — 수집기 v7.12.21 이상인지 확인하세요 (수집기 VM: sudo g9 status)";
@@ -5771,6 +5776,35 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       const n = page.locator('li[data-inquiry="inq-0003"] .detail');
       expect(await n.locator("table.hits tbody tr").count()).toBe(10);
       expect(await n.locator("[data-mark-vis], [data-mark-bar], [data-mark-state]").count()).toBe(0);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.12.5 AAA 추적: hits of a search the VM did not store (a live MQ or norm/ dry run - with a rank) get no tick, only their car's chip - the VM finds a car's lot in the stored search only; the bar says why", async () => {
+    const st = markState();
+    const inq = st.inquiries.inquiries.find((e) => e.id === "inq-0001")!;
+    inq.search = { ...inq.search, hits: inq.search.hits.map((x, i) => ({ ...x, rank: i + 1 })) };
+    seed(gcs, st);
+    const { page, problems } = await open(390);
+    try {
+      await page.click('nav button[data-tab="inquiries"]');
+      await page.click('li[data-inquiry="inq-0001"] .head');
+      const d = page.locator('li[data-inquiry="inq-0001"] .detail');
+      expect(await d.locator("input[data-mark-vis]").count()).toBe(0);
+      const rows = await markRows(d);
+      expect(rows[0]).toEqual([null, "active", "추적 중"]);
+      expect(rows[8]).toEqual([null, null, null]);
+      const live = d.locator("table.hits tbody tr").nth(8).locator("td.mk");
+      expect(await live.textContent()).toBe("—");
+      expect(await live.getAttribute("title")).toBe(MARK_LIVE);
+      const bar = d.locator('[data-mark-bar="inq-0001"]');
+      expect(await bar.locator('button[data-act="mark-set"]').isDisabled()).toBe(true);
+      expect(await bar.locator('button[data-act="mark-set"]').getAttribute("title")).toBe(MARK_LIVE);
+      expect(await bar.locator("[data-mark-why]").textContent()).toBe(MARK_LIVE);
+      // [추적 끝] and [추적 새로 고침] of the inquiry's cars stay
+      expect(await bar.locator('button[data-act="mark-clear"]').isDisabled()).toBe(false);
       expect(problems).toEqual([]);
     } finally {
       await page.close();

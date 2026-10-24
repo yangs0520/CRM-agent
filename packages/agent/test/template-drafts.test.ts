@@ -39,7 +39,6 @@ import {
   pickTwoLots,
   MARK_INQUIRY_MISSING,
   MARK_INQUIRY_OTHER,
-  MARK_NOTHING_OPEN,
   markNotFound,
   STATE_FILES,
   STUDIO_NOT_CONFIGURED,
@@ -52,7 +51,7 @@ import {
   type CloudBridgeOptions,
 } from "../src/cloud/bridge.js";
 import type { CloudPhotoInfo, CloudPhotoPicks } from "../src/cloud/photo-info.js";
-import type { CloudMarks } from "../src/cloud/marks.js";
+import { buildMarks, MARK_BAD_REF_OWN, markRequestError, type CloudMarks } from "../src/cloud/marks.js";
 import { MarkRepository } from "../src/storage/marks.js";
 import { MARK_NO_LOTS, MARKS_OFF_TEXT } from "../src/studio/marks.js";
 import { ThumbFetcher, THUMBS_OFF, type CloudThumbState } from "../src/cloud/thumbs.js";
@@ -1563,10 +1562,10 @@ describe("MARK_SET · MARK_CLEAR · MARK_LIST and state/marks.json - AAA inquiry
    * (each answer parsed by the contract and handed to the flow, as the studio service does): mark.set with mark.result
    * (every car marked, mark ids from 4121), mark.clear with mark.result {cleared}, mark.list with mark.state (`state`).
    */
-  const aaa = (o: { fail?: Error; state?: () => unknown[]; pages?: boolean } = {}) => {
+  const aaa = (o: { fail?: Error; state?: () => unknown[]; pages?: boolean; at?: () => string } = {}) => {
     let next = 4121;
     const answer = (type: string, id: string, payload: Record<string, unknown>) => {
-      const m = { kind: "g9-studio/1", type, requestId: id, siteId: "g9-promo", from: "aaa", at: LATER, ...payload };
+      const m = { kind: "g9-studio/1", type, requestId: id, siteId: "g9-promo", from: "aaa", at: o.at?.() ?? LATER, ...payload };
       const parsed = parseCrmInbound({ content: Buffer.from(JSON.stringify(m)), fields: { routingKey: type }, properties: { correlationId: id, appId: "aaa", contentType: "application/json", type } });
       if (!parsed.ok) throw new Error(`stand-in answer refused: ${parsed.why}`);
       setTimeout(() => void flow.handle(parsed).catch((e: unknown) => errors.push(e)), 20);
@@ -1616,7 +1615,8 @@ describe("MARK_SET · MARK_CLEAR · MARK_LIST and state/marks.json - AAA inquiry
   it("end to end: MARK_SET finds each VIS's lot (the inquiry's newest search first, else the newest stored lot), marks the found ones and says what it left out; marks.json shows the cars, their events (a hammer price for the owner) and requests; MARK_LIST and MARK_CLEAR follow the collector's answers - never a lot key in a state file", async () => {
     await inquiry();
     let state: unknown[] = [];
-    const studio = aaa({ state: () => state });
+    let answerAt = LATER;
+    const studio = aaa({ state: () => state, at: () => answerAt });
     const r = await ask(MARK(), { studio });
     expect(r).toMatchObject({ ok: true });
     expect(gcs.json(`requests/${r.id}.done.json`)).toMatchObject({ ok: true, result: "AAA 추적 요청 4대 · 뺀 차량 1대 — 검색 결과에서 찾지 못한 차량 1대 (VIS ZZ999999)" });
@@ -1691,7 +1691,7 @@ describe("MARK_SET · MARK_CLEAR · MARK_LIST and state/marks.json - AAA inquiry
     expect(marksFile().inquiries[0]!.requests).toHaveLength(2);
     expect(marksFile().inquiries[0]!.cars.find((x) => x.vis === "AB123456")).toMatchObject({ active: false, until: "2026-11-07T00:00:00.000Z", ended: "expired" });
 
-    // MARK_CLEAR: every car the collector tracks for the inquiry ends; again - nothing left to end
+    // MARK_CLEAR: every car the collector tracks for the inquiry ends
     const c = await ask({ kind: "MARK_CLEAR", customer_id: C, inquiry_id: INQ }, { studio });
     expect(c).toMatchObject({ ok: true });
     expect(published.at(-1)).toEqual({ type: "mark.clear", id: sha(`crm-mark-clear:${c.id}`), body: { kind: "g9-studio/1", type: "mark.clear", requestId: sha(`crm-mark-clear:${c.id}`), siteId: "g9-promo", from: "crm", at: NOW.toISOString(), inquiryId: INQ } });
@@ -1700,9 +1700,19 @@ describe("MARK_SET · MARK_CLEAR · MARK_LIST and state/marks.json - AAA inquiry
     const after = marksFile().inquiries[0]!;
     expect(after.active).toBe(1);
     expect(after.cars.filter((x) => x.ended === "cleared").map((x) => x.vis)).toEqual(["GL123456", "MX123456", "KL123456"]);
-    // the car of its own (events only) is the collector's to end: an EXPIRED event ends it
+    // the car of its own (events only): the collector sends nothing for a mark a clear ended, so a clear it did after
+    // the car's newest event ends it (as an EXPIRED does) - this one's event is newer than that clear's answer
     expect(after.cars[0]).toMatchObject({ vis: "PA000001", active: true });
-    expect(await ask({ kind: "MARK_CLEAR", customer_id: C, inquiry_id: INQ }, { studio })).toMatchObject({ ok: false, error: MARK_NOTHING_OPEN });
+    // [추적 끝] again: it always goes (the CRM's view can be behind the collector's); answered after the event, it ends it
+    answerAt = "2026-10-24T06:00:00Z";
+    const c2 = await ask({ kind: "MARK_CLEAR", customer_id: C, inquiry_id: INQ }, { studio });
+    expect(c2).toMatchObject({ ok: true });
+    expect(published.at(-1)).toMatchObject({ type: "mark.clear", id: sha(`crm-mark-clear:${c2.id}`), body: { inquiryId: INQ } });
+    await settle();
+    await pass({ studio });
+    const ended = marksFile().inquiries[0]!;
+    expect(ended.active).toBe(0);
+    expect(ended.cars.find((x) => x.vis === "PA000001")).toMatchObject({ active: false, until: "2026-10-24T06:00:00.000Z", ended: "cleared" });
     expect(errors).toEqual([]);
     // no lot key in any state file (nor a done file); VIS and the inquiry's ids only
     for (const [name, o] of gcs.objects) {
@@ -1711,7 +1721,44 @@ describe("MARK_SET · MARK_CLEAR · MARK_LIST and state/marks.json - AAA inquiry
     }
   });
 
-  it("refusals in order: no /studio flow or sending off (marks.json says why), the inquiry unknown, another customer's, no VIS found (the first five named), none of the lots the collector takes, the publish refused (the request kept for the studio service, marks.json shows it unsent); MARK_CLEAR with nothing tracked; the request's shape checked first", async () => {
+  it("marks.json: a car marked again after a clear (a new mark at the collector) - the old mark's events are a car of their own that the clear ended, the new mark is the tracked car; an inquiry with only a request the CRM never sent is listed with why (no lots, its own bad-ref - not the collector's)", async () => {
+    await inquiry();
+    const repo = new MarkRepository(db);
+    const t = (h: number) => new Date(Date.parse("2026-10-20T00:00:00Z") + h * 3_600_000).toISOString();
+    const ok = { inquiryId: INQ, customerRef: C, country: null, cleared: null, error: null };
+    const make = async (id: string, kind: "set" | "clear", at: string) => {
+      await repo.createRequest({ request_id: id, kind, source: "screen", screen_request: null, dispatch_id: null, inquiry_id: INQ, customer_id: C, country: null, vehicles: kind === "set" ? [{ lot_key: KAB, vis: "AB123456" }] : [], requested_by: BY, at });
+      await repo.markSent(id, at);
+    };
+    const event = (markId: number, at: string) =>
+      repo.addEvents({ inquiryId: INQ, customerRef: C, events: [{ kind: "PRICE_CHANGE", at, lotKey: KAB, vis: "AB123456", markId, lot: null, history: null, price: { old_manwon: 3100, new_manwon: 3000 }, result: null, other: null, expired: null }] }, sha(`ev-${markId}`), at);
+    await make(sha("set-1"), "set", t(0));
+    await repo.answerResult(sha("set-1"), { ...ok, vehicles: [{ lotKey: KAB, status: "marked", markId: 4121, vis: "AB123456" }] }, t(0), t(0));
+    await event(4121, t(1));
+    await make(sha("clear-1"), "clear", t(2));
+    await repo.answerResult(sha("clear-1"), { ...ok, vehicles: [], cleared: 1 }, t(2), t(2));
+    await make(sha("set-2"), "set", t(3));
+    await repo.answerResult(sha("set-2"), { ...ok, vehicles: [{ lotKey: KAB, status: "marked", markId: 4200, vis: "AB123456" }] }, t(3), t(3));
+    await event(4200, t(4));
+    const q = (await buildMarks(db, new Date(t(5)), { available: true })).inquiries.find((x) => x.inquiry_id === INQ)!;
+    expect(q.active).toBe(1);
+    expect(q.cars.map((c) => [c.vis, c.active, c.ended, c.until, c.events.map((e) => e.at)])).toEqual([
+      ["AB123456", true, null, null, [t(4)]],
+      ["AB123456", false, "cleared", t(2), [t(1)]],
+    ]);
+    // a proposal the CRM did not send: no lots the collector takes, or its own ids not of the contract's shape
+    const Q2 = "Q-20261017030000-b2c3d4";
+    const Q3 = "Q-20261017040000-c3d4e5";
+    for (const [inquiryId, error] of [[Q2, "no-lots"], [Q3, "bad-ref"]] as const) {
+      await repo.createRequest({ request_id: sha(`dispatch-${error}`), kind: "set", source: "dispatch", screen_request: null, dispatch_id: `D-${error}`, inquiry_id: inquiryId, customer_id: C, country: null, vehicles: [], requested_by: "dispatch-approval", at: t(1), error });
+    }
+    const all = await buildMarks(db, new Date(t(5)), { available: true });
+    expect(all.inquiries.find((x) => x.inquiry_id === Q2)).toMatchObject({ active: 0, cars: [], requests: [{ kind: "set", source: "dispatch", dispatch_id: "D-no-lots", sent: false, error: MARK_NO_LOTS }] });
+    expect(all.inquiries.find((x) => x.inquiry_id === Q3)!.requests[0]!.error).toBe(MARK_BAD_REF_OWN);
+    expect(markRequestError({ sent_at: t(1), send_error: null, error: "bad-ref" })).toBe("수집기가 요청 모양을 받지 않았습니다 (bad-ref)");
+  });
+
+  it("refusals in order: no /studio flow or sending off (marks.json says why), the inquiry unknown, another customer's, no VIS found (the first five named), none of the lots the collector takes, the publish refused (the request kept for the studio service, marks.json shows it unsent); the request's shape checked first", async () => {
     await inquiry();
     expect(await ask(MARK(), { studio: null })).toMatchObject({ ok: false, error: MARKS_OFF_TEXT });
     expect(marksFile()).toMatchObject({ available: false, off: MARKS_OFF_TEXT, inquiries: [] });
@@ -1730,7 +1777,6 @@ describe("MARK_SET · MARK_CLEAR · MARK_LIST and state/marks.json - AAA inquiry
     await crm().upsertLot({ vehicle_id: "dashboard|R1|V|1|2", lot_key: "dashboard|R1|V|1|2", make: "kia", model: "k5", year: 2020, mileage_km: 1, price: 1, auction_result: "upcoming", auction_house: "K Car", lot_no: "1", auction_date: "2026-10-20", vis: "PA000002" });
     expect(await ask(MARK({ vis: ["PA000002"] }), { studio })).toMatchObject({ ok: false, error: MARK_NO_LOTS });
     expect(published).toEqual([]);
-    expect(await ask({ kind: "MARK_CLEAR", customer_id: C, inquiry_id: INQ }, { studio })).toMatchObject({ ok: false, error: MARK_NOTHING_OPEN });
     // the MQ VM refuses the publish: refused with its reason; the request and its cars are kept (the studio service sends it again)
     const refusing = aaa({ fail: new MqError("ACCESS_REFUSED", `${MQ_VM_OLD_0125} (mark.set 쓰기 권한 없음)`) });
     const r = await ask(MARK({ vis: ["AB123456", "PA000002"] }), { studio: refusing });
@@ -1744,8 +1790,6 @@ describe("MARK_SET · MARK_CLEAR · MARK_LIST and state/marks.json - AAA inquiry
         cars: [{ vis: "AB123456", house: "K Car", status: "requested", active: false, source: "screen", since: null, until: null, ended: null, events: [] }],
       },
     ]);
-    // ... and the screen's MARK_CLEAR of it now has a car waiting to end
-    expect(await new MarkRepository(db).hasOpen(INQ)).toBe(true);
     // the shape: the customer, the inquiry (the CRM's id as the collector takes it), 1-200 VIS for MARK_SET
     const check = (o: Record<string, unknown>) => checkRequest({ schema_version: 1, id: "req-0125-0001", actor: APPROVER, ...o }, "req-0125-0001", [APPROVER]);
     expect(check({ kind: "MARK_SET", customer_id: ` ${C} `, inquiry_id: ` ${INQ} `, vis: [" ab123456 ", "MX123456"], note: "x" })).toEqual({

@@ -154,6 +154,14 @@ const toEvent = (r: RawEvent): TrackEventRow => ({ ...r, id: Number(r.id), mark_
  * clear, the collector would mark the cars again.
  */
 const NOT_CLEARED_SINCE = `NOT (r.kind = 'set' AND EXISTS (SELECT 1 FROM crm_mark_requests c WHERE c.inquiry_id = r.inquiry_id AND c.kind = 'clear' AND c.created_at > r.created_at))`;
+/**
+ * A clear never goes after a newer set of its inquiry went: mark.clear {inquiryId} ends every mark of the inquiry, the
+ * newer set's too (MarkFlow sends a set's older unsent clears before it, so this is only a clear that failed while the
+ * set went, or one whose answer never came).
+ */
+const NOT_SET_SINCE = `NOT (r.kind = 'clear' AND EXISTS (SELECT 1 FROM crm_mark_requests s WHERE s.inquiry_id = r.inquiry_id AND s.kind = 'set' AND s.created_at > r.created_at AND s.sent_at IS NOT NULL))`;
+/** A collector status that changed nothing at the collector: an active car keeps its row as it is. */
+const NOTHING_DONE = ["not_marked", "unknown_lot", "no_identity"];
 
 export class MarkRepository {
   constructor(readonly db: Db) {}
@@ -222,25 +230,27 @@ export class MarkRepository {
     await this.db.query("UPDATE crm_mark_requests SET send_error = left($2, 200) WHERE request_id = $1", [requestId, error]);
   }
 
-  /** The request went once more (no answer for 30 minutes). */
+  /** The request went again (no answer, or an internal one): the time of the latest. */
   async markResent(requestId: string, at: string): Promise<void> {
-    await this.db.query("UPDATE crm_mark_requests SET resent_at = coalesce(resent_at, $2) WHERE request_id = $1", [requestId, at]);
+    await this.db.query("UPDATE crm_mark_requests SET resent_at = $2 WHERE request_id = $1", [requestId, at]);
   }
 
   /**
    * mark.result of a set or a clear, under a row lock. The first answer is applied: a set's cars by their lot (only
    * the lots the request sent) - marked · already: active, the collector's mark id, since kept or the answer's time;
-   * unmarked: ended at the answer's time; not_marked · unknown_lot · no_identity: not active - and, after an error answer,
-   * the request's cars still requested are refused; a clear's answer ends every active car of the inquiry (and every
-   * car asked for before the clear that never got an answer) at the answer's time. A later answer is a duplicate (the
-   * stored answer replaced when its time is newer); an answer of no request (or of a list) is unknown.
+   * unmarked: ended at the answer's time; not_marked · unknown_lot · no_identity: not active (an active car stays as it
+   * is - the collector changed nothing) - and, after an error answer, the request's cars still requested are refused; a
+   * clear's answer ends every active car of the inquiry (and every car asked for before the clear that never got an
+   * answer) at the answer's time. A later answer is a duplicate (the stored answer replaced when its time is newer) -
+   * unless the one applied was internal: the collector keeps no such answer and does the request again when it is sent
+   * again, so its answer is applied. An answer of no request (or of a list) is unknown.
    */
   async answerResult(requestId: string, result: MarkResult, at: string, receivedAt: string): Promise<{ outcome: MarkAnswerOutcome; kind: MarkRequestKind | null }> {
     return this.db.transaction(async (tx) => {
       const { rows } = await tx.query<RawRequest>(`SELECT ${REQUEST_COLUMNS} FROM crm_mark_requests WHERE request_id = $1 FOR UPDATE`, [requestId]);
       const row = rows[0] ? toRequest(rows[0]) : null;
       if (!row || row.kind === "list") return { outcome: "unknown", kind: row?.kind ?? null };
-      if (row.answered_at) {
+      if (row.answered_at && (row.error !== "internal" || (row.answer && Date.parse(at) <= Date.parse(row.answer.at)))) {
         if (!row.answer || Date.parse(at) > Date.parse(row.answer.at)) await tx.query("UPDATE crm_mark_requests SET answer = $2::jsonb WHERE request_id = $1", [requestId, JSON.stringify({ at, ...result })]);
         return { outcome: "duplicate", kind: row.kind };
       }
@@ -255,8 +265,8 @@ export class MarkRepository {
                     until = CASE WHEN $4 THEN NULL WHEN $3 = 'unmarked' THEN $7::timestamptz ELSE until END,
                     ended = CASE WHEN $4 THEN NULL WHEN $3 = 'unmarked' THEN 'unmarked' ELSE ended END,
                     updated_at = $8
-              WHERE inquiry_id = $1 AND lot_key = $2`,
-            [row.inquiry_id, v.lotKey, v.status, on, v.markId, v.vis, at, receivedAt],
+              WHERE inquiry_id = $1 AND lot_key = $2 AND NOT (active AND $3 = ANY($9::text[]))`,
+            [row.inquiry_id, v.lotKey, v.status, on, v.markId, v.vis, at, receivedAt, NOTHING_DONE],
           );
         }
         // the collector refused the request (bad-ref) or failed (internal): its cars still waiting are refused
@@ -322,7 +332,7 @@ export class MarkRepository {
   }
 
   /**
-   * track.event: each event stored once (a repeat - the same inquiry, mark, kind, time and lot - is dropped), for any
+   * track.event: each event stored once (a repeat - the same inquiry, mark, kind, time, lot and content - is dropped), for any
    * inquiry (one the CRM does not hold too); EXPIRED ends the inquiry's active car of that mark. Returns how many
    * events were new and how many cars ended.
    */
@@ -347,33 +357,46 @@ export class MarkRepository {
     return { added, expired };
   }
 
-  /** The inquiry has a car active or waiting for the collector's answer (MARK_CLEAR has something to end). */
-  async hasOpen(inquiryId: string): Promise<boolean> {
-    const { rows } = await this.db.query("SELECT 1 FROM crm_marks WHERE inquiry_id = $1 AND (active OR (status = 'requested' AND ended IS NULL)) LIMIT 1", [inquiryId]);
-    return rows.length > 0;
-  }
-
   /**
    * Requests the broker has not confirmed, made before `before`, oldest first - not a row that cannot be sent (an
-   * error of the CRM's own, a set without cars) nor a set its inquiry was cleared after.
+   * error of the CRM's own, a set without cars), a set its inquiry was cleared after, nor a clear after a newer set went.
    */
   async unsent(before: string, limit = 20): Promise<MarkRequestRow[]> {
     const { rows } = await this.db.query<RawRequest>(
       `SELECT ${REQUEST_COLUMNS} FROM crm_mark_requests r
-        WHERE r.sent_at IS NULL AND r.error IS NULL AND r.created_at < $1 AND (r.kind <> 'set' OR jsonb_array_length(r.vehicles) > 0) AND ${NOT_CLEARED_SINCE}
+        WHERE r.sent_at IS NULL AND r.error IS NULL AND r.created_at < $1 AND (r.kind <> 'set' OR jsonb_array_length(r.vehicles) > 0) AND ${NOT_CLEARED_SINCE} AND ${NOT_SET_SINCE}
         ORDER BY r.created_at, r.request_id LIMIT $2`,
       [before, limit],
     );
     return rows.map(toRequest);
   }
 
-  /** Requests the broker confirmed before `sentBefore` with no answer and not sent again yet (and not cleared since). */
-  async unanswered(sentBefore: string, limit = 20): Promise<MarkRequestRow[]> {
+  /** The inquiry's clears not confirmed by the broker, made before `before`, oldest first (a set sends them first). */
+  async unsentClears(inquiryId: string, before: string): Promise<MarkRequestRow[]> {
     const { rows } = await this.db.query<RawRequest>(
       `SELECT ${REQUEST_COLUMNS} FROM crm_mark_requests r
-        WHERE r.sent_at IS NOT NULL AND r.sent_at < $1 AND r.answered_at IS NULL AND r.resent_at IS NULL AND ${NOT_CLEARED_SINCE}
-        ORDER BY r.sent_at, r.request_id LIMIT $2`,
-      [sentBefore, limit],
+        WHERE r.inquiry_id = $1 AND r.kind = 'clear' AND r.sent_at IS NULL AND r.error IS NULL AND r.created_at < $2
+        ORDER BY r.created_at, r.request_id`,
+      [inquiryId, before],
+    );
+    return rows.map(toRequest);
+  }
+
+  /**
+   * Requests to send again, oldest first: confirmed by the broker with no answer - or a set or a clear the collector
+   * answered internal (it keeps no such answer, so the same request id is done again) - not sent again yet and quiet
+   * since `firstBefore` (the answer, else the send); or a set or a clear sent again before `againBefore` and made after
+   * `since` (a collector installed late answers then). Never a set its inquiry was cleared after, nor a clear after a
+   * newer set went.
+   */
+  async unanswered(firstBefore: string, againBefore: string, since: string, limit = 20): Promise<MarkRequestRow[]> {
+    const { rows } = await this.db.query<RawRequest>(
+      `SELECT ${REQUEST_COLUMNS} FROM crm_mark_requests r
+        WHERE r.sent_at IS NOT NULL AND (r.answered_at IS NULL OR (r.error = 'internal' AND r.kind <> 'list'))
+          AND ((r.resent_at IS NULL AND coalesce(r.answered_at, r.sent_at) < $1) OR (r.kind <> 'list' AND r.resent_at < $2 AND r.created_at > $3))
+          AND ${NOT_CLEARED_SINCE} AND ${NOT_SET_SINCE}
+        ORDER BY r.created_at, r.request_id LIMIT $4`,
+      [firstBefore, againBefore, since, limit],
     );
     return rows.map(toRequest);
   }
@@ -455,21 +478,33 @@ export class MarkRepository {
   }
 
   /**
-   * Inquiries with cars or events, by their newest activity (a car's change, an event, a request) at or after `since`,
-   * newest first (marks.json).
+   * Inquiries with cars, events or requests (one the CRM never sent - no lots - too), by their newest activity (a car's
+   * change, an event, a request) at or after `since`, newest first (marks.json).
    */
   async recentInquiries(since: string, limit: number): Promise<MarkInquiryActivity[]> {
     const { rows } = await this.db.query<{ inquiry_id: string; customer_id: string; at: Ts }>(
-      `WITH m AS (SELECT inquiry_id, min(customer_id) AS customer_id, max(updated_at) AS at FROM crm_marks GROUP BY inquiry_id),
-            e AS (SELECT inquiry_id, min(customer_id) AS customer_id, max(at) AS at FROM crm_track_events GROUP BY inquiry_id),
-            r AS (SELECT inquiry_id, max(created_at) AS at FROM crm_mark_requests GROUP BY inquiry_id),
-            i AS (SELECT coalesce(m.inquiry_id, e.inquiry_id) AS inquiry_id, coalesce(m.customer_id, e.customer_id) AS customer_id, greatest(m.at, e.at) AS at
-                    FROM m FULL JOIN e ON e.inquiry_id = m.inquiry_id)
-       SELECT i.inquiry_id, i.customer_id, greatest(i.at, r.at) AS at FROM i LEFT JOIN r ON r.inquiry_id = i.inquiry_id
-        WHERE greatest(i.at, r.at) >= $1 ORDER BY greatest(i.at, r.at) DESC, i.inquiry_id LIMIT $2`,
+      `WITH u AS (SELECT inquiry_id, customer_id, updated_at AS at FROM crm_marks
+                  UNION ALL SELECT inquiry_id, customer_id, at FROM crm_track_events
+                  UNION ALL SELECT inquiry_id, customer_id, created_at AS at FROM crm_mark_requests)
+       SELECT inquiry_id, min(customer_id) AS customer_id, max(at) AS at FROM u GROUP BY inquiry_id
+        HAVING max(at) >= $1 ORDER BY max(at) DESC, inquiry_id LIMIT $2`,
       [since, limit],
     );
     return rows.map((r) => ({ inquiry_id: r.inquiry_id, customer_id: r.customer_id, at: iso(r.at)! }));
+  }
+
+  /**
+   * The time of each inquiry's newest clear the collector did (answered without an error) - the collector's own time of
+   * the answer: marks.json ends the cars of events no car row holds whose newest event is older.
+   */
+  async lastClears(inquiryIds: readonly string[]): Promise<Map<string, string>> {
+    if (!inquiryIds.length) return new Map();
+    const { rows } = await this.db.query<{ inquiry_id: string; at: Ts }>(
+      `SELECT inquiry_id, max(coalesce((answer->>'at')::timestamptz, answered_at)) AS at FROM crm_mark_requests
+        WHERE inquiry_id = ANY($1::text[]) AND kind = 'clear' AND answered_at IS NOT NULL AND error IS NULL GROUP BY inquiry_id`,
+      [[...inquiryIds]],
+    );
+    return new Map(rows.map((r) => [r.inquiry_id, iso(r.at)!]));
   }
 
   /** The car rows of these inquiries, active first, then the newest asked for. */

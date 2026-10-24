@@ -505,6 +505,27 @@ describe.skipIf(!!why)(`X2 → X3 on a real RabbitMQ${why ? ` (skipped: ${why})`
         expect(readySent.has(cliId)).toBe(true);
         expect(await main(["--pglite", join(dbDir, "db"), "studio", "events", "--once"], cliEnv)).toBe(0);
         expect(out2.at(-1)).toMatch(/^studio mq=connected received=3 invalid=0 handler_errors=0 published=0 resent=0 resend_errors=0 requested=0 ready=1 /);
+        // kit 0.12.5: CRM_STUDIO_ENABLED=0 reaches the studio service too - it only receives (a mark request waiting stays
+        // unsent); without it the pass sends it
+        const listId = "c".repeat(32);
+        const markDb = async <T>(fn: (d: Db) => Promise<T>): Promise<T> => {
+          const d = await openPglite(join(dbDir, "db"));
+          try {
+            return await fn(d);
+          } finally {
+            await d.close();
+          }
+        };
+        await markDb((d) =>
+          d.query("INSERT INTO crm_mark_requests (request_id, kind, source, inquiry_id, customer_id, requested_by, created_at) VALUES ($1, 'list', 'screen', 'Q-live-0001', 'CTG-live1', 'live-cli', now() - interval '5 minutes')", [listId]),
+        );
+        const sentAt = () => markDb(async (d) => (await d.query<{ sent_at: Date | null }>("SELECT sent_at FROM crm_mark_requests WHERE request_id = $1", [listId])).rows[0]!.sent_at);
+        expect(await main(["--pglite", join(dbDir, "db"), "studio", "events", "--once"], { ...cliEnv, CRM_STUDIO_ENABLED: "0" })).toBe(0);
+        expect(out2.at(-1)).toMatch(/ published=0 /);
+        expect(await sentAt()).toBeNull();
+        expect(await main(["--pglite", join(dbDir, "db"), "studio", "events", "--once"], cliEnv)).toBe(0);
+        expect(out2.at(-1)).toMatch(/ published=1 /);
+        expect(await sentAt()).not.toBeNull();
         expect(out2.join("\n")).not.toContain(exportOf("crm").password);
       } finally {
         console.log = log;

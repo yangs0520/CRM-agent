@@ -848,6 +848,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
   var THUMB_NONE = '썸네일 없음 — 수집기에 이 차의 출품 사진이 없습니다';
   // review E6: photos of older lots only - nothing of the newest lot to take whole; kit 0.12.5: an older round's photos can be picked
   var THUMB_OLD_ONLY = '최근 출품 사진 없음 — 이전 회차 사진을 고를 수 있습니다';
+  var THUMB_OLD_GONE = '최근 출품 사진 없음 — 이전 회차 사진은 보관 기간이 지나 고를 수 없습니다';
   var THUMB_TILE = { queued: '받는 중', expired: '만료', pending: '준비 중', missing: '없음', failed: '실패', cap: '한도 넘음' };
   // review F5: a lot X5 could not list (photos null in the job's file) - its count is not known, not 0
   var THUMB_LOT_UNKNOWN = '장수 모름';
@@ -908,6 +909,9 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
   var MARK_CHIP = { active: ['추적 중', 'ok'], requested: ['추적 요청 중', 'warn'], expired: ['추적 끝 — 14일 재출품 없음', ''], cleared: ['추적 끝', ''],
     unmarked: ['추적 해제', ''], unknown_lot: ['수집기에 없는 출품', 'bad'], no_identity: ['식별 불가 — VIN · 차량번호 없음', 'bad'], refused: ['거절됨', 'bad'] };
   var MARK_NONE = '추적할 차량을 고르세요 — VIS 가 있는 차만';
+  // hits of a search the VM did not store (a live MQ or norm/ dry run - they carry a rank): the VM finds a car's lot only
+  // in the inquiry's stored search, so only those get a tick
+  var MARK_LIVE = '추적은 저장된 검색 결과에서만 — 이 결과는 미리 보기입니다 (문의가 검색되면 그 결과로)';
   var MARK_TEST = '문의 시험은 추적할 수 없습니다';
   // marks.json available false without the VM's own words (off)
   var MARK_OFF = 'AAA 추적 요청을 보낼 수 없습니다 — 이 VM 에 MQ(/studio) 접속 정보가 없습니다 (VM 에서 sudo g9crm status 의 [STUDIO] 줄 확인)';
@@ -3420,16 +3424,19 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
     if (!id || !cid) return null;
     return { test: false, id: id, customer: cid, key: 'q:' + id, q: markInq(id), boxes: [] };
   }
+  /* a hit that can be ticked: a VIS, of the stored search (no rank) */
+  function markable(x) { return !!x && typeof x === 'object' && VIS_RE.test(str(x.vis)) && x.rank == null; }
   /* the VIS ticked of an inquiry, in the order of its hits (a VIS no longer among them is not sent) */
   function markTicked(mk, hits) {
     var p = arr(UI.markPick[mk.id]), out = [];
-    hits.forEach(function (x) { var v = x && typeof x === 'object' ? str(x.vis) : ''; if (VIS_RE.test(v) && p.indexOf(v) >= 0 && out.indexOf(v) < 0) out.push(v); });
+    hits.forEach(function (x) { var v = markable(x) ? str(x.vis) : ''; if (v && p.indexOf(v) >= 0 && out.indexOf(v) < 0) out.push(v); });
     return out;
   }
-  /* a hit's tick (with a VIS) and its car's chip from marks.json */
+  /* a hit's tick (with a VIS, of the stored search) and its car's chip from marks.json */
   function markCell(x, mk, paint) {
     var vis = VIS_RE.test(str(x.vis)) ? str(x.vis) : '', car = vis ? markCarOf(mk.q, vis) : null;
     if (!vis) return h('td', { class: 'mk', text: '—' });
+    if (!markable(x)) return h('td', { class: 'mk', title: MARK_LIVE }, [car ? markChip(car) : '—']);
     var box = h('input', { type: 'checkbox', 'data-mark-vis': vis, 'aria-label': 'AAA 추적 — VIS ' + vis, checked: arr(UI.markPick[mk.id]).indexOf(vis) >= 0,
       onchange: function (ev) {
         var p = arr(UI.markPick[mk.id]).filter(function (v) { return v !== vis; });
@@ -3449,7 +3456,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
     var off = marksWhy(), start = h('button', { type: 'button', class: 'btn small primary', 'data-act': 'mark-set' });
     var why = h('div', { class: 'mark-why', 'data-mark-why': '' });
     function paint() {
-      var t = mk.test ? [] : markTicked(mk, hits), no = mk.test ? MARK_TEST : off || (t.length ? '' : MARK_NONE);
+      var t = mk.test ? [] : markTicked(mk, hits), no = mk.test ? MARK_TEST : off || (t.length ? '' : hits.some(markable) ? MARK_NONE : MARK_LIVE);
       start.textContent = 'AAA 추적 시작 (' + t.length + '대)';
       start.disabled = !!no || (!mk.test && busy(mk.key));
       if (no) start.setAttribute('title', no); else start.removeAttribute('title');
@@ -4410,7 +4417,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
    * why a car in a job shows no photo of its newest lot (출품 1 - review E6): past its keeping - the whole lot or how many of
    * it - said only where [원본 받기] is offered (once pressed, the car's save line says how it goes); still pending at the
    * collector · failed · over the job's limit (review F1b) · not there; only older lots (their photos can be picked - kit
-   * 0.12.5); none at all
+   * 0.12.5 - when some are there or coming; else why not); none at all
    */
   function thumbWhy(st, b) {
     var f = b.job.file, v = b.v;
@@ -4424,9 +4431,16 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
       if (gone < s.length) return '보관 기간이 지난 사진 ' + gone + '장 — [원본 받기]로 받을 수 있습니다';
       return s.every(function (x) { return x === 'missing'; }) ? PHOTO_MISSING : THUMB_EXPIRED;
     }
-    if (!s.length) return f.state === 'done' ? THUMB_OLD_ONLY : '';
-    if (s.indexOf('ok') >= 0 || s.indexOf('queued') >= 0) return '';
-    var why = s.indexOf('pending') >= 0 ? THUMB_PENDING : s.indexOf('failed') >= 0 ? THUMB_FAILED : s.indexOf('cap') >= 0 ? THUMB_CAP : '';
+    var why;
+    if (!s.length) {
+      if (f.state !== 'done') return '';
+      var o = arr(v.photos).filter(function (x) { return x && typeof x === 'object' && x.lot_no !== 1; }).map(function (x) { return str(x.state); });
+      if (o.indexOf('ok') >= 0 || o.indexOf('queued') >= 0) return THUMB_OLD_ONLY;
+      why = o.indexOf('pending') >= 0 ? THUMB_PENDING : o.indexOf('failed') >= 0 ? THUMB_FAILED : o.indexOf('cap') >= 0 ? THUMB_CAP : THUMB_OLD_GONE;
+    } else {
+      if (s.indexOf('ok') >= 0 || s.indexOf('queued') >= 0) return '';
+      why = s.indexOf('pending') >= 0 ? THUMB_PENDING : s.indexOf('failed') >= 0 ? THUMB_FAILED : s.indexOf('cap') >= 0 ? THUMB_CAP : '';
+    }
     // while the VM still holds the job its button only opens the car: asking again comes once the job ended (review G1)
     return heldJob(b.job) ? why.replace(/ — (잠시 뒤 )?닫고 /, ' — 이 작업이 끝난 뒤 닫고 ') : why;
   }

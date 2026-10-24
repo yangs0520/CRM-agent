@@ -18,11 +18,11 @@
 | 반영 | 내용 |
 | --- | --- |
 | 자동 마킹 | 고객 문의에서 나온 **차량 제시가 승인되면** 그 차들을 수집기에 마킹(MQ `/studio` `mark.set` — 고객 id · 문의 id 만, 이름 · 연락처 없음). 이 키트 설치 뒤 승인한 것부터 · 문의한 고객 본인에게 간 제시만 |
-| 직접 마킹 | 문의·검색 탭에서 문의를 펼치면 검색 결과(VIS 가 있는 차)마다 체크 → **[AAA 추적 시작 (n대)]**. 차마다 '추적 중' · '추적 요청 중' · '추적 끝 — 14일 재출품 없음' · '추적 끝' · '추적 해제' · '수집기에 없는 출품' · '식별 불가' · '거절됨' |
-| 추적 소식 | 수집기가 1분마다 보내는 `track.event` — 재출품(다른 경매장 · 다음 회차도) · 시작가 변경 · 결과(낙찰가 — **내부 확인용, 고객에게 보내지 않음**) · 다른 경매장 동시 출품 · 14일 재출품 없음(자동 끝) → 고객 칸 **'AAA 추적'** 에 차마다 최근 10건 |
-| 추적 끝 | 그 고객의 거래가 모두 끝나면(완료 · 취소, 진행 중인 거래 없음) 그 전에 마킹한 문의를 자동으로 끝냄(`mark.clear`) · 문의 · 고객 칸의 **[추적 끝]** 단추 · 수집기는 재출품 없이 14일이면 스스로 끝냄. **[추적 새로 고침]** = `mark.list` |
-| 이전 회차 사진 | [사진 페이지 요청]의 썸네일에서 **이전 회차(출품 2~)** 사진도 고를 수 있음(차당 한 출품) — 수집기 v7.12.20 부터 페이지가 그 고름의 출품 폴더를 씀. [원본 받기]는 최근 출품 그대로 |
-| DB · 서비스 | 마이그레이션 `018_marks`(`crm_mark_requests` · `crm_marks` · `crm_track_events`). `g9-crm-studio` 가 마킹을 보내고 답 · 소식을 받음(못 보낸 것은 1분 뒤, 답이 없으면 30분 뒤 한 번 더). 상태 파일 `state/marks.json`(출품 키 없음). **MQ VM 도 바뀜**(`mark.*` · `track.event` 바인딩과 권한 — bootstrap 이 맞춤) |
+| 직접 마킹 | 문의·검색 탭에서 문의를 펼치면 저장된 검색 결과(VIS 가 있는 차)마다 체크 → **[AAA 추적 시작 (n대)]**(아직 검색되지 않은 문의의 미리 보기 결과는 체크 없음 — VM 이 출품을 저장된 검색에서 찾음). 차마다 '추적 중' · '추적 요청 중' · '추적 끝 — 14일 재출품 없음' · '추적 끝' · '추적 해제' · '수집기에 없는 출품' · '식별 불가' · '거절됨' |
+| 추적 소식 | 수집기가 1분마다 보내는 `track.event` — 재출품(다른 경매장 · 다음 회차도) · 시작가 변경 · 결과(낙찰가 — **내부 확인용, 고객에게 보내지 않음**) · 다른 경매장 동시 출품 · 14일 재출품 없음(자동 끝) → 대화 탭 **고객 정보의 'AAA 추적'** 에 차마다 최근 10건 |
+| 추적 끝 | 그 고객의 거래가 모두 끝나면(완료 · 취소, 진행 중인 거래 없음) 그 전에 마킹한 문의를 자동으로 끝냄(`mark.clear`) · 문의·검색과 고객 정보의 **[추적 끝]** 단추(늘 보냄 — 수집기가 추적 중인 것을 끝냄) · 수집기는 재출품 없이 14일이면 스스로 끝냄. 문의·검색의 **[추적 새로 고침]** = `mark.list` |
+| 이전 회차 사진 | [사진 페이지 요청]의 썸네일에서 **이전 회차(출품 2~)** 사진도 고를 수 있음(차당 한 출품) — 수집기 v7.12.20 부터 페이지가 그 고름의 출품 폴더를 씀. 이전 회차 사진도 보관 기간이 지났으면 '고를 수 없습니다'. [원본 받기]는 최근 출품 그대로 |
+| DB · 서비스 | 마이그레이션 `018_marks`(`crm_mark_requests` · `crm_marks` · `crm_track_events`). 화면 요청은 `g9-crm-sync` 가 바로 보내고, `g9-crm-studio` 가 30초마다 승인된 차량 제시의 자동 마킹 · 거래가 끝난 고객의 추적 끝 · 다시 보내기(못 보낸 것은 1분 뒤, 답이 없거나 수집기 처리 오류면 30분 뒤, 그 뒤 6시간마다 2일까지)와 답 · 소식 받기. 추적 끝이 나중의 추적 시작을 지우지 않게 차례를 지킴. MQ VM 이 거절하면(옛 판) 10분 쉬었다 다시. 상태 파일 `state/marks.json`(출품 키 없음). **MQ VM 도 바뀜**(`mark.*` · `track.event` 바인딩과 권한 — bootstrap 이 맞춤) |
 | Apps Script | `Code.gs`(`GS_VERSION = 'crm-0.12.5'` · 요청 종류 `MARK_SET` · `MARK_CLEAR` · `MARK_LIST` · 상태 파일 `marks.json`) · `Index.html` 다시 붙여넣기 |
 
 **설치 순서** (수집기 → CRM): ① 수집기 VM 에 수집기 키트 **v7.12.21**(`g9-cloud-kit-v7.12.21.tgz` — 그 세션의 안내대로, 끝에 `v7.12.21 encoder-ok`) ② 이 키트(아래 — MQ VM 바인딩도 이때) ③ Apps Script. 수집기가 v7.12.20 이하면 마킹은 보내지지만 답이 없어 화면에 '수집기 답이 없습니다 — 수집기 v7.12.21 이상인지 확인하세요'(옛 수집기는 `mark.*` 를 버림 — 나머지는 그대로 됨).
@@ -31,12 +31,13 @@
 rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.5.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
 ```
 
-끝에 `== 완료 — v0.12.5 crm-ok mq-ok`, 설치 로그의 `DB 마이그레이션` 아래 `applied: 018_marks`(0.12.3 이하면 `016_photo_thumbs, 017_customer_pages` 도). 그 뒤 Apps Script: `Code.gs`(`crm-0.12.5`) · `Index.html` 을 붙여넣고 `BUCKET` 줄은 지금 값 그대로 → 새 버전 배포. 확인: `…/exec?diag` 에 `crm-0.12.5` · `marks.json`, `sudo g9crm status` 의 `[STUDIO]` 아래 'AAA 추적 — 수집기 답 기다림 n대 · 추적 중 n대 · 받은 소식 n건', `sudo g9crm log studio` 에 `marks_requested= marks_active= track_events=`.
+끝에 `== 완료 — v0.12.5 crm-ok mq-ok`, 설치 로그의 `DB 마이그레이션` 아래 `applied: 018_marks`(0.12.3 이면 `016_photo_thumbs, 017_customer_pages` 도, 0.12.2 이하면 `015_photo_info` 도). 그 뒤 Apps Script: `Code.gs`(`crm-0.12.5`) · `Index.html` 을 붙여넣고 `BUCKET` 줄은 지금 값 그대로 → 새 버전 배포. 확인: `…/exec?diag` 에 `crm-0.12.5` · `marks.json`, `sudo g9crm status` 의 `[STUDIO]` 아래 'AAA 추적 — 수집기 답 기다림 n대 · 추적 중 n대 · 받은 소식 n건'(MQ VM 이 거절해 쉬는 동안은 'AAA 추적 보내기 쉼(10분마다 다시) — 까닭' 한 줄 더), `sudo g9crm log studio` 에 `marks_requested= marks_active= track_events=`.
 
 | 화면 | 원인 · 할 일 |
 | --- | --- |
-| 'MQ VM 설정이 옛 판입니다 — Cloud Shell 에서 0.12.5 키트로 bootstrap.sh 를 다시 실행하세요' | MQ VM 에 `mark.*` 바인딩 · 권한이 아직 없음 — 위 명령을 다시. 요청은 남아 있다가 MQ VM 이 맞춰지면 1분 안에 다시 감 |
-| '수집기 답이 없습니다 — 수집기 v7.12.21 이상인지 확인하세요' | 수집기 VM `sudo g9 status` 에 v7.12.21 · `sudo g9 studio status` 의 '인쿼리 마킹' |
+| 'MQ VM 설정이 옛 판입니다 — Cloud Shell 에서 0.12.5 키트로 bootstrap.sh 를 다시 실행하세요' | MQ VM 에 `mark.*` 바인딩 · 권한이 아직 없음 — 위 명령을 다시. 요청은 남아 있다가 MQ VM 이 맞춰지면 다시 감(거절된 뒤 `g9-crm-studio` 는 10분마다 — 거절이 MQ 연결을 끊어 웹 시안 · 사진 알림 받기까지 흔들지 않게) |
+| '수집기 답이 없습니다 — 수집기 v7.12.21 이상인지 확인하세요' | 수집기 VM `sudo g9 status` 에 v7.12.21 · `sudo g9 studio status` 의 '인쿼리 마킹'. 수집기를 늦게 올려도 답 없는 요청은 6시간마다 다시 감(2일까지) — 바로 하려면 그 차들을 다시 체크해 [AAA 추적 시작] |
+| 문의·검색 결과에 체크 칸이 없음('추적은 저장된 검색 결과에서만 — 이 결과는 미리 보기입니다') | 아직 검색이 저장되지 않은 문의의 미리 보기(MQ · 시험 대역) — 문의가 검색되면(차량 제시 카드가 생기면) 그 결과로 체크 |
 | '수집기에 없는 출품' · '식별 불가 — VIN · 차량번호 없음' | 수집기가 그 출품을 모르거나(재배정 · 취소) VIN · 차량번호가 없어 추적할 수 없음 — 다른 차로 |
 
 ### v0.12.4 — 썸네일 보기 · 고르기 · 고른 사진 저장 · STUDIO 0.3.0 고객 페이지(번호판 확인 · 주소 · 거래 종료 삭제) · KOLON 전부 포함 (2026-10-19 — 0.12.3 위에; 설치는 0.12.5 키트로 — 위 절)
@@ -774,7 +775,7 @@ gcloud compute ssh g9-mq  --zone asia-northeast3-a --tunnel-through-iap --comman
 
 - **배포하는 Google 계정 = 승인자 계정이어야 합니다.** "실행 사용자 나 · 액세스 나만" 이라 요청의 `actor` 는 늘 배포한 계정입니다. Cloud Shell 과 다른 계정으로 배포했다면 `APPROVERS="그 계정"` 을 붙여 bootstrap 을 다시 실행하세요. 아니면 VM 이 모든 요청을 "승인 권한이 없는 계정입니다" 로 거절합니다.
 - 버킷 권한은 `APPROVERS` 의 계정마다 bootstrap 이 줍니다(`roles/storage.objectUser`). 손으로 더한 버킷 권한은 bootstrap 을 다시 실행하면 지워지니, 계정을 바꿀 때는 `APPROVERS=` 로 다시 실행하세요.
-- **갱신:** 새 `Code.gs` · `Index.html` 을 붙여넣고(`Code.gs` 맨 위 `BUCKET` 은 내 버킷 이름으로 다시) 저장 → **배포 관리 → 연필 → 버전: 새 버전 → 배포**. 새 배포를 만들면 주소가 바뀝니다. 지금 판은 `GS_VERSION = 'crm-0.12.5'`(키트 0.12.5 — 고객 탭의 AAA 추적(차량 추적 요청 · 추적 끝 · 경매 소식)과 이전 회차 사진 고르기; 그 전 `crm-0.12.4` 는 키트 0.12.4 의 썸네일 보기 · 고르기 · 저장과 고객 페이지 주소 · 삭제 표시, `crm-0.12.3` 은 키트 0.12.3 의 사진 정보 확인, `crm-0.12.2` 는 키트 0.12.2 의 사진 페이지 진행 표시, `crm-0.12.0` 은 키트 0.12.0 의 정형 문구 · 사진 페이지, 키트 0.12.1 은 Apps Script 를 바꾸지 않음)이라 0.12.4 이하에서 올 때 두 파일을 다시 붙여넣어야 합니다(v0.11.0 은 Apps Script 를 바꾸지 않아 `crm-0.10.0` 그대로였음). `appsscript.json` 은 0.12.0 까지 바뀌지 않았습니다.
+- **갱신:** 새 `Code.gs` · `Index.html` 을 붙여넣고(`Code.gs` 맨 위 `BUCKET` 은 내 버킷 이름으로 다시) 저장 → **배포 관리 → 연필 → 버전: 새 버전 → 배포**. 새 배포를 만들면 주소가 바뀝니다. 지금 판은 `GS_VERSION = 'crm-0.12.5'`(키트 0.12.5 — 문의·검색의 AAA 추적 요청 · 추적 끝과 대화 탭 고객 정보의 AAA 추적(경매 소식), 이전 회차 사진 고르기; 그 전 `crm-0.12.4` 는 키트 0.12.4 의 썸네일 보기 · 고르기 · 저장과 고객 페이지 주소 · 삭제 표시, `crm-0.12.3` 은 키트 0.12.3 의 사진 정보 확인, `crm-0.12.2` 는 키트 0.12.2 의 사진 페이지 진행 표시, `crm-0.12.0` 은 키트 0.12.0 의 정형 문구 · 사진 페이지, 키트 0.12.1 은 Apps Script 를 바꾸지 않음)이라 0.12.4 이하에서 올 때 두 파일을 다시 붙여넣어야 합니다(v0.11.0 은 Apps Script 를 바꾸지 않아 `crm-0.10.0` 그대로였음). `appsscript.json` 은 0.12.0 까지 바뀌지 않았습니다.
 - 상태 파일이 아직 없으면 VM 에서 `sudo g9crm sync` 로 한 번 올립니다.
 
 ### 화면
@@ -1006,7 +1007,7 @@ DB · 자격 증명 · MQ 비밀번호 · 인증서는 그대로이고, 새 코�
 
 **v0.12.0 → v0.12.1** (마이그레이션 이름 받아들이기 — 맨 위 v0.12.1 절): 같은 명령을 `g9-crm-kit-v0.12.1.tgz` 로. 0.12.0 이 끝까지 설치된 VM(웹 표가 새 이름으로 적힌 DB)에서는 DB 가 바뀌지 않습니다(`schema is up to date`). Apps Script 그대로(`crm-0.12.0`).
 
-**v0.10.x · v0.11.x → v0.12.5** (정형 문구 · STUDIO 사진 페이지 링크 — 맨 위 v0.12.0 절의 순서와 같음; 0.12.0 키트는 쓰지 않음; 0.12.1 과 같고 사진 페이지 진행 표시(v0.12.2 절) · 사진 정보 확인(v0.12.3 절) · 썸네일 · 고객 페이지(v0.12.4 절)가 더해짐 — DB 에 `015_photo_info` · `016_photo_thumbs` · `017_customer_pages` 도):
+**v0.10.x · v0.11.x → v0.12.5** (정형 문구 · STUDIO 사진 페이지 링크 — 맨 위 v0.12.0 절의 순서와 같음; 0.12.0 키트는 쓰지 않음; 0.12.1 과 같고 사진 페이지 진행 표시(v0.12.2 절) · 사진 정보 확인(v0.12.3 절) · 썸네일 · 고객 페이지(v0.12.4 절) · AAA 추적(v0.12.5 절 — MQ VM 바인딩도)이 더해짐 — DB 에 `015_photo_info` · `016_photo_thumbs` · `017_customer_pages` · `018_marks` 도):
 1. Cloud Shell: 키트 올리기 → 지금과 같은 명령(처음에 붙인 `APPROVERS=` 도 같이)
    ```bash
    rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.5.tgz && WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
@@ -1659,7 +1660,7 @@ CRM VM (관리 화면 · g9-crm-studio)        MQ VM g9-mq (/studio)            
 - **상태**: `sudo g9crm status` 의 `[STUDIO]`(v0.12.0 — 예전 `[웹 시안]`): MQ `/studio` 상태 · 받음 · 형식 오류 · 보냄 · 상태별 건수 · 승인 꺼짐 여부 · 고객 사진 페이지 스위치. 상태 파일(`/run/g9-crm-studio/status.json`)이 10분 넘게 바뀌지 않으면 '오래됨'.
 - **로그**(`sudo g9crm log studio`): 요청 번호 앞 12자 · 종류 · 결과(applied · duplicate · stale · unknown) · 대체(`studio superseded request=<앞 12자> by=<앞 12자>`) · 오류 코드 · 건수 줄 `studio mq=connected received=… invalid=… published=… resent=… requested=… ready=… failed=… released=… approve_failed=… superseded=…`. 키 · 이메일 · 폴더 이름 · 주소는 없음.
 - **명령**: `sudo g9crm studio`(목록) · `sudo g9crm studio-sync`(한 번) · `sudo g9crm studio pages [on|off]`(고객 사진 페이지 스위치, 22장) · `crm studio request --photo-prefix … | --stock-ids …`(CLI, 관리 화면과 같은 검사 — 승인은 관리 화면에서만).
-- **끄기**: `sudo systemctl disable --now g9-crm-studio` 는 STUDIO 알림 받기(상태 갱신)와 다시 보내기만 멈춥니다 — 관리 화면(`g9-crm-admin` — 요청 · 배포 알림)과 동기화(`g9-crm-sync` — 화면의 [사진 페이지 요청] `STUDIO_REQUEST`, 고객 사진 페이지를 켰을 때)는 그대로 `draft.request` · `draft.released` 를 보냅니다. 요청 · 배포 알림까지 멈추려면 **두 서비스 모두에** 넣습니다: `sudo systemctl edit g9-crm-admin` 과 `sudo systemctl edit g9-crm-sync` 에서 각각 `[Service]` 아래 `Environment=CRM_STUDIO_ENABLED=0` → `sudo systemctl restart g9-crm-admin g9-crm-sync`(관리 화면에 "웹 시안 보내기가 꺼져 있습니다", 화면의 [사진 페이지 요청]도 같은 문구로 거절). 한 유닛의 `Environment=` 는 다른 유닛이나 셸에 닿지 않습니다 — 셸에서 `crm studio request` 를 쓰면 그 셸에도 `CRM_STUDIO_ENABLED=0` 이 있어야 거절됩니다. 다시 켜기: 두 유닛에서 그 줄을 지우고 다시 시작.
+- **끄기**: `sudo systemctl disable --now g9-crm-studio` 는 STUDIO 알림 받기(상태 갱신)와 다시 보내기를 멈추고, 키트 0.12.5 부터는 AAA 추적의 자동 마킹(승인된 차량 제시) · 거래 종료 추적 끝 · 수집기 답과 추적 소식 받기도 멈춥니다 — 관리 화면(`g9-crm-admin` — 요청 · 배포 알림)과 동기화(`g9-crm-sync` — 화면의 [사진 페이지 요청] `STUDIO_REQUEST`, 고객 사진 페이지를 켰을 때 · 화면의 AAA 추적 요청)는 그대로 보냅니다. /studio 로 보내는 것을 모두 멈추려면 **세 서비스 모두에** 넣습니다: `sudo systemctl edit g9-crm-admin` · `sudo systemctl edit g9-crm-sync` · `sudo systemctl edit g9-crm-studio` 에서 각각 `[Service]` 아래 `Environment=CRM_STUDIO_ENABLED=0` → `sudo systemctl restart g9-crm-admin g9-crm-sync g9-crm-studio`(관리 화면에 "웹 시안 보내기가 꺼져 있습니다", 화면의 [사진 페이지 요청] · AAA 추적도 같은 문구로 거절; `g9-crm-studio` 는 받기만 — 로그 첫 줄 `sending off (CRM_STUDIO_ENABLED=0) - receive only`). 한 유닛의 `Environment=` 는 다른 유닛이나 셸에 닿지 않습니다 — 셸에서 `crm studio request` 를 쓰면 그 셸에도 `CRM_STUDIO_ENABLED=0` 이 있어야 거절됩니다. 다시 켜기: 세 유닛에서 그 줄을 지우고 다시 시작.
 
 **다른 VM 에 접속 정보 넘기기** (Cloud Shell, 값은 화면 · 파일에 남지 않음 — bootstrap 끝에도 나옴):
 

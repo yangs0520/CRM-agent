@@ -8,8 +8,9 @@
  * Kit 0.12.4: with web.env, customer pages are taken down at the deal's end + STUDIO_PAGE_KEEP_DAYS (studio/remove-page.ts
  * PageRemoval, opts.pages).
  * Kit 0.12.5: the AAA marks (studio/marks.ts) - every pass while connected, mark requests not confirmed or not answered
- * are sent again, approved vehicle proposals are marked and the inquiries of customers whose deals ended are cleared;
- * the line and the status file carry the cars requested · active and the events received (counts only).
+ * are sent again, approved vehicle proposals are marked and the inquiries of customers whose deals ended are cleared
+ * (all held 10 minutes after a publish the MQ VM refused); the line and the status file carry the cars requested ·
+ * active, the events received (counts only) and why the sending is held.
  */
 import { writeServiceStatus } from "../cloud/status-file.js";
 import { amqpConnector } from "../mq/client.js";
@@ -37,20 +38,24 @@ export interface StudioPassReport {
   errors: number;
 }
 
-/** Kit 0.12.5: the marks' counts - cars waiting for the collector's answer, cars it tracks, events received. */
+/**
+ * Kit 0.12.5: the marks' counts - cars waiting for the collector's answer, cars it tracks, events received - and, while
+ * the passes' sending is held after a publish the broker refused (an MQ VM before 0.12.5), until when and why.
+ */
 export interface StudioMarkCounts {
   marks: { requested: number; active: number };
   track_events: number;
+  hold?: { until: string; reason: string } | null;
 }
 
 /** One log line: MQ state, what came in and went out, the drafts by status, the marks (counts only). */
 export function studioLine(mq: StudioMqStatus, drafts: Record<DraftStatus, number>, resent: StudioPassReport, marks: StudioMarkCounts | null = null): string {
-  const m = marks ? ` marks_requested=${marks.marks.requested} marks_active=${marks.marks.active} track_events=${marks.track_events}` : "";
+  const m = marks ? ` marks_requested=${marks.marks.requested} marks_active=${marks.marks.active} track_events=${marks.track_events}${marks.hold ? " marks_hold=1" : ""}` : "";
   return `studio mq=${mq.state} received=${mq.received} invalid=${mq.invalid} handler_errors=${mq.handler_errors} published=${mq.published} resent=${resent.requests + resent.released} resend_errors=${resent.errors} requested=${drafts.requested + drafts.started + drafts.data_received} ready=${drafts.ready} failed=${drafts.failed} released=${drafts.released} approve_failed=${drafts.approve_failed} superseded=${drafts.superseded}${m}`;
 }
 
 export function writeStudioStatus(file: string, mq: StudioMqStatus, drafts: Record<DraftStatus, number>, resent: StudioPassReport | null, marks: StudioMarkCounts | null = null): void {
-  if (file) writeServiceStatus(file, { studio: { mq, drafts, resent, ...(marks ? { marks: marks.marks, track_events: marks.track_events } : {}) } as unknown as Record<string, unknown> });
+  if (file) writeServiceStatus(file, { studio: { mq, drafts, resent, ...(marks ? { marks: marks.marks, track_events: marks.track_events, marks_hold: marks.hold ?? null } : {}) } as unknown as Record<string, unknown> });
 }
 
 /**

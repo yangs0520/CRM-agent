@@ -12,8 +12,13 @@
  *   answers mark.result · mark.state · track.event from crm.studio (WebDraftFlow.handle routes them here) move the car
  *           rows and store the events (storage/marks.ts)
  *   resend  every studio pass: a request the broker has not confirmed goes after a minute, one confirmed without an
- *           answer once more after 30 minutes (the same request id - the collector answers a set or a clear it has
- *           done with the same answer)
+ *           answer (or a set or a clear answered internal) again after 30 minutes and then every 6 hours for 2 days -
+ *           a collector installed late answers then (the same request id - the collector answers a set or a clear it
+ *           has done with the same answer, and does one it answered internal again). A clear never goes after a
+ *           newer set of its inquiry went (it would end that set's cars too): a set sends its inquiry's unsent clears
+ *           first. A publish the broker refuses (an MQ VM before kit 0.12.5 - no topic permission or binding) holds
+ *           the passes' sending for 10 minutes: a refused publish closes the channel, and so the connection the
+ *           other flows use
  *
  * customerRef is the CRM customer id and inquiryId the CRM inquiry id (never names or contacts); no note goes; `by` is
  * the actor cut to 40 characters. Log lines carry the request id's first 12 hex digits, counts and codes - never an
@@ -24,6 +29,7 @@ import { VIS_RE } from "@crm/contracts";
 import type { Db } from "../storage/db.js";
 import { MarkRepository, type MarkRequestKind, type MarkRequestRow, type MarkRequestSource, type MarkRequestVehicle } from "../storage/marks.js";
 import type { EventOutcome } from "../storage/web-drafts.js";
+import { MqError } from "../mq/client.js";
 import { shortRequestId } from "./client.js";
 import { COUNTRY_RE, isMarkLotKey, MARK_REF_RE, MARK_SET_MAX, markClearBody, markListBody, markSetBody, STUDIO_REQUEST_ID_RE, type MarkInbound, type MarkStatus, type StudioType } from "./contract.js";
 import type { StudioPublisher } from "./flow.js";
@@ -38,8 +44,14 @@ export const MARKS_OFF_TEXT = "MQ(/studio) 접속 정보가 없어 AAA 추적을
 export const MARK_NO_LOTS = "추적할 수 있는 출품이 없습니다 — 수집기 출품 키가 없는 차량입니다";
 /** A request the broker has not confirmed goes again after this long (the screen that made it may still be sending). */
 export const MARK_RESEND_MS = 60_000;
-/** A confirmed request without an answer goes once more after this long. */
+/** A confirmed request without an answer (or answered internal) goes again after this long, */
 export const MARK_ANSWER_WAIT_MS = 30 * 60_000;
+/** then every this long, */
+export const MARK_ANSWER_AGAIN_MS = 6 * 60 * 60_000;
+/** while the request is younger than this (then the screen's own buttons). */
+export const MARK_RESEND_FOR_MS = 2 * 24 * 60 * 60_000;
+/** After a publish the broker refused (MQ VM before 0.12.5), the passes send nothing for this long. */
+export const MARK_HOLD_MS = 10 * 60_000;
 /** The automatic passes (proposals approved, deals ended) take this many each time. */
 export const MARK_PASS_LIMIT = 20;
 /** `by` of the automatic requests. */
@@ -82,6 +94,9 @@ export class MarkFlow {
   readonly marks: MarkRepository;
   private readonly now: () => Date;
   private readonly log: (line: string) => void;
+  /** The passes' sending is held until this time (ms) after a refused publish; why. */
+  private holdUntil = 0;
+  private holdReason: string | null = null;
 
   constructor(
     readonly db: Db,
@@ -99,6 +114,11 @@ export class MarkFlow {
   /** Why marks cannot be asked for (Korean), or null when they can. */
   get requestOffText(): string | null {
     return this.opts.publisher ? null : this.opts.publisherOff ?? MARKS_OFF_TEXT;
+  }
+
+  /** The passes' sending is held (a publish the broker refused less than 10 minutes ago): until when and why; else null. */
+  get hold(): { until: string; reason: string } | null {
+    return this.holdReason !== null && this.now().getTime() < this.holdUntil ? { until: new Date(this.holdUntil).toISOString(), reason: this.holdReason } : null;
   }
 
   /**
@@ -174,6 +194,16 @@ export class MarkFlow {
     if (!created && (row.sent_at !== null || row.error !== null || (row.kind === "set" && !row.vehicles.length))) {
       return { row, sent: row.sent_at !== null, error: row.sent_at !== null ? null : row.send_error };
     }
+    // a set goes after its inquiry's clears that have not gone (a clear after it would end its cars too)
+    if (row.kind === "set") {
+      for (const c of await this.marks.unsentClears(row.inquiry_id, row.created_at)) {
+        const e = await this.send(c, false);
+        if (e !== null) {
+          await this.marks.markSendError(row.request_id, e);
+          return { row: (await this.marks.getRequest(row.request_id)) ?? row, sent: false, error: e };
+        }
+      }
+    }
     const error = await this.send(row, false);
     return { row: (await this.marks.getRequest(row.request_id)) ?? row, sent: error === null, error };
   }
@@ -189,12 +219,19 @@ export class MarkFlow {
             ? markClearBody(row.request_id, { inquiryId: row.inquiry_id }, at)
             : markListBody(row.request_id, { inquiryId: row.inquiry_id }, at);
       await this.opts.publisher!.publish(TYPE_OF[row.kind], row.request_id, body);
+      this.holdReason = null;
       if (resend) await this.marks.markResent(row.request_id, this.now().toISOString());
       else await this.marks.markSent(row.request_id, this.now().toISOString());
       this.log(`studio ${TYPE_OF[row.kind]} ${resend ? "resent" : "sent"} request=${shortRequestId(row.request_id)} source=${row.source}${row.kind === "set" ? ` vehicles=${row.vehicles.length}` : ""}`);
       return null;
     } catch (err) {
       const e = errText(err);
+      // the broker refused it (no topic permission or no binding - an MQ VM before 0.12.5): the passes wait 10 minutes
+      if (err instanceof MqError && (err.code === "ACCESS_REFUSED" || err.code === "NO_ROUTE")) {
+        if (this.hold === null) this.log(`studio ${TYPE_OF[row.kind]} refused request=${shortRequestId(row.request_id)} code=${err.code} hold=${MARK_HOLD_MS / 60_000}m`);
+        this.holdUntil = this.now().getTime() + MARK_HOLD_MS;
+        this.holdReason = e;
+      }
       if (!resend) await this.marks.markSendError(row.request_id, e);
       return e;
     }
@@ -229,19 +266,21 @@ export class MarkFlow {
   }
 
   /**
-   * The studio service's pass (when connected): requests the broker has not confirmed, a minute old, go again; a
-   * confirmed one without an answer for 30 minutes goes once more with the same request id. Never a set its inquiry
-   * was cleared after. Stops at the first failure (the rest waits for the next pass).
+   * The studio service's pass (when connected, not held): requests the broker has not confirmed, a minute old, go
+   * again; a confirmed one without an answer (or a set or a clear answered internal) goes again with the same request
+   * id after 30 minutes, then every 6 hours while it is younger than 2 days (a list only once). Never a set its inquiry
+   * was cleared after, nor a clear after a newer set went. Stops at the first failure (the rest waits for the next pass).
    */
   async resend(): Promise<{ resent: number; errors: number }> {
     const out = { resent: 0, errors: 0 };
-    if (!this.opts.publisher) return out;
+    if (!this.opts.publisher || this.hold) return out;
     const now = this.now().getTime();
     for (const row of await this.marks.unsent(new Date(now - MARK_RESEND_MS).toISOString())) {
       if (await this.send(row, false)) return { ...out, errors: 1 };
       out.resent += 1;
     }
-    for (const row of await this.marks.unanswered(new Date(now - MARK_ANSWER_WAIT_MS).toISOString())) {
+    const iso = (ms: number) => new Date(ms).toISOString();
+    for (const row of await this.marks.unanswered(iso(now - MARK_ANSWER_WAIT_MS), iso(now - MARK_ANSWER_AGAIN_MS), iso(now - MARK_RESEND_FOR_MS))) {
       if (await this.send(row, true)) return { ...out, errors: 1 };
       out.resent += 1;
     }
@@ -257,7 +296,7 @@ export class MarkFlow {
    */
   async autoMarkApproved(limit = MARK_PASS_LIMIT): Promise<{ requested: number; empty: number; errors: number }> {
     const out = { requested: 0, empty: 0, errors: 0 };
-    if (!this.opts.publisher) return out;
+    if (!this.opts.publisher || this.hold) return out;
     const since = await this.marks.cutoff();
     if (!since) return out;
     for (const d of await this.marks.dispatchesToMark(since, limit)) {
@@ -287,7 +326,7 @@ export class MarkFlow {
    */
   async clearEndedDeals(limit = MARK_PASS_LIMIT): Promise<{ cleared: number; errors: number }> {
     const out = { cleared: 0, errors: 0 };
-    if (!this.opts.publisher) return out;
+    if (!this.opts.publisher || this.hold) return out;
     for (const x of await this.marks.endedInquiries(limit)) {
       const r = await this.clear({ requestId: markRequestId(`crm-mark-dealend:${x.inquiry_id}:${x.ended}`), source: "deal_end", inquiryId: x.inquiry_id, customerId: x.customer_id, by: DEAL_END_BY });
       if (!r.sent) return { ...out, errors: 1 };
@@ -297,7 +336,7 @@ export class MarkFlow {
   }
 
   /** Cars waiting for the collector's answer, cars it tracks, events received (the studio service's line and status file). */
-  statusCounts(): Promise<{ marks: { requested: number; active: number }; track_events: number }> {
-    return this.marks.statusCounts();
+  async statusCounts(): Promise<{ marks: { requested: number; active: number }; track_events: number; hold: { until: string; reason: string } | null }> {
+    return { ...(await this.marks.statusCounts()), hold: this.hold };
   }
 }

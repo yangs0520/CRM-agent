@@ -249,7 +249,8 @@ env_value() { [ -r "$1" ] && sed -n "s/^$2=//p" "$1" | head -1 || true; }
 # only; rewritten every 30 s, so older than 10 minutes = the service stopped writing it). Strings from the file are
 # printed without control characters. The first line ends with the customer pages switch (studio pages - kit 0.12.0);
 # while it is off, a line says why and how it comes on (kit 0.12.3: the installs it waits for). Kit 0.12.5: the AAA
-# marks' counts when the file has them (cars waiting for the collector's answer, cars tracked, events received).
+# marks' counts when the file has them (cars waiting for the collector's answer, cars tracked, events received), and
+# why the service holds their sending (a publish the MQ VM refused - bootstrap.sh with the 0.12.5 kit).
 studio_status() {
   local p
   p=" · 고객 사진 페이지 $(studio_pages_label)"
@@ -275,7 +276,8 @@ studio_mq_status() {  # studio_mq_status <suffix of the [STUDIO] line>
     | "[STUDIO] 웹 시안 MQ \($m.state // "?" | text(24)) · \($m.target // "?" | text(160)) · 받음 \($m.received | n) · 형식 오류 \($m.invalid | n) · 처리 오류 \($m.handler_errors | n) · 보냄 \($m.published | n)\($pages)",
       "  요청 중 \(($d.requested | n) + ($d.started | n) + ($d.data_received | n)) · 승인 대기 \($d.ready | n) · 실패 \($d.failed | n) · 배포됨 \($d.released | n) · 승인 안 됨 \($d.approve_failed | n) · 대체됨 \($d.superseded | n)",
       "  (요청: 화면 발송 승인 카드의 [사진 페이지 요청] · 관리 화면 웹 시안 — 승인: 관리 화면 웹 시안에서 승인키로만)",
-      (if (.studio.marks | type) == "object" then "  AAA 추적 — 수집기 답 기다림 \(.studio.marks.requested | n)대 · 추적 중 \(.studio.marks.active | n)대 · 받은 소식 \(.studio.track_events | n)건 (화면 고객 탭 AAA 추적 — 수집기 v7.12.21 부터)" else empty end),
+      (if (.studio.marks | type) == "object" then "  AAA 추적 — 수집기 답 기다림 \(.studio.marks.requested | n)대 · 추적 중 \(.studio.marks.active | n)대 · 받은 소식 \(.studio.track_events | n)건 (화면 대화 › 고객 정보의 AAA 추적 — 수집기 v7.12.21 부터)" else empty end),
+      (if (.studio.marks_hold.reason | type) == "string" then "  AAA 추적 보내기 쉼(10분마다 다시) — \(.studio.marks_hold.reason | text(200))" else empty end),
       (if ($m.last_error // null) != null then "  최근 오류: \($m.last_error | text(160))" else empty end)
   ' "$STUDIO_STATUS_FILE" 2>/dev/null || echo "[STUDIO] 상태 파일을 읽지 못했습니다 — sudo g9crm log studio$1"
   local w; w="$(env_value "$CREDS/web.env" CRM_WEB_FUNCTIONS_URL)"

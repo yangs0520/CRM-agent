@@ -254,13 +254,16 @@ commands:
                                   is dropped, a missing final / added); K Car · 오토벨 · KOLON folders only; exit 1
                                   when the broker did not confirm (g9-crm-studio sends it again); CRM_STUDIO_ENABLED=0
                                   switches the CRM's sending on /studio off in each process that reads it (here, the
-                                  admin screen, cloud-sync)
+                                  admin screen, cloud-sync, studio events)
   studio events [--interval S] [--once]
                                   consume crm.studio (draft.started · data.received · draft.ready · draft.failed) into
                                   crm_web_drafts and photos.ready (kit 0.12.3) into crm_photo_info, send unconfirmed
                                   draft.request / draft.released again and drop photo info rows after 24 h every 30 s;
-                                  CRM_STUDIO_STATUS_FILE = JSON status for g9crm status. Approving is on the admin screen
-                                  only (the key goes once to crmApproveDraft over signed HTTPS, never on MQ)
+                                  kit 0.12.5: mark.result · mark.state · track.event into the AAA marks, approved vehicle
+                                  proposals marked, inquiries of customers whose deals ended cleared, mark requests
+                                  sent again (CRM_STUDIO_ENABLED=0: receive only); CRM_STUDIO_STATUS_FILE = JSON status
+                                  for g9crm status. Approving is on the admin screen only (the key goes once to
+                                  crmApproveDraft over signed HTTPS, never on MQ)
   studio status [--limit N]       the requested web drafts, newest first (status, reason, reference, counts, addresses)
   templates seed | list [--all] [--brief] | approve <T01|all> --by NAME | retire <Txx> --by NAME
                                   정형 문구 (kit 0.12.0): seed puts the v1 texts in as 승인 대기 (only those absent);
@@ -1010,7 +1013,9 @@ async function studioCommand(sub: string | undefined, values: StudioArgs, env: N
       return 2;
     }
     client = s.client;
-    flow = new WebDraftFlow(db, { publisher: client, approver: null });
+    // CRM_STUDIO_ENABLED=0 in this unit too: it only receives (no resend, no AAA marks of its own - kit 0.12.5)
+    const sending = studioSendingEnabled(env);
+    flow = new WebDraftFlow(db, { publisher: sending ? client : null, publisherOff: sending ? null : STUDIO_OFF_TEXT, approver: null });
     const statusFile = (env.CRM_STUDIO_STATUS_FILE ?? "").trim();
     // kit 0.12.4: customer pages taken down at the deal's end (web.env · studio-pages.env STUDIO_PAGE_KEEP_DAYS)
     const pages = pageRemovalFromEnv(db, env);
@@ -1042,7 +1047,7 @@ async function studioCommand(sub: string | undefined, values: StudioArgs, env: N
     process.once("SIGINT", () => stop.abort());
     process.once("SIGTERM", () => stop.abort());
     client.start();
-    console.log(`studio events: ${s.target} · crm.studio → crm_web_drafts · resend every ${interval} s · ${pages.note} (Ctrl+C to stop)`);
+    console.log(`studio events: ${s.target} · crm.studio → crm_web_drafts · ${sending ? `resend every ${interval} s` : "sending off (CRM_STUDIO_ENABLED=0) - receive only"} · ${pages.note} (Ctrl+C to stop)`);
     await runStudioLoop(flow, client, { intervalSeconds: interval, signal: stop.signal, statusFile, pages: pages.removal });
     return 0;
   } finally {

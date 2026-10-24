@@ -1002,7 +1002,7 @@ CREATE TABLE crm_track_events (
   request_id  text NOT NULL,
   received_at timestamptz NOT NULL
 );
-CREATE UNIQUE INDEX crm_track_events_once ON crm_track_events (inquiry_id, mark_id, kind, at, coalesce(lot_key, ''));
+CREATE UNIQUE INDEX crm_track_events_once ON crm_track_events (inquiry_id, mark_id, kind, at, coalesce(lot_key, ''), md5(data::text)); -- two CROSS_LIST of a lot in one second differ in other
 CREATE INDEX crm_track_events_customer ON crm_track_events (customer_id, at DESC);
 `,
   },

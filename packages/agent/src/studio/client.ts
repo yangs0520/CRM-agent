@@ -23,8 +23,12 @@ import { MqError, amqpErrorText, type AmqpChannel, type AmqpConnection, type Amq
 import { CRM_STUDIO_DLQ, CRM_STUDIO_QUEUE, newStudioMessageId, parseCrmInbound, STUDIO_REQUEST_ID_RE, STUDIO_EXCHANGE, STUDIO_PREFETCH, type CrmInbound, type StudioType } from "./contract.js";
 
 export const PUBLISH_TIMEOUT_MS = 10_000;
-/** A handler that throws is tried again after these waits before its message is dead-lettered (about 21 s in all). */
-export const HANDLER_RETRY_DELAYS_MS: readonly number[] = [1_000, 5_000, 15_000];
+/**
+ * A handler that throws is tried again after these waits before its message is dead-lettered (about 9 minutes in all -
+ * a database restart outlasts 21 s, and the collector sends a track.event once: crm.studio.dlq is never read again).
+ * The message keeps its prefetch slot meanwhile; the others go on.
+ */
+export const HANDLER_RETRY_DELAYS_MS: readonly number[] = [1_000, 5_000, 15_000, 30_000, 60_000, 120_000, 300_000];
 
 export interface StudioMqStatus {
   state: MqState;

@@ -8,9 +8,10 @@
  * never the lot key. Events carry the collector's lot description, history, prices (만원) and results: a RESULT's hammer
  * price is for the owner's screen only ("낙찰가는 내부 확인용 — 고객에게 보내지 않음"), never sent to a customer. One car
  * per mark: a car asked for on two of its lots (a relisting the collector marked once) is shown once. Events of a mark
- * no car row holds (the CRM never asked for it, or a car asked for again under a new mark) are a car of their own
- * (status marked, source screen - active until an EXPIRED event of it ends it). Request errors are the CRM's words: why
- * the broker did not take it, or the collector's token in Korean.
+ * no car row holds (a car asked for again under a new mark after a clear, or rows the CRM lost) are a car of their own
+ * (status marked, source screen - active until an EXPIRED event of it, or a clear the collector did after its newest
+ * event, ends it: the collector sends nothing for a mark a clear ended). Request errors are the CRM's words: why the
+ * broker did not take it, why the CRM did not send it, or the collector's token in Korean.
  */
 import { siteOfLotKey, type PhotoSite, type TrackKind } from "../studio/contract.js";
 import { MARK_NO_LOTS } from "../studio/marks.js";
@@ -92,9 +93,14 @@ export const markHouse = (lotKey: string | null): string | null => {
   return site ? HOUSES[site] : null;
 };
 
+/** The CRM's own bad-ref: an approved proposal whose inquiry or customer id is not of the contract's shape (never sent). */
+export const MARK_BAD_REF_OWN = "문의 · 고객 번호가 추적 요청 모양이 아니라 보내지 않았습니다";
+
 /** A request's error in the screen's words: the broker's (Korean, as kept), else the collector's token, else the CRM's own. */
 export function markRequestError(r: Pick<MarkRequestRow, "sent_at" | "send_error" | "error">): string | null {
   if (r.sent_at === null && r.send_error) return r.send_error;
+  // a row the CRM never sent: its own token (MarkFlow.autoMarkApproved)
+  if (r.sent_at === null && r.error === "bad-ref") return MARK_BAD_REF_OWN;
   switch (r.error) {
     case null:
       return null;
@@ -134,6 +140,7 @@ export async function buildMarks(db: Db, now: Date, opts: { available: boolean; 
   const marks = await repo.marksOf(ids);
   const requests = await repo.requestsOf(ids, MARK_REQUESTS_LIMIT);
   const events = await repo.eventsOf(ids, MARK_EVENTS_LIMIT);
+  const clears = await repo.lastClears(ids);
   return {
     v: 1,
     generated_at: now.toISOString(),
@@ -155,14 +162,17 @@ export async function buildMarks(db: Db, now: Date, opts: { available: boolean; 
           events: (m.mark_id !== null ? byMark.get(m.mark_id) ?? [] : []).map(cloudEvent), order: m.created_at,
         });
       }
-      // events of a mark no car row holds: a car of their own - tracked unless the collector said it expired
+      // events of a mark no car row holds: a car of their own - tracked unless the collector said it expired or a clear
+      // it did came after the newest event (a cleared mark gets no event)
+      const cleared = clears.get(q.inquiry_id) ?? null;
       for (const [markId, list] of byMark) {
         if (shown.has(markId)) continue;
         const expiry = list.find((e) => e.kind === "EXPIRED");
         const first = list[list.length - 1]!;
+        const clear = !expiry && cleared !== null && Date.parse(cleared) >= Date.parse(list[0]!.at) ? cleared : null;
         cars.push({
-          vis: list.find((e) => e.vis)?.vis ?? null, house: markHouse(list.find((e) => e.lot_key)?.lot_key ?? null), status: "marked", active: !expiry, source: "screen",
-          since: first.at, until: expiry?.at ?? null, ended: expiry ? "expired" : null, events: list.map(cloudEvent), order: first.at,
+          vis: list.find((e) => e.vis)?.vis ?? null, house: markHouse(list.find((e) => e.lot_key)?.lot_key ?? null), status: "marked", active: !expiry && !clear, source: "screen",
+          since: first.at, until: expiry?.at ?? clear, ended: expiry ? "expired" : clear ? "cleared" : null, events: list.map(cloudEvent), order: first.at,
         });
       }
       cars.sort((a, b) => Number(b.active) - Number(a.active) || b.order.localeCompare(a.order));

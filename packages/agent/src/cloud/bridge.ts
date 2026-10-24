@@ -978,7 +978,6 @@ export const PICKS_VALID_DAYS = 7;
 // kit 0.12.5: the AAA marks (MARK_SET · MARK_CLEAR · MARK_LIST)
 export const MARK_INQUIRY_MISSING = "문의가 없습니다";
 export const MARK_INQUIRY_OTHER = "다른 고객의 문의입니다";
-export const MARK_NOTHING_OPEN = "이 문의에 추적 중인 차량이 없습니다";
 /** MARK_SET: none of the VIS has a lot in the inquiry's search results (or a stored lot) - the first five named. */
 export const markNotFound = (vis: readonly string[]): string => `검색 결과에서 찾지 못한 차량입니다 (VIS ${vis.slice(0, 5).join(" ")}${vis.length > 5 ? ` 외 ${vis.length - 5}대` : ""})`;
 /** MARK_SET's answer when cars were left out: how many went, how many were left out and why (VIS of the first five not found). */
@@ -2036,9 +2035,10 @@ export class CloudBridge {
    * an inquiry of another customer. MARK_SET: each VIS goes with its lot in the inquiry's newest stored search (the
    * stored lot's VIS, else the result's own), else with the newest stored lot of that VIS; none found is refused (the
    * first five VIS named), some not found - the others go and the answer says how many were left out (with the lots the
-   * collector cannot take). MARK_CLEAR needs a car active or waiting. The request id comes from the kind and the screen's
-   * request id ("crm-mark-" + set | clear | list + ":" + id): a retried request sends nothing twice. A publish that fails
-   * is refused with its reason (an MQ VM before 0.12.5 is named) - the studio service sends the request again.
+   * collector cannot take). MARK_CLEAR always goes: the collector ends what it tracks (nothing is harmless) and the
+   * CRM's own view can be behind it. The request id comes from the kind and the screen's request id ("crm-mark-" + set |
+   * clear | list + ":" + id): a retried request sends nothing twice. A publish that fails is refused with its reason (an
+   * MQ VM before 0.12.5 is named) - the studio service sends the request again.
    */
   private async marks(req: CloudRequest, by: string): Promise<string | void> {
     const flow = this.opts.studio?.marks ?? null;
@@ -2054,7 +2054,6 @@ export class CloudBridge {
     if (inquiry.customer_id !== req.customer_id) throw new Refused(MARK_INQUIRY_OTHER);
     const base = { screenRequest: req.id, inquiryId, customerId: inquiry.customer_id, by };
     if (req.kind === "MARK_CLEAR") {
-      if (!(await flow.marks.hasOpen(inquiryId))) throw new Refused(MARK_NOTHING_OPEN);
       const r = await flow.clear({ ...base, requestId: markRequestId(`crm-mark-clear:${req.id}`), source: "screen" });
       if (!r.sent) throw new Refused(r.error ?? "추적 끝 요청을 MQ 로 보내지 못했습니다");
       return;

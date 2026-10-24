@@ -1193,10 +1193,11 @@ describe("kit 0.12.5: AAA inquiry marking and per-customer tracking (mark.* · t
   function standIn(clock: () => Date) {
     const sent: Array<{ type: string; id: string; body: Record<string, unknown> }> = [];
     const logs: string[] = [];
-    const s = { fail: null as Error | null };
+    const s = { fail: null as Error | null, attempts: 0 };
     const flow = new WebDraftFlow(db, {
       publisher: {
         publish: async (type, id, body) => {
+          s.attempts += 1;
           if (s.fail) throw s.fail;
           sent.push({ type, id, body: JSON.parse(body.toString("utf8")) as Record<string, unknown> });
         },
@@ -1494,7 +1495,6 @@ describe("kit 0.12.5: AAA inquiry marking and per-customer tracking (mark.* · t
     expect(await flow.marks.marks.getRequest(id2)).toMatchObject({ error: "internal", answered_at: iso(10) });
 
     // clear: every active car of the inquiry ends at the answer's time (cleared); the others stay as they are
-    expect(await flow.marks.marks.hasOpen(INQ)).toBe(true);
     const c = await flow.marks.clear({ requestId: markRequestId("crm-mark-clear:req-0125-0003"), source: "screen", screenRequest: "req-0125-0003", inquiryId: INQ, customerId: CUST, by: actor });
     expect(c).toMatchObject({ sent: true, row: { kind: "clear", source: "screen", vehicles: [], requested_by: actor } });
     expect(sent.at(-1)).toEqual({ type: "mark.clear", id: c.row.request_id, body: { ...env("mark.clear", c.row.request_id, iso(10)), inquiryId: INQ } });
@@ -1506,7 +1506,6 @@ describe("kit 0.12.5: AAA inquiry marking and per-customer tracking (mark.* · t
       { lot: K2, ...waiting, status: "refused" },
       { lot: KO, ...waiting, status: "no_identity" },
     ]);
-    expect(await flow.marks.marks.hasOpen(INQ)).toBe(false);
     // an answer of no request the CRM holds: unknown (acked)
     expect(await flow.handle(answer("mark.result", newRequestId(), { cleared: 0 }, iso(21)))).toBe("unknown");
     // the logs: request ids by their first 12 digits, counts and codes - no inquiry or customer id, VIS or lot key
@@ -1579,33 +1578,58 @@ describe("kit 0.12.5: AAA inquiry marking and per-customer tracking (mark.* · t
       "studio track.event request=X events=1 new=1 expired=0",
       "studio track.event request=X events=1 new=1 expired=0",
     ]);
-    expect(await flow.marks.statusCounts()).toEqual({ marks: { requested: 0, active: 0 }, track_events: 5 });
+    expect(await flow.marks.statusCounts()).toEqual({ marks: { requested: 0, active: 0 }, track_events: 5, hold: null });
     expect(logs.join("\n")).not.toMatch(new RegExp(`${INQ}|${CUST}|Q-unknown|AB123456|KL123456|kcar\\||glovis\\||kolon\\||2350|2250`, "u"));
   });
 
-  it("resend: a request the broker did not confirm goes after a minute (oldest first, stopping at the first failure), one confirmed without an answer once more after 30 minutes with the same id; a set its inquiry was cleared after is never sent - the clear's answer ends its cars", async () => {
+  it("resend: a request the broker did not confirm goes after a minute (oldest first, stopping at the first failure) - after a refused one (an MQ VM before 0.12.5) the passes send nothing for 10 minutes; one confirmed without an answer goes again after 30 minutes and then every 6 hours while younger than 2 days (the same id); a set its inquiry was cleared after is never sent - the clear's answer ends its cars", async () => {
     let clock = T0;
     const { flow, sent, s } = standIn(() => new Date(clock));
     const A = markRequestId("crm-mark-set:req-0125-0020");
-    s.fail = new MqError("ACCESS_REFUSED", `${MQ_VM_OLD_0125} (mark.set 쓰기 권한 없음)`);
+    const refused = `${MQ_VM_OLD_0125} (mark.set 쓰기 권한 없음)`;
+    s.fail = new MqError("ACCESS_REFUSED", refused);
     const a = await flow.marks.set(setInput({ requestId: A, screenRequest: "req-0125-0020" }));
-    expect(a).toMatchObject({ sent: false, error: `${MQ_VM_OLD_0125} (mark.set 쓰기 권한 없음)`, row: { sent_at: null, send_error: `${MQ_VM_OLD_0125} (mark.set 쓰기 권한 없음)` } });
-    clock = T0 + 30_000;
-    expect(await flow.marks.resend()).toEqual({ resent: 0, errors: 0 });
-    clock = T0 + 61_000;
+    expect(a).toMatchObject({ sent: false, error: refused, row: { sent_at: null, send_error: refused } });
+    // a refused publish closes the channel and so the connection: the passes hold their sending 10 minutes
+    expect(flow.marks.hold).toEqual({ until: iso(600), reason: refused });
+    expect((await flow.marks.statusCounts()).hold).toEqual({ until: iso(600), reason: refused });
+    for (const [t, out] of [[30, { resent: 0, errors: 0 }], [61, { resent: 0, errors: 0 }]] as const) {
+      clock = T0 + t * 1_000;
+      expect(await flow.marks.resend()).toEqual(out);
+      expect(await flow.marks.autoMarkApproved()).toEqual({ requested: 0, empty: 0, errors: 0 });
+      expect(await flow.marks.clearEndedDeals()).toEqual({ cleared: 0, errors: 0 });
+    }
+    expect(s.attempts).toBe(1);
+    clock = T0 + 600_000;
+    expect(flow.marks.hold).toBeNull();
     expect(await flow.marks.resend()).toEqual({ resent: 0, errors: 1 });
+    expect(flow.marks.hold).toEqual({ until: iso(1200), reason: refused });
     s.fail = null;
+    clock = T0 + 1_199_000;
+    expect(await flow.marks.resend()).toEqual({ resent: 0, errors: 0 });
+    clock = T0 + 1_200_000;
+    expect(await flow.marks.resend()).toEqual({ resent: 1, errors: 0 });
+    expect(flow.marks.hold).toBeNull();
+    expect(await flow.marks.resend()).toEqual({ resent: 0, errors: 0 });
+    expect(await flow.marks.marks.getRequest(A)).toMatchObject({ sent_at: iso(1200), send_error: null, resent_at: null });
+    // confirmed, no answer: again after 30 minutes (the same id), then every 6 hours while it is younger than 2 days -
+    // a collector installed late answers then
+    clock = T0 + 1_200_000 + 29 * 60_000;
+    expect(await flow.marks.resend()).toEqual({ resent: 0, errors: 0 });
+    clock = T0 + 1_200_000 + 31 * 60_000;
     expect(await flow.marks.resend()).toEqual({ resent: 1, errors: 0 });
     expect(await flow.marks.resend()).toEqual({ resent: 0, errors: 0 });
-    expect(await flow.marks.marks.getRequest(A)).toMatchObject({ sent_at: iso(61), send_error: null, resent_at: null });
-    // confirmed, no answer: once more after 30 minutes (the same id), then never
-    clock = T0 + 61_000 + 29 * 60_000;
-    expect(await flow.marks.resend()).toEqual({ resent: 0, errors: 0 });
-    clock = T0 + 61_000 + 31 * 60_000;
-    expect(await flow.marks.resend()).toEqual({ resent: 1, errors: 0 });
-    expect(await flow.marks.resend()).toEqual({ resent: 0, errors: 0 });
-    expect(sent.map((x) => [x.type, x.id])).toEqual([["mark.set", A], ["mark.set", A]]);
     expect((await flow.marks.marks.getRequest(A))!.resent_at).toBe(new Date(clock).toISOString());
+    clock += 6 * 3_600_000 - 1_000;
+    expect(await flow.marks.resend()).toEqual({ resent: 0, errors: 0 });
+    let again = 0;
+    for (let i = 0; i < 12; i++) {
+      clock += i ? 6 * 3_600_000 + 1_000 : 2_000;
+      again += (await flow.marks.resend()).resent;
+    }
+    // sent at 0:20, again at 0:51, then 6:51 … 42:51 (7) - the next would be past 2 days
+    expect(again).toBe(7);
+    expect(sent.map((x) => [x.type, x.id])).toEqual(Array.from({ length: 9 }, () => ["mark.set", A]));
     // B: a set never confirmed, then the inquiry cleared - only the clear goes; its answer ends B's car
     const INQ2 = "Q-20261024100000-b2c3d4";
     s.fail = new MqError("DISCONNECTED", "MQ(/studio) 연결이 끊겼습니다");
@@ -1624,6 +1648,39 @@ describe("kit 0.12.5: AAA inquiry marking and per-customer tracking (mark.* · t
     clock += 31 * 60_000;
     expect(await flow.marks.resend()).toEqual({ resent: 0, errors: 0 });
     expect(sent.filter((x) => x.id === B)).toEqual([]);
+  });
+
+  it("a set goes after its inquiry's clears that have not gone (a clear after it would end its cars too): the clear first, then the set; a clear that fails again keeps the set back - the pass then sends both in their order", async () => {
+    let clock = T0;
+    const { flow, sent, s } = standIn(() => new Date(clock));
+    const INQ3 = "Q-20261024120000-c3d4e5";
+    const down = new MqError("DISCONNECTED", "MQ(/studio) 연결이 끊겼습니다");
+    const clear = (n: string) => flow.marks.clear({ requestId: markRequestId(`crm-mark-clear:${n}`), source: "screen", screenRequest: n, inquiryId: INQ3, customerId: CUST, by: "kim" });
+    const set = (n: string) => flow.marks.set(setInput({ requestId: markRequestId(`crm-mark-set:${n}`), screenRequest: n, inquiryId: INQ3 }));
+    s.fail = down;
+    expect(await clear("req-0125-0030")).toMatchObject({ sent: false });
+    expect(flow.marks.hold).toBeNull();
+    s.fail = null;
+    clock += 10_000;
+    expect(await set("req-0125-0031")).toMatchObject({ sent: true });
+    expect(sent.map((x) => [x.type, x.id])).toEqual([
+      ["mark.clear", markRequestId("crm-mark-clear:req-0125-0030")],
+      ["mark.set", markRequestId("crm-mark-set:req-0125-0031")],
+    ]);
+    // the clear fails again: the set waits too (its error is the clear's), and the pass sends both oldest first
+    s.fail = down;
+    clock += 10_000;
+    expect(await clear("req-0125-0032")).toMatchObject({ sent: false });
+    clock += 10_000;
+    expect(await set("req-0125-0033")).toMatchObject({ sent: false, error: down.message, row: { sent_at: null, send_error: down.message } });
+    s.fail = null;
+    clock += 61_000;
+    expect(await flow.marks.resend()).toEqual({ resent: 2, errors: 0 });
+    expect(sent.slice(2).map((x) => [x.type, x.id])).toEqual([
+      ["mark.clear", markRequestId("crm-mark-clear:req-0125-0032")],
+      ["mark.set", markRequestId("crm-mark-set:req-0125-0033")],
+    ]);
+    expect(await flow.marks.resend()).toEqual({ resent: 0, errors: 0 });
   });
 
   it("autoMarkApproved: vehicle proposals approved after 018_marks, to the inquiry's own customer, with lots (not a screen draft, not a broadcast to another customer) are marked once - by dispatch-approval, the customer's country, VIS from crm_lots; no lot the collector takes = a request row never sent. clearEndedDeals: the inquiry is cleared once the customer's deals have all ended after its marks, again after a later deal ends, not when it was marked after the end", async () => {

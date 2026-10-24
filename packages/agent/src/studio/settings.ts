@@ -19,10 +19,12 @@ type Env = Readonly<Record<string, string | undefined>>;
 
 /**
  * CRM_STUDIO_ENABLED=0 (or false · off · no) switches the CRM's sending on /studio off in the process that reads it:
- * the admin screen (requests, draft.released), the cloud sync (the screen's STUDIO_REQUEST) and `crm studio request`
- * then make no draft requests and publish nothing. Each reads its own environment - a systemd Environment= line reaches
- * only its own unit, so switching sending off takes g9-crm-admin and g9-crm-sync both (turning g9-crm-studio off alone
- * only stops the status updates and the resends). Unset or anything else = on.
+ * the admin screen (requests, draft.released), the cloud sync (the screen's STUDIO_REQUEST, the AAA marks of kit
+ * 0.12.5), `crm studio request` and the studio service (`crm studio events` - it then only receives: no resend, no
+ * automatic marks or deal-end clears) make no requests and publish nothing. Each reads its own environment - a systemd
+ * Environment= line reaches only its own unit, so switching sending off takes g9-crm-admin, g9-crm-sync and
+ * g9-crm-studio (turning g9-crm-studio off alone stops the status updates, the resends, the automatic marks and the
+ * collector's answers and events). Unset or anything else = on.
  */
 export function studioSendingEnabled(env: Env): boolean {
   return !/^(0|false|off|no)$/i.test((env.CRM_STUDIO_ENABLED ?? "").trim());

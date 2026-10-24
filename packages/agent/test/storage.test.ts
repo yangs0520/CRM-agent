@@ -764,7 +764,7 @@ describe("AAA marks (kit 0.12.5, 018_marks)", () => {
   const at = (min: number) => new Date(Date.parse("2026-10-24T00:00:00.000Z") + min * 60_000).toISOString();
   const R = (n: number) => n.toString(16).padStart(32, "0");
 
-  it("kit 0.12.5 on a kit 0.12.4 database: applies 018_marks only - request ids of 32 hex, the kinds, sources and statuses as listed, the actor 1-80, a country of two capitals, one request per screen request and per proposal; a car once per inquiry and lot; an event once per inquiry, mark, kind, time and lot (no lot counts as one)", async () => {
+  it("kit 0.12.5 on a kit 0.12.4 database: applies 018_marks only - request ids of 32 hex, the kinds, sources and statuses as listed, the actor 1-80, a country of two capitals, one request per screen request and per proposal; a car once per inquiry and lot; an event once per inquiry, mark, kind, time, lot (no lot counts as one) and content", async () => {
     const d = await openPglite();
     try {
       await migrate(d, MIGRATIONS.filter((m) => m.version !== "018_marks"));
@@ -812,6 +812,15 @@ describe("AAA marks (kit 0.12.5, 018_marks)", () => {
       expect((await ev({ lot: null })).rows).toHaveLength(1);
       expect((await ev({ lot: null })).rows).toHaveLength(0);
       expect((await ev({ kind: "EXPIRED", lot: null })).rows).toHaveLength(1);
+      // two CROSS_LIST of one lot in one second differ in their content (the other lot)
+      const cross = (other: string) =>
+        d.query(
+          "INSERT INTO crm_track_events (inquiry_id, customer_id, mark_id, kind, at, lot_key, data, request_id, received_at) VALUES ($1, 'C1', 7, 'CROSS_LIST', $2, $3, $4::jsonb, $5, now()) ON CONFLICT DO NOTHING RETURNING id",
+          [INQ, at(1), L1, JSON.stringify({ other }), R(9)],
+        );
+      expect((await cross("K Car 안성 7")).rows).toHaveLength(1);
+      expect((await cross("KOLON 1395 12")).rows).toHaveLength(1);
+      expect((await cross("K Car 안성 7")).rows).toHaveLength(0);
       await expect(ev({ kind: "MATCH" })).rejects.toThrow();
       expect((await d.query<{ indexname: string }>("SELECT indexname FROM pg_indexes WHERE tablename IN ('crm_mark_requests', 'crm_marks', 'crm_track_events') ORDER BY 1")).rows.map((r) => r.indexname)).toEqual([
         "crm_mark_requests_dispatch_id_key",
@@ -856,10 +865,16 @@ describe("AAA marks (kit 0.12.5, 018_marks)", () => {
     // the resend's lists: R(1) answered (an answer proves it arrived), R(2) confirmed without an answer
     expect((await repo.getRequest(R(1)))!.sent_at).toBe(at(2));
     expect(await repo.unsent(at(100))).toEqual([]);
-    expect((await repo.unanswered(at(100))).map((r) => r.request_id)).toEqual([R(2)]);
-    expect(await repo.unanswered(at(11))).toEqual([]);
+    const OLD_ENOUGH = at(-1000);
+    expect((await repo.unanswered(at(100), at(100), OLD_ENOUGH)).map((r) => r.request_id)).toEqual([R(2)]);
+    expect(await repo.unanswered(at(11), at(11), OLD_ENOUGH)).toEqual([]);
+    // sent again: then only once the again-time is past it, while the request is younger than the bound
+    await repo.markResent(R(2), at(45));
     await repo.markResent(R(2), at(50));
-    expect(await repo.unanswered(at(100))).toEqual([]);
+    expect((await repo.getRequest(R(2)))!.resent_at).toBe(at(50));
+    expect(await repo.unanswered(at(100), at(40), OLD_ENOUGH)).toEqual([]);
+    expect((await repo.unanswered(at(100), at(60), OLD_ENOUGH)).map((r) => r.request_id)).toEqual([R(2)]);
+    expect(await repo.unanswered(at(100), at(60), at(10))).toEqual([]);
     // a set without cars (the CRM's no-lots) is never sent; a list and a set not confirmed are, once a minute old
     await repo.createRequest({ request_id: R(3), kind: "set", source: "dispatch", screen_request: null, dispatch_id: "D-1", inquiry_id: INQ, customer_id: "CTG-m1", country: null, vehicles: [], requested_by: "dispatch-approval", at: at(20), error: "no-lots" });
     await repo.createRequest({ request_id: R(4), kind: "list", source: "screen", screen_request: "req-0125-0050", dispatch_id: null, inquiry_id: INQ, customer_id: "CTG-m1", country: null, vehicles: [], requested_by: "kim", at: at(21) });
@@ -870,10 +885,8 @@ describe("AAA marks (kit 0.12.5, 018_marks)", () => {
     await repo.createRequest({ request_id: R(5), kind: "clear", source: "screen", screen_request: "req-0125-0051", dispatch_id: null, inquiry_id: INQ, customer_id: "CTG-m1", country: null, vehicles: [], requested_by: "kim", at: at(30) });
     expect((await repo.unsent(at(100))).map((r) => r.request_id)).toEqual([R(4), R(5)]);
     await db.query("UPDATE crm_mark_requests SET resent_at = NULL WHERE request_id = $1", [R(2)]);
-    expect(await repo.unanswered(at(100))).toEqual([]);
+    expect(await repo.unanswered(at(100), at(100), OLD_ENOUGH)).toEqual([]);
     expect(await repo.statusCounts()).toEqual({ marks: { requested: 1, active: 1 }, track_events: 0 });
-    expect(await repo.hasOpen(INQ)).toBe(true);
-    expect(await repo.hasOpen("Q-none-0001")).toBe(false);
 
     // the inquiries for marks.json: by their newest activity (a car's change, an event, a request) since the time given
     const OTHER = "Q-20261020000000-d4e5f6";
@@ -893,5 +906,71 @@ describe("AAA marks (kit 0.12.5, 018_marks)", () => {
     expect(events.map((e) => e.at)).toEqual(Array.from({ length: 10 }, (_, i) => at(51 - i)));
     expect(events[0]).toMatchObject({ inquiry_id: OTHER, customer_id: "CTG-m2", mark_id: 9, kind: "RELIST", lot_key: L1, vis: null, request_id: R(6), received_at: at(60), data: { lot: null, history: null, price: null, result: null, other: null, expired: null } });
     expect(await repo.marksOf([])).toEqual([]);
+  });
+
+  it("review fixes: a clear never goes after a newer set went (a set's older unsent clears listed for it); a set or a clear answered internal is sent again and its next answer applied (a list only once); a collector status that changed nothing keeps an active car; inquiries with requests only listed; the newest clear the collector did", async () => {
+    const repo = new MarkRepository(db);
+    const Q2 = "Q-20261024100000-b2c3d4";
+    const make = (id: string, kind: "set" | "clear" | "list", when: string, vehicles: Array<{ lot_key: string; vis: string | null }> = []) =>
+      repo.createRequest({ request_id: id, kind, source: "screen", screen_request: null, dispatch_id: null, inquiry_id: Q2, customer_id: "CTG-r1", country: null, vehicles, requested_by: "kim", at: when });
+    const ok = { inquiryId: Q2, customerRef: "CTG-r1", country: null, cleared: null, error: null };
+    // a car active under mark 7
+    await make(R(31), "set", at(0), [{ lot_key: L1, vis: "AB123456" }]);
+    await repo.markSent(R(31), at(0));
+    await repo.answerResult(R(31), { ...ok, vehicles: [{ lotKey: L1, status: "marked", markId: 7, vis: "AB123456" }] }, at(1), at(1));
+    // a clear that did not go, then a set made after it: the set lists it to go first; once the set went the clear never goes
+    await make(R(32), "clear", at(10));
+    await make(R(33), "set", at(11), [{ lot_key: L2, vis: null }]);
+    expect((await repo.unsentClears(Q2, at(11))).map((r) => r.request_id)).toEqual([R(32)]);
+    expect(await repo.unsentClears(Q2, at(10))).toEqual([]);
+    expect((await repo.unsent(at(100))).map((r) => r.request_id)).toEqual([R(32), R(33)]);
+    await repo.markSent(R(33), at(12));
+    expect(await repo.unsent(at(100))).toEqual([]);
+    // the same for a clear that went without an answer
+    await repo.markSent(R(32), at(10));
+    expect((await repo.unanswered(at(100), at(100), at(-1000))).map((r) => r.request_id)).toEqual([R(33)]);
+    // the set answered internal: sent again 30 minutes after that answer, and the next answer is applied
+    await repo.answerResult(R(33), { ...ok, vehicles: [], error: "internal" }, at(13), at(13));
+    expect((await repo.marksOf([Q2])).find((m) => m.lot_key === L2)).toMatchObject({ status: "refused", active: false });
+    expect(await repo.unanswered(at(13), at(13), at(-1000))).toEqual([]);
+    expect((await repo.unanswered(at(44), at(44), at(-1000))).map((r) => r.request_id)).toEqual([R(33)]);
+    expect(await repo.answerResult(R(33), { ...ok, vehicles: [], error: "internal" }, at(13), at(14))).toEqual({ outcome: "duplicate", kind: "set" });
+    expect(await repo.answerResult(R(33), { ...ok, vehicles: [{ lotKey: L2, status: "marked", markId: 8, vis: null }] }, at(50), at(50))).toEqual({ outcome: "applied", kind: "set" });
+    expect((await repo.marksOf([Q2])).find((m) => m.lot_key === L2)).toMatchObject({ status: "marked", active: true, mark_id: 8 });
+    expect(await repo.getRequest(R(33))).toMatchObject({ error: null, answered_at: at(50) });
+    expect(await repo.answerResult(R(33), { ...ok, vehicles: [], error: "internal" }, at(49), at(51))).toEqual({ outcome: "duplicate", kind: "set" });
+    expect((await repo.getRequest(R(33)))!.error).toBeNull();
+    expect(await repo.unanswered(at(1000), at(1000), at(-1000))).toEqual([]);
+    // a list answered internal is not sent again; a bad-ref answer is not either
+    await make(R(34), "list", at(60));
+    await repo.markSent(R(34), at(60));
+    await repo.answerState(R(34), { inquiryId: Q2, customerRef: null, vehicles: [], error: "internal" }, at(61), at(61));
+    await make(R(35), "set", at(62), [{ lot_key: L2, vis: null }]);
+    await repo.markSent(R(35), at(62));
+    await repo.answerResult(R(35), { ...ok, vehicles: [], error: "bad-ref" }, at(63), at(63));
+    expect(await repo.unanswered(at(1000), at(1000), at(-1000))).toEqual([]);
+    // the active L1 asked for again: unknown_lot, no_identity and not_marked change nothing at the collector - it stays as it is
+    for (const [i, status] of (["unknown_lot", "no_identity", "not_marked"] as const).entries()) {
+      await make(R(36 + i), "set", at(70 + i), [{ lot_key: L1, vis: null }]);
+      await repo.answerResult(R(36 + i), { ...ok, vehicles: [{ lotKey: L1, status, markId: null, vis: null }] }, at(70 + i), at(70 + i));
+      expect((await repo.marksOf([Q2])).find((m) => m.lot_key === L1), status).toMatchObject({ status: "marked", active: true, mark_id: 7, since: at(1), ended: null });
+    }
+    // the newest clear the collector did: the answer's own time; an error answer or none does not count
+    expect(await repo.lastClears([Q2])).toEqual(new Map());
+    await make(R(40), "clear", at(80));
+    await repo.markSent(R(40), at(80));
+    await repo.answerResult(R(40), { ...ok, vehicles: [], cleared: 2 }, at(81), at(85));
+    await make(R(41), "clear", at(90));
+    await repo.markSent(R(41), at(90));
+    await repo.answerResult(R(41), { ...ok, vehicles: [], error: "internal" }, at(91), at(91));
+    await make(R(42), "clear", at(95));
+    expect(await repo.lastClears([Q2, INQ])).toEqual(new Map([[Q2, at(81)]]));
+    // an inquiry with requests only (a proposal the CRM did not send - no lots) is listed for marks.json
+    const Q3 = "Q-20261024110000-c3d4e5";
+    await repo.createRequest({ request_id: R(43), kind: "set", source: "dispatch", screen_request: null, dispatch_id: "D-9", inquiry_id: Q3, customer_id: "CTG-r2", country: null, vehicles: [], requested_by: "dispatch-approval", at: at(200), error: "no-lots" });
+    expect((await repo.recentInquiries(at(-1000), 200)).slice(0, 2)).toEqual([
+      { inquiry_id: Q3, customer_id: "CTG-r2", at: at(200) },
+      { inquiry_id: Q2, customer_id: "CTG-r1", at: at(95) },
+    ]);
   });
 });
