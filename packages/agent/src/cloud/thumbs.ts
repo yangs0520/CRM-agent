@@ -46,7 +46,7 @@ export const THUMB_X5_REFUSED = "X5 가 썸네일 요청을 받지 않습니다 
 export const THUMB_X5_DOWN = "X5 에 연결하지 못했습니다 — 잠시 뒤 대화 상자를 다시 여세요";
 
 export const THUMB_TICK_MS = 2_000;
-/** A job not finished this long after its request fails (the screen polls for 5 minutes). */
+/** A job not finished this long after its request fails (the screen reads a job the VM holds up to 35 minutes - Index.html THUMB_JOB_WAIT_MS). */
 export const THUMB_JOB_TIMEOUT_MS = 30 * 60_000;
 export const THUMB_PRUNE_EVERY_MS = 3_600_000;
 /** The photo info a job reads its lots from: made at most this long before the job. */

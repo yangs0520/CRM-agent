@@ -776,9 +776,10 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   /*
    * 썸네일 · 고른 사진 (kit 0.12.4): photo_info.json thumbs {available, off} - this VM fetches thumbnails from the collector
    * (X5); a request's thumbs_supported - the collector gives thumbnails and takes photos.extract (v7.12.18+); a car's lots
-   * [{site, photos}]. [썸네일 ▾] sends STUDIO_THUMBS (this car and up to 9 other ticked cars with no job and no picks yet,
-   * 5 requests per dialog), then reads state/thumbs/<job>.json (getThumbs) every 3 s for up to 5 minutes and the open car's
-   * packs one at a time (getThumbPack). Picks: 24 per car from the newest lot (출품 1 - older lots are shown only), the tick
+   * [{site, photos}]. [썸네일 ▾] sends STUDIO_THUMBS (this car and up to 9 other ticked cars with no job and no picks yet -
+   * or of its own job that never ended and would ask again too, 5 requests per dialog), then reads state/thumbs/<job>.json
+   * (getThumbs) every 3 s for up to 5 minutes - every 15 s up to 35 while the VM holds the job - and the open car's packs
+   * one at a time (getThumbPack). Picks: 24 per car from the newest lot (출품 1 - older lots are shown only), the tick
    * order is the page's order, the first = 대표; [원본 받기] for a car whose newest lot has thumbnails gone - all or some of
    * them, e.g. past D+2 after an earlier pick extracted only a few (all photos of that lot, review E6); ② [고른 사진 저장] =
    * STUDIO_PICKS (job and idx, or all - the VM finds the lot and photo numbers), its progress in state/photo_picks.json;
@@ -789,8 +790,9 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   var THUMB_POLL_MS = 3000;
   var THUMB_WAIT_MS = 300000;
   // a job the VM holds (its file queued · fetch) is read on, every 15 s after the first 5 minutes, until the VM's own
-  // 30 minutes end it (THUMB_JOB_TIMEOUT_MS) - asking again meanwhile would only queue a copy behind it (review G1)
-  var THUMB_JOB_WAIT_MS = 1860000;
+  // 30 minutes end it (THUMB_JOB_TIMEOUT_MS, counted from the job's making - a sync pass after the press - and checked
+  // between photo groups: 5 minutes' room) - asking again meanwhile would only queue a copy behind it (review G1)
+  var THUMB_JOB_WAIT_MS = 2100000;
   var THUMB_SLOW_POLL_MS = 15000;
   var PICK_MAX = 24;              // Code.gs MAX_PICKS_PER_CAR
   var PICK_TOTAL_MAX = 300;       // Code.gs MAX_PICK_PHOTOS
@@ -3786,8 +3788,10 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   }
   /* a job that can be asked again: refused, never answered, or failed on the VM */
   function thumbRetry(J) { return !!J.fail || (J.end === 'late' && !J.file) || lateOpen(J) || (!!J.file && J.file.state === 'failed'); }
-  /* a job past the VM's own 30 minutes still not ended on its file (the VM down - review G1) */
+  /* a job past the VM's own 30 minutes still not ended on its file (the VM down - review G1; 'late' is never set once the file said done · failed) */
   function lateOpen(J) { return J.end === 'late' && !!J.file && J.file.state !== 'done' && J.file.state !== 'failed'; }
+  /* a job the VM holds, still read: its file queued · fetch */
+  function heldJob(J) { return !J.end && !!J.file && (J.file.state === 'queued' || J.file.state === 'fetch'); }
   /* a car's photos of its newest lot (출품 1) - the only lot that can be picked or taken whole (review D4) */
   function lotOne(b) { return arr(b.v && b.v.photos).filter(function (x) { return x && typeof x === 'object' && x.lot_no === 1; }); }
   /*
@@ -3801,8 +3805,13 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
   function carRetry(b) {
     var J = b.job;
     if (!J || b.pick.idx.length) return false;
-    // of a job that never ended, only a car with nothing of its newest lot to show (review G1)
-    if (lateOpen(J)) return !lotOne(b).some(function (x) { return x.state === 'ok'; });
+    // of a job that never ended, only a car with no row or with nothing of its newest lot to show and some of it still to
+    // come (queued) or pending · failed · cap - a newest lot past its keeping, not there or empty just opens (review G1)
+    if (lateOpen(J)) {
+      if (!arr(b.v && b.v.photos).length) return true;
+      var t = lotOne(b).map(function (x) { return x.state; });
+      return t.indexOf('ok') < 0 && t.some(function (x) { return x === 'queued' || x === 'pending' || x === 'failed' || x === 'cap'; });
+    }
     if (thumbRetry(J)) return true;
     if (!J.file || J.file.state !== 'done') return false;
     if (!arr(b.v && b.v.photos).length) return true;
@@ -3827,8 +3836,9 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
       return;
     }
     b.msg = '';
-    // with it: ticked cars with no job, and the cars of its own never-ended job that would ask again too (review G1)
-    var cars = [b].concat(st.rows.filter(function (x) { return x !== b && x.box.checked && x.thumbable && (!x.job || (x.job === b.job && lateOpen(x.job) && carRetry(x))) && !x.pick.idx.length && !x.pick.all; })).slice(0, THUMB_VIS_MAX);
+    // with it: ticked cars with no job, and the cars of its own job that never ended - answered or not - that would ask
+    // again too, so the VM can hand back that job when it holds it (review G1)
+    var cars = [b].concat(st.rows.filter(function (x) { return x !== b && x.box.checked && x.thumbable && (!x.job || (x.job === b.job && x.job.end === 'late' && carRetry(x))) && !x.pick.idx.length && !x.pick.all; })).slice(0, THUMB_VIS_MAX);
     var m = UI.thumbSeq[st.dispatch] = (UI.thumbSeq[st.dispatch] || 0) + 1;
     var J = { key: 'd:' + st.dispatch + ':thumbs:' + m, vis: cars.map(function (x) { return x.vis; }), at: mono(), job: null, file: null, fail: '', err: '', end: '', last: 0, loading: false };
     st.jobs.push(J);
@@ -3855,7 +3865,7 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     picksPaint(st);
     if (!more) thumbStop(st);
   }
-  /* a job's next step: its request's answer (the job id from 'state/thumbs/<job>.json'), then getThumbs every 3 s up to 5 minutes - every 15 s up to 31 while the VM holds the job */
+  /* a job's next step: its request's answer (the job id from 'state/thumbs/<job>.json'), then getThumbs every 3 s up to 5 minutes - every 15 s up to 35 while the VM holds the job */
   function thumbJob(st, J, now) {
     if (J.end) return;
     var r = UI.req[J.key];
@@ -4123,8 +4133,8 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     if (!v) return { text: '' };
     var ps = arr(v.photos), ok = 0, left = 0;
     ps.forEach(function (x) { if (x && x.state === 'ok') ok++; else if (x && x.state === 'queued') left++; });
-    // a job that never ended (review G1): said on a car still waiting for something or with nothing to show
-    if (lateOpen(J) && (left || !ok)) return { text: THUMB_LATE, bad: true };
+    // a job that never ended (review G1): said on a car still waiting for something or that asks again
+    if (lateOpen(J) && (left || carRetry(b))) return { text: THUMB_LATE, bad: true };
     // the VM holds the job but has planned no row of this car yet
     if (!ps.length && f.state !== 'done') return { text: '썸네일 준비 중 (' + secs + '초)' };
     // the VM's shown: a placeholder row of a lot of unknown size (photos null - review F5) is in no lot's count
@@ -4152,9 +4162,9 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
     }
     if (!s.length) return f.state === 'done' ? THUMB_OLD_ONLY : '';
     if (s.indexOf('ok') >= 0 || s.indexOf('queued') >= 0) return '';
-    if (s.indexOf('pending') >= 0) return THUMB_PENDING;
-    if (s.indexOf('failed') >= 0) return THUMB_FAILED;
-    return s.indexOf('cap') >= 0 ? THUMB_CAP : '';
+    var why = s.indexOf('pending') >= 0 ? THUMB_PENDING : s.indexOf('failed') >= 0 ? THUMB_FAILED : s.indexOf('cap') >= 0 ? THUMB_CAP : '';
+    // while the VM still holds the job its button only opens the car: asking again comes once the job ended (review G1)
+    return heldJob(b.job) ? why.replace(/ — (잠시 뒤 )?닫고 /, ' — 이 작업이 끝난 뒤 닫고 ') : why;
   }
   /* ② the picks of the ticked cars, in the list's order: [{vis, job, idx (the order picked)}] - [원본 받기]: {vis, job, all: true} */
   function picksList(st) {
