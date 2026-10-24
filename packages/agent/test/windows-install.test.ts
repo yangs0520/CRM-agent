@@ -437,6 +437,7 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     expect(w.out).not.toContain("4. Telegram");
   });
 
+  // many PowerShell runs (about 20 s alone, more when the suite runs in parallel)
   it("the Telegram next step comes with a 0.9 kit or later only, the ERP folder's and the company account's with 0.10 or later only, PR #2's web step with 0.11.x only, the boilerplate texts' and the STUDIO approval's with 0.12 or later only (run, -Watch, -Manual): the bot shown before saving, allowing by the account's id", () => {
     const TG_STEP = [
       "4. Telegram(WhatsApp 과 따로 — 받기만): 경매 분석 알림 봇이 아닌 봇(없으면 @BotFather 에서 새로 — Business Mode 켬) → CRM VM 에서 sudo g9crm cred set telegram(저장 전에 그 봇을 보여 주고 yes 를 받음)",
@@ -546,7 +547,7 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     const manual12 = m.run(["-Kit", stubKit(m.pc, "0.12.4")]);
     expect(manual12.status).toBe(0);
     expect(hasStep(manual12.out) && has(NEW_STEPS, manual12.out) && has(STEPS_012, manual12.out) && has(SCREEN_0124, manual12.out) && !has(SCREEN_0123, manual12.out) && !has(SCREEN_0122, manual12.out) && !has(SCREEN_0120, manual12.out) && !has(WEB_STEP_011, manual12.out)).toBe(true);
-  });
+  }, 90_000);
 
   it("Cloud Shell-side failures that gcloud reports as exit 0 are failures here: a damaged upload, -Watch with nothing there", () => {
     const s = setup();
@@ -742,6 +743,7 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     expect(run().stdout).toContain(`== 키트: ${join(here, "g9-crm-kit-v0.8.10.tgz")}`);
   });
 
+  // many PowerShell runs (about 20 s alone, more when the suite runs in parallel)
   it("-Kit takes a 0.12.x, 0.11.x, 0.10.x, 0.9.x or 0.8.x kit name and refuses any other version and the withdrawn 0.11.0 · 0.12.0, before any gcloud call", () => {
     const s = setup();
     for (const v of ["0.9.0", "0.10.0", "0.11.1", "0.12.1", "0.12.2", "0.12.3", "0.12.4"]) {
@@ -768,5 +770,5 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
       expect(bad.out).toContain(`키트 ${v} 은 쓰지 않습니다 — 사용자 VM 의 DB(웹 표가 0.8.0 전의 이름 007_web_posts · 008_web_drafts 로 적힘)에서 DB 마이그레이션이 멈춥니다. 키트 ${instead} 이상으로 하세요(cloud/README.md v0.12.1)`);
     }
     expect(s.calls().filter((c) => c.startsWith("cloud-shell"))).toHaveLength(21); // the 0.9.0, 0.10.0, 0.11.1, 0.12.1, 0.12.2, 0.12.3 and 0.12.4 runs only
-  });
+  }, 90_000);
 });
