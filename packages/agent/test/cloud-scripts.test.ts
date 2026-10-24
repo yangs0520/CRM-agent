@@ -3958,6 +3958,20 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       expect(on.startsWith("[웹 게시 인계] 켜짐 — asia-northeast3-g9test.cloudfunctions.net · site g9-promo · 승인 방식 web-key (sudo g9crm web-approval) · 결과는 건수만\n[STUDIO] 웹 시안 MQ connected")).toBe(true);
       expect(on).not.toContain("승인 꺼짐");
       expect(on).not.toContain("최근 오류");
+      // kit 0.12.5: the marks' counts when the file has them (a file of an older studio service has none - no line)
+      expect(on).not.toContain("AAA 추적");
+      const withMarks = JSON.parse(readFileSync(vm.studioStatusFile, "utf8")) as { studio: Record<string, unknown> };
+      withMarks.studio.marks = { requested: 2, active: 5 };
+      withMarks.studio.track_events = 17;
+      writeFileSync(vm.studioStatusFile, JSON.stringify(withMarks));
+      expect(lines()).toContain(
+        "  (요청: 화면 발송 승인 카드의 [사진 페이지 요청] · 관리 화면 웹 시안 — 승인: 관리 화면 웹 시안에서 승인키로만)\n" +
+          "  AAA 추적 — 수집기 답 기다림 2대 · 추적 중 5대 · 받은 소식 17건 (화면 고객 탭 AAA 추적 — 수집기 v7.12.21 부터)\n",
+      );
+      withMarks.studio.marks = { requested: "x", active: -1 };
+      delete withMarks.studio.track_events;
+      writeFileSync(vm.studioStatusFile, JSON.stringify(withMarks));
+      expect(lines()).toContain("  AAA 추적 — 수집기 답 기다림 0대 · 추적 중 0대 · 받은 소식 0건 (화면 고객 탭 AAA 추적 — 수집기 v7.12.21 부터)\n");
       const all = vm.g9crm("status").stdout;
       for (const s of [secret, pw]) expect(all).not.toContain(s);
       for (const names of vm.allEnvNames()) for (const k of ["CRM_WEBHOOK_SECRET", "CRM_AMQP_URL", "CRM_STUDIO_AMQP_URL"]) expect(names).not.toContain(k);
