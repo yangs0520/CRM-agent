@@ -3,22 +3,41 @@
  * message with Claude (messages/stages.ts) as it comes, and imports the backfill batches of past messages once Anthropic
  * has run them (`crm stages backfill`). Suggestions only: nothing here moves a deal.
  *
- * Live: messages of the last LIVE_HOURS (48 h), oldest first, PER_TICK a pass, two at a time, at most `dailyMax` a day
- * (KST) - an older message waits for a backfill. A failed reading is tried again after 10 minutes, at most 5 times; the
- * log carries counts and error classes only - never a text, a name, a customer or message id.
+ * Live: messages of the last LIVE_HOURS (48 h), oldest first, PER_TICK a pass, two at a time, at most `dailyMax` billed
+ * calls a day (KST, counted in crm_stage_calls - a reading, or an answer that gave none) - an older message waits for a
+ * backfill, which takes only messages older than the live window. A call that failed without an answer (429, 5xx, the
+ * network) is tried again after 10 minutes, at most 5 times; an answer without a reading (a refusal, no or malformed
+ * structured output) is not asked again. The log carries counts and error classes only - never a text, a name, a
+ * customer or message id.
+ *
+ * Batches: one Anthropic has not known for NOT_FOUND_GRACE_MS (404 for 24 h - another workspace's key, deleted; a key
+ * put right sooner finds it again) or older than its results window (29 days) is closed as failed and its messages
+ * released for the next backfill; `crm stages cancel` closes one by hand. A batch closed while its results are imported
+ * keeps its state, and the import saves nothing on a message it no longer holds.
  */
 import { createHash } from "node:crypto";
 import { kstDayStart } from "../admin/messages.js";
 import type { Db } from "../storage/db.js";
 import { DEAL_STAGES } from "../storage/deals.js";
-import { MessageStageRepository, type StageStats } from "../storage/message-stages.js";
+import { MessageStageRepository, type StageBatchRow, type StageStats } from "../storage/message-stages.js";
 import { ClaudeStageClassifier, stageText, type StageInput } from "./stages.js";
 
 export const LIVE_HOURS = 48;
 export const PER_TICK = 10;
 export const CONCURRENCY = 2;
-/** Live readings a day (KST) - about US$14 a day at the owner's model (estimate, US$9 per 1,000). 0 = no cap. */
+/** Billed live calls a day (KST) - about US$14 a day at the owner's model (estimate, US$9 per 1,000). 0 = no cap. */
 export const DAILY_MAX = 1500;
+/** Billed calls are kept this long (the cap needs today's). */
+export const CALLS_KEEP_MS = 2 * 86_400_000;
+/** Anthropic keeps a batch's results 29 days from its creation: an open batch older than this is given up. */
+export const BATCH_RESULTS_MS = 29 * 86_400_000;
+/** A batch Anthropic does not know (404) is given up once that lasts this long - a key put right sooner finds it again. */
+export const NOT_FOUND_GRACE_MS = 24 * 3_600_000;
+/**
+ * The answers to a cancel that say the batch is gone or done at Anthropic (not found · ended already): closed here all
+ * the same. Any other (401 · 403 the key, 429, 5xx, the network) means Anthropic was not asked - nothing changes.
+ */
+const CANCEL_GONE = new Set([400, 404, 409]);
 /** The largest backfill batch (the API takes 100,000; one this size runs within the day). */
 export const BACKFILL_MAX = 10_000;
 /** Rough cost of one reading through a batch (half price) - for the backfill's dry run only. */
@@ -49,6 +68,15 @@ export function errorClass(err: unknown): string {
   return typeof e?.status === "number" ? `${name}:${e.status}` : name;
 }
 
+/** The HTTP status of an API error (null: none - the network, or not from the API). */
+export const httpStatus = (err: unknown): number | null => {
+  const s = (err as { status?: unknown } | null)?.status;
+  return typeof s === "number" ? s : null;
+};
+
+/** The API answered and billed the call, but gave no reading (messages/stages.ts MessageStageError `billed`). */
+const billedFailure = (err: unknown): boolean => (err as { billed?: unknown } | null)?.billed === true;
+
 export class StageRunner {
   readonly repo: MessageStageRepository;
   private readonly now: () => Date;
@@ -69,10 +97,9 @@ export class StageRunner {
     return this.opts.dailyMax ?? DAILY_MAX;
   }
 
-  /** Live readings since midnight KST. */
-  async readToday(): Promise<number> {
-    const { rows } = await this.db.query<{ n: number }>("SELECT count(*)::int AS n FROM crm_message_stages WHERE claude_via = 'live' AND claude_at >= $1", [kstDayStart(this.now())]);
-    return rows[0]?.n ?? 0;
+  /** Billed live calls since midnight KST (kept in the database - a restart does not reset the day). */
+  async callsToday(): Promise<number> {
+    return this.repo.callsSince(kstDayStart(this.now()));
   }
 
   /** One live pass: up to PER_TICK waiting messages (fewer when the day's cap is near). */
@@ -80,9 +107,10 @@ export class StageRunner {
     const now = this.now();
     this.lastTickAt = now.toISOString();
     const report: StageTickReport = { read: 0, failed: 0, capped: false, errors: {} };
+    await this.repo.pruneCalls(new Date(now.getTime() - CALLS_KEEP_MS).toISOString());
     let room = this.opts.perTick ?? PER_TICK;
     if (this.dailyMax > 0) {
-      room = Math.min(room, this.dailyMax - (await this.readToday()));
+      room = Math.min(room, this.dailyMax - (await this.callsToday()));
       if (room <= 0) return { ...report, capped: true };
     }
     const since = new Date(now.getTime() - (this.opts.liveHours ?? LIVE_HOURS) * 3_600_000).toISOString();
@@ -94,11 +122,21 @@ export class StageRunner {
         if (!input) continue;
         try {
           const r = await this.opts.classifier.classify(input);
-          await this.repo.saveReading(id, r, { model: this.opts.classifier.model, via: "live", at: this.now().toISOString() });
+          const at = this.now().toISOString();
+          await this.db.transaction(async (tx) => {
+            await this.repo.recordCall(at, true, tx);
+            await this.repo.saveReading(id, r, { model: this.opts.classifier.model, via: "live", at }, tx);
+          });
           report.read += 1;
         } catch (err) {
           const cls = errorClass(err);
-          await this.repo.saveFailure(id, cls, this.now().toISOString());
+          const billed = billedFailure(err);
+          const at = this.now().toISOString();
+          await this.db.transaction(async (tx) => {
+            // an answer without a reading: billed (the cap counts it) and not asked again - 429 · 5xx · the network are neither
+            if (billed) await this.repo.recordCall(at, false, tx);
+            await this.repo.saveFailure(id, cls, at, { final: billed }, tx);
+          });
           report.failed += 1;
           report.errors[cls] = (report.errors[cls] ?? 0) + 1;
           this.lastError = cls;
@@ -119,7 +157,9 @@ export class StageRunner {
   async backfill(opts: { days: number; limit?: number; by: string; dryRun?: boolean }): Promise<{ count: number; batch_id: string | null; estimate_usd: number }> {
     const now = this.now();
     const since = new Date(now.getTime() - opts.days * 86_400_000).toISOString();
-    const ids = await this.repo.backfillCandidates(since, Math.min(opts.limit ?? BACKFILL_MAX, BACKFILL_MAX));
+    // the live window is the live reader's: a message in it is never paid for twice (or its reading overwritten)
+    const liveSince = new Date(now.getTime() - (this.opts.liveHours ?? LIVE_HOURS) * 3_600_000).toISOString();
+    const ids = await this.repo.backfillCandidates(since, liveSince, Math.min(opts.limit ?? BACKFILL_MAX, BACKFILL_MAX));
     const estimate_usd = Math.round(ids.length * BATCH_USD_PER_MESSAGE * 100) / 100;
     if (opts.dryRun || !ids.length) return { count: ids.length, batch_id: null, estimate_usd };
     const items: Array<{ id: string; input: StageInput }> = [];
@@ -134,21 +174,27 @@ export class StageRunner {
     return { count: items.length, batch_id: batchId, estimate_usd: Math.round(items.length * BATCH_USD_PER_MESSAGE * 100) / 100 };
   }
 
-  /** Check the open batches; import an ended one. Returns how many readings were imported. */
+  /**
+   * Check the open batches; import an ended one. One that can never be read - Anthropic has not known it (404) for
+   * NOT_FOUND_GRACE_MS or its results window has passed - is closed as failed and its messages released. Returns how
+   * many readings were imported.
+   */
   async batchTick(): Promise<number> {
     let imported = 0;
     for (const b of await this.repo.openBatches()) {
       const at = this.now().toISOString();
+      const expired = Date.parse(at) - Date.parse(b.created_at) > BATCH_RESULTS_MS;
       let state: string;
       try {
         state = (await this.opts.classifier.status(b.batch_id)).state;
       } catch (err) {
-        this.lastError = errorClass(err);
-        await this.repo.updateBatch(b.batch_id, { checked_at: at, error: this.lastError });
+        await this.batchError(b, err, at, expired);
         continue;
       }
       if (state !== "ended") {
-        await this.repo.updateBatch(b.batch_id, { checked_at: at });
+        if (expired) await this.giveUp(b, "expired", at);
+        // Anthropic knows it (again): a 404 before - a key put right since - is forgotten
+        else await this.repo.updateBatch(b.batch_id, { checked_at: at, not_found_since: null });
         continue;
       }
       const ids = await this.repo.batchMessages(b.batch_id);
@@ -160,27 +206,84 @@ export class StageRunner {
       let ok = 0;
       let bad = 0;
       try {
+        // only on the messages the batch still holds: one released meanwhile (crm stages cancel) keeps what it has
         for await (const r of this.opts.classifier.results(b.batch_id, inputs)) {
           if (r.reading) {
-            await this.repo.saveReading(r.id, r.reading, { model: b.model, via: "batch", at });
-            ok += 1;
-          } else {
-            await this.repo.saveFailure(r.id, r.error ?? "errored", at);
+            if (await this.repo.saveReading(r.id, r.reading, { model: b.model, via: "batch", at, batchId: b.batch_id })) ok += 1;
+          } else if (await this.repo.saveFailure(r.id, r.error ?? "errored", at, { batchId: b.batch_id })) {
             bad += 1;
           }
         }
       } catch (err) {
-        this.lastError = errorClass(err);
-        await this.repo.updateBatch(b.batch_id, { state: "ended", checked_at: at, error: this.lastError });
+        await this.batchError(b, err, at, expired, "ended");
         continue;
       }
-      // messages the results did not name go back to the live reader / the next backfill
-      await this.repo.releaseBatch(b.batch_id);
-      await this.repo.updateBatch(b.batch_id, { state: "imported", checked_at: at, ended_at: at, imported_at: at, succeeded: ok, errored: bad, error: null });
+      // imported - unless closed meanwhile (crm stages cancel keeps its state); messages the results did not name go
+      // back to the live reader / the next backfill
+      const done = await this.db.transaction(async (tx) => {
+        const open = await this.repo.updateBatch(b.batch_id, { state: "imported", checked_at: at, ended_at: at, imported_at: at, succeeded: ok, errored: bad, error: null, not_found_since: null }, tx);
+        if (open) await this.repo.releaseBatch(b.batch_id, tx);
+        return open;
+      });
+      if (!done) continue;
       imported += ok;
       this.log(`stages backfill imported ok=${ok} failed=${bad}`);
     }
     return imported;
+  }
+
+  /**
+   * A batch call that failed. Anthropic does not know the batch (404): given up once that has lasted NOT_FOUND_GRACE_MS
+   * (another workspace's key put right sooner finds it again) - until then kept open with the error, as a passing one
+   * (429 · 5xx · the network). Past its results window: given up at once.
+   */
+  private async batchError(b: StageBatchRow, err: unknown, at: string, expired: boolean, state?: "ended"): Promise<void> {
+    const cls = errorClass(err);
+    const notFound = httpStatus(err) === 404;
+    const since = notFound ? (b.not_found_since ?? at) : null;
+    if (expired || (since !== null && Date.parse(at) - Date.parse(since) >= NOT_FOUND_GRACE_MS)) {
+      await this.giveUp(b, cls, at);
+      return;
+    }
+    this.lastError = cls;
+    await this.repo.updateBatch(b.batch_id, { ...(state ? { state } : {}), checked_at: at, error: cls, ...(since !== null ? { not_found_since: since } : {}) });
+  }
+
+  /** A batch that can never be read: failed, its messages back for the next backfill (readings already saved stay). */
+  private async giveUp(b: StageBatchRow, error: string, at: string): Promise<void> {
+    this.lastError = error;
+    const r = await this.repo.closeBatch(b.batch_id, "failed", at, error);
+    if (r.closed) this.log(`stages backfill gave up error=${error} released=${r.released}`);
+  }
+
+  /**
+   * Give up a backfill batch by hand (crm stages cancel): cancel it at Anthropic while it still runs there (requests
+   * already run stay billed), close it as canceled and release its messages for the next backfill (results imported
+   * after that are not saved). A batch closed already is left as it is (`closed` false - a cancel run again changes
+   * nothing); one Anthropic says is gone or done there (CANCEL_GONE - 404 another workspace's key or deleted, ended
+   * already) is closed all the same (`anthropic` "refused"). Throws, changing nothing, when Anthropic could not be asked
+   * (401 · 403 the key, 429, 5xx, the network - it may still run and bill the batch): run it again. Null: no such batch.
+   */
+  async cancel(batchId: string): Promise<{ state: StageBatchRow["state"]; closed: boolean; released: number; anthropic: "canceled" | "refused" | "not_asked" } | null> {
+    const b = await this.repo.batch(batchId);
+    if (!b) return null;
+    if (b.state !== "submitted" && b.state !== "ended") return { state: b.state, closed: false, released: 0, anthropic: "not_asked" };
+    let anthropic: "canceled" | "refused" | "not_asked" = "not_asked";
+    if (b.state === "submitted") {
+      try {
+        await this.opts.classifier.cancel(batchId);
+        anthropic = "canceled";
+      } catch (err) {
+        const status = httpStatus(err);
+        if (status === null || !CANCEL_GONE.has(status)) throw err;
+        anthropic = "refused";
+      }
+    }
+    const at = this.now().toISOString();
+    const r = await this.repo.closeBatch(batchId, "canceled", at, anthropic === "refused" ? "canceled by hand (Anthropic refused the cancel)" : "canceled by hand");
+    if (!r.closed) return { state: (await this.repo.batch(batchId))?.state ?? b.state, closed: false, released: 0, anthropic };
+    this.log(`stages backfill canceled released=${r.released}`);
+    return { state: "canceled", closed: true, released: r.released, anthropic };
   }
 
   async stats(): Promise<StageStats> {

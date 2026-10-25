@@ -20,6 +20,7 @@ import {
   MAX_PAGE_VIS,
   REQUEST_ID_RE,
   REQUEST_KINDS,
+  STAGE_TABLE_OLD,
   STATE_FILES,
   TESTS_PREFIX,
   type CloudApprovals,
@@ -1004,6 +1005,8 @@ describe("Apps Script manifest and files", () => {
     expect(plain(ctx.REQUEST_KINDS)).toEqual(["DISPATCH_APPROVE", "DISPATCH_REJECT", "MESSAGE_RELABEL", "MESSAGE_STATE", "MESSAGE_STAGE", "INQUIRY_TEST", "DEAL_CREATE", "DEAL_STAGE", "DEAL_EDIT", "CUSTOMER_NOTE", "MESSAGE_DRAFT",
       "BUYER_LINK", "BUYER_UNLINK", "TG_CONTACT_LINK", "TG_CONTACT_DISMISS", "BUYER_TG_DRAFT", "ERP_SYNC", "DEAL_ERP_LINK", "TEMPLATE_DRAFT", "STUDIO_REQUEST", "STUDIO_PHOTOS",
       "STUDIO_THUMBS", "STUDIO_PICKS", "MARK_SET", "MARK_CLEAR", "MARK_LIST", "INQUIRY_SEARCH", "PROPOSAL_DRAFT", "SEARCH_THUMBS"]);
+    // kit 0.12.6 review: the old-screen refusal of DEAL_STAGE · DEAL_CREATE is the VM's, word for word
+    expect(ctx.STAGE_TABLE_OLD).toBe(STAGE_TABLE_OLD);
     expect(plain(ctx.STATE_FILES)).toMatchObject({ buyers: "state/buyers.json", templates: "state/templates.json", web_pages: "state/web_pages.json", photo_info: "state/photo_info.json",
       photo_picks: "state/photo_picks.json", marks: "state/marks.json" });
     // the screen's rules are Code.gs's: the characters never sent, the VIS shape, the B/L shape, the vessel's length
@@ -1290,11 +1293,13 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
       gs.submitRequest({ kind: "MESSAGE_RELABEL", message_id: "msg-001", labels: ["file.video", "doc.contract"] }),
       gs.submitRequest({ kind: "MESSAGE_STATE", message_id: "msg-002", state: "doing" }),
       gs.submitRequest({ kind: "INQUIRY_TEST", text: "가".repeat(MAX_INQUIRY_TEXT), date: "2026-10-06" }),
-      gs.submitRequest({ kind: "DEAL_CREATE", customer_id: "cus-1", title: "쏘렌토 2021", stage: 1, currency: "USD", offer_amount: 18400, message_id: "msg-001", note: "문의" }),
-      gs.submitRequest({ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 7, amount: 5520.5, paid_on: "2026-10-11", message_id: "msg-001" }),
-      gs.submitRequest({ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 3, proposal: "price" }),
-      gs.submitRequest({ kind: "DEAL_STAGE", deal_id: "D-0009", stage: 13, doc: { kind: "export_declaration", state: "sent" } }),
-      gs.submitRequest({ kind: "DEAL_STAGE", deal_id: "D-0009", stage: 2, note: "잘못 누름" }),
+      gs.submitRequest({ kind: "DEAL_CREATE", customer_id: "cus-1", title: "쏘렌토 2021", stage: 1, stages: 13, currency: "USD", offer_amount: 18400, message_id: "msg-001", note: "문의" }),
+      gs.submitRequest({ kind: "DEAL_CREATE", customer_id: "cus-1", title: "쏘렌토 2021", stages: 13 }),
+      gs.submitRequest({ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 7, stages: 13, amount: 5520.5, paid_on: "2026-10-11", message_id: "msg-001" }),
+      gs.submitRequest({ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 3, stages: 13, proposal: "price" }),
+      gs.submitRequest({ kind: "DEAL_STAGE", deal_id: "D-0009", stage: 13, stages: 13, doc: { kind: "export_declaration", state: "sent" } }),
+      gs.submitRequest({ kind: "DEAL_STAGE", deal_id: "D-0009", stage: 13, stages: 13 }),
+      gs.submitRequest({ kind: "DEAL_STAGE", deal_id: "D-0009", stage: 2, stages: 13, note: "잘못 누름" }),
       gs.submitRequest({ kind: "DEAL_EDIT", deal_id: "D-0012", fields: { title: "쏘렌토", status: "hold", currency: null, offer_amount: null, pi_no: "PI-1", pi_amount: 1, terms: null, next_action: "x".repeat(120) } }),
       gs.submitRequest({ kind: "CUSTOMER_NOTE", customer_id: "cus-1", note: "가".repeat(MAX_NOTE_CHARS) }),
       gs.submitRequest({ kind: "MESSAGE_DRAFT", customer_id: "cus-1", text: "가".repeat(MAX_DRAFT_CHARS) }),
@@ -1361,16 +1366,19 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
       [{ kind: "MESSAGE_RELABEL", message_id: "m", labels: [] }, /하나 이상/],
       [{ kind: "MESSAGE_RELABEL", message_id: "m", labels: "file.photo" }, /하나 이상/],
       [{ kind: "MESSAGE_RELABEL", message_id: "m", labels: ["file.photo", "spam"] }, /알 수 없는 분류: spam/],
-      [{ kind: "DEAL_CREATE", title: "x" }, /고객 번호/],
-      [{ kind: "DEAL_CREATE", customer_id: "c", title: " " }, /차량\(거래 이름\)을 입력하세요/],
-      [{ kind: "DEAL_CREATE", customer_id: "c", title: "x", stage: 0 }, /단계는 1 ~ 13 입니다/],
-      [{ kind: "DEAL_CREATE", customer_id: "c", title: "x", currency: "won" }, /세 글자/],
-      [{ kind: "DEAL_STAGE", deal_id: "D-12", stage: 2 }, /거래 번호/],
-      [{ kind: "DEAL_STAGE", deal_id: "D-0012", stage: "3" }, /단계는 1 ~ 13 입니다/],
-      [{ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 7, amount: -5 }, /입금액/],
-      [{ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 7, amount: 5, paid_on: "11/10/2026" }, /입금일/],
-      [{ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 13, doc: { kind: "bl", state: "sent" } }, /서류는/],
-      [{ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 14 }, /단계는 1 ~ 13 입니다/],
+      [{ kind: "DEAL_CREATE", title: "x", stages: 13 }, /고객 번호/],
+      [{ kind: "DEAL_CREATE", customer_id: "c", title: " ", stages: 13 }, /차량\(거래 이름\)을 입력하세요/],
+      [{ kind: "DEAL_CREATE", customer_id: "c", title: "x", stage: 0, stages: 13 }, /단계는 1 ~ 13 입니다/],
+      [{ kind: "DEAL_CREATE", customer_id: "c", title: "x", currency: "won", stages: 13 }, /세 글자/],
+      [{ kind: "DEAL_STAGE", deal_id: "D-12", stage: 2, stages: 13 }, /거래 번호/],
+      [{ kind: "DEAL_STAGE", deal_id: "D-0012", stage: "3", stages: 13 }, /단계는 1 ~ 13 입니다/],
+      [{ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 7, amount: -5, stages: 13 }, /입금액/],
+      [{ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 7, amount: 5, paid_on: "11/10/2026", stages: 13 }, /입금일/],
+      [{ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 13, doc: { kind: "bl", state: "sent" }, stages: 13 }, /서류는/],
+      [{ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 14, stages: 13 }, /단계는 1 ~ 13 입니다/],
+      // kit 0.12.6 review: a 0.12.5 screen's stage numbers (14 stages, no stage-table marker) - refused before anything else
+      [{ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 12 }, /화면이 옛 판\(14단계\)입니다/],
+      [{ kind: "DEAL_CREATE", customer_id: "c", title: "x" }, /화면이 옛 판\(14단계\)입니다/],
       [{ kind: "MESSAGE_STAGE", message_id: "m", stage: 14 }, /메시지 단계는 0\(해당 없음\) ~ 13 입니다/],
       [{ kind: "MESSAGE_STAGE", message_id: "m", stage: "2" }, /메시지 단계는/],
       [{ kind: "MESSAGE_STAGE", stage: 2 }, /메시지 번호/],
@@ -1392,6 +1400,38 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     const anon = loadCode(gcs, { email: "" });
     expect(() => anon.submitRequest({ kind: "DISPATCH_APPROVE", dispatch_id: "d" })).toThrow(/계정 이메일/);
     expect(gcs.names("requests/")).toEqual([]);
+  });
+
+  it("kit 0.12.6 review: DEAL_STAGE · DEAL_CREATE carry the screen's stage table (stages: 13) - without it (a 0.12.5 screen's 14-stage numbers) Code.gs refuses and writes nothing, and the VM refuses what an old Code.gs left in the bucket", () => {
+    const oldScreen: Array<Record<string, unknown>> = [
+      { kind: "DEAL_STAGE", deal_id: "D-0012", stage: 12 },
+      { kind: "DEAL_STAGE", deal_id: "D-0012", stage: 12, stages: 14 },
+      { kind: "DEAL_STAGE", deal_id: "D-0012", stage: 12, stages: "13" },
+      { kind: "DEAL_STAGE", deal_id: "D-0012", stage: 12, stages: null },
+      { kind: "DEAL_CREATE", customer_id: "cus-1", title: "쏘렌토 2021", stage: 12 },
+      { kind: "DEAL_CREATE", customer_id: "cus-1", title: "쏘렌토 2021" },
+    ];
+    for (const r of oldScreen) expect(() => gs.submitRequest(r), JSON.stringify(r)).toThrow(STAGE_TABLE_OLD);
+    expect(gcs.names("requests/")).toEqual([]);
+    // with the marker: written as 13, and the VM takes it
+    const st = gs.submitRequest({ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 12, stages: 13 });
+    const cr = gs.submitRequest({ kind: "DEAL_CREATE", customer_id: "cus-1", title: "쏘렌토 2021", stage: 1, stages: 13 });
+    const reqKeys = (r: Record<string, unknown>) => Object.keys(r).filter((k) => !["actor", "at", "gs_version", "id", "schema_version"].includes(k)).sort();
+    expect(reqKeys(gcs.json(`requests/${st}.json`)!)).toEqual(["deal_id", "kind", "stage", "stages"]);
+    expect(gcs.json(`requests/${st}.json`)).toMatchObject({ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 12, stages: 13 });
+    expect(reqKeys(gcs.json(`requests/${cr}.json`)!)).toEqual(["customer_id", "kind", "stage", "stages", "title"]);
+    for (const id of [st, cr]) expect(checkRequest(gcs.json(`requests/${id}.json`), id, [OWNER])).toMatchObject({ ok: true, request: { stages: 13 } });
+    // the marker belongs to those two kinds only: DEAL_EDIT · CUSTOMER_NOTE do not carry it
+    const ed = gs.submitRequest({ kind: "DEAL_EDIT", deal_id: "D-0012", fields: { title: "쏘렌토" }, stages: 13 });
+    const nt = gs.submitRequest({ kind: "CUSTOMER_NOTE", customer_id: "cus-1", note: "메모", stages: 13 });
+    for (const id of [ed, nt]) expect(gcs.json(`requests/${id}.json`)).not.toHaveProperty("stages");
+    // what a 0.12.5 Code.gs wrote (gs_version crm-0.12.5, no marker) - or a stale 0.12.5 tab through the new Code.gs
+    // would have, had it got that far - the VM refuses with the same words
+    for (const old of [{ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 12 }, { kind: "DEAL_CREATE", customer_id: "cus-1", title: "쏘렌토 2021", stage: 13 }]) {
+      const id = randomUUID().replace(/-/g, "");
+      const raw = { schema_version: 1, id, ...old, actor: OWNER, at: new Date().toISOString(), gs_version: "crm-0.12.5" };
+      expect(checkRequest(raw, id, [OWNER]), JSON.stringify(old)).toEqual({ ok: false, error: STAGE_TABLE_OLD });
+    }
   });
 
   it("kit 0.10.0 requests: buyer links, Telegram contacts, the buyer draft, ERP_SYNC and DEAL_ERP_LINK carry only their fields; bad codes, ids and numbers are refused", () => {
@@ -2272,7 +2312,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await page.fill("#stNote", "증빙 확인");
       await page.click('[data-act="stage-save"]');
       await page.locator("#pendingReq", { hasText: "VM 처리 대기 1건" }).waitFor();
-      expect(lastReq()).toMatchObject({ kind: "DEAL_STAGE", deal_id: "D-0009", stage: 6, message_id: "msg-004", note: "증빙 확인", actor: OWNER });
+      expect(lastReq()).toMatchObject({ kind: "DEAL_STAGE", deal_id: "D-0009", stage: 6, stages: 13, message_id: "msg-004", note: "증빙 확인", actor: OWNER });
       const r = await page.evaluate(() => ({ xss: (window as unknown as Record<string, unknown>).__xss ?? null, tags: document.querySelectorAll("main img, main script, main b").length }));
       expect(r).toEqual({ xss: null, tags: 0 });
       expect(await noHorizontalScroll(page)).toBe(true);
@@ -2359,7 +2399,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await page.fill("#stPaid", "2026-10-10");
       await page.click('[data-act="stage-save"]');
       await page.locator('button.deal-tile[data-deal="D-0012"] .status.wait').waitFor();
-      expect(lastReq()).toMatchObject({ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 7, amount: 5520, paid_on: "2026-10-10" });
+      expect(lastReq()).toMatchObject({ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 7, stages: 13, amount: 5520, paid_on: "2026-10-10" });
       answer(lastReq(), false, "7단계(입금 확인)에서 거래가 이미 바뀌었습니다");
       await page.locator('button.deal-tile[data-deal="D-0012"] .status.fail', { hasText: "실패: 7단계(입금 확인)에서 거래가 이미 바뀌었습니다" }).waitFor({ timeout: 5000 });
       // 수정: only the changed fields
@@ -2380,7 +2420,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await page.fill("#dcOffer", "24000");
       await page.click('[data-act="create-save"]');
       await page.locator("#pendingReq", { hasText: "VM 처리 대기" }).waitFor();
-      expect(lastReq()).toMatchObject({ kind: "DEAL_CREATE", customer_id: "cus-2", title: "포터2 2020 · 2대", stage: 1, currency: "USD", offer_amount: 24000 });
+      expect(lastReq()).toMatchObject({ kind: "DEAL_CREATE", customer_id: "cus-2", title: "포터2 2020 · 2대", stage: 1, stages: 13, currency: "USD", offer_amount: 24000 });
       expect(await page.evaluate(() => (window as unknown as Record<string, unknown>).__xss ?? null)).toBeNull();
       expect(problems).toEqual([]);
     } finally {
@@ -2396,6 +2436,8 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await page.click('#logList button.contact[data-customer="cus-1"]');
       const detail = page.locator(".log-detail");
       expect(await detail.getAttribute("data-customer")).toBe("cus-1");
+      // the deal's stage out of the 13 (kit 0.12.6 review: no '/14' left)
+      expect(await detail.locator("h3 + .muted").textContent()).toContain("D-0012 5/13 견적 전송");
       expect(await detail.locator("button[data-log-filter]").allTextContents()).toEqual(["전체 기록 8", "메시지 1", "문의·검색 1", "제시·승인 2", "거래 단계 3", "메모 1"]);
       await page.click('button[data-log-filter="note"]');
       expect(await detail.locator("li.tl-item").count()).toBe(1);
@@ -2978,7 +3020,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await d15.locator(".status.wait").waitFor();
       expect(await d15.locator('[data-act="hint-stage"]').isDisabled()).toBe(true);
       const stage = lastReq();
-      expect(stage).toMatchObject({ kind: "DEAL_STAGE", deal_id: "D-0015", stage: 7, amount: 5_000_000, paid_on: "2026-08-25" });
+      expect(stage).toMatchObject({ kind: "DEAL_STAGE", deal_id: "D-0015", stage: 7, stages: 13, amount: 5_000_000, paid_on: "2026-08-25" });
       answer(stage, false, "7단계(입금 확인)에서 거래가 이미 바뀌었습니다");
       await d15.locator(".status.fail", { hasText: "실패: 7단계(입금 확인)에서 거래가 이미 바뀌었습니다" }).waitFor({ timeout: 5000 });
       // a dollar deal: the won amount is shown as text, not put in the dialog (which adds it to what the deal received)
@@ -3197,7 +3239,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await page.click('[data-act="stage-save"]');
       await d15.locator(".status.wait").waitFor();
       // the deal ends at the ERP's 21,000,000 (5,000,000 + 16,000,000), not 26,000,000
-      expect(lastReq()).toMatchObject({ kind: "DEAL_STAGE", deal_id: "D-0015", stage: 9, amount: 16_000_000, paid_on: "2026-10-01" });
+      expect(lastReq()).toMatchObject({ kind: "DEAL_STAGE", deal_id: "D-0015", stage: 9, stages: 13, amount: 16_000_000, paid_on: "2026-10-01" });
       answer(lastReq());
       await d15.locator(".status.ok").waitFor({ timeout: 5000 });
       // the deal already holds the whole figure (add_krw null): nothing to add, the amount box stays empty (the VM's next
@@ -6177,6 +6219,265 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
         ["5", "done", "5견적 전송 — P/I PI-2026-0012 · 2026-10-01 ✓"],
         ["7", "", "7입금 확인 — 입금 5,520 USD · 2026-10-08"],
       ]);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.12.6 review: a message nobody has read opens the stage picker on '— 단계를 고르세요 —', never 0 해당 없음 - [저장] there says so and sends nothing; 0 picked on purpose still goes", async () => {
+    const { page, problems } = await open(1440);
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-2"]');
+      const chip = page.locator('[data-message="msg-002"] .stage-chip');
+      expect(await chip.getAttribute("class")).toBe("stage-chip none");
+      await chip.click();
+      const dlg = page.locator('dialog#dlg[data-kind="msg-stage"]');
+      await dlg.waitFor();
+      const opts = await dlg.locator("select option").evaluateAll((els) => els.map((e) => [(e as HTMLOptionElement).value, (e as HTMLOptionElement).selected, (e as HTMLOptionElement).disabled]));
+      expect(opts[0]).toEqual(["", true, true]);
+      expect(opts.slice(1).map((o) => o[0])).toEqual(["0", ...Array.from({ length: 13 }, (_, i) => String(i + 1))]);
+      expect(opts.slice(1).some((o) => o[1])).toBe(false);
+      expect(await dlg.locator("select").inputValue()).toBe("");
+      expect(await dlg.locator("select option:checked").textContent()).toBe("— 단계를 고르세요 —");
+      // [저장] on the placeholder: the dialog stays, says why, nothing written (Number('') would have been 0)
+      await dlg.locator('button[data-act="msg-stage-save"]').click();
+      await dlg.locator("#dlgErr", { hasText: "단계를 고르세요" }).waitFor();
+      expect(await dlg.isVisible()).toBe(true);
+      expect(screenReqs().filter((r) => r.kind === "MESSAGE_STAGE")).toEqual([]);
+      // 0 해당 없음 picked on purpose is a staff label like any other
+      await dlg.locator("select").selectOption("0");
+      await dlg.locator('button[data-act="msg-stage-save"]').click();
+      await expect.poll(() => screenReqs().filter((r) => r.kind === "MESSAGE_STAGE").length, { timeout: 5000 }).toBe(1);
+      const r = screenReqs().find((x) => x.kind === "MESSAGE_STAGE")!;
+      expect(reqKeys(r)).toEqual(["kind", "message_id", "stage"]);
+      expect(r).toMatchObject({ kind: "MESSAGE_STAGE", message_id: "msg-002", stage: 0 });
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.12.6 review: the stage dialog to 13 서류 records a document only when one is picked - an ERP hint to 13 and a message's stage 13 open on '— (기록 안 함)' and send DEAL_STAGE {stage, stages} with no doc; a doc.* label preselects its document; 서류 기록 at 13 with none picked asks for one ('기록할 서류를 고르세요'), other same-stage picks stay '이미 N단계입니다'", async () => {
+    const st = syntheticState();
+    const m1 = st.messages.messages.find((x) => x.message_id === "msg-001")!;
+    const d12 = st.customers.deals.find((x) => x.deal_id === "D-0012")!;
+    d12.stage = 12;
+    d12.stage_hint = { to: 13, why: "서류", amount_krw: null, add_krw: null, date: "2026-10-20" };
+    m1.stage = { no: 13, by: "claude", claude_no: 13, conf: 0.9, why: [] };
+    seed(gcs, st);
+    const { page, problems } = await open(1440);
+    const card = page.locator('aside.info .deal-card[data-deal="D-0012"]');
+    const docs = async () => [await page.inputValue("#stDoc"), await page.inputValue("#stDocState"), await page.locator("#stDocState").isDisabled()];
+    const saved = async (n: number) => {
+      await expect.poll(() => kindReqs("DEAL_STAGE").length, { timeout: 5000 }).toBe(n);
+      const r = kindReqs("DEAL_STAGE")[n - 1]!;
+      answer(r);
+      // answered: the deal's request is no longer pending (the next dialog's request would be dropped while it is)
+      await expect.poll(() => card.locator(".status.wait").count(), { timeout: 5000 }).toBe(0);
+      expect(await card.locator(".status.ok").count()).toBe(1);
+      return r;
+    };
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-1"]');
+      // the ERP's 말소 fact: no document is said to be asked for
+      expect(await card.locator("[data-stage-hint] p").textContent()).toBe("ERP: 서류 — 단계 13 로?");
+      await card.locator('[data-act="hint-stage"]').click();
+      expect(await page.inputValue("#stTo")).toBe("13");
+      expect(await page.locator("#stDoc option").evaluateAll((els) => els.map((e) => [(e as HTMLOptionElement).value, e.textContent]))).toEqual([["", "— (기록 안 함)"], ["export_declaration", "수출신고필증 (수출 면장)"], ["deregistration", "말소증"]]);
+      expect(await docs()).toEqual(["", "requested", true]);
+      await page.click('[data-act="stage-save"]');
+      const r1 = await saved(1);
+      expect(reqKeys(r1)).toEqual(["deal_id", "kind", "stage", "stages"]);
+      expect(r1).toMatchObject({ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 13, stages: 13 });
+
+      // the message read as 13: the assist's suggestion, no document either
+      const assist = page.locator('.assist[data-suggest="msg-001"]');
+      expect(await assist.locator("p").textContent()).toBe("대화 단계 (Claude 90%) — D-0012 · 12 출고 → 13 서류");
+      await assist.locator('[data-act="suggest-stage"]').click();
+      expect(await docs()).toEqual(["", "requested", true]);
+      await page.click('[data-act="stage-save"]');
+      const r2 = await saved(2);
+      expect(reqKeys(r2)).toEqual(["deal_id", "kind", "message_id", "stage", "stages"]);
+      expect(r2).toMatchObject({ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 13, stages: 13, message_id: "msg-001" });
+
+      // a customer asking for the 말소증 (doc.deregistration): the dialog starts on that document, asked for
+      m1.labels = [...m1.labels, { label: "doc.deregistration", source: "rules", confidence: 0.9 }];
+      gcs.put("state/messages.json", st.messages);
+      await refreshed(page);
+      expect(await assist.locator("p").textContent()).toBe("서류 요청 — D-0012 · 12 출고 → 13 서류 (말소증 요청)");
+      await assist.locator('[data-act="suggest-stage"]').click();
+      expect(await docs()).toEqual(["deregistration", "requested", false]);
+      await page.click('[data-act="stage-save"]');
+      const r3 = await saved(3);
+      expect(r3).toMatchObject({ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 13, stages: 13, doc: { kind: "deregistration", state: "requested" }, message_id: "msg-001" });
+
+      // below 13, the same stage picked again with nothing to record is still '이미 N단계입니다'
+      await page.click('[data-deal-strip="D-0012"]');
+      await page.click('#dlg [data-act="deal-pick"]');
+      expect(await page.inputValue("#stTo")).toBe("12");
+      await page.click('[data-act="stage-save"]');
+      await page.locator("#dlgErr", { hasText: "이미 12단계입니다 — 다른 단계를 고르세요" }).waitFor();
+      await page.locator("#dlg .dlg-foot button", { hasText: "취소" }).click();
+      expect(kindReqs("DEAL_STAGE")).toHaveLength(3);
+
+      // at 13: 서류 기록 with no document picked asks for the document (13 is the last stage); a picked one goes
+      d12.stage = 13;
+      d12.stage_hint = null;
+      m1.labels = m1.labels.filter((l) => l.label !== "doc.deregistration");
+      gcs.put("state/customers.json", st.customers);
+      gcs.put("state/messages.json", st.messages);
+      await refreshed(page);
+      await page.click('[data-deal-strip="D-0012"]');
+      const next = page.locator('#dlg [data-act="deal-next"]');
+      expect(await next.textContent()).toBe("서류 기록");
+      await next.click();
+      expect([await page.inputValue("#stTo"), ...(await docs())]).toEqual(["13", "", "requested", true]);
+      await page.click('[data-act="stage-save"]');
+      await page.locator("#dlgErr", { hasText: "기록할 서류를 고르세요" }).waitFor();
+      expect(await page.locator("#dlgErr").textContent()).toBe("기록할 서류를 고르세요");
+      expect(kindReqs("DEAL_STAGE")).toHaveLength(3);
+      await page.selectOption("#stDoc", "export_declaration");
+      expect(await page.locator("#stDocState").isDisabled()).toBe(false);
+      await page.selectOption("#stDocState", "sent");
+      await page.click('[data-act="stage-save"]');
+      const r4 = await saved(4);
+      expect(r4).toMatchObject({ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 13, stages: 13, doc: { kind: "export_declaration", state: "sent" } });
+      // every one of them passes the VM's checks
+      for (const r of [r1, r2, r3, r4]) expect(checkRequest(r, String(r.id), [OWNER]), JSON.stringify(r)).toMatchObject({ ok: true });
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.12.6 review: a rejected offer reads 반려 on the chat's inquiry strip and in 문의·검색 - never the raw status", async () => {
+    const st = syntheticState();
+    const inq = st.inquiries.inquiries.find((e) => e.id === "inq-0001")!;
+    inq.offers = [{ dispatch_id: "dsp-0100", status: "rejected", at: new Date(FIXTURE_NOW.getTime() - 5 * 60_000).toISOString(), decided_at: new Date(FIXTURE_NOW.getTime() - 2 * 60_000).toISOString(), cars: 1, vis: ["KA123456"], send_state: null }];
+    seed(gcs, st);
+    const { page, problems } = await open(1440);
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-1"]');
+      expect(await page.locator('[data-inq-strip="inq-0001"] [data-inq-offers]').textContent()).toBe("제시 1대 · 반려 · 11:55");
+      await page.click('nav button[data-tab="inquiries"]');
+      expect(await page.locator('li[data-inquiry="inq-0001"] [data-inq-offers]').textContent()).toBe("제시 1대 · 반려 · 11:55");
+      expect(await page.locator("main").textContent()).not.toContain("rejected");
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.12.6 review: a second [사진 보기] of the same inquiry takes over the first - a late answer to the first request is dropped, the dialog follows the second's view job only", async () => {
+    const st = markState();
+    const inq = st.inquiries.inquiries.find((e) => e.id === "inq-0001")!;
+    inq.search = { ...inq.search, stored: true };
+    inq.step = 2;
+    seed(gcs, st);
+    const JOB_A = "0a".repeat(16), JOB_B = "0b".repeat(16);
+    // submitRequest's answers held back while __holdSubmit is on, handed over by the test in any order
+    const { page, problems } = await open(1440, (p) =>
+      p.addInitScript(() => {
+        const w = window as unknown as Record<string, any>;
+        const base = w.google.script.run;
+        w.__held = [];
+        w.__holdSubmit = false;
+        const runner = (h: { ok?: (v: unknown) => void; fail?: (e: Error) => void }): unknown =>
+          new Proxy(
+            {},
+            {
+              get(_t, prop: string) {
+                if (prop === "withSuccessHandler") return (fn: (v: unknown) => void) => runner({ ...h, ok: fn });
+                if (prop === "withFailureHandler") return (fn: (e: Error) => void) => runner({ ...h, fail: fn });
+                return (...args: unknown[]) => {
+                  const later = (f: () => void) => (prop === "submitRequest" && w.__holdSubmit ? w.__held.push(f) : f());
+                  base.withSuccessHandler((v: unknown) => later(() => h.ok?.(v))).withFailureHandler((e: Error) => later(() => h.fail?.(e)))[prop](...args);
+                };
+              },
+            },
+          );
+        w.google = { script: { run: runner({}) } };
+      }),
+    );
+    const held = (): Promise<number> => page.evaluate(() => (window as unknown as Record<string, unknown[]>).__held.length);
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-1"]');
+      const d = page.locator('[data-inq-strip="inq-0001"]');
+      const photos = d.locator('button[data-act="inq-photos"]');
+      const dlg = page.locator('dialog#dlg[data-kind="search-photos"]');
+      await page.evaluate(() => { (window as unknown as Record<string, boolean>).__holdSubmit = true; });
+      // A: every car shown; closed before its request is answered
+      expect(await photos.textContent()).toBe("사진 보기 (9대)");
+      await photos.click();
+      await dlg.waitFor();
+      await expect.poll(held, { timeout: 5000 }).toBe(1);
+      await dlg.locator(".dlg-foot button", { hasText: "닫기" }).click();
+      // B: one ticked car
+      await d.locator('[data-mark-vis="KC300002"]').check();
+      expect(await photos.textContent()).toBe("사진 보기 (1대)");
+      await photos.click();
+      await dlg.waitFor();
+      await expect.poll(held, { timeout: 5000 }).toBe(2);
+      const [ra, rb] = kindReqs("SEARCH_THUMBS");
+      expect((ra!.vis as string[]).length).toBe(9);
+      expect(rb!.vis).toEqual(["KC300002"]);
+      // B's answer first, A's after it
+      await page.evaluate(() => { const w = window as unknown as Record<string, any>; w.__holdSubmit = false; w.__held[1](); w.__held[0](); });
+      const ka = jobVehicle("KA123456", [{ site: "kcar", idx: [1, 2] }]);
+      const kc = jobVehicle("KC300002", [{ site: "kcar", idx: [1, 2, 3] }]);
+      for (const [job, v] of [[JOB_A, ka], [JOB_B, kc]] as const) {
+        gcs.put(`state/thumbs/${job}.json`, thumbJobFile(job, [v], { customer_id: null, dispatch_id: null } as unknown as Partial<ThumbJobFile>));
+        putPacks(gcs, job, v);
+      }
+      doneWith(ra!, `state/thumbs/${JOB_A}.json`);
+      doneWith(rb!, `state/thumbs/${JOB_B}.json`);
+      await expect.poll(() => dlg.locator('[data-photo-car="KC300002"] img').count(), { timeout: 10_000 }).toBe(3);
+      expect(await dlg.locator('[data-photo-car="KA123456"]').count()).toBe(0);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.12.6 review: opening a failed 임의 검색 row while a [검색] waits leaves that request alone - the row's own line says '실패한 검색 — 결과를 보관하지 않습니다', [검색] stays off, the new search's result still comes; a row opened or [검색] pressed clears the line", async () => {
+    const { page, problems } = await open();
+    try {
+      await page.click('nav button[data-tab="inquiries"]');
+      const out = page.locator("#testOut");
+      await page.fill("#testText", "쏘렌토 디젤 2020");
+      await page.click("#testGo");
+      await out.locator(".status.wait", { hasText: "VM 처리 대기 — 임의 검색" }).waitFor();
+      await expect.poll(() => kindReqs("INQUIRY_TEST").length, { timeout: 5000 }).toBe(1);
+      const req = kindReqs("INQUIRY_TEST")[0]!;
+      // the refused search of the history has no result file
+      await page.click('li[data-adhoc="tst-0000"] button');
+      await out.locator("[data-test-err]").waitFor();
+      expect(await out.locator("[data-test-err]").textContent()).toBe("실패한 검색 — 결과를 보관하지 않습니다");
+      expect(await out.locator(".status.wait").textContent()).toBe("VM 처리 대기 — 임의 검색 (5초마다 확인)");
+      expect(await page.locator("#testGo").isDisabled()).toBe(true);
+      expect(await page.textContent("#pendingReq")).toBe("VM 처리 대기 1건");
+      // another row (in inquiries.json) clears the line; the request still waits
+      await page.click('li[data-adhoc="tst-0001"] button');
+      await out.locator("[data-test-result]").waitFor();
+      expect(await out.locator("[data-test-err]").count()).toBe(0);
+      expect(await out.locator(".status.wait").count()).toBe(1);
+      // the VM answers: its result is loaded over the open row
+      gcs.put(`state/tests/${String(req.id)}.json`, { schema_version: 1, id: req.id, generated_at: FIXTURE_NOW.toISOString(), inquiry: { ...syntheticState().inquiries.inquiries[0]!, id: String(req.id), text_redacted: "쏘렌토 디젤 2020" } });
+      answer(req);
+      await out.locator(".status.ok").waitFor({ timeout: 5000 });
+      await out.locator("[data-test-result] .box", { hasText: "쏘렌토 디젤 2020" }).waitFor({ timeout: 5000 });
+      expect(await page.locator("#testGo").isDisabled()).toBe(false);
+      // the failed row again, then [검색]: the line goes with the new request
+      await page.click('li[data-adhoc="tst-0000"] button');
+      await out.locator("[data-test-err]").waitFor();
+      await page.click("#testGo");
+      await expect.poll(() => kindReqs("INQUIRY_TEST").length, { timeout: 5000 }).toBe(2);
+      expect(await out.locator("[data-test-err]").count()).toBe(0);
       expect(problems).toEqual([]);
     } finally {
       await page.close();

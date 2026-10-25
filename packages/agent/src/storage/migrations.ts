@@ -1012,7 +1012,8 @@ CREATE INDEX crm_track_events_customer ON crm_track_events (customer_id, at DESC
 -- The 13 stages (kit 0.12.6, owner 2026-10-25 - 인쿼리 · 계약 · 물류; storage/deals.ts DEAL_STAGES · OLD_STAGE_MAP): 10 완납 확인
 -- and 11 계약 완료 become 9 대금 완납, 12 선적 대기 · 13 출고 · 14 서류 move one down (11 · 12 · 13), 입고 (10) is new. Every
 -- deal whose number changes gets one note event first (actor crm:migrate; data as an edit's: stage from → to); the history
--- (from_stage · to_stage) and the ERP feed rows not acknowledged yet are renumbered with the same map, so a deal's
+-- (from_stage · to_stage) and every ERP feed row's snapshot - acknowledged or not, as the feed labels them all
+-- erp-feed/0.2 and takes their change from the renumbered history - are renumbered with the same map, so a deal's
 -- events read in the new table.
 ALTER TABLE crm_deals DROP CONSTRAINT crm_deals_stage_check;
 ALTER TABLE crm_deal_events DROP CONSTRAINT crm_deal_events_from_stage_check;
@@ -1040,7 +1041,7 @@ SELECT d.deal_id, now(), 'crm:migrate', 'edit',
 UPDATE crm_deals SET stage = CASE WHEN stage IN (10, 11) THEN 9 ELSE stage - 1 END WHERE stage >= 10;
 UPDATE crm_erp_outbox SET deal = jsonb_set(deal, '{stage}',
        to_jsonb(CASE WHEN (deal->>'stage')::int IN (10, 11) THEN 9 ELSE (deal->>'stage')::int - 1 END))
- WHERE acked_at IS NULL AND jsonb_typeof(deal->'stage') = 'number' AND (deal->>'stage')::int >= 10;
+ WHERE jsonb_typeof(deal->'stage') = 'number' AND (deal->>'stage')::int >= 10;
 ALTER TABLE crm_deals ADD CONSTRAINT crm_deals_stage_check CHECK (stage BETWEEN 1 AND 13);
 
 -- The ERP's 수출 말소일 (vehicle.deregDate) on the mirror (kit 0.12.6 - the 서류 stage's fact); filled by the next import.
@@ -1086,8 +1087,26 @@ CREATE TABLE crm_stage_batches (
   imported_at timestamptz,
   succeeded   int NOT NULL DEFAULT 0,
   errored     int NOT NULL DEFAULT 0,
-  error       text CHECK (char_length(error) <= 300)
+  error       text CHECK (char_length(error) <= 300),
+  -- the first of a run of 404s (Anthropic does not know the batch - another workspace's key, put right in time?): the
+  -- batch is given up once they last 24 h; an answer that knows it again clears it
+  not_found_since timestamptz
 );
+-- every MESSAGE_STAGE screen request applied, kept for good: a request handled again (its claim gone stale after a
+-- restart) changes nothing, even after a newer correction of the same message (as crm_deal_events.request_id for deals)
+CREATE TABLE crm_message_stage_requests (
+  request_id text PRIMARY KEY CHECK (char_length(request_id) BETWEEN 1 AND 100),
+  message_id text NOT NULL REFERENCES crm_messages (message_id) ON DELETE CASCADE,
+  stage      smallint NOT NULL CHECK (stage BETWEEN 0 AND 13),
+  at         timestamptz NOT NULL
+);
+-- the live calls Anthropic billed (a reading, or an answer that gave none - a refusal, no or malformed structured
+-- output): the daily cap counts these, across restarts; kept 2 days. No message id, no text.
+CREATE TABLE crm_stage_calls (
+  at timestamptz NOT NULL,
+  ok boolean NOT NULL
+);
+CREATE INDEX crm_stage_calls_at ON crm_stage_calls (at);
 
 -- Ad-hoc searches (임의 검색, kit 0.12.6 - the screen's INQUIRY_TEST): every one kept 90 days with who ran it, the
 -- redacted text and the result as the screen shows it (no lot key, no customer) - or why it failed; lots: the VIS ->

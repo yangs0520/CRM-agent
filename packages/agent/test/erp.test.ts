@@ -281,7 +281,7 @@ describe("migration 009 on a database that already has deals (kit 0.7.0)", () =>
 });
 
 describe("migration 019 (kit 0.12.6): the 14-stage table → 13 stages", () => {
-  it("renumbers the deals, their history and the feed rows the ERP has not acknowledged; one edit event (stage from → to) on each deal it moved, in the feed with the new number", async () => {
+  it("renumbers the deals, their history and every feed row - acknowledged ones too; one edit event (stage from → to) on each deal it moved, in the feed with the new number; a read from the start is all erp-feed/0.2", async () => {
     const old = await openPglite();
     try {
       await migrate(old, MIGRATIONS.filter((m) => m.version < "019"));
@@ -294,7 +294,9 @@ describe("migration 019 (kit 0.12.6): the 14-stage table → 13 stages", () => {
       }
       await old.query("UPDATE crm_deals SET stage = 14 WHERE deal_id = 'D-0006'");
       await old.query("INSERT INTO crm_deal_events (deal_id, at, actor, kind, from_stage, to_stage) VALUES ('D-0006', $1, $2, 'stage', 13, 14)", [at(3), STAFF]);
-      // the ERP has read everything but D-0006's last move (kit 0.12.5's feed - this code reads 1-13 only)
+      await old.query(`INSERT INTO crm_deal_events (deal_id, at, actor, kind, data) VALUES ('D-0006', $1, $2, 'edit', '{"changed":{"terms":{"from":null,"to":"FOB"}}}')`, [at(3, 30), STAFF]);
+      // the ERP has read everything but D-0006's last change at 14 (kit 0.12.5's feed) - D-0002's move to 10 and D-0006's
+      // to 14 among the rows it acknowledged
       await old.query("UPDATE crm_erp_outbox SET acked_at = $1, acked_by = 'erp' WHERE id < (SELECT max(id) FROM crm_erp_outbox)", [at(4)]);
       const f = new ErpFeed(old, { now: () => NOW });
       const last = (await old.query<{ id: string }>("SELECT max(id)::text AS id FROM crm_deal_events")).rows[0]!.id;
@@ -315,7 +317,7 @@ describe("migration 019 (kit 0.12.6): the 14-stage table → 13 stages", () => {
       // the feed: the row not acknowledged renumbered, then the five edits with the new numbers - all valid erp-feed/0.2
       const items = await f.list();
       expect(items.map((i) => [i.deal_id, i.kind, i.deal.stage, i.change.data.changed ?? null])).toEqual([
-        ["D-0006", "stage", 13, null],
+        ["D-0006", "edit", 13, ["terms"]],
         ["D-0002", "edit", 9, ["stage"]],
         ["D-0003", "edit", 9, ["stage"]],
         ["D-0004", "edit", 11, ["stage"]],
@@ -323,9 +325,24 @@ describe("migration 019 (kit 0.12.6): the 14-stage table → 13 stages", () => {
         ["D-0006", "edit", 13, ["stage"]],
       ]);
       for (const i of items) expect(ErpFeedItem.parse(i)).toEqual(i);
-      // acknowledged rows stay as the ERP read them
+      // acknowledged rows are renumbered as well (old 10 → 9, old 14 → 13): read again from the start (--after 0), every
+      // item is valid erp-feed/0.2 and a stage move's snapshot stands at the stage the move went to
       const ackedOld = await old.query<{ stage: number }>("SELECT (deal->>'stage')::int AS stage FROM crm_erp_outbox WHERE acked_at IS NOT NULL AND kind = 'stage' ORDER BY id");
-      expect(ackedOld.rows.map((r) => r.stage)).toEqual([9, 10, 11, 12, 13, 13]);
+      expect(ackedOld.rows.map((r) => r.stage)).toEqual([9, 9, 9, 11, 12, 12, 13]);
+      const all = await f.list({ after: "0", includeAcked: true });
+      expect(all).toHaveLength(19); // 6 creates · 7 moves · the edit at 14 · 5 notes
+      for (const i of all) expect(ErpFeedItem.parse(i)).toEqual(i);
+      const moved = all.filter((i) => i.kind === "stage");
+      expect(moved.map((i) => [i.deal_id, i.acked_at !== null, i.change.from_stage, i.change.to_stage, i.deal.stage])).toEqual([
+        ["D-0001", true, 1, 9, 9],
+        ["D-0002", true, 1, 9, 9],
+        ["D-0003", true, 1, 9, 9],
+        ["D-0004", true, 1, 11, 11],
+        ["D-0005", true, 1, 12, 12],
+        ["D-0006", true, 1, 12, 12],
+        ["D-0006", true, 12, 13, 13],
+      ]);
+      for (const i of all) expect(i.deal.stage).toBeLessThanOrEqual(ERP_STAGE_COUNT);
       await expect(old.query("UPDATE crm_deals SET stage = 14 WHERE deal_id = 'D-0001'")).rejects.toThrow(/crm_deals_stage_check/);
       await expect(old.query("SELECT dereg_date FROM crm_erp_contracts")).resolves.toBeTruthy();
     } finally {

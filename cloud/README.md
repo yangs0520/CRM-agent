@@ -17,8 +17,8 @@
 
 | 요청 | 반영 |
 | --- | --- |
-| ① 단계 값 · Claude 자동 분류 | 새 서비스 **`g9-crm-stage`** — 대화 메시지(받은 · 보낸 · 휴대폰에서 보낸 것, 48시간 안)마다 거래 단계 **0(해당 없음) · 1~13** · 확신 · 근거(그 메시지에서 그대로 따온 말)를 Claude(Opus 5.5 · 낮은 노력, 서버 쪽 대체 모델 켬)가 읽음. 보내는 것은 **가린 글**과 같은 고객의 앞 메시지 8개(14일 안)뿐 — 고객 이름 · 번호 · CRM 번호 · 첨부 · 경매 원장 없음. 하루 1,500건 상한(`sudo g9crm stages max`). 회사 Claude 키(`sudo g9crm cred set anthropic`)가 있으면 설치가 켬 |
-| ① 학습 자료 | 화면에서 단계 칩을 눌러 고친 값(`MESSAGE_STAGE`)이 Claude 의 값 옆에 따로 남음(라벨). 지난 메시지는 `sudo g9crm stages backfill [<일수>]`(Message Batches — 반값, 건수 · 어림 비용을 보고 yes). 학습 자료 `sudo g9crm stages export` → VM `/srv/g9-crm/exports/` JSONL(가린 글 · 가명 번호, root 0600) |
+| ① 단계 값 · Claude 자동 분류 | 새 서비스 **`g9-crm-stage`** — 대화 메시지(받은 · 보낸 · 휴대폰에서 보낸 것, 48시간 안)마다 거래 단계 **0(해당 없음) · 1~13** · 확신 · 근거(그 메시지에서 그대로 따온 말)를 Claude(Opus 5.5 · 낮은 노력, 서버 쪽 대체 모델 켬)가 읽음. 보내는 것은 **가린 글**과 같은 고객의 앞 메시지 8개(14일 안)뿐 — 고객 이름 · 번호 · CRM 번호 · 첨부 · 경매 원장 없음. 하루 1,500번 상한(`sudo g9crm stages max` — 과금되는 호출을 셈: 거절 · 답 없음도 세고 그런 메시지는 다시 묻지 않음; 429 · 5xx · 연결 오류는 10분 뒤 5번까지). 회사 Claude 키(`sudo g9crm cred set anthropic`)가 있으면 설치가 켬 |
+| ① 학습 자료 | 화면에서 단계 칩을 눌러 고친 값(`MESSAGE_STAGE`)이 Claude 의 값 옆에 따로 남음(라벨). 지난 메시지는 `sudo g9crm stages backfill [<일수>]`(Message Batches — 반값, 최근 48시간은 실시간 몫, 건수 · 어림 비용을 보고 yes; 그만두기 `sudo g9crm stages cancel <일괄>`). 학습 자료 `sudo g9crm stages export` → VM `/srv/g9-crm/exports/` JSONL(가린 글 · 가명 번호, root 0600) |
 | ① 13단계 | ｢인쿼리｣ 1 인쿼리 · 2 탐색 · 3 제시 / ｢계약｣ 4 계약 요청 · 5 견적 전송 · 6 송금 · 7 입금 확인 · 8 계약 체결 · 9 대금 완납 / ｢물류｣ 10 입고 · 11 선적 대기 · 12 출고 · 13 서류. 옛 10 완납 확인 · 11 계약 완료 → 9, 옛 12~14 → 11~13 — 설치(`019_stages13`)가 진행 중인 거래 · 기록을 한 번에 바꾸고 번호가 바뀐 거래마다 기록 한 줄('단계 표 14 → 13: …'). ERP 피드는 `erp-feed/0.2`(`docs/ERP_INTERFACE.md` 0.2) |
 | ① 계약 · 물류 ↔ ERP | 거래 상세 **'ERP 가 보여 주는 단계 (제안만 — 담당자가 반영)'** — 이어진 ERP 계약 줄의 5 P/I · 7 입금 · 8 정식 계약서 · 9 완납 · 10 입고 · 11 선적 대기 · 12 출고 · 13 말소(또는 계약 완결)와 그 날짜. 거래보다 위의 첫 사실이 [단계 반영] 제안(물류는 완납 뒤) |
 | (모두 제안) | 메시지 단계 · ERP 사실 어느 것도 거래를 바꾸지 않음 — 담당자의 [단계 반영]만. 지금 있는 자동 이동(검색 저장 → 2 탐색 · 차량 제시 승인 → 3 제시)은 그대로. ERP 한정 자동 진행은 학습 자료가 쌓인 뒤(PRD Q165) |
@@ -42,6 +42,7 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.6.tgz && WEBHOOK_MODE=cloudrun AAA
 | 메시지에 '단계 —' 만 | 아직 읽지 않음(새 메시지는 보통 1분 안) — `sudo g9crm stages` 의 기다림 · 실패 · 오늘 / 상한, `sudo g9crm log stage`. 지난 메시지는 backfill |
 | [탐색]이 'AAA 검색(MQ)이 연결되어 있지 않습니다 — …' | [탐색]은 AAA MQ 검색만 저장(시험 대역 결과는 저장하지 않음) — `sudo g9crm status` 의 AAA 검색 · `sudo g9crm mq-check` |
 | [차량 제시 (0대)]가 꺼짐 | 먼저 [탐색]으로 검색 저장 → CRM 판단이 '추천'인 차를 체크 |
+| 거래 단계 · 새 거래가 '화면이 옛 판(14단계)입니다 — 새로 고침하세요 (Apps Script crm-0.12.6)' | 화면이 아직 `crm-0.12.6` 이 아님(설치 뒤 Apps Script 를 붙여넣기 전, 또는 열어 둔 옛 탭) — 옛 14단계 번호가 새 번호로 잘못 들어가지 않게 거절함. Code.gs · Index.html 붙여넣고 새 버전 배포 → 화면 새로 고침 |
 | [사진 보기]가 '썸네일 …' 실패 | 수집기 X5(`AAA_VM=g9-collector`)와 썸네일 보관(24시간) — 0.12.4 절의 썸네일 안내와 같음 |
 
 ### v0.12.5 — AAA 인쿼리 마킹 · 고객별 추적, 이전 회차 사진 고르기 (2026-10-24 — 0.12.4 위에; 설치는 0.12.6 키트로 — 위 절)
@@ -959,7 +960,7 @@ Cloud Shell 에서 VM 에 들어가기: `gcloud compute ssh g9-crm --zone asia-n
 | `templates` · `templates list [--all]` · `templates seed` · `templates approve <Txx\|all>` · `templates retire <Txx>` | (v0.12.0) 정형 문구 읽기 · v1 넣기(없는 유형만) · 승인(이름을 물음 — 승인 대기 → 사용 중, 사용 중지한 유형은 `approve <Txx>` 로 다시) · 사용 중지(22장) |
 | `cred set web` · `web-posts [on\|off]` · `web-approval [crm\|web-key]` · `web-sync` | (v0.11.0 — `web-posts` 는 v0.12.0) 웹 함수 연결 · 웹 게시 인계 켜기 · 끄기(기본 꺼짐) · 승인 방식 · 한 번 돌리기(20장) |
 | `studio` · `studio-sync` · `studio pages [on\|off]` | (v0.11.0 — `studio pages` 는 v0.12.0) 웹 시안 목록(DB 만) · 한 번(MQ `/studio` 알림 받기 · 못 보낸 것 다시) · 고객 사진 페이지 스위치(기본 꺼짐 — `on` 은 STUDIO 쪽 제약 넷을 보이고 `yes`)(21장 · 22장) |
-| `stages` · `stages on\|off` · `stages max [<건수>]` · `stages backfill [<일수>]` · `stages export [<일수>] [--manual-only]` | (v0.12.6) 메시지 단계(Claude · 제안만): 상태 · 읽기 켬/끔 · 하루 상한(기본 1,500) · 지난 메시지 일괄(건수 · 어림 비용을 보고 yes) · 학습 자료 JSONL(VM `exports/`, root 0600) — 맨 위 v0.12.6 절 |
+| `stages` · `stages on\|off` · `stages max [<건수>]` · `stages backfill [<일수>]` · `stages cancel <일괄>` · `stages export [<일수>] [--manual-only]` | (v0.12.6) 메시지 단계(Claude · 제안만): 상태 · 읽기 켬/끔 · 하루 상한(과금 호출, 기본 1,500) · 지난 메시지 일괄(건수 · 어림 비용을 보고 yes) · 일괄 그만두기 · 학습 자료 JSONL(VM `exports/`, root 0600) — 맨 위 v0.12.6 절 |
 | `erp feed\|ack\|link\|unlink\|status …` | ERP 접속 포인트(17장) |
 | `cred import-mq` | bootstrap 전용(MQ 접속 정보를 표준 입력으로, `crm` 계정만) — 저장 뒤 `g9-crm-sync` · `g9-crm-studio` · `g9-crm-admin` 다시 시작 |
 | `sync` | 버킷 동기화 한 번 |

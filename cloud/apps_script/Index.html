@@ -1258,7 +1258,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
   var S = { summary: null, messages: null, approvals: null, inquiries: null, customers: null, buyers: null, templates: null, web_pages: null, photo_info: null,
     photo_picks: null, marks: null, files: {}, account: '', gs: '', bucket: '', at: null, have: {} };
   // acct: the approval cards whose '입금 계좌 = G9 계좌 확인' is ticked (by dispatch id)
-  var UI = { tab: 'chat', cat: '', st: '', open: null, limit: PAGE, notes: {}, picks: {}, req: {}, acct: {}, inqOpen: null, inqLimit: PAGE, test: null, testId: '',
+  var UI = { tab: 'chat', cat: '', st: '', open: null, limit: PAGE, notes: {}, picks: {}, req: {}, acct: {}, inqOpen: null, inqLimit: PAGE, test: null, testId: '', testErr: '',
     cust: null, pane: 'list', info: window.innerWidth > 1180, q: '', filter: 'all', drafts: {}, threadKey: '',
     adhocLimit: PAGE, sphoto: null,
     logCust: null, logPane: 'list', logFilter: 'all', logQ: '', dealMode: 'customer', dealGroup: '', dealStage: 0, dealStatus: 'active', dlg: null,
@@ -1457,12 +1457,15 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
   function busy(key) { var r = UI.req[key]; return !!r && (r.status === 'send' || r.status === 'wait'); }
   function send(key, req, label, onOk) {
     if (busy(key)) return;
-    UI.req[key] = { status: 'send', kind: req.kind, label: label, onOk: onOk };
+    // the entry this call made: a reply after another request took the key (a second [사진 보기]) is dropped, as poll does
+    var mine = UI.req[key] = { status: 'send', kind: req.kind, label: label, onOk: onOk };
     renderFor(key);
     call('submitRequest', req).then(function (id) {
+      if (UI.req[key] !== mine) return;
       UI.req[key] = { status: 'wait', id: String(id), kind: req.kind, label: label, onOk: onOk };
       renderFor(key); startPolling();
     }, function (e) {
+      if (UI.req[key] !== mine) return;
       UI.req[key] = { status: 'fail', kind: req.kind, error: errText(e) };
       toast('실패: ' + errText(e));
       renderFor(key);
@@ -1744,11 +1747,15 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
   }
   function msgStageDialog(x) {
     var id = str(x.message_id), s = msgStage(x), key = 'm:' + id + ':stage';
-    var sel = h('select', { 'aria-label': '메시지 단계' }, [h('option', { value: '0', selected: !!s && s.no === 0, text: '0 해당 없음 — 거래와 무관 (스팸 · 잘못 온 메시지 · 개인 대화)' })].concat(STAGES.map(function (r) {
+    // a message nobody has read yet starts on a placeholder - without it the select would show (and [저장] send) 0 해당 없음
+    var none = s ? [] : [h('option', { value: '', disabled: true, selected: true, text: '— 단계를 고르세요 —' })];
+    var sel = h('select', { 'aria-label': '메시지 단계' }, none.concat([h('option', { value: '0', selected: !!s && s.no === 0, text: '0 해당 없음 — 거래와 무관 (스팸 · 잘못 온 메시지 · 개인 대화)' })], STAGES.map(function (r) {
       return h('option', { value: String(r[0]), selected: !!s && s.no === r[0], text: r[0] + ' ' + r[1] + ' — ' + r[2] });
     })));
     var save = h('button', { type: 'button', class: 'btn primary', 'data-act': 'msg-stage-save' }, ['저장', icon('check')]);
     save.addEventListener('click', function () {
+      // the string itself: Number('') is 0
+      if (sel.value === '') { dlgFail('단계를 고르세요'); return; }
       closeDialog();
       send(key, { kind: 'MESSAGE_STAGE', message_id: id, stage: Number(sel.value) }, '메시지 단계');
     });
@@ -1779,7 +1786,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
   }
   function dispStatus(d) {
     if (d.status === 'pending_approval') return '승인 대기';
-    return sendText(d) || ({ approved: '승인됨 — 발송 꺼짐(아직 보내지 않음)', sent: '보냄', expired: '만료' }[d.status] || str(d.status));
+    return sendText(d) || ({ approved: '승인됨 — 발송 꺼짐(아직 보내지 않음)', sent: '보냄', rejected: '반려', expired: '만료' }[d.status] || str(d.status));
   }
   /*
    * What a dispatch is, on its bubble, in the log and on the approval card: a boilerplate type by name and language
@@ -3185,7 +3192,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
         h('div', { class: 'toolbar' }, [
           h('button', { type: 'button', class: 'icon-btn mobile-only', 'aria-label': '고객 목록으로', onclick: function () { UI.logPane = 'list'; renderLogs(); } }, [icon('back')]),
           avatar(c, 'lg'),
-          h('div', { style: 'min-width:0;flex:1' }, [h('h3', { text: who(c) }), h('div', { class: 'muted', text: [countryName(c.country), langName(c.lang), d ? d.deal_id + ' ' + d.stage + '/14 ' + stageName(d.stage) : null].filter(Boolean).join(' · ') })]),
+          h('div', { style: 'min-width:0;flex:1' }, [h('h3', { text: who(c) }), h('div', { class: 'muted', text: [countryName(c.country), langName(c.lang), d ? d.deal_id + ' ' + d.stage + '/' + STAGE_COUNT + ' ' + stageName(d.stage) : null].filter(Boolean).join(' · ') })]),
           h('button', { type: 'button', class: 'btn', 'data-act': 'open-chat', onclick: function () { openChat(UI.logCust); } }, ['대화 열기', icon('arrow')])]),
         h('div', { class: 'tabs-line', role: 'group', 'aria-label': '기록 종류' }, LOG_FILTERS.map(function (f) {
           var n = f[0] === 'all' ? items.length : counts[f[0]] || 0;
@@ -3344,8 +3351,11 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
     var paid = h('input', { type: 'date', value: opt.paid_on || kstToday(), 'aria-label': '입금일' });
     var erp = opt.erp && typeof opt.erp === 'object' ? opt.erp : null, erpMoney = erp ? hintMoney(d, erp) : '';
     var prop = h('select', { 'aria-label': '제시 종류' }, [h('option', { value: '', text: '— (기록 안 함)' }), h('option', { value: 'stock', text: '재고 제시' }), h('option', { value: 'price', text: '가격 제시' })]);
-    var docKind = h('select', { 'aria-label': '서류' }, DOCS.map(function (x) { return h('option', { value: x[0], selected: opt.doc && opt.doc.kind === x[0], text: x[1] }); }));
+    // a document only when one is picked: an ERP hint or a message's stage to 13 names none (a doc.* label does - opt.doc)
+    var docKind = h('select', { 'aria-label': '서류' }, [h('option', { value: '', text: '— (기록 안 함)', selected: !opt.doc })].concat(DOCS.map(function (x) { return h('option', { value: x[0], selected: !!opt.doc && opt.doc.kind === x[0], text: x[1] }); })));
     var docState = h('select', { 'aria-label': '서류 상태' }, [h('option', { value: 'requested', text: '고객이 요청함', selected: !opt.doc || opt.doc.state === 'requested' }), h('option', { value: 'sent', text: '전송함', selected: !!opt.doc && opt.doc.state === 'sent' })]);
+    docState.disabled = !docKind.value;
+    docKind.addEventListener('change', function () { docState.disabled = !docKind.value; });
     var note = h('textarea', { maxlength: String(NOTE_MAX), rows: '2', placeholder: '메모 (' + NOTE_MAX + '자까지) — 되돌릴 때는 이유를 꼭', 'aria-label': '메모' });
     function sync() {
       var to = Number(sel.value);
@@ -3370,7 +3380,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
     openDialog('거래 단계 반영', body, [
       h('button', { type: 'button', class: 'btn ghost', onclick: closeDialog, text: '취소' }),
       h('button', { type: 'button', class: 'btn primary', 'data-act': 'stage-save', onclick: function () {
-        var to = Number(sel.value), req = { kind: 'DEAL_STAGE', deal_id: d.deal_id, stage: to }, t = note.value.trim();
+        var to = Number(sel.value), req = { kind: 'DEAL_STAGE', deal_id: d.deal_id, stage: to, stages: STAGE_COUNT }, t = note.value.trim();
         if (to < d.stage && !t) return dlgFail('되돌리는 이유를 메모에 적으세요');
         if (PAYMENT_STAGES.indexOf(to) >= 0) {
           var a = parseAmount(amount.value);
@@ -3378,7 +3388,9 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
           if (a !== null) { req.amount = a; if (paid.value) req.paid_on = paid.value; }
         }
         if (to === 3 && prop.value) req.proposal = prop.value;
-        if (to === DOCS_STAGE) req.doc = { kind: docKind.value, state: docState.value };
+        if (to === DOCS_STAGE && docKind.value) req.doc = { kind: docKind.value, state: docState.value };
+        // 13 is the last stage: staying there only records a document (서류 기록), so ask for one
+        if (to === DOCS_STAGE && to === d.stage && !req.doc) return dlgFail('기록할 서류를 고르세요');
         if (to === d.stage && req.amount == null && !req.proposal && !req.doc) return dlgFail('이미 ' + to + '단계입니다 — 다른 단계를 고르세요');
         if (opt.message_id) req.message_id = opt.message_id;
         if (t) req.note = t;
@@ -3447,7 +3459,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
         if (!t) return dlgFail('차량(거래 이름)을 입력하세요');
         if (cu && !/^[A-Z]{3}$/.test(cu)) return dlgFail('통화는 USD 처럼 세 글자입니다');
         if (isNaN(o)) return dlgFail('제시가는 숫자로 적으세요');
-        var req = { kind: 'DEAL_CREATE', customer_id: cust.value, title: t, stage: Number(stage.value) };
+        var req = { kind: 'DEAL_CREATE', customer_id: cust.value, title: t, stage: Number(stage.value), stages: STAGE_COUNT };
         if (cu) req.currency = cu;
         if (o !== null) req.offer_amount = o;
         if (note.value.trim()) req.note = note.value.trim();
@@ -3764,7 +3776,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
       var text = ta.value.trim();
       if (!text) { UI.req['t:new'] = { status: 'fail', error: '문의 내용을 입력하세요' }; renderTestOut(); return; }
       if (Array.from(text).length > TEXT_MAX) { UI.req['t:new'] = { status: 'fail', error: '문의는 ' + TEXT_MAX + '자까지입니다' }; renderTestOut(); return; }
-      UI.test = null; UI.testId = '';
+      UI.test = null; UI.testId = ''; UI.testErr = '';
       send('t:new', { kind: 'INQUIRY_TEST', text: text, date: date.value || '' }, '임의 검색');
     });
     box.appendChild(h('div', { class: 'page-head' }, [h('div', { class: 'eyebrow', text: 'Inquiry · search' }), h('h2', { text: '문의·검색' }),
@@ -3795,8 +3807,8 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
       // one of the last 20 is in inquiries.json already; an older one is read from its file (getTest)
       var open = function () {
         var t = arr(d.inquiries).filter(function (e) { return e && e.source === 'test' && str(e.id) === id; })[0];
-        if (!t) { loadTest(id); renderAdhoc(); return; }
-        UI.testId = id; UI.test = t; renderTestOut(); renderAdhoc();
+        if (!t) { loadTest(id, !!a.error); renderAdhoc(); return; }
+        UI.testId = id; UI.test = t; UI.testErr = ''; renderTestOut(); renderAdhoc();
       };
       return h('li', { 'data-adhoc': id, class: UI.testId === id ? 'sel' : null }, [h('button', { type: 'button', class: 'contact', 'aria-pressed': UI.testId === id ? 'true' : 'false', onclick: open }, [
         h('div', { class: 'line1' }, [h('span', { class: 'muted', text: kst(a.at) }), h('span', { class: 'who', text: actorName(a.actor) }),
@@ -3813,17 +3825,26 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
     var rl = $('testRounds'); if (rl) rl.textContent = roundsLine();
     $('testGo').disabled = busy('t:new');
     var st = reqBox('t:new'); if (st) out.appendChild(st);
+    if (UI.testErr) out.appendChild(h('div', { class: 'status fail', 'data-test-err': '', text: UI.testErr }));
     if (UI.testId && !UI.test) out.appendChild(h('div', { class: 'muted', text: '결과 불러오는 중…' }));
     if (UI.test) out.appendChild(h('div', { 'data-test-result': '' }, [inquiryDetail(UI.test)]));
   }
-  function loadTest(id) {
-    UI.testId = String(id); UI.test = null; renderTestOut();
+  /*
+   * A search's result file (getTest) - a history row's, or the [검색] just answered. What goes wrong is said in UI.testErr,
+   * never in the form's request (t:new): a pending [검색] keeps its state while a row is opened. A refused search (its row
+   * failed) has no file; one MQ could not answer may have one, so it is still asked.
+   */
+  function loadTest(id, failed) {
+    UI.testId = String(id); UI.test = null; UI.testErr = ''; renderTestOut();
     call('getTest', UI.testId).then(function (f) {
       if (UI.testId !== String(id)) return;
-      if (!f || !f.inquiry) { UI.req['t:new'] = { status: 'fail', error: '결과 파일이 없습니다 (state/tests/' + String(id) + '.json)' }; UI.testId = ''; }
+      if (!f || !f.inquiry) { UI.testErr = failed ? '실패한 검색 — 결과를 보관하지 않습니다' : '결과 파일이 없습니다 (state/tests/' + String(id) + '.json)'; UI.testId = ''; }
       else UI.test = f.inquiry;
       renderTestOut();
-    }, function (e) { UI.req['t:new'] = { status: 'fail', error: '결과를 읽지 못했습니다 — ' + errText(e) }; UI.testId = ''; renderTestOut(); });
+    }, function (e) {
+      if (UI.testId !== String(id)) return;
+      UI.testErr = '결과를 읽지 못했습니다 — ' + errText(e); UI.testId = ''; renderTestOut();
+    });
   }
   /*
    * 대화별 인쿼리 · 탐색 내역 (kit 0.12.6 - read only): the real inquiries of the last 14 days grouped by customer (the

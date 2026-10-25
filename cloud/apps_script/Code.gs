@@ -139,6 +139,8 @@ var MAX_DRAFT_CHARS = 1000;          // [승인 요청] 메시지 — VM 이 받
 var DEAL_STAGE_COUNT = 13;           // 키트 0.12.6: 인쿼리 1~3 · 계약 4~9 · 물류 10~13 (storage/deals.ts DEAL_STAGES)
 var STAGE_RANGE_ERROR = '단계는 1 ~ ' + DEAL_STAGE_COUNT + ' 입니다';
 var MESSAGE_STAGE_RANGE_ERROR = '메시지 단계는 0(해당 없음) ~ ' + DEAL_STAGE_COUNT + ' 입니다';   // MESSAGE_STAGE(키트 0.12.6)
+/** DEAL_STAGE · DEAL_CREATE 에 화면의 단계 표 표시(stages: 13)가 없음 — 0.12.5 이전 화면(14단계)의 번호는 마이그레이션 019 뒤 다른 단계 (bridge.ts STAGE_TABLE_OLD 와 같게) */
+var STAGE_TABLE_OLD = '화면이 옛 판(14단계)입니다 — 새로 고침하세요 (Apps Script crm-0.12.6)';
 var DEAL_ID_RE = /^D-[0-9]{4,}$/;
 var DEAL_STATUSES = ['open', 'hold', 'done', 'cancelled'];
 var DEAL_DOCS = ['export_declaration', 'deregistration'];
@@ -261,7 +263,7 @@ function getState(have) {
 /**
  * 요청 올리기 — VM 이 처리(30초 안팎)
  * @param {{kind:string, dispatch_id?:string, message_id?:string, labels?:string[], state?:string, note?:string, text?:string, date?:string,
- *          customer_id?:string, deal_id?:string, title?:string, stage?:number, currency?:string, offer_amount?:number, amount?:number,
+ *          customer_id?:string, deal_id?:string, title?:string, stage?:number, stages?:number, currency?:string, offer_amount?:number, amount?:number,
  *          paid_on?:string, proposal?:string, doc?:{kind:string, state:string}, fields?:Object, buyer_code?:string, tg_user_id?:string,
  *          contract_no?:string, confirm_account?:boolean, type_id?:string, version?:number, lang?:string, erp_vids?:string[],
  *          web_draft_id?:string, manual?:{bl_no?:string, vessel?:string, eta?:string}, body?:string, vis?:string[],
@@ -272,6 +274,7 @@ function getState(have) {
  *   DEAL_CREATE: customer_id · title(차량, 120자) · stage(1~13, 기본 1) · currency · offer_amount · message_id(근거 메시지 — 처리 완료로)
  *   DEAL_STAGE: deal_id · stage · amount · paid_on(7 입금 확인 · 9 대금 완납) · proposal(3: stock|price) · doc(13: {kind, state}) · message_id
  *     — 되돌리기는 note(이유) 필수(VM 이 확인)
+ *   DEAL_CREATE · DEAL_STAGE 는 stages(화면의 단계 표 — 13)가 있어야 함(키트 0.12.6): 없으면 옛 화면(14단계)의 번호 — STAGE_TABLE_OLD 로 거절
  *   DEAL_EDIT: deal_id · fields{title, status(open|hold|done|cancelled), currency, offer_amount, pi_no, pi_amount, terms, next_action}
  *   CUSTOMER_NOTE: customer_id · note(200자) — 고객 메모
  *   MESSAGE_DRAFT: customer_id · text(1,000자) — 발송 승인 대기로(바로 보내지 않음)
@@ -402,6 +405,12 @@ function dealRequest_(kind, req, o) {
     if (req.message_id == null || req.message_id === '') return;
     o.message_id = refId_(req.message_id, '메시지');
   };
+  // kit 0.12.6: a stage number counts only in the 13-stage table - a 0.12.5 screen (14 stages, no marker) is refused
+  // before anything else is read, the same as the VM (bridge.ts checkDealRequest)
+  if (kind === 'DEAL_CREATE' || kind === 'DEAL_STAGE') {
+    if (req.stages !== DEAL_STAGE_COUNT) throw new Error(STAGE_TABLE_OLD);
+    o.stages = DEAL_STAGE_COUNT;
+  }
   if (kind === 'CUSTOMER_NOTE' || kind === 'MESSAGE_DRAFT' || kind === 'DEAL_CREATE') o.customer_id = refId_(req.customer_id, '고객');
   if (kind === 'CUSTOMER_NOTE') return;
   if (kind === 'MESSAGE_DRAFT') {

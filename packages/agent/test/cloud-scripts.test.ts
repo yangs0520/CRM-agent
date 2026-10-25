@@ -1965,6 +1965,9 @@ case "$1" in
       *) echo "stub: unknown erpimport mode" >&2; exit 9 ;;
     esac ;;
   erp-buyers-status) printf 'erp1\\nerp2\\nerp3\\nerp4\\n'; exit 0 ;;
+  stages)
+    # kit 0.12.6: crm stages cancel prints the JSON line of the stub's stagecancel file when there is one (else the mode's)
+    if [ "\${2:-}" = cancel ] && [ -e "$D/stagecancel" ]; then cat "$D/stagecancel"; echo; exit 0; fi ;;
   tg-user-login)
     echo "id=$TG_USER_API_ID phone=$TG_USER_PHONE hash=$(h256 "$TG_USER_API_HASH")" >> "$D/login"
     echo "Telegram 앱으로 온 로그인 코드:" >&2
@@ -2110,7 +2113,7 @@ esac
     },
     lib: (fn: string) => bash(`set -euo pipefail; source "$G9CRM"; ${fn}`, { ...env, G9CRM_LIB: "1", G9CRM }),
     /** kit 0.10.0: how each new crm command answers (see the stub), and what it recorded */
-    act: (file: "erpaccount" | "erpcheck" | "erpimport" | "loginmode" | "whoami" | "logout" | "tpl", m: string) => writeFileSync(join(stub, file), m),
+    act: (file: "erpaccount" | "erpcheck" | "erpimport" | "loginmode" | "whoami" | "logout" | "tpl" | "stagecancel", m: string) => writeFileSync(join(stub, file), m),
     /** kit 0.12.0: the summary line `crm templates list` prints first (default: 사용 중 0종 · 승인 대기 11종) */
     setTemplatesSummary: (line: string) => writeFileSync(join(stub, "tplsummary"), `${line}\n`),
     /** the studio service's status file (/run/g9-crm-studio/status.json on the VM) */
@@ -3901,7 +3904,7 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
     }
   });
 
-  it("status [메시지 단계] (kit 0.12.6): off without the Claude key, the stage service's file (missing · old · fresh, control characters dropped); stages on|off|max write stage.env (each keeps the other) and restart the service; backfill counts first and sends on a typed yes only; export writes root 0600 under exports/", () => {
+  it("status [메시지 단계] (kit 0.12.6): off without the Claude key, the stage service's file (missing · old · fresh, control characters dropped, the readings a batch brought apart); stages on|off|max write stage.env (each keeps the other) and restart the service; backfill counts first and sends on a typed yes only, cancel too; export writes root 0600 under exports/", () => {
     const vm = fakeVm();
     try {
       vm.setMode("lines");
@@ -3925,6 +3928,10 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       );
       status(new Date(), { ...counts, on: false, daily_max: 0 });
       expect(block().split("\n")[0]).toBe("[메시지 단계] 읽기 꺼짐(sudo g9crm stages on) · Claude claude-opus-5-5 낮은 노력 · 오늘 12 (상한 없음) · 제안만(거래는 움직이지 않음)");
+      // readings imported from a batch today: shown apart - the cap counts live calls only
+      // the billed calls (what the cap counts: readings and answers without one) when the file has them
+      status(new Date(), { ...counts, calls_today: 14, today_batch: 4800 });
+      expect(block().split("\n")[0]).toBe("[메시지 단계] 켜짐 · Claude claude-opus-5-5 낮은 노력 · 오늘 14 / 상한 1500 · 일괄 받음 4800 · 제안만(거래는 움직이지 않음)");
 
       // the switches: stage.env (0644), each keeps the other's value; the service restarts
       const env = () => readFileSync(join(vm.etcDir, "stage.env"), "utf8").split("\n").filter((l) => l && !l.startsWith("#"));
@@ -3952,6 +3959,35 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       expect(yes.code).toBe(0);
       expect(crmRuns().slice(before + 1)).toEqual(["stages backfill --days 30 --dry-run", "stages backfill --days 30 --by g9crm:root"]);
       expect(vm.g9crm("stages backfill 0").code).toBe(2);
+
+      // cancel: a batch id, then a typed yes - nothing runs before it
+      const runs = crmRuns().length;
+      for (const bad of ["stages cancel", "stages cancel a/b", "stages cancel a b"]) expect([bad, vm.g9crm(bad, "yes\n").code]).toEqual([bad, 2]);
+      const keep = vm.g9crm("stages cancel msgbatch_01abc", "no\n");
+      expect([keep.code, keep.stdout]).toEqual([2, expect.stringContaining("그만뒀습니다 — 바꾼 것 없음")]);
+      expect(crmRuns()).toHaveLength(runs);
+      const cancel = vm.g9crm("stages cancel msgbatch_01abc", "yes\n");
+      expect(cancel.code).toBe(0);
+      expect(crmRuns().slice(runs)).toEqual(["stages cancel msgbatch_01abc"]);
+      expect(cancel.stdout).toContain("닫았습니다 — 남은 메시지는 다음 sudo g9crm stages backfill 이 다시 보냅니다");
+      expect(vm.g9crm("--help").stdout).toContain("stages cancel <일괄>");
+      // the crm cancel fails (the key refused, Anthropic out of reach - it closed nothing): g9crm stops with its code
+      vm.setMode("apifail");
+      const failed = vm.g9crm("stages cancel msgbatch_01abc", "yes\n");
+      expect(failed.code).toBe(1);
+      expect(failed.stdout).not.toContain("닫았습니다");
+      vm.setMode("lines");
+      // what the crm says: Anthropic refused the cancel (gone or ended there) - closed here, with a warning; closed already
+      const said = (r: Record<string, unknown>) => vm.act("stagecancel", JSON.stringify({ batch_id: "msgbatch_01abc", ...r }));
+      said({ state: "canceled", closed: true, released: 5, anthropic: "refused" });
+      const refused = vm.g9crm("stages cancel msgbatch_01abc", "yes\n");
+      expect(refused.code).toBe(0);
+      expect(refused.stdout).toContain("!! Anthropic 이 취소를 받지 않았습니다(그쪽에 없거나 이미 끝난 일괄) — 여기서만 닫았습니다");
+      expect(refused.stdout).not.toContain("닫았습니다 —");
+      said({ state: "imported", closed: false, released: 0, anthropic: "not_asked" });
+      const again = vm.g9crm("stages cancel msgbatch_01abc", "yes\n");
+      expect([again.code, again.stdout]).toEqual([0, expect.stringContaining("이미 닫힌 일괄입니다 — 바꾼 것 없음")]);
+      expect(again.stdout).not.toContain("닫았습니다 —");
 
       // export: root 0600 under exports/ (the service account writes nothing)
       const ex = vm.g9crm("stages export 30 --manual-only");

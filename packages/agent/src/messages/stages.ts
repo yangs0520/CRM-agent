@@ -9,9 +9,12 @@
  *
  * Privacy as the other Claude calls (parser/claude.ts, messages/claude.ts): only the pinned company account, only the
  * redacted copy of each text (dataset.ts redactForLabeling - personal-data patterns, long digit runs, the customer's
- * names), never attachments (a photo is "(사진)"), never a customer id, a name or a number of the CRM. The model quotes
- * its evidence from the target message; a quote not found in the redacted text is dropped.
+ * names), never attachments (a photo is "(사진)"), never a customer id, a name or a number of the CRM - a batch request's
+ * custom_id is a hash of the message id (batchCustomId), not the id. The model quotes its evidence from the target
+ * message; a quote not found in the redacted text is dropped.
  */
+import { createHash } from "node:crypto";
+import { AnthropicError, APIError } from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 import { DEFAULT_LLM_MODEL, pinnedClient, type MessagesParseClient } from "../parser/claude.js";
@@ -61,7 +64,21 @@ Rules: the earlier messages are there only to understand the target message. Ans
 
 export class MessageStageError extends Error {
   override name = "MessageStageError";
+  /**
+   * @param billed the API answered - and billed the call - but gave no usable reading (a refusal, no structured output,
+   *   an answer cut off or off the schema): the daily cap counts it and it is not tried again
+   */
+  constructor(
+    message: string,
+    readonly billed = false,
+  ) {
+    super(message);
+  }
 }
+
+/** The SDK parses the structured output itself: an answer cut off (max_tokens) or not JSON throws there, after the call was billed. */
+const unparsedAnswer = (err: unknown): boolean =>
+  err instanceof AnthropicError && !(err instanceof APIError) && /^Failed to parse structured output/u.test(err.message);
 
 /** One message as the prompt shows it. */
 export interface StageLine {
@@ -147,6 +164,7 @@ export interface StageBatchClient {
         create(params: { requests: Array<{ custom_id: string; params: Record<string, unknown> }>; betas?: string[] }): PromiseLike<{ id: string; processing_status: string }>;
         retrieve(id: string, params?: { betas?: string[] }): PromiseLike<{ id: string; processing_status: string; ended_at?: string | null; request_counts?: Record<string, number> }>;
         results(id: string, params?: { betas?: string[] }): PromiseLike<AsyncIterable<StageBatchResult>>;
+        cancel?(id: string, params?: { betas?: string[] }): PromiseLike<unknown>;
       };
     };
   };
@@ -175,11 +193,20 @@ export class ClaudeStageClassifier {
     this.client = opts.client ?? (pinnedClient(opts.apiKeySha256, { apiKeyEnv: opts.apiKeyEnv }) as unknown as MessagesParseClient & StageBatchClient);
   }
 
+  /** One live reading. An answer without a reading throws MessageStageError with `billed`; an HTTP or network error as is. */
   async classify(input: StageInput): Promise<StageReading> {
-    const response = await this.client.beta.messages.parse({ ...stageRequest(input, this.model), betas: BETAS });
-    if (response.stop_reason === "refusal") throw new MessageStageError(`model declined (${response.stop_details?.category ?? null})`);
-    if (response.parsed_output === null || response.parsed_output === undefined) throw new MessageStageError("no structured output returned");
-    return readingFromExtraction(MessageStageExtraction.parse(response.parsed_output), input);
+    let response: Awaited<ReturnType<MessagesParseClient["beta"]["messages"]["parse"]>>;
+    try {
+      response = await this.client.beta.messages.parse({ ...stageRequest(input, this.model), betas: BETAS });
+    } catch (err) {
+      if (unparsedAnswer(err)) throw new MessageStageError("structured output could not be parsed", true);
+      throw err;
+    }
+    if (response.stop_reason === "refusal") throw new MessageStageError(`model declined (${response.stop_details?.category ?? null})`, true);
+    if (response.parsed_output === null || response.parsed_output === undefined) throw new MessageStageError("no structured output returned", true);
+    const x = MessageStageExtraction.safeParse(response.parsed_output);
+    if (!x.success) throw new MessageStageError("structured output off the schema", true);
+    return readingFromExtraction(x.data, input);
   }
 
   private batches(): StageBatchClient["beta"]["messages"]["batches"] {
@@ -188,11 +215,18 @@ export class ClaudeStageClassifier {
     return b.batches;
   }
 
-  /** Submit one batch: `custom_id` = the message id (1-64 of A-Z a-z 0-9 _ -). Returns the batch id. */
+  /** Submit one batch: `custom_id` = batchCustomId(the message id) - never the CRM's id. Returns the batch id. */
   async submit(items: ReadonlyArray<{ id: string; input: StageInput }>): Promise<string> {
-    const requests = items.map(({ id, input }) => ({ custom_id: id, params: stageRequest(input, this.model) }));
+    const requests = items.map(({ id, input }) => ({ custom_id: batchCustomId(id), params: stageRequest(input, this.model) }));
     const b = await this.batches().create({ requests, betas: BETAS });
     return b.id;
+  }
+
+  /** Cancel a batch Anthropic still runs (requests already run stay billed). */
+  async cancel(batchId: string): Promise<void> {
+    const b = this.batches();
+    if (!b.cancel) throw new MessageStageError("this client cannot cancel a batch");
+    await b.cancel(batchId, { betas: BETAS });
   }
 
   async status(batchId: string): Promise<{ state: string; ended_at: string | null }> {
@@ -200,12 +234,16 @@ export class ClaudeStageClassifier {
     return { state: b.processing_status, ended_at: b.ended_at ?? null };
   }
 
-  /** The results of an ended batch: per custom id a reading, or why there is none. */
+  /**
+   * The results of an ended batch: per message id (of `inputs`) a reading, or why there is none. A custom id is the hash
+   * of one of the ids; the id itself is taken too (a batch submitted by kit 0.12.6 before the hash). Any other is skipped.
+   */
   async *results(batchId: string, inputs: ReadonlyMap<string, StageInput>): AsyncGenerator<{ id: string; reading: StageReading | null; error: string | null }> {
+    const byKey = new Map([...inputs.keys()].map((id) => [batchCustomId(id), id]));
     for await (const r of await this.batches().results(batchId, { betas: BETAS })) {
-      const input = inputs.get(r.custom_id);
-      if (!input) continue;
-      yield { id: r.custom_id, ...batchReading(r, input) };
+      const id = byKey.get(r.custom_id) ?? (inputs.has(r.custom_id) ? r.custom_id : undefined);
+      if (id === undefined) continue;
+      yield { id, ...batchReading(r, inputs.get(id)!) };
     }
   }
 }
@@ -222,5 +260,8 @@ export function batchReading(r: StageBatchResult, input: StageInput): { reading:
   }
 }
 
-/** A message id that can be a batch custom id. */
-export const BATCH_ID_RE = /^[A-Za-z0-9_-]{1,64}$/u;
+/**
+ * A batch request's custom_id: a hash of the message id (40 hex characters - within the API's 1-64 of A-Z a-z 0-9 _ -),
+ * so Anthropic never holds the CRM's ids; results() maps it back.
+ */
+export const batchCustomId = (messageId: string): string => createHash("sha256").update(`stage:${messageId}`).digest("hex").slice(0, 40);

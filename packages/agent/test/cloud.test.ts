@@ -16,7 +16,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { main } from "../src/cli.js";
 import { AaaNormBackend } from "../src/cloud/aaa-norm.js";
 import {
-  buildCloudState, checkRequest, CloudBridge, INQUIRY_SEARCH_NO_MQ, internalPrice, parseApprovers, passLine, REQUEST_KINDS, STATE_FILES, TESTS_PREFIX,
+  buildCloudState, checkRequest, CloudBridge, INQUIRY_SEARCH_NO_MQ, internalPrice, markNotFound, parseApprovers, passLine, REQUEST_KINDS, STAGE_TABLE_OLD, STATE_FILES, testFileName, TESTS_PREFIX,
   type CloudApprovals, type CloudBridgeOptions, type CloudDone, type CloudMessages, type CloudSummary, type ErpSyncLike,
 } from "../src/cloud/bridge.js";
 import { buildCustomers, type CloudCustomers } from "../src/cloud/customers.js";
@@ -44,6 +44,7 @@ import { openTestDb, resetTestDb } from "./helpers/db.js";
 import { AAA_LIVE_DATE, putAaaDay, seedCloud, seedTelegram, seedTelegramSenders, SEED_EMAIL, SEED_KEY, SEED_PHONE, SEED_TG } from "./helpers/cloud-seed.js";
 import { TelegramRepository, tgExternalId } from "../src/storage/telegram.js";
 import { ThumbJobRepository } from "../src/storage/photo-thumbs.js";
+import { AdhocSearchRepository } from "../src/storage/adhoc-searches.js";
 import { THUMBS_OFF } from "../src/cloud/thumbs.js";
 import { startGcsMock, type GcsMock } from "./helpers/gcs-mock.js";
 
@@ -575,6 +576,76 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     expect(gcs.objects.has("requests/reqLost00001.json")).toBe(false);
   });
 
+  it("kit 0.12.6 review #6: a test run again (a pass that died after the save) answers from its history row - the result file written again from it, a refusal repeated - and never searches again", async () => {
+    await seed();
+    const bodies: Record<string, Record<string, unknown>> = {
+      reqAgain0001: { kind: "INQUIRY_TEST", text: TEXT },
+      reqAgain0002: { kind: "INQUIRY_TEST", text: "쏘렌토", date: "2026-10-07" }, // AAA has no such day: refused, kept in the history
+    };
+    for (const [id, body] of Object.entries(bodies)) request(id, body);
+    expect(await withAaa().runOnce()).toMatchObject({ requests: 2, ok: 1, rejected: 1 });
+    const first = testFile("reqAgain0001")!;
+    const refusal = done("reqAgain0002")!.error!;
+    expect(refusal).toMatch(/^2026-10-07 의 AAA 데이터/u);
+    // the pass died after the history row was saved, before the claim was finished and the answer written: the claims
+    // are taken over after 10 minutes, the request files are still there (the result file even lost)
+    for (const [id, body] of Object.entries(bodies)) {
+      gcs.objects.delete(`requests/${id}.done.json`);
+      request(id, body);
+    }
+    gcs.objects.delete(testFileName("reqAgain0001"));
+    await db.query("UPDATE crm_cloud_requests SET finished_at = NULL, ok = NULL, error = NULL, claimed_at = $1", [new Date(NOW.getTime() - 11 * 60_000).toISOString()]);
+    // without the AAA bucket a new search would find nothing (and refuse a date for another reason)
+    expect(await withAaa(null).runOnce()).toMatchObject({ requests: 2, ok: 1, rejected: 1 });
+    expect(done("reqAgain0001")).toMatchObject({ ok: true, result: testFileName("reqAgain0001") });
+    expect(testFile("reqAgain0001")!.inquiry).toEqual(first.inquiry);
+    expect(done("reqAgain0002")).toMatchObject({ ok: false, error: refusal });
+    const rows = await db.query<{ search_id: string; backend: string; hits_total: number }>("SELECT search_id, backend, hits_total FROM crm_adhoc_searches ORDER BY search_id");
+    expect(rows.rows).toEqual([{ search_id: "reqAgain0001", backend: "aaa-norm", hits_total: 2 }, { search_id: "reqAgain0002", backend: "none", hits_total: 0 }]);
+  });
+
+  it("kit 0.12.6 review #6: the clean-up after a test is saved is best effort - a failing bucket is logged (its error class) and the test answered; an old search's file goes before its row", async () => {
+    // a search older than the history's 90 days, with its result file
+    const history = new AdhocSearchRepository(db);
+    const old = { at: new Date(NOW.getTime() - 91 * 86_400_000).toISOString(), actor: "apps-script:x", text_redacted: "x", aaa_date: null, backend: "none", hits_total: 0, picks: 0, error: null, result: null, lots: [] };
+    await history.save({ search_id: "reqOld000001", ...old });
+    gcs.put(testFileName("reqOld000001"), { schema_version: 1, id: "reqOld000001" });
+    const real = client();
+    const fail = { delete: 0, list: 0 };
+    const flaky = {
+      list: async (prefix: string) => {
+        if (prefix === TESTS_PREFIX && fail.list > 0 && fail.list--) throw new GcsError(`GCS list ${prefix}: HTTP 503`, 503);
+        return real.list(prefix);
+      },
+      getText: real.getText.bind(real),
+      putJson: real.putJson.bind(real),
+      delete: async (name: string) => {
+        if (name === testFileName("reqOld000001") && fail.delete > 0 && fail.delete--) throw new GcsError(`GCS delete ${name}: HTTP 503`, 503);
+        return real.delete(name);
+      },
+    };
+    const logs: string[] = [];
+    const b = new CloudBridge(db, { store: flaky, approvers: [APPROVER], now: () => NOW, heartbeatSeconds: 0, log: (l) => logs.push(l), inquiries: new InquiryExporter({ aaa: null, log: () => {} }) });
+    // 1. the old file cannot be deleted: its row stays for the next prune
+    fail.delete = 1;
+    request("reqClean0001", { kind: "INQUIRY_TEST", text: "쏘렌토" });
+    expect(await b.runOnce()).toMatchObject({ requests: 1, ok: 1, deferred: 0 });
+    expect(done("reqClean0001")).toMatchObject({ ok: true, result: testFileName("reqClean0001") });
+    expect(logs).toContain("cloud-sync tests cleanup error=GcsError");
+    expect(gcs.objects.has(testFileName("reqOld000001"))).toBe(true);
+    expect((await db.query("SELECT search_id FROM crm_adhoc_searches ORDER BY search_id")).rows.map((r) => (r as { search_id: string }).search_id)).toEqual(["reqClean0001", "reqOld000001"]);
+    // 2. the next test's prune deletes the file, then the row; the file list failing is logged, the test answered
+    logs.length = 0;
+    fail.list = 1;
+    request("reqClean0002", { kind: "INQUIRY_TEST", text: "쏘렌토" });
+    expect(await b.runOnce()).toMatchObject({ requests: 1, ok: 1, deferred: 0 });
+    expect(done("reqClean0002")).toMatchObject({ ok: true, result: testFileName("reqClean0002") });
+    expect(logs.filter((l) => l.includes("cleanup"))).toEqual(["cloud-sync tests cleanup error=GcsError"]);
+    expect(gcs.objects.has(testFileName("reqOld000001"))).toBe(false);
+    expect((await db.query("SELECT search_id FROM crm_adhoc_searches ORDER BY search_id")).rows.map((r) => (r as { search_id: string }).search_id)).toEqual(["reqClean0001", "reqClean0002"]);
+    expect(inquiries().adhoc.map((a) => a.search_id)).toEqual(["reqClean0002", "reqClean0001"]);
+  });
+
   it("KOLON picks read like any other since kit 0.12.4 (추천 N대); a search stored by 0.12.3 with KOLON_ONLY still reads - what it was and that a new search sends", async () => {
     await seed();
     const crm = new CrmRepository(db);
@@ -758,8 +829,11 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     const picked = q2().search.hits.find((h) => h.picked)!.vis!;
     const other = q2().search.hits.find((h) => !h.picked)!.vis!;
     request("flowProp0001", { kind: "PROPOSAL_DRAFT", customer_id: "C1", inquiry_id: "Q2", vis: [picked] });
-    // the live dry run's cars have photos too (lots held in memory)
-    request("flowThumb001", { kind: "SEARCH_THUMBS", inquiry_id: "Q2", vis: [picked, "ZZZZ0000"] });
+    // the live dry run's cars have photos too (lots held in memory) - its lot, not an older round of the same car stored
+    // in crm_lots (relisted after 유찰: another lot key); Q1's car (NA123456, in crm_lots) is no car of this search (review #2)
+    const OLD_KEY = "kcar|R0990|172|B|2001";
+    await crm.upsertLot({ vehicle_id: OLD_KEY, lot_key: OLD_KEY, make: "kia", model: "sorento", year: 2021, mileage_km: 45_000, price: 30_000_000, auction_result: "passed", auction_house: "K Car", lot_no: "2001", auction_date: "2026-10-04", vis: picked });
+    request("flowThumb001", { kind: "SEARCH_THUMBS", inquiry_id: "Q2", vis: [picked, "NA123456", "ZZZZ0000"] });
     request("flowSrch0001", { kind: "INQUIRY_SEARCH", customer_id: "C1", inquiry_id: "Q2" });
     request("flowSrch0002", { kind: "INQUIRY_SEARCH", customer_id: "C9", inquiry_id: "Q2" });
     request("flowSrch0003", { kind: "INQUIRY_SEARCH", customer_id: "C1", inquiry_id: "Q-none" });
@@ -781,6 +855,23 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     expect(stored.rows[0]!.search_id).toMatch(/^S-[0-9a-f]{24}$/u);
     expect(stored.rows[0]!.data).toMatchObject({ searched_by: `apps-script:${APPROVER}`, dispatches: [], inquiry_id: "Q2", customer_id: "C1" });
     expect(logs.some((l) => /^cloud-sync inquiry search=[0-9a-f]{12} picks=1 excluded=1$/u.test(l))).toBe(true);
+    // the live run's lot is the one the search stored now (the same AAA answer), never the older round
+    const liveKey = (stored.rows[0]!.data.lots as Array<{ lot_key: string; vis: string }>).find((l) => l.vis === picked)!.lot_key;
+    expect([job!.view_lots![picked], liveKey === OLD_KEY]).toEqual([liveKey, false]);
+    // review #4: an answered SEARCH_THUMBS whose done file was lost is answered again with its state file - its own job,
+    // or (a request that reused a job) the job it reused - never a bare ok; no job is made for it
+    const thumbAnswer = (gcs.json("requests/flowThumb001.done.json") as CloudDone).result!;
+    request("flowThumb01b", { kind: "SEARCH_THUMBS", inquiry_id: "Q2", vis: [picked] });
+    await b.runOnce();
+    expect((gcs.json("requests/flowThumb01b.done.json") as CloudDone).result).toBe(thumbAnswer);
+    gcs.objects.delete("requests/flowThumb001.done.json");
+    gcs.objects.delete("requests/flowThumb01b.done.json");
+    await b.runOnce();
+    expect([gcs.json("requests/flowThumb001.done.json"), gcs.json("requests/flowThumb01b.done.json")]).toEqual([
+      { schema_version: 1, id: "flowThumb001", ok: true, result: thumbAnswer, at: NOW.toISOString() },
+      { schema_version: 1, id: "flowThumb01b", ok: true, result: thumbAnswer, at: NOW.toISOString() },
+    ]);
+    expect((await db.query("SELECT count(*)::int AS n FROM crm_thumb_jobs")).rows[0]).toEqual({ n: 1 });
     await b.runOnce(); // the automatic stages run at the start of a pass (PRD Q73)
     expect(q2()).toMatchObject({ step: 2, offers: [], search: { stored: true, picks: 1, note: "AAA 검색(X2 → X3) 결과 — CRM 에 저장된 검색" } });
     expect((await deals.getDeal("D-0001"))!.stage).toBe(2);
@@ -797,6 +888,12 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     expect((gcs.json(STATE_FILES.approvals) as CloudApprovals).pending.map((p) => p.dispatch_id)).toContain("offer-flowProp0002");
     expect(q2()).toMatchObject({ step: 3, offers: [{ dispatch_id: "offer-flowProp0002", status: "pending_approval", cars: 1, vis: [picked], send_state: null }] });
     expect((gcs.json(STATE_FILES.customers) as CloudCustomers).dispatches.find((d) => d.dispatch_id === "offer-flowProp0002")).toMatchObject({ kind: "offer", inquiry_id: "Q2", lots: 1 });
+    // review screen1: a rejected offer presented nothing - the inquiry is back at 2 탐색, the offer kept in its list
+    request("flowRej00001", { kind: "DISPATCH_REJECT", dispatch_id: "offer-flowProp0002", note: "가격 다시" });
+    await b.runOnce();
+    expect(done("flowRej00001")?.ok).toBe(true);
+    expect(q2()).toMatchObject({ step: 2, offers: [{ dispatch_id: "offer-flowProp0002", status: "rejected", cars: 1, vis: [picked] }] });
+    expect((await deals.getDeal("D-0001"))!.stage).toBe(2);
     // the stored search's cars for photos; an ad-hoc search's too (its lots kept in the database, never in a file)
     request("flowThumb002", { kind: "SEARCH_THUMBS", inquiry_id: "Q2", vis: [other] });
     request("flowTest0001", { kind: "INQUIRY_TEST", text: "쏘렌토 디젤 2020년식 이상 예산 4000만원" });
@@ -822,6 +919,32 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     expect(answers(["flowSrch0005", "flowThumb005"])).toEqual({ flowSrch0005: INQUIRY_SEARCH_NO_MQ, flowThumb005: THUMBS_OFF });
     expect((await db.query("SELECT 1 FROM crm_searches WHERE inquiry_id = 'Q2'")).rows).toHaveLength(1);
     await mqClient.close();
+  });
+
+  it("kit 0.12.6 review parity2: a stored pick whose lot a later search stored with a corrected VIN shows the lot's VIS - the one PROPOSAL_DRAFT and SEARCH_THUMBS take; the pick's old VIS is no car of the search", async () => {
+    await seed();
+    const crm = new CrmRepository(db);
+    // another search stored Q1's picked lot again with AAA's corrected VIN (upsertLot keeps the newest vehicle record);
+    // Q1's stored search still names the pick's old VIS
+    await crm.upsertLot({ ...(await crm.getLot(KEY))!, vis: "NB654321" });
+    const b = new CloudBridge(db, { store: client(), approvers: [APPROVER], now: () => NOW, heartbeatSeconds: 0, log: () => {}, thumbs: { available: true } });
+    await b.runOnce();
+    expect(inquiries().inquiries.find((e) => e.id === "Q1")!.search.hits.map((h) => [h.vis, h.picked])).toEqual([["NB654321", true]]);
+    const ids = ["visProp00001", "visProp00002", "visThumb0001", "visThumb0002"] as const;
+    request(ids[0], { kind: "PROPOSAL_DRAFT", customer_id: "C1", inquiry_id: "Q1", vis: ["NB654321"] });
+    request(ids[1], { kind: "PROPOSAL_DRAFT", customer_id: "C1", inquiry_id: "Q1", vis: ["NA123456"] });
+    request(ids[2], { kind: "SEARCH_THUMBS", inquiry_id: "Q1", vis: ["NB654321"] });
+    request(ids[3], { kind: "SEARCH_THUMBS", inquiry_id: "Q1", vis: ["NA123456"] });
+    await b.runOnce();
+    expect(Object.fromEntries(ids.map((id) => [id, done(id)?.ok ? "ok" : done(id)?.error]))).toEqual({
+      visProp00001: "ok",
+      visProp00002: "저장한 검색의 추천 차량이 아닙니다 (VIS NA123456)",
+      visThumb0001: "ok",
+      visThumb0002: markNotFound(["NA123456"]),
+    });
+    expect((await crm.getDispatch("offer-visProp00001"))!.lot_keys).toEqual([KEY]);
+    const job = await new ThumbJobRepository(db).get(String((gcs.json("requests/visThumb0001.done.json") as CloudDone).result).replace(/^state\/thumbs\/|\.json$/gu, ""));
+    expect(job).toMatchObject({ purpose: "view", customer_id: null, vis: ["NB654321"], view_lots: { NB654321: KEY } });
   });
 
   it("the flow requests are checked before anything touches the database", () => {
@@ -1087,7 +1210,7 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
 
   it("creates a deal on a customer's message, moves it with payments and documents, edits it; customers.json lists it", async () => {
     const { inbound } = await seed();
-    request("dealNew00001", { kind: "DEAL_CREATE", customer_id: "C1", title: "  쏘렌토 MQ4 2.2 디젤 2021  ", currency: "USD", offer_amount: 18400, message_id: inbound, note: "문의에서 시작" });
+    request("dealNew00001", { kind: "DEAL_CREATE", stages: 13, customer_id: "C1", title: "  쏘렌토 MQ4 2.2 디젤 2021  ", currency: "USD", offer_amount: 18400, message_id: inbound, note: "문의에서 시작" });
     expect(await pass()).toMatchObject({ requests: 1, ok: 1, deals: 1 });
     expect(done("dealNew00001")?.ok).toBe(true);
     const deals = new DealRepository(db);
@@ -1111,34 +1234,34 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
     expect((gcs.json(STATE_FILES.summary) as CloudSummary).counts.deals_active).toBe(1);
 
     // 제시 (stock), then 입금 확인 with the amount and day, then 서류 steps
-    request("dealSt00001a", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 3, proposal: "stock" });
+    request("dealSt00001a", { kind: "DEAL_STAGE", stages: 13, deal_id: "D-0001", stage: 3, proposal: "stock" });
     await pass();
-    request("dealSt00002a", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 3, proposal: "price" });
+    request("dealSt00002a", { kind: "DEAL_STAGE", stages: 13, deal_id: "D-0001", stage: 3, proposal: "price" });
     await pass();
-    request("dealSt00003a", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 7, amount: 5520, paid_on: "2026-10-11", note: "계약금 30%" });
+    request("dealSt00003a", { kind: "DEAL_STAGE", stages: 13, deal_id: "D-0001", stage: 7, amount: 5520, paid_on: "2026-10-11", note: "계약금 30%" });
     await pass();
     expect(["dealSt00001a", "dealSt00002a", "dealSt00003a"].map((id) => done(id)?.ok)).toEqual([true, true, true]);
     let now = (await deals.getDeal("D-0001"))!;
     expect(now).toMatchObject({ stage: 7, received_amount: 5520 });
     expect(Object.keys(now.proposal).sort()).toEqual(["price", "stock"]);
     // refusals: the same stage again, a payment outside 7 / 9, going back without a reason, a bad day
-    request("dealBad0001a", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 7 });
-    request("dealBad0002a", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 8, amount: 10 });
-    request("dealBad0003a", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 5 });
-    request("dealBad0004a", { kind: "DEAL_STAGE", deal_id: "D-9999", stage: 2 });
-    request("dealBad0005a", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 9, amount: 1, paid_on: "2026-02-30" });
+    request("dealBad0001a", { kind: "DEAL_STAGE", stages: 13, deal_id: "D-0001", stage: 7 });
+    request("dealBad0002a", { kind: "DEAL_STAGE", stages: 13, deal_id: "D-0001", stage: 8, amount: 10 });
+    request("dealBad0003a", { kind: "DEAL_STAGE", stages: 13, deal_id: "D-0001", stage: 5 });
+    request("dealBad0004a", { kind: "DEAL_STAGE", stages: 13, deal_id: "D-9999", stage: 2 });
+    request("dealBad0005a", { kind: "DEAL_STAGE", stages: 13, deal_id: "D-0001", stage: 9, amount: 1, paid_on: "2026-02-30" });
     await pass();
     expect(done("dealBad0001a")).toMatchObject({ ok: false, error: "이미 7단계(입금 확인)입니다" });
     expect(done("dealBad0002a")).toMatchObject({ ok: false, error: "입금액은 입금 확인 · 대금 완납 단계에서만 0보다 크게 적습니다" });
     expect(done("dealBad0003a")).toMatchObject({ ok: false, error: "7단계(입금 확인)에서 5단계로 되돌리는 이유를 메모에 적으세요" });
     expect(done("dealBad0004a")).toMatchObject({ ok: false, error: "거래가 없습니다" });
     expect(done("dealBad0005a")).toMatchObject({ ok: false, error: "입금일은 YYYY-MM-DD 로 적으세요" });
-    request("dealBack001a", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 6, note: "입금 확인을 잘못 누름" });
+    request("dealBack001a", { kind: "DEAL_STAGE", stages: 13, deal_id: "D-0001", stage: 6, note: "입금 확인을 잘못 누름" });
     await pass();
     expect((await deals.getDeal("D-0001"))!.stage).toBe(6);
-    request("dealDoc0001a", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 13, doc: { kind: "deregistration", state: "requested" } });
+    request("dealDoc0001a", { kind: "DEAL_STAGE", stages: 13, deal_id: "D-0001", stage: 13, doc: { kind: "deregistration", state: "requested" } });
     await pass();
-    request("dealDoc0002a", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 13, doc: { kind: "deregistration", state: "sent" } });
+    request("dealDoc0002a", { kind: "DEAL_STAGE", stages: 13, deal_id: "D-0001", stage: 13, doc: { kind: "deregistration", state: "sent" } });
     await pass();
     now = (await deals.getDeal("D-0001"))!;
     expect(now.stage).toBe(13);
@@ -1152,7 +1275,7 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
     expect(await deals.getDeal("D-0001")).toMatchObject({ pi_no: "PI-2026-0001", pi_amount: 18400, status: "done" });
     request("dealEdit002a", { kind: "DEAL_EDIT", deal_id: "D-0001", fields: { status: "done" } });
     request("dealEdit003a", { kind: "DEAL_EDIT", deal_id: "D-0001", fields: { stage: 1 } });
-    request("dealMove001a", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 12, note: "x" });
+    request("dealMove001a", { kind: "DEAL_STAGE", stages: 13, deal_id: "D-0001", stage: 12, note: "x" });
     await pass();
     expect(done("dealEdit002a")).toMatchObject({ ok: false, error: "바뀐 항목이 없습니다" });
     expect(done("dealEdit003a")).toMatchObject({ ok: false, error: "바꿀 수 없는 항목입니다: stage" });
@@ -1170,10 +1293,10 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
 
   it("applies a request once even when its answer was lost (deal, stage, note)", async () => {
     await seed();
-    request("onceNew00001", { kind: "DEAL_CREATE", customer_id: "C1", title: "포터2 2020 · 2대" });
+    request("onceNew00001", { kind: "DEAL_CREATE", stages: 13, customer_id: "C1", title: "포터2 2020 · 2대" });
     request("onceNote0001", { kind: "CUSTOMER_NOTE", customer_id: "C1", note: "부산항 반입 예정" });
     await pass();
-    request("onceStage001", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 4 });
+    request("onceStage001", { kind: "DEAL_STAGE", stages: 13, deal_id: "D-0001", stage: 4 });
     await pass();
     // the answers and claims disappear (a pass died after applying): the next pass finds the deal, event and note
     for (const id of ["onceNew00001", "onceNote0001", "onceStage001"]) gcs.objects.delete(`requests/${id}.done.json`);
@@ -1184,6 +1307,68 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
     const notes = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM crm_customer_notes");
     expect([deals.rows[0]!.n, events.rows[0]!.n, notes.rows[0]!.n]).toEqual([1, 2, 1]);
     expect(customers().notes).toEqual([{ id: expect.any(String), customer_id: "C1", at: NOW.toISOString(), actor: `apps-script:${APPROVER}`, text: "부산항 반입 예정" }]);
+  });
+
+  it("kit 0.12.6 review #3: DEAL_STAGE · DEAL_CREATE carry the 13-stage marker (stages: 13) - a 0.12.5 screen's request (14-stage numbers), one it left in the bucket or a wrong marker is refused and changes nothing", async () => {
+    await seed();
+    const deals = new DealRepository(db);
+    // D-0001 at 11 선적 대기 (0.12.5's 12 before migration 019): the old screen calls it 계약 완료 and its [다음 단계] sends 12 -
+    // 선적 대기 there, 출고 here; its new deal at 13 (출고 there) would be 서류 here
+    await deals.create({ customer_id: "C1", title: "쏘렌토", stage: 11, by: "kim", at: "2026-10-11T01:30:00.000Z" });
+    const count = async () => {
+      const n = async (t: string) => (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${t}`)).rows[0]!.n;
+      return { deals: await n("crm_deals"), events: await n("crm_deal_events"), cloud_requests: await n("crm_cloud_requests") };
+    };
+    const before = await count();
+    const old: Array<[string, Record<string, unknown>]> = [
+      ["oldStage0001", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 12, gs_version: "crm-0.12.5" }],
+      ["oldStage0002", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 12, stages: 14 }],
+      ["oldStage0003", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 12, stages: "13" }],
+      ["oldStage0004", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 14 }],
+      ["oldCreate001", { kind: "DEAL_CREATE", customer_id: "C1", title: "포터2", stage: 13 }],
+      ["oldCreate002", { kind: "DEAL_CREATE", customer_id: "C1", title: "포터2" }],
+    ];
+    for (const [id, body] of old) request(id, body);
+    expect(await pass()).toMatchObject({ requests: 6, ok: 0, rejected: 6 });
+    for (const [id] of old) expect(done(id), id).toMatchObject({ ok: false, error: STAGE_TABLE_OLD });
+    expect(STAGE_TABLE_OLD).toBe("화면이 옛 판(14단계)입니다 — 새로 고침하세요 (Apps Script crm-0.12.6)");
+    expect((await deals.getDeal("D-0001"))!.stage).toBe(11);
+    expect(await count()).toEqual({ ...before, cloud_requests: before.cloud_requests + old.length });
+    // the same move from the 13-stage screen; the other deal requests carry no marker
+    request("newStage0001", { kind: "DEAL_STAGE", stages: 13, deal_id: "D-0001", stage: 12 });
+    request("newEdit00001", { kind: "DEAL_EDIT", deal_id: "D-0001", fields: { next_action: "선적 서류" } });
+    expect(await pass()).toMatchObject({ requests: 2, ok: 2 });
+    expect(await deals.getDeal("D-0001")).toMatchObject({ stage: 12, next_action: "선적 서류" });
+    const base = { schema_version: 1, id: "chkStages001", actor: APPROVER };
+    expect(checkRequest({ ...base, kind: "DEAL_CREATE", stages: 13, customer_id: "C1", title: "x" }, base.id, [APPROVER])).toEqual({ ok: true, request: { ...base, kind: "DEAL_CREATE", stages: 13, customer_id: "C1", title: "x" } });
+    expect(checkRequest({ ...base, kind: "CUSTOMER_NOTE", stages: 13, customer_id: "C1", note: "n" }, base.id, [APPROVER])).toEqual({ ok: true, request: { ...base, kind: "CUSTOMER_NOTE", customer_id: "C1", note: "n" } });
+  });
+
+  it("kit 0.12.6 review #3: an old screen's deal request applied before the upgrade whose claim was never finished is answered as applied - nothing applied twice; one never applied is still refused", async () => {
+    await seed();
+    const bodies: Record<string, Record<string, unknown>> = {
+      upgCreate001: { kind: "DEAL_CREATE", customer_id: "C1", title: "포터2" },
+      upgStage0001: { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 4 },
+    };
+    // stands in for the 0.12.5 bridge's apply (no marker then): the rows commit, the pass stops before the answer
+    request("upgCreate001", { ...bodies.upgCreate001, stages: 13 });
+    await pass();
+    request("upgStage0001", { ...bodies.upgStage0001, stages: 13 });
+    await pass();
+    request("upgNever0001", { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 5 });
+    await db.query("INSERT INTO crm_cloud_requests (request_id, claimed_by, claimed_at) VALUES ('upgNever0001', 'cloud-sync:1:dead', $1)", [NOW.toISOString()]);
+    for (const [id, body] of Object.entries(bodies)) {
+      gcs.objects.delete(`requests/${id}.done.json`);
+      request(id, body);
+    }
+    await db.query("UPDATE crm_cloud_requests SET finished_at = NULL, ok = NULL, error = NULL, claimed_at = $1", [new Date(NOW.getTime() - 11 * 60_000).toISOString()]);
+    expect(await pass()).toMatchObject({ requests: 3, ok: 2, rejected: 1 });
+    expect(done("upgCreate001")).toMatchObject({ ok: true });
+    expect(done("upgStage0001")).toMatchObject({ ok: true });
+    expect(done("upgNever0001")).toMatchObject({ ok: false, error: STAGE_TABLE_OLD });
+    const c = customers();
+    expect(c.deals.map((d) => [d.deal_id, d.stage])).toEqual([["D-0001", 4]]);
+    expect(c.events.map((e) => [e.kind, e.from_stage, e.to_stage])).toEqual([["stage", 1, 4], ["create", null, 1]]);
   });
 
   it("MESSAGE_DRAFT: a pending dispatch (kind draft) inside the 24-hour window; refused when closed or after an opt-out", async () => {
@@ -1253,17 +1438,17 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
   it("checks the new request kinds before anything touches the database", () => {
     const base = { schema_version: 1, id: "chk000000001", actor: APPROVER };
     const bad: Array<[Record<string, unknown>, string]> = [
-      [{ kind: "DEAL_CREATE", title: "x" }, "고객 번호가 없습니다"],
-      [{ kind: "DEAL_CREATE", customer_id: "C1", title: "  " }, "차량(거래 이름)을 입력하세요"],
-      [{ kind: "DEAL_CREATE", customer_id: "C1", title: "x".repeat(121) }, "차량(거래 이름)은 120자까지입니다"],
-      [{ kind: "DEAL_CREATE", customer_id: "C1", title: "x", stage: 14 }, "단계는 1 ~ 13 입니다"],
-      [{ kind: "DEAL_CREATE", customer_id: "C1", title: "x", currency: "usd" }, "통화는 USD 처럼 세 글자입니다"],
-      [{ kind: "DEAL_CREATE", customer_id: "C1", title: "x", offer_amount: -1 }, "제시가가 올바르지 않습니다"],
-      [{ kind: "DEAL_STAGE", deal_id: "12", stage: 2 }, "거래 번호가 없습니다"],
-      [{ kind: "DEAL_STAGE", deal_id: "D-0001", stage: 2.5 }, "단계는 1 ~ 13 입니다"],
-      [{ kind: "DEAL_STAGE", deal_id: "D-0001", stage: 7, amount: 0 }, "입금액이 올바르지 않습니다"],
-      [{ kind: "DEAL_STAGE", deal_id: "D-0001", stage: 3, proposal: "car" }, "제시 종류는 재고 · 가격입니다"],
-      [{ kind: "DEAL_STAGE", deal_id: "D-0001", stage: 13, doc: { kind: "bl", state: "sent" } }, "서류는 수출신고필증 · 말소증, 요청 · 전송입니다"],
+      [{ kind: "DEAL_CREATE", stages: 13, title: "x" }, "고객 번호가 없습니다"],
+      [{ kind: "DEAL_CREATE", stages: 13, customer_id: "C1", title: "  " }, "차량(거래 이름)을 입력하세요"],
+      [{ kind: "DEAL_CREATE", stages: 13, customer_id: "C1", title: "x".repeat(121) }, "차량(거래 이름)은 120자까지입니다"],
+      [{ kind: "DEAL_CREATE", stages: 13, customer_id: "C1", title: "x", stage: 14 }, "단계는 1 ~ 13 입니다"],
+      [{ kind: "DEAL_CREATE", stages: 13, customer_id: "C1", title: "x", currency: "usd" }, "통화는 USD 처럼 세 글자입니다"],
+      [{ kind: "DEAL_CREATE", stages: 13, customer_id: "C1", title: "x", offer_amount: -1 }, "제시가가 올바르지 않습니다"],
+      [{ kind: "DEAL_STAGE", stages: 13, deal_id: "12", stage: 2 }, "거래 번호가 없습니다"],
+      [{ kind: "DEAL_STAGE", stages: 13, deal_id: "D-0001", stage: 2.5 }, "단계는 1 ~ 13 입니다"],
+      [{ kind: "DEAL_STAGE", stages: 13, deal_id: "D-0001", stage: 7, amount: 0 }, "입금액이 올바르지 않습니다"],
+      [{ kind: "DEAL_STAGE", stages: 13, deal_id: "D-0001", stage: 3, proposal: "car" }, "제시 종류는 재고 · 가격입니다"],
+      [{ kind: "DEAL_STAGE", stages: 13, deal_id: "D-0001", stage: 13, doc: { kind: "bl", state: "sent" } }, "서류는 수출신고필증 · 말소증, 요청 · 전송입니다"],
       [{ kind: "DEAL_EDIT", deal_id: "D-0001" }, "바꿀 항목이 없습니다"],
       [{ kind: "DEAL_EDIT", deal_id: "D-0001", fields: {} }, "바꿀 항목이 없습니다"],
       [{ kind: "DEAL_EDIT", deal_id: "D-0001", fields: { status: "won" } }, "거래 상태를 고르세요"],
@@ -1273,9 +1458,9 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
       [{ kind: "MESSAGE_DRAFT", customer_id: "C1", text: "가".repeat(1001) }, "메시지는 1000자까지입니다"],
     ];
     for (const [r, error] of bad) expect(checkRequest({ ...base, ...r }, base.id, [APPROVER]), JSON.stringify(r)).toEqual({ ok: false, error });
-    expect(checkRequest({ ...base, kind: "DEAL_STAGE", deal_id: "D-0001", stage: 7, amount: 100.5, paid_on: "2026-10-11", message_id: "m1", note: "n" }, base.id, [APPROVER])).toEqual({
+    expect(checkRequest({ ...base, kind: "DEAL_STAGE", stages: 13, deal_id: "D-0001", stage: 7, amount: 100.5, paid_on: "2026-10-11", message_id: "m1", note: "n" }, base.id, [APPROVER])).toEqual({
       ok: true,
-      request: { schema_version: 1, id: base.id, kind: "DEAL_STAGE", actor: APPROVER, note: "n", deal_id: "D-0001", stage: 7, amount: 100.5, paid_on: "2026-10-11", message_id: "m1" },
+      request: { schema_version: 1, id: base.id, kind: "DEAL_STAGE", actor: APPROVER, note: "n", stages: 13, deal_id: "D-0001", stage: 7, amount: 100.5, paid_on: "2026-10-11", message_id: "m1" },
     });
   });
 });

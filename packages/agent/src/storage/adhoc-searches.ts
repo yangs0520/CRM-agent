@@ -52,6 +52,15 @@ export class AdhocSearchRepository {
     return rows.map((r) => ({ ...r, at: iso(r.at), hits_total: Number(r.hits_total), picks: Number(r.picks) }));
   }
 
+  /**
+   * One search's outcome (null: none saved under the id) - the result as the test file holds it, or why it failed
+   * (result null). A retried INQUIRY_TEST answers from it instead of searching again.
+   */
+  async get(searchId: string, q: Queryable = this.db): Promise<{ result: unknown; error: string | null } | null> {
+    const { rows } = await q.query<{ result: unknown; error: string | null }>("SELECT result, error FROM crm_adhoc_searches WHERE search_id = $1", [searchId]);
+    return rows[0] ? { result: rows[0].result ?? null, error: rows[0].error } : null;
+  }
+
   /** VIS -> lot key of a search's hits (empty: no such search, or a failed one). */
   async lots(searchId: string, q: Queryable = this.db): Promise<Map<string, string>> {
     const { rows } = await q.query<{ lots: unknown }>("SELECT lots FROM crm_adhoc_searches WHERE search_id = $1", [searchId]);
@@ -63,9 +72,22 @@ export class AdhocSearchRepository {
     return out;
   }
 
-  /** Delete the searches made before `before`; returns their ids (their result files go with them). */
-  async prune(before: string, q: Queryable = this.db): Promise<string[]> {
-    const { rows } = await q.query<{ search_id: string }>("DELETE FROM crm_adhoc_searches WHERE at < $1 RETURNING search_id", [before]);
-    return rows.map((r) => r.search_id);
+  /**
+   * Delete the searches made before `before`, oldest first, each after `drop` (its result file) went: a failing drop
+   * stops the prune with its error - its row and the ones after it stay for the next prune, so no file is left
+   * without the row that names it. Returns the ids deleted.
+   */
+  async prune(before: string, drop: (searchId: string) => Promise<void>, q: Queryable = this.db): Promise<string[]> {
+    const { rows } = await q.query<{ search_id: string }>("SELECT search_id FROM crm_adhoc_searches WHERE at < $1 ORDER BY at, search_id", [before]);
+    const gone: string[] = [];
+    try {
+      for (const r of rows) {
+        await drop(r.search_id);
+        gone.push(r.search_id);
+      }
+    } finally {
+      if (gone.length) await q.query("DELETE FROM crm_adhoc_searches WHERE search_id = ANY($1::text[])", [gone]);
+    }
+    return gone;
   }
 }

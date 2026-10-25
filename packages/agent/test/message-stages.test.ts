@@ -1,18 +1,22 @@
 /**
  * Message stages (kit 0.12.6, owner 2026-10-25 - Claude Opus 5.5 at low effort, suggestions only): the request Claude
  * gets (model, effort, server-side fallback, structured output, cached system prompt), the redacted prompt, the checks
- * on a reading, the live reader (48-hour window, daily cap, retry), the batch backfill and its import, staff's
- * correction (MESSAGE_STAGE) in messages.json and summary.json, the training export and `crm stages`. A fake client
- * stands in for Claude - nothing leaves the test. Synthetic data only.
+ * on a reading, the live reader (48-hour window, daily cap of billed calls, retry), the batch backfill (older than the
+ * live window, hashed custom ids) and its import, a batch given up or cancelled, staff's correction (MESSAGE_STAGE, once
+ * per request) in messages.json and summary.json, the training export and `crm stages`. A fake client stands in for
+ * Claude - nothing leaves the test. Synthetic data only.
  */
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AnthropicError } from "@anthropic-ai/sdk";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildCloudState, checkRequest, MESSAGE_STAGE_RANGE_ERROR } from "../src/cloud/bridge.js";
+import { main } from "../src/cli.js";
 import { StageRunner, stageTrainingLines } from "../src/messages/stage-runner.js";
 import { stagesCommand, StagesUsageError } from "../src/messages/stages-cli.js";
 import {
+  batchCustomId,
   ClaudeStageClassifier,
   readingFromExtraction,
   STAGE_SYSTEM_PROMPT,
@@ -36,11 +40,21 @@ beforeEach(async () => resetTestDb(db));
 afterAll(async () => db?.close());
 
 type Answer = { stage: number; confidence: number; evidence: string[] };
+/** What the fake `parse` gives: an answer, an error it throws, or a refusal (stop_reason "refusal", no output). */
+type Reply = Answer | Error | "refusal";
 
-/** A stand-in for the Anthropic client: `parse` answers from the prompt; batches keep their requests and answer the same way. */
-function fakeClaude(answer: (prompt: string) => Answer | Error) {
+/** An API error as the SDK throws it (its class name and HTTP status). */
+const apiError = (name: string, status: number): Error => Object.assign(new Error(`${status} status code (no body)`), { name, status });
+
+/**
+ * A stand-in for the Anthropic client: `parse` answers from the prompt; batches keep their requests and answer the same
+ * way; `fail` makes a batch call throw; `canceled` lists the batches cancelled.
+ */
+function fakeClaude(answer: (prompt: string) => Reply) {
   const calls: Array<Record<string, unknown>> = [];
   const batches: Array<{ id: string; requests: Array<{ custom_id: string; params: Record<string, unknown> }>; betas?: string[] }> = [];
+  const canceled: string[] = [];
+  const fail: { retrieve?: Error; results?: Error; cancel?: Error } = {};
   let state = "in_progress";
   /** Batch results: the first request errors, the last is left out (the API names every request; a lost line must not hang the message). */
   const results = (id: string): AsyncIterable<StageBatchResult> => {
@@ -53,7 +67,7 @@ function fakeClaude(answer: (prompt: string) => Answer | Error) {
           continue;
         }
         const prompt = (r.params.messages as Array<{ content: string }>)[0]!.content;
-        const a = answer(prompt);
+        const a = answer(prompt) as Answer;
         yield { custom_id: r.custom_id, result: { type: "succeeded", message: { stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify(a) }] } } };
       }
     })();
@@ -65,6 +79,7 @@ function fakeClaude(answer: (prompt: string) => Answer | Error) {
           calls.push(params);
           const a = answer((params.messages as Array<{ content: string }>)[0]!.content);
           if (a instanceof Error) throw a;
+          if (a === "refusal") return { stop_reason: "refusal", stop_details: { category: "cyber" }, parsed_output: null };
           return { stop_reason: "end_turn", parsed_output: a };
         },
         batches: {
@@ -73,14 +88,28 @@ function fakeClaude(answer: (prompt: string) => Answer | Error) {
             batches.push({ id, requests: p.requests, ...(p.betas ? { betas: p.betas } : {}) });
             return { id, processing_status: "in_progress" };
           },
-          retrieve: async (id: string) => ({ id, processing_status: state, ended_at: state === "ended" ? NOW.toISOString() : null }),
-          results: async (id: string) => results(id),
+          retrieve: async (id: string) => {
+            if (fail.retrieve) throw fail.retrieve;
+            return { id, processing_status: state, ended_at: state === "ended" ? NOW.toISOString() : null };
+          },
+          results: async (id: string) => {
+            if (fail.results) throw fail.results;
+            return results(id);
+          },
+          cancel: async (id: string) => {
+            if (fail.cancel) throw fail.cancel;
+            canceled.push(id);
+            return { id, processing_status: "canceling" };
+          },
         },
       },
     },
   };
-  return { client, calls, batches, end: () => (state = "ended") };
+  return { client, calls, batches, canceled, fail, end: () => (state = "ended") };
 }
+
+/** The target message of a prompt (the earlier messages left out). */
+const target = (prompt: string): string => prompt.slice(prompt.indexOf("Target message:"));
 
 /** What the fake reads: money → 6, a photo → 3, anything else → 1 (the first message's quote as evidence). */
 const byText = (prompt: string): Answer => {
@@ -154,7 +183,7 @@ describe("the live reader", () => {
     expect([ids.m1, ids.m2, ids.m3, ids.m4].map((id) => [rows.get(id!)?.claude_stage, rows.get(id!)?.claude_via])).toEqual([[1, "live"], [1, "live"], [3, "live"], [6, "live"]]);
     expect([rows.has(ids.old!), rows.has(ids.gone!), rows.has(ids.nobody!)]).toEqual([false, false, false]);
     expect(lines).toEqual(["stages live read=4 failed=0"]);
-    expect(await runner.readToday()).toBe(4);
+    expect(await runner.callsToday()).toBe(4);
   });
 
   it("stops at the day's cap (KST); a failed reading is tried again after 10 minutes, at most five times, and the log names the error class only", async () => {
@@ -181,21 +210,67 @@ describe("the live reader", () => {
     for (const l of lines) expect(l).not.toMatch(/money|Sorento|M-[0-9a-f]/u);
     expect((await capless.stats()).failed).toBe(1);
   });
+
+  it("the day's cap counts every billed call - a refusal and an answer cut off too, neither asked again - but not a 429; the count survives a restart and is kept two days", async () => {
+    await seed();
+    let limited = true;
+    const fake = fakeClaude((prompt) => {
+      const t = target(prompt);
+      if (/sent the money/u.test(t)) return "refusal";
+      if (/\(사진\)/u.test(t)) return new AnthropicError("Failed to parse structured output: SyntaxError: Unexpected end of JSON input");
+      if (/checking the auctions/u.test(t) && limited) return apiError("RateLimitError", 429);
+      return byText(prompt);
+    });
+    const lines: string[] = [];
+    let now = NOW;
+    const make = () => new StageRunner(db, { classifier: new ClaudeStageClassifier({ client: fake.client }), now: () => now, log: (l) => lines.push(l), dailyMax: 4 });
+    const runner = make();
+    expect(await runner.tick()).toEqual({ read: 1, failed: 3, capped: false, errors: { MessageStageError: 2, "RateLimitError:429": 1 } });
+    expect(await runner.callsToday()).toBe(3); // m1's reading, the answer cut off and the refusal - not the 429
+    const rows = await new MessageStageRepository(db).rows([ids.m3!, ids.m4!]);
+    expect([rows.get(ids.m3!), rows.get(ids.m4!)].map((r) => [r?.claude_stage, r?.error])).toEqual([[null, "MessageStageError"], [null, "MessageStageError"]]);
+    // ten minutes on: the 429 is asked again (and read), the two answers without a reading are not
+    now = new Date(NOW.getTime() + 11 * 60_000);
+    limited = false;
+    expect(await runner.tick()).toEqual({ read: 1, failed: 0, capped: false, errors: {} });
+    expect(fake.calls).toHaveLength(5);
+    expect(await runner.tick()).toEqual({ read: 0, failed: 0, capped: true, errors: {} });
+    // a restart the same day: still capped (the calls are in the database)
+    expect(await make().tick()).toMatchObject({ capped: true });
+    expect(await make().stats()).toMatchObject({ today: 2, calls_today: 4 }); // two readings, four billed calls
+    // the next KST day: room again, nothing left to ask
+    now = new Date("2026-10-24T15:30:00.000Z");
+    expect(await make().tick()).toEqual({ read: 0, failed: 0, capped: false, errors: {} });
+    expect(fake.calls).toHaveLength(5);
+    // kept two days
+    now = new Date(NOW.getTime() + 3 * 86_400_000);
+    await make().tick();
+    expect((await db.query<{ n: number }>("SELECT count(*)::int AS n FROM crm_stage_calls")).rows[0]!.n).toBe(0);
+    for (const l of lines) expect(l).not.toMatch(/money|Sorento|M-[0-9a-f]/u);
+  });
 });
 
 describe("the batch backfill", () => {
-  it("a dry run counts and estimates; a batch holds its messages away from the live reader until imported - an errored line is a failure, a line not returned goes back", async () => {
+  it("a dry run counts and estimates - not the live window (the live reader's); a batch holds its messages away from the live reader until imported - an errored line is a failure, a line not returned goes back; custom ids are hashes, never the CRM's ids", async () => {
     await seed();
     const fake = fakeClaude(byText);
     const lines: string[] = [];
-    const runner = new StageRunner(db, { classifier: new ClaudeStageClassifier({ client: fake.client }), now: () => NOW, log: (l) => lines.push(l) });
-    expect(await runner.backfill({ days: 90, by: "test", dryRun: true })).toEqual({ count: 5, batch_id: null, estimate_usd: 0.02 });
+    const classifier = new ClaudeStageClassifier({ client: fake.client });
+    const runner = new StageRunner(db, { classifier, now: () => NOW, log: (l) => lines.push(l) });
+    // the last 48 hours are the live reader's: only the message of 10-01
+    expect(await runner.backfill({ days: 90, by: "test", dryRun: true })).toEqual({ count: 1, batch_id: null, estimate_usd: 0 });
+    // a live window of one hour leaves all five to the backfill
+    const late = new StageRunner(db, { classifier, now: () => NOW, log: (l) => lines.push(l), liveHours: 1 });
+    expect(await late.backfill({ days: 90, by: "test", dryRun: true })).toEqual({ count: 5, batch_id: null, estimate_usd: 0.02 });
     expect(fake.batches).toEqual([]);
-    const r = await runner.backfill({ days: 90, by: "test" });
+    const r = await late.backfill({ days: 90, by: "test" });
     expect(r).toMatchObject({ count: 5, batch_id: "msgbatch_test1" });
     const b = fake.batches[0]!;
     expect(b.betas).toEqual(["server-side-fallback-2026-07-01"]);
-    expect(b.requests.map((x) => x.custom_id)).toEqual([ids.old, ids.m1, ids.m2, ids.m3, ids.m4]);
+    // custom_id: a hash of the message id - Anthropic never holds the CRM's ids
+    expect(b.requests.map((x) => x.custom_id)).toEqual([ids.old, ids.m1, ids.m2, ids.m3, ids.m4].map((id) => batchCustomId(id!)));
+    for (const x of b.requests) expect(x.custom_id).toMatch(/^[0-9a-f]{40}$/u);
+    expect(JSON.stringify(b.requests)).not.toMatch(/M-[0-9a-f]{16}/u);
     expect(b.requests[0]!.params).toMatchObject({ model: "claude-opus-5-5", fallbacks: "default", output_config: { effort: "low" } });
     for (const x of b.requests) expect(JSON.stringify(x.params)).not.toMatch(/Aziz|Karimov|998 90/u);
     // waiting in the batch: the live reader leaves them alone
@@ -211,9 +286,200 @@ describe("the batch backfill", () => {
     expect(rows.get(ids.m4!)).toMatchObject({ claude_stage: null, error: null });
     expect(await repo.batchMessages("msgbatch_test1")).toEqual([]);
     expect((await repo.batches())[0]).toMatchObject({ state: "imported", succeeded: 3, errored: 1 });
+    // today: the live calls (the cap's count) apart from the readings a batch brought
+    expect(await runner.stats()).toMatchObject({ today: 0, calls_today: 0, today_batch: 3 });
     // the one not returned is the live reader's again
     expect(await runner.tick()).toMatchObject({ read: 1 });
+    expect(await runner.stats()).toMatchObject({ today: 1, calls_today: 1, today_batch: 3 });
     expect(lines).toEqual(["stages backfill submitted requests=5", "stages backfill imported ok=3 failed=1", "stages live read=1 failed=0"]);
+  });
+
+  it("a batch submitted with the message ids themselves (kit 0.12.6 before the hash) is still read; a line of no message of the batch is skipped", async () => {
+    await seed();
+    const input = (await new MessageStageRepository(db).input(ids.m1!))!;
+    const line = (custom_id: string): StageBatchResult => ({ custom_id, result: { type: "succeeded", message: { stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify({ stage: 1, confidence: 0.8, evidence: [] }) }] } } });
+    const client = {
+      beta: {
+        messages: {
+          parse: async () => ({ stop_reason: "end_turn", parsed_output: null }),
+          batches: {
+            create: async () => ({ id: "msgbatch_old", processing_status: "in_progress" }),
+            retrieve: async (id: string) => ({ id, processing_status: "ended" }),
+            results: async () => (async function* () {
+              yield line(ids.m1!);
+              yield line("M-ffffffffffffffff");
+              yield line(batchCustomId("M-ffffffffffffffff"));
+            })(),
+          },
+        },
+      },
+    };
+    const got: unknown[] = [];
+    for await (const r of new ClaudeStageClassifier({ client }).results("msgbatch_old", new Map([[ids.m1!, input]]))) got.push(r);
+    expect(got).toEqual([{ id: ids.m1, reading: { stage: 1, confidence: 0.8, evidence: [] }, error: null }]);
+  });
+
+  it("a batch takes only the messages still free: one read live, set by staff or held by another batch while it was prepared keeps its value", async () => {
+    await seed();
+    const repo = new MessageStageRepository(db);
+    await repo.saveReading(ids.m1!, { stage: 1, confidence: 0.8, evidence: [] }, { model: "claude-opus-5-5", via: "live", at: NOW.toISOString() });
+    await repo.setManual(ids.m2!, 4, "apps-script:kim@example.com", NOW.toISOString(), "stage0000010");
+    const batch = (batch_id: string, list: Array<string | undefined>) => repo.addBatch({ batch_id, created_at: NOW.toISOString(), created_by: "test", model: "claude-opus-5-5", ids: list.map((x) => x!) });
+    expect(await batch("msgbatch_a", [ids.m3])).toBe(1);
+    expect(await batch("msgbatch_b", [ids.old, ids.m1, ids.m2, ids.m3, ids.m4])).toBe(2);
+    expect((await repo.batchMessages("msgbatch_b")).sort()).toEqual([ids.old!, ids.m4!].sort());
+    expect(await repo.batchMessages("msgbatch_a")).toEqual([ids.m3]);
+    const rows = await repo.rows([ids.m1!, ids.m2!]);
+    expect(rows.get(ids.m1!)).toMatchObject({ claude_stage: 1, claude_via: "live" });
+    expect(rows.get(ids.m2!)).toMatchObject({ manual_stage: 4, claude_stage: null });
+  });
+
+  it("a batch Anthropic has not known (404) for 24 hours or past its 29-day results window is closed as failed and its messages released for the next backfill; a 404 that ends sooner (the key put right) or a passing error (5xx) leaves it open", async () => {
+    await seed();
+    const fake = fakeClaude(byText);
+    const lines: string[] = [];
+    let now = NOW;
+    const hours = (h: number, from = NOW) => new Date(from.getTime() + h * 3_600_000);
+    const runner = new StageRunner(db, { classifier: new ClaudeStageClassifier({ client: fake.client }), now: () => now, log: (l) => lines.push(l), liveHours: 1 });
+    const repo = new MessageStageRepository(db);
+    await runner.backfill({ days: 90, by: "test" });
+    fake.fail.retrieve = apiError("InternalServerError", 500);
+    expect(await runner.batchTick()).toBe(0);
+    expect((await repo.openBatches()).map((b) => [b.batch_id, b.state, b.error, b.not_found_since])).toEqual([["msgbatch_test1", "submitted", "InternalServerError:500", null]]);
+    expect(await repo.batchMessages("msgbatch_test1")).toHaveLength(5);
+    // a key of another workspace: Anthropic answers 404 - kept open while the key may still be put right
+    fake.fail.retrieve = apiError("NotFoundError", 404);
+    expect(await runner.batchTick()).toBe(0);
+    expect(await repo.batch("msgbatch_test1")).toMatchObject({ state: "submitted", error: "NotFoundError:404", not_found_since: NOW.toISOString() });
+    now = hours(23);
+    expect(await runner.batchTick()).toBe(0);
+    expect(await repo.batch("msgbatch_test1")).toMatchObject({ state: "submitted", not_found_since: NOW.toISOString() });
+    expect(await repo.batchMessages("msgbatch_test1")).toHaveLength(5);
+    // the right key again: Anthropic knows the batch - its 404s are forgotten
+    delete fake.fail.retrieve;
+    expect(await runner.batchTick()).toBe(0);
+    expect(await repo.batch("msgbatch_test1")).toMatchObject({ state: "submitted", not_found_since: null });
+    // 404s again, for 24 hours on end (a 5xx between them does not reset the count): given up
+    fake.fail.retrieve = apiError("NotFoundError", 404);
+    now = hours(24);
+    expect(await runner.batchTick()).toBe(0);
+    fake.fail.retrieve = apiError("InternalServerError", 502);
+    now = hours(30);
+    expect(await runner.batchTick()).toBe(0);
+    fake.fail.retrieve = apiError("NotFoundError", 404);
+    now = hours(48, new Date(NOW.getTime() - 60_000));
+    expect(await runner.batchTick()).toBe(0);
+    expect(await repo.batch("msgbatch_test1")).toMatchObject({ state: "submitted", not_found_since: hours(24).toISOString() });
+    expect(lines.filter((l) => l.includes("gave up"))).toEqual([]);
+    now = hours(48);
+    expect(await runner.batchTick()).toBe(0);
+    expect(await repo.openBatches()).toEqual([]);
+    expect(await repo.batch("msgbatch_test1")).toMatchObject({ state: "failed", error: "NotFoundError:404" });
+    expect(await repo.batchMessages("msgbatch_test1")).toEqual([]);
+    expect(await runner.backfill({ days: 90, by: "test", dryRun: true })).toMatchObject({ count: 5 });
+    // results Anthropic cannot find once the batch ended (404), then a passing error: tried again while young, given up
+    // after 29 days
+    delete fake.fail.retrieve;
+    expect(await runner.backfill({ days: 90, by: "test" })).toMatchObject({ batch_id: "msgbatch_test2" });
+    const created = now;
+    fake.end();
+    fake.fail.results = apiError("NotFoundError", 404);
+    expect(await runner.batchTick()).toBe(0);
+    expect(await repo.batch("msgbatch_test2")).toMatchObject({ state: "ended", error: "NotFoundError:404", not_found_since: created.toISOString() });
+    fake.fail.results = apiError("InternalServerError", 503);
+    expect(await runner.batchTick()).toBe(0);
+    expect((await repo.openBatches()).map((b) => [b.batch_id, b.state, b.error])).toEqual([["msgbatch_test2", "ended", "InternalServerError:503"]]);
+    now = new Date(created.getTime() + 30 * 86_400_000);
+    fake.fail.results = new Error("no results_url");
+    expect(await runner.batchTick()).toBe(0);
+    expect(await repo.batch("msgbatch_test2")).toMatchObject({ state: "failed", error: "Error" });
+    expect(await repo.batchMessages("msgbatch_test2")).toEqual([]);
+    expect(lines.filter((l) => l.includes("gave up"))).toEqual(["stages backfill gave up error=NotFoundError:404 released=5", "stages backfill gave up error=Error released=5"]);
+    for (const l of lines) expect(l).not.toMatch(/M-[0-9a-f]/u);
+  });
+
+  it("cancel by hand: cancelled at Anthropic while it runs, closed and released; again - nothing; Anthropic out of reach or refusing the key (401 · 403) - nothing changes; one Anthropic says is gone or ended (404 · 409) is closed all the same", async () => {
+    await seed();
+    const fake = fakeClaude(byText);
+    const lines: string[] = [];
+    const runner = new StageRunner(db, { classifier: new ClaudeStageClassifier({ client: fake.client }), now: () => NOW, log: (l) => lines.push(l), liveHours: 1 });
+    const repo = new MessageStageRepository(db);
+    await runner.backfill({ days: 90, by: "test" });
+    expect(await runner.cancel("msgbatch_nope")).toBeNull();
+    fake.fail.cancel = Object.assign(new Error("Connection error."), { name: "APIConnectionError" });
+    await expect(runner.cancel("msgbatch_test1")).rejects.toThrow("Connection error.");
+    expect(await repo.batch("msgbatch_test1")).toMatchObject({ state: "submitted" });
+    expect(await repo.batchMessages("msgbatch_test1")).toHaveLength(5);
+    delete fake.fail.cancel;
+    expect(await runner.cancel("msgbatch_test1")).toEqual({ state: "canceled", closed: true, released: 5, anthropic: "canceled" });
+    expect(fake.canceled).toEqual(["msgbatch_test1"]);
+    expect(await repo.batchMessages("msgbatch_test1")).toEqual([]);
+    expect(await runner.cancel("msgbatch_test1")).toEqual({ state: "canceled", closed: false, released: 0, anthropic: "not_asked" });
+    expect(fake.canceled).toEqual(["msgbatch_test1"]);
+    expect(await repo.openBatches()).toEqual([]);
+    // the key refused (401) or not allowed (403), a rate limit: Anthropic was not asked - it may still run and bill the
+    // batch, so nothing is closed here
+    await runner.backfill({ days: 90, by: "test" });
+    for (const e of [apiError("AuthenticationError", 401), apiError("PermissionDeniedError", 403), apiError("RateLimitError", 429), apiError("InternalServerError", 500)]) {
+      fake.fail.cancel = e;
+      await expect(runner.cancel("msgbatch_test2")).rejects.toBe(e);
+    }
+    expect(await repo.batch("msgbatch_test2")).toMatchObject({ state: "submitted", error: null });
+    expect(await repo.batchMessages("msgbatch_test2")).toHaveLength(5);
+    // another workspace's key: Anthropic does not know the batch - closed here all the same
+    fake.fail.cancel = apiError("NotFoundError", 404);
+    expect(await runner.cancel("msgbatch_test2")).toEqual({ state: "canceled", closed: true, released: 5, anthropic: "refused" });
+    expect(await repo.batch("msgbatch_test2")).toMatchObject({ state: "canceled", error: "canceled by hand (Anthropic refused the cancel)" });
+    // ended there already (409): the same
+    await runner.backfill({ days: 90, by: "test" });
+    fake.fail.cancel = apiError("ConflictError", 409);
+    expect(await runner.cancel("msgbatch_test3")).toEqual({ state: "canceled", closed: true, released: 5, anthropic: "refused" });
+    expect(lines.filter((l) => l.includes("canceled"))).toEqual(["stages backfill canceled released=5", "stages backfill canceled released=5", "stages backfill canceled released=5"]);
+  });
+
+  it("a batch closed by hand while its results are imported keeps its state, and the import saves nothing on a message it no longer holds - released, or held by a newer batch", async () => {
+    await seed();
+    const fake = fakeClaude(byText);
+    const lines: string[] = [];
+    const runner = new StageRunner(db, { classifier: new ClaudeStageClassifier({ client: fake.client }), now: () => NOW, log: (l) => lines.push(l), liveHours: 1 });
+    const repo = new MessageStageRepository(db);
+    // crm stages cancel and a new backfill, run while the service imports the batch (after its first result line)
+    const batches = fake.client.beta.messages.batches;
+    const results = batches.results;
+    let meanwhile: (() => Promise<void>) | null = async () => {
+      expect(await runner.cancel("msgbatch_test1")).toEqual({ state: "canceled", closed: true, released: 4, anthropic: "canceled" });
+      expect(await runner.backfill({ days: 90, by: "test" })).toMatchObject({ count: 5, batch_id: "msgbatch_test2" });
+    };
+    batches.results = async (id: string) => {
+      const got = await results(id);
+      return (async function* () {
+        let n = 0;
+        for await (const r of got) {
+          if (n++ === 1 && meanwhile) {
+            const run = meanwhile;
+            meanwhile = null;
+            await run();
+          }
+          yield r;
+        }
+      })();
+    };
+    expect(await runner.backfill({ days: 90, by: "test" })).toMatchObject({ count: 5, batch_id: "msgbatch_test1" });
+    fake.end();
+    expect(await runner.batchTick()).toBe(0);
+    expect(meanwhile).toBeNull();
+    // the canceled batch stays canceled (not imported), its later lines (m1 · m2 · m3) saved nothing: the newer batch holds them
+    expect(await repo.batch("msgbatch_test1")).toMatchObject({ state: "canceled", succeeded: 0, imported_at: null });
+    expect((await repo.batchMessages("msgbatch_test2")).sort()).toEqual([ids.old!, ids.m1!, ids.m2!, ids.m3!, ids.m4!].sort());
+    const rows = await repo.rows([ids.m1!, ids.m2!, ids.m3!]);
+    for (const id of [ids.m1!, ids.m2!, ids.m3!]) expect(rows.get(id)).toMatchObject({ claude_stage: null });
+    expect(lines.filter((l) => l.includes("imported"))).toEqual([]);
+    // the newer batch brings them in
+    expect(await runner.batchTick()).toBe(3);
+    expect(await repo.batch("msgbatch_test2")).toMatchObject({ state: "imported", succeeded: 3, errored: 1 });
+    const after = await repo.rows([ids.m1!, ids.m2!, ids.m3!]);
+    expect([ids.m1, ids.m2, ids.m3].map((id) => after.get(id!)?.claude_via)).toEqual(["batch", "batch", "batch"]);
+    expect(lines.filter((l) => l.includes("imported"))).toEqual(["stages backfill imported ok=3 failed=1"]);
   });
 });
 
@@ -241,6 +507,20 @@ describe("staff's stage and the screen", () => {
     expect(m(ids.m2!).stage).toMatchObject({ no: 1, by: "claude" });
     expect(state.messages.messages.find((x) => x.message_id === ids.old)).toBeUndefined(); // older than the file's 14 days
     expect(state.summary.counts.stages).toEqual({ claude: 4, manual: 1, corrected: 1, today: 4, pending: 0, failed: 0 });
+  });
+
+  it("MESSAGE_STAGE applies once per request id for good: a request handled again after a newer correction changes nothing; one of no message leaves no trace", async () => {
+    await seed();
+    const repo = new MessageStageRepository(db);
+    const at = NOW.toISOString();
+    expect(await repo.setManual(ids.m4!, 5, "apps-script:kim@example.com", at, "stageReq0001")).toBe(true);
+    expect(await repo.setManual(ids.m4!, 7, "apps-script:lee@example.com", at, "stageReq0002")).toBe(true);
+    // R1 again (its claim gone stale after a restart): the newer 7 stays
+    expect(await repo.setManual(ids.m4!, 5, "apps-script:kim@example.com", at, "stageReq0001")).toBe(true);
+    expect((await repo.rows([ids.m4!])).get(ids.m4!)).toMatchObject({ manual_stage: 7, manual_by: "apps-script:lee@example.com" });
+    expect(await repo.setManual("M-0000000000000000", 2, "apps-script:kim@example.com", at, "stageReq0003")).toBe(false);
+    const kept = await db.query<{ request_id: string; stage: number }>("SELECT request_id, stage FROM crm_message_stage_requests ORDER BY request_id");
+    expect(kept.rows).toEqual([{ request_id: "stageReq0001", stage: 5 }, { request_id: "stageReq0002", stage: 7 }]);
   });
 });
 
@@ -304,9 +584,93 @@ describe("the training data and crm stages", () => {
       await expect(stagesCommand("status", {}, { CRM_STAGE_DAILY_MAX: "-3" }, never)).rejects.toThrow("CRM_STAGE_DAILY_MAX 는 0 이상의 정수입니다");
       const d4 = await own();
       await expect(stagesCommand("backfill", {}, { CRM_STAGE_CLASSIFY: "off" }, deps(d4))).rejects.toThrow("단계 분류가 꺼져 있습니다");
+
+      // an open batch: its own line (the id, for cancel); readings a batch brought today apart from the cap's count
+      await expect(stagesCommand("cancel", {}, {}, never)).rejects.toThrow("stages cancel needs one batch id");
+      await expect(stagesCommand("cancel", {}, {}, never, ["msgbatch_1", "msgbatch_2"])).rejects.toThrow("stages cancel needs one batch id");
+      await expect(stagesCommand("cancel", {}, {}, never, ["a;b"])).rejects.toThrow("stages cancel needs one batch id");
+      const d5 = await own();
+      await seed(d5);
+      // stagesCommand closes the database it opened: this one stays open across the calls
+      const kept: Db = { query: (sql, params) => d5.query(sql, params), exec: (sql) => d5.exec(sql), transaction: (fn) => d5.transaction(fn), close: async () => {} };
+      const runner5 = new StageRunner(d5, { classifier: new ClaudeStageClassifier({ client: fake.client }), now: () => NOW, log: () => {}, liveHours: 1 });
+      expect(await runner5.backfill({ days: 90, by: "test" })).toMatchObject({ count: 5, batch_id: "msgbatch_test1" });
+      log.mockClear();
+      expect(await stagesCommand("status", { brief: true }, {}, deps(kept))).toBe(0);
+      expect(log.mock.calls.map((c) => c[0])).toEqual([
+        "단계 분류: 켜짐 · Claude 0건 (오늘 0 / 상한 1500) · 담당자 0건 (Claude 와 다름 0) · 기다림 0 · 실패 0 · 일괄 진행 1",
+        "  일괄 msgbatch_test1 · 5건 · 처리 중 · 보냄 10-24 12:00 — 그만두기: sudo g9crm stages cancel msgbatch_test1",
+      ]);
+      // Anthropic does not know it (404 - the key?): said on its line, with when it began
+      fake.fail.retrieve = apiError("NotFoundError", 404);
+      await runner5.batchTick();
+      delete fake.fail.retrieve;
+      log.mockClear();
+      expect(await stagesCommand("status", { brief: true }, {}, deps(kept))).toBe(0);
+      expect(log.mock.calls.map((c) => c[0])[1]).toBe("  일괄 msgbatch_test1 · 5건 · 처리 중 · 보냄 10-24 12:00 · Anthropic 이 모름(10-24 12:00부터 — 24시간 계속되면 실패로 닫음, 키 확인: sudo g9crm cred set anthropic) — 그만두기: sudo g9crm stages cancel msgbatch_test1");
+      fake.end();
+      await runner5.batchTick();
+      log.mockClear();
+      expect(await stagesCommand("status", { brief: true }, {}, deps(kept))).toBe(0);
+      expect(log.mock.calls.map((c) => c[0])).toEqual(["단계 분류: 켜짐 · Claude 3건 (오늘 0 / 상한 1500 · 일괄 받음 3) · 담당자 0건 (Claude 와 다름 0) · 기다림 1 · 실패 1 · 일괄 진행 0"]); // m4 (not returned) is the live reader's
+      // cancel: the two left (the errored line and the one not returned) in a new batch, given up by hand
+      expect(await runner5.backfill({ days: 90, by: "test" })).toMatchObject({ count: 2, batch_id: "msgbatch_test2" });
+      // the key refused: exit 1, the error class only, nothing closed
+      fake.fail.cancel = apiError("AuthenticationError", 401);
+      const err = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        expect(await stagesCommand("cancel", {}, {}, deps(kept), ["msgbatch_test2"])).toBe(1);
+        expect(err.mock.calls.map((c) => c[0])).toEqual(["crm: 일괄 msgbatch_test2 을(를) 취소하지 못했습니다(AuthenticationError:401) — 바꾼 것 없음(Anthropic 에서는 계속 처리될 수 있음): 회사 Claude 키를 확인한 뒤(sudo g9crm cred set anthropic) 다시 하세요"]);
+      } finally {
+        err.mockRestore();
+      }
+      delete fake.fail.cancel;
+      expect(await new MessageStageRepository(d5).batch("msgbatch_test2")).toMatchObject({ state: "submitted" });
+      log.mockClear();
+      expect(await stagesCommand("cancel", {}, {}, deps(kept), ["msgbatch_test2"])).toBe(0);
+      expect(log.mock.calls.map((c) => c[0])).toEqual(["stages backfill canceled released=2", JSON.stringify({ batch_id: "msgbatch_test2", state: "canceled", closed: true, released: 2, anthropic: "canceled" })]);
+      await expect(stagesCommand("cancel", {}, {}, deps(kept), ["msgbatch_zzz"])).rejects.toThrow("일괄 msgbatch_zzz 이(가) 없습니다");
+      await d5.close();
     } finally {
       log.mockRestore();
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it("crm stages cancel <batch_id> on the command line (main): the batch id reaches the command - a batch ended at Anthropic, not yet imported, is closed without asking it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "crm-stages-main-"));
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    // the classifier takes the pinned company key from the process's environment (no other Anthropic setting)
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant-stage-cli");
+    vi.stubEnv("ANTHROPIC_AUTH_TOKEN", "");
+    vi.stubEnv("ANTHROPIC_BASE_URL", "");
+    try {
+      expect(await main(["--pglite", dir, "llm-pin", "--save"], { ANTHROPIC_API_KEY: "sk-ant-stage-cli" })).toBe(0);
+      const d = await openPglite(dir);
+      await seed(d);
+      const repo = new MessageStageRepository(d);
+      expect(await repo.addBatch({ batch_id: "msgbatch_cli1", created_at: NOW.toISOString(), created_by: "test", model: "claude-opus-5-5", ids: [ids.old!, ids.m1!] })).toBe(2);
+      expect(await repo.updateBatch("msgbatch_cli1", { state: "ended" })).toBe(true);
+      await d.close();
+      log.mockClear();
+      expect(await main(["--pglite", dir, "stages", "cancel", "msgbatch_cli1"], {})).toBe(0);
+      expect(log.mock.calls.map((c) => c[0])).toContain(JSON.stringify({ batch_id: "msgbatch_cli1", state: "canceled", closed: true, released: 2, anthropic: "not_asked" }));
+      err.mockClear();
+      expect(await main(["--pglite", dir, "stages", "cancel"], {})).toBe(2);
+      expect(err.mock.calls.map((c) => String(c[0])).join("\n")).toContain("stages cancel needs one batch id");
+      const d2 = await openPglite(dir);
+      try {
+        expect(await new MessageStageRepository(d2).batch("msgbatch_cli1")).toMatchObject({ state: "canceled", error: "canceled by hand" });
+        expect(await new MessageStageRepository(d2).batchMessages("msgbatch_cli1")).toEqual([]);
+      } finally {
+        await d2.close();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      log.mockRestore();
+      err.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 90_000);
 });

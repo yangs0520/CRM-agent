@@ -67,11 +67,18 @@
 #                              (요청: 화면의 [사진 페이지 요청] 또는 관리 화면 '웹 시안' · 승인: 관리 화면 '웹 시안'에서만 —
 #                              승인키는 웹 함수로 한 번만 가고 MQ · 파일 · 로그에 남지 않음)
 #   stages                     메시지 단계(키트 0.12.6 — Claude Opus 5.5 · 낮은 노력이 대화 메시지마다 거래 단계 1~13 을
-#                              읽음, 제안만 — 거래는 움직이지 않음): 켜짐 · 오늘 읽은 수 / 상한 · 담당자 수정 · 기다림 · 실패 · 일괄
+#                              읽음, 제안만 — 거래는 움직이지 않음): 켜짐 · 오늘 실시간 호출 수 / 상한(일괄로 받은 수 따로) ·
+#                              담당자 수정 · 기다림 · 실패 · 진행 중인 일괄(번호)
 #   stages on|off              새 메시지 읽기 켬 · 끔(stage.env CRM_STAGE_CLASSIFY — 없으면 켜짐) — 끄면 이미 보낸 일괄은 그대로 받아 옴
-#   stages max [<건수>]        하루(KST) 실시간 읽기 상한(stage.env CRM_STAGE_DAILY_MAX — 기본 1,500, 0 = 상한 없음) — 없으면 지금 값
-#   stages backfill [<일수>]   지난 메시지(기본 90일, 최대 10,000건)를 Message Batches(반값)로 한 번에: 건수 · 어림 비용을 보여 주고
-#                              yes 를 받음 — 결과는 g9-crm-stage 가 5분마다 확인해 받아 옴(보통 1시간 안, 최대 24시간)
+#   stages max [<건수>]        하루(KST) 실시간 호출 상한(stage.env CRM_STAGE_DAILY_MAX — 기본 1,500, 0 = 상한 없음; Claude 가
+#                              답했지만 단계를 주지 못한 호출도 셈 — 비용이 듦) — 없으면 지금 값
+#   stages backfill [<일수>]   지난 메시지(기본 90일, 최대 10,000건 — 최근 48시간은 실시간 읽기 몫)를 Message Batches(반값)로 한
+#                              번에: 건수 · 어림 비용을 보여 주고 yes 를 받음 — 결과는 g9-crm-stage 가 5분마다 확인해 받아 옴(보통
+#                              1시간 안, 최대 24시간). Anthropic 이 24시간 내내 모르는 일괄(404 — 다른 작업 공간의 키?)이나 29일
+#                              지난 일괄은 실패로 닫고 메시지를 돌려놓음
+#   stages cancel <일괄>       보낸 일괄(번호는 sudo g9crm stages 에 나옴)을 그만둠: Anthropic 에서 아직 처리 중이면 취소(이미
+#                              처리된 요청은 비용이 듦) · 결과는 받지 않음 · 그 메시지는 다음 backfill 로 — yes 를 받음.
+#                              Anthropic 이 키를 받지 않거나(401 · 403) 닿지 않으면 아무것도 닫지 않음
 #   stages export [<일수>] [--manual-only]   분류 학습 자료 JSONL(가린 글 · 가명 번호 — 고객 이름 · 번호 · CRM 번호 없음)을
 #                              $CRM_ROOT/exports/ 에 root 0600 으로(기본 365일 · --manual-only: 담당자가 고친 것만)
 #   templates [list [--all]]   정형 문구(키트 0.12.0): 사용 중 · 승인 대기 유형과 판, ko · en 문구, 변수 — 승인하기 전에 읽음
@@ -404,8 +411,9 @@ stage_write() {  # stage_write <on|off> <daily max or "">
 }
 
 # [메시지 단계] (kit 0.12.6) from the stage service's status file (rewritten every pass, 20 s - older than 10 minutes =
-# the service stopped writing it): on/off, the model, today's live readings against the cap, the counts and the last
-# error class. Strings from the file are printed without control characters.
+# the service stopped writing it): on/off, the model, today's billed live calls against the cap (and the readings
+# imported from batches today, apart), the counts and the last error class. Strings from the file are printed without
+# control characters.
 stage_status() {
   local at t
   if [ ! -s "$CREDS/anthropic.env" ]; then echo "[메시지 단계] 꺼짐 — 회사 Claude 키 없음 (sudo g9crm cred set anthropic)"; return 0; fi
@@ -418,22 +426,23 @@ stage_status() {
     def n: if type == "number" and . >= 0 then floor else 0 end;
     def text($max): tostring | gsub("[[:cntrl:]]"; " ") | .[0:$max];
     (.stages // {}) as $s
-    | "[메시지 단계] \(if $s.on == false then "읽기 꺼짐(sudo g9crm stages on)" else "켜짐" end) · Claude \($s.model // "?" | text(60)) 낮은 노력 · 오늘 \($s.today | n)\(if ($s.daily_max | n) > 0 then " / 상한 \($s.daily_max | n)" else " (상한 없음)" end) · 제안만(거래는 움직이지 않음)",
+    | "[메시지 단계] \(if $s.on == false then "읽기 꺼짐(sudo g9crm stages on)" else "켜짐" end) · Claude \($s.model // "?" | text(60)) 낮은 노력 · 오늘 \($s.calls_today // $s.today | n)\(if ($s.daily_max | n) > 0 then " / 상한 \($s.daily_max | n)" else " (상한 없음)" end)\(if ($s.today_batch | n) > 0 then " · 일괄 받음 \($s.today_batch | n)" else "" end) · 제안만(거래는 움직이지 않음)",
       "  Claude 읽음 \($s.claude | n) · 담당자가 고침 \($s.manual | n)(Claude 와 다름 \($s.corrected | n)) · 기다림 \($s.pending | n) · 실패 \($s.failed | n) · 일괄 진행 \($s.batches_open | n)",
       (if ($s.last_error // null) != null then "  최근 오류: \($s.last_error | text(120)) (sudo g9crm log stage)" else empty end)
   ' "$STAGE_STATUS_FILE" 2>/dev/null || echo "[메시지 단계] 상태 파일을 읽지 못했습니다 — sudo g9crm log stage"
 }
 
 # stages … (kit 0.12.6): the message stage service - see the header. backfill shows the count and the estimated cost
-# (a dry run) and takes a typed yes before it submits; export writes the training data as root 0600 under exports/.
+# (a dry run) and takes a typed yes before it submits; cancel takes a typed yes too; export writes the training data as
+# root 0600 under exports/.
 stages_cmd() {
-  local days yes out stamp n
+  local days yes out stamp n id
   case "${1:-}" in
     "")
       stage_status
       echo "읽기 $(stage_label) (CRM_STAGE_CLASSIFY — $ETC_DIR/stage.env) · 하루 상한 $(stage_max) (0 = 없음)"
       [ -s "$CREDS/anthropic.env" ] && crm_with "$ETC_DIR/crm.env" "$ETC_DIR/stage.env" "$CREDS/db.env" -- stages status --brief || true
-      echo "sudo g9crm stages on|off · stages max [<건수>] · stages backfill [<일수>] · stages export [<일수>] [--manual-only]" ;;
+      echo "sudo g9crm stages on|off · stages max [<건수>] · stages backfill [<일수>] · stages cancel <일괄> · stages export [<일수>] [--manual-only]" ;;
     on|off)
       [ "$#" = 1 ] || { echo "sudo g9crm stages on|off"; exit 2; }
       stage_write "$1" "$(stage_env_value CRM_STAGE_DAILY_MAX)"
@@ -453,13 +462,32 @@ stages_cmd() {
       days="${2:-90}"
       if [ "$#" -gt 2 ] || ! [[ "$days" =~ ^[0-9]{1,4}$ ]] || [ "$((10#$days))" -lt 1 ] || [ "$((10#$days))" -gt 3650 ]; then echo "sudo g9crm stages backfill [<일수 1~3650>]"; exit 2; fi
       days="$((10#$days))"
-      echo "지난 ${days}일 메시지 중 아직 단계가 없는 것(최대 10,000건)을 셉니다 — 아직 보내지 않음"
+      echo "지난 ${days}일 메시지 중 아직 단계가 없는 것(최대 10,000건 — 최근 48시간은 실시간 읽기 몫)을 셉니다 — 아직 보내지 않음"
       crm_with "$ETC_DIR/crm.env" "$ETC_DIR/stage.env" "$CREDS/db.env" "$CREDS/anthropic.env" -- stages backfill --days "$days" --dry-run
       echo "위 건수(messages)와 어림 비용(estimate_usd, 반값 일괄)으로 Claude 에 보내려면 yes 를 입력하세요 — 가린 글만 갑니다(이름 · 번호 · 첨부 없음)"
       yes=""; read -r -p "> " yes || true
       if [ "$yes" != yes ]; then echo "그만뒀습니다 — 보낸 것 없음"; exit 2; fi
       crm_with "$ETC_DIR/crm.env" "$ETC_DIR/stage.env" "$CREDS/db.env" "$CREDS/anthropic.env" -- stages backfill --days "$days" --by "g9crm:${SUDO_USER:-root}"
       echo "보냈습니다 — g9-crm-stage 가 5분마다 확인해 끝난 결과를 받아 옵니다 (sudo g9crm stages)" ;;
+    cancel)
+      [ -s "$CREDS/anthropic.env" ] || { echo "회사 Claude 키가 없습니다 — sudo g9crm cred set anthropic"; exit 1; }
+      id="${2:-}"
+      if [ "$#" != 2 ] || ! [[ "$id" =~ ^[A-Za-z0-9_-]{1,100}$ ]]; then echo "sudo g9crm stages cancel <일괄 번호 — sudo g9crm stages 에 나옴>"; exit 2; fi
+      echo "일괄 $id 를 그만둡니다: Anthropic 에서 아직 처리 중이면 취소(이미 처리된 요청은 비용이 듦) · 결과는 받지 않음 · 그 메시지는 다음 backfill 로 돌아감"
+      echo "하려면 yes 를 입력하세요"
+      yes=""; read -r -p "> " yes || true
+      if [ "$yes" != yes ]; then echo "그만뒀습니다 — 바꾼 것 없음"; exit 2; fi
+      # its last line: {"batch_id","state","closed","released","anthropic"} - a failure (the key, Anthropic out of reach)
+      # stops here with nothing closed
+      out="$(crm_with "$ETC_DIR/crm.env" "$ETC_DIR/stage.env" "$CREDS/db.env" "$CREDS/anthropic.env" -- stages cancel "$id")"
+      printf '%s\n' "$out"
+      case "$out" in
+        *'"closed":false'*) echo "이미 닫힌 일괄입니다 — 바꾼 것 없음" ;;
+        *'"anthropic":"refused"'*)
+          echo "!! Anthropic 이 취소를 받지 않았습니다(그쪽에 없거나 이미 끝난 일괄) — 여기서만 닫았습니다: 이미 끝난 일괄이면 비용은 청구되었고 결과는 받지 않습니다"
+          echo "남은 메시지는 다음 sudo g9crm stages backfill 이 다시 보냅니다" ;;
+        *) echo "닫았습니다 — 남은 메시지는 다음 sudo g9crm stages backfill 이 다시 보냅니다" ;;
+      esac ;;
     export)
       shift
       days=365; local manual=()
@@ -476,7 +504,7 @@ stages_cmd() {
       ( umask 077; crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- stages export --out - --days "$days" "${manual[@]}" > "$out.new" ) || { rm -f -- "$out.new"; echo "!! 내보내지 못했습니다"; exit 1; }
       chmod 600 "$out.new"; mv -f "$out.new" "$out"
       echo "$out ($(wc -l < "$out")줄, root 0600) — 가린 글 · 가명 번호만. PC 로 옮길 때: sudo cp $out ~/ && sudo chown \$USER ~/$(basename "$out") 뒤 gcloud compute scp — 저장소 · 외부 서비스에 올리지 마세요" ;;
-    *) echo "sudo g9crm stages · stages on|off · stages max [<건수>] · stages backfill [<일수>] · stages export [<일수>] [--manual-only]"; exit 2 ;;
+    *) echo "sudo g9crm stages · stages on|off · stages max [<건수>] · stages backfill [<일수>] · stages cancel <일괄> · stages export [<일수>] [--manual-only]"; exit 2 ;;
   esac
 }
 

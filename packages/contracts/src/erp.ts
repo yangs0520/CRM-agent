@@ -18,8 +18,9 @@
 import { z } from "zod";
 
 /**
- * erp-feed/0.2 (kit 0.12.6): the 13 stages (인쿼리 1-3 · 계약 4-9 · 물류 10-13, owner 2026-10-25) - 0.1 had 14. Rows not
- * acknowledged when migration 019_stages13 ran were renumbered with it (10 · 11 → 9, 12-14 → 11-13).
+ * erp-feed/0.2 (kit 0.12.6): the 13 stages (인쿼리 1-3 · 계약 4-9 · 물류 10-13, owner 2026-10-25) - 0.1 had 14. Every
+ * outbox row, acknowledged or not, was renumbered when migration 019_stages13 ran (10 · 11 → 9, 12-14 → 11-13), so an
+ * item read again (--after) carries 0.2 numbers too.
  */
 export const ERP_FEED_SCHEMA = "erp-feed/0.2";
 /** The ERP's key on a deal (crm_deals.erp_ref, same CHECK): an invoice, order or record number of the ERP. */

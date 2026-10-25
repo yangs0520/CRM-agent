@@ -12,9 +12,9 @@
  *
  * Kit 0.12.6 (owner 2026-10-25 - "대화 내역 > 인쿼리 단계 진행"): each inquiry carries its 인쿼리 step - 1 인쿼리 (stored),
  * 2 탐색 (a search stored for it: the screen's INQUIRY_SEARCH, or the agent's), 3 제시 (an offer of lots for it: the
- * screen's PROPOSAL_DRAFT, pending or decided) - and its offers; the screen's ad-hoc searches (INQUIRY_TEST - 임의 검색)
- * are listed for 90 days (`adhoc`, storage/adhoc-searches.ts). The VIS -> lot key of a live dry run is kept in memory
- * for the search's photos (SEARCH_THUMBS) and never exported.
+ * screen's PROPOSAL_DRAFT, waiting or approved - a rejected one is listed, not counted) - and its offers; the screen's
+ * ad-hoc searches (INQUIRY_TEST - 임의 검색) are listed for 90 days (`adhoc`, storage/adhoc-searches.ts). The VIS -> lot
+ * key of a live dry run is kept in memory for the search's photos (SEARCH_THUMBS) and never exported.
  *
  * Privacy: the inquiry text only redacted (redactForLabeling, the customer's own names masked - stored, WhatsApp profile
  * and Telegram names, messages/aliases.ts); the customer as name, channel and the last four digits of the number or of
@@ -148,7 +148,7 @@ export interface CloudInquiry {
   text_redacted: string | null;
   input: CloudInquiryInput;
   search: CloudSearch;
-  /** Kit 0.12.6: 1 인쿼리 · 2 탐색 (a stored search) · 3 제시 (an offer of lots for it); a test is 1. */
+  /** Kit 0.12.6: 1 인쿼리 · 2 탐색 (a stored search) · 3 제시 (an offer of lots for it, not rejected); a test is 1. */
   step: 1 | 2 | 3;
   /** Kit 0.12.6: the offers of lots for this inquiry, newest first (the cars by VIS). */
   offers: CloudInquiryOffer[];
@@ -474,7 +474,9 @@ export function storedSearch(s: Record<string, unknown>, lots: ReadonlyMap<strin
       group: groupText(group),
       clusters: clusterNames(group),
       details: details ? detailsLine({ details, vehicle: lot, group }, true).join(" · ") : null,
-      vis: [pick?.vis, lot?.vis].find((x): x is string => typeof x === "string" && VIS_RE.test(x)) ?? null,
+      // the stored lot's VIS first (a VIN AAA corrected since the search), as the VM reads a pick's VIS for PROPOSAL_DRAFT,
+      // SEARCH_THUMBS and MARK_SET (cloud/bridge.ts) - the screen sends back the VIS it shows
+      vis: [lot?.vis, pick?.vis].find((x): x is string => typeof x === "string" && VIS_RE.test(x)) ?? null,
       house: houseOf(key, lot),
       auction_date: lot?.auction_date ?? null,
       state: null,
@@ -778,7 +780,8 @@ export class InquiryExporter {
         text_redacted: q.text ? redactForLabeling(q.text, names.get(customer.customer_id) ?? customerNames(customer.name)) : null,
         input,
         search,
-        step: offers.length ? 3 : s ? 2 : 1,
+        // 3 제시: an offer waiting or approved - a rejected one stays in offers (the history) but presented nothing
+        step: offers.some((o) => o.status !== "rejected") ? 3 : s ? 2 : 1,
         offers,
       });
     }

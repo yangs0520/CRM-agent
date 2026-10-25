@@ -50,7 +50,8 @@
  * this loop fills from X5 (cloud/thumbs.ts); answered at once with its state file state/thumbs/<job>.json, a job of the
  * same cars of the last hour reused (unless a newest-lot photo of it is not ok, a photo of any lot failed or was over the
  * job's limit, or a car got no row), 10 jobs a customer / dispatch and
- * 60 in all a day; an answered STUDIO_THUMBS whose done file was lost is run again for its state file. STUDIO_PICKS -
+ * 60 in all a day; an answered STUDIO_THUMBS (kit 0.12.6: SEARCH_THUMBS too) whose done file was lost is answered
+ * again with its own job's state file, else run again for one. STUDIO_PICKS -
  * the photos a person ticked (job and idx only, of one lot of the car - since kit 0.12.5 an older round too, collector
  * v7.12.20; the VM turns them into lot keys and photo numbers from the job's rows), or `all` for a car (every photo of
  * its newest lot - [원본 받기]), go to the collector as photos.extract over MQ /studio (studio/flow.ts photosExtract);
@@ -257,6 +258,12 @@ export const RECENT_DECIDED = 20;
 export const APPS_SCRIPT_ACTOR = "apps-script:";
 /** MESSAGE_STAGE (kit 0.12.6): staff's stage of a message, 0 (none of the stages) - 13. */
 export const MESSAGE_STAGE_RANGE_ERROR = `메시지 단계는 0(해당 없음) ~ ${DEAL_STAGE_COUNT} 입니다`;
+/**
+ * DEAL_STAGE · DEAL_CREATE without the screen's stage-table marker (kit 0.12.6: `stages: 13`): a screen of 0.12.5 or
+ * before - its 14-stage numbers mean other stages since migration 019 - or a request it left in the bucket. The same
+ * text as Code.gs STAGE_TABLE_OLD.
+ */
+export const STAGE_TABLE_OLD = "화면이 옛 판(14단계)입니다 — 새로 고침하세요 (Apps Script crm-0.12.6)";
 /** ERP_SYNC on a VM without ERP_DRIVE_FOLDER. */
 const ERP_NOT_CONFIGURED = "ERP 원장 폴더가 설정되어 있지 않습니다 — VM 에서 sudo g9crm erp drive <폴더 URL 또는 ID>";
 /** The buyer relink runs this often in the cloud-sync pass (and after every ERP import and contacts sync). */
@@ -301,7 +308,8 @@ export interface CloudSummary {
     deals_active: number;
     /**
      * Message stages (kit 0.12.6, storage/message-stages.ts StageStats): read by Claude · set by staff (and how many
-     * of those differ from Claude) · Claude's readings today (KST) · waiting in the live window · failed.
+     * of those differ from Claude) · Claude's live readings today (KST - batch imports not counted) · waiting in the
+     * live window · failed.
      */
     stages: { claude: number; manual: number; corrected: number; today: number; pending: number; failed: number };
   };
@@ -479,6 +487,8 @@ export interface CloudRequest {
   title?: string;
   /** DEAL_CREATE (default 1), DEAL_STAGE: 1-13 (kit 0.12.6); MESSAGE_STAGE: 0 (none) - 13. */
   stage?: number;
+  /** DEAL_CREATE · DEAL_STAGE (kit 0.12.6): the screen's stage table - DEAL_STAGE_COUNT; anything else is refused (STAGE_TABLE_OLD). */
+  stages?: number;
   currency?: string;
   offer_amount?: number;
   /** DEAL_STAGE at 7 · 9 (입금 확인 · 대금 완납): the payment confirmed, and its day. */
@@ -535,8 +545,8 @@ export interface CloudDone {
   ok: boolean;
   error?: string;
   /**
-   * INQUIRY_TEST: the result file (state/tests/<id>.json); STUDIO_THUMBS: the job's state file; MARK_SET (kit 0.12.5):
-   * what was left out (Korean), when any car was.
+   * INQUIRY_TEST: the result file (state/tests/<id>.json); STUDIO_THUMBS · SEARCH_THUMBS (kit 0.12.6): the job's state
+   * file; MARK_SET (kit 0.12.5): what was left out (Korean), when any car was.
    */
   result?: string;
   at: string;
@@ -877,6 +887,12 @@ function checkDealRequest(r: Record<string, unknown>, out: CloudRequest): Reques
     if (r.message_id === undefined || r.message_id === null || r.message_id === "") return null;
     return str(r.message_id, 200) ?? false;
   };
+  // kit 0.12.6: a stage number counts only in the 13-stage table - a 0.12.5 screen's (14 stages) would move the deal
+  // to another stage than the one a person picked, so its request is refused before anything else is read
+  if (kind === "DEAL_CREATE" || kind === "DEAL_STAGE") {
+    if (r.stages !== DEAL_STAGE_COUNT) return { ok: false, error: STAGE_TABLE_OLD };
+    out.stages = DEAL_STAGE_COUNT;
+  }
   if (kind === "CUSTOMER_NOTE" || kind === "MESSAGE_DRAFT" || kind === "DEAL_CREATE") {
     const cid = str(r.customer_id, 200);
     if (!cid) return { ok: false, error: "고객 번호가 없습니다" };
@@ -986,7 +1002,9 @@ export const MAX_PAGE_VIS = 50;
 export const PHOTO_WAIT_MS = 8_000;
 
 // kit 0.12.4: thumbnails and picks
-/** The thumbnail job a STUDIO_THUMBS screen request makes: "crm-photos-thumbs:" + its id, hashed (32 hex). */
+/** The requests answered with a thumbnail job's state file (an answer whose done file was lost is rebuilt). */
+const THUMB_KINDS: ReadonlySet<string> = new Set<RequestKind>(["STUDIO_THUMBS", "SEARCH_THUMBS"]);
+/** The thumbnail job a STUDIO_THUMBS · SEARCH_THUMBS screen request makes: "crm-photos-thumbs:" + its id, hashed (32 hex). */
 const thumbJobId = (screenRequest: string): string => createHash("sha256").update(`crm-photos-thumbs:${screenRequest}`).digest("hex").slice(0, 32);
 /** STUDIO_THUMBS takes 1-10 cars. */
 export const THUMBS_MAX_VIS = 10;
@@ -1490,10 +1508,10 @@ export class CloudBridge {
         result = claim.result;
         // an answered INQUIRY_TEST: its result file is there (written before the claim was finished)
         if (result.ok && (await this.opts.store.list(testFileName(o.id))).some((x) => x.name === testFileName(o.id))) result = { ok: true, result: testFileName(o.id), purge: true };
-        // an answered STUDIO_THUMBS whose done file was lost (the bucket failing, a stop before it was written): the
-        // screen reads the job from the answer - its own job (the id from the request's), else the request is run again
-        // (the job it reused comes back, or the reason it cannot now)
-        else if (result.ok && (await this.requestKind(o.id, o.size)) === "STUDIO_THUMBS") {
+        // an answered STUDIO_THUMBS · SEARCH_THUMBS whose done file was lost (the bucket failing, a stop before it was
+        // written): the screen reads the job from the answer - its own job (the id from the request's), else the request
+        // is run again (the job it reused comes back, or the reason it cannot now)
+        else if (result.ok && THUMB_KINDS.has((await this.requestKind(o.id, o.size)) ?? "")) {
           try {
             const own = thumbJobId(o.id);
             const again: RequestResult = (await new ThumbJobRepository(this.db).get(own)) ? { ok: true, result: thumbStateName(own) } : await this.handle(o.id, o.size);
@@ -1595,7 +1613,12 @@ export class CloudBridge {
     }
     const purge = (raw as { kind?: unknown } | null)?.kind === "INQUIRY_TEST" ? { purge: true } : {};
     const checked = checkRequest(raw, fileId, this.opts.approvers);
-    if (!checked.ok) return { ...checked, ...purge };
+    if (!checked.ok) {
+      // an old screen's deal request that the 0.12.5 bridge applied but never answered (stopped or failed between the
+      // commit and finish, taken over here) is answered as applied - only one never applied is refused
+      if (checked.error === STAGE_TABLE_OLD && (await this.dealApplied((raw as { kind?: unknown }).kind, fileId))) return { ok: true };
+      return { ...checked, ...purge };
+    }
     try {
       const file = await this.apply(checked.request);
       return file ? { ok: true, result: file, ...purge } : { ok: true, ...purge };
@@ -1603,6 +1626,14 @@ export class CloudBridge {
       if (err instanceof Refused) return { ok: false, error: err.message, ...purge };
       throw err;
     }
+  }
+
+  /** DEAL_CREATE · DEAL_STAGE: the row this request id wrote (its deal / its stage event) is already there. */
+  private async dealApplied(kind: unknown, id: string): Promise<boolean> {
+    const table = kind === "DEAL_CREATE" ? "crm_deals" : kind === "DEAL_STAGE" ? "crm_deal_events" : null;
+    if (!table) return false;
+    const { rows } = await this.db.query(`SELECT 1 FROM ${table} WHERE request_id = $1`, [id]);
+    return rows.length > 0;
   }
 
   /** Run one checked request; an INQUIRY_TEST returns its result file. */
@@ -2202,11 +2233,11 @@ export class CloudBridge {
   }
 
   /**
-   * VIS -> lot key for MARK_SET: from the inquiry's newest stored search (its picks, then its excluded hits - the order
-   * the screen shows; a result's VIS is the stored lot's, else its own), else the newest stored lot of the VIS with a
-   * lot key. A VIS neither names is left out of the map.
+   * VIS -> lot key from the inquiry's newest stored search (its picks, then its excluded hits - the order the screen
+   * shows; a result's VIS is the stored lot's, else its own - a pick's as inquiries.ts storedSearch shows it). `stored`
+   * is false when the inquiry has no stored search (the screen then shows its live dry run).
    */
-  private async markLots(inquiryId: string, vis: readonly string[]): Promise<Map<string, string>> {
+  private async searchLots(inquiryId: string, vis: readonly string[]): Promise<{ lots: Map<string, string>; stored: boolean }> {
     const out = new Map<string, string>();
     const { rows } = await this.db.query<{ data: Record<string, unknown> }>("SELECT data FROM crm_searches WHERE inquiry_id = $1 ORDER BY created_at DESC, search_id DESC LIMIT 1", [inquiryId]);
     const s = rows[0]?.data;
@@ -2223,6 +2254,15 @@ export class CloudBridge {
         if (v && vis.includes(v) && !out.has(v)) out.set(v, h.lot_key);
       }
     }
+    return { lots: out, stored: !!s };
+  }
+
+  /**
+   * VIS -> lot key for MARK_SET: from the inquiry's newest stored search (searchLots), else the newest stored lot of the
+   * VIS with a lot key. A VIS neither names is left out of the map.
+   */
+  private async markLots(inquiryId: string, vis: readonly string[]): Promise<Map<string, string>> {
+    const { lots: out } = await this.searchLots(inquiryId, vis);
     const rest = vis.filter((v) => !out.has(v));
     if (rest.length) {
       const { rows: newest } = await this.db.query<{ vis: string; lot_key: string }>(
@@ -2315,10 +2355,11 @@ export class CloudBridge {
 
   /**
    * SEARCH_THUMBS (kit 0.12.6 - [사진 보기] of a search result, 문의·검색 and the chat): a view job of the cars' thumbnails
-   * - no customer, nothing picked from it - its lots from the search: an inquiry's newest stored search (else the
-   * newest stored lot of the VIS, else the live dry run held in memory), or an ad-hoc search's hits (crm_adhoc_searches).
-   * Cars the search does not name are left out; none named is refused. A view job of the same lots of the last hour is
-   * reused; SEARCH_THUMBS_PER_DAY a day. Answers the job's state file (as STUDIO_THUMBS).
+   * - no customer, nothing picked from it - its lots from the search the screen shows: an inquiry's newest stored search
+   * (its picks and excluded hits), or - none stored - its live dry run held in memory; or an ad-hoc search's hits
+   * (crm_adhoc_searches). Never another search's lot of the VIS (crm_lots): a relisted car's older round, another
+   * inquiry's car. Cars the search does not name are left out; none named is refused. A view job of the same lots of the
+   * last hour is reused; SEARCH_THUMBS_PER_DAY a day. Answers the job's state file (as STUDIO_THUMBS).
    */
   private async searchThumbs(req: CloudRequest, by: string): Promise<string> {
     const sw = this.thumbsSwitch();
@@ -2328,8 +2369,8 @@ export class CloudBridge {
     if (req.search_id) lots = await new AdhocSearchRepository(this.db).lots(req.search_id);
     else {
       await this.flowInquiry(req);
-      lots = await this.markLots(req.inquiry_id!, vis);
-      for (const [v, k] of this.inquiries.liveLots(req.inquiry_id!)) if (vis.includes(v) && !lots.has(v)) lots.set(v, k);
+      const s = await this.searchLots(req.inquiry_id!, vis);
+      lots = s.stored ? s.lots : new Map([...this.inquiries.liveLots(req.inquiry_id!)].filter(([v]) => vis.includes(v)));
     }
     const found = vis.filter((v) => lots.has(v));
     if (!found.length) throw new Refused(markNotFound(vis));
@@ -2432,16 +2473,28 @@ export class CloudBridge {
 
   /**
    * INQUIRY_TEST: a dry-run search of the text (nothing stored in the CRM tables, nothing sent); the result is written
-   * to state/tests/<id>.json before the request is answered, then tests beyond the last MAX_TESTS are deleted.
+   * to state/tests/<id>.json and kept in the history (crm_adhoc_searches) before the request is answered, then the
+   * history's old searches and the files beyond MAX_ADHOC are deleted (best effort - the answer is complete by then).
+   * A request run again (a pass that died after the save) answers from its history row - the result file written again
+   * from it, or its refusal - and never searches again: the file, the row's lots and the search's photos stay one search.
    */
   private async inquiryTest(req: CloudRequest): Promise<string> {
     const now = this.now();
+    const history = new AdhocSearchRepository(this.db);
+    const known = await history.get(req.id);
+    if (known) {
+      const entry = known.result && typeof known.result === "object" ? (known.result as CloudInquiry) : null;
+      if (!entry) throw new Refused(known.error ?? "검색하지 못했습니다");
+      const file: CloudTestFile = { schema_version: 1, generated_at: now.toISOString(), id: req.id, inquiry: entry };
+      await this.opts.store.putJson(testFileName(req.id), file);
+      await this.cleanTests(history, now, req.id);
+      return testFileName(req.id);
+    }
     const cfg = await new SettingsStore(this.db, "cloud-sync").loadConfig();
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Refused("시간 안에 끝나지 않았습니다 — 잠시 뒤 다시 검색하세요")), this.opts.testTimeoutMs ?? TEST_TIMEOUT_MS);
     });
-    const history = new AdhocSearchRepository(this.db);
     const actor = `${APPS_SCRIPT_ACTOR}${req.actor}`.slice(0, 80);
     const text = redactForLabeling(req.text!);
     let run: Awaited<ReturnType<InquiryExporter["runTest"]>>;
@@ -2462,14 +2515,26 @@ export class CloudBridge {
       search_id: req.id, at: now.toISOString(), actor, text_redacted: text, aaa_date: entry.search.aaa_date, backend: entry.search.backend,
       hits_total: entry.search.hits_total, picks: entry.search.picks, error: entry.search.error, result: entry, lots: run.lots,
     });
-    // the history keeps 90 days (by the search's own time): a pruned search's result file goes with it
-    for (const id of await history.prune(new Date(now.getTime() - ADHOC_DAYS * 86_400_000).toISOString())) {
-      await this.opts.store.delete(testFileName(id));
-      this.tests.delete(testFileName(id));
-    }
-    this.tests.delete(testFileName(req.id));
-    await this.trimTests();
+    await this.cleanTests(history, now, req.id);
     return testFileName(req.id);
+  }
+
+  /**
+   * After a test is saved: the history keeps 90 days (by the search's own time) - a pruned search's result file goes
+   * first, then its row - and the files beyond MAX_ADHOC go. Best effort: the answer is complete, so a failure here is
+   * logged (its error class) and left to the next test, never a reason to run the search again.
+   */
+  private async cleanTests(history: AdhocSearchRepository, now: Date, id: string): Promise<void> {
+    this.tests.delete(testFileName(id));
+    try {
+      await history.prune(new Date(now.getTime() - ADHOC_DAYS * 86_400_000).toISOString(), async (old) => {
+        await this.opts.store.delete(testFileName(old));
+        this.tests.delete(testFileName(old));
+      });
+      await this.trimTests();
+    } catch (err) {
+      this.log(`cloud-sync tests cleanup error=${(err as Error).name || "Error"}`);
+    }
   }
 
   /** Test files newest first: state/tests/<id>.json with a valid id. */

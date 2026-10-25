@@ -43,7 +43,7 @@
  *   crm templates seed | list [--all] [--brief] | approve <T01|all> --by NAME | retire <Txx> --by NAME
  *                                                         boilerplate types (정형 문구, kit 0.12.0): seed v1, list, approve
  *   crm stages run [--interval 20] [--once] | backfill [--days 90] [--limit N] [--dry-run] [--by NAME] |
- *       export --out <jsonl> [--days 365] [--manual-only] | status [--brief]
+ *       cancel <batch_id> | export --out <jsonl> [--days 365] [--manual-only] | status [--brief]
  *                                                         message stages (kit 0.12.6): Claude reads each message's deal stage
  *   crm version
  *
@@ -276,13 +276,14 @@ commands:
                                   makes the newest proposed version active (the older active one retired); retire stops
                                   using a type
   stages run [--interval S] [--once] | backfill [--days N] [--limit N] [--dry-run] [--by NAME] |
-         export --out F [--days N] [--manual-only] | status [--brief]
+         cancel <batch_id> | export --out F [--days N] [--manual-only] | status [--brief]
                                   message stages (kit 0.12.6): run = read the deal stage (1-13, 0 = none) of each new
                                   conversation message with Claude (the pinned key, a redacted copy, at most
                                   CRM_STAGE_DAILY_MAX a day) and import finished backfill batches; CRM_STAGE_CLASSIFY=off
                                   pauses it; CRM_STAGE_STATUS_FILE = JSON status for g9crm status. backfill = past messages
                                   through the Message Batches API (half price; --dry-run counts and estimates). export =
-                                  the training data as JSONL (redacted, pseudonymous ids, 0600). Suggestions only
+                                  the training data as JSONL (redacted, pseudonymous ids, 0600). cancel = give up a
+                                  batch (cancelled at Anthropic while it runs, its messages released). Suggestions only
   version                         print the kit version
 
 database: CRM_DATABASE_URL=postgresql://..., or --pglite <dir> (local development)`;
@@ -578,7 +579,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       case "templates":
         return await templatesCommand(rest[0], rest.slice(1), values, { openDb: async () => (await openDb(values.pglite, env)).db });
       case "stages":
-        return await stagesCommand(rest[0], values, env, { openDb: (dir) => openDb(dir, env) });
+        return await stagesCommand(rest[0], values, env, { openDb: (dir) => openDb(dir, env) }, rest.slice(1));
 
       case "version":
         console.log(KIT_VERSION);
