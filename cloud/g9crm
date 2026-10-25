@@ -1415,7 +1415,8 @@ case "${1:-}" in
     erp_ledger_status
     templates_status
     echo; echo "[자격 증명]"; cred_status | sed 's/^/  /'
-    echo; echo "[마지막 동기화] $(journalctl -u g9-crm-sync -n 1 -o cat --no-pager 2>/dev/null || true)"
+    # the last pass line (cloud-sync requests=… or error=…), not whatever the same process logged after it (web API · thumbs · ERP)
+    echo; echo "[마지막 동기화] $(journalctl -u g9-crm-sync -n 400 -o cat --no-pager 2>/dev/null | grep -E '^cloud-sync (requests|error)=' | tail -n 1 || true)"
     echo "[키트] $(cat "$CRM_ROOT/.kit_version" 2>/dev/null || echo 기록 없음) · Node $("$NODE_PREFIX/node/bin/node" -v 2>/dev/null || echo 없음)"
     ;;
   log)

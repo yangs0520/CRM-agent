@@ -5,6 +5,7 @@
  * address in headless Chromium with a fake Google sign-in. Synthetic data only.
  */
 import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { getEventListeners } from "node:events";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statfsSync } from "node:fs";
 import { createServer, request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -146,6 +147,31 @@ describe("Firebase ID tokens (web-auth.ts — the ERP auth.rs rules)", () => {
     // an unknown kid while Google is down: 503, not "sign in again"
     clock += 31_000;
     await expect(v.verify(token(claims({ ...late }), { kid: "k7" }))).rejects.toMatchObject({ code: "jwks_unavailable" });
+  });
+
+  it("calls that come while the keys are being fetched wait for that fetch (a cold start, a key Google rotated in)", async () => {
+    const j = fakeJwks();
+    let release: () => void = () => {};
+    const slow = (async (...a: Parameters<typeof globalThis.fetch>) => {
+      await new Promise<void>((r) => (release = r));
+      return j.fetch(...a);
+    }) as typeof globalThis.fetch;
+    const { v } = make({ ...j, fetch: slow });
+    // cold start: two calls at once, one fetch, both verified (not "no keys" for the second)
+    const cold = Promise.allSettled([v.verify(token()), v.verify(token())]);
+    await new Promise((r) => setTimeout(r, 10));
+    release();
+    expect((await cold).map((x) => x.status)).toEqual(["fulfilled", "fulfilled"]);
+    expect(j.state.calls).toBe(1);
+    // Google rotated k2 in: two calls with the new kid, one fetch, both verified (not "unknown key" for the second)
+    j.state.keys = [jwk(PUB1, "k1"), jwk(PUB2, "k2")];
+    clock += 31_000;
+    const k2 = () => v.verify(token(claims({ iat: Math.floor(clock / 1000) - 10, auth_time: Math.floor(clock / 1000) - 10, exp: Math.floor(clock / 1000) + 3000 }), { kid: "k2", key: KEY2 }));
+    const rotated = Promise.allSettled([k2(), k2()]);
+    await new Promise((r) => setTimeout(r, 10));
+    release();
+    expect((await rotated).map((x) => x.status)).toEqual(["fulfilled", "fulfilled"]);
+    expect(j.state.calls).toBe(2);
   });
 
   it("answers jwks_unavailable when no key could ever be fetched", async () => {
@@ -499,6 +525,70 @@ describe("the web API (web-api.ts) on 127.0.0.1 with the bucket bridge behind it
     ];
     for (const [route, body, message] of bad) expect([route, (await call(base, `/api/v1/${route}`, { body })).json?.error?.message]).toEqual([route, message]);
   });
+
+  /** A web API of its own (the options under test), on 127.0.0.1. */
+  async function own(over: Partial<Parameters<typeof createWebApi>[0]>) {
+    const lines: string[] = [];
+    let woken = 0;
+    const verifier = new FirebaseTokenVerifier(PROJECT, new JwksCache({ fetch: fakeJwks().fetch }), () => NOW_S);
+    const srv = createServer(createWebApi({ verifier, db, approvers: [OWNER], store, mirror, wake: () => (woken += 1), kitVersion: "0.12.7", bucket: "g9-crm-data-test", log: (l) => lines.push(l), ...over }));
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+    return { base: `http://127.0.0.1:${(srv.address() as AddressInfo).port}`, lines, woken: () => woken, close: () => new Promise<void>((r) => srv.close(() => r())) };
+  }
+
+  it("bad tokens slow down only their own 401s (8 held at most) - a signed-in call never waits; a flood logs a few lines a minute per reason", async () => {
+    const o = await own({ slowMsPerFailure: 1000 });
+    try {
+      const bad = token(claims({ aud: "other-project" }));
+      const timed = async (p: string, t: string | null) => {
+        const at = Date.now();
+        const a = await call(o.base, p, { token: t });
+        return { status: a.status, ms: Date.now() - at };
+      };
+      const flood = Promise.all(Array.from({ length: 40 }, () => timed("/api/v1/me", bad)));
+      await new Promise((r) => setTimeout(r, 100));
+      const me = await timed("/api/v1/me", token());
+      expect(me.status).toBe(200);
+      expect(me.ms).toBeLessThan(900);
+      const all = await flood;
+      expect(all.every((x) => x.status === 401)).toBe(true);
+      const held = all.filter((x) => x.ms >= 950).length;
+      expect(held).toBeGreaterThan(0);
+      expect(held).toBeLessThanOrEqual(8);
+      for (let i = 0; i < 10; i += 1) await call(o.base, "/api/v1/nope");
+      const of = (re: RegExp) => o.lines.filter((l) => re.test(l));
+      expect(of(/route=me status=401 reason=aud/)).toHaveLength(6);
+      expect(of(/route=me status=401 reason=aud/)[5]).toContain("counted, not logged");
+      expect(of(/status=404 reason=route_not_found/)).toHaveLength(6);
+      expect(o.lines.join("\n")).not.toMatch(/example\.com|eyJ/);
+    } finally {
+      await o.close();
+    }
+  });
+
+  it("requests: an upload whose answer was lost (GcsClient sent it again → already there) is the request, written - another text there is a 409", async () => {
+    class LostAnswer extends MemStore {
+      lose = true;
+      override async putJson(name: string, value: unknown, opts: { ifGenerationMatch?: number | string } = {}) {
+        const r = await super.putJson(name, value, opts);
+        if (!this.lose) return r;
+        this.lose = false;
+        return super.putJson(name, value, opts);
+      }
+    }
+    const lost = new LostAnswer();
+    const o = await own({ store: lost, newId: () => "0123456789abcdef0123456789abcdef" });
+    try {
+      const a = await call(o.base, "/api/v1/requests", { body: { req: { kind: "CUSTOMER_NOTE", customer_id: "C1", note: "hi" } } });
+      expect([a.status, a.json?.value, o.woken()]).toEqual([200, "0123456789abcdef0123456789abcdef", 1]);
+      expect(lost.json("requests/0123456789abcdef0123456789abcdef.json")).toMatchObject({ kind: "CUSTOMER_NOTE", actor: OWNER, via: "web" });
+      // the same id with other content already there: refused, nothing woken
+      const b = await call(o.base, "/api/v1/requests", { body: { req: { kind: "CUSTOMER_NOTE", customer_id: "C1", note: "other" } } });
+      expect([b.status, b.json?.error?.code, o.woken()]).toEqual([409, "duplicate", 1]);
+    } finally {
+      await o.close();
+    }
+  });
 });
 
 async function seedIds(db: Db): Promise<{ inbound: string }> {
@@ -519,6 +609,12 @@ describe("the loop's wake (SyncWake)", () => {
     await w.wait(5000, stop.signal, 50);
     expect(Date.now() - t).toBeGreaterThanOrEqual(45);
     expect(Date.now() - t).toBeLessThan(1000);
+    // the loop's signal lives as long as the process: no wait leaves its listener on it
+    for (let i = 0; i < 5; i += 1) {
+      w.wake();
+      await w.wait(5000, stop.signal, 20);
+    }
+    expect(getEventListeners(stop.signal, "abort")).toHaveLength(0);
     t = Date.now();
     setTimeout(() => stop.abort(), 20);
     await w.wait(5000, stop.signal);
@@ -651,6 +747,8 @@ describe.skipIf(!PW)("Index.html at the dedicated address (Chromium — fake Goo
   let dist: string;
   let store: MemStore;
   let bridge: CloudBridge;
+  /** /api/v1/me answers this many 502s first (the relay or the VM out for a moment). */
+  let meFails = 0;
   const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".webmanifest": "application/manifest+json", ".txt": "text/plain" };
 
   beforeAll(async () => {
@@ -676,8 +774,16 @@ describe.skipIf(!PW)("Index.html at the dedicated address (Chromium — fake Goo
     const verifier = new FirebaseTokenVerifier(PROJECT, new JwksCache({ fetch: fakeJwks().fetch }), () => NOW_S);
     // a request wakes the loop: here one pass right away
     const api = createWebApi({ verifier, db, approvers: [OWNER], store, mirror, wake: () => void bridge.runOnce(), kitVersion: "0.12.7", bucket: "g9-crm-data-test", log: () => {} });
+    meFails = 0;
     site = createServer((req, res) => {
       const url = req.url ?? "/";
+      if (url === "/api/v1/me" && meFails > 0) {
+        meFails -= 1;
+        req.resume();
+        res.writeHead(502, { "Content-Type": "text/plain" });
+        res.end("upstream unavailable");
+        return;
+      }
       if (url.startsWith("/api/")) return api(req, res);
       const path = url === "/" ? "/index.html" : url.split("?")[0]!;
       const file = join(dist, path);
@@ -716,6 +822,7 @@ describe.skipIf(!PW)("Index.html at the dedicated address (Chromium — fake Goo
   it("signs in with Google, loads the CRM from the VM, and an approver's [반려] goes through the bridge", async () => {
     const { page, problems } = await open(OWNER);
     await page.waitForSelector("#login:not([hidden]) #loginBtn");
+    expect(await page.locator("#loginOut").isVisible()).toBe(false);
     // nothing of the CRM before sign-in
     expect(await page.locator("#tab-approvals").innerText()).not.toContain("Aziz");
     await page.click("#loginBtn");
@@ -756,7 +863,27 @@ describe.skipIf(!PW)("Index.html at the dedicated address (Chromium — fake Goo
     await n.page.waitForSelector("#login:not([hidden]) #loginMsg");
     await n.page.waitForFunction(() => /등록되지 않은 Google 계정입니다/.test(document.getElementById("loginMsg")?.textContent ?? ""));
     expect(await n.page.locator("#loginOut").isVisible()).toBe(true);
+    expect(await n.page.locator("#loginBtn").isVisible()).toBe(false);
     expect(await n.page.locator("body").innerText()).not.toContain("Aziz");
     await n.page.close();
+  });
+
+  it("a VM that does not answer after sign-in shows why and [다시 시도] (no frozen sign-in page), at sign-in and at a reopened page", async () => {
+    for (const signedIn of [false, true]) {
+      meFails = 1;
+      const { page, problems } = await open(OWNER, signedIn);
+      if (!signedIn) {
+        await page.waitForSelector("#login:not([hidden]) #loginBtn");
+        await page.click("#loginBtn");
+      }
+      await page.waitForFunction(() => /서버 오류\(502\)/.test(document.getElementById("loginMsg")?.textContent ?? ""));
+      expect([signedIn, await page.locator("#loginBtn").innerText(), await page.locator("#loginBtn").isEnabled(), await page.locator("#loginOut").isVisible()]).toEqual([signedIn, "다시 시도", true, true]);
+      expect(await page.locator("body").innerText()).not.toContain("Aziz");
+      await page.click("#loginBtn");
+      await page.waitForSelector("#rolePill");
+      expect(await page.locator("#login").isHidden()).toBe(true);
+      expect(problems.filter((p) => !/status of 502/.test(p))).toEqual([]);
+      await page.close();
+    }
   });
 });

@@ -5,7 +5,7 @@ web_firebase.sh deploys (G9_CADDY_JSON: '<json>').
     python3 cloud/web/relay_caddy.py <CRM VM internal IP> <web API port>
 
 /api/v1/* only goes on to the VM's web API (request body at most 64 KiB, Cookie removed - the CRM uses none and Hosting
-passes only __session anyway); everything else is answered 404 here. The VM checks the exact route again (no query,
+passes only __session anyway; idle connections kept 30 s, under the VM's 65 s); everything else is answered 404 here. The VM checks the exact route again (no query,
 no encoded or nested path). No access log of its own: Cloud Run's request log holds the path and the status only -
 identifiers ride in the POST body.
 """
@@ -14,6 +14,7 @@ import json
 import sys
 
 MAX_BODY = 64 * 1024
+IDLE = "30s"
 JSON_H = {"Content-Type": ["application/json; charset=utf-8"], "Cache-Control": ["no-store"]}
 
 
@@ -33,7 +34,10 @@ def config(ip: str, port: int) -> dict:
                 {"match": [{"path": ["/api/v1/*"]}], "terminal": True, "handle": [
                     {"handler": "request_body", "max_size": MAX_BODY},
                     {"handler": "reverse_proxy", "upstreams": [{"dial": f"{addr}:{port}"}],
-                     "headers": {"request": {"delete": ["Cookie"]}}}]},
+                     "headers": {"request": {"delete": ["Cookie"]}},
+                     # idle connections to the VM end here first (the VM's side keeps them 65 s): a POST is
+                     # never sent on one the VM already closed
+                     "transport": {"protocol": "http", "keep_alive": {"idle_timeout": IDLE}}}]},
                 {"handle": [{"handler": "static_response", "status_code": 404, "body": not_found, "headers": JSON_H}]},
             ],
         }}}},

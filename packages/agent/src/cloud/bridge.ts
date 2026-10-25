@@ -2692,8 +2692,14 @@ export class SyncWake {
     });
     const left = minMs - (Date.now() - start);
     if (left > 0 && !signal.aborted) await new Promise<void>((resolve) => {
-      const t = setTimeout(resolve, left);
-      signal.addEventListener("abort", () => (clearTimeout(t), resolve()), { once: true });
+      // the signal lives as long as the process: its listener goes when the wait ends either way
+      const end = () => {
+        clearTimeout(t);
+        signal.removeEventListener("abort", end);
+        resolve();
+      };
+      const t = setTimeout(end, left);
+      signal.addEventListener("abort", end, { once: true });
     });
   }
 }

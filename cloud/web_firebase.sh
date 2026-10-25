@@ -13,6 +13,7 @@
 #     ② 계정    Cloud Run 서비스 계정 g9-crm-web(권한 없음 — 넘기기만, 키 파일 없음)
 #     ③ 방화벽  g9-crm-allow-web-run: tcp:8794 ← 출발 태그 g9-crm-web-run(Cloud Run Direct VPC egress) → 대상 태그 g9-crm(800 — 차단 규칙 900 앞)
 #     ④ 중계    Cloud Run g9-crm-api(서울 · caddy · /api/v1/* 만 VM 내부 IP:8794 로 · 쿠키 지움 · 본문 64 KiB · 그 밖 404 · 공개 호출(Hosting 이 부름) · min 0)
+#               이미지: RELAY_IMAGE=<이미지> 또는 돌고 있는 이미지(처음 docker.io/library/caddy:2.11.2-alpine) · 다시 배포가 실패하면 돌고 있는 판을 두고 계속
 #     ⑤ 사이트  Hosting 사이트(기본 g9-crm, 이름이 전역에서 쓰였으면 <프로젝트>-crm) → VM 메타데이터 g9-crm-web-site ·
 #               Authentication 승인 도메인에 <사이트>.web.app · <사이트>.firebaseapp.com
 #     ⑥ 화면    키트에 든 화면(cloud/web/dist — 키트를 만들 때 빌드, 여기서는 빌드 안 함) → Hosting 배포(REST — cloud/web/deploy_hosting.mjs, 바뀐 파일만)
@@ -31,7 +32,8 @@ PROJECT="${PROJECT:-}" ZONE="${ZONE:-asia-northeast3-a}" VM="${VM:-g9-crm}" SITE
 RELAY="${WEB_RELAY:-g9-crm-api}" WEB_SA_NAME="${WEB_SA_NAME:-g9-crm-web}" WEB_TAG="${WEB_TAG:-g9-crm-web-run}" VM_TAG="${TAG:-g9-crm}"
 # the VM's web API port (crm cloud-sync --web — CRM_WEB_PORT; 8791 = webhook caddy, 8792 = wa-connect, 8793 = tg-webhook)
 WEB_PORT=8794 FW_RULE=g9-crm-allow-web-run
-RELAY_IMAGE="${RELAY_IMAGE:-docker.io/library/caddy:2.11.2-alpine}" NETWORK="${NETWORK:-default}"
+RELAY_IMAGE_GIVEN="${RELAY_IMAGE:-}" RELAY_IMAGE="${RELAY_IMAGE:-docker.io/library/caddy:2.11.2-alpine}" NETWORK="${NETWORK:-default}"
+IMAGE_RE='^[a-z0-9.-]+(:[0-9]{1,5})?/[a-z0-9._/-]+(:[A-Za-z0-9._-]{1,128})?(@sha256:[0-9a-f]{64})?$'
 MODE=all DRY=0 SITE_GIVEN=0
 [ -z "${WEB_SITE:-}" ] || SITE_GIVEN=1
 while [ $# -gt 0 ]; do
@@ -208,6 +210,26 @@ if [ -z "$VM_LINE" ]; then
 fi
 CRM_IP="${VM_LINE%%[[:space:]]*}"; SUBNET="${VM_LINE##*[[:space:]]}"
 [[ "$CRM_IP" =~ ^(10\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || die "$VM 의 내부 IP 를 알 수 없습니다: ${CRM_IP:-없음}"
+[[ "$RELAY_IMAGE" =~ $IMAGE_RE ]] || die "RELAY_IMAGE 가 컨테이너 이미지 이름이 아닙니다: $RELAY_IMAGE"
+# 돌고 있는 중계: 그 판(준비된 최신 판)과 이미지 — 다시 배포는 그 이미지로(RELAY_IMAGE 를 주지 않았으면 · 최신 판이 준비된
+# 판일 때만: 실패한 배포 뒤의 템플릿에는 실패한 이미지가 있음), 다시 배포가 실패해도 그 판이 계속 답한다
+RELAY_READY="" RELAY_CREATED="" RELAY_IMAGE_NOW=""
+RUN_JSON="$(q run services describe "$RELAY" "${GR[@]}" --format=json || true)"
+if [ -n "$RUN_JSON" ]; then
+  { read -r RELAY_READY; read -r RELAY_CREATED; read -r RELAY_IMAGE_NOW; } < <(printf '%s' "$RUN_JSON" | python3 -c 'import json,sys
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    d = {}
+st = d.get("status") or {}
+cs = (((d.get("spec") or {}).get("template") or {}).get("spec") or {}).get("containers") or [{}]
+print(st.get("latestReadyRevisionName") or "")
+print(st.get("latestCreatedRevisionName") or "")
+print((cs[0] or {}).get("image") or "")' 2>/dev/null || true) || true
+fi
+if [ -z "$RELAY_IMAGE_GIVEN" ] && [ -n "$RELAY_READY" ] && [ "$RELAY_READY" = "$RELAY_CREATED" ] && [[ "$RELAY_IMAGE_NOW" =~ $IMAGE_RE ]]; then
+  RELAY_IMAGE="$RELAY_IMAGE_NOW"
+fi
 echo "   $VM 내부 IP $CRM_IP · 서브넷 $SUBNET · 이미지 $RELAY_IMAGE"
 # caddy 설정(JSON 한 줄 — cloud/web/relay_caddy.py, 시험이 같은 파일을 씀): /api/v1/* 만 넘김(본문 64 KiB · 쿠키 지움), 그 밖 404
 python3 "$KIT/cloud/web/relay_caddy.py" "$CRM_IP" "$WEB_PORT" > "$TMPD/relay-env.yaml" || die "중계 설정을 만들지 못했습니다"
@@ -217,7 +239,12 @@ run gcloud run deploy "$RELAY" "${GR[@]}" --image "$RELAY_IMAGE" \
   --allow-unauthenticated --ingress all --network "$NETWORK" --subnet "$SUBNET" --network-tags "$WEB_TAG" --vpc-egress private-ranges-only \
   --service-account "$WEB_SA" --execution-environment gen2 --cpu 1 --memory 512Mi --concurrency 40 \
   --min-instances 0 --max-instances 3 --timeout 60 --quiet \
-  || die "Cloud Run 배포 실패 — 위 오류(조직 정책 · 이미지 받기 · 권한)를 확인한 뒤 다시 실행하세요"
+  || if [ -n "$RELAY_READY" ]; then
+       echo "!! 중계를 다시 배포하지 못했습니다 — 지금 돌고 있는 판($RELAY_READY)을 그대로 두고 계속합니다(화면 · 확인)." >&2
+       echo "   $VM 의 내부 IP 가 바뀌었다면($CRM_IP) 위 오류(조직 정책 · 이미지 받기 — RELAY_IMAGE=<다른 저장소의 caddy 이미지> · 권한)를 고친 뒤 다시 실행하세요." >&2
+     else
+       die "Cloud Run 배포 실패 — 위 오류(조직 정책 · 이미지 받기 · 권한)를 확인한 뒤 다시 실행하세요"
+     fi
 
 say "⑤ Hosting 사이트 · 승인 도메인"
 if [ "$DRY" = 1 ]; then

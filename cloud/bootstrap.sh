@@ -139,13 +139,13 @@ WEB_OLD="$(old_meta g9-crm-web)"; WEB_KEPT=""
 if [ -z "$WEB_MODE" ]; then
   if [ "$WEB_OLD" = firebase ]; then WEB_MODE=firebase; WEB_KEPT=1; else WEB_MODE=off; fi
 fi
-if [ -z "$WEB_SITE" ]; then
-  WEB_SITE="$(old_meta g9-crm-web-site)"
-  [[ "$WEB_SITE" =~ ^[a-z0-9][a-z0-9-]{4,61}[a-z0-9]$ ]] || WEB_SITE=g9-crm
-fi
+WEB_SITE_OLD="$(old_meta g9-crm-web-site)"
+[[ "$WEB_SITE_OLD" =~ ^[a-z0-9][a-z0-9-]{4,61}[a-z0-9]$ ]] || WEB_SITE_OLD=""
+[ -n "$WEB_SITE" ] || WEB_SITE="${WEB_SITE_OLD:-g9-crm}"
+# the site goes to the VM with the rest (its setup writes CRM_WEB_SITE before web_firebase.sh runs); off keeps the old one
 case "$WEB_MODE" in
-  firebase) WEB_LABEL="켬 — https://$WEB_SITE.web.app (Firebase Hosting · Google 로그인 · Cloud Run g9-crm-api → $CRM_VM 웹 API :8794)${WEB_KEPT:+ · 지금 설정 유지}"; META_WEB=firebase ;;
-  *) WEB_LABEL="끔 — Apps Script 화면만"; META_WEB="" ;;
+  firebase) WEB_LABEL="켬 — https://$WEB_SITE.web.app (Firebase Hosting · Google 로그인 · Cloud Run g9-crm-api → $CRM_VM 웹 API :8794)${WEB_KEPT:+ · 지금 설정 유지}"; META_WEB=firebase; META_WEB_SITE="$WEB_SITE" ;;
+  *) WEB_LABEL="끔 — Apps Script 화면만"; META_WEB=""; META_WEB_SITE="$WEB_SITE_OLD" ;;
 esac
 
 say "프로젝트 $PROJECT · 서울 $ZONE · CRM $CRM_VM($CRM_MACHINE) · MQ $MQ_VM($MQ_MACHINE) · 버킷 $BUCKET · 키트 v$KITVER"
@@ -352,7 +352,7 @@ case "$WEBHOOK_MODE" in
   *) META_MODE=""; PUBLIC_URL="" ;;
 esac
 ensure_vm "$MQ_VM" "$MQ_MACHINE" 10GB g9-mq "$MQ_SA" ""
-ensure_vm "$CRM_VM" "$CRM_MACHINE" 20GB g9-crm "$CRM_SA" "^|^g9-crm-bucket=$BUCKET|g9-crm-approvers=$APPROVERS|g9-crm-webhook-host=$WEBHOOK_HOST|g9-crm-webhook-mode=$META_MODE|g9-crm-public-url=$PUBLIC_URL|g9-crm-aaa-norm-bucket=$AAA_NORM_BUCKET|g9-crm-x5-url=$X5_URL|g9-crm-web=$META_WEB|g9-crm-web-project=$PROJECT"
+ensure_vm "$CRM_VM" "$CRM_MACHINE" 20GB g9-crm "$CRM_SA" "^|^g9-crm-bucket=$BUCKET|g9-crm-approvers=$APPROVERS|g9-crm-webhook-host=$WEBHOOK_HOST|g9-crm-webhook-mode=$META_MODE|g9-crm-public-url=$PUBLIC_URL|g9-crm-aaa-norm-bucket=$AAA_NORM_BUCKET|g9-crm-x5-url=$X5_URL|g9-crm-web=$META_WEB|g9-crm-web-project=$PROJECT|g9-crm-web-site=$META_WEB_SITE"
 if [ -n "$AAA_VM" ]; then
   say "AUTO AUCTION ANALYSIS 가상 머신에 바꾸는 것 하나: 네트워크 태그 g9-aaa ($AAA_VM)"
   case " $AAA_TAGS " in
@@ -532,9 +532,10 @@ if [ "$WEB_MODE" = firebase ]; then
   case "$WEB_RESULT" in
     ok) echo "전용 주소: $W — 확인 정상(화면 · Google 로그인 설정 · /api/v1/me 401 · 돌아오는 주소 등록)" ;;
     redirect-uri-needed) echo "!! 전용 주소: $W — Google 로그인 돌아오는 주소가 아직 등록되지 않았습니다(위 안내 — 콘솔에서 한 번)" ;;
-    *) echo "!! 전용 주소: $W — 확인에 실패한 항목이 있습니다(위) · 다시 확인: bash g9-crm-kit/cloud/web_firebase.sh --check" ;;
+    check-failed) echo "!! 전용 주소: $W — 확인에 실패한 항목이 있습니다(위) · 다시 확인: bash g9-crm-kit/cloud/web_firebase.sh --check" ;;
+    *) echo "!! 전용 주소: $W — 다 만들지 못했습니다(위) · 원인을 고친 뒤 이 명령을 다시 실행하거나 bash g9-crm-kit/cloud/web_firebase.sh 만 실행" ;;
   esac
-  echo "  운영자 할 일: ① (위가 등록 안 됨이면) OAuth 클라이언트 「Web client (auto created by Google Service)」 › 승인된 리디렉션 URI 에"
+  echo "  운영자 할 일: ① (돌아오는 주소가 등록 안 됨이면) OAuth 클라이언트 「Web client (auto created by Google Service)」 › 승인된 리디렉션 URI 에"
   echo "                 ${W}/__/auth/handler 추가 → 저장(반영 5분~몇 시간)"
   echo "               ② 휴대폰 · PC 브라우저에서 $W → 「Google 계정으로 로그인」(승인자: $APPROVERS) → 홈 화면에 추가"
   echo "               ③ 직원이 생기면 CRM VM 에서 sudo g9crm web user add <Google 이메일> staff (보기만: viewer) · 끄기 sudo g9crm web user off <이메일>"

@@ -15,6 +15,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 
 const API = (process.env.G9_HOSTING_API ?? 'https://firebasehosting.googleapis.com').replace(/\/+$/, '');
@@ -200,7 +201,8 @@ export async function deploy({ project, site, dist, runService, region, dryRun }
   return { version: vname, uploaded, release: rel?.name ?? null };
 }
 
-const isMain = process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname);
+// fileURLToPath, not URL.pathname: a kit unpacked under a path with spaces or Korean is percent-encoded there
+const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const o = parseArgs(process.argv.slice(2));
   try {

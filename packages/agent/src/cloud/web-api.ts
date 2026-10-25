@@ -87,7 +87,10 @@ export interface WebApiOptions {
   log?: (line: string) => void;
   /** Request ids (tests). */
   newId?: () => string;
-  /** Slow down answers while bad tokens keep coming (ms per bad token beyond 20 a minute, at most 3 s). Default 100. */
+  /**
+   * Slow down the 401 answers while bad tokens keep coming (ms per bad token beyond 20 a minute, at most 3 s, at most
+   * 8 answers held at once - the rest go at once). Signed-in calls never wait. Default 100.
+   */
   slowMsPerFailure?: number;
 }
 
@@ -104,12 +107,27 @@ class HttpError extends Error {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Bad-token answers held back at once (each holds a relay slot while it waits). */
+const MAX_HELD = 8;
+/** Lines of one status and reason written a minute before the rest are only counted. */
+const LOG_LINES_PER_MINUTE = 5;
 
 function readBody(req: IncomingMessage): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
     let done = false;
+    const aborted = () => {
+      if (!done) {
+        done = true;
+        reject(new HttpError(400, "aborted", "요청이 끊겼습니다"));
+      }
+    };
+    // the relay or the browser may hang up while the token was being checked (no 'error' comes then)
+    if (req.destroyed || req.readableAborted) {
+      aborted();
+      return;
+    }
     req.on("data", (c: Buffer) => {
       if (done) return;
       size += c.length;
@@ -133,6 +151,7 @@ function readBody(req: IncomingMessage): Promise<Buffer> {
         reject(e);
       }
     });
+    req.on("close", aborted);
   });
 }
 
@@ -141,20 +160,27 @@ export function createWebApi(opts: WebApiOptions): (req: IncomingMessage, res: S
   const now = opts.now ?? (() => new Date());
   const log = opts.log ?? ((line: string) => console.error(line));
   const users = new WebUserRepository(opts.db);
-  /** Bad tokens of the last minute (ms timestamps): answers slow down while they keep coming. */
+  /** Bad tokens of the last minute (ms timestamps): their 401 answers slow down while they keep coming. */
   let failures: number[] = [];
-  let quietUntil = 0;
+  let held = 0;
+  /** Log lines per status and reason in the current minute (the reasons are a fixed set of codes). */
+  const lines = new Map<string, { start: number; count: number }>();
 
   const say = (route: string, status: number, reason: string) => {
-    // a flood of bad calls writes one line a minute, not one per call
+    // a flood of bad calls writes a few lines a minute per reason, then one line saying how many were left out
     const t = Date.now();
-    if (status === 401 && failures.length > 20) {
-      if (t < quietUntil) return;
-      quietUntil = t + 60_000;
-      log(`web-api route=${route} status=401 reason=${reason} (bad tokens in the last minute: ${failures.length})`);
-      return;
+    const key = `${status}:${reason}`;
+    let w = lines.get(key);
+    let left = 0;
+    if (!w || t - w.start >= 60_000) {
+      left = w ? Math.max(0, w.count - LOG_LINES_PER_MINUTE) : 0;
+      w = { start: t, count: 0 };
+      lines.set(key, w);
     }
-    log(`web-api route=${route} status=${status} reason=${reason}`);
+    w.count += 1;
+    const note = left ? ` (${left} more like this in the minute before, not logged)` : "";
+    if (w.count <= LOG_LINES_PER_MINUTE) log(`web-api route=${route} status=${status} reason=${reason}${note}`);
+    else if (w.count === LOG_LINES_PER_MINUTE + 1) log(`web-api route=${route} status=${status} reason=${reason} (more like this this minute are counted, not logged)`);
   };
 
   const send = (req: IncomingMessage, res: ServerResponse, status: number, body: string) => {
@@ -191,6 +217,15 @@ export function createWebApi(opts: WebApiOptions): (req: IncomingMessage, res: S
         // the last minute's, at most 200 (enough to reach the 3 s ceiling; a flood does not grow it)
         failures = failures.filter((x) => t - x < 60_000).slice(-199);
         failures.push(t);
+        const slow = Math.min(3000, Math.max(0, failures.length - 20) * (opts.slowMsPerFailure ?? 100));
+        if (slow > 0 && held < MAX_HELD) {
+          held += 1;
+          try {
+            await sleep(slow);
+          } finally {
+            held -= 1;
+          }
+        }
         throw new HttpError(401, "invalid_token", err.message, err.reason);
       }
       throw err;
@@ -264,7 +299,11 @@ export function createWebApi(opts: WebApiOptions): (req: IncomingMessage, res: S
         if (refused) throw new HttpError(403, "role", refused);
         const id = String(checked.request.id);
         const put = await opts.store.putJson(`requests/${id}.json`, checked.request, { ifGenerationMatch: 0 });
-        if (put === null) throw new HttpError(409, "duplicate", "같은 요청 번호가 이미 있습니다 — 다시 눌러 주세요");
+        // the id is new on every call, so "already there" is mostly our own upload whose answer was lost and which
+        // GcsClient sent again: the same text there is this request, written
+        if (put === null && (await opts.store.getText(`requests/${id}.json`)) !== JSON.stringify(checked.request)) {
+          throw new HttpError(409, "duplicate", "같은 요청 번호가 이미 있습니다 — 다시 눌러 주세요");
+        }
         opts.wake();
         return ok(id);
       }
@@ -310,8 +349,6 @@ export function createWebApi(opts: WebApiOptions): (req: IncomingMessage, res: S
     }
     void (async () => {
       try {
-        const slow = Math.min(3000, Math.max(0, failures.filter((x) => Date.now() - x < 60_000).length - 20) * (opts.slowMsPerFailure ?? 100));
-        if (slow > 0) await sleep(slow);
         const who = await principal(req);
         if (!/^application\/json\b/iu.test(String(req.headers["content-type"] ?? ""))) throw new HttpError(415, "bad_content_type", "JSON 으로 보내세요");
         const raw = await readBody(req);
@@ -342,6 +379,7 @@ export async function startWebApi(opts: WebApiOptions & { port: number; host?: s
   const server = createServer(createWebApi(opts));
   server.requestTimeout = 30_000;
   server.headersTimeout = 15_000;
+  // the relay (caddy, relay_caddy.py) drops idle connections after 30 s, before this side does
   server.keepAliveTimeout = 65_000;
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);

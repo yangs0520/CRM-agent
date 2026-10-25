@@ -36,13 +36,15 @@
 | 중계의 출발 태그 **`g9-crm-web-run`**(문서 `g9-crm-web`) | `g9-crm-web` 은 웹훅 도메인 방식(W1)에서 CRM VM 이 HTTPS 를 받는 태그(`g9-allow-https` 의 대상) — 섞지 않음 |
 | 계정 표에 설치 승인자를 넣지 않음(문서: 처음에 넣음) | `APPROVERS` 가 곧 승인자(표 없이) — 승인자는 한 곳(bootstrap)에서 정하고, 표는 직원 · 보기 전용 · 끄기만 |
 
+**출시 전 검토(2관점 — 웹 API · 로그인 / 설치 스크립트 · 화면, 각 지적은 독립 2검증).** 지적 14건: 12건 확인 → 고침 · 1건(끊긴 요청의 본문 읽기가 끝나지 않던 것 — 로그 한 줄이 빠지는 정도)은 의견이 갈렸지만 작아 고침 · 1건 남김. 검증 중 1건 더 찾아 고침. 큰 것: ① 잘못된 토큰이 1분에 20번을 넘으면 **로그인한 사용자의 요청까지** 최대 3초 늦어지던 것 — 그 401 답만 늦춤(한 번에 8개까지) ② 로그인 뒤 VM 이 잠깐 답하지 못하면(네트워크 · 502) 로그인 화면이 **멈춘 채**(단추 꺼짐 · 문구 없음)이던 것 — 까닭과 [다시 시도] ③ 로그인 화면의 단추 둘이 늘 함께 보이던 것(검증 중 발견 — `hidden` 이 CSS 에 가려짐) ④ 키 교체 · 첫 기동 때 동시에 온 요청 하나가 '다시 로그인'(401) · 503 을 받던 것 — 받는 중인 키를 기다림 ⑤ 버킷 쓰기의 답만 끊겨 다시 보낸 요청이 '같은 요청 번호'(409)로 거절돼 두 번 눌리던 것 — 쓰인 것이 같으면 그 요청으로 ⑥ 다시 설치 때 중계를 늘 Docker Hub 기본 이미지로 다시 배포하고, 실패하면 새 화면 배포까지 멈추던 것 — 돌고 있는 이미지 · 판으로 계속 ⑦ 처음 설치 뒤 VM 의 `CRM_WEB_SITE` 가 비어 `sudo g9crm web` 이 인터넷 쪽 확인을 건너뛰던 것 ⑧ 실패 로그가 404 · 405 · 403 마다 한 줄씩 쌓이고 `sudo g9crm status` 의 '[마지막 동기화]' 가 웹 API 줄을 보이던 것 — 같은 실패는 1분에 5줄, 상태는 동기화 줄만 ⑨ 중계(caddy)가 VM 이 이미 닫은 연결로 보내 가끔 502 이던 것 — 중계가 30초에 먼저 닫음 ⑩ 23장 '끄기' 명령이 다른 설정(`APPROVERS` · `AAA_*`)을 빼 그 설정까지 바꾸던 것 — 같은 줄로. 남긴 1건: VM 메타데이터를 처음에 읽지 못하는 순간적 오류에서 `WEB_MODE` 를 끔으로 읽을 수 있음(제안된 수정 — 중계 서비스가 있으면 켬으로 — 은 일부러 끈 것을 되살려 틀림; 머리글 · 요약에 '끔' 이 보임).
+
 **설치** (Cloud Shell — 이 키트만; 수집기 · MQ VM 은 그대로):
 
 ```bash
 rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.7.tgz && WEB_MODE=firebase APPROVERS="ariranginternational@gmail.com" WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
 ```
 
-끝에 `== 완료 — v0.12.7 crm-ok mq-ok`, 설치 로그의 `DB 마이그레이션` 아래 `applied: 021_web_users`, 그 위 `== 전용 주소 …` 의 ①~⑦ 과 `WEB_URL=https://g9-crm.web.app` · `WEB_RESULT=ok`(또는 `redirect-uri-needed` — 23장 ①), 맨 끝 요약의 `전용 주소: …` 와 운영자 할 일 3줄. 그 뒤 Apps Script: `Code.gs`(`crm-0.12.7`) · `Index.html` 을 붙여넣고 새 버전으로 배포(같은 화면이 두 길에서 돎 — Apps Script 에서는 지금과 같음).
+끝에 `== 완료 — v0.12.7 crm-ok mq-ok`, 설치 로그의 `DB 마이그레이션` 아래 `applied: 021_web_users`, 그 위 `== 전용 주소 …` 의 ①~⑦ 과 `WEB_URL=https://g9-crm.web.app` · `WEB_RESULT=ok`(또는 `redirect-uri-needed` — 23장 운영자 할 일 2번), 맨 끝 요약의 `전용 주소: …` 와 운영자 할 일 3줄. 그 뒤 Apps Script: `Code.gs`(`crm-0.12.7`) · `Index.html` 을 붙여넣고 새 버전으로 배포(같은 화면이 두 길에서 돎 — Apps Script 에서는 지금과 같음).
 
 ### v0.12.6 — 대화 단계 값(Claude · 제안만) · 거래 13단계 · ERP 단계 사실 · 대화의 인쿼리 진행 · 문의·검색 확인용 · 임의 검색 이력 · 검색 사진 (2026-10-25 — 0.12.5 위에; 설치는 0.12.7 키트로 — 위 절)
 
@@ -1065,7 +1067,7 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v<버전>.tgz && bash g9-crm-kit/cloud/b
 
 DB · 자격 증명 · MQ 비밀번호 · 인증서는 그대로이고, 새 코드로 `crm migrate` 를 돌린 뒤 코드를 바꾸고 서비스를 다시 시작합니다(0.12.1 부터 — 마이그레이션이 멈추면 코드는 그대로; 0.12.0 까지는 코드를 먼저 바꿈). Apps Script 는 `GS_VERSION` 이 바뀐 판에서만 다시 붙여넣습니다(4장 갱신).
 
-**v0.12.6 → v0.12.7** (전용 주소 — 맨 위 v0.12.7 절 · 23장): 같은 명령에 `WEB_MODE=firebase` 를 붙여(처음 한 번 — 다음부터는 VM 메타데이터로 켠 채) `g9-crm-kit-v0.12.7.tgz` 로. DB 에 `021_web_users`. MQ VM 은 바뀌지 않음. 끝에 `WEB_URL=…` · `WEB_RESULT=ok`(또는 `redirect-uri-needed` — 23장 ①). Apps Script 다시 붙여넣기(`crm-0.12.7` — 화면이 전용 주소에서도 돎; Apps Script 에서는 그대로). 전용 주소를 쓰지 않으면 `WEB_MODE` 없이 — 그때는 Apps Script 만(0.12.6 과 같음).
+**v0.12.6 → v0.12.7** (전용 주소 — 맨 위 v0.12.7 절 · 23장): 같은 명령에 `WEB_MODE=firebase` 를 붙여(처음 한 번 — 다음부터는 VM 메타데이터로 켠 채) `g9-crm-kit-v0.12.7.tgz` 로. DB 에 `021_web_users`. MQ VM 은 바뀌지 않음. 끝에 `WEB_URL=…` · `WEB_RESULT=ok`(또는 `redirect-uri-needed` — 23장 운영자 할 일 2번). Apps Script 다시 붙여넣기(`crm-0.12.7` — 화면이 전용 주소에서도 돎; Apps Script 에서는 그대로). 전용 주소를 쓰지 않으면 `WEB_MODE` 없이 — 그때는 Apps Script 만(0.12.6 과 같음).
 
 **v0.12.5 → v0.12.6** (대화 단계 값 · 13단계 · 대화의 인쿼리 진행 · 임의 검색 이력 · 검색 사진 — 맨 위 v0.12.6 절): 같은 명령을 `g9-crm-kit-v0.12.7.tgz` 로(`AAA_VM=g9-collector` 도 같이). DB 에 `019_stages13`(거래 14 → 13단계 — 진행 중 거래의 번호가 바뀌고 기록에 한 줄) · `020_message_stages`. 회사 Claude 키가 있으면 새 서비스 `g9-crm-stage` 가 켜짐. MQ VM · 수집기는 그대로. Apps Script 다시 붙여넣기(`crm-0.12.6` — 4장 갱신).
 
@@ -1893,7 +1895,7 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.7.tgz && WEB_MODE=firebase APPROVE
 | VM | 메타데이터 `g9-crm-web=firebase` · `g9-crm-web-project=<프로젝트>` → 설치가 `/etc/g9-crm/crm.env` 에 `CRM_WEB_PORT=8794` · `CRM_WEB_PROJECT` · `CRM_WEB_SITE` → `g9-crm-sync` 가 웹 API 를 함께 엶. DB 에 `021_web_users`(`crm_web_users`) |
 | ② 계정 | 서비스 계정 `g9-crm-web`(Cloud Run 실행용 — **권한 없음** · 키 파일 없음) |
 | ③ 방화벽 | `g9-crm-allow-web-run` — tcp:8794 ← 출발 태그 `g9-crm-web-run`(Cloud Run Direct VPC egress) → 대상 태그 `g9-crm`, 우선순위 800(차단 규칙 `g9-deny-ingress` 900 앞). VM 에 외부 IP · 공개 포트는 여전히 없음 |
-| ④ 중계 | Cloud Run `g9-crm-api`(서울 · `caddy:2.11.2-alpine` · gen2 · min 0 · max 3 · 60초) — `/api/v1/*` 만 VM 내부 IP:8794 로(쿠키 지움 · 본문 64 KiB), 그 밖 404. 공개 호출(Hosting 이 부르므로 — 데이터는 토큰 없이는 안 나감) |
+| ④ 중계 | Cloud Run `g9-crm-api`(서울 · `caddy:2.11.2-alpine` · gen2 · min 0 · max 3 · 60초) — `/api/v1/*` 만 VM 내부 IP:8794 로(쿠키 지움 · 본문 64 KiB · VM 쪽 연결은 30초 쉬면 닫음 — VM 의 65초보다 먼저), 그 밖 404. 공개 호출(Hosting 이 부르므로 — 데이터는 토큰 없이는 안 나감). 다시 실행하면 **돌고 있는 이미지**로 다시 배포(`RELAY_IMAGE=` 로 바꿈), 다시 배포가 실패하면 돌고 있는 판을 두고 ⑤~⑦ 을 계속 |
 | ⑤ 사이트 | Hosting 사이트 `g9-crm`(이름이 전역에서 쓰였으면 `g9auto-crm` — 끝의 `WEB_URL` 이 실제 주소, VM 메타데이터 `g9-crm-web-site`) · Authentication 승인 도메인에 `<사이트>.web.app` · `<사이트>.firebaseapp.com` |
 | ⑥ 화면 | 키트에 든 화면(`cloud/web/dist` — 키트를 만들 때 `Index.html` + Firebase 로그인 모듈로 빌드, Cloud Shell 에서는 빌드 안 함) → Hosting 배포(`cloud/web/deploy_hosting.mjs` — Firebase CLI 없이 REST, 바뀐 파일만). `/api/**` → Cloud Run `g9-crm-api` |
 | ⑦ 확인 | 화면 200 · `/__/firebase/init.json` 200(프로젝트 일치) · `POST /api/v1/me` 401(로그인 전 — 정상: Hosting → Cloud Run → VM 웹 API 까지 닿음) · 돌아오는 주소 등록 여부(로그인 시작 주소에 대한 accounts.google.com 의 응답으로 추정 — 안 됐으면 `WEB_RESULT=redirect-uri-needed` 와 콘솔 안내) |
@@ -1920,7 +1922,7 @@ sudo g9crm status                                # [전용 주소] 켬 — https
 
 ### 보안 메모
 
-- 화면 파일(정적)은 누구나 받을 수 있지만 자료가 없습니다. 자료는 `/api` 뿐이고, VM 이 **토큰을 맨 먼저** 확인합니다(실패하면 DB 를 읽기 전에 401 · 403). 토큰 실패가 이어지면 답을 늦춥니다.
+- 화면 파일(정적)은 누구나 받을 수 있지만 자료가 없습니다. 자료는 `/api` 뿐이고, VM 이 **토큰을 맨 먼저** 확인합니다(실패하면 DB 를 읽기 전에 401 · 403). 잘못된 토큰이 이어지면 그 401 답만 늦춥니다(최대 3초 · 한 번에 8개까지 — 로그인한 사용자는 기다리지 않음). 같은 실패는 1분에 5줄까지만 로그에 남기고 나머지는 개수만.
 - 모든 답에 `Cache-Control: no-store`(Hosting CDN 에 남지 않음). 식별자(요청 번호 · VIS · 작업 번호)는 주소가 아니라 POST 본문에 — Cloud Run 요청 로그에는 `/api/v1/state` 같은 경로 · 상태 코드만 남습니다. VM 로그에도 경로 · 상태 · 까닭 코드만(토큰 · 이메일 · 본문 없음).
 - 화면은 외부 스크립트를 싣지 않습니다(로그인 모듈도 같은 출처 — 키트를 만들 때 묶음). CSP: 스크립트 = 같은 출처 + `apis.google.com`(Firebase 로그인), 연결 = 같은 출처 + Google 로그인 API, 인라인 스크립트 · 스타일 없음. 머리글: `X-Frame-Options SAMEORIGIN` · `Cross-Origin-Opener-Policy same-origin-allow-popups` · `nosniff` · `Referrer-Policy no-referrer` · `X-Robots-Tag noindex`.
 - 실제 Google 계정 로그인은 운영자의 첫 배포에서 확인합니다(이 저장소의 시험은 가짜 Google 키 · 가짜 로그인 · 가짜 Hosting API).
@@ -1938,8 +1940,11 @@ sudo g9crm status                                # [전용 주소] 켬 — https
 
 ### 끄기 · 지우기
 
+끄기는 설치 때와 **같은 줄**에 `WEB_MODE=off` 만 바꿔서(`APPROVERS` · `AAA_NORM_BUCKET` · `AAA_VM` 을 빼면 그 설정도 바뀝니다 — 3장 '다시 실행'):
+
 ```bash
-WEB_MODE=off bash g9-crm-kit/cloud/bootstrap.sh     # VM 웹 API 닫음(전용 주소의 /api 는 502) — 아래는 자원까지 지울 때
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.7.tgz && WEB_MODE=off APPROVERS="ariranginternational@gmail.com" WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+# ↑ VM 웹 API 닫음(전용 주소의 /api 는 502 · Apps Script 화면은 그대로) — 아래는 자원까지 지울 때
 gcloud run services delete g9-crm-api --region asia-northeast3
 gcloud compute firewall-rules delete g9-crm-allow-web-run
 # Hosting 사이트: Firebase 콘솔 › Hosting › g9-crm › 사이트 사용 중지 · 서비스 계정 g9-crm-web 은 권한이 없어 남겨도 됨

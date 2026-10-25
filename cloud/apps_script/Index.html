@@ -594,6 +594,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
 .login .card { max-width: 380px; width: 100%; text-align: center; }
 .login h2 { margin: 6px 0 4px; font-size: 20px; }
 .login button.btn { width: 100%; margin-top: 14px; }
+.login button.btn[hidden] { display: none; }
 .login .msg { margin-top: 12px; color: var(--danger); font-size: 13px; white-space: pre-wrap; text-align: left; }
 .login .msg:empty { display: none; }
 .role-pill { font-size: 12px; border: 1px solid var(--line-strong); border-radius: 999px; padding: 2px 9px; color: var(--muted); white-space: nowrap; }
@@ -1446,11 +1447,13 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
       if (e && e.status === 401 && e.code === 'invalid_token') return once(true);
       throw e;
     }).catch(function (e) {
-      if (e && (e.status === 401 || (e.status === 403 && (e.code === 'account_not_registered' || e.code === 'account_disabled')))) webSignedOut(e.code === 'unauthenticated' ? '' : errText(e));
+      if (webAccountError(e)) webSignedOut(e.code === 'unauthenticated' ? '' : errText(e));
       else if (e instanceof TypeError) e = new Error('서버에 닿지 않습니다 — 인터넷 연결을 확인한 뒤 다시 시도하세요');
       throw e;
     });
   }
+  /* signed out, token refused or the account not let in (webCall sends these back to the sign-in page itself) */
+  function webAccountError(e) { return !!e && (e.status === 401 || (e.status === 403 && (e.code === 'account_not_registered' || e.code === 'account_disabled'))); }
   function errText(e) { return str(e && e.message ? e.message : e) || '오류'; }
   function toast(msg) {
     var t = $('toast'); t.textContent = msg;
@@ -5176,11 +5179,13 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
     logo('loginMark', 'symbol');
     return box;
   }
+  /* signedIn: true = signed in but not let in (log-out only) · 'retry' = signed in, the VM did not answer (try again or log out) */
   function loginShow(msg, signedIn) {
     var box = loginBox();
     box.hidden = false;
     $('loginMsg').textContent = msg || '';
-    $('loginBtn').hidden = !!signedIn; $('loginBtn').disabled = false;
+    $('loginBtn').hidden = signedIn === true; $('loginBtn').disabled = false;
+    $('loginBtn').textContent = signedIn === 'retry' ? '다시 시도' : 'Google 계정으로 로그인';
     $('loginOut').hidden = !signedIn;
   }
   /* signed out, token refused or the account not let in: back to the sign-in page, and nothing of the CRM left on it */
@@ -5214,15 +5219,16 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
     $('updated').textContent = '로그인 확인 중…';
     Promise.resolve(auth.ready()).then(function (email) {
       if (!email) { loginShow(''); return; }
-      return webMe().catch(function (e) { if ($('login') && !$('login').hidden) return; loginShow(errText(e), true); });
+      return webMe().catch(function (e) { if (!webAccountError(e)) loginShow(errText(e), 'retry'); });
     }, function (e) { loginShow('로그인 설정을 읽지 못했습니다 — ' + errText(e)); });
   }
   function webSignIn() {
     var auth = window.G9_WEB_AUTH;
     $('loginBtn').disabled = true; $('loginMsg').textContent = '';
-    Promise.resolve(auth.signIn()).then(function () {
+    // [다시 시도] (signed in, the VM did not answer) asks the VM again without a new Google sign-in
+    Promise.resolve(auth.email() ? null : auth.signIn()).then(function () {
       if (!auth.email()) { loginShow(''); return; }
-      return webMe().catch(function (e) { if (!$('login').hidden) return; loginShow(errText(e), true); });
+      return webMe().catch(function (e) { if (!webAccountError(e)) loginShow(errText(e), 'retry'); });
     }, function (e) {
       var code = str(e && e.code);
       loginShow(code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request' ? '' : '로그인하지 못했습니다 — ' + errText(e));

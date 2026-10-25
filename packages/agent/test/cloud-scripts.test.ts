@@ -2727,6 +2727,20 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
 
   // ---------------------------------------------------------------- kit 0.10.0: the ERP ledger from Google Drive
 
+  it("status [마지막 동기화]: the last pass line of g9-crm-sync, not a web API or thumbnail line logged after it", () => {
+    const vm = fakeVm();
+    try {
+      vm.setMode("lines");
+      writeFileSync(
+        join(vm.root, "bin/journalctl"),
+        "#!/bin/bash\ncase \"$*\" in *\"-u g9-crm-sync -n 400\"*) printf '%s\\n' 'cloud-sync requests=0 ok=0 rejected=0 deferred=0' 'cloud-sync requests=2 ok=2 rejected=0 deferred=0' 'cloud-sync search thumbs job=abc vis=2' 'web-api route=me status=404 reason=route_not_found' ;; esac\nexit 0\n",
+      );
+      expect(vm.g9crm("status").stdout).toContain("\n[마지막 동기화] cloud-sync requests=2 ok=2 rejected=0 deferred=0\n");
+    } finally {
+      vm.cleanup();
+    }
+  });
+
   it("erp drive without an argument: the folder in erp.env and the address to share it with, as crm erp-drive account names it (erp.env's ERP_DRIVE_SA honoured, no database) - nothing changed", () => {
     const vm = fakeVm();
     try {
@@ -4228,7 +4242,7 @@ const credStatusText = (over: Record<string, "있음" | "없음"> = {}) =>
     .map(([k, v]) => `${k.padEnd(13)} ${v}\n`)
     .join("");
 
-function fakeCloud(state: { vm?: boolean; relay?: boolean; relayImage?: string; relayReady?: string; relayCreated?: string; meta?: Record<string, string>; nat?: string; deployFail?: string; noAllUsers?: boolean; exclusion?: boolean; cred?: Record<string, "있음" | "없음">; strictSa?: boolean; account?: string } = {}) {
+function fakeCloud(state: { vm?: boolean; relay?: boolean; relayImage?: string; relayReady?: string; relayCreated?: string; meta?: Record<string, string>; nat?: string; deployFail?: string; noAllUsers?: boolean; exclusion?: boolean; cred?: Record<string, "있음" | "없음">; strictSa?: boolean; account?: string; webRelay?: { image: string; ready: string; created: string }; webDeployFail?: string } = {}) {
   const root = tmp("g9-boot-");
   const kit = join(root, "kit/g9-crm-kit");
   const s = join(root, "state");
@@ -4251,6 +4265,9 @@ function fakeCloud(state: { vm?: boolean; relay?: boolean; relayImage?: string; 
   if (state.strictSa) writeFileSync(join(s, "strict_sa"), "");
   // kit 0.12.7: the Cloud Shell account web_firebase.sh asks for (gcloud config get-value account)
   if (state.account) writeFileSync(join(s, "account"), state.account);
+  // the dedicated screen's relay g9-crm-api as it runs (web_firebase.sh ④), and a redeploy that fails
+  if (state.webRelay) writeFileSync(join(s, "web_relay.json"), JSON.stringify({ metadata: { name: "g9-crm-api" }, spec: { template: { spec: { containers: [{ image: state.webRelay.image }] } } }, status: { latestReadyRevisionName: state.webRelay.ready, latestCreatedRevisionName: state.webRelay.created } }));
+  if (state.webDeployFail) writeFileSync(join(s, "web_deploy_fail"), state.webDeployFail);
   writeFileSync(
     join(bin, "gcloud"),
     `#!/bin/bash
@@ -4259,7 +4276,9 @@ S=${s}
 a="$*"
 case "$a" in
   "config get-value account"*) [ -s "$S/account" ] && cat "$S/account"; exit 0 ;;
-  "run deploy g9-crm-api"*) prev=""; for x in "$@"; do [ "$prev" = --env-vars-file ] && cp "$x" "$S/relay-env.yaml"; prev="$x"; done; exit 0 ;;
+  "run services describe g9-crm-api"*"--format=json"*) [ -s "$S/web_relay.json" ] || { echo "ERROR: Cannot find service" >&2; exit 1; }; cat "$S/web_relay.json"; exit 0 ;;
+  "run deploy g9-crm-api"*) prev=""; for x in "$@"; do [ "$prev" = --env-vars-file ] && cp "$x" "$S/relay-env.yaml"; prev="$x"; done
+     if [ -s "$S/web_deploy_fail" ]; then cat "$S/web_deploy_fail" >&2; exit 1; fi; exit 0 ;;
   "iam service-accounts describe "*) if [ -e "$S/strict_sa" ] && [ ! -e "$S/sa_\${4%%@*}" ]; then echo "ERROR: NOT_FOUND" >&2; exit 1; fi; exit 0 ;;
   "iam service-accounts create "*) touch "$S/sa_$4"; exit 0 ;;
   "run services describe g9-crm-wa-relay"*"--format=json"*) [ -s "$S/relay_url" ] || { echo "ERROR: Cannot find service" >&2; exit 1; }
@@ -4814,7 +4833,8 @@ describe.skipIf(!JQ)("bootstrap.sh WEB_MODE (the dedicated screen) with a fake g
       // the preflight's Firebase look-up comes before the first VM is created
       expect(c.curlCalls()[0]).toBe("GET https://firebase.googleapis.com/v1beta1/projects/g9test");
       const crmMeta = metadataOf(c.find("compute", "instances", "create", "g9-crm")[0]!);
-      expect(crmMeta).toContain("|g9-crm-web=firebase|g9-crm-web-project=g9test");
+      // the site too: the VM's setup (CRM_WEB_SITE) runs before web_firebase.sh records the one it settles on
+      expect(crmMeta).toContain("|g9-crm-web=firebase|g9-crm-web-project=g9test|g9-crm-web-site=g9-crm");
       // ② a relay identity with no role, ③ the one port from the relay's tag only, ④ the relay
       expect(c.find("iam", "service-accounts", "describe", "g9-crm-web@g9test.iam.gserviceaccount.com").length).toBeGreaterThan(0);
       expect(c.find("projects", "add-iam-policy-binding").filter((x) => x.some((a) => a.includes("g9-crm-web@")))).toEqual([]);
@@ -4891,7 +4911,7 @@ describe.skipIf(!JQ)("bootstrap.sh WEB_MODE (the dedicated screen) with a fake g
     try {
       const r = off.run({ WEB_MODE: "off" });
       expect(r.code, r.stdout).toBe(0);
-      expect(off.find("compute", "instances", "add-metadata", "g9-crm").map(metadataOf).find((m) => m.startsWith("^|^g9-crm-bucket="))).toContain("|g9-crm-web=|g9-crm-web-project=g9test");
+      expect(off.find("compute", "instances", "add-metadata", "g9-crm").map(metadataOf).find((m) => m.startsWith("^|^g9-crm-bucket="))).toContain("|g9-crm-web=|g9-crm-web-project=g9test|g9-crm-web-site=g9-crm");
       expect(off.find("run", "deploy", "g9-crm-api")).toEqual([]);
       expect(off.curlCalls()).toEqual([]);
       expect(r.stdout).toContain("== 전용 주소 끔 (g9-crm 웹 API 닫음 — 자원은 남김)");
@@ -4908,6 +4928,49 @@ describe.skipIf(!JQ)("bootstrap.sh WEB_MODE (the dedicated screen) with a fake g
       expect(bad.calls().filter((x) => x[0] !== "config")).toEqual([]);
     } finally {
       bad.cleanup();
+    }
+  });
+
+  it("a running relay is redeployed with its own image; a failed redeploy leaves it serving and goes on to the screen; with none running it stops and the summary says to run again", () => {
+    const meta = { "g9-crm-web": "firebase", "g9-crm-web-site": "g9-crm" };
+    const kept = webCloud({ vm: true, meta, webRelay: { image: "docker.io/library/caddy:2.10.2-alpine", ready: "g9-crm-api-00002-abc", created: "g9-crm-api-00002-abc" } });
+    try {
+      const r = kept.run();
+      expect(r.code, r.stdout).toBe(0);
+      expect(flag(kept.find("run", "deploy", "g9-crm-api")[0]!, "--image")).toBe("docker.io/library/caddy:2.10.2-alpine");
+    } finally {
+      kept.cleanup();
+    }
+    // the newest revision failed: its template holds the image that failed - the kit's default instead
+    const failedLast = webCloud({ vm: true, meta, webRelay: { image: "docker.io/library/caddy:typo", ready: "g9-crm-api-00001-abc", created: "g9-crm-api-00002-xyz" } });
+    try {
+      expect(failedLast.run().code).toBe(0);
+      expect(flag(failedLast.find("run", "deploy", "g9-crm-api")[0]!, "--image")).toBe("docker.io/library/caddy:2.11.2-alpine");
+    } finally {
+      failedLast.cleanup();
+    }
+    const limit = "ERROR: (gcloud.run.deploy) toomanyrequests: You have reached your pull rate limit.";
+    const serving = webCloud({ vm: true, meta, webRelay: { image: "docker.io/library/caddy:2.11.2-alpine", ready: "g9-crm-api-00001-abc", created: "g9-crm-api-00001-abc" }, webDeployFail: limit });
+    try {
+      const r = serving.run();
+      expect(r.code, r.stdout).toBe(0);
+      expect(r.stdout).toContain("!! 중계를 다시 배포하지 못했습니다 — 지금 돌고 있는 판(g9-crm-api-00001-abc)을 그대로 두고 계속합니다(화면 · 확인).");
+      // ⑤ ⑥ ⑦ still ran: the kit's screen is deployed and checked
+      expect(serving.nodeCalls().some((x) => /deploy_hosting\.mjs deploy /u.test(x))).toBe(true);
+      expect(r.stdout).toContain("WEB_RESULT=ok");
+    } finally {
+      serving.cleanup();
+    }
+    const none = webCloud({ vm: true, meta, webDeployFail: limit });
+    try {
+      const r = none.run();
+      expect(r.code, r.stdout).toBe(0);
+      expect(r.stdout).toContain("!! Cloud Run 배포 실패");
+      expect(none.nodeCalls().some((x) => /deploy_hosting\.mjs deploy /u.test(x))).toBe(false);
+      expect(r.stdout).toContain("!! 전용 주소: https://g9-crm.web.app — 다 만들지 못했습니다(위) · 원인을 고친 뒤 이 명령을 다시 실행하거나 bash g9-crm-kit/cloud/web_firebase.sh 만 실행");
+      expect(r.stdout).not.toContain("web_firebase.sh --check");
+    } finally {
+      none.cleanup();
     }
   });
 });
@@ -4941,7 +5004,7 @@ describe("web_firebase.sh and the relay configuration", () => {
     }
   });
 
-  it("relay_caddy.py: /api/v1/* only to the VM's port (64 KiB, no Cookie), 404 elsewhere; a public address is refused", () => {
+  it("relay_caddy.py: /api/v1/* only to the VM's port (64 KiB, no Cookie, idle 30 s < the VM's 65 s), 404 elsewhere; a public address is refused", () => {
     const r = spawnSync("python3", ["-I", join(CLOUD, "web/relay_caddy.py"), "10.178.0.5", "8794"], { encoding: "utf8" });
     expect(r.status).toBe(0);
     const cfg = JSON.parse(/^G9_CADDY_JSON: '(.*)'$/su.exec(r.stdout.trim())![1]!.replace(/''/g, "'")) as any;
@@ -4952,7 +5015,7 @@ describe("web_firebase.sh and the relay configuration", () => {
     expect(server.routes[0].match).toEqual([{ path: ["/api/v1/*"] }]);
     expect(server.routes[0].handle).toEqual([
       { handler: "request_body", max_size: 65536 },
-      { handler: "reverse_proxy", upstreams: [{ dial: "10.178.0.5:8794" }], headers: { request: { delete: ["Cookie"] } } },
+      { handler: "reverse_proxy", upstreams: [{ dial: "10.178.0.5:8794" }], headers: { request: { delete: ["Cookie"] } }, transport: { protocol: "http", keep_alive: { idle_timeout: "30s" } } },
     ]);
     expect(server.routes[1]).toMatchObject({ handle: [{ handler: "static_response", status_code: 404 }] });
     for (const args of [["8.8.8.8", "8794"], ["10.0.0.2", "80"], ["not-an-ip", "8794"]]) expect(spawnSync("python3", ["-I", join(CLOUD, "web/relay_caddy.py"), ...args]).status).toBe(2);
@@ -5104,6 +5167,18 @@ describe("deploy_hosting.mjs against a fake Firebase Hosting API", () => {
     } finally {
       await h.close();
       rmSync(dist, { recursive: true, force: true });
+    }
+  });
+
+  it("runs from a kit unpacked under a path with spaces and Korean (not a silent no-op)", () => {
+    const dir = join(tmp("g9-kit-"), "내 키트 a b", "cloud", "web");
+    mkdirSync(dir, { recursive: true });
+    cpSync(SCRIPT, join(dir, "deploy_hosting.mjs"));
+    try {
+      const r = spawnSync(process.execPath, [join(dir, "deploy_hosting.mjs")], { encoding: "utf8" });
+      expect([r.status, r.stderr]).toEqual([2, expect.stringContaining("사용: deploy_hosting.mjs ensure-site")]);
+    } finally {
+      rmSync(join(dir, "../../.."), { recursive: true, force: true });
     }
   });
 });
