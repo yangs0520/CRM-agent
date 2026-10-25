@@ -1532,15 +1532,23 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
         mkdirSync(join(dir, "packages/agent/dist"), { recursive: true });
         writeFileSync(join(dir, "VERSION"), version);
       };
-      const env = { CRM_ROOT: srv, ETC_DIR: etc, NODE_PREFIX: join(root, "opt"), RUN_AS: "root" };
+      // systemctl: g9-crm-sync is running (kit 0.12.6 - stopped before the migration)
+      const bin = join(root, "bin");
+      mkdirSync(bin);
+      writeFileSync(join(bin, "systemctl"), `#!/bin/bash\nprintf '%s\\n' "$*" >> ${stub}/systemctl\nexit 0\n`);
+      chmodSync(join(bin, "systemctl"), 0o755);
+      const systemctl = () => { const l = existsSync(join(stub, "systemctl")) ? readFileSync(join(stub, "systemctl"), "utf8").trim().split("\n") : []; rmSync(join(stub, "systemctl"), { force: true }); return l; };
+      const env = { CRM_ROOT: srv, ETC_DIR: etc, NODE_PREFIX: join(root, "opt"), RUN_AS: "root", PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}` };
       // a stopped migration: the old code stays where the services run it, the staged one stays aside (the next run
-      // builds it again); the setup stops there
+      // builds it again); the setup stops there - and g9-crm-sync, stopped before it, stays stopped (said so)
       tree(join(srv, "app"), "old");
       tree(join(srv, "app.new"), "new");
       writeFileSync(join(stub, "fail"), "");
       const failed = setupLib("migrate_staged; swap_app; echo swapped", env);
       expect([failed.code, failed.stdout]).toEqual([1, ""]);
       expect(failed.stderr).toContain("마이그레이션 014_templates 적용 실패");
+      expect(failed.stderr).toContain("!! g9-crm-sync(화면 요청)를 멈춰 두었습니다 — 위 오류를 해결한 뒤 설치를 다시 실행하세요(그때 다시 켬)");
+      expect(systemctl()).toEqual(["is-active --quiet g9-crm-sync", "stop g9-crm-sync"]);
       expect(readFileSync(join(srv, "app/VERSION"), "utf8")).toBe("old");
       expect(readFileSync(join(srv, "app.new/VERSION"), "utf8")).toBe("new");
       expect(readFileSync(join(stub, "args"), "utf8")).toBe(`${join(srv, "app.new/packages/agent/dist/cli.js")} migrate\n`);
@@ -1549,6 +1557,7 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
       rmSync(join(stub, "args"));
       const ok = setupLib("migrate_staged; swap_app; echo swapped", env);
       expect([ok.code, ok.stdout, ok.stderr]).toEqual([0, "applied: 014_templates\nswapped\n", ""]);
+      expect(systemctl()).toEqual(["is-active --quiet g9-crm-sync", "stop g9-crm-sync"]);
       expect(readFileSync(join(stub, "args"), "utf8")).toBe(`${join(srv, "app.new/packages/agent/dist/cli.js")} migrate\n`);
       expect(readFileSync(join(srv, "app/VERSION"), "utf8")).toBe("new");
       expect(readdirSync(srv).sort()).toEqual([".creds", "app"]);
@@ -1564,6 +1573,12 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
       expect(setupLib("migrate_staged; swap_app", env).code).toBe(0);
       expect(readFileSync(join(srv, "app/VERSION"), "utf8")).toBe("first");
       expect(readdirSync(srv).sort()).toEqual([".creds", "app"]);
+      expect(systemctl()).toEqual(["is-active --quiet g9-crm-sync", "stop g9-crm-sync"]);
+      // without systemd (G9_NO_SYSTEMD=1) nothing is stopped
+      tree(join(srv, "app.new"), "again");
+      expect(setupLib("migrate_staged; swap_app", { ...env, G9_NO_SYSTEMD: "1" }).code).toBe(0);
+      expect(readFileSync(join(srv, "app/VERSION"), "utf8")).toBe("again");
+      expect(systemctl()).toEqual([]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

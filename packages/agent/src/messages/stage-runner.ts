@@ -20,7 +20,7 @@ import { kstDayStart } from "../admin/messages.js";
 import type { Db } from "../storage/db.js";
 import { DEAL_STAGES } from "../storage/deals.js";
 import { MessageStageRepository, type StageBatchRow, type StageStats } from "../storage/message-stages.js";
-import { ClaudeStageClassifier, stageText, type StageInput } from "./stages.js";
+import { billedBatchError, ClaudeStageClassifier, stageText, type StageInput } from "./stages.js";
 
 export const LIVE_HOURS = 48;
 export const PER_TICK = 10;
@@ -34,10 +34,11 @@ export const BATCH_RESULTS_MS = 29 * 86_400_000;
 /** A batch Anthropic does not know (404) is given up once that lasts this long - a key put right sooner finds it again. */
 export const NOT_FOUND_GRACE_MS = 24 * 3_600_000;
 /**
- * The answers to a cancel that say the batch is gone or done at Anthropic (not found · ended already): closed here all
- * the same. Any other (401 · 403 the key, 429, 5xx, the network) means Anthropic was not asked - nothing changes.
+ * The answers to a cancel that say the batch is done at Anthropic (ended already): closed here all the same. A 404 is
+ * taken as gone only once batchTick's NOT_FOUND_GRACE_MS has run out (another workspace's key answers 404 for a batch
+ * still running there). Any other (401 · 403 the key, 429, 5xx, the network) means Anthropic was not asked.
  */
-const CANCEL_GONE = new Set([400, 404, 409]);
+const CANCEL_GONE = new Set([400, 409]);
 /** The largest backfill batch (the API takes 100,000; one this size runs within the day). */
 export const BACKFILL_MAX = 10_000;
 /** Rough cost of one reading through a batch (half price) - for the backfill's dry run only. */
@@ -210,7 +211,7 @@ export class StageRunner {
         for await (const r of this.opts.classifier.results(b.batch_id, inputs)) {
           if (r.reading) {
             if (await this.repo.saveReading(r.id, r.reading, { model: b.model, via: "batch", at, batchId: b.batch_id })) ok += 1;
-          } else if (await this.repo.saveFailure(r.id, r.error ?? "errored", at, { batchId: b.batch_id })) {
+          } else if (await this.repo.saveFailure(r.id, r.error ?? "errored", at, { batchId: b.batch_id, final: billedBatchError(r.error) })) {
             bad += 1;
           }
         }
@@ -260,9 +261,10 @@ export class StageRunner {
    * Give up a backfill batch by hand (crm stages cancel): cancel it at Anthropic while it still runs there (requests
    * already run stay billed), close it as canceled and release its messages for the next backfill (results imported
    * after that are not saved). A batch closed already is left as it is (`closed` false - a cancel run again changes
-   * nothing); one Anthropic says is gone or done there (CANCEL_GONE - 404 another workspace's key or deleted, ended
-   * already) is closed all the same (`anthropic` "refused"). Throws, changing nothing, when Anthropic could not be asked
-   * (401 · 403 the key, 429, 5xx, the network - it may still run and bill the batch): run it again. Null: no such batch.
+   * nothing); one Anthropic says is done there (CANCEL_GONE - ended already), or has not known for NOT_FOUND_GRACE_MS
+   * (404 - deleted), is closed all the same (`anthropic` "refused"). Throws, changing nothing but the start of a 404,
+   * when Anthropic could not be asked or does not know the batch yet (401 · 403 the key, 404 within the grace - another
+   * workspace's key?, 429, 5xx, the network - it may still run and bill the batch): run it again. Null: no such batch.
    */
   async cancel(batchId: string): Promise<{ state: StageBatchRow["state"]; closed: boolean; released: number; anthropic: "canceled" | "refused" | "not_asked" } | null> {
     const b = await this.repo.batch(batchId);
@@ -275,7 +277,14 @@ export class StageRunner {
         anthropic = "canceled";
       } catch (err) {
         const status = httpStatus(err);
-        if (status === null || !CANCEL_GONE.has(status)) throw err;
+        if (status === 404) {
+          const at = this.now().toISOString();
+          const since = b.not_found_since ?? at;
+          if (Date.parse(at) - Date.parse(since) < NOT_FOUND_GRACE_MS) {
+            if (!b.not_found_since) await this.repo.updateBatch(batchId, { checked_at: at, error: errorClass(err), not_found_since: since });
+            throw err;
+          }
+        } else if (status === null || !CANCEL_GONE.has(status)) throw err;
         anthropic = "refused";
       }
     }

@@ -1071,6 +1071,7 @@ CREATE TABLE crm_message_stages (
   attempts          smallint NOT NULL DEFAULT 0,
   next_at           timestamptz,                                       -- a failed reading is tried again after this
   error             text CHECK (char_length(error) <= 200),
+  final             boolean NOT NULL DEFAULT false,                    -- a billed answer without a reading: never asked again
   batch_id          text                                               -- the backfill batch it waits in
 );
 CREATE INDEX crm_message_stages_batch ON crm_message_stages (batch_id) WHERE batch_id IS NOT NULL;

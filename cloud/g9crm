@@ -78,7 +78,8 @@
 #                              지난 일괄은 실패로 닫고 메시지를 돌려놓음
 #   stages cancel <일괄>       보낸 일괄(번호는 sudo g9crm stages 에 나옴)을 그만둠: Anthropic 에서 아직 처리 중이면 취소(이미
 #                              처리된 요청은 비용이 듦) · 결과는 받지 않음 · 그 메시지는 다음 backfill 로 — yes 를 받음.
-#                              Anthropic 이 키를 받지 않거나(401 · 403) 닿지 않으면 아무것도 닫지 않음
+#                              Anthropic 이 키를 받지 않거나(401 · 403) 닿지 않으면 아무것도 닫지 않음 · 모르는 일괄(404 — 다른
+#                              작업 공간의 키?)은 24시간이 지나야 닫음
 #   stages export [<일수>] [--manual-only]   분류 학습 자료 JSONL(가린 글 · 가명 번호 — 고객 이름 · 번호 · CRM 번호 없음)을
 #                              $CRM_ROOT/exports/ 에 root 0600 으로(기본 365일 · --manual-only: 담당자가 고친 것만)
 #   templates [list [--all]]   정형 문구(키트 0.12.0): 사용 중 · 승인 대기 유형과 판, ko · en 문구, 변수 — 승인하기 전에 읽음

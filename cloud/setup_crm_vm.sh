@@ -309,13 +309,24 @@ stage_app() {
 # matches the database: a migration that stops (as 0.11.0's and 0.12.0's did on a VM that had run the web line's kits)
 # leaves the services, their restarts and every g9crm command on the old code - not on new code that stops at its own
 # migrate() - and no service restarting meanwhile (Restart=on-failure) runs the new migrations before this, so the setup
-# log shows its `renamed:` / `applied:` lines.
+# log shows its `renamed:` / `applied:` lines. Kit 0.12.6: the screen requests' service (g9-crm-sync) is stopped first -
+# a pass of the old code after a migration that changes what numbers mean (019_stages13: 14 stages to 13) would write
+# the old screen's numbers into the new table. install_units starts it on the new code; a migration that stops leaves
+# it stopped (said so) - the old code must not run on a database it no longer matches.
 migrate_staged() {
-  local APP="$APP.new"
-  run_crm_as_service_user migrate
+  local APP="$APP.new" stopped=0
+  if [ "${G9_NO_SYSTEMD:-0}" != 1 ] && command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet g9-crm-sync; then
+    systemctl stop g9-crm-sync
+    stopped=1
+  fi
+  if ! run_crm_as_service_user migrate; then
+    [ "$stopped" = 1 ] && echo "!! g9-crm-sync(화면 요청)를 멈춰 두었습니다 — 위 오류를 해결한 뒤 설치를 다시 실행하세요(그때 다시 켬)" >&2
+    return 1
+  fi
 }
 
-# The staged code in place of the running one; the services keep their processes until install_units restarts them.
+# The staged code in place of the running one; the services keep their processes (g9-crm-sync stopped above) until
+# install_units restarts them.
 swap_app() {
   rm -rf "$APP.old"
   [ -d "$APP" ] && mv "$APP" "$APP.old"

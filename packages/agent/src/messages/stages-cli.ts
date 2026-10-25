@@ -135,7 +135,9 @@ export async function stagesCommand(sub: string | undefined, values: StagesArgs,
       } catch (err) {
         // Anthropic was not asked (the key, 429, 5xx, the network) - the batch may still run and bill there: nothing closed
         const status = httpStatus(err);
-        const hint = status === 401 || status === 403 ? "회사 Claude 키를 확인한 뒤(sudo g9crm cred set anthropic)" : "잠시 뒤";
+        const hint = status === 401 || status === 403 ? "회사 Claude 키를 확인한 뒤(sudo g9crm cred set anthropic)"
+          : status === 404 ? `Anthropic 이 이 일괄을 모릅니다 — 다른 워크스페이스의 키인지 확인한 뒤(sudo g9crm cred set anthropic; 지운 일괄이면 ${NOT_FOUND_GRACE_MS / 3_600_000}시간 뒤 저절로 닫힘)`
+          : "잠시 뒤";
         console.error(`crm: 일괄 ${args[0]} 을(를) 취소하지 못했습니다(${errorClass(err)}) — 바꾼 것 없음(Anthropic 에서는 계속 처리될 수 있음): ${hint} 다시 하세요`);
         return 1;
       }

@@ -87,13 +87,14 @@ export class MessageStageRepository {
 
   /**
    * Messages for a backfill batch, oldest first: as pendingLive but sent from `since` to before `before` (the start of
-   * the live window - the live reader's), failed ones included.
+   * the live window - the live reader's), failed ones included unless final (a billed answer without a reading - a
+   * refusal, no or broken output: asking again pays again for the same answer).
    */
   async backfillCandidates(since: string, before: string, limit: number, q: Queryable = this.db): Promise<string[]> {
     const { rows } = await q.query<{ message_id: string }>(
       `SELECT m.message_id FROM crm_messages m LEFT JOIN crm_message_stages s ON s.message_id = m.message_id
         WHERE m.customer_id IS NOT NULL AND m.direction IN ${MESSAGE_KINDS} AND m.sent_at >= $1 AND m.sent_at < $2 AND ${NOT_DELETED}
-          AND (s.message_id IS NULL OR (s.claude_stage IS NULL AND s.manual_stage IS NULL AND s.batch_id IS NULL))
+          AND (s.message_id IS NULL OR (s.claude_stage IS NULL AND s.manual_stage IS NULL AND s.batch_id IS NULL AND NOT s.final))
         ORDER BY m.sent_at, m.message_id LIMIT $3`,
       [since, before, limit],
     );
@@ -151,7 +152,8 @@ export class MessageStageRepository {
 
   /**
    * A reading that failed: counted, tried again after STAGE_RETRY_MS (the error class or token only - never a text).
-   * `final`: not tried again live (an answer that gave no reading - asking again pays again for the same answer).
+   * `final`: not tried again, live or by a backfill (an answer that gave no reading - asking again pays again for the
+   * same answer).
    * `batchId`: as saveReading's. False: not saved.
    */
   async saveFailure(messageId: string, error: string, at: string, opts: { final?: boolean; batchId?: string } = {}, q: Queryable = this.db): Promise<boolean> {
@@ -160,16 +162,16 @@ export class MessageStageRepository {
     if (opts.batchId !== undefined) {
       const { rows } = await q.query(
         `UPDATE crm_message_stages SET attempts = CASE WHEN $4 THEN greatest(attempts + 1, $5::smallint) ELSE attempts + 1 END,
-           next_at = $2, error = $3, batch_id = NULL
+           next_at = $2, error = $3, final = final OR $4, batch_id = NULL
           WHERE message_id = $1 AND batch_id = $6 RETURNING 1`,
         [...values, opts.batchId],
       );
       return rows.length > 0;
     }
     await q.query(
-      `INSERT INTO crm_message_stages (message_id, attempts, next_at, error) VALUES ($1, CASE WHEN $4 THEN $5::smallint ELSE 1 END, $2, $3)
+      `INSERT INTO crm_message_stages (message_id, attempts, next_at, error, final) VALUES ($1, CASE WHEN $4 THEN $5::smallint ELSE 1 END, $2, $3, $4)
        ON CONFLICT (message_id) DO UPDATE SET attempts = CASE WHEN $4 THEN greatest(crm_message_stages.attempts + 1, $5::smallint) ELSE crm_message_stages.attempts + 1 END,
-         next_at = $2, error = $3, batch_id = NULL`,
+         next_at = $2, error = $3, final = crm_message_stages.final OR $4, batch_id = NULL`,
       values,
     );
     return true;
@@ -251,6 +253,7 @@ export class MessageStageRepository {
          INSERT INTO crm_message_stages (message_id, batch_id) SELECT unnest($1::text[]), $2
          ON CONFLICT (message_id) DO UPDATE SET batch_id = $2
           WHERE crm_message_stages.claude_stage IS NULL AND crm_message_stages.manual_stage IS NULL AND crm_message_stages.batch_id IS NULL
+            AND NOT crm_message_stages.final
          RETURNING 1)
        SELECT count(*)::int AS n FROM held`,
       [b.ids, b.batch_id],

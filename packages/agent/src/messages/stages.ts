@@ -35,6 +35,7 @@ export const STAGE_EVIDENCE_MAX = 3;
 /** 0 = the message is about no sale at all. */
 export const NO_STAGE = 0;
 export const STAGE_MAX = DEAL_STAGES.length;
+/** Live calls only: the Batches API rejects `fallbacks` (and needs no beta header). */
 const BETAS = ["server-side-fallback-2026-07-01"];
 
 /** Structured-output schema the model fills in. */
@@ -144,12 +145,16 @@ export function readingFromExtraction(x: MessageStageExtraction, input: StageInp
   return { stage, confidence, evidence };
 }
 
-/** The request body of one reading (live and in a batch alike). */
-export function stageRequest(input: StageInput, model: string = STAGE_MODEL): Record<string, unknown> {
+/**
+ * The request body of one reading. A live call (`live`) adds `fallbacks: "default"` - re-run on Anthropic's
+ * recommended model if a safety classifier declines; a batch request cannot carry it (the Batches API rejects the
+ * field), so a refusal in a backfill is final.
+ */
+export function stageRequest(input: StageInput, model: string = STAGE_MODEL, opts: { live?: boolean } = {}): Record<string, unknown> {
   return {
     model,
     max_tokens: 4096,
-    fallbacks: "default", // re-run on Anthropic's recommended model if a safety classifier declines
+    ...(opts.live ? { fallbacks: "default" } : {}),
     output_config: { effort: STAGE_EFFORT, format: betaZodOutputFormat(MessageStageExtraction) },
     system: [{ type: "text", text: STAGE_SYSTEM_PROMPT, cache_control: { type: "ephemeral" } }],
     messages: [{ role: "user", content: stagePrompt(input) }],
@@ -197,7 +202,7 @@ export class ClaudeStageClassifier {
   async classify(input: StageInput): Promise<StageReading> {
     let response: Awaited<ReturnType<MessagesParseClient["beta"]["messages"]["parse"]>>;
     try {
-      response = await this.client.beta.messages.parse({ ...stageRequest(input, this.model), betas: BETAS });
+      response = await this.client.beta.messages.parse({ ...stageRequest(input, this.model, { live: true }), betas: BETAS });
     } catch (err) {
       if (unparsedAnswer(err)) throw new MessageStageError("structured output could not be parsed", true);
       throw err;
@@ -218,7 +223,7 @@ export class ClaudeStageClassifier {
   /** Submit one batch: `custom_id` = batchCustomId(the message id) - never the CRM's id. Returns the batch id. */
   async submit(items: ReadonlyArray<{ id: string; input: StageInput }>): Promise<string> {
     const requests = items.map(({ id, input }) => ({ custom_id: batchCustomId(id), params: stageRequest(input, this.model) }));
-    const b = await this.batches().create({ requests, betas: BETAS });
+    const b = await this.batches().create({ requests });
     return b.id;
   }
 
@@ -226,11 +231,11 @@ export class ClaudeStageClassifier {
   async cancel(batchId: string): Promise<void> {
     const b = this.batches();
     if (!b.cancel) throw new MessageStageError("this client cannot cancel a batch");
-    await b.cancel(batchId, { betas: BETAS });
+    await b.cancel(batchId);
   }
 
   async status(batchId: string): Promise<{ state: string; ended_at: string | null }> {
-    const b = await this.batches().retrieve(batchId, { betas: BETAS });
+    const b = await this.batches().retrieve(batchId);
     return { state: b.processing_status, ended_at: b.ended_at ?? null };
   }
 
@@ -240,13 +245,19 @@ export class ClaudeStageClassifier {
    */
   async *results(batchId: string, inputs: ReadonlyMap<string, StageInput>): AsyncGenerator<{ id: string; reading: StageReading | null; error: string | null }> {
     const byKey = new Map([...inputs.keys()].map((id) => [batchCustomId(id), id]));
-    for await (const r of await this.batches().results(batchId, { betas: BETAS })) {
+    for await (const r of await this.batches().results(batchId)) {
       const id = byKey.get(r.custom_id) ?? (inputs.has(r.custom_id) ? r.custom_id : undefined);
       if (id === undefined) continue;
       yield { id, ...batchReading(r, inputs.get(id)!) };
     }
   }
 }
+
+/**
+ * A batch line that Anthropic billed without a reading - a refusal (a batch has no server-side fallback) or an answer off
+ * the schema: final, never asked again. Errored, expired or canceled lines are not billed and are asked again.
+ */
+export const billedBatchError = (error: string | null): boolean => error === "refusal" || error === "malformed";
 
 /** One batch result as a reading (succeeded with a schema-valid answer), else the reason (Korean-free token for the log). */
 export function batchReading(r: StageBatchResult, input: StageInput): { reading: StageReading | null; error: string | null } {

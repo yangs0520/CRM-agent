@@ -308,7 +308,7 @@ export interface CloudSummary {
     deals_active: number;
     /**
      * Message stages (kit 0.12.6, storage/message-stages.ts StageStats): read by Claude · set by staff (and how many
-     * of those differ from Claude) · Claude's live readings today (KST - batch imports not counted) · waiting in the
+     * of those differ from Claude) · Claude's readings today (KST - live and imported from batches) · waiting in the
      * live window · failed.
      */
     stages: { claude: number; manual: number; corrected: number; today: number; pending: number; failed: number };
@@ -682,7 +682,7 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
         inquiries_today: await inquiriesToday(db, now),
         tests: tests.length,
         deals_active: active.rows[0]?.n ?? 0,
-        stages: { claude: st.claude, manual: st.manual, corrected: st.corrected, today: st.today, pending: st.pending, failed: st.failed },
+        stages: { claude: st.claude, manual: st.manual, corrected: st.corrected, today: st.today + st.today_batch, pending: st.pending, failed: st.failed },
       },
     },
     messages: { schema_version: 1, generated_at, days: MESSAGE_DAYS, messages: cloudMessages },

@@ -1826,7 +1826,8 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
   }
   /*
    * The chat's inquiry strip (kit 0.12.6 - "대화 내역 > 인쿼리 단계 진행"): where the inquiry is - 인쿼리 → 탐색 (a search stored for
-   * it) → 제시 (an offer of lots for it) - its hits (inquiries.json, up to 10) with a tick per car, and the steps from here:
+   * it) → 제시 (an offer of lots for it, waiting or approved - a rejected one is listed, not counted) - its hits
+   * (inquiries.json, up to 10) with a tick per car, and the steps from here:
    * [탐색] = INQUIRY_SEARCH (AAA's search stored - the deal at 인쿼리 moves on by itself), [차량 제시 (n대)] = PROPOSAL_DRAFT
    * (ticked picks of the stored search, waiting for approval), the AAA 추적 bar (MARK_*), [사진 보기] = SEARCH_THUMBS (the
    * ticked cars, or the first 10 shown). The 문의·검색 tab shows the same, read only.
