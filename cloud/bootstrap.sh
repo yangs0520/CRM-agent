@@ -147,6 +147,8 @@ case "$WEB_MODE" in
   firebase) WEB_LABEL="켬 — https://$WEB_SITE.web.app (Firebase Hosting · Google 로그인 · Cloud Run g9-crm-api → $CRM_VM 웹 API :8794)${WEB_KEPT:+ · 지금 설정 유지}"; META_WEB=firebase; META_WEB_SITE="$WEB_SITE" ;;
   *) WEB_LABEL="끔 — Apps Script 화면만"; META_WEB=""; META_WEB_SITE="$WEB_SITE_OLD" ;;
 esac
+# an empty site is left out (a failed read of the old metadata never wipes the recorded one)
+SITE_MD=""; [ -z "$META_WEB_SITE" ] || SITE_MD="|g9-crm-web-site=$META_WEB_SITE"
 
 say "프로젝트 $PROJECT · 서울 $ZONE · CRM $CRM_VM($CRM_MACHINE) · MQ $MQ_VM($MQ_MACHINE) · 버킷 $BUCKET · 키트 v$KITVER"
 echo "   승인자(Apps Script 화면에서 승인할 수 있는 계정): $APPROVERS"
@@ -352,7 +354,7 @@ case "$WEBHOOK_MODE" in
   *) META_MODE=""; PUBLIC_URL="" ;;
 esac
 ensure_vm "$MQ_VM" "$MQ_MACHINE" 10GB g9-mq "$MQ_SA" ""
-ensure_vm "$CRM_VM" "$CRM_MACHINE" 20GB g9-crm "$CRM_SA" "^|^g9-crm-bucket=$BUCKET|g9-crm-approvers=$APPROVERS|g9-crm-webhook-host=$WEBHOOK_HOST|g9-crm-webhook-mode=$META_MODE|g9-crm-public-url=$PUBLIC_URL|g9-crm-aaa-norm-bucket=$AAA_NORM_BUCKET|g9-crm-x5-url=$X5_URL|g9-crm-web=$META_WEB|g9-crm-web-project=$PROJECT|g9-crm-web-site=$META_WEB_SITE"
+ensure_vm "$CRM_VM" "$CRM_MACHINE" 20GB g9-crm "$CRM_SA" "^|^g9-crm-bucket=$BUCKET|g9-crm-approvers=$APPROVERS|g9-crm-webhook-host=$WEBHOOK_HOST|g9-crm-webhook-mode=$META_MODE|g9-crm-public-url=$PUBLIC_URL|g9-crm-aaa-norm-bucket=$AAA_NORM_BUCKET|g9-crm-x5-url=$X5_URL|g9-crm-web=$META_WEB|g9-crm-web-project=$PROJECT$SITE_MD"
 if [ -n "$AAA_VM" ]; then
   say "AUTO AUCTION ANALYSIS 가상 머신에 바꾸는 것 하나: 네트워크 태그 g9-aaa ($AAA_VM)"
   case " $AAA_TAGS " in
@@ -513,6 +515,14 @@ if [ "$WEB_MODE" = firebase ]; then
     echo "!! 전용 주소를 다 만들지 못했습니다(위) — 원인을 고친 뒤 이 명령을 다시 실행하거나 bash g9-crm-kit/cloud/web_firebase.sh 만 실행하세요"
   fi
   WEB_URL="$(sed -n 's/^WEB_URL=//p' "$TMPD/web.log" | tail -n 1)"; WEB_RESULT="$(sed -n 's/^WEB_RESULT=//p' "$TMPD/web.log" | tail -n 1)"
+  # the asked site name was taken (another project's): the VM's settings (written at setup, before) get the one used
+  WEB_SITE_NOW="$(sed -n 's/^WEB_SITE=//p' "$TMPD/web.log" | tail -n 1)"
+  if [[ "$WEB_SITE_NOW" =~ ^[a-z0-9][a-z0-9-]{4,61}[a-z0-9]$ ]] && [ "$WEB_SITE_NOW" != "$WEB_SITE" ]; then
+    echo "   사이트 이름 $WEB_SITE 은 다른 프로젝트가 써서 $WEB_SITE_NOW 로 — $CRM_VM 설정(CRM_WEB_SITE)도 바꿈"
+    "${SSH_CRM[@]}" "sudo sed -i 's/^CRM_WEB_SITE=.*/CRM_WEB_SITE=$WEB_SITE_NOW/' /etc/g9-crm/crm.env" \
+      || echo "!! $CRM_VM 의 CRM_WEB_SITE 를 바꾸지 못했습니다 — 다음 bootstrap 이 맞춥니다(sudo g9crm web 의 인터넷 쪽 확인만 다른 주소)"
+    WEB_SITE="$WEB_SITE_NOW"
+  fi
 elif [ "$WEB_OLD" = firebase ]; then
   say "전용 주소 끔 ($CRM_VM 웹 API 닫음 — 자원은 남김)"
   echo "   화면 주소는 남아 있지만 자료는 오지 않습니다(중계가 VM 에 닿지 않음). 자원까지 지우려면(Cloud Shell):"

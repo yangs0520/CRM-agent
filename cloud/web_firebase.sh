@@ -254,6 +254,8 @@ else
   [[ "$SITE" =~ ^[a-z0-9][a-z0-9-]{4,61}[a-z0-9]$ ]] || die "사이트 ID 를 정하지 못했습니다"
 fi
 run gcloud compute instances add-metadata "$VM" "${GZ[@]}" --metadata "g9-crm-web-site=$SITE" --format=none
+# the site settled on (another name when the asked one is taken) - bootstrap gives it to the VM's settings too
+echo "WEB_SITE=$SITE"
 if [ "$DRY" = 1 ]; then
   echo "+ Authentication 승인 도메인에 $SITE.web.app · $SITE.firebaseapp.com 더하기(identitytoolkit admin v2 config)"
 else

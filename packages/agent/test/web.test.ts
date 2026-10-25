@@ -174,6 +174,31 @@ describe("Firebase ID tokens (web-auth.ts — the ERP auth.rs rules)", () => {
     expect(j.state.calls).toBe(2);
   });
 
+  it("a key held but past its age keeps verifying at once while another call refetches (only an unknown kid waits for that fetch)", async () => {
+    const j = fakeJwks([jwk(PUB1, "k1")], "public, max-age=60");
+    let hold = false;
+    let release: () => void = () => {};
+    const slow = (async (...a: Parameters<typeof globalThis.fetch>) => {
+      if (hold) await new Promise<void>((r) => (release = r));
+      return j.fetch(...a);
+    }) as typeof globalThis.fetch;
+    const { v } = make({ ...j, fetch: slow });
+    const fresh = () => token(claims({ iat: Math.floor(clock / 1000) - 10, auth_time: Math.floor(clock / 1000) - 10, exp: Math.floor(clock / 1000) + 3000 }));
+    await v.verify(fresh());
+    // k1 ran out (max-age 60): the next call refetches, slowly
+    clock += 61_000;
+    hold = true;
+    const first = v.verify(fresh());
+    await new Promise((r) => setTimeout(r, 5));
+    let secondDone = false;
+    const second = v.verify(fresh()).then((x) => ((secondDone = true), x));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(secondDone).toBe(true);
+    release();
+    expect([(await first).email, (await second).email]).toEqual(["owner@example.com", "owner@example.com"]);
+    expect(j.state.calls).toBe(2);
+  });
+
   it("answers jwks_unavailable when no key could ever be fetched", async () => {
     const j = fakeJwks();
     j.state.fail = 500;
@@ -561,6 +586,21 @@ describe("the web API (web-api.ts) on 127.0.0.1 with the bucket bridge behind it
       expect(of(/route=me status=401 reason=aud/)[5]).toContain("counted, not logged");
       expect(of(/status=404 reason=route_not_found/)).toHaveLength(6);
       expect(o.lines.join("\n")).not.toMatch(/example\.com|eyJ/);
+    } finally {
+      await o.close();
+    }
+  });
+
+  it("a flood's left-out lines are counted on the next line of the same reason a minute later (the 6th line is written, so 10 calls leave 4 out)", async () => {
+    let at = Date.UTC(2026, 9, 25, 3, 0, 0);
+    const o = await own({ now: () => new Date(at) });
+    try {
+      for (let i = 0; i < 10; i += 1) await call(o.base, "/api/v1/nope");
+      at += 61_000;
+      await call(o.base, "/api/v1/nope");
+      const lines = o.lines.filter((l) => /status=404 reason=route_not_found/.test(l));
+      expect(lines).toHaveLength(7);
+      expect(lines[6]).toContain("(4 more like this in the minute before, not logged)");
     } finally {
       await o.close();
     }

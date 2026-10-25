@@ -37,7 +37,9 @@ def config(ip: str, port: int) -> dict:
                      "headers": {"request": {"delete": ["Cookie"]}},
                      # idle connections to the VM end here first (the VM's side keeps them 65 s): a POST is
                      # never sent on one the VM already closed
-                     "transport": {"protocol": "http", "keep_alive": {"idle_timeout": IDLE}}}]},
+                     # (the pool size and probe as caddy's defaults - caddy before 2.11 drops them once keep_alive is given)
+                     "transport": {"protocol": "http", "keep_alive": {
+                         "idle_timeout": IDLE, "max_idle_conns_per_host": 32, "probe_interval": "30s"}}}]},
                 {"handle": [{"handler": "static_response", "status_code": 404, "body": not_found, "headers": JSON_H}]},
             ],
         }}}},

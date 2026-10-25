@@ -4803,7 +4803,9 @@ const fakeNode = (s: string) => `#!/bin/bash
 S=${s}
 case "$1" in -e) exit 0 ;; -v) echo v22.11.0; exit 0 ;; esac
 printf '%s\\n' "$*" >> "$S/node_calls"
-case "$2" in ensure-site) echo "   사이트 g9-crm 있음 — https://g9-crm.web.app"; echo g9-crm ;; deploy) echo "== Hosting 배포" ;; esac
+# ensure-site answers the site file's name (another name when the asked one is taken), else g9-crm
+site=g9-crm; [ -s "$S/site" ] && site="$(cat "$S/site")"
+case "$2" in ensure-site) echo "   사이트 $site 있음 — https://$site.web.app"; echo "$site" ;; deploy) echo "== Hosting 배포" ;; esac
 exit 0
 `;
 
@@ -4920,6 +4922,16 @@ describe.skipIf(!JQ)("bootstrap.sh WEB_MODE (the dedicated screen) with a fake g
     } finally {
       off.cleanup();
     }
+    // off with no site recorded (or a failed read of the metadata): the site key is left out, never written empty
+    const offNone = webCloud({ vm: true });
+    try {
+      expect(offNone.run({ WEB_MODE: "off" }).code).toBe(0);
+      const m = offNone.find("compute", "instances", "add-metadata", "g9-crm").map(metadataOf).find((x) => x.startsWith("^|^g9-crm-bucket="))!;
+      expect(m).toContain("|g9-crm-web=|g9-crm-web-project=g9test");
+      expect(m).not.toContain("g9-crm-web-site=");
+    } finally {
+      offNone.cleanup();
+    }
     const bad = webCloud();
     try {
       const r = bad.run({ WEB_MODE: "apps-script" });
@@ -4928,6 +4940,21 @@ describe.skipIf(!JQ)("bootstrap.sh WEB_MODE (the dedicated screen) with a fake g
       expect(bad.calls().filter((x) => x[0] !== "config")).toEqual([]);
     } finally {
       bad.cleanup();
+    }
+  });
+
+  it("the asked site name taken by another project: the VM's CRM_WEB_SITE gets the name web_firebase.sh settled on", () => {
+    const c = webCloud();
+    try {
+      writeFileSync(join(c.stateDir, "site"), "g9test-crm");
+      const r = c.run({ WEB_MODE: "firebase", WEBHOOK_MODE: "off" });
+      expect(r.code, r.stdout).toBe(0);
+      expect(r.stdout).toContain("사이트 이름 g9-crm 은 다른 프로젝트가 써서 g9test-crm 로 — g9-crm 설정(CRM_WEB_SITE)도 바꿈");
+      const ssh = c.find("compute", "ssh", "g9-crm").map((x) => x[x.indexOf("--command") + 1]);
+      expect(ssh).toContain("sudo sed -i 's/^CRM_WEB_SITE=.*/CRM_WEB_SITE=g9test-crm/' /etc/g9-crm/crm.env");
+      expect(r.stdout).toContain("WEB_URL=https://g9test-crm.web.app");
+    } finally {
+      c.cleanup();
     }
   });
 
@@ -5015,7 +5042,7 @@ describe("web_firebase.sh and the relay configuration", () => {
     expect(server.routes[0].match).toEqual([{ path: ["/api/v1/*"] }]);
     expect(server.routes[0].handle).toEqual([
       { handler: "request_body", max_size: 65536 },
-      { handler: "reverse_proxy", upstreams: [{ dial: "10.178.0.5:8794" }], headers: { request: { delete: ["Cookie"] } }, transport: { protocol: "http", keep_alive: { idle_timeout: "30s" } } },
+      { handler: "reverse_proxy", upstreams: [{ dial: "10.178.0.5:8794" }], headers: { request: { delete: ["Cookie"] } }, transport: { protocol: "http", keep_alive: { idle_timeout: "30s", max_idle_conns_per_host: 32, probe_interval: "30s" } } },
     ]);
     expect(server.routes[1]).toMatchObject({ handle: [{ handler: "static_response", status_code: 404 }] });
     for (const args of [["8.8.8.8", "8794"], ["10.0.0.2", "80"], ["not-an-ip", "8794"]]) expect(spawnSync("python3", ["-I", join(CLOUD, "web/relay_caddy.py"), ...args]).status).toBe(2);

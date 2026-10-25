@@ -114,8 +114,9 @@ export class JwksCache {
     const held = this.keys.get(kid);
     if (held && this.now() < this.expires) return held;
     const recently = this.lastFetch !== null && this.now() - this.lastFetch < (this.opts.minGapMs ?? 30_000);
-    // a fetch on its way is joined whatever the gap says (its lastFetch is already set): the new key may be in it
-    if (this.inflight || !recently) {
+    // a fetch on its way is joined, whatever the gap says (its lastFetch is already set), for a kid not held: the new key
+    // may be in it; a held kid goes on with the key it has, as within the gap
+    if ((this.inflight && !held) || !recently) {
       try {
         await (this.inflight ??= this.load().finally(() => {
           this.inflight = null;

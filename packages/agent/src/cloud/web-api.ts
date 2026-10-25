@@ -168,12 +168,13 @@ export function createWebApi(opts: WebApiOptions): (req: IncomingMessage, res: S
 
   const say = (route: string, status: number, reason: string) => {
     // a flood of bad calls writes a few lines a minute per reason, then one line saying how many were left out
-    const t = Date.now();
+    const t = now().getTime();
     const key = `${status}:${reason}`;
     let w = lines.get(key);
     let left = 0;
     if (!w || t - w.start >= 60_000) {
-      left = w ? Math.max(0, w.count - LOG_LINES_PER_MINUTE) : 0;
+      // the first 5 and the line saying the rest are counted were written
+      left = w ? Math.max(0, w.count - LOG_LINES_PER_MINUTE - 1) : 0;
       w = { start: t, count: 0 };
       lines.set(key, w);
     }
@@ -213,7 +214,7 @@ export function createWebApi(opts: WebApiOptions): (req: IncomingMessage, res: S
     } catch (err) {
       if (err instanceof TokenError) {
         if (err.code === "jwks_unavailable") throw new HttpError(503, "jwks_unavailable", err.message, err.reason);
-        const t = Date.now();
+        const t = now().getTime();
         // the last minute's, at most 200 (enough to reach the 3 s ceiling; a flood does not grow it)
         failures = failures.filter((x) => t - x < 60_000).slice(-199);
         failures.push(t);
