@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # G9 CRM 명령 (g9-crm 가상 머신 안에서): sudo g9crm <명령>
 #   status                     서비스 · 버킷 · 승인자 · AAA 검색 · 웹 게시 인계 · STUDIO(웹 시안) · 메시지 단계 · WhatsApp ·
-#                              Telegram 웹훅 · 연결 · 회사 계정 · ERP 접속 포인트 · ERP 원장(판매자 계좌 끝 4자리) · 정형 문구 ·
+#                              Telegram 웹훅 · 전용 주소(Google 로그인) · 연결 · 회사 계정 · ERP 접속 포인트 · ERP 원장(판매자 계좌 끝 4자리) · 정형 문구 ·
 #                              자격 증명 · 마지막 동기화
 #   log [admin|sync|wa-webhook|wa-worker|tg-webhook|tg-worker|tg-user|web-posts|studio|stage|caddy]   로그 실시간 보기
 #                              (Ctrl+C로 끝, 없으면 CRM 전부)
@@ -88,6 +88,12 @@
 #   templates approve <Txx|all>  승인하는 사람 이름을 묻고 → 승인 대기 → 사용 중(그 유형의 이전 판은 지난 판) ·
 #                              사용 중지한 유형은 approve <Txx> 로 다시 씀(all 에는 들지 않음)
 #   templates retire <Txx>     그 유형을 그만 씀(이름을 물음) — approve <Txx> 로 다시 쓸 때까지, 이미 만든 초안의 문구는 그대로
+#   web                        전용 주소(키트 0.12.7 — https://g9-crm.web.app · Google 로그인): 켜짐 · 웹 API(이 VM :8794) 응답 ·
+#                              인터넷 쪽 주소의 응답(Hosting → Cloud Run → 이 VM — 로그인 전 401 이 정상) · 계정 목록
+#   web user list              전용 주소 계정(설치 승인자 APPROVERS 는 표 없이 승인자) · 역할 · 켜짐
+#   web user add <Google 이메일> <approver|staff|viewer>   계정 더하기 · 역할 바꾸기 · 다시 켜기(다음 요청부터) — 승인자 = 모든
+#                              요청 · 직원(staff) = 발송 승인 · 반려 빼고 모두 · 보기 전용(viewer) = 요청 없음
+#   web user off <Google 이메일>  끄기(다음 요청부터 전용 주소에 못 들어옴 — Apps Script 화면은 버킷 권한, bootstrap 의 APPROVERS)
 #   sync                       버킷 동기화 한 번(요청 처리 → 상태 파일 올리기) — 서비스와 겹쳐도 요청은 한 번만 적용
 #   migrate                    DB 마이그레이션
 #   version                    키트 · CRM 버전
@@ -263,6 +269,43 @@ cred_status() {
 
 # one KEY's value from an env file we wrote (no shell expansion); empty when absent
 env_value() { [ -r "$1" ] && sed -n "s/^$2=//p" "$1" | head -1 || true; }
+
+# The dedicated screen (kit 0.12.7): crm.env CRM_WEB_PORT · CRM_WEB_PROJECT · CRM_WEB_SITE (bootstrap WEB_MODE=firebase) and
+# the web API's state in g9-crm-sync's status file (listening).
+web_status() {
+  local port project site up
+  port="$(setting CRM_WEB_PORT)"; project="$(setting CRM_WEB_PROJECT)"; site="$(setting CRM_WEB_SITE)"
+  if [ -z "$port" ]; then
+    echo "[전용 주소] 꺼짐 — 켜기: Cloud Shell 에서 WEB_MODE=firebase 를 붙여 bootstrap (https://g9-crm.web.app · Google 로그인)"
+    return 0
+  fi
+  up="$(jq -r '.web.listening // empty' "$STATUS_FILE" 2>/dev/null || true)"
+  echo "[전용 주소] 켬 — https://${site:-g9-crm}.web.app · 웹 API :$port $([ "$up" = true ] && echo 열림 || echo '닫힘(로그: sudo g9crm log sync)') · Firebase $project · 계정: sudo g9crm web user list"
+}
+web_check() {
+  local port site code
+  web_status
+  port="$(setting CRM_WEB_PORT)"; site="$(setting CRM_WEB_SITE)"
+  [ -n "$port" ] || return 0
+  # without a token both answer 401 before anything is read: here the VM's own listener, then the whole way round
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H 'Content-Type: application/json' --data '{}' "http://127.0.0.1:$port/api/v1/me" 2>/dev/null || true)"
+  case "$code" in
+    401) echo "  이 VM 의 웹 API: 401(로그인 전 — 정상)" ;;
+    000|"") echo "  이 VM 의 웹 API: 응답 없음 — sudo g9crm restart · sudo g9crm log sync" ;;
+    *) echo "  이 VM 의 웹 API: $code — 401 이어야 합니다 (sudo g9crm log sync)" ;;
+  esac
+  if [ -n "$site" ]; then
+    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -X POST -H 'Content-Type: application/json' --data '{}' "https://$site.web.app/api/v1/me" 2>/dev/null || true)"
+    case "$code" in
+      401) echo "  https://$site.web.app/api/v1/me: 401(정상 — Hosting → Cloud Run g9-crm-api → 이 VM 까지 닿음)" ;;
+      502|503|504) echo "  https://$site.web.app/api/v1/me: $code — Cloud Run 중계가 이 VM 에 닿지 못함(방화벽 g9-crm-allow-web-run · Cloud Shell 에서 bash g9-crm-kit/cloud/web_firebase.sh)" ;;
+      000|"") echo "  https://$site.web.app: 응답 없음(이 VM 의 인터넷 · Cloud NAT 확인)" ;;
+      *) echo "  https://$site.web.app/api/v1/me: $code — 401 이어야 합니다(Cloud Shell 에서 bash g9-crm-kit/cloud/web_firebase.sh --check)" ;;
+    esac
+  fi
+  echo; crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- web-users list || true
+  echo "  Google 로그인 돌아오는 주소(OAuth 리디렉션 URI) 확인은 Cloud Shell 에서: bash g9-crm-kit/cloud/web_firebase.sh --check"
+}
 
 # [STUDIO] from the studio service's status file (MQ /studio state and the web drafts - STUDIO pages - by status, counts
 # only; rewritten every 30 s, so older than 10 minutes = the service stopped writing it). Strings from the file are
@@ -1362,6 +1405,7 @@ case "${1:-}" in
     studio_status
     stage_status
     echo "[발송] WA_SEND_ENABLED=$(setting WA_SEND_ENABLED) · TG_SEND_ENABLED=$(tg_send_value) (false = 아무것도 보내지 않음)"
+    web_status
     webhook_status
     link_status
     tg_webhook_status
@@ -1621,6 +1665,16 @@ case "${1:-}" in
     crm_with "$ETC_DIR/crm.env" "$ETC_DIR/studio-pages.env" "$CREDS/db.env" "$CREDS/mq.env" "$CREDS/web.env" -- studio events --once ;;
   stages) shift; stages_cmd "$@" ;;
   templates) shift; templates_cmd "$@" ;;
+  web)
+    case "${2:-}" in
+      "") web_check ;;
+      user)
+        case "${3:-}" in
+          list|add|off) crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- web-users "${@:3}" ;;
+          *) echo "사용: sudo g9crm web user list | add <Google 이메일> <approver|staff|viewer> | off <Google 이메일>"; exit 2 ;;
+        esac ;;
+      *) echo "사용: sudo g9crm web | web user list | web user add <Google 이메일> <approver|staff|viewer> | web user off <Google 이메일>"; exit 2 ;;
+    esac ;;
   sync) crm_with "$ETC_DIR/crm.env" "$ETC_DIR/erp.env" "$ETC_DIR/tg-send.env" "$ETC_DIR/studio-pages.env" "$CREDS/db.env" "$CREDS/mq.env" -- cloud-sync --once ;;
   migrate) crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- migrate ;;
   version) echo "키트 $(cat "$CRM_ROOT/.kit_version" 2>/dev/null || echo 기록 없음) · crm $(crm_with "$ETC_DIR/crm.env" -- version 2>/dev/null || echo ?)" ;;

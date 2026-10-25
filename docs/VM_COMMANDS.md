@@ -1,4 +1,4 @@
-# VM 별 명령어 집합 (CRM 키트 v0.12.6 · 경매 분석 키트 v7.12.21 기준)
+# VM 별 명령어 집합 (CRM 키트 v0.12.7 · 경매 분석 키트 v7.12.21 기준)
 
 내부 매입 검토용 — 외부 공유 금지. 프로젝트 `g9auto`, 영역 `asia-northeast3-a`(서울).
 
@@ -32,25 +32,27 @@ gcloud compute ssh g9-collector --zone asia-northeast3-a                        
 ### 0.2 CRM 키트 설치 · 업데이트 (g9-crm + g9-mq 함께)
 
 ```bash
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.6.tgz && \
-  WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.7.tgz && \
+  WEB_MODE=firebase APPROVERS="ariranginternational@gmail.com" WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
 ```
 
 | 변수 (명령 앞에 붙임) | 뜻 | 빼면 |
 | --- | --- | --- |
 | `AAA_NORM_BUCKET=g9-g9auto-data` | 경매 분석 `norm/` 만 읽기 → 문의·검색 시험 대역 | 그 검색 꺼짐(권한은 남음, 0.5) |
 | `AAA_VM=g9-collector` | X5 출품 조회 연결(그 VM 에 태그 `g9-aaa` + 방화벽 `g9-allow-x5`) | X5 꺼짐 |
-| `APPROVERS="a@gmail.com b@gmail.com"` | Apps Script 승인 계정 | Cloud Shell 계정 |
+| `APPROVERS="a@gmail.com b@gmail.com"` | Apps Script 승인 계정 · 전용 주소의 승인자(표 없이) | Cloud Shell 계정 |
+| `WEB_MODE=firebase` | (키트 0.12.7) 전용 주소 https://g9-crm.web.app — Google 로그인 · Cloud Run `g9-crm-api` → CRM VM 웹 API :8794(cloud/README 23장). 만들기 전에 Firebase · Google 로그인 제공자 확인 · 끝에 `WEB_URL` · `WEB_RESULT` 와 운영자 할 일. `WEB_MODE=off` 는 VM 쪽을 닫음 · `WEB_SITE=<ID>` 로 사이트 이름 | 지난 설정 유지(VM 메타데이터 `g9-crm-web`) |
 | `WEBHOOK_MODE=cloudrun` | WhatsApp · Telegram 웹훅을 Cloud Run 중계로 공개(도메인 없이 — VM 에 외부 IP 없음, 같은 주소 · 같은 중계, cloud/README 10장 · 18장) | 지난 설정 유지(`off` 로 끔 — Telegram 웹훅을 등록했으면 먼저 `sudo g9crm tg webhook off`) |
 | `RELAY_IMAGE=이미지` | Cloud Run 중계의 caddy 이미지 바꾸기(Docker Hub 내려받기 한도 때) | 돌고 있는 이미지 |
 | `WEBHOOK_HOST=도메인` | WhatsApp 웹훅을 도메인으로 공개(고정 IP · 443) — `cloudrun` 과 함께 쓰지 않음 | 지난 설정 유지 |
 | `CRM_MACHINE` · `MQ_MACHINE` · `BUCKET` · `PROJECT` | 기종 · 버킷 · 프로젝트 바꾸기(새로 만들 때만) | 기본값 |
 
 - PC 의 PowerShell 에서 같은 설치: `cd $HOME\Downloads`(키트와 스크립트를 둔 폴더) → `powershell -NoProfile -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -ExpectedSha256 <앞 8자>` (키트와 따로 받는 파일 — 0.8.0 이상 0.13.0 미만 키트 중 가장 높은 판(0.12.x, 없으면 0.11.x · 0.10.x · 0.9.x · 0.8.x)을 고름 — 사용자 VM 에서 멈추는 0.11.0 · 0.12.0 은 고르지도 `-Kit` 로 받지도 않음, Cloud Shell 에 올리고 위 명령을 백그라운드로 실행, `-Watch` 이어 보기(30분 안에) · `-Manual` 붙여넣기용 한 줄, 끝의 '다음' 안내에 Telegram 4번은 0.9 키트부터 · ERP 5번 · 회사 계정 6번은 0.10 부터 · 0.11 은 7번(웹 게시 인계 · 웹 시안) · 0.12 부터 정형 문구 7번 · 웹 함수(STUDIO 승인) 8번 · Apps Script `crm-0.12.5`(0.12.4 키트는 `crm-0.12.4`, 0.12.3 키트는 `crm-0.12.3`, 0.12.2 키트는 `crm-0.12.2`, 0.12.0 · 0.12.1 키트는 `crm-0.12.0`), cloud/README 3장). PowerShell 에서 gcloud 는 `gcloud.cmd` 로.
-- 끝 줄 `== 완료 — v0.12.6 crm-ok mq-ok` 이면 성공(0.10.0 부터: 그 위에 `ERP 원장 폴더 공유 대상(뷰어): g9-crm-drive@<프로젝트>.iam.gserviceaccount.com` — ERP 마감 원장 폴더를 이 주소에 '뷰어'로 공유 · 0.12.0: `STUDIO 사진 페이지(웹 시안 — MQ /studio): …` · `정형 문구(키트 0.12.0): v1 초안(ko · en)이 승인 대기로 들어갑니다 — …` · web.env 가 없으면 `웹 함수 연결(선택 — …): … sudo g9crm cred set web` 줄)(웹훅을 켜 두었으면 `Telegram 웹훅: <중계 주소>/webhooks/telegram (같은 중계 — 재배포 없음)` 과 Telegram 순서 ①~⑤). 다시 실행해도 있는 것(VM · DB · 비밀번호 · 인증서 · 정형 문구)은 그대로입니다.
+- 끝 줄 `== 완료 — v0.12.7 crm-ok mq-ok` 이면 성공(0.10.0 부터: 그 위에 `ERP 원장 폴더 공유 대상(뷰어): g9-crm-drive@<프로젝트>.iam.gserviceaccount.com` — ERP 마감 원장 폴더를 이 주소에 '뷰어'로 공유 · 0.12.0: `STUDIO 사진 페이지(웹 시안 — MQ /studio): …` · `정형 문구(키트 0.12.0): v1 초안(ko · en)이 승인 대기로 들어갑니다 — …` · web.env 가 없으면 `웹 함수 연결(선택 — …): … sudo g9crm cred set web` 줄)(웹훅을 켜 두었으면 `Telegram 웹훅: <중계 주소>/webhooks/telegram (같은 중계 — 재배포 없음)` 과 Telegram 순서 ①~⑤). 다시 실행해도 있는 것(VM · DB · 비밀번호 · 인증서 · 정형 문구)은 그대로입니다.
 - 공개 주소가 바뀌면(`WEBHOOK_MODE` · `WEBHOOK_HOST` 를 바꿈 · 중계를 다시 만듦) Telegram 을 켜 둔 CRM VM 에서 설치가 Telegram 웹훅을 새 주소로 다시 등록합니다. 못 하면 `!! Telegram 웹훅을 새 주소로 다시 등록하지 못했습니다 — sudo g9crm tg webhook (전 주소가 남아 있으면 --force)` — 성공할 때까지 다음 실행마다 다시 시도(cloud/README 3장 '다시 실행'). Telegram 을 켜 둔 채 `WEBHOOK_MODE=off` 면 `tg webhook off` 를 할 때까지 `!! 웹훅 경로가 꺼졌습니다 — …`.
 - 0.8.x → 0.9.0: Apps Script 가 `crm-0.9.0` 으로 바뀌어 `Code.gs` · `Index.html` 을 다시 붙여넣습니다(아래 5). Cloud Run 중계는 다시 배포하지 않습니다.
 - 0.9.x → 0.10.0: bootstrap 이 API 2개(Drive · IAM Credentials) · 권한 없는 서비스 계정 `g9-crm-drive` · CRM VM 계정에 그 계정 하나의 '서비스 계정 토큰 생성자'를 더함(프로젝트 전체 권한 아님). Apps Script 는 `crm-0.10.0` — 두 파일을 다시 붙여넣습니다.
+- 0.12.6 → 0.12.7: DB 에 `021_web_users`(`applied: 021_web_users` — 전용 주소 계정 표). `WEB_MODE=firebase` 를 붙이면 그 실행이 Firebase 확인 → VM 메타데이터 → 설치 → 서비스 계정 `g9-crm-web` · 방화벽 `g9-crm-allow-web-run` · Cloud Run `g9-crm-api` · Hosting 사이트 `g9-crm` · 화면 배포 · 확인(`WEB_URL=…` · `WEB_RESULT=ok|redirect-uri-needed`). 운영자 할 일은 콘솔에서 한 번 — OAuth 클라이언트에 `https://g9-crm.web.app/__/auth/handler`(cloud/README 23장). Apps Script 가 `crm-0.12.7` 로 바뀌어 `Code.gs` · `Index.html` 을 다시 붙여넣습니다(아래 5 — 같은 화면이 전용 주소에서도 돎).
 - 0.12.5 → 0.12.6: DB 에 `019_stages13` · `020_message_stages`(`applied: 019_stages13, 020_message_stages`) — **거래 단계가 14 → 13**(인쿼리 1~3 · 계약 4~9 · 물류 10~13: 옛 10 완납 확인 · 11 계약 완료 → 9 대금 완납, 옛 12~14 → 11~13, 10 입고 새로 — 번호가 바뀐 거래마다 기록에 '단계 표 14 → 13: …' 한 줄, ERP 피드 `erp-feed/0.2`), 메시지 단계 · 임의 검색 이력 · 보기용 썸네일 작업 표. **새 서비스 `g9-crm-stage`** — 회사 Claude 키(`cred set anthropic`)가 있으면 설치가 켬(없으면 꺼 둠 — 키를 넣으면 `cred set anthropic` 이 다시 시작): 새 대화 메시지마다 거래 단계를 읽어 화면에 **제안**(거래는 움직이지 않음), 하루 1,500번 상한(`stages max` — 과금되는 호출을 셈). 지난 메시지는 `sudo g9crm stages backfill`(건수 · 어림 비용을 보고 yes). MQ VM · 새 비밀 없음. Apps Script 가 `crm-0.12.6`(13단계 · 메시지 단계 칩 · 대화의 인쿼리 단계 줄 [탐색] · [차량 제시] · [사진 보기] · 문의·검색은 확인용 · 임의 검색 이력)으로 바뀌어 두 파일을 다시 붙여넣습니다(아래 5).
 - 0.12.4 → 0.12.5: DB 에 `018_marks`(`applied: 018_marks` — 수집기 마킹 요청 · 마킹 · 추적 소식). **MQ VM 도 바뀜** — `/studio` 에 `mark.set` · `mark.clear` · `mark.list`(→ `aaa.studio`) · `mark.result` · `mark.state` · `track.event`(→ `crm.studio`) 바인딩과 topic 쓰기 권한(이 실행이 더함 — 옛 판이면 화면 AAA 추적에 'MQ VM 설정이 옛 판입니다 — Cloud Shell 에서 0.12.5 키트로 bootstrap.sh 를 다시 실행하세요'). 새 서비스 · 새 비밀 없음 — 화면의 추적 요청은 `g9-crm-sync` 가 바로 보내고, `g9-crm-studio` 가 30초마다 승인된 차량 제시를 자동 마킹 · 거래가 끝난 고객의 추적 끝 · 못 보낸 요청(1분 뒤)과 답 없는 요청(30분 뒤, 그 뒤 6시간마다 2일까지)을 다시 보내고 답 · 추적 소식을 받음, 상태 파일 `state/marks.json`. Apps Script 가 `crm-0.12.5`(문의·검색의 AAA 추적 요청 · 대화 탭 고객 정보의 AAA 추적 · 이전 회차 사진 고르기)로 바뀌어 두 파일을 다시 붙여넣습니다(아래 5). 수집기 VM 은 수집기 키트 **v7.12.21** 이 먼저(`sudo g9 status` — 옛 수집기는 `mark.*` 에 답하지 않아 화면에 '수집기 답이 없습니다').
 - 0.12.3 · 0.12.2 · 0.12.1 → 0.12.4: DB 에 `016_photo_thumbs` · `017_customer_pages`(`applied: 016_photo_thumbs, 017_customer_pages` — 썸네일 작업 · 고른 사진 저장 · 고객 페이지 칸; 0.12.2 이하면 `015_photo_info` 도). **`AAA_VM=g9-collector` 를 꼭 붙임** — 썸네일이 X5 로 옴(`sudo g9crm x5-check`). MQ VM 은 바뀌지 않음(0.12.3 을 거쳤으면). `g9-crm-studio` 가 `web.env` · `studio-pages.env` 를 더 읽음(고객 페이지 삭제). Apps Script 가 `crm-0.12.4`(썸네일 보기 · 고르기 · 고객 페이지 칸)로 바뀌어 두 파일을 다시 붙여넣습니다(아래 5). 수집기 VM 은 수집기 키트 v7.12.18 이 먼저(`sudo g9 status` · `sudo g9 encode x5 status`).
@@ -150,6 +152,10 @@ gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 87
 | `cred import-mq` | MQ 접속 정보 JSON(`g9mq cred export crm`)을 표준 입력으로 받아 저장 — `crm` 계정만 받음 · `/vector` · `/crm` · `/studio` 주소(`CRM_AMQP_URL` · `CRM_AMQP_URL_CRM` · `CRM_STUDIO_AMQP_URL`) · CA → `g9-crm-sync` 다시 시작 · `g9-crm-studio` 켬 · 관리 화면 다시 시작. 목록에 `/studio` 가 없으면(옛 MQ VM) 주의 줄 (bootstrap 이 씀 — 손으로 쓸 일 없음) |
 | `mq-check [--release R]` | AAA 검색 MQ 왕복 한 번 → "worker 가 N ms 에 답함" / "worker 없음" |
 | `x5-check ['<lot_key>' …]` | X5 출품 조회 한 번 (키 없이는 시험 키 — "없음"이 정상) |
+| `web` | (키트 0.12.7) 전용 주소 https://g9-crm.web.app: 켜짐 · 이 VM 의 웹 API(:8794 — 로그인 전 401 이 정상) · 인터넷 쪽 주소의 응답(Hosting → Cloud Run → 이 VM) · 계정 목록. 돌아오는 주소(OAuth 리디렉션 URI) 확인은 Cloud Shell 의 `bash g9-crm-kit/cloud/web_firebase.sh --check` |
+| `web user list` | 전용 주소 계정 · 역할 · 켜짐 — `APPROVERS` 계정은 표 없이 '설치 승인자(APPROVERS)' |
+| `web user add <Google 이메일> <approver\|staff\|viewer>` | 더하기 · 역할 바꾸기 · 다시 켜기(다음 요청부터) — 승인자 = 모든 요청 · 직원 = 발송 승인 · 반려 빼고 · 보기 전용 = 요청 없음 |
+| `web user off <Google 이메일>` | 끄기 — 퇴사 · 휴대폰 분실(다음 요청부터 「사용 중지된 계정입니다」). 설치 승인자도 전용 주소만 끌 수 있음(Apps Script 는 버킷 권한 — bootstrap 의 `APPROVERS`) |
 | `sync` | 버킷 동기화 한 번 (요청 처리 → 상태 파일 올리기; 서비스와 겹쳐도 요청은 한 번만 적용) |
 | `migrate` | DB 마이그레이션 |
 | `version` | 키트 · CRM 버전 |
@@ -336,10 +342,11 @@ Catalogue-STUDIO 저장소의 명령입니다(`web/studio/cloud/g9studio`). CRM 
 
 ---
 
-## 5. Apps Script 화면
+## 5. Apps Script 화면 · 전용 주소
 
 | 주소 | 하는 일 |
 | --- | --- |
+| `https://g9-crm.web.app` | (키트 0.12.7 — `WEB_MODE=firebase`) 같은 CRM 화면을 Google 로그인으로 — 휴대폰 홈 화면에 추가. 승인자(`APPROVERS`) · 직원 · 보기 전용(`sudo g9crm web user …`). 요약 탭 '접속' 에 길 · 역할 |
 | `…/exec` | CRM 화면 (대화 — [대화 \| 바이어] · 고객 로그 · 거래 진행 · 발송 승인 · 문의·검색 · 메시지 로그 · 요약 — WhatsApp · Telegram 채널 표시, 바이어 칸(바이어 정보 · 계약 내역 · 대차 내역)) · 0.12.0: 입력란의 **[정형 문구]**(사용 중인 유형 · ko/en · ERP 계약 행 · 미리 보기 → 승인 요청) · **[최초 연락]** 표시 · 발송 승인 카드의 **[사진 페이지 요청]**(**기본 꺼짐** — VM 의 `studio pages on` 뒤에만, 꺼져 있으면 이유와 함께 꺼진 단추 · 사진 페이지는 모두 공개 홍보 사이트 g9-promo 의 같은 주소 — 승인하면 공개 사이트와 **이미 보낸 사진 페이지 링크**까지 새 페이지를 보여 줌) · 고객의 **사진 페이지** 칸(상태 · 배포됨이면 [링크 보내기]) · 계좌가 든 초안의 '입금 계좌 = G9 계좌 확인' 체크 · 0.12.2: 차량 제시 승인 카드와 고객의 사진 페이지 칸에 **진행**(관리 화면 '웹 시안'과 같은 상태 말 · 단계와 시각 · 실패 단계와 코드 · STUDIO 차례 동안 '마지막 소식 n분 전', 한계를 넘으면 '소식 없음 n분') · 0.12.3: [사진 페이지 요청]을 열면 수집기 사진 정보(차마다 경매장 사진 · 추출됨 · G9 촬영 · 페이지에 들어갈 사진, 넣을 수 없는 까닭, '수집기 자료에 없음' — 고객 사진 페이지가 꺼져 있어도) · 0.12.4: 차마다 [썸네일 ▾](수집기 X5 → CRM 버킷 24시간, 소유자 화면만) · 사진 고르기(차당 한 출품 24장, 누른 순서 = 페이지 순서) · [고른 사진 저장](수집기 원본 저장) · 고객 칸 '사진 페이지'에 고객 페이지 주소 · 보관 · 삭제 예정 · 0.12.5: 문의·검색에서 문의를 펼치면 저장된 검색 결과(VIS 가 있는 차)마다 체크 → **[AAA 추적 시작 (n대)]** · **[추적 끝]** · **[추적 새로 고침]** · 차마다 추적 상태('추적 중' · '추적 요청 중' · '추적 끝 — 14일 재출품 없음' · '추적 끝') · 대화 탭 **고객 정보의 'AAA 추적'**(문의별 차 · 경매 소식 — 재출품 · 시작가 변경 · 결과 · 다른 경매장 동시 출품 · 14일 재출품 없음, 낙찰가는 내부 확인용 · **[추적 끝]**) — 차량 제시를 승인하면 그 차들은 자동으로 추적, 고객의 거래가 모두 끝나면 자동으로 끝 · [썸네일 ▾]에서 **이전 회차** 출품의 사진도 고르기(차당 한 출품) · 0.12.6: 거래 **13단계**(인쿼리 1~3 · 계약 4~9 · 물류 10~13) · 거래 상세의 'ERP 가 보여 주는 단계'(제안만) · 메시지마다 **단계 칩**(Claude 가 읽은 단계 · 확신 · 근거 — 눌러서 고침 = 학습 자료, 거래는 그대로) · 대화의 **인쿼리 단계 줄**(1 인쿼리 → 2 탐색 → 3 제시 · 검색 결과 체크 · [탐색](검색 저장) · [차량 제시 (n대)](승인 대기로) · [사진 보기](수집기 썸네일, 내부 확인용) · AAA 추적) · 문의·검색은 **확인용**(고객별 묶음 · 단계 · 제시) + **임의 검색**과 그 이력(90일 · 200건 — 다시 열기 · 사진 보기) |
 | `…/exec?diag` | 버킷 연결 · 상태 파일 시각(0.10.0 부터 `buyers.json`, 0.12.0 부터 `templates.json` · `web_pages.json`, 0.12.3 부터 `photo_info.json`, 0.12.4 부터 `photo_picks.json`, 0.12.5 부터 `marks.json` 포함) · `crm-0.12.6` · 처리 대기 요청 |
 

@@ -1136,6 +1136,22 @@ ALTER TABLE crm_thumb_jobs ADD CONSTRAINT crm_thumb_jobs_view_shape CHECK (
   (purpose = 'pick' AND customer_id IS NOT NULL AND view_lots IS NULL) OR (purpose = 'view' AND customer_id IS NULL AND view_lots IS NOT NULL));
 `,
   },
+  {
+    version: "021_web_users",
+    sql: `
+-- Accounts of the dedicated screen (kit 0.12.7, PRD R17 G안 - https://g9-crm.web.app, Google sign-in through Firebase;
+-- storage/web-users.ts): the Google accounts that get in and their role. The install's approvers (CRM_CLOUD_APPROVERS)
+-- are approvers there without a row; a row decides for its account (sudo g9crm web user add|off). Read on every
+-- request: an account turned off is refused from its next request on.
+CREATE TABLE crm_web_users (
+  email      text PRIMARY KEY CHECK (email = lower(email) AND char_length(email) BETWEEN 3 AND 254),
+  role       text NOT NULL CHECK (role IN ('approver', 'staff', 'viewer')),
+  active     boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL
+);
+`,
+  },
 ];
 
 /**

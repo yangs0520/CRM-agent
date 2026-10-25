@@ -25,6 +25,9 @@
  *                                                         CRM_AMQP_URL = live AAA search over RabbitMQ (X2 → X3),
  *                                                         CRM_AAA_NORM_BUCKET = AAA's norm/ export (시험 대역, fallback),
  *                                                         CRM_X5_URL = X5 lot lookup over the VPC
+ *                                                         --web 8794 / CRM_WEB_PORT + CRM_WEB_PROJECT = the dedicated
+ *                                                         screen's web API (Firebase ID tokens; kit 0.12.7)
+ *   crm web-users list | add <email> <approver|staff|viewer> | off <email>   the dedicated screen's accounts
  *   crm mq-check [--release R] [--lane interactive|batch] [--timeout S]   one X2 → X3 round trip
  *   crm x5-check [--release R] [lot_key …]              one X5 lookup (ID token from the metadata server)
  *   crm wa-connect --result-fd 3 [--port 8792]          WhatsApp coexistence: the one-time Embedded Signup page + code exchange
@@ -87,7 +90,10 @@ import { parseEvalSet } from "./eval/grades.js";
 import { runEvalSearch } from "./eval/harness.js";
 import { formatEvalReport } from "./eval/report.js";
 import { AaaNormBackend } from "./cloud/aaa-norm.js";
-import { CloudBridge, parseApprovers, passLine, runCloudSyncLoop } from "./cloud/bridge.js";
+import { CloudBridge, parseApprovers, passLine, runCloudSyncLoop, SyncWake } from "./cloud/bridge.js";
+import { startWebApi, StateMirror } from "./cloud/web-api.js";
+import { FIREBASE_JWKS_URL, FirebaseTokenVerifier, JwksCache, PROJECT_ID_RE } from "./cloud/web-auth.js";
+import { normalizeWebEmail, WEB_ROLE_NAME, WEB_ROLES, WebUserRepository, type WebRole } from "./storage/web-users.js";
 import { relinkBuyers } from "./buyers/link.js";
 import { erpDriveSyncFromEnv, type ErpDriveSync } from "./erp/sync.js";
 import { InquiryExporter } from "./cloud/inquiries.js";
@@ -97,7 +103,7 @@ import { DEFAULT_WEB_SITE, WEB_SITE_RE, WebFunctionsClient } from "./web/client.
 import { handoffLine, runWebPostsLoop, WebPostHandoff, webPostsConfigFromEnv } from "./web/handoff.js";
 import { AAA_BASELINE } from "@crm/contracts";
 import { mqBackendFromEnv } from "./cloud/mq-backend.js";
-import { writeServiceStatus } from "./cloud/status-file.js";
+import { writeServiceStatus, type ServiceStatus } from "./cloud/status-file.js";
 import { AmqpSearchClient, amqpConnector, SEARCH_EXCHANGE } from "./mq/client.js";
 import { runMqCheck } from "./mq/check.js";
 import { RELEASE_ID_RE } from "./mq/release.js";
@@ -188,7 +194,7 @@ commands:
                                   search quality on a labelled set (JSONL: gold grades or a gold intent) through the trial
                                   world: nDCG · recall · MRR · wrong-model and empty rates · threshold sweep · paired
                                   consistency; aggregates only, no database (docs/search_quality_methodology.md)
-  cloud-sync [--bucket B] [--interval S] [--once]
+  cloud-sync [--bucket B] [--interval S] [--once] [--web PORT]
                                   bucket bridge for the Apps Script screen (CRM VM): requests/<id>.json (approve / reject
                                   a dispatch, relabel a message, set its state, test an inquiry; accounts in
                                   CRM_CLOUD_APPROVERS only) -> requests/<id>.done.json (+ state/tests/<id>.json), then
@@ -206,6 +212,13 @@ commands:
                                   admin screen then approves no customer's draft either). Thumbnails (0.12.4): with
                                   CRM_X5_URL the collector's thumbnails of STUDIO_THUMBS jobs are fetched beside the
                                   loop (GET /x5/thumb -> thumbs/<job>/<VIS>/<k>.json); CRM_THUMBS=off switches that off
+                                  Dedicated screen (0.12.7): --web PORT or CRM_WEB_PORT (the kit: 8794) with
+                                  CRM_WEB_PROJECT = the Firebase project opens the web API (POST /api/v1/me|state|
+                                  requests|result|test|thumbs|thumb-pack, Firebase ID token, roles of web-users) on
+                                  CRM_WEB_HOST (default 0.0.0.0); a request it writes wakes the loop
+  web-users list | add EMAIL approver|staff|viewer | off EMAIL
+                                  the dedicated screen's Google accounts (CRM_CLOUD_APPROVERS are approvers without a
+                                  row; staff cannot approve or reject a send, viewers send nothing); from the next request
   mq-check [--release R] [--lane interactive|batch] [--timeout S]
                                   one X2 -> X3 round trip over CRM_AMQP_URL: TLS + login, crm.search.reply (passive),
                                   a minimal X2 (random draw, k 1, no customer) -> "worker answered in N ms" / AAA
@@ -359,6 +372,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         days: { type: "string" },
         "dry-run": { type: "boolean", default: false },
         "manual-only": { type: "boolean", default: false },
+        web: { type: "string" },
         help: { type: "boolean", short: "h", default: false },
       },
     });
@@ -541,6 +555,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         return await evalSearchCommand(values);
       case "cloud-sync":
         return await cloudSyncCommand(values, env);
+      case "web-users":
+        return await webUsersCommand(rest, values, env);
       case "web-posts":
         return await webPostsCommand(values, env);
       case "mq-check":
@@ -760,7 +776,7 @@ function cloudSyncErp(env: NodeJS.ProcessEnv, db: Db): ErpDriveSync | null {
  * `crm cloud-sync`: the bucket bridge loop (or one pass with --once). CRM_GCS_API_BASE / CRM_GCE_METADATA_URL point it
  * at local mocks in tests; only https or a loopback http address is accepted.
  */
-async function cloudSyncCommand(values: { pglite?: string; bucket?: string; interval?: string; once?: boolean }, env: NodeJS.ProcessEnv): Promise<number> {
+async function cloudSyncCommand(values: { pglite?: string; bucket?: string; interval?: string; once?: boolean; web?: string }, env: NodeJS.ProcessEnv): Promise<number> {
   const bucket = values.bucket ?? env.CRM_BUCKET ?? "";
   if (!bucket) throw new UsageError("cloud-sync needs --bucket <name> or CRM_BUCKET");
   if (!BUCKET_RE.test(bucket)) throw new UsageError(`invalid bucket name ${JSON.stringify(bucket)}`);
@@ -783,13 +799,26 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
   const thumbSource = x5 && (env.CRM_THUMBS ?? "").trim().toLowerCase() !== "off" ? x5.thumbs : null;
   // a one-off pass must not share crm.search.reply with the running g9-crm-sync (each would take the other's replies)
   const live = mqBackendFromEnv(env, { lots: x5?.source ?? null, privateReply: !!values.once });
+  // kit 0.12.7: the dedicated screen's web API beside the loop (--web <port> or CRM_WEB_PORT, with CRM_WEB_PROJECT). A bad
+  // value turns the dedicated screen off with one line naming it - the bucket bridge (the Apps Script screen) runs on
+  let web: ReturnType<typeof webApiFromEnv> = null;
+  if (!values.once) {
+    try {
+      web = webApiFromEnv(values.web, env);
+    } catch (err) {
+      if (!(err instanceof UsageError)) throw err;
+      console.error(`web-api: 설정 오류 — 전용 주소 꺼짐 (${err.message})`);
+    }
+  }
+  let webState: ServiceStatus["web"] = web ? { port: web.port, project: web.project, listening: false } : null;
   const statusFile = (env.CRM_MQ_STATUS_FILE ?? "").trim();
   const writeStatus = () => {
-    if (statusFile) writeServiceStatus(statusFile, { mq: live ? live.backend.status() : null, x5: x5 ? { url: x5.url, last_ok_at: x5.source.lastOkAt, last_error: x5.source.lastError } : null, aaa_norm: aaaBucket || null });
+    if (statusFile) writeServiceStatus(statusFile, { mq: live ? live.backend.status() : null, x5: x5 ? { url: x5.url, last_ok_at: x5.source.lastOkAt, last_error: x5.source.lastError } : null, aaa_norm: aaaBucket || null, web: webState });
   };
   const { db } = await openDb(values.pglite, env);
   let ticker: NodeJS.Timeout | undefined;
   let studioClient: StudioMqClient | null = null;
+  let webServer: Server | null = null;
   try {
     await migrate(db);
     // the ERP day-close ledger from Drive (ERP_DRIVE_FOLDER; erp.env): each import relinks the buyers in its transaction
@@ -801,9 +830,11 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
     const stop = new AbortController();
     // kit 0.12.4: the thumbnail fetcher (STUDIO_THUMBS jobs) beside the bridge loop, on its own tick
     const fetcher = thumbSource ? new ThumbFetcher(db, { store, source: thumbSource }) : null;
+    const mirror = web ? new StateMirror(store) : null;
+    const wake = new SyncWake();
     const bridge = new CloudBridge(db, {
       store, approvers, inquiries: new InquiryExporter({ aaa, mq: live?.backend ?? null }), telegramSend, erp, studio: studio.flow, signal: stop.signal,
-      thumbs: { available: !!fetcher, off: fetcher ? null : THUMBS_OFF },
+      thumbs: { available: !!fetcher, off: fetcher ? null : THUMBS_OFF }, mirror,
     });
     const passLog = (line: string) => console.log(live ? `${line} mq=${live.client.status().state}` : line);
     if (live) {
@@ -820,18 +851,96 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
     }
     process.once("SIGINT", () => stop.abort());
     process.once("SIGTERM", () => stop.abort());
+    if (web && mirror) {
+      try {
+        webServer = await startWebApi({
+          port: web.port, host: web.host, db, approvers, store, mirror, bucket, kitVersion: KIT_VERSION,
+          verifier: new FirebaseTokenVerifier(web.project, new JwksCache({ url: web.jwksUrl })),
+          wake: () => wake.wake(), log: (line) => console.log(line),
+        });
+        webState = { port: web.port, project: web.project, listening: true };
+      } catch (err) {
+        // the bucket bridge (the Apps Script screen) runs on without the dedicated screen
+        console.error(`web-api: ${web.host}:${web.port} 을 열지 못했습니다 (${(err as NodeJS.ErrnoException).code ?? (err as Error).name}) — 전용 주소 꺼짐`);
+      }
+    }
     ticker = setInterval(writeStatus, 10_000);
     ticker.unref();
     const searchLine = [live ? `MQ ${live.target}` : null, aaa ? `gs://${aaaBucket}/norm/ (시험 대역${live ? ", 대신" : ""})` : null].filter(Boolean).join(" → ") || "연결 전";
-    console.log(`cloud-sync: gs://${bucket} every ${interval} s, approvers ${approvers.length}, AAA ${searchLine}, X5 ${x5 ? x5.url : "꺼짐"}, ERP 원장 ${erp ? "Drive" : "꺼짐"}, Telegram 발송 ${telegramSend ? "켜짐" : "꺼짐"}, 고객 사진 페이지 ${!studio.flow.customerPages ? "꺼짐" : studioClient ? "요청 가능" : "켜짐 · MQ 없음"}, 썸네일 ${fetcher ? "켜짐" : x5 ? "꺼짐(CRM_THUMBS=off)" : "꺼짐(X5 없음)"} (Ctrl+C to stop)`);
+    console.log(`cloud-sync: gs://${bucket} every ${interval} s, approvers ${approvers.length}, AAA ${searchLine}, X5 ${x5 ? x5.url : "꺼짐"}, ERP 원장 ${erp ? "Drive" : "꺼짐"}, Telegram 발송 ${telegramSend ? "켜짐" : "꺼짐"}, 고객 사진 페이지 ${!studio.flow.customerPages ? "꺼짐" : studioClient ? "요청 가능" : "켜짐 · MQ 없음"}, 썸네일 ${fetcher ? "켜짐" : x5 ? "꺼짐(CRM_THUMBS=off)" : "꺼짐(X5 없음)"}, 전용 주소 ${webServer && web ? `웹 API :${web.port} (Firebase ${web.project})` : "꺼짐"} (Ctrl+C to stop)`);
     const thumbLoop = fetcher ? runThumbLoop(fetcher, { signal: stop.signal }) : Promise.resolve();
-    await runCloudSyncLoop(bridge, { intervalSeconds: interval, signal: stop.signal, log: passLog });
+    await runCloudSyncLoop(bridge, { intervalSeconds: interval, signal: stop.signal, log: passLog, wake });
     await thumbLoop;
     return 0;
   } finally {
     clearInterval(ticker);
+    if (webServer) await new Promise<void>((resolve) => webServer!.close(() => resolve()));
     await live?.client.close();
     await studioClient?.close();
+    await db.close();
+  }
+}
+
+/**
+ * The dedicated screen's web API settings (kit 0.12.7): --web <port> or CRM_WEB_PORT turns it on, CRM_WEB_PROJECT is the
+ * Firebase project (the tokens' aud), CRM_WEB_HOST the address (default 0.0.0.0 - the VM has no external address and the
+ * firewall lets only the Cloud Run relay in) and CRM_WEB_JWKS_URL Google's keys (tests point it at a local mock).
+ * Null when off; a bad value stops the command with its name.
+ */
+function webApiFromEnv(flag: string | undefined, env: NodeJS.ProcessEnv): { port: number; host: string; project: string; jwksUrl: string } | null {
+  const raw = (flag ?? env.CRM_WEB_PORT ?? "").trim();
+  if (!raw || raw === "off") return null;
+  const port = Number(raw);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new UsageError(`invalid --web / CRM_WEB_PORT ${JSON.stringify(raw)} (1024-65535)`);
+  const project = (env.CRM_WEB_PROJECT ?? "").trim();
+  if (!PROJECT_ID_RE.test(project)) throw new UsageError("CRM_WEB_PROJECT (the Firebase project id) is missing or not a project id");
+  const host = (env.CRM_WEB_HOST ?? "").trim() || "0.0.0.0";
+  if (!/^[0-9.]{7,15}$|^[0-9a-f:]{2,39}$/iu.test(host)) throw new UsageError("CRM_WEB_HOST must be an IP address");
+  return { port, host, project, jwksUrl: endpoint(env.CRM_WEB_JWKS_URL, FIREBASE_JWKS_URL, "CRM_WEB_JWKS_URL") };
+}
+
+/**
+ * `crm web-users list | add <email> <approver|staff|viewer> | off <email>`: the dedicated screen's accounts (kit 0.12.7,
+ * storage/web-users.ts). The install's approvers (CRM_CLOUD_APPROVERS) are listed as approvers without a row; `off` on
+ * one of them writes a row that keeps them out of the dedicated screen only.
+ */
+async function webUsersCommand(args: string[], values: { pglite?: string }, env: NodeJS.ProcessEnv): Promise<number> {
+  const [sub, ...rest] = args;
+  const approvers = parseApprovers(env.CRM_CLOUD_APPROVERS);
+  const roles = WEB_ROLES.join("|");
+  if (sub !== "list" && sub !== "add" && sub !== "off") throw new UsageError(`web-users list | add <Google 이메일> <${roles}> | off <Google 이메일>`);
+  const email = sub === "list" ? "" : normalizeWebEmail(rest[0] ?? "");
+  if (sub !== "list" && !email) throw new UsageError("Google 계정 이메일을 적으세요 (예: name@gmail.com)");
+  const role = sub === "add" ? (rest[1] ?? "").trim().toLowerCase() : "";
+  if (sub === "add" && !(WEB_ROLES as readonly string[]).includes(role)) throw new UsageError(`역할은 ${WEB_ROLES.map((r) => `${r}(${WEB_ROLE_NAME[r]})`).join(" · ")} 중 하나입니다`);
+  const { db } = await openDb(values.pglite, env);
+  try {
+    await migrate(db);
+    const repo = new WebUserRepository(db);
+    const at = new Date().toISOString();
+    if (sub === "add") {
+      const created = await repo.add(email!, role as WebRole, at);
+      console.log(`${created ? "더함" : "바꿈 · 켬"}: ${email} — ${WEB_ROLE_NAME[role as WebRole]}(${role}) · 다음 요청부터`);
+      return 0;
+    }
+    if (sub === "off") {
+      if (!(await repo.off(email!, at, approvers))) {
+        console.error(`없는 계정입니다: ${email} (sudo g9crm web user list)`);
+        return 1;
+      }
+      console.log(`끔: ${email} — 다음 요청부터 전용 주소에 들어오지 못합니다${approvers.includes(email!) ? " (Apps Script 화면은 버킷 권한 — bootstrap 의 APPROVERS 로 정함)" : ""}`);
+      return 0;
+    }
+    const rows = await repo.list();
+    const seen = new Set(rows.map((r) => r.email));
+    const lines = [
+      ...approvers.filter((a) => !seen.has(a)).map((a) => `  ${a}  승인자(approver)  켜짐  설치 승인자(APPROVERS)`),
+      ...rows.map((r) => `  ${r.email}  ${WEB_ROLE_NAME[r.role]}(${r.role})  ${r.active ? "켜짐" : "꺼짐"}  ${r.updated_at.slice(0, 10)}${approvers.includes(r.email) ? " · 설치 승인자" : ""}`),
+    ];
+    console.log(`전용 주소 계정 ${lines.length}개 (역할: 승인자 = 모든 요청 · 직원 = 발송 승인 · 반려 빼고 · 보기 전용 = 요청 없음)`);
+    for (const l of lines) console.log(l);
+    return 0;
+  } finally {
     await db.close();
   }
 }

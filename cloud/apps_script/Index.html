@@ -588,6 +588,19 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
   .mobile-hide { display: none !important; }
 }
 @media (min-width: 761px) { .mobile-only { display: none !important; } }
+/* the dedicated screen (kit 0.12.7 — https://g9-crm.web.app, no Apps Script): Google sign-in, the account and its role */
+.login { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; background: var(--bg); padding: 16px; }
+.login[hidden] { display: none; }
+.login .card { max-width: 380px; width: 100%; text-align: center; }
+.login h2 { margin: 6px 0 4px; font-size: 20px; }
+.login button.btn { width: 100%; margin-top: 14px; }
+.login .msg { margin-top: 12px; color: var(--danger); font-size: 13px; white-space: pre-wrap; text-align: left; }
+.login .msg:empty { display: none; }
+.role-pill { font-size: 12px; border: 1px solid var(--line-strong); border-radius: 999px; padding: 2px 9px; color: var(--muted); white-space: nowrap; }
+.role-note { margin: 10px 20px 0; padding: 8px 12px; border-radius: 8px; background: var(--surface-hover); color: var(--muted); font-size: 13px; }
+.role-note[hidden] { display: none; }
+/* staff and viewers never approve or reject a send (the VM refuses it too); viewers send nothing */
+body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.role-viewer [data-act="approve"], body.role-viewer [data-act="reject"] { display: none; }
 </style>
 </head>
 <body>
@@ -641,6 +654,13 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
   var PAGE = 200;
   var NOTE_MAX = 200;   // Code.gs MAX_NOTE_CHARS = the VM's limit
   var DRAFT_MAX = 1000; // Code.gs MAX_DRAFT_CHARS = the VM's limit ([승인 요청] message)
+  // kit 0.12.7: the same page at the dedicated address (Firebase Hosting, Google sign-in - web/auth.js G9_WEB_AUTH) when
+  // there is no Apps Script around it: call() then goes to the VM's web API (/api/v1/<route>)
+  var WEB = !(window.google && window.google.script && window.google.script.run);
+  var WEB_ROUTE = { me: 'me', getState: 'state', submitRequest: 'requests', requestResult: 'result', getTest: 'test', getThumbs: 'thumbs', getThumbPack: 'thumb-pack' };
+  var WEB_ME = { email: '', role: '', role_name: '' };
+  var ROLE_NAME = { approver: '승인자', staff: '직원', viewer: '보기 전용' };
+  var VIEWER_TEXT = '보기 전용 계정입니다 — 요청을 보낼 수 없습니다';
   var WINDOW_MS = 24 * 3600000;
   var GROUPS = [['inquiry', '문의'], ['demand_file', '파일 요청'], ['demand_document', '서류 요청'], ['transfer_fund', '송금'], ['other', '기타']];
   var PREFIX_GROUP = { inquiry: 'inquiry', file: 'demand_file', doc: 'demand_document', fund: 'transfer_fund', other: 'other' };
@@ -1285,6 +1305,8 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
       else if (k.slice(0, 2) === 'on') el.addEventListener(k.slice(2), v);
       else if (k === 'value') el.value = v;
       else if (k === 'checked' || k === 'disabled' || k === 'hidden' || k === 'selected') el[k] = !!v;
+      // through the CSSOM: the dedicated screen's CSP (kit 0.12.7) refuses style attributes
+      else if (k === 'style') el.style.cssText = String(v);
       else el.setAttribute(k, v === true ? '' : String(v));
     });
     (kids || []).forEach(function (c) { if (c == null || c === false) return; el.appendChild(typeof c === 'object' ? c : document.createTextNode(String(c))); });
@@ -1388,9 +1410,45 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
   function showError(msg) { var e = $('err'); if (!msg) { e.hidden = true; e.textContent = ''; return; } e.hidden = false; e.textContent = msg; }
   function call(fn) {
     var args = Array.prototype.slice.call(arguments, 1);
+    if (WEB) return webCall(fn, args);
     return new Promise(function (resolve, reject) {
       var r = google.script.run.withSuccessHandler(resolve).withFailureHandler(function (e) { reject(e); });
       r[fn].apply(r, args);
+    });
+  }
+  /*
+   * The dedicated screen (kit 0.12.7): the same six functions as Code.gs, POSTed to the VM's web API through Firebase
+   * Hosting with the Firebase ID token. A token that just ran out is renewed once; 401 (signed out) and 403 for the
+   * account (not registered · turned off) go back to the sign-in page - nothing of the CRM stays on screen.
+   */
+  function webCall(fn, args) {
+    var route = WEB_ROUTE[fn];
+    if (!route) return Promise.reject(new Error('알 수 없는 함수: ' + fn));
+    var body = fn === 'getState' ? { have: args[0] || {} } : fn === 'submitRequest' ? { req: args[0] || {} }
+      : fn === 'getThumbs' ? { job: args[0] } : fn === 'getThumbPack' ? { job: args[0], vis: args[1], k: args[2] } : fn === 'me' ? {} : { id: args[0] };
+    if (fn === 'submitRequest' && WEB_ME.role === 'viewer') return Promise.reject(new Error(VIEWER_TEXT));
+    function once(force) {
+      return Promise.resolve(window.G9_WEB_AUTH.token(force)).then(function (tok) {
+        if (!tok) { var e0 = new Error('로그인이 필요합니다'); e0.status = 401; e0.code = 'unauthenticated'; throw e0; }
+        return fetch('/api/v1/' + route, { method: 'POST', cache: 'no-store', credentials: 'omit',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: 'Bearer ' + tok }, body: JSON.stringify(body) });
+      }).then(function (res) {
+        return res.json().catch(function () { return null; }).then(function (j) {
+          if (res.ok && j && typeof j === 'object' && 'value' in j) return j.value;
+          var err = j && j.error && typeof j.error === 'object' ? j.error : {};
+          var e = new Error(str(err.message) || (res.status >= 500 ? '서버 오류(' + res.status + ') — 잠시 뒤 다시 시도하세요' : '요청을 처리하지 못했습니다(' + res.status + ')'));
+          e.status = res.status; e.code = str(err.code);
+          throw e;
+        });
+      });
+    }
+    return once(false).catch(function (e) {
+      if (e && e.status === 401 && e.code === 'invalid_token') return once(true);
+      throw e;
+    }).catch(function (e) {
+      if (e && (e.status === 401 || (e.status === 403 && (e.code === 'account_not_registered' || e.code === 'account_disabled')))) webSignedOut(e.code === 'unauthenticated' ? '' : errText(e));
+      else if (e instanceof TypeError) e = new Error('서버에 닿지 않습니다 — 인터넷 연결을 확인한 뒤 다시 시도하세요');
+      throw e;
     });
   }
   function errText(e) { return str(e && e.message ? e.message : e) || '오류'; }
@@ -4985,6 +5043,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
     vrow('버킷', S.bucket);
     vrow('AAA 검색', backendLine());
     vrow('계정', S.account);
+    vrow('접속', WEB ? '전용 주소 ' + location.host + ' — Google 로그인' + (WEB_ME.role ? ' · ' + (ROLE_NAME[WEB_ME.role] || WEB_ME.role) : '') : 'Apps Script 웹 앱');
     vrow('마지막 갱신', S.at ? kst(S.at.toISOString(), true) : '');
     vrow('화면', { light: '밝게', dark: '어둡게' }[stored('g9crm-theme')] || '기기 설정 따름');
     box.appendChild(h('div', { class: 'card' }, [h('h3', { text: '버전' }), h('dl', { class: 'sum' }, v)]));
@@ -5098,7 +5157,81 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
   applyTheme();
   setTab('chat');
   renderAll();
-  refresh();
+  if (WEB) webStart(); else refresh();
+
+  /* ── the dedicated screen's sign-in (kit 0.12.7) ── */
+  function loginBox() {
+    var box = $('login');
+    if (box) return box;
+    box = h('div', { id: 'login', class: 'login', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'loginTitle' }, [
+      h('div', { class: 'card' }, [
+        h('div', { class: 'brand', id: 'loginMark', role: 'img', 'aria-label': 'G9 AUTO TRADERS' }),
+        h('h2', { id: 'loginTitle', text: 'G9 CRM' }),
+        h('div', { class: 'muted', text: '등록된 Google 계정으로 로그인합니다' }),
+        h('button', { type: 'button', class: 'btn primary', id: 'loginBtn', onclick: webSignIn, text: 'Google 계정으로 로그인' }),
+        h('button', { type: 'button', class: 'btn ghost', id: 'loginOut', hidden: true, onclick: webSignOut, text: '다른 계정으로 — 로그아웃' }),
+        h('div', { class: 'msg', id: 'loginMsg', role: 'alert' }),
+        h('div', { class: 'notice', style: 'margin-top:14px', text: '내부 매입 검토용 — 외부 공유 금지' })])]);
+    document.body.appendChild(box);
+    logo('loginMark', 'symbol');
+    return box;
+  }
+  function loginShow(msg, signedIn) {
+    var box = loginBox();
+    box.hidden = false;
+    $('loginMsg').textContent = msg || '';
+    $('loginBtn').hidden = !!signedIn; $('loginBtn').disabled = false;
+    $('loginOut').hidden = !signedIn;
+  }
+  /* signed out, token refused or the account not let in: back to the sign-in page, and nothing of the CRM left on it */
+  function webSignedOut(msg) {
+    if (S.summary || S.messages || S.customers) { location.reload(); return; }
+    var auth = window.G9_WEB_AUTH;
+    loginShow(msg, !!(auth && auth.email && auth.email()));
+  }
+  function webMe() {
+    return call('me').then(function (me) {
+      WEB_ME = { email: str(me && me.email), role: str(me && me.role), role_name: str(me && me.role_name) };
+      document.body.classList.remove('role-approver', 'role-staff', 'role-viewer');
+      if (WEB_ME.role) document.body.classList.add('role-' + WEB_ME.role);
+      var bar = document.querySelector('header.topbar');
+      if (bar && !$('rolePill')) {
+        bar.insertBefore(h('span', { class: 'role-pill', id: 'rolePill', title: WEB_ME.email }), $('refresh'));
+        bar.insertBefore(h('button', { type: 'button', class: 'btn small ghost', id: 'logout', onclick: webSignOut, text: '로그아웃' }), $('theme').nextSibling);
+      }
+      $('rolePill').textContent = ROLE_NAME[WEB_ME.role] || WEB_ME.role;
+      var note = $('roleNote');
+      if (!note) { note = h('div', { class: 'role-note', id: 'roleNote' }); $('err').parentNode.insertBefore(note, $('err')); }
+      note.textContent = WEB_ME.role === 'viewer' ? '보기 전용 계정 — 요청 단추는 동작하지 않습니다' : WEB_ME.role === 'staff' ? '직원 계정 — 발송 승인 · 반려는 승인자만 합니다 (만든 초안은 발송 승인에 올라감)' : '';
+      note.hidden = !note.textContent;
+      var box = $('login'); if (box) box.hidden = true;
+      refresh();
+    });
+  }
+  function webStart() {
+    var auth = window.G9_WEB_AUTH;
+    if (!auth || typeof auth.ready !== 'function') { loginShow('로그인 모듈을 불러오지 못했습니다 — 새로 고침하세요'); $('loginBtn').disabled = true; return; }
+    $('updated').textContent = '로그인 확인 중…';
+    Promise.resolve(auth.ready()).then(function (email) {
+      if (!email) { loginShow(''); return; }
+      return webMe().catch(function (e) { if ($('login') && !$('login').hidden) return; loginShow(errText(e), true); });
+    }, function (e) { loginShow('로그인 설정을 읽지 못했습니다 — ' + errText(e)); });
+  }
+  function webSignIn() {
+    var auth = window.G9_WEB_AUTH;
+    $('loginBtn').disabled = true; $('loginMsg').textContent = '';
+    Promise.resolve(auth.signIn()).then(function () {
+      if (!auth.email()) { loginShow(''); return; }
+      return webMe().catch(function (e) { if (!$('login').hidden) return; loginShow(errText(e), true); });
+    }, function (e) {
+      var code = str(e && e.code);
+      loginShow(code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request' ? '' : '로그인하지 못했습니다 — ' + errText(e));
+    });
+  }
+  function webSignOut() {
+    var auth = window.G9_WEB_AUTH;
+    Promise.resolve(auth && auth.signOut ? auth.signOut() : null).then(function () { location.reload(); }, function () { location.reload(); });
+  }
 })();
 </script>
 </body>

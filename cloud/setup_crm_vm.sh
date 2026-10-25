@@ -22,6 +22,9 @@
 #   domain = caddy HTTPS 443. 경로는 /webhooks/whatsapp · /webhooks/telegram · /connect/<1회용> · /privacy 만(그 밖은 404).
 #   꺼짐이면 caddy 를 끔. 공개 주소가 바뀌면(domain ↔ cloudrun · 중계를 새로 만듦) Telegram 웹훅을 새 주소로 다시 등록 —
 #   등록될 때까지 전 주소를 /srv/g9-crm/.tg-webhook-prev 에 두고 다음 실행 때 다시 시도.
+# 전용 주소(키트 0.12.7 — bootstrap 의 WEB_MODE=firebase → 메타데이터 g9-crm-web · g9-crm-web-project · g9-crm-web-site): g9-crm-sync 가
+#   웹 API(CRM_WEB_PORT=8794 — 내부 IP, 방화벽이 Cloud Run 중계 g9-crm-api 만 들임)를 함께 엶. Firebase ID 토큰 확인(공개 키만 — 비밀 없음) ·
+#   계정 · 역할은 crm_web_users(sudo g9crm web user …). 꺼짐(WEB_MODE=off)이면 CRM_WEB_PORT 를 비워 닫음.
 # 비밀 값은 /srv/g9-crm/.creds/*.env (root 만 읽음) — 화면·로그에 나오지 않음.
 #   db.env(계정 crm) · ingest-db.env(계정 crm_wa_ingest: 수신함 INSERT 만 — 웹훅 전용) · wa-hook.env · wa-ids.env · wa-token.env
 #   0.7.0 의 wa.env(값 5개)는 이 셋으로 나눈 뒤 지움.
@@ -36,8 +39,8 @@
 # UNIT_DIR, NODE_PREFIX, CADDY_DIR), G9_SKIP_APT=1 skips packages, PSQL_ADMIN replaces `runuser -u postgres -- psql` and
 # PG_HOST / PG_PORT the local server, RUN_AS the account that runs `crm` (TG_RUN_AS the one of the Telegram session
 # commands), TG_USER_LOCK_WAIT how long install_units waits for a running `g9crm cred set|clear tg-user`;
-# CRM_BUCKET / CRM_CLOUD_APPROVERS / WEBHOOK_HOST / WEBHOOK_MODE / CRM_PUBLIC_URL / CRM_AAA_NORM_BUCKET / CRM_X5_URL
-# replace the metadata server.
+# CRM_BUCKET / CRM_CLOUD_APPROVERS / WEBHOOK_HOST / WEBHOOK_MODE / CRM_PUBLIC_URL / CRM_AAA_NORM_BUCKET / CRM_X5_URL /
+# CRM_WEB_MODE / CRM_WEB_PROJECT / CRM_WEB_SITE replace the metadata server.
 # Source the file with G9_CRM_LIB=1 to get the functions only.
 set -euo pipefail
 
@@ -97,6 +100,11 @@ read_settings() {
   AAA_NORM_BUCKET="${CRM_AAA_NORM_BUCKET:-$(meta g9-crm-aaa-norm-bucket)}"
   # X5 lot lookup on the AAA VM (bootstrap AAA_VM): http://<vm>.<zone>.c.<project>.internal:<port>; empty = X5 off
   X5_URL="${CRM_X5_URL:-$(meta g9-crm-x5-url)}"
+  # the dedicated screen (kit 0.12.7, bootstrap WEB_MODE): firebase = the web API beside the bucket bridge (port 8794)
+  # for Firebase ID tokens of WEB_PROJECT; empty or off = closed. WEB_SITE is the Hosting site (status lines only).
+  WEB_MODE="${CRM_WEB_MODE:-$(meta g9-crm-web)}"
+  WEB_PROJECT="${CRM_WEB_PROJECT:-$(meta g9-crm-web-project)}"
+  WEB_SITE="${CRM_WEB_SITE:-$(meta g9-crm-web-site)}"
   # approvers: e-mail addresses separated by spaces or commas -> one comma-separated value
   APPROVERS="$(printf '%s' "$APPROVERS" | tr ' ;' ',,' | tr -s ',' | sed 's/^,//; s/,$//' | tr '[:upper:]' '[:lower:]')"
   [[ -z "$BUCKET" || "$BUCKET" =~ ^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$ ]] || die "버킷 이름이 이상합니다: $BUCKET"
@@ -106,6 +114,15 @@ read_settings() {
   [[ -z "$AAA_NORM_BUCKET" || "$AAA_NORM_BUCKET" != "$BUCKET" ]] || die "AAA 버킷이 CRM 버킷과 같습니다: $AAA_NORM_BUCKET"
   [[ -z "$X5_URL" || "$X5_URL" =~ ^http://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?:[0-9]{2,5}$ ]] || die "X5 주소가 이상합니다: $X5_URL"
   [ "$WEBHOOK_MODE" != off ] || WEBHOOK_MODE=""
+  case "$WEB_MODE" in
+    ""|off) WEB_MODE=""; WEB_PORT="" ;;
+    firebase)
+      WEB_PORT=8794
+      [[ "$WEB_PROJECT" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]] || die "전용 주소가 켜졌는데 Firebase 프로젝트(g9-crm-web-project)가 없거나 이상합니다 — bootstrap 을 다시 실행하세요" ;;
+    *) die "전용 주소 방식이 이상합니다: $WEB_MODE (firebase · 빈 값)" ;;
+  esac
+  [[ -z "$WEB_SITE" || "$WEB_SITE" =~ ^[a-z0-9][a-z0-9-]{4,61}[a-z0-9]$ ]] || die "전용 주소 사이트 이름이 이상합니다: $WEB_SITE"
+  [ -n "$WEB_MODE" ] || { WEB_PROJECT=""; WEB_SITE=""; }
   if [ -n "$WEBHOOK_HOST" ]; then
     case "$WEBHOOK_MODE" in
       ""|domain) WEBHOOK_MODE=domain ;;
@@ -347,6 +364,9 @@ CRM_AAA_NORM_BUCKET=${AAA_NORM_BUCKET}
 CRM_X5_URL=${X5_URL}
 CRM_WEBHOOK_MODE=${WEBHOOK_MODE}
 CRM_PUBLIC_URL=${PUBLIC_URL}
+CRM_WEB_PORT=${WEB_PORT}
+CRM_WEB_PROJECT=${WEB_PROJECT}
+CRM_WEB_SITE=${WEB_SITE}
 WA_SEND_ENABLED=false
 TG_SEND_ENABLED=false
 TZ=Asia/Seoul
@@ -631,7 +651,7 @@ setup_caddy() {
 main() {
   [ "$(id -u)" -eq 0 ] || die "root 로 실행하세요 (sudo)"
   read_settings
-  say "G9 CRM 설치 — 키트 $(cat "$KIT/cloud/VERSION") · 버킷 ${BUCKET:-없음} · 웹훅 ${WEBHOOK_MODE:+$WEBHOOK_MODE $PUBLIC_URL}${WEBHOOK_MODE:-꺼짐(외부 공개 없음)} · AAA norm/ ${AAA_NORM_BUCKET:-없음} · X5 ${X5_URL:-꺼짐}"
+  say "G9 CRM 설치 — 키트 $(cat "$KIT/cloud/VERSION") · 버킷 ${BUCKET:-없음} · 웹훅 ${WEBHOOK_MODE:+$WEBHOOK_MODE $PUBLIC_URL}${WEBHOOK_MODE:-꺼짐(외부 공개 없음)} · AAA norm/ ${AAA_NORM_BUCKET:-없음} · X5 ${X5_URL:-꺼짐} · 전용 주소 ${WEB_MODE:+웹 API :$WEB_PORT (Firebase $WEB_PROJECT${WEB_SITE:+ · https://$WEB_SITE.web.app})}${WEB_MODE:-꺼짐}"
   rm -f "$CRM_ROOT/.setup_ok"
   [ "${G9_NO_SYSTEMD:-0}" = 1 ] || timedatectl set-timezone Asia/Seoul || true
   install_packages

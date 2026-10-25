@@ -10,6 +10,8 @@ export interface ServiceStatus {
   mq: CloudMqStatus | null;
   x5: { url: string; last_ok_at?: string | null; last_error?: string | null } | null;
   aaa_norm: string | null;
+  /** Kit 0.12.7: the dedicated screen's web API (crm cloud-sync --web) - port, Firebase project, whether it listens. */
+  web?: { port: number; project: string; listening: boolean } | null;
 }
 
 /** The web draft service's status (CRM_STUDIO_STATUS_FILE, /run/g9-crm-studio/status.json): MQ /studio state and counts. */

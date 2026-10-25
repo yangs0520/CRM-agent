@@ -23,6 +23,15 @@
 #     그 VM 에는 네트워크 태그 g9-aaa 하나만 더하고(다른 설정 · 서비스 계정 · 디스크는 그대로), 방화벽 g9-allow-x5
 #     (우선순위 800, tcp:<포트> ← 태그 g9-crm → 태그 g9-aaa)를 없을 때만 만들고, CRM VM 에 CRM_X5_URL 을 줍니다.
 #     다시 실행할 때 빼면 CRM 은 X5 를 끕니다(태그 · 방화벽 규칙은 남음 — 빼는 명령은 cloud/README.md 'X5 출품 조회').
+#   WEB_MODE=firebase  전용 주소(키트 0.12.7, PRD R17 G안): https://g9-crm.web.app — Firebase Hosting + Google 로그인 + Cloud Run 중계
+#                      g9-crm-api(서울 · /api/v1/* 만) → Direct VPC egress(태그 g9-crm-web-run) → 방화벽 g9-crm-allow-web-run tcp:8794 →
+#                      CRM VM 웹 API(g9-crm-sync 안 — Firebase ID 토큰 · 계정 표 crm_web_users). Apps Script 화면은 그대로(병행).
+#                      Firebase · Google 로그인 제공자는 같은 프로젝트에 켜져 있어야 함(ERP 가 켬 — 아니면 자원을 만들기 전에 안내하고 멈춤).
+#                      WEB_SITE=<사이트 ID>(기본 g9-crm, 이미 쓰였으면 <프로젝트>-crm). 처음에는 APPROVERS 계정이 승인자로 들어옴 —
+#                      직원은 CRM VM 에서 sudo g9crm web user add <Google 이메일> staff. 운영자 할 일(한 번 · 콘솔): Google 로그인 OAuth
+#                      클라이언트에 https://<사이트>.web.app/__/auth/handler 등록(끝의 확인이 등록 여부를 알려 줌 — cloud/README.md 전용 주소 장)
+#     WEB_MODE=off       전용 주소 끔(VM 웹 API 닫음 — Cloud Run · 방화벽 · Hosting 은 남기고 지우는 명령을 안내).
+#     없으면 지금 설정 유지(지난 실행이 VM 에 firebase 로 적었으면 firebase).
 # 버킷 권한은 이 명령이 정합니다(다시 실행하면 되돌림): CRM 서비스 계정 · 승인자 계정 · 프로젝트 소유자(관리)만.
 #   프로젝트 편집자 · 뷰어(기본 Compute 서비스 계정을 쓰는 다른 VM 포함)는 버킷을 읽거나 쓰지 못합니다.
 # AUTO AUCTION ANALYSIS 가상 머신(g9-collector)은 AAA_VM 을 줄 때만 태그 g9-aaa 를 더하고, 그 버킷에는 AAA_NORM_BUCKET 을 줄 때만
@@ -61,6 +70,9 @@ APPROVERS="${APPROVERS:-$(gcloud config get-value account 2>/dev/null || true)}"
 APPROVERS="$(printf '%s' "$APPROVERS" | tr ',;' '  ' | tr '[:upper:]' '[:lower:]' | xargs)"
 AAA_NORM_BUCKET="$(printf '%s' "${AAA_NORM_BUCKET:-}" | tr '[:upper:]' '[:lower:]' | sed 's#^gs://##; s#/.*$##')"
 AAA_VM="$(printf '%s' "${AAA_VM:-}" | tr '[:upper:]' '[:lower:]')"; X5_PORT="${X5_PORT:-8095}"; AAA_ZONE="${AAA_ZONE:-asia-northeast3-a}"
+WEB_MODE="$(printf '%s' "${WEB_MODE:-}" | tr '[:upper:]' '[:lower:]')"; WEB_SITE="$(printf '%s' "${WEB_SITE:-}" | tr '[:upper:]' '[:lower:]')"
+case "$WEB_MODE" in ""|firebase|off) ;; *) die "WEB_MODE 는 firebase 또는 off 입니다(전용 주소 — Google 로그인)" ;; esac
+[[ -z "$WEB_SITE" || "$WEB_SITE" =~ ^[a-z0-9][a-z0-9-]{4,61}[a-z0-9]$ ]] || die "WEB_SITE 는 Hosting 사이트 ID 입니다(소문자 · 숫자 · -, 6~63자): $WEB_SITE"
 [[ "$BUCKET" =~ ^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$ ]] || die "버킷 이름이 이상합니다: $BUCKET (BUCKET=<이름> 으로 정하세요)"
 [[ "$APPROVERS" =~ ^[a-z0-9._%+-]+@[a-z0-9.-]+(\ [a-z0-9._%+-]+@[a-z0-9.-]+)*$ ]] || die "승인자 Google 계정을 알 수 없습니다. APPROVERS=\"나@gmail.com\" 을 붙여 다시 실행하세요."
 [[ -z "$WEBHOOK_HOST" || "$WEBHOOK_HOST" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] || die "WEBHOOK_HOST 는 도메인 이름이어야 합니다(예: wa.example.com)"
@@ -102,10 +114,11 @@ if [ -n "$RELAY_FOUND" ] && [ -z "$RELAY_IMAGE_GIVEN" ] && [ -n "$RELAY_READY" ]
   RELAY_IMAGE_NOW="$(printf '%s' "$RELAY_JSON" | jq -r '.spec.template.spec.containers[0].image // empty' 2>/dev/null || true)"
   if [[ "$RELAY_IMAGE_NOW" =~ ^[a-z0-9.-]+(:[0-9]{1,5})?/[a-z0-9._/-]+(:[A-Za-z0-9._-]{1,128})?(@sha256:[0-9a-f]{64})?$ ]]; then RELAY_IMAGE="$RELAY_IMAGE_NOW"; fi
 fi
+# what the last run recorded on the CRM VM (empty on a first install)
+OLD_META="$(gcloud compute instances describe "$CRM_VM" "${GZ[@]}" --format=json 2>/dev/null || true)"
+old_meta() { printf '%s' "$OLD_META" | jq -r --arg k "$1" '.metadata.items[]? | select(.key == $k) | .value' 2>/dev/null || true; }
 WEBHOOK_KEPT=""
 if [ -z "$WEBHOOK_MODE" ]; then
-  OLD_META="$(gcloud compute instances describe "$CRM_VM" "${GZ[@]}" --format=json 2>/dev/null || true)"
-  old_meta() { printf '%s' "$OLD_META" | jq -r --arg k "$1" '.metadata.items[]? | select(.key == $k) | .value' 2>/dev/null || true; }
   OLD_HOST="$(old_meta g9-crm-webhook-host)"
   if [ -n "$RELAY_FOUND" ] || [ "$(old_meta g9-crm-webhook-mode)" = cloudrun ]; then
     WEBHOOK_MODE=cloudrun; WEBHOOK_KEPT=1
@@ -121,19 +134,41 @@ case "$WEBHOOK_MODE" in
   *) WEBHOOK_LABEL="끔 — 외부 공개 없음" ;;
 esac
 [ -z "$WEBHOOK_KEPT" ] || WEBHOOK_LABEL="$WEBHOOK_LABEL · 지금 설정 유지"
+# the dedicated screen (kit 0.12.7): nothing given = keep what the last run recorded on the VM (g9-crm-web)
+WEB_OLD="$(old_meta g9-crm-web)"; WEB_KEPT=""
+if [ -z "$WEB_MODE" ]; then
+  if [ "$WEB_OLD" = firebase ]; then WEB_MODE=firebase; WEB_KEPT=1; else WEB_MODE=off; fi
+fi
+if [ -z "$WEB_SITE" ]; then
+  WEB_SITE="$(old_meta g9-crm-web-site)"
+  [[ "$WEB_SITE" =~ ^[a-z0-9][a-z0-9-]{4,61}[a-z0-9]$ ]] || WEB_SITE=g9-crm
+fi
+case "$WEB_MODE" in
+  firebase) WEB_LABEL="켬 — https://$WEB_SITE.web.app (Firebase Hosting · Google 로그인 · Cloud Run g9-crm-api → $CRM_VM 웹 API :8794)${WEB_KEPT:+ · 지금 설정 유지}"; META_WEB=firebase ;;
+  *) WEB_LABEL="끔 — Apps Script 화면만"; META_WEB="" ;;
+esac
 
 say "프로젝트 $PROJECT · 서울 $ZONE · CRM $CRM_VM($CRM_MACHINE) · MQ $MQ_VM($MQ_MACHINE) · 버킷 $BUCKET · 키트 v$KITVER"
 echo "   승인자(Apps Script 화면에서 승인할 수 있는 계정): $APPROVERS"
 echo "   WhatsApp 웹훅: $WEBHOOK_LABEL"
 if [ -n "$AAA_NORM_BUCKET" ]; then echo "   AAA 시험 대역 검색: gs://$AAA_NORM_BUCKET/norm/ 읽기만"; else echo "   AAA 시험 대역 검색: 끔 — AAA 연결 전(문의 해석과 X2 요청만)"; fi
 if [ -n "$AAA_VM" ]; then echo "   X5 출품 조회: $X5_URL (AAA VM 에는 네트워크 태그 g9-aaa 만 더함)"; else echo "   X5 출품 조회: 끔"; fi
+echo "   전용 주소(Google 로그인): $WEB_LABEL"
 
 say "API 켜기 (처음 1~2분)"
 # iamcredentials + drive: the VM reads the ERP day-close ledger with a short-lived drive.readonly token of g9-crm-drive
 APIS=(compute.googleapis.com storage.googleapis.com iam.googleapis.com iamcredentials.googleapis.com drive.googleapis.com logging.googleapis.com monitoring.googleapis.com iap.googleapis.com)
 [ "$WEBHOOK_MODE" != cloudrun ] || APIS+=(run.googleapis.com)
+[ "$WEB_MODE" != firebase ] || APIS+=(firebase.googleapis.com firebasehosting.googleapis.com identitytoolkit.googleapis.com)
+[ "$WEB_MODE" != firebase ] || [ "$WEBHOOK_MODE" = cloudrun ] || APIS+=(run.googleapis.com)
 if ! gcloud services enable "${APIS[@]}" "${G[@]}"; then
   die "API를 켜지 못했습니다. 이 프로젝트에 결제 계정이 연결되어 있는지 확인하세요: https://console.cloud.google.com/billing/linkedaccount?project=$PROJECT"
+fi
+if [ "$WEB_MODE" = firebase ]; then
+  # before anything is created: Firebase on this project and its Google sign-in provider (the ERP turned both on);
+  # without them the script says what to do in the console and stops here
+  say "전용 주소 확인 (Firebase · Google 로그인 제공자 — 바꾸기 전에)"
+  bash "$KIT/cloud/web_firebase.sh" --project "$PROJECT" --zone "$ZONE" --vm "$CRM_VM" --preflight || exit 1
 fi
 
 if [ -n "$AAA_NORM_BUCKET" ]; then
@@ -317,7 +352,7 @@ case "$WEBHOOK_MODE" in
   *) META_MODE=""; PUBLIC_URL="" ;;
 esac
 ensure_vm "$MQ_VM" "$MQ_MACHINE" 10GB g9-mq "$MQ_SA" ""
-ensure_vm "$CRM_VM" "$CRM_MACHINE" 20GB g9-crm "$CRM_SA" "^|^g9-crm-bucket=$BUCKET|g9-crm-approvers=$APPROVERS|g9-crm-webhook-host=$WEBHOOK_HOST|g9-crm-webhook-mode=$META_MODE|g9-crm-public-url=$PUBLIC_URL|g9-crm-aaa-norm-bucket=$AAA_NORM_BUCKET|g9-crm-x5-url=$X5_URL"
+ensure_vm "$CRM_VM" "$CRM_MACHINE" 20GB g9-crm "$CRM_SA" "^|^g9-crm-bucket=$BUCKET|g9-crm-approvers=$APPROVERS|g9-crm-webhook-host=$WEBHOOK_HOST|g9-crm-webhook-mode=$META_MODE|g9-crm-public-url=$PUBLIC_URL|g9-crm-aaa-norm-bucket=$AAA_NORM_BUCKET|g9-crm-x5-url=$X5_URL|g9-crm-web=$META_WEB|g9-crm-web-project=$PROJECT"
 if [ -n "$AAA_VM" ]; then
   say "AUTO AUCTION ANALYSIS 가상 머신에 바꾸는 것 하나: 네트워크 태그 g9-aaa ($AAA_VM)"
   case " $AAA_TAGS " in
@@ -471,6 +506,20 @@ echo "   gcloud compute ssh $MQ_VM --zone $ZONE --tunnel-through-iap --quiet --c
 echo "   gcloud compute ssh $MQ_VM --zone $ZONE --tunnel-through-iap --quiet --command 'sudo g9mq cred export studio' 2>/dev/null | gcloud compute ssh g9-studio --zone $ZONE --tunnel-through-iap --quiet --command 'sudo g9studio cred import-mq'"
 echo "   (STUDIO 키트의 bootstrap_studio.sh 를 Cloud Shell 에서 실행했다면 studio 접속 정보는 이미 옮겨졌습니다)"
 
+WEB_URL="" WEB_RESULT=""
+if [ "$WEB_MODE" = firebase ]; then
+  say "전용 주소 (Firebase Hosting + Google 로그인 — 서비스 계정 · 방화벽 · Cloud Run 중계 · 사이트 · 화면 배포 · 확인)"
+  if WEB_SITE="$WEB_SITE" bash "$KIT/cloud/web_firebase.sh" --project "$PROJECT" --zone "$ZONE" --vm "$CRM_VM" 2>&1 | tee "$TMPD/web.log"; then :; else
+    echo "!! 전용 주소를 다 만들지 못했습니다(위) — 원인을 고친 뒤 이 명령을 다시 실행하거나 bash g9-crm-kit/cloud/web_firebase.sh 만 실행하세요"
+  fi
+  WEB_URL="$(sed -n 's/^WEB_URL=//p' "$TMPD/web.log" | tail -n 1)"; WEB_RESULT="$(sed -n 's/^WEB_RESULT=//p' "$TMPD/web.log" | tail -n 1)"
+elif [ "$WEB_OLD" = firebase ]; then
+  say "전용 주소 끔 ($CRM_VM 웹 API 닫음 — 자원은 남김)"
+  echo "   화면 주소는 남아 있지만 자료는 오지 않습니다(중계가 VM 에 닿지 않음). 자원까지 지우려면(Cloud Shell):"
+  echo "   gcloud run services delete g9-crm-api --region $REGION   ·   gcloud compute firewall-rules delete g9-crm-allow-web-run"
+  echo "   Hosting 사이트는 Firebase 콘솔 › Hosting › $WEB_SITE › 사이트 사용 중지(다시 켤 때는 WEB_MODE=firebase 로 bootstrap)"
+fi
+
 V_CRM="$("${SSH_CRM[@]}" 'cat /srv/g9-crm/.kit_version 2>/dev/null; sudo g9crm version 2>/dev/null' 2>/dev/null | tr '\n' ' ' || true)"
 V_MQ="$("${SSH_MQ[@]}" 'cat /srv/g9-mq/.kit_version 2>/dev/null' 2>/dev/null | tr -d '\n' || true)"
 case "$V_CRM" in "$KITVER "*"crm $KITVER"*) OK_CRM=crm-ok ;; *) OK_CRM="crm-버전다름($V_CRM)" ;; esac
@@ -478,6 +527,21 @@ case "$V_CRM" in "$KITVER "*"crm $KITVER"*) OK_CRM=crm-ok ;; *) OK_CRM="crm-버�
 say "완료 — v$KITVER $OK_CRM $OK_MQ"
 [ "$OK_CRM" = crm-ok ] && [ "$OK_MQ" = mq-ok ] || echo "!! 설치된 버전이 키트와 다릅니다. 로그: gcloud compute ssh $CRM_VM --zone $ZONE --tunnel-through-iap --command 'sudo journalctl -u g9-crm-setup -n 80 -o cat'"
 echo "버킷 이름: $BUCKET   (Apps Script 화면 Code.gs 의 BUCKET 에 넣을 값 — cloud/README.md 'Apps Script 배포')"
+if [ "$WEB_MODE" = firebase ]; then
+  W="${WEB_URL:-https://$WEB_SITE.web.app}"
+  case "$WEB_RESULT" in
+    ok) echo "전용 주소: $W — 확인 정상(화면 · Google 로그인 설정 · /api/v1/me 401 · 돌아오는 주소 등록)" ;;
+    redirect-uri-needed) echo "!! 전용 주소: $W — Google 로그인 돌아오는 주소가 아직 등록되지 않았습니다(위 안내 — 콘솔에서 한 번)" ;;
+    *) echo "!! 전용 주소: $W — 확인에 실패한 항목이 있습니다(위) · 다시 확인: bash g9-crm-kit/cloud/web_firebase.sh --check" ;;
+  esac
+  echo "  운영자 할 일: ① (위가 등록 안 됨이면) OAuth 클라이언트 「Web client (auto created by Google Service)」 › 승인된 리디렉션 URI 에"
+  echo "                 ${W}/__/auth/handler 추가 → 저장(반영 5분~몇 시간)"
+  echo "               ② 휴대폰 · PC 브라우저에서 $W → 「Google 계정으로 로그인」(승인자: $APPROVERS) → 홈 화면에 추가"
+  echo "               ③ 직원이 생기면 CRM VM 에서 sudo g9crm web user add <Google 이메일> staff (보기만: viewer) · 끄기 sudo g9crm web user off <이메일>"
+  echo "  Apps Script 화면은 그대로 씁니다(병행). 확인: CRM VM 에서 sudo g9crm web"
+else
+  echo "전용 주소(Google 로그인): 끔 — 켜려면 WEB_MODE=firebase 를 붙여 다시 실행(https://g9-crm.web.app)"
+fi
 echo "ERP 원장 폴더 공유 대상(뷰어): $DRIVE_SA"
 echo "  ERP 마감 원장(재고관리대장_원장_마감_YYYYMMDD.json)이 있는 Google Drive 폴더를 위 주소에 '뷰어'로 공유 → CRM 가상 머신에서 sudo g9crm erp drive <폴더 URL>"
 echo "Telegram 회사 계정(선택 — 연락처를 바이어와 잇기 · 승인한 메시지 발송): CRM 가상 머신에서 sudo g9crm cred set tg-user → sudo g9crm tg send on"

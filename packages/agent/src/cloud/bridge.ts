@@ -181,6 +181,7 @@ import { buildCustomers, WINDOW_HOURS, type CloudCustomers } from "./customers.j
 import { KIT_VERSION } from "../version.js";
 import { AaaDataError } from "./aaa-norm.js";
 import type { ObjectStore } from "./gcs.js";
+import { roleRefusal, webAccess, WebUserRepository, type WebUserRow } from "../storage/web-users.js";
 import {
   customerNames,
   inquiriesToday,
@@ -471,6 +472,11 @@ export interface CloudRequest {
   schema_version: 1;
   id: string;
   kind: RequestKind;
+  /**
+   * Kit 0.12.7: "web" = written by the dedicated screen's web API (cloud/web-api.ts) for the account its Firebase token
+   * proved - checked against that account's role (storage/web-users.ts); absent = the Apps Script screen (approvers only).
+   */
+  via?: "web";
   dispatch_id?: string;
   message_id?: string;
   labels?: MessageLabel[];
@@ -806,17 +812,33 @@ const str = (v: unknown, max: number): string | null => (typeof v === "string" &
 const isDate = (s: string): boolean => /^\d{4}-\d{2}-\d{2}$/u.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`)) && new Date(`${s}T00:00:00Z`).toISOString().slice(0, 10) === s;
 
 /** Shape and permission checks of one request (before anything touches the database). */
-export function checkRequest(raw: unknown, fileId: string, approvers: readonly string[]): RequestCheck {
+/** The dedicated screen's accounts (crm_web_users): email -> role and switch. */
+export type WebUsers = ReadonlyMap<string, Pick<WebUserRow, "role" | "active">>;
+
+/**
+ * A screen request as the VM accepts it. `approvers` = CRM_CLOUD_APPROVERS: a request of the Apps Script screen counts
+ * only from them; one the web API wrote (via "web", kit 0.12.7) goes by the account's role on the dedicated screen
+ * (`web` - a row decides, else an approver is an approver; staff never approve or reject a send, viewers send nothing).
+ */
+export function checkRequest(raw: unknown, fileId: string, approvers: readonly string[], web?: WebUsers): RequestCheck {
   const r = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
   if (!r) return { ok: false, error: "요청 형식이 잘못되었습니다" };
   if (r.schema_version !== CLOUD_SCHEMA_VERSION) return { ok: false, error: "요청 형식 버전이 맞지 않습니다" };
   if (typeof r.id !== "string" || !REQUEST_ID_RE.test(r.id) || r.id !== fileId) return { ok: false, error: "요청 번호가 잘못되었습니다" };
   if (typeof r.kind !== "string" || !(REQUEST_KINDS as readonly string[]).includes(r.kind)) return { ok: false, error: "알 수 없는 요청 종류입니다" };
   const actor = typeof r.actor === "string" ? r.actor.trim().toLowerCase() : "";
-  if (!actor || !approvers.includes(actor)) return { ok: false, error: "승인 권한이 없는 계정입니다" };
+  if (!actor) return { ok: false, error: "승인 권한이 없는 계정입니다" };
+  if (r.via === "web") {
+    const access = webAccess(actor, approvers, web?.get(actor));
+    if (!access.ok) return { ok: false, error: access.error };
+    const refused = roleRefusal(access.role, r.kind);
+    if (refused) return { ok: false, error: refused };
+  } else if (r.via !== undefined || !approvers.includes(actor)) {
+    return { ok: false, error: "승인 권한이 없는 계정입니다" };
+  }
   if (r.note !== undefined && r.note !== null && (typeof r.note !== "string" || r.note.length > MAX_NOTE_CHARS)) return { ok: false, error: `메모는 ${MAX_NOTE_CHARS}자까지입니다` };
   const kind = r.kind as RequestKind;
-  const out: CloudRequest = { schema_version: 1, id: r.id, kind, actor };
+  const out: CloudRequest = { schema_version: 1, id: r.id, kind, actor, ...(r.via === "web" ? { via: "web" as const } : {}) };
   if (typeof r.note === "string" && r.note.trim()) out.note = r.note.trim();
   if (typeof r.at === "string") out.at = r.at.slice(0, 40);
   if (typeof r.gs_version === "string") out.gs_version = r.gs_version.slice(0, 40);
@@ -1355,6 +1377,11 @@ export interface CloudBridgeOptions {
    * asked; else refused with `off` (default THUMBS_OFF).
    */
   thumbs?: { available: boolean; off?: string | null } | null;
+  /**
+   * Kit 0.12.7: the dedicated screen's copy of the state files (cloud/web-api.ts StateMirror) - every state file as the
+   * bucket holds it after this pass, so both screens read the same content.
+   */
+  mirror?: { set(name: string, text: string): void } | null;
 }
 
 /** What the bridge needs of studio/flow.ts WebDraftFlow (kit 0.12.5: its marks too). */
@@ -1383,6 +1410,8 @@ export class CloudBridge {
   private lastRelink = 0;
   /** This pass's photos.info request ids: waited for together after the requests (waitPhotos). */
   private photoWaits: string[] = [];
+  /** The dedicated screen's accounts (crm_web_users), read when a pass has requests (kit 0.12.7). */
+  private webUsers: WebUsers = new Map();
 
   constructor(
     readonly db: Db,
@@ -1495,7 +1524,11 @@ export class CloudBridge {
       .filter((o) => !o.id.includes("/") && o.id.length > 0 && o.id.length <= 128 && !/[\u0000-\u001f\u007f]/u.test(o.id))
       .filter((o) => !done.has(o.id))
       .sort((a, b) => a.time_created.localeCompare(b.time_created) || a.name.localeCompare(b.name));
-    if (todo.length) await this.db.query("DELETE FROM crm_cloud_requests WHERE claimed_at < $1", [new Date(this.now().getTime() - CLAIM_KEEP_MS).toISOString()]);
+    if (todo.length) {
+      await this.db.query("DELETE FROM crm_cloud_requests WHERE claimed_at < $1", [new Date(this.now().getTime() - CLAIM_KEEP_MS).toISOString()]);
+      // roles are read for every pass with requests: an account turned off is refused from its next request on
+      this.webUsers = await new WebUserRepository(this.db).map();
+    }
     for (const o of todo) {
       // a valid id is claimed in the database first: another pass on the same id waits, an answered id is not applied again
       const claim = REQUEST_ID_RE.test(o.id) ? await this.claim(o.id) : ({ kind: "mine" } as const);
@@ -1612,7 +1645,7 @@ export class CloudBridge {
       return { ok: false, error: "요청 형식이 잘못되었습니다" };
     }
     const purge = (raw as { kind?: unknown } | null)?.kind === "INQUIRY_TEST" ? { purge: true } : {};
-    const checked = checkRequest(raw, fileId, this.opts.approvers);
+    const checked = checkRequest(raw, fileId, this.opts.approvers, this.webUsers);
     if (!checked.ok) {
       // an old screen's deal request that the 0.12.5 bridge applied but never answered (stopped or failed between the
       // commit and finish, taken over here) is answered as applied - only one never applied is refused
@@ -2590,6 +2623,8 @@ export class CloudBridge {
           const at = Date.parse(String(prev.generated_at ?? ""));
           known = { hash: contentHash(prev), at: Number.isNaN(at) ? 0 : at };
           this.written.set(name, known);
+          // the dedicated screen serves what the bucket holds (kept below when it is not replaced)
+          this.opts.mirror?.set(name, text);
         } catch {
           // unreadable: overwrite it
         }
@@ -2600,6 +2635,8 @@ export class CloudBridge {
     if (known && known.hash === hash && !stale) return false;
     await this.opts.store.putJson(name, value);
     this.written.set(name, { hash, at: nowMs });
+    // the same text GcsClient.putJson wrote
+    this.opts.mirror?.set(name, JSON.stringify(value));
     return true;
   }
 }
@@ -2616,9 +2653,55 @@ export function passLine(r: PassReport): string {
   return `cloud-sync requests=${r.requests} ok=${r.ok} rejected=${r.rejected} deferred=${r.deferred} uploaded=${r.uploaded.join(",") || "-"} pending_approvals=${r.pending_approvals} messages=${r.messages} inquiries=${r.inquiries} customers=${r.customers} deals=${r.deals} auto_moves=${r.auto_moves} buyers=${r.buyers}`;
 }
 
+/**
+ * Ends the loop's wait early (kit 0.12.7): the dedicated screen's web API wrote a request, so the next pass runs now
+ * instead of at the end of the interval. A wake during a pass ends the wait after it.
+ */
+export class SyncWake {
+  private pending = false;
+  private release: (() => void) | null = null;
+
+  wake(): void {
+    const r = this.release;
+    if (r) {
+      this.release = null;
+      r();
+    } else {
+      this.pending = true;
+    }
+  }
+
+  /** Waits `ms`, or less when woken (never under `minMs`), or until `signal` aborts. */
+  async wait(ms: number, signal: AbortSignal, minMs = 1000): Promise<void> {
+    const start = Date.now();
+    await new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(t);
+        signal.removeEventListener("abort", done);
+        this.release = null;
+        resolve();
+      };
+      const t = setTimeout(done, ms);
+      signal.addEventListener("abort", done, { once: true });
+      if (this.pending) {
+        this.pending = false;
+        done();
+      } else {
+        this.release = done;
+      }
+    });
+    const left = minMs - (Date.now() - start);
+    if (left > 0 && !signal.aborted) await new Promise<void>((resolve) => {
+      const t = setTimeout(resolve, left);
+      signal.addEventListener("abort", () => (clearTimeout(t), resolve()), { once: true });
+    });
+  }
+}
+
 /** Passes every `intervalSeconds` until `signal` aborts; a failing pass is logged (error class) and the loop goes on. */
-export async function runCloudSyncLoop(bridge: CloudBridge, opts: { intervalSeconds: number; signal: AbortSignal; log?: (line: string) => void }): Promise<void> {
+export async function runCloudSyncLoop(bridge: CloudBridge, opts: { intervalSeconds: number; signal: AbortSignal; log?: (line: string) => void; wake?: SyncWake }): Promise<void> {
   const log = opts.log ?? ((line: string) => console.log(line));
+  const wake = opts.wake ?? new SyncWake();
   while (!opts.signal.aborted) {
     try {
       log(passLine(await bridge.runOnce()));
@@ -2626,16 +2709,6 @@ export async function runCloudSyncLoop(bridge: CloudBridge, opts: { intervalSeco
       const e = err as Error & { status?: number };
       log(`cloud-sync error=${e.name || "Error"}${typeof e.status === "number" ? ` status=${e.status}` : ""}`);
     }
-    await new Promise<void>((resolve) => {
-      const stop = () => {
-        clearTimeout(t);
-        resolve();
-      };
-      const t = setTimeout(() => {
-        opts.signal.removeEventListener("abort", stop);
-        resolve();
-      }, opts.intervalSeconds * 1000);
-      opts.signal.addEventListener("abort", stop, { once: true });
-    });
+    await wake.wait(opts.intervalSeconds * 1000, opts.signal);
   }
 }

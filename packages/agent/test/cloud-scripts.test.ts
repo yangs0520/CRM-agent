@@ -4228,7 +4228,7 @@ const credStatusText = (over: Record<string, "있음" | "없음"> = {}) =>
     .map(([k, v]) => `${k.padEnd(13)} ${v}\n`)
     .join("");
 
-function fakeCloud(state: { vm?: boolean; relay?: boolean; relayImage?: string; relayReady?: string; relayCreated?: string; meta?: Record<string, string>; nat?: string; deployFail?: string; noAllUsers?: boolean; exclusion?: boolean; cred?: Record<string, "있음" | "없음">; strictSa?: boolean } = {}) {
+function fakeCloud(state: { vm?: boolean; relay?: boolean; relayImage?: string; relayReady?: string; relayCreated?: string; meta?: Record<string, string>; nat?: string; deployFail?: string; noAllUsers?: boolean; exclusion?: boolean; cred?: Record<string, "있음" | "없음">; strictSa?: boolean; account?: string } = {}) {
   const root = tmp("g9-boot-");
   const kit = join(root, "kit/g9-crm-kit");
   const s = join(root, "state");
@@ -4249,6 +4249,8 @@ function fakeCloud(state: { vm?: boolean; relay?: boolean; relayImage?: string; 
   writeFileSync(join(s, "cred_status"), credStatusText(state.cred));
   // strictSa: service accounts exist only once created (else every describe finds one)
   if (state.strictSa) writeFileSync(join(s, "strict_sa"), "");
+  // kit 0.12.7: the Cloud Shell account web_firebase.sh asks for (gcloud config get-value account)
+  if (state.account) writeFileSync(join(s, "account"), state.account);
   writeFileSync(
     join(bin, "gcloud"),
     `#!/bin/bash
@@ -4256,6 +4258,8 @@ S=${s}
 { printf '%s\\x1f' "$@"; printf '\\n'; } >> "$S/calls"
 a="$*"
 case "$a" in
+  "config get-value account"*) [ -s "$S/account" ] && cat "$S/account"; exit 0 ;;
+  "run deploy g9-crm-api"*) prev=""; for x in "$@"; do [ "$prev" = --env-vars-file ] && cp "$x" "$S/relay-env.yaml"; prev="$x"; done; exit 0 ;;
   "iam service-accounts describe "*) if [ -e "$S/strict_sa" ] && [ ! -e "$S/sa_\${4%%@*}" ]; then echo "ERROR: NOT_FOUND" >&2; exit 1; fi; exit 0 ;;
   "iam service-accounts create "*) touch "$S/sa_$4"; exit 0 ;;
   "run services describe g9-crm-wa-relay"*"--format=json"*) [ -s "$S/relay_url" ] || { echo "ERROR: Cannot find service" >&2; exit 1; }
@@ -4269,6 +4273,7 @@ case "$a" in
   "compute firewall-rules describe "*) grep -qx "$4" "$S/fw" 2>/dev/null && { echo 800; exit 0; }; exit 1 ;;
   "compute firewall-rules create "*) echo "$4" >> "$S/fw"; exit 0 ;;
   "compute instances describe g9-crm "*"--format=json"*) [ -e "$S/vm_g9-crm" ] || exit 1; jq -n --slurpfile m "$S/meta.json" '{name: "g9-crm", metadata: {items: $m[0]}}'; exit 0 ;;
+  "compute instances describe g9-crm "*"subnetwork"*) printf '10.178.0.5\tdefault\n'; exit 0 ;;
   "compute instances describe g9-crm "*"networkIP"*) echo 10.178.0.5; exit 0 ;;
   "compute instances describe g9-crm "*"natIP"*) cat "$S/nat"; echo; exit 0 ;;
   "compute instances describe "*) [ -e "$S/vm_$4" ] && exit 0; exit 1 ;;
@@ -4298,7 +4303,7 @@ esac
   const calls = () => (existsSync(join(s, "calls")) ? readFileSync(join(s, "calls"), "utf8").split("\n").filter(Boolean).map((l) => l.split("\x1f").slice(0, -1)) : []);
   const find = (...prefix: string[]) => calls().filter((c) => prefix.every((p, i) => c[i] === p));
   const index = (pred: (c: string[]) => boolean) => calls().findIndex(pred);
-  return { run, calls, find, index, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  return { run, calls, find, index, bin, stateDir: s, kit, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 
 const DEPLOY = [
@@ -4731,5 +4736,374 @@ describe("make_kit.sh secret patterns", () => {
       { MK: MAKE_KIT, ROOT },
     );
     expect([r.stdout, r.stderr]).toEqual(["", ""]);
+  });
+});
+
+// ------------------------------------------------------------------ the dedicated screen (kit 0.12.7, PRD R17 G안)
+
+/**
+ * Firebase · Identity Toolkit · the site · accounts.google.com as curl sees them (web_firebase.sh), recorded in curl_calls.
+ * State files: no_firebase (the project has no Firebase), redirect_missing (the handler address is not registered).
+ */
+const fakeCurl = (s: string) => `#!/bin/bash
+S=${s}
+out="" fmt="" url="" method=GET
+args=("$@"); i=0
+while [ $i -lt \${#args[@]} ]; do
+  a="\${args[$i]}"
+  case "$a" in
+    -o) i=$((i+1)); out="\${args[$i]}" ;;
+    -w) i=$((i+1)); fmt="\${args[$i]}" ;;
+    -X) i=$((i+1)); method="\${args[$i]}" ;;
+    -K|-H|--data|--data-binary|--data-urlencode|--max-time) i=$((i+1)) ;;
+    -*) ;;
+    *) url="$a" ;;
+  esac
+  i=$((i+1))
+done
+echo "$method $url" >> "$S/curl_calls"
+code=404 body='{}'
+case "$url" in
+  https://firebase.googleapis.com/v1beta1/projects/*) [ -e "$S/no_firebase" ] || code=200 ;;
+  */defaultSupportedIdpConfigs/google.com) code=200; body='{"enabled": true, "clientId": "123456-abc.apps.googleusercontent.com"}' ;;
+  https://identitytoolkit.googleapis.com/admin/v2/projects/*/config*) code=200; body='{"authorizedDomains": ["localhost", "g9test.firebaseapp.com"]}' ;;
+  https://g9-crm.web.app/) code=200 ;;
+  https://g9-crm.web.app/__/firebase/init.json) code=200; body='{"projectId": "g9test", "apiKey": "public-key"}' ;;
+  https://g9-crm.web.app/api/v1/me) code=401 ;;
+  https://accounts.google.com/*)
+    if [ -e "$S/redirect_missing" ]; then printf 'https://accounts.google.com/signin/oauth/error?authError=%s' "$(printf 'Error 400: redirect_uri_mismatch' | base64 | tr '+/' '-_' | tr -d '=')"
+    else printf 'https://accounts.google.com/v3/signin/identifier?flowName=x'; fi
+    exit 0 ;;
+esac
+[ -n "$out" ] && [ "$out" != /dev/null ] && printf '%s' "$body" > "$out"
+[ -n "$fmt" ] && printf '%s' "$code"
+exit 0
+`;
+/** node as web_firebase.sh runs it: the version checks, then deploy_hosting.mjs (recorded; ensure-site answers the site) */
+const fakeNode = (s: string) => `#!/bin/bash
+S=${s}
+case "$1" in -e) exit 0 ;; -v) echo v22.11.0; exit 0 ;; esac
+printf '%s\\n' "$*" >> "$S/node_calls"
+case "$2" in ensure-site) echo "   사이트 g9-crm 있음 — https://g9-crm.web.app"; echo g9-crm ;; deploy) echo "== Hosting 배포" ;; esac
+exit 0
+`;
+
+function webCloud(state: Parameters<typeof fakeCloud>[0] = {}, opts: { firebase?: boolean; redirect?: boolean } = {}) {
+  const c = fakeCloud({ account: "owner@example.com", ...state });
+  // a kit carries the built screen (make_kit.sh)
+  mkdirSync(join(c.kit, "cloud/web/dist"), { recursive: true });
+  writeFileSync(join(c.kit, "cloud/web/dist/index.html"), "<!doctype html><title>G9 CRM</title>");
+  writeFileSync(join(c.bin, "curl"), fakeCurl(c.stateDir));
+  writeFileSync(join(c.bin, "node"), fakeNode(c.stateDir));
+  for (const f of ["curl", "node"]) chmodSync(join(c.bin, f), 0o755);
+  if (opts.firebase === false) writeFileSync(join(c.stateDir, "no_firebase"), "");
+  if (opts.redirect === false) writeFileSync(join(c.stateDir, "redirect_missing"), "");
+  const read = (f: string) => (existsSync(join(c.stateDir, f)) ? readFileSync(join(c.stateDir, f), "utf8") : "");
+  return { ...c, curlCalls: () => read("curl_calls").split("\n").filter(Boolean), nodeCalls: () => read("node_calls").split("\n").filter(Boolean), relayEnv: () => read("relay-env.yaml") };
+}
+const flag = (c: string[], k: string) => c[c.indexOf(k) + 1];
+
+describe.skipIf(!JQ)("bootstrap.sh WEB_MODE (the dedicated screen) with a fake gcloud", () => {
+  it("WEB_MODE=firebase: Firebase checked before anything is made, the VM told (metadata), then account · firewall 8794 · relay · site · screen · check, and the operator's steps", () => {
+    const c = webCloud();
+    try {
+      const r = c.run({ WEB_MODE: "firebase", WEBHOOK_MODE: "off" });
+      expect(r.code, r.stdout).toBe(0);
+      const apis = c.find("services", "enable")[0]!;
+      for (const a of ["run.googleapis.com", "firebase.googleapis.com", "firebasehosting.googleapis.com", "identitytoolkit.googleapis.com"]) expect(apis).toContain(a);
+      // the preflight's Firebase look-up comes before the first VM is created
+      expect(c.curlCalls()[0]).toBe("GET https://firebase.googleapis.com/v1beta1/projects/g9test");
+      const crmMeta = metadataOf(c.find("compute", "instances", "create", "g9-crm")[0]!);
+      expect(crmMeta).toContain("|g9-crm-web=firebase|g9-crm-web-project=g9test");
+      // ② a relay identity with no role, ③ the one port from the relay's tag only, ④ the relay
+      expect(c.find("iam", "service-accounts", "describe", "g9-crm-web@g9test.iam.gserviceaccount.com").length).toBeGreaterThan(0);
+      expect(c.find("projects", "add-iam-policy-binding").filter((x) => x.some((a) => a.includes("g9-crm-web@")))).toEqual([]);
+      const fw = c.find("compute", "firewall-rules", "create", "g9-crm-allow-web-run")[0]!;
+      for (const [k, v] of [["--rules", "tcp:8794"], ["--source-tags", "g9-crm-web-run"], ["--target-tags", "g9-crm"], ["--priority", "800"], ["--action", "ALLOW"], ["--direction", "INGRESS"]]) expect([k, flag(fw, k!)]).toEqual([k, v]);
+      expect(fw).not.toContain("--source-ranges");
+      const dep = c.find("run", "deploy", "g9-crm-api")[0]!;
+      for (const [k, v] of [["--network-tags", "g9-crm-web-run"], ["--vpc-egress", "private-ranges-only"], ["--service-account", "g9-crm-web@g9test.iam.gserviceaccount.com"], ["--region", "asia-northeast3"], ["--max-instances", "3"], ["--min-instances", "0"], ["--timeout", "60"], ["--subnet", "default"], ["--image", "docker.io/library/caddy:2.11.2-alpine"]]) expect([k, flag(dep, k!)]).toEqual([k, v]);
+      expect(dep).toContain("--allow-unauthenticated");
+      const caddy = JSON.parse(/^G9_CADDY_JSON: '(.*)'$/su.exec(c.relayEnv().trim())![1]!.replace(/''/g, "'")) as any;
+      expect(caddy.apps.http.servers.relay.routes[0].handle[1].upstreams).toEqual([{ dial: "10.178.0.5:8794" }]);
+      // ⑤ the site remembered on the VM, its domains authorised; ⑥ the kit's screen deployed with the relay behind /api/**
+      expect(c.find("compute", "instances", "add-metadata", "g9-crm").map(metadataOf)).toContain("g9-crm-web-site=g9-crm");
+      expect(c.curlCalls()).toContain("PATCH https://identitytoolkit.googleapis.com/admin/v2/projects/g9test/config?updateMask=authorizedDomains");
+      const node = c.nodeCalls();
+      expect(node[0]).toMatch(/cloud\/web\/deploy_hosting\.mjs ensure-site --project g9test --site g9-crm$/u);
+      expect(node[1]).toMatch(/cloud\/web\/deploy_hosting\.mjs deploy --project g9test --site g9-crm --dist .*\/cloud\/web\/dist --run-service g9-crm-api --region asia-northeast3$/u);
+      // ⑦ and the order: the VM installed (its web API) before the relay points at it
+      expect(c.index((x) => x[0] === "run" && x[2] === "g9-crm-api")).toBeGreaterThan(c.index((x) => x[1] === "scp" && x.some((a) => a.endsWith("crm.tgz"))));
+      expect(c.curlCalls()).toContain("POST https://g9-crm.web.app/api/v1/me");
+      expect(r.stdout).toContain("   전용 주소(Google 로그인): 켬 — https://g9-crm.web.app (Firebase Hosting · Google 로그인 · Cloud Run g9-crm-api → g9-crm 웹 API :8794)");
+      expect(r.stdout).toContain("WEB_RESULT=ok");
+      expect(r.stdout).toContain("\n전용 주소: https://g9-crm.web.app — 확인 정상(화면 · Google 로그인 설정 · /api/v1/me 401 · 돌아오는 주소 등록)\n");
+      expect(r.stdout).toContain("② 휴대폰 · PC 브라우저에서 https://g9-crm.web.app → 「Google 계정으로 로그인」(승인자: owner@example.com) → 홈 화면에 추가");
+      expect(r.stdout).toContain("③ 직원이 생기면 CRM VM 에서 sudo g9crm web user add <Google 이메일> staff");
+    } finally {
+      c.cleanup();
+    }
+  });
+
+  it("an unregistered Google sign-in return address: the console link, the exact address, and the summary says so (the install still finishes)", () => {
+    const c = webCloud({}, { redirect: false });
+    try {
+      const r = c.run({ WEB_MODE: "firebase", WEBHOOK_MODE: "off" });
+      expect(r.code, r.stdout).toBe(0);
+      expect(r.stdout).toContain("Google 로그인 돌아오는 주소가 등록되지 않았습니다");
+      expect(r.stdout).toContain("https://console.cloud.google.com/apis/credentials/oauthclient/123456-abc.apps.googleusercontent.com?project=g9test");
+      expect(r.stdout).toContain("        https://g9-crm.web.app/__/auth/handler\n");
+      expect(r.stdout).toContain("WEB_RESULT=redirect-uri-needed");
+      expect(r.stdout).toContain("!! 전용 주소: https://g9-crm.web.app — Google 로그인 돌아오는 주소가 아직 등록되지 않았습니다");
+      expect(r.stdout).toContain("https://g9-crm.web.app/__/auth/handler 추가 → 저장");
+      expect(r.stdout).toContain("crm-ok mq-ok");
+    } finally {
+      c.cleanup();
+    }
+  });
+
+  it("no Firebase on the project: the console steps, and nothing is made", () => {
+    const c = webCloud({}, { firebase: false });
+    try {
+      const r = c.run({ WEB_MODE: "firebase" });
+      expect(r.code).toBe(1);
+      expect(r.stdout).toContain("이 프로젝트에 Firebase 가 아직 없습니다");
+      expect(r.stdout).toContain("기존 Google Cloud 프로젝트에 Firebase 추가");
+      expect(c.find("compute", "instances", "create")).toEqual([]);
+      expect(c.find("storage", "buckets", "create")).toEqual([]);
+    } finally {
+      c.cleanup();
+    }
+  });
+
+  it("nothing given keeps what the VM recorded (firebase, and its site); WEB_MODE=off closes the VM side and says how to remove the rest; a bad WEB_MODE stops", () => {
+    const kept = webCloud({ vm: true, meta: { "g9-crm-web": "firebase", "g9-crm-web-site": "g9-crm" } });
+    try {
+      const r = kept.run();
+      expect(r.code, r.stdout).toBe(0);
+      expect(r.stdout).toContain("· 지금 설정 유지");
+      expect(kept.find("compute", "instances", "add-metadata", "g9-crm").map(metadataOf).find((m) => m.startsWith("^|^g9-crm-bucket="))).toContain("|g9-crm-web=firebase|");
+      expect(kept.find("run", "deploy", "g9-crm-api")).toHaveLength(1);
+    } finally {
+      kept.cleanup();
+    }
+    const off = webCloud({ vm: true, meta: { "g9-crm-web": "firebase", "g9-crm-web-site": "g9-crm" } });
+    try {
+      const r = off.run({ WEB_MODE: "off" });
+      expect(r.code, r.stdout).toBe(0);
+      expect(off.find("compute", "instances", "add-metadata", "g9-crm").map(metadataOf).find((m) => m.startsWith("^|^g9-crm-bucket="))).toContain("|g9-crm-web=|g9-crm-web-project=g9test");
+      expect(off.find("run", "deploy", "g9-crm-api")).toEqual([]);
+      expect(off.curlCalls()).toEqual([]);
+      expect(r.stdout).toContain("== 전용 주소 끔 (g9-crm 웹 API 닫음 — 자원은 남김)");
+      expect(r.stdout).toContain("gcloud run services delete g9-crm-api --region asia-northeast3   ·   gcloud compute firewall-rules delete g9-crm-allow-web-run");
+      expect(r.stdout).toContain("전용 주소(Google 로그인): 끔 — 켜려면 WEB_MODE=firebase 를 붙여 다시 실행");
+    } finally {
+      off.cleanup();
+    }
+    const bad = webCloud();
+    try {
+      const r = bad.run({ WEB_MODE: "apps-script" });
+      expect(r.code).toBe(1);
+      expect(r.stdout).toContain("WEB_MODE 는 firebase 또는 off 입니다");
+      expect(bad.calls().filter((x) => x[0] !== "config")).toEqual([]);
+    } finally {
+      bad.cleanup();
+    }
+  });
+});
+
+describe("web_firebase.sh and the relay configuration", () => {
+  it("--dry-run prints every step with the CRM names and touches nothing", () => {
+    const root = tmp("g9-webfb-");
+    try {
+      const bin = join(root, "bin");
+      mkdirSync(bin);
+      writeFileSync(join(bin, "gcloud"), `#!/bin/bash\necho "$*" >> ${join(root, "gcloud.log")}\nexit 0\n`);
+      chmodSync(join(bin, "gcloud"), 0o755);
+      const r = bash(`bash "${join(CLOUD, "web_firebase.sh")}" --project g9test --dry-run 2>&1`, { PATH: `${bin}:${process.env.PATH}`, HOME: root });
+      expect(r.code, r.stdout).toBe(0);
+      const out = r.stdout;
+      expect(out).toContain("+ gcloud services enable run.googleapis.com firebase.googleapis.com firebasehosting.googleapis.com identitytoolkit.googleapis.com --project g9test");
+      expect(out).toContain("+ gcloud iam service-accounts create g9-crm-web --display-name 'G9 CRM 전용 주소 중계 (Cloud Run, 권한 없음)' --project g9test --format=none");
+      expect(out).toMatch(/\+ gcloud compute firewall-rules create g9-crm-allow-web-run --project g9test --network default --direction INGRESS --priority 800 --action ALLOW --rules tcp:8794 --source-tags g9-crm-web-run --target-tags g9-crm /u);
+      expect(out).toMatch(/\+ gcloud run deploy g9-crm-api --project g9test --region asia-northeast3 .* --network default --subnet default --network-tags g9-crm-web-run --vpc-egress private-ranges-only --service-account g9-crm-web@g9test\.iam\.gserviceaccount\.com .* --min-instances 0 --max-instances 3 --timeout 60 --quiet/u);
+      expect(out).toMatch(/\+ node \S+\/cloud\/web\/deploy_hosting\.mjs ensure-site --project g9test --site g9-crm/u);
+      expect(out).toContain("+ gcloud compute instances add-metadata g9-crm --project g9test --zone asia-northeast3-a --metadata g9-crm-web-site=g9-crm --format=none");
+      expect(out).toMatch(/\+ node \S+\/cloud\/web\/deploy_hosting\.mjs deploy --project g9test --site g9-crm --dist \S+\/cloud\/web\/dist --run-service g9-crm-api --region asia-northeast3/u);
+      expect(out).toContain("+ curl https://g9-crm.web.app/ · /__/firebase/init.json · POST /api/v1/me");
+      expect(out).toContain("WEB_URL=https://g9-crm.web.app\nWEB_RESULT=dry-run");
+      // a dry run calls gcloud for nothing but the account (no ACCOUNT: no look-ups at all)
+      const log = existsSync(join(root, "gcloud.log")) ? readFileSync(join(root, "gcloud.log"), "utf8") : "";
+      expect(log.split("\n").filter(Boolean).every((l) => l.startsWith("config get-value"))).toBe(true);
+      expect(bash(`bash "${join(CLOUD, "web_firebase.sh")}" --site BAD --dry-run 2>&1`, { PATH: `${bin}:${process.env.PATH}`, HOME: root }).code).toBe(1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("relay_caddy.py: /api/v1/* only to the VM's port (64 KiB, no Cookie), 404 elsewhere; a public address is refused", () => {
+    const r = spawnSync("python3", ["-I", join(CLOUD, "web/relay_caddy.py"), "10.178.0.5", "8794"], { encoding: "utf8" });
+    expect(r.status).toBe(0);
+    const cfg = JSON.parse(/^G9_CADDY_JSON: '(.*)'$/su.exec(r.stdout.trim())![1]!.replace(/''/g, "'")) as any;
+    const server = cfg.apps.http.servers.relay;
+    expect(cfg.admin).toEqual({ disabled: true });
+    expect(server.listen).toEqual([":8080"]);
+    expect(server.routes).toHaveLength(2);
+    expect(server.routes[0].match).toEqual([{ path: ["/api/v1/*"] }]);
+    expect(server.routes[0].handle).toEqual([
+      { handler: "request_body", max_size: 65536 },
+      { handler: "reverse_proxy", upstreams: [{ dial: "10.178.0.5:8794" }], headers: { request: { delete: ["Cookie"] } } },
+    ]);
+    expect(server.routes[1]).toMatchObject({ handle: [{ handler: "static_response", status_code: 404 }] });
+    for (const args of [["8.8.8.8", "8794"], ["10.0.0.2", "80"], ["not-an-ip", "8794"]]) expect(spawnSync("python3", ["-I", join(CLOUD, "web/relay_caddy.py"), ...args]).status).toBe(2);
+  });
+});
+
+describe("setup_crm_vm.sh: the dedicated screen's settings (G9_CRM_LIB=1)", () => {
+  const SHOW_WEB = 'read_settings; printf "%s|%s|%s|%s\\n" "$WEB_MODE" "$WEB_PORT" "$WEB_PROJECT" "$WEB_SITE"';
+  it("read_settings: firebase opens port 8794 for the project's tokens; off or empty closes it; bad values stop", () => {
+    expect(setupLib(SHOW_WEB, { CRM_WEB_MODE: "firebase", CRM_WEB_PROJECT: "g9auto", CRM_WEB_SITE: "g9-crm" }).stdout).toBe("firebase|8794|g9auto|g9-crm\n");
+    expect(setupLib(SHOW_WEB, { CRM_WEB_MODE: "off", CRM_WEB_PROJECT: "g9auto", CRM_WEB_SITE: "g9-crm" }).stdout).toBe("|||\n");
+    expect(setupLib(SHOW_WEB).stdout).toBe("|||\n");
+    const bad = (env: Record<string, string>, msg: string) => {
+      const r = setupLib(SHOW_WEB, env);
+      expect([r.code, r.stderr.includes(msg)]).toEqual([1, true]);
+    };
+    bad({ CRM_WEB_MODE: "firebase" }, "Firebase 프로젝트(g9-crm-web-project)가 없거나 이상합니다");
+    bad({ CRM_WEB_MODE: "firebase", CRM_WEB_PROJECT: "G9AUTO" }, "Firebase 프로젝트");
+    bad({ CRM_WEB_MODE: "apps-script" }, "전용 주소 방식이 이상합니다");
+    bad({ CRM_WEB_MODE: "firebase", CRM_WEB_PROJECT: "g9auto", CRM_WEB_SITE: "x\nTG_SEND_ENABLED=true" }, "전용 주소 사이트 이름이 이상합니다");
+  });
+
+  it("write_env puts CRM_WEB_PORT · CRM_WEB_PROJECT · CRM_WEB_SITE into crm.env (empty when off)", () => {
+    const etc = tmp("g9-env-");
+    try {
+      const run = (env: Record<string, string>) => {
+        const r = setupLib("read_settings; write_env", { ETC_DIR: etc, CRM_BUCKET: "g9-crm-data-test", CRM_CLOUD_APPROVERS: OWNER_MAIL, ...env });
+        expect(r.code, r.stderr).toBe(0);
+        return readFileSync(join(etc, "crm.env"), "utf8");
+      };
+      expect(run({ CRM_WEB_MODE: "firebase", CRM_WEB_PROJECT: "g9auto", CRM_WEB_SITE: "g9-crm" })).toContain("\nCRM_WEB_PORT=8794\nCRM_WEB_PROJECT=g9auto\nCRM_WEB_SITE=g9-crm\n");
+      expect(run({})).toContain("\nCRM_WEB_PORT=\nCRM_WEB_PROJECT=\nCRM_WEB_SITE=\n");
+    } finally {
+      rmSync(etc, { recursive: true, force: true });
+    }
+  });
+});
+const OWNER_MAIL = "owner@example.com";
+
+describe.skipIf(!isRoot)("g9crm web (stub node)", () => {
+  it("web user list | add | off run crm web-users with crm.env and db.env only; anything else is refused before crm runs; status has the line", () => {
+    const vm = fakeVm();
+    try {
+      expect(vm.g9crm("web user add staff@example.com staff").code).toBe(0);
+      expect(vm.args().at(-1)).toBe("web-users add staff@example.com staff");
+      expect(vm.envNames()).toContain("CRM_DATABASE_URL");
+      for (const k of ["WA_APP_SECRET", "CRM_WA_INGEST_DATABASE_URL"]) expect(vm.envNames()).not.toContain(k);
+      expect(vm.g9crm("web user off staff@example.com").code).toBe(0);
+      expect(vm.args().at(-1)).toBe("web-users off staff@example.com");
+      expect(vm.g9crm("web user list").code).toBe(0);
+      expect(vm.args().at(-1)).toBe("web-users list");
+      const n = vm.args().length;
+      expect(vm.g9crm("web user remove staff@example.com").code).toBe(2);
+      expect(vm.g9crm("web users").code).toBe(2);
+      expect(vm.args().length).toBe(n);
+      expect(vm.lib("web_status").stdout).toBe("[전용 주소] 꺼짐 — 켜기: Cloud Shell 에서 WEB_MODE=firebase 를 붙여 bootstrap (https://g9-crm.web.app · Google 로그인)\n");
+      writeFileSync(join(vm.env.ETC_DIR, "crm.env"), "CRM_WEB_PORT=8794\nCRM_WEB_PROJECT=g9auto\nCRM_WEB_SITE=g9-crm\n");
+      // g9-crm-sync's status file (/run/g9-crm-sync/status.json on the VM)
+      const sync = join(vm.env.ETC_DIR, "sync-status.json");
+      writeFileSync(sync, JSON.stringify({ web: { port: 8794, project: "g9auto", listening: true } }));
+      expect(vm.lib(`STATUS_FILE=${sync}; web_status`).stdout).toBe("[전용 주소] 켬 — https://g9-crm.web.app · 웹 API :8794 열림 · Firebase g9auto · 계정: sudo g9crm web user list\n");
+      expect(vm.g9crm("--help").stdout).toContain("web user add <Google 이메일> <approver|staff|viewer>");
+    } finally {
+      vm.cleanup();
+    }
+  });
+});
+
+describe("deploy_hosting.mjs against a fake Firebase Hosting API", () => {
+  const SCRIPT = join(CLOUD, "web/deploy_hosting.mjs");
+  function runNode(args: string[], env: Record<string, string>): Promise<{ code: number | null; out: string }> {
+    return new Promise((resolve) => {
+      const child = spawn(process.execPath, [SCRIPT, ...args], { env: { ...process.env, ...env } });
+      let out = "";
+      child.stdout.on("data", (b: Buffer) => (out += b.toString()));
+      child.stderr.on("data", (b: Buffer) => (out += b.toString()));
+      child.on("close", (code) => resolve({ code, out }));
+    });
+  }
+  async function fakeHosting(taken: string[] = []) {
+    const calls: Array<{ method: string; url: string; body: string; auth: string; project: string }> = [];
+    const known = new Set<string>();
+    const sites = new Set<string>();
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (c: Buffer) => (body += c.toString("latin1")));
+      req.on("end", () => {
+        const url = req.url ?? "";
+        calls.push({ method: req.method ?? "", url, body: url.startsWith("/upload/") ? `<${body.length} bytes>` : body, auth: String(req.headers.authorization ?? ""), project: String(req.headers["x-goog-user-project"] ?? "") });
+        const send = (code: number, v: unknown) => {
+          res.writeHead(code, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(v));
+        };
+        let m: RegExpExecArray | null;
+        if ((m = /^\/v1beta1\/projects\/g9test\/sites\/([a-z0-9-]+)$/u.exec(url)) && req.method === "GET") return sites.has(m[1]!) ? send(200, { name: m[1] }) : send(404, { error: { message: "not found" } });
+        if ((m = /^\/v1beta1\/projects\/g9test\/sites\?siteId=([a-z0-9-]+)$/u.exec(url))) {
+          if (taken.includes(m[1]!)) return send(400, { error: { message: "Site ID already taken" } });
+          sites.add(m[1]!);
+          return send(200, { name: `projects/g9test/sites/${m[1]}` });
+        }
+        if (/^\/v1beta1\/sites\/[a-z0-9-]+\/versions$/u.test(url)) return send(200, { name: "sites/g9-crm/versions/v1" });
+        if (url === "/v1beta1/sites/g9-crm/versions/v1:populateFiles") {
+          const files = (JSON.parse(body) as { files: Record<string, string> }).files;
+          return send(200, { uploadRequiredHashes: Object.values(files).filter((h) => !known.has(h)), uploadUrl: `http://${req.headers.host}/upload/sites/g9-crm/versions/v1/files` });
+        }
+        if ((m = /^\/upload\/sites\/g9-crm\/versions\/v1\/files\/([0-9a-f]{64})$/u.exec(url))) {
+          known.add(m[1]!);
+          return send(200, {});
+        }
+        if (url === "/v1beta1/sites/g9-crm/versions/v1?update_mask=status") return send(200, { status: "FINALIZED" });
+        if (url.startsWith("/v1beta1/sites/g9-crm/releases?versionName=")) return send(200, { name: "sites/g9-crm/releases/r1" });
+        send(404, { error: { message: `no route ${url}` } });
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    return { calls, base, close: () => new Promise<void>((r) => server.close(() => r())) };
+  }
+
+  it("ensure-site: the site, or <project>-crm when the name is taken; deploy: version (/api/** → Cloud Run, headers), only new files, finalize, release — the token never printed", async () => {
+    const h = await fakeHosting(["g9-crm"]);
+    const dist = tmp("g9-dist-");
+    try {
+      const env = { G9_HOSTING_API: h.base, G9_ACCESS_TOKEN: "test-access-token-not-real" };
+      const site = await runNode(["ensure-site", "--project", "g9test", "--site", "g9-crm"], env);
+      expect(site.code, site.out).toBe(0);
+      expect(site.out.trim().split("\n").at(-1)).toBe("g9test-crm");
+      expect(site.out).toContain("사이트 이름 g9-crm 를 쓸 수 없습니다(400");
+      mkdirSync(join(dist, "assets"));
+      writeFileSync(join(dist, "index.html"), "<!doctype html>");
+      writeFileSync(join(dist, "assets/app-1.js"), "console.log(1)");
+      const first = await runNode(["deploy", "--project", "g9test", "--site", "g9-crm", "--dist", dist, "--run-service", "g9-crm-api", "--region", "asia-northeast3"], env);
+      expect(first.code, first.out).toBe(0);
+      expect(first.out).toContain("올림 2개");
+      const version = JSON.parse(h.calls.find((c) => c.url === "/v1beta1/sites/g9-crm/versions")!.body) as any;
+      expect(version.config.rewrites).toEqual([{ glob: "/api/**", run: { serviceId: "g9-crm-api", region: "asia-northeast3" } }, { glob: "**", path: "/index.html" }]);
+      expect(version.config.headers[0].headers).toMatchObject({ "Cache-Control": "no-cache", "X-Frame-Options": "SAMEORIGIN", "Cross-Origin-Opener-Policy": "same-origin-allow-popups", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex, nofollow" });
+      expect(version.labels).toEqual({ "deployment-tool": "g9-crm-kit" });
+      expect(h.calls.every((c) => c.auth === "Bearer test-access-token-not-real" && c.project === "g9test")).toBe(true);
+      // the same files again: nothing uploaded
+      const again = await runNode(["deploy", "--project", "g9test", "--site", "g9-crm", "--dist", dist, "--run-service", "g9-crm-api", "--region", "asia-northeast3"], env);
+      expect(again.out).toContain("올림 0개");
+      expect(first.out + again.out + site.out).not.toContain("test-access-token-not-real");
+      // a screen with the tests' fake sign-in is never deployed
+      writeFileSync(join(dist, "assets/auth-1.js"), "/* g9-fake-google */");
+      const fake = await runNode(["deploy", "--project", "g9test", "--site", "g9-crm", "--dist", dist, "--run-service", "g9-crm-api", "--region", "asia-northeast3"], env);
+      expect(fake.code).toBe(1);
+      expect(fake.out).toContain("시험 전용 가짜 Google 로그인이 든 화면입니다(/assets/auth-1.js)");
+    } finally {
+      await h.close();
+      rmSync(dist, { recursive: true, force: true });
+    }
   });
 });

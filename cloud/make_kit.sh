@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # CRM 클라우드 설치 묶음 만들기 (개발 환경에서): bash cloud/make_kit.sh [출력.tgz | 출력 폴더]
 #   → g9-crm-kit-v<버전>.tgz (맨 위 폴더 g9-crm-kit/) — Cloud Shell 에 올려 tar xzf … && bash g9-crm-kit/cloud/bootstrap.sh
-# 넣는 것: package.json · package-lock.json · packages/{contracts,encoding,agent}/{package.json,dist} · cloud/
+# 넣는 것: package.json · package-lock.json · packages/{contracts,encoding,agent}/{package.json,dist} · cloud/ ·
+#   cloud/web/dist(키트 0.12.7 전용 주소 화면 — Index.html + Firebase 로그인 모듈을 여기서 빌드, Cloud Shell 에서는 빌드 안 함)
 # 넣지 않는 것: node_modules · 시험 · 시험 자료 · PRD/문서 · .git · *.env · .creds · 키 파일. 비밀 값처럼 보이는 파일이 있으면 중단.
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -40,8 +41,13 @@ for p in contracts encoding agent; do
   done
 done
 mkdir -p "$K/cloud"
-( cd "$REPO/cloud" && tar cf - --exclude=make_kit.sh --exclude='*.tgz' --exclude='*.env' --exclude='.creds' --exclude='*.key' --exclude='*.pass' --exclude='*.pem' . ) | ( cd "$K/cloud" && tar xf - )
-chmod 755 "$K/cloud/bootstrap.sh" "$K/cloud/setup_crm_vm.sh" "$K/cloud/setup_mq_vm.sh" "$K/cloud/g9crm" "$K/cloud/g9mq"
+( cd "$REPO/cloud" && tar cf - --exclude=make_kit.sh --exclude='*.tgz' --exclude='*.env' --exclude='.creds' --exclude='*.key' --exclude='*.pass' --exclude='*.pem' --exclude=./web/dist . ) | ( cd "$K/cloud" && tar xf - )
+chmod 755 "$K/cloud/bootstrap.sh" "$K/cloud/setup_crm_vm.sh" "$K/cloud/setup_mq_vm.sh" "$K/cloud/g9crm" "$K/cloud/g9mq" "$K/cloud/web_firebase.sh"
+# the dedicated screen's files (kit 0.12.7): the same Index.html, its style and script as files (CSP without inline) and the
+# Firebase sign-in bundled from this repository's node_modules - web_firebase.sh deploys them as they are
+echo "== 전용 주소 화면 (cloud/web/dist)"
+node "$REPO/cloud/web/build_web.mjs" "$K/cloud/web/dist" || die "전용 주소 화면을 만들지 못했습니다(npm ci 로 @firebase/app · @firebase/auth 를 받았는지)"
+! grep -rlq g9-fake-google "$K/cloud/web/dist" || die "전용 주소 화면에 시험용 가짜 로그인이 들어 있습니다"
 
 # Node.js tarball hashes as seen from this machine (setup_crm_vm.sh checks the download against them and against nodejs.org)
 if curl -fsSL --max-time 30 "https://nodejs.org/dist/v$NODEV/SHASUMS256.txt" -o "$STAGE/SHASUMS256.txt"; then

@@ -1,0 +1,762 @@
+/**
+ * The dedicated screen (kit 0.12.7, PRD R17 G안 — https://g9-crm.web.app): Firebase ID token checks (fake RSA keys and
+ * a fake JWKS), the web API on 127.0.0.1 (in-memory bucket, PGlite), roles, the screen's request check against Code.gs
+ * itself (node:vm), the bucket bridge handling what the web API wrote, the web build, and Index.html at the dedicated
+ * address in headless Chromium with a fake Google sign-in. Synthetic data only.
+ */
+import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statfsSync } from "node:fs";
+import { createServer, request as httpRequest, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { extname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import vm from "node:vm";
+import { gunzipSync } from "node:zlib";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { checkRequest, CloudBridge, STATE_FILES, SyncWake } from "../src/cloud/bridge.js";
+import type { GcsObject, ObjectStore } from "../src/cloud/gcs.js";
+import { screenRequest } from "../src/cloud/screen-request.js";
+import { createWebApi, StateMirror, WEB_API_PORT, WEB_ROUTES } from "../src/cloud/web-api.js";
+import { bearerToken, FirebaseTokenVerifier, jwksMaxAge, JwksCache, parseJwks, TokenError } from "../src/cloud/web-auth.js";
+import { main } from "../src/cli.js";
+import type { Db } from "../src/storage/index.js";
+import { roleRefusal, webAccess, WebUserRepository, WEB_APPROVAL_REFUSED, WEB_NOT_REGISTERED, WEB_VIEWER_REFUSED } from "../src/storage/web-users.js";
+import { seedCloud } from "./helpers/cloud-seed.js";
+import { openTestDb, resetTestDb } from "./helpers/db.js";
+
+const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
+const CODE = readFileSync(join(ROOT, "cloud/apps_script/Code.gs"), "utf8");
+const PROJECT = "g9auto-test";
+const OWNER = "owner@example.com";
+const STAFF = "staff@example.com";
+const VIEWER = "viewer@example.com";
+const NOW_S = 1_800_000_000;
+
+/* ── fake Google keys ── */
+const { privateKey: KEY1, publicKey: PUB1 } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const { privateKey: KEY2, publicKey: PUB2 } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const jwk = (pub: KeyObject, kid: string) => ({ ...(pub.export({ format: "jwk" }) as Record<string, unknown>), kid, alg: "RS256", use: "sig" });
+
+function claims(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    iss: `https://securetoken.google.com/${PROJECT}`, aud: PROJECT, auth_time: NOW_S - 600, user_id: "uid-1", sub: "uid-1",
+    iat: NOW_S - 30, exp: NOW_S + 3570, email: "Owner@Example.com", email_verified: true,
+    firebase: { identities: { "google.com": ["1"], email: ["owner@example.com"] }, sign_in_provider: "google.com" }, ...over,
+  };
+}
+function token(c: Record<string, unknown> = claims(), opts: { kid?: string | null; key?: KeyObject; alg?: string } = {}): string {
+  const header: Record<string, unknown> = { alg: opts.alg ?? "RS256", typ: "JWT" };
+  if (opts.kid !== null) header.kid = opts.kid ?? "k1";
+  const h = Buffer.from(JSON.stringify(header)).toString("base64url");
+  const p = Buffer.from(JSON.stringify(c)).toString("base64url");
+  const s = sign("sha256", Buffer.from(`${h}.${p}`), opts.key ?? KEY1).toString("base64url");
+  return `${h}.${p}.${s}`;
+}
+/** A JWKS endpoint stand-in: the keys it serves can change; every call is counted. */
+function fakeJwks(keys: Array<Record<string, unknown>> = [jwk(PUB1, "k1")], cacheControl = "public, max-age=19000") {
+  const state = { keys, calls: 0, fail: false as boolean | number, cacheControl };
+  const fetch = (async () => {
+    state.calls += 1;
+    if (state.fail === true) throw new TypeError("network");
+    if (typeof state.fail === "number") return new Response("no", { status: state.fail });
+    return new Response(JSON.stringify({ keys: state.keys }), { status: 200, headers: { "Content-Type": "application/json", "Cache-Control": state.cacheControl } });
+  }) as unknown as typeof globalThis.fetch;
+  return { state, fetch };
+}
+
+describe("Firebase ID tokens (web-auth.ts — the ERP auth.rs rules)", () => {
+  let clock = NOW_S * 1000;
+  const make = (j = fakeJwks()) => ({ j, v: new FirebaseTokenVerifier(PROJECT, new JwksCache({ fetch: j.fetch, now: () => clock }), () => Math.floor(clock / 1000)) });
+  beforeEach(() => {
+    clock = NOW_S * 1000;
+  });
+
+  it("takes a Google sign-in token of the project and gives the address in lower case", async () => {
+    const { v } = make();
+    expect(await v.verify(token())).toEqual({ email: "owner@example.com", exp: NOW_S + 3570 });
+    // email_verified as the string "true" too (Firebase sends either)
+    expect((await v.verify(token(claims({ email_verified: "true" })))).email).toBe("owner@example.com");
+    // 60 s of leeway either side
+    expect((await v.verify(token(claims({ exp: NOW_S - 59 })))).email).toBe("owner@example.com");
+    expect((await v.verify(token(claims({ iat: NOW_S + 59, auth_time: NOW_S + 59 })))).email).toBe("owner@example.com");
+  });
+
+  const refused: Array<[string, () => string, string]> = [
+    ["expired", () => token(claims({ exp: NOW_S - 61 })), "expired"],
+    ["no exp", () => token(claims({ exp: undefined })), "exp_missing"],
+    ["not yet valid (nbf)", () => token(claims({ nbf: NOW_S + 120 })), "nbf"],
+    ["another project's issuer", () => token(claims({ iss: "https://securetoken.google.com/other-project" })), "iss"],
+    ["another audience", () => token(claims({ aud: "other-project" })), "aud"],
+    ["issued in the future", () => token(claims({ iat: NOW_S + 61 })), "iat_future"],
+    ["no iat", () => token(claims({ iat: undefined })), "iat_missing"],
+    ["no auth_time", () => token(claims({ auth_time: undefined })), "auth_time_missing"],
+    ["auth_time in the future", () => token(claims({ auth_time: NOW_S + 61 })), "auth_time_future"],
+    ["empty sub", () => token(claims({ sub: "" })), "sub"],
+    ["sub over 128", () => token(claims({ sub: "x".repeat(129) })), "sub"],
+    ["password sign-in", () => token(claims({ firebase: { sign_in_provider: "password" } })), "provider"],
+    ["anonymous (no firebase claim)", () => token(claims({ firebase: undefined })), "provider"],
+    ["no email", () => token(claims({ email: undefined })), "email"],
+    ["email not verified", () => token(claims({ email_verified: false })), "email_unverified"],
+    ["email_verified \"false\"", () => token(claims({ email_verified: "false" })), "email_unverified"],
+    ["HS256 header", () => token(claims(), { alg: "HS256" }), "alg"],
+    ["alg none", () => `${Buffer.from(JSON.stringify({ alg: "none", kid: "k1" })).toString("base64url")}.${Buffer.from(JSON.stringify(claims())).toString("base64url")}.`, "alg"],
+    ["no kid", () => token(claims(), { kid: null }), "kid"],
+    ["signed by another key", () => token(claims(), { key: KEY2 }), "signature"],
+    ["claims changed after signing", () => {
+      const [h, , s] = token().split(".");
+      return `${h}.${Buffer.from(JSON.stringify(claims({ email: "attacker@example.com" }))).toString("base64url")}.${s}`;
+    }, "signature"],
+    ["two parts", () => token().split(".").slice(0, 2).join("."), "shape"],
+    ["over 8192 characters", () => `${token()}${"A".repeat(8200)}`, "length"],
+  ];
+  it.each(refused)("refuses %s", async (_name, t, reason) => {
+    const { v } = make();
+    const err = await v.verify(t()).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(TokenError);
+    expect((err as TokenError).code).toBe("invalid_token");
+    expect((err as TokenError).reason).toBe(reason);
+    // nothing of the token in the message
+    expect((err as Error).message).not.toMatch(/owner|attacker|eyJ/);
+  });
+
+  it("fetches the keys once, again for an unknown kid at most every 30 s, and keeps old keys when Google cannot be reached", async () => {
+    const { j, v } = make();
+    await v.verify(token());
+    await v.verify(token());
+    expect(j.state.calls).toBe(1);
+    // a new key Google rotated in: fetched once (after the 30 s gap since the last fetch), then found
+    j.state.keys = [jwk(PUB1, "k1"), jwk(PUB2, "k2")];
+    await expect(v.verify(token(claims(), { kid: "k2", key: KEY2 }))).rejects.toMatchObject({ reason: "unknown_kid" });
+    expect(j.state.calls).toBe(1);
+    clock += 31_000;
+    expect((await v.verify(token(claims(), { kid: "k2", key: KEY2 }))).email).toBe("owner@example.com");
+    expect(j.state.calls).toBe(2);
+    // a kid nobody knows: no further fetch within 30 s
+    await expect(v.verify(token(claims(), { kid: "k9" }))).rejects.toMatchObject({ code: "invalid_token", reason: "unknown_kid" });
+    expect(j.state.calls).toBe(2);
+    clock += 31_000;
+    await expect(v.verify(token(claims(), { kid: "k9" }))).rejects.toMatchObject({ reason: "unknown_kid" });
+    expect(j.state.calls).toBe(3);
+    // the keys ran out (max-age 19000 s) and Google is down: the key held still verifies
+    clock += 20_000_000;
+    j.state.fail = true;
+    const late = claims({ iat: Math.floor(clock / 1000) - 10, exp: Math.floor(clock / 1000) + 3000, auth_time: Math.floor(clock / 1000) - 10 });
+    expect((await v.verify(token(late))).email).toBe("owner@example.com");
+    // an unknown kid while Google is down: 503, not "sign in again"
+    clock += 31_000;
+    await expect(v.verify(token(claims({ ...late }), { kid: "k7" }))).rejects.toMatchObject({ code: "jwks_unavailable" });
+  });
+
+  it("answers jwks_unavailable when no key could ever be fetched", async () => {
+    const j = fakeJwks();
+    j.state.fail = 500;
+    const { v } = make(j);
+    await expect(v.verify(token())).rejects.toMatchObject({ code: "jwks_unavailable", reason: "jwks_http_500" });
+  });
+
+  it("reads only RS256 signing keys and clamps the cache age to 60 s - 24 h", () => {
+    const keys = parseJwks({ keys: [{ kty: "EC", kid: "a", crv: "P-256" }, { ...jwk(PUB1, "b"), alg: "RS512" }, { ...jwk(PUB1, "c"), use: "enc" }, jwk(PUB1, "d"), { kty: "RSA", kid: "e", n: 123, e: "AQAB" }] });
+    expect([...keys.keys()]).toEqual(["d"]);
+    expect([jwksMaxAge("public, max-age=5"), jwksMaxAge("max-age=999999"), jwksMaxAge(null), jwksMaxAge("public, max-age=21600, must-revalidate")]).toEqual([60, 86_400, 3600, 21_600]);
+    expect([bearerToken("Bearer a.b.c"), bearerToken("bearer a.b.c"), bearerToken("Basic x"), bearerToken(undefined), bearerToken("Bearer a b")]).toEqual(["a.b.c", null, null, null, null]);
+    expect(() => new FirebaseTokenVerifier("Bad Project", new JwksCache())).toThrow(RangeError);
+  });
+});
+
+/* ── roles ── */
+describe("roles (storage/web-users.ts) and the bridge's check of web requests", () => {
+  it("lets install approvers in as approvers, a row decides for its account, staff never approve, viewers send nothing", () => {
+    expect(webAccess(OWNER, [OWNER], null)).toEqual({ ok: true, role: "approver", source: "install" });
+    expect(webAccess(OWNER, [OWNER], { role: "approver", active: false })).toMatchObject({ ok: false, code: "account_disabled" });
+    expect(webAccess(STAFF, [OWNER], { role: "staff", active: true })).toEqual({ ok: true, role: "staff", source: "table" });
+    expect(webAccess("nobody@example.com", [OWNER], null)).toEqual({ ok: false, error: WEB_NOT_REGISTERED, code: "account_not_registered" });
+    expect([roleRefusal("approver", "DISPATCH_APPROVE"), roleRefusal("staff", "DISPATCH_APPROVE"), roleRefusal("staff", "DISPATCH_REJECT"), roleRefusal("staff", "MESSAGE_DRAFT"), roleRefusal("viewer", "MESSAGE_STATE")])
+      .toEqual([null, WEB_APPROVAL_REFUSED, WEB_APPROVAL_REFUSED, null, WEB_VIEWER_REFUSED]);
+  });
+
+  it("checks a web request (via web) by the account's role and an Apps Script one by CRM_CLOUD_APPROVERS only", () => {
+    const users = new Map([[STAFF, { role: "staff" as const, active: true }], [VIEWER, { role: "viewer" as const, active: true }], ["off@example.com", { role: "approver" as const, active: false }]]);
+    const req = (actor: string, kind: string, extra: Record<string, unknown> = {}) => ({ schema_version: 1, id: "abcdefgh1234", kind, actor, ...extra });
+    const reject = { dispatch_id: "D1" };
+    const state = { message_id: "M1", state: "done" };
+    expect(checkRequest(req(OWNER, "DISPATCH_REJECT", { ...reject, via: "web" }), "abcdefgh1234", [OWNER], users)).toMatchObject({ ok: true, request: { via: "web", actor: OWNER } });
+    expect(checkRequest(req(STAFF, "DISPATCH_REJECT", { ...reject, via: "web" }), "abcdefgh1234", [OWNER], users)).toEqual({ ok: false, error: WEB_APPROVAL_REFUSED });
+    expect(checkRequest(req(STAFF, "MESSAGE_STATE", { ...state, via: "web" }), "abcdefgh1234", [OWNER], users)).toMatchObject({ ok: true });
+    expect(checkRequest(req(VIEWER, "MESSAGE_STATE", { ...state, via: "web" }), "abcdefgh1234", [OWNER], users)).toEqual({ ok: false, error: WEB_VIEWER_REFUSED });
+    expect(checkRequest(req("off@example.com", "MESSAGE_STATE", { ...state, via: "web" }), "abcdefgh1234", [OWNER], users)).toMatchObject({ ok: false });
+    expect(checkRequest(req("nobody@example.com", "MESSAGE_STATE", { ...state, via: "web" }), "abcdefgh1234", [OWNER], users)).toEqual({ ok: false, error: WEB_NOT_REGISTERED });
+    // the Apps Script path: staff have no say there (only bucket writers are approvers), and nothing else than "web" counts
+    expect(checkRequest(req(STAFF, "MESSAGE_STATE", state), "abcdefgh1234", [OWNER], users)).toEqual({ ok: false, error: "승인 권한이 없는 계정입니다" });
+    expect(checkRequest(req(OWNER, "MESSAGE_STATE", state), "abcdefgh1234", [OWNER], users)).toMatchObject({ ok: true, request: { actor: OWNER } });
+    expect((checkRequest(req(OWNER, "MESSAGE_STATE", state), "abcdefgh1234", [OWNER], users) as { request: Record<string, unknown> }).request.via).toBeUndefined();
+    expect(checkRequest(req(OWNER, "MESSAGE_STATE", { ...state, via: "apps-script" }), "abcdefgh1234", [OWNER], users)).toEqual({ ok: false, error: "승인 권한이 없는 계정입니다" });
+  });
+});
+
+/* ── the screen's request check = Code.gs submitRequest ── */
+type Out = { ok: true; request: Record<string, unknown> } | { ok: false; error: string };
+function codeGs(): (req: unknown) => Out {
+  const written: Array<Record<string, unknown>> = [];
+  const ctx: Record<string, unknown> = {
+    UrlFetchApp: {
+      fetch: (_url: string, opts: { payload: string }) => {
+        written.push(JSON.parse(opts.payload) as Record<string, unknown>);
+        return { getResponseCode: () => 200, getContentText: () => "{}" };
+      },
+    },
+    Utilities: { getUuid: () => "00000000-0000-4000-8000-000000000000", newBlob: (s: string) => ({ getBytes: () => [...Buffer.from(s, "utf8")] }) },
+    Session: { getEffectiveUser: () => ({ getEmail: () => OWNER }) },
+    ScriptApp: { getOAuthToken: () => "t" },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(CODE.replace("var BUCKET = 'g9-crm-data-PROJECT';", "var BUCKET = 'g9-crm-data-test';"), ctx);
+  return (req) => {
+    try {
+      // the screen's value crosses google.script.run as JSON
+      (ctx.submitRequest as (r: unknown) => string)(JSON.parse(JSON.stringify(req)));
+      return { ok: true, request: written.pop()! };
+    } catch (e) {
+      return { ok: false, error: (e as Error).message };
+    }
+  };
+}
+const ID = "00000000000040008000000000000000";
+const VIS = ["NA123456", "KM234567"];
+const JOB = "a".repeat(32);
+const CORPUS: unknown[] = [
+  null, {}, { kind: "NOPE" }, { kind: "DISPATCH_APPROVE" }, { kind: "DISPATCH_APPROVE", dispatch_id: "D1" }, { kind: "DISPATCH_APPROVE", dispatch_id: "D1", confirm_account: true },
+  { kind: "DISPATCH_APPROVE", dispatch_id: "D1", confirm_account: "yes" }, { kind: "DISPATCH_APPROVE", dispatch_id: "D1", confirm_account: false, note: "  ok  " },
+  { kind: "DISPATCH_REJECT", dispatch_id: "D1", note: "x".repeat(201) }, { kind: "DISPATCH_REJECT", dispatch_id: "a\u0001b" }, { kind: "DISPATCH_REJECT", dispatch_id: 12345 },
+  { kind: "MESSAGE_RELABEL", message_id: "M1", labels: ["inquiry.stock", "inquiry.stock", "fund.transfer"] }, { kind: "MESSAGE_RELABEL", message_id: "M1", labels: [] },
+  { kind: "MESSAGE_RELABEL", message_id: "M1", labels: ["nope"] }, { kind: "MESSAGE_STATE", message_id: "M1", state: "doing" }, { kind: "MESSAGE_STATE", message_id: "M1", state: "x" },
+  { kind: "MESSAGE_STAGE", message_id: "M1", stage: 0 }, { kind: "MESSAGE_STAGE", message_id: "M1", stage: 13 }, { kind: "MESSAGE_STAGE", message_id: "M1", stage: 14 }, { kind: "MESSAGE_STAGE", message_id: "M1", stage: 2.5 },
+  { kind: "INQUIRY_TEST", text: "  Sorento 2021  " }, { kind: "INQUIRY_TEST", text: "" }, { kind: "INQUIRY_TEST", text: "a".repeat(2001) }, { kind: "INQUIRY_TEST", text: "x", date: "2026-02-30" }, { kind: "INQUIRY_TEST", text: "x", date: "2026-10-12", note: "ignored" },
+  { kind: "DEAL_CREATE", customer_id: "C1", title: "Sorento", stages: 13 }, { kind: "DEAL_CREATE", customer_id: "C1", title: "Sorento" },
+  { kind: "DEAL_CREATE", customer_id: "C1", title: " Sorento ", stages: 13, stage: 4, currency: "USD", offer_amount: 12000, message_id: "M1" }, { kind: "DEAL_CREATE", customer_id: "C1", title: "x", stages: 13, currency: "usd" },
+  { kind: "DEAL_CREATE", customer_id: "C1", title: "x".repeat(121), stages: 13 }, { kind: "DEAL_CREATE", customer_id: "C1", title: "x", stages: 13, offer_amount: -1 },
+  { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 7, stages: 13, amount: 500, paid_on: "2026-10-01" }, { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 7, stages: 13, amount: 0 },
+  { kind: "DEAL_STAGE", deal_id: "D-1", stage: 2, stages: 13 }, { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 3, stages: 13, proposal: "stock" }, { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 13, stages: 13, doc: { kind: "deregistration", state: "sent" } },
+  { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 13, stages: 13, doc: { kind: "x", state: "sent" } }, { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 14, stages: 13 },
+  { kind: "DEAL_EDIT", deal_id: "D-0001", fields: { title: " New ", status: "hold", currency: null, offer_amount: 5, pi_no: "PI-1", terms: "FOB", next_action: null } },
+  { kind: "DEAL_EDIT", deal_id: "D-0001", fields: {} }, { kind: "DEAL_EDIT", deal_id: "D-0001", fields: { stage: 3 } }, { kind: "DEAL_EDIT", deal_id: "D-0001", fields: { terms: "x".repeat(201) } },
+  { kind: "CUSTOMER_NOTE", customer_id: "C1", note: " memo " }, { kind: "CUSTOMER_NOTE", customer_id: "C1", note: "  " },
+  { kind: "MESSAGE_DRAFT", customer_id: "C1", text: " Hello " }, { kind: "MESSAGE_DRAFT", customer_id: "C1", text: "Hel​lo" }, { kind: "MESSAGE_DRAFT", customer_id: "C1", text: "x", attachments: [{}] },
+  { kind: "MESSAGE_DRAFT", customer_id: "C1", text: "x", attachments: [] },
+  { kind: "BUYER_LINK", customer_id: "C1", buyer_code: "B 01" }, { kind: "BUYER_UNLINK", customer_id: "C1" }, { kind: "TG_CONTACT_LINK", tg_user_id: 123456789, buyer_code: "B1" },
+  { kind: "TG_CONTACT_DISMISS", tg_user_id: " 987 " }, { kind: "TG_CONTACT_DISMISS", tg_user_id: "0123" }, { kind: "BUYER_TG_DRAFT", buyer_code: "B1", text: "Hi" }, { kind: "ERP_SYNC" },
+  { kind: "DEAL_ERP_LINK", deal_id: "D-0001", contract_no: " G9-2026-01 " }, { kind: "DEAL_ERP_LINK", deal_id: "D-0001", contract_no: "" },
+  { kind: "TEMPLATE_DRAFT", customer_id: "C1", type_id: "T01", version: 1, lang: "ko" }, { kind: "TEMPLATE_DRAFT", customer_id: "C1", buyer_code: "B1", type_id: "T01", version: 1, lang: "ko" },
+  { kind: "TEMPLATE_DRAFT", buyer_code: "B1", type_id: "T08", version: 2, lang: "en", erp_vids: ["v1", "v1", "v2"], web_draft_id: "b".repeat(32), manual: { bl_no: "ABCD123456", vessel: "Ocean Star", eta: "2026-11-01" }, body: "Dear {{buyer_name}}, hi" },
+  { kind: "TEMPLATE_DRAFT", customer_id: "C1", type_id: "T08", version: 1, lang: "ko", manual: { vessel: "Star 123" } }, { kind: "TEMPLATE_DRAFT", customer_id: "C1", type_id: "T01", version: 1, lang: "ko", body: "{{x}}" },
+  { kind: "TEMPLATE_DRAFT", customer_id: "C1", type_id: "T1", version: 1, lang: "ko" }, { kind: "TEMPLATE_DRAFT", customer_id: "C1", type_id: "T01", version: 0, lang: "ko" },
+  { kind: "STUDIO_REQUEST", customer_id: "C1", dispatch_id: "D1", vis: [" na123456 ", "NA123456", "KM234567"], picks_request: "abcdefgh123" }, { kind: "STUDIO_REQUEST", customer_id: "C1", vis: [] },
+  { kind: "STUDIO_REQUEST", customer_id: "C1", vis: ["NAI23456"] }, { kind: "STUDIO_PHOTOS", customer_id: "C1", vis: VIS }, { kind: "STUDIO_THUMBS", customer_id: "C1", dispatch_id: "D1", vis: Array.from({ length: 11 }, (_, i) => `NA12345${i % 10}`) },
+  { kind: "STUDIO_PICKS", customer_id: "C1", dispatch_id: "D1", picks: [{ vis: "NA123456", job: JOB, idx: [3, 1, 2] }, { vis: "KM234567", job: JOB, all: true }] },
+  { kind: "STUDIO_PICKS", customer_id: "C1", picks: [{ vis: "NA123456", job: JOB, idx: [1, 1] }] }, { kind: "STUDIO_PICKS", customer_id: "C1", picks: [{ vis: "NA123456", job: JOB, all: true, idx: [1] }] },
+  { kind: "STUDIO_PICKS", customer_id: "C1", picks: [{ vis: "NA123456", job: "x" }] }, { kind: "STUDIO_PICKS", customer_id: "C1", picks: [{ vis: "NA123456", job: JOB, idx: [49] }] },
+  { kind: "MARK_SET", customer_id: "C1", inquiry_id: "Q1", vis: VIS }, { kind: "MARK_SET", customer_id: "C1", inquiry_id: "Q1", vis: ["NA123456", "na123456"] },
+  { kind: "MARK_SET", customer_id: "C1", inquiry_id: "Q1", vis: VIS, note: "no" }, { kind: "MARK_CLEAR", customer_id: "C1", inquiry_id: "Q1" }, { kind: "MARK_LIST", customer_id: "C1", inquiry_id: "-bad" },
+  { kind: "INQUIRY_SEARCH", customer_id: "C1", inquiry_id: "Q1" }, { kind: "INQUIRY_SEARCH", customer_id: "C1", inquiry_id: "Q1", vis: VIS },
+  { kind: "PROPOSAL_DRAFT", customer_id: "C1", inquiry_id: "Q1", vis: VIS, note: " for you " }, { kind: "PROPOSAL_DRAFT", customer_id: "C1", inquiry_id: "Q1", vis: Array.from({ length: 21 }, (_, i) => `NA1234${String(i).padStart(2, "0")}`) },
+  { kind: "SEARCH_THUMBS", inquiry_id: "Q1", vis: VIS }, { kind: "SEARCH_THUMBS", search_id: "abcdefgh1234", vis: VIS }, { kind: "SEARCH_THUMBS", inquiry_id: "Q1", search_id: "abcdefgh1234", vis: VIS },
+  { kind: "SEARCH_THUMBS", vis: VIS }, { kind: "MESSAGE_DRAFT", customer_id: "C1", text: "가".repeat(1001) },
+];
+
+describe("the screen's request check (screen-request.ts) = Code.gs submitRequest", () => {
+  const gs = codeGs();
+  it.each(CORPUS.map((c, i) => [i, c] as const))("case %i: same answer, same request", (_i, input) => {
+    const want = gs(input);
+    const got = screenRequest(JSON.parse(JSON.stringify(input ?? null)), { actor: OWNER, kitVersion: "0.12.7", newId: () => ID, now: () => new Date("2026-10-25T00:00:00Z") });
+    if (!want.ok) {
+      expect(got).toEqual(want);
+      return;
+    }
+    expect(got.ok).toBe(true);
+    const r = (got as { request: Record<string, unknown> }).request;
+    // the web path's own: via "web", gs_version web-<kit>, its clock; the rest as Code.gs writes it
+    expect(r).toMatchObject({ via: "web", gs_version: "web-0.12.7", actor: OWNER, at: "2026-10-25T00:00:00.000Z" });
+    const strip = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).filter(([k]) => !["via", "gs_version", "at"].includes(k)));
+    expect(strip(r)).toEqual(strip(want.request));
+    // and the VM takes what the screen check let through as far as the request's own shape goes
+    const vmCheck = checkRequest(r, ID, [OWNER], new Map());
+    expect(vmCheck.ok ? "ok" : vmCheck.error).toBe("ok");
+  });
+});
+
+/* ── in-memory bucket ── */
+class MemStore implements ObjectStore {
+  readonly objects = new Map<string, { text: string; generation: string; created: string }>();
+  private gen = 1;
+  writes: string[] = [];
+  async list(prefix: string): Promise<GcsObject[]> {
+    return [...this.objects.entries()].filter(([n]) => n.startsWith(prefix)).sort(([a], [b]) => a.localeCompare(b)).map(([name, o]) => ({ name, size: Buffer.byteLength(o.text), generation: o.generation, time_created: o.created, updated: o.created }));
+  }
+  async getText(name: string): Promise<string | null> {
+    return this.objects.get(name)?.text ?? null;
+  }
+  async putJson(name: string, value: unknown, opts: { ifGenerationMatch?: number | string } = {}): Promise<{ generation: string } | null> {
+    if (opts.ifGenerationMatch !== undefined && String(this.objects.get(name)?.generation ?? 0) !== String(opts.ifGenerationMatch)) return null;
+    const generation = String(++this.gen);
+    this.objects.set(name, { text: JSON.stringify(value), generation, created: new Date(Date.UTC(2026, 9, 25, 0, 0, this.gen)).toISOString() });
+    this.writes.push(name);
+    return { generation };
+  }
+  async delete(name: string): Promise<boolean> {
+    return this.objects.delete(name);
+  }
+  json(name: string): Record<string, unknown> | null {
+    const t = this.objects.get(name)?.text;
+    return t ? (JSON.parse(t) as Record<string, unknown>) : null;
+  }
+}
+
+interface Answer {
+  status: number;
+  headers: Record<string, string | string[] | undefined>;
+  json: { value?: unknown; error?: { code: string; message: string } } | null;
+  raw: Buffer;
+}
+function call(base: string, path: string, opts: { method?: string; token?: string | null; body?: unknown; type?: string; gzip?: boolean; rawBody?: Buffer } = {}): Promise<Answer> {
+  return new Promise((resolve, reject) => {
+    const data = opts.rawBody ?? Buffer.from(opts.body === undefined ? "{}" : JSON.stringify(opts.body));
+    const headers: Record<string, string> = { "Content-Type": opts.type ?? "application/json", "Content-Length": String(data.length) };
+    if (opts.token !== null) headers.Authorization = `Bearer ${opts.token ?? token()}`;
+    if (opts.gzip) headers["Accept-Encoding"] = "gzip";
+    // the path as given (a URL string would be normalised: ../ and %2f must reach the server as they are)
+    const u = new URL(base);
+    const req = httpRequest({ host: u.hostname, port: u.port, path, method: opts.method ?? "POST", headers }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (c: Buffer) => chunks.push(c));
+      res.on("end", () => {
+        let raw = Buffer.concat(chunks);
+        if (res.headers["content-encoding"] === "gzip") raw = gunzipSync(raw);
+        let json = null;
+        try {
+          json = JSON.parse(raw.toString("utf8"));
+        } catch {
+          json = null;
+        }
+        resolve({ status: res.statusCode ?? 0, headers: res.headers, json, raw });
+      });
+    });
+    req.on("error", reject);
+    req.end(data);
+  });
+}
+
+describe("the web API (web-api.ts) on 127.0.0.1 with the bucket bridge behind it", () => {
+  let db: Db;
+  let server: Server;
+  let base: string;
+  let store: MemStore;
+  let mirror: StateMirror;
+  let bridge: CloudBridge;
+  let wakes = 0;
+  const logs: string[] = [];
+  const asUser = (email: string) => token(claims({ email, sub: `uid-${email}` }));
+
+  beforeAll(async () => {
+    db = await openTestDb();
+  });
+  afterAll(async () => {
+    await db?.close();
+  });
+  beforeEach(async () => {
+    await resetTestDb(db);
+    await seedCloud(db);
+    const users = new WebUserRepository(db);
+    await users.add(STAFF, "staff", "2026-10-25T00:00:00Z");
+    await users.add(VIEWER, "viewer", "2026-10-25T00:00:00Z");
+    await users.add("off@example.com", "staff", "2026-10-25T00:00:00Z");
+    await users.off("off@example.com", "2026-10-25T00:00:00Z", [OWNER]);
+    store = new MemStore();
+    mirror = new StateMirror(store);
+    bridge = new CloudBridge(db, { store, approvers: [OWNER], mirror, now: () => new Date("2026-10-11T02:00:00Z"), log: () => {} });
+    wakes = 0;
+    logs.length = 0;
+    const j = fakeJwks();
+    const verifier = new FirebaseTokenVerifier(PROJECT, new JwksCache({ fetch: j.fetch }), () => NOW_S);
+    server = createServer(createWebApi({ verifier, db, approvers: [OWNER], store, mirror, wake: () => (wakes += 1), kitVersion: "0.12.7", bucket: "g9-crm-data-test", log: (l) => logs.push(l), slowMsPerFailure: 0 }));
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+  afterEach(async () => {
+    await new Promise<void>((r) => server.close(() => r()));
+  });
+
+  it("answers only POST /api/v1/<route> — no query, no encoded or nested path — and no-store everywhere", async () => {
+    expect(WEB_ROUTES).toEqual(["me", "state", "requests", "result", "test", "thumbs", "thumb-pack"]);
+    expect(WEB_API_PORT).toBe(8794);
+    for (const p of ["/", "/api/v1/", "/api/v1/nope", "/api/v1/me?x=1", "/api/v1/me/", "/api/v1/%6de", "/api/v1/../v1/me", "/API/V1/me", "/api/v2/me", "/api/v1/me%2f"]) {
+      const a = await call(base, p);
+      expect([p, a.status, a.json?.error?.code]).toEqual([p, 404, "route_not_found"]);
+      expect(a.headers["cache-control"]).toBe("no-store");
+    }
+    const get = await call(base, "/api/v1/me", { method: "GET" });
+    expect([get.status, get.headers.allow]).toEqual([405, "POST"]);
+  });
+
+  it("checks the token before anything else: none or bad 401, not registered or off 403, then the body", async () => {
+    expect((await call(base, "/api/v1/me", { token: null })).json?.error?.code).toBe("unauthenticated");
+    const bad = await call(base, "/api/v1/state", { token: token(claims({ aud: "other-project" })) });
+    expect([bad.status, bad.json?.error?.code]).toEqual([401, "invalid_token"]);
+    const expired = await call(base, "/api/v1/me", { token: token(claims({ exp: NOW_S - 120 })) });
+    expect([expired.status, expired.json?.error?.code]).toEqual([401, "invalid_token"]);
+    const stranger = await call(base, "/api/v1/me", { token: asUser("nobody@example.com") });
+    expect([stranger.status, stranger.json?.error?.code, stranger.json?.error?.message]).toEqual([403, "account_not_registered", WEB_NOT_REGISTERED]);
+    const off = await call(base, "/api/v1/state", { token: asUser("off@example.com") });
+    expect([off.status, off.json?.error?.code]).toEqual([403, "account_disabled"]);
+    // nothing of the state went out with those
+    expect(JSON.stringify([bad.json, stranger.json, off.json])).not.toContain("Aziz");
+    expect((await call(base, "/api/v1/me", { type: "text/plain" })).status).toBe(415);
+    expect((await call(base, "/api/v1/me", { rawBody: Buffer.from("{not json") })).status).toBe(400);
+    expect((await call(base, "/api/v1/me", { rawBody: Buffer.from("[1]") })).status).toBe(400);
+    expect((await call(base, "/api/v1/requests", { body: { req: { kind: "INQUIRY_TEST", text: "x".repeat(70_000) } } })).status).toBe(413);
+    // logs: route, status, reason - never a token or an address
+    expect(logs.join("\n")).toMatch(/route=state status=401 reason=aud/);
+    expect(logs.join("\n")).not.toMatch(/example\.com|eyJ/);
+  });
+
+  it("me: the account and its role", async () => {
+    expect((await call(base, "/api/v1/me")).json?.value).toEqual({ email: OWNER, role: "approver", role_name: "승인자", kit_version: "0.12.7", gs_version: "web-0.12.7" });
+    expect((await call(base, "/api/v1/me", { token: asUser(STAFF) })).json?.value).toMatchObject({ email: STAFF, role: "staff" });
+    expect((await call(base, "/api/v1/me", { token: asUser(VIEWER) })).json?.value).toMatchObject({ role: "viewer", role_name: "보기 전용" });
+  });
+
+  it("state: getState's answer from the files the bridge put in the bucket, versions by content, unchanged when the screen has them", async () => {
+    const before = await call(base, "/api/v1/state");
+    expect((before.json?.value as Record<string, unknown>).files).toEqual(Object.fromEntries(Object.keys(STATE_FILES).map((k) => [k, null])));
+    await bridge.runOnce();
+    const a = await call(base, "/api/v1/state", { gzip: true, body: { have: {} } });
+    expect(a.headers["content-encoding"]).toBe("gzip");
+    const v = a.json?.value as Record<string, any>;
+    expect(v).toMatchObject({ account: OWNER, role: "approver", access: "web", gs_version: "web-0.12.7", bucket: "g9-crm-data-test", unchanged: [], errors: {} });
+    for (const k of Object.keys(STATE_FILES) as Array<keyof typeof STATE_FILES>) {
+      // the same content as the bucket's object
+      expect([k, v[k]]).toEqual([k, store.json(STATE_FILES[k])]);
+      expect(v.files[k].generation).toMatch(/^[0-9a-f]{24}$/);
+    }
+    const have = Object.fromEntries(Object.keys(STATE_FILES).map((k) => [k, v.files[k].generation]));
+    const b = (await call(base, "/api/v1/state", { body: { have } })).json?.value as Record<string, any>;
+    expect(b.unchanged.sort()).toEqual(Object.keys(STATE_FILES).sort());
+    expect(b.messages).toBeNull();
+    // a viewer reads the same
+    expect(((await call(base, "/api/v1/state", { token: asUser(VIEWER) })).json?.value as Record<string, any>).messages).toEqual(store.json(STATE_FILES.messages));
+  });
+
+  it("before the bridge's first pass the files come from the bucket (a restarted VM)", async () => {
+    const other = new MemStore();
+    await new CloudBridge(db, { store: other, approvers: [OWNER], now: () => new Date("2026-10-11T02:00:00Z"), log: () => {} }).runOnce();
+    for (const [n, o] of other.objects) store.objects.set(n, o);
+    const v = (await call(base, "/api/v1/state")).json?.value as Record<string, any>;
+    expect(v.summary).toEqual(other.json(STATE_FILES.summary));
+    expect(v.files.summary.updated).toBe(String((other.json(STATE_FILES.summary) as { generated_at: string }).generated_at));
+  });
+
+  it("requests: Code.gs's check, the proved address as actor, via web, in the bucket; the loop is woken; the bridge answers it", async () => {
+    const { inbound } = await seedIds(db);
+    const refused = await call(base, "/api/v1/requests", { body: { req: { kind: "MESSAGE_STATE", message_id: inbound, state: "nope" } } });
+    expect([refused.status, refused.json?.error?.message]).toEqual([400, "처리 상태를 고르세요"]);
+    // the screen's actor field is ignored: the token says who
+    const sent = await call(base, "/api/v1/requests", { token: asUser(STAFF), body: { req: { kind: "MESSAGE_STATE", message_id: inbound, state: "doing", actor: OWNER } } });
+    expect(sent.status).toBe(200);
+    const id = sent.json?.value as string;
+    expect(id).toMatch(/^[0-9a-f]{32}$/);
+    expect(store.json(`requests/${id}.json`)).toMatchObject({ schema_version: 1, id, kind: "MESSAGE_STATE", actor: STAFF, via: "web", gs_version: "web-0.12.7" });
+    expect(wakes).toBe(1);
+    expect((await call(base, "/api/v1/result", { body: { id } })).json?.value).toBeNull();
+    const report = await bridge.runOnce();
+    expect([report.ok, report.rejected]).toEqual([1, 0]);
+    expect((await call(base, "/api/v1/result", { body: { id } })).json?.value).toMatchObject({ id, ok: true });
+    // staff may not approve or reject a send - refused before anything is written; viewers send nothing
+    const writes = store.writes.length;
+    const approve = await call(base, "/api/v1/requests", { token: asUser(STAFF), body: { req: { kind: "DISPATCH_REJECT", dispatch_id: "D1" } } });
+    expect([approve.status, approve.json?.error?.message]).toEqual([403, WEB_APPROVAL_REFUSED]);
+    const viewer = await call(base, "/api/v1/requests", { token: asUser(VIEWER), body: { req: { kind: "MESSAGE_STATE", message_id: inbound, state: "done" } } });
+    expect([viewer.status, viewer.json?.error?.message]).toEqual([403, WEB_VIEWER_REFUSED]);
+    expect(store.writes.length).toBe(writes);
+    // the approver rejects it; and an account turned off after writing is refused by the bridge
+    const rej = await call(base, "/api/v1/requests", { body: { req: { kind: "DISPATCH_REJECT", dispatch_id: "D1", note: "test" } } });
+    const late = await call(base, "/api/v1/requests", { token: asUser(STAFF), body: { req: { kind: "CUSTOMER_NOTE", customer_id: "C1", note: "hi" } } });
+    await new WebUserRepository(db).off(STAFF, "2026-10-25T01:00:00Z", [OWNER]);
+    await bridge.runOnce();
+    expect(store.json(`requests/${rej.json?.value}.done.json`)).toMatchObject({ ok: true });
+    expect(store.json(`requests/${late.json?.value}.done.json`)).toMatchObject({ ok: false, error: "사용 중지된 계정입니다" });
+  });
+
+  it("result · test · thumbs · thumb-pack read what Code.gs reads, with its checks", async () => {
+    await store.putJson("state/tests/abcdefgh1234.json", { schema_version: 1, id: "abcdefgh1234", inquiry: { text_redacted: "x" } });
+    await store.putJson(`state/thumbs/${JOB}.json`, { job: JOB, cars: [] });
+    await store.putJson(`thumbs/${JOB}/NA123456/1.json`, { photos: [] });
+    expect((await call(base, "/api/v1/test", { body: { id: "abcdefgh1234" } })).json?.value).toMatchObject({ id: "abcdefgh1234" });
+    expect((await call(base, "/api/v1/thumbs", { body: { job: JOB } })).json?.value).toEqual({ job: JOB, cars: [] });
+    expect((await call(base, "/api/v1/thumb-pack", { body: { job: JOB, vis: "NA123456", k: 1 } })).json?.value).toBe('{"photos":[]}');
+    expect((await call(base, "/api/v1/thumb-pack", { body: { job: JOB, vis: "NA123456", k: 2 } })).json?.value).toBeNull();
+    const bad: Array<[string, unknown, string]> = [
+      ["result", { id: "../x" }, "요청 번호 오류"], ["test", { id: "short" }, "요청 번호 오류"], ["thumbs", { job: "A".repeat(32) }, "썸네일 작업 번호 오류"],
+      ["thumb-pack", { job: JOB, vis: "NAI23456", k: 1 }, "VIS 오류"], ["thumb-pack", { job: JOB, vis: "NA123456", k: 49 }, "묶음 번호 오류"], ["thumb-pack", { job: JOB, vis: "NA123456", k: "1" }, "묶음 번호 오류"],
+    ];
+    for (const [route, body, message] of bad) expect([route, (await call(base, `/api/v1/${route}`, { body })).json?.error?.message]).toEqual([route, message]);
+  });
+});
+
+async function seedIds(db: Db): Promise<{ inbound: string }> {
+  const r = await db.query<{ message_id: string }>("SELECT message_id FROM crm_messages WHERE external_id = 'wamid.T1'");
+  return { inbound: r.rows[0]!.message_id };
+}
+
+describe("the loop's wake (SyncWake)", () => {
+  it("ends a wait early when woken, also for a wake that came during the pass, never under the minimum", async () => {
+    const w = new SyncWake();
+    const stop = new AbortController();
+    let t = Date.now();
+    setTimeout(() => w.wake(), 30);
+    await w.wait(5000, stop.signal, 0);
+    expect(Date.now() - t).toBeLessThan(1000);
+    w.wake();
+    t = Date.now();
+    await w.wait(5000, stop.signal, 50);
+    expect(Date.now() - t).toBeGreaterThanOrEqual(45);
+    expect(Date.now() - t).toBeLessThan(1000);
+    t = Date.now();
+    setTimeout(() => stop.abort(), 20);
+    await w.wait(5000, stop.signal);
+    expect(Date.now() - t).toBeLessThan(1000);
+  });
+});
+
+describe("crm web-users (the dedicated screen's accounts)", () => {
+  let dir: string;
+  const out: string[] = [];
+  let log: typeof console.log;
+  let err: typeof console.error;
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "crm-web-users-"));
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  beforeEach(() => {
+    out.length = 0;
+    log = console.log;
+    err = console.error;
+    console.log = (...a: unknown[]) => void out.push(a.join(" "));
+    console.error = (...a: unknown[]) => void out.push(a.join(" "));
+  });
+  afterEach(() => {
+    console.log = log;
+    console.error = err;
+  });
+
+  it("adds, changes, lists and turns off accounts; install approvers are listed without a row", async () => {
+    const env = { CRM_CLOUD_APPROVERS: OWNER } as NodeJS.ProcessEnv;
+    const db = join(dir, "db");
+    expect(await main(["web-users", "add", " Staff@Example.com ", "staff", "--pglite", db], env)).toBe(0);
+    expect(await main(["web-users", "add", STAFF, "viewer", "--pglite", db], env)).toBe(0);
+    expect(await main(["web-users", "add", "bad", "staff", "--pglite", db], env)).toBe(2);
+    expect(await main(["web-users", "add", STAFF, "admin", "--pglite", db], env)).toBe(2);
+    expect(await main(["web-users", "off", "nobody@example.com", "--pglite", db], env)).toBe(1);
+    expect(await main(["web-users", "off", OWNER, "--pglite", db], env)).toBe(0);
+    out.length = 0;
+    expect(await main(["web-users", "list", "--pglite", db], env)).toBe(0);
+    const text = out.join("\n");
+    expect(text).toMatch(/전용 주소 계정 2개/);
+    expect(text).toMatch(/staff@example\.com {2}보기 전용\(viewer\) {2}켜짐/);
+    expect(text).toMatch(/owner@example\.com {2}승인자\(approver\) {2}꺼짐 {2}\S+ · 설치 승인자/);
+  });
+});
+
+/* ── the web build ── */
+describe("the dedicated screen's files (cloud/web/build_web.mjs)", () => {
+  it("splits Index.html into markup, style and script with a CSP and no inline code", async () => {
+    const { buildWeb, WEB_CSP } = (await import(pathToFileURL(join(ROOT, "cloud/web/build_web.mjs")).href)) as { buildWeb: (o: Record<string, unknown>) => Promise<{ out: string; files: string[] }>; WEB_CSP: string };
+    const out = mkdtempSync(join(tmpdir(), "crm-web-build-"));
+    try {
+      const r = await buildWeb({ out, authJs: "/* g9-fake-google */ window.G9_WEB_AUTH = null;" });
+      expect(r.files.length).toBe(6);
+      const index = readFileSync(join(out, "index.html"), "utf8");
+      expect(index).toContain(`content="${WEB_CSP}"`);
+      expect(WEB_CSP).toMatch(/script-src 'self' https:\/\/apis\.google\.com;/);
+      expect(WEB_CSP).not.toMatch(/unsafe-inline|unsafe-eval/);
+      expect(index).not.toMatch(/<script>|<style>|\son[a-z]+=|\sstyle=/);
+      // the auth module before the page's script, both from this origin
+      expect(index.indexOf('src="/assets/auth-')).toBeLessThan(index.indexOf('src="/assets/app-'));
+      const app = readdirSync(join(out, "assets")).find((f) => /^app-.*\.js$/.test(f))!;
+      expect(readFileSync(join(out, "assets", app), "utf8")).toContain("var WEB = !(window.google && window.google.script && window.google.script.run);");
+      expect(readFileSync(join(out, "robots.txt"), "utf8")).toContain("Disallow: /");
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+});
+
+/* ── Index.html at the dedicated address (Chromium, fake Google sign-in) ── */
+type PwModule = { chromium: { launch(o: Record<string, unknown>): Promise<any> } };
+async function loadPlaywright(): Promise<{ pw: PwModule; executablePath?: string } | null> {
+  const candidates = [process.env.CRM_TEST_PLAYWRIGHT, "playwright-core", "/opt/node-tools/node_modules/playwright-core/index.mjs"].filter((x): x is string => !!x);
+  let pw: PwModule | null = null;
+  for (const c of candidates) {
+    try {
+      pw = (await import(c.startsWith("/") ? pathToFileURL(c).href : c)) as PwModule;
+      break;
+    } catch {
+      /* try the next one */
+    }
+  }
+  if (!pw) return null;
+  const explicit = process.env.G9_CHROMIUM_PATH ?? process.env.CRM_TEST_CHROMIUM;
+  if (explicit && existsSync(explicit)) return { pw, executablePath: explicit };
+  const root = process.env.PLAYWRIGHT_BROWSERS_PATH ?? "/opt/pw-browsers";
+  const found = existsSync(root)
+    ? readdirSync(root).filter((d) => /^chromium-\d+$/.test(d)).map((d) => `${root}/${d}/chrome-linux/chrome`).find((p) => existsSync(p))
+    : undefined;
+  if (found) return { pw, executablePath: found };
+  try {
+    const b = await pw.chromium.launch({ headless: true });
+    await b.close();
+    return { pw };
+  } catch {
+    return null;
+  }
+}
+const PW = await loadPlaywright();
+const SHM_ROOMY = (() => {
+  try {
+    const s = statfsSync("/dev/shm");
+    return s.bavail * s.bsize >= 1024 ** 3;
+  } catch {
+    return false;
+  }
+})();
+const LAUNCH = { headless: true, ...(SHM_ROOMY ? { ignoreDefaultArgs: ["--disable-dev-shm-usage"] } : {}), ...(PW?.executablePath ? { executablePath: PW.executablePath } : {}) };
+
+/** The fake sign-in the test build carries instead of Firebase (marker g9-fake-google: deploy_hosting.mjs refuses it). */
+const FAKE_AUTH = `/* g9-fake-google */
+(function () {
+  var f = window.__fake || {};
+  try { if (sessionStorage.getItem('fakeOut')) f.signedIn = false; } catch (e) {}
+  window.G9_WEB_AUTH = {
+    ready: function () { return Promise.resolve(f.signedIn ? f.email : null); },
+    signIn: function () { f.signedIn = true; try { sessionStorage.removeItem('fakeOut'); } catch (e) {} return Promise.resolve(); },
+    signOut: function () { f.signedIn = false; try { sessionStorage.setItem('fakeOut', '1'); } catch (e) {} return Promise.resolve(); },
+    token: function () { return Promise.resolve(f.signedIn ? f.token : null); },
+    email: function () { return f.signedIn ? f.email : null; }
+  };
+})();`;
+
+describe.skipIf(!PW)("Index.html at the dedicated address (Chromium — fake Google sign-in → web API → bridge)", () => {
+  let browser: any;
+  let db: Db;
+  let site: Server;
+  let base: string;
+  let dist: string;
+  let store: MemStore;
+  let bridge: CloudBridge;
+  const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".webmanifest": "application/manifest+json", ".txt": "text/plain" };
+
+  beforeAll(async () => {
+    browser = await PW!.pw.chromium.launch(LAUNCH);
+    db = await openTestDb();
+    dist = mkdtempSync(join(tmpdir(), "crm-web-site-"));
+    const { buildWeb } = (await import(pathToFileURL(join(ROOT, "cloud/web/build_web.mjs")).href)) as { buildWeb: (o: Record<string, unknown>) => Promise<unknown> };
+    await buildWeb({ out: dist, authJs: FAKE_AUTH });
+  });
+  afterAll(async () => {
+    await browser?.close();
+    await db?.close();
+    rmSync(dist, { recursive: true, force: true });
+  });
+  beforeEach(async () => {
+    await resetTestDb(db);
+    await seedCloud(db);
+    await new WebUserRepository(db).add(STAFF, "staff", "2026-10-25T00:00:00Z");
+    store = new MemStore();
+    const mirror = new StateMirror(store);
+    bridge = new CloudBridge(db, { store, approvers: [OWNER], mirror, now: () => new Date("2026-10-11T02:00:00Z"), log: () => {} });
+    await bridge.runOnce();
+    const verifier = new FirebaseTokenVerifier(PROJECT, new JwksCache({ fetch: fakeJwks().fetch }), () => NOW_S);
+    // a request wakes the loop: here one pass right away
+    const api = createWebApi({ verifier, db, approvers: [OWNER], store, mirror, wake: () => void bridge.runOnce(), kitVersion: "0.12.7", bucket: "g9-crm-data-test", log: () => {} });
+    site = createServer((req, res) => {
+      const url = req.url ?? "/";
+      if (url.startsWith("/api/")) return api(req, res);
+      const path = url === "/" ? "/index.html" : url.split("?")[0]!;
+      const file = join(dist, path);
+      if (!file.startsWith(dist) || !existsSync(file)) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "Content-Type": MIME[extname(file)] ?? "application/octet-stream" });
+      res.end(readFileSync(file));
+    });
+    await new Promise<void>((r) => site.listen(0, "127.0.0.1", () => r()));
+    base = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
+  });
+  afterEach(async () => {
+    await new Promise<void>((r) => site.close(() => r()));
+  });
+
+  async function open(email: string, signedIn = false) {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    const problems: string[] = [];
+    page.on("console", (m: any) => {
+      if (m.type() === "error" || /Content Security Policy/i.test(m.text())) problems.push(m.text());
+    });
+    page.on("pageerror", (e: Error) => problems.push(e.message));
+    await page.addInitScript((f: Record<string, unknown>) => {
+      const w = window as unknown as Record<string, unknown>;
+      w.__fake = f;
+      w.G9_POLL_MS = 150;
+      w.G9_REFRESH_MS = 60_000;
+    }, { email, token: token(claims({ email, sub: `uid-${email}` })), signedIn });
+    await page.goto(base);
+    return { page, problems };
+  }
+
+  it("signs in with Google, loads the CRM from the VM, and an approver's [반려] goes through the bridge", async () => {
+    const { page, problems } = await open(OWNER);
+    await page.waitForSelector("#login:not([hidden]) #loginBtn");
+    // nothing of the CRM before sign-in
+    expect(await page.locator("#tab-approvals").innerText()).not.toContain("Aziz");
+    await page.click("#loginBtn");
+    await page.waitForSelector("#rolePill");
+    expect(await page.locator("#rolePill").innerText()).toBe("승인자");
+    expect(await page.locator("#login").isHidden()).toBe(true);
+    await page.click('nav button[data-tab="approvals"]');
+    const card = page.locator('article[data-dispatch="D1"]');
+    await card.waitFor();
+    expect(await card.locator('[data-act="approve"]').isVisible()).toBe(true);
+    await card.locator('[data-act="reject"]').click();
+    await page.waitForFunction(() => /반려했습니다/.test(document.getElementById("toast")?.textContent ?? ""), null, { timeout: 15_000 });
+    const done = [...store.objects.keys()].filter((n) => n.endsWith(".done.json"));
+    expect(done.length).toBe(1);
+    expect(store.json(done[0]!.replace(".done.json", ".json"))).toMatchObject({ kind: "DISPATCH_REJECT", actor: OWNER, via: "web" });
+    await page.click('nav button[data-tab="summary"]');
+    expect(await page.locator("#tab-summary").innerText()).toMatch(/접속\s+전용 주소 127\.0\.0\.1:\d+ — Google 로그인 · 승인자/);
+    expect(problems).toEqual([]);
+    await page.close();
+  });
+
+  it("staff see no [승인] · [반려]; an unregistered account gets the 403 text and no data; sign-out returns to the sign-in page", async () => {
+    const s = await open(STAFF, true);
+    await s.page.waitForSelector("#rolePill");
+    expect(await s.page.locator("#rolePill").innerText()).toBe("직원");
+    expect(await s.page.locator("#roleNote").innerText()).toContain("발송 승인 · 반려는 승인자만");
+    await s.page.click('nav button[data-tab="approvals"]');
+    const card = s.page.locator('article[data-dispatch="D1"]');
+    await card.waitFor();
+    expect(await card.locator('[data-act="approve"]').isVisible()).toBe(false);
+    expect(await card.locator('[data-act="reject"]').isVisible()).toBe(false);
+    await s.page.click("#logout");
+    await s.page.waitForSelector("#login:not([hidden]) #loginBtn");
+    expect(s.problems).toEqual([]);
+    await s.page.close();
+
+    const n = await open("nobody@example.com", true);
+    await n.page.waitForSelector("#login:not([hidden]) #loginMsg");
+    await n.page.waitForFunction(() => /등록되지 않은 Google 계정입니다/.test(document.getElementById("loginMsg")?.textContent ?? ""));
+    expect(await n.page.locator("#loginOut").isVisible()).toBe(true);
+    expect(await n.page.locator("body").innerText()).not.toContain("Aziz");
+    await n.page.close();
+  });
+});

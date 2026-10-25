@@ -467,7 +467,9 @@ function Show-Next([int]$Warn, [string]$Ver) {
     # 0.12.3 did (the photo info step of [사진 페이지 요청]), 0.12.4 did (thumbnails · picks, customer page fields) and
     # 0.12.5 did (AAA 추적 on the inquiries and the customer card, older-round picks) and 0.12.6 did (13 stages, message
     # stages, the chat's inquiry strip, 임의 검색 history, search photos)
-    if (Test-KitAtLeast $Ver '0.12.6') { Write-Note '   Apps Script 화면은 crm-0.12.6 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포' }
+    # 0.12.7 did (the same page at the dedicated address https://g9-crm.web.app - Google sign-in)
+    if (Test-KitAtLeast $Ver '0.12.7') { Write-Note '   Apps Script 화면은 crm-0.12.7 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포' }
+    elseif (Test-KitAtLeast $Ver '0.12.6') { Write-Note '   Apps Script 화면은 crm-0.12.6 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포' }
     elseif (Test-KitAtLeast $Ver '0.12.5') { Write-Note '   Apps Script 화면은 crm-0.12.5 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포' }
     elseif (Test-KitAtLeast $Ver '0.12.4') { Write-Note '   Apps Script 화면은 crm-0.12.4 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포' }
     elseif (Test-KitAtLeast $Ver '0.12.3') { Write-Note '   Apps Script 화면은 crm-0.12.3 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포' }

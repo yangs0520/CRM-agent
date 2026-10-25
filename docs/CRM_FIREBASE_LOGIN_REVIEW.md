@@ -8,7 +8,7 @@
 | 근거 | CRM: `cloud/apps_script/{Code.gs, Index.html}` · `cloud/bootstrap.sh`(중계 `g9-crm-wa-relay` · 방화벽) · `packages/agent/src/cloud/bridge.ts`(`checkRequest`) · `packages/agent/src/cli.ts`(`cloud-sync`). ERP: `docs/review/전용URL-접속-검토.md` §8(G안) · `deploy/gcp/README.md` 6-4 · `deploy/gcp/web_firebase.sh` · `apps/ledger-api/src/auth.rs`. STUDIO: `web/admin/src/components/App.tsx` · `web/functions/src/{core,members}.ts` · `web/shared/src/model.ts` |
 | 등급 | 내부 매입 검토용 — 외부 공유 금지 |
 | 데이터 | 실제 고객 · 메시지 · 계정 목록 · 버킷 내용 · 배포 주소는 보지 않음. 이 문서의 주소 · 계정은 ERP 문서에 이미 적힌 것과 예시뿐 |
-| 상태 | **검토만 — 만든 것 없음.** 권장 G안(ERP 와 같은 구성). 키트 번호는 결정 뒤(기본 0.12.6 — 0.13.0 계약서 PDF · 0.14.0 사진 앨범은 그대로) |
+| 상태 | **구현됨 — 키트 0.12.7(2026-10-25, PRD §3 D33).** Q159~Q164 는 권장 기본값으로 결정. 이 문서와 다른 점: 웹 API 포트 8794(8792 는 `wa-connect`) · 중계의 출발 태그 `g9-crm-web-run`(`g9-crm-web` 은 웹훅 도메인 방식의 VM 대상 태그) · 설치 승인자는 계정 표에 넣지 않고 `APPROVERS` 로. 운영 안내는 `cloud/README.md` 23장. (이 아래는 검토 당시 그대로) |
 
 ---
 
