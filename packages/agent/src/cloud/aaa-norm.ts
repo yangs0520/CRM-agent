@@ -15,10 +15,16 @@
  *
  * Only names matching the AAA file patterns directly under norm/ are opened; collector files (plate numbers, full
  * VINs) never are. The world is cached by date and object generations and rebuilt when AAA uploads new files.
+ *
+ * Kit 0.12.8 (owner ① "AAA 날짜 미입력시 > 경매 진행 중 또는 경매 진행 예정(출품 확정 분) 전체"): a search without a date
+ * (openLive) reads every dashboard day from today (KST) to today + the 출품 창 horizon - not only the newest day, which
+ * missed today's and tomorrow's rounds (LIVE_LISTINGS_REVIEW C6) - merged into one world (trial/aaa-parse.ts
+ * mergeAaaDays) that is judged at now; past days are not read. A chosen day stays that day as it was (open).
  */
 import { gunzipSync } from "node:zlib";
 import type { AgentConfig, Customer, Inquiry, ProcessTrace, SearchResponse } from "@crm/contracts";
-import { AAA_FILE_PATTERNS, buildAaaDay, type VectorFileSource } from "../trial/aaa-parse.js";
+import { kstDate } from "../listing.js";
+import { AAA_FILE_PATTERNS, buildAaaDay, mergeAaaDays, type AaaDay, type VectorFileSource } from "../trial/aaa-parse.js";
 import { a0Excluded, searchHitRows, type A0Excluded, type SearchHitRow } from "../trial/hits.js";
 import { buildTrialWorld, type TrialWorld } from "../trial/world-core.js";
 import { target, type TargetingContext, type TargetingDeps, type TargetingResult } from "../v6/targeting.js";
@@ -29,8 +35,10 @@ export const AAA_NORM_PREFIX = "norm/";
 export const AAA_MAX_OBJECT_BYTES = 128 * 1024 * 1024;
 /** Decompressed size limit of one jsonl.gz file. */
 const MAX_GUNZIP_BYTES = 1024 * 1024 * 1024;
-/** Worlds kept in memory (the newest day and one other date a test asked for). */
-const KEEP_WORLDS = 2;
+/** Worlds kept in memory (the live scope, and the newest day or other dates a test asked for). */
+const KEEP_WORLDS = 3;
+/** Parsed days kept for the live scope's merge (today + 30 days at most, and a chosen one). */
+const KEEP_DAYS = 40;
 
 /** A problem with the AAA data the screen shows as it is (Korean, no object contents). */
 export class AaaDataError extends Error {
@@ -38,13 +46,24 @@ export class AaaDataError extends Error {
 }
 
 export interface AaaWorld {
-  date: string;
+  /** The day searched; null for the live scope (kit 0.12.8 - every day from today, `days`). */
+  date: string | null;
+  /** The days in the world, oldest first (one for a chosen day). */
+  days: string[];
+  /** The live scope in words ("진행 중 · 예정 전체 (10-25 ~ 10-31)"); null for a chosen day. */
+  scope: string | null;
   /** Dates with a dashboard in norm/, oldest first. */
   dates: string[];
   /** date + object generations: a new key means AAA uploaded new files. */
   key: string;
   world: TrialWorld;
 }
+
+/** The live scope by the days it holds: "진행 중 · 예정 전체 (10-25 ~ 10-31)" (MM-DD, KST). */
+export const liveScopeText = (days: readonly string[]): string => {
+  const [a, b] = [days[0]!.slice(5), days.at(-1)!.slice(5)];
+  return `진행 중 · 예정 전체 (${a === b ? a : `${a} ~ ${b}`})`;
+};
 
 export interface AaaNormOptions {
   store: ReadOnlyStore;
@@ -84,6 +103,9 @@ export class AaaNormBackend {
   private readonly dayFiles = new Map<string, { at: number; files: DayObjects }>();
   private readonly worlds = new Map<string, AaaWorld>();
   private building = new Map<string, Promise<AaaWorld>>();
+  /** Parsed days by their key (date + generations), for the live scope's merge. */
+  private readonly days = new Map<string, AaaDay>();
+  private reading = new Map<string, Promise<AaaDay>>();
   /** Worlds built by this process (tests check the cache with it). */
   builds = 0;
 
@@ -149,18 +171,92 @@ export class AaaNormBackend {
     const dashboard = days.get(pick);
     if (!dashboard) throw new AaaDataError(`${pick} 의 AAA 데이터(norm/dashboard_${pick}.json)가 없습니다 — 있는 날짜: ${dates.slice(-7).join(", ")}`);
     const files = await this.files(pick, dashboard, force);
-    const key = [pick, dashboard.generation, ...[...files.lotNorms, ...files.nodesFiles].map((f) => `${base(f.obj.name)}@${f.obj.generation}`).sort()].join("|");
+    const key = this.dayKey(pick, files);
+    return this.world(key, dates, async () => ({ date: pick, days: [pick], scope: null, world: this.trialWorld(await this.readDay(pick, key, files), dates) }));
+  }
+
+  /**
+   * The live scope (kit 0.12.8 - owner ①): every dashboard day from today (KST, of `now`) to today + `horizonDays`, merged
+   * into one world - the lots in auction today and every confirmed listing to come; days before today are not read. Built
+   * once per set of days and object generations, and per today (which copy of a lot is kept depends on it).
+   */
+  async openLive(now: Date, horizonDays: number, opts: { fresh?: boolean } = {}): Promise<AaaWorld> {
+    const force = !!opts.fresh;
+    const days = await this.dashboards(force);
+    const dates = [...days.keys()].sort();
+    if (!dates.length) throw new AaaDataError(`AAA 버킷 gs://${this.bucket}/norm/ 에 dashboard_<날짜>.json 이 없습니다`);
+    const today = kstDate(now.getTime());
+    const last = kstDate(Date.parse(`${today}T00:00:00+09:00`) + Math.max(0, horizonDays) * 86_400_000);
+    const pick = dates.filter((d) => d >= today && d <= last);
+    if (!pick.length) throw new AaaDataError(`AAA norm/ 에 오늘(${today}) 이후 날짜가 없습니다 — 경매 진행 중 · 예정 출품을 찾지 못함 · 있는 날짜: ${dates.slice(-7).join(", ")} (날짜를 고르면 그날 그대로 검색)`);
+    const parts: Array<{ date: string; key: string; files: DayObjects }> = [];
+    for (const d of pick) {
+      const files = await this.files(d, days.get(d)!, force);
+      parts.push({ date: d, key: this.dayKey(d, files), files });
+    }
+    const key = ["live", today, ...parts.map((p) => p.key)].join("||");
+    return this.world(key, dates, async () => {
+      const read: AaaDay[] = [];
+      for (const p of parts) read.push(await this.readDay(p.date, p.key, p.files));
+      return { date: null, days: pick, scope: liveScopeText(pick), world: this.trialWorld(mergeAaaDays(read, today), dates, `live-${pick[0]}_${pick.at(-1)}`) };
+    });
+  }
+
+  /** The key of a day's files: date + object generations (a new key means AAA uploaded new files). */
+  private dayKey(date: string, files: DayObjects): string {
+    return [date, files.dashboard.generation, ...[...files.lotNorms, ...files.nodesFiles].map((f) => `${base(f.obj.name)}@${f.obj.generation}`).sort()].join("|");
+  }
+
+  /** A world by its key: cached (the newest KEEP_WORLDS), built once while other callers wait for it. */
+  private async world(key: string, dates: string[], make: () => Promise<Omit<AaaWorld, "dates" | "key">>): Promise<AaaWorld> {
     const cached = this.worlds.get(key);
     if (cached) return { ...cached, dates };
     let pending = this.building.get(key);
     if (!pending) {
-      pending = this.build(pick, dates, key, files).finally(() => this.building.delete(key));
+      pending = make()
+        .then((w): AaaWorld => {
+          this.builds += 1;
+          const built: AaaWorld = { ...w, dates, key };
+          this.worlds.set(key, built);
+          while (this.worlds.size > KEEP_WORLDS) this.worlds.delete(this.worlds.keys().next().value!);
+          return built;
+        })
+        .finally(() => this.building.delete(key));
       this.building.set(key, pending);
     }
     return { ...(await pending), dates };
   }
 
-  private async build(date: string, dates: string[], key: string, files: DayObjects): Promise<AaaWorld> {
+  /** The trial world of a (merged) day; `tag` names its release instead of the day. */
+  private trialWorld(day: AaaDay, dates: string[], tag?: string): TrialWorld {
+    try {
+      return buildTrialWorld(day, { dir: `gs://${this.bucket}/norm/`, dates, ignored: [], ...(tag ? { tag } : {}) });
+    } catch (err) {
+      if (err instanceof AaaDataError) throw err;
+      throw new AaaDataError(`AAA ${tag ?? day.date} 정규화 파일을 읽지 못했습니다 (${(err as Error).name || "Error"}) — AAA 인코더 출력 형식을 확인하세요`);
+    }
+  }
+
+  /** One day's files parsed (trial/aaa-parse.ts buildAaaDay), once per key while kept; a date read again replaces its older copy. */
+  private async readDay(date: string, key: string, files: DayObjects): Promise<AaaDay> {
+    const known = this.days.get(key);
+    if (known) return known;
+    let pending = this.reading.get(key);
+    if (!pending) {
+      pending = this.parseDay(date, files)
+        .then((day) => {
+          for (const k of [...this.days.keys()]) if (k.startsWith(`${date}|`)) this.days.delete(k);
+          this.days.set(key, day);
+          while (this.days.size > KEEP_DAYS) this.days.delete(this.days.keys().next().value!);
+          return day;
+        })
+        .finally(() => this.reading.delete(key));
+      this.reading.set(key, pending);
+    }
+    return pending;
+  }
+
+  private async parseDay(date: string, files: DayObjects): Promise<AaaDay> {
     const max = this.opts.maxObjectBytes ?? AAA_MAX_OBJECT_BYTES;
     for (const o of [files.dashboard, ...files.lotNorms.map((f) => f.obj), ...files.nodesFiles.map((f) => f.obj)]) {
       if (o.size > max) throw new AaaDataError(`${base(o.name)} 이 너무 큽니다 (${Math.round(o.size / 1048576)} MB) — 읽지 않음`);
@@ -200,19 +296,12 @@ export class AaaNormBackend {
       },
     });
     const dashboard = { name: base(files.dashboard.name)!, text: new TextDecoder().decode(await read(files.dashboard)) };
-    let world: TrialWorld;
     try {
-      const day = await buildAaaDay({ date, dashboard, lotNorms: files.lotNorms.map(source), nodesFiles: files.nodesFiles.map(source) });
-      world = buildTrialWorld(day, { dir: `gs://${this.bucket}/norm/`, dates, ignored: [] });
+      return await buildAaaDay({ date, dashboard, lotNorms: files.lotNorms.map(source), nodesFiles: files.nodesFiles.map(source) });
     } catch (err) {
       if (err instanceof AaaDataError) throw err;
       throw new AaaDataError(`${dashboard.name} 을 읽지 못했습니다 (${(err as Error).name || "Error"}) — AAA 인코더 출력 형식을 확인하세요`);
     }
-    this.builds += 1;
-    const built: AaaWorld = { date, dates, key, world };
-    this.worlds.set(key, built);
-    while (this.worlds.size > KEEP_WORLDS) this.worlds.delete(this.worlds.keys().next().value!);
-    return built;
   }
 }
 

@@ -21,7 +21,7 @@
   --rail: #f5f6f6; --rail-text: #5f6b78; --rail-active: #174f9e; --rail-highlight: #e8eef8;
   --outgoing: #edf3fc; --phone: #eef1f5; --overlay: rgba(14, 23, 35, .38); --shadow: 0 12px 40px rgba(18, 28, 45, .16);
   --c-inq: #1d5bb8; --c-file: #0e7066; --c-doc: #6a3fb5; --c-fund: #8a5b0c; --c-other: #4a5864;
-  --g-sales: #1d5bb8; --g-contract: #6a3fb5; --g-payment: #8a5b0c; --g-shipping: #2f6b56;
+  --g-inquiry: #1d5bb8; --g-contract: #6a3fb5; --g-logistics: #2f6b56;
   --stage-done: #7398c9; --stage-now: #1d5bb8;
   --radius: 12px; --topbar-h: 64px; --rail-w: 84px; --foot-h: 28px; --tab-h: 62px;
   /* aliases the 문의·검색 · 메시지 로그 parts were written with */
@@ -39,7 +39,7 @@
     --rail: #101822; --rail-text: #a7b4c3; --rail-active: #ffffff; --rail-highlight: #25354a;
     --outgoing: #233956; --phone: #28313e; --overlay: rgba(0, 0, 0, .58); --shadow: 0 12px 40px rgba(0, 0, 0, .5);
     --c-inq: #8fb6f2; --c-file: #63c9bb; --c-doc: #bea0f2; --c-fund: #e2bb72; --c-other: #a7b4c3;
-    --g-sales: #8fb6f2; --g-contract: #bea0f2; --g-payment: #e2bb72; --g-shipping: #9fd0bc;
+    --g-inquiry: #8fb6f2; --g-contract: #bea0f2; --g-logistics: #9fd0bc;
     --stage-done: #4d6f9e; --stage-now: #79a8ee;
   }
 }
@@ -53,7 +53,7 @@
   --rail: #101822; --rail-text: #a7b4c3; --rail-active: #ffffff; --rail-highlight: #25354a;
   --outgoing: #233956; --phone: #28313e; --overlay: rgba(0, 0, 0, .58); --shadow: 0 12px 40px rgba(0, 0, 0, .5);
   --c-inq: #8fb6f2; --c-file: #63c9bb; --c-doc: #bea0f2; --c-fund: #e2bb72; --c-other: #a7b4c3;
-  --g-sales: #8fb6f2; --g-contract: #bea0f2; --g-payment: #e2bb72; --g-shipping: #9fd0bc;
+  --g-inquiry: #8fb6f2; --g-contract: #bea0f2; --g-logistics: #9fd0bc;
   --stage-done: #4d6f9e; --stage-now: #79a8ee;
 }
 * { box-sizing: border-box; }
@@ -135,6 +135,9 @@ button.small, button.btn.small { min-height: 34px; padding: 4px 10px; font-size:
 .st { display: inline-block; font-size: 11.5px; border-radius: 6px; padding: 0 7px; line-height: 19px; font-weight: 600; }
 .st.open { background: var(--danger-soft); color: var(--danger); } .st.doing { background: var(--amber-soft); color: var(--amber); } .st.done { background: var(--success-soft); color: var(--success); }
 .st.hold { background: var(--amber-soft); color: var(--amber); } .st.cancelled { background: var(--surface-hover); color: var(--muted); }
+/* a deal's class (kit 0.12.8 — 진행 · 보류 · 완료 · 취소): its own colours, 진행 is no alarm like a message's 미처리 */
+.st.ds-open { background: var(--accent-soft); color: var(--accent-ink); } .st.ds-hold { background: var(--amber-soft); color: var(--amber); }
+.st.ds-done { background: var(--success-soft); color: var(--success); } .st.ds-cancelled { background: var(--surface-hover); color: var(--muted); }
 .pill { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; border-radius: 12px; padding: 1px 9px; border: 1px solid var(--line-strong); color: var(--muted); white-space: nowrap; }
 .pill.ok { color: var(--success); border-color: transparent; background: var(--success-soft); }
 .pill.warn { color: var(--amber); border-color: transparent; background: var(--amber-soft); }
@@ -230,6 +233,10 @@ button.small, button.btn.small { min-height: 34px; padding: 4px 10px; font-size:
 .inq-strip .steps span.done { color: var(--text); }
 .inq-strip .steps span.now { color: var(--text); border-color: var(--amber); background: var(--amber-soft); font-weight: 600; }
 .inq-strip .row { margin-top: 6px; }
+/* kit 0.12.8 ②: 탐색번호 · 탐색 대상 (the chat strip, 문의·검색 rows, the 새 거래 dialog) */
+.inq-no { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--ink); }
+.inq-target { color: var(--muted); }
+.deal-preview { margin: -4px 0 12px; padding: 6px 10px; border-radius: 8px; background: var(--amber-soft); border: 1px solid var(--amber-line); font-size: 12.5px; }
 .erp-facts { margin: 4px 0 0; padding: 0; list-style: none; font-size: 12px; color: var(--muted); }
 .erp-facts li span.n { display: inline-block; min-width: 1.6em; color: var(--text); }
 .assist { margin: -2px 0 14px; max-width: 76%; padding: 12px 14px; background: var(--surface); border: 1px solid var(--line-strong); border-left: 3px solid var(--accent); border-radius: 10px; }
@@ -289,17 +296,23 @@ dl.kv dd { margin: 0; text-align: right; }
 .tl-text { color: var(--muted); font-size: 13px; white-space: pre-wrap; margin-top: 4px; }
 
 /* ── 거래 진행 ── */
-.groups { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin: 0 0 18px; }
-.groups button { text-align: left; padding: 16px 18px; border-left: 1px solid var(--line); border-radius: 0; }
-.groups button:first-child { border-left: 0; }
-.groups button:hover { background: var(--surface-hover); }
-.groups button[aria-pressed="true"] { background: var(--accent-soft); }
+/* the three groups (kit 0.12.8): each box holds its group button and the chips of its stages that have deals of the class shown */
+.groups { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin: 0 0 18px; }
+.groups > div { min-width: 0; padding: 0 0 14px; border-left: 1px solid var(--line); }
+.groups > div:first-child { border-left: 0; }
+.groups > div.on { background: var(--accent-soft); }
+.groups button[data-group] { display: block; width: 100%; text-align: left; padding: 16px 18px 10px; border-radius: 0; }
+.groups button[data-group]:hover { background: var(--surface-hover); }
 .groups strong { display: block; font-size: 28px; font-weight: 600; line-height: 1.2; }
 .groups strong small { font-size: 12px; color: var(--muted); font-weight: 400; margin-left: 3px; }
 .groups .gl { font-size: 12.5px; display: flex; gap: 6px; align-items: center; }
 .groups .gl::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .groups .gs { font-size: 11px; color: var(--muted); }
-.gc-sales { color: var(--g-sales); } .gc-contract { color: var(--g-contract); } .gc-payment { color: var(--g-payment); } .gc-shipping { color: var(--g-shipping); }
+.groups .stagechips { margin: 0; padding: 0 18px; }
+.groups .stagechips .none { font-size: 12px; color: var(--muted); line-height: 32px; }
+.gc-inquiry { color: var(--g-inquiry); } .gc-contract { color: var(--g-contract); } .gc-logistics { color: var(--g-logistics); }
+.seg .n { font-weight: 700; font-variant-numeric: tabular-nums; }
+.deal-note { margin: -6px 0 14px; font-size: 12px; }
 .toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 0 0 14px; }
 .toolbar h3 { margin: 0; font-size: 16px; display: flex; gap: 8px; align-items: center; }
 .stagechips { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 16px; }
@@ -317,8 +330,11 @@ dl.kv dd { margin: 0; text-align: right; }
 .deal-tile .next strong { display: block; color: var(--ink); font-weight: 500; }
 .deal-tile .foot { display: flex; justify-content: space-between; gap: 6px; align-items: center; border-top: 1px solid var(--line); margin-top: 12px; padding-top: 10px; font-size: 11.5px; color: var(--muted); }
 .deal-tile .foot .warn { color: var(--amber); font-weight: 600; }
-.board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.deal-tile .foot .fl { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; }
+.board { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.board .col { min-width: 0; }
 .board .col h4 { display: flex; justify-content: space-between; margin: 0 0 10px; font-size: 13px; }
+.board .col h5 { margin: 4px 0 8px; padding-bottom: 4px; border-bottom: 1px solid var(--line); font-size: 12px; font-weight: 600; color: var(--muted); }
 .board .deal-tile { margin: 0 0 12px; padding: 14px; }
 
 /* ── dialog ── */
@@ -537,7 +553,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
   .chat.wide-info .info { width: min(440px, 94%); }
   .chat.info-closed .info { display: none; }
   .split { grid-template-columns: 260px minmax(0, 1fr); }
-  .board { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .board { gap: 10px; }
   main > section { padding: 24px 24px 36px; }
 }
 @media (max-width: 760px) {
@@ -576,10 +592,14 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
   .split { grid-template-columns: minmax(0, 1fr); }
   .split[data-pane="list"] .log-detail, .split[data-pane="detail"] .log-list { display: none; }
   .panel { padding: 14px; }
-  .groups { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .groups button { padding: 10px 12px; }
-  .groups button:nth-child(3) { border-left: 0; }
-  .groups strong { font-size: 22px; }
+  .groups { grid-template-columns: minmax(0, 1fr); }
+  .groups > div { border-left: 0; border-top: 1px solid var(--line); padding-bottom: 10px; }
+  .groups > div:first-child { border-top: 0; }
+  .groups button[data-group] { display: flex; align-items: baseline; gap: 10px; padding: 10px 12px 8px; }
+  .groups strong { font-size: 20px; }
+  .groups .gs { margin-left: auto; }
+  .groups .stagechips { padding: 0 12px; }
+  #tab-deals .seg { flex-wrap: wrap; }
   .board { grid-template-columns: minmax(0, 1fr); }
   .deal-grid { grid-template-columns: minmax(0, 1fr); }
   .cards-2 { grid-template-columns: minmax(0, 1fr); }
@@ -885,6 +905,12 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
   var THUMB_OLD_ONLY = '최근 출품 사진 없음 — 이전 회차 사진을 고를 수 있습니다';
   var THUMB_OLD_GONE = '최근 출품 사진 없음 — 이전 회차 사진은 보관 기간이 지나 고를 수 없습니다';
   var THUMB_TILE = { queued: '받는 중', expired: '만료', pending: '준비 중', missing: '없음', failed: '실패', cap: '한도 넘음' };
+  // kit 0.12.8 (owner ⑥): why a car of [사진 보기] shows fewer photos than it has - per photo state of the job (THUMB_TILE)
+  var PHOTO_WHY = { expired: '보관 기간 지남(경매 다음 날까지 보관) — 원본은 발송 승인 카드의 [사진 페이지 요청] → [원본 받기]', pending: '아직 보관 전 — 경매 전후에 보관됨', missing: '수집기 목록에 없는 사진', failed: '받지 못함', cap: '한 작업의 한도를 넘음' };
+  var PHOTO_UNLISTED = '수집기가 사진 목록을 주지 않음 — 수집기 v7.12.18 전이거나 X5 연결 실패';
+  var PHOTO_NONE = '수집기 사진 목록에 이 출품의 사진이 없습니다';
+  // a hit's photo reference (hit.photos - X5 /x5/thumbs when the search was run): the line when there is no count to show
+  var HIT_PHOTO_WHY = { expired: '보관 기간 지남 — 원본 없음', pending: '아직 보관 전 — 경매 전후에 보관', none: '사진 없음 — 수집기 목록 0장', unknown_lot: '수집기에 없는 출품', unsupported: '수집기 판이 낮음 — 사진 조회 안 됨', off: 'X5 꺼짐 — 사진 확인 안 함', error: '확인 실패' };
   // review F5: a lot X5 could not list (photos null in the job's file) - its count is not known, not 0
   var THUMB_LOT_UNKNOWN = '장수 모름';
   // [원본 받기] (review D3): STUDIO_PICKS {vis, job, all: true} - the collector extracts every photo of the car's newest lot
@@ -931,7 +957,10 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
   var REQ_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
   var INQ_SOURCE = { whatsapp: 'WhatsApp', telegram: 'Telegram', import: '가져온 대화', manual: '직접 입력', test: '임의 검색' };
   var BACKEND_NAME = { 'aaa-norm': 'AAA 정규화 파일 — 시험 대역', mq: 'AAA 검색 (X2 → X3)', none: 'AAA 연결 전' };
-  var INPUT_ROWS = [['mode', '검색 방식'], ['scope', '차종 범위'], ['keys', '차종·세대 키'], ['makes_models', '제조사 · 차종'], ['year', '연식'], ['budget', '예산'],
+  // kit 0.12.8 ②: 탐색번호 INQ-YYMMDD-NNN (the KST day of the inquiry, its place in the day) - the VM's number, shown as it is
+  var INQ_NO_RE = /^INQ-[0-9]{6}-[0-9]{3,}$/;
+  var TARGET_NONE = '차종 지정 없음';  // v6/inquiry-target.ts TARGET_NONE: an inquiry naming no vehicle - no deal title is made of it
+  var INPUT_ROWS = [['mode', '검색 방식'], ['target', '탐색 대상 (차종·세대 | 하위군)'], ['target_aaa', 'AAA 반환 그룹 (추천 1위)'], ['scope', '차종 범위'], ['keys', '차종·세대 키'], ['makes_models', '제조사 · 차종'], ['year', '연식'], ['budget', '예산'],
     ['mileage', '주행'], ['fuel_body_transmission', '연료 · 차체 · 변속'], ['seats', '승차인원'], ['colors', '색상'], ['options', '옵션'], ['accident', '사고'],
     ['conditions', '색상 · 옵션 · 인승 · 사고 (검색 조건)'], ['unresolved', '확인 안 된 이름 → 영업 담당자'], ['unchecked', 'CRM 이 확인할 수 없는 조건'], ['language', '언어']];
   var HIT_HEAD = ['순위', '차종·세대 › 하위군', '차량 (9종)', '점수/기준', '확인', 'CRM 판단', '제시 가격'];
@@ -970,7 +999,13 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
   var NEXT_HINT = { 1: '탐색 — 대화의 [탐색] (검색 저장, 자동으로 넘어감)', 2: '제시 — 대화의 [차량 제시] 승인 (자동으로 넘어감)', 3: '계약 요청 받기', 4: 'PI 작성 · 전송',
     5: '고객 송금 알림 받기', 6: '입금 확인 — 받은 금액 · 입금일', 7: '계약서 서명', 8: '대금 완납 — 받은 금액 · 입금일', 9: '입고 — 차량 입고',
     10: '선적 대기 — 선적 예약 · 항구 반입', 11: '출고 — 반출일 · B/L', 12: '서류 요청 받기 — 수출신고필증 · 말소증', 13: '서류 전송' };
-  var DEAL_STATUS = { open: '진행 중', hold: '보류', done: '완료', cancelled: '취소' };
+  // the four deal classes (kit 0.12.8 — packages/agent/src/storage/deals.ts DEAL_STATUS_NAMES; stored as open · hold · done · cancelled)
+  var DEAL_STATUS = { open: '진행', hold: '보류', done: '완료', cancelled: '취소' };
+  // 거래 진행's status filter: one class, or 전체 (진행 first, the default); customers.json carries 완료 · 취소 changed in DEAL_DAYS days
+  var DEAL_VIEWS = Object.keys(DEAL_STATUS).map(function (k) { return [k, DEAL_STATUS[k]]; }).concat([['all', '전체']]);
+  var DEAL_DAYS = 90;
+  // a group with no stage holding a deal of the class shown
+  var DEAL_NONE = { open: '진행 중인 단계 없음', hold: '보류 중인 단계 없음', done: '완료된 거래 없음', cancelled: '취소된 거래 없음', all: '거래 없음' };
   var DOCS = [['export_declaration', '수출신고필증 (수출 면장)'], ['deregistration', '말소증']];
   var DOC_NAME = { export_declaration: '수출신고필증', deregistration: '말소증' };
   var DOC_STATE = { requested: '요청', sent: '전송' };
@@ -1282,7 +1317,7 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
   var UI = { tab: 'chat', cat: '', st: '', open: null, limit: PAGE, notes: {}, picks: {}, req: {}, acct: {}, inqOpen: null, inqLimit: PAGE, test: null, testId: '', testErr: '',
     cust: null, pane: 'list', info: window.innerWidth > 1180, q: '', filter: 'all', drafts: {}, threadKey: '',
     adhocLimit: PAGE, sphoto: null,
-    logCust: null, logPane: 'list', logFilter: 'all', logQ: '', dealMode: 'customer', dealGroup: '', dealStage: 0, dealStatus: 'active', dlg: null,
+    logCust: null, logPane: 'list', logFilter: 'all', logQ: '', dealMode: 'customer', dealGroup: '', dealStage: 0, dealStatus: 'open', dlg: null,
     chatMode: 'chat', buyer: null, bq: '', bsort: storedSort(), btab: 'info', blimit: PAGE, bshown: false, listKey: '',
     // where the chat tab's lists and info pane were scrolled (keepPlace · putPlace), the info pane's customer or buyer, the KST day last drawn
     place: { contacts: 0, buyerList: 0, info: 0, tw: {} }, infoKey: '', drawnDay: '',
@@ -1463,6 +1498,8 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
   function stageName(n) { var s = STAGES[Number(n) - 1]; return s ? s[1] : str(n); }
   function stageGroup(n) { var s = STAGES[Number(n) - 1]; return s ? s[3] : ''; }
   function stageBar(n) { var out = []; for (var i = 1; i <= STAGE_COUNT; i++) out.push(h('span', { class: i < n ? 'done' : i === n ? 'now' : null })); return h('div', { class: 'stagebar', 'aria-hidden': 'true' }, out); }
+  /* a deal's class chip (kit 0.12.8: 진행 · 보류 · 완료 · 취소) — tile, chat deal strip, info card, deal detail */
+  function dealChip(d) { var s = str(d && d.status); return h('span', { class: 'st ds-' + (own(DEAL_STATUS, s) ? s : 'none'), 'data-deal-status': s, text: own(DEAL_STATUS, s) ? DEAL_STATUS[s] : s || '—' }); }
   function empty(text) { return h('div', { class: 'empty', text: text }); }
   /* Re-render without losing the field being typed in: the focused element's id, value position and selection come back. */
   function keepFocus(fn) {
@@ -1644,7 +1681,12 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
   function eventText(e) {
     var d = model().dealById[e.deal_id], cur = d && d.currency;
     var data = e.data && typeof e.data === 'object' ? e.data : {};
-    if (e.kind === 'create') return str(e.deal_id) + ' 새 거래 — ' + e.to_stage + ' ' + stageName(e.to_stage);
+    if (e.kind === 'create') {
+      // kit 0.12.8 ②: a deal made from an inquiry reads by its 탐색번호 and 탐색 대상 (kept on the event), its number after them
+      var made = '새 거래 — ' + e.to_stage + ' ' + stageName(e.to_stage);
+      if (!INQ_NO_RE.test(str(data.inquiry_no))) return str(e.deal_id) + ' ' + made;
+      return str(data.inquiry_no) + ' ' + made + (str(data.target) ? " '" + str(data.target) + "'" : '') + ' · ' + str(e.deal_id);
+    }
     if (e.kind === 'stage') {
       var t = str(e.deal_id) + ' → ' + e.to_stage + ' ' + stageName(e.to_stage) + (e.from_stage != null && e.to_stage < e.from_stage ? ' (되돌림)' : '');
       if (num(e.amount) !== null) t += ' · 입금 ' + amountText(e.amount, data.currency || cur) + (e.paid_on ? ' (' + e.paid_on + ')' : '');
@@ -1882,7 +1924,7 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
   }
   function inqLine(e) {
     var sr = e.search || {}, be = str(sr.backend);
-    return h('div', { class: 'sys' }, [h('span', null, ['문의 · ' + (be === 'none' ? 'AAA 검색 전' : '검색 ' + (Number(sr.hits_total) || 0) + ' · 추천 ' + (Number(sr.picks) || 0)) + ' · ' + hm(e.at) + ' ',
+    return h('div', { class: 'sys', 'data-inq-no': inqNo(e) || null }, [h('span', null, [inqHead(e) + (be === 'none' ? 'AAA 검색 전' : '검색 ' + (Number(sr.hits_total) || 0) + ' · 추천 ' + (Number(sr.picks) || 0)) + ' · ' + hm(e.at) + ' ',
       h('button', { type: 'button', onclick: function () { UI.inqOpen = str(e.id); setTab('inquiries'); var li = document.querySelector('li.inq[data-inquiry="' + str(e.id).replace(/["\\]/g, '') + '"]'); if (li) li.scrollIntoView({ block: 'center' }); }, text: '문의·검색에서 보기' })])]);
   }
   /*
@@ -1895,6 +1937,11 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
    */
   var INQ_STEPS = [[1, '인쿼리'], [2, '탐색'], [3, '제시']];
   function inqStep(e) { var n = num(e && e.step); return n === 2 || n === 3 ? n : 1; }
+  /* kit 0.12.8 ②: an inquiry's 탐색번호 and 탐색 대상 ('차종·세대 | 하위군') from inquiries.json - '' from a VM before 0.12.8 or for a 임의 검색 */
+  function inqNo(e) { var n = str(e && e.no); return INQ_NO_RE.test(n) ? n : ''; }
+  function inqTarget(e) { var t = e && e.target && typeof e.target === 'object' ? e.target : null; return t ? str(t.label) : ''; }
+  /* what goes before an inquiry's time: its number, else 문의 */
+  function inqHead(e) { return (inqNo(e) || '문의') + ' · '; }
   function inqOffers(e) { return arr(e && e.offers).filter(function (o) { return o && typeof o === 'object' && str(o.dispatch_id); }); }
   function offerLine(o) { return '제시 ' + (num(o.cars) || 0) + '대 · ' + dispStatus(o) + ' · ' + hm(o.at); }
   function searchLine(sr) {
@@ -1939,8 +1986,9 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
     return h('div', { class: 'inq-strip', 'data-inq-strip': id, 'data-step': String(step) }, [
       h('div', { class: 'steps', role: 'list', 'aria-label': '인쿼리 단계' }, INQ_STEPS.map(function (s) {
         return h('span', { role: 'listitem', class: s[0] < step ? 'done' : s[0] === step ? 'now' : null, 'aria-current': s[0] === step ? 'step' : null, text: s[0] + ' ' + s[1] });
-      }).concat([h('span', { class: 'muted', style: 'border:0', text: '문의 · ' + hm(e.at) })])),
+      }).concat([h('span', { class: 'muted', style: 'border:0', 'data-inq-no': inqNo(e) || null, text: inqHead(e) + hm(e.at) })])),
       h('div', { text: firstLine(e.text_redacted) || '(텍스트 없음)' }),
+      inqTarget(e) ? h('div', { class: 'inq-target', 'data-inq-target': '', text: '탐색 대상 ' + inqTarget(e) }) : null,
       h('div', { class: 'muted', 'data-inq-search': '', text: searchLine(sr) }),
       offers.length ? h('div', { class: 'muted', 'data-inq-offers': '' }, offers.map(function (o) { return h('div', { text: offerLine(o) }); })) : null,
       table,
@@ -1966,7 +2014,7 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
     ]);
     var strip = d
       ? h('button', { type: 'button', class: 'deal-strip', 'data-deal-strip': d.deal_id, onclick: function () { openDeal(d.deal_id); } }, [h('span', { class: 'muted', text: d.deal_id }), stageBar(d.stage),
-          h('strong', { text: d.stage + '/' + STAGE_COUNT + ' ' + stageName(d.stage) }), d.status === 'hold' ? h('span', { class: 'st hold', text: '보류' }) : null, h('span', { class: 'sp' }), icon('arrow')])
+          h('strong', { text: d.stage + '/' + STAGE_COUNT + ' ' + stageName(d.stage) }), dealChip(d), h('span', { class: 'sp' }), icon('arrow')])
       : model().full ? h('button', { type: 'button', class: 'deal-strip', onclick: function () { dealCreateDialog(id, {}); } }, [h('span', { class: 'muted', text: '진행 중인 거래 없음' }), h('span', { class: 'sp' }), icon('plus'), '새 거래']) : null;
     var scroll = h('div', { class: 'scroll', id: 'threadScroll', 'aria-live': 'polite' });
     var items = threadItems(id), lastDay = '';
@@ -2051,7 +2099,7 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
   function dealCard(d) {
     var key = 'g:' + d.deal_id;
     return h('div', { class: 'deal-card', 'data-deal': d.deal_id }, [
-      h('div', { class: 'id' }, [h('span', { text: d.deal_id }), h('span', { class: 'st ' + d.status, text: DEAL_STATUS[d.status] || d.status })]),
+      h('div', { class: 'id' }, [h('span', { text: d.deal_id }), dealChip(d)]),
       h('div', { class: 'title', text: str(d.title) }),
       h('div', { class: 'stage-line' }, [h('strong', { text: stageName(d.stage) }), h('span', { class: 'muted', text: d.stage + ' / ' + STAGE_COUNT })]),
       stageBar(d.stage),
@@ -2094,7 +2142,8 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
   }
   function hintOf(d) {
     var s = d && d.stage_hint && typeof d.stage_hint === 'object' ? d.stage_hint : null, to = s ? num(s.to) : null;
-    return s && to !== null && Math.floor(to) === to && to >= 1 && to <= STAGE_COUNT && to > d.stage && d.status !== 'done' && d.status !== 'cancelled' ? s : null;
+    // kit 0.12.8: a deal on hold is paused — staff may move it by hand, nothing suggests a move (the VM sends none either)
+    return s && to !== null && Math.floor(to) === to && to >= 1 && to <= STAGE_COUNT && to > d.stage && d.status === 'open' ? s : null;
   }
   /*
    * The ERP's money on a stage hint, as text: the ERP figure (amount_krw: what the ERP received, or the contract when paid
@@ -3221,14 +3270,14 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
     var box = clear($('tab-logs')), m = model();
     box.appendChild(h('div', { class: 'page-head' }, [h('div', { class: 'eyebrow', text: 'Customer journey' }), h('h2', { text: '고객 로그' }),
       h('p', { text: '메시지 · 문의 · 제시 · 승인 · 거래 단계 · 메모 — 고객 한 명의 모든 기록을 시간순으로 (메시지는 최근 14일, 개인정보를 지운 사본)' })]));
-    var ids = m.order, pend = arr(S.approvals && S.approvals.pending).length, deals = arr(S.customers && S.customers.deals).filter(function (d) { return d.status === 'open' || d.status === 'hold'; }).length;
+    var ids = m.order, pend = arr(S.approvals && S.approvals.pending).length, deals = arr(S.customers && S.customers.deals).filter(function (d) { return d.status === 'open'; }).length;
     function stat(n, label, act) { return h('div', null, [h('button', { type: 'button', onclick: act }, [h('strong', { text: String(n) }), h('span', { text: label })])]); }
     box.appendChild(h('div', { class: 'stats' }, [
       stat(ids.length, '고객', function () { UI.filter = 'all'; setTab('chat'); }),
       stat(ids.reduce(function (s, id) { return s + openCount(id); }, 0), '미처리 메시지', function () { UI.filter = 'open'; setTab('chat'); }),
       stat(ids.filter(function (id) { return windowOf(m.cust[id]).open; }).length, '24시간 창 열림', function () { UI.filter = 'window'; setTab('chat'); }),
       stat(pend, '발송 승인 대기', function () { setTab('approvals'); }),
-      stat(deals, '진행 중 거래', function () { setTab('deals'); })]));
+      stat(deals, DEAL_STATUS.open + ' 거래', function () { UI.dealStatus = 'open'; setTab('deals'); })]));
     if (!ids.length) { box.appendChild(empty(S.files.messages === null && S.files.customers === null ? 'VM 이 아직 상태 파일을 올리지 않았습니다.' : '고객 기록이 없습니다.')); return; }
     if (!UI.logCust || !m.cust[UI.logCust]) UI.logCust = ids[0];
     var q = UI.logQ.trim().toLowerCase();
@@ -3265,10 +3314,7 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
   }
 
   /* ── 거래 진행 ── */
-  function dealStatusOk(d) {
-    var s = UI.dealStatus;
-    return s === 'all' || (s === 'active' ? d.status === 'open' || d.status === 'hold' : s === 'closed' ? d.status === 'done' || d.status === 'cancelled' : d.status === s);
-  }
+  function dealStatusOk(d) { return UI.dealStatus === 'all' || d.status === UI.dealStatus; }
   function dealTile(d) {
     var c = model().cust[d.customer_id] || { customer_id: d.customer_id, name: '' }, n = openCount(d.customer_id), key = 'g:' + d.deal_id;
     var marks = [];
@@ -3282,47 +3328,74 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
       h('div', { class: 'next' }, ['다음 할 일', h('strong', { text: nextText(d) })]),
       erpBadge(d),
       hintOf(d) ? h('div', { class: 'next', 'data-tile-hint': String(hintOf(d).to) }, [h('span', { class: 'w', text: 'ERP 제안 — 단계 ' + hintOf(d).to + ' ' + stageName(hintOf(d).to) })]) : null,
+      // kit 0.12.8: the class on every tile — the customer's unanswered messages first
       h('div', { class: 'foot' }, [
-        n ? h('span', { class: 'warn', text: '고객 메시지 미처리 ' + n + '건' }) : d.status !== 'open' ? h('span', { class: 'st ' + d.status, text: DEAL_STATUS[d.status] }) : h('span', { text: daysIn(d) }),
+        h('span', { class: 'fl' }, [n ? h('span', { class: 'warn', text: '고객 메시지 미처리 ' + n + '건' }) : null, dealChip(d),
+          !n && (d.status === 'open' || d.status === 'hold') ? h('span', { text: daysIn(d) }) : null]),
         icon('arrow')]),
       reqBox(key)
     ]);
   }
+  /*
+   * 거래 진행 (kit 0.12.8, owner: 인쿼리 | 계약 | 물류 · 진행 | 보류 | 완료 | 취소): the class picked (진행 by default), the
+   * three groups each with the chips of its stages that hold deals of that class (no 0 chips), a group's number the sum
+   * of its chips; the tiles of the class ∩ group ∩ stage, by customer or on the board (only the stages with deals).
+   */
   function renderDeals() {
     var box = clear($('tab-deals'));
     box.appendChild(h('div', { class: 'page-head' }, [h('div', { class: 'eyebrow', text: 'Pipeline' }), h('h2', { text: '거래 진행' }),
-      h('p', { text: '13단계 — 인쿼리 1–3 · 계약 4–9 · 물류 10–13. 탐색 · 제시는 자동으로 넘어가고, 나머지는 담당자가 확정합니다(ERP · 대화 단계는 제안만). 금액은 내부 값입니다.' })]));
+      h('p', { text: '13단계 — 인쿼리 1–3 · 계약 4–9 · 물류 10–13. 탐색 · 제시는 자동으로 넘어가고, 나머지는 담당자가 확정합니다(ERP · 대화 단계는 제안만). 금액은 내부 값입니다. 묶음에는 고른 상태의 거래가 있는 단계만 개수와 함께 보입니다.' })]));
     if (!S.customers) { box.appendChild(empty(S.files.customers === null ? 'VM 이 아직 고객 · 거래 파일을 올리지 않았습니다 (state/customers.json — VM 키트 0.7.0 이상).' : '불러오는 중…')); return; }
-    var all = arr(S.customers.deals), active = all.filter(function (d) { return d.status === 'open' || d.status === 'hold'; });
+    if (UI.dealStatus !== 'all' && !own(DEAL_STATUS, UI.dealStatus)) UI.dealStatus = 'open';
+    var all = arr(S.customers.deals), shown = all.filter(dealStatusOk), byStage = {};
+    shown.forEach(function (d) { byStage[d.stage] = (byStage[d.stage] || 0) + 1; });
+    // the stage picked holds no deal of this class any more (moved on, or another class picked): its chip is gone, so is the filter
+    if (UI.dealStage && !byStage[UI.dealStage]) UI.dealStage = 0;
     box.appendChild(h('div', { class: 'groups', role: 'group', 'aria-label': '단계 묶음' }, STAGE_GROUPS.map(function (g) {
-      var n = active.filter(function (d) { return d.stage >= g[2] && d.stage <= g[3]; }).length;
-      return h('button', { type: 'button', 'data-group': g[0], 'aria-pressed': UI.dealGroup === g[0] ? 'true' : 'false', onclick: function () { UI.dealGroup = UI.dealGroup === g[0] ? '' : g[0]; UI.dealStage = 0; renderDeals(); } }, [
-        h('span', { class: 'gl gc-' + g[0], text: g[1] }), h('strong', null, [String(n), h('small', { text: '건' })]), h('span', { class: 'gs', text: String(g[2]).padStart(2, '0') + ' — ' + String(g[3]).padStart(2, '0') + ' 단계' })]);
+      var stages = STAGES.filter(function (s) { return s[0] >= g[2] && s[0] <= g[3] && byStage[s[0]]; }), on = UI.dealGroup === g[0];
+      var n = stages.reduce(function (t, s) { return t + byStage[s[0]]; }, 0);
+      return h('div', { class: on ? 'on' : null, 'data-group-box': g[0] }, [
+        h('button', { type: 'button', 'data-group': g[0], 'aria-pressed': on ? 'true' : 'false', onclick: function () { UI.dealGroup = on ? '' : g[0]; UI.dealStage = 0; renderDeals(); } }, [
+          h('span', { class: 'gl gc-' + g[0], text: g[1] }), h('strong', null, [String(n), h('small', { text: '건' })]), h('span', { class: 'gs', text: String(g[2]).padStart(2, '0') + ' — ' + String(g[3]).padStart(2, '0') + ' 단계' })]),
+        h('div', { class: 'stagechips', role: 'group', 'aria-label': g[1] + ' 단계' }, stages.length ? stages.map(function (s) {
+          // a stage's chip picks its group too
+          return h('button', { type: 'button', class: 'chip', 'data-stage': String(s[0]), title: s[2], 'aria-pressed': UI.dealStage === s[0] ? 'true' : 'false',
+            onclick: function () { UI.dealStage = UI.dealStage === s[0] ? 0 : s[0]; UI.dealGroup = g[0]; renderDeals(); } }, [s[0] + ' ' + s[1], h('span', { class: 'n', text: String(byStage[s[0]]) })]);
+        }) : [h('span', { class: 'none', text: DEAL_NONE[UI.dealStatus] || DEAL_NONE.all })])]);
     })));
-    var list = all.filter(dealStatusOk).filter(function (d) {
-      var g = STAGE_GROUPS.filter(function (x) { return x[0] === UI.dealGroup; })[0];
-      return (!g || (d.stage >= g[2] && d.stage <= g[3])) && (!UI.dealStage || d.stage === UI.dealStage);
-    });
-    function seg(attr, cur, opts, set) {
-      return h('div', { class: 'seg', role: 'group' }, opts.map(function (o) { var b = h('button', { type: 'button', 'aria-pressed': cur === o[0] ? 'true' : 'false', onclick: function () { set(o[0]); renderDeals(); } }, [o[1]]); b.setAttribute(attr, o[0]); return b; }));
+    var g = STAGE_GROUPS.filter(function (x) { return x[0] === UI.dealGroup; })[0];
+    var list = shown.filter(function (d) { return (!g || (d.stage >= g[2] && d.stage <= g[3])) && (!UI.dealStage || d.stage === UI.dealStage); });
+    function seg(attr, cur, opts, set, label) {
+      return h('div', { class: 'seg', role: 'group', 'aria-label': label || null }, opts.map(function (o) {
+        var b = h('button', { type: 'button', 'aria-pressed': cur === o[0] ? 'true' : 'false', title: o[3] || null, onclick: function () { set(o[0]); renderDeals(); } }, o[2] == null ? [o[1]] : [o[1], h('span', { class: 'n', text: String(o[2]) })]);
+        b.setAttribute(attr, o[0]); return b;
+      }));
     }
+    var recent = '최근 ' + DEAL_DAYS + '일에 바뀐 거래';
     box.appendChild(h('div', { class: 'toolbar' }, [
       h('h3', null, ['거래', h('span', { class: 'count', text: String(list.length) })]),
-      seg('data-status', UI.dealStatus, [['active', '진행 · 보류'], ['hold', '보류'], ['closed', '완료 · 취소'], ['all', '전체']], function (v) { UI.dealStatus = v; }),
+      seg('data-status', UI.dealStatus, DEAL_VIEWS.map(function (v) {
+        var n = v[0] === 'all' ? all.length : all.filter(function (d) { return d.status === v[0]; }).length;
+        return [v[0], v[1], n, v[0] === 'done' || v[0] === 'cancelled' ? recent : null];
+      }), function (v) { UI.dealStatus = v; }, '거래 현황'),
       h('span', { class: 'sp' }),
-      seg('data-mode', UI.dealMode, [['customer', '고객별'], ['board', '단계별']], function (v) { UI.dealMode = v; }),
+      seg('data-mode', UI.dealMode, [['customer', '고객별'], ['board', '단계별']], function (v) { UI.dealMode = v; }, '보기'),
       h('button', { type: 'button', class: 'btn primary', 'data-act': 'new-deal', onclick: function () { dealCreateDialog(UI.cust, {}); } }, [icon('plus'), '새 거래'])]));
-    var g = STAGE_GROUPS.filter(function (x) { return x[0] === UI.dealGroup; })[0];
-    box.appendChild(h('div', { class: 'stagechips', role: 'group', 'aria-label': '단계' }, STAGES.filter(function (s) { return !g || (s[0] >= g[2] && s[0] <= g[3]); }).map(function (s) {
-      var n = all.filter(dealStatusOk).filter(function (d) { return d.stage === s[0]; }).length;
-      return h('button', { type: 'button', class: 'chip', 'data-stage': String(s[0]), title: s[2], 'aria-pressed': UI.dealStage === s[0] ? 'true' : 'false', onclick: function () { UI.dealStage = UI.dealStage === s[0] ? 0 : s[0]; renderDeals(); } },
-        [s[0] + ' ' + s[1], h('span', { class: 'n', text: String(n) })]);
-    })));
+    // the screen's file holds the 완료 · 취소 of the last DEAL_DAYS days; the VM's summary counts all of them (kit 0.12.8)
+    var dbs = S.summary && S.summary.counts && typeof S.summary.counts.deals_by_status === 'object' ? S.summary.counts.deals_by_status : null;
+    box.appendChild(h('p', { class: 'muted deal-note', 'data-deal-note': '1', text: '완료 · 취소: ' + recent + (dbs ? ' — 전체 기간 완료 ' + (num(dbs.done) || 0) + ' · 취소 ' + (num(dbs.cancelled) || 0) + '건' : '') }));
     if (!list.length) { box.appendChild(empty(all.length ? '조건에 맞는 거래가 없습니다' : '거래가 없습니다 — [새 거래] 또는 대화의 고객 정보에서 만드세요')); return; }
     if (UI.dealMode === 'board') {
       box.appendChild(h('div', { class: 'board' }, STAGE_GROUPS.map(function (gr) {
-        var ds = list.filter(function (d) { return d.stage >= gr[2] && d.stage <= gr[3]; }).sort(function (a, b) { return b.stage - a.stage || (str(a.updated_at) < str(b.updated_at) ? 1 : -1); });
-        return h('div', { class: 'col', 'data-col': gr[0] }, [h('h4', null, [h('span', { class: 'gc-' + gr[0], text: gr[1] }), h('span', { class: 'muted', text: String(ds.length) })])].concat(ds.map(dealTile)));
+        var ds = list.filter(function (d) { return d.stage >= gr[2] && d.stage <= gr[3]; }), kids = [h('h4', null, [h('span', { class: 'gc-' + gr[0], text: gr[1] }), h('span', { class: 'muted', text: String(ds.length) })])];
+        // only the stages with deals, in stage order; the latest change first within a stage
+        STAGES.forEach(function (s) {
+          var at = ds.filter(function (d) { return d.stage === s[0]; }).sort(function (a, b) { return str(a.updated_at) < str(b.updated_at) ? 1 : str(a.updated_at) > str(b.updated_at) ? -1 : 0; });
+          if (!at.length) return;
+          kids.push(h('h5', { 'data-col-stage': String(s[0]), title: s[2] }, [s[0] + ' ' + s[1] + ' · ' + at.length]));
+          at.forEach(function (d) { kids.push(dealTile(d)); });
+        });
+        return h('div', { class: 'col', 'data-col': gr[0] }, kids);
       })));
       return;
     }
@@ -3373,7 +3446,9 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
     var body = [
       h('div', { class: 'muted', text: who(c) + (c.country ? ' · ' + countryName(c.country) : '') + ' · 담당 ' + (actorName(d.assignee) || '—') }),
       h('h3', { style: 'margin:4px 0 2px;font-size:18px', text: str(d.title) }),
-      h('div', { class: 'row' }, [h('span', { class: 'st ' + d.status, text: DEAL_STATUS[d.status] || d.status }), h('span', { class: 'muted', text: d.stage + '/' + STAGE_COUNT + ' ' + stageName(d.stage) + ' · 다음 할 일: ' + nextText(d) })]),
+      // kit 0.12.8 ②: the inquiry the deal started from - its 탐색번호 and 탐색 대상 as they read then
+      INQ_NO_RE.test(str(d.inquiry_no)) ? h('div', { class: 'muted', 'data-deal-inq': str(d.inquiry_no) }, [h('span', { class: 'inq-no', text: str(d.inquiry_no) }), str(d.target) ? ' · 탐색 대상 ' + str(d.target) : null]) : null,
+      h('div', { class: 'row' }, [dealChip(d), h('span', { class: 'muted', text: d.stage + '/' + STAGE_COUNT + ' ' + stageName(d.stage) + ' · 다음 할 일: ' + nextText(d) })]),
       stageBar(d.stage),
       h('div', { class: 'money' }, [
         h('div', null, [h('span', { text: '제시가' }), h('strong', { text: amountText(num(d.offer_amount), cur) })]),
@@ -3473,7 +3548,7 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
     var note = h('textarea', { maxlength: String(NOTE_MAX), rows: '2', placeholder: '메모 (선택)' });
     openDialog(d.deal_id + ' 수정', [
       field('차량 (거래 이름)', title, '차 여러 대도 한 거래 — 예: 포터2 2020 · 2대', 'edTitle'),
-      h('div', { class: 'grid2' }, [field('상태', status, '보류 · 취소 · 완료', 'edStatus'), field('통화', currency, '세 글자 — USD · EUR · KRW', 'edCur')]),
+      h('div', { class: 'grid2' }, [field('상태', status, '진행 · 보류 · 완료 · 취소', 'edStatus'), field('통화', currency, '세 글자 — USD · EUR · KRW', 'edCur')]),
       h('div', { class: 'grid2' }, [field('제시가', offer, null, 'edOffer'), field('PI 번호', piNo, null, 'edPiNo')]),
       h('div', { class: 'grid2' }, [field('PI 금액', piAmount, null, 'edPiAmount'), field('거래 조건', terms, null, 'edTerms')]),
       field('다음 할 일 (비우면 단계 안내)', next, null, 'edNext'), field('메모', note, null, 'edNote'), dlgError()
@@ -3497,6 +3572,25 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
         send(key, req, '거래 수정');
       } }, ['저장', icon('check')])], 'edit');
   }
+  /*
+   * kit 0.12.8 ②: the 문의 (탐색번호) a new deal starts from - the customer's inquiries in inquiries.json (14 days, newest
+   * first) as 'INQ-261025-001 · 10/25 14:03 · <탐색 대상>', and the evidence message's inquiry when the list lacks it (its
+   * number from messages.json). The default: the evidence message's inquiry, else the newest one no deal in progress
+   * started from, else none (문의 없이).
+   */
+  function dealInqChoices(cid, mid) {
+    var list = arr(model().inq[cid]).filter(function (e) { return e && typeof e === 'object' && str(e.id); }).map(function (e) {
+      return { id: str(e.id), no: inqNo(e), at: str(e.at), target: inqTarget(e) };
+    });
+    var x = mid ? msgList().filter(function (y) { return str(y.message_id) === mid; })[0] : null, qid = x ? str(x.inquiry_id) : '';
+    if (qid && !list.some(function (c) { return c.id === qid; })) list.push({ id: qid, no: INQ_NO_RE.test(str(x.inquiry_no)) ? str(x.inquiry_no) : '', at: '', target: '' });
+    var open = function (c) { return dealOfInq(cid, c.id); };
+    var pick = qid || (list.filter(function (c) { return !open(c); })[0] || {}).id || '';
+    return { list: list, pick: pick };
+  }
+  /* a deal in progress (or on hold) of the customer that started from this inquiry */
+  function dealOfInq(cid, qid) { return dealsOf(cid).filter(function (d) { return (d.status === 'open' || d.status === 'hold') && str(d.inquiry_id) === qid; })[0] || null; }
+  function dealInqText(c) { return [c.no || '문의 ' + c.id, c.at ? kst(c.at).replace(/^(\d{2})-(\d{2})/, '$1/$2') : '근거 메시지의 문의', c.target].filter(Boolean).join(' · '); }
   function dealCreateDialog(cid, opt) {
     var m = model(), ids = m.order;
     if (!ids.length) { toast('고객이 없습니다 — 고객이 메시지를 보내면 만들 수 있습니다'); return; }
@@ -3507,8 +3601,39 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
     var currency = h('input', { type: 'text', maxlength: '3', value: str(m.cust[who0].quote_currency && m.cust[who0].quote_currency !== 'KRW' ? m.cust[who0].quote_currency : 'USD') });
     var offer = h('input', { type: 'text', inputmode: 'decimal', placeholder: '정해지면' });
     var note = h('textarea', { maxlength: String(NOTE_MAX), rows: '2', placeholder: '메모 (선택)' });
+    // 문의 (탐색번호): the choices follow the customer; the preview line is the timeline's line of the new deal
+    var inq = h('select', { 'aria-label': '문의 (탐색번호)' });
+    var preview = h('div', { class: 'deal-preview', 'data-deal-preview': '' });
+    var again = h('div', { class: 'help bad', 'data-deal-inq-open': '', hidden: true });
+    var choices = [], autoTitle = '';
+    function chosen() { var v = inq.value; return choices.filter(function (c) { return c.id === v; })[0] || null; }
+    function paint() {
+      var c = chosen(), n = Number(stage.value) || 1, made = '새 거래 — ' + n + ' ' + stageName(n);
+      preview.textContent = c ? (c.no || '문의') + ' ' + made + (c.target ? " '" + c.target + "'" : '') : made + ' (문의 없이)';
+      var d = c ? dealOfInq(cust.value, c.id) : null;
+      again.hidden = !d;
+      again.textContent = d ? '이 문의로 진행 중인 거래가 있습니다 — ' + d.deal_id + ' ' + str(d.title) + ' (거래를 하나 더 만들 수도 있습니다)' : '';
+      // the title from the 탐색 대상 while staff have not written their own
+      if (title.value.trim() && title.value !== autoTitle) return;
+      autoTitle = c && c.target && c.target.indexOf(TARGET_NONE) !== 0 ? Array.from(c.target).slice(0, 120).join('') : '';
+      title.value = autoTitle;
+    }
+    function fill(mid) {
+      var r = dealInqChoices(cust.value, mid);
+      choices = r.list;
+      clear(inq);
+      inq.appendChild(h('option', { value: '', selected: !r.pick, text: choices.length ? '문의 없이' : '문의 없이 (최근 14일 문의 없음)' }));
+      choices.forEach(function (c) { inq.appendChild(h('option', { value: c.id, selected: c.id === r.pick, text: dealInqText(c) })); });
+      paint();
+    }
+    cust.addEventListener('change', function () { fill(cust.value === cid ? opt.message_id : null); });
+    inq.addEventListener('change', paint);
+    stage.addEventListener('change', paint);
+    fill(opt.message_id);
     openDialog('새 거래', [
       field('고객', cust, null, 'dcCust'),
+      field('문의 (탐색번호)', inq, '거래가 시작된 고객 문의 — 거래 기록에 탐색번호 · 탐색 대상이 남습니다', 'dcInq'),
+      preview, again,
       field('차량 (거래 이름)', title, '거래 = PI 한 장 (차 여러 대 가능)', 'dcTitle'),
       h('div', { class: 'grid2' }, [field('시작 단계', stage, '보통 1 인쿼리', 'dcStage'), field('통화', currency, '기본 USD', 'dcCur')]),
       field('제시가', offer, null, 'dcOffer'), field('메모', note, null, 'dcNote'),
@@ -3526,6 +3651,7 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
         if (o !== null) req.offer_amount = o;
         if (note.value.trim()) req.note = note.value.trim();
         if (opt.message_id && cust.value === cid) req.message_id = opt.message_id;
+        if (inq.value) req.inquiry_id = inq.value;
         closeDialog();
         send('n:' + cust.value, req, '새 거래');
       } }, ['만들기', icon('check')])], 'create');
@@ -3563,6 +3689,14 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
     var out = [];
     rows.forEach(function (r) { out.push(h('dt', { text: r[0] }), h('dd', { class: r[2] || null }, Array.isArray(r[1]) ? r[1].map(function (x) { return h('div', { text: str(x) }); }) : [r[1] == null || r[1] === '' ? '—' : String(r[1])])); });
     return h('dl', { class: 'sum' }, out);
+  }
+  /* kit 0.12.8 ②: the 입력 값 with the inquiry's 탐색 대상 (its parse) and what AAA returned for it (the stored search's first pick) */
+  function withTarget(e) {
+    var input = e && e.input && typeof e.input === 'object' ? e.input : {}, out = {};
+    Object.keys(input).forEach(function (k) { out[k] = input[k]; });
+    if (inqTarget(e)) out.target = inqTarget(e);
+    if (str(e && e.target_aaa)) out.target_aaa = str(e.target_aaa);
+    return out;
   }
   function inputBox(input) {
     input = input && typeof input === 'object' ? input : {};
@@ -3623,12 +3757,15 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
     markDue = at;
     markTimer = setTimeout(function () { markTimer = null; markDue = 0; renderInquiryList(); renderLive(); }, Math.max(1000, at - Date.now() + 500));
   }
-  /* an inquiry as the customer card and the [추적 끝] question name it: when it came and its first words (inquiries.json), else its number */
+  /*
+   * an inquiry as the customer card and the [추적 끝] question name it: its 탐색번호 (kit 0.12.8), when it came and its first
+   * words (inquiries.json); else the 탐색번호 marks.json gives (an inquiry older than inquiries.json's 14 days), else its id
+   */
   function markInqLabel(id) {
     var e = arr(S.inquiries && S.inquiries.inquiries).filter(function (x) { return x && typeof x === 'object' && str(x.id) === id; })[0];
-    if (!e) return '문의 ' + id;
+    if (!e) { var q = markInq(id), n = q && INQ_NO_RE.test(str(q.inquiry_no)) ? str(q.inquiry_no) : ''; return '문의 ' + (n || id); }
     var t = firstLine(e.text_redacted);
-    return '문의 ' + kst(e.at) + (t ? ' — ' + (t.length > 60 ? t.slice(0, 60) + '…' : t) : '');
+    return (inqNo(e) ? inqNo(e) + ' ·' : '문의') + ' ' + kst(e.at) + (t ? ' — ' + (t.length > 60 ? t.slice(0, 60) + '…' : t) : '');
   }
   /*
    * the marking of an inquiry's hits: null without marks.json (a VM before 0.12.5) or for an inquiry with no customer; a
@@ -3713,15 +3850,30 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
         send('q:' + id, { kind: 'MARK_CLEAR', customer_id: cid, inquiry_id: id }, '추적 끝');
       } }, ['추적 끝'])], 'mark-clear');
   }
+  /*
+   * kit 0.12.8 (owner ⑥): a hit's photo reference as the VM asked the collector (X5) when the search was run - counts and
+   * state only: '사진 12장 · 보관 12 · 추출 0 (10-25 14:03 확인)' or why there is none; '' without one (a dry run)
+   */
+  function hitPhotoLine(p) {
+    if (!p || typeof p !== 'object' || typeof p.state !== 'string') return '';
+    var n = function (v) { return typeof v === 'number' && isFinite(v) && v >= 0 ? Math.floor(v) : 0; };
+    var count = typeof p.count === 'number' && isFinite(p.count) && p.count >= 0 ? '사진 ' + Math.floor(p.count) + '장' : '';
+    var when = p.state !== 'off' && typeof p.at === 'string' && p.at ? ' (' + kst(p.at) + ' 확인)' : '';
+    if (p.state === 'ok') return (count || '사진 장수 모름') + ' · 보관 ' + n(p.kept) + ' · 추출 ' + n(p.extracted) + when;
+    if (!own(HIT_PHOTO_WHY, p.state)) return '';
+    return (count && (p.state === 'expired' || p.state === 'pending') ? count + ' · ' : '') + HIT_PHOTO_WHY[p.state] + when;
+  }
   function hitRow(x, mk, paint) {
     x = x && typeof x === 'object' ? x : {};
     var place = [x.vis ? 'VIS ' + str(x.vis) : '', str(x.house), str(x.auction_date), str(x.state)].filter(Boolean).join(' · ');
+    var photo = hitPhotoLine(x.photos);
     var checks = [x.judgment ? '판정 ' + str(x.judgment) : ''].concat(Array.isArray(x.checks) ? x.checks.map(str) : []).filter(Boolean);
     return h('tr', { class: x.picked ? 'pick' : null }, [
       mk ? markCell(x, mk, paint) : null,
       h('td', { class: 'r', text: x.rank == null ? '—' : String(x.rank) }),
       h('td', null, [h('div', { text: str(x.group) || '—' }), Array.isArray(x.clusters) && x.clusters.length ? h('div', { class: 'sub', text: '클러스터(내부) ' + x.clusters.map(str).join(', ') }) : null]),
-      h('td', null, [h('div', { text: str(x.details) || '—' }), place ? h('div', { class: 'sub', text: place }) : null]),
+      h('td', null, [h('div', { text: str(x.details) || '—' }), place ? h('div', { class: 'sub', text: place }) : null,
+        photo ? h('div', { class: 'sub', 'data-hit-photos': str(x.photos.state), text: photo }) : null]),
       h('td', { class: 'r', text: str(x.score) || '—' }),
       h('td', null, checks.length ? checks.map(function (c) { return h('div', { class: /^미확인/.test(c) ? 'w' : null, text: c }); }) : ['—']),
       h('td', { class: x.picked ? 'w' : null, text: str(x.decision) || '—' }),
@@ -3744,7 +3896,9 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
       searchPhotos(ref, vis, test ? '임의 검색 ' + kst(e.at) : who(e.customer) + ' · ' + markInqLabel(str(e.id)));
     } }, [icon('image'), '사진 보기 (' + vis.length + '대)']) : null;
     var rows = [['검색 대역', BACKEND_NAME[be] || be || '—']];
+    // kit 0.12.8 (owner ①): a search without a date says what it looked at (every lot in auction now or scheduled)
     if (sr.aaa_date) rows.push(['AAA 날짜', sr.aaa_date]);
+    else if (sr.aaa_scope) rows.push(['AAA 범위', str(sr.aaa_scope)]);
     if (sr.release || sr.codebook) rows.push(['릴리스 · 코드북', [sr.release, sr.codebook].filter(Boolean).join(' · ')]);
     if (sr.at) rows.push(['검색 시각', kst(sr.at, true)]);
     if (sr.mode) rows.push(['검색 방식', sr.mode]);
@@ -3775,7 +3929,7 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
       h('div', { class: 'label', text: '문의 (개인정보를 지운 사본)' }),
       h('div', { class: 'box', text: str(e.text_redacted) || '(텍스트 없음)' }),
       h('h4', { class: 'sec', text: '입력 값' }),
-      inputBox(e.input),
+      inputBox(withTarget(e)),
       h('h4', { class: 'sec', text: 'AAA 반환 값' }),
       searchBox(e.search, e)
     ]);
@@ -3788,6 +3942,7 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
       onkeydown: function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggle(); } } }, [
       h('div', { class: 'line1' }, [
         h('span', { class: 'muted', text: kst(e.at) }),
+        inqNo(e) ? h('span', { class: 'inq-no', 'data-inq-no': inqNo(e), text: inqNo(e) }) : null,
         h('span', { class: 'dir', text: INQ_SOURCE[e.source] || str(e.source) }),
         h('span', { class: 'who', text: e.source === 'test' ? '임의 검색' : who(e.customer) }),
         e.source === 'test' ? null : h('span', { class: 'pill' + (inqStep(e) > 1 ? ' warn' : ''), 'data-inq-step': String(inqStep(e)), text: inqStep(e) + ' ' + INQ_STEPS[inqStep(e) - 1][1] }),
@@ -3795,6 +3950,7 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
       ]),
       inqOffers(e).length ? h('div', { class: 'muted', 'data-inq-offers': '' }, inqOffers(e).map(function (o) { return h('div', { text: offerLine(o) }); })) : null,
       h('div', { text: firstLine(e.text_redacted) || '(텍스트 없음)' }),
+      e.source !== 'test' && inqTarget(e) ? h('div', { class: 'inq-target', 'data-inq-target': '', text: '탐색 대상 ' + inqTarget(e) }) : null,
       h('div', { class: 'muted', text: str(e.input && e.input.mode).split(' — ')[0] })
     ]);
     return h('li', { class: 'inq', 'data-inquiry': id }, [head, open ? inquiryDetail(e) : null]);
@@ -3806,9 +3962,10 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
       var m = b.mq || {};
       return 'AAA 검색: MQ (X2 → X3) — ' + (m.state === 'connected' ? '연결됨' : '연결 안 됨 (' + str(m.state) + ')') + (m.release ? ' · release ' + str(m.release) + (m.release_source === 'control' ? '' : ' (기본값)') : '')
         + (m.resting_until ? ' · 실패 뒤 쉼 ~' + kst(m.resting_until, true) : '') + (m.error ? ' · 오류: ' + str(m.error) : '')
-        + ' · 답하지 못하면 ' + (m.fallback === 'aaa-norm' ? '시험 대역 gs://' + str(b.bucket) + '/norm/' + (b.latest ? ' (최근 ' + str(b.latest) + ')' : '') : '반환 값 없음');
+        + ' · 답하지 못하면 ' + (m.fallback === 'aaa-norm' ? '시험 대역 gs://' + str(b.bucket) + '/norm/' + (b.scope ? ' (' + str(b.scope) + ')' : b.latest ? ' (최근 ' + str(b.latest) + ')' : '') : '반환 값 없음');
     }
-    if (b.kind === 'aaa-norm') return 'AAA 검색: 시험 대역 — gs://' + str(b.bucket) + '/norm/' + (b.latest ? ' · 최근 ' + str(b.latest) : '') + (b.error ? ' · 오류: ' + str(b.error) : '');
+    // kit 0.12.8: the days a search without a date reads (진행 중 · 예정 전체) - a VM before it said only the newest day
+    if (b.kind === 'aaa-norm') return 'AAA 검색: 시험 대역 — gs://' + str(b.bucket) + '/norm/' + (b.scope ? ' · ' + str(b.scope) : b.latest ? ' · 최근 ' + str(b.latest) : '') + (b.error ? ' · 오류: ' + str(b.error) : '');
     return 'AAA 검색: 연결 전 — 문의 해석과 보낼 X2 요청만 보여 줍니다';
   }
   // 경매 개시 · 종료 as AAA last announced them (vector.control auction.round, PRD §3 D19); MQ backend only
@@ -3849,7 +4006,7 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
       h('div', { class: 'muted', id: 'testBackend', text: backendLine() }),
       h('div', { class: 'muted', id: 'testRounds', text: roundsLine() }),
       ta,
-      h('div', { class: 'row' }, [h('label', { class: 'muted', for: 'testDate', text: 'AAA 날짜(비우면 지금 기준 출품 창 · 고르면 그날 그대로)' }), date]),
+      h('div', { class: 'row' }, [h('label', { class: 'muted', for: 'testDate', text: 'AAA 날짜(비우면 경매 진행 중 · 진행 예정(출품 확정) 전체 · 고르면 그날 그대로)' }), date]),
       h('div', { class: 'row' }, [go, count]),
       h('div', { id: 'testOut' }),
       h('h3', { text: '임의 검색 이력' }),
@@ -4570,7 +4727,7 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
    * (getThumbPack) - only as data:image/jpeg built from checked base64. Closing the dialog stops it.
    */
   function searchPhotos(ref, vis, title) {
-    var key = 'v:' + str(ref.inquiry_id || ref.search_id), st = { job: '', file: null, at: Date.now(), packs: {}, imgs: {}, timer: null, error: '' };
+    var key = 'v:' + str(ref.inquiry_id || ref.search_id), st = { job: '', file: null, at: Date.now(), packs: {}, imgs: {}, errs: {}, timer: null, error: '' };
     var body = h('div', { 'data-search-photos': '' });
     UI.sphoto = st;
     function alive() { return UI.sphoto === st && $('dlg').open && UI.dlg === 'search-photos'; }
@@ -4587,10 +4744,11 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
       else if (f.state !== 'done') body.appendChild(h('div', { class: 'status wait', text: '썸네일을 받는 중 — ' + (num(f.progress && f.progress.done) || 0) + ' / ' + (num(f.progress && f.progress.photos) || 0) + '장' }));
       vs.forEach(function (v) {
         if (!v || !VIS_RE.test(str(v.vis))) return;
-        var imgs = st.imgs[v.vis] || [], shown = num(v.shown) || 0;
+        var imgs = st.imgs[v.vis] || [], shown = num(v.shown) || 0, why = carPhotoWhy(v, st.errs[v.vis] || {}, f.state === 'done' || f.state === 'failed');
         body.appendChild(h('div', { class: 'card', 'data-photo-car': v.vis }, [
           h('div', { class: 'label', text: 'VIS ' + v.vis + ' · ' + (shown ? shown + '장' + (num(v.total) > shown ? ' (전체 ' + v.total + '장 중)' : '') : '사진 없음') }),
-          h('div', { class: 'thumbs' }, imgs.map(function (src) { return h('img', { src: src, alt: 'VIS ' + v.vis, loading: 'lazy', style: 'width:120px;height:90px;object-fit:cover;margin:2px;border-radius:4px' }); }))
+          h('div', { class: 'thumbs' }, imgs.map(function (src) { return h('img', { src: src, alt: 'VIS ' + v.vis, loading: 'lazy', style: 'width:120px;height:90px;object-fit:cover;margin:2px;border-radius:4px' }); })),
+          why ? h('div', { class: 'muted', 'data-photo-why': '', text: why }) : null
         ]));
       });
       body.appendChild(h('div', { class: 'muted', text: '내부 확인용 — 경매장 사진은 고객에게 보내지 않습니다. 사진을 골라 페이지로 보내려면 발송 승인 카드의 [사진 페이지 요청].' }));
@@ -4605,7 +4763,11 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
           call('getThumbPack', st.job, v.vis, pk.k).then(function (text) {
             var o = text == null ? null : packParse(text, st.job, v.vis, pk.k);
             st.packs[v.vis + ':' + pk.k] = o ? 'ok' : 'fail';
-            if (o) arr(o.photos).forEach(function (x) { if (x && jpegData(x.data)) (st.imgs[v.vis] = st.imgs[v.vis] || []).push('data:image/jpeg;base64,' + x.data); });
+            if (o) arr(o.photos).forEach(function (x) {
+              if (x && jpegData(x.data)) (st.imgs[v.vis] = st.imgs[v.vis] || []).push('data:image/jpeg;base64,' + x.data);
+              // kit 0.12.8: a photo the pack says why it has not (expired · pending · missing · failed · cap)
+              else if (x && isIdx(x.idx) && typeof x.error === 'string' && own(THUMB_TILE, x.error)) (st.errs[v.vis] = st.errs[v.vis] || {})[x.idx] = x.error;
+            });
             paint();
           }, function () { st.packs[v.vis + ':' + pk.k] = 'fail'; paint(); });
         });
@@ -4629,6 +4791,22 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
     send(key, Object.assign({ kind: 'SEARCH_THUMBS', vis: vis }, ref.inquiry_id ? { inquiry_id: str(ref.inquiry_id) } : { search_id: str(ref.search_id) }), '사진 보기');
     paint();
     st.timer = setInterval(tick, 3000);
+  }
+  /*
+   * kit 0.12.8 (owner ⑥): why a car of [사진 보기] shows fewer photos than it has - each photo's state (the job's file,
+   * the packs' own error over it), counted per state, and the lots X5 could not list (count null: one row marked failed,
+   * no photo of it); with nothing at all once the job ended, that the collector lists none. '' when every photo came.
+   */
+  function carPhotoWhy(v, errs, ended) {
+    var unlisted = {}, states = {}, counts = {}, out = [];
+    arr(v.lots).forEach(function (l) { if (l && l.photos === null && isIdx(l.lot_no)) unlisted[l.lot_no] = true; });
+    arr(v.photos).forEach(function (p) { if (p && isIdx(p.idx) && !unlisted[p.lot_no]) states[p.idx] = str(p.state); });
+    Object.keys(errs).forEach(function (i) { if (own(states, i)) states[i] = errs[i]; });
+    Object.keys(states).forEach(function (i) { var s = states[i]; if (own(PHOTO_WHY, s)) counts[s] = (counts[s] || 0) + 1; });
+    ['expired', 'pending', 'missing', 'failed', 'cap'].forEach(function (s) { if (counts[s]) out.push(THUMB_TILE[s] + ' ' + counts[s] + '장 — ' + PHOTO_WHY[s]); });
+    if (Object.keys(unlisted).length) out.push(PHOTO_UNLISTED);
+    if (!out.length && ended && !Object.keys(states).length) out.push(PHOTO_NONE);
+    return out.join(' · ');
   }
   /* a photo's data: base64 of a JPEG (FF D8 FF …), within the size the VM allows */
   function jpegData(s) { return typeof s === 'string' && s.length <= THUMB_DATA_MAX && s.length % 4 === 0 && s.slice(0, 4) === '/9j/' && THUMB_B64_RE.test(s); }
@@ -5000,7 +5178,10 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
     GROUPS.forEach(function (g) { row('미처리 · ' + g[1], cat[g[0]]); });
     row('오늘 문의', c.inquiries_today);
     row('임의 검색 (최근 20건)', c.tests);
-    row('진행 · 보류 중 거래', c.deals_active);
+    // kit 0.12.8: the deals per class, all time (a VM before 0.12.8 sends only 진행 + 보류)
+    var dbs = c.deals_by_status && typeof c.deals_by_status === 'object' ? c.deals_by_status : null;
+    if (dbs) row('거래 현황', Object.keys(DEAL_STATUS).map(function (k) { return DEAL_STATUS[k] + ' ' + (num(dbs[k]) || 0); }).join(' · '));
+    else row('진행 · 보류 거래', c.deals_active);
     // kit 0.12.6: the message stages (Claude Opus 5.5 at low effort · staff's corrections) - suggestions only
     var ms = c.stages && typeof c.stages === 'object' ? c.stages : null;
     if (ms) row('메시지 단계 (Claude · 제안만)', 'Claude ' + (num(ms.claude) || 0) + '건 (오늘 ' + (num(ms.today) || 0) + ') · 담당자 ' + (num(ms.manual) || 0) + '건 (Claude 와 다름 ' + (num(ms.corrected) || 0) + ') · 기다림 ' + (num(ms.pending) || 0) + ' · 실패 ' + (num(ms.failed) || 0));

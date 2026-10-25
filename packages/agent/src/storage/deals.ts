@@ -50,11 +50,15 @@ export const DOC_STATES = ["requested", "sent"] as const;
 export type DocState = (typeof DOC_STATES)[number];
 export const DEAL_STATUSES = ["open", "hold", "done", "cancelled"] as const;
 export type DealStatus = (typeof DEAL_STATUSES)[number];
+/** The four classes as the screen names them (kit 0.12.8, owner: 진행 | 보류 | 완료 | 취소); the stored keys stay. */
+export const DEAL_STATUS_NAMES: Readonly<Record<DealStatus, string>> = { open: "진행", hold: "보류", done: "완료", cancelled: "취소" };
 export const DEAL_ID_RE = /^D-[0-9]{4,}$/u;
 export const MAX_DEAL_TITLE = 120;
 export const MAX_DEAL_TERMS = 200;
 export const MAX_NEXT_ACTION = 120;
 export const MAX_PI_NO = 40;
+/** crm_deals.target: the 탐색 대상 label of the deal's inquiry (v6/inquiry-target.ts targetSnapshot cuts it to this). */
+export const MAX_DEAL_TARGET = 160;
 export const MAX_CUSTOMER_NOTE = 200;
 /** Amounts up to 10^12 (numeric(14,2)). */
 export const MAX_AMOUNT = 999_999_999_999;
@@ -86,6 +90,13 @@ export interface Deal {
   created_by: string;
   updated_at: string;
   stage_at: string;
+  /**
+   * Kit 0.12.8: the inquiry the deal started from (the 새 거래 dialog's 문의 (탐색번호)), its 탐색번호 INQ-YYMMDD-NNN and the
+   * 탐색 대상 label as it read then ("차종·세대 | 하위군", v6/inquiry-target.ts); null for a deal made without one.
+   */
+  inquiry_id: string | null;
+  inquiry_no: string | null;
+  target: string | null;
 }
 
 export interface DealEvent {
@@ -155,8 +166,13 @@ const amount = (v: number | null | undefined, what: string): number | null => {
 };
 export const stageName = (n: number): string => DEAL_STAGES[n - 1]?.ko ?? String(n);
 
+// kit 0.12.8 (022_inquiry_no): the deal's inquiry, its number and the 탐색 대상 are read through to_jsonb, so deals still
+// read and move on a database migrated only up to an earlier version (the ERP migration tests make their deals before 009
+// and 019); the number by a scalar subquery - the deal is read FOR UPDATE, which an outer join would refuse
 const DEAL_COLUMNS = `deal_id, customer_id, title, stage, status, currency, offer_amount::float8 AS offer_amount, pi_no, pi_amount::float8 AS pi_amount,
-  received_amount::float8 AS received_amount, terms, next_action, proposal, docs, assignee, created_at, created_by, updated_at, stage_at`;
+  received_amount::float8 AS received_amount, terms, next_action, proposal, docs, assignee, created_at, created_by, updated_at, stage_at,
+  to_jsonb(crm_deals) ->> 'inquiry_id' AS inquiry_id, to_jsonb(crm_deals) ->> 'target' AS target,
+  (SELECT to_jsonb(i) ->> 'inquiry_no' FROM crm_inquiries i WHERE i.inquiry_id = to_jsonb(crm_deals) ->> 'inquiry_id') AS inquiry_no`;
 type DealRow = Omit<Deal, "created_at" | "updated_at" | "stage_at" | "offer_amount" | "pi_amount" | "received_amount"> & {
   created_at: Date | string;
   updated_at: Date | string;
@@ -186,8 +202,12 @@ export class DealRepository {
     return rows[0] ? toDeal(rows[0]) : null;
   }
 
-  /** A new deal of a customer (stage 1 unless given). */
-  async create(input: { customer_id: string; title: string; stage?: number; currency?: string | null; offer_amount?: number | null; message_id?: string | null; note?: string | null } & Who): Promise<Deal> {
+  /**
+   * A new deal of a customer (stage 1 unless given). Kit 0.12.8: with the inquiry it starts from (the customer's own) and
+   * its 탐색 대상 label - kept on the deal, and with the inquiry's number on the create event, so the timeline reads
+   * "INQ-261025-001 새 거래 — 1 인쿼리 '…'" after the inquiry has left inquiries.json.
+   */
+  async create(input: { customer_id: string; title: string; stage?: number; currency?: string | null; offer_amount?: number | null; message_id?: string | null; note?: string | null; inquiry_id?: string | null; target?: string | null } & Who): Promise<Deal> {
     const by = actor(input.by);
     const title = clean(input.title, MAX_DEAL_TITLE, "차량");
     if (!title) throw new DealError("차량(거래 이름)을 입력하세요");
@@ -197,6 +217,8 @@ export class DealRepository {
     if (currency !== null && !/^[A-Z]{3}$/u.test(currency)) throw new DealError("통화는 USD 처럼 세 글자입니다");
     const offer = amount(input.offer_amount, "제시가");
     const note = clean(input.note, 200, "메모");
+    const inquiryId = input.inquiry_id ? input.inquiry_id : null;
+    const target = inquiryId ? clean(input.target, MAX_DEAL_TARGET, "탐색 대상") : null;
     return this.db.transaction(async (tx) => {
       if (input.request_id) {
         const { rows } = await tx.query<DealRow>(`SELECT ${DEAL_COLUMNS} FROM crm_deals WHERE request_id = $1`, [input.request_id]);
@@ -204,16 +226,25 @@ export class DealRepository {
       }
       const c = await tx.query("SELECT 1 FROM crm_customers WHERE customer_id = $1", [input.customer_id]);
       if (!c.rows.length) throw new DealError("고객이 없습니다");
+      let inquiryNo: string | null = null;
+      if (inquiryId) {
+        // the texts of the screen's other inquiry requests (cloud/bridge.ts MARK_INQUIRY_MISSING · MARK_INQUIRY_OTHER)
+        const { rows: q } = await tx.query<{ customer_id: string; inquiry_no: string }>("SELECT customer_id, inquiry_no FROM crm_inquiries WHERE inquiry_id = $1", [inquiryId]);
+        if (!q[0]) throw new DealError("문의가 없습니다");
+        if (q[0].customer_id !== input.customer_id) throw new DealError("다른 고객의 문의입니다");
+        inquiryNo = q[0].inquiry_no;
+      }
       const { rows: n } = await tx.query<{ n: string | number }>("SELECT nextval('crm_deal_no') AS n");
       const id = `D-${String(n[0]!.n).padStart(4, "0")}`;
+      // the inquiry columns only when there is one (a deal without stays writable before 022, as DEAL_COLUMNS reads it)
       await tx.query(
-        `INSERT INTO crm_deals (deal_id, customer_id, title, stage, currency, offer_amount, assignee, request_id, created_at, created_by, updated_at, stage_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $7, $9, $9)`,
-        [id, input.customer_id, title, stage, currency, offer, by, input.request_id ?? null, input.at],
+        `INSERT INTO crm_deals (deal_id, customer_id, title, stage, currency, offer_amount, assignee, request_id, created_at, created_by, updated_at, stage_at${inquiryId ? ", inquiry_id, target" : ""})
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $7, $9, $9${inquiryId ? ", $10, $11" : ""})`,
+        [id, input.customer_id, title, stage, currency, offer, by, input.request_id ?? null, input.at, ...(inquiryId ? [inquiryId, target] : [])],
       );
       await tx.query(
         "INSERT INTO crm_deal_events (deal_id, at, actor, kind, to_stage, message_id, note, data) VALUES ($1, $2, $3, 'create', $4, $5, $6, $7)",
-        [id, input.at, by, stage, input.message_id ?? null, note, JSON.stringify({ title })],
+        [id, input.at, by, stage, input.message_id ?? null, note, JSON.stringify(inquiryId ? { title, inquiry_id: inquiryId, inquiry_no: inquiryNo, target } : { title })],
       );
       return (await this.getDeal(id, tx))!;
     });
@@ -257,7 +288,7 @@ export class DealRepository {
       if (!rows[0]) throw new DealError("거래가 없습니다");
       const d = toDeal(rows[0]);
       if (input.onlyForward && (d.status !== "open" || d.stage >= stage)) return { deal: d, applied: false };
-      if (d.status === "done" || d.status === "cancelled") throw new DealError(`${d.status === "done" ? "완료" : "취소"}된 거래입니다 — 상태를 진행 중으로 바꾼 뒤 옮기세요`);
+      if (d.status === "done" || d.status === "cancelled") throw new DealError(`${DEAL_STATUS_NAMES[d.status]}된 거래입니다 — 상태를 진행으로 바꾼 뒤 옮기세요`);
       if (stage === d.stage && paid === null && !proposals.length && !input.doc) throw new DealError(`이미 ${stage}단계(${stageName(stage)})입니다`);
       if (stage < d.stage && !note) throw new DealError(`${d.stage}단계(${stageName(d.stage)})에서 ${stage}단계로 되돌리는 이유를 메모에 적으세요`);
       const proposal = { ...d.proposal };

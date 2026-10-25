@@ -161,6 +161,8 @@ export interface CloudCustomerDispatch {
   kind: "draft" | "offer";
   /** The inquiry an offer answers (kit 0.12.6 - the chat's inquiry strip); null for a draft or a notice. */
   inquiry_id: string | null;
+  /** Kit 0.12.8: that inquiry's 탐색번호 (INQ-YYMMDD-NNN). */
+  inquiry_no: string | null;
   status: string;
   created_at: string | null;
   decided_at: string | null;
@@ -202,8 +204,11 @@ export interface BuildCustomersOptions {
 
 const iso = (v: Date | string | null | undefined): string | null => (v === null || v === undefined || v === "" ? null : new Date(v).toISOString());
 const SEND_STATES = ["queued", "sending", "sent", "failed"] as const;
-/** Deals that may still move: the ERP's stage suggestions are for these only. */
-const MOVABLE = new Set(["open", "hold"]);
+/**
+ * Deals the ERP's stage suggestions are for: those in progress only (kit 0.12.8 - a deal on hold (보류) is paused: staff
+ * may still move it by hand, nothing suggests a move).
+ */
+const MOVABLE = new Set(["open"]);
 
 export async function buildCustomers(db: Db, now: Date, opts: BuildCustomersOptions = {}): Promise<CloudCustomers> {
   const generated_at = now.toISOString();
@@ -297,13 +302,14 @@ export async function buildCustomers(db: Db, now: Date, opts: BuildCustomersOpti
 
   const { rows: disp } = await db.query<{
     dispatch_id: string; customer_id: string; data: Record<string, unknown>; status: string; created_at: Date | string; decided_at: Date | string | null; decided_by: string | null;
-    send_state: string | null; sent_at: Date | string | null; send_error: string | null;
+    send_state: string | null; sent_at: Date | string | null; send_error: string | null; inquiry_no: string | null;
   }>(
-    `SELECT dispatch_id, customer_id, data, status, created_at, decided_at, decided_by, send_state, sent_at, send_error FROM (
+    `SELECT x.dispatch_id, x.customer_id, x.data, x.status, x.created_at, x.decided_at, x.decided_by, x.send_state, x.sent_at, x.send_error, i.inquiry_no FROM (
        SELECT dispatch_id, data->'recipient_ids'->>0 AS customer_id, data, status, created_at, decided_at, decided_by, send_state, sent_at, send_error,
               row_number() OVER (PARTITION BY data->'recipient_ids'->>0 ORDER BY created_at DESC, dispatch_id DESC) AS n
          FROM crm_dispatches WHERE data->'recipient_ids'->>0 = ANY($1::text[]) AND (status = 'pending_approval' OR created_at >= $2)
-     ) x WHERE n <= $3 ORDER BY created_at DESC, dispatch_id DESC`,
+     ) x LEFT JOIN crm_inquiries i ON i.inquiry_id = x.data->>'inquiry_id'
+     WHERE x.n <= $3 ORDER BY x.created_at DESC, x.dispatch_id DESC`,
     [[...listedIds], since, DISPATCHES_PER_CUSTOMER],
   );
   const dispatches: CloudCustomerDispatch[] = disp.map((d) => ({
@@ -311,6 +317,7 @@ export async function buildCustomers(db: Db, now: Date, opts: BuildCustomersOpti
     customer_id: d.customer_id,
     kind: d.data.kind === "draft" ? "draft" : "offer",
     inquiry_id: typeof d.data.inquiry_id === "string" ? d.data.inquiry_id : null,
+    inquiry_no: typeof d.data.inquiry_id === "string" ? d.inquiry_no : null,
     status: d.status,
     created_at: iso(d.created_at),
     decided_at: iso(d.decided_at),
@@ -438,7 +445,7 @@ export function erpStageFacts(e: DealErpLines): CloudStageFact[] {
  * The deals with their ERP suggestions (Q94): `erp` when erp_ref names an imported contract; `erp_candidates` (up to 5,
  * newest first - one day's numbers as numbers, "…-10" before "…-9") for a deal without one - contracts of its
  * customer's buyer with a number, not terminated, held by no deal; `erp_facts` - what the contract's lines show for
- * the 계약 · 물류 stages (erpStageFacts); `stage_hint` for a deal still open or on hold - the first fact above its stage
+ * the 계약 · 물류 stages (erpStageFacts); `stage_hint` for a deal in progress (kit 0.12.8: not on hold) - the first fact above its stage
  * (kit 0.12.6: 5 P/I · 7 입금 확인 with the received amount and last payment day · 8 정식 계약 · 9 대금 완납 with the contract
  * amount and paid day · 10 입고 · 11 선적 대기 · 12 출고 · 13 서류; the 물류 ones once the contract is paid in full). A
  * terminated contract suggests nothing. `add_krw` is

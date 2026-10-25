@@ -524,6 +524,73 @@ export async function buildAaaDay(input: { date: string; dashboard: { name: stri
   };
 }
 
+/**
+ * Several auction days as one (kit 0.12.8 - owner ① "AAA 날짜 미입력시 > 경매 진행 중 또는 경매 진행 예정(출품 확정 분)
+ * 전체"): the norm/ stand-in of a search without a date reads every day from `today` on, and each lot keeps its own
+ * auction date, so the 출품 창 judges it on its day. A lot key in more than one day's file is kept once, in the order
+ * the 출품 창's dedupe_vis keeps a car (AAA_SEARCH_CONTRACT §8.3): still to come on the nearest day, then today's with
+ * no result, then a passed one, then any other (the newest). The dashboard carries no VIS (KOLON has no VIN, the others
+ * VIN 1-11 only), so a car relisted under another lot key is not found here - AAA's dedupe_vis does that over MQ. Node
+ * ids are cut to the dashboard's 12-hex prefixes when not every day has its full lot_norm ids (one chain for one node).
+ * The first day's versions name the world; a day on another codebook is said in the warnings.
+ */
+export function mergeAaaDays(days: readonly AaaDay[], today: string): AaaDay {
+  if (!days.length) throw new Error("no day to merge");
+  const ordered = [...days].sort((a, b) => a.date.localeCompare(b.date));
+  const first = ordered[0]!;
+  const rank = (l: TrialLot): [number, number] => {
+    const ahead = Math.round((Date.parse(`${l.auction_date}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000);
+    // nearest day first among the lots to come; the newest copy first among the others
+    if (l.result === null && ahead > 0) return [0, ahead];
+    if (l.result === null && ahead === 0) return [1, 0];
+    return [l.result === "유찰" ? 2 : 3, -ahead];
+  };
+  const kept = new Map<string, { lot: TrialLot; day: AaaDay }>();
+  let dropped = 0;
+  for (const day of ordered) {
+    for (const lot of day.lots) {
+      const had = kept.get(lot.lot_key);
+      if (had) {
+        dropped += 1;
+        const [a, b] = [rank(lot), rank(had.lot)];
+        if (a[0] > b[0] || (a[0] === b[0] && a[1] >= b[1])) continue;
+      }
+      kept.set(lot.lot_key, { lot, day });
+    }
+  }
+  const full = ordered.every((d) => d.node_ids === "full");
+  const cut = (n: NodePathT | null): NodePathT | null => (n && !full ? { w: n.w.slice(0, 12), d: n.d.slice(0, 12), i: n.i.slice(0, 12), c: n.c.slice(0, 12), o: n.o.slice(0, 12) } : n);
+  const lots: TrialLot[] = [];
+  const real = new Map<string, RealVector>();
+  const textKeys = new Map<string, string>();
+  for (const { lot, day } of kept.values()) {
+    lots.push(full ? lot : { ...lot, nodes: cut(lot.nodes) });
+    const r = day.real.get(lot.lot_key);
+    if (r) real.set(lot.lot_key, r);
+    const t = day.text_keys.get(lot.lot_key);
+    if (t) textKeys.set(lot.lot_key, t);
+  }
+  const warnings = ordered.flatMap((d) => d.warnings.map((w) => `${d.date}: ${w}`));
+  const books = [...new Set(ordered.map((d) => d.codebook_version).filter((v): v is string => !!v))];
+  if (books.length > 1) warnings.push(`날짜마다 코드북이 다릅니다 (${books.join(", ")}) — ${first.date} 의 ${first.codebook_version ?? "?"} 로 표시`);
+  if (dropped) warnings.push(`여러 날짜 파일에 같은 출품 ${dropped}건 — 하나만 (가까운 예정 > 오늘 > 유찰)`);
+  return {
+    date: first.date,
+    dashboard_version: Math.min(...ordered.map((d) => d.dashboard_version)),
+    codebook_version: first.codebook_version,
+    encoder_version: first.encoder_version,
+    generated_at: ordered.map((d) => d.generated_at).filter((g): g is string => !!g).sort().at(-1) ?? null,
+    files: ordered.flatMap((d) => d.files),
+    lots,
+    real,
+    node_ids: full ? "full" : lots.some((l) => l.nodes) ? "dashboard" : "none",
+    summary: first.summary,
+    issues: ordered.flatMap((d) => d.issues),
+    warnings,
+    text_keys: textKeys,
+  };
+}
+
 // ------------------------------------------------------------------ CRM views of a trial lot
 
 /**

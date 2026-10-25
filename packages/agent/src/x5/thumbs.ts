@@ -37,7 +37,11 @@ const BUSY_RETRIES = 3;
 export const THUMB_FAILURES = ["expired", "pending", "no_such_photo", "unknown_lot", "unreadable", "not_supported", "bad", "auth", "forbidden", "busy", "network"] as const;
 export type ThumbFailure = (typeof THUMB_FAILURES)[number];
 
-export type ThumbList = { ok: true; seqs: number[]; photos: number | null; where: "thumbs" | "photos" | null } | { ok: false; kind: ThumbFailure };
+/**
+ * A lot's photos now: the numbers /x5/thumb can serve (kept copies and extracted originals), the list count and - kit
+ * 0.12.8, a search hit's photo reference (cloud/hit-photos.ts) - how many are kept and extracted (absent from a stand-in).
+ */
+export type ThumbList = { ok: true; seqs: number[]; photos: number | null; where: "thumbs" | "photos" | null; kept?: number; extracted?: number } | { ok: false; kind: ThumbFailure };
 export type ThumbPhoto = { ok: true; bytes: Buffer } | { ok: false; kind: ThumbFailure };
 
 /** What the fetcher needs (tests pass a stand-in). */
@@ -150,7 +154,7 @@ export class HttpThumbSource implements ThumbSource {
     const seqs = [...new Set([...thumbs, ...extracted])].sort((a, b) => a - b);
     const photos = Number.isInteger(json.photos) && (json.photos as number) >= 0 ? (json.photos as number) : null;
     const where = thumbs.length ? "thumbs" : extracted.length ? "photos" : null;
-    return { ok: true, seqs, photos, where };
+    return { ok: true, seqs, photos, where, kept: new Set(thumbs).size, extracted: new Set(extracted).size };
   }
 
   async photo(lotKey: string, seq: number): Promise<ThumbPhoto> {

@@ -120,7 +120,7 @@ describe.skipIf(why !== null)(`live PostgreSQL (${why ?? BIN})`, () => {
     const version = await db!.query<{ v: string }>("SELECT current_setting('server_version') AS v");
     expect(version.rows[0]!.v).toMatch(/^16\./);
     expect(await migrate(db!)).toEqual(MIGRATIONS.map((m) => m.version));
-    expect(MIGRATIONS.at(-1)!.version).toBe("021_web_users");
+    expect(MIGRATIONS.at(-1)!.version).toBe("022_inquiry_no");
     expect(await migrate(db!)).toEqual([]);
     const ext = await db!.query<{ extname: string }>("SELECT extname FROM pg_extension WHERE extname = 'vector'");
     expect(ext.rows).toHaveLength(1);
@@ -341,5 +341,29 @@ describe.skipIf(why !== null)(`live PostgreSQL (${why ?? BIN})`, () => {
     expect(await marks.statusCounts()).toMatchObject({ marks: { requested: 0, active: 1 } });
     const file = await buildMarks(db!, new Date("2026-11-10T01:00:00.000Z"), { available: true });
     expect(file.inquiries.find((q) => q.inquiry_id === INQ)).toMatchObject({ customer_id: "CTG-live-m1", active: 1, requests: [{ kind: "set", sent: true, answered_at: "2026-10-24T00:00:03.000Z" }], cars: [{ vis: null, house: "오토벨", active: true }, { vis: "AB123456", house: "K Car", active: false, ended: "expired", events: [{ kind: "EXPIRED", expired: { days: 14, last_date: "2026-10-24" } }] }] });
+  });
+
+  it("kit 0.12.8 탐색번호: inquiries of one KST day stored at once from several workers (open transactions, pooled connections) get distinct numbers in a row; an upsert at the same time keeps its number", async () => {
+    const crm = new CrmRepository(db!);
+    await crm.upsertCustomer({ customer_id: "C-LIVE-INQ", name: "Test Buyer", channel: "telegram", language: "en" });
+    // 2026-11-01T15:10Z is 11-02 00:10 KST: the day 261102
+    const at = (i: number) => new Date(Date.UTC(2026, 10, 1, 15, 10 + i)).toISOString();
+    await crm.upsertInquiry({ inquiry_id: "Q-live-inq-0", customer_id: "C-LIVE-INQ", created_at: at(0), text: "Sorento", source: "telegram" });
+    // each worker inserts and keeps its transaction open a little (the draft flusher writes the outbox row after it)
+    const pause = () => new Promise((r) => setTimeout(r, 50));
+    const results = await Promise.allSettled([
+      ...Array.from({ length: 6 }, (_, i) => db!.transaction(async (tx) => {
+        await crm.upsertInquiry({ inquiry_id: `Q-live-inq-${i + 1}`, customer_id: "C-LIVE-INQ", created_at: at(i + 1), text: "Carnival", source: "telegram" }, tx);
+        await pause();
+      })),
+      db!.transaction(async (tx) => {
+        await crm.upsertInquiry({ inquiry_id: "Q-live-inq-0", customer_id: "C-LIVE-INQ", created_at: at(0), text: "Sorento 2021", source: "telegram", status: "processed" }, tx);
+        await pause();
+      }),
+    ]);
+    expect(results.flatMap((r) => (r.status === "rejected" ? [(r.reason as Error).message] : []))).toEqual([]);
+    const { rows } = await db!.query<{ inquiry_id: string; inquiry_no: string }>("SELECT inquiry_id, inquiry_no FROM crm_inquiries WHERE customer_id = 'C-LIVE-INQ' ORDER BY inquiry_no");
+    expect(rows.find((r) => r.inquiry_id === "Q-live-inq-0")!.inquiry_no).toBe("INQ-261102-001");
+    expect(rows.map((r) => r.inquiry_no)).toEqual(Array.from({ length: 7 }, (_, i) => `INQ-261102-${String(i + 1).padStart(3, "0")}`));
   });
 });

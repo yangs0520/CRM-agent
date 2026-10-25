@@ -340,9 +340,9 @@ describe("X5 thumbnails (kit 0.12.4, GET /x5/thumbs · /x5/thumb)", () => {
 
   it("lists a lot's photo numbers and fetches a thumbnail with the VM's ID token; the lot key goes in the query only", async () => {
     const s = thumbs();
-    expect(await s.list(LOT)).toEqual({ ok: true, seqs: [1, 2, 3], photos: 24, where: "thumbs" });
+    expect(await s.list(LOT)).toEqual({ ok: true, seqs: [1, 2, 3], photos: 24, where: "thumbs", kept: 3, extracted: 0 });
     // the kept copies gone: the extracted originals are what /x5/thumb serves (in number order)
-    expect(await s.list(OLD)).toEqual({ ok: true, seqs: [3, 9], photos: 24, where: "photos" });
+    expect(await s.list(OLD)).toEqual({ ok: true, seqs: [3, 9], photos: 24, where: "photos", kept: 0, extracted: 2 });
     expect(await s.list("glovis|E1135|01|A|0101")).toEqual({ ok: false, kind: "unknown_lot" });
     const one = await s.photo(LOT, 2);
     expect(one).toEqual({ ok: true, bytes: jpeg(64, 2) });
@@ -366,9 +366,9 @@ describe("X5 thumbnails (kit 0.12.4, GET /x5/thumbs · /x5/thumb)", () => {
     store.set(GL, { seqs: [1, 2], reasons: {} });
     store.set(KC, { seqs: [], extracted: [5], reasons: {} });
     const s = thumbs();
-    expect(await s.list(GL)).toEqual({ ok: true, seqs: [1, 2], photos: 24, where: "thumbs" });
+    expect(await s.list(GL)).toEqual({ ok: true, seqs: [1, 2], photos: 24, where: "thumbs", kept: 2, extracted: 0 });
     expect(await s.photo(GL, 2)).toEqual({ ok: true, bytes: jpeg(64, 2) });
-    expect(await s.list(KC)).toEqual({ ok: true, seqs: [5], photos: 24, where: "photos" });
+    expect(await s.list(KC)).toEqual({ ok: true, seqs: [5], photos: 24, where: "photos", kept: 0, extracted: 1 });
     expect(await s.photo(KC, 5)).toEqual({ ok: true, bytes: jpeg(64, 5) });
     expect(calls.map((c) => [c.path, c.lot, c.seq])).toEqual([
       ["/x5/thumbs", GL, null],
@@ -435,8 +435,9 @@ describe("X5 thumbnails (kit 0.12.4, GET /x5/thumbs · /x5/thumb)", () => {
       { status: 200, body: JSON.stringify({ lot_key: LOT }) },
     ];
     for (let i = 0; i < 5; i++) expect(await s.list(LOT), String(i)).toEqual({ ok: false, kind: "bad" });
-    expect(await s.list(LOT)).toEqual({ ok: true, seqs: [1, 2, 3], photos: null, where: "thumbs" });
-    expect(await s.list(LOT)).toEqual({ ok: true, seqs: [], photos: null, where: null });
+    // kit 0.12.8: how many are kept and extracted, each number once (a search hit's photo reference)
+    expect(await s.list(LOT)).toEqual({ ok: true, seqs: [1, 2, 3], photos: null, where: "thumbs", kept: 2, extracted: 2 });
+    expect(await s.list(LOT)).toEqual({ ok: true, seqs: [], photos: null, where: null, kept: 0, extracted: 0 });
   });
 
   it("401: one fresh token and one retry (then auth); 403 forbidden at once; 429 waited for up to three times (then busy); a 5xx or a dropped connection once more (then network); a timeout is network; no ID token from the metadata server is network, not auth", async () => {

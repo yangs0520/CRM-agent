@@ -9,6 +9,20 @@ import type { Db, Queryable } from "./db.js";
 
 const json = (v: unknown): string => JSON.stringify(v);
 
+/** INQ-YYMMDD-NNN (migration 022_inquiry_no): the KST day of the inquiry, its place in the day from 001. */
+export const INQUIRY_NO_RE = /^INQ-[0-9]{6}-[0-9]{3,}$/u;
+
+/**
+ * The 탐색번호 of these inquiries (kit 0.12.8 - the screen shows it next to every inquiry id): inquiry_id -> INQ-…;
+ * ids with no inquiry are left out.
+ */
+export async function inquiryNos(q: Queryable, ids: readonly string[]): Promise<Map<string, string>> {
+  const list = [...new Set(ids.filter((x) => typeof x === "string" && x))];
+  if (!list.length) return new Map();
+  const { rows } = await q.query<{ inquiry_id: string; inquiry_no: string }>("SELECT inquiry_id, inquiry_no FROM crm_inquiries WHERE inquiry_id = ANY($1::text[])", [list]);
+  return new Map(rows.map((r) => [r.inquiry_id, r.inquiry_no]));
+}
+
 export interface DispatchRecord {
   dispatch_id: string;
   inquiry_id: string | null;
@@ -112,6 +126,10 @@ export class CrmRepository {
     return rows[0] ? Vehicle.parse(rows[0].data) : null;
   }
 
+  /**
+   * An inquiry is stored with its 탐색번호 (INQ-YYMMDD-NNN, kit 0.12.8): the insert trigger of migration 022_inquiry_no
+   * numbers a new row; an upsert of one that exists keeps its number (the update never sets inquiry_no).
+   */
   async upsertInquiry(input: InquiryInput, q: Queryable = this.db): Promise<Inquiry> {
     const i = Inquiry.parse(input);
     await q.query(
@@ -150,6 +168,11 @@ export class CrmRepository {
   async listAllInquiries(): Promise<Inquiry[]> {
     const { rows } = await this.db.query<{ data: unknown }>("SELECT data FROM crm_inquiries ORDER BY created_at, inquiry_id");
     return rows.map((r) => Inquiry.parse(r.data));
+  }
+
+  /** The 탐색번호 of an inquiry (INQ-YYMMDD-NNN); null when there is no such inquiry. */
+  async inquiryNo(id: string, q: Queryable = this.db): Promise<string | null> {
+    return (await inquiryNos(q, [id])).get(id) ?? null;
   }
 
   async getInquiry(id: string): Promise<Inquiry | null> {

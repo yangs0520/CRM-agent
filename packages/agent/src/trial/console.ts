@@ -28,7 +28,7 @@ export const REASON_LABELS: Readonly<Record<NotOfferedReason, string>> = {
   CANCELLED: "취소",
   NEVER_OFFERED: "타인 낙찰·판매 완료, 제시 안 함",
   RESULT_UNKNOWN: "경매 결과 미확인, 제시 안 함",
-  IN_AUCTION: "경매 진행 중 — 유찰되면 희망가로 다시 후보 (Q67)",
+  IN_AUCTION: "경매 진행 중 — 조회만 · 제시 안 함(Q67) · 유찰되면 희망가로 다시 후보",
   PASSED_CLOSED: "유찰 — 경매 종료 뒤이거나 경매일 확인 안 됨, 제시 안 함 (Q68)",
 };
 

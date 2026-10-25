@@ -1152,6 +1152,52 @@ CREATE TABLE crm_web_users (
 );
 `,
   },
+  {
+    version: "022_inquiry_no",
+    sql: `
+-- 탐색번호 (kit 0.12.8, owner 2026-10-25 ② - "탐색번호 형식번호 변경: INQ-신청일자-순번"; storage/repository.ts): every customer
+-- inquiry gets a display number INQ-YYMMDD-NNN - YYMMDD the KST day of its created_at (신청일자: the customer's last
+-- message of the inquiry), NNN its place in that day from 001 (4 digits and more after 999). inquiry_id (Q-…) stays the
+-- key everywhere (X2 origin, the random seed, AAA marks, the outbox, the graph); the number is for the screen and is
+-- never sent to a customer. The rows that exist are numbered by created_at, inquiry_id; new rows by the trigger in insert
+-- order - the day's highest number + 1 under a per-day advisory lock, so two workers of one day never take the same
+-- number (UNIQUE backs it). An upsert of an inquiry that exists keeps its number (its ON CONFLICT update never sets it).
+-- 임의 검색 (crm_adhoc_searches) get none. KST has no daylight saving: UTC + 9 hours.
+ALTER TABLE crm_inquiries ADD COLUMN inquiry_no text UNIQUE CHECK (inquiry_no ~ '^INQ-[0-9]{6}-[0-9]{3,}$');
+WITH n AS (
+  SELECT inquiry_id, to_char((created_at AT TIME ZONE 'UTC') + interval '9 hours', 'YYMMDD') AS d,
+         row_number() OVER (PARTITION BY to_char((created_at AT TIME ZONE 'UTC') + interval '9 hours', 'YYMMDD') ORDER BY created_at, inquiry_id) AS s
+    FROM crm_inquiries
+)
+UPDATE crm_inquiries i SET inquiry_no = 'INQ-' || n.d || '-' || lpad(n.s::text, greatest(3, length(n.s::text)), '0')
+  FROM n WHERE n.inquiry_id = i.inquiry_id;
+
+CREATE FUNCTION crm_inquiry_no() RETURNS trigger LANGUAGE plpgsql AS $fn$
+DECLARE
+  day text := to_char((NEW.created_at AT TIME ZONE 'UTC') + interval '9 hours', 'YYMMDD');
+  n bigint;
+BEGIN
+  IF NEW.inquiry_no IS NOT NULL THEN
+    RETURN NEW;
+  END IF;
+  -- held to the end of the transaction: a second insert of the same day waits, then reads this one's number
+  PERFORM pg_advisory_xact_lock(hashtext('crm_inquiry_no:' || day));
+  SELECT coalesce(max(substring(inquiry_no FROM 12)::bigint), 0) + 1 INTO n FROM crm_inquiries WHERE inquiry_no LIKE 'INQ-' || day || '-%';
+  NEW.inquiry_no := 'INQ-' || day || '-' || lpad(n::text, greatest(3, length(n::text)), '0');
+  RETURN NEW;
+END
+$fn$;
+CREATE TRIGGER crm_inquiry_no BEFORE INSERT ON crm_inquiries FOR EACH ROW EXECUTE FUNCTION crm_inquiry_no();
+ALTER TABLE crm_inquiries ALTER COLUMN inquiry_no SET NOT NULL;
+
+-- A deal's inquiry (kit 0.12.8 ② - the 새 거래 dialog's 문의 (탐색번호)): the inquiry it started from (no foreign key - a
+-- reference as crm_searches · crm_dispatches keep it) and the 탐색 대상 label as it read when the deal was made
+-- ("차종·세대 | 하위군", v6/inquiry-target.ts). Neither goes into the ERP feed (crm_erp_deal_snapshot lists its fields).
+ALTER TABLE crm_deals ADD COLUMN inquiry_id text;
+ALTER TABLE crm_deals ADD COLUMN target text CHECK (char_length(target) <= 160);
+CREATE INDEX crm_deals_inquiry ON crm_deals (inquiry_id) WHERE inquiry_id IS NOT NULL;
+`,
+  },
 ];
 
 /**

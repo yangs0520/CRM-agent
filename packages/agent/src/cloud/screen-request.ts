@@ -170,6 +170,11 @@ function dealRequest(kind: string, req: Req, o: Out): void {
       if (!amount(req.offer_amount)) no("제시가가 올바르지 않습니다");
       o.offer_amount = req.offer_amount;
     }
+    // kit 0.12.8: the inquiry the deal starts from (optional) - MARK_REF_RE as is, the VM checks it is the customer's
+    if (req.inquiry_id != null && req.inquiry_id !== "") {
+      if (typeof req.inquiry_id !== "string" || !MARK_REF_RE.test(req.inquiry_id)) no("문의 번호가 올바르지 않습니다");
+      o.inquiry_id = req.inquiry_id;
+    }
     message();
     return;
   }

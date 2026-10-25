@@ -833,7 +833,8 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
     const mirror = web ? new StateMirror(store) : null;
     const wake = new SyncWake();
     const bridge = new CloudBridge(db, {
-      store, approvers, inquiries: new InquiryExporter({ aaa, mq: live?.backend ?? null }), telegramSend, erp, studio: studio.flow, signal: stop.signal,
+      // kit 0.12.8: a search a person runs asks X5 for its hits' photos over the same thumbnail source
+      store, approvers, inquiries: new InquiryExporter({ aaa, mq: live?.backend ?? null, thumbs: thumbSource }), telegramSend, erp, studio: studio.flow, signal: stop.signal,
       thumbs: { available: !!fetcher, off: fetcher ? null : THUMBS_OFF }, mirror,
     });
     const passLog = (line: string) => console.log(live ? `${line} mq=${live.client.status().state}` : line);

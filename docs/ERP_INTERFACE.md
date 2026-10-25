@@ -112,7 +112,7 @@ VM 에서는 `sudo g9crm erp …`(`crm.env` · `db.env` 로 `crm erp …` 실행
 | --- | --- |
 | `deal_id` · `customer_id` | 거래 · 고객의 **CRM 번호**(고객은 이 번호뿐 — `CWA-…` 같은 임의 값, 전화번호 아님) |
 | `title` | 차량(담당자가 적는 거래 이름, 120자) |
-| `stage` · `status` · `stage_at` | 단계 1~13(§4.4) · `open`/`hold`/`done`/`cancelled` · 지금 단계에 들어온 때 |
+| `stage` · `status` · `stage_at` | 단계 1~13(§4.4) · `open` 진행 / `hold` 보류 / `done` 완료 / `cancelled` 취소(CRM 화면의 거래 현황 이름 — 키트 0.12.8, 값은 그대로) · 지금 단계에 들어온 때 |
 | `currency` · `offer_amount` | 거래 통화 · 제시가 |
 | `pi_no` · `pi_amount` | PI 번호 · PI 금액 |
 | `received_amount` | 확정된 입금의 합 |

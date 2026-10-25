@@ -136,6 +136,7 @@ import { buildPhotoInfo, buildPhotoPicks, type CloudPhotoInfo, type CloudPhotoPi
 import { THUMB_INFO_WINDOW_MS, THUMBS_OFF, thumbStateName, writeThumbState } from "./thumbs.js";
 import { AdhocSearchRepository, ADHOC_DAYS, MAX_ADHOC } from "../storage/adhoc-searches.js";
 import { channelDecision } from "../v6/channels.js";
+import { inquiryTarget, targetSnapshot } from "../v6/inquiry-target.js";
 import { offerPicks, type ScoredLot } from "../v6/targeting.js";
 import { QUEUE_LABELS } from "../trial/hits.js";
 import { PhotoInfoRepository } from "../storage/photo-info.js";
@@ -154,7 +155,7 @@ import { FILE_OBJECTS, FILE_PARTS, isMessageLabel, LABEL_GROUPS, MESSAGE_LABELS,
 import type { Db } from "../storage/db.js";
 import { effectiveStage, MessageStageRepository } from "../storage/message-stages.js";
 import { MESSAGE_STATES, MessageRepository, type ConsentRecord, type MessageState, type StoredMessage } from "../storage/messages.js";
-import { CrmRepository, DispatchStateError, type DispatchRow } from "../storage/repository.js";
+import { CrmRepository, DispatchStateError, inquiryNos, type DispatchRow } from "../storage/repository.js";
 import { SettingsStore } from "../storage/settings.js";
 import { BUYER_WITHDRAWN, buyerWithdrawn, ConsentWithdrawnError, DispatchApprovals, SendUnavailableError, TG_SEND_REFUSED, withdrawnCustomers } from "../v6/approvals.js";
 import { buildBuyers, type CloudBuyers } from "./buyers.js";
@@ -166,6 +167,7 @@ import {
   DEAL_STATUSES,
   DealError,
   DealRepository,
+  type DealStatus,
   DOC_STATES,
   isDay,
   MAX_AMOUNT,
@@ -189,7 +191,9 @@ import {
   internalPrice,
   last4,
   MAX_INQUIRY_TEXT,
+  MAX_LIST_HITS,
   MAX_TESTS,
+  storedHitLots,
   type CloudInquiries,
   type CloudInquiry,
   type CloudTestFile,
@@ -308,6 +312,11 @@ export interface CloudSummary {
     /** Deals in progress or on hold. */
     deals_active: number;
     /**
+     * Deals per class, all time (kit 0.12.8 - 진행 · 보류 · 완료 · 취소; state/customers.json carries the done and cancelled
+     * deals of the last 90 days only). Absent from the file of a VM before 0.12.8.
+     */
+    deals_by_status?: Record<DealStatus, number>;
+    /**
      * Message stages (kit 0.12.6, storage/message-stages.ts StageStats): read by Claude · set by staff (and how many
      * of those differ from Claude) · Claude's readings today (KST - live and imported from batches) · waiting in the
      * live window · failed.
@@ -365,6 +374,8 @@ export interface CloudMessage {
   dispatch_id: string | null;
   /** The inquiry stored from this message, or that the CRM's reply answered (crm_messages.inquiry_id; kit 0.12.6 - the chat's inquiry strip). */
   inquiry_id: string | null;
+  /** Kit 0.12.8: that inquiry's 탐색번호 (INQ-YYMMDD-NNN); null without an inquiry. */
+  inquiry_no: string | null;
   /** The deal stage of the message (kit 0.12.6, CloudMessageStage); null until Claude or staff read it. */
   stage: CloudMessageStage | null;
 }
@@ -482,7 +493,10 @@ export interface CloudRequest {
   labels?: MessageLabel[];
   state?: MessageState;
   note?: string;
-  /** INQUIRY_TEST: the inquiry text (1-2,000 characters) and the AAA day (YYYY-MM-DD, default the newest). */
+  /**
+   * INQUIRY_TEST: the inquiry text (1-2,000 characters) and the AAA day (YYYY-MM-DD, optional): a day is searched as it
+   * was; without one every lot in auction now or scheduled with a confirmed listing (kit 0.12.8 - owner ①).
+   */
   text?: string;
   date?: string;
   /** DEAL_CREATE, CUSTOMER_NOTE, MESSAGE_DRAFT. */
@@ -536,7 +550,10 @@ export interface CloudRequest {
   picks?: Array<{ vis: string; job: string; idx: number[]; all?: true }>;
   /** STUDIO_REQUEST (kit 0.12.4): the STUDIO_PICKS screen request whose saved photos the page takes. */
   picks_request?: string;
-  /** MARK_SET · MARK_CLEAR · MARK_LIST (kit 0.12.5): the customer's inquiry (MARK_REF_RE); MARK_SET's cars are in vis (1-200). */
+  /**
+   * MARK_SET · MARK_CLEAR · MARK_LIST (kit 0.12.5): the customer's inquiry (MARK_REF_RE); MARK_SET's cars are in vis (1-200).
+   * DEAL_CREATE (kit 0.12.8, optional): the inquiry the deal starts from - the customer's own (MARK_REF_RE).
+   */
   inquiry_id?: string;
   /** DISPATCH_APPROVE (kit 0.12.0): the approver confirmed that the account in the draft is G9's. */
   confirm_account?: boolean;
@@ -603,6 +620,7 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
   const extra = await customerExtras(db, customerIds);
   const stageRepo = new MessageStageRepository(db);
   const stageOf = await stageRepo.rows(rows.map((m) => m.message_id));
+  const inquiryNo = await inquiryNos(db, rows.map((m) => m.inquiry_id ?? ""));
   const cloudMessages: CloudMessage[] = rows.map((m) => {
     const x = m.customer_id ? extra.get(m.customer_id) : undefined;
     const st = stageOf.get(m.message_id);
@@ -626,6 +644,7 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
       origin: m.data?.origin === "crm" ? "crm" : null,
       dispatch_id: m.data?.origin === "crm" ? (m.dispatch_id ?? (typeof m.data?.dispatch_id === "string" ? m.data.dispatch_id : null)) : null,
       inquiry_id: m.inquiry_id ?? null,
+      inquiry_no: m.inquiry_id ? inquiryNo.get(m.inquiry_id) ?? null : null,
       stage: st && no !== null ? { no, by: st.manual_stage !== null ? "staff" : "claude", claude_no: st.claude_stage, conf: st.claude_confidence, why: st.claude_evidence } : null,
     };
   });
@@ -673,7 +692,10 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
   const photo_picks = await buildPhotoPicks(db, now, { available: opts.photoInfoAvailable === true, off: opts.photoInfoOff ?? null });
   // the AAA tracking of the inquiries: cars, events, requests (kit 0.12.5)
   const marks = await buildMarks(db, now, { available: opts.marksAvailable === true, off: opts.marksOff ?? MARKS_OFF_TEXT });
-  const active = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM crm_deals WHERE status IN ('open', 'hold')");
+  // the deals per class, all time (요약 › 거래 현황, kit 0.12.8)
+  const dealRows = await db.query<{ status: string; n: number }>("SELECT status, count(*)::int AS n FROM crm_deals GROUP BY status");
+  const deals_by_status = Object.fromEntries(DEAL_STATUSES.map((k) => [k, 0])) as Record<DealStatus, number>;
+  for (const r of dealRows.rows) if ((DEAL_STATUSES as readonly string[]).includes(r.status)) deals_by_status[r.status as DealStatus] = r.n;
   const st = await stageRepo.stats(kstDayStart(now), new Date(now.getTime() - LIVE_HOURS * 3_600_000).toISOString(), generated_at);
   return {
     summary: {
@@ -687,7 +709,8 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
         by_category,
         inquiries_today: await inquiriesToday(db, now),
         tests: tests.length,
-        deals_active: active.rows[0]?.n ?? 0,
+        deals_active: deals_by_status.open + deals_by_status.hold,
+        deals_by_status,
         stages: { claude: st.claude, manual: st.manual, corrected: st.corrected, today: st.today + st.today_batch, pending: st.pending, failed: st.failed },
       },
     },
@@ -948,6 +971,11 @@ function checkDealRequest(r: Record<string, unknown>, out: CloudRequest): Reques
     if (r.offer_amount !== undefined && r.offer_amount !== null) {
       if (!isAmount(r.offer_amount)) return { ok: false, error: "제시가가 올바르지 않습니다" };
       out.offer_amount = r.offer_amount;
+    }
+    // kit 0.12.8: the inquiry the deal starts from (optional - a 0.12.7 screen sends none), as the screen checks it
+    if (r.inquiry_id !== undefined && r.inquiry_id !== null && r.inquiry_id !== "") {
+      if (typeof r.inquiry_id !== "string" || !MARK_REF_RE.test(r.inquiry_id)) return { ok: false, error: "문의 번호가 올바르지 않습니다" };
+      out.inquiry_id = r.inquiry_id;
     }
     const mid = optMessage();
     if (mid === false) return { ok: false, error: "메시지 번호가 올바르지 않습니다" };
@@ -1807,7 +1835,13 @@ export class CloudBridge {
     }
     if (req.kind === "DEAL_CREATE") {
       const mid = await evidence(req.customer_id!);
-      await this.deals.create({ customer_id: req.customer_id!, title: req.title!, stage: req.stage ?? 1, currency: req.currency ?? null, offer_amount: req.offer_amount ?? null, message_id: mid, note: req.note ?? null, by, at, request_id: req.id });
+      // kit 0.12.8: the inquiry it starts from - the customer's own - and its 탐색 대상 as it reads now (kept on the deal)
+      const inquiry = req.inquiry_id ? await this.flowInquiry(req) : null;
+      const target = inquiry ? targetSnapshot(inquiryTarget(inquiry).label) : null;
+      await this.deals.create({
+        customer_id: req.customer_id!, title: req.title!, stage: req.stage ?? 1, currency: req.currency ?? null, offer_amount: req.offer_amount ?? null, message_id: mid, note: req.note ?? null,
+        inquiry_id: inquiry?.inquiry_id ?? null, target, by, at, request_id: req.id,
+      });
       await done(mid);
       return;
     }
@@ -2319,7 +2353,11 @@ export class CloudBridge {
    * INQUIRY_SEARCH (kit 0.12.6 - the chat's [탐색]): the inquiry searched over MQ (X2 → X3, as the live dry run) and
    * stored as the agent stores one - its lots in crm_lots, the result in crm_searches (search id from the request id,
    * so a retried request stores nothing twice; no dispatch plan kept). The deal at 인쿼리 then moves to 탐색 by itself
-   * (Q73). Only AAA's answer is stored: no MQ (or MQ resting after a failure) is refused, never the 시험 대역.
+   * (Q73). Only AAA's answer is stored: no MQ (or MQ resting after a failure) is refused, never the 시험 대역. Without a
+   * date, as every MQ search: every lot in auction now or scheduled (the X2 출품 창 - kit 0.12.8, owner ①). Kit 0.12.8
+   * (owner ⑥): the rows the screen shows (picks, then excluded; MAX_LIST_HITS) get their photo reference from X5 before
+   * the search is stored - kept with it (hit_photos, by lot key in the database), so inquiries.json shows it without
+   * asking X5 again.
    */
   private async inquirySearch(req: CloudRequest, by: string): Promise<void> {
     const inquiry = await this.flowInquiry(req);
@@ -2341,7 +2379,9 @@ export class CloudBridge {
     // an excluded hit keeps its VIS too (X3's): its photos (SEARCH_THUMBS) and marks find its lot by it
     const visOf = new Map(run.run.hits.filter((h) => h.vis && VIS_RE.test(h.vis)).map((h) => [h.lot_key, h.vis!]));
     const excluded = run.run.result.excluded.map((x) => ({ ...x, vis: visOf.get(x.lot_key) ?? null }));
-    const result = { ...run.run.result, excluded, search_id: searchId, dispatches: [], searched_by: by };
+    const dayOf = (k: string) => run.lots.get(k)?.listing.auction_date ?? run.run.result.vehicles.find((v) => v.vehicle_id === k)?.auction_date ?? null;
+    const photos = await this.inquiries.hitPhotos(storedHitLots({ lots: run.run.result.lots, excluded }, MAX_LIST_HITS, dayOf), this.now());
+    const result = { ...run.run.result, excluded, search_id: searchId, dispatches: [], searched_by: by, hit_photos: Object.fromEntries(photos) };
     await this.db.transaction(async (tx) => {
       for (const v of result.vehicles) await this.crm.upsertLot(v, tx);
       await this.crm.saveSearch(result, tx);

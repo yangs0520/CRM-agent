@@ -189,7 +189,7 @@
       "type": "boolean"
     },
     "listing_horizon_days": {
-      "default": 7,
+      "default": 30,
       "type": "integer",
       "minimum": 0,
       "maximum": 30

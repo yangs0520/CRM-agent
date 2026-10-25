@@ -283,9 +283,16 @@ const CORPUS: unknown[] = [
   { kind: "MESSAGE_RELABEL", message_id: "M1", labels: ["nope"] }, { kind: "MESSAGE_STATE", message_id: "M1", state: "doing" }, { kind: "MESSAGE_STATE", message_id: "M1", state: "x" },
   { kind: "MESSAGE_STAGE", message_id: "M1", stage: 0 }, { kind: "MESSAGE_STAGE", message_id: "M1", stage: 13 }, { kind: "MESSAGE_STAGE", message_id: "M1", stage: 14 }, { kind: "MESSAGE_STAGE", message_id: "M1", stage: 2.5 },
   { kind: "INQUIRY_TEST", text: "  Sorento 2021  " }, { kind: "INQUIRY_TEST", text: "" }, { kind: "INQUIRY_TEST", text: "a".repeat(2001) }, { kind: "INQUIRY_TEST", text: "x", date: "2026-02-30" }, { kind: "INQUIRY_TEST", text: "x", date: "2026-10-12", note: "ignored" },
+  // kit 0.12.8 (owner ①): no date - every lot in auction now or scheduled - the same on all three sides
+  { kind: "INQUIRY_TEST", text: "x", date: "" }, { kind: "INQUIRY_TEST", text: "x", date: "  " }, { kind: "INQUIRY_TEST", text: "x", date: null },
   { kind: "DEAL_CREATE", customer_id: "C1", title: "Sorento", stages: 13 }, { kind: "DEAL_CREATE", customer_id: "C1", title: "Sorento" },
   { kind: "DEAL_CREATE", customer_id: "C1", title: " Sorento ", stages: 13, stage: 4, currency: "USD", offer_amount: 12000, message_id: "M1" }, { kind: "DEAL_CREATE", customer_id: "C1", title: "x", stages: 13, currency: "usd" },
   { kind: "DEAL_CREATE", customer_id: "C1", title: "x".repeat(121), stages: 13 }, { kind: "DEAL_CREATE", customer_id: "C1", title: "x", stages: 13, offer_amount: -1 },
+  // kit 0.12.8: the inquiry the deal starts from (optional; MARK_REF_RE as is - no trimming)
+  { kind: "DEAL_CREATE", customer_id: "C1", title: "x", stages: 13, inquiry_id: "Q-20261024093000-a1b2c3" }, { kind: "DEAL_CREATE", customer_id: "C1", title: "x", stages: 13, inquiry_id: "" },
+  { kind: "DEAL_CREATE", customer_id: "C1", title: "x", stages: 13, inquiry_id: null }, { kind: "DEAL_CREATE", customer_id: "C1", title: "x", stages: 13, inquiry_id: " Q1" },
+  { kind: "DEAL_CREATE", customer_id: "C1", title: "x", stages: 13, inquiry_id: "-bad" }, { kind: "DEAL_CREATE", customer_id: "C1", title: "x", stages: 13, inquiry_id: 12 },
+  { kind: "DEAL_CREATE", customer_id: "C1", title: "x", stages: 13, inquiry_id: "Q".repeat(65) }, { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 2, stages: 13, inquiry_id: "Q1" },
   { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 7, stages: 13, amount: 500, paid_on: "2026-10-01" }, { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 7, stages: 13, amount: 0 },
   { kind: "DEAL_STAGE", deal_id: "D-1", stage: 2, stages: 13 }, { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 3, stages: 13, proposal: "stock" }, { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 13, stages: 13, doc: { kind: "deregistration", state: "sent" } },
   { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 13, stages: 13, doc: { kind: "x", state: "sent" } }, { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 14, stages: 13 },

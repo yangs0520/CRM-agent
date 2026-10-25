@@ -8,6 +8,8 @@ import { kstDate, listingClockOf, listingStateOf, listingStateText, roundStateAt
 import { classifyLotPrice, offerPriceForLot } from "../src/lot-price.js";
 import { RoundTracker } from "../src/mq/rounds.js";
 import { listingFilter } from "../src/v6/targeting.js";
+import { listingScopeText, listingWindowText } from "../src/cloud/inquiries.js";
+import { REASON_LABELS } from "../src/trial/console.js";
 
 const cfg = AgentConfig.parse({});
 const lot = (o: Partial<LotPrice>): LotPrice =>
@@ -100,9 +102,20 @@ describe("Q67 · Q68: what is offered, by lot and round state (§3 D19)", () => 
 });
 
 describe("X2 출품 창 and the round events (contract 1.2 §8.3 · §8.4)", () => {
-  it("asks AAA for 경매 전 and passed lots up to 7 days ahead, passed until the round closes, one lot per VIS", () => {
-    expect(listingFilter(cfg)).toEqual({ states: ["upcoming", "passed"], horizon_days: 7, passed_until: "round_close", dedupe_vis: true });
+  it("kit 0.12.8 (owner ①): asks AAA for every lot in auction now or scheduled - 경매 전 up to 30 days ahead (all), in progress, passed until the round closes, one lot per VIS", () => {
+    expect(listingFilter(cfg)).toEqual({ states: ["upcoming", "in_auction", "passed"], horizon_days: 30, passed_until: "round_close", dedupe_vis: true });
+    expect(cfg.listing_horizon_days).toBe(30);
     expect(listingFilter({ listing_horizon_days: 3 }).horizon_days).toBe(3);
+    expect(() => AgentConfig.parse({ listing_horizon_days: 31 })).toThrow(); // the contract maximum
+    // in scope, looked at only: a lot of a round in progress is not offered (Q67), the reason says so
+    expect(classifyLotPrice(lot({ listing_state: "in_auction" }))).toMatchObject({ applied_price: null, reason: "IN_AUCTION" });
+    expect(REASON_LABELS.IN_AUCTION).toBe("경매 진행 중 — 조회만 · 제시 안 함(Q67) · 유찰되면 희망가로 다시 후보");
+    expect(listingWindowText(listingFilter(cfg))).toBe("출품 창: 진행 중 · 예정(출품 확정 전체) · 유찰(경매 종료까지) · 차 1대씩");
+    expect(listingWindowText(listingFilter({ listing_horizon_days: 7 }))).toBe("출품 창: 진행 중 · 예정(개시 전 · 7일 안) · 유찰(경매 종료까지) · 차 1대씩");
+    expect(listingWindowText(ListingFilter.parse({ states: ["upcoming", "passed"] }))).toBe("출품 창: 예정(개시 전 · 7일 안) · 유찰(경매 종료까지) · 차 1대씩"); // a search stored before
+    expect(listingScopeText(listingFilter(cfg), "2026-10-25T05:00:00Z")).toBe("진행 중 · 예정 전체 (10-25 ~ 11-24)");
+    expect(listingScopeText(listingFilter({ listing_horizon_days: 0 }), "2026-10-24T16:00:00Z")).toBe("진행 중 · 예정 전체 (10-25)"); // KST
+    expect(listingScopeText(undefined, "2026-10-25T05:00:00Z")).toBeNull();
     expect(() => ListingFilter.parse({ states: [] })).toThrow();
     expect(() => ListingFilter.parse({ states: ["sold"] })).toThrow();
     expect(() => AgentConfig.parse({ auction_close_fallback_kst: "6pm" })).toThrow();

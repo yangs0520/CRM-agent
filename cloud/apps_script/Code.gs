@@ -270,8 +270,9 @@ function getState(have) {
  *          picks?:Array<{vis:string, job:string, idx?:number[], all?:boolean}>, picks_request?:string, inquiry_id?:string}} req
  *   DISPATCH_APPROVE: dispatch_id · confirm_account(true — 입금 계좌가 든 글을 '입금 계좌 = G9 계좌'로 확인함; 없으면 VM 이 그 글의 승인을 거절)
  *   MESSAGE_STAGE(키트 0.12.6): message_id · stage(0 해당 없음 ~ 13) — 담당자가 고친 메시지 단계(분류 학습 자료 — 거래는 움직이지 않음)
- *   INQUIRY_TEST: text(문의, 2,000자까지) · date(AAA 날짜 YYYY-MM-DD, 비우면 가장 최근) — 검색만, 발송 없음
+ *   INQUIRY_TEST: text(문의, 2,000자까지) · date(AAA 날짜 YYYY-MM-DD — 고르면 그날 그대로, 비우면 경매 진행 중 · 진행 예정(출품 확정) 전체) — 검색만, 발송 없음
  *   DEAL_CREATE: customer_id · title(차량, 120자) · stage(1~13, 기본 1) · currency · offer_amount · message_id(근거 메시지 — 처리 완료로)
+ *     · inquiry_id(키트 0.12.8, 선택 — 거래가 시작된 문의: 그 고객의 문의만, VM 이 탐색번호 · 탐색 대상을 거래에 남김)
  *   DEAL_STAGE: deal_id · stage · amount · paid_on(7 입금 확인 · 9 대금 완납) · proposal(3: stock|price) · doc(13: {kind, state}) · message_id
  *     — 되돌리기는 note(이유) 필수(VM 이 확인)
  *   DEAL_CREATE · DEAL_STAGE 는 stages(화면의 단계 표 — 13)가 있어야 함(키트 0.12.6): 없으면 옛 화면(14단계)의 번호 — STAGE_TABLE_OLD 로 거절
@@ -428,6 +429,11 @@ function dealRequest_(kind, req, o) {
     if (req.stage != null && req.stage !== '') { if (!stage(req.stage)) throw new Error(STAGE_RANGE_ERROR); o.stage = req.stage; }
     if (req.currency != null && req.currency !== '') { if (!/^[A-Z]{3}$/.test(String(req.currency))) throw new Error('통화는 USD 처럼 세 글자입니다'); o.currency = String(req.currency); }
     if (req.offer_amount != null && req.offer_amount !== '') { if (!amount(req.offer_amount)) throw new Error('제시가가 올바르지 않습니다'); o.offer_amount = req.offer_amount; }
+    // kit 0.12.8: the inquiry the deal starts from (optional) - MARK_REF_RE as is, the VM checks it is the customer's
+    if (req.inquiry_id != null && req.inquiry_id !== '') {
+      if (typeof req.inquiry_id !== 'string' || !MARK_REF_RE.test(req.inquiry_id)) throw new Error('문의 번호가 올바르지 않습니다');
+      o.inquiry_id = req.inquiry_id;
+    }
     message();
     return;
   }

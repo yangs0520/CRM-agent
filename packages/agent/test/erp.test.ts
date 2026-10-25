@@ -249,6 +249,18 @@ describe("ERP outbox and feed (erp-feed/0.2)", () => {
     expect(full).toHaveLength(4);
     expect(full[0]).toContain(ERP_FEED_SCHEMA);
   });
+
+  it("kit 0.12.8 ②: a deal made from an inquiry keeps it (number, 탐색 대상) on the deal only - the feed's snapshot stays erp-feed/0.2's strict shape", async () => {
+    await seedCloud(db);
+    const deals = new DealRepository(db);
+    const d = await deals.create({ customer_id: "C1", title: "쏘렌토", inquiry_id: "Q1", target: "기아 쏘렌토 › 전 세대", by: STAFF, at: at(2) });
+    expect(d).toMatchObject({ inquiry_id: "Q1", inquiry_no: "INQ-261011-001", target: "기아 쏘렌토 › 전 세대" });
+    const items = await feed().list();
+    expect(items).toHaveLength(1);
+    expect(ErpFeedItem.parse(items[0])).toEqual(items[0]);
+    expect(ErpDealSnapshot.parse(items[0]!.deal)).toEqual(items[0]!.deal);
+    expect(JSON.stringify(items)).not.toMatch(/INQ-|inquiry|탐색/u);
+  });
 });
 
 describe("migration 009 on a database that already has deals (kit 0.7.0)", () => {
@@ -262,7 +274,7 @@ describe("migration 009 on a database that already has deals (kit 0.7.0)", () =>
       await deals.moveStage({ deal_id: "D-0001", stage: 4, by: STAFF, at: at(2) });
       await deals.edit({ deal_id: "D-0001", changes: { pi_no: "PI-7", pi_amount: 12500 }, by: STAFF, at: at(3) });
       await deals.create({ customer_id: "C1", title: "투싼", by: STAFF, at: at(4) }); // D-0002
-      expect(await migrate(old)).toEqual(["009_erp_access", "010_telegram", "011_buyers", "012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users"]);
+      expect(await migrate(old)).toEqual(["009_erp_access", "010_telegram", "011_buyers", "012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no"]);
       const f = new ErpFeed(old, { now: () => NOW });
       const items = await f.list();
       expect(items.map((i) => [i.deal_id, i.kind, i.event_id, i.at])).toEqual([
@@ -300,7 +312,7 @@ describe("migration 019 (kit 0.12.6): the 14-stage table → 13 stages", () => {
       await old.query("UPDATE crm_erp_outbox SET acked_at = $1, acked_by = 'erp' WHERE id < (SELECT max(id) FROM crm_erp_outbox)", [at(4)]);
       const f = new ErpFeed(old, { now: () => NOW });
       const last = (await old.query<{ id: string }>("SELECT max(id)::text AS id FROM crm_deal_events")).rows[0]!.id;
-      expect(await migrate(old)).toEqual(["019_stages13", "020_message_stages", "021_web_users"]);
+      expect(await migrate(old)).toEqual(["019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no"]);
       const stages = await old.query<{ deal_id: string; stage: number }>("SELECT deal_id, stage FROM crm_deals ORDER BY deal_id");
       expect(stages.rows.map((r) => [r.deal_id, r.stage])).toEqual([["D-0001", 9], ["D-0002", 9], ["D-0003", 9], ["D-0004", 11], ["D-0005", 12], ["D-0006", 13]]);
       const moves = await old.query<{ deal_id: string; from_stage: number; to_stage: number }>("SELECT deal_id, from_stage, to_stage FROM crm_deal_events WHERE kind = 'stage' ORDER BY id");

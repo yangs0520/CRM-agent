@@ -441,13 +441,16 @@ function nodeGroups(picked: readonly Ranked[], all: ReadonlyArray<{ x: Indexed }
   return [...seen].map(([node, label]) => ({ layer: "I" as const, node, label, cos: null, n: counts.get(node) ?? 0 }));
 }
 
-/** The CRM view of one loaded day: release, searchable lots with trial vectors, X5 / X3 / embedder stand-ins. */
-export function buildTrialWorld(day: AaaDay, meta: { dir: string; dates: string[]; ignored: string[] }): TrialWorld {
+/**
+ * The CRM view of one loaded day: release, searchable lots with trial vectors, X5 / X3 / embedder stand-ins. `tag` names
+ * the release instead of the day (kit 0.12.8: several days merged - trial-live-<first>_<last>-<vectors>).
+ */
+export function buildTrialWorld(day: AaaDay, meta: { dir: string; dates: string[]; ignored: string[]; tag?: string }): TrialWorld {
   const realCount = day.lots.filter((l) => l.vector_source === "v6").length;
   const vectorSource: VectorSource = realCount === 0 ? "standin" : realCount === day.lots.length ? "v6" : "mixed";
   const encoder = day.encoder_version && EncoderVersion.safeParse(day.encoder_version).success ? day.encoder_version : AAA_BASELINE.encoder_version;
   const release: SidecarRelease = {
-    release_id: `trial-${day.date}-${vectorSource}`,
+    release_id: `trial-${meta.tag ?? day.date}-${vectorSource}`,
     embedder_fingerprint: STANDIN_FINGERPRINT,
     space_id: AAA_BASELINE.codebook.space_id,
     codebook_version: day.codebook_version ?? AAA_BASELINE.codebook.version,

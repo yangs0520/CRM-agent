@@ -17,6 +17,7 @@ import { siteOfLotKey, type PhotoSite, type TrackKind } from "../studio/contract
 import { MARK_NO_LOTS } from "../studio/marks.js";
 import type { Db } from "../storage/db.js";
 import { MarkRepository, type MarkEnded, type MarkRequestKind, type MarkRequestRow, type MarkRequestSource, type MarkRowStatus, type MarkSource, type TrackEventRow } from "../storage/marks.js";
+import { inquiryNos } from "../storage/repository.js";
 
 /** Inquiries with cars or events of this many days are listed, at most MARKS_LIMIT. */
 export const MARKS_DAYS = 60;
@@ -66,6 +67,8 @@ export interface CloudMarkRequest {
 
 export interface CloudMarkInquiry {
   inquiry_id: string;
+  /** Kit 0.12.8: the inquiry's 탐색번호 (INQ-YYMMDD-NNN) - the customer card names an inquiry older than inquiries.json by it; null when the CRM has no such inquiry. */
+  inquiry_no: string | null;
   customer_id: string;
   /** Cars active now. */
   active: number;
@@ -141,6 +144,7 @@ export async function buildMarks(db: Db, now: Date, opts: { available: boolean; 
   const requests = await repo.requestsOf(ids, MARK_REQUESTS_LIMIT);
   const events = await repo.eventsOf(ids, MARK_EVENTS_LIMIT);
   const clears = await repo.lastClears(ids);
+  const nos = await inquiryNos(db, ids);
   return {
     v: 1,
     generated_at: now.toISOString(),
@@ -178,6 +182,7 @@ export async function buildMarks(db: Db, now: Date, opts: { available: boolean; 
       cars.sort((a, b) => Number(b.active) - Number(a.active) || b.order.localeCompare(a.order));
       return {
         inquiry_id: q.inquiry_id,
+        inquiry_no: nos.get(q.inquiry_id) ?? null,
         customer_id: q.customer_id,
         active: cars.filter((c) => c.active).length,
         requests: requests

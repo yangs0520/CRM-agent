@@ -675,9 +675,13 @@ export interface SearchRequestOptions {
   listing?: boolean;
 }
 
-/** 출품 창 of a live search (PRD §3 D19): 경매 전 lots before their round opens (Q67), passed lots until 경매 종료 (Q68). */
+/**
+ * 출품 창 of a live search (PRD §3 D19): 경매 전 lots (Q67), passed lots until 경매 종료 (Q68) and - kit 0.12.8, owner ①
+ * "경매 진행 중 또는 경매 진행 예정(출품 확정 분) 전체" - the lots of a round in progress: looked at, not offered (Q67 -
+ * classifyLotPrice IN_AUCTION; a lot that passes comes back at its 희망가). The horizon is the setting (default 30, all).
+ */
 export const listingFilter = (cfg: Pick<AgentConfig, "listing_horizon_days">): ListingFilter =>
-  ListingFilter.parse({ states: ["upcoming", "passed"], horizon_days: cfg.listing_horizon_days, passed_until: "round_close", dedupe_vis: true });
+  ListingFilter.parse({ states: ["upcoming", "in_auction", "passed"], horizon_days: cfg.listing_horizon_days, passed_until: "round_close", dedupe_vis: true });
 
 /**
  * The X2 request of an inquiry per mode (AAA_SEARCH_CONTRACT §1.4, §2): `t` is the embedded inquiry text (model) or

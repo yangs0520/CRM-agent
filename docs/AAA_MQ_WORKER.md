@@ -113,7 +113,7 @@ worker 는 시작할 때와 다시 연결할 때마다, **활성 release `<R>`**
 | 입력 | 문자열 → `chunk_text` → `Embedder.embed('query: ' + 청크)` (`search.py:47-49`) | **임베딩하지 않음**(PRD §3 D1: 임베딩 주체 = CRM). `req.chunks[i].t_block` 을 f32le-base64 로 풀어 256 차원 질의 T. `class` · 무작위 `anything` 은 청크 없음 |
 | 활성 코드북 | `norm.codebook_version WHERE active` (`search.py:53`) | 같음 + `req.codebook.version` 과 다르면 `warnings: [{code: CODEBOOK_VERSION_DIFF}]`(거절 아님, R4) |
 | 1차 노드 | `node_stat.t_centroid` 코사인 상위 20 (`search.py:55-63`) | 계약 §1.2(W > D > I 하향 빔, A0 하드 필터 먼저). 처음 판은 지금 방식 그대로 + A0 필터만 더해도 됨 |
-| lot 모으기 | I → D → W 로 `lot6` (`search.py:64-73`) | 같음, `filters`(범위 · 세대 · 연식 · 적용 가격 · 주행 · 제외 코드 · 인승 · 옵션 · 색상 · 사고)로 거름 — 모름은 남기고 `checks` 에 `unknown` |
+| lot 모으기 | I → D → W 로 `lot6` (`search.py:64-73`) | 같음, `filters`(범위 · 세대 · 연식 · 적용 가격 · 주행 · 제외 코드 · 인승 · 옵션 · 색상 · 사고 · **출품 창 `listing`**)로 거름 — 모름은 남기고 `checks` 에 `unknown`. `listing`(계약 §8.3)은 순위 **전에** 수집기 DB 상태로: CRM 키트 0.12.8 부터 `states: [upcoming, in_auction, passed]` · `horizon_days: 30` · `dedupe_vis` 를 보냄(진행 중 출품도 돌려줌 — CRM 이 조회만 하고 제시하지 않음). 7.12.18 worker 는 이 칸을 무시함(`docs/AAA_LISTING_TASK.md`) |
 | 채점 | T 코사인만 (`search.py:76-81`) | 처음 판은 T(모드 `model` · `spec` · 선호 `anything`), `class` 는 C 유사도, 무작위는 `anything.seed` 로 섞음. 2차(C → O → 프로필 가중합)는 계약 §5 항목 4 |
 | 청크 융합 | RRF k=60 (`search.py:84-86`) | `params.rrf_k` |
 | 반환 | `identity` · 시작가 · 낙찰가 · 사고 (`search.py:85`, `89`) | 계약 §3.1 의 칸만 — `details` 9칸 · `group` · `checks` · `price`(내부) · `vis`(VIN 10~17, 대문자 8자 또는 null) · `lot_key`. 경매장 · 출품번호 · 경매일 · 차량번호 · 전체 VIN · `ext_lot_id` 는 넣지 않음 |
