@@ -1,38 +1,48 @@
 /**
- * Deals and customer notes (PRD §3 D22). A deal is one sale to one customer, followed through 14 stages; staff move it
- * on the Apps Script screen (cloud/bridge.ts), message labels only suggest the next stage. Every change is an event
- * with its actor, time and evidence message. A change carrying a screen request id is applied once: a retried request
- * finds its event (or deal, or note) and changes nothing. Amounts are internal values and never reach a customer.
+ * Deals and customer notes (PRD §3 D22). A deal is one sale to one customer, followed through 13 stages in three groups
+ * (kit 0.12.6, owner 2026-10-25 - 인쿼리 · 계약 · 물류; the 14-stage table before it is renumbered by migration
+ * 019_stages13); staff move it on the Apps Script screen (cloud/bridge.ts), message labels, the message stages and the
+ * ERP's facts only suggest the next stage. Every change is an event with its actor, time and evidence message. A
+ * change carrying a screen request id is applied once: a retried request finds its event (or deal, or note) and changes
+ * nothing. Amounts are internal values and never reach a customer.
  */
 import type { Db, Queryable } from "./db.js";
 
-export const DEAL_STAGE_GROUPS = ["sales", "contract", "payment", "shipping"] as const;
+export const DEAL_STAGE_GROUPS = ["inquiry", "contract", "logistics"] as const;
 export type DealStageGroup = (typeof DEAL_STAGE_GROUPS)[number];
+/** The groups as the screen names them. */
+export const DEAL_STAGE_GROUP_NAMES: Readonly<Record<DealStageGroup, string>> = { inquiry: "인쿼리", contract: "계약", logistics: "물류" };
 
-/** The 14 stages (Korean name as the screen shows it, English as the business uses it). */
+/** The 13 stages (Korean name as the screen shows it, English as the business uses it). `key` is stable. */
 export const DEAL_STAGES: ReadonlyArray<{ no: number; key: string; ko: string; en: string; group: DealStageGroup }> = [
-  { no: 1, key: "inquiry", ko: "인쿼리", en: "Inquiry", group: "sales" },
-  { no: 2, key: "searching", ko: "탐색", en: "Searching", group: "sales" },
-  { no: 3, key: "proposal", ko: "제시", en: "Proposal [stock | price]", group: "sales" },
+  { no: 1, key: "inquiry", ko: "인쿼리", en: "Inquiry", group: "inquiry" },
+  { no: 2, key: "searching", ko: "탐색", en: "Searching", group: "inquiry" },
+  { no: 3, key: "proposal", ko: "제시", en: "Proposal [stock | price]", group: "inquiry" },
   { no: 4, key: "contract_request", ko: "계약 요청", en: "Contract Request", group: "contract" },
   { no: 5, key: "pi", ko: "견적 전송", en: "PI (Proforma Invoice)", group: "contract" },
   { no: 6, key: "fund_transfer", ko: "송금", en: "Fund Transfer", group: "contract" },
   { no: 7, key: "transfer_confirm", ko: "입금 확인", en: "Confirm", group: "contract" },
   { no: 8, key: "contract", ko: "계약 체결", en: "Contract", group: "contract" },
-  { no: 9, key: "full_payment", ko: "대금 완납", en: "Full payment", group: "payment" },
-  { no: 10, key: "payment_confirm", ko: "완납 확인", en: "Confirm", group: "payment" },
-  { no: 11, key: "complete", ko: "계약 완료", en: "Complete the contract", group: "payment" },
-  { no: 12, key: "awaiting_shipment", ko: "선적 대기", en: "Awaiting shipment", group: "shipping" },
-  { no: 13, key: "release", ko: "출고", en: "Release", group: "shipping" },
-  { no: 14, key: "documentation", ko: "서류", en: "Documentation [Request | Transmitted]", group: "shipping" },
+  { no: 9, key: "full_payment", ko: "대금 완납", en: "Full payment", group: "contract" },
+  { no: 10, key: "stock_in", ko: "입고", en: "Stock-in", group: "logistics" },
+  { no: 11, key: "awaiting_shipment", ko: "선적 대기", en: "Awaiting shipment", group: "logistics" },
+  { no: 12, key: "release", ko: "출고", en: "Release", group: "logistics" },
+  { no: 13, key: "documentation", ko: "서류", en: "Documentation [Request | Transmitted]", group: "logistics" },
 ];
 export const DEAL_STAGE_COUNT = DEAL_STAGES.length;
-/** Stages that confirm money received: the amount and day are recorded with the move. */
-export const PAYMENT_STAGES: readonly number[] = [7, 10];
+/** "단계는 1 ~ 13 입니다" - what a stage outside the table is told. */
+export const STAGE_RANGE_ERROR = `단계는 1 ~ ${DEAL_STAGES.length} 입니다`;
+/** Stages that confirm money received: the amount and day are recorded with the move (입금 확인 · 대금 완납). */
+export const PAYMENT_STAGES: readonly number[] = [7, 9];
 export const PROPOSAL_STAGE = 3;
 export const PROPOSAL_KINDS = ["stock", "price"] as const;
 export type ProposalKind = (typeof PROPOSAL_KINDS)[number];
-export const DOCS_STAGE = 14;
+export const DOCS_STAGE = 13;
+/**
+ * The 14-stage table (kits 0.7.0 - 0.12.5) → the 13 stages: 10 완납 확인 and 11 계약 완료 become 9 대금 완납, 12 선적 대기 ·
+ * 13 출고 · 14 서류 move one down, 입고 (10) is new (owner 2026-10-25). Migration 019_stages13 applies the same map.
+ */
+export const OLD_STAGE_MAP: Readonly<Record<number, number>> = { 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7, 8: 8, 9: 9, 10: 9, 11: 9, 12: 11, 13: 12, 14: 13 };
 /** 수출신고필증 (수출 면장) and 말소증, each requested by the customer and then sent. */
 export const DEAL_DOCS = ["export_declaration", "deregistration"] as const;
 export type DealDoc = (typeof DEAL_DOCS)[number];
@@ -182,7 +192,7 @@ export class DealRepository {
     const title = clean(input.title, MAX_DEAL_TITLE, "차량");
     if (!title) throw new DealError("차량(거래 이름)을 입력하세요");
     const stage = input.stage ?? 1;
-    if (!Number.isInteger(stage) || stage < 1 || stage > DEAL_STAGE_COUNT) throw new DealError("단계는 1 ~ 14 입니다");
+    if (!Number.isInteger(stage) || stage < 1 || stage > DEAL_STAGE_COUNT) throw new DealError(STAGE_RANGE_ERROR);
     const currency = input.currency ? input.currency.trim().toUpperCase() : null;
     if (currency !== null && !/^[A-Z]{3}$/u.test(currency)) throw new DealError("통화는 USD 처럼 세 글자입니다");
     const offer = amount(input.offer_amount, "제시가");
@@ -210,8 +220,8 @@ export class DealRepository {
   }
 
   /**
-   * Move a deal to a stage (forward, or back to correct a mistake - with the reason as its note, PRD Q76). At 7 and 10 a
-   * confirmed payment (amount, day) is added to the received amount; at 3 the proposal kinds (stock / price) and at 14 a
+   * Move a deal to a stage (forward, or back to correct a mistake - with the reason as its note, PRD Q76). At 7 and 9 a
+   * confirmed payment (amount, day) is added to the received amount; at 3 the proposal kinds (stock / price) and at 13 a
    * document step are recorded, also when the deal is already at that stage. A finished or cancelled deal is not moved.
    * `onlyForward` (the automatic moves): nothing happens unless the deal is open and below `stage`.
    */
@@ -228,15 +238,15 @@ export class DealRepository {
   } & Who): Promise<{ deal: Deal; applied: boolean }> {
     const by = actor(input.by);
     const stage = input.stage;
-    if (!Number.isInteger(stage) || stage < 1 || stage > DEAL_STAGE_COUNT) throw new DealError("단계는 1 ~ 14 입니다");
+    if (!Number.isInteger(stage) || stage < 1 || stage > DEAL_STAGE_COUNT) throw new DealError(STAGE_RANGE_ERROR);
     const paid = amount(input.amount, "입금액");
-    if (paid !== null && (paid <= 0 || !PAYMENT_STAGES.includes(stage))) throw new DealError("입금액은 입금 확인 · 완납 확인 단계에서만 0보다 크게 적습니다");
+    if (paid !== null && (paid <= 0 || !PAYMENT_STAGES.includes(stage))) throw new DealError("입금액은 입금 확인 · 대금 완납 단계에서만 0보다 크게 적습니다");
     if (input.paid_on && paid === null) throw new DealError("입금일은 입금액과 함께 적습니다");
     if (input.paid_on && !isDay(input.paid_on)) throw new DealError("입금일은 YYYY-MM-DD 로 적으세요");
     const proposals: ProposalKind[] = input.proposal ? (typeof input.proposal === "string" ? [input.proposal as ProposalKind] : [...input.proposal]) : [];
     if (proposals.some((k) => !(PROPOSAL_KINDS as readonly string[]).includes(k))) throw new DealError("제시 종류는 재고 · 가격입니다");
     if (proposals.length && stage !== PROPOSAL_STAGE) throw new DealError("재고 · 가격 제시는 3단계(제시)에서만 기록합니다");
-    if (input.doc && stage !== DOCS_STAGE) throw new DealError("서류 요청 · 전송은 14단계(서류)에서만 기록합니다");
+    if (input.doc && stage !== DOCS_STAGE) throw new DealError(`서류 요청 · 전송은 ${DOCS_STAGE}단계(서류)에서만 기록합니다`);
     const note = clean(input.note, 200, "메모");
     return this.db.transaction(async (tx) => {
       if (input.request_id) {

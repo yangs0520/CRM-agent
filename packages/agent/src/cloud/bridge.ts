@@ -82,7 +82,7 @@
  * answered and its result keeps the text only redacted. Log lines carry counts and error classes only.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { VIS_RE, type Customer } from "@crm/contracts";
+import { VIS_RE, type Customer, type Inquiry, type Vehicle } from "@crm/contracts";
 import { approvalContext, approvalRows, draftNotes, draftTemplate, draftWebPage, isWebRelease, type DraftSellerInfo, type DraftTemplateInfo } from "../admin/approvals.js";
 import { readSeller } from "../erp/buyers.js";
 import {
@@ -133,6 +133,10 @@ import { CUSTOMER_PAGES_OFF_TEXT } from "../studio/settings.js";
 import { buildTemplates, buildWebPages, type CloudTemplates, type CloudWebPages } from "./templates.js";
 import { buildPhotoInfo, buildPhotoPicks, type CloudPhotoInfo, type CloudPhotoPicks, type CloudThumbsSwitch } from "./photo-info.js";
 import { THUMB_INFO_WINDOW_MS, THUMBS_OFF, thumbStateName, writeThumbState } from "./thumbs.js";
+import { AdhocSearchRepository, ADHOC_DAYS, MAX_ADHOC } from "../storage/adhoc-searches.js";
+import { channelDecision } from "../v6/channels.js";
+import { offerPicks, type ScoredLot } from "../v6/targeting.js";
+import { QUEUE_LABELS } from "../trial/hits.js";
 import { PhotoInfoRepository } from "../storage/photo-info.js";
 import { PhotoPickRepository, type PickVehicle } from "../storage/photo-picks.js";
 import { THUMB_JOB_KEEP_MS, ThumbJobRepository, visKey, type ThumbJobRow, type ThumbPhotoRow } from "../storage/photo-thumbs.js";
@@ -143,8 +147,11 @@ import { ErpError, ErpFeed } from "../erp/feed.js";
 import type { LabelHit } from "../messages/classify.js";
 import { customerAliases } from "../messages/aliases.js";
 import { redactForLabeling } from "../messages/dataset.js";
+import { LIVE_HOURS } from "../messages/stage-runner.js";
+import { NO_STAGE } from "../messages/stages.js";
 import { FILE_OBJECTS, FILE_PARTS, isMessageLabel, LABEL_GROUPS, MESSAGE_LABELS, type FileObject, type FilePart, type LabelGroup, type MessageLabel } from "../messages/taxonomy.js";
 import type { Db } from "../storage/db.js";
+import { effectiveStage, MessageStageRepository } from "../storage/message-stages.js";
 import { MESSAGE_STATES, MessageRepository, type ConsentRecord, type MessageState, type StoredMessage } from "../storage/messages.js";
 import { CrmRepository, DispatchStateError, type DispatchRow } from "../storage/repository.js";
 import { SettingsStore } from "../storage/settings.js";
@@ -163,6 +170,7 @@ import {
   MAX_AMOUNT,
   MAX_CUSTOMER_NOTE,
   PROPOSAL_KINDS,
+  STAGE_RANGE_ERROR,
   type DealChanges,
   type DealDoc,
   type DocState,
@@ -209,6 +217,7 @@ export const REQUEST_KINDS = [
   "DISPATCH_REJECT",
   "MESSAGE_RELABEL",
   "MESSAGE_STATE",
+  "MESSAGE_STAGE",
   "INQUIRY_TEST",
   "DEAL_CREATE",
   "DEAL_STAGE",
@@ -230,6 +239,9 @@ export const REQUEST_KINDS = [
   "MARK_SET",
   "MARK_CLEAR",
   "MARK_LIST",
+  "INQUIRY_SEARCH",
+  "PROPOSAL_DRAFT",
+  "SEARCH_THUMBS",
 ] as const;
 export type RequestKind = (typeof REQUEST_KINDS)[number];
 export const REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
@@ -243,6 +255,8 @@ export const MESSAGE_LIMIT = 2000;
 export const RECENT_DECIDED = 20;
 /** decided_by / actor prefix of decisions made on the Apps Script screen. */
 export const APPS_SCRIPT_ACTOR = "apps-script:";
+/** MESSAGE_STAGE (kit 0.12.6): staff's stage of a message, 0 (none of the stages) - 13. */
+export const MESSAGE_STAGE_RANGE_ERROR = `메시지 단계는 0(해당 없음) ~ ${DEAL_STAGE_COUNT} 입니다`;
 /** ERP_SYNC on a VM without ERP_DRIVE_FOLDER. */
 const ERP_NOT_CONFIGURED = "ERP 원장 폴더가 설정되어 있지 않습니다 — VM 에서 sudo g9crm erp drive <폴더 URL 또는 ID>";
 /** The buyer relink runs this often in the cloud-sync pass (and after every ERP import and contacts sync). */
@@ -285,6 +299,11 @@ export interface CloudSummary {
     tests: number;
     /** Deals in progress or on hold. */
     deals_active: number;
+    /**
+     * Message stages (kit 0.12.6, storage/message-stages.ts StageStats): read by Claude · set by staff (and how many
+     * of those differ from Claude) · Claude's readings today (KST) · waiting in the live window · failed.
+     */
+    stages: { claude: number; manual: number; corrected: number; today: number; pending: number; failed: number };
   };
 }
 
@@ -335,6 +354,24 @@ export interface CloudMessage {
   origin: "crm" | null;
   /** origin crm: the dispatch it delivered (the screen then shows this message in place of the dispatch's bubble). */
   dispatch_id: string | null;
+  /** The inquiry stored from this message, or that the CRM's reply answered (crm_messages.inquiry_id; kit 0.12.6 - the chat's inquiry strip). */
+  inquiry_id: string | null;
+  /** The deal stage of the message (kit 0.12.6, CloudMessageStage); null until Claude or staff read it. */
+  stage: CloudMessageStage | null;
+}
+
+/**
+ * The deal stage a conversation message belongs to (kit 0.12.6; storage/message-stages.ts): 1-13 of DEAL_STAGES, 0 =
+ * none of them. `by` staff when a person set it on the screen (MESSAGE_STAGE), else claude; `claude_no` · `conf` ·
+ * `why` are Claude's reading (its stage, confidence 0-1, up to three quotes of the redacted text) - kept when staff
+ * corrected it. Suggestions only: no deal moves by it.
+ */
+export interface CloudMessageStage {
+  no: number;
+  by: "staff" | "claude";
+  claude_no: number | null;
+  conf: number | null;
+  why: string[];
 }
 
 export interface CloudMessages {
@@ -440,16 +477,18 @@ export interface CloudRequest {
   deal_id?: string;
   /** DEAL_CREATE: the car(s). */
   title?: string;
-  /** DEAL_CREATE (default 1), DEAL_STAGE: 1-14. */
+  /** DEAL_CREATE (default 1), DEAL_STAGE: 1-13 (kit 0.12.6); MESSAGE_STAGE: 0 (none) - 13. */
   stage?: number;
   currency?: string;
   offer_amount?: number;
-  /** DEAL_STAGE at 7 · 10: the payment confirmed, and its day. */
+  /** DEAL_STAGE at 7 · 9 (입금 확인 · 대금 완납): the payment confirmed, and its day. */
   amount?: number;
   paid_on?: string;
   /** DEAL_STAGE at 3: stock or price proposed. */
   proposal?: ProposalKind;
-  /** DEAL_STAGE at 14: a document requested or sent. */
+  /** SEARCH_THUMBS (kit 0.12.6): the ad-hoc search (its INQUIRY_TEST request id) whose cars' photos are asked for. */
+  search_id?: string;
+  /** DEAL_STAGE at 13 (서류): a document requested or sent. */
   doc?: { kind: DealDoc; state: DocState };
   /** DEAL_EDIT: the fields to change (null clears an optional one). */
   fields?: DealChanges;
@@ -546,8 +585,12 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
   const { rows } = await messages.searchLog({ since, limit: MESSAGE_LIMIT });
   const customerIds = [...new Set(rows.map((r) => r.customer_id).filter((x): x is string => !!x))];
   const extra = await customerExtras(db, customerIds);
+  const stageRepo = new MessageStageRepository(db);
+  const stageOf = await stageRepo.rows(rows.map((m) => m.message_id));
   const cloudMessages: CloudMessage[] = rows.map((m) => {
     const x = m.customer_id ? extra.get(m.customer_id) : undefined;
+    const st = stageOf.get(m.message_id);
+    const no = effectiveStage(st);
     return {
       message_id: m.message_id,
       at: m.sent_at,
@@ -566,6 +609,8 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
       sender: messageSender(m),
       origin: m.data?.origin === "crm" ? "crm" : null,
       dispatch_id: m.data?.origin === "crm" ? (m.dispatch_id ?? (typeof m.data?.dispatch_id === "string" ? m.data.dispatch_id : null)) : null,
+      inquiry_id: m.inquiry_id ?? null,
+      stage: st && no !== null ? { no, by: st.manual_stage !== null ? "staff" : "claude", claude_no: st.claude_stage, conf: st.claude_confidence, why: st.claude_evidence } : null,
     };
   });
 
@@ -613,6 +658,7 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
   // the AAA tracking of the inquiries: cars, events, requests (kit 0.12.5)
   const marks = await buildMarks(db, now, { available: opts.marksAvailable === true, off: opts.marksOff ?? MARKS_OFF_TEXT });
   const active = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM crm_deals WHERE status IN ('open', 'hold')");
+  const st = await stageRepo.stats(kstDayStart(now), new Date(now.getTime() - LIVE_HOURS * 3_600_000).toISOString(), generated_at);
   return {
     summary: {
       schema_version: 1,
@@ -626,6 +672,7 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
         inquiries_today: await inquiriesToday(db, now),
         tests: tests.length,
         deals_active: active.rows[0]?.n ?? 0,
+        stages: { claude: st.claude, manual: st.manual, corrected: st.corrected, today: st.today, pending: st.pending, failed: st.failed },
       },
     },
     messages: { schema_version: 1, generated_at, days: MESSAGE_DAYS, messages: cloudMessages },
@@ -772,6 +819,7 @@ export function checkRequest(raw: unknown, fileId: string, approvers: readonly s
   if (kind === "STUDIO_THUMBS") return checkStudioRequest(r, out, THUMBS_MAX_VIS, THUMBS_TOO_MANY);
   if (kind === "STUDIO_PICKS") return checkPicksRequest(r, out);
   if (kind === "MARK_SET" || kind === "MARK_CLEAR" || kind === "MARK_LIST") return checkMarkRequest(r, out);
+  if (kind === "INQUIRY_SEARCH" || kind === "PROPOSAL_DRAFT" || kind === "SEARCH_THUMBS") return checkFlowRequest(r, out);
   if (kind === "INQUIRY_TEST") {
     const text = typeof r.text === "string" ? r.text.trim() : "";
     if (!text) return { ok: false, error: "문의 내용을 입력하세요" };
@@ -798,6 +846,11 @@ export function checkRequest(raw: unknown, fileId: string, approvers: readonly s
   const mid = str(r.message_id, 200);
   if (!mid) return { ok: false, error: "메시지 번호가 없습니다" };
   out.message_id = mid;
+  if (kind === "MESSAGE_STAGE") {
+    if (typeof r.stage !== "number" || !Number.isInteger(r.stage) || r.stage < NO_STAGE || r.stage > DEAL_STAGE_COUNT) return { ok: false, error: MESSAGE_STAGE_RANGE_ERROR };
+    out.stage = r.stage;
+    return { ok: true, request: out };
+  }
   if (kind === "MESSAGE_RELABEL") {
     if (!Array.isArray(r.labels) || !r.labels.length) return { ok: false, error: "분류를 하나 이상 고르세요" };
     if (r.labels.length > MESSAGE_LABELS.length || !r.labels.every(isMessageLabel)) return { ok: false, error: "알 수 없는 분류가 있습니다" };
@@ -847,7 +900,7 @@ function checkDealRequest(r: Record<string, unknown>, out: CloudRequest): Reques
     if (textLen(title) > 120) return { ok: false, error: "차량(거래 이름)은 120자까지입니다" };
     out.title = title;
     if (r.stage !== undefined && r.stage !== null) {
-      if (!isStage(r.stage)) return { ok: false, error: "단계는 1 ~ 14 입니다" };
+      if (!isStage(r.stage)) return { ok: false, error: STAGE_RANGE_ERROR };
       out.stage = r.stage;
     }
     if (r.currency !== undefined && r.currency !== null && r.currency !== "") {
@@ -866,7 +919,7 @@ function checkDealRequest(r: Record<string, unknown>, out: CloudRequest): Reques
   if (typeof r.deal_id !== "string" || !DEAL_ID_RE.test(r.deal_id) || r.deal_id.length > 40) return { ok: false, error: "거래 번호가 없습니다" };
   out.deal_id = r.deal_id;
   if (kind === "DEAL_STAGE") {
-    if (!isStage(r.stage)) return { ok: false, error: "단계는 1 ~ 14 입니다" };
+    if (!isStage(r.stage)) return { ok: false, error: STAGE_RANGE_ERROR };
     out.stage = r.stage;
     if (r.amount !== undefined && r.amount !== null) {
       if (!isAmount(r.amount) || r.amount <= 0) return { ok: false, error: "입금액이 올바르지 않습니다" };
@@ -974,6 +1027,19 @@ export const PICKS_OLD = "저장한 지 7일이 지난 사진 묶음입니다 �
 export const PICKS_USED = "이 사진 묶음으로 이미 페이지를 요청했습니다 — 새 페이지는 다시 고르고 저장하세요";
 /** A saved pick makes a page within this many days of its answer. */
 export const PICKS_VALID_DAYS = 7;
+
+// kit 0.12.6: the inquiry flow in the chat (INQUIRY_SEARCH · PROPOSAL_DRAFT) and the photos of a search (SEARCH_THUMBS)
+/** PROPOSAL_DRAFT takes the VIS of 1-20 picks. */
+export const PROPOSAL_MAX_VIS = 20;
+/** Thumbnail jobs a day of search results (view jobs - their own limit, beside THUMBS_PER_DAY). */
+export const SEARCH_THUMBS_PER_DAY = 120;
+export const INQUIRY_SEARCH_NO_MQ = "AAA 검색(MQ)이 연결되어 있지 않습니다 — [탐색]은 AAA 검색 결과만 저장합니다 (시험 대역 결과는 저장하지 않음)";
+export const inquirySearchBusy = (why: string): string => `지금 AAA 검색을 할 수 없습니다 — ${why}`.slice(0, 300);
+export const inquirySearchFailed = (why: string): string => `AAA 검색이 답하지 않았습니다 — ${why}`.slice(0, 300);
+export const PROPOSAL_NO_SEARCH = "저장한 검색이 없습니다 — 먼저 [탐색]으로 검색을 저장하세요";
+/** PROPOSAL_DRAFT: VIS that are not among the picks of the inquiry's newest stored search (the first five named). */
+export const proposalNotPicked = (vis: readonly string[]): string => `저장한 검색의 추천 차량이 아닙니다 (VIS ${vis.slice(0, 5).join(" ")}${vis.length > 5 ? ` 외 ${vis.length - 5}대` : ""})`;
+export const proposalChannel = (why: string): string => `지금 이 고객에게 제시를 보낼 수 없습니다 — ${why}`;
 
 // kit 0.12.5: the AAA marks (MARK_SET · MARK_CLEAR · MARK_LIST)
 export const MARK_INQUIRY_MISSING = "문의가 없습니다";
@@ -1126,6 +1192,41 @@ function checkMarkRequest(r: Record<string, unknown>, out: CloudRequest): Reques
   if (new Set(vis).size !== vis.length) return { ok: false, error: "같은 VIS 가 두 번 있습니다" };
   out.vis = vis;
   return { ok: true, request: out };
+}
+
+/**
+ * INQUIRY_SEARCH · PROPOSAL_DRAFT (customer_id, inquiry_id; PROPOSAL_DRAFT the VIS of 1-20 picks) and SEARCH_THUMBS
+ * (inquiry_id or search_id - one of them - and 1-10 VIS) - kit 0.12.6.
+ */
+function checkFlowRequest(r: Record<string, unknown>, out: CloudRequest): RequestCheck {
+  const kind = out.kind;
+  const visList = (max: number, none: string, many: string): RequestCheck | null => {
+    if (!Array.isArray(r.vis) || r.vis.length < 1) return { ok: false, error: none };
+    if (r.vis.length > max) return { ok: false, error: many };
+    const vis = r.vis.map((x) => (typeof x === "string" ? x.trim().toUpperCase() : ""));
+    if (!vis.every((x) => VIS_RE.test(x))) return { ok: false, error: "VIS 는 VIN 10 ~ 17번째 8자리입니다 (영문 대문자 · 숫자, I · O · Q 없음)" };
+    if (new Set(vis).size !== vis.length) return { ok: false, error: "같은 VIS 가 두 번 있습니다" };
+    out.vis = vis;
+    return null;
+  };
+  const inquiry = typeof r.inquiry_id === "string" ? r.inquiry_id.trim() : "";
+  if (kind === "SEARCH_THUMBS") {
+    const search = typeof r.search_id === "string" ? r.search_id.trim() : "";
+    if (!!inquiry === !!search) return { ok: false, error: "문의 번호 또는 임의 검색 번호 중 하나가 필요합니다" };
+    if (inquiry && !MARK_REF_RE.test(inquiry)) return { ok: false, error: "문의 번호가 잘못되었습니다" };
+    if (search && !REQUEST_ID_RE.test(search)) return { ok: false, error: "임의 검색 번호가 잘못되었습니다" };
+    if (inquiry) out.inquiry_id = inquiry;
+    else out.search_id = search;
+    return visList(THUMBS_MAX_VIS, "사진을 볼 차량(VIS)을 하나 이상 고르세요", THUMBS_TOO_MANY) ?? { ok: true, request: out };
+  }
+  const cid = str(r.customer_id, 200);
+  if (!cid) return { ok: false, error: "고객 번호가 없습니다" };
+  out.customer_id = cid;
+  if (!inquiry) return { ok: false, error: "문의 번호가 없습니다" };
+  if (!MARK_REF_RE.test(inquiry)) return { ok: false, error: "문의 번호가 잘못되었습니다" };
+  out.inquiry_id = inquiry;
+  if (kind === "INQUIRY_SEARCH") return { ok: true, request: out };
+  return visList(PROPOSAL_MAX_VIS, "제시할 차량(VIS)을 하나 이상 고르세요", `제시는 한 번에 ${PROPOSAL_MAX_VIS}대까지입니다`) ?? { ok: true, request: out };
 }
 
 /** BUYER_LINK · BUYER_UNLINK · TG_CONTACT_LINK · TG_CONTACT_DISMISS · BUYER_TG_DRAFT · ERP_SYNC · DEAL_ERP_LINK. */
@@ -1533,6 +1634,17 @@ export class CloudBridge {
       }
       return;
     }
+    if (req.kind === "INQUIRY_SEARCH" || req.kind === "PROPOSAL_DRAFT" || req.kind === "SEARCH_THUMBS") {
+      if (by.length > 80) throw new Refused("담당자 계정 이름이 너무 깁니다 (80자까지)");
+      try {
+        if (req.kind === "INQUIRY_SEARCH") return await this.inquirySearch(req, by);
+        if (req.kind === "PROPOSAL_DRAFT") return await this.proposalDraft(req, by);
+        return await this.searchThumbs(req, by);
+      } catch (err) {
+        if (err instanceof DraftGateError) throw new Refused(err.message);
+        throw err;
+      }
+    }
     if (req.kind === "MARK_SET" || req.kind === "MARK_CLEAR" || req.kind === "MARK_LIST") {
       if (by.length > 80) throw new Refused("담당자 계정 이름이 너무 깁니다 (80자까지)");
       try {
@@ -1575,6 +1687,13 @@ export class CloudBridge {
     }
     const m = await this.messages.getMessage(req.message_id!);
     if (!m) throw new Refused("메시지가 없습니다");
+    if (req.kind === "MESSAGE_STAGE") {
+      // staff's stage of a conversation message: the label of the training data, never a deal move (owner: "모두 제안")
+      if (!m.customer_id) throw new Refused("고객 대화의 메시지가 아닙니다");
+      if (by.length > 80) throw new Refused("담당자 계정 이름이 너무 깁니다 (80자까지)");
+      await new MessageStageRepository(this.db).setManual(m.message_id, req.stage!, by, this.now().toISOString(), req.id);
+      return;
+    }
     if (req.kind === "MESSAGE_STATE") {
       await this.messages.setState(m.message_id, { state: req.state!, by, assignee: by, note: req.note ?? null });
       return;
@@ -1999,6 +2118,8 @@ export class CloudBridge {
   private async newestLot(job: ThumbJobRow, rows: readonly ThumbPhotoRow[], vis: string): Promise<string | null> {
     const row = rows.find((r) => r.vis === vis && r.lot_no === 1);
     if (row) return row.lot_key;
+    // a view job's car (kit 0.12.6): its lot came with the job - never picked from (studioPicks refuses another customer's job)
+    if (job.customer_id === null) return job.view_lots?.[vis] ?? null;
     const since = new Date(Date.parse(job.created_at) - THUMB_INFO_WINDOW_MS).toISOString();
     const info = (await new PhotoInfoRepository(this.db).latestThumbs(job.customer_id, job.dispatch_id, [vis], since)).get(vis);
     return info?.kind === "lots" ? (info.lots[0]?.lot_key ?? null) : null;
@@ -2113,6 +2234,119 @@ export class CloudBridge {
     return out;
   }
 
+  /** The inquiry of a flow request, checked against the request's customer. */
+  private async flowInquiry(req: CloudRequest): Promise<Inquiry> {
+    const inquiry = await this.crm.getInquiry(req.inquiry_id!);
+    if (!inquiry) throw new Refused(MARK_INQUIRY_MISSING);
+    if (req.customer_id !== undefined && inquiry.customer_id !== req.customer_id) throw new Refused(MARK_INQUIRY_OTHER);
+    return inquiry;
+  }
+
+  /**
+   * INQUIRY_SEARCH (kit 0.12.6 - the chat's [탐색]): the inquiry searched over MQ (X2 → X3, as the live dry run) and
+   * stored as the agent stores one - its lots in crm_lots, the result in crm_searches (search id from the request id,
+   * so a retried request stores nothing twice; no dispatch plan kept). The deal at 인쿼리 then moves to 탐색 by itself
+   * (Q73). Only AAA's answer is stored: no MQ (or MQ resting after a failure) is refused, never the 시험 대역.
+   */
+  private async inquirySearch(req: CloudRequest, by: string): Promise<void> {
+    const inquiry = await this.flowInquiry(req);
+    const searchId = `S-${createHash("sha256").update(`crm-inquiry-search:${req.id}`).digest("hex").slice(0, 24)}`;
+    if ((await this.db.query("SELECT 1 FROM crm_searches WHERE search_id = $1", [searchId])).rows.length) return;
+    const mq = this.inquiries.mq;
+    if (!mq) throw new Refused(INQUIRY_SEARCH_NO_MQ);
+    const busy = mq.unavailable();
+    if (busy) throw new Refused(inquirySearchBusy(busy));
+    const customer = await this.crm.getCustomer(inquiry.customer_id);
+    if (!customer) throw new Refused("고객이 없습니다");
+    const cfg = await new SettingsStore(this.db, "cloud-sync").loadConfig();
+    let run;
+    try {
+      run = await mq.run(inquiry, customer, this.now().toISOString(), cfg);
+    } catch (err) {
+      throw new Refused(inquirySearchFailed((err as Error).message || "MQ 검색 실패"));
+    }
+    // an excluded hit keeps its VIS too (X3's): its photos (SEARCH_THUMBS) and marks find its lot by it
+    const visOf = new Map(run.run.hits.filter((h) => h.vis && VIS_RE.test(h.vis)).map((h) => [h.lot_key, h.vis!]));
+    const excluded = run.run.result.excluded.map((x) => ({ ...x, vis: visOf.get(x.lot_key) ?? null }));
+    const result = { ...run.run.result, excluded, search_id: searchId, dispatches: [], searched_by: by };
+    await this.db.transaction(async (tx) => {
+      for (const v of result.vehicles) await this.crm.upsertLot(v, tx);
+      await this.crm.saveSearch(result, tx);
+    });
+    this.log(`cloud-sync inquiry search=${searchId.slice(2, 14)} picks=${result.lots.length} excluded=${result.excluded.length}`);
+  }
+
+  /**
+   * PROPOSAL_DRAFT (kit 0.12.6 - the chat's [차량 제시]): an offer of the picks a person chose (by VIS) of the inquiry's
+   * newest stored search, to the inquirer - rendered as `target` renders one (v6/targeting.ts offerPicks: their name,
+   * language and quote currency; the cars grouped and numbered) and recorded waiting for approval as offer-<request id>
+   * (data.drafted_by, data.proposed_from). Refused: a customer who withdrew consent, no stored search, a VIS not among
+   * its picks, a channel the CRM cannot reach the customer on now. Nothing is sent before a person approves it.
+   */
+  private async proposalDraft(req: CloudRequest, by: string): Promise<void> {
+    const dispatchId = `offer-${req.id}`;
+    if (await this.crm.getDispatch(dispatchId)) return;
+    const inquiry = await this.flowInquiry(req);
+    const customer = await this.crm.getCustomer(inquiry.customer_id);
+    if (!customer) throw new Refused("고객이 없습니다");
+    if ((await withdrawnCustomers(this.db, [customer.customer_id])).size) throw new Refused("수신을 거부한 고객입니다 — 메시지를 보낼 수 없습니다");
+    const { rows } = await this.db.query<{ search_id: string; data: Record<string, unknown> }>(
+      "SELECT search_id, data FROM crm_searches WHERE inquiry_id = $1 ORDER BY created_at DESC, search_id DESC LIMIT 1",
+      [inquiry.inquiry_id],
+    );
+    const search = rows[0];
+    if (!search) throw new Refused(PROPOSAL_NO_SEARCH);
+    const picks = (Array.isArray(search.data.lots) ? search.data.lots : []).filter((x): x is ScoredLot => !!x && typeof x === "object" && typeof (x as ScoredLot).lot_key === "string");
+    const vehicles = await this.crm.getLots([...new Set(picks.map((p) => p.lot_key))]);
+    const byKey = new Map(vehicles.map((v) => [v.vehicle_id, v]));
+    const visOf = (p: ScoredLot): string | null => [byKey.get(p.lot_key)?.vis, p.vis].find((v): v is string => typeof v === "string" && VIS_RE.test(v)) ?? null;
+    const want = req.vis!;
+    const chosen = picks.filter((p) => want.includes(visOf(p) ?? ""));
+    const missing = want.filter((v) => !chosen.some((p) => visOf(p) === v));
+    if (missing.length) throw new Refused(proposalNotPicked(missing));
+    const cfg = await new SettingsStore(this.db, "cloud-sync").loadConfig();
+    const at = this.now().toISOString();
+    const d = channelDecision(customer, (await this.crm.lastInbound()).get(customer.customer_id), at, cfg);
+    if (!d.eligible || !d.channel) throw new Refused(proposalChannel(QUEUE_LABELS[d.reason ?? "UNKNOWN_CUSTOMER"] ?? String(d.reason)));
+    const plan = offerPicks({ dispatchId, inquiry, customer, channel: d.channel, clusterId: null, picks: chosen, vehicles: chosen.map((p) => byKey.get(p.lot_key)).filter((v): v is Vehicle => !!v), now: at, cfg });
+    await this.crm.recordDispatch({ ...plan, kind: "offer", drafted_by: by, proposed_from: search.search_id, ...(req.note ? { note: req.note } : {}) });
+    this.log(`cloud-sync proposal dispatch=${dispatchId.slice(0, 18)} cars=${chosen.length}`);
+  }
+
+  /**
+   * SEARCH_THUMBS (kit 0.12.6 - [사진 보기] of a search result, 문의·검색 and the chat): a view job of the cars' thumbnails
+   * - no customer, nothing picked from it - its lots from the search: an inquiry's newest stored search (else the
+   * newest stored lot of the VIS, else the live dry run held in memory), or an ad-hoc search's hits (crm_adhoc_searches).
+   * Cars the search does not name are left out; none named is refused. A view job of the same lots of the last hour is
+   * reused; SEARCH_THUMBS_PER_DAY a day. Answers the job's state file (as STUDIO_THUMBS).
+   */
+  private async searchThumbs(req: CloudRequest, by: string): Promise<string> {
+    const sw = this.thumbsSwitch();
+    if (!sw.available) throw new Refused(sw.off ?? THUMBS_OFF);
+    const vis = req.vis!;
+    let lots: Map<string, string>;
+    if (req.search_id) lots = await new AdhocSearchRepository(this.db).lots(req.search_id);
+    else {
+      await this.flowInquiry(req);
+      lots = await this.markLots(req.inquiry_id!, vis);
+      for (const [v, k] of this.inquiries.liveLots(req.inquiry_id!)) if (vis.includes(v) && !lots.has(v)) lots.set(v, k);
+    }
+    const found = vis.filter((v) => lots.has(v));
+    if (!found.length) throw new Refused(markNotFound(vis));
+    const viewLots = Object.fromEntries(found.map((v) => [v, lots.get(v)!]));
+    const now = this.now();
+    const jobs = new ThumbJobRepository(this.db);
+    const jobId = thumbJobId(req.id);
+    let job = (await jobs.get(jobId)) ?? (await jobs.findReusableView(viewLots, visKey(found), new Date(now.getTime() - THUMBS_REUSE_MINUTES * 60_000).toISOString()));
+    if (!job) {
+      if ((await jobs.viewCount(new Date(now.getTime() - 86_400_000).toISOString())) >= SEARCH_THUMBS_PER_DAY) throw new Refused(THUMBS_TOO_OFTEN);
+      job = (await jobs.create({ job_id: jobId, screen_request: req.id, customer_id: null, dispatch_id: null, vis: found, requested_by: by, at: now.toISOString(), view_lots: viewLots })).row;
+      await writeThumbState(this.opts.store, this.db, job.job_id, now, undefined, { create: true });
+      this.log(`cloud-sync search thumbs job=${job.job_id.slice(0, 12)} vis=${found.length}`);
+    }
+    return thumbStateName(job.job_id);
+  }
+
   /** The dispatch a page or photo request came from must be one of the customer's (STUDIO_REQUEST · STUDIO_PHOTOS). */
   private async checkDispatchOf(req: CloudRequest, customerId: string): Promise<void> {
     if (!req.dispatch_id) return;
@@ -2207,17 +2441,32 @@ export class CloudBridge {
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Refused("시간 안에 끝나지 않았습니다 — 잠시 뒤 다시 검색하세요")), this.opts.testTimeoutMs ?? TEST_TIMEOUT_MS);
     });
-    let entry: CloudInquiry;
+    const history = new AdhocSearchRepository(this.db);
+    const actor = `${APPS_SCRIPT_ACTOR}${req.actor}`.slice(0, 80);
+    const text = redactForLabeling(req.text!);
+    let run: Awaited<ReturnType<InquiryExporter["runTest"]>>;
     try {
-      entry = await Promise.race([this.inquiries.runTest(req.id, req.text!, req.date ?? null, now, cfg), timeout]);
+      run = await Promise.race([this.inquiries.runTest(req.id, req.text!, req.date ?? null, now, cfg), timeout]);
     } catch (err) {
-      if (err instanceof AaaDataError) throw new Refused(err.message);
-      throw err;
+      const refused = err instanceof AaaDataError ? new Refused(err.message) : err instanceof Refused ? err : null;
+      // the history keeps a failed search too (why it failed); an unexpected error is retried by the pass
+      if (refused) await history.save({ search_id: req.id, at: now.toISOString(), actor, text_redacted: text, aaa_date: req.date ?? null, backend: "none", hits_total: 0, picks: 0, error: refused.message, result: null, lots: [] });
+      throw refused ?? err;
     } finally {
       clearTimeout(timer);
     }
+    const entry = run.inquiry;
     const file: CloudTestFile = { schema_version: 1, generated_at: now.toISOString(), id: req.id, inquiry: entry };
     await this.opts.store.putJson(testFileName(req.id), file);
+    await history.save({
+      search_id: req.id, at: now.toISOString(), actor, text_redacted: text, aaa_date: entry.search.aaa_date, backend: entry.search.backend,
+      hits_total: entry.search.hits_total, picks: entry.search.picks, error: entry.search.error, result: entry, lots: run.lots,
+    });
+    // the history keeps 90 days (by the search's own time): a pruned search's result file goes with it
+    for (const id of await history.prune(new Date(now.getTime() - ADHOC_DAYS * 86_400_000).toISOString())) {
+      await this.opts.store.delete(testFileName(id));
+      this.tests.delete(testFileName(id));
+    }
     this.tests.delete(testFileName(req.id));
     await this.trimTests();
     return testFileName(req.id);
@@ -2230,8 +2479,9 @@ export class CloudBridge {
       .sort((a, b) => b.time_created.localeCompare(a.time_created) || b.name.localeCompare(a.name));
   }
 
+  /** Test files beyond the history's MAX_ADHOC (200, newest kept) go (kit 0.12.6; before: the last 20); older ones with their history row. */
   private async trimTests(): Promise<void> {
-    for (const o of (await this.testObjects()).slice(MAX_TESTS)) {
+    for (const o of (await this.testObjects()).slice(MAX_ADHOC)) {
       await this.opts.store.delete(o.name);
       this.tests.delete(o.name);
     }

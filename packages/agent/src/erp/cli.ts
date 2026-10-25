@@ -3,7 +3,7 @@
  * build only the access point now; a later version connects the ERP ("Automotive ERP", still being planned) to it.
  * Nothing is sent from here - an ERP (or a connector beside it) reads and acknowledges:
  *
- *   erp feed [--after ID] [--limit N]         deal changes as JSON lines (contract erp-feed/0.1, erp/feed.ts) on stdout,
+ *   erp feed [--after ID] [--limit N]         deal changes as JSON lines (contract erp-feed/0.2, erp/feed.ts) on stdout,
  *                                             one Korean summary line on stderr. Without --after: the changes not yet
  *                                             acknowledged, oldest first. With --after: every change after that id,
  *                                             acknowledged or not (a cursor, or re-reading after a loss on the ERP side).

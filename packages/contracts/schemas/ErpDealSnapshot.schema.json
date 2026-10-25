@@ -19,7 +19,7 @@
     "stage": {
       "type": "integer",
       "minimum": 1,
-      "maximum": 14
+      "maximum": 13
     },
     "status": {
       "type": "string",

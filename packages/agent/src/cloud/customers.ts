@@ -1,6 +1,6 @@
 /**
  * state/customers.json for the Apps Script screen (PRD §3 D22): the customers the screen's 대화 · 고객 로그 · 거래 진행
- * views list, with their 24-hour window, consent, message counts, deals (14 stages) and their events, staff notes and
+ * views list, with their 24-hour window, consent, message counts, deals (13 stages - 14 before kit 0.12.6) and their events, staff notes and
  * the CRM's own messages to them (dispatches: offers and drafts written on the screen).
  *
  * Which customers: those with a message or an inquiry in the last 14 days, a deal in progress or changed in the last 90
@@ -20,10 +20,11 @@
  * the boilerplate type it was made from (template), its STUDIO page link (web_page) and whether the web post hand-off
  * made it (web_post).
  *
- * ERP suggestions on deals (Q94, phase 1 - data only, nothing moves by itself): the ERP contract its erp_ref names
- * (status, received, unpaid, paid and release), up to 5 contracts of the customer's buyer no deal holds yet (newest
- * first, one day's numbers as numbers), and the stage the ERP's payments, completion and release point to (입금 확인 7
- * · 완납 확인 10 · 출고 13) with what the stage dialog would add to the deal's received amount.
+ * ERP suggestions on deals (Q94, phase 1 - data only, nothing moves by itself; kit 0.12.6 owner "모두 제안"): the ERP
+ * contract its erp_ref names (status, received, unpaid, paid and release), up to 5 contracts of the customer's buyer no
+ * deal holds yet (newest first, one day's numbers as numbers), the facts its lines show for the 계약 · 물류 stages
+ * (erp_facts - P/I · 입금 · 정식 계약서 · 완납 · 입고 · 출고 전 · 출고 · 말소) and the next stage they point to with what
+ * the stage dialog would add to the deal's received amount.
  */
 import { CONTRACT_COLUMNS, contractUnpaid, plusDigits, type ContractRow } from "./buyers.js";
 import { firstContacts } from "../messages/gates.js";
@@ -111,22 +112,45 @@ export interface CloudErpCandidate {
   amount_krw: number | null;
 }
 
-/** The stage the ERP points to: 7 입금 확인 (received, last payment day) · 10 완납 확인 (amount, paid day) · 13 출고 (out day). */
+/** The ERP stages (kit 0.12.6): the stage each fact of a contract's lines stands for (storage/deals.ts DEAL_STAGES). */
+export const ERP_STAGE = { pi: 5, received: 7, formal: 8, paid: 9, stock_in: 10, awaiting: 11, released: 12, docs: 13 } as const;
+export type ErpStage = (typeof ERP_STAGE)[keyof typeof ERP_STAGE];
+/** The stage names of the hints (storage/deals.ts DEAL_STAGES). */
+const STAGE_WHY: Readonly<Record<ErpStage, string>> = { 5: "견적 전송", 7: "입금 확인", 8: "계약 체결", 9: "대금 완납", 10: "입고", 11: "선적 대기", 12: "출고", 13: "서류" };
+
+/**
+ * One thing the ERP shows for a 계약 · 물류 stage (kit 0.12.6), in stage order: 5 P/I issued (the document is a P/I) ·
+ * 7 money received · 8 a formal contract (정식 n차) · 9 paid in full · 10 every car in stock (입고일) · 11 in stock, paid and
+ * not shipped (선적 대기) · 12 shipped (출고) · 13 every car deregistered for export (말소일) or the contract closed as
+ * final (수출 신고 - the ERP derives it from the close). `what` is Korean for the screen; `date` the day it shows (null:
+ * the ERP has no day for it).
+ */
+export interface CloudStageFact {
+  stage: ErpStage;
+  what: string;
+  date: string | null;
+}
+
+/**
+ * The next stage the ERP points to (the first fact above the deal's stage; 10 - 13 once the contract is paid in full):
+ * 5 견적 전송 · 7 입금 확인 (received, last payment day) · 8 계약 체결 · 9 대금 완납 (amount, paid day) · 10 입고 · 11 선적 대기 ·
+ * 12 출고 (out day) · 13 서류.
+ */
 export interface CloudStageHint {
-  to: 7 | 10 | 13;
-  why: "입금 확인" | "완납 확인" | "출고";
-  /** The ERP's figure: what it received (7), the contract amount (10); null for 13. */
+  to: ErpStage;
+  why: string;
+  /** The ERP's figure: what it received (7), the contract amount (9); null for the others. */
   amount_krw: number | null;
   /**
    * What the stage dialog should add to the deal's received amount (it adds what it is given): for a deal in KRW and
-   * hints 7 · 10, the ERP's figure minus what the deal received already - null when nothing is left, for a deal in
-   * another currency (or none) and for 13.
+   * hints 7 · 9, the ERP's figure minus what the deal received already - null when nothing is left, for a deal in
+   * another currency (or none) and for the other stages.
    */
   add_krw: number | null;
   date: string | null;
 }
 
-export type CloudDeal = Deal & { erp: CloudDealErp | null; erp_candidates: CloudErpCandidate[]; stage_hint: CloudStageHint | null };
+export type CloudDeal = Deal & { erp: CloudDealErp | null; erp_candidates: CloudErpCandidate[]; erp_facts: CloudStageFact[]; stage_hint: CloudStageHint | null };
 export type CloudDealEvent = DealEvent;
 export type CloudNote = CustomerNote;
 
@@ -135,6 +159,8 @@ export interface CloudCustomerDispatch {
   customer_id: string;
   /** draft = written on the screen (MESSAGE_DRAFT); offer = lots the CRM proposes after a search. */
   kind: "draft" | "offer";
+  /** The inquiry an offer answers (kit 0.12.6 - the chat's inquiry strip); null for a draft or a notice. */
+  inquiry_id: string | null;
   status: string;
   created_at: string | null;
   decided_at: string | null;
@@ -284,6 +310,7 @@ export async function buildCustomers(db: Db, now: Date, opts: BuildCustomersOpti
     dispatch_id: d.dispatch_id,
     customer_id: d.customer_id,
     kind: d.data.kind === "draft" ? "draft" : "offer",
+    inquiry_id: typeof d.data.inquiry_id === "string" ? d.data.inquiry_id : null,
     status: d.status,
     created_at: iso(d.created_at),
     decided_at: iso(d.decided_at),
@@ -333,13 +360,31 @@ export function dispatchWebPage(data: Record<string, unknown>): CloudCustomerDis
   return p && typeof p.live_url === "string" ? { live_url: p.live_url } : null;
 }
 
+type DealErpLines = CloudDealErp & {
+  last_paid_date: string | null;
+  amount_krw: number | null;
+  paid: boolean;
+  terminated: boolean;
+  /** Kit 0.12.6 - the stage facts: the newest contract day, a P/I document, the formal contract's name, every car in stock (newest 입고일), every car deregistered (newest 말소일), closed as final. */
+  contract_date: string | null;
+  pi: boolean;
+  formal: string | null;
+  in_all: boolean;
+  in_date: string | null;
+  dereg_all: boolean;
+  dereg_date: string | null;
+  final: boolean;
+};
+
+const maxDay = (xs: ReadonlyArray<string | null>): string | null => xs.reduce<string | null>((m, x) => (x !== null && (m === null || x > m) ? x : m), null);
+
 /**
  * One contract number's lines (a contract may cover several vehicles) as a deal sees it. A terminated line (파기) is
  * left out of the money, the dates, paid and shipped while the contract has other lines - a cancelled vehicle never
- * holds back 완납 확인 or 출고 of the rest; a contract whose lines are all terminated is read as it is (and suggests nothing).
+ * holds back 대금 완납 or 출고 of the rest; a contract whose lines are all terminated is read as it is (and suggests nothing).
  */
-function dealErp(no: string, lines: readonly ContractRow[]): CloudDealErp & { last_paid_date: string | null; amount_krw: number | null; paid: boolean; terminated: boolean } {
-  const max = (xs: Array<string | null>) => xs.reduce<string | null>((m, x) => (x !== null && (m === null || x > m) ? x : m), null);
+function dealErp(no: string, lines: readonly ContractRow[]): DealErpLines {
+  const max = maxDay;
   const status = lines.some((l) => l.status === "진행") ? "진행" : lines.some((l) => l.status === "완납") ? "완납" : "종결";
   const live = lines.filter((l) => l.close_kind !== "terminated");
   const terminated = live.length === 0;
@@ -360,17 +405,46 @@ function dealErp(no: string, lines: readonly ContractRow[]): CloudDealErp & { la
     // paid in full: 완납, or closed as final (완결 = paid and shipped)
     paid: basis.every((l) => l.status === "완납" || (l.status === "종결" && l.close_kind === "final")),
     terminated,
+    contract_date: max(basis.map((l) => l.contract_date)),
+    // the document of the contract: P/I, or 정식 NN차 once the formal contract replaced it (erp/ledger.ts contractDoc)
+    pi: basis.some((l) => l.doc === "P/I"),
+    formal: basis.map((l) => l.doc).find((d): d is string => typeof d === "string" && d.startsWith("정식")) ?? null,
+    in_all: basis.every((l) => l.in_date !== null),
+    in_date: max(basis.map((l) => l.in_date)),
+    dereg_all: basis.every((l) => (l.dereg_date ?? null) !== null),
+    dereg_date: max(basis.map((l) => l.dereg_date ?? null)),
+    final: basis.every((l) => l.status === "종결" && l.close_kind === "final"),
   };
+}
+
+const won = (n: number): string => `${Math.round(n).toLocaleString("en-US")}원`;
+
+/** The ERP's facts for the 계약 · 물류 stages, in stage order (CloudStageFact); none for a terminated contract. */
+export function erpStageFacts(e: DealErpLines): CloudStageFact[] {
+  if (e.terminated) return [];
+  const out: CloudStageFact[] = [];
+  if (e.pi || e.formal) out.push({ stage: ERP_STAGE.pi, what: e.pi ? "P/I" : `P/I → ${e.formal}`, date: e.contract_date });
+  if (e.received_krw > 0) out.push({ stage: ERP_STAGE.received, what: `입금 ${won(e.received_krw)}`, date: e.last_paid_date ?? e.paid_date });
+  if (e.formal) out.push({ stage: ERP_STAGE.formal, what: `정식 계약서 (${e.formal})`, date: null });
+  if (e.paid) out.push({ stage: ERP_STAGE.paid, what: "완납", date: e.paid_date });
+  if (e.in_all) out.push({ stage: ERP_STAGE.stock_in, what: "입고", date: e.in_date });
+  if (e.in_all && e.paid && !e.shipped) out.push({ stage: ERP_STAGE.awaiting, what: "입고 · 완납 · 출고 전", date: null });
+  if (e.shipped) out.push({ stage: ERP_STAGE.released, what: "출고", date: e.out_date });
+  if (e.dereg_all || e.final) out.push({ stage: ERP_STAGE.docs, what: e.dereg_all ? "수출 말소" : "계약 완결 (수출 신고)", date: e.dereg_all ? e.dereg_date : null });
+  return out;
 }
 
 /**
  * The deals with their ERP suggestions (Q94): `erp` when erp_ref names an imported contract; `erp_candidates` (up to 5,
  * newest first - one day's numbers as numbers, "…-10" before "…-9") for a deal without one - contracts of its
- * customer's buyer with a number, not terminated, held by no deal; `stage_hint` for a deal still open or on hold - the
- * first of: money received and stage < 7 → 7 입금 확인 (received, last payment day), paid in full and stage < 10 → 10
- * 완납 확인 (contract amount, paid day), shipped and stage < 13 → 13 출고 (out day). A terminated contract suggests
- * nothing. `add_krw` is what the stage dialog may add to the deal's received amount without counting money twice:
- * for a deal in KRW, the ERP's figure minus what the deal received already (7 and 10 only; null when nothing is left).
+ * customer's buyer with a number, not terminated, held by no deal; `erp_facts` - what the contract's lines show for
+ * the 계약 · 물류 stages (erpStageFacts); `stage_hint` for a deal still open or on hold - the first fact above its stage
+ * (kit 0.12.6: 5 P/I · 7 입금 확인 with the received amount and last payment day · 8 정식 계약 · 9 대금 완납 with the contract
+ * amount and paid day · 10 입고 · 11 선적 대기 · 12 출고 · 13 서류; the 물류 ones once the contract is paid in full). A
+ * terminated contract suggests nothing. `add_krw` is
+ * what the stage dialog may add to the deal's received amount without counting money twice: for a deal in KRW, the
+ * ERP's figure minus what the deal received already (7 and 9 only; null when nothing is left). Suggestions only - the
+ * deal moves when staff press [단계 반영] (owner 2026-10-25: "모두 제안").
  */
 async function withErp(db: Db, list: readonly Deal[], buyerOf: ReadonlyMap<string, string>): Promise<CloudDeal[]> {
   if (!list.length) return [];
@@ -408,19 +482,21 @@ async function withErp(db: Db, list: readonly Deal[], buyerOf: ReadonlyMap<strin
       const left = figure - Number(d.received_amount ?? 0);
       return left > 0 ? left : null;
     };
+    const facts = e ? erpStageFacts(e) : [];
     let stage_hint: CloudStageHint | null = null;
-    if (e && !e.terminated && MOVABLE.has(d.status)) {
-      if (e.received_krw > 0 && d.stage < 7) stage_hint = { to: 7, why: "입금 확인", amount_krw: e.received_krw, add_krw: add(e.received_krw), date: e.last_paid_date ?? e.paid_date };
-      else if (e.paid && d.stage < 10) {
-        const amount = e.amount_krw ?? e.received_krw;
-        stage_hint = { to: 10, why: "완납 확인", amount_krw: amount, add_krw: add(amount), date: e.paid_date };
-      } else if (e.shipped && d.stage < 13) stage_hint = { to: 13, why: "출고", amount_krw: null, add_krw: null, date: e.out_date };
+    // the 물류 facts (10 - 13) are suggested once the contract is paid in full (the stage table's order: 계약 then 물류) -
+    // a car the ERP has in stock before the contract (입고일 first) never pushes a deal past 계약 체결 · 대금 완납
+    const next = e && MOVABLE.has(d.status) ? facts.find((f) => f.stage > d.stage && (f.stage < ERP_STAGE.stock_in || e.paid)) : undefined;
+    if (e && next) {
+      const amount = next.stage === ERP_STAGE.received ? e.received_krw : next.stage === ERP_STAGE.paid ? (e.amount_krw ?? e.received_krw) : null;
+      stage_hint = { to: next.stage, why: STAGE_WHY[next.stage], amount_krw: amount, add_krw: add(amount), date: next.date };
     }
     const code = buyerOf.get(d.customer_id);
     return {
       ...d,
       erp: e ? { contract_no: e.contract_no, status: e.status, received_krw: e.received_krw, unpaid_krw: e.unpaid_krw, paid_date: e.paid_date, shipped: e.shipped, out_date: e.out_date } : null,
       erp_candidates: !e && d.status !== "cancelled" && code ? (candidatesOf.get(code) ?? []).slice(0, 5) : [],
+      erp_facts: facts,
       stage_hint,
     };
   });

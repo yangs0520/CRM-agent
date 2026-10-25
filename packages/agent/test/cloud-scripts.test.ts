@@ -562,6 +562,7 @@ describe("systemd units", () => {
   it("every unit has the hardening block and reads neither the old wa.env nor a token file it does not need; each webhook and the company account have their own uid", () => {
     expect(UNIT_FILES.sort()).toEqual([
       "g9-crm-admin.service",
+      "g9-crm-stage.service",
       "g9-crm-studio.service",
       "g9-crm-sync.service",
       "g9-crm-tg-user.service",
@@ -1018,7 +1019,7 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
     }
   });
 
-  it("install_units installs all nine units and turns each service on only with its credential files (Telegram: secret + ingest role, token; the company account: its session, made root-only 0600 - last; web posts: web.env with its switch on - a web.env without it stays on after a 0.11.x install only; web drafts: mq.env)", () => {
+  it("install_units installs all ten units and turns each service on only with its credential files (Telegram: secret + ingest role, token; the company account: its session, made root-only 0600 - last; web posts: web.env with its switch on - a web.env without it stays on after a 0.11.x install only; web drafts: mq.env; message stages: the Claude key)", () => {
     const root = tmp("g9-install-units-");
     try {
       const bin = join(root, "bin");
@@ -1037,7 +1038,7 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
       const on = (u: string) => [`enable ${u}`, `restart ${u}`];
       const off = (u: string) => [`disable --now ${u}`];
       // the web line's services (web.env · mq.env) come before the company account, which may wait for a lock
-      const webOff = [...off("g9-crm-web-posts"), ...off("g9-crm-studio")];
+      const webOff = [...off("g9-crm-web-posts"), ...off("g9-crm-studio"), ...off("g9-crm-stage")];
       // a fresh install: nothing but admin and sync
       expect(install()).toEqual([...base, ...off("g9-crm-wa-webhook"), ...off("g9-crm-wa-worker"), ...off("g9-crm-tg-webhook"), ...off("g9-crm-tg-worker"), ...webOff, ...off("g9-crm-tg-user")]);
       expect(readdirSync(join(root, "units")).sort()).toEqual(UNIT_FILES.slice().sort());
@@ -1046,14 +1047,14 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
       // the Telegram secret alone (no ingest role yet: an old install): the webhook stays off; an empty token file too
       writeFileSync(join(creds, "tg-hook.env"), `TG_WEBHOOK_SECRET=${TG_SECRET}\n`);
       writeFileSync(join(creds, "tg-token.env"), "");
-      expect(install().slice(-5)).toEqual([...off("g9-crm-tg-webhook"), ...off("g9-crm-tg-worker"), ...webOff, ...off("g9-crm-tg-user")]);
+      expect(install().slice(-6)).toEqual([...off("g9-crm-tg-webhook"), ...off("g9-crm-tg-worker"), ...webOff, ...off("g9-crm-tg-user")]);
       // with the role and the token: both on; the WhatsApp services are not touched by the Telegram files
       writeFileSync(join(creds, "tg-ingest-db.env"), TG_INGEST_URL);
       writeFileSync(join(creds, "tg-token.env"), `TG_BOT_TOKEN=${TG_TOKEN}\n`);
       expect(install()).toEqual([...base, ...off("g9-crm-wa-webhook"), ...off("g9-crm-wa-worker"), ...on("g9-crm-tg-webhook"), ...on("g9-crm-tg-worker"), ...webOff, ...off("g9-crm-tg-user")]);
       // the token without the secret: the worker only
       rmSync(join(creds, "tg-hook.env"));
-      expect(install().slice(-6)).toEqual([...off("g9-crm-tg-webhook"), ...on("g9-crm-tg-worker"), ...webOff, ...off("g9-crm-tg-user")]);
+      expect(install().slice(-7)).toEqual([...off("g9-crm-tg-webhook"), ...on("g9-crm-tg-worker"), ...webOff, ...off("g9-crm-tg-user")]);
       // the company account's session (cred set tg-user): an empty file is none; a real one turns its service on (a
       // restart: the old process stops before the new one starts) and is made root-only 0600 whatever wrote it - like
       // every credential file; the bot's services do not depend on it
@@ -1071,9 +1072,9 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
       // hand-off stays off; web-posts on (CRM_WEB_POSTS_HANDOFF=on) turns it on, every run (kit 0.12.0 review
       // OPERATIONS-5); the MQ credentials (import-mq): the drafts
       writeFileSync(join(creds, "web.env"), "CRM_WEB_FUNCTIONS_URL=https://asia-northeast3-g9test.cloudfunctions.net\nCRM_WEB_POSTS_HANDOFF=off\n");
-      expect(install().slice(-3)).toEqual([...webOff, ...off("g9-crm-tg-user")]);
+      expect(install().slice(-4)).toEqual([...webOff, ...off("g9-crm-tg-user")]);
       writeFileSync(join(creds, "web.env"), "CRM_WEB_FUNCTIONS_URL=https://asia-northeast3-g9test.cloudfunctions.net\nCRM_WEB_POSTS_HANDOFF=on\n");
-      expect(install().slice(-4)).toEqual([...on("g9-crm-web-posts"), ...off("g9-crm-studio"), ...off("g9-crm-tg-user")]);
+      expect(install().slice(-5)).toEqual([...on("g9-crm-web-posts"), ...off("g9-crm-studio"), ...off("g9-crm-stage"), ...off("g9-crm-tg-user")]);
       // a web.env without the switch line is older than kit 0.12.0. After a 0.11.x install (.kit_version - PR #2,
       // c5a3a49, and 0.11.1 turned the hand-off on whenever web.env existed) it stays on and the line is added (the rest
       // of the file as it was, a last line without a newline too, 0600); from then on the line decides (web-posts off ->
@@ -1087,9 +1088,9 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
         const r = setupLib("install_units", env);
         expect([r.code, r.stderr]).toEqual([0, ""]);
         expect(r.stdout).toContain(`웹 게시 인계: 키트 ${before} 에서 켜져 있던 그대로 켜 둡니다 (끄기: sudo g9crm web-posts off)\n`);
-        expect(readFileSync(join(root, "systemctl.log"), "utf8").trim().split("\n").slice(-4)).toEqual([...on("g9-crm-web-posts"), ...off("g9-crm-studio"), ...off("g9-crm-tg-user")]);
+        expect(readFileSync(join(root, "systemctl.log"), "utf8").trim().split("\n").slice(-5)).toEqual([...on("g9-crm-web-posts"), ...off("g9-crm-studio"), ...off("g9-crm-stage"), ...off("g9-crm-tg-user")]);
         expect([readFileSync(join(creds, "web.env"), "utf8"), mode(join(creds, "web.env"))]).toEqual([`${v011}\nCRM_WEB_POSTS_HANDOFF=on\n`, 0o600]);
-        expect(install().slice(-4)).toEqual([...on("g9-crm-web-posts"), ...off("g9-crm-studio"), ...off("g9-crm-tg-user")]);
+        expect(install().slice(-5)).toEqual([...on("g9-crm-web-posts"), ...off("g9-crm-studio"), ...off("g9-crm-stage"), ...off("g9-crm-tg-user")]);
         expect(readFileSync(join(creds, "web.env"), "utf8")).toBe(`${v011}\nCRM_WEB_POSTS_HANDOFF=on\n`);
       }
       // kit 0.12.1 review: the owner's VM ran the web line's kit 0.7.1 (or 0.6.2 / 0.6.3) before 0.8.0, whose `cred set
@@ -1107,18 +1108,24 @@ describe("setup_crm_vm.sh (G9_CRM_LIB=1)", () => {
         expect([before, r.code, r.stderr]).toEqual([before, 0, ""]);
         expect(r.stdout).toContain(`웹 게시 인계: web.env 가 키트 0.11 전(웹 갈래 0.6.2~0.7.1 의 cred set web — 지난 설치 ${before || "기록 없음"})의 것이라 꺼 둡니다 (켜기: sudo g9crm web-posts on)\n`);
         expect(r.stdout).not.toContain("켜져 있던 그대로");
-        expect(readFileSync(join(root, "systemctl.log"), "utf8").trim().split("\n").slice(-3)).toEqual([...webOff, ...off("g9-crm-tg-user")]);
+        expect(readFileSync(join(root, "systemctl.log"), "utf8").trim().split("\n").slice(-4)).toEqual([...webOff, ...off("g9-crm-tg-user")]);
         expect([readFileSync(join(creds, "web.env"), "utf8"), mode(join(creds, "web.env"))]).toEqual([`${v071}CRM_WEB_POSTS_HANDOFF=off\n`, 0o600]);
         // the next run: the line decides, nothing is said
-        expect(install().slice(-3)).toEqual([...webOff, ...off("g9-crm-tg-user")]);
+        expect(install().slice(-4)).toEqual([...webOff, ...off("g9-crm-tg-user")]);
         expect(readFileSync(join(creds, "web.env"), "utf8")).toBe(`${v071}CRM_WEB_POSTS_HANDOFF=off\n`);
       }
       writeFileSync(join(creds, "web.env"), `${v011}\nCRM_WEB_POSTS_HANDOFF=off\n`);
-      expect(install().slice(-3)).toEqual([...webOff, ...off("g9-crm-tg-user")]);
+      expect(install().slice(-4)).toEqual([...webOff, ...off("g9-crm-tg-user")]);
       writeFileSync(join(creds, "web.env"), "CRM_WEB_FUNCTIONS_URL=https://asia-northeast3-g9test.cloudfunctions.net\nCRM_WEB_POSTS_HANDOFF=on\n");
       writeFileSync(join(creds, "mq.env"), "CRM_AMQP_CA=/etc/g9-crm/mq-ca.pem\n");
-      expect(install().slice(-5)).toEqual([...on("g9-crm-web-posts"), ...on("g9-crm-studio"), ...off("g9-crm-tg-user")]);
+      expect(install().slice(-6)).toEqual([...on("g9-crm-web-posts"), ...on("g9-crm-studio"), ...off("g9-crm-stage"), ...off("g9-crm-tg-user")]);
       for (const f of ["web.env", "mq.env"]) expect([f, mode(join(creds, f))]).toEqual([f, 0o600]);
+      // the company Claude key (cred set anthropic): the message stage service (kit 0.12.6); an empty file is none
+      writeFileSync(join(creds, "anthropic.env"), "");
+      expect(install().slice(-6)).toEqual([...on("g9-crm-web-posts"), ...on("g9-crm-studio"), ...off("g9-crm-stage"), ...off("g9-crm-tg-user")]);
+      writeFileSync(join(creds, "anthropic.env"), "ANTHROPIC_API_KEY=sk-ant-test-0000000000000000000000\n");
+      expect(install().slice(-7)).toEqual([...on("g9-crm-web-posts"), ...on("g9-crm-studio"), ...on("g9-crm-stage"), ...off("g9-crm-tg-user")]);
+      expect(mode(join(creds, "anthropic.env"))).toBe(0o600);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -2062,6 +2069,7 @@ esac
     PATH: `${bin}:${process.env.PATH}`,
     TG_STATUS_FILE: statusFile,
     STUDIO_STATUS_FILE: join(root, "run-studio/status.json"),
+    STAGE_STATUS_FILE: join(root, "run-stage/status.json"),
     IMPORT_DIR: importDir,
     TG_CONTACTS_WAIT: "0",
   };
@@ -2107,6 +2115,9 @@ esac
     setTemplatesSummary: (line: string) => writeFileSync(join(stub, "tplsummary"), `${line}\n`),
     /** the studio service's status file (/run/g9-crm-studio/status.json on the VM) */
     studioStatusFile: join(root, "run-studio/status.json"),
+    /** the message stage service's status file (/run/g9-crm-stage/status.json on the VM - kit 0.12.6) */
+    stageStatusFile: join(root, "run-stage/status.json"),
+    etcDir: etc,
     setSession: (s: string) => writeFileSync(join(stub, "session"), s),
     /** what `crm tg-user-status --brief` prints (default: its four stub lines) */
     setBrief: (lines: string[]) => writeFileSync(join(stub, "tgbrief"), lines.map((l) => `${l}\n`).join("")),
@@ -2621,10 +2632,13 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
         "restart g9-crm-wa-worker",
         "is-enabled --quiet g9-crm-tg-worker",
         "restart g9-crm-tg-worker",
+        // kit 0.12.6: the message stage service runs once the key is there
+        "enable g9-crm-stage",
+        "restart g9-crm-stage",
       ]);
 
       const help = vm.g9crm("--help").stdout;
-      for (const s of ["log [admin|sync|wa-webhook|wa-worker|tg-webhook|tg-worker|tg-user|web-posts|studio|caddy]", "cred set telegram", "tg webhook [--force]", "tg webhook off", "tg status", "tg allow <사용자 ID>", "tg deny <사용자 ID>", "tg media-retry", "경매 분석 알림 봇은 안 됨"]) expect(help).toContain(s);
+      for (const s of ["log [admin|sync|wa-webhook|wa-worker|tg-webhook|tg-worker|tg-user|web-posts|studio|stage|caddy]", "cred set telegram", "tg webhook [--force]", "tg webhook off", "tg status", "tg allow <사용자 ID>", "tg deny <사용자 ID>", "tg media-retry", "경매 분석 알림 봇은 안 됨"]) expect(help).toContain(s);
       // allowing needs the id; the bot is shown before its token is saved (no "new bot" requirement)
       for (const s of ["tg allow [<", "새로 만든 봇의 토큰"]) expect(help).not.toContain(s);
       expect(help).toContain("ID 없이 tg allow 는 대기 중인 계정과 그 명령만 보여 줌(허용하지 않음)");
@@ -3887,6 +3901,75 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
     }
   });
 
+  it("status [메시지 단계] (kit 0.12.6): off without the Claude key, the stage service's file (missing · old · fresh, control characters dropped); stages on|off|max write stage.env (each keeps the other) and restart the service; backfill counts first and sends on a typed yes only; export writes root 0600 under exports/", () => {
+    const vm = fakeVm();
+    try {
+      vm.setMode("lines");
+      const block = () => {
+        const out = vm.g9crm("status").stdout;
+        return out.slice(out.indexOf("[메시지 단계]"), out.indexOf("[발송]"));
+      };
+      expect(block()).toBe("[메시지 단계] 꺼짐 — 회사 Claude 키 없음 (sudo g9crm cred set anthropic)\n");
+      writeFileSync(join(vm.creds, "anthropic.env"), "ANTHROPIC_API_KEY=sk-ant-test-0000000000000000000000\n", { mode: 0o600 });
+      expect(block()).toBe("[메시지 단계] 상태 파일 없음 — g9-crm-stage 가 꺼져 있거나 시작 중 (sudo g9crm restart · sudo g9crm log stage)\n");
+      mkdirSync(join(vm.root, "run-stage"));
+      const status = (at: Date, stages: Record<string, unknown>) => writeFileSync(vm.stageStatusFile, JSON.stringify({ schema_version: 1, written_at: at.toISOString(), stages }));
+      const counts = { on: true, model: "claude-opus-5-5", daily_max: 1500, today: 12, claude: 340, manual: 9, corrected: 4, pending: 3, failed: 1, batches_open: 1, last_error: null };
+      status(new Date(Date.now() - 11 * 60_000), counts);
+      expect(block()).toMatch(/^\[메시지 단계\] 상태 파일이 오래됨\(\d\d-\d\d \d\d:\d\d:\d\d\) — g9-crm-stage 가 멈춤\? \(sudo g9crm log stage\)\n$/u);
+      status(new Date(), { ...counts, last_error: "APIError:529\u001b[2J" });
+      expect(block()).toBe(
+        "[메시지 단계] 켜짐 · Claude claude-opus-5-5 낮은 노력 · 오늘 12 / 상한 1500 · 제안만(거래는 움직이지 않음)\n" +
+          "  Claude 읽음 340 · 담당자가 고침 9(Claude 와 다름 4) · 기다림 3 · 실패 1 · 일괄 진행 1\n" +
+          "  최근 오류: APIError:529 [2J (sudo g9crm log stage)\n",
+      );
+      status(new Date(), { ...counts, on: false, daily_max: 0 });
+      expect(block().split("\n")[0]).toBe("[메시지 단계] 읽기 꺼짐(sudo g9crm stages on) · Claude claude-opus-5-5 낮은 노력 · 오늘 12 (상한 없음) · 제안만(거래는 움직이지 않음)");
+
+      // the switches: stage.env (0644), each keeps the other's value; the service restarts
+      const env = () => readFileSync(join(vm.etcDir, "stage.env"), "utf8").split("\n").filter((l) => l && !l.startsWith("#"));
+      expect(vm.g9crm("stages off").code).toBe(0);
+      expect(env()).toEqual(["CRM_STAGE_CLASSIFY=off"]);
+      expect(mode(join(vm.etcDir, "stage.env"))).toBe(0o644);
+      expect(vm.g9crm("stages max 200").code).toBe(0);
+      expect(env()).toEqual(["CRM_STAGE_CLASSIFY=off", "CRM_STAGE_DAILY_MAX=200"]);
+      expect(vm.g9crm("stages on").code).toBe(0);
+      expect(env()).toEqual(["CRM_STAGE_CLASSIFY=on", "CRM_STAGE_DAILY_MAX=200"]);
+      expect(vm.g9crm("stages max").stdout).toContain("하루 실시간 읽기 상한: 200");
+      for (const bad of ["stages max abc", "stages max 2000000", "stages max 1 2", "stages on now", "stages nope"]) expect([bad, vm.g9crm(bad).code]).toEqual([bad, 2]);
+      expect(env()).toEqual(["CRM_STAGE_CLASSIFY=on", "CRM_STAGE_DAILY_MAX=200"]);
+      expect(vm.systemctl().filter((l) => l === "restart g9-crm-stage")).toHaveLength(3); // off · max 200 · on (not the refused ones)
+
+      // backfill: a dry run first; nothing more without a typed yes
+      // the crm runs as the fake runuser recorded them: "<account> <crm args>"
+      const crmRuns = () => vm.lines("runuser.log").map((l) => l.slice(l.indexOf(" ") + 1));
+      const before = crmRuns().length;
+      const no = vm.g9crm("stages backfill 30", "no\n");
+      expect(no.code).toBe(2);
+      expect(no.stdout).toContain("그만뒀습니다 — 보낸 것 없음");
+      expect(crmRuns().slice(before)).toEqual(["stages backfill --days 30 --dry-run"]);
+      const yes = vm.g9crm("stages backfill 30", "yes\n");
+      expect(yes.code).toBe(0);
+      expect(crmRuns().slice(before + 1)).toEqual(["stages backfill --days 30 --dry-run", "stages backfill --days 30 --by g9crm:root"]);
+      expect(vm.g9crm("stages backfill 0").code).toBe(2);
+
+      // export: root 0600 under exports/ (the service account writes nothing)
+      const ex = vm.g9crm("stages export 30 --manual-only");
+      expect(ex.code).toBe(0);
+      expect(crmRuns().at(-1)).toBe("stages export --out - --days 30 --manual-only");
+      const dir = join(vm.crmRoot, "exports");
+      const files = readdirSync(dir);
+      expect(files).toHaveLength(1);
+      expect(files[0]).toMatch(/^message-stages-\d{8}-\d{4}\.jsonl$/u);
+      expect([mode(dir), mode(join(dir, files[0]!))]).toEqual([0o700, 0o600]);
+      expect(ex.stdout).toContain(`${join(dir, files[0]!)} (4줄, root 0600)`);
+      // no crm run of these gets a secret it does not need: the Claude key only where Claude is called
+      for (const names of vm.allEnvNames()) expect(names).not.toContain("TG_BOT_TOKEN");
+    } finally {
+      vm.cleanup();
+    }
+  });
+
   it("status [STUDIO]: off without mq.env, the studio service's file (missing · unreadable · older than 10 minutes · fresh: MQ state and the drafts by status, control characters dropped), the approval off without web.env - and [웹 게시 인계] from web.env without its secret; no crm run gets the web secret or the MQ address", () => {
     const vm = fakeVm();
     try {
@@ -3895,7 +3978,7 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
         const r = vm.g9crm("status");
         expect([r.code, r.stderr]).toEqual([0, ""]);
         const out = r.stdout;
-        return out.slice(out.indexOf("[웹 게시 인계]"), out.indexOf("[발송]"));
+        return out.slice(out.indexOf("[웹 게시 인계]"), out.indexOf("[메시지 단계]"));
       };
       // kit 0.12.0: the first [STUDIO] line ends with the customer pages switch, off by default with a line saying why
       expect(lines()).toBe(

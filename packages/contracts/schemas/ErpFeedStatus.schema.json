@@ -4,7 +4,7 @@
   "properties": {
     "schema": {
       "type": "string",
-      "const": "erp-feed/0.1"
+      "const": "erp-feed/0.2"
     },
     "pending": {
       "type": "integer",

@@ -42,6 +42,9 @@
  *   crm studio status [--limit 20]                        the web drafts the CRM requested (no MQ)
  *   crm templates seed | list [--all] [--brief] | approve <T01|all> --by NAME | retire <Txx> --by NAME
  *                                                         boilerplate types (정형 문구, kit 0.12.0): seed v1, list, approve
+ *   crm stages run [--interval 20] [--once] | backfill [--days 90] [--limit N] [--dry-run] [--by NAME] |
+ *       export --out <jsonl> [--days 365] [--manual-only] | status [--brief]
+ *                                                         message stages (kit 0.12.6): Claude reads each message's deal stage
  *   crm version
  *
  * Database: CRM_DATABASE_URL (postgresql://...), or --pglite <dir> for a local
@@ -113,6 +116,7 @@ import { approveConfigFromEnv, STUDIO_OFF_TEXT, studioCustomerPagesFromEnv, stud
 import type { StudioMqClient } from "./studio/client.js";
 import { STATUS_TEXT } from "./admin/web-drafts.js";
 import { TemplateError, templatesCommand } from "./messages/templates.js";
+import { StagesUsageError, stagesCommand } from "./messages/stages-cli.js";
 
 const USAGE = `usage: crm [--pglite <dir>] <command> [options]
 
@@ -271,6 +275,14 @@ commands:
                                   texts and variables (--all: retired ones too, --brief: the first line only); approve
                                   makes the newest proposed version active (the older active one retired); retire stops
                                   using a type
+  stages run [--interval S] [--once] | backfill [--days N] [--limit N] [--dry-run] [--by NAME] |
+         export --out F [--days N] [--manual-only] | status [--brief]
+                                  message stages (kit 0.12.6): run = read the deal stage (1-13, 0 = none) of each new
+                                  conversation message with Claude (the pinned key, a redacted copy, at most
+                                  CRM_STAGE_DAILY_MAX a day) and import finished backfill batches; CRM_STAGE_CLASSIFY=off
+                                  pauses it; CRM_STAGE_STATUS_FILE = JSON status for g9crm status. backfill = past messages
+                                  through the Message Batches API (half price; --dry-run counts and estimates). export =
+                                  the training data as JSONL (redacted, pseudonymous ids, 0600). Suggestions only
   version                         print the kit version
 
 database: CRM_DATABASE_URL=postgresql://..., or --pglite <dir> (local development)`;
@@ -343,6 +355,9 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         "previous-url": { type: "string" },
         folder: { type: "string" },
         all: { type: "boolean", default: false },
+        days: { type: "string" },
+        "dry-run": { type: "boolean", default: false },
+        "manual-only": { type: "boolean", default: false },
         help: { type: "boolean", short: "h", default: false },
       },
     });
@@ -562,6 +577,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         return await studioCommand(rest[0], values, env);
       case "templates":
         return await templatesCommand(rest[0], rest.slice(1), values, { openDb: async () => (await openDb(values.pglite, env)).db });
+      case "stages":
+        return await stagesCommand(rest[0], values, env, { openDb: (dir) => openDb(dir, env) });
 
       case "version":
         console.log(KIT_VERSION);
@@ -570,7 +587,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         throw new UsageError(`unknown command ${JSON.stringify(command)}`);
     }
   } catch (err) {
-    if (err instanceof ConfigError || err instanceof ImportError || err instanceof MqConfigError || err instanceof X5ConfigError || err instanceof ErpError || err instanceof DraftInputError || err instanceof TemplateError) {
+    if (err instanceof ConfigError || err instanceof ImportError || err instanceof MqConfigError || err instanceof X5ConfigError || err instanceof ErpError || err instanceof DraftInputError || err instanceof TemplateError || err instanceof StagesUsageError) {
       console.error(`crm: ${err.message}`);
       return 2;
     }

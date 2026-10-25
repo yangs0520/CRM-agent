@@ -1,11 +1,11 @@
-# ERP 접속 포인트 — 거래 변경 피드 `erp-feed/0.1`
+# ERP 접속 포인트 — 거래 변경 피드 `erp-feed/0.2`
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 | ERP_INTERFACE 0.1 (2026-10-13, 키트 0.8.0) — CRM 이 ERP 에 내놓는 **접속 포인트**의 사양. ERP 쪽 연결은 아직 없음 |
+| 문서 | ERP_INTERFACE 0.2 (2026-10-25, 키트 0.12.6 — 거래 13단계, `erp-feed/0.2`; 0.1 은 2026-10-13 키트 0.8.0 · 14단계) — CRM 이 ERP 에 내놓는 **접속 포인트**의 사양. ERP 쪽 연결은 아직 없음 |
 | 대상 | 앞으로 ERP("Automotive ERP", 계획 중) 연결을 만들 사람 · G9 운영 |
 | 근거 | 사용자 답 Q79 "ERP 접속 포인트만 형성 → 추후 구현에서 사용"(2026-10-13, PRD §3 D23). 함께 보는 결정: Q72(거래 = PI 한 장) · Q73(단계는 담당자가 확정, 분류는 제안만) · Q74(금액 · 입금 기록은 내부) |
-| CRM 구현 | `packages/agent/src/erp/feed.ts`(`ErpFeed`) · `erp/cli.ts`(`crm erp …`) · 마이그레이션 `009_erp_access`(`crm_deals.erp_ref` · `crm_erp_outbox` · 트리거 `crm_erp_outbox_capture`) — 시험 `packages/agent/test/erp.test.ts` |
+| CRM 구현 | `packages/agent/src/erp/feed.ts`(`ErpFeed`) · `erp/cli.ts`(`crm erp …`) · 마이그레이션 `009_erp_access`(`crm_deals.erp_ref` · `crm_erp_outbox` · 트리거 `crm_erp_outbox_capture`) · `019_stages13`(13단계로 번호 바꿈 — §4.4) — 시험 `packages/agent/test/erp.test.ts` |
 | 계약 | `packages/contracts/src/erp.ts` — `ErpFeedItem` · `ErpChange` · `ErpDealSnapshot` · `ErpFeedStatus` (JSON 스키마 `packages/contracts/schemas/Erp*.schema.json`) |
 | 등급 | 내부 매입 검토용 — 외부 공유 금지 |
 | 표기 | 아래 값은 모두 만든 값(실제 거래 · 고객 아님) |
@@ -21,7 +21,7 @@ Q79 의 답대로 **지금은 접속 포인트만** 만들었습니다. 다음 �
 | 거래 변경마다 한 줄씩 쌓는 아웃박스(커밋 때 트리거) | ERP 로 **보내는** 코드 — CRM 은 아무것도 보내지 않음 |
 | 거래 ↔ ERP 기록을 잇는 키 `crm_deals.erp_ref` | 네트워크 엔드포인트(HTTP · MQ) — 읽기는 VM 안의 명령뿐 |
 | `crm erp feed · ack · link · unlink · status` (VM: `sudo g9crm erp …`) | ERP → CRM 으로 금액 · 단계 · 고객 정보를 쓰는 길(키 연결 `erp link` 만 있음) |
-| 계약 `erp-feed/0.1` 과 JSON 스키마 | 어떤 ERP 제품 · API 에 맞춘 변환 |
+| 계약 `erp-feed/0.2` 와 JSON 스키마 | 어떤 ERP 제품 · API 에 맞춘 변환 |
 
 Q79 의 기본값 "연동 없음 — 담당자가 CRM 에 입력" 은 그대로입니다. 피드는 읽는 쪽이 생길 때까지 쌓이기만 합니다.
 
@@ -35,7 +35,7 @@ sudo g9crm erp link <거래> <ERP 참조> ────────────�
                                                                                                    ▼
                                                      crm_erp_outbox  (id 순 · 그 변경이 끝난 뒤의 거래 스냅숏 · acked_at)
                                                                                                    │
-ERP / 연결기 ◀── sudo g9crm erp feed [--after ID] [--limit N]  (JSON 줄, erp-feed/0.1) ───────────┤
+ERP / 연결기 ◀── sudo g9crm erp feed [--after ID] [--limit N]  (JSON 줄, erp-feed/0.2) ───────────┤
 ERP / 연결기 ──▶ sudo g9crm erp ack --upto <받은 마지막 id> ───────────────────────────────────────┘
 ```
 
@@ -72,7 +72,7 @@ VM 에서는 `sudo g9crm erp …`(`crm.env` · `db.env` 로 `crm erp …` 실행
 
 종료 코드: 0 정상 · **2 입력 오류**(`ErpError`, 한국어 이유 — DB 를 열기 전에 검사) · 1 그 밖의 실패(DB 연결, 계약에 맞지 않는 항목 등). 피드 항목이 계약에 맞지 않으면 그 항목을 건너뛰지 않고 읽기를 멈춥니다(조용히 빠지는 변경이 없도록).
 
-## 4. 항목 스키마 `erp-feed/0.1`
+## 4. 항목 스키마 `erp-feed/0.2`
 
 모든 객체는 **정해진 칸만**(알 수 없는 칸이 있으면 계약 위반) — 피드로 나갈 수 있는 값은 아래 표가 전부입니다. 시각은 UTC ISO 8601(`2026-10-13T01:02:03.456Z`), 금액은 **소수 둘째 자리까지의 문자열**(`"18400.50"` — 숫자형으로 바꾸면 반올림될 수 있어 문자열로 둠, DB 는 `numeric(14,2)`).
 
@@ -80,7 +80,7 @@ VM 에서는 `sudo g9crm erp …`(`crm.env` · `db.env` 로 `crm erp …` 실행
 
 | 칸 | 형식 | 내용 |
 | --- | --- | --- |
-| `schema` | `"erp-feed/0.1"` | 계약 버전. 칸을 빼거나 뜻을 바꾸면 버전을 올림 |
+| `schema` | `"erp-feed/0.2"` | 계약 버전. 칸을 빼거나 뜻을 바꾸면 버전을 올림(0.2 — 단계 1~13) |
 | `id` | 숫자 문자열 | 아웃박스 번호 — 순서 · 커서(`--after`) · 확인(`--upto`)의 기준. 커지기만 하고 사이가 빌 수 있음 |
 | `event_id` | 숫자 문자열 | `crm_deal_events.id` — 같은 변경. 항목과 1:1 |
 | `at` | 시각 | 변경이 일어난 때 |
@@ -96,14 +96,14 @@ VM 에서는 `sudo g9crm erp …`(`crm.env` · `db.env` 로 `crm erp …` 실행
 
 | 칸 | 형식 | 내용 |
 | --- | --- | --- |
-| `from_stage` · `to_stage` | 1~14 \| null | 단계 이동(되돌리기 포함). 만들기는 `to_stage` 만, 수정은 둘 다 null |
-| `amount` | 금액 \| null | 이 이동과 함께 담당자가 확정한 입금(7 입금 확인 · 10 완납 확인) |
+| `from_stage` · `to_stage` | 1~13 \| null | 단계 이동(되돌리기 포함). 만들기는 `to_stage` 만, 수정은 둘 다 null |
+| `amount` | 금액 \| null | 이 이동과 함께 담당자가 확정한 입금(7 입금 확인 · 9 대금 완납) |
 | `paid_on` | `YYYY-MM-DD` \| null | 입금일 |
 | `currency` | `USD` 등 \| null | 입금을 적을 때의 거래 통화 |
 | `has_note` | 참/거짓 | 담당자가 메모를 적었는지. **메모 내용은 보내지 않음** |
 | `message_id` | 문자열 \| null | 근거가 된 고객 메시지의 CRM 번호(`M-…`)뿐 — 본문 없음 |
 | `data.proposal` | `["stock","price"]` 중 | 3단계 제시 종류(재고 · 가격) |
-| `data.doc` | `{kind, state}` | 14단계 서류: `export_declaration`(수출신고필증) · `deregistration`(말소증), `requested` · `sent` |
+| `data.doc` | `{kind, state}` | 13단계 서류: `export_declaration`(수출신고필증) · `deregistration`(말소증), `requested` · `sent` |
 | `data.changed` | 칸 이름 목록 | 수정된 칸의 **이름만**(예 `["pi_no","pi_amount"]`, `next_action` 도 이름은 나옴). 바뀐 값은 `deal` 에 |
 
 ### 4.3 `deal` (변경 뒤 스냅숏)
@@ -112,7 +112,7 @@ VM 에서는 `sudo g9crm erp …`(`crm.env` · `db.env` 로 `crm erp …` 실행
 | --- | --- |
 | `deal_id` · `customer_id` | 거래 · 고객의 **CRM 번호**(고객은 이 번호뿐 — `CWA-…` 같은 임의 값, 전화번호 아님) |
 | `title` | 차량(담당자가 적는 거래 이름, 120자) |
-| `stage` · `status` · `stage_at` | 단계 1~14 · `open`/`hold`/`done`/`cancelled` · 지금 단계에 들어온 때 |
+| `stage` · `status` · `stage_at` | 단계 1~13(§4.4) · `open`/`hold`/`done`/`cancelled` · 지금 단계에 들어온 때 |
 | `currency` · `offer_amount` | 거래 통화 · 제시가 |
 | `pi_no` · `pi_amount` | PI 번호 · PI 금액 |
 | `received_amount` | 확정된 입금의 합 |
@@ -125,7 +125,7 @@ VM 에서는 `sudo g9crm erp …`(`crm.env` · `db.env` 로 `crm erp …` 실행
 예(한 줄, 보기 좋게 줄바꿈):
 
 ```json
-{"schema":"erp-feed/0.1","id":"43","event_id":"57","at":"2026-10-13T02:10:00.000Z","kind":"stage","actor":"apps-script:staff@example.com",
+{"schema":"erp-feed/0.2","id":"43","event_id":"57","at":"2026-10-13T02:10:00.000Z","kind":"stage","actor":"apps-script:staff@example.com",
  "deal_id":"D-0012","erp_ref":"SO-2026-0042",
  "change":{"from_stage":6,"to_stage":7,"amount":"5520.25","paid_on":"2026-10-13","currency":"USD","has_note":true,"message_id":"M-0123456789abcdef","data":{}},
  "deal":{"deal_id":"D-0012","customer_id":"CWA-0a1b2c3d4e","title":"쏘렌토 MQ4 2.2 디젤 2021","stage":7,"status":"open","currency":"USD",
@@ -134,6 +134,22 @@ VM 에서는 `sudo g9crm erp …`(`crm.env` · `db.env` 로 `crm erp …` 실행
          "created_at":"2026-10-09T01:00:00.000Z","updated_at":"2026-10-13T02:10:00.000Z","stage_at":"2026-10-13T02:10:00.000Z"},
  "acked_at":null}
 ```
+
+### 4.4 단계 1~13 (0.2 — 키트 0.12.6, 소유자 2026-10-25)
+
+| 묶음 | 단계 |
+| --- | --- |
+| 인쿼리 | 1 인쿼리 · 2 탐색 · 3 제시 |
+| 계약 | 4 계약 요청 · 5 견적 전송(P/I) · 6 송금 · 7 입금 확인 · 8 계약 체결 · 9 대금 완납 |
+| 물류 | 10 입고 · 11 선적 대기 · 12 출고 · 13 서류(수출신고필증 · 말소증 — 요청 · 전송) |
+
+0.1(14단계)에서 바뀐 것: 옛 10 완납 확인 · 11 계약 완료 → **9 대금 완납**(소유자 답 "완납 확인 · 계약 완료 → 대금 완납"), 옛 12~14 → 11~13, **10 입고**가 새로 생김. 마이그레이션 `019_stages13` 이 한 번에 바꿈:
+
+- 번호가 바뀌는 거래마다 먼저 기록 한 줄(`kind: "edit"`, `actor: "crm:migrate"`, 메모 예 '단계 표 14 → 13: 10 완납 확인 → 9 대금 완납' · '단계 표 14 → 13: 출고 13 → 12 (번호만)') — 피드에는 `change.data.changed: ["stage"]` 와 바뀐 뒤 스냅숏으로 나옴. 그 다음 거래의 `stage` 를 새 번호로.
+- 지난 기록(`crm_deal_events.from_stage` · `to_stage`)도 새 번호로(옛 9 → 10 같은 이동은 9 → 9 가 될 수 있음).
+- **확인하지 않은 아웃박스 줄**의 스냅숏 · 변경도 새 번호로 고침(그대로 두면 0.2 계약을 통과하지 못함). 확인한 줄은 그대로(이미 0.1 로 받은 것).
+
+ERP 쪽: 0.1 로 받은 마지막 번호까지 확인(`ack`)한 뒤 키트를 올리면 0.1 · 0.2 가 섞이지 않습니다. 섞여 받으면 `schema` 로 구분합니다.
 
 ## 5. 순서와 전달
 
@@ -175,8 +191,9 @@ ERP 제품 · API 가 정해지면(Q79 ①) 둘 중 하나로 붙입니다. 어�
 ## 8. ERP → CRM 방향 (앞으로)
 
 - 지금 ERP 가 CRM 에 쓸 수 있는 것은 **연결 키(`erp link`)뿐**입니다.
-- Q73 결정대로 단계는 담당자가 확정합니다. 앞으로 ERP 의 **PI 번호 · 입금 확인**이 돌아오더라도 거래를 바로 바꾸지 않고 **제안**으로만 보여 주고(G9 어시스트의 다른 제안과 같은 자리), 담당자가 금액 · 날짜 · 근거를 확인해 확정합니다(`DEAL_EDIT` · `DEAL_STAGE` 7 · 10). 확정된 변경은 다시 피드로 나가므로 ERP 는 `event_id` 로 자기 제안의 결과를 확인합니다.
+- Q73 결정대로 단계는 담당자가 확정합니다. 앞으로 ERP 의 **PI 번호 · 입금 확인**이 돌아오더라도 거래를 바로 바꾸지 않고 **제안**으로만 보여 주고(G9 어시스트의 다른 제안과 같은 자리), 담당자가 금액 · 날짜 · 근거를 확인해 확정합니다(`DEAL_EDIT` · `DEAL_STAGE` 7 · 9). 확정된 변경은 다시 피드로 나가므로 ERP 는 `event_id` 로 자기 제안의 결과를 확인합니다.
 - 은행 입금 자동 확인은 없습니다(Q74). ERP 의 입금 확인을 받을지는 Q79 ③.
+- **키트 0.12.6 — ERP 미러의 단계 사실(제안만).** 이어진 ERP 계약(재고관리대장 일 마감 원장 미러, 키트 0.10.0)의 줄이 보여 주는 계약 · 물류 단계를 거래 상세에 'ERP 가 보여 주는 단계'로 보이고, 거래 단계보다 위의 첫 사실을 [단계 반영] 제안으로 냅니다: 5 P/I · 7 입금(받은 금액 · 마지막 입금일) · 8 정식 계약서 · 9 완납(완납일) · 10 입고(모든 차 입고일) · 11 입고 · 완납 · 출고 전 · 12 출고(반출일) · 13 수출 말소(모든 차 말소일 — 미러에 `dereg_date` 더함) 또는 계약 완결. 물류(10~13)는 완납한 계약에서만. 소유자 답 "모두 제안 > 분류 학습 데이터 축적 후 > ERP 한정 자동 진행 예정" — 지금은 거래를 바꾸지 않고, 자동 진행은 학습 자료가 쌓인 뒤 ERP 사실에만(PRD §12 Q165).
 
 ## 9. 열린 질문 (Q79)
 
@@ -184,7 +201,7 @@ ERP 제품 · API 가 정해지면(Q79 ①) 둘 중 하나로 붙입니다. 어�
 | --- | --- | --- |
 | ① | ERP 제품 · 설치 형태(클라우드 · 사내) · API 유무 | 미정 — 그래서 보내는 쪽은 만들지 않음 |
 | ② | PI 발행 · PI 번호, 입금 확인, 서류(수출신고필증 · 말소증), 고객 정보의 원본이 어느 쪽인지 | 미정 — 지금 원본은 모두 CRM(담당자 입력) |
-| ③ | 동기화 방향 · 시점(CRM → ERP 거래 · PI 만들기, ERP → CRM 입금을 단계 7 · 10 의 제안으로)과 두 기록을 잇는 키 | 준비됨: CRM → ERP 는 이 피드(변경 즉시 쌓임), 키는 거래 ID `D-####` ↔ `erp_ref`(PI 번호도 함께 감). ERP → CRM 은 제안만(§8) |
+| ③ | 동기화 방향 · 시점(CRM → ERP 거래 · PI 만들기, ERP → CRM 입금을 단계 7 · 9 의 제안으로)과 두 기록을 잇는 키 | 준비됨: CRM → ERP 는 이 피드(변경 즉시 쌓임), 키는 거래 ID `D-####` ↔ `erp_ref`(PI 번호도 함께 감). ERP → CRM 은 제안만(§8) |
 | ④ | ERP 로 보낼 값의 범위(고객 개인정보 · 내부 금액 · 대화 — ERP 가 외부 서비스면 원칙 확인) | 지금 피드: 개인정보 · 메모 · 대화 없음, 내부 금액 있음(§6). 정해지면 계약 버전을 올려 칸을 더하거나 뺌 |
 
 그 밖에 정할 것: 확인한 줄의 보관 기간, 담당자 계정(`actor`)을 ERP 에 보낼지, 거래 삭제가 생길 때의 피드 항목.
@@ -200,5 +217,6 @@ ERP 제품 · API 가 정해지면(Q79 ①) 둘 중 하나로 붙입니다. 어�
 7. 시드 고객의 이름 · 전화 · 이메일과 메모 글이 피드 JSON 어디에도 없음. 모든 항목이 계약을 통과하고, 계약은 모르는 칸을 거절.
 8. `crm erp …` 를 `main([...])` 으로(종료 코드 0 · 2, 한국어 오류).
 9. 실제 PostgreSQL 16: 작은 번호를 쥔 채 커밋 중인 변경이 있으면 `erp feed` 가 기다렸다가 둘 다 돌려줌(잠금이 없으면 실패하는 시험), 같은 키 동시 연결은 UNIQUE 가 하나만 받음.
+10. `019_stages13`(키트 0.12.6): 옛 단계 1~14 의 거래 · 기록 · 확인 전 아웃박스 줄이 새 번호로, 번호가 바뀐 거래마다 `crm:migrate` 기록 한 줄, 확인한 줄은 그대로, 모든 확인 전 항목이 0.2 계약을 통과.
 
 내부 매입 검토용 — 외부 공유 금지

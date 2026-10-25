@@ -1116,23 +1116,55 @@ export async function target(inquiryIn: Inquiry, ctx: TargetingContext, deps: Ta
       result.queued_for_sales.push({ customer_id: id, reason: d.reason ?? "UNKNOWN_CUSTOMER" });
       continue;
     }
-    const own = id === inquiry.customer_id;
-    const currency = quoteCurrency(who, own ? inquiry : null);
-    const { subject, body } = renderMessage(own ? inquiry : null, who, lotRefs, vehiclesById, cfg, { currency });
-    result.dispatches.push({
-      dispatch_id: newId("D"),
-      inquiry_id: inquiry.inquiry_id,
-      customer_cluster_id: ccId,
-      status: "pending_approval",
-      channel: d.channel!,
-      currency,
-      recipient_ids: [id],
-      lot_keys: messageOrder(grouped),
-      subject,
-      body,
-      items: dispatchItems(grouped, cfg, { currency }),
-      created_at: now,
-    });
+    result.dispatches.push(offerPlan({ dispatchId: newId("D"), inquiry, own: id === inquiry.customer_id, customer: who, channel: d.channel!, clusterId: ccId, lotRefs, grouped, vehiclesById, now, cfg }));
   }
   return result;
+}
+
+/**
+ * One offer to one recipient (F1): the body in the recipient's own name, language and quote currency - the inquiry
+ * named only in the inquirer's own (`own`) - with the lots numbered in their 차종·세대 > 하위군 order and the X4 items
+ * in it. `target` makes one per recipient; the screen's PROPOSAL_DRAFT (kit 0.12.6) one for the cars a person chose of
+ * a stored search (`offerPicks`).
+ */
+export function offerPlan(p: {
+  dispatchId: string;
+  inquiry: Inquiry;
+  own: boolean;
+  customer: Customer;
+  channel: string;
+  clusterId: number | null;
+  lotRefs: readonly MessagePick[];
+  grouped: ReturnType<typeof groupPicks>;
+  vehiclesById: ReadonlyMap<string, Vehicle>;
+  now: string;
+  cfg: AgentConfig;
+}): DispatchPlan {
+  const currency = quoteCurrency(p.customer, p.own ? p.inquiry : null);
+  const { subject, body } = renderMessage(p.own ? p.inquiry : null, p.customer, [...p.lotRefs], p.vehiclesById as Map<string, Vehicle>, p.cfg, { currency });
+  return {
+    dispatch_id: p.dispatchId,
+    inquiry_id: p.inquiry.inquiry_id,
+    customer_cluster_id: p.clusterId,
+    status: "pending_approval",
+    channel: p.channel,
+    currency,
+    recipient_ids: [p.customer.customer_id],
+    lot_keys: messageOrder(p.grouped),
+    subject,
+    body,
+    items: dispatchItems(p.grouped, p.cfg, { currency }),
+    created_at: p.now,
+  };
+}
+
+/**
+ * PROPOSAL_DRAFT (kit 0.12.6): the offer of some picks of a stored search to the inquirer - the picks in the search's
+ * order, grouped and numbered as `target` would, with the stored vehicles. The channel decision is the caller's.
+ */
+export function offerPicks(p: { dispatchId: string; inquiry: Inquiry; customer: Customer; channel: string; clusterId: number | null; picks: readonly ScoredLot[]; vehicles: readonly Vehicle[]; now: string; cfg: Partial<AgentConfig> }): DispatchPlan {
+  const cfg = AgentConfig.parse(p.cfg);
+  const vehiclesById = new Map(p.vehicles.map((v) => [v.vehicle_id, v]));
+  const lotRefs = messagePicks(p.picks);
+  return offerPlan({ dispatchId: p.dispatchId, inquiry: p.inquiry, own: true, customer: p.customer, channel: p.channel, clusterId: p.clusterId, lotRefs, grouped: groupPicks(lotRefs, vehiclesById), vehiclesById, now: p.now, cfg });
 }

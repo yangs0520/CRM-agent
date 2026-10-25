@@ -17,7 +17,11 @@
  */
 import { z } from "zod";
 
-export const ERP_FEED_SCHEMA = "erp-feed/0.1";
+/**
+ * erp-feed/0.2 (kit 0.12.6): the 13 stages (인쿼리 1-3 · 계약 4-9 · 물류 10-13, owner 2026-10-25) - 0.1 had 14. Rows not
+ * acknowledged when migration 019_stages13 ran were renumbered with it (10 · 11 → 9, 12-14 → 11-13).
+ */
+export const ERP_FEED_SCHEMA = "erp-feed/0.2";
 /** The ERP's key on a deal (crm_deals.erp_ref, same CHECK): an invoice, order or record number of the ERP. */
 export const ERP_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$/u;
 /** Outbox and event ids: bigint as a digit string. */
@@ -33,7 +37,7 @@ export const ERP_DEAL_STATUSES = ["open", "hold", "done", "cancelled"] as const;
 export const ERP_PROPOSAL_KINDS = ["stock", "price"] as const;
 export const ERP_DOC_KINDS = ["export_declaration", "deregistration"] as const;
 export const ERP_DOC_STATES = ["requested", "sent"] as const;
-export const ERP_STAGE_COUNT = 14;
+export const ERP_STAGE_COUNT = 13;
 
 /** Text of at most `max` characters as PostgreSQL counts them (code points; one may take two UTF-16 units). */
 const text = (min: number, max: number) =>
@@ -66,12 +70,12 @@ export const ErpDealSnapshot = z.strictObject({
   offer_amount: ErpDecimal.nullable(),
   pi_no: text(0, 40).nullable(),
   pi_amount: ErpDecimal.nullable(),
-  /** Sum of the payments staff confirmed (stages 7 and 10). */
+  /** Sum of the payments staff confirmed (stages 7 and 9 - 입금 확인 · 대금 완납). */
   received_amount: ErpDecimal,
   terms: text(0, 200).nullable(),
   /** Stage 3: when stock and price were proposed. */
   proposal: z.strictObject({ stock: isoUtc.optional(), price: isoUtc.optional() }),
-  /** Stage 14: 수출신고필증 and 말소증, each requested by the customer and then sent. */
+  /** Stage 13 (서류): 수출신고필증 and 말소증, each requested by the customer and then sent. */
   docs: z.strictObject({
     export_declaration: z.strictObject({ state: z.enum(ERP_DOC_STATES), at: isoUtc }).optional(),
     deregistration: z.strictObject({ state: z.enum(ERP_DOC_STATES), at: isoUtc }).optional(),
@@ -88,7 +92,7 @@ export type ErpDealSnapshot = z.infer<typeof ErpDealSnapshot>;
 export const ErpChange = z.strictObject({
   from_stage: stage.nullable(),
   to_stage: stage.nullable(),
-  /** A payment staff confirmed with this move (stages 7 and 10). */
+  /** A payment staff confirmed with this move (stages 7 and 9). */
   amount: ErpDecimal.nullable(),
   paid_on: z.iso.date().nullable(),
   /** The deal's currency when the payment was recorded. */

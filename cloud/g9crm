@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # G9 CRM 명령 (g9-crm 가상 머신 안에서): sudo g9crm <명령>
-#   status                     서비스 · 버킷 · 승인자 · AAA 검색 · 웹 게시 인계 · STUDIO(웹 시안) · WhatsApp · Telegram 웹훅 ·
-#                              연결 · 회사 계정 · ERP 접속 포인트 · ERP 원장(판매자 계좌 끝 4자리) · 정형 문구 · 자격 증명 ·
-#                              마지막 동기화
-#   log [admin|sync|wa-webhook|wa-worker|tg-webhook|tg-worker|tg-user|web-posts|studio|caddy]   로그 실시간 보기
+#   status                     서비스 · 버킷 · 승인자 · AAA 검색 · 웹 게시 인계 · STUDIO(웹 시안) · 메시지 단계 · WhatsApp ·
+#                              Telegram 웹훅 · 연결 · 회사 계정 · ERP 접속 포인트 · ERP 원장(판매자 계좌 끝 4자리) · 정형 문구 ·
+#                              자격 증명 · 마지막 동기화
+#   log [admin|sync|wa-webhook|wa-worker|tg-webhook|tg-worker|tg-user|web-posts|studio|stage|caddy]   로그 실시간 보기
 #                              (Ctrl+C로 끝, 없으면 CRM 전부)
 #   restart                    켜져 있는 서비스 다시 시작
 #   cred status                자격 증명 있음/없음 (값은 표시하지 않음)
-#   cred set anthropic         회사 Claude API 키 입력(화면에 안 보임) → 키 지문 고정(crm llm-pin --save)
+#   cred set anthropic         회사 Claude API 키 입력(화면에 안 보임) → 키 지문 고정(crm llm-pin --save) → 메시지 단계
+#                              서비스(g9-crm-stage) 켬
 #   cred set wa-hook           WhatsApp 앱 시크릿 · 웹훅 확인 토큰(2개) → 웹훅 켬 — 계정 연결 전에는 '확인 전용'
 #   cred set wa                (수동 — 보통은 wa connect) 앱 시크릿 · 확인 토큰 · 전화번호 ID · WABA ID · 접근 토큰
 #                              → 웹훅 · 수신 서비스 켬 (발송은 꺼진 채 WA_SEND_ENABLED=false)
@@ -65,6 +66,14 @@
 #   studio-sync                웹 시안 한 번(MQ /studio 연결 · crm.studio 에 쌓인 알림 받기 · 못 보낸 요청 다시 보내기) — 건수만
 #                              (요청: 화면의 [사진 페이지 요청] 또는 관리 화면 '웹 시안' · 승인: 관리 화면 '웹 시안'에서만 —
 #                              승인키는 웹 함수로 한 번만 가고 MQ · 파일 · 로그에 남지 않음)
+#   stages                     메시지 단계(키트 0.12.6 — Claude Opus 5.5 · 낮은 노력이 대화 메시지마다 거래 단계 1~13 을
+#                              읽음, 제안만 — 거래는 움직이지 않음): 켜짐 · 오늘 읽은 수 / 상한 · 담당자 수정 · 기다림 · 실패 · 일괄
+#   stages on|off              새 메시지 읽기 켬 · 끔(stage.env CRM_STAGE_CLASSIFY — 없으면 켜짐) — 끄면 이미 보낸 일괄은 그대로 받아 옴
+#   stages max [<건수>]        하루(KST) 실시간 읽기 상한(stage.env CRM_STAGE_DAILY_MAX — 기본 1,500, 0 = 상한 없음) — 없으면 지금 값
+#   stages backfill [<일수>]   지난 메시지(기본 90일, 최대 10,000건)를 Message Batches(반값)로 한 번에: 건수 · 어림 비용을 보여 주고
+#                              yes 를 받음 — 결과는 g9-crm-stage 가 5분마다 확인해 받아 옴(보통 1시간 안, 최대 24시간)
+#   stages export [<일수>] [--manual-only]   분류 학습 자료 JSONL(가린 글 · 가명 번호 — 고객 이름 · 번호 · CRM 번호 없음)을
+#                              $CRM_ROOT/exports/ 에 root 0600 으로(기본 365일 · --manual-only: 담당자가 고친 것만)
 #   templates [list [--all]]   정형 문구(키트 0.12.0): 사용 중 · 승인 대기 유형과 판, ko · en 문구, 변수 — 승인하기 전에 읽음
 #                              (--all: 지난 판도)
 #   templates seed             v1 초안(T01~T11)을 승인 대기로 넣기 — 없는 유형만(설치가 자동으로 함)
@@ -90,7 +99,7 @@ RUN_AS="${RUN_AS:-g9crm}"
 TG_RUN_AS="${TG_RUN_AS:-g9crm-tg}"
 CREDS="$CRM_ROOT/.creds"
 CLI="$CRM_ROOT/app/packages/agent/dist/cli.js"
-UNITS="g9-crm-admin g9-crm-sync g9-crm-wa-webhook g9-crm-wa-worker g9-crm-tg-webhook g9-crm-tg-worker g9-crm-tg-user g9-crm-web-posts g9-crm-studio"
+UNITS="g9-crm-admin g9-crm-sync g9-crm-wa-webhook g9-crm-wa-worker g9-crm-tg-webhook g9-crm-tg-worker g9-crm-tg-user g9-crm-web-posts g9-crm-studio g9-crm-stage"
 # `erp import <file>`: where the private copy for crm goes (tmpfs — the ledger never lands on the disk a second time)
 IMPORT_DIR="${IMPORT_DIR:-/run}"
 # `tg contacts`: seconds between the request and the status shown (the service looks every 5 s)
@@ -205,6 +214,8 @@ STATUS_FILE=/run/g9-crm-sync/status.json
 TG_STATUS_FILE="${TG_STATUS_FILE:-/run/g9-crm-tg-worker/status.json}"
 # The studio service's status file (CRM_STUDIO_STATUS_FILE in its unit): MQ /studio state and the drafts by status - counts only
 STUDIO_STATUS_FILE="${STUDIO_STATUS_FILE:-/run/g9-crm-studio/status.json}"
+# The message stage service's status file (kit 0.12.6, CRM_STAGE_STATUS_FILE in its unit): counts and the last error class
+STAGE_STATUS_FILE="${STAGE_STATUS_FILE:-/run/g9-crm-stage/status.json}"
 kst() { local t; [ -n "${1:-}" ] && t="$(TZ=Asia/Seoul date -d "$1" '+%m-%d %H:%M:%S' 2>/dev/null)" && echo "$t" || echo "${2:-없음}"; }
 
 # [MQ 검색] from the sync service's status file (written every 10 s): connection, release, last reply, breaker, last error
@@ -370,6 +381,102 @@ studio_pages() {
       echo "고객 페이지 삭제를 거래 종료 + ${k}일로 했습니다(STUDIO_PAGE_KEEP_DAYS=$k) — 이미 정해진 삭제 예정일도 g9-crm-studio 가 다음 확인 때(5분 안) 다시 셈"
       restart_enabled g9-crm-studio g9-crm-admin ;;
     *) echo "sudo g9crm studio pages [on|off] · sudo g9crm studio pages keep [<일수 1~365>]   (없으면 지금 상태)"; exit 2 ;;
+  esac
+}
+
+# $ETC_DIR/stage.env (kit 0.12.6, 0644 root, kept across setup runs): CRM_STAGE_CLASSIFY=on|off and, when set,
+# CRM_STAGE_DAILY_MAX=<n> - read by g9-crm-stage (messages/stages-cli.ts stageClassifyOn · stageDailyMax: on unless
+# off / 0 / false / no; the cap 1,500 when absent). Each command keeps the other's value.
+stage_env_value() { local v=""; [ -r "$ETC_DIR/stage.env" ] && v="$(sed -n "s/^$1=//p" "$ETC_DIR/stage.env" | tail -n 1)"; printf '%s' "$v"; }
+stage_on() { case "$(stage_env_value CRM_STAGE_CLASSIFY | tr 'A-Z' 'a-z')" in off|0|false|no) return 1 ;; *) return 0 ;; esac; }
+stage_label() { if stage_on; then echo 켜짐; else echo 꺼짐; fi; }
+stage_max() {
+  local v; v="$(stage_env_value CRM_STAGE_DAILY_MAX)"
+  if [[ "$v" =~ ^[0-9]{1,7}$ ]] && [ "$((10#$v))" -le 1000000 ]; then echo "$((10#$v))"; else echo 1500; fi
+}
+stage_write() {  # stage_write <on|off> <daily max or "">
+  install -d -m 755 "$ETC_DIR"
+  {
+    printf '# G9 CRM — 메시지 단계(Claude 분류 — 제안만), written by sudo g9crm stages (setup keeps it)\nCRM_STAGE_CLASSIFY=%s\n' "$1"
+    if [[ "${2:-}" =~ ^[0-9]{1,7}$ ]]; then printf 'CRM_STAGE_DAILY_MAX=%s\n' "$2"; fi
+  } > "$ETC_DIR/stage.env.new"
+  chmod 644 "$ETC_DIR/stage.env.new"; mv -f "$ETC_DIR/stage.env.new" "$ETC_DIR/stage.env"
+}
+
+# [메시지 단계] (kit 0.12.6) from the stage service's status file (rewritten every pass, 20 s - older than 10 minutes =
+# the service stopped writing it): on/off, the model, today's live readings against the cap, the counts and the last
+# error class. Strings from the file are printed without control characters.
+stage_status() {
+  local at t
+  if [ ! -s "$CREDS/anthropic.env" ]; then echo "[메시지 단계] 꺼짐 — 회사 Claude 키 없음 (sudo g9crm cred set anthropic)"; return 0; fi
+  if [ ! -s "$STAGE_STATUS_FILE" ]; then echo "[메시지 단계] 상태 파일 없음 — g9-crm-stage 가 꺼져 있거나 시작 중 (sudo g9crm restart · sudo g9crm log stage)"; return 0; fi
+  at="$(jq -r '.written_at // empty' "$STAGE_STATUS_FILE" 2>/dev/null || true)"
+  t="$(date -d "$at" +%s 2>/dev/null || true)"
+  if [ -z "$at" ] || ! [[ "$t" =~ ^[0-9]+$ ]]; then echo "[메시지 단계] 상태 파일을 읽지 못했습니다 — sudo g9crm log stage"; return 0; fi
+  if [ "$(( $(date +%s) - t ))" -gt 600 ]; then echo "[메시지 단계] 상태 파일이 오래됨($(kst "$at")) — g9-crm-stage 가 멈춤? (sudo g9crm log stage)"; return 0; fi
+  jq -r '
+    def n: if type == "number" and . >= 0 then floor else 0 end;
+    def text($max): tostring | gsub("[[:cntrl:]]"; " ") | .[0:$max];
+    (.stages // {}) as $s
+    | "[메시지 단계] \(if $s.on == false then "읽기 꺼짐(sudo g9crm stages on)" else "켜짐" end) · Claude \($s.model // "?" | text(60)) 낮은 노력 · 오늘 \($s.today | n)\(if ($s.daily_max | n) > 0 then " / 상한 \($s.daily_max | n)" else " (상한 없음)" end) · 제안만(거래는 움직이지 않음)",
+      "  Claude 읽음 \($s.claude | n) · 담당자가 고침 \($s.manual | n)(Claude 와 다름 \($s.corrected | n)) · 기다림 \($s.pending | n) · 실패 \($s.failed | n) · 일괄 진행 \($s.batches_open | n)",
+      (if ($s.last_error // null) != null then "  최근 오류: \($s.last_error | text(120)) (sudo g9crm log stage)" else empty end)
+  ' "$STAGE_STATUS_FILE" 2>/dev/null || echo "[메시지 단계] 상태 파일을 읽지 못했습니다 — sudo g9crm log stage"
+}
+
+# stages … (kit 0.12.6): the message stage service - see the header. backfill shows the count and the estimated cost
+# (a dry run) and takes a typed yes before it submits; export writes the training data as root 0600 under exports/.
+stages_cmd() {
+  local days yes out stamp n
+  case "${1:-}" in
+    "")
+      stage_status
+      echo "읽기 $(stage_label) (CRM_STAGE_CLASSIFY — $ETC_DIR/stage.env) · 하루 상한 $(stage_max) (0 = 없음)"
+      [ -s "$CREDS/anthropic.env" ] && crm_with "$ETC_DIR/crm.env" "$ETC_DIR/stage.env" "$CREDS/db.env" -- stages status --brief || true
+      echo "sudo g9crm stages on|off · stages max [<건수>] · stages backfill [<일수>] · stages export [<일수>] [--manual-only]" ;;
+    on|off)
+      [ "$#" = 1 ] || { echo "sudo g9crm stages on|off"; exit 2; }
+      stage_write "$1" "$(stage_env_value CRM_STAGE_DAILY_MAX)"
+      if [ "$1" = on ]; then echo "메시지 단계 읽기를 켰습니다 — 새 메시지(48시간 안)를 Claude 가 읽음 · 하루 상한 $(stage_max)"
+      else echo "메시지 단계 읽기를 껐습니다 — 이미 보낸 일괄(backfill)은 끝나면 그대로 받아 옴 · 담당자 단계 수정은 그대로 됨"; fi
+      restart_enabled g9-crm-stage ;;
+    max)
+      if [ "$#" = 1 ]; then echo "하루 실시간 읽기 상한: $(stage_max) (0 = 없음 — 어림 비용: 1,000건에 약 9달러) — 바꾸기: sudo g9crm stages max <건수>"; return 0; fi
+      n="${2:-}"
+      if [ "$#" != 2 ] || ! [[ "$n" =~ ^[0-9]{1,7}$ ]] || [ "$((10#$n))" -gt 1000000 ]; then echo "상한은 0~1000000 사이의 숫자입니다 — 예: sudo g9crm stages max 1500"; exit 2; fi
+      n="$((10#$n))"
+      if stage_on; then stage_write on "$n"; else stage_write off "$n"; fi
+      echo "하루 실시간 읽기 상한을 $n 으로 했습니다(CRM_STAGE_DAILY_MAX=$n) — 넘으면 다음 날(KST)까지 기다림(지난 것은 backfill 로)"
+      restart_enabled g9-crm-stage ;;
+    backfill)
+      [ -s "$CREDS/anthropic.env" ] || { echo "회사 Claude 키가 없습니다 — sudo g9crm cred set anthropic"; exit 1; }
+      days="${2:-90}"
+      if [ "$#" -gt 2 ] || ! [[ "$days" =~ ^[0-9]{1,4}$ ]] || [ "$((10#$days))" -lt 1 ] || [ "$((10#$days))" -gt 3650 ]; then echo "sudo g9crm stages backfill [<일수 1~3650>]"; exit 2; fi
+      days="$((10#$days))"
+      echo "지난 ${days}일 메시지 중 아직 단계가 없는 것(최대 10,000건)을 셉니다 — 아직 보내지 않음"
+      crm_with "$ETC_DIR/crm.env" "$ETC_DIR/stage.env" "$CREDS/db.env" "$CREDS/anthropic.env" -- stages backfill --days "$days" --dry-run
+      echo "위 건수(messages)와 어림 비용(estimate_usd, 반값 일괄)으로 Claude 에 보내려면 yes 를 입력하세요 — 가린 글만 갑니다(이름 · 번호 · 첨부 없음)"
+      yes=""; read -r -p "> " yes || true
+      if [ "$yes" != yes ]; then echo "그만뒀습니다 — 보낸 것 없음"; exit 2; fi
+      crm_with "$ETC_DIR/crm.env" "$ETC_DIR/stage.env" "$CREDS/db.env" "$CREDS/anthropic.env" -- stages backfill --days "$days" --by "g9crm:${SUDO_USER:-root}"
+      echo "보냈습니다 — g9-crm-stage 가 5분마다 확인해 끝난 결과를 받아 옵니다 (sudo g9crm stages)" ;;
+    export)
+      shift
+      days=365; local manual=()
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          --manual-only) manual=(--manual-only) ;;
+          *) if [[ "$1" =~ ^[0-9]{1,4}$ ]] && [ "$((10#$1))" -ge 1 ] && [ "$((10#$1))" -le 3650 ]; then days="$((10#$1))"; else echo "sudo g9crm stages export [<일수 1~3650>] [--manual-only]"; exit 2; fi ;;
+        esac
+        shift
+      done
+      install -d -m 700 -o root -g root "$CRM_ROOT/exports"
+      stamp="$(TZ=Asia/Seoul date '+%Y%m%d-%H%M')"
+      out="$CRM_ROOT/exports/message-stages-$stamp.jsonl"
+      ( umask 077; crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- stages export --out - --days "$days" "${manual[@]}" > "$out.new" ) || { rm -f -- "$out.new"; echo "!! 내보내지 못했습니다"; exit 1; }
+      chmod 600 "$out.new"; mv -f "$out.new" "$out"
+      echo "$out ($(wc -l < "$out")줄, root 0600) — 가린 글 · 가명 번호만. PC 로 옮길 때: sudo cp $out ~/ && sudo chown \$USER ~/$(basename "$out") 뒤 gcloud compute scp — 저장소 · 외부 서비스에 올리지 마세요" ;;
+    *) echo "sudo g9crm stages · stages on|off · stages max [<건수>] · stages backfill [<일수>] · stages export [<일수>] [--manual-only]"; exit 2 ;;
   esac
 }
 
@@ -1224,6 +1331,7 @@ case "${1:-}" in
     elif [ -s "$CREDS/web.env" ]; then echo "[웹 게시 인계] 꺼짐 — 켜기: sudo g9crm web-posts on (웹 함수 연결은 있음 — STUDIO 사진 페이지 승인은 그대로)"
     else echo "[웹 게시 인계] 꺼짐 — 켜기: sudo g9crm cred set web → sudo g9crm web-posts on"; fi
     studio_status
+    stage_status
     echo "[발송] WA_SEND_ENABLED=$(setting WA_SEND_ENABLED) · TG_SEND_ENABLED=$(tg_send_value) (false = 아무것도 보내지 않음)"
     webhook_status
     link_status
@@ -1240,9 +1348,9 @@ case "${1:-}" in
   log)
     case "${2:-}" in
       "") exec journalctl -u 'g9-crm-*' -f -n 50 --no-pager ;;
-      admin|sync|wa-webhook|wa-worker|tg-webhook|tg-worker|tg-user|web-posts|studio) exec journalctl -u "g9-crm-$2" -f -n 50 --no-pager ;;
+      admin|sync|wa-webhook|wa-worker|tg-webhook|tg-worker|tg-user|web-posts|studio|stage) exec journalctl -u "g9-crm-$2" -f -n 50 --no-pager ;;
       caddy) exec journalctl -u caddy -f -n 50 --no-pager ;;
-      *) echo "sudo g9crm log [admin|sync|wa-webhook|wa-worker|tg-webhook|tg-worker|tg-user|web-posts|studio|caddy]"; exit 2 ;;
+      *) echo "sudo g9crm log [admin|sync|wa-webhook|wa-worker|tg-webhook|tg-worker|tg-user|web-posts|studio|stage|caddy]"; exit 2 ;;
     esac ;;
   restart)
     for u in $UNITS; do systemctl is-enabled --quiet "$u" 2>/dev/null && systemctl restart "$u" && echo "다시 시작: $u"; done; true ;;
@@ -1255,7 +1363,9 @@ case "${1:-}" in
         unset KEY
         echo "저장했습니다. 키 지문(SHA-256)을 고정합니다:"
         crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" "$CREDS/anthropic.env" -- llm-pin --env ANTHROPIC_API_KEY --save
-        for u in g9-crm-admin g9-crm-wa-worker g9-crm-tg-worker; do systemctl is-enabled --quiet "$u" 2>/dev/null && systemctl restart "$u"; done; true ;;
+        for u in g9-crm-admin g9-crm-wa-worker g9-crm-tg-worker; do systemctl is-enabled --quiet "$u" 2>/dev/null && systemctl restart "$u"; done
+        # kit 0.12.6: the message stage service runs once the key is there (stages off pauses its reading)
+        { systemctl enable g9-crm-stage >/dev/null 2>&1 && systemctl restart g9-crm-stage && echo "g9-crm-stage 켬 (메시지 단계 — 읽기 $(stage_label) · 하루 상한 $(stage_max))"; } || true ;;
       "set wa-hook")
         [ -s "$CREDS/ingest-db.env" ] || { echo "웹훅 DB 계정(ingest-db.env)이 없습니다 — Cloud Shell 에서 bootstrap 을 다시 실행하세요(키트 0.8.0 설치). 저장하지 않았습니다."; exit 1; }
         echo "WhatsApp 앱 시크릿 · 웹훅 확인 토큰을 차례로 붙여넣으세요 — 화면에 표시되지 않습니다."
@@ -1480,6 +1590,7 @@ case "${1:-}" in
   studio-sync)
     [ -s "$CREDS/mq.env" ] || { echo "MQ 접속 정보가 없습니다 — Cloud Shell 에서 bootstrap.sh 를 다시 실행하세요"; exit 1; }
     crm_with "$ETC_DIR/crm.env" "$ETC_DIR/studio-pages.env" "$CREDS/db.env" "$CREDS/mq.env" "$CREDS/web.env" -- studio events --once ;;
+  stages) shift; stages_cmd "$@" ;;
   templates) shift; templates_cmd "$@" ;;
   sync) crm_with "$ETC_DIR/crm.env" "$ETC_DIR/erp.env" "$ETC_DIR/tg-send.env" "$ETC_DIR/studio-pages.env" "$CREDS/db.env" "$CREDS/mq.env" -- cloud-sync --once ;;
   migrate) crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- migrate ;;

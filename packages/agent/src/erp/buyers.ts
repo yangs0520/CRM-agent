@@ -139,13 +139,16 @@ export interface ContractRow {
   doc: string | null;
   /** The contract currency of the ERP document (terms.currency: KRW · USD · EUR …); null when the mirror has none. */
   currency: string | null;
+  /** Kit 0.12.6: the ERP's 수출 말소일 (vehicle.deregDate); null before the import that brings it, or none. */
+  dereg_date: string | null;
 }
 
 /** The contract columns as the screen files read them (dates as YYYY-MM-DD, amounts as numbers). */
 export const CONTRACT_COLUMNS = `erp_vid, buyer_code, contract_no, to_char(contract_date, 'YYYY-MM-DD') AS contract_date, model, year,
   vin_tail, amount_krw::float8 AS amount_krw, amount_usd::float8 AS amount_usd, received_krw::float8 AS received_krw,
   to_char(last_paid_date, 'YYYY-MM-DD') AS last_paid_date, status, close_kind, to_char(paid_date, 'YYYY-MM-DD') AS paid_date,
-  to_char(in_date, 'YYYY-MM-DD') AS in_date, to_char(out_date, 'YYYY-MM-DD') AS out_date, shipped, doc, currency`;
+  to_char(in_date, 'YYYY-MM-DD') AS in_date, to_char(out_date, 'YYYY-MM-DD') AS out_date, shipped, doc, currency,
+  to_char(dereg_date, 'YYYY-MM-DD') AS dereg_date`;
 
 /** The digits of an account number ("000-000-000000" → "000000000000"), at most 64. */
 export const accountDigits = (account: string | null | undefined): string => (account ?? "").replace(/\D/gu, "").slice(0, 64);
@@ -257,14 +260,15 @@ SELECT r.code, r.iso, r.name, r.phone, r.messenger, r.email, coalesce(r.phones, 
 
 const CONTRACTS_SQL = `
 INSERT INTO crm_erp_contracts (erp_vid, buyer_code, contract_no, contract_date, model, year, vin_tail, amount_krw, amount_usd,
-                               received_krw, last_paid_date, status, close_kind, paid_date, in_date, out_date, shipped, doc, currency, import_id)
+                               received_krw, last_paid_date, status, close_kind, paid_date, in_date, out_date, shipped, doc, currency,
+                               dereg_date, import_id)
 SELECT r.erp_vid, r.buyer_code, r.contract_no, r.contract_date, r.model, r.year, r.vin_tail, r.amount_krw, r.amount_usd,
        coalesce(r.received_krw, 0), r.last_paid_date, r.status, r.close_kind, r.paid_date, r.in_date, r.out_date,
-       coalesce(r.shipped, false), r.doc, r.currency, $2::bigint
+       coalesce(r.shipped, false), r.doc, r.currency, r.dereg_date, $2::bigint
   FROM jsonb_to_recordset($1::jsonb) AS r(erp_vid text, buyer_code text, contract_no text, contract_date date, model text,
                                           year smallint, vin_tail text, amount_krw numeric, amount_usd numeric, received_krw numeric,
                                           last_paid_date date, status text, close_kind text, paid_date date, in_date date,
-                                          out_date date, shipped boolean, doc text, currency text)`;
+                                          out_date date, shipped boolean, doc text, currency text, dereg_date date)`;
 
 export class ErpBuyerRepository {
   constructor(
@@ -280,8 +284,8 @@ export class ErpBuyerRepository {
 
   /**
    * Replace the mirror with `extract` in one transaction (`q` when the caller holds one, else a new one): the import
-   * row, then buyers and contracts, then the onImported hook. Only the columns of migration 011 are written - the
-   * extract's stock days are not stored. A failure anywhere rolls all of it back. Refused (ErpImportError) without a
+   * row, then buyers and contracts, then the onImported hook. Only the mirror's columns are written (migration 011, the
+   * currency of 014 and the 말소일 of 019) - the extract's stock days are not stored. A failure anywhere rolls all of it back. Refused (ErpImportError) without a
    * buyer, or with fewer than half the buyers of the last ok import when that had ERP_SHRINK_MIN_BUYERS or more (unless
    * `opts.force`).
    */
@@ -352,6 +356,7 @@ export class ErpBuyerRepository {
       shipped: c.shipped,
       doc: c.doc,
       currency: c.currency ?? null,
+      dereg_date: c.dereg_date ?? null,
     }));
     for (let i = 0; i < buyers.length; i += CHUNK) await q.query(BUYERS_SQL, [JSON.stringify(buyers.slice(i, i + CHUNK)), importId]);
     for (let i = 0; i < contracts.length; i += CHUNK) await q.query(CONTRACTS_SQL, [JSON.stringify(contracts.slice(i, i + CHUNK)), importId]);

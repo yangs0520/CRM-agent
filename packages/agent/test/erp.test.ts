@@ -1,6 +1,6 @@
 /**
  * The ERP access point (PRD §3 D23, Q79; docs/ERP_INTERFACE.md): the outbox rows the deferred trigger writes for every
- * deal change (staff and automatic), the feed built from them under the erp-feed/0.1 contract, its order, cursor and
+ * deal change (staff and automatic), the feed built from them under the erp-feed/0.2 contract, its order, cursor and
  * acknowledgement, the ERP key on a deal, `crm erp …` on the command line - and that no customer name, phone, e-mail or
  * note ever reaches the feed. A live PostgreSQL 16 block checks the read lock that keeps the feed gap-free while
  * changes commit concurrently. Synthetic data only.
@@ -60,11 +60,11 @@ async function dealHistory(): Promise<{ inbound: string }> {
   await deals.moveStage({ deal_id: "D-0001", stage: 3, proposal: "stock", by: STAFF, at: at(3) });
   await deals.moveStage({ deal_id: "D-0001", stage: 7, amount: 5520.25, paid_on: "2026-10-11", note: "계약금 Test Aziz", by: STAFF, at: at(4) });
   await deals.edit({ deal_id: "D-0001", changes: { pi_no: "PI-2026-0001", pi_amount: 18400, terms: "FOB Incheon", next_action: `Aziz ${SEED_PHONE} 에게 전화` }, by: STAFF, at: at(5) });
-  await deals.moveStage({ deal_id: "D-0001", stage: 14, doc: { kind: "deregistration", state: "requested" }, by: STAFF, at: at(6) });
+  await deals.moveStage({ deal_id: "D-0001", stage: 13, doc: { kind: "deregistration", state: "requested" }, by: STAFF, at: at(6) });
   return { inbound };
 }
 
-describe("ERP outbox and feed (erp-feed/0.1)", () => {
+describe("ERP outbox and feed (erp-feed/0.2)", () => {
   it("has one item per deal change, with the deal as it stood after that change", async () => {
     const { inbound } = await dealHistory();
     const items = await feed().list();
@@ -73,7 +73,7 @@ describe("ERP outbox and feed (erp-feed/0.1)", () => {
       ["2", "2", "stage", 1, 3, 3],
       ["3", "3", "stage", 3, 7, 7],
       ["4", "4", "edit", null, null, 7],
-      ["5", "5", "stage", 7, 14, 14],
+      ["5", "5", "stage", 7, 13, 13],
     ]);
     const [create, proposal, payment, edit, doc] = items as [ErpFeedItem, ErpFeedItem, ErpFeedItem, ErpFeedItem, ErpFeedItem];
     expect(create).toEqual({
@@ -196,7 +196,7 @@ describe("ERP outbox and feed (erp-feed/0.1)", () => {
     let items = await f.list();
     const link = items.at(-1)!;
     expect(link).toMatchObject({ id: "7", kind: "edit", actor: "erp", at: NOW.toISOString(), deal_id: "D-0001", erp_ref: "INV-2026/001", change: { has_note: false, data: { changed: ["erp_ref"] } } });
-    expect(link.deal).toMatchObject({ erp_ref: "INV-2026/001", stage: 14, updated_at: NOW.toISOString() });
+    expect(link.deal).toMatchObject({ erp_ref: "INV-2026/001", stage: 13, updated_at: NOW.toISOString() });
     // older items of the deal carry today's key on top, the key of their time in the snapshot
     expect(items[0]).toMatchObject({ deal_id: "D-0001", erp_ref: "INV-2026/001", deal: { erp_ref: null } });
     expect(items[5]).toMatchObject({ deal_id: "D-0002", erp_ref: null });
@@ -262,7 +262,7 @@ describe("migration 009 on a database that already has deals (kit 0.7.0)", () =>
       await deals.moveStage({ deal_id: "D-0001", stage: 4, by: STAFF, at: at(2) });
       await deals.edit({ deal_id: "D-0001", changes: { pi_no: "PI-7", pi_amount: 12500 }, by: STAFF, at: at(3) });
       await deals.create({ customer_id: "C1", title: "투싼", by: STAFF, at: at(4) }); // D-0002
-      expect(await migrate(old)).toEqual(["009_erp_access", "010_telegram", "011_buyers", "012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks"]);
+      expect(await migrate(old)).toEqual(["009_erp_access", "010_telegram", "011_buyers", "012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages"]);
       const f = new ErpFeed(old, { now: () => NOW });
       const items = await f.list();
       expect(items.map((i) => [i.deal_id, i.kind, i.event_id, i.at])).toEqual([
@@ -280,9 +280,63 @@ describe("migration 009 on a database that already has deals (kit 0.7.0)", () =>
   });
 });
 
+describe("migration 019 (kit 0.12.6): the 14-stage table → 13 stages", () => {
+  it("renumbers the deals, their history and the feed rows the ERP has not acknowledged; one edit event (stage from → to) on each deal it moved, in the feed with the new number", async () => {
+    const old = await openPglite();
+    try {
+      await migrate(old, MIGRATIONS.filter((m) => m.version < "019"));
+      await seedCloud(old);
+      const deals = new DealRepository(old);
+      // kit 0.12.5's table: 9 대금 확인 · 10 완납 확인 · 11 계약 완료 · 12 선적 대기 · 13 출고 · 14 서류
+      for (const [i, stage] of [9, 10, 11, 12, 13, 13].entries()) {
+        await deals.create({ customer_id: "C1", title: `차량 ${i + 1}`, by: STAFF, at: at(1) });
+        await deals.moveStage({ deal_id: `D-000${i + 1}`, stage, by: STAFF, at: at(2) });
+      }
+      await old.query("UPDATE crm_deals SET stage = 14 WHERE deal_id = 'D-0006'");
+      await old.query("INSERT INTO crm_deal_events (deal_id, at, actor, kind, from_stage, to_stage) VALUES ('D-0006', $1, $2, 'stage', 13, 14)", [at(3), STAFF]);
+      // the ERP has read everything but D-0006's last move (kit 0.12.5's feed - this code reads 1-13 only)
+      await old.query("UPDATE crm_erp_outbox SET acked_at = $1, acked_by = 'erp' WHERE id < (SELECT max(id) FROM crm_erp_outbox)", [at(4)]);
+      const f = new ErpFeed(old, { now: () => NOW });
+      const last = (await old.query<{ id: string }>("SELECT max(id)::text AS id FROM crm_deal_events")).rows[0]!.id;
+      expect(await migrate(old)).toEqual(["019_stages13", "020_message_stages"]);
+      const stages = await old.query<{ deal_id: string; stage: number }>("SELECT deal_id, stage FROM crm_deals ORDER BY deal_id");
+      expect(stages.rows.map((r) => [r.deal_id, r.stage])).toEqual([["D-0001", 9], ["D-0002", 9], ["D-0003", 9], ["D-0004", 11], ["D-0005", 12], ["D-0006", 13]]);
+      const moves = await old.query<{ deal_id: string; from_stage: number; to_stage: number }>("SELECT deal_id, from_stage, to_stage FROM crm_deal_events WHERE kind = 'stage' ORDER BY id");
+      expect(moves.rows.map((r) => [r.deal_id, r.from_stage, r.to_stage])).toEqual([["D-0001", 1, 9], ["D-0002", 1, 9], ["D-0003", 1, 9], ["D-0004", 1, 11], ["D-0005", 1, 12], ["D-0006", 1, 12], ["D-0006", 12, 13]]);
+      const notes = await old.query<{ deal_id: string; actor: string; kind: string; note: string; data: unknown }>("SELECT deal_id, actor, kind, note, data FROM crm_deal_events WHERE id > $1::bigint ORDER BY id", [last]);
+      const note = (deal_id: string, text: string, from: number, to: number) => ({ deal_id, actor: "crm:migrate", kind: "edit", note: `단계 표 14 → 13: ${text}`, data: { changed: { stage: { from, to } } } });
+      expect(notes.rows).toEqual([
+        note("D-0002", "10 완납 확인 → 9 대금 완납", 10, 9),
+        note("D-0003", "11 계약 완료 → 9 대금 완납", 11, 9),
+        note("D-0004", "선적 대기 12 → 11 (번호만)", 12, 11),
+        note("D-0005", "출고 13 → 12 (번호만)", 13, 12),
+        note("D-0006", "서류 14 → 13 (번호만)", 14, 13),
+      ]);
+      // the feed: the row not acknowledged renumbered, then the five edits with the new numbers - all valid erp-feed/0.2
+      const items = await f.list();
+      expect(items.map((i) => [i.deal_id, i.kind, i.deal.stage, i.change.data.changed ?? null])).toEqual([
+        ["D-0006", "stage", 13, null],
+        ["D-0002", "edit", 9, ["stage"]],
+        ["D-0003", "edit", 9, ["stage"]],
+        ["D-0004", "edit", 11, ["stage"]],
+        ["D-0005", "edit", 12, ["stage"]],
+        ["D-0006", "edit", 13, ["stage"]],
+      ]);
+      for (const i of items) expect(ErpFeedItem.parse(i)).toEqual(i);
+      // acknowledged rows stay as the ERP read them
+      const ackedOld = await old.query<{ stage: number }>("SELECT (deal->>'stage')::int AS stage FROM crm_erp_outbox WHERE acked_at IS NOT NULL AND kind = 'stage' ORDER BY id");
+      expect(ackedOld.rows.map((r) => r.stage)).toEqual([9, 10, 11, 12, 13, 13]);
+      await expect(old.query("UPDATE crm_deals SET stage = 14 WHERE deal_id = 'D-0001'")).rejects.toThrow(/crm_deals_stage_check/);
+      await expect(old.query("SELECT dereg_date FROM crm_erp_contracts")).resolves.toBeTruthy();
+    } finally {
+      await old.close();
+    }
+  });
+});
+
 const kstOf = (iso: string) => `${new Date(Date.parse(iso) + 9 * 3_600_000).toISOString().slice(0, 16).replace("T", " ")} KST`;
 
-describe("erp-feed/0.1 contract", () => {
+describe("erp-feed/0.2 contract", () => {
   const item = (): ErpFeedItem => ({
     schema: ERP_FEED_SCHEMA,
     id: "1",
@@ -321,8 +375,8 @@ describe("erp-feed/0.1 contract", () => {
     // ids, times, stages, schema
     expect(bad((x) => (x.id = 1))).toBe(false);
     expect(bad((x) => (x.at = "2026-10-11T02:00:00+09:00"))).toBe(false);
-    expect(bad((x) => (x.deal.stage = 15))).toBe(false);
-    expect(bad((x) => (x.schema = "erp-feed/0.2"))).toBe(false);
+    expect(bad((x) => (x.deal.stage = 14))).toBe(false); // 13 stages since erp-feed/0.2 (kit 0.12.6)
+    expect(bad((x) => (x.schema = "erp-feed/0.1"))).toBe(false);
     expect(bad((x) => (x.erp_ref = "bad ref"))).toBe(false);
     // limits count characters as PostgreSQL does: 120 Hangul or 120 astral characters fit, 121 do not
     expect(bad((x) => (x.deal.title = "가".repeat(120)))).toBe(true);

@@ -120,7 +120,7 @@ describe.skipIf(why !== null)(`live PostgreSQL (${why ?? BIN})`, () => {
     const version = await db!.query<{ v: string }>("SELECT current_setting('server_version') AS v");
     expect(version.rows[0]!.v).toMatch(/^16\./);
     expect(await migrate(db!)).toEqual(MIGRATIONS.map((m) => m.version));
-    expect(MIGRATIONS.at(-1)!.version).toBe("018_marks");
+    expect(MIGRATIONS.at(-1)!.version).toBe("020_message_stages");
     expect(await migrate(db!)).toEqual([]);
     const ext = await db!.query<{ extname: string }>("SELECT extname FROM pg_extension WHERE extname = 'vector'");
     expect(ext.rows).toHaveLength(1);

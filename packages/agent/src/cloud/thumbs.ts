@@ -91,8 +91,10 @@ export interface CloudThumbState {
   v: 1;
   generated_at: string;
   job: string;
-  customer_id: string;
+  /** null: a view job (kit 0.12.6 - a search result's thumbnails, nothing picked from them). */
+  customer_id: string | null;
   dispatch_id: string | null;
+  purpose: ThumbJobRow["purpose"];
   state: ThumbJobRow["state"];
   /** Why it failed (Korean); null otherwise. */
   error: string | null;
@@ -146,6 +148,7 @@ export async function buildThumbState(db: Db, jobId: string, now: Date, end?: Th
     job: job.job_id,
     customer_id: job.customer_id,
     dispatch_id: job.dispatch_id,
+    purpose: job.purpose,
     state: end ? end.state : job.state,
     error: end ? end.error : job.error,
     created_at: job.created_at,
@@ -354,14 +357,18 @@ export class ThumbFetcher {
    */
   private async plan(job: ThumbJobRow, signal?: AbortSignal): Promise<{ cars: ThumbCar[]; photos: ThumbPlanRow[] } | { error: string } | null> {
     const since = new Date(Date.parse(job.created_at) - THUMB_INFO_WINDOW_MS).toISOString();
-    const info = await this.info.latestThumbs(job.customer_id, job.dispatch_id, job.vis, since);
+    // a view job (kit 0.12.6) carries its lots - one a car, from the search; X5 lists its photos below
+    const info: ReadonlyMap<string, { kind: string; lots?: Array<{ lot_key: string; seqs: number[] }> }> =
+      job.purpose === "view"
+        ? new Map(job.vis.map((v) => [v, { kind: "lots", lots: job.view_lots?.[v] ? [{ lot_key: job.view_lots[v]!, seqs: [] }] : [] }]))
+        : await this.info.latestThumbs(job.customer_id!, job.dispatch_id, job.vis, since);
     const cars: ThumbCar[] = [];
     const photos: ThumbPlanRow[] = [];
     let asked = 0;
     let down = 0;
     for (const vis of job.vis) {
       const t = info.get(vis);
-      const lots = t?.kind === "lots" ? t.lots : [];
+      const lots = t?.kind === "lots" ? (t.lots ?? []) : [];
       const car: ThumbCar = { vis, lots: [], total: 0 };
       let idx = 0;
       for (const [i, lot] of lots.entries()) {

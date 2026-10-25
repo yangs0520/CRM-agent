@@ -220,6 +220,18 @@ button.small, button.btn.small { min-height: 34px; padding: 4px 10px; font-size:
 .bacts { display: flex; gap: 2px; flex-wrap: wrap; margin-top: 2px; }
 .bacts button { font-size: 12px; color: var(--accent-ink); min-height: 30px; padding: 2px 8px; border-radius: 7px; font-weight: 600; }
 .bacts button:hover { background: var(--surface-hover); }
+/* kit 0.12.6: a message's deal stage (Claude's reading · staff's) and the chat's inquiry strip */
+.stage-chip { font: inherit; font-size: 11px; border-radius: 10px; padding: 0 8px; border: 1px dashed var(--line-strong); background: transparent; color: var(--muted); cursor: pointer; }
+.stage-chip.staff { border-style: solid; color: var(--text); }
+.stage-chip.none { opacity: .7; }
+.inq-strip { margin: 6px 0 14px; max-width: 92%; padding: 10px 12px; background: var(--surface); border: 1px solid var(--line-strong); border-left: 3px solid var(--amber); border-radius: 10px; font-size: 12.5px; }
+.inq-strip .steps { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 6px; }
+.inq-strip .steps span { padding: 1px 8px; border-radius: 10px; border: 1px solid var(--line); color: var(--muted); }
+.inq-strip .steps span.done { color: var(--text); }
+.inq-strip .steps span.now { color: var(--text); border-color: var(--amber); background: var(--amber-soft); font-weight: 600; }
+.inq-strip .row { margin-top: 6px; }
+.erp-facts { margin: 4px 0 0; padding: 0; list-style: none; font-size: 12px; color: var(--muted); }
+.erp-facts li span.n { display: inline-block; min-width: 1.6em; color: var(--text); }
 .assist { margin: -2px 0 14px; max-width: 76%; padding: 12px 14px; background: var(--surface); border: 1px solid var(--line-strong); border-left: 3px solid var(--accent); border-radius: 10px; }
 .assist .t { display: flex; gap: 6px; align-items: center; font-weight: 700; font-size: 12.5px; color: var(--accent-ink); }
 .assist .t .sp { flex: 1; }
@@ -673,7 +685,9 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
     TEMPLATE_DRAFT: '승인 요청을 올렸습니다 — 발송 승인에서 승인', STUDIO_REQUEST: '사진 페이지를 요청했습니다 — STUDIO 가 만들면 고객 정보의 사진 페이지에 보입니다',
     STUDIO_PHOTOS: 'VM 이 수집기에 사진 정보를 물었습니다', STUDIO_THUMBS: 'VM 이 썸네일 작업을 만들었습니다',
     STUDIO_PICKS: 'VM 이 고른 사진 저장을 수집기에 맡겼습니다',
-    MARK_SET: 'VM 이 수집기에 AAA 추적을 요청했습니다', MARK_CLEAR: 'VM 이 수집기에 AAA 추적 끝을 요청했습니다', MARK_LIST: 'VM 이 수집기에 추적 상태를 물었습니다' };
+    MARK_SET: 'VM 이 수집기에 AAA 추적을 요청했습니다', MARK_CLEAR: 'VM 이 수집기에 AAA 추적 끝을 요청했습니다', MARK_LIST: 'VM 이 수집기에 추적 상태를 물었습니다',
+    MESSAGE_STAGE: '메시지 단계를 저장했습니다 (분류 학습 자료 — 거래는 그대로)', INQUIRY_SEARCH: '탐색 — AAA 검색을 저장했습니다', PROPOSAL_DRAFT: '차량 제시를 승인 대기로 올렸습니다 — 발송 승인에서 승인',
+    SEARCH_THUMBS: 'VM 이 사진(썸네일) 작업을 만들었습니다' };
   // 정형 문구 (kit 0.12.0): state/templates.json - the active types (Code.gs TEMPLATE_* = the VM's limits). The screen renders a
   // preview by the VM's rules; the VM reads the values again and its text is the one sent (the approval card shows it)
   var TPL_ID_RE = /^T[0-9]{2}$/;
@@ -892,7 +906,9 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
   var TG_ID_RE = /^[1-9][0-9]{0,19}$/;
   // 문의·검색 (packages/agent/src/cloud/inquiries.ts CloudInquiry); input keys not listed here are shown under their own name.
   var TEXT_MAX = 2000;  // Code.gs MAX_INQUIRY_CHARS = the VM's limit
-  var INQ_SOURCE = { whatsapp: 'WhatsApp', telegram: 'Telegram', import: '가져온 대화', manual: '직접 입력', test: '문의 시험' };
+  /* a request id (Code.gs REQUEST_ID_RE): an 임의 검색's id in the history */
+  var REQ_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+  var INQ_SOURCE = { whatsapp: 'WhatsApp', telegram: 'Telegram', import: '가져온 대화', manual: '직접 입력', test: '임의 검색' };
   var BACKEND_NAME = { 'aaa-norm': 'AAA 정규화 파일 — 시험 대역', mq: 'AAA 검색 (X2 → X3)', none: 'AAA 연결 전' };
   var INPUT_ROWS = [['mode', '검색 방식'], ['scope', '차종 범위'], ['keys', '차종·세대 키'], ['makes_models', '제조사 · 차종'], ['year', '연식'], ['budget', '예산'],
     ['mileage', '주행'], ['fuel_body_transmission', '연료 · 차체 · 변속'], ['seats', '승차인원'], ['colors', '색상'], ['options', '옵션'], ['accident', '사고'],
@@ -921,17 +937,18 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
   var MARK_CLEAR_ASK = '이 문의의 AAA 추적을 모두 끝냅니다';
   var MARK_HAMMER = '낙찰가는 내부 확인용 — 고객에게 보내지 않음';
   var TRACK_NONE = 'AAA 추적 없음 — 차량 제시를 승인하면 그 차들이, 문의·검색에서는 검색 결과에서 고른 차가 추적됩니다';
-  // 거래 14단계 (packages/agent/src/storage/deals.ts DEAL_STAGES: no, Korean, English, group)
-  var STAGES = [[1, '인쿼리', 'Inquiry', 'sales'], [2, '탐색', 'Searching', 'sales'], [3, '제시', 'Proposal [stock | price]', 'sales'],
+  // 거래 13단계 (키트 0.12.6 — packages/agent/src/storage/deals.ts DEAL_STAGES: no, Korean, English, group)
+  var STAGES = [[1, '인쿼리', 'Inquiry', 'inquiry'], [2, '탐색', 'Searching', 'inquiry'], [3, '제시', 'Proposal [stock | price]', 'inquiry'],
     [4, '계약 요청', 'Contract Request', 'contract'], [5, '견적 전송', 'PI (Proforma Invoice)', 'contract'], [6, '송금', 'Fund Transfer', 'contract'],
-    [7, '입금 확인', 'Confirm', 'contract'], [8, '계약 체결', 'Contract', 'contract'], [9, '대금 완납', 'Full payment', 'payment'],
-    [10, '완납 확인', 'Confirm', 'payment'], [11, '계약 완료', 'Complete the contract', 'payment'], [12, '선적 대기', 'Awaiting shipment', 'shipping'],
-    [13, '출고', 'Release', 'shipping'], [14, '서류', 'Documentation [Request | Transmitted]', 'shipping']];
-  var STAGE_GROUPS = [['sales', '영업', 1, 3], ['contract', '계약', 4, 8], ['payment', '결제', 9, 11], ['shipping', '출고 · 서류', 12, 14]];
-  var PAYMENT_STAGES = [7, 10];
-  var NEXT_HINT = { 1: '탐색 — 경매 검색 (자동)', 2: '제시 — 차량 제시 발송 승인 (자동)', 3: '계약 요청 받기', 4: 'PI 작성 · 전송', 5: '고객 송금 알림 받기', 6: '입금 확인 — 받은 금액 · 입금일',
-    7: '계약서 서명', 8: '잔금 (대금 완납) 알림 받기', 9: '완납 확인 — 받은 금액 · 입금일', 10: '계약 완료 처리', 11: '선적 예약 · 항구 반입', 12: '출고 — 반출일 · B/L',
-    13: '서류 요청 받기 — 수출신고필증 · 말소증', 14: '서류 전송' };
+    [7, '입금 확인', 'Confirm', 'contract'], [8, '계약 체결', 'Contract', 'contract'], [9, '대금 완납', 'Full payment', 'contract'],
+    [10, '입고', 'Stock-in', 'logistics'], [11, '선적 대기', 'Awaiting shipment', 'logistics'], [12, '출고', 'Release', 'logistics'],
+    [13, '서류', 'Documentation [Request | Transmitted]', 'logistics']];
+  var STAGE_COUNT = STAGES.length, DOCS_STAGE = 13;
+  var STAGE_GROUPS = [['inquiry', '인쿼리', 1, 3], ['contract', '계약', 4, 9], ['logistics', '물류', 10, 13]];
+  var PAYMENT_STAGES = [7, 9];
+  var NEXT_HINT = { 1: '탐색 — 대화의 [탐색] (검색 저장, 자동으로 넘어감)', 2: '제시 — 대화의 [차량 제시] 승인 (자동으로 넘어감)', 3: '계약 요청 받기', 4: 'PI 작성 · 전송',
+    5: '고객 송금 알림 받기', 6: '입금 확인 — 받은 금액 · 입금일', 7: '계약서 서명', 8: '대금 완납 — 받은 금액 · 입금일', 9: '입고 — 차량 입고',
+    10: '선적 대기 — 선적 예약 · 항구 반입', 11: '출고 — 반출일 · B/L', 12: '서류 요청 받기 — 수출신고필증 · 말소증', 13: '서류 전송' };
   var DEAL_STATUS = { open: '진행 중', hold: '보류', done: '완료', cancelled: '취소' };
   var DOCS = [['export_declaration', '수출신고필증 (수출 면장)'], ['deregistration', '말소증']];
   var DOC_NAME = { export_declaration: '수출신고필증', deregistration: '말소증' };
@@ -1211,6 +1228,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
   };
   // 24 × 24 stroke icons (drawn here, no icon font)
   var ICONS = {
+    image: 'M4 5h16v14H4z M4 16l4.5-4.5 4 4 2.5-2.5 5 5 M9 8.5a1.5 1.5 0 1 1 0 .01',
     chat: 'M21 11.5a8.5 8.5 0 0 1-12.4 7.6L3.5 20.5l1.4-4.6A8.5 8.5 0 1 1 21 11.5z',
     log: 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M9 13h6M9 17h4',
     deal: 'M4 8h16v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1zM9 8V5.5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1V8M4 13h16',
@@ -1242,6 +1260,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
   // acct: the approval cards whose '입금 계좌 = G9 계좌 확인' is ticked (by dispatch id)
   var UI = { tab: 'chat', cat: '', st: '', open: null, limit: PAGE, notes: {}, picks: {}, req: {}, acct: {}, inqOpen: null, inqLimit: PAGE, test: null, testId: '',
     cust: null, pane: 'list', info: window.innerWidth > 1180, q: '', filter: 'all', drafts: {}, threadKey: '',
+    adhocLimit: PAGE, sphoto: null,
     logCust: null, logPane: 'list', logFilter: 'all', logQ: '', dealMode: 'customer', dealGroup: '', dealStage: 0, dealStatus: 'active', dlg: null,
     chatMode: 'chat', buyer: null, bq: '', bsort: storedSort(), btab: 'info', blimit: PAGE, bshown: false, listKey: '',
     // where the chat tab's lists and info pane were scrolled (keepPlace · putPlace), the info pane's customer or buyer, the KST day last drawn
@@ -1382,7 +1401,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
   }
   function stageName(n) { var s = STAGES[Number(n) - 1]; return s ? s[1] : str(n); }
   function stageGroup(n) { var s = STAGES[Number(n) - 1]; return s ? s[3] : ''; }
-  function stageBar(n) { var out = []; for (var i = 1; i <= 14; i++) out.push(h('span', { class: i < n ? 'done' : i === n ? 'now' : null })); return h('div', { class: 'stagebar', 'aria-hidden': 'true' }, out); }
+  function stageBar(n) { var out = []; for (var i = 1; i <= STAGE_COUNT; i++) out.push(h('span', { class: i < n ? 'done' : i === n ? 'now' : null })); return h('div', { class: 'stagebar', 'aria-hidden': 'true' }, out); }
   function empty(text) { return h('div', { class: 'empty', text: text }); }
   /* Re-render without losing the field being typed in: the focused element's id, value position and selection come back. */
   function keepFocus(fn) {
@@ -1554,7 +1573,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
     if (d.next_action) return d.next_action;
     if (d.status === 'done') return '완료된 거래';
     if (d.status === 'cancelled') return '취소된 거래';
-    if (d.stage === 14) return '서류 전송 — ' + DOCS.map(function (x) { var s = d.docs && d.docs[x[0]]; return DOC_NAME[x[0]] + ' ' + (s ? DOC_STATE[s.state] || s.state : '—'); }).join(' · ');
+    if (d.stage === DOCS_STAGE) return '서류 전송 — ' + DOCS.map(function (x) { var s = d.docs && d.docs[x[0]]; return DOC_NAME[x[0]] + ' ' + (s ? DOC_STATE[s.state] || s.state : '—'); }).join(' · ');
     return NEXT_HINT[d.stage] || '';
   }
   function daysIn(d) { var t = Date.parse(str(d.stage_at)); if (isNaN(t)) return ''; var n = Math.floor((Date.now() - t) / 86400000); return n <= 0 ? '오늘 이 단계로' : n + '일째 이 단계'; }
@@ -1570,13 +1589,16 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
       return t;
     }
     var ch = data.changed && typeof data.changed === 'object' ? Object.keys(data.changed) : [];
-    var FIELD = { title: '차량', status: '상태', currency: '통화', offer_amount: '제시가', pi_no: 'PI 번호', pi_amount: 'PI 금액', terms: '조건', next_action: '다음 할 일' };
+    var FIELD = { title: '차량', status: '상태', currency: '통화', offer_amount: '제시가', pi_no: 'PI 번호', pi_amount: 'PI 금액', terms: '조건', next_action: '다음 할 일', stage: '단계', erp_ref: 'ERP 계약' };
+    // kit 0.12.6: the 14 → 13 table's renumbering is an edit of the stage (from → to) with the note saying why
+    if (ch.length === 1 && ch[0] === 'stage' && e.note) return str(e.deal_id) + ' ' + str(e.note);
     return str(e.deal_id) + ' 수정 — ' + (ch.length ? ch.map(function (k) { var to = data.changed[k] && data.changed[k].to; return (FIELD[k] || k) + (k === 'status' ? ' ' + (DEAL_STATUS[to] || str(to)) : ''); }).join(' · ') : '—');
   }
   /*
    * 거래 단계 제안 (PRD Q73): what a customer message's labels suggest for the customer's open deal. Staff confirm it.
-   * 송금 → 6 송금 (below 6), 7 입금 확인 (at 6: check the bank first), 9 대금 완납 (7-8), 10 완납 확인 (at 9) · 계약서 → 4 계약 요청
-   * (below 4) · 수출신고필증 / 말소증 → 14 서류 요청 (from 11)
+   * 송금 → 6 송금 (below 6), 7 입금 확인 (at 6: check the bank first), 9 대금 완납 (7-8: check the bank first) · 계약서 → 4 계약 요청
+   * (below 4) · 수출신고필증 / 말소증 → 13 서류 요청 (from 10, 물류) · kit 0.12.6: else the message's stage (Claude's reading or
+   * staff's) when it is above the deal's - suggestions only, never a move by itself
    * · a 문의 with no deal in progress → a new deal.
    */
   function suggestFor(x) {
@@ -1589,14 +1611,16 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
     if (labels.indexOf('fund.transfer') >= 0) {
       if (d.stage < 6) return step(6, '송금 알림 · 증빙', null);
       if (d.stage === 6) return step(7, '송금 증빙 — 은행에서 입금을 확인한 뒤', null);
-      if (d.stage < 9) return step(9, '잔금 송금 알림', null);
-      if (d.stage === 9) return step(10, '잔금 송금 증빙 — 은행에서 입금을 확인한 뒤', null);
+      if (d.stage < 9) return step(9, '잔금 송금 증빙 — 은행에서 입금을 확인한 뒤', null);
     }
     if (labels.indexOf('doc.contract') >= 0 && d.stage < 4) return step(4, '계약서 요청', null);
     for (var i = 0; i < DOCS.length; i++) {
       var k = DOCS[i][0];
-      if (labels.indexOf('doc.' + k) >= 0 && d.stage >= 11 && !(d.docs && d.docs[k])) return step(14, '서류 요청', { kind: k, state: 'requested' });
+      if (labels.indexOf('doc.' + k) >= 0 && d.stage >= 10 && !(d.docs && d.docs[k])) return step(DOCS_STAGE, '서류 요청', { kind: k, state: 'requested' });
     }
+    // the message's stage (kit 0.12.6 - Claude's reading or staff's): a stage above the deal's is a suggestion
+    var ms = msgStage(x);
+    if (ms && ms.no > d.stage && ms.no <= STAGE_COUNT) return step(ms.no, '대화 단계 ' + (ms.by === 'staff' ? '(담당자)' : '(Claude' + (ms.conf !== null ? ' ' + Math.round(ms.conf * 100) + '%' : '') + ')'), null);
     return null;
   }
 
@@ -1618,7 +1642,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
   }
   function contactRow(id, pressed, pick) {
     var c = model().cust[id], n = openCount(id), d = currentDeal(id), w = windowOf(c), t = model().last[id];
-    var meta = [c.country ? str(c.country).toUpperCase() : null, d ? '거래 ' + d.stage + '/14 ' + stageName(d.stage) : null, w.known ? (w.open ? '창 ' + (w.hours ? w.hours + '시간' : w.minutes + '분') : '창 닫힘') : null].filter(Boolean);
+    var meta = [c.country ? str(c.country).toUpperCase() : null, d ? '거래 ' + d.stage + '/' + STAGE_COUNT + ' ' + stageName(d.stage) : null, w.known ? (w.open ? '창 ' + (w.hours ? w.hours + '시간' : w.minutes + '분') : '창 닫힘') : null].filter(Boolean);
     return h('li', null, [h('button', { type: 'button', class: 'contact', 'data-customer': id, 'aria-pressed': pressed ? 'true' : 'false', onclick: function () { pick(id); },
       'aria-label': nameOf(c) + (n ? ', 미처리 ' + n + '건' : '') }, [
       avatar(c),
@@ -1679,7 +1703,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
     if (dir !== 'in') {
       var phone = dir === 'echo' && !crmEcho(x);
       return h('div', { class: 'msgrow out ' + (phone ? 'phone' : 'crm') + (x.deleted ? ' deleted' : ''), 'data-message': id }, [bubble,
-        h('div', { class: 'bmeta' }, [ch, phone ? echoName(x) : 'CRM', origin ? ' · ' + origin : '', ' · ' + hm(x.at)].concat(changeMarks(x)))]);
+        h('div', { class: 'bmeta' }, [ch, phone ? echoName(x) : 'CRM', origin ? ' · ' + origin : '', ' · ' + hm(x.at)].concat(changeMarks(x), [msgStageChip(x)])), reqBox('m:' + id + ':stage')]);
     }
     var stKey = 'm:' + id + ':state', lbKey = 'm:' + id + ':labels';
     var acts = [];
@@ -1688,11 +1712,50 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
     if (x.state === 'done') acts.push(h('button', { type: 'button', 'data-act': 'reopen', disabled: busy(stKey), onclick: function () { send(stKey, { kind: 'MESSAGE_STATE', message_id: id, state: 'open' }, '미처리'); }, text: '다시 미처리' }));
     acts.push(h('button', { type: 'button', 'data-act': 'relabel', onclick: function () { relabelDialog(x); }, text: '분류 고치기' }));
     var out = [h('div', { class: 'msgrow in' + (x.deleted ? ' deleted' : ''), 'data-message': id }, [bubble,
-      h('div', { class: 'bmeta' }, [ch].concat(arr(x.labels).map(labelChip), [stateChip(x.state), origin ? origin : null, hm(x.at)], changeMarks(x))),
-      h('div', { class: 'bacts' }, acts), reqBox(stKey), reqBox(lbKey)])];
+      h('div', { class: 'bmeta' }, [ch].concat(arr(x.labels).map(labelChip), [stateChip(x.state), origin ? origin : null, hm(x.at)], changeMarks(x), [msgStageChip(x)])),
+      h('div', { class: 'bacts' }, acts), reqBox(stKey), reqBox(lbKey), reqBox('m:' + id + ':stage')])];
     var s = suggestFor(x);
     if (s) out.push(assistCard(x, s));
     return out;
+  }
+  /*
+   * 메시지 단계 (kit 0.12.6): the deal stage of a message (messages.json stage) - staff's (MESSAGE_STAGE) or Claude's reading
+   * (Opus 5.5, low effort: its confidence and up to three quotes of the redacted text); 0 = none of the stages. A chip on
+   * every message; pressing it lets staff set the stage - the label of the training data, never a deal move.
+   */
+  function msgStage(x) {
+    var s = x && x.stage && typeof x.stage === 'object' ? x.stage : null, no = s ? num(s.no) : null;
+    if (!s || no === null || Math.floor(no) !== no || no < 0 || no > STAGE_COUNT) return null;
+    var cn = num(s.claude_no), conf = num(s.conf);
+    return { no: no, by: s.by === 'staff' ? 'staff' : 'claude', claude_no: cn !== null && cn >= 0 && cn <= STAGE_COUNT ? cn : null,
+      conf: conf !== null && conf >= 0 && conf <= 1 ? conf : null, why: arr(s.why).map(str).filter(Boolean).slice(0, 3) };
+  }
+  function stageLabel(no) { return no === 0 ? '0 해당 없음' : no + ' ' + stageName(no); }
+  function msgStageTitle(s) {
+    if (!s) return '단계를 아직 읽지 않았습니다 — 눌러서 정하기';
+    var t = s.by === 'staff' ? '담당자가 정함' + (s.claude_no !== null && s.claude_no !== s.no ? ' (Claude: ' + stageLabel(s.claude_no) + ')' : '')
+      : 'Claude 가 읽음' + (s.conf !== null ? ' · 확신 ' + Math.round(s.conf * 100) + '%' : '');
+    return t + (s.why.length ? ' · 근거: ' + s.why.join(' / ') : '') + ' — 눌러서 고치기';
+  }
+  function msgStageChip(x) {
+    var s = msgStage(x);
+    return h('button', { type: 'button', class: 'stage-chip' + (!s ? ' none' : s.by === 'staff' ? ' staff' : ''), 'data-msg-stage': s ? String(s.no) : '', 'data-by': s ? s.by : null,
+      title: msgStageTitle(s), 'aria-label': '메시지 단계: ' + (s ? stageLabel(s.no) : '없음'), onclick: function () { msgStageDialog(x); } }, [s ? stageLabel(s.no) : '단계 —']);
+  }
+  function msgStageDialog(x) {
+    var id = str(x.message_id), s = msgStage(x), key = 'm:' + id + ':stage';
+    var sel = h('select', { 'aria-label': '메시지 단계' }, [h('option', { value: '0', selected: !!s && s.no === 0, text: '0 해당 없음 — 거래와 무관 (스팸 · 잘못 온 메시지 · 개인 대화)' })].concat(STAGES.map(function (r) {
+      return h('option', { value: String(r[0]), selected: !!s && s.no === r[0], text: r[0] + ' ' + r[1] + ' — ' + r[2] });
+    })));
+    var save = h('button', { type: 'button', class: 'btn primary', 'data-act': 'msg-stage-save' }, ['저장', icon('check')]);
+    save.addEventListener('click', function () {
+      closeDialog();
+      send(key, { kind: 'MESSAGE_STAGE', message_id: id, stage: Number(sel.value) }, '메시지 단계');
+    });
+    openDialog('메시지 단계', [
+      h('p', { class: 'muted', text: '이 메시지가 거래의 어느 단계에서 오갔는지 — 고친 값은 분류 모델 학습 자료로 남고, 거래 단계는 바뀌지 않습니다 (제안만).' }),
+      h('div', { class: 'note', 'data-msg-stage-now': '', text: msgStageTitle(s).replace(/ — 눌러서 (고치기|정하기)$/, '') + (s ? ' — 지금: ' + stageLabel(s.no) : '') }),
+      field('단계', sel, null, 'msgStageSel'), dlgError()], [h('button', { type: 'button', class: 'btn ghost', onclick: closeDialog, text: '취소' }), save], 'msg-stage');
   }
   function assistCard(x, s) {
     var id = str(x.message_id), cid = x.customer.customer_id;
@@ -1754,6 +1817,70 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
     return h('div', { class: 'sys' }, [h('span', null, ['문의 · ' + (be === 'none' ? 'AAA 검색 전' : '검색 ' + (Number(sr.hits_total) || 0) + ' · 추천 ' + (Number(sr.picks) || 0)) + ' · ' + hm(e.at) + ' ',
       h('button', { type: 'button', onclick: function () { UI.inqOpen = str(e.id); setTab('inquiries'); var li = document.querySelector('li.inq[data-inquiry="' + str(e.id).replace(/["\\]/g, '') + '"]'); if (li) li.scrollIntoView({ block: 'center' }); }, text: '문의·검색에서 보기' })])]);
   }
+  /*
+   * The chat's inquiry strip (kit 0.12.6 - "대화 내역 > 인쿼리 단계 진행"): where the inquiry is - 인쿼리 → 탐색 (a search stored for
+   * it) → 제시 (an offer of lots for it) - its hits (inquiries.json, up to 10) with a tick per car, and the steps from here:
+   * [탐색] = INQUIRY_SEARCH (AAA's search stored - the deal at 인쿼리 moves on by itself), [차량 제시 (n대)] = PROPOSAL_DRAFT
+   * (ticked picks of the stored search, waiting for approval), the AAA 추적 bar (MARK_*), [사진 보기] = SEARCH_THUMBS (the
+   * ticked cars, or the first 10 shown). The 문의·검색 tab shows the same, read only.
+   */
+  var INQ_STEPS = [[1, '인쿼리'], [2, '탐색'], [3, '제시']];
+  function inqStep(e) { var n = num(e && e.step); return n === 2 || n === 3 ? n : 1; }
+  function inqOffers(e) { return arr(e && e.offers).filter(function (o) { return o && typeof o === 'object' && str(o.dispatch_id); }); }
+  function offerLine(o) { return '제시 ' + (num(o.cars) || 0) + '대 · ' + dispStatus(o) + ' · ' + hm(o.at); }
+  function searchLine(sr) {
+    var be = str(sr.backend);
+    if (be === 'none') return 'AAA 검색 전 — 반환 값 없음';
+    return (sr.stored === true ? '탐색 저장 ' + (sr.at ? hm(sr.at) : '') : '미리 보기 (저장 전)') + ' · 검색 ' + (Number(sr.hits_total) || 0) + ' · 추천 ' + (Number(sr.picks) || 0) + ' · 제외 ' + (Number(sr.excluded) || 0);
+  }
+  function inqStrip(e) {
+    var id = str(e.id), cid = e.customer && typeof e.customer === 'object' ? str(e.customer.customer_id) : '', sr = e.search && typeof e.search === 'object' ? e.search : {};
+    var step = inqStep(e), hits = arr(sr.hits).filter(function (x) { return x && typeof x === 'object'; }), key = 'q:' + id + ':flow';
+    var mk = hits.length ? markCtx(e) : null, ticks = mk && !mk.test ? mk : null, bar = mk ? markBar(mk, hits) : null;
+    var stored = sr.stored === true;
+    var ticked = function () { return arr(UI.markPick[id]).filter(function (v) { return hits.some(function (x) { return str(x.vis) === v; }); }); };
+    var picksTicked = function () { return ticked().filter(function (v) { return hits.some(function (x) { return str(x.vis) === v && x.picked === true; }); }); };
+    var search = h('button', { type: 'button', class: 'btn small' + (stored ? '' : ' primary'), 'data-act': 'inq-search', disabled: busy(key) || !cid,
+      onclick: function () { send(key, { kind: 'INQUIRY_SEARCH', customer_id: cid, inquiry_id: id }, '탐색'); } }, [icon('search'), stored ? '다시 탐색' : '탐색 (검색 저장)']);
+    var propose = h('button', { type: 'button', class: 'btn small primary', 'data-act': 'inq-propose' });
+    var photos = h('button', { type: 'button', class: 'btn small', 'data-act': 'inq-photos' });
+    function paintActs() {
+      var p = picksTicked(), t = ticked(), vis = (t.length ? t : hits.map(function (x) { return str(x.vis); }).filter(function (v) { return VIS_RE.test(v); })).slice(0, 10);
+      propose.textContent = '차량 제시 (' + p.length + '대)';
+      propose.disabled = !stored || !p.length || busy(key);
+      propose.title = !stored ? '먼저 [탐색]으로 검색을 저장하세요' : !p.length ? '제시할 추천 차를 고르세요 (CRM 판단이 추천인 차)' : '';
+      photos.textContent = '사진 보기 (' + vis.length + '대)';
+      photos.disabled = !vis.length || busy(key);
+      photos.setAttribute('data-vis', vis.join(','));
+    }
+    propose.addEventListener('click', function () {
+      var p = picksTicked();
+      if (!stored || !p.length || busy(key)) return;
+      send(key, { kind: 'PROPOSAL_DRAFT', customer_id: cid, inquiry_id: id, vis: p }, '차량 제시', function () {
+        UI.markPick[id] = arr(UI.markPick[id]).filter(function (v) { return p.indexOf(v) < 0; });
+      });
+    });
+    photos.addEventListener('click', function () { var v = str(photos.getAttribute('data-vis')).split(',').filter(Boolean); if (v.length) searchPhotos({ inquiry_id: id }, v, who(e.customer) + ' · ' + markInqLabel(id)); });
+    var paint = function () { if (bar) bar.paint(); paintActs(); };
+    var table = hits.length ? h('div', { class: 'tw' }, [h('table', { class: 'hits' + (ticks ? ' marks' : ''), 'data-table': 'inq-' + id }, [
+      h('thead', null, [h('tr', null, (ticks ? [h('th', { text: '선택' })] : []).concat(HIT_HEAD.map(function (t, i) { return h('th', { class: i === 0 || i === 3 || i === 6 ? 'r' : null, text: t }); })))]),
+      h('tbody', null, hits.map(function (x) { return hitRow(x, ticks, paint); }))])]) : null;
+    paint();
+    var offers = inqOffers(e);
+    return h('div', { class: 'inq-strip', 'data-inq-strip': id, 'data-step': String(step) }, [
+      h('div', { class: 'steps', role: 'list', 'aria-label': '인쿼리 단계' }, INQ_STEPS.map(function (s) {
+        return h('span', { role: 'listitem', class: s[0] < step ? 'done' : s[0] === step ? 'now' : null, 'aria-current': s[0] === step ? 'step' : null, text: s[0] + ' ' + s[1] });
+      }).concat([h('span', { class: 'muted', style: 'border:0', text: '문의 · ' + hm(e.at) })])),
+      h('div', { text: firstLine(e.text_redacted) || '(텍스트 없음)' }),
+      h('div', { class: 'muted', 'data-inq-search': '', text: searchLine(sr) }),
+      offers.length ? h('div', { class: 'muted', 'data-inq-offers': '' }, offers.map(function (o) { return h('div', { text: offerLine(o) }); })) : null,
+      table,
+      h('div', { class: 'row' }, [search, propose, photos,
+        h('button', { type: 'button', class: 'btn ghost small', onclick: function () { UI.inqOpen = id; setTab('inquiries'); }, text: '문의·검색에서 보기' })]),
+      bar ? bar.el : null,
+      reqBox(key)
+    ]);
+  }
   function threadPane() {
     var id = UI.cust, c = id && model().cust[id];
     if (!c) return h('section', { class: 'thread' }, [empty(model().order.length ? '왼쪽에서 고객을 고르세요' : '대화가 없습니다 — 메신저 연결 전')]);
@@ -1770,7 +1897,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
     ]);
     var strip = d
       ? h('button', { type: 'button', class: 'deal-strip', 'data-deal-strip': d.deal_id, onclick: function () { openDeal(d.deal_id); } }, [h('span', { class: 'muted', text: d.deal_id }), stageBar(d.stage),
-          h('strong', { text: d.stage + '/14 ' + stageName(d.stage) }), d.status === 'hold' ? h('span', { class: 'st hold', text: '보류' }) : null, h('span', { class: 'sp' }), icon('arrow')])
+          h('strong', { text: d.stage + '/' + STAGE_COUNT + ' ' + stageName(d.stage) }), d.status === 'hold' ? h('span', { class: 'st hold', text: '보류' }) : null, h('span', { class: 'sp' }), icon('arrow')])
       : model().full ? h('button', { type: 'button', class: 'deal-strip', onclick: function () { dealCreateDialog(id, {}); } }, [h('span', { class: 'muted', text: '진행 중인 거래 없음' }), h('span', { class: 'sp' }), icon('plus'), '새 거래']) : null;
     var scroll = h('div', { class: 'scroll', id: 'threadScroll', 'aria-live': 'polite' });
     var items = threadItems(id), lastDay = '';
@@ -1778,7 +1905,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
     items.forEach(function (it) {
       var k = dayKey(it.at);
       if (k && k !== lastDay) { lastDay = k; scroll.appendChild(h('div', { class: 'day', text: dayLabel(it.at) })); }
-      var n = it.t === 'msg' ? msgBubble(it.x) : it.t === 'disp' ? dispBubble(it.x) : it.t === 'inq' ? inqLine(it.x) : h('div', { class: 'sys' }, [h('span', { text: eventText(it.x) + ' · ' + actorName(it.x.actor) + ' · ' + hm(it.at) })]);
+      var n = it.t === 'msg' ? msgBubble(it.x) : it.t === 'disp' ? dispBubble(it.x) : it.t === 'inq' ? inqStrip(it.x) : h('div', { class: 'sys' }, [h('span', { text: eventText(it.x) + ' · ' + actorName(it.x.actor) + ' · ' + hm(it.at) })]);
       (Array.isArray(n) ? n : [n]).forEach(function (el) { scroll.appendChild(el); });
     });
     return h('section', { class: 'thread', 'aria-label': nameOf(c) + ' 대화' }, [head, strip, scroll, composer(id, c, w)]);
@@ -1857,12 +1984,12 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
     return h('div', { class: 'deal-card', 'data-deal': d.deal_id }, [
       h('div', { class: 'id' }, [h('span', { text: d.deal_id }), h('span', { class: 'st ' + d.status, text: DEAL_STATUS[d.status] || d.status })]),
       h('div', { class: 'title', text: str(d.title) }),
-      h('div', { class: 'stage-line' }, [h('strong', { text: stageName(d.stage) }), h('span', { class: 'muted', text: d.stage + ' / 14' })]),
+      h('div', { class: 'stage-line' }, [h('strong', { text: stageName(d.stage) }), h('span', { class: 'muted', text: d.stage + ' / ' + STAGE_COUNT })]),
       stageBar(d.stage),
       h('div', { class: 'next' }, ['다음 할 일 ', h('strong', { text: nextText(d) })]),
       erpBadge(d),
       h('div', { class: 'row' }, [
-        d.status === 'open' && d.stage < 14 ? h('button', { type: 'button', class: 'btn small', 'data-act': 'next-stage', disabled: busy(key), onclick: function () { stageDialog(d, { to: d.stage + 1 }); } }, ['다음 단계', icon('arrow')]) : null,
+        d.status === 'open' && d.stage < STAGE_COUNT ? h('button', { type: 'button', class: 'btn small', 'data-act': 'next-stage', disabled: busy(key), onclick: function () { stageDialog(d, { to: d.stage + 1 }); } }, ['다음 단계', icon('arrow')]) : null,
         h('button', { type: 'button', class: 'btn ghost small', 'data-act': 'deal-detail', onclick: function () { openDeal(d.deal_id); }, text: '거래 상세' }),
         erpLinkButton(d)]),
       hintCard(d),
@@ -1879,13 +2006,26 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
       more ? h('span', { class: 'muted', text: ['받은 금액 ' + money(num(e.received_krw)), e.paid_date ? '완납일 ' + str(e.paid_date) : null,
         e.shipped ? '출고' + (e.out_date ? ' ' + str(e.out_date) : '') : '출고 전'].filter(Boolean).join(' · ') }) : null]);
   }
+  /*
+   * What the ERP shows for the 계약 · 물류 stages (kit 0.12.6, customers.json erp_facts - in stage order): 5 P/I · 7 입금 ·
+   * 8 정식 계약 · 9 완납 · 10 입고 · 11 선적 대기 · 12 출고 · 13 말소 / 완결 - each with its day; the deal's own stage marked.
+   */
+  function erpFacts(d) {
+    var f = arr(d && d.erp_facts).filter(function (x) { var n = x && num(x.stage); return n !== null && n >= 1 && n <= STAGE_COUNT; });
+    if (!f.length) return null;
+    return h('div', { 'data-erp-facts': '' }, [h('div', { class: 'label', text: 'ERP 가 보여 주는 단계 (제안만 — 담당자가 반영)' }),
+      h('ul', { class: 'erp-facts' }, f.map(function (x) {
+        return h('li', { 'data-fact': String(x.stage), class: x.stage <= d.stage ? 'done' : null }, [h('span', { class: 'n', text: String(x.stage) }),
+          stageName(x.stage) + ' — ' + str(x.what) + (/^\d{4}-\d{2}-\d{2}$/.test(str(x.date)) ? ' · ' + str(x.date) : '') + (x.stage <= d.stage ? ' ✓' : '')]);
+      }))]);
+  }
   function erpLinkButton(d) {
     if (erpOf(d) || !erpCands(d).length) return null;
     return h('button', { type: 'button', class: 'btn ghost small', 'data-act': 'erp-link', disabled: busy('g:' + d.deal_id), onclick: function () { erpLinkDialog(d); } }, [icon('plus'), 'ERP 계약 연결']);
   }
   function hintOf(d) {
     var s = d && d.stage_hint && typeof d.stage_hint === 'object' ? d.stage_hint : null, to = s ? num(s.to) : null;
-    return s && to !== null && Math.floor(to) === to && to >= 1 && to <= 14 && to > d.stage && d.status !== 'done' && d.status !== 'cancelled' ? s : null;
+    return s && to !== null && Math.floor(to) === to && to >= 1 && to <= STAGE_COUNT && to > d.stage && d.status !== 'done' && d.status !== 'cancelled' ? s : null;
   }
   /*
    * The ERP's money on a stage hint, as text: the ERP figure (amount_krw: what the ERP received, or the contract when paid
@@ -1900,11 +2040,13 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
     if (add !== null && add > 0) return add === amt ? t : t + ' — 거래에 이미 ' + money(amt - add) + ' · 더할 금액 ' + money(add);
     return t + ' — 거래에 이미 ' + money(had !== null ? had : amt) + ' · 더할 금액 없음';
   }
+  /* the day a hint shows (kit 0.12.6): P/I 계약일 · 입금일 · 완납일 · 입고일 · 출고일 · 말소일 */
+  var HINT_DAY = { 5: '계약일 ', 7: '입금일 ', 9: '완납일 ', 10: '입고일 ', 12: '출고일 ', 13: '말소일 ' };
   function hintCard(d) {
     var s = hintOf(d); if (!s) return null;
     var amt = num(s.amount_krw), day = /^\d{4}-\d{2}-\d{2}$/.test(str(s.date)) ? str(s.date) : '';
     // the ERP's money is KRW: a deal in another currency (or none) gets it as text only - the stage dialog adds what it is given
-    var facts = [hintMoney(d, s), day ? (s.to === 13 ? '출고일 ' : s.to === 10 ? '완납일 ' : '입금일 ') + day : ''].filter(Boolean).join(' · ');
+    var facts = [hintMoney(d, s), day ? (HINT_DAY[s.to] || '') + day : ''].filter(Boolean).join(' · ');
     return h('div', { class: 'assist erp', 'data-stage-hint': String(s.to) }, [
       h('div', { class: 't' }, [icon('spark'), 'ERP 제안', h('span', { class: 'sp' }), h('span', { class: 'pill warn', text: '확인 필요' })]),
       h('p', { text: 'ERP: ' + (str(s.why) || '—') + ' — 단계 ' + s.to + ' 로?' }),
@@ -3062,11 +3204,11 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
     var c = model().cust[d.customer_id] || { customer_id: d.customer_id, name: '' }, n = openCount(d.customer_id), key = 'g:' + d.deal_id;
     var marks = [];
     if (d.stage === 3) ['stock', 'price'].forEach(function (k) { if (d.proposal && d.proposal[k]) marks.push(PROPOSAL_NAME[k]); });
-    if (d.stage === 14) DOCS.forEach(function (x) { var s = d.docs && d.docs[x[0]]; if (s) marks.push(DOC_NAME[x[0]] + ' ' + (DOC_STATE[s.state] || s.state)); });
+    if (d.stage === DOCS_STAGE) DOCS.forEach(function (x) { var s = d.docs && d.docs[x[0]]; if (s) marks.push(DOC_NAME[x[0]] + ' ' + (DOC_STATE[s.state] || s.state)); });
     return h('button', { type: 'button', class: 'deal-tile', 'data-deal': d.deal_id, onclick: function () { openDeal(d.deal_id); } }, [
       h('div', { class: 'head' }, [avatar(c), h('div', { class: 'nm' }, [nameOf(c), h('span', { text: countryName(c.country) || '—' })]), h('span', { class: 'id', text: d.deal_id })]),
       h('div', { class: 'title', text: str(d.title) }),
-      h('div', { class: 'stage-line' }, [h('strong', { text: stageName(d.stage) + (marks.length ? ' · ' + marks.join(' · ') : '') }), h('span', { class: 'muted', text: d.stage + '/14' })]),
+      h('div', { class: 'stage-line' }, [h('strong', { text: stageName(d.stage) + (marks.length ? ' · ' + marks.join(' · ') : '') }), h('span', { class: 'muted', text: d.stage + '/' + STAGE_COUNT })]),
       stageBar(d.stage),
       h('div', { class: 'next' }, ['다음 할 일', h('strong', { text: nextText(d) })]),
       erpBadge(d),
@@ -3080,7 +3222,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
   function renderDeals() {
     var box = clear($('tab-deals'));
     box.appendChild(h('div', { class: 'page-head' }, [h('div', { class: 'eyebrow', text: 'Pipeline' }), h('h2', { text: '거래 진행' }),
-      h('p', { text: '14단계 — 영업 1–3 · 계약 4–8 · 결제 9–11 · 출고·서류 12–14. 탐색 · 제시는 자동으로 넘어가고, 나머지는 담당자가 확정합니다. 금액은 내부 값입니다.' })]));
+      h('p', { text: '13단계 — 인쿼리 1–3 · 계약 4–9 · 물류 10–13. 탐색 · 제시는 자동으로 넘어가고, 나머지는 담당자가 확정합니다(ERP · 대화 단계는 제안만). 금액은 내부 값입니다.' })]));
     if (!S.customers) { box.appendChild(empty(S.files.customers === null ? 'VM 이 아직 고객 · 거래 파일을 올리지 않았습니다 (state/customers.json — VM 키트 0.7.0 이상).' : '불러오는 중…')); return; }
     var all = arr(S.customers.deals), active = all.filter(function (d) { return d.status === 'open' || d.status === 'hold'; });
     box.appendChild(h('div', { class: 'groups', role: 'group', 'aria-label': '단계 묶음' }, STAGE_GROUPS.map(function (g) {
@@ -3162,7 +3304,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
     var body = [
       h('div', { class: 'muted', text: who(c) + (c.country ? ' · ' + countryName(c.country) : '') + ' · 담당 ' + (actorName(d.assignee) || '—') }),
       h('h3', { style: 'margin:4px 0 2px;font-size:18px', text: str(d.title) }),
-      h('div', { class: 'row' }, [h('span', { class: 'st ' + d.status, text: DEAL_STATUS[d.status] || d.status }), h('span', { class: 'muted', text: d.stage + '/14 ' + stageName(d.stage) + ' · 다음 할 일: ' + nextText(d) })]),
+      h('div', { class: 'row' }, [h('span', { class: 'st ' + d.status, text: DEAL_STATUS[d.status] || d.status }), h('span', { class: 'muted', text: d.stage + '/' + STAGE_COUNT + ' ' + stageName(d.stage) + ' · 다음 할 일: ' + nextText(d) })]),
       stageBar(d.stage),
       h('div', { class: 'money' }, [
         h('div', null, [h('span', { text: '제시가' }), h('strong', { text: amountText(num(d.offer_amount), cur) })]),
@@ -3170,11 +3312,12 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
         h('div', null, [h('span', { text: '받은 금액' }), h('strong', { text: amountText(num(d.received_amount), cur) })]),
         h('div', null, [h('span', { text: '남은 금액' }), h('strong', { text: amountText(left, cur) })])]),
       erpBadge(d, true),
+      erpFacts(d),
       erpLinkButton(d) ? h('div', { class: 'row' }, [erpLinkButton(d)]) : null,
       hintCard(d),
       d.terms ? h('div', { class: 'muted', text: '조건: ' + d.terms }) : null,
       h('div', { class: 'row' }, marks),
-      h('div', { class: 'label', text: '14단계' }), steps,
+      h('div', { class: 'label', text: STAGE_COUNT + '단계' }), steps,
       evs.length ? h('div', { class: 'label', text: '기록 (최근 ' + Math.min(evs.length, 10) + '건)' }) : null,
       evs.length ? h('ul', { class: 'timeline' }, evs.slice(0, 10).map(function (e) { return h('li', { class: 'note-item' }, [eventText(e) + (e.note ? ' — ' + str(e.note) : ''), h('span', { class: 'muted', text: kst(e.at) + ' · ' + actorName(e.actor) })]); })) : null,
       h('div', { class: 'muted', text: '금액 · 기록은 내부 값입니다 — 고객에게 보내지 않습니다.' }),
@@ -3188,7 +3331,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
     else {
       acts.push(h('button', { type: 'button', class: 'btn', 'data-act': 'deal-pick', disabled: busy(key), onclick: function () { stageDialog(d, { to: d.stage }); }, text: '단계 고르기' }));
       acts.push(h('button', { type: 'button', class: 'btn primary', 'data-act': 'deal-next', disabled: busy(key) || d.status === 'hold',
-        onclick: function () { stageDialog(d, { to: Math.min(d.stage + 1, 14) }); } }, [d.stage < 14 ? '다음 단계: ' + stageName(d.stage + 1) : '서류 기록', icon('arrow')]));
+        onclick: function () { stageDialog(d, { to: Math.min(d.stage + 1, STAGE_COUNT) }); } }, [d.stage < STAGE_COUNT ? '다음 단계: ' + stageName(d.stage + 1) : '서류 기록', icon('arrow')]));
     }
     openDialog(id + ' · 거래 상세', body, acts, 'deal:' + id);
   }
@@ -3213,7 +3356,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
         extra.appendChild(h('div', { class: 'grid2' }, [field('이번에 확인한 입금액' + (cur ? ' (' + cur + ')' : ''), amount, '비우면 금액 없이 단계만', 'stAmount'), field('입금일', paid, null, 'stPaid')]));
       }
       if (to === 3) extra.appendChild(field('제시 종류', prop, '재고(차) · 가격 제시를 따로 기록합니다', 'stProp'));
-      if (to === 14) extra.appendChild(h('div', { class: 'grid2' }, [field('서류', docKind, null, 'stDoc'), field('상태', docState, null, 'stDocState')]));
+      if (to === DOCS_STAGE) extra.appendChild(h('div', { class: 'grid2' }, [field('서류', docKind, null, 'stDoc'), field('상태', docState, null, 'stDocState')]));
     }
     sel.addEventListener('change', sync);
     sync();
@@ -3235,7 +3378,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
           if (a !== null) { req.amount = a; if (paid.value) req.paid_on = paid.value; }
         }
         if (to === 3 && prop.value) req.proposal = prop.value;
-        if (to === 14) req.doc = { kind: docKind.value, state: docState.value };
+        if (to === DOCS_STAGE) req.doc = { kind: docKind.value, state: docState.value };
         if (to === d.stage && req.amount == null && !req.proposal && !req.doc) return dlgFail('이미 ' + to + '단계입니다 — 다른 단계를 고르세요');
         if (opt.message_id) req.message_id = opt.message_id;
         if (t) req.note = t;
@@ -3512,12 +3655,20 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
         typeof x.internal_price === 'number' ? h('div', { class: 'sub', text: '내부 ' + money(x.internal_price, 'KRW') + (x.internal_price_basis ? ' (' + str(x.internal_price_basis) + ')' : '') }) : null])
     ]);
   }
-  /* e: the inquiry the search is of (kit 0.12.5: its hits can be marked for AAA 추적) */
+  /*
+   * e: the inquiry the search is of. Kit 0.12.6: the 문의·검색 tab is read only - ticking, [AAA 추적], [탐색] and [차량 제시] are
+   * the chat's inquiry strip (inqStrip); here the cars' chips from marks.json and [사진 보기] (a real inquiry's hits, an 임의
+   * 검색's - SEARCH_THUMBS) only.
+   */
   function searchBox(sr, e) {
     sr = sr && typeof sr === 'object' ? sr : {};
     var be = str(sr.backend), hits = Array.isArray(sr.hits) ? sr.hits : [];
-    // AAA 추적 (kit 0.12.5): a real inquiry's hits get a tick column; a 문의 시험 the bar only (off) - nothing without marks.json
-    var mk = hits.length ? markCtx(e) : null, ticks = mk && !mk.test ? mk : null, bar = mk ? markBar(mk, hits) : null;
+    var mk = null, ticks = null, bar = null;
+    var vis = hits.map(function (x) { return x && typeof x === 'object' ? str(x.vis) : ''; }).filter(function (v) { return VIS_RE.test(v); }).slice(0, 10);
+    var test = !!e && e.source === 'test', ref = !e ? null : test ? { search_id: str(e.id) } : { inquiry_id: str(e.id) };
+    var photoBtn = ref && vis.length ? h('button', { type: 'button', class: 'btn small', 'data-act': 'search-photos', onclick: function () {
+      searchPhotos(ref, vis, test ? '임의 검색 ' + kst(e.at) : who(e.customer) + ' · ' + markInqLabel(str(e.id)));
+    } }, [icon('image'), '사진 보기 (' + vis.length + '대)']) : null;
     var rows = [['검색 대역', BACKEND_NAME[be] || be || '—']];
     if (sr.aaa_date) rows.push(['AAA 날짜', sr.aaa_date]);
     if (sr.release || sr.codebook) rows.push(['릴리스 · 코드북', [sr.release, sr.codebook].filter(Boolean).join(' · ')]);
@@ -3540,6 +3691,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
       table,
       table && Number(sr.hits_total) > hits.length ? h('div', { class: 'muted', text: '검색 결과 ' + Number(sr.hits_total) + '대 중 ' + hits.length + '대만 표시 (X3 순서)' }) : null,
       bar ? bar.el : null,
+      photoBtn ? h('div', { class: 'row' }, [photoBtn]) : null,
       be !== 'none' && !hits.length ? h('div', { class: 'muted', text: sr.error ? '' : '검색 결과가 없습니다.' }) : null,
       h('div', { class: 'muted', text: '내부 확인용 — 고객에게 보내지 않습니다. 제시 가격 = 승인 카드와 같은 계산(원), 내부 = 적용 가격.' })
     ]);
@@ -3563,9 +3715,11 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
       h('div', { class: 'line1' }, [
         h('span', { class: 'muted', text: kst(e.at) }),
         h('span', { class: 'dir', text: INQ_SOURCE[e.source] || str(e.source) }),
-        h('span', { class: 'who', text: e.source === 'test' ? '문의 시험' : who(e.customer) }),
-        h('span', { class: 'be ' + be, text: be === 'none' ? '반환 값 없음' : '검색 ' + (Number(sr.hits_total) || 0) + ' · 추천 ' + (Number(sr.picks) || 0) })
+        h('span', { class: 'who', text: e.source === 'test' ? '임의 검색' : who(e.customer) }),
+        e.source === 'test' ? null : h('span', { class: 'pill' + (inqStep(e) > 1 ? ' warn' : ''), 'data-inq-step': String(inqStep(e)), text: inqStep(e) + ' ' + INQ_STEPS[inqStep(e) - 1][1] }),
+        h('span', { class: 'be ' + be, text: be === 'none' ? '반환 값 없음' : (sr.stored === true ? '저장 · ' : '') + '검색 ' + (Number(sr.hits_total) || 0) + ' · 추천 ' + (Number(sr.picks) || 0) })
       ]),
+      inqOffers(e).length ? h('div', { class: 'muted', 'data-inq-offers': '' }, inqOffers(e).map(function (o) { return h('div', { text: offerLine(o) }); })) : null,
       h('div', { text: firstLine(e.text_redacted) || '(텍스트 없음)' }),
       h('div', { class: 'muted', text: str(e.input && e.input.mode).split(' — ')[0] })
     ]);
@@ -3611,20 +3765,46 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
       if (!text) { UI.req['t:new'] = { status: 'fail', error: '문의 내용을 입력하세요' }; renderTestOut(); return; }
       if (Array.from(text).length > TEXT_MAX) { UI.req['t:new'] = { status: 'fail', error: '문의는 ' + TEXT_MAX + '자까지입니다' }; renderTestOut(); return; }
       UI.test = null; UI.testId = '';
-      send('t:new', { kind: 'INQUIRY_TEST', text: text, date: date.value || '' }, '문의 시험');
+      send('t:new', { kind: 'INQUIRY_TEST', text: text, date: date.value || '' }, '임의 검색');
     });
     box.appendChild(h('div', { class: 'page-head' }, [h('div', { class: 'eyebrow', text: 'Inquiry · search' }), h('h2', { text: '문의·검색' }),
-      h('p', { text: '문의 입력 값(해석한 조건)과 AUTO AUCTION ANALYSIS 반환 값(검색 결과) — 내부 확인용' })]));
+      h('p', { text: '대화마다 인쿼리 · 탐색 내역(확인용)과 임의 검색 — 문의 입력 값(해석한 조건)과 AUTO AUCTION ANALYSIS 반환 값(검색 결과), 내부 확인용' })]));
     box.appendChild(h('div', { class: 'card' }, [
-      h('h3', { text: '문의 시험' }),
-      h('div', { class: 'muted', text: '문의를 넣고 [검색]을 누르면 VM 이 해석하고 AAA 데이터로 검색합니다. 고객에게 아무것도 보내지 않고 CRM 고객 기록에도 남지 않습니다.' }),
+      h('h3', { text: '임의 검색' }),
+      h('div', { class: 'muted', text: '조건을 넣고 [검색]을 누르면 VM 이 해석하고 AAA 데이터로 검색합니다. 고객에게 아무것도 보내지 않고 고객 기록에도 남지 않습니다 — 검색 이력(90일)에만 남습니다.' }),
       h('div', { class: 'muted', id: 'testBackend', text: backendLine() }),
       h('div', { class: 'muted', id: 'testRounds', text: roundsLine() }),
       ta,
       h('div', { class: 'row' }, [h('label', { class: 'muted', for: 'testDate', text: 'AAA 날짜(비우면 지금 기준 출품 창 · 고르면 그날 그대로)' }), date]),
       h('div', { class: 'row' }, [go, count]),
-      h('div', { id: 'testOut' })
+      h('div', { id: 'testOut' }),
+      h('h3', { text: '임의 검색 이력' }),
+      h('div', { id: 'adhocList' })
     ]));
+  }
+  /* the 임의 검색 history (kit 0.12.6, inquiries.json adhoc - 90 days, 200 at most): a row opens its result (getTest) */
+  function renderAdhoc() {
+    var box = $('adhocList'); if (!box) return;
+    clear(box);
+    var d = S.inquiries, list = arr(d && d.adhoc).filter(function (a) { return a && typeof a === 'object' && REQ_ID_RE.test(str(a.search_id)); });
+    if (!d || !Array.isArray(d.adhoc)) { box.appendChild(h('div', { class: 'muted', text: 'VM 키트 0.12.6 이상이 검색 이력을 올립니다.' })); return; }
+    box.appendChild(h('div', { class: 'muted', text: '최근 ' + (Number(d.adhoc_days) || 90) + '일 ' + list.length + '건 · 누가 · 무엇을 · 결과 — 줄을 누르면 그 결과(보관 중일 때)' }));
+    if (!list.length) return;
+    box.appendChild(h('ul', { class: 'list', id: 'adhocItems' }, list.slice(0, UI.adhocLimit).map(function (a) {
+      var id = str(a.search_id), be = str(a.backend);
+      // one of the last 20 is in inquiries.json already; an older one is read from its file (getTest)
+      var open = function () {
+        var t = arr(d.inquiries).filter(function (e) { return e && e.source === 'test' && str(e.id) === id; })[0];
+        if (!t) { loadTest(id); renderAdhoc(); return; }
+        UI.testId = id; UI.test = t; renderTestOut(); renderAdhoc();
+      };
+      return h('li', { 'data-adhoc': id, class: UI.testId === id ? 'sel' : null }, [h('button', { type: 'button', class: 'contact', 'aria-pressed': UI.testId === id ? 'true' : 'false', onclick: open }, [
+        h('div', { class: 'line1' }, [h('span', { class: 'muted', text: kst(a.at) }), h('span', { class: 'who', text: actorName(a.actor) }),
+          h('span', { class: 'be ' + be, text: a.error ? '실패' : be === 'none' ? '반환 값 없음' : '검색 ' + (Number(a.hits_total) || 0) + ' · 추천 ' + (Number(a.picks) || 0) })]),
+        h('div', { text: firstLine(a.text_redacted) || '(텍스트 없음)' }),
+        a.error ? h('div', { class: 'w', text: str(a.error) }) : null])]);
+    })));
+    if (list.length > UI.adhocLimit) box.appendChild(h('div', { class: 'row' }, [h('button', { type: 'button', class: 'btn', text: '더 보기 (' + (list.length - UI.adhocLimit) + '건 남음)', onclick: function () { UI.adhocLimit += PAGE; renderAdhoc(); } })]));
   }
   function renderTestOut() {
     var out = $('testOut'); if (!out) return;
@@ -3645,18 +3825,38 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
       renderTestOut();
     }, function (e) { UI.req['t:new'] = { status: 'fail', error: '결과를 읽지 못했습니다 — ' + errText(e) }; UI.testId = ''; renderTestOut(); });
   }
+  /*
+   * 대화별 인쿼리 · 탐색 내역 (kit 0.12.6 - read only): the real inquiries of the last 14 days grouped by customer (the
+   * customer with the newest inquiry first), each with its step (인쿼리 · 탐색 · 제시), offers, input and AAA's answer;
+   * [대화에서 열기] goes to the conversation, where the steps are taken (the inquiry strip). 임의 검색 are their own list.
+   */
   function renderInquiryList() {
     var box = clear($('inq-list')), d = S.inquiries;
     if (!d) { box.appendChild(empty(S.files.inquiries === null ? 'VM 이 아직 문의 파일을 올리지 않았습니다 (state/inquiries.json — VM 키트 0.4.1 이상).' : '불러오는 중…')); return; }
-    var all = (Array.isArray(d.inquiries) ? d.inquiries.slice() : []).sort(function (x, y) { return str(x.at) < str(y.at) ? 1 : str(x.at) > str(y.at) ? -1 : 0; });
-    var tests = all.filter(function (e) { return e.source === 'test'; }).length;
-    box.appendChild(h('h3', { text: '최근 문의 · 시험' }));
-    box.appendChild(h('p', { class: 'muted', text: '최근 ' + (Number(d.days) || 14) + '일 문의 ' + (all.length - tests) + '건 · 문의 시험 ' + tests + '건 · 시각은 한국 시간 · 문의는 개인정보를 지운 사본 · 줄을 누르면 입력 값과 AAA 반환 값' }));
+    var all = (Array.isArray(d.inquiries) ? d.inquiries.slice() : []).filter(function (e) { return e && e.source !== 'test'; })
+      .sort(function (x, y) { return str(x.at) < str(y.at) ? 1 : str(x.at) > str(y.at) ? -1 : 0; });
+    var groups = [], byCust = Object.create(null);
+    all.forEach(function (e) {
+      var cid = e.customer && typeof e.customer === 'object' ? str(e.customer.customer_id) : '';
+      if (!byCust[cid]) { byCust[cid] = { cid: cid, customer: e.customer, list: [] }; groups.push(byCust[cid]); }
+      byCust[cid].list.push(e);
+    });
+    box.appendChild(h('h3', { text: '대화별 인쿼리 · 탐색 내역' }));
+    box.appendChild(h('p', { class: 'muted', text: '최근 ' + (Number(d.days) || 14) + '일 문의 ' + all.length + '건 · 고객 ' + groups.length + '명 · 확인용 — 탐색 · 차량 제시 · AAA 추적은 대화의 인쿼리 띠에서 · 시각은 한국 시간 · 문의는 개인정보를 지운 사본' }));
     if (!all.length) { box.appendChild(empty('문의가 없습니다.')); return; }
-    box.appendChild(h('ul', { class: 'list', id: 'inqList' }, all.slice(0, UI.inqLimit).map(inqItem)));
+    var shown = 0;
+    box.appendChild(h('div', { id: 'inqGroups' }, groups.map(function (g) {
+      if (shown >= UI.inqLimit) return null;
+      var list = g.list.slice(0, Math.max(0, UI.inqLimit - shown));
+      shown += list.length;
+      return h('section', { class: 'inq-group', 'data-inq-customer': g.cid }, [
+        h('div', { class: 'row' }, [h('strong', { text: g.cid ? who(g.customer) : '고객 없음' }), h('span', { class: 'muted', text: g.list.length + '건' }), h('span', { class: 'sp' }),
+          g.cid && model().cust[g.cid] ? h('button', { type: 'button', class: 'btn ghost small', 'data-act': 'open-chat', onclick: function () { UI.cust = g.cid; UI.chatMode = 'chat'; UI.pane = 'thread'; setTab('chat'); } }, [icon('chat'), '대화에서 열기']) : null]),
+        h('ul', { class: 'list' }, list.map(inqItem))]);
+    })));
     if (all.length > UI.inqLimit) box.appendChild(h('div', { class: 'row' }, [h('button', { type: 'button', class: 'btn', text: '더 보기 (' + (all.length - UI.inqLimit) + '건 남음)', onclick: function () { UI.inqLimit += PAGE; renderInquiryList(); } })]));
   }
-  function renderInquiries() { buildTestForm(); renderTestOut(); renderInquiryList(); }
+  function renderInquiries() { buildTestForm(); renderTestOut(); renderAdhoc(); renderInquiryList(); }
 
   /* ── 발송 승인 ── */
   function itemsBox(p) {
@@ -4280,6 +4480,73 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
     try { o = JSON.parse(String(text)); } catch (e) { return null; }
     return o && typeof o === 'object' && o.v === 1 && o.job === job && o.vis === vis && o.k === k && Array.isArray(o.photos) ? o : null;
   }
+  /*
+   * [사진 보기] of a search result (kit 0.12.6 - SEARCH_THUMBS, the chat's inquiry strip and 문의·검색): a view job of the
+   * cars' thumbnails - no customer, nothing picked from it (picking stays in [사진 페이지 요청]). The request's answer is
+   * the job's state file; it is read (getThumbs) every 3 s for up to 5 minutes, and each car's ready packs once
+   * (getThumbPack) - only as data:image/jpeg built from checked base64. Closing the dialog stops it.
+   */
+  function searchPhotos(ref, vis, title) {
+    var key = 'v:' + str(ref.inquiry_id || ref.search_id), st = { job: '', file: null, at: Date.now(), packs: {}, imgs: {}, timer: null, error: '' };
+    var body = h('div', { 'data-search-photos': '' });
+    UI.sphoto = st;
+    function alive() { return UI.sphoto === st && $('dlg').open && UI.dlg === 'search-photos'; }
+    function stop() { if (st.timer) { clearInterval(st.timer); st.timer = null; } }
+    function paint() {
+      if (!alive()) { stop(); return; }
+      clear(body);
+      var r = UI.req[key];
+      if (!st.job) { body.appendChild(r && r.status === 'fail' ? h('div', { class: 'status fail', text: '실패: ' + str(r.error) }) : h('div', { class: 'status wait', text: 'VM 이 썸네일 작업을 만드는 중… (5초마다 확인)' })); return; }
+      var f = st.file, vs = f && Array.isArray(f.vehicles) ? f.vehicles : [];
+      if (st.error) body.appendChild(h('div', { class: 'status fail', text: st.error }));
+      if (!f) { body.appendChild(h('div', { class: 'status wait', text: '썸네일을 받는 중…' })); return; }
+      if (f.state === 'failed') body.appendChild(h('div', { class: 'status fail', text: '실패: ' + (str(f.error) || '썸네일을 받지 못했습니다') }));
+      else if (f.state !== 'done') body.appendChild(h('div', { class: 'status wait', text: '썸네일을 받는 중 — ' + (num(f.progress && f.progress.done) || 0) + ' / ' + (num(f.progress && f.progress.photos) || 0) + '장' }));
+      vs.forEach(function (v) {
+        if (!v || !VIS_RE.test(str(v.vis))) return;
+        var imgs = st.imgs[v.vis] || [], shown = num(v.shown) || 0;
+        body.appendChild(h('div', { class: 'card', 'data-photo-car': v.vis }, [
+          h('div', { class: 'label', text: 'VIS ' + v.vis + ' · ' + (shown ? shown + '장' + (num(v.total) > shown ? ' (전체 ' + v.total + '장 중)' : '') : '사진 없음') }),
+          h('div', { class: 'thumbs' }, imgs.map(function (src) { return h('img', { src: src, alt: 'VIS ' + v.vis, loading: 'lazy', style: 'width:120px;height:90px;object-fit:cover;margin:2px;border-radius:4px' }); }))
+        ]));
+      });
+      body.appendChild(h('div', { class: 'muted', text: '내부 확인용 — 경매장 사진은 고객에게 보내지 않습니다. 사진을 골라 페이지로 보내려면 발송 승인 카드의 [사진 페이지 요청].' }));
+    }
+    function packs() {
+      var f = st.file;
+      arr(f && f.vehicles).forEach(function (v) {
+        if (!v || !VIS_RE.test(str(v.vis))) return;
+        arr(v.packs).forEach(function (pk) {
+          if (!pk || !isIdx(pk.k) || pk.ready !== true || st.packs[v.vis + ':' + pk.k]) return;
+          st.packs[v.vis + ':' + pk.k] = 'loading';
+          call('getThumbPack', st.job, v.vis, pk.k).then(function (text) {
+            var o = text == null ? null : packParse(text, st.job, v.vis, pk.k);
+            st.packs[v.vis + ':' + pk.k] = o ? 'ok' : 'fail';
+            if (o) arr(o.photos).forEach(function (x) { if (x && jpegData(x.data)) (st.imgs[v.vis] = st.imgs[v.vis] || []).push('data:image/jpeg;base64,' + x.data); });
+            paint();
+          }, function () { st.packs[v.vis + ':' + pk.k] = 'fail'; paint(); });
+        });
+      });
+    }
+    function tick() {
+      if (!alive()) { stop(); return; }
+      if (!st.job) {
+        var r = UI.req[key], m = r && r.status === 'ok' ? /^state\/thumbs\/([0-9a-f]{32})\.json$/.exec(str(r.result)) : null;
+        if (m) st.job = m[1];
+        paint();
+        if (!st.job) return;
+      }
+      if (st.file && (st.file.state === 'done' || st.file.state === 'failed')) { stop(); return; }
+      if (Date.now() - st.at > THUMB_WAIT_MS) { st.error = '시간 초과 — 대화 상자를 다시 여세요'; stop(); paint(); return; }
+      call('getThumbs', st.job).then(function (f) { if (!alive()) return; if (f && typeof f === 'object' && f.job === st.job) { st.file = f; packs(); } paint(); }, function () { /* next tick */ });
+    }
+    openDialog('사진 보기 — ' + title, [body], [h('button', { type: 'button', class: 'btn ghost', onclick: closeDialog, text: '닫기' })], 'search-photos');
+    UI.dlg = 'search-photos';
+    delete UI.req[key];
+    send(key, Object.assign({ kind: 'SEARCH_THUMBS', vis: vis }, ref.inquiry_id ? { inquiry_id: str(ref.inquiry_id) } : { search_id: str(ref.search_id) }), '사진 보기');
+    paint();
+    st.timer = setInterval(tick, 3000);
+  }
   /* a photo's data: base64 of a JPEG (FF D8 FF …), within the size the VM allows */
   function jpegData(s) { return typeof s === 'string' && s.length <= THUMB_DATA_MAX && s.length % 4 === 0 && s.slice(0, 4) === '/9j/' && THUMB_B64_RE.test(s); }
   /* the pack's photos into their tiles - only as data:image/jpeg built from checked base64; a photo the pack lacks: '다시' (false) */
@@ -4649,8 +4916,11 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
     row('미처리', c.unprocessed);
     GROUPS.forEach(function (g) { row('미처리 · ' + g[1], cat[g[0]]); });
     row('오늘 문의', c.inquiries_today);
-    row('문의 시험 (최근 20건)', c.tests);
+    row('임의 검색 (최근 20건)', c.tests);
     row('진행 · 보류 중 거래', c.deals_active);
+    // kit 0.12.6: the message stages (Claude Opus 5.5 at low effort · staff's corrections) - suggestions only
+    var ms = c.stages && typeof c.stages === 'object' ? c.stages : null;
+    if (ms) row('메시지 단계 (Claude · 제안만)', 'Claude ' + (num(ms.claude) || 0) + '건 (오늘 ' + (num(ms.today) || 0) + ') · 담당자 ' + (num(ms.manual) || 0) + '건 (Claude 와 다름 ' + (num(ms.corrected) || 0) + ') · 기다림 ' + (num(ms.pending) || 0) + ' · 실패 ' + (num(ms.failed) || 0));
     box.appendChild(h('div', { class: 'card' }, [h('h3', { text: '현황' }), s ? h('dl', { class: 'sum' }, rows) : empty('VM 이 아직 요약 파일을 올리지 않았습니다 (state/summary.json).')]));
     // ERP mirror and the company Telegram account (buyers.json, kit 0.10.0)
     if (S.buyers) {
@@ -4745,7 +5015,7 @@ ol.track-events .t { color: var(--muted); font-variant-numeric: tabular-nums; ma
       if (changed.approvals || changed.web_pages || (changed.customers && tgSend() !== UI.tgShown) || (changed.photo_info && photoOn() !== UI.photoShown)) renderApprovals();
       if (changed.messages) renderMessages();
       // marks.json (kit 0.12.5): the hits' ticks and chips, the customer card's AAA 추적
-      if (changed.inquiries || changed.marks) { renderInquiryList(); renderTestOut(); }
+      if (changed.inquiries || changed.marks) { renderInquiryList(); renderTestOut(); renderAdhoc(); }
       renderSummary();
       if (rebuilt || changed.marks) renderLive();
       if (rebuilt) badges();

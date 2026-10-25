@@ -353,12 +353,13 @@ const FIXTURE_NOW = new Date("2026-10-11T03:00:00.000Z");
 function syntheticState(now = FIXTURE_NOW): CloudState {
   const at = (minAgo: number) => new Date(now.getTime() - minAgo * 60_000).toISOString();
   const cust = (id: string, name: string, last4: string, country: string, lang: string) => ({ customer_id: id, name, phone_last4: last4, tg_last4: null, country, lang, channel: "whatsapp" });
-  const flags = { edited: false, deleted: false, sender: null, origin: null, dispatch_id: null };
+  // kit 0.12.6: no inquiry, no stage read yet - unless a message says otherwise
+  const flags = { edited: false, deleted: false, sender: null, origin: null, dispatch_id: null, inquiry_id: null, stage: null };
   const messages = [
-    { message_id: "msg-001", at: at(5), direction: "in", source: "live", channel: "whatsapp", customer: cust("cus-1", XSS_NAME, "0101", "KZ", "ru"), kind: "text", text_redacted: XSS_TEXT, labels: [{ label: "inquiry.price", source: "rules", confidence: 0.9 }], state: "open", ...flags },
+    { message_id: "msg-001", at: at(5), direction: "in", source: "live", channel: "whatsapp", customer: cust("cus-1", XSS_NAME, "0101", "KZ", "ru"), kind: "text", text_redacted: XSS_TEXT, labels: [{ label: "inquiry.price", source: "rules", confidence: 0.9 }], state: "open", ...flags, inquiry_id: "inq-0001", stage: { no: 1, by: "claude", claude_no: 1, conf: 0.82, why: [XSS_NAME] } },
     { message_id: "msg-002", at: at(15), direction: "in", source: "live", channel: "whatsapp", customer: cust("cus-2", "Test Buyer", "0202", "GE", "en"), kind: "text", text_redacted: "please send engine photos, my number is [전화번호]", labels: [{ label: "file.photo", source: "rules", confidence: 0.8 }], state: "doing", ...flags },
     { message_id: "msg-003", at: at(30), direction: "out", source: "live", channel: "whatsapp", customer: cust("cus-2", "Test Buyer", "0202", "GE", "en"), kind: "text", text_redacted: "Here are the photos.", labels: [], state: "done", ...flags },
-    { message_id: "msg-004", at: at(60), direction: "in", source: "live", channel: "whatsapp", customer: cust("cus-3", "", "0303", "KG", "ru"), kind: "image", text_redacted: null, labels: [{ label: "fund.transfer", source: "learned", confidence: 0.7 }, { label: "doc.contract", source: "manual", confidence: 1 }], state: "open", ...flags },
+    { message_id: "msg-004", at: at(60), direction: "in", source: "live", channel: "whatsapp", customer: cust("cus-3", "", "0303", "KG", "ru"), kind: "image", text_redacted: null, labels: [{ label: "fund.transfer", source: "learned", confidence: 0.7 }, { label: "doc.contract", source: "manual", confidence: 1 }], state: "open", ...flags, stage: { no: 6, by: "staff", claude_no: 7, conf: 0.6, why: [] } },
     { message_id: "msg-005", at: at(90), direction: "echo", source: "history", channel: "whatsapp", customer: cust("cus-3", "", "0303", "KG", "ru"), kind: "text", text_redacted: "ok", labels: [{ label: "other.thanks", source: "rules", confidence: 0.6 }], state: "done", ...flags },
   ] satisfies CloudMessage[];
   const approvals = {
@@ -403,14 +404,17 @@ function syntheticState(now = FIXTURE_NOW): CloudState {
     schema_version: 1,
     generated_at: at(1),
     kit_version: "0.5.0",
-    counts: { pending_approvals: 2, messages_today: 5, unprocessed: 2, by_category: { inquiry: 1, demand_file: 1, demand_document: 1, transfer_fund: 1, other: 1 }, inquiries_today: 1, tests: 1, deals_active: 3 },
+    counts: {
+      pending_approvals: 2, messages_today: 5, unprocessed: 2, by_category: { inquiry: 1, demand_file: 1, demand_document: 1, transfer_fund: 1, other: 1 }, inquiries_today: 1, tests: 1, deals_active: 3,
+      stages: { claude: 2, manual: 1, corrected: 1, today: 2, pending: 3, failed: 0 },
+    },
   } satisfies CloudSummary;
   const input = (over: Partial<CloudInquiryInput> = {}): CloudInquiryInput => ({
     mode: "차종 지정 (model) — 문의 문장 T, 차종 범위 안 T 유사도 기준", scope: "차종 sonata — 범위 밖 차량은 추천하지 않음", keys: null, makes_models: "sonata", year: "2019 ~ 2019",
     budget: null, mileage: null, fuel_body_transmission: null, seats: null, colors: null, options: null, accident: null, conditions: null, unresolved: null, unchecked: null, language: "en", ...over,
   });
   const search = (over: Partial<CloudSearch>): CloudSearch => ({
-    at: null, backend: "none", note: "AAA 연결 전 — 반환 값 없음 (문의 해석과 보낼 X2 요청만 보여 줍니다)", aaa_date: null, release: null, codebook: null, mode: null, threshold: null, process: [],
+    at: null, backend: "none", stored: false, note: "AAA 연결 전 — 반환 값 없음 (문의 해석과 보낼 X2 요청만 보여 줍니다)", aaa_date: null, release: null, codebook: null, mode: null, threshold: null, process: [],
     x2_filters: null, x2_request: null, outcome: null, hits_total: 0, picks: 0, excluded: 0, hits: [], error: null, ...over,
   });
   const inquiries = {
@@ -430,11 +434,19 @@ function syntheticState(now = FIXTURE_NOW): CloudState {
             { rank: 2, group: null, clusters: [], details: null, vis: null, house: null, auction_date: null, state: null, score: "0.650 (T 0.610)", checks: [], judgment: null, decision: "제외 — 취소", picked: false, offer_price: null, currency: null, internal_price: null, internal_price_basis: null },
           ],
         }),
+        step: 1, offers: [],
       },
       {
         id: "inq-0001", at: at(40), source: "whatsapp", customer: { customer_id: "cus-1", name: XSS_NAME, phone_last4: "0101", channel: "whatsapp", tg_last4: null }, text_redacted: XSS_TEXT, input: input(),
         search: search({ mode: "차종 지정 (model) — 문의 문장 T, 차종 범위 안 T 유사도 기준", x2_filters: "적용 가격  ~  · 연식 2018 ~ 2020 · 주행 —", x2_request: { mode: "model", filters: { year_min: 2018, year_max: 2020 }, note: XSS_TEXT } }),
+        step: 1, offers: [],
       },
+    ],
+    // kit 0.12.6: the 임의 검색 history (90 days)
+    adhoc_days: 90,
+    adhoc: [
+      { search_id: "tst-0001", at: at(3), actor: "apps-script:owner@example.com", text_redacted: `${XSS_TEXT}\nsecond line`, aaa_date: "2026-10-06", backend: "aaa-norm", hits_total: 3, picks: 1, error: null },
+      { search_id: "tst-0000", at: at(600), actor: "apps-script:kim@example.com", text_redacted: "아반떼 2019", aaa_date: null, backend: "none", hits_total: 0, picks: 0, error: "시간 안에 끝나지 않았습니다 — 잠시 뒤 다시 검색하세요" },
     ],
   } satisfies CloudInquiries;
   const card = (c: ReturnType<typeof cust>, lastIn: string | null, counts: Partial<CloudCustomers["customers"][number]["counts"]> = {}) => ({
@@ -444,7 +456,7 @@ function syntheticState(now = FIXTURE_NOW): CloudState {
   const deal = (over: Partial<CloudCustomers["deals"][number]> & Pick<CloudCustomers["deals"][number], "deal_id" | "customer_id" | "title" | "stage">) => ({
     status: "open" as const, currency: "USD", offer_amount: null, pi_no: null, pi_amount: null, received_amount: 0, terms: null, next_action: null, proposal: {}, docs: {},
     assignee: "apps-script:owner@example.com", created_at: at(3000), created_by: "apps-script:owner@example.com", updated_at: at(120), stage_at: at(120),
-    erp: null, erp_candidates: [], stage_hint: null, ...over,
+    erp: null, erp_candidates: [], erp_facts: [], stage_hint: null, ...over,
   });
   const customers = {
     schema_version: 1,
@@ -469,8 +481,8 @@ function syntheticState(now = FIXTURE_NOW): CloudState {
     ],
     notes: [{ id: "1", customer_id: "cus-1", at: at(50), actor: "apps-script:owner@example.com", text: `${XSS_NAME} 부산항 반입 예정` }],
     dispatches: [
-      { dispatch_id: "dsp-0001", customer_id: "cus-1", kind: "offer" as const, status: "pending_approval", created_at: at(10), decided_at: null, decided_by: null, body: approvals.pending[0]!.body, lots: 2, ...UNSENT, ...DISPATCH_011 },
-      { dispatch_id: "draft-aaaa1111", customer_id: "cus-1", kind: "draft" as const, status: "approved", created_at: at(200), decided_at: at(190), decided_by: "apps-script:owner@example.com", body: `PI attached ${XSS_TEXT}`, lots: 0, ...UNSENT, ...DISPATCH_011 },
+      { dispatch_id: "dsp-0001", customer_id: "cus-1", kind: "offer" as const, inquiry_id: "inq-0001", status: "pending_approval", created_at: at(10), decided_at: null, decided_by: null, body: approvals.pending[0]!.body, lots: 2, ...UNSENT, ...DISPATCH_011 },
+      { dispatch_id: "draft-aaaa1111", customer_id: "cus-1", kind: "draft" as const, inquiry_id: null, status: "approved", created_at: at(200), decided_at: at(190), decided_by: "apps-script:owner@example.com", body: `PI attached ${XSS_TEXT}`, lots: 0, ...UNSENT, ...DISPATCH_011 },
     ],
   } satisfies CloudCustomers;
   return { summary, messages: { schema_version: 1, generated_at: at(1), days: 14, messages }, approvals, inquiries, customers, buyers: syntheticBuyers(now) } satisfies CloudState;
@@ -986,12 +998,12 @@ describe("Apps Script manifest and files", () => {
 
   it("keeps the placeholder bucket, the version and the label codes in step with the CRM", () => {
     expect(CODE).toContain("var BUCKET = 'g9-crm-data-PROJECT';  // ← 설치 때 안내된 버킷 이름으로 바꾸세요");
-    expect(CODE).toContain("var GS_VERSION = 'crm-0.12.5';");
+    expect(CODE).toContain("var GS_VERSION = 'crm-0.12.6';");
     const ctx = loadCode(new MockGcs());
     expect(plain(ctx.MESSAGE_LABELS)).toEqual([...MESSAGE_LABELS]);
-    expect(plain(ctx.REQUEST_KINDS)).toEqual(["DISPATCH_APPROVE", "DISPATCH_REJECT", "MESSAGE_RELABEL", "MESSAGE_STATE", "INQUIRY_TEST", "DEAL_CREATE", "DEAL_STAGE", "DEAL_EDIT", "CUSTOMER_NOTE", "MESSAGE_DRAFT",
+    expect(plain(ctx.REQUEST_KINDS)).toEqual(["DISPATCH_APPROVE", "DISPATCH_REJECT", "MESSAGE_RELABEL", "MESSAGE_STATE", "MESSAGE_STAGE", "INQUIRY_TEST", "DEAL_CREATE", "DEAL_STAGE", "DEAL_EDIT", "CUSTOMER_NOTE", "MESSAGE_DRAFT",
       "BUYER_LINK", "BUYER_UNLINK", "TG_CONTACT_LINK", "TG_CONTACT_DISMISS", "BUYER_TG_DRAFT", "ERP_SYNC", "DEAL_ERP_LINK", "TEMPLATE_DRAFT", "STUDIO_REQUEST", "STUDIO_PHOTOS",
-      "STUDIO_THUMBS", "STUDIO_PICKS", "MARK_SET", "MARK_CLEAR", "MARK_LIST"]);
+      "STUDIO_THUMBS", "STUDIO_PICKS", "MARK_SET", "MARK_CLEAR", "MARK_LIST", "INQUIRY_SEARCH", "PROPOSAL_DRAFT", "SEARCH_THUMBS"]);
     expect(plain(ctx.STATE_FILES)).toMatchObject({ buyers: "state/buyers.json", templates: "state/templates.json", web_pages: "state/web_pages.json", photo_info: "state/photo_info.json",
       photo_picks: "state/photo_picks.json", marks: "state/marks.json" });
     // the screen's rules are Code.gs's: the characters never sent, the VIS shape, the B/L shape, the vessel's length
@@ -1064,7 +1076,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     gcs.put("requests/bbbbbbbb22222222.done.json", { ok: true });
     const diag = gs.doGet({ parameter: { diag: "" } });
     expect(diag.title).toBe("G9 CRM 진단");
-    for (const s of ["crm-0.12.5", EXEC_URL, BUCKET, "연결됨", "state/summary.json", "state/messages.json", "state/approvals.json", "state/inquiries.json", "state/customers.json", "state/buyers.json",
+    for (const s of ["crm-0.12.6", EXEC_URL, BUCKET, "연결됨", "state/summary.json", "state/messages.json", "state/approvals.json", "state/inquiries.json", "state/customers.json", "state/buyers.json",
       "state/templates.json", "state/web_pages.json", "state/photo_info.json", "state/photo_picks.json", "state/marks.json", "0.5.0", "처리 대기 요청: <b>1</b>건", "내부 매입 검토용 — 외부 공유 금지",
       "썸네일 읽기: 썸네일 작업 없음"]) expect(diag.content, s).toContain(s);
     expect(diag.content).not.toContain("BUCKET 을 설치 때"); // bucket was set
@@ -1111,7 +1123,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     expect(first.web_pages).toEqual(st.web_pages);
     expect(first.photo_info).toEqual(st.photo_info);
     expect(first.account).toBe(OWNER);
-    expect(first.gs_version).toBe("crm-0.12.5");
+    expect(first.gs_version).toBe("crm-0.12.6");
     expect(first.bucket).toBe(BUCKET);
     expect(first.unchanged).toEqual([]);
     const files = first.files as Record<string, { generation: string; updated: string; size: number }>;
@@ -1238,7 +1250,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     expect(id).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
     const req = gcs.json(`requests/${id}.json`)!;
     expect(Object.keys(req).sort()).toEqual(["actor", "at", "dispatch_id", "gs_version", "id", "kind", "note", "schema_version"]);
-    expect(req).toMatchObject({ schema_version: 1, id, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", actor: OWNER, gs_version: "crm-0.12.5" });
+    expect(req).toMatchObject({ schema_version: 1, id, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", actor: OWNER, gs_version: "crm-0.12.6" });
     expect(req.note).toBe("가".repeat(200));
     // a longer note is refused, not cut (the VM keeps 200 characters and refuses more)
     expect(() => gs.submitRequest({ kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", note: "가".repeat(201) })).toThrow(/메모는 200자까지입니다/);
@@ -1281,7 +1293,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
       gs.submitRequest({ kind: "DEAL_CREATE", customer_id: "cus-1", title: "쏘렌토 2021", stage: 1, currency: "USD", offer_amount: 18400, message_id: "msg-001", note: "문의" }),
       gs.submitRequest({ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 7, amount: 5520.5, paid_on: "2026-10-11", message_id: "msg-001" }),
       gs.submitRequest({ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 3, proposal: "price" }),
-      gs.submitRequest({ kind: "DEAL_STAGE", deal_id: "D-0009", stage: 14, doc: { kind: "export_declaration", state: "sent" } }),
+      gs.submitRequest({ kind: "DEAL_STAGE", deal_id: "D-0009", stage: 13, doc: { kind: "export_declaration", state: "sent" } }),
       gs.submitRequest({ kind: "DEAL_STAGE", deal_id: "D-0009", stage: 2, note: "잘못 누름" }),
       gs.submitRequest({ kind: "DEAL_EDIT", deal_id: "D-0012", fields: { title: "쏘렌토", status: "hold", currency: null, offer_amount: null, pi_no: "PI-1", pi_amount: 1, terms: null, next_action: "x".repeat(120) } }),
       gs.submitRequest({ kind: "CUSTOMER_NOTE", customer_id: "cus-1", note: "가".repeat(MAX_NOTE_CHARS) }),
@@ -1298,6 +1310,13 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
       // kit 0.12.0: the account check on an approval; drafts with an empty attachments list
       gs.submitRequest({ kind: "DISPATCH_APPROVE", dispatch_id: "draft-tpl-04", confirm_account: true }),
       gs.submitRequest({ kind: "MESSAGE_DRAFT", customer_id: "cus-1", text: "hello", attachments: [] }),
+      // kit 0.12.6: a message's stage, the chat's inquiry flow and a search's photos
+      gs.submitRequest({ kind: "MESSAGE_STAGE", message_id: "msg-001", stage: 0 }),
+      gs.submitRequest({ kind: "MESSAGE_STAGE", message_id: "msg-004", stage: 13 }),
+      gs.submitRequest({ kind: "INQUIRY_SEARCH", customer_id: "cus-1", inquiry_id: "inq-0001" }),
+      gs.submitRequest({ kind: "PROPOSAL_DRAFT", customer_id: "cus-1", inquiry_id: "inq-0001", vis: [" ka123456 ", "LA123456"], note: "디젤만" }),
+      gs.submitRequest({ kind: "SEARCH_THUMBS", inquiry_id: "inq-0001", vis: ["KA123456"] }),
+      gs.submitRequest({ kind: "SEARCH_THUMBS", search_id: "tst-0001", vis: ["KA123456"] }),
       // kit 0.12.0: boilerplate drafts (ten ERP rows, typed T08 values with an edited text, a page link) and STUDIO page requests (50 VIS)
       gs.submitRequest({ kind: "TEMPLATE_DRAFT", customer_id: "cus-4", type_id: "T03", version: 1, lang: "en", erp_vids: Array.from({ length: 10 }, (_, i) => `v-21${i}`) }),
       gs.submitRequest({ kind: "TEMPLATE_DRAFT", buyer_code: AE, type_id: "T08", version: 1, lang: "ko", erp_vids: ["v-201"], manual: { bl_no: "ABCD123456", vessel: "TEST CARRIER", eta: "2026-11-02" }, body: "가".repeat(MAX_DRAFT_CHARS) }),
@@ -1344,13 +1363,25 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
       [{ kind: "MESSAGE_RELABEL", message_id: "m", labels: ["file.photo", "spam"] }, /알 수 없는 분류: spam/],
       [{ kind: "DEAL_CREATE", title: "x" }, /고객 번호/],
       [{ kind: "DEAL_CREATE", customer_id: "c", title: " " }, /차량\(거래 이름\)을 입력하세요/],
-      [{ kind: "DEAL_CREATE", customer_id: "c", title: "x", stage: 0 }, /단계는 1 ~ 14/],
+      [{ kind: "DEAL_CREATE", customer_id: "c", title: "x", stage: 0 }, /단계는 1 ~ 13 입니다/],
       [{ kind: "DEAL_CREATE", customer_id: "c", title: "x", currency: "won" }, /세 글자/],
       [{ kind: "DEAL_STAGE", deal_id: "D-12", stage: 2 }, /거래 번호/],
-      [{ kind: "DEAL_STAGE", deal_id: "D-0012", stage: "3" }, /단계는 1 ~ 14/],
+      [{ kind: "DEAL_STAGE", deal_id: "D-0012", stage: "3" }, /단계는 1 ~ 13 입니다/],
       [{ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 7, amount: -5 }, /입금액/],
       [{ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 7, amount: 5, paid_on: "11/10/2026" }, /입금일/],
-      [{ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 14, doc: { kind: "bl", state: "sent" } }, /서류는/],
+      [{ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 13, doc: { kind: "bl", state: "sent" } }, /서류는/],
+      [{ kind: "DEAL_STAGE", deal_id: "D-0012", stage: 14 }, /단계는 1 ~ 13 입니다/],
+      [{ kind: "MESSAGE_STAGE", message_id: "m", stage: 14 }, /메시지 단계는 0\(해당 없음\) ~ 13 입니다/],
+      [{ kind: "MESSAGE_STAGE", message_id: "m", stage: "2" }, /메시지 단계는/],
+      [{ kind: "MESSAGE_STAGE", stage: 2 }, /메시지 번호/],
+      [{ kind: "INQUIRY_SEARCH", customer_id: "c", inquiry_id: "q", note: "x" }, /넣을 수 없는 값입니다: note/],
+      [{ kind: "INQUIRY_SEARCH", customer_id: "c", inquiry_id: "q 1" }, /문의 번호가 올바르지 않습니다/],
+      [{ kind: "PROPOSAL_DRAFT", customer_id: "c", inquiry_id: "q", vis: [] }, /제시할 차량/],
+      [{ kind: "PROPOSAL_DRAFT", customer_id: "c", inquiry_id: "q", vis: Array.from({ length: 21 }, (_, i) => `ABCD${1000 + i}`) }, /제시는 한 번에 20대까지입니다/],
+      [{ kind: "SEARCH_THUMBS", vis: ["KA123456"] }, /하나가 필요합니다/],
+      [{ kind: "SEARCH_THUMBS", inquiry_id: "q", search_id: "tst-0001", vis: ["KA123456"] }, /하나가 필요합니다/],
+      [{ kind: "SEARCH_THUMBS", search_id: "short", vis: ["KA123456"] }, /임의 검색 번호가 올바르지 않습니다/],
+      [{ kind: "SEARCH_THUMBS", inquiry_id: "q", vis: ["KA123456"], customer_id: "c" }, /넣을 수 없는 값입니다: customer_id/],
       [{ kind: "DEAL_EDIT", deal_id: "D-0012", fields: { stage: 3 } }, /바꿀 수 없는 항목입니다: stage/],
       [{ kind: "DEAL_EDIT", deal_id: "D-0012", fields: {} }, /바꿀 항목이 없습니다/],
       [{ kind: "CUSTOMER_NOTE", customer_id: "c", note: "  " }, /메모를 입력하세요/],
@@ -1380,7 +1411,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     for (const [r, keys, values] of sent) {
       const req = gcs.json(`requests/${gs.submitRequest(r)}.json`)!;
       expect(Object.keys(req).sort(), String(r.kind)).toEqual([...base, ...keys].sort());
-      expect(req, String(r.kind)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.5", ...values });
+      expect(req, String(r.kind)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.6", ...values });
     }
     const n = gcs.names("requests/").length;
     const bad: Array<[unknown, RegExp]> = [
@@ -1443,7 +1474,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     for (const [r, keys, values] of sent) {
       const req = gcs.json(`requests/${gs.submitRequest(r)}.json`)!;
       expect(Object.keys(req).sort(), JSON.stringify(r)).toEqual([...base, ...keys].sort());
-      expect(req, JSON.stringify(r)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.5", ...values });
+      expect(req, JSON.stringify(r)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.6", ...values });
     }
     const n = gcs.names("requests/").length;
     const zw = "000\u200b-000-000000";
@@ -1525,7 +1556,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     const id = gs.submitRequest({ kind: "INQUIRY_TEST", text: "  쏘렌토 2021\n디젤  ", date: " 2026-10-06 ", note: "ignored", dispatch_id: "d" });
     const req = gcs.json(`requests/${id}.json`)!;
     expect(Object.keys(req).sort()).toEqual(["actor", "at", "date", "gs_version", "id", "kind", "schema_version", "text"]);
-    expect(req).toMatchObject({ kind: "INQUIRY_TEST", text: "쏘렌토 2021\n디젤", date: "2026-10-06", actor: OWNER, gs_version: "crm-0.12.5" });
+    expect(req).toMatchObject({ kind: "INQUIRY_TEST", text: "쏘렌토 2021\n디젤", date: "2026-10-06", actor: OWNER, gs_version: "crm-0.12.6" });
     const plainId = gs.submitRequest({ kind: "INQUIRY_TEST", text: "아무거나" });
     expect(gcs.json(`requests/${plainId}.json`)).not.toHaveProperty("date");
     const bad: Array<[unknown, RegExp]> = [
@@ -1586,7 +1617,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
       const req = gcs.json(`requests/${gs.submitRequest(r)}.json`)!;
       expect(Object.keys(req).sort(), JSON.stringify(r)).toEqual([...base, ...keys].sort());
       expect(Object.keys((req.picks as Array<Record<string, unknown>> | undefined)?.[0] ?? { vis: 1, job: 1, idx: 1 }).sort(), JSON.stringify(r)).toEqual(["idx", "job", "vis"]);
-      expect(req, JSON.stringify(r)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.5", ...values });
+      expect(req, JSON.stringify(r)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.6", ...values });
     }
     // 50 cars of 6 photos (300 in all) is the most one save takes
     const fifty = Array.from({ length: 50 }, (_, i) => ({ vis: `TA${String(100000 + i)}`, job, idx: [6, 5, 4, 3, 2, 1] }));
@@ -1689,7 +1720,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     // the VM side (build spec Part A · Part C) adds STUDIO_THUMBS · STUDIO_PICKS, photo_picks.json and the texts in the same kit;
     // kit 0.12.5 appends MARK_SET · MARK_CLEAR · MARK_LIST and marks.json on both sides
     expect(plain(gs.REQUEST_KINDS)).toEqual([...REQUEST_KINDS]);
-    expect(plain(gs.REQUEST_KINDS).slice(-3)).toEqual(["MARK_SET", "MARK_CLEAR", "MARK_LIST"]);
+    expect(plain(gs.REQUEST_KINDS).slice(-6)).toEqual(["MARK_SET", "MARK_CLEAR", "MARK_LIST", "INQUIRY_SEARCH", "PROPOSAL_DRAFT", "SEARCH_THUMBS"]);
     expect(plain(gs.STATE_FILES)).toEqual({ ...STATE_FILES });
     expect(STATE_FILES.marks).toBe("state/marks.json");
     expect(CUSTOMER_PAGES_OFF_TEXT).toBe(PAGES_OFF);
@@ -1727,7 +1758,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
       const id = gs.submitRequest(r);
       const req = gcs.json(`requests/${id}.json`)!;
       expect(Object.keys(req).sort(), JSON.stringify(r)).toEqual([...base, ...keys].sort());
-      expect(req, JSON.stringify(r)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.5", ...values });
+      expect(req, JSON.stringify(r)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.6", ...values });
       // the VM part (cloud/bridge.ts) takes them too - checked here once its kinds are in (built in parallel in kit 0.12.5)
       expect(checkRequest(req, id, [OWNER]), JSON.stringify(req)).toMatchObject({ ok: true, request: values });
     }
@@ -1968,7 +1999,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       // 요약
       await page.click('nav button[data-tab="summary"]');
       const sum = await page.textContent("#tab-summary");
-      for (const s of ["발송 승인 대기", "오늘 메시지", "미처리", "오늘 문의", "문의 시험 (최근 20건)", "문의·검색", "AAA 검색: 시험 대역 — gs://g9-aaa-data-test/norm/ · 최근 2026-10-06", "crm-0.12.5", "0.5.0", BUCKET, OWNER, "만든 시각 2026-10-11 11:59"]) expect(sum, s).toContain(s);
+      for (const s of ["발송 승인 대기", "오늘 메시지", "미처리", "오늘 문의", "임의 검색 (최근 20건)", "메시지 단계 (Claude · 제안만)", "Claude 2건 (오늘 2) · 담당자 1건 (Claude 와 다름 1) · 기다림 3 · 실패 0", "문의·검색", "AAA 검색: 시험 대역 — gs://g9-aaa-data-test/norm/ · 최근 2026-10-06", "crm-0.12.6", "0.5.0", BUCKET, OWNER, "만든 시각 2026-10-11 11:59"]) expect(sum, s).toContain(s);
       expect(await noHorizontalScroll(page)).toBe(true);
       expect(await page.locator("text=내부 매입 검토용 — 외부 공유 금지").count()).toBe(2);
       expect(problems).toEqual([]);
@@ -2009,7 +2040,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       const names = gcs.names("requests/");
       expect(names).toHaveLength(1);
       const req = gcs.json(names[0]!)!;
-      expect(req).toMatchObject({ schema_version: 1, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", note: "가격 확인함", actor: OWNER, gs_version: "crm-0.12.5" });
+      expect(req).toMatchObject({ schema_version: 1, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", note: "가격 확인함", actor: OWNER, gs_version: "crm-0.12.6" });
       // the VM processes it: result + the dispatch leaves the pending list
       const st = syntheticState();
       gcs.put(`requests/${String(req.id)}.done.json`, { schema_version: 1, id: req.id, ok: true, at: new Date().toISOString() });
@@ -2072,7 +2103,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
     }
   });
 
-  it("문의·검색 is the first tab: the list, 입력 값 and AAA 반환 값, markup as text, 390 px", async () => {
+  it("문의·검색 (kit 0.12.6): 대화별 인쿼리 · 탐색 내역 (read only, grouped by customer, [대화에서 열기]) and 임의 검색 with its history - a row opens its result; 입력 값 and AAA 반환 값, markup as text, 390 px", async () => {
     const { page, problems } = await open();
     try {
       expect(await page.locator("nav button").first().getAttribute("data-tab")).toBe("chat");
@@ -2080,16 +2111,26 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await page.locator("#tab-inquiries").isVisible()).toBe(true);
       expect(await page.locator("#testText").getAttribute("maxlength")).toBe("2000");
       expect(await page.textContent("#testBackend")).toBe("AAA 검색: 시험 대역 — gs://g9-aaa-data-test/norm/ · 최근 2026-10-06");
-      expect(await page.locator("li.inq[data-inquiry]").count()).toBe(2);
-      expect(await page.locator("li.inq[data-inquiry]").first().getAttribute("data-inquiry")).toBe("tst-0001"); // newest first
-      const head = await page.textContent('li[data-inquiry="tst-0001"] .head');
-      for (const s of ["문의 시험", "검색 3 · 추천 1", XSS_TEXT, "차종 지정 (model)"]) expect(head, s).toContain(s);
-      expect(head).not.toContain("second line");
-      expect(await page.textContent('li[data-inquiry="inq-0001"] .head')).toContain(`${XSS_NAME} …0101`);
-      expect(await page.textContent('li[data-inquiry="inq-0001"] .head')).toContain("반환 값 없음");
-      // a test: both sections and the hit table
-      await page.click('li[data-inquiry="tst-0001"] .head');
-      const d = page.locator('li[data-inquiry="tst-0001"] .detail');
+      expect(await page.locator("#inq-form h3").allTextContents()).toEqual(["임의 검색", "임의 검색 이력"]);
+      // the real inquiries only, grouped by customer; the 임의 검색 are the history's
+      expect(await page.locator("li.inq[data-inquiry]").count()).toBe(1);
+      const g = page.locator('section.inq-group[data-inq-customer="cus-1"]');
+      expect(await g.locator("strong").first().textContent()).toBe(`${XSS_NAME} …0101`);
+      expect(await g.locator('button[data-act="open-chat"]').count()).toBe(1);
+      const head = await page.textContent('li[data-inquiry="inq-0001"] .head');
+      for (const s of [`${XSS_NAME} …0101`, "1 인쿼리", "반환 값 없음"]) expect(head, s).toContain(s);
+      expect(await page.locator('li[data-inquiry="inq-0001"] [data-inq-step]').getAttribute("data-inq-step")).toBe("1");
+      // the history: who · what · the result; a failed search says why
+      expect(await page.locator("#adhocItems li[data-adhoc]").evaluateAll((els) => els.map((e) => e.getAttribute("data-adhoc")))).toEqual(["tst-0001", "tst-0000"]);
+      const h1 = await page.textContent('li[data-adhoc="tst-0001"]');
+      for (const s of ["owner@example.com", "검색 3 · 추천 1", XSS_TEXT]) expect(h1, s).toContain(s);
+      expect(h1).not.toContain("second line");
+      const h0 = await page.textContent('li[data-adhoc="tst-0000"]');
+      for (const s of ["kim@example.com", "실패", "시간 안에 끝나지 않았습니다"]) expect(h0, s).toContain(s);
+      // a row opens its result (one of the last 20 - in inquiries.json): both sections and the hit table, no tick (read only), [사진 보기]
+      await page.click('li[data-adhoc="tst-0001"] button');
+      const d = page.locator("#testOut [data-test-result]");
+      await d.waitFor();
       expect(await d.locator("h4").allTextContents()).toEqual(["입력 값", "AAA 반환 값"]);
       const text = await d.textContent();
       for (const s of ["검색 방식", "차종 범위", "차종 sonata", "CRM 이 확인할 수 없는 조건", XSS_NAME, "AAA 정규화 파일 — 시험 대역", "시험 대역 T(문장 임베딩 아님)", "trial-2026-10-06-v6 · 6.0.0", "T 유사도 ≥ 0.400", "4.1 탐색 단계", "방식 model · 1차 사슬 V", "검색 3대 · 추천 1대 · 제외 1대 — 추천 1대", "검색 결과 3대 중 2대만 표시"]) expect(text, s).toContain(s);
@@ -2105,6 +2146,9 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(cells[5]).toBe("추천 1");
       expect(cells[6]).toBe("16,510,000원내부 13,200,000원 (예측 낙찰가)");
       expect(await d.locator("table.hits tbody tr").nth(1).locator("td").allTextContents()).toEqual(["2", "—", "—", "0.650 (T 0.610)", "—", "제외 — 취소", "—"]);
+      expect(await d.locator("input[data-mark-vis], [data-mark-bar]").count()).toBe(0);
+      expect(await d.locator('button[data-act="search-photos"]').textContent()).toBe("사진 보기 (1대)");
+      expect(await page.getAttribute('li[data-adhoc="tst-0001"] button', "aria-pressed")).toBe("true");
       // a real inquiry before AAA: the note and the X2 request
       await page.click('li[data-inquiry="inq-0001"] .head');
       const n = page.locator('li[data-inquiry="inq-0001"] .detail');
@@ -2116,6 +2160,10 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       const r = await page.evaluate(() => ({ xss: (window as unknown as Record<string, unknown>).__xss ?? null, tags: document.querySelectorAll("main img, main script, main b").length }));
       expect(r).toEqual({ xss: null, tags: 0 });
       expect(await noHorizontalScroll(page)).toBe(true);
+      // [대화에서 열기]: the customer's conversation
+      await g.locator('button[data-act="open-chat"]').click();
+      expect(await page.locator("#tab-chat").isVisible()).toBe(true);
+      expect(await page.locator('[data-inq-strip="inq-0001"]').count()).toBe(1);
       expect(problems).toEqual([]);
     } finally {
       await page.close();
@@ -2145,8 +2193,9 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await page.click('nav button[data-tab="inquiries"]');
       expect(await page.textContent("#testBackend")).toContain("AAA 검색: MQ (X2 → X3) — 연결됨 · release vr-6.0.0-e1");
       expect(await page.textContent("#testRounds")).toBe(`경매 회차: K Car ${XSS_NAME} 10-11 진행 중 (~17:55 종료) · KOLON 1396 10-12 개시 전 (13:00 개시)`);
-      await page.click('li[data-inquiry="tst-0001"] .head');
-      const cells = await page.locator('li[data-inquiry="tst-0001"] table.hits tbody tr.pick td').allTextContents();
+      // kit 0.12.6: an 임의 검색 opens from its history row
+      await page.click('li[data-adhoc="tst-0001"] button');
+      const cells = await page.locator("#testOut [data-test-result] table.hits tbody tr.pick td").allTextContents();
       expect(cells[2]).toContain("K Car · 1004회 · 1003 · 2026-10-06 · 유찰 · 17:55 경매 종료");
       expect(await page.evaluate(() => (window as unknown as Record<string, unknown>).__xss ?? null)).toBeNull();
       expect(problems).toEqual([]);
@@ -2190,7 +2239,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       // customers.json order (newest activity first), names as text, last four digits only
       expect(await page.locator("button.contact[data-customer]").evaluateAll((els) => els.map((e) => e.getAttribute("data-customer")))).toEqual(["cus-1", "cus-2", "cus-3"]);
       expect(await page.textContent('button.contact[data-customer="cus-1"]')).toContain(`${XSS_NAME} …0101`);
-      expect(await page.textContent('button.contact[data-customer="cus-1"]')).toContain("KZ · 거래 5/14 견적 전송 · 창 23시간");
+      expect(await page.textContent('button.contact[data-customer="cus-1"]')).toContain("KZ · 거래 5/13 견적 전송 · 창 23시간");
       // filters: 미처리 (cus-1, cus-3) · 창 열림 (cus-1, cus-2) · 거래 중 (all three)
       for (const [f, ids] of [["open", ["cus-1", "cus-3"]], ["window", ["cus-1", "cus-2"]], ["deal", ["cus-1", "cus-2", "cus-3"]], ["all", ["cus-1", "cus-2", "cus-3"]]] as const) {
         await page.click(`button.chip[data-filter="${f}"]`);
@@ -2201,7 +2250,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await page.fill("#chatSearch", "");
       // the first customer's thread: the message, its labels and state, the pending offer and the approved draft, the deal strip
       const thread = page.locator("section.thread");
-      expect(await thread.locator("[data-deal-strip]").textContent()).toContain("D-00125/14 견적 전송");
+      expect(await thread.locator("[data-deal-strip]").textContent()).toContain("D-00125/13 견적 전송");
       expect(await thread.locator('.msgrow.in[data-message="msg-001"] .bubble').textContent()).toBe(XSS_TEXT);
       expect(await thread.locator('.msgrow.in[data-message="msg-001"] .bmeta').textContent()).toContain("문의 · 가격미처리");
       expect(await thread.locator('.msgrow.pending[data-dispatch-bubble="dsp-0001"]').textContent()).toContain("차량 제시 2대 · 승인 대기");
@@ -2275,7 +2324,9 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await page.click('nav button[data-tab="deals"]');
       const tiles = () => page.locator("button.deal-tile[data-deal]").evaluateAll((els) => els.map((e) => e.getAttribute("data-deal")));
       expect(await tiles()).toEqual(["D-0012", "D-0007", "D-0009"]); // by customer name: <img…>Ivan, Test Buyer, 이름 없음
-      expect(await page.locator('.groups button[data-group="sales"] strong').textContent()).toBe("1건");
+      // kit 0.12.6: 인쿼리 1–3 · 계약 4–9 · 물류 10–13
+      expect(await page.locator(".groups button[data-group]").evaluateAll((els) => els.map((e) => e.getAttribute("data-group")))).toEqual(["inquiry", "contract", "logistics"]);
+      expect(await page.locator('.groups button[data-group="inquiry"] strong').textContent()).toBe("1건");
       expect(await page.locator('.groups button[data-group="contract"] strong').textContent()).toBe("2건");
       await page.click('.groups button[data-group="contract"]');
       expect(await tiles()).toEqual(["D-0012", "D-0009"]);
@@ -2286,11 +2337,11 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await page.click('.seg button[data-mode="board"]');
       expect(await page.locator('.board .col[data-col="contract"] button.deal-tile').count()).toBe(2);
       expect(await page.textContent('button.deal-tile[data-deal="D-0009"]')).toContain(`${XSS_TEXT} 투싼 NX4 2022`);
-      // the deal dialog: money, the 14 steps, the events
+      // the deal dialog: money, the 13 steps, the events
       await page.click('button.deal-tile[data-deal="D-0012"]');
       const dlg = page.locator("#dlg");
       expect(await dlg.locator(".money").textContent()).toBe("제시가USD 18,400PI PI-2026-0012USD 18,400받은 금액USD 0남은 금액USD 18,400");
-      expect(await dlg.locator("ol.steps li").count()).toBe(14);
+      expect(await dlg.locator("ol.steps li").count()).toBe(13);
       expect(await dlg.locator('ol.steps li.now').getAttribute("data-step")).toBe("5");
       expect(await dlg.textContent()).toContain("D-0012 → 3 제시 · 제시 재고 · 가격");
       // 다음 단계 → 6 송금
@@ -2998,7 +3049,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       // the company account's copy of the sent message: the CRM's, not 'Telegram (직원)'
       const echo = thread.locator('.msgrow[data-message="msg-109"]');
       expect(await echo.getAttribute("class")).toBe("msgrow out crm");
-      expect(await echo.locator(".bmeta").textContent()).toBe("CRM · 11:45");
+      expect(await echo.locator(".bmeta").textContent()).toBe("CRM · 11:45단계 —"); // kit 0.12.6: its stage chip, not read yet
       await page.click('nav button[data-tab="messages"]');
       expect(await page.textContent('li.msg[data-message="msg-109"] .dir')).toBe("발신");
       await page.click('nav button[data-tab="logs"]');
@@ -3118,7 +3169,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
     // add_krw: what is left to add (the VM sends null when nothing is; undefined here = a hint without the field)
     const paid = (received: number, add: number | null | undefined): CloudState => {
       const st = buyerState();
-      const hint = { to: 10 as const, why: "완납 확인" as const, amount_krw: 21_000_000, ...(add === undefined ? {} : { add_krw: add }), date: "2026-10-01" };
+      const hint = { to: 9 as const, why: "대금 완납" as const, amount_krw: 21_000_000, ...(add === undefined ? {} : { add_krw: add }), date: "2026-10-01" };
       return {
         ...st,
         customers: {
@@ -3138,15 +3189,15 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
     try {
       await page.click('nav button[data-tab="chat"]');
       await page.click('button.contact[data-customer="cus-4"]');
-      expect(await d15.locator("[data-stage-hint] p").textContent()).toBe("ERP: 완납 확인 — 단계 10 로?");
+      expect(await d15.locator("[data-stage-hint] p").textContent()).toBe("ERP: 대금 완납 — 단계 9 로?");
       expect(await d15.locator("[data-hint-facts]").textContent()).toBe("ERP 받은 금액 21,000,000원 — 거래에 이미 5,000,000원 · 더할 금액 16,000,000원 · 완납일 2026-10-01");
       await d15.locator('[data-act="hint-stage"]').click();
-      expect(await dialog()).toEqual(["10", "16000000", "2026-10-01"]);
-      expect(await page.textContent("#dlg [data-erp-note]")).toBe("ERP 제안 — 완납 확인 · ERP 받은 금액 21,000,000원 — 거래에 이미 5,000,000원 · 더할 금액 16,000,000원 · 2026-10-01 · 확인한 뒤 반영하세요");
+      expect(await dialog()).toEqual(["9", "16000000", "2026-10-01"]);
+      expect(await page.textContent("#dlg [data-erp-note]")).toBe("ERP 제안 — 대금 완납 · ERP 받은 금액 21,000,000원 — 거래에 이미 5,000,000원 · 더할 금액 16,000,000원 · 2026-10-01 · 확인한 뒤 반영하세요");
       await page.click('[data-act="stage-save"]');
       await d15.locator(".status.wait").waitFor();
       // the deal ends at the ERP's 21,000,000 (5,000,000 + 16,000,000), not 26,000,000
-      expect(lastReq()).toMatchObject({ kind: "DEAL_STAGE", deal_id: "D-0015", stage: 10, amount: 16_000_000, paid_on: "2026-10-01" });
+      expect(lastReq()).toMatchObject({ kind: "DEAL_STAGE", deal_id: "D-0015", stage: 9, amount: 16_000_000, paid_on: "2026-10-01" });
       answer(lastReq());
       await d15.locator(".status.ok").waitFor({ timeout: 5000 });
       // the deal already holds the whole figure (add_krw null): nothing to add, the amount box stays empty (the VM's next
@@ -3162,7 +3213,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
         await page.click("#refresh");
         await expect.poll(facts, { timeout: 5000 }).toBe(text);
         await d15.locator('[data-act="hint-stage"]').click();
-        expect(await dialog(), text).toEqual(["10", "", "2026-10-01"]);
+        expect(await dialog(), text).toEqual(["9", "", "2026-10-01"]);
         await page.click('#dlg button[aria-label="닫기"]');
       }
       expect(problems).toEqual([]);
@@ -5628,15 +5679,15 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
   /** inq-0001's first words as the customer card and the [추적 끝] question name it. */
   const INQ1 = `문의 10-11 11:20 — ${XSS_TEXT.slice(0, 60)}…`;
 
-  it("kit 0.12.5 AAA 추적 in 문의·검색 at 390 px: a real inquiry's hits with a VIS get a tick and their car's chip from marks.json (every state); [AAA 추적 시작 (n대)] sends MARK_SET with exactly {kind, customer_id, inquiry_id, vis} - off with its reason when nothing is ticked, marks.json is off or for a 문의 시험 (no ticks there, none for an inquiry with no customer); the ticks outlive a refresh and go once the VM took them; [추적 끝] asks, then MARK_CLEAR; [추적 새로 고침] = MARK_LIST; a set unanswered for 10 minutes, a request's error", async () => {
+  it("kit 0.12.5 AAA 추적 — kit 0.12.6: in the chat's inquiry strip at 390 px: a real inquiry's hits with a VIS get a tick and their car's chip from marks.json (every state); [AAA 추적 시작 (n대)] sends MARK_SET with exactly {kind, customer_id, inquiry_id, vis} - off with its reason when nothing is ticked or marks.json is off; 문의·검색 is read only (no ticks, no bar - an 임의 검색 and an inquiry with no customer neither); the ticks outlive a refresh and go once the VM took them; [추적 끝] asks, then MARK_CLEAR; [추적 새로 고침] = MARK_LIST; a set unanswered for 10 minutes, a request's error", async () => {
     seed(gcs, markState());
     const { page, problems } = await open(390);
     try {
-      await page.click('nav button[data-tab="inquiries"]');
-      await page.click('li[data-inquiry="inq-0001"] .head');
-      const d = page.locator('li[data-inquiry="inq-0001"] .detail');
-      // a tick column first; a tick per hit with a VIS, the chip of its car in marks.json - none for a car not marked, nothing for a hit without a VIS
-      expect(await d.locator("table.hits th").allTextContents()).toEqual(["추적", ...HIT_HEAD]);
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-1"]');
+      const d = page.locator('[data-inq-strip="inq-0001"]');
+      // a tick column first ('선택' - for 제시, 추적 and 사진); a tick per hit with a VIS, the chip of its car in marks.json - none for a car not marked, nothing for a hit without a VIS
+      expect(await d.locator("table.hits th").allTextContents()).toEqual(["선택", ...HIT_HEAD]);
       expect(await markRows(d)).toEqual([
         ["KA123456", "active", "추적 중"],
         ["KB200001", "requested", "추적 요청 중"],
@@ -5761,17 +5812,16 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await noHorizontalScroll(page)).toBe(true);
       expect(await noXss(page)).toEqual({ xss: null, tags: 0 });
 
-      // a 문의 시험: no ticks, the bar off with its reason only
-      await page.click('li[data-inquiry="tst-0001"] .head');
-      const t = page.locator('li[data-inquiry="tst-0001"] .detail');
+      // 문의·검색 is read only (kit 0.12.6): the inquiry's hits with no tick and no bar; an 임의 검색 and an inquiry with no customer neither
+      await page.click('nav button[data-tab="inquiries"]');
+      await page.click('li[data-inquiry="inq-0001"] .head');
+      const ro = page.locator('li[data-inquiry="inq-0001"] .detail');
+      expect(await ro.locator("table.hits th").allTextContents()).toEqual(HIT_HEAD);
+      expect(await ro.locator("[data-mark-vis], [data-mark-bar]").count()).toBe(0);
+      await page.click('li[data-adhoc="tst-0001"] button');
+      const t = page.locator("#testOut [data-test-result]");
       expect(await t.locator("table.hits th").allTextContents()).toEqual(HIT_HEAD);
-      expect(await t.locator("[data-mark-vis], [data-mark-state]").count()).toBe(0);
-      const tb = t.locator('[data-mark-bar="test"]');
-      expect(await tb.locator("button").allTextContents()).toEqual(["AAA 추적 시작 (0대)"]);
-      expect(await tb.locator("button").isDisabled()).toBe(true);
-      expect(await tb.locator("button").getAttribute("title")).toBe(MARK_TEST);
-      expect(await tb.locator("[data-mark-why]").textContent()).toBe(MARK_TEST);
-      // an inquiry with no customer: nothing to mark
+      expect(await t.locator("[data-mark-vis], [data-mark-state], [data-mark-bar]").count()).toBe(0);
       await page.click('li[data-inquiry="inq-0003"] .head');
       const n = page.locator('li[data-inquiry="inq-0003"] .detail');
       expect(await n.locator("table.hits tbody tr").count()).toBe(10);
@@ -5789,9 +5839,9 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
     seed(gcs, st);
     const { page, problems } = await open(390);
     try {
-      await page.click('nav button[data-tab="inquiries"]');
-      await page.click('li[data-inquiry="inq-0001"] .head');
-      const d = page.locator('li[data-inquiry="inq-0001"] .detail');
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-1"]');
+      const d = page.locator('[data-inq-strip="inq-0001"]');
       expect(await d.locator("input[data-mark-vis]").count()).toBe(0);
       const rows = await markRows(d);
       expect(rows[0]).toEqual([null, "active", "추적 중"]);
@@ -5910,17 +5960,15 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
     seed(gcs, markState(m));
     const { page, problems } = await open(1440, (p) => p.clock.install({ time: FIXTURE_NOW }));
     try {
-      await page.click('nav button[data-tab="inquiries"]');
-      await page.click('li[data-inquiry="inq-0001"] .head');
-      const bar = page.locator('[data-mark-bar="inq-0001"]');
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-1"]');
+      const bar = page.locator('[data-inq-strip="inq-0001"] [data-mark-bar="inq-0001"]');
       await bar.waitFor();
       expect(await bar.locator("[data-mark-news]").count()).toBe(0);
       await page.clock.setFixedTime(new Date(FIXTURE_NOW.getTime() + 2 * 60_000));
       await page.clock.runFor(61_000);
       await expect.poll(() => bar.locator('[data-mark-news="late"]').count(), { timeout: 5000 }).toBe(1);
       expect(await bar.locator('[data-mark-news="late"]').textContent()).toBe(MARK_LATE);
-      await page.click('nav button[data-tab="chat"]');
-      await page.click('button.contact[data-customer="cus-1"]');
       expect(await page.locator('aside.info [data-track-inquiry="inq-0001"] [data-mark-news="late"]').textContent()).toBe(MARK_LATE);
       expect(problems).toEqual([]);
     } finally {
@@ -5938,11 +5986,14 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await d.locator("table.hits th").allTextContents()).toEqual(HIT_HEAD);
       expect(await d.locator("table.hits tbody tr").first().locator("td").count()).toBe(7);
       expect(await page.locator("[data-mark-vis], [data-mark-bar], [data-mark-state], [data-mark-news]").count()).toBe(0);
-      await page.click('li[data-inquiry="tst-0001"] .head');
-      expect(await page.locator('li[data-inquiry="tst-0001"] table.hits').count()).toBe(1);
+      await page.click('li[data-adhoc="tst-0001"] button');
+      expect(await page.locator("#testOut [data-test-result] table.hits").count()).toBe(1);
       expect(await page.locator("[data-mark-bar]").count()).toBe(0);
       await page.click('nav button[data-tab="chat"]');
       await page.click('button.contact[data-customer="cus-1"]');
+      // the chat's inquiry strip without marks.json: no tick column, no bar
+      expect(await page.locator('[data-inq-strip="inq-0001"] table.hits th').allTextContents()).toEqual(HIT_HEAD);
+      expect(await page.locator('[data-inq-strip="inq-0001"] [data-mark-bar]').count()).toBe(0);
       expect(await page.locator("aside.info h3", { hasText: "AAA 추적" }).count()).toBe(0);
       expect(await page.locator("[data-track-inquiry], [data-track], [data-track-count]").count()).toBe(0);
       await page.click('nav button[data-tab="summary"]');
@@ -5956,8 +6007,176 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(last[1]).toMatch(/^만든 시각 2026-10-11 11:59 · 올린 시각 \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/u);
       await page.click('nav button[data-tab="chat"]');
       expect(await page.locator("aside.info h3", { hasText: "AAA 추적" }).textContent()).toBe("AAA 추적2");
+      expect(await page.locator('[data-inq-strip="inq-0001"] [data-mark-bar="inq-0001"]').count()).toBe(1);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.12.6 대화 › 인쿼리 단계 at 390 px: the strip's steps (인쿼리 → 탐색 → 제시); [탐색] = INQUIRY_SEARCH {customer_id, inquiry_id}; [차량 제시 (n대)] off until a search is stored and a pick ticked, then PROPOSAL_DRAFT {customer_id, inquiry_id, vis} of the ticked picks only - they are let go once the VM took it; the offer on the strip and on 문의·검색's step pill; [사진 보기 (n대)] = SEARCH_THUMBS of the ticked cars (else the first 10 shown), the view job's photos read through getThumbs · getThumbPack", async () => {
+    const st = markState();
+    seed(gcs, st);
+    const ago = (m: number) => new Date(FIXTURE_NOW.getTime() - m * 60_000).toISOString();
+    const JOB_V = "0d".repeat(16);
+    const { page, problems } = await open(390);
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-1"]');
+      const d = page.locator('[data-inq-strip="inq-0001"]');
+      const search = d.locator('button[data-act="inq-search"]');
+      const propose = d.locator('button[data-act="inq-propose"]');
+      const photos = d.locator('button[data-act="inq-photos"]');
+      // 1 인쿼리: nothing stored yet - [탐색] the next step, 제시 off with why, 사진 of the first 10 shown (9 with a VIS)
+      expect(await d.getAttribute("data-step")).toBe("1");
+      expect(await d.locator('.steps [aria-current="step"]').textContent()).toBe("1 인쿼리");
+      expect(await d.locator("[data-inq-search]").textContent()).toBe("미리 보기 (저장 전) · 검색 10 · 추천 1 · 제외 0");
+      expect(await search.textContent()).toBe("탐색 (검색 저장)");
+      expect(await search.isDisabled()).toBe(false);
+      expect(await propose.textContent()).toBe("차량 제시 (0대)");
+      expect(await propose.isDisabled()).toBe(true);
+      expect(await propose.getAttribute("title")).toBe("먼저 [탐색]으로 검색을 저장하세요");
+      expect(await photos.textContent()).toBe("사진 보기 (9대)");
+      await search.click();
+      await expect.poll(() => kindReqs("INQUIRY_SEARCH").length, { timeout: 5000 }).toBe(1);
+      const r1 = kindReqs("INQUIRY_SEARCH")[0]!;
+      expect(reqKeys(r1)).toEqual(["customer_id", "inquiry_id", "kind"]);
+      expect(r1).toMatchObject({ kind: "INQUIRY_SEARCH", customer_id: "cus-1", inquiry_id: "inq-0001" });
+      doneWith(r1, "검색 10대 · 추천 1대 저장 — 거래 D-0012 는 탐색 이후 단계라 그대로");
+      await d.locator(".status.ok").waitFor({ timeout: 5000 });
+
+      // 2 탐색: the VM stored the search - a car not a pick ticked: 제시 still off (why), 사진 of the ticked car
+      const inq = st.inquiries.inquiries.find((e) => e.id === "inq-0001")!;
+      inq.search = { ...inq.search, stored: true };
+      inq.step = 2;
+      gcs.put("state/inquiries.json", st.inquiries);
+      await refreshed(page);
+      expect(await d.getAttribute("data-step")).toBe("2");
+      expect(await d.locator('.steps [aria-current="step"]').textContent()).toBe("2 탐색");
+      expect(await d.locator(".steps span.done").allTextContents()).toEqual(["1 인쿼리"]);
+      expect(await d.locator("[data-inq-search]").textContent()).toBe("탐색 저장 11:25 · 검색 10 · 추천 1 · 제외 0");
+      expect(await search.textContent()).toBe("다시 탐색");
+      await d.locator('[data-mark-vis="KC300002"]').check();
+      expect(await propose.textContent()).toBe("차량 제시 (0대)");
+      expect(await propose.isDisabled()).toBe(true);
+      expect(await propose.getAttribute("title")).toBe("제시할 추천 차를 고르세요 (CRM 판단이 추천인 차)");
+      expect(await photos.textContent()).toBe("사진 보기 (1대)");
+      await d.locator('[data-mark-vis="KA123456"]').check();
+      expect(await propose.textContent()).toBe("차량 제시 (1대)");
+      expect(await propose.isDisabled()).toBe(false);
+      await propose.click();
+      await expect.poll(() => kindReqs("PROPOSAL_DRAFT").length, { timeout: 5000 }).toBe(1);
+      const r2 = kindReqs("PROPOSAL_DRAFT")[0]!;
+      expect(reqKeys(r2)).toEqual(["customer_id", "inquiry_id", "kind", "vis"]);
+      expect(r2).toMatchObject({ kind: "PROPOSAL_DRAFT", customer_id: "cus-1", inquiry_id: "inq-0001", vis: ["KA123456"] });
+      doneWith(r2, "dsp-0100");
+      await d.locator(".status.ok").waitFor({ timeout: 5000 });
+      // the pick sent is let go; the other tick stays
+      expect(await d.locator('[data-mark-vis="KA123456"]').isChecked()).toBe(false);
+      expect(await d.locator('[data-mark-vis="KC300002"]').isChecked()).toBe(true);
+      expect(await propose.textContent()).toBe("차량 제시 (0대)");
+
+      // 3 제시: the offer on the strip, and on 문의·검색 (read only) - its step pill and the offer line
+      inq.step = 3;
+      inq.offers = [{ dispatch_id: "dsp-0100", status: "pending_approval", at: ago(5), decided_at: null, cars: 1, vis: ["KA123456"], send_state: null }];
+      gcs.put("state/inquiries.json", st.inquiries);
+      await refreshed(page);
+      expect(await d.getAttribute("data-step")).toBe("3");
+      expect(await d.locator(".steps span.done").allTextContents()).toEqual(["1 인쿼리", "2 탐색"]);
+      expect(await d.locator("[data-inq-offers]").textContent()).toBe("제시 1대 · 승인 대기 · 11:55");
+      expect(await noHorizontalScroll(page)).toBe(true);
+
+      // [사진 보기 (1대)]: SEARCH_THUMBS of the ticked car, the VM's view job, its photos as data:image/jpeg only
+      await photos.click();
+      const dlg = page.locator('dialog#dlg[data-kind="search-photos"]');
+      await dlg.waitFor();
+      expect(await dlg.locator("#dlgTitle").textContent()).toBe(`사진 보기 — ${XSS_NAME} …0101 · ${INQ1}`);
+      await expect.poll(() => kindReqs("SEARCH_THUMBS").length, { timeout: 5000 }).toBe(1);
+      const r3 = kindReqs("SEARCH_THUMBS")[0]!;
+      expect(reqKeys(r3)).toEqual(["inquiry_id", "kind", "vis"]);
+      expect(r3).toMatchObject({ kind: "SEARCH_THUMBS", inquiry_id: "inq-0001", vis: ["KC300002"] });
+      expect(await dlg.locator(".status.wait").textContent()).toBe("VM 이 썸네일 작업을 만드는 중… (5초마다 확인)");
+      const kc = jobVehicle("KC300002", [{ site: "kcar", idx: [1, 2, 3] }]);
+      gcs.put(`state/thumbs/${JOB_V}.json`, thumbJobFile(JOB_V, [kc], { customer_id: null, dispatch_id: null } as unknown as Partial<ThumbJobFile>));
+      putPacks(gcs, JOB_V, kc);
+      doneWith(r3, `state/thumbs/${JOB_V}.json`);
+      await expect.poll(() => dlg.locator('[data-photo-car="KC300002"] img').count(), { timeout: 10_000 }).toBe(3);
+      expect(await dlg.locator('[data-photo-car="KC300002"] .label').textContent()).toBe("VIS KC300002 · 3장");
+      expect(await dialogSafe(page)).toEqual({ xss: null, tags: 0, imgs: true });
+      expect(await dlg.textContent()).toContain("내부 확인용 — 경매장 사진은 고객에게 보내지 않습니다");
+      await dlg.locator(".dlg-foot button", { hasText: "닫기" }).click();
+
+      // 문의·검색: read only - the step pill and the offer, no [탐색] · [차량 제시] · ticks there
       await page.click('nav button[data-tab="inquiries"]');
-      expect(await page.locator('li[data-inquiry="tst-0001"] [data-mark-bar="test"]').count()).toBe(1);
+      const li = page.locator('li[data-inquiry="inq-0001"]');
+      expect(await li.locator("[data-inq-step]").textContent()).toBe("3 제시");
+      expect(await li.locator("[data-inq-offers]").textContent()).toBe("제시 1대 · 승인 대기 · 11:55");
+      await li.locator(".head").click();
+      expect(await li.locator('[data-act="inq-search"], [data-act="inq-propose"], [data-mark-vis]').count()).toBe(0);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.12.6 메시지 단계 · ERP 단계: each bubble's stage chip (Claude's reading with its sureness and reasons, staff's with Claude's when they differ, none yet) opens the stage picker - 0 해당 없음 and the 13 stages - and [저장] sends MESSAGE_STAGE {message_id, stage}; a message's stage above the open deal's is the assist's suggestion; the deal dialog lists what the ERP shows per stage (erp_facts), the deal's own marked", async () => {
+    const st = syntheticState();
+    const m1 = st.messages.messages.find((x) => x.message_id === "msg-001")!;
+    const d12 = st.customers.deals.find((x) => x.deal_id === "D-0012")!;
+    d12.erp_facts = [{ stage: 5, what: "P/I PI-2026-0012", date: "2026-10-01" }, { stage: 7, what: "입금 5,520 USD", date: "2026-10-08" }];
+    seed(gcs, st);
+    const { page, problems } = await open(1440);
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-1"]');
+      const chip = page.locator('[data-message="msg-001"] .stage-chip');
+      expect(await chip.textContent()).toBe("1 인쿼리");
+      expect(await chip.getAttribute("data-by")).toBe("claude");
+      expect(await chip.getAttribute("title")).toBe(`Claude 가 읽음 · 확신 82% · 근거: ${XSS_NAME} — 눌러서 고치기`);
+      // at the deal's stage 5 a message read as 1 suggests nothing
+      expect(await page.locator('.assist[data-suggest="msg-001"]').count()).toBe(0);
+      await chip.click();
+      const dlg = page.locator('dialog#dlg[data-kind="msg-stage"]');
+      await dlg.waitFor();
+      const opts = await dlg.locator("select option").evaluateAll((els) => els.map((e) => [(e as HTMLOptionElement).value, (e as HTMLOptionElement).selected]));
+      expect(opts.map((o) => o[0])).toEqual(["0", ...Array.from({ length: 13 }, (_, i) => String(i + 1))]);
+      expect(opts.filter((o) => o[1]).map((o) => o[0])).toEqual(["1"]);
+      expect(await dlg.locator("[data-msg-stage-now]").textContent()).toBe(`Claude 가 읽음 · 확신 82% · 근거: ${XSS_NAME} — 지금: 1 인쿼리`);
+      await dlg.locator("select").selectOption("9");
+      await dlg.locator('button[data-act="msg-stage-save"]').click();
+      await expect.poll(() => screenReqs().filter((r) => r.kind === "MESSAGE_STAGE").length, { timeout: 5000 }).toBe(1);
+      const r = screenReqs().find((x) => x.kind === "MESSAGE_STAGE")!;
+      expect(reqKeys(r)).toEqual(["kind", "message_id", "stage"]);
+      expect(r).toMatchObject({ kind: "MESSAGE_STAGE", message_id: "msg-001", stage: 9 });
+
+      // staff's stage, Claude's beside it; a message with none yet
+      await page.click('button.contact[data-customer="cus-3"]');
+      const c4 = page.locator('[data-message="msg-004"] .stage-chip');
+      expect(await c4.textContent()).toBe("6 송금");
+      expect(await c4.getAttribute("class")).toBe("stage-chip staff");
+      expect(await c4.getAttribute("title")).toBe("담당자가 정함 (Claude: 7 입금 확인) — 눌러서 고치기");
+      await page.click('button.contact[data-customer="cus-2"]');
+      const none = page.locator("[data-message] .stage-chip.none").first();
+      expect(await none.textContent()).toBe("단계 —");
+      expect(await none.getAttribute("title")).toBe("단계를 아직 읽지 않았습니다 — 눌러서 정하기");
+
+      // Claude read msg-001 as 6 송금 (above the deal's 5): the assist suggests the move, staff decides
+      m1.stage = { no: 6, by: "claude", claude_no: 6, conf: 0.82, why: [] };
+      gcs.put("state/messages.json", st.messages);
+      await refreshed(page);
+      await page.click('button.contact[data-customer="cus-1"]');
+      const assist = page.locator('.assist[data-suggest="msg-001"]');
+      expect(await assist.locator("p").textContent()).toBe("대화 단계 (Claude 82%) — D-0012 · 5 견적 전송 → 6 송금");
+      expect(await assist.locator('button[data-act="suggest-stage"]').textContent()).toBe("단계 반영");
+
+      // the deal dialog: what the ERP shows per stage, the deal's own (5) marked done
+      await page.click('[data-deal-strip="D-0012"]');
+      const facts = page.locator("dialog#dlg [data-erp-facts]");
+      expect(await facts.locator(".label").textContent()).toBe("ERP 가 보여 주는 단계 (제안만 — 담당자가 반영)");
+      expect(await facts.locator("li").evaluateAll((els) => els.map((e) => [e.getAttribute("data-fact"), e.className, e.textContent]))).toEqual([
+        ["5", "done", "5견적 전송 — P/I PI-2026-0012 · 2026-10-01 ✓"],
+        ["7", "", "7입금 확인 — 입금 5,520 USD · 2026-10-08"],
+      ]);
       expect(problems).toEqual([]);
     } finally {
       await page.close();
@@ -6273,7 +6492,7 @@ describe("the bridge's real export", () => {
       putAaaDay(aaaGcs, AAA_LIVE_DATE);
       const aaa = new AaaNormBackend({ bucket: aaaGcs.bucket, store: new GcsClient({ bucket: aaaGcs.bucket, apiBase: aaaGcs.base, tokens: { token: async () => aaaGcs.token, invalidate: () => {} } }) });
       const exporter = new InquiryExporter({ aaa, log: () => {} });
-      const test = await exporter.runTest("tst-real-001", "쏘렌토 디젤 2020년식 이상 예산 4000만원", null, BRIDGE_NOW, AgentConfig.parse({}));
+      const test = (await exporter.runTest("tst-real-001", "쏘렌토 디젤 2020년식 이상 예산 4000만원", null, BRIDGE_NOW, AgentConfig.parse({}))).inquiry;
       const real = (await buildCloudState(db, { now: () => BRIDGE_NOW, inquiries: exporter, tests: [test] })).inquiries;
       const none = (await buildCloudState(db, { now: () => BRIDGE_NOW })).inquiries;
       const fake = syntheticState().inquiries;
@@ -6534,11 +6753,14 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       // the place line carries the 출품 상태 at the search (§3 D19): the auction is tomorrow
       expect(cells[2]).toBe(`기아 쏘렌토 MQ4 시그니처 · 2021년식 · 45,000 km · 디젤 · 2,151cc · 자동 · 7인승K Car · 1004회 · 2001 · ${AAA_LIVE_DATE} · 예정 D-1`);
       expect(cells.slice(5)).toEqual(["추천 1", "39,880,000원내부 31,900,000원 (예측 낙찰가)"]);
-      // the typed text left the bucket once answered; the next refresh lists the test
+      // the typed text left the bucket once answered; the next refresh lists the search in the history (kit 0.12.6: 임의 검색 이력 -
+      // who ran it, the redacted text), not among the conversations' inquiries
       expect(gcs.names("requests/").filter((n) => !n.endsWith(".done.json"))).toEqual([]);
       await page.click("#refresh");
-      await page.waitForFunction(() => document.querySelectorAll("li.inq[data-inquiry]").length === 3, null, { timeout: 5000 });
-      expect(await page.locator("li.inq[data-inquiry]").first().textContent()).toContain("문의 시험");
+      await page.waitForFunction(() => document.querySelectorAll("#adhocItems li[data-adhoc]").length === 1, null, { timeout: 5000 });
+      expect(await page.locator("li.inq[data-inquiry]").count()).toBe(2);
+      const hist = await page.locator("#adhocItems li[data-adhoc]").first().textContent();
+      for (const s of [OWNER, "검색 2 · 추천 1", "[PHONE]"]) expect(hist, s).toContain(s);
       const main = await page.textContent("main");
       for (const s of [SEED_PHONE, SEED_PHONE.slice(1), "010-9999-1234", SEED_EMAIL]) expect(main, s).not.toContain(s);
       expect(await page.evaluate(() => (window as unknown as Record<string, unknown>).__xss ?? null)).toBeNull();
@@ -6575,7 +6797,7 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       expect(await bridge.runOnce()).toMatchObject({ requests: 1, ok: 1, deals: 1 });
       await page.click("#refresh"); // the pass wrote the answer before the state files: read them now
       await page.locator('[data-deal-strip="D-0001"]').waitFor({ timeout: 5000 });
-      expect(await page.textContent('[data-deal-strip="D-0001"]')).toContain("1/14 인쿼리");
+      expect(await page.textContent('[data-deal-strip="D-0001"]')).toContain("1/13 인쿼리");
       await page.waitForFunction((id: string) => !document.querySelector(`.assist[data-suggest="${id}"]`), inbound, { timeout: 5000 }); // the message was handled
       expect((await new MessageRepository(db).getMessage(inbound))!.state).toBe("done");
       expect(await new DealRepository(db).getDeal("D-0001")).toMatchObject({ customer_id: "C1", title: "쏘렌토 MQ4 2021", stage: 1, currency: "USD", offer_amount: 28000 });
@@ -6587,7 +6809,7 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       expect(await later(1).runOnce()).toMatchObject({ requests: 1, ok: 1, auto_moves: 1 });
       await page.click("#refresh");
       await page.click('nav button[data-tab="deals"]');
-      await page.locator('button.deal-tile[data-deal="D-0001"]', { hasText: "3/14" }).waitFor({ timeout: 5000 });
+      await page.locator('button.deal-tile[data-deal="D-0001"]', { hasText: "3/13" }).waitFor({ timeout: 5000 });
       expect(await page.textContent('button.deal-tile[data-deal="D-0001"]')).toContain("제시 · 재고 · 가격");
 
       // 7 입금 확인 with the money received, from the deal dialog
@@ -6600,7 +6822,7 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       await page.locator('button.deal-tile[data-deal="D-0001"] .status.wait').waitFor();
       expect(await later(2).runOnce()).toMatchObject({ requests: 1, ok: 1 });
       await page.click("#refresh");
-      await page.locator('button.deal-tile[data-deal="D-0001"]', { hasText: "7/14" }).waitFor({ timeout: 5000 });
+      await page.locator('button.deal-tile[data-deal="D-0001"]', { hasText: "7/13" }).waitFor({ timeout: 5000 });
       await page.click('button.deal-tile[data-deal="D-0001"]');
       expect(await page.locator("#dlg .money").textContent()).toBe("제시가USD 28,000PI—받은 금액USD 8,400남은 금액USD 19,600");
       await page.click('#dlg button[aria-label="닫기"]');

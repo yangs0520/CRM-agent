@@ -7,6 +7,9 @@
  * to thumbs/<job>/<VIS>/<k>.json; a photo's state, size and pack are recorded when its pack is written, so a fetcher that
  * stopped picks the job up again with the photos not yet in a pack.
  *
+ * Kit 0.12.6: a view job (purpose view - SEARCH_THUMBS from a search result) has no customer, no dispatch and nothing
+ * picked from it; its cars' lots come with it (view_lots: VIS -> lot key, from the search) instead of a photo info answer.
+ *
  * One job per id (32 lowercase hex, derived from the screen's request id): create is idempotent. The rows keep lot keys
  * and photo numbers - the screen's picks (STUDIO_PICKS) are turned into photos.extract from them - and nothing else of
  * the collector's: no photo address, object name, plate number or full VIN. Jobs go after 24 hours (prune).
@@ -37,8 +40,13 @@ export interface ThumbJobRow {
   job_id: string;
   /** The Apps Script request id (requests/<id>.json) that made it. */
   screen_request: string;
-  customer_id: string;
+  /** null for a view job (kit 0.12.6). */
+  customer_id: string | null;
   dispatch_id: string | null;
+  /** pick: [사진 페이지 요청]'s thumbnails (photos can be picked); view: a search result's (kit 0.12.6). */
+  purpose: "pick" | "view";
+  /** A view job's lot of each car (VIS -> lot key); null for a pick job. */
+  view_lots: Record<string, string> | null;
   vis: string[];
   /** The VIS sorted, joined by "," (a job of the same cars is reused for an hour). */
   vis_key: string;
@@ -79,23 +87,35 @@ export type ThumbPlanRow = Pick<ThumbPhotoRow, "vis" | "lot_no" | "idx" | "lot_k
 /** The VIS of a job as one key: sorted, joined by ",". */
 export const visKey = (vis: readonly string[]): string => [...vis].sort().join(",");
 
-const COLUMNS = "job_id, screen_request, customer_id, dispatch_id, vis, vis_key, requested_by, created_at, state, error, done_at, cars, photos, fetched, failed, bytes::float8 AS bytes";
+const COLUMNS = "job_id, screen_request, customer_id, dispatch_id, purpose, view_lots, vis, vis_key, requested_by, created_at, state, error, done_at, cars, photos, fetched, failed, bytes::float8 AS bytes";
 const PHOTO_COLUMNS = "job_id, vis, lot_no, idx, lot_key, seq, state, bytes, pack";
 
 type Ts = Date | string | null;
 type Raw = Omit<ThumbJobRow, "created_at" | "done_at" | "bytes"> & { created_at: Ts; done_at: Ts; bytes: number | string };
 const iso = (v: Ts): string | null => (v === null ? null : new Date(v).toISOString());
-const toRow = (r: Raw): ThumbJobRow => ({ ...r, vis: [...r.vis], cars: Array.isArray(r.cars) ? r.cars : [], created_at: iso(r.created_at)!, done_at: iso(r.done_at), bytes: Number(r.bytes) });
+const toRow = (r: Raw): ThumbJobRow => ({
+  ...r,
+  vis: [...r.vis],
+  cars: Array.isArray(r.cars) ? r.cars : [],
+  view_lots: r.view_lots && typeof r.view_lots === "object" && !Array.isArray(r.view_lots) ? r.view_lots : null,
+  created_at: iso(r.created_at)!,
+  done_at: iso(r.done_at),
+  bytes: Number(r.bytes),
+});
 
 export class ThumbJobRepository {
   constructor(readonly db: Db) {}
 
-  /** A new job (state queued); when the id exists already, that job as it is (`created` false). */
-  async create(p: { job_id: string; screen_request: string; customer_id: string; dispatch_id: string | null; vis: readonly string[]; requested_by: string; at: string }): Promise<{ row: ThumbJobRow; created: boolean }> {
+  /**
+   * A new job (state queued); when the id exists already, that job as it is (`created` false). A view job (kit 0.12.6):
+   * `view_lots` (VIS -> lot key) and no customer or dispatch.
+   */
+  async create(p: { job_id: string; screen_request: string; customer_id: string | null; dispatch_id: string | null; vis: readonly string[]; requested_by: string; at: string; view_lots?: Readonly<Record<string, string>> }): Promise<{ row: ThumbJobRow; created: boolean }> {
+    const view = p.view_lots ?? null;
     const { rows } = await this.db.query<Raw>(
-      `INSERT INTO crm_thumb_jobs (job_id, screen_request, customer_id, dispatch_id, vis, vis_key, requested_by, created_at)
-       VALUES ($1, $2, $3, $4, $5::text[], $6, $7, $8) ON CONFLICT (job_id) DO NOTHING RETURNING ${COLUMNS}`,
-      [p.job_id, p.screen_request, p.customer_id, p.dispatch_id, [...p.vis], visKey(p.vis), p.requested_by, p.at],
+      `INSERT INTO crm_thumb_jobs (job_id, screen_request, customer_id, dispatch_id, vis, vis_key, requested_by, created_at, purpose, view_lots)
+       VALUES ($1, $2, $3, $4, $5::text[], $6, $7, $8, $9, $10) ON CONFLICT (job_id) DO NOTHING RETURNING ${COLUMNS}`,
+      [p.job_id, p.screen_request, view ? null : p.customer_id, view ? null : p.dispatch_id, [...p.vis], visKey(p.vis), p.requested_by, p.at, view ? "view" : "pick", view ? JSON.stringify(view) : null],
     );
     return rows[0] ? { row: toRow(rows[0]), created: true } : { row: (await this.get(p.job_id))!, created: false };
   }
@@ -115,9 +135,18 @@ export class ThumbJobRepository {
    * change (kit 0.12.4 second review).
    */
   async findReusable(customerId: string, dispatchId: string | null, key: string, since: string): Promise<ThumbJobRow | null> {
+    return this.reusable("purpose = 'pick' AND customer_id = $1 AND dispatch_id IS NOT DISTINCT FROM $2", [customerId, dispatchId], key, since);
+  }
+
+  /** A view job of the same cars on the same lots (kit 0.12.6), reused as findReusable reuses a pick job. */
+  async findReusableView(viewLots: Readonly<Record<string, string>>, key: string, since: string): Promise<ThumbJobRow | null> {
+    return this.reusable("purpose = 'view' AND view_lots = $1::jsonb AND $2::text IS NULL", [JSON.stringify(viewLots), null], key, since);
+  }
+
+  private async reusable(who: string, params: readonly unknown[], key: string, since: string): Promise<ThumbJobRow | null> {
     const { rows } = await this.db.query<Raw>(
       `SELECT ${COLUMNS} FROM crm_thumb_jobs j
-        WHERE customer_id = $1 AND dispatch_id IS NOT DISTINCT FROM $2 AND vis_key = $3 AND created_at >= $4
+        WHERE ${who} AND vis_key = $3 AND created_at >= $4
           AND (state IN ('queued', 'fetch')
                OR (state = 'done'
                    AND NOT EXISTS (SELECT 1 FROM crm_thumb_photos p
@@ -126,19 +155,25 @@ export class ThumbJobRepository {
                                     WHERE jsonb_array_length(c->'lots') > 0
                                       AND NOT EXISTS (SELECT 1 FROM crm_thumb_photos p WHERE p.job_id = j.job_id AND p.vis = c->>'vis'))))
         ORDER BY created_at DESC, job_id LIMIT 1`,
-      [customerId, dispatchId, key, since],
+      [...params, key, since],
     );
     return rows[0] ? toRow(rows[0]) : null;
   }
 
-  /** Jobs made at or after `since`: of this customer and dispatch, and in all (the request limits). */
+  /** Pick jobs made at or after `since`: of this customer and dispatch, and in all (the request limits). */
   async counts(customerId: string, dispatchId: string | null, since: string): Promise<{ mine: number; all: number }> {
     const { rows } = await this.db.query<{ mine: number; everyone: number }>(
       `SELECT count(*) FILTER (WHERE customer_id = $1 AND dispatch_id IS NOT DISTINCT FROM $2)::int AS mine, count(*)::int AS everyone
-         FROM crm_thumb_jobs WHERE created_at >= $3`,
+         FROM crm_thumb_jobs WHERE created_at >= $3 AND purpose = 'pick'`,
       [customerId, dispatchId, since],
     );
     return { mine: rows[0]?.mine ?? 0, all: rows[0]?.everyone ?? 0 };
+  }
+
+  /** View jobs made at or after `since` (kit 0.12.6 - their own daily limit). */
+  async viewCount(since: string): Promise<number> {
+    const { rows } = await this.db.query<{ n: number }>("SELECT count(*)::int AS n FROM crm_thumb_jobs WHERE created_at >= $1 AND purpose = 'view'", [since]);
+    return rows[0]?.n ?? 0;
   }
 
   /** The job to work on: the oldest one queued or being fetched. */

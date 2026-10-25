@@ -462,6 +462,7 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     const SCREEN_0123 = ["   Apps Script 화면은 crm-0.12.3 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포"];
     const SCREEN_0124 = ["   Apps Script 화면은 crm-0.12.4 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포"];
     const SCREEN_0125 = ["   Apps Script 화면은 crm-0.12.5 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포"];
+    const SCREEN_0126 = ["   Apps Script 화면은 crm-0.12.6 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포"];
     const has = (steps: string[], out: string) => steps.every((l) => out.split("\n").some((x) => x.trimEnd() === `   ${l}`));
     const hasStep = (out: string) => has(TG_STEP, out);
     const s = setup();
@@ -545,9 +546,9 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
     expect(manual11.status).toBe(0);
     expect(hasStep(manual11.out) && has(NEW_STEPS, manual11.out) && has(WEB_STEP_011, manual11.out) && !has(STEPS_012, manual11.out)).toBe(true);
     expect(manual11.out.indexOf("7. 웹 게시 인계")).toBeGreaterThan(manual11.out.indexOf("6. (선택) Telegram 회사 계정"));
-    const manual12 = m.run(["-Kit", stubKit(m.pc, "0.12.5")]);
+    const manual12 = m.run(["-Kit", stubKit(m.pc, "0.12.6")]);
     expect(manual12.status).toBe(0);
-    expect(hasStep(manual12.out) && has(NEW_STEPS, manual12.out) && has(STEPS_012, manual12.out) && has(SCREEN_0125, manual12.out) && !has(SCREEN_0124, manual12.out) && !has(SCREEN_0123, manual12.out) && !has(SCREEN_0122, manual12.out) && !has(SCREEN_0120, manual12.out) && !has(WEB_STEP_011, manual12.out)).toBe(true);
+    expect(hasStep(manual12.out) && has(NEW_STEPS, manual12.out) && has(STEPS_012, manual12.out) && has(SCREEN_0126, manual12.out) && !has(SCREEN_0125, manual12.out) && !has(SCREEN_0124, manual12.out) && !has(SCREEN_0123, manual12.out) && !has(SCREEN_0122, manual12.out) && !has(SCREEN_0120, manual12.out) && !has(WEB_STEP_011, manual12.out)).toBe(true);
   }, 90_000);
 
   it("Cloud Shell-side failures that gcloud reports as exit 0 are failures here: a damaged upload, -Watch with nothing there", () => {
@@ -747,7 +748,7 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
   // many PowerShell runs (about 20 s alone, more when the suite runs in parallel)
   it("-Kit takes a 0.12.x, 0.11.x, 0.10.x, 0.9.x or 0.8.x kit name and refuses any other version and the withdrawn 0.11.0 · 0.12.0, before any gcloud call", () => {
     const s = setup();
-    for (const v of ["0.9.0", "0.10.0", "0.11.1", "0.12.1", "0.12.2", "0.12.3", "0.12.4", "0.12.5"]) {
+    for (const v of ["0.9.0", "0.10.0", "0.11.1", "0.12.1", "0.12.2", "0.12.3", "0.12.4", "0.12.5", "0.12.6"]) {
       const r = s.run(["-Kit", stubKit(s.pc, v), "-Yes"]);
       expect([v, r.status]).toEqual([v, 0]);
       expect(r.out).toContain(`== 설치 결과: 성공 (v${v})`);
@@ -757,6 +758,7 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
       if (v === "0.12.3") expect(r.out).toContain("   Apps Script 화면은 crm-0.12.3 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포");
       if (v === "0.12.4") expect(r.out).toContain("   Apps Script 화면은 crm-0.12.4 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포");
       if (v === "0.12.5") expect(r.out).toContain("   Apps Script 화면은 crm-0.12.5 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포");
+      if (v === "0.12.6") expect(r.out).toContain("   Apps Script 화면은 crm-0.12.6 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포");
       if (v.startsWith("0.12.")) expect(r.out.match(/Apps Script 화면은 crm-/gu)).toHaveLength(1);
     }
     for (const v of ["0.13.0", "1.0.0", "0.7.9"]) {
@@ -771,6 +773,6 @@ describe.skipIf(!PWSH)("windows/g9crm-install.ps1 under PowerShell with a fake g
       expect([v, bad.status]).toEqual([v, 1]);
       expect(bad.out).toContain(`키트 ${v} 은 쓰지 않습니다 — 사용자 VM 의 DB(웹 표가 0.8.0 전의 이름 007_web_posts · 008_web_drafts 로 적힘)에서 DB 마이그레이션이 멈춥니다. 키트 ${instead} 이상으로 하세요(cloud/README.md v0.12.1)`);
     }
-    expect(s.calls().filter((c) => c.startsWith("cloud-shell"))).toHaveLength(24); // the 0.9.0, 0.10.0, 0.11.1, 0.12.1, 0.12.2, 0.12.3, 0.12.4 and 0.12.5 runs only
+    expect(s.calls().filter((c) => c.startsWith("cloud-shell"))).toHaveLength(27); // the 0.9.0, 0.10.0, 0.11.1, 0.12.1, 0.12.2, 0.12.3, 0.12.4, 0.12.5 and 0.12.6 runs only
   }, 90_000);
 });

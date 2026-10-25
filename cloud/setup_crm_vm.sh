@@ -13,9 +13,11 @@
 #           (스위치 줄이 없는 web.env: 지난 설치가 0.11.x — PR #2 — 면 켜진 그대로 CRM_WEB_POSTS_HANDOFF=on, 그 밖 —
 #           웹 갈래 0.6.2~0.7.1 의 cred set web — 은 off 를 더함; crm web-posts 는 스위치가 on 이 아니면 돌지 않음)
 #         g9-crm-studio(웹 시안 — MQ /studio)는 MQ 접속 정보가 들어올 때(bootstrap 의 g9crm cred import-mq) 켜짐
+#         g9-crm-stage(키트 0.12.6 — 메시지 단계: Claude 가 새 대화 메시지의 거래 단계를 읽음, 제안만)는 회사 Claude 키가
+#           있을 때(sudo g9crm cred set anthropic) 켜짐 — 읽기 끔 · 하루 상한은 /etc/g9-crm/stage.env(sudo g9crm stages off · max)
 # 설정 파일 중 /etc/g9-crm/erp.env(ERP 마감 원장 Google Drive 폴더 — sudo g9crm erp drive) · tg-send.env(Telegram 발송 —
-#   sudo g9crm tg send on|off) · studio-pages.env(고객 사진 페이지 — sudo g9crm studio pages on|off, 없으면 꺼짐)는 다시
-#   실행해도 그대로 둠(crm.env 만 새로 씀)
+#   sudo g9crm tg send on|off) · studio-pages.env(고객 사진 페이지 — sudo g9crm studio pages on|off, 없으면 꺼짐) ·
+#   stage.env(메시지 단계 — sudo g9crm stages on|off|max, 없으면 켜짐 · 하루 1,500건)는 다시 실행해도 그대로 둠(crm.env 만 새로 씀)
 # 웹훅 공개(bootstrap 의 WEBHOOK_MODE — WhatsApp · Telegram 같은 주소): cloudrun = Cloud Run 전달 → caddy 내부 포트 8791 ·
 #   domain = caddy HTTPS 443. 경로는 /webhooks/whatsapp · /webhooks/telegram · /connect/<1회용> · /privacy 만(그 밖은 404).
 #   꺼짐이면 caddy 를 끔. 공개 주소가 바뀌면(domain ↔ cloudrun · 중계를 새로 만듦) Telegram 웹훅을 새 주소로 다시 등록 —
@@ -58,7 +60,7 @@ TG_RUN_AS="${TG_RUN_AS:-g9crm-tg}"
 # The lock g9crm holds while `cred set|clear tg-user` runs (it refuses a second run at once); install_units waits for
 # it this many seconds before turning g9-crm-tg-user on or off, then leaves the unit to that command
 TG_USER_LOCK_WAIT="${TG_USER_LOCK_WAIT:-120}"
-UNITS="g9-crm-admin g9-crm-sync g9-crm-wa-webhook g9-crm-wa-worker g9-crm-tg-webhook g9-crm-tg-worker g9-crm-tg-user g9-crm-web-posts g9-crm-studio"
+UNITS="g9-crm-admin g9-crm-sync g9-crm-wa-webhook g9-crm-wa-worker g9-crm-tg-webhook g9-crm-tg-worker g9-crm-tg-user g9-crm-web-posts g9-crm-studio g9-crm-stage"
 # A change of public address the Telegram webhook has not followed yet (root 0600): the address before the change, empty
 # when there was none. remember_public_url writes it, retarget_tg_webhook removes it once tg-setwebhook succeeded (g9crm
 # also does after its own `tg webhook` succeeded or `tg webhook off`).
@@ -483,7 +485,8 @@ install_units() {
   install -d -m 755 "$CRM_ROOT/cloud"
   cp "$KIT/cloud/VERSION" "$CRM_ROOT/cloud/VERSION"
   # every credential file stays root-only 0600, whatever wrote it (the Telegram account's session above all: systemd
-  # loads it as root). The non-secret erp.env / tg-send.env / studio-pages.env in $ETC_DIR are neither read nor changed here.
+  # loads it as root). The non-secret erp.env / tg-send.env / studio-pages.env / stage.env in $ETC_DIR are neither read nor
+  # changed here.
   local f
   for f in "$CREDS"/*.env; do
     [ -f "$f" ] || continue
@@ -551,6 +554,14 @@ install_units() {
     systemctl restart g9-crm-studio
   else
     systemctl disable --now g9-crm-studio >/dev/null 2>&1 || true
+  fi
+  # message stages (kit 0.12.6): on once the company Claude key is there (cred set anthropic also turns it on); reading
+  # paused or capped by stage.env, which the setup leaves as it is
+  if [ -s "$CREDS/anthropic.env" ]; then
+    systemctl enable g9-crm-stage >/dev/null 2>&1
+    systemctl restart g9-crm-stage
+  else
+    systemctl disable --now g9-crm-stage >/dev/null 2>&1 || true
   fi
   # last: it may wait up to TG_USER_LOCK_WAIT seconds for a running `g9crm cred set|clear tg-user`
   tg_user_unit

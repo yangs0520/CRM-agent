@@ -107,6 +107,11 @@ export interface ErpContract {
    * one) - three capitals; absent when the document has none (the mirror column stays empty).
    */
   currency?: string;
+  /**
+   * Kit 0.12.6: the ERP's 수출 말소일 (vehicle.deregDate - the 서류 stage's fact); absent when the vehicle has none (or one
+   * that cannot be read - counted in the warning).
+   */
+  dereg_date?: string;
   /** Days in stock up to the import day (KST) for a contract not shipped; null when shipped or without an in date. */
   stock_days: number | null;
   band: ErpAgeBand | null;
@@ -541,7 +546,7 @@ export function parseErpLedger(input: string | Uint8Array, opts: { now?: Date } 
   const contracts: ErpContract[] = [];
   const seenVid = new Set<string>();
   const n = { noId: 0, noCode: 0, dupVid: 0, noDate: 0, byAlias: 0, sharedAlias: 0, overPaid: 0, tooLarge: 0 };
-  const badDate = { out: 0, in: 0, paid: 0, voucher: 0 };
+  const badDate = { out: 0, in: 0, paid: 0, voucher: 0, dereg: 0 };
   for (const v of vehicles) {
     if ((v.status !== "계약완료" && v.status !== "판매완료") || !given(v.contractDate)) continue;
     const vid = keyText(v.id, 80);
@@ -578,6 +583,8 @@ export function parseErpLedger(input: string | Uint8Array, opts: { now?: Date } 
     const paidDate = ledgerDate(v.paidDate);
     if (!paidDate && given(v.paidDate)) badDate.paid += 1;
     if (badPaidDate.has(vid)) badDate.voucher += 1;
+    const deregDate = ledgerDate(v.deregDate);
+    if (!deregDate && given(v.deregDate)) badDate.dereg += 1;
     const shipped = v.outStatus === "출고완료" || given(v.outDate);
     n.tooLarge += [tooLarge(v.salesKrw, krwAmount), tooLarge(v.salesUsd, usdAmount), tooLarge(v.received, krwAmount)].filter(Boolean).length;
     // the ERP's 받은 금액 stays the figure; vouchers that add up to more say that one of the two is wrong
@@ -606,6 +613,7 @@ export function parseErpLedger(input: string | Uint8Array, opts: { now?: Date } 
     };
     const currency = contractCurrency(v.ctDoc) ?? (ref ? contractCurrency(ref.ctDoc) : null);
     if (currency) c.currency = currency;
+    if (deregDate) c.dereg_date = deregDate;
     if (!shipped) {
       c.stock_days = stockDays(c, day);
       c.band = c.stock_days === null ? null : ageBand(c.stock_days, bands);
@@ -636,12 +644,13 @@ export function parseErpLedger(input: string | Uint8Array, opts: { now?: Date } 
   // counts only, most important first (joinWarnings keeps it to 300 characters)
   const skipped = n.noId + n.noCode + n.dupVid;
   const skippedWhy = [n.noId ? `번호 없음 ${n.noId}` : "", n.noCode ? `바이어 코드 없음 ${n.noCode}` : "", n.dupVid ? `번호 중복 ${n.dupVid}` : ""].filter(Boolean).join(" · ");
-  const dates = badDate.out + badDate.in + badDate.paid + badDate.voucher;
+  const dates = badDate.out + badDate.in + badDate.paid + badDate.voucher + badDate.dereg;
   const datesWhy = [
     badDate.out ? `출고일 ${badDate.out}` : "",
     badDate.in ? `입고일 ${badDate.in}` : "",
     badDate.paid ? `완납일 ${badDate.paid}` : "",
     badDate.voucher ? `입금일 ${badDate.voucher}` : "",
+    badDate.dereg ? `말소일 ${badDate.dereg}` : "",
   ].filter(Boolean).join(" · ");
   const warning = joinWarnings([
     version ? `원장 형식 버전 ${version} — 버전 ${ERP_LEDGER_VERSION} 로 읽었습니다` : null,

@@ -10,6 +10,12 @@
  *             also whenever the MQ search fails (the note says why);
  *   none      no AUTO AUCTION ANALYSIS connection: the inquiry is parsed and the X2 request it would send is shown.
  *
+ * Kit 0.12.6 (owner 2026-10-25 - "대화 내역 > 인쿼리 단계 진행"): each inquiry carries its 인쿼리 step - 1 인쿼리 (stored),
+ * 2 탐색 (a search stored for it: the screen's INQUIRY_SEARCH, or the agent's), 3 제시 (an offer of lots for it: the
+ * screen's PROPOSAL_DRAFT, pending or decided) - and its offers; the screen's ad-hoc searches (INQUIRY_TEST - 임의 검색)
+ * are listed for 90 days (`adhoc`, storage/adhoc-searches.ts). The VIS -> lot key of a live dry run is kept in memory
+ * for the search's photos (SEARCH_THUMBS) and never exported.
+ *
  * Privacy: the inquiry text only redacted (redactForLabeling, the customer's own names masked - stored, WhatsApp profile
  * and Telegram names, messages/aliases.ts); the customer as name, channel and the last four digits of the number or of
  * the Telegram user id (never the username), as messages.json has them. Hits carry what the approval card shows (VIS,
@@ -26,6 +32,7 @@ import { customerAliases, maskNames } from "../messages/aliases.js";
 import { redactForLabeling } from "../messages/dataset.js";
 import { fmtFixed, fmtInt, fmtMoney } from "../money.js";
 import { RuleBasedInquiryParser } from "../parser/rules.js";
+import { ADHOC_DAYS, AdhocSearchRepository, MAX_ADHOC, type AdhocSearchRow } from "../storage/adhoc-searches.js";
 import type { Db } from "../storage/db.js";
 import { CrmRepository } from "../storage/repository.js";
 import { REASON_LABELS } from "../trial/console.js";
@@ -108,6 +115,8 @@ export interface CloudHit {
 export interface CloudSearch {
   at: string | null;
   backend: SearchBackend;
+  /** A search stored in the CRM (crm_searches - its picks can be offered and tracked); false for a dry run. */
+  stored: boolean;
   /** What the result is (시험 대역 T / AAA 연결 전 …). */
   note: string;
   aaa_date: string | null;
@@ -139,7 +148,26 @@ export interface CloudInquiry {
   text_redacted: string | null;
   input: CloudInquiryInput;
   search: CloudSearch;
+  /** Kit 0.12.6: 1 인쿼리 · 2 탐색 (a stored search) · 3 제시 (an offer of lots for it); a test is 1. */
+  step: 1 | 2 | 3;
+  /** Kit 0.12.6: the offers of lots for this inquiry, newest first (the cars by VIS). */
+  offers: CloudInquiryOffer[];
 }
+
+/** One offer of an inquiry (kit 0.12.6): its dispatch, approval state and cars. */
+export interface CloudInquiryOffer {
+  dispatch_id: string;
+  status: string;
+  at: string | null;
+  decided_at: string | null;
+  cars: number;
+  vis: string[];
+  /** An approved Telegram message: queued · sending · sent · failed; null otherwise. */
+  send_state: string | null;
+}
+
+/** One ad-hoc search of the history (kit 0.12.6, 임의 검색 - its result: getTest(search_id) while the file is kept). */
+export type CloudAdhocSearch = AdhocSearchRow;
 
 /** The live MQ search as inquiries.json shows it (only when CRM_AMQP_URL is set). */
 export interface CloudMqBackend {
@@ -170,6 +198,9 @@ export interface CloudInquiries {
   /** kind: the first backend a search tries; bucket · dates · latest · error describe the norm/ backend. */
   backend: { kind: "mq" | "aaa-norm" | "none"; bucket: string | null; dates: string[]; latest: string | null; error: string | null; mq?: CloudMqBackend };
   inquiries: CloudInquiry[];
+  /** Kit 0.12.6: the ad-hoc searches of the last 90 days (at most 200), newest first. */
+  adhoc_days: number;
+  adhoc: CloudAdhocSearch[];
 }
 
 /** state/tests/<request id>.json */
@@ -263,6 +294,7 @@ const outcomeOf = (r: Pick<TargetingResult, "queued_for_sales" | "lots" | "relax
 const emptySearch = (backend: SearchBackend, note: string): CloudSearch => ({
   at: null,
   backend,
+  stored: false,
   note,
   aaa_date: null,
   release: null,
@@ -480,6 +512,7 @@ export function storedSearch(s: Record<string, unknown>, lots: ReadonlyMap<strin
   const filters = record(request?.filters);
   return {
     ...emptySearch("mq", NOTE_MQ),
+    stored: true,
     at: typeof s.created_at === "string" ? s.created_at : null,
     release: typeof s.release_id === "string" ? s.release_id : null,
     codebook: typeof record(request?.codebook)?.version === "string" ? String(record(request?.codebook)!.version) : null,
@@ -516,7 +549,7 @@ const kstHourStart = (now: Date): string => new Date(now.getTime() + 9 * 3_600_0
  */
 export class InquiryExporter {
   private readonly parser = new RuleBasedInquiryParser();
-  private readonly runs = new Map<string, { key: string; search: CloudSearch; input: CloudInquiryInput }>();
+  private readonly runs = new Map<string, { key: string; search: CloudSearch; input: CloudInquiryInput; lots?: ReadonlyArray<{ vis: string; lot_key: string }> }>();
   private readonly log: (line: string) => void;
 
   constructor(private readonly opts: InquiryExportOptions = {}) {
@@ -536,31 +569,43 @@ export class InquiryExporter {
     return this.opts.mq?.opts.rounds ?? null;
   }
 
+  /**
+   * VIS -> lot key of the hits of an inquiry's live dry run held in memory (kit 0.12.6 - SEARCH_THUMBS of a search not
+   * stored); empty when none is held.
+   */
+  liveLots(inquiryId: string): Map<string, string> {
+    return new Map((this.runs.get(inquiryId)?.lots ?? []).map((l) => [l.vis, l.lot_key]));
+  }
+
   /** A live MQ search, or why there is none (MQ off: null; skipped or failed: the reason). */
-  private async tryMq(q: Inquiry, customer: Customer, at: string, cfg: AgentConfig, maxHits: number): Promise<{ search: CloudSearch; input: CloudInquiryInput } | { failed: string } | null> {
+  private async tryMq(q: Inquiry, customer: Customer, at: string, cfg: AgentConfig, maxHits: number): Promise<{ search: CloudSearch; input: CloudInquiryInput; lots: Array<{ vis: string; lot_key: string }> } | { failed: string } | null> {
     const mq = this.mq;
     if (!mq) return null;
     const skip = mq.unavailable();
     if (skip) return { failed: skip };
     try {
       const m = await mq.run(q, customer, at, cfg);
-      return { search: mqSearch(m, at, cfg, maxHits, mq.opts.tLabel, !!mq.opts.lots, mq.opts.rounds ?? null), input: inquiryInput(q, m.run.result) };
+      return { search: mqSearch(m, at, cfg, maxHits, mq.opts.tLabel, !!mq.opts.lots, mq.opts.rounds ?? null), input: inquiryInput(q, m.run.result), lots: hitLots(m.run, maxHits) };
     } catch (err) {
       this.log(`cloud-sync mq search error=${err instanceof Error && "code" in err ? String((err as { code: unknown }).code) : (err as Error).name || "Error"}`);
       return { failed: (err as Error).message || "MQ 검색 실패" };
     }
   }
 
-  /** One INQUIRY_TEST: parse the text, search (aaa-norm on `date` or the newest day; none without a backend). */
-  async runTest(id: string, text: string, date: string | null, now: Date, cfg: AgentConfig): Promise<CloudInquiry> {
+  /**
+   * One INQUIRY_TEST: parse the text, search (aaa-norm on `date` or the newest day; none without a backend). With the
+   * VIS -> lot key of the hits shown (kit 0.12.6 - the search's photos; kept in the database only).
+   */
+  async runTest(id: string, text: string, date: string | null, now: Date, cfg: AgentConfig): Promise<{ inquiry: CloudInquiry; lots: Array<{ vis: string; lot_key: string }> }> {
     const at = now.toISOString();
     const q = this.parser.parse(text, TEST_CUSTOMER, { now: at, currency: "KRW" });
     const customer = CustomerSchema.parse({ customer_id: TEST_CUSTOMER, name: TEST_CUSTOMER, language: "ko", channel: "whatsapp" });
     let search: CloudSearch;
     let input: CloudInquiryInput;
+    let lots: Array<{ vis: string; lot_key: string }> = [];
     // a chosen date is a norm/ day: only the norm/ backend has dates
     const live = date ? null : await this.tryMq(q, customer, at, cfg, MAX_TEST_HITS);
-    if (live && "search" in live) ({ search, input } = live);
+    if (live && "search" in live) ({ search, input, lots } = live);
     else if (this.aaa) {
       const w = await this.aaa.open(date, { fresh: true });
       // a chosen day is looked at as it was; the newest day is judged now (출품 창, §3 D19)
@@ -568,13 +613,14 @@ export class InquiryExporter {
       const run = await runAaaSearch(w.world, q, customer, at, cfg, date ? undefined : { rounds: rounds ? (k) => rounds.lookup(k) : null });
       search = aaaSearch(w, run, at, cfg, MAX_TEST_HITS, !date, rounds);
       input = inquiryInput(q, run.result);
+      lots = hitLots(run, MAX_TEST_HITS);
     } else {
       if (date) throw new AaaDataError("AAA 데이터 버킷이 설정되지 않아 날짜를 고를 수 없습니다 — 날짜를 비우고 검색하세요");
       search = { ...noneSearch(q, customer, at, cfg, live ? live.failed : null), at };
       input = inquiryInput(q);
     }
     if (live && "failed" in live) search = { ...search, note: fallbackNote(live.failed, search.note) };
-    return { id, at, source: "test", customer: null, text_redacted: redactForLabeling(text), input, search };
+    return { inquiry: { id, at, source: "test", customer: null, text_redacted: redactForLabeling(text), input, search, step: 1, offers: [] }, lots };
   }
 
   /** The MQ backend line of inquiries.json. */
@@ -621,8 +667,33 @@ export class InquiryExporter {
       );
       for (const x of s.rows) stored.set(x.inquiry_id, x.data);
     }
+    // the offers of lots for these inquiries (kit 0.12.6 - 제시): not drafts, with lots
+    const { rows: offerRows } = ids.length
+      ? await db.query<{ dispatch_id: string; inquiry_id: string; status: string; created_at: Date | string; decided_at: Date | string | null; send_state: string | null; lot_keys: unknown }>(
+          `SELECT dispatch_id, inquiry_id, status, created_at, decided_at, send_state, data->'lot_keys' AS lot_keys FROM crm_dispatches
+            WHERE inquiry_id = ANY($1::text[]) AND coalesce(data->>'kind', 'offer') <> 'draft'
+              AND jsonb_typeof(data->'lot_keys') = 'array' AND jsonb_array_length(data->'lot_keys') > 0
+            ORDER BY created_at DESC, dispatch_id DESC`,
+          [ids],
+        )
+      : { rows: [] };
+    const offerKeys = offerRows.flatMap((r) => (Array.isArray(r.lot_keys) ? r.lot_keys.filter((k): k is string => typeof k === "string") : []));
     const lotKeys = [...stored.values()].flatMap((s) => [...(Array.isArray(s.lots) ? s.lots : []), ...(Array.isArray(s.excluded) ? s.excluded : [])].map((l) => record(l)?.lot_key).filter((k): k is string => typeof k === "string"));
-    const lots = new Map((lotKeys.length ? await crm.getLots([...new Set(lotKeys)]) : []).map((v) => [v.vehicle_id, v]));
+    const lots = new Map((lotKeys.length || offerKeys.length ? await crm.getLots([...new Set([...lotKeys, ...offerKeys])]) : []).map((v) => [v.vehicle_id, v]));
+    const offersOf = new Map<string, CloudInquiryOffer[]>();
+    for (const r of offerRows) {
+      const keys = Array.isArray(r.lot_keys) ? r.lot_keys.filter((k): k is string => typeof k === "string") : [];
+      const offer: CloudInquiryOffer = {
+        dispatch_id: r.dispatch_id,
+        status: r.status,
+        at: new Date(r.created_at).toISOString(),
+        decided_at: r.decided_at ? new Date(r.decided_at).toISOString() : null,
+        cars: keys.length,
+        vis: keys.map((k) => lots.get(k)?.vis).filter((v): v is string => typeof v === "string" && VIS_RE.test(v)),
+        send_state: r.send_state,
+      };
+      offersOf.set(r.inquiry_id, [...(offersOf.get(r.inquiry_id) ?? []), offer]);
+    }
 
     // the newest AAA day, only when an inquiry needs it
     let world: AaaWorld | null = null;
@@ -685,7 +756,7 @@ export class InquiryExporter {
             const run = await runAaaSearch(world.world, q, customer, at, cfg, { rounds: rounds ? (k) => rounds.lookup(k) : null });
             search = aaaSearch(world, run, at, cfg, MAX_LIST_HITS, true, rounds);
             input = inquiryInput(q, run.result);
-            this.runs.set(q.inquiry_id, { key, search, input });
+            this.runs.set(q.inquiry_id, { key, search, input, lots: hitLots(run, MAX_LIST_HITS) });
           } catch (err) {
             this.log(`cloud-sync aaa-norm inquiry error=${(err as Error).name || "Error"}`);
             search = { ...emptySearch("aaa-norm", aaaNote(world)), error: "시험 대역 검색을 하지 못했습니다 — VM 로그를 확인하세요" };
@@ -698,6 +769,7 @@ export class InquiryExporter {
         input = inquiryInput(q);
       }
       if (mqFailed && !found) search = { ...search, note: fallbackNote(mqFailed, search.note) };
+      const offers = offersOf.get(q.inquiry_id) ?? [];
       inquiries.push({
         id: q.inquiry_id,
         at: new Date(q.created_at).toISOString(),
@@ -706,10 +778,13 @@ export class InquiryExporter {
         text_redacted: q.text ? redactForLabeling(q.text, names.get(customer.customer_id) ?? customerNames(customer.name)) : null,
         input,
         search,
+        step: offers.length ? 3 : s ? 2 : 1,
+        offers,
       });
     }
     for (const id of [...this.runs.keys()]) if (!keep.has(id)) this.runs.delete(id);
     const all = [...inquiries, ...tests].sort((a, b) => b.at.localeCompare(a.at) || a.id.localeCompare(b.id));
+    const adhoc = await new AdhocSearchRepository(db).list(new Date(now.getTime() - ADHOC_DAYS * 86_400_000).toISOString(), MAX_ADHOC);
     return {
       schema_version: 1,
       generated_at: at,
@@ -723,8 +798,17 @@ export class InquiryExporter {
         ...(this.mq ? { mq: this.mqState() } : {}),
       },
       inquiries: all,
+      adhoc_days: ADHOC_DAYS,
+      adhoc,
     };
   }
+}
+
+/** VIS -> lot key of a dry run's hits shown (at most `maxHits`), each VIS once - for the search's photos. */
+export function hitLots(run: Pick<AaaRun, "hits">, maxHits: number): Array<{ vis: string; lot_key: string }> {
+  const out = new Map<string, string>();
+  for (const h of run.hits.slice(0, maxHits)) if (h.vis && VIS_RE.test(h.vis) && !out.has(h.vis)) out.set(h.vis, h.lot_key);
+  return [...out].map(([vis, lot_key]) => ({ vis, lot_key }));
 }
 
 /** Real inquiries since midnight KST (the summary count). */

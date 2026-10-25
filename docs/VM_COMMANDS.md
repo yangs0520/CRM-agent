@@ -1,4 +1,4 @@
-# VM 별 명령어 집합 (CRM 키트 v0.12.5 · 경매 분석 키트 v7.12.21 기준)
+# VM 별 명령어 집합 (CRM 키트 v0.12.6 · 경매 분석 키트 v7.12.21 기준)
 
 내부 매입 검토용 — 외부 공유 금지. 프로젝트 `g9auto`, 영역 `asia-northeast3-a`(서울).
 
@@ -32,7 +32,7 @@ gcloud compute ssh g9-collector --zone asia-northeast3-a                        
 ### 0.2 CRM 키트 설치 · 업데이트 (g9-crm + g9-mq 함께)
 
 ```bash
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.5.tgz && \
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.6.tgz && \
   WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
 ```
 
@@ -47,10 +47,11 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.5.tgz && \
 | `CRM_MACHINE` · `MQ_MACHINE` · `BUCKET` · `PROJECT` | 기종 · 버킷 · 프로젝트 바꾸기(새로 만들 때만) | 기본값 |
 
 - PC 의 PowerShell 에서 같은 설치: `cd $HOME\Downloads`(키트와 스크립트를 둔 폴더) → `powershell -NoProfile -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -ExpectedSha256 <앞 8자>` (키트와 따로 받는 파일 — 0.8.0 이상 0.13.0 미만 키트 중 가장 높은 판(0.12.x, 없으면 0.11.x · 0.10.x · 0.9.x · 0.8.x)을 고름 — 사용자 VM 에서 멈추는 0.11.0 · 0.12.0 은 고르지도 `-Kit` 로 받지도 않음, Cloud Shell 에 올리고 위 명령을 백그라운드로 실행, `-Watch` 이어 보기(30분 안에) · `-Manual` 붙여넣기용 한 줄, 끝의 '다음' 안내에 Telegram 4번은 0.9 키트부터 · ERP 5번 · 회사 계정 6번은 0.10 부터 · 0.11 은 7번(웹 게시 인계 · 웹 시안) · 0.12 부터 정형 문구 7번 · 웹 함수(STUDIO 승인) 8번 · Apps Script `crm-0.12.5`(0.12.4 키트는 `crm-0.12.4`, 0.12.3 키트는 `crm-0.12.3`, 0.12.2 키트는 `crm-0.12.2`, 0.12.0 · 0.12.1 키트는 `crm-0.12.0`), cloud/README 3장). PowerShell 에서 gcloud 는 `gcloud.cmd` 로.
-- 끝 줄 `== 완료 — v0.12.5 crm-ok mq-ok` 이면 성공(0.10.0 부터: 그 위에 `ERP 원장 폴더 공유 대상(뷰어): g9-crm-drive@<프로젝트>.iam.gserviceaccount.com` — ERP 마감 원장 폴더를 이 주소에 '뷰어'로 공유 · 0.12.0: `STUDIO 사진 페이지(웹 시안 — MQ /studio): …` · `정형 문구(키트 0.12.0): v1 초안(ko · en)이 승인 대기로 들어갑니다 — …` · web.env 가 없으면 `웹 함수 연결(선택 — …): … sudo g9crm cred set web` 줄)(웹훅을 켜 두었으면 `Telegram 웹훅: <중계 주소>/webhooks/telegram (같은 중계 — 재배포 없음)` 과 Telegram 순서 ①~⑤). 다시 실행해도 있는 것(VM · DB · 비밀번호 · 인증서 · 정형 문구)은 그대로입니다.
+- 끝 줄 `== 완료 — v0.12.6 crm-ok mq-ok` 이면 성공(0.10.0 부터: 그 위에 `ERP 원장 폴더 공유 대상(뷰어): g9-crm-drive@<프로젝트>.iam.gserviceaccount.com` — ERP 마감 원장 폴더를 이 주소에 '뷰어'로 공유 · 0.12.0: `STUDIO 사진 페이지(웹 시안 — MQ /studio): …` · `정형 문구(키트 0.12.0): v1 초안(ko · en)이 승인 대기로 들어갑니다 — …` · web.env 가 없으면 `웹 함수 연결(선택 — …): … sudo g9crm cred set web` 줄)(웹훅을 켜 두었으면 `Telegram 웹훅: <중계 주소>/webhooks/telegram (같은 중계 — 재배포 없음)` 과 Telegram 순서 ①~⑤). 다시 실행해도 있는 것(VM · DB · 비밀번호 · 인증서 · 정형 문구)은 그대로입니다.
 - 공개 주소가 바뀌면(`WEBHOOK_MODE` · `WEBHOOK_HOST` 를 바꿈 · 중계를 다시 만듦) Telegram 을 켜 둔 CRM VM 에서 설치가 Telegram 웹훅을 새 주소로 다시 등록합니다. 못 하면 `!! Telegram 웹훅을 새 주소로 다시 등록하지 못했습니다 — sudo g9crm tg webhook (전 주소가 남아 있으면 --force)` — 성공할 때까지 다음 실행마다 다시 시도(cloud/README 3장 '다시 실행'). Telegram 을 켜 둔 채 `WEBHOOK_MODE=off` 면 `tg webhook off` 를 할 때까지 `!! 웹훅 경로가 꺼졌습니다 — …`.
 - 0.8.x → 0.9.0: Apps Script 가 `crm-0.9.0` 으로 바뀌어 `Code.gs` · `Index.html` 을 다시 붙여넣습니다(아래 5). Cloud Run 중계는 다시 배포하지 않습니다.
 - 0.9.x → 0.10.0: bootstrap 이 API 2개(Drive · IAM Credentials) · 권한 없는 서비스 계정 `g9-crm-drive` · CRM VM 계정에 그 계정 하나의 '서비스 계정 토큰 생성자'를 더함(프로젝트 전체 권한 아님). Apps Script 는 `crm-0.10.0` — 두 파일을 다시 붙여넣습니다.
+- 0.12.5 → 0.12.6: DB 에 `019_stages13` · `020_message_stages`(`applied: 019_stages13, 020_message_stages`) — **거래 단계가 14 → 13**(인쿼리 1~3 · 계약 4~9 · 물류 10~13: 옛 10 완납 확인 · 11 계약 완료 → 9 대금 완납, 옛 12~14 → 11~13, 10 입고 새로 — 번호가 바뀐 거래마다 기록에 '단계 표 14 → 13: …' 한 줄, ERP 피드 `erp-feed/0.2`), 메시지 단계 · 임의 검색 이력 · 보기용 썸네일 작업 표. **새 서비스 `g9-crm-stage`** — 회사 Claude 키(`cred set anthropic`)가 있으면 설치가 켬(없으면 꺼 둠 — 키를 넣으면 `cred set anthropic` 이 다시 시작): 새 대화 메시지마다 거래 단계를 읽어 화면에 **제안**(거래는 움직이지 않음), 하루 1,500건 상한(`stages max`). 지난 메시지는 `sudo g9crm stages backfill`(건수 · 어림 비용을 보고 yes). MQ VM · 새 비밀 없음. Apps Script 가 `crm-0.12.6`(13단계 · 메시지 단계 칩 · 대화의 인쿼리 단계 줄 [탐색] · [차량 제시] · [사진 보기] · 문의·검색은 확인용 · 임의 검색 이력)으로 바뀌어 두 파일을 다시 붙여넣습니다(아래 5).
 - 0.12.4 → 0.12.5: DB 에 `018_marks`(`applied: 018_marks` — 수집기 마킹 요청 · 마킹 · 추적 소식). **MQ VM 도 바뀜** — `/studio` 에 `mark.set` · `mark.clear` · `mark.list`(→ `aaa.studio`) · `mark.result` · `mark.state` · `track.event`(→ `crm.studio`) 바인딩과 topic 쓰기 권한(이 실행이 더함 — 옛 판이면 화면 AAA 추적에 'MQ VM 설정이 옛 판입니다 — Cloud Shell 에서 0.12.5 키트로 bootstrap.sh 를 다시 실행하세요'). 새 서비스 · 새 비밀 없음 — 화면의 추적 요청은 `g9-crm-sync` 가 바로 보내고, `g9-crm-studio` 가 30초마다 승인된 차량 제시를 자동 마킹 · 거래가 끝난 고객의 추적 끝 · 못 보낸 요청(1분 뒤)과 답 없는 요청(30분 뒤, 그 뒤 6시간마다 2일까지)을 다시 보내고 답 · 추적 소식을 받음, 상태 파일 `state/marks.json`. Apps Script 가 `crm-0.12.5`(문의·검색의 AAA 추적 요청 · 대화 탭 고객 정보의 AAA 추적 · 이전 회차 사진 고르기)로 바뀌어 두 파일을 다시 붙여넣습니다(아래 5). 수집기 VM 은 수집기 키트 **v7.12.21** 이 먼저(`sudo g9 status` — 옛 수집기는 `mark.*` 에 답하지 않아 화면에 '수집기 답이 없습니다').
 - 0.12.3 · 0.12.2 · 0.12.1 → 0.12.4: DB 에 `016_photo_thumbs` · `017_customer_pages`(`applied: 016_photo_thumbs, 017_customer_pages` — 썸네일 작업 · 고른 사진 저장 · 고객 페이지 칸; 0.12.2 이하면 `015_photo_info` 도). **`AAA_VM=g9-collector` 를 꼭 붙임** — 썸네일이 X5 로 옴(`sudo g9crm x5-check`). MQ VM 은 바뀌지 않음(0.12.3 을 거쳤으면). `g9-crm-studio` 가 `web.env` · `studio-pages.env` 를 더 읽음(고객 페이지 삭제). Apps Script 가 `crm-0.12.4`(썸네일 보기 · 고르기 · 고객 페이지 칸)로 바뀌어 두 파일을 다시 붙여넣습니다(아래 5). 수집기 VM 은 수집기 키트 v7.12.18 이 먼저(`sudo g9 status` · `sudo g9 encode x5 status`).
 - 0.12.2 · 0.12.1 → 0.12.3: DB 에 `015_photo_info`(`applied: 015_photo_info` — 사진 정보 확인의 요청 · 답, 24시간 뒤 지움) · MQ VM 의 `/studio` 에 `photos.*` 바인딩 4개와 topic 쓰기 권한(이 실행이 더함 — 옛 판이면 화면 [사진 페이지 요청]에 'MQ VM 설정이 옛 판입니다') — Apps Script 가 `crm-0.12.3`([사진 페이지 요청]의 사진 정보 확인)으로 바뀌어 `Code.gs` · `Index.html` 을 다시 붙여넣습니다(아래 5).
@@ -100,10 +101,10 @@ gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 87
 | 명령 | 하는 일 |
 | --- | --- |
 | `status` | 서비스 · 버킷 · 승인자 · **AAA 검색**(MQ 연결 · release · 마지막 답 / norm/) · **경매 회차**(AAA 의 경매 개시 · 종료 알림, 키트 0.6.0) · **X5** · **`[웹 게시 인계]`**(켜짐 — 함수 주소 · 승인 방식 / 꺼짐 — `web-posts on` 전이면 그 명령, web.env 가 없으면 `cred set web` 부터, 키트 0.12.0) · **`[STUDIO]`**(웹 시안: MQ `/studio` 상태 · 받음 · 형식 오류 · 처리 오류 · 보냄 / 요청 중 · 승인 대기 · 실패 · 배포됨 · 승인 안 됨 · 대체됨 · 최근 오류 — `g9-crm-studio` 의 상태 파일, 10분 넘게 오래되면 그렇다고 · web.env 가 없으면 `승인 꺼짐` · 첫 줄 끝에 `· 고객 사진 페이지 켜짐/꺼짐`(`studio pages`, 꺼져 있으면 그 이유 한 줄), 키트 0.12.0) · `[발송]`(`WA_SEND_ENABLED` · `TG_SEND_ENABLED`) · **WhatsApp 웹훅 · 연결** · **Telegram 웹훅 · 연결**(`[Telegram 웹훅]` · `[Telegram 연결]`, 키트 0.9.0) · **`[Telegram 계정(MTProto)]`**(연결 · 계정 · 연락처 맞춤 · 발송 켜짐/꺼짐 · 오늘 보냄 · 보낼 차례 · 오류) · **ERP 접속 포인트**(키트 0.8.0) · **`[ERP 원장]`**(마지막 불러오기 — 파일 · 마감 날짜 · 바이어 · 계약 건수 · 오류, 키트 0.10.0 · **판매자 계좌 `…1234`**(끝 4자리만, 바뀐 뒤 7일은 `· 바뀜 <시각>`, 키트 0.12.0) — 최대 4줄) · **`[정형 문구]`**(`사용 중 N종 · 승인 대기 M종`(사용 중지한 유형이 있으면 `· 사용 중지 K종`) — 승인 대기가 있으면 읽기 · 승인 명령, 사용 중지가 있으면 다시 쓰는 명령, 키트 0.12.0) · 자격 증명 · 마지막 동기화 |
-| `log [admin\|sync\|wa-webhook\|wa-worker\|tg-webhook\|tg-worker\|tg-user\|web-posts\|studio\|caddy]` | 로그 실시간 보기 (Ctrl+C 로 끝, 이름 없으면 CRM 전부) |
+| `log [admin\|sync\|wa-webhook\|wa-worker\|tg-webhook\|tg-worker\|tg-user\|web-posts\|studio\|stage\|caddy]` | 로그 실시간 보기 (Ctrl+C 로 끝, 이름 없으면 CRM 전부) |
 | `restart` | 켜져 있는 서비스 다시 시작 |
 | `cred status` | 자격 증명 있음/없음 (값은 안 보임) |
-| `cred set anthropic` | 회사 Claude API 키 입력(안 보임) → 키 지문 고정 |
+| `cred set anthropic` | 회사 Claude API 키 입력(안 보임) → 키 지문 고정 → (키트 0.12.6) 메시지 단계 서비스 `g9-crm-stage` 켬 · 다시 시작 |
 | `cred set wa-hook` | WhatsApp 앱 시크릿 · 웹훅 확인 토큰(안 보임) → 웹훅 '연결 전' 모드로 켬 |
 | `cred set wa` | (손으로 받은 값이 있을 때만) 앱 시크릿 · 확인 토큰 · 전화번호 ID · WABA ID · 접근 토큰 → 웹훅 · 수신 서비스 켬 |
 | `wa app <앱 ID> <설정 ID>` | Meta 개발자 앱 ID · Embedded Signup 설정 ID 저장(공개 값) |
@@ -128,6 +129,11 @@ gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 87
 | `tg user` | 회사 Telegram 계정 세션의 상태(연결 · 계정 · 연락처 맞춤 건수 · 발송 · 오늘 보냄 · 보낼 차례 · 24시간 실패 · 멈춤 · 오류) — DB 에서 읽음(세션을 열지 않음) |
 | `privacy` | 회사 이름 · 연락 이메일 → 개인정보처리방침 `<공개 주소>/privacy` (Telegram 절 포함 — 고친 메시지의 이전 판 10개 · 지운 메시지도 표시와 함께 보관, AI 서비스에는 고객 이름과 알아볼 수 있는 연락처를 가려서 — 알아보지 못한 연락처는 그대로 갈 수 있다고. 같은 주소가 봇의 방침) |
 | `erp feed [--after N] [--limit N]` · `erp ack --upto N` · `erp link <D-0001> <ERP 번호>` · `erp unlink <D-0001>` · `erp status` | ERP 접속 포인트 — 거래 변경 피드(JSON 줄) · 확인 · 연결 키 (`docs/ERP_INTERFACE.md`) |
+| `stages` | (키트 0.12.6) 메시지 단계 — Claude(낮은 노력)가 대화 메시지마다 거래 단계 0(해당 없음) · 1~13 을 읽어 화면에 제안(거래는 움직이지 않음): 읽기 켜짐/꺼짐 · 오늘 읽은 수 / 하루 상한 · Claude · 담당자 · Claude 와 다름 · 기다림 · 실패 · 진행 중 일괄 |
+| `stages on\|off` | 새 메시지 읽기 켬 · 끔(`/etc/g9-crm/stage.env` `CRM_STAGE_CLASSIFY` — 없으면 켜짐). 끄면 이미 보낸 일괄은 그대로 받아 옴 |
+| `stages max [<건수>]` | 하루(KST) 실시간 읽기 상한(`CRM_STAGE_DAILY_MAX` — 기본 1,500, 0 = 없음) — 없으면 지금 값. 넘으면 다음 날까지 기다림(지난 것은 backfill 로) |
+| `stages backfill [<일수>]` | 지난 메시지(기본 90일, 한 번에 10,000건까지)를 Message Batches(반값)로: 먼저 건수 · 어림 비용을 보이고 `yes` 를 받음 → `g9-crm-stage` 가 5분마다 확인해 결과를 받아 옴(보통 1시간 안, 최대 24시간) |
+| `stages export [<일수>] [--manual-only]` | 분류 학습 자료(JSONL — 가린 글 · 가명 번호 · Claude 의 단계 · 담당자의 단계, 고객 이름 · 전화 · CRM 번호 없음)를 `/srv/g9-crm/exports/message-stages-<시각>.jsonl` 에 root 0600 으로(기본 365일 · `--manual-only`: 담당자가 정한 것만). 저장소 · 채팅에 올리지 않음 |
 | `templates` · `templates list [--all]` | (키트 0.12.0) 정형 문구(T01 인사 ~ T11 차량 사진 페이지 안내): 첫 줄 `정형 문구: 사용 중 N종 · 승인 대기 M종`(사용 중지한 유형이 있으면 `· 사용 중지 K종`, 다음 줄에 그 유형과 다시 쓰는 명령), 그 아래 유형 · 판 · 목적(답장 · 서비스 · 차량 제안) · 상태 · ko / en 문구 · 변수 — 승인하기 전에 읽음. `--all` 은 지난 판도. DB 만 읽음 |
 | `templates seed` | v1 초안을 승인 대기로 넣기 — 없는 유형만(있는 것은 승인 · 지난 판 · 승인 대기 그대로). 설치가 마이그레이션 뒤에 자동으로 함 |
 | `templates approve <Txx\|all>` | 승인: 유형(`T01` 처럼 — 소문자도 됨, `all` 은 승인 대기인 모든 유형)을 먼저 확인 → **승인하는 사람 이름**을 물음(화면에 보임 · 승인 기록에 남음, 빈 줄 · Ctrl+C 면 그만 — 바꾼 것 없음) → `crm templates approve <유형> --by=<이름>`: 승인 대기 → 사용 중, 그 유형의 이전 판은 지난 판. 사용 중지한 유형은 `approve <Txx>` 로 그 마지막 판을 다시 씀(`all` 에는 들지 않음 — 하나씩). 사용 중인 것만 화면의 [정형 문구]에 나옴(보내기는 지금처럼 발송 승인을 거침) |
@@ -155,6 +161,7 @@ gcloud compute ssh g9-crm --zone asia-northeast3-a --tunnel-through-iap -- -L 87
 | `g9-crm-sync` | `crm cloud-sync` — 버킷 ↔ DB, 30초마다, MQ/X5 상태 파일 · ERP 일 마감 원장 읽기(`erp.env` 가 있으면 30분마다 · 화면의 [지금 불러오기] — 0.12.0: 판매자 계좌 `settings.seller` 도) · 바이어 연결 다시(5분마다) · `state/buyers.json` · 0.12.0: 화면 요청 `TEMPLATE_DRAFT`(정형 문구 초안 — ERP 값을 VM 이 다시 읽음) · `STUDIO_REQUEST`(사진 페이지 요청 — `studio pages on` 일 때만, mq.env 의 `/studio` 로 보냄, 없으면 거절) · `state/templates.json` · `state/web_pages.json` | 설치 때 |
 | `g9-crm-web-posts` | (키트 0.11.0) `crm web-posts --interval 60` — 웹 게시 인계: 웹이 승인키로 공개한 WhatsApp 게시(`postOutbox`) → CRM 발송 승인 대기열 → 결과 알림(`postResult`), 서명 `x-g9-signature` · 아무것도 보내지 않음(WhatsApp 발송은 꺼진 채) | `cred set web` 뒤 `web-posts on` 일 때만(0.12.0 — web.env 의 `CRM_WEB_POSTS_HANDOFF=on`, 설치를 다시 해도 그대로; 스위치 줄이 없는 web.env 는 지난 설치가 0.11.x 면 켜진 채, 그 밖은 꺼 둠 — 0.12.1) |
 | `g9-crm-studio` | (키트 0.11.0) `crm studio events --interval 30` — MQ `/studio` 의 `crm.studio` 받기(시작 · 자료 받음 · 시안 준비 · 실패) → `crm_web_drafts`, 확인 못 받은 `draft.request` · `draft.released` 다시 보내기, 상태 파일 `/run/g9-crm-studio/status.json` · 웹 비밀 값 없음(승인은 관리 화면). 키트 0.12.5: **AAA 마킹** — 승인된 차량 제시의 차(문의한 고객 본인에게 간 것 · 설치 뒤 승인분) · 화면 [AAA 추적 시작]을 `mark.set`, 거래가 모두 끝난 고객 · [추적 끝]을 `mark.clear`, [추적 새로 고침]을 `mark.list` 로 수집기에 보내고(고객 id · 문의 id · 출품 키만 — 이름 · 연락처 없음; 화면 요청은 `g9-crm-sync` 가 먼저 보내고 이 서비스는 다시 보내기만) 답 `mark.result` · `mark.state` 와 추적 소식 `track.event` 를 받음(못 보낸 것은 1분 뒤, 답이 없거나 수집기 처리 오류면 30분 뒤, 그 뒤 6시간마다 2일까지 — 추적 끝은 나중의 추적 시작 뒤에 가지 않음; MQ VM 이 거절하면 10분 쉼; 처리 오류가 난 알림은 약 7분 동안 다시 해 본 뒤에야 DLQ 로(그동안 다른 알림은 기다림); `CRM_STUDIO_ENABLED=0` 이면 받기만) | MQ 접속 정보가 들어올 때(bootstrap 의 `cred import-mq`) |
+| `g9-crm-stage` | (키트 0.12.6) `crm stages run --interval 20` — 메시지 단계: 48시간 안의 새 대화 메시지를 Claude 로 읽음(가린 글 — 그 메시지와 같은 고객의 앞 메시지 8개(14일 안, 600자씩)만, 고객 이름 · 번호 · CRM 번호 · 첨부 · 경매 원장 없음 · 실패는 10분 뒤 · 5번까지), backfill 일괄 결과 받기, 상태 `/run/g9-crm-stage/status.json` | 회사 Claude 키(`cred set anthropic`)가 있을 때 |
 | `g9-crm-wa-webhook` | WhatsApp 웹훅 127.0.0.1:8790 (`/webhooks/whatsapp`) — 자기 uid · 수신함에 넣기만 | `cred set wa-hook` 뒤 |
 | `g9-crm-wa-worker` | WhatsApp 수신 → 고객 · 메시지 로그 · 분류 · 문의 (연결된 계정 것만) | `wa connect` 뒤 |
 | `g9-crm-tg-webhook` | Telegram 웹훅 127.0.0.1:8793 (`/webhooks/telegram`) — 자기 uid · 비밀 헤더 확인 · 수신함에 넣기만 · 봇 토큰 없음 | `cred set telegram` 뒤 |
@@ -176,6 +183,8 @@ sudo journalctl -u g9-crm-sync -n 100    # 지난 로그 100줄
 | `/etc/g9-crm/crm.env` | 비밀 아닌 설정 (버킷 · 승인자 · AAA 검색 · X5 주소 · 웹훅 방식 · 공개 주소 · 발송 꺼짐 `WA_SEND_ENABLED=false` · `TG_SEND_ENABLED=false`) |
 | `/etc/g9-crm/wa-app.env` | Meta 앱 ID · Embedded Signup 설정 ID (공개 값) |
 | `/etc/g9-crm/erp.env` | (키트 0.10.0) `ERP_DRIVE_FOLDER` — ERP 마감 원장 폴더 ID(`erp drive` 가 씀, 비밀 아님 0644, 설치가 그대로 둠). 손으로 `ERP_DRIVE_INTERVAL_MIN`(5~1440분, 기본 30)도 둘 수 있음 |
+| `/etc/g9-crm/stage.env` | (키트 0.12.6) `CRM_STAGE_CLASSIFY=on\|off` · `CRM_STAGE_DAILY_MAX` — `stages on\|off` · `stages max` 가 씀(0644 root, 설치가 그대로 둠) — `g9-crm-stage` 가 읽음 |
+| `/srv/g9-crm/exports/` | (키트 0.12.6) `stages export` 의 학습 자료(root 0700 폴더 · 파일 0600) |
 | `/etc/g9-crm/tg-send.env` | (키트 0.10.0) `TG_SEND_ENABLED` — `tg send on\|off` 가 씀(crm.env 의 값보다 우선, 설치가 그대로 둠) |
 | `/etc/g9-crm/studio-pages.env` | (키트 0.12.0) `STUDIO_CUSTOMER_PAGES=true\|false` — `studio pages on\|off` 가 씀(0644 root, 없으면 꺼짐, 설치가 그대로 둠) — 동기화(`g9-crm-sync`) · 관리 화면(`g9-crm-admin`) · `sync` 가 읽음 |
 | `/srv/g9-crm/.creds/` | 비밀 (db · ingest-db · anthropic · wa-hook · wa-ids · wa-token · tg-ingest-db · tg-hook · tg-token · tg-user · mq · web) — root 만 읽음(설치가 실행마다 0600 · root 로 맞춤) |
@@ -190,6 +199,7 @@ sudo journalctl -u g9-crm-sync -n 100    # 지난 로그 100줄
 | `/etc/g9-crm/mq-ca.pem` | MQ CA 인증서 |
 | `/run/g9-crm-sync/status.json` | MQ · X5 연결 상태 (`status` 가 읽음) |
 | `/run/g9-crm-tg-worker/status.json` | Telegram 봇 · 웹훅 · 회사 계정 · 수신함 · 첨부 건수 (작업이 패스마다 씀, 토큰 · 고객 정보 없음 — `status` 의 `[Telegram 연결]` 이 읽음) |
+| `/run/g9-crm-stage/status.json` | (키트 0.12.6) 메시지 단계 건수 · 오늘 읽은 수 · 진행 중 일괄 · 마지막 오류 종류 (`g9-crm-stage` 가 씀, 글 · 고객 정보 없음 — `status` 의 `[메시지 단계]` 가 읽음) |
 | `/run/g9-crm-studio/status.json` | (키트 0.11.0) MQ `/studio` 상태 · 웹 시안 상태별 건수(0.12.5 부터 AAA 추적 건수 — 수집기 답 기다림 · 추적 중 · 받은 소식, MQ VM 이 거절해 쉬는 동안 그 까닭) (`g9-crm-studio` 가 30초마다 씀, 비밀번호 · 요청 내용 없음 — `status` 의 `[STUDIO]` 가 읽음) |
 | DB `crm_templates` · `crm_erp_seller` · `crm_web_drafts` · `crm_web_draft_links` · `crm_web_posts` | (키트 0.12.0 — `crm_web_drafts` · `crm_web_posts` 는 0.11.0) 정형 문구(판 · 상태 · 승인한 사람) · ERP 판매자 계좌(마감 원장의 `settings.seller` — 화면 · 로그 · 상태에는 끝 4자리만) · 웹 시안 · 그 시안을 받을 고객 · 웹 게시 인계 |
 
@@ -329,10 +339,10 @@ Catalogue-STUDIO 저장소의 명령입니다(`web/studio/cloud/g9studio`). CRM 
 
 | 주소 | 하는 일 |
 | --- | --- |
-| `…/exec` | CRM 화면 (대화 — [대화 \| 바이어] · 고객 로그 · 거래 진행 · 발송 승인 · 문의·검색 · 메시지 로그 · 요약 — WhatsApp · Telegram 채널 표시, 바이어 칸(바이어 정보 · 계약 내역 · 대차 내역)) · 0.12.0: 입력란의 **[정형 문구]**(사용 중인 유형 · ko/en · ERP 계약 행 · 미리 보기 → 승인 요청) · **[최초 연락]** 표시 · 발송 승인 카드의 **[사진 페이지 요청]**(**기본 꺼짐** — VM 의 `studio pages on` 뒤에만, 꺼져 있으면 이유와 함께 꺼진 단추 · 사진 페이지는 모두 공개 홍보 사이트 g9-promo 의 같은 주소 — 승인하면 공개 사이트와 **이미 보낸 사진 페이지 링크**까지 새 페이지를 보여 줌) · 고객의 **사진 페이지** 칸(상태 · 배포됨이면 [링크 보내기]) · 계좌가 든 초안의 '입금 계좌 = G9 계좌 확인' 체크 · 0.12.2: 차량 제시 승인 카드와 고객의 사진 페이지 칸에 **진행**(관리 화면 '웹 시안'과 같은 상태 말 · 단계와 시각 · 실패 단계와 코드 · STUDIO 차례 동안 '마지막 소식 n분 전', 한계를 넘으면 '소식 없음 n분') · 0.12.3: [사진 페이지 요청]을 열면 수집기 사진 정보(차마다 경매장 사진 · 추출됨 · G9 촬영 · 페이지에 들어갈 사진, 넣을 수 없는 까닭, '수집기 자료에 없음' — 고객 사진 페이지가 꺼져 있어도) · 0.12.4: 차마다 [썸네일 ▾](수집기 X5 → CRM 버킷 24시간, 소유자 화면만) · 사진 고르기(차당 한 출품 24장, 누른 순서 = 페이지 순서) · [고른 사진 저장](수집기 원본 저장) · 고객 칸 '사진 페이지'에 고객 페이지 주소 · 보관 · 삭제 예정 · 0.12.5: 문의·검색에서 문의를 펼치면 저장된 검색 결과(VIS 가 있는 차)마다 체크 → **[AAA 추적 시작 (n대)]** · **[추적 끝]** · **[추적 새로 고침]** · 차마다 추적 상태('추적 중' · '추적 요청 중' · '추적 끝 — 14일 재출품 없음' · '추적 끝') · 대화 탭 **고객 정보의 'AAA 추적'**(문의별 차 · 경매 소식 — 재출품 · 시작가 변경 · 결과 · 다른 경매장 동시 출품 · 14일 재출품 없음, 낙찰가는 내부 확인용 · **[추적 끝]**) — 차량 제시를 승인하면 그 차들은 자동으로 추적, 고객의 거래가 모두 끝나면 자동으로 끝 · [썸네일 ▾]에서 **이전 회차** 출품의 사진도 고르기(차당 한 출품) |
-| `…/exec?diag` | 버킷 연결 · 상태 파일 시각(0.10.0 부터 `buyers.json`, 0.12.0 부터 `templates.json` · `web_pages.json`, 0.12.3 부터 `photo_info.json`, 0.12.4 부터 `photo_picks.json`, 0.12.5 부터 `marks.json` 포함) · `crm-0.12.5` · 처리 대기 요청 |
+| `…/exec` | CRM 화면 (대화 — [대화 \| 바이어] · 고객 로그 · 거래 진행 · 발송 승인 · 문의·검색 · 메시지 로그 · 요약 — WhatsApp · Telegram 채널 표시, 바이어 칸(바이어 정보 · 계약 내역 · 대차 내역)) · 0.12.0: 입력란의 **[정형 문구]**(사용 중인 유형 · ko/en · ERP 계약 행 · 미리 보기 → 승인 요청) · **[최초 연락]** 표시 · 발송 승인 카드의 **[사진 페이지 요청]**(**기본 꺼짐** — VM 의 `studio pages on` 뒤에만, 꺼져 있으면 이유와 함께 꺼진 단추 · 사진 페이지는 모두 공개 홍보 사이트 g9-promo 의 같은 주소 — 승인하면 공개 사이트와 **이미 보낸 사진 페이지 링크**까지 새 페이지를 보여 줌) · 고객의 **사진 페이지** 칸(상태 · 배포됨이면 [링크 보내기]) · 계좌가 든 초안의 '입금 계좌 = G9 계좌 확인' 체크 · 0.12.2: 차량 제시 승인 카드와 고객의 사진 페이지 칸에 **진행**(관리 화면 '웹 시안'과 같은 상태 말 · 단계와 시각 · 실패 단계와 코드 · STUDIO 차례 동안 '마지막 소식 n분 전', 한계를 넘으면 '소식 없음 n분') · 0.12.3: [사진 페이지 요청]을 열면 수집기 사진 정보(차마다 경매장 사진 · 추출됨 · G9 촬영 · 페이지에 들어갈 사진, 넣을 수 없는 까닭, '수집기 자료에 없음' — 고객 사진 페이지가 꺼져 있어도) · 0.12.4: 차마다 [썸네일 ▾](수집기 X5 → CRM 버킷 24시간, 소유자 화면만) · 사진 고르기(차당 한 출품 24장, 누른 순서 = 페이지 순서) · [고른 사진 저장](수집기 원본 저장) · 고객 칸 '사진 페이지'에 고객 페이지 주소 · 보관 · 삭제 예정 · 0.12.5: 문의·검색에서 문의를 펼치면 저장된 검색 결과(VIS 가 있는 차)마다 체크 → **[AAA 추적 시작 (n대)]** · **[추적 끝]** · **[추적 새로 고침]** · 차마다 추적 상태('추적 중' · '추적 요청 중' · '추적 끝 — 14일 재출품 없음' · '추적 끝') · 대화 탭 **고객 정보의 'AAA 추적'**(문의별 차 · 경매 소식 — 재출품 · 시작가 변경 · 결과 · 다른 경매장 동시 출품 · 14일 재출품 없음, 낙찰가는 내부 확인용 · **[추적 끝]**) — 차량 제시를 승인하면 그 차들은 자동으로 추적, 고객의 거래가 모두 끝나면 자동으로 끝 · [썸네일 ▾]에서 **이전 회차** 출품의 사진도 고르기(차당 한 출품) · 0.12.6: 거래 **13단계**(인쿼리 1~3 · 계약 4~9 · 물류 10~13) · 거래 상세의 'ERP 가 보여 주는 단계'(제안만) · 메시지마다 **단계 칩**(Claude 가 읽은 단계 · 확신 · 근거 — 눌러서 고침 = 학습 자료, 거래는 그대로) · 대화의 **인쿼리 단계 줄**(1 인쿼리 → 2 탐색 → 3 제시 · 검색 결과 체크 · [탐색](검색 저장) · [차량 제시 (n대)](승인 대기로) · [사진 보기](수집기 썸네일, 내부 확인용) · AAA 추적) · 문의·검색은 **확인용**(고객별 묶음 · 단계 · 제시) + **임의 검색**과 그 이력(90일 · 200건 — 다시 열기 · 사진 보기) |
+| `…/exec?diag` | 버킷 연결 · 상태 파일 시각(0.10.0 부터 `buyers.json`, 0.12.0 부터 `templates.json` · `web_pages.json`, 0.12.3 부터 `photo_info.json`, 0.12.4 부터 `photo_picks.json`, 0.12.5 부터 `marks.json` 포함) · `crm-0.12.6` · 처리 대기 요청 |
 
-갱신: `Code.gs` · `Index.html` 붙여넣기 → `BUCKET` 다시 넣기 → **배포 관리 → 연필 → 버전: 새 버전 → 배포** (주소 유지). 키트 0.9.0 에서 `GS_VERSION` 이 `crm-0.9.0`, 0.10.0 에서 `crm-0.10.0`, 0.12.0 에서 `crm-0.12.0`, 0.12.2 에서 `crm-0.12.2`, 0.12.3 에서 `crm-0.12.3`, 0.12.4 에서 `crm-0.12.4`, 0.12.5 에서 `crm-0.12.5` 로(0.11.x 는 `crm-0.10.0`, 0.12.1 은 `crm-0.12.0` 그대로) 바뀌어 그 전 판에서 올 때 두 파일을 다시 붙여넣습니다.
+갱신: `Code.gs` · `Index.html` 붙여넣기 → `BUCKET` 다시 넣기 → **배포 관리 → 연필 → 버전: 새 버전 → 배포** (주소 유지). 키트 0.9.0 에서 `GS_VERSION` 이 `crm-0.9.0`, 0.10.0 에서 `crm-0.10.0`, 0.12.0 에서 `crm-0.12.0`, 0.12.2 에서 `crm-0.12.2`, 0.12.3 에서 `crm-0.12.3`, 0.12.4 에서 `crm-0.12.4`, 0.12.5 에서 `crm-0.12.5`, 0.12.6 에서 `crm-0.12.6` 으로(0.11.x 는 `crm-0.10.0`, 0.12.1 은 `crm-0.12.0` 그대로) 바뀌어 그 전 판에서 올 때 두 파일을 다시 붙여넣습니다.
 
 ---
 

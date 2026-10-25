@@ -1006,6 +1006,116 @@ CREATE UNIQUE INDEX crm_track_events_once ON crm_track_events (inquiry_id, mark_
 CREATE INDEX crm_track_events_customer ON crm_track_events (customer_id, at DESC);
 `,
   },
+  {
+    version: "019_stages13",
+    sql: `
+-- The 13 stages (kit 0.12.6, owner 2026-10-25 - 인쿼리 · 계약 · 물류; storage/deals.ts DEAL_STAGES · OLD_STAGE_MAP): 10 완납 확인
+-- and 11 계약 완료 become 9 대금 완납, 12 선적 대기 · 13 출고 · 14 서류 move one down (11 · 12 · 13), 입고 (10) is new. Every
+-- deal whose number changes gets one note event first (actor crm:migrate; data as an edit's: stage from → to); the history
+-- (from_stage · to_stage) and the ERP feed rows not acknowledged yet are renumbered with the same map, so a deal's
+-- events read in the new table.
+ALTER TABLE crm_deals DROP CONSTRAINT crm_deals_stage_check;
+ALTER TABLE crm_deal_events DROP CONSTRAINT crm_deal_events_from_stage_check;
+ALTER TABLE crm_deal_events DROP CONSTRAINT crm_deal_events_to_stage_check;
+UPDATE crm_deal_events SET
+  from_stage = CASE WHEN from_stage IN (10, 11) THEN 9 WHEN from_stage >= 12 THEN from_stage - 1 ELSE from_stage END,
+  to_stage = CASE WHEN to_stage IN (10, 11) THEN 9 WHEN to_stage >= 12 THEN to_stage - 1 ELSE to_stage END
+ WHERE from_stage >= 10 OR to_stage >= 10;
+-- the event table's checks go back before the notes: an insert leaves the ERP outbox trigger pending (deferred), and
+-- PostgreSQL alters no table with pending trigger events
+ALTER TABLE crm_deal_events ADD CONSTRAINT crm_deal_events_from_stage_check CHECK (from_stage BETWEEN 1 AND 13);
+ALTER TABLE crm_deal_events ADD CONSTRAINT crm_deal_events_to_stage_check CHECK (to_stage BETWEEN 1 AND 13);
+INSERT INTO crm_deal_events (deal_id, at, actor, kind, note, data)
+SELECT d.deal_id, now(), 'crm:migrate', 'edit',
+       CASE d.stage
+         WHEN 10 THEN '단계 표 14 → 13: 10 완납 확인 → 9 대금 완납'
+         WHEN 11 THEN '단계 표 14 → 13: 11 계약 완료 → 9 대금 완납'
+         WHEN 12 THEN '단계 표 14 → 13: 선적 대기 12 → 11 (번호만)'
+         WHEN 13 THEN '단계 표 14 → 13: 출고 13 → 12 (번호만)'
+         ELSE '단계 표 14 → 13: 서류 14 → 13 (번호만)'
+       END,
+       jsonb_build_object('changed', jsonb_build_object('stage', jsonb_build_object('from', d.stage,
+         'to', CASE WHEN d.stage IN (10, 11) THEN 9 ELSE d.stage - 1 END)))
+  FROM crm_deals d WHERE d.stage >= 10 ORDER BY d.deal_id;
+UPDATE crm_deals SET stage = CASE WHEN stage IN (10, 11) THEN 9 ELSE stage - 1 END WHERE stage >= 10;
+UPDATE crm_erp_outbox SET deal = jsonb_set(deal, '{stage}',
+       to_jsonb(CASE WHEN (deal->>'stage')::int IN (10, 11) THEN 9 ELSE (deal->>'stage')::int - 1 END))
+ WHERE acked_at IS NULL AND jsonb_typeof(deal->'stage') = 'number' AND (deal->>'stage')::int >= 10;
+ALTER TABLE crm_deals ADD CONSTRAINT crm_deals_stage_check CHECK (stage BETWEEN 1 AND 13);
+
+-- The ERP's 수출 말소일 (vehicle.deregDate) on the mirror (kit 0.12.6 - the 서류 stage's fact); filled by the next import.
+ALTER TABLE crm_erp_contracts ADD COLUMN dereg_date date;
+`,
+  },
+  {
+    version: "020_message_stages",
+    sql: `
+-- Message stages (kit 0.12.6, owner 2026-10-25 - Claude Opus 5.5 at low effort; messages/stages.ts): the deal stage each
+-- conversation message belongs to (1-13 of storage/deals.ts DEAL_STAGES, 0 = none), as Claude read it from the message
+-- and the messages before it (a redacted copy - messages/dataset.ts redactForLabeling) and as staff corrected it on the
+-- screen (MESSAGE_STAGE). Both are kept: the correction is the label, Claude's reading the training data's other
+-- half. Suggestions only - nothing moves a deal by itself (owner: "모두 제안"). No message text here.
+CREATE TABLE crm_message_stages (
+  message_id        text PRIMARY KEY REFERENCES crm_messages (message_id) ON DELETE CASCADE,
+  claude_stage      smallint CHECK (claude_stage BETWEEN 0 AND 13),
+  claude_confidence real CHECK (claude_confidence BETWEEN 0 AND 1),
+  claude_evidence   jsonb NOT NULL DEFAULT '[]',                       -- quotes Claude gave (at most 3, found in the text)
+  claude_model      text CHECK (char_length(claude_model) <= 80),
+  claude_via        text CHECK (claude_via IN ('live', 'batch')),
+  claude_at         timestamptz,
+  manual_stage      smallint CHECK (manual_stage BETWEEN 0 AND 13),
+  manual_by         text CHECK (char_length(manual_by) <= 80),
+  manual_at         timestamptz,
+  manual_request    text UNIQUE,                                       -- the MESSAGE_STAGE screen request
+  attempts          smallint NOT NULL DEFAULT 0,
+  next_at           timestamptz,                                       -- a failed reading is tried again after this
+  error             text CHECK (char_length(error) <= 200),
+  batch_id          text                                               -- the backfill batch it waits in
+);
+CREATE INDEX crm_message_stages_batch ON crm_message_stages (batch_id) WHERE batch_id IS NOT NULL;
+-- the backfill of past messages through the Message Batches API (crm stages backfill): one row per batch
+CREATE TABLE crm_stage_batches (
+  batch_id    text PRIMARY KEY CHECK (char_length(batch_id) BETWEEN 1 AND 100),
+  created_at  timestamptz NOT NULL,
+  created_by  text NOT NULL CHECK (char_length(created_by) BETWEEN 1 AND 80),
+  requests    int NOT NULL,
+  model       text NOT NULL,
+  state       text NOT NULL CHECK (state IN ('submitted', 'ended', 'imported', 'failed', 'canceled')),
+  checked_at  timestamptz,
+  ended_at    timestamptz,
+  imported_at timestamptz,
+  succeeded   int NOT NULL DEFAULT 0,
+  errored     int NOT NULL DEFAULT 0,
+  error       text CHECK (char_length(error) <= 300)
+);
+
+-- Ad-hoc searches (임의 검색, kit 0.12.6 - the screen's INQUIRY_TEST): every one kept 90 days with who ran it, the
+-- redacted text and the result as the screen shows it (no lot key, no customer) - or why it failed; lots: the VIS ->
+-- lot key of its hits for the search's photos (SEARCH_THUMBS), never exported.
+CREATE TABLE crm_adhoc_searches (
+  search_id     text PRIMARY KEY CHECK (search_id ~ '^[A-Za-z0-9_-]{8,64}$'),  -- the screen request id
+  at            timestamptz NOT NULL,
+  actor         text NOT NULL CHECK (char_length(actor) BETWEEN 1 AND 80),
+  text_redacted text NOT NULL,
+  aaa_date      date,
+  backend       text NOT NULL,
+  hits_total    int NOT NULL DEFAULT 0,
+  picks         int NOT NULL DEFAULT 0,
+  error         text CHECK (char_length(error) <= 300),
+  result        jsonb,
+  lots          jsonb NOT NULL DEFAULT '[]'
+);
+CREATE INDEX crm_adhoc_searches_at ON crm_adhoc_searches (at DESC);
+
+-- Thumbnails to look at (kit 0.12.6 - SEARCH_THUMBS from a search result): no customer, nothing picked from them; the
+-- lot of each car comes with the job (view_lots: VIS -> lot key, from the search) instead of a photo info answer.
+ALTER TABLE crm_thumb_jobs ALTER COLUMN customer_id DROP NOT NULL;
+ALTER TABLE crm_thumb_jobs ADD COLUMN purpose text NOT NULL DEFAULT 'pick' CHECK (purpose IN ('pick', 'view'));
+ALTER TABLE crm_thumb_jobs ADD COLUMN view_lots jsonb;
+ALTER TABLE crm_thumb_jobs ADD CONSTRAINT crm_thumb_jobs_view_shape CHECK (
+  (purpose = 'pick' AND customer_id IS NOT NULL AND view_lots IS NULL) OR (purpose = 'view' AND customer_id IS NULL AND view_lots IS NOT NULL));
+`,
+  },
 ];
 
 /**

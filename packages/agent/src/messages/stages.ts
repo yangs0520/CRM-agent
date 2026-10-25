@@ -1,0 +1,226 @@
+/**
+ * Message stages (kit 0.12.6, owner 2026-10-25): the deal stage (storage/deals.ts DEAL_STAGES, 1-13 - 인쿼리 · 계약 · 물류)
+ * each conversation message belongs to, read by Claude from the message and the messages before it - "Claude API 적용
+ * 대화 내역 별 단계 속성 값 자동 분류 > 분류 모델 사전 학습 데이터 생성". The owner chose Claude Opus 5.5 at low effort; new
+ * messages are read as they come (messages/stage-runner.ts), past ones through the Message Batches API (half price).
+ * The readings and staff's corrections (MESSAGE_STAGE) are the training data of a classifier of our own later (crm
+ * stages export) - nothing moves a deal by itself (owner: "모두 제안"; ERP-only automatic moves are planned once the
+ * data has grown).
+ *
+ * Privacy as the other Claude calls (parser/claude.ts, messages/claude.ts): only the pinned company account, only the
+ * redacted copy of each text (dataset.ts redactForLabeling - personal-data patterns, long digit runs, the customer's
+ * names), never attachments (a photo is "(사진)"), never a customer id, a name or a number of the CRM. The model quotes
+ * its evidence from the target message; a quote not found in the redacted text is dropped.
+ */
+import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
+import { z } from "zod";
+import { DEFAULT_LLM_MODEL, pinnedClient, type MessagesParseClient } from "../parser/claude.js";
+import { DEAL_STAGES } from "../storage/deals.js";
+import { redactForLabeling } from "./dataset.js";
+
+/** The owner's choice (2026-10-25): Claude Opus 5.5 at low effort. */
+export const STAGE_MODEL = DEFAULT_LLM_MODEL;
+export const STAGE_EFFORT = "low";
+/** Messages before the target that go with it (the same customer, newest last). */
+export const STAGE_CONTEXT = 8;
+/** Only messages of the last 14 days before the target are context. */
+export const STAGE_CONTEXT_DAYS = 14;
+/** Characters of one message in the prompt (a longer one is cut, marked "…"). */
+export const STAGE_TEXT_MAX = 600;
+/** Evidence quotes kept (each at most 120 characters). */
+export const STAGE_EVIDENCE_MAX = 3;
+/** 0 = the message is about no sale at all. */
+export const NO_STAGE = 0;
+export const STAGE_MAX = DEAL_STAGES.length;
+const BETAS = ["server-side-fallback-2026-07-01"];
+
+/** Structured-output schema the model fills in. */
+export const MessageStageExtraction = z.object({
+  stage: z.number().int().describe("1-13: the deal stage of the conversation at the target message; 0: nothing about a sale"),
+  confidence: z.number().describe("0 to 1"),
+  evidence: z.array(z.string()).describe("Exact quotes from the TARGET message that show the stage (none when only the earlier messages tell)"),
+});
+export type MessageStageExtraction = z.infer<typeof MessageStageExtraction>;
+
+export const STAGE_SYSTEM_PROMPT = `You read one message of a conversation between G9, a Korean used-vehicle exporter, and a customer abroad (WhatsApp or Telegram; any language), and say which stage of the sale the conversation is in when that message is written. One deal is one sale; its stages:
+1 inquiry - the customer asks for a vehicle (make, model, year, budget, stock, price) or starts a new request.
+2 searching - G9 is looking for vehicles for the request: follow-ups while waiting ("any news?"), G9 saying it is checking auctions.
+3 proposal - G9 offers concrete vehicles (lists, photos, prices, links) and the customer reacts: choosing, asking details, photos or videos of an offered car, bargaining over it.
+4 contract request - the customer decides to buy and asks for the contract, the invoice or how to pay.
+5 PI sent - G9 sends the proforma invoice or the contract draft or its bank details; questions about the PI.
+6 fund transfer - the customer says they paid or sends a payment proof (TT or SWIFT copy) before G9 confirms it.
+7 transfer confirmed - G9 confirms a payment arrived (deposit).
+8 contract signed - the contract is signed or confirmed by both sides.
+9 full payment - the balance or final payment is made or confirmed.
+10 stock-in - the vehicle arrives at G9's yard.
+11 awaiting shipment - waiting for the vessel or container: booking, loading schedule, port.
+12 release - the vehicle is shipped or released: B/L, vessel, ETA, tracking.
+13 documents - the export declaration, the deregistration certificate or shipping documents are asked for or sent.
+0 none - nothing about a sale (spam, a wrong number, an unrelated personal chat).
+Rules: the earlier messages are there only to understand the target message. Answer the stage of the deal at the target message: a greeting, "ok" or "thanks" gets the stage the conversation is in, not 0. A request for another vehicle during a later stage is 1. Quote evidence only from the target message, exactly. Bracketed tokens such as [PHONE] or [NAME] replace personal data; never quote them. Never guess beyond the text. confidence: how sure you are, 0 to 1.`;
+
+export class MessageStageError extends Error {
+  override name = "MessageStageError";
+}
+
+/** One message as the prompt shows it. */
+export interface StageLine {
+  /** in = the customer; out / echo = G9 (the CRM's message, or staff's from the phone app). */
+  direction: string;
+  sent_at: string;
+  /** The stored text (original - redacted here before it leaves); null for a message without text. */
+  text: string | null;
+  /** The message type (text, image, video, document, audio, sticker, location …). */
+  type: string;
+}
+
+export interface StageInput {
+  target: StageLine;
+  /** Earlier messages of the same customer, oldest first (at most STAGE_CONTEXT). */
+  before: StageLine[];
+  /** The customer's name words, masked in every text that is sent. */
+  names: readonly string[];
+}
+
+export interface StageReading {
+  /** 0-13 (0 = none). */
+  stage: number;
+  confidence: number;
+  /** Quotes found in the target message's redacted text. */
+  evidence: string[];
+}
+
+const MEDIA: Readonly<Record<string, string>> = {
+  image: "(사진)", photo: "(사진)", video: "(동영상)", document: "(문서)", audio: "(음성)", voice: "(음성)", sticker: "(스티커)",
+  location: "(위치)", contacts: "(연락처)", reaction: "(반응)",
+};
+const kst = (iso: string): string => {
+  const d = new Date(Date.parse(iso) + 9 * 3_600_000);
+  return Number.isNaN(d.getTime()) ? "" : d.toISOString().slice(5, 16).replace("T", " ");
+};
+const cut = (s: string): string => ([...s].length > STAGE_TEXT_MAX ? [...s].slice(0, STAGE_TEXT_MAX).join("") + "…" : s);
+
+/** A message's text as it may leave the CRM: redacted and cut; a message without text is its kind ("(사진)"). */
+export function stageText(line: StageLine, names: readonly string[]): string {
+  const t = (line.text ?? "").trim();
+  if (!t) return MEDIA[line.type] ?? `(${line.type || "내용 없음"})`;
+  const red = cut(redactForLabeling(t, names).replace(/\s+/gu, " ").trim());
+  const kind = line.type !== "text" && MEDIA[line.type] ? `${MEDIA[line.type]} ` : "";
+  return kind + red;
+}
+
+const who = (direction: string): string => (direction === "in" ? "customer" : "G9");
+
+/** The user turn: the earlier messages, then the target - redacted, with who wrote each and when (KST). */
+export function stagePrompt(input: StageInput): string {
+  const line = (l: StageLine) => `[${who(l.direction)} ${kst(l.sent_at)}] ${stageText(l, input.names)}`;
+  const before = input.before.length ? input.before.map(line).join("\n") : "(none)";
+  return `Earlier messages (oldest first):\n${before}\n\nTarget message:\n${line(input.target)}`;
+}
+
+/** The model's answer as stored: the stage clamped to 0-13 (anything else is none), confidence 0-1, quotes found in the target. */
+export function readingFromExtraction(x: MessageStageExtraction, input: StageInput): StageReading {
+  const stage = Number.isInteger(x.stage) && x.stage >= 0 && x.stage <= STAGE_MAX ? x.stage : NO_STAGE;
+  const confidence = Math.round(Math.min(1, Math.max(0, Number.isFinite(x.confidence) ? x.confidence : 0)) * 100) / 100;
+  const sent = stageText(input.target, input.names);
+  const evidence = [...new Set(x.evidence.map((q) => q.trim()).filter((q) => q.length > 0 && q.length <= 120 && sent.includes(q) && !/\[[A-Z_]+\]/u.test(q)))].slice(0, STAGE_EVIDENCE_MAX);
+  return { stage, confidence, evidence };
+}
+
+/** The request body of one reading (live and in a batch alike). */
+export function stageRequest(input: StageInput, model: string = STAGE_MODEL): Record<string, unknown> {
+  return {
+    model,
+    max_tokens: 4096,
+    fallbacks: "default", // re-run on Anthropic's recommended model if a safety classifier declines
+    output_config: { effort: STAGE_EFFORT, format: betaZodOutputFormat(MessageStageExtraction) },
+    system: [{ type: "text", text: STAGE_SYSTEM_PROMPT, cache_control: { type: "ephemeral" } }],
+    messages: [{ role: "user", content: stagePrompt(input) }],
+  };
+}
+
+/** What the batch backfill needs of the client (the SDK's beta.messages.batches). */
+export interface StageBatchClient {
+  beta: {
+    messages: {
+      batches: {
+        create(params: { requests: Array<{ custom_id: string; params: Record<string, unknown> }>; betas?: string[] }): PromiseLike<{ id: string; processing_status: string }>;
+        retrieve(id: string, params?: { betas?: string[] }): PromiseLike<{ id: string; processing_status: string; ended_at?: string | null; request_counts?: Record<string, number> }>;
+        results(id: string, params?: { betas?: string[] }): PromiseLike<AsyncIterable<StageBatchResult>>;
+      };
+    };
+  };
+}
+
+/** One line of a batch's results (only what is read). */
+export interface StageBatchResult {
+  custom_id: string;
+  result: { type: string; message?: { stop_reason?: string | null; content?: Array<{ type: string; text?: string }> } | null };
+}
+
+export interface ClaudeStageClassifierOptions {
+  model?: string;
+  client?: MessagesParseClient & Partial<StageBatchClient>;
+  apiKeySha256?: string | null;
+  apiKeyEnv?: string;
+}
+
+/** Claude reads the stage of one message (live), or many through a batch. */
+export class ClaudeStageClassifier {
+  readonly model: string;
+  readonly client: MessagesParseClient & Partial<StageBatchClient>;
+
+  constructor(opts: ClaudeStageClassifierOptions = {}) {
+    this.model = opts.model ?? STAGE_MODEL;
+    this.client = opts.client ?? (pinnedClient(opts.apiKeySha256, { apiKeyEnv: opts.apiKeyEnv }) as unknown as MessagesParseClient & StageBatchClient);
+  }
+
+  async classify(input: StageInput): Promise<StageReading> {
+    const response = await this.client.beta.messages.parse({ ...stageRequest(input, this.model), betas: BETAS });
+    if (response.stop_reason === "refusal") throw new MessageStageError(`model declined (${response.stop_details?.category ?? null})`);
+    if (response.parsed_output === null || response.parsed_output === undefined) throw new MessageStageError("no structured output returned");
+    return readingFromExtraction(MessageStageExtraction.parse(response.parsed_output), input);
+  }
+
+  private batches(): StageBatchClient["beta"]["messages"]["batches"] {
+    const b = this.client.beta.messages as Partial<StageBatchClient["beta"]["messages"]>;
+    if (!b.batches) throw new MessageStageError("this client has no Message Batches API");
+    return b.batches;
+  }
+
+  /** Submit one batch: `custom_id` = the message id (1-64 of A-Z a-z 0-9 _ -). Returns the batch id. */
+  async submit(items: ReadonlyArray<{ id: string; input: StageInput }>): Promise<string> {
+    const requests = items.map(({ id, input }) => ({ custom_id: id, params: stageRequest(input, this.model) }));
+    const b = await this.batches().create({ requests, betas: BETAS });
+    return b.id;
+  }
+
+  async status(batchId: string): Promise<{ state: string; ended_at: string | null }> {
+    const b = await this.batches().retrieve(batchId, { betas: BETAS });
+    return { state: b.processing_status, ended_at: b.ended_at ?? null };
+  }
+
+  /** The results of an ended batch: per custom id a reading, or why there is none. */
+  async *results(batchId: string, inputs: ReadonlyMap<string, StageInput>): AsyncGenerator<{ id: string; reading: StageReading | null; error: string | null }> {
+    for await (const r of await this.batches().results(batchId, { betas: BETAS })) {
+      const input = inputs.get(r.custom_id);
+      if (!input) continue;
+      yield { id: r.custom_id, ...batchReading(r, input) };
+    }
+  }
+}
+
+/** One batch result as a reading (succeeded with a schema-valid answer), else the reason (Korean-free token for the log). */
+export function batchReading(r: StageBatchResult, input: StageInput): { reading: StageReading | null; error: string | null } {
+  if (r.result.type !== "succeeded" || !r.result.message) return { reading: null, error: r.result.type || "errored" };
+  if (r.result.message.stop_reason === "refusal") return { reading: null, error: "refusal" };
+  const text = (r.result.message.content ?? []).filter((c) => c.type === "text").map((c) => c.text ?? "").join("");
+  try {
+    return { reading: readingFromExtraction(MessageStageExtraction.parse(JSON.parse(text)), input), error: null };
+  } catch {
+    return { reading: null, error: "malformed" };
+  }
+}
+
+/** A message id that can be a batch custom id. */
+export const BATCH_ID_RE = /^[A-Za-z0-9_-]{1,64}$/u;

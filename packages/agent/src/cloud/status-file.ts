@@ -17,7 +17,12 @@ export interface StudioServiceStatus {
   studio: Record<string, unknown>;
 }
 
-export function writeServiceStatus(file: string, status: ServiceStatus | StudioServiceStatus, now: Date = new Date()): void {
+/** The message stage service's status (kit 0.12.6, CRM_STAGE_STATUS_FILE, /run/g9-crm-stage/status.json): counts and the last error class. */
+export interface StageServiceStatus {
+  stages: Record<string, unknown>;
+}
+
+export function writeServiceStatus(file: string, status: ServiceStatus | StudioServiceStatus | StageServiceStatus, now: Date = new Date()): void {
   try {
     const tmp = `${file}.tmp`;
     writeFileSync(tmp, JSON.stringify({ schema_version: 1, written_at: now.toISOString(), ...status }, null, 1) + "\n", { mode: 0o644 });

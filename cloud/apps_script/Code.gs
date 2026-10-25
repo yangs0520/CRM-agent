@@ -6,7 +6,7 @@
  *   state/messages.json    메시지 로그(최근 14일 · 최대 2,000건) — 개인정보를 지운 사본만(원문은 VM DB 밖으로 안 나감)
  *   state/approvals.json   발송 승인 대기(고객에게 그대로 나갈 메시지 + 내부 확인 표) · 최근 결정 20건
  *   state/inquiries.json   문의·검색: 최근 14일 문의(최대 300건) + 문의 시험 20건 — 입력 값(해석한 조건) · AAA 반환 값(검색 결과)
- *   state/customers.json   고객 카드(24시간 창 · 동의 · 메시지 수 · 이어진 ERP 바이어) · 거래(14단계)와 그 기록 · ERP 계약 제안 · 고객 메모
+ *   state/customers.json   고객 카드(24시간 창 · 동의 · 메시지 수 · 이어진 ERP 바이어) · 거래(13단계 — 키트 0.12.6, 그 전 14단계)와 그 기록 · ERP 계약 제안 · 고객 메모
  *                          · CRM 이 쓴 메시지(초안 · 제시 · 발송 상태) · 채널별 발송 켜짐(channels)
  *   state/buyers.json      ERP 바이어 전체(키트 0.10.0 — ERP 일 마감 원장의 읽기 전용 거울): 바이어 정보 · 계약 내역 · 대차 합계 · 이어진 고객
  *                          · Telegram 연락처 후보 · ERP 원장 · 회사 Telegram 계정 상태
@@ -51,7 +51,7 @@
  * 내부 매입 검토용 — 외부 공유 금지
  */
 var BUCKET = 'g9-crm-data-PROJECT';  // ← 설치 때 안내된 버킷 이름으로 바꾸세요
-var GS_VERSION = 'crm-0.12.5';       // 이 Code.gs 의 버전 — 화면 '요약'과 ?diag 에서 확인
+var GS_VERSION = 'crm-0.12.6';       // 이 Code.gs 의 버전 — 화면 '요약'과 ?diag 에서 확인
 var API = 'https://storage.googleapis.com/storage/v1/b/';
 var UPLOAD = 'https://storage.googleapis.com/upload/storage/v1/b/';
 var STATE_FILES = { summary: 'state/summary.json', messages: 'state/messages.json', approvals: 'state/approvals.json', inquiries: 'state/inquiries.json',
@@ -63,10 +63,11 @@ var THUMBS_STATE_PREFIX = 'state/thumbs/';
 var THUMBS_PREFIX = 'thumbs/';
 var THUMB_JOB_RE = /^[0-9a-f]{32}$/;   // 썸네일 작업 번호(crm_thumb_jobs.job_id)
 /** 화면 요청 종류(계약 schema_version 1 — VM packages/agent/src/cloud/bridge.ts 와 같게) */
-var REQUEST_KINDS = ['DISPATCH_APPROVE', 'DISPATCH_REJECT', 'MESSAGE_RELABEL', 'MESSAGE_STATE', 'INQUIRY_TEST',
+var REQUEST_KINDS = ['DISPATCH_APPROVE', 'DISPATCH_REJECT', 'MESSAGE_RELABEL', 'MESSAGE_STATE', 'MESSAGE_STAGE', 'INQUIRY_TEST',
   'DEAL_CREATE', 'DEAL_STAGE', 'DEAL_EDIT', 'CUSTOMER_NOTE', 'MESSAGE_DRAFT',
   'BUYER_LINK', 'BUYER_UNLINK', 'TG_CONTACT_LINK', 'TG_CONTACT_DISMISS', 'BUYER_TG_DRAFT', 'ERP_SYNC', 'DEAL_ERP_LINK',
-  'TEMPLATE_DRAFT', 'STUDIO_REQUEST', 'STUDIO_PHOTOS', 'STUDIO_THUMBS', 'STUDIO_PICKS', 'MARK_SET', 'MARK_CLEAR', 'MARK_LIST'];
+  'TEMPLATE_DRAFT', 'STUDIO_REQUEST', 'STUDIO_PHOTOS', 'STUDIO_THUMBS', 'STUDIO_PICKS', 'MARK_SET', 'MARK_CLEAR', 'MARK_LIST',
+  'INQUIRY_SEARCH', 'PROPOSAL_DRAFT', 'SEARCH_THUMBS'];
 /** 바이어 · ERP 요청(키트 0.10.0) — 필드 검사는 buyerRequest_ */
 var BUYER_KINDS = ['BUYER_LINK', 'BUYER_UNLINK', 'TG_CONTACT_LINK', 'TG_CONTACT_DISMISS', 'BUYER_TG_DRAFT', 'ERP_SYNC', 'DEAL_ERP_LINK'];
 var MAX_BUYER_CODE_CHARS = 80;       // ERP 바이어 코드(crm_erp_buyers.code)
@@ -108,6 +109,14 @@ var MARK_KINDS = ['MARK_SET', 'MARK_CLEAR', 'MARK_LIST'];
 var MARK_FIELDS = { MARK_SET: ['customer_id', 'inquiry_id', 'vis'], MARK_CLEAR: ['customer_id', 'inquiry_id'], MARK_LIST: ['customer_id', 'inquiry_id'] };
 var MARK_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;   // studio/contract.ts MARK_REF_RE (inquiryId · customerRef)
 var MAX_MARK_VIS = 200;                                    // studio/contract.ts MARK_SET_MAX
+/**
+ * 대화의 인쿼리 흐름 · 검색 사진(키트 0.12.6 — VM cloud/bridge.ts checkFlowRequest 와 같은 검사, 정한 값만):
+ * INQUIRY_SEARCH(탐색 — 검색 저장) · PROPOSAL_DRAFT(차량 제시 — 저장한 검색의 추천 차 1 ~ 20대, 발송 승인 대기로) ·
+ * SEARCH_THUMBS(사진 보기 — 문의 또는 임의 검색의 차 1 ~ 10대, 고객 없는 썸네일)
+ */
+var FLOW_KINDS = ['INQUIRY_SEARCH', 'PROPOSAL_DRAFT', 'SEARCH_THUMBS'];
+var FLOW_FIELDS = { INQUIRY_SEARCH: ['customer_id', 'inquiry_id'], PROPOSAL_DRAFT: ['customer_id', 'inquiry_id', 'vis', 'note'], SEARCH_THUMBS: ['inquiry_id', 'search_id', 'vis'] };
+var MAX_PROPOSAL_VIS = 20;                                 // cloud/bridge.ts PROPOSAL_MAX_VIS
 var CONTROL_RE = /[\x00-\x1f\x7f-\x9f]/;
 /**
  * 고객에게 갈 글에서 거절하는 보이지 않는 글자 — VM(packages/agent/src/messages/gates.ts hasInvisible)과 같은 집합: 유니코드
@@ -127,7 +136,9 @@ var MAX_NOTE_CHARS = 200;            // 메모 — VM 이 결정 · 분류 기�
 var MAX_INQUIRY_CHARS = 2000;        // 문의 시험 — VM 이 받는 문의 길이(글자 수)
 var MAX_DRAFT_CHARS = 1000;          // [승인 요청] 메시지 — VM 이 받는 길이(글자 수)
 /** 거래(packages/agent/src/storage/deals.ts 와 같게) */
-var DEAL_STAGE_COUNT = 14;
+var DEAL_STAGE_COUNT = 13;           // 키트 0.12.6: 인쿼리 1~3 · 계약 4~9 · 물류 10~13 (storage/deals.ts DEAL_STAGES)
+var STAGE_RANGE_ERROR = '단계는 1 ~ ' + DEAL_STAGE_COUNT + ' 입니다';
+var MESSAGE_STAGE_RANGE_ERROR = '메시지 단계는 0(해당 없음) ~ ' + DEAL_STAGE_COUNT + ' 입니다';   // MESSAGE_STAGE(키트 0.12.6)
 var DEAL_ID_RE = /^D-[0-9]{4,}$/;
 var DEAL_STATUSES = ['open', 'hold', 'done', 'cancelled'];
 var DEAL_DOCS = ['export_declaration', 'deregistration'];
@@ -256,9 +267,10 @@ function getState(have) {
  *          web_draft_id?:string, manual?:{bl_no?:string, vessel?:string, eta?:string}, body?:string, vis?:string[],
  *          picks?:Array<{vis:string, job:string, idx?:number[], all?:boolean}>, picks_request?:string, inquiry_id?:string}} req
  *   DISPATCH_APPROVE: dispatch_id · confirm_account(true — 입금 계좌가 든 글을 '입금 계좌 = G9 계좌'로 확인함; 없으면 VM 이 그 글의 승인을 거절)
+ *   MESSAGE_STAGE(키트 0.12.6): message_id · stage(0 해당 없음 ~ 13) — 담당자가 고친 메시지 단계(분류 학습 자료 — 거래는 움직이지 않음)
  *   INQUIRY_TEST: text(문의, 2,000자까지) · date(AAA 날짜 YYYY-MM-DD, 비우면 가장 최근) — 검색만, 발송 없음
- *   DEAL_CREATE: customer_id · title(차량, 120자) · stage(1~14, 기본 1) · currency · offer_amount · message_id(근거 메시지 — 처리 완료로)
- *   DEAL_STAGE: deal_id · stage · amount · paid_on(7 입금 확인 · 10 완납 확인) · proposal(3: stock|price) · doc(14: {kind, state}) · message_id
+ *   DEAL_CREATE: customer_id · title(차량, 120자) · stage(1~13, 기본 1) · currency · offer_amount · message_id(근거 메시지 — 처리 완료로)
+ *   DEAL_STAGE: deal_id · stage · amount · paid_on(7 입금 확인 · 9 대금 완납) · proposal(3: stock|price) · doc(13: {kind, state}) · message_id
  *     — 되돌리기는 note(이유) 필수(VM 이 확인)
  *   DEAL_EDIT: deal_id · fields{title, status(open|hold|done|cancelled), currency, offer_amount, pi_no, pi_amount, terms, next_action}
  *   CUSTOMER_NOTE: customer_id · note(200자) — 고객 메모
@@ -287,6 +299,11 @@ function getState(have) {
  *     수집기(AAA)에 마킹해 고객(문의)별로 추적: VM 이 검색 결과에서 VIS 로 출품을 찾아 MQ /studio mark.set 으로 보냄(출품 키는 VM 만 앎)
  *   MARK_CLEAR · MARK_LIST(키트 0.12.5): customer_id · inquiry_id — 그 문의의 추적을 모두 끝냄(mark.clear) · 수집기에 지금 상태를 물음(mark.list).
  *     세 요청은 이 값만 받습니다(그 밖의 값은 거절) — 결과는 state/marks.json
+ *   INQUIRY_SEARCH(키트 0.12.6): customer_id · inquiry_id — 대화의 [탐색]: VM 이 AAA 검색(MQ)을 하고 결과를 저장(인쿼리 → 탐색; 시험 대역은 저장 안 함)
+ *   PROPOSAL_DRAFT(키트 0.12.6): customer_id · inquiry_id · vis(1 ~ 20) · note — 대화의 [차량 제시]: 저장한 검색의 추천 차로 제시 메시지를
+ *     만들어 발송 승인 대기로(offer-<요청 번호> — 승인 전에는 보내지 않음)
+ *   SEARCH_THUMBS(키트 0.12.6): inquiry_id 또는 search_id(임의 검색 요청 번호) · vis(1 ~ 10) — 검색 결과의 [사진 보기]: 고객 없는 썸네일 작업.
+ *     결과(result)는 STUDIO_THUMBS 처럼 'state/thumbs/<job>.json' → getThumbs(job) · getThumbPack(job, vis, k)
  *   고객에게 갈 글(MESSAGE_DRAFT · BUYER_TG_DRAFT · TEMPLATE_DRAFT)은 보이지 않는 글자를 거절하고, attachments(첨부)는 키트 0.12.0 까지 거절(파일은 0.13.0 부터)
  * @return {string} 요청 번호(requestResult 로 결과 확인)
  */
@@ -334,6 +351,8 @@ function submitRequest(req) {
     picksRequest_(req, o);
   } else if (MARK_KINDS.indexOf(kind) >= 0) {
     markRequest_(kind, req, o);
+  } else if (FLOW_KINDS.indexOf(kind) >= 0) {
+    flowRequest_(kind, req, o);
   } else if (kind === 'DISPATCH_APPROVE' || kind === 'DISPATCH_REJECT') {
     o.dispatch_id = refId_(req.dispatch_id, '발송');
     if (kind === 'DISPATCH_APPROVE' && req.confirm_account != null) {
@@ -352,6 +371,10 @@ function submitRequest(req) {
         if (labels.indexOf(l) < 0) labels.push(l);
       });
       o.labels = labels;
+    } else if (kind === 'MESSAGE_STAGE') {
+      var ms = req.stage;
+      if (typeof ms !== 'number' || Math.floor(ms) !== ms || ms < 0 || ms > DEAL_STAGE_COUNT) throw new Error(MESSAGE_STAGE_RANGE_ERROR);
+      o.stage = ms;
     } else {
       var st = String(req.state || '');
       if (MESSAGE_STATES.indexOf(st) < 0) throw new Error('처리 상태를 고르세요');
@@ -393,7 +416,7 @@ function dealRequest_(kind, req, o) {
     if (!title) throw new Error('차량(거래 이름)을 입력하세요');
     if (len(title) > 120) throw new Error('차량(거래 이름)은 120자까지입니다');
     o.title = title;
-    if (req.stage != null && req.stage !== '') { if (!stage(req.stage)) throw new Error('단계는 1 ~ 14 입니다'); o.stage = req.stage; }
+    if (req.stage != null && req.stage !== '') { if (!stage(req.stage)) throw new Error(STAGE_RANGE_ERROR); o.stage = req.stage; }
     if (req.currency != null && req.currency !== '') { if (!/^[A-Z]{3}$/.test(String(req.currency))) throw new Error('통화는 USD 처럼 세 글자입니다'); o.currency = String(req.currency); }
     if (req.offer_amount != null && req.offer_amount !== '') { if (!amount(req.offer_amount)) throw new Error('제시가가 올바르지 않습니다'); o.offer_amount = req.offer_amount; }
     message();
@@ -403,7 +426,7 @@ function dealRequest_(kind, req, o) {
   if (!DEAL_ID_RE.test(id) || id.length > 40) throw new Error('거래 번호가 없습니다');
   o.deal_id = id;
   if (kind === 'DEAL_STAGE') {
-    if (!stage(req.stage)) throw new Error('단계는 1 ~ 14 입니다');
+    if (!stage(req.stage)) throw new Error(STAGE_RANGE_ERROR);
     o.stage = req.stage;
     if (req.amount != null && req.amount !== '') { if (!amount(req.amount) || req.amount <= 0) throw new Error('입금액이 올바르지 않습니다'); o.amount = req.amount; }
     if (req.paid_on != null && req.paid_on !== '') {
@@ -611,6 +634,46 @@ function markRequest_(kind, req, o) {
     vis.push(s);
   });
   o.vis = vis;
+}
+
+/**
+ * 인쿼리 흐름 · 검색 사진(INQUIRY_SEARCH · PROPOSAL_DRAFT · SEARCH_THUMBS, 키트 0.12.6) — VM 과 같은 검사, 정한 값만(FLOW_FIELDS).
+ * 문의가 그 고객의 것인지 · VIS 가 저장한 검색의 추천 차인지 · 보낼 수 있는 채널인지는 VM 이 봄
+ */
+function flowRequest_(kind, req, o) {
+  var allowed = ['kind'].concat(FLOW_FIELDS[kind]);
+  Object.keys(req).forEach(function (k) {
+    if (allowed.indexOf(k) < 0) throw new Error('이 요청에 넣을 수 없는 값입니다: ' + k.slice(0, 40));
+  });
+  var vis = function (max, none, many) {
+    if (!Array.isArray(req.vis) || !req.vis.length) throw new Error(none);
+    if (req.vis.length > max) throw new Error(many);
+    var out = [];
+    req.vis.forEach(function (x) {
+      var s = typeof x === 'string' ? x.trim().toUpperCase() : '';
+      if (!VIS_RE.test(s)) throw new Error('VIS 는 8자리입니다 (VIN 10~17번째 — 영문 대문자 · 숫자, I · O · Q 없음)');
+      if (out.indexOf(s) >= 0) throw new Error('같은 차량(VIS)이 두 번 있습니다: ' + s);
+      out.push(s);
+    });
+    o.vis = out;
+  };
+  if (kind === 'SEARCH_THUMBS') {
+    var hasInquiry = req.inquiry_id != null && req.inquiry_id !== '', hasSearch = req.search_id != null && req.search_id !== '';
+    if (hasInquiry === hasSearch) throw new Error('문의 번호 또는 임의 검색 번호 중 하나가 필요합니다');
+    if (hasInquiry) {
+      if (typeof req.inquiry_id !== 'string' || !MARK_REF_RE.test(req.inquiry_id)) throw new Error('문의 번호가 올바르지 않습니다');
+      o.inquiry_id = req.inquiry_id;
+    } else {
+      if (typeof req.search_id !== 'string' || !REQUEST_ID_RE.test(req.search_id)) throw new Error('임의 검색 번호가 올바르지 않습니다');
+      o.search_id = req.search_id;
+    }
+    vis(MAX_THUMB_VIS, '사진을 볼 차량(VIS)을 하나 이상 고르세요', '썸네일은 한 번에 ' + MAX_THUMB_VIS + '대까지입니다');
+    return;
+  }
+  o.customer_id = refId_(req.customer_id, '고객');
+  if (typeof req.inquiry_id !== 'string' || !MARK_REF_RE.test(req.inquiry_id)) throw new Error('문의 번호가 올바르지 않습니다');
+  o.inquiry_id = req.inquiry_id;
+  if (kind === 'PROPOSAL_DRAFT') vis(MAX_PROPOSAL_VIS, '제시할 차량(VIS)을 하나 이상 고르세요', '제시는 한 번에 ' + MAX_PROPOSAL_VIS + '대까지입니다');
 }
 
 /** T08 선명(직접 입력): VM(messages/templates.ts checkManual)처럼 — 이유마다 따로 알림(붙여 넣은 소프트 하이픈은 화면에 안 보임) */

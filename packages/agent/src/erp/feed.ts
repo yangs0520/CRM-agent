@@ -5,7 +5,7 @@
  * Source: crm_erp_outbox (migration 009). Every crm_deal_events row - create, stage, edit, by staff, by the automatic
  * moves (actor crm:auto) or by `link` below - gets one outbox row from a deferred trigger at commit, holding the deal as
  * it stood after the whole change. Items are built from the outbox row and its event and validated against the
- * contract (`ErpFeedItem`, erp-feed/0.1) before they leave; an item that does not fit stops the read (Error, exit 1)
+ * contract (`ErpFeedItem`, erp-feed/0.2 - 13 stages since kit 0.12.6) before they leave; an item that does not fit stops the read (Error, exit 1)
  * instead of being skipped, so a reader never silently misses a change.
  *
  * Allow-list, not deny-list: only the contract's fields are copied out. The customer is its customer_id; the event note
