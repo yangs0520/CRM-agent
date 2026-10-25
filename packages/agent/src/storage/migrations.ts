@@ -1198,6 +1198,18 @@ ALTER TABLE crm_deals ADD COLUMN target text CHECK (char_length(target) <= 160);
 CREATE INDEX crm_deals_inquiry ON crm_deals (inquiry_id) WHERE inquiry_id IS NOT NULL;
 `,
   },
+  {
+    version: "023_listing_horizon",
+    sql: `
+-- 출품 창 (kit 0.12.8, owner 2026-10-25 ① - "AAA 날짜 미입력시>경매 진행 중 또는 경매 진행 예정(출품 확정 분) 전체 대상
+-- 조회"): listing_horizon_days' default went 7 → 30 (contracts/src/config.ts). The stored config (crm_settings
+-- 'agent_config') keeps every key with the default it had when it was written - the admin screen's markup · FX · threshold
+-- and \`crm llm-pin --save\` (cred set anthropic) all write it whole - so a VM that saved its settings before 0.12.8 would
+-- keep 7. No screen or command ever set this key: a stored 7 is the old default and becomes 30; any other value stays.
+UPDATE crm_settings SET value = jsonb_set(value, '{listing_horizon_days}', '30'::jsonb), updated_at = now()
+ WHERE key = 'agent_config' AND value->>'listing_horizon_days' = '7';
+`,
+  },
 ];
 
 /**

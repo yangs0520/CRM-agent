@@ -16,8 +16,9 @@
  *
  * Counts and the state only - never a lot key, a photo number or an address. VIN-less lots (KOLON) and the norm/
  * stand-in's hits are asked like any other: the lot key is enough. At most HIT_PHOTO_CONCURRENCY at a time, 20 a second,
- * all within HIT_PHOTO_BUDGET_MS, and X5 out of reach a few times in a row stops the asking (the rest 'error') - the
- * search is answered either way.
+ * all within HIT_PHOTO_BUDGET_MS. X5 out of reach a few times in a row stops the asking (the rest 'error'), and so does
+ * an answer about the collector as a whole - X5 refusing this VM (401 · 403: the rest 'error') or a collector before
+ * v7.12.18 (the rest 'unsupported') - as the thumbnail fetcher stops; the search is answered either way.
  */
 import { kstDate } from "../listing.js";
 import type { ThumbList, ThumbSource } from "../x5/thumbs.js";
@@ -92,6 +93,8 @@ export async function hitPhotos(source: ThumbSource | null, lots: ReadonlyArray<
   let next = 0;
   let nextStart = 0;
   let down = 0;
+  /** An answer about the collector itself: the lots not yet asked get its state without asking. */
+  let stop: HitPhotoState | null = null;
   const ask = async (key: string): Promise<ThumbList> => {
     let timer: NodeJS.Timeout | undefined;
     const late = new Promise<ThumbList>((resolve) => {
@@ -106,15 +109,22 @@ export async function hitPhotos(source: ThumbSource | null, lots: ReadonlyArray<
   const worker = async () => {
     while (next < todo.length) {
       const [key, date] = todo[next++]!;
-      if (Date.now() >= deadline || down >= DOWN_RUN) {
-        out.set(key, blank("error", at));
+      if (stop || Date.now() >= deadline || down >= DOWN_RUN) {
+        out.set(key, blank(stop ?? "error", at));
         continue;
       }
       const wait = Math.max(0, nextStart - Date.now());
       nextStart = Math.max(Date.now(), nextStart) + gap;
       if (wait) await sleep(wait);
+      // another worker's answer about the collector came while this one waited its turn
+      if (stop) {
+        out.set(key, blank(stop, at));
+        continue;
+      }
       const l = await ask(key);
       down = !l.ok && l.kind === "network" ? down + 1 : 0;
+      if (!l.ok && (l.kind === "auth" || l.kind === "forbidden")) stop = "error";
+      else if (!l.ok && l.kind === "not_supported") stop = "unsupported";
       out.set(key, hitPhotoOf(l, date, now));
     }
   };

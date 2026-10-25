@@ -115,6 +115,20 @@ describe("a search hit's photo reference (X5 /x5/thumbs)", () => {
     const gone: ThumbSource = { list: async (k) => (down.push(k), { ok: false, kind: "network" }), photo: async () => ({ ok: false, kind: "bad" }) };
     const g = await hitPhotos(gone, lots(6), NOW, { concurrency: 1, ratePerSecond: 1000 });
     expect([down.length, [...g.values()].every((p) => p.state === "error")]).toEqual([3, true]);
+    // an answer about the collector itself (refused · too old): asked once, the rest take its state; an unknown lot is per lot
+    for (const [kind, state] of [["auth", "error"], ["forbidden", "error"], ["not_supported", "unsupported"]] as const) {
+      const asked: string[] = [];
+      const src: ThumbSource = { list: async (k) => (asked.push(k), { ok: false, kind }), photo: async () => ({ ok: false, kind: "bad" }) };
+      const r = await hitPhotos(src, lots(6), NOW, { concurrency: 1, ratePerSecond: 1000 });
+      expect([kind, asked.length, [...r.values()].map((p) => p.state)]).toEqual([kind, 1, Array(6).fill(state)]);
+    }
+    // the workers still waiting their turn see it too: at the default 3 at a time, still asked once
+    const once: string[] = [];
+    const r3 = await hitPhotos({ list: async (k) => (once.push(k), { ok: false, kind: "not_supported" }), photo: async () => ({ ok: false, kind: "bad" }) }, lots(6), NOW);
+    expect([once.length, [...r3.values()].map((p) => p.state)]).toEqual([1, Array(6).fill("unsupported")]);
+    const unknown: string[] = [];
+    const u = await hitPhotos({ list: async (k) => (unknown.push(k), { ok: false, kind: "unknown_lot" }), photo: async () => ({ ok: false, kind: "bad" }) }, lots(4), NOW, { concurrency: 1, ratePerSecond: 1000 });
+    expect([unknown.length, [...u.values()].every((p) => p.state === "unknown_lot")]).toEqual([4, true]);
     // a source that throws is that lot's error; a lookup past the time for photos is too
     const thrown = await hitPhotos({ list: async () => Promise.reject(new Error("x")), photo: async () => ({ ok: false, kind: "bad" }) }, lots(1), NOW);
     expect([...thrown.values()][0]!.state).toBe("error");

@@ -33,7 +33,7 @@
 1. **`filters.listing` 구현(계약 §8.3)** — 순위 **전에** SQL 에서: `states` 의 상태만(`upcoming` 은 회차 `scheduled` 이고 경매일 ≤ 오늘 + `horizon_days` KST, `in_auction` 은 회차 `open` · 결과 전, `passed` 는 회차가 `closed` 되기 전까지), 낙찰 · 상담체결 · 취소 · 출품취소 · 미확인은 늘 뺌, 상태는 수집기 DB(`auc.auction_result` 최신 판 · `lot_current.status` · `auction_event`)에서 60초 안의 값. `dedupe_vis`: VIS 마다 1대(예정 가까운 날 > 진행 중 > 유찰 최근), VIS 없는 차는 묶지 않음. 칸이 없는 X2 는 지금과 같게.
 2. **창 안에서 순위** — W > D > I 빔과 T 상위 k 를 창 · 범위 · 기본 하드 제외를 지난 출품 안에서만(계약 §1.2 "범위 안", 검토 G6). 지난 회차가 k 를 차지하지 않게.
 3. **`estimate_manwon` 채움** — X3 `price` · X5 `price` 에 출품 리스트(대시보드)와 같은 예측 시세(만원). 이것이 없으면 예정 출품은 제시되지 않음.
-4. **`listing_state` · `state_at` · `round_state` · `round_ends_at`** 를 X3 · X5 에(계약 §8.1 · §8.2) — CRM 은 이미 읽음.
+4. **`listing_state` · `state_at` · `round_state` · `round_ends_at`** 를 X3 · X5 에(계약 §8.1 · §8.2) — CRM 은 이미 읽음. **1 과 같은 판에 내기:** 1 이 `in_auction` 을 들이면 CRM 이 진행 중 출품을 가려(Q67 — 제시하지 않음) 보이는 근거가 이 칸이므로, 없으면 CRM 은 X5 경매일 · 18:00 판정으로만 가림.
 5. **(선택) 7일 넘는 목록** — "출품 확정 분 전체"가 7일을 넘어야 하면 `archive.ts` 의 앞쪽 창을 넓히거나, 검색 때 예정 출품을 `auc.*` 에서 바로 읽음. 소유자 결정 전까지는 7일 그대로도 됨(CRM 은 30일을 보내도 없는 날은 비어 있을 뿐).
 6. 스키마 사본 `encoder/tests/contracts/SearchRequest.schema.json` 에 `listing` 을 더하고(CRM `packages/contracts/schemas/ListingFilter.schema.json`), 아래 시험을 `encoder/tests/` 에.
 

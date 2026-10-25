@@ -1942,6 +1942,9 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
   function inqTarget(e) { var t = e && e.target && typeof e.target === 'object' ? e.target : null; return t ? str(t.label) : ''; }
   /* what goes before an inquiry's time: its number, else 문의 */
   function inqHead(e) { return (inqNo(e) || '문의') + ' · '; }
+  /** The 탐색번호 a message or a dispatch carries (inquiry_no), as a span - nothing when it has none. */
+  function inqNoOf(x) { var n = str(x && x.inquiry_no); return INQ_NO_RE.test(n) ? n : ''; }
+  function inqNoChip(x) { var n = inqNoOf(x); return n ? h('span', { class: 'inq-no', 'data-inq-no': n, text: n }) : null; }
   function inqOffers(e) { return arr(e && e.offers).filter(function (o) { return o && typeof o === 'object' && str(o.dispatch_id); }); }
   function offerLine(o) { return '제시 ' + (num(o.cars) || 0) + '대 · ' + dispStatus(o) + ' · ' + hm(o.at); }
   function searchLine(sr) {
@@ -3246,14 +3249,14 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
         : chanKey(x.channel) === 'telegram' ? (own(TG_LOG_TITLE, str(x.sender)) ? TG_LOG_TITLE[str(x.sender)] : TG_LOG_TITLE.staff) : '담당자 답장 (휴대폰 앱)';
       text = str(x.text_redacted) || '(' + (KIND_NAME[x.kind] || str(x.kind)) + ')';
       if (x.direction === 'in') chips = arr(x.labels).map(labelChip).concat([stateChip(x.state)]);
-      chips = chips.concat(changeMarks(x));
+      chips = (inqNoOf(x) ? [inqNoChip(x)] : []).concat(chips, changeMarks(x));
     } else if (it.t === 'inq') {
       var sr = x.search || {};
-      ic = 'search'; title = '문의 · 탐색';
+      ic = 'search'; title = inqHead(x) + '탐색';
       text = (str(x.text_redacted).split('\n')[0] || '(텍스트 없음)') + '\n' + (str(sr.backend) === 'none' ? 'AAA 검색 전' : '검색 ' + (Number(sr.hits_total) || 0) + '대 · 추천 ' + (Number(sr.picks) || 0) + '대' + (sr.outcome ? ' — ' + str(sr.outcome) : ''));
     } else if (it.t === 'disp') {
       ic = 'approve';
-      title = (x.kind !== 'draft' ? dispTag(x) : dispTemplate(x) ? '정형 문구 · ' + dispTag(x) : '직접 작성 메시지') + ' — ' + (sendText(x) || { pending_approval: '승인 대기', approved: '승인 (발송 꺼짐)', rejected: '반려' }[x.status] || str(x.status));
+      title = (inqNoOf(x) ? inqNoOf(x) + ' · ' : '') + (x.kind !== 'draft' ? dispTag(x) : dispTemplate(x) ? '정형 문구 · ' + dispTag(x) : '직접 작성 메시지') + ' — ' + (sendText(x) || { pending_approval: '승인 대기', approved: '승인 (발송 꺼짐)', rejected: '반려' }[x.status] || str(x.status));
       text = str(x.body) + (x.decided_by ? '\n' + actorName(x.decided_by) : '');
     } else if (it.t === 'ev') {
       ic = 'deal'; title = x.kind === 'create' ? '새 거래' : x.kind === 'edit' ? '거래 수정' : '거래 단계';
@@ -4805,7 +4808,8 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
     Object.keys(states).forEach(function (i) { var s = states[i]; if (own(PHOTO_WHY, s)) counts[s] = (counts[s] || 0) + 1; });
     ['expired', 'pending', 'missing', 'failed', 'cap'].forEach(function (s) { if (counts[s]) out.push(THUMB_TILE[s] + ' ' + counts[s] + '장 — ' + PHOTO_WHY[s]); });
     if (Object.keys(unlisted).length) out.push(PHOTO_UNLISTED);
-    if (!out.length && ended && !Object.keys(states).length) out.push(PHOTO_NONE);
+    // 'the collector lists none' only for a car whose lots X5 listed (a job failed before its plan has none - its line says why)
+    if (!out.length && ended && arr(v.lots).length && !Object.keys(states).length) out.push(PHOTO_NONE);
     return out.join(' · ');
   }
   /* a photo's data: base64 of a JPEG (FF D8 FF …), within the size the VM allows */
@@ -5091,6 +5095,7 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
         chanChip(m.channel),
         h('span', { class: 'dir', text: dirName(m) + (ORIGIN[m.source] ? ' · ' + ORIGIN[m.source] : '') }),
         h('span', { class: 'who', text: who(m.customer) }),
+        inqNoChip(m),
         stateChip(m.state)
       ].concat(changeMarks(m))),
       h('div', null, (m.labels || []).length ? m.labels.map(labelChip) : [h('span', { class: 'muted', text: '분류 없음' })])

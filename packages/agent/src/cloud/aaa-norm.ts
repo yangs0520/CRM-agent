@@ -195,10 +195,28 @@ export class AaaNormBackend {
       parts.push({ date: d, key: this.dayKey(d, files), files });
     }
     const key = ["live", today, ...parts.map((p) => p.key)].join("||");
+    // days that left the window are not read again by the live scope (a chosen past date parses its day anew), and an
+    // older live world gives way to this one
+    for (const k of [...this.days.keys()]) if (k.slice(0, 10) < today) this.days.delete(k);
+    for (const k of [...this.worlds.keys()]) if (k.startsWith("live||") && k !== key) this.worlds.delete(k);
     return this.world(key, dates, async () => {
+      // one day that cannot be read (a broken or vanished file) leaves the others searchable: it is named in the
+      // warnings, and the world is not kept so the next search tries that day again
       const read: AaaDay[] = [];
-      for (const p of parts) read.push(await this.readDay(p.date, p.key, p.files));
-      return { date: null, days: pick, scope: liveScopeText(pick), world: this.trialWorld(mergeAaaDays(read, today), dates, `live-${pick[0]}_${pick.at(-1)}`) };
+      const skipped: string[] = [];
+      for (const p of parts) {
+        try {
+          read.push(await this.readDay(p.date, p.key, p.files));
+        } catch (err) {
+          if (!(err instanceof AaaDataError)) throw err;
+          skipped.push(`${p.date}: 읽지 못함 — ${err.message}`);
+        }
+      }
+      if (!read.length) throw new AaaDataError(`AAA norm/ 의 오늘(${today}) 이후 날짜를 하나도 읽지 못했습니다 — ${skipped[0]}`);
+      const got = read.map((d) => d.date);
+      const merged = mergeAaaDays(read, today);
+      merged.warnings.push(...skipped);
+      return { date: null, days: got, scope: liveScopeText(got), world: this.trialWorld(merged, dates, `live-${got[0]}_${got.at(-1)}`), partial: skipped.length > 0 };
     });
   }
 
@@ -208,17 +226,19 @@ export class AaaNormBackend {
   }
 
   /** A world by its key: cached (the newest KEEP_WORLDS), built once while other callers wait for it. */
-  private async world(key: string, dates: string[], make: () => Promise<Omit<AaaWorld, "dates" | "key">>): Promise<AaaWorld> {
+  private async world(key: string, dates: string[], make: () => Promise<Omit<AaaWorld, "dates" | "key"> & { partial?: boolean }>): Promise<AaaWorld> {
     const cached = this.worlds.get(key);
     if (cached) return { ...cached, dates };
     let pending = this.building.get(key);
     if (!pending) {
       pending = make()
-        .then((w): AaaWorld => {
+        .then(({ partial, ...w }): AaaWorld => {
           this.builds += 1;
           const built: AaaWorld = { ...w, dates, key };
-          this.worlds.set(key, built);
-          while (this.worlds.size > KEEP_WORLDS) this.worlds.delete(this.worlds.keys().next().value!);
+          if (!partial) {
+            this.worlds.set(key, built);
+            while (this.worlds.size > KEEP_WORLDS) this.worlds.delete(this.worlds.keys().next().value!);
+          }
           return built;
         })
         .finally(() => this.building.delete(key));

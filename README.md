@@ -350,6 +350,7 @@ node packages/agent/dist/cli.js messages train --apply                          
 | `020_message_stages` (v0.12.6) | `crm_message_stages`(메시지마다 Claude 가 읽은 단계 · 담당자가 고친 단계 — 글 없음) · `crm_stage_batches`(지난 메시지 일괄) · `crm_message_stage_requests`(반영한 화면 요청 번호 — 같은 요청은 한 번만) · `crm_stage_calls`(하루 상한이 세는 과금 호출, 2일 보관) · `crm_adhoc_searches`(임의 검색 이력 90일) · `crm_thumb_jobs` 의 보기용 작업(`purpose = view` · `view_lots`) |
 | `021_web_users` (v0.12.7) | `crm_web_users`(전용 주소 계정 — 이메일 · 역할 approver · staff · viewer · 켜짐; `APPROVERS` 계정은 행 없이 승인자) |
 | `022_inquiry_no` (v0.12.8) | `crm_inquiries.inquiry_no`(탐색번호 INQ-YYMMDD-NNN — 한국 날짜 · 그날 순번, 기존 문의도 번호 · 새 문의는 INSERT 트리거) · `crm_deals.inquiry_id` · `target`(거래를 만든 문의 · 그때의 탐색 대상) |
+| `023_listing_horizon` (v0.12.8) | 저장된 설정 `agent_config.listing_horizon_days` 가 옛 기본값 7 이면 30 으로(날짜 없는 탐색의 범위 — 다른 값은 그대로) |
 
 마이그레이션 이름은 키트 0.11.0(PR #2 — `012_web_posts` · `013_web_drafts`, SQL 도 그대로)과 같고 0.12.0 은 `014_templates` 하나를 더합니다. 적용 기록이 이름 전체로 남으므로 0.11.0 DB 는 `014` 만, 0.10.0 DB 는 `012`~`014` 를 적용합니다(`storage.test.ts` 가 두 경우를 확인). 0.8.0 전에 STUDIO 시안 브랜치 키트(0.6.2 · 0.6.3 · 0.7.1)를 거친 DB 는 같은 표가 옛 이름 `007_web_posts` · `008_web_drafts` 로 적혀 있어, 키트 0.11.1 · 0.12.1 의 `migrate()` 가 먼저 그 줄을 `012` · `013` 으로 바꿔 적습니다(`LEGACY_VERSIONS` — 표는 다시 만들지 않음, 사용자 VM 이 그 경우). 배포하지 않은 개발판의 `012_templates` 가 적힌 DB 만 아무것도 바꾸기 전에 멈춥니다(`MigrationLineError`). 고객 벡터는 릴리스별로 저장하고 섞지 않습니다. 인코더 릴리스가 바뀌면 다음 사이클이 새 공간에서 다시 계산합니다.
 

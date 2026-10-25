@@ -1206,13 +1206,45 @@ describe("kit 0.12.8: a search without a date (owner ① 진행 중 · 예정 �
     expect(done("reqLive00003")?.error).toMatch(/^AAA norm\/ 에 오늘\(2026-10-20\) 이후 날짜가 없습니다/u);
   });
 
-  it("임의 검색: each shown hit's photo reference from X5 by its lot key (ok · pending · unknown_lot · unsupported · none; expired on a past day) - counts and state only, kept in the result and the history", async () => {
+  it("a day that cannot be read leaves the others searchable (named in the warnings, the world not kept); days that left the window are parsed anew", async () => {
+    aaaGcs.putBytes(`norm/dashboard_${D3}.json`, Buffer.from("{not json", "utf8"), "application/json");
+    const aaa = aaaBackend();
+    const w = await aaa.openLive(NOW, 30);
+    expect(w.days).toEqual([TODAY, D1, D5]);
+    expect(w.scope).toBe("진행 중 · 예정 전체 (10-11 ~ 10-16)");
+    expect(w.world.day.warnings.some((x) => x.startsWith(`${D3}: 읽지 못함 — dashboard_${D3}.json`))).toBe(true);
+    // not kept: the next search tries that day again (the days read stay parsed)
+    const builds = aaa.builds;
+    await aaa.openLive(NOW, 30);
+    expect(aaa.builds).toBe(builds + 1);
+    // every day unreadable: refused, naming the first
+    for (const d of [TODAY, D1, D5]) aaaGcs.putBytes(`norm/dashboard_${d}.json`, Buffer.from("{not json", "utf8"), "application/json");
+    await expect(aaaBackend().openLive(NOW, 30)).rejects.toThrow(`AAA norm/ 의 오늘(${TODAY}) 이후 날짜를 하나도 읽지 못했습니다 — ${TODAY}: 읽지 못함`);
+  });
+
+  it("the parsed days before today are let go when the live scope moves on (a chosen past day reads its files again)", async () => {
+    const aaa = aaaBackend();
+    const dashReads = (d: string) => reads().filter((n) => n.startsWith(`norm/dashboard_${d}.json`)).length;
+    await aaa.openLive(NOW, 30);
+    await aaa.open(TODAY);
+    expect(dashReads(TODAY)).toBe(1); // the chosen day used the parsed day of the live scope
+    await aaa.openLive(new Date("2026-10-12T03:00:00Z"), 30); // the next day: today's day left the window
+    await aaa.open(TODAY);
+    expect(dashReads(TODAY)).toBe(1); // its world is still kept
+    await aaa.openLive(new Date("2026-10-12T03:00:00Z"), 3);
+    await aaa.open(D3);
+    await aaa.open(D5);
+    await aaa.open(TODAY); // pushed out of the kept worlds and no longer parsed: read again
+    expect(dashReads(TODAY)).toBe(2);
+  });
+
+  it("임의 검색: each shown hit's photo reference from X5 by its lot key (ok · pending · unknown_lot · error · none; expired on a past day; a collector before v7.12.18: unsupported, asked once) - counts and state only, kept in the result and the history", async () => {
     await seed();
     const { source, calls } = fakeThumbs({
       "kcar|R1004|172|B|2001": { ok: true, seqs: [1, 2, 3, 9], photos: 12, where: "thumbs", kept: 3, extracted: 1 },
       "kcar|R3004|172|B|2001": { ok: true, seqs: [], photos: 8, where: null, kept: 0, extracted: 0 },
       "kcar|R5004|172|B|2001": { ok: false, kind: "unknown_lot" },
-      "kcar|R3004|172|B|2002": { ok: false, kind: "not_supported" },
+      "kcar|R3004|172|B|2002": { ok: false, kind: "busy" },
       "kcar|R0906|172|B|2001": { ok: true, seqs: [], photos: 5, where: null, kept: 0, extracted: 0 },
     });
     request("reqPhoto0001", { kind: "INQUIRY_TEST", text: TEXT });
@@ -1225,7 +1257,7 @@ describe("kit 0.12.8: a search without a date (owner ① 진행 중 · 예정 �
     expect(photo("K Car · 1004회 · 2001")).toEqual({ count: 12, kept: 3, extracted: 1, state: "ok", at });
     expect(photo("K Car · 3004회 · 2001")).toEqual({ count: 8, kept: 0, extracted: 0, state: "pending", at }); // today: kept around the auction
     expect(photo("K Car · 5004회 · 2001")).toEqual({ count: null, kept: 0, extracted: 0, state: "unknown_lot", at });
-    expect(photo("K Car · 3004회 · 2002")).toEqual({ count: null, kept: 0, extracted: 0, state: "unsupported", at }); // a collector before v7.12.18
+    expect(photo("K Car · 3004회 · 2002")).toEqual({ count: null, kept: 0, extracted: 0, state: "error", at }); // X5 busy for that lot
     expect(hits.filter((h) => h.photos?.state === "none").length).toBe(hits.length - 4);
     // the past day (chosen): listed photos, none kept or extracted, the thumbs deleted at D+2
     expect(testFile("reqPhoto0002")!.inquiry.search.hits.find((h) => h.house === "K Car · 0906회 · 2001")!.photos).toEqual({ count: 5, kept: 0, extracted: 0, state: "expired", at });
@@ -1243,6 +1275,14 @@ describe("kit 0.12.8: a search without a date (owner ① 진행 중 · 예정 �
     await withAaa(aaaBackend(), source).runOnce();
     expect(calls.length).toBe(before);
     expect(inquiries().inquiries.find((e) => e.id === "Q1")!.search.hits.every((h) => h.photos === null)).toBe(true);
+    // a collector before v7.12.18 (no /x5/thumbs - an answer about the collector, not a lot): asked once, every hit 'unsupported'
+    const old = fakeThumbs({}, { ok: false, kind: "not_supported" });
+    request("reqPhoto0004", { kind: "INQUIRY_TEST", text: TEXT });
+    await withAaa(aaaBackend(), old.source).runOnce();
+    const oldHits = testFile("reqPhoto0004")!.inquiry.search.hits;
+    expect(oldHits.length).toBeGreaterThan(3);
+    expect(oldHits.map((h) => h.photos?.state)).toEqual(oldHits.map(() => "unsupported"));
+    expect(old.calls.length).toBe(1);
   });
 
   it("[탐색] (INQUIRY_SEARCH) keeps the photo reference of the rows it shows with the stored search; inquiries.json shows it without asking X5 again", async () => {
