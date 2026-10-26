@@ -16,8 +16,10 @@ export { normalizeResult, type NormalizedResult } from "./listing.js";
 const MANWON = 10_000;
 
 /**
- * Why a lot is not offered. IN_AUCTION and PASSED_CLOSED are the 출품 창 of PRD §3 D19: a lot with no result is not
- * offered once its round has opened (Q67), and a passed lot only until its auction closes (Q68).
+ * Why a lot is not offered. PASSED_CLOSED is the 출품 창 of PRD §3 D19: a passed lot is offered only until its round
+ * closes (Q68 - 회차 마감 = 경매 종료). IN_AUCTION was its other half until kit 0.12.8 - a lot with no result was not
+ * offered once its round had opened (Q67); since 0.12.9 (owner 2026-10-26, Q168) such a lot is offered at its 예측
+ * 낙찰가, so classifyLotPrice no longer gives it - it stays for the searches stored before (their 제외 rows).
  */
 export type NotOfferedReason =
   | "WON_BY_US_UNKNOWN"
@@ -44,8 +46,8 @@ const notOffered = (reason: NotOfferedReason, auction_result: AuctionResult | nu
 
 /**
  * The lot state and 적용 가격 of an X3 / X5 price. With a clock (live searches) the 출품 창 applies too: a lot with no
- * result only while its round is scheduled, a passed lot only until its round closes - and not when nothing tells
- * its auction day. Without one (trial, other methods) the state alone decides.
+ * result until its round closes - scheduled or, since kit 0.12.9 (Q168), in progress - and a passed lot only until its
+ * round closes, not when nothing tells its auction day. Without one (trial, other methods) the state alone decides.
  */
 export function classifyLotPrice(p: LotPrice, t?: ListingClock | null): LotOfferBasis {
   if (p.status === "낙찰가") {
@@ -78,10 +80,11 @@ export function classifyLotPrice(p: LotPrice, t?: ListingClock | null): LotOffer
       return target("passed", krw(p.hope_manwon));
     }
     case "in_auction":
-      return notOffered("IN_AUCTION");
     case "upcoming": {
+      // 경매 전 and - kit 0.12.9, owner 2026-10-26 (Q168, Q67 reversed) - 진행 중 alike: the 예측 낙찰가 (× offer_markup),
+      // AAA's word or the clock's open round; nothing tells whether it sells before the offer is approved (Q66). A round
+      // the clock has closed with no result in is not offered (a result not in yet).
       const round = t ? roundStateAt(p, t) : null;
-      if (round?.state === "open") return notOffered("IN_AUCTION");
       if (round?.state === "closed") return notOffered("RESULT_UNKNOWN");
       return target("upcoming", krw(p.estimate_manwon));
     }

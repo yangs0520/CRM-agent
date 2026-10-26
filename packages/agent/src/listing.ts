@@ -1,10 +1,12 @@
 /**
  * 출품 상태 · 회차 상태 (AAA_SEARCH_CONTRACT 1.2 §8, PRD §3 D19): where a lot stands in its auction at a given time.
  *
- * Q67 (사용자 결정 2026-10-12): a lot is offered as 경매 전 (예측 낙찰가) only before its round opens (경매 개시);
- * after that only its passed lots come back, at the 희망가. Q68: a passed lot is offered until 경매 종료 of its auction
- * day (통상 ~18:00 이전). AUTO AUCTION ANALYSIS sends the states (X3 / X5 `price`, vector.control round events); until
- * it does, the CRM judges from X5's auction date and times and closes the auction day at `close_fallback_kst`.
+ * Q168 (사용자 결정 2026-10-26, kit 0.12.9 - Q67 of 2026-10-12 reversed): a lot with no result is offered at its 예측
+ * 낙찰가 while its round is scheduled and while it is in progress (진행 중), not once the round has closed; until 0.12.8 it
+ * was offered only before its round opened (경매 개시). Q68: a passed lot is offered at its 희망가 until 경매 종료 of its
+ * auction day (회차 마감, 통상 ~18:00 이전). AUTO AUCTION ANALYSIS sends the states (X3 / X5 `price`, vector.control
+ * round events); until it does, the CRM judges from X5's auction date and times and closes the auction day at
+ * `close_fallback_kst`.
  */
 import type { ListingState, LotPrice, RoundState } from "@crm/contracts";
 
@@ -85,7 +87,8 @@ export interface RoundAt {
  * The round state at `t.now`. An end that has passed closes the round whatever was last heard (a missed event);
  * otherwise AAA's state (X3 / X5, then the round event); otherwise the clock: a day before today is closed, a day after
  * is scheduled, and on the auction day the round is open from its announced start - or from the start of the day
- * when no start is known (Q67: nothing is offered as 경매 전 on its auction day without a known start).
+ * when no start is known (the screen says 진행 중; until kit 0.12.8 nothing was offered as 경매 전 then - Q67, now Q168
+ * offers a lot with no result until its round closes either way).
  */
 export function roundStateAt(p: Pick<LotPrice, "round_state" | "round_ends_at">, t: ListingClock): RoundAt {
   const now = Date.parse(t.now);
@@ -123,8 +126,10 @@ export function listingStateText(p: LotPrice, t: ListingClock | null): string {
   const r = roundStateAt(p, t);
   const at = (ms: number | null) => (ms === null ? null : kstClock(ms));
   if (state === "upcoming" || state === "in_auction") {
-    if (state === "in_auction" || r.state === "open") return "진행 중";
+    // a round that has closed first: AAA's 'in_auction' with an end that passed is a result not in yet (classifyLotPrice
+    // RESULT_UNKNOWN), never 진행 중
     if (r.state === "closed") return "결과 미확인 · 경매 종료";
+    if (state === "in_auction" || r.state === "open") return "진행 중";
     if (!t.auction_date) return "예정";
     const days = Math.round((Date.parse(`${t.auction_date}T00:00:00Z`) - Date.parse(`${kstDate(t.now)}T00:00:00Z`)) / 86_400_000);
     const open = at(r.opens_at);

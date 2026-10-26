@@ -1660,7 +1660,7 @@ describe("MARK_SET · MARK_CLEAR · MARK_LIST and state/marks.json - AAA inquiry
       inquiries: [
         {
           inquiry_id: INQ,
-          inquiry_no: "INQ-261017-001", // kit 0.12.8: the inquiry's 탐색번호
+          inquiry_no: "INQ_261017-001", // kit 0.12.8: the inquiry's 탐색번호
           customer_id: C,
           active: 5,
           requests: [req({})],
@@ -1785,7 +1785,7 @@ describe("MARK_SET · MARK_CLEAR · MARK_LIST and state/marks.json - AAA inquiry
     expect(marksFile().inquiries).toEqual([
       {
         inquiry_id: INQ,
-        inquiry_no: "INQ-261017-001",
+        inquiry_no: "INQ_261017-001",
         customer_id: C,
         active: 0,
         requests: [{ kind: "set", source: "screen", dispatch_id: null, screen_request: r.id, at: NOW.toISOString(), sent: false, answered_at: null, error: `${MQ_VM_OLD_0125} (mark.set 쓰기 권한 없음)` }],

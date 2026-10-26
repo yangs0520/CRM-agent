@@ -537,6 +537,7 @@ describe("systemd units", () => {
     expect(values(unit("g9-crm-sync.service"), "EnvironmentFile")).toEqual([
       "/etc/g9-crm/crm.env",
       "-/etc/g9-crm/erp.env",
+      "-/etc/g9-crm/erp-auto.env", // kit 0.12.9: sudo g9crm erp auto on|off
       "-/etc/g9-crm/tg-send.env",
       "-/etc/g9-crm/studio-pages.env",
       "-/srv/g9-crm/.creds/db.env",
@@ -3600,6 +3601,54 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
     }
   });
 
+  it("kit 0.12.9 erp auto [on|off]: on with no file; off · on write erp-auto.env (0644) and restart the bridge; status says which; sync loads the file; anything else refused before anything changes", () => {
+    const vm = fakeVm();
+    try {
+      const file = join(vm.etc, "erp-auto.env");
+      const body = () => readFileSync(file, "utf8").split("\n").filter((l) => !l.startsWith("#"));
+      const restarts = ["is-enabled --quiet g9-crm-sync", "restart g9-crm-sync"];
+      // no file: on
+      const shown = vm.g9crm("erp auto");
+      expect([shown.code, shown.stderr]).toEqual([0, ""]);
+      expect(shown.stdout).toBe(
+        "ERP 거래 단계: 자동 — ERP 문서에 이어진 진행 거래는 ERP 사실(P/I · 입금 · 정식 계약 · 완납 · 입고 · 선적 대기 · 출고 · 말소)대로 앞으로만 넘어가고, 그 문의에서 제시한 차와 VIN 끝 6자리가 맞는 문서가 하나면 저절로 연결됩니다 (보류 · 취소 · 완료 거래는 손으로만)\n" +
+          "끄기: sudo g9crm erp auto off (ERP 사실은 제안으로만)\n",
+      );
+      expect(existsSync(file)).toBe(false);
+      // off: written, the bridge restarted
+      const off = vm.g9crm("erp auto off");
+      expect([off.code, off.stderr]).toEqual([0, ""]);
+      expect(off.stdout).toBe("ERP 거래 단계 자동 이동을 껐습니다(CRM_ERP_AUTO_STAGE=off) — ERP 사실은 제안으로만 보이고, 이미 옮겨진 단계는 그대로입니다\n다시 시작: g9-crm-sync\n");
+      expect(body()).toEqual(["CRM_ERP_AUTO_STAGE=off", ""]);
+      expect([mode(file), statSync(file).uid]).toEqual([0o644, 0]);
+      expect(readdirSync(vm.etc).filter((f) => f.startsWith("erp-auto"))).toEqual(["erp-auto.env"]);
+      expect(vm.systemctl()).toEqual(restarts);
+      expect(vm.g9crm("erp auto").stdout).toBe("ERP 거래 단계: 제안만(CRM_ERP_AUTO_STAGE=off) — ERP 사실은 거래 상세에 제안으로 보이고 담당자가 [단계 반영]\n켜기: sudo g9crm erp auto on\n");
+      vm.setMode("lines");
+      expect(vm.g9crm("status").stdout).toContain("  거래 단계: 제안만(CRM_ERP_AUTO_STAGE=off — 켜기: sudo g9crm erp auto on)\n");
+      // sync (one bridge pass) loads it as the service does
+      expect(vm.g9crm("sync").code).toBe(0);
+      expect(vm.envNames()).toContain("CRM_ERP_AUTO_STAGE");
+      // on again
+      const on = vm.g9crm("erp auto on");
+      expect([on.code, on.stderr]).toEqual([0, ""]);
+      expect(on.stdout).toBe("ERP 거래 단계 자동 이동을 켰습니다(CRM_ERP_AUTO_STAGE=on) — 다음 동기화부터 ERP 문서에 이어진 진행 거래가 ERP 사실대로 넘어갑니다\n다시 시작: g9-crm-sync\n");
+      expect(body()).toEqual(["CRM_ERP_AUTO_STAGE=on", ""]);
+      // a hand-written OFF (any case, spaces) reads as off, as the bridge reads it
+      writeFileSync(file, "CRM_ERP_AUTO_STAGE= Off \n");
+      expect(vm.g9crm("erp auto").stdout).toContain("ERP 거래 단계: 제안만");
+      // nothing else: usage, nothing changed
+      const before = readFileSync(file, "utf8");
+      for (const bad of ["erp auto yes", "erp auto on now", "erp auto true"]) {
+        const r = vm.g9crm(bad);
+        expect([bad, r.code, r.stdout]).toEqual([bad, 2, "sudo g9crm erp auto [on|off]\n"]);
+      }
+      expect(readFileSync(file, "utf8")).toBe(before);
+    } finally {
+      vm.cleanup();
+    }
+  });
+
   it("kit 0.12.0 studio pages [on|off]: off by default; on shows what it does and what to check (kit 0.12.4: the installs it waits for, the plate check, the page address, the deal-end removal) and takes only a typed yes; studio-pages.env (0644) written next to it, the bridge, the admin screen and the studio service restarted; off writes false; sync loads the file; anything else refused before anything changes", () => {
     const vm = fakeVm();
     try {
@@ -3760,7 +3809,7 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
           "  연결됨 · G9 Test @g9_test_co · 사용자 ID …0001 · 연락처 저장 3\n  발송 꺼짐(sudo g9crm tg send on) · 보낼 차례 0\n  오류: 없음\n" +
           "[ERP 접속 포인트]\n  line1\n  line2\n  line3\n" +
           // kit 0.12.0: up to four ledger lines (the seller's account - last four digits - among them), then the templates
-          `[ERP 원장] Google Drive 폴더 ${FOLDER} · 자동 읽기 (공유 대상 · 끄기: sudo g9crm erp drive)\n  erp1\n  erp2\n  erp3\n  erp4\n` +
+          `[ERP 원장] Google Drive 폴더 ${FOLDER} · 자동 읽기 (공유 대상 · 끄기: sudo g9crm erp drive)\n  거래 단계: ERP 문서에 이어진 진행 거래는 자동 이동 (끄기: sudo g9crm erp auto off)\n  erp1\n  erp2\n  erp3\n  erp4\n` +
           "[정형 문구] 사용 중 0종 · 승인 대기 11종\n  승인 대기 문구 읽기: sudo g9crm templates → 승인: sudo g9crm templates approve <Txx|all> (화면에는 사용 중인 것만)\n\n[자격 증명]\n",
       );
       expect(r.stdout).toMatch(/\n {2}tg-user {7}있음\n/u);
@@ -3777,7 +3826,7 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       const off = vm.g9crm("status").stdout;
       expect(off).toContain("\n[발송] WA_SEND_ENABLED=false · TG_SEND_ENABLED=false (false = 아무것도 보내지 않음)\n");
       expect(off).toContain("[Telegram 계정(MTProto)] 세션 없음 — sudo g9crm cred set tg-user (연락처를 ERP 바이어와 잇기 · 승인한 메시지 발송)\n[ERP 접속 포인트]\n");
-      expect(off).toContain("[ERP 원장] 자동 읽기 꺼짐 — sudo g9crm erp drive <폴더 URL 또는 ID>\n  erp1\n  erp2\n  erp3\n  erp4\n[정형 문구]");
+      expect(off).toContain("[ERP 원장] 자동 읽기 꺼짐 — sudo g9crm erp drive <폴더 URL 또는 ID>\n  거래 단계: ERP 문서에 이어진 진행 거래는 자동 이동 (끄기: sudo g9crm erp auto off)\n  erp1\n  erp2\n  erp3\n  erp4\n[정형 문구]");
       expect(off).toMatch(/\n {2}tg-user {7}없음\n/u);
     } finally {
       vm.cleanup();
@@ -3806,7 +3855,7 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       expect(help).not.toContain(TG_SESSION.slice(0, 40));
       expect(vm.g9crm("cred bogus").stdout).toContain("cred set telegram | cred set tg-user | cred clear tg-user | cred set web | cred import-mq");
       expect(vm.g9crm("tg bogus").stdout).toContain("tg media-retry | tg user | tg contacts | tg send [on|off]");
-      expect(vm.g9crm("erp drive a b").stdout).toBe("sudo g9crm erp drive [<폴더 URL 또는 ID> | off] | erp import [--force] [<JSON 경로>] | erp feed|ack|link|unlink|status …\n");
+      expect(vm.g9crm("erp drive a b").stdout).toBe("sudo g9crm erp drive [<폴더 URL 또는 ID> | off] | erp import [--force] [<JSON 경로>] | erp auto [on|off] | erp feed|ack|link|unlink|status …\n");
     } finally {
       vm.cleanup();
     }

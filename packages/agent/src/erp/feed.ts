@@ -3,7 +3,7 @@
  * feed, its acknowledgement, the ERP's key on a deal and the counts for `g9crm status`. Nothing is sent from here.
  *
  * Source: crm_erp_outbox (migration 009). Every crm_deal_events row - create, stage, edit, by staff, by the automatic
- * moves (actor crm:auto) or by `link` below - gets one outbox row from a deferred trigger at commit, holding the deal as
+ * moves (actor crm:auto; kit 0.12.9: crm:erp - erp/deal-stages.ts) or by `link` below - gets one outbox row from a deferred trigger at commit, holding the deal as
  * it stood after the whole change. Items are built from the outbox row and its event and validated against the
  * contract (`ErpFeedItem`, erp-feed/0.2 - 13 stages since kit 0.12.6) before they leave; an item that does not fit stops the read (Error, exit 1)
  * instead of being skipped, so a reader never silently misses a change.
@@ -35,6 +35,7 @@ import {
 } from "@crm/contracts";
 import type { Db } from "../storage/db.js";
 import { DEAL_ID_RE } from "../storage/deals.js";
+import { INQUIRY_NO_RE } from "../storage/repository.js";
 
 /** Bad input to the access point (the message is Korean and shown as is; exit 2 on the command line). */
 export class ErpError extends Error {
@@ -87,6 +88,17 @@ export function parseDealId(v: string): string {
   const id = String(v ?? "").trim();
   if (!DEAL_ID_RE.test(id)) throw new ErpError(`거래 번호는 D-0001 처럼 적습니다: ${JSON.stringify(id).slice(0, 40)}`);
   return id;
+}
+
+/**
+ * A deal as `erp link` · `erp unlink` take it (kit 0.12.9): its id (D-0001), or the 탐색번호 (INQ_YYMMDD-NNN) of the
+ * inquiry it started from - the screen shows no deal id since Q171. ErpFeed.dealOf finds the deal of a 탐색번호.
+ */
+export function parseDealRef(v: string): string {
+  const s = String(v ?? "").trim();
+  if (INQUIRY_NO_RE.test(s)) return s;
+  if (!DEAL_ID_RE.test(s)) throw new ErpError(`거래는 거래 번호(D-0001) 또는 탐색번호(INQ_261025-001)로 적습니다: ${JSON.stringify(s).slice(0, 40)}`);
+  return s;
 }
 
 /** The ERP's key, checked like the crm_deals.erp_ref CHECK. */
@@ -270,6 +282,20 @@ export class ErpFeed {
   }
 
   /**
+   * The deal a parseDealRef value names: an id as it is; a 탐색번호 - the one deal made from that inquiry (none, or several
+   * deals of the same inquiry: refused - the id then says which).
+   */
+  async dealOf(ref: string): Promise<string> {
+    if (!INQUIRY_NO_RE.test(ref)) return parseDealId(ref);
+    const { rows } = await this.db.query<{ deal_id: string }>(
+      "SELECT d.deal_id FROM crm_deals d JOIN crm_inquiries i ON i.inquiry_id = d.inquiry_id WHERE i.inquiry_no = $1 ORDER BY d.deal_id",
+      [ref],
+    );
+    if (rows.length === 1) return rows[0]!.deal_id;
+    throw new ErpError(rows.length ? `탐색번호 ${ref} 로 만든 거래가 ${rows.length}건입니다 — 거래 번호(D-0001)로 적으세요` : `탐색번호 ${ref} 로 만든 거래가 없습니다`);
+  }
+
+  /**
    * Set the ERP's key on a deal (crm_deals.erp_ref). A key belongs to one deal; the same key again changes nothing; a
    * different key replaces the old one. The change is a deal event (edit of erp_ref, actor `by`), so the screen's deal
    * log and the feed show it like any other change.
@@ -285,8 +311,9 @@ export class ErpFeed {
         if (!rows[0]) throw new ErpError(`없는 거래입니다: ${id}`);
         const previous = rows[0].erp_ref;
         if (previous === ref) return { deal_id: id, erp_ref: ref, previous, changed: false };
-        const taken = await tx.query<{ deal_id: string }>("SELECT deal_id FROM crm_deals WHERE erp_ref = $1 AND deal_id <> $2", [ref, id]);
-        if (taken.rows[0]) throw new ErpError(`ERP 참조 ${ref}: 이미 거래 ${taken.rows[0].deal_id} 에 연결되어 있습니다`);
+        // the other deal by its title (kit 0.12.9, Q171: the deal number D-0001 is never shown - the screen answers with this)
+        const taken = await tx.query<{ title: string }>("SELECT title FROM crm_deals WHERE erp_ref = $1 AND deal_id <> $2", [ref, id]);
+        if (taken.rows[0]) throw new ErpError(`ERP 참조 ${ref}: 이미 다른 거래 '${taken.rows[0].title}' 에 연결되어 있습니다`);
         await tx.query("UPDATE crm_deals SET erp_ref = $2, updated_at = $3 WHERE deal_id = $1", [id, ref, at]);
         await tx.query("INSERT INTO crm_deal_events (deal_id, at, actor, kind, data) VALUES ($1, $2, $3, 'edit', $4)", [
           id,

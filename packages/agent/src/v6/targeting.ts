@@ -254,9 +254,10 @@ export interface TargetingDeps {
   /** X5, for the lot vectors of the results (profile rerank); optional. */
   lots?: LotSource;
   /**
-   * 출품 창 (PRD §3 D19 — Q67 · Q68): judge each lot at `now` from AAA's listing and round state, the round events
-   * (`rounds`) and X5's auction day and times, and send `filters.listing`. Live searches set it; the trial (past days)
-   * does not.
+   * 출품 창 (PRD §3 D19 — Q168 · Q68 · Q169): judge each lot at `now` from AAA's listing and round state, the round events
+   * (`rounds`) and X5's auction day and times - a lot with no result is offered at its 예측 낙찰가 until its round closes
+   * (경매 전 and, kit 0.12.9, 진행 중 too), a passed one at its 희망가 until its round closes - and send `filters.listing`
+   * (listingFilter: no day limit). Live searches set it; the trial (past days) does not.
    */
   listingClock?: { rounds?: RoundLookup | null };
 }
@@ -676,12 +677,13 @@ export interface SearchRequestOptions {
 }
 
 /**
- * 출품 창 of a live search (PRD §3 D19): 경매 전 lots (Q67), passed lots until 경매 종료 (Q68) and - kit 0.12.8, owner ①
- * "경매 진행 중 또는 경매 진행 예정(출품 확정 분) 전체" - the lots of a round in progress: looked at, not offered (Q67 -
- * classifyLotPrice IN_AUCTION; a lot that passes comes back at its 희망가). The horizon is the setting (default 30, all).
+ * 출품 창 of a live search (PRD §3 D19) - kit 0.12.9, owner 2026-10-26: every lot known at request time whose auction is
+ * upcoming (경매 전) or in progress (진행 중), and the passed ones (유찰) until their round closes (Q68 - "회차 마감 = 경매
+ * 종료 전 유찰 차량 > 제시 가능"), one car per VIS. No day limit (Q169, `horizon_days: null` - 0.12.8 sent 30 from the
+ * setting listing_horizon_days, now gone). A lot of a round in progress is offered like a 경매 전 one, at its 예측 낙찰가
+ * (Q168 - until 0.12.8 it was looked at only, Q67; lot-price.ts classifyLotPrice).
  */
-export const listingFilter = (cfg: Pick<AgentConfig, "listing_horizon_days">): ListingFilter =>
-  ListingFilter.parse({ states: ["upcoming", "in_auction", "passed"], horizon_days: cfg.listing_horizon_days, passed_until: "round_close", dedupe_vis: true });
+export const listingFilter = (): ListingFilter => ListingFilter.parse({ states: ["upcoming", "in_auction", "passed"], horizon_days: null, passed_until: "round_close", dedupe_vis: true });
 
 /**
  * The X2 request of an inquiry per mode (AAA_SEARCH_CONTRACT §1.4, §2): `t` is the embedded inquiry text (model) or
@@ -765,7 +767,7 @@ export function buildSearchRequest(
       exclude_codes: exclude,
       scope: scopeFilter(modelScope(q)),
       ...cond.filters,
-      ...(opts.listing ? { listing: listingFilter(cfg) } : {}),
+      ...(opts.listing ? { listing: listingFilter() } : {}),
     },
     params: { k: cfg.top_vehicles * cfg.search_k_factor },
     return: { path: true, block_scores: true, comparables: false },

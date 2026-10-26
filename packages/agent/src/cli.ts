@@ -95,6 +95,7 @@ import { startWebApi, StateMirror } from "./cloud/web-api.js";
 import { FIREBASE_JWKS_URL, FirebaseTokenVerifier, JwksCache, PROJECT_ID_RE } from "./cloud/web-auth.js";
 import { normalizeWebEmail, WEB_ROLE_NAME, WEB_ROLES, WebUserRepository, type WebRole } from "./storage/web-users.js";
 import { relinkBuyers } from "./buyers/link.js";
+import { erpAutoStageFromEnv } from "./erp/deal-stages.js";
 import { erpDriveSyncFromEnv, type ErpDriveSync } from "./erp/sync.js";
 import { InquiryExporter } from "./cloud/inquiries.js";
 import { BUCKET_RE, GCE_METADATA_TOKEN_URL, GCS_API_BASE, GcsClient, metadataTokenProvider } from "./cloud/gcs.js";
@@ -211,7 +212,9 @@ commands:
                                   STUDIO_CUSTOMER_PAGES=true allows customer photo page requests (default off - the
                                   admin screen then approves no customer's draft either). Thumbnails (0.12.4): with
                                   CRM_X5_URL the collector's thumbnails of STUDIO_THUMBS jobs are fetched beside the
-                                  loop (GET /x5/thumb -> thumbs/<job>/<VIS>/<k>.json); CRM_THUMBS=off switches that off
+                                  loop (GET /x5/thumb -> thumbs/<job>/<VIS>/<k>.json); CRM_THUMBS=off switches that off.
+                                  ERP deal stages (0.12.9): open deals are linked to their ERP document and moved forward
+                                  by its stage (actor crm:erp); CRM_ERP_AUTO_STAGE=off leaves it to suggestions
                                   Dedicated screen (0.12.7): --web PORT or CRM_WEB_PORT (the kit: 8794) with
                                   CRM_WEB_PROJECT = the Firebase project opens the web API (POST /api/v1/me|state|
                                   requests|result|test|thumbs|thumb-pack, Firebase ID token, roles of web-users) on
@@ -240,8 +243,8 @@ commands:
   wa-status [--remote] [--brief]  connection, subscription, sync and last webhook; --remote asks the Graph API too
   privacy-page --company NAME --contact EMAIL [--date YYYY-MM-DD]
                                   the privacy policy page (Korean + English) as HTML on stdout
-  erp feed [--after ID] [--limit N] | erp ack --upto ID [--by NAME] | erp link <deal_id> <erp_ref> [--by NAME] |
-  erp unlink <deal_id> [--by NAME] |
+  erp feed [--after ID] [--limit N] | erp ack --upto ID [--by NAME] | erp link <deal_id|INQ_…> <erp_ref> [--by NAME] |
+  erp unlink <deal_id|INQ_…> [--by NAME] |
   erp status [--brief|--json]     ERP access point (docs/ERP_INTERFACE.md): every deal change as JSON lines. Without --after:
                                   the changes not yet acknowledged; with --after: everything after ID (re-read). Nothing is sent
   erp-drive check --folder <ID|URL>
@@ -788,6 +791,8 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
   if (!approvers.length) console.error("crm: CRM_CLOUD_APPROVERS is empty - every request from the Apps Script screen is refused");
   // Telegram drafts and approvals from the screen only while TG_SEND_ENABLED (tg-send.env) is true
   const telegramSend = telegramSendFromEnv(env);
+  // kit 0.12.9: the ERP's documents link and move open deals unless CRM_ERP_AUTO_STAGE=off (erp/deal-stages.ts)
+  const erpAutoStage = erpAutoStageFromEnv(env);
   const aaaBucket = (env.CRM_AAA_NORM_BUCKET ?? "").trim();
   if (aaaBucket && !BUCKET_RE.test(aaaBucket)) throw new UsageError(`invalid CRM_AAA_NORM_BUCKET ${JSON.stringify(aaaBucket)}`);
   if (aaaBucket && aaaBucket === bucket) throw new UsageError("CRM_AAA_NORM_BUCKET must be the AUTO AUCTION ANALYSIS bucket, not the CRM bucket");
@@ -835,7 +840,7 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
     const bridge = new CloudBridge(db, {
       // kit 0.12.8: a search a person runs asks X5 for its hits' photos over the same thumbnail source
       store, approvers, inquiries: new InquiryExporter({ aaa, mq: live?.backend ?? null, thumbs: thumbSource }), telegramSend, erp, studio: studio.flow, signal: stop.signal,
-      thumbs: { available: !!fetcher, off: fetcher ? null : THUMBS_OFF }, mirror,
+      thumbs: { available: !!fetcher, off: fetcher ? null : THUMBS_OFF }, mirror, erpAutoStage,
     });
     const passLog = (line: string) => console.log(live ? `${line} mq=${live.client.status().state}` : line);
     if (live) {
@@ -868,7 +873,7 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
     ticker = setInterval(writeStatus, 10_000);
     ticker.unref();
     const searchLine = [live ? `MQ ${live.target}` : null, aaa ? `gs://${aaaBucket}/norm/ (시험 대역${live ? ", 대신" : ""})` : null].filter(Boolean).join(" → ") || "연결 전";
-    console.log(`cloud-sync: gs://${bucket} every ${interval} s, approvers ${approvers.length}, AAA ${searchLine}, X5 ${x5 ? x5.url : "꺼짐"}, ERP 원장 ${erp ? "Drive" : "꺼짐"}, Telegram 발송 ${telegramSend ? "켜짐" : "꺼짐"}, 고객 사진 페이지 ${!studio.flow.customerPages ? "꺼짐" : studioClient ? "요청 가능" : "켜짐 · MQ 없음"}, 썸네일 ${fetcher ? "켜짐" : x5 ? "꺼짐(CRM_THUMBS=off)" : "꺼짐(X5 없음)"}, 전용 주소 ${webServer && web ? `웹 API :${web.port} (Firebase ${web.project})` : "꺼짐"} (Ctrl+C to stop)`);
+    console.log(`cloud-sync: gs://${bucket} every ${interval} s, approvers ${approvers.length}, AAA ${searchLine}, X5 ${x5 ? x5.url : "꺼짐"}, ERP 원장 ${erp ? "Drive" : "꺼짐"}, ERP 거래 단계 ${erpAutoStage ? "자동" : "제안만(CRM_ERP_AUTO_STAGE=off)"}, Telegram 발송 ${telegramSend ? "켜짐" : "꺼짐"}, 고객 사진 페이지 ${!studio.flow.customerPages ? "꺼짐" : studioClient ? "요청 가능" : "켜짐 · MQ 없음"}, 썸네일 ${fetcher ? "켜짐" : x5 ? "꺼짐(CRM_THUMBS=off)" : "꺼짐(X5 없음)"}, 전용 주소 ${webServer && web ? `웹 API :${web.port} (Firebase ${web.project})` : "꺼짐"} (Ctrl+C to stop)`);
     const thumbLoop = fetcher ? runThumbLoop(fetcher, { signal: stop.signal }) : Promise.resolve();
     await runCloudSyncLoop(bridge, { intervalSeconds: interval, signal: stop.signal, log: passLog, wake });
     await thumbLoop;

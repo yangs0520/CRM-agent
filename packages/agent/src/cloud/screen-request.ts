@@ -19,6 +19,7 @@ const REQUEST_KINDS = ["DISPATCH_APPROVE", "DISPATCH_REJECT", "MESSAGE_RELABEL",
   "INQUIRY_SEARCH", "PROPOSAL_DRAFT", "SEARCH_THUMBS"] as const;
 const BUYER_KINDS = ["BUYER_LINK", "BUYER_UNLINK", "TG_CONTACT_LINK", "TG_CONTACT_DISMISS", "BUYER_TG_DRAFT", "ERP_SYNC", "DEAL_ERP_LINK"];
 const MAX_BUYER_CODE_CHARS = 80;
+/** DEAL_ERP_LINK's number: an ERP 계약번호 or (kit 0.12.9) a P/I document's 견적번호 - the VM finds which in the mirror. */
 const MAX_CONTRACT_NO_CHARS = 64;
 const TG_USER_ID_RE = /^[1-9][0-9]{0,19}$/;
 const TEMPLATE_ID_RE = /^T[0-9]{2}$/;
@@ -66,7 +67,12 @@ const DEAL_STATUSES = ["open", "hold", "done", "cancelled"];
 const DEAL_DOCS = ["export_declaration", "deregistration"];
 const DOC_STATES = ["requested", "sent"];
 const PROPOSAL_KINDS = ["stock", "price"];
-const DEAL_EDIT_FIELDS = ["title", "status", "currency", "offer_amount", "pi_no", "pi_amount", "terms", "next_action"];
+const DEAL_EDIT_FIELDS = ["title", "status", "currency", "offer_amount", "terms", "next_action"];
+/** Kit 0.12.9: DEAL_EDIT of the 견적 - it comes from the ERP (storage/deals.ts PI_FROM_ERP). */
+const PI_FIELDS = ["pi_no", "pi_amount"];
+const PI_FROM_ERP = "견적 번호 · 금액은 ERP 에서 옵니다";
+/** Kit 0.12.9: DEAL_CREATE without inquiry_id (storage/deals.ts DEAL_NEEDS_INQUIRY - 새 거래는 문의에서만). */
+const DEAL_NEEDS_INQUIRY = "문의(탐색번호)를 골라야 거래를 만들 수 있습니다";
 const MAX_AMOUNT = 999999999999;
 
 /** A refusal with the screen's message (Code.gs throws Error(message)). */
@@ -170,11 +176,10 @@ function dealRequest(kind: string, req: Req, o: Out): void {
       if (!amount(req.offer_amount)) no("제시가가 올바르지 않습니다");
       o.offer_amount = req.offer_amount;
     }
-    // kit 0.12.8: the inquiry the deal starts from (optional) - MARK_REF_RE as is, the VM checks it is the customer's
-    if (req.inquiry_id != null && req.inquiry_id !== "") {
-      if (typeof req.inquiry_id !== "string" || !MARK_REF_RE.test(req.inquiry_id)) no("문의 번호가 올바르지 않습니다");
-      o.inquiry_id = req.inquiry_id;
-    }
+    // the inquiry the deal starts from - MARK_REF_RE as is, the VM checks it is the customer's; kit 0.12.9: required
+    if (req.inquiry_id == null || req.inquiry_id === "") no(DEAL_NEEDS_INQUIRY);
+    if (typeof req.inquiry_id !== "string" || !MARK_REF_RE.test(req.inquiry_id)) no("문의 번호가 올바르지 않습니다");
+    o.inquiry_id = req.inquiry_id;
     message();
     return;
   }
@@ -212,6 +217,7 @@ function dealRequest(kind: string, req: Req, o: Out): void {
   let n = 0;
   for (const k of Object.keys(f!)) {
     let v = f![k];
+    if (PI_FIELDS.includes(k)) no(PI_FROM_ERP);
     if (!DEAL_EDIT_FIELDS.includes(k)) no(`바꿀 수 없는 항목입니다: ${k.slice(0, 40)}`);
     if (k === "title") {
       v = text(v).trim();
@@ -220,11 +226,11 @@ function dealRequest(kind: string, req: Req, o: Out): void {
       if (!DEAL_STATUSES.includes(v as string)) no("거래 상태를 고르세요");
     } else if (k === "currency") {
       if (v !== null && !/^[A-Z]{3}$/.test(String(v))) no("통화는 USD 처럼 세 글자입니다");
-    } else if (k === "offer_amount" || k === "pi_amount") {
+    } else if (k === "offer_amount") {
       if (v !== null && !amount(v)) no("금액이 올바르지 않습니다");
     } else {
-      const max = k === "pi_no" ? 40 : k === "terms" ? 200 : 120;
-      if (v !== null && (typeof v !== "string" || len(v) > max)) no(`${k === "pi_no" ? "PI 번호" : k === "terms" ? "거래 조건" : "다음 할 일"}은(는) ${max}자까지입니다`);
+      const max = k === "terms" ? 200 : 120;
+      if (v !== null && (typeof v !== "string" || len(v) > max)) no(`${k === "terms" ? "거래 조건" : "다음 할 일"}은(는) ${max}자까지입니다`);
     }
     fields[k] = v;
     n++;

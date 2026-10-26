@@ -117,6 +117,22 @@ describe("the bank account check (scanAccounts)", () => {
     expect(scan("Kia Sorento 2021 · 52,000 km · ₩3,850만 · USD 18,000.50", NONE)).toEqual({ included: false, foreign: 0 });
   });
 
+  it("kit 0.12.9: the ERP's 견적번호 PI_ and the CRM's 탐색번호 INQ_ (yymmdd or yyyymmdd, a day that exists) are no account either - as G9_'s 계약번호", () => {
+    const none = { included: false, foreign: 0 };
+    expect(scan("견적 PI_260904-01 · 송금 후 PI_20261001-1 로 알려 주세요")).toEqual(none);
+    expect(scan("Payment for P/I PI_261020-12 (your inquiry INQ_261025-001) received, thank you")).toEqual(none);
+    expect(scan("송금 확인 — 탐색번호 INQ_20261025-001 · INQ_261025-1000")).toEqual(none);
+    expect(scan("deposit for g9_261020-01, pi_261020-02 and inq_261025-003")).toEqual(none);
+    // the chain in one reply: 탐색번호 → 견적번호 → 계약번호
+    expect(scan("INQ_261025-001 → PI_261026-01 → G9_261027-01: please transfer the deposit")).toEqual(none);
+    // not a day, or the number of the day too long (PI_: 1-3 digits, INQ_: 3-6) or too short: read by their digits
+    expect(scan("입금 PI_20261332-01")).toEqual({ included: false, foreign: 1 });
+    expect(scan("입금 PI_20261001-1112223334")).toEqual({ included: false, foreign: 1 });
+    expect(scan("입금 INQ_261025-01")).toEqual({ included: false, foreign: 1 });
+    expect(scan("입금 INQ_20261025-1234567")).toEqual({ included: false, foreign: 1 });
+    expect(scan("입금 INQ_20261332-001")).toEqual({ included: false, foreign: 1 });
+  });
+
   it("invisible characters: zero-width, direction marks and overrides, soft hyphen, BOM", () => {
     for (const ch of ["​", "‌", "‍", "‎", "‏", "‪", "‮", "⁦", "⁩", "­", "﻿", "⁠", "؜"]) expect(hasInvisible(`a${ch}b`), ch.codePointAt(0)!.toString(16)).toBe(true);
     expect(hasInvisible("Hello, 안녕하세요 — Привет ❤️ مرحبا")).toBe(false);
@@ -209,6 +225,12 @@ describe("with the database", () => {
     expect(await checkDraftText(db, "Account 000-000-000000", p)).toEqual({ account_included: true });
     await expect(checkDraftText(db, "Account 1111-222-333333", p)).rejects.toThrow(DraftGateError);
     expect(await checkDraftText(db, "Contract G9_20261001-1 · call +7 700 000 0001 for the transfer", p)).toEqual({ account_included: false });
+    // kit 0.12.9: a reply quoting the 견적번호 and the 탐색번호 (in the mirror yet or not) is not refused
+    expect(await checkDraftText(db, "P/I PI_261026-01 for your inquiry INQ_261025-001 - please transfer the deposit", p)).toEqual({ account_included: false });
+    // kit 0.12.9: the mirror's 견적번호 too (a P/I-only document's PI_YYMMDD-NN), never a number next to a bank word that it does not hold
+    await db.query("INSERT INTO crm_erp_contracts (erp_vid, buyer_code, status, pi_no, doc_vid, import_id) VALUES ('P1', 'KZ.TEST BUYER', '견적', 'PI_261010-01', 'P1', $1)", [rows[0]!.id]);
+    expect(await checkDraftText(db, "Quote PI_261010-01 - the bank transfer details follow", p)).toEqual({ account_included: false });
+    await expect(checkDraftText(db, "Quote PI_261099-01 - the bank transfer details follow", p)).rejects.toThrow(DraftGateError);
     // the amounts of the ERP rows a template uses
     expect(await checkDraftText(db, "deposit 30 000 000", { ...p, erpVids: ["V1"] })).toEqual({ account_included: false });
     // written as an amount but without its currency: refused, with the neutral message (not "a different account")

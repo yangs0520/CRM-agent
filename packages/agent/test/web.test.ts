@@ -15,7 +15,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
 import { gunzipSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { checkRequest, CloudBridge, STATE_FILES, SyncWake } from "../src/cloud/bridge.js";
+import { checkRequest, CloudBridge, DEAL_NEEDS_INQUIRY, PI_FROM_ERP, STATE_FILES, SyncWake } from "../src/cloud/bridge.js";
 import type { GcsObject, ObjectStore } from "../src/cloud/gcs.js";
 import { screenRequest } from "../src/cloud/screen-request.js";
 import { createWebApi, StateMirror, WEB_API_PORT, WEB_ROUTES } from "../src/cloud/web-api.js";
@@ -286,9 +286,9 @@ const CORPUS: unknown[] = [
   // kit 0.12.8 (owner ①): no date - every lot in auction now or scheduled - the same on all three sides
   { kind: "INQUIRY_TEST", text: "x", date: "" }, { kind: "INQUIRY_TEST", text: "x", date: "  " }, { kind: "INQUIRY_TEST", text: "x", date: null },
   { kind: "DEAL_CREATE", customer_id: "C1", title: "Sorento", stages: 13 }, { kind: "DEAL_CREATE", customer_id: "C1", title: "Sorento" },
-  { kind: "DEAL_CREATE", customer_id: "C1", title: " Sorento ", stages: 13, stage: 4, currency: "USD", offer_amount: 12000, message_id: "M1" }, { kind: "DEAL_CREATE", customer_id: "C1", title: "x", stages: 13, currency: "usd" },
+  { kind: "DEAL_CREATE", customer_id: "C1", title: " Sorento ", stages: 13, stage: 4, currency: "USD", offer_amount: 12000, message_id: "M1", inquiry_id: "Q1" }, { kind: "DEAL_CREATE", customer_id: "C1", title: "x", stages: 13, currency: "usd" },
   { kind: "DEAL_CREATE", customer_id: "C1", title: "x".repeat(121), stages: 13 }, { kind: "DEAL_CREATE", customer_id: "C1", title: "x", stages: 13, offer_amount: -1 },
-  // kit 0.12.8: the inquiry the deal starts from (optional; MARK_REF_RE as is - no trimming)
+  // kit 0.12.8: the inquiry the deal starts from (MARK_REF_RE as is - no trimming); kit 0.12.9: required (none, "" and null refused)
   { kind: "DEAL_CREATE", customer_id: "C1", title: "x", stages: 13, inquiry_id: "Q-20261024093000-a1b2c3" }, { kind: "DEAL_CREATE", customer_id: "C1", title: "x", stages: 13, inquiry_id: "" },
   { kind: "DEAL_CREATE", customer_id: "C1", title: "x", stages: 13, inquiry_id: null }, { kind: "DEAL_CREATE", customer_id: "C1", title: "x", stages: 13, inquiry_id: " Q1" },
   { kind: "DEAL_CREATE", customer_id: "C1", title: "x", stages: 13, inquiry_id: "-bad" }, { kind: "DEAL_CREATE", customer_id: "C1", title: "x", stages: 13, inquiry_id: 12 },
@@ -296,7 +296,10 @@ const CORPUS: unknown[] = [
   { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 7, stages: 13, amount: 500, paid_on: "2026-10-01" }, { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 7, stages: 13, amount: 0 },
   { kind: "DEAL_STAGE", deal_id: "D-1", stage: 2, stages: 13 }, { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 3, stages: 13, proposal: "stock" }, { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 13, stages: 13, doc: { kind: "deregistration", state: "sent" } },
   { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 13, stages: 13, doc: { kind: "x", state: "sent" } }, { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 14, stages: 13 },
-  { kind: "DEAL_EDIT", deal_id: "D-0001", fields: { title: " New ", status: "hold", currency: null, offer_amount: 5, pi_no: "PI-1", terms: "FOB", next_action: null } },
+  { kind: "DEAL_EDIT", deal_id: "D-0001", fields: { title: " New ", status: "hold", currency: null, offer_amount: 5, terms: "FOB", next_action: null } },
+  // kit 0.12.9: the 견적 comes from the ERP - pi_no · pi_amount refused wherever they stand
+  { kind: "DEAL_EDIT", deal_id: "D-0001", fields: { title: " New ", pi_no: "PI-1" } }, { kind: "DEAL_EDIT", deal_id: "D-0001", fields: { pi_amount: null } },
+  { kind: "DEAL_EDIT", deal_id: "D-0001", fields: { status: "cancelled" } },
   { kind: "DEAL_EDIT", deal_id: "D-0001", fields: {} }, { kind: "DEAL_EDIT", deal_id: "D-0001", fields: { stage: 3 } }, { kind: "DEAL_EDIT", deal_id: "D-0001", fields: { terms: "x".repeat(201) } },
   { kind: "CUSTOMER_NOTE", customer_id: "C1", note: " memo " }, { kind: "CUSTOMER_NOTE", customer_id: "C1", note: "  " },
   { kind: "MESSAGE_DRAFT", customer_id: "C1", text: " Hello " }, { kind: "MESSAGE_DRAFT", customer_id: "C1", text: "Hel​lo" }, { kind: "MESSAGE_DRAFT", customer_id: "C1", text: "x", attachments: [{}] },
@@ -339,6 +342,18 @@ describe("the screen's request check (screen-request.ts) = Code.gs submitRequest
     // and the VM takes what the screen check let through as far as the request's own shape goes
     const vmCheck = checkRequest(r, ID, [OWNER], new Map());
     expect(vmCheck.ok ? "ok" : vmCheck.error).toBe("ok");
+  });
+
+  it("kit 0.12.9: a deal without an inquiry and an edit of the 견적 are refused with the VM's words, on all three sides", () => {
+    const web = (input: unknown) => screenRequest(input, { actor: OWNER, kitVersion: "0.12.9", newId: () => ID, now: () => new Date("2026-10-26T00:00:00Z") });
+    for (const [input, error] of [
+      [{ kind: "DEAL_CREATE", customer_id: "C1", title: "x", stages: 13 }, DEAL_NEEDS_INQUIRY],
+      [{ kind: "DEAL_EDIT", deal_id: "D-0001", fields: { pi_no: "PI_261026-01" } }, PI_FROM_ERP],
+    ] as const) {
+      expect(web(input)).toEqual({ ok: false, error });
+      expect(gs(input)).toEqual({ ok: false, error });
+      expect(checkRequest({ schema_version: 1, id: ID, actor: OWNER, ...input }, ID, [OWNER], new Map())).toEqual({ ok: false, error });
+    }
   });
 });
 

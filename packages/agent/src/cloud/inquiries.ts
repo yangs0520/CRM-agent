@@ -18,11 +18,13 @@
  *
  * Kit 0.12.8 (owner ① "인쿼리 탐색 > 임의 | 고객 요청 * AAA 날짜 미입력시 > 경매 진행 중 또는 경매 진행 예정(출품 확정 분)
  * 전체 대상 조회"): a search without a date - 임의 검색, [탐색] and the dry runs of real inquiries - looks at every lot in
- * auction now or scheduled with a confirmed listing: the X2 출품 창 asks for in_auction too, 30 days ahead (v6/targeting.ts
- * listingFilter), and the norm/ stand-in reads every day from today (aaa-norm.ts openLive); a chosen day stays that day
- * as it was. The search says its scope in words (aaa_scope). Owner ⑥ ("AAA 반환 값 > 출품 차량 사진 참조 정보 확인
- * 불가"): no AAA answer carries photos (D14 4.2), so a search a person runs (INQUIRY_TEST, INQUIRY_SEARCH) asks X5
- * /x5/thumbs about each shown hit and keeps the counts with it (hit.photos, cloud/hit-photos.ts).
+ * auction now or scheduled; the norm/ stand-in reads every day from today (aaa-norm.ts openLive); a chosen day stays that
+ * day as it was. Kit 0.12.9 (owner 2026-10-26): Q169 - no day limit, every lot known at request time whose auction is
+ * upcoming or in progress plus the 유찰 ones until their round closes (the X2 출품 창 with horizon_days null,
+ * v6/targeting.ts listingFilter; 0.12.8 stopped 30 days ahead); Q168 - a lot in progress is offered at its 예측 낙찰가 like
+ * a 경매 전 one (lot-price.ts). The search says its scope in words (aaa_scope). Owner ⑥ ("AAA 반환 값 > 출품 차량 사진
+ * 참조 정보 확인 불가"): no AAA answer carries photos (D14 4.2), so a search a person runs (INQUIRY_TEST, INQUIRY_SEARCH)
+ * asks X5 /x5/thumbs about each shown hit and keeps the counts with it (hit.photos, cloud/hit-photos.ts).
  *
  * Privacy: the inquiry text only redacted (redactForLabeling, the customer's own names masked - stored, WhatsApp profile
  * and Telegram names, messages/aliases.ts); the customer as name, channel and the last four digits of the number or of
@@ -137,8 +139,9 @@ export interface CloudSearch {
   note: string;
   aaa_date: string | null;
   /**
-   * Kit 0.12.8 (owner ①): what a search without a date looked at, in words - "진행 중 · 예정 전체 (10-25 ~ 10-31)": the
-   * norm/ days read, or the 출품 창 asked of AAA from the search's day; null for a chosen day (aaa_date).
+   * Kit 0.12.8 (owner ①): what a search without a date looked at, in words - the norm/ days read ("진행 중 · 예정 전체
+   * (10-25 ~ 10-31)"), or the 출품 창 asked of AAA from the search's day: kit 0.12.9 "진행 중 · 예정 전체 (10-26 ~)" (no day
+   * limit, Q169), a search stored before with its last day ("(10-25 ~ 11-24)"); null for a chosen day (aaa_date).
    */
   aaa_scope: string | null;
   release: string | null;
@@ -161,7 +164,7 @@ export interface CloudSearch {
 
 export interface CloudInquiry {
   id: string;
-  /** Kit 0.12.8: the 탐색번호 INQ-YYMMDD-NNN (the KST day of `at`, its place in the day); null for a test (임의 검색). */
+  /** Kit 0.12.8: the 탐색번호 INQ_YYMMDD-NNN (kit 0.12.9's form - the KST day of `at`, its place in the day); null for a test (임의 검색). */
   no: string | null;
   /**
    * Kit 0.12.8: the 탐색 대상 read from the parsed inquiry - "차종·세대 | 하위군" (v6/inquiry-target.ts); for a test too
@@ -226,7 +229,8 @@ export interface CloudInquiries {
   days: number;
   /**
    * kind: the first backend a search tries; bucket · dates · latest (the newest day) · error describe the norm/ backend,
-   * scope (kit 0.12.8) the days a search without a date reads there ("진행 중 · 예정 전체 (10-25 ~ 10-31)").
+   * scope (kit 0.12.8) the days a search without a date reads there - every day from today, no day limit since kit 0.12.9
+   * ("진행 중 · 예정 전체 (10-25 ~ 10-31)").
    */
   backend: { kind: "mq" | "aaa-norm" | "none"; bucket: string | null; dates: string[]; latest: string | null; scope: string | null; error: string | null; mq?: CloudMqBackend };
   inquiries: CloudInquiry[];
@@ -274,29 +278,35 @@ export function x2FiltersText(f: SearchRequest["filters"]): string {
   return f.listing ? `${base} · ${listingWindowText(f.listing)}` : base;
 }
 
-/** The 출품 창 horizon that means every confirmed listing: the contract maximum (ListingFilter.horizon_days ≤ 30). */
+/**
+ * The 출품 창 horizon that meant every confirmed listing in kit 0.12.8: the contract maximum (ListingFilter.horizon_days
+ * ≤ 30) - for the searches it stored. Kit 0.12.9 sends no horizon at all (null, Q169).
+ */
 export const LISTING_HORIZON_ALL = 30;
 
 /**
- * The 출품 창 of an X2 in one phrase (PRD §3 D19): "출품 창: 진행 중 · 예정(출품 확정 전체) · 유찰(경매 종료까지) · 차
- * 1대씩" - 진행 중 first; a horizon at the contract maximum (30 days, kit 0.12.8) is every confirmed listing.
+ * The 출품 창 of an X2 in one phrase (PRD §3 D19): "출품 창: 진행 중 · 예정(출품 확정 전체) · 회차 마감 전 유찰 · 차 1대씩"
+ * (kit 0.12.9) - 진행 중 first; no horizon (null - Q169) or one at the contract maximum (30 days - kit 0.12.8's searches)
+ * is every confirmed listing, a shorter one (a search stored before 0.12.8) says its days. 유찰 until the round closes
+ * (Q68 - 회차 마감 = 경매 종료).
  */
 export function listingWindowText(l: NonNullable<SearchRequest["filters"]["listing"]>): string {
   const order = ["in_auction", "upcoming", "passed"] as const;
-  const parts = order
-    .filter((st) => l.states.includes(st))
-    .map((st) => (st === "upcoming" ? (l.horizon_days >= LISTING_HORIZON_ALL ? "예정(출품 확정 전체)" : `예정(개시 전 · ${l.horizon_days}일 안)`) : st === "passed" ? "유찰(경매 종료까지)" : "진행 중"));
+  const upcoming = l.horizon_days === null || l.horizon_days >= LISTING_HORIZON_ALL ? "예정(출품 확정 전체)" : `예정(개시 전 · ${l.horizon_days}일 안)`;
+  const parts = order.filter((st) => l.states.includes(st)).map((st) => (st === "upcoming" ? upcoming : st === "passed" ? "회차 마감 전 유찰" : "진행 중"));
   return `출품 창: ${parts.join(" · ")}${l.dedupe_vis ? " · 차 1대씩" : ""}`;
 }
 
 /**
- * What a search with the 출품 창 looks at (kit 0.12.8 - owner ①), from the day of the search: "진행 중 · 예정 전체 (10-25
- * ~ 11-24)"; null without one (a chosen day, the trial).
+ * What a search with the 출품 창 looks at, from the day of the search: kit 0.12.9 "진행 중 · 예정 전체 (10-26 ~)" - no day
+ * limit (Q169); a search stored before with the last day of its horizon ("진행 중 · 예정 전체 (10-25 ~ 11-24)", 0 days
+ * "(10-25)"); null without one (a chosen day, the trial).
  */
 export function listingScopeText(l: SearchRequest["filters"]["listing"] | null | undefined, at: string): string | null {
   if (!l) return null;
   const words = [l.states.includes("in_auction") ? "진행 중" : null, l.states.includes("upcoming") ? "예정" : null].filter(Boolean).join(" · ") || "유찰";
   const from = kstDate(at);
+  if (l.horizon_days === null) return `${words} 전체 (${from.slice(5)} ~)`;
   const to = kstDate(Date.parse(`${from}T00:00:00+09:00`) + l.horizon_days * 86_400_000);
   return `${words} 전체 (${from.slice(5)}${to !== from ? ` ~ ${to.slice(5)}` : ""})`;
 }
@@ -689,9 +699,9 @@ export class InquiryExporter {
   }
 
   /**
-   * One INQUIRY_TEST: parse the text, search (aaa-norm on `date`, or without one every day from today - kit 0.12.8; none
-   * without a backend), each shown hit with its photo reference (kit 0.12.8, X5). With the VIS -> lot key of the hits
-   * shown (kit 0.12.6 - the search's photos; kept in the database only).
+   * One INQUIRY_TEST: parse the text, search (aaa-norm on `date`, or without one every day from today - kit 0.12.8, no day
+   * limit since 0.12.9; none without a backend), each shown hit with its photo reference (kit 0.12.8, X5). With the VIS
+   * -> lot key of the hits shown (kit 0.12.6 - the search's photos; kept in the database only).
    */
   async runTest(id: string, text: string, date: string | null, now: Date, cfg: AgentConfig): Promise<{ inquiry: CloudInquiry; lots: Array<{ vis: string; lot_key: string }> }> {
     const at = now.toISOString();
@@ -705,8 +715,8 @@ export class InquiryExporter {
     const live = date ? null : await this.tryMq(q, customer, at, cfg, MAX_TEST_HITS);
     if (live && "search" in live) ({ search, input, lots, keys } = live);
     else if (this.aaa) {
-      // a chosen day is looked at as it was; without one every day from today, judged now (출품 창, §3 D19 - owner ①)
-      const w = date ? await this.aaa.open(date, { fresh: true }) : await this.aaa.openLive(now, cfg.listing_horizon_days, { fresh: true });
+      // a chosen day is looked at as it was; without one every day from today, judged now (출품 창, §3 D19 - owner ①, Q169)
+      const w = date ? await this.aaa.open(date, { fresh: true }) : await this.aaa.openLive(now, { fresh: true });
       const rounds = this.rounds;
       const run = await runAaaSearch(w.world, q, customer, at, cfg, date ? undefined : { rounds: rounds ? (k) => rounds.lookup(k) : null });
       search = aaaSearch(w, run, at, cfg, MAX_TEST_HITS, !date, rounds);
@@ -795,13 +805,14 @@ export class InquiryExporter {
       offersOf.set(r.inquiry_id, [...(offersOf.get(r.inquiry_id) ?? []), offer]);
     }
 
-    // the norm/ days from today (kit 0.12.8 - owner ①: every lot in auction now or scheduled), only when an inquiry needs it
+    // the norm/ days from today (kit 0.12.8 - owner ①: every lot in auction now or scheduled; 0.12.9 - no day limit, Q169),
+    // only when an inquiry needs it
     let world: AaaWorld | null = null;
     let backendError: string | null = null;
     let dates: string[] = [];
     if (this.aaa) {
       try {
-        world = await this.aaa.openLive(now, cfg.listing_horizon_days);
+        world = await this.aaa.openLive(now);
         dates = world.dates;
       } catch (err) {
         backendError = err instanceof AaaDataError ? err.message : "AAA 데이터를 읽지 못했습니다 — VM 로그를 확인하세요";

@@ -120,7 +120,7 @@ describe.skipIf(why !== null)(`live PostgreSQL (${why ?? BIN})`, () => {
     const version = await db!.query<{ v: string }>("SELECT current_setting('server_version') AS v");
     expect(version.rows[0]!.v).toMatch(/^16\./);
     expect(await migrate(db!)).toEqual(MIGRATIONS.map((m) => m.version));
-    expect(MIGRATIONS.at(-1)!.version).toBe("023_listing_horizon");
+    expect(MIGRATIONS.at(-1)!.version).toBe("025_erp_pi_docs");
     expect(await migrate(db!)).toEqual([]);
     const ext = await db!.query<{ extname: string }>("SELECT extname FROM pg_extension WHERE extname = 'vector'");
     expect(ext.rows).toHaveLength(1);
@@ -363,7 +363,7 @@ describe.skipIf(why !== null)(`live PostgreSQL (${why ?? BIN})`, () => {
     ]);
     expect(results.flatMap((r) => (r.status === "rejected" ? [(r.reason as Error).message] : []))).toEqual([]);
     const { rows } = await db!.query<{ inquiry_id: string; inquiry_no: string }>("SELECT inquiry_id, inquiry_no FROM crm_inquiries WHERE customer_id = 'C-LIVE-INQ' ORDER BY inquiry_no");
-    expect(rows.find((r) => r.inquiry_id === "Q-live-inq-0")!.inquiry_no).toBe("INQ-261102-001");
-    expect(rows.map((r) => r.inquiry_no)).toEqual(Array.from({ length: 7 }, (_, i) => `INQ-261102-${String(i + 1).padStart(3, "0")}`));
+    expect(rows.find((r) => r.inquiry_id === "Q-live-inq-0")!.inquiry_no).toBe("INQ_261102-001");
+    expect(rows.map((r) => r.inquiry_no)).toEqual(Array.from({ length: 7 }, (_, i) => `INQ_261102-${String(i + 1).padStart(3, "0")}`));
   });
 });

@@ -332,13 +332,15 @@ export function erpValues(rows: readonly ContractRow[], lang: TemplateLang): { v
 
 /**
  * The ERP rows a draft names, checked: each found (the mirror may have changed since the screen read it), each the
- * linked buyer's, none terminated (파기), and the type's own condition (T04 still owing, T06 paid in full, T07 shipped).
+ * linked buyer's, none terminated (파기), none a 견적 line (kit 0.12.9: a vehicle of a P/I-only document - no contract
+ * yet, no 계약번호 for the text), and the type's own condition (T04 still owing, T06 paid in full, T07 shipped).
  */
 export function checkContractRows(rows: readonly ContractRow[], wanted: readonly string[], buyerCode: string, typeId: string): void {
   const n = new Set(wanted).size;
   if (rows.length !== n) throw new TemplateError(`ERP 계약 줄 ${n - rows.length}개를 찾지 못했습니다 — ERP 원장이 바뀌었을 수 있습니다. 화면을 새로 고친 뒤 다시 고르세요`);
   if (rows.some((r) => r.buyer_code !== buyerCode)) throw new TemplateError("이 고객의 바이어 계약이 아닌 줄이 있습니다 — 그 바이어의 계약 줄만 고르세요");
   if (rows.some((r) => r.close_kind === "terminated")) throw new TemplateError("파기된 계약 줄은 쓸 수 없습니다");
+  if (rows.some((r) => r.status === "견적")) throw new TemplateError(QUOTE_ROW_REFUSED);
   const cond = ROW_CONDITIONS[typeId];
   const owing = (r: ContractRow) => r.status === "진행" && contractUnpaid({ status: r.status, amount_krw: num(r.amount_krw), received_krw: num(r.received_krw) ?? 0 }) !== 0;
   if (cond === "owing" && !rows.every(owing)) throw new TemplateError(`ERP 에서 완납 · 종결된 계약 줄이 있습니다 — ${typeId} 송금 안내는 대금이 남은 계약(진행)에만 씁니다`);
@@ -347,6 +349,9 @@ export function checkContractRows(rows: readonly ContractRow[], wanted: readonly
   }
   if (cond === "shipped" && !rows.every((r) => r.shipped)) throw new TemplateError(`ERP 에서 출고되지 않은 계약 줄이 있습니다 — ${typeId} 는 출고한 차량에만 씁니다`);
 }
+
+/** Kit 0.12.9: a 견적 line (P/I-only document) named for a template - the screen's picker says the same (TPL_ROW_WHY.quote). */
+export const QUOTE_ROW_REFUSED = "견적(P/I)만 있는 줄은 쓸 수 없습니다 — ERP 에서 계약이 된 뒤 고르세요";
 
 /** Why a type with {{amount}} cannot take these rows: the lines of their contracts left out, or the currency. */
 export const CONTRACT_LINES_MISSING = "여러 대 계약은 그 계약의 차량 줄을 모두 고르세요 — 계약 금액은 계약의 모든 차량 줄을 더한 값입니다";

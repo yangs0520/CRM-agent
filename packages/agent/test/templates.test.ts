@@ -27,6 +27,7 @@ import {
   formatAmount,
   formatDocKind,
   MAX_TEMPLATE_CHARS,
+  QUOTE_ROW_REFUSED,
   renderTemplate,
   TemplateError,
   templateFingerprint,
@@ -51,7 +52,7 @@ const KZ = "KZ.TEST BUYER";
 const row = (o: Partial<ContractRow> = {}): ContractRow => ({
   erp_vid: "V1", buyer_code: KZ, contract_no: "G9_20261001-1", contract_date: "2026-10-01", model: "Kia Sorento", year: 2021, vin_tail: "A12345",
   amount_krw: 30_000_000, amount_usd: null, received_krw: 10_000_000, last_paid_date: "2026-10-03", status: "진행", close_kind: null, paid_date: null,
-  in_date: "2026-08-28", out_date: null, shipped: false, doc: "P/I", currency: null, ...o,
+  in_date: "2026-08-28", out_date: null, shipped: false, doc: "P/I", currency: null, dereg_date: null, pi_date: null, final_date: null, pi_no: null, doc_vid: null, ...o,
 });
 const SELLER = { bank: "TEST BANK", account: "000-000-000000", beneficiary: "G9 TEST", swift: "TESTKRSE" };
 const seed = (id: string) => SEED_TEMPLATES.find((s) => s.type_id === id)!;
@@ -228,6 +229,9 @@ describe("values and their sources", () => {
     expect(() => checkContractRows([row()], ["V1", "V9"], KZ, "T05")).toThrow("ERP 계약 줄 1개를 찾지 못했습니다");
     expect(() => checkContractRows([row({ buyer_code: "KZ.OTHER BUYER" })], ["V1"], KZ, "T05")).toThrow("이 고객의 바이어 계약이 아닌 줄이 있습니다");
     expect(() => checkContractRows([row({ status: "종결", close_kind: "terminated" })], ["V1"], KZ, "T03")).toThrow("파기된 계약 줄은 쓸 수 없습니다");
+    // kit 0.12.9: a vehicle of a P/I-only document (견적) is no contract - no 계약번호 for the text
+    expect(() => checkContractRows([row({ status: "견적", contract_no: null, contract_date: null, pi_no: "PI_261010-01", doc_vid: "V1" })], ["V1"], KZ, "T03")).toThrow(QUOTE_ROW_REFUSED);
+    expect(QUOTE_ROW_REFUSED).toBe("견적(P/I)만 있는 줄은 쓸 수 없습니다 — ERP 에서 계약이 된 뒤 고르세요");
     expect(() => checkContractRows([row()], ["V1"], KZ, "T06")).toThrow(/완납이 아닌 계약 줄/u);
     expect(() => checkContractRows([row({ status: "완납" }), row({ erp_vid: "V2", status: "종결", close_kind: "final" })], ["V1", "V2"], KZ, "T06")).not.toThrow();
     expect(() => checkContractRows([row({ shipped: true }), row({ erp_vid: "V2" })], ["V1", "V2"], KZ, "T07")).toThrow(/출고되지 않은 계약 줄/u);

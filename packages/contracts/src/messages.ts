@@ -179,15 +179,18 @@ export const RoundState = z.enum(["scheduled", "open", "closed"]);
 export type RoundState = z.infer<typeof RoundState>;
 
 /**
- * 출품 창 (AAA_SEARCH_CONTRACT 1.2 §8.3, PRD §3 D19 — Q67 · Q68): which lots may come back, applied by AUTO AUCTION
- * ANALYSIS before ranking. `upcoming` only while the lot's round is `scheduled` and its auction day is at most
- * `horizon_days` ahead (KST); `passed` only until its round closes (`passed_until: round_close`); `dedupe_vis` keeps one
- * lot per VIS (upcoming, nearest day > in_auction > passed, newest). Sold, negotiated, cancelled, withdrawn and unknown
- * lots never come back. Absent = AUTO AUCTION ANALYSIS's behaviour before 1.2.
+ * 출품 창 (AAA_SEARCH_CONTRACT 1.2 §8.3, PRD §3 D19 — Q168 · Q68 · Q169): which lots may come back, applied by AUTO
+ * AUCTION ANALYSIS before ranking. `upcoming` only while the lot's round is `scheduled` and - with a `horizon_days` - its
+ * auction day is at most that many days ahead (KST); `in_auction` while its round is open with no result yet; `passed`
+ * only until its round closes (`passed_until: round_close` - 회차 마감 = 경매 종료); `dedupe_vis` keeps one lot per VIS
+ * (upcoming, nearest day > in_auction > passed, newest). Sold, negotiated, cancelled, withdrawn and unknown lots never
+ * come back. Absent = AUTO AUCTION ANALYSIS's behaviour before 1.2.
+ * `horizon_days: null` = no day limit, every lot known at request time (kit 0.12.9 sends it - owner 2026-10-26, Q169);
+ * kits 0.6.0 ~ 0.12.8 sent a number (7, then 30) and a stored filter without the field still reads 7.
  */
 export const ListingFilter = z.object({
   states: z.array(z.enum(["upcoming", "in_auction", "passed"])).min(1),
-  horizon_days: z.number().int().min(0).max(30).default(7),
+  horizon_days: z.number().int().min(0).max(30).nullable().default(7),
   passed_until: z.literal("round_close").default("round_close"),
   dedupe_vis: z.boolean().default(true),
 });

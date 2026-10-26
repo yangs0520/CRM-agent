@@ -18,10 +18,11 @@ import type { AdminLogEntry } from "../storage/settings.js";
 
 const EXAMPLE_KRW = 20_000_000;
 
-/** 차량 상태 -> 적용 가격 (PRD D4); null = never offered. */
+/** 차량 상태 -> 적용 가격 (PRD D4); null = never offered. 경매 진행 중: kit 0.12.9 (Q168) offers it like 경매 전. */
 export const OFFER_RULES: ReadonlyArray<readonly [string, string | null]> = [
   ["자사 낙찰", "낙찰가"],
   ["경매 전", "예측 낙찰가"],
+  ["경매 진행 중", "예측 낙찰가"],
   ["유찰", "희망가"],
   ["자사 매입", "매입가 (매입 실거래가)"],
   ["타인 낙찰", null],

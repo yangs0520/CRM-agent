@@ -51,7 +51,7 @@
  * 내부 매입 검토용 — 외부 공유 금지
  */
 var BUCKET = 'g9-crm-data-PROJECT';  // ← 설치 때 안내된 버킷 이름으로 바꾸세요
-var GS_VERSION = 'crm-0.12.8';       // 이 Code.gs 의 버전 — 화면 '요약'과 ?diag 에서 확인
+var GS_VERSION = 'crm-0.12.9';       // 이 Code.gs 의 버전 — 화면 '요약'과 ?diag 에서 확인
 var API = 'https://storage.googleapis.com/storage/v1/b/';
 var UPLOAD = 'https://storage.googleapis.com/upload/storage/v1/b/';
 var STATE_FILES = { summary: 'state/summary.json', messages: 'state/messages.json', approvals: 'state/approvals.json', inquiries: 'state/inquiries.json',
@@ -71,7 +71,7 @@ var REQUEST_KINDS = ['DISPATCH_APPROVE', 'DISPATCH_REJECT', 'MESSAGE_RELABEL', '
 /** 바이어 · ERP 요청(키트 0.10.0) — 필드 검사는 buyerRequest_ */
 var BUYER_KINDS = ['BUYER_LINK', 'BUYER_UNLINK', 'TG_CONTACT_LINK', 'TG_CONTACT_DISMISS', 'BUYER_TG_DRAFT', 'ERP_SYNC', 'DEAL_ERP_LINK'];
 var MAX_BUYER_CODE_CHARS = 80;       // ERP 바이어 코드(crm_erp_buyers.code)
-var MAX_CONTRACT_NO_CHARS = 64;      // ERP 계약서 번호(crm_erp_contracts.contract_no)
+var MAX_CONTRACT_NO_CHARS = 64;      // ERP 계약번호 · 견적번호(crm_erp_contracts.contract_no · pi_no, 키트 0.12.9)
 var TG_USER_ID_RE = /^[1-9][0-9]{0,19}$/;  // Telegram 사용자 ID(숫자만)
 /**
  * 정형 문구(TEMPLATE_DRAFT) · STUDIO 사진 페이지(STUDIO_REQUEST) 요청(키트 0.12.0) — 필드 검사는 templateRequest_ · studioRequest_
@@ -146,7 +146,12 @@ var DEAL_STATUSES = ['open', 'hold', 'done', 'cancelled'];
 var DEAL_DOCS = ['export_declaration', 'deregistration'];
 var DOC_STATES = ['requested', 'sent'];
 var PROPOSAL_KINDS = ['stock', 'price'];
-var DEAL_EDIT_FIELDS = ['title', 'status', 'currency', 'offer_amount', 'pi_no', 'pi_amount', 'terms', 'next_action'];
+var DEAL_EDIT_FIELDS = ['title', 'status', 'currency', 'offer_amount', 'terms', 'next_action'];
+/** 키트 0.12.9: 견적(PI 번호 · 금액)은 ERP 에서 옴 — DEAL_EDIT 로 바꾸지 않음 (storage/deals.ts PI_FROM_ERP 와 같게) */
+var PI_FIELDS = ['pi_no', 'pi_amount'];
+var PI_FROM_ERP = '견적 번호 · 금액은 ERP 에서 옵니다';
+/** 키트 0.12.9: 새 거래는 문의에서만 — DEAL_CREATE 에 inquiry_id 가 없으면 거절 (storage/deals.ts DEAL_NEEDS_INQUIRY 와 같게) */
+var DEAL_NEEDS_INQUIRY = '문의(탐색번호)를 골라야 거래를 만들 수 있습니다';
 var MAX_AMOUNT = 999999999999;
 
 function doGet(e) {
@@ -270,19 +275,23 @@ function getState(have) {
  *          picks?:Array<{vis:string, job:string, idx?:number[], all?:boolean}>, picks_request?:string, inquiry_id?:string}} req
  *   DISPATCH_APPROVE: dispatch_id · confirm_account(true — 입금 계좌가 든 글을 '입금 계좌 = G9 계좌'로 확인함; 없으면 VM 이 그 글의 승인을 거절)
  *   MESSAGE_STAGE(키트 0.12.6): message_id · stage(0 해당 없음 ~ 13) — 담당자가 고친 메시지 단계(분류 학습 자료 — 거래는 움직이지 않음)
- *   INQUIRY_TEST: text(문의, 2,000자까지) · date(AAA 날짜 YYYY-MM-DD — 고르면 그날 그대로, 비우면 경매 진행 중 · 진행 예정(출품 확정) 전체) — 검색만, 발송 없음
+ *   INQUIRY_TEST: text(문의, 2,000자까지) · date(AAA 날짜 YYYY-MM-DD — 고르면 그날 그대로, 비우면 경매 예정 · 진행 중 전체 + 회차 마감 전 유찰,
+ *     날짜 제한 없음 — 키트 0.12.9) — 검색만, 발송 없음
  *   DEAL_CREATE: customer_id · title(차량, 120자) · stage(1~13, 기본 1) · currency · offer_amount · message_id(근거 메시지 — 처리 완료로)
- *     · inquiry_id(키트 0.12.8, 선택 — 거래가 시작된 문의: 그 고객의 문의만, VM 이 탐색번호 · 탐색 대상을 거래에 남김)
+ *     · inquiry_id(키트 0.12.8 — 거래가 시작된 문의: 그 고객의 문의만, VM 이 탐색번호 · 탐색 대상을 거래에 남김. 키트 0.12.9 부터 필수 —
+ *       새 거래는 문의에서만, 없으면 DEAL_NEEDS_INQUIRY 로 거절)
  *   DEAL_STAGE: deal_id · stage · amount · paid_on(7 입금 확인 · 9 대금 완납) · proposal(3: stock|price) · doc(13: {kind, state}) · message_id
  *     — 되돌리기는 note(이유) 필수(VM 이 확인)
  *   DEAL_CREATE · DEAL_STAGE 는 stages(화면의 단계 표 — 13)가 있어야 함(키트 0.12.6): 없으면 옛 화면(14단계)의 번호 — STAGE_TABLE_OLD 로 거절
- *   DEAL_EDIT: deal_id · fields{title, status(open|hold|done|cancelled), currency, offer_amount, pi_no, pi_amount, terms, next_action}
+ *   DEAL_EDIT: deal_id · fields{title, status(open|hold|done|cancelled), currency, offer_amount, terms, next_action}
+ *     — 키트 0.12.9: pi_no · pi_amount 는 ERP 에서 옴(PI_FROM_ERP 로 거절)
  *   CUSTOMER_NOTE: customer_id · note(200자) — 고객 메모
  *   MESSAGE_DRAFT: customer_id · text(1,000자) — 발송 승인 대기로(바로 보내지 않음)
  *   BUYER_LINK: customer_id · buyer_code — 고객을 ERP 바이어에 직접 연결(자동 연결보다 우선) · BUYER_UNLINK: customer_id
  *   TG_CONTACT_LINK: tg_user_id · buyer_code — 회사 Telegram 계정의 연락처를 바이어에 연결 · TG_CONTACT_DISMISS: tg_user_id — 후보에서 뺌
  *   BUYER_TG_DRAFT: buyer_code · text(1,000자) — 그 바이어의 Telegram 으로 보낼 메시지를 발송 승인 대기로
  *   ERP_SYNC: (값 없음) — 다음 동기화 때 ERP 원장을 바로 불러옴 · DEAL_ERP_LINK: deal_id · contract_no — 거래에 ERP 계약을 연결
+ *     (키트 0.12.9: contract_no 에 계약번호 G9_… 또는 P/I 문서의 견적번호 PI_… — 어느 쪽인지는 VM 이 원장에서 확인)
  *   바이어 코드는 1 ~ 80자(제어 문자 없음), Telegram 사용자 ID 는 숫자만 — VM 이 다시 확인(없는 바이어 · 계약은 VM 이 거절)
  *   TEMPLATE_DRAFT(키트 0.12.0): customer_id 또는 buyer_code(하나만) · type_id(T01 …) · version · lang(ko|en) · erp_vids(ERP 줄 10개까지)
  *     · web_draft_id(사진 페이지 — STUDIO 요청 번호) · manual{bl_no, vessel, eta} · body(고친 글, 1,000자 — 안 고쳤으면 없음)
@@ -429,11 +438,10 @@ function dealRequest_(kind, req, o) {
     if (req.stage != null && req.stage !== '') { if (!stage(req.stage)) throw new Error(STAGE_RANGE_ERROR); o.stage = req.stage; }
     if (req.currency != null && req.currency !== '') { if (!/^[A-Z]{3}$/.test(String(req.currency))) throw new Error('통화는 USD 처럼 세 글자입니다'); o.currency = String(req.currency); }
     if (req.offer_amount != null && req.offer_amount !== '') { if (!amount(req.offer_amount)) throw new Error('제시가가 올바르지 않습니다'); o.offer_amount = req.offer_amount; }
-    // kit 0.12.8: the inquiry the deal starts from (optional) - MARK_REF_RE as is, the VM checks it is the customer's
-    if (req.inquiry_id != null && req.inquiry_id !== '') {
-      if (typeof req.inquiry_id !== 'string' || !MARK_REF_RE.test(req.inquiry_id)) throw new Error('문의 번호가 올바르지 않습니다');
-      o.inquiry_id = req.inquiry_id;
-    }
+    // the inquiry the deal starts from - MARK_REF_RE as is, the VM checks it is the customer's; kit 0.12.9: required
+    if (req.inquiry_id == null || req.inquiry_id === '') throw new Error(DEAL_NEEDS_INQUIRY);
+    if (typeof req.inquiry_id !== 'string' || !MARK_REF_RE.test(req.inquiry_id)) throw new Error('문의 번호가 올바르지 않습니다');
+    o.inquiry_id = req.inquiry_id;
     message();
     return;
   }
@@ -464,6 +472,7 @@ function dealRequest_(kind, req, o) {
   var fields = {}, n = 0;
   Object.keys(f).forEach(function (k) {
     var v = f[k];
+    if (PI_FIELDS.indexOf(k) >= 0) throw new Error(PI_FROM_ERP);
     if (DEAL_EDIT_FIELDS.indexOf(k) < 0) throw new Error('바꿀 수 없는 항목입니다: ' + k.slice(0, 40));
     if (k === 'title') {
       v = String(v == null ? '' : v).trim();
@@ -472,11 +481,11 @@ function dealRequest_(kind, req, o) {
       if (DEAL_STATUSES.indexOf(v) < 0) throw new Error('거래 상태를 고르세요');
     } else if (k === 'currency') {
       if (v !== null && !/^[A-Z]{3}$/.test(String(v))) throw new Error('통화는 USD 처럼 세 글자입니다');
-    } else if (k === 'offer_amount' || k === 'pi_amount') {
+    } else if (k === 'offer_amount') {
       if (v !== null && !amount(v)) throw new Error('금액이 올바르지 않습니다');
     } else {
-      var max = k === 'pi_no' ? 40 : k === 'terms' ? 200 : 120;
-      if (v !== null && (typeof v !== 'string' || len(v) > max)) throw new Error((k === 'pi_no' ? 'PI 번호' : k === 'terms' ? '거래 조건' : '다음 할 일') + '은(는) ' + max + '자까지입니다');
+      var max = k === 'terms' ? 200 : 120;
+      if (v !== null && (typeof v !== 'string' || len(v) > max)) throw new Error((k === 'terms' ? '거래 조건' : '다음 할 일') + '은(는) ' + max + '자까지입니다');
     }
     fields[k] = v;
     n++;

@@ -20,13 +20,22 @@
  * the boilerplate type it was made from (template), its STUDIO page link (web_page) and whether the web post hand-off
  * made it (web_post).
  *
- * ERP suggestions on deals (Q94, phase 1 - data only, nothing moves by itself; kit 0.12.6 owner "모두 제안"): the ERP
- * contract its erp_ref names (status, received, unpaid, paid and release), up to 5 contracts of the customer's buyer no
- * deal holds yet (newest first, one day's numbers as numbers), the facts its lines show for the 계약 · 물류 stages
- * (erp_facts - P/I · 입금 · 정식 계약서 · 완납 · 입고 · 출고 전 · 출고 · 말소) and the next stage they point to with what
- * the stage dialog would add to the deal's received amount.
+ * ERP suggestions on deals (Q94, phase 1 - data only; kit 0.12.6 owner "모두 제안"): the ERP contract its erp_ref names
+ * (status, received, unpaid, paid and release), up to 5 contracts of the customer's buyer no deal holds yet (newest
+ * first, one day's numbers as numbers), the facts its lines show for the 계약 · 물류 stages (erp_facts - P/I · 입금 · 정식
+ * 계약서 · 완납 · 입고 · 출고 전 · 출고 · 말소) and the next stage they point to with what the stage dialog would add to the
+ * deal's received amount.
+ *
+ * Kit 0.12.9 (owner 2026-10-26 ① "고객별 ERP 거래 단계 CRM 연동", Q171): the ERP's documents (erp/docs.ts) - the contracts and
+ * the P/I-only documents (견적) of the mirror. Each card of a customer linked to a buyer of the mirror lists its buyer's
+ * documents (erp_docs: newest first, at most 20 - the chain number 계약번호 G9_… / 견적번호 PI_…, day, cars, models,
+ * status, money, the ERP stage and its facts, the deal that holds it); a deal's erp names its document by either number
+ * (kind, 견적번호, the ERP stage), and the candidates take P/I documents that have a 견적번호. erp_auto_stage says whether
+ * this VM moves open deals by the ERP (erp/deal-stages.ts - CRM_ERP_AUTO_STAGE); the suggestions stay either way.
  */
-import { CONTRACT_COLUMNS, contractUnpaid, plusDigits, type ContractRow } from "./buyers.js";
+import { plusDigits } from "./buyers.js";
+import { docHolder, docIndex, docNumber, dealRefs, ERP_STAGE, erpStageName, newestDocsFirst, paymentAdd, readDocs, type ErpDoc, type ErpStage, type ErpStageFact } from "../erp/docs.js";
+import type { ErpContractStatus } from "../erp/ledger.js";
 import { firstContacts } from "../messages/gates.js";
 import { ownProfileName } from "../messages/templates.js";
 import { WEB_RELEASE_SOURCE } from "../v6/approvals.js";
@@ -41,6 +50,8 @@ export const WINDOW_HOURS = 24;
 /** The CRM's messages to a customer kept in customers.json (newest first, within CUSTOMER_DAYS). */
 export const DISPATCHES_PER_CUSTOMER = 20;
 export const MAX_DISPATCH_BODY = 4096;
+/** Kit 0.12.9: the ERP documents a card lists (newest first). */
+export const ERP_DOCS_PER_CUSTOMER = 20;
 
 export interface CloudCustomerCard {
   customer_id: string;
@@ -87,49 +98,95 @@ export interface CloudCustomerCard {
    * WhatsApp the profile name; null otherwise. Never the stored name (`name` may be the one staff saved for a contact).
    */
   profile_name: string | null;
+  /**
+   * Kit 0.12.9: the documents of the customer's buyer (linked to a buyer of the mirror only; else empty) - newest first,
+   * at most ERP_DOCS_PER_CUSTOMER. Several customers of one buyer list the same documents.
+   */
+  erp_docs: CloudErpDoc[];
 }
 
 /**
- * The ERP contract a deal's erp_ref names (several vehicle lines of one contract number summed up; a terminated line -
- * 파기 - left out of the money, paid and shipped while the contract has others).
+ * One ERP document of the customer's buyer (kit 0.12.9, erp/docs.ts): a contract (kind contract - its 계약번호, and the
+ * 견적번호 it came from once the ERP numbers P/Is) or a P/I-only document (kind pi - its 견적번호, null before ERP v133).
+ */
+export interface CloudErpDoc {
+  /** Stable within a mirror: the 계약번호, else the 견적번호, else "vid:" + the ERP vehicle holding the P/I. */
+  key: string;
+  kind: "pi" | "contract";
+  contract_no: string | null;
+  pi_no: string | null;
+  status: ErpContractStatus;
+  close_kind: "final" | "terminated" | null;
+  /** The contract's date; a P/I document's P/I 발행일. */
+  date: string | null;
+  /** Vehicles not terminated (all when every one is) and up to 3 model names. */
+  cars: number;
+  models: string[];
+  amount_krw: number | null;
+  received_krw: number;
+  unpaid_krw: number | null;
+  /** The ERP stage: the highest fact's (물류 only once paid in full); null without one (a terminated document). */
+  stage: ErpStage | null;
+  stage_name: string | null;
+  facts: CloudStageFact[];
+  /** The deal that holds it (erp_ref = either number); null when none does. */
+  deal: string | null;
+}
+
+/**
+ * The ERP document a deal's erp_ref names - by its 계약번호 or (kit 0.12.9) its 견적번호 - with its vehicle lines summed up (a
+ * terminated line - 파기 - left out of the money, paid and shipped while the document has others). The screen's deal
+ * number (dealNo) reads contract_no, then pi_no.
  */
 export interface CloudDealErp {
-  contract_no: string;
-  status: "진행" | "완납" | "종결";
+  /** Kit 0.12.9: pi while the document is P/I only (견적), contract once a vehicle of it is contracted. */
+  kind: "pi" | "contract";
+  /** The 계약번호; null while the document is a P/I only (kit 0.12.9). */
+  contract_no: string | null;
+  /** Kit 0.12.9: the 견적번호 (PI_YYMMDD-NN) once the ERP numbers its P/Is (v133); else null. */
+  pi_no: string | null;
+  status: ErpContractStatus;
   received_krw: number;
   /** null: in progress without a KRW amount (USD only) - what it owes in won is not known. */
   unpaid_krw: number | null;
   paid_date: string | null;
   shipped: boolean;
   out_date: string | null;
+  /** Kit 0.12.9: the document's amount in won (a P/I's too), its day (contract date, a P/I's 발행일), cars and models. */
+  amount_krw: number | null;
+  date: string | null;
+  cars: number;
+  models: string[];
+  /** Kit 0.12.9: the ERP stage of the document (erp/docs.ts docStage) and its name; null without one. */
+  stage: ErpStage | null;
+  stage_name: string | null;
 }
 
-/** A contract of the deal customer's buyer that no deal holds yet (DEAL_ERP_LINK). */
+/**
+ * A document of the deal customer's buyer that no deal holds yet (DEAL_ERP_LINK): a contract with its 계약번호, or (kit
+ * 0.12.9) a P/I-only document with its 견적번호.
+ */
 export interface CloudErpCandidate {
   no: string;
+  /** Kit 0.12.9: contract · pi. */
+  kind: "pi" | "contract";
   date: string | null;
   model: string | null;
   amount_krw: number | null;
 }
 
-/** The ERP stages (kit 0.12.6): the stage each fact of a contract's lines stands for (storage/deals.ts DEAL_STAGES). */
-export const ERP_STAGE = { pi: 5, received: 7, formal: 8, paid: 9, stock_in: 10, awaiting: 11, released: 12, docs: 13 } as const;
-export type ErpStage = (typeof ERP_STAGE)[keyof typeof ERP_STAGE];
+export { ERP_STAGE, type ErpStage };
 /** The stage names of the hints (storage/deals.ts DEAL_STAGES). */
 const STAGE_WHY: Readonly<Record<ErpStage, string>> = { 5: "견적 전송", 7: "입금 확인", 8: "계약 체결", 9: "대금 완납", 10: "입고", 11: "선적 대기", 12: "출고", 13: "서류" };
 
 /**
- * One thing the ERP shows for a 계약 · 물류 stage (kit 0.12.6), in stage order: 5 P/I issued (the document is a P/I) ·
- * 7 money received · 8 a formal contract (정식 n차) · 9 paid in full · 10 every car in stock (입고일) · 11 in stock, paid and
- * not shipped (선적 대기) · 12 shipped (출고) · 13 every car deregistered for export (말소일) or the contract closed as
- * final (수출 신고 - the ERP derives it from the close). `what` is Korean for the screen; `date` the day it shows (null:
- * the ERP has no day for it).
+ * One thing the ERP shows for a 계약 · 물류 stage (erp/docs.ts erpStageFacts), in stage order: 5 P/I issued (P/I 발행일 -
+ * kit 0.12.9; the contract date before) · 7 money received · 8 a formal contract (정식 n차, its 정식 계약일 - kit 0.12.9) · 9
+ * paid in full · 10 every car in stock (입고일) · 11 in stock, paid and not shipped (선적 대기) · 12 shipped (출고) · 13 every
+ * car deregistered for export (말소일) or the contract closed as final (수출 신고 - the ERP derives it from the close).
+ * `what` is Korean for the screen; `date` the day it shows (null: the ERP has no day for it).
  */
-export interface CloudStageFact {
-  stage: ErpStage;
-  what: string;
-  date: string | null;
-}
+export type CloudStageFact = ErpStageFact;
 
 /**
  * The next stage the ERP points to (the first fact above the deal's stage; 10 - 13 once the contract is paid in full):
@@ -161,7 +218,7 @@ export interface CloudCustomerDispatch {
   kind: "draft" | "offer";
   /** The inquiry an offer answers (kit 0.12.6 - the chat's inquiry strip); null for a draft or a notice. */
   inquiry_id: string | null;
-  /** Kit 0.12.8: that inquiry's 탐색번호 (INQ-YYMMDD-NNN). */
+  /** Kit 0.12.8: that inquiry's 탐색번호 (INQ_YYMMDD-NNN since kit 0.12.9). */
   inquiry_no: string | null;
   status: string;
   created_at: string | null;
@@ -190,6 +247,11 @@ export interface CloudCustomers {
   window_hours: number;
   /** What the CRM can send on this VM: Telegram from the company account when TG_SEND_ENABLED; WhatsApp not yet. */
   channels: { telegram_send: boolean; whatsapp_send: false };
+  /**
+   * Kit 0.12.9: this VM links open deals to their ERP document and moves them forward by its stage (erp/deal-stages.ts;
+   * off with CRM_ERP_AUTO_STAGE=off). Absent from the file of a VM before 0.12.9 (the screen reads it as off).
+   */
+  erp_auto_stage: boolean;
   customers: CloudCustomerCard[];
   deals: CloudDeal[];
   events: CloudDealEvent[];
@@ -200,19 +262,23 @@ export interface CloudCustomers {
 export interface BuildCustomersOptions {
   /** TG_SEND_ENABLED of this VM (channels.telegram_send). */
   telegramSend?: boolean;
+  /** Kit 0.12.9: the ERP moves open deals on this VM (erp_auto_stage). */
+  erpAutoStage?: boolean;
 }
 
 const iso = (v: Date | string | null | undefined): string | null => (v === null || v === undefined || v === "" ? null : new Date(v).toISOString());
 const SEND_STATES = ["queued", "sending", "sent", "failed"] as const;
 /**
  * Deals the ERP's stage suggestions are for: those in progress only (kit 0.12.8 - a deal on hold (보류) is paused: staff
- * may still move it by hand, nothing suggests a move).
+ * may still move it by hand, nothing suggests a move). Kit 0.12.9 (Q173): the same for a cancelled deal (취소) - staff may
+ * move it by hand too (storage/deals.ts moveStage), and the screen labels its ERP facts as facts, not suggestions.
  */
 const MOVABLE = new Set(["open"]);
 
 export async function buildCustomers(db: Db, now: Date, opts: BuildCustomersOptions = {}): Promise<CloudCustomers> {
   const generated_at = now.toISOString();
   const channels = { telegram_send: opts.telegramSend === true, whatsapp_send: false as const };
+  const erp_auto_stage = opts.erpAutoStage === true;
   const since = new Date(now.getTime() - CUSTOMER_DAYS * 86_400_000).toISOString();
   const dealSince = new Date(now.getTime() - DEAL_DAYS * 86_400_000).toISOString();
   const deals = new DealRepository(db);
@@ -232,7 +298,7 @@ export async function buildCustomers(db: Db, now: Date, opts: BuildCustomersOpti
   );
   const ids = active.map((r) => r.customer_id);
   const lastAt = new Map(active.map((r) => [r.customer_id, iso(r.last_at)]));
-  if (!ids.length) return { schema_version: 1, generated_at, days: CUSTOMER_DAYS, window_hours: WINDOW_HOURS, channels, customers: [], deals: [], events: [], notes: [], dispatches: [] };
+  if (!ids.length) return { schema_version: 1, generated_at, days: CUSTOMER_DAYS, window_hours: WINDOW_HOURS, channels, erp_auto_stage, customers: [], deals: [], events: [], notes: [], dispatches: [] };
 
   // the whole number and Telegram id are read only for customers linked to a buyer of the ERP mirror (Q91)
   const { rows: cards } = await db.query<{
@@ -269,6 +335,18 @@ export async function buildCustomers(db: Db, now: Date, opts: BuildCustomersOpti
   );
   const byId = new Map(cards.map((r) => [r.customer_id, r]));
   const first = await firstContacts(db, ids);
+  // kit 0.12.9: the documents of the linked buyers and those the listed deals hold (erp/docs.ts), newest first
+  const buyerOf = new Map(cards.filter((r) => r.buyer_in_erp === true && r.buyer_code !== null).map((r) => [r.customer_id, r.buyer_code!]));
+  const dealList = listed.filter((d) => byId.has(d.customer_id));
+  const refs = await dealRefs(db);
+  const refOf = new Map([...refs].map(([ref, deal]) => [deal, ref]));
+  const docs = await readDocs(db, { buyers: [...new Set(buyerOf.values())], numbers: dealList.flatMap((d) => (refOf.has(d.deal_id) ? [refOf.get(d.deal_id)!] : [])) });
+  const docsOfBuyer = new Map<string, ErpDoc[]>();
+  for (const d of [...docs].sort(newestDocsFirst)) {
+    const list = docsOfBuyer.get(d.buyer_code);
+    if (list) list.push(d);
+    else docsOfBuyer.set(d.buyer_code, [d]);
+  }
   const customers: CloudCustomerCard[] = ids.flatMap((id) => {
     const r = byId.get(id);
     if (!r) return [];
@@ -294,11 +372,11 @@ export async function buildCustomers(db: Db, now: Date, opts: BuildCustomersOpti
       tg_user_id: r.buyer_in_erp === true && r.full_tg && /^[1-9][0-9]{0,19}$/u.test(r.full_tg) ? r.full_tg : null,
       first_contact: first.has(r.customer_id),
       profile_name: ownProfileName({ channel: r.channel, first_name: r.tg_first, last_name: r.tg_last, tg_in: r.tg_in, profile_name: r.wa_profile }),
+      erp_docs: buyerOf.has(r.customer_id) ? (docsOfBuyer.get(buyerOf.get(r.customer_id)!) ?? []).slice(0, ERP_DOCS_PER_CUSTOMER).map((d) => cloudDoc(d, docHolder(d, refs))) : [],
     }];
   });
   const listedIds = new Set(customers.map((c) => c.customer_id));
-  const buyerOf = new Map(customers.filter((c) => c.buyer_in_erp && c.buyer_code !== null).map((c) => [c.customer_id, c.buyer_code!]));
-  const dealList = await withErp(db, listed.filter((d) => listedIds.has(d.customer_id)), buyerOf);
+  const withDocs = withErp(dealList.filter((d) => listedIds.has(d.customer_id)), { refOf, refs, index: docIndex(docs), docsOfBuyer, buyerOf });
 
   const { rows: disp } = await db.query<{
     dispatch_id: string; customer_id: string; data: Record<string, unknown>; status: string; created_at: Date | string; decided_at: Date | string | null; decided_by: string | null;
@@ -338,9 +416,10 @@ export async function buildCustomers(db: Db, now: Date, opts: BuildCustomersOpti
     days: CUSTOMER_DAYS,
     window_hours: WINDOW_HOURS,
     channels,
+    erp_auto_stage,
     customers,
-    deals: dealList,
-    events: await deals.listEvents(dealList.map((d) => d.deal_id)),
+    deals: withDocs,
+    events: await deals.listEvents(withDocs.map((d) => d.deal_id)),
     notes: await deals.listNotes([...listedIds]),
     dispatches,
   };
@@ -367,144 +446,93 @@ export function dispatchWebPage(data: Record<string, unknown>): CloudCustomerDis
   return p && typeof p.live_url === "string" ? { live_url: p.live_url } : null;
 }
 
-type DealErpLines = CloudDealErp & {
-  last_paid_date: string | null;
-  amount_krw: number | null;
-  paid: boolean;
-  terminated: boolean;
-  /** Kit 0.12.6 - the stage facts: the newest contract day, a P/I document, the formal contract's name, every car in stock (newest 입고일), every car deregistered (newest 말소일), closed as final. */
-  contract_date: string | null;
-  pi: boolean;
-  formal: string | null;
-  in_all: boolean;
-  in_date: string | null;
-  dereg_all: boolean;
-  dereg_date: string | null;
-  final: boolean;
-};
-
-const maxDay = (xs: ReadonlyArray<string | null>): string | null => xs.reduce<string | null>((m, x) => (x !== null && (m === null || x > m) ? x : m), null);
-
-/**
- * One contract number's lines (a contract may cover several vehicles) as a deal sees it. A terminated line (파기) is
- * left out of the money, the dates, paid and shipped while the contract has other lines - a cancelled vehicle never
- * holds back 대금 완납 or 출고 of the rest; a contract whose lines are all terminated is read as it is (and suggests nothing).
- */
-function dealErp(no: string, lines: readonly ContractRow[]): DealErpLines {
-  const max = maxDay;
-  const status = lines.some((l) => l.status === "진행") ? "진행" : lines.some((l) => l.status === "완납") ? "완납" : "종결";
-  const live = lines.filter((l) => l.close_kind !== "terminated");
-  const terminated = live.length === 0;
-  const basis = terminated ? lines : live;
-  const amounts = basis.map((l) => (l.amount_krw === null ? null : Number(l.amount_krw)));
-  const unpaid = basis.map((l) => contractUnpaid({ status: l.status, amount_krw: l.amount_krw === null ? null : Number(l.amount_krw), received_krw: Number(l.received_krw ?? 0) }));
+/** A document as customers.json lists it (CloudErpDoc); `deal` is the deal that holds it. */
+export function cloudDoc(d: ErpDoc, deal: string | null): CloudErpDoc {
   return {
-    contract_no: no,
-    status,
-    received_krw: basis.reduce((s, l) => s + Number(l.received_krw ?? 0), 0),
-    // an unknown amount (USD only, in progress) counts as nothing; all unknown: null
-    unpaid_krw: unpaid.some((u) => u !== null) ? unpaid.reduce<number>((s, u) => s + (u ?? 0), 0) : null,
-    paid_date: status === "진행" ? null : max(basis.map((l) => l.paid_date)),
-    shipped: basis.every((l) => l.shipped === true),
-    out_date: max(basis.map((l) => l.out_date)),
-    last_paid_date: max(basis.map((l) => l.last_paid_date)),
-    amount_krw: amounts.some((a) => a !== null) ? amounts.reduce<number>((s, a) => s + (a ?? 0), 0) : null,
-    // paid in full: 완납, or closed as final (완결 = paid and shipped)
-    paid: basis.every((l) => l.status === "완납" || (l.status === "종결" && l.close_kind === "final")),
-    terminated,
-    contract_date: max(basis.map((l) => l.contract_date)),
-    // the document of the contract: P/I, or 정식 NN차 once the formal contract replaced it (erp/ledger.ts contractDoc)
-    pi: basis.some((l) => l.doc === "P/I"),
-    formal: basis.map((l) => l.doc).find((d): d is string => typeof d === "string" && d.startsWith("정식")) ?? null,
-    in_all: basis.every((l) => l.in_date !== null),
-    in_date: max(basis.map((l) => l.in_date)),
-    dereg_all: basis.every((l) => (l.dereg_date ?? null) !== null),
-    dereg_date: max(basis.map((l) => l.dereg_date ?? null)),
-    final: basis.every((l) => l.status === "종결" && l.close_kind === "final"),
+    key: d.key,
+    kind: d.kind,
+    contract_no: d.contract_no,
+    pi_no: d.pi_no,
+    status: d.status,
+    close_kind: d.close_kind,
+    date: d.date,
+    cars: d.cars,
+    models: [...d.models],
+    amount_krw: d.amount_krw,
+    received_krw: d.received_krw,
+    unpaid_krw: d.unpaid_krw,
+    stage: d.stage,
+    stage_name: erpStageName(d.stage),
+    facts: d.facts.map((f) => ({ ...f })),
+    deal,
   };
 }
 
-const won = (n: number): string => `${Math.round(n).toLocaleString("en-US")}원`;
-
-/** The ERP's facts for the 계약 · 물류 stages, in stage order (CloudStageFact); none for a terminated contract. */
-export function erpStageFacts(e: DealErpLines): CloudStageFact[] {
-  if (e.terminated) return [];
-  const out: CloudStageFact[] = [];
-  if (e.pi || e.formal) out.push({ stage: ERP_STAGE.pi, what: e.pi ? "P/I" : `P/I → ${e.formal}`, date: e.contract_date });
-  if (e.received_krw > 0) out.push({ stage: ERP_STAGE.received, what: `입금 ${won(e.received_krw)}`, date: e.last_paid_date ?? e.paid_date });
-  if (e.formal) out.push({ stage: ERP_STAGE.formal, what: `정식 계약서 (${e.formal})`, date: null });
-  if (e.paid) out.push({ stage: ERP_STAGE.paid, what: "완납", date: e.paid_date });
-  if (e.in_all) out.push({ stage: ERP_STAGE.stock_in, what: "입고", date: e.in_date });
-  if (e.in_all && e.paid && !e.shipped) out.push({ stage: ERP_STAGE.awaiting, what: "입고 · 완납 · 출고 전", date: null });
-  if (e.shipped) out.push({ stage: ERP_STAGE.released, what: "출고", date: e.out_date });
-  if (e.dereg_all || e.final) out.push({ stage: ERP_STAGE.docs, what: e.dereg_all ? "수출 말소" : "계약 완결 (수출 신고)", date: e.dereg_all ? e.dereg_date : null });
-  return out;
+/** A deal's document as customers.json shows it (CloudDealErp). */
+export function dealErpOf(d: ErpDoc): CloudDealErp {
+  return {
+    kind: d.kind,
+    contract_no: d.contract_no,
+    pi_no: d.pi_no,
+    status: d.status,
+    received_krw: d.received_krw,
+    unpaid_krw: d.unpaid_krw,
+    paid_date: d.paid_date,
+    shipped: d.shipped,
+    out_date: d.out_date,
+    amount_krw: d.amount_krw,
+    date: d.date,
+    cars: d.cars,
+    models: [...d.models],
+    stage: d.stage,
+    stage_name: erpStageName(d.stage),
+  };
 }
 
 /**
- * The deals with their ERP suggestions (Q94): `erp` when erp_ref names an imported contract; `erp_candidates` (up to 5,
- * newest first - one day's numbers as numbers, "…-10" before "…-9") for a deal without one - contracts of its
- * customer's buyer with a number, not terminated, held by no deal; `erp_facts` - what the contract's lines show for
- * the 계약 · 물류 stages (erpStageFacts); `stage_hint` for a deal in progress (kit 0.12.8: not on hold) - the first fact above its stage
- * (kit 0.12.6: 5 P/I · 7 입금 확인 with the received amount and last payment day · 8 정식 계약 · 9 대금 완납 with the contract
- * amount and paid day · 10 입고 · 11 선적 대기 · 12 출고 · 13 서류; the 물류 ones once the contract is paid in full). A
- * terminated contract suggests nothing. `add_krw` is
- * what the stage dialog may add to the deal's received amount without counting money twice: for a deal in KRW, the
- * ERP's figure minus what the deal received already (7 and 9 only; null when nothing is left). Suggestions only - the
- * deal moves when staff press [단계 반영] (owner 2026-10-25: "모두 제안").
+ * The deals with their ERP suggestions (Q94): `erp` when erp_ref names a document of the mirror (by its 계약번호 or, kit
+ * 0.12.9, its 견적번호); `erp_candidates` (up to 5, newest first - one day's numbers as numbers, "…-10" before "…-9") for
+ * a deal without one that is not cancelled - documents of its customer's buyer with a number (a 계약번호, or a 견적번호 for a
+ * P/I document), not terminated, held by no deal (by either number); `erp_facts` - what the document's lines show for the
+ * 계약 · 물류 stages (erp/docs.ts erpStageFacts); `stage_hint` for a deal in progress (kit 0.12.8: not on hold) - the first
+ * fact above its stage (kit 0.12.6: 5 P/I · 7 입금 확인 with the received amount and last payment day · 8 정식 계약 · 9
+ * 대금 완납 with the contract amount and paid day · 10 입고 · 11 선적 대기 · 12 출고 · 13 서류; the 물류 ones once the document
+ * is paid in full). A terminated document suggests nothing. `add_krw` is what the stage dialog may add to the deal's
+ * received amount without counting money twice: for a deal in KRW, the ERP's figure minus what the deal received already
+ * (7 and 9 only; null when nothing is left). Kit 0.12.9: where the VM runs the ERP moves (erp/deal-stages.ts) an open deal
+ * also moves to its document's stage by itself; the hint shows what is left - a deal staff moved back, or the moves off.
  */
-async function withErp(db: Db, list: readonly Deal[], buyerOf: ReadonlyMap<string, string>): Promise<CloudDeal[]> {
-  if (!list.length) return [];
-  const { rows: refs } = await db.query<{ deal_id: string; erp_ref: string }>("SELECT deal_id, erp_ref FROM crm_deals WHERE deal_id = ANY($1::text[]) AND erp_ref IS NOT NULL", [list.map((d) => d.deal_id)]);
-  const refOf = new Map(refs.map((r) => [r.deal_id, r.erp_ref]));
-  const { rows: lines } = refs.length
-    ? await db.query<ContractRow>(`SELECT ${CONTRACT_COLUMNS} FROM crm_erp_contracts WHERE contract_no = ANY($1::text[]) ORDER BY erp_vid`, [[...new Set(refOf.values())]])
-    : { rows: [] as ContractRow[] };
-  const linesOf = new Map<string, ContractRow[]>();
-  for (const l of lines) linesOf.set(l.contract_no!, [...(linesOf.get(l.contract_no!) ?? []), l]);
-  const needs = [...new Set(list.filter((d) => !linesOf.has(refOf.get(d.deal_id) ?? "") && d.status !== "cancelled" && buyerOf.has(d.customer_id)).map((d) => buyerOf.get(d.customer_id)!))];
-  const { rows: open } = needs.length
-    ? await db.query<{ buyer_code: string; no: string; date: string | null; model: string | null; amount_krw: number | null }>(
-        `SELECT k.buyer_code, k.contract_no AS no, to_char(max(k.contract_date), 'YYYY-MM-DD') AS date,
-                string_agg(DISTINCT k.model, ' · ' ORDER BY k.model) AS model, sum(k.amount_krw)::float8 AS amount_krw
-           FROM crm_erp_contracts k
-          WHERE k.buyer_code = ANY($1::text[]) AND k.contract_no IS NOT NULL AND k.close_kind IS DISTINCT FROM 'terminated'
-            AND NOT EXISTS (SELECT 1 FROM crm_deals d WHERE d.erp_ref = k.contract_no)
-          GROUP BY k.buyer_code, k.contract_no
-          ORDER BY max(k.contract_date) DESC NULLS LAST, length(k.contract_no) DESC, k.contract_no DESC`,
-        [needs],
-      )
-    : { rows: [] };
-  // newest first as the query orders them
-  const candidatesOf = new Map<string, CloudErpCandidate[]>();
-  for (const r of open) candidatesOf.set(r.buyer_code, [...(candidatesOf.get(r.buyer_code) ?? []), { no: r.no, date: r.date, model: r.model, amount_krw: r.amount_krw === null ? null : Number(r.amount_krw) }]);
-
+function withErp(
+  list: readonly Deal[],
+  ctx: { refOf: ReadonlyMap<string, string>; refs: ReadonlyMap<string, string>; index: ReadonlyMap<string, ErpDoc>; docsOfBuyer: ReadonlyMap<string, ErpDoc[]>; buyerOf: ReadonlyMap<string, string> },
+): CloudDeal[] {
   return list.map((d) => {
-    const ref = refOf.get(d.deal_id);
-    const mine = ref ? linesOf.get(ref) : undefined;
-    const e = mine ? dealErp(ref!, mine) : null;
-    // what the stage dialog adds to the deal's received amount: a KRW deal only, never what it holds already
-    const add = (figure: number | null): number | null => {
-      if (d.currency !== "KRW" || figure === null) return null;
-      const left = figure - Number(d.received_amount ?? 0);
-      return left > 0 ? left : null;
-    };
-    const facts = e ? erpStageFacts(e) : [];
+    const ref = ctx.refOf.get(d.deal_id);
+    const e = ref ? (ctx.index.get(ref) ?? null) : null;
+    const facts = e ? e.facts.map((f) => ({ ...f })) : [];
     let stage_hint: CloudStageHint | null = null;
-    // the 물류 facts (10 - 13) are suggested once the contract is paid in full (the stage table's order: 계약 then 물류) -
+    // the 물류 facts (10 - 13) are suggested once the document is paid in full (the stage table's order: 계약 then 물류) -
     // a car the ERP has in stock before the contract (입고일 first) never pushes a deal past 계약 체결 · 대금 완납
     const next = e && MOVABLE.has(d.status) ? facts.find((f) => f.stage > d.stage && (f.stage < ERP_STAGE.stock_in || e.paid)) : undefined;
     if (e && next) {
-      const amount = next.stage === ERP_STAGE.received ? e.received_krw : next.stage === ERP_STAGE.paid ? (e.amount_krw ?? e.received_krw) : null;
-      stage_hint = { to: next.stage, why: STAGE_WHY[next.stage], amount_krw: amount, add_krw: add(amount), date: next.date };
+      const { figure, add } = paymentAdd(d, e, next.stage);
+      stage_hint = { to: next.stage, why: STAGE_WHY[next.stage], amount_krw: figure, add_krw: add, date: next.date };
     }
-    const code = buyerOf.get(d.customer_id);
-    return {
-      ...d,
-      erp: e ? { contract_no: e.contract_no, status: e.status, received_krw: e.received_krw, unpaid_krw: e.unpaid_krw, paid_date: e.paid_date, shipped: e.shipped, out_date: e.out_date } : null,
-      erp_candidates: !e && d.status !== "cancelled" && code ? (candidatesOf.get(code) ?? []).slice(0, 5) : [],
-      erp_facts: facts,
-      stage_hint,
-    };
+    const code = ctx.buyerOf.get(d.customer_id);
+    const candidates =
+      !e && d.status !== "cancelled" && code
+        ? (ctx.docsOfBuyer.get(code) ?? [])
+            .filter((x) => docNumber(x) !== null && !x.terminated && !docHolder(x, ctx.refs))
+            .slice(0, 5)
+            .map((x): CloudErpCandidate => ({ no: docNumber(x)!, kind: x.kind, date: x.date, model: candidateModels(x), amount_krw: x.amount_krw }))
+        : [];
+    return { ...d, erp: e ? dealErpOf(e) : null, erp_candidates: candidates, erp_facts: facts, stage_hint };
   });
+}
+
+/** A candidate's cars as one line: every model of its lines not terminated, distinct, sorted, joined with " · ". */
+function candidateModels(x: ErpDoc): string | null {
+  const live = x.lines.filter((l) => l.close_kind !== "terminated");
+  const models = [...new Set((live.length ? live : x.lines).map((l) => l.model).filter((m): m is string => !!m))].sort();
+  return models.length ? models.join(" · ") : null;
 }

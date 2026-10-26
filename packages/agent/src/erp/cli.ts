@@ -8,8 +8,10 @@
  *                                             acknowledged, oldest first. With --after: every change after that id,
  *                                             acknowledged or not (a cursor, or re-reading after a loss on the ERP side).
  *   erp ack --upto ID [--by NAME]             the items up to ID were taken (default by "erp"); repeating it is harmless
- *   erp link <deal_id> <erp_ref> [--by NAME]  the ERP's key on a deal (one deal per key; recorded as a deal change)
- *   erp unlink <deal_id> [--by NAME]          take the key off a deal (one put on the wrong deal; recorded the same way)
+ *   erp link <deal> <erp_ref> [--by NAME]     the ERP's key on a deal (one deal per key; recorded as a deal change)
+ *   erp unlink <deal> [--by NAME]             take the key off a deal (one put on the wrong deal; recorded the same way)
+ *                                             <deal>: its id (D-0001), or since kit 0.12.9 the 탐색번호 (INQ_YYMMDD-NNN)
+ *                                             of the inquiry it started from - when exactly one deal did
  *   erp status [--brief] [--json]             pending and acknowledged counts, oldest pending, last ack, linked deals;
  *                                             --brief is the one line of `g9crm status` [ERP 접속 포인트]
  *
@@ -20,7 +22,7 @@
 import { ERP_FEED_SCHEMA, type ErpFeedStatus } from "@crm/contracts";
 import type { Db } from "../storage/db.js";
 import { migrate } from "../storage/migrations.js";
-import { ERP_DEFAULT_ACTOR, ErpError, ErpFeed, parseDealId, parseErpActor, parseErpId, parseErpLimit, parseErpRef } from "./feed.js";
+import { ERP_DEFAULT_ACTOR, ErpError, ErpFeed, parseDealRef, parseErpActor, parseErpId, parseErpLimit, parseErpRef } from "./feed.js";
 
 export { ErpError } from "./feed.js";
 
@@ -112,12 +114,12 @@ export async function erpCommand(sub: string | undefined, args: readonly string[
       break;
     }
     case "link": {
-      if (args.length !== 2) throw new ErpError("erp link <거래 번호 D-0001> <ERP 참조> 처럼 두 값을 적으세요");
-      const dealId = parseDealId(args[0]!);
+      if (args.length !== 2) throw new ErpError("erp link <거래 번호 D-0001 또는 탐색번호 INQ_…> <ERP 참조> 처럼 두 값을 적으세요");
+      const deal = parseDealRef(args[0]!);
       const ref = parseErpRef(args[1]!);
       const by = parseErpActor(str("by") ?? ERP_DEFAULT_ACTOR);
       run = async (feed) => {
-        const r = await feed.link(dealId, ref, by);
+        const r = await feed.link(await feed.dealOf(deal), ref, by);
         if (!r.changed) out(`거래 ${r.deal_id}: 이미 ERP 참조 ${r.erp_ref} 에 연결되어 있음 (바뀐 것 없음)`);
         else if (r.previous) out(`거래 ${r.deal_id} 의 ERP 참조를 바꿨습니다: ${r.previous} → ${r.erp_ref} (${by})`);
         else out(`거래 ${r.deal_id} ↔ ERP 참조 ${r.erp_ref} 연결됨 (${by})`);
@@ -126,11 +128,11 @@ export async function erpCommand(sub: string | undefined, args: readonly string[
       break;
     }
     case "unlink": {
-      if (args.length !== 1) throw new ErpError("erp unlink <거래 번호 D-0001> 처럼 거래 번호 하나를 적으세요");
-      const dealId = parseDealId(args[0]!);
+      if (args.length !== 1) throw new ErpError("erp unlink <거래 번호 D-0001 또는 탐색번호 INQ_…> 처럼 거래 하나를 적으세요");
+      const deal = parseDealRef(args[0]!);
       const by = parseErpActor(str("by") ?? ERP_DEFAULT_ACTOR);
       run = async (feed) => {
-        const r = await feed.unlink(dealId, by);
+        const r = await feed.unlink(await feed.dealOf(deal), by);
         out(r.changed ? `거래 ${r.deal_id} 의 ERP 참조 ${r.previous} 를 뺐습니다 (${by})` : `거래 ${r.deal_id}: ERP 참조가 없음 (바뀐 것 없음)`);
         return 0;
       };

@@ -23,7 +23,10 @@ import { z } from "zod";
  * item read again (--after) carries 0.2 numbers too.
  */
 export const ERP_FEED_SCHEMA = "erp-feed/0.2";
-/** The ERP's key on a deal (crm_deals.erp_ref, same CHECK): an invoice, order or record number of the ERP. */
+/**
+ * The ERP's key on a deal (crm_deals.erp_ref, same CHECK): an invoice, order or record number of the ERP - kit 0.12.9: the
+ * ERP document's 계약번호 (G9_YYMMDD-NN) or a P/I document's 견적번호 (PI_YYMMDD-NN).
+ */
 export const ERP_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$/u;
 /** Outbox and event ids: bigint as a digit string. */
 export const ERP_ID_RE = /^(0|[1-9][0-9]{0,18})$/u;
@@ -120,7 +123,11 @@ export const ErpFeedItem = z.strictObject({
   /** When the change happened. */
   at: isoUtc,
   kind: z.enum(ERP_CHANGE_KINDS),
-  /** Who made it: the staff account of the screen ("apps-script:…"), "crm:auto" for the automatic moves, or the ERP. */
+  /**
+   * Who made it: the staff account of the screen ("apps-script:…"), "crm:auto" for the automatic moves, "crm:erp" for what
+   * the ERP's documents did to an open deal by themselves (kit 0.12.9: the link, 견적번호 → 계약번호, the forward moves),
+   * or the ERP.
+   */
   actor: text(1, 80),
   deal_id: z.string().regex(ERP_DEAL_ID_RE),
   /** The deal's ERP key when the feed is read (deal.erp_ref is the one at the change). */

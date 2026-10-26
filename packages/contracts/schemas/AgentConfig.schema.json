@@ -188,12 +188,6 @@
       "default": false,
       "type": "boolean"
     },
-    "listing_horizon_days": {
-      "default": 30,
-      "type": "integer",
-      "minimum": 0,
-      "maximum": 30
-    },
     "auction_close_fallback_kst": {
       "default": "18:00",
       "type": "string",

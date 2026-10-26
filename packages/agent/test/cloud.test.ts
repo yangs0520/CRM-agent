@@ -16,7 +16,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { main } from "../src/cli.js";
 import { AaaNormBackend } from "../src/cloud/aaa-norm.js";
 import {
-  buildCloudState, checkRequest, CloudBridge, INQUIRY_SEARCH_NO_MQ, internalPrice, MARK_INQUIRY_MISSING, MARK_INQUIRY_OTHER, markNotFound, parseApprovers, passLine, REQUEST_KINDS, STAGE_TABLE_OLD, STATE_FILES, testFileName, TESTS_PREFIX,
+  auctionNote, buildCloudState, checkRequest, CloudBridge, DEAL_NEEDS_INQUIRY, INQUIRY_SEARCH_NO_MQ, internalPrice, MARK_INQUIRY_MISSING, MARK_INQUIRY_OTHER, markNotFound, parseApprovers, passLine, PI_FROM_ERP, REQUEST_KINDS, STAGE_TABLE_OLD, STATE_FILES, testFileName, TESTS_PREFIX,
   type CloudApprovals, type CloudBridgeOptions, type CloudDone, type CloudMessages, type CloudSummary, type ErpSyncLike,
 } from "../src/cloud/bridge.js";
 import { buildCustomers, type CloudCustomers } from "../src/cloud/customers.js";
@@ -113,6 +113,7 @@ describe("state export", () => {
         details: "기아 쏘렌토 신형쏘렌토(MQ4) 시그니처 · 2021년식(최초등록 2021-03) · 52,000 km · 흰색 · 디젤 · 2,151cc · 자동 · 7인승",
         vis: "NA123456", offer_price: 38_500_000, currency: "KRW", internal_price: 30_800_000, internal_price_basis: "예측 낙찰가",
         house: "K Car · 1004회 · 2001", auction_date: "2026-10-12", judgment: "무사고", checks: ["seats 7"], unknown: ["미확인: 옵션 썬루프"],
+        auction_note: null, // the auction is tomorrow (kit 0.12.9: a note only on the auction day or after it with no result)
       },
     ]);
     expect(state.approvals.recent_decided).toEqual([]);
@@ -483,7 +484,7 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     expect(s.note).toContain("실제 AAA 검색(X2 → X3) 아님");
     expect(s.threshold).toMatch(/^T 유사도 ≥ 0\.400 · 범위 안 1위 0\.\d{3} × 0\.550 → 기준 0\.\d{3}/);
     expect(s.process[0]).toMatch(/^방식 model · 1차 사슬 V/);
-    expect(s.x2_filters).toBe("적용 가격  ~ 3,520만 · 연식 2019 ~  · 주행 — · 출품 창: 진행 중 · 예정(출품 확정 전체) · 유찰(경매 종료까지) · 차 1대씩");
+    expect(s.x2_filters).toBe("적용 가격  ~ 3,520만 · 연식 2019 ~  · 주행 — · 출품 창: 진행 중 · 예정(출품 확정 전체) · 회차 마감 전 유찰 · 차 1대씩");
     // kit 0.12.8 (owner ⑥): each hit's photo reference - no X5 on this VM, so not asked
     expect(s.hits.map((h) => h.photos)).toEqual(s.hits.map(() => ({ count: null, kept: 0, extracted: 0, state: "off", at: NOW.toISOString() })));
     const pick = s.hits.find((h) => h.picked)!;
@@ -701,10 +702,11 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     expect(q2).toMatchObject({ source: "whatsapp", customer: { customer_id: "C1", name: "Test Aziz", phone_last4: "4567" }, search: { backend: "none", hits: [] } });
     expect(q2.text_redacted).toBe("Need 7 seater Carnival 2021, white, sunroof, no accident, 4WD. I am [NAME]");
     expect(q2.input).toMatchObject({ makes_models: "carnival", year: "2021 ~ 2021", unchecked: "4WD" });
-    expect(q2.search.x2_filters).toBe("적용 가격  ~  · 연식 2020 ~ 2022 · 주행 — · 출품 창: 진행 중 · 예정(출품 확정 전체) · 유찰(경매 종료까지) · 차 1대씩");
-    expect((q2.search.x2_request as { filters: { listing: unknown } }).filters.listing).toEqual({ states: ["upcoming", "in_auction", "passed"], horizon_days: 30, passed_until: "round_close", dedupe_vis: true });
-    // the window it would ask for, from the inquiry's day (kit 0.12.8)
-    expect(q2.search.aaa_scope).toBe("진행 중 · 예정 전체 (10-11 ~ 11-10)");
+    expect(q2.search.x2_filters).toBe("적용 가격  ~  · 연식 2020 ~ 2022 · 주행 — · 출품 창: 진행 중 · 예정(출품 확정 전체) · 회차 마감 전 유찰 · 차 1대씩");
+    // kit 0.12.9 (Q169): no day limit - horizon_days null on the request it would send
+    expect((q2.search.x2_request as { filters: { listing: unknown } }).filters.listing).toEqual({ states: ["upcoming", "in_auction", "passed"], horizon_days: null, passed_until: "round_close", dedupe_vis: true });
+    // the window it would ask for, from the inquiry's day (kit 0.12.8; open-ended since 0.12.9)
+    expect(q2.search.aaa_scope).toBe("진행 중 · 예정 전체 (10-11 ~)");
     expect((q2.search.x2_request as { filters: { scope: unknown } }).filters.scope).toBeTruthy();
     // the stored search of Q1 is what AAA returned through the CRM (mq): the approval card's rows
     const q1 = list.inquiries.find((e) => e.id === "Q1")!;
@@ -772,7 +774,7 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     request("reqMqTest001", { kind: "INQUIRY_TEST", text: TEXT });
     expect(await b.runOnce()).toMatchObject({ requests: 1, ok: 1 });
     const s = testFile("reqMqTest001")!.inquiry.search;
-    expect(s).toMatchObject({ backend: "mq", release: rel, codebook: "6.0.0", aaa_date: null, aaa_scope: "진행 중 · 예정 전체 (10-11 ~ 11-10)", hits_total: 2, picks: 1, excluded: 1, outcome: "추천 1대", error: null });
+    expect(s).toMatchObject({ backend: "mq", release: rel, codebook: "6.0.0", aaa_date: null, aaa_scope: "진행 중 · 예정 전체 (10-11 ~)", hits_total: 2, picks: 1, excluded: 1, outcome: "추천 1대", error: null });
     expect(s.note).toBe(`AAA 검색(X2 → X3, MQ) — release ${rel} · T: 시험 T · X5 사용 · 내부 확인용 시험 실행, 저장 · 발송하지 않음`);
     expect(s.process[0]).toMatch(/^방식 model · 1차 사슬 V/);
     expect(s.hits.find((h) => h.picked)).toMatchObject({ house: "K Car · 1004회 · 2001", auction_date: AAA_DATE, offer_price: 39_880_000, internal_price: 31_900_000 });
@@ -977,7 +979,7 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     expect(checkRequest({ ...base, kind: "SEARCH_THUMBS", search_id: "abcdefgh", vis: ["ABCD1234"] }, "flowChk00001", [APPROVER])).toEqual({ ok: true, request: { schema_version: 1, id: "flowChk00001", kind: "SEARCH_THUMBS", actor: APPROVER, search_id: "abcdefgh", vis: ["ABCD1234"] } });
   });
 
-  it("출품 창 over MQ (§3 D19 — Q67 · Q68): X2 asks for it; on the auction day a lot with no result waits, a passed lot is offered at its 희망가 until 경매 종료", async () => {
+  it("출품 창 over MQ (§3 D19 — Q168 · Q68 · Q169): X2 asks for it with no day limit; on the auction day a lot with no result is offered at its 예측 낙찰가 (진행 중 - kit 0.12.9), a passed lot at its 희망가 until 경매 종료", async () => {
     await seed();
     const aaa = aaaBackend();
     const w = await aaa.open();
@@ -1003,13 +1005,18 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
       const s = testFile(id)!.inquiry.search;
       return { s, hit: s.hits.find((h) => h.house === "K Car · 1004회 · 2001")! };
     };
-    // 1. AAA before 1.2 (no states): on its auction day without a known start the round counts as opened (Q67)
+    // 1. AAA before 1.2 (no states): on its auction day without a known start the round counts as opened - 진행 중, and
+    // since kit 0.12.9 (Q168, Q67 reversed) offered at its 예측 낙찰가 × 가산 비율 like a lot still to come
     let { s, hit } = await run("reqWindow001");
-    expect(s).toMatchObject({ backend: "mq", picks: 0, outcome: expect.stringContaining("영업 담당자") });
-    expect(hit).toMatchObject({ auction_date: AAA_DATE, state: "진행 중", decision: "제외 — 경매 진행 중 — 조회만 · 제시 안 함(Q67) · 유찰되면 희망가로 다시 후보", offer_price: null, internal_price: null });
+    expect(s).toMatchObject({ backend: "mq", picks: 1, outcome: "추천 1대" });
+    expect(hit).toMatchObject({ auction_date: AAA_DATE, state: "진행 중", decision: "추천 1", offer_price: 39_880_000, internal_price: 31_900_000, internal_price_basis: "예측 낙찰가" });
     const x2 = broker.published.filter((p) => p.exchange === "aaa.search").at(-1)!;
-    // kit 0.12.8 (owner ①): in progress asked for too (looked at, not offered), every confirmed listing (30 days)
-    expect((x2.body as SearchRequest).filters.listing).toEqual({ states: ["upcoming", "in_auction", "passed"], horizon_days: 30, passed_until: "round_close", dedupe_vis: true });
+    // kit 0.12.8 (owner ①): in progress asked for too; kit 0.12.9 (Q169): no day limit
+    expect((x2.body as SearchRequest).filters.listing).toEqual({ states: ["upcoming", "in_auction", "passed"], horizon_days: null, passed_until: "round_close", dedupe_vis: true });
+    // AAA's own word (1.2): in progress with its round open - offered the same
+    patch2001 = { listing_state: "in_auction", round_state: "open" };
+    ({ s, hit } = await run("reqWindow01b"));
+    expect(hit).toMatchObject({ state: "진행 중", decision: "추천 1", offer_price: 39_880_000 });
     // 2. it passed: AAA says so with its round's end (17:55) - offered at the 희망가 until then
     patch2001 = { result: "유찰", listing_state: "passed", round_state: "open", round_ends_at: `${AAA_DATE}T17:55:00+09:00`, hope_manwon: 3000 };
     ({ s, hit } = await run("reqWindow002"));
@@ -1158,7 +1165,7 @@ describe("kit 0.12.8: a search without a date (owner ① 진행 중 · 예정 �
     return { source, calls };
   };
 
-  it("reads every norm/ day from today on (no past day), one world judged now: today's lot 진행 중 - looked at, not offered (Q67) - the days to come offered, a lot listed on two days once (the nearest); a chosen day stays that day as it was", async () => {
+  it("reads every norm/ day from today on (no past day, no day limit - Q169), one world judged now: today's lot 진행 중 offered at its 예측 낙찰가 (kit 0.12.9 - Q168), the days to come offered, a lot listed on two days once (the nearest); a chosen day stays that day as it was", async () => {
     await seed();
     request("reqLive00001", { kind: "INQUIRY_TEST", text: TEXT });
     request("reqLive00002", { kind: "INQUIRY_TEST", text: TEXT, date: D3 });
@@ -1166,10 +1173,11 @@ describe("kit 0.12.8: a search without a date (owner ① 진행 중 · 예정 �
     const s = testFile("reqLive00001")!.inquiry.search;
     expect(s).toMatchObject({ backend: "aaa-norm", aaa_date: null, aaa_scope: "진행 중 · 예정 전체 (10-11 ~ 10-16)", release: `trial-live-${TODAY}_${D5}-v6`, error: null });
     expect(s.note).toContain(`AAA ${TODAY} ~ ${D5} (4일) 정규화 파일로 VM 이 만든 검색`);
-    expect(s.x2_filters).toContain("출품 창: 진행 중 · 예정(출품 확정 전체) · 유찰(경매 종료까지) · 차 1대씩");
+    expect(s.x2_filters).toContain("출품 창: 진행 중 · 예정(출품 확정 전체) · 회차 마감 전 유찰 · 차 1대씩");
     const row = (house: string) => s.hits.filter((h) => h.house === house);
-    // today's round (opened - no start known on the auction day): 진행 중, not offered
-    expect(row("K Car · 3004회 · 2001")).toMatchObject([{ auction_date: TODAY, state: "진행 중", decision: "제외 — 경매 진행 중 — 조회만 · 제시 안 함(Q67) · 유찰되면 희망가로 다시 후보", offer_price: null }]);
+    // today's round (opened - no start known on the auction day): 진행 중, offered at the 예측 낙찰가 (until 0.12.8 not, Q67)
+    expect(row("K Car · 3004회 · 2001")).toMatchObject([{ auction_date: TODAY, state: "진행 중", picked: true, offer_price: 39_880_000, internal_price: 31_900_000, internal_price_basis: "예측 낙찰가" }]);
+    expect(row("K Car · 3004회 · 2001")[0]!.decision).toMatch(/^추천 \d+$/u);
     // the days to come: offered at the 예측 낙찰가
     expect(row("K Car · 1004회 · 2001")).toMatchObject([{ auction_date: D1, state: "예정 D-1", picked: true, offer_price: 39_880_000 }]);
     expect(row("K Car · 5004회 · 2001")).toMatchObject([{ auction_date: D3, state: "예정 D-3", picked: true, offer_price: 39_880_000 }]);
@@ -1191,47 +1199,52 @@ describe("kit 0.12.8: a search without a date (owner ① 진행 중 · 예정 �
     expect(inquiries().adhoc.find((a) => a.search_id === "reqLive00002")).toMatchObject({ aaa_date: D3, backend: "aaa-norm" });
   });
 
-  it("the horizon bounds the days read; with no day from today a search without a date is refused with the days there are", async () => {
+  it("kit 0.12.9 (Q169): every day from today is read, however far ahead (no day limit); with no day from today a search without a date is refused with the days there are", async () => {
     const aaa = aaaBackend();
-    expect((await aaa.openLive(NOW, 3)).days).toEqual([TODAY, D1, D3]);
-    expect((await aaa.openLive(NOW, 30)).days).toEqual([TODAY, D1, D3, D5]);
-    expect((await aaa.openLive(new Date("2026-10-11T16:00:00Z"), 0)).days).toEqual([D1]); // 01:00 KST on the 12th
+    expect((await aaa.openLive(NOW)).days).toEqual([TODAY, D1, D3, D5]);
+    expect((await aaa.openLive(new Date("2026-10-11T16:00:00Z"))).days).toEqual([D1, D3, D5]); // 01:00 KST on the 12th
     const late = new AaaNormBackend({ bucket: aaaGcs.bucket, store: client(aaaGcs), now: () => NOW });
-    await expect(late.openLive(new Date("2026-10-20T03:00:00Z"), 30)).rejects.toThrow(
+    await expect(late.openLive(new Date("2026-10-20T03:00:00Z"))).rejects.toThrow(
       `AAA norm/ 에 오늘(2026-10-20) 이후 날짜가 없습니다 — 경매 진행 중 · 예정 출품을 찾지 못함 · 있는 날짜: ${[PAST, TODAY, D1, D3, D5].join(", ")} (날짜를 고르면 그날 그대로 검색)`,
     );
     const b = new CloudBridge(db, { store: client(), approvers: [APPROVER], now: () => new Date("2026-10-20T03:00:00Z"), heartbeatSeconds: 0, log: () => {}, inquiries: new InquiryExporter({ aaa: late, log: () => {} }) });
     request("reqLive00003", { kind: "INQUIRY_TEST", text: TEXT });
     expect(await b.runOnce()).toMatchObject({ requests: 1, rejected: 1 });
     expect(done("reqLive00003")?.error).toMatch(/^AAA norm\/ 에 오늘\(2026-10-20\) 이후 날짜가 없습니다/u);
+    // a day 51 days ahead (0.12.8 stopped at today + 30): read with the others, its lots in the world
+    const FAR = "2026-12-01";
+    putDay(FAR, "7004", "7004");
+    const far = await aaa.openLive(NOW, { fresh: true });
+    expect(far.days).toEqual([TODAY, D1, D3, D5, FAR]);
+    expect(far.scope).toBe("진행 중 · 예정 전체 (10-11 ~ 12-01)");
+    expect(far.world.byKey.get("kcar|R7004|172|B|2001")?.auction_date).toBe(FAR);
   });
 
   it("a day that cannot be read leaves the others searchable (named in the warnings, the world not kept); days that left the window are parsed anew", async () => {
     aaaGcs.putBytes(`norm/dashboard_${D3}.json`, Buffer.from("{not json", "utf8"), "application/json");
     const aaa = aaaBackend();
-    const w = await aaa.openLive(NOW, 30);
+    const w = await aaa.openLive(NOW);
     expect(w.days).toEqual([TODAY, D1, D5]);
     expect(w.scope).toBe("진행 중 · 예정 전체 (10-11 ~ 10-16)");
     expect(w.world.day.warnings.some((x) => x.startsWith(`${D3}: 읽지 못함 — dashboard_${D3}.json`))).toBe(true);
     // not kept: the next search tries that day again (the days read stay parsed)
     const builds = aaa.builds;
-    await aaa.openLive(NOW, 30);
+    await aaa.openLive(NOW);
     expect(aaa.builds).toBe(builds + 1);
     // every day unreadable: refused, naming the first
     for (const d of [TODAY, D1, D5]) aaaGcs.putBytes(`norm/dashboard_${d}.json`, Buffer.from("{not json", "utf8"), "application/json");
-    await expect(aaaBackend().openLive(NOW, 30)).rejects.toThrow(`AAA norm/ 의 오늘(${TODAY}) 이후 날짜를 하나도 읽지 못했습니다 — ${TODAY}: 읽지 못함`);
+    await expect(aaaBackend().openLive(NOW)).rejects.toThrow(`AAA norm/ 의 오늘(${TODAY}) 이후 날짜를 하나도 읽지 못했습니다 — ${TODAY}: 읽지 못함`);
   });
 
   it("the parsed days before today are let go when the live scope moves on (a chosen past day reads its files again)", async () => {
     const aaa = aaaBackend();
     const dashReads = (d: string) => reads().filter((n) => n.startsWith(`norm/dashboard_${d}.json`)).length;
-    await aaa.openLive(NOW, 30);
+    await aaa.openLive(NOW);
     await aaa.open(TODAY);
     expect(dashReads(TODAY)).toBe(1); // the chosen day used the parsed day of the live scope
-    await aaa.openLive(new Date("2026-10-12T03:00:00Z"), 30); // the next day: today's day left the window
+    await aaa.openLive(new Date("2026-10-12T03:00:00Z")); // the next day: today's day left the window (and the older live world gave way)
     await aaa.open(TODAY);
     expect(dashReads(TODAY)).toBe(1); // its world is still kept
-    await aaa.openLive(new Date("2026-10-12T03:00:00Z"), 3);
     await aaa.open(D3);
     await aaa.open(D5);
     await aaa.open(TODAY); // pushed out of the kept worlds and no longer parsed: read again
@@ -1301,8 +1314,8 @@ describe("kit 0.12.8: a search without a date (owner ① 진행 중 · 예정 �
     const b = new CloudBridge(db, { store: client(), approvers: [APPROVER], now: () => NOW, heartbeatSeconds: 0, log: () => {}, inquiries: new InquiryExporter({ aaa, mq, thumbs: source, log: () => {} }) });
     await b.runOnce();
     expect(calls).toEqual([]); // the dry run of Q2 asks nothing
-    // the X2 of the live dry run: the whole window (kit 0.12.8)
-    expect((broker.published.filter((p) => p.exchange === "aaa.search").at(-1)!.body as SearchRequest).filters.listing).toMatchObject({ states: ["upcoming", "in_auction", "passed"], horizon_days: 30 });
+    // the X2 of the live dry run: the whole window (kit 0.12.8), no day limit (kit 0.12.9 - Q169)
+    expect((broker.published.filter((p) => p.exchange === "aaa.search").at(-1)!.body as SearchRequest).filters.listing).toMatchObject({ states: ["upcoming", "in_auction", "passed"], horizon_days: null });
     request("photoSrch001", { kind: "INQUIRY_SEARCH", customer_id: "C1", inquiry_id: "Q2" });
     await b.runOnce();
     expect(done("photoSrch001")?.ok).toBe(true);
@@ -1310,7 +1323,7 @@ describe("kit 0.12.8: a search without a date (owner ① 진행 중 · 예정 �
     const stored = (await db.query<{ data: Record<string, unknown> }>("SELECT data FROM crm_searches WHERE inquiry_id = 'Q2'")).rows[0]!.data;
     expect(Object.keys(stored.hit_photos as object).sort()).toEqual(["kcar|R1004|172|B|2001", "kcar|R1004|172|B|2002"]);
     const q2 = inquiries().inquiries.find((e) => e.id === "Q2")!.search;
-    expect(q2).toMatchObject({ stored: true, aaa_scope: "진행 중 · 예정 전체 (10-11 ~ 11-10)" });
+    expect(q2).toMatchObject({ stored: true, aaa_scope: "진행 중 · 예정 전체 (10-11 ~)" });
     expect(q2.hits.map((h) => [h.house, h.photos?.state, h.photos?.count])).toEqual([
       ["K Car · 1004회 · 2001", "ok", 2],
       ["K Car · 1004회 · 2002", "error", null],
@@ -1432,7 +1445,7 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
 
   it("creates a deal on a customer's message, moves it with payments and documents, edits it; customers.json lists it", async () => {
     const { inbound } = await seed();
-    request("dealNew00001", { kind: "DEAL_CREATE", stages: 13, customer_id: "C1", title: "  쏘렌토 MQ4 2.2 디젤 2021  ", currency: "USD", offer_amount: 18400, message_id: inbound, note: "문의에서 시작" });
+    request("dealNew00001", { kind: "DEAL_CREATE", stages: 13, customer_id: "C1", inquiry_id: "Q1", title: "  쏘렌토 MQ4 2.2 디젤 2021  ", currency: "USD", offer_amount: 18400, message_id: inbound, note: "문의에서 시작" });
     expect(await pass()).toMatchObject({ requests: 1, ok: 1, deals: 1 });
     expect(done("dealNew00001")?.ok).toBe(true);
     const deals = new DealRepository(db);
@@ -1449,6 +1462,7 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
         buyer_code: null, buyer_in_erp: false, buyer_how: null, buyer_unlinked: false, phone_full: null, tg_user_id: null, // not linked to an ERP buyer: last four digits only (Q91)
         first_contact: false, // kit 0.12.0: messages exchanged already
         profile_name: null, // kit 0.12.0: no WhatsApp profile name recorded ({{buyer_name}} has no name of the customer's own)
+        erp_docs: [], // kit 0.12.9: not linked to an ERP buyer - no ERP documents
       },
     ]);
     expect(c.deals.map((x) => [x.deal_id, x.stage, x.status])).toEqual([["D-0001", 1, "open"]]);
@@ -1490,11 +1504,19 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
     expect(now.docs.deregistration).toEqual({ state: "sent", at: NOW.toISOString() });
     expect(now.docs.export_declaration).toBeUndefined();
 
-    // edit: PI and status; a finished deal does not move
-    request("dealEdit001a", { kind: "DEAL_EDIT", deal_id: "D-0001", fields: { pi_no: "PI-2026-0001", pi_amount: 18400, status: "done", next_action: null } });
+    // edit: terms and status (kit 0.12.9: the 견적 - PI number and amount - comes from the ERP, an edit of it is refused
+    // and changes nothing); a finished deal does not move
+    request("dealEditPi01", { kind: "DEAL_EDIT", deal_id: "D-0001", fields: { pi_no: "PI-2026-0001", status: "done" } });
+    request("dealEditPi02", { kind: "DEAL_EDIT", deal_id: "D-0001", fields: { status: "done", pi_amount: 18400 } });
+    await pass();
+    expect(done("dealEditPi01")).toMatchObject({ ok: false, error: PI_FROM_ERP });
+    expect(done("dealEditPi02")).toMatchObject({ ok: false, error: PI_FROM_ERP });
+    expect(PI_FROM_ERP).toBe("견적 번호 · 금액은 ERP 에서 옵니다");
+    expect(await deals.getDeal("D-0001")).toMatchObject({ pi_no: null, pi_amount: null, status: "open" });
+    request("dealEdit001a", { kind: "DEAL_EDIT", deal_id: "D-0001", fields: { terms: "FOB 인천", status: "done", next_action: null } });
     await pass();
     expect(done("dealEdit001a")?.ok).toBe(true);
-    expect(await deals.getDeal("D-0001")).toMatchObject({ pi_no: "PI-2026-0001", pi_amount: 18400, status: "done" });
+    expect(await deals.getDeal("D-0001")).toMatchObject({ terms: "FOB 인천", pi_no: null, pi_amount: null, status: "done" });
     request("dealEdit002a", { kind: "DEAL_EDIT", deal_id: "D-0001", fields: { status: "done" } });
     request("dealEdit003a", { kind: "DEAL_EDIT", deal_id: "D-0001", fields: { stage: 1 } });
     request("dealMove001a", { kind: "DEAL_STAGE", stages: 13, deal_id: "D-0001", stage: 12, note: "x" });
@@ -1509,7 +1531,7 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
     ]);
     const pay = c.events.find((e) => e.amount !== null)!;
     expect(pay).toMatchObject({ amount: 5520, paid_on: "2026-10-11", note: "계약금 30%", data: { currency: "USD" } });
-    expect(c.events[0]!.data).toEqual({ changed: { pi_no: { from: null, to: "PI-2026-0001" }, pi_amount: { from: null, to: 18400 }, status: { from: "open", to: "done" } } });
+    expect(c.events[0]!.data).toEqual({ changed: { terms: { from: null, to: "FOB 인천" }, status: { from: "open", to: "done" } } });
     expect((gcs.json(STATE_FILES.summary) as CloudSummary).counts).toMatchObject({ deals_active: 0, deals_by_status: { open: 0, hold: 0, done: 1, cancelled: 0 } });
   });
 
@@ -1530,7 +1552,7 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
 
   it("applies a request once even when its answer was lost (deal, stage, note)", async () => {
     await seed();
-    request("onceNew00001", { kind: "DEAL_CREATE", stages: 13, customer_id: "C1", title: "포터2 2020 · 2대" });
+    request("onceNew00001", { kind: "DEAL_CREATE", stages: 13, customer_id: "C1", inquiry_id: "Q1", title: "포터2 2020 · 2대" });
     request("onceNote0001", { kind: "CUSTOMER_NOTE", customer_id: "C1", note: "부산항 반입 예정" });
     await pass();
     request("onceStage001", { kind: "DEAL_STAGE", stages: 13, deal_id: "D-0001", stage: 4 });
@@ -1546,10 +1568,10 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
     expect(customers().notes).toEqual([{ id: expect.any(String), customer_id: "C1", at: NOW.toISOString(), actor: `apps-script:${APPROVER}`, text: "부산항 반입 예정" }]);
   });
 
-  it("kit 0.12.8 ②: DEAL_CREATE from an inquiry - the deal keeps it, its 탐색번호 and 탐색 대상, the create event too; an unknown inquiry or another customer's is refused; the state files carry INQ-YYMMDD-NNN", async () => {
+  it("kit 0.12.8 ② · 0.12.9: DEAL_CREATE from an inquiry - the deal keeps it, its 탐색번호 and 탐색 대상, the create event too; an unknown inquiry or another customer's is refused, so is one without an inquiry (새 거래는 문의에서만); the state files carry INQ_YYMMDD-NNN", async () => {
     const { inbound } = await seed();
     const crm = new CrmRepository(db);
-    // Q1 (10-11 10:00 KST) is INQ-261011-001; a parsed inquiry of C1 later that day is 002, another customer's 003
+    // Q1 (10-11 10:00 KST) is INQ_261011-001; a parsed inquiry of C1 later that day is 002, another customer's 003
     const parsed = new RuleBasedInquiryParser().parse("Sorento MQ4 diesel 7 seater 4WD", "C1", { now: "2026-10-11T02:30:00.000Z", inquiry_id: "Q-mq4" });
     await crm.upsertInquiry({ ...parsed, source: "whatsapp" });
     await crm.upsertCustomer({ customer_id: "C2", name: "Other Buyer", channel: "whatsapp", phone: "+77010000002" });
@@ -1560,31 +1582,34 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
     request("dealInq0002a", { kind: "DEAL_CREATE", stages: 13, customer_id: "C1", title: "x", inquiry_id: "Q-none" });
     request("dealInq0003a", { kind: "DEAL_CREATE", stages: 13, customer_id: "C1", title: "x", inquiry_id: "Q-c2" });
     request("dealInq0004a", { kind: "DEAL_CREATE", stages: 13, customer_id: "C1", title: "x", inquiry_id: "-bad" });
-    // a 0.12.7 screen sends no inquiry: the deal is made as before
+    // kit 0.12.9 (owner: 새 거래는 문의에서만): a request with no inquiry (a 0.12.8 screen's 문의 없이) makes no deal
     request("dealInq0005a", { kind: "DEAL_CREATE", stages: 13, customer_id: "C2", title: "카니발" });
+    request("dealInq0006a", { kind: "DEAL_CREATE", stages: 13, customer_id: "C2", title: "카니발", inquiry_id: "" });
+    request("dealInq0007a", { kind: "DEAL_CREATE", stages: 13, customer_id: "C2", title: "카니발", inquiry_id: null });
     await pass();
     expect(done("dealInq0001a")?.ok).toBe(true);
     expect(done("dealInq0002a")).toMatchObject({ ok: false, error: MARK_INQUIRY_MISSING });
     expect(done("dealInq0003a")).toMatchObject({ ok: false, error: MARK_INQUIRY_OTHER });
     expect(done("dealInq0004a")).toMatchObject({ ok: false, error: "문의 번호가 올바르지 않습니다" });
-    expect(done("dealInq0005a")?.ok).toBe(true);
+    for (const id of ["dealInq0005a", "dealInq0006a", "dealInq0007a"]) expect(done(id), id).toMatchObject({ ok: false, error: DEAL_NEEDS_INQUIRY });
+    expect(DEAL_NEEDS_INQUIRY).toBe("문의(탐색번호)를 골라야 거래를 만들 수 있습니다");
     const deals = new DealRepository(db);
-    expect(await deals.getDeal("D-0001")).toMatchObject({ customer_id: "C1", stage: 1, inquiry_id: "Q-mq4", inquiry_no: "INQ-261011-002", target: TARGET });
-    expect(await deals.getDeal("D-0002")).toMatchObject({ customer_id: "C2", inquiry_id: null, inquiry_no: null, target: null });
+    expect(await deals.getDeal("D-0001")).toMatchObject({ customer_id: "C1", stage: 1, inquiry_id: "Q-mq4", inquiry_no: "INQ_261011-002", target: TARGET });
+    expect((await db.query<{ n: number }>("SELECT count(*)::int AS n FROM crm_deals")).rows[0]!.n).toBe(1);
     const c = customers();
-    expect(c.deals.find((d) => d.deal_id === "D-0001")).toMatchObject({ inquiry_id: "Q-mq4", inquiry_no: "INQ-261011-002", target: TARGET });
-    expect(c.events.find((e) => e.deal_id === "D-0001")!.data).toEqual({ title: "쏘렌토 MQ4", inquiry_id: "Q-mq4", inquiry_no: "INQ-261011-002", target: TARGET });
-    expect(c.events.find((e) => e.deal_id === "D-0002")!.data).toEqual({ title: "카니발" });
-    expect(c.dispatches.find((d) => d.dispatch_id === "D1")).toMatchObject({ inquiry_id: "Q1", inquiry_no: "INQ-261011-001" });
-    expect((gcs.json(STATE_FILES.messages) as CloudMessages).messages.find((m) => m.message_id === inbound)).toMatchObject({ inquiry_id: "Q-mq4", inquiry_no: "INQ-261011-002" });
+    expect(c.deals.find((d) => d.deal_id === "D-0001")).toMatchObject({ inquiry_id: "Q-mq4", inquiry_no: "INQ_261011-002", target: TARGET });
+    expect(c.events.find((e) => e.deal_id === "D-0001")!.data).toEqual({ title: "쏘렌토 MQ4", inquiry_id: "Q-mq4", inquiry_no: "INQ_261011-002", target: TARGET });
+    expect(c.events.map((e) => e.deal_id)).toEqual(["D-0001"]);
+    expect(c.dispatches.find((d) => d.dispatch_id === "D1")).toMatchObject({ inquiry_id: "Q1", inquiry_no: "INQ_261011-001" });
+    expect((gcs.json(STATE_FILES.messages) as CloudMessages).messages.find((m) => m.message_id === inbound)).toMatchObject({ inquiry_id: "Q-mq4", inquiry_no: "INQ_261011-002" });
     const inq = (gcs.json(STATE_FILES.inquiries) as CloudInquiries).inquiries;
-    expect(inq.map((e) => [e.id, e.no])).toEqual([["Q-c2", "INQ-261011-003"], ["Q-mq4", "INQ-261011-002"], ["Q1", "INQ-261011-001"]]);
+    expect(inq.map((e) => [e.id, e.no])).toEqual([["Q-c2", "INQ_261011-003"], ["Q-mq4", "INQ_261011-002"], ["Q1", "INQ_261011-001"]]);
     expect(inq.find((e) => e.id === "Q-mq4")).toMatchObject({ target: { label: TARGET, node: "기아 쏘렌토 › 4세대 쏘렌토 (MQ4) · 디젤", sub: "4WD · 7인승" }, target_aaa: null });
     // Q1 has a stored search: what AAA returned for it (its first pick's group) beside the parse
     expect(inq.find((e) => e.id === "Q1")!.target_aaa).toBe("기아 쏘렌토 › 신형쏘렌토(MQ4) · 디젤 A/T › 4WD");
     // the number is the screen's: no customer text carries it
     const pending = (gcs.json(STATE_FILES.approvals) as CloudApprovals).pending;
-    expect(JSON.stringify(pending.map((p) => p.body))).not.toContain("INQ-");
+    expect(JSON.stringify(pending.map((p) => p.body))).not.toMatch(/INQ[_-]/u);
   });
 
   it("kit 0.12.6 review #3: DEAL_STAGE · DEAL_CREATE carry the 13-stage marker (stages: 13) - a 0.12.5 screen's request (14-stage numbers), one it left in the bucket or a wrong marker is refused and changes nothing", async () => {
@@ -1618,14 +1643,14 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
     expect(await pass()).toMatchObject({ requests: 2, ok: 2 });
     expect(await deals.getDeal("D-0001")).toMatchObject({ stage: 12, next_action: "선적 서류" });
     const base = { schema_version: 1, id: "chkStages001", actor: APPROVER };
-    expect(checkRequest({ ...base, kind: "DEAL_CREATE", stages: 13, customer_id: "C1", title: "x" }, base.id, [APPROVER])).toEqual({ ok: true, request: { ...base, kind: "DEAL_CREATE", stages: 13, customer_id: "C1", title: "x" } });
+    expect(checkRequest({ ...base, kind: "DEAL_CREATE", stages: 13, customer_id: "C1", inquiry_id: "Q1", title: "x" }, base.id, [APPROVER])).toEqual({ ok: true, request: { ...base, kind: "DEAL_CREATE", stages: 13, customer_id: "C1", inquiry_id: "Q1", title: "x" } });
     expect(checkRequest({ ...base, kind: "CUSTOMER_NOTE", stages: 13, customer_id: "C1", note: "n" }, base.id, [APPROVER])).toEqual({ ok: true, request: { ...base, kind: "CUSTOMER_NOTE", customer_id: "C1", note: "n" } });
   });
 
   it("kit 0.12.6 review #3: an old screen's deal request applied before the upgrade whose claim was never finished is answered as applied - nothing applied twice; one never applied is still refused", async () => {
     await seed();
     const bodies: Record<string, Record<string, unknown>> = {
-      upgCreate001: { kind: "DEAL_CREATE", customer_id: "C1", title: "포터2" },
+      upgCreate001: { kind: "DEAL_CREATE", customer_id: "C1", inquiry_id: "Q1", title: "포터2" },
       upgStage0001: { kind: "DEAL_STAGE", deal_id: "D-0001", stage: 4 },
     };
     // stands in for the 0.12.5 bridge's apply (no marker then): the rows commit, the pass stops before the answer
@@ -1647,6 +1672,59 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
     const c = customers();
     expect(c.deals.map((d) => [d.deal_id, d.stage])).toEqual([["D-0001", 4]]);
     expect(c.events.map((e) => [e.kind, e.from_stage, e.to_stage])).toEqual([["stage", 1, 4], ["create", null, 1]]);
+  });
+
+  it("kit 0.12.9: a 0.12.8 screen's deal without an inquiry and its edit of the 견적, applied by the bridge before the upgrade and never answered, are answered as applied; never applied, they are refused", async () => {
+    await seed();
+    const deals = new DealRepository(db);
+    const by = `apps-script:${APPROVER}`, at = NOW.toISOString();
+    const bodies: Record<string, Record<string, unknown>> = {
+      upg129Create: { kind: "DEAL_CREATE", stages: 13, customer_id: "C1", title: "포터2" },
+      upg129PiEdit: { kind: "DEAL_EDIT", deal_id: "D-0001", fields: { pi_no: "PI-7", pi_amount: 12500 } },
+    };
+    // stands in for the 0.12.8 bridge's apply: the rows commit with the request ids, the pass stops before the answer
+    await deals.create({ customer_id: "C1", title: "포터2", by, at, request_id: "upg129Create" });
+    await deals.edit({ deal_id: "D-0001", changes: { pi_no: "PI-7", pi_amount: 12500 }, by, at, request_id: "upg129PiEdit" });
+    for (const id of Object.keys(bodies)) await db.query("INSERT INTO crm_cloud_requests (request_id, claimed_by, claimed_at) VALUES ($1, 'cloud-sync:1:dead', $2)", [id, new Date(NOW.getTime() - 11 * 60_000).toISOString()]);
+    for (const [id, body] of Object.entries(bodies)) request(id, body);
+    // the same requests never applied
+    request("upg129Never1", bodies.upg129Create!);
+    request("upg129Never2", bodies.upg129PiEdit!);
+    expect(await pass()).toMatchObject({ requests: 4, ok: 2, rejected: 2 });
+    expect(done("upg129Create")).toMatchObject({ ok: true });
+    expect(done("upg129PiEdit")).toMatchObject({ ok: true });
+    expect(done("upg129Never1")).toMatchObject({ ok: false, error: DEAL_NEEDS_INQUIRY });
+    expect(done("upg129Never2")).toMatchObject({ ok: false, error: PI_FROM_ERP });
+    const c = customers();
+    expect(c.deals.map((d) => [d.deal_id, d.pi_no, d.pi_amount])).toEqual([["D-0001", "PI-7", 12500]]);
+    expect(c.events.map((e) => e.kind)).toEqual(["edit", "create"]);
+  });
+
+  it("kit 0.12.9 (Q173): a deal on hold or cancelled moves by hand only - staff move it (its status stays), nothing moves it by itself; a finished one does not move", async () => {
+    await seed();
+    const deals = new DealRepository(db);
+    const at = (h: number) => new Date(Date.UTC(2026, 9, 11, h)).toISOString();
+    for (const title of ["보류", "취소", "완료"]) await deals.create({ customer_id: "C1", title, by: "kim", at: at(0) }); // all at 1, before the search (01:10) and the offer
+    await deals.edit({ deal_id: "D-0001", changes: { status: "hold" }, by: "kim", at: at(0) });
+    await deals.edit({ deal_id: "D-0002", changes: { status: "cancelled" }, by: "kim", at: at(0) });
+    await deals.edit({ deal_id: "D-0003", changes: { status: "done" }, by: "kim", at: at(0) });
+    // the stored search (01:10) and the approved offer would move a deal in progress to 탐색 · 제시: these stay at 1
+    await new DispatchApprovals(new CrmRepository(db), () => at(2)).approve("D1", { by: "kim" });
+    expect(await deals.autoAdvance(at(3))).toEqual([]);
+    request("handHold0001", { kind: "DEAL_STAGE", stages: 13, deal_id: "D-0001", stage: 2 });
+    request("handCanc0001", { kind: "DEAL_STAGE", stages: 13, deal_id: "D-0002", stage: 4, note: "다시 문의 — 계약 요청" });
+    request("handCanc0002", { kind: "DEAL_STAGE", stages: 13, deal_id: "D-0002", stage: 7, amount: 1000, paid_on: "2026-10-11" });
+    request("handDone0001", { kind: "DEAL_STAGE", stages: 13, deal_id: "D-0003", stage: 2 });
+    await pass();
+    expect(["handHold0001", "handCanc0001", "handCanc0002"].map((id) => done(id)?.ok)).toEqual([true, true, true]);
+    expect(done("handDone0001")).toMatchObject({ ok: false, error: "완료된 거래입니다 — 상태를 진행으로 바꾼 뒤 옮기세요" });
+    expect(await deals.getDeal("D-0001")).toMatchObject({ stage: 2, status: "hold" });
+    expect(await deals.getDeal("D-0002")).toMatchObject({ stage: 7, status: "cancelled", received_amount: 1000 });
+    expect(await deals.getDeal("D-0003")).toMatchObject({ stage: 1, status: "done" });
+    const ev = (await deals.listEvents(["D-0002"])).filter((e) => e.kind === "stage");
+    expect(ev.map((e) => [e.actor, e.from_stage, e.to_stage])).toEqual([[`apps-script:${APPROVER}`, 4, 7], [`apps-script:${APPROVER}`, 1, 4]]);
+    // still nothing by itself afterwards
+    expect(await deals.autoAdvance(at(4))).toEqual([]);
   });
 
   it("MESSAGE_DRAFT: a pending dispatch (kind draft) inside the 24-hour window; refused when closed or after an opt-out", async () => {
@@ -1722,6 +1800,12 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
       [{ kind: "DEAL_CREATE", stages: 13, customer_id: "C1", title: "x", stage: 14 }, "단계는 1 ~ 13 입니다"],
       [{ kind: "DEAL_CREATE", stages: 13, customer_id: "C1", title: "x", currency: "usd" }, "통화는 USD 처럼 세 글자입니다"],
       [{ kind: "DEAL_CREATE", stages: 13, customer_id: "C1", title: "x", offer_amount: -1 }, "제시가가 올바르지 않습니다"],
+      // kit 0.12.9: a deal starts from an inquiry; the 견적 comes from the ERP
+      [{ kind: "DEAL_CREATE", stages: 13, customer_id: "C1", title: "x" }, DEAL_NEEDS_INQUIRY],
+      [{ kind: "DEAL_CREATE", stages: 13, customer_id: "C1", title: "x", inquiry_id: "" }, DEAL_NEEDS_INQUIRY],
+      [{ kind: "DEAL_CREATE", stages: 13, customer_id: "C1", title: "x", inquiry_id: "q 1" }, "문의 번호가 올바르지 않습니다"],
+      [{ kind: "DEAL_EDIT", deal_id: "D-0001", fields: { pi_no: "PI-1" } }, PI_FROM_ERP],
+      [{ kind: "DEAL_EDIT", deal_id: "D-0001", fields: { status: "hold", pi_amount: null } }, PI_FROM_ERP],
       [{ kind: "DEAL_STAGE", stages: 13, deal_id: "12", stage: 2 }, "거래 번호가 없습니다"],
       [{ kind: "DEAL_STAGE", stages: 13, deal_id: "D-0001", stage: 2.5 }, "단계는 1 ~ 13 입니다"],
       [{ kind: "DEAL_STAGE", stages: 13, deal_id: "D-0001", stage: 7, amount: 0 }, "입금액이 올바르지 않습니다"],
@@ -1801,6 +1885,7 @@ describe("Telegram customers (kit 0.9.0 receive; 0.10.0: sending refused while T
       last_in_at: "2026-10-11T02:40:00.000Z", consent: null, counts: { in: 3, out: 0, echo: 1, open: 3, inquiries: 1, dispatches: 0 }, last_at: "2026-10-11T02:40:00.000Z",
       buyer_code: null, buyer_in_erp: false, buyer_how: null, buyer_unlinked: false, phone_full: null, tg_user_id: null, first_contact: false,
       profile_name: "Rustam Testov", // kit 0.12.0: the customer's own Telegram first and last name (they have written)
+      erp_docs: [],
     });
     expect(state.customers.customers.find((c) => c.customer_id === "C1")).toMatchObject({ tg_last4: null, last_in_at: "2026-10-11T01:00:00.000Z" });
     // inquiries.json: source telegram, the customer with channel and tail, the text masked
@@ -2101,15 +2186,18 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
   const answers = (ids: readonly string[]) => Object.fromEntries(ids.map((id) => [id, done(id) === null ? "(none)" : done(id)!.ok ? "ok" : done(id)!.error]));
 
   type Line = {
-    no?: string | null; date: string; model: string; year: number; vin?: string | null; amount: number | null; usd?: number | null; received: number; lastPaid?: string | null;
-    status: "진행" | "완납" | "종결"; close?: "final" | "terminated" | null; paid?: string | null; in?: string | null; out?: string | null; shipped?: boolean; doc?: string | null;
+    no?: string | null; date: string | null; model: string; year: number; vin?: string | null; amount: number | null; usd?: number | null; received: number; lastPaid?: string | null;
+    status: "견적" | "진행" | "완납" | "종결"; close?: "final" | "terminated" | null; paid?: string | null; in?: string | null; out?: string | null; shipped?: boolean; doc?: string | null;
+    /** kit 0.12.9: the document's P/I 발행일 · 정식 계약일 · 견적번호, a 견적 line's document vehicle */
+    pi?: string | null; final?: string | null; piNo?: string | null; docVid?: string | null;
   };
   async function contract(importId: string, vid: string, buyer: string, k: Line): Promise<void> {
     await db.query(
       `INSERT INTO crm_erp_contracts (erp_vid, buyer_code, contract_no, contract_date, model, year, vin_tail, amount_krw, amount_usd, received_krw, last_paid_date,
-         status, close_kind, paid_date, in_date, out_date, shipped, doc, import_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
-      [vid, buyer, k.no ?? null, k.date, k.model, k.year, k.vin ?? null, k.amount, k.usd ?? null, k.received, k.lastPaid ?? null, k.status, k.close ?? null, k.paid ?? null, k.in ?? null, k.out ?? null, k.shipped ?? false, k.doc ?? null, importId],
+         status, close_kind, paid_date, in_date, out_date, shipped, doc, import_id, pi_date, final_date, pi_no, doc_vid)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)`,
+      [vid, buyer, k.no ?? null, k.date, k.model, k.year, k.vin ?? null, k.amount, k.usd ?? null, k.received, k.lastPaid ?? null, k.status, k.close ?? null, k.paid ?? null, k.in ?? null, k.out ?? null, k.shipped ?? false, k.doc ?? null, importId,
+        k.pi ?? null, k.final ?? null, k.piNo ?? null, k.docVid ?? null],
     );
   }
 
@@ -2129,8 +2217,8 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     await buyer({ code: AE, iso: "AE", name: "EXAMPLE TRADING", phone: "+971 50 000 0001", phones: ["971500000001"] });
     await buyer({ code: OTHER, iso: "KZ", name: "OTHER BUYER", phones: ["77000000003"] });
     await buyer({ code: LEGACY, iso: null, name: LEGACY, legacy: true });
-    await contract(id, "V1", KZ, { no: "G9_20261001-1", date: "2026-10-01", model: "Kia Sorento", year: 2021, vin: "A12345", amount: 30_000_000, received: 10_000_000, lastPaid: "2026-10-03", status: "진행", in: "2026-08-28", doc: "P/I" });
-    await contract(id, "V2", KZ, { no: "G9_20260915-2", date: "2026-09-15", model: "Hyundai Porter 2", year: 2020, vin: "B23456", amount: 20_000_000, received: 20_000_000, lastPaid: "2026-10-08", status: "완납", paid: "2026-10-08", in: "2026-08-01", out: "2026-10-09", shipped: true, doc: "정식 01차" });
+    await contract(id, "V1", KZ, { no: "G9_20261001-1", date: "2026-10-01", model: "Kia Sorento", year: 2021, vin: "A12345", amount: 30_000_000, received: 10_000_000, lastPaid: "2026-10-03", status: "진행", in: "2026-08-28", doc: "P/I", pi: "2026-09-28" });
+    await contract(id, "V2", KZ, { no: "G9_20260915-2", date: "2026-09-15", model: "Hyundai Porter 2", year: 2020, vin: "B23456", amount: 20_000_000, received: 20_000_000, lastPaid: "2026-10-08", status: "완납", paid: "2026-10-08", in: "2026-08-01", out: "2026-10-09", shipped: true, doc: "정식 01차", pi: "2026-09-10", final: "2026-09-15" });
     await contract(id, "V3", KZ, { no: "G9_20260801-1", date: "2026-08-01", model: "Kia Morning", year: 2019, vin: "C34567", amount: 15_000_000, received: 1_000_000, lastPaid: "2026-08-02", status: "종결", close: "terminated", in: "2026-07-20" });
     await contract(id, "V4", KZ, { date: "2026-10-05", model: "Hyundai Avante", year: 2022, vin: "D45678", amount: 12_000_000, received: 0, status: "진행", in: "2026-08-01" });
     await contract(id, "V5", AE, { no: "G9_20261009-1", date: "2026-10-09", model: "Toyota Camry", year: 2020, vin: "E56789", amount: 25_000_000, usd: 18000.5, received: 0, status: "진행", in: "2026-10-01" });
@@ -2188,24 +2276,25 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
       whatsapp: "+77000000001",
       telegram: { user_id: "7000000001", username: "kz_contact01", phone: "+77000000001", customer_id: null, first_contact: true, lang: null },
       contracts: [
-        { vid: "V4", no: null, date: "2026-10-05", model: "Hyundai Avante", year: 2022, vin_tail: "D45678", amount_krw: 12_000_000, amount_usd: null, received_krw: 0, unpaid_krw: 12_000_000, status: "진행", close_kind: null, paid_date: null, last_paid_date: null, in_date: "2026-08-01", out_date: null, shipped: false, stock_days: 71, band: "bad", doc: null },
-        { vid: "V1", no: "G9_20261001-1", date: "2026-10-01", model: "Kia Sorento", year: 2021, vin_tail: "A12345", amount_krw: 30_000_000, amount_usd: null, received_krw: 10_000_000, unpaid_krw: 20_000_000, status: "진행", close_kind: null, paid_date: null, last_paid_date: "2026-10-03", in_date: "2026-08-28", out_date: null, shipped: false, stock_days: 44, band: "long", doc: "P/I" },
-        { vid: "V2", no: "G9_20260915-2", date: "2026-09-15", model: "Hyundai Porter 2", year: 2020, vin_tail: "B23456", amount_krw: 20_000_000, amount_usd: null, received_krw: 20_000_000, unpaid_krw: 0, status: "완납", close_kind: null, paid_date: "2026-10-08", last_paid_date: "2026-10-08", in_date: "2026-08-01", out_date: "2026-10-09", shipped: true, stock_days: null, band: null, doc: "정식 01차" },
-        { vid: "V3", no: "G9_20260801-1", date: "2026-08-01", model: "Kia Morning", year: 2019, vin_tail: "C34567", amount_krw: 15_000_000, amount_usd: null, received_krw: 1_000_000, unpaid_krw: 0, status: "종결", close_kind: "terminated", paid_date: null, last_paid_date: "2026-08-02", in_date: "2026-07-20", out_date: null, shipped: false, stock_days: null, band: null, doc: null },
+        // kit 0.12.9: each line with the ERP stage of its document (the highest fact; 물류 once paid in full) and its P/I 발행일
+        { vid: "V4", no: null, date: "2026-10-05", model: "Hyundai Avante", year: 2022, vin_tail: "D45678", amount_krw: 12_000_000, amount_usd: null, received_krw: 0, unpaid_krw: 12_000_000, status: "진행", close_kind: null, paid_date: null, last_paid_date: null, in_date: "2026-08-01", out_date: null, shipped: false, stock_days: 71, band: "bad", doc: null, stage: null, stage_name: null },
+        { vid: "V1", no: "G9_20261001-1", date: "2026-10-01", model: "Kia Sorento", year: 2021, vin_tail: "A12345", amount_krw: 30_000_000, amount_usd: null, received_krw: 10_000_000, unpaid_krw: 20_000_000, status: "진행", close_kind: null, paid_date: null, last_paid_date: "2026-10-03", in_date: "2026-08-28", out_date: null, shipped: false, stock_days: 44, band: "long", doc: "P/I", pi_date: "2026-09-28", stage: 7, stage_name: "입금 확인" },
+        { vid: "V2", no: "G9_20260915-2", date: "2026-09-15", model: "Hyundai Porter 2", year: 2020, vin_tail: "B23456", amount_krw: 20_000_000, amount_usd: null, received_krw: 20_000_000, unpaid_krw: 0, status: "완납", close_kind: null, paid_date: "2026-10-08", last_paid_date: "2026-10-08", in_date: "2026-08-01", out_date: "2026-10-09", shipped: true, stock_days: null, band: null, doc: "정식 01차", pi_date: "2026-09-10", stage: 12, stage_name: "출고" },
+        { vid: "V3", no: "G9_20260801-1", date: "2026-08-01", model: "Kia Morning", year: 2019, vin_tail: "C34567", amount_krw: 15_000_000, amount_usd: null, received_krw: 1_000_000, unpaid_krw: 0, status: "종결", close_kind: "terminated", paid_date: null, last_paid_date: "2026-08-02", in_date: "2026-07-20", out_date: null, shipped: false, stock_days: null, band: null, doc: null, stage: null, stage_name: null },
       ],
       // the terminated contract counts as closed and stays out of the amounts; the worst unshipped stock decides the band
-      totals: { contracts: 4, open: 2, paid: 1, closed: 1, billed_krw: 62_000_000, received_krw: 30_000_000, unpaid_krw: 32_000_000, last_contract_date: "2026-10-05", last_paid_date: "2026-10-08", max_stock_days: 71, band: "bad" },
+      totals: { contracts: 4, open: 2, paid: 1, closed: 1, quotes: 0, billed_krw: 62_000_000, received_krw: 30_000_000, unpaid_krw: 32_000_000, last_contract_date: "2026-10-05", last_paid_date: "2026-10-08", max_stock_days: 71, band: "bad" },
     });
     expect(buyerOf(AE)).toMatchObject({
       iso: "AE", country: "UAE", customers: [], whatsapp: "+971500000001", telegram: null, aliases: [], legacy: false,
       contracts: [{ vid: "V5", no: "G9_20261009-1", amount_krw: 25_000_000, amount_usd: 18000.5, unpaid_krw: 25_000_000, stock_days: 10, band: "normal", doc: null }],
-      totals: { contracts: 1, open: 1, paid: 0, closed: 0, billed_krw: 25_000_000, received_krw: 0, unpaid_krw: 25_000_000, last_contract_date: "2026-10-09", last_paid_date: null, max_stock_days: 10, band: "normal" },
+      totals: { contracts: 1, open: 1, paid: 0, closed: 0, quotes: 0, billed_krw: 25_000_000, received_krw: 0, unpaid_krw: 25_000_000, last_contract_date: "2026-10-09", last_paid_date: null, max_stock_days: 10, band: "normal" },
     });
     // paid in full but not shipped: still in stock
     expect(buyerOf(OTHER).contracts[0]).toMatchObject({ status: "완납", unpaid_krw: 0, shipped: false, stock_days: 21, band: "normal" });
     expect(buyerOf(LEGACY)).toEqual({
       code: LEGACY, iso: null, country: null, name: LEGACY, phone: null, messenger: null, email: null, aliases: [], legacy: true, customers: [], whatsapp: null, telegram: null, contracts: [],
-      totals: { contracts: 0, open: 0, paid: 0, closed: 0, billed_krw: 0, received_krw: 0, unpaid_krw: 0, last_contract_date: null, last_paid_date: null, max_stock_days: null, band: null },
+      totals: { contracts: 0, open: 0, paid: 0, closed: 0, quotes: 0, billed_krw: 0, received_krw: 0, unpaid_krw: 0, last_contract_date: null, last_paid_date: null, max_stock_days: null, band: null },
     });
     // a candidate nobody confirmed: its number as a hint only (Q91); the user id is the request key
     expect(b.candidates).toEqual([{ tg_user_id: "7000000002", name: "Example Trading", phone_hint: "+971 … 0002", username: null, buyer_code: AE, score: 1 }]);
@@ -2231,7 +2320,7 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     // the totals are the buyer's whole ledger, whatever the guard leaves out of its lines
     for (const b of few.buyers) expect(b.totals, b.code).toEqual(full.buyers.find((x) => x.code === b.code)!.totals);
     expect(few.buyers.find((b) => b.code === KZ)!.totals).toEqual({
-      contracts: 4, open: 2, paid: 1, closed: 1, billed_krw: 62_000_000, received_krw: 30_000_000, unpaid_krw: 32_000_000, last_contract_date: "2026-10-05", last_paid_date: "2026-10-08", max_stock_days: 71, band: "bad",
+      contracts: 4, open: 2, paid: 1, closed: 1, quotes: 0, billed_krw: 62_000_000, received_krw: 30_000_000, unpaid_krw: 32_000_000, last_contract_date: "2026-10-05", last_paid_date: "2026-10-08", max_stock_days: 71, band: "bad",
     });
     // buyers linked to a CRM customer come first - the guard never cuts them (here the oldest, and one without contracts)
     await kzCustomer();
@@ -2533,8 +2622,8 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     const deal = (id: string) => customers().deals.find((d) => d.deal_id === id)!;
     // contracts of the buyer with a number, not terminated, held by no deal - newest first (V3 terminated, V4 without a number)
     const offered = [
-      { no: "G9_20261001-1", date: "2026-10-01", model: "Kia Sorento", amount_krw: 30_000_000 },
-      { no: "G9_20260915-2", date: "2026-09-15", model: "Hyundai Porter 2", amount_krw: 20_000_000 },
+      { no: "G9_20261001-1", kind: "contract", date: "2026-10-01", model: "Kia Sorento", amount_krw: 30_000_000 },
+      { no: "G9_20260915-2", kind: "contract", date: "2026-09-15", model: "Hyundai Porter 2", amount_krw: 20_000_000 },
     ];
     expect(deal("D-0001")).toMatchObject({ erp: null, erp_candidates: offered, erp_facts: [], stage_hint: null });
     expect(deal("D-0003")).toMatchObject({ erp: null, erp_candidates: [], erp_facts: [], stage_hint: null });
@@ -2551,7 +2640,8 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     await pass();
     expect(answers(ids)).toEqual({
       dErp00000001: "ok",
-      dErp00000002: "ERP 참조 G9_20261001-1: 이미 거래 D-0001 에 연결되어 있습니다",
+      // kit 0.12.9 (Q171): the other deal by its title, never its D-number
+      dErp00000002: "ERP 참조 G9_20261001-1: 이미 다른 거래 '쏘렌토 2021' 에 연결되어 있습니다",
       dErp00000003: "이 거래 고객의 바이어 계약이 아닙니다",
       dErp00000004: "ERP 계약이 없습니다 (ERP 마감 원장에 그 계약서 번호가 없습니다)",
       dErp00000005: "이 거래의 고객은 ERP 바이어에 연결되어 있지 않습니다 — 먼저 [바이어 연결]",
@@ -2561,11 +2651,14 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
       dErp00000009: "ok",
     });
     expect(deal("D-0001")).toMatchObject({
-      erp: { contract_no: "G9_20261001-1", status: "진행", received_krw: 10_000_000, unpaid_krw: 20_000_000, paid_date: null, shipped: false, out_date: null },
+      erp: {
+        kind: "contract", contract_no: "G9_20261001-1", pi_no: null, status: "진행", received_krw: 10_000_000, unpaid_krw: 20_000_000, paid_date: null, shipped: false, out_date: null,
+        amount_krw: 30_000_000, date: "2026-10-01", cars: 1, models: ["Kia Sorento"], stage: 7, stage_name: "입금 확인", // kit 0.12.9: the document's ERP stage
+      },
       erp_candidates: [],
-      // what the ERP shows: a P/I, money received, the car in stock (in stock before the contract: 입고 is no hint before 완납)
+      // what the ERP shows: a P/I (kit 0.12.9: its P/I 발행일), money received, the car in stock (in stock before the contract: 입고 is no hint before 완납)
       erp_facts: [
-        { stage: 5, what: "P/I", date: "2026-10-01" },
+        { stage: 5, what: "P/I", date: "2026-09-28" },
         { stage: 7, what: "입금 10,000,000원", date: "2026-10-03" },
         { stage: 10, what: "입고", date: "2026-08-28" },
       ],
@@ -2573,11 +2666,12 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
       stage_hint: { to: 7, why: "입금 확인", amount_krw: 10_000_000, add_krw: null, date: "2026-10-03" },
     });
     expect(deal("D-0002")).toMatchObject({
-      erp: { contract_no: "G9_20260915-2", status: "완납", received_krw: 20_000_000, unpaid_krw: 0, paid_date: "2026-10-08", shipped: true, out_date: "2026-10-09" },
+      erp: { kind: "contract", contract_no: "G9_20260915-2", status: "완납", received_krw: 20_000_000, unpaid_krw: 0, paid_date: "2026-10-08", shipped: true, out_date: "2026-10-09", stage: 12, stage_name: "출고" },
+      // kit 0.12.9: the P/I it came from dated by its P/I 발행일, the formal contract by its 정식 계약일
       erp_facts: [
-        { stage: 5, what: "P/I → 정식 01차", date: "2026-09-15" },
+        { stage: 5, what: "P/I → 정식 01차", date: "2026-09-10" },
         { stage: 7, what: "입금 20,000,000원", date: "2026-10-08" },
-        { stage: 8, what: "정식 계약서 (정식 01차)", date: null },
+        { stage: 8, what: "정식 계약서 (정식 01차)", date: "2026-09-15" },
         { stage: 9, what: "완납", date: "2026-10-08" },
         { stage: 10, what: "입고", date: "2026-08-01" },
         { stage: 12, what: "출고", date: "2026-10-09" },
@@ -2639,7 +2733,8 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     await new DealRepository(db).create({ customer_id: "CWA-ae0001", title: "카니발", by: "kim", at: "2026-10-11T02:00:00.000Z" }); // D-0001
     await db.query("UPDATE crm_deals SET erp_ref = 'G9_20261010-1' WHERE deal_id = 'D-0001'");
     expect((await buildCustomers(db, NOW)).deals.find((d) => d.deal_id === "D-0001")!.erp).toEqual({
-      contract_no: "G9_20261010-1", status: "진행", received_krw: 0, unpaid_krw: null, paid_date: null, shipped: false, out_date: null,
+      kind: "contract", contract_no: "G9_20261010-1", pi_no: null, status: "진행", received_krw: 0, unpaid_krw: null, paid_date: null, shipped: false, out_date: null,
+      amount_krw: null, date: "2026-10-10", cars: 1, models: ["Kia Carnival"], stage: null, stage_name: null,
     });
   });
 
@@ -2714,8 +2809,8 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     await pass();
     expect(answers(["hint00000001", "hint00000002"])).toEqual({ hint00000001: "ok", hint00000002: "ok" });
     const deal = (dealId: string) => customers().deals.find((d) => d.deal_id === dealId)!;
-    // one stage at a time: the P/I first (no money in it)
-    expect(deal("D-0001").stage_hint).toEqual({ to: 5, why: "견적 전송", amount_krw: null, add_krw: null, date: "2026-10-01" });
+    // one stage at a time: the P/I first (no money in it) - dated by its P/I 발행일 (kit 0.12.9)
+    expect(deal("D-0001").stage_hint).toEqual({ to: 5, why: "견적 전송", amount_krw: null, add_krw: null, date: "2026-09-28" });
     expect(deal("D-0002").stage_hint).toEqual({ to: 9, why: "대금 완납", amount_krw: 20_000_000, add_krw: null, date: "2026-10-08" }); // a USD deal: shown, never added
     await deals.moveStage({ deal_id: "D-0001", stage: 5, by: "kim", at });
     await pass();
@@ -2752,7 +2847,10 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     await pass();
     expect(done("hint00000003")?.ok).toBe(true);
     const deal = () => customers().deals.find((d) => d.deal_id === "D-0001")!;
-    expect(deal().erp).toEqual({ contract_no: "G9_20261002-1", status: "완납", received_krw: 10_000_000, unpaid_krw: 0, paid_date: "2026-10-08", shipped: true, out_date: "2026-10-09" });
+    expect(deal().erp).toEqual({
+      kind: "contract", contract_no: "G9_20261002-1", pi_no: null, status: "완납", received_krw: 10_000_000, unpaid_krw: 0, paid_date: "2026-10-08", shipped: true, out_date: "2026-10-09",
+      amount_krw: 10_000_000, date: "2026-10-02", cars: 1, models: ["Kia Ray"], stage: 12, stage_name: "출고",
+    });
     expect(deal().stage_hint).toEqual({ to: 9, why: "대금 완납", amount_krw: 10_000_000, add_krw: null, date: "2026-10-08" });
     await deals.moveStage({ deal_id: "D-0001", stage: 9, by: "kim", at });
     await pass();
@@ -2760,6 +2858,99 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     await deals.moveStage({ deal_id: "D-0001", stage: 10, by: "kim", at });
     await pass();
     expect(deal().stage_hint).toEqual({ to: 12, why: "출고", amount_krw: null, add_krw: null, date: "2026-10-09" });
+  });
+
+  it("kit 0.12.9 ① ERP 거래 단계: a linked customer's ERP documents (erp_docs - 계약 · 견적 with the ERP stage and the deal holding one), P/I candidates with a 견적번호, DEAL_ERP_LINK by 견적번호; with erpAutoStage the pass follows the 계약번호 and moves open deals (crm:erp)", async () => {
+    const id = await seedErp();
+    await kzCustomer();
+    await relinkBuyers(db, NOW); // KZC by its number
+    // a P/I-only document of two cars (견적번호 PI_261010-01) and one the ERP gave no number yet (v132)
+    await contract(id, "P1", KZ, { date: null, model: "Kia K8", year: 2023, vin: "F67890", amount: 35_000_000, received: 0, status: "견적", doc: "P/I", pi: "2026-10-10", piNo: "PI_261010-01", docVid: "P1" });
+    await contract(id, "P2", KZ, { date: null, model: "Kia Ray", year: 2022, vin: "G78901", amount: 9_000_000, received: 0, status: "견적", doc: "P/I", pi: "2026-10-10", piNo: "PI_261010-01", docVid: "P1" });
+    await contract(id, "P3", KZ, { date: null, model: "Kia Morning", year: 2021, vin: "H89012", amount: 8_000_000, received: 0, status: "견적", doc: "P/I", pi: "2026-10-09", docVid: "P3" });
+    const deals = new DealRepository(db);
+    const at = "2026-10-11T02:00:00.000Z";
+    await deals.create({ customer_id: KZC, title: "K8 · 레이", by: "kim", at }); // D-0001
+    await deals.create({ customer_id: KZC, title: "다른 거래", by: "kim", at }); // D-0002
+    await pass();
+    const deal = (dealId: string) => customers().deals.find((d) => d.deal_id === dealId)!;
+    // the moves are off on a bridge without erpAutoStage (the service turns them on): the screen is told
+    expect(customers().erp_auto_stage).toBe(false);
+    const docs = () => card(KZC)!.erp_docs.map((d) => [d.key, d.kind, d.contract_no, d.pi_no, d.status, d.date, d.cars, d.models, d.stage, d.stage_name, d.deal]);
+    expect(docs()).toEqual([
+      ["PI_261010-01", "pi", null, "PI_261010-01", "견적", "2026-10-10", 2, ["Kia K8", "Kia Ray"], 5, "견적 전송", null],
+      ["vid:P3", "pi", null, null, "견적", "2026-10-09", 1, ["Kia Morning"], 5, "견적 전송", null],
+      ["vid:V4", "contract", null, null, "진행", "2026-10-05", 1, ["Hyundai Avante"], null, null, null],
+      ["G9_20261001-1", "contract", "G9_20261001-1", null, "진행", "2026-10-01", 1, ["Kia Sorento"], 7, "입금 확인", null],
+      ["G9_20260915-2", "contract", "G9_20260915-2", null, "완납", "2026-09-15", 1, ["Hyundai Porter 2"], 12, "출고", null],
+      ["G9_20260801-1", "contract", "G9_20260801-1", null, "종결", "2026-08-01", 1, ["Kia Morning"], null, null, null],
+    ]);
+    expect(card(KZC)!.erp_docs[0]).toMatchObject({ close_kind: null, amount_krw: 44_000_000, received_krw: 0, unpaid_krw: 0, facts: [{ stage: 5, what: "P/I PI_261010-01", date: "2026-10-10" }] });
+    expect(card(KZC)!.erp_docs[5]).toMatchObject({ close_kind: "terminated", facts: [] });
+    // customers not linked to a buyer list none
+    expect(card("C1")?.erp_docs ?? []).toEqual([]);
+    // buyers.json: the 견적 lines among the contracts by their P/I 발행일, counted apart; each line with its document's stage
+    const kz = buyerOf(KZ);
+    expect(kz.contracts.map((c) => [c.vid, c.no, c.status, c.pi_no ?? null, c.pi_date ?? null, c.stage, c.stock_days])).toEqual([
+      ["P2", null, "견적", "PI_261010-01", "2026-10-10", 5, null],
+      ["P1", null, "견적", "PI_261010-01", "2026-10-10", 5, null],
+      ["P3", null, "견적", null, "2026-10-09", 5, null],
+      ["V4", null, "진행", null, null, null, 71],
+      ["V1", "G9_20261001-1", "진행", null, "2026-09-28", 7, 44],
+      ["V2", "G9_20260915-2", "완납", null, "2026-09-10", 12, null],
+      ["V3", "G9_20260801-1", "종결", null, null, null, null],
+    ]);
+    expect(kz.totals).toMatchObject({ contracts: 4, quotes: 3, billed_krw: 62_000_000, received_krw: 30_000_000, unpaid_krw: 32_000_000, max_stock_days: 71 });
+    // the candidates: documents with a number - a P/I by its 견적번호 (kind pi) - newest first
+    expect(deal("D-0001").erp_candidates).toEqual([
+      { no: "PI_261010-01", kind: "pi", date: "2026-10-10", model: "Kia K8 · Kia Ray", amount_krw: 44_000_000 },
+      { no: "G9_20261001-1", kind: "contract", date: "2026-10-01", model: "Kia Sorento", amount_krw: 30_000_000 },
+      { no: "G9_20260915-2", kind: "contract", date: "2026-09-15", model: "Hyundai Porter 2", amount_krw: 20_000_000 },
+    ]);
+    request("pi0000000001", { kind: "DEAL_ERP_LINK", deal_id: "D-0001", contract_no: "PI_261010-01" });
+    request("pi0000000002", { kind: "DEAL_ERP_LINK", deal_id: "D-0002", contract_no: "PI_299999-01" });
+    request("pi0000000003", { kind: "DEAL_ERP_LINK", deal_id: "D-0002", contract_no: "PI_261010-01" });
+    await pass();
+    expect(answers(["pi0000000001", "pi0000000002", "pi0000000003"])).toEqual({
+      pi0000000001: "ok",
+      pi0000000002: "ERP 견적이 없습니다 (ERP 마감 원장에 그 견적번호가 없습니다)",
+      pi0000000003: "ERP 참조 PI_261010-01: 이미 다른 거래 'K8 · 레이' 에 연결되어 있습니다", // named by its title - no deal number on the screen (Q171)
+    });
+    expect(deal("D-0001").erp).toEqual({
+      kind: "pi", contract_no: null, pi_no: "PI_261010-01", status: "견적", received_krw: 0, unpaid_krw: 0, paid_date: null, shipped: false, out_date: null,
+      amount_krw: 44_000_000, date: "2026-10-10", cars: 2, models: ["Kia K8", "Kia Ray"], stage: 5, stage_name: "견적 전송",
+    });
+    // nothing moves by itself here: the hint shows the P/I with its P/I 발행일
+    expect(deal("D-0001")).toMatchObject({ stage: 1, stage_hint: { to: 5, why: "견적 전송", amount_krw: null, add_krw: null, date: "2026-10-10" } });
+    expect(card(KZC)!.erp_docs[0]).toMatchObject({ key: "PI_261010-01", deal: "D-0001" });
+    expect(deal("D-0002").erp_candidates.map((x) => x.no)).toEqual(["G9_20261001-1", "G9_20260915-2"]);
+    // the ERP converts the P/I (deposit or 정식): its cars get a 계약번호 and keep the 견적번호
+    await db.query(
+      `UPDATE crm_erp_contracts SET status = '진행', contract_no = 'G9_20261012-1', contract_date = '2026-10-12', doc = '정식 01차', final_date = '2026-10-12', doc_vid = NULL
+        WHERE erp_vid IN ('P1', 'P2')`,
+    );
+    // another deal cannot take the same document by its other number
+    request("pi0000000004", { kind: "DEAL_ERP_LINK", deal_id: "D-0002", contract_no: "G9_20261012-1" });
+    await pass();
+    expect(done("pi0000000004")?.error).toBe("ERP 참조 G9_20261012-1: 같은 ERP 문서가 이미 다른 거래 'K8 · 레이' 에 연결되어 있습니다");
+    expect(deal("D-0001").erp).toMatchObject({ kind: "contract", contract_no: "G9_20261012-1", pi_no: "PI_261010-01", status: "진행", stage: 8, stage_name: "계약 체결" });
+    // the service's switch on: the deal takes the 계약번호 and moves to the document's stage - ERP 연동 (crm:erp) events
+    const lines: string[] = [];
+    const r = await pass({ erpAutoStage: true, log: (l) => lines.push(l) });
+    expect(r.auto_moves).toBe(1);
+    expect(lines).toContain("cloud-sync erp-deals refs=1 links=0 moves=1");
+    expect(customers().erp_auto_stage).toBe(true);
+    expect((await db.query<{ erp_ref: string }>("SELECT erp_ref FROM crm_deals WHERE deal_id = 'D-0001'")).rows[0]!.erp_ref).toBe("G9_20261012-1");
+    expect(deal("D-0001")).toMatchObject({ stage: 8, stage_hint: null, erp: { contract_no: "G9_20261012-1" } });
+    expect(customers().events.filter((e) => e.deal_id === "D-0001" && e.actor === "crm:erp").map((e) => [e.kind, e.to_stage, e.note])).toEqual([
+      ["stage", 8, "ERP — 정식 계약서 (정식 01차)"],
+      ["edit", null, null],
+    ]);
+    expect(card(KZC)!.erp_docs[0]).toMatchObject({ key: "G9_20261012-1", kind: "contract", deal: "D-0001", stage: 8 });
+    // the next pass has nothing left to do
+    lines.length = 0;
+    expect((await pass({ erpAutoStage: true, log: (l) => lines.push(l) })).auto_moves).toBe(0);
+    expect(lines.filter((l) => l.startsWith("cloud-sync erp-deals"))).toEqual([]);
   });
 
   it("the company Telegram account's line is the tg-user service's status while fresh; a stopped service (status older than its staleness limit) shows no connection and says so, without rewriting buyers.json every pass", async () => {
@@ -2850,5 +3041,22 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     expect(STATE_FILES.buyers).toBe("state/buyers.json");
     expect(["true", "1", " TRUE ", "false", "0", "", undefined].map((v) => telegramSendFromEnv({ TG_SEND_ENABLED: v }))).toEqual([true, true, true, false, false, false, false]);
     expect(() => telegramSendFromEnv({ TG_SEND_ENABLED: "yes" })).toThrow(/TG_SEND_ENABLED must be true or false/);
+  });
+});
+
+describe("kit 0.12.9 (Q168): the approval card's word on a lot's auction (CloudApprovalItem.auction_note)", () => {
+  const lot = (auction_result: string, auction_date: string | null) => ({ auction_result, auction_date }) as never;
+  it("marks a lot with no result on its auction day until the close, and one whose day closed with no result; nothing for a later day, a result or no day", () => {
+    const at = (iso: string) => new Date(iso);
+    // 2026-10-26 KST: 10:00 = 01:00Z, 18:30 = 09:30Z
+    expect(auctionNote(lot("upcoming", "2026-10-26"), at("2026-10-26T01:00:00Z"), "18:00")).toBe("경매 진행 중 (오늘 18:00 마감) — 승인 전에 낙찰 여부를 확인하세요");
+    expect(auctionNote(lot("upcoming", "2026-10-26"), at("2026-10-26T01:00:00Z"), "17:30")).toBe("경매 진행 중 (오늘 17:30 마감) — 승인 전에 낙찰 여부를 확인하세요");
+    expect(auctionNote(lot("upcoming", "2026-10-26"), at("2026-10-26T09:30:00Z"), "18:00")).toBe("경매 종료 · 결과 미확인 — 승인 전에 결과를 확인하세요");
+    expect(auctionNote(lot("upcoming", "2026-10-25"), at("2026-10-26T01:00:00Z"), "18:00")).toBe("경매 종료 · 결과 미확인 — 승인 전에 결과를 확인하세요");
+    expect(auctionNote(lot("upcoming", "2026-10-28"), at("2026-10-26T01:00:00Z"), "18:00")).toBeNull();
+    expect(auctionNote(lot("passed", "2026-10-26"), at("2026-10-26T01:00:00Z"), "18:00")).toBeNull();
+    expect(auctionNote(lot("purchased", "2026-10-26"), at("2026-10-26T01:00:00Z"), "18:00")).toBeNull();
+    expect(auctionNote(lot("upcoming", null), at("2026-10-26T01:00:00Z"), "18:00")).toBeNull();
+    expect(auctionNote(undefined, at("2026-10-26T01:00:00Z"), "18:00")).toBeNull();
   });
 });

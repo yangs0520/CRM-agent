@@ -22,8 +22,13 @@
  * BUYER_UNLINK (manual links), TG_CONTACT_LINK · TG_CONTACT_DISMISS (a person decides on a Telegram contact),
  * BUYER_TG_DRAFT (a message to the buyer's Telegram customer, made from its contact when there is none yet; refused
  * when any customer linked to the buyer opted out - a buyer is one person), ERP_SYNC and DEAL_ERP_LINK (the ERP
- * contract number as a deal's erp_ref, through ErpFeed.link; not on a cancelled deal). The ERP mirror itself is never
- * changed here (Q89).
+ * contract number - kit 0.12.9: or a P/I document's 견적번호 - as a deal's erp_ref, through ErpFeed.link; not on a
+ * cancelled deal). The ERP mirror itself is never changed here (Q89).
+ *
+ * Kit 0.12.9 (owner 2026-10-26 ① "고객별 ERP 거래 단계 CRM 연동" - "진행 거래는 자동 이동"): after the automatic 탐색 · 제시
+ * moves, the ERP's documents link and move open deals by themselves (erp/deal-stages.ts erpDealSync, actor crm:erp) when
+ * `erpAutoStage` is on - the cloud-sync service's CRM_ERP_AUTO_STAGE, on unless "off"; customers.json says which
+ * (erp_auto_stage).
  *
  * Kit 0.12.0 (PRD §3 D28, docs/FILE_PHOTO_DM_REVIEW.md): TEMPLATE_DRAFT - a draft made from a boilerplate type (정형
  * 문구, messages/templates.ts): the VM picks the recipient as MESSAGE_DRAFT · BUYER_TG_DRAFT do, takes the type's active
@@ -68,6 +73,10 @@
  * requests - never a lot key. The studio service marks approved vehicle proposals and clears at the customer's deal end
  * by itself.
  *
+ * Kit 0.12.9 (owner 2026-10-26 - 새 거래는 문의에서만, Q171 · Q173): DEAL_CREATE names the customer's inquiry the deal starts
+ * from (DEAL_NEEDS_INQUIRY without one); DEAL_EDIT no longer takes pi_no · pi_amount (PI_FROM_ERP - the 견적 and the
+ * contract come from the ERP); a deal on hold or cancelled moves by hand only (DealRepository.moveStage).
+ *
  * Privacy: message texts leave the database only redacted (redactForLabeling: e-mail, phone, card, id, plate, handle
  * and the customer's own names masked - stored, WhatsApp profile and Telegram names and the linked buyer's names,
  * messages/aliases.ts; an approval card's inquiry text with its inquirer's names and its recipient's); numbers and
@@ -86,6 +95,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { VIS_RE, type Customer, type Inquiry, type Vehicle } from "@crm/contracts";
 import { approvalContext, approvalRows, draftNotes, draftTemplate, draftWebPage, isWebRelease, type DraftSellerInfo, type DraftTemplateInfo } from "../admin/approvals.js";
 import { readSeller } from "../erp/buyers.js";
+import { erpDealSync } from "../erp/deal-stages.js";
+import { dealRefs, docHolder, docNumber, readDocs } from "../erp/docs.js";
+import { PI_NO_RE } from "../erp/ledger.js";
 import {
   BUYER_PROPOSAL_WITHDRAWN,
   buyerProposalWithdrawn,
@@ -141,6 +153,7 @@ import { offerPicks, type ScoredLot } from "../v6/targeting.js";
 import { QUEUE_LABELS } from "../trial/hits.js";
 import { PhotoInfoRepository } from "../storage/photo-info.js";
 import { PhotoPickRepository, type PickVehicle } from "../storage/photo-picks.js";
+import { kstClock, listingClockOf, roundStateAt } from "../listing.js";
 import { THUMB_JOB_KEEP_MS, ThumbJobRepository, visKey, type ThumbJobRow, type ThumbPhotoRow } from "../storage/photo-thumbs.js";
 import { kstDayStart, manualLabels, type LabelDraft } from "../admin/messages.js";
 import { BuyerLinkError, confirmTgContact, dismissTgContact, isBuyerCode, linkCustomer, relinkBuyers, relinkChanged, relinkLine, telegramCustomerForBuyer, tgUserIdText, unlinkCustomer } from "../buyers/link.js";
@@ -163,6 +176,7 @@ import {
   DEAL_DOCS,
   DEAL_EDIT_FIELDS,
   DEAL_ID_RE,
+  DEAL_NEEDS_INQUIRY,
   DEAL_STAGE_COUNT,
   DEAL_STATUSES,
   DealError,
@@ -172,6 +186,8 @@ import {
   isDay,
   MAX_AMOUNT,
   MAX_CUSTOMER_NOTE,
+  PI_FIELDS,
+  PI_FROM_ERP,
   PROPOSAL_KINDS,
   STAGE_RANGE_ERROR,
   type DealChanges,
@@ -269,12 +285,21 @@ export const MESSAGE_STAGE_RANGE_ERROR = `메시지 단계는 0(해당 없음) ~
  * text as Code.gs STAGE_TABLE_OLD.
  */
 export const STAGE_TABLE_OLD = "화면이 옛 판(14단계)입니다 — 새로 고침하세요 (Apps Script crm-0.12.6)";
+/**
+ * The refusals of an older screen's deal request: answered as applied when the bridge before the upgrade had applied it
+ * (CloudBridge.handle) - STAGE_TABLE_OLD, and kit 0.12.9's DEAL_NEEDS_INQUIRY (a deal without an inquiry) and PI_FROM_ERP
+ * (an edit of the 견적), each the same text as Code.gs.
+ */
+const UPGRADE_REFUSALS: ReadonlySet<string> = new Set([STAGE_TABLE_OLD, DEAL_NEEDS_INQUIRY, PI_FROM_ERP]);
+export { DEAL_NEEDS_INQUIRY, PI_FROM_ERP };
 /** ERP_SYNC on a VM without ERP_DRIVE_FOLDER. */
 const ERP_NOT_CONFIGURED = "ERP 원장 폴더가 설정되어 있지 않습니다 — VM 에서 sudo g9crm erp drive <폴더 URL 또는 ID>";
 /** The buyer relink runs this often in the cloud-sync pass (and after every ERP import and contacts sync). */
 export const RELINK_MINUTES = 5;
-/** An ERP contract number (DEAL_ERP_LINK), as crm_erp_contracts keeps it. */
+/** An ERP contract number - kit 0.12.9: or 견적번호 (DEAL_ERP_LINK), as crm_erp_contracts keeps it. */
 const MAX_CONTRACT_NO = 64;
+/** DEAL_ERP_LINK of a 견적번호 the mirror does not have (kit 0.12.9). */
+const ERP_PI_MISSING = "ERP 견적이 없습니다 (ERP 마감 원장에 그 견적번호가 없습니다)";
 /** An INQUIRY_TEST answers within this time (the AAA day is downloaded and built on the first one). */
 const TEST_TIMEOUT_MS = 120_000;
 export const testFileName = (id: string): string => `${TESTS_PREFIX}${id}.json`;
@@ -374,7 +399,7 @@ export interface CloudMessage {
   dispatch_id: string | null;
   /** The inquiry stored from this message, or that the CRM's reply answered (crm_messages.inquiry_id; kit 0.12.6 - the chat's inquiry strip). */
   inquiry_id: string | null;
-  /** Kit 0.12.8: that inquiry's 탐색번호 (INQ-YYMMDD-NNN); null without an inquiry. */
+  /** Kit 0.12.8: that inquiry's 탐색번호 (INQ_YYMMDD-NNN since kit 0.12.9); null without an inquiry. */
   inquiry_no: string | null;
   /** The deal stage of the message (kit 0.12.6, CloudMessageStage); null until Claude or staff read it. */
   stage: CloudMessageStage | null;
@@ -423,6 +448,13 @@ export interface CloudApprovalItem {
   judgment: string | null;
   checks: string[];
   unknown: string[];
+  /**
+   * Kit 0.12.9 (Q168 - lots in auction are offered): where the lot's auction stands now, when the approver should look
+   * before approving - "경매 진행 중 …" (the auction day, no result stored: it may sell any minute) or "경매 종료 …" (the
+   * day has closed with no result stored). Judged from the stored lot's auction day and the settings' close time
+   * (round events are not read here); null for a lot whose auction is ahead, has a result, or has no day.
+   */
+  auction_note: string | null;
 }
 
 export interface CloudPendingApproval {
@@ -495,7 +527,9 @@ export interface CloudRequest {
   note?: string;
   /**
    * INQUIRY_TEST: the inquiry text (1-2,000 characters) and the AAA day (YYYY-MM-DD, optional): a day is searched as it
-   * was; without one every lot in auction now or scheduled with a confirmed listing (kit 0.12.8 - owner ①).
+   * was; without one every lot in auction now or scheduled with a confirmed listing (kit 0.12.8 - owner ①) - kit 0.12.9:
+   * every lot known at the request whose auction is upcoming or in progress, plus the 유찰 ones until the round closes, no
+   * day limit (Q169).
    */
   text?: string;
   date?: string;
@@ -520,13 +554,13 @@ export interface CloudRequest {
   search_id?: string;
   /** DEAL_STAGE at 13 (서류): a document requested or sent. */
   doc?: { kind: DealDoc; state: DocState };
-  /** DEAL_EDIT: the fields to change (null clears an optional one). */
+  /** DEAL_EDIT: the fields to change (null clears an optional one; kit 0.12.9: no pi_no · pi_amount - PI_FROM_ERP). */
   fields?: DealChanges;
   /** BUYER_LINK, TG_CONTACT_LINK, BUYER_TG_DRAFT: an ERP buyer code (1-80 characters). */
   buyer_code?: string;
   /** TG_CONTACT_LINK, TG_CONTACT_DISMISS: a contact of the company Telegram account (digits). */
   tg_user_id?: string;
-  /** DEAL_ERP_LINK: the ERP contract number to put on the deal. */
+  /** DEAL_ERP_LINK: the ERP document's number to put on the deal - its 계약번호, or (kit 0.12.9) its 견적번호 PI_…. */
   contract_no?: string;
   /** TEMPLATE_DRAFT (kit 0.12.0): the type (T01 …), its version as the screen read it, the language. */
   type_id?: string;
@@ -552,7 +586,8 @@ export interface CloudRequest {
   picks_request?: string;
   /**
    * MARK_SET · MARK_CLEAR · MARK_LIST (kit 0.12.5): the customer's inquiry (MARK_REF_RE); MARK_SET's cars are in vis (1-200).
-   * DEAL_CREATE (kit 0.12.8, optional): the inquiry the deal starts from - the customer's own (MARK_REF_RE).
+   * DEAL_CREATE (kit 0.12.8; required since kit 0.12.9 - DEAL_NEEDS_INQUIRY): the inquiry the deal starts from - the
+   * customer's own (MARK_REF_RE).
    */
   inquiry_id?: string;
   /** DISPATCH_APPROVE (kit 0.12.0): the approver confirmed that the account in the draft is G9's. */
@@ -593,6 +628,8 @@ export interface BuildStateOptions {
   telegramSend?: boolean;
   /** ERP_DRIVE_FOLDER is set (buyers.json erp.configured). */
   erpConfigured?: boolean;
+  /** Kit 0.12.9: the ERP links and moves open deals on this VM (customers.json erp_auto_stage). */
+  erpAutoStage?: boolean;
   /** STUDIO_CUSTOMER_PAGES of this VM (web_pages.json customer_pages - the screen's [사진 페이지 요청]). */
   customerPages?: boolean;
   /** Kit 0.12.3: the bridge can send photos.info (photo_info.json available). */
@@ -653,8 +690,9 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
   const all = await crm.listDispatches();
   const pendingRows = all.filter((d) => d.status === "pending_approval");
   const ctx = await approvalContext(crm, pendingRows, now);
+  const cfg = await new SettingsStore(db, "cloud-sync").loadConfig();
   const pending: CloudPendingApproval[] = [];
-  for (const d of pendingRows) pending.push(await pendingApproval(crm, db, d, ctx));
+  for (const d of pendingRows) pending.push(await pendingApproval(crm, db, d, ctx, cfg.auction_close_fallback_kst));
   const recent_decided = all
     .filter((d) => d.status !== "pending_approval")
     .sort((a, b) => String(isoOrNull(b.decided_at) ?? "").localeCompare(String(isoOrNull(a.decided_at) ?? "")) || a.dispatch_id.localeCompare(b.dispatch_id))
@@ -678,10 +716,10 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
   }
   // inquiries: parsed values and the latest search of each (and the screen's tests)
   const tests = opts.tests ?? [];
-  const inquiries = await (opts.inquiries ?? new InquiryExporter()).build(db, now, await new SettingsStore(db, "cloud-sync").loadConfig(), tests);
+  const inquiries = await (opts.inquiries ?? new InquiryExporter()).build(db, now, cfg, tests);
   // customers, deals, notes (대화 · 고객 로그 · 거래 진행); the ERP buyers (대화 › 바이어)
   const telegramSend = opts.telegramSend === true;
-  const customers = await buildCustomers(db, now, { telegramSend });
+  const customers = await buildCustomers(db, now, { telegramSend, erpAutoStage: opts.erpAutoStage === true });
   const buyers = await buildBuyers(db, now, { telegramSend, erpConfigured: opts.erpConfigured === true });
   // the boilerplate types in use and the STUDIO pages requested for customers (kit 0.12.0)
   const templates = await buildTemplates(db, now);
@@ -760,7 +798,20 @@ async function customerExtras(db: Db, ids: readonly string[]): Promise<Map<strin
   );
 }
 
-async function pendingApproval(crm: CrmRepository, db: Db, d: DispatchRow, ctx: Awaited<ReturnType<typeof approvalContext>>): Promise<CloudPendingApproval> {
+/**
+ * The approval card's word on a lot's auction (kit 0.12.9, CloudApprovalItem.auction_note): a lot with no result stored
+ * whose auction day is today (open until the close time - it may sell before the approval) or has closed.
+ */
+export function auctionNote(lot: Vehicle | null | undefined, now: Date, closeKst: string): string | null {
+  if (!lot || lot.auction_result !== "upcoming" || !lot.auction_date) return null;
+  const r = roundStateAt({ round_state: null, round_ends_at: null }, listingClockOf(now.toISOString(), { auction_date: lot.auction_date }, null, { auction_close_fallback_kst: closeKst }));
+  const close = r.closes_at !== null ? kstClock(r.closes_at) : closeKst;
+  if (r.state === "open") return `경매 진행 중 (오늘 ${close} 마감) — 승인 전에 낙찰 여부를 확인하세요`;
+  if (r.state === "closed") return "경매 종료 · 결과 미확인 — 승인 전에 결과를 확인하세요";
+  return null;
+}
+
+async function pendingApproval(crm: CrmRepository, db: Db, d: DispatchRow, ctx: Awaited<ReturnType<typeof approvalContext>>, closeKst: string): Promise<CloudPendingApproval> {
   const recipients = Array.isArray(d.recipient_ids) ? d.recipient_ids.map(String) : [];
   const customer: Customer | null = recipients[0] ? await crm.getCustomer(recipients[0]) : null;
   const extra = customer ? (await customerExtras(db, [customer.customer_id])).get(customer.customer_id) : undefined;
@@ -774,7 +825,8 @@ async function pendingApproval(crm: CrmRepository, db: Db, d: DispatchRow, ctx: 
   const xs = Array.isArray(d.items) ? (d.items as Array<Record<string, unknown>>) : [];
   const items = rows.map((r, i): CloudApprovalItem => {
     const x = xs[i] && xs[i].lot_key === r.lot_key ? xs[i] : xs.find((it) => it?.lot_key === r.lot_key);
-    const price = internalPrice(ctx.lots.get(r.lot_key));
+    const lot = ctx.lots.get(r.lot_key);
+    const price = internalPrice(lot);
     return {
       no: r.no,
       group: r.group_title !== null ? `${r.group_title}${r.sub_label ? ` › ${r.sub_label}` : ""}` : null,
@@ -792,6 +844,7 @@ async function pendingApproval(crm: CrmRepository, db: Db, d: DispatchRow, ctx: 
       judgment: r.judgment,
       checks: r.reasons,
       unknown: r.unknown,
+      auction_note: auctionNote(lot, ctx.now ?? new Date(), closeKst),
     };
   });
   return {
@@ -972,11 +1025,11 @@ function checkDealRequest(r: Record<string, unknown>, out: CloudRequest): Reques
       if (!isAmount(r.offer_amount)) return { ok: false, error: "제시가가 올바르지 않습니다" };
       out.offer_amount = r.offer_amount;
     }
-    // kit 0.12.8: the inquiry the deal starts from (optional - a 0.12.7 screen sends none), as the screen checks it
-    if (r.inquiry_id !== undefined && r.inquiry_id !== null && r.inquiry_id !== "") {
-      if (typeof r.inquiry_id !== "string" || !MARK_REF_RE.test(r.inquiry_id)) return { ok: false, error: "문의 번호가 올바르지 않습니다" };
-      out.inquiry_id = r.inquiry_id;
-    }
+    // the inquiry the deal starts from (kit 0.12.8), as the screen checks it - kit 0.12.9 (owner "새 거래는 문의에서만"):
+    // a deal is made from an inquiry only, so a request without one (a 0.12.8 screen's 문의 없이) is refused
+    if (r.inquiry_id === undefined || r.inquiry_id === null || r.inquiry_id === "") return { ok: false, error: DEAL_NEEDS_INQUIRY };
+    if (typeof r.inquiry_id !== "string" || !MARK_REF_RE.test(r.inquiry_id)) return { ok: false, error: "문의 번호가 올바르지 않습니다" };
+    out.inquiry_id = r.inquiry_id;
     const mid = optMessage();
     if (mid === false) return { ok: false, error: "메시지 번호가 올바르지 않습니다" };
     if (mid) out.message_id = mid;
@@ -1014,6 +1067,8 @@ function checkDealRequest(r: Record<string, unknown>, out: CloudRequest): Reques
   if (!f) return { ok: false, error: "바꿀 항목이 없습니다" };
   const fields: DealChanges = {};
   for (const [k, v] of Object.entries(f)) {
+    // kit 0.12.9: the 견적 (PI number and amount) comes from the ERP - a 0.12.8 screen's edit of it is refused
+    if (PI_FIELDS.includes(k)) return { ok: false, error: PI_FROM_ERP };
     if (!(DEAL_EDIT_FIELDS as readonly string[]).includes(k)) return { ok: false, error: `바꿀 수 없는 항목입니다: ${k.slice(0, 40)}` };
     if (k === "title") {
       if (typeof v !== "string" || !v.trim() || textLen(v.trim()) > 120) return { ok: false, error: "차량(거래 이름)은 1 ~ 120자입니다" };
@@ -1024,13 +1079,13 @@ function checkDealRequest(r: Record<string, unknown>, out: CloudRequest): Reques
     } else if (k === "currency") {
       if (v !== null && (typeof v !== "string" || !/^[A-Z]{3}$/u.test(v))) return { ok: false, error: "통화는 USD 처럼 세 글자입니다" };
       fields.currency = v as string | null;
-    } else if (k === "offer_amount" || k === "pi_amount") {
+    } else if (k === "offer_amount") {
       if (v !== null && !isAmount(v)) return { ok: false, error: "금액이 올바르지 않습니다" };
-      fields[k] = v as number | null;
+      fields.offer_amount = v as number | null;
     } else {
-      const max = k === "pi_no" ? 40 : k === "terms" ? 200 : 120;
-      if (v !== null && (typeof v !== "string" || textLen(v) > max)) return { ok: false, error: `${k === "pi_no" ? "PI 번호" : k === "terms" ? "거래 조건" : "다음 할 일"}은(는) ${max}자까지입니다` };
-      fields[k as "pi_no" | "terms" | "next_action"] = v === null ? null : (v as string);
+      const max = k === "terms" ? 200 : 120;
+      if (v !== null && (typeof v !== "string" || textLen(v) > max)) return { ok: false, error: `${k === "terms" ? "거래 조건" : "다음 할 일"}은(는) ${max}자까지입니다` };
+      fields[k as "terms" | "next_action"] = v === null ? null : (v as string);
     }
   }
   if (!Object.keys(fields).length) return { ok: false, error: "바꿀 항목이 없습니다" };
@@ -1355,7 +1410,7 @@ export interface PassReport {
   /** Customers and deals in customers.json. */
   customers: number;
   deals: number;
-  /** Deals moved to 탐색 / 제시 by themselves this pass. */
+  /** Deals moved to 탐색 / 제시 by themselves this pass - kit 0.12.9: and by the ERP (erp/deal-stages.ts, erpAutoStage). */
   auto_moves: number;
   /** ERP buyers in buyers.json. */
   buyers: number;
@@ -1410,6 +1465,12 @@ export interface CloudBridgeOptions {
    * bucket holds it after this pass, so both screens read the same content.
    */
   mirror?: { set(name: string, text: string): void } | null;
+  /**
+   * Kit 0.12.9: the ERP's documents link open deals and move them forward each pass (erp/deal-stages.ts erpDealSync,
+   * actor crm:erp). The cloud-sync service sets it from CRM_ERP_AUTO_STAGE (on unless "off"); default false here, so
+   * the ERP only suggests (stage_hint) as in kit 0.12.8.
+   */
+  erpAutoStage?: boolean;
 }
 
 /** What the bridge needs of studio/flow.ts WebDraftFlow (kit 0.12.5: its marks too). */
@@ -1455,7 +1516,10 @@ export class CloudBridge {
     this.deals = new DealRepository(db);
   }
 
-  /** One pass: requests first, then the ERP ledger and the buyer links, then the state files. */
+  /**
+   * One pass: requests first, then the ERP ledger and the buyer links, then the automatic moves (탐색 · 제시; kit 0.12.9 the
+   * ERP's documents on open deals when erpAutoStage), then the state files.
+   */
   async runOnce(): Promise<PassReport> {
     const report: PassReport = { requests: 0, ok: 0, rejected: 0, deferred: 0, uploaded: [], pending_approvals: 0, messages: 0, inquiries: 0, customers: 0, deals: 0, auto_moves: 0, buyers: 0 };
     await this.processRequests(report);
@@ -1468,9 +1532,12 @@ export class CloudBridge {
     } catch (err) {
       this.log(`cloud-sync deals auto error=${(err as Error).name || "Error"}`);
     }
+    // kit 0.12.9: the ERP's documents link and move open deals (erp/deal-stages.ts) - counted with the automatic moves
+    if (this.opts.erpAutoStage === true) await this.erpDeals(report);
     const tests = await this.loadTests();
     const state = await buildCloudState(this.db, {
-      now: this.now, inquiries: this.inquiries, tests, telegramSend: this.telegramSend, erpConfigured: !!this.opts.erp, customerPages: this.opts.studio?.customerPages === true,
+      now: this.now, inquiries: this.inquiries, tests, telegramSend: this.telegramSend, erpConfigured: !!this.opts.erp, erpAutoStage: this.opts.erpAutoStage === true,
+      customerPages: this.opts.studio?.customerPages === true,
       photoInfoAvailable: this.opts.studio?.canRequest === true,
       photoInfoOff: !this.opts.studio ? STUDIO_NOT_CONFIGURED : this.opts.studio.canRequest ? null : this.opts.studio.sendingOffText ?? STUDIO_NOT_CONFIGURED,
       thumbs: this.thumbsSwitch(),
@@ -1524,6 +1591,23 @@ export class CloudBridge {
       if (r) this.log(`cloud-sync erp status=${r.status} buyers=${r.buyers} contracts=${r.contracts}`);
     } catch (err) {
       this.log(`cloud-sync erp error=${(err as Error).name || "Error"}`);
+    }
+  }
+
+  /**
+   * Kit 0.12.9: the ERP's documents on the open deals (erp/deal-stages.ts erpDealSync: 견적번호 → 계약번호, the automatic
+   * link, the forward moves); a line with the counts only when something happened, the error class on a failure - a
+   * failure here never stops the pass.
+   */
+  private async erpDeals(report: PassReport): Promise<void> {
+    try {
+      const r = await erpDealSync(this.db, this.now());
+      report.auto_moves += r.moves.length;
+      if (r.refs || r.links || r.moves.length || r.failed) {
+        this.log(`cloud-sync erp-deals refs=${r.refs} links=${r.links} moves=${r.moves.length}${r.failed ? ` failed=${r.failed} error=${r.errors.join(",")}` : ""}`);
+      }
+    } catch (err) {
+      this.log(`cloud-sync erp-deals error=${(err as Error).name || "Error"}`);
     }
   }
 
@@ -1675,9 +1759,10 @@ export class CloudBridge {
     const purge = (raw as { kind?: unknown } | null)?.kind === "INQUIRY_TEST" ? { purge: true } : {};
     const checked = checkRequest(raw, fileId, this.opts.approvers, this.webUsers);
     if (!checked.ok) {
-      // an old screen's deal request that the 0.12.5 bridge applied but never answered (stopped or failed between the
-      // commit and finish, taken over here) is answered as applied - only one never applied is refused
-      if (checked.error === STAGE_TABLE_OLD && (await this.dealApplied((raw as { kind?: unknown }).kind, fileId))) return { ok: true };
+      // an old screen's deal request that the bridge before the upgrade applied but never answered (stopped or failed
+      // between the commit and finish, taken over here) is answered as applied - only one never applied is refused: a
+      // 0.12.5 screen's (STAGE_TABLE_OLD), a 0.12.8 screen's deal without an inquiry or edit of the 견적 (kit 0.12.9)
+      if (UPGRADE_REFUSALS.has(checked.error) && (await this.dealApplied((raw as { kind?: unknown }).kind, fileId))) return { ok: true };
       return { ...checked, ...purge };
     }
     try {
@@ -1689,9 +1774,9 @@ export class CloudBridge {
     }
   }
 
-  /** DEAL_CREATE · DEAL_STAGE: the row this request id wrote (its deal / its stage event) is already there. */
+  /** DEAL_CREATE · DEAL_STAGE · DEAL_EDIT: the row this request id wrote (its deal / its stage or edit event) is already there. */
   private async dealApplied(kind: unknown, id: string): Promise<boolean> {
-    const table = kind === "DEAL_CREATE" ? "crm_deals" : kind === "DEAL_STAGE" ? "crm_deal_events" : null;
+    const table = kind === "DEAL_CREATE" ? "crm_deals" : kind === "DEAL_STAGE" || kind === "DEAL_EDIT" ? "crm_deal_events" : null;
     if (!table) return false;
     const { rows } = await this.db.query(`SELECT 1 FROM ${table} WHERE request_id = $1`, [id]);
     return rows.length > 0;
@@ -1835,12 +1920,14 @@ export class CloudBridge {
     }
     if (req.kind === "DEAL_CREATE") {
       const mid = await evidence(req.customer_id!);
-      // kit 0.12.8: the inquiry it starts from - the customer's own - and its 탐색 대상 as it reads now (kept on the deal)
-      const inquiry = req.inquiry_id ? await this.flowInquiry(req) : null;
-      const target = inquiry ? targetSnapshot(inquiryTarget(inquiry).label) : null;
+      // kit 0.12.8: the inquiry it starts from - the customer's own (kit 0.12.9: every checked DEAL_CREATE names one) -
+      // and its 탐색 대상 as it reads now (kept on the deal)
+      if (!req.inquiry_id) throw new Refused(DEAL_NEEDS_INQUIRY);
+      const inquiry = await this.flowInquiry(req);
+      const target = targetSnapshot(inquiryTarget(inquiry).label);
       await this.deals.create({
         customer_id: req.customer_id!, title: req.title!, stage: req.stage ?? 1, currency: req.currency ?? null, offer_amount: req.offer_amount ?? null, message_id: mid, note: req.note ?? null,
-        inquiry_id: inquiry?.inquiry_id ?? null, target, by, at, request_id: req.id,
+        inquiry_id: inquiry.inquiry_id, target, by, at, request_id: req.id,
       });
       await done(mid);
       return;
@@ -2354,10 +2441,10 @@ export class CloudBridge {
    * stored as the agent stores one - its lots in crm_lots, the result in crm_searches (search id from the request id,
    * so a retried request stores nothing twice; no dispatch plan kept). The deal at 인쿼리 then moves to 탐색 by itself
    * (Q73). Only AAA's answer is stored: no MQ (or MQ resting after a failure) is refused, never the 시험 대역. Without a
-   * date, as every MQ search: every lot in auction now or scheduled (the X2 출품 창 - kit 0.12.8, owner ①). Kit 0.12.8
-   * (owner ⑥): the rows the screen shows (picks, then excluded; MAX_LIST_HITS) get their photo reference from X5 before
-   * the search is stored - kept with it (hit_photos, by lot key in the database), so inquiries.json shows it without
-   * asking X5 again.
+   * date, as every MQ search: every lot in auction now or scheduled (the X2 출품 창 - kit 0.12.8, owner ①; no day limit and
+   * 진행 중 offered too since 0.12.9 - Q169 · Q168). Kit 0.12.8 (owner ⑥): the rows the screen shows (picks, then excluded;
+   * MAX_LIST_HITS) get their photo reference from X5 before the search is stored - kept with it (hit_photos, by lot key in
+   * the database), so inquiries.json shows it without asking X5 again.
    */
   private async inquirySearch(req: CloudRequest, by: string): Promise<void> {
     const inquiry = await this.flowInquiry(req);
@@ -2525,9 +2612,11 @@ export class CloudBridge {
   }
 
   /**
-   * DEAL_ERP_LINK: the ERP contract number becomes the deal's erp_ref (ErpFeed.link - a deal event by the approver, so
-   * the deal log and the ERP feed show it). Only a contract of the buyer the deal's customer is linked to, and never on
-   * a cancelled deal; a number another deal holds is refused by ErpFeed.link; the same number again changes nothing.
+   * DEAL_ERP_LINK: the ERP document's number becomes the deal's erp_ref (ErpFeed.link - a deal event by the approver, so
+   * the deal log and the ERP feed show it) - its 계약번호, or (kit 0.12.9) a P/I document's 견적번호; a document that has a
+   * 계약번호 by now is linked by it whichever of its numbers the screen sent. Only a document of the buyer the deal's
+   * customer is linked to, and never on a cancelled deal; a document another deal holds by either number is refused
+   * (ErpFeed.link refuses the same key too); the same number again changes nothing.
    */
   private async dealErpLink(req: CloudRequest, by: string): Promise<void> {
     const deal = await this.deals.getDeal(req.deal_id!);
@@ -2538,10 +2627,22 @@ export class CloudBridge {
       [deal.customer_id],
     );
     if (!buyer[0]) throw new Refused("이 거래의 고객은 ERP 바이어에 연결되어 있지 않습니다 — 먼저 [바이어 연결]");
-    const { rows: lines } = await this.db.query<{ buyer_code: string }>("SELECT DISTINCT buyer_code FROM crm_erp_contracts WHERE contract_no = $1", [req.contract_no!]);
-    if (!lines.length) throw new Refused("ERP 계약이 없습니다 (ERP 마감 원장에 그 계약서 번호가 없습니다)");
-    if (!lines.some((l) => l.buyer_code === buyer[0]!.code)) throw new Refused("이 거래 고객의 바이어 계약이 아닙니다");
-    await new ErpFeed(this.db, { now: this.now }).link(deal.deal_id, req.contract_no!, by);
+    const no = req.contract_no!;
+    const pi = PI_NO_RE.test(no);
+    const doc = (await readDocs(this.db, { numbers: [no] })).find((d) => d.numbers.includes(no));
+    if (!doc) throw new Refused(pi ? ERP_PI_MISSING : "ERP 계약이 없습니다 (ERP 마감 원장에 그 계약서 번호가 없습니다)");
+    if (!doc.lines.some((l) => l.buyer_code === buyer[0]!.code)) throw new Refused(pi ? "이 거래 고객의 바이어 견적이 아닙니다" : "이 거래 고객의 바이어 계약이 아닙니다");
+    const ref = docNumber(doc) ?? no;
+    // held by another deal through its other number (a deal on the 견적번호 of a document that has a 계약번호 now, or the
+    // reverse); the same number held is ErpFeed.link's own refusal
+    const refs = await dealRefs(this.db);
+    const held = docHolder(doc, refs, deal.deal_id);
+    if (held && refs.get(ref) !== held) {
+      // named by its title, never its D-number (Q171 - the screen shows no deal number)
+      const other = await this.deals.getDeal(held);
+      throw new Refused(`ERP 참조 ${no}: 같은 ERP 문서가 이미 다른 거래${other?.title ? ` '${other.title}'` : ""} 에 연결되어 있습니다`);
+    }
+    await new ErpFeed(this.db, { now: this.now }).link(deal.deal_id, ref, by);
   }
 
   /**

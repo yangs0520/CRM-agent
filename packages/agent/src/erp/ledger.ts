@@ -11,7 +11,11 @@
  *              "00700 971 …" - is left out too: its 00 may be the carrier's or the country code's)
  *   contracts  one per contracted vehicle: contract number · date · model · year · last 6 of the VIN · amount (KRW, USD)
  *              · received · last payment date · status (진행 · 완납 · 종결) · paid · in · out dates · shipped · document
- *              · the document's contract currency (terms.currency, kit 0.12.0 - T04 states the amount in it)
+ *              · the document's contract currency (terms.currency, kit 0.12.0 - T04 states the amount in it) · kit 0.12.9:
+ *              the document's P/I 발행일 (ctDoc.piDate) · 정식 계약일 (ctDoc.finalDate) · 견적번호 (ctDoc.piNo, PI_YYMMDD-NN -
+ *              the ERP numbers P/I documents from v133; absent before)
+ *              and one per vehicle of a P/I-only document (kit 0.12.9, owner 2026-10-26 ① "고객별 ERP 거래 단계 CRM 연동",
+ *              Q171): status 견적, no contract number or date, the vehicle whose P/I covers it (doc_vid) - the same fields
  *   seller     kit 0.12.0 (Q110): G9's own seller settings (state.settings.seller) - name · bank · account · beneficiary
  *              · SWIFT, each one line of at most 200 characters - the only bank account the CRM may put in a message
  *              (정형 문구 T04, messages/templates.ts); null when the ledger has none
@@ -27,6 +31,13 @@
  * Rules as the ERP computes them (§5 of the kit spec):
  *   contract    status 계약완료 or 판매완료 and a contractDate (any value: one that cannot be read as a date keeps the
  *               contract without a date; 미판매 vehicles are stock, not contracts)
+ *   견적        kit 0.12.9 (ERP R-13.10 piIssued · hasPiDoc): a 미판매 vehicle whose own ctDoc is a locked P/I (type PI, or
+ *               none - the ERP's `(type||'PI')`), else whose ctRef vehicle's ctDoc is one - the representative and the
+ *               vehicles under it. Buyer = the vehicle's customer (the P/I save writes it on every vehicle of the
+ *               document), else the representative's; no contract number, no contract date, no stock days; never closed
+ *   P/I dates   piDate of a P/I document, and of a formal one converted from a P/I (piOrigin - a formal document made
+ *               as such carries only the form's default); finalDate of a formal document; piNo only shaped
+ *               PI_YYMMDD-NN / PI_YYYYMMDD-NN (else left out) - the representative's for a vehicle under it
  *   buyer       the vehicle's customer code; a code that is exactly one buyer's alias (an old code the ERP merged into
  *               that buyer) is that buyer's - one that two buyers list stays a code-only buyer. Invisible format
  *               characters (LRM, ZWSP, soft hyphen, BOM …) are not part of a code or a vehicle id on either side
@@ -61,7 +72,8 @@ export interface AgeBands {
 }
 export const DEFAULT_AGE_BANDS: Readonly<AgeBands> = { watch: 30, long: 40, bad: 60 };
 
-export type ErpContractStatus = "진행" | "완납" | "종결";
+/** 견적 (kit 0.12.9): a vehicle of a P/I-only document - quoted, not contracted (ERP R-13.10: a P/I is no contract). */
+export type ErpContractStatus = "견적" | "진행" | "완납" | "종결";
 export type ErpCloseKind = "final" | "terminated";
 export type ErpAgeBand = "normal" | "watch" | "long" | "bad";
 
@@ -112,6 +124,20 @@ export interface ErpContract {
    * that cannot be read - counted in the warning).
    */
   dereg_date?: string;
+  /**
+   * Kit 0.12.9: the document's P/I 발행일 (ctDoc.piDate - of a P/I, or of a formal document converted from one: piOrigin),
+   * the ctRef vehicle's for a vehicle under it; absent when there is none (or one that cannot be read - counted).
+   */
+  pi_date?: string;
+  /** Kit 0.12.9: the formal document's 정식 계약일 (ctDoc.finalDate); absent for a P/I or without one. */
+  final_date?: string;
+  /** Kit 0.12.9: the document's 견적번호 (ctDoc.piNo, ERP v133) when it reads PI_YYMMDD-NN / PI_YYYYMMDD-NN; else absent. */
+  pi_no?: string;
+  /**
+   * Kit 0.12.9: a 견적 line only - the ERP vehicle whose P/I covers this one (its own id for the representative): the key
+   * of a P/I document without a number.
+   */
+  doc_vid?: string;
   /** Days in stock up to the import day (KST) for a contract not shipped; null when shipped or without an in date. */
   stock_days: number | null;
   band: ErpAgeBand | null;
@@ -350,6 +376,27 @@ export function contractDoc(d: unknown): string | null {
   return rev !== null && Number.isInteger(rev) && rev >= 1 && rev <= 99 ? `정식 ${String(rev).padStart(2, "0")}차` : "정식";
 }
 
+/** 견적번호 (kit 0.12.9, ERP v133 ctDoc.piNo): PI_ + YYMMDD or YYYYMMDD + "-" + the day's serial (2-3 digits). */
+export const PI_NO_RE = /^PI_(?:[0-9]{6}|[0-9]{8})-[0-9]{2,3}$/u;
+
+/** A document's 견적번호 (ctDoc.piNo) when it reads PI_YYMMDD-NN / PI_YYYYMMDD-NN (upper-cased); null otherwise. */
+export function piNoOf(d: unknown): string | null {
+  if (!isObject(d)) return null;
+  const s = keyText(d.piNo, 40)?.toUpperCase() ?? null;
+  return s && PI_NO_RE.test(s) ? s : null;
+}
+
+/** A document of type P/I as the ERP reads it (`(type||'PI')==='PI'`): no type, or PI / P/I in any case. */
+const piType = (d: Record<string, unknown>): boolean => {
+  const type = typeof d.type === "string" ? d.type.trim() : "";
+  return !type || /^P\/?I$/iu.test(type);
+};
+
+/** ERP hasPiDoc (R-13.10): a ctDoc that is issued (locked) and a P/I - a draft (ctDraft) or an unlocked form is none. */
+export function isIssuedPi(d: unknown): d is Record<string, unknown> {
+  return isObject(d) && d.locked === true && piType(d);
+}
+
 /** The contract currency of a document (ctDoc.terms.currency: "KRW", "usd" …) as three capitals; null otherwise. */
 export function contractCurrency(d: unknown): string | null {
   if (!isObject(d) || !isObject(d.terms)) return null;
@@ -453,6 +500,18 @@ function stateOf(root: unknown): { state: Record<string, unknown>; exportedAt: s
 }
 
 /**
+ * The issued P/I a stock vehicle stands under (ERP piIssued, R-13.10 - docPrimary): its own ctDoc when that is an issued
+ * P/I, else that of its ctRef vehicle; null when neither. `vid` is the holder's id (the vehicle's own for itself).
+ */
+function piHolder(v: Record<string, unknown>, byId: ReadonlyMap<string, Record<string, unknown>>): { vid: string; holder: Record<string, unknown> } | null {
+  const own = keyText(v.id, 80);
+  if (own && isIssuedPi(v.ctDoc)) return { vid: own, holder: v };
+  const refId = keyText(v.ctRef, 80);
+  const ref = refId && refId !== own ? byId.get(refId) : undefined;
+  return refId && ref && isIssuedPi(ref.ctDoc) ? { vid: refId, holder: ref } : null;
+}
+
+/**
  * Read a ledger file (UTF-8 JSON, a BOM allowed) into the extract. `now` sets the import day (KST) of the stock days.
  * Throws ErpLedgerError when the file is not a ledger, has no vehicle, voucher or buyer list (state.customers), or ends
  * up without any buyer - an empty or half-saved ledger would empty the mirror and every buyer link with it.
@@ -542,25 +601,31 @@ export function parseErpLedger(input: string | Uint8Array, opts: { now?: Date } 
     if (id && !byId.has(id)) byId.set(id, v);
   }
 
-  // contracts
+  // contracts, and (kit 0.12.9) the vehicles of P/I-only documents (견적)
   const contracts: ErpContract[] = [];
   const seenVid = new Set<string>();
   const n = { noId: 0, noCode: 0, dupVid: 0, noDate: 0, byAlias: 0, sharedAlias: 0, overPaid: 0, tooLarge: 0 };
-  const badDate = { out: 0, in: 0, paid: 0, voucher: 0, dereg: 0 };
+  const q = { noId: 0, noCode: 0, dupVid: 0 };
+  const badDate = { out: 0, in: 0, paid: 0, voucher: 0, dereg: 0, pi: 0, final: 0 };
   for (const v of vehicles) {
-    if ((v.status !== "계약완료" && v.status !== "판매완료") || !given(v.contractDate)) continue;
+    const contracted = (v.status === "계약완료" || v.status === "판매완료") && given(v.contractDate);
+    // a P/I-only document (ERP R-13.10 piIssued): stock (미판매) under an issued P/I - its own, or its ctRef vehicle's
+    const quote = !contracted && v.status === "미판매" ? piHolder(v, byId) : null;
+    if (!contracted && !quote) continue;
+    const skip = quote ? q : n;
     const vid = keyText(v.id, 80);
     if (!vid) {
-      n.noId += 1;
+      skip.noId += 1;
       continue;
     }
     if (seenVid.has(vid)) {
-      n.dupVid += 1;
+      skip.dupVid += 1;
       continue;
     }
-    let buyer = keyText(v.customer, 80);
+    // the P/I save writes the buyer on every vehicle of the document; a vehicle under it without one takes its holder's
+    let buyer = keyText(v.customer, 80) ?? (quote ? keyText(quote.holder.customer, 80) : null);
     if (!buyer) {
-      n.noCode += 1;
+      skip.noCode += 1;
       continue;
     }
     seenVid.add(vid);
@@ -573,9 +638,10 @@ export function parseErpLedger(input: string | Uint8Array, opts: { now?: Date } 
     }
     const refId = keyText(v.ctRef, 80);
     const ref = refId && refId !== vid ? byId.get(refId) : undefined;
-    const kind = closeKindOf(v) ?? closeKindOf(ref);
-    const contractDate = ledgerDate(v.contractDate);
-    if (!contractDate) n.noDate += 1;
+    // a P/I is never closed (ERP R-05.2: only a formal contract is) - a 견적 line has no close kind
+    const kind = quote ? null : (closeKindOf(v) ?? closeKindOf(ref));
+    const contractDate = quote ? null : ledgerDate(v.contractDate);
+    if (!contractDate && !quote) n.noDate += 1;
     const outDate = ledgerDate(v.outDate);
     if (!outDate && given(v.outDate)) badDate.out += 1;
     const inDate = ledgerDate(v.inDate);
@@ -589,10 +655,12 @@ export function parseErpLedger(input: string | Uint8Array, opts: { now?: Date } 
     n.tooLarge += [tooLarge(v.salesKrw, krwAmount), tooLarge(v.salesUsd, usdAmount), tooLarge(v.received, krwAmount)].filter(Boolean).length;
     // the ERP's 받은 금액 stays the figure; vouchers that add up to more say that one of the two is wrong
     if (Math.round(paidTotal.get(vid) ?? 0) > Math.round(Math.max(0, numeric(v.received) ?? 0))) n.overPaid += 1;
+    // the document: a 견적 line's is its holder's P/I; a contract's its own ctDoc, else its ctRef vehicle's (as doc and currency)
+    const docOf = quote ? quote.holder.ctDoc : isObject(v.ctDoc) ? v.ctDoc : ref?.ctDoc;
     const c: ErpContract = {
       erp_vid: vid,
       buyer_code: buyer,
-      contract_no: keyText(v.contractNo, 64) ?? (ref ? keyText(ref.contractNo, 64) : null),
+      contract_no: quote ? null : (keyText(v.contractNo, 64) ?? (ref ? keyText(ref.contractNo, 64) : null)),
       contract_date: contractDate,
       model: cleanText(v.model, 120),
       year: modelYear(v.year),
@@ -601,20 +669,37 @@ export function parseErpLedger(input: string | Uint8Array, opts: { now?: Date } 
       amount_usd: usdAmount(v.salesUsd),
       received_krw: krwAmount(v.received) ?? 0,
       last_paid_date: lastPaid.get(vid) ?? null,
-      status: kind ? "종결" : v.status === "판매완료" ? "완납" : "진행",
+      status: quote ? "견적" : kind ? "종결" : v.status === "판매완료" ? "완납" : "진행",
       close_kind: kind === "final" || kind === "terminated" ? kind : null,
       paid_date: paidDate,
       in_date: inDate,
       out_date: outDate,
       shipped,
-      doc: contractDoc(v.ctDoc) ?? (ref ? contractDoc(ref.ctDoc) : null),
+      doc: quote ? (contractDoc(quote.holder.ctDoc) ?? "P/I") : (contractDoc(v.ctDoc) ?? (ref ? contractDoc(ref.ctDoc) : null)),
       stock_days: null,
       band: null,
     };
-    const currency = contractCurrency(v.ctDoc) ?? (ref ? contractCurrency(ref.ctDoc) : null);
+    const currency = quote ? contractCurrency(quote.holder.ctDoc) : (contractCurrency(v.ctDoc) ?? (ref ? contractCurrency(ref.ctDoc) : null));
     if (currency) c.currency = currency;
     if (deregDate) c.dereg_date = deregDate;
-    if (!shipped) {
+    if (isObject(docOf)) {
+      // P/I 발행일: of a P/I, or of a formal document converted from one (a formal one made as such holds the form's default)
+      if (piType(docOf) || docOf.piOrigin === true) {
+        const piDate = ledgerDate(docOf.piDate);
+        if (piDate) c.pi_date = piDate;
+        else if (given(docOf.piDate)) badDate.pi += 1;
+      }
+      if (!piType(docOf)) {
+        const finalDate = ledgerDate(docOf.finalDate);
+        if (finalDate) c.final_date = finalDate;
+        else if (given(docOf.finalDate)) badDate.final += 1;
+      }
+      const piNo = piNoOf(docOf);
+      if (piNo) c.pi_no = piNo;
+    }
+    if (quote) c.doc_vid = quote.vid;
+    // stock days and the band: contracted vehicles not shipped (a 견적 vehicle is stock, not a contract)
+    if (!shipped && !quote) {
       c.stock_days = stockDays(c, day);
       c.band = c.stock_days === null ? null : ageBand(c.stock_days, bands);
     }
@@ -642,19 +727,24 @@ export function parseErpLedger(input: string | Uint8Array, opts: { now?: Date } 
   if (!buyers.length) throw new ErpLedgerError(ERP_NO_BUYERS_TEXT);
 
   // counts only, most important first (joinWarnings keeps it to 300 characters)
+  const why = (k: { noId: number; noCode: number; dupVid: number }) =>
+    [k.noId ? `번호 없음 ${k.noId}` : "", k.noCode ? `바이어 코드 없음 ${k.noCode}` : "", k.dupVid ? `번호 중복 ${k.dupVid}` : ""].filter(Boolean).join(" · ");
   const skipped = n.noId + n.noCode + n.dupVid;
-  const skippedWhy = [n.noId ? `번호 없음 ${n.noId}` : "", n.noCode ? `바이어 코드 없음 ${n.noCode}` : "", n.dupVid ? `번호 중복 ${n.dupVid}` : ""].filter(Boolean).join(" · ");
-  const dates = badDate.out + badDate.in + badDate.paid + badDate.voucher + badDate.dereg;
+  const skippedQuotes = q.noId + q.noCode + q.dupVid;
+  const dates = badDate.out + badDate.in + badDate.paid + badDate.voucher + badDate.dereg + badDate.pi + badDate.final;
   const datesWhy = [
     badDate.out ? `출고일 ${badDate.out}` : "",
     badDate.in ? `입고일 ${badDate.in}` : "",
     badDate.paid ? `완납일 ${badDate.paid}` : "",
     badDate.voucher ? `입금일 ${badDate.voucher}` : "",
     badDate.dereg ? `말소일 ${badDate.dereg}` : "",
+    badDate.pi ? `P/I 발행일 ${badDate.pi}` : "",
+    badDate.final ? `정식 계약일 ${badDate.final}` : "",
   ].filter(Boolean).join(" · ");
   const warning = joinWarnings([
     version ? `원장 형식 버전 ${version} — 버전 ${ERP_LEDGER_VERSION} 로 읽었습니다` : null,
-    skipped ? `건너뛴 계약 ${skipped}건(${skippedWhy})` : null,
+    skipped ? `건너뛴 계약 ${skipped}건(${why(n)})` : null,
+    skippedQuotes ? `건너뛴 견적(P/I) ${skippedQuotes}건(${why(q)})` : null,
     n.noDate ? `날짜를 읽지 못한 계약 ${n.noDate}건 — 계약일 비움` : null,
     n.overPaid ? `전표 입금 합계가 받은 금액보다 큰 계약 ${n.overPaid}건 — ERP 의 받은 금액을 확인하세요` : null,
     n.byAlias ? `옛 코드(별칭)로 적힌 계약 ${n.byAlias}건 — 그 바이어에 넣음` : null,

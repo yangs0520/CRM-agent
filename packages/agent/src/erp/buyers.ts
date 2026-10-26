@@ -5,7 +5,9 @@
  *   crm_erp_imports    one row per import attempt: the file (Drive id, name, close date, md5, modified time), when, ok or
  *                      failed with a Korean error (never data), counts, the stock bands of the ledger
  *   crm_erp_buyers     the buyers of the last ok import (code, ISO, name, phone, messenger, e-mail, E.164 phones, aliases)
- *   crm_erp_contracts  its contracts (number, dates, model, year, VIN last 6, amounts, received, status, document)
+ *   crm_erp_contracts  its contracts (number, dates, model, year, VIN last 6, amounts, received, status, document) and,
+ *                      kit 0.12.9 (025_erp_pi_docs), the vehicles of its P/I-only documents (status 견적, no number) with
+ *                      each line's P/I 발행일 · 정식 계약일 · 견적번호 and a 견적 line's document vehicle (doc_vid)
  *
  *   crm_erp_seller     kit 0.12.0 (Q110): G9's own seller settings of that ledger (name, bank, account, beneficiary,
  *                      SWIFT) and the account's digits; when the digits differ from the previous import's, the time and
@@ -108,8 +110,9 @@ export interface ErpSellerStatus {
 }
 
 /**
- * What a contract still owes: amount − received for a contract in progress (never below 0); 완납 · 종결 owe nothing;
- * null for a contract in progress without a KRW amount (USD only: what it owes in won is not known).
+ * What a contract still owes: amount − received for a contract in progress (never below 0); 완납 · 종결 owe nothing, nor
+ * does a 견적 line (a P/I is no contract - kit 0.12.9); null for a contract in progress without a KRW amount (USD only:
+ * what it owes in won is not known).
  */
 export function contractUnpaid(c: { status: string; amount_krw: number | null; received_krw: number }): number | null {
   if (c.status !== "진행") return 0;
@@ -141,6 +144,12 @@ export interface ContractRow {
   currency: string | null;
   /** Kit 0.12.6: the ERP's 수출 말소일 (vehicle.deregDate); null before the import that brings it, or none. */
   dereg_date: string | null;
+  /** Kit 0.12.9 (025_erp_pi_docs): the document's P/I 발행일 · 정식 계약일 · 견적번호 (PI_YYMMDD-NN); null without one. */
+  pi_date: string | null;
+  final_date: string | null;
+  pi_no: string | null;
+  /** Kit 0.12.9: a 견적 line's document vehicle (the representative's erp_vid); null on a contract line. */
+  doc_vid: string | null;
 }
 
 /** The contract columns as the screen files read them (dates as YYYY-MM-DD, amounts as numbers). */
@@ -148,7 +157,8 @@ export const CONTRACT_COLUMNS = `erp_vid, buyer_code, contract_no, to_char(contr
   vin_tail, amount_krw::float8 AS amount_krw, amount_usd::float8 AS amount_usd, received_krw::float8 AS received_krw,
   to_char(last_paid_date, 'YYYY-MM-DD') AS last_paid_date, status, close_kind, to_char(paid_date, 'YYYY-MM-DD') AS paid_date,
   to_char(in_date, 'YYYY-MM-DD') AS in_date, to_char(out_date, 'YYYY-MM-DD') AS out_date, shipped, doc, currency,
-  to_char(dereg_date, 'YYYY-MM-DD') AS dereg_date`;
+  to_char(dereg_date, 'YYYY-MM-DD') AS dereg_date, to_char(pi_date, 'YYYY-MM-DD') AS pi_date, to_char(final_date, 'YYYY-MM-DD') AS final_date,
+  pi_no, doc_vid`;
 
 /** The digits of an account number ("000-000-000000" → "000000000000"), at most 64. */
 export const accountDigits = (account: string | null | undefined): string => (account ?? "").replace(/\D/gu, "").slice(0, 64);
@@ -261,14 +271,15 @@ SELECT r.code, r.iso, r.name, r.phone, r.messenger, r.email, coalesce(r.phones, 
 const CONTRACTS_SQL = `
 INSERT INTO crm_erp_contracts (erp_vid, buyer_code, contract_no, contract_date, model, year, vin_tail, amount_krw, amount_usd,
                                received_krw, last_paid_date, status, close_kind, paid_date, in_date, out_date, shipped, doc, currency,
-                               dereg_date, import_id)
+                               dereg_date, pi_date, final_date, pi_no, doc_vid, import_id)
 SELECT r.erp_vid, r.buyer_code, r.contract_no, r.contract_date, r.model, r.year, r.vin_tail, r.amount_krw, r.amount_usd,
        coalesce(r.received_krw, 0), r.last_paid_date, r.status, r.close_kind, r.paid_date, r.in_date, r.out_date,
-       coalesce(r.shipped, false), r.doc, r.currency, r.dereg_date, $2::bigint
+       coalesce(r.shipped, false), r.doc, r.currency, r.dereg_date, r.pi_date, r.final_date, r.pi_no, r.doc_vid, $2::bigint
   FROM jsonb_to_recordset($1::jsonb) AS r(erp_vid text, buyer_code text, contract_no text, contract_date date, model text,
                                           year smallint, vin_tail text, amount_krw numeric, amount_usd numeric, received_krw numeric,
                                           last_paid_date date, status text, close_kind text, paid_date date, in_date date,
-                                          out_date date, shipped boolean, doc text, currency text, dereg_date date)`;
+                                          out_date date, shipped boolean, doc text, currency text, dereg_date date, pi_date date,
+                                          final_date date, pi_no text, doc_vid text)`;
 
 export class ErpBuyerRepository {
   constructor(
@@ -285,7 +296,7 @@ export class ErpBuyerRepository {
   /**
    * Replace the mirror with `extract` in one transaction (`q` when the caller holds one, else a new one): the import
    * row, then buyers and contracts, then the onImported hook. Only the mirror's columns are written (migration 011, the
-   * currency of 014 and the 말소일 of 019) - the extract's stock days are not stored. A failure anywhere rolls all of it back. Refused (ErpImportError) without a
+   * currency of 014, the 말소일 of 019 and the P/I columns of 025) - the extract's stock days are not stored. A failure anywhere rolls all of it back. Refused (ErpImportError) without a
    * buyer, or with fewer than half the buyers of the last ok import when that had ERP_SHRINK_MIN_BUYERS or more (unless
    * `opts.force`).
    */
@@ -357,6 +368,10 @@ export class ErpBuyerRepository {
       doc: c.doc,
       currency: c.currency ?? null,
       dereg_date: c.dereg_date ?? null,
+      pi_date: c.pi_date ?? null,
+      final_date: c.final_date ?? null,
+      pi_no: c.pi_no ?? null,
+      doc_vid: c.doc_vid ?? null,
     }));
     for (let i = 0; i < buyers.length; i += CHUNK) await q.query(BUYERS_SQL, [JSON.stringify(buyers.slice(i, i + CHUNK)), importId]);
     for (let i = 0; i < contracts.length; i += CHUNK) await q.query(CONTRACTS_SQL, [JSON.stringify(contracts.slice(i, i + CHUNK)), importId]);

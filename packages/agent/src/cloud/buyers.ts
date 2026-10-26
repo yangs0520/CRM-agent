@@ -27,12 +27,19 @@
  * database over all of its contracts, whatever the guard leaves out of its lines. Contracts of one day sort by their
  * number as a number (…-10 before …-9).
  *
+ * Kit 0.12.9 (owner 2026-10-26 ① "고객별 ERP 거래 단계 CRM 연동", Q171): the lines of the buyer's P/I-only documents too
+ * (status 견적: no number, no contract date - sorted by their P/I 발행일 among the contracts; never in the contract counts,
+ * the amounts, the stock days or a template's rows - messages/templates.ts checkContractRows refuses them), each line with
+ * its document's 견적번호 and P/I 발행일 when the ERP has them and the ERP stage of its document (erp/docs.ts docStage:
+ * the highest fact, 물류 only once paid in full) with the stage's name; the totals count the 견적 lines (quotes).
+ *
  * The company Telegram account's line: what the tg-user service last wrote (crm_tg_account_status) while it is fresh;
  * a status older than the service's own staleness limit (telegram/user/status.ts TG_STATUS_STALE_MS) means the service
  * stopped - connected null and an error that says so.
  */
 import { contractUnpaid, CONTRACT_COLUMNS, type ContractRow } from "../erp/buyers.js";
-import { ageBand, DEFAULT_AGE_BANDS, kstDay, stockDays, type AgeBands, type ErpAgeBand } from "../erp/ledger.js";
+import { erpStageName, groupDocs, type ErpStage } from "../erp/docs.js";
+import { ageBand, DEFAULT_AGE_BANDS, kstDay, stockDays, type AgeBands, type ErpAgeBand, type ErpContractStatus } from "../erp/ledger.js";
 import { phoneHint } from "../buyers/link.js";
 import { firstContacts } from "../messages/gates.js";
 import type { Db } from "../storage/db.js";
@@ -44,7 +51,8 @@ export const MAX_CONTRACTS = 20_000;
 /** Name candidates listed for review (best score first). */
 export const MAX_CANDIDATES = 500;
 
-export type ContractStatus = "진행" | "완납" | "종결";
+/** 견적 (kit 0.12.9): a vehicle of a P/I-only document - quoted, not contracted. */
+export type ContractStatus = ErpContractStatus;
 export type StockBand = ErpAgeBand;
 
 export interface CloudBuyerContract {
@@ -78,14 +86,23 @@ export interface CloudBuyerContract {
    * is stated in it (messages/templates.ts erpValues); absent otherwise.
    */
   currency?: string;
+  /** Kit 0.12.9: the document's 견적번호 (PI_YYMMDD-NN, ERP v133) and P/I 발행일 when the ERP has them; absent otherwise. */
+  pi_no?: string;
+  pi_date?: string;
+  /** Kit 0.12.9: the ERP stage of the line's document (erp/docs.ts docStage) and its name; null without one. */
+  stage: ErpStage | null;
+  stage_name: string | null;
 }
 
 /** Over all of the buyer's contracts (also those the size guard leaves out of `contracts`). */
 export interface CloudBuyerTotals {
+  /** Contract lines (not the 견적 ones). */
   contracts: number;
   open: number;
   paid: number;
   closed: number;
+  /** Kit 0.12.9: the lines of P/I-only documents (견적). */
+  quotes: number;
   /** Over the contracts not terminated (파기); an unknown unpaid amount (null) counts as nothing. */
   billed_krw: number;
   received_krw: number;
@@ -225,17 +242,22 @@ export function ageBands(v: unknown): AgeBands {
 export { contractUnpaid, CONTRACT_COLUMNS, type ContractRow };
 
 /**
- * Contract lines newest first: by date, then - one day's numbers "G9_20261001-9", "G9_20261001-10" - the longer number
- * first, so the serial sorts as a number; lines without a number after those with one.
+ * Contract lines newest first: by date (a 견적 line by its P/I 발행일 - kit 0.12.9), then - one day's numbers
+ * "G9_20261001-9", "G9_20261001-10" - the longer number first, so the serial sorts as a number; lines without a number
+ * after those with one.
  */
-export const NEWEST_CONTRACTS_FIRST = "contract_date DESC NULLS LAST, length(contract_no) DESC NULLS LAST, contract_no DESC NULLS LAST, erp_vid DESC";
+export const NEWEST_CONTRACTS_FIRST = "coalesce(contract_date, pi_date) DESC NULLS LAST, length(contract_no) DESC NULLS LAST, contract_no DESC NULLS LAST, erp_vid DESC";
 
-/** One contract line of buyers.json; `importDay` (KST) ends the stock days of a vehicle not shipped. */
-export function cloudContract(r: ContractRow, importDay: string, bands: AgeBands): CloudBuyerContract {
+/**
+ * One contract line of buyers.json; `importDay` (KST) ends the stock days of a vehicle not shipped; `stage` is the ERP
+ * stage of its document (kit 0.12.9; null without one).
+ */
+export function cloudContract(r: ContractRow, importDay: string, bands: AgeBands, stage: ErpStage | null = null): CloudBuyerContract {
   const amount_krw = num(r.amount_krw);
   const received_krw = num(r.received_krw) ?? 0;
-  // stock age (the import's own count): a contracted vehicle not shipped yet - a closed (종결) contract has none
-  const stock_days = !r.shipped && r.status !== "종결" ? stockDays({ in_date: r.in_date, out_date: r.out_date, shipped: false }, importDay) : null;
+  // stock age (the import's own count): a contracted vehicle not shipped yet - a closed (종결) contract has none, nor
+  // has a 견적 vehicle (stock, not a contract)
+  const stock_days = !r.shipped && r.status !== "종결" && r.status !== "견적" ? stockDays({ in_date: r.in_date, out_date: r.out_date, shipped: false }, importDay) : null;
   return {
     vid: r.erp_vid,
     no: r.contract_no,
@@ -258,6 +280,10 @@ export function cloudContract(r: ContractRow, importDay: string, bands: AgeBands
     band: stock_days === null ? null : ageBand(stock_days, bands),
     doc: r.doc,
     ...(r.currency ? { currency: r.currency } : {}),
+    ...(r.pi_no ? { pi_no: r.pi_no } : {}),
+    ...(r.pi_date ? { pi_date: r.pi_date } : {}),
+    stage,
+    stage_name: erpStageName(stage),
   };
 }
 
@@ -266,19 +292,21 @@ export function cloudContract(r: ContractRow, importDay: string, bands: AgeBands
  * stock days), by the rules of cloudContract: amounts over the lines not terminated (파기), unpaid over the lines in
  * progress with a KRW amount (null ones count as nothing), stock days over the contracted vehicles not shipped and not
  * closed (종결) - the worst band is the band of the most days (ageBand only grows with the days). Columns t_*, plus
- * last_date (the newest contract date) for the size guard's order.
+ * last_date (the newest contract date, kit 0.12.9: or P/I 발행일) for the size guard's order. Kit 0.12.9: the 견적 lines
+ * (P/I-only documents) are counted apart (t_quotes) and stay out of everything else.
  */
-const BUYER_TOTALS = `SELECT buyer_code, max(contract_date) AS last_date,
-    count(*)::int AS t_contracts,
+const BUYER_TOTALS = `SELECT buyer_code, max(coalesce(contract_date, pi_date)) AS last_date,
+    count(*) FILTER (WHERE status <> '견적')::int AS t_contracts,
     count(*) FILTER (WHERE status = '진행')::int AS t_open,
     count(*) FILTER (WHERE status = '완납')::int AS t_paid,
     count(*) FILTER (WHERE status = '종결')::int AS t_closed,
-    coalesce(sum(amount_krw) FILTER (WHERE close_kind IS DISTINCT FROM 'terminated'), 0)::float8 AS t_billed,
-    coalesce(sum(received_krw) FILTER (WHERE close_kind IS DISTINCT FROM 'terminated'), 0)::float8 AS t_received,
+    count(*) FILTER (WHERE status = '견적')::int AS t_quotes,
+    coalesce(sum(amount_krw) FILTER (WHERE close_kind IS DISTINCT FROM 'terminated' AND status <> '견적'), 0)::float8 AS t_billed,
+    coalesce(sum(received_krw) FILTER (WHERE close_kind IS DISTINCT FROM 'terminated' AND status <> '견적'), 0)::float8 AS t_received,
     coalesce(sum(greatest(amount_krw - received_krw, 0)) FILTER (WHERE status = '진행' AND amount_krw IS NOT NULL AND close_kind IS DISTINCT FROM 'terminated'), 0)::float8 AS t_unpaid,
     to_char(max(contract_date), 'YYYY-MM-DD') AS t_last_contract,
     to_char(max(greatest(last_paid_date, paid_date)), 'YYYY-MM-DD') AS t_last_paid,
-    max($1::date - in_date) FILTER (WHERE NOT shipped AND status <> '종결' AND in_date <= $1::date)::int AS t_max_stock
+    max($1::date - in_date) FILTER (WHERE NOT shipped AND status NOT IN ('종결', '견적') AND in_date <= $1::date)::int AS t_max_stock
   FROM crm_erp_contracts GROUP BY buyer_code`;
 
 interface BuyerTotalsRow {
@@ -286,6 +314,7 @@ interface BuyerTotalsRow {
   t_open: number | null;
   t_paid: number | null;
   t_closed: number | null;
+  t_quotes: number | null;
   t_billed: number | null;
   t_received: number | null;
   t_unpaid: number | null;
@@ -302,6 +331,7 @@ function buyerTotals(r: BuyerTotalsRow, bands: AgeBands): CloudBuyerTotals {
     open: num(r.t_open) ?? 0,
     paid: num(r.t_paid) ?? 0,
     closed: num(r.t_closed) ?? 0,
+    quotes: num(r.t_quotes) ?? 0,
     billed_krw: num(r.t_billed) ?? 0,
     received_krw: num(r.t_received) ?? 0,
     unpaid_krw: num(r.t_unpaid) ?? 0,
@@ -349,7 +379,7 @@ export async function buildBuyers(db: Db, now: Date, opts: BuildBuyersOptions = 
   >(
     `WITH k AS (${BUYER_TOTALS})
      SELECT b.code, b.iso, b.name, b.phone, b.messenger, b.email, b.phones, b.aliases, b.legacy,
-            k.t_contracts, k.t_open, k.t_paid, k.t_closed, k.t_billed, k.t_received, k.t_unpaid, k.t_last_contract, k.t_last_paid, k.t_max_stock
+            k.t_contracts, k.t_open, k.t_paid, k.t_closed, k.t_quotes, k.t_billed, k.t_received, k.t_unpaid, k.t_last_contract, k.t_last_paid, k.t_max_stock
        FROM crm_erp_buyers b LEFT JOIN k ON k.buyer_code = b.code
       ORDER BY EXISTS (SELECT 1 FROM crm_buyer_links l WHERE l.buyer_code = b.code) DESC, k.last_date DESC NULLS LAST, b.code LIMIT $2`,
     [importDay, maxBuyers],
@@ -361,10 +391,13 @@ export async function buildBuyers(db: Db, now: Date, opts: BuildBuyersOptions = 
         maxContracts,
       ])
     : { rows: [] as ContractRow[] };
+  // kit 0.12.9: each line with the ERP stage of its document (erp/docs.ts - grouped over the lines sent)
+  const stageOf = new Map<string, ErpStage | null>();
+  for (const d of groupDocs(contractRows)) for (const l of d.lines) stageOf.set(l.erp_vid, d.stage);
   const contractsOf = new Map<string, CloudBuyerContract[]>();
   for (const r of contractRows) {
     const list = contractsOf.get(r.buyer_code) ?? [];
-    list.push(cloudContract(r, importDay, bands));
+    list.push(cloudContract(r, importDay, bands, stageOf.get(r.erp_vid) ?? null));
     contractsOf.set(r.buyer_code, list);
   }
   const left: string[] = [];

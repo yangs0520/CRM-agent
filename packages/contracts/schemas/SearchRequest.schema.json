@@ -894,9 +894,16 @@
                 },
                 "horizon_days": {
                   "default": 7,
-                  "type": "integer",
-                  "minimum": 0,
-                  "maximum": 30
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 30
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 },
                 "passed_until": {
                   "default": "round_close",

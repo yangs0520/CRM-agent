@@ -180,8 +180,14 @@ const BLANK_G = new RegExp(`[\\s\\p{M}${BLANK_CHARS}]`, "gu");
  * with spaces list numbers instead).
  */
 const GLUE_G = /\/|(?<=\d)[_·・,'’](?=\d)/gu;
-/** G9's contract numbers (ERP R-13.5): G9_ + yymmdd or yyyymmdd + "-" + the number of the day. */
-const CONTRACT_NO_G = /(?<![\p{L}\p{N}_])G9_(\d{6}|\d{8})-\d{1,3}(?!\d)/giu;
+/**
+ * G9's document numbers, each a day and the number of the day: the ERP's contract numbers G9_ (ERP R-13.5) and quotation
+ * numbers PI_ (견적번호, kit 0.12.9) + yymmdd or yyyymmdd + "-" + 1-3 digits, and the CRM's 탐색번호 INQ_ + yymmdd or
+ * yyyymmdd + "-" + 3-6 digits (storage/repository.ts INQUIRY_NO_RE - migration 024). The number's length is checked
+ * after the match (DOC_NO_DIGITS).
+ */
+const DOC_NO_G = /(?<![\p{L}\p{N}_])(G9|PI|INQ)_(\d{6}|\d{8})-(\d+)/giu;
+const DOC_NO_DIGITS: Readonly<Record<string, readonly [number, number]>> = { G9: [1, 3], PI: [1, 3], INQ: [3, 6] };
 /** An amount in thousands groups, with cents perhaps ("30 000 000", "30.000.000", "30,000,000.50"), as written. */
 const AMOUNT_RE = /^\d{1,3}(?:[ ,.'’  ]\d{3})+(?:[.,]\d{1,2})?$/u;
 /** A currency right after an amount, and before one. */
@@ -282,9 +288,12 @@ export function scanAccounts(text: string, sellerDigits: string | null, allowed:
   // across its edges (a bare number is compared by its digits instead)
   const literals = [...allowed.literals].map((l) => scanText(l).trim()).filter((l) => l.length >= 5 && /\p{L}/u.test(l));
   for (const lit of literals.sort((a, b) => b.length - a.length)) for (const i of wholeAt(t, glued(t), lit)) blankAt(i, lit.length);
-  // G9's contract numbers, in the mirror yet or not (a contract made today is in tomorrow's ledger)
-  for (const m of t.matchAll(CONTRACT_NO_G)) {
-    const d = m[1]!.length === 6 ? `20${m[1]}` : m[1]!;
+  // G9's contract and quotation numbers, in the mirror yet or not (a contract made today is in tomorrow's ledger), and
+  // the 탐색번호 of an inquiry (kit 0.12.9) - on a day that exists, with the number of the day's length
+  for (const m of t.matchAll(DOC_NO_G)) {
+    const [min, max] = DOC_NO_DIGITS[m[1]!.toUpperCase()]!;
+    if (m[3]!.length < min || m[3]!.length > max) continue;
+    const d = m[2]!.length === 6 ? `20${m[2]}` : m[2]!;
     if (isDay(+d.slice(0, 4), +d.slice(4, 6), +d.slice(6))) t = t.slice(0, m.index) + blank(m[0]) + t.slice(m.index! + m[0].length);
   }
   const scan: AccountScan = { included: false, foreign: 0, account: 0 };
@@ -352,13 +361,15 @@ export function scanAccounts(text: string, sellerDigits: string | null, allowed:
 }
 
 /**
- * What a draft for this customer may carry besides G9's account: the ERP mirror's contract numbers, the customer's
- * phone identities and its linked buyer's phones, the amounts and texts of the ERP rows it uses (rendered as the
- * templates do), the recipient's name as buyer_name reads it, its typed B/L number, and G9's account as the ERP
- * writes it.
+ * What a draft for this customer may carry besides G9's account: the ERP mirror's contract numbers (kit 0.12.9: and its
+ * 견적번호 PI_YYMMDD-NN), the customer's phone identities and its linked buyer's phones, the amounts and texts of the ERP
+ * rows it uses (rendered as the templates do), the recipient's name as buyer_name reads it, its typed B/L number, and
+ * G9's account as the ERP writes it.
  */
 export async function allowedValues(q: Queryable, p: { customerId: string; buyerCode?: string | null; erpVids?: readonly string[]; manual?: { bl_no?: string } | null }): Promise<AllowedValues> {
-  const { rows: nos } = await q.query<{ no: string }>("SELECT DISTINCT contract_no AS no FROM crm_erp_contracts WHERE contract_no IS NOT NULL");
+  const { rows: nos } = await q.query<{ no: string }>(
+    "SELECT contract_no AS no FROM crm_erp_contracts WHERE contract_no IS NOT NULL UNION SELECT pi_no FROM crm_erp_contracts WHERE pi_no IS NOT NULL",
+  );
   const { rows: phones } = await q.query<{ v: string }>(
     `SELECT value AS v FROM crm_customer_identities WHERE customer_id = $1 AND kind IN ('phone_e164', 'wa_id')
      UNION SELECT unnest(b.phones) FROM crm_erp_buyers b WHERE b.code IN (SELECT buyer_code FROM crm_buyer_links WHERE customer_id = $1 AND buyer_code IS NOT NULL UNION SELECT $2::text)`,

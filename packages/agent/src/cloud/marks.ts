@@ -67,7 +67,7 @@ export interface CloudMarkRequest {
 
 export interface CloudMarkInquiry {
   inquiry_id: string;
-  /** Kit 0.12.8: the inquiry's 탐색번호 (INQ-YYMMDD-NNN) - the customer card names an inquiry older than inquiries.json by it; null when the CRM has no such inquiry. */
+  /** Kit 0.12.8: the inquiry's 탐색번호 (INQ_YYMMDD-NNN since kit 0.12.9) - the customer card names an inquiry older than inquiries.json by it; null when the CRM has no such inquiry. */
   inquiry_no: string | null;
   customer_id: string;
   /** Cars active now. */

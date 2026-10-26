@@ -2,9 +2,13 @@
  * Deals and customer notes (PRD §3 D22). A deal is one sale to one customer, followed through 13 stages in three groups
  * (kit 0.12.6, owner 2026-10-25 - 인쿼리 · 계약 · 물류; the 14-stage table before it is renumbered by migration
  * 019_stages13); staff move it on the Apps Script screen (cloud/bridge.ts), message labels, the message stages and the
- * ERP's facts only suggest the next stage. Every change is an event with its actor, time and evidence message. A
- * change carrying a screen request id is applied once: a retried request finds its event (or deal, or note) and changes
- * nothing. Amounts are internal values and never reach a customer.
+ * ERP's facts only suggest the next stage - for a deal in progress only: one on hold (보류) or cancelled (취소) moves by
+ * hand alone (kit 0.12.9, Q173). Kit 0.12.9 (owner 2026-10-26): a new deal starts from a customer inquiry (the screen's
+ * DEAL_CREATE carries it); deal_id (D-0001) stays the key of the records and requests and is never shown - the screen
+ * names a deal by its chain number, 탐색번호 INQ_… → the ERP's 견적번호 PI_… → 계약번호 G9_…, else its title; the 견적
+ * (PI number and amount) and the contract come from the ERP. Every change is an event with its actor, time and evidence
+ * message. A change carrying a screen request id is applied once: a retried request finds its event (or deal, or note)
+ * and changes nothing. Amounts are internal values and never reach a customer.
  */
 import type { Db, Queryable } from "./db.js";
 
@@ -64,6 +68,11 @@ export const MAX_CUSTOMER_NOTE = 200;
 export const MAX_AMOUNT = 999_999_999_999;
 /** Actor of the automatic stage moves. */
 export const AUTO_ACTOR = "crm:auto";
+/**
+ * Actor of what the ERP's documents do to deals by themselves (kit 0.12.9, erp/deal-stages.ts): an open deal linked to its
+ * document, its 견적번호 key replaced by the 계약번호, its stage moved forward to the document's.
+ */
+export const ERP_ACTOR = "crm:erp";
 
 /** A change the domain refuses (the message is shown to staff). */
 export class DealError extends Error {
@@ -91,8 +100,9 @@ export interface Deal {
   updated_at: string;
   stage_at: string;
   /**
-   * Kit 0.12.8: the inquiry the deal started from (the 새 거래 dialog's 문의 (탐색번호)), its 탐색번호 INQ-YYMMDD-NNN and the
-   * 탐색 대상 label as it read then ("차종·세대 | 하위군", v6/inquiry-target.ts); null for a deal made without one.
+   * Kit 0.12.8: the inquiry the deal started from (the 새 거래 dialog's 문의 (탐색번호)), its 탐색번호 INQ_YYMMDD-NNN (kit
+   * 0.12.9's form) and the 탐색 대상 label as it read then ("차종·세대 | 하위군", v6/inquiry-target.ts); null for a deal made
+   * without one (before kit 0.12.9 - since then the screen makes deals from an inquiry only).
    */
   inquiry_id: string | null;
   inquiry_no: string | null;
@@ -123,7 +133,11 @@ export interface CustomerNote {
   text: string;
 }
 
-/** Fields DEAL_EDIT may change (null clears an optional one). */
+/**
+ * Fields `edit` may change (null clears an optional one). pi_no · pi_amount: no screen request sets them since kit 0.12.9
+ * (the 견적 comes from the ERP - DEAL_EDIT refuses them, PI_FROM_ERP); the stored columns and the ERP feed's snapshot keep
+ * them as they are.
+ */
 export interface DealChanges {
   title?: string;
   status?: DealStatus;
@@ -134,7 +148,13 @@ export interface DealChanges {
   terms?: string | null;
   next_action?: string | null;
 }
-export const DEAL_EDIT_FIELDS = ["title", "status", "currency", "offer_amount", "pi_no", "pi_amount", "terms", "next_action"] as const satisfies ReadonlyArray<keyof DealChanges>;
+/** The fields a DEAL_EDIT request may carry (kit 0.12.9: no pi_no · pi_amount - PI_FROM_ERP). */
+export const DEAL_EDIT_FIELDS = ["title", "status", "currency", "offer_amount", "terms", "next_action"] as const satisfies ReadonlyArray<keyof DealChanges>;
+/** DEAL_EDIT naming pi_no or pi_amount (kit 0.12.9, owner 2026-10-26): the 견적 (PI) comes from the ERP integration. */
+export const PI_FIELDS: readonly string[] = ["pi_no", "pi_amount"];
+export const PI_FROM_ERP = "견적 번호 · 금액은 ERP 에서 옵니다";
+/** DEAL_CREATE without inquiry_id (kit 0.12.9, owner 2026-10-26 "새 거래는 문의에서만"). */
+export const DEAL_NEEDS_INQUIRY = "문의(탐색번호)를 골라야 거래를 만들 수 있습니다";
 
 interface Who {
   by: string;
@@ -205,7 +225,8 @@ export class DealRepository {
   /**
    * A new deal of a customer (stage 1 unless given). Kit 0.12.8: with the inquiry it starts from (the customer's own) and
    * its 탐색 대상 label - kept on the deal, and with the inquiry's number on the create event, so the timeline reads
-   * "INQ-261025-001 새 거래 — 1 인쿼리 '…'" after the inquiry has left inquiries.json.
+   * "INQ_261025-001 새 거래 — 1 인쿼리 '…'" after the inquiry has left inquiries.json. The inquiry stays optional here
+   * (deals made before kit 0.12.9, the tests); the screen's DEAL_CREATE must name one (cloud/bridge.ts DEAL_NEEDS_INQUIRY).
    */
   async create(input: { customer_id: string; title: string; stage?: number; currency?: string | null; offer_amount?: number | null; message_id?: string | null; note?: string | null; inquiry_id?: string | null; target?: string | null } & Who): Promise<Deal> {
     const by = actor(input.by);
@@ -253,7 +274,8 @@ export class DealRepository {
   /**
    * Move a deal to a stage (forward, or back to correct a mistake - with the reason as its note, PRD Q76). At 7 and 9 a
    * confirmed payment (amount, day) is added to the received amount; at 3 the proposal kinds (stock / price) and at 13 a
-   * document step are recorded, also when the deal is already at that stage. A finished or cancelled deal is not moved.
+   * document step are recorded, also when the deal is already at that stage. A finished deal (완료) is not moved. A deal
+   * on hold (보류) or cancelled (취소) moves by hand only (kit 0.12.9, Q173): staff may move it, its status stays.
    * `onlyForward` (the automatic moves): nothing happens unless the deal is open and below `stage`.
    */
   async moveStage(input: {
@@ -287,8 +309,9 @@ export class DealRepository {
       const { rows } = await tx.query<DealRow>(`SELECT ${DEAL_COLUMNS} FROM crm_deals WHERE deal_id = $1 FOR UPDATE`, [input.deal_id]);
       if (!rows[0]) throw new DealError("거래가 없습니다");
       const d = toDeal(rows[0]);
+      // the automatic moves: a deal in progress only - one on hold or cancelled moves by hand alone (Q173)
       if (input.onlyForward && (d.status !== "open" || d.stage >= stage)) return { deal: d, applied: false };
-      if (d.status === "done" || d.status === "cancelled") throw new DealError(`${DEAL_STATUS_NAMES[d.status]}된 거래입니다 — 상태를 진행으로 바꾼 뒤 옮기세요`);
+      if (d.status === "done") throw new DealError(`${DEAL_STATUS_NAMES[d.status]}된 거래입니다 — 상태를 진행으로 바꾼 뒤 옮기세요`);
       if (stage === d.stage && paid === null && !proposals.length && !input.doc) throw new DealError(`이미 ${stage}단계(${stageName(stage)})입니다`);
       if (stage < d.stage && !note) throw new DealError(`${d.stage}단계(${stageName(d.stage)})에서 ${stage}단계로 되돌리는 이유를 메모에 적으세요`);
       const proposal = { ...d.proposal };

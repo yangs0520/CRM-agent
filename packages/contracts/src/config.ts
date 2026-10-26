@@ -97,13 +97,11 @@ export const AgentConfig = z.object({
   mileage_tolerance: z.number().default(0.15),
   top_vehicles: z.number().int().default(10),
   dispatch_relaxed: z.boolean().default(false),
-  /**
-   * 출품 창 (PRD §3 D19 — Q67 · Q68): a lot is offered as 경매 전 only before its round opens and at most this many days
-   * ahead; once the round opens only its passed lots come back (희망가) until 경매 종료. Kit 0.12.8 (owner ① "AAA 날짜
-   * 미입력시 > 경매 진행 중 또는 경매 진행 예정(출품 확정 분) 전체"): the contract maximum, 30 - every confirmed listing
-   * (AUTO AUCTION ANALYSIS keeps the lists up to today + 7 now).
-   */
-  listing_horizon_days: z.number().int().min(0).max(30).default(30),
+  // 출품 창 (PRD §3 D19): kit 0.12.9 (owner 2026-10-26, Q169) has no day limit - a search without a date covers every lot
+  // known at request time whose auction is upcoming or in progress, and the passed ones until their round closes (the X2
+  // sends horizon_days null, v6/targeting.ts listingFilter). The setting `listing_horizon_days` (0.6.0 ~ 0.12.8: 7, then
+  // 30 - migration 023_listing_horizon) is gone: a value stored with the config is dropped when it is read (this object
+  // strips unknown keys) and when the settings are written again.
   /** 경매 종료 when nothing announces it: this KST time of the auction day (Q68 "통상 ~18:00 이전"). */
   auction_close_fallback_kst: z
     .string()

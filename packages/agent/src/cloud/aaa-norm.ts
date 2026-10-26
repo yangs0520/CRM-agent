@@ -17,9 +17,10 @@
  * VINs) never are. The world is cached by date and object generations and rebuilt when AAA uploads new files.
  *
  * Kit 0.12.8 (owner ① "AAA 날짜 미입력시 > 경매 진행 중 또는 경매 진행 예정(출품 확정 분) 전체"): a search without a date
- * (openLive) reads every dashboard day from today (KST) to today + the 출품 창 horizon - not only the newest day, which
- * missed today's and tomorrow's rounds (LIVE_LISTINGS_REVIEW C6) - merged into one world (trial/aaa-parse.ts
- * mergeAaaDays) that is judged at now; past days are not read. A chosen day stays that day as it was (open).
+ * (openLive) reads every dashboard day from today (KST) on - not only the newest day, which missed today's and
+ * tomorrow's rounds (LIVE_LISTINGS_REVIEW C6) - merged into one world (trial/aaa-parse.ts mergeAaaDays) that is judged at
+ * now; past days are not read. Kit 0.12.9 (owner 2026-10-26, Q169): no day limit any more - 0.12.8 stopped at today + the
+ * setting listing_horizon_days (30). A chosen day stays that day as it was (open).
  */
 import { gunzipSync } from "node:zlib";
 import type { AgentConfig, Customer, Inquiry, ProcessTrace, SearchResponse } from "@crm/contracts";
@@ -37,7 +38,11 @@ export const AAA_MAX_OBJECT_BYTES = 128 * 1024 * 1024;
 const MAX_GUNZIP_BYTES = 1024 * 1024 * 1024;
 /** Worlds kept in memory (the live scope, and the newest day or other dates a test asked for). */
 const KEEP_WORLDS = 3;
-/** Parsed days kept for the live scope's merge (today + 30 days at most, and a chosen one). */
+/**
+ * Parsed days kept for the live scope's merge and the chosen days: every dashboard day from today on (AAA lists about a
+ * week ahead - kit 0.12.9 reads them all, Q169) and a few chosen ones. More days than this still merge (each is parsed
+ * again on the next build instead of being kept).
+ */
 const KEEP_DAYS = 40;
 
 /** A problem with the AAA data the screen shows as it is (Korean, no object contents). */
@@ -176,18 +181,18 @@ export class AaaNormBackend {
   }
 
   /**
-   * The live scope (kit 0.12.8 - owner ①): every dashboard day from today (KST, of `now`) to today + `horizonDays`, merged
-   * into one world - the lots in auction today and every confirmed listing to come; days before today are not read. Built
-   * once per set of days and object generations, and per today (which copy of a lot is kept depends on it).
+   * The live scope (kit 0.12.8 - owner ①; kit 0.12.9 - Q169, no day limit): every dashboard day from today (KST, of
+   * `now`) on, merged into one world - the lots in auction today, their 유찰 until the round closes and every listing to
+   * come that AAA has a day file for; days before today are not read. Built once per set of days and object generations,
+   * and per today (which copy of a lot is kept depends on it).
    */
-  async openLive(now: Date, horizonDays: number, opts: { fresh?: boolean } = {}): Promise<AaaWorld> {
+  async openLive(now: Date, opts: { fresh?: boolean } = {}): Promise<AaaWorld> {
     const force = !!opts.fresh;
     const days = await this.dashboards(force);
     const dates = [...days.keys()].sort();
     if (!dates.length) throw new AaaDataError(`AAA 버킷 gs://${this.bucket}/norm/ 에 dashboard_<날짜>.json 이 없습니다`);
     const today = kstDate(now.getTime());
-    const last = kstDate(Date.parse(`${today}T00:00:00+09:00`) + Math.max(0, horizonDays) * 86_400_000);
-    const pick = dates.filter((d) => d >= today && d <= last);
+    const pick = dates.filter((d) => d >= today);
     if (!pick.length) throw new AaaDataError(`AAA norm/ 에 오늘(${today}) 이후 날짜가 없습니다 — 경매 진행 중 · 예정 출품을 찾지 못함 · 있는 날짜: ${dates.slice(-7).join(", ")} (날짜를 고르면 그날 그대로 검색)`);
     const parts: Array<{ date: string; key: string; files: DayObjects }> = [];
     for (const d of pick) {

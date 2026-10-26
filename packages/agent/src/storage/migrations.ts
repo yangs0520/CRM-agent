@@ -1198,6 +1198,8 @@ ALTER TABLE crm_deals ADD COLUMN target text CHECK (char_length(target) <= 160);
 CREATE INDEX crm_deals_inquiry ON crm_deals (inquiry_id) WHERE inquiry_id IS NOT NULL;
 `,
   },
+  // kit 0.12.9 (owner 2026-10-26, Q169): the setting is gone (no day limit - contracts/src/config.ts), so the value this
+  // writes is inert: AgentConfig drops it when it reads the row and the next settings write leaves it out. Kept as applied.
   {
     version: "023_listing_horizon",
     sql: `
@@ -1208,6 +1210,64 @@ CREATE INDEX crm_deals_inquiry ON crm_deals (inquiry_id) WHERE inquiry_id IS NOT
 -- keep 7. No screen or command ever set this key: a stored 7 is the old default and becomes 30; any other value stays.
 UPDATE crm_settings SET value = jsonb_set(value, '{listing_horizon_days}', '30'::jsonb), updated_at = now()
  WHERE key = 'agent_config' AND value->>'listing_horizon_days' = '7';
+`,
+  },
+  {
+    version: "024_inquiry_no_underscore",
+    sql: `
+-- 탐색번호 INQ_YYMMDD-NNN (kit 0.12.9, owner 2026-10-26 - the shape of the ERP's numbers: 견적번호 PI_YYMMDD-NN, 계약번호
+-- G9_YYMMDD-NN; a deal reads by the chain 탐색번호 INQ_… → 견적번호 PI_… → 계약번호 G9_…): 022's INQ-YYMMDD-NNN takes an
+-- underscore after INQ. The stored numbers are renamed in place (the day and the number of the day stay, so nothing
+-- collides: every stored number had the old shape), then the shape CHECK and the insert trigger's prefix follow, and the
+-- copies the deals' create events keep (data.inquiry_no - the timeline reads by it after the inquiry has left
+-- inquiries.json). An UPDATE of crm_deal_events records nothing in the ERP feed: its capture trigger is AFTER INSERT (009),
+-- and the feed's snapshot never carries the inquiry. "_" is a LIKE wildcard: the trigger finds the day's numbers by
+-- left(inquiry_no, 11).
+ALTER TABLE crm_inquiries DROP CONSTRAINT crm_inquiries_inquiry_no_check;
+UPDATE crm_inquiries SET inquiry_no = 'INQ_' || substring(inquiry_no FROM 5) WHERE inquiry_no LIKE 'INQ-%';
+ALTER TABLE crm_inquiries ADD CONSTRAINT crm_inquiries_inquiry_no_check CHECK (inquiry_no ~ '^INQ_[0-9]{6}-[0-9]{3,}$');
+
+CREATE OR REPLACE FUNCTION crm_inquiry_no() RETURNS trigger LANGUAGE plpgsql AS $fn$
+DECLARE
+  day text := to_char((NEW.created_at AT TIME ZONE 'UTC') + interval '9 hours', 'YYMMDD');
+  n bigint;
+BEGIN
+  IF NEW.inquiry_no IS NOT NULL THEN
+    RETURN NEW;
+  END IF;
+  -- held to the end of the transaction: a second insert of the same day waits, then reads this one's number
+  PERFORM pg_advisory_xact_lock(hashtext('crm_inquiry_no:' || day));
+  SELECT coalesce(max(substring(inquiry_no FROM 12)::bigint), 0) + 1 INTO n FROM crm_inquiries WHERE left(inquiry_no, 11) = 'INQ_' || day || '-';
+  NEW.inquiry_no := 'INQ_' || day || '-' || lpad(n::text, greatest(3, length(n::text)), '0');
+  RETURN NEW;
+END
+$fn$;
+
+UPDATE crm_deal_events SET data = jsonb_set(data, '{inquiry_no}', to_jsonb('INQ_' || substring(data->>'inquiry_no' FROM 5)))
+ WHERE kind = 'create' AND data->>'inquiry_no' LIKE 'INQ-%';
+`,
+  },
+  {
+    version: "025_erp_pi_docs",
+    sql: `
+-- ERP 거래 단계 (kit 0.12.9, owner 2026-10-26 ① "고객별 ERP 거래 단계 CRM 연동", Q171; erp/ledger.ts · erp/docs.ts): the mirror
+-- also holds the ERP's P/I-only documents - each vehicle of one (a 미판매 vehicle under an issued P/I, its own or that of
+-- the vehicle it is under: ERP R-13.10 piIssued) is a line with status 견적, without a contract number or date, and with
+-- doc_vid: the vehicle that holds its P/I (the representative's own id for itself) - the key of a P/I document the ERP
+-- gave no number. Every line gets the document's P/I 발행일 (ctDoc.piDate), 정식 계약일 (ctDoc.finalDate, formal
+-- documents) and 견적번호 (ctDoc.piNo, PI_YYMMDD-NN / PI_YYYYMMDD-NN - ERP v133 numbers its P/Is; null before). Read-only
+-- like the rest of the mirror (Q89); empty until the next import. crm_deals.erp_ref takes a 견적번호 as it takes a
+-- 계약번호 (its CHECK allows both).
+ALTER TABLE crm_erp_contracts DROP CONSTRAINT crm_erp_contracts_status_check;
+ALTER TABLE crm_erp_contracts ADD CONSTRAINT crm_erp_contracts_status_check CHECK (status IN ('견적', '진행', '완납', '종결'));
+ALTER TABLE crm_erp_contracts ADD COLUMN pi_date date;
+ALTER TABLE crm_erp_contracts ADD COLUMN final_date date;
+ALTER TABLE crm_erp_contracts ADD COLUMN pi_no text CHECK (pi_no ~ '^PI_([0-9]{6}|[0-9]{8})-[0-9]{2,3}$');
+ALTER TABLE crm_erp_contracts ADD COLUMN doc_vid text CHECK (char_length(doc_vid) BETWEEN 1 AND 80);
+-- a 견적 line is no contract: no number, no contract date, never closed; its document vehicle is known
+ALTER TABLE crm_erp_contracts ADD CONSTRAINT crm_erp_contracts_quote_check
+  CHECK (status <> '견적' OR (contract_no IS NULL AND contract_date IS NULL AND close_kind IS NULL AND doc_vid IS NOT NULL));
+CREATE INDEX crm_erp_contracts_pi_no ON crm_erp_contracts (pi_no) WHERE pi_no IS NOT NULL;
 `,
   },
 ];

@@ -48,6 +48,8 @@
 #   erp drive [off]            지금 폴더와 공유 대상(뷰어) 주소 · off 는 자동 읽기 끔
 #   erp import [--force] [<JSON 경로>]   ERP 마감 원장 지금 불러오기(경로 없으면 Drive 폴더의 최신 파일 · --force 는 같은
 #                              파일이어도 다시)
+#   erp auto [on|off]          ERP 거래 단계 자동 이동(키트 0.12.9 — ERP 문서에 이어진 진행 거래를 ERP 사실대로 앞으로만,
+#                              하나만 맞는 문서는 자동 연결) 켬 · 끔(erp-auto.env) — 없으면 지금 상태. 기본은 켬, 끄면 제안만
 #   erp feed|ack|link|unlink|status …   ERP 접속 포인트 (docs/ERP_INTERFACE.md)
 #   mq-check [--release R]     AAA 검색 MQ 왕복 시험 한 번(TLS · 로그인 · 응답 큐 · 최소 X2) → "worker 가 N ms 에 답함" / "worker 없음"
 #   x5-check ['<lot_key>' …]   X5 출품 조회 한 번(메타데이터 ID 토큰 → POST /x5/lots) — 키 없이는 시험 키(없음이 정상)
@@ -723,6 +725,8 @@ erp_ledger_status() {
   id="$(erp_folder)"
   if [ -n "$id" ]; then echo "[ERP 원장] Google Drive 폴더 $id · 자동 읽기 (공유 대상 · 끄기: sudo g9crm erp drive)"
   else echo "[ERP 원장] 자동 읽기 꺼짐 — sudo g9crm erp drive <폴더 URL 또는 ID>"; fi
+  if erp_auto_on; then echo "  거래 단계: ERP 문서에 이어진 진행 거래는 자동 이동 (끄기: sudo g9crm erp auto off)"
+  else echo "  거래 단계: 제안만(CRM_ERP_AUTO_STAGE=off — 켜기: sudo g9crm erp auto on)"; fi
   { crm_with "$ETC_DIR/crm.env" "$ETC_DIR/erp.env" "$CREDS/db.env" -- erp-buyers-status --brief 2>&1 || echo "확인 실패 — sudo g9crm erp import"; } | head -n 4 | sed 's/^/  /' || true
 }
 
@@ -1200,7 +1204,49 @@ drive_sa() {
   if [[ "$sa" =~ $SA_EMAIL_RE ]]; then printf '%s' "$sa"; fi
 }
 
-erp_usage() { echo "sudo g9crm erp drive [<폴더 URL 또는 ID> | off] | erp import [--force] [<JSON 경로>] | erp feed|ack|link|unlink|status …"; }
+erp_usage() { echo "sudo g9crm erp drive [<폴더 URL 또는 ID> | off] | erp import [--force] [<JSON 경로>] | erp auto [on|off] | erp feed|ack|link|unlink|status …"; }
+
+# $ETC_DIR/erp-auto.env (0644 root, kept across setup runs): CRM_ERP_AUTO_STAGE=on|off - kit 0.12.9 (PRD §3 D35, Q165):
+# the bridge links an open deal to its ERP document (one that alone matches a car its inquiry offered) and moves it by
+# the ERP's facts, forward only, unless it reads off (erp/deal-stages.ts - any case, spaces around); off, the ERP facts
+# are suggestions as in kit 0.12.8. No file = on.
+erp_auto_value() {
+  local v=""
+  if [ -r "$ETC_DIR/erp-auto.env" ]; then v="$(sed -n 's/^CRM_ERP_AUTO_STAGE=//p' "$ETC_DIR/erp-auto.env" | tail -n 1)"; fi
+  printf '%s' "$v"
+}
+erp_auto_on() {
+  local v
+  v="$(erp_auto_value | tr '[:upper:]' '[:lower:]')"; v="${v//[[:space:]]/}"
+  [ "$v" != off ]
+}
+erp_auto_write() {
+  install -d -m 755 "$ETC_DIR"
+  printf '# G9 CRM — ERP 거래 단계 자동 이동, written by sudo g9crm erp auto on|off (setup keeps it)\nCRM_ERP_AUTO_STAGE=%s\n' "$1" > "$ETC_DIR/erp-auto.env.new"
+  chmod 644 "$ETC_DIR/erp-auto.env.new"; mv -f "$ETC_DIR/erp-auto.env.new" "$ETC_DIR/erp-auto.env"
+}
+# erp auto [on|off]: without an argument the state; on | off written and the bridge restarted
+erp_auto() {
+  case "$#:${1:-}" in
+    0:)
+      if erp_auto_on; then
+        echo "ERP 거래 단계: 자동 — ERP 문서에 이어진 진행 거래는 ERP 사실(P/I · 입금 · 정식 계약 · 완납 · 입고 · 선적 대기 · 출고 · 말소)대로 앞으로만 넘어가고, 그 문의에서 제시한 차와 VIN 끝 6자리가 맞는 문서가 하나면 저절로 연결됩니다 (보류 · 취소 · 완료 거래는 손으로만)"
+        echo "끄기: sudo g9crm erp auto off (ERP 사실은 제안으로만)"
+      else
+        echo "ERP 거래 단계: 제안만(CRM_ERP_AUTO_STAGE=off) — ERP 사실은 거래 상세에 제안으로 보이고 담당자가 [단계 반영]"
+        echo "켜기: sudo g9crm erp auto on"
+      fi ;;
+    1:on)
+      erp_auto_write on
+      echo "ERP 거래 단계 자동 이동을 켰습니다(CRM_ERP_AUTO_STAGE=on) — 다음 동기화부터 ERP 문서에 이어진 진행 거래가 ERP 사실대로 넘어갑니다"
+      restart_enabled g9-crm-sync ;;
+    1:off)
+      erp_auto_write off
+      echo "ERP 거래 단계 자동 이동을 껐습니다(CRM_ERP_AUTO_STAGE=off) — ERP 사실은 제안으로만 보이고, 이미 옮겨진 단계는 그대로입니다"
+      restart_enabled g9-crm-sync ;;
+    *) echo "sudo g9crm erp auto [on|off]"; exit 2 ;;
+  esac
+}
 
 # erp drive [<folder URL or ID> | off]: without an argument the folder in erp.env and the address to share it with. With
 # one: `crm erp-drive check` (Drive, no database) shows the folder and its newest close file - or why it cannot be read
@@ -1619,6 +1665,7 @@ case "${1:-}" in
     case "${2:-}" in
       drive) shift 2; erp_drive "$@" ;;
       import) shift 2; erp_import "$@" ;;
+      auto) shift 2; erp_auto "$@" ;;
       *) shift; crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- erp "$@" ;;
     esac ;;
   mq-check)
@@ -1676,7 +1723,7 @@ case "${1:-}" in
         esac ;;
       *) echo "사용: sudo g9crm web | web user list | web user add <Google 이메일> <approver|staff|viewer> | web user off <Google 이메일>"; exit 2 ;;
     esac ;;
-  sync) crm_with "$ETC_DIR/crm.env" "$ETC_DIR/erp.env" "$ETC_DIR/tg-send.env" "$ETC_DIR/studio-pages.env" "$CREDS/db.env" "$CREDS/mq.env" -- cloud-sync --once ;;
+  sync) crm_with "$ETC_DIR/crm.env" "$ETC_DIR/erp.env" "$ETC_DIR/erp-auto.env" "$ETC_DIR/tg-send.env" "$ETC_DIR/studio-pages.env" "$CREDS/db.env" "$CREDS/mq.env" -- cloud-sync --once ;;
   migrate) crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- migrate ;;
   version) echo "키트 $(cat "$CRM_ROOT/.kit_version" 2>/dev/null || echo 기록 없음) · crm $(crm_with "$ETC_DIR/crm.env" -- version 2>/dev/null || echo ?)" ;;
   ""|-h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d' ;;

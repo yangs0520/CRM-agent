@@ -48,7 +48,8 @@ const REASONS: Readonly<Record<NotOfferedReason, string>> = {
   CANCELLED: "취소",
   NEVER_OFFERED: "타인 낙찰·판매 완료, 제시 안 함",
   RESULT_UNKNOWN: "경매 결과 미확인, 제시 안 함",
-  IN_AUCTION: "경매 진행 중 — 조회만 · 제시 안 함(Q67) · 유찰되면 희망가로 다시 후보",
+  // kit 0.12.9 (Q168): no longer given - a lot in progress is offered at its 예측 낙찰가; the label reads a search stored before
+  IN_AUCTION: "경매 진행 중 — 0.12.8 까지 제시 안 함(Q67) · 0.12.9 부터 제시(Q168)",
   PASSED_CLOSED: "유찰 — 경매 종료 뒤이거나 경매일 확인 안 됨, 제시 안 함 (Q68)",
 };
 const BASIS: Readonly<Record<string, string>> = { upcoming: "예측 낙찰가", passed: "희망가", won: "낙찰가", purchased: "매입가" };
