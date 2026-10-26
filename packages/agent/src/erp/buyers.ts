@@ -72,6 +72,7 @@ export interface ErpImportRow {
 export interface ErpImportResult {
   import_id: string;
   buyers: number;
+  /** Contract lines - a P/I-only line (견적, kit 0.12.9) is no contract and not counted. */
   contracts: number;
 }
 
@@ -81,7 +82,7 @@ export interface ErpImportOptions {
 }
 
 export interface ErpMirrorStatus {
-  /** Rows in the mirror now. */
+  /** Rows in the mirror now (contract lines: not the 견적 ones). */
   buyers: number;
   contracts: number;
   /** The import the mirror holds (the last ok one). */
@@ -261,6 +262,9 @@ const toRow = (r: ImportDbRow): ErpImportRow => ({
   age_bands: bandsOf(r.age_bands),
 });
 
+/** The contract lines of a ledger's lines: a P/I-only line (견적, kit 0.12.9) is no contract (ERP R-13.10). */
+const contractLines = (lines: ReadonlyArray<{ status: string }>): number => lines.filter((l) => l.status !== "견적").length;
+
 const BUYERS_SQL = `
 INSERT INTO crm_erp_buyers (code, iso, name, phone, messenger, email, phones, aliases, legacy, import_id)
 SELECT r.code, r.iso, r.name, r.phone, r.messenger, r.email, coalesce(r.phones, '{}'::text[]), coalesce(r.aliases, '[]'::jsonb),
@@ -328,7 +332,7 @@ export class ErpBuyerRepository {
         meta.at ?? new Date().toISOString(),
         extract.warning === null ? null : cutMessage(extract.warning),
         extract.buyers.length,
-        extract.contracts.length,
+        contractLines(extract.contracts),
         JSON.stringify(extract.age_bands),
       ],
     );
@@ -384,7 +388,7 @@ export class ErpBuyerRepository {
       }
     }
     await this.prune(q);
-    return { import_id: importId, buyers: buyers.length, contracts: contracts.length };
+    return { import_id: importId, buyers: buyers.length, contracts: contractLines(contracts) };
   }
 
   /**
@@ -475,10 +479,10 @@ export class ErpBuyerRepository {
     return rows[0] ? toRow(rows[0]) : null;
   }
 
-  /** Rows in the mirror now. */
+  /** Rows in the mirror now (contract lines: not the 견적 ones). */
   async counts(q: Queryable = this.db): Promise<{ buyers: number; contracts: number }> {
     const { rows } = await q.query<{ buyers: number | string; contracts: number | string }>(
-      "SELECT (SELECT count(*) FROM crm_erp_buyers)::int AS buyers, (SELECT count(*) FROM crm_erp_contracts)::int AS contracts",
+      "SELECT (SELECT count(*) FROM crm_erp_buyers)::int AS buyers, (SELECT count(*) FROM crm_erp_contracts WHERE status <> '견적')::int AS contracts",
     );
     return { buyers: Number(rows[0]?.buyers ?? 0), contracts: Number(rows[0]?.contracts ?? 0) };
   }

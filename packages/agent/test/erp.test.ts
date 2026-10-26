@@ -28,6 +28,7 @@ import {
 } from "@crm/contracts";
 import { main } from "../src/cli.js";
 import { ErpBuyerRepository, type ContractRow, type ErpImportMeta } from "../src/erp/buyers.js";
+import { buildBuyers } from "../src/cloud/buyers.js";
 import { erpCommand, ErpError as CliErpError, statusLines } from "../src/erp/cli.js";
 import { erpAutoStageFromEnv, erpDealSync, erpMoveNote } from "../src/erp/deal-stages.js";
 import { docHolder, docIndex, docNumber, erpStageFacts, erpStageName, groupDocs, newestDocsFirst } from "../src/erp/docs.js";
@@ -725,6 +726,10 @@ describe("kit 0.12.9 ① ERP 거래 단계: P/I-only documents in the mirror", (
     ]);
     const all = JSON.stringify((await db.query("SELECT * FROM crm_erp_contracts")).rows);
     for (const s of ["12가3456", "TESTVIN"]) expect(all, s).not.toContain(s);
+    // a P/I is no contract (kit 0.12.9 review): the counts named 계약 - the import line, g9crm erp status, buyers.json - leave the 견적 lines out
+    const repo = new ErpBuyerRepository(db);
+    expect([await repo.counts(), (await repo.lastOk())?.contracts]).toEqual([{ buyers: 1, contracts: 1 }, 1]);
+    expect((await buildBuyers(db, NOW, { maxContracts: 1 })).erp).toMatchObject({ contracts: 1, error: "화면에는 최근 계약 0건(전체 1건) · 견적 1건(전체 2건)만 보냅니다" });
   });
 
   it("migration 025 on a mirror imported before it: the lines stay (the P/I columns empty until the next import); a 견적 line takes no number, no contract date and needs its document vehicle; a 견적번호 only in its shape", async () => {
@@ -947,6 +952,68 @@ describe("kit 0.12.9 ① ERP 거래 단계: open deals follow their ERP document
     await deals.edit({ deal_id: hold, changes: { status: "hold" }, by: STAFF, at: at(2) });
     expect(await erpDealSync(db, NOW)).toMatchObject({ refs: 0 });
     expect(await refOf(hold)).toBe("PI_261013-01");
+  });
+
+  it("kit 0.12.9 review: links nothing while another deal without a key - open or on hold, from an inquiry that offered the car - finds the same document; the deal that is left takes it", async () => {
+    await erpWorld([quoted("p1", "123456", piDoc())]);
+    const deals = new DealRepository(db);
+    await deals.create({ customer_id: "C1", title: "쏘렌토 2021", inquiry_id: "Q1", by: STAFF, at: at(2) }); // D-0001
+    await deals.create({ customer_id: "C1", title: "쏘렌토 다시", inquiry_id: "Q1", by: STAFF, at: at(3) }); // D-0002
+    expect(await erpDealSync(db, NOW)).toEqual({ refs: 0, links: 0, moves: [], failed: 0, errors: [] });
+    // on hold, the other still counts (it may be the sale); cancelled, it does not
+    await deals.edit({ deal_id: "D-0002", changes: { status: "hold" }, by: STAFF, at: at(4) });
+    expect(await erpDealSync(db, NOW)).toMatchObject({ links: 0, moves: [] });
+    expect([await refOf("D-0001"), await refOf("D-0002")]).toEqual([null, null]);
+    await deals.edit({ deal_id: "D-0002", changes: { status: "cancelled" }, by: STAFF, at: at(5) });
+    expect(await erpDealSync(db, NOW)).toMatchObject({ links: 1, moves: [{ deal_id: "D-0001", to: 5 }] });
+    expect(await refOf("D-0001")).toBe("PI_261012-01");
+  });
+
+  it("kit 0.12.9 review: the automatic link never gives a deal a closed (종결) document, or one older than its inquiry - an earlier car of the buyer whose VIN ends the same", async () => {
+    const earlier = (id: string, no: string, day: string, o: Record<string, unknown> = {}) => ({
+      id, status: "판매완료", customer: KZ, contractDate: day, contractNo: no, model: "현대 투싼", year: 2019, vin: `TESTVIN00${id.toUpperCase()}123456`, salesKrw: 20_000_000,
+      received: 20_000_000, paidDate: day, ctDoc: { type: "FINAL", rev: 1, locked: true, finalDate: day }, ...o,
+    });
+    const before = [earlier("t1", "G9_250302-01", "2025-03-02", { outStatus: "출고완료", outDate: "2025-03-20", ctClose: { kind: "final" } }), earlier("t2", "G9_261001-01", "2026-10-01")];
+    await erpWorld(before);
+    await new DealRepository(db).create({ customer_id: "C1", title: "쏘렌토 2021", inquiry_id: "Q1", by: STAFF, at: at(2) }); // Q1 came in on 2026-10-11
+    expect(await erpDealSync(db, NOW)).toEqual({ refs: 0, links: 0, moves: [], failed: 0, errors: [] });
+    // the P/I the ERP issues for the offered car after the inquiry: that one
+    await importLedger([...before, quoted("p1", "123456", piDoc())]);
+    expect(await erpDealSync(db, NOW)).toMatchObject({ links: 1, moves: [{ deal_id: "D-0001", to: 5 }] });
+    expect(await refOf("D-0001")).toBe("PI_261012-01");
+  });
+
+  it("kit 0.12.9 review: a move back holds the deal only below a stage an ERP move put it at under the document it holds now - relinked to another document (before or after the move back), it follows that one", async () => {
+    const contract = (id: string, no: string, day: string, tail: string, o: Record<string, unknown> = {}) => ({
+      id, status: "계약완료", customer: KZ, contractDate: day, contractNo: no, model: "기아 쏘렌토", year: 2021, vin: `TESTVIN00${id.toUpperCase()}${tail}`, salesKrw: 30_000_000,
+      received: 10_000_000, ctDoc: { type: "FINAL", rev: 1, locked: true, finalDate: day }, ...o,
+    });
+    const shipped = { status: "판매완료", received: 30_000_000, paidDate: "2026-10-09", outStatus: "출고완료", outDate: "2026-10-10" };
+    // the wrong one: paid and shipped (12); the right ones: formal contracts with a deposit (8)
+    await erpWorld([contract("w1", "G9_261005-01", "2026-10-05", "111111", shipped), contract("r1", "G9_261006-01", "2026-10-06", "222222"), contract("s1", "G9_261007-01", "2026-10-07", "333333")]);
+    const deals = new DealRepository(db);
+    const f = new ErpFeed(db, { now: () => NOW });
+    const usd = async (title: string) => (await deals.create({ customer_id: "C1", title, stage: 3, currency: "USD", by: STAFF, at: at(2) })).deal_id;
+    const back = (deal_id: string, stage: number) => deals.moveStage({ deal_id, stage, note: "잘못 연결한 계약", by: STAFF, at: at(3) });
+    // relinked first, then moved back
+    const a = await usd("달러 1");
+    await f.link(a, "G9_261005-01", STAFF);
+    expect(await erpDealSync(db, NOW)).toMatchObject({ moves: [{ deal_id: a, to: 12 }] });
+    await f.link(a, "G9_261006-01", STAFF);
+    await back(a, 3);
+    expect(await erpDealSync(db, NOW)).toMatchObject({ moves: [{ deal_id: a, to: 8 }] });
+    // moved back first, then relinked
+    const b = await usd("달러 2");
+    await f.link(b, "G9_261005-01", STAFF);
+    expect(await erpDealSync(db, NOW)).toMatchObject({ moves: [{ deal_id: b, to: 12 }] });
+    await back(b, 3);
+    await f.link(b, "G9_261007-01", STAFF);
+    expect(await erpDealSync(db, NOW)).toMatchObject({ moves: [{ deal_id: b, to: 8 }] });
+    // under the document it holds now, a move back from the ERP's stage still holds it
+    await back(a, 5);
+    expect(await erpDealSync(db, NOW)).toMatchObject({ moves: [] });
+    expect((await dealOf(a)).stage).toBe(5);
   });
 
   it("CRM_ERP_AUTO_STAGE: on unless it reads off", () => {

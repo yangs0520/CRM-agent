@@ -368,10 +368,12 @@ export async function buildBuyers(db: Db, now: Date, opts: BuildBuyersOptions = 
   const bands = ageBands(mirror?.age_bands);
   const importDay = kstDay(mirror ? new Date(mirror.imported_at) : now);
 
-  const { rows: sizes } = await db.query<{ buyers: number; contracts: number }>(
-    "SELECT (SELECT count(*) FROM crm_erp_buyers)::int AS buyers, (SELECT count(*) FROM crm_erp_contracts)::int AS contracts",
+  // contract lines and (kit 0.12.9) the P/I-only ones (견적) apart: a P/I is no contract
+  const { rows: sizes } = await db.query<{ buyers: number; contracts: number; quotes: number }>(
+    `SELECT (SELECT count(*) FROM crm_erp_buyers)::int AS buyers, (SELECT count(*) FILTER (WHERE status <> '견적') FROM crm_erp_contracts)::int AS contracts,
+            (SELECT count(*) FILTER (WHERE status = '견적') FROM crm_erp_contracts)::int AS quotes`,
   );
-  const total = sizes[0] ?? { buyers: 0, contracts: 0 };
+  const total = sizes[0] ?? { buyers: 0, contracts: 0, quotes: 0 };
   // the buyers - those linked to a CRM customer first (the guard never cuts them), then the newest by their last
   // contract - with their totals over all of their contracts; then the newest contract lines of those
   const { rows: buyerRows } = await db.query<
@@ -402,7 +404,10 @@ export async function buildBuyers(db: Db, now: Date, opts: BuildBuyersOptions = 
   }
   const left: string[] = [];
   if (total.buyers > buyerRows.length) left.push(`바이어 ${buyerRows.length.toLocaleString("en-US")}명(전체 ${total.buyers.toLocaleString("en-US")}명)`);
-  if (total.contracts > contractRows.length) left.push(`계약 ${contractRows.length.toLocaleString("en-US")}건(전체 ${total.contracts.toLocaleString("en-US")}건)`);
+  const sentQuotes = contractRows.filter((r) => r.status === "견적").length;
+  const sent = { contracts: contractRows.length - sentQuotes, quotes: sentQuotes };
+  if (total.contracts > sent.contracts) left.push(`계약 ${sent.contracts.toLocaleString("en-US")}건(전체 ${total.contracts.toLocaleString("en-US")}건)`);
+  if (total.quotes > sent.quotes) left.push(`견적 ${sent.quotes.toLocaleString("en-US")}건(전체 ${total.quotes.toLocaleString("en-US")}건)`);
   const sizeNote = left.length ? `화면에는 최근 ${left.join(" · ")}만 보냅니다` : null;
 
   // links, Telegram contacts and the Telegram customers of these buyers

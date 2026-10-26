@@ -6,15 +6,17 @@
  *   follow   an open deal holding a 견적번호 (PI_…) whose document now has a 계약번호 (a deposit or the formal contract -
  *            ERP R-12.8 · R-13.2) takes the 계약번호 as its erp_ref
  *   link     an open deal without erp_ref, made from an inquiry, whose customer is linked to a buyer of the mirror, is
- *            linked to that buyer's document when exactly one document no deal holds and not terminated has a vehicle
- *            whose VIN tail (last 6) is that of a VIS the deal's inquiry offered the customer (its approved offers: the
- *            items' VIS and the offered lots' VIS); none or several - or the one has no number yet: nothing (the screen
- *            keeps offering the candidates, DEAL_ERP_LINK)
+ *            linked to that buyer's document when exactly one document has a vehicle whose VIN tail (last 6) is that of
+ *            a VIS the deal's inquiry offered the customer (its approved offers: the items' VIS and the offered lots'
+ *            VIS) - of the documents no deal holds, neither terminated nor closed (종결) and not older than the inquiry
+ *            (its day, else the day its number carries) - and no other deal without erp_ref made from an inquiry, open
+ *            or on hold, finds that document the same way; none, several, another deal's too - or the one has no number
+ *            yet: nothing (the screen keeps offering the candidates, DEAL_ERP_LINK)
  *   advance  an open deal holding a document moves forward - never back - to the document's stage (the highest ERP fact;
  *            물류 10 - 13 only once paid in full, as the hints), note "ERP — <what the fact says>"; a deal in won records
  *            the payment at 7 · 9 as the hint's add_krw would: passing 9 on the way to a 물류 stage (or 7 on the way to
- *            8) it stops there first with the amount. A deal staff moved back is not moved again until the ERP shows a
- *            stage above the one it was moved back from.
+ *            8) it stops there first with the amount. A deal staff moved back from a stage an ERP move put it at, under
+ *            the document it holds now, is not moved again until the ERP shows a stage above that one (heldAt).
  *
  * Every change is an ordinary deal event by actor crm:erp (ERP_ACTOR) - a link through ErpFeed.link, a move through
  * DealRepository.moveStage - so the deal log and the ERP feed (erp-feed/0.2, the outbox trigger) show it. Hold (보류),
@@ -49,9 +51,11 @@ export interface ErpDealSyncReport {
   errors: string[];
 }
 
-interface OpenDeal {
+/** An open deal - or one on hold, which only counts as another deal finding a document in the link step. */
+interface ActiveDeal {
   deal_id: string;
   customer_id: string;
+  status: "open" | "hold";
   stage: number;
   currency: string | null;
   received_amount: number;
@@ -91,34 +95,95 @@ export async function offeredTails(db: Db, dealIds: readonly string[]): Promise<
   return out;
 }
 
+/** The KST day each deal's inquiry came in (its 신청일자 - the day the 탐색번호 INQ_YYMMDD carries). */
+async function inquiryDays(db: Db, dealIds: readonly string[]): Promise<Map<string, string>> {
+  if (!dealIds.length) return new Map();
+  const { rows } = await db.query<{ deal_id: string; day: string }>(
+    `SELECT d.deal_id, to_char((i.created_at AT TIME ZONE 'UTC') + interval '9 hours', 'YYYY-MM-DD') AS day
+       FROM crm_deals d JOIN crm_inquiries i ON i.inquiry_id = d.inquiry_id WHERE d.deal_id = ANY($1::text[])`,
+    [[...dealIds]],
+  );
+  return new Map(rows.map((r) => [r.deal_id, r.day]));
+}
+
+/** A document's day: its date (a contract's, a P/I document's P/I 발행일), else the day its number carries; null: none. */
+function docDay(x: ErpDoc): string | null {
+  if (x.date) return x.date;
+  const m = /^(?:G9|PI)_(?:20)?(\d{2})(\d{2})(\d{2})-/u.exec(docNumber(x) ?? "");
+  return m ? `20${m[1]}-${m[2]}-${m[3]}` : null;
+}
+
+/** A document the automatic link may give a deal whose inquiry came in on `since`: not terminated or closed, not older. */
+const linkable = (x: ErpDoc, since: string | null): boolean => {
+  if (x.terminated || x.status === "종결") return false;
+  const day = docDay(x);
+  return since === null || day === null || day >= since;
+};
+
+/**
+ * The stage each deal is held at (the advance step): the highest stage staff moved it back from, of the stages an ERP
+ * move (ERP_ACTOR) had put it at under the document it holds now - a key change to another document (or from none)
+ * starts over, the 견적번호 → 계약번호 follow stays on the same one. Events in the order they were written (id).
+ */
+async function heldAt(db: Db, dealIds: readonly string[], index: ReadonlyMap<string, ErpDoc>): Promise<Map<string, number>> {
+  const { rows } = await db.query<{ deal_id: string; actor: string; kind: string; from_stage: number | null; to_stage: number | null; ref_from: string | null; ref_to: string | null }>(
+    `SELECT deal_id, actor, kind, from_stage, to_stage, data #>> '{changed,erp_ref,from}' AS ref_from, data #>> '{changed,erp_ref,to}' AS ref_to
+       FROM crm_deal_events
+      WHERE deal_id = ANY($1::text[]) AND (kind = 'stage' OR (kind = 'edit' AND data #> '{changed,erp_ref}' IS NOT NULL))
+      ORDER BY deal_id, id`,
+    [[...dealIds]],
+  );
+  const out = new Map<string, number>();
+  let deal = "";
+  let byErp = false;
+  for (const e of rows) {
+    if (e.deal_id !== deal) [deal, byErp] = [e.deal_id, false];
+    if (e.kind === "edit") {
+      const from = e.ref_from ? index.get(e.ref_from) : undefined;
+      if (!from || from !== (e.ref_to ? index.get(e.ref_to) : undefined)) {
+        out.delete(deal);
+        byErp = false;
+      }
+      continue;
+    }
+    if (byErp && e.from_stage !== null && e.to_stage !== null && e.to_stage < e.from_stage) out.set(deal, Math.max(out.get(deal) ?? 0, Number(e.from_stage)));
+    byErp = e.actor === ERP_ACTOR;
+  }
+  return out;
+}
+
 /**
  * Follow, link and advance (see the header) for every open deal, in that order; returns what it did. A failure on one
  * deal is counted and the others go on.
  */
 export async function erpDealSync(db: Db, now: Date): Promise<ErpDealSyncReport> {
   const report: ErpDealSyncReport = { refs: 0, links: 0, moves: [], failed: 0, errors: [] };
-  const { rows: open } = await db.query<OpenDeal>(
-    `SELECT deal_id, customer_id, stage, currency, received_amount::float8 AS received_amount, erp_ref, inquiry_id
-       FROM crm_deals WHERE status = 'open' ORDER BY deal_id`,
+  const { rows: active } = await db.query<ActiveDeal>(
+    `SELECT deal_id, customer_id, status, stage, currency, received_amount::float8 AS received_amount, erp_ref, inquiry_id
+       FROM crm_deals WHERE status IN ('open', 'hold') ORDER BY deal_id`,
   );
+  const open = active.filter((d) => d.status === "open");
   if (!open.length) return report;
   const { rows: links } = await db.query<{ customer_id: string; code: string }>(
     "SELECT l.customer_id, b.code FROM crm_buyer_links l JOIN crm_erp_buyers b ON b.code = l.buyer_code WHERE l.customer_id = ANY($1::text[])",
-    [[...new Set(open.map((d) => d.customer_id))]],
+    [[...new Set(active.map((d) => d.customer_id))]],
   );
   const buyerOf = new Map(links.map((l) => [l.customer_id, l.code]));
-  const docs = await readDocs(db, { buyers: [...new Set(buyerOf.values())], numbers: open.flatMap((d) => (d.erp_ref ? [d.erp_ref] : [])) });
+  const docs = await readDocs(db, {
+    buyers: [...new Set(open.flatMap((d) => buyerOf.get(d.customer_id) ?? []))],
+    numbers: open.flatMap((d) => (d.erp_ref ? [d.erp_ref] : [])),
+  });
   if (!docs.length) return report;
   const index = docIndex(docs);
   const refs = await dealRefs(db);
   const feed = new ErpFeed(db, { now: () => now });
   const failed = new Set<string>();
-  const fail = (d: OpenDeal, err: unknown): void => {
+  const fail = (d: ActiveDeal, err: unknown): void => {
     failed.add(d.deal_id);
     const name = errorName(err);
     if (!report.errors.includes(name)) report.errors.push(name);
   };
-  const relink = async (d: OpenDeal, ref: string): Promise<boolean> => {
+  const relink = async (d: ActiveDeal, ref: string): Promise<boolean> => {
     try {
       const r = await feed.link(d.deal_id, ref, ERP_ACTOR);
       if (d.erp_ref) refs.delete(d.erp_ref);
@@ -140,15 +205,25 @@ export async function erpDealSync(db: Db, now: Date): Promise<ErpDealSyncReport>
     if (await relink(d, doc.contract_no)) report.refs += 1;
   }
 
-  // link: the one document of the customer's buyer with a vehicle the deal's inquiry offered
-  const loose = open.filter((d) => !d.erp_ref && d.inquiry_id && buyerOf.has(d.customer_id));
-  const tails = await offeredTails(db, loose.map((d) => d.deal_id));
+  // link: the one document of the customer's buyer with a vehicle the deal's inquiry offered - that no other deal finds
+  const loose = active.filter((d) => !d.erp_ref && d.inquiry_id && buyerOf.has(d.customer_id));
+  const ids = loose.map((d) => d.deal_id);
+  const [tails, since] = [await offeredTails(db, ids), await inquiryDays(db, ids)];
+  const hitsOf = new Map<string, ErpDoc[]>();
+  const finders = new Map<string, number>();
   for (const d of loose) {
     const mine = tails.get(d.deal_id);
     if (!mine?.size) continue;
     const code = buyerOf.get(d.customer_id)!;
-    const hits = docs.filter((x) => x.buyer_code === code && !x.terminated && !docHolder(x, refs) && x.vin_tails.some((t) => mine.has(t)));
-    const no = hits.length === 1 ? docNumber(hits[0]!) : null;
+    const day = since.get(d.deal_id) ?? null;
+    const hits = docs.filter((x) => x.buyer_code === code && linkable(x, day) && !docHolder(x, refs) && x.vin_tails.some((t) => mine.has(t)));
+    hitsOf.set(d.deal_id, hits);
+    for (const x of hits) finders.set(x.key, (finders.get(x.key) ?? 0) + 1);
+  }
+  for (const d of loose) {
+    const hits = hitsOf.get(d.deal_id) ?? [];
+    if (d.status !== "open" || hits.length !== 1 || finders.get(hits[0]!.key) !== 1) continue;
+    const no = docNumber(hits[0]!);
     if (no && (await relink(d, no))) report.links += 1;
   }
 
@@ -158,20 +233,15 @@ export async function erpDealSync(db: Db, now: Date): Promise<ErpDealSyncReport>
     report.failed = failed.size;
     return report;
   }
-  const { rows: back } = await db.query<{ deal_id: string; back: number }>(
-    `SELECT deal_id, max(from_stage)::int AS back FROM crm_deal_events
-      WHERE kind = 'stage' AND to_stage < from_stage AND deal_id = ANY($1::text[]) GROUP BY deal_id`,
-    [linked.map((d) => d.deal_id)],
-  );
-  const backFrom = new Map(back.map((r) => [r.deal_id, Number(r.back)]));
+  const held = await heldAt(db, linked.map((d) => d.deal_id), index);
   const deals = new DealRepository(db);
   const at = now.toISOString();
   for (const d of linked) {
     const doc = index.get(d.erp_ref!);
     if (!doc || doc.stage === null || doc.stage <= d.stage) continue;
     const top = doc.stage;
-    // staff moved it back: the ERP has to show a stage above the one it was moved back from
-    const was = backFrom.get(d.deal_id);
+    // staff moved it back from a stage the ERP had put it at: the ERP has to show a stage above that one
+    const was = held.get(d.deal_id);
     if (was !== undefined && top <= was) continue;
     try {
       for (const to of steps(d, doc, top)) {
@@ -206,7 +276,7 @@ export async function erpDealSync(db: Db, now: Date): Promise<ErpDealSyncReport>
  * The moves to `top`: a deal in won that has money to record stops at the payment stage it would pass first - 9 on the
  * way to a 물류 stage, 7 on the way to 8 - so the amount is recorded with its stage, as staff would by hand.
  */
-function steps(d: OpenDeal, doc: ErpDoc, top: number): number[] {
+function steps(d: ActiveDeal, doc: ErpDoc, top: number): number[] {
   const out: number[] = [];
   if (d.currency === "KRW") {
     if (top > ERP_STAGE.paid && d.stage < ERP_STAGE.paid && paymentAdd(d, doc, ERP_STAGE.paid).add !== null) out.push(ERP_STAGE.paid);
