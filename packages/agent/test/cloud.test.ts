@@ -41,7 +41,7 @@ import { hitsFromExtraction, type ClaudeMessageLabeler } from "../src/messages/c
 import { QUEUE_LABELS } from "../src/trial/hits.js";
 import { RuleBasedInquiryParser } from "../src/parser/rules.js";
 import { CrmRepository, DealRepository, MessageRepository, SettingsStore, type Db } from "../src/storage/index.js";
-import { DispatchApprovals, telegramSendFromEnv } from "../src/v6/approvals.js";
+import { BUYER_WITHDRAWN, DispatchApprovals, telegramSendFromEnv } from "../src/v6/approvals.js";
 import { channelDecision } from "../src/v6/channels.js";
 import { KIT_VERSION } from "../src/version.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
@@ -2375,6 +2375,42 @@ describe("Telegram customers (kit 0.9.0 receive; 0.10.0: sending refused while T
     const st = await buildCloudState(db, { now: () => NOW, telegramSend: true });
     expect(st.messages.messages.filter((m) => m.dispatch_id === "offer-tgProp000002").map((m) => [m.direction, m.origin, m.at, m.customer?.customer_id])).toEqual([["echo", "crm", NOW.toISOString(), C]]);
     expect(st.approvals.recent_decided.find((d) => d.dispatch_id === "offer-tgProp000002")).toMatchObject({ status: "approved", send_state: "sent", sent_at: NOW.toISOString(), customer: { customer_id: C, channel: "telegram" } });
+  });
+
+  it("PROPOSAL_DRAFT (kit 0.12.10 review): a buyer is one person - an offer to a Telegram customer whose ERP buyer opted out on another channel is refused like a draft; one made before the opt-out is refused at approval, and one approved before it is not sent", async () => {
+    await seed();
+    await seedTelegram(db);
+    const crm = new CrmRepository(db);
+    const s1 = (await crm.listSearches("Q1"))[0]!;
+    await crm.saveSearch({ ...s1, search_id: "STG1", inquiry_id: "QTG1", customer_id: C, created_at: "2026-10-11T02:50:00Z" } as never);
+    // the Telegram card and the WhatsApp card are one ERP buyer
+    for (const id of [C, "C1"]) await db.query("INSERT INTO crm_buyer_links (customer_id, buyer_code, how, by) VALUES ($1, 'UZ.TESTBUYER', 'manual', 'kim')", [id]);
+    const tgBridge = () => new CloudBridge(db, { store: client(), approvers: [APPROVER], now: () => NOW, heartbeatSeconds: 0, log: () => {}, telegramSend: true });
+    const optOut = (at: string) => new MessageRepository(db).addConsent({ customer_id: "C1", channel: "whatsapp", purpose: "all", status: "revoked", method: "opt_out_keyword", evidence: null, recorded_by: "test", at });
+    // made before the opt-out: kept with the buyer's code; the WhatsApp card opts out; the approval refuses it
+    request("byProp000001", { kind: "PROPOSAL_DRAFT", customer_id: C, inquiry_id: "QTG1", vis: ["NA123456"] });
+    await tgBridge().runOnce();
+    expect(done("byProp000001")?.ok).toBe(true);
+    expect(await crm.getDispatch("offer-byProp000001")).toMatchObject({ status: "pending_approval", buyer_code: "UZ.TESTBUYER" });
+    // approved first (a second offer), then the opt-out: the sender does not send it
+    request("byProp000002", { kind: "PROPOSAL_DRAFT", customer_id: C, inquiry_id: "QTG1", vis: ["NA123456"] });
+    await tgBridge().runOnce();
+    request("byAppr000002", { kind: "DISPATCH_APPROVE", dispatch_id: "offer-byProp000002" });
+    await tgBridge().runOnce();
+    expect(done("byAppr000002")?.ok).toBe(true);
+    await optOut("2026-10-11T02:59:00Z");
+    request("byAppr000001", { kind: "DISPATCH_APPROVE", dispatch_id: "offer-byProp000001" });
+    await tgBridge().runOnce();
+    expect(done("byAppr000001")).toMatchObject({ ok: false, error: "이 바이어(다른 채널의 고객)가 수신을 거부했습니다 — 승인할 수 없습니다. 반려하세요" });
+    const sent: Array<{ userId: string; text: string }> = [];
+    const r = await new TgSender(db, fakeAccount(sent), { minGapSeconds: 0, dailyMax: 10, now: () => NOW, log: () => {}, sleep: async () => {} }).run(String(SEED_TG.owner_user_id));
+    expect(r).toMatchObject({ sent: 0, failed: 1 });
+    expect(sent).toEqual([]);
+    // a new offer now: refused with draft()'s words, nothing made
+    request("byProp000003", { kind: "PROPOSAL_DRAFT", customer_id: C, inquiry_id: "QTG1", vis: ["NA123456"] });
+    await tgBridge().runOnce();
+    expect(done("byProp000003")).toMatchObject({ ok: false, error: BUYER_WITHDRAWN });
+    expect(await crm.getDispatch("offer-byProp000003")).toBeNull();
   });
 
   it("approvals.json 최근 결정 (kit 0.12.10): each decision with its recipient - id, stored name, the dispatch's channel - and an approved Telegram message's send state; no text, no lot", async () => {

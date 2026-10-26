@@ -1,4 +1,4 @@
-# VM 별 명령어 집합 (CRM 키트 v0.12.8 · 경매 분석 키트 v7.12.21 기준)
+# VM 별 명령어 집합 (CRM 키트 v0.12.10 · 경매 분석 키트 v7.12.21 기준)
 
 내부 매입 검토용 — 외부 공유 금지. 프로젝트 `g9auto`, 영역 `asia-northeast3-a`(서울).
 
@@ -32,7 +32,7 @@ gcloud compute ssh g9-collector --zone asia-northeast3-a                        
 ### 0.2 CRM 키트 설치 · 업데이트 (g9-crm + g9-mq 함께)
 
 ```bash
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.8.tgz && \
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.10.tgz && \
   WEB_MODE=firebase APPROVERS="ariranginternational@gmail.com" WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
 ```
 
@@ -47,7 +47,7 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.8.tgz && \
 | `WEBHOOK_HOST=도메인` | WhatsApp 웹훅을 도메인으로 공개(고정 IP · 443) — `cloudrun` 과 함께 쓰지 않음 | 지난 설정 유지 |
 | `CRM_MACHINE` · `MQ_MACHINE` · `BUCKET` · `PROJECT` | 기종 · 버킷 · 프로젝트 바꾸기(새로 만들 때만) | 기본값 |
 
-- PC 의 PowerShell 에서 같은 설치: `cd $HOME\Downloads`(키트와 스크립트를 둔 폴더) → `powershell -NoProfile -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -ExpectedSha256 <앞 8자>` (키트와 따로 받는 파일 — 0.8.0 이상 0.13.0 미만 키트 중 가장 높은 판(0.12.x, 없으면 0.11.x · 0.10.x · 0.9.x · 0.8.x)을 고름 — 사용자 VM 에서 멈추는 0.11.0 · 0.12.0 은 고르지도 `-Kit` 로 받지도 않음, Cloud Shell 에 올리고 위 명령을 백그라운드로 실행, `-Watch` 이어 보기(30분 안에) · `-Manual` 붙여넣기용 한 줄, 끝의 '다음' 안내에 Telegram 4번은 0.9 키트부터 · ERP 5번 · 회사 계정 6번은 0.10 부터 · 0.11 은 7번(웹 게시 인계 · 웹 시안) · 0.12 부터 정형 문구 7번 · 웹 함수(STUDIO 승인) 8번 · Apps Script `crm-0.12.8`(0.12.7 키트는 `crm-0.12.7`, 0.12.6 키트는 `crm-0.12.6`, 0.12.5 키트는 `crm-0.12.5`, 0.12.4 키트는 `crm-0.12.4`, 0.12.3 키트는 `crm-0.12.3`, 0.12.2 키트는 `crm-0.12.2`, 0.12.0 · 0.12.1 키트는 `crm-0.12.0`), cloud/README 3장). PowerShell 에서 gcloud 는 `gcloud.cmd` 로. **전용 주소를 처음 켜는 것(`WEB_MODE=firebase`)은 PowerShell 설치가 넘기지 못합니다** — 처음 한 번은 Cloud Shell 에서 위 명령으로(그 뒤 PowerShell 설치는 VM 에 적힌 설정대로 켠 채 유지).
+- PC 의 PowerShell 에서 같은 설치: `cd $HOME\Downloads`(키트와 스크립트를 둔 폴더) → `powershell -NoProfile -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -ExpectedSha256 <앞 8자>` (키트와 따로 받는 파일 — 0.8.0 이상 0.13.0 미만 키트 중 가장 높은 판(0.12.x, 없으면 0.11.x · 0.10.x · 0.9.x · 0.8.x)을 고름 — 사용자 VM 에서 멈추는 0.11.0 · 0.12.0 은 고르지도 `-Kit` 로 받지도 않음, Cloud Shell 에 올리고 위 명령을 백그라운드로 실행, `-Watch` 이어 보기(30분 안에) · `-Manual` 붙여넣기용 한 줄, 끝의 '다음' 안내에 Telegram 4번은 0.9 키트부터 · ERP 5번 · 회사 계정 6번은 0.10 부터 · 0.11 은 7번(웹 게시 인계 · 웹 시안) · 0.12 부터 정형 문구 7번 · 웹 함수(STUDIO 승인) 8번 · Apps Script `crm-0.12.10`(0.12.9 키트는 `crm-0.12.9`, 0.12.8 키트는 `crm-0.12.8`, 0.12.7 키트는 `crm-0.12.7`, 0.12.6 키트는 `crm-0.12.6`, 0.12.5 키트는 `crm-0.12.5`, 0.12.4 키트는 `crm-0.12.4`, 0.12.3 키트는 `crm-0.12.3`, 0.12.2 키트는 `crm-0.12.2`, 0.12.0 · 0.12.1 키트는 `crm-0.12.0`), cloud/README 3장). PowerShell 에서 gcloud 는 `gcloud.cmd` 로. **전용 주소를 처음 켜는 것(`WEB_MODE=firebase`)은 PowerShell 설치가 넘기지 못합니다** — 처음 한 번은 Cloud Shell 에서 위 명령으로(그 뒤 PowerShell 설치는 VM 에 적힌 설정대로 켠 채 유지).
 - 끝 줄 `== 완료 — v0.12.10 crm-ok mq-ok` 이면 성공(0.10.0 부터: 그 위에 `ERP 원장 폴더 공유 대상(뷰어): g9-crm-drive@<프로젝트>.iam.gserviceaccount.com` — ERP 마감 원장 폴더를 이 주소에 '뷰어'로 공유 · 0.12.0: `STUDIO 사진 페이지(웹 시안 — MQ /studio): …` · `정형 문구(키트 0.12.0): v1 초안(ko · en)이 승인 대기로 들어갑니다 — …` · web.env 가 없으면 `웹 함수 연결(선택 — …): … sudo g9crm cred set web` 줄)(웹훅을 켜 두었으면 `Telegram 웹훅: <중계 주소>/webhooks/telegram (같은 중계 — 재배포 없음)` 과 Telegram 순서 ①~⑤). 다시 실행해도 있는 것(VM · DB · 비밀번호 · 인증서 · 정형 문구)은 그대로입니다.
 - 공개 주소가 바뀌면(`WEBHOOK_MODE` · `WEBHOOK_HOST` 를 바꿈 · 중계를 다시 만듦) Telegram 을 켜 둔 CRM VM 에서 설치가 Telegram 웹훅을 새 주소로 다시 등록합니다. 못 하면 `!! Telegram 웹훅을 새 주소로 다시 등록하지 못했습니다 — sudo g9crm tg webhook (전 주소가 남아 있으면 --force)` — 성공할 때까지 다음 실행마다 다시 시도(cloud/README 3장 '다시 실행'). Telegram 을 켜 둔 채 `WEBHOOK_MODE=off` 면 `tg webhook off` 를 할 때까지 `!! 웹훅 경로가 꺼졌습니다 — …`.
 - 0.8.x → 0.9.0: Apps Script 가 `crm-0.9.0` 으로 바뀌어 `Code.gs` · `Index.html` 을 다시 붙여넣습니다(아래 5). Cloud Run 중계는 다시 배포하지 않습니다.

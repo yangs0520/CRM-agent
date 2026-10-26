@@ -163,6 +163,9 @@ export class DispatchApprovals {
       // a vehicle proposal: the inquirer by an "all" withdrawal after the inquiry, any other recipient by any withdrawal
       const withdrawals = await this.repo.consentWithdrawals();
       if (recipients.some((id) => consentBlocks(withdrawals.get(id), id, inquiry))) throw new ConsentWithdrawnError(RECIPIENT_WITHDRAWN);
+      // kit 0.12.10: an offer to an ERP buyer's customer (data.buyer_code - PROPOSAL_DRAFT): an opt-out of any customer
+      // linked to that buyer since stops it, as it stops a draft
+      if (typeof row.buyer_code === "string" && (await buyerWithdrawn(this.repo.db, row.buyer_code))) throw new ConsentWithdrawnError(BUYER_WITHDRAWN_APPROVAL);
     } else if (row?.status === "pending_approval") {
       // no inquiry behind it (inquiry_id null, or one that does not resolve) and not a screen draft: nobody asked, so
       // the recipient's own newest marketing / all record on the dispatch's channel decides

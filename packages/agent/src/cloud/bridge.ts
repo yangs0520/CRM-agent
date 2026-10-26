@@ -2691,6 +2691,10 @@ export class CloudBridge {
     const customer = await this.crm.getCustomer(inquiry.customer_id);
     if (!customer) throw new Refused("고객이 없습니다");
     if ((await withdrawnCustomers(this.db, [customer.customer_id])).size) throw new Refused("수신을 거부한 고객입니다 — 메시지를 보낼 수 없습니다");
+    // kit 0.12.10 review: a buyer is one person - an opt-out on another channel of the customer's ERP buyer stops the offer
+    // as it stops a draft (draft()); kept as data.buyer_code so the approval and the Telegram sender check it again
+    const buyerCode = (await linkedBuyer(this.db, customer.customer_id))?.code ?? null;
+    if (buyerCode && (await buyerWithdrawn(this.db, buyerCode))) throw new Refused(BUYER_WITHDRAWN);
     const { rows } = await this.db.query<{ search_id: string; data: Record<string, unknown> }>(
       "SELECT search_id, data FROM crm_searches WHERE inquiry_id = $1 ORDER BY created_at DESC, search_id DESC LIMIT 1",
       [inquiry.inquiry_id],
@@ -2719,7 +2723,7 @@ export class CloudBridge {
       channel = d.channel;
     }
     const plan = offerPicks({ dispatchId, inquiry, customer, channel, clusterId: null, picks: chosen, vehicles: chosen.map((p) => byKey.get(p.lot_key)).filter((v): v is Vehicle => !!v), now: at, cfg });
-    await this.crm.recordDispatch({ ...plan, kind: "offer", drafted_by: by, proposed_from: search.search_id, ...(req.note ? { note: req.note } : {}) });
+    await this.crm.recordDispatch({ ...plan, kind: "offer", drafted_by: by, proposed_from: search.search_id, ...(buyerCode ? { buyer_code: buyerCode } : {}), ...(req.note ? { note: req.note } : {}) });
     this.log(`cloud-sync proposal dispatch=${dispatchId.slice(0, 18)} cars=${chosen.length}`);
   }
 

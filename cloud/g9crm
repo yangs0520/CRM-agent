@@ -35,8 +35,8 @@
 #   tg webhook [--force]       Telegram 에 웹훅 등록(setWebhook <공개 주소>/webhooks/telegram · 비밀 값 · Business 업데이트만)
 #                              — 다른 주소가 걸려 있으면 멈춤(다른 프로그램의 봇이 아닌지 확인한 뒤 --force)
 #   tg webhook off             웹훅 등록 지움(deleteWebhook — 대기 중인 업데이트는 그대로 둠)
-#   tg status                  봇 · 웹훅(대기 · 마지막 오류) · 연결한 회사 계정(사용자 ID) · 수신함 · 첨부 — '!!' 줄(0.12.9
-#                              검토): 발송 계정이 허용 · 연결된 회사 계정이 아님 · Business 봇이 받지 못한 보낸 메시지
+#   tg status                  봇 · 웹훅(대기 · 마지막 오류) · 연결한 회사 계정(사용자 ID) · 수신함 · 첨부 — '!!' 줄(키트
+#                              0.12.10): 발송 계정이 허용 · 연결된 회사 계정이 아님 · Business 봇이 받지 못한 보낸 메시지
 #   tg allow <사용자 ID>       연결한 회사 Telegram 계정 허용(ID 는 tg status 에 나옴) — 이때부터 그 계정의 1:1 대화를
 #                              기록(보류분 포함). ID 없이 tg allow 는 대기 중인 계정과 그 명령만 보여 줌(허용하지 않음)
 #   tg deny <사용자 ID>        그 계정 거절 — 보류분을 지우고 앞으로 오는 것도 기록하지 않음
