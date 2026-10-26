@@ -51,6 +51,9 @@
 #   erp auto [on|off]          ERP 거래 단계 자동 이동(키트 0.12.9 — ERP 문서에 이어진 진행 거래를 ERP 사실대로 앞으로만,
 #                              하나만 맞는 문서는 자동 연결) 켬 · 끔(erp-auto.env) — 없으면 지금 상태. 기본은 켬, 끄면 제안만
 #   erp feed|ack|link|unlink|status …   ERP 접속 포인트 (docs/ERP_INTERFACE.md)
+#   search auto [on|off]       새 문의 자동 탐색(키트 0.12.10 — 고객 문의가 들어오면 그 조건으로 AAA 검색을 저절로 돌려 저장 →
+#                              대화 화면에 추천 차량, 고르고 [차량 제시] → 발송 승인 → 마킹 · 추적; 보내는 것은 없음) 켬 · 끔
+#                              (auto-search.env) — 없으면 지금 상태. 기본은 켬
 #   mq-check [--release R]     AAA 검색 MQ 왕복 시험 한 번(TLS · 로그인 · 응답 큐 · 최소 X2) → "worker 가 N ms 에 답함" / "worker 없음"
 #   x5-check ['<lot_key>' …]   X5 출품 조회 한 번(메타데이터 ID 토큰 → POST /x5/lots) — 키 없이는 시험 키(없음이 정상)
 #   web-posts [on|off]         웹 게시 인계(웹이 승인키로 공개한 WhatsApp 게시 → CRM 발송 승인 대기열; 발송은 꺼진 채) 켬 ·
@@ -1204,6 +1207,48 @@ drive_sa() {
   if [[ "$sa" =~ $SA_EMAIL_RE ]]; then printf '%s' "$sa"; fi
 }
 
+# $ETC_DIR/auto-search.env (0644 root, kept across setup runs): CRM_AUTO_SEARCH=on|off - kit 0.12.10 (PRD §3 D36): the
+# bridge searches each new customer inquiry (of the last 3 days, without a stored search) by itself and stores it as the
+# inquiry's search (actor crm:auto) unless it reads off (cloud/bridge.ts autoSearchFromEnv - any case, spaces around);
+# nothing is sent - a person still picks, offers and approves. No file = on.
+auto_search_value() {
+  local v=""
+  if [ -r "$ETC_DIR/auto-search.env" ]; then v="$(sed -n 's/^CRM_AUTO_SEARCH=//p' "$ETC_DIR/auto-search.env" | tail -n 1)"; fi
+  printf '%s' "$v"
+}
+auto_search_on() {
+  local v
+  v="$(auto_search_value | tr '[:upper:]' '[:lower:]')"; v="${v//[[:space:]]/}"
+  [ "$v" != off ]
+}
+auto_search_write() {
+  install -d -m 755 "$ETC_DIR"
+  printf '# G9 CRM — 새 문의 자동 탐색, written by sudo g9crm search auto on|off (setup keeps it)\nCRM_AUTO_SEARCH=%s\n' "$1" > "$ETC_DIR/auto-search.env.new"
+  chmod 644 "$ETC_DIR/auto-search.env.new"; mv -f "$ETC_DIR/auto-search.env.new" "$ETC_DIR/auto-search.env"
+}
+# search auto [on|off]: without an argument the state; on | off written and the bridge restarted
+auto_search() {
+  case "$#:${1:-}" in
+    0:)
+      if auto_search_on; then
+        echo "새 문의 자동 탐색: 켜짐 — 고객 문의(최근 3일 · 저장한 검색 없음)가 들어오면 다음 동기화에서 그 조건으로 AAA 검색을 돌려 문의의 검색으로 저장합니다(한 번에 2건 · 실패하면 10분 뒤 다시, 모두 3번). 대화 화면에 추천 차량이 뜨고, 사람이 골라 [차량 제시] → 발송 승인 → 마킹 · 추적 — 보내는 것은 없음"
+        echo "끄기: sudo g9crm search auto off ([탐색] 단추는 그대로)"
+      else
+        echo "새 문의 자동 탐색: 꺼짐(CRM_AUTO_SEARCH=off) — 문의마다 대화 화면의 [탐색] 으로 검색합니다"
+        echo "켜기: sudo g9crm search auto on"
+      fi ;;
+    1:on)
+      auto_search_write on
+      echo "새 문의 자동 탐색을 켰습니다(CRM_AUTO_SEARCH=on) — 다음 동기화부터 최근 3일 문의 중 검색이 없는 것을 차례로 검색해 저장합니다"
+      restart_enabled g9-crm-sync ;;
+    1:off)
+      auto_search_write off
+      echo "새 문의 자동 탐색을 껐습니다(CRM_AUTO_SEARCH=off) — 이미 저장한 검색 · 추천은 그대로입니다"
+      restart_enabled g9-crm-sync ;;
+    *) echo "sudo g9crm search auto [on|off]"; exit 2 ;;
+  esac
+}
+
 erp_usage() { echo "sudo g9crm erp drive [<폴더 URL 또는 ID> | off] | erp import [--force] [<JSON 경로>] | erp auto [on|off] | erp feed|ack|link|unlink|status …"; }
 
 # $ETC_DIR/erp-auto.env (0644 root, kept across setup runs): CRM_ERP_AUTO_STAGE=on|off - kit 0.12.9 (PRD §3 D35, Q165):
@@ -1438,6 +1483,8 @@ case "${1:-}" in
     round_status
     if [ -n "$AAA" ]; then echo "[AAA norm/] 시험 대역${MQ_ON:+(MQ 가 답하지 못할 때 대신)} — gs://$AAA/norm/ 읽기 (문장 임베딩 아님 · 발송 없음)"
     elif [ -z "$MQ_ON" ]; then echo "[AAA 검색] 연결 전 — 문의 해석과 보낼 X2 요청만 (켜기: Cloud Shell 에서 AAA_NORM_BUCKET=<버킷> 을 붙여 bootstrap)"; fi
+    if auto_search_on; then echo "  새 문의 자동 탐색: 켜짐 — 들어온 문의를 그 조건으로 검색해 저장 · 추천만, 보내는 것 없음 (끄기: sudo g9crm search auto off)"
+    else echo "  새 문의 자동 탐색: 꺼짐(CRM_AUTO_SEARCH=off — 켜기: sudo g9crm search auto on)"; fi
     X5="$(setting CRM_X5_URL)"
     if [ -n "$X5" ]; then
       echo "[X5 출품 조회] $X5/x5/lots · 마지막 성공 $(kst "$(jq -r '.x5.last_ok_at // empty' "$STATUS_FILE" 2>/dev/null || true)") (확인: sudo g9crm x5-check)"
@@ -1668,6 +1715,11 @@ case "${1:-}" in
       auto) shift 2; erp_auto "$@" ;;
       *) shift; crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- erp "$@" ;;
     esac ;;
+  search)
+    case "${2:-}" in
+      auto) shift 2; auto_search "$@" ;;
+      *) echo "sudo g9crm search auto [on|off]"; exit 2 ;;
+    esac ;;
   mq-check)
     [ -s "$CREDS/mq.env" ] || { echo "MQ 접속 정보가 없습니다 — Cloud Shell 에서 bootstrap.sh 를 다시 실행하세요"; exit 1; }
     shift; crm_with "$ETC_DIR/crm.env" "$CREDS/mq.env" -- mq-check "$@" ;;
@@ -1723,7 +1775,7 @@ case "${1:-}" in
         esac ;;
       *) echo "사용: sudo g9crm web | web user list | web user add <Google 이메일> <approver|staff|viewer> | web user off <Google 이메일>"; exit 2 ;;
     esac ;;
-  sync) crm_with "$ETC_DIR/crm.env" "$ETC_DIR/erp.env" "$ETC_DIR/erp-auto.env" "$ETC_DIR/tg-send.env" "$ETC_DIR/studio-pages.env" "$CREDS/db.env" "$CREDS/mq.env" -- cloud-sync --once ;;
+  sync) crm_with "$ETC_DIR/crm.env" "$ETC_DIR/erp.env" "$ETC_DIR/erp-auto.env" "$ETC_DIR/auto-search.env" "$ETC_DIR/tg-send.env" "$ETC_DIR/studio-pages.env" "$CREDS/db.env" "$CREDS/mq.env" -- cloud-sync --once ;;
   migrate) crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- migrate ;;
   version) echo "키트 $(cat "$CRM_ROOT/.kit_version" 2>/dev/null || echo 기록 없음) · crm $(crm_with "$ETC_DIR/crm.env" -- version 2>/dev/null || echo ?)" ;;
   ""|-h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d' ;;

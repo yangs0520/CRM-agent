@@ -43,6 +43,7 @@ import { redactForLabeling } from "../messages/dataset.js";
 import { fmtFixed, fmtInt, fmtMoney } from "../money.js";
 import { RuleBasedInquiryParser } from "../parser/rules.js";
 import { ADHOC_DAYS, AdhocSearchRepository, MAX_ADHOC, type AdhocSearchRow } from "../storage/adhoc-searches.js";
+import { AUTO_ACTOR } from "../storage/deals.js";
 import type { Db } from "../storage/db.js";
 import { CrmRepository } from "../storage/repository.js";
 import { REASON_LABELS } from "../trial/console.js";
@@ -135,6 +136,11 @@ export interface CloudSearch {
   backend: SearchBackend;
   /** A search stored in the CRM (crm_searches - its picks can be offered and tracked); false for a dry run. */
   stored: boolean;
+  /**
+   * Kit 0.12.10: a stored search the CRM ran by itself as the inquiry came in (searched_by crm:auto - cloud/bridge.ts
+   * autoSearch); false for one a person ran ([탐색]) and every dry run. Absent from a VM before 0.12.10.
+   */
+  auto?: boolean;
   /** What the result is (시험 대역 T / AAA 연결 전 …). */
   note: string;
   aaa_date: string | null;
@@ -184,7 +190,30 @@ export interface CloudInquiry {
   step: 1 | 2 | 3;
   /** Kit 0.12.6: the offers of lots for this inquiry, newest first (the cars by VIS). */
   offers: CloudInquiryOffer[];
+  /**
+   * Kit 0.12.10: its automatic search while none is stored (CloudInquiries.auto_search on); null with a stored search, for
+   * a test, with the switch off and for an inquiry older than AUTO_SEARCH_DAYS. Absent from a VM before 0.12.10.
+   */
+  auto_search?: CloudAutoSearch | null;
 }
+
+/** Kit 0.12.10 (owner 2026-10-26 ③): a new inquiry's automatic search not stored yet (cloud/bridge.ts autoSearch). */
+export interface CloudAutoSearch {
+  /** waiting: the next passes search it (AUTO_SEARCH_PER_PASS a pass, newest first); failed: tried; skipped: not searched (reason - a customer who withdrew consent). */
+  state: "waiting" | "failed" | "skipped";
+  /** The last try; null while waiting. */
+  at: string | null;
+  attempts: number;
+  /** failed: the next try; null when given up (AUTO_SEARCH_TRIES tries). */
+  next_at: string | null;
+  /** Why it failed or was skipped (the search's refusal text - no customer data). */
+  reason: string | null;
+}
+
+/** Kit 0.12.10: a customer inquiry of these last days without a stored search is searched by itself (cloud/bridge.ts autoSearch). */
+export const AUTO_SEARCH_DAYS = 3;
+/** Tries of an automatic search that failed (10 minutes apart). */
+export const AUTO_SEARCH_TRIES = 3;
 
 /** One offer of an inquiry (kit 0.12.6): its dispatch, approval state and cars. */
 export interface CloudInquiryOffer {
@@ -239,6 +268,11 @@ export interface CloudInquiries {
    */
   backend: { kind: "mq" | "aaa-norm" | "none"; bucket: string | null; dates: string[]; latest: string | null; scope: string | null; error: string | null; mq?: CloudMqBackend };
   inquiries: CloudInquiry[];
+  /**
+   * Kit 0.12.10: new customer inquiries are searched by themselves - the switch is on (CRM_AUTO_SEARCH, `sudo g9crm search
+   * auto on|off`) and this VM can search AAA (MQ or norm/); absent from a VM before 0.12.10 (the screen reads it as off).
+   */
+  auto_search?: boolean;
   /** Kit 0.12.6: the ad-hoc searches of the last 90 days (at most 200), newest first. */
   adhoc_days: number;
   adhoc: CloudAdhocSearch[];
@@ -610,6 +644,7 @@ export function storedSearch(s: Record<string, unknown>, lots: ReadonlyMap<strin
   return {
     ...emptySearch(norm ? "aaa-norm" : "mq", norm ? (typeof s.backend_note === "string" ? s.backend_note : storedNormNote({ days: [], scope: null }, null)) : NOTE_MQ),
     stored: true,
+    auto: s.searched_by === AUTO_ACTOR,
     at: typeof s.created_at === "string" ? s.created_at : null,
     aaa_scope: typeof s.created_at === "string" && filters ? listingScopeText(ListingFilter.safeParse(filters.listing).data, s.created_at) : null,
     release: typeof s.release_id === "string" ? s.release_id : null,
@@ -785,8 +820,11 @@ export class InquiryExporter {
     };
   }
 
-  /** inquiries.json: the real inquiries of the last 14 days (at most 300, newest first) and the given tests. */
-  async build(db: Db, now: Date, cfg: AgentConfig, tests: readonly CloudInquiry[]): Promise<CloudInquiries> {
+  /**
+   * inquiries.json: the real inquiries of the last 14 days (at most 300, newest first) and the given tests; with
+   * `autoSearch` (kit 0.12.10 - the bridge's switch) each one's automatic search while none is stored.
+   */
+  async build(db: Db, now: Date, cfg: AgentConfig, tests: readonly CloudInquiry[], opts: { autoSearch?: boolean } = {}): Promise<CloudInquiries> {
     const crm = new CrmRepository(db);
     const since = new Date(now.getTime() - INQUIRY_DAYS * 86_400_000).toISOString();
     const { rows } = await db.query<{ data: unknown; customer: unknown; tg_user_id: string | null; inquiry_no: string | null }>(
@@ -812,6 +850,26 @@ export class InquiryExporter {
       );
       for (const x of s.rows) stored.set(x.inquiry_id, x.data);
     }
+    // kit 0.12.10: the automatic searches tried (crm_auto_searches) - only while the switch is on and AAA can be searched
+    const autoSearch = opts.autoSearch === true && (!!this.mq || !!this.aaa);
+    const autoRows = new Map<string, { state: string; attempts: number; next_at: Date | string | null; at: Date | string; reason: string | null }>();
+    if (autoSearch && ids.length) {
+      const a = await db.query<{ inquiry_id: string; state: string; attempts: number; next_at: Date | string | null; at: Date | string; reason: string | null }>(
+        "SELECT inquiry_id, state, attempts, next_at, at, reason FROM crm_auto_searches WHERE inquiry_id = ANY($1::text[])",
+        [ids],
+      );
+      for (const x of a.rows) autoRows.set(x.inquiry_id, x);
+    }
+    const autoSince = now.getTime() - AUTO_SEARCH_DAYS * 86_400_000;
+    const autoOf = (q: Inquiry): CloudAutoSearch | null => {
+      if (!autoSearch || stored.has(q.inquiry_id)) return null;
+      const r = autoRows.get(q.inquiry_id);
+      if (r && (r.state === "failed" || r.state === "skipped"))
+        return { state: r.state, at: new Date(r.at).toISOString(), attempts: r.attempts, next_at: r.state === "failed" && r.next_at ? new Date(r.next_at).toISOString() : null, reason: r.reason };
+      // stored, then the search was removed: nothing more is tried
+      if (r) return null;
+      return new Date(q.created_at).getTime() >= autoSince ? { state: "waiting", at: null, attempts: 0, next_at: null, reason: null } : null;
+    };
     // the offers of lots for these inquiries (kit 0.12.6 - 제시): not drafts, with lots
     const { rows: offerRows } = ids.length
       ? await db.query<{ dispatch_id: string; inquiry_id: string; status: string; created_at: Date | string; decided_at: Date | string | null; send_state: string | null; lot_keys: unknown }>(
@@ -931,6 +989,7 @@ export class InquiryExporter {
         // 3 제시: an offer waiting or approved - a rejected one stays in offers (the history) but presented nothing
         step: offers.some((o) => o.status !== "rejected") ? 3 : s ? 2 : 1,
         offers,
+        auto_search: autoOf(q),
       });
     }
     for (const id of [...this.runs.keys()]) if (!keep.has(id)) this.runs.delete(id);
@@ -950,6 +1009,7 @@ export class InquiryExporter {
         ...(this.mq ? { mq: this.mqState() } : {}),
       },
       inquiries: all,
+      auto_search: autoSearch,
       adhoc_days: ADHOC_DAYS,
       adhoc,
     };

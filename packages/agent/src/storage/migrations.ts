@@ -1270,6 +1270,29 @@ ALTER TABLE crm_erp_contracts ADD CONSTRAINT crm_erp_contracts_quote_check
 CREATE INDEX crm_erp_contracts_pi_no ON crm_erp_contracts (pi_no) WHERE pi_no IS NOT NULL;
 `,
   },
+  {
+    version: "026_auto_search",
+    sql: `
+-- 자동 탐색 (kit 0.12.10, owner 2026-10-26 ③ "고객 인쿼리 입력시 > AAA 함수 호출: 고객+조건식 입력 > 조건 부합 차량 데이터
+-- 탐색 > 탐색 완료시: 결과 값 > 차량 제시 추천"): each customer inquiry is searched once by itself when it comes in
+-- (cloud/bridge.ts autoSearch) and stored as its search by crm:auto - here what came of it: stored (the search, its
+-- backend and picks), failed (tried again after 10 minutes, three times in all) or skipped (why: a withdrawn customer, no
+-- AAA search on this VM). The reason is the VM's own Korean words - never a customer's text, a lot key or a VIN.
+CREATE TABLE crm_auto_searches (
+  inquiry_id  text PRIMARY KEY REFERENCES crm_inquiries (inquiry_id) ON DELETE CASCADE,
+  state       text NOT NULL CHECK (state IN ('stored', 'failed', 'skipped')),
+  search_id   text,
+  backend     text CHECK (backend IN ('mq', 'aaa-norm')),
+  picks       integer CHECK (picks >= 0),
+  reason      text CHECK (char_length(reason) <= 300),
+  attempts    integer NOT NULL DEFAULT 1 CHECK (attempts >= 1),
+  next_at     timestamptz,
+  at          timestamptz NOT NULL,
+  CHECK (state <> 'stored' OR (search_id IS NOT NULL AND backend IS NOT NULL AND picks IS NOT NULL))
+);
+CREATE INDEX crm_auto_searches_retry ON crm_auto_searches (next_at) WHERE state = 'failed';
+`,
+  },
 ];
 
 /**

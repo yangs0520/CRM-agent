@@ -90,7 +90,7 @@ import { parseEvalSet } from "./eval/grades.js";
 import { runEvalSearch } from "./eval/harness.js";
 import { formatEvalReport } from "./eval/report.js";
 import { AaaNormBackend } from "./cloud/aaa-norm.js";
-import { CloudBridge, parseApprovers, passLine, runCloudSyncLoop, SyncWake } from "./cloud/bridge.js";
+import { autoSearchFromEnv, CloudBridge, parseApprovers, passLine, runCloudSyncLoop, SyncWake } from "./cloud/bridge.js";
 import { startWebApi, StateMirror } from "./cloud/web-api.js";
 import { FIREBASE_JWKS_URL, FirebaseTokenVerifier, JwksCache, PROJECT_ID_RE } from "./cloud/web-auth.js";
 import { normalizeWebEmail, WEB_ROLE_NAME, WEB_ROLES, WebUserRepository, type WebRole } from "./storage/web-users.js";
@@ -214,7 +214,9 @@ commands:
                                   CRM_X5_URL the collector's thumbnails of STUDIO_THUMBS jobs are fetched beside the
                                   loop (GET /x5/thumb -> thumbs/<job>/<VIS>/<k>.json); CRM_THUMBS=off switches that off.
                                   ERP deal stages (0.12.9): open deals are linked to their ERP document and moved forward
-                                  by its stage (actor crm:erp); CRM_ERP_AUTO_STAGE=off leaves it to suggestions
+                                  by its stage (actor crm:erp); CRM_ERP_AUTO_STAGE=off leaves it to suggestions.
+                                  Automatic search (0.12.10): each new customer inquiry is searched by itself and stored
+                                  (actor crm:auto - its recommendations wait for a person); CRM_AUTO_SEARCH=off stops it
                                   Dedicated screen (0.12.7): --web PORT or CRM_WEB_PORT (the kit: 8794) with
                                   CRM_WEB_PROJECT = the Firebase project opens the web API (POST /api/v1/me|state|
                                   requests|result|test|thumbs|thumb-pack, Firebase ID token, roles of web-users) on
@@ -793,6 +795,8 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
   const telegramSend = telegramSendFromEnv(env);
   // kit 0.12.9: the ERP's documents link and move open deals unless CRM_ERP_AUTO_STAGE=off (erp/deal-stages.ts)
   const erpAutoStage = erpAutoStageFromEnv(env);
+  // kit 0.12.10: every new customer inquiry searched by itself and stored, unless CRM_AUTO_SEARCH=off (cloud/bridge.ts)
+  const autoSearch = autoSearchFromEnv(env);
   const aaaBucket = (env.CRM_AAA_NORM_BUCKET ?? "").trim();
   if (aaaBucket && !BUCKET_RE.test(aaaBucket)) throw new UsageError(`invalid CRM_AAA_NORM_BUCKET ${JSON.stringify(aaaBucket)}`);
   if (aaaBucket && aaaBucket === bucket) throw new UsageError("CRM_AAA_NORM_BUCKET must be the AUTO AUCTION ANALYSIS bucket, not the CRM bucket");
@@ -840,7 +844,7 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
     const bridge = new CloudBridge(db, {
       // kit 0.12.8: a search a person runs asks X5 for its hits' photos over the same thumbnail source
       store, approvers, inquiries: new InquiryExporter({ aaa, mq: live?.backend ?? null, thumbs: thumbSource }), telegramSend, erp, studio: studio.flow, signal: stop.signal,
-      thumbs: { available: !!fetcher, off: fetcher ? null : THUMBS_OFF }, mirror, erpAutoStage,
+      thumbs: { available: !!fetcher, off: fetcher ? null : THUMBS_OFF }, mirror, erpAutoStage, autoSearch,
     });
     const passLog = (line: string) => console.log(live ? `${line} mq=${live.client.status().state}` : line);
     if (live) {
@@ -873,7 +877,7 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
     ticker = setInterval(writeStatus, 10_000);
     ticker.unref();
     const searchLine = [live ? `MQ ${live.target}` : null, aaa ? `gs://${aaaBucket}/norm/ (시험 대역${live ? ", 대신" : ""})` : null].filter(Boolean).join(" → ") || "연결 전";
-    console.log(`cloud-sync: gs://${bucket} every ${interval} s, approvers ${approvers.length}, AAA ${searchLine}, X5 ${x5 ? x5.url : "꺼짐"}, ERP 원장 ${erp ? "Drive" : "꺼짐"}, ERP 거래 단계 ${erpAutoStage ? "자동" : "제안만(CRM_ERP_AUTO_STAGE=off)"}, Telegram 발송 ${telegramSend ? "켜짐" : "꺼짐"}, 고객 사진 페이지 ${!studio.flow.customerPages ? "꺼짐" : studioClient ? "요청 가능" : "켜짐 · MQ 없음"}, 썸네일 ${fetcher ? "켜짐" : x5 ? "꺼짐(CRM_THUMBS=off)" : "꺼짐(X5 없음)"}, 전용 주소 ${webServer && web ? `웹 API :${web.port} (Firebase ${web.project})` : "꺼짐"} (Ctrl+C to stop)`);
+    console.log(`cloud-sync: gs://${bucket} every ${interval} s, approvers ${approvers.length}, AAA ${searchLine}, X5 ${x5 ? x5.url : "꺼짐"}, ERP 원장 ${erp ? "Drive" : "꺼짐"}, ERP 거래 단계 ${erpAutoStage ? "자동" : "제안만(CRM_ERP_AUTO_STAGE=off)"}, 새 문의 자동 탐색 ${autoSearch ? "켜짐" : "꺼짐(CRM_AUTO_SEARCH=off)"}, Telegram 발송 ${telegramSend ? "켜짐" : "꺼짐"}, 고객 사진 페이지 ${!studio.flow.customerPages ? "꺼짐" : studioClient ? "요청 가능" : "켜짐 · MQ 없음"}, 썸네일 ${fetcher ? "켜짐" : x5 ? "꺼짐(CRM_THUMBS=off)" : "꺼짐(X5 없음)"}, 전용 주소 ${webServer && web ? `웹 API :${web.port} (Firebase ${web.project})` : "꺼짐"} (Ctrl+C to stop)`);
     const thumbLoop = fetcher ? runThumbLoop(fetcher, { signal: stop.signal }) : Promise.resolve();
     await runCloudSyncLoop(bridge, { intervalSeconds: interval, signal: stop.signal, log: passLog, wake });
     await thumbLoop;

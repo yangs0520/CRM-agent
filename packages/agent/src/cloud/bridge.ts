@@ -173,6 +173,7 @@ import { SettingsStore } from "../storage/settings.js";
 import { BUYER_WITHDRAWN, buyerWithdrawn, ConsentWithdrawnError, DispatchApprovals, SendUnavailableError, TG_SEND_REFUSED, withdrawnCustomers } from "../v6/approvals.js";
 import { buildBuyers, type CloudBuyers } from "./buyers.js";
 import {
+  AUTO_ACTOR,
   DEAL_DOCS,
   DEAL_EDIT_FIELDS,
   DEAL_ID_RE,
@@ -201,6 +202,8 @@ import { AaaDataError, type AaaRun } from "./aaa-norm.js";
 import type { ObjectStore } from "./gcs.js";
 import { roleRefusal, webAccess, WebUserRepository, type WebUserRow } from "../storage/web-users.js";
 import {
+  AUTO_SEARCH_DAYS,
+  AUTO_SEARCH_TRIES,
   customerNames,
   inquiriesToday,
   InquiryExporter,
@@ -631,6 +634,8 @@ export interface BuildStateOptions {
   erpConfigured?: boolean;
   /** Kit 0.12.9: the ERP links and moves open deals on this VM (customers.json erp_auto_stage). */
   erpAutoStage?: boolean;
+  /** Kit 0.12.10: new customer inquiries are searched by themselves on this VM (inquiries.json auto_search). */
+  autoSearch?: boolean;
   /** STUDIO_CUSTOMER_PAGES of this VM (web_pages.json customer_pages - the screen's [사진 페이지 요청]). */
   customerPages?: boolean;
   /** Kit 0.12.3: the bridge can send photos.info (photo_info.json available). */
@@ -717,7 +722,7 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
   }
   // inquiries: parsed values and the latest search of each (and the screen's tests)
   const tests = opts.tests ?? [];
-  const inquiries = await (opts.inquiries ?? new InquiryExporter()).build(db, now, cfg, tests);
+  const inquiries = await (opts.inquiries ?? new InquiryExporter()).build(db, now, cfg, tests, { autoSearch: opts.autoSearch === true });
   // customers, deals, notes (대화 · 고객 로그 · 거래 진행); the ERP buyers (대화 › 바이어)
   const telegramSend = opts.telegramSend === true;
   const customers = await buildCustomers(db, now, { telegramSend, erpAutoStage: opts.erpAutoStage === true });
@@ -1161,6 +1166,18 @@ export const SEARCH_THUMBS_PER_DAY = 120;
 export const INQUIRY_SEARCH_NO_MQ = "AAA 검색(MQ)도 AAA norm/ 자료도 설정되어 있지 않아 탐색할 수 없습니다";
 export const inquirySearchBusy = (why: string): string => `지금 AAA 검색을 할 수 없습니다 — ${why}`.slice(0, 300);
 export const inquirySearchFailed = (why: string): string => `AAA 검색이 답하지 않았습니다 — ${why}`.slice(0, 300);
+/** Kit 0.12.10 (autoSearch): automatic searches a pass at most (each one AAA's search and up to 15 s of photo lookups); the rest wait. */
+export const AUTO_SEARCH_PER_PASS = 2;
+/** An automatic search that failed is tried again this much later (AUTO_SEARCH_TRIES in all - cloud/inquiries.ts). */
+const AUTO_SEARCH_RETRY_MS = 10 * 60_000;
+/** The cloud-sync service's switch (`sudo g9crm search auto on|off` - /etc/g9-crm/auto-search.env); no file = on. */
+export const AUTO_SEARCH_ENV = "CRM_AUTO_SEARCH";
+/** CRM_AUTO_SEARCH: on unless it reads "off" (any case, spaces around). */
+export const autoSearchFromEnv = (env: Readonly<Record<string, string | undefined>>): boolean => (env[AUTO_SEARCH_ENV] ?? "").trim().toLowerCase() !== "off";
+/** The stored search of an inquiry's automatic search: one per inquiry, whatever pass makes it. */
+export const autoSearchId = (inquiryId: string): string => `S-${createHash("sha256").update(`crm-auto-search:${inquiryId}`).digest("hex").slice(0, 24)}`;
+/** crm_auto_searches.reason of a customer who withdrew consent (the screen: "자동 탐색 안 함 — …"). */
+export const AUTO_SEARCH_WITHDRAWN = "수신을 거부한 고객입니다";
 /** Kit 0.12.10: MQ could not answer and the norm/ 대신 경로 could not be read either. */
 export const inquirySearchNormFailed = (why: string | null, norm: string): string => `${why ? `AAA 검색 대신 norm/ 자료로 찾지 못했습니다 (${why}) — ` : ""}${norm}`.slice(0, 300);
 export const PROPOSAL_NO_SEARCH = "저장한 검색이 없습니다 — 먼저 [탐색]으로 검색을 저장하세요";
@@ -1416,6 +1433,8 @@ export interface PassReport {
   deals: number;
   /** Deals moved to 탐색 / 제시 by themselves this pass - kit 0.12.9: and by the ERP (erp/deal-stages.ts, erpAutoStage). */
   auto_moves: number;
+  /** Kit 0.12.10: inquiries searched by themselves this pass (autoSearch). */
+  auto_searches?: number;
   /** ERP buyers in buyers.json. */
   buyers: number;
 }
@@ -1475,6 +1494,11 @@ export interface CloudBridgeOptions {
    * the ERP only suggests (stage_hint) as in kit 0.12.8.
    */
   erpAutoStage?: boolean;
+  /**
+   * Kit 0.12.10 (owner 2026-10-26 ③): new customer inquiries are searched by themselves and stored (autoSearch). The
+   * cloud-sync service sets it from CRM_AUTO_SEARCH (on unless "off"); default false here.
+   */
+  autoSearch?: boolean;
 }
 
 /** What the bridge needs of studio/flow.ts WebDraftFlow (kit 0.12.5: its marks too). */
@@ -1525,11 +1549,13 @@ export class CloudBridge {
    * ERP's documents on open deals when erpAutoStage), then the state files.
    */
   async runOnce(): Promise<PassReport> {
-    const report: PassReport = { requests: 0, ok: 0, rejected: 0, deferred: 0, uploaded: [], pending_approvals: 0, messages: 0, inquiries: 0, customers: 0, deals: 0, auto_moves: 0, buyers: 0 };
+    const report: PassReport = { requests: 0, ok: 0, rejected: 0, deferred: 0, uploaded: [], pending_approvals: 0, messages: 0, inquiries: 0, customers: 0, deals: 0, auto_moves: 0, buyers: 0, auto_searches: 0 };
     await this.processRequests(report);
     await this.waitPhotos();
     await this.erpTick();
     await this.relink();
+    // kit 0.12.10: new customer inquiries searched by themselves - before the moves, so a deal of one moves to 탐색 now
+    if (this.opts.autoSearch === true) await this.autoSearch(report);
     // 탐색 · 제시 move on by themselves (PRD Q73); a failure here never stops the pass
     try {
       report.auto_moves = (await this.deals.autoAdvance(this.now().toISOString())).length;
@@ -1540,7 +1566,7 @@ export class CloudBridge {
     if (this.opts.erpAutoStage === true) await this.erpDeals(report);
     const tests = await this.loadTests();
     const state = await buildCloudState(this.db, {
-      now: this.now, inquiries: this.inquiries, tests, telegramSend: this.telegramSend, erpConfigured: !!this.opts.erp, erpAutoStage: this.opts.erpAutoStage === true,
+      now: this.now, inquiries: this.inquiries, tests, telegramSend: this.telegramSend, erpConfigured: !!this.opts.erp, erpAutoStage: this.opts.erpAutoStage === true, autoSearch: this.opts.autoSearch === true,
       customerPages: this.opts.studio?.customerPages === true,
       photoInfoAvailable: this.opts.studio?.canRequest === true,
       photoInfoOff: !this.opts.studio ? STUDIO_NOT_CONFIGURED : this.opts.studio.canRequest ? null : this.opts.studio.sendingOffText ?? STUDIO_NOT_CONFIGURED,
@@ -2450,6 +2476,76 @@ export class CloudBridge {
    * MAX_LIST_HITS) get their photo reference from X5 before the search is stored - kept with it (hit_photos, by lot key in
    * the database), so inquiries.json shows it without asking X5 again.
    */
+  /**
+   * Kit 0.12.10 (owner 2026-10-26 ③ "고객 인쿼리 입력시 > AAA 함수 호출: 고객+조건식 입력 > 조건 부합 차량 데이터 탐색 > 조건 부합
+   * 차량 데이터 탐색 완료시: 결과 값 > 차량 제시 추천 > 제시 차량 중 선택 > 마킹 > 마킹 추적"): each customer inquiry of the last
+   * AUTO_SEARCH_DAYS without a stored search is searched by itself - its customer and conditions (the X2 the inquiry makes)
+   * to AAA's search over MQ, else the norm/ 대신 경로 (searchAndStore) - and stored as its search by crm:auto (AUTO_ACTOR),
+   * at most AUTO_SEARCH_PER_PASS a pass, newest first (the customer who just wrote waits least). The chat then shows its
+   * recommendations (추천) for a person to choose from and offer ([차량 제시] → 발송 승인 → AAA 추적, PRD §3 D31); nothing
+   * is sent here. Each inquiry once (crm_auto_searches): a search that failed is tried again AUTO_SEARCH_RETRY_MS later,
+   * AUTO_SEARCH_TRIES in all; a withdrawn customer is skipped. A VM with no AAA search at all (no MQ, no norm/) tries
+   * nothing. Logs: counts, the backend and error classes.
+   */
+  private async autoSearch(report: PassReport): Promise<void> {
+    if (!this.inquiries.mq && !this.inquiries.aaa) return;
+    const now = this.now();
+    let rows: Array<{ inquiry_id: string; customer_id: string; attempts: number | null }>;
+    try {
+      ({ rows } = await this.db.query<{ inquiry_id: string; customer_id: string; attempts: number | null }>(
+        `SELECT i.inquiry_id, i.customer_id, a.attempts FROM crm_inquiries i
+           LEFT JOIN crm_auto_searches a ON a.inquiry_id = i.inquiry_id
+          WHERE i.created_at >= $1
+            AND NOT EXISTS (SELECT 1 FROM crm_searches s WHERE s.inquiry_id = i.inquiry_id)
+            AND (a.inquiry_id IS NULL OR (a.state = 'failed' AND a.attempts < $3 AND a.next_at <= $2))
+          ORDER BY i.created_at DESC, i.inquiry_id LIMIT $4`,
+        [new Date(now.getTime() - AUTO_SEARCH_DAYS * 86_400_000).toISOString(), now.toISOString(), AUTO_SEARCH_TRIES, AUTO_SEARCH_PER_PASS],
+      ));
+    } catch (err) {
+      this.log(`cloud-sync auto search error=${(err as Error).name || "Error"}`);
+      return;
+    }
+    if (!rows.length) return;
+    const withdrawn = await withdrawnCustomers(this.db, [...new Set(rows.map((r) => r.customer_id))]);
+    const cfg = await new SettingsStore(this.db, "cloud-sync").loadConfig();
+    const record = (inquiryId: string, v: { state: "stored" | "failed" | "skipped"; search_id?: string | null; backend?: string | null; picks?: number | null; reason?: string | null; attempts: number; next_at?: string | null }) =>
+      this.db.query(
+        `INSERT INTO crm_auto_searches (inquiry_id, state, search_id, backend, picks, reason, attempts, next_at, at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         ON CONFLICT (inquiry_id) DO UPDATE SET state = EXCLUDED.state, search_id = EXCLUDED.search_id, backend = EXCLUDED.backend, picks = EXCLUDED.picks,
+           reason = EXCLUDED.reason, attempts = EXCLUDED.attempts, next_at = EXCLUDED.next_at, at = EXCLUDED.at`,
+        [inquiryId, v.state, v.search_id ?? null, v.backend ?? null, v.picks ?? null, v.reason ? [...v.reason].slice(0, 300).join("") : null, v.attempts, v.next_at ?? null, this.now().toISOString()],
+      );
+    for (const r of rows) {
+      const attempts = (r.attempts ?? 0) + 1;
+      try {
+        if (withdrawn.has(r.customer_id)) {
+          await record(r.inquiry_id, { state: "skipped", reason: AUTO_SEARCH_WITHDRAWN, attempts });
+          continue;
+        }
+        const [inquiry, customer] = [await this.crm.getInquiry(r.inquiry_id), await this.crm.getCustomer(r.customer_id)];
+        if (!inquiry || !customer) {
+          await record(r.inquiry_id, { state: "skipped", reason: !inquiry ? MARK_INQUIRY_MISSING : "고객이 없습니다", attempts });
+          continue;
+        }
+        const searchId = autoSearchId(r.inquiry_id);
+        try {
+          const saved = await this.searchAndStore(inquiry, customer, cfg, searchId, AUTO_ACTOR);
+          await record(r.inquiry_id, { state: "stored", search_id: searchId, backend: saved.backend, picks: saved.picks, attempts });
+          report.auto_searches = (report.auto_searches ?? 0) + 1;
+          this.log(`cloud-sync auto search=${searchId.slice(2, 14)} backend=${saved.backend} picks=${saved.picks} excluded=${saved.excluded}`);
+        } catch (err) {
+          // again in 10 minutes, three times in all (the screen then says to use [탐색])
+          const why = err instanceof Refused ? err.message : `자동 탐색 실패 (${(err as Error).name || "Error"})`;
+          await record(r.inquiry_id, { state: "failed", reason: why, attempts, next_at: attempts < AUTO_SEARCH_TRIES ? new Date(this.now().getTime() + AUTO_SEARCH_RETRY_MS).toISOString() : null });
+          this.log(`cloud-sync auto search failed attempts=${attempts} error=${err instanceof Refused ? "Refused" : (err as Error).name || "Error"}`);
+        }
+      } catch (err) {
+        // the database: the next pass reads the inquiry again
+        this.log(`cloud-sync auto search error=${(err as Error).name || "Error"}`);
+      }
+    }
+  }
+
   private async inquirySearch(req: CloudRequest, by: string): Promise<void> {
     const inquiry = await this.flowInquiry(req);
     const searchId = `S-${createHash("sha256").update(`crm-inquiry-search:${req.id}`).digest("hex").slice(0, 24)}`;

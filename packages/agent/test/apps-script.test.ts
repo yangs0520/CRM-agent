@@ -21,6 +21,7 @@ import {
   REQUEST_ID_RE,
   REQUEST_KINDS,
   STAGE_TABLE_OLD,
+  AUTO_SEARCH_WITHDRAWN,
   STATE_FILES,
   TESTS_PREFIX,
   type CloudApprovals,
@@ -45,7 +46,7 @@ import { AaaNormBackend } from "../src/cloud/aaa-norm.js";
 import { TG_STALE_ERROR, type CloudBuyer, type CloudBuyerContract, type CloudBuyers } from "../src/cloud/buyers.js";
 import { GcsClient } from "../src/cloud/gcs.js";
 import { DEAL_DAYS, type CloudCustomers } from "../src/cloud/customers.js";
-import { InquiryExporter, MAX_INQUIRY_TEXT, type CloudHit, type CloudInquiries, type CloudInquiryInput, type CloudSearch } from "../src/cloud/inquiries.js";
+import { InquiryExporter, MAX_INQUIRY_TEXT, type CloudHit, type CloudInquiries, type CloudInquiry, type CloudInquiryInput, type CloudSearch } from "../src/cloud/inquiries.js";
 import { LABEL_DISPLAY, MESSAGE_LABELS } from "../src/messages/taxonomy.js";
 import { CrmRepository, DEAL_DOCS, DEAL_EDIT_FIELDS, DEAL_ID_RE, DEAL_NEEDS_INQUIRY, DEAL_STAGE_GROUP_NAMES, DEAL_STAGE_GROUPS, DEAL_STAGES, DEAL_STATUS_NAMES, DEAL_STATUSES, DealRepository, DOC_STATES, INQUIRY_NO_RE, MessageRepository, PI_FIELDS, PI_FROM_ERP, PROPOSAL_KINDS, type Db } from "../src/storage/index.js";
 import { TARGET_NONE } from "../src/v6/inquiry-target.js";
@@ -1006,7 +1007,7 @@ describe("Apps Script manifest and files", () => {
 
   it("keeps the placeholder bucket, the version and the label codes in step with the CRM", () => {
     expect(CODE).toContain("var BUCKET = 'g9-crm-data-PROJECT';  // ← 설치 때 안내된 버킷 이름으로 바꾸세요");
-    expect(CODE).toContain("var GS_VERSION = 'crm-0.12.9';");
+    expect(CODE).toContain("var GS_VERSION = 'crm-0.12.10';");
     const ctx = loadCode(new MockGcs());
     expect(plain(ctx.MESSAGE_LABELS)).toEqual([...MESSAGE_LABELS]);
     expect(plain(ctx.REQUEST_KINDS)).toEqual(["DISPATCH_APPROVE", "DISPATCH_REJECT", "MESSAGE_RELABEL", "MESSAGE_STATE", "MESSAGE_STAGE", "INQUIRY_TEST", "DEAL_CREATE", "DEAL_STAGE", "DEAL_EDIT", "CUSTOMER_NOTE", "MESSAGE_DRAFT",
@@ -1092,7 +1093,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     gcs.put("requests/bbbbbbbb22222222.done.json", { ok: true });
     const diag = gs.doGet({ parameter: { diag: "" } });
     expect(diag.title).toBe("G9 CRM 진단");
-    for (const s of ["crm-0.12.9", EXEC_URL, BUCKET, "연결됨", "state/summary.json", "state/messages.json", "state/approvals.json", "state/inquiries.json", "state/customers.json", "state/buyers.json",
+    for (const s of ["crm-0.12.10", EXEC_URL, BUCKET, "연결됨", "state/summary.json", "state/messages.json", "state/approvals.json", "state/inquiries.json", "state/customers.json", "state/buyers.json",
       "state/templates.json", "state/web_pages.json", "state/photo_info.json", "state/photo_picks.json", "state/marks.json", "0.5.0", "처리 대기 요청: <b>1</b>건", "내부 매입 검토용 — 외부 공유 금지",
       "썸네일 읽기: 썸네일 작업 없음"]) expect(diag.content, s).toContain(s);
     expect(diag.content).not.toContain("BUCKET 을 설치 때"); // bucket was set
@@ -1139,7 +1140,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     expect(first.web_pages).toEqual(st.web_pages);
     expect(first.photo_info).toEqual(st.photo_info);
     expect(first.account).toBe(OWNER);
-    expect(first.gs_version).toBe("crm-0.12.9");
+    expect(first.gs_version).toBe("crm-0.12.10");
     expect(first.bucket).toBe(BUCKET);
     expect(first.unchanged).toEqual([]);
     const files = first.files as Record<string, { generation: string; updated: string; size: number }>;
@@ -1266,7 +1267,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     expect(id).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
     const req = gcs.json(`requests/${id}.json`)!;
     expect(Object.keys(req).sort()).toEqual(["actor", "at", "dispatch_id", "gs_version", "id", "kind", "note", "schema_version"]);
-    expect(req).toMatchObject({ schema_version: 1, id, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", actor: OWNER, gs_version: "crm-0.12.9" });
+    expect(req).toMatchObject({ schema_version: 1, id, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", actor: OWNER, gs_version: "crm-0.12.10" });
     expect(req.note).toBe("가".repeat(200));
     // a longer note is refused, not cut (the VM keeps 200 characters and refuses more)
     expect(() => gs.submitRequest({ kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", note: "가".repeat(201) })).toThrow(/메모는 200자까지입니다/);
@@ -1481,7 +1482,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     for (const [r, keys, values] of sent) {
       const req = gcs.json(`requests/${gs.submitRequest(r)}.json`)!;
       expect(Object.keys(req).sort(), String(r.kind)).toEqual([...base, ...keys].sort());
-      expect(req, String(r.kind)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.9", ...values });
+      expect(req, String(r.kind)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.10", ...values });
     }
     const n = gcs.names("requests/").length;
     const bad: Array<[unknown, RegExp]> = [
@@ -1544,7 +1545,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     for (const [r, keys, values] of sent) {
       const req = gcs.json(`requests/${gs.submitRequest(r)}.json`)!;
       expect(Object.keys(req).sort(), JSON.stringify(r)).toEqual([...base, ...keys].sort());
-      expect(req, JSON.stringify(r)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.9", ...values });
+      expect(req, JSON.stringify(r)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.10", ...values });
     }
     const n = gcs.names("requests/").length;
     const zw = "000\u200b-000-000000";
@@ -1626,7 +1627,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
     const id = gs.submitRequest({ kind: "INQUIRY_TEST", text: "  쏘렌토 2021\n디젤  ", date: " 2026-10-06 ", note: "ignored", dispatch_id: "d" });
     const req = gcs.json(`requests/${id}.json`)!;
     expect(Object.keys(req).sort()).toEqual(["actor", "at", "date", "gs_version", "id", "kind", "schema_version", "text"]);
-    expect(req).toMatchObject({ kind: "INQUIRY_TEST", text: "쏘렌토 2021\n디젤", date: "2026-10-06", actor: OWNER, gs_version: "crm-0.12.9" });
+    expect(req).toMatchObject({ kind: "INQUIRY_TEST", text: "쏘렌토 2021\n디젤", date: "2026-10-06", actor: OWNER, gs_version: "crm-0.12.10" });
     const plainId = gs.submitRequest({ kind: "INQUIRY_TEST", text: "아무거나" });
     expect(gcs.json(`requests/${plainId}.json`)).not.toHaveProperty("date");
     const bad: Array<[unknown, RegExp]> = [
@@ -1687,7 +1688,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
       const req = gcs.json(`requests/${gs.submitRequest(r)}.json`)!;
       expect(Object.keys(req).sort(), JSON.stringify(r)).toEqual([...base, ...keys].sort());
       expect(Object.keys((req.picks as Array<Record<string, unknown>> | undefined)?.[0] ?? { vis: 1, job: 1, idx: 1 }).sort(), JSON.stringify(r)).toEqual(["idx", "job", "vis"]);
-      expect(req, JSON.stringify(r)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.9", ...values });
+      expect(req, JSON.stringify(r)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.10", ...values });
     }
     // 50 cars of 6 photos (300 in all) is the most one save takes
     const fifty = Array.from({ length: 50 }, (_, i) => ({ vis: `TA${String(100000 + i)}`, job, idx: [6, 5, 4, 3, 2, 1] }));
@@ -1828,7 +1829,7 @@ describe("Code.gs (node:vm with Apps Script stubs)", () => {
       const id = gs.submitRequest(r);
       const req = gcs.json(`requests/${id}.json`)!;
       expect(Object.keys(req).sort(), JSON.stringify(r)).toEqual([...base, ...keys].sort());
-      expect(req, JSON.stringify(r)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.9", ...values });
+      expect(req, JSON.stringify(r)).toMatchObject({ kind: r.kind, actor: OWNER, gs_version: "crm-0.12.10", ...values });
       // the VM part (cloud/bridge.ts) takes them too - checked here once its kinds are in (built in parallel in kit 0.12.5)
       expect(checkRequest(req, id, [OWNER]), JSON.stringify(req)).toMatchObject({ ok: true, request: values });
     }
@@ -2085,7 +2086,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       // 요약
       await page.click('nav button[data-tab="summary"]');
       const sum = await page.textContent("#tab-summary");
-      for (const s of ["발송 승인 대기", "오늘 메시지", "미처리", "오늘 문의", "임의 검색 (최근 20건)", "메시지 단계 (Claude · 제안만)", "Claude 2건 (오늘 2) · 담당자 1건 (Claude 와 다름 1) · 기다림 3 · 실패 0", "문의·검색", "AAA 검색: 시험 대역 — gs://g9-aaa-data-test/norm/ · 최근 2026-10-06", "crm-0.12.9", "0.5.0", BUCKET, OWNER, "만든 시각 2026-10-11 11:59"]) expect(sum, s).toContain(s);
+      for (const s of ["발송 승인 대기", "오늘 메시지", "미처리", "오늘 문의", "임의 검색 (최근 20건)", "메시지 단계 (Claude · 제안만)", "Claude 2건 (오늘 2) · 담당자 1건 (Claude 와 다름 1) · 기다림 3 · 실패 0", "문의·검색", "AAA 검색: 시험 대역 — gs://g9-aaa-data-test/norm/ · 최근 2026-10-06", "crm-0.12.10", "0.5.0", BUCKET, OWNER, "만든 시각 2026-10-11 11:59"]) expect(sum, s).toContain(s);
       expect(await noHorizontalScroll(page)).toBe(true);
       expect(await page.locator("text=내부 매입 검토용 — 외부 공유 금지").count()).toBe(2);
       expect(problems).toEqual([]);
@@ -2126,7 +2127,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       const names = gcs.names("requests/");
       expect(names).toHaveLength(1);
       const req = gcs.json(names[0]!)!;
-      expect(req).toMatchObject({ schema_version: 1, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", note: "가격 확인함", actor: OWNER, gs_version: "crm-0.12.9" });
+      expect(req).toMatchObject({ schema_version: 1, kind: "DISPATCH_APPROVE", dispatch_id: "dsp-0001", note: "가격 확인함", actor: OWNER, gs_version: "crm-0.12.10" });
       // the VM processes it: result + the dispatch leaves the pending list
       const st = syntheticState();
       gcs.put(`requests/${String(req.id)}.done.json`, { schema_version: 1, id: req.id, ok: true, at: new Date().toISOString() });
@@ -6729,6 +6730,75 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await li.locator("[data-inq-offers]").textContent()).toBe("제시 1대 · 승인 대기 · 11:55");
       await li.locator(".head").click();
       expect(await li.locator('[data-act="inq-search"], [data-act="inq-propose"], [data-mark-vis]').count()).toBe(0);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.12.10 ③ 자동 탐색 at 390 px: a search the VM ran by itself as the inquiry came in reads '자동 탐색 hh:mm' and its picks say what to do with them (고르고 [차량 제시] → 발송 승인 → AAA 추적); an inquiry not stored yet says it waits, failed (again at its time, or use [탐색]) or was skipped and why; each tracked car's newest event under its chip; 문의·검색 and a deal at 1 of an inquiry say 자동 탐색", async () => {
+    const st = markState();
+    const at = (m: number) => new Date(FIXTURE_NOW.getTime() - m * 60_000).toISOString();
+    const inq = st.inquiries.inquiries.find((e) => e.id === "inq-0001")!;
+    inq.search = { ...inq.search, stored: true, auto: true };
+    inq.step = 2;
+    st.inquiries.auto_search = true;
+    // three more inquiries of cus-1 with nothing stored: waiting, failed (again later · given up), skipped
+    const bare = (id: string, min: number, auto_search: CloudInquiry["auto_search"]): CloudInquiry => ({
+      ...inq, id, no: null, at: at(min), step: 1, offers: [], auto_search,
+      search: { ...inq.search, stored: false, auto: false, backend: "mq", hits: [], hits_total: 0, picks: 0, excluded: 0, at: null },
+    });
+    st.inquiries.inquiries.push(
+      bare("inq-0101", 4, { state: "waiting", at: null, attempts: 0, next_at: null, reason: null }),
+      bare("inq-0102", 6, { state: "failed", at: at(6), attempts: 1, next_at: new Date(FIXTURE_NOW.getTime() + 4 * 60_000).toISOString(), reason: "AAA 검색 대신 norm/ 자료로 찾지 못했습니다" }),
+      bare("inq-0103", 8, { state: "failed", at: at(8), attempts: 3, next_at: null, reason: "AAA 검색 대신 norm/ 자료로 찾지 못했습니다" }),
+      bare("inq-0104", 9, { state: "skipped", at: at(9), attempts: 1, next_at: null, reason: AUTO_SEARCH_WITHDRAWN }),
+    );
+    // a deal of cus-1 at 1 from an inquiry: its next step is the inquiry's automatic search
+    const d7 = st.customers.deals.find((x) => x.deal_id === "D-0007")!;
+    st.customers.deals.push({ ...d7, deal_id: "D-0031", customer_id: "cus-1", title: "쏘렌토 자동 탐색", status: "open", stage: 1, inquiry_id: "inq-0101", inquiry_no: null });
+    seed(gcs, st);
+    const { page, problems } = await open(390);
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-1"]');
+      const d = page.locator('[data-inq-strip="inq-0001"]');
+      expect(await d.locator("[data-inq-search]").textContent()).toBe("자동 탐색 11:25 · 검색 10 · 추천 1 · 제외 0");
+      expect(await d.locator("[data-inq-rec]").evaluate((e) => [e.getAttribute("data-inq-rec"), e.className, e.textContent])).toEqual(["1", "note",
+        "추천 1대 — 고를 차에 표시하고 [차량 제시] → 발송 승인 → AAA 추적(마킹) · 추적 사건은 각 차의 선택 칸에"]);
+      expect(await d.locator("[data-inq-auto]").count()).toBe(0);
+      // the tracked cars' newest event under their chips (the customer card lists them all)
+      const ka = d.locator("tr", { has: page.locator('[data-mark-vis="KA123456"]') });
+      expect(await ka.locator("[data-mark-last]").getAttribute("data-mark-last")).toBe("CROSS_LIST");
+      expect(await ka.locator("[data-mark-last]").textContent()).toBe(`다른 경매장 동시 출품 — 10/14 오토벨 분당 A-3001 ${XSS_NAME} · 10-11 11:55`);
+      const kc = d.locator("tr", { has: page.locator('[data-mark-vis="KC300002"]') });
+      expect(await kc.locator("[data-mark-last]").textContent()).toBe("추적 끝 — 14일 동안 재출품 없음 (마지막 경매 2026-09-27) · 10-11 10:20");
+      expect(await d.locator("tr", { has: page.locator('[data-mark-vis="KB200001"]') }).locator("[data-mark-last]").count()).toBe(0);
+      // the inquiries not stored yet
+      const auto = (id: string) => page.locator(`[data-inq-strip="${id}"] [data-inq-auto]`).evaluate((e) => [e.getAttribute("data-inq-auto"), e.className, e.textContent]);
+      expect(await auto("inq-0101")).toEqual(["waiting", "muted", "자동 탐색 대기 — 곧 이 문의의 조건으로 AAA 검색을 돌려 저장합니다 (보내는 것 없음)"]);
+      expect(await auto("inq-0102")).toEqual(["failed", "note bad", "자동 탐색 실패 1번 — AAA 검색 대신 norm/ 자료로 찾지 못했습니다 · 12:04 에 다시"]);
+      expect(await auto("inq-0103")).toEqual(["failed", "note bad", "자동 탐색 실패 3번 — AAA 검색 대신 norm/ 자료로 찾지 못했습니다 · [탐색] 으로 다시 검색하세요"]);
+      expect(await auto("inq-0104")).toEqual(["skipped", "muted", `자동 탐색 안 함 — ${AUTO_SEARCH_WITHDRAWN}`]);
+      for (const id of ["inq-0101", "inq-0102", "inq-0103", "inq-0104"]) expect(await page.locator(`[data-inq-strip="${id}"] [data-inq-rec]`).count(), id).toBe(0);
+      expect(await page.locator('[data-inq-strip="inq-0101"] button[data-act="inq-search"]').isDisabled()).toBe(false);
+      expect(await noHorizontalScroll(page)).toBe(true);
+      // 문의·검색: the list says 자동 탐색, the search's time too
+      await page.click('nav button[data-tab="inquiries"]');
+      const li = page.locator('li[data-inquiry="inq-0001"]');
+      expect(await li.locator(".head .be").textContent()).toBe("자동 탐색 · 검색 10 · 추천 1");
+      await li.locator(".head").click();
+      const when = await li.locator("dl.sum dt").evaluateAll((els) => els.filter((e) => e.textContent === "검색 시각").map((e) => e.nextElementSibling?.textContent ?? null));
+      expect(when).toHaveLength(1);
+      expect(when[0]).toMatch(/ · 자동 탐색 \(문의가 들어올 때 CRM 이 저절로\)$/);
+      // the deal at 1 of an inquiry: its next step is the automatic search
+      await page.click('nav button[data-tab="deals"]');
+      expect(await page.textContent('button.deal-tile[data-deal="D-0031"] .next strong')).toBe("탐색 — 문의의 자동 탐색 저장 (아니면 대화의 [탐색], 자동으로 넘어감)");
+      // switched off (or a VM before 0.12.10): the plain [탐색] step
+      st.inquiries.auto_search = false;
+      gcs.put("state/inquiries.json", st.inquiries);
+      await refreshed(page);
+      expect(await page.textContent('button.deal-tile[data-deal="D-0031"] .next strong')).toBe("탐색 — 대화의 [탐색] (검색 저장, 자동으로 넘어감)");
       expect(problems).toEqual([]);
     } finally {
       await page.close();

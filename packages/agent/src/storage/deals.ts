@@ -338,15 +338,26 @@ export class DealRepository {
    * The automatic stages (PRD Q73): an open deal at 인쿼리 moves to 탐색 when an auction search is stored for its
    * customer after it entered that stage, and a deal below 제시 moves to 제시 (stock and price) when an offer with lots
    * to its customer is approved after that. Drafts (kind draft) are not offers. Returns the moves made.
+   *
+   * Kit 0.12.10 (every new inquiry searched by itself - cloud/bridge.ts autoSearch): a deal made from an inquiry moves on
+   * its own inquiry's searches and offers only - a search or an offer of another inquiry of the customer is that
+   * inquiry's. A deal without an inquiry (made before kit 0.12.9) moves on any search of its customer, and an offer for no
+   * inquiry of the customer (none, or a group offer from another customer's inquiry) on every deal, as before. Its inquiry's search counts even when stored before the deal was made (the
+   * automatic search runs as the inquiry arrives, the deal comes later) - unless staff moved the deal back to 인쿼리
+   * since (stage_at after created_at): then only a search after that.
    */
   async autoAdvance(at: string): Promise<Array<{ deal_id: string; to: number }>> {
     const moves: Array<{ deal_id: string; to: number }> = [];
+    // the deal's inquiry through to_jsonb, as DEAL_COLUMNS reads it (a database migrated only up to before 022)
     const { rows: offered } = await this.db.query<{ deal_id: string }>(
       `SELECT d.deal_id FROM crm_deals d
         WHERE d.status = 'open' AND d.stage < $1 AND EXISTS (
           SELECT 1 FROM crm_dispatches x WHERE x.status = 'approved' AND x.data->'recipient_ids' @> jsonb_build_array(d.customer_id)
              AND coalesce(x.data->>'kind', 'offer') <> 'draft' AND jsonb_typeof(x.data->'lot_keys') = 'array' AND jsonb_array_length(x.data->'lot_keys') > 0
-             AND x.decided_at > d.stage_at)
+             AND x.decided_at > d.stage_at
+             -- an offer for another inquiry of this customer is that inquiry's (a group offer from another customer's counts)
+             AND NOT EXISTS (SELECT 1 FROM crm_inquiries i WHERE i.inquiry_id = x.inquiry_id AND i.customer_id = d.customer_id
+                               AND to_jsonb(d) ->> 'inquiry_id' IS NOT NULL AND i.inquiry_id <> to_jsonb(d) ->> 'inquiry_id'))
         ORDER BY d.deal_id`,
       [PROPOSAL_STAGE],
     );
@@ -356,7 +367,10 @@ export class DealRepository {
     }
     const { rows: searched } = await this.db.query<{ deal_id: string }>(
       `SELECT d.deal_id FROM crm_deals d
-        WHERE d.status = 'open' AND d.stage = 1 AND EXISTS (SELECT 1 FROM crm_searches s WHERE s.customer_id = d.customer_id AND s.created_at > d.stage_at)
+        WHERE d.status = 'open' AND d.stage = 1 AND EXISTS (
+          SELECT 1 FROM crm_searches s WHERE s.customer_id = d.customer_id AND
+            CASE WHEN to_jsonb(d) ->> 'inquiry_id' IS NULL THEN s.created_at > d.stage_at
+                 ELSE s.inquiry_id = to_jsonb(d) ->> 'inquiry_id' AND (s.created_at > d.stage_at OR d.stage_at <= d.created_at) END)
         ORDER BY d.deal_id`,
     );
     for (const r of searched) {

@@ -16,7 +16,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { main } from "../src/cli.js";
 import { AaaNormBackend } from "../src/cloud/aaa-norm.js";
 import {
-  auctionNote, buildCloudState, checkRequest, CloudBridge, DEAL_NEEDS_INQUIRY, INQUIRY_SEARCH_NO_MQ, internalPrice, MARK_INQUIRY_MISSING, MARK_INQUIRY_OTHER, markNotFound, parseApprovers, passLine, PI_FROM_ERP, REQUEST_KINDS, STAGE_TABLE_OLD, STATE_FILES, testFileName, TESTS_PREFIX,
+  auctionNote, AUTO_SEARCH_PER_PASS, AUTO_SEARCH_WITHDRAWN, autoSearchFromEnv, autoSearchId, buildCloudState, checkRequest, CloudBridge, DEAL_NEEDS_INQUIRY, INQUIRY_SEARCH_NO_MQ, internalPrice, MARK_INQUIRY_MISSING, MARK_INQUIRY_OTHER, markNotFound, parseApprovers, passLine, PI_FROM_ERP, REQUEST_KINDS, STAGE_TABLE_OLD, STATE_FILES, testFileName, TESTS_PREFIX,
   type CloudApprovals, type CloudBridgeOptions, type CloudDone, type CloudMessages, type CloudSummary, type ErpSyncLike,
 } from "../src/cloud/bridge.js";
 import { buildCustomers, type CloudCustomers } from "../src/cloud/customers.js";
@@ -1141,6 +1141,146 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     expect(everything).toContain(VIS);
   });
 
+  describe("kit 0.12.10 ③ (owner 2026-10-26 '고객 인쿼리 입력시 > AAA 함수 호출: 고객+조건식 입력 > 조건 부합 차량 데이터 탐색 > 결과 값 > 차량 제시 추천 > 제시 차량 중 선택 > 마킹 > 마킹 추적'): a new inquiry searched by itself", () => {
+    const VIS = "MT100001";
+    /** AAA enc-2.3.0's lot_norm VIS on the seeded Sorento (the pick of TEXT) - a person can offer and track it. */
+    const withVis = () => {
+      const name = `norm/lot_norm_${AAA_DATE}_6.0.0.jsonl.gz`;
+      const rows = gunzipSync(aaaGcs.objects.get(name)!.body).toString("utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>);
+      aaaGcs.putBytes(name, gzipSync(Buffer.from(rows.map((r) => JSON.stringify(r.lot_key === SEED_KEY ? { ...r, vis: VIS } : r)).join("\n"), "utf8")), "application/gzip");
+    };
+    const inq = (id: string, created_at: string, customer_id = "C1") =>
+      new CrmRepository(db).upsertInquiry({ inquiry_id: id, customer_id, created_at, text: TEXT, source: "whatsapp", models: ["sorento"], fuels: ["diesel"], year_min: 2020, budget_max: 40_000_000 });
+    const autoRow = async (id: string) =>
+      (await db.query<{ state: string; search_id: string | null; backend: string | null; picks: number | null; reason: string | null; attempts: number; next_at: Date | null }>(
+        "SELECT state, search_id, backend, picks, reason, attempts, next_at FROM crm_auto_searches WHERE inquiry_id = $1", [id])).rows[0] ?? null;
+    const stored = async () =>
+      (await db.query<{ inquiry_id: string; search_id: string; by: string }>("SELECT inquiry_id, search_id, data->>'searched_by' AS by FROM crm_searches WHERE inquiry_id <> 'Q1' ORDER BY inquiry_id")).rows;
+
+    it("stores each new inquiry's search as crm:auto (the norm/ 대신 경로 - no MQ), newest first, 2 a pass, once; inquiries.json shows it as the inquiry's search with its recommendations, the others waiting; a deal made from the inquiry afterwards moves to 탐색, a person's [차량 제시] of a recommendation approved moves it to 제시 - a deal of another inquiry of the customer stays", async () => {
+      await seed();
+      withVis();
+      await inq("Q2", "2026-10-11T02:00:00Z");
+      await inq("Q3", "2026-10-11T02:10:00Z");
+      await inq("Q4", "2026-10-11T02:20:00Z");
+      await inq("QOLD", "2026-10-07T00:00:00Z"); // more than 3 days ago: not searched by itself
+      const deals = new DealRepository(db);
+      await deals.create({ customer_id: "C1", title: "옛 문의", inquiry_id: "QOLD", by: "kim", at: "2026-10-11T02:50:00Z" }); // D-0001
+      let now = NOW;
+      const lines: string[] = [];
+      const b = new CloudBridge(db, { store: client(), approvers: [APPROVER], now: () => now, heartbeatSeconds: 0, log: (l) => lines.push(l), autoSearch: true,
+        inquiries: new InquiryExporter({ aaa: aaaBackend(() => now), log: () => {} }) });
+      // pass 1: the two newest (Q4, Q3); Q2 waits
+      expect(AUTO_SEARCH_PER_PASS).toBe(2);
+      expect((await b.runOnce()).auto_searches).toBe(2);
+      expect(await stored()).toEqual([{ inquiry_id: "Q3", search_id: autoSearchId("Q3"), by: "crm:auto" }, { inquiry_id: "Q4", search_id: autoSearchId("Q4"), by: "crm:auto" }]);
+      expect(await autoRow("Q4")).toMatchObject({ state: "stored", search_id: autoSearchId("Q4"), backend: "aaa-norm", picks: 1, reason: null, attempts: 1, next_at: null });
+      const autoLines = lines.filter((l) => l.startsWith("cloud-sync auto search"));
+      expect(autoLines).toHaveLength(2);
+      for (const l of autoLines) expect(l).toMatch(/^cloud-sync auto search=[0-9a-f]{12} backend=aaa-norm picks=1 excluded=\d+$/);
+      let f = inquiries();
+      const of = (id: string) => f.inquiries.find((e) => e.id === id)!;
+      expect(f.auto_search).toBe(true);
+      expect(of("Q4")).toMatchObject({ step: 2, auto_search: null, search: { stored: true, auto: true, backend: "aaa-norm", picks: 1 } });
+      expect(of("Q4").search.hits.find((h) => h.picked)).toMatchObject({ vis: VIS, offer_price: 39_880_000 });
+      expect(of("Q2")).toMatchObject({ step: 1, auto_search: { state: "waiting", at: null, attempts: 0, next_at: null, reason: null }, search: { stored: false } });
+      expect(of("QOLD").auto_search).toBeNull();
+      expect(of("Q1")).toMatchObject({ auto_search: null, search: { stored: true, auto: false } });
+      // the deal of the old inquiry stays at 1: the searches are of other inquiries of the customer
+      expect((await deals.getDeal("D-0001"))!.stage).toBe(1);
+      // pass 2: Q2; then nothing more - each inquiry once
+      now = new Date(NOW.getTime() + 60_000);
+      expect((await b.runOnce()).auto_searches).toBe(1);
+      expect((await b.runOnce()).auto_searches).toBe(0);
+      expect((await stored()).map((r) => r.inquiry_id)).toEqual(["Q2", "Q3", "Q4"]);
+      f = inquiries();
+      expect(of("Q2")).toMatchObject({ step: 2, auto_search: null, search: { stored: true, auto: true } });
+      // a deal made from Q2 after its search: 탐색 on the next pass (actor crm:auto)
+      await deals.create({ customer_id: "C1", title: "쏘렌토", inquiry_id: "Q2", by: "kim", at: new Date(now.getTime() + 1000).toISOString() }); // D-0002
+      now = new Date(now.getTime() + 60_000);
+      await b.runOnce();
+      expect(await deals.getDeal("D-0002")).toMatchObject({ stage: 2 });
+      expect((await deals.listEvents(["D-0002"]))[0]).toMatchObject({ actor: "crm:auto", from_stage: 1, to_stage: 2, note: "경매 검색 (자동)" });
+      expect((await deals.getDeal("D-0001"))!.stage).toBe(1);
+      // the person picks the recommendation of the automatic search and offers it - waiting for approval; approved: 제시
+      request("autoProp0001", { kind: "PROPOSAL_DRAFT", customer_id: "C1", inquiry_id: "Q2", vis: [VIS] });
+      await b.runOnce();
+      expect(done("autoProp0001")?.ok).toBe(true);
+      expect(await new CrmRepository(db).getDispatch("offer-autoProp0001")).toMatchObject({ status: "pending_approval", inquiry_id: "Q2", proposed_from: autoSearchId("Q2") });
+      request("autoAppr0001", { kind: "DISPATCH_APPROVE", dispatch_id: "offer-autoProp0001" });
+      now = new Date(now.getTime() + 60_000);
+      await b.runOnce();
+      expect(done("autoAppr0001")?.ok).toBe(true);
+      expect(await deals.getDeal("D-0002")).toMatchObject({ stage: 3 });
+      expect((await deals.getDeal("D-0001"))!.stage).toBe(1);
+      f = inquiries();
+      expect(of("Q2")).toMatchObject({ step: 3, offers: [{ dispatch_id: "offer-autoProp0001", status: "approved", vis: [VIS] }] });
+      // VIN 1-11 stays on the VM
+      expect([...gcs.objects.values()].map((o) => o.body.toString("utf8")).join("\n")).not.toContain("KNARH81BDMT");
+    });
+
+    it("a failed automatic search is tried again 10 minutes later, 3 times in all - inquiries.json says when, then to use [탐색]; a customer who withdrew consent is skipped; switched off (CRM_AUTO_SEARCH=off) or with no AAA search at all nothing is searched and inquiries.json says nothing of it", async () => {
+      await seed();
+      await inq("Q2", "2026-10-11T02:00:00Z");
+      await new CrmRepository(db).upsertCustomer({ customer_id: "C2", name: "Other Buyer", channel: "whatsapp", phone: "+998900000002", country: "UZ", language: "ru" });
+      await new MessageRepository(db).addConsent({ customer_id: "C2", channel: "whatsapp", purpose: "all", status: "revoked", method: "opt_out_keyword", evidence: null, recorded_by: "test", at: "2026-10-11T01:00:00Z" });
+      await inq("Q5", "2026-10-11T02:05:00Z", "C2");
+      // an AAA bucket without a day from today: the norm/ 대신 경로 cannot search
+      const empty = await startGcsMock("g9-aaa-empty-test");
+      try {
+        let now = NOW;
+        const lines: string[] = [];
+        const b = new CloudBridge(db, { store: client(), approvers: [APPROVER], now: () => now, heartbeatSeconds: 0, log: (l) => lines.push(l), autoSearch: true,
+          inquiries: new InquiryExporter({ aaa: new AaaNormBackend({ bucket: empty.bucket, store: client(empty), now: () => now }), log: () => {} }) });
+        const at = (min: number) => { now = new Date(NOW.getTime() + min * 60_000); return b.runOnce(); };
+        expect((await at(0)).auto_searches).toBe(0);
+        expect(await autoRow("Q5")).toMatchObject({ state: "skipped", reason: AUTO_SEARCH_WITHDRAWN, attempts: 1, next_at: null });
+        const first = await autoRow("Q2");
+        expect(first).toMatchObject({ state: "failed", attempts: 1, search_id: null, backend: null, picks: null });
+        expect(first!.reason).toBe(`AAA 버킷 gs://${empty.bucket}/norm/ 에 dashboard_<날짜>.json 이 없습니다`);
+        expect(new Date(first!.next_at!).toISOString()).toBe(new Date(NOW.getTime() + 10 * 60_000).toISOString());
+        expect(lines.filter((l) => l.startsWith("cloud-sync auto search"))).toEqual(["cloud-sync auto search failed attempts=1 error=Refused"]);
+        let q2 = (gcs.json(STATE_FILES.inquiries) as CloudInquiries).inquiries.find((e) => e.id === "Q2")!;
+        expect(q2.auto_search).toMatchObject({ state: "failed", attempts: 1, next_at: new Date(NOW.getTime() + 10 * 60_000).toISOString() });
+        expect((gcs.json(STATE_FILES.inquiries) as CloudInquiries).inquiries.find((e) => e.id === "Q5")!.auto_search).toMatchObject({ state: "skipped", reason: AUTO_SEARCH_WITHDRAWN });
+        // not before its time; then again - three tries in all
+        await at(5);
+        expect((await autoRow("Q2"))!.attempts).toBe(1);
+        await at(10);
+        expect((await autoRow("Q2"))!.attempts).toBe(2);
+        await at(20);
+        expect(await autoRow("Q2")).toMatchObject({ state: "failed", attempts: 3, next_at: null });
+        await at(40);
+        expect((await autoRow("Q2"))!.attempts).toBe(3);
+        q2 = (gcs.json(STATE_FILES.inquiries) as CloudInquiries).inquiries.find((e) => e.id === "Q2")!;
+        expect(q2.auto_search).toMatchObject({ state: "failed", attempts: 3, next_at: null });
+        expect(await db.query("SELECT 1 FROM crm_searches WHERE inquiry_id = 'Q2'").then((r) => r.rows.length)).toBe(0);
+      } finally {
+        await empty.close();
+      }
+      // switched off: nothing is searched, inquiries.json says nothing of it
+      await db.query("DELETE FROM crm_auto_searches");
+      const off = new CloudBridge(db, { store: client(), approvers: [APPROVER], now: () => NOW, heartbeatSeconds: 0, log: () => {}, autoSearch: false, inquiries: new InquiryExporter({ aaa: aaaBackend(), log: () => {} }) });
+      expect((await off.runOnce()).auto_searches).toBe(0);
+      expect(await autoRow("Q2")).toBeNull();
+      let f = gcs.json(STATE_FILES.inquiries) as CloudInquiries;
+      expect(f.auto_search).toBe(false);
+      expect(f.inquiries.find((e) => e.id === "Q2")!.auto_search).toBeNull();
+      // no AAA search on this VM at all (no MQ, no norm/): nothing tried, nothing said
+      const none = new CloudBridge(db, { store: client(), approvers: [APPROVER], now: () => NOW, heartbeatSeconds: 0, log: () => {}, autoSearch: true, inquiries: new InquiryExporter({ log: () => {} }) });
+      expect((await none.runOnce()).auto_searches).toBe(0);
+      expect(await autoRow("Q2")).toBeNull();
+      f = gcs.json(STATE_FILES.inquiries) as CloudInquiries;
+      expect(f.auto_search).toBe(false);
+      expect(f.inquiries.find((e) => e.id === "Q2")!.auto_search).toBeNull();
+      // the switch: on unless it reads off; one stored search per inquiry
+      expect([autoSearchFromEnv({}), autoSearchFromEnv({ CRM_AUTO_SEARCH: "on" }), autoSearchFromEnv({ CRM_AUTO_SEARCH: " OFF " }), autoSearchFromEnv({ CRM_AUTO_SEARCH: "off" })]).toEqual([true, true, false, false]);
+      expect(autoSearchId("Q2")).toMatch(/^S-[0-9a-f]{24}$/);
+      expect(autoSearchId("Q2")).toBe(autoSearchId("Q2"));
+      expect(autoSearchId("Q2")).not.toBe(autoSearchId("Q3"));
+    });
+  });
+
   it("a T AAA did not make (the stand-in over MQ, Q63): 0 candidates explained on the 4.1 line, and no T floor on noise cosines (Q70)", async () => {
     await seed();
     const aaa = aaaBackend();
@@ -1546,7 +1686,8 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
     expect(done("dealNew00001")?.ok).toBe(true);
     const deals = new DealRepository(db);
     const d = (await deals.getDeal("D-0001"))!;
-    expect(d).toMatchObject({ deal_id: "D-0001", customer_id: "C1", title: "쏘렌토 MQ4 2.2 디젤 2021", stage: 1, status: "open", currency: "USD", offer_amount: 18400, received_amount: 0, assignee: `apps-script:${APPROVER}`, created_by: `apps-script:${APPROVER}` });
+    // kit 0.12.10: Q1 was searched (S1) before the deal was made - the deal is at 탐색 by the end of the pass
+    expect(d).toMatchObject({ deal_id: "D-0001", customer_id: "C1", title: "쏘렌토 MQ4 2.2 디젤 2021", stage: 2, status: "open", currency: "USD", offer_amount: 18400, received_amount: 0, assignee: `apps-script:${APPROVER}`, created_by: `apps-script:${APPROVER}` });
     // the evidence message is handled
     expect((await new MessageRepository(db).getMessage(inbound))!.state).toBe("done");
     let c = customers();
@@ -1561,8 +1702,11 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
         erp_docs: [], // kit 0.12.9: not linked to an ERP buyer - no ERP documents
       },
     ]);
-    expect(c.deals.map((x) => [x.deal_id, x.stage, x.status])).toEqual([["D-0001", 1, "open"]]);
-    expect(c.events).toEqual([expect.objectContaining({ deal_id: "D-0001", customer_id: "C1", kind: "create", to_stage: 1, message_id: inbound, note: "문의에서 시작", actor: `apps-script:${APPROVER}` })]);
+    expect(c.deals.map((x) => [x.deal_id, x.stage, x.status])).toEqual([["D-0001", 2, "open"]]);
+    expect(c.events).toEqual([
+      expect.objectContaining({ deal_id: "D-0001", kind: "stage", from_stage: 1, to_stage: 2, note: "경매 검색 (자동)", actor: "crm:auto" }),
+      expect.objectContaining({ deal_id: "D-0001", customer_id: "C1", kind: "create", to_stage: 1, message_id: inbound, note: "문의에서 시작", actor: `apps-script:${APPROVER}` }),
+    ]);
     expect((gcs.json(STATE_FILES.summary) as CloudSummary).counts).toMatchObject({ deals_active: 1, deals_by_status: { open: 1, hold: 0, done: 0, cancelled: 0 } });
 
     // 제시 (stock), then 입금 확인 with the amount and day, then 서류 steps
@@ -1623,7 +1767,7 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
     c = customers();
     expect(c.deals[0]).toMatchObject({ deal_id: "D-0001", stage: 13, status: "done", received_amount: 5520 });
     expect(c.events.map((e) => [e.kind, e.from_stage, e.to_stage])).toEqual([
-      ["edit", null, null], ["stage", 13, 13], ["stage", 6, 13], ["stage", 7, 6], ["stage", 3, 7], ["stage", 3, 3], ["stage", 1, 3], ["create", null, 1],
+      ["edit", null, null], ["stage", 13, 13], ["stage", 6, 13], ["stage", 7, 6], ["stage", 3, 7], ["stage", 3, 3], ["stage", 2, 3], ["stage", 1, 2], ["create", null, 1],
     ]);
     const pay = c.events.find((e) => e.amount !== null)!;
     expect(pay).toMatchObject({ amount: 5520, paid_on: "2026-10-11", note: "계약금 30%", data: { currency: "USD" } });
@@ -1660,7 +1804,8 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
     const deals = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM crm_deals");
     const events = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM crm_deal_events");
     const notes = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM crm_customer_notes");
-    expect([deals.rows[0]!.n, events.rows[0]!.n, notes.rows[0]!.n]).toEqual([1, 2, 1]);
+    // the create, the move to 탐색 by itself (Q1 searched before the deal - kit 0.12.10) and the move to 4: once each
+    expect([deals.rows[0]!.n, events.rows[0]!.n, notes.rows[0]!.n]).toEqual([1, 3, 1]);
     expect(customers().notes).toEqual([{ id: expect.any(String), customer_id: "C1", at: NOW.toISOString(), actor: `apps-script:${APPROVER}`, text: "부산항 반입 예정" }]);
   });
 
@@ -1767,7 +1912,8 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
     expect(done("upgNever0001")).toMatchObject({ ok: false, error: STAGE_TABLE_OLD });
     const c = customers();
     expect(c.deals.map((d) => [d.deal_id, d.stage])).toEqual([["D-0001", 4]]);
-    expect(c.events.map((e) => [e.kind, e.from_stage, e.to_stage])).toEqual([["stage", 1, 4], ["create", null, 1]]);
+    // kit 0.12.10: the deal of Q1 (searched before it was made) went to 탐색 by itself in the first pass
+    expect(c.events.map((e) => [e.kind, e.from_stage, e.to_stage])).toEqual([["stage", 2, 4], ["stage", 1, 2], ["create", null, 1]]);
   });
 
   it("kit 0.12.9: a 0.12.8 screen's deal without an inquiry and its edit of the 견적, applied by the bridge before the upgrade and never answered, are answered as applied; never applied, they are refused", async () => {
@@ -1885,6 +2031,49 @@ describe("거래 · 메모 · 초안 (0.7.0: DEAL_CREATE · DEAL_STAGE · DEAL_E
     await crm.recordDispatch({ dispatch_id: "draft-x", inquiry_id: null, channel: "whatsapp", created_at: at(6), kind: "draft", body: "hi", recipient_ids: ["C1"], lot_keys: [] });
     await new DispatchApprovals(crm, () => at(7)).approve("draft-x", { by: "kim" });
     expect(await deals.autoAdvance(at(8))).toEqual([]);
+  });
+
+  it("kit 0.12.10: a deal made from an inquiry moves on its own inquiry's searches and offers only - a search stored before the deal was made counts, unless staff moved it back since; another inquiry's search or offer leaves it; a deal without an inquiry and an offer for no inquiry of the customer count as before", async () => {
+    await seed(); // Q1 with its search S1 (01:10) and the offer D1 for Q1 (waiting)
+    const deals = new DealRepository(db);
+    const crm = new CrmRepository(db);
+    const at = (h: number, m = 0) => new Date(Date.UTC(2026, 9, 11, h, m)).toISOString();
+    const search = (id: string, inquiry: string, t: string) =>
+      crm.saveSearch({ search_id: id, inquiry_id: inquiry, customer_id: "C1", release_id: "r1", created_at: t, mode: "model", anything_basis: null, request: {}, lots: [] } as never);
+    const offer = async (id: string, inquiry: string | null, t: string) => {
+      await crm.recordDispatch({ dispatch_id: id, inquiry_id: inquiry, channel: "whatsapp", created_at: t, kind: "offer", body: "1. Kia Sorento", recipient_ids: ["C1"], lot_keys: [KEY] } as never);
+      await new DispatchApprovals(crm, () => t).approve(id, { by: "kim" });
+    };
+    await crm.upsertInquiry({ inquiry_id: "Q2", customer_id: "C1", created_at: at(1, 30), text: "Tucson 2022", source: "whatsapp" });
+    await deals.create({ customer_id: "C1", title: "쏘렌토", inquiry_id: "Q1", by: "kim", at: at(2) }); // D-0001: Q1 searched before it was made
+    await deals.create({ customer_id: "C1", title: "투싼", inquiry_id: "Q2", by: "kim", at: at(2) }); // D-0002: Q2 not searched
+    await deals.create({ customer_id: "C1", title: "옛 거래", by: "kim", at: at(2) }); // D-0003: no inquiry (before kit 0.12.9)
+    expect(await deals.autoAdvance(at(2, 5))).toEqual([{ deal_id: "D-0001", to: 2 }]);
+    // Q1 searched again: the deal without an inquiry moves (a search of its customer after it); Q2's does not
+    await search("S1b", "Q1", at(3));
+    expect(await deals.autoAdvance(at(3, 5))).toEqual([{ deal_id: "D-0003", to: 2 }]);
+    // an offer for Q1 approved: Q1's deal and the deal without an inquiry to 제시; Q2's stays
+    await offer("offer-q1", "Q1", at(4));
+    expect(await deals.autoAdvance(at(4, 5))).toEqual([{ deal_id: "D-0001", to: 3 }, { deal_id: "D-0003", to: 3 }]);
+    expect((await deals.getDeal("D-0002"))!.stage).toBe(1);
+    // Q2's own search moves its deal; moved back by staff, only a search after that moves it again
+    await search("S2", "Q2", at(5));
+    expect(await deals.autoAdvance(at(5, 5))).toEqual([{ deal_id: "D-0002", to: 2 }]);
+    await deals.moveStage({ deal_id: "D-0002", stage: 1, note: "고객이 조건을 바꿈", by: "kim", at: at(6) });
+    expect(await deals.autoAdvance(at(6, 5))).toEqual([]);
+    await search("S2b", "Q2", at(7));
+    expect(await deals.autoAdvance(at(7, 5))).toEqual([{ deal_id: "D-0002", to: 2 }]);
+    // the seeded offer of Q1 approved now: still Q1's; an offer for no inquiry counts for every deal below 제시
+    await new DispatchApprovals(crm, () => at(8)).approve("D1", { by: "kim" });
+    expect(await deals.autoAdvance(at(8, 5))).toEqual([]);
+    await offer("offer-free", null, at(9));
+    expect(await deals.autoAdvance(at(9, 5))).toEqual([{ deal_id: "D-0002", to: 3 }]);
+    // a group offer from another customer's inquiry counts too (as before)
+    await deals.create({ customer_id: "C1", title: "투싼 2", inquiry_id: "Q2", by: "kim", at: at(10) });
+    await crm.upsertCustomer({ customer_id: "C2", name: "Other Buyer", channel: "whatsapp", phone: "+998900000002", country: "UZ", language: "ru" });
+    await crm.upsertInquiry({ inquiry_id: "QC2", customer_id: "C2", created_at: at(10), text: "Sorento", source: "whatsapp" });
+    await offer("offer-group", "QC2", at(11));
+    expect(await deals.autoAdvance(at(11, 5))).toEqual([{ deal_id: "D-0004", to: 3 }]);
   });
 
   it("checks the new request kinds before anything touches the database", () => {

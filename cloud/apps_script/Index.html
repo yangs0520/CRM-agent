@@ -1011,6 +1011,9 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
   var MARK_LATE = '수집기 답이 없습니다 — 수집기 v7.12.21 이상인지 확인하세요 (수집기 VM: sudo g9 status)';
   var MARK_CLEAR_ASK = '이 문의의 AAA 추적을 모두 끝냅니다';
   var MARK_HAMMER = '낙찰가는 내부 확인용 — 고객에게 보내지 않음';
+  // kit 0.12.10 (owner ③): a new inquiry searched by itself - the strip's lines while it waits and once its picks are in
+  var AUTO_WAIT = '자동 탐색 대기 — 곧 이 문의의 조건으로 AAA 검색을 돌려 저장합니다 (보내는 것 없음)';
+  var REC_NEXT = '고를 차에 표시하고 [차량 제시] → 발송 승인 → AAA 추적(마킹) · 추적 사건은 각 차의 선택 칸에';
   var TRACK_NONE = 'AAA 추적 없음 — 차량 제시를 승인하면 그 차들이, 문의·검색에서는 검색 결과에서 고른 차가 추적됩니다';
   // 거래 13단계 (키트 0.12.6 — packages/agent/src/storage/deals.ts DEAL_STAGES: no, Korean, English, group)
   var STAGES = [[1, '인쿼리', 'Inquiry', 'inquiry'], [2, '탐색', 'Searching', 'inquiry'], [3, '제시', 'Proposal [stock | price]', 'inquiry'],
@@ -1023,6 +1026,8 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
   var PAYMENT_STAGES = [7, 9];
   // kit 0.12.9 (Q173): 탐색 · 제시 come by themselves for a deal in progress only (NEXT_AUTO) - one on hold moves by hand
   var NEXT_AUTO = { 1: '탐색 — 대화의 [탐색] (검색 저장, 자동으로 넘어감)', 2: '제시 — 대화의 [차량 제시] 승인 (자동으로 넘어감)' };
+  // kit 0.12.10: with the automatic search on (inquiries.json auto_search) the inquiry's own search moves the deal
+  var NEXT_AUTO_SEARCH = '탐색 — 문의의 자동 탐색 저장 (아니면 대화의 [탐색], 자동으로 넘어감)';
   var NEXT_HINT = { 1: '탐색 — 대화의 [탐색] (검색 저장 · 보류 중이라 손으로 옮김)', 2: '제시 — 대화의 [차량 제시] 승인 (보류 중이라 손으로 옮김)', 3: '계약 요청 받기', 4: 'PI 작성 · 전송',
     5: '고객 송금 알림 받기', 6: '입금 확인 — 받은 금액 · 입금일', 7: '계약서 서명', 8: '대금 완납 — 받은 금액 · 입금일', 9: '입고 — 차량 입고',
     10: '선적 대기 — 선적 예약 · 항구 반입', 11: '출고 — 반출일 · B/L', 12: '서류 요청 받기 — 수출신고필증 · 말소증', 13: '서류 전송' };
@@ -1714,6 +1719,7 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
     if (d.status === 'done') return '완료된 거래';
     if (d.status === 'cancelled') return '취소된 거래';
     if (d.stage === DOCS_STAGE) return '서류 전송 — ' + DOCS.map(function (x) { var s = d.docs && d.docs[x[0]]; return DOC_NAME[x[0]] + ' ' + (s ? DOC_STATE[s.state] || s.state : '—'); }).join(' · ');
+    if (d.status === 'open' && d.stage === 1 && S.inquiries && S.inquiries.auto_search === true && str(d.inquiry_id)) return NEXT_AUTO_SEARCH;
     return (d.status === 'open' && NEXT_AUTO[d.stage]) || NEXT_HINT[d.stage] || '';
   }
   function daysIn(d) { var t = Date.parse(str(d.stage_at)); if (isNaN(t)) return ''; var n = Math.floor((Date.now() - t) / 86400000); return n <= 0 ? '오늘 이 단계로' : n + '일째 이 단계'; }
@@ -1997,8 +2003,27 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
   function searchLine(sr) {
     var be = str(sr.backend);
     if (be === 'none') return 'AAA 검색 전 — 반환 값 없음';
-    // kit 0.12.10: a search from AAA's norm/ files (AAA's search could not answer - its note says why)
-    return (sr.stored === true ? '탐색 저장 ' + (sr.at ? hm(sr.at) : '') : '미리 보기 (저장 전)') + (be === 'aaa-norm' ? ' · AAA norm/ 자료' : '') + ' · 검색 ' + (Number(sr.hits_total) || 0) + ' · 추천 ' + (Number(sr.picks) || 0) + ' · 제외 ' + (Number(sr.excluded) || 0);
+    // kit 0.12.10: a search from AAA's norm/ files (AAA's search could not answer - its note says why); one the VM ran by
+    // itself as the inquiry came in (owner ③ - 자동 탐색)
+    return (sr.stored === true ? (sr.auto === true ? '자동 탐색 ' : '탐색 저장 ') + (sr.at ? hm(sr.at) : '') : '미리 보기 (저장 전)') + (be === 'aaa-norm' ? ' · AAA norm/ 자료' : '') + ' · 검색 ' + (Number(sr.hits_total) || 0) + ' · 추천 ' + (Number(sr.picks) || 0) + ' · 제외 ' + (Number(sr.excluded) || 0);
+  }
+  /*
+   * kit 0.12.10 (owner ③ "고객 인쿼리 입력시 > AAA 함수 호출 > 조건 부합 차량 데이터 탐색 > 결과 값 > 차량 제시 추천 > 제시 차량 중
+   * 선택 > 마킹 > 마킹 추적"): an inquiry's automatic search while none is stored (inquiries.json auto_search) - waiting, failed
+   * (again at its time, or given up: [탐색]) or skipped, with why; nothing from a VM before 0.12.10 or with the switch off
+   */
+  function autoLine(e) {
+    var a = e && e.auto_search && typeof e.auto_search === 'object' ? e.auto_search : null, s = a ? str(a.state) : '', n = a ? num(a.attempts) : null;
+    if (s === 'waiting') return h('div', { class: 'muted', 'data-inq-auto': 'waiting', text: AUTO_WAIT });
+    if (s === 'failed') return h('div', { class: 'note bad', 'data-inq-auto': 'failed', text: '자동 탐색 실패' + (n ? ' ' + n + '번' : '') + (str(a.reason) ? ' — ' + str(a.reason) : '') + (str(a.next_at) ? ' · ' + hm(a.next_at) + ' 에 다시' : ' · [탐색] 으로 다시 검색하세요') });
+    if (s === 'skipped') return h('div', { class: 'muted', 'data-inq-auto': 'skipped', text: '자동 탐색 안 함' + (str(a.reason) ? ' — ' + str(a.reason) : '') });
+    return null;
+  }
+  /* a stored search before any offer (2 탐색): its recommendations and what to do with them - pick, offer, approve, track */
+  function recLine(sr, step) {
+    var n = Number(sr.picks) || 0;
+    if (sr.stored !== true || step !== 2) return null;
+    return h('div', { class: n ? 'note' : 'muted', 'data-inq-rec': String(n), text: n ? '추천 ' + n + '대 — ' + REC_NEXT : '추천 없음' + (sr.outcome ? ' — ' + str(sr.outcome) : '') });
   }
   function inqStrip(e) {
     var id = str(e.id), cid = e.customer && typeof e.customer === 'object' ? str(e.customer.customer_id) : '', sr = e.search && typeof e.search === 'object' ? e.search : {};
@@ -2041,6 +2066,8 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
       h('div', { text: firstLine(e.text_redacted) || '(텍스트 없음)' }),
       inqTarget(e) ? h('div', { class: 'inq-target', 'data-inq-target': '', text: '탐색 대상 ' + inqTarget(e) }) : null,
       h('div', { class: 'muted', 'data-inq-search': '', text: searchLine(sr) }),
+      stored ? null : autoLine(e),
+      recLine(sr, step),
       offers.length ? h('div', { class: 'muted', 'data-inq-offers': '' }, offers.map(function (o) { return h('div', { text: offerLine(o) }); })) : null,
       table,
       h('div', { class: 'row' }, [search, propose, photos,
@@ -3929,7 +3956,7 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
   function markCell(x, mk, paint) {
     var vis = VIS_RE.test(str(x.vis)) ? str(x.vis) : '', car = vis ? markCarOf(mk.q, vis) : null;
     if (!vis) return h('td', { class: 'mk', text: '—' });
-    if (!markable(x)) return h('td', { class: 'mk', title: MARK_LIVE }, [car ? markChip(car) : '—']);
+    if (!markable(x)) return h('td', { class: 'mk', title: MARK_LIVE }, [car ? markChip(car) : '—', markLast(car)]);
     var box = h('input', { type: 'checkbox', 'data-mark-vis': vis, 'aria-label': 'AAA 추적 — VIS ' + vis, checked: arr(UI.markPick[mk.id]).indexOf(vis) >= 0,
       onchange: function (ev) {
         var p = arr(UI.markPick[mk.id]).filter(function (v) { return v !== vis; });
@@ -3938,7 +3965,14 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
         paint();
       } });
     mk.boxes.push(box);
-    return h('td', { class: 'mk' }, [box, car ? markChip(car) : null]);
+    return h('td', { class: 'mk' }, [box, car ? markChip(car) : null, markLast(car)]);
+  }
+  /* kit 0.12.10 (owner ③ "마킹 추적"): a marked car's newest tracking event under its chip (the customer card lists them all) */
+  function markLast(car) {
+    var evs = car ? arr(car.events).filter(function (ev) { return ev && typeof ev === 'object' && !isNaN(Date.parse(str(ev.at))); }) : [];
+    if (!evs.length) return null;
+    var ev = evs.sort(function (a, b) { return Date.parse(str(b.at)) - Date.parse(str(a.at)); })[0];
+    return h('div', { class: 'sub', 'data-mark-last': str(ev.kind), text: trackText(ev) + ' · ' + kst(ev.at) });
   }
   /*
    * under an inquiry's hits: [AAA 추적 시작 (n대)] = MARK_SET with the ticked VIS; [추적 끝] while a car is tracked or asked
@@ -4040,7 +4074,7 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
     if (sr.aaa_date) rows.push(['AAA 날짜', sr.aaa_date]);
     else if (sr.aaa_scope) rows.push(['AAA 범위', str(sr.aaa_scope)]);
     if (sr.release || sr.codebook) rows.push(['릴리스 · 코드북', [sr.release, sr.codebook].filter(Boolean).join(' · ')]);
-    if (sr.at) rows.push(['검색 시각', kst(sr.at, true)]);
+    if (sr.at) rows.push(['검색 시각', kst(sr.at, true) + (sr.stored === true && sr.auto === true ? ' · 자동 탐색 (문의가 들어올 때 CRM 이 저절로)' : '')]);
     if (sr.mode) rows.push(['검색 방식', sr.mode]);
     if (sr.threshold) rows.push(['검색 점수 기준', sr.threshold]);
     if (Array.isArray(sr.process) && sr.process.length) rows.push(['4.1 탐색 단계', sr.process]);
@@ -4086,7 +4120,7 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
         h('span', { class: 'dir', text: INQ_SOURCE[e.source] || str(e.source) }),
         h('span', { class: 'who', text: e.source === 'test' ? '임의 검색' : who(e.customer) }),
         e.source === 'test' ? null : h('span', { class: 'pill' + (inqStep(e) > 1 ? ' warn' : ''), 'data-inq-step': String(inqStep(e)), text: inqStep(e) + ' ' + INQ_STEPS[inqStep(e) - 1][1] }),
-        h('span', { class: 'be ' + be, text: be === 'none' ? '반환 값 없음' : (sr.stored === true ? '저장 · ' : '') + '검색 ' + (Number(sr.hits_total) || 0) + ' · 추천 ' + (Number(sr.picks) || 0) })
+        h('span', { class: 'be ' + be, text: be === 'none' ? '반환 값 없음' : (sr.stored === true ? (sr.auto === true ? '자동 탐색 · ' : '저장 · ') : '') + '검색 ' + (Number(sr.hits_total) || 0) + ' · 추천 ' + (Number(sr.picks) || 0) })
       ]),
       inqOffers(e).length ? h('div', { class: 'muted', 'data-inq-offers': '' }, inqOffers(e).map(function (o) { return h('div', { text: offerLine(o) }); })) : null,
       h('div', { text: firstLine(e.text_redacted) || '(텍스트 없음)' }),
