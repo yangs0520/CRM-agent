@@ -9,7 +9,7 @@
  * next_send_at = the claim time) in a short transaction; the send happens outside it, then the row becomes
  *   sent      sent_at, sent_message_id ("<company account's user id>:<Telegram's message id>" - message ids count per
  *             account; null when the answer carried none), send_error cleared; and the message in the customer's
- *             conversation (kit 0.12.9 review, owner "TG>고객 발송 메세지>고객 대화 확인 불가"): an echo of it the Business
+ *             conversation (kit 0.12.10, owner "TG>고객 발송 메세지>고객 대화 확인 불가"): an echo of it the Business
  *             bot already logged is marked as the CRM's (data.origin 'crm', dispatch_id), else the row that echo would
  *             make is written now (#logSent - data.logged_by 'tg-user'; the bot's later echo is a duplicate of it that
  *             only sets data.bot_echo_at) - so a send shows at its time whether or not the bot ever sees the chat
@@ -478,7 +478,7 @@ export class TgSender {
   }
 
   /**
-   * The sent message in the customer's conversation (kit 0.12.9 review, owner "TG>고객 발송 메세지>고객 대화 확인 불가"):
+   * The sent message in the customer's conversation (kit 0.12.10, owner "TG>고객 발송 메세지>고객 대화 확인 불가"):
    * until then only the Business bot's echo put it there - none when the bot does not see the chat (another account,
    * a chat left out of its access), and the screen's dispatch bubble stood at the draft's time, only within 14 days of
    * the draft. In the settle's transaction, under the chat's lock:

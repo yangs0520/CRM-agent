@@ -404,7 +404,7 @@ function syntheticState(now = FIXTURE_NOW): CloudState {
         ...CARD_011,
       },
     ],
-    // kit 0.12.9 review: with the recipient and the Telegram send columns (null for a WhatsApp dispatch)
+    // kit 0.12.10: with the recipient and the Telegram send columns (null for a WhatsApp dispatch)
     recent_decided: [{
       dispatch_id: "dsp-0000", status: "approved", decided_by: "apps-script:owner@example.com", decided_at: at(120),
       customer: { customer_id: "cus-1", name: XSS_NAME, channel: "whatsapp" }, send_state: null, sent_at: null, send_error: null,
@@ -424,7 +424,7 @@ function syntheticState(now = FIXTURE_NOW): CloudState {
     budget: null, mileage: null, fuel_body_transmission: null, seats: null, colors: null, options: null, accident: null, conditions: null, unresolved: null, unchecked: null, language: "en", ...over,
   });
   const search = (over: Partial<CloudSearch>): CloudSearch => ({
-    at: null, backend: "none", stored: false, note: "AAA 연결 전 — 반환 값 없음 (문의 해석과 보낼 X2 요청만 보여 줍니다)", aaa_date: null, release: null, codebook: null, mode: null, threshold: null, process: [],
+    at: null, backend: "none", stored: false, auto: false, note: "AAA 연결 전 — 반환 값 없음 (문의 해석과 보낼 X2 요청만 보여 줍니다)", aaa_date: null, release: null, codebook: null, mode: null, threshold: null, process: [],
     x2_filters: null, x2_request: null, outcome: null, hits_total: 0, picks: 0, excluded: 0, hits: [], error: null, ...over,
   });
   const inquiries = {
@@ -444,14 +444,16 @@ function syntheticState(now = FIXTURE_NOW): CloudState {
             { rank: 2, group: null, clusters: [], details: null, vis: null, house: null, auction_date: null, state: null, score: "0.650 (T 0.610)", checks: [], judgment: null, decision: "제외 — 취소", picked: false, offer_price: null, currency: null, internal_price: null, internal_price_basis: null },
           ],
         }),
-        step: 1, offers: [],
+        step: 1, offers: [], auto_search: null,
       },
       {
         id: "inq-0001", at: at(40), source: "whatsapp", customer: { customer_id: "cus-1", name: XSS_NAME, phone_last4: "0101", channel: "whatsapp", tg_last4: null }, text_redacted: XSS_TEXT, input: input(),
         search: search({ mode: "차종 지정 (model) — 문의 문장 T, 차종 범위 안 T 유사도 기준", x2_filters: "적용 가격  ~  · 연식 2018 ~ 2020 · 주행 —", x2_request: { mode: "model", filters: { year_min: 2018, year_max: 2020 }, note: XSS_TEXT } }),
-        step: 1, offers: [],
+        step: 1, offers: [], auto_search: null,
       },
     ],
+    // kit 0.12.10: new inquiries searched by themselves (off in the fixture - a VM before 0.12.10 reads the same)
+    auto_search: false,
     // kit 0.12.6: the 임의 검색 history (90 days)
     adhoc_days: 90,
     adhoc: [
@@ -2148,7 +2150,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
     }
   });
 
-  it("발송 승인 › 최근 결정 (kit 0.12.9 review): the recipient and the Telegram send state; [대화] opens that customer's conversation - only for one the 대화 tab has; a VM before it: the line as before", async () => {
+  it("발송 승인 › 최근 결정 (kit 0.12.10): the recipient and the Telegram send state; [대화] opens that customer's conversation - only for one the 대화 tab has; a VM before it: the line as before", async () => {
     const st = telegramState();
     const at = (minAgo: number) => new Date(FIXTURE_NOW.getTime() - minAgo * 60_000).toISOString();
     const tg = { customer_id: "cus-4", name: TG_NAME, channel: "telegram" };
@@ -2201,7 +2203,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
     }
   });
 
-  it("요약 › Business 봇 확인 (kit 0.12.9 review): the VM's lines when the Business bot does not see what the company account sends - none when nothing is wrong", async () => {
+  it("요약 › Business 봇 확인 (kit 0.12.10): the VM's lines when the Business bot does not see what the company account sends - none when nothing is wrong", async () => {
     const st = buyerState();
     const checks = [
       "발송 계정(MTProto …0001)이 Business 봇을 연결한 허용 계정(…0002)이 아닙니다 — 앱에서 쓴 메시지 · 고객 답장이 들어오지 않습니다(같은 계정에 봇을 연결하거나 그 계정으로 sudo g9crm cred set tg-user)",
@@ -6842,12 +6844,19 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       bare("inq-0102", 6, { state: "failed", at: at(6), attempts: 1, next_at: new Date(FIXTURE_NOW.getTime() + 4 * 60_000).toISOString(), reason: "AAA 검색 대신 norm/ 자료로 찾지 못했습니다" }),
       bare("inq-0103", 8, { state: "failed", at: at(8), attempts: 3, next_at: null, reason: "AAA 검색 대신 norm/ 자료로 찾지 못했습니다" }),
       bare("inq-0104", 9, { state: "skipped", at: at(9), attempts: 1, next_at: null, reason: AUTO_SEARCH_WITHDRAWN }),
+      // its next try is due (the next pass takes it)
+      bare("inq-0105", 12, { state: "failed", at: at(12), attempts: 1, next_at: at(2), reason: "AAA 검색 대신 norm/ 자료로 찾지 못했습니다" }),
+      // stored, its pick without a VIS (AAA files before enc-2.3.0): nothing to tick
+      { ...inq, id: "inq-0106", no: null, at: at(14), step: 2, offers: [], auto_search: null,
+        search: { ...inq.search, stored: true, auto: true, hits_total: 1, picks: 1, excluded: 0, hits: [{ ...inq.search.hits[0]!, vis: null }] } },
     );
     // a deal of cus-1 at 1 from an inquiry: its next step is the inquiry's automatic search
     const d7 = st.customers.deals.find((x) => x.deal_id === "D-0007")!;
     st.customers.deals.push({ ...d7, deal_id: "D-0031", customer_id: "cus-1", title: "쏘렌토 자동 탐색", status: "open", stage: 1, inquiry_id: "inq-0101", inquiry_no: null });
+    // one of an inquiry the VM gave up on: the plain [탐색] step
+    st.customers.deals.push({ ...d7, deal_id: "D-0032", customer_id: "cus-1", title: "쏘렌토 탐색 실패", status: "open", stage: 1, inquiry_id: "inq-0103", inquiry_no: null });
     seed(gcs, st);
-    const { page, problems } = await open(390);
+    const { page, problems } = await open(390, (p) => p.clock.setFixedTime(FIXTURE_NOW));
     try {
       await page.click('nav button[data-tab="chat"]');
       await page.click('button.contact[data-customer="cus-1"]');
@@ -6869,7 +6878,11 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       expect(await auto("inq-0102")).toEqual(["failed", "note bad", "자동 탐색 실패 1번 — AAA 검색 대신 norm/ 자료로 찾지 못했습니다 · 12:04 에 다시"]);
       expect(await auto("inq-0103")).toEqual(["failed", "note bad", "자동 탐색 실패 3번 — AAA 검색 대신 norm/ 자료로 찾지 못했습니다 · [탐색] 으로 다시 검색하세요"]);
       expect(await auto("inq-0104")).toEqual(["skipped", "muted", `자동 탐색 안 함 — ${AUTO_SEARCH_WITHDRAWN}`]);
-      for (const id of ["inq-0101", "inq-0102", "inq-0103", "inq-0104"]) expect(await page.locator(`[data-inq-strip="${id}"] [data-inq-rec]`).count(), id).toBe(0);
+      expect(await auto("inq-0105")).toEqual(["failed", "note bad", "자동 탐색 실패 1번 — AAA 검색 대신 norm/ 자료로 찾지 못했습니다 · 곧 다시"]);
+      // a pick without a VIS cannot be ticked: the hint says so instead of asking for it
+      expect(await page.locator('[data-inq-strip="inq-0106"] [data-inq-rec]').evaluate((e) => [e.getAttribute("data-inq-rec"), e.className, e.textContent])).toEqual(["0", "muted",
+        "추천 1대 — VIS 가 없어 고를 수 없음 ([다시 탐색] — AAA 자료에 VIS 가 생기면)"]);
+      for (const id of ["inq-0101", "inq-0102", "inq-0103", "inq-0104", "inq-0105"]) expect(await page.locator(`[data-inq-strip="${id}"] [data-inq-rec]`).count(), id).toBe(0);
       expect(await page.locator('[data-inq-strip="inq-0101"] button[data-act="inq-search"]').isDisabled()).toBe(false);
       expect(await noHorizontalScroll(page)).toBe(true);
       // 문의·검색: the list says 자동 탐색, the search's time too
@@ -6883,6 +6896,7 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       // the deal at 1 of an inquiry: its next step is the automatic search
       await page.click('nav button[data-tab="deals"]');
       expect(await page.textContent('button.deal-tile[data-deal="D-0031"] .next strong')).toBe("탐색 — 문의의 자동 탐색 저장 (아니면 대화의 [탐색], 자동으로 넘어감)");
+      expect(await page.textContent('button.deal-tile[data-deal="D-0032"] .next strong')).toBe("탐색 — 대화의 [탐색] (검색 저장, 자동으로 넘어감)");
       // switched off (or a VM before 0.12.10): the plain [탐색] step
       st.inquiries.auto_search = false;
       gcs.put("state/inquiries.json", st.inquiries);
@@ -7900,7 +7914,7 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       expect(await out.locator(".note").textContent()).toContain("시험 대역 T(문장 임베딩 아님)");
       const text = await out.textContent();
       // kit 0.12.8 (owner ①): no date - every norm/ day from today, its scope instead of one AAA day
-      for (const s of ["입력 값", "AAA 반환 값", "차종 sorento", AAA_LIVE_DATE, "AAA 범위진행 중 · 예정 전체 (10-12)", `trial-live-${AAA_LIVE_DATE}_${AAA_LIVE_DATE}-v6 · 6.0.0`, "검색 2대 · 추천 1대 · 제외 1대 — 추천 1대", "출품 창: 진행 중 · 예정(출품 확정 전체) · 회차 마감 전 유찰 · 차 1대씩"]) expect(text, s).toContain(s);
+      for (const s of ["입력 값", "AAA 반환 값", "차종 sorento", AAA_LIVE_DATE, "AAA 범위진행 중 · 예정 전체 (10-12)", `trial-live-${AAA_LIVE_DATE}_${AAA_LIVE_DATE}-v6 · 6.0.0`, "검색 1대 · 추천 1대 · 제외 0대 — 추천 1대", "출품 창: 진행 중 · 예정(출품 확정 전체) · 회차 마감 전 유찰 · 차 1대씩"]) expect(text, s).toContain(s);
       expect(text).not.toContain("AAA 날짜");
       const pick = out.locator("table.hits tbody tr.pick");
       expect(await pick.count()).toBe(1);
@@ -7917,7 +7931,8 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       await page.waitForFunction(() => document.querySelectorAll("#adhocItems li[data-adhoc]").length === 1, null, { timeout: 5000 });
       expect(await page.locator("li.inq[data-inquiry]").count()).toBe(2);
       const hist = await page.locator("#adhocItems li[data-adhoc]").first().textContent();
-      for (const s of [OWNER, "검색 2 · 추천 1", "[PHONE]"]) expect(hist, s).toContain(s);
+      // kit 0.12.10: the stand-in's 출품 창 leaves out the day's sold lot (it was an excluded hit)
+      for (const s of [OWNER, "검색 1 · 추천 1", "[PHONE]"]) expect(hist, s).toContain(s);
       const main = await page.textContent("main");
       for (const s of [SEED_PHONE, SEED_PHONE.slice(1), "010-9999-1234", SEED_EMAIL]) expect(main, s).not.toContain(s);
       expect(await page.evaluate(() => (window as unknown as Record<string, unknown>).__xss ?? null)).toBeNull();
@@ -7957,10 +7972,11 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       expect(await bridge.runOnce()).toMatchObject({ requests: 1, ok: 1, deals: 1 });
       await page.click("#refresh"); // the pass wrote the answer before the state files: read them now
       await page.locator('[data-deal-strip="D-0001"]').waitFor({ timeout: 5000 });
-      expect(await page.textContent('[data-deal-strip="D-0001"]')).toContain("1/13 인쿼리");
+      // kit 0.12.10: Q1 was searched (S1) before the deal was made - at 탐색 by the end of the pass
+      expect(await page.textContent('[data-deal-strip="D-0001"]')).toContain("2/13 탐색");
       await page.waitForFunction((id: string) => !document.querySelector(`.assist[data-suggest="${id}"]`), inbound, { timeout: 5000 }); // the message was handled
       expect((await new MessageRepository(db).getMessage(inbound))!.state).toBe("done");
-      expect(await new DealRepository(db).getDeal("D-0001")).toMatchObject({ customer_id: "C1", title: "쏘렌토 MQ4 2021", stage: 1, currency: "USD", offer_amount: 28000 });
+      expect(await new DealRepository(db).getDeal("D-0001")).toMatchObject({ customer_id: "C1", title: "쏘렌토 MQ4 2021", stage: 2, currency: "USD", offer_amount: 28000 });
       // kit 0.12.8 ②: the dialog took the evidence message's inquiry (Q1, unparsed in the seed: no vehicle named), the VM
       // kept it with its 탐색번호 and the create line reads by it (kit 0.12.9: no D-number after it, nor on the strip)
       expect(await new DealRepository(db).getDeal("D-0001")).toMatchObject({ inquiry_id: "Q1", inquiry_no: "INQ_261011-001", target: "차종 지정 없음" });
@@ -8015,7 +8031,8 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
 
       // 고객 로그 shows all of it
       await page.click('nav button[data-tab="logs"]');
-      expect(await page.locator("button[data-log-filter]").allTextContents()).toEqual(["전체 기록 9", "메시지 2", "문의·검색 1", "제시·승인 2", "거래 단계 3", "메모 1"]);
+      // kit 0.12.10: with the move to 탐색 by itself (Q1 was searched before the deal)
+      expect(await page.locator("button[data-log-filter]").allTextContents()).toEqual(["전체 기록 10", "메시지 2", "문의·검색 1", "제시·승인 2", "거래 단계 4", "메모 1"]);
       const main = await page.textContent("main");
       for (const s of [SEED_PHONE, SEED_PHONE.slice(1), SEED_EMAIL]) expect(main, s).not.toContain(s);
       expect(await page.evaluate(() => ({ xss: (window as unknown as Record<string, unknown>).__xss ?? null, tags: document.querySelectorAll("main img, main script, main b").length }))).toEqual({ xss: null, tags: 0 });
@@ -8067,7 +8084,7 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
     }
   });
 
-  it("kit 0.12.9 review (TG>고객 발송 메세지>고객 대화 확인 불가): Telegram sends from the company account - the bot never delivered them back - are in the conversation at their send, once each (a dispatch's bubble gives way), in the contact list's last line and in 메시지 로그; 최근 결정 says sent with [대화]; 요약 says the bot did not deliver them", async () => {
+  it("kit 0.12.10 (TG>고객 발송 메세지>고객 대화 확인 불가): Telegram sends from the company account - the bot never delivered them back - are in the conversation at their send, once each (a dispatch's bubble gives way), in the contact list's last line and in 메시지 로그; 최근 결정 says sent with [대화]; 요약 says the bot did not deliver them", async () => {
     await seedCloud(db);
     await seedTelegram(db);
     const C = SEED_TG.customer_id;

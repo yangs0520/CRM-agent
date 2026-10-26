@@ -30,7 +30,7 @@
  *   classified, never a draft, never the 24-hour time; data.automatic for the account's away, greeting or scheduled
  *   messages (is_from_offline), data.by_bot for the bot's; the account's own message that the tg-user service sent for
  *   a dispatch (the dispatch's sent_message_id names this business account and this message id - ids count per
- *   account - same customer) gets data.dispatch_id and data.origin 'crm'. Since the kit 0.12.9 review the sender logs
+ *   account - same customer) gets data.dispatch_id and data.origin 'crm'. Since the kit 0.12.10 the sender logs
  *   that message itself at the send (data.logged_by 'tg-user'): the echo is then a duplicate of it, and it - or an edit
  *   of it - sets data.bot_echo_at (the bot sees the chat; the tg-user status counts sends it never delivered);
  * - edit: applied when newer than the stored version - a text keeps the previous version (the newest 10), a replaced
@@ -719,7 +719,7 @@ export class TelegramInbound {
       recordedBy: "tg-worker",
     });
     if (!r.id) {
-      // kit 0.12.9 review: the tg-user sender logged the CRM's message itself at the send - the bot delivering it too
+      // kit 0.12.10: the tg-user sender logged the CRM's message itself at the send - the bot delivering it too
       // says the bot sees this chat (data.bot_echo_at; `g9crm status` counts sends it never delivered)
       await this.tg.markBotEcho(k.externalId, this.now().toISOString(), tx);
       counts.duplicates += 1;
@@ -750,7 +750,7 @@ export class TelegramInbound {
         if (!row) return;
       }
       await this.applyEdit(tx, row, m, editedAt, counts);
-      // an edit of the CRM's message the tg-user sender logged (kit 0.12.9 review): the bot sees this chat too
+      // an edit of the CRM's message the tg-user sender logged (kit 0.12.10): the bot sees this chat too
       if (row.direction === "echo") await this.tg.markBotEcho(k.externalId, this.now().toISOString(), tx);
     });
   }

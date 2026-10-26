@@ -10,7 +10,7 @@
  * No secret and no contact's data: the company account's first name and username, the last four digits of its user
  * id, counts, times and a Korean error line.
  *
- * Kit 0.12.9 review (owner "TG>고객 발송 메세지>고객 대화 확인 불가"): the account's messages typed in the Telegram app,
+ * Kit 0.12.10 (owner "TG>고객 발송 메세지>고객 대화 확인 불가"): the account's messages typed in the Telegram app,
  * the customers' replies and the echoes of the CRM's own sends reach the CRM only through the Business bot (the
  * tg-worker) - this service only sends. Two signals say when the bot does not see them, never anything of a message:
  *   business      the sending account's own Business connection, judged by its whole user id (the service knows it;
@@ -49,7 +49,7 @@ export interface TgBusinessLink {
 export interface TgAccountStatus {
   connected: boolean | null;
   account: { first_name: string | null; username: string | null; user_id_last4: string | null } | null;
-  /** Kit 0.12.9 review: the sending account's Business connection (null before the account is known). */
+  /** Kit 0.12.10: the sending account's Business connection (null before the account is known). */
   business?: TgBusinessLink | null;
   contacts_synced_at: string | null;
   contacts: StoredContactCounts | null;
@@ -168,7 +168,7 @@ const BUSINESS_LINE: Readonly<Record<Exclude<TgBusinessState, "allowed">, (me: s
   none: (me) => `${me}에 Business 봇이 연결되어 있지 않습니다 — 앱에서 쓴 메시지 · 고객 답장이 들어오지 않습니다(회사 계정 앱 › 설정 › Telegram Business › 챗봇)`,
 };
 
-/** The missing-echo line (kit 0.12.9 review). */
+/** The missing-echo line (kit 0.12.10). */
 export const missingEchoLine = (n: number): string =>
   `Business 봇이 보낸 메시지를 받지 못함 ${n}건(최근 24시간) — 앱에서 쓴 메시지 · 고객 답장도 들어오지 않을 수 있음 · 봇 연결 확인`;
 
@@ -205,7 +205,7 @@ export function describeAccount(a: { first_name?: string | null; username?: stri
 }
 
 /**
- * Lines of `crm tg-user-status` (Korean); `brief` = at most three, then the `checks` (tgBotChecks - kit 0.12.9 review,
+ * Lines of `crm tg-user-status` (Korean); `brief` = at most three, then the `checks` (tgBotChecks - kit 0.12.10,
  * at most two) as "!!" lines: the g9crm status block shows five.
  */
 export function formatTgAccountStatus(s: Partial<TgAccountStatus> | null, now: Date, opts: { brief?: boolean; checks?: readonly string[] } = {}): string[] {

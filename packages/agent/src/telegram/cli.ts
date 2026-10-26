@@ -10,7 +10,7 @@
  *                                                                                               CRM_PUBLIC_URL
  *   crm tg-unsetwebhook                deleteWebhook - pending updates are kept (no database)   TG_BOT_TOKEN
  *   crm tg-status [--remote] [--brief] business accounts, inbox, attachments; --remote adds      (--remote: TG_BOT_TOKEN)
- *                                      getMe and getWebhookInfo; kit 0.12.9 review: "!!" lines when
+ *                                      getMe and getWebhookInfo; kit 0.12.10: "!!" lines when
  *                                      the sending account (tg-user) is not the allowed, connected
  *                                      one or the bot never delivered its sends back
  *   crm tg-allow --user ID             allow a business account (owner user id): its held updates are processed;
@@ -333,7 +333,7 @@ interface LocalStatus {
   media: Awaited<ReturnType<TelegramRepository["mediaCounts"]>>;
   lastUpdateAt: string | null;
   /**
-   * Kit 0.12.9 review: whether the bot sees what the company account's session (tg-user) sends - the sending account is
+   * Kit 0.12.10: whether the bot sees what the company account's session (tg-user) sends - the sending account is
    * not the allowed, connected one; sends the bot never delivered back (telegram/user/status.ts tgBotChecks).
    */
   checks: string[];
@@ -371,7 +371,7 @@ function formatLocal(s: LocalStatus): string[] {
   return lines;
 }
 
-/** Three lines (the g9crm status summary), then the Business-bot checks as "!!" lines (kit 0.12.9 review, at most two). */
+/** Three lines (the g9crm status summary), then the Business-bot checks as "!!" lines (kit 0.12.10, at most two). */
 function formatBrief(s: LocalStatus): string[] {
   const c = connectionCounts(s.connections);
   const last = s.lastUpdateAt ? kstTime(s.lastUpdateAt) : "없음";

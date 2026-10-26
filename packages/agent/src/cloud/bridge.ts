@@ -502,7 +502,7 @@ export interface CloudApprovals {
 }
 
 /**
- * One of the 20 newest decisions (발송 승인 › 최근 결정). Kit 0.12.9 review (owner "TG>고객 발송 메세지>고객 대화 확인 불가"):
+ * One of the 20 newest decisions (발송 승인 › 최근 결정). Kit 0.12.10 (owner "TG>고객 발송 메세지>고객 대화 확인 불가"):
  * with its recipient - the screen's [대화] opens that customer's conversation - and, for an approved Telegram message,
  * where the tg-user sender is with it. No message text and no lot.
  */
@@ -806,7 +806,7 @@ function messageSender(m: Pick<StoredMessage, "channel" | "direction" | "data">)
 const DECIDED_SEND_STATES: ReadonlySet<string> = new Set(["queued", "sending", "sent", "failed"]);
 
 /**
- * 최근 결정 (CloudDecided, kit 0.12.9 review): each decision with its first recipient - the stored name, the dispatch's
+ * 최근 결정 (CloudDecided, kit 0.12.10): each decision with its first recipient - the stored name, the dispatch's
  * channel (else the customer's) - and the send columns the tg-user sender writes (send_state · sent_at · send_error).
  */
 async function decidedRows(db: Db, rows: readonly DispatchRow[]): Promise<CloudDecided[]> {
@@ -2571,31 +2571,32 @@ export class CloudBridge {
       );
     for (const r of rows) {
       const attempts = (r.attempts ?? 0) + 1;
+      const searchId = autoSearchId(r.inquiry_id);
       try {
         if (withdrawn.has(r.customer_id)) {
           await record(r.inquiry_id, { state: "skipped", reason: AUTO_SEARCH_WITHDRAWN, attempts });
           continue;
         }
+        // an inquiry or customer row that no longer reads (Inquiry.parse) fails like a search - tried three times, then left
         const [inquiry, customer] = [await this.crm.getInquiry(r.inquiry_id), await this.crm.getCustomer(r.customer_id)];
         if (!inquiry || !customer) {
           await record(r.inquiry_id, { state: "skipped", reason: !inquiry ? MARK_INQUIRY_MISSING : "고객이 없습니다", attempts });
           continue;
         }
-        const searchId = autoSearchId(r.inquiry_id);
-        try {
-          const saved = await this.searchAndStore(inquiry, customer, cfg, searchId, AUTO_ACTOR);
-          await record(r.inquiry_id, { state: "stored", search_id: searchId, backend: saved.backend, picks: saved.picks, attempts });
-          report.auto_searches = (report.auto_searches ?? 0) + 1;
-          this.log(`cloud-sync auto search=${searchId.slice(2, 14)} backend=${saved.backend} picks=${saved.picks} excluded=${saved.excluded}`);
-        } catch (err) {
-          // again in 10 minutes, three times in all (the screen then says to use [탐색])
-          const why = err instanceof Refused ? err.message : `자동 탐색 실패 (${(err as Error).name || "Error"})`;
-          await record(r.inquiry_id, { state: "failed", reason: why, attempts, next_at: attempts < AUTO_SEARCH_TRIES ? new Date(this.now().getTime() + AUTO_SEARCH_RETRY_MS).toISOString() : null });
-          this.log(`cloud-sync auto search failed attempts=${attempts} error=${err instanceof Refused ? "Refused" : (err as Error).name || "Error"}`);
-        }
+        const saved = await this.searchAndStore(inquiry, customer, cfg, searchId, AUTO_ACTOR);
+        await record(r.inquiry_id, { state: "stored", search_id: searchId, backend: saved.backend, picks: saved.picks, attempts });
+        report.auto_searches = (report.auto_searches ?? 0) + 1;
+        this.log(`cloud-sync auto search=${searchId.slice(2, 14)} backend=${saved.backend} picks=${saved.picks} excluded=${saved.excluded}`);
       } catch (err) {
-        // the database: the next pass reads the inquiry again
-        this.log(`cloud-sync auto search error=${(err as Error).name || "Error"}`);
+        // again in 10 minutes, three times in all (the screen then says to use [탐색]) - so one inquiry never holds the others up
+        const why = err instanceof Refused ? err.message : `VM 오류 (${(err as Error).name || "Error"}) — VM 로그를 확인하세요`;
+        this.log(`cloud-sync auto search failed attempts=${attempts} error=${err instanceof Refused ? "Refused" : (err as Error).name || "Error"}`);
+        try {
+          await record(r.inquiry_id, { state: "failed", reason: why, attempts, next_at: attempts < AUTO_SEARCH_TRIES ? new Date(this.now().getTime() + AUTO_SEARCH_RETRY_MS).toISOString() : null });
+        } catch (e) {
+          // the database: the next pass reads the inquiry again
+          this.log(`cloud-sync auto search error=${(e as Error).name || "Error"}`);
+        }
       }
     }
   }
@@ -2672,7 +2673,7 @@ export class CloudBridge {
    * language and quote currency; the cars grouped and numbered) and recorded waiting for approval as offer-<request id>
    * (data.drafted_by, data.proposed_from). Refused: a customer who withdrew consent, no stored search, a VIS not among
    * its picks, a channel the CRM cannot reach the customer on now. Nothing is sent before a person approves it. Kit
-   * 0.12.9 review: a Telegram customer is reached as draft() reaches one - while TG_SEND_ENABLED is on, else TG_SEND_REFUSED
+   * 0.12.10: a Telegram customer is reached as draft() reaches one - while TG_SEND_ENABLED is on, else TG_SEND_REFUSED
    * (never the channel decision, whose adapter list and 24-hour window are WhatsApp's); its approval queues the offer
    * for the tg-user sender like any Telegram dispatch.
    */
@@ -2701,7 +2702,7 @@ export class CloudBridge {
     const at = this.now().toISOString();
     let channel: string;
     if (customer.channel.trim().toLowerCase() === "telegram") {
-      // kit 0.12.9 review: a Telegram customer as draft() takes one - the company account sends once TG_SEND_ENABLED is
+      // kit 0.12.10: a Telegram customer as draft() takes one - the company account sends once TG_SEND_ENABLED is
       // on, with no 24-hour window and no adapter list (the settings' channels name none for Telegram); off: draft()'s refusal
       if (!this.telegramSend) throw new Refused(TG_SEND_REFUSED);
       channel = "telegram";

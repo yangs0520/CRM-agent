@@ -1,4 +1,4 @@
-# G9 CRM 클라우드 — 설치 · 운영 안내 (키트 v0.12.9)
+# G9 CRM 클라우드 — 설치 · 운영 안내 (키트 v0.12.10)
 
 내부 매입 검토용 — 외부 공유 금지.
 
@@ -10,6 +10,27 @@
 | --- | --- |
 | ① VM 인스턴스 | `bootstrap.sh` 한 번으로 서비스 계정 2개 · 버킷 · Cloud NAT · 방화벽 · VM 2대(`g9-crm` · `g9-mq`)를 만들고 설치까지 합니다 |
 | ② Apps Script URL | `cloud/apps_script/` 의 파일 3개를 script.google.com 에 붙여넣고 웹 앱으로 배포 → `…/exec` 주소 |
+
+### v0.12.10 — Telegram 고객 대화 · 날짜 없는 탐색의 결과 · 새 문의 자동 탐색 → 추천 → 선택 → 마킹 → 추적 · 검색 결과의 사진 참조 (2026-10-26 — 0.12.9 위에)
+
+소유자 요청(원문 그대로 — PRD §3 D36): "1. 확인요청: TG>고객 발송 메세지>고객 대화 확인 불가 / 2. 문의.검색>특정 날짜 미입력시 탐색 결과 값 반환 불가 / 3. 기능추가: 고객 인쿼리 입력시>AAA 함수 호출:고객+조건식 입력>조건 부합 차량 데이터 탐색>조건 부합 차량 데이터 탐색 완료시:결과 값>차량 제시 추천>제시 차량 중 선택>마킹>마킹 추적 / 4. 차량 사진 참조 값 확인 불가=문의.검색 또는 조건 부합 차량 데이터 탐색 완료시:결과 값>차량 제시 추천".
+
+| 요청 | 반영 |
+| --- | --- |
+| ① Telegram 고객 대화 | **원인:** 회사 계정(MTProto)이 보낸 메시지는 Business 봇이 되돌려 줄 때(echo)만 대화에 남았음 — 봇이 그 대화를 못 보면 고객 대화에 보낸 글이 없음. **고침:** 보낸 그때 그 고객 대화에 기록(봇 echo 는 같은 줄로 합침). 봇이 받지 못한 발송(10분 넘은 최근 24시간) · 발송 계정과 Business 연결 계정이 다를 때 `sudo g9crm tg status` · `sudo g9crm status` 의 [Telegram 계정(MTProto)] · 화면 요약 'Business 봇 확인'에 "!!" 줄(건수 · 끝 4자리만). Telegram 고객에게도 [차량 제시](발송 켜짐일 때). '최근 결정'에 받는 고객 · 발송 상태(보낸 시각 · 실패 까닭) · [대화] |
+| ② 날짜 없는 탐색 결과 없음 | **원인:** 수집기 v7.12.24 가 X2 출품 창(AAA 계약 §8)을 아직 읽지 않고 결과에 출품 상태 · 예측 시세를 싣지 않아, CRM 이 거른 뒤 제시할 차가 남지 않았음. **고침:** AAA 답에 출품 상태가 하나도 없으면 그 시(정시)까지 날짜 없는 탐색은 `norm/` 대신 경로로(화면 'AAA 검색: MQ … · 출품 창 미지원 — 날짜 없는 탐색은 시험 대역(norm/)으로 ~hh:mm'). [탐색]도 MQ 가 못 하면 `norm/` 결과를 저장('AAA norm/ 자료'). 시험 대역에도 출품 창(지난 회차 · 낙찰 차 빠짐). AAA 쪽 할 일은 `docs/AAA_LISTING_TASK.md` 5판 — 그 판이 나오면 다음 정시부터 저절로 MQ 결과 |
+| ③ 새 문의 자동 탐색 | 고객 문의가 들어오면 다음 동기화(30초 안)에서 그 조건으로 AAA 검색을 돌려 **그 문의의 검색으로 저장**(`crm:auto` — 최근 3일 · 저장한 검색 없는 문의 · 한 번에 2건 · 새것부터, 실패하면 10분 뒤 다시 · 모두 3번, 수신 거부 고객은 건너뜀). **보내는 것 없음.** 대화의 문의 띠: '자동 탐색 hh:mm' · '추천 n대 — 고를 차에 표시하고 [차량 제시] → 발송 승인 → AAA 추적(마킹)' · 대기 · 실패 · 건너뜀 줄 → 고르기 → [차량 제시] → 발송 승인 → **마킹**(승인한 차를 AAA 추적 — 0.12.5 그대로) → **추적**(차마다 가장 최근 추적 사건이 선택 칸에). 문의에서 만든 거래는 그 문의의 검색 · 제시로만 탐색 · 제시로 넘어감(같은 고객의 다른 문의 것은 안 됨). 켜기 · 끄기 `sudo g9crm search auto [on|off]`(기본 켬) |
+| ④ 사진 참조 없음 | **원인:** `norm/` 결과의 차에 VIS 가 없어 [사진 보기] · [차량 제시] · 추적이 차를 못 찾음. **고침:** AAA `lot_norm.vis`(enc-2.3.0)로 VIS. 저장한 검색(사람의 [탐색] · 자동 탐색)의 결과는 사진 참조(장수 · 보관 · 추출)와 함께 |
+
+확인 사항 Q193~Q198(자동 탐색 범위 · 다시 탐색 · 마킹 시점 · 미리 고르기 · 알림 · norm/ 결과 제시)은 권장 기본값으로 만듦 — PRD §12.
+
+**설치** (Cloud Shell — 이 키트만; 수집기 · MQ VM 은 그대로. 전용 주소는 켠 채):
+
+```bash
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.10.tgz && WEB_MODE=firebase APPROVERS="ariranginternational@gmail.com" WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+```
+
+끝에 `== 완료 — v0.12.10 crm-ok mq-ok`, 설치 로그의 `DB 마이그레이션` 아래 `applied: 026_auto_search`(0.12.8 에서 바로 오면 앞에 `024_inquiry_no_underscore, 025_erp_pi_docs` 도), `WEB_RESULT=ok`. 그 뒤 Apps Script: `Code.gs`(`crm-0.12.10`) · `Index.html` 을 붙여넣고 새 버전으로 배포(전용 주소 화면은 설치가 새로 배포). 확인: `sudo g9crm search auto`(지금 상태) · `sudo g9crm status` 의 [AAA 검색] 아래 '새 문의 자동 탐색: 켜짐' · `sudo g9crm log sync` 의 `cloud-sync auto search=… backend=… picks=n` · 대화의 문의 띠 '자동 탐색 hh:mm' · Telegram 고객에게 보낸 메시지가 대화에 바로 · `sudo g9crm tg status` 에 "!!" 줄이 없는지.
 
 ### v0.12.9 — 진행 중 출품 제시 · 날 제한 없는 탐색 · 탐색번호 INQ_ · 거래번호 삭제 · 새 거래는 문의에서만 · 보류 · 취소는 손으로만 · 고객별 ERP 거래 단계 연동 (2026-10-26 — 0.12.8 위에)
 
@@ -1005,7 +1026,7 @@ state/approvals.json ──▶ Apps Script 화면 [승인] ──▶ requests/<i
 | --- | --- | --- |
 | `state/summary.json` | VM | 승인 대기 · 오늘(한국 시각) 받은 메시지 · 미처리 · 분류별 미처리 · 키트 버전 · (0.12.8) 거래 현황 — 상태별 거래 수 `counts.deals_by_status`(진행 · 보류 · 완료 · 취소, 전체 기간). 내용이 바뀔 때 + 10분마다(VM 이 살아 있다는 표시) |
 | `state/messages.json` | VM | 최근 14일 · 최대 2,000건. 본문은 **가린 사본**(이메일 · 전화 · 카드 · 신분증 · 차량번호 · 계정 · 고객 이름 가림 — 이름 가운데 차량 제조사 · 차종과 같은 낱말은 문의를 읽는 데 필요해 그대로), 번호는 끝 4자리만. 원문은 DB 밖으로 나가지 않음 |
-| `state/approvals.json` | VM | 승인 대기(고객에게 나갈 메시지 그대로 + 내부 표) · 최근 결정 20건(0.12.9 검토: 받는 고객 이름 · 채널 · Telegram 발송 상태 — 본문 · 차량 없음) |
+| `state/approvals.json` | VM | 승인 대기(고객에게 나갈 메시지 그대로 + 내부 표) · 최근 결정 20건(0.12.10: 받는 고객 이름 · 채널 · Telegram 발송 상태 — 본문 · 차량 없음) |
 | `state/inquiries.json` | VM | 문의·검색: 최근 14일 문의(최대 300건) + 문의 시험 20건. 문의마다 가린 본문 · 이름 + 끝 4자리 · 입력 값 · AAA 반환 값(실제 문의는 결과 10대까지, 시험은 30대까지). 차량은 승인 카드에 나오는 것만(VIS · 차종·세대 › 하위군 · 9종 · 경매장 · 회차 · 출품번호 · 내부 가격) — 출품 키 · AAA 노드 키 · VIS 밖의 VIN · 차량번호 없음 |
 | `state/customers.json` | VM | (v0.7.0) 대화 · 고객 로그 · 거래 진행: 최근 활동 고객 500명까지(14일 안 메시지 · 문의 · 메모, 진행 · 보류 중이거나 90일 안에 바뀐 거래(완료 · 취소는 이 90일분만 — 화면의 완료 · 취소 숫자도 90일, 전체 기간은 요약), 승인 대기 발송) — 이름 + 끝 4자리 · 국가 · 언어 · 등록일 · 24시간 창(마지막 WhatsApp 메시지 시각) · 동의 · 메시지 수 / 거래(14단계 — 0.12.6 부터 13단계 · 상태 · 금액 — 내부 값; 0.12.6: ERP 단계 사실 `erp_facts`) · 거래 기록(거래당 60건) · 메모(고객당 20건) · CRM 이 쓴 메시지(고객당 20건, 고객에게 나갈 글 그대로) |
 | `state/tests/<id>.json` | VM | 문의 시험(0.12.6 부터 '임의 검색') 결과 하나(`getTest`). 0.12.5 까지는 최근 20건, 0.12.6 부터 임의 검색 이력(90일 · 200건 — `inquiries.json` 의 `adhoc`)과 함께 지움 |
@@ -1013,7 +1034,7 @@ state/approvals.json ──▶ Apps Script 화면 [승인] ──▶ requests/<i
 | `requests/<id>.done.json` | VM | `ok` · `error`(한국어) · 시각, 문의 시험이면 `result`(= `state/tests/<id>.json`) |
 | `media/telegram/<연>/<월>/<파일 ID>[.<확장자>]` | VM (`g9-crm-tg-worker`, v0.9.0) | Telegram 첨부(고객 · 직원, 20MB 이하) 원본 — 한 번만 씀. 형식은 허용 목록(그림 · 영상 · 음성 · PDF · zip · 텍스트 · Word `.doc`, 새 Office 문서는 `.docx` · `.xlsx` · `.pptx` 세 가지만)에 있을 때만 그대로 — 그림 · PDF 는 내용으로 확인, 그 밖의 형식(다른 Office 형식 · `+xml` 형식 포함)은 `application/octet-stream`. 화면은 읽지 않음(종류만 표시). 지우지 않음(대화 기록과 같게) |
 
-Telegram 고객(v0.9.0)은 번호 대신 Telegram 사용자 ID 끝 4자리(`tg_last4`)와 채널(`channel`)이, 메시지에는 수정 · 삭제 표시(`edited` · `deleted`)와 보낸 쪽(`sender` — 회사 쪽 답장은 `staff` · `auto`(자동 · 예약) · `bot`, 고객 계정이 자동으로 보낸 메시지는 `auto`, 그 밖은 null)이 상태 파일에 들어갑니다. @사용자 이름은 넣지 않고, Telegram 이름과 @사용자 이름은 본문 가리기에만 씁니다. 0.12.9 검토부터 회사 계정(MTProto)이 보낸 승인 메시지는 보낸 그때 그 고객의 대화에 기록됩니다(`origin` crm — Business 봇이 받아 오지 않아도). 봇이 그 메시지를 받아 오지 못하면(10분 넘게 · 최근 24시간) `sudo g9crm status` · `tg status` · `tg user` 와 화면 요약의 'Business 봇 확인'이 알립니다 — 발송 계정이 허용 · 연결된 회사 계정이 아닐 때도.
+Telegram 고객(v0.9.0)은 번호 대신 Telegram 사용자 ID 끝 4자리(`tg_last4`)와 채널(`channel`)이, 메시지에는 수정 · 삭제 표시(`edited` · `deleted`)와 보낸 쪽(`sender` — 회사 쪽 답장은 `staff` · `auto`(자동 · 예약) · `bot`, 고객 계정이 자동으로 보낸 메시지는 `auto`, 그 밖은 null)이 상태 파일에 들어갑니다. @사용자 이름은 넣지 않고, Telegram 이름과 @사용자 이름은 본문 가리기에만 씁니다. 0.12.10부터 회사 계정(MTProto)이 보낸 승인 메시지는 보낸 그때 그 고객의 대화에 기록됩니다(`origin` crm — Business 봇이 받아 오지 않아도). 봇이 그 메시지를 받아 오지 못하면(10분 넘게 · 최근 24시간) `sudo g9crm status` · `tg status` · `tg user` 와 화면 요약의 'Business 봇 확인'이 알립니다 — 발송 계정이 허용 · 연결된 회사 계정이 아닐 때도.
 
 상태 파일은 내용(만든 시각 제외)이 바뀔 때만 다시 올립니다. `requests/` 는 30일 뒤 자동으로 지워집니다. 버킷의 소프트 삭제(기본 7일 복구 사본)는 꺼 두어, 덮어쓴 상태 파일 · 지운 요청이 복구 사본으로 남지 않습니다. 동기화 로그는 건수만 남깁니다(이름 · 본문 · 번호 없음):
 `cloud-sync requests=1 ok=1 rejected=0 deferred=0 uploaded=approvals,summary pending_approvals=0 messages=37 inquiries=12 customers=9 deals=4 auto_moves=0`
@@ -1114,6 +1135,8 @@ rm -rf g9-crm-kit && tar xzf g9-crm-kit-v<버전>.tgz && bash g9-crm-kit/cloud/b
 ```
 
 DB · 자격 증명 · MQ 비밀번호 · 인증서는 그대로이고, 새 코드로 `crm migrate` 를 돌린 뒤 코드를 바꾸고 서비스를 다시 시작합니다(0.12.1 부터 — 마이그레이션이 멈추면 코드는 그대로; 0.12.0 까지는 코드를 먼저 바꿈). Apps Script 는 `GS_VERSION` 이 바뀐 판에서만 다시 붙여넣습니다(4장 갱신).
+
+**v0.12.9 → v0.12.10** (Telegram 고객 대화 · 날짜 없는 탐색의 결과 · 새 문의 자동 탐색 · 사진 참조 — 맨 위 v0.12.10 절): 같은 명령(`WEB_MODE=firebase` 도 같이)을 `g9-crm-kit-v0.12.10.tgz` 로. DB 에 `026_auto_search`(자동 탐색 기록). MQ VM 은 바뀌지 않음. Apps Script 다시 붙여넣기(`crm-0.12.10`). 새 문의 자동 탐색을 끄려면 `sudo g9crm search auto off`.
 
 **v0.12.8 → v0.12.9** (진행 중 출품 제시 · 날 제한 없는 탐색 · 탐색번호 INQ_ · 거래번호 삭제 · 보류 · 취소 손으로만 · 고객별 ERP 거래 단계 — 맨 위 v0.12.9 절): 같은 명령(`WEB_MODE=firebase` 도 같이)을 `g9-crm-kit-v0.12.9.tgz` 로. DB 에 `024_inquiry_no_underscore`(탐색번호 INQ_ — 기존 번호도) · `025_erp_pi_docs`(ERP 견적 줄). MQ VM 은 바뀌지 않음. Apps Script 다시 붙여넣기(`crm-0.12.9`). ERP 자동 이동을 끄려면 `sudo g9crm erp auto off`.
 
@@ -1656,7 +1679,7 @@ g9-crm-tg-user(자기 uid · 5초마다 · 연락처는 6시간마다): 회사 T
 [Telegram 계정(MTProto)] 세션 있음 · 발송 켜짐|꺼짐 (sudo g9crm tg send · tg user)
   연결됨 · <이름> @<사용자명> · …1234 · 연락처 저장 n (전화 n · 사용자 이름 n · 고객 n · 이름 후보 n · 직접 연결 n · 아님 n) · 동기화 <시각>
   발송 켜짐 · 오늘 보냄 n · 보낼 차례 n · 실패(24시간) n      (꺼져 있으면: 발송 꺼짐(sudo g9crm tg send on) · 보낼 차례 n)
-  !! 발송 계정(MTProto …1234)…  /  !! Business 봇이 보낸 메시지를 받지 못함 n건(최근 24시간) …      (0.12.9 검토 — 문제가 있을 때만, 2줄까지)
+  !! 발송 계정(MTProto …1234)…  /  !! Business 봇이 보낸 메시지를 받지 못함 n건(최근 24시간) …      (0.12.10 — 문제가 있을 때만, 2줄까지)
 ```
 
 | 보이는 것 | 뜻 · 할 일 |
@@ -1671,8 +1694,8 @@ g9-crm-tg-user(자기 uid · 5초마다 · 연락처는 6시간마다): 회사 T
 | `연결 안 됨` · `오류: … 다시 로그인` | 세션이 끝남(휴대폰에서 'G9 CRM (VM)' 을 종료했거나 Telegram 이 끊음) — `sudo g9crm cred set tg-user` 다시 |
 | `멈춤 <시각> 까지(계정 제한)` | Telegram 이 이 계정의 발송을 제한(PEER_FLOOD) — 24시간 멈춘 뒤 다시. 너무 많이 · 처음 보는 상대에게 보내지 마세요 |
 | `!! 상태가 … 갱신되지 않았습니다 — …` | 서비스가 멈춤 — `sudo g9crm log tg-user` · `sudo g9crm restart` |
-| `!! 발송 계정(MTProto …1234)에 Business 봇이 연결되어 있지 않습니다` · `…이 Business 봇을 연결한 허용 계정(…5678)이 아닙니다` · `…의 Business 봇 연결이 꺼져 있습니다` · `… 아직 허용하지 않았습니다` · `…을 Business 봇에서 거부했습니다` | (0.12.9 검토) 메시지를 보내는 회사 계정(MTProto)이 Business 봇을 연결 · 허용한 계정이 아님(사용자 ID 전체로 비교, 끝 4자리만 보임) — 그 계정의 앱에서 쓴 메시지 · 고객 답장이 CRM 에 들어오지 않음. 같은 계정에 봇을 연결 → `sudo g9crm tg status` → `sudo g9crm tg allow <사용자 ID>`, 봇이 연결된 계정이 맞으면 그 계정으로 `sudo g9crm cred set tg-user` (`tg status` · `tg user` · 화면 요약 'Business 봇 확인'에도) |
-| `!! Business 봇이 보낸 메시지를 받지 못함 n건(최근 24시간) — …` | (0.12.9 검토) CRM 이 보낸 메시지(대화에는 보낸 그때 기록됨)를 봇이 10분 넘게 받아 오지 못함 — 봇이 그 대화를 보지 못함. 회사 계정 앱 › 설정 › Telegram Business › 챗봇 에서 연결 계정과 봇이 볼 수 있는 대화 범위를 확인 (건수만 — 본문 · 고객 없음) |
+| `!! 발송 계정(MTProto …1234)에 Business 봇이 연결되어 있지 않습니다` · `…이 Business 봇을 연결한 허용 계정(…5678)이 아닙니다` · `…의 Business 봇 연결이 꺼져 있습니다` · `… 아직 허용하지 않았습니다` · `…을 Business 봇에서 거부했습니다` | (0.12.10) 메시지를 보내는 회사 계정(MTProto)이 Business 봇을 연결 · 허용한 계정이 아님(사용자 ID 전체로 비교, 끝 4자리만 보임) — 그 계정의 앱에서 쓴 메시지 · 고객 답장이 CRM 에 들어오지 않음. 같은 계정에 봇을 연결 → `sudo g9crm tg status` → `sudo g9crm tg allow <사용자 ID>`, 봇이 연결된 계정이 맞으면 그 계정으로 `sudo g9crm cred set tg-user` (`tg status` · `tg user` · 화면 요약 'Business 봇 확인'에도) |
+| `!! Business 봇이 보낸 메시지를 받지 못함 n건(최근 24시간) — …` | (0.12.10) CRM 이 보낸 메시지(대화에는 보낸 그때 기록됨)를 봇이 10분 넘게 받아 오지 못함 — 봇이 그 대화를 보지 못함. 회사 계정 앱 › 설정 › Telegram Business › 챗봇 에서 연결 계정과 봇이 볼 수 있는 대화 범위를 확인 (건수만 — 본문 · 고객 없음) |
 | `!! 확인받지 못한 세션 파일이 남아 있습니다 — sudo g9crm cred clear tg-user` | `cred set tg-user` 가 강제로 끊긴 흔적 — 그 명령으로 정리(지금 세션도 로그아웃하므로 그 뒤 `cred set tg-user` 다시) |
 
 `sudo g9crm tg user` 는 더 자세히(연결 · 계정 · 연락처 · 발송 · 오늘 보냄 · 보낼 차례 · 24시간 실패 · 멈춤 · 오류 · 상태 기록 시각) — DB 에서 읽고 세션을 열지 않습니다. 화면의 요약 탭에도 'ERP 바이어 · Telegram 계정' 칸이 있습니다.

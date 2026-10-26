@@ -176,7 +176,7 @@ describe.skipIf(why !== null)(`live PostgreSQL (${why ?? BIN})`, () => {
     // the bridge's export queries on the real server
     const state = await buildCloudState(db!, { now: () => new Date("2026-10-11T03:00:00Z") });
     expect(state.messages.messages.map((m) => [m.message_id, m.state, m.customer?.phone_last4, m.customer?.lang])).toEqual([[id, "doing", "0009", "en"]]);
-    // kit 0.12.9 review: with the recipient and the send columns (none for a WhatsApp dispatch)
+    // kit 0.12.10: with the recipient and the send columns (none for a WhatsApp dispatch)
     expect(state.approvals.recent_decided).toEqual([
       {
         dispatch_id: "D-LIVE", status: "approved", decided_by: "apps-script:owner@example.com", decided_at: "2026-10-11T02:00:00.000Z",
@@ -377,7 +377,7 @@ describe.skipIf(why !== null)(`live PostgreSQL (${why ?? BIN})`, () => {
     expect(rows.map((r) => r.inquiry_no)).toEqual(Array.from({ length: 7 }, (_, i) => `INQ_261102-${String(i + 1).padStart(3, "0")}`));
   });
 
-  it("kit 0.12.9 review: a Telegram send in the conversation through node-postgres - the sender's row, the bot's echo marking it once, the missing-echo count, the sending account's Business connection", async () => {
+  it("kit 0.12.10: a Telegram send in the conversation through node-postgres - the sender's row, the bot's echo marking it once, the missing-echo count, the sending account's Business connection", async () => {
     const crm = new CrmRepository(db!);
     const messages = new MessageRepository(db!);
     const tg = new TelegramRepository(db!);

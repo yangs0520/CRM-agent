@@ -1227,6 +1227,9 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
       await new CrmRepository(db).upsertCustomer({ customer_id: "C2", name: "Other Buyer", channel: "whatsapp", phone: "+998900000002", country: "UZ", language: "ru" });
       await new MessageRepository(db).addConsent({ customer_id: "C2", channel: "whatsapp", purpose: "all", status: "revoked", method: "opt_out_keyword", evidence: null, recorded_by: "test", at: "2026-10-11T01:00:00Z" });
       await inq("Q5", "2026-10-11T02:05:00Z", "C2");
+      // an inquiry whose stored row no longer reads (Inquiry.parse throws): it fails like a search, and holds no one up
+      await inq("Q6", "2026-10-11T01:30:00Z");
+      await db.query(`UPDATE crm_inquiries SET data = '{"broken":true}'::jsonb WHERE inquiry_id = 'Q6'`);
       // an AAA bucket without a day from today: the norm/ 대신 경로 cannot search
       const empty = await startGcsMock("g9-aaa-empty-test");
       try {
@@ -1248,12 +1251,16 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
         // not before its time; then again - three tries in all
         await at(5);
         expect((await autoRow("Q2"))!.attempts).toBe(1);
+        expect(await autoRow("Q6")).toMatchObject({ state: "failed", attempts: 1, reason: "VM 오류 (ZodError) — VM 로그를 확인하세요" });
         await at(10);
         expect((await autoRow("Q2"))!.attempts).toBe(2);
         await at(20);
         expect(await autoRow("Q2")).toMatchObject({ state: "failed", attempts: 3, next_at: null });
         await at(40);
         expect((await autoRow("Q2"))!.attempts).toBe(3);
+        expect(await autoRow("Q6")).toMatchObject({ state: "failed", attempts: 3, next_at: null });
+        await at(60);
+        expect((await autoRow("Q6"))!.attempts).toBe(3);
         q2 = (gcs.json(STATE_FILES.inquiries) as CloudInquiries).inquiries.find((e) => e.id === "Q2")!;
         expect(q2.auto_search).toMatchObject({ state: "failed", attempts: 3, next_at: null });
         expect(await db.query("SELECT 1 FROM crm_searches WHERE inquiry_id = 'Q2'").then((r) => r.rows.length)).toBe(0);
@@ -2312,7 +2319,7 @@ describe("Telegram customers (kit 0.9.0 receive; 0.10.0: sending refused while T
     };
   };
 
-  it("PROPOSAL_DRAFT (kit 0.12.9 review): a Telegram customer is offered as MESSAGE_DRAFT reaches one - refused with its words while sending is off; on, channel telegram (no adapter list, no 24-hour window), approved into the tg-user send queue and sent into the conversation", async () => {
+  it("PROPOSAL_DRAFT (kit 0.12.10): a Telegram customer is offered as MESSAGE_DRAFT reaches one - refused with its words while sending is off; on, channel telegram (no adapter list, no 24-hour window), approved into the tg-user send queue and sent into the conversation", async () => {
     await seed();
     await seedTelegram(db);
     const crm = new CrmRepository(db);
@@ -2345,7 +2352,7 @@ describe("Telegram customers (kit 0.9.0 receive; 0.10.0: sending refused while T
       { status: "approved", channel: "telegram", send_state: "queued", send_attempts: 0 },
     ]);
     expect((await db.query("SELECT routing_key, payload FROM crm_outbox")).rows).toEqual([{ routing_key: "dispatch.telegram", payload: { dispatch_id: "offer-tgProp000002" } }]);
-    // the sender takes it: the exact body to the customer's Telegram id, then the message in their conversation (kit 0.12.9 review)
+    // the sender takes it: the exact body to the customer's Telegram id, then the message in their conversation (kit 0.12.10)
     const sent: Array<{ userId: string; text: string }> = [];
     const r = await new TgSender(db, fakeAccount(sent), { minGapSeconds: 0, dailyMax: 10, now: () => NOW, log: () => {}, sleep: async () => {} }).run(String(SEED_TG.owner_user_id));
     expect(r).toMatchObject({ sent: 1, failed: 0 });
@@ -2355,7 +2362,7 @@ describe("Telegram customers (kit 0.9.0 receive; 0.10.0: sending refused while T
     expect(st.approvals.recent_decided.find((d) => d.dispatch_id === "offer-tgProp000002")).toMatchObject({ status: "approved", send_state: "sent", sent_at: NOW.toISOString(), customer: { customer_id: C, channel: "telegram" } });
   });
 
-  it("approvals.json 최근 결정 (kit 0.12.9 review): each decision with its recipient - id, stored name, the dispatch's channel - and an approved Telegram message's send state; no text, no lot", async () => {
+  it("approvals.json 최근 결정 (kit 0.12.10): each decision with its recipient - id, stored name, the dispatch's channel - and an approved Telegram message's send state; no text, no lot", async () => {
     await seed();
     await seedTelegram(db);
     const crm = new CrmRepository(db);
@@ -2385,7 +2392,7 @@ describe("Telegram customers (kit 0.9.0 receive; 0.10.0: sending refused while T
     for (const s of ["We have the Camry", "Second message", "Third message", KEY, "NA123456", "Sorento", "7000000001:501"]) expect(text, s).not.toContain(s);
   });
 
-  it("buyers.json telegram.checks (kit 0.12.9 review): the sending account not the allowed, connected one - while the service's status is fresh - and the sends the bot never delivered back; [] when nothing is wrong", async () => {
+  it("buyers.json telegram.checks (kit 0.12.10): the sending account not the allowed, connected one - while the service's status is fresh - and the sends the bot never delivered back; [] when nothing is wrong", async () => {
     await seed();
     await seedTelegram(db);
     expect((await buildBuyers(db, NOW)).telegram.checks).toEqual([]);

@@ -608,7 +608,7 @@ describe("tg-worker: the message log", () => {
     expect(await logged(31)).toMatchObject({ direction: "echo", dispatch_id: "draft-acct0001", data: { origin: "crm", dispatch_id: "draft-acct0001" } });
   });
 
-  it("kit 0.12.9 review: the bot's echo of a message the tg-user sender logged itself is a duplicate that only sets data.bot_echo_at, once - an edit of it too; no other row gets it", async () => {
+  it("kit 0.12.10: the bot's echo of a message the tg-user sender logged itself is a duplicate that only sets data.bot_echo_at, once - an edit of it too; no other row gets it", async () => {
     await connected();
     await ingest(msg({ message_id: 40, at: t(0), text: "Do you have Kia Sorento 2019?" }));
     await run();

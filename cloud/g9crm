@@ -42,7 +42,7 @@
 #   tg deny <사용자 ID>        그 계정 거절 — 보류분을 지우고 앞으로 오는 것도 기록하지 않음
 #   tg media-retry             받지 못한 첨부(실패)를 다시 받을 차례로 돌림 — tg-worker 가 곧 다시 받음
 #   tg user                    회사 Telegram 계정(MTProto): 연결 · 연락처(바이어와 맞은 것만 저장) · 발송 · 오류 — '!!' 줄은
-#                              tg status 와 같음(0.12.9 검토)
+#                              tg status 와 같음(0.12.10)
 #   tg contacts                회사 계정 연락처 다시 읽기 요청 → 10초 뒤 tg user
 #   tg send [on|off]           화면에서 승인한 Telegram 메시지를 회사 계정으로 보내기 켬 · 끔(tg-send.env) — 없으면 지금 상태
 #   privacy                    회사 이름 · 연락 이메일 → 개인정보처리방침 <공개 주소>/privacy
@@ -709,7 +709,7 @@ erp_folder() {
 
 # [Telegram 계정(MTProto)]: whether the company account's session is there (the file is never loaded here) and `crm
 # tg-user-status --brief` (the service's row in the database: connection, contacts, sends - three lines, then up to two
-# "!!" lines since the kit 0.12.9 review: the sending account is not the allowed, connected Business account, or the
+# "!!" lines since the kit 0.12.10: the sending account is not the allowed, connected Business account, or the
 # Business bot never delivered its sends back); then a session that a `cred set tg-user` killed outright left pending
 # (no run holds the lock), if any
 tg_user_status() {

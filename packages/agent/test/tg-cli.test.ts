@@ -440,7 +440,7 @@ describe("crm tg-status / tg-allow / tg-deny (database)", () => {
     }
   });
 
-  it("tg-status (kit 0.12.9 review): '!!' lines when the sending account (tg-user) is not the allowed, connected one and when the bot never delivered its sends back - last four digits and counts only", async () => {
+  it("tg-status (kit 0.12.10): '!!' lines when the sending account (tg-user) is not the allowed, connected one and when the bot never delivered its sends back - last four digits and counts only", async () => {
     const now = new Date();
     // the tg-user service's status row: its account (…0001) is not the one the bot is connected to (…0002, allowed)
     await writeTgAccountStatus(db, {

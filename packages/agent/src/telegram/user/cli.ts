@@ -12,7 +12,7 @@
  *                                                                                        TG_SEND_ENABLED, TG_CONTACTS_INTERVAL_
  *                                                                                        HOURS, TG_SEND_MIN_GAP_SECONDS,
  *                                                                                        TG_SEND_DAILY_MAX
- *   crm tg-user-status [--brief]        crm_tg_account_status in Korean, with the Business-bot checks (kit 0.12.9
+ *   crm tg-user-status [--brief]        crm_tg_account_status in Korean, with the Business-bot checks (kit 0.12.10
  *                                       review: "!!" lines); database only
  *   crm tg-contacts-sync                asks the running service to read the contacts now; database only
  *
@@ -290,7 +290,7 @@ async function status(values: TgUserCliValues, deps: TgUserCliDeps, io: Io): Pro
   return withDb(deps, async (db) => {
     const now = io.now();
     const s = await readTgAccountStatus(db);
-    // kit 0.12.9 review: whether the Business bot sees what the account sends (status.ts tgBotChecks) - "!!" lines
+    // kit 0.12.10: whether the Business bot sees what the account sends (status.ts tgBotChecks) - "!!" lines
     const checks = tgBotChecks(s, await missingEchoes(db, now), now);
     for (const line of formatTgAccountStatus(s, now, { brief: values.brief === true, checks })) io.out(line);
     return 0;

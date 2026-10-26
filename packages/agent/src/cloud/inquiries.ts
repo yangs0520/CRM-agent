@@ -397,6 +397,7 @@ const emptySearch = (backend: SearchBackend, note: string): CloudSearch => ({
   at: null,
   backend,
   stored: false,
+  auto: false,
   note,
   aaa_date: null,
   aaa_scope: null,
@@ -799,7 +800,7 @@ export class InquiryExporter {
     }
     if (live && "failed" in live) search = { ...search, note: fallbackNote(live.failed, search.note) };
     search = await this.withPhotos(search, keys, now);
-    return { inquiry: { id, no: null, target: inquiryTarget(q), target_aaa: null, at, source: "test", customer: null, text_redacted: redactForLabeling(text), input, search, step: 1, offers: [] }, lots };
+    return { inquiry: { id, no: null, target: inquiryTarget(q), target_aaa: null, at, source: "test", customer: null, text_redacted: redactForLabeling(text), input, search, step: 1, offers: [], auto_search: null }, lots };
   }
 
   /** The MQ backend line of inquiries.json. */
@@ -864,11 +865,13 @@ export class InquiryExporter {
     const autoOf = (q: Inquiry): CloudAutoSearch | null => {
       if (!autoSearch || stored.has(q.inquiry_id)) return null;
       const r = autoRows.get(q.inquiry_id);
+      // a failed one past AUTO_SEARCH_DAYS is not tried again (the bridge's window): no next try
+      const inWindow = new Date(q.created_at).getTime() >= autoSince;
       if (r && (r.state === "failed" || r.state === "skipped"))
-        return { state: r.state, at: new Date(r.at).toISOString(), attempts: r.attempts, next_at: r.state === "failed" && r.next_at ? new Date(r.next_at).toISOString() : null, reason: r.reason };
+        return { state: r.state, at: new Date(r.at).toISOString(), attempts: r.attempts, next_at: r.state === "failed" && r.next_at && inWindow ? new Date(r.next_at).toISOString() : null, reason: r.reason };
       // stored, then the search was removed: nothing more is tried
       if (r) return null;
-      return new Date(q.created_at).getTime() >= autoSince ? { state: "waiting", at: null, attempts: 0, next_at: null, reason: null } : null;
+      return inWindow ? { state: "waiting", at: null, attempts: 0, next_at: null, reason: null } : null;
     };
     // the offers of lots for these inquiries (kit 0.12.6 - 제시): not drafts, with lots
     const { rows: offerRows } = ids.length

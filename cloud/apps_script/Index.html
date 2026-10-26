@@ -396,9 +396,9 @@ fieldset label { display: inline-flex; align-items: center; gap: 5px; margin: 5p
 dl.sum { display: grid; grid-template-columns: minmax(120px, 40%) 1fr; gap: 6px 12px; margin: 0; }
 dl.sum dt { color: var(--muted); }
 dl.sum dd { margin: 0; font-weight: 600; }
-/* kit 0.12.9 review: 요약 › Business 봇 확인 - the Business bot does not see what the company account sends */
+/* kit 0.12.10: 요약 › Business 봇 확인 - the Business bot does not see what the company account sends */
 dl.sum dd.bad { color: var(--danger); }
-/* 발송 승인 › 최근 결정: the recipient, the Telegram send state and [대화] (kit 0.12.9 review) */
+/* 발송 승인 › 최근 결정: the recipient, the Telegram send state and [대화] (kit 0.12.10) */
 li[data-decided] .row { margin-top: 6px; font-size: 13px; }
 li[data-decided] .send.ok { color: var(--success); }
 li[data-decided] .send.bad { color: var(--danger); font-weight: 600; }
@@ -1720,12 +1720,19 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
   function dealRef(d) { return dealNo(d) || str(d && d.title) || '거래'; }
   /* every number of the chain a deal holds (the chat's search finds a customer by any of them) */
   function dealNos(d) { var e = d && d.erp && typeof d.erp === 'object' ? d.erp : {}; return [str(e.contract_no), str(e.pi_no), str(d && d.inquiry_no)].filter(Boolean).join(' '); }
+  /* kit 0.12.10: the VM will still search this inquiry by itself - it waits, or failed with a next try (inquiries.json auto_search) */
+  function autoPending(id) {
+    if (!id || !S.inquiries || S.inquiries.auto_search !== true) return false;
+    var e = arr(S.inquiries.inquiries).filter(function (x) { return x && typeof x === 'object' && str(x.id) === id; })[0];
+    var a = e && e.auto_search && typeof e.auto_search === 'object' ? e.auto_search : null;
+    return !!a && (a.state === 'waiting' || (a.state === 'failed' && !!str(a.next_at)));
+  }
   function nextText(d) {
     if (d.next_action) return d.next_action;
     if (d.status === 'done') return '완료된 거래';
     if (d.status === 'cancelled') return '취소된 거래';
     if (d.stage === DOCS_STAGE) return '서류 전송 — ' + DOCS.map(function (x) { var s = d.docs && d.docs[x[0]]; return DOC_NAME[x[0]] + ' ' + (s ? DOC_STATE[s.state] || s.state : '—'); }).join(' · ');
-    if (d.status === 'open' && d.stage === 1 && S.inquiries && S.inquiries.auto_search === true && str(d.inquiry_id)) return NEXT_AUTO_SEARCH;
+    if (d.status === 'open' && d.stage === 1 && autoPending(str(d.inquiry_id))) return NEXT_AUTO_SEARCH;
     return (d.status === 'open' && NEXT_AUTO[d.stage]) || NEXT_HINT[d.stage] || '';
   }
   function daysIn(d) { var t = Date.parse(str(d.stage_at)); if (isNaN(t)) return ''; var n = Math.floor((Date.now() - t) / 86400000); return n <= 0 ? '오늘 이 단계로' : n + '일째 이 단계'; }
@@ -2021,15 +2028,21 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
   function autoLine(e) {
     var a = e && e.auto_search && typeof e.auto_search === 'object' ? e.auto_search : null, s = a ? str(a.state) : '', n = a ? num(a.attempts) : null;
     if (s === 'waiting') return h('div', { class: 'muted', 'data-inq-auto': 'waiting', text: AUTO_WAIT });
-    if (s === 'failed') return h('div', { class: 'note bad', 'data-inq-auto': 'failed', text: '자동 탐색 실패' + (n ? ' ' + n + '번' : '') + (str(a.reason) ? ' — ' + str(a.reason) : '') + (str(a.next_at) ? ' · ' + hm(a.next_at) + ' 에 다시' : ' · [탐색] 으로 다시 검색하세요') });
+    if (s === 'failed') return h('div', { class: 'note bad', 'data-inq-auto': 'failed', text: '자동 탐색 실패' + (n ? ' ' + n + '번' : '') + (str(a.reason) ? ' — ' + str(a.reason) : '') + (!str(a.next_at) ? ' · [탐색] 으로 다시 검색하세요' : Date.parse(str(a.next_at)) <= Date.now() ? ' · 곧 다시' : ' · ' + hm(a.next_at) + ' 에 다시') });
     if (s === 'skipped') return h('div', { class: 'muted', 'data-inq-auto': 'skipped', text: '자동 탐색 안 함' + (str(a.reason) ? ' — ' + str(a.reason) : '') });
     return null;
   }
-  /* a stored search before any offer (2 탐색): its recommendations and what to do with them - pick, offer, approve, track */
-  function recLine(sr, step) {
+  /*
+   * a stored search before any offer (2 탐색): its recommendations and what to do with them - pick, offer, approve, track;
+   * only the picks that can be ticked (with a VIS) count - a pick without one says why it cannot be offered
+   */
+  function recLine(sr, step, hits) {
     var n = Number(sr.picks) || 0;
     if (sr.stored !== true || step !== 2) return null;
-    return h('div', { class: n ? 'note' : 'muted', 'data-inq-rec': String(n), text: n ? '추천 ' + n + '대 — ' + REC_NEXT : '추천 없음' + (sr.outcome ? ' — ' + str(sr.outcome) : '') });
+    if (!n) return h('div', { class: 'muted', 'data-inq-rec': '0', text: '추천 없음' + (sr.outcome ? ' — ' + str(sr.outcome) : '') });
+    var t = hits.filter(function (x) { return x.picked === true && markable(x); }).length;
+    if (!t) return h('div', { class: 'muted', 'data-inq-rec': '0', text: '추천 ' + n + '대 — VIS 가 없어 고를 수 없음 ([다시 탐색] — AAA 자료에 VIS 가 생기면)' });
+    return h('div', { class: 'note', 'data-inq-rec': String(t), text: '추천 ' + t + '대 — ' + REC_NEXT });
   }
   function inqStrip(e) {
     var id = str(e.id), cid = e.customer && typeof e.customer === 'object' ? str(e.customer.customer_id) : '', sr = e.search && typeof e.search === 'object' ? e.search : {};
@@ -2073,7 +2086,7 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
       inqTarget(e) ? h('div', { class: 'inq-target', 'data-inq-target': '', text: '탐색 대상 ' + inqTarget(e) }) : null,
       h('div', { class: 'muted', 'data-inq-search': '', text: searchLine(sr) }),
       stored ? null : autoLine(e),
-      recLine(sr, step),
+      recLine(sr, step, hits),
       offers.length ? h('div', { class: 'muted', 'data-inq-offers': '' }, offers.map(function (o) { return h('div', { text: offerLine(o) }); })) : null,
       table,
       h('div', { class: 'row' }, [search, propose, photos,
@@ -3978,7 +3991,7 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
     var evs = car ? arr(car.events).filter(function (ev) { return ev && typeof ev === 'object' && !isNaN(Date.parse(str(ev.at))); }) : [];
     if (!evs.length) return null;
     var ev = evs.sort(function (a, b) { return Date.parse(str(b.at)) - Date.parse(str(a.at)); })[0];
-    return h('div', { class: 'sub', 'data-mark-last': str(ev.kind), text: trackText(ev) + ' · ' + kst(ev.at) });
+    return h('div', { class: 'sub', 'data-mark-last': str(ev.kind), text: trackText(ev) + (trackHammer(ev) !== null ? ' (낙찰가 내부 확인용)' : '') + ' · ' + kst(ev.at) });
   }
   /*
    * under an inquiry's hits: [AAA 추적 시작 (n대)] = MARK_SET with the ticked VIS; [추적 끝] while a car is tracked or asked
@@ -4143,7 +4156,7 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
       return 'AAA 검색: MQ (X2 → X3) — ' + (m.state === 'connected' ? '연결됨' : '연결 안 됨 (' + str(m.state) + ')') + (m.release ? ' · release ' + str(m.release) + (m.release_source === 'control' ? '' : ' (기본값)') : '')
         + (m.resting_until ? ' · 실패 뒤 쉼 ~' + kst(m.resting_until, true) : '') + (m.error ? ' · 오류: ' + str(m.error) : '')
         // kit 0.12.10: AAA's answer had no 출품 상태 (a collector before AAA_SEARCH_CONTRACT §8) - searches without a date go to norm/
-        + (m.no_window_until ? ' · 출품 창 미지원 — 날짜 없는 탐색은 시험 대역(norm/)으로 ~' + kst(m.no_window_until, true) : '')
+        + (m.no_window_until ? ' · 출품 창 미지원 — 날짜 없는 탐색은 ' + (m.fallback === 'aaa-norm' ? '시험 대역(norm/)으로' : '반환 값 없음') + ' ~' + kst(m.no_window_until, true) : '')
         + ' · 답하지 못하면 ' + (m.fallback === 'aaa-norm' ? '시험 대역 gs://' + str(b.bucket) + '/norm/' + (b.scope ? ' (' + str(b.scope) + ')' : b.latest ? ' (최근 ' + str(b.latest) + ')' : '') : '반환 값 없음');
     }
     // kit 0.12.8: the days a search without a date reads (진행 중 · 예정 전체 - every day from today, no day limit since
@@ -5263,10 +5276,10 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
     var ul = $('decidedList'), a = S.approvals;
     if (!ul || !a) return;
     clear(ul);
-    (Array.isArray(a.recent_decided) ? a.recent_decided : []).forEach(function (d) { ul.appendChild(decidedItem(d)); });
+    (Array.isArray(a.recent_decided) ? a.recent_decided : []).filter(function (d) { return d && typeof d === 'object'; }).forEach(function (d) { ul.appendChild(decidedItem(d)); });
   }
   /*
-   * One of 최근 결정 (approvals.json recent_decided): the decision, by whom, when. Kit 0.12.9 review (owner "TG>고객 발송
+   * One of 최근 결정 (approvals.json recent_decided): the decision, by whom, when. Kit 0.12.10 (owner "TG>고객 발송
    * 메세지>고객 대화 확인 불가"): with the recipient (channel · name), where the Telegram sender is with an approved message
    * (보낼 차례 · 보내는 중 · 보냄 시각 · 보내지 못함: why) and [대화] - that customer's conversation, when the 대화 tab has it
    * (else it would open another customer's). A VM before it sends none of these: the line as before.
@@ -5406,7 +5419,7 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
       brow('Telegram 계정 (MTProto)', !tgHead && !tgErr ? '로그인 전 — VM 에서 sudo g9crm cred set tg-user' : tgHead && tgErr ? tgHead + ' — ' + tgErr : tgHead || tgErr);
       brow('Telegram 연락처', tg.contacts_synced_at ? '맞춰 본 시각 ' + kst(tg.contacts_synced_at, true) + ' · 확인할 후보 ' + candidates().length + '건' : '');
       brow('Telegram 발송', tgSend() ? '켜짐 — 승인한 메시지를 회사 계정으로' : '꺼짐 — VM 에서 sudo g9crm tg send on');
-      // kit 0.12.9 review: whether the Business bot sees what the company account sends (buyers.json telegram.checks - the
+      // kit 0.12.10: whether the Business bot sees what the company account sends (buyers.json telegram.checks - the
       // VM's lines, as sudo g9crm status says them): only when something is wrong; a VM before it sends none
       var tgChecks = arr(tg.checks).map(str).filter(Boolean);
       if (tgChecks.length) brows.push(h('dt', { text: 'Business 봇 확인' }), h('dd', { class: 'bad', 'data-sum': 'tg-checks' }, tgChecks.map(function (l) { return h('div', { text: l }); })));

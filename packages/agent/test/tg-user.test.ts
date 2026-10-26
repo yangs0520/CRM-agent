@@ -615,12 +615,12 @@ describe("sender", () => {
     await sender(new FakeApi()).run(ACCOUNT.user_id);
     const m = await messages.getMessageByExternalId("telegram", `b:${ACCOUNT.user_id}:7000000101:100`);
     expect(m).toMatchObject({ dispatch_id: "d-echo", data: { business: true, dispatch_id: "d-echo", origin: "crm" } });
-    // kit 0.12.9 review: that echo is the message - the sender logs no second row of it (no logged_by: the bot's own row)
+    // kit 0.12.10: that echo is the message - the sender logs no second row of it (no logged_by: the bot's own row)
     expect((await db.query("SELECT count(*)::int AS n FROM crm_messages")).rows[0]).toEqual({ n: 1 });
     expect(m!.data).not.toHaveProperty("logged_by");
   });
 
-  it("kit 0.12.9 review (TG>고객 발송 메세지>고객 대화 확인 불가): the sent message is in the customer's conversation at its send - once, also from a draft of 15 days ago and with no echo; the bot's echo later only marks it", async () => {
+  it("kit 0.12.10 (TG>고객 발송 메세지>고객 대화 확인 불가): the sent message is in the customer's conversation at its send - once, also from a draft of 15 days ago and with no echo; the bot's echo later only marks it", async () => {
     await recipient();
     const tg = new TelegramRepository(db);
     // the Business bot is connected to the sending account (allowed): its echo reaches the worker later
@@ -701,7 +701,7 @@ describe("sender", () => {
     api.results.push(new TgUserError("NETWORK", "x", { rpc: "RANDOM_ID_DUPLICATE" }));
     expect(await s.run(ACCOUNT.user_id)).toMatchObject({ sent: 1, requeued: 0 });
     expect((await row("d-dup2")).send_state).toBe("sent");
-    // kit 0.12.9 review: no message id names no message - nothing is logged in the conversation for either (the first
+    // kit 0.12.10: no message id names no message - nothing is logged in the conversation for either (the first
     // try's message, if Telegram has it, comes back through the Business bot)
     expect((await db.query("SELECT count(*)::int AS n FROM crm_messages")).rows[0]).toEqual({ n: 0 });
     // other names: a 5xx is an outage, 420 a flood wait, 401 the session; a known name wins over its code
@@ -859,7 +859,7 @@ describe("tg-user service", () => {
     expect(s).toEqual({
       connected: true,
       account: { first_name: "G9 Test", username: "g9_motors_test", user_id_last4: "0001" },
-      // kit 0.12.9 review: no Business connection recorded at all (the bot is not connected to this account)
+      // kit 0.12.10: no Business connection recorded at all (the bot is not connected to this account)
       business: { state: "none", others_last4: [] },
       contacts_synced_at: clock.toISOString(),
       contacts: { stored: 3, phone: 1, username: 0, customer: 2, name_candidates: 0, manual: 0, dismissed: 0 },
@@ -1081,7 +1081,7 @@ describe("tg-user commands", () => {
     await service(api).runOnce();
     const full = await run("tg-user-status");
     expect(full.code).toBe(0);
-    // kit 0.12.9 review: no Business connection recorded - the bot does not see this account's chats
+    // kit 0.12.10: no Business connection recorded - the bot does not see this account's chats
     const noBot = "!! 발송 계정(MTProto …0001)에 Business 봇이 연결되어 있지 않습니다 — 앱에서 쓴 메시지 · 고객 답장이 들어오지 않습니다(회사 계정 앱 › 설정 › Telegram Business › 챗봇)";
     expect(full.out).toEqual([
       "[Telegram 계정(MTProto)] 연결됨 · G9 Test @g9_motors_test · 사용자 ID …0001",
@@ -1112,7 +1112,7 @@ describe("tg-user commands", () => {
     ]);
   });
 
-  it("kit 0.12.9 review: tg-user-status says when the sending account is not the allowed, connected Business account - compared by its whole user id, shown by its last four digits - and the sends the bot never delivered back", async () => {
+  it("kit 0.12.10: tg-user-status says when the sending account is not the allowed, connected Business account - compared by its whole user id, shown by its last four digits - and the sends the bot never delivered back", async () => {
     const api = new FakeApi();
     const svc = service(api, { sendEnabled: false });
     const tg = new TelegramRepository(db);

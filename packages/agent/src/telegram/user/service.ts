@@ -16,7 +16,7 @@
  *      claims left in `sending` (a process killed mid-send) back in line, approvals older than TG_SEND_MAX_AGE_HOURS
  *      failed;
  *   5. the status row (status.ts), at most once in 30 s while it does not change. The PEER_FLOOD stop and the last sync
- *      time are read back from it at start, so a restart keeps the 24-hour stop. Kit 0.12.9 review: with the account's
+ *      time are read back from it at start, so a restart keeps the 24-hour stop. Kit 0.12.10: with the account's
  *      Business-bot connection as the tg-worker recorded it (status.ts businessLink - compared by the account's whole
  *      user id, which the row never holds).
  *
@@ -278,7 +278,7 @@ export class TgUserService {
     const s: TgAccountStatus = {
       connected: this.connected,
       account: this.account ? { first_name: this.account.first_name, username: this.account.username, user_id_last4: last4(this.account.user_id) } : null,
-      // kit 0.12.9 review: whether the Business bot is connected to this very account (by its whole id, kept nowhere)
+      // kit 0.12.10: whether the Business bot is connected to this very account (by its whole id, kept nowhere)
       business: this.account ? await businessLink(this.db, this.account.user_id) : null,
       contacts_synced_at: this.contactsSyncedAt,
       contacts: await storedContactCounts(this.db),

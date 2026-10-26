@@ -35,7 +35,7 @@
  *
  * The company Telegram account's line: what the tg-user service last wrote (crm_tg_account_status) while it is fresh;
  * a status older than the service's own staleness limit (telegram/user/status.ts TG_STATUS_STALE_MS) means the service
- * stopped - connected null and an error that says so. Kit 0.12.9 review: with the Business-bot checks (telegram.checks -
+ * stopped - connected null and an error that says so. Kit 0.12.10: with the Business-bot checks (telegram.checks -
  * the sending account not the allowed, connected one; sends the bot never delivered back), as `sudo g9crm status` says.
  */
 import { contractUnpaid, CONTRACT_COLUMNS, type ContractRow } from "../erp/buyers.js";
@@ -183,7 +183,7 @@ export interface CloudBuyers {
     /** The service's error, or that its status went stale (TG_STALE_ERROR). */
     error: string | null;
     /**
-     * Kit 0.12.9 review: whether the Business bot sees what the company account sends (telegram/user/status.ts
+     * Kit 0.12.10: whether the Business bot sees what the company account sends (telegram/user/status.ts
      * tgBotChecks) - the sending account is not the allowed, connected one (while the service's status is fresh), sends
      * of the last 24 hours the bot never delivered back. Korean lines with counts and last four digits only; [] when
      * nothing is wrong.

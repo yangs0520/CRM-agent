@@ -538,6 +538,7 @@ describe("systemd units", () => {
       "/etc/g9-crm/crm.env",
       "-/etc/g9-crm/erp.env",
       "-/etc/g9-crm/erp-auto.env", // kit 0.12.9: sudo g9crm erp auto on|off
+      "-/etc/g9-crm/auto-search.env", // kit 0.12.10: sudo g9crm search auto on|off
       "-/etc/g9-crm/tg-send.env",
       "-/etc/g9-crm/studio-pages.env",
       "-/srv/g9-crm/.creds/db.env",
@@ -2138,7 +2139,7 @@ esac
     stageStatusFile: join(root, "run-stage/status.json"),
     etcDir: etc,
     setSession: (s: string) => writeFileSync(join(stub, "session"), s),
-    /** what `crm tg-user-status --brief` prints (default: its six stub lines - three, two "!!" checks (kit 0.12.9 review), one too many) */
+    /** what `crm tg-user-status --brief` prints (default: its six stub lines - three, two "!!" checks (kit 0.12.10), one too many) */
     setBrief: (lines: string[]) => writeFileSync(join(stub, "tgbrief"), lines.map((l) => `${l}\n`).join("")),
     stubFile: (f: string) => read(f),
     lines: (f: string) => read(f).trim().split("\n").filter(Boolean),
@@ -3806,7 +3807,7 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       expect(r.stdout).toContain("\n[발송] WA_SEND_ENABLED=false · TG_SEND_ENABLED=true (false = 아무것도 보내지 않음)\n");
       expect(r.stdout).toContain(
         "[Telegram 계정(MTProto)] 세션 있음 · 발송 켜짐 (sudo g9crm tg send · tg user)\n" +
-          // kit 0.12.9 review: five lines - the three, then the Business-bot checks; a sixth is cut
+          // kit 0.12.10: five lines - the three, then the Business-bot checks; a sixth is cut
           "  연결됨 · G9 Test @g9_test_co · 사용자 ID …0001 · 연락처 저장 3\n  발송 꺼짐(sudo g9crm tg send on) · 보낼 차례 0\n  오류: 없음\n  !! 봇 확인 1\n  !! 봇 확인 2\n" +
           "[ERP 접속 포인트]\n  line1\n  line2\n  line3\n" +
           // kit 0.12.0: up to four ledger lines (the seller's account - last four digits - among them), then the templates

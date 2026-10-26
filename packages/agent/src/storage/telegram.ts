@@ -101,7 +101,7 @@ export function tgExternalId(ownerUserId: TgIdInput, chatId: TgIdInput, messageI
 }
 
 /**
- * data.logged_by of a message the tg-user sender wrote into the log itself at the send (kit 0.12.9 review): the row the
+ * data.logged_by of a message the tg-user sender wrote into the log itself at the send (kit 0.12.10): the row the
  * Business bot's echo would make, written whether or not the bot ever delivers it; data.bot_echo_at once it did
  * (markBotEcho).
  */
@@ -818,7 +818,7 @@ export class TelegramRepository {
   }
 
   /**
-   * The Business bot delivered a message the tg-user sender logged itself at the send (kit 0.12.9 review - data.logged_by
+   * The Business bot delivered a message the tg-user sender logged itself at the send (kit 0.12.10 - data.logged_by
    * TG_SENT_LOGGED_BY, telegram/user/sender.ts): data.bot_echo_at is set once - the bot sees that chat. Any other row (the
    * bot's own, a customer's) is left as it is. True when it was set now.
    */
