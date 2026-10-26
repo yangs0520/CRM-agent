@@ -44,6 +44,9 @@ import { WebDraftFlow } from "../src/studio/flow.js";
 import { DRAFT_STATUSES } from "../src/storage/web-drafts.js";
 import { AaaNormBackend } from "../src/cloud/aaa-norm.js";
 import { TG_STALE_ERROR, type CloudBuyer, type CloudBuyerContract, type CloudBuyers } from "../src/cloud/buyers.js";
+import type { TgUserApi } from "../src/telegram/user/api.js";
+import { TgSender } from "../src/telegram/user/sender.js";
+import { writeTgAccountStatus } from "../src/telegram/user/status.js";
 import { GcsClient } from "../src/cloud/gcs.js";
 import { DEAL_DAYS, type CloudCustomers } from "../src/cloud/customers.js";
 import { InquiryExporter, MAX_INQUIRY_TEXT, type CloudHit, type CloudInquiries, type CloudInquiry, type CloudInquiryInput, type CloudSearch } from "../src/cloud/inquiries.js";
@@ -401,7 +404,11 @@ function syntheticState(now = FIXTURE_NOW): CloudState {
         ...CARD_011,
       },
     ],
-    recent_decided: [{ dispatch_id: "dsp-0000", status: "approved", decided_by: "apps-script:owner@example.com", decided_at: at(120) }],
+    // kit 0.12.9 review: with the recipient and the Telegram send columns (null for a WhatsApp dispatch)
+    recent_decided: [{
+      dispatch_id: "dsp-0000", status: "approved", decided_by: "apps-script:owner@example.com", decided_at: at(120),
+      customer: { customer_id: "cus-1", name: XSS_NAME, channel: "whatsapp" }, send_state: null, sent_at: null, send_error: null,
+    }],
   } satisfies CloudApprovals;
   const summary = {
     schema_version: 1,
@@ -534,7 +541,7 @@ function syntheticBuyers(now = FIXTURE_NOW): CloudBuyers {
     schema_version: 1,
     generated_at: new Date(now.getTime() - 60_000).toISOString(),
     erp: { configured: true, folder: true, file_name: "재고관리대장_원장_마감_20261010.json", close_date: "2026-10-10", imported_at: "2026-10-10T09:30:00.000Z", status: "ok", error: null, buyers: 5, contracts: 6, age_bands: { watch: 30, long: 40, bad: 60 } },
-    telegram: { send_enabled: false, connected: true, account: { first_name: "G9 Office", username: "g9_office_test", user_id_last4: "0001" }, contacts_synced_at: "2026-10-11T02:00:00.000Z", error: null },
+    telegram: { send_enabled: false, connected: true, account: { first_name: "G9 Office", username: "g9_office_test", user_id_last4: "0001" }, contacts_synced_at: "2026-10-11T02:00:00.000Z", error: null, checks: [] },
     buyers: [
       buyer(KZ, {
         iso: "KZ", country: "카자흐스탄", name: "TEST BUYER", phone: "+7 700 000 0101", messenger: "WhatsApp +7 700 000 0101", email: "kz.buyer@example.com", aliases: ["TEST BUYER ALMATY"],
@@ -2135,6 +2142,88 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
       await page.waitForFunction(() => document.querySelectorAll("article.card[data-dispatch]").length === 1, null, { timeout: 5000 });
       expect(await page.locator("#nApprovals").textContent()).toBe("1");
       expect(await page.textContent("#tab-approvals")).toContain("apps-script:owner@example.com");
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("발송 승인 › 최근 결정 (kit 0.12.9 review): the recipient and the Telegram send state; [대화] opens that customer's conversation - only for one the 대화 tab has; a VM before it: the line as before", async () => {
+    const st = telegramState();
+    const at = (minAgo: number) => new Date(FIXTURE_NOW.getTime() - minAgo * 60_000).toISOString();
+    const tg = { customer_id: "cus-4", name: TG_NAME, channel: "telegram" };
+    const by = `apps-script:${OWNER}`;
+    const PRIVACY = "받는 사람의 개인정보 설정 · 차단으로 보낼 수 없습니다(USER_PRIVACY_RESTRICTED)";
+    seed(gcs, {
+      ...st,
+      approvals: {
+        ...st.approvals,
+        recent_decided: [
+          { dispatch_id: "dsp-0010", status: "approved", decided_by: by, decided_at: at(3), customer: tg, send_state: "sent", sent_at: at(2), send_error: null },
+          { dispatch_id: "dsp-0011", status: "approved", decided_by: by, decided_at: at(4), customer: tg, send_state: "failed", sent_at: null, send_error: PRIVACY },
+          { dispatch_id: "dsp-0012", status: "approved", decided_by: by, decided_at: at(5), customer: tg, send_state: "queued", sent_at: null, send_error: null },
+          // a customer the 대화 tab does not have: no [대화] (it would open another customer's)
+          { dispatch_id: "dsp-0013", status: "rejected", decided_by: by, decided_at: at(6), customer: { customer_id: "cus-gone", name: "Old Buyer", channel: "whatsapp" }, send_state: null, sent_at: null, send_error: null },
+          ...st.approvals.recent_decided,
+          // a VM before the review: no recipient, no send columns
+          { dispatch_id: "dsp-0014", status: "approved", decided_by: by, decided_at: at(200) } as never,
+        ],
+      },
+    });
+    const { page, problems } = await open(390);
+    try {
+      const item = (id: string) => page.locator(`li[data-decided="${id}"]`);
+      const row = (id: string) => item(id).locator(".row");
+      expect(await page.locator("li[data-decided]").count()).toBe(6);
+      // sent: when; failed: why (red); queued: waiting - each with the customer (Telegram chip, the name as text) and [대화]
+      expect(await item("dsp-0010").getAttribute("data-send-state")).toBe("sent");
+      expect(await row("dsp-0010").textContent()).toBe(`Telegram${TG_NAME}보냄 · 11:58대화`);
+      expect(await row("dsp-0010").locator(".send.ok").count()).toBe(1);
+      expect(await row("dsp-0011").locator(".send.bad").textContent()).toBe(`보내지 못함: ${PRIVACY}`);
+      expect(await row("dsp-0012").locator(".send").textContent()).toBe("보낼 차례");
+      for (const id of ["dsp-0010", "dsp-0011", "dsp-0012"]) expect(await row(id).locator('button[data-act="open-chat"]').count(), id).toBe(1);
+      expect(await row("dsp-0013").textContent()).toBe("WhatsAppOld Buyer");
+      expect(await item("dsp-0013").getAttribute("data-send-state")).toBeNull();
+      // WhatsApp (no send columns): the customer and [대화] only - the name is text, never markup
+      expect(await row("dsp-0000").textContent()).toBe(`WhatsApp${XSS_NAME}대화`);
+      expect(await item("dsp-0014").locator(".row").count()).toBe(0);
+      expect(await item("dsp-0014").textContent()).toBe(`승인 10-11 08:40 · ${by} · dsp-0014`);
+      expect(await noHorizontalScroll(page)).toBe(true);
+      expect(await page.evaluate(() => (window as unknown as Record<string, unknown>).__xss ?? null)).toBeNull();
+      // [대화]: the 대화 tab on that customer's conversation
+      await row("dsp-0011").locator('button[data-act="open-chat"]').click();
+      await page.locator('section.thread[aria-label]').first().waitFor();
+      expect(await page.locator("#tab-chat").isVisible()).toBe(true);
+      expect(await page.locator("section.thread").getAttribute("aria-label")).toBe(`${TG_NAME} 대화`);
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("요약 › Business 봇 확인 (kit 0.12.9 review): the VM's lines when the Business bot does not see what the company account sends - none when nothing is wrong", async () => {
+    const st = buyerState();
+    const checks = [
+      "발송 계정(MTProto …0001)이 Business 봇을 연결한 허용 계정(…0002)이 아닙니다 — 앱에서 쓴 메시지 · 고객 답장이 들어오지 않습니다(같은 계정에 봇을 연결하거나 그 계정으로 sudo g9crm cred set tg-user)",
+      "Business 봇이 보낸 메시지를 받지 못함 2건(최근 24시간) — 앱에서 쓴 메시지 · 고객 답장도 들어오지 않을 수 있음 · 봇 연결 확인",
+    ];
+    seed(gcs, { ...st, buyers: { ...st.buyers, telegram: { ...st.buyers.telegram, checks } } });
+    const { page, problems } = await open(390);
+    const dd = () => page.locator('[data-card="buyers"] dd[data-sum="tg-checks"]');
+    try {
+      await page.click('nav button[data-tab="summary"]');
+      expect(await dd().locator("div").allTextContents()).toEqual(checks);
+      expect(await dd().getAttribute("class")).toBe("bad");
+      const dts = await page.locator('[data-card="buyers"] dt').allTextContents();
+      expect(dts.slice(-2)).toEqual(["Telegram 발송", "Business 봇 확인"]);
+      expect(await noHorizontalScroll(page)).toBe(true);
+      // nothing wrong (or a VM before it: no field): no row
+      for (const telegram of [{ ...st.buyers.telegram, checks: [] }, (({ checks: _c, ...t }) => t)(st.buyers.telegram)]) {
+        gcs.put("state/buyers.json", { ...st.buyers, telegram });
+        await refreshed(page);
+        expect(await dd().count()).toBe(0);
+        expect(await page.locator('[data-card="buyers"] dt').allTextContents()).not.toContain("Business 봇 확인");
+      }
       expect(problems).toEqual([]);
     } finally {
       await page.close();
@@ -7972,6 +8061,77 @@ describe.skipIf(!PW)("Index.html fed by the bridge export (Chromium)", () => {
       const id = gs.submitRequest({ kind: "MESSAGE_DRAFT", customer_id: C, text: "We have the Camry." });
       expect(await bridge.runOnce()).toMatchObject({ requests: 1, rejected: 1 });
       expect(gcs.json(`requests/${id}.done.json`)).toMatchObject({ ok: false, error: TG_REFUSED });
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("kit 0.12.9 review (TG>고객 발송 메세지>고객 대화 확인 불가): Telegram sends from the company account - the bot never delivered them back - are in the conversation at their send, once each (a dispatch's bubble gives way), in the contact list's last line and in 메시지 로그; 최근 결정 says sent with [대화]; 요약 says the bot did not deliver them", async () => {
+    await seedCloud(db);
+    await seedTelegram(db);
+    const C = SEED_TG.customer_id;
+    const crm = new CrmRepository(db);
+    // one drafted 15 days ago (customers.json keeps 14 days of a customer's dispatches), one an hour ago; both approved now
+    const drafts = [["draft-tgOld0001", "2026-09-26T03:00:00Z", "We have the Camry 2020 for you."], ["draft-tgNew0001", "2026-10-11T02:00:00Z", "Price is 9,800 USD."]] as const;
+    for (const [id, created, body] of drafts) {
+      await crm.recordDispatch({ dispatch_id: id, inquiry_id: null, channel: "telegram", created_at: created, kind: "draft", subject: "직접 작성", body, recipient_ids: [C], lot_keys: [], drafted_by: `apps-script:${OWNER}` });
+    }
+    await db.query("UPDATE crm_dispatches SET status = 'approved', decided_by = $1, decided_at = '2026-10-11T02:45:00Z', send_state = 'queued', next_send_at = '2026-10-11T02:45:00Z' WHERE channel = 'telegram'", [`apps-script:${OWNER}`]);
+    // the tg-user sender at 11:50 KST (no Business bot sees the chat: nothing comes back)
+    let next = 700;
+    const account: TgUserApi = {
+      me: async () => ({ user_id: String(SEED_TG.owner_user_id), first_name: "G9 Test", last_name: null, username: null, phone_last4: "0001" }),
+      contacts: async () => [],
+      resolveUser: async () => "-1234567890123",
+      sendText: async () => String(next++),
+      logout: async () => {},
+      close: async () => {},
+    };
+    const sentAt = new Date("2026-10-11T02:50:00Z");
+    expect(await new TgSender(db, account, { minGapSeconds: 0, dailyMax: 10, now: () => sentAt, log: () => {}, sleep: async () => {} }).run(String(SEED_TG.owner_user_id))).toMatchObject({ sent: 2 });
+    // the service's status: its account …0001 has no Business connection recorded
+    await writeTgAccountStatus(db, {
+      connected: true, account: { first_name: "G9 Test", username: null, user_id_last4: "0001" }, business: { state: "none", others_last4: [] }, contacts_synced_at: null, contacts: null,
+      send_enabled: true, sent_today: 2, queued: 0, failed_24h: 0, stopped_until: null, error: null, at: BRIDGE_NOW.toISOString(),
+    });
+    const tgBridge = new CloudBridge(db, { store: crmStore, approvers: [OWNER], now: () => BRIDGE_NOW, heartbeatSeconds: 0, log: () => {}, telegramSend: true });
+    await tgBridge.runOnce();
+    const ids = new Map((await db.query<{ message_id: string; dispatch_id: string }>("SELECT message_id, dispatch_id FROM crm_messages WHERE data->>'logged_by' = 'tg-user'")).rows.map((r) => [r.dispatch_id, r.message_id]));
+    expect([...ids.keys()].sort()).toEqual(["draft-tgNew0001", "draft-tgOld0001"]);
+    const { page, problems } = await openPage(1440);
+    try {
+      // the contact list: the newest is the CRM's message
+      const contact = page.locator(`button.contact[data-customer="${C}"]`);
+      expect(await contact.locator(".last").textContent()).toMatch(/^CRM: (We have the Camry 2020 for you\.|Price is 9,800 USD\.)$/u);
+      await contact.click();
+      const thread = page.locator("section.thread");
+      // each send once, as the CRM's message at 11:50 - the newer draft's bubble gives way to its message
+      for (const [id, , body] of drafts) {
+        const bubble = thread.locator(`.msgrow[data-message="${ids.get(id)}"]`);
+        expect(await bubble.count(), id).toBe(1);
+        expect(await bubble.locator(".bubble").textContent(), id).toBe(body);
+        expect(await bubble.locator(".bmeta").textContent(), id).toBe("CRM · 11:50단계 —");
+        expect(await thread.locator(`[data-dispatch-bubble="${id}"]`).count(), id).toBe(0);
+        expect(await thread.locator(".bubble", { hasText: body }).count(), id).toBe(1);
+      }
+      expect(await thread.locator(".msgrow.crm").count()).toBe(2);
+      // 메시지 로그: both, as 발신
+      await page.click('nav button[data-tab="messages"]');
+      for (const [id] of drafts) expect(await page.locator(`li.msg[data-message="${ids.get(id)}"] .dir`).textContent(), id).toBe("발신");
+      // 발송 승인 › 최근 결정: sent at 11:50, the customer, [대화] back to the conversation
+      await page.click('nav button[data-tab="approvals"]');
+      const decided = page.locator('li[data-decided="draft-tgOld0001"]');
+      expect(await decided.getAttribute("data-send-state")).toBe("sent");
+      expect(await decided.locator(".row").textContent()).toBe("TelegramRustam Testov보냄 · 11:50대화");
+      await decided.locator('button[data-act="open-chat"]').click();
+      await page.waitForFunction(() => document.querySelector("section.thread")?.getAttribute("aria-label") === "Rustam Testov 대화");
+      // 요약: the account has no Business connection, and the bot never delivered the two sends back (10 minutes on)
+      await page.click('nav button[data-tab="summary"]');
+      expect(await page.locator('[data-card="buyers"] dd[data-sum="tg-checks"] div').allTextContents()).toEqual([
+        "발송 계정(MTProto …0001)에 Business 봇이 연결되어 있지 않습니다 — 앱에서 쓴 메시지 · 고객 답장이 들어오지 않습니다(회사 계정 앱 › 설정 › Telegram Business › 챗봇)",
+        "Business 봇이 보낸 메시지를 받지 못함 2건(최근 24시간) — 앱에서 쓴 메시지 · 고객 답장도 들어오지 않을 수 있음 · 봇 연결 확인",
+      ]);
       expect(problems).toEqual([]);
     } finally {
       await page.close();

@@ -35,7 +35,8 @@
  *
  * The company Telegram account's line: what the tg-user service last wrote (crm_tg_account_status) while it is fresh;
  * a status older than the service's own staleness limit (telegram/user/status.ts TG_STATUS_STALE_MS) means the service
- * stopped - connected null and an error that says so.
+ * stopped - connected null and an error that says so. Kit 0.12.9 review: with the Business-bot checks (telegram.checks -
+ * the sending account not the allowed, connected one; sends the bot never delivered back), as `sudo g9crm status` says.
  */
 import { contractUnpaid, CONTRACT_COLUMNS, type ContractRow } from "../erp/buyers.js";
 import { erpStageName, groupDocs, type ErpStage } from "../erp/docs.js";
@@ -43,7 +44,7 @@ import { ageBand, DEFAULT_AGE_BANDS, kstDay, stockDays, type AgeBands, type ErpA
 import { phoneHint } from "../buyers/link.js";
 import { firstContacts } from "../messages/gates.js";
 import type { Db } from "../storage/db.js";
-import { TG_STATUS_STALE_MS } from "../telegram/user/status.js";
+import { missingEchoes, TG_STATUS_STALE_MS, tgBotChecks, type TgAccountStatus } from "../telegram/user/status.js";
 
 export { DEFAULT_AGE_BANDS, type AgeBands };
 export const MAX_BUYERS = 2000;
@@ -181,6 +182,13 @@ export interface CloudBuyers {
     contacts_synced_at: string | null;
     /** The service's error, or that its status went stale (TG_STALE_ERROR). */
     error: string | null;
+    /**
+     * Kit 0.12.9 review: whether the Business bot sees what the company account sends (telegram/user/status.ts
+     * tgBotChecks) - the sending account is not the allowed, connected one (while the service's status is fresh), sends
+     * of the last 24 hours the bot never delivered back. Korean lines with counts and last four digits only; [] when
+     * nothing is wrong.
+     */
+    checks: string[];
   };
   buyers: CloudBuyer[];
   candidates: CloudBuyerCandidate[];
@@ -555,6 +563,7 @@ export async function buildBuyers(db: Db, now: Date, opts: BuildBuyersOptions = 
       account: account ? { first_name: str(account.first_name, 128), username: str(account.username, 64), user_id_last4: str(account.user_id_last4, 4) } : null,
       contacts_synced_at: iso(typeof tg?.contacts_synced_at === "string" ? tg.contacts_synced_at : null),
       error: tgStale ? TG_STALE_ERROR : tgFresh ? str(tg?.error, 300) : null,
+      checks: tgBotChecks(tg as Partial<TgAccountStatus> | null, await missingEchoes(db, now), now),
     },
     buyers,
     candidates,

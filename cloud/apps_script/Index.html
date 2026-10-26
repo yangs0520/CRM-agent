@@ -396,6 +396,12 @@ fieldset label { display: inline-flex; align-items: center; gap: 5px; margin: 5p
 dl.sum { display: grid; grid-template-columns: minmax(120px, 40%) 1fr; gap: 6px 12px; margin: 0; }
 dl.sum dt { color: var(--muted); }
 dl.sum dd { margin: 0; font-weight: 600; }
+/* kit 0.12.9 review: 요약 › Business 봇 확인 - the Business bot does not see what the company account sends */
+dl.sum dd.bad { color: var(--danger); }
+/* 발송 승인 › 최근 결정: the recipient, the Telegram send state and [대화] (kit 0.12.9 review) */
+li[data-decided] .row { margin-top: 6px; font-size: 13px; }
+li[data-decided] .send.ok { color: var(--success); }
+li[data-decided] .send.bad { color: var(--danger); font-weight: 600; }
 h4.sec { margin: 14px 0 5px; font-size: 14px; border-bottom: 1px solid var(--line); padding-bottom: 3px; }
 .note { font-size: 13px; border-radius: 7px; padding: 5px 9px; margin: 4px 0; background: var(--amber-soft); color: var(--amber); }
 .note.none { background: var(--surface-soft); color: var(--muted); border: 1px dashed var(--line-strong); }
@@ -5249,13 +5255,33 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
     var dec = Array.isArray(a.recent_decided) ? a.recent_decided : [];
     if (dec.length) {
       box.appendChild(h('h3', { text: '최근 결정' }));
-      box.appendChild(h('ul', { class: 'list' }, dec.map(function (d) {
-        return h('li', { class: 'card' }, [
-          h('span', { class: 'st ' + (d.status === 'approved' || d.status === 'sent' ? 'done' : 'open'), text: { approved: '승인', rejected: '반려', sent: '발송됨', expired: '만료' }[d.status] || str(d.status) }),
-          ' ', h('span', { class: 'muted', text: kst(d.decided_at) + ' · ' + str(d.decided_by) + ' · ' + str(d.dispatch_id).slice(0, 12) })
-        ]);
-      })));
+      box.appendChild(h('ul', { class: 'list', id: 'decidedList' }, dec.map(decidedItem)));
     }
+  }
+  /* 최근 결정 alone, after new customers.json · messages.json (its [대화] follows the 대화 tab) - the cards keep their place */
+  function renderDecided() {
+    var ul = $('decidedList'), a = S.approvals;
+    if (!ul || !a) return;
+    clear(ul);
+    (Array.isArray(a.recent_decided) ? a.recent_decided : []).forEach(function (d) { ul.appendChild(decidedItem(d)); });
+  }
+  /*
+   * One of 최근 결정 (approvals.json recent_decided): the decision, by whom, when. Kit 0.12.9 review (owner "TG>고객 발송
+   * 메세지>고객 대화 확인 불가"): with the recipient (channel · name), where the Telegram sender is with an approved message
+   * (보낼 차례 · 보내는 중 · 보냄 시각 · 보내지 못함: why) and [대화] - that customer's conversation, when the 대화 tab has it
+   * (else it would open another customer's). A VM before it sends none of these: the line as before.
+   */
+  function decidedItem(d) {
+    var c = d && d.customer && typeof d.customer === 'object' ? d.customer : null, id = c ? str(c.customer_id) : '';
+    var state = d.status === 'approved' && own(SEND_STATE, str(d.send_state)) ? str(d.send_state) : '', send = state ? sendText(d) : '';
+    var more = [c ? chanChip(c.channel) : null, c ? h('strong', { text: nameOf(c) }) : null,
+      send ? h('span', { class: 'send' + (state === 'failed' ? ' bad' : state === 'sent' ? ' ok' : ''), text: send }) : null,
+      id && model().cust[id] ? h('button', { type: 'button', class: 'btn ghost small', 'data-act': 'open-chat', onclick: function () { if (model().cust[id]) openChat(id); } }, ['대화', icon('chat')]) : null].filter(Boolean);
+    return h('li', { class: 'card', 'data-decided': str(d.dispatch_id), 'data-send-state': state || null }, [
+      h('span', { class: 'st ' + (d.status === 'approved' || d.status === 'sent' ? 'done' : 'open'), text: { approved: '승인', rejected: '반려', sent: '발송됨', expired: '만료' }[d.status] || str(d.status) }),
+      ' ', h('span', { class: 'muted', text: kst(d.decided_at) + ' · ' + str(d.decided_by) + ' · ' + str(d.dispatch_id).slice(0, 12) }),
+      more.length ? h('div', { class: 'row' }, more) : null
+    ]);
   }
 
   /* ── 메시지 로그 ── */
@@ -5380,6 +5406,10 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
       brow('Telegram 계정 (MTProto)', !tgHead && !tgErr ? '로그인 전 — VM 에서 sudo g9crm cred set tg-user' : tgHead && tgErr ? tgHead + ' — ' + tgErr : tgHead || tgErr);
       brow('Telegram 연락처', tg.contacts_synced_at ? '맞춰 본 시각 ' + kst(tg.contacts_synced_at, true) + ' · 확인할 후보 ' + candidates().length + '건' : '');
       brow('Telegram 발송', tgSend() ? '켜짐 — 승인한 메시지를 회사 계정으로' : '꺼짐 — VM 에서 sudo g9crm tg send on');
+      // kit 0.12.9 review: whether the Business bot sees what the company account sends (buyers.json telegram.checks - the
+      // VM's lines, as sudo g9crm status says them): only when something is wrong; a VM before it sends none
+      var tgChecks = arr(tg.checks).map(str).filter(Boolean);
+      if (tgChecks.length) brows.push(h('dt', { text: 'Business 봇 확인' }), h('dd', { class: 'bad', 'data-sum': 'tg-checks' }, tgChecks.map(function (l) { return h('div', { text: l }); })));
       box.appendChild(h('div', { class: 'card', 'data-card': 'buyers' }, [h('h3', { text: 'ERP 바이어 · Telegram 계정' }), h('dl', { class: 'sum' }, brows)]));
     }
     // the active boilerplate types and the STUDIO pages by status (templates.json · web_pages.json, kit 0.12.0), photo info (kit 0.12.3)
@@ -5458,6 +5488,7 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
       // the approval cards say whether Telegram is sent (customers.json channels), whether photo pages can be requested
       // (web_pages.json customer_pages) and whether photo info can be asked (photo_info.json available): redrawn when those changed too
       if (changed.approvals || changed.web_pages || (changed.customers && tgSend() !== UI.tgShown) || (changed.photo_info && photoOn() !== UI.photoShown)) renderApprovals();
+      else if (rebuilt) renderDecided();
       if (changed.messages) renderMessages();
       // marks.json (kit 0.12.5): the hits' ticks and chips, the customer card's AAA 추적
       if (changed.inquiries || changed.marks) { renderInquiryList(); renderTestOut(); renderAdhoc(); }

@@ -6,10 +6,11 @@ import { join } from "node:path";
 import { TgBusinessConnection } from "@crm/contracts";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
-import { migrate, openPglite, pgDb, type Db } from "../src/storage/index.js";
+import { CrmRepository, MessageRepository, migrate, openPglite, pgDb, type Db } from "../src/storage/index.js";
 import { TelegramRepository } from "../src/storage/telegram.js";
 import { tgCommand, type TgCliValues, type TgCommand } from "../src/telegram/cli.js";
 import { TelegramInbound, tgConnectionInput } from "../src/telegram/inbound.js";
+import { writeTgAccountStatus } from "../src/telegram/user/status.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 import { fail, ok, startTgApiMock, type TgApiMock, type TgApiRequest } from "./helpers/tg-api-mock.js";
 import {
@@ -437,6 +438,49 @@ describe("crm tg-status / tg-allow / tg-deny (database)", () => {
     } finally {
       await mock.close();
     }
+  });
+
+  it("tg-status (kit 0.12.9 review): '!!' lines when the sending account (tg-user) is not the allowed, connected one and when the bot never delivered its sends back - last four digits and counts only", async () => {
+    const now = new Date();
+    // the tg-user service's status row: its account (…0001) is not the one the bot is connected to (…0002, allowed)
+    await writeTgAccountStatus(db, {
+      connected: true, account: { first_name: "G9 Test", username: null, user_id_last4: "0001" }, business: { state: "other", others_last4: ["0002"] },
+      contacts_synced_at: null, contacts: null, send_enabled: true, sent_today: 1, queued: 0, failed_24h: 0, stopped_until: null, error: null, at: now.toISOString(),
+    });
+    await connect({ id: OTHER_CONNECTION_ID, owner: STRANGER });
+    await tg.setOwner(STRANGER.id, "allowed", "test");
+    // a send the sender logged 20 minutes ago that the bot never delivered back
+    await new CrmRepository(db).upsertCustomer({ customer_id: "CTG-cli0001", name: "Test Buyer", channel: "telegram", phone: null, country: null });
+    await new MessageRepository(db).insertMessage({
+      channel: "telegram", external_id: `b:${OWNER.id}:${BUYER.id}:900`, direction: "echo", source: "live", customer_id: "CTG-cli0001", type: "text",
+      sent_at: new Date(now.getTime() - 20 * 60_000).toISOString(), text: "Yes, lot 3", state: "done", dispatch_id: "draft-cli0001",
+      data: { dispatch_id: "draft-cli0001", origin: "crm", logged_by: "tg-user" },
+    });
+    const account = "!! 발송 계정(MTProto …0001)이 Business 봇을 연결한 허용 계정(…0002)이 아닙니다 — 앱에서 쓴 메시지 · 고객 답장이 들어오지 않습니다(같은 계정에 봇을 연결하거나 그 계정으로 sudo g9crm cred set tg-user)";
+    const missing = "!! Business 봇이 보낸 메시지를 받지 못함 1건(최근 24시간) — 앱에서 쓴 메시지 · 고객 답장도 들어오지 않을 수 있음 · 봇 연결 확인";
+    expect(await cmd("tg-status")).toBe(0);
+    expect(out.slice(0, 4)).toEqual([
+      "[Telegram 회사 계정]",
+      `  @other_shop_test (Other Shop Test) · 사용자 ID ${STRANGER.id} · 허용 · 연결 켜짐 · 권한 없음(받기만)`,
+      `  ${account}`,
+      `  ${missing}`,
+    ]);
+    expect(out[4]).toMatch(/^\[Telegram 수신함\] /u);
+    out.length = 0;
+    expect(await cmd("tg-status", { brief: true })).toBe(0);
+    expect(out.slice(3)).toEqual([account, missing]);
+    // nothing of a message, a customer or a whole id of the sending account
+    for (const s of ["Yes, lot 3", "Test Buyer", "CTG-cli0001", String(BUYER.id)]) expect(printed(), s).not.toContain(s);
+    // the bot delivered it back and the account is the connected one: nothing to say
+    await db.query(`UPDATE crm_messages SET data = data || '{"bot_echo_at": "${now.toISOString()}"}'::jsonb`);
+    await writeTgAccountStatus(db, {
+      connected: true, account: { first_name: "G9 Test", username: null, user_id_last4: "0001" }, business: { state: "allowed", others_last4: [] },
+      contacts_synced_at: null, contacts: null, send_enabled: true, sent_today: 1, queued: 0, failed_24h: 0, stopped_until: null, error: null, at: now.toISOString(),
+    });
+    out.length = 0;
+    expect(await cmd("tg-status")).toBe(0);
+    expect(printed()).not.toContain("!! 발송 계정");
+    expect(printed()).not.toContain("받지 못함");
   });
 
   it("tg-allow: none waiting (2, how to connect); without --user nothing is allowed, even with one account waiting (listed with its allow / deny lines, 2); --user allows and releases; a bad --user is 2", async () => {

@@ -22,7 +22,9 @@ import {
 import { buildCustomers, type CloudCustomers } from "../src/cloud/customers.js";
 import { buildBuyers, MAX_BUYERS, MAX_CONTRACTS, TG_STALE_ERROR, type CloudBuyers } from "../src/cloud/buyers.js";
 import { relinkBuyers, TG_CONTACT_DECIDED_ELSEWHERE } from "../src/buyers/link.js";
-import { TG_STATUS_STALE_MS } from "../src/telegram/user/status.js";
+import { missingEchoLine, TG_STATUS_STALE_MS, writeTgAccountStatus } from "../src/telegram/user/status.js";
+import type { TgUserApi } from "../src/telegram/user/api.js";
+import { TgSender } from "../src/telegram/user/sender.js";
 import { InquiryExporter, type CloudInquiries, type CloudInquiry, type CloudTestFile } from "../src/cloud/inquiries.js";
 import { GcsClient, GcsError, metadataTokenProvider } from "../src/cloud/gcs.js";
 import { MqBackend } from "../src/cloud/mq-backend.js";
@@ -2297,6 +2299,123 @@ describe("Telegram customers (kit 0.9.0 receive; 0.10.0: sending refused while T
     expect(cfg.channels).not.toContain("telegram");
   });
 
+  /** The company account's session as the tg-user sender uses it (no GramJS): every send goes out with the next message id. */
+  const fakeAccount = (sent: Array<{ userId: string; text: string }>): TgUserApi => {
+    let id = 700;
+    return {
+      me: async () => ({ user_id: String(SEED_TG.owner_user_id), first_name: "G9 Test", last_name: null, username: null, phone_last4: "0001" }),
+      contacts: async () => [],
+      resolveUser: async () => "-1234567890123",
+      sendText: async (userId, _hash, text) => (sent.push({ userId, text }), String(id++)),
+      logout: async () => {},
+      close: async () => {},
+    };
+  };
+
+  it("PROPOSAL_DRAFT (kit 0.12.9 review): a Telegram customer is offered as MESSAGE_DRAFT reaches one - refused with its words while sending is off; on, channel telegram (no adapter list, no 24-hour window), approved into the tg-user send queue and sent into the conversation", async () => {
+    await seed();
+    await seedTelegram(db);
+    const crm = new CrmRepository(db);
+    // a stored search of the Telegram customer's inquiry QTG1 with seedCloud's car (VIS NA123456) as its pick
+    const s1 = (await crm.listSearches("Q1"))[0]!;
+    await crm.saveSearch({ ...s1, search_id: "STG1", inquiry_id: "QTG1", customer_id: C, created_at: "2026-10-11T02:50:00Z" } as never);
+    const tgBridge = (telegramSend: boolean) => new CloudBridge(db, { store: client(), approvers: [APPROVER], now: () => NOW, heartbeatSeconds: 0, log: () => {}, telegramSend });
+    // what refused it before: the settings' channel list has no Telegram adapter (and the 24-hour window is WhatsApp's)
+    const cfg = await new SettingsStore(db, "cloud-sync").loadConfig();
+    expect(channelDecision((await crm.getCustomer(C))!, (await crm.lastInbound()).get(C), NOW.toISOString(), cfg)).toMatchObject({ eligible: false, reason: "CHANNEL_NOT_REGISTERED" });
+    // sending off: MESSAGE_DRAFT's refusal, nothing made
+    request("tgProp000001", { kind: "PROPOSAL_DRAFT", customer_id: C, inquiry_id: "QTG1", vis: ["NA123456"] });
+    await tgBridge(false).runOnce();
+    expect(done("tgProp000001")).toMatchObject({ ok: false, error: TG_DRAFT_REFUSAL });
+    expect(await crm.getDispatch("offer-tgProp000001")).toBeNull();
+    // on: the offer waits for approval on channel telegram, rendered for the customer
+    request("tgProp000002", { kind: "PROPOSAL_DRAFT", customer_id: C, inquiry_id: "QTG1", vis: ["NA123456"], note: "Telegram 으로" });
+    await tgBridge(true).runOnce();
+    expect(done("tgProp000002")?.ok).toBe(true);
+    const offer = (await crm.getDispatch("offer-tgProp000002"))!;
+    expect(offer).toMatchObject({ status: "pending_approval", kind: "offer", channel: "telegram", inquiry_id: "QTG1", recipient_ids: [C], lot_keys: [KEY], drafted_by: `apps-script:${APPROVER}`, proposed_from: "STG1", note: "Telegram 으로" });
+    expect(String(offer.body)).toMatch(/^Dear Rustam Testov,[\s\S]*1\. Kia Sorento/u);
+    expect((await db.query("SELECT channel FROM crm_dispatches WHERE dispatch_id = 'offer-tgProp000002'")).rows).toEqual([{ channel: "telegram" }]);
+    expect((gcs.json(STATE_FILES.approvals) as CloudApprovals).pending.find((p) => p.dispatch_id === "offer-tgProp000002")).toMatchObject({ kind: "offer", customer: { customer_id: C, tg_last4: "1234", channel: "telegram" } });
+    // approved: the tg-user send queue (as any Telegram dispatch) and the outbox message on dispatch.telegram
+    request("tgPropAppr01", { kind: "DISPATCH_APPROVE", dispatch_id: "offer-tgProp000002" });
+    await tgBridge(true).runOnce();
+    expect(done("tgPropAppr01")?.ok).toBe(true);
+    expect((await db.query("SELECT status, channel, send_state, send_attempts FROM crm_dispatches WHERE dispatch_id = 'offer-tgProp000002'")).rows).toEqual([
+      { status: "approved", channel: "telegram", send_state: "queued", send_attempts: 0 },
+    ]);
+    expect((await db.query("SELECT routing_key, payload FROM crm_outbox")).rows).toEqual([{ routing_key: "dispatch.telegram", payload: { dispatch_id: "offer-tgProp000002" } }]);
+    // the sender takes it: the exact body to the customer's Telegram id, then the message in their conversation (kit 0.12.9 review)
+    const sent: Array<{ userId: string; text: string }> = [];
+    const r = await new TgSender(db, fakeAccount(sent), { minGapSeconds: 0, dailyMax: 10, now: () => NOW, log: () => {}, sleep: async () => {} }).run(String(SEED_TG.owner_user_id));
+    expect(r).toMatchObject({ sent: 1, failed: 0 });
+    expect(sent).toEqual([{ userId: String(SEED_TG.user_id), text: String(offer.body) }]);
+    const st = await buildCloudState(db, { now: () => NOW, telegramSend: true });
+    expect(st.messages.messages.filter((m) => m.dispatch_id === "offer-tgProp000002").map((m) => [m.direction, m.origin, m.at, m.customer?.customer_id])).toEqual([["echo", "crm", NOW.toISOString(), C]]);
+    expect(st.approvals.recent_decided.find((d) => d.dispatch_id === "offer-tgProp000002")).toMatchObject({ status: "approved", send_state: "sent", sent_at: NOW.toISOString(), customer: { customer_id: C, channel: "telegram" } });
+  });
+
+  it("approvals.json 최근 결정 (kit 0.12.9 review): each decision with its recipient - id, stored name, the dispatch's channel - and an approved Telegram message's send state; no text, no lot", async () => {
+    await seed();
+    await seedTelegram(db);
+    const crm = new CrmRepository(db);
+    const approvals = new DispatchApprovals(crm, () => "2026-10-11T02:55:00.000Z", { telegramSend: true });
+    for (const [id, body] of [["DTG-sent", "We have the Camry."], ["DTG-fail", "Second message"], ["DTG-wait", "Third message"]] as const) {
+      await crm.recordDispatch({ dispatch_id: id, inquiry_id: null, channel: "telegram", created_at: "2026-10-11T02:50:00Z", kind: "draft", subject: "직접 작성", body, recipient_ids: [C], lot_keys: [] });
+      await approvals.approve(id, { by: "kim" });
+    }
+    await approvals.approve("D1", { by: "lee" }); // seedCloud's WhatsApp offer: no send state
+    await db.query("UPDATE crm_dispatches SET send_state = 'sent', sent_at = '2026-10-11T02:56:00Z', sent_message_id = '7000000001:501' WHERE dispatch_id = 'DTG-sent'");
+    await db.query("UPDATE crm_dispatches SET send_state = 'failed', send_error = $2 WHERE dispatch_id = $1", ["DTG-fail", "받는 사람의 개인정보 설정 · 차단으로 보낼 수 없습니다(USER_PRIVACY_RESTRICTED)"]);
+    // a decision about someone who is no customer (a recipient id the CRM never stored): no recipient
+    await crm.recordDispatch({ dispatch_id: "D-nobody", inquiry_id: null, channel: "whatsapp", created_at: "2026-10-11T02:30:00Z", subject: "s", body: "b", recipient_ids: ["C-missing"], lot_keys: [] });
+    await crm.decideDispatch("D-nobody", "rejected", { by: "kim", at: "2026-10-11T02:40:00Z", note: null });
+    const st = await buildCloudState(db, { now: () => NOW });
+    const decided = (id: string, status: string, by: string, at: string) => ({ dispatch_id: id, status, decided_by: by, decided_at: at });
+    const tg = { customer_id: C, name: "Rustam Testov", channel: "telegram" };
+    expect(st.approvals.recent_decided).toEqual([
+      { ...decided("D1", "approved", "lee", "2026-10-11T02:55:00.000Z"), customer: { customer_id: "C1", name: "Test Aziz", channel: "whatsapp" }, send_state: null, sent_at: null, send_error: null },
+      { ...decided("DTG-fail", "approved", "kim", "2026-10-11T02:55:00.000Z"), customer: tg, send_state: "failed", sent_at: null, send_error: "받는 사람의 개인정보 설정 · 차단으로 보낼 수 없습니다(USER_PRIVACY_RESTRICTED)" },
+      { ...decided("DTG-sent", "approved", "kim", "2026-10-11T02:55:00.000Z"), customer: tg, send_state: "sent", sent_at: "2026-10-11T02:56:00.000Z", send_error: null },
+      { ...decided("DTG-wait", "approved", "kim", "2026-10-11T02:55:00.000Z"), customer: tg, send_state: "queued", sent_at: null, send_error: null },
+      { ...decided("D-nobody", "rejected", "kim", "2026-10-11T02:40:00.000Z"), customer: null, send_state: null, sent_at: null, send_error: null },
+    ]);
+    // nothing of the messages or the cars
+    const text = JSON.stringify(st.approvals.recent_decided);
+    for (const s of ["We have the Camry", "Second message", "Third message", KEY, "NA123456", "Sorento", "7000000001:501"]) expect(text, s).not.toContain(s);
+  });
+
+  it("buyers.json telegram.checks (kit 0.12.9 review): the sending account not the allowed, connected one - while the service's status is fresh - and the sends the bot never delivered back; [] when nothing is wrong", async () => {
+    await seed();
+    await seedTelegram(db);
+    expect((await buildBuyers(db, NOW)).telegram.checks).toEqual([]);
+    const status = (business: { state: string; others_last4: string[] }) =>
+      writeTgAccountStatus(db, {
+        connected: true, account: { first_name: "G9 Test", username: null, user_id_last4: "0001" }, business: business as never, contacts_synced_at: null, contacts: null,
+        send_enabled: true, sent_today: 1, queued: 0, failed_24h: 0, stopped_until: null, error: null, at: NOW.toISOString(),
+      });
+    await status({ state: "other", others_last4: ["0002"] });
+    // a send the sender logged 30 minutes ago, never delivered back by the bot
+    await new MessageRepository(db).insertMessage({
+      channel: "telegram", external_id: tgExternalId(SEED_TG.owner_user_id, SEED_TG.user_id, 90), direction: "echo", source: "live", customer_id: C, type: "text",
+      sent_at: new Date(NOW.getTime() - 30 * 60_000).toISOString(), text: "We have the Camry.", state: "done", dispatch_id: "DTG-x", data: { dispatch_id: "DTG-x", origin: "crm", logged_by: "tg-user" },
+    });
+    const account = "발송 계정(MTProto …0001)이 Business 봇을 연결한 허용 계정(…0002)이 아닙니다 — 앱에서 쓴 메시지 · 고객 답장이 들어오지 않습니다(같은 계정에 봇을 연결하거나 그 계정으로 sudo g9crm cred set tg-user)";
+    const missing = missingEchoLine(1);
+    expect(missing).toBe("Business 봇이 보낸 메시지를 받지 못함 1건(최근 24시간) — 앱에서 쓴 메시지 · 고객 답장도 들어오지 않을 수 있음 · 봇 연결 확인");
+    expect((await buildBuyers(db, NOW)).telegram.checks).toEqual([account, missing]);
+    // the service stopped writing: its word on the connection goes (the error says it stopped); the count stays
+    expect((await buildBuyers(db, new Date(NOW.getTime() + TG_STATUS_STALE_MS + 1000))).telegram).toMatchObject({ connected: null, error: TG_STALE_ERROR, checks: [missing] });
+    // delivered back, the account the connected one: nothing to say
+    await db.query(`UPDATE crm_messages SET data = data || jsonb_build_object('bot_echo_at', $1::text) WHERE dispatch_id = 'DTG-x'`, [NOW.toISOString()]);
+    await status({ state: "allowed", others_last4: [] });
+    expect((await buildBuyers(db, NOW)).telegram.checks).toEqual([]);
+    // the export carries no message, customer or whole id
+    await status({ state: "other", others_last4: ["0002"] });
+    const all = JSON.stringify((await buildCloudState(db, { now: () => NOW })).buyers.telegram);
+    for (const s of ["We have the Camry", C, String(SEED_TG.owner_user_id), String(SEED_TG.user_id)]) expect(all, s).not.toContain(s);
+  });
+
   it("customerAliases: stored, WhatsApp profile and Telegram names (username without @), never a placeholder", async () => {
     await seed();
     await seedTelegram(db);
@@ -2552,7 +2671,7 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     expect(b.schema_version).toBe(1);
     // a ledger imported before, no ERP folder on this VM (no [지금 불러오기])
     expect(b.erp).toEqual({ configured: true, folder: false, file_name: "재고관리대장_원장_마감_20261010.json", close_date: "2026-10-10", imported_at: IMPORTED_AT, status: "ok", error: null, buyers: 4, contracts: 6, age_bands: { watch: 30, long: 40, bad: 60 } });
-    expect(b.telegram).toEqual({ send_enabled: true, connected: true, account: { first_name: "G9 Test", username: "g9_test_account", user_id_last4: "0001" }, contacts_synced_at: "2026-10-11T01:00:00.000Z", error: null });
+    expect(b.telegram).toEqual({ send_enabled: true, connected: true, account: { first_name: "G9 Test", username: "g9_test_account", user_id_last4: "0001" }, contacts_synced_at: "2026-10-11T01:00:00.000Z", error: null, checks: [] });
     expect(b.buyers.map((x) => [x.code, x.country])).toEqual([[AE, "UAE"], [OTHER, "카자흐스탄"], [KZ, "카자흐스탄"], [LEGACY, null]]);
     expect(buyerOf(KZ)).toEqual({
       code: KZ, iso: "KZ", country: "카자흐스탄", name: "TEST BUYER", phone: "+7 700 000 0001", messenger: "Telegram @kz_test_buyer", email: "kz.test@example.com",
@@ -3246,13 +3365,13 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
       ]);
     const ago = (ms: number) => new Date(NOW.getTime() - ms);
     await status(ago(60_000));
-    expect((await buildBuyers(db, NOW)).telegram).toEqual({ send_enabled: false, connected: true, account, contacts_synced_at: "2026-10-11T01:00:00.000Z", error: null });
+    expect((await buildBuyers(db, NOW)).telegram).toEqual({ send_enabled: false, connected: true, account, contacts_synced_at: "2026-10-11T01:00:00.000Z", error: null, checks: [] });
     await status(ago(60_000), { connected: false, error: "Telegram 세션이 끊겼습니다 — 다시 로그인" });
     expect((await buildBuyers(db, NOW)).telegram).toMatchObject({ connected: false, error: "Telegram 세션이 끊겼습니다 — 다시 로그인" });
     // the service stopped writing: its last word is not the account's state any more
     expect(TG_STALE_ERROR).toBe("g9-crm-tg-user 상태가 3분 넘게 갱신되지 않았습니다 — sudo g9crm tg user");
     await status(ago(TG_STATUS_STALE_MS + 1000));
-    expect((await buildBuyers(db, NOW)).telegram).toEqual({ send_enabled: false, connected: null, account, contacts_synced_at: "2026-10-11T01:00:00.000Z", error: TG_STALE_ERROR });
+    expect((await buildBuyers(db, NOW)).telegram).toEqual({ send_enabled: false, connected: null, account, contacts_synced_at: "2026-10-11T01:00:00.000Z", error: TG_STALE_ERROR, checks: [] });
     // the same words pass after pass: buyers.json is not uploaded again while the service stays down
     let t = NOW.getTime();
     const b = makeBridge({ now: () => new Date(t) });
@@ -3262,7 +3381,7 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     expect((await b.runOnce()).uploaded).toEqual([]);
     // a row the service never wrote (only a contacts-sync request): nothing either way
     await db.query("UPDATE crm_tg_account_status SET data = $1", [JSON.stringify({ sync_requested: "2026-10-11T02:00:00Z" })]);
-    expect((await buildBuyers(db, NOW)).telegram).toEqual({ send_enabled: false, connected: null, account: null, contacts_synced_at: null, error: null });
+    expect((await buildBuyers(db, NOW)).telegram).toEqual({ send_enabled: false, connected: null, account: null, contacts_synced_at: null, error: null, checks: [] });
   });
 
   it("writes buyers.json only when it changed, and relinks every 5 minutes (a new number is linked on the next relink, not before)", async () => {

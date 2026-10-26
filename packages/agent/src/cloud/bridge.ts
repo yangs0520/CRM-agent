@@ -498,7 +498,26 @@ export interface CloudApprovals {
   schema_version: 1;
   generated_at: string;
   pending: CloudPendingApproval[];
-  recent_decided: Array<{ dispatch_id: string; status: string; decided_by: string | null; decided_at: string | null }>;
+  recent_decided: CloudDecided[];
+}
+
+/**
+ * One of the 20 newest decisions (발송 승인 › 최근 결정). Kit 0.12.9 review (owner "TG>고객 발송 메세지>고객 대화 확인 불가"):
+ * with its recipient - the screen's [대화] opens that customer's conversation - and, for an approved Telegram message,
+ * where the tg-user sender is with it. No message text and no lot.
+ */
+export interface CloudDecided {
+  dispatch_id: string;
+  status: string;
+  decided_by: string | null;
+  decided_at: string | null;
+  /** The first recipient as stored, with the dispatch's channel (else the customer's); null when it is not a customer. */
+  customer: { customer_id: string; name: string | null; channel: string | null } | null;
+  /** An approved Telegram message: queued (보낼 차례) · sending · sent · failed; null for anything else. */
+  send_state: "queued" | "sending" | "sent" | "failed" | null;
+  sent_at: string | null;
+  /** Why it was not sent (Korean, from the sender; at most 300 characters). */
+  send_error: string | null;
 }
 
 export interface CloudState {
@@ -699,11 +718,13 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
   const cfg = await new SettingsStore(db, "cloud-sync").loadConfig();
   const pending: CloudPendingApproval[] = [];
   for (const d of pendingRows) pending.push(await pendingApproval(crm, db, d, ctx, cfg.auction_close_fallback_kst));
-  const recent_decided = all
-    .filter((d) => d.status !== "pending_approval")
-    .sort((a, b) => String(isoOrNull(b.decided_at) ?? "").localeCompare(String(isoOrNull(a.decided_at) ?? "")) || a.dispatch_id.localeCompare(b.dispatch_id))
-    .slice(0, RECENT_DECIDED)
-    .map((d) => ({ dispatch_id: d.dispatch_id, status: d.status, decided_by: d.decided_by, decided_at: isoOrNull(d.decided_at) }));
+  const recent_decided = await decidedRows(
+    db,
+    all
+      .filter((d) => d.status !== "pending_approval")
+      .sort((a, b) => String(isoOrNull(b.decided_at) ?? "").localeCompare(String(isoOrNull(a.decided_at) ?? "")) || a.dispatch_id.localeCompare(b.dispatch_id))
+      .slice(0, RECENT_DECIDED),
+  );
 
   // summary
   const totals = await db.query<{ today: number; unprocessed: number }>(
@@ -780,6 +801,39 @@ function messageSender(m: Pick<StoredMessage, "channel" | "direction" | "data">)
   const automatic = m.data?.automatic === true || m.data?.away === true;
   if (m.direction === "echo") return m.data?.by_bot === true ? "bot" : automatic ? "auto" : "staff";
   return m.direction === "in" && automatic ? "auto" : null;
+}
+
+const DECIDED_SEND_STATES: ReadonlySet<string> = new Set(["queued", "sending", "sent", "failed"]);
+
+/**
+ * 최근 결정 (CloudDecided, kit 0.12.9 review): each decision with its first recipient - the stored name, the dispatch's
+ * channel (else the customer's) - and the send columns the tg-user sender writes (send_state · sent_at · send_error).
+ */
+async function decidedRows(db: Db, rows: readonly DispatchRow[]): Promise<CloudDecided[]> {
+  const ids = rows.map((d) => d.dispatch_id);
+  const { rows: cols } = ids.length
+    ? await db.query<{ dispatch_id: string; send_state: string | null; sent_at: Date | string | null; send_error: string | null; name: string | null; customer_channel: string | null; known: boolean }>(
+        `SELECT d.dispatch_id, d.send_state, d.sent_at, d.send_error, c.data->>'name' AS name, c.channel AS customer_channel, c.customer_id IS NOT NULL AS known
+           FROM crm_dispatches d LEFT JOIN crm_customers c ON c.customer_id = d.data->'recipient_ids'->>0
+          WHERE d.dispatch_id = ANY($1::text[])`,
+        [ids],
+      )
+    : { rows: [] };
+  const byId = new Map(cols.map((r) => [r.dispatch_id, r]));
+  return rows.map((d) => {
+    const r = byId.get(d.dispatch_id);
+    const first = Array.isArray(d.recipient_ids) ? d.recipient_ids.map(String)[0] : undefined;
+    return {
+      dispatch_id: d.dispatch_id,
+      status: d.status,
+      decided_by: d.decided_by,
+      decided_at: isoOrNull(d.decided_at),
+      customer: first && r?.known === true ? { customer_id: first, name: r.name, channel: typeof d.channel === "string" ? d.channel : r.customer_channel } : null,
+      send_state: r?.send_state && DECIDED_SEND_STATES.has(r.send_state) ? (r.send_state as CloudDecided["send_state"]) : null,
+      sent_at: isoOrNull(r?.sent_at ?? null),
+      send_error: r?.send_error ? r.send_error.slice(0, 300) : null,
+    };
+  });
 }
 
 /** What the exported customer objects add to the log row: language, channel, the Telegram id tail and the names to mask. */
@@ -2617,7 +2671,10 @@ export class CloudBridge {
    * newest stored search, to the inquirer - rendered as `target` renders one (v6/targeting.ts offerPicks: their name,
    * language and quote currency; the cars grouped and numbered) and recorded waiting for approval as offer-<request id>
    * (data.drafted_by, data.proposed_from). Refused: a customer who withdrew consent, no stored search, a VIS not among
-   * its picks, a channel the CRM cannot reach the customer on now. Nothing is sent before a person approves it.
+   * its picks, a channel the CRM cannot reach the customer on now. Nothing is sent before a person approves it. Kit
+   * 0.12.9 review: a Telegram customer is reached as draft() reaches one - while TG_SEND_ENABLED is on, else TG_SEND_REFUSED
+   * (never the channel decision, whose adapter list and 24-hour window are WhatsApp's); its approval queues the offer
+   * for the tg-user sender like any Telegram dispatch.
    */
   private async proposalDraft(req: CloudRequest, by: string): Promise<void> {
     const dispatchId = `offer-${req.id}`;
@@ -2642,9 +2699,18 @@ export class CloudBridge {
     if (missing.length) throw new Refused(proposalNotPicked(missing));
     const cfg = await new SettingsStore(this.db, "cloud-sync").loadConfig();
     const at = this.now().toISOString();
-    const d = channelDecision(customer, (await this.crm.lastInbound()).get(customer.customer_id), at, cfg);
-    if (!d.eligible || !d.channel) throw new Refused(proposalChannel(QUEUE_LABELS[d.reason ?? "UNKNOWN_CUSTOMER"] ?? String(d.reason)));
-    const plan = offerPicks({ dispatchId, inquiry, customer, channel: d.channel, clusterId: null, picks: chosen, vehicles: chosen.map((p) => byKey.get(p.lot_key)).filter((v): v is Vehicle => !!v), now: at, cfg });
+    let channel: string;
+    if (customer.channel.trim().toLowerCase() === "telegram") {
+      // kit 0.12.9 review: a Telegram customer as draft() takes one - the company account sends once TG_SEND_ENABLED is
+      // on, with no 24-hour window and no adapter list (the settings' channels name none for Telegram); off: draft()'s refusal
+      if (!this.telegramSend) throw new Refused(TG_SEND_REFUSED);
+      channel = "telegram";
+    } else {
+      const d = channelDecision(customer, (await this.crm.lastInbound()).get(customer.customer_id), at, cfg);
+      if (!d.eligible || !d.channel) throw new Refused(proposalChannel(QUEUE_LABELS[d.reason ?? "UNKNOWN_CUSTOMER"] ?? String(d.reason)));
+      channel = d.channel;
+    }
+    const plan = offerPicks({ dispatchId, inquiry, customer, channel, clusterId: null, picks: chosen, vehicles: chosen.map((p) => byKey.get(p.lot_key)).filter((v): v is Vehicle => !!v), now: at, cfg });
     await this.crm.recordDispatch({ ...plan, kind: "offer", drafted_by: by, proposed_from: search.search_id, ...(req.note ? { note: req.note } : {}) });
     this.log(`cloud-sync proposal dispatch=${dispatchId.slice(0, 18)} cars=${chosen.length}`);
   }

@@ -8,8 +8,11 @@
  * TG_SEND_MAX_AGE_HOURS (72 h). It is claimed with FOR UPDATE SKIP LOCKED and set `sending` (send_attempts + 1,
  * next_send_at = the claim time) in a short transaction; the send happens outside it, then the row becomes
  *   sent      sent_at, sent_message_id ("<company account's user id>:<Telegram's message id>" - message ids count per
- *             account; null when the answer carried none), send_error cleared; an echo of it the Business bot already
- *             logged is marked as the CRM's (data.origin 'crm', dispatch_id)
+ *             account; null when the answer carried none), send_error cleared; and the message in the customer's
+ *             conversation (kit 0.12.9 review, owner "TG>고객 발송 메세지>고객 대화 확인 불가"): an echo of it the Business
+ *             bot already logged is marked as the CRM's (data.origin 'crm', dispatch_id), else the row that echo would
+ *             make is written now (#logSent - data.logged_by 'tg-user'; the bot's later echo is a duplicate of it that
+ *             only sets data.bot_echo_at) - so a send shows at its time whether or not the bot ever sees the chat
  *   queued    FLOOD (next_send_at = now + Telegram's seconds; the whole sender waits as long) or NETWORK (30 s, 2 min,
  *             10 min, then 1 h) - failed after 8 attempts; PEER_FLOOD (the account is limited: nothing is sent for
  *             24 h, the stop is kept in the status row across restarts) and AUTH (the session is gone: nothing is sent
@@ -42,8 +45,9 @@
  * error tags - never a body, a phone number, a name, a username or a Telegram id.
  */
 import { BUYER_PROPOSAL_WITHDRAWN, buyerProposalWithdrawn, draftGates, DraftGateError, isProposalDraft, PROPOSAL_WITHDRAWN, proposalWithdrawn } from "../../messages/gates.js";
+import { messageLanguage } from "../../messages/log.js";
 import type { Db, Queryable } from "../../storage/db.js";
-import { tgExternalId } from "../../storage/telegram.js";
+import { TelegramRepository, TG_SENT_LOGGED_BY, tgExternalId } from "../../storage/telegram.js";
 import { buyerWithdrawn, withdrawnCustomers } from "../../v6/approvals.js";
 import { lockTgUser } from "../customers.js";
 import { stableLong, TG_TEXT_MAX, TG_USER_ID_RE, TgUserError, type TgUserApi } from "./api.js";
@@ -164,6 +168,8 @@ export class TgSender {
   readonly #log: (line: string) => void;
   readonly #sleep: (ms: number) => Promise<void>;
   readonly #maxAgeHours: number;
+  /** The message log of the customer's conversation (#logSent). */
+  readonly #tg: TelegramRepository;
 
   constructor(
     readonly db: Db,
@@ -174,6 +180,7 @@ export class TgSender {
     this.#log = opts.log ?? ((line) => console.log(line));
     this.#sleep = opts.sleep ?? ((ms) => new Promise<void>((done) => setTimeout(done, ms)));
     this.#maxAgeHours = opts.maxAgeHours ?? DEFAULT_TG_SEND_MAX_AGE_HOURS;
+    this.#tg = new TelegramRepository(db);
   }
 
   /** Sends this KST day (the daily limit counts them). */
@@ -419,14 +426,21 @@ export class TgSender {
       // the sending account with the message id: ids count per account (inbound.ts matches an echo by both)
       const sentId = o.message_id ? tgSentMessageId(accountUserId, o.message_id) : null;
       // under the chat's lock (the worker logs the account's messages under it): the echo is logged either before -
-      // then marked here - or after, when inbound.ts finds sent_message_id already set
+      // then marked here - or after, when inbound.ts finds sent_message_id already set and this row logged
       await this.db.transaction(async (tx) => {
         await lockTgUser(tx, o.user_id);
         await tx.query(
           "UPDATE crm_dispatches SET send_state = 'sent', sent_at = $2::timestamptz, sent_message_id = $3, send_error = $4 WHERE dispatch_id = $1 AND send_state = 'sending'",
           [row.dispatch_id, now.toISOString(), sentId, o.duplicate ? TG_SEND_DUPLICATE_NOTE : null],
         );
-        if (o.message_id) await this.#markEcho(tx, row.dispatch_id, o.customer_id, accountUserId, o.user_id, o.message_id);
+        // the message went out: it is in the customer's conversation now (a message id unknown - RANDOM_ID_DUPLICATE or
+        // an answer without one - names no message: nothing is logged)
+        if (o.message_id) {
+          await this.#logSent(tx, {
+            dispatchId: row.dispatch_id, customerId: o.customer_id, accountUserId, userId: o.user_id, messageId: o.message_id,
+            text: typeof row.data.body === "string" ? row.data.body : "", at: now.toISOString(),
+          });
+        }
       });
       const note = o.duplicate ? " (already sent: RANDOM_ID_DUPLICATE, message id unknown)" : o.message_id ? "" : " (no message id in the answer)";
       this.#log(`tg-user dispatch=${row.dispatch_id} sent attempt=${row.attempts}${note}`);
@@ -463,18 +477,53 @@ export class TgSender {
     return rows[0]?.access_hash ?? null;
   }
 
-  /** The Business bot logged our message before this row became sent: it is the CRM's message, not staff's. */
-  async #markEcho(tx: Queryable, dispatchId: string, customerId: string, accountUserId: string, userId: string, messageId: string): Promise<void> {
+  /**
+   * The sent message in the customer's conversation (kit 0.12.9 review, owner "TG>고객 발송 메세지>고객 대화 확인 불가"):
+   * until then only the Business bot's echo put it there - none when the bot does not see the chat (another account,
+   * a chat left out of its access), and the screen's dispatch bubble stood at the draft's time, only within 14 days of
+   * the draft. In the settle's transaction, under the chat's lock:
+   *   - the Business bot logged it already (direction echo, the same external id, this customer): marked the CRM's
+   *     message (data.origin 'crm', dispatch_id) - nothing else is written;
+   *   - else the row that echo would make (inbound.ts staffMessage): channel telegram, direction echo, external id
+   *     b:<account>:<chat>:<message> (tgExternalId - the echo's own, so the bot's later echo is a duplicate of it, which
+   *     sets data.bot_echo_at only), the recipient, the text as sent, sent_at = the send, done, dispatch_id, data
+   *     {dispatch_id, origin 'crm', logged_by 'tg-user'} - and data.deleted_at when a delete of it came first.
+   * Ids that are not Telegram ids log nothing (as the echo would not exist).
+   */
+  async #logSent(
+    tx: Queryable,
+    s: { dispatchId: string; customerId: string; accountUserId: string; userId: string; messageId: string; text: string; at: string },
+  ): Promise<void> {
     let externalId: string;
     try {
-      externalId = tgExternalId(accountUserId, userId, messageId);
+      externalId = tgExternalId(s.accountUserId, s.userId, s.messageId);
     } catch {
       return;
     }
-    await tx.query(
+    const { rows } = await tx.query<{ message_id: string }>(
       `UPDATE crm_messages SET dispatch_id = $1, data = data || jsonb_build_object('dispatch_id', $1::text, 'origin', 'crm')
-        WHERE channel = 'telegram' AND external_id = $2 AND direction = 'echo' AND customer_id = $3`,
-      [dispatchId, externalId, customerId],
+        WHERE channel = 'telegram' AND external_id = $2 AND direction = 'echo' AND customer_id = $3
+        RETURNING message_id`,
+      [s.dispatchId, externalId, s.customerId],
+    );
+    if (rows.length) return;
+    const deletedAt = await this.#tg.deleteMark(externalId, tx);
+    await this.#tg.messages.insertMessage(
+      {
+        channel: "telegram",
+        external_id: externalId,
+        direction: "echo",
+        source: "live",
+        customer_id: s.customerId,
+        type: "text",
+        sent_at: s.at,
+        text: s.text,
+        lang: messageLanguage(s.text),
+        state: "done",
+        dispatch_id: s.dispatchId,
+        data: { dispatch_id: s.dispatchId, origin: "crm", logged_by: TG_SENT_LOGGED_BY, ...(deletedAt ? { deleted_at: deletedAt } : {}) },
+      },
+      tx,
     );
   }
 }

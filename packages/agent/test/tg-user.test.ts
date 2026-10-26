@@ -8,9 +8,12 @@
  */
 import { getEventListeners } from "node:events";
 import { PassThrough } from "node:stream";
+import { TgBusinessConnection } from "@crm/contracts";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { main } from "../src/cli.js";
 import { relinkBuyers, type RelinkReport } from "../src/buyers/link.js";
+import { buildCloudState } from "../src/cloud/bridge.js";
+import { TelegramInbound, tgConnectionInput } from "../src/telegram/inbound.js";
 import { CrmRepository, MessageRepository, type Db, type Queryable } from "../src/storage/index.js";
 import { TelegramRepository } from "../src/storage/telegram.js";
 import { stableLong, TgUserError, tgUserErrorKind, type TgCodeVia, type TgUserApi, type TgUserContact, type TgUserLoginApi, type TgUserMe } from "../src/telegram/user/api.js";
@@ -46,9 +49,10 @@ import {
   TgSender,
 } from "../src/telegram/user/sender.js";
 import { runTgUserLoop, TgUserService } from "../src/telegram/user/service.js";
-import { formatTgAccountStatus, readTgAccountStatus } from "../src/telegram/user/status.js";
+import { businessLink, formatTgAccountStatus, missingEchoes, readTgAccountStatus, tgBotChecks, TG_STATUS_STALE_MS } from "../src/telegram/user/status.js";
 import { ConfigError } from "../src/whatsapp/config.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
+import { businessConnectionObject, businessMessage, BUYER, OWNER, tgJson } from "./helpers/tg.js";
 
 // ------------------------------------------------------------------ synthetic data
 
@@ -611,6 +615,65 @@ describe("sender", () => {
     await sender(new FakeApi()).run(ACCOUNT.user_id);
     const m = await messages.getMessageByExternalId("telegram", `b:${ACCOUNT.user_id}:7000000101:100`);
     expect(m).toMatchObject({ dispatch_id: "d-echo", data: { business: true, dispatch_id: "d-echo", origin: "crm" } });
+    // kit 0.12.9 review: that echo is the message - the sender logs no second row of it (no logged_by: the bot's own row)
+    expect((await db.query("SELECT count(*)::int AS n FROM crm_messages")).rows[0]).toEqual({ n: 1 });
+    expect(m!.data).not.toHaveProperty("logged_by");
+  });
+
+  it("kit 0.12.9 review (TG>고객 발송 메세지>고객 대화 확인 불가): the sent message is in the customer's conversation at its send - once, also from a draft of 15 days ago and with no echo; the bot's echo later only marks it", async () => {
+    await recipient();
+    const tg = new TelegramRepository(db);
+    // the Business bot is connected to the sending account (allowed): its echo reaches the worker later
+    await tg.upsertConnection(tgConnectionInput(TgBusinessConnection.parse(businessConnectionObject({}))));
+    await tg.setOwner(OWNER.id, "allowed", "test");
+    expect(String(OWNER.id)).toBe(ACCOUNT.user_id);
+    // drafted 15 days ago (customers.json keeps a customer's dispatches of the last 14 days only), approved just now
+    await dispatch({ id: "d-old", created: "2026-09-30T03:00:00Z" });
+    await db.query("UPDATE crm_dispatches SET decided_at = $2::timestamptz, next_send_at = $2::timestamptz WHERE dispatch_id = $1", ["d-old", "2026-10-15T02:55:00Z"]);
+    const api = new FakeApi();
+    expect(await sender(api).run(ACCOUNT.user_id)).toMatchObject({ sent: 1 });
+    const sentAt = clock.toISOString();
+    type Row = { message_id: string; external_id: string; direction: string; source: string; customer_id: string; type: string; dispatch_id: string | null; sent_at: Date | string; text: string; state: string; draft: boolean; data: Record<string, unknown> };
+    const rows = async () =>
+      (await db.query<Row>("SELECT message_id, external_id, direction, source, customer_id, type, dispatch_id, sent_at, text, state, draft, data FROM crm_messages ORDER BY sent_at, message_id")).rows
+        .map((r) => ({ ...r, sent_at: new Date(r.sent_at).toISOString() }));
+    // the row the bot's echo would make (inbound.ts staffMessage): the echo's external id, the recipient, the text as sent, the send time
+    const [m] = await rows();
+    expect(await rows()).toHaveLength(1);
+    expect(m).toEqual({
+      message_id: m!.message_id, external_id: `b:${ACCOUNT.user_id}:7000000101:100`, direction: "echo", source: "live", customer_id: "CTG-test0101", type: "text",
+      dispatch_id: "d-old", sent_at: sentAt, text: BODY, state: "done", draft: false, data: { dispatch_id: "d-old", origin: "crm", logged_by: "tg-user" },
+    });
+    expect(logs).toEqual(["tg-user dispatch=d-old sent attempt=1"]);
+    // messages.json: the CRM's message at its send; customers.json: the card listed by it - its 15-day-old dispatch is not
+    const st = await buildCloudState(db, { now, telegramSend: true });
+    expect(st.messages.messages.map((x) => [x.message_id, x.at, x.direction, x.origin, x.dispatch_id, x.customer?.customer_id])).toEqual([[m!.message_id, sentAt, "echo", "crm", "d-old", "CTG-test0101"]]);
+    expect(st.customers.customers.find((c) => c.customer_id === "CTG-test0101")).toMatchObject({ last_at: sentAt, counts: { echo: 1, dispatches: 1 } });
+    expect(st.customers.dispatches.map((d) => d.dispatch_id)).not.toContain("d-old");
+    // not delivered back by the bot: counted from 10 minutes after the send, for 24 hours
+    const at = (ms: number) => new Date(clock.getTime() + ms);
+    expect([await missingEchoes(db, at(0)), await missingEchoes(db, at(9 * 60_000)), await missingEchoes(db, at(10 * 60_000)), await missingEchoes(db, at(24 * 3_600_000))]).toEqual([0, 0, 1, 0]);
+    // the bot's echo of it: a duplicate of that row - only data.bot_echo_at, once
+    const worker = new TelegramInbound(db, { now, log });
+    const echo = (updateId: number) => tg.insertTgInbox(updateId, tgJson(businessMessage(updateId, { message_id: 100, at: sentAt, customer: BUYER, from: OWNER, text: BODY })));
+    expect(BUYER.id).toBe(7000000101);
+    advance(30_000);
+    await echo(9001);
+    expect(await worker.runOnce()).toMatchObject({ echoes: 0, duplicates: 1, failed_rows: 0 });
+    const marked = clock.toISOString();
+    expect((await rows()).map((r) => r.data)).toEqual([{ dispatch_id: "d-old", origin: "crm", logged_by: "tg-user", bot_echo_at: marked }]);
+    expect(await missingEchoes(db, at(10 * 60_000))).toBe(0);
+    advance(60_000);
+    await echo(9002);
+    expect(await worker.runOnce()).toMatchObject({ echoes: 0, duplicates: 1 });
+    expect((await rows()).map((r) => r.data.bot_echo_at)).toEqual([marked]);
+    // a delete of the next message that came before its send was settled: logged already marked deleted (as the echo would be)
+    await dispatch({ id: "d-gone" });
+    await db.query("INSERT INTO crm_tg_deleted (external_id, deleted_at) VALUES ($1, $2)", [`b:${ACCOUNT.user_id}:7000000101:101`, clock.toISOString()]);
+    expect(await sender(api).run(ACCOUNT.user_id)).toMatchObject({ sent: 1 });
+    const gone = (await messages.getMessageByExternalId("telegram", `b:${ACCOUNT.user_id}:7000000101:101`))!;
+    expect(gone).toMatchObject({ dispatch_id: "d-gone", data: { origin: "crm", logged_by: "tg-user", deleted_at: clock.toISOString() } });
+    expect((await buildCloudState(db, { now })).messages.messages.find((x) => x.message_id === gone.message_id)).toMatchObject({ origin: "crm", deleted: true });
   });
 
   it("RANDOM_ID_DUPLICATE as Telegram sends it (code 500) after a lost answer: recorded sent once - no message id, said so - never tried again", async () => {
@@ -638,6 +701,9 @@ describe("sender", () => {
     api.results.push(new TgUserError("NETWORK", "x", { rpc: "RANDOM_ID_DUPLICATE" }));
     expect(await s.run(ACCOUNT.user_id)).toMatchObject({ sent: 1, requeued: 0 });
     expect((await row("d-dup2")).send_state).toBe("sent");
+    // kit 0.12.9 review: no message id names no message - nothing is logged in the conversation for either (the first
+    // try's message, if Telegram has it, comes back through the Business bot)
+    expect((await db.query("SELECT count(*)::int AS n FROM crm_messages")).rows[0]).toEqual({ n: 0 });
     // other names: a 5xx is an outage, 420 a flood wait, 401 the session; a known name wins over its code
     expect([tgUserErrorKind("INTERNAL", 500), tgUserErrorKind("SOME_NEW_ERROR", 503), tgUserErrorKind("SOME_NEW_ERROR", 420), tgUserErrorKind("SOME_NEW_ERROR", 401)]).toEqual(["NETWORK", "NETWORK", "FLOOD", "AUTH"]);
     expect([tgUserErrorKind("RANDOM_ID_DUPLICATE", 400), tgUserErrorKind("USER_PRIVACY_RESTRICTED", 500), tgUserErrorKind("FLOOD_WAIT_7", 500)]).toEqual(["INPUT", "PRIVACY", "FLOOD"]);
@@ -793,6 +859,8 @@ describe("tg-user service", () => {
     expect(s).toEqual({
       connected: true,
       account: { first_name: "G9 Test", username: "g9_motors_test", user_id_last4: "0001" },
+      // kit 0.12.9 review: no Business connection recorded at all (the bot is not connected to this account)
+      business: { state: "none", others_last4: [] },
       contacts_synced_at: clock.toISOString(),
       contacts: { stored: 3, phone: 1, username: 0, customer: 2, name_candidates: 0, manual: 0, dismissed: 0 },
       send_enabled: true,
@@ -1004,7 +1072,7 @@ describe("tg-user commands", () => {
     return { code, out, err, opened };
   };
 
-  it("tg-user-status: no row yet, the full lines and --brief (at most three)", async () => {
+  it("tg-user-status: no row yet, the full lines and --brief (three, then the Business-bot checks)", async () => {
     expect((await run("tg-user-status")).out).toEqual(["기록 없음 — g9-crm-tg-user 가 아직 돌지 않았습니다(먼저 sudo g9crm cred set tg-user)"]);
     await recipient();
     await dispatch({ id: "d-st" });
@@ -1013,20 +1081,28 @@ describe("tg-user commands", () => {
     await service(api).runOnce();
     const full = await run("tg-user-status");
     expect(full.code).toBe(0);
+    // kit 0.12.9 review: no Business connection recorded - the bot does not see this account's chats
+    const noBot = "!! 발송 계정(MTProto …0001)에 Business 봇이 연결되어 있지 않습니다 — 앱에서 쓴 메시지 · 고객 답장이 들어오지 않습니다(회사 계정 앱 › 설정 › Telegram Business › 챗봇)";
     expect(full.out).toEqual([
       "[Telegram 계정(MTProto)] 연결됨 · G9 Test @g9_motors_test · 사용자 ID …0001",
       "연락처 저장 2 (전화 1 · 사용자 이름 0 · 고객 1 · 이름 후보 0 · 직접 연결 0 · 아님 0) · 동기화 2026-10-15 12:00 KST",
       "발송 켜짐 · 오늘 보냄 1 · 보낼 차례 0 · 실패(24시간) 0",
+      noBot,
       "상태 기록 2026-10-15 12:00 KST",
     ]);
     const brief = await run("tg-user-status", { brief: true });
     expect(brief.out).toEqual([
       "연결됨 · G9 Test @g9_motors_test · 사용자 ID …0001 · 연락처 저장 2 (전화 1 · 사용자 이름 0 · 고객 1 · 이름 후보 0 · 직접 연결 0 · 아님 0) · 동기화 2026-10-15 12:00 KST",
       "발송 켜짐 · 오늘 보냄 1 · 보낼 차례 0 · 실패(24시간) 0",
+      noBot,
     ]);
-    // the service stopped writing: said
+    // the service stopped writing: said - its last word on the connection is no longer shown; the send of 10 minutes ago
+    // the bot never delivered back is
     advance(10 * 60_000);
-    expect((await run("tg-user-status", { brief: true })).out.at(-1)).toBe("!! 상태가 2026-10-15 12:00 KST 뒤로 갱신되지 않았습니다 — 서비스가 멈췄을 수 있습니다: sudo g9crm log tg-user");
+    expect((await run("tg-user-status", { brief: true })).out.slice(2)).toEqual([
+      "!! 상태가 2026-10-15 12:00 KST 뒤로 갱신되지 않았습니다 — 서비스가 멈췄을 수 있습니다: sudo g9crm log tg-user",
+      "!! Business 봇이 보낸 메시지를 받지 못함 1건(최근 24시간) — 앱에서 쓴 메시지 · 고객 답장도 들어오지 않을 수 있음 · 봇 연결 확인",
+    ]);
     expect(formatTgAccountStatus({ at: clock.toISOString(), connected: false, send_enabled: false, queued: 2, error: "세션이 끝났습니다" }, clock)).toEqual([
       "[Telegram 계정(MTProto)] 연결 안 됨 · 계정 모름",
       "연락처 아직 안 읽음 · 동기화 없음",
@@ -1034,6 +1110,62 @@ describe("tg-user commands", () => {
       "오류: 세션이 끝났습니다",
       "상태 기록 2026-10-15 12:10 KST",
     ]);
+  });
+
+  it("kit 0.12.9 review: tg-user-status says when the sending account is not the allowed, connected Business account - compared by its whole user id, shown by its last four digits - and the sends the bot never delivered back", async () => {
+    const api = new FakeApi();
+    const svc = service(api, { sendEnabled: false });
+    const tg = new TelegramRepository(db);
+    const conn = (id: string, owner: string, enabled = true) => tg.upsertConnection({ connection_id: id, owner_user_id: owner, is_enabled: enabled });
+    /** One pass of the service (its status row written again), then the "!!" lines of tg-user-status --brief. */
+    const checks = async (): Promise<string[]> => {
+      advance(31_000);
+      await svc.runOnce();
+      return (await run("tg-user-status", { brief: true })).out.slice(2);
+    };
+    const me = "!! 발송 계정(MTProto …0001)";
+    expect(await checks()).toEqual([`${me}에 Business 봇이 연결되어 있지 않습니다 — 앱에서 쓴 메시지 · 고객 답장이 들어오지 않습니다(회사 계정 앱 › 설정 › Telegram Business › 챗봇)`]);
+    // the bot is connected to another account (allowed): that account by its last four digits
+    await conn("test-conn-other", "7000000002");
+    await tg.setOwner("7000000002", "allowed", "test");
+    expect(await checks()).toEqual([`${me}이 Business 봇을 연결한 허용 계정(…0002)이 아닙니다 — 앱에서 쓴 메시지 · 고객 답장이 들어오지 않습니다(같은 계정에 봇을 연결하거나 그 계정으로 sudo g9crm cred set tg-user)`]);
+    // this account connected too: not allowed yet, denied, allowed (nothing to say), then its connection turned off
+    await conn("test-conn-mine", ACCOUNT.user_id);
+    expect(await checks()).toEqual([`${me}의 Business 봇 연결을 아직 허용하지 않았습니다 — 앱에서 쓴 메시지 · 고객 답장이 보류됩니다(sudo g9crm tg status → sudo g9crm tg allow <사용자 ID>)`]);
+    await tg.setOwner(ACCOUNT.user_id, "denied", "test");
+    expect(await checks()).toEqual([`${me}을 Business 봇에서 거부했습니다 — 앱에서 쓴 메시지 · 고객 답장을 기록하지 않습니다(허용: sudo g9crm tg allow <사용자 ID>)`]);
+    await tg.setOwner(ACCOUNT.user_id, "allowed", "test");
+    expect(await checks()).toEqual([]);
+    expect((await readTgAccountStatus(db))!.business).toEqual({ state: "allowed", others_last4: [] });
+    await conn("test-conn-mine", ACCOUNT.user_id, false);
+    expect(await checks()).toEqual([`${me}의 Business 봇 연결이 꺼져 있습니다 — 앱에서 쓴 메시지 · 고객 답장이 들어오지 않습니다(회사 계정 앱 › 설정 › Telegram Business › 챗봇 에서 다시 켜기)`]);
+    // the row keeps the state and last four digits only - never a whole user id
+    const stored = JSON.stringify(await readTgAccountStatus(db));
+    for (const id of [ACCOUNT.user_id, "7000000002"]) expect(stored, id).not.toContain(id);
+    // sends the sender logged that the bot never delivered back (10 minutes on): counted, after the account line
+    await recipient();
+    const logged = (n: number, minutesAgo: number, data: Record<string, unknown> = {}) =>
+      messages.insertMessage({
+        channel: "telegram", external_id: `b:${ACCOUNT.user_id}:7000000101:${n}`, direction: "echo", source: "live", customer_id: "CTG-test0101", type: "text",
+        sent_at: new Date(clock.getTime() - minutesAgo * 60_000).toISOString(), text: BODY, state: "done", dispatch_id: `d-${n}`,
+        data: { dispatch_id: `d-${n}`, origin: "crm", logged_by: "tg-user", ...data },
+      });
+    await logged(1, 11);
+    await logged(2, 12);
+    await logged(3, 5); // too new
+    await logged(4, 25 * 60); // older than a day
+    await logged(5, 30, { bot_echo_at: clock.toISOString() }); // delivered back
+    const missing = "!! Business 봇이 보낸 메시지를 받지 못함 2건(최근 24시간) — 앱에서 쓴 메시지 · 고객 답장도 들어오지 않을 수 있음 · 봇 연결 확인";
+    // (checks() moves the clock 31 s: the 5-minute one is still too new)
+    expect(await checks()).toEqual([expect.stringMatching(/^!! 발송 계정\(MTProto …0001\)의 Business 봇 연결이 꺼져 있습니다/u), missing]);
+    expect((await run("tg-user-status")).out.slice(-3, -1)).toEqual([expect.stringMatching(/^!! 발송 계정/u), missing]);
+    // the lines as such (tgBotChecks): the account line only from a fresh status of a known state; the count from 1
+    const s = (await readTgAccountStatus(db))!;
+    expect(tgBotChecks(s, 0, clock)).toHaveLength(1);
+    expect(tgBotChecks(s, 0, new Date(clock.getTime() + TG_STATUS_STALE_MS))).toEqual([]);
+    expect(tgBotChecks({ ...s, business: { state: "elsewhere", others_last4: [] } as never }, 1, clock)).toEqual([missing.slice(3).replace("2건", "1건")]);
+    expect(tgBotChecks(null, 0, clock)).toEqual([]);
+    expect(await businessLink(db, "not-an-id")).toBeNull();
   });
 
   it("tg-user --once: one JSON line; variables are checked before the database; the client is closed", async () => {

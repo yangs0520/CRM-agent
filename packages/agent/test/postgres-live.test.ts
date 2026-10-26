@@ -22,6 +22,10 @@ import { ThumbJobRepository } from "../src/storage/photo-thumbs.js";
 import { MarkRepository } from "../src/storage/marks.js";
 import { buildMarks } from "../src/cloud/marks.js";
 import { DispatchApprovals } from "../src/v6/approvals.js";
+import { TelegramRepository } from "../src/storage/telegram.js";
+import type { TgUserApi } from "../src/telegram/user/api.js";
+import { TgSender } from "../src/telegram/user/sender.js";
+import { businessLink, missingEchoes } from "../src/telegram/user/status.js";
 import { WebFunctionsClient } from "../src/web/client.js";
 import { WebPostHandoff } from "../src/web/handoff.js";
 import { Secret } from "../src/whatsapp/config.js";
@@ -172,7 +176,13 @@ describe.skipIf(why !== null)(`live PostgreSQL (${why ?? BIN})`, () => {
     // the bridge's export queries on the real server
     const state = await buildCloudState(db!, { now: () => new Date("2026-10-11T03:00:00Z") });
     expect(state.messages.messages.map((m) => [m.message_id, m.state, m.customer?.phone_last4, m.customer?.lang])).toEqual([[id, "doing", "0009", "en"]]);
-    expect(state.approvals.recent_decided).toEqual([{ dispatch_id: "D-LIVE", status: "approved", decided_by: "apps-script:owner@example.com", decided_at: "2026-10-11T02:00:00.000Z" }]);
+    // kit 0.12.9 review: with the recipient and the send columns (none for a WhatsApp dispatch)
+    expect(state.approvals.recent_decided).toEqual([
+      {
+        dispatch_id: "D-LIVE", status: "approved", decided_by: "apps-script:owner@example.com", decided_at: "2026-10-11T02:00:00.000Z",
+        customer: { customer_id: "C-LIVE", name: "Test Buyer", channel: "whatsapp" }, send_state: null, sent_at: null, send_error: null,
+      },
+    ]);
     expect(state.summary.counts).toMatchObject({ pending_approvals: 0, messages_today: 1, unprocessed: 0 });
 
     // two bridge passes at once over a pooled connection: the request claim (crm_cloud_requests) lets one apply it
@@ -365,5 +375,42 @@ describe.skipIf(why !== null)(`live PostgreSQL (${why ?? BIN})`, () => {
     const { rows } = await db!.query<{ inquiry_id: string; inquiry_no: string }>("SELECT inquiry_id, inquiry_no FROM crm_inquiries WHERE customer_id = 'C-LIVE-INQ' ORDER BY inquiry_no");
     expect(rows.find((r) => r.inquiry_id === "Q-live-inq-0")!.inquiry_no).toBe("INQ_261102-001");
     expect(rows.map((r) => r.inquiry_no)).toEqual(Array.from({ length: 7 }, (_, i) => `INQ_261102-${String(i + 1).padStart(3, "0")}`));
+  });
+
+  it("kit 0.12.9 review: a Telegram send in the conversation through node-postgres - the sender's row, the bot's echo marking it once, the missing-echo count, the sending account's Business connection", async () => {
+    const crm = new CrmRepository(db!);
+    const messages = new MessageRepository(db!);
+    const tg = new TelegramRepository(db!);
+    await crm.upsertCustomer({ customer_id: "CTG-live01", name: "Test Buyer", channel: "telegram", phone: null, country: null });
+    await messages.linkIdentity("tg_user_id", "7000000101", "CTG-live01", "2026-10-11T01:00:00Z");
+    await crm.recordDispatch({ dispatch_id: "draft-live01", inquiry_id: null, channel: "telegram", created_at: "2026-10-11T01:00:00Z", kind: "draft", subject: "직접 작성", body: "Yes, lot 3", recipient_ids: ["CTG-live01"], lot_keys: [] });
+    await db!.query("UPDATE crm_dispatches SET status = 'approved', decided_by = 'kim', decided_at = '2026-10-11T02:59:00Z', send_state = 'queued', next_send_at = '2026-10-11T02:59:00Z' WHERE dispatch_id = 'draft-live01'");
+    const now = new Date("2026-10-11T03:00:00Z");
+    const api: TgUserApi = {
+      me: async () => ({ user_id: "7000000001", first_name: "G9 Test", last_name: null, username: null, phone_last4: "0001" }),
+      contacts: async () => [],
+      resolveUser: async () => "-1234567890123",
+      sendText: async () => "501",
+      logout: async () => {},
+      close: async () => {},
+    };
+    expect(await new TgSender(db!, api, { minGapSeconds: 0, dailyMax: 10, now: () => now, log: () => {}, sleep: async () => {} }).run("7000000001")).toMatchObject({ sent: 1 });
+    const ext = "b:7000000001:7000000101:501";
+    expect(await messages.getMessageByExternalId("telegram", ext)).toMatchObject({
+      direction: "echo", customer_id: "CTG-live01", dispatch_id: "draft-live01", sent_at: now.toISOString(), text: "Yes, lot 3", data: { dispatch_id: "draft-live01", origin: "crm", logged_by: "tg-user" },
+    });
+    const later = new Date(now.getTime() + 11 * 60_000);
+    expect(await missingEchoes(db!, later)).toBe(1);
+    expect([await tg.markBotEcho(ext, "2026-10-11T03:00:05Z"), await tg.markBotEcho(ext, "2026-10-11T03:01:00Z")]).toEqual([true, false]);
+    expect((await messages.getMessageByExternalId("telegram", ext))!.data.bot_echo_at).toBe("2026-10-11T03:00:05.000Z");
+    expect(await missingEchoes(db!, later)).toBe(0);
+    // the sending account's Business connection, by its whole id: none, another account's, its own (off)
+    expect(await businessLink(db!, "7000000001")).toEqual({ state: "none", others_last4: [] });
+    await tg.upsertConnection({ connection_id: "live-conn-1", owner_user_id: "7000000002", is_enabled: true });
+    await tg.setOwner("7000000002", "allowed", "test");
+    expect(await businessLink(db!, "7000000001")).toEqual({ state: "other", others_last4: ["0002"] });
+    await tg.upsertConnection({ connection_id: "live-conn-2", owner_user_id: "7000000001", is_enabled: false });
+    await tg.setOwner("7000000001", "allowed", "test");
+    expect(await businessLink(db!, "7000000001")).toEqual({ state: "off", others_last4: [] });
   });
 });

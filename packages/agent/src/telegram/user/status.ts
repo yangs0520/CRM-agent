@@ -3,15 +3,27 @@
  * `sudo g9crm status` and the screen's buyers.json. The service writes it every pass (at most once in 30 s while it
  * does not change); `crm tg-contacts-sync` only adds `sync_requested` (the service clears it once it has synced).
  *
- *   data = {connected, account: {first_name, username, user_id_last4}, contacts_synced_at,
- *           contacts: {stored, phone, username, customer, name_candidates, manual, dismissed},
+ *   data = {connected, account: {first_name, username, user_id_last4}, business: {state, others_last4},
+ *           contacts_synced_at, contacts: {stored, phone, username, customer, name_candidates, manual, dismissed},
  *           send_enabled, sent_today, queued, failed_24h, stopped_until, error, at[, sync_requested]}
  *
  * No secret and no contact's data: the company account's first name and username, the last four digits of its user
  * id, counts, times and a Korean error line.
+ *
+ * Kit 0.12.9 review (owner "TG>고객 발송 메세지>고객 대화 확인 불가"): the account's messages typed in the Telegram app,
+ * the customers' replies and the echoes of the CRM's own sends reach the CRM only through the Business bot (the
+ * tg-worker) - this service only sends. Two signals say when the bot does not see them, never anything of a message:
+ *   business      the sending account's own Business connection, judged by its whole user id (the service knows it;
+ *                 only the state and last four digits are kept): allowed (and on) - fine; off, pending (not allowed
+ *                 yet), denied, other (the bot is connected to another account - its last four digits) or none
+ *   missing echo  the sends of the last 24 hours (sent at least 10 minutes ago) the sender logged itself and the bot
+ *                 never delivered back (crm_messages data.logged_by 'tg-user' without data.bot_echo_at)
+ * tgBotChecks turns them into the Korean lines `crm tg-user-status`, `crm tg-status` and buyers.json show.
  */
 import type { Queryable } from "../../storage/db.js";
+import { TG_SENT_LOGGED_BY } from "../../storage/telegram.js";
 import { kstTime, plain } from "../../whatsapp/onboarding.js";
+import { last4, TG_USER_ID_RE } from "./api.js";
 import type { StoredContactCounts } from "./contacts.js";
 import { kstDayStartOf } from "./sender.js";
 
@@ -20,9 +32,25 @@ export const TG_STATUS_MIN_WRITE_MS = 30_000;
 /** A status older than this means the service is not running (it writes at least every 30 s). */
 export const TG_STATUS_STALE_MS = 3 * 60_000;
 
+/**
+ * The sending account's own Business-bot connection (crm_tg_connections · crm_tg_owners), judged by its whole user id:
+ * allowed (its account allowed and a connection of it on), off (allowed, every connection off), pending (connected,
+ * nobody allowed it yet), denied, other (no connection of it; the bot is connected to other allowed accounts) or none.
+ */
+export type TgBusinessState = "allowed" | "off" | "pending" | "denied" | "other" | "none";
+export const TG_BUSINESS_STATES: readonly TgBusinessState[] = ["allowed", "off", "pending", "denied", "other", "none"];
+
+export interface TgBusinessLink {
+  state: TgBusinessState;
+  /** state other: the last four digits of the allowed accounts whose connection is on (at most three) - never more. */
+  others_last4: string[];
+}
+
 export interface TgAccountStatus {
   connected: boolean | null;
   account: { first_name: string | null; username: string | null; user_id_last4: string | null } | null;
+  /** Kit 0.12.9 review: the sending account's Business connection (null before the account is known). */
+  business?: TgBusinessLink | null;
   contacts_synced_at: string | null;
   contacts: StoredContactCounts | null;
   send_enabled: boolean;
@@ -87,6 +115,83 @@ export async function sendCounts(q: Queryable, now: Date): Promise<{ sent_today:
   return rows[0] ?? { sent_today: 0, queued: 0, failed_24h: 0 };
 }
 
+// ------------------------------------------------------------------ does the Business bot see what the account sends?
+
+/** A send the bot has not delivered back counts once it is this old (its echo comes within seconds). */
+export const TG_ECHO_WAIT_MS = 10 * 60_000;
+/** … and while it is younger than this: the bot never delivers older ones, so a mended connection clears the line within a day. */
+export const TG_ECHO_WINDOW_MS = 24 * 3_600_000;
+
+/**
+ * Sends the tg-user sender logged itself (data.logged_by 'tg-user') between 24 hours and 10 minutes ago that the
+ * Business bot never delivered back (no data.bot_echo_at) - a count.
+ */
+export async function missingEchoes(q: Queryable, now: Date): Promise<number> {
+  const { rows } = await q.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM crm_messages
+      WHERE channel = 'telegram' AND direction = 'echo' AND data->>'logged_by' = $1 AND NOT (data ? 'bot_echo_at')
+        AND sent_at <= $2::timestamptz AND sent_at > $3::timestamptz`,
+    [TG_SENT_LOGGED_BY, new Date(now.getTime() - TG_ECHO_WAIT_MS).toISOString(), new Date(now.getTime() - TG_ECHO_WINDOW_MS).toISOString()],
+  );
+  return rows[0]?.n ?? 0;
+}
+
+/**
+ * The sending account's own Business connection (TgBusinessLink), compared by its whole user id - read here, never
+ * kept: the status keeps the state and other accounts' last four digits only. Null for an id that is not one.
+ */
+export async function businessLink(q: Queryable, accountUserId: string): Promise<TgBusinessLink | null> {
+  if (!TG_USER_ID_RE.test(accountUserId)) return null;
+  const { rows } = await q.query<{ owner_user_id: string; status: string | null; enabled: boolean }>(
+    `SELECT c.owner_user_id::text AS owner_user_id, o.status, bool_or(c.is_enabled) AS enabled
+       FROM crm_tg_connections c LEFT JOIN crm_tg_owners o ON o.owner_user_id = c.owner_user_id
+      GROUP BY c.owner_user_id, o.status ORDER BY max(c.updated_at) DESC, c.owner_user_id`,
+  );
+  const mine = rows.find((r) => r.owner_user_id === accountUserId);
+  if (mine) {
+    const state: TgBusinessState = mine.status === "denied" ? "denied" : mine.status !== "allowed" ? "pending" : mine.enabled === true ? "allowed" : "off";
+    return { state, others_last4: [] };
+  }
+  const others = rows.filter((r) => r.status === "allowed" && r.enabled === true).flatMap((r) => last4(r.owner_user_id) ?? []).slice(0, 3);
+  return { state: others.length ? "other" : "none", others_last4: others };
+}
+
+/** An account as the check lines name it: "…0001" (the last four digits only). */
+const tail = (v: unknown): string => (typeof v === "string" && /^[0-9]{4}$/u.test(v) ? `…${v}` : "…?");
+
+/** The line of each state but allowed (`me` = "발송 계정(MTProto …0001)", `others` = "…0002 · …0003"). */
+const BUSINESS_LINE: Readonly<Record<Exclude<TgBusinessState, "allowed">, (me: string, others: string) => string>> = {
+  off: (me) => `${me}의 Business 봇 연결이 꺼져 있습니다 — 앱에서 쓴 메시지 · 고객 답장이 들어오지 않습니다(회사 계정 앱 › 설정 › Telegram Business › 챗봇 에서 다시 켜기)`,
+  pending: (me) => `${me}의 Business 봇 연결을 아직 허용하지 않았습니다 — 앱에서 쓴 메시지 · 고객 답장이 보류됩니다(sudo g9crm tg status → sudo g9crm tg allow <사용자 ID>)`,
+  denied: (me) => `${me}을 Business 봇에서 거부했습니다 — 앱에서 쓴 메시지 · 고객 답장을 기록하지 않습니다(허용: sudo g9crm tg allow <사용자 ID>)`,
+  other: (me, others) => `${me}이 Business 봇을 연결한 허용 계정(${others})이 아닙니다 — 앱에서 쓴 메시지 · 고객 답장이 들어오지 않습니다(같은 계정에 봇을 연결하거나 그 계정으로 sudo g9crm cred set tg-user)`,
+  none: (me) => `${me}에 Business 봇이 연결되어 있지 않습니다 — 앱에서 쓴 메시지 · 고객 답장이 들어오지 않습니다(회사 계정 앱 › 설정 › Telegram Business › 챗봇)`,
+};
+
+/** The missing-echo line (kit 0.12.9 review). */
+export const missingEchoLine = (n: number): string =>
+  `Business 봇이 보낸 메시지를 받지 못함 ${n}건(최근 24시간) — 앱에서 쓴 메시지 · 고객 답장도 들어오지 않을 수 있음 · 봇 연결 확인`;
+
+/**
+ * The Korean lines of the two signals (see the module comment) - none when nothing is wrong. The business line only
+ * while the status row is fresh (a stale one is said by its own line, and its account may have changed); the
+ * missing-echo line whenever there are such sends. `s` is the status row as stored (read defensively); `missing` =
+ * missingEchoes.
+ */
+export function tgBotChecks(s: Partial<TgAccountStatus> | null | undefined, missing: number, now: Date): string[] {
+  const out: string[] = [];
+  const at = typeof s?.at === "string" ? Date.parse(s.at) : Number.NaN;
+  const fresh = Number.isFinite(at) && now.getTime() - at < TG_STATUS_STALE_MS;
+  const b = s?.business;
+  if (fresh && b && typeof b === "object" && (TG_BUSINESS_STATES as readonly unknown[]).includes(b.state) && b.state !== "allowed") {
+    const account = s?.account && typeof s.account === "object" ? s.account : null;
+    const others = (Array.isArray(b.others_last4) ? b.others_last4 : []).map(tail).filter((x) => x !== "…?").join(" · ") || "…?";
+    out.push(BUSINESS_LINE[b.state](`발송 계정(MTProto ${tail(account?.user_id_last4)})`, others));
+  }
+  if (Number.isInteger(missing) && missing > 0) out.push(missingEchoLine(missing));
+  return out;
+}
+
 // ------------------------------------------------------------------ crm tg-user-status
 
 const at = (u: string | null | undefined): string => (u && /^[A-Za-z0-9_]{1,64}$/u.test(u) ? `@${u}` : "");
@@ -99,8 +204,11 @@ export function describeAccount(a: { first_name?: string | null; username?: stri
   return [who, a.user_id_last4 ? `사용자 ID …${a.user_id_last4}` : ""].filter(Boolean).join(" · ") || "계정 모름";
 }
 
-/** Lines of `crm tg-user-status` (Korean); `brief` = at most three (the g9crm status block). */
-export function formatTgAccountStatus(s: Partial<TgAccountStatus> | null, now: Date, opts: { brief?: boolean } = {}): string[] {
+/**
+ * Lines of `crm tg-user-status` (Korean); `brief` = at most three, then the `checks` (tgBotChecks - kit 0.12.9 review,
+ * at most two) as "!!" lines: the g9crm status block shows five.
+ */
+export function formatTgAccountStatus(s: Partial<TgAccountStatus> | null, now: Date, opts: { brief?: boolean; checks?: readonly string[] } = {}): string[] {
   if (!s || !s.at) return ["기록 없음 — g9-crm-tg-user 가 아직 돌지 않았습니다(먼저 sudo g9crm cred set tg-user)"];
   const age = now.getTime() - Date.parse(s.at);
   const stale = !(age < TG_STATUS_STALE_MS);
@@ -115,8 +223,9 @@ export function formatTgAccountStatus(s: Partial<TgAccountStatus> | null, now: D
     : `발송 꺼짐(sudo g9crm tg send on) · 보낼 차례 ${s.queued ?? 0}`;
   const staleLine = stale ? `!! 상태가 ${when(s.at)} 뒤로 갱신되지 않았습니다 — 서비스가 멈췄을 수 있습니다: sudo g9crm log tg-user` : null;
   const error = s.error ? `오류: ${plain(s.error, 200)}` : null;
+  const checks = (opts.checks ?? []).map((c) => `!! ${c}`);
   if (opts.brief) {
-    return [`${conn} · ${describeAccount(s.account)} · ${contacts}`, send, staleLine ?? error].filter((l): l is string => !!l);
+    return [`${conn} · ${describeAccount(s.account)} · ${contacts}`, send, staleLine ?? error, ...checks].filter((l): l is string => !!l);
   }
   return [
     `[Telegram 계정(MTProto)] ${conn} · ${describeAccount(s.account)}`,
@@ -125,6 +234,7 @@ export function formatTgAccountStatus(s: Partial<TgAccountStatus> | null, now: D
     ...(s.sync_requested ? [`연락처 다시 읽기 요청됨(${when(s.sync_requested)}) — 서비스가 곧 읽습니다`] : []),
     ...(error ? [error] : []),
     ...(staleLine ? [staleLine] : []),
+    ...checks,
     `상태 기록 ${when(s.at)}`,
   ];
 }

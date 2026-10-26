@@ -12,7 +12,8 @@
  *                                                                                        TG_SEND_ENABLED, TG_CONTACTS_INTERVAL_
  *                                                                                        HOURS, TG_SEND_MIN_GAP_SECONDS,
  *                                                                                        TG_SEND_DAILY_MAX
- *   crm tg-user-status [--brief]        crm_tg_account_status in Korean; database only
+ *   crm tg-user-status [--brief]        crm_tg_account_status in Korean, with the Business-bot checks (kit 0.12.9
+ *                                       review: "!!" lines); database only
  *   crm tg-contacts-sync                asks the running service to read the contacts now; database only
  *
  * A session may be used by one connection at a time (Telegram drops both of two: AUTH_KEY_DUPLICATED), so only the
@@ -38,7 +39,7 @@ import { tgUserCredentialsFromEnv, tgUserPhoneFromEnv, tgUserServiceConfigFromEn
 import type { Relink } from "./contacts.js";
 import { accountLine, checkTgResultFd, runTgUserLogin, TerminalPrompter, writeSession, type Prompter } from "./login.js";
 import { RELOGIN, runTgUserLoop, TgUserService } from "./service.js";
-import { formatTgAccountStatus, readTgAccountStatus, requestContactsSync } from "./status.js";
+import { formatTgAccountStatus, missingEchoes, readTgAccountStatus, requestContactsSync, tgBotChecks } from "./status.js";
 
 export type TgUserCliValues = Readonly<Record<string, string | boolean | undefined>>;
 type Env = Readonly<Record<string, string | undefined>>;
@@ -287,7 +288,11 @@ async function service(values: TgUserCliValues, env: Env, deps: TgUserCliDeps, i
 
 async function status(values: TgUserCliValues, deps: TgUserCliDeps, io: Io): Promise<number> {
   return withDb(deps, async (db) => {
-    for (const line of formatTgAccountStatus(await readTgAccountStatus(db), io.now(), { brief: values.brief === true })) io.out(line);
+    const now = io.now();
+    const s = await readTgAccountStatus(db);
+    // kit 0.12.9 review: whether the Business bot sees what the account sends (status.ts tgBotChecks) - "!!" lines
+    const checks = tgBotChecks(s, await missingEchoes(db, now), now);
+    for (const line of formatTgAccountStatus(s, now, { brief: values.brief === true, checks })) io.out(line);
     return 0;
   });
 }

@@ -100,6 +100,13 @@ export function tgExternalId(ownerUserId: TgIdInput, chatId: TgIdInput, messageI
   return `b:${tgIdText(ownerUserId)}:${tgIdText(chatId)}:${tgIdText(messageId)}`;
 }
 
+/**
+ * data.logged_by of a message the tg-user sender wrote into the log itself at the send (kit 0.12.9 review): the row the
+ * Business bot's echo would make, written whether or not the bot ever delivers it; data.bot_echo_at once it did
+ * (markBotEcho).
+ */
+export const TG_SENT_LOGGED_BY = "tg-user";
+
 /** An IETF language tag as Telegram sends it ("ko", "en-US"); anything else → null. */
 const cleanLanguage = (v: string | null | undefined): string | null => {
   const l = (v ?? "").trim();
@@ -808,6 +815,21 @@ export class TelegramRepository {
   async deleteMark(externalId: string, q: Queryable = this.db): Promise<string | null> {
     const { rows } = await q.query<{ deleted_at: Date | string }>("SELECT deleted_at FROM crm_tg_deleted WHERE external_id = $1", [externalId]);
     return rows[0] ? iso(rows[0].deleted_at) : null;
+  }
+
+  /**
+   * The Business bot delivered a message the tg-user sender logged itself at the send (kit 0.12.9 review - data.logged_by
+   * TG_SENT_LOGGED_BY, telegram/user/sender.ts): data.bot_echo_at is set once - the bot sees that chat. Any other row (the
+   * bot's own, a customer's) is left as it is. True when it was set now.
+   */
+  async markBotEcho(externalId: string, at: string, q: Queryable = this.db): Promise<boolean> {
+    const { rows } = await q.query<{ message_id: string }>(
+      `UPDATE crm_messages SET data = data || jsonb_build_object('bot_echo_at', $2::text)
+        WHERE channel = 'telegram' AND external_id = $1 AND data->>'logged_by' = $3 AND NOT (data ? 'bot_echo_at')
+        RETURNING message_id`,
+      [externalId, new Date(at).toISOString(), TG_SENT_LOGGED_BY],
+    );
+    return rows.length > 0;
   }
 
   /** Delete marks older than `days` (their message never came); returns the count. */

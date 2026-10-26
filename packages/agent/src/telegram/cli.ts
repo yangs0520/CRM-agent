@@ -10,7 +10,9 @@
  *                                                                                               CRM_PUBLIC_URL
  *   crm tg-unsetwebhook                deleteWebhook - pending updates are kept (no database)   TG_BOT_TOKEN
  *   crm tg-status [--remote] [--brief] business accounts, inbox, attachments; --remote adds      (--remote: TG_BOT_TOKEN)
- *                                      getMe and getWebhookInfo
+ *                                      getMe and getWebhookInfo; kit 0.12.9 review: "!!" lines when
+ *                                      the sending account (tg-user) is not the allowed, connected
+ *                                      one or the bot never delivered its sends back
  *   crm tg-allow --user ID             allow a business account (owner user id): its held updates are processed;
  *                                      without --user nothing is allowed - the accounts waiting are listed (exit 2)
  *   crm tg-deny --user ID              deny one: its held updates are deleted, later ones are finished without a body
@@ -32,6 +34,7 @@ import { kstTime, plain } from "../whatsapp/onboarding.js";
 import { TG_ALLOWED_UPDATES, TG_MAX_CONNECTIONS, TG_RETRY_DELAYS_MS, TgApiError, TgBotApi } from "./bot-api.js";
 import { TG_WEBHOOK_PATH, tgCliConfigFromEnv, tgWebhookSecretFromEnv, tgWebhookUrlFromEnv } from "./config.js";
 import { connectionCounts, extraRights, grantedRights, isOurWebhook, scrubTgError } from "./status.js";
+import { missingEchoes, readTgAccountStatus, tgBotChecks } from "./user/status.js";
 
 export type TgCliValues = Readonly<Record<string, string | boolean | undefined>>;
 type Env = Readonly<Record<string, string | undefined>>;
@@ -329,9 +332,14 @@ interface LocalStatus {
   inbox: Awaited<ReturnType<TelegramRepository["tgInboxCounts"]>>;
   media: Awaited<ReturnType<TelegramRepository["mediaCounts"]>>;
   lastUpdateAt: string | null;
+  /**
+   * Kit 0.12.9 review: whether the bot sees what the company account's session (tg-user) sends - the sending account is
+   * not the allowed, connected one; sends the bot never delivered back (telegram/user/status.ts tgBotChecks).
+   */
+  checks: string[];
 }
 
-async function loadLocal(db: Db): Promise<LocalStatus> {
+async function loadLocal(db: Db, now: Date): Promise<LocalStatus> {
   const tg = new TelegramRepository(db);
   return {
     connections: await tg.listConnections(),
@@ -339,6 +347,7 @@ async function loadLocal(db: Db): Promise<LocalStatus> {
     inbox: await tg.tgInboxCounts(),
     media: await tg.mediaCounts(),
     lastUpdateAt: await tg.lastUpdateAt(),
+    checks: tgBotChecks(await readTgAccountStatus(db), await missingEchoes(db, now), now),
   };
 }
 
@@ -353,6 +362,7 @@ function formatLocal(s: LocalStatus): string[] {
       lines.push(`  ${describeOwner(c)} · ${state}${todo}`);
     }
   }
+  for (const c of s.checks) lines.push(`  !! ${c}`);
   const last = s.lastUpdateAt ? kstTime(s.lastUpdateAt) : "없음";
   lines.push(`[Telegram 수신함] 대기 ${s.inbox.pending} · 보류(허용 전) ${s.inbox.held} · 처리 못 함 ${s.inbox.parked} · 처리 ${s.inbox.processed} · 마지막 수신 ${last}`);
   lines.push(
@@ -361,7 +371,7 @@ function formatLocal(s: LocalStatus): string[] {
   return lines;
 }
 
-/** At most three lines (the g9crm status summary). */
+/** Three lines (the g9crm status summary), then the Business-bot checks as "!!" lines (kit 0.12.9 review, at most two). */
 function formatBrief(s: LocalStatus): string[] {
   const c = connectionCounts(s.connections);
   const last = s.lastUpdateAt ? kstTime(s.lastUpdateAt) : "없음";
@@ -369,6 +379,7 @@ function formatBrief(s: LocalStatus): string[] {
     `회사 계정 허용 ${c.allowed} · 허용 대기 ${c.pending} · 거부 ${c.denied} · 연결 꺼짐 ${c.disabled}${c.pending ? ` — ${ALLOW_BY_ID}` : ""}`,
     `수신함 대기 ${s.inbox.pending} · 보류 ${s.inbox.held} · 처리 못 함 ${s.inbox.parked} · 마지막 수신 ${last}`,
     `첨부 받을 것 ${s.media.pending} · 실패 ${s.media.failed} · 20MB 넘음 ${s.media.too_large}${s.media.failed ? ` — ${MEDIA_RETRY}` : ""}`,
+    ...s.checks.map((x) => `!! ${x}`),
   ];
 }
 
@@ -377,7 +388,7 @@ async function status(values: TgCliValues, env: Env, deps: TgCliDeps, io: Io): P
   const brief = values.brief === true;
   if (remote && brief) throw new ConfigError("--remote 와 --brief 는 함께 쓰지 않습니다");
   const api = remote ? botApi(env, deps) : null;
-  const local = await withDb(deps, loadLocal);
+  const local = await withDb(deps, (db) => loadLocal(db, io.now()));
   for (const line of brief ? formatBrief(local) : formatLocal(local)) io.out(line);
   if (!api) return 0;
   io.out("[Telegram 확인]");

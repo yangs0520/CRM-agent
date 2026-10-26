@@ -16,7 +16,9 @@
  *      claims left in `sending` (a process killed mid-send) back in line, approvals older than TG_SEND_MAX_AGE_HOURS
  *      failed;
  *   5. the status row (status.ts), at most once in 30 s while it does not change. The PEER_FLOOD stop and the last sync
- *      time are read back from it at start, so a restart keeps the 24-hour stop.
+ *      time are read back from it at start, so a restart keeps the 24-hour stop. Kit 0.12.9 review: with the account's
+ *      Business-bot connection as the tg-worker recorded it (status.ts businessLink - compared by the account's whole
+ *      user id, which the row never holds).
  *
  * A stop (SIGTERM) ends the pass: the Telegram step under way finishes - a delivery at most 60 s (sender.ts), plus
  * at most 10 s to abandon a client after a failed send; the account check or the contact list at most 90 s - and the
@@ -33,7 +35,7 @@ import { last4, TgUserError, type TgUserApi, type TgUserMe } from "./api.js";
 import type { TgUserServiceConfig } from "./config.js";
 import { storedContactCounts, syncTgContacts, type ContactsSyncReport, type Relink } from "./contacts.js";
 import { TgSender, type TgSendHousekeeping, type TgSendPassReport } from "./sender.js";
-import { clearSyncRequest, pendingSyncRequest, readTgAccountStatus, sendCounts, TG_STATUS_MIN_WRITE_MS, writeTgAccountStatus, type TgAccountStatus } from "./status.js";
+import { businessLink, clearSyncRequest, pendingSyncRequest, readTgAccountStatus, sendCounts, TG_STATUS_MIN_WRITE_MS, writeTgAccountStatus, type TgAccountStatus } from "./status.js";
 
 /** me() again after this long (the status's "connected", and an ended session noticed without a send). */
 export const TG_ACCOUNT_CHECK_MS = 10 * 60_000;
@@ -276,6 +278,8 @@ export class TgUserService {
     const s: TgAccountStatus = {
       connected: this.connected,
       account: this.account ? { first_name: this.account.first_name, username: this.account.username, user_id_last4: last4(this.account.user_id) } : null,
+      // kit 0.12.9 review: whether the Business bot is connected to this very account (by its whole id, kept nowhere)
+      business: this.account ? await businessLink(this.db, this.account.user_id) : null,
       contacts_synced_at: this.contactsSyncedAt,
       contacts: await storedContactCounts(this.db),
       send_enabled: this.opts.sendEnabled,

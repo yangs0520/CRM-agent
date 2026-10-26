@@ -608,6 +608,41 @@ describe("tg-worker: the message log", () => {
     expect(await logged(31)).toMatchObject({ direction: "echo", dispatch_id: "draft-acct0001", data: { origin: "crm", dispatch_id: "draft-acct0001" } });
   });
 
+  it("kit 0.12.9 review: the bot's echo of a message the tg-user sender logged itself is a duplicate that only sets data.bot_echo_at, once - an edit of it too; no other row gets it", async () => {
+    await connected();
+    await ingest(msg({ message_id: 40, at: t(0), text: "Do you have Kia Sorento 2019?" }));
+    await run();
+    const customerId = (await customerOf(BUYER))!;
+    // what the sender writes at the send (telegram/user/sender.ts #logSent)
+    const sentRow = (n: number, dispatchId: string) =>
+      messages.insertMessage({
+        channel: "telegram", external_id: ext(n), direction: "echo", source: "live", customer_id: customerId, type: "text", sent_at: t(1), text: "Yes, lot 3", state: "done",
+        dispatch_id: dispatchId, data: { dispatch_id: dispatchId, origin: "crm", logged_by: "tg-user" },
+      });
+    await sentRow(41, "draft-log00041");
+    await sentRow(42, "draft-log00042");
+    // the echo of 41, and staff's own message typed in the app (the bot's row)
+    await ingest(msg({ message_id: 41, at: t(2), from: OWNER, text: "Yes, lot 3" }), msg({ message_id: 43, at: t(3), from: OWNER, text: "Typed in the app" }));
+    expect(await run()).toMatchObject({ echoes: 1, duplicates: 1, failed_rows: 0 });
+    const first = clock.toISOString();
+    expect(await logged(41)).toMatchObject({ direction: "echo", dispatch_id: "draft-log00041", text: "Yes, lot 3" });
+    expect((await logged(41)).data).toEqual({ dispatch_id: "draft-log00041", origin: "crm", logged_by: "tg-user", bot_echo_at: first });
+    expect((await logged(42)).data).not.toHaveProperty("bot_echo_at");
+    expect((await logged(43)).data).not.toHaveProperty("bot_echo_at");
+    expect(await count("crm_messages")).toBe(4);
+    // delivered again later: the first time stays; the bot's own row is never marked
+    clock = new Date(clock.getTime() + 60_000);
+    await ingest(msg({ message_id: 41, at: t(2), from: OWNER, text: "Yes, lot 3" }), msg({ message_id: 43, at: t(3), from: OWNER, text: "Typed in the app" }));
+    expect(await run()).toMatchObject({ echoes: 0, duplicates: 2 });
+    expect((await logged(41)).data.bot_echo_at).toBe(first);
+    expect((await logged(43)).data).not.toHaveProperty("bot_echo_at");
+    // staff edited the other one in the app: the edit applies, and the bot sees that chat too
+    await ingest(editedBusinessMessage(nextId(), { message_id: 42, at: t(4), from: OWNER, text: "Yes, lot 3 (edited)" }));
+    expect(await run()).toMatchObject({ edits: 1, failed_rows: 0 });
+    expect(await logged(42)).toMatchObject({ text: "Yes, lot 3 (edited)", dispatch_id: "draft-log00042", data: { origin: "crm", logged_by: "tg-user", bot_echo_at: clock.toISOString(), edited_at: expect.any(String) } });
+    expect(await count("crm_messages")).toBe(4);
+  });
+
   it("logs a customer's automatic message (their own away or greeting reply, is_from_offline) as theirs, classified and done - never a draft, an inquiry or their language", async () => {
     await connected();
     // a dealer whose app names no language; our staff wrote first

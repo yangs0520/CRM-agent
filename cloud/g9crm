@@ -35,12 +35,14 @@
 #   tg webhook [--force]       Telegram 에 웹훅 등록(setWebhook <공개 주소>/webhooks/telegram · 비밀 값 · Business 업데이트만)
 #                              — 다른 주소가 걸려 있으면 멈춤(다른 프로그램의 봇이 아닌지 확인한 뒤 --force)
 #   tg webhook off             웹훅 등록 지움(deleteWebhook — 대기 중인 업데이트는 그대로 둠)
-#   tg status                  봇 · 웹훅(대기 · 마지막 오류) · 연결한 회사 계정(사용자 ID) · 수신함 · 첨부
+#   tg status                  봇 · 웹훅(대기 · 마지막 오류) · 연결한 회사 계정(사용자 ID) · 수신함 · 첨부 — '!!' 줄(0.12.9
+#                              검토): 발송 계정이 허용 · 연결된 회사 계정이 아님 · Business 봇이 받지 못한 보낸 메시지
 #   tg allow <사용자 ID>       연결한 회사 Telegram 계정 허용(ID 는 tg status 에 나옴) — 이때부터 그 계정의 1:1 대화를
 #                              기록(보류분 포함). ID 없이 tg allow 는 대기 중인 계정과 그 명령만 보여 줌(허용하지 않음)
 #   tg deny <사용자 ID>        그 계정 거절 — 보류분을 지우고 앞으로 오는 것도 기록하지 않음
 #   tg media-retry             받지 못한 첨부(실패)를 다시 받을 차례로 돌림 — tg-worker 가 곧 다시 받음
-#   tg user                    회사 Telegram 계정(MTProto): 연결 · 연락처(바이어와 맞은 것만 저장) · 발송 · 오류
+#   tg user                    회사 Telegram 계정(MTProto): 연결 · 연락처(바이어와 맞은 것만 저장) · 발송 · 오류 — '!!' 줄은
+#                              tg status 와 같음(0.12.9 검토)
 #   tg contacts                회사 계정 연락처 다시 읽기 요청 → 10초 뒤 tg user
 #   tg send [on|off]           화면에서 승인한 Telegram 메시지를 회사 계정으로 보내기 켬 · 끔(tg-send.env) — 없으면 지금 상태
 #   privacy                    회사 이름 · 연락 이메일 → 개인정보처리방침 <공개 주소>/privacy
@@ -706,14 +708,16 @@ erp_folder() {
 }
 
 # [Telegram 계정(MTProto)]: whether the company account's session is there (the file is never loaded here) and `crm
-# tg-user-status --brief` (the service's row in the database: connection, contacts, sends - at most three lines); then a
-# session that a `cred set tg-user` killed outright left pending (no run holds the lock), if any
+# tg-user-status --brief` (the service's row in the database: connection, contacts, sends - three lines, then up to two
+# "!!" lines since the kit 0.12.9 review: the sending account is not the allowed, connected Business account, or the
+# Business bot never delivered its sends back); then a session that a `cred set tg-user` killed outright left pending
+# (no run holds the lock), if any
 tg_user_status() {
   if [ ! -s "$CREDS/tg-user.env" ]; then
     echo "[Telegram 계정(MTProto)] 세션 없음 — sudo g9crm cred set tg-user (연락처를 ERP 바이어와 잇기 · 승인한 메시지 발송)"
   else
     echo "[Telegram 계정(MTProto)] 세션 있음 · 발송 $(tg_send_label) (sudo g9crm tg send · tg user)"
-    { crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- tg-user-status --brief 2>&1 || echo "확인 실패 — sudo g9crm tg user"; } | head -n 3 | sed 's/^/  /' || true
+    { crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- tg-user-status --brief 2>&1 || echo "확인 실패 — sudo g9crm tg user"; } | head -n 5 | sed 's/^/  /' || true
   fi
   [ -n "$(compgen -G "$CREDS/tg-user.pending*" || true)" ] || return 0
   if tg_user_busy; then echo "  (sudo g9crm cred set|clear tg-user 실행 중 — 확인을 기다리는 세션 파일이 있음)"; return 0; fi

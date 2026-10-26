@@ -2015,7 +2015,7 @@ case "$1" in
     esac ;;
   tg-user-status)
     if [ "\${2:-}" = --brief ] && [ -e "$D/tgbrief" ]; then cat "$D/tgbrief"; exit 0; fi
-    if [ "\${2:-}" = --brief ]; then echo "연결됨 · G9 Test @g9_test_co · 사용자 ID …0001 · 연락처 저장 3"; echo "발송 꺼짐(sudo g9crm tg send on) · 보낼 차례 0"; echo "오류: 없음"; echo "(넷째 줄)"
+    if [ "\${2:-}" = --brief ]; then echo "연결됨 · G9 Test @g9_test_co · 사용자 ID …0001 · 연락처 저장 3"; echo "발송 꺼짐(sudo g9crm tg send on) · 보낼 차례 0"; echo "오류: 없음"; echo "!! 봇 확인 1"; echo "!! 봇 확인 2"; echo "(여섯째 줄)"
     else echo "[Telegram 계정(MTProto)] 연결됨 · G9 Test @g9_test_co · 사용자 ID …0001"; fi; exit 0 ;;
   tg-contacts-sync) echo "연락처 다시 읽기를 요청했습니다 — 실행 중인 g9-crm-tg-user 가 몇 초 안에 읽습니다(확인: sudo g9crm tg user)"; exit 0 ;;
   templates)
@@ -2138,7 +2138,7 @@ esac
     stageStatusFile: join(root, "run-stage/status.json"),
     etcDir: etc,
     setSession: (s: string) => writeFileSync(join(stub, "session"), s),
-    /** what `crm tg-user-status --brief` prints (default: its four stub lines) */
+    /** what `crm tg-user-status --brief` prints (default: its six stub lines - three, two "!!" checks (kit 0.12.9 review), one too many) */
     setBrief: (lines: string[]) => writeFileSync(join(stub, "tgbrief"), lines.map((l) => `${l}\n`).join("")),
     stubFile: (f: string) => read(f),
     lines: (f: string) => read(f).trim().split("\n").filter(Boolean),
@@ -3406,7 +3406,7 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
       const FLAG = "!! 확인받지 못한 세션 파일이 남아 있습니다 — sudo g9crm cred clear tg-user\n";
       expect(vm.g9crm("status").stdout).toContain(`(연락처를 ERP 바이어와 잇기 · 승인한 메시지 발송)\n${FLAG}[ERP 접속 포인트]\n`);
       writeFileSync(join(vm.creds, "tg-user.env"), TG_USER_FILE.replace(TG_SESSION, TG_SESSION_OLD), { mode: 0o600 });
-      expect(vm.g9crm("status").stdout).toContain(`  오류: 없음\n${FLAG}  cred clear 는 지금 세션도 로그아웃합니다 — 그 뒤 sudo g9crm cred set tg-user 로 다시 로그인\n[ERP 접속 포인트]\n`);
+      expect(vm.g9crm("status").stdout).toContain(`  오류: 없음\n  !! 봇 확인 1\n  !! 봇 확인 2\n${FLAG}  cred clear 는 지금 세션도 로그아웃합니다 — 그 뒤 sudo g9crm cred set tg-user 로 다시 로그인\n[ERP 접속 포인트]\n`);
       expect(vm.tgFilesNow()).toEqual(["tg-user.env", "tg-user.pending.AbC123"]);
       expect(vm.args()).not.toContain("tg-user-logout");
       for (const names of vm.allEnvNames()) expect(names).not.toContain("TG_USER_SESSION");
@@ -3806,7 +3806,8 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       expect(r.stdout).toContain("\n[발송] WA_SEND_ENABLED=false · TG_SEND_ENABLED=true (false = 아무것도 보내지 않음)\n");
       expect(r.stdout).toContain(
         "[Telegram 계정(MTProto)] 세션 있음 · 발송 켜짐 (sudo g9crm tg send · tg user)\n" +
-          "  연결됨 · G9 Test @g9_test_co · 사용자 ID …0001 · 연락처 저장 3\n  발송 꺼짐(sudo g9crm tg send on) · 보낼 차례 0\n  오류: 없음\n" +
+          // kit 0.12.9 review: five lines - the three, then the Business-bot checks; a sixth is cut
+          "  연결됨 · G9 Test @g9_test_co · 사용자 ID …0001 · 연락처 저장 3\n  발송 꺼짐(sudo g9crm tg send on) · 보낼 차례 0\n  오류: 없음\n  !! 봇 확인 1\n  !! 봇 확인 2\n" +
           "[ERP 접속 포인트]\n  line1\n  line2\n  line3\n" +
           // kit 0.12.0: up to four ledger lines (the seller's account - last four digits - among them), then the templates
           `[ERP 원장] Google Drive 폴더 ${FOLDER} · 자동 읽기 (공유 대상 · 끄기: sudo g9crm erp drive)\n  거래 단계: ERP 문서에 이어진 진행 거래는 자동 이동 (끄기: sudo g9crm erp auto off)\n  erp1\n  erp2\n  erp3\n  erp4\n` +
