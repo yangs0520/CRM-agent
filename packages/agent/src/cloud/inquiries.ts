@@ -430,8 +430,13 @@ export function mqNote(m: Pick<MqRun, "release" | "x5_error">, tLabel: string, x
  * The note of a fallback search: why MQ did not answer, then what answered instead - a collector before §8 (kit 0.12.10)
  * did answer, but not over the 출품 창.
  */
-export const fallbackNote = (why: string, note: string): string =>
-  why === NO_LISTING_WINDOW_TEXT ? `날짜 없는 탐색은 시험 대역(norm/)으로: ${why} · ${note}` : `MQ 검색 실패 → 대신 표시: ${why} · ${note}`;
+export const fallbackNote = (why: string, note: string, backend: SearchBackend): string =>
+  why !== NO_LISTING_WINDOW_TEXT
+    ? `MQ 검색 실패 → 대신 표시: ${why} · ${note}`
+    : backend === "aaa-norm"
+      ? `날짜 없는 탐색은 시험 대역(norm/)으로: ${why} · ${note}`
+      // a VM without norm/: nothing searched in its place
+      : `날짜 없는 탐색은 반환 값 없음(norm/ 대신 경로 없음): ${why} · ${note}`;
 
 /**
  * Kit 0.12.10 (owner 2026-10-26 "특정 날짜 미입력시 탐색 결과 값 반환 불가"): the note of a search stored from the norm/ 대신
@@ -798,7 +803,7 @@ export class InquiryExporter {
       search = { ...noneSearch(q, customer, at, cfg, live ? live.failed : null), at };
       input = inquiryInput(q);
     }
-    if (live && "failed" in live) search = { ...search, note: fallbackNote(live.failed, search.note) };
+    if (live && "failed" in live) search = { ...search, note: fallbackNote(live.failed, search.note, search.backend) };
     search = await this.withPhotos(search, keys, now);
     return { inquiry: { id, no: null, target: inquiryTarget(q), target_aaa: null, at, source: "test", customer: null, text_redacted: redactForLabeling(text), input, search, step: 1, offers: [], auto_search: null }, lots };
   }
@@ -975,7 +980,7 @@ export class InquiryExporter {
         search = noneSearch(q, customer, q.created_at, cfg, backendError ?? mqFailed);
         input = inquiryInput(q);
       }
-      if (mqFailed && !found) search = { ...search, note: fallbackNote(mqFailed, search.note) };
+      if (mqFailed && !found) search = { ...search, note: fallbackNote(mqFailed, search.note, search.backend) };
       const offers = offersOf.get(q.inquiry_id) ?? [];
       inquiries.push({
         id: q.inquiry_id,

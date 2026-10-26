@@ -25,7 +25,8 @@ import { relinkBuyers, TG_CONTACT_DECIDED_ELSEWHERE } from "../src/buyers/link.j
 import { missingEchoLine, TG_STATUS_STALE_MS, writeTgAccountStatus } from "../src/telegram/user/status.js";
 import type { TgUserApi } from "../src/telegram/user/api.js";
 import { TgSender } from "../src/telegram/user/sender.js";
-import { InquiryExporter, type CloudInquiries, type CloudInquiry, type CloudTestFile } from "../src/cloud/inquiries.js";
+import { fallbackNote, InquiryExporter, type CloudInquiries, type CloudInquiry, type CloudTestFile } from "../src/cloud/inquiries.js";
+import { NO_LISTING_WINDOW_TEXT } from "../src/cloud/mq-backend.js";
 import { GcsClient, GcsError, metadataTokenProvider } from "../src/cloud/gcs.js";
 import { MqBackend } from "../src/cloud/mq-backend.js";
 import { AmqpSearchClient } from "../src/mq/client.js";
@@ -1057,6 +1058,12 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     await mqClient.close();
   });
 
+  it("kit 0.12.10 review: the fallback note names norm/ only when norm/ answered", () => {
+    expect(fallbackNote(NO_LISTING_WINDOW_TEXT, "N", "aaa-norm")).toBe(`날짜 없는 탐색은 시험 대역(norm/)으로: ${NO_LISTING_WINDOW_TEXT} · N`);
+    expect(fallbackNote(NO_LISTING_WINDOW_TEXT, "N", "none")).toBe(`날짜 없는 탐색은 반환 값 없음(norm/ 대신 경로 없음): ${NO_LISTING_WINDOW_TEXT} · N`);
+    expect(fallbackNote("시간 초과", "N", "aaa-norm")).toBe("MQ 검색 실패 → 대신 표시: 시간 초과 · N");
+  });
+
   it("kit 0.12.10 (owner 2026-10-26 '특정 날짜 미입력시 탐색 결과 값 반환 불가'): an AAA before §8 - its answer without 출품 상태 - is not used for a search without a date: norm/ answers for the KST hour and says why, [탐색] stores the norm/ search; the next hour asks AAA again and takes an empty answer as it is", async () => {
     await seed();
     await new CrmRepository(db).upsertInquiry({ inquiry_id: "Q2", customer_id: "C1", created_at: "2026-10-11T02:00:00Z", text: TEXT, source: "whatsapp", models: ["sorento"], fuels: ["diesel"], year_min: 2020, budget_max: 40_000_000 });
@@ -1282,6 +1289,14 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
       f = gcs.json(STATE_FILES.inquiries) as CloudInquiries;
       expect(f.auto_search).toBe(false);
       expect(f.inquiries.find((e) => e.id === "Q2")!.auto_search).toBeNull();
+      // review: a failure of the step itself (before any inquiry is recorded) is logged, and the pass goes on to its files
+      const broke: string[] = [];
+      const failing = new CloudBridge(db, { store: client(), approvers: [APPROVER], now: () => NOW, heartbeatSeconds: 0, log: (l) => broke.push(l), autoSearch: true, inquiries: new InquiryExporter({ aaa: aaaBackend(), log: () => {} }) });
+      (failing as unknown as { autoSearch: () => Promise<void> }).autoSearch = async () => { throw new TypeError("x"); };
+      gcs.objects.delete(STATE_FILES.inquiries);
+      expect(await failing.runOnce()).toMatchObject({ auto_searches: 0 });
+      expect(broke).toContain("cloud-sync auto search error=TypeError");
+      expect(gcs.json(STATE_FILES.inquiries)).not.toBeNull();
       // the switch: on unless it reads off; one stored search per inquiry
       expect([autoSearchFromEnv({}), autoSearchFromEnv({ CRM_AUTO_SEARCH: "on" }), autoSearchFromEnv({ CRM_AUTO_SEARCH: " OFF " }), autoSearchFromEnv({ CRM_AUTO_SEARCH: "off" })]).toEqual([true, true, false, false]);
       expect(autoSearchId("Q2")).toMatch(/^S-[0-9a-f]{24}$/);

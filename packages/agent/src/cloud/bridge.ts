@@ -1609,7 +1609,14 @@ export class CloudBridge {
     await this.erpTick();
     await this.relink();
     // kit 0.12.10: new customer inquiries searched by themselves - before the moves, so a deal of one moves to 탐색 now
-    if (this.opts.autoSearch === true) await this.autoSearch(report);
+    // (a failure here never stops the pass either - the inquiries wait for the next one)
+    if (this.opts.autoSearch === true) {
+      try {
+        await this.autoSearch(report);
+      } catch (err) {
+        this.log(`cloud-sync auto search error=${(err as Error).name || "Error"}`);
+      }
+    }
     // 탐색 · 제시 move on by themselves (PRD Q73); a failure here never stops the pass
     try {
       report.auto_moves = (await this.deals.autoAdvance(this.now().toISOString())).length;
