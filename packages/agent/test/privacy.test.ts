@@ -73,6 +73,19 @@ describe("redaction of messenger contacts", () => {
     expect(redactPii("tiktok.com/@testbuyer").counts).toEqual({ handle: 1 });
   });
 
+  it("kit 0.12.9: KakaoTalk IDs, open chat and channel links, and numbers after 카톡 (they went to Claude unmasked before)", () => {
+    expect(redact("my kakao id: kimdealer77")).toBe("my kakao id: [HANDLE]");
+    expect(redact("카톡 아이디 kimdealer77 로 연락주세요")).toBe("카톡 아이디: [HANDLE] 로 연락주세요");
+    expect(redact("kakaotalk: kim_dealer")).toBe("kakaotalk: [HANDLE]");
+    expect(redact("KakaoTalk ID kim.dealer")).toBe("KakaoTalk ID: [HANDLE]");
+    expect(redact("카카오톡:kimdealer")).toBe("카카오톡: [HANDLE]");
+    expect(redact("join open.kakao.com/o/sAbC12de or https://pf.kakao.com/_xYzAb")).toBe("join [HANDLE] or [HANDLE]");
+    expect(redact("카톡 010 1234 5678")).toBe("카톡: [PHONE]");
+    expect(redactPii("Telegram ID ivan_p77").counts).toEqual({ handle: 1 });
+    // the words alone are not contacts
+    for (const t of ["kakao is fine for me", "카톡으로 사진 주세요", "KakaoTalk photos please"]) expect(redactPii(t), t).toEqual({ text: t, counts: {} });
+  });
+
   it("leaves e-mail to the e-mail rule, labelled numbers to the phone rule, and ordinary words alone", () => {
     expect(redact("mail zelda@example.com")).toBe("mail [EMAIL]");
     expect(redact("PHONE: +971 50 123 4567, Telegram 79161234567")).toBe("PHONE: [PHONE], Telegram: [PHONE]");

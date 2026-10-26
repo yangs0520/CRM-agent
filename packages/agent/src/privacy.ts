@@ -70,11 +70,11 @@ const PHONE_NUMBER = String.raw`(?:${PHONE_COMPLETE}|\+?\(?${D}{1,4}\)?(?:${NOT_
 const ciCyrillic = (w: string) => [...w].map((ch) => `[${ch.toUpperCase()}${ch}]`).join("");
 const PHONE_LABELS = [
   // no "wa": it is a Swahili word ("mwaka wa 2015"), and "WA 8701…" is a CIS / international number anyway
-  ...["tel", "phone", "mobile", "cell", "whatsapp", "viber", "telegram"].map(ci),
+  ...["tel", "phone", "mobile", "cell", "whatsapp", "viber", "telegram", "kakaotalk", "kakao"].map(ci),
   ...["тел", "телефон", "моб", "сот", "звоните", "ватсап", "вотсап", "вайбер", "телеграм"].map(ciCyrillic),
 ].join("|");
 const PHONE_LABELLED = new RegExp(
-  String.raw`(?<label>(?<!${W})(?:${PHONE_LABELS})(?!${W})|전화(?:번호)?|연락처|핸드폰|휴대폰)${S}*\.?${S}*[:：]?${S}*${PHONE_NUMBER}`,
+  String.raw`(?<label>(?<!${W})(?:${PHONE_LABELS})(?!${W})|전화(?:번호)?|연락처|핸드폰|휴대폰|카카오톡|카톡)${S}*\.?${S}*[:：]?${S}*${PHONE_NUMBER}`,
   "gu",
 );
 const PHONE_INTL = new RegExp(String.raw`(?<![\p{L}\p{N}_+])\+${D}{1,3}${SEP}?\(?${D}{1,4}\)?(?:${SEP}?${D}{2,4}){2,4}(?!${D})`, "gu");
@@ -89,23 +89,28 @@ const PHONE_CIS = new RegExp(
   "gu",
 );
 /**
- * Messenger contacts: a profile link (t.me/…, instagram.com/…, wa.me/…), an "@handle" (ASCII, with a
- * letter; e-mail addresses are gone by then), or a handle after a messenger label - with a colon, or
- * without one when it has a dot, an underscore or a digit ("insta: ivan.petrov", "telegram ivan_p77").
+ * Messenger contacts: a profile link (t.me/…, instagram.com/…, wa.me/…, a KakaoTalk open chat or channel link
+ * open.kakao.com/… · pf.kakao.com/…), an "@handle" (ASCII, with a letter; e-mail addresses are gone by then), or a
+ * handle after a messenger label - with a colon, or without one when it has a dot, an underscore or a digit
+ * ("insta: ivan.petrov", "telegram ivan_p77", "카톡 아이디 kimdealer77"; kit 0.12.9 added KakaoTalk).
  * Short labels (tg, ig) are left out: TG and IG are also Grandeur generations.
  */
 const HANDLE_LINK = new RegExp(
-  String.raw`(?<![\p{L}\p{N}.])(?:${ci("https://")}|${ci("http://")})?(?:${ci("www.")})?(?:${["t.me", "telegram.me", "wa.me", "instagram.com", "instagr.am", "facebook.com", "fb.com", "m.me", "vk.com", "tiktok.com"].map(ci).join("|")})\/[^\s,;!?)\]]+`,
+  String.raw`(?<![\p{L}\p{N}.])(?:${ci("https://")}|${ci("http://")})?(?:${ci("www.")})?(?:${["t.me", "telegram.me", "wa.me", "instagram.com", "instagr.am", "facebook.com", "fb.com", "m.me", "vk.com", "tiktok.com", "open.kakao.com", "pf.kakao.com", "qr.kakao.com"].map(ci).join("|")})\/[^\s,;!?)\]]+`,
   "gu",
 );
 const HANDLE_TOKEN = String.raw`(?=[0-9_.]*[A-Za-z])[A-Za-z0-9_](?:[A-Za-z0-9_.]*[A-Za-z0-9_])?`;
 const HANDLE_AT = new RegExp(String.raw`(?<![\p{L}\p{N}_.@])@${HANDLE_TOKEN}`, "gu");
 const HANDLE_LABELS = [
-  ...["telegram", "instagram", "insta", "facebook", "tiktok", "skype", "wechat", "snapchat"].map(ci),
+  ...["telegram", "instagram", "insta", "facebook", "tiktok", "skype", "wechat", "snapchat", "kakaotalk", "kakao"].map(ci),
   ...["телеграмм", "телеграм", "телега", "инстаграм", "инста"].map(ciCyrillic),
+  "카카오톡",
+  "카톡",
 ].join("|");
+/** "kakao id: …", "카톡 아이디 …", "telegram ID …": the word for an ID after a messenger label belongs to the label. */
+const HANDLE_ID_WORD = String.raw`(?:${S}*(?:${ci("id")}|아이디))?`;
 const HANDLE_LABELLED = new RegExp(
-  String.raw`(?<label>(?<!${W})(?:${HANDLE_LABELS})(?!${W}))(?:${S}*[:：]${S}*${HANDLE_TOKEN}|${S}+(?=[A-Za-z0-9_]*(?:[0-9_]|\.[A-Za-z0-9_]))${HANDLE_TOKEN})`,
+  String.raw`(?<label>(?<!${W})(?:${HANDLE_LABELS})${HANDLE_ID_WORD}(?!${W}))(?:${S}*[:：]${S}*${HANDLE_TOKEN}|${S}+(?=[A-Za-z0-9_]*(?:[0-9_]|\.[A-Za-z0-9_]))${HANDLE_TOKEN})`,
   "gu",
 );
 

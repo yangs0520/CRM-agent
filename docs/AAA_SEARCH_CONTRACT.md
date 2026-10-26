@@ -2,8 +2,9 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 | AAA_SEARCH_CONTRACT 1.2 (2026-10-12, AAA 합의 전) — CRM-agent 가 AUTO AUCTION ANALYSIS(이하 AAA)에 요청하는 탐색 계약. PRD v1.8 §8.10 계약 제안을 대신함 |
+| 문서 | AAA_SEARCH_CONTRACT 1.3 (2026-10-26, CRM 키트 0.12.9 — 1.2 는 2026-10-12, AAA 합의 전) — CRM-agent 가 AUTO AUCTION ANALYSIS(이하 AAA)에 요청하는 탐색 계약. PRD v1.8 §8.10 계약 제안을 대신함 |
 | 1.2 변경 | 사용자 결정 Q67 · Q68 · Q69 와 검토 요청 "AAA 경매 개시 \| 경매 종료 상태 인식 > 상태 인식 정보 > CRM 전송"(PRD v1.15 §3 D19). **출품 상태** `price.listing_state` · `state_at`, **회차 상태** `price.round_state` · `round_ends_at`, X5 `listing.starts_at` · `ends_at`, X2 **출품 창** `filters.listing`, vector.control **회차 알림** `auction.round.<state>.<source>`, 예측 낙찰가 `price.estimate_manwon` 채움(§8). 모두 선택 칸 — 없으면 1.1 그대로 |
+| 1.3 변경 (CRM 키트 0.12.9) | 소유자 답(2026-10-26, 원문 그대로) "Q168: 경매 진행 중인 차=조회 가능&&고객 제시 가능" · "Q169: 진행 예정 범위=요청 시점 현재 확인 가능한 모든 출품 차량(대상:경매 예정 또는 경매 진행 \| 제외:경매 종료)" · "회차 마감=경매 종료 전 유찰 차량>제시 가능". **`filters.listing.horizon_days` 가 null 을 받음 = 날 제한 없음**(수이면 0~30 그대로), CRM 은 날짜 없는 검색에 `horizon_days: null` 을 보냄(§8.3). **진행 중(`in_auction`) 출품을 제시** — 경매 전과 같은 예측 낙찰가 × 가산(§8.1 · §8.6, PRD Q67 → Q168). 유찰은 회차 마감까지 희망가(Q68 그대로). 1.2 worker 는 `listing` 을 읽지 않으므로(지금 AAA) 바뀌는 동작은 없음 — AAA 할 일은 `docs/AAA_LISTING_TASK.md` 4판 |
 | 1.2 보완 (CRM 키트 0.12.8) | 사용자 요청 ①(2026-10-25) "인쿼리 탐색>임의\|고객 요청 * AAA 날짜 미입력시>경매 진행 중 또는 경매 진행 예정(출품 확정 분) 전체 대상 조회": CRM 이 X2 `filters.listing` 에 **`in_auction` 도 보내고 `horizon_days` 30**(계약 최대치 = 출품 확정 전체)을 보냄(§8.3). 진행 중 출품은 조회만 — 제시는 Q67 그대로 안 함. `norm/` 대신 경로는 오늘 이후 모든 날짜(§8.6). 계약 칸은 그대로(스키마 1.2 가 이미 받음) |
 | 1.1 변경 | 사용자 결정 Q31 · Q32 · Q34(PRD v1.10 §3 D15). **골격 사고** = 2랭크 교환 또는 A · B · C 랭크의 판금·용접 · 교환(자동차관리법 기준) — `accident.frame_es` → `frame`(새 뜻), `frame_paint` · X2 `frame_counts_paint` 삭제(§4.3 · §4.4). **외판 n판 도장** = 외판 13곳의 도장 · 판금·용접 위치 수 — `accident.outer_min` · `outer_max` 신설, `paint_max` 가 이 값을 읽음, 도장 이력 없음 = 외판 0판 도장(§4.1 · §4.3 · §4.4). 위치마다 분류 집합 `judged[].classes`. **차량 식별키 VIS** = VIN 10~17자리 — X3 결과 `vis`(§3.1), `lot_key` 는 내부 출품 참조. 목록 표시 표(§4.5), §5 항목 6 · 7 · 8 · 10, §6, §7 갱신. 0.1 에서 이름만 바뀐 칸은 아직 운영 X3 에 없으므로 봉투 `schema_version` 은 `"2"` 그대로 |
 | 대상 | AAA 수집기 · 인코더 담당 |
@@ -462,7 +463,7 @@ CRM 이 보이는 반환 값(승인자만):
 | 값 | 뜻 | CRM |
 | --- | --- | --- |
 | `upcoming` | 목록 공개, 회차 시작 전, 결과 없음 | 예측 낙찰가 × 가산 (회차가 `scheduled` 일 때만) |
-| `in_auction` | 회차가 시작됐고 결과 전(사이트의 '진행' 표시가 없어도 회차가 열렸으면) | 제시 안 함 `IN_AUCTION` |
+| `in_auction` | 회차가 시작됐고 결과 전(사이트의 '진행' 표시가 없어도 회차가 열렸으면) | **예측 낙찰가 × 가산으로 제시**(1.3 · Q168 — 1.2 까지는 제시 안 함 `IN_AUCTION`). 회차가 마감되면 결과 미확인 `RESULT_UNKNOWN` |
 | `passed` | 유찰(오토벨 '상담 접수' 포함) | 희망가 × 가산 — 회차가 `closed` 가 되면 `PASSED_CLOSED` |
 | `sold` · `sold_negotiated` | 낙찰 · 상담체결(후상담 낙찰) | 제시 안 함(자사 낙찰이면 재고) |
 | `cancelled` · `withdrawn` | 취소(목록에서 사라짐 포함) · 출품취소 | 제시 안 함 |
@@ -485,10 +486,10 @@ CRM 이 보이는 반환 값(승인자만):
 ### 8.3 X2 출품 창 `filters.listing`
 
 ```json
-"listing": { "states": ["upcoming", "in_auction", "passed"], "horizon_days": 30, "passed_until": "round_close", "dedupe_vis": true }
+"listing": { "states": ["upcoming", "in_auction", "passed"], "horizon_days": null, "passed_until": "round_close", "dedupe_vis": true }
 ```
 
-순위 **전에** SQL 에서 거릅니다(창 · 기본 하드 제외 · 범위를 먼저 — 그 안에서 W > D > I 빔과 T 순위, §1.2 "범위 안"). `upcoming` 은 회차가 `scheduled` 이고 경매일 ≤ 오늘 + `horizon_days`(KST), `passed` 는 회차가 `closed` 가 되기 전까지, `in_auction` 은 `states` 에 있을 때만 — **CRM 키트 0.12.8 부터 보냄**(사용자 요청 ① "경매 진행 중 또는 경매 진행 예정(출품 확정 분) 전체": 진행 중 출품도 조회 대상, CRM 은 결과에 '진행 중'으로 보이고 제시하지 않음 — Q67 그대로, 유찰되면 희망가로 다시 후보). `horizon_days` 는 CRM 설정 `listing_horizon_days`(키트 0.12.8 기본 **30** = 계약 최대치, "출품 확정 분 전체" — 0.6.0 ~ 0.12.7 은 7). 지금 AAA 는 목록을 오늘 + 7일까지만 보관하므로 그 밖은 비어 있을 수 있음(더 멀리는 AAA 작업 — `docs/AAA_LISTING_TASK.md`). 낙찰 · 상담체결 · 취소 · 출품취소 · 미확인은 늘 뺍니다. `dedupe_vis`: VIS 마다 1대 — 예정(가까운 날) > 진행 중 > 유찰(최근), VIS 없는 차는 묶지 않음. 적용 가격 필터는 예정 = 예측 낙찰가, 유찰 = 희망가(시작가는 쓰지 않음). 칸이 없으면 1.1 동작. 내보낸 `SearchRequest` 스키마는 모르는 필터 칸을 막지 않아, 1.1 worker 는 이 칸을 무시합니다.
+순위 **전에** SQL 에서 거릅니다(창 · 기본 하드 제외 · 범위를 먼저 — 그 안에서 W > D > I 빔과 T 순위, §1.2 "범위 안"). `upcoming` 은 회차가 `scheduled` 이고, `horizon_days` 가 수이면 경매일 ≤ 오늘 + `horizon_days`(KST) · **null 이면 날 제한 없음**(1.3), `passed` 는 회차가 `closed` 가 되기 전까지, `in_auction` 은 `states` 에 있을 때만 — CRM 키트 0.12.8 부터 보냄, **0.12.9 부터 진행 중 출품도 제시**(Q168 — 경매 전과 같은 예측 낙찰가 × 가산). `horizon_days`: CRM 키트 0.12.9 부터 **null**(Q169 "요청 시점 현재 확인 가능한 모든 출품 차량" — 설정 `listing_horizon_days` 는 없어짐), 0.12.8 은 30, 0.6.0 ~ 0.12.7 은 7. 지금 AAA 는 목록을 오늘 + 7일까지만 보관하므로 그 밖은 비어 있음(더 멀리는 AAA 작업 — `docs/AAA_LISTING_TASK.md` 4판 5번). 낙찰 · 상담체결 · 취소 · 출품취소 · 미확인은 늘 뺍니다. `dedupe_vis`: VIS 마다 1대 — 예정(가까운 날) > 진행 중 > 유찰(최근), VIS 없는 차는 묶지 않음. 적용 가격 필터는 예정 · 진행 중 = 예측 낙찰가, 유찰 = 희망가(시작가는 쓰지 않음). 칸이 없으면 1.1 동작. 내보낸 `SearchRequest` 스키마는 모르는 필터 칸을 막지 않아, 1.1 worker 는 이 칸을 무시합니다.
 
 ### 8.4 회차 알림 — vector.control `auction.round.<state>.<source>`
 
@@ -507,10 +508,10 @@ AAA 가 회차의 개시(`open`) · 종료(`closed`)를 인식할 때와, 그날
 
 ### 8.6 CRM 처리 (키트 0.6.0 — 구현됨)
 
-`CRM:agent/src/listing.ts` · `lot-price.ts`. 실시간 검색(MQ, `norm/` 대신 경로)은 검색 시각으로 판정하고, 날짜를 고른 문의 시험과 시험 콘솔은 그날 그대로(창 없음) 봅니다. 키트 0.12.8(사용자 요청 ①): 날짜 없는 검색(임의 검색 · 대화의 [탐색] · 실제 문의의 시험 실행)의 `norm/` 대신 경로는 **오늘(KST)부터 오늘 + `listing_horizon_days` 의 대시보드 날짜를 모두** 읽어 한 세계로 합칩니다(`CRM:agent/src/cloud/aaa-norm.ts` `openLive`, `trial/aaa-parse.ts` `mergeAaaDays` — 지난 날짜는 읽지 않음, 0.12.7 까지는 가장 늦은 날짜 하루만). 같은 출품 키가 여러 날짜 파일에 있으면 한 번만(가까운 예정 > 오늘 결과 없음 > 유찰 > 그 밖은 최근). 대시보드에 VIS 가 없어(KOLON 은 VIN 없음, 나머지는 VIN 1~11자리뿐) 출품 키가 바뀐 재출품은 `norm/` 에서 묶지 못함 — MQ 는 AAA 의 `dedupe_vis`. 결과에는 범위 글 `aaa_scope`(예: "진행 중 · 예정 전체 (10-25 ~ 10-31)")가 붙고 이력의 AAA 날짜는 비움.
+`CRM:agent/src/listing.ts` · `lot-price.ts`. 실시간 검색(MQ, `norm/` 대신 경로)은 검색 시각으로 판정하고, 날짜를 고른 문의 시험과 시험 콘솔은 그날 그대로(창 없음) 봅니다. 키트 0.12.8(사용자 요청 ①) · 0.12.9(Q169): 날짜 없는 검색(임의 검색 · 대화의 [탐색] · 실제 문의의 시험 실행)의 `norm/` 대신 경로는 **오늘(KST) 이후의 대시보드 날짜를 모두**(0.12.9 부터 날 제한 없음, 0.12.8 은 오늘 + 30일) 읽어 한 세계로 합칩니다(`CRM:agent/src/cloud/aaa-norm.ts` `openLive`, `trial/aaa-parse.ts` `mergeAaaDays` — 지난 날짜는 읽지 않음, 0.12.7 까지는 가장 늦은 날짜 하루만). 같은 출품 키가 여러 날짜 파일에 있으면 한 번만(가까운 예정 > 오늘 결과 없음 > 유찰 > 그 밖은 최근). 대시보드에 VIS 가 없어(KOLON 은 VIN 없음, 나머지는 VIN 1~11자리뿐) 출품 키가 바뀐 재출품은 `norm/` 에서 묶지 못함 — MQ 는 AAA 의 `dedupe_vis`. 결과에는 범위 글 `aaa_scope`(예: "진행 중 · 예정 전체 (10-25 ~ 10-31)")가 붙고 이력의 AAA 날짜는 비움.
 
 1. 회차 상태 = AAA 의 `round_state`(X3 · X5) → 회차 알림 → X5 의 경매일 · 시각: 지난 날 = 종료, 다음 날 = 개시 전, 경매일에는 공지 시작부터 개시(시작을 모르면 그날 처음부터 개시로 봄 — 경매일에 시작을 모르는 출품은 경매 전으로 제시하지 않음). 종료 시각(AAA `round_ends_at` → 알림 → X5 `ends_at` → 경매일 18:00 KST, 설정 `auction_close_fallback_kst`)이 지나면 무엇을 들었든 종료.
-2. 결과 없음 + 개시 전 → 예측 낙찰가. 개시 뒤 → `IN_AUCTION`. 종료 뒤 결과 없음 → `RESULT_UNKNOWN`.
+2. 결과 없음 + 개시 전 → 예측 낙찰가. 개시 뒤(진행 중) → **예측 낙찰가**(키트 0.12.9 · Q168 — 0.12.8 까지는 `IN_AUCTION` 제시 안 함, 그때 저장된 검색은 그 이유 그대로 보임). 종료 뒤 결과 없음 → `RESULT_UNKNOWN`.
 3. 유찰 + 종료 전 → 희망가. 종료 뒤이거나 경매일을 알 수 없음(X5 실패 등) → `PASSED_CLOSED`.
 4. 화면(문의·검색 탭)의 각 결과에 상태(예정 D-2 · 13:00 개시 / 진행 중 / 유찰 · 17:55 경매 종료 …), 탭 위에 회차 알림 줄, `sudo g9crm status` 에 `[경매 회차]`.
 
@@ -518,11 +519,12 @@ AAA 가 회차의 개시(`open`) · 종료(`closed`)를 인식할 때와, 그날
 
 1. 오늘 + 3일 경매의 결과 없는 lot → `upcoming`, `round_state = scheduled`, `estimate_manwon` = 출품 리스트의 시세.
 2. 실시간 작업 중 한 lot 에 SOLD 를 쓰면 60초 안에 X3 에서 빠지고 X5 는 `sold`.
-3. 회차 공지 시작이 지나면(사이트 표시 전이라도) 결과 없는 lot 은 `in_auction` · 회차 `open`, `filters.listing.states` 에 `in_auction` 이 없으면 X3 에 없고 있으면(CRM 키트 0.12.8 의 X2) `in_auction` 으로 나옴. 유찰이 되면 `passed` 로 다시 나옴.
+3. 회차 공지 시작이 지나면(사이트 표시 전이라도) 결과 없는 lot 은 `in_auction` · 회차 `open`, `filters.listing.states` 에 `in_auction` 이 없으면 X3 에 없고 있으면(CRM 키트 0.12.8 부터의 X2) `in_auction` 으로 나옴(0.12.9 부터 CRM 이 제시). 유찰이 되면 `passed` 로 다시 나옴.
 4. KOLON `aftDeadLineDate` 가 지나면 회차 `closed`, 그 회차 유찰 lot 이 X3 에서 빠짐. 공지 종료가 없는 오토벨은 18:00 에 `closed`(`basis: default`).
 5. 회차가 바뀔 때마다 `auction.round.<state>.<source>` 1건, 그 뒤 10분마다 다시 — 본문에 출품 · 가격 · 식별자 없음.
 6. KOLON 상담체결(금액 비공개) · 출품취소 · 결과 없는 지난 회차는 X3 에 없음, X5 는 각각 `sold_negotiated` · `withdrawn` · `unknown`.
 7. 같은 VIS 의 10-08 유찰 lot 과 10-14 예정 lot → 예정 lot 만.
+8. (1.3) `horizon_days: null` → 보관된 모든 앞날의 예정 lot, 수 → 오늘 + 그 날수 안만. 진행 중 lot 의 `estimate_manwon` 이 출품 리스트 값과 같음.
 8. 무작위 T 로 출품 3대인 차종을 찾아도 3대 모두 후보(범위 먼저).
 9. `filters.listing` 이 없는 X2 는 v7.12.1 과 같은 결과(표기 수정 빼고).
 

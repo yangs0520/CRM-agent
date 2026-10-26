@@ -112,9 +112,9 @@ X3 에는 경매일 · 경매장 · 출품번호를 계속 넣지 않습니다(�
 | C1 | 결과 표기: 상담체결 · 후상담 낙찰 → 낙찰(제시 안 함), 출품취소 → 취소, 미확인 · 모르는 표기 → `RESULT_UNKNOWN`(제시 안 함). 결과 없음 · '출품 예정'만 경매 전 | 끝남(커밋 `1f7007a`) |
 | C2 | 계약 칸: `LotPrice.listing_state` · `state_at` · `round_state` · `round_ends_at`, X2 `filters.listing`, `Listing.starts_at` · `ends_at`, `AuctionRoundEvent`(모두 선택 칸 — 없으면 지금처럼) | 끝남(키트 0.6.0) |
 | C3 | 판정: AAA 상태 → 회차 알림 → X5 경매일 · 시각 → 18:00. Q67 · Q68 규칙(`IN_AUCTION` · `PASSED_CLOSED`) | 끝남(키트 0.6.0) |
-| C4 | 설정 `listing_horizon_days`(7 → 키트 0.12.8 부터 30 = 계약 최대치, 출품 확정 전체) · `auction_close_fallback_kst`("18:00") → X2 `filters.listing` | 끝남(설정 파일 — 관리 화면 칸은 아직) |
+| C4 | 설정 `listing_horizon_days`(7 → 키트 0.12.8 30 → **0.12.9 에서 없앰** — X2 `horizon_days: null` = 날 제한 없음, Q169) · `auction_close_fallback_kst`("18:00") → X2 `filters.listing` | 끝남 |
 | C5 | 화면: 문의·검색 탭 각 결과에 상태(예정 D-2 · 13:00 개시 / 진행 중 / 유찰 · 17:55 경매 종료), 탭 위 회차 알림 줄, `g9crm status` 의 `[경매 회차]` | 끝남(키트 0.6.0 · Apps Script `crm-0.6.0`) |
-| C6 | `norm/` 대신 경로: 같은 창의 날짜(오늘 ~ 오늘 + `listing_horizon_days`)를 모두 열어 한 세계로 합침, 검색 시각으로 판정(오늘 회차 = 진행 중 · 조회만, 다음 날부터 = 예정 · 제시). 지난 날짜는 읽지 않음. 여러 날짜 파일의 같은 출품 키는 한 번만(가까운 예정 > 오늘 > 유찰). 대시보드에 VIS 가 없어 출품 키가 바뀐 재출품은 묶지 못함(MQ 는 AAA `dedupe_vis`). 날짜를 고른 임의 검색은 그날 그대로 | 끝남(키트 0.12.8 — `aaa-norm.ts` `openLive`, `aaa-parse.ts` `mergeAaaDays`) |
+| C6 | `norm/` 대신 경로: 오늘 이후의 날짜를 모두 열어 한 세계로 합침(0.12.9 부터 날 제한 없음), 검색 시각으로 판정(오늘 회차 = 진행 중 — 0.12.9 부터 예측 낙찰가로 제시(Q168), 0.12.8 까지는 조회만 · 다음 날부터 = 예정 · 제시). 지난 날짜는 읽지 않음. 여러 날짜 파일의 같은 출품 키는 한 번만(가까운 예정 > 오늘 > 유찰). 대시보드에 VIS 가 없어 출품 키가 바뀐 재출품은 묶지 못함(MQ 는 AAA `dedupe_vis`). 날짜를 고른 임의 검색은 그날 그대로 | 끝남(키트 0.12.8 — `aaa-norm.ts` `openLive`, `aaa-parse.ts` `mergeAaaDays`) |
 | C7 | 승인 직전 X5 재확인: 상태가 `sold` · `sold_negotiated` · `cancelled` · `withdrawn` · `unknown` 이거나 회차가 바뀌었으면 승인 막음, 예측 낙찰가가 바뀌면 제시 가격 다시 계산 | 운영 METHOD 3 연결 때(Q66) |
 
 ## 4. 결정 (2026-10-12, 사용자 원문 그대로)

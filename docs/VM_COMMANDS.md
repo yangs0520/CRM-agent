@@ -364,7 +364,7 @@ Catalogue-STUDIO 저장소의 명령입니다(`web/studio/cloud/g9studio`). CRM 
 | 승인 요청이 "처리 대기"로 남음 | g9-crm | `sudo g9crm log sync` (승인자 계정 · 오류 확인) |
 | "AAA worker 없음" | g9-mq → g9-crm | `sudo g9mq status` 의 큐 · 소비자 → `sudo g9crm mq-check` |
 | AAA 반환 값이 시험 대역만 나옴 | g9-crm | `status` 의 `[AAA 검색]` 줄 — MQ 실패면 norm/ 으로 대신함 |
-| 경매 중인데 출품이 "제외 — 경매 진행 중 — 조회만 · 제시 안 함(Q67) …" · 유찰 차가 "경매 종료 뒤" | g9-crm | 정상(Q67 · Q68 출품 창 — 키트 0.12.8 부터 진행 중 출품도 조회 대상으로 결과에 보임). `status` 의 `[경매 회차]` — AAA 알림이 없으면 경매일 · 시각, 종료를 모르면 18:00 으로 판단 |
+| 0.12.8 까지 저장된 검색의 출품이 "제외 — 경매 진행 중 — 0.12.8 까지 제시 안 함(Q67) …" · 유찰 차가 "경매 종료 뒤" | g9-crm | 정상 — 0.12.9 부터 진행 중 출품은 예측 낙찰가로 제시(Q168), 그 전 검색은 그때 이유 그대로. 유찰은 회차 마감(= 경매 종료)까지 희망가(Q68). `status` 의 `[경매 회차]` — AAA 알림이 없으면 경매일 · 시각, 종료를 모르면 18:00 으로 판단 |
 | 검색 결과의 사진 줄이 "X5 꺼짐 — 사진 확인 안 함" | g9-crm | `CRM_X5_URL` 없음 또는 `CRM_THUMBS=off` — `status` 의 `[X5 출품 조회]`, Cloud Shell 에서 `AAA_VM=g9-collector` 를 붙여 bootstrap 다시 실행 |
 | 사진 줄이 "수집기 판이 낮음 — 사진 조회 안 됨" | g9-collector | 수집기 v7.12.18 전 — 수집기 VM `sudo g9 encode x5 status` |
 | norm/ 날짜가 오래됨 | g9-collector | `sudo g9 encode status` → `sudo g9 encode run` |
