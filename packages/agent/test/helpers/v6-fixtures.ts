@@ -7,6 +7,7 @@
 import { readFileSync } from "node:fs";
 import { AAA_BASELINE, LotPrice, SearchResponse, Vehicle, type SearchRequest, type SidecarRelease, type VehicleDetails } from "@crm/contracts";
 import { BLOCKS, decodeF32, type EmbedderClient } from "@crm/encoding";
+import { listingStateOf } from "../../src/listing.js";
 import { classifyLotPrice } from "../../src/lot-price.js";
 import { BODY_ALIASES, FUEL_ALIASES, MAKE_ALIASES, MODEL_ALIASES, TRANS_ALIASES } from "../../src/parser/aliases.js";
 import { matchAliases } from "../../src/parser/rules.js";
@@ -185,6 +186,11 @@ export class InMemorySearchClient implements SearchClient {
   encoderVersion: string = AAA_BASELINE.encoder_version;
   /** lot_key -> the VIS (VIN 10-17) the results carry; a lot without one comes back with vis null (no VIN). */
   vis = new Map<string, string>();
+  /**
+   * AAA_SEARCH_CONTRACT §8 (1.2): a search over the 출품 창 gets each lot's `listing_state` in its price (true, the AAA
+   * the CRM is built for); false = a collector before §8, which ignores the window and leaves the state out (kit 0.12.10).
+   */
+  listingStates = true;
   constructor(
     public lots: LotRecord[],
     public facts: Map<string, { c: Record<string, string[]> }> = new Map(),
@@ -247,7 +253,7 @@ export class InMemorySearchClient implements SearchClient {
           group: recomputeGroup(groupInputFromDetails(details, c)),
           ...(c && (req.mode === "class" || f.scope?.classes?.length) ? { c_profile: cProfile(c) } : {}),
           checks: {},
-          price: l.price,
+          price: f.listing && this.listingStates ? { ...l.price!, listing_state: l.price!.listing_state ?? listingStateOf(l.price!) } : l.price,
         };
       }),
       diagnostics: { candidates: scored.length },

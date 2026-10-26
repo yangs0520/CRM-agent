@@ -92,7 +92,7 @@
  * answered and its result keeps the text only redacted. Log lines carry counts and error classes only.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { VIS_RE, type Customer, type Inquiry, type Vehicle } from "@crm/contracts";
+import { VIS_RE, type AgentConfig, type Customer, type Inquiry, type Vehicle } from "@crm/contracts";
 import { approvalContext, approvalRows, draftNotes, draftTemplate, draftWebPage, isWebRelease, type DraftSellerInfo, type DraftTemplateInfo } from "../admin/approvals.js";
 import { readSeller } from "../erp/buyers.js";
 import { erpDealSync } from "../erp/deal-stages.js";
@@ -197,7 +197,7 @@ import {
 } from "../storage/deals.js";
 import { buildCustomers, WINDOW_HOURS, type CloudCustomers } from "./customers.js";
 import { KIT_VERSION } from "../version.js";
-import { AaaDataError } from "./aaa-norm.js";
+import { AaaDataError, type AaaRun } from "./aaa-norm.js";
 import type { ObjectStore } from "./gcs.js";
 import { roleRefusal, webAccess, WebUserRepository, type WebUserRow } from "../storage/web-users.js";
 import {
@@ -210,6 +210,7 @@ import {
   MAX_LIST_HITS,
   MAX_TESTS,
   storedHitLots,
+  storedNormNote,
   type CloudInquiries,
   type CloudInquiry,
   type CloudTestFile,
@@ -1156,9 +1157,12 @@ export const PICKS_VALID_DAYS = 7;
 export const PROPOSAL_MAX_VIS = 20;
 /** Thumbnail jobs a day of search results (view jobs - their own limit, beside THUMBS_PER_DAY). */
 export const SEARCH_THUMBS_PER_DAY = 120;
-export const INQUIRY_SEARCH_NO_MQ = "AAA 검색(MQ)이 연결되어 있지 않습니다 — [탐색]은 AAA 검색 결과만 저장합니다 (시험 대역 결과는 저장하지 않음)";
+/** Kit 0.12.10: [탐색] needs AAA's search (MQ) or its norm/ files - neither is set on this VM. */
+export const INQUIRY_SEARCH_NO_MQ = "AAA 검색(MQ)도 AAA norm/ 자료도 설정되어 있지 않아 탐색할 수 없습니다";
 export const inquirySearchBusy = (why: string): string => `지금 AAA 검색을 할 수 없습니다 — ${why}`.slice(0, 300);
 export const inquirySearchFailed = (why: string): string => `AAA 검색이 답하지 않았습니다 — ${why}`.slice(0, 300);
+/** Kit 0.12.10: MQ could not answer and the norm/ 대신 경로 could not be read either. */
+export const inquirySearchNormFailed = (why: string | null, norm: string): string => `${why ? `AAA 검색 대신 norm/ 자료로 찾지 못했습니다 (${why}) — ` : ""}${norm}`.slice(0, 300);
 export const PROPOSAL_NO_SEARCH = "저장한 검색이 없습니다 — 먼저 [탐색]으로 검색을 저장하세요";
 /** PROPOSAL_DRAFT: VIS that are not among the picks of the inquiry's newest stored search (the first five named). */
 export const proposalNotPicked = (vis: readonly string[]): string => `저장한 검색의 추천 차량이 아닙니다 (VIS ${vis.slice(0, 5).join(" ")}${vis.length > 5 ? ` 외 ${vis.length - 5}대` : ""})`;
@@ -2450,30 +2454,66 @@ export class CloudBridge {
     const inquiry = await this.flowInquiry(req);
     const searchId = `S-${createHash("sha256").update(`crm-inquiry-search:${req.id}`).digest("hex").slice(0, 24)}`;
     if ((await this.db.query("SELECT 1 FROM crm_searches WHERE search_id = $1", [searchId])).rows.length) return;
-    const mq = this.inquiries.mq;
-    if (!mq) throw new Refused(INQUIRY_SEARCH_NO_MQ);
-    const busy = mq.unavailable();
-    if (busy) throw new Refused(inquirySearchBusy(busy));
     const customer = await this.crm.getCustomer(inquiry.customer_id);
     if (!customer) throw new Refused("고객이 없습니다");
     const cfg = await new SettingsStore(this.db, "cloud-sync").loadConfig();
-    let run;
-    try {
-      run = await mq.run(inquiry, customer, this.now().toISOString(), cfg);
-    } catch (err) {
-      throw new Refused(inquirySearchFailed((err as Error).message || "MQ 검색 실패"));
+    const saved = await this.searchAndStore(inquiry, customer, cfg, searchId, by);
+    this.log(`cloud-sync inquiry search=${searchId.slice(2, 14)} backend=${saved.backend} picks=${saved.picks} excluded=${saved.excluded}`);
+  }
+
+  /**
+   * One stored search of an inquiry ([탐색]; kit 0.12.10 also the automatic one): AAA's search over MQ, else - no MQ,
+   * resting after a failure, no 출품 창 (a collector before AAA_SEARCH_CONTRACT §8, cloud/mq-backend.ts) or a failed
+   * search - the norm/ 대신 경로 (PRD §3 D18 · FR-3.11 mq → aaa-norm → none): AAA's own normalized files of every day from
+   * today, judged now, with AAA's 예측 시세 and the VIS (kit 0.12.10 - owner 2026-10-26 "특정 날짜 미입력시 탐색 결과 값
+   * 반환 불가"; until then [탐색] stored MQ answers only, which a collector before §8 left empty). Saved with its
+   * backend and note, each shown hit's photo reference, its lots in crm_lots. Refused when neither can search.
+   */
+  private async searchAndStore(inquiry: Inquiry, customer: Customer, cfg: AgentConfig, searchId: string, by: string): Promise<{ backend: "mq" | "aaa-norm"; picks: number; excluded: number }> {
+    const now = this.now();
+    const at = now.toISOString();
+    const mq = this.inquiries.mq;
+    let why: string | null = mq ? (mq.unavailable() ?? mq.windowUnavailable()) : null;
+    let found: { run: AaaRun; dayOf: (k: string) => string | null; backend: "mq" | "aaa-norm"; note: string | null } | null = null;
+    if (mq && !why) {
+      try {
+        const m = await mq.run(inquiry, customer, at, cfg);
+        found = { run: m.run, dayOf: (k) => m.lots.get(k)?.listing.auction_date ?? null, backend: "mq", note: null };
+      } catch (err) {
+        why = (err as Error).message || "MQ 검색 실패";
+      }
     }
+    if (!found) {
+      let live: Awaited<ReturnType<InquiryExporter["liveNormRun"]>>;
+      try {
+        live = await this.inquiries.liveNormRun(inquiry, customer, now, cfg);
+      } catch (err) {
+        throw new Refused(inquirySearchNormFailed(why, err instanceof AaaDataError ? err.message : "AAA norm/ 자료를 읽지 못했습니다 — VM 로그를 확인하세요"));
+      }
+      if (!live) throw new Refused(why ? (mq && mq.unavailable() ? inquirySearchBusy(why) : inquirySearchFailed(why)) : INQUIRY_SEARCH_NO_MQ);
+      const records = live.world.world.recordByKey;
+      found = { run: live.run, dayOf: (k) => records.get(k)?.listing.auction_date ?? null, backend: "aaa-norm", note: storedNormNote(live.world, why) };
+    }
+    const run = found.run;
     // an excluded hit keeps its VIS too (X3's): its photos (SEARCH_THUMBS) and marks find its lot by it
-    const visOf = new Map(run.run.hits.filter((h) => h.vis && VIS_RE.test(h.vis)).map((h) => [h.lot_key, h.vis!]));
-    const excluded = run.run.result.excluded.map((x) => ({ ...x, vis: visOf.get(x.lot_key) ?? null }));
-    const dayOf = (k: string) => run.lots.get(k)?.listing.auction_date ?? run.run.result.vehicles.find((v) => v.vehicle_id === k)?.auction_date ?? null;
-    const photos = await this.inquiries.hitPhotos(storedHitLots({ lots: run.run.result.lots, excluded }, MAX_LIST_HITS, dayOf), this.now());
-    const result = { ...run.run.result, excluded, search_id: searchId, dispatches: [], searched_by: by, hit_photos: Object.fromEntries(photos) };
+    const visOf = new Map(run.hits.filter((h) => h.vis && VIS_RE.test(h.vis)).map((h) => [h.lot_key, h.vis!]));
+    const excluded = run.result.excluded.map((x) => ({ ...x, vis: visOf.get(x.lot_key) ?? null }));
+    const dayOf = (k: string) => found.dayOf(k) ?? run.result.vehicles.find((v) => v.vehicle_id === k)?.auction_date ?? null;
+    const photos = await this.inquiries.hitPhotos(storedHitLots({ lots: run.result.lots, excluded }, MAX_LIST_HITS, dayOf), now);
+    const result = {
+      ...run.result,
+      excluded,
+      search_id: searchId,
+      dispatches: [],
+      searched_by: by,
+      hit_photos: Object.fromEntries(photos),
+      ...(found.backend === "aaa-norm" ? { backend: "aaa-norm", backend_note: found.note } : {}),
+    };
     await this.db.transaction(async (tx) => {
       for (const v of result.vehicles) await this.crm.upsertLot(v, tx);
       await this.crm.saveSearch(result, tx);
     });
-    this.log(`cloud-sync inquiry search=${searchId.slice(2, 14)} picks=${result.lots.length} excluded=${result.excluded.length}`);
+    return { backend: found.backend, picks: result.lots.length, excluded: result.excluded.length };
   }
 
   /**

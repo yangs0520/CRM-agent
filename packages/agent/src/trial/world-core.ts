@@ -12,6 +12,8 @@ import {
   UNKNOWN_CREDIT,
   type AccidentJudgment,
   type GroupInfo,
+  type ListingFilter,
+  type LotPrice,
   type ProcessTrace,
   type SearchRequest,
   type SearchResult,
@@ -19,17 +21,49 @@ import {
   type VehicleDetails,
 } from "@crm/contracts";
 import { BLOCKS, decodeF32, isMissingChainNode } from "@crm/encoding";
+import { kstDate, listingStateOf, roundStateAt } from "../listing.js";
 import { classifyLotPrice } from "../lot-price.js";
 import { prng } from "../v6/clustering.js";
 import { cProfile, diversifyTies, generationCheck, recomputeGroup, relabelSubgroups } from "../v6/groups.js";
 import { listingModel, lotClasses, lotCodes, specSentence } from "../v6/lots.js";
 import type { LotRecord, LotSource, SearchClient } from "../v6/ports.js";
 import { checkConditions, filterChecks, lotSeats, partialC, partialO, weightedScore, type Check, type LotEvidence } from "../v6/requirements.js";
-import { inScope } from "../v6/targeting.js";
+import { inScope, X2_DEADLINE_MS } from "../v6/targeting.js";
 import { trialEvidence, trialListing, trialLotPrice, type AaaDay, type TrialLot } from "./aaa-parse.js";
 import { lotText, realWithStandinT, standinT, standinVector, STANDIN_FINGERPRINT, TrialEmbedder } from "./standin.js";
 
 export type VectorSource = "v6" | "standin" | "mixed";
+
+/** AAA's 경매 종료 when nothing else gives it: the auction day's 18:00 KST (AAA_SEARCH_CONTRACT §8.2). */
+const AAA_DEFAULT_CLOSE_KST = "18:00";
+
+export type WindowState = "upcoming" | "in_auction" | "passed";
+
+/**
+ * Where a lot stands in the 출품 창 `w` at `now` (AAA_SEARCH_CONTRACT §8.3), as AAA judges it without its own round
+ * signals - kit 0.12.10: the stand-in used to ignore `filters.listing`, so a search without a date filled its results
+ * with lots already sold or closed (owner 2026-10-26 "특정 날짜 미입력시 탐색 결과 값 반환 불가"). Its state from its
+ * result; its round from its auction day - open all that day (norm/ has no announced start), closed at 18:00 KST (§8.2's
+ * default end); `horizon_days` from today (KST). null = outside the window (sold, cancelled, closed, unknown …).
+ */
+export function windowState(w: ListingFilter, price: LotPrice, auctionDate: string | null, now: string): WindowState | null {
+  const state = listingStateOf(price);
+  if (state !== "upcoming" && state !== "in_auction" && state !== "passed") return null;
+  const round = roundStateAt(price, { now, auction_date: auctionDate, close_fallback_kst: AAA_DEFAULT_CLOSE_KST });
+  if (round.state === null || round.state === "closed") return null;
+  if (state === "passed") return w.states.includes("passed") ? "passed" : null;
+  if (state === "in_auction" || round.state === "open") return w.states.includes("in_auction") ? "in_auction" : null;
+  if (!w.states.includes("upcoming")) return null;
+  if (w.horizon_days !== null && auctionDate && auctionDate > new Date(Date.parse(`${kstDate(now)}T00:00:00Z`) + w.horizon_days * 86_400_000).toISOString().slice(0, 10)) return null;
+  return "upcoming";
+}
+
+/** dedupe_vis's order (AAA_SEARCH_CONTRACT §8.3): to come on the nearest day, then in auction, then passed (the latest). */
+function windowBefore(a: { st: WindowState; date: string }, b: { st: WindowState; date: string }): boolean {
+  const order: Readonly<Record<WindowState, number>> = { upcoming: 0, in_auction: 1, passed: 2 };
+  if (order[a.st] !== order[b.st]) return order[a.st] < order[b.st];
+  return a.st === "passed" ? a.date > b.date : a.date < b.date;
+}
 
 /** What the stand-in knows of a lot for the 4.2 keys: details, C codes, options, judgment and the recomputed group. */
 export type TrialEvidence = LotEvidence & { details: VehicleDetails; group: GroupInfo; accident: AccidentJudgment };
@@ -186,6 +220,8 @@ export class TrialSearchClient implements SearchClient {
     private readonly hardExcluded: ReadonlySet<string> = new Set(),
     /** lot_key -> the lot's details, C codes, options, judgment and group; a lot without one is not searchable. */
     evidence: ReadonlyMap<string, TrialEvidence> = new Map(),
+    /** Kit 0.12.10: lot_key -> its VIS (AAA lot_norm `vis`): the results' vehicle id and the 출품 창's dedupe_vis. */
+    private readonly visByKey: ReadonlyMap<string, string> = new Map(),
   ) {
     const t = BLOCKS.find((b) => b.id === "T")!;
     this.index = [];
@@ -226,7 +262,10 @@ export class TrialSearchClient implements SearchClient {
     const considered = this.index.filter((x) => x.rec.release_id === req.release_id && x.rec.vector && x.rec.price);
     let noPath = 0;
     const generations = f.scope?.generations ?? [];
-    const passed: Array<{ x: Indexed; gen: Check }> = [];
+    // the 출품 창 (kit 0.12.10): judged at the request's time, before anything is ranked - as AAA does in SQL (§8.3)
+    const at = new Date(Date.parse(req.deadline.expires_at) - X2_DEADLINE_MS).toISOString();
+    let outside = 0;
+    const filtered: Array<{ x: Indexed; gen: Check; win: { st: WindowState; date: string } | null }> = [];
     for (const x of considered) {
       const l = x.rec;
       if (!l.path) {
@@ -235,6 +274,11 @@ export class TrialSearchClient implements SearchClient {
       }
       const basis = classifyLotPrice(l.price!);
       if (basis.auction_result === "sold_other" || basis.auction_result === "sold" || this.hardExcluded.has(l.lot_key)) continue; // hard_exclude
+      const st = f.listing ? windowState(f.listing, l.price!, l.listing.auction_date, at) : null;
+      if (f.listing && !st) {
+        outside += 1;
+        continue;
+      }
       const p = l.price!;
       const applied = basis.applied_price !== null ? basis.applied_price / 10_000 : p.status === "낙찰가" ? p.hammer_manwon : p.status === "실거래가" ? p.transaction_manwon : null;
       if (f.applied_price_max_manwon != null && applied !== null && applied > f.applied_price_max_manwon) continue;
@@ -248,8 +292,24 @@ export class TrialSearchClient implements SearchClient {
       const gen = generations.length ? generationCheck(generations, listingModel(l.listing), l.listing.year, x.ev.group.node.key) : "pass";
       if (gen === "fail") continue;
       if (checkConditions(f, x.ev).some((k) => k.check === "fail")) continue;
-      passed.push({ x, gen });
+      filtered.push({ x, gen, win: st ? { st, date: l.listing.auction_date ?? "" } : null });
     }
+    // dedupe_vis: one lot per VIS, in the window's order; a lot without a VIS stands alone
+    const byVis = new Map<string, (typeof filtered)[number]>();
+    if (f.listing?.dedupe_vis) {
+      for (const p of filtered) {
+        const v = this.visByKey.get(p.x.rec.lot_key);
+        if (!v || !p.win) continue;
+        const had = byVis.get(v);
+        if (!had || windowBefore(p.win, had.win!)) byVis.set(v, p);
+      }
+    }
+    const passed = filtered.filter((p) => {
+      const v = f.listing?.dedupe_vis ? this.visByKey.get(p.x.rec.lot_key) : undefined;
+      return !v || byVis.get(v) === p;
+    });
+    // each lot's 출품 상태 in its price, as AAA puts it there since 1.2 (§8.1)
+    const stateOf = new Map(passed.flatMap((p) => (p.win ? [[p.x.rec.lot_key, p.win.st] as const] : [])));
     const random = req.mode === "anything" && req.anything?.basis === "random";
     const run = req.mode === "class" ? this.classMode(req, passed) : random ? this.randomDraw(req, passed) : this.tMode(req, passed);
     const genOf = new Map(passed.map((p) => [p.x.rec.lot_key, p.gen]));
@@ -281,8 +341,8 @@ export class TrialSearchClient implements SearchClient {
         return {
           rank: i + 1,
           lot_key: r.x.rec.lot_key,
-          // the collector day carries no VIS (KOLON has no VIN; the others only VIN 1-11) - never derived from node keys
-          vis: null,
+          // kit 0.12.10: AAA's lot_norm VIS (null for KOLON - no VIN - and files before enc-2.3.0); never from node keys
+          vis: this.visByKey.get(r.x.rec.lot_key) ?? null,
           score: r.s,
           block_cos: { ...(r.cosT !== null ? { T: r.cosT } : {}), ...(r.cs !== null ? { C: r.cs } : {}), ...(r.os !== null ? { O: r.os } : {}), ...(r.ns !== null ? { N: r.ns } : {}) },
           blocks_used: [...(r.cosT !== null ? (["T"] as const) : []), ...(r.cs !== null ? (["C"] as const) : []), ...(r.os !== null ? (["O"] as const) : []), ...(r.ns !== null ? (["N"] as const) : [])],
@@ -306,13 +366,14 @@ export class TrialSearchClient implements SearchClient {
             ...(generations.length ? { generation: gen === "unknown" ? ("unknown" as const) : ("pass" as const) } : {}),
             ...filterChecks(checkConditions(f, ev)),
           },
-          price: r.x.rec.price!,
+          price: stateOf.has(r.x.rec.lot_key) ? { ...r.x.rec.price!, listing_state: stateOf.get(r.x.rec.lot_key)! } : r.x.rec.price!,
         };
       }),
       diagnostics: {
         considered: considered.length,
         candidates: passed.length,
         skipped_no_path: noPath,
+        ...(f.listing ? { listing_outside: outside, listing_same_vis: filtered.length - passed.length } : {}),
         engine: "crm-trial (in-process stand-in for X3)",
         ...(req.return.process_trace
           ? {
@@ -492,6 +553,7 @@ export function buildTrialWorld(day: AaaDay, meta: { dir: string; dates: string[
       { codebook_version: release.codebook_version, encoder_version: release.encoder_version },
       new Set(day.lots.filter((l) => l.grade === 9 || l.anomalies.includes("VIN_INVALID")).map((l) => l.lot_key)),
       evidence,
+      day.vis ?? new Map(),
     ),
   };
 }

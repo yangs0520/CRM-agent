@@ -56,7 +56,9 @@ export type MqErrorCode =
   | "REPLY_QUEUE_MISSING"
   | "TOPOLOGY_MISSING"
   | "TOO_LARGE"
-  | "CLOSED";
+  | "CLOSED"
+  /** Kit 0.12.10 (cloud/mq-backend.ts): AAA answered a search over the 출품 창 without 출품 상태 - a collector before §8. */
+  | "NO_LISTING_WINDOW";
 
 /** A failed search or connection, with a Korean message for the screen and the operator (no secret, no body). */
 export class MqError extends Error {

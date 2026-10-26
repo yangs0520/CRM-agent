@@ -76,6 +76,7 @@ export function makeTrialServer(con: TrialConsole, store: SettingsStore, opts: T
       const sameD = lot.nodes && !lot.missing_chain ? w.lots.filter((x) => x.nodes?.d === lot.nodes!.d).length : null;
       page(res, 200, "/lots", lotBody({
         lot,
+        vis: w.day.vis?.get(key) ?? null,
         decision: d.get(key)!,
         markup: (await con.config()).offer_markup,
         norms: con.blockNorms(key),

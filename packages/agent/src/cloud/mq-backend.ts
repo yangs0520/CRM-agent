@@ -11,6 +11,13 @@
  * cannot answer (no connection, no worker queue, timeout, refused, malformed reply) MQ is skipped for 60 s, doubling
  * with each further failure up to 10 minutes; one success closes it. An AAA error reply (the worker answered) only
  * sends that one search to the fallback - except UNAVAILABLE, which rests MQ like a missing answer.
+ *
+ * The 출품 창 (kit 0.12.10, owner 2026-10-26 "특정 날짜 미입력시 탐색 결과 값 반환 불가"): every search here is a live
+ * one (X2 `filters.listing`, AAA_SEARCH_CONTRACT §8.3). A collector before §8 ignores the window and sends no 출품 상태
+ * or 예측 시세 - its lots still to come could never be offered (적용 가격 없음) - so an answer with results none of which
+ * carries `price.listing_state` is not used (NO_LISTING_WINDOW, the search goes to the fallback like a failed one, the
+ * breaker untouched) and searches skip MQ for the rest of that KST hour (`windowUnavailable`); the first answer of the
+ * next hour tries again, so a collector that gains §8 is used again by itself. An empty answer is taken as it is.
  */
 import { AAA_BASELINE, type AgentConfig, type Customer, type Inquiry, type SearchResponse } from "@crm/contracts";
 import { SidecarEmbedderClient, type EmbedderClient } from "@crm/encoding";
@@ -60,9 +67,17 @@ export interface MqRun {
   x5_error: string | null;
 }
 
+/** Why a search over the 출품 창 does not go to AAA (Korean, for the search note and the screen). */
+export const NO_LISTING_WINDOW_TEXT = "AAA 검색이 아직 출품 창을 지원하지 않습니다 (출품 상태 · 예측 시세 없음 — AAA_SEARCH_CONTRACT §8)";
+
+/** The start of the next KST hour after `ms`. */
+const nextKstHour = (ms: number): number => (Math.floor((ms + 9 * 3_600_000) / 3_600_000) + 1) * 3_600_000 - 9 * 3_600_000;
+
 /** Status for inquiries.json and `g9crm status`. */
 export interface CloudMqStatus extends MqStatus {
   breaker_open_until: string | null;
+  /** While set, searches over the 출품 창 skip MQ: AAA's last answer had no 출품 상태 (a collector before §8). */
+  no_window_until: string | null;
   consecutive_failures: number;
   t_label: string;
   x5: boolean;
@@ -73,6 +88,7 @@ export interface CloudMqStatus extends MqStatus {
 export class MqBackend {
   private failures = 0;
   private openUntil = 0;
+  private noWindowUntil = 0;
   private lastFailure: string | null = null;
   private readonly now: () => number;
   private readonly log: (line: string) => void;
@@ -96,10 +112,16 @@ export class MqBackend {
     return null;
   }
 
+  /** Why a search over the 출품 창 skips MQ right now: AAA's last answer had no 출품 상태 (see the header) - or null. */
+  windowUnavailable(): string | null {
+    return this.now() < this.noWindowUntil ? NO_LISTING_WINDOW_TEXT : null;
+  }
+
   status(): CloudMqStatus {
     return {
       ...this.opts.client.status(),
       breaker_open_until: this.now() < this.openUntil ? new Date(this.openUntil).toISOString() : null,
+      no_window_until: this.now() < this.noWindowUntil ? new Date(this.noWindowUntil).toISOString() : null,
       consecutive_failures: this.failures,
       t_label: this.opts.tLabel,
       x5: !!this.opts.lots,
@@ -155,6 +177,12 @@ export class MqBackend {
       if (!r) throw new MqError("MALFORMED_REPLY", "검색 답이 없습니다");
       this.failures = 0;
       this.openUntil = 0;
+      // a collector before §8: the window it was asked for is not in its answer (see the header)
+      if (r.results.length && !r.results.some((x) => x.price.listing_state != null)) {
+        this.noWindowUntil = nextKstHour(this.now());
+        this.log("mq search no-listing-window results=" + r.results.length);
+        throw new MqError("NO_LISTING_WINDOW", NO_LISTING_WINDOW_TEXT);
+      }
       return {
         run: { result, hits: searchHitRows(r.results, result), results: r.results, process: r.diagnostics.process ?? null, a0: a0Excluded(r.diagnostics) },
         release: r.release_id,

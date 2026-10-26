@@ -58,7 +58,7 @@ import { AaaDataError, runAaaSearch, type AaaNormBackend, type AaaRun, type AaaW
 import { hitPhotos, parseHitPhotos, type HitPhotos } from "./hit-photos.js";
 import type { ThumbSource } from "../x5/thumbs.js";
 import type { RoundSummary, RoundTracker } from "../mq/rounds.js";
-import type { MqBackend, MqRun } from "./mq-backend.js";
+import { NO_LISTING_WINDOW_TEXT, type MqBackend, type MqRun } from "./mq-backend.js";
 
 export const INQUIRY_DAYS = 14;
 export const INQUIRY_LIMIT = 300;
@@ -211,6 +211,11 @@ export interface CloudMqBackend {
   error: string | null;
   /** While set, searches skip MQ (circuit breaker after a failure). */
   resting_until: string | null;
+  /**
+   * Kit 0.12.10: while set, searches over the 출품 창 (every search without a date) skip MQ - AAA's last answer had no
+   * 출품 상태 (a collector before AAA_SEARCH_CONTRACT §8) - and go to the fallback. Absent from a VM before 0.12.10.
+   */
+  no_window_until?: string | null;
   /** What made the T of the X2. */
   t: string;
   x5: boolean;
@@ -386,8 +391,22 @@ export function mqNote(m: Pick<MqRun, "release" | "x5_error">, tLabel: string, x
   return `AAA 검색(X2 → X3, MQ) — release ${m.release} · T: ${tLabel} · X5 ${x5 ? (m.x5_error ? `실패(${m.x5_error.slice(0, 80)}) — 없이 진행` : "사용") : "꺼짐"} · 내부 확인용 시험 실행, 저장 · 발송하지 않음`;
 }
 
-/** The note of a fallback search: why MQ did not answer, then what answered instead. */
-export const fallbackNote = (why: string, note: string): string => `MQ 검색 실패 → 대신 표시: ${why} · ${note}`;
+/**
+ * The note of a fallback search: why MQ did not answer, then what answered instead - a collector before §8 (kit 0.12.10)
+ * did answer, but not over the 출품 창.
+ */
+export const fallbackNote = (why: string, note: string): string =>
+  why === NO_LISTING_WINDOW_TEXT ? `날짜 없는 탐색은 시험 대역(norm/)으로: ${why} · ${note}` : `MQ 검색 실패 → 대신 표시: ${why} · ${note}`;
+
+/**
+ * Kit 0.12.10 (owner 2026-10-26 "특정 날짜 미입력시 탐색 결과 값 반환 불가"): the note of a search stored from the norm/ 대신
+ * 경로 - AAA's own normalized files (its 예측 시세, VIS since enc-2.3.0), searched on the VM because AAA's search could
+ * not answer (`why`).
+ */
+export function storedNormNote(w: Pick<AaaWorld, "days" | "scope">, why: string | null): string {
+  const days = w.scope ?? (w.days.length > 1 ? `${w.days[0]} ~ ${w.days.at(-1)}` : w.days[0] ?? "");
+  return `AAA norm/ 자료로 찾아 저장한 검색 — ${days} · AAA 예측 시세 · 순위는 시험 대역 T(참고)${why ? ` · AAA 검색 대신: ${why}` : ""}`.slice(0, 400);
+}
 
 export function aaaNote(w: AaaWorld): string {
   const vectors = w.world.vector_source === "v6" ? "v6 실제 V·C·O·N·S + 시험 T" : w.world.vector_source === "mixed" ? "일부 v6 실제 + 시험 T" : STANDIN_LABEL;
@@ -586,8 +605,10 @@ export function storedSearch(s: Record<string, unknown>, lots: ReadonlyMap<strin
   }
   const request = record(s.request);
   const filters = record(request?.filters);
+  // kit 0.12.10: a search stored from the norm/ 대신 경로 says so (bridge.ts searchAndStore)
+  const norm = s.backend === "aaa-norm";
   return {
-    ...emptySearch("mq", NOTE_MQ),
+    ...emptySearch(norm ? "aaa-norm" : "mq", norm ? (typeof s.backend_note === "string" ? s.backend_note : storedNormNote({ days: [], scope: null }, null)) : NOTE_MQ),
     stored: true,
     at: typeof s.created_at === "string" ? s.created_at : null,
     aaa_scope: typeof s.created_at === "string" && filters ? listingScopeText(ListingFilter.safeParse(filters.listing).data, s.created_at) : null,
@@ -661,6 +682,18 @@ export class InquiryExporter {
   }
 
   /**
+   * Kit 0.12.10: the norm/ 대신 경로 of a live search (every day from today, judged now - the 출품 창) for a search the CRM
+   * stores ([탐색], the automatic search): the run and the world it ran on; null without the norm/ backend.
+   */
+  async liveNormRun(q: Inquiry, customer: Customer, now: Date, cfg: AgentConfig): Promise<{ run: AaaRun; world: AaaWorld } | null> {
+    if (!this.aaa) return null;
+    const w = await this.aaa.openLive(now, { fresh: true });
+    const rounds = this.rounds;
+    const run = await runAaaSearch(w.world, q, customer, now.toISOString(), cfg, { rounds: rounds ? (k) => rounds.lookup(k) : null });
+    return { run, world: w };
+  }
+
+  /**
    * VIS -> lot key of the hits of an inquiry's live dry run held in memory (kit 0.12.6 - SEARCH_THUMBS of a search not
    * stored); empty when none is held.
    */
@@ -687,7 +720,8 @@ export class InquiryExporter {
   private async tryMq(q: Inquiry, customer: Customer, at: string, cfg: AgentConfig, maxHits: number): Promise<{ search: CloudSearch; input: CloudInquiryInput; lots: Array<{ vis: string; lot_key: string }>; keys: string[] } | { failed: string } | null> {
     const mq = this.mq;
     if (!mq) return null;
-    const skip = mq.unavailable();
+    // kit 0.12.10: a collector before AAA_SEARCH_CONTRACT §8 cannot answer a search over the 출품 창 (cloud/mq-backend.ts)
+    const skip = mq.unavailable() ?? mq.windowUnavailable();
     if (skip) return { failed: skip };
     try {
       const m = await mq.run(q, customer, at, cfg);
@@ -743,6 +777,7 @@ export class InquiryExporter {
       last_reply_at: st.last_reply_at,
       error: st.last_error,
       resting_until: st.breaker_open_until,
+      no_window_until: st.no_window_until,
       t: st.t_label,
       x5: st.x5,
       fallback: this.aaa ? "aaa-norm" : "none",
@@ -843,7 +878,7 @@ export class InquiryExporter {
       } else if (liveKey) {
         // 1. live MQ search (cached for the day and release)
         if (cached?.key === liveKey) found = cached;
-        else if ((mqFailed = this.mq!.unavailable()) === null) {
+        else if ((mqFailed = this.mq!.unavailable() ?? this.mq!.windowUnavailable()) === null) {
           if (budget()) {
             runs += 1;
             const live = await this.tryMq(q, customer, at, cfg, MAX_LIST_HITS);

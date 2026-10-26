@@ -1997,7 +1997,8 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
   function searchLine(sr) {
     var be = str(sr.backend);
     if (be === 'none') return 'AAA 검색 전 — 반환 값 없음';
-    return (sr.stored === true ? '탐색 저장 ' + (sr.at ? hm(sr.at) : '') : '미리 보기 (저장 전)') + ' · 검색 ' + (Number(sr.hits_total) || 0) + ' · 추천 ' + (Number(sr.picks) || 0) + ' · 제외 ' + (Number(sr.excluded) || 0);
+    // kit 0.12.10: a search from AAA's norm/ files (AAA's search could not answer - its note says why)
+    return (sr.stored === true ? '탐색 저장 ' + (sr.at ? hm(sr.at) : '') : '미리 보기 (저장 전)') + (be === 'aaa-norm' ? ' · AAA norm/ 자료' : '') + ' · 검색 ' + (Number(sr.hits_total) || 0) + ' · 추천 ' + (Number(sr.picks) || 0) + ' · 제외 ' + (Number(sr.excluded) || 0);
   }
   function inqStrip(e) {
     var id = str(e.id), cid = e.customer && typeof e.customer === 'object' ? str(e.customer.customer_id) : '', sr = e.search && typeof e.search === 'object' ? e.search : {};
@@ -4101,6 +4102,8 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
       var m = b.mq || {};
       return 'AAA 검색: MQ (X2 → X3) — ' + (m.state === 'connected' ? '연결됨' : '연결 안 됨 (' + str(m.state) + ')') + (m.release ? ' · release ' + str(m.release) + (m.release_source === 'control' ? '' : ' (기본값)') : '')
         + (m.resting_until ? ' · 실패 뒤 쉼 ~' + kst(m.resting_until, true) : '') + (m.error ? ' · 오류: ' + str(m.error) : '')
+        // kit 0.12.10: AAA's answer had no 출품 상태 (a collector before AAA_SEARCH_CONTRACT §8) - searches without a date go to norm/
+        + (m.no_window_until ? ' · 출품 창 미지원 — 날짜 없는 탐색은 시험 대역(norm/)으로 ~' + kst(m.no_window_until, true) : '')
         + ' · 답하지 못하면 ' + (m.fallback === 'aaa-norm' ? '시험 대역 gs://' + str(b.bucket) + '/norm/' + (b.scope ? ' (' + str(b.scope) + ')' : b.latest ? ' (최근 ' + str(b.latest) + ')' : '') : '반환 값 없음');
     }
     // kit 0.12.8: the days a search without a date reads (진행 중 · 예정 전체 - every day from today, no day limit since

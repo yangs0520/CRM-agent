@@ -10,7 +10,7 @@
  * read. Fields that are site tokens or VIN fragments (ext_lot_id, node keys, vin10, OCR fields) are
  * dropped by the schemas; the kept VIN is positions 1-11 only.
  */
-import { LotPrice, type AccidentJudgment, type ColorGroup, type VehicleDetails } from "@crm/contracts";
+import { LotPrice, VIS_RE, type AccidentJudgment, type ColorGroup, type VehicleDetails } from "@crm/contracts";
 import { isMissingChainNode } from "@crm/encoding";
 import { z } from "zod";
 import { normalizeResult, type NormalizedResult } from "../listing.js";
@@ -205,6 +205,12 @@ export interface AaaDay {
   warnings: string[];
   /** Lot text sentences from lot_norm (no VIN or plate), used only for the stand-in T. */
   text_keys: Map<string, string>;
+  /**
+   * Kit 0.12.10: the VIS (VIN 10-17, AAA lot_norm `vis` since enc-2.3.0) by lot_key - the search results' vehicle id (Q34),
+   * kept apart from the lots, which carry VIN 1-11 (`vin11`): nothing the CRM shows or stores holds both. Absent from
+   * days built before 0.12.10 and from files without it.
+   */
+  vis?: Map<string, string>;
 }
 
 // ------------------------------------------------------------------ schemas (unknown keys are stripped)
@@ -290,6 +296,8 @@ const LotNormRow = z.object({
   blocks_present: z.record(z.string(), z.boolean()).nullable().optional(),
   text_key: nstr,
   hope_manwon: nnum,
+  /** Kit 0.12.10: AAA enc-2.3.0 (collector v7.12.0) - VIN 10-17, null without a VIN (never the plate). */
+  vis: nstr,
 });
 const NodeRow = z.object({ layer: z.enum(["W", "D", "I", "C", "O"]), id: z.string(), vec: z.array(z.number()), codebook_version: nstr });
 
@@ -486,9 +494,11 @@ export async function buildAaaDay(input: { date: string; dashboard: { name: stri
   const fullIds = norm.size > 0 && lots.every((l) => norm.get(l.lot_key)?.node_ids);
   if (norm.size > 0 && !fullIds) warnings.push("lot_norm 이 일부 출품만 담고 있어 노드 id 는 대시보드의 12자리 접두를 씁니다");
   const real = new Map<string, RealVector>();
+  const visKeys = new Map<string, string>();
   for (const l of lots) {
     const r = norm.get(l.lot_key);
     if (r?.text_key) textKeys.set(l.lot_key, r.text_key);
+    if (r?.vis && VIS_RE.test(r.vis)) visKeys.set(l.lot_key, r.vis);
     if (r?.hope_manwon && l.hope_manwon === null) l.hope_manwon = posInt(r.hope_manwon);
     if (fullIds) {
       const ids = r!.node_ids!;
@@ -521,6 +531,7 @@ export async function buildAaaDay(input: { date: string; dashboard: { name: stri
     issues,
     warnings,
     text_keys: textKeys,
+    vis: visKeys,
   };
 }
 
@@ -529,8 +540,8 @@ export async function buildAaaDay(input: { date: string; dashboard: { name: stri
  * 전체"): the norm/ stand-in of a search without a date reads every day from `today` on, and each lot keeps its own
  * auction date, so the 출품 창 judges it on its day. A lot key in more than one day's file is kept once, in the order
  * the 출품 창's dedupe_vis keeps a car (AAA_SEARCH_CONTRACT §8.3): still to come on the nearest day, then today's with
- * no result, then a passed one, then any other (the newest). The dashboard carries no VIS (KOLON has no VIN, the others
- * VIN 1-11 only), so a car relisted under another lot key is not found here - AAA's dedupe_vis does that over MQ. Node
+ * no result, then a passed one, then any other (the newest). A car relisted under another lot key is one car by its VIS
+ * (kit 0.12.10 - the lot_norm `vis`; the stand-in's 출품 창 keeps one per VIS, trial/world-core.ts). Node
  * ids are cut to the dashboard's 12-hex prefixes when not every day has its full lot_norm ids (one chain for one node).
  * The first day's versions name the world; a day on another codebook is said in the warnings.
  */
@@ -563,12 +574,15 @@ export function mergeAaaDays(days: readonly AaaDay[], today: string): AaaDay {
   const lots: TrialLot[] = [];
   const real = new Map<string, RealVector>();
   const textKeys = new Map<string, string>();
+  const vis = new Map<string, string>();
   for (const { lot, day } of kept.values()) {
     lots.push(full ? lot : { ...lot, nodes: cut(lot.nodes) });
     const r = day.real.get(lot.lot_key);
     if (r) real.set(lot.lot_key, r);
     const t = day.text_keys.get(lot.lot_key);
     if (t) textKeys.set(lot.lot_key, t);
+    const v = day.vis?.get(lot.lot_key);
+    if (v) vis.set(lot.lot_key, v);
   }
   const warnings = ordered.flatMap((d) => d.warnings.map((w) => `${d.date}: ${w}`));
   const books = [...new Set(ordered.map((d) => d.codebook_version).filter((v): v is string => !!v))];
@@ -588,6 +602,7 @@ export function mergeAaaDays(days: readonly AaaDay[], today: string): AaaDay {
     issues: ordered.flatMap((d) => d.issues),
     warnings,
     text_keys: textKeys,
+    vis,
   };
 }
 

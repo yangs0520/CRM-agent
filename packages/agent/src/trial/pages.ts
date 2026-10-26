@@ -260,6 +260,8 @@ export function lotsBody(f: LotFilter, v: { rows: Array<{ lot: TrialLot; decisio
 
 export interface LotView {
   lot: TrialLot;
+  /** Kit 0.12.10: its VIS from AAA's lot_norm (null without one). With a VIS the page hides VIN 1-11 - never both. */
+  vis?: string | null;
   decision: LotDecision;
   markup: number;
   norms: Array<{ block: string; norm: number }>;
@@ -285,9 +287,10 @@ export function lotBody(v: LotView): string {
 <section class="card"><h2>${esc(l.name)}</h2>
 ${kv([
   ["회사·출품", esc(`${l.site} ${l.venue ?? ""} ${placeOf(l)}`)],
-  ["VIS (차량 식별키)", `<span class="mono">—</span> <span class="muted">시험 자료에 VIN 10~17자리가 없음</span>`],
+  ["VIS (차량 식별키)", v.vis ? `<span class="mono">${esc(v.vis)}</span>` : `<span class="mono">—</span> <span class="muted">시험 자료에 VIN 10~17자리가 없음</span>`],
   ["lot_key", `<span class="mono">${esc(l.lot_key)}</span>`],
-  ["VIN (1~11)", `<span class="mono">${esc(l.vin11 ?? "없음")}</span>`],
+  // VIN 1-11 with the VIS would be the whole VIN: only one of them is shown
+  ["VIN (1~11)", v.vis ? `<span class="muted">VIS 가 있어 보이지 않음</span>` : `<span class="mono">${esc(l.vin11 ?? "없음")}</span>`],
   ["제조사·차종", esc([l.maker, l.family, l.gen, l.trim].filter(Boolean).join(" · ") || "—")],
   ["연식·주행", esc(`${l.year ?? "연식 미상"} · ${l.km !== null ? `${fmtInt(l.km)} km` : "주행 미상"}`)],
   ["연료·변속·차종", esc([l.fuel_label, l.transmission_label, l.body_label].filter(Boolean).join(" · ") || "—")],

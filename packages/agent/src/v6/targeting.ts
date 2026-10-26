@@ -686,6 +686,12 @@ export interface SearchRequestOptions {
 export const listingFilter = (): ListingFilter => ListingFilter.parse({ states: ["upcoming", "in_auction", "passed"], horizon_days: null, passed_until: "round_close", dedupe_vis: true });
 
 /**
+ * How long AUTO AUCTION ANALYSIS may take for an X2 (`deadline.expires_at` = the request's time + this); the norm/
+ * stand-in reads the request's time back from it (kit 0.12.10, trial/world-core.ts - the 출품 창 is judged then).
+ */
+export const X2_DEADLINE_MS = 30_000;
+
+/**
  * The X2 request of an inquiry per mode (AAA_SEARCH_CONTRACT §1.4, §2): `t` is the embedded inquiry text (model) or
  * lot-form sentence (spec). Model and spec send it, 아무거나 with customer data sends the preference T, class and the
  * random draw send none. Every mode keeps the hard filters (scope with generations, price, year, mileage, exclusions,
@@ -756,7 +762,7 @@ export function buildSearchRequest(
     n_block: nBlock,
     spec,
     anything: basis ? { basis, ...(basis === "random" ? { seed: q.inquiry_id } : {}), per_group: 1 } : null,
-    deadline: { lane: "interactive", expires_at: new Date(Date.parse(now) + 30_000).toISOString() },
+    deadline: { lane: "interactive", expires_at: new Date(Date.parse(now) + X2_DEADLINE_MS).toISOString() },
     filters: {
       applied_price_max_manwon: toManwon(bmax, 1 + tol),
       applied_price_min_manwon: toManwon(bmin, 1 - tol),

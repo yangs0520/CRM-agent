@@ -479,7 +479,8 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
       unresolved: null,
     });
     const s = t.search;
-    expect(s).toMatchObject({ backend: "aaa-norm", at: NOW.toISOString(), aaa_date: null, aaa_scope: "진행 중 · 예정 전체 (10-12)", release: `trial-live-${AAA_DATE}_${AAA_DATE}-v6`, codebook: "6.0.0", hits_total: 2, picks: 1, excluded: 1, outcome: "추천 1대", error: null, x2_request: null });
+    // kit 0.12.10: the 출품 창 before ranking (AAA_SEARCH_CONTRACT §8.3) - the day's sold 쏘렌토 never comes back as a hit
+    expect(s).toMatchObject({ backend: "aaa-norm", at: NOW.toISOString(), aaa_date: null, aaa_scope: "진행 중 · 예정 전체 (10-12)", release: `trial-live-${AAA_DATE}_${AAA_DATE}-v6`, codebook: "6.0.0", hits_total: 1, picks: 1, excluded: 0, outcome: "추천 1대", error: null, x2_request: null });
     expect(s.note).toContain("시험 대역 T(문장 임베딩 아님)");
     expect(s.note).toContain("실제 AAA 검색(X2 → X3) 아님");
     expect(s.threshold).toMatch(/^T 유사도 ≥ 0\.400 · 범위 안 1위 0\.\d{3} × 0\.550 → 기준 0\.\d{3}/);
@@ -500,7 +501,7 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
       internal_price_basis: "예측 낙찰가",
     });
     expect(pick.checks).toContain("model match sorento");
-    expect(s.hits.find((h) => !h.picked)).toMatchObject({ house: "K Car · 1004회 · 2002", decision: "제외 — 낙찰 — 자사 낙찰 여부 칸 없음, 제시 안 함", offer_price: null, internal_price: null });
+    expect(s.hits.some((h) => h.house === "K Car · 1004회 · 2002")).toBe(false);
     // inquiries.json lists the test beside the real inquiry; the summary counts it
     const list = inquiries();
     expect(list.backend).toEqual({ kind: "aaa-norm", bucket: aaaGcs.bucket, dates: [AAA_DATE], latest: AAA_DATE, scope: "진행 중 · 예정 전체 (10-12)", error: null });
@@ -608,7 +609,7 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     expect(testFile("reqAgain0001")!.inquiry).toEqual(first.inquiry);
     expect(done("reqAgain0002")).toMatchObject({ ok: false, error: refusal });
     const rows = await db.query<{ search_id: string; backend: string; hits_total: number }>("SELECT search_id, backend, hits_total FROM crm_adhoc_searches ORDER BY search_id");
-    expect(rows.rows).toEqual([{ search_id: "reqAgain0001", backend: "aaa-norm", hits_total: 2 }, { search_id: "reqAgain0002", backend: "none", hits_total: 0 }]);
+    expect(rows.rows).toEqual([{ search_id: "reqAgain0001", backend: "aaa-norm", hits_total: 1 }, { search_id: "reqAgain0002", backend: "none", hits_total: 0 }]);
   });
 
   it("kit 0.12.6 review #6: the clean-up after a test is saved is best effort - a failing bucket is logged (its error class) and the test answered; an old search's file goes before its row", async () => {
@@ -774,7 +775,7 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     request("reqMqTest001", { kind: "INQUIRY_TEST", text: TEXT });
     expect(await b.runOnce()).toMatchObject({ requests: 1, ok: 1 });
     const s = testFile("reqMqTest001")!.inquiry.search;
-    expect(s).toMatchObject({ backend: "mq", release: rel, codebook: "6.0.0", aaa_date: null, aaa_scope: "진행 중 · 예정 전체 (10-11 ~)", hits_total: 2, picks: 1, excluded: 1, outcome: "추천 1대", error: null });
+    expect(s).toMatchObject({ backend: "mq", release: rel, codebook: "6.0.0", aaa_date: null, aaa_scope: "진행 중 · 예정 전체 (10-11 ~)", hits_total: 1, picks: 1, excluded: 0, outcome: "추천 1대", error: null });
     expect(s.note).toBe(`AAA 검색(X2 → X3, MQ) — release ${rel} · T: 시험 T · X5 사용 · 내부 확인용 시험 실행, 저장 · 발송하지 않음`);
     expect(s.process[0]).toMatch(/^방식 model · 1차 사슬 V/);
     expect(s.hits.find((h) => h.picked)).toMatchObject({ house: "K Car · 1004회 · 2001", auction_date: AAA_DATE, offer_price: 39_880_000, internal_price: 31_900_000 });
@@ -822,10 +823,12 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     const w = await aaa.open();
     const rel = w.world.release.release_id;
     const broker = new FakeBroker();
-    // the synthetic day has no VIN: the worker's answer carries a VIS per result, as AAA's X3 does
+    // the synthetic day has no VIN: the worker's answer carries a VIS per result, as AAA's X3 does - and (kit 0.12.10:
+    // the day's sold 쏘렌토 is outside the 출품 창) a passed 2002 with no 희망가, a hit the CRM excludes (적용 가격 없음)
     broker.serve(broker.workerQueue(rel), async (req) => {
       const r = await w.world.search.search(SearchRequest.parse(req));
-      return ["search.text.response.v1", { ...r, results: r.results.map((x, i) => ({ ...x, vis: `TV${100_000 + i}` })) }];
+      const twin = r.results[0] ? [{ ...r.results[0], rank: r.results.length + 1, lot_key: "kcar|R1004|172|B|2002", price: { ...r.results[0].price, status: "거래 가격 없음" as const, result: "유찰", listing_state: "passed" as const, hope_manwon: null, estimate_manwon: null, hammer_manwon: null } }] : [];
+      return ["search.text.response.v1", { ...r, results: [...r.results, ...twin].map((x, i) => ({ ...x, vis: `TV${100_000 + i}` })) }];
     });
     const tracker = new ReleaseTracker(rel);
     const mqClient = new AmqpSearchClient({ connector: broker.connector, tracker, timeoutMs: 500, connectWaitMs: 50, log: () => {} });
@@ -866,7 +869,7 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     expect(stored.rows).toHaveLength(1);
     expect(stored.rows[0]!.search_id).toMatch(/^S-[0-9a-f]{24}$/u);
     expect(stored.rows[0]!.data).toMatchObject({ searched_by: `apps-script:${APPROVER}`, dispatches: [], inquiry_id: "Q2", customer_id: "C1" });
-    expect(logs.some((l) => /^cloud-sync inquiry search=[0-9a-f]{12} picks=1 excluded=1$/u.test(l))).toBe(true);
+    expect(logs.some((l) => /^cloud-sync inquiry search=[0-9a-f]{12} backend=mq picks=1 excluded=1$/u.test(l))).toBe(true);
     // the live run's lot is the one the search stored now (the same AAA answer), never the older round
     const liveKey = (stored.rows[0]!.data.lots as Array<{ lot_key: string; vis: string }>).find((l) => l.vis === picked)!.lot_key;
     expect([job!.view_lots![picked], liveKey === OLD_KEY]).toEqual([liveKey, false]);
@@ -917,19 +920,28 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     const history = inquiries().adhoc;
     expect(history[0]).toMatchObject({ search_id: "flowTest0001", backend: "mq", picks: 1, error: null });
     expect(JSON.stringify(inquiries())).not.toMatch(/lot_key|view_lots/u);
-    // MQ resting after a failure: [탐색] is refused with why - the 시험 대역 is never stored
+    // MQ resting after a failure and no norm/ on this VM: [탐색] is refused with why
     broker.bindings.set("aaa.search", []);
     request("flowTest0002", { kind: "INQUIRY_TEST", text: "쏘렌토" });
     await b.runOnce();
     request("flowSrch0004", { kind: "INQUIRY_SEARCH", customer_id: "C1", inquiry_id: "Q2" });
     await b.runOnce();
     expect(done("flowSrch0004")?.error).toMatch(/^지금 AAA 검색을 할 수 없습니다 — MQ 검색 잠시 쉼/u);
+    // neither MQ nor norm/: nothing to search with
+    const bare = new CloudBridge(db, { store: client(), approvers: [APPROVER], now: () => NOW, heartbeatSeconds: 0, log: () => {}, inquiries: new InquiryExporter({ log: () => {} }) });
+    request("flowSrch0006", { kind: "INQUIRY_SEARCH", customer_id: "C1", inquiry_id: "Q2" });
+    await bare.runOnce();
+    expect(done("flowSrch0006")?.error).toBe(INQUIRY_SEARCH_NO_MQ);
+    // kit 0.12.10: without MQ the norm/ 대신 경로 (PRD §3 D18 · FR-3.11) is searched and stored, and says so
     const noMq = new CloudBridge(db, { store: client(), approvers: [APPROVER], now: () => NOW, heartbeatSeconds: 0, log: () => {}, inquiries: new InquiryExporter({ aaa, log: () => {} }) });
     request("flowSrch0005", { kind: "INQUIRY_SEARCH", customer_id: "C1", inquiry_id: "Q2" });
     request("flowThumb005", { kind: "SEARCH_THUMBS", inquiry_id: "Q2", vis: [picked] });
     await noMq.runOnce();
-    expect(answers(["flowSrch0005", "flowThumb005"])).toEqual({ flowSrch0005: INQUIRY_SEARCH_NO_MQ, flowThumb005: THUMBS_OFF });
-    expect((await db.query("SELECT 1 FROM crm_searches WHERE inquiry_id = 'Q2'")).rows).toHaveLength(1);
+    expect(answers(["flowSrch0005", "flowThumb005"])).toEqual({ flowSrch0005: "ok", flowThumb005: THUMBS_OFF });
+    const norm = await db.query<{ data: Record<string, unknown> }>("SELECT data FROM crm_searches WHERE inquiry_id = 'Q2' ORDER BY created_at DESC, search_id DESC");
+    expect(norm.rows).toHaveLength(2);
+    expect(norm.rows[0]!.data).toMatchObject({ backend: "aaa-norm", backend_note: expect.stringMatching(/^AAA norm\/ 자료로 찾아 저장한 검색 — 진행 중 · 예정 전체 \(10-12\) · AAA 예측 시세 · 순위는 시험 대역 T\(참고\)$/u) });
+    expect(inquiries().inquiries.find((e) => e.id === "Q2")!.search).toMatchObject({ backend: "aaa-norm", stored: true, note: expect.stringMatching(/^AAA norm\/ 자료로 찾아 저장한 검색/u) });
     await mqClient.close();
   });
 
@@ -1028,7 +1040,7 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     expect(hit).toMatchObject({ state: "유찰 · 경매 종료", decision: "제외 — 유찰 — 경매 종료 뒤이거나 경매일 확인 안 됨, 제시 안 함 (Q68)", offer_price: null });
     // 4. the round event decides when the X3 has no round state: AAA announced 경매 종료 at 15:30
     t = Date.parse(`${AAA_DATE}T06:40:00Z`); // 15:40 KST
-    patch2001 = { result: "유찰", hope_manwon: 3000 };
+    patch2001 = { result: "유찰", listing_state: "passed", hope_manwon: 3000 };
     broker.control("auction.round.closed.kcar", { source: "kcar", round_code: "R1004", round_label: "1004회", auction_date: AAA_DATE, state: "closed", starts_at: null, ends_at: `${AAA_DATE}T15:30:00+09:00`, at: new Date(t).toISOString(), basis: "observed" });
     await new Promise((r) => setTimeout(r, 10));
     ({ s, hit } = await run("reqWindow004"));
@@ -1041,6 +1053,92 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     await b.runOnce();
     expect(testFile("reqWindow005")!.inquiry.search).toMatchObject({ backend: "aaa-norm", picks: 1 });
     await mqClient.close();
+  });
+
+  it("kit 0.12.10 (owner 2026-10-26 '특정 날짜 미입력시 탐색 결과 값 반환 불가'): an AAA before §8 - its answer without 출품 상태 - is not used for a search without a date: norm/ answers for the KST hour and says why, [탐색] stores the norm/ search; the next hour asks AAA again and takes an empty answer as it is", async () => {
+    await seed();
+    await new CrmRepository(db).upsertInquiry({ inquiry_id: "Q2", customer_id: "C1", created_at: "2026-10-11T02:00:00Z", text: TEXT, source: "whatsapp", models: ["sorento"], fuels: ["diesel"], year_min: 2020, budget_max: 40_000_000 });
+    let t = NOW.getTime();
+    const aaa = aaaBackend(() => new Date(t));
+    const w = await aaa.open();
+    const rel = w.world.release.release_id;
+    const broker = new FakeBroker();
+    let empty = false;
+    // the collector before AAA_SEARCH_CONTRACT §8: no 출품 상태 in its answer (it ignores the window, sends no 예측 시세)
+    broker.serve(broker.workerQueue(rel), async (req) => {
+      const r = await w.world.search.search(SearchRequest.parse(req));
+      return ["search.text.response.v1", { ...r, results: empty ? [] : r.results.map(({ price: { listing_state: _state, ...price }, ...x }) => ({ ...x, price })) }];
+    });
+    const tracker = new ReleaseTracker(rel);
+    const mqClient = new AmqpSearchClient({ connector: broker.connector, tracker, timeoutMs: 500, connectWaitMs: 50, log: () => {} });
+    await mqClient.connect();
+    const logs: string[] = [];
+    const mq = new MqBackend({ client: mqClient, embedder: new ReleaseAwareEmbedder(w.world.embedder, tracker), tLabel: "시험 T", lots: w.world.lotSource, now: () => t, log: (l) => logs.push(l) });
+    const b = new CloudBridge(db, { store: client(), approvers: [APPROVER], now: () => new Date(t), heartbeatSeconds: 0, log: (l) => logs.push(l), inquiries: new InquiryExporter({ aaa, mq, log: (l) => logs.push(l) }) });
+    const x2s = () => broker.published.filter((p) => p.exchange === "aaa.search").length;
+    request("noWin00001", { kind: "INQUIRY_TEST", text: TEXT });
+    await b.runOnce();
+    const s = testFile("noWin00001")!.inquiry.search;
+    expect(s).toMatchObject({ backend: "aaa-norm", picks: 1, aaa_scope: "진행 중 · 예정 전체 (10-12)" });
+    expect(s.note).toMatch(/^날짜 없는 탐색은 시험 대역\(norm\/\)으로: AAA 검색이 아직 출품 창을 지원하지 않습니다 \(출품 상태 · 예측 시세 없음 — AAA_SEARCH_CONTRACT §8\) · 시험 대역 T/u);
+    expect(x2s()).toBe(1); // the test asked AAA once; the dry run of Q2 then skipped MQ
+    expect(logs).toContain("mq search no-listing-window results=1");
+    // for the rest of the KST hour (12:00 → 13:00 KST): no X2 - the next test, the dry run and [탐색] answer from norm/
+    expect(inquiries().backend.mq).toMatchObject({ no_window_until: "2026-10-11T04:00:00.000Z", resting_until: null });
+    expect(inquiries().inquiries.find((e) => e.id === "Q2")!.search).toMatchObject({ backend: "aaa-norm", stored: false, picks: 1 });
+    t += 30 * 60_000;
+    request("noWin00002", { kind: "INQUIRY_TEST", text: TEXT });
+    request("noWinSrch01", { kind: "INQUIRY_SEARCH", customer_id: "C1", inquiry_id: "Q2" });
+    await b.runOnce();
+    expect(x2s()).toBe(1);
+    expect(testFile("noWin00002")!.inquiry.search).toMatchObject({ backend: "aaa-norm", picks: 1 });
+    expect(done("noWinSrch01")?.ok).toBe(true);
+    const stored = (await db.query<{ data: Record<string, unknown> }>("SELECT data FROM crm_searches WHERE inquiry_id = 'Q2'")).rows;
+    expect(stored).toHaveLength(1);
+    expect(stored[0]!.data).toMatchObject({ backend: "aaa-norm", backend_note: expect.stringContaining("AAA 검색 대신: AAA 검색이 아직 출품 창을 지원하지 않습니다") });
+    expect(logs.some((l) => /^cloud-sync inquiry search=[0-9a-f]{12} backend=aaa-norm picks=1 excluded=0$/u.test(l))).toBe(true);
+    expect(inquiries().inquiries.find((e) => e.id === "Q2")!.search).toMatchObject({ backend: "aaa-norm", stored: true, picks: 1 });
+    // the next KST hour: AAA is asked again - an empty answer is an answer
+    t = Date.parse("2026-10-11T04:00:01Z");
+    empty = true;
+    request("noWin00003", { kind: "INQUIRY_TEST", text: TEXT });
+    await b.runOnce();
+    expect(x2s()).toBe(2);
+    expect(testFile("noWin00003")!.inquiry.search).toMatchObject({ backend: "mq", hits_total: 0 });
+    expect(inquiries().backend.mq).toMatchObject({ no_window_until: null });
+    await mqClient.close();
+  });
+
+  it("kit 0.12.10 (owner 2026-10-26 '차량 사진 참조 값 확인 불가'): AAA's lot_norm VIS reaches the norm/ hits - the rows show it, [사진 보기] (SEARCH_THUMBS) finds the cars of the search, [차량 제시] offers them; VIN 1-11 never leaves the VM", async () => {
+    await seed();
+    await new CrmRepository(db).upsertInquiry({ inquiry_id: "Q2", customer_id: "C1", created_at: "2026-10-11T02:00:00Z", text: TEXT, source: "whatsapp", models: ["sorento"], fuels: ["diesel"], year_min: 2020, budget_max: 40_000_000 });
+    // AAA enc-2.3.0: lot_norm rows carry the VIS (VIN 10-17)
+    const name = `norm/lot_norm_${AAA_DATE}_6.0.0.jsonl.gz`;
+    const rows = gunzipSync(aaaGcs.objects.get(name)!.body).toString("utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>);
+    const VIS = "MT100001";
+    aaaGcs.putBytes(name, gzipSync(Buffer.from(rows.map((r) => JSON.stringify(r.lot_key === SEED_KEY ? { ...r, vis: VIS } : r)).join("\n"), "utf8")), "application/gzip");
+    const b = new CloudBridge(db, { store: client(), approvers: [APPROVER], now: () => NOW, heartbeatSeconds: 0, log: () => {}, thumbs: { available: true }, inquiries: new InquiryExporter({ aaa: aaaBackend(), log: () => {} }) });
+    request("visTest0001", { kind: "INQUIRY_TEST", text: TEXT });
+    request("visSrch0001", { kind: "INQUIRY_SEARCH", customer_id: "C1", inquiry_id: "Q2" });
+    await b.runOnce();
+    const test = testFile("visTest0001")!.inquiry.search;
+    expect(test).toMatchObject({ backend: "aaa-norm", picks: 1 });
+    expect(test.hits.find((h) => h.picked)).toMatchObject({ house: "K Car · 1004회 · 2001", vis: VIS });
+    expect(done("visSrch0001")?.ok).toBe(true);
+    const q2 = inquiries().inquiries.find((e) => e.id === "Q2")!.search;
+    expect(q2).toMatchObject({ backend: "aaa-norm", stored: true, picks: 1 });
+    expect(q2.hits.find((h) => h.picked)).toMatchObject({ vis: VIS, offer_price: 39_880_000 });
+    // the photos of the cars of the test and of the stored search; the stored search's pick offered for approval
+    request("visThumb001", { kind: "SEARCH_THUMBS", search_id: "visTest0001", vis: [VIS] });
+    request("visThumb002", { kind: "SEARCH_THUMBS", inquiry_id: "Q2", vis: [VIS] });
+    request("visProp0001", { kind: "PROPOSAL_DRAFT", customer_id: "C1", inquiry_id: "Q2", vis: [VIS] });
+    await b.runOnce();
+    expect([done("visThumb001")?.ok, done("visThumb002")?.ok, done("visProp0001")?.ok]).toEqual([true, true, true]);
+    expect(await new CrmRepository(db).getDispatch("offer-visProp0001")).toMatchObject({ status: "pending_approval" });
+    // VIN 1-11 stays on the VM (the VIS with it would be the whole VIN)
+    const everything = [...gcs.objects.values()].map((o) => o.body.toString("utf8")).join("\n");
+    expect(everything).not.toContain("KNARH81BDMT");
+    expect(everything).toContain(VIS);
   });
 
   it("a T AAA did not make (the stand-in over MQ, Q63): 0 candidates explained on the 4.1 line, and no T floor on noise cosines (Q70)", async () => {
@@ -1181,8 +1279,9 @@ describe("kit 0.12.8: a search without a date (owner ① 진행 중 · 예정 �
     // the days to come: offered at the 예측 낙찰가
     expect(row("K Car · 1004회 · 2001")).toMatchObject([{ auction_date: D1, state: "예정 D-1", picked: true, offer_price: 39_880_000 }]);
     expect(row("K Car · 5004회 · 2001")).toMatchObject([{ auction_date: D3, state: "예정 D-3", picked: true, offer_price: 39_880_000 }]);
-    // D+5 lists D+1's lots again: a lot to come kept once, on the nearest day; a sold one once, its newest copy
-    expect(s.hits.filter((h) => h.house === "K Car · 1004회 · 2002").map((h) => h.auction_date)).toEqual([D5]);
+    // D+5 lists D+1's lots again: a lot to come kept once, on the nearest day; a sold one never (the 출품 창 before
+    // ranking, kit 0.12.10 - AAA_SEARCH_CONTRACT §8.3)
+    expect(s.hits.filter((h) => h.house === "K Car · 1004회 · 2002")).toEqual([]);
     expect(s.hits.some((h) => h.auction_date === PAST || h.house?.includes("0906회"))).toBe(false);
     // the past day's files were never read; the chosen day read its own
     expect(reads().filter((n) => n.includes(PAST))).toEqual([]);
@@ -1257,7 +1356,6 @@ describe("kit 0.12.8: a search without a date (owner ① 진행 중 · 예정 �
       "kcar|R1004|172|B|2001": { ok: true, seqs: [1, 2, 3, 9], photos: 12, where: "thumbs", kept: 3, extracted: 1 },
       "kcar|R3004|172|B|2001": { ok: true, seqs: [], photos: 8, where: null, kept: 0, extracted: 0 },
       "kcar|R5004|172|B|2001": { ok: false, kind: "unknown_lot" },
-      "kcar|R3004|172|B|2002": { ok: false, kind: "busy" },
       "kcar|R0906|172|B|2001": { ok: true, seqs: [], photos: 5, where: null, kept: 0, extracted: 0 },
     });
     request("reqPhoto0001", { kind: "INQUIRY_TEST", text: TEXT });
@@ -1270,8 +1368,8 @@ describe("kit 0.12.8: a search without a date (owner ① 진행 중 · 예정 �
     expect(photo("K Car · 1004회 · 2001")).toEqual({ count: 12, kept: 3, extracted: 1, state: "ok", at });
     expect(photo("K Car · 3004회 · 2001")).toEqual({ count: 8, kept: 0, extracted: 0, state: "pending", at }); // today: kept around the auction
     expect(photo("K Car · 5004회 · 2001")).toEqual({ count: null, kept: 0, extracted: 0, state: "unknown_lot", at });
-    expect(photo("K Car · 3004회 · 2002")).toEqual({ count: null, kept: 0, extracted: 0, state: "error", at }); // X5 busy for that lot
-    expect(hits.filter((h) => h.photos?.state === "none").length).toBe(hits.length - 4);
+    // (the day's sold lots are not hits any more - the 출품 창 before ranking, kit 0.12.10; X5's busy → error: search-scope.test)
+    expect(hits.filter((h) => h.photos?.state === "none").length).toBe(hits.length - 3);
     // the past day (chosen): listed photos, none kept or extracted, the thumbs deleted at D+2
     expect(testFile("reqPhoto0002")!.inquiry.search.hits.find((h) => h.house === "K Car · 0906회 · 2001")!.photos).toEqual({ count: 5, kept: 0, extracted: 0, state: "expired", at });
     // one question per shown hit (VIN-less KOLON lots too: the lot key is enough), by lot key - never written anywhere
@@ -1293,7 +1391,7 @@ describe("kit 0.12.8: a search without a date (owner ① 진행 중 · 예정 �
     request("reqPhoto0004", { kind: "INQUIRY_TEST", text: TEXT });
     await withAaa(aaaBackend(), old.source).runOnce();
     const oldHits = testFile("reqPhoto0004")!.inquiry.search.hits;
-    expect(oldHits.length).toBeGreaterThan(3);
+    expect(oldHits.length).toBeGreaterThanOrEqual(3);
     expect(oldHits.map((h) => h.photos?.state)).toEqual(oldHits.map(() => "unsupported"));
     expect(old.calls.length).toBe(1);
   });
@@ -1319,18 +1417,16 @@ describe("kit 0.12.8: a search without a date (owner ① 진행 중 · 예정 �
     request("photoSrch001", { kind: "INQUIRY_SEARCH", customer_id: "C1", inquiry_id: "Q2" });
     await b.runOnce();
     expect(done("photoSrch001")?.ok).toBe(true);
-    expect(calls.sort()).toEqual(["kcar|R1004|172|B|2001", "kcar|R1004|172|B|2002"]);
+    // the sold 2002 is no hit any more (the 출품 창 before ranking, kit 0.12.10)
+    expect(calls.sort()).toEqual(["kcar|R1004|172|B|2001"]);
     const stored = (await db.query<{ data: Record<string, unknown> }>("SELECT data FROM crm_searches WHERE inquiry_id = 'Q2'")).rows[0]!.data;
-    expect(Object.keys(stored.hit_photos as object).sort()).toEqual(["kcar|R1004|172|B|2001", "kcar|R1004|172|B|2002"]);
+    expect(Object.keys(stored.hit_photos as object).sort()).toEqual(["kcar|R1004|172|B|2001"]);
     const q2 = inquiries().inquiries.find((e) => e.id === "Q2")!.search;
     expect(q2).toMatchObject({ stored: true, aaa_scope: "진행 중 · 예정 전체 (10-11 ~)" });
-    expect(q2.hits.map((h) => [h.house, h.photos?.state, h.photos?.count])).toEqual([
-      ["K Car · 1004회 · 2001", "ok", 2],
-      ["K Car · 1004회 · 2002", "error", null],
-    ]);
+    expect(q2.hits.map((h) => [h.house, h.photos?.state, h.photos?.count])).toEqual([["K Car · 1004회 · 2001", "ok", 2]]);
     // read back from the stored search: X5 is not asked again
     await b.runOnce();
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(1);
     expect(JSON.stringify(inquiries())).not.toMatch(/kcar\|R|hit_photos|lot_key/u);
     await mqClient.close();
   });

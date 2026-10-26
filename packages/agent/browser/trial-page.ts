@@ -399,9 +399,10 @@ function renderLots(): HTMLElement {
           "div",
           { class: "kv" },
           ...[
-            ["VIS (차량 식별키)", "— (시험 자료에 VIN 10~17자리가 없음)"],
+            // kit 0.12.10: AAA's lot_norm VIS; VIN 1-11 with it would be the whole VIN - only one of them is shown
+            ["VIS (차량 식별키)", w.day.vis?.get(l.lot_key) ?? "— (시험 자료에 VIN 10~17자리가 없음)"],
             ["lot_key", l.lot_key],
-            ["VIN (1~11)", l.vin11 ?? "없음"],
+            ["VIN (1~11)", w.day.vis?.get(l.lot_key) ? "VIS 가 있어 보이지 않음" : (l.vin11 ?? "없음")],
             ["연료 · 변속 · 차종", [l.fuel_label, l.transmission_label, l.body_label].filter(Boolean).join(" · ") || "—"],
             ["가격 상태(원문)", l.price_status_raw ?? "—"],
             ["예측 시세", l.estimate ? `${man(l.estimate.pred_manwon)} · 단계 ${l.estimate.stage ?? "—"} · k=${l.estimate.k ?? "—"}` : "없음"],

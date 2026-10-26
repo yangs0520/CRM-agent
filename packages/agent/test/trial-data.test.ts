@@ -8,7 +8,8 @@ import { fileURLToPath } from "node:url";
 import { AAA_BASELINE, AgentConfig, SearchRequest } from "@crm/contracts";
 import { BLOCKS, encodeF32, isMissingChainNode, MISSING_CHAIN } from "@crm/encoding";
 import { afterEach, describe, expect, it } from "vitest";
-import { classifyLotPrice } from "../src/lot-price.js";
+import { classifyLotPrice, offerPriceForLot } from "../src/lot-price.js";
+import { lotBody } from "../src/trial/pages.js";
 import { BODY_ALIASES, FUEL_ALIASES, LOT_MAKE_ALIASES, MAKE_ALIASES, MODEL_ALIASES, TRANS_ALIASES } from "../src/parser/aliases.js";
 import { RuleBasedInquiryParser } from "../src/parser/rules.js";
 import { discoverAaaDays, loadAaaDay, normalizeResult, parseLotKey, trialDetails, trialEvidence, trialJudgment, trialListing, trialLotPrice } from "../src/trial/aaa-files.js";
@@ -757,5 +758,97 @@ describe("trial search (stand-in for X2 -> X3)", () => {
     expect(clusters.some((c) => isMissingChainNode(c.node_id))).toBe(false);
     expect(clusters.flatMap((c) => c.member_lot_keys).some((k) => k.startsWith("kolon|"))).toBe(false);
     expect(clusters.find((c) => c.member_lot_keys.includes("kcar|R1004|172|B|2001"))!.member_lot_keys).toHaveLength(3); // the three 쏘렌토 MQ4
+  });
+});
+
+describe("kit 0.12.10: the stand-in's 출품 창 (AAA_SEARCH_CONTRACT §8.3) and AAA's lot_norm VIS", () => {
+  const LISTING = { states: ["upcoming", "in_auction", "passed"], horizon_days: null, passed_until: "round_close", dedupe_vis: true } as const;
+  /** The fixture day with AAA's `vis` on its lot_norm rows (enc-2.3.0): `vis` by lot key; a lot not named gets none. */
+  async function dayWithVis(vis: Record<string, string>): Promise<string> {
+    const dir = await tempCopy();
+    const file = join(dir, "norm", `lot_norm_${DATE}_6.0.0.jsonl.gz`);
+    const rows = await gzRows(file);
+    await writeFile(file, gzipSync(Buffer.from(rows.map((r) => JSON.stringify({ ...r, ...(vis[String(r.lot_key)] ? { vis: vis[String(r.lot_key)] } : {}) })).join("\n"), "utf8")));
+    return dir;
+  }
+  /** Every lot of the day in reach (k 50), asked at `at` (its deadline 30 s later - targeting.ts X2_DEADLINE_MS). */
+  async function searchAt(w: Awaited<ReturnType<typeof openTrialWorld>>, at: string, listing: Record<string, unknown> | null) {
+    const [t] = await w.embedder.embedQueries(["쏘렌토 디젤 2021"]);
+    return w.search.search(
+      SearchRequest.parse({
+        request_id: "r-window",
+        release_id: w.release.release_id,
+        codebook: AAA_BASELINE.codebook,
+        embedder: { model: "m", runtime: "r", prefix: "query: ", projection: "mrl256-l2", fingerprint: w.release.embedder_fingerprint },
+        origin: { system: "crm-agent", customer_id: "C1", inquiry_id: "Q1", channel: "whatsapp" },
+        profile: "buyer_text",
+        chunks: [{ chunk_id: "c1", header: { source: "inquiry", date: DATE, section: "body", vin11: null, lang: "ko", lang_src: "ko", translated: false }, tokens: 4, t_block: { dim: 256, dtype: "float32", encoding: "f32le-base64", data: encodeF32(t!) } }],
+        blocks_present: ["T"],
+        deadline: { lane: "interactive", expires_at: new Date(Date.parse(at) + 30_000).toISOString() },
+        filters: listing ? { listing } : {},
+        params: { k: 50 },
+        return: { path: true, block_scores: true, comparables: false },
+      }),
+    );
+  }
+  const SOLD = ["kcar|R1004|172|A|1001", "kcar|R1004|172|A|1002", "kcar|R1004|172|B|2002", "kcar|R1004|172|C|3002", "glovis|1136|1100||0101", "glovis|1136|1100||0104", "kolon|1396|ANSEONG|A|1005", "kolon|1396|ANSEONG|B|2011"];
+  const PASSED = ["kcar|R1004|172|A|1003", "glovis|1136|1100||0102", "glovis|1136|1100||0105", "kolon|1396|ANSEONG|B|2010"];
+
+  it("the day before: lots to come and passed ones (until their round closes), never sold · 상담체결 · cancelled - each with its 출품 상태 in the price", async () => {
+    const w = await openTrialWorld(FIXTURES);
+    const r = await searchAt(w, "2026-10-05T03:00:00Z", LISTING); // 10-05 12:00 KST
+    const keys = r.results.map((x) => x.lot_key);
+    for (const k of SOLD) expect(keys, k).not.toContain(k);
+    for (const k of PASSED) expect(keys, k).toContain(k);
+    expect(r.results.find((x) => x.lot_key === "kcar|R1004|172|B|2001")!.price.listing_state).toBe("upcoming");
+    expect(r.results.find((x) => x.lot_key === "glovis|1136|1100||0102")!.price.listing_state).toBe("passed");
+    expect(r.results.every((x) => x.price.listing_state === "upcoming" || x.price.listing_state === "passed")).toBe(true);
+    expect(r.diagnostics).toMatchObject({ listing_outside: SOLD.length, listing_same_vis: 0 });
+    // the same search without the window (a chosen day): as before - the sold lots come back, no 출품 상태
+    const day = await searchAt(w, "2026-10-05T03:00:00Z", null);
+    expect(day.results.map((x) => x.lot_key)).toEqual(expect.arrayContaining(SOLD.filter((k) => k !== "kolon|1396|ANSEONG|B|2011")));
+    expect(day.results.every((x) => x.price.listing_state === undefined)).toBe(true);
+  });
+
+  it("on the auction day the lots with no result are in auction until 18:00 KST (AAA's default 경매 종료), then nothing is offered; in_auction and the horizon are honoured", async () => {
+    const w = await openTrialWorld(FIXTURES);
+    const noon = await searchAt(w, "2026-10-06T03:00:00Z", LISTING); // 12:00 KST
+    expect(noon.results.find((x) => x.lot_key === "kcar|R1004|172|B|2001")!.price.listing_state).toBe("in_auction");
+    expect(noon.results.find((x) => x.lot_key === "glovis|1136|1100||0102")!.price.listing_state).toBe("passed");
+    // without in_auction in the states only the passed lots stay
+    const noLive = await searchAt(w, "2026-10-06T03:00:00Z", { ...LISTING, states: ["upcoming", "passed"] });
+    expect(new Set(noLive.results.map((x) => x.price.listing_state))).toEqual(new Set(["passed"]));
+    // after 경매 종료 (18:00 KST): the round closed - no lot of the day is in the window
+    const evening = await searchAt(w, "2026-10-06T10:00:00Z", LISTING); // 19:00 KST
+    expect(evening.results).toEqual([]);
+    // a horizon: the 10-06 lots are beyond 10-03 + 1 day; the passed ones are not lots to come
+    const far = await searchAt(w, "2026-10-03T03:00:00Z", { ...LISTING, horizon_days: 1 });
+    expect(new Set(far.results.map((x) => x.price.listing_state))).toEqual(new Set(["passed"]));
+    expect((await searchAt(w, "2026-10-03T03:00:00Z", LISTING)).results.some((x) => x.price.listing_state === "upcoming")).toBe(true);
+  });
+
+  it("reads AAA's VIS from lot_norm (enc-2.3.0) into the results - a malformed one is not used, KOLON has none - and keeps one lot per VIS (to come before passed)", async () => {
+    // 그랜저 0102 (passed) and 0103 (to come) are the same car
+    const dir = await dayWithVis({ "kcar|R1004|172|B|2001": "MT100001", "glovis|1136|1100||0102": "LA200002", "glovis|1136|1100||0103": "LA200002", "kcar|R1004|172|B|2003": "IOQ00003" });
+    const w = await openTrialWorld(dir);
+    expect([...(w.day.vis ?? new Map())].sort()).toEqual([["glovis|1136|1100||0102", "LA200002"], ["glovis|1136|1100||0103", "LA200002"], ["kcar|R1004|172|B|2001", "MT100001"]]);
+    const r = await searchAt(w, "2026-10-05T03:00:00Z", LISTING);
+    const visOf = (k: string) => r.results.find((x) => x.lot_key === k)?.vis;
+    expect(visOf("kcar|R1004|172|B|2001")).toBe("MT100001");
+    expect(visOf("kcar|R1004|172|B|2003")).toBeNull(); // IOQ00003 is no VIS
+    expect(visOf("kolon|1396|ANSEONG|A|1004")).toBeNull();
+    expect(visOf("glovis|1136|1100||0103")).toBe("LA200002");
+    expect(r.results.some((x) => x.lot_key === "glovis|1136|1100||0102")).toBe(false);
+    expect(r.diagnostics).toMatchObject({ listing_same_vis: 1 });
+    // dedupe_vis off: both copies
+    const both = await searchAt(w, "2026-10-05T03:00:00Z", { ...LISTING, dedupe_vis: false });
+    expect(both.results.filter((x) => x.vis === "LA200002").map((x) => x.lot_key).sort()).toEqual(["glovis|1136|1100||0102", "glovis|1136|1100||0103"]);
+    // the trial lot page shows the VIS and then never VIN 1-11 (both would be the whole VIN)
+    const lot = w.byKey.get("kcar|R1004|172|B|2001")!;
+    const base = { lot, decision: offerPriceForLot(trialLotPrice(lot), AgentConfig.parse({})), markup: 1.25, norms: [], similar: [], clusterSize: null };
+    const withVis = lotBody({ ...base, vis: "MT100001" });
+    expect(withVis).toContain("MT100001");
+    expect(withVis).not.toContain(lot.vin11!);
+    expect(lotBody({ ...base, vis: null })).toContain(lot.vin11!);
   });
 });
