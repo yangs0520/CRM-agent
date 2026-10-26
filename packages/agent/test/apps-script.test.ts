@@ -2852,6 +2852,29 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
     }
   });
 
+  it("kit 0.12.9 review: an inquiry inquiries.json no longer lists (it keeps the newest 300 of 14 days) still counts when the customer's messages name it - [새 거래] on in the strip and the card, the dialog offers it by its number", async () => {
+    const st = withInquiryNos(syntheticState());
+    st.customers.deals.find((d) => d.deal_id === "D-0007")!.status = "done";
+    // Test Buyer (cus-2): no inquiry in inquiries.json, but its message came of one (an older inquiry)
+    Object.assign(st.messages.messages.find((m) => m.message_id === "msg-002")!, { labels: [{ label: "inquiry.stock", source: "rules", confidence: 0.9 }], inquiry_id: "inq-old", inquiry_no: "INQ_260901-004" });
+    seed(gcs, st);
+    const { page, problems } = await open(1440);
+    try {
+      await page.click('nav button[data-tab="chat"]');
+      await page.click('button.contact[data-customer="cus-2"]');
+      expect(await page.locator("section.thread [data-need-inq]").count()).toBe(0);
+      expect(await page.locator('aside.info [data-act="new-deal"]').isDisabled()).toBe(false);
+      expect(await page.locator("aside.info [data-need-inq]").count()).toBe(0);
+      await page.click('aside.info [data-act="new-deal"]');
+      const options = await page.locator("#dcInq option").evaluateAll((els: Element[]) => els.map((e) => [(e as HTMLOptionElement).value, (e.textContent ?? "").split(" · ")[0]]));
+      expect(options).toEqual([["inq-old", "INQ_260901-004"]]);
+      expect(await page.inputValue("#dcInq")).toBe("inq-old");
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
   it("고객 로그: the timeline by kind, newest first, markup as text; 390 px without sideways scroll", async () => {
     const { page, problems } = await open();
     try {

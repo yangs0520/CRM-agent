@@ -1739,7 +1739,9 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
     var FIELD = { title: '차량', status: '상태', currency: '통화', offer_amount: '제시가', pi_no: 'PI 번호', pi_amount: 'PI 금액', terms: '조건', next_action: '다음 할 일', stage: '단계', erp_ref: 'ERP 계약' };
     // kit 0.12.6: the 14 → 13 table's renumbering is an edit of the stage (from → to) with the note saying why
     if (ch.length === 1 && ch[0] === 'stage' && e.note) return ref + ' ' + str(e.note);
-    return ref + ' 수정 — ' + (ch.length ? ch.map(function (k) { var to = data.changed[k] && data.changed[k].to; return (FIELD[k] || k) + (k === 'status' ? ' ' + (DEAL_STATUS[to] || str(to)) : ''); }).join(' · ') : '—');
+    // kit 0.12.9: a link by a 견적번호 (PI_…) is the ERP's quote, not yet its contract
+    var erpWord = function (to) { return /^PI_/.test(str(to)) ? 'ERP 견적' : FIELD.erp_ref; };
+    return ref + ' 수정 — ' + (ch.length ? ch.map(function (k) { var to = data.changed[k] && data.changed[k].to; return (k === 'erp_ref' ? erpWord(to) : FIELD[k] || k) + (k === 'status' ? ' ' + (DEAL_STATUS[to] || str(to)) : ''); }).join(' · ') : '—');
   }
   /*
    * 거래 단계 제안 (PRD Q73): what a customer message's labels suggest for the customer's open deal. Staff confirm it.
@@ -3699,8 +3701,18 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
     var list = arr(model().inq[cid]).filter(function (e) { return e && typeof e === 'object' && str(e.id); }).map(function (e) {
       return { id: str(e.id), no: inqNo(e), at: str(e.at), target: inqTarget(e) };
     });
+    var seen = {};
+    list.forEach(function (c) { seen[c.id] = true; });
     var x = mid ? msgList().filter(function (y) { return str(y.message_id) === mid; })[0] : null, qid = x ? str(x.inquiry_id) : '';
-    if (qid && !list.some(function (c) { return c.id === qid; })) list.push({ id: qid, no: INQ_NO_RE.test(str(x.inquiry_no)) ? str(x.inquiry_no) : '', at: '', target: '' });
+    if (qid && !seen[qid]) { seen[qid] = true; list.push({ id: qid, no: INQ_NO_RE.test(str(x.inquiry_no)) ? str(x.inquiry_no) : '', at: '', target: '' }); }
+    // kit 0.12.9 review: inquiries.json keeps only the newest inquiries (300 in 14 days) - an inquiry the customer's
+    // messages name is still one a deal can start from (the VM accepts it), with its number from messages.json
+    msgList().forEach(function (y) {
+      var q = str(y && y.inquiry_id);
+      if (!q || seen[q] || str(y.customer && y.customer.customer_id) !== cid) return;
+      seen[q] = true;
+      list.push({ id: q, no: INQ_NO_RE.test(str(y.inquiry_no)) ? str(y.inquiry_no) : '', at: str(y.at), target: '' });
+    });
     var open = function (c) { return dealOfInq(cid, c.id); };
     var pick = qid || (list.filter(function (c) { return !open(c); })[0] || list[0] || {}).id || '';
     return { list: list, pick: pick };
