@@ -111,7 +111,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { VIS_RE, type AgentConfig, type Customer, type Inquiry, type Vehicle } from "@crm/contracts";
 import { approvalContext, approvalRows, draftNotes, draftTemplate, draftWebPage, isWebRelease, type DraftSellerInfo, type DraftTemplateInfo } from "../admin/approvals.js";
-import { readSeller } from "../erp/buyers.js";
+import { digitsLast4, readSeller } from "../erp/buyers.js";
 import { erpDealSync } from "../erp/deal-stages.js";
 import { dealRefs, docHolder, docNumber, readDocs } from "../erp/docs.js";
 import { PI_NO_RE } from "../erp/ledger.js";
@@ -191,7 +191,7 @@ import { FILE_OBJECTS, FILE_PARTS, isMessageLabel, LABEL_GROUPS, MESSAGE_LABELS,
 import type { Db } from "../storage/db.js";
 import { effectiveStage, MessageStageRepository } from "../storage/message-stages.js";
 import { MESSAGE_STATES, MessageRepository, type ConsentRecord, type MessageState, type StoredMessage } from "../storage/messages.js";
-import { CrmRepository, DispatchStateError, inquiryNos, notCancelledSql, type DispatchRow } from "../storage/repository.js";
+import { cancelWindowEnd, CrmRepository, DispatchStateError, inquiryNos, notCancelledSql, type DispatchRow } from "../storage/repository.js";
 import { SettingsStore } from "../storage/settings.js";
 import { BUYER_WITHDRAWN, buyerWithdrawn, ConsentWithdrawnError, DispatchApprovals, SEND_NOW_NOTE, SendCancelError, SendUnavailableError, TG_SEND_REFUSED, withdrawnCustomers } from "../v6/approvals.js";
 import { buildBuyers, type CloudBuyers } from "./buyers.js";
@@ -341,12 +341,27 @@ export const SEND_NOW_DIFFERS = "화면에 보인 글과 VM 이 만든 글이 �
 export const sendNowHeld = (why: string): string => `초안을 발송 승인에 올렸습니다 — 바로 보내지 못한 까닭: ${why}`;
 /** The same, said again from the database for a [보내기] whose answer was lost and whose draft is not approved. */
 export const SEND_NOW_HELD = "초안을 발송 승인에 올렸습니다 — 바로 보내지 못했습니다(발송 승인에서 확인하세요)";
+/**
+ * Kit 0.12.11 review (L5): a [보내기] is approved only this soon after the press (req.at - the web API's own time, the VM's
+ * clock): a request a stopped or slow pass reaches later (a pass killed between the draft and its approval is taken over
+ * after CLAIM_STALE_MS) leaves its draft on the card instead - the approver may no longer expect it to go.
+ */
+export const SEND_NOW_MAX_AGE_MS = 2 * 60_000;
+/** Why such a [보내기] was not approved (sendNowHeld's reason). */
+export const SEND_NOW_STALE = "[보내기]를 누른 지 2분이 넘어 VM 이 처리했습니다 — 글을 다시 보고 승인하세요";
 const SHA256_RE = /^[0-9a-f]{64}$/u;
 /** A VM slot marked in a render (private-use characters no type holds), turned back into {{slot}} - the screen's form. */
 const SLOT_MARK = ["\uE000", "\uE001"] as const;
 const SLOT_MARK_G = /\uE000([a-z0-9_]+)\uE001/gu;
 /** SHA-256 (hex) of a text as UTF-8 - shown_sha256 and data.screen_sha256. */
 export const textSha256 = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
+/**
+ * Kit 0.12.11 review (L6): {{g9_bank}} in the screen's form of a text names the account it stands for - the last four
+ * digits of G9's seller account the screen showed (templates.json seller.account_last4) and the VM puts in (readSeller,
+ * in the pass) - so an account an ERP import changed in between holds the [보내기] (SEND_NOW_DIFFERS). Only the
+ * fingerprint carries it (shown_sha256 · data.screen_sha256 are SHA-256); templates.json shows the same four digits.
+ */
+export const g9BankSlot = (accountDigits: string): string => `{{g9_bank:${digitsLast4(accountDigits)}}}`;
 /** MESSAGE_STAGE (kit 0.12.6): staff's stage of a message, 0 (none of the stages) - 13. */
 export const MESSAGE_STAGE_RANGE_ERROR = `메시지 단계는 0(해당 없음) ~ ${DEAL_STAGE_COUNT} 입니다`;
 /**
@@ -597,7 +612,8 @@ export interface CloudDecided {
   send_error: string | null;
   /**
    * Kit 0.12.11: a queued one - when the sender may take it (the approval + the cancel window, CRM_SEND_DELAY_SECONDS);
-   * [보내기 취소] (DISPATCH_CANCEL) stops it until the sender takes it. Null otherwise.
+   * [보내기 취소] (DISPATCH_CANCEL) stops it until then. Null otherwise - kit 0.12.11 review: also once the sender tried it
+   * (a retry's time is no cancel window; storage/repository.ts cancelWindowEnd).
    */
   send_at: string | null;
 }
@@ -744,6 +760,11 @@ export interface BuildStateOptions {
   tests?: readonly CloudInquiry[];
   /** TG_SEND_ENABLED of this VM (customers.json channels, buyers.json telegram.send_enabled). */
   telegramSend?: boolean;
+  /**
+   * Kit 0.12.11 review (L7): the cancel window of a Telegram approval on this VM (CRM_SEND_DELAY_SECONDS - customers.json
+   * channels.send_delay_seconds: the screen's texts say this number, nothing of a window at 0). Default 0.
+   */
+  sendDelaySeconds?: number;
   /** ERP_DRIVE_FOLDER is set (buyers.json erp.configured). */
   erpConfigured?: boolean;
   /** Kit 0.12.9: the ERP links and moves open deals on this VM (customers.json erp_auto_stage). */
@@ -845,7 +866,7 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
   const inquiries = await (opts.inquiries ?? new InquiryExporter()).build(db, now, cfg, tests, { autoSearch: opts.autoSearch === true });
   // customers, deals, notes (대화 · 고객 로그 · 거래 진행); the ERP buyers (대화 › 바이어)
   const telegramSend = opts.telegramSend === true;
-  const customers = await buildCustomers(db, now, { telegramSend, erpAutoStage: opts.erpAutoStage === true });
+  const customers = await buildCustomers(db, now, { telegramSend, erpAutoStage: opts.erpAutoStage === true, sendDelaySeconds: opts.sendDelaySeconds ?? 0 });
   const buyers = await buildBuyers(db, now, { telegramSend, erpConfigured: opts.erpConfigured === true });
   // the boilerplate types in use and the STUDIO pages requested for customers (kit 0.12.0)
   const templates = await buildTemplates(db, now);
@@ -909,13 +930,16 @@ const DECIDED_SEND_STATES: ReadonlySet<string> = new Set(["queued", "sending", "
 /**
  * 최근 결정 (CloudDecided, kit 0.12.10): each decision with its first recipient - the stored name, the dispatch's
  * channel (else the customer's) - and the send columns the tg-user sender writes (send_state · sent_at · send_error);
- * kit 0.12.11: a queued one's send_at (the end of its cancel window).
+ * kit 0.12.11: a queued one's send_at (the end of its cancel window - kit 0.12.11 review: none once the sender tried it).
  */
 async function decidedRows(db: Db, rows: readonly DispatchRow[]): Promise<CloudDecided[]> {
   const ids = rows.map((d) => d.dispatch_id);
   const { rows: cols } = ids.length
-    ? await db.query<{ dispatch_id: string; send_state: string | null; sent_at: Date | string | null; send_error: string | null; next_send_at: Date | string | null; name: string | null; customer_channel: string | null; known: boolean }>(
-        `SELECT d.dispatch_id, d.send_state, d.sent_at, d.send_error, d.next_send_at, c.data->>'name' AS name, c.channel AS customer_channel, c.customer_id IS NOT NULL AS known
+    ? await db.query<{
+        dispatch_id: string; send_state: string | null; sent_at: Date | string | null; send_error: string | null; next_send_at: Date | string | null; send_attempts: number;
+        name: string | null; customer_channel: string | null; known: boolean;
+      }>(
+        `SELECT d.dispatch_id, d.send_state, d.sent_at, d.send_error, d.next_send_at, d.send_attempts, c.data->>'name' AS name, c.channel AS customer_channel, c.customer_id IS NOT NULL AS known
            FROM crm_dispatches d LEFT JOIN crm_customers c ON c.customer_id = d.data->'recipient_ids'->>0
           WHERE d.dispatch_id = ANY($1::text[])`,
         [ids],
@@ -934,7 +958,7 @@ async function decidedRows(db: Db, rows: readonly DispatchRow[]): Promise<CloudD
       send_state: r?.send_state && DECIDED_SEND_STATES.has(r.send_state) ? (r.send_state as CloudDecided["send_state"]) : null,
       sent_at: isoOrNull(r?.sent_at ?? null),
       send_error: r?.send_error ? r.send_error.slice(0, 300) : null,
-      send_at: r?.send_state === "queued" && d.status === "approved" ? isoOrNull(r.next_send_at) : null,
+      send_at: r ? cancelWindowEnd({ ...r, status: d.status }) : null,
     };
   });
 }
@@ -1159,6 +1183,24 @@ export function checkRequest(raw: unknown, fileId: string, approvers: readonly s
   if (!(MESSAGE_STATES as readonly unknown[]).includes(r.state)) return { ok: false, error: "처리 상태를 고르세요" };
   out.state = r.state as MessageState;
   return { ok: true, request: out };
+}
+
+/**
+ * DISPATCH_CANCEL ([보내기 취소], kit 0.12.11) of a checked request - the one code the bridge and (kit 0.12.11 review M1)
+ * the web API run: DispatchApprovals.cancel by the screen's actor (web:<address> · apps-script:<address>). Null when it
+ * is cancelled (or was before - the same request again), else the refusal the screen shows.
+ */
+export async function cancelRequest(approvals: Pick<DispatchApprovals, "cancel">, req: CloudRequest): Promise<string | null> {
+  const by = screenActor(req);
+  if (by.length > 80) return "승인자 계정 이름이 너무 깁니다 (80자까지)";
+  try {
+    await approvals.cancel(req.dispatch_id!, { by });
+    return null;
+  } catch (err) {
+    if (err instanceof SendCancelError) return err.message;
+    if (err instanceof RangeError) return "승인자 계정 이름이 잘못되었습니다";
+    throw err;
+  }
 }
 
 const isStage = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= DEAL_STAGE_COUNT;
@@ -1820,7 +1862,8 @@ export class CloudBridge {
     if (this.opts.erpAutoStage === true) await this.erpDeals(report);
     const tests = await this.loadTests();
     const state = await buildCloudState(this.db, {
-      now: this.now, inquiries: this.inquiries, tests, telegramSend: this.telegramSend, erpConfigured: !!this.opts.erp, erpAutoStage: this.opts.erpAutoStage === true, autoSearch: this.opts.autoSearch === true,
+      now: this.now, inquiries: this.inquiries, tests, telegramSend: this.telegramSend, sendDelaySeconds: this.approvals.sendDelaySeconds,
+      erpConfigured: !!this.opts.erp, erpAutoStage: this.opts.erpAutoStage === true, autoSearch: this.opts.autoSearch === true,
       tgStatusFile: this.opts.tgStatusFile ?? null,
       customerPages: this.opts.studio?.customerPages === true,
       photoInfoAvailable: this.opts.studio?.canRequest === true,
@@ -2174,15 +2217,10 @@ export class CloudBridge {
       return;
     }
     if (req.kind === "DISPATCH_CANCEL") {
-      // kit 0.12.11 ([보내기 취소]): an approved Telegram send the sender has not taken yet; one cancelled before is done
-      if (by.length > 80) throw new Refused("승인자 계정 이름이 너무 깁니다 (80자까지)");
-      try {
-        await this.approvals.cancel(req.dispatch_id!, { by });
-      } catch (err) {
-        if (err instanceof SendCancelError) throw new Refused(err.message);
-        if (err instanceof RangeError) throw new Refused("승인자 계정 이름이 잘못되었습니다");
-        throw err;
-      }
+      // kit 0.12.11 ([보내기 취소]): an approved Telegram send inside its window; one cancelled before is done. The dedicated
+      // address's is done by the web API at once (answered there - this pass never sees it); here the Apps Script screen's
+      const refused = await cancelRequest(this.approvals, req);
+      if (refused) throw new Refused(refused);
       return;
     }
     const m = await this.messages.getMessage(req.message_id!);
@@ -2302,7 +2340,8 @@ export class CloudBridge {
    * the VM's slots as {{slot}} - against shown_sha256), then DispatchApprovals.approve with every gate as on the card (by
    * web:<address>, note SEND_NOW_NOTE, confirm_account as ticked; a Telegram send waits out its cancel window). Anything
    * that stops it leaves the draft on the 발송 승인 card and answers the request done with why (SEND_NOW_DIFFERS,
-   * sendNowHeld); the same person's approval found again (an answer lost) is done.
+   * sendNowHeld); the same person's approval found again (an answer lost) is done. Kit 0.12.11 review (L5): not more than
+   * SEND_NOW_MAX_AGE_MS after the press (req.at; none or unreadable counts as too old) - held with SEND_NOW_STALE.
    */
   private async approveNow(req: CloudRequest, by: string, id: string): Promise<string | void> {
     const decided = (row: DispatchRow): string | void => {
@@ -2312,6 +2351,8 @@ export class CloudBridge {
     const row = await this.crm.getDispatch(id);
     if (!row) throw new Error("send-now draft missing");
     if (row.status !== "pending_approval") return decided(row);
+    const pressed = Date.parse(req.at ?? "");
+    if (Number.isNaN(pressed) || this.now().getTime() - pressed > SEND_NOW_MAX_AGE_MS) return sendNowHeld(SEND_NOW_STALE);
     const vm = typeof row.screen_sha256 === "string" ? row.screen_sha256 : textSha256(String(row.body ?? ""));
     if (vm !== req.shown_sha256) return SEND_NOW_DIFFERS;
     try {
@@ -2486,8 +2527,10 @@ export class CloudBridge {
       }
       erpVids = [...new Set(req.erp_vids)];
     }
+    // the seller row read once: its block goes in the text, its last four digits in the screen's form ([보내기], g9BankSlot)
+    const seller = vars.includes("g9_bank") ? await readSeller(this.db) : null;
     if (vars.includes("g9_bank")) {
-      const block = bankBlock(await readSeller(this.db), lang);
+      const block = bankBlock(seller, lang);
       if (!block) throw new Refused("ERP 판매자 계좌가 없습니다 — ERP 원장의 판매자 설정(settings.seller) 은행 · 계좌를 확인하고 다시 불러오세요");
       values.g9_bank = block;
     }
@@ -2542,12 +2585,13 @@ export class CloudBridge {
       ...(Object.keys(manual).length ? { manual } : {}),
     };
     // [보내기] (kit 0.12.11): the text as the screen showed it - its own edit as sent, else the VM's render with the slots the
-    // screen leaves to the VM as {{slot}} (G9's account always, the name when it is not the ERP buyer's - TEMPLATES-8)
+    // screen leaves to the VM as {{slot}} (G9's account always - kit 0.12.11 review: as {{g9_bank:<last 4 digits>}} of the
+    // account this pass puts in -, the name when it is not the ERP buyer's - TEMPLATES-8)
     let shown: string | undefined;
     if (req.send_now === true) {
       const vmSlots = vars.filter((v) => v === "g9_bank" || (v === "buyer_name" && nameSource !== "erp"));
       shown = req.body ?? renderTemplate(t, lang, { ...values, ...Object.fromEntries(vmSlots.map((v) => [v, `${SLOT_MARK[0]}${v}${SLOT_MARK[1]}`])) })
-        .replace(SLOT_MARK_G, "{{$1}}")
+        .replace(SLOT_MARK_G, (_m, name: string) => (name === "g9_bank" ? g9BankSlot(seller?.account_digits ?? "") : `{{${name}}}`))
         .trim();
     }
     await this.recordDraft({

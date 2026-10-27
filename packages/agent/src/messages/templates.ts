@@ -382,8 +382,13 @@ export async function linkedBuyer(q: Queryable, customerId: string): Promise<{ c
   return rows[0] ? { code: rows[0].code, in_erp: rows[0].in_erp === true } : null;
 }
 
-/** One line, at most 80 characters, never a placeholder or anything with "{{"; null otherwise. */
-function nameText(v: string | null | undefined): string | null {
+/**
+ * A name as {{buyer_name}} takes it: control, format and line separator characters as spaces, runs of white space as
+ * one, trimmed, at most 80 characters; null for none, a placeholder (messages/aliases.ts) or anything with "{{". Kit
+ * 0.12.11 review (L2): buyers.json carries an ERP buyer's name read so (text_name), so the screen's preview fills the
+ * slot with exactly what the VM puts in.
+ */
+export function nameText(v: string | null | undefined): string | null {
   const s = (v ?? "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/gu, " ").trim();
   if (!s || s.includes("{{") || isPlaceholderName(s)) return null;
   return [...s].slice(0, 80).join("");

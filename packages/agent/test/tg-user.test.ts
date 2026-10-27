@@ -26,7 +26,7 @@ import {
   type TgUserCommand,
   type TgUserLockConnection,
 } from "../src/telegram/user/cli.js";
-import { ConsentWithdrawnError, DispatchApprovals, SEND_CANCEL_NOTHING, SEND_CANCEL_TOO_LATE, SEND_CANCELLED, SendCancelError, withdrawnCustomers } from "../src/v6/approvals.js";
+import { ConsentWithdrawnError, DispatchApprovals, SEND_CANCEL_NOTHING, SEND_CANCEL_TOO_LATE, SEND_CANCEL_TRIED, SEND_CANCEL_WINDOW_OVER, SEND_CANCELLED, SendCancelError, withdrawnCustomers } from "../src/v6/approvals.js";
 import { sendDelayFromEnv } from "../src/telegram/config.js";
 import {
   DEFAULT_TG_CONTACTS_INTERVAL_HOURS,
@@ -911,6 +911,36 @@ describe("the cancel window of a Telegram approval (kit 0.12.11 - CRM_SEND_DELAY
     advance(31_000);
     await db.query("UPDATE crm_dispatches SET send_state = 'sending' WHERE dispatch_id = 'draft-race1'");
     await expect(approvals.cancel("draft-race1", { by: "kim" })).rejects.toThrow(SEND_CANCEL_TOO_LATE);
+  });
+
+  it("kit 0.12.11 review: [보내기 취소] only inside the window and for a send the sender never tried - one whose answer was lost (NETWORK, put back for later: it may have gone) and one past its window (the sender stopped) are refused and left as they are; the screens get no window for the tried one", async () => {
+    await recipient();
+    const approvals = new DispatchApprovals(crm, () => clock.toISOString(), { telegramSend: true, sendDelaySeconds: 30 });
+    await pending("draft-try01");
+    await approvals.approve("draft-try01", { by: "kim" });
+    // the window over, the sender takes it and Telegram's answer is lost: counted, queued again for later
+    advance(31_000);
+    const api = new FakeApi();
+    api.results.push(new TgUserError("NETWORK", "Telegram 응답 없음(보내기 · 20초)"));
+    expect(await sender(api).run(ACCOUNT.user_id)).toMatchObject({ requeued: 1 });
+    expect(await row("draft-try01")).toMatchObject({ send_state: "queued", send_attempts: 1 });
+    await expect(approvals.cancel("draft-try01", { by: "kim" })).rejects.toThrow(new SendCancelError(SEND_CANCEL_TRIED));
+    // the same inside a window again (its retry time ahead): still tried - never "보내지 않습니다"
+    await db.query("UPDATE crm_dispatches SET next_send_at = $2, send_error = NULL WHERE dispatch_id = $1", ["draft-try01", new Date(clock.getTime() + 60_000).toISOString()]);
+    await expect(approvals.cancel("draft-try01", { by: "kim" })).rejects.toThrow(SEND_CANCEL_TRIED);
+    // past the window while the sender did not run (sending off, PEER_FLOOD …): the offer counts as sent - refused
+    await pending("draft-late01");
+    await approvals.approve("draft-late01", { by: "kim" });
+    const lateEnd = new Date(clock.getTime() + 30_000).toISOString();
+    advance(30_000);
+    await expect(approvals.cancel("draft-late01", { by: "kim" })).rejects.toThrow(new SendCancelError(SEND_CANCEL_WINDOW_OVER));
+    expect(await row("draft-late01")).toMatchObject({ send_state: "queued", send_error: null, send_attempts: 0 });
+    expect(await data("draft-late01")).not.toHaveProperty("send_cancelled_by");
+    // the screens: the tried one has no window (no [보내기 취소]); the late one's end as it was (its countdown is over)
+    const st = await buildCloudState(db, { now: () => clock, telegramSend: true, sendDelaySeconds: 30 });
+    const sendAt = (id: string) => st.approvals.recent_decided.find((d) => d.dispatch_id === id)?.send_at;
+    expect([sendAt("draft-try01"), sendAt("draft-late01")]).toEqual([null, lateEnd]);
+    expect(st.customers.channels.send_delay_seconds).toBe(30);
   });
 
   it("CRM_SEND_DELAY_SECONDS=0: queued for the sender's next pass, as before 0.12.11", async () => {

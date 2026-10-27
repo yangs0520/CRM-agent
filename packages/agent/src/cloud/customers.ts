@@ -38,7 +38,7 @@ import { docHolder, docIndex, docNumber, dealRefs, ERP_STAGE, erpStageName, newe
 import type { ErpContractStatus } from "../erp/ledger.js";
 import { firstContacts } from "../messages/gates.js";
 import { ownProfileName } from "../messages/templates.js";
-import { WEB_RELEASE_SOURCE } from "../v6/approvals.js";
+import { cancelWindowEnd, WEB_RELEASE_SOURCE } from "../v6/approvals.js";
 import { DealRepository, type CustomerNote, type Deal, type DealEvent } from "../storage/deals.js";
 import type { Db } from "../storage/db.js";
 import { last4 } from "./inquiries.js";
@@ -234,7 +234,8 @@ export interface CloudCustomerDispatch {
   send_error: string | null;
   /**
    * Kit 0.12.11: a queued one - when the sender may take it (the approval + the cancel window); [보내기 취소] stops it
-   * until the sender takes it. Null otherwise.
+   * until then. Null otherwise - kit 0.12.11 review: also once the sender tried it (a retry's time is no cancel window;
+   * storage/repository.ts cancelWindowEnd).
    */
   send_at: string | null;
   /** Kit 0.12.0: a draft made from a boilerplate type (정형 문구) - its type, version, name and language; else null. */
@@ -250,8 +251,12 @@ export interface CloudCustomers {
   generated_at: string;
   days: number;
   window_hours: number;
-  /** What the CRM can send on this VM: Telegram from the company account when TG_SEND_ENABLED; WhatsApp not yet. */
-  channels: { telegram_send: boolean; whatsapp_send: false };
+  /**
+   * What the CRM can send on this VM: Telegram from the company account when TG_SEND_ENABLED; WhatsApp not yet. Kit
+   * 0.12.11 review (L7): send_delay_seconds - the cancel window of a Telegram approval (CRM_SEND_DELAY_SECONDS, 0-600; 0 =
+   * none): the screen's [보내기] texts say this number and offer no [보내기 취소] at 0. A VM before it sends none (read as 0).
+   */
+  channels: { telegram_send: boolean; whatsapp_send: false; send_delay_seconds: number };
   /**
    * Kit 0.12.9: this VM links open deals to their ERP document and moves them forward by its stage (erp/deal-stages.ts;
    * off with CRM_ERP_AUTO_STAGE=off). Absent from the file of a VM before 0.12.9 (the screen reads it as off).
@@ -269,6 +274,8 @@ export interface BuildCustomersOptions {
   telegramSend?: boolean;
   /** Kit 0.12.9: the ERP moves open deals on this VM (erp_auto_stage). */
   erpAutoStage?: boolean;
+  /** Kit 0.12.11 review: CRM_SEND_DELAY_SECONDS of this VM (channels.send_delay_seconds); default 0. */
+  sendDelaySeconds?: number;
 }
 
 const iso = (v: Date | string | null | undefined): string | null => (v === null || v === undefined || v === "" ? null : new Date(v).toISOString());
@@ -282,7 +289,8 @@ const MOVABLE = new Set(["open"]);
 
 export async function buildCustomers(db: Db, now: Date, opts: BuildCustomersOptions = {}): Promise<CloudCustomers> {
   const generated_at = now.toISOString();
-  const channels = { telegram_send: opts.telegramSend === true, whatsapp_send: false as const };
+  const delay = opts.sendDelaySeconds ?? 0;
+  const channels = { telegram_send: opts.telegramSend === true, whatsapp_send: false as const, send_delay_seconds: Number.isInteger(delay) && delay > 0 ? delay : 0 };
   const erp_auto_stage = opts.erpAutoStage === true;
   const since = new Date(now.getTime() - CUSTOMER_DAYS * 86_400_000).toISOString();
   const dealSince = new Date(now.getTime() - DEAL_DAYS * 86_400_000).toISOString();
@@ -385,10 +393,10 @@ export async function buildCustomers(db: Db, now: Date, opts: BuildCustomersOpti
 
   const { rows: disp } = await db.query<{
     dispatch_id: string; customer_id: string; data: Record<string, unknown>; status: string; created_at: Date | string; decided_at: Date | string | null; decided_by: string | null;
-    send_state: string | null; sent_at: Date | string | null; send_error: string | null; next_send_at: Date | string | null; inquiry_no: string | null;
+    send_state: string | null; sent_at: Date | string | null; send_error: string | null; next_send_at: Date | string | null; send_attempts: number; inquiry_no: string | null;
   }>(
-    `SELECT x.dispatch_id, x.customer_id, x.data, x.status, x.created_at, x.decided_at, x.decided_by, x.send_state, x.sent_at, x.send_error, x.next_send_at, i.inquiry_no FROM (
-       SELECT dispatch_id, data->'recipient_ids'->>0 AS customer_id, data, status, created_at, decided_at, decided_by, send_state, sent_at, send_error, next_send_at,
+    `SELECT x.dispatch_id, x.customer_id, x.data, x.status, x.created_at, x.decided_at, x.decided_by, x.send_state, x.sent_at, x.send_error, x.next_send_at, x.send_attempts, i.inquiry_no FROM (
+       SELECT dispatch_id, data->'recipient_ids'->>0 AS customer_id, data, status, created_at, decided_at, decided_by, send_state, sent_at, send_error, next_send_at, send_attempts,
               row_number() OVER (PARTITION BY data->'recipient_ids'->>0 ORDER BY created_at DESC, dispatch_id DESC) AS n
          FROM crm_dispatches WHERE data->'recipient_ids'->>0 = ANY($1::text[]) AND (status = 'pending_approval' OR created_at >= $2)
      ) x LEFT JOIN crm_inquiries i ON i.inquiry_id = x.data->>'inquiry_id'
@@ -410,7 +418,7 @@ export async function buildCustomers(db: Db, now: Date, opts: BuildCustomersOpti
     send_state: (SEND_STATES as readonly string[]).includes(d.send_state ?? "") ? (d.send_state as CloudCustomerDispatch["send_state"]) : null,
     sent_at: iso(d.sent_at),
     send_error: d.send_error ? d.send_error.slice(0, 300) : null,
-    send_at: d.send_state === "queued" && d.status === "approved" ? iso(d.next_send_at) : null,
+    send_at: cancelWindowEnd(d),
     template: dispatchTemplate(d.data),
     web_page: dispatchWebPage(d.data),
     web_post: d.data.source === WEB_RELEASE_SOURCE,

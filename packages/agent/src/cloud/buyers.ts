@@ -43,6 +43,7 @@ import { erpStageName, groupDocs, type ErpStage } from "../erp/docs.js";
 import { ageBand, DEFAULT_AGE_BANDS, kstDay, stockDays, type AgeBands, type ErpAgeBand, type ErpContractStatus } from "../erp/ledger.js";
 import { phoneHint } from "../buyers/link.js";
 import { firstContacts } from "../messages/gates.js";
+import { nameText } from "../messages/templates.js";
 import type { Db } from "../storage/db.js";
 import { missingEchoes, TG_STATUS_STALE_MS, tgBotChecks, type TgAccountStatus } from "../telegram/user/status.js";
 
@@ -120,6 +121,13 @@ export interface CloudBuyer {
   /** Korean country name (the ISO code when the table has none; null without ISO). */
   country: string | null;
   name: string;
+  /**
+   * Kit 0.12.11 review (L2): the name as a boilerplate's {{buyer_name}} takes it on the VM (messages/templates.ts nameText -
+   * one line, white space collapsed, at most 80 characters), null when it is no name to put in (a placeholder): the VM
+   * then puts in the customer's own profile name. The screen's preview uses it; absent from a VM before it (the screen
+   * then trims the name).
+   */
+  text_name?: string | null;
   /** As written in the ERP. */
   phone: string | null;
   messenger: string | null;
@@ -503,6 +511,7 @@ export async function buildBuyers(db: Db, now: Date, opts: BuildBuyersOptions = 
       iso: b.iso,
       country: countryName(b.iso),
       name: b.name,
+      text_name: nameText(b.name),
       phone: b.phone,
       messenger: b.messenger,
       email: b.email,

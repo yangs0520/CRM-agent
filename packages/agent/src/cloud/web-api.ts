@@ -25,16 +25,24 @@
  * and sends the same request once more. preview: the draft's preview page for an approver's [미리보기 열기] - read from the
  * database at that moment, never written to the bucket or a log.
  *
+ * Kit 0.12.11 review (M1): [보내기 취소] (DISPATCH_CANCEL) is done here at once - the bridge reads requests only at the
+ * start of a pass, which may come after the sender took the send. The bridge's own check and cancel (checkRequest ·
+ * cancelRequest - DispatchApprovals.cancel by web:<address>); its claim is recorded finished in crm_cloud_requests
+ * before requests/<id>.json is written, then the answer requests/<id>.done.json in the bridge's shape - the bridge skips
+ * a request with its answer, and one whose answer it does not find is answered again from that claim, never applied.
+ *
  * Logs carry the route, the status and a reason code - never a token, an address, an id or a body.
  */
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { gzipSync } from "node:zlib";
 import type { Db } from "../storage/db.js";
+import { CrmRepository } from "../storage/repository.js";
 import { WebDraftRepository } from "../storage/web-drafts.js";
 import { roleRefusal, webAccess, WebUserRepository, WEB_ROLE_NAME, type WebRole } from "../storage/web-users.js";
+import { DispatchApprovals } from "../v6/approvals.js";
 import type { ObjectStore } from "./gcs.js";
-import { STATE_FILES } from "./bridge.js";
+import { cancelRequest, checkRequest, STATE_FILES, type CloudDone } from "./bridge.js";
 import { isPreviewIdx, MESSAGE_ID_RE, previewObjectName, PREVIEW_VIEWER_REFUSED } from "../messages/previews.js";
 import { screenRequest } from "./screen-request.js";
 import { bearerToken, TokenError, type VerifiedToken } from "./web-auth.js";
@@ -60,6 +68,8 @@ const WEB_DRAFT_ID_RE = /^[0-9a-f]{32}$/;
 export const WEB_API_PORT = 8794;
 
 const REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+/** Kit 0.12.11 review: who holds the claim of a [보내기 취소] the web API answered (crm_cloud_requests.claimed_by). */
+export const WEB_API_CLAIM = "web-api";
 const THUMB_JOB_RE = /^[0-9a-f]{32}$/;
 const VIS_RE = /^[A-HJ-NPR-Z0-9]{8}$/;
 const MAX_THUMB_PACK = 48;
@@ -186,6 +196,8 @@ export function createWebApi(opts: WebApiOptions): (req: IncomingMessage, res: S
   const log = opts.log ?? ((line: string) => console.error(line));
   const users = new WebUserRepository(opts.db);
   const drafts = new WebDraftRepository(opts.db);
+  // kit 0.12.11 review (M1): [보내기 취소] at once, by the web API's clock (the VM's) - no approval is made here
+  const approvals = new DispatchApprovals(new CrmRepository(opts.db), () => now().toISOString());
   const reauthMinutes = opts.reauthMinutes ?? REAUTH_MINUTES_DEFAULT;
   /** Bad tokens of the last minute (ms timestamps): their 401 answers slow down while they keep coming. */
   let failures: number[] = [];
@@ -298,6 +310,27 @@ export function createWebApi(opts: WebApiOptions): (req: IncomingMessage, res: S
     return `{"value":{${parts.join(",")},${JSON.stringify(meta).slice(1, -1)}}}`;
   }
 
+  /**
+   * Kit 0.12.11 review (M1): a [보내기 취소] done now - the bridge's check of the request as written (its role from the
+   * token's account) and its cancel; the claim recorded answered, so the bridge never applies the request (the answer
+   * comes from the claim when it finds no done file). The answer as the bridge writes it.
+   */
+  async function cancelNow(req: Record<string, unknown>, who: { email: string; role: WebRole }): Promise<CloudDone> {
+    const id = String(req.id);
+    const checked = checkRequest(req, id, opts.approvers, new Map([[who.email, { role: who.role, active: true }]]));
+    const error = checked.ok ? await cancelRequest(approvals, checked.request) : checked.error;
+    const at = now().toISOString();
+    await opts.db.query("INSERT INTO crm_cloud_requests (request_id, claimed_by, claimed_at, finished_at, ok, error) VALUES ($1, $2, $3, $3, $4, $5)", [
+      id,
+      WEB_API_CLAIM,
+      at,
+      error === null,
+      error === null ? null : error.slice(0, 200),
+    ]);
+    say("requests", 200, error === null ? "cancel_done" : "cancel_refused");
+    return { schema_version: 1, id, ok: error === null, ...(error === null ? {} : { error }), at };
+  }
+
   async function bucketText(name: string): Promise<string> {
     const t = await opts.store.getText(name);
     if (t === null) return '{"value":null}';
@@ -333,11 +366,22 @@ export function createWebApi(opts: WebApiOptions): (req: IncomingMessage, res: S
           throw new HttpError(401, "reauth", reauthText(reauthMinutes));
         }
         const id = String(checked.request.id);
+        // kit 0.12.11 review (M1): [보내기 취소] is done before anything is written (the window is short)
+        const answer = checked.request.kind === "DISPATCH_CANCEL" ? await cancelNow(checked.request, who) : null;
         const put = await opts.store.putJson(`requests/${id}.json`, checked.request, { ifGenerationMatch: 0 });
         // the id is new on every call, so "already there" is mostly our own upload whose answer was lost and which
         // GcsClient sent again: the same text there is this request, written
         if (put === null && (await opts.store.getText(`requests/${id}.json`)) !== JSON.stringify(checked.request)) {
           throw new HttpError(409, "duplicate", "같은 요청 번호가 이미 있습니다 — 다시 눌러 주세요");
+        }
+        if (answer) {
+          // created only when absent (a pass that found the request first answered it from the claim - the same answer); one
+          // not written now is written by the pass the wake starts
+          try {
+            await opts.store.putJson(`requests/${id}.done.json`, answer, { ifGenerationMatch: 0 });
+          } catch (err) {
+            say("requests", 200, `cancel_answer_deferred_${(err as Error)?.name || "Error"}`);
+          }
         }
         opts.wake();
         return ok(id);

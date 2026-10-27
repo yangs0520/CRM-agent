@@ -62,6 +62,28 @@ export function notCancelledSql(alias: string, now?: string): string {
   return now ? `${cancelled} AND (${alias}.send_state IS DISTINCT FROM 'queued' OR ${alias}.next_send_at <= ${now})` : cancelled;
 }
 
+/** The send columns of a dispatch that decide its cancel window (cancelWindowEnd). */
+export interface SendWindowColumns {
+  status: string;
+  send_state: string | null;
+  send_attempts: number | string | null;
+  send_error: string | null;
+  next_send_at: Date | string | null;
+}
+
+/**
+ * Kit 0.12.11 review (L3 · L4): when the cancel window of an approved Telegram send ends (next_send_at, ISO) while it may
+ * still be cancelled - queued and never taken by the tg-user sender: no attempt counted (a NETWORK failure or a claim
+ * left over may have gone out after all) and no send_error (a PEER_FLOOD · AUTH answer puts it back uncounted, with its
+ * reason and a later time); null otherwise. A cancel is taken only before that time (DispatchApprovals.cancel), and
+ * the screens offer [보내기 취소] only until then (approvals.json · customers.json send_at, the admin page).
+ */
+export function cancelWindowEnd(r: SendWindowColumns): string | null {
+  if (r.status !== "approved" || r.send_state !== "queued" || Number(r.send_attempts ?? 0) > 0 || r.send_error !== null || r.next_send_at === null) return null;
+  const t = new Date(r.next_send_at).getTime();
+  return Number.isNaN(t) ? null : new Date(t).toISOString();
+}
+
 /** The dispatch is not waiting for a decision (already approved or rejected, or unknown). */
 export class DispatchStateError extends Error {
   override name = "DispatchStateError";

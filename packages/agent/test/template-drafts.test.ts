@@ -38,7 +38,11 @@ import {
   PICKS_VIS_MISMATCH,
   pickTwoLots,
   SEND_NOW_DIFFERS,
+  SEND_NOW_HELD,
+  SEND_NOW_MAX_AGE_MS,
   SEND_NOW_NOTE,
+  SEND_NOW_STALE,
+  sendNowHeld,
   MARK_INQUIRY_MISSING,
   MARK_INQUIRY_OTHER,
   markNotFound,
@@ -427,14 +431,15 @@ describe("kit 0.12.11 [보내기] (send_now from the dedicated address): a boile
   const count = async () => (await db.query<{ n: number }>("SELECT count(*)::int AS n FROM crm_dispatches")).rows[0]!.n;
   const result = (r: Record<string, unknown>) => r.result;
 
-  it("T04 (G9's account): without the tick refused before any draft; pressed again with it, one draft approved at once (web:<address>, the note, queued); the screen's form keeps the VM's {{g9_bank}} - the account itself is not what the screen showed", async () => {
+  it("T04 (G9's account): without the tick refused before any draft; pressed again with it, one draft approved at once (web:<address>, the note, queued); the screen's form keeps the VM's {{g9_bank}} slot naming the account's last four digits - the account itself is not what the screen showed", async () => {
     await world();
     await seller();
-    // the VM's text through [승인 요청]; the screen shows it with {{g9_bank}} where the VM puts the account
+    // the VM's text through [승인 요청]; the screen shows it with the slot where the VM puts the account, and its fingerprint
+    // names the account the screen showed (kit 0.12.11 review: {{g9_bank:<last 4>}} - templates.json seller.account_last4)
     const plain = await ask(T("T04", { erp_vids: ["V1"] }));
     const vmText = String((await dispatchOf(plain.id))!.body);
     expect(vmText).toContain(BANK);
-    const shown = vmText.replace(BANK, "{{g9_bank}}");
+    const shown = vmText.replace(BANK, "{{g9_bank:0000}}");
     const n = await count();
     const noTick = await ask(now(T("T04", { erp_vids: ["V1"] }), shown));
     expect(noTick).toMatchObject({ ok: false, error: ACCOUNT_CONFIRM_REQUIRED });
@@ -453,6 +458,46 @@ describe("kit 0.12.11 [보내기] (send_now from the dedicated address): a boile
     // the state files and the answer carry no fingerprint (the card shows the text it approves, as for [승인 요청]); the answer no account
     for (const f of [STATE_FILES.approvals, STATE_FILES.customers, `requests/${ticked.id}.done.json`]) expect([f, JSON.stringify(gcs.json(f)).includes(sha(shown))]).toEqual([f, false]);
     expect(JSON.stringify(gcs.json(`requests/${ticked.id}.done.json`))).not.toContain("000-000-000000");
+  });
+
+  it("kit 0.12.11 review (L6): an ERP import that changed G9's account after the screen read it holds the T04 [보내기] on the card - the account the screen showed is in the fingerprint; the slot without its digits (a screen before the review) is held too", async () => {
+    await world();
+    await seller();
+    const plain = await ask(T("T04", { erp_vids: ["V1"] }));
+    const shown = String((await dispatchOf(plain.id))!.body).replace(BANK, "{{g9_bank:0000}}");
+    // the screen read templates.json (account …0000); the day-close import changed the account before the pass
+    await seller("1111-222-333333");
+    const r = await ask(now(T("T04", { erp_vids: ["V1"] }), shown, { confirm_account: true }));
+    expect([r.ok, result(r)]).toEqual([true, SEND_NOW_DIFFERS]);
+    const d = (await dispatchOf(r.id))!;
+    expect(d).toMatchObject({ status: "pending_approval", send_state: null });
+    expect(String(d.body)).toContain("1111-222-333333");
+    expect(card(r.id)).toMatchObject({ account_included: true });
+    // the bare slot: held as well
+    const bare = await ask(now(T("T04", { erp_vids: ["V1"] }), shown.replace("{{g9_bank:0000}}", "{{g9_bank}}"), { confirm_account: true }));
+    expect([bare.ok, result(bare)]).toEqual([true, SEND_NOW_DIFFERS]);
+    // shown with the account the VM puts in now (the screen read again): approved at once
+    const fresh = await ask(now(T("T04", { erp_vids: ["V1"] }), shown.replace("{{g9_bank:0000}}", "{{g9_bank:3333}}"), { confirm_account: true }));
+    expect([fresh.ok, result(fresh)]).toEqual([true, undefined]);
+    expect(await dispatchOf(fresh.id)).toMatchObject({ status: "approved", decided_by: `web:${APPROVER}`, send_state: "queued" });
+    // the bucket's files carry no more of the account than templates.json's last four digits
+    for (const f of [STATE_FILES.approvals, STATE_FILES.customers, `requests/${fresh.id}.done.json`]) expect([f, JSON.stringify(gcs.json(f)).includes("1111222333333")]).toEqual([f, false]);
+  });
+
+  it("kit 0.12.11 review (L5): a [보내기] the VM reaches more than 2 minutes after the press (req.at, the web API's time) is not approved - the draft waits on the card with why; within 2 minutes it goes", async () => {
+    await world();
+    const text = String((await dispatchOf((await ask(T("T05", { erp_vids: ["V2"] }))).id))!.body);
+    const late = await ask(now(T("T05", { erp_vids: ["V2"] }), text, { at: new Date(NOW.getTime() - SEND_NOW_MAX_AGE_MS - 1000).toISOString() }));
+    expect([late.ok, result(late)]).toEqual([true, sendNowHeld(SEND_NOW_STALE)]);
+    expect(await dispatchOf(late.id)).toMatchObject({ status: "pending_approval", drafted_by: `web:${APPROVER}`, send_state: null });
+    expect(approvalsFile().pending.map((p) => p.dispatch_id)).toContain(`draft-${late.id}`);
+    // its answer lost: said again from the draft - still not approved
+    gcs.objects.delete(`requests/${late.id}.done.json`);
+    await pass();
+    expect(gcs.json(`requests/${late.id}.done.json`)).toMatchObject({ ok: true, result: SEND_NOW_HELD });
+    const inTime = await ask(now(T("T05", { erp_vids: ["V2"] }), text, { at: new Date(NOW.getTime() - SEND_NOW_MAX_AGE_MS + 1000).toISOString() }));
+    expect([inTime.ok, result(inTime)]).toEqual([true, undefined]);
+    expect(await dispatchOf(inTime.id)).toMatchObject({ status: "approved", decided_by: `web:${APPROVER}` });
   });
 
   it("an ERP value read anew after the screen showed the text: the fingerprint differs - no approval, the draft waits on the 발송 승인 card; the card's [승인] still decides it", async () => {
