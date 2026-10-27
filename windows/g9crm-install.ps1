@@ -470,9 +470,12 @@ function Show-Next([int]$Warn, [string]$Ver) {
     # 0.12.7 did (the same page at the dedicated address https://g9-crm.web.app - Google sign-in) and 0.12.8 did
     # (inquiry numbers on the new-deal dialog, the deals tab's three groups and four classes, the search scope and photo lines)
     # 0.12.9 did (INQ_ numbers, no deal numbers on screen, new deals from an inquiry only, the customer's ERP documents and
-    # the open deals that follow them, the approval card's auction note) and 0.12.10 did (the automatic search of new
-    # inquiries and its recommendations on the chat's inquiry strip, the tracked cars' newest event, norm/ searches)
-    if (Test-KitAtLeast $Ver '0.12.10') { Write-Note '   Apps Script 화면은 crm-0.12.10 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포' }
+    # the open deals that follow them, the approval card's auction note), 0.12.10 did (the automatic search of new
+    # inquiries and its recommendations on the chat's inquiry strip, the tracked cars' newest event, norm/ searches) and
+    # 0.12.11 did ([보내기] and [보내기 취소], the cancel window on sends, [사진 페이지 승인] on the dedicated address,
+    # customer photos in the conversation, the Telegram receive panel)
+    if (Test-KitAtLeast $Ver '0.12.11') { Write-Note '   Apps Script 화면은 crm-0.12.11 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포' }
+    elseif (Test-KitAtLeast $Ver '0.12.10') { Write-Note '   Apps Script 화면은 crm-0.12.10 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포' }
     elseif (Test-KitAtLeast $Ver '0.12.9') { Write-Note '   Apps Script 화면은 crm-0.12.9 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포' }
     elseif (Test-KitAtLeast $Ver '0.12.8') { Write-Note '   Apps Script 화면은 crm-0.12.8 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포' }
     elseif (Test-KitAtLeast $Ver '0.12.7') { Write-Note '   Apps Script 화면은 crm-0.12.7 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포' }
