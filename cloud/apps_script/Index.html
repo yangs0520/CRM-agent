@@ -543,6 +543,10 @@ ul.linked.pages li .muted { flex: 1 1 160px; min-width: 0; }
 /* 사진 페이지 (kit 0.12.4, STUDIO 0.3.0): a customer page's own address, how long it is kept and when it is removed */
 .page-life { flex: 1 1 100%; min-width: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .page-life .gone { color: var(--danger); font-weight: 700; }
+/* [사진 페이지 승인] (kit 0.12.11, the dedicated address): [미리보기 열기] · the plate · VIN label box · [사진 페이지 승인] */
+.page-approve { flex: 1 1 100%; min-width: 0; margin-top: 4px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; font-size: 12px; overflow-wrap: anywhere; }
+.page-approve-acts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.page-approve .note, .page-approve .status { margin-top: 4px; }
 @media (max-width: 760px) { .thumb-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 /* AAA 추적 (kit 0.12.5): a tick and a chip per hit with a VIS, the bar under the hits; the customer card's inquiries with their
    cars and the collector's events (재출품 · 시작가 변경 · 결과 · 동시 출품 · 14일 재출품 없음) */
@@ -698,7 +702,8 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
   // kit 0.12.7: the same page at the dedicated address (Firebase Hosting, Google sign-in - web/auth.js G9_WEB_AUTH) when
   // there is no Apps Script around it: call() then goes to the VM's web API (/api/v1/<route>)
   var WEB = !(window.google && window.google.script && window.google.script.run);
-  var WEB_ROUTE = { me: 'me', getState: 'state', submitRequest: 'requests', requestResult: 'result', getTest: 'test', getThumbs: 'thumbs', getThumbPack: 'thumb-pack' };
+  var WEB_ROUTE = { me: 'me', getState: 'state', submitRequest: 'requests', requestResult: 'result', getTest: 'test', getThumbs: 'thumbs', getThumbPack: 'thumb-pack',
+    getPreview: 'preview' };
   var WEB_ME = { email: '', role: '', role_name: '' };
   var ROLE_NAME = { approver: '승인자', staff: '직원', viewer: '보기 전용' };
   var VIEWER_TEXT = '보기 전용 계정입니다 — 요청을 보낼 수 없습니다';
@@ -748,7 +753,8 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
     STUDIO_PICKS: 'VM 이 고른 사진 저장을 수집기에 맡겼습니다',
     MARK_SET: 'VM 이 수집기에 AAA 추적을 요청했습니다', MARK_CLEAR: 'VM 이 수집기에 AAA 추적 끝을 요청했습니다', MARK_LIST: 'VM 이 수집기에 추적 상태를 물었습니다',
     MESSAGE_STAGE: '메시지 단계를 저장했습니다 (분류 학습 자료 — 거래는 그대로)', INQUIRY_SEARCH: '탐색 — AAA 검색을 저장했습니다', PROPOSAL_DRAFT: '차량 제시를 승인 대기로 올렸습니다 — 발송 승인에서 승인',
-    SEARCH_THUMBS: 'VM 이 사진(썸네일) 작업을 만들었습니다' };
+    SEARCH_THUMBS: 'VM 이 사진(썸네일) 작업을 만들었습니다',
+    STUDIO_APPROVE: '사진 페이지 승인을 VM 에 맡겼습니다 — VM 의 STUDIO 승인키로 배포되면 \'배포됨\'으로 바뀝니다' };
   // 정형 문구 (kit 0.12.0): state/templates.json - the active types (Code.gs TEMPLATE_* = the VM's limits). The screen renders a
   // preview by the VM's rules; the VM reads the values again and its text is the one sent (the approval card shows it)
   var TPL_ID_RE = /^T[0-9]{2}$/;
@@ -807,9 +813,12 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
     ready: ['시안 준비 — 승인 대기', 'warn'], failed: ['시안 실패', 'bad'], approving: ['승인 · 배포 중', 'warn'], released: ['배포됨', 'ok'],
     approve_failed: ['승인 안 됨 — 다시 할 수 있음', 'bad'], superseded: ['대체됨 — 더 새 시안을 승인하세요', ''] };
   var PAGE_STEP = { 'draft.request': 'CRM 요청', 'draft.started': 'STUDIO 시안 생성 시작', 'data.received': 'STUDIO 자료 수령 확인', 'draft.ready': 'STUDIO 시안 생성 완료',
-    'draft.failed': 'STUDIO 시안 실패', crmApproveDraft: 'CRM 승인 · 배포', superseded: '같은 사이트의 더 새 CRM 시안으로 대체됨' };
+    'draft.failed': 'STUDIO 시안 실패', crmApproveRequest: '전용 주소 승인 요청', crmApproveDraft: 'CRM 승인 · 배포', superseded: '같은 사이트의 더 새 CRM 시안으로 대체됨' };
   var PAGE_STAGE = { data: '수집기 자료', photos: '사진 받기', build: '빌드', check: '점검', deploy: '미리보기 배포', register: '웹 등록' };
-  var PAGE_NEXT = { ready: 'VM 관리 화면(웹 시안)에서 승인키로 승인하면 배포됩니다', approve_failed: 'VM 관리 화면(웹 시안)에서 다시 승인하세요',
+  // kit 0.12.11: two ways to release a page - the dedicated address's [사진 페이지 승인] (the STUDIO 승인키 held on the VM) or the
+  // VM admin page '웹 시안' (the key typed); the Apps Script screen has no [사진 페이지 승인] (messages/gates.ts PAGE_NOT_RELEASED)
+  var PAGE_NEXT = { ready: '전용 주소(g9-crm.web.app)의 [사진 페이지 승인] 또는 VM 관리 화면 [웹 시안]에서 승인하면 배포됩니다',
+    approve_failed: '전용 주소(g9-crm.web.app)의 [사진 페이지 승인] 또는 VM 관리 화면 [웹 시안]에서 다시 승인하세요',
     superseded: '더 새 요청의 시안이 이 시안을 대신합니다 — 그 시안을 승인하거나 다시 요청하세요', failed: '차량 제시에서 다시 요청하세요' };
   // web_pages.json quiet_after: STUDIO has said nothing for longer than its limit in this status (the admin page's warning)
   var PAGE_QUIET_HINT = 'STUDIO VM · 수집기 · MQ 를 확인하세요 (VM 관리 화면 웹 시안에 자세히)';
@@ -845,6 +854,28 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
   // down yet (still live) - the VM's own words for it (messages/gates.ts PAGE_REMOVE_DUE)
   var PAGE_REMOVE_DUE = '거래가 끝나 지울 사진 페이지입니다 — 링크를 보내지 않습니다. 새 페이지는 차량 제시에서 다시 요청하세요';
   var PAGE_EXPIRED = '보관 기간이 지난 사진 페이지입니다 — 차량 제시에서 다시 요청하세요';
+  /*
+   * [사진 페이지 승인] (kit 0.12.11 - the dedicated address, approvers): the box is studio/settings.ts PLATE_CHECK_LABEL; the
+   * plate ticks and the preview addresses live in this page's memory only (UI_PAGE). REAUTH_MARGIN_S: a sign-in this close to
+   * the VM's limit is renewed before the request rather than refused after it
+   */
+  var UI_PAGE = { plate: {}, preview: {} };
+  var PLATE_LABEL = '번호판 · VIN 라벨을 확인했습니다 (가림은 선택 — 2026-10-19 결정)';
+  var PAGE_APPROVING = '승인 중 — VM 이 STUDIO 승인키로 배포하고 있습니다 (곧 \'배포됨\')';
+  var PAGE_APPROVING_HELD = '승인 요청을 받았지만 VM 이 지금 승인하지 못합니다(30분 안에 안 되면 닫힘 — 다시 누르세요): ';
+  var PAGE_APPROVE_CHIP = ['승인 중', 'warn'];
+  var PAGE_APPROVE_OLD = 'VM 키트 0.12.11 이상에서 이 화면의 [사진 페이지 승인]을 씁니다 — 그 전에는 VM 관리 화면 [웹 시안]';
+  var PAGE_APPROVE_NO_PHOTOS = '사진이 한 장도 없는 고객 사진 페이지는 승인하지 않습니다 — 사진이 있는 차량으로 다시 요청하세요';
+  var PAGE_PREVIEW_NONE = '열 수 있는 미리보기가 없습니다';
+  var REAUTH_MARGIN_S = 300;
+  var REAUTH_NONE = '로그인 모듈이 다시 로그인을 지원하지 않습니다 — 새로 고침하세요';
+  var REAUTH_OTHER = '다른 Google 계정으로 로그인했습니다 — 이 화면의 계정으로 다시 로그인하세요';
+  var REAUTH_CLOSED = '다시 로그인하지 않아 승인하지 않았습니다 — [사진 페이지 승인]을 다시 누르세요';
+  // 4-1 (kit 0.12.11): the T11 link draft the VM makes by itself once a customer page is released (web_pages.json auto_link ·
+  // link_pending) - [링크 보내기] makes no second one while it waits in 발송 승인 (the VM refuses it too: LINK_DRAFT_PENDING)
+  var LINK_PENDING = '링크 초안이 발송 승인에 있습니다';
+  var AUTO_LINK_WAITING = '링크 초안이 발송 승인에 있습니다 (배포 뒤 자동) — 발송 승인에서 승인하면 보냅니다';
+  var AUTO_LINK_MADE = '배포 뒤 링크 초안을 자동으로 만들었습니다';
   var PAGE_CUSTOMER_OFF = '지금은 이 사진 페이지의 링크를 보낼 수 없습니다 — VM 관리 화면(웹 시안)에서 확인하세요';
   var VIS_RE = /^[A-HJ-NPR-Z0-9]{8}$/;
   var STUDIO_VIS_MAX = 50;   // Code.gs MAX_STUDIO_VIS = the VM's limit (a request's VIS)
@@ -1499,7 +1530,8 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
     var route = WEB_ROUTE[fn];
     if (!route) return Promise.reject(new Error('알 수 없는 함수: ' + fn));
     var body = fn === 'getState' ? { have: args[0] || {} } : fn === 'submitRequest' ? { req: args[0] || {} }
-      : fn === 'getThumbs' ? { job: args[0] } : fn === 'getThumbPack' ? { job: args[0], vis: args[1], k: args[2] } : fn === 'me' ? {} : { id: args[0] };
+      : fn === 'getThumbs' ? { job: args[0] } : fn === 'getThumbPack' ? { job: args[0], vis: args[1], k: args[2] } : fn === 'me' ? {}
+      : fn === 'getPreview' ? { web_draft_id: args[0] } : { id: args[0] };
     if (fn === 'submitRequest' && WEB_ME.role === 'viewer') return Promise.reject(new Error(VIEWER_TEXT));
     function once(force) {
       return Promise.resolve(window.G9_WEB_AUTH.token(force)).then(function (tok) {
@@ -1518,6 +1550,8 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
     }
     return once(false).catch(function (e) {
       if (e && e.status === 401 && e.code === 'invalid_token') return once(true);
+      // kit 0.12.11: [사진 페이지 승인] wants a recent Google sign-in - sign in again, then the same request once more
+      if (e && e.status === 401 && e.code === 'reauth') return webReauth().then(function () { return once(true); });
       throw e;
     }).catch(function (e) {
       if (webAccountError(e)) webSignedOut(e.code === 'unauthenticated' ? '' : errText(e));
@@ -1526,7 +1560,7 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
     });
   }
   /* signed out, token refused or the account not let in (webCall sends these back to the sign-in page itself) */
-  function webAccountError(e) { return !!e && (e.status === 401 || (e.status === 403 && (e.code === 'account_not_registered' || e.code === 'account_disabled'))); }
+  function webAccountError(e) { return !!e && ((e.status === 401 && e.code !== 'reauth') || (e.status === 403 && (e.code === 'account_not_registered' || e.code === 'account_disabled'))); }
   function errText(e) { return str(e && e.message ? e.message : e) || '오류'; }
   function toast(msg) {
     var t = $('toast'); t.textContent = msg;
@@ -2952,6 +2986,8 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
   }
   function pageChip(p) {
     var s = own(PAGE_STATUS, str(p.status)) ? PAGE_STATUS[p.status] : [str(p.status) || '—', ''];
+    // kit 0.12.11: the dedicated address's [사진 페이지 승인] taken, g9-crm-studio not done with it yet (web_pages.json approve_requested_at)
+    if ((p.status === 'ready' || p.status === 'approve_failed') && str(p.approve_requested_at)) s = PAGE_APPROVE_CHIP;
     return h('span', { class: 'pill' + (s[1] ? ' ' + s[1] : ''), 'data-page-status': str(p.status), text: s[0] });
   }
   /*
@@ -3013,6 +3049,8 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
       if (p.unsendable === 'no_photos') return PAGE_NO_PHOTOS;
       return p.unsendable === 'newer' || (p.unsendable !== 'old' && pageRecent(p)) ? PAGE_NEWER : '배포된 지 ' + PAGE_DAYS + '일이 지났습니다 — 차량 제시에서 다시 요청하세요';
     }
+    // kit 0.12.11: a T11 draft of this page waits in 발송 승인 for this customer (the automatic one or an earlier) - no second one
+    if (arr(p.link_pending).indexOf(str(c.customer_id)) >= 0) return LINK_PENDING;
     if (!linkTemplate()) return 'T11 차량 사진 페이지 안내가 사용 중이 아닙니다 — VM 에서 sudo g9crm templates approve T11';
     return '';
   }
@@ -3032,9 +3070,97 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
         p.status === 'released' ? h('button', { type: 'button', class: 'btn small', 'data-act': 'page-send', disabled: !!why || busy('c:' + c.customer_id + ':draft'), title: why || null,
           onclick: function () { templateDialog({ customer_id: c.customer_id }, { type_id: linkTemplate().type_id, web_draft_id: str(p.request_id) }); } }, [icon('send'), '링크 보내기']) : null,
         pageLife(p),
+        pageApprove(p),
+        pageAutoLink(p, c),
         pageProgress(p, false)]);
     })));
     return out;
+  }
+  /*
+   * [사진 페이지 승인] (kit 0.12.11, owner 2026-10-26 ① "VM 보관 + 로그인 토큰"): at the dedicated address, for an approver, a
+   * customer page waiting for approval (ready · approve_failed) gets [미리보기 열기] (the preview page from the VM's web API -
+   * never in a state file), the required plate · VIN label box and [사진 페이지 승인]: STUDIO_APPROVE - the VM releases it
+   * with the STUDIO 승인키 held on it (g9-crm-studio), for an account signed in with Google within the VM's minutes (signed
+   * in again first when older; the VM asks again with 401 reauth). '승인 중' while the request is open; why it is off
+   * (web_pages.json studio_approve.off) and why the last one did not go (approve_error). The Apps Script screen and the
+   * other roles get nothing here - PAGE_NEXT names both ways.
+   */
+  function pageApprove(p) {
+    if (!WEB || WEB_ME.role !== 'approver' || !customerPage(p) || (p.status !== 'ready' && p.status !== 'approve_failed')) return null;
+    var id = str(p.request_id), key = 'p:' + id, sa = S.web_pages && S.web_pages.studio_approve && typeof S.web_pages.studio_approve === 'object' ? S.web_pages.studio_approve : null;
+    var pending = !!str(p.approve_requested_at), plate = UI_PAGE.plate;
+    // a request open while the VM cannot approve now (g9-crm-studio stopped, the key refused): '승인 중' says why it waits
+    var held = pending && sa && sa.available !== true && str(sa.off) ? str(sa.off) : '';
+    var why = pending ? (held ? PAGE_APPROVING_HELD + held : PAGE_APPROVING) : busy(key) ? '' : !sa ? PAGE_APPROVE_OLD : sa.available !== true ? str(sa.off) || PAGE_APPROVE_OLD
+      : num(p.photos) === 0 ? PAGE_APPROVE_NO_PHOTOS : '';
+    var btn = h('button', { type: 'button', class: 'btn small primary', 'data-act': 'page-approve', disabled: !!why || busy(key) || !plate[id], title: why || (plate[id] ? null : PLATE_LABEL + ' — 체크하세요'),
+      onclick: function () { pageApproveGo(id, key); } }, [icon('check'), '사진 페이지 승인']);
+    var box = h('input', { type: 'checkbox', 'data-plate-check': '', checked: !!plate[id], disabled: !!why || busy(key), onchange: function (e) {
+      plate[id] = e.target.checked; btn.disabled = !!why || busy(key) || !e.target.checked; btn.title = btn.disabled ? why || PLATE_LABEL + ' — 체크하세요' : '';
+    } });
+    var line = h('div', { class: 'page-approve', 'data-page-approve': id }, [
+      h('div', { class: 'page-approve-acts' }, [
+        h('button', { type: 'button', class: 'btn small', 'data-act': 'page-preview', disabled: pending || UI_PAGE.preview[id] === 'wait', onclick: function () { pagePreview(id, line); } }, [icon('external'), '미리보기 열기']),
+        btn]),
+      h('label', { class: 'acct-check' }, [box, PLATE_LABEL]),
+      why ? h('div', { class: pending && !held ? 'muted' : 'note bad', 'data-page-approve-why': '', text: why }) : null,
+      p.approve_error && !pending ? h('div', { class: 'note bad', 'data-page-approve-error': '', text: '지난 승인 요청 — ' + str(p.approve_error) }) : null,
+      pagePreviewLink(id),
+      reqBox(key)]);
+    return line;
+  }
+  /* the preview page's address (the web API's preview route, an approver's): opened in a new tab without an opener; a link stays
+     beside the button for a browser that held the tab back - the address lives in this page's memory only */
+  function pagePreview(id, line) {
+    UI_PAGE.preview[id] = 'wait';
+    call('getPreview', id).then(function (v) {
+      var url = httpsAddress(v && v.url);
+      UI_PAGE.preview[id] = url || '';
+      if (!url) { toast(PAGE_PREVIEW_NONE); renderLive(); return; }
+      window.open(url, '_blank', 'noopener,noreferrer');
+      renderLive();
+    }, function (e) {
+      UI_PAGE.preview[id] = '';
+      toast('미리보기: ' + errText(e));
+      renderLive();
+    });
+    var b = line && line.querySelector('[data-act="page-preview"]');
+    if (b) b.disabled = true;
+  }
+  function pagePreviewLink(id) {
+    var url = UI_PAGE.preview[id];
+    if (!url || url === 'wait') return null;
+    return h('div', { class: 'muted' }, ['미리보기가 열리지 않았으면 ', h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', 'data-page-preview-link': '' }, ['여기'])]);
+  }
+  /* [사진 페이지 승인]: a sign-in older than the VM's minutes (less a margin) is renewed first - in the click, so the browser lets
+     Google's sign-in window open - then STUDIO_APPROVE; the VM's 401 reauth does the same once more (webCall) */
+  function pageApproveGo(id, key) {
+    if (!UI_PAGE.plate[id] || busy(key)) return;
+    var auth = window.G9_WEB_AUTH, limit = (num(WEB_ME.reauth_minutes) || 30) * 60 - REAUTH_MARGIN_S;
+    var age = auth && typeof auth.signedInAgo === 'function' ? Promise.resolve(auth.signedInAgo()) : Promise.resolve(null);
+    age.then(function (s) { return typeof s === 'number' && s > limit ? webReauth() : null; }).then(function () {
+      send(key, { kind: 'STUDIO_APPROVE', web_draft_id: id, plate_checked: true }, '사진 페이지 승인');
+    }, function (e) { toast('실패: ' + errText(e)); });
+  }
+  /* Google's sign-in once more (the same account - Firebase answers auth/user-mismatch for another one) */
+  function webReauth() {
+    var auth = window.G9_WEB_AUTH;
+    if (!auth || typeof auth.reauth !== 'function') return Promise.reject(new Error(REAUTH_NONE));
+    return Promise.resolve(auth.reauth()).catch(function (e) {
+      var code = str(e && e.code);
+      throw new Error(code === 'auth/user-mismatch' ? REAUTH_OTHER : code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request' ? REAUTH_CLOSED : '다시 로그인하지 못했습니다 — ' + errText(e));
+    });
+  }
+  /* 4-1 (kit 0.12.11): the T11 link draft the VM made by itself once the page was released, or why it did not */
+  function pageAutoLink(p, c) {
+    var a = p.auto_link && typeof p.auto_link === 'object' ? p.auto_link : null;
+    if (p.status !== 'released') return null;
+    var waiting = arr(p.link_pending).indexOf(str(c.customer_id)) >= 0;
+    if (a && a.state === 'drafted') return h('div', { class: 'muted', 'data-page-auto-link': 'drafted', text: waiting ? AUTO_LINK_WAITING : AUTO_LINK_MADE });
+    // a link draft made with [링크 보내기] that waits in 발송 승인 (the button is off for it)
+    if (waiting) return h('div', { class: 'muted', 'data-page-link-pending': '', text: LINK_PENDING + ' — 발송 승인에서 승인하면 보냅니다' });
+    // why the VM made none (once a page) - left out once the link went to this customer
+    return a && arr(p.sent_to).indexOf(str(c.customer_id)) < 0 ? h('div', { class: 'muted', 'data-page-auto-link': 'skipped', text: '자동 링크 초안 없음 — ' + (str(a.reason) || '이유 모름') }) : null;
   }
   /*
    * AAA 추적 under the customer card (kit 0.12.5, marks.json): the cars tracked now in the head; per inquiry of the customer
@@ -4483,7 +4609,7 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
     picksBtn.addEventListener('click', function () { if (st) picksSave(st); });
     openDialog('사진 페이지 요청', [
       h('p', { class: 'muted', text: who(c) + ' — ① 차량마다 경매장 · G9 사진이 몇 장인지 수집기에 물어봅니다(고객에게 보내지 않음). [썸네일 ▾]로 수집기 사진(중간 화질)을 보고 차마다 한 출품(최근 출품 또는 이전 회차)에서 ' + PICK_MAX
-        + '장까지 고릅니다 — 누른 순서가 페이지 순서, 첫 장이 대표(썸네일 보관 기간이 지났으면 [원본 받기]). ② [고른 사진 저장] — 수집기가 고른 사진을 추출해 둡니다. ③ [요청] — 고른 차량(과 저장한 사진)으로 STUDIO 가 사진 페이지 시안을 만듭니다. 시안은 VM 관리 화면에서 승인키로 배포하고(번호판 · VIN 라벨 확인), 배포되면 고객 정보의 사진 페이지에서 [링크 보내기].' }),
+        + '장까지 고릅니다 — 누른 순서가 페이지 순서, 첫 장이 대표(썸네일 보관 기간이 지났으면 [원본 받기]). ② [고른 사진 저장] — 수집기가 고른 사진을 추출해 둡니다. ③ [요청] — 고른 차량(과 저장한 사진)으로 STUDIO 가 사진 페이지 시안을 만듭니다. 시안은 고객 정보의 사진 페이지에서 [사진 페이지 승인](전용 주소 · 승인자) 또는 VM 관리 화면 [웹 시안]에서 배포하고(번호판 · VIN 라벨 확인), 배포되면 링크 초안이 발송 승인에 올라갑니다(또는 [링크 보내기]).' }),
       h('div', { class: 'note', 'data-studio-note': 'photos', text: STUDIO_NOTE }),
       h('div', { class: 'note', 'data-studio-note': 'site', text: STUDIO_SITE_NOTE }),
       h('div', { class: 'label', text: '① 사진 정보 (수집기)' }), wait,
@@ -5601,7 +5727,7 @@ body.role-staff [data-act="approve"], body.role-staff [data-act="reject"], body.
   }
   function webMe() {
     return call('me').then(function (me) {
-      WEB_ME = { email: str(me && me.email), role: str(me && me.role), role_name: str(me && me.role_name) };
+      WEB_ME = { email: str(me && me.email), role: str(me && me.role), role_name: str(me && me.role_name), reauth_minutes: num(me && me.reauth_minutes) };
       document.body.classList.remove('role-approver', 'role-staff', 'role-viewer');
       if (WEB_ME.role) document.body.classList.add('role-' + WEB_ME.role);
       var bar = document.querySelector('header.topbar');

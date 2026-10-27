@@ -33,7 +33,8 @@
 #   tg-ingest-db.env(계정 crm_tg_ingest: Telegram 수신함 INSERT 만 — Telegram 웹훅 전용) · tg-hook.env(웹훅 비밀 값) ·
 #   tg-token.env(봇 토큰) · tg-user.env(회사 Telegram 계정 세션 — g9-crm-tg-user 만 읽음)
 #   mq.env(MQ 접속 — /vector · /crm · /studio) · web.env(웹 함수 주소 · CRM_WEBHOOK_SECRET — 웹 시안 승인 · 웹 게시 인계,
-#   CRM_WEB_POSTS_HANDOFF=on|off — web-posts 켬 · 끔)
+#   CRM_WEB_POSTS_HANDOFF=on|off — web-posts 켬 · 끔) · studio-key.env(키트 0.12.11 — STUDIO 승인키: sudo g9crm cred set studio-key,
+#   g9-crm-studio 만 읽음 · 전용 주소의 [사진 페이지 승인])
 # 정형 문구(키트 0.12.0): 마이그레이션 뒤 crm templates seed — 없는 유형만 v1 초안(승인 대기)으로 넣음, 있는 것은 그대로
 #   (승인은 사람이: sudo g9crm templates approve <Txx|all>)
 #

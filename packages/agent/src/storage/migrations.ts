@@ -1293,6 +1293,31 @@ CREATE TABLE crm_auto_searches (
 CREATE INDEX crm_auto_searches_retry ON crm_auto_searches (next_at) WHERE state = 'failed';
 `,
   },
+  {
+    version: "027_studio_approve",
+    sql: `
+-- 사진 페이지 승인 (kit 0.12.11, owner 2026-10-26 ① "VM 보관 + 로그인 토큰"): an approver's [사진 페이지 승인] on the
+-- dedicated address (STUDIO_APPROVE through the bridge) is recorded on the draft row - the address the Firebase token
+-- proved, when, the plate · VIN label check and the screen request - and the studio service (g9-crm-studio, the one
+-- process that holds the STUDIO 승인키) approves it with crmApproveDraft and closes it (done, and why not in Korean).
+-- The key is never here. 4-1: the T11 [링크 보내기] draft the VM prepared by itself once the page was released (its
+-- dispatch) or why it did not (the VM's own words) - once per page; the pages released before this kit are marked done.
+ALTER TABLE crm_web_drafts
+  ADD COLUMN approve_requested_by text CHECK (char_length(approve_requested_by) <= 254),
+  ADD COLUMN approve_requested_at timestamptz,
+  ADD COLUMN approve_plate_checked boolean,
+  ADD COLUMN approve_request_id text CHECK (char_length(approve_request_id) <= 64),
+  ADD COLUMN approve_request_done_at timestamptz,
+  ADD COLUMN approve_request_error text CHECK (char_length(approve_request_error) <= 300),
+  ADD COLUMN auto_link_dispatch_id text CHECK (char_length(auto_link_dispatch_id) <= 120),
+  ADD COLUMN auto_link_reason text CHECK (char_length(auto_link_reason) <= 300),
+  ADD COLUMN auto_link_at timestamptz;
+CREATE INDEX crm_web_drafts_approve_pending ON crm_web_drafts (approve_requested_at)
+  WHERE approve_request_id IS NOT NULL AND approve_request_done_at IS NULL;
+UPDATE crm_web_drafts SET auto_link_at = now(), auto_link_reason = '키트 0.12.11 전에 배포된 페이지'
+ WHERE status = 'released';
+`,
+  },
 ];
 
 /**

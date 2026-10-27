@@ -17,12 +17,19 @@
  *     the proved address as actor and via "web" → the loop is woken (the bridge handles it as any screen request and
  *     checks it again); result · test · thumbs · thumb-pack read the same bucket files Code.gs reads
  *
+ * Kit 0.12.11 (owner 2026-10-26 ① "VM 보관 + 로그인 토큰"): [사진 페이지 승인] (STUDIO_APPROVE) is taken only from an
+ * account that signed in with Google within `reauthMinutes` (CRM_WEB_REAUTH_MINUTES, default 30 - the token's
+ * auth_time): an older sign-in is answered 401 {code: "reauth"} before anything is written, and the screen signs in again
+ * and sends the same request once more. preview: the draft's preview page for an approver's [미리보기 열기] - read from the
+ * database at that moment, never written to the bucket or a log.
+ *
  * Logs carry the route, the status and a reason code - never a token, an address, an id or a body.
  */
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { gzipSync } from "node:zlib";
 import type { Db } from "../storage/db.js";
+import { WebDraftRepository } from "../storage/web-drafts.js";
 import { roleRefusal, webAccess, WebUserRepository, WEB_ROLE_NAME, type WebRole } from "../storage/web-users.js";
 import type { ObjectStore } from "./gcs.js";
 import { STATE_FILES } from "./bridge.js";
@@ -30,9 +37,22 @@ import { screenRequest } from "./screen-request.js";
 import { bearerToken, TokenError, type VerifiedToken } from "./web-auth.js";
 
 export const WEB_API_PREFIX = "/api/v1/";
-export const WEB_ROUTES = ["me", "state", "requests", "result", "test", "thumbs", "thumb-pack"] as const;
+export const WEB_ROUTES = ["me", "state", "requests", "result", "test", "thumbs", "thumb-pack", "preview"] as const;
 export type WebRoute = (typeof WEB_ROUTES)[number];
 export const MAX_WEB_BODY_BYTES = 64 * 1024;
+/** Kit 0.12.11: [사진 페이지 승인] wants a Google sign-in this recent (CRM_WEB_REAUTH_MINUTES). */
+export const REAUTH_MINUTES_DEFAULT = 30;
+export const reauthText = (minutes: number): string => `사진 페이지 승인은 최근 ${minutes}분 안에 Google 계정으로 로그인한 승인자만 합니다 — 다시 로그인하세요`;
+/** CRM_WEB_REAUTH_MINUTES (crm.env): 5-240, REAUTH_MINUTES_DEFAULT when unset; anything else throws naming the variable. */
+export function reauthMinutesFromEnv(env: Readonly<Record<string, string | undefined>>): number {
+  const raw = (env.CRM_WEB_REAUTH_MINUTES ?? "").trim();
+  const n = raw ? Number(raw) : REAUTH_MINUTES_DEFAULT;
+  if (!Number.isInteger(n) || n < 5 || n > 240) throw new RangeError(`invalid CRM_WEB_REAUTH_MINUTES ${JSON.stringify(raw.slice(0, 20))} (5-240)`);
+  return n;
+}
+export const PREVIEW_ROLE_REFUSED = "미리보기는 승인자만 엽니다";
+export const PREVIEW_NONE = "열 수 있는 미리보기가 없습니다 — 승인 대기 중인 고객 사진 페이지가 아니거나 미리보기 기간이 지났습니다";
+const WEB_DRAFT_ID_RE = /^[0-9a-f]{32}$/;
 /** The port the kit opens (8791 = the webhook caddy, 8792 = wa-connect, 8793 = tg-webhook, 8765 = the admin screen). */
 export const WEB_API_PORT = 8794;
 
@@ -92,6 +112,8 @@ export interface WebApiOptions {
    * 8 answers held at once - the rest go at once). Signed-in calls never wait. Default 100.
    */
   slowMsPerFailure?: number;
+  /** Kit 0.12.11: STUDIO_APPROVE only from a Google sign-in this many minutes old at most (default 30). */
+  reauthMinutes?: number;
 }
 
 class HttpError extends Error {
@@ -160,6 +182,8 @@ export function createWebApi(opts: WebApiOptions): (req: IncomingMessage, res: S
   const now = opts.now ?? (() => new Date());
   const log = opts.log ?? ((line: string) => console.error(line));
   const users = new WebUserRepository(opts.db);
+  const drafts = new WebDraftRepository(opts.db);
+  const reauthMinutes = opts.reauthMinutes ?? REAUTH_MINUTES_DEFAULT;
   /** Bad tokens of the last minute (ms timestamps): their 401 answers slow down while they keep coming. */
   let failures: number[] = [];
   let held = 0;
@@ -205,7 +229,7 @@ export function createWebApi(opts: WebApiOptions): (req: IncomingMessage, res: S
     send(req, res, e.status, JSON.stringify({ error: { code: e.code, message: e.message } }));
   };
 
-  async function principal(req: IncomingMessage): Promise<{ email: string; role: WebRole }> {
+  async function principal(req: IncomingMessage): Promise<{ email: string; role: WebRole; auth_time: number }> {
     const token = bearerToken(req.headers.authorization);
     if (!token) throw new HttpError(401, "unauthenticated", "로그인이 필요합니다", "no_token");
     let who: VerifiedToken;
@@ -233,7 +257,7 @@ export function createWebApi(opts: WebApiOptions): (req: IncomingMessage, res: S
     }
     const access = webAccess(who.email, opts.approvers, await users.get(who.email));
     if (!access.ok) throw new HttpError(403, access.code, access.error);
-    return { email: who.email, role: access.role };
+    return { email: who.email, role: access.role, auth_time: who.auth_time };
   }
 
   async function stateAnswer(have: Record<string, unknown>, who: { email: string; role: WebRole }): Promise<string> {
@@ -283,11 +307,12 @@ export function createWebApi(opts: WebApiOptions): (req: IncomingMessage, res: S
     return `{"value":${t}}`;
   }
 
-  async function route(name: WebRoute, body: Record<string, unknown>, who: { email: string; role: WebRole }): Promise<{ status: number; body: string }> {
+  async function route(name: WebRoute, body: Record<string, unknown>, who: { email: string; role: WebRole; auth_time: number }): Promise<{ status: number; body: string }> {
     const ok = (value: unknown) => ({ status: 200, body: JSON.stringify({ value }) });
     switch (name) {
       case "me":
-        return ok({ email: who.email, role: who.role, role_name: WEB_ROLE_NAME[who.role], kit_version: opts.kitVersion, gs_version: `web-${opts.kitVersion}` });
+        // kit 0.12.11: reauth_minutes - the screen signs in again before [사진 페이지 승인] when its sign-in is older
+        return ok({ email: who.email, role: who.role, role_name: WEB_ROLE_NAME[who.role], kit_version: opts.kitVersion, gs_version: `web-${opts.kitVersion}`, reauth_minutes: reauthMinutes });
       case "state": {
         const have = body.have && typeof body.have === "object" && !Array.isArray(body.have) ? (body.have as Record<string, unknown>) : {};
         return { status: 200, body: await stateAnswer(have, who) };
@@ -298,6 +323,11 @@ export function createWebApi(opts: WebApiOptions): (req: IncomingMessage, res: S
         if (!checked.ok) throw new HttpError(400, "bad_request", checked.error);
         const refused = roleRefusal(who.role, String(checked.request.kind));
         if (refused) throw new HttpError(403, "role", refused);
+        // kit 0.12.11: [사진 페이지 승인] releases a customer's page with the VM's STUDIO 승인키 - only after a recent Google
+        // sign-in (the screen signs in again on this answer and sends the same request once more); nothing is written
+        if (checked.request.kind === "STUDIO_APPROVE" && now().getTime() / 1000 - who.auth_time > reauthMinutes * 60) {
+          throw new HttpError(401, "reauth", reauthText(reauthMinutes));
+        }
         const id = String(checked.request.id);
         const put = await opts.store.putJson(`requests/${id}.json`, checked.request, { ifGenerationMatch: 0 });
         // the id is new on every call, so "already there" is mostly our own upload whose answer was lost and which
@@ -328,6 +358,15 @@ export function createWebApi(opts: WebApiOptions): (req: IncomingMessage, res: S
         if (typeof k !== "number" || !Number.isInteger(k) || k < 1 || k > MAX_THUMB_PACK) throw new HttpError(400, "bad_request", "묶음 번호 오류");
         // Code.gs getThumbPack hands the text over as it is (the screen checks it)
         return ok(await opts.store.getText(`thumbs/${job}/${vis}/${k}.json`));
+      }
+      case "preview": {
+        // kit 0.12.11: an approver's [미리보기 열기] - the address from the database now; it never goes to the bucket or a log
+        if (who.role !== "approver") throw new HttpError(403, "role", PREVIEW_ROLE_REFUSED);
+        const id = typeof body.web_draft_id === "string" ? body.web_draft_id : "";
+        if (!WEB_DRAFT_ID_RE.test(id)) throw new HttpError(400, "bad_request", "사진 페이지 번호 오류");
+        const p = await drafts.previewOf(id, now().toISOString());
+        if (!p) throw new HttpError(404, "no_preview", PREVIEW_NONE);
+        return ok(p);
       }
     }
   }

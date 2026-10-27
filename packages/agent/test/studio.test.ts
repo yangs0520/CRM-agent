@@ -16,7 +16,8 @@ import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startAdminServer } from "../src/admin/server.js";
-import { CONFIRM_PUBLIC_LABEL, CONFIRM_PUBLIC_REQUIRED, CUSTOMER_PAGE_NOTE, CUSTOMER_PAGE_WARN, NO_PHOTOS_REFUSED } from "../src/admin/web-drafts.js";
+import { CONFIRM_PUBLIC_LABEL, CONFIRM_PUBLIC_REQUIRED, CUSTOMER_PAGE_NOTE, CUSTOMER_PAGE_WARN, NO_PHOTOS_REFUSED, WEB_APPROVE_NOTE } from "../src/admin/web-drafts.js";
+import { StudioApprovals } from "../src/studio/vm-key.js";
 import { main } from "../src/cli.js";
 import { checkRequest } from "../src/cloud/bridge.js";
 import { MqError } from "../src/mq/client.js";
@@ -2360,6 +2361,35 @@ describe("admin screen: 웹 시안", () => {
     expect(res.text).toContain("삭제됨 ");
     expect(res.text).not.toContain("삭제 예정");
     expect((await call("GET", "/web-drafts")).text).toContain("— 페이지 삭제됨");
+    await c.consumer.close();
+  });
+
+  it("kit 0.12.11: the admin form stays the fallback - a customer page says it can also be approved at the dedicated address and shows that request (who, when, the state); approved here meanwhile, g9-crm-studio closes the request as released without calling STUDIO", async () => {
+    await new Promise((r) => server.close(r));
+    const c = setup({ customerPages: true });
+    server = await startAdminServer(new SettingsStore(db, "postgresql://db.internal:5432/crm"), { port: 0, webDrafts: c.flow });
+    const id = await customerDraft(c, "p6");
+    web.addApprover(APPROVER, KEY);
+    let res = await call("GET", `/web-drafts/${id}`);
+    expect(res.text).toContain(`data-web-approve-note>${WEB_APPROVE_NOTE}`);
+    expect(WEB_APPROVE_NOTE).toContain("sudo g9crm cred set studio-key");
+    expect(res.text).not.toContain("전용 주소 승인 요청");
+    // an approver's [사진 페이지 승인] on the dedicated address, recorded by the bridge
+    expect(await new WebDraftRepository(db).requestApproval(id, { by: APPROVER, screenRequest: "req-web-0001", at: "2026-10-26T03:00:00.000Z" })).toBe("recorded");
+    res = await call("GET", `/web-drafts/${id}`);
+    expect(res.text).toContain("전용 주소 승인 요청");
+    expect(res.text).toContain(`${APPROVER} · 10-26 12:00 KST · 번호판 · VIN 라벨 확인 · g9-crm-studio 가 VM 의 STUDIO 승인키로 승인하는 중`);
+    // the key typed here still releases it
+    res = await call("POST", `/web-drafts/${id}/approve`, form({ csrf: csrfOf(res.text), approver_email: APPROVER, approval_key: KEY, plate_checked: "1" }));
+    expect([res.status, res.headers.location]).toEqual([303, `/web-drafts/${id}?done=released`]);
+    const calls = web.approvals.length;
+    const approvals = new StudioApprovals(c.flow, { key: { email: APPROVER, key: new Secret(KEY), setAt: 1_793_000_000 }, log: () => {} });
+    expect(await approvals.pass()).toEqual({ approved: 1, failed: 0, waiting: 0 });
+    expect(web.approvals).toHaveLength(calls);
+    expect(await new WebDraftRepository(db).get(id)).toMatchObject({ status: "released", approve_request_id: "req-web-0001", approve_request_error: null });
+    res = await call("GET", `/web-drafts/${id}`);
+    expect(res.text).toContain("번호판 · VIN 라벨 확인 · 배포됨");
+    expect(res.text).not.toContain(KEY);
     await c.consumer.close();
   });
 

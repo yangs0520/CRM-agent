@@ -88,6 +88,11 @@ export const WEB_PAGE_DAYS = 14;
  */
 export const PAGE_NO_PHOTOS =
   "사진이 한 장도 없는 페이지입니다 — 보낼 수 없습니다. [사진 페이지 요청]의 사진 정보에서 페이지에 들어갈 사진이 있는 차량을 골라 다시 요청하세요";
+/**
+ * A page not released yet. Kit 0.12.11: two ways to release it - the dedicated address's [사진 페이지 승인] (the STUDIO
+ * 승인키 held on the VM) or the VM admin screen's [웹 시안] (the key typed).
+ */
+export const PAGE_NOT_RELEASED = "사진 페이지가 아직 배포되지 않았습니다 — 전용 주소 [사진 페이지 승인] 또는 VM 관리 화면 [웹 시안]에서 배포한 뒤 보내세요";
 /** The site was released again after the page: its address shows something else now. */
 export const PAGE_NEWER = "이 사이트에 더 새 배포가 있어 이 주소의 내용이 바뀌었습니다 — 새 사진 페이지로 다시 만드세요";
 /** A customer page taken down (kit 0.12.4): the deal's end + keep days (crmRemovePage), or STUDIO's own expiry before it. */
@@ -548,7 +553,7 @@ export async function pageLink(q: Queryable, requestId: string, customerId: stri
   );
   const r = rows[0];
   if (!r) throw new DraftGateError("사진 페이지가 없습니다 — 화면을 새로 고치세요");
-  if (r.status !== "released") throw new DraftGateError("사진 페이지가 아직 배포되지 않았습니다 — VM 관리 화면 [웹 시안]에서 승인키로 배포한 뒤 보내세요");
+  if (r.status !== "released") throw new DraftGateError(PAGE_NOT_RELEASED);
   const at = r.approved_at === null ? NaN : new Date(r.approved_at).getTime();
   if (r.audience === "customer") {
     const gone = customerPageGone({ removed_at: isoOf(r.removed_at), remove_at: isoOf(r.remove_at), page_expires_at: isoOf(r.page_expires_at), approved_at: isoOf(r.approved_at) }, now);

@@ -3494,9 +3494,9 @@ describe("바이어 (kit 0.10.0: buyers.json, buyer links, the buyer requests, T
     expect(checkRequest({ ...base, kind: "BUYER_TG_DRAFT", buyer_code: KZ, text: "  Hello  " }, base.id, [APPROVER])).toMatchObject({ ok: true, request: { buyer_code: KZ, text: "Hello" } });
     expect(checkRequest({ ...base, kind: "DEAL_ERP_LINK", deal_id: "D-0001", contract_no: " G9_20261001-1 " }, base.id, [APPROVER])).toMatchObject({ ok: true, request: { deal_id: "D-0001", contract_no: "G9_20261001-1" } });
     expect(checkRequest({ ...base, kind: "BUYER_UNLINK", customer_id: "C1", actor: "someone@example.com" }, base.id, [APPROVER])).toEqual({ ok: false, error: "승인 권한이 없는 계정입니다" });
-    expect(REQUEST_KINDS.slice(-18, -11)).toEqual(["BUYER_LINK", "BUYER_UNLINK", "TG_CONTACT_LINK", "TG_CONTACT_DISMISS", "BUYER_TG_DRAFT", "ERP_SYNC", "DEAL_ERP_LINK"]);
-    // kit 0.12.0 · 0.12.3 · 0.12.4 · 0.12.5 · 0.12.6 after them (the screen's Code.gs keeps the same order)
-    expect(REQUEST_KINDS.slice(-11)).toEqual(["TEMPLATE_DRAFT", "STUDIO_REQUEST", "STUDIO_PHOTOS", "STUDIO_THUMBS", "STUDIO_PICKS", "MARK_SET", "MARK_CLEAR", "MARK_LIST", "INQUIRY_SEARCH", "PROPOSAL_DRAFT", "SEARCH_THUMBS"]);
+    expect(REQUEST_KINDS.slice(-19, -12)).toEqual(["BUYER_LINK", "BUYER_UNLINK", "TG_CONTACT_LINK", "TG_CONTACT_DISMISS", "BUYER_TG_DRAFT", "ERP_SYNC", "DEAL_ERP_LINK"]);
+    // kit 0.12.0 · 0.12.3 · 0.12.4 · 0.12.5 · 0.12.6 · 0.12.11 after them (the screen's Code.gs keeps the same order)
+    expect(REQUEST_KINDS.slice(-12)).toEqual(["TEMPLATE_DRAFT", "STUDIO_REQUEST", "STUDIO_PHOTOS", "STUDIO_THUMBS", "STUDIO_PICKS", "MARK_SET", "MARK_CLEAR", "MARK_LIST", "INQUIRY_SEARCH", "PROPOSAL_DRAFT", "SEARCH_THUMBS", "STUDIO_APPROVE"]);
     expect(STATE_FILES.photo_info).toBe("state/photo_info.json");
     expect(STATE_FILES.photo_picks).toBe("state/photo_picks.json");
     expect(STATE_FILES.marks).toBe("state/marks.json");

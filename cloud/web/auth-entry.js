@@ -6,11 +6,24 @@
 //   signOut()      → signs out of this site (the next visit asks again)
 //   token(force)   → the Firebase ID token (1 hour; renewed by the SDK, `force` renews now) or null
 //   email()        → the signed-in address or null
+//   reauth()       → kit 0.12.11: Google's sign-in again for the same account (popup; a blocked popup becomes a redirect),
+//                    then a fresh ID token - [사진 페이지 승인] wants a sign-in within the VM's minutes (auth_time).
+//                    Another account is refused by Firebase (auth/user-mismatch)
+//   signedInAgo()  → kit 0.12.11: seconds since the account last signed in with Google (the ID token's auth_time), or null
 // authDomain = this site's own address: Firebase Hosting serves /__/auth/handler on every site, so sign-in stays on
 // this origin (Safari · Chrome third-party storage blocking does not apply — Firebase's recommended setup). The web
 // config (API key, project) comes from Hosting's reserved /__/firebase/init.json — public values, not secrets.
 import { initializeApp } from '@firebase/app';
-import { GoogleAuthProvider, getAuth, getRedirectResult, signInWithPopup, signInWithRedirect, signOut } from '@firebase/auth';
+import {
+  GoogleAuthProvider,
+  getAuth,
+  getRedirectResult,
+  reauthenticateWithPopup,
+  reauthenticateWithRedirect,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+} from '@firebase/auth';
 
 let auth = null;
 let starting = null;
@@ -57,5 +70,26 @@ window.G9_WEB_AUTH = {
   },
   email() {
     return auth && auth.currentUser ? auth.currentUser.email : null;
+  },
+  async reauth() {
+    await (starting ??= start());
+    if (!auth.currentUser) throw Object.assign(new Error('로그인이 필요합니다'), { code: 'auth/no-current-user' });
+    try {
+      await reauthenticateWithPopup(auth.currentUser, google);
+    } catch (e) {
+      const code = e && typeof e === 'object' && 'code' in e ? String(e.code) : '';
+      if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+        await reauthenticateWithRedirect(auth.currentUser, google);
+        return;
+      }
+      throw e;
+    }
+    await auth.currentUser.getIdToken(true);
+  },
+  async signedInAgo() {
+    if (!auth || !auth.currentUser) return null;
+    const r = await auth.currentUser.getIdTokenResult();
+    const t = Date.parse(r.authTime);
+    return Number.isNaN(t) ? null : Math.max(0, Math.round((Date.now() - t) / 1000));
   },
 };

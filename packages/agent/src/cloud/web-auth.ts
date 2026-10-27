@@ -141,6 +141,11 @@ export interface VerifiedToken {
   email: string;
   /** Seconds since the epoch when the token expires. */
   exp: number;
+  /**
+   * Kit 0.12.11: seconds since the epoch when the account last signed in with Google (the token's auth_time - a token the
+   * SDK renews keeps it). The web API asks for a recent one before [사진 페이지 승인] (web-api.ts reauthMinutes).
+   */
+  auth_time: number;
 }
 
 const B64URL_RE = /^[A-Za-z0-9_-]+$/u;
@@ -201,7 +206,7 @@ export class FirebaseTokenVerifier {
     if (fb?.sign_in_provider !== "google.com") throw new TokenError("invalid_token", "provider");
     if (typeof c.email !== "string" || !c.email || c.email.length > 254) throw new TokenError("invalid_token", "email");
     if (!(c.email_verified === true || c.email_verified === "true")) throw new TokenError("invalid_token", "email_unverified");
-    return { email: c.email.toLowerCase(), exp: c.exp };
+    return { email: c.email.toLowerCase(), exp: c.exp, auth_time: c.auth_time };
   }
 }
 

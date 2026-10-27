@@ -5,9 +5,12 @@
  * inputs). The VM checks again when it handles the request (bridge.ts checkRequest), as it does for Apps Script.
  *
  * What differs: the actor is the address the Firebase token proved (not Session.getEffectiveUser), the request carries
- * via "web", gs_version is "web-<kit>" and the id comes from node:crypto.
+ * via "web", gs_version is "web-<kit>" and the id comes from node:crypto. Kit 0.12.11: STUDIO_APPROVE ([사진 페이지 승인]
+ * - web_draft_id and plate_checked true, only those) is taken here only; Code.gs refuses it (STUDIO_APPROVE_WEB_ONLY -
+ * its actor is not a proved sign-in).
  */
 import { randomUUID } from "node:crypto";
+import { PLATE_CHECK_REQUIRED } from "../studio/settings.js";
 
 export const WEB_GS_PREFIX = "web-";
 
@@ -16,7 +19,7 @@ const REQUEST_KINDS = ["DISPATCH_APPROVE", "DISPATCH_REJECT", "MESSAGE_RELABEL",
   "DEAL_CREATE", "DEAL_STAGE", "DEAL_EDIT", "CUSTOMER_NOTE", "MESSAGE_DRAFT",
   "BUYER_LINK", "BUYER_UNLINK", "TG_CONTACT_LINK", "TG_CONTACT_DISMISS", "BUYER_TG_DRAFT", "ERP_SYNC", "DEAL_ERP_LINK",
   "TEMPLATE_DRAFT", "STUDIO_REQUEST", "STUDIO_PHOTOS", "STUDIO_THUMBS", "STUDIO_PICKS", "MARK_SET", "MARK_CLEAR", "MARK_LIST",
-  "INQUIRY_SEARCH", "PROPOSAL_DRAFT", "SEARCH_THUMBS"] as const;
+  "INQUIRY_SEARCH", "PROPOSAL_DRAFT", "SEARCH_THUMBS", "STUDIO_APPROVE"] as const;
 const BUYER_KINDS = ["BUYER_LINK", "BUYER_UNLINK", "TG_CONTACT_LINK", "TG_CONTACT_DISMISS", "BUYER_TG_DRAFT", "ERP_SYNC", "DEAL_ERP_LINK"];
 const MAX_BUYER_CODE_CHARS = 80;
 /** DEAL_ERP_LINK's number: an ERP 계약번호 or (kit 0.12.9) a P/I document's 견적번호 - the VM finds which in the mirror. */
@@ -411,6 +414,18 @@ function flowRequest(kind: string, req: Req, o: Out): void {
   if (kind === "PROPOSAL_DRAFT") vis(MAX_PROPOSAL_VIS, "제시할 차량(VIS)을 하나 이상 고르세요", `제시는 한 번에 ${MAX_PROPOSAL_VIS}대까지입니다`);
 }
 
+/**
+ * STUDIO_APPROVE (kit 0.12.11): [사진 페이지 승인] - the page (web_draft_id) and the plate · VIN label check ticked
+ * (plate_checked true); nothing else. The VM checks the page, the role and the key again.
+ */
+function studioApproveRequest(req: Req, o: Out): void {
+  for (const k of Object.keys(req)) if (!["kind", "web_draft_id", "plate_checked"].includes(k)) no(`사진 페이지 승인에 넣을 수 없는 값입니다: ${k.slice(0, 40)}`);
+  if (typeof req.web_draft_id !== "string" || !WEB_DRAFT_ID_RE.test(req.web_draft_id)) no("사진 페이지 번호가 올바르지 않습니다");
+  if (req.plate_checked !== true) no(PLATE_CHECK_REQUIRED);
+  o.web_draft_id = req.web_draft_id;
+  o.plate_checked = true;
+}
+
 export type ScreenRequest = { ok: true; request: Record<string, unknown> } | { ok: false; error: string };
 
 export interface ScreenRequestOptions {
@@ -475,6 +490,8 @@ export function screenRequest(raw: unknown, opts: ScreenRequestOptions): ScreenR
       markRequest(kind, req, o);
     } else if (FLOW_KINDS.includes(kind)) {
       flowRequest(kind, req, o);
+    } else if (kind === "STUDIO_APPROVE") {
+      studioApproveRequest(req, o);
     } else if (kind === "DISPATCH_APPROVE" || kind === "DISPATCH_REJECT") {
       o.dispatch_id = refId(req.dispatch_id, "발송");
       if (kind === "DISPATCH_APPROVE" && req.confirm_account != null) {

@@ -605,7 +605,7 @@ describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
     await lots();
     expect(await ask({ kind: "STUDIO_REQUEST", customer_id: C, vis: ["AB123456"] })).toMatchObject({ ok: true });
     const rid = published[0]!.id;
-    expect(await ask(T("T11", { web_draft_id: rid }))).toMatchObject({ ok: false, error: "사진 페이지가 아직 배포되지 않았습니다 — VM 관리 화면 [웹 시안]에서 승인키로 배포한 뒤 보내세요" });
+    expect(await ask(T("T11", { web_draft_id: rid }))).toMatchObject({ ok: false, error: "사진 페이지가 아직 배포되지 않았습니다 — 전용 주소 [사진 페이지 승인] 또는 VM 관리 화면 [웹 시안]에서 배포한 뒤 보내세요" });
     await db.query(
       `UPDATE crm_web_drafts SET status = 'released', live_url = 'https://g9-promo.web.app', approved_at = $2, approved_by = 'approver@example.test',
               preview_url = 'https://g9-promo--crm-preview.web.app', counts = '{"vehicles": 1, "photos": 12, "photosDropped": {"plateMasking": 2, "missing": 1}}' WHERE request_id = $1`,
@@ -628,6 +628,8 @@ describe("STUDIO_REQUEST and T11 page links (Q104 · Q105)", () => {
       vehicles: 1, photos: 12, dropped: 3, failure: null, customers: [C], sent_to: [], sendable: true, unsendable: null,
       // kit 0.12.4: a public page (STUDIO before 0.3.0 put a customer's page on the promo site) - none of the page fields
       audience: "public", page_url: null, expires_at: null, remove_at: null, keep_days: null, removed_at: null,
+      // kit 0.12.11: no request of the dedicated address, no automatic link draft (a public page) - the T11 draft just made waits
+      approve_requested_at: null, approve_error: null, auto_link: null, link_pending: [C],
     });
     expect(JSON.stringify(pages)).not.toMatch(/preview|approver@|approved_by/u);
     // an edit that drops the link; another customer; marketing withdrawn

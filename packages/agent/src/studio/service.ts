@@ -11,6 +11,9 @@
  * are sent again, approved vehicle proposals are marked and the inquiries of customers whose deals ended are cleared
  * (all held 10 minutes after a publish the MQ VM refused); the line and the status file carry the cars requested ·
  * active, the events received (counts only) and why the sending is held.
+ * Kit 0.12.11: the dedicated address's [사진 페이지 승인] (studio/vm-key.ts StudioApprovals - its own pass every 5 s,
+ * runStudioApprovals); the status file carries the STUDIO 승인키's state (registered · missing · blocked and when it was
+ * registered - never the key or the e-mail).
  */
 import { writeServiceStatus } from "../cloud/status-file.js";
 import { amqpConnector } from "../mq/client.js";
@@ -21,6 +24,7 @@ import type { CrmInbound } from "./contract.js";
 import type { WebDraftFlow } from "./flow.js";
 import type { PageRemoval } from "./remove-page.js";
 import { studioAmqpSettingsFromEnv } from "./settings.js";
+import type { StudioKeyStatus } from "./vm-key.js";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -54,8 +58,17 @@ export function studioLine(mq: StudioMqStatus, drafts: Record<DraftStatus, numbe
   return `studio mq=${mq.state} received=${mq.received} invalid=${mq.invalid} handler_errors=${mq.handler_errors} published=${mq.published} resent=${resent.requests + resent.released} resend_errors=${resent.errors} requested=${drafts.requested + drafts.started + drafts.data_received} ready=${drafts.ready} failed=${drafts.failed} released=${drafts.released} approve_failed=${drafts.approve_failed} superseded=${drafts.superseded}${m}`;
 }
 
-export function writeStudioStatus(file: string, mq: StudioMqStatus, drafts: Record<DraftStatus, number>, resent: StudioPassReport | null, marks: StudioMarkCounts | null = null): void {
-  if (file) writeServiceStatus(file, { studio: { mq, drafts, resent, ...(marks ? { marks: marks.marks, track_events: marks.track_events, marks_hold: marks.hold ?? null } : {}) } as unknown as Record<string, unknown> });
+export function writeStudioStatus(
+  file: string,
+  mq: StudioMqStatus,
+  drafts: Record<DraftStatus, number>,
+  resent: StudioPassReport | null,
+  marks: StudioMarkCounts | null = null,
+  approveKey: Pick<StudioKeyStatus, "state" | "set_at" | "web"> | null = null,
+): void {
+  // kit 0.12.11: the STUDIO 승인키's state for `sudo g9crm status` (registered · missing · blocked, when registered)
+  const key = approveKey ? { approve_key: { state: approveKey.state, set_at: approveKey.set_at, web: approveKey.web } } : {};
+  if (file) writeServiceStatus(file, { studio: { mq, drafts, resent, ...(marks ? { marks: marks.marks, track_events: marks.track_events, marks_hold: marks.hold ?? null } : {}), ...key } as unknown as Record<string, unknown> });
 }
 
 /**
@@ -91,7 +104,15 @@ export const eventHandler =
 export async function runStudioLoop(
   flow: WebDraftFlow,
   client: StudioMqClient,
-  opts: { intervalSeconds: number; signal: AbortSignal; statusFile?: string; log?: (line: string) => void; pages?: Pick<PageRemoval, "tick"> | null },
+  opts: {
+    intervalSeconds: number;
+    signal: AbortSignal;
+    statusFile?: string;
+    log?: (line: string) => void;
+    pages?: Pick<PageRemoval, "tick"> | null;
+    /** Kit 0.12.11: the approval passes (their own loop) - the key's state of the last one goes into the status file. */
+    approvals?: { current(): StudioKeyStatus | null } | null;
+  },
 ): Promise<void> {
   const log = opts.log ?? ((line: string) => console.log(line));
   let last = "";
@@ -112,7 +133,7 @@ export async function runStudioLoop(
       const line = studioLine(client.status(), counts, resent, marks);
       if (line !== last) log(line);
       last = line;
-      writeStudioStatus(opts.statusFile ?? "", client.status(), counts, resent, marks);
+      writeStudioStatus(opts.statusFile ?? "", client.status(), counts, resent, marks, opts.approvals?.current() ?? null);
     } catch (err) {
       log(`studio error=${(err as Error).name || "Error"}`);
     }

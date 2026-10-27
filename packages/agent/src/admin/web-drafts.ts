@@ -58,6 +58,7 @@ export const EVENT_TEXT: Readonly<Record<string, string>> = {
   "data.received": "STUDIO 자료 수령 확인",
   "draft.ready": "STUDIO 시안 생성 완료",
   "draft.failed": "STUDIO 시안 실패",
+  crmApproveRequest: "전용 주소 승인 요청",
   crmApproveDraft: "CRM 승인 · 배포",
   superseded: "같은 사이트의 더 새 CRM 시안으로 대체됨",
 };
@@ -151,6 +152,13 @@ export const NO_PHOTOS_REFUSED =
  */
 export const CUSTOMER_PAGE_NOTE =
   "고객 1:1 사진 페이지입니다(STUDIO 0.3.0) — 승인하면 고객 페이지 사이트의 이 고객 전용 주소(…/p/<번호>/) 하나에 배포되고, 공개 홍보 사이트와 다른 고객의 페이지는 바뀌지 않으며 Facebook · Instagram 에 게시되지 않습니다. 미리보기 페이지에서 번호판 · VIN 라벨이 보이지 않거나 가려 있는지 확인한 뒤 체크하세요(가림은 선택 — 2026-10-19 결정). 페이지는 거래가 끝나고 정한 날 수(sudo g9crm studio pages keep)가 지나면 CRM 이 지우고, 그 전에 STUDIO 의 보관 기간이 지나면 STUDIO 가 지웁니다.";
+/**
+ * Kit 0.12.11 (owner 2026-10-26 ① "VM 보관 + 로그인 토큰"): a customer page can also be approved on the dedicated address -
+ * an approver's [사진 페이지 승인] with a recent Google sign-in, the STUDIO 승인키 registered on the VM. This form stays the
+ * way to approve with the key typed, and the only one for public drafts.
+ */
+export const WEB_APPROVE_NOTE =
+  "고객 사진 페이지는 전용 주소(g9-crm.web.app)의 [사진 페이지 승인]으로도 배포합니다 — 승인자가 Google 로그인(30분 안)과 번호판 · VIN 라벨 확인으로 승인하면 VM 에 등록한 STUDIO 승인키(sudo g9crm cred set studio-key)로 보냅니다. 공개 홍보 사이트 시안은 이 화면에서만 승인합니다.";
 /** The customers a draft is for, in one line. */
 const customersText = (cs: ReadonlyArray<{ customer_id: string; name: string | null }>): string => cs.map((c) => (c.name ? `${c.name} (${c.customer_id})` : c.customer_id)).join(" · ");
 
@@ -287,6 +295,14 @@ export function renderWebDraft(p: WebDraftDetailInput): string {
     facts.push(["웹 시안 · 버전", `<code>${esc(d.draft_id ?? "")}</code> · <code>${esc(d.version_name ?? "")}</code> · 설정 판 ${esc(d.config_version ?? "")}`]);
   }
   if (d.approve_error) facts.push(["마지막 승인 시도", `<span class="warn"><code>${esc(d.approve_error)}</code></span>`]);
+  // kit 0.12.11: the dedicated address's [사진 페이지 승인] - who asked and what came of it (g9-crm-studio, the VM's key)
+  if (d.approve_request_id) {
+    const state = !d.approve_request_done_at ? "g9-crm-studio 가 VM 의 STUDIO 승인키로 승인하는 중" : d.approve_request_error ? `안 됨 — ${d.approve_request_error}` : "배포됨";
+    facts.push([
+      "전용 주소 승인 요청",
+      `${esc(d.approve_requested_by ?? "")} · ${esc(kst(d.approve_requested_at, p.now))} KST · 번호판 · VIN 라벨 확인 · ${d.approve_request_error ? `<span class="warn">${esc(state)}</span>` : esc(state)}`,
+    ]);
+  }
   if (page && d.status !== "released" && d.page_url) facts.push(["고객 페이지 주소 (배포 뒤)", `<code>${esc(d.page_url)}</code>`]);
   if (d.status === "released" && page) {
     // kit 0.12.4: the customer page's own address, STUDIO's expiry and the CRM's removal at the deal's end
@@ -329,6 +345,7 @@ export function renderWebDraft(p: WebDraftDetailInput): string {
   ${page ? `<p class="banner ok" data-customer-page-note>${esc(customers.length ? `${customersText(customers)}: ${CUSTOMER_PAGE_NOTE}` : CUSTOMER_PAGE_NOTE)}</p>` : customers.length ? `<p class="banner err" data-customer-page>${esc(`${customersText(customers)}: ${CUSTOMER_PAGE_WARN}`)}</p>` : ""}
   ${stuck ? `<p class="banner err">${esc(STUCK_TEXT)} — 이미 배포되었으면 웹이 409 not-review 로 거절합니다.</p>` : ""}
   <p class="muted">승인키는 웹(crmApproveDraft)에서만 확인됩니다 — CRM 은 이 한 번의 요청에만 쓰고 저장 · 기록하지 않습니다. 다섯 번 연속 틀리면 웹에서 잠깁니다.</p>
+  ${page ? `<p class="muted" data-web-approve-note>${esc(WEB_APPROVE_NOTE)}</p>` : ""}
   <form method="post" action="${esc(`${draftHref(d.request_id)}/approve`)}" autocomplete="off">
     <input type="hidden" name="csrf" value="${esc(p.csrf)}">
     <div class="row">

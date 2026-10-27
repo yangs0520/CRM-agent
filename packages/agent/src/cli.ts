@@ -41,7 +41,9 @@
  *   crm studio request (--photo-prefix P | --stock-ids a,b) [--reason manual] [--by NAME]   web draft request over MQ /studio
  *   crm studio events [--interval 30] [--once]            consume crm.studio (draft.started · data.received · draft.ready ·
  *                                                         draft.failed · photos.ready), send unconfirmed draft.request /
- *                                                         draft.released again, drop photo info rows after 24 h
+ *                                                         draft.released again, drop photo info rows after 24 h; kit
+ *                                                         0.12.11: approve the dedicated address's requests with the
+ *                                                         VM's STUDIO 승인키 (studio/vm-key.ts)
  *   crm studio status [--limit 20]                        the web drafts the CRM requested (no MQ)
  *   crm templates seed | list [--all] [--brief] | approve <T01|all> --by NAME | retire <Txx> --by NAME
  *                                                         boilerplate types (정형 문구, kit 0.12.0): seed v1, list, approve
@@ -90,8 +92,8 @@ import { parseEvalSet } from "./eval/grades.js";
 import { runEvalSearch } from "./eval/harness.js";
 import { formatEvalReport } from "./eval/report.js";
 import { AaaNormBackend } from "./cloud/aaa-norm.js";
-import { autoSearchFromEnv, CloudBridge, parseApprovers, passLine, runCloudSyncLoop, SyncWake } from "./cloud/bridge.js";
-import { startWebApi, StateMirror } from "./cloud/web-api.js";
+import { autoLinkFromEnv, autoSearchFromEnv, CloudBridge, parseApprovers, passLine, runCloudSyncLoop, SyncWake } from "./cloud/bridge.js";
+import { reauthMinutesFromEnv, startWebApi, StateMirror } from "./cloud/web-api.js";
 import { FIREBASE_JWKS_URL, FirebaseTokenVerifier, JwksCache, PROJECT_ID_RE } from "./cloud/web-auth.js";
 import { normalizeWebEmail, WEB_ROLE_NAME, WEB_ROLES, WebUserRepository, type WebRole } from "./storage/web-users.js";
 import { relinkBuyers } from "./buyers/link.js";
@@ -120,6 +122,7 @@ import { DraftInputError, WebDraftFlow } from "./studio/flow.js";
 import { pageRemovalFromEnv } from "./studio/remove-page.js";
 import { eventHandler, marksPass, runStudioLoop, studioClientFromEnv, studioLine, writeStudioStatus } from "./studio/service.js";
 import { approveConfigFromEnv, STUDIO_OFF_TEXT, studioCustomerPagesFromEnv, studioSendingEnabled } from "./studio/settings.js";
+import { runStudioApprovals, StudioApprovals, studioKeyFromEnv, studioKeyLabel } from "./studio/vm-key.js";
 import type { StudioMqClient } from "./studio/client.js";
 import { STATUS_TEXT } from "./admin/web-drafts.js";
 import { TemplateError, templatesCommand } from "./messages/templates.js";
@@ -217,10 +220,14 @@ commands:
                                   by its stage (actor crm:erp); CRM_ERP_AUTO_STAGE=off leaves it to suggestions.
                                   Automatic search (0.12.10): each new customer inquiry is searched by itself and stored
                                   (actor crm:auto - its recommendations wait for a person); CRM_AUTO_SEARCH=off stops it
+                                  Link drafts (0.12.11): a released customer photo page gets its T11 [링크 보내기] draft
+                                  by itself (actor crm:auto, pending in 발송 승인, once a page); CRM_AUTO_LINK=off stops it
                                   Dedicated screen (0.12.7): --web PORT or CRM_WEB_PORT (the kit: 8794) with
                                   CRM_WEB_PROJECT = the Firebase project opens the web API (POST /api/v1/me|state|
-                                  requests|result|test|thumbs|thumb-pack, Firebase ID token, roles of web-users) on
-                                  CRM_WEB_HOST (default 0.0.0.0); a request it writes wakes the loop
+                                  requests|result|test|thumbs|thumb-pack|preview, Firebase ID token, roles of web-users) on
+                                  CRM_WEB_HOST (default 0.0.0.0); a request it writes wakes the loop. 0.12.11:
+                                  STUDIO_APPROVE ([사진 페이지 승인]) wants a Google sign-in within CRM_WEB_REAUTH_MINUTES
+                                  (5-240, default 30); preview = an approver's preview page, from the database
   web-users list | add EMAIL approver|staff|viewer | off EMAIL
                                   the dedicated screen's Google accounts (CRM_CLOUD_APPROVERS are approvers without a
                                   row; staff cannot approve or reject a send, viewers send nothing); from the next request
@@ -284,8 +291,12 @@ commands:
                                   kit 0.12.5: mark.result · mark.state · track.event into the AAA marks, approved vehicle
                                   proposals marked, inquiries of customers whose deals ended cleared, mark requests
                                   sent again (CRM_STUDIO_ENABLED=0: receive only); CRM_STUDIO_STATUS_FILE = JSON status
-                                  for g9crm status. Approving is on the admin screen only (the key goes once to
-                                  crmApproveDraft over signed HTTPS, never on MQ)
+                                  for g9crm status. Approving: the admin screen (the key typed, once to crmApproveDraft
+                                  over signed HTTPS, never on MQ) and, kit 0.12.11, the dedicated address's [사진 페이지
+                                  승인] - every 5 s the requests on the draft rows go to crmApproveDraft with the STUDIO
+                                  승인키 the owner registered on the VM (STUDIO_APPROVER_EMAIL · STUDIO_APPROVAL_KEY_B64 ·
+                                  STUDIO_KEY_SET_AT from studio-key.env, and web.env); one bad-key or locked answer stops
+                                  them until the key is registered again (not with --once)
   studio status [--limit N]       the requested web drafts, newest first (status, reason, reference, counts, addresses)
   templates seed | list [--all] [--brief] | approve <T01|all> --by NAME | retire <Txx> --by NAME
                                   정형 문구 (kit 0.12.0): seed puts the v1 texts in as 승인 대기 (only those absent);
@@ -797,6 +808,8 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
   const erpAutoStage = erpAutoStageFromEnv(env);
   // kit 0.12.10: every new customer inquiry searched by itself and stored, unless CRM_AUTO_SEARCH=off (cloud/bridge.ts)
   const autoSearch = autoSearchFromEnv(env);
+  // kit 0.12.11 (4-1): a released customer page gets its T11 link draft by itself, unless CRM_AUTO_LINK=off (studio-pages.env)
+  const autoLink = autoLinkFromEnv(env);
   const aaaBucket = (env.CRM_AAA_NORM_BUCKET ?? "").trim();
   if (aaaBucket && !BUCKET_RE.test(aaaBucket)) throw new UsageError(`invalid CRM_AAA_NORM_BUCKET ${JSON.stringify(aaaBucket)}`);
   if (aaaBucket && aaaBucket === bucket) throw new UsageError("CRM_AAA_NORM_BUCKET must be the AUTO AUCTION ANALYSIS bucket, not the CRM bucket");
@@ -844,7 +857,7 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
     const bridge = new CloudBridge(db, {
       // kit 0.12.8: a search a person runs asks X5 for its hits' photos over the same thumbnail source
       store, approvers, inquiries: new InquiryExporter({ aaa, mq: live?.backend ?? null, thumbs: thumbSource }), telegramSend, erp, studio: studio.flow, signal: stop.signal,
-      thumbs: { available: !!fetcher, off: fetcher ? null : THUMBS_OFF }, mirror, erpAutoStage, autoSearch,
+      thumbs: { available: !!fetcher, off: fetcher ? null : THUMBS_OFF }, mirror, erpAutoStage, autoSearch, autoLink,
     });
     const passLog = (line: string) => console.log(live ? `${line} mq=${live.client.status().state}` : line);
     if (live) {
@@ -864,7 +877,7 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
     if (web && mirror) {
       try {
         webServer = await startWebApi({
-          port: web.port, host: web.host, db, approvers, store, mirror, bucket, kitVersion: KIT_VERSION,
+          port: web.port, host: web.host, db, approvers, store, mirror, bucket, kitVersion: KIT_VERSION, reauthMinutes: web.reauthMinutes,
           verifier: new FirebaseTokenVerifier(web.project, new JwksCache({ url: web.jwksUrl })),
           wake: () => wake.wake(), log: (line) => console.log(line),
         });
@@ -877,7 +890,7 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
     ticker = setInterval(writeStatus, 10_000);
     ticker.unref();
     const searchLine = [live ? `MQ ${live.target}` : null, aaa ? `gs://${aaaBucket}/norm/ (시험 대역${live ? ", 대신" : ""})` : null].filter(Boolean).join(" → ") || "연결 전";
-    console.log(`cloud-sync: gs://${bucket} every ${interval} s, approvers ${approvers.length}, AAA ${searchLine}, X5 ${x5 ? x5.url : "꺼짐"}, ERP 원장 ${erp ? "Drive" : "꺼짐"}, ERP 거래 단계 ${erpAutoStage ? "자동" : "제안만(CRM_ERP_AUTO_STAGE=off)"}, 새 문의 자동 탐색 ${autoSearch ? "켜짐" : "꺼짐(CRM_AUTO_SEARCH=off)"}, Telegram 발송 ${telegramSend ? "켜짐" : "꺼짐"}, 고객 사진 페이지 ${!studio.flow.customerPages ? "꺼짐" : studioClient ? "요청 가능" : "켜짐 · MQ 없음"}, 썸네일 ${fetcher ? "켜짐" : x5 ? "꺼짐(CRM_THUMBS=off)" : "꺼짐(X5 없음)"}, 전용 주소 ${webServer && web ? `웹 API :${web.port} (Firebase ${web.project})` : "꺼짐"} (Ctrl+C to stop)`);
+    console.log(`cloud-sync: gs://${bucket} every ${interval} s, approvers ${approvers.length}, AAA ${searchLine}, X5 ${x5 ? x5.url : "꺼짐"}, ERP 원장 ${erp ? "Drive" : "꺼짐"}, ERP 거래 단계 ${erpAutoStage ? "자동" : "제안만(CRM_ERP_AUTO_STAGE=off)"}, 새 문의 자동 탐색 ${autoSearch ? "켜짐" : "꺼짐(CRM_AUTO_SEARCH=off)"}, Telegram 발송 ${telegramSend ? "켜짐" : "꺼짐"}, 고객 사진 페이지 ${!studio.flow.customerPages ? "꺼짐" : studioClient ? "요청 가능" : "켜짐 · MQ 없음"}, 배포 뒤 링크 초안 ${autoLink ? "자동" : "꺼짐(CRM_AUTO_LINK=off)"}, 썸네일 ${fetcher ? "켜짐" : x5 ? "꺼짐(CRM_THUMBS=off)" : "꺼짐(X5 없음)"}, 전용 주소 ${webServer && web ? `웹 API :${web.port} (Firebase ${web.project})` : "꺼짐"} (Ctrl+C to stop)`);
     const thumbLoop = fetcher ? runThumbLoop(fetcher, { signal: stop.signal }) : Promise.resolve();
     await runCloudSyncLoop(bridge, { intervalSeconds: interval, signal: stop.signal, log: passLog, wake });
     await thumbLoop;
@@ -897,7 +910,7 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
  * firewall lets only the Cloud Run relay in) and CRM_WEB_JWKS_URL Google's keys (tests point it at a local mock).
  * Null when off; a bad value stops the command with its name.
  */
-function webApiFromEnv(flag: string | undefined, env: NodeJS.ProcessEnv): { port: number; host: string; project: string; jwksUrl: string } | null {
+function webApiFromEnv(flag: string | undefined, env: NodeJS.ProcessEnv): { port: number; host: string; project: string; jwksUrl: string; reauthMinutes: number } | null {
   const raw = (flag ?? env.CRM_WEB_PORT ?? "").trim();
   if (!raw || raw === "off") return null;
   const port = Number(raw);
@@ -906,7 +919,14 @@ function webApiFromEnv(flag: string | undefined, env: NodeJS.ProcessEnv): { port
   if (!PROJECT_ID_RE.test(project)) throw new UsageError("CRM_WEB_PROJECT (the Firebase project id) is missing or not a project id");
   const host = (env.CRM_WEB_HOST ?? "").trim() || "0.0.0.0";
   if (!/^[0-9.]{7,15}$|^[0-9a-f:]{2,39}$/iu.test(host)) throw new UsageError("CRM_WEB_HOST must be an IP address");
-  return { port, host, project, jwksUrl: endpoint(env.CRM_WEB_JWKS_URL, FIREBASE_JWKS_URL, "CRM_WEB_JWKS_URL") };
+  // kit 0.12.11: [사진 페이지 승인] only after a Google sign-in this recent (5-240 minutes, default 30)
+  let reauthMinutes: number;
+  try {
+    reauthMinutes = reauthMinutesFromEnv(env);
+  } catch (err) {
+    throw new UsageError((err as Error).message);
+  }
+  return { port, host, project, jwksUrl: endpoint(env.CRM_WEB_JWKS_URL, FIREBASE_JWKS_URL, "CRM_WEB_JWKS_URL"), reauthMinutes };
 }
 
 /**
@@ -1152,7 +1172,19 @@ async function studioCommand(sub: string | undefined, values: StudioArgs, env: N
     client = s.client;
     // CRM_STUDIO_ENABLED=0 in this unit too: it only receives (no resend, no AAA marks of its own - kit 0.12.5)
     const sending = studioSendingEnabled(env);
-    flow = new WebDraftFlow(db, { publisher: sending ? client : null, publisherOff: sending ? null : STUDIO_OFF_TEXT, approver: null });
+    // kit 0.12.11: the dedicated address's [사진 페이지 승인] - crmApproveDraft with web.env and the STUDIO 승인키 the owner
+    // registered on this VM (studio-key.env, loaded by g9-crm-studio only); the one-off pass (--once) approves nothing
+    let approver: ApproveClient | null = null;
+    let approverNote = "";
+    if (!values.once) {
+      try {
+        const cfg = approveConfigFromEnv(env);
+        approver = cfg ? new ApproveClient(cfg) : null;
+      } catch (err) {
+        approverNote = ` (${(err as Error).message})`;
+      }
+    }
+    flow = new WebDraftFlow(db, { publisher: sending ? client : null, publisherOff: sending ? null : STUDIO_OFF_TEXT, approver, customerPages: studioCustomerPagesFromEnv(env) });
     const statusFile = (env.CRM_STUDIO_STATUS_FILE ?? "").trim();
     // kit 0.12.4: customer pages taken down at the deal's end (web.env · studio-pages.env STUDIO_PAGE_KEEP_DAYS)
     const pages = pageRemovalFromEnv(db, env);
@@ -1184,8 +1216,14 @@ async function studioCommand(sub: string | undefined, values: StudioArgs, env: N
     process.once("SIGINT", () => stop.abort());
     process.once("SIGTERM", () => stop.abort());
     client.start();
-    console.log(`studio events: ${s.target} · crm.studio → crm_web_drafts · ${sending ? `resend every ${interval} s` : "sending off (CRM_STUDIO_ENABLED=0) - receive only"} · ${pages.note} (Ctrl+C to stop)`);
-    await runStudioLoop(flow, client, { intervalSeconds: interval, signal: stop.signal, statusFile, pages: pages.removal });
+    const vmKey = studioKeyFromEnv(env);
+    const approvals = new StudioApprovals(flow, { key: vmKey.key, keyError: vmKey.error });
+    const keyState = await approvals.publish(true);
+    const approveNote = `사진 페이지 승인(전용 주소): STUDIO 승인키 ${studioKeyLabel(keyState)}${approver ? "" : ` · 웹 함수 없음${approverNote}`}`;
+    console.log(`studio events: ${s.target} · crm.studio → crm_web_drafts · ${sending ? `resend every ${interval} s` : "sending off (CRM_STUDIO_ENABLED=0) - receive only"} · ${pages.note} · ${approveNote} (Ctrl+C to stop)`);
+    const approving = runStudioApprovals(approvals, { signal: stop.signal });
+    await runStudioLoop(flow, client, { intervalSeconds: interval, signal: stop.signal, statusFile, pages: pages.removal, approvals });
+    await approving;
     return 0;
   } finally {
     await client?.close();

@@ -4,8 +4,8 @@
  * approvers there without a row; a row decides for its account (`crm web-users add|off`). Roles are read on every
  * request, so an account turned off is refused from its next request on.
  *
- *   approver  every view and every request, the send approval ([승인] · [반려]) included
- *   staff     every view and every request but the send approval (their drafts wait in 발송 승인)
+ *   approver  every view and every request, the send approval ([승인] · [반려]) and (kit 0.12.11) [사진 페이지 승인] included
+ *   staff     every view and every request but the send approval and the photo page approval (their drafts wait in 발송 승인)
  *   viewer    views only - no requests
  */
 import type { Db } from "./db.js";
@@ -21,8 +21,10 @@ export const WEB_NOT_REGISTERED = "등록되지 않은 Google 계정입니다 �
 export const WEB_ACCOUNT_OFF = "사용 중지된 계정입니다";
 export const WEB_VIEWER_REFUSED = "보기 전용 계정입니다 — 요청을 보낼 수 없습니다";
 export const WEB_APPROVAL_REFUSED = "발송 승인 · 반려는 승인자만 할 수 있습니다";
-/** The send approval: approvers only. */
-export const APPROVER_ONLY_KINDS: ReadonlySet<string> = new Set(["DISPATCH_APPROVE", "DISPATCH_REJECT"]);
+/** Kit 0.12.11: [사진 페이지 승인] (STUDIO_APPROVE - the VM's STUDIO 승인키 releases a customer's photo page). */
+export const WEB_PAGE_APPROVAL_REFUSED = "사진 페이지 승인은 승인자만 할 수 있습니다";
+/** The send approval and (kit 0.12.11) the photo page approval: approvers only. */
+export const APPROVER_ONLY_KINDS: ReadonlySet<string> = new Set(["DISPATCH_APPROVE", "DISPATCH_REJECT", "STUDIO_APPROVE"]);
 
 export interface WebUserRow {
   email: string;
@@ -45,7 +47,7 @@ export function webAccess(email: string, approvers: readonly string[], row: Pick
 /** Why `role` may not send a request of `kind` (null = it may). */
 export function roleRefusal(role: WebRole, kind: string): string | null {
   if (role === "viewer") return WEB_VIEWER_REFUSED;
-  if (role === "staff" && APPROVER_ONLY_KINDS.has(kind)) return WEB_APPROVAL_REFUSED;
+  if (role === "staff" && APPROVER_ONLY_KINDS.has(kind)) return kind === "STUDIO_APPROVE" ? WEB_PAGE_APPROVAL_REFUSED : WEB_APPROVAL_REFUSED;
   return null;
 }
 

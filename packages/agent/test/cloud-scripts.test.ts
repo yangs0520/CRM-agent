@@ -47,6 +47,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MessageRepository, migrate, pgDb, type Db } from "../src/storage/index.js";
 import { TelegramRepository } from "../src/storage/telegram.js";
 import { templatesSummary } from "../src/messages/templates.js";
+import { studioKeyFromEnv } from "../src/studio/vm-key.js";
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const CLOUD = join(ROOT, "cloud");
@@ -149,6 +150,8 @@ const FOLDER = "1AbCdEfGhIjKlMnOpQrStUvWxYz012345";
 // installs it waits for (this kit is the CRM's part), and the photo info step and thumbnails that work meanwhile
 const PAGES_OFF_LINE =
   "  고객 사진 페이지 꺼짐 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 v7.12.18 설치 전에는 공개 홍보 사이트를 덮어쓰고 자동 게시됨: 화면의 [사진 페이지 요청]은 사진 정보 · 썸네일까지만(요청은 VM 이 거절), 관리 화면에서 고객 시안은 승인 안 함 (설치 뒤 sudo g9crm studio pages on)";
+// kit 0.12.11: the STUDIO 승인키 line under [STUDIO] without studio-key.env (the dedicated address's [사진 페이지 승인] uses it)
+const KEY_NONE_LINE = "  STUDIO 승인키: 없음 — 전용 주소 [사진 페이지 승인]에 씀 (sudo g9crm cred set studio-key)";
 // kit 0.12.4: and while they are on, what a customer page is now (its own address, the plate check, the deal-end removal)
 const PAGES_ON_LINE = (days: number) =>
   `  고객 페이지: 고객 전용 주소(…/p/<번호>/) · 승인 때 번호판 · VIN 라벨 확인 · 거래 종료 + ${days}일 뒤 삭제 (sudo g9crm studio pages keep <일수>)`;
@@ -558,7 +561,15 @@ describe("systemd units", () => {
     expect(values(unit("g9-crm-web-posts.service"), "EnvironmentFile")).toEqual(["/etc/g9-crm/crm.env", "-/srv/g9-crm/.creds/db.env", "-/srv/g9-crm/.creds/web.env"]);
     // kit 0.12.4: the studio service takes customer pages down at the deal's end (crmRemovePage: web.env) after the keep
     // days (studio-pages.env STUDIO_PAGE_KEEP_DAYS)
-    expect(values(unit("g9-crm-studio.service"), "EnvironmentFile")).toEqual(["/etc/g9-crm/crm.env", "-/etc/g9-crm/studio-pages.env", "-/srv/g9-crm/.creds/db.env", "-/srv/g9-crm/.creds/mq.env", "-/srv/g9-crm/.creds/web.env"]);
+    // kit 0.12.11: and the STUDIO 승인키 (cred set studio-key) - this unit only, on its own uid
+    expect(values(unit("g9-crm-studio.service"), "EnvironmentFile")).toEqual([
+      "/etc/g9-crm/crm.env",
+      "-/etc/g9-crm/studio-pages.env",
+      "-/srv/g9-crm/.creds/db.env",
+      "-/srv/g9-crm/.creds/mq.env",
+      "-/srv/g9-crm/.creds/web.env",
+      "-/srv/g9-crm/.creds/studio-key.env",
+    ]);
   });
 
   it("every unit has the hardening block and reads neither the old wa.env nor a token file it does not need; each webhook and the company account have their own uid", () => {
@@ -578,9 +589,9 @@ describe("systemd units", () => {
     expect(hardening).toHaveLength(19);
     for (const f of UNIT_FILES) {
       const u = unit(f);
-      if (f === "g9-crm-wa-webhook.service" || f === "g9-crm-tg-webhook.service" || f === "g9-crm-tg-user.service") {
+      if (f === "g9-crm-wa-webhook.service" || f === "g9-crm-tg-webhook.service" || f === "g9-crm-tg-user.service" || f === "g9-crm-studio.service") {
         // the internet-facing processes must not share g9crm's uid (they could read the other services' environ), nor
-        // the one holding the company Telegram account's session (the others could read it)
+        // the one holding the company Telegram account's session or (kit 0.12.11) the STUDIO 승인키 (the others could read it)
         expect(values(u, "DynamicUser")).toEqual(["yes"]);
         expect(values(u, "User")).toEqual([]);
         expect(values(u, "Group")).toEqual([]);
@@ -612,6 +623,9 @@ describe("systemd units", () => {
       expect([f, files.includes("studio-pages.env")]).toEqual([f, ["g9-crm-sync.service", "g9-crm-admin.service", "g9-crm-studio.service"].includes(f)]);
       // the web functions secret where drafts are approved (admin), posts handed on (web-posts) and pages taken down (studio)
       expect([f, files.includes("web.env")]).toEqual([f, ["g9-crm-admin.service", "g9-crm-web-posts.service", "g9-crm-studio.service"].includes(f)]);
+      // kit 0.12.11: the STUDIO 승인키 in the studio service only - never the sync service (the web API) or the admin screen
+      expect([f, files.includes("studio-key.env")]).toEqual([f, f === "g9-crm-studio.service"]);
+      expect([f, /\bstudio-key\.env\b/u.test(u)]).toEqual([f, f === "g9-crm-studio.service"]);
     }
   });
 
@@ -1716,6 +1730,8 @@ describe("g9crm (G9CRM_LIB=1)", () => {
         ["tg-user", "없음"],
         ["mq", "없음"],
         ["web", "없음"],
+        // kit 0.12.11: the STUDIO 승인키 the dedicated address's [사진 페이지 승인] uses (cred set studio-key)
+        ["studio-key", "없음"],
       ]);
       // one column wide enough for the longest name ("tg-ingest-db"), values never shown
       expect(r.stdout.split("\n")[0]).toBe(`${"db".padEnd(13)} 있음`);
@@ -3676,7 +3692,7 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
           "3. 사진: 경매장 사진(K Car · 오토벨 · KOLON)과 G9 가 찍은 사진 — 화면의 썸네일에서 고른 사진",
           // kit 0.12.4 review: KOLON in a page needs STUDIO 0.3.1, not the 0.3.0 the line above asks for
           "사진이 없는 페이지는 보낼 수 없습니다 (KOLON 은 STUDIO 0.3.1 부터 — 그 전 STUDIO 는 KOLON 폴더 요청을 거절하고 VIS 요청의 KOLON 차량은 빠짐)\n",
-          "4. 승인: 관리 화면 '웹 시안'에서 미리보기 페이지의 번호판 · VIN 라벨을 확인하고 체크해야 배포됩니다(가림은 선택 — 2026-10-19 결정)",
+          "4. 승인: 전용 주소 [사진 페이지 승인](VM 에 등록한 STUDIO 승인키 — sudo g9crm cred set studio-key) 또는 관리 화면 '웹 시안'에서 미리보기 페이지의 번호판 · VIN 라벨을 확인하고 체크해야 배포됩니다(가림은 선택 — 2026-10-19 결정)",
           "5. 삭제: 그 고객의 마지막 거래가 완료 · 취소되고 진행 중인 거래가 없으면 15일 뒤 CRM 이 페이지를 지웁니다(sudo g9crm studio pages keep <일수>)",
           "셋이 설치되었으면 yes 를 입력하세요 (그 전에 켜면 1 처럼 됩니다)",
           "그만뒀습니다 — 바꾼 것 없음 (고객 사진 페이지 꺼짐)",
@@ -3709,9 +3725,9 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       // nothing else: usage, nothing changed; `studio` alone is still the list, anything else after it refused
       for (const bad of ["studio pages yes", "studio pages on now", "studio pages true", "studio pages keep 15 30"]) {
         const r = vm.g9crm(bad);
-        expect([bad, r.code, r.stdout]).toEqual([bad, 2, "sudo g9crm studio pages [on|off] · sudo g9crm studio pages keep [<일수 1~365>]   (없으면 지금 상태)\n"]);
+        expect([bad, r.code, r.stdout]).toEqual([bad, 2, "sudo g9crm studio pages [on|off] · sudo g9crm studio pages keep [<일수 1~365>] · sudo g9crm studio pages link [on|off]   (없으면 지금 상태)\n"]);
       }
-      expect(vm.g9crm("studio bogus")).toMatchObject({ code: 2, stdout: "sudo g9crm studio · sudo g9crm studio pages [on|off] · sudo g9crm studio pages keep [<일수>]\n" });
+      expect(vm.g9crm("studio bogus")).toMatchObject({ code: 2, stdout: "sudo g9crm studio · sudo g9crm studio pages [on|off] · sudo g9crm studio pages keep [<일수>] · sudo g9crm studio pages link [on|off]\n" });
       expect(body()).toEqual(["STUDIO_CUSTOMER_PAGES=false", ""]);
       expect(vm.systemctl()).toHaveLength(restarts.length * 2);
       // crm.env is not where it lives (the setup rewrites crm.env)
@@ -3763,6 +3779,114 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       expect(vm.g9crm("studio pages off").code).toBe(0);
       expect(body()).toEqual(["STUDIO_CUSTOMER_PAGES=false", "STUDIO_PAGE_KEEP_DAYS=999", ""]);
       expect(vm.g9crm("--help").stdout).toContain("studio pages keep [<일수>]");
+    } finally {
+      vm.cleanup();
+    }
+  });
+
+  it("kit 0.12.11 studio pages link [on|off]: the automatic T11 link draft of a released customer page (CRM_AUTO_LINK, on unless off) - shown, written next to the switch and the days (each keeps the others), the bridge restarted; anything else refused before anything changes", () => {
+    const vm = fakeVm();
+    try {
+      const file = join(vm.etc, "studio-pages.env");
+      const body = () => readFileSync(file, "utf8").split("\n").filter((l) => !l.startsWith("#"));
+      expect(vm.g9crm("studio pages link").stdout).toBe(
+        "배포 뒤 링크 초안: 켜짐 — 고객 사진 페이지가 배포되면 그 고객의 T11 [링크 보내기] 초안을 발송 승인에 올립니다(페이지마다 한 번 · 관문 그대로 · 보내지는 않음) — 끄기: sudo g9crm studio pages link off\n",
+      );
+      for (const bad of ["yes", "true", "OFF"]) {
+        const r = vm.g9crm(`studio pages link ${bad}`);
+        expect([bad, r.code, r.stdout]).toEqual([bad, 2, "sudo g9crm studio pages link [on|off]   (없으면 지금 상태)\n"]);
+      }
+      expect(vm.g9crm("studio pages link off now").code).toBe(2);
+      expect(existsSync(file)).toBe(false);
+      expect(vm.systemctl()).toEqual([]);
+      const off = vm.g9crm("studio pages link off");
+      expect([off.code, off.stdout]).toEqual([0, "배포 뒤 링크 초안을 껐습니다(CRM_AUTO_LINK=off) — 그동안 배포된 페이지는 [링크 보내기]로 만듭니다\n다시 시작: g9-crm-sync\n"]);
+      expect(body()).toEqual(["STUDIO_CUSTOMER_PAGES=false", "CRM_AUTO_LINK=off", ""]);
+      expect([mode(file), statSync(file).uid]).toEqual([0o644, 0]);
+      expect(vm.systemctl()).toEqual(["is-enabled --quiet g9-crm-sync", "restart g9-crm-sync"]);
+      expect(vm.g9crm("studio pages link").stdout).toContain("배포 뒤 링크 초안: 꺼짐(CRM_AUTO_LINK=off)");
+      // the switch and the days keep it; it keeps them
+      expect(vm.g9crm("studio pages keep 20").code).toBe(0);
+      expect(vm.g9crm("studio pages on", "yes\n").code).toBe(0);
+      expect(body()).toEqual(["STUDIO_CUSTOMER_PAGES=true", "STUDIO_PAGE_KEEP_DAYS=20", "CRM_AUTO_LINK=off", ""]);
+      expect(vm.g9crm("studio pages link on").code).toBe(0);
+      expect(body()).toEqual(["STUDIO_CUSTOMER_PAGES=true", "STUDIO_PAGE_KEEP_DAYS=20", "CRM_AUTO_LINK=on", ""]);
+      // status, customer pages on: the line says which
+      const shown = vm.g9crm("status").stdout;
+      expect(shown).toContain("  배포 뒤 링크 초안: 자동 — 배포되면 T11 [링크 보내기] 초안을 발송 승인에 올림 (끄기: sudo g9crm studio pages link off)\n");
+      expect(vm.g9crm("studio pages link off").code).toBe(0);
+      expect(vm.g9crm("status").stdout).toContain("  배포 뒤 링크 초안: 꺼짐 — [링크 보내기]로 만듦 (켜기: sudo g9crm studio pages link on)\n");
+      // the bridge reads it (the setup keeps the file): sync loads studio-pages.env
+      expect(values(unit("g9-crm-sync.service"), "EnvironmentFile")).toContain("-/etc/g9-crm/studio-pages.env");
+      expect(vm.g9crm("--help").stdout).toContain("studio pages link [on|off]");
+    } finally {
+      vm.cleanup();
+    }
+  });
+
+  it("kit 0.12.11 cred set studio-key: the STUDIO member's e-mail and 승인키 (hidden, twice) into studio-key.env - root 0600, the key as base64, when it was registered - g9-crm-studio restarted; status shows 등록됨 (date) with the e-mail masked, 막힘 after a refused key, 없음 - never the key; cred clear studio-key removes it", () => {
+    const vm = fakeVm();
+    try {
+      const file = join(vm.creds, "studio-key.env");
+      const KEY = "my studio key $HOME 'quoted' \"x\" `y`";
+      const restart = ["is-enabled --quiet g9-crm-studio", "restart g9-crm-studio"];
+      // refused before anything is written: a bad e-mail, two different keys, a short key, nothing typed
+      for (const [input, said] of [
+        ["not-an-email\n", "이메일 형식이 아닙니다. 저장하지 않았습니다."],
+        [`owner@example.com\n${KEY}\n${KEY}x\n`, "두 번 넣은 키가 다릅니다. 저장하지 않았습니다."],
+        ["owner@example.com\nshort\nshort\n", "승인키는 8자 이상입니다(STUDIO 규칙 — 8 ~ 128자). 저장하지 않았습니다."],
+        ["owner@example.com\n\n\n", "승인키는 8자 이상입니다(STUDIO 규칙 — 8 ~ 128자). 저장하지 않았습니다."],
+        ["", "이메일 형식이 아닙니다. 저장하지 않았습니다."],
+      ] as const) {
+        const r = vm.g9crm("cred set studio-key", input);
+        expect([input, r.code]).toEqual([input, 2]);
+        expect(r.stdout).toContain(said);
+        expect(r.stdout).not.toContain("my studio key");
+        expect(existsSync(file)).toBe(false);
+      }
+      expect(vm.systemctl()).toEqual([]);
+      const before = Math.floor(Date.now() / 1000);
+      const r = vm.g9crm("cred set studio-key", ` Owner@Example.COM \n${KEY}\n${KEY}\n`);
+      expect([r.code, r.stderr]).toEqual([0, ""]);
+      expect(r.stdout).not.toContain(KEY);
+      expect(r.stdout).not.toContain(Buffer.from(KEY, "utf8").toString("base64"));
+      expect(r.stdout).toMatch(/저장했습니다 — STUDIO 승인키: 등록됨 \(\d{4}-\d{2}-\d{2}\) · ow\*\*\*@example\.com \(확인: sudo g9crm status 의 \[STUDIO\]\)\n다시 시작: g9-crm-studio\n$/u);
+      expect([mode(file), statSync(file).uid, statSync(file).gid]).toEqual([0o600, 0, 0]);
+      const env = Object.fromEntries(readFileSync(file, "utf8").trim().split("\n").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
+      expect(Object.keys(env)).toEqual(["STUDIO_APPROVER_EMAIL", "STUDIO_APPROVAL_KEY_B64", "STUDIO_KEY_SET_AT"]);
+      expect(env.STUDIO_APPROVER_EMAIL).toBe("owner@example.com");
+      expect(Buffer.from(env.STUDIO_APPROVAL_KEY_B64!, "base64").toString("utf8")).toBe(KEY);
+      expect(Number(env.STUDIO_KEY_SET_AT)).toBeGreaterThanOrEqual(before);
+      // what the studio service reads from it is the key as typed (studio/vm-key.ts)
+      const read = studioKeyFromEnv(env);
+      expect([read.error, read.key?.email, read.key?.key.reveal()]).toEqual([null, "owner@example.com", KEY]);
+      expect(vm.systemctl()).toEqual(restart);
+      // cred status: 있음; status [STUDIO]: 등록됨 (date) · masked e-mail
+      expect(vm.g9crm("cred status").stdout).toMatch(/\nstudio-key {4}있음\n/u);
+      const day = new Date((Number(env.STUDIO_KEY_SET_AT) + 9 * 3600) * 1000).toISOString().slice(0, 10);
+      const keyLine = () => vm.g9crm("status").stdout.split("\n").filter((l) => l.startsWith("  STUDIO 승인키: "));
+      expect(keyLine()).toEqual([`  STUDIO 승인키: 등록됨 (${day}) · ow***@example.com — 전용 주소 [사진 페이지 승인]`]);
+      // the studio service found the key refused (this registration): 막힘; another registration's block: 등록됨
+      mkdirSync(join(vm.root, "run-studio"));
+      const svc = (state: string, setAt: number) => writeFileSync(vm.studioStatusFile, JSON.stringify({ schema_version: 1, written_at: new Date().toISOString(), studio: { approve_key: { state, set_at: setAt, web: true } } }));
+      svc("blocked", Number(env.STUDIO_KEY_SET_AT));
+      expect(keyLine()).toEqual(["  STUDIO 승인키: 막힘 — 키가 맞지 않음 (전용 주소의 자동 승인 멈춤 — sudo g9crm cred set studio-key 로 다시 등록) · ow***@example.com"]);
+      svc("blocked", Number(env.STUDIO_KEY_SET_AT) - 60);
+      expect(keyLine()).toEqual([`  STUDIO 승인키: 등록됨 (${day}) · ow***@example.com — 전용 주소 [사진 페이지 승인]`]);
+      svc("missing", 0);
+      expect(keyLine()).toEqual([`  STUDIO 승인키: 등록됨 (${day}) · ow***@example.com — 그러나 g9-crm-studio 가 읽지 못함 (sudo g9crm log studio · sudo g9crm cred set studio-key)`]);
+      // no crm run of g9crm got the key or its file's names, and no output showed it
+      for (const names of vm.allEnvNames()) for (const k of ["STUDIO_APPROVAL_KEY_B64", "STUDIO_APPROVER_EMAIL", "STUDIO_KEY_SET_AT"]) expect(names).not.toContain(k);
+      expect(vm.g9crm("status").stdout).not.toContain(KEY);
+      // cleared: the file goes, the service restarts; again: nothing to clear
+      const n = vm.systemctl().length;
+      expect(vm.g9crm("cred clear studio-key").stdout).toBe("STUDIO 승인키를 지웠습니다 — 전용 주소의 [사진 페이지 승인]은 다시 등록할 때까지 멈춥니다(관리 화면 '웹 시안'의 승인키 입력은 그대로)\n다시 시작: g9-crm-studio\n");
+      expect(existsSync(file)).toBe(false);
+      expect(vm.systemctl().slice(n)).toEqual(restart);
+      expect(vm.g9crm("cred clear studio-key").stdout).toBe("STUDIO 승인키: 없음 — 지울 것이 없습니다\n");
+      expect(keyLine()).toEqual([KEY_NONE_LINE]);
+      const help = vm.g9crm("--help").stdout;
+      for (const s of ["cred set studio-key", "cred clear studio-key", "studio-key.env"]) expect(help).toContain(s);
     } finally {
       vm.cleanup();
     }
@@ -3855,7 +3979,7 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       const help = vm.g9crm("--help").stdout;
       for (const s of ["cred set tg-user", "cred clear tg-user", "tg user", "tg contacts", "tg send [on|off]", "erp drive <폴더 URL 또는 ID>", "erp drive [off]", "erp import [--force] [<JSON 경로>]", "tg-user.env"]) expect(help).toContain(s);
       expect(help).not.toContain(TG_SESSION.slice(0, 40));
-      expect(vm.g9crm("cred bogus").stdout).toContain("cred set telegram | cred set tg-user | cred clear tg-user | cred set web | cred import-mq");
+      expect(vm.g9crm("cred bogus").stdout).toContain("cred set telegram | cred set tg-user | cred clear tg-user | cred set web | cred set studio-key | cred clear studio-key | cred import-mq");
       expect(vm.g9crm("tg bogus").stdout).toContain("tg media-retry | tg user | tg contacts | tg send [on|off]");
       expect(vm.g9crm("erp drive a b").stdout).toBe("sudo g9crm erp drive [<폴더 URL 또는 ID> | off] | erp import [--force] [<JSON 경로>] | erp auto [on|off] | erp feed|ack|link|unlink|status …\n");
     } finally {
@@ -4100,7 +4224,7 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       expect(lines()).toBe(
         "[웹 게시 인계] 꺼짐 — 켜기: sudo g9crm cred set web → sudo g9crm web-posts on\n" +
           "[STUDIO] 꺼짐 — MQ 접속 정보 없음 (Cloud Shell 에서 bootstrap.sh 다시 실행 — MQ /studio 와 접속 정보를 옮김) · 고객 사진 페이지 꺼짐\n" +
-          `${PAGES_OFF_LINE}\n`,
+          `${PAGES_OFF_LINE}\n${KEY_NONE_LINE}\n`,
       );
       const pw = "crmTESTpassword0123456789abcdefghijklmnopq";
       writeFileSync(join(vm.creds, "mq.env"), `CRM_AMQP_URL=amqps://crm:${pw}@g9-mq.internal:5671/%2Fvector\nCRM_STUDIO_AMQP_URL=amqps://crm:${pw}@g9-mq.internal:5671/%2Fstudio\n`, { mode: 0o600 });
@@ -4128,10 +4252,10 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
         "[웹 게시 인계] 꺼짐 — 켜기: sudo g9crm cred set web → sudo g9crm web-posts on\n" +
           "[STUDIO] 웹 시안 MQ connected · amqps://g9-mq.internal:5671/studio (crm) · 받음 3 · 형식 오류 1 · 처리 오류 0 · 보냄 2 · 고객 사진 페이지 꺼짐\n" +
           "  요청 중 2 · 승인 대기 1 · 실패 0 · 배포됨 2 · 승인 안 됨 0 · 대체됨 1\n" +
-          "  (요청: 화면 발송 승인 카드의 [사진 페이지 요청] · 관리 화면 웹 시안 — 승인: 관리 화면 웹 시안에서 승인키로만)\n" +
+          "  (요청: 화면 발송 승인 카드의 [사진 페이지 요청] · 관리 화면 웹 시안 — 승인: 전용 주소 [사진 페이지 승인](VM 승인키) · 관리 화면 웹 시안(승인키 입력))\n" +
           "  최근 오류: connect [2J ECONNREFUSED\n" +
           "  승인 꺼짐 — 웹 함수 주소 · CRM_WEBHOOK_SECRET 없음 (sudo g9crm cred set web)\n" +
-          `${PAGES_OFF_LINE}\n`,
+          `${PAGES_OFF_LINE}\n${KEY_NONE_LINE}\n`,
       );
       // studio pages on (studio-pages.env): the line says so and the reason line goes; a value it does not know is off
       writeFileSync(join(vm.etc, "studio-pages.env"), "STUDIO_CUSTOMER_PAGES=true\n");
@@ -4164,7 +4288,7 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       withMarks.studio.track_events = 17;
       writeFileSync(vm.studioStatusFile, JSON.stringify(withMarks));
       expect(lines()).toContain(
-        "  (요청: 화면 발송 승인 카드의 [사진 페이지 요청] · 관리 화면 웹 시안 — 승인: 관리 화면 웹 시안에서 승인키로만)\n" +
+        "  (요청: 화면 발송 승인 카드의 [사진 페이지 요청] · 관리 화면 웹 시안 — 승인: 전용 주소 [사진 페이지 승인](VM 승인키) · 관리 화면 웹 시안(승인키 입력))\n" +
           "  AAA 추적 — 수집기 답 기다림 2대 · 추적 중 5대 · 받은 소식 17건 (화면 대화 › 고객 정보의 AAA 추적 — 수집기 v7.12.21 부터)\n",
       );
       withMarks.studio.marks = { requested: "x", active: -1 };
@@ -4287,7 +4411,7 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
  * the CRM VM's metadata, the firewall rules. Every call is recorded (arguments separated by \x1f).
  */
 // `sudo g9crm cred status` on a VM after setup, before any WhatsApp / Telegram credential (as g9crm prints it)
-const CRED_STATUS: Record<string, "있음" | "없음"> = { db: "있음", "ingest-db": "있음", anthropic: "없음", "wa-hook": "없음", "wa-ids": "없음", "wa-token": "없음", "tg-ingest-db": "있음", "tg-hook": "없음", "tg-token": "없음", "tg-user": "없음", mq: "있음", web: "없음" };
+const CRED_STATUS: Record<string, "있음" | "없음"> = { db: "있음", "ingest-db": "있음", anthropic: "없음", "wa-hook": "없음", "wa-ids": "없음", "wa-token": "없음", "tg-ingest-db": "있음", "tg-hook": "없음", "tg-token": "없음", "tg-user": "없음", mq: "있음", web: "없음", "studio-key": "없음" };
 const credStatusText = (over: Record<string, "있음" | "없음"> = {}) =>
   Object.entries({ ...CRED_STATUS, ...over })
     .map(([k, v]) => `${k.padEnd(13)} ${v}\n`)
@@ -4468,7 +4592,9 @@ describe.skipIf(!JQ)("bootstrap.sh with a fake gcloud", () => {
       expect(r.stdout).toContain("자격 증명: (WhatsApp · Telegram · 웹 함수 외) 모두 등록됨 — sudo g9crm status 로 확인");
       expect(r.stdout).not.toContain("아직 없는 것");
       expect(r.stdout).toContain("\n웹 함수 연결(선택 — STUDIO 사진 페이지 승인 · 웹 게시 인계): CRM VM 에서 sudo g9crm cred set web (함수 주소 · CRM_WEBHOOK_SECRET — 화면에 안 보임 · 웹 게시 인계는 쓸 때만 그 뒤 sudo g9crm web-posts on)\n");
-      expect(r.stdout).toContain("\nSTUDIO 사진 페이지(웹 시안 — MQ /studio): 화면 발송 승인 카드의 [사진 페이지 요청] · 관리 화면 '웹 시안'에서 요청, 승인은 관리 화면 '웹 시안'에서 승인키로 — 확인: CRM VM 에서 sudo g9crm status 의 [STUDIO] 줄 · sudo g9crm studio-sync\n");
+      expect(r.stdout).toContain("\nSTUDIO 사진 페이지(웹 시안 — MQ /studio): 화면 발송 승인 카드의 [사진 페이지 요청] · 관리 화면 '웹 시안'에서 요청, 승인은 전용 주소 [사진 페이지 승인](CRM VM 에 STUDIO 승인키 한 번 등록 — sudo g9crm cred set studio-key) 또는 관리 화면 '웹 시안'에서 승인키로 — 확인: CRM VM 에서 sudo g9crm status 의 [STUDIO] 줄 · sudo g9crm studio-sync\n");
+      // kit 0.12.11: the STUDIO 승인키 on the VM is optional (the dedicated address's [사진 페이지 승인]) - never "missing"
+      expect(r.stdout).not.toMatch(/아직 없는 것:.*studio-key/u);
       expect(r.stdout).toContain("\n정형 문구(키트 0.12.0): v1 초안(ko · en)이 승인 대기로 들어갑니다 — CRM VM 에서 sudo g9crm templates 로 읽고 sudo g9crm templates approve all (승인하는 사람 이름을 물음 — 승인한 것만 화면의 [정형 문구]에 나옴)\n");
     } finally {
       done.cleanup();

@@ -24,6 +24,11 @@
 #   cred set web               웹 플랫폼 함수 주소 · CRM_WEBHOOK_SECRET 입력(화면에 안 보임) → 관리 화면 '웹 시안'의
 #                              STUDIO 사진 페이지 승인(crmApproveDraft)을 이 값으로 — 관리 화면 다시 시작. 웹 게시 인계는
 #                              켜지 않음(web-posts on 으로 따로)
+#   cred set studio-key        STUDIO 승인키를 VM 에 보관(키트 0.12.11 — 소유자 결정 2026-10-26 ①): STUDIO 멤버 이메일 · 승인키
+#                              (화면에 안 보임, 두 번) → studio-key.env(root 0600) → g9-crm-studio 다시 시작. 전용 주소의
+#                              [사진 페이지 승인](승인자 · Google 로그인 30분 안 · 번호판 · VIN 라벨 확인)이 이 키로 배포 — 키가
+#                              한 번 거절되면 자동 승인을 모두 멈춤(다시 등록할 때까지). g9-crm-studio 만 읽음
+#   cred clear studio-key      studio-key.env 지움 → g9-crm-studio 다시 시작(전용 주소의 승인 멈춤 · 관리 화면 '웹 시안'은 그대로)
 #   cred import-mq             MQ 접속 정보 JSON 을 표준 입력으로 받아 저장(bootstrap 이 g9mq cred export crm 을 넘길 때만)
 #                              — /vector · /crm · /studio 주소, 저장 뒤 g9-crm-sync · g9-crm-studio · g9-crm-admin 다시 시작
 #   wa app <앱 ID> <설정 ID>    Meta 개발자 앱 ID · Embedded Signup 설정 ID(공개 값) 저장
@@ -70,6 +75,9 @@
 #                              보여 주고 yes 를 받음. 사진 정보 · 썸네일은 꺼져 있어도 됨
 #   studio pages keep [<일수>]  고객 페이지 삭제: 거래가 끝나고(완료 · 취소, 진행 중인 거래 없음) 며칠 뒤 지울지(1~365,
 #                              기본 15 — studio-pages.env STUDIO_PAGE_KEEP_DAYS) — 없으면 지금 값. g9-crm-studio 가 지움
+#   studio pages link [on|off]  배포 뒤 링크 초안(키트 0.12.11): 고객 사진 페이지가 배포되면 VM 이 그 고객의 T11 [링크 보내기]
+#                              초안을 저절로 발송 승인에 올림(관문 그대로 · 페이지마다 한 번 — 보내지는 않음) 켬 · 끔
+#                              (studio-pages.env CRM_AUTO_LINK) — 없으면 지금 상태. 기본은 켬
 #   studio-sync                웹 시안 한 번(MQ /studio 연결 · crm.studio 에 쌓인 알림 받기 · 못 보낸 요청 다시 보내기) — 건수만
 #                              (요청: 화면의 [사진 페이지 요청] 또는 관리 화면 '웹 시안' · 승인: 관리 화면 '웹 시안'에서만 —
 #                              승인키는 웹 함수로 한 번만 가고 MQ · 파일 · 로그에 남지 않음)
@@ -155,11 +163,15 @@ TG_PREV_MARK="$CRM_ROOT/.tg-webhook-prev"
 #   web.env           CRM_WEB_FUNCTIONS_URL · CRM_WEBHOOK_SECRET ·        g9-crm-web-posts · admin (crmApproveDraft) ·
 #                     CRM_WEB_POSTS_APPROVAL (crm | web-key) ·          studio (crmRemovePage - kit 0.12.4) · studio-sync ·
 #                     CRM_WEB_POSTS_HANDOFF (on | off - web-posts)      web-sync · web-approval · web-posts
+#   studio-key.env    STUDIO_APPROVER_EMAIL · STUDIO_APPROVAL_KEY_B64 ·   g9-crm-studio only (its own uid - DynamicUser): the
+#                     STUDIO_KEY_SET_AT (kit 0.12.11 - cred set          dedicated address's [사진 페이지 승인]; never sync (the
+#                     studio-key; the key base64, never shown)          web API), admin or a crm run; `status` reads only when
+#                                                                       it was set and the e-mail (shown masked)
 # Public, non-secret: $ETC_DIR/crm.env (CRM_WEBHOOK_MODE · CRM_PUBLIC_URL …) and $ETC_DIR/wa-app.env (WA_APP_ID · WA_ES_CONFIG_ID);
 # $ETC_DIR/erp.env (ERP_DRIVE_FOLDER — erp drive), $ETC_DIR/tg-send.env (TG_SEND_ENABLED — tg send) and
 # $ETC_DIR/studio-pages.env (STUDIO_CUSTOMER_PAGES — studio pages; sync, admin and studio · STUDIO_PAGE_KEEP_DAYS —
-# studio pages keep; the studio service's deal-end removal), which the setup keeps (it rewrites crm.env only): the units
-# load them after crm.env.
+# studio pages keep; the studio service's deal-end removal · CRM_AUTO_LINK — studio pages link, kit 0.12.11; the bridge's
+# automatic T11 link drafts), which the setup keeps (it rewrites crm.env only): the units load them after crm.env.
 
 # KEY=VALUE lines into the environment, without shell expansion (the same files systemd reads).
 load_env() {
@@ -271,7 +283,7 @@ cred_status() {
   printf '%-13s %s\n' db "$(have db)" ingest-db "$(have ingest-db)" anthropic "$(have anthropic)" \
     wa-hook "$(have wa-hook)" wa-ids "$(have wa-ids)" wa-token "$(have wa-token)" \
     tg-ingest-db "$(have tg-ingest-db)" tg-hook "$(have tg-hook)" tg-token "$(have tg-token)" tg-user "$(have tg-user)" \
-    mq "$(have mq)" web "$(have web)"
+    mq "$(have mq)" web "$(have web)" studio-key "$(have studio-key)"
 }
 
 # one KEY's value from an env file we wrote (no shell expansion); empty when absent
@@ -328,6 +340,29 @@ studio_status() {
     echo "  고객 사진 페이지 꺼짐 — STUDIO 0.3.0 · 웹 설치 키트 0.1.10 · 수집기 v7.12.18 설치 전에는 공개 홍보 사이트를 덮어쓰고 자동 게시됨: 화면의 [사진 페이지 요청]은 사진 정보 · 썸네일까지만(요청은 VM 이 거절), 관리 화면에서 고객 시안은 승인 안 함 (설치 뒤 sudo g9crm studio pages on)"
   else
     echo "  고객 페이지: 고객 전용 주소(…/p/<번호>/) · 승인 때 번호판 · VIN 라벨 확인 · 거래 종료 + $(studio_keep_days)일 뒤 삭제 (sudo g9crm studio pages keep <일수>)"
+    if studio_link_on; then echo "  배포 뒤 링크 초안: 자동 — 배포되면 T11 [링크 보내기] 초안을 발송 승인에 올림 (끄기: sudo g9crm studio pages link off)"
+    else echo "  배포 뒤 링크 초안: 꺼짐 — [링크 보내기]로 만듦 (켜기: sudo g9crm studio pages link on)"; fi
+  fi
+  studio_key_status
+}
+# STUDIO 승인키 (kit 0.12.11 - cred set studio-key): 'STUDIO 승인키: 등록됨 (YYYY-MM-DD) | 없음 | 막힘 — 키가 맞지 않음', from
+# studio-key.env (when it was registered and the e-mail, masked - never the key) and the studio service's status file
+# (blocked: a bad-key or locked answer for this very registration; missing: the service could not read the file).
+studio_key_status() {
+  local at day email st sat who=""
+  if [ ! -s "$CREDS/studio-key.env" ]; then echo "  STUDIO 승인키: 없음 — 전용 주소 [사진 페이지 승인]에 씀 (sudo g9crm cred set studio-key)"; return 0; fi
+  at="$(env_value "$CREDS/studio-key.env" STUDIO_KEY_SET_AT)"; email="$(env_value "$CREDS/studio-key.env" STUDIO_APPROVER_EMAIL)"
+  email="${email//[^a-z0-9._%+@-]/}"
+  [[ "$email" == *@* ]] && who=" · ${email:0:2}***@${email#*@}"
+  day=""; [[ "$at" =~ ^[0-9]{9,12}$ ]] && day="$(TZ=Asia/Seoul date -d "@$at" +%Y-%m-%d 2>/dev/null || true)"
+  st="$(jq -r '.studio.approve_key.state // empty' "$STUDIO_STATUS_FILE" 2>/dev/null || true)"
+  sat="$(jq -r '.studio.approve_key.set_at // empty' "$STUDIO_STATUS_FILE" 2>/dev/null || true)"
+  if [ "$st" = blocked ] && [ "$sat" = "$at" ]; then
+    echo "  STUDIO 승인키: 막힘 — 키가 맞지 않음 (전용 주소의 자동 승인 멈춤 — sudo g9crm cred set studio-key 로 다시 등록)$who"
+  elif [ "$st" = missing ]; then
+    echo "  STUDIO 승인키: 등록됨 (${day:-?})$who — 그러나 g9-crm-studio 가 읽지 못함 (sudo g9crm log studio · sudo g9crm cred set studio-key)"
+  else
+    echo "  STUDIO 승인키: 등록됨 (${day:-?})$who — 전용 주소 [사진 페이지 승인]"
   fi
 }
 studio_mq_status() {  # studio_mq_status <suffix of the [STUDIO] line>
@@ -344,7 +379,7 @@ studio_mq_status() {  # studio_mq_status <suffix of the [STUDIO] line>
     (.studio.mq // {}) as $m | (.studio.drafts // {}) as $d
     | "[STUDIO] 웹 시안 MQ \($m.state // "?" | text(24)) · \($m.target // "?" | text(160)) · 받음 \($m.received | n) · 형식 오류 \($m.invalid | n) · 처리 오류 \($m.handler_errors | n) · 보냄 \($m.published | n)\($pages)",
       "  요청 중 \(($d.requested | n) + ($d.started | n) + ($d.data_received | n)) · 승인 대기 \($d.ready | n) · 실패 \($d.failed | n) · 배포됨 \($d.released | n) · 승인 안 됨 \($d.approve_failed | n) · 대체됨 \($d.superseded | n)",
-      "  (요청: 화면 발송 승인 카드의 [사진 페이지 요청] · 관리 화면 웹 시안 — 승인: 관리 화면 웹 시안에서 승인키로만)",
+      "  (요청: 화면 발송 승인 카드의 [사진 페이지 요청] · 관리 화면 웹 시안 — 승인: 전용 주소 [사진 페이지 승인](VM 승인키) · 관리 화면 웹 시안(승인키 입력))",
       (if (.studio.marks | type) == "object" then "  AAA 추적 — 수집기 답 기다림 \(.studio.marks.requested | n)대 · 추적 중 \(.studio.marks.active | n)대 · 받은 소식 \(.studio.track_events | n)건 (화면 대화 › 고객 정보의 AAA 추적 — 수집기 v7.12.21 부터)" else empty end),
       (if (.studio.marks_hold.reason | type) == "string" then "  AAA 추적 보내기 쉼(10분마다 다시) — \(.studio.marks_hold.reason | text(200))" else empty end),
       (if ($m.last_error // null) != null then "  최근 오류: \($m.last_error | text(160))" else empty end)
@@ -376,15 +411,25 @@ studio_pages_label() {
   if studio_pages_on; then echo 켜짐; return 0; fi
   case "$(studio_pages_value | tr 'A-Z' 'a-z')" in false|0) echo 꺼짐 ;; *) echo "꺼짐(값이 이상함 — sudo g9crm studio pages off)" ;; esac
 }
+# CRM_AUTO_LINK as the bridge reads it (kit 0.12.11, cloud/bridge.ts autoLinkFromEnv): the raw value ("" when none); on
+# unless it reads off.
+studio_link_raw() {
+  local v=""
+  if [ -r "$ETC_DIR/studio-pages.env" ]; then v="$(sed -n 's/^CRM_AUTO_LINK=//p' "$ETC_DIR/studio-pages.env" | tail -n 1)"; fi
+  printf '%s' "$v"
+}
+studio_link_on() { [ "$(studio_link_raw | tr 'A-Z' 'a-z' | tr -d '[:space:]')" != off ]; }
 
 # $ETC_DIR/studio-pages.env (0644 root, kept across setup runs): STUDIO_CUSTOMER_PAGES=true|false and (kit 0.12.4, when
-# set) STUDIO_PAGE_KEEP_DAYS=<1..365>, written next to it and renamed - each command keeps the other's value.
-studio_pages_write() {  # studio_pages_write <true|false> [<keep days>]
-  local keep="${2-$(studio_keep_raw)}"
+# set) STUDIO_PAGE_KEEP_DAYS=<1..365> and (kit 0.12.11, when set) CRM_AUTO_LINK=on|off, written next to it and renamed -
+# each command keeps the others' values.
+studio_pages_write() {  # studio_pages_write <true|false> [<keep days>] [<on|off>]
+  local keep="${2-$(studio_keep_raw)}" link="${3-$(studio_link_raw)}"
   install -d -m 755 "$ETC_DIR"
   {
     printf '# G9 CRM — 고객 사진 페이지(STUDIO 요청 · 고객 시안 승인 · 거래 종료 뒤 삭제), written by sudo g9crm studio pages (setup keeps it)\nSTUDIO_CUSTOMER_PAGES=%s\n' "$1"
     if [[ "$keep" =~ ^[0-9]{1,3}$ ]]; then printf 'STUDIO_PAGE_KEEP_DAYS=%s\n' "$keep"; fi
+    if [[ "$link" =~ ^(on|off)$ ]]; then printf 'CRM_AUTO_LINK=%s\n' "$link"; fi
   } > "$ETC_DIR/studio-pages.env.new"
   chmod 644 "$ETC_DIR/studio-pages.env.new"; mv -f "$ETC_DIR/studio-pages.env.new" "$ETC_DIR/studio-pages.env"
 }
@@ -413,7 +458,7 @@ studio_pages() {
       echo "  1. 그 전에 켜면 고객 페이지가 공개 홍보 사이트(g9-promo)에 배포됩니다 — 승인하면 공개 홍보 사이트의 재고 부분이 그 고객의 차량으로 바뀌고, 웹 설정에서 켜 둔 채널(Facebook · Instagram)에 바로 자동 게시됩니다 (WhatsApp 게시는 CRM 이 광고로 보내지 않음)"
       echo "  2. 주소: 설치 뒤에는 고객마다 고객 페이지 사이트의 전용 주소(…/p/<번호>/) 하나에 배포되고 자동 게시되지 않습니다 — 공개 홍보 사이트와 앞서 다른 고객에게 보낸 링크는 바뀌지 않습니다"
       echo "  3. 사진: 경매장 사진(K Car · 오토벨 · KOLON)과 G9 가 찍은 사진 — 화면의 썸네일에서 고른 사진(고르지 않은 차는 수집기가 정한 사진). 사진이 없는 페이지는 보낼 수 없습니다 (KOLON 은 STUDIO 0.3.1 부터 — 그 전 STUDIO 는 KOLON 폴더 요청을 거절하고 VIS 요청의 KOLON 차량은 빠짐)"
-      echo "  4. 승인: 관리 화면 '웹 시안'에서 미리보기 페이지의 번호판 · VIN 라벨을 확인하고 체크해야 배포됩니다(가림은 선택 — 2026-10-19 결정)"
+      echo "  4. 승인: 전용 주소 [사진 페이지 승인](VM 에 등록한 STUDIO 승인키 — sudo g9crm cred set studio-key) 또는 관리 화면 '웹 시안'에서 미리보기 페이지의 번호판 · VIN 라벨을 확인하고 체크해야 배포됩니다(가림은 선택 — 2026-10-19 결정)"
       echo "  5. 삭제: 그 고객의 마지막 거래가 완료 · 취소되고 진행 중인 거래가 없으면 $(studio_keep_days)일 뒤 CRM 이 페이지를 지웁니다(sudo g9crm studio pages keep <일수>) — 그 전에 STUDIO 의 보관 기간(웹 설정, 기본 15일)이 지나면 STUDIO 가 지웁니다"
       echo "셋이 설치되었으면 yes 를 입력하세요 (그 전에 켜면 1 처럼 됩니다)"
       yes=""; read -r -p "> " yes || true
@@ -438,8 +483,57 @@ studio_pages() {
       studio_pages_write "$(studio_pages_value)" "$k"
       echo "고객 페이지 삭제를 거래 종료 + ${k}일로 했습니다(STUDIO_PAGE_KEEP_DAYS=$k) — 이미 정해진 삭제 예정일도 g9-crm-studio 가 다음 확인 때(5분 안) 다시 셈"
       restart_enabled g9-crm-studio g9-crm-admin ;;
-    *) echo "sudo g9crm studio pages [on|off] · sudo g9crm studio pages keep [<일수 1~365>]   (없으면 지금 상태)"; exit 2 ;;
+    # kit 0.12.11 (4-1): the bridge's automatic T11 link draft of a released customer page - CRM_AUTO_LINK, on unless off
+    1:link)
+      if studio_link_on; then echo "배포 뒤 링크 초안: 켜짐 — 고객 사진 페이지가 배포되면 그 고객의 T11 [링크 보내기] 초안을 발송 승인에 올립니다(페이지마다 한 번 · 관문 그대로 · 보내지는 않음) — 끄기: sudo g9crm studio pages link off"
+      else echo "배포 뒤 링크 초안: 꺼짐(CRM_AUTO_LINK=off) — 배포 뒤 [링크 보내기]로 만듭니다 — 켜기: sudo g9crm studio pages link on"; fi ;;
+    2:link)
+      case "${2:-}" in
+        on|off) ;;
+        *) echo "sudo g9crm studio pages link [on|off]   (없으면 지금 상태)"; exit 2 ;;
+      esac
+      studio_pages_write "$(studio_pages_value)" "$(studio_keep_raw)" "$2"
+      if [ "$2" = on ]; then echo "배포 뒤 링크 초안을 켰습니다(CRM_AUTO_LINK=on) — 다음 배포부터 T11 초안이 발송 승인에 올라갑니다"
+      else echo "배포 뒤 링크 초안을 껐습니다(CRM_AUTO_LINK=off) — 그동안 배포된 페이지는 [링크 보내기]로 만듭니다"; fi
+      restart_enabled g9-crm-sync ;;
+    *) echo "sudo g9crm studio pages [on|off] · sudo g9crm studio pages keep [<일수 1~365>] · sudo g9crm studio pages link [on|off]   (없으면 지금 상태)"; exit 2 ;;
   esac
+}
+
+# cred set studio-key (kit 0.12.11, owner 2026-10-26 ① "VM 보관 + 로그인 토큰" - PRD D27 ⑤ and Q120 changed by the owner): the
+# STUDIO member's e-mail (shown as typed) and 승인키 (hidden, asked twice) into $CREDS/studio-key.env, root 0600 - the key as
+# base64 of its UTF-8 (a passphrase may hold spaces, quotes or $), STUDIO_KEY_SET_AT = now (a block after a refused key holds
+# for that registration only). Only g9-crm-studio loads it (its own uid); it is restarted. Nothing typed is echoed, logged
+# or passed as an argument. cred clear studio-key removes the file and restarts the service.
+studio_key_set() {
+  local email k1 k2 b64 at
+  echo "STUDIO 승인키를 이 VM 에 보관합니다 — 전용 주소(g9-crm.web.app)의 [사진 페이지 승인]이 이 키로 고객 사진 페이지를 배포합니다(승인자 · Google 로그인 30분 안 · 번호판 · VIN 라벨 확인)."
+  echo "키는 화면에 표시되지 않고, 이 파일(root 0600)과 g9-crm-studio 의 메모리에만 있습니다. 키가 한 번 거절되면 자동 승인을 모두 멈춥니다(STUDIO 는 다섯 번 틀리면 잠금 — 다시 등록하면 풀림)."
+  read -r -p "STUDIO 멤버 이메일(웹 관리 화면의 승인자 · 소유자 — 전용 주소에 로그인하는 Google 계정과 같아야 함): " email || true
+  email="$(printf '%s' "$email" | tr 'A-Z' 'a-z' | tr -d '[:space:]')"
+  [[ "$email" =~ ^[a-z0-9._%+-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$ ]] || { echo "이메일 형식이 아닙니다. 저장하지 않았습니다."; exit 2; }
+  k1=""; k2=""
+  read -r -s -p "STUDIO 승인키(화면에 표시되지 않음): " k1 || true; echo
+  read -r -s -p "한 번 더: " k2 || true; echo
+  if [ "$k1" != "$k2" ]; then unset k1 k2; echo "두 번 넣은 키가 다릅니다. 저장하지 않았습니다."; exit 2; fi
+  unset k2
+  if [ "${#k1}" -lt 8 ] || [ "${#k1}" -gt 200 ] || [[ "$k1" =~ [[:cntrl:]] ]]; then unset k1; echo "승인키는 8자 이상입니다(STUDIO 규칙 — 8 ~ 128자). 저장하지 않았습니다."; exit 2; fi
+  b64="$(printf '%s' "$k1" | base64 -w0)"; unset k1
+  at="$(date +%s)"
+  install -d -m 700 -o root -g root "$CREDS"
+  if ! write_secret_env "$CREDS/studio-key.env" "STUDIO_APPROVER_EMAIL=$email" "STUDIO_APPROVAL_KEY_B64=$b64" "STUDIO_KEY_SET_AT=$at"; then
+    unset b64; echo "저장하지 못했습니다(디스크?) — 바꾼 것 없음"; exit 1
+  fi
+  unset b64
+  echo "저장했습니다 — STUDIO 승인키: 등록됨 ($(TZ=Asia/Seoul date -d "@$at" +%Y-%m-%d)) · ${email:0:2}***@${email#*@} (확인: sudo g9crm status 의 [STUDIO])"
+  if systemctl is-enabled --quiet g9-crm-studio 2>/dev/null; then systemctl restart g9-crm-studio && echo "다시 시작: g9-crm-studio"
+  else echo "g9-crm-studio 가 꺼져 있습니다 — MQ 접속 정보가 들어오면 켜집니다(bootstrap) · 그때부터 이 키를 씀"; fi
+}
+studio_key_clear() {
+  if [ ! -e "$CREDS/studio-key.env" ]; then echo "STUDIO 승인키: 없음 — 지울 것이 없습니다"; return 0; fi
+  rm -f -- "$CREDS/studio-key.env"
+  echo "STUDIO 승인키를 지웠습니다 — 전용 주소의 [사진 페이지 승인]은 다시 등록할 때까지 멈춥니다(관리 화면 '웹 시안'의 승인키 입력은 그대로)"
+  if systemctl is-enabled --quiet g9-crm-studio 2>/dev/null; then systemctl restart g9-crm-studio && echo "다시 시작: g9-crm-studio"; fi
 }
 
 # $ETC_DIR/stage.env (kit 0.12.6, 0644 root, kept across setup runs): CRM_STAGE_CLASSIFY=on|off and, when set,
@@ -1603,6 +1697,8 @@ case "${1:-}" in
         fi ;;
       "set tg-user") tg_user_set ;;
       "clear tg-user") tg_user_clear ;;
+      "set studio-key") studio_key_set ;;
+      "clear studio-key") studio_key_clear ;;
       "set web")
         echo "웹 플랫폼(Firebase 함수) 값 2개를 차례로 붙여넣으세요 — 화면에 표시되지 않습니다. 발송은 꺼진 채입니다(WA_SEND_ENABLED=false)."
         echo "(비밀 값은 화면에 띄우지 말고 파이프로: { echo <함수 주소>; gcloud secrets versions access latest --secret CRM_WEBHOOK_SECRET --project <p>; } | sudo g9crm cred set web)"
@@ -1640,7 +1736,7 @@ case "${1:-}" in
         if systemctl is-enabled --quiet g9-crm-sync 2>/dev/null; then systemctl restart g9-crm-sync && echo "g9-crm-sync 다시 시작 (MQ 검색 켬)"; fi
         { systemctl enable g9-crm-studio >/dev/null 2>&1 && systemctl restart g9-crm-studio && echo "g9-crm-studio 켬 (웹 시안 — MQ /studio)"; } || true
         if systemctl is-enabled --quiet g9-crm-admin 2>/dev/null; then systemctl restart g9-crm-admin && echo "g9-crm-admin 다시 시작 (웹 시안 요청)"; fi ;;
-      *) echo "sudo g9crm cred status | cred set anthropic | cred set wa-hook | cred set wa | cred set telegram | cred set tg-user | cred clear tg-user | cred set web | cred import-mq"; exit 2 ;;
+      *) echo "sudo g9crm cred status | cred set anthropic | cred set wa-hook | cred set wa | cred set telegram | cred set tg-user | cred clear tg-user | cred set web | cred set studio-key | cred clear studio-key | cred import-mq"; exit 2 ;;
     esac ;;
   wa)
     case "${2:-}" in
@@ -1762,7 +1858,7 @@ case "${1:-}" in
     crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" "$CREDS/web.env" -- web-posts --once ;;
   studio)
     if [ "${2:-}" = pages ]; then shift 2; studio_pages "$@"
-    elif [ "$#" -gt 1 ]; then echo "sudo g9crm studio · sudo g9crm studio pages [on|off] · sudo g9crm studio pages keep [<일수>]"; exit 2
+    elif [ "$#" -gt 1 ]; then echo "sudo g9crm studio · sudo g9crm studio pages [on|off] · sudo g9crm studio pages keep [<일수>] · sudo g9crm studio pages link [on|off]"; exit 2
     else crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- studio status; fi ;;
   studio-sync)
     [ -s "$CREDS/mq.env" ] || { echo "MQ 접속 정보가 없습니다 — Cloud Shell 에서 bootstrap.sh 를 다시 실행하세요"; exit 1; }

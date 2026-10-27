@@ -25,20 +25,20 @@ describe("migrations", () => {
   it("apply once and are recorded", async () => {
     expect(await migrate(db)).toEqual([]);
     const { rows } = await db.query<{ version: string }>("SELECT version FROM crm_schema_migrations");
-    expect(rows.map((r) => r.version)).toEqual(["001_init", "002_methods", "003_dispatch_approval", "004_whatsapp", "005_vis", "006_cloud_requests", "007_deals", "008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search"]);
+    expect(rows.map((r) => r.version)).toEqual(["001_init", "002_methods", "003_dispatch_approval", "004_whatsapp", "005_vis", "006_cloud_requests", "007_deals", "008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search", "027_studio_approve"]);
     const ext = await db.query("SELECT 1 FROM pg_extension WHERE extname = 'vector'");
     expect(ext.rows).toHaveLength(1);
   });
 
   it("bring a database up to date with whatever it lacks: 0.12.5 lacks 019_stages13 · 020_message_stages, 0.12.4 018_marks too, 0.12.3 016_photo_thumbs · 017_customer_pages too, 0.12.0 … 0.12.2 015_photo_info too, 0.11.0 014_templates too, 0.10.0 012_web_posts · 013_web_drafts too, and a synthetic order with 012 · 013 recorded before 008_wa_onboarding … 011_buyers", async () => {
     for (const lacking of [
-      ["019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search"],
-      ["018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search"],
-      ["016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search"],
-      ["015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search"],
-      ["014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search"],
-      ["012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search"],
-      ["008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search"],
+      ["019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search", "027_studio_approve"],
+      ["018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search", "027_studio_approve"],
+      ["016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search", "027_studio_approve"],
+      ["015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search", "027_studio_approve"],
+      ["014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search", "027_studio_approve"],
+      ["012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search", "027_studio_approve"],
+      ["008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search", "027_studio_approve"],
     ]) {
       const old = await openPglite();
       try {
@@ -87,7 +87,7 @@ describe("migrations", () => {
   it("keeps the migrations kit 0.11.0 (c5a3a49) applied: the same 13 versions in its order, 012 · 013 with its SQL", () => {
     const sha = (sql: string) => createHash("sha256").update(sql).digest("hex");
     expect(MIGRATIONS.slice(0, 13).map((m) => m.version)).toEqual(KIT_0_11_0);
-    expect(MIGRATIONS.slice(13).map((m) => m.version)).toEqual(["014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search"]);
+    expect(MIGRATIONS.slice(13).map((m) => m.version)).toEqual(["014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search", "027_studio_approve"]);
     expect(Object.fromEntries(MIGRATIONS.slice(11, 13).map((m) => [m.version, sha(m.sql)]))).toEqual({
       "012_web_posts": "99d84c665f365692def6b687b010662ff6c091294c6d4f25288da41de41af96e",
       "013_web_drafts": "2bf6041093eb2bc41a534e467930e01232514c2e62b4139756ee560229cb8191",
@@ -96,8 +96,8 @@ describe("migrations", () => {
 
   it("upgrades a kit 0.11.0 (c5a3a49) database with 014_templates … 016_photo_thumbs and a 0.10.0 one with 012 … 016 - its web posts and drafts kept, customer-page accepted, a page link to a draft made before the upgrade", async () => {
     const cases = [
-      { kit: "0.11.0", applied: KIT_0_11_0, gets: ["014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search"] },
-      { kit: "0.10.0", applied: KIT_0_11_0.slice(0, 11), gets: ["012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search"] },
+      { kit: "0.11.0", applied: KIT_0_11_0, gets: ["014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search", "027_studio_approve"] },
+      { kit: "0.10.0", applied: KIT_0_11_0.slice(0, 11), gets: ["012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search", "027_studio_approve"] },
     ];
     const REQ = "0123456789abcdef0123456789abcdef";
     const post = (id: string, state: string) =>
@@ -129,7 +129,7 @@ describe("migrations", () => {
         expect((await old.query("SELECT count(*)::int AS n FROM crm_templates")).rows).toEqual([{ n: 0 }]);
         expect((await old.query("SELECT 1 FROM information_schema.columns WHERE table_name = 'crm_erp_contracts' AND column_name = 'currency'")).rows).toHaveLength(1);
         const { rows } = await old.query<{ version: string }>("SELECT version FROM crm_schema_migrations ORDER BY version");
-        expect(rows.map((r) => r.version)).toEqual([...KIT_0_11_0, "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search"].sort());
+        expect(rows.map((r) => r.version)).toEqual([...KIT_0_11_0, "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search", "027_studio_approve"].sort());
       } finally {
         await old.close();
       }
@@ -160,9 +160,9 @@ describe("migrations", () => {
     // a 0.6.2 database (web posts only): the old row is renamed and the web drafts migration is the one applied
     const posts = await openPglite();
     try {
-      await migrate(posts, MIGRATIONS.filter((m) => !["013_web_drafts", "014_templates", "017_customer_pages"].includes(m.version)));
+      await migrate(posts, MIGRATIONS.filter((m) => !["013_web_drafts", "014_templates", "017_customer_pages", "027_studio_approve"].includes(m.version)));
       await posts.exec("UPDATE crm_schema_migrations SET version = '007_web_posts' WHERE version = '012_web_posts'");
-      expect(await migrate(posts)).toEqual(["013_web_drafts", "014_templates", "017_customer_pages"]);
+      expect(await migrate(posts)).toEqual(["013_web_drafts", "014_templates", "017_customer_pages", "027_studio_approve"]);
       expect(await versions(posts)).toEqual(all);
     } finally {
       await posts.close();
@@ -181,7 +181,7 @@ describe("migrations", () => {
     // a table that exists without any record (neither name) still stops the install, naming the migration
     const stray = await openPglite();
     try {
-      await migrate(stray, MIGRATIONS.filter((m) => !["013_web_drafts", "014_templates", "017_customer_pages"].includes(m.version)));
+      await migrate(stray, MIGRATIONS.filter((m) => !["013_web_drafts", "014_templates", "017_customer_pages", "027_studio_approve"].includes(m.version)));
       await stray.exec("CREATE TABLE crm_web_drafts (request_id text PRIMARY KEY)");
       await expect(migrate(stray)).rejects.toThrow(/^마이그레이션 013_web_drafts 적용 실패: .*crm_web_drafts.* already exists/u);
     } finally {
@@ -235,7 +235,7 @@ describe("migrations", () => {
           // the check those kits made has no customer-page (and is the one 014_templates drops by name)
           await expect(d.query("INSERT INTO crm_web_posts (site_id, post_id, url, title, fetched_at, approval, state) VALUES ('g9-web', 'P0', 'https://g9.example/c', 'C', now(), 'crm', 'customer-page')")).rejects.toThrow(/crm_web_posts_state_check/u);
           if (path === "crm migrate") expect([shape, await renameLegacyMigrations(d)]).toEqual([shape, [["007_web_posts", "012_web_posts"], ["008_web_drafts", "013_web_drafts"]]]);
-          expect([shape, path, await migrate(d)]).toEqual([shape, path, ["014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search"]]);
+          expect([shape, path, await migrate(d)]).toEqual([shape, path, ["014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search", "027_studio_approve"]]);
           expect(await migrate(d)).toEqual([]);
           expect(await renameLegacyMigrations(d)).toEqual([]);
           await expectUpgraded(d);
@@ -253,7 +253,7 @@ describe("migrations", () => {
       expect(await migrate(d, MIGRATIONS.slice(0, 13))).toEqual([]);
       expect(await recorded(d)).toEqual(MIGRATIONS.slice(0, 13).map((m) => m.version).sort());
       expect(await renameLegacyMigrations(d)).toEqual([]);
-      expect(await migrate(d)).toEqual(["014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search"]);
+      expect(await migrate(d)).toEqual(["014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search", "027_studio_approve"]);
       await expectUpgraded(d);
     } finally {
       await d.close();
@@ -265,7 +265,7 @@ describe("migrations", () => {
     try {
       await migrate(d, MIGRATIONS.filter((m) => m.version < "015"));
       await d.query("INSERT INTO crm_customers (customer_id, channel, data) VALUES ('C1', 'telegram', '{}')");
-      expect(await migrate(d)).toEqual(["015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search"]);
+      expect(await migrate(d)).toEqual(["015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search", "027_studio_approve"]);
       expect(await migrate(d)).toEqual([]);
       const row = (id: string, vis: string[], screen = "req-0001") =>
         d.query("INSERT INTO crm_photo_info (request_id, screen_request, customer_id, vis, requested_by, requested_at) VALUES ($1, $2, 'C1', $3::text[], 'kim', now())", [id, screen, vis]);
@@ -331,7 +331,7 @@ describe("VIS and 재고번호 (PRD §3 D15, Q34)", () => {
       await row("L1", { vehicle_id: "L1", ...lot, auction_result: "won", vis: "NA123456" });
       await row("L2", { vehicle_id: "L2", ...lot, auction_result: "upcoming" });
       await row("L3", { vehicle_id: "L3", ...lot, auction_result: "won", vis: "12가3456" }); // never a plate
-      expect(await migrate(old)).toEqual(["005_vis", "006_cloud_requests", "007_deals", "008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search"]);
+      expect(await migrate(old)).toEqual(["005_vis", "006_cloud_requests", "007_deals", "008_wa_onboarding", "009_erp_access", "010_telegram", "011_buyers", "012_web_posts", "013_web_drafts", "014_templates", "015_photo_info", "016_photo_thumbs", "017_customer_pages", "018_marks", "019_stages13", "020_message_stages", "021_web_users", "022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search", "027_studio_approve"]);
       const { rows } = await old.query<{ vehicle_id: string; vis: string | null; stock_no: string | null }>("SELECT vehicle_id, vis, stock_no FROM crm_lots ORDER BY vehicle_id");
       expect(rows).toEqual([
         { vehicle_id: "L1", vis: "NA123456", stock_no: "NA123456" },
@@ -1042,7 +1042,7 @@ describe("탐색번호 INQ_YYMMDD-NNN (kit 0.12.8 ②, 022_inquiry_no; kit 0.12.
       await add("Q-1", "2026-10-24T16:00:00Z"); // 10-25 01:00 KST
       await add("Q-2b", "2026-10-25T02:00:00Z");
       await add("Q-0", "2026-10-24T10:00:00Z"); // 10-24 19:00 KST
-      expect(await migrate(old)).toEqual(["022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search"]);
+      expect(await migrate(old)).toEqual(["022_inquiry_no", "023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search", "027_studio_approve"]);
       const rows = await old.query<{ inquiry_id: string; inquiry_no: string }>("SELECT inquiry_id, inquiry_no FROM crm_inquiries ORDER BY inquiry_no");
       // (024 then puts the underscore after INQ)
       expect(rows.rows.map((r) => [r.inquiry_no, r.inquiry_id])).toEqual([
@@ -1081,7 +1081,7 @@ describe("탐색번호 INQ_YYMMDD-NNN (kit 0.12.8 ②, 022_inquiry_no; kit 0.12.
       const feed = async () => (await old.query<{ id: string; deal: unknown }>("SELECT id::text AS id, deal FROM crm_erp_outbox ORDER BY id")).rows;
       const feedBefore = await feed();
       expect(feedBefore).toHaveLength(2);
-      expect(await migrate(old)).toEqual(["024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search"]);
+      expect(await migrate(old)).toEqual(["024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search", "027_studio_approve"]);
       expect(await nos()).toEqual([["Q-a", "INQ_261025-001"], ["Q-b", "INQ_261025-002"], ["Q-c", "INQ_261024-001"]]);
       expect(await events()).toEqual([["D-0001", { title: "쏘렌토", inquiry_id: "Q-a", inquiry_no: "INQ_261025-001", target: "기아 쏘렌토 › 전 세대" }], ["D-0002", { title: "포터2" }]]);
       // the event update is no deal change: the ERP feed is as it was
@@ -1107,7 +1107,7 @@ describe("탐색번호 INQ_YYMMDD-NNN (kit 0.12.8 ②, 022_inquiry_no; kit 0.12.
         // a 0.12.7 VM's row: the whole config as written then (the admin screen's markup, llm-pin --save)
         const cfg = { ...JSON.parse(JSON.stringify((await new SettingsStore(old, "pglite:memory").loadConfig()))), listing_horizon_days: stored, offer_markup: 1.3 };
         await old.query("INSERT INTO crm_settings (key, value) VALUES ('agent_config', $1::jsonb)", [JSON.stringify(cfg)]);
-        expect(await migrate(old)).toEqual(["023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search"]);
+        expect(await migrate(old)).toEqual(["023_listing_horizon", "024_inquiry_no_underscore", "025_erp_pi_docs", "026_auto_search", "027_studio_approve"]);
         // the row as 023 left it (AgentConfig no longer has the key, so loadConfig cannot show it)
         const raw = (await old.query<{ value: Record<string, unknown> }>("SELECT value FROM crm_settings WHERE key = 'agent_config'")).rows[0]!.value;
         expect([stored, raw.listing_horizon_days, raw.offer_markup]).toEqual([stored, after, 1.3]);

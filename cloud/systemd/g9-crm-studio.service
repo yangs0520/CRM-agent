@@ -7,8 +7,11 @@ ConditionPathExists=/srv/g9-crm/.creds/mq.env
 
 [Service]
 Type=simple
-User=g9crm
-Group=g9crm
+# kit 0.12.11: its own throw-away uid, not g9crm - it holds the STUDIO 승인키 (studio-key.env), and no g9crm process (the
+# internet-facing web API in g9-crm-sync, the admin screen, the workers) or `sudo g9crm …` run may read /proc/<pid>/environ
+# of it. It writes only its status file under /run (RuntimeDirectory); systemd reads the root-only EnvironmentFiles before
+# it drops to that uid.
+DynamicUser=yes
 EnvironmentFile=/etc/g9-crm/crm.env
 # kit 0.12.4: STUDIO_PAGE_KEEP_DAYS (sudo g9crm studio pages keep) - customer pages taken down at the deal's end + n days
 EnvironmentFile=-/etc/g9-crm/studio-pages.env
@@ -16,8 +19,11 @@ EnvironmentFile=-/srv/g9-crm/.creds/db.env
 # MQ (CRM_STUDIO_AMQP_URL - else CRM_AMQP_URL with vhost /studio - and CRM_AMQP_CA)
 EnvironmentFile=-/srv/g9-crm/.creds/mq.env
 # kit 0.12.4: the web functions address and CRM_WEBHOOK_SECRET for crmRemovePage (the deal-end removal of customer
-# pages); approving stays the admin screen's (the approval key goes once to crmApproveDraft, never on MQ)
+# pages) and, kit 0.12.11, crmApproveDraft of the dedicated address's [사진 페이지 승인] (the key once per call, never on MQ)
 EnvironmentFile=-/srv/g9-crm/.creds/web.env
+# kit 0.12.11: STUDIO_APPROVER_EMAIL · STUDIO_APPROVAL_KEY_B64 · STUDIO_KEY_SET_AT (`sudo g9crm cred set studio-key`, root
+# 0600) - this service only: never g9-crm-sync (the web API) or the admin screen
+EnvironmentFile=-/srv/g9-crm/.creds/studio-key.env
 # status for `sudo g9crm status` (MQ state · counts), rewritten every 30 s
 RuntimeDirectory=g9-crm-studio
 RuntimeDirectoryMode=0755
