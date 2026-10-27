@@ -3963,6 +3963,13 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       expect(keyLine()).toEqual([KEY_NONE_LINE]);
       const help = vm.g9crm("--help").stdout;
       for (const s of ["cred set studio-key", "cred clear studio-key", "studio-key.env"]) expect(help).toContain(s);
+      // kit 0.12.11 review: the key exactly as typed - spaces at either end too (the admin form sends it so; read without
+      // IFS= stripped them, and STUDIO then refused every approval of the VM's key)
+      const SPACED = "  spaced studio key  ";
+      expect(vm.g9crm("cred set studio-key", `owner@example.com\n${SPACED}\n${SPACED}\n`).code).toBe(0);
+      const spaced = Object.fromEntries(readFileSync(file, "utf8").trim().split("\n").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
+      expect(Buffer.from(spaced.STUDIO_APPROVAL_KEY_B64!, "base64").toString("utf8")).toBe(SPACED);
+      expect(studioKeyFromEnv(spaced).key?.key.reveal()).toBe(SPACED);
     } finally {
       vm.cleanup();
     }

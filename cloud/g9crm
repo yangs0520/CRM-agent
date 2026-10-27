@@ -519,8 +519,9 @@ studio_key_set() {
   email="$(printf '%s' "$email" | tr 'A-Z' 'a-z' | tr -d '[:space:]')"
   [[ "$email" =~ ^[a-z0-9._%+-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$ ]] || { echo "이메일 형식이 아닙니다. 저장하지 않았습니다."; exit 2; }
   k1=""; k2=""
-  read -r -s -p "STUDIO 승인키(화면에 표시되지 않음): " k1 || true; echo
-  read -r -s -p "한 번 더: " k2 || true; echo
+  # IFS= : the key exactly as typed - spaces at either end too (the admin form sends it so; read would strip them)
+  IFS= read -r -s -p "STUDIO 승인키(화면에 표시되지 않음): " k1 || true; echo
+  IFS= read -r -s -p "한 번 더: " k2 || true; echo
   if [ "$k1" != "$k2" ]; then unset k1 k2; echo "두 번 넣은 키가 다릅니다. 저장하지 않았습니다."; exit 2; fi
   unset k2
   if [ "${#k1}" -lt 8 ] || [ "${#k1}" -gt 200 ] || [[ "$k1" =~ [[:cntrl:]] ]]; then unset k1; echo "승인키는 8자 이상입니다(STUDIO 규칙 — 8 ~ 128자). 저장하지 않았습니다."; exit 2; fi

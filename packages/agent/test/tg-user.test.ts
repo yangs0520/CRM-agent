@@ -1151,6 +1151,8 @@ describe("tg-user service", () => {
     // the clock is 03:00Z (+31 s a pass)
     await recipient(false);
     await customer("CTG-test0306", "7000000306");
+    await customer("CTG-test0310", "7000000310");
+    await db.query("INSERT INTO crm_inquiries (inquiry_id, customer_id, created_at, status, source, data) VALUES ('Q-20261020000000-a1a1a1', 'CTG-test0310', $1, 'open', 'telegram', '{}')", [ago(6 * 24 * 60)]);
     await db.query("INSERT INTO crm_tg_account_contacts (user_id, buyer_code, match, seen_at) VALUES ('7000000307', $1, 'phone', $2), ('7000000308', $1, 'dismissed', $2)", [KZ, clock.toISOString()]);
     await messages.insertMessage({ channel: "telegram", external_id: `b:${ACCOUNT.user_id}:7000000101:900`, direction: "in", source: "live", customer_id: "CTG-test0101", type: "text", sent_at: ago(40), text: "logged", state: "open" });
     api.dialogList = [
@@ -1159,7 +1161,10 @@ describe("tg-user service", () => {
       chat("7000000303", 3, 4 * 60), // before the connection
       chat("7000000304", 4, 20, { incoming: false }), // the account wrote last
       chat("7000000305", 5, 30, { contact: true }), // a saved personal contact: left out of the scope on purpose
-      chat("7000000306", 6, 30, { contact: true }), // a saved contact who is a CRM customer: counted
+      // kit 0.12.11 review: a saved contact logged as a customer once (family, a friend - before the scope advice) with
+      // no deal or recent inquiry: left out like any personal chat; one with an inquiry in the last 30 days: counted
+      chat("7000000306", 6, 30, { contact: true }),
+      chat("7000000310", 10, 30, { contact: true }),
       chat("7000000307", 7, 30, { contact: true }), // a saved contact tied to an ERP buyer: counted
       chat("7000000308", 8, 30, { contact: true }), // a contact a person said is not the buyer
       chat("7000000101", 900, 40), // in the log
@@ -1220,6 +1225,16 @@ describe("tg-user service", () => {
     row = await pass(24 * 3_600_000);
     expect(row?.missed_chats).toBe(0);
     expect(tgBotChecks(row, 0, clock)).toEqual([]);
+    // kit 0.12.11 review: updates the worker has not logged yet (over 10 minutes old - stopped, busy, parked) are not
+    // read as missed chats; a stranger's held row does not stop the count
+    const fresh = [chat("7000000311", 11, 20)];
+    expect(await missedChats(db, ACCOUNT.user_id, fresh, clock)).toBe(1);
+    await db.query("INSERT INTO crm_tg_inbox (update_id, raw, received_at, held_connection, held_at) VALUES (90001, '\\x00', $1, 'conn-stranger', $1)", [ago(30)]);
+    expect(await missedChats(db, ACCOUNT.user_id, fresh, clock)).toBe(1);
+    await db.query("INSERT INTO crm_tg_inbox (update_id, raw, received_at) VALUES (90002, '\\x00', $1)", [ago(15)]);
+    expect(await missedChats(db, ACCOUNT.user_id, fresh, clock)).toBeNull();
+    await db.query("UPDATE crm_tg_inbox SET processed_at = $1 WHERE update_id = 90002", [clock.toISOString()]);
+    expect(await missedChats(db, ACCOUNT.user_id, fresh, clock)).toBe(1);
     // no connection for over an hour (two checks missed): the last count is no longer shown
     api.meError = new TgUserError("NETWORK", "Telegram 에 닿지 못했습니다(계정 확인 · Error · ECONNREFUSED)");
     row = await pass(61 * 60_000);

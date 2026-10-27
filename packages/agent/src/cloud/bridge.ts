@@ -162,7 +162,7 @@ import { DraftInputError, type WebDraftFlow } from "../studio/flow.js";
 import { MarkInputError, markRequestId, MARKS_OFF_TEXT } from "../studio/marks.js";
 import { buildMarks, type CloudMarks } from "./marks.js";
 import { CUSTOMER_PAGES_APPROVE_OFF, CUSTOMER_PAGES_OFF_TEXT, PLATE_CHECK_REQUIRED } from "../studio/settings.js";
-import { readStudioKeyStatus, STUDIO_APPROVE_PUBLIC, studioApproveOff } from "../studio/vm-key.js";
+import { readStudioKeyStatus, REQUEST_STALE_MS, STUDIO_APPROVE_PUBLIC, studioApproveOff } from "../studio/vm-key.js";
 import { NO_PHOTOS_REFUSED, STATUS_TEXT as DRAFT_STATUS_TEXT } from "../admin/web-drafts.js";
 import { WebDraftRepository } from "../storage/web-drafts.js";
 import { messageMediaOf, type CloudMessageMedia } from "./message-media.js";
@@ -191,7 +191,7 @@ import { FILE_OBJECTS, FILE_PARTS, isMessageLabel, LABEL_GROUPS, MESSAGE_LABELS,
 import type { Db } from "../storage/db.js";
 import { effectiveStage, MessageStageRepository } from "../storage/message-stages.js";
 import { MESSAGE_STATES, MessageRepository, type ConsentRecord, type MessageState, type StoredMessage } from "../storage/messages.js";
-import { CrmRepository, DispatchStateError, inquiryNos, type DispatchRow } from "../storage/repository.js";
+import { CrmRepository, DispatchStateError, inquiryNos, notCancelledSql, type DispatchRow } from "../storage/repository.js";
 import { SettingsStore } from "../storage/settings.js";
 import { BUYER_WITHDRAWN, buyerWithdrawn, ConsentWithdrawnError, DispatchApprovals, SEND_NOW_NOTE, SendCancelError, SendUnavailableError, TG_SEND_REFUSED, withdrawnCustomers } from "../v6/approvals.js";
 import { buildBuyers, type CloudBuyers } from "./buyers.js";
@@ -1386,6 +1386,16 @@ export const STUDIO_APPROVE_WEB_ONLY = "사진 페이지 승인은 전용 주소
 /** A page whose approval request is not done yet (the studio service takes it within seconds). */
 export const STUDIO_APPROVE_OPEN = "이 사진 페이지는 승인 중입니다 — 곧 '배포됨'으로 바뀝니다";
 export const STUDIO_APPROVE_EXPIRED = "미리보기 기간이 지난 시안입니다 — 차량 제시에서 새로 요청하세요";
+/**
+ * STUDIO_APPROVE read more than 30 minutes after the press (kit 0.12.11 review - g9-crm-sync stopped between the web API's
+ * write and its pass): not recorded, so a page is never released hours after the approver pressed.
+ */
+export const STUDIO_APPROVE_LATE = "승인 요청을 30분 안에 처리하지 못했습니다(VM 동기화가 멈췄었음) — 다시 [사진 페이지 승인]을 누르세요";
+/**
+ * 4-1 skipped for a customer who already has this page's link from staff (kit 0.12.11 review): a [링크 보내기] draft waiting,
+ * approved or sent - not one rejected or cancelled before it went.
+ */
+export const AUTO_LINK_HAVE = "그 고객에게 이 페이지의 링크 초안을 이미 만들었습니다([링크 보내기]) — 자동 초안은 만들지 않음";
 /** A T11 draft of the page for the customer is waiting in 발송 승인 already (the automatic one, or an earlier [링크 보내기]). */
 export const LINK_DRAFT_PENDING = "링크 초안이 발송 승인에 있습니다 — 발송 승인에서 승인하거나 반려하세요";
 /** The automatic link drafts of a pass at most (each runs every draft gate); the rest wait. */
@@ -2605,6 +2615,11 @@ export class CloudBridge {
     const row = await drafts.get(req.web_draft_id!);
     if (!row) throw new Refused("사진 페이지가 없습니다 — 화면을 새로 고치세요");
     if (row.approve_request_id === req.id) return;
+    // the press (the web API's `at`), not this pass: a request read long after it (g9-crm-sync stopped meanwhile) is not
+    // released hours later - and g9-crm-studio's 30 minutes (REQUEST_STALE_MS) count from the press too
+    const pressed = Date.parse(req.at ?? "");
+    const nowMs = this.now().getTime();
+    if (!Number.isFinite(pressed) || nowMs - pressed > REQUEST_STALE_MS) throw new Refused(STUDIO_APPROVE_LATE);
     if (row.audience !== "customer" || !(await drafts.linksOf(row.request_id)).length) throw new Refused(STUDIO_APPROVE_PUBLIC);
     if (row.status === "released") throw new Refused("이미 배포된 사진 페이지입니다");
     if (row.status === "approving" || (row.approve_request_id && !row.approve_request_done_at)) throw new Refused(STUDIO_APPROVE_OPEN);
@@ -2615,7 +2630,7 @@ export class CloudBridge {
     const email = req.actor.replace(/^web:/u, "").trim().toLowerCase();
     const off = studioApproveOff(await readStudioKeyStatus(this.db), this.now(), email);
     if (off) throw new Refused(off);
-    const r = await drafts.requestApproval(row.request_id, { by: email, screenRequest: req.id, at: this.now().toISOString() });
+    const r = await drafts.requestApproval(row.request_id, { by: email, screenRequest: req.id, at: new Date(Math.min(pressed, nowMs)).toISOString() });
     if (r === "open") throw new Refused(STUDIO_APPROVE_OPEN);
     if (r === "not-ready") throw new Refused("승인할 수 있는 상태가 아닙니다 — 화면을 새로 고치세요");
     this.log(`cloud-sync studio approve request=${row.request_id.slice(0, 12)} recorded (g9-crm-studio approves it)`);
@@ -2652,6 +2667,17 @@ export class CloudBridge {
             // the screen's rule for the composer's language: Korean for a Korean customer, else English
             const lang: TemplateLang = customer.language.trim().toLowerCase() === "ko" ? "ko" : "en";
             const req: CloudRequest = { schema_version: 1, id: autoLinkId(page.request_id, cid), kind: "TEMPLATE_DRAFT", actor: AUTO_ACTOR, customer_id: cid, type_id: t11.type_id, version: t11.version, lang, web_draft_id: page.request_id };
+            // staff's own link of this page to this customer (a [링크 보내기] - also one [보내기] approved before this pass
+            // came round): waiting, approved or sent, not rejected or cancelled - no second draft
+            const have = await this.db.query(
+              `SELECT 1 FROM crm_dispatches d WHERE d.data->'web_page'->>'request_id' = $1 AND d.data->'recipient_ids'->>0 = $2
+                 AND d.dispatch_id <> $3 AND d.status <> 'rejected' AND ${notCancelledSql("d")} LIMIT 1`,
+              [page.request_id, cid, `draft-${req.id}`],
+            );
+            if (have.rows.length) {
+              why.push(AUTO_LINK_HAVE);
+              continue;
+            }
             try {
               await this.templateDraft(req, AUTO_ACTOR);
               made ??= `draft-${req.id}`;

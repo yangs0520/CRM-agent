@@ -184,6 +184,8 @@ export const TG_DIALOGS_CHECK_MS = 30 * 60_000;
 export const TG_MISSED_WAIT_MS = 10 * 60_000;
 /** … and while it is younger than this: Telegram keeps undelivered updates 24 hours, so a mended scope clears the line within a day. */
 export const TG_MISSED_WINDOW_MS = 24 * 3_600_000;
+/** A saved contact who is a CRM customer counts with an inquiry this recent (or an open or held deal). */
+export const TG_MISSED_CUSTOMER_DAYS = 30;
 /** A user or message id as the log stores it (a safe integer - storage/telegram.ts tgIdText). */
 const SAFE_ID_RE = /^[1-9][0-9]{0,15}$/u;
 
@@ -211,13 +213,25 @@ export async function missedChats(q: Queryable, accountUserId: string, dialogs: 
     return d.incoming === true && SAFE_ID_RE.test(d.user_id) && SAFE_ID_RE.test(d.message_id) && t > from && t <= until;
   });
   if (!due.length) return 0;
+  // kit 0.12.11 review: updates the worker has not logged yet (stopped, busy, a Bot API outage, parked rows) would read as
+  // missed chats - no count then (the worker's own lines say what is wrong); a stranger's held rows do not stop it
+  const { rows: backlog } = await q.query("SELECT 1 FROM crm_tg_inbox WHERE processed_at IS NULL AND held_connection IS NULL AND received_at <= $1::timestamptz LIMIT 1", [
+    new Date(until).toISOString(),
+  ]);
+  if (backlog.length) return null;
+  // a saved contact counts only as a customer being dealt with - an ERP buyer's contact, or a CRM customer with an open
+  // (or held) deal or an inquiry in the last 30 days: the personal chats the owner leaves out of the scope (family,
+  // friends - logged as customers before 0.12.11 maybe) never raise the line (kit 0.12.11 review)
   const { rows: n } = await q.query<{ n: number }>(
     `SELECT count(*)::int AS n FROM unnest($2::text[], $3::text[], $4::boolean[]) AS d(user_id, message_id, contact)
       WHERE NOT EXISTS (SELECT 1 FROM crm_messages m WHERE m.channel = 'telegram' AND m.external_id = 'b:' || $1 || ':' || d.user_id || ':' || d.message_id)
         AND (NOT d.contact
-             OR EXISTS (SELECT 1 FROM crm_customer_identities i WHERE i.kind = 'tg_user_id' AND i.value = d.user_id)
+             OR EXISTS (SELECT 1 FROM crm_customer_identities i
+                         WHERE i.kind = 'tg_user_id' AND i.value = d.user_id
+                           AND (EXISTS (SELECT 1 FROM crm_deals dl WHERE dl.customer_id = i.customer_id AND dl.status IN ('open', 'hold'))
+                                OR EXISTS (SELECT 1 FROM crm_inquiries iq WHERE iq.customer_id = i.customer_id AND iq.created_at > $5::timestamptz)))
              OR EXISTS (SELECT 1 FROM crm_tg_account_contacts a WHERE a.user_id = d.user_id AND a.buyer_code IS NOT NULL AND a.match IS DISTINCT FROM 'dismissed'))`,
-    [accountUserId, due.map((d) => d.user_id), due.map((d) => d.message_id), due.map((d) => d.contact === true)],
+    [accountUserId, due.map((d) => d.user_id), due.map((d) => d.message_id), due.map((d) => d.contact === true), new Date(now.getTime() - TG_MISSED_CUSTOMER_DAYS * 86_400_000).toISOString()],
   );
   return n[0]?.n ?? 0;
 }

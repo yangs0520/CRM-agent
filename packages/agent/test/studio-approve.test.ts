@@ -10,6 +10,7 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
+  AUTO_LINK_HAVE,
   AUTO_LINK_NO_T11,
   AUTO_LINK_OFF,
   autoLinkFromEnv,
@@ -19,6 +20,7 @@ import {
   LINK_DRAFT_PENDING,
   STATE_FILES,
   STUDIO_APPROVE_EXPIRED,
+  STUDIO_APPROVE_LATE,
   STUDIO_APPROVE_OPEN,
   STUDIO_APPROVE_WEB_ONLY,
   type CloudBridgeOptions,
@@ -31,6 +33,7 @@ import { TemplateRepository } from "../src/messages/templates.js";
 import { CrmRepository, MessageRepository, type Db } from "../src/storage/index.js";
 import { TelegramRepository, tgExternalId } from "../src/storage/telegram.js";
 import { WebDraftRepository } from "../src/storage/web-drafts.js";
+import { SEND_CANCELLED } from "../src/storage/repository.js";
 import { WebUserRepository, WEB_PAGE_APPROVAL_REFUSED, WEB_VIEWER_REFUSED } from "../src/storage/web-users.js";
 import { ApproveClient } from "../src/studio/approve.js";
 import { WebDraftFlow } from "../src/studio/flow.js";
@@ -477,6 +480,24 @@ describe("g9-crm-studio approves the dedicated address's requests with the VM's 
     expect(web.s.calls).toHaveLength(1);
   });
 
+  it("kit 0.12.11 review: the 30 minutes count from the press (the web API's at), not from the pass that read it - read over 30 minutes after it (g9-crm-sync stopped meanwhile) or without it: refused, nothing recorded; read 20 minutes after it: recorded at the press, so g9-crm-studio closes it 11 minutes later without calling STUDIO", async () => {
+    await world();
+    await page(RID);
+    await studioService().approvals.publish(true);
+    const ago = (min: number) => new Date(NOW.getTime() - min * 60_000).toISOString();
+    for (const at of [ago(31), null]) {
+      expect([at, await ask({ ...approve(), at })]).toMatchObject([at, { ok: false, error: STUDIO_APPROVE_LATE }]);
+      expect(await rowOf(RID)).toMatchObject({ status: "ready", approve_request_id: null });
+    }
+    expect(await ask({ ...approve(), at: ago(20) })).toMatchObject({ ok: true });
+    expect((await rowOf(RID)).approve_requested_at).toBe(ago(20));
+    const web = fakeStudio();
+    const later = studioService({ approver: web.approver, now: () => new Date(NOW.getTime() + 11 * 60_000) });
+    expect(await later.approvals.pass()).toEqual({ approved: 0, failed: 1, waiting: 0 });
+    expect(web.s.calls).toHaveLength(0);
+    expect(await rowOf(RID)).toMatchObject({ status: "ready", approve_request_error: STUDIO_APPROVE_STALE });
+  });
+
   it("runs every few seconds until stopped; a failing pass is logged by its class and the next one runs", async () => {
     const stop = new AbortController();
     const logs: string[] = [];
@@ -571,6 +592,27 @@ describe("4-1: the T11 link draft the VM makes once a customer page is released"
     expect((await rowOf("6".repeat(32))).auto_link_at).toBeNull();
     // the T11 draft still says a page not released is not sent (the gate's words name both ways)
     expect(PAGE_NOT_RELEASED).toBe("사진 페이지가 아직 배포되지 않았습니다 — 전용 주소 [사진 페이지 승인] 또는 VM 관리 화면 [웹 시안]에서 배포한 뒤 보내세요");
+  });
+
+  it("kit 0.12.11 review: no automatic draft for a customer staff already gave this page's link - approved in 발송 승인 (or a [보내기] the pass did not see yet) - but one after that link was cancelled before it went", async () => {
+    await world();
+    await page(RID);
+    await released(RID);
+    // staff's [링크 보내기] while the page was not looked at yet, approved at once
+    await db.query("UPDATE crm_web_drafts SET auto_link_at = now() WHERE request_id = $1", [RID]);
+    const manual = await ask({ kind: "TEMPLATE_DRAFT", customer_id: C, type_id: "T11", version: 1, lang: "en", web_draft_id: RID });
+    expect(manual).toMatchObject({ ok: true });
+    expect(await ask({ kind: "DISPATCH_APPROVE", dispatch_id: `draft-${manual.id}` })).toMatchObject({ ok: true });
+    await db.query("UPDATE crm_web_drafts SET auto_link_at = NULL WHERE request_id = $1", [RID]);
+    await pass({ autoLink: true });
+    expect(await rowOf(RID)).toMatchObject({ auto_link_dispatch_id: null, auto_link_reason: AUTO_LINK_HAVE });
+    expect(await crm().getDispatch(`draft-${autoLinkId(RID, C)}`)).toBeNull();
+    expect(pageOf(RID).link_pending).toEqual([]);
+    // cancelled in its window ([보내기 취소]): looked at again, the automatic draft is made
+    await db.query("UPDATE crm_dispatches SET send_state = 'failed', send_error = $2 WHERE dispatch_id = $1", [`draft-${manual.id}`, SEND_CANCELLED]);
+    await db.query("UPDATE crm_web_drafts SET auto_link_at = NULL, auto_link_reason = NULL WHERE request_id = $1", [RID]);
+    await pass({ autoLink: true });
+    expect(await rowOf(RID)).toMatchObject({ auto_link_dispatch_id: `draft-${autoLinkId(RID, C)}`, auto_link_reason: null });
   });
 
   it("migration 027: pages released before the kit are marked looked-at (no automatic draft for old pages)", async () => {
