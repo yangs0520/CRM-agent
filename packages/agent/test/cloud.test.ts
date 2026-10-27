@@ -26,7 +26,7 @@ import { missingEchoLine, TG_STATUS_STALE_MS, writeTgAccountStatus } from "../sr
 import type { TgUserApi } from "../src/telegram/user/api.js";
 import { TgSender } from "../src/telegram/user/sender.js";
 import { fallbackNote, InquiryExporter, type CloudInquiries, type CloudInquiry, type CloudTestFile } from "../src/cloud/inquiries.js";
-import { NO_LISTING_WINDOW_TEXT } from "../src/cloud/mq-backend.js";
+import { NO_LISTING_WINDOW_EMPTY_TEXT, NO_LISTING_WINDOW_TEXT } from "../src/cloud/mq-backend.js";
 import { GcsClient, GcsError, metadataTokenProvider } from "../src/cloud/gcs.js";
 import { MqBackend } from "../src/cloud/mq-backend.js";
 import { AmqpSearchClient } from "../src/mq/client.js";
@@ -1156,9 +1156,11 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     expect(fallbackNote(NO_LISTING_WINDOW_TEXT, "N", "aaa-norm")).toBe(`날짜 없는 탐색은 시험 대역(norm/)으로: ${NO_LISTING_WINDOW_TEXT} · N`);
     expect(fallbackNote(NO_LISTING_WINDOW_TEXT, "N", "none")).toBe(`날짜 없는 탐색은 반환 값 없음(norm/ 대신 경로 없음): ${NO_LISTING_WINDOW_TEXT} · N`);
     expect(fallbackNote("시간 초과", "N", "aaa-norm")).toBe("MQ 검색 실패 → 대신 표시: 시간 초과 · N");
+    // kit 0.12.12: an empty answer before any answer with 출품 상태 is a 출품 창 reason too, not an MQ failure
+    expect(fallbackNote(NO_LISTING_WINDOW_EMPTY_TEXT, "N", "aaa-norm")).toBe(`날짜 없는 탐색은 시험 대역(norm/)으로: ${NO_LISTING_WINDOW_EMPTY_TEXT} · N`);
   });
 
-  it("kit 0.12.10 (owner 2026-10-26 '특정 날짜 미입력시 탐색 결과 값 반환 불가'): an AAA before §8 - its answer without 출품 상태 - is not used for a search without a date: norm/ answers for the KST hour and says why, [탐색] stores the norm/ search; the next hour asks AAA again and takes an empty answer as it is", async () => {
+  it("kit 0.12.10 (owner 2026-10-26 '특정 날짜 미입력시 탐색 결과 값 반환 불가'): an AAA before §8 - its answer without 출품 상태 - is not used for a search without a date: norm/ answers for the KST hour and says why, [탐색] stores the norm/ search; the next hour asks AAA again - kit 0.12.12: its empty answer goes to norm/ too until an answer with 출품 상태 is seen, then an empty answer is an answer", async () => {
     await seed();
     await new CrmRepository(db).upsertInquiry({ inquiry_id: "Q2", customer_id: "C1", created_at: "2026-10-11T02:00:00Z", text: TEXT, source: "whatsapp", models: ["sorento"], fuels: ["diesel"], year_min: 2020, budget_max: 40_000_000 });
     let t = NOW.getTime();
@@ -1166,17 +1168,18 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     const w = await aaa.open();
     const rel = w.world.release.release_id;
     const broker = new FakeBroker();
-    let empty = false;
+    let reply: "no-window" | "empty" | "window" = "no-window";
     // the collector before AAA_SEARCH_CONTRACT §8: no 출품 상태 in its answer (it ignores the window, sends no 예측 시세)
     broker.serve(broker.workerQueue(rel), async (req) => {
       const r = await w.world.search.search(SearchRequest.parse(req));
-      return ["search.text.response.v1", { ...r, results: empty ? [] : r.results.map(({ price: { listing_state: _state, ...price }, ...x }) => ({ ...x, price })) }];
+      if (reply === "window") return ["search.text.response.v1", r];
+      return ["search.text.response.v1", { ...r, results: reply === "empty" ? [] : r.results.map(({ price: { listing_state: _state, ...price }, ...x }) => ({ ...x, price })) }];
     });
     const tracker = new ReleaseTracker(rel);
     const mqClient = new AmqpSearchClient({ connector: broker.connector, tracker, timeoutMs: 500, connectWaitMs: 50, log: () => {} });
     await mqClient.connect();
     const logs: string[] = [];
-    const mq = new MqBackend({ client: mqClient, embedder: new ReleaseAwareEmbedder(w.world.embedder, tracker), tLabel: "시험 T", lots: w.world.lotSource, now: () => t, log: (l) => logs.push(l) });
+    const mq = new MqBackend({ client: mqClient, embedder: new ReleaseAwareEmbedder(w.world.embedder, tracker), tLabel: "시험 T", lots: w.world.lotSource, emptyFallback: true, now: () => t, log: (l) => logs.push(l) });
     const b = new CloudBridge(db, { store: client(), approvers: [APPROVER], now: () => new Date(t), heartbeatSeconds: 0, log: (l) => logs.push(l), inquiries: new InquiryExporter({ aaa, mq, log: (l) => logs.push(l) }) });
     const x2s = () => broker.published.filter((p) => p.exchange === "aaa.search").length;
     request("noWin00001", { kind: "INQUIRY_TEST", text: TEXT });
@@ -1201,14 +1204,46 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     expect(stored[0]!.data).toMatchObject({ backend: "aaa-norm", backend_note: expect.stringContaining("AAA 검색 대신: AAA 검색이 아직 출품 창을 지원하지 않습니다") });
     expect(logs.some((l) => /^cloud-sync inquiry search=[0-9a-f]{12} backend=aaa-norm picks=1 excluded=0$/u.test(l))).toBe(true);
     expect(inquiries().inquiries.find((e) => e.id === "Q2")!.search).toMatchObject({ backend: "aaa-norm", stored: true, picks: 1 });
-    // the next KST hour: AAA is asked again - an empty answer is an answer
+    // the next KST hour: AAA is asked again. Kit 0.12.12 (owner 2026-10-27 "여전히 날짜 미입력 조회시 조회 안됨"): its
+    // empty answer - the hash T found nothing in scope - is not the answer while no answer has carried 출품 상태: norm/
+    // searches, says why, and MQ rests until the next hour like after an answer without 출품 상태
     t = Date.parse("2026-10-11T04:00:01Z");
-    empty = true;
+    reply = "empty";
     request("noWin00003", { kind: "INQUIRY_TEST", text: TEXT });
     await b.runOnce();
     expect(x2s()).toBe(2);
-    expect(testFile("noWin00003")!.inquiry.search).toMatchObject({ backend: "mq", hits_total: 0 });
+    const e = testFile("noWin00003")!.inquiry.search;
+    expect(e).toMatchObject({ backend: "aaa-norm", picks: 1 });
+    expect(e.note).toMatch(/^날짜 없는 탐색은 시험 대역\(norm\/\)으로: AAA 검색이 0대를 답했습니다 — 출품 창\(AAA_SEARCH_CONTRACT §8\)을 지원하는 답을 아직 받지 못해 norm\/ 에서 다시 찾음 · 시험 대역 T/u);
+    expect(logs).toContain("mq search empty-before-window results=0");
+    expect(inquiries().backend.mq).toMatchObject({ no_window_until: "2026-10-11T05:00:00.000Z" });
+    // [탐색] in that hour: norm/, the same reason
+    request("noWinSrch02", { kind: "INQUIRY_SEARCH", customer_id: "C1", inquiry_id: "Q2" });
+    await b.runOnce();
+    expect(x2s()).toBe(2);
+    expect(done("noWinSrch02")?.ok).toBe(true);
+    // the next hour: a collector with §8 (출품 상태 in its answer) is used, and from then on its empty answer is an answer
+    t = Date.parse("2026-10-11T05:00:01Z");
+    reply = "window";
+    request("noWin00004", { kind: "INQUIRY_TEST", text: TEXT });
+    await b.runOnce();
+    expect(testFile("noWin00004")!.inquiry.search).toMatchObject({ backend: "mq", picks: 1 });
+    reply = "empty";
+    request("noWin00005", { kind: "INQUIRY_TEST", text: TEXT });
+    await b.runOnce();
+    expect(testFile("noWin00005")!.inquiry.search).toMatchObject({ backend: "mq", hits_total: 0 });
     expect(inquiries().backend.mq).toMatchObject({ no_window_until: null });
+    // an answer without 출품 상태 again (AAA rolled back): its later empty answers go to norm/ again
+    t = Date.parse("2026-10-11T06:00:01Z");
+    reply = "no-window";
+    request("noWin00006", { kind: "INQUIRY_TEST", text: TEXT });
+    await b.runOnce();
+    expect(testFile("noWin00006")!.inquiry.search).toMatchObject({ backend: "aaa-norm" });
+    t = Date.parse("2026-10-11T07:00:01Z");
+    reply = "empty";
+    request("noWin00007", { kind: "INQUIRY_TEST", text: TEXT });
+    await b.runOnce();
+    expect(testFile("noWin00007")!.inquiry.search).toMatchObject({ backend: "aaa-norm" });
     await mqClient.close();
   });
 
@@ -1419,13 +1454,17 @@ describe("문의·검색: inquiries.json and INQUIRY_TEST", () => {
     const tracker = new ReleaseTracker(rel);
     const mqClient = new AmqpSearchClient({ connector: broker.connector, tracker, timeoutMs: 500, connectWaitMs: 50, log: () => {} });
     await mqClient.connect();
-    const mq = new MqBackend({ client: mqClient, embedder: new ReleaseAwareEmbedder(w.world.embedder, tracker), tLabel: "시험 T", lots: w.world.lotSource, log: () => {} });
+    const mq = new MqBackend({ client: mqClient, embedder: new ReleaseAwareEmbedder(w.world.embedder, tracker), tLabel: "시험 T", lots: w.world.lotSource, emptyFallback: true, log: () => {} });
     const b = new CloudBridge(db, { store: client(), approvers: [APPROVER], now: () => NOW, heartbeatSeconds: 0, log: () => {}, inquiries: new InquiryExporter({ aaa, mq, log: () => {} }) });
     const run = async (id: string) => {
       request(id, { kind: "INQUIRY_TEST", text: TEXT });
       expect(await b.runOnce()).toMatchObject({ requests: 1, ok: 1 });
       return testFile(id)!.inquiry.search;
     };
+    // 0. this collector has §8 (출품 상태 in its answers - kit 0.12.12: until one is seen, an empty answer goes to norm/)
+    reply = "foreign";
+    expect(await run("reqForeign000")).toMatchObject({ backend: "mq", picks: 1 });
+    reply = "empty";
     // 1. no candidate: the 4.1 card says what AAA read, what it dropped and why the T found nothing in scope
     let s = await run("reqForeign001");
     expect(s).toMatchObject({ backend: "mq", hits_total: 0, picks: 0, excluded: 0, outcome: expect.stringContaining("영업 담당자") });

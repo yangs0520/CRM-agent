@@ -1,4 +1,4 @@
-# G9 CRM 클라우드 — 설치 · 운영 안내 (키트 v0.12.11)
+# G9 CRM 클라우드 — 설치 · 운영 안내 (키트 v0.12.12)
 
 내부 매입 검토용 — 외부 공유 금지.
 
@@ -11,7 +11,27 @@
 | ① VM 인스턴스 | `bootstrap.sh` 한 번으로 서비스 계정 2개 · 버킷 · Cloud NAT · 방화벽 · VM 2대(`g9-crm` · `g9-mq`)를 만들고 설치까지 합니다 |
 | ② Apps Script URL | `cloud/apps_script/` 의 파일 3개를 script.google.com 에 붙여넣고 웹 앱으로 배포 → `…/exec` 주소 |
 
-### v0.12.11 — [보내기] 한 번 · 30초 취소 창 · STUDIO 승인키 VM 보관 + 로그인 토큰([사진 페이지 승인]) · 고객 메시지 수신 점검 · 고객 사진 보기 · 배포 뒤 링크 초안 자동 (2026-10-27 — 0.12.10 위에)
+### v0.12.12 — 날짜 없는 탐색: 경매 분석의 0대 답도 norm/ 으로 (2026-10-27 — 0.12.11 위에)
+
+소유자 확인 요청(원문 그대로 — PRD §3 D38): "2. 문의.검색>여전히 날짜 미입력 조회시>조회 안됨 메세지 확인".
+
+| 확인 · 반영 | 내용 |
+| --- | --- |
+| 원인(소유자 VM 결과로 확정) | MQ 답 4건이 모두 0대(`journalctl -u g9-crm-sync` 에 `mq search no-listing-window` · `error` 줄 없음), `norm/` 읽기와 10-27 · 10-28 자료는 정상. 경매 분석 수집기는 T(문장 벡터)로 후보를 먼저 고르고 차종 범위는 그 뒤에 보는데(PRD R9), CRM VM 의 T 는 시험용 해시(임베더 사이드카 없음)라 범위 안 차가 거의 후보에 들지 않음. 0.12.10 은 '결과는 있는데 출품 상태 없음'만 `norm/` 으로 돌리고 0대 답은 그대로 받아 '검색 결과가 없습니다.'로 끝남 |
+| 고침 | 출품 상태가 실린 답을 아직 받지 못한 동안 MQ 의 0대 답도 쓰지 않음 — `norm/` 이 있으면(`AAA_NORM_BUCKET`) 그 탐색은 `norm/` 으로, 다음 정시까지 MQ 를 쉼(0.12.10 의 '출품 창 미지원'과 같음). 출품 상태가 실린 답을 받은 뒤(수집기 §8)에는 0대 답이 답. 문의 시험 · [탐색] · 새 문의 자동 탐색 · 문의 목록 모두. `norm/` 이 없는 VM 은 전과 같음 |
+| 화면 | 검색 줄 '날짜 없는 탐색은 시험 대역(norm/)으로: AAA 검색이 0대를 답했습니다 — 출품 창(AAA_SEARCH_CONTRACT §8)을 지원하는 답을 아직 받지 못해 norm/ 에서 다시 찾음 · …'. Apps Script 그대로(`crm-0.12.11` — 다시 붙여넣지 않음) |
+| `sudo g9crm status` | [MQ 검색] 아래 `출품 창: AAA 검색이 아직 지원하지 않음 — <시각> 까지 날짜 없는 검색은 norm/ 으로 (AAA_SEARCH_CONTRACT §8)` |
+| 로그 | `mq search empty-before-window results=0` — `sudo journalctl -u g9-crm-sync --since today --no-pager \| grep "mq search"` |
+
+**설치** (Cloud Shell — 이 키트만; 수집기 · MQ VM 은 그대로. 전용 주소는 켠 채):
+
+```bash
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.12.tgz && WEB_MODE=firebase APPROVERS="ariranginternational@gmail.com" WEBHOOK_MODE=cloudrun AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+```
+
+끝에 `== 완료 — v0.12.12 crm-ok mq-ok`. DB 마이그레이션 · Apps Script · 새 명령 · 새 비밀 없음(0.12.10 이하에서 바로 오면 아래 0.12.11 절의 마이그레이션 2개와 소유자 할 일 — Apps Script `crm-0.12.11` 붙여넣기 등 — 도). 확인: 문의·검색에서 날짜를 비우고 [검색] → 검색 줄 'AAA 검색이 0대를 답했습니다 …' 와 `norm/` 결과, `sudo g9crm status` 의 '출품 창' 줄. `norm/` 읽기 확인은 CRM VM 에서 `gcloud storage ls 'gs://g9-g9auto-data/norm/dashboard_*' | tail`(`gsutil ls gs://…/norm/` 은 `norm/` 접두어 조건부 권한과 맞지 않아 403).
+
+### v0.12.11 — [보내기] 한 번 · 30초 취소 창 · STUDIO 승인키 VM 보관 + 로그인 토큰([사진 페이지 승인]) · 고객 메시지 수신 점검 · 고객 사진 보기 · 배포 뒤 링크 초안 자동 (2026-10-27 — 0.12.10 위에; 설치는 0.12.12 키트로 — 위 절)
 
 소유자 요청(원문 그대로 — PRD §3 D37): "1. 발송 승인 키를 수동 입력해야 메세지 발송이 진행>발송 승인키 토큰 자동 인증 발송>수정 요청 / 2. 고객 메세지 수신 불가, 고객이 송부한 사진 이미지 또는 문자 이미지 CRM 대화창 확인 불가 / 3. 사진 썸네일 생성 대체 방안 검토: 쿼리 입력시 열거 제시되는 차량 데이터 연결 차량 사진 카탈로그 참조 링크 생성 검토 / 4. 사진 카탈로그 참조 링크>전송 승인키 입력시>대화창 업로드 전송 방안 검토". 소유자 답(2026-10-26): 승인키 "VM 보관 + 로그인 토큰" · 발송 "[보내기] 한 번" · 받은 사진 "눌러서 보기 · 14일".
 
@@ -801,15 +821,15 @@ Apps Script 는 Google 계정 무료 한도 안에서 돌아갑니다. 화면이
    ```bash
    gcloud config set project g9auto
    ```
-2. Cloud Shell 메뉴 **⋮ → 업로드** 로 `g9-crm-kit-v0.12.11.tgz` 를 올립니다.
+2. Cloud Shell 메뉴 **⋮ → 업로드** 로 `g9-crm-kit-v0.12.12.tgz` 를 올립니다.
 3. 풀고 실행
    ```bash
-   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.11.tgz && bash g9-crm-kit/cloud/bootstrap.sh
+   rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.12.tgz && bash g9-crm-kit/cloud/bootstrap.sh
    ```
 4. 10~20분 걸립니다(MQ 3~5분, CRM 5~10분). 설치는 VM 안의 systemd 작업(`g9-mq-setup` · `g9-crm-setup`)으로 돌아서, Cloud Shell 이 끊겨도 계속됩니다. 같은 명령을 다시 실행하면 이어서 봅니다.
 5. 끝에 이렇게 나오면 성공입니다(줄 순서는 bootstrap 그대로, 긴 줄은 `…` 로 줄임 — 그 위의 `== MQ /studio …` 한 줄 명령 2개는 21장).
    ```
-   == 완료 — v0.12.11 crm-ok mq-ok
+   == 완료 — v0.12.12 crm-ok mq-ok
    버킷 이름: g9-crm-data-g9auto   (Apps Script 화면 Code.gs 의 BUCKET 에 넣을 값 …)
    ERP 원장 폴더 공유 대상(뷰어): g9-crm-drive@g9auto.iam.gserviceaccount.com
      ERP 마감 원장(재고관리대장_원장_마감_YYYYMMDD.json)이 있는 Google Drive 폴더를 위 주소에 '뷰어'로 공유 → CRM 가상 머신에서 sudo g9crm erp drive <폴더 URL>
@@ -834,7 +854,7 @@ Apps Script 는 Google 계정 무료 한도 안에서 돌아갑니다. 화면이
 
 **문의·검색 시험 대역 · X5 를 켜려면** (권장 — 14장 · 16장): 3번 명령 앞에 `AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector` 를 붙입니다.
 ```bash
-rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.11.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
+rm -rf g9-crm-kit && tar xzf g9-crm-kit-v0.12.12.tgz && AAA_NORM_BUCKET=g9-g9auto-data AAA_VM=g9-collector bash g9-crm-kit/cloud/bootstrap.sh
 ```
 
 ### PC 의 PowerShell 에서 (선택, v0.8.2)
@@ -865,7 +885,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\g9crm-install.ps1 -Expecte
 | `-Project` · `-Kit` · `-Yes` | 프로젝트(기본 `g9auto`) · 키트 경로 · 확인 질문 없이 |
 
 - 스크립트를 더블클릭하거나 `.\g9crm-install.ps1` 로 바로 실행하면 실행 정책 · '인터넷에서 받은 파일' 표시 때문에 막힐 수 있습니다 — 위처럼 `powershell -NoProfile -ExecutionPolicy Bypass -File …` 로 실행하세요(그 실행에만 적용, PC 설정은 그대로). 명령은 키트와 스크립트를 둔 폴더에서 실행합니다(스크립트가 알려 주는 다시 실행 명령은 전체 경로라 어느 폴더에서나 됨).
-- 키트를 다시 받았는데 브라우저가 `g9-crm-kit-v0.12.11 (1).tgz` 로 저장했으면, 옛 파일을 지우고 새 파일 이름을 `g9-crm-kit-v0.12.11.tgz` 로 바꾸세요(스크립트는 그 이름만 찾음). 스크립트는 폴더에서 버전이 가장 높은 키트를 고릅니다(0.10.0 > 0.9.10 — 글자가 아니라 버전으로 비교).
+- 키트를 다시 받았는데 브라우저가 `g9-crm-kit-v0.12.12 (1).tgz` 로 저장했으면, 옛 파일을 지우고 새 파일 이름을 `g9-crm-kit-v0.12.12.tgz` 로 바꾸세요(스크립트는 그 이름만 찾음). 스크립트는 폴더에서 버전이 가장 높은 키트를 고릅니다(0.10.0 > 0.9.10 — 글자가 아니라 버전으로 비교).
 - 설치 뒤 CRM VM 접속(10장): PowerShell 에서 `gcloud.cmd compute ssh g9-crm --project g9auto --zone asia-northeast3-a --tunnel-through-iap`.
 - 자동 연결(`gcloud cloud-shell`)이 안 되면 `-Manual` 로 같은 설치를 브라우저 Cloud Shell 에서 합니다.
 - 비밀번호 · 토큰은 묻지도 저장하지도 않습니다. Cloud Shell 에 남는 것은 키트 · `g9crm-install-run.sh` · 로그 · 결과 코드뿐입니다.

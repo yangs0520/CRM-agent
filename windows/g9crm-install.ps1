@@ -474,7 +474,7 @@ function Show-Next([int]$Warn, [string]$Ver) {
     # the open deals that follow them, the approval card's auction note), 0.12.10 did (the automatic search of new
     # inquiries and its recommendations on the chat's inquiry strip, the tracked cars' newest event, norm/ searches) and
     # 0.12.11 did ([보내기] and [보내기 취소], the cancel window on sends, [사진 페이지 승인] on the dedicated address,
-    # customer photos in the conversation, the Telegram receive panel)
+    # customer photos in the conversation, the Telegram receive panel); 0.12.12 changed no Apps Script file
     if (Test-KitAtLeast $Ver '0.12.11') { Write-Note '   Apps Script 화면은 crm-0.12.11 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포' }
     elseif (Test-KitAtLeast $Ver '0.12.10') { Write-Note '   Apps Script 화면은 crm-0.12.10 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포' }
     elseif (Test-KitAtLeast $Ver '0.12.9') { Write-Note '   Apps Script 화면은 crm-0.12.9 — Code.gs · Index.html 을 다시 붙여넣고 새 버전으로 배포' }

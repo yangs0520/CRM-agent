@@ -826,7 +826,7 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
   // kit 0.12.4: the collector's thumbnails come over the same X5 connection unless CRM_THUMBS=off
   const thumbSource = x5 && (env.CRM_THUMBS ?? "").trim().toLowerCase() !== "off" ? x5.thumbs : null;
   // a one-off pass must not share crm.search.reply with the running g9-crm-sync (each would take the other's replies)
-  const live = mqBackendFromEnv(env, { lots: x5?.source ?? null, privateReply: !!values.once });
+  const live = mqBackendFromEnv(env, { lots: x5?.source ?? null, privateReply: !!values.once, emptyFallback: !!aaa });
   // kit 0.12.7: the dedicated screen's web API beside the loop (--web <port> or CRM_WEB_PORT, with CRM_WEB_PROJECT). A bad
   // value turns the dedicated screen off with one line naming it - the bucket bridge (the Apps Script screen) runs on
   let web: ReturnType<typeof webApiFromEnv> = null;

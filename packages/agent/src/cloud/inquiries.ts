@@ -59,7 +59,7 @@ import { AaaDataError, runAaaSearch, type AaaNormBackend, type AaaRun, type AaaW
 import { hitPhotos, parseHitPhotos, type HitPhotos } from "./hit-photos.js";
 import type { ThumbSource } from "../x5/thumbs.js";
 import type { RoundSummary, RoundTracker } from "../mq/rounds.js";
-import { NO_LISTING_WINDOW_TEXT, type MqBackend, type MqRun } from "./mq-backend.js";
+import { isNoListingWindow, type MqBackend, type MqRun } from "./mq-backend.js";
 
 export const INQUIRY_DAYS = 14;
 export const INQUIRY_LIMIT = 300;
@@ -431,7 +431,7 @@ export function mqNote(m: Pick<MqRun, "release" | "x5_error">, tLabel: string, x
  * did answer, but not over the 출품 창.
  */
 export const fallbackNote = (why: string, note: string, backend: SearchBackend): string =>
-  why !== NO_LISTING_WINDOW_TEXT
+  !isNoListingWindow(why)
     ? `MQ 검색 실패 → 대신 표시: ${why} · ${note}`
     : backend === "aaa-norm"
       ? `날짜 없는 탐색은 시험 대역(norm/)으로: ${why} · ${note}`

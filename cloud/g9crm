@@ -269,6 +269,9 @@ mq_status() {
     "  release \(.release.release_id // "?") (\(if .release.source == "control" then "AAA 알림" else "기본값 — AAA 알림 전" end)) · T: \(.t_label) · X5 \(if .x5 then "켜짐" else "꺼짐" end)",
     "  보냄 \(.sent) · 답 \(.replies) · 시간 초과 \(.timeouts) · worker 없음 \(.no_route) · 형식 오류 \(.malformed) · 늦은 답 \(.late) · 재연결 \(.reconnects)"' "$STATUS_FILE" 2>/dev/null || true
   echo "  마지막 답 $(kst "$(jq -r '.mq.last_reply_at // empty' "$STATUS_FILE" 2>/dev/null || true)") · 쉼(차단기) $(kst "$(jq -r '.mq.breaker_open_until // empty' "$STATUS_FILE" 2>/dev/null || true)" 아님) · 상태 기록 $(kst "$(jq -r '.written_at // empty' "$STATUS_FILE" 2>/dev/null || true)")"
+  # kit 0.12.12: an AAA before §8 (no 출품 상태, or 0 results before any answer with it) - dateless searches go to norm/
+  local nw; nw="$(jq -r '.mq.no_window_until // empty' "$STATUS_FILE" 2>/dev/null || true)"
+  [ -z "$nw" ] || echo "  출품 창: AAA 검색이 아직 지원하지 않음 — $(kst "$nw") 까지 날짜 없는 검색은 norm/ 으로 (AAA_SEARCH_CONTRACT §8)"
   local e; e="$(jq -r '.mq.last_error // empty' "$STATUS_FILE" 2>/dev/null || true)"
   [ -z "$e" ] || echo "  최근 오류: $e"
 }

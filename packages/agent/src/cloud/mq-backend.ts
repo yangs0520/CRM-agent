@@ -17,7 +17,15 @@
  * or 예측 시세 - its lots still to come could never be offered (적용 가격 없음) - so an answer with results none of which
  * carries `price.listing_state` is not used (NO_LISTING_WINDOW, the search goes to the fallback like a failed one, the
  * breaker untouched) and searches skip MQ for the rest of that KST hour (`windowUnavailable`); the first answer of the
- * next hour tries again, so a collector that gains §8 is used again by itself. An empty answer is taken as it is.
+ * next hour tries again, so a collector that gains §8 is used again by itself.
+ *
+ * An empty answer (kit 0.12.12, owner 2026-10-27 "여전히 날짜 미입력 조회시 조회 안됨"): a collector before §8 picks its
+ * candidates by T over its whole ledger and applies the scope after, so the stand-in hash T usually leaves none in scope -
+ * 0 results, which 0.12.10 took as the answer (and never reached norm/). Until an answer with 출품 상태 has been seen
+ * (`windowSeen` - the collector has §8; an answer with results and none resets it), an empty answer is not used either when
+ * norm/ is there to search instead (`emptyFallback`): the search goes to norm/ and MQ is skipped for the rest of that KST
+ * hour, as above (the inquiry list would otherwise ask AAA again on every sync - an answer not used is not cached). Once
+ * an answer with 출품 상태 has been seen, an empty answer is an answer.
  */
 import { AAA_BASELINE, type AgentConfig, type Customer, type Inquiry, type SearchResponse } from "@crm/contracts";
 import { SidecarEmbedderClient, type EmbedderClient } from "@crm/encoding";
@@ -51,6 +59,8 @@ export interface MqBackendOptions {
   lots?: LotSource | null;
   /** 경매 개시 · 종료 from vector.control (the client fills it); the 출품 창 and the screen read it. */
   rounds?: RoundTracker | null;
+  /** norm/ is there to search instead: an empty answer before any answer with 출품 상태 goes to it (kit 0.12.12). */
+  emptyFallback?: boolean;
   breakerBaseMs?: number;
   now?: () => number;
   log?: (line: string) => void;
@@ -69,6 +79,10 @@ export interface MqRun {
 
 /** Why a search over the 출품 창 does not go to AAA (Korean, for the search note and the screen). */
 export const NO_LISTING_WINDOW_TEXT = "AAA 검색이 아직 출품 창을 지원하지 않습니다 (출품 상태 · 예측 시세 없음 — AAA_SEARCH_CONTRACT §8)";
+/** Why an empty answer is searched again on norm/ (kit 0.12.12 - see the header). */
+export const NO_LISTING_WINDOW_EMPTY_TEXT = "AAA 검색이 0대를 답했습니다 — 출품 창(AAA_SEARCH_CONTRACT §8)을 지원하는 답을 아직 받지 못해 norm/ 에서 다시 찾음";
+/** Whether a fallback's reason is the 출품 창 (not a failure of MQ). */
+export const isNoListingWindow = (why: string): boolean => why === NO_LISTING_WINDOW_TEXT || why === NO_LISTING_WINDOW_EMPTY_TEXT;
 
 /** The start of the next KST hour after `ms`. */
 const nextKstHour = (ms: number): number => (Math.floor((ms + 9 * 3_600_000) / 3_600_000) + 1) * 3_600_000 - 9 * 3_600_000;
@@ -89,6 +103,8 @@ export class MqBackend {
   private failures = 0;
   private openUntil = 0;
   private noWindowUntil = 0;
+  /** An answer carried 출품 상태 (the collector has §8): its empty answers are answers (see the header). */
+  private windowSeen = false;
   private lastFailure: string | null = null;
   private readonly now: () => number;
   private readonly log: (line: string) => void;
@@ -179,9 +195,16 @@ export class MqBackend {
       this.openUntil = 0;
       // a collector before §8: the window it was asked for is not in its answer (see the header)
       if (r.results.length && !r.results.some((x) => x.price.listing_state != null)) {
+        this.windowSeen = false;
         this.noWindowUntil = nextKstHour(this.now());
         this.log("mq search no-listing-window results=" + r.results.length);
         throw new MqError("NO_LISTING_WINDOW", NO_LISTING_WINDOW_TEXT);
+      }
+      if (r.results.length) this.windowSeen = true;
+      else if (!this.windowSeen && this.opts.emptyFallback) {
+        this.noWindowUntil = nextKstHour(this.now());
+        this.log("mq search empty-before-window results=0");
+        throw new MqError("NO_LISTING_WINDOW", NO_LISTING_WINDOW_EMPTY_TEXT);
       }
       return {
         run: { result, hits: searchHitRows(r.results, result), results: r.results, process: r.diagnostics.process ?? null, a0: a0Excluded(r.diagnostics) },
@@ -211,7 +234,7 @@ export interface MqFromEnv {
  * (not yet started), the release tracker (default CRM_RELEASE_ID, else the AAA baseline) and the embedder - the
  * sidecar at CRM_EMBEDDER_URL when set, else the stand-in hash T, labelled as such on every result.
  */
-export function mqBackendFromEnv(env: NodeJS.ProcessEnv, opts: { lots?: LotSource | null; log?: (line: string) => void; connector?: AmqpConnector; privateReply?: boolean } = {}): MqFromEnv | null {
+export function mqBackendFromEnv(env: NodeJS.ProcessEnv, opts: { lots?: LotSource | null; log?: (line: string) => void; connector?: AmqpConnector; privateReply?: boolean; emptyFallback?: boolean } = {}): MqFromEnv | null {
   const settings = amqpSettingsFromEnv(env);
   if (!settings) return null;
   const release = (env.CRM_RELEASE_ID ?? "").trim() || AAA_BASELINE.release_id;
@@ -233,6 +256,6 @@ export function mqBackendFromEnv(env: NodeJS.ProcessEnv, opts: { lots?: LotSourc
     ? new SidecarEmbedderClient(sidecar)
     : new TrialEmbedder({ release_id: release, embedder_fingerprint: STANDIN_FINGERPRINT, space_id: AAA_BASELINE.codebook.space_id, codebook_version: AAA_BASELINE.codebook.version, encoder_version: AAA_BASELINE.encoder_version });
   const tLabel = sidecar ? "임베더 사이드카 (질의 T)" : `${STANDIN_T_LABEL} — 임베더 사이드카 없음, 순위는 참고만`;
-  const backend = new MqBackend({ client, embedder: new ReleaseAwareEmbedder(inner, tracker), tLabel, lots: opts.lots ?? null, rounds, ...(opts.log ? { log: opts.log } : {}) });
+  const backend = new MqBackend({ client, embedder: new ReleaseAwareEmbedder(inner, tracker), tLabel, lots: opts.lots ?? null, rounds, emptyFallback: !!opts.emptyFallback, ...(opts.log ? { log: opts.log } : {}) });
   return { backend, client, target };
 }
