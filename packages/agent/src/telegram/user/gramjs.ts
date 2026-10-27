@@ -9,7 +9,9 @@
  *
  * GramJS itself keeps the connection (InitConnection with help.GetConfig on connect, pings, updates.GetState when idle,
  * users.GetUsers after a reconnect, the data-centre switch of a login). Updates Telegram pushes to the session are
- * dropped in memory: no handler is registered.
+ * dropped in memory: no handler is registered. Kit 0.12.11: recentDialogs reads the same messages.GetDialogs answer
+ * further - each private chat's last message (id, time, direction; never its text) - for the service's check of the
+ * customer chats the Business bot never delivered (no new request).
  *
  * - StringSession only, always as an object: GramJS turns a plain string into a StoreSession that writes the session
  *   to disk (node-localstorage) - never used here. The session keeps no entities (TgUserSession, processEntities does
@@ -48,6 +50,7 @@ import {
   last4,
   randomLong,
   TG_ACCESS_HASH_RE,
+  TG_SERVICE_USER_ID,
   TG_TEXT_MAX,
   TG_USER_ID_RE,
   TG_USERNAME_RE,
@@ -56,6 +59,7 @@ import {
   type TgCodeVia,
   type TgUserApi,
   type TgUserContact,
+  type TgUserDialog,
   type TgUserLoginApi,
   type TgUserMe,
 } from "./api.js";
@@ -459,14 +463,34 @@ export class GramJsTgUserApi implements TgUserApi {
     if (!TG_USER_ID_RE.test(userId)) throw new TgUserError("INPUT", "Telegram 사용자 ID 형식이 아닙니다");
     const cached = this.#hashes.get(userId);
     if (cached) return cached;
-    const r = await this.#conn.call(
-      new Api.messages.GetDialogs({ offsetDate: 0, offsetId: 0, offsetPeer: new Api.InputPeerEmpty(), limit: TG_DIALOGS_LIMIT, hash: big(0) }),
-      "대화 목록",
-      { requestMs: this.#sendTimeoutMs, ...(opts.timeoutMs !== undefined ? { totalMs: opts.timeoutMs } : {}) },
-    );
     // users only: the dialogs' chats and top messages are not read
-    if (r instanceof Api.messages.Dialogs || r instanceof Api.messages.DialogsSlice) for (const u of r.users) if (u instanceof Api.User) this.#remember(u);
+    await this.#dialogs(opts.timeoutMs);
     return this.#hashes.get(userId) ?? null;
+  }
+
+  /**
+   * Kit 0.12.11: each private chat with a person among the 200 newest dialogs and its last message - id, time and
+   * direction only (api.ts TgUserDialog); groups, channels, bots, deleted accounts, Telegram's service account and the
+   * account's Saved Messages are left out, and so is a chat whose last message is a service message (a call, "joined").
+   */
+  async recentDialogs(opts: { timeoutMs?: number } = {}): Promise<TgUserDialog[]> {
+    const r = await this.#dialogs(opts.timeoutMs);
+    if (!r) return [];
+    const users = new Map<string, Api.User>();
+    for (const u of r.users) if (u instanceof Api.User) users.set(u.id.toString(), u);
+    const tops = new Map<string, Api.Message>();
+    for (const m of r.messages) if (m instanceof Api.Message && m.peerId instanceof Api.PeerUser) tops.set(`${m.peerId.userId.toString()}:${m.id}`, m);
+    const out: TgUserDialog[] = [];
+    for (const d of r.dialogs) {
+      if (!(d instanceof Api.Dialog) || !(d.peer instanceof Api.PeerUser)) continue;
+      const userId = d.peer.userId.toString();
+      const u = users.get(userId);
+      if (!u || u.self || u.bot || u.deleted || u.support || userId === TG_SERVICE_USER_ID || !TG_USER_ID_RE.test(userId)) continue;
+      const m = tops.get(`${userId}:${d.topMessage}`);
+      if (!m || !Number.isSafeInteger(m.id) || m.id <= 0 || !Number.isSafeInteger(m.date) || m.date <= 0) continue;
+      out.push({ user_id: userId, contact: u.contact === true, message_id: String(m.id), at: new Date(m.date * 1000).toISOString(), incoming: m.out !== true });
+    }
+    return out;
   }
 
   async sendText(userId: string, accessHash: string, text: string, opts: { randomId?: string; timeoutMs?: number } = {}): Promise<string | null> {
@@ -496,6 +520,21 @@ export class GramJsTgUserApi implements TgUserApi {
 
   close(): Promise<void> {
     return this.#conn.close();
+  }
+
+  /**
+   * messages.GetDialogs (the 200 newest, from the top) within the send's time limit - `totalMs` the whole call -, its
+   * users' access hashes remembered; null for an answer without dialogs (DialogsNotModified).
+   */
+  async #dialogs(totalMs?: number): Promise<Api.messages.Dialogs | Api.messages.DialogsSlice | null> {
+    const r = await this.#conn.call(
+      new Api.messages.GetDialogs({ offsetDate: 0, offsetId: 0, offsetPeer: new Api.InputPeerEmpty(), limit: TG_DIALOGS_LIMIT, hash: big(0) }),
+      "대화 목록",
+      { requestMs: this.#sendTimeoutMs, ...(totalMs !== undefined ? { totalMs } : {}) },
+    );
+    if (!(r instanceof Api.messages.Dialogs || r instanceof Api.messages.DialogsSlice)) return null;
+    for (const u of r.users) if (u instanceof Api.User) this.#remember(u);
+    return r;
   }
 
   #remember(u: Api.User): string | null {

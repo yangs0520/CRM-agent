@@ -81,7 +81,7 @@ import { startTgWebhookServer } from "./telegram/webhook-server.js";
 import { TelegramRepository } from "./storage/telegram.js";
 import { TgBotApi } from "./telegram/bot-api.js";
 import { runTgWorkerLoop, TelegramInbound, tgHousekeeping } from "./telegram/inbound.js";
-import { buildTgStatus, TgRemoteStatus, writeTgStatusFile } from "./telegram/status.js";
+import { buildTgStatus, TgRemoteStatus, tgStatusFileToRead, writeTgStatusFile } from "./telegram/status.js";
 import { tgCommand, type TgCommand } from "./telegram/cli.js";
 import { tgUserCommand, type TgUserCommand } from "./telegram/user/cli.js";
 import { runWorkerLoop, WhatsAppInbound } from "./whatsapp/inbound.js";
@@ -845,6 +845,8 @@ async function cloudSyncCommand(values: { pglite?: string; bucket?: string; inte
       // kit 0.12.8: a search a person runs asks X5 for its hits' photos over the same thumbnail source
       store, approvers, inquiries: new InquiryExporter({ aaa, mq: live?.backend ?? null, thumbs: thumbSource }), telegramSend, erp, studio: studio.flow, signal: stop.signal,
       thumbs: { available: !!fetcher, off: fetcher ? null : THUMBS_OFF }, mirror, erpAutoStage, autoSearch,
+      // kit 0.12.11: summary.json telegram_receive reads the tg-worker's status file (the same user, 0644)
+      tgStatusFile: tgStatusFileToRead(env),
     });
     const passLog = (line: string) => console.log(live ? `${line} mq=${live.client.status().state}` : line);
     if (live) {

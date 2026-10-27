@@ -10,6 +10,8 @@
  *                                                                                   talked to (users only; cached)
  *   sendText(user_id, access_hash, text)  messages.SendMessage(InputPeerUser)       one approved text, plain
  *   logout()                              auth.LogOut                               ends this session
+ *   recentDialogs()                       messages.GetDialogs(limit 200)            kit 0.12.11: the private chats'
+ *                                                                                   last messages (id, time, in/out)
  *
  * Nothing else: no history, no groups or channels, no read marks, no contact edits. (GramJS itself keeps the
  * connection: InitConnection with help.GetConfig on connect, pings, updates.GetState when idle.)
@@ -69,6 +71,21 @@ export interface TgUserContact {
   mutual: boolean;
 }
 
+/**
+ * A private chat with a person among the account's newest dialogs, as recentDialogs() maps it (kit 0.12.11): the user,
+ * whether the account keeps them as a contact, and the chat's last message - its id, time and direction. Never a name,
+ * a text or an access hash; held in memory for one check (telegram/user/status.ts missedChats).
+ */
+export interface TgUserDialog {
+  user_id: string;
+  /** The user is in the account's contact list. */
+  contact: boolean;
+  /** The chat's last message: its id (ids count per account, as the Business bot's), time and whether it came in. */
+  message_id: string;
+  at: string;
+  incoming: boolean;
+}
+
 export interface TgUserApi {
   me(): Promise<TgUserMe>;
   contacts(): Promise<TgUserContact[]>;
@@ -86,6 +103,12 @@ export interface TgUserApi {
   logout(): Promise<void>;
   /** Disconnect (the session stays valid); the process may open a client again afterwards. */
   close(): Promise<void>;
+  /**
+   * Kit 0.12.11: the private chats with people (not bots, deleted accounts, Telegram's service account or the account
+   * itself) among the account's 200 newest dialogs, each with its last message - the same messages.GetDialogs request
+   * resolveUser makes (it fills resolveUser's cache too). Optional: an implementation without it is never asked.
+   */
+  recentDialogs?(opts?: { timeoutMs?: number }): Promise<TgUserDialog[]>;
 }
 
 /** Where Telegram sent the login code. */
@@ -110,6 +133,8 @@ export interface TgUserLoginApi {
 /** Telegram user ids (positive, at most 20 digits) and access hashes (signed 64-bit) as the CRM stores them. */
 export const TG_USER_ID_RE = /^[1-9][0-9]{0,19}$/u;
 export const TG_ACCESS_HASH_RE = /^-?[0-9]{1,20}$/u;
+/** Telegram's own service account (login codes, notices): never a customer. */
+export const TG_SERVICE_USER_ID = "777000";
 /** A Telegram username as stored (crm_tg_account_contacts.username). */
 export const TG_USERNAME_RE = /^[A-Za-z0-9_]{1,64}$/u;
 /** Longest text messages.SendMessage takes (UTF-16 code units). */

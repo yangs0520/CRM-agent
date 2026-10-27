@@ -19,7 +19,9 @@
  *   TG_INBOX_RETENTION_DAYS      worker          30: webhook bodies are deleted this long after they arrived
  *   TG_HELD_DAYS                 worker          7: bodies held for a business account not allowed yet are deleted after this
  *   TG_MEDIA                     worker          on: attachments ≤ 20 MB are copied to the CRM bucket; off: never downloaded
- *   CRM_TG_STATUS_FILE           worker          the status JSON `sudo g9crm status` reads (unset = not written)
+ *   CRM_TG_STATUS_FILE           worker          the status JSON `sudo g9crm status` reads (unset = not written); kit 0.12.11:
+ *                                tg-status,      also read by `crm tg-status` and the bucket bridge (unset there: the
+ *                                cloud-sync      worker unit's /run/g9-crm-tg-worker/status.json - status.ts)
  *   CRM_BUCKET                   worker          where attachments go (unset = they are not downloaded)
  *   CRM_PUBLIC_URL               tg-setwebhook   the webhook is CRM_PUBLIC_URL/webhooks/telegram (https; port 443, 80, 88 or 8443)
  */

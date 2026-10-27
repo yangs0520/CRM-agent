@@ -579,6 +579,14 @@ export class TelegramRepository {
     return iso(rows[0]?.at ?? null);
   }
 
+  /** Kit 0.12.11: when the oldest row still held was first held (TG_HELD_DAYS counts from there); null when none is. */
+  async oldestHeldAt(): Promise<string | null> {
+    const { rows } = await this.db.query<{ at: Date | string | null }>(
+      "SELECT min(held_at) AS at FROM crm_tg_inbox WHERE held_connection IS NOT NULL AND processed_at IS NULL AND parked_at IS NULL",
+    );
+    return iso(rows[0]?.at ?? null);
+  }
+
   // ------------------------------------------------------------------ business connections and the allowlist
 
   /** Record a business_connection (or a getBusinessConnection reply); the newest one wins. Returns the stored row. */

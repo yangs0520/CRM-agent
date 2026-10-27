@@ -12,7 +12,10 @@
  *   crm tg-status [--remote] [--brief] business accounts, inbox, attachments; --remote adds      (--remote: TG_BOT_TOKEN)
  *                                      getMe and getWebhookInfo; kit 0.12.10: "!!" lines when
  *                                      the sending account (tg-user) is not the allowed, connected
- *                                      one or the bot never delivered its sends back
+ *                                      one or the bot never delivered its sends back; kit 0.12.11:
+ *                                      [수신 점검] - why customers' messages may not arrive, in
+ *                                      order, ✓ / !! / - with the command that fixes each
+ *                                      (not with --brief)
  *   crm tg-allow --user ID             allow a business account (owner user id): its held updates are processed;
  *                                      without --user nothing is allowed - the accounts waiting are listed (exit 2)
  *   crm tg-deny --user ID              deny one: its held updates are deleted, later ones are finished without a body
@@ -25,16 +28,16 @@
  * accounts are the company's own (or strangers who connected the public bot): their user id, @username and name are
  * printed so a person can decide - never a customer's.
  */
-import { tgTime } from "@crm/contracts";
+import { tgTime, type TgBotUser, type TgWebhookInfo } from "@crm/contracts";
 import type { Db } from "../storage/db.js";
 import { migrate } from "../storage/migrations.js";
 import { TelegramRepository, type TgConnection, type TgConnectionWithOwner, type TgPendingOwner } from "../storage/telegram.js";
 import { ConfigError } from "../whatsapp/config.js";
 import { kstTime, plain } from "../whatsapp/onboarding.js";
 import { TG_ALLOWED_UPDATES, TG_MAX_CONNECTIONS, TG_RETRY_DELAYS_MS, TgApiError, TgBotApi } from "./bot-api.js";
-import { TG_WEBHOOK_PATH, tgCliConfigFromEnv, tgWebhookSecretFromEnv, tgWebhookUrlFromEnv } from "./config.js";
-import { connectionCounts, extraRights, grantedRights, isOurWebhook, scrubTgError } from "./status.js";
-import { missingEchoes, readTgAccountStatus, tgBotChecks } from "./user/status.js";
+import { DEFAULT_TG_HELD_DAYS, TG_WEBHOOK_PATH, tgCliConfigFromEnv, tgWebhookSecretFromEnv, tgWebhookUrlFromEnv } from "./config.js";
+import { connectionCounts, extraRights, grantedRights, isOurWebhook, readTgStatusFile, scrubTgError, tgStatusFileToRead } from "./status.js";
+import { missedChatLine, missingEchoes, readTgAccountStatus, TG_STATUS_STALE_MS, tgBotChecks, type TgAccountStatus } from "./user/status.js";
 
 export type TgCliValues = Readonly<Record<string, string | boolean | undefined>>;
 type Env = Readonly<Record<string, string | undefined>>;
@@ -63,9 +66,14 @@ interface Io {
 const ACTOR = "g9crm";
 /** A Telegram user id as `--user` takes it. */
 const USER_ID_RE = /^[0-9]{5,20}$/u;
+/**
+ * The chatbot's chat scope and rights as the company account sets them (kit 0.12.11, owner 2026-10-26 ②): every 1:1 chat
+ * with an exclusion list - Telegram never tells the bot which chats it leaves out, and 'only selected chats' is an
+ * include list by kind (contacts, new chats …) that silently drops existing buyer chats. No right is needed to receive.
+ */
+export const TG_CHAT_SCOPE = "대화 범위: '모든 1:1 대화'(제외 목록) — 개인 대화만 '제외'에 추가. '선택한 대화만'은 쓰지 않음. 권한: 모두 끔(잠겨 켜진 항목은 그대로)";
 /** How the company account connects the bot (`bot` = "@username" when known). */
-const nextConnect = (bot?: string): string =>
-  `회사 Telegram 계정 앱 › 설정 › Telegram Business › 챗봇 에서 ${bot ? `${bot} 을` : "이 봇을"} 연결하고 권한은 모두 끄세요(받기만)`;
+const nextConnect = (bot?: string): string => `회사 Telegram 계정 앱 › 설정 › Telegram Business › 챗봇 에서 ${bot ? `${bot} 을` : "이 봇을"} 연결 — ${TG_CHAT_SCOPE}`;
 /** Never `tg allow` alone: the operator first sees who is waiting (anyone can connect the public bot to their account). */
 const ALLOW_BY_ID = "sudo g9crm tg status → sudo g9crm tg allow <사용자 ID>";
 /** How attachments marked failed are fetched again (their file ids stay valid). */
@@ -334,26 +342,33 @@ interface LocalStatus {
   lastUpdateAt: string | null;
   /**
    * Kit 0.12.10: whether the bot sees what the company account's session (tg-user) sends - the sending account is
-   * not the allowed, connected one; sends the bot never delivered back (telegram/user/status.ts tgBotChecks).
+   * not the allowed, connected one; sends the bot never delivered back (telegram/user/status.ts tgBotChecks). Kit
+   * 0.12.11: customer chats the bot never delivered (missed chats) too.
    */
   checks: string[];
+  /** Kit 0.12.11 (수신 점검): when the oldest held row was held, and the tg-user service's row as stored. */
+  oldestHeldAt: string | null;
+  account: Partial<TgAccountStatus> | null;
 }
 
 async function loadLocal(db: Db, now: Date): Promise<LocalStatus> {
   const tg = new TelegramRepository(db);
+  const account = await readTgAccountStatus(db);
   return {
     connections: await tg.listConnections(),
     pending: await tg.pendingOwners(),
     inbox: await tg.tgInboxCounts(),
     media: await tg.mediaCounts(),
     lastUpdateAt: await tg.lastUpdateAt(),
-    checks: tgBotChecks(await readTgAccountStatus(db), await missingEchoes(db, now), now),
+    checks: tgBotChecks(account, await missingEchoes(db, now), now),
+    oldestHeldAt: await tg.oldestHeldAt(),
+    account,
   };
 }
 
 function formatLocal(s: LocalStatus): string[] {
   const lines: string[] = [];
-  if (!s.connections.length) lines.push(`[Telegram 회사 계정] 연결 없음 — ${nextConnect()}(먼저 sudo g9crm tg webhook)`);
+  if (!s.connections.length) lines.push(`[Telegram 회사 계정] 연결 없음 — 먼저 sudo g9crm tg webhook, 그다음 ${nextConnect()}`);
   else {
     lines.push("[Telegram 회사 계정]");
     for (const c of s.connections) {
@@ -390,32 +405,182 @@ async function status(values: TgCliValues, env: Env, deps: TgCliDeps, io: Io): P
   const api = remote ? botApi(env, deps) : null;
   const local = await withDb(deps, (db) => loadLocal(db, io.now()));
   for (const line of brief ? formatBrief(local) : formatLocal(local)) io.out(line);
-  if (!api) return 0;
-  io.out("[Telegram 확인]");
+  if (brief) return 0;
   let failed = false;
-  try {
-    const me = await api.getMe();
-    io.out(`  봇 ${at(me.username) || "@?"} · Business Mode ${me.can_connect_to_business === true ? "켜짐" : "꺼짐 — @BotFather › Bot Settings › Business Mode"}`);
-  } catch (err) {
-    io.err(`  봇 확인(getMe) 실패: ${tgFailure(err)}`);
-    failed = true;
-  }
-  try {
-    const info = await api.getWebhookInfo();
-    const expected = expectedUrl(env);
-    if (!info.url) io.out("  웹훅 없음 — sudo g9crm tg webhook");
-    else if (isOurWebhook(info.url, expected)) io.out(`  웹훅 ${info.url} (이 CRM) · 아직 전달 안 된 업데이트 ${info.pending_update_count} · 동시 연결 ${info.max_connections ?? "?"}`);
-    else io.out(`  !! 웹훅이 다른 주소(${hostOf(info.url)})입니다 — CRM 전용 봇이 맞으면 sudo g9crm tg webhook --force`);
-    if (info.last_error_message) {
-      const when = info.last_error_date ? kstTime(tgTime(info.last_error_date)) : "시각 모름";
-      io.out(`  Telegram 의 마지막 전달 오류(${when}): ${scrubTgError(info.last_error_message)}`);
+  let answers: RemoteAnswers | null = null;
+  if (api) {
+    io.out("[Telegram 확인]");
+    answers = { me: null, meError: null, info: null, infoError: null };
+    try {
+      const me = await api.getMe();
+      answers.me = me;
+      io.out(`  봇 ${at(me.username) || "@?"} · Business Mode ${me.can_connect_to_business === true ? "켜짐" : "꺼짐 — @BotFather › Bot Settings › Business Mode"}`);
+    } catch (err) {
+      answers.meError = err;
+      io.err(`  봇 확인(getMe) 실패: ${tgFailure(err)}`);
+      failed = true;
     }
-  } catch (err) {
-    io.err(`  웹훅 확인(getWebhookInfo) 실패: ${tgFailure(err)}`);
-    failed = true;
+    try {
+      const info = await api.getWebhookInfo();
+      answers.info = info;
+      const expected = expectedUrl(env);
+      if (!info.url) io.out("  웹훅 없음 — sudo g9crm tg webhook");
+      else if (isOurWebhook(info.url, expected)) io.out(`  웹훅 ${info.url} (이 CRM) · 아직 전달 안 된 업데이트 ${info.pending_update_count} · 동시 연결 ${info.max_connections ?? "?"}`);
+      else io.out(`  !! 웹훅이 다른 주소(${hostOf(info.url)})입니다 — CRM 전용 봇이 맞으면 sudo g9crm tg webhook --force`);
+      if (info.last_error_message) {
+        const when = info.last_error_date ? kstTime(tgTime(info.last_error_date)) : "시각 모름";
+        io.out(`  Telegram 의 마지막 전달 오류(${when}): ${scrubTgError(info.last_error_message)}`);
+      }
+    } catch (err) {
+      answers.infoError = err;
+      io.err(`  웹훅 확인(getWebhookInfo) 실패: ${tgFailure(err)}`);
+      failed = true;
+    }
   }
+  const held = Number(env.TG_HELD_DAYS);
+  for (const line of receiveChecks({
+    remote: answers,
+    mode: (env.CRM_WEBHOOK_MODE ?? "").trim(),
+    expected: expectedUrl(env),
+    local,
+    heldDays: Number.isInteger(held) && held > 0 ? held : DEFAULT_TG_HELD_DAYS,
+    worker: readTgStatusFile(tgStatusFileToRead(env), io.now()),
+  }, io.now())) io.out(line);
   return failed ? 1 : 0;
 }
+
+// ------------------------------------------------------------------ tg-status: 수신 점검 (kit 0.12.11)
+
+/** The Bot API's answers of `tg-status --remote` (an error instead of each that failed). */
+interface RemoteAnswers {
+  me: TgBotUser | null;
+  meError: unknown;
+  info: TgWebhookInfo | null;
+  infoError: unknown;
+}
+
+interface ReceiveCheckInput {
+  /** null: no token on this VM (tg-status without --remote - g9crm runs it so before `cred set telegram`). */
+  remote: RemoteAnswers | null;
+  /** CRM_WEBHOOK_MODE (cloudrun · domain) and the webhook this CRM expects (CRM_PUBLIC_URL/webhooks/telegram). */
+  mode: string;
+  expected: string | null;
+  local: LocalStatus;
+  /** TG_HELD_DAYS: held rows are deleted this long after they were held. */
+  heldDays: number;
+  /** The worker's status file (telegram/status.ts readTgStatusFile). */
+  worker: ReturnType<typeof readTgStatusFile>;
+}
+
+const kindOf = (err: unknown): string => (err instanceof TgApiError ? err.kind : (err as Error)?.name || "Error");
+
+/** What the sending account's Business state (telegram/user/status.ts TgBusinessState) means here, and its fix. */
+const SESSION_STATE: Readonly<Record<string, string>> = {
+  off: "이 계정의 챗봇 연결이 꺼져 있음: Telegram 앱 › 비즈니스 › 챗봇에서 다시 켜기",
+  pending: `이 계정을 아직 허용하지 않음: ${ALLOW_BY_ID}`,
+  denied: "이 계정을 거부함: 회사 계정이면 sudo g9crm tg allow <사용자 ID>",
+  other: "챗봇은 다른 계정에 연결됨 — 그 계정의 고객 대화만 들어옴: 같은 계정에 봇을 연결하거나 그 계정으로 sudo g9crm cred set tg-user",
+  none: "이 계정에 챗봇이 연결되어 있지 않음: 회사 계정 앱 › 설정 › Telegram Business › 챗봇",
+};
+
+/**
+ * `[수신 점검]` (owner 2026-10-26 ② "고객 메세지 수신 불가"): every reason a customer's Telegram message may not reach the
+ * CRM, in the order it travels - the bot token, the public address, the webhook's registration and deliveries, Business
+ * Mode, the company account's chatbot connection (there, on, allowed), held and parked updates, the worker, the last
+ * update, the sending account's own connection and the chat scope (the tg-user service's missed chats). One line each:
+ * ✓ fine, !! with the command that fixes it, - not checked (what it needs comes first). Counts, times and the bot's
+ * username only - nothing of a customer.
+ */
+function receiveChecks(i: ReceiveCheckInput, now: Date): string[] {
+  const out = ["[수신 점검] 위에서부터 — 첫 !! 줄부터 고치세요(✓ 정상 · !! 고칠 것 · - 확인 못 함)"];
+  const item = (mark: "✓" | "!!" | "-", name: string, text: string) => out.push(`  ${String(out.length).padStart(2)}. ${mark} ${name} — ${text}`);
+  const r = i.remote;
+  const me = r?.me ?? null;
+  const info = r?.info ?? null;
+
+  if (!r) item("!!", "봇 토큰", "없음: sudo g9crm cred set telegram (CRM 전용 봇의 토큰 — 경매 분석 알림 봇은 안 됨)");
+  else if (me) item("✓", "봇 토큰", `${at(me.username) || "@?"}`);
+  else if (kindOf(r.meError) === "AUTH") item("!!", "봇 토큰", "Telegram 이 거절함: @BotFather 에서 토큰을 확인한 뒤 sudo g9crm cred set telegram");
+  else item("!!", "봇 토큰", `확인 실패(${kindOf(r.meError)}): 잠시 뒤 sudo g9crm tg status`);
+
+  const via = i.mode === "cloudrun" ? "Cloud Run 전달 · " : i.mode === "domain" ? "도메인 · " : "";
+  if (!i.expected) item("!!", "웹훅 주소", "공개 주소 없음(웹훅 꺼짐): Cloud Shell 에서 WEBHOOK_MODE=cloudrun 을 붙여 bootstrap");
+  else item("✓", "웹훅 주소", `${via}${i.expected}`);
+
+  if (!info) item("-", "웹훅 등록", r ? "확인 실패(getWebhookInfo)" : "봇 토큰 먼저");
+  else if (!info.url) item("!!", "웹훅 등록", "없음: sudo g9crm tg webhook");
+  else if (!isOurWebhook(info.url, i.expected)) item("!!", "웹훅 등록", `다른 주소(${hostOf(info.url)}): CRM 전용 봇이 맞으면 sudo g9crm tg webhook --force`);
+  else item("✓", "웹훅 등록", `이 CRM 주소 · 아직 전달 안 된 업데이트 ${info.pending_update_count}`);
+
+  const errorAt = info?.last_error_date ? safeTgTime(info.last_error_date) : null;
+  const last = i.local.lastUpdateAt;
+  if (!info) item("-", "웹훅 전달", r ? "확인 실패(getWebhookInfo)" : "봇 토큰 먼저");
+  else if (errorAt && (!last || Date.parse(last) <= Date.parse(errorAt))) {
+    item("!!", "웹훅 전달", `${kstTime(errorAt)} 실패 뒤 받은 업데이트 없음: sudo g9crm log tg-webhook — 401(secret)이면 sudo g9crm tg webhook · 5xx 면 sudo g9crm status 의 중계 · caddy`);
+  } else item("✓", "웹훅 전달", errorAt ? `${kstTime(errorAt)} 실패 뒤 정상으로 받음` : "실패 없음");
+
+  if (!me) item("-", "Business Mode", "봇 토큰 먼저");
+  else if (me.can_connect_to_business === true) item("✓", "Business Mode", "켜짐");
+  else item("!!", "Business Mode", "꺼짐: @BotFather › /mybots › 이 봇 › Bot Settings › Business Mode");
+
+  const conns = i.local.connections.filter((c) => c.owner_status !== "denied");
+  const c = connectionCounts(i.local.connections);
+  const owners = (status: string) => new Set(i.local.connections.filter((x) => x.owner_status === status).map((x) => x.owner_user_id)).size;
+  if (!conns.length) item("!!", "챗봇 연결", `${c.denied ? `거부한 계정뿐(${c.denied}) — ` : "없음: "}${nextConnect(me ? at(me.username) || undefined : undefined)}`);
+  else item("✓", "챗봇 연결", `회사 계정 ${new Set(conns.map((x) => x.owner_user_id)).size} · 연결 ${conns.length}`);
+
+  if (!conns.length) item("-", "연결 켜짐", "챗봇 연결 먼저");
+  else if (c.disabled > 0) item("!!", "연결 켜짐", `꺼진 연결 ${c.disabled}: Telegram 앱 › 비즈니스 › 챗봇에서 다시 켜기`);
+  else item("✓", "연결 켜짐", "꺼진 연결 없음");
+
+  if (owners("allowed") > 0) item("✓", "허용", `허용한 회사 계정 ${owners("allowed")}`);
+  else if (owners("pending") > 0) item("!!", "허용", `허용 대기 ${owners("pending")}: 위 [Telegram 회사 계정] 줄의 sudo g9crm tg allow <사용자 ID>`);
+  else item("!!", "허용", `허용한 회사 계정 없음: 챗봇 연결 → ${ALLOW_BY_ID}`);
+
+  const { held, parked } = i.local.inbox;
+  if (held > 0) {
+    const oldest = i.local.oldestHeldAt ? Date.parse(i.local.oldestHeldAt) : Number.NaN;
+    const gone = Number.isFinite(oldest) ? ` — 가장 오래된 것은 ${kstTime(new Date(oldest + i.heldDays * 86_400_000).toISOString())} 에 지움` : ` — ${i.heldDays}일 지나면 지움`;
+    item("!!", "보류", `허용 전 업데이트 ${held}건${gone}: ${ALLOW_BY_ID}`);
+  } else item("✓", "보류", "없음");
+  if (parked > 0) item("!!", "처리 못 함", `업데이트 ${parked}건: sudo g9crm log tg-worker`);
+  else item("✓", "처리 못 함", "없음");
+
+  const w = i.worker;
+  if (w.state === "ok") item("✓", "작업(tg-worker)", `돌고 있음(상태 기록 ${kstTime(w.at!)})`);
+  else if (w.state === "stale") item("!!", "작업(tg-worker)", `${kstTime(w.at!)} 뒤로 멈춤: sudo g9crm log tg-worker`);
+  else if (!r) item("!!", "작업(tg-worker)", "꺼짐(봇 토큰 없음): sudo g9crm cred set telegram");
+  else item("!!", "작업(tg-worker)", "상태 파일 없음(꺼져 있거나 시작 중): sudo g9crm log tg-worker");
+
+  if (last) item("✓", "마지막 수신", kstTime(last));
+  else item("!!", "마지막 수신", "아직 없음: 다른 계정에서 회사 계정으로 시험 메시지 → sudo g9crm tg status");
+
+  // the company account's own session (tg-user): its row while fresh
+  const a = i.local.account;
+  const t = typeof a?.at === "string" ? Date.parse(a.at) : Number.NaN;
+  const fresh = Number.isFinite(t) && now.getTime() - t < TG_STATUS_STALE_MS;
+  const state = fresh && a?.business && typeof a.business === "object" ? String(a.business.state) : null;
+  if (!a?.at) item("-", "회사 계정 세션", "없음(선택: sudo g9crm cred set tg-user — 대화 범위 점검에도 씀)");
+  else if (!fresh) item("-", "회사 계정 세션", "상태가 오래됨: sudo g9crm tg user");
+  else if (state === "allowed") item("✓", "회사 계정 세션", "챗봇을 연결한 허용 계정과 같음");
+  else if (state && SESSION_STATE[state]) item("!!", "회사 계정 세션", SESSION_STATE[state]!);
+  else item("-", "회사 계정 세션", "계정 확인 전");
+
+  const missed = fresh ? a?.missed_chats : undefined;
+  if (typeof missed === "number" && Number.isInteger(missed) && missed > 0) item("!!", "대화 범위", `${missedChatLine(missed)} — ${TG_CHAT_SCOPE}`);
+  else if (missed === 0) item("✓", "대화 범위", `받지 못한 고객 대화 없음(회사 계정 대화 목록 · ${typeof a?.missed_checked_at === "string" ? kstTime(a.missed_checked_at) : "?"})`);
+  else item("-", "대화 범위", `자동 확인 전(회사 계정 세션이 30분마다 — 챗봇이 그 계정에 연결 · 허용돼 있을 때) — ${TG_CHAT_SCOPE}`);
+  return out;
+}
+
+/** tgTime, or null for a date it cannot read. */
+const safeTgTime = (unix: number): string | null => {
+  try {
+    return tgTime(unix);
+  } catch {
+    return null;
+  }
+};
 
 // ------------------------------------------------------------------ tg-allow / tg-deny (database only)
 
@@ -433,7 +598,7 @@ async function allow(values: TgCliValues, deps: TgCliDeps, io: Io): Promise<numb
     if (ownerId === null) {
       const pending = await tg.pendingOwners();
       if (!pending.length) {
-        io.err(`허용 대기 중인 Telegram 계정이 없습니다 — ${nextConnect()}(먼저 sudo g9crm tg webhook), 그다음 ${ALLOW_BY_ID}`);
+        io.err(`허용 대기 중인 Telegram 계정이 없습니다 — 먼저 sudo g9crm tg webhook, 그다음 ${nextConnect()} → ${ALLOW_BY_ID}`);
         return 2;
       }
       io.err(`허용 대기 중인 Telegram 계정 ${pending.length} — 아무것도 허용하지 않았습니다. 회사 계정(@사용자 이름 · 이름)이 맞는지 확인하고 그 줄의 명령을 실행하세요:`);

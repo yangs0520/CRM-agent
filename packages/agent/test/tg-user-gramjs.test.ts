@@ -286,6 +286,55 @@ describe("the adapter over a fake client", () => {
     expect(client.requests).toHaveLength(7);
   });
 
+  it("recentDialogs (kit 0.12.11): the same GetDialogs request - each private chat with a person and its last message's id, time and direction, whether the person is a contact; never a name or a text; resolveUser's cache filled", async () => {
+    const peer = (id: string) => new Api.PeerUser({ userId: big(id) });
+    const dialog = (id: string, top: number) =>
+      new Api.Dialog({ peer: peer(id), topMessage: top, readInboxMaxId: 0, readOutboxMaxId: 0, unreadCount: 0, unreadMentionsCount: 0, unreadReactionsCount: 0, notifySettings: new Api.PeerNotifySettings({}) });
+    const msg = (id: string, n: number, date: number, out = false) => new Api.Message({ id: n, peerId: peer(id), date, message: `Synthetic secret text ${n}`, out });
+    const D1 = 1_792_800_000; // 2026-10-24T02:40:00Z
+    const client = new FakeClient({
+      "messages.GetDialogs": () =>
+        new Api.messages.Dialogs({
+          dialogs: [
+            dialog("7000000401", 11), // a stranger wrote last
+            dialog("7000000402", 12), // the account answered last
+            dialog("7000000403", 13), // a saved contact wrote last
+            dialog("7000000404", 14), // a bot
+            dialog("777000", 15), // Telegram's service account
+            dialog("7000000001", 16), // the account's Saved Messages
+            dialog("7000000405", 17), // a deleted account
+            dialog("7000000406", 18), // the last message is a service message ("joined Telegram")
+            dialog("7000000407", 99), // its top message is not in the answer
+            new Api.Dialog({ peer: new Api.PeerChat({ chatId: big("5000") }), topMessage: 20, readInboxMaxId: 0, readOutboxMaxId: 0, unreadCount: 0, unreadMentionsCount: 0, unreadReactionsCount: 0, notifySettings: new Api.PeerNotifySettings({}) }),
+          ],
+          messages: [
+            msg("7000000401", 11, D1), msg("7000000402", 12, D1 + 60, true), msg("7000000403", 13, D1 + 120), msg("7000000404", 14, D1), msg("777000", 15, D1), msg("7000000001", 16, D1),
+            msg("7000000405", 17, D1), new Api.MessageService({ id: 18, peerId: peer("7000000406"), date: D1, action: new Api.MessageActionContactSignUp() }),
+          ],
+          chats: [],
+          users: [
+            user("7000000401"), user("7000000402"), user("7000000403", { contact: true }), user("7000000404", { bot: true }), user("777000", { verified: true }),
+            user("7000000001", { self: true }), user("7000000405", { deleted: true }), user("7000000406"), user("7000000407"),
+          ],
+        }),
+    });
+    const api = keep(new GramJsTgUserApi(client));
+    const at = (t: number) => new Date(t * 1000).toISOString();
+    const dialogs = await api.recentDialogs();
+    expect(dialogs).toEqual([
+      { user_id: "7000000401", contact: false, message_id: "11", at: at(D1), incoming: true },
+      { user_id: "7000000402", contact: false, message_id: "12", at: at(D1 + 60), incoming: false },
+      { user_id: "7000000403", contact: true, message_id: "13", at: at(D1 + 120), incoming: true },
+    ]);
+    expect(JSON.stringify(dialogs)).not.toMatch(/Synthetic|First|Test/u);
+    const req = client.requests[0] as Api.messages.GetDialogs;
+    expect([req.className, req.limit]).toEqual(["messages.GetDialogs", 200]);
+    expect(req.offsetPeer).toBeInstanceOf(Api.InputPeerEmpty);
+    // the users of the answer are in resolveUser's cache: no second request
+    expect(await api.resolveUser("7000000403")).toBe("-1234567890403");
+    expect(client.classes()).toEqual(["messages.GetDialogs"]);
+  });
+
   it("maps Telegram's errors to kinds - never a value of the request in the message", async () => {
     const thrown: unknown[] = [];
     const client = new FakeClient({
