@@ -5800,6 +5800,54 @@ body.role-viewer [data-act="media-preview"] { display: none; }
     if (list.length > UI.limit) box.appendChild(h('div', { class: 'row' }, [h('button', { type: 'button', class: 'btn', text: '더 보기 (' + (list.length - UI.limit) + '건 남음)', onclick: function () { UI.limit += PAGE; renderMessages(); } })]));
   }
 
+  /* kit 0.12.11: 요약 › Telegram 받기 (summary.json telegram_receive - owner 2026-10-26 ② "고객 메세지 수신 불가"): whether
+     customers' Telegram messages can reach the CRM, a '!!' row with what to do on the VM for each problem (the order of
+     sudo g9crm tg status 의 [수신 점검]); a VM before 0.12.11 sends none - no card */
+  var TG_CHAT_SCOPE = "챗봇 설정 — 대화 범위: '모든 1:1 대화'(제외 목록) — 개인 대화만 '제외'에 추가. '선택한 대화만'은 쓰지 않음. 권한: 모두 끔(잠겨 켜진 항목은 그대로).";
+  function tgReceiveCard(s) {
+    var r = s && s.telegram_receive && typeof s.telegram_receive === 'object' ? s.telegram_receive : null;
+    if (!r) return null;
+    var c = r.connections && typeof r.connections === 'object' ? r.connections : {}, rows = [], bad = 0;
+    var allowed = num(c.allowed) || 0, pending = num(c.pending) || 0, disabled = num(c.disabled) || 0;
+    var held = num(r.held) || 0, parked = num(r.parked) || 0, failed = num(r.media_failed) || 0, missed = num(r.missed_chats);
+    var ALLOW = 'VM 에서 sudo g9crm tg status → sudo g9crm tg allow <사용자 ID>';
+    function row(key, k, v, fix) {
+      if (fix) bad += 1;
+      rows.push(h('dt', { text: k }), h('dd', fix ? { class: 'bad', 'data-tgr': key, text: '!! ' + v + ' — ' + fix } : { 'data-tgr': key, text: v }));
+    }
+    function card() {
+      var kids = [h('h3', { text: 'Telegram 받기 (고객 메시지)' }), h('dl', { class: 'sum' }, rows)];
+      if (bad) kids.push(h('p', { class: 'muted', 'data-tgr': 'hint', text: '차례대로 점검: VM 에서 sudo g9crm tg status 의 [수신 점검]. ' + TG_CHAT_SCOPE }));
+      return h('div', { class: 'card', 'data-card': 'tg-receive' }, kids);
+    }
+    // nothing set up yet (no bot token): that one line
+    if (r.worker === 'none' && !allowed && !pending && !disabled && !r.last_update_at) { row('worker', '받기 작업 (tg-worker)', '꺼짐 — 봇 토큰 없음', 'VM 에서 sudo g9crm cred set telegram'); return card(); }
+    if (r.worker === 'stale') row('worker', '받기 작업 (tg-worker)', '멈춤 (마지막 기록 ' + kst(r.worker_at, true) + ')', 'VM 에서 sudo g9crm log tg-worker');
+    else if (r.worker !== 'ok') row('worker', '받기 작업 (tg-worker)', '상태 파일 없음 (꺼져 있거나 시작 중)', 'VM 에서 sudo g9crm log tg-worker');
+    else row('worker', '받기 작업 (tg-worker)', '돌고 있음');
+    if (r.bot_ok === false || r.api_error === 'AUTH') row('bot', '봇', '토큰이 거절됨', '@BotFather 에서 토큰 확인 → VM 에서 sudo g9crm cred set telegram');
+    else if (r.business_mode === false) row('bot', '봇', 'Business Mode 꺼짐', '@BotFather › Bot Settings › Business Mode');
+    else if (r.api_error) row('bot', '봇', 'Bot API 확인 실패 (' + str(r.api_error) + ')', 'VM 에서 sudo g9crm log tg-worker');
+    else row('bot', '봇', r.bot_ok === true ? '정상 · Business Mode 켜짐' : '확인 전');
+    if (r.webhook === 'none') row('webhook', '웹훅', '등록 안 됨', 'VM 에서 sudo g9crm tg webhook');
+    else if (r.webhook === 'other') row('webhook', '웹훅', '다른 주소에 걸려 있음', 'VM 에서 sudo g9crm tg status');
+    else if (r.webhook_error_at) row('webhook', '웹훅', '전달 실패 ' + kst(r.webhook_error_at, true) + ' 뒤 받은 것 없음', 'VM 에서 sudo g9crm log tg-webhook');
+    else row('webhook', '웹훅', r.webhook === 'ok' ? '이 CRM 주소로 등록됨' : '확인 전');
+    if (!allowed) row('allowed', '회사 계정 연결', '허용된 연결 없음', pending ? ALLOW : '회사 계정 앱 › 설정 › Telegram Business › 챗봇 연결 → ' + ALLOW);
+    else row('allowed', '회사 계정 연결', '허용 ' + allowed);
+    if (pending) row('pending', '허용 대기', pending + '개 계정', ALLOW);
+    if (disabled) row('disabled', '꺼진 연결', disabled + '개', 'Telegram 앱 › 비즈니스 › 챗봇에서 다시 켜기');
+    if (held) row('held', '보류 (허용 전)', held + '건 — 7일 지나면 지움', ALLOW);
+    if (parked) row('parked', '처리 못 한 업데이트', parked + '건', 'VM 에서 sudo g9crm log tg-worker');
+    if (r.last_update_at) row('last', '마지막 수신', kst(r.last_update_at, true));
+    else row('last', '마지막 수신', '아직 없음', '다른 계정에서 회사 계정으로 시험 메시지 → VM 에서 sudo g9crm tg status');
+    // the tg-user service's check (every 30 minutes, while the bot is connected to its account): counts only
+    if (missed != null && missed > 0) row('missed', '받지 못한 고객 대화', 'Business 봇이 받지 못한 고객 대화 ' + missed + '개', '챗봇 대화 범위(모든 1:1 대화)를 확인하세요');
+    else if (missed === 0) row('missed', '받지 못한 고객 대화', '없음 (회사 계정 대화 목록 기준)');
+    if (failed) row('media', '첨부 받기 실패', failed + '건', 'VM 에서 sudo g9crm tg media-retry');
+    return card();
+  }
+
   /* ── 요약 ── */
   function renderSummary() {
     var box = clear($('tab-summary')), s = S.summary, c = (s && s.counts) || {}, cat = c.by_category || {};
@@ -5820,6 +5868,7 @@ body.role-viewer [data-act="media-preview"] { display: none; }
     var ms = c.stages && typeof c.stages === 'object' ? c.stages : null;
     if (ms) row('메시지 단계 (Claude · 제안만)', 'Claude ' + (num(ms.claude) || 0) + '건 (오늘 ' + (num(ms.today) || 0) + ') · 담당자 ' + (num(ms.manual) || 0) + '건 (Claude 와 다름 ' + (num(ms.corrected) || 0) + ') · 기다림 ' + (num(ms.pending) || 0) + ' · 실패 ' + (num(ms.failed) || 0));
     box.appendChild(h('div', { class: 'card' }, [h('h3', { text: '현황' }), s ? h('dl', { class: 'sum' }, rows) : empty('VM 이 아직 요약 파일을 올리지 않았습니다 (state/summary.json).')]));
+    var tgr = tgReceiveCard(s); if (tgr) box.appendChild(tgr);   // kit 0.12.11
     // ERP mirror and the company Telegram account (buyers.json, kit 0.10.0)
     if (S.buyers) {
       var e = erpState(), tg = S.buyers.telegram && typeof S.buyers.telegram === 'object' ? S.buyers.telegram : {}, acc = tg.account && typeof tg.account === 'object' ? tg.account : null, brows = [];

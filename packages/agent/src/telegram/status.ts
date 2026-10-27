@@ -17,8 +17,11 @@
  * denied); disabled, can_reply and extra_rights count connections. inbox.held counts rows waiting for that decision (or
  * for the Bot API to know their connection); a row deferred through a Bot API outage is pending. media.previews (kit
  * 0.12.11) counts the screen copies of customers' images held now (crm_message_previews, kept 14 days).
+ *
+ * Kit 0.12.11: readers besides g9crm - `crm tg-status` (its 수신 점검) and the bucket bridge (summary.json
+ * telegram_receive) - read it with readTgStatusFile from CRM_TG_STATUS_FILE, by default the worker unit's path.
  */
-import { chmodSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { tgTime, type TgWebhookInfo } from "@crm/contracts";
 import { MessagePreviewRepository } from "../storage/previews.js";
 import type { TelegramRepository, TgConnectionWithOwner } from "../storage/telegram.js";
@@ -29,6 +32,10 @@ const HOUR_MS = 3_600_000;
 const FIVE_MINUTES_MS = 300_000;
 /** Longest last_error kept in the file. */
 export const TG_STATUS_ERROR_MAX = 120;
+/** Where the worker's unit has it written (RuntimeDirectory g9-crm-tg-worker): what readers read without CRM_TG_STATUS_FILE. */
+export const TG_STATUS_FILE_DEFAULT = "/run/g9-crm-tg-worker/status.json";
+/** A file older than this: the worker stopped writing it (it writes every pass, 5 s apart) - as g9crm judges it. */
+export const TG_STATUS_FILE_STALE_MS = 10 * 60_000;
 
 /** Rights the receive-only bot may have (the company account's own session sends since 0.10.0); any other right is too much. */
 export const TG_READ_RIGHTS: ReadonlySet<string> = new Set(["can_reply", "can_read_messages"]);
@@ -218,6 +225,29 @@ export async function buildTgStatus(tg: TelegramRepository, remote: Pick<TgRemot
     media: { pending: media.pending, failed: media.failed, too_large: media.too_large, previews: await new MessagePreviewRepository(tg.db).count() },
     last_update_at: lastUpdateAt,
   };
+}
+
+/** The file a reader reads (kit 0.12.11): CRM_TG_STATUS_FILE, else the worker unit's path. */
+export const tgStatusFileToRead = (env: Readonly<Record<string, string | undefined>>): string => (env.CRM_TG_STATUS_FILE ?? "").trim() || TG_STATUS_FILE_DEFAULT;
+
+/**
+ * The worker's file as a reader finds it (kit 0.12.11): ok (written in the last 10 minutes), stale (older - `at` says
+ * when it stopped) or none (missing or unreadable: the worker is off - no bot token yet - or starting). `file` only when
+ * ok, as written (read defensively: every field may be missing or of another type).
+ */
+export function readTgStatusFile(path: string | null, now: Date): { state: "ok" | "stale" | "none"; at: string | null; file: Partial<TgStatusFile> | null } {
+  if (!path) return { state: "none", at: null, file: null };
+  let file: Partial<TgStatusFile> | null = null;
+  try {
+    const v: unknown = JSON.parse(readFileSync(path, "utf8"));
+    file = v && typeof v === "object" && !Array.isArray(v) ? (v as Partial<TgStatusFile>) : null;
+  } catch {
+    file = null;
+  }
+  const t = typeof file?.at === "string" ? Date.parse(file.at) : Number.NaN;
+  if (!file || !Number.isFinite(t)) return { state: "none", at: null, file: null };
+  const at = new Date(t).toISOString();
+  return now.getTime() - t > TG_STATUS_FILE_STALE_MS ? { state: "stale", at, file: null } : { state: "ok", at, file };
 }
 
 /** Write the file atomically (temporary file + rename), 0644; a failure is logged by its code only. True when written. */

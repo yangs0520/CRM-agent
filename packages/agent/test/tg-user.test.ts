@@ -16,7 +16,7 @@ import { buildCloudState } from "../src/cloud/bridge.js";
 import { TelegramInbound, tgConnectionInput } from "../src/telegram/inbound.js";
 import { CrmRepository, MessageRepository, type Db, type Queryable } from "../src/storage/index.js";
 import { TelegramRepository } from "../src/storage/telegram.js";
-import { stableLong, TgUserError, tgUserErrorKind, type TgCodeVia, type TgUserApi, type TgUserContact, type TgUserLoginApi, type TgUserMe } from "../src/telegram/user/api.js";
+import { stableLong, TgUserError, tgUserErrorKind, type TgCodeVia, type TgUserApi, type TgUserContact, type TgUserDialog, type TgUserLoginApi, type TgUserMe } from "../src/telegram/user/api.js";
 import {
   TG_USER_LOCK_KEY,
   TG_USER_RUNNING,
@@ -50,7 +50,7 @@ import {
   TgSender,
 } from "../src/telegram/user/sender.js";
 import { runTgUserLoop, TgUserService } from "../src/telegram/user/service.js";
-import { businessLink, formatTgAccountStatus, missingEchoes, readTgAccountStatus, sendCounts, tgBotChecks, TG_STATUS_STALE_MS } from "../src/telegram/user/status.js";
+import { businessLink, formatTgAccountStatus, missedChats, missingEchoes, readTgAccountStatus, sendCounts, tgBotChecks, TG_DIALOGS_CHECK_MS, TG_STATUS_STALE_MS } from "../src/telegram/user/status.js";
 import { ConfigError } from "../src/whatsapp/config.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
 import { businessConnectionObject, businessMessage, BUYER, OWNER, tgJson } from "./helpers/tg.js";
@@ -1115,6 +1115,120 @@ describe("tg-user service", () => {
     expect(await svc.runOnce()).toMatchObject({ connected: true, contacts: null, send: null, housekeeping: { recovered: 1 }, status_written: true });
     expect(api.calls).toEqual(["me"]);
     expect((await row("d-stop1")).send_state).toBe("queued");
+  });
+
+  it("kit 0.12.11 (owner 2026-10-26 ② \"고객 메세지 수신 불가\"): every 30 minutes, only while the bot is connected to this account and allowed, counts the customer chats it never delivered - newer than the connection, 10 minutes to 24 hours old, not in the log; a saved personal contact is not one; the count only", async () => {
+    class DialogsApi extends FakeApi {
+      dialogList: TgUserDialog[] = [];
+      dialogsError: TgUserError | null = null;
+      async recentDialogs(): Promise<TgUserDialog[]> {
+        this.calls.push("recentDialogs");
+        if (this.dialogsError) throw this.dialogsError;
+        return this.dialogList;
+      }
+    }
+    const api = new DialogsApi();
+    const svc = service(api, { sendEnabled: false });
+    const tg = new TelegramRepository(db);
+    const asked = () => api.calls.filter((c) => c === "recentDialogs").length;
+    const pass = async (ms = 31_000) => {
+      advance(ms);
+      await svc.runOnce();
+      return readTgAccountStatus(db);
+    };
+    const ago = (minutes: number) => new Date(clock.getTime() - minutes * 60_000).toISOString();
+    const chat = (user: string, message: number, minutesAgo: number, over: Partial<TgUserDialog> = {}): TgUserDialog => ({ user_id: user, contact: false, message_id: String(message), at: ago(minutesAgo), incoming: true, ...over });
+    // the bot is not connected to this account: no request at all
+    await svc.runOnce();
+    expect(asked()).toBe(0);
+    expect(await readTgAccountStatus(db)).not.toHaveProperty("missed_chats");
+    // connected (2026-10-15 00:00Z) but nobody allowed it yet: still none
+    await tg.upsertConnection(tgConnectionInput(TgBusinessConnection.parse(businessConnectionObject({}))));
+    await pass();
+    expect(asked()).toBe(0);
+    await tg.setOwner(OWNER.id, "allowed", "test");
+    await db.query("UPDATE crm_tg_owners SET decided_at = '2026-10-15T00:00:00Z'");
+    // the clock is 03:00Z (+31 s a pass)
+    await recipient(false);
+    await customer("CTG-test0306", "7000000306");
+    await db.query("INSERT INTO crm_tg_account_contacts (user_id, buyer_code, match, seen_at) VALUES ('7000000307', $1, 'phone', $2), ('7000000308', $1, 'dismissed', $2)", [KZ, clock.toISOString()]);
+    await messages.insertMessage({ channel: "telegram", external_id: `b:${ACCOUNT.user_id}:7000000101:900`, direction: "in", source: "live", customer_id: "CTG-test0101", type: "text", sent_at: ago(40), text: "logged", state: "open" });
+    api.dialogList = [
+      chat("7000000301", 1, 20), // a stranger (new customer), not logged: counted
+      chat("7000000302", 2, 5), // too new: the bot may still deliver it
+      chat("7000000303", 3, 4 * 60), // before the connection
+      chat("7000000304", 4, 20, { incoming: false }), // the account wrote last
+      chat("7000000305", 5, 30, { contact: true }), // a saved personal contact: left out of the scope on purpose
+      chat("7000000306", 6, 30, { contact: true }), // a saved contact who is a CRM customer: counted
+      chat("7000000307", 7, 30, { contact: true }), // a saved contact tied to an ERP buyer: counted
+      chat("7000000308", 8, 30, { contact: true }), // a contact a person said is not the buyer
+      chat("7000000101", 900, 40), // in the log
+      chat("7000000309", 9, 20, { user_id: "not-an-id" }),
+    ];
+    let row = await pass();
+    expect(asked()).toBe(1);
+    expect(row).toMatchObject({ missed_chats: 3, missed_checked_at: clock.toISOString(), business: { state: "allowed" } });
+    expect(logs.at(-1)).toBe("tg-user dialogs missed=3");
+    const line = "Business 봇이 받지 못한 고객 대화 3개 — 챗봇 대화 범위(모든 1:1 대화)를 확인하세요";
+    expect(tgBotChecks(row, 0, clock)).toEqual([line]);
+    const brief: string[] = [];
+    expect(await tgUserCommand("tg-user-status", { brief: true }, ENV, { openDb: async () => shared(), out: (l) => brief.push(l), now, log })).toBe(0);
+    expect(brief.slice(2)).toEqual([`!! ${line}`]);
+    // the screen: buyers.json's checks and summary.json's telegram_receive
+    const state = await buildCloudState(db, { now });
+    expect(state.buyers.telegram.checks).toEqual([line]);
+    expect(state.summary.telegram_receive).toMatchObject({ missed_chats: 3, connections: { allowed: 1, pending: 0, disabled: 0 } });
+    // not again before 30 minutes; then once more - the stranger's message is in the log now, the one that was too new
+    // is due (no delivery after 10 minutes)
+    await pass();
+    expect(asked()).toBe(1);
+    await messages.insertMessage({ channel: "telegram", external_id: `b:${ACCOUNT.user_id}:7000000301:1`, direction: "in", source: "live", customer_id: "CTG-test0306", type: "text", sent_at: ago(19), text: "late", state: "open" });
+    row = await pass(TG_DIALOGS_CHECK_MS);
+    expect(asked()).toBe(2);
+    expect(row?.missed_chats).toBe(3);
+    // a failed check drops the count (nothing stale is shown); FLOOD waits Telegram's seconds
+    api.dialogsError = new TgUserError("FLOOD", "x", { seconds: 3600, rpc: "FLOOD_WAIT" });
+    row = await pass(TG_DIALOGS_CHECK_MS);
+    expect(asked()).toBe(3);
+    expect(row).not.toHaveProperty("missed_chats");
+    expect(logs.at(-1)).toBe("tg-user dialogs failed error=FLOOD:FLOOD_WAIT");
+    api.dialogsError = null;
+    await pass(TG_DIALOGS_CHECK_MS);
+    expect(asked()).toBe(3);
+    row = await pass(TG_DIALOGS_CHECK_MS);
+    expect(asked()).toBe(4);
+    expect(row?.missed_chats).toBe(3);
+    // a NETWORK failure: the count goes, the connection is tried again
+    api.dialogsError = new TgUserError("NETWORK", "Telegram 응답 없음(대화 목록 · 20초)");
+    row = await pass(TG_DIALOGS_CHECK_MS);
+    expect(row).toMatchObject({ connected: false });
+    expect(row).not.toHaveProperty("missed_chats");
+    api.dialogsError = null;
+    // the connection switched off: no request, no count (the business line says why)
+    await db.query("UPDATE crm_tg_connections SET is_enabled = false");
+    const before = asked();
+    row = await pass(TG_DIALOGS_CHECK_MS);
+    expect(asked()).toBe(before);
+    expect(row).not.toHaveProperty("missed_chats");
+    expect(row?.business).toEqual({ state: "off", others_last4: [] });
+    // missedChats itself: null without an allowed connection that is on
+    expect(await missedChats(db, ACCOUNT.user_id, api.dialogList, clock)).toBeNull();
+    expect(await missedChats(db, "not-an-id", api.dialogList, clock)).toBeNull();
+    // on again a day later: a message more than 24 hours old never comes (Telegram keeps undelivered updates 24 hours) -
+    // a mended scope clears the line within a day
+    await db.query("UPDATE crm_tg_connections SET is_enabled = true");
+    row = await pass(24 * 3_600_000);
+    expect(row?.missed_chats).toBe(0);
+    expect(tgBotChecks(row, 0, clock)).toEqual([]);
+    // no connection for over an hour (two checks missed): the last count is no longer shown
+    api.meError = new TgUserError("NETWORK", "Telegram 에 닿지 못했습니다(계정 확인 · Error · ECONNREFUSED)");
+    row = await pass(61 * 60_000);
+    expect(row).toMatchObject({ connected: false });
+    expect(row).not.toHaveProperty("missed_chats");
+    api.meError = null;
+    // nothing of a chat in the logs or the row
+    const text = logs.join("\n") + JSON.stringify(await readTgAccountStatus(db));
+    for (const x of ["7000000301", "7000000306", "7000000307", "7000000101", ACCOUNT.user_id]) expect(text, x).not.toContain(x);
   });
 
   it("the loop leaves no abort listener behind per pass", async () => {

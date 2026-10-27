@@ -19,12 +19,22 @@
  *   missing echo  the sends of the last 24 hours (sent at least 10 minutes ago) the sender logged itself and the bot
  *                 never delivered back (crm_messages data.logged_by 'tg-user' without data.bot_echo_at)
  * tgBotChecks turns them into the Korean lines `crm tg-user-status`, `crm tg-status` and buyers.json show.
+ *
+ * Kit 0.12.11 (owner 2026-10-26 ② "고객 메세지 수신 불가"): a third signal, the only one for a chat outside the chatbot's
+ * chat scope (Telegram tells the bot nothing about the chats it leaves out):
+ *   missed chats  while the bot is connected to this very account and allowed, every 30 minutes the service reads the
+ *                 account's newest dialogs (messages.GetDialogs - the request a send's lookup makes anyway) and counts
+ *                 the customer chats whose last message came in after the connection, 10 minutes to 24 hours ago, and
+ *                 is not in the message log (b:<account>:<user>:<message> - ids count per account, as the bot's).
+ *                 A customer chat: a person the account has not saved as a contact, or a contact who is a CRM customer
+ *                 or tied to an ERP buyer - a saved personal contact is not counted (the owner leaves personal chats
+ *                 out of the scope on purpose). Only the count is kept (data.missed_chats, missed_checked_at).
  */
 import type { Queryable } from "../../storage/db.js";
 import { SEND_CANCELLED } from "../../storage/repository.js";
 import { TG_SENT_LOGGED_BY } from "../../storage/telegram.js";
 import { kstTime, plain } from "../../whatsapp/onboarding.js";
-import { last4, TG_USER_ID_RE } from "./api.js";
+import { last4, TG_USER_ID_RE, type TgUserDialog } from "./api.js";
 import type { StoredContactCounts } from "./contacts.js";
 import { kstDayStartOf } from "./sender.js";
 
@@ -52,6 +62,12 @@ export interface TgAccountStatus {
   account: { first_name: string | null; username: string | null; user_id_last4: string | null } | null;
   /** Kit 0.12.10: the sending account's Business connection (null before the account is known). */
   business?: TgBusinessLink | null;
+  /**
+   * Kit 0.12.11: customer chats the Business bot never delivered (missedChats) at the last dialogs check and its time;
+   * absent before a check succeeded, while the bot is not connected to this account and allowed, or after a failed one.
+   */
+  missed_chats?: number;
+  missed_checked_at?: string;
   contacts_synced_at: string | null;
   contacts: StoredContactCounts | null;
   send_enabled: boolean;
@@ -160,6 +176,55 @@ export async function businessLink(q: Queryable, accountUserId: string): Promise
   return { state: others.length ? "other" : "none", others_last4: others };
 }
 
+// ------------------------------------------------------------------ customer chats the Business bot never delivered (kit 0.12.11)
+
+/** The service reads the dialogs this often (and at its first pass with the bot connected to its account). */
+export const TG_DIALOGS_CHECK_MS = 30 * 60_000;
+/** A customer's last message counts once it is this old (the bot delivers within seconds) … */
+export const TG_MISSED_WAIT_MS = 10 * 60_000;
+/** … and while it is younger than this: Telegram keeps undelivered updates 24 hours, so a mended scope clears the line within a day. */
+export const TG_MISSED_WINDOW_MS = 24 * 3_600_000;
+/** A user or message id as the log stores it (a safe integer - storage/telegram.ts tgIdText). */
+const SAFE_ID_RE = /^[1-9][0-9]{0,15}$/u;
+
+/**
+ * The customer chats among `dialogs` (recentDialogs) the Business bot never delivered (see the module comment): a count,
+ * or null when the bot is not connected to this account (a connection that is on, the account allowed) - the business
+ * line says why then. The ids go to the database as parameters only; nothing is kept or logged.
+ */
+export async function missedChats(q: Queryable, accountUserId: string, dialogs: readonly TgUserDialog[], now: Date): Promise<number | null> {
+  if (!TG_USER_ID_RE.test(accountUserId)) return null;
+  // since when the bot sees this account's chats: its newest connection that is on, and the allow decision (what came
+  // while the account was denied - or held for more than a week before it was allowed - never reaches the log)
+  const { rows } = await q.query<{ since: Date | string | null }>(
+    `SELECT greatest(max(coalesce(c.connected_at, c.updated_at)), max(o.decided_at)) AS since
+       FROM crm_tg_connections c JOIN crm_tg_owners o ON o.owner_user_id = c.owner_user_id AND o.status = 'allowed'
+      WHERE c.owner_user_id = $1::bigint AND c.is_enabled`,
+    [accountUserId],
+  );
+  const since = rows[0]?.since ? new Date(rows[0].since).getTime() : Number.NaN;
+  if (!Number.isFinite(since)) return null;
+  const from = Math.max(since, now.getTime() - TG_MISSED_WINDOW_MS);
+  const until = now.getTime() - TG_MISSED_WAIT_MS;
+  const due = dialogs.filter((d) => {
+    const t = Date.parse(d.at);
+    return d.incoming === true && SAFE_ID_RE.test(d.user_id) && SAFE_ID_RE.test(d.message_id) && t > from && t <= until;
+  });
+  if (!due.length) return 0;
+  const { rows: n } = await q.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM unnest($2::text[], $3::text[], $4::boolean[]) AS d(user_id, message_id, contact)
+      WHERE NOT EXISTS (SELECT 1 FROM crm_messages m WHERE m.channel = 'telegram' AND m.external_id = 'b:' || $1 || ':' || d.user_id || ':' || d.message_id)
+        AND (NOT d.contact
+             OR EXISTS (SELECT 1 FROM crm_customer_identities i WHERE i.kind = 'tg_user_id' AND i.value = d.user_id)
+             OR EXISTS (SELECT 1 FROM crm_tg_account_contacts a WHERE a.user_id = d.user_id AND a.buyer_code IS NOT NULL AND a.match IS DISTINCT FROM 'dismissed'))`,
+    [accountUserId, due.map((d) => d.user_id), due.map((d) => d.message_id), due.map((d) => d.contact === true)],
+  );
+  return n[0]?.n ?? 0;
+}
+
+/** The missed-chats line (kit 0.12.11). */
+export const missedChatLine = (n: number): string => `Business 봇이 받지 못한 고객 대화 ${n}개 — 챗봇 대화 범위(모든 1:1 대화)를 확인하세요`;
+
 /** An account as the check lines name it: "…0001" (the last four digits only). */
 const tail = (v: unknown): string => (typeof v === "string" && /^[0-9]{4}$/u.test(v) ? `…${v}` : "…?");
 
@@ -177,10 +242,10 @@ export const missingEchoLine = (n: number): string =>
   `Business 봇이 보낸 메시지를 받지 못함 ${n}건(최근 24시간) — 앱에서 쓴 메시지 · 고객 답장도 들어오지 않을 수 있음 · 봇 연결 확인`;
 
 /**
- * The Korean lines of the two signals (see the module comment) - none when nothing is wrong. The business line only
- * while the status row is fresh (a stale one is said by its own line, and its account may have changed); the
- * missing-echo line whenever there are such sends. `s` is the status row as stored (read defensively); `missing` =
- * missingEchoes.
+ * The Korean lines of the signals (see the module comment) - none when nothing is wrong. The business line and (kit
+ * 0.12.11) the missed-chats line only while the status row is fresh (a stale one is said by its own line, and its
+ * account may have changed); the missing-echo line whenever there are such sends. `s` is the status row as stored
+ * (read defensively); `missing` = missingEchoes.
  */
 export function tgBotChecks(s: Partial<TgAccountStatus> | null | undefined, missing: number, now: Date): string[] {
   const out: string[] = [];
@@ -192,6 +257,8 @@ export function tgBotChecks(s: Partial<TgAccountStatus> | null | undefined, miss
     const others = (Array.isArray(b.others_last4) ? b.others_last4 : []).map(tail).filter((x) => x !== "…?").join(" · ") || "…?";
     out.push(BUSINESS_LINE[b.state](`발송 계정(MTProto ${tail(account?.user_id_last4)})`, others));
   }
+  const missed = s?.missed_chats;
+  if (fresh && typeof missed === "number" && Number.isInteger(missed) && missed > 0) out.push(missedChatLine(missed));
   if (Number.isInteger(missing) && missing > 0) out.push(missingEchoLine(missing));
   return out;
 }
@@ -209,8 +276,8 @@ export function describeAccount(a: { first_name?: string | null; username?: stri
 }
 
 /**
- * Lines of `crm tg-user-status` (Korean); `brief` = at most three, then the `checks` (tgBotChecks - kit 0.12.10,
- * at most two) as "!!" lines: the g9crm status block shows five.
+ * Lines of `crm tg-user-status` (Korean); `brief` = at most three, then the `checks` (tgBotChecks - kit 0.12.10, at
+ * most three since 0.12.11) as "!!" lines: the g9crm status block shows six.
  */
 export function formatTgAccountStatus(s: Partial<TgAccountStatus> | null, now: Date, opts: { brief?: boolean; checks?: readonly string[] } = {}): string[] {
   if (!s || !s.at) return ["기록 없음 — g9-crm-tg-user 가 아직 돌지 않았습니다(먼저 sudo g9crm cred set tg-user)"];

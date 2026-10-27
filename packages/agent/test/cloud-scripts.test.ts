@@ -1840,7 +1840,7 @@ describe("g9crm (G9CRM_LIB=1)", () => {
             connections: { allowed: 1, pending: 0, denied: 0, disabled: 0, can_reply: 0, extra_rights: 0 },
             inbox: { pending: 0, held: 0, parked: 0 },
             media: { pending: 0, failed: 0, too_large: 0 },
-            last_update_at: new Date().toISOString(),
+            last_update_at: "2026-10-27T01:02:03.000Z",
             ...over,
           }),
         );
@@ -1860,21 +1860,28 @@ describe("g9crm (G9CRM_LIB=1)", () => {
       // the worker has not written its file yet
       expect(lines("tg_link_status")).toEqual(["[Telegram 연결] 상태 파일 없음 — g9-crm-tg-worker 가 꺼져 있거나 시작 중 (sudo g9crm log tg-worker)"]);
 
-      // all well: one line
+      // all well: the line and (kit 0.12.11) the last update received, in KST
+      const LAST = "  마지막 수신 2026-10-27 10:02";
       status();
-      expect(lines("tg_link_status")).toEqual(["[Telegram 연결] 봇 @g9_example_bot · 웹훅 정상(대기 0) · 회사 계정 허용 1 · 대기 0 · 보류 0 · 첨부 대기 0"]);
+      expect(lines("tg_link_status")).toEqual(["[Telegram 연결] 봇 @g9_example_bot · 웹훅 정상(대기 0) · 회사 계정 허용 1 · 대기 0 · 보류 0 · 첨부 대기 0", LAST]);
       // what needs a hand: "!!" lines (the error time in KST, Telegram's message without control characters)
       status({
         bot: { username: "g9_example_bot", business: false },
         webhook: { set: true, ours: true, pending: 3, last_error_at: "2026-10-15T01:02:03.000Z", last_error: "Wrong response from the webhook: 502 Bad Gateway\u001b[2J\nx", error_kind: null },
-        connections: { allowed: 0, pending: 1, denied: 0, disabled: 0, can_reply: 0, extra_rights: 1 },
+        connections: { allowed: 0, pending: 1, denied: 0, disabled: 2, can_reply: 0, extra_rights: 1 },
         inbox: { pending: 2, held: 4, parked: 1 },
         media: { pending: 1, failed: 2, too_large: 1 },
+        last_update_at: null,
       });
       expect(lines("tg_link_status")).toEqual([
         "[Telegram 연결] 봇 @g9_example_bot · 웹훅 등록됨(대기 3) · 회사 계정 허용 0 · 대기 1 · 보류 4 · 첨부 대기 1",
+        "  마지막 수신 아직 없음",
+        // kit 0.12.11 (owner 2026-10-26 ② "고객 메세지 수신 불가"): nothing is recorded without an allowed connection that is on
+        "!! 허용된 Telegram 회사 계정 연결이 없습니다 — 챗봇 연결 · sudo g9crm tg allow",
         // never a bare `tg allow`: who is waiting first (anyone can connect the public bot), then the id
         "!! 허용 대기 중인 Telegram 계정 1 — sudo g9crm tg status 로 누구인지 확인 → sudo g9crm tg allow <사용자 ID> (모르는 계정은 tg deny <사용자 ID>)",
+        // kit 0.12.11: Telegram sends nothing over a connection switched off (the owner, "다른 세션 모두 종료", a lapsed subscription)
+        "!! 꺼진 연결 2 — Telegram 앱 › 비즈니스 › 챗봇에서 다시 켜기",
         "!! 웹훅 오류(10-15 10:02:03): Wrong response from the webhook: 502 Bad Gateway [2J x",
         "!! 봇 권한이 넓습니다 — 휴대폰 앱에서 권한을 끄세요",
         "!! Business Mode 꺼짐 — @BotFather › Bot Settings › Business Mode",
@@ -1890,13 +1897,25 @@ describe("g9crm (G9CRM_LIB=1)", () => {
       status({ bot: null, webhook: { error_kind: "AUTH" } });
       expect(lines("tg_link_status")).toEqual([
         "[Telegram 연결] 봇 확인 전 · 웹훅 확인 전 · 회사 계정 허용 1 · 대기 0 · 보류 0 · 첨부 대기 0",
+        LAST,
         "!! 봇 토큰이 거절됩니다(AUTH) — @BotFather 에서 토큰을 확인한 뒤 sudo g9crm cred set telegram",
       ]);
       status({ webhook: { set: true, ours: false, pending: 0, last_error_at: null, last_error: null, error_kind: "NETWORK" } });
       expect(lines("tg_link_status")).toEqual([
         "[Telegram 연결] 봇 @g9_example_bot · 웹훅이 다른 주소(sudo g9crm tg status) · 회사 계정 허용 1 · 대기 0 · 보류 0 · 첨부 대기 0",
+        LAST,
         "!! Bot API 확인 실패(NETWORK) — sudo g9crm log tg-worker",
       ]);
+      // an allowed account whose only connection is off: nothing comes (allowed counts connections that are on)
+      status({ connections: { allowed: 0, pending: 0, denied: 0, disabled: 1, can_reply: 0, extra_rights: 0 } });
+      expect(lines("tg_link_status").slice(1)).toEqual([
+        LAST,
+        "!! 허용된 Telegram 회사 계정 연결이 없습니다 — 챗봇 연결 · sudo g9crm tg allow",
+        "!! 꺼진 연결 1 — Telegram 앱 › 비즈니스 › 챗봇에서 다시 켜기",
+      ]);
+      // a time the file got wrong is never printed as it is
+      status({ last_update_at: "not a time\u001b[2J" });
+      expect(lines("tg_link_status")[1]).toBe("  마지막 수신 ?");
       status({ webhook: { set: false, ours: false, pending: 0 }, bot: { username: "bad name\u001b[0m", business: true } });
       expect(lines("tg_link_status")[0]).toBe("[Telegram 연결] 봇 ? · 웹훅 없음(등록 전 — sudo g9crm tg webhook) · 회사 계정 허용 1 · 대기 0 · 보류 0 · 첨부 대기 0");
       // a file the worker stopped writing (over 10 minutes), and one that is not JSON
@@ -2036,7 +2055,7 @@ case "$1" in
     esac ;;
   tg-user-status)
     if [ "\${2:-}" = --brief ] && [ -e "$D/tgbrief" ]; then cat "$D/tgbrief"; exit 0; fi
-    if [ "\${2:-}" = --brief ]; then echo "연결됨 · G9 Test @g9_test_co · 사용자 ID …0001 · 연락처 저장 3"; echo "발송 꺼짐(sudo g9crm tg send on) · 보낼 차례 0"; echo "오류: 없음"; echo "!! 봇 확인 1"; echo "!! 봇 확인 2"; echo "(여섯째 줄)"
+    if [ "\${2:-}" = --brief ]; then echo "연결됨 · G9 Test @g9_test_co · 사용자 ID …0001 · 연락처 저장 3"; echo "발송 꺼짐(sudo g9crm tg send on) · 보낼 차례 0"; echo "오류: 없음"; echo "!! 봇 확인 1"; echo "!! 봇 확인 2"; echo "!! 봇 확인 3"; echo "(일곱째 줄)"
     else echo "[Telegram 계정(MTProto)] 연결됨 · G9 Test @g9_test_co · 사용자 ID …0001"; fi; exit 0 ;;
   tg-contacts-sync) echo "연락처 다시 읽기를 요청했습니다 — 실행 중인 g9-crm-tg-user 가 몇 초 안에 읽습니다(확인: sudo g9crm tg user)"; exit 0 ;;
   templates)
@@ -2159,7 +2178,7 @@ esac
     stageStatusFile: join(root, "run-stage/status.json"),
     etcDir: etc,
     setSession: (s: string) => writeFileSync(join(stub, "session"), s),
-    /** what `crm tg-user-status --brief` prints (default: its six stub lines - three, two "!!" checks (kit 0.12.10), one too many) */
+    /** what `crm tg-user-status --brief` prints (default: its seven stub lines - three, three "!!" checks (kit 0.12.10 · 0.12.11), one too many) */
     setBrief: (lines: string[]) => writeFileSync(join(stub, "tgbrief"), lines.map((l) => `${l}\n`).join("")),
     stubFile: (f: string) => read(f),
     lines: (f: string) => read(f).trim().split("\n").filter(Boolean),
@@ -2735,6 +2754,8 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
         `[Telegram 웹훅] Cloud Run 전달(W2′ — WhatsApp 과 같은 중계) · ${RUN_URL}/webhooks/telegram\n` +
           "  수신기 켬(127.0.0.1:8793 — 비밀 헤더가 맞는 Business 업데이트만 보관) · 등록 확인: sudo g9crm tg status\n" +
           "[Telegram 연결] 봇 @g9_example_bot · 웹훅 정상(대기 0) · 회사 계정 허용 1 · 대기 1 · 보류 2 · 첨부 대기 0\n" +
+          // kit 0.12.11: the last update received
+          "  마지막 수신 아직 없음\n" +
           "!! 허용 대기 중인 Telegram 계정 1 — sudo g9crm tg status 로 누구인지 확인 → sudo g9crm tg allow <사용자 ID> (모르는 계정은 tg deny <사용자 ID>)\n" +
           "[Telegram 계정(MTProto)] 세션 없음 — sudo g9crm cred set tg-user (연락처를 ERP 바이어와 잇기 · 승인한 메시지 발송)\n" +
           "[ERP 접속 포인트]\n",
@@ -3427,7 +3448,7 @@ describe.skipIf(!isRoot)("g9crm commands (stub node and systemctl)", () => {
       const FLAG = "!! 확인받지 못한 세션 파일이 남아 있습니다 — sudo g9crm cred clear tg-user\n";
       expect(vm.g9crm("status").stdout).toContain(`(연락처를 ERP 바이어와 잇기 · 승인한 메시지 발송)\n${FLAG}[ERP 접속 포인트]\n`);
       writeFileSync(join(vm.creds, "tg-user.env"), TG_USER_FILE.replace(TG_SESSION, TG_SESSION_OLD), { mode: 0o600 });
-      expect(vm.g9crm("status").stdout).toContain(`  오류: 없음\n  !! 봇 확인 1\n  !! 봇 확인 2\n${FLAG}  cred clear 는 지금 세션도 로그아웃합니다 — 그 뒤 sudo g9crm cred set tg-user 로 다시 로그인\n[ERP 접속 포인트]\n`);
+      expect(vm.g9crm("status").stdout).toContain(`  오류: 없음\n  !! 봇 확인 1\n  !! 봇 확인 2\n  !! 봇 확인 3\n${FLAG}  cred clear 는 지금 세션도 로그아웃합니다 — 그 뒤 sudo g9crm cred set tg-user 로 다시 로그인\n[ERP 접속 포인트]\n`);
       expect(vm.tgFilesNow()).toEqual(["tg-user.env", "tg-user.pending.AbC123"]);
       expect(vm.args()).not.toContain("tg-user-logout");
       for (const names of vm.allEnvNames()) expect(names).not.toContain("TG_USER_SESSION");
@@ -3986,8 +4007,9 @@ echo "rc=$rc"; ls -A "$CREDS_DIR" | tr '\\n' ' '; echo`;
       expect(r.stdout).toContain("\n[발송] WA_SEND_ENABLED=false · TG_SEND_ENABLED=true (false = 아무것도 보내지 않음)\n");
       expect(r.stdout).toContain(
         "[Telegram 계정(MTProto)] 세션 있음 · 발송 켜짐 (sudo g9crm tg send · tg user)\n" +
-          // kit 0.12.10: five lines - the three, then the Business-bot checks; a sixth is cut
-          "  연결됨 · G9 Test @g9_test_co · 사용자 ID …0001 · 연락처 저장 3\n  발송 꺼짐(sudo g9crm tg send on) · 보낼 차례 0\n  오류: 없음\n  !! 봇 확인 1\n  !! 봇 확인 2\n" +
+          // kit 0.12.10: the three, then the Business-bot checks - up to three since 0.12.11 (customer chats the bot never
+          // delivered); a seventh line is cut
+          "  연결됨 · G9 Test @g9_test_co · 사용자 ID …0001 · 연락처 저장 3\n  발송 꺼짐(sudo g9crm tg send on) · 보낼 차례 0\n  오류: 없음\n  !! 봇 확인 1\n  !! 봇 확인 2\n  !! 봇 확인 3\n" +
           "[ERP 접속 포인트]\n  line1\n  line2\n  line3\n" +
           // kit 0.12.0: up to four ledger lines (the seller's account - last four digits - among them), then the templates
           `[ERP 원장] Google Drive 폴더 ${FOLDER} · 자동 읽기 (공유 대상 · 끄기: sudo g9crm erp drive)\n  거래 단계: ERP 문서에 이어진 진행 거래는 자동 이동 (끄기: sudo g9crm erp auto off)\n  erp1\n  erp2\n  erp3\n  erp4\n` +
@@ -4618,18 +4640,20 @@ describe.skipIf(!JQ)("bootstrap.sh with a fake gcloud", () => {
       const lines = r.stdout.split("\n");
       const at = lines.indexOf(`Telegram 웹훅: ${RUN_URL}/webhooks/telegram (같은 중계 — 재배포 없음)`);
       expect(at).toBeGreaterThan(lines.findIndex((l) => l.startsWith("WhatsApp 웹훅: ")));
-      expect(lines.slice(at + 1, at + 8)).toEqual([
+      expect(lines.slice(at + 1, at + 9)).toEqual([
         "  Telegram 순서(WhatsApp 과 따로 — 받기만, 회사 Telegram 계정의 1:1 대화):",
         "    ① 봇 준비: 경매 분석 알림 봇이 아닌 봇(없으면 @BotFather /newbot) → @BotFather › Bot Settings › Business Mode 켜기",
         "    ② sudo g9crm cred set telegram          봇 토큰(화면에 안 보임) → 그 봇 확인 · yes → 웹훅 비밀 값 · 웹훅 등록까지",
-        "    ③ 회사 Telegram 계정 앱 › 설정 › Telegram Business › 챗봇 → @봇 연결, 권한은 모두 끄기(받기만)",
+        "    ③ 회사 Telegram 계정 앱 › 설정 › Telegram Business › 챗봇 → @봇 연결",
+        // kit 0.12.11: every 1:1 chat with an exclusion list - 'only selected chats' silently leaves buyer chats out
+        "       대화 범위: '모든 1:1 대화'(제외 목록) — 개인 대화만 '제외'에 추가. '선택한 대화만'은 쓰지 않음. 권한: 모두 끔(잠겨 켜진 항목은 그대로).",
         // allowing names the account's id (from tg status); a bare `tg allow` allows nothing
         "    ④ sudo g9crm tg status → sudo g9crm tg allow <사용자 ID>   연결한 회사 계정 허용(그때부터 기록)",
         "    ⑤ 다른 계정에서 시험 메시지 → CRM 화면 확인",
         "  공개 주소가 바뀌면 설치가 웹훅을 다시 등록합니다 — 확인: sudo g9crm status 의 [Telegram 연결]",
       ]);
       expect(lines.filter((l) => l.startsWith("Telegram 웹훅:"))).toHaveLength(1);
-      expect(lines[at + 8]).toMatch(/^다음: /u);
+      expect(lines[at + 9]).toMatch(/^다음: /u);
       expect(c.find("run", "deploy")).toHaveLength(1);
     } finally {
       c.cleanup();

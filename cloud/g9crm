@@ -42,6 +42,8 @@
 #   tg webhook off             웹훅 등록 지움(deleteWebhook — 대기 중인 업데이트는 그대로 둠)
 #   tg status                  봇 · 웹훅(대기 · 마지막 오류) · 연결한 회사 계정(사용자 ID) · 수신함 · 첨부 — '!!' 줄(키트
 #                              0.12.10): 발송 계정이 허용 · 연결된 회사 계정이 아님 · Business 봇이 받지 못한 보낸 메시지
+#                              · (0.12.11) 받지 못한 고객 대화 — 그리고 [수신 점검]: 고객 메시지가 안 들어오는 까닭을
+#                              차례대로 ✓ · !!(고치는 명령) · -(확인 못 함) 한 줄씩
 #   tg allow <사용자 ID>       연결한 회사 Telegram 계정 허용(ID 는 tg status 에 나옴) — 이때부터 그 계정의 1:1 대화를
 #                              기록(보류분 포함). ID 없이 tg allow 는 대기 중인 계정과 그 명령만 보여 줌(허용하지 않음)
 #   tg deny <사용자 ID>        그 계정 거절 — 보류분을 지우고 앞으로 오는 것도 기록하지 않음
@@ -745,10 +747,11 @@ tg_webhook_status() {
 }
 
 # [Telegram 연결] from the worker's status file: bot, webhook (Telegram's undelivered updates), allowed / waiting
-# business accounts, held updates, attachments to fetch; then a "!!" line for each thing that needs a hand. Older than
-# 10 minutes = the worker stopped writing it. Strings from the file are printed without control characters.
+# business accounts, held updates, attachments to fetch; the last update received (kit 0.12.11); then a "!!" line for
+# each thing that needs a hand - since 0.12.11 also no allowed connection that is on, and connections switched off.
+# Older than 10 minutes = the worker stopped writing it. Strings from the file are printed without control characters.
 tg_link_status() {
-  local at t err_at
+  local at t err_at last
   if [ ! -s "$CREDS/tg-token.env" ]; then echo "[Telegram 연결] 작업 꺼짐 — sudo g9crm cred set telegram"; return 0; fi
   if [ ! -s "$TG_STATUS_FILE" ]; then echo "[Telegram 연결] 상태 파일 없음 — g9-crm-tg-worker 가 꺼져 있거나 시작 중 (sudo g9crm log tg-worker)"; return 0; fi
   at="$(jq -r '.at // empty' "$TG_STATUS_FILE" 2>/dev/null || true)"
@@ -756,7 +759,9 @@ tg_link_status() {
   if [ -z "$at" ] || ! [[ "$t" =~ ^[0-9]+$ ]]; then echo "[Telegram 연결] 상태 파일을 읽지 못했습니다 — sudo g9crm log tg-worker"; return 0; fi
   if [ "$(( $(date +%s) - t ))" -gt 600 ]; then echo "[Telegram 연결] 상태 파일이 오래됨($(kst "$at")) — sudo g9crm log tg-worker"; return 0; fi
   err_at="$(jq -r '.webhook.last_error_at // empty' "$TG_STATUS_FILE" 2>/dev/null || true)"
-  jq -r --arg errat "$(kst "$err_at" '?')" '
+  last="$(jq -r '.last_update_at // empty' "$TG_STATUS_FILE" 2>/dev/null || true)"
+  if [ -z "$last" ]; then last="아직 없음"; else last="$(TZ=Asia/Seoul date -d "$last" '+%Y-%m-%d %H:%M' 2>/dev/null || echo '?')"; fi
+  jq -r --arg errat "$(kst "$err_at" '?')" --arg last "$last" '
     def n: if type == "number" and . >= 0 then floor else 0 end;
     def text($max): tostring | gsub("[[:cntrl:]]"; " ") | .[0:$max];
     (.bot // null) as $bot | (.webhook // null) as $wh | (.connections // {}) as $c | (.inbox // {}) as $i | (.media // {}) as $m
@@ -769,7 +774,10 @@ tg_link_status() {
        elif $wh.last_error != null then "웹훅 등록됨(대기 \($wh.pending | n))"
        else "웹훅 정상(대기 \($wh.pending | n))" end) as $w
     | "[Telegram 연결] \($b) · \($w) · 회사 계정 허용 \($c.allowed | n) · 대기 \($c.pending | n) · 보류 \($i.held | n) · 첨부 대기 \($m.pending | n)",
+      "  마지막 수신 \($last)",
+      (if ($c.allowed | n) == 0 then "!! 허용된 Telegram 회사 계정 연결이 없습니다 — 챗봇 연결 · sudo g9crm tg allow" else empty end),
       (if ($c.pending | n) > 0 then "!! 허용 대기 중인 Telegram 계정 \($c.pending | n) — sudo g9crm tg status 로 누구인지 확인 → sudo g9crm tg allow <사용자 ID> (모르는 계정은 tg deny <사용자 ID>)" else empty end),
+      (if ($c.disabled | n) > 0 then "!! 꺼진 연결 \($c.disabled | n) — Telegram 앱 › 비즈니스 › 챗봇에서 다시 켜기" else empty end),
       (if ($wh | type) == "object" and $wh.last_error != null then "!! 웹훅 오류(\($errat)): \($wh.last_error | text(120))" else empty end),
       (if ($c.extra_rights | n) > 0 then "!! 봇 권한이 넓습니다 — 휴대폰 앱에서 권한을 끄세요" else empty end),
       (if ($bot | type) == "object" and $bot.business == false then "!! Business Mode 꺼짐 — @BotFather › Bot Settings › Business Mode" else empty end),
@@ -808,14 +816,14 @@ erp_folder() {
 # [Telegram 계정(MTProto)]: whether the company account's session is there (the file is never loaded here) and `crm
 # tg-user-status --brief` (the service's row in the database: connection, contacts, sends - three lines, then up to two
 # "!!" lines since the kit 0.12.10: the sending account is not the allowed, connected Business account, or the
-# Business bot never delivered its sends back); then a session that a `cred set tg-user` killed outright left pending
-# (no run holds the lock), if any
+# Business bot never delivered its sends back; up to three since 0.12.11: customer chats the bot never delivered); then
+# a session that a `cred set tg-user` killed outright left pending (no run holds the lock), if any
 tg_user_status() {
   if [ ! -s "$CREDS/tg-user.env" ]; then
     echo "[Telegram 계정(MTProto)] 세션 없음 — sudo g9crm cred set tg-user (연락처를 ERP 바이어와 잇기 · 승인한 메시지 발송)"
   else
     echo "[Telegram 계정(MTProto)] 세션 있음 · 발송 $(tg_send_label) (sudo g9crm tg send · tg user)"
-    { crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- tg-user-status --brief 2>&1 || echo "확인 실패 — sudo g9crm tg user"; } | head -n 5 | sed 's/^/  /' || true
+    { crm_with "$ETC_DIR/crm.env" "$CREDS/db.env" -- tg-user-status --brief 2>&1 || echo "확인 실패 — sudo g9crm tg user"; } | head -n 6 | sed 's/^/  /' || true
   fi
   [ -n "$(compgen -G "$CREDS/tg-user.pending*" || true)" ] || return 0
   if tg_user_busy; then echo "  (sudo g9crm cred set|clear tg-user 실행 중 — 확인을 기다리는 세션 파일이 있음)"; return 0; fi

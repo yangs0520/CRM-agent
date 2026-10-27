@@ -12,6 +12,10 @@
  *   3. the sender (sender.ts), only while TG_SEND_ENABLED is true - the status row is written again after each
  *      dispatch it settles (and after the account check and the contact list when they ran), so a long queue or a
  *      slow pass never looks like a stopped service;
+ *   3a. kit 0.12.11: the customer chats the Business bot never delivered (status.ts missedChats) - every 30 minutes,
+ *      only while the bot is connected to this very account and allowed: the account's newest dialogs
+ *      (recentDialogs - messages.GetDialogs, the request a send's lookup makes anyway) against the message log; the
+ *      count goes into the status row; a failure drops it (FLOOD waits Telegram's seconds, AUTH ends the session);
  *   4. the send queue's housekeeping (sender.ts), every pass whether sending is on or off and whatever the connection:
  *      claims left in `sending` (a process killed mid-send) back in line, approvals older than TG_SEND_MAX_AGE_HOURS
  *      failed;
@@ -35,7 +39,18 @@ import { last4, TgUserError, type TgUserApi, type TgUserMe } from "./api.js";
 import type { TgUserServiceConfig } from "./config.js";
 import { storedContactCounts, syncTgContacts, type ContactsSyncReport, type Relink } from "./contacts.js";
 import { TgSender, type TgSendHousekeeping, type TgSendPassReport } from "./sender.js";
-import { businessLink, clearSyncRequest, pendingSyncRequest, readTgAccountStatus, sendCounts, TG_STATUS_MIN_WRITE_MS, writeTgAccountStatus, type TgAccountStatus } from "./status.js";
+import {
+  businessLink,
+  clearSyncRequest,
+  missedChats,
+  pendingSyncRequest,
+  readTgAccountStatus,
+  sendCounts,
+  TG_DIALOGS_CHECK_MS,
+  TG_STATUS_MIN_WRITE_MS,
+  writeTgAccountStatus,
+  type TgAccountStatus,
+} from "./status.js";
 
 /** me() again after this long (the status's "connected", and an ended session noticed without a send). */
 export const TG_ACCOUNT_CHECK_MS = 10 * 60_000;
@@ -95,6 +110,9 @@ export class TgUserService {
   #syncedImport: string | null | undefined = undefined;
   /** After a failed sync: no sync before this, whatever asks for one. */
   #contactsRetryAt = 0;
+  /** Kit 0.12.11: the customer chats the bot never delivered at the last dialogs check (null: none, or it failed) and when. */
+  #missed: { n: number; at: string } | null = null;
+  #nextDialogsAt = 0;
   #loaded = false;
   #stopping = false;
   #lastStatus: string | null = null;
@@ -144,6 +162,7 @@ export class TgUserService {
     if (!this.stopped && this.account && this.connected && !this.#stopping) {
       report.contacts = await this.#contacts();
       if (this.opts.sendEnabled && !this.stopped && !this.#stopping) report.send = await this.#send();
+      if (!this.stopped && this.connected && !this.#stopping) await this.#dialogsCheck();
     }
     // every pass, whatever the switch, the session and the connection (the sender's run did it when it ran)
     if (!report.send) report.housekeeping = await this.#housekeeping();
@@ -247,6 +266,39 @@ export class TgUserService {
     return out;
   }
 
+  /**
+   * Kit 0.12.11: the customer chats the Business bot never delivered (status.ts missedChats) - every 30 minutes, only
+   * while the bot is connected to this very account and allowed (otherwise the business line says why nothing comes,
+   * and no request is made). The log line carries the count only, when it changes.
+   */
+  async #dialogsCheck(): Promise<void> {
+    const now = this.#now();
+    if (!this.api.recentDialogs || !this.account || now.getTime() < this.#nextDialogsAt) return;
+    if ((await businessLink(this.db, this.account.user_id))?.state !== "allowed") {
+      this.#missed = null;
+      return;
+    }
+    this.#nextDialogsAt = now.getTime() + TG_DIALOGS_CHECK_MS;
+    const before = this.#missed?.n ?? null;
+    try {
+      const n = await missedChats(this.db, this.account.user_id, await this.api.recentDialogs(), now);
+      this.#missed = n === null ? null : { n, at: now.toISOString() };
+      if (n !== before) this.#log(`tg-user dialogs missed=${n ?? "-"}`);
+    } catch (err) {
+      this.#missed = null;
+      if (err instanceof TgUserError && err.kind === "AUTH") {
+        this.connected = false;
+        this.sender.authFailed = true;
+        this.sender.lastError = `세션이 끝났습니다(${err.rpc ?? "AUTH"}) — ${RELOGIN}`;
+      }
+      if (err instanceof TgUserError && err.kind === "FLOOD" && err.seconds !== null) this.#nextDialogsAt = Math.max(this.#nextDialogsAt, now.getTime() + err.seconds * 1000);
+      if (err instanceof TgUserError && err.kind === "NETWORK") this.connected = false;
+      this.#log(`tg-user dialogs failed error=${tagOf(err)}`);
+    }
+    // as after the contact list: the status row right after a call that can take a while
+    await this.#writeStatus();
+  }
+
   async #send(): Promise<TgSendPassReport | null> {
     try {
       const r = await this.sender.run(this.account!.user_id);
@@ -280,6 +332,8 @@ export class TgUserService {
       account: this.account ? { first_name: this.account.first_name, username: this.account.username, user_id_last4: last4(this.account.user_id) } : null,
       // kit 0.12.10: whether the Business bot is connected to this very account (by its whole id, kept nowhere)
       business: this.account ? await businessLink(this.db, this.account.user_id) : null,
+      // kit 0.12.11: the last dialogs check's count - absent without one, or once it is two checks old (no connection since)
+      ...(this.#missed && now.getTime() - Date.parse(this.#missed.at) < 2 * TG_DIALOGS_CHECK_MS ? { missed_chats: this.#missed.n, missed_checked_at: this.#missed.at } : {}),
       contacts_synced_at: this.contactsSyncedAt,
       contacts: await storedContactCounts(this.db),
       send_enabled: this.opts.sendEnabled,

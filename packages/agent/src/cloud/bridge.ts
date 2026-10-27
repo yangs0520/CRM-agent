@@ -15,7 +15,7 @@
  *      (customers, deals, notes - cloud/customers.ts), state/buyers.json (kit 0.10.0: the ERP buyers, their contracts
  *      and ledger totals, links and Telegram contacts - cloud/buyers.ts) - only when
  *      their content (minus generated_at) changed (summary.json also every `heartbeatSeconds`, so the screen can tell a
- *      running VM from a stopped one).
+ *      running VM from a stopped one; kit 0.12.11: with telegram_receive - cloud/tg-receive.ts).
  *
  * Between the two (kit 0.10.0): the ERP day-close ledger sync (`erp`, erp/sync.ts - when due, or at once after an
  * ERP_SYNC request) and the buyer relink every `relinkMinutes` (buyers/link.ts). Buyer requests: BUYER_LINK ·
@@ -220,6 +220,7 @@ import {
   type ProposalKind,
 } from "../storage/deals.js";
 import { buildCustomers, WINDOW_HOURS, type CloudCustomers } from "./customers.js";
+import { buildTelegramReceive, type CloudTelegramReceive } from "./tg-receive.js";
 import { KIT_VERSION } from "../version.js";
 import { AaaDataError, type AaaRun } from "./aaa-norm.js";
 import type { ObjectStore } from "./gcs.js";
@@ -417,6 +418,12 @@ export interface CloudSummary {
      */
     stages: { claude: number; manual: number; corrected: number; today: number; pending: number; failed: number };
   };
+  /**
+   * Kit 0.12.11 (owner 2026-10-26 ② "고객 메세지 수신 불가"): whether customers' Telegram messages can reach the CRM - the
+   * worker, the bot, the webhook, the company account's connections, held updates, the last update, the customer chats
+   * the Business bot never delivered (cloud/tg-receive.ts). Absent from the file of a VM before 0.12.11.
+   */
+  telegram_receive?: CloudTelegramReceive;
 }
 
 export interface CloudCustomer {
@@ -743,6 +750,8 @@ export interface BuildStateOptions {
   erpAutoStage?: boolean;
   /** Kit 0.12.10: new customer inquiries are searched by themselves on this VM (inquiries.json auto_search). */
   autoSearch?: boolean;
+  /** Kit 0.12.11: the tg-worker's status file for summary.json telegram_receive (null/absent: not read - worker "none"). */
+  tgStatusFile?: string | null;
   /** STUDIO_CUSTOMER_PAGES of this VM (web_pages.json customer_pages - the screen's [사진 페이지 요청]). */
   customerPages?: boolean;
   /** Kit 0.12.3: the bridge can send photos.info (photo_info.json available). */
@@ -868,6 +877,8 @@ export async function buildCloudState(db: Db, opts: BuildStateOptions = {}): Pro
         deals_by_status,
         stages: { claude: st.claude, manual: st.manual, corrected: st.corrected, today: st.today + st.today_batch, pending: st.pending, failed: st.failed },
       },
+      // kit 0.12.11: 요약 › Telegram 받기
+      telegram_receive: await buildTelegramReceive(db, now, { statusFile: opts.tgStatusFile ?? null }),
     },
     messages: { schema_version: 1, generated_at, days: MESSAGE_DAYS, messages: cloudMessages },
     approvals: { schema_version: 1, generated_at, pending, recent_decided },
@@ -1712,6 +1723,11 @@ export interface CloudBridgeOptions {
    * it from CRM_AUTO_LINK (on unless "off"); default false here - the pages are then marked skipped with AUTO_LINK_OFF.
    */
   autoLink?: boolean;
+  /**
+   * Kit 0.12.11: the tg-worker's status file (telegram/status.ts tgStatusFileToRead - CRM_TG_STATUS_FILE or the worker
+   * unit's path), read for summary.json telegram_receive; null/absent = not read.
+   */
+  tgStatusFile?: string | null;
 }
 
 /** What the bridge needs of studio/flow.ts WebDraftFlow (kit 0.12.5: its marks too). */
@@ -1795,6 +1811,7 @@ export class CloudBridge {
     const tests = await this.loadTests();
     const state = await buildCloudState(this.db, {
       now: this.now, inquiries: this.inquiries, tests, telegramSend: this.telegramSend, erpConfigured: !!this.opts.erp, erpAutoStage: this.opts.erpAutoStage === true, autoSearch: this.opts.autoSearch === true,
+      tgStatusFile: this.opts.tgStatusFile ?? null,
       customerPages: this.opts.studio?.customerPages === true,
       photoInfoAvailable: this.opts.studio?.canRequest === true,
       photoInfoOff: !this.opts.studio ? STUDIO_NOT_CONFIGURED : this.opts.studio.canRequest ? null : this.opts.studio.sendingOffText ?? STUDIO_NOT_CONFIGURED,

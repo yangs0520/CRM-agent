@@ -7,7 +7,7 @@
  * linked customers (Q91), the buyer requests, Telegram drafts and approvals with TG_SEND_ENABLED on and off, the ERP
  * sync's force flag and the deal suggestions (Q94). Synthetic data only.
  */
-import { mkdtempSync, readdirSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -98,6 +98,11 @@ describe("state export", () => {
         // kit 0.12.6: the two messages of the last 48 hours wait for Claude's stage reading
         stages: { claude: 0, manual: 0, corrected: 0, today: 0, pending: 2, failed: 0 },
       },
+      // kit 0.12.11: no Telegram on this VM yet (no worker file read here)
+      telegram_receive: {
+        worker: "none", worker_at: null, bot_ok: null, business_mode: null, webhook: null, webhook_error_at: null, api_error: null,
+        connections: { allowed: 0, pending: 0, disabled: 0 }, held: 0, parked: 0, last_update_at: null, media_failed: 0, missed_chats: null,
+      },
     });
     expect(state.messages.days).toBe(14);
     // unprocessed counts every open customer message; the log holds the last 14 days, newest first
@@ -126,6 +131,86 @@ describe("state export", () => {
     // the whole export: no full number, no e-mail, no original sentence with them
     const all = JSON.stringify(state);
     for (const s of [PHONE, PHONE.slice(1), EMAIL, "call me +998"]) expect(all, s).not.toContain(s);
+  });
+
+  it("summary.json telegram_receive (kit 0.12.11, owner 2026-10-26 ② \"고객 메세지 수신 불가\"): the tg-worker's file and the database - states, counts and times only, never the bot's username, the webhook's URL, Telegram's error text or a customer; unchanged while nothing changes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "crm-tg-receive-"));
+    try {
+      const file = join(dir, "status.json");
+      const receive = async () => (await buildCloudState(db, { now: () => NOW, tgStatusFile: file })).summary.telegram_receive!;
+      const NONE = {
+        worker: "none", worker_at: null, bot_ok: null, business_mode: null, webhook: null, webhook_error_at: null, api_error: null,
+        connections: { allowed: 0, pending: 0, disabled: 0 }, held: 0, parked: 0, last_update_at: null, media_failed: 0, missed_chats: null,
+      };
+      // no file (no bot token yet, or the worker is starting)
+      expect(await receive()).toEqual(NONE);
+      // the company account allowed (its connection on); a stranger waiting with two held updates; an allowed account's
+      // connection switched off; one update the worker gave up on; a customer's photo it could not fetch
+      const tg = new TelegramRepository(db);
+      const { inbound } = await seedTelegram(db);
+      await tg.upsertConnection({ connection_id: "test-conn-mine", owner_user_id: SEED_TG.owner_user_id, is_enabled: true });
+      await tg.upsertConnection({ connection_id: "test-conn-old", owner_user_id: SEED_TG.owner_user_id, is_enabled: false });
+      await tg.upsertConnection({ connection_id: "test-conn-stranger", owner_user_id: 7000000002, is_enabled: true });
+      await tg.setOwner(SEED_TG.owner_user_id, "allowed", "test");
+      await db.query(
+        `INSERT INTO crm_tg_inbox (update_id, raw, received_at, held_connection, held_at, parked_at) VALUES
+           (1, 'x', '2026-10-11T02:41:00Z', 'test-conn-stranger', '2026-10-11T02:41:00Z', NULL), (2, 'x', '2026-10-11T02:42:00Z', 'test-conn-stranger', '2026-10-11T02:42:00Z', NULL),
+           (3, 'x', '2026-10-11T02:43:00Z', NULL, NULL, '2026-10-11T02:50:00Z')`,
+      );
+      await db.query("INSERT INTO crm_tg_media (message_id, idx, file_id, file_unique_id, kind, status) VALUES ($1, 0, 'test-file-id-a-not-real', 'test-uniq-a', 'photo', 'failed')", [inbound]);
+      // the account's session counted two customer chats the bot never delivered
+      await writeTgAccountStatus(db, {
+        connected: true, account: { first_name: "G9 Test", username: null, user_id_last4: "0001" }, business: { state: "allowed", others_last4: [] }, missed_chats: 2, missed_checked_at: NOW.toISOString(),
+        contacts_synced_at: null, contacts: null, send_enabled: false, sent_today: 0, queued: 0, failed_24h: 0, stopped_until: null, error: null, at: NOW.toISOString(),
+      });
+      const worker = (over: Record<string, unknown> = {}) =>
+        writeFileSync(file, JSON.stringify({
+          at: NOW.toISOString(),
+          bot: { username: "g9_example_bot", business: true },
+          webhook: { set: true, ours: true, pending: 4, last_error_at: "2026-10-11T02:45:00.000Z", last_error: "Wrong response from the webhook: 502 Bad Gateway https://relay-test.example.run.app/x", error_kind: null },
+          connections: { allowed: 9, pending: 9, denied: 9, disabled: 9, can_reply: 0, extra_rights: 0 },
+          inbox: { pending: 9, held: 9, parked: 9 }, media: { pending: 9, failed: 9, too_large: 9 }, last_update_at: "2020-01-01T00:00:00.000Z",
+          ...over,
+        }));
+      worker();
+      const r = await receive();
+      // the counts from the database (not the file's), Telegram's facts from the file
+      expect(r).toEqual({
+        worker: "ok", worker_at: null, bot_ok: true, business_mode: true, webhook: "ok", webhook_error_at: "2026-10-11T02:45:00.000Z", api_error: null,
+        connections: { allowed: 1, pending: 1, disabled: 1 }, held: 2, parked: 1, last_update_at: "2026-10-11T02:43:00.000Z", media_failed: 1, missed_chats: 2,
+      });
+      const text = JSON.stringify(r);
+      for (const x of ["g9_example_bot", "relay-test", "502", "Bad Gateway", String(SEED_TG.owner_user_id), String(SEED_TG.user_id), "7000000002", "test-conn", "test-uniq"]) expect(text, x).not.toContain(x);
+      // the worker wrote its file again a minute later: nothing in the block changed
+      worker({ at: new Date(NOW.getTime() - 60_000).toISOString() });
+      expect(await receive()).toEqual(r);
+      // and so the bridge does not upload summary.json again for it
+      const b = new CloudBridge(db, { store: client(), approvers: [APPROVER], now: () => NOW, heartbeatSeconds: 0, log: () => {}, tgStatusFile: file });
+      expect((await b.runOnce()).uploaded).toContain("summary");
+      expect((gcs.json(STATE_FILES.summary) as CloudSummary).telegram_receive).toEqual(r);
+      worker();
+      expect((await b.runOnce()).uploaded).not.toContain("summary");
+      // another program's webhook; none registered; a token Telegram refuses (before any getMe answer)
+      worker({ webhook: { set: true, ours: false, pending: 0, last_error_at: null, last_error: null, error_kind: null } });
+      expect(await receive()).toMatchObject({ webhook: "other", webhook_error_at: null });
+      worker({ webhook: { set: false, ours: false, pending: 0, last_error_at: null, last_error: null, error_kind: "NETWORK" } });
+      expect(await receive()).toMatchObject({ webhook: "none", api_error: "NETWORK", bot_ok: true });
+      worker({ bot: null, webhook: { set: null, ours: null, pending: null, last_error_at: null, last_error: null, error_kind: "AUTH" } });
+      expect(await receive()).toMatchObject({ bot_ok: false, business_mode: null, webhook: null, api_error: "AUTH" });
+      worker({ bot: { username: "g9_example_bot", business: false }, webhook: { set: true, ours: true, pending: 0, error_kind: "bad kind\u001b" } });
+      expect(await receive()).toMatchObject({ business_mode: false, api_error: null });
+      // the worker stopped 11 minutes ago: when, and nothing of its stale facts; a file that is not JSON: none
+      const stopped = new Date(NOW.getTime() - 11 * 60_000).toISOString();
+      worker({ at: stopped });
+      expect(await receive()).toMatchObject({ worker: "stale", worker_at: stopped, bot_ok: null, business_mode: null, webhook: null, webhook_error_at: null });
+      writeFileSync(file, "{not json");
+      expect(await receive()).toMatchObject({ worker: "none", worker_at: null, held: 2 });
+      // the session's count only while its row is fresh
+      await db.query(`UPDATE crm_tg_account_status SET data = data || '{"at": "${new Date(NOW.getTime() - TG_STATUS_STALE_MS).toISOString()}"}'::jsonb`);
+      expect((await receive()).missed_chats).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("masks numbers typed with spaced dashes or a bracketed area code in messages and inquiries", async () => {

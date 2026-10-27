@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chownSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chownSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { main } from "../src/cli.js";
 import { CrmRepository, MessageRepository, migrate, openPglite, pgDb, type Db } from "../src/storage/index.js";
 import { TelegramRepository } from "../src/storage/telegram.js";
-import { tgCommand, type TgCliValues, type TgCommand } from "../src/telegram/cli.js";
+import { TG_CHAT_SCOPE, tgCommand, type TgCliValues, type TgCommand } from "../src/telegram/cli.js";
 import { TelegramInbound, tgConnectionInput } from "../src/telegram/inbound.js";
 import { writeTgAccountStatus } from "../src/telegram/user/status.js";
 import { openTestDb, resetTestDb } from "./helpers/db.js";
@@ -86,8 +86,10 @@ describe("crm tg-setwebhook / tg-unsetwebhook (Bot API only, no database)", () =
       expect(text).toContain(`봇 @${BOT_USERNAME}`);
       expect(text).toContain(`웹훅 ${URL_OURS} — 등록됨(주소 일치)`);
       expect(text).toContain("아직 전달 안 된 업데이트 3");
-      // the next step names tg status first and allows by id only (a bare tg allow allows nothing)
-      expect(out).toContain(`다음: 회사 Telegram 계정 앱 › 설정 › Telegram Business › 챗봇 에서 @${BOT_USERNAME} 을 연결하고 권한은 모두 끄세요(받기만) → sudo g9crm tg status → sudo g9crm tg allow <사용자 ID>`);
+      // the next step names tg status first and allows by id only (a bare tg allow allows nothing); kit 0.12.11: the chat
+      // scope - every 1:1 chat with an exclusion list, never 'only selected chats'
+      expect(out).toContain(`다음: 회사 Telegram 계정 앱 › 설정 › Telegram Business › 챗봇 에서 @${BOT_USERNAME} 을 연결 — ${TG_CHAT_SCOPE} → sudo g9crm tg status → sudo g9crm tg allow <사용자 ID>`);
+      expect(TG_CHAT_SCOPE).toBe("대화 범위: '모든 1:1 대화'(제외 목록) — 개인 대화만 '제외'에 추가. '선택한 대화만'은 쓰지 않음. 권한: 모두 끔(잠겨 켜진 항목은 그대로)");
       expect(text).not.toContain("Business Mode");
       for (const s of [TG_TOKEN, TG_TOKEN.split(":")[1]!, TG_SECRET, mock.base]) expect(text).not.toContain(s);
       // run again: our own URL is there already - no --force needed
@@ -387,14 +389,16 @@ describe("crm tg-status / tg-allow / tg-deny (database)", () => {
 
   it("tg-status lists the business accounts with their state, connection and rights, the inbox and attachments; --brief is three lines; --remote --brief is refused", async () => {
     expect(await cmd("tg-status")).toBe(0);
-    expect(out[0]).toMatch(/^\[Telegram 회사 계정\] 연결 없음 — 회사 Telegram 계정 앱 › 설정 › Telegram Business › 챗봇/);
+    expect(out[0]).toBe(`[Telegram 회사 계정] 연결 없음 — 먼저 sudo g9crm tg webhook, 그다음 회사 Telegram 계정 앱 › 설정 › Telegram Business › 챗봇 에서 이 봇을 연결 — ${TG_CHAT_SCOPE}`);
     out.length = 0;
     await connect({ rights: { can_reply: true } });
     await tg.setOwner(OWNER.id, "allowed", "test");
     await connect({ id: OTHER_CONNECTION_ID, owner: STRANGER, rights: { can_delete_all_messages: true } });
     await hold(OTHER_CONNECTION_ID, 2);
     expect(await cmd("tg-status")).toBe(0);
-    expect(out).toHaveLength(5);
+    // five lines, then (kit 0.12.11) the 수신 점검: a heading and fourteen checks
+    expect(out).toHaveLength(5 + 15);
+    expect(out[5]).toMatch(/^\[수신 점검\] /u);
     expect(out[0]).toBe("[Telegram 회사 계정]");
     // the most recently updated connection first
     expect(out.slice(1, 3).sort()).toEqual([
@@ -421,7 +425,7 @@ describe("crm tg-status / tg-allow / tg-deny (database)", () => {
     try {
       const env = { TG_BOT_TOKEN: TG_TOKEN, TG_API_BASE: mock.base, CRM_PUBLIC_URL: PUBLIC };
       expect(await cmd("tg-status", { remote: true }, env)).toBe(0);
-      const remote = out.slice(out.indexOf("[Telegram 확인]"));
+      const remote = out.slice(out.indexOf("[Telegram 확인]"), out.findIndex((l) => l.startsWith("[수신 점검]")));
       expect(remote).toEqual([
         "[Telegram 확인]",
         `  봇 @${BOT_USERNAME} · Business Mode 켜짐`,
@@ -483,10 +487,135 @@ describe("crm tg-status / tg-allow / tg-deny (database)", () => {
     expect(printed()).not.toContain("받지 못함");
   });
 
+  it("tg-status (kit 0.12.11, owner 2026-10-26 ② \"고객 메세지 수신 불가\"): [수신 점검] - every cause in the order a message travels, ✓ / !! / - with the command that fixes each; counts, times and the bot's username only", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "crm-tg-check-"));
+    try {
+      const file = join(dir, "status.json");
+      const checks = () => out.slice(out.findIndex((l) => l.startsWith("[수신 점검]")));
+      // a VM before `cred set telegram`: no token (no --remote), no public address, nothing connected, no worker file
+      expect(await cmd("tg-status", {}, { CRM_TG_STATUS_FILE: file })).toBe(0);
+      expect(checks()).toEqual([
+        "[수신 점검] 위에서부터 — 첫 !! 줄부터 고치세요(✓ 정상 · !! 고칠 것 · - 확인 못 함)",
+        "   1. !! 봇 토큰 — 없음: sudo g9crm cred set telegram (CRM 전용 봇의 토큰 — 경매 분석 알림 봇은 안 됨)",
+        "   2. !! 웹훅 주소 — 공개 주소 없음(웹훅 꺼짐): Cloud Shell 에서 WEBHOOK_MODE=cloudrun 을 붙여 bootstrap",
+        "   3. - 웹훅 등록 — 봇 토큰 먼저",
+        "   4. - 웹훅 전달 — 봇 토큰 먼저",
+        "   5. - Business Mode — 봇 토큰 먼저",
+        `   6. !! 챗봇 연결 — 없음: 회사 Telegram 계정 앱 › 설정 › Telegram Business › 챗봇 에서 이 봇을 연결 — ${TG_CHAT_SCOPE}`,
+        "   7. - 연결 켜짐 — 챗봇 연결 먼저",
+        "   8. !! 허용 — 허용한 회사 계정 없음: 챗봇 연결 → sudo g9crm tg status → sudo g9crm tg allow <사용자 ID>",
+        "   9. ✓ 보류 — 없음",
+        "  10. ✓ 처리 못 함 — 없음",
+        "  11. !! 작업(tg-worker) — 꺼짐(봇 토큰 없음): sudo g9crm cred set telegram",
+        "  12. !! 마지막 수신 — 아직 없음: 다른 계정에서 회사 계정으로 시험 메시지 → sudo g9crm tg status",
+        "  13. - 회사 계정 세션 — 없음(선택: sudo g9crm cred set tg-user — 대화 범위 점검에도 씀)",
+        `  14. - 대화 범위 — 자동 확인 전(회사 계정 세션이 30분마다 — 챗봇이 그 계정에 연결 · 허용돼 있을 때) — ${TG_CHAT_SCOPE}`,
+      ]);
+      // --brief (g9crm status) never has it
+      out.length = 0;
+      expect(await cmd("tg-status", { brief: true }, { CRM_TG_STATUS_FILE: file })).toBe(0);
+      expect(out.some((l) => l.includes("수신 점검"))).toBe(false);
+
+      // the token and the address are there; Telegram failed to deliver at 14:00 KST and nothing came since; the company
+      // account is allowed (its connection on), a stranger's connection is off and waits with two held updates; the
+      // worker writes its file; the account's session counts two customer chats the bot never delivered
+      await connect();
+      await tg.setOwner(OWNER.id, "allowed", "test");
+      await connect({ id: OTHER_CONNECTION_ID, owner: STRANGER, enabled: false });
+      await hold(OTHER_CONNECTION_ID, 2);
+      const now = new Date();
+      writeFileSync(file, JSON.stringify({ at: now.toISOString(), bot: { username: BOT_USERNAME, business: true }, webhook: null, connections: {}, inbox: {}, media: {}, last_update_at: null }));
+      await writeTgAccountStatus(db, {
+        connected: true, account: { first_name: "G9 Test", username: null, user_id_last4: "0001" }, business: { state: "allowed", others_last4: [] }, missed_chats: 2, missed_checked_at: now.toISOString(),
+        contacts_synced_at: null, contacts: null, send_enabled: false, sent_today: 0, queued: 0, failed_24h: 0, stopped_until: null, error: null, at: now.toISOString(),
+      });
+      const mock = await botApiMock(URL_OURS, {
+        getWebhookInfo: ok({ url: URL_OURS, pending_update_count: 2, max_connections: 4, last_error_date: unix("2026-10-10T05:00:00Z"), last_error_message: "Wrong response from the webhook: 401 Unauthorized" }),
+      });
+      try {
+        const env = { TG_BOT_TOKEN: TG_TOKEN, TG_API_BASE: mock.base, CRM_PUBLIC_URL: PUBLIC, CRM_WEBHOOK_MODE: "cloudrun", CRM_TG_STATUS_FILE: file };
+        await db.query("UPDATE crm_tg_inbox SET received_at = '2026-10-10T04:00:00Z'");
+        out.length = 0;
+        expect(await cmd("tg-status", { remote: true }, env)).toBe(0);
+        const c = checks();
+        expect(c.slice(1, 9)).toEqual([
+          `   1. ✓ 봇 토큰 — @${BOT_USERNAME}`,
+          `   2. ✓ 웹훅 주소 — Cloud Run 전달 · ${URL_OURS}`,
+          "   3. ✓ 웹훅 등록 — 이 CRM 주소 · 아직 전달 안 된 업데이트 2",
+          "   4. !! 웹훅 전달 — 2026-10-10 14:00 KST 실패 뒤 받은 업데이트 없음: sudo g9crm log tg-webhook — 401(secret)이면 sudo g9crm tg webhook · 5xx 면 sudo g9crm status 의 중계 · caddy",
+          "   5. ✓ Business Mode — 켜짐",
+          "   6. ✓ 챗봇 연결 — 회사 계정 2 · 연결 2",
+          "   7. !! 연결 켜짐 — 꺼진 연결 1: Telegram 앱 › 비즈니스 › 챗봇에서 다시 켜기",
+          "   8. ✓ 허용 — 허용한 회사 계정 1",
+        ]);
+        // held updates are deleted 7 days after they were held: the date the oldest goes
+        expect(c[9]).toMatch(/^ {3}9\. !! 보류 — 허용 전 업데이트 2건 — 가장 오래된 것은 \d{4}-\d{2}-\d{2} \d{2}:\d{2} KST 에 지움: sudo g9crm tg status → sudo g9crm tg allow <사용자 ID>$/u);
+        expect(c[10]).toBe("  10. ✓ 처리 못 함 — 없음");
+        expect(c[11]).toMatch(/^ {2}11\. ✓ 작업\(tg-worker\) — 돌고 있음\(상태 기록 \d{4}-\d{2}-\d{2} \d{2}:\d{2} KST\)$/u);
+        expect(c[12]).toBe("  12. ✓ 마지막 수신 — 2026-10-10 13:00 KST");
+        expect(c.slice(13)).toEqual([
+          "  13. ✓ 회사 계정 세션 — 챗봇을 연결한 허용 계정과 같음",
+          `  14. !! 대화 범위 — Business 봇이 받지 못한 고객 대화 2개 — 챗봇 대화 범위(모든 1:1 대화)를 확인하세요 — ${TG_CHAT_SCOPE}`,
+        ]);
+        // the same count among the account's "!!" lines above the checks
+        expect(out).toContain("  !! Business 봇이 받지 못한 고객 대화 2개 — 챗봇 대화 범위(모든 1:1 대화)를 확인하세요");
+
+        // an update came after the failure; the session found none missed; the worker stopped writing 11 minutes ago;
+        // the token is refused now; the webhook belongs to another program
+        await tg.setOwner(STRANGER.id, "denied", "test");
+        await db.query("UPDATE crm_tg_inbox SET received_at = '2026-10-10T06:00:00Z', held_connection = NULL, held_at = NULL, processed_at = now()");
+        writeFileSync(file, JSON.stringify({ at: new Date(now.getTime() - 11 * 60_000).toISOString() }));
+        await db.query("UPDATE crm_tg_account_status SET data = data || '{\"missed_chats\": 0}'::jsonb");
+        out.length = 0;
+        expect(await cmd("tg-status", { remote: true }, env)).toBe(0);
+        let d = checks();
+        expect(d[4]).toBe("   4. ✓ 웹훅 전달 — 2026-10-10 14:00 KST 실패 뒤 정상으로 받음");
+        expect(d[6]).toBe("   6. ✓ 챗봇 연결 — 회사 계정 1 · 연결 1");
+        expect(d[7]).toBe("   7. ✓ 연결 켜짐 — 꺼진 연결 없음");
+        expect(d[9]).toBe("   9. ✓ 보류 — 없음");
+        expect(d[11]).toMatch(/^ {2}11\. !! 작업\(tg-worker\) — \d{4}-\d{2}-\d{2} \d{2}:\d{2} KST 뒤로 멈춤: sudo g9crm log tg-worker$/u);
+        expect(d[14]).toMatch(/^ {2}14\. ✓ 대화 범위 — 받지 못한 고객 대화 없음\(회사 계정 대화 목록 · \d{4}-\d{2}-\d{2} \d{2}:\d{2} KST\)$/u);
+        mock.on("getMe", fail(401, "Unauthorized"));
+        mock.on("getWebhookInfo", ok({ url: "https://hooks.example.net/bot1:AAxyz/hook", pending_update_count: 0 }));
+        out.length = 0;
+        expect(await cmd("tg-status", { remote: true }, env)).toBe(1);
+        d = checks();
+        expect(d.slice(1, 6)).toEqual([
+          "   1. !! 봇 토큰 — Telegram 이 거절함: @BotFather 에서 토큰을 확인한 뒤 sudo g9crm cred set telegram",
+          `   2. ✓ 웹훅 주소 — Cloud Run 전달 · ${URL_OURS}`,
+          "   3. !! 웹훅 등록 — 다른 주소(hooks.example.net): CRM 전용 봇이 맞으면 sudo g9crm tg webhook --force",
+          "   4. ✓ 웹훅 전달 — 실패 없음",
+          "   5. - Business Mode — 봇 토큰 먼저",
+        ]);
+        // the session's account is not the one the bot is connected to (cause 11); the row went stale
+        await writeTgAccountStatus(db, {
+          connected: true, account: { first_name: "G9 Test", username: null, user_id_last4: "0009" }, business: { state: "other", others_last4: ["0001"] },
+          contacts_synced_at: null, contacts: null, send_enabled: false, sent_today: 0, queued: 0, failed_24h: 0, stopped_until: null, error: null, at: new Date().toISOString(),
+        });
+        out.length = 0;
+        await cmd("tg-status", { remote: true }, env);
+        expect(checks().slice(13)).toEqual([
+          "  13. !! 회사 계정 세션 — 챗봇은 다른 계정에 연결됨 — 그 계정의 고객 대화만 들어옴: 같은 계정에 봇을 연결하거나 그 계정으로 sudo g9crm cred set tg-user",
+          `  14. - 대화 범위 — 자동 확인 전(회사 계정 세션이 30분마다 — 챗봇이 그 계정에 연결 · 허용돼 있을 때) — ${TG_CHAT_SCOPE}`,
+        ]);
+        await db.query(`UPDATE crm_tg_account_status SET data = data || '{"at": "${new Date(Date.now() - 10 * 60_000).toISOString()}"}'::jsonb`);
+        out.length = 0;
+        await cmd("tg-status", { remote: true }, env);
+        expect(checks()[13]).toBe("  13. - 회사 계정 세션 — 상태가 오래됨: sudo g9crm tg user");
+        // nothing of a customer, the token, a whole id or another program's URL
+        for (const x of [TG_TOKEN, "AAxyz", "/hook", String(OWNER.id), String(STRANGER.id), String(BUYER.id), "held 1"]) expect(checks().join("\n"), x).not.toContain(x);
+      } finally {
+        await mock.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("tg-allow: none waiting (2, how to connect); without --user nothing is allowed, even with one account waiting (listed with its allow / deny lines, 2); --user allows and releases; a bad --user is 2", async () => {
     expect(await cmd("tg-allow")).toBe(2);
     expect(out).toEqual([
-      "허용 대기 중인 Telegram 계정이 없습니다 — 회사 Telegram 계정 앱 › 설정 › Telegram Business › 챗봇 에서 이 봇을 연결하고 권한은 모두 끄세요(받기만)(먼저 sudo g9crm tg webhook), 그다음 sudo g9crm tg status → sudo g9crm tg allow <사용자 ID>",
+      `허용 대기 중인 Telegram 계정이 없습니다 — 먼저 sudo g9crm tg webhook, 그다음 회사 Telegram 계정 앱 › 설정 › Telegram Business › 챗봇 에서 이 봇을 연결 — ${TG_CHAT_SCOPE} → sudo g9crm tg status → sudo g9crm tg allow <사용자 ID>`,
     ]);
     out.length = 0;
     // one account waiting - it may be a stranger who connected the public bot: shown, not allowed, its updates stay held
@@ -625,7 +754,7 @@ describe("crm tg-status / tg-allow / tg-deny (database)", () => {
               next_attempt_at = now() + interval '1 hour', last_error = 'NETWORK'`,
     );
     expect(await cmd("tg-status")).toBe(0);
-    expect(out.at(-1)).toBe("[Telegram 첨부] 받을 것 0 · 저장 0 · 20MB 넘음 1 · 실패 2 · 건너뜀 0 — 실패한 첨부 다시 받기: sudo g9crm tg media-retry");
+    expect(out.find((l) => l.startsWith("[Telegram 첨부]"))).toBe("[Telegram 첨부] 받을 것 0 · 저장 0 · 20MB 넘음 1 · 실패 2 · 건너뜀 0 — 실패한 첨부 다시 받기: sudo g9crm tg media-retry");
     out.length = 0;
     expect(await cmd("tg-status", { brief: true })).toBe(0);
     expect(out.at(-1)).toBe("첨부 받을 것 0 · 실패 2 · 20MB 넘음 1 — 실패한 첨부 다시 받기: sudo g9crm tg media-retry");

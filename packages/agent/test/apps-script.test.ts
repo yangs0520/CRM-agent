@@ -421,6 +421,11 @@ function syntheticState(now = FIXTURE_NOW): CloudState {
       pending_approvals: 2, messages_today: 5, unprocessed: 2, by_category: { inquiry: 1, demand_file: 1, demand_document: 1, transfer_fund: 1, other: 1 }, inquiries_today: 1, tests: 1, deals_active: 3,
       stages: { claude: 2, manual: 1, corrected: 1, today: 2, pending: 3, failed: 0 },
     },
+    // kit 0.12.11: Telegram receive as the VM exports it (cloud/tg-receive.ts) - all well
+    telegram_receive: {
+      worker: "ok" as const, worker_at: null, bot_ok: true, business_mode: true, webhook: "ok" as const, webhook_error_at: null, api_error: null,
+      connections: { allowed: 1, pending: 0, disabled: 0 }, held: 0, parked: 0, last_update_at: at(5), media_failed: 0, missed_chats: 0,
+    },
   } satisfies CloudSummary;
   const input = (over: Partial<CloudInquiryInput> = {}): CloudInquiryInput => ({
     mode: "차종 지정 (model) — 문의 문장 T, 차종 범위 안 T 유사도 기준", scope: "차종 sonata — 범위 밖 차량은 추천하지 않음", keys: null, makes_models: "sonata", year: "2019 ~ 2019",
@@ -2318,6 +2323,94 @@ describe.skipIf(!PW)("Index.html in Chromium (google.script.run stub -> Code.gs 
         expect(await dd().count()).toBe(0);
         expect(await page.locator('[data-card="buyers"] dt').allTextContents()).not.toContain("Business 봇 확인");
       }
+      expect(problems).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("요약 › Telegram 받기 (kit 0.12.11, owner 2026-10-26 ② \"고객 메세지 수신 불가\"): summary.json telegram_receive as rows - a '!!' row with what to do on the VM for each problem, the chatbot scope under them; no card from a VM before it", async () => {
+    const st = syntheticState();
+    const base = st.summary.telegram_receive!;
+    seed(gcs, st);
+    const { page, problems } = await open(390);
+    const card = () => page.locator('[data-card="tg-receive"]');
+    const rows = async () => {
+      const dts = await card().locator("dt").allTextContents();
+      const dds = await card().locator("dd").allTextContents();
+      return dts.map((k: string, i: number) => `${k}: ${dds[i]}`);
+    };
+    const put = async (r: Record<string, unknown> | null) => {
+      const summary: Record<string, unknown> = { ...st.summary };
+      if (r) summary.telegram_receive = { ...base, ...r };
+      else delete summary.telegram_receive;
+      gcs.put("state/summary.json", summary);
+      await refreshed(page);
+    };
+    try {
+      await page.click('nav button[data-tab="summary"]');
+      // all well: plain rows, no '!!', no hint
+      expect(await rows()).toEqual([
+        "받기 작업 (tg-worker): 돌고 있음",
+        "봇: 정상 · Business Mode 켜짐",
+        "웹훅: 이 CRM 주소로 등록됨",
+        "회사 계정 연결: 허용 1",
+        "마지막 수신: 2026-10-11 11:55",
+        "받지 못한 고객 대화: 없음 (회사 계정 대화 목록 기준)",
+      ]);
+      expect(await card().locator("dd.bad").count()).toBe(0);
+      expect(await card().locator('[data-tgr="hint"]').count()).toBe(0);
+      // the card comes right after 현황
+      expect(await page.locator("#tab-summary .card h3").allTextContents()).toEqual(expect.arrayContaining(["현황", "Telegram 받기 (고객 메시지)"]));
+      const order = await page.locator("#tab-summary .card h3").allTextContents();
+      expect(order.indexOf("Telegram 받기 (고객 메시지)")).toBe(order.indexOf("현황") + 1);
+
+      // everything that can go wrong at once
+      await put({
+        business_mode: false, webhook_error_at: "2026-10-11T02:30:00.000Z", connections: { allowed: 0, pending: 1, disabled: 2 }, held: 3, parked: 1, last_update_at: null, missed_chats: 4, media_failed: 2,
+      });
+      const ALLOW = "VM 에서 sudo g9crm tg status → sudo g9crm tg allow <사용자 ID>";
+      expect(await rows()).toEqual([
+        "받기 작업 (tg-worker): 돌고 있음",
+        "봇: !! Business Mode 꺼짐 — @BotFather › Bot Settings › Business Mode",
+        "웹훅: !! 전달 실패 2026-10-11 11:30 뒤 받은 것 없음 — VM 에서 sudo g9crm log tg-webhook",
+        `회사 계정 연결: !! 허용된 연결 없음 — ${ALLOW}`,
+        `허용 대기: !! 1개 계정 — ${ALLOW}`,
+        "꺼진 연결: !! 2개 — Telegram 앱 › 비즈니스 › 챗봇에서 다시 켜기",
+        `보류 (허용 전): !! 3건 — 7일 지나면 지움 — ${ALLOW}`,
+        "처리 못 한 업데이트: !! 1건 — VM 에서 sudo g9crm log tg-worker",
+        "마지막 수신: !! 아직 없음 — 다른 계정에서 회사 계정으로 시험 메시지 → VM 에서 sudo g9crm tg status",
+        "받지 못한 고객 대화: !! Business 봇이 받지 못한 고객 대화 4개 — 챗봇 대화 범위(모든 1:1 대화)를 확인하세요",
+        "첨부 받기 실패: !! 2건 — VM 에서 sudo g9crm tg media-retry",
+      ]);
+      expect(await card().locator("dd.bad").count()).toBe(10);
+      expect(await card().locator('dd[data-tgr="missed"]').getAttribute("class")).toBe("bad");
+      expect(await card().locator('[data-tgr="hint"]').textContent()).toBe(
+        "차례대로 점검: VM 에서 sudo g9crm tg status 의 [수신 점검]. 챗봇 설정 — 대화 범위: '모든 1:1 대화'(제외 목록) — 개인 대화만 '제외'에 추가. '선택한 대화만'은 쓰지 않음. 권한: 모두 끔(잠겨 켜진 항목은 그대로).",
+      );
+      expect(await noHorizontalScroll(page)).toBe(true);
+      // no account connected yet (the chatbot step), another program's webhook, a token Telegram refuses
+      await put({ connections: { allowed: 0, pending: 0, disabled: 0 }, webhook: "other", bot_ok: false, api_error: "AUTH" });
+      const r1 = await rows();
+      expect(r1).toContain("봇: !! 토큰이 거절됨 — @BotFather 에서 토큰 확인 → VM 에서 sudo g9crm cred set telegram");
+      expect(r1).toContain("웹훅: !! 다른 주소에 걸려 있음 — VM 에서 sudo g9crm tg status");
+      expect(r1).toContain(`회사 계정 연결: !! 허용된 연결 없음 — 회사 계정 앱 › 설정 › Telegram Business › 챗봇 연결 → ${ALLOW}`);
+      await put({ webhook: "none", api_error: "NETWORK" });
+      expect((await rows()).slice(1, 3)).toEqual(["봇: !! Bot API 확인 실패 (NETWORK) — VM 에서 sudo g9crm log tg-worker", "웹훅: !! 등록 안 됨 — VM 에서 sudo g9crm tg webhook"]);
+      // the worker stopped; its file missing on a VM that has received before
+      await put({ worker: "stale", worker_at: "2026-10-11T02:40:00.000Z", bot_ok: null, business_mode: null, webhook: null });
+      expect((await rows()).slice(0, 3)).toEqual(["받기 작업 (tg-worker): !! 멈춤 (마지막 기록 2026-10-11 11:40) — VM 에서 sudo g9crm log tg-worker", "봇: 확인 전", "웹훅: 확인 전"]);
+      await put({ worker: "none", bot_ok: null, business_mode: null, webhook: null });
+      expect((await rows())[0]).toBe("받기 작업 (tg-worker): !! 상태 파일 없음 (꺼져 있거나 시작 중) — VM 에서 sudo g9crm log tg-worker");
+      // nothing set up yet (no bot token): that one row
+      await put({ worker: "none", bot_ok: null, business_mode: null, webhook: null, connections: { allowed: 0, pending: 0, disabled: 0 }, last_update_at: null, missed_chats: null });
+      expect(await rows()).toEqual(["받기 작업 (tg-worker): !! 꺼짐 — 봇 토큰 없음 — VM 에서 sudo g9crm cred set telegram"]);
+      // the session's count not known: no row
+      await put({ missed_chats: null });
+      expect((await rows()).some((l: string) => l.startsWith("받지 못한 고객 대화"))).toBe(false);
+      // a VM before 0.12.11: no card
+      await put(null);
+      expect(await card().count()).toBe(0);
       expect(problems).toEqual([]);
     } finally {
       await page.close();

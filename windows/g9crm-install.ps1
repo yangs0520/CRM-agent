@@ -454,7 +454,8 @@ function Show-Next([int]$Warn, [string]$Ver) {
   Write-Note '3. CRM VM 에서: sudo g9crm cred set wa-hook → sudo g9crm wa app <앱 ID> <설정 ID> → sudo g9crm privacy'
   if (Test-KitAtLeast $Ver '0.9.0') {
     Write-Note '4. Telegram(WhatsApp 과 따로 — 받기만): 경매 분석 알림 봇이 아닌 봇(없으면 @BotFather 에서 새로 — Business Mode 켬) → CRM VM 에서 sudo g9crm cred set telegram(저장 전에 그 봇을 보여 주고 yes 를 받음)'
-    Write-Note '   → 회사 Telegram 계정 앱 › 설정 › Telegram Business › 챗봇에 그 봇 연결(권한은 모두 끄기) → sudo g9crm tg status → sudo g9crm tg allow <사용자 ID>'
+    Write-Note '   → 회사 Telegram 계정 앱 › 설정 › Telegram Business › 챗봇에 그 봇 연결 → sudo g9crm tg status → sudo g9crm tg allow <사용자 ID>'
+    Write-Note '     대화 범위: ''모든 1:1 대화''(제외 목록) — 개인 대화만 ''제외''에 추가. ''선택한 대화만''은 쓰지 않음. 권한: 모두 끔(잠겨 켜진 항목은 그대로).'
   }
   if (Test-KitAtLeast $Ver '0.10.0') {
     Write-Note "5. ERP 마감 원장(Google Drive): 원장 폴더를 위 'ERP 원장 폴더 공유 대상(뷰어)' 주소에 뷰어로 공유 → CRM VM 에서 sudo g9crm erp drive <폴더 URL>"
